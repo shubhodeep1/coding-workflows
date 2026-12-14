@@ -4507,6 +4507,79 @@ rb_judge_mark_merge_pending() {
 }
 # END rb-judge judge-decision lease mark (#9987)
 
+# BEGIN rb-judge final-CI wait mark (#11092)
+# The judge's checks waits keep FINAL_CI_MERGE_RESUME_ENABLED=false on
+# purpose (ai-review/head-gate is posted only right before the merge, so a
+# resume marker would never resume, and an early head-gate would skip the
+# security follow-up guard and the post-wait re-checks). A wait that timed
+# out with the required CI check not green (final CI not dispatched,
+# deferred or still running) therefore left no record, and every sweep
+# re-ran the judge until the review round cap labelled the PR (#10901). This
+# posts the head-bound ai-review/judge-merge-pending status with the
+# `final_ci` kind: the review sweep then dispatches final CI on that head
+# instead of re-running the judge, and the round cap does not label it. The
+# merge itself still runs every gate when the judge comes back after a green
+# final CI. Shares the once-per-run latch with rb_judge_mark_merge_pending;
+# at most one status POST per run. Fail-open: returns 0 always.
+# Log: `RB_JUDGE_MERGE_WAIT pr=<n> head=<sha> reason=final_ci_dispatch_failed|
+# final_ci_wiring_behind|final_ci_release_gate|checks_wait_timeout
+# source=judge outcome=marked|failed|disabled|skipped`.
+rb_judge_mark_final_ci_wait() {
+  local rb_fcw_reason=""
+  [ "${RB_MERGE_STATUS:-}" = "checks_not_ready" ] || return 0
+  [ "${PR_CHECKS_WAIT_OUTCOME:-}" = "timeout" ] || return 0
+  case "${PR_CHECKS_LAST_CI_NAME:-none}" in
+    none|"") return 0 ;;
+  esac
+  case "${PR_CHECKS_LAST_CI_STATE:-}" in
+    success|failure|disabled) return 0 ;;
+  esac
+  [[ "${RB_JUDGED_HEAD_SHA:-}" =~ ^[0-9a-f]{40}$ ]] || return 0
+  declare -F _pr_judge_merge_pending_mark >/dev/null 2>&1 || return 0
+  [ "${RB_JUDGE_MERGE_PENDING_MARKED:-false}" = "true" ] && return 0
+  # Only a branch of REPOSITORY can get a dispatched final CI: the judge sets
+  # PR_FINAL_CI_HEAD_REF_FALLBACK only for such a head. A fork head, an
+  # unread PR, or a refused dispatch (handled by the wait's base update; a
+  # failed update must stay visible) would otherwise be parked by the mark,
+  # with the round cap kept from escalating it.
+  [ -n "${PR_FINAL_CI_HEAD_REF_FALLBACK:-}" ] || return 0
+  case "${PR_FINAL_CI_OUTCOME:-}:${PR_FINAL_CI_REASON:-}" in
+    dispatch_failed:fork_head|dispatch_failed:dispatch_refused) return 0 ;;
+    dispatch_failed:*) rb_fcw_reason="final_ci_dispatch_failed" ;;
+    deferred:ci_wiring_behind) rb_fcw_reason="final_ci_wiring_behind" ;;
+    deferred:release_gate_active) rb_fcw_reason="final_ci_release_gate" ;;
+    *) rb_fcw_reason="checks_wait_timeout" ;;
+  esac
+  RB_JUDGE_MERGE_PENDING_MARKED="true"
+  PR_JUDGE_MERGE_PENDING_OUTCOME=""
+  PR_CHECKS_REPOSITORY="${REPOSITORY}" _pr_judge_merge_pending_mark "${PR_NUMBER}" "${RB_JUDGED_HEAD_SHA}" "${1:-}" "${PR_BASE_FRESHNESS_BASE_SHA:-}" final_ci || true
+  echo "RB_JUDGE_MERGE_WAIT pr=${PR_NUMBER} head=${RB_JUDGED_HEAD_SHA} reason=${rb_fcw_reason} source=judge outcome=${PR_JUDGE_MERGE_PENDING_OUTCOME:-unknown}"
+  return 0
+}
+
+# `rb_judge_head_ref_fallback <pr json>`: prints `.head.ref` of the judge's
+# own PR read only when the head is a branch of REPOSITORY and the ref passes
+# the same validation _pr_ensure_final_ci applies before a dispatch
+# (`^[A-Za-z0-9._/-]+$`, no `..`, no leading `-`), else nothing. A branch
+# that check rejects (e.g. `fix/a+b`) can never get a dispatched final CI, so
+# it must not get the final-CI wait mark either: the mark would keep the
+# round cap from escalating the PR. The judge stores it in
+# PR_FINAL_CI_HEAD_REF_FALLBACK (a plain shell global, not exported), which
+# _pr_ensure_final_ci uses only when its own PR read fails twice (issue
+# #11092). No API call.
+rb_judge_head_ref_fallback() {
+  local rb_hrf_ref=""
+  [ -n "${REPOSITORY:-}" ] || return 0
+  rb_hrf_ref="$(printf '%s' "${1:-}" | jq -r --arg repo "${REPOSITORY}" '
+    if type == "object" and ((.head.repo.full_name // "") == $repo) and ((.head.ref // null) | type) == "string"
+    then .head.ref else "" end' 2>/dev/null | head -n1 || true)"
+  if [[ "${rb_hrf_ref}" =~ ^[A-Za-z0-9._/-]+$ ]] && [[ "${rb_hrf_ref}" != *..* ]] && [[ "${rb_hrf_ref}" != -* ]]; then
+    printf '%s\n' "${rb_hrf_ref}"
+  fi
+  return 0
+}
+# END rb-judge final-CI wait mark (#11092)
+
 case "${RB_ACTION}" in
   merge)
     echo "Judge says merge PR #${PR_NUMBER} as-is."
@@ -4562,6 +4635,14 @@ case "${RB_ACTION}" in
       fi
     done
 
+    # Issue #11092: the head ref from this PR read, for _pr_ensure_final_ci
+    # when its own PR read fails (no extra call).
+    # shellcheck disable=SC2034  # read by _pr_ensure_final_ci (scripts/pr_checks_lib.sh)
+    PR_FINAL_CI_HEAD_REF_FALLBACK="$(rb_judge_head_ref_fallback "${_pr_json:-}")"
+    # Classify a final-CI wait mark only from this run's dispatch result.
+    PR_FINAL_CI_OUTCOME=""
+    PR_FINAL_CI_REASON=""
+
     if [ "${PR_STATE}" = "open" ] && [ "${PR_MERGEABLE}" = "true" ]; then
       if [ "${ENABLE_AUTO_MERGE}" = "true" ]; then
         # NOTE: gh pr merge is intentionally NOT wrapped with gh_retry.
@@ -4597,6 +4678,9 @@ case "${RB_ACTION}" in
           echo "::warning::Review-blocked judge: required check-runs on ${RB_JUDGED_HEAD_SHA:0:7} are ${PR_CHECKS_WAIT_OUTCOME:-unknown}; not enabling auto-merge and withholding ai:ready-to-merge."
           RB_MERGE_STATUS="checks_not_ready"
           [ "${PR_CHECKS_WAIT_OUTCOME:-}" = "failed" ] && RB_MERGE_STATUS="checks_failed"
+          # #11092: a timed-out wait with CI not green leaves a head-bound
+          # final-CI wait mark, so the sweep dispatches final CI, not the judge.
+          rb_judge_mark_final_ci_wait merge || true
           # #10063: a red required check goes to the final-CI repair or a hand-over.
           rb_judge_route_red_checks merge || true
         elif ! rb_judge_merge_open_guard; then
@@ -4729,6 +4813,12 @@ case "${RB_ACTION}" in
       # (#9671): `_pr_meta` and `_guard_pr_meta` are unset by now, and this
       # replaces the old `--jq '.state'` read, so it adds no API call.
       _rb_terminal_pr_json="$(gh_retry _safe_gh_jq "repos/${REPOSITORY}/pulls/${PR_NUMBER}" 2>/dev/null || echo '{}')"
+      # Issue #11092: the head ref for _pr_ensure_final_ci's fallback (no call).
+      # shellcheck disable=SC2034  # read by _pr_ensure_final_ci (scripts/pr_checks_lib.sh)
+      PR_FINAL_CI_HEAD_REF_FALLBACK="$(rb_judge_head_ref_fallback "${_rb_terminal_pr_json:-}")"
+      # Classify a final-CI wait mark only from this run's dispatch result.
+      PR_FINAL_CI_OUTCOME=""
+      PR_FINAL_CI_REASON=""
       PR_STATE="$(printf '%s\n' "${_rb_terminal_pr_json}" | jq -r '.state // ""' 2>/dev/null | grep -xE 'open|closed' || echo "")"
       if [ "${PR_STATE}" = "open" ] && [ "${ENABLE_AUTO_MERGE}" = "true" ]; then
         # Best-effort merge — see note above re: gh_retry.
@@ -4754,6 +4844,9 @@ case "${RB_ACTION}" in
           echo "::warning::Review-blocked judge: required check-runs on ${RB_JUDGED_HEAD_SHA:0:7} are ${PR_CHECKS_WAIT_OUTCOME:-unknown}; not enabling the terminal auto-merge and withholding ai:ready-to-merge."
           RB_MERGE_STATUS="checks_not_ready"
           [ "${PR_CHECKS_WAIT_OUTCOME:-}" = "failed" ] && RB_MERGE_STATUS="checks_failed"
+          # #11092: a timed-out wait with CI not green leaves a head-bound
+          # final-CI wait mark, so the sweep dispatches final CI, not the judge.
+          rb_judge_mark_final_ci_wait terminal || true
           # #10063: a red required check goes to the final-CI repair or a hand-over.
           rb_judge_route_red_checks terminal || true
         elif ! rb_judge_merge_open_guard; then

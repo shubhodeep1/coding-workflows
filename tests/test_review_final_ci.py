@@ -3012,3 +3012,181 @@ def test_delta_own_handback_that_cannot_post_its_marker_dispatches_the_full_run(
 	assert f"REVIEW_FINAL_CI_FAILED pr=7 head={SHA} outcome={outcome}" in result.stdout, out
 	assert f"REVIEW_FINAL_CI_FAILED pr=7 head={SHA} outcome=full_suite_dispatched workflow=ci.yml" in result.stdout, out
 	assert [call[2] for call in _dispatches(calls)] == ["ci.yml"]
+
+
+# ---------------------------------------------------------------------------
+# Issue #11092: the review-blocked judge's merge wait never got final CI.
+# The wait passes its all-workflows runs listing as `PR_FINAL_CI_RUNS_JSON=...
+# _pr_ensure_final_ci`; bash exports that prefix to every program the helper
+# starts, and a listing over Linux's 128 KiB per-string limit made every jq
+# and gh fail (E2BIG): `read_failed`, then `head_ref_unavailable`.
+
+
+def _big_listing(tmp_path: Path) -> Path:
+	pad = "x" * 2500
+	runs = [{"path": ".github/workflows/internal-review.yml", "head_sha": SHA, "status": "completed",
+		"conclusion": "success", "display_title": f"review {n}", "padding": pad} for n in range(100)]
+	listing = tmp_path / "listing.json"
+	listing.write_text(json.dumps({"workflow_runs": runs}), encoding="utf-8")
+	assert listing.stat().st_size > 200_000
+	return listing
+
+
+def test_large_caller_listing_no_longer_breaks_the_helper(fake_gh, tmp_path: Path) -> None:
+	listing = _big_listing(tmp_path)
+	# The value is set inside the script: an environment string this large
+	# could not even start bash.
+	script = LIB_PRELUDE + (f'big="$(cat "{listing}")"\n'
+		f'PR_FINAL_CI_RUNS_JSON="${{big}}" PR_FINAL_CI_WIRING_SKIP=true _pr_ensure_final_ci "{REPO}" 7 "{SHA}" ""\n'
+		'echo "rc=$? outcome=${PR_FINAL_CI_OUTCOME}"')
+	fixtures = {f"repos/{REPO}/pulls/7": {"body": {"head": {"ref": "ai/issue-7", "repo": {"full_name": REPO}}}}}
+	result, calls = fake_gh(script, fixtures, {"REVIEW_FINAL_CI_WORKFLOW": "ci.yml"})
+	out = result.stdout + result.stderr
+	assert "outcome=read_failed" not in out, out
+	assert "head_ref_unavailable" not in out, out
+	assert "outcome=dispatched reason=no_run" in result.stdout, out
+	assert [d[6] for d in _dispatches(calls)] == ["ai/issue-7"]
+	# The caller's listing was used: no ci.yml runs read.
+	assert not any("actions/workflows/ci.yml/runs" in " ".join(call) for call in calls)
+
+
+@pytest.mark.parametrize("fixture, env, expected", [
+	({RUNS_KEY: {"rc": 1}}, {}, "detail=runs_json_empty source=own_read bytes=0"),
+	({RUNS_KEY: {"raw": "not json"}}, {}, "detail=runs_json_unparseable source=own_read bytes=8"),
+	({}, {"PR_FINAL_CI_RUNS_JSON": '{"x":1}'}, "detail=runs_json_unparseable source=caller_listing bytes=7"),
+])
+def test_read_failure_names_the_failed_read(fake_gh, fixture: dict, env: dict, expected: str) -> None:
+	result, calls = _ensure(fake_gh, fixture, env={"PR_FINAL_CI_WIRING_SKIP": "true", **env})
+	assert f"REVIEW_FINAL_CI pr=7 head={SHA} outcome=read_failed action=dispatch {expected}" in result.stdout, result.stdout
+	assert len(_dispatches(calls)) == 1
+
+
+def _pull_reads(calls: list[list[str]]) -> int:
+	return sum(1 for call in calls if call[:1] == ["api"] and f"repos/{REPO}/pulls/7" in call)
+
+
+def test_failed_pr_read_is_retried_once_then_uses_the_caller_fallback(fake_gh) -> None:
+	fixtures = {RUNS_KEY: {"body": {"workflow_runs": []}}, f"repos/{REPO}/pulls/7": {"rc": 1}}
+	result, calls = _ensure(fake_gh, fixtures, ref="",
+		env={"PR_FINAL_CI_WIRING_SKIP": "true", "PR_FINAL_CI_HEAD_REF_FALLBACK": "ai/issue-1"})
+	out = result.stdout + result.stderr
+	assert f"REVIEW_FINAL_CI pr=7 head={SHA} outcome=ref_fallback source=caller detail=pr_read_empty" in result.stdout, out
+	assert "outcome=dispatched" in result.stdout, out
+	assert [d[6] for d in _dispatches(calls)] == ["ai/issue-1"]
+	# The first read plus exactly one retry.
+	assert _pull_reads(calls) == 2
+
+
+def test_same_repo_pr_read_without_a_head_ref_uses_the_caller_fallback(fake_gh) -> None:
+	fixtures = {RUNS_KEY: {"body": {"workflow_runs": []}},
+		f"repos/{REPO}/pulls/7": {"body": {"head": {"repo": {"full_name": REPO}}}}}
+	result, calls = _ensure(fake_gh, fixtures, ref="",
+		env={"PR_FINAL_CI_WIRING_SKIP": "true", "PR_FINAL_CI_HEAD_REF_FALLBACK": "ai/issue-1"})
+	out = result.stdout + result.stderr
+	assert f"REVIEW_FINAL_CI pr=7 head={SHA} outcome=ref_fallback source=caller detail=head_ref_missing" in result.stdout, out
+	assert [d[6] for d in _dispatches(calls)] == ["ai/issue-1"]
+	assert _pull_reads(calls) == 2
+
+
+def test_a_successful_pr_read_makes_no_retry(fake_gh) -> None:
+	fixtures = {RUNS_KEY: {"body": {"workflow_runs": []}},
+		f"repos/{REPO}/pulls/7": {"body": {"head": {"ref": "claude/x", "repo": {"full_name": REPO}}}}}
+	result, calls = _ensure(fake_gh, fixtures, ref="",
+		env={"PR_FINAL_CI_WIRING_SKIP": "true", "PR_FINAL_CI_HEAD_REF_FALLBACK": "ai/issue-1"})
+	assert "outcome=ref_fallback" not in result.stdout
+	assert [d[6] for d in _dispatches(calls)] == ["claude/x"]
+	assert _pull_reads(calls) == 1
+
+
+@pytest.mark.parametrize("fallback, pulls, detail", [
+	("", {"rc": 1}, "pr_read_empty"),
+	("--upload-pack=x", {"rc": 1}, "pr_read_empty"),
+	("a/../b", {"raw": "garbage"}, "pr_read_unparseable"),
+	("", {"body": {"head": {}}}, "head_ref_missing"),
+])
+def test_unusable_fallback_ends_head_ref_unavailable_with_the_detail(fake_gh, fallback: str, pulls: dict, detail: str) -> None:
+	fixtures = {RUNS_KEY: {"body": {"workflow_runs": []}}, f"repos/{REPO}/pulls/7": pulls}
+	result, calls = _ensure(fake_gh, fixtures, ref="",
+		env={"PR_FINAL_CI_WIRING_SKIP": "true", "PR_FINAL_CI_HEAD_REF_FALLBACK": fallback})
+	assert f"outcome=dispatch_failed reason=head_ref_unavailable detail={detail}" in result.stdout, result.stdout
+	assert "outcome=ref_fallback" not in result.stdout
+	assert _dispatches(calls) == []
+	# A read with no object or no head ref is retried exactly once.
+	assert _pull_reads(calls) == 2
+
+
+def test_fallback_never_overrides_a_fork_head(fake_gh) -> None:
+	fixtures = {RUNS_KEY: {"body": {"workflow_runs": []}},
+		f"repos/{REPO}/pulls/7": {"body": {"head": {"repo": {"full_name": "someone/fork"}}}}}
+	result, calls = _ensure(fake_gh, fixtures, ref="", env={"PR_FINAL_CI_HEAD_REF_FALLBACK": "ai/issue-1"})
+	assert "outcome=dispatch_failed reason=fork_head" in result.stdout
+	assert _dispatches(calls) == []
+	# The reason is recorded so the judge does not mark a fork head as
+	# waiting for final CI (rb_judge_mark_final_ci_wait).
+	script = LIB_PRELUDE + f'_pr_ensure_final_ci "{REPO}" 7 "{SHA}" ""; echo "reason=${{PR_FINAL_CI_REASON}}"'
+	result, _ = fake_gh(script, fixtures, {"REVIEW_FINAL_CI_WORKFLOW": "ci.yml"})
+	assert "reason=fork_head" in result.stdout, result.stdout
+
+
+def test_unsafe_caller_ref_names_the_detail(fake_gh) -> None:
+	result, calls = _ensure(fake_gh, {RUNS_KEY: {"body": {"workflow_runs": []}}}, ref="a/../b")
+	assert "outcome=dispatch_failed reason=head_ref_unavailable detail=caller_ref_invalid" in result.stdout
+	assert _dispatches(calls) == []
+
+
+JUDGE_FINAL_CI_DESC = "Review-blocked judge decided merge; waiting for final CI"
+
+
+def test_sweep_ensures_final_ci_for_a_judge_final_ci_wait_head(fake_gh, tmp_path: Path) -> None:
+	shas = {n: f"{n:040x}" for n in range(1, 5)}
+	snapshot = [
+		# Judge decided merge and waits for final CI: ensured.
+		{"number": 1, "head_ref": "ai/issue-1", "head_sha": shas[1], "head_gate_state": "absent",
+			"judge_merge_pending_state": "success", "judge_merge_pending_reason": "final_ci"},
+		# A lease-wait mark alone does not make the head approved here.
+		{"number": 2, "head_ref": "ai/issue-2", "head_sha": shas[2], "head_gate_state": "pending",
+			"judge_merge_pending_state": "success", "judge_merge_pending_reason": "lease"},
+		# Unknown gate: the one status read sees the judge's final-CI mark.
+		{"number": 3, "head_ref": "ai/issue-3", "head_sha": shas[3]},
+		# Unknown gate, the mark says lease: not success.
+		{"number": 4, "head_ref": "ai/issue-4", "head_sha": shas[4]},
+	]
+	fixtures = {
+		f"repos/{REPO}/actions/workflows/ci.yml/runs?per_page=100": {"body": {"workflow_runs": []}},
+		f"repos/{REPO}/commits/{shas[3]}/status": {"body": {"statuses": [
+			{"context": "ai-review/head-gate", "state": "pending"},
+			{"context": "ai-review/judge-merge-pending", "state": "success", "description": JUDGE_FINAL_CI_DESC}]}},
+		f"repos/{REPO}/commits/{shas[4]}/status": {"body": {"statuses": [
+			{"context": "ai-review/judge-merge-pending", "state": "success",
+				"description": "Review-blocked judge decided merge; waiting for the merge lease"}]}},
+		"/actions/workflows/ci.yml/runs?head_sha=": {"body": {"workflow_runs": []}},
+	}
+	result, calls = _sweep(fake_gh, tmp_path, snapshot, fixtures, {"PR_FINAL_CI_WIRING_SKIP": "true"})
+	out = result.stdout + result.stderr
+	assert "candidates=4 checked=3 gate_not_success=2 ensured=2" in result.stdout, out
+	assert sorted(d[d.index("-f") + 1] for d in _dispatches(calls)) == ["pr_number=1", "pr_number=3"]
+
+
+def test_sweep_retries_a_wiring_behind_hold_on_the_next_tick(fake_gh, tmp_path: Path) -> None:
+	helpers = tmp_path / "helpers"
+	helpers.mkdir()
+	(helpers / "gh_helpers.sh").write_text(f'source "{SCRIPTS}/gh_helpers.sh"\n', encoding="utf-8")
+	(helpers / "pr_checks_lib.sh").write_text(
+		f'source "{SCRIPTS}/pr_checks_lib.sh"\n'
+		'_pr_final_ci_wiring_enabled() { return 0; }\n'
+		'_pr_final_ci_wiring_behind_update() { echo "WIRING_STUB pr=$1 head=$2"; PR_FINAL_CI_WIRING_OUTCOME=held; return 0; }\n',
+		encoding="utf-8")
+	snapshot = [{"number": 1, "head_ref": "ai/issue-1", "head_sha": SHA, "head_gate_state": "absent",
+		"judge_merge_pending_state": "success", "judge_merge_pending_reason": "final_ci"}]
+	fixtures = {
+		f"repos/{REPO}/actions/workflows/ci.yml/runs?per_page=100": {"body": {"workflow_runs": []}},
+		"/actions/workflows/ci.yml/runs?head_sha=": {"body": {"workflow_runs": []}},
+		f"repos/{REPO}/pulls/1": {"body": {"base": {"ref": "main"}, "head": {"ref": "ai/issue-1", "repo": {"full_name": REPO}}}},
+	}
+	env = {"FINAL_CI_SWEEP_HELPERS_DIR": str(helpers), "FINAL_CI_SWEEP_BASE_SYNC_ENABLED": "false"}
+	for _ in range(2):
+		result, calls = _sweep(fake_gh, tmp_path, snapshot, fixtures, env)
+		out = result.stdout + result.stderr
+		assert f"WIRING_STUB pr=1 head={SHA}" in result.stdout, out
+		assert f"REVIEW_FINAL_CI pr=1 head={SHA} outcome=deferred reason=ci_wiring_behind" in result.stdout, out
+		assert _dispatches(calls) == []

@@ -94,6 +94,20 @@ from the same open-issue list (it also needs `title` and `id`):
     `findings_parent_merged`). PR closed unmerged at least --grace-minutes ago:
     `close_not_planned` (rule `findings_parent_closed`). `ai:engine-claude` is
     the re-route latch (`already_rerouted`).
+    Issue #11010: a merged parent whose base branch (`base_ref`) is not the
+    repository's default branch (`default_branch`) and still exists
+    (`base_ref_exists` true) is skipped as `parent_on_project_branch`: its
+    code is on an orchestrator project branch, not yet on the default branch
+    planning reads. The poller reads the three fields in the same aliased
+    parent query; when any is missing, or the base branch was deleted (the
+    project's final squash merge deletes it), the reroute above applies.
+    Whether the base branch still exists stands in for "the parent's merge
+    commit is on the default branch": the final merge is a squash, so the
+    sub-PR's merge commit never becomes reachable from the default branch
+    and a reachability check would skip forever. Two known gaps: a project
+    branch left alive after its final merge (branch deletion failed) keeps
+    its findings issues skipped until the branch is deleted, and a branch
+    deleted without landing (abandoned project) reroutes as before #11010.
   - heals: an `ai:workflow-heal` issue in `ai:awaiting-approval` or
     `ai:blocked` is `close_duplicate` (rule `heal_superseded`) when a newer
     open pipeline heal has the same fingerprint (`match=fingerprint`), else the
@@ -442,6 +456,14 @@ def sweep_select(
 			continue
 		state = str(info.get("state", "")).upper()
 		if state == "MERGED" or info.get("merged") is True:
+			base_ref = info.get("base_ref")
+			default_branch = info.get("default_branch")
+			if isinstance(base_ref, str) and isinstance(default_branch, str) and base_ref and default_branch \
+				and base_ref != default_branch and info.get("base_ref_exists") is True:
+				# Issue #11010: merged into a live project branch, not into the
+				# default branch the rerouted plan reads; wait for the project.
+				skip(number, "findings_parent_merged", "parent_on_project_branch")
+				continue
 			merged_at = _time(info.get("merged_at")) or _time(info.get("closed_at"))
 			if merged_at is None or now - merged_at < merged_age:
 				skip(number, "findings_parent_merged", "merged_recently")

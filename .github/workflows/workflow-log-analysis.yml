@@ -38,6 +38,11 @@ on:
         required: false
         default: "false"
         type: string
+      web_egress_review:
+        description: "Run the daily web egress allowlist review (Refs #10805 P5) in this dispatch's collect-logs job. true runs it, dry_run only logs and uploads the report; it always runs on the 06:00 UTC schedule."
+        required: false
+        default: "false"
+        type: string
       alert_msg_level:
         description: Override the Telegram alert threshold for this run. Set to SILENT when dispatched from the test-and-mark-stable smoke gate to avoid drowning the gate's combined notification in per-job alerts.
         required: false
@@ -53,6 +58,8 @@ env:
   # `core` install profile, which has no orchestrate-poll wrapper to resume
   # waiting work; repo variable CLAUDE_POOL_CAPACITY_WAIT_ENABLED=false rolls back.
   CLAUDE_POOL_CAPACITY_WAIT_ENABLED: ${{ vars.CLAUDE_POOL_CAPACITY_WAIT_ENABLED || (vars.WORKFLOW_PROFILE == 'core' && 'false') || 'true' }}
+  # Agent web fetch (Refs #10805, P2): WebFetch through the host web-broker for non-security Claude roles; false turns it off.
+  WEB_EGRESS_FETCH_ENABLED: ${{ vars.WEB_EGRESS_FETCH_ENABLED || 'true' }}
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
   UNATTENDED_PHASE: workflow_log_analysis
   EVENTS_JSONL_ENABLED: ${{ vars.EVENTS_JSONL_ENABLED || 'false' }}
@@ -98,7 +105,9 @@ jobs:
     # for engine setup and about 10 for delivery and Telegram, plus headroom.
     # The audit runs as steps of this job, the only job the 06:00 event runs,
     # so the event still takes one runner (§26).
-    timeout-minutes: 100
+    # +5 for the web egress review, Refs #10805 P5 (issue #11083): its
+    # steps also run in this job, so the 06:00 event still takes one runner.
+    timeout-minutes: 105
     permissions:
       contents: read
       actions: read
@@ -705,6 +714,70 @@ jobs:
           path: ${{ runner.temp }}/issue-pr-audit-tg-day
           key: issue-pr-audit-tg-${{ steps.issue_pr_audit_collect.outputs.day }}
 
+      # --- Daily web egress allowlist review (Refs #10805 P5, issue #11083) ---
+      # Folded into this job (§26): no new job. Bodies are one-line calls of
+      # scripts/web_egress_allowlist_review.py (§24); dispatch inputs appear
+      # only in if: expressions and a constant-valued env expression. Secrets
+      # are step-scoped: GH_PAT in review and deliver only, Telegram secrets
+      # in the Telegram step only. Additions reach the default branch through
+      # a PR (scripts/workflow_log_analysis_deliver_report.sh).
+      - name: Web egress allowlist review
+        id: web_egress_review
+        if: ${{ !cancelled() && (github.event.schedule == '0 6 * * *' || github.event.inputs.web_egress_review == 'true' || github.event.inputs.web_egress_review == 'dry_run') }}
+        timeout-minutes: 20
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+          WEB_EGRESS_AUTO_ALLOWLIST_ENABLED: ${{ vars.WEB_EGRESS_AUTO_ALLOWLIST_ENABLED || 'true' }}
+          WEB_EGRESS_REVIEW_DRY_RUN: ${{ github.event.inputs.web_egress_review == 'dry_run' && 'true' || 'false' }}
+          WEB_EGRESS_AUTO_MIN_RUNS: ${{ vars.WEB_EGRESS_AUTO_MIN_RUNS || '2' }}
+          WEB_EGRESS_AUTO_MIN_REPOS: ${{ vars.WEB_EGRESS_AUTO_MIN_REPOS || '1' }}
+          WEB_EGRESS_AUTO_MIN_SUBJECTS: ${{ vars.WEB_EGRESS_AUTO_MIN_SUBJECTS || '1' }}
+          WEB_EGRESS_AUTO_MIN_DAYS: ${{ vars.WEB_EGRESS_AUTO_MIN_DAYS || '1' }}
+          WEB_EGRESS_AUTO_MAX_PER_DAY: ${{ vars.WEB_EGRESS_AUTO_MAX_PER_DAY || '3' }}
+          WEB_EGRESS_TRANCO_MAX_RANK: ${{ vars.WEB_EGRESS_TRANCO_MAX_RANK || '100000' }}
+          WEB_EGRESS_MIN_DOMAIN_AGE_DAYS: ${{ vars.WEB_EGRESS_MIN_DOMAIN_AGE_DAYS || '365' }}
+          WEB_EGRESS_PROBATION_EXPIRY_DAYS: ${{ vars.WEB_EGRESS_PROBATION_EXPIRY_DAYS || '90' }}
+          WEB_EGRESS_REVIEW_MAX_ARTIFACTS: ${{ vars.WEB_EGRESS_REVIEW_MAX_ARTIFACTS || '300' }}
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: python3 -B scripts/web_egress_allowlist_review.py review
+
+      - name: Deliver web egress allowlist review
+        id: web_egress_review_deliver
+        if: ${{ !cancelled() && (github.event.schedule == '0 6 * * *' || github.event.inputs.web_egress_review == 'true' || github.event.inputs.web_egress_review == 'dry_run') && steps.web_egress_review.outputs.changed == 'true' }}
+        timeout-minutes: 10
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+          REPORT_PUSH_TOKEN: ${{ secrets.GH_PAT }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch || '' }}
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: python3 -B scripts/web_egress_allowlist_review.py deliver
+
+      - name: Upload web egress review report
+        if: ${{ !cancelled() && (github.event.schedule == '0 6 * * *' || github.event.inputs.web_egress_review == 'true' || github.event.inputs.web_egress_review == 'dry_run') && steps.web_egress_review.outputs.report_path != '' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v6
+        with:
+          name: web-egress-review-report
+          path: ${{ steps.web_egress_review.outputs.report_path }}
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Send web egress review Telegram alert
+        if: ${{ !cancelled() && (github.event.schedule == '0 6 * * *' || github.event.inputs.web_egress_review == 'true' || github.event.inputs.web_egress_review == 'dry_run') && (steps.web_egress_review.outputs.alert == 'true' || steps.web_egress_review_deliver.outputs.alert == 'true') }}
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          TG_BOT_SECRET: ${{ secrets.TG_BOT_SECRET }}
+          TG_ADMIN_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID }}
+          WEB_EGRESS_REVIEW_PR_URL: ${{ steps.web_egress_review_deliver.outputs.pr_url || '' }}
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: python3 -B scripts/web_egress_allowlist_review.py telegram
+
+      - name: Upload web egress records
+        if: always()
+        continue-on-error: true
+        uses: ./.github/actions/upload-web-egress-records
+
   weekly-retro:
     needs: collect-logs
     if: ${{ github.event_name == 'schedule' && (vars.WORKFLOW_RETRO_ENABLED || 'true') == 'true' && github.event.schedule == (vars.WORKFLOW_RETRO_CRON || '0 9 * * 1') }}
@@ -1286,6 +1359,11 @@ jobs:
           MSG+=$'\n'
           MSG+="Run: ${RUN_URL}"
           tg_send_msg "${MSG}" "${ALERT_LEVEL}" >/dev/null
+
+      - name: Upload web egress records
+        if: always()
+        continue-on-error: true
+        uses: ./.github/actions/upload-web-egress-records
 
   analyze-commit-notify:
     needs: collect-logs
@@ -2678,6 +2756,11 @@ jobs:
           fi
           tg_send_msg "${MSG}" "${ALERT_LEVEL}" >/dev/null
 
+      - name: Upload web egress records
+        if: always()
+        continue-on-error: true
+        uses: ./.github/actions/upload-web-egress-records
+
   deep-audit:
     needs: analyze-commit-notify
     # Runs only when the report is on the target branch: a report still in
@@ -3350,6 +3433,11 @@ jobs:
           MSG+=$'\n'
           MSG+="Run: ${RUN_URL}"
           tg_send_msg "${MSG}" "${ALERT_LEVEL}" >/dev/null
+
+      - name: Upload web egress records
+        if: always()
+        continue-on-error: true
+        uses: ./.github/actions/upload-web-egress-records
 
   api-redundancy:
     needs: [analyze-commit-notify, deep-audit]
@@ -4049,6 +4137,11 @@ jobs:
           MSG+=$'\n'
           MSG+="Run: ${RUN_URL}"
           tg_send_msg "${MSG}" "${ALERT_LEVEL}" >/dev/null
+
+      - name: Upload web egress records
+        if: always()
+        continue-on-error: true
+        uses: ./.github/actions/upload-web-egress-records
 
   # Issue #8963: the default branch requires the `lint` and
   # `ai-review/head-gate` checks and has no bypass actors, so the report
