@@ -55,7 +55,19 @@ Inputs:
                           `<!-- auto-heal-remediation:v1` marker and every
                           staged path is a doc, test, fragment or DB contract
                           path; exit 0 otherwise, including an unreadable body
-                          or an empty path list (fail open).
+                          or an empty path list (fail open). The record's
+                          `final_attempt` is true when the body also has the
+                          `## Final automated attempt` heading on an unfenced
+                          line (#11288).
+  --remediation-final-attempt-source --issue-body-file PATH
+                          --issue-meta-file PATH --pipeline-login LOGIN
+                          --issue-number NUMBER
+                          Final-attempt hand-off check (#11288). Prints one
+                          JSON line {outcome: act|refuse, reason,
+                          source_issue} and always exits 0; `act` needs a
+                          final-attempt remediation authored by the pipeline
+                          login with exactly one `source_issue=<n>` in its
+                          unfenced marker. Unreadable files refuse.
   --check-automation-paths --automation-grant-file PATH --staged-file PATH
                           --allow-workflow-edits VALUE --issue-number NUMBER
                           Verify staged automation paths against the snapshot.
@@ -765,10 +777,10 @@ _REMEDIATION_FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 _REMEDIATION_NON_CODE_DIRS = ("tests/", "docs/", "changelog.d/", "agents.d/", "db/contracts/")
 
 
-def is_auto_heal_remediation_body(issue_body: object) -> bool:
-	"""True when an unfenced line of the body opens with the remediation marker."""
+def _iter_remediation_unfenced_lines(issue_body: object):
+	"""Yield every body line outside a ``` / ~~~ fenced block (leading BOM stripped)."""
 	if not isinstance(issue_body, str):
-		return False
+		return
 	fence = ""
 	for line in issue_body.lstrip("\ufeff").splitlines():
 		opener = _REMEDIATION_FENCE_RE.match(line)
@@ -781,9 +793,68 @@ def is_auto_heal_remediation_body(issue_body: object) -> bool:
 		if opener:
 			fence = opener.group(1)
 			continue
+		yield line
+
+
+def is_auto_heal_remediation_body(issue_body: object) -> bool:
+	"""True when an unfenced line of the body opens with the remediation marker."""
+	return any(_REMEDIATION_MARKER_LINE_RE.match(line) for line in _iter_remediation_unfenced_lines(issue_body))
+
+
+# Final automated attempt (#11288). The consumer's monitor adds a
+# `## Final automated attempt` section to the last remediation it files for an
+# alert, telling the editor it may end with "no cause in code". The heading
+# counts only as an ATX level-2 heading on an unfenced line (up to 3 leading
+# spaces, case-sensitive), in a body that is a remediation. A quoted, indented
+# code, backticked or fenced copy, or another heading level, does not count.
+_REMEDIATION_FINAL_ATTEMPT_RE = re.compile(r"^ {0,3}## Final automated attempt[ \t]*#*[ \t]*$")
+# `source_issue=<n>` inside the remediation marker line, same repository only.
+_REMEDIATION_SOURCE_ISSUE_RE = re.compile(r"(?:^|\s)source_issue=([1-9][0-9]{0,9})(?=\s|-->|$)")
+
+
+def is_auto_heal_final_attempt_body(issue_body: object) -> bool:
+	"""True when a remediation body carries the final-attempt heading on an unfenced line."""
+	if not is_auto_heal_remediation_body(issue_body):
+		return False
+	return any(_REMEDIATION_FINAL_ATTEMPT_RE.match(line) for line in _iter_remediation_unfenced_lines(issue_body))
+
+
+def remediation_final_attempt_source(issue_body: object, issue_meta: object, pipeline_login: object,
+	issue_number: object) -> dict:
+	"""Decide whether a final-attempt remediation may hand off to its source issue.
+
+	Returns ``{"outcome": "act"|"refuse", "reason": <token>, "source_issue":
+	int|None}``. Fails closed, checked in order: ``not_final_attempt``,
+	``meta_unreadable``, ``issue_mismatch``, ``untrusted_author`` (the same
+	author check as auto_heal_companions_allowed), ``no_source_issue``,
+	``ambiguous_source_issue``, ``self_reference``; otherwise ``act`` with
+	reason ``trusted``. ``source_issue=`` is read only from unfenced marker
+	lines.
+	"""
+	def refuse(reason: str) -> dict:
+		return {"outcome": "refuse", "reason": reason, "source_issue": None}
+
+	if not is_auto_heal_final_attempt_body(issue_body):
+		return refuse("not_final_attempt")
+	if not isinstance(issue_meta, dict):
+		return refuse("meta_unreadable")
+	number = str(issue_number).strip() if isinstance(issue_number, (str, int)) and not isinstance(issue_number, bool) else ""
+	if not re.fullmatch(r"[1-9][0-9]*", number) or str(issue_meta.get("number")) != number:
+		return refuse("issue_mismatch")
+	if not auto_heal_companions_allowed(issue_body, _issue_meta_author_login(issue_meta), pipeline_login):
+		return refuse("untrusted_author")
+	sources = set()
+	for line in _iter_remediation_unfenced_lines(issue_body):
 		if _REMEDIATION_MARKER_LINE_RE.match(line):
-			return True
-	return False
+			sources.update(int(value) for value in _REMEDIATION_SOURCE_ISSUE_RE.findall(line))
+	if not sources:
+		return refuse("no_source_issue")
+	if len(sources) > 1:
+		return refuse("ambiguous_source_issue")
+	source = sources.pop()
+	if str(source) == number:
+		return refuse("self_reference")
+	return {"outcome": "act", "reason": "trusted", "source_issue": source}
 
 
 def is_remediation_non_code_path(path: object) -> bool:
@@ -810,17 +881,22 @@ def evaluate_remediation_no_code(issue_body: object, staged_paths: object) -> di
 	"paths": [...]}``. ``block`` (reason ``no_code_change``) needs the marker
 	at the start of an unfenced body line, at least one staged path, and every staged path
 	non-code. Every other case allows: ``not_remediation``, ``no_paths``,
-	``code_changed``.
+	``code_changed``. Every record also carries ``final_attempt``
+	(is_auto_heal_final_attempt_body, #11288).
 	"""
 	paths = [normalize_path(p) for p in staged_paths if isinstance(p, str) and p.strip()] \
 		if isinstance(staged_paths, list) else []
+	final_attempt = is_auto_heal_final_attempt_body(issue_body)
 	if not is_auto_heal_remediation_body(issue_body):
-		return {"outcome": "allow", "reason": "not_remediation", "count": len(paths), "paths": []}
+		return {"outcome": "allow", "reason": "not_remediation", "count": len(paths), "paths": [],
+			"final_attempt": final_attempt}
 	if not paths:
-		return {"outcome": "allow", "reason": "no_paths", "count": 0, "paths": []}
+		return {"outcome": "allow", "reason": "no_paths", "count": 0, "paths": [], "final_attempt": final_attempt}
 	if not all(is_remediation_non_code_path(p) for p in paths):
-		return {"outcome": "allow", "reason": "code_changed", "count": len(paths), "paths": []}
-	return {"outcome": "block", "reason": "no_code_change", "count": len(paths), "paths": paths}
+		return {"outcome": "allow", "reason": "code_changed", "count": len(paths), "paths": [],
+			"final_attempt": final_attempt}
+	return {"outcome": "block", "reason": "no_code_change", "count": len(paths), "paths": paths,
+		"final_attempt": final_attempt}
 
 
 def _issue_meta_author_login(meta: object) -> str:
@@ -2654,6 +2730,8 @@ def main(argv: list[str] | None = None) -> int:
 	parser.add_argument("--check-automation-paths", action="store_true")
 	parser.add_argument("--remediation-no-code-check", action="store_true",
 		help="Auto-heal remediation no-code guard: exit 40 when a remediation issue's staged paths are all non-code")
+	parser.add_argument("--remediation-final-attempt-source", action="store_true",
+		help="#11288: print whether a final-attempt remediation may hand off to its trusted source issue; always exit 0")
 	parser.add_argument("--automation-grant-file", default="")
 	parser.add_argument("--allow-workflow-edits", default="false")
 	parser.add_argument("--issue-number", default="")
@@ -2702,6 +2780,20 @@ def main(argv: list[str] | None = None) -> int:
 			_read_staged(args.staged_file) if args.staged_file else [])
 		sys.stdout.write(json.dumps(record) + "\n")
 		return EXIT_REMEDIATION_NO_CODE if record["outcome"] == "block" else EXIT_IN_SCOPE
+	if args.remediation_final_attempt_source:
+		# Fail closed: an unreadable body or metadata file refuses.
+		try:
+			issue_meta = json.loads(_read_text_file(args.issue_meta_file)) if args.issue_meta_file else None
+		except ValueError:
+			issue_meta = None
+		try:
+			record = remediation_final_attempt_source(
+				_read_text_file(args.issue_body_file) if args.issue_body_file else "",
+				issue_meta, args.pipeline_login, args.issue_number)
+		except Exception:  # noqa: BLE001 - every error refuses
+			record = {"outcome": "refuse", "reason": "helper_error", "source_issue": None}
+		sys.stdout.write(json.dumps(record) + "\n")
+		return EXIT_IN_SCOPE
 	if args.heal_test_only_check:
 		record, code = run_heal_test_only_check(args.plan_file, args.heal_scope_file, args.flag_enabled,
 			args.issue_number, args.plan_comment_id)
