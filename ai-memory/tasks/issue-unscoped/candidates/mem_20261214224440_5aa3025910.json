@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Issue #11296 states \"Done condition and rollback: as the plan lists them for Phase 7. Quote both in the PR body.\" The plan (docs/plans/issue-pr-audit-act-and-operator-steps-plan.md, Phase 7) lists: \"Done when: with act result files present the message starts with the section; with none it is byte-identical to today's; a day with no blocked items but a non-empty section sends; a second run the same UTC day does not.\" and \"Rollback: revert.\"\n  expected_change_site: The PR description (body) of this pull request.\n  confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  EVIDENCE: The PR body has the pre-push test gate summary, an Acceptance table of test targets and statuses, and a \"Post-merge: none ...\" line, but quotes neither the Phase 7 \"Done when\" sentence nor \"Rollback: revert.\", the rollback text appears only in agents.d/11296-issue-pr-audit-needs-your-action.md, which is not the PR body, the previous autofix run deferred this because the editor cannot edit the PR body and the body is still unchanged, the code itself meets every clause of the done condition (`load_act_results` returns None without act files, `telegram_decision` takes `section_entries`, the `already_sent_today` check runs first), so the gap is documentation-only (SEVERITY: NIT per both reviewers)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- TASK_GAP\n  Requirement: Issue #11296 says \"Done condition and rollback: as the plan lists them for Phase 7. Quote both in the PR body.\" For Phase 7, docs/plans/issue-pr-audit-act-and-operator-steps-plan.md gives \"Done when: with act result files present the message starts with the section; with none it is byte-identical to today's; a day with no blocked items but a non-empty section sends; a second run the same UTC day does not.\" and \"Rollback: revert.\"\n  Expected change site: The PR description (body) of this pull request.\n  Evidence of absence: The PR body has the pre-push test gate summary, the Acceptance table and the \"Post-merge: none ...\" line, but quotes neither the Phase 7 \"Done when\" sentence nor \"Rollback: revert.\". The rollback text appears only in agents.d/11296-issue-pr-audit-needs-your-action.md. The previous autofix run deferred this because the editor cannot edit the PR body. The code meets every clause of the done condition, so only documentation is missing.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n- All other categories: NONE. Notes: the `_prepend_needs_action` split (scripts/issue_pr_audit.py:2604-2621) uses the same budget logic as `_render_telegram_blocked` (scripts/issue_pr_audit.py:2664-2678), so each part is \u2264 `TG_PART_LIMIT`. Parts produced with `act=None` return early (line 2630-2631). The `bool` exclusion in `leak_needs` matches `load_act_results`. The new kwargs (`act=None`, `section_entries=0`) are backward-compatible. No workflow YAML or env changes. HARDENING_RISK_SCORE: 0.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- TASK_GAP\n  Requirement: Issue #11296 states \"Done condition and rollback: as the plan lists them for Phase 7. Quote both in the PR body.\" The plan (docs/plans/issue-pr-audit-act-and-operator-steps-plan.md, Phase 7) lists: \"Done when: with act result files present the message starts with the section; with none it is byte-identical to today's; a day with no blocked items but a non-empty section sends; a second run the same UTC day does not.\" and \"Rollback: revert.\"\n  Expected change site: The pull request description (body) of this PR.\n  Evidence of absence: The PR body contains the pre-push test gate summary, the acceptance table and the \"Post-merge: none\" line, but no quotation of the Phase 7 \"Done when\" text and no \"Rollback: revert.\" line. The rollback appears only in agents.d/11296-issue-pr-audit-needs-your-action.md. The previous autofix run deferred this item, and the body has not changed since.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n- All other categories: NONE. Notes: `_prepend_needs_action` (scripts/issue_pr_audit.py:2595-2621) bounds every part with `[:TG_PART_LIMIT]` and uses the same 12-character marker budget as `_render_telegram_blocked` (line 2664). The bool guard in `cmd_validate_private` (line 2862) matches `load_act_results`. The `section_entries` kwarg defaults to 0 (caller at line 574-579). The regression test `test_telegram_split_needs_action_parts_are_marked` is correct. Summary: no new defects. The PR-body task gap is still open (editor-deferred).\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "014bfeccb5b033c8b34f81188c405b709cbe60f865e413080415f539c7b056fd",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11297,
+    "run_id": "49408663736",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49408663736",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261214224440_5aa3025910",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11297,
+    "run_id": "49408663736"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-14T22:44:40Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
