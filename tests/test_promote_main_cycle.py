@@ -2938,17 +2938,22 @@ def test_retry_check_cycle_ended_after_dispatch_waits_for_the_orchestrator_run()
 	# The dispatched project's tracking issue exists only after its
 	# orchestrator run decomposed the doc: a queued or running run holds it.
 	jobs = {"880": _event_marker_jobs(DISPATCH_MARKER_STEP)}
-	# The cycle run ran from 130 to 20 minutes ago (_retry_run created_at).
+	# The cycle run started 130 minutes ago (_retry_run created_at).
 	for status in ("queued", "in_progress"):
 		proc, final = _retry_check({"self_runs": [_retry_run(updated_at=_rw_minutes_ago(20))], "self_run_jobs": jobs,
 			"orchestrate_runs": [{"id": 5, "status": status, "created_at": _rw_minutes_ago(25)}]})
 		assert "PROMOTE_CYCLE_RETRY outcome=cycle_open run=880 open=0 reason=cycle_ended detail=orchestrate_in_flight active_runs=1\n" in proc.stdout, proc.stdout
 		assert not final.get("dispatches")
-	# An unrelated orchestrator run, started before or after that cycle run,
-	# does not hold it.
+	# A run created after the cycle run ended (the verifying project's run,
+	# which the poller dispatches later) also holds it.
 	proc, final = _retry_check({"self_runs": [_retry_run(updated_at=_rw_minutes_ago(20))], "self_run_jobs": jobs,
-		"orchestrate_runs": [{"id": 6, "status": "in_progress", "created_at": _rw_minutes_ago(15)},
-			{"id": 7, "status": "queued", "created_at": _rw_minutes_ago(200)}]})
+		"orchestrate_runs": [{"id": 6, "status": "in_progress", "created_at": _rw_minutes_ago(15)}]})
+	assert "PROMOTE_CYCLE_RETRY outcome=cycle_open run=880 open=0 reason=cycle_ended detail=orchestrate_in_flight active_runs=1\n" in proc.stdout, proc.stdout
+	assert not final.get("dispatches")
+	assert any("per_page=100" in r for r in final.get("orchestrate_runs_reads", []))
+	# An unrelated orchestrator run started before that cycle run does not.
+	proc, final = _retry_check({"self_runs": [_retry_run(updated_at=_rw_minutes_ago(20))], "self_run_jobs": jobs,
+		"orchestrate_runs": [{"id": 7, "status": "queued", "created_at": _rw_minutes_ago(200)}]})
 	assert final["dispatches"] == RETRY_DISPATCH, proc.stdout
 	assert len(final.get("orchestrate_runs_reads", [])) == 1
 	proc, final = _retry_check({"self_runs": [_retry_run(updated_at=_rw_minutes_ago(20))], "self_run_jobs": jobs, "orchestrate_runs_error": True})

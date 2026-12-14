@@ -242,7 +242,7 @@ jobs:
       # The poller re-dispatches the cycle (reason=cycle_ended) once no
       # ai:comprehensive-test-pending issue is open after a cycle_in_flight
       # skip or a dispatched cycle (10+ minutes old; after a dispatch also once
-      # no orchestrator run created during that cycle run is queued or
+      # no orchestrator run created since that cycle run started is queued or
       # running, outcome=cycle_open detail=orchestrate_in_flight), and (reason=
       # gate_failed_main_moved) once main has a code change after a failed
       # smoke gate, under the PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX cap. The step

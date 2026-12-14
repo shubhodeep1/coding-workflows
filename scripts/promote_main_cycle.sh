@@ -2157,8 +2157,9 @@ release_blocker_on_skip()
 #     outcome=read_failed lookup=issues); for the dispatch marker, one
 #     APPLY_ANALYSIS_ORCHESTRATE_WORKFLOW_FILE (default
 #     internal-orchestrate.yml) runs read must also show no queued or running
-#     run created while the cycle run ran (its created_at..updated_at), since
-#     the tracking issue only exists once that run has decomposed
+#     run created since the cycle run started (its created_at; no upper
+#     bound, so the verifying run the poller dispatches later also holds it),
+#     since the tracking issue only exists once that run has decomposed
 #     the doc (outcome=cycle_open ... detail=orchestrate_in_flight; a failed
 #     read logs outcome=read_failed lookup=orchestrate_runs);
 #   - a failed newest cycle run (completed/failure) whose "Record smoke-gate
@@ -2409,16 +2410,21 @@ promote_cycle_retry_check()
 			# carries orchestrator runs, so one runs read, dispatch marker
 			# only). A queued or running run (wedged queued runs aside) holds
 			# the retry; a failed read dispatches nothing. Only a run created
-			# while the cycle run ran (its created_at..updated_at, taken from the
-			# runs listing above, no extra call) can be the one it dispatched,
-			# so an unrelated orchestrator run started later never holds the
-			# retry. An unknown start time keeps only the upper bound.
+			# since the cycle run started (its created_at, taken from the runs
+			# listing above, no extra call) counts. There is no upper bound:
+			# the poller dispatches the verifying project's orchestrator run
+			# after the cycle run ended and removes the proving label in the
+			# same tick, so that run must hold the retry until the verifying
+			# tracking issue exists. Without matching a run to the cycle, an
+			# unrelated orchestrator run created after the cycle started also
+			# holds it until that run finishes (the safe direction). An unknown
+			# start time counts every active run.
 			if [ "${rc_dispatch_marker}" = "1" ]; then
 				rc_orch_active=""
 				rc_created="$(printf '%s' "${rc_runs}" | jq -r --arg id "${rc_id}" '[.workflow_runs[]? | select(((.id // "") | tostring) == $id)] | (first // {}) | (.created_at // "") | tostring' 2>/dev/null || true)"
 				[[ "${rc_created}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z$ ]] || rc_created=""
-				if rc_orch_json="$(gh_retry gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/${APPLY_ANALYSIS_ORCHESTRATE_WORKFLOW_FILE:-internal-orchestrate.yml}/runs?per_page=20" 2>/dev/null)"; then
-					rc_orch_active="$(printf '%s' "${rc_orch_json}" | jq -r --argjson zq_cutoff "${rc_cutoff}" --arg lo "${rc_created}" --arg hi "${rc_updated}" "${rc_def}"'if (.workflow_runs | type) == "array" then ([.workflow_runs[] | select(.status == "queued" or .status == "in_progress" or .status == "waiting" or .status == "requested" or .status == "pending") | select(is_wedged_queued($zq_cutoff) | not) | select(((.created_at // "") | tostring) as $c | ($lo == "" or $c >= $lo) and ($c == "" or $c <= $hi))] | length) else empty end' 2>/dev/null || true)"
+				if rc_orch_json="$(gh_retry gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/${APPLY_ANALYSIS_ORCHESTRATE_WORKFLOW_FILE:-internal-orchestrate.yml}/runs?per_page=100" 2>/dev/null)"; then
+					rc_orch_active="$(printf '%s' "${rc_orch_json}" | jq -r --argjson zq_cutoff "${rc_cutoff}" --arg lo "${rc_created}" "${rc_def}"'if (.workflow_runs | type) == "array" then ([.workflow_runs[] | select(.status == "queued" or .status == "in_progress" or .status == "waiting" or .status == "requested" or .status == "pending") | select(is_wedged_queued($zq_cutoff) | not) | select(((.created_at // "") | tostring) as $c | ($lo == "" or $c == "" or $c >= $lo))] | length) else empty end' 2>/dev/null || true)"
 				fi
 				if ! [[ "${rc_orch_active}" =~ ^[0-9]+$ ]]; then
 					echo "PROMOTE_CYCLE_RETRY outcome=read_failed lookup=orchestrate_runs run=${rc_id} reason=${rc_reason}"
