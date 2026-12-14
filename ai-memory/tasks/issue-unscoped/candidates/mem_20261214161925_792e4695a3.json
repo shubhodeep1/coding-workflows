@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_single_issue_security_pass.sh:507 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The cleanup regex `sed -E 's/[ ]*\\(?[ ]*\\)?[ ]*$//; s/^ //'` makes \"(\" and \")\" independently optional, so it strips a lone trailing \")\" from gh errors such as `gh: Server Error (HTTP 502)`.\n  WHY: The `error=` value in `outcome=fresh_read_retry` log lines is truncated with an unbalanced parenthesis, and the tests do not cover this shape. Reviewers rated it NIT, and there was no severity disagreement. The suggested fix is `s/[ ]*\\([ ]*\\)[ ]*$//`.\n- scripts/review_single_issue_security_pass.sh:188-190, 212-222, 468-474 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The header API budget and function doc still say \"at most one fresh paginated read\" and \"no retry loop\". The Log list also omits the new `outcome=fresh_read_retry` line, although the code now makes up to 3 attempts.\n  WHY: The documented GitHub API budget understates the worst case by two paginated listings, and the log contract is stale. Behaviour is unaffected.\n- scripts/review_single_issue_security_pass.sh:510 | severity=low | confidence=3\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The `fresh_read_retry` log line carries `mode=gate pr=` but no head SHA, unlike other gate lines whose contract is `mode= pr= head= outcome=`.\n  WHY: When several PRs retry in the same Actions log, the retry lines cannot be tied to the held head. This was a hardening suggestion with no stated severity. Severity and confidence here are not stated by the source.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/review_single_issue_security_pass.sh:507 | severity=NIT | confidence=4\n  PROBLEM: The `sed -E` cleanup `s/[ ]*\\(?[ ]*\\)?[ ]*$//; s/^ //` strips a lone trailing \")\" from `gh: <message> (HTTP 404)` errors, leaving an unbalanced parenthesis in the `fresh_read_retry` log line.\n  WHY: The `error=` diagnostic is cut short for every `(HTTP nnn)` error, and the tests miss it. This is a logging-fidelity defect only, and the hold decision is unaffected.\n- scripts/review_single_issue_security_pass.sh:188-190, 212-222, 470-472 | severity=NIT | confidence=5\n  PROBLEM: The contract comments were not updated for the 3-attempt loop at lines 491-511. The budget still says one paginated read, the doc says \"no retry loop\", and the Log list omits `fresh_read_retry`.\n  WHY: The documented API budget understates the worst case by two paginated listings, and the new outcome token is undocumented.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/review_single_issue_security_pass.sh:188-190, 468-472 | severity=NIT | confidence=5\n  PROBLEM: The API budget and function comments say at most one fresh paginated read and \"no retry loop\", but the new loop performs up to three reads. The Log list omits `outcome=fresh_read_retry`.\n  WHY: A gate run that exhausts retries makes three paginated GETs, while the documented budget says one, and the retry log is undocumented.\n- scripts/review_single_issue_security_pass.sh:507 | severity=NIT | confidence=4\n  PROBLEM: The cleanup regex makes the opening and closing parentheses independently optional, so it strips a trailing `)` even when there is no matching empty `()` pair.\n  WHY: A `gh` error ending in `Server Error (HTTP 502)` is logged as `Server Error (HTTP 502`, truncating the closing delimiter.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/review_single_issue_security_pass.sh:507 | severity=NIT | confidence=4\n  PROBLEM: The trailing-cleanup regex strips a lone trailing `)`, so `gh: Server Error (HTTP 502)` is logged as `error=\"gh: Server Error (HTTP 502\"`. The two new tests use only stderr shapes that do not match gh's real error format.\n  WHY: Every real `fresh_read_retry` line whose gh error ends in `(HTTP nnn)` logs a truncated, unbalanced value. The suggested fix is `s/[ ]*\\([ ]*\\)[ ]*$//` plus a test using `gh: Server Error (HTTP 502)`.\n- scripts/review_single_issue_security_pass.sh:510 | (hardening suggestion; severity and confidence not stated)\n  PROBLEM: The retry log lines carry `mode=gate pr=` but no head SHA, unlike other `SINGLE_ISSUE_SECURITY_PASS` gate lines (header contract at line 212: `mode= pr= head= outcome=`).\n  WHY: When several PRs retry in the same Actions log, the lines cannot be tied to the held head. The suggested fix is to add `head=${PR_HEAD_SHA}` to the line.\n- scripts/review_single_issue_security_pass.sh:188-190, 212-222, 468-474 | (hardening suggestion; severity and confidence not stated)\n  PROBLEM: The documented contract still says \"at most one fresh paginated read of this PR's comments per gate run\" and \"no retry loop\", and the Log list omits `outcome=fresh_read_retry`.\n  WHY: The code makes up to 3 paginated reads per gate run, so the documented worst-case API budget understates the real count by 2 listings, and the log contract lacks the new outcome (\u00a714/\u00a715).\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "78fe5c4a68c03a9730e90439c04d5c9a5fb29e30179daceb54eff12174a90f31",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11287,
+    "run_id": "49327976474",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49327976474",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261214161925_792e4695a3",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11287,
+    "run_id": "49327976474"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-14T16:19:25Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
