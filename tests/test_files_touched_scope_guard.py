@@ -3038,16 +3038,25 @@ def test_guard_handler_no_cause_untrusted_marker_falls_back_to_park() -> None:
 	assert comment == park_comment
 	assert "--remove-label auto-heal:human-review" not in log
 	# A close GitHub applied but whose response was lost: the state re-read sees
-	# CLOSED, so the hand-off completes and the source label stays.
+	# CLOSED as not planned, so the hand-off completes and the source label stays.
 	comments: dict = {}
 	code, out, _comment, log = _run_guard_handler("remediation-no-cause-in-code", "README.md", "1",
 		body=REMEDIATION_FINAL_BODY, meta=REMEDIATION_FINAL_META, pipeline_login="workflow-bot", with_helper=True,
-		source_json=REMEDIATION_SOURCE_JSON, close_rc=1, view_state="CLOSED", comments_out=comments)
+		source_json=REMEDIATION_SOURCE_JSON, close_rc=1, view_state="CLOSED:NOT_PLANNED", comments_out=comments)
 	assert code == 1, out
 	assert "IMPLEMENT_REMEDIATION_NO_CAUSE outcome=handed_off issue=77 source=6573" in out
-	assert "issue view 77 --repo octo/consumer --json state" in log
+	assert "issue view 77 --repo octo/consumer --json state,stateReason" in log
 	assert "--remove-label auto-heal:human-review" not in log and "ai:scope-blocked" not in log
 	assert set(comments) == {"6573", "77"}
+	# Closed by someone else with another reason: not this handler's outcome, so
+	# it stays close_failed, undoes the source label and parks.
+	code, out, comment, log = _run_guard_handler("remediation-no-cause-in-code", "README.md", "1",
+		body=REMEDIATION_FINAL_BODY, meta=REMEDIATION_FINAL_META, pipeline_login="workflow-bot", with_helper=True,
+		source_json=REMEDIATION_SOURCE_JSON, close_rc=1, view_state="CLOSED:COMPLETED")
+	assert code == 1, out
+	assert "outcome=fallback_park reason=close_failed issue=77 source=6573" in out
+	assert comment == park_comment
+	assert "issue edit 6573 --repo octo/consumer --remove-label auto-heal:human-review" in log
 
 
 def test_guard_handler_parks_remediation_no_code_with_one_comment() -> None:
