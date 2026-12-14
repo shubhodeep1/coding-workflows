@@ -10317,6 +10317,10 @@ def test_integration_cap_needs_human_parked_project_never_asks_the_model(tmp_pat
 	# scan does not re-dispatch the parked project on every tick.
 	notes = [c["body"] for c in state["comments"] if "reason=integration_cap_parked -->" in c["body"]]
 	assert len(notes) == 1 and notes[0].rstrip().endswith("<!-- ai:unblock-wait:v1 item=7 reason=integration_cap_parked -->")
+	# The note still names the conflicting files and the exact merge (#11273
+	# review: a park whose comment POST failed leaves only this note).
+	assert "Conflicting files: validation-refresh.yml, scripts/stage_support_for_phase.sh." in notes[0]
+	assert "git checkout orchestrator/project-7" in notes[0]
 
 
 def test_integration_cap_ends_a_placeholder_retired_hold(tmp_path: Path) -> None:

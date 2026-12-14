@@ -3697,6 +3697,13 @@ unblock_integration_cap_park_refresh()
 		"${RUNTIME_DIR}/item_comments.json" 2>/dev/null \
 		| grep -v -e '^<!-- ai:unblock-wait:v1 ' -e '^Still parked for a person; last checked ' \
 		> "${RUNTIME_DIR}/integration_cap_park_body.txt" || true
+	# An unreadable body must not be replaced by the marker alone: the files
+	# and the merge command would be lost for good (later refreshes rebuild
+	# from this body). The park comment was found, so the caller posts nothing.
+	if [ ! -s "${RUNTIME_DIR}/integration_cap_park_body.txt" ]; then
+		unblock_log "item=${ITEM} op=integration_cap_park_refresh outcome=skip reason=park_body_unreadable"
+		return 0
+	fi
 	# Trailing blank lines are dropped so repeated refreshes do not grow the body.
 	unblock_patch_comment "${cap_park_id}" "$(cat "${RUNTIME_DIR}/integration_cap_park_body.txt")
 Still parked for a person; last checked $(unblock_now).
@@ -3741,7 +3748,15 @@ unblock_integration_cap_route()
 			# Restart the scan throttle; a project parked without a park comment
 			# (labelled by hand, say) gets one note carrying the marker instead.
 			if ! unblock_integration_cap_park_refresh false; then
-				gh api "repos/${REPOSITORY}/issues/${ITEM}/comments" -f body="This project hit the integration lifetime dispatch cap and is parked for a person (\`ai:needs-human\`); the unblock judge does not decide it again while it stays parked.
+				# The note names the conflicting files and the exact merge (local
+				# files only, no API call): a park whose comment POST failed after
+				# its needs_human op, or a hand-added label, has no other text.
+				local cap_note_text=""
+				cap_note_text="$(unblock_integration_cap_hold_text)"
+				gh api "repos/${REPOSITORY}/issues/${ITEM}/comments" -f body="This project hit the integration lifetime dispatch cap and is parked for a person (\`ai:needs-human\`); the unblock judge does not decide it again while it stays parked.${cap_note_text:+
+
+${cap_note_text}
+}
 Still parked for a person; last checked $(unblock_now).
 
 <!-- ai:unblock-wait:v1 item=${ITEM} reason=integration_cap_parked -->" >/dev/null 2>&1 \
@@ -3819,7 +3834,10 @@ unblock_integration_cap_hold_text()
 	[ "${ITEM_KIND}" = "project" ] && [ -s "${cap_state}" ] || return 0
 	[ -s "${cap_facts}" ] || echo '{}' > "${cap_facts}"
 	echo '{"allowed": []}' > "${RUNTIME_DIR}/integration_cap_hint_decision.json"
-	unblock_py "${SUPPORT_DIR}/scripts/unblock_actions.py" integration-cap-route --context-file "${RUNTIME_DIR}/context.json" \
+	# The route answers only for stop `project-failed`; a needs-human parked
+	# project (stop from the label) still gets the text from a context copy.
+	jq '.stop = "project-failed"' "${RUNTIME_DIR}/context.json" > "${RUNTIME_DIR}/integration_cap_hint_context.json" 2>/dev/null || return 0
+	unblock_py "${SUPPORT_DIR}/scripts/unblock_actions.py" integration-cap-route --context-file "${RUNTIME_DIR}/integration_cap_hint_context.json" \
 		--state-file "${cap_state}" --pr-facts-file "${cap_facts}" --decision-file "${RUNTIME_DIR}/integration_cap_hint_decision.json" 2>/dev/null \
 		| jq -r '.merge_text // "" | strings' 2>/dev/null | head -n 1 || true
 }
