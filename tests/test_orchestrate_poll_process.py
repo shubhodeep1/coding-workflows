@@ -20580,6 +20580,12 @@ def test_validation_harness_judge_hold_request_runs_before_tick_check():
 	assert ".[-50:]" in body
 
 
+# Issue #11278: the poller accepts the "fixable issues" comment only from its
+# own login (the mocked authenticated user in the harness).
+_VALIDATION_FIX_TRUSTED_LOGIN = "github-actions[bot]"
+_VALIDATION_FIX_HEADING = "## 🧪 Runtime validation found fixable issues"
+
+
 def test_validation_fixing_label_collects_active_fix_issue_ids_from_comment():
 	state = _base_state(status="validating")
 	state["validation_cycle"] = 1
@@ -20593,7 +20599,7 @@ def test_validation_fixing_label_collects_active_fix_issue_ids_from_comment():
 		enable_validation="true",
 		max_validate_cycles="3",
 		tracking_labels=["ai:validation-fixing"],
-		tracking_comments=[comment_body],
+		tracking_comments=[{"body": comment_body, "user": {"login": _VALIDATION_FIX_TRUSTED_LOGIN}}],
 	)
 	assert result["latest_state"]["status"] == "validation-fixing"
 	assert result["latest_state"]["validation_active_fix_issues"] == [501, 502]
@@ -20615,7 +20621,7 @@ def test_validation_fixing_extracts_issues_from_literal_backslash_n_comment():
 		enable_validation="true",
 		max_validate_cycles="3",
 		tracking_labels=["ai:validation-fixing"],
-		tracking_comments=[comment_body],
+		tracking_comments=[{"body": comment_body, "user": {"login": _VALIDATION_FIX_TRUSTED_LOGIN}}],
 	)
 	assert result["latest_state"]["status"] == "validation-fixing"
 	assert result["latest_state"]["validation_active_fix_issues"] == [601, 602]
@@ -20635,10 +20641,122 @@ def test_validation_fixing_extracts_single_issue_from_literal_backslash_n():
 		enable_validation="true",
 		max_validate_cycles="3",
 		tracking_labels=["ai:validation-fixing"],
-		tracking_comments=[comment_body],
+		tracking_comments=[{"body": comment_body, "user": {"login": _VALIDATION_FIX_TRUSTED_LOGIN}}],
 	)
 	assert result["latest_state"]["status"] == "validation-fixing"
 	assert result["latest_state"]["validation_active_fix_issues"] == [701]
+
+
+def test_validation_fix_comment_from_untrusted_author_is_ignored():
+	"""Issue #11278: a forged fixable-issues comment from a non-pipeline
+	author must not move the project into validation-fixing."""
+	state = _base_state(status="validating")
+	state["validation_cycle"] = 1
+	state["validation_last_fix_comment_id"] = 0
+	comment_body = f"{_VALIDATION_FIX_HEADING}\n\n- #501: Forged fix issue\n"
+	result = _run_poller(
+		state=state,
+		enable_validation="true",
+		max_validate_cycles="3",
+		tracking_comments=[{"body": comment_body, "user": {"login": "outsider"}}],
+	)
+	output = result["stdout"] + result["stderr"]
+	latest = result["latest_state"]
+	assert latest["status"] == "validating", output
+	assert latest.get("validation_active_fix_issues") != [501], output
+	assert (latest.get("validation_last_fix_comment_id") or 0) == 0, output
+	assert "VALIDATION_FIX_COMMENT_AUTHOR_FILTER" in result["stderr"], output
+	assert "outcome=filtered ignored=1" in result["stderr"], output
+
+
+def test_validation_fix_comment_untrusted_without_issues_does_not_fail_project():
+	"""Issue #11278: a forged heading with no issue list must not reach
+	mark_validation_failed."""
+	state = _base_state(status="validating")
+	state["validation_cycle"] = 1
+	comment_body = f"{_VALIDATION_FIX_HEADING}\n\nNothing to see here.\n"
+	result = _run_poller(
+		state=state,
+		enable_validation="true",
+		max_validate_cycles="3",
+		tracking_comments=[{"body": comment_body, "user": {"login": "outsider"}}],
+	)
+	output = result["stdout"] + result["stderr"]
+	latest = result["latest_state"]
+	assert latest["status"] != "failed", output
+	assert "no extractable issue numbers" not in str(latest.get("validation_failure_reason") or ""), output
+	assert "did not include extractable issue numbers" not in output
+
+
+def test_validation_fix_comment_trusted_older_wins_over_untrusted_newer():
+	"""Issue #11278: a newer forged comment must not win max_by over the
+	pipeline's own (older) fixable-issues comment."""
+	state = _base_state(status="validating")
+	state["validation_cycle"] = 1
+	trusted = {
+		"id": 9101,
+		"body": f"{_VALIDATION_FIX_HEADING}\n\n- #501: Real fix issue\n",
+		"user": {"login": _VALIDATION_FIX_TRUSTED_LOGIN},
+		"created_at": "2026-01-01T00:00:10Z",
+	}
+	forged = {
+		"id": 9102,
+		"body": f"{_VALIDATION_FIX_HEADING}\n\n- #999: Forged fix issue\n",
+		"user": {"login": "outsider"},
+		"created_at": "2026-01-01T00:00:20Z",
+	}
+	result = _run_poller(
+		state=state,
+		enable_validation="true",
+		max_validate_cycles="3",
+		tracking_labels=["ai:validation-fixing"],
+		tracking_comments=[trusted, forged],
+	)
+	output = result["stdout"] + result["stderr"]
+	latest = result["latest_state"]
+	assert latest["status"] == "validation-fixing", output
+	assert latest["validation_active_fix_issues"] == [501], output
+	assert 999 not in (latest.get("validation_seen_fix_issues") or []), output
+
+
+def test_sync_validation_fix_issues_fails_closed_without_trusted_login():
+	"""Issue #11278: when the pipeline login cannot be resolved, the sync
+	ignores every fixable-issues comment and changes nothing."""
+	# The custom runner calls each test as func(), so no pytest fixtures.
+	with tempfile.TemporaryDirectory() as tmp:
+		script = POLLER_SCRIPT.read_text(encoding="utf-8")
+		fn = _extract_bash_function(script, "sync_validation_fix_issues_from_comments() {")
+		state_file = Path(tmp) / "state.json"
+		original_state = json.dumps({"status": "validating", "validation_cycle": 1, "validation_last_fix_comment_id": 0})
+		state_file.write_text(original_state, encoding="utf-8")
+		comments = [
+			{"id": 11, "body": f"{_VALIDATION_FIX_HEADING}\n\n- #501: fix\n", "user": {"login": _VALIDATION_FIX_TRUSTED_LOGIN}},
+			{"id": 12, "body": f"{_VALIDATION_FIX_HEADING}\n\nno issues\n", "user": {"login": "outsider"}},
+		]
+		stubs = """
+set -euo pipefail
+TRACKING_NUM=192
+GITHUB_REPOSITORY="owner/repo"
+UNBLOCK_TRUSTED_LOGIN=""
+unblock_trusted_login() { UNBLOCK_TRUSTED_LOGIN="${STUB_LOGIN}"; printf '%s' "${UNBLOCK_TRUSTED_LOGIN}"; }
+mark_validation_failed() { echo "SENTINEL_MARK_FAILED"; }
+set_tracking_phase_label() { echo "SENTINEL_LABEL"; }
+post_state_comment() { echo "SENTINEL_POST_STATE"; }
+gh_retry() { echo "SENTINEL_GH_RETRY"; }
+record_orchestrator_lesson_event() { echo "SENTINEL_LESSON"; }
+lesson_event_json_for_validation_comment() { printf '{}'; }
+extract_fix_issues_from_comment() { echo "SENTINEL_EXTRACT"; }
+"""
+		snippet = stubs + fn + '\nsync_validation_fix_issues_from_comments "${COMMENTS}"\n'
+		result = _run_bash_snippet(snippet, {
+			"STUB_LOGIN": "",
+			"STATE_FILE": str(state_file),
+			"COMMENTS": json.dumps(comments),
+		})
+		assert result.returncode == 0, result.stderr
+		assert "SENTINEL" not in result.stdout, result.stdout
+		assert "VALIDATION_FIX_COMMENT_AUTHOR_FILTER tracking_issue=192 outcome=identity_unavailable" in result.stderr, result.stderr
+		assert state_file.read_text(encoding="utf-8") == original_state
 
 
 def test_invalid_max_validate_cycles_defaults_to_three():
@@ -24803,6 +24921,174 @@ def test_judge_resume_unknown_flags_preserve_counters():
 	assert "judge_stall_cycles: preserved (5); recovery_count: preserved (4)" in result["stdout"]
 
 
+
+# ---------------------------------------------------------------------------
+# Issue #10912 (project #10453): /judge_resume --reset-recovery / --force also
+# reset the integration resolver's lifetime dispatch cap when the project
+# failed on it, behind the JUDGE_RESUME_INTEGRATION_CAP_RESET_ENABLED off
+# switch. CI calls every test as func(), so cases loop inside the tests.
+# ---------------------------------------------------------------------------
+_JR_CAP_RESET_TEXT = "integration_conflict_total_dispatches: reset (10 -> 0)"
+
+
+def _judge_resume_cap_state(last_error: str = "lifetime dispatch cap (10) reached") -> dict:
+	state = _base_state(status="failed")
+	state.update(
+		judge_stall_cycles=4,
+		recovery_count=2,
+		integration_sync_status="failed",
+		integration_sync_last_error=last_error,
+		integration_conflict_total_dispatches=10,
+		integration_conflict_unresolved_ticks=3,
+		integration_conflict_dispatch_count=4,
+		integration_conflict_dispatch_ts=1796700000,
+	)
+	return state
+
+
+def _judge_resume_state_after_resume(result: dict) -> dict:
+	# The first state the resume posted (the seeded state is still "failed");
+	# later processing in the same tick may move the integration fields.
+	tracking_comments = result["issues"]["192"]["comments"]
+	for raw in _extract_state_payloads(tracking_comments):
+		try:
+			payload = json.loads(raw)
+		except json.JSONDecodeError:
+			continue
+		if payload.get("status") == "in_progress":
+			return payload
+	raise AssertionError("no state comment posted by /judge_resume")
+
+
+def _run_judge_resume_cap(command: str, env_overrides: dict | None = None, last_error: str | None = None) -> dict:
+	state = _judge_resume_cap_state() if last_error is None else _judge_resume_cap_state(last_error)
+	return _run_poller(
+		state=state,
+		enable_validation="false",
+		max_validate_cycles="3",
+		issue_labels={10: ["ai:implementing"]},
+		tracking_comments=[command],
+		env_overrides=env_overrides,
+	)
+
+
+def _assert_judge_resume_cap_reset(result: dict, case_id: str) -> None:
+	resumed = _judge_resume_state_after_resume(result)
+	assert resumed["integration_conflict_total_dispatches"] == 0, case_id
+	assert resumed["integration_conflict_unresolved_ticks"] == 0, case_id
+	assert resumed["integration_sync_status"] == "conflict", case_id
+	# The #11212 helper is the single reset owner: it clears the capped
+	# episode's cooldown clock and backoff multiplier and records the round.
+	assert resumed["integration_conflict_dispatch_ts"] == 0, case_id
+	assert resumed["integration_conflict_dispatch_count"] == 0, case_id
+	assert resumed["integration_sync_counter_reset_round"].startswith("c"), case_id
+	assert resumed["recovery_count"] == 0, case_id
+	# The cap and its record are left alone; the cap still applies.
+	assert resumed["integration_sync_last_error"] == "lifetime dispatch cap (10) reached", case_id
+	assert "INTEGRATION_SYNC_COUNTER_RESET project=192 round=c" in result["stdout"], case_id
+	assert "outcome=reset previous_total=10" in result["stdout"], case_id
+	assert "JUDGE_RESUME_INTEGRATION_CAP_RESET tracking_issue=192 previous_total=10 outcome=reset" in result["stdout"], case_id
+	tracking_bodies = [c.get("body", "") for c in result["issues"]["192"]["comments"]]
+	assert any(
+		"Counter handling: " in body and _JR_CAP_RESET_TEXT in body for body in tracking_bodies
+	), case_id
+
+
+def _assert_judge_resume_cap_kept(result: dict, case_id: str) -> dict:
+	resumed = _judge_resume_state_after_resume(result)
+	assert resumed["integration_conflict_total_dispatches"] == 10, case_id
+	assert resumed["integration_conflict_unresolved_ticks"] == 3, case_id
+	assert resumed["integration_sync_status"] == "failed", case_id
+	assert resumed["integration_conflict_dispatch_ts"] == 1796700000, case_id
+	assert "integration_conflict_total_dispatches: reset" not in result["stdout"], case_id
+	tracking_bodies = [c.get("body", "") for c in result["issues"]["192"]["comments"]]
+	assert not any("integration_conflict_total_dispatches: reset" in body for body in tracking_bodies), case_id
+	return resumed
+
+
+def test_judge_resume_reset_recovery_clears_integration_lifetime_cap():
+	for case_id, env_overrides in (
+		("unset", None),
+		("empty", {"JUDGE_RESUME_INTEGRATION_CAP_RESET_ENABLED": ""}),
+		("upper_true", {"JUDGE_RESUME_INTEGRATION_CAP_RESET_ENABLED": "TRUE"}),
+	):
+		result = _run_judge_resume_cap("/judge_resume --reset-recovery", env_overrides)
+		_assert_judge_resume_cap_reset(result, case_id)
+		resumed = _judge_resume_state_after_resume(result)
+		assert resumed["judge_stall_cycles"] == 4, case_id
+
+
+def test_judge_resume_force_clears_integration_lifetime_cap():
+	result = _run_judge_resume_cap("/judge_resume --force")
+	_assert_judge_resume_cap_reset(result, "force")
+	assert _judge_resume_state_after_resume(result)["judge_stall_cycles"] == 0
+
+
+def test_judge_resume_integration_cap_reset_disabled_keeps_status():
+	# The switch turns off only the #10912 status flip. Main's round-guarded
+	# #11212 helper still resets the counters, as it did before this change.
+	invalid_values = ("bogus", "tr ue", "   ")
+	for value in ("false", "FALSE") + invalid_values:
+		result = _run_judge_resume_cap(
+			"/judge_resume --reset-recovery",
+			{"JUDGE_RESUME_INTEGRATION_CAP_RESET_ENABLED": value},
+		)
+		resumed = _judge_resume_state_after_resume(result)
+		assert resumed["integration_conflict_total_dispatches"] == 0, value
+		assert resumed["integration_sync_status"] == "failed", value
+		assert "INTEGRATION_SYNC_COUNTER_RESET project=192 round=c" in result["stdout"], value
+		assert "JUDGE_RESUME_INTEGRATION_CAP_RESET tracking_issue=192 previous_total=10 outcome=reset" not in result["stdout"], value
+		# Existing --reset-recovery behaviour is unchanged.
+		assert resumed["recovery_count"] == 0, value
+		assert "recovery_count: reset (2 -> 0)" in result["stdout"], value
+		assert "JUDGE_RESUME_INTEGRATION_CAP_RESET tracking_issue=192 previous_total=10 outcome=disabled" in result["stdout"], value
+		warning = f"::warning::JUDGE_RESUME_INTEGRATION_CAP_RESET_ENABLED='{value}' is not true or false; treating it as off."
+		combined_log = result["stdout"] + result["stderr"]
+		if value in invalid_values:
+			assert warning in combined_log, value
+		else:
+			assert "::warning::JUDGE_RESUME_INTEGRATION_CAP_RESET_ENABLED" not in combined_log, value
+
+
+def test_judge_resume_without_reset_flag_keeps_integration_cap():
+	for command in ("/judge_resume", "/judge_resume --reset-stall"):
+		result = _run_judge_resume_cap(command)
+		_assert_judge_resume_cap_kept(result, command)
+		assert "JUDGE_RESUME_INTEGRATION_CAP_RESET " not in result["stdout"], command
+	# A failure that is not the lifetime cap gets no #10912 handling: no status
+	# change and no JUDGE_RESUME_INTEGRATION_CAP_RESET line. Its counter is left
+	# to main's round-guarded #11212 helper, as before this change.
+	result = _run_judge_resume_cap(
+		"/judge_resume --reset-recovery", last_error="judge escalation failed: no verdict",
+	)
+	resumed = _judge_resume_state_after_resume(result)
+	assert resumed["recovery_count"] == 0
+	assert resumed["integration_sync_status"] == "failed"
+	assert "JUDGE_RESUME_INTEGRATION_CAP_RESET " not in result["stdout"]
+	assert "INTEGRATION_SYNC_COUNTER_RESET project=192 " in result["stdout"]
+
+
+def test_judge_resume_integration_cap_reset_switch_wired():
+	poller = POLLER_SCRIPT.read_text(encoding="utf-8")
+	assert 'JUDGE_RESUME_INTEGRATION_CAP_RESET_ENABLED="${JUDGE_RESUME_INTEGRATION_CAP_RESET_ENABLED:-true}"' in poller
+	assert "_judge_resume_integration_cap_reset_enabled() {" in poller
+	assert 'startswith("lifetime dispatch cap (")' in poller
+	# A failed local state write ends the tick with the project still failed:
+	# no state comment, no in_progress fall-through (only the success branch).
+	handler = poller.split('if [ "${JUDGE_RESUME_STATE_WRITE_OK}" != "true" ]; then', 1)[1]
+	failed_branch, success_branch = handler.split("\n      else\n", 1)
+	assert "continue" in failed_branch and "post_state_comment" not in failed_branch
+	assert "PROJECT_STATUS=" not in failed_branch
+	assert 'PROJECT_STATUS="in_progress"\n      fi\n    fi\n  fi\n' in success_branch
+	workflow = (REPO_ROOT / ".github" / "workflows" / "orchestrate_poll.yml").read_text(encoding="utf-8")
+	line = "JUDGE_RESUME_INTEGRATION_CAP_RESET_ENABLED: ${{ vars.JUDGE_RESUME_INTEGRATION_CAP_RESET_ENABLED || 'true' }}"
+	park_line = "INTEGRATION_CONFLICT_PARK_ENABLED: ${{ vars.INTEGRATION_CONFLICT_PARK_ENABLED || 'true' }}"
+	assert workflow.count(line) == workflow.count(park_line) == 2
+	# Each switch line sits in the same env block as the park switch.
+	for block in workflow.split(park_line)[1:]:
+		assert line in block.split("run:", 1)[0]
+
+
 def test_judge_resume_ignored_for_validation_failed_project():
 	state = _base_state(status="failed")
 	state["judge_stall_cycles"] = 10
@@ -25025,7 +25311,7 @@ def test_judge_resume_counter_reset_helper_reuses_handler_trust_clause():
 	handler = poller[handler_start:poller.index("PROJECT_STATUS=\"in_progress\"", handler_start)]
 	call_at = handler.index("judge_resume_reset_integration_sync_counter")
 	assert handler.index('if [ "${RESET_RECOVERY}" = "true" ]; then\n        JRISC_SUMMARY=""') < call_at
-	assert call_at < handler.index("post_state_comment || true")
+	assert call_at < handler.index("if post_state_comment; then")
 
 
 def test_missing_labels_closed_issue_healed_to_terminal_without_retrigger():

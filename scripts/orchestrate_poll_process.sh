@@ -4491,6 +4491,32 @@ if ! [[ "${INTEGRATION_CONFLICT_PARK_GATE_CAP}" =~ ^[0-9]+$ ]] || [ "${INTEGRATI
   INTEGRATION_CONFLICT_PARK_GATE_CAP="3"
 fi
 
+# JUDGE_RESUME_INTEGRATION_CAP_RESET_ENABLED (default true) — off switch for
+# the /judge_resume --reset-recovery / --force reset of the integration
+# resolver's lifetime dispatch cap (issue #10912, project #10453). Unset,
+# empty or `true` (any case) keeps the reset on; `false` turns it off; any
+# other value also turns it off and prints a warning. The value is only
+# evaluated when a /judge_resume would reset the cap, so a bad value adds no
+# noise on ticks without a resume. Whitespace is not stripped: a value such
+# as "tr ue" or a whitespace-only value is not "true" or empty, so it is
+# treated as invalid (off, with the warning).
+JUDGE_RESUME_INTEGRATION_CAP_RESET_ENABLED="${JUDGE_RESUME_INTEGRATION_CAP_RESET_ENABLED:-true}"
+_judge_resume_integration_cap_reset_enabled() {
+  local raw normalized
+  raw="${JUDGE_RESUME_INTEGRATION_CAP_RESET_ENABLED:-}"
+  # Parameter expansion, not $(...): a command substitution would strip
+  # trailing newlines, so "true\n" or a newline-only value would pass.
+  normalized="${raw,,}"
+  case "${normalized}" in
+    ""|true) return 0 ;;
+    false) return 1 ;;
+  esac
+  # Newlines would split the workflow command; flatten them for the warning.
+  raw="${raw//[$'\r\n']/ }"
+  echo "::warning::JUDGE_RESUME_INTEGRATION_CAP_RESET_ENABLED='${raw}' is not true or false; treating it as off." >&2
+  return 1
+}
+
 BRANCH_REBUILD_ENABLED="${BRANCH_REBUILD_ENABLED:-false}"
 if is_truthy "${BRANCH_REBUILD_ENABLED}"; then
   BRANCH_REBUILD_ENABLED="true"
@@ -21532,6 +21558,14 @@ sync_implementation_fixup_blockers() {
   return 0
 }
 
+# Issue #11278: the "fixable issues" comment moves the project into
+# validation-fixing (or straight to mark_validation_failed when it names no
+# issues), so only the pipeline's own login may drive it. That comment is
+# posted by scripts/validate_process.sh through the pipeline login (signed
+# job-token comments are rewritten to that login by the gh shim). Anyone
+# else who can comment on the tracking issue could otherwise forge the
+# heading and burn validation cycles or fail the project. When the trusted
+# login cannot be resolved, fail closed: ignore every such comment this tick.
 sync_validation_fix_issues_from_comments() {
   local comments_json="$1"
   local latest_fix_comment_json
@@ -21540,8 +21574,37 @@ sync_validation_fix_issues_from_comments() {
   local last_fix_comment_id
   local new_fix_issues_json
   local new_fix_count
+  local untrusted_fix_comment_count
 
-  latest_fix_comment_json="$(echo "${comments_json}" | jq -c '[.[] | select((.body // "") | startswith("## 🧪 Runtime validation found fixable issues"))] | max_by([(.created_at // ""), ((.id // 0) | tonumber? // 0)]) // empty')"
+  unblock_trusted_login >/dev/null
+  if [ -z "${UNBLOCK_TRUSTED_LOGIN}" ]; then
+    echo "::warning::VALIDATION_FIX_COMMENT_AUTHOR_FILTER tracking_issue=${TRACKING_NUM:-?} outcome=identity_unavailable" >&2
+    return 0
+  fi
+
+  last_fix_comment_id="$(jq -r '.validation_last_fix_comment_id // 0' "${STATE_FILE}")"
+  if ! [[ "${last_fix_comment_id}" =~ ^[0-9]+$ ]]; then
+    last_fix_comment_id="0"
+  fi
+
+  # Never fall back to the unfiltered list when the author filter fails.
+  if ! latest_fix_comment_json="$(printf '%s' "${comments_json}" | jq -c --arg login "${UNBLOCK_TRUSTED_LOGIN}" '[.[]? | select((.user.login // "") == $login and ((.body // "") | startswith("## 🧪 Runtime validation found fixable issues")))] | max_by([(.created_at // ""), ((.id // 0) | tonumber? // 0)]) // empty' 2>/dev/null)"; then
+    echo "::warning::VALIDATION_FIX_COMMENT_AUTHOR_FILTER tracking_issue=${TRACKING_NUM:-?} outcome=identity_unavailable reason=filter_failed" >&2
+    return 0
+  fi
+
+  # Count only untrusted heading comments newer than the last processed trusted
+  # comment id (validation_last_fix_comment_id), so forged comments older than
+  # that id stop warning. A forged comment posted after the last trusted one
+  # warns on each tick until a newer trusted comment advances that id.
+  untrusted_fix_comment_count="$(printf '%s' "${comments_json}" | jq -r --arg login "${UNBLOCK_TRUSTED_LOGIN}" --argjson last_id "${last_fix_comment_id}" '[.[]? | select((.user.login // "") != $login and ((.body // "") | startswith("## 🧪 Runtime validation found fixable issues")) and (((.id // 0) | tonumber? // 0) > $last_id))] | length' 2>/dev/null)" || untrusted_fix_comment_count=0
+  if ! [[ "${untrusted_fix_comment_count}" =~ ^[0-9]+$ ]]; then
+    untrusted_fix_comment_count=0
+  fi
+  if [ "${untrusted_fix_comment_count}" -gt 0 ]; then
+    echo "::warning::VALIDATION_FIX_COMMENT_AUTHOR_FILTER tracking_issue=${TRACKING_NUM:-?} outcome=filtered ignored=${untrusted_fix_comment_count}" >&2
+  fi
+
   if [ -z "${latest_fix_comment_json}" ]; then
     return 0
   fi
@@ -21549,11 +21612,6 @@ sync_validation_fix_issues_from_comments() {
   fix_comment_id="$(echo "${latest_fix_comment_json}" | jq -r '.id // 0')"
   if ! [[ "${fix_comment_id}" =~ ^[0-9]+$ ]]; then
     return 0
-  fi
-
-  last_fix_comment_id="$(jq -r '.validation_last_fix_comment_id // 0' "${STATE_FILE}")"
-  if ! [[ "${last_fix_comment_id}" =~ ^[0-9]+$ ]]; then
-    last_fix_comment_id="0"
   fi
 
   if [ "${fix_comment_id}" -le "${last_fix_comment_id}" ]; then
@@ -24770,7 +24828,7 @@ _plan_red_base_gate()
   return 0
 }
 
-# _plan_wip_cap_gate <issue_num> <details_map_json> [phase]
+# _plan_wip_cap_gate <issue_num> <details_map_json> [phase] [comments_json] [defer]
 # Pipeline work-in-progress cap in the poller's plan auto-approval gate.
 # plan.yml holds `/approved [auto-approved-by-plan]` while PIPELINE_WIP_CAP or
 # more pipeline pull requests are in review or CI; this is the same check for
@@ -24781,13 +24839,23 @@ _plan_red_base_gate()
 # (no hold). Labels and body come from the batched details map, so the gate
 # adds no per-issue read. §14: the helper reads the in-flight set at most once
 # per poller process (one open-pulls read, plus one ai:implementing issues
-# read when the pulls alone are under the cap); every read fails open.
+# read when the pulls alone are under the cap, plus one GraphQL call for the
+# held queue and release-blocker dependencies); every read fails open.
+# Issue #11006: on a hold the gate posts the existing
+# `<!-- ai:pipeline-wip-cap-hold:v1 -->` comment once per plan (deduplicated
+# against comments_json, the comments the caller already has, so no extra
+# read), so poller-held issues get a hold time in the FIFO queue the helper
+# releases oldest first. With a fifth argument `defer` the gate posts nothing:
+# _plan_auto_approval_gate posts the marker itself, only once every later gate
+# would approve, so a plan a human gate holds never takes a queue place.
 # Returns 0 to allow, 1 to hold (after logging).
 _plan_wip_cap_gate()
 {
   local issue_num="$1"
   local details_map_json="${2:-}"
   local wcg_phase="${3:-}"
+  local wcg_comments_json="${4:-}"
+  local wcg_defer_comment="${5:-}"
   local wcg_labels_json="[]"
   local wcg_body=""
 
@@ -24801,6 +24869,9 @@ _plan_wip_cap_gate()
   if pipeline_wip_cap_hold_check "${GITHUB_REPOSITORY:-}" "${issue_num}" "${wcg_labels_json}" "${wcg_body}" false; then
     echo "AI_PHASE_GATE_V1 phase=stall_recovery gate=auto_approve reason=pipeline_wip_cap outcome=hold issue=${issue_num} in_flight=${PIPELINE_WIP_HOLD_IN_FLIGHT:-unknown} cap=${PIPELINE_WIP_HOLD_CAP:-0}"
     echo "STALL_SKIP issue=${issue_num} reason=pipeline_wip_cap_hold phase=${wcg_phase:-unknown} action=none"
+    if [ "${wcg_defer_comment}" != "defer" ] && declare -F pipeline_wip_cap_hold_comment >/dev/null 2>&1; then
+      pipeline_wip_cap_hold_comment "${GITHUB_REPOSITORY:-}" "${issue_num}" "${wcg_comments_json}" || true
+    fi
     return 1
   fi
   return 0
@@ -24859,6 +24930,7 @@ _plan_auto_approval_gate()
   local gate_replan_landed="false"
   local gate_dsg_file=""
   local gate_dsg_reason=""
+  local gate_wip_hold="false"
 
   # Issue #9766: red-base hold first; a hold is not a recovery attempt.
   # Fail open (no hold) when the red-base gate is not defined in this shell,
@@ -24868,11 +24940,24 @@ _plan_auto_approval_gate()
   if ! _plan_red_base_gate "${issue_num}" "${details_map_json}" "${integration_branch}" "${phase}"; then
     return 1
   fi
-  # Work-in-progress cap: held before any issue-body write or comment, and
+  # Work-in-progress cap: decided before any issue-body write or comment, and
   # not a recovery attempt. Fails open like the red-base gate.
+  # The fallback stub accepts (and ignores) the optional arguments.
+  # Issue #11006 review: a cap hold still runs the read-only later gates (plan
+  # comment, heal counterfactual, automation-path guard; no GitHub call), with
+  # every body write and hold notice skipped, and posts the FIFO hold marker
+  # only when they would approve. A plan a human gate holds never gets a queue
+  # place it could not use, so it cannot keep fresh plans at queue_waiting.
   declare -F _plan_wip_cap_gate >/dev/null 2>&1 || _plan_wip_cap_gate() { return 0; }
-  if ! _plan_wip_cap_gate "${issue_num}" "${details_map_json}" "${phase}"; then
-    return 1
+  if ! _plan_wip_cap_gate "${issue_num}" "${details_map_json}" "${phase}" "${comments_json}" defer; then
+    gate_wip_hold="true"
+    # Issue #11006 review: a plan already marked (trusted marker newer than
+    # the newest plan comment in comments_json) keeps its queue place and the
+    # later gates cannot change the outcome, so skip them on every later tick.
+    if declare -F pipeline_wip_cap_hold_marked >/dev/null 2>&1 \
+      && pipeline_wip_cap_hold_marked "${comments_json}"; then
+      return 1
+    fi
   fi
   # Issue #10944: plan_drift_hold holds an issue whose plan changed until it
   # is re-planned against the new text. Uses the comments already passed in;
@@ -24961,7 +25046,8 @@ _plan_auto_approval_gate()
         # and the write is skipped when the body changed since, so a newer
         # edit is never overwritten. This runs at most once per issue: the
         # written block makes later ticks take the ordinary exact grant.
-        if [ "${gate_decision}" = "approve" ] && printf '%s' "${gate_result}" | jq -e '.pipeline_grant_body == true' >/dev/null 2>&1; then
+        if [ "${gate_wip_hold}" != "true" ] && [ "${gate_decision}" = "approve" ] \
+          && printf '%s' "${gate_result}" | jq -e '.pipeline_grant_body == true' >/dev/null 2>&1; then
           gate_fresh_file="$(mktemp "${RUNTIME_DIR:-${TMPDIR:-/tmp}}/plan_gate_fresh.XXXXXX" 2>/dev/null || true)"
           gate_decision="hold"
           if [ -z "${gate_fresh_file}" ] || [ ! -s "${gate_grant_body_file}" ]; then
@@ -25010,6 +25096,19 @@ _plan_auto_approval_gate()
     fi
   fi
   rm -f "${gate_plan_file}" "${gate_meta_file}" "${gate_grant_body_file}" "${gate_fresh_file}" "${gate_dsg_file}" 2>/dev/null || true
+  if [ "${gate_wip_hold}" = "true" ]; then
+    # _plan_wip_cap_gate already logged the cap hold and STALL_SKIP. No grant
+    # write, no other hold notice, no recovery attempt; the marker is posted
+    # (once per plan) only for a plan every later gate would approve.
+    # Only ai:awaiting-approval issues are marked: the FIFO queue
+    # (_pipeline_wip_cap_load_queue) lists only that label, so a marker on an
+    # issue in another phase (a stall-judge choice) would never be queued.
+    if [ "${gate_decision}" = "approve" ] && [ "${phase}" = "ai:awaiting-approval" ] \
+      && declare -F pipeline_wip_cap_hold_comment >/dev/null 2>&1; then
+      pipeline_wip_cap_hold_comment "${GITHUB_REPOSITORY:-}" "${issue_num}" "${comments_json}" || true
+    fi
+    return 1
+  fi
   if [ "${gate_decision}" = "approve" ] && [ -n "${HEAL_TEST_ONLY_GATE_MARKER:-}" ]; then
     # Issue #8809: the test-only approval marker binds implement to the
     # plan's paths, so it is posted before any /approved (all four callers
@@ -41598,7 +41697,38 @@ This recovery runs once per project. Validation counters were kept (cycle ${VSP_
       if [ "${RESET_RECOVERY}" = "true" ]; then
         RESUME_SUMMARY+="; judge_failed_fingerprints: cleared"
       fi
+
+      # Issue #10912 (project #10453): --reset-recovery / --force also clear
+      # the integration resolver's lifetime dispatch cap when the project
+      # failed on it. Fix-ups are squash-merged and never move the merge
+      # base, so before this only INTEGRATION_FAILED_RECOVERY (which needs a
+      # mergeable final PR) cleared integration_conflict_total_dispatches,
+      # and a resumed project went straight back to failed on the next
+      # conflicted sync without the resolver ever running. The status is set
+      # to "conflict" (the value heal_integration_branch_conflict writes
+      # before it picks the retry budget) so the sync interval gate does not
+      # skip the next sync. The counters themselves (total, dispatch_count,
+      # unresolved_ticks, dispatch_ts) are reset only by the #11212 counter
+      # helper called further down, the single owner
+      # with the trust and once-per-round guards, and that helper runs on
+      # every --reset-recovery whatever the switch says (main's behaviour).
+      # The switch only decides whether, once the helper has actually reset
+      # a capped project, the status is also set. integration_sync_last_error
+      # and the cap itself are left alone: the cap still applies after a
+      # reset. The outcome=reset log line is printed only after the state
+      # comment is written.
+      JUDGE_RESUME_CAP_RESET="false"
+      if [ "${RESET_RECOVERY}" = "true" ] \
+        && jq -e '(.integration_sync_last_error // "") | type == "string" and startswith("lifetime dispatch cap (")' "${STATE_FILE}" >/dev/null 2>&1; then
+        PREV_INTEGRATION_TOTAL="$(jq -r '.integration_conflict_total_dispatches // 0' "${STATE_FILE}" 2>/dev/null || echo 0)"
+        if _judge_resume_integration_cap_reset_enabled; then
+          JUDGE_RESUME_CAP_RESET="true"
+        else
+          echo "JUDGE_RESUME_INTEGRATION_CAP_RESET tracking_issue=${TRACKING_NUM} previous_total=${PREV_INTEGRATION_TOTAL} outcome=disabled"
+        fi
+      fi
       echo "  /judge_resume requested for project #${TRACKING_NUM}. ${RESUME_SUMMARY}. Status failed -> in_progress."
+      JUDGE_RESUME_STATE_WRITE_OK="true"
 
       jq \
         --argjson new_judge_stall "${NEW_JUDGE_STALL}" \
@@ -41609,9 +41739,27 @@ This recovery runs once per project. Validation counters were kept (cycle ${VSP_
          .recovery_count = $new_recovery |
          .final_merge_failure_kind = null |
          (if $reset_recovery == "true" then .judge_failed_fingerprints = [] else . end)' \
-        "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
+        "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}" \
+        || { JUDGE_RESUME_STATE_WRITE_OK="false"; rm -f "${STATE_FILE}.tmp"; }
+      # A failed jq/mv leaves STATE_FILE unchanged (still failed, still
+      # capped). Do not report or process a resume that never reached the
+      # local state: post nothing, keep PROJECT_STATUS=failed, and leave the
+      # /judge_resume comment as the newest one so the next tick re-runs it.
+      # End this project's tick here: the terminal-failed block below can post
+      # a newer state comment (set_failed_completion_status_comment when the
+      # failed completion-status marker is missing), and a /judge_resume
+      # older than the latest state comment is never picked up again.
+      if [ "${JUDGE_RESUME_STATE_WRITE_OK}" != "true" ]; then
+        echo "::warning::/judge_resume local state write failed for #${TRACKING_NUM}; the project stays failed and the next tick retries the resume." >&2
+        if [ "${JUDGE_RESUME_CAP_RESET}" = "true" ]; then
+          echo "JUDGE_RESUME_INTEGRATION_CAP_RESET tracking_issue=${TRACKING_NUM} previous_total=${PREV_INTEGRATION_TOTAL} outcome=write_failed"
+        fi
+        continue
+      else
       # Issue #11212: --reset-recovery / --force also reset the integration-sync
       # lifetime counter, at most once per unblock round (see the helper).
+      # Issue #10912: JUDGE_RESUME_INTEGRATION_CAP_RESET_ENABLED=false does
+      # not skip this reset; it only skips the status flip below.
       if [ "${RESET_RECOVERY}" = "true" ]; then
         JRISC_SUMMARY=""
         judge_resume_reset_integration_sync_counter
@@ -41619,7 +41767,30 @@ This recovery runs once per project. Validation counters were kept (cycle ${VSP_
           RESUME_SUMMARY+="; ${JRISC_SUMMARY}"
         fi
       fi
-      post_state_comment || true
+      # Issue #10912: only when the helper really reset the counter of a capped
+      # project (it refuses untrusted or same-round resumes) is the status set
+      # back to "conflict"; otherwise the cap stays and no reset is reported.
+      if [ "${JUDGE_RESUME_CAP_RESET}" = "true" ]; then
+        if [[ "${JRISC_SUMMARY}" == "integration_conflict_total_dispatches: reset ("* ]]; then
+          if ! { jq '.integration_sync_status = "conflict"' "${STATE_FILE}" > "${STATE_FILE}.tmp" 2>/dev/null \
+            && mv "${STATE_FILE}.tmp" "${STATE_FILE}"; }; then
+            rm -f "${STATE_FILE}.tmp"
+          fi
+        else
+          JUDGE_RESUME_CAP_RESET="false"
+        fi
+      fi
+      if post_state_comment; then
+        if [ "${JUDGE_RESUME_CAP_RESET}" = "true" ]; then
+          echo "JUDGE_RESUME_INTEGRATION_CAP_RESET tracking_issue=${TRACKING_NUM} previous_total=${PREV_INTEGRATION_TOTAL} outcome=reset"
+        fi
+      elif [ "${JUDGE_RESUME_CAP_RESET}" = "true" ]; then
+        # The local state write succeeded but the state comment failed to
+        # post. The reset stays in the local state, so a later state write in
+        # this tick can still save it; otherwise the next tick re-runs this
+        # /judge_resume and re-applies it.
+        echo "JUDGE_RESUME_INTEGRATION_CAP_RESET tracking_issue=${TRACKING_NUM} previous_total=${PREV_INTEGRATION_TOTAL} outcome=write_failed"
+      fi
       post_tracking_comment "## ▶️ Project resumed via /judge_resume
 
 Counter handling: ${RESUME_SUMMARY}
@@ -41629,6 +41800,7 @@ The poller will resume processing on the next cycle."
       tg_notify "/judge_resume: project #${TRACKING_NUM} resumed from failed state. ${RESUME_SUMMARY}." "DEBUG"
       # Fall through to normal processing below instead of continuing
       PROJECT_STATUS="in_progress"
+      fi
     fi
   fi
 
