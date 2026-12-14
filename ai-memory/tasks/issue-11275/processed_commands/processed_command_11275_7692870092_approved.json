@@ -5,13 +5,24 @@
   "entry_id": "processed_command_11275_7692870092_approved",
   "issue_number": 11275,
   "metadata": {
+    "branch": "ai/issue-11275",
+    "changed_files": [
+      "changelog.d/11275-poll-wrapper-drop-mgmt-key.md",
+      "tests/test_openrouter_spend_alert.py",
+      "workflow-templates/ai-orchestrate-poll.yml"
+    ],
+    "issue_number": 11275,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/11275",
+    "pr_number": 11276,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/11276",
+    "run_attempt": "1",
+    "run_id": "49248138497",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/49248138497"
   },
   "run_attempt": 1,
   "run_id": "49248138497",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-14T08:56:12Z",
+  "status": "completed",
+  "timestamp": "2026-12-14T09:03:17Z",
   "workflow": "implement"
 }
