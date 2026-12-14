@@ -224,16 +224,22 @@ def test_introduced_sha_is_a_commit_of_this_repository() -> None:
 		return result.returncode == 0 and result.stdout.strip() == "commit"
 
 	missing = [sha for sha in shas if not has_commit(sha)]
-	if not missing:
-		return
-	origin = subprocess.run(["git", "-C", str(REPO_ROOT), "remote", "get-url", "origin"],
-		capture_output=True, text=True, check=False)
-	if origin.returncode != 0:
-		pytest.skip("no origin remote: introduced_sha cannot be looked up in this checkout")
-	for sha in missing:
-		subprocess.run(["git", "-C", str(REPO_ROOT), "fetch", "-q", "--no-tags", "--depth=1", "--filter=tree:0", "origin", sha],
-			capture_output=True, text=True, check=False, timeout=120)
-		assert has_commit(sha), f"introduced_sha {sha} is not a commit of this repository"
+	if missing:
+		origin = subprocess.run(["git", "-C", str(REPO_ROOT), "remote", "get-url", "origin"],
+			capture_output=True, text=True, check=False)
+		if origin.returncode != 0:
+			pytest.skip("no origin remote: introduced_sha cannot be looked up in this checkout")
+		for sha in missing:
+			subprocess.run(["git", "-C", str(REPO_ROOT), "fetch", "-q", "--no-tags", "--depth=1", "--filter=tree:0", "origin", sha],
+				capture_output=True, text=True, check=False, timeout=120)
+			assert has_commit(sha), f"introduced_sha {sha} is not a commit of this repository"
+	# Tie each SHA to its PR, not just to some commit: a squash subject ends in
+	# "(#<n>)" and a merge subject reads "Merge pull request #<n> ..." (#10811).
+	for gate in gates:
+		if gate["introduced_sha"]:
+			subject = subprocess.run(["git", "-C", str(REPO_ROOT), "log", "-1", "--format=%s", gate["introduced_sha"]],
+				capture_output=True, text=True, check=False).stdout
+			assert re.search(rf"#{gate['introduced_in']}\b", subject), (gate["variable"], subject)
 
 
 @pytest.mark.parametrize("mutate", [
