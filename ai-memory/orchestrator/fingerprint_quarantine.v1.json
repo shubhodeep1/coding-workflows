@@ -2,6 +2,16 @@
   "entries": [
     {
       "consecutive_unchanged_runs": 1,
+      "first_seen_run_id": "49393319222",
+      "fp_key": [
+        "scripts/orchestrate_poll_process.sh",
+        "\\(if\\ \\$reset_recovery\\ ==\\ \"true\"\\ then\\ \\.judge_failed_fingerprints\\ =\\ \\[\\]\\ else\\ \\.\\ end\\)'\\ \\\\"
+      ],
+      "issue_key": "10912",
+      "last_seen_run_id": "49393319222"
+    },
+    {
+      "consecutive_unchanged_runs": 1,
       "first_seen_run_id": "26993788694",
       "fp_key": [
         "scripts/review_conflict_resolve.sh",
