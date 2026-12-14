@@ -237,9 +237,11 @@ def test_introduced_sha_is_a_commit_of_this_repository() -> None:
 	# "(#<n>)" and a merge subject reads "Merge pull request #<n> ..." (#10811).
 	for gate in gates:
 		if gate["introduced_sha"]:
-			subject = subprocess.run(["git", "-C", str(REPO_ROOT), "log", "-1", "--format=%s", gate["introduced_sha"]],
-				capture_output=True, text=True, check=False).stdout
-			assert re.search(rf"#{gate['introduced_in']}\b", subject), (gate["variable"], subject)
+			subject_log = subprocess.run(["git", "-C", str(REPO_ROOT), "log", "-1", "--format=%s", gate["introduced_sha"]],
+				capture_output=True, text=True, check=False, timeout=60)
+			# A git failure must show git's stderr, not read as a subject that misses the PR number.
+			assert subject_log.returncode == 0, (gate["variable"], subject_log.stderr)
+			assert re.search(rf"#{gate['introduced_in']}\b", subject_log.stdout), (gate["variable"], subject_log.stdout)
 
 
 @pytest.mark.parametrize("mutate", [
