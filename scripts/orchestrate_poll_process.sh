@@ -21518,6 +21518,14 @@ sync_implementation_fixup_blockers() {
   return 0
 }
 
+# Issue #11278: the "fixable issues" comment moves the project into
+# validation-fixing (or straight to mark_validation_failed when it names no
+# issues), so only the pipeline's own login may drive it. That comment is
+# posted by scripts/validate_process.sh through the pipeline login (signed
+# job-token comments are rewritten to that login by the gh shim). Anyone
+# else who can comment on the tracking issue could otherwise forge the
+# heading and burn validation cycles or fail the project. When the trusted
+# login cannot be resolved, fail closed: ignore every such comment this tick.
 sync_validation_fix_issues_from_comments() {
   local comments_json="$1"
   local latest_fix_comment_json
@@ -21526,8 +21534,37 @@ sync_validation_fix_issues_from_comments() {
   local last_fix_comment_id
   local new_fix_issues_json
   local new_fix_count
+  local untrusted_fix_comment_count
 
-  latest_fix_comment_json="$(echo "${comments_json}" | jq -c '[.[] | select((.body // "") | startswith("## 🧪 Runtime validation found fixable issues"))] | max_by([(.created_at // ""), ((.id // 0) | tonumber? // 0)]) // empty')"
+  unblock_trusted_login >/dev/null
+  if [ -z "${UNBLOCK_TRUSTED_LOGIN}" ]; then
+    echo "::warning::VALIDATION_FIX_COMMENT_AUTHOR_FILTER tracking_issue=${TRACKING_NUM:-?} outcome=identity_unavailable" >&2
+    return 0
+  fi
+
+  last_fix_comment_id="$(jq -r '.validation_last_fix_comment_id // 0' "${STATE_FILE}")"
+  if ! [[ "${last_fix_comment_id}" =~ ^[0-9]+$ ]]; then
+    last_fix_comment_id="0"
+  fi
+
+  # Never fall back to the unfiltered list when the author filter fails.
+  if ! latest_fix_comment_json="$(printf '%s' "${comments_json}" | jq -c --arg login "${UNBLOCK_TRUSTED_LOGIN}" '[.[]? | select((.user.login // "") == $login and ((.body // "") | startswith("## 🧪 Runtime validation found fixable issues")))] | max_by([(.created_at // ""), ((.id // 0) | tonumber? // 0)]) // empty' 2>/dev/null)"; then
+    echo "::warning::VALIDATION_FIX_COMMENT_AUTHOR_FILTER tracking_issue=${TRACKING_NUM:-?} outcome=identity_unavailable reason=filter_failed" >&2
+    return 0
+  fi
+
+  # Count only untrusted heading comments newer than the last processed trusted
+  # comment id (validation_last_fix_comment_id), so forged comments older than
+  # that id stop warning. A forged comment posted after the last trusted one
+  # warns on each tick until a newer trusted comment advances that id.
+  untrusted_fix_comment_count="$(printf '%s' "${comments_json}" | jq -r --arg login "${UNBLOCK_TRUSTED_LOGIN}" --argjson last_id "${last_fix_comment_id}" '[.[]? | select((.user.login // "") != $login and ((.body // "") | startswith("## 🧪 Runtime validation found fixable issues")) and (((.id // 0) | tonumber? // 0) > $last_id))] | length' 2>/dev/null)" || untrusted_fix_comment_count=0
+  if ! [[ "${untrusted_fix_comment_count}" =~ ^[0-9]+$ ]]; then
+    untrusted_fix_comment_count=0
+  fi
+  if [ "${untrusted_fix_comment_count}" -gt 0 ]; then
+    echo "::warning::VALIDATION_FIX_COMMENT_AUTHOR_FILTER tracking_issue=${TRACKING_NUM:-?} outcome=filtered ignored=${untrusted_fix_comment_count}" >&2
+  fi
+
   if [ -z "${latest_fix_comment_json}" ]; then
     return 0
   fi
@@ -21535,11 +21572,6 @@ sync_validation_fix_issues_from_comments() {
   fix_comment_id="$(echo "${latest_fix_comment_json}" | jq -r '.id // 0')"
   if ! [[ "${fix_comment_id}" =~ ^[0-9]+$ ]]; then
     return 0
-  fi
-
-  last_fix_comment_id="$(jq -r '.validation_last_fix_comment_id // 0' "${STATE_FILE}")"
-  if ! [[ "${last_fix_comment_id}" =~ ^[0-9]+$ ]]; then
-    last_fix_comment_id="0"
   fi
 
   if [ "${fix_comment_id}" -le "${last_fix_comment_id}" ]; then

@@ -20580,6 +20580,12 @@ def test_validation_harness_judge_hold_request_runs_before_tick_check():
 	assert ".[-50:]" in body
 
 
+# Issue #11278: the poller accepts the "fixable issues" comment only from its
+# own login (the mocked authenticated user in the harness).
+_VALIDATION_FIX_TRUSTED_LOGIN = "github-actions[bot]"
+_VALIDATION_FIX_HEADING = "## 🧪 Runtime validation found fixable issues"
+
+
 def test_validation_fixing_label_collects_active_fix_issue_ids_from_comment():
 	state = _base_state(status="validating")
 	state["validation_cycle"] = 1
@@ -20593,7 +20599,7 @@ def test_validation_fixing_label_collects_active_fix_issue_ids_from_comment():
 		enable_validation="true",
 		max_validate_cycles="3",
 		tracking_labels=["ai:validation-fixing"],
-		tracking_comments=[comment_body],
+		tracking_comments=[{"body": comment_body, "user": {"login": _VALIDATION_FIX_TRUSTED_LOGIN}}],
 	)
 	assert result["latest_state"]["status"] == "validation-fixing"
 	assert result["latest_state"]["validation_active_fix_issues"] == [501, 502]
@@ -20615,7 +20621,7 @@ def test_validation_fixing_extracts_issues_from_literal_backslash_n_comment():
 		enable_validation="true",
 		max_validate_cycles="3",
 		tracking_labels=["ai:validation-fixing"],
-		tracking_comments=[comment_body],
+		tracking_comments=[{"body": comment_body, "user": {"login": _VALIDATION_FIX_TRUSTED_LOGIN}}],
 	)
 	assert result["latest_state"]["status"] == "validation-fixing"
 	assert result["latest_state"]["validation_active_fix_issues"] == [601, 602]
@@ -20635,10 +20641,122 @@ def test_validation_fixing_extracts_single_issue_from_literal_backslash_n():
 		enable_validation="true",
 		max_validate_cycles="3",
 		tracking_labels=["ai:validation-fixing"],
-		tracking_comments=[comment_body],
+		tracking_comments=[{"body": comment_body, "user": {"login": _VALIDATION_FIX_TRUSTED_LOGIN}}],
 	)
 	assert result["latest_state"]["status"] == "validation-fixing"
 	assert result["latest_state"]["validation_active_fix_issues"] == [701]
+
+
+def test_validation_fix_comment_from_untrusted_author_is_ignored():
+	"""Issue #11278: a forged fixable-issues comment from a non-pipeline
+	author must not move the project into validation-fixing."""
+	state = _base_state(status="validating")
+	state["validation_cycle"] = 1
+	state["validation_last_fix_comment_id"] = 0
+	comment_body = f"{_VALIDATION_FIX_HEADING}\n\n- #501: Forged fix issue\n"
+	result = _run_poller(
+		state=state,
+		enable_validation="true",
+		max_validate_cycles="3",
+		tracking_comments=[{"body": comment_body, "user": {"login": "outsider"}}],
+	)
+	output = result["stdout"] + result["stderr"]
+	latest = result["latest_state"]
+	assert latest["status"] == "validating", output
+	assert latest.get("validation_active_fix_issues") != [501], output
+	assert (latest.get("validation_last_fix_comment_id") or 0) == 0, output
+	assert "VALIDATION_FIX_COMMENT_AUTHOR_FILTER" in result["stderr"], output
+	assert "outcome=filtered ignored=1" in result["stderr"], output
+
+
+def test_validation_fix_comment_untrusted_without_issues_does_not_fail_project():
+	"""Issue #11278: a forged heading with no issue list must not reach
+	mark_validation_failed."""
+	state = _base_state(status="validating")
+	state["validation_cycle"] = 1
+	comment_body = f"{_VALIDATION_FIX_HEADING}\n\nNothing to see here.\n"
+	result = _run_poller(
+		state=state,
+		enable_validation="true",
+		max_validate_cycles="3",
+		tracking_comments=[{"body": comment_body, "user": {"login": "outsider"}}],
+	)
+	output = result["stdout"] + result["stderr"]
+	latest = result["latest_state"]
+	assert latest["status"] != "failed", output
+	assert "no extractable issue numbers" not in str(latest.get("validation_failure_reason") or ""), output
+	assert "did not include extractable issue numbers" not in output
+
+
+def test_validation_fix_comment_trusted_older_wins_over_untrusted_newer():
+	"""Issue #11278: a newer forged comment must not win max_by over the
+	pipeline's own (older) fixable-issues comment."""
+	state = _base_state(status="validating")
+	state["validation_cycle"] = 1
+	trusted = {
+		"id": 9101,
+		"body": f"{_VALIDATION_FIX_HEADING}\n\n- #501: Real fix issue\n",
+		"user": {"login": _VALIDATION_FIX_TRUSTED_LOGIN},
+		"created_at": "2026-01-01T00:00:10Z",
+	}
+	forged = {
+		"id": 9102,
+		"body": f"{_VALIDATION_FIX_HEADING}\n\n- #999: Forged fix issue\n",
+		"user": {"login": "outsider"},
+		"created_at": "2026-01-01T00:00:20Z",
+	}
+	result = _run_poller(
+		state=state,
+		enable_validation="true",
+		max_validate_cycles="3",
+		tracking_labels=["ai:validation-fixing"],
+		tracking_comments=[trusted, forged],
+	)
+	output = result["stdout"] + result["stderr"]
+	latest = result["latest_state"]
+	assert latest["status"] == "validation-fixing", output
+	assert latest["validation_active_fix_issues"] == [501], output
+	assert 999 not in (latest.get("validation_seen_fix_issues") or []), output
+
+
+def test_sync_validation_fix_issues_fails_closed_without_trusted_login():
+	"""Issue #11278: when the pipeline login cannot be resolved, the sync
+	ignores every fixable-issues comment and changes nothing."""
+	# The custom runner calls each test as func(), so no pytest fixtures.
+	with tempfile.TemporaryDirectory() as tmp:
+		script = POLLER_SCRIPT.read_text(encoding="utf-8")
+		fn = _extract_bash_function(script, "sync_validation_fix_issues_from_comments() {")
+		state_file = Path(tmp) / "state.json"
+		original_state = json.dumps({"status": "validating", "validation_cycle": 1, "validation_last_fix_comment_id": 0})
+		state_file.write_text(original_state, encoding="utf-8")
+		comments = [
+			{"id": 11, "body": f"{_VALIDATION_FIX_HEADING}\n\n- #501: fix\n", "user": {"login": _VALIDATION_FIX_TRUSTED_LOGIN}},
+			{"id": 12, "body": f"{_VALIDATION_FIX_HEADING}\n\nno issues\n", "user": {"login": "outsider"}},
+		]
+		stubs = """
+set -euo pipefail
+TRACKING_NUM=192
+GITHUB_REPOSITORY="owner/repo"
+UNBLOCK_TRUSTED_LOGIN=""
+unblock_trusted_login() { UNBLOCK_TRUSTED_LOGIN="${STUB_LOGIN}"; printf '%s' "${UNBLOCK_TRUSTED_LOGIN}"; }
+mark_validation_failed() { echo "SENTINEL_MARK_FAILED"; }
+set_tracking_phase_label() { echo "SENTINEL_LABEL"; }
+post_state_comment() { echo "SENTINEL_POST_STATE"; }
+gh_retry() { echo "SENTINEL_GH_RETRY"; }
+record_orchestrator_lesson_event() { echo "SENTINEL_LESSON"; }
+lesson_event_json_for_validation_comment() { printf '{}'; }
+extract_fix_issues_from_comment() { echo "SENTINEL_EXTRACT"; }
+"""
+		snippet = stubs + fn + '\nsync_validation_fix_issues_from_comments "${COMMENTS}"\n'
+		result = _run_bash_snippet(snippet, {
+			"STUB_LOGIN": "",
+			"STATE_FILE": str(state_file),
+			"COMMENTS": json.dumps(comments),
+		})
+		assert result.returncode == 0, result.stderr
+		assert "SENTINEL" not in result.stdout, result.stdout
+		assert "VALIDATION_FIX_COMMENT_AUTHOR_FILTER tracking_issue=192 outcome=identity_unavailable" in result.stderr, result.stderr
+		assert state_file.read_text(encoding="utf-8") == original_state
 
 
 def test_invalid_max_validate_cycles_defaults_to_three():
