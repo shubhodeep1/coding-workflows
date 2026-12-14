@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Move its slowest steps (see the run's step timings) into the CI job with the most headroom, unchanged, keeping job and step names.\"\n  expected_change_site: `.github/workflows/ci.yml`, the `Orchestrate poll process unit tests` and `Judge Semble prefetch contract test` steps in `orchestrate-poll`, and the selected `tests-system-python` job.\n  confidence=[5]\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The PR widens the poll-test partition and adds legs to the existing offload step; it does not relocate either named step unchanged, the offload guards list legs 4, 9, 10, 16, 18, 19, 22, and 23 while the issue's timing table lists `tests-system-python (24)` as the job with the most headroom, and the requested unchanged move to that job is absent from the PR diff. (Severity stated by reviewer: MAJOR. Other reviewers, anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash, reported NONE and cited prior-round deferral as non-actionable.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \"Move its slowest steps (see the run's step timings) into the CI job with the most headroom, unchanged, keeping job and step names.\"\n  Expected change site: `.github/workflows/ci.yml`, the `Orchestrate poll process unit tests` and `Judge Semble prefetch contract test` steps in `orchestrate-poll`, and the selected `tests-system-python` job.\n  Evidence of absence: The PR widens the poll-test partition and adds legs to the existing offload step; it does not relocate either named step unchanged. The offload guards list legs 4, 9, 10, 16, 18, 19, 22, and 23, while the issue's timing table lists `tests-system-python (24)` as the job with the most headroom. The requested unchanged move to that job is absent from the PR diff.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "cc92fab5cf27bd9949e9f3a87ad3a767788ba8a6aca0a0e52d6874be3ba63bfb",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11293,
+    "run_id": "49391790718",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49391790718",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261214224417_a25c6e9247",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11293,
+    "run_id": "49391790718"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-14T22:44:17Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
