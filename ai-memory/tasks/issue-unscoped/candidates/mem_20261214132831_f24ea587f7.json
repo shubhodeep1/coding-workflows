@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/unblock_judge.sh:4659-4678 | severity=high | confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: When the ledger returns a terminal decision, `unblock_main` records a generic `close` verdict without calling `unblock_integration_cap_route`. With the needs-human digest enabled, the item is parked with only the terminal reason. The cap-specific list of conflicting files and the merge instructions are never posted. Related references: scripts/unblock_actions.py:2647-2652; scripts/unblock_scan.py:618-621; terminal reachability at `scripts/unblock_ledger.py:1294-1308`.\n  WHY: The scanner skips an item that carries `ai:needs-human` when its newest verdict is `close`. A lifetime-capped project that reaches a terminal decision while its integration PR still conflicts therefore stays parked without the remediation details. The source severity was MAJOR. anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash both chose not to re-flag this: round 5 recorded it as a single-reviewer non-blocking item, the editor accepted it, and the last-run diff does not touch that branch.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/unblock_judge.sh:3703 | HARDENING_SUGGESTION (HARDENING_RISK_SCORE: 1)\n  PROBLEM: `-s` catches only an empty file, so a stripped body made only of blank lines is not rebuilt. An existing comment of the form \"Still parked\u2026\\n\\n<marker>\" leaves \"\\n\" after `grep -v`. The PATCH would then write a park comment with no files and no merge command.\n  WHY: No code path in this PR writes such a body. It could only come from a hand edit, or from a comment left by an earlier development iteration of this PR. Suggested fix (1 line): `if ! grep -q '[^[:space:]]' \"${RUNTIME_DIR}/integration_cap_park_body.txt\" 2>/dev/null; then`\n- Note: the reviewer reported no correctness findings. It traced the `park_body_unreadable` branch (scripts/unblock_judge.sh lines 3703-3716) and found it correct.\n- Note: the reviewer did not re-flag the terminal-decision branch at scripts/unblock_judge.sh lines 4661-4667. It treats that ordering as the ledger's existing loop guard, already recorded as non-blocking in round 5. It also says a terminal `close` is not the forbidden placeholder `operator_step`.\n- TASK COMPLETENESS: NONE. Every linked-issue deliverable was verified present.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/unblock_judge.sh:4659-4678; scripts/unblock_actions.py:2647-2652; scripts/unblock_scan.py:618-621 | severity=MAJOR | confidence=5\n  PROBLEM: When the ledger returns a terminal decision, `unblock_main` records a generic `close` verdict without calling `unblock_integration_cap_route`. That path is reachable at the item/project round caps, the 24-hour limit, or an exhausted menu (`scripts/unblock_ledger.py:1294-1308`). The generic close parks the item with only the terminal reason, and the list of conflicting files and the merge instructions are not posted.\n  WHY: The scanner skips an item that carries `ai:needs-human` when its newest verdict is `close`. A lifetime-capped project that reaches a terminal decision while its integration PR still conflicts therefore stays parked without the remediation details.\n- scripts/unblock_judge.sh:3703 | HARDENING_SUGGESTION (HARDENING_RISK_SCORE: 1)\n  PROBLEM: The stripped park body can be non-empty but contain only whitespace. `[ -s ... ]` then skips the rebuild.\n  WHY: The refresh can replace the comment without the conflicting-file list or merge instructions. Suggested fix (1 line): `if ! grep -q '[^[:space:]]' \"${RUNTIME_DIR}/integration_cap_park_body.txt\" 2>/dev/null; then`\n- TASK COMPLETENESS: NONE.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/unblock_judge.sh:3703 | HARDENING_SUGGESTION (HARDENING_RISK_SCORE: 1)\n  PROBLEM: `-s` treats only a zero-byte file as unreadable. A stripped body made only of blank lines skips the rebuild, and the PATCH rewrites the park comment with no conflicting files and no merge command.\n  WHY: This is exactly the loss this run's change was meant to prevent. Suggested fix (1 line): `if ! grep -q '[^[:space:]]' \"${RUNTIME_DIR}/integration_cap_park_body.txt\" 2>/dev/null; then`\n- Note: the reviewer reported no correctness findings. It verified that `unblock_integration_cap_park_refresh` (scripts/unblock_judge.sh:3686-3723) matches the diff, that the rebuild calls `unblock_integration_cap_hold_text` (line 3841), and that the new test exists at tests/test_unblock_judge.py:10268. The single PATCH and the return of 0 are kept, so no duplicate park is posted and the comment does not grow across refreshes.\n- Note: the reviewer did not re-flag the pass-1 item about a terminal ledger decision bypassing the cap route. Round 5 raised it, it was recorded as single-reviewer and non-blocking, and the editor accepted it as pre-existing behaviour. The last-run diff does not touch it.\n- TASK COMPLETENESS: NONE. All linked-issue deliverables were verified present.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "a6198472e66975a15c93b41e9d9a97cb03b7ab0cc1667db96318ec6389b5599e",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11277,
+    "run_id": "49293261908",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49293261908",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261214132831_f24ea587f7",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11277,
+    "run_id": "49293261908"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-14T13:28:31Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
