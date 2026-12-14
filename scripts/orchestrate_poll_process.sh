@@ -21553,8 +21553,10 @@ sync_validation_fix_issues_from_comments() {
     return 0
   fi
 
-  # Count only untrusted heading comments newer than the last processed id so
-  # an old forged comment does not warn on every tick.
+  # Count only untrusted heading comments newer than the last processed trusted
+  # comment id (validation_last_fix_comment_id), so forged comments older than
+  # that id stop warning. A forged comment posted after the last trusted one
+  # warns on each tick until a newer trusted comment advances that id.
   untrusted_fix_comment_count="$(printf '%s' "${comments_json}" | jq -r --arg login "${UNBLOCK_TRUSTED_LOGIN}" --argjson last_id "${last_fix_comment_id}" '[.[]? | select((.user.login // "") != $login and ((.body // "") | startswith("## 🧪 Runtime validation found fixable issues")) and (((.id // 0) | tonumber? // 0) > $last_id))] | length' 2>/dev/null)" || untrusted_fix_comment_count=0
   if ! [[ "${untrusted_fix_comment_count}" =~ ^[0-9]+$ ]]; then
     untrusted_fix_comment_count=0
