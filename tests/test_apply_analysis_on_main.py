@@ -396,20 +396,26 @@ def test_promote_workflow_cycle_job_runs_the_cycle_script_daily() -> None:
 	assert "concurrency" not in wf, "workflow-level concurrency would queue promotions behind a waiting cycle"
 	cycle = wf["jobs"]["cycle"]
 	# Issue #10037: a poller retry (cycle_retry=true) runs the cycle job too.
-	assert cycle["if"] == "github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.cycle_retry == true)"
-	assert cycle["timeout-minutes"] == 340
-	assert "concurrency" not in cycle, "job-level concurrency would queue a later scheduled tick"
-	run_step = next(s for s in cycle["steps"] if "run" in s)
+	# Issue #11043: a finish run (cycle_finish_gate_run set) runs it too.
+	assert cycle["if"] == "github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.cycle_retry == true) || (github.event_name == 'workflow_dispatch' && inputs.cycle_finish_gate_run != '')"
+	# Issue #10924: 340 -> 360 (GitHub's hosted-runner job maximum).
+	assert cycle["timeout-minutes"] == 360
+	# Issue #11043: the group is per run except for finish runs of one gate,
+	# so a later scheduled tick is never queued behind a waiting cycle.
+	assert cycle["concurrency"] == {"group": "promote-cycle-${{ inputs.cycle_finish_gate_run || github.run_id }}", "cancel-in-progress": False}
+	run_step = next(s for s in cycle["steps"] if s.get("id") == "cycle")
 	assert "bash scripts/promote_main_cycle.sh" in run_step["run"]
 	assert run_step["env"]["PROMOTE_CYCLE_ENABLED"] == "${{ vars.PROMOTE_CYCLE_ENABLED || 'true' }}"
-	assert run_step["env"]["PROMOTE_CYCLE_GATE_WAIT_SECS"] == "${{ vars.PROMOTE_CYCLE_GATE_WAIT_SECS || '18000' }}"
+	assert run_step["env"]["PROMOTE_CYCLE_GATE_WAIT_SECS"] == "${{ vars.PROMOTE_CYCLE_GATE_WAIT_SECS || '20700' }}"
 	assert run_step["env"]["PROMOTE_CYCLE_GATE_IDLE_WAIT_SECS"] == "${{ vars.PROMOTE_CYCLE_GATE_IDLE_WAIT_SECS || '1800' }}"
 	assert run_step["env"]["PROMOTE_CYCLE_GATE_POLL_SECS"] == "${{ vars.PROMOTE_CYCLE_GATE_POLL_SECS || '60' }}"
 	assert run_step["env"]["PROMOTE_CYCLE_MAX_ATTEMPTS"] == "${{ vars.PROMOTE_CYCLE_MAX_ATTEMPTS || '3' }}"
-	assert 18000 + 1800 < cycle["timeout-minutes"] * 60
+	# Issue #10924: the idle wait plus the gate wait end by script start +
+	# PROMOTE_CYCLE_GATE_WAIT_HORIZON_SECS (20700), under the job cap.
+	assert 20700 < cycle["timeout-minutes"] * 60
 	assert run_step["env"]["GH_TOKEN"] == "${{ secrets.GH_PAT || github.token }}"
 	promote = wf["jobs"]["promote"]
-	assert promote["if"] == "github.event_name == 'workflow_dispatch' && inputs.cycle_retry != true"
+	assert promote["if"] == "github.event_name == 'workflow_dispatch' && inputs.cycle_retry != true && inputs.cycle_finish_gate_run == ''"
 	assert promote["concurrency"] == {"group": "promote-main-to-stable", "cancel-in-progress": False}
 	ff_step = next(s for s in promote["steps"] if s.get("id") == "ff")
 	assert ff_step["env"]["TARGET_SHA_INPUT"] == "${{ inputs.target_sha }}"
@@ -720,7 +726,7 @@ def test_pinned_proving_marker_says_its_merge_rides_the_next_cycle() -> None:
 
 def test_pin_switches_are_forwarded_with_defaults() -> None:
 	wf = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
-	run_step = next(s for s in wf["jobs"]["cycle"]["steps"] if "run" in s)
+	run_step = next(s for s in wf["jobs"]["cycle"]["steps"] if s.get("id") == "cycle")
 	assert run_step["env"]["PROMOTE_CYCLE_PIN_ENABLED"] == "${{ vars.PROMOTE_CYCLE_PIN_ENABLED || 'true' }}"
 	assert run_step["env"]["PROMOTE_CYCLE_FREEZE_MAX_SECS"] == "${{ vars.PROMOTE_CYCLE_FREEZE_MAX_SECS || '172800' }}"
 	poll = (Path(__file__).resolve().parent.parent / ".github" / "workflows" / "orchestrate_poll.yml").read_text(encoding="utf-8")

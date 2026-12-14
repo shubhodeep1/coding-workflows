@@ -122,6 +122,20 @@ treated like credential paths by every subcommand: never copied into the
 container, absent from the synthetic git tree, and never written back, so the
 host file is never moved or replaced.
 
+Project dotfiles (issue #10863): `.npmrc` is a credential path, but a
+committed project `.npmrc` normally holds only resolver settings. When
+CODEX_PROJECT_DOTFILE_WRITE_ENABLED (default `true`; any other non-empty value
+turns this off) is on and CODEX_ISOLATED_DOTFILE_SCOPE_FILE (default empty: no
+exception) names a file listing the run's `files_touched` scope, every exact
+`.npmrc` path in that list (no globs, every parent directory allowed) is
+handled by snapshot-workspace and transfer only: it enters the copy when each
+non-comment line passes a deny-by-default allowlist (npmrc_verdict), and a
+changed or new copy is written back only when it passes the same check on the
+host, before the first host write. A failure logs
+`CODEX_ISOLATION dotfile_rejected path=<p> reason=<key>` and rejects the whole
+transfer. Read-only snapshots, seed-git, export-oversized, stage-deps and
+copy-include never expose `.npmrc`.
+
 Every failure prints `::error::CODEX_ISOLATION ...` and exits 1.
 """
 
@@ -169,6 +183,46 @@ READONLY_BAD_PARTS = {
 SECRET_SUFFIXES = (".pem", ".key", ".p12", ".pfx", ".keystore")
 HIDDEN_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
 
+# Project dotfiles a run's files_touched scope may open for writing (#10863).
+# Only `.npmrc`; `.netrc`, `.pypirc`, `.docker`, `.ssh` and the rest of
+# READONLY_BAD_PARTS stay blocked unchanged.
+PROJECT_DOTFILE_NAMES = frozenset({".npmrc"})
+PROJECT_DOTFILE_MAX_BYTES = 64 * 1024
+PROJECT_DOTFILE_SCOPE_MAX_BYTES = 1024 * 1024
+NPMRC_ALLOWED_KEYS = frozenset({
+	"legacy-peer-deps", "strict-peer-deps", "engine-strict", "save-exact", "save-prefix", "fund", "audit",
+	"audit-level", "package-lock", "auto-install-peers", "node-linker", "prefer-offline", "ignore-scripts",
+})
+NPMRC_REGISTRY_KEY_RE = re.compile(r"^(registry|@[A-Za-z0-9][A-Za-z0-9._~-]*:registry)$")
+NPMRC_PLAIN_VALUE_RE = re.compile(r"^[A-Za-z0-9._^~-]{0,64}$")
+# Denied keys that may be logged by name; any other unknown key logs as
+# `unknown_key`, so a token pasted as a bare key never reaches the log.
+NPMRC_NAMED_DENY_KEYS = frozenset({
+	"_auth", "_authtoken", "_password", "username", "email", "certfile", "keyfile", "cafile",
+	"cert", "key", "ca", "otp", "always-auth", "token",
+})
+# A commented-out credential line (`# //host/:_authToken=...`, `;_auth=...`)
+# is still credential material: such a comment fails the check
+# (reason `comment_credential`), so the agent never sees it.
+# "token" is matched only inside an assignment key (`# npm_token=...`), never
+# as free prose, so a comment that names a product such as "FUNToken" or says
+# "auth tokens come from CI" still passes.
+NPMRC_COMMENT_MARKERS = ("${", "_auth", "_password", "authtoken")
+NPMRC_COMMENT_SCOPED_RE = re.compile(r"//\S*:[^=]*=")
+NPMRC_COMMENT_KEY_MARKERS = ("token", "auth", "password", "secret")
+# A commented key is checked only when it is one config-key-shaped word;
+# multi-word prose before a `:` or `=` ("funtoken sdk", "auth tokens") is not
+# a key. Its parts are split on these separators (`npm_token` -> npm, token).
+NPMRC_COMMENT_KEY_SHAPE_RE = re.compile(r"[a-z0-9_.@/:~-]+")
+NPMRC_COMMENT_KEY_PART_RE = re.compile(r"[_.@/:~-]")
+# A URL with userinfo (`https://user:pass@host`); every quantifier stops at a
+# fixed delimiter, so the search stays linear.
+NPMRC_COMMENT_USERINFO_RE = re.compile(r"://[^/\s@]*@")
+# A pasted raw token (GitHub or npm access token shapes). An npm token is
+# `npm_` plus 36 alphanumerics, so npm config names such as
+# `npm_config_legacy_peer_deps` in prose do not match.
+NPMRC_COMMENT_TOKEN_RE = re.compile(r"\b(?:(?:ghp|gho|ghs|ghu|ghr|github_pat)_[a-z0-9_]{16}|npm_[a-z0-9]{36}\b)")
+
 
 def hidden_names():
 	"""Top-level file names CODEX_ISOLATED_HIDE keeps out of the container."""
@@ -184,6 +238,7 @@ def hidden_names():
 
 
 HIDDEN_NAMES = frozenset()
+PROJECT_DOTFILE_PATHS = frozenset()
 
 
 class Rejected(Exception):
@@ -261,6 +316,192 @@ def readonly_allowed(name):
 					or lower.rsplit(".", 1)[0].endswith(("_secret", "_secrets", "_credential", "_credentials", "-secret", "-secrets", "-credential", "-credentials", ".secret", ".secrets", ".credential", ".credentials"))))):
 			return False
 	return True
+
+
+def project_dotfile_paths():
+	"""Exact `.npmrc` paths the run's scope file opens for writing (#10863).
+
+	Empty (today's block) unless CODEX_PROJECT_DOTFILE_WRITE_ENABLED is unset,
+	empty or `true` and CODEX_ISOLATED_DOTFILE_SCOPE_FILE names a readable
+	regular file. Other scope lines (ordinary files, globs, directories) are
+	ignored. Fails closed: an unreadable scope file gives no exception.
+	"""
+	switch = os.environ.get("CODEX_PROJECT_DOTFILE_WRITE_ENABLED", "").strip().lower()
+	if switch not in ("", "true"):
+		return frozenset()
+	scope_path = os.environ.get("CODEX_ISOLATED_DOTFILE_SCOPE_FILE", "")
+	if not scope_path:
+		return frozenset()
+	try:
+		info = os.lstat(scope_path)
+		if not stat.S_ISREG(info.st_mode) or info.st_size > PROJECT_DOTFILE_SCOPE_MAX_BYTES:
+			raise OSError("scope file is not a bounded regular file")
+		fd = os.open(scope_path, os.O_RDONLY | os.O_NOFOLLOW)
+		with os.fdopen(fd, "rb") as handle:
+			opened = os.fstat(handle.fileno())
+			if not stat.S_ISREG(opened.st_mode) or (opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino):
+				raise OSError("scope file changed during read")
+			raw = handle.read(PROJECT_DOTFILE_SCOPE_MAX_BYTES + 1)
+		if len(raw) > PROJECT_DOTFILE_SCOPE_MAX_BYTES:
+			raise OSError("scope file too large")
+		text = raw.decode("utf-8")
+	except (OSError, UnicodeError):
+		log("dotfile_scope outcome=unreadable")
+		return frozenset()
+	paths = set()
+	for line in text.splitlines():
+		name = line.strip()
+		while name.startswith("./"):
+			name = name[2:]
+		if not name or not safe_name(name) or has_git_part(name) or any(char in name for char in "*?[") or name.endswith("/"):
+			continue
+		pure = PurePosixPath(name)
+		if pure.name not in PROJECT_DOTFILE_NAMES or name in HIDDEN_NAMES:
+			continue
+		parent = pure.parent.as_posix()
+		if parent != "." and not readonly_allowed(parent):
+			continue
+		paths.add(pure.as_posix())
+	if paths:
+		log(f"dotfile_scope enabled=true paths={len(paths)}")
+	return frozenset(paths)
+
+
+def dotfile_only(name):
+	"""True for a scoped project dotfile the ordinary filter would hide."""
+	return name in PROJECT_DOTFILE_PATHS and not readonly_allowed(name)
+
+
+def npmrc_registry_value_ok(value):
+	"""True for an `https` registry URL with a host and no userinfo, query or fragment."""
+	try:
+		parsed = urlsplit(value)
+		hostname = parsed.hostname
+		userinfo = parsed.username is not None or parsed.password is not None
+	except ValueError:
+		return False
+	# A query or fragment can carry a token (`?token=`, `#authToken=`).
+	return not (parsed.scheme != "https" or not hostname or "@" in parsed.netloc or userinfo or parsed.query or parsed.fragment)
+
+
+def npmrc_comment_scoped(body):
+	"""Linear equivalent of NPMRC_COMMENT_SCOPED_RE.search(body).
+
+	True when a whitespace-free run holds `//`, then a `:`, and an `=` follows
+	that `:` anywhere later in the line (`//host/:_authToken=...`). The regex
+	itself backtracks superlinearly on a long agent-written line, so it is
+	only kept as the documented shape.
+	"""
+	last_eq = body.rfind("=")
+	if last_eq < 0:
+		return False
+	for run in re.finditer(r"\S+", body):
+		token = run.group(0)
+		start = token.find("//")
+		if start < 0:
+			continue
+		colon = token.find(":", start + 2)
+		if colon >= 0 and run.start() + colon < last_eq:
+			return True
+	return False
+
+
+def npmrc_comment_key_denied(key, value):
+	"""True when a commented `key=value` / `key: value` looks like a credential.
+
+	A denied key name always counts. Otherwise only a single config-key-shaped
+	word is checked (multi-word prose is not a key): it counts when one of its
+	parts is a marker (`npm_token`, `secret`, `github-token`), or when a marker
+	sits inside one word (`mytoken`) and the value is one opaque word. So
+	`# FUNToken: keep legacy resolution` passes and `# mytoken: abc123` fails.
+	"""
+	if key in NPMRC_NAMED_DENY_KEYS:
+		return True
+	if not NPMRC_COMMENT_KEY_SHAPE_RE.fullmatch(key):
+		return False
+	if any(part in NPMRC_COMMENT_KEY_MARKERS for part in NPMRC_COMMENT_KEY_PART_RE.split(key)):
+		return True
+	opaque_value = bool(value) and not any(char.isspace() for char in value)
+	return opaque_value and any(marker in key for marker in NPMRC_COMMENT_KEY_MARKERS)
+
+
+def npmrc_comment_credential(body):
+	"""True when a lowercased `.npmrc` comment body holds credential material."""
+	if any(marker in body for marker in NPMRC_COMMENT_MARKERS) or npmrc_comment_scoped(body):
+		return True
+	if NPMRC_COMMENT_USERINFO_RE.search(body) or NPMRC_COMMENT_TOKEN_RE.search(body):
+		return True
+	# The commented key also ends at a `:` (`# npm_token: ...`), not only at `=`.
+	colon_parts = re.split(r"[=:]", body, maxsplit=1)
+	if len(colon_parts) == 2 and npmrc_comment_key_denied(colon_parts[0].strip(), colon_parts[1].strip()):
+		return True
+	if "=" in body:
+		key, value = (part.strip() for part in body.split("=", 1))
+		if npmrc_comment_key_denied(key, value):
+			return True
+		# A commented registry line gets the same URL check as an active one.
+		if NPMRC_REGISTRY_KEY_RE.match(key) and value and not npmrc_registry_value_ok(value):
+			return True
+	return False
+
+
+def npmrc_verdict(data):
+	"""None when every `.npmrc` line is allowed, else a loggable reason (deny by default).
+
+	A reason is a fixed token or a key name, never a value.
+	"""
+	if len(data) > PROJECT_DOTFILE_MAX_BYTES:
+		return "too_large"
+	if b"\0" in data:
+		return "undecodable"
+	try:
+		text = data.decode("utf-8")
+	except UnicodeError:
+		return "undecodable"
+	for raw in text.splitlines():
+		line = raw.strip()
+		if not line:
+			continue
+		if line.startswith(("#", ";")):
+			if npmrc_comment_credential(line.lstrip("#;").strip().lower()):
+				return "comment_credential"
+			continue
+		if "${" in line:
+			return "env_reference"
+		if line.startswith("//"):
+			return "scoped_auth"
+		if "=" not in line or line.startswith("["):
+			return "malformed"
+		key, value = (part.strip() for part in line.split("=", 1))
+		if NPMRC_REGISTRY_KEY_RE.match(key):
+			if not npmrc_registry_value_ok(value):
+				return key
+			continue
+		if key in NPMRC_ALLOWED_KEYS:
+			if not NPMRC_PLAIN_VALUE_RE.match(value):
+				return key
+			continue
+		return key.lower() if key.lower() in NPMRC_NAMED_DENY_KEYS else "unknown_key"
+	return None
+
+
+def npmrc_bytes_verdict(path):
+	"""Read one file without following symlinks (capped) and return its npmrc_verdict."""
+	try:
+		info = os.lstat(path)
+		if not stat.S_ISREG(info.st_mode):
+			return "not_regular"
+		if info.st_size > PROJECT_DOTFILE_MAX_BYTES:
+			return "too_large"
+		fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+		with os.fdopen(fd, "rb") as handle:
+			opened = os.fstat(handle.fileno())
+			if not stat.S_ISREG(opened.st_mode) or (opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino):
+				return "not_regular"
+			data = handle.read(PROJECT_DOTFILE_MAX_BYTES + 1)
+	except OSError:
+		return "unreadable"
+	return npmrc_verdict(data)
 
 
 def walk_no_follow(path, name):
@@ -584,7 +825,8 @@ def snapshot_workspace(host, dest, manifest):
 			(dest / name).mkdir(parents=True, exist_ok=True)
 		for child in sorted(files):
 			name = (rel / child).as_posix()
-			if not readonly_allowed(name) or under_prep_root(name, prep_roots):
+			scoped_dotfile = dotfile_only(name)
+			if (not readonly_allowed(name) and not scoped_dotfile) or under_prep_root(name, prep_roots):
 				continue  # A worktree's .git file points back at the host repository.
 			if not safe_name(name):
 				raise Rejected("unsafe workspace path")
@@ -592,6 +834,32 @@ def snapshot_workspace(host, dest, manifest):
 			info = path.lstat()
 			if len(entries) >= MAX_WORKSPACE_ENTRIES:
 				raise Rejected("workspace entry limit exceeded")
+			if scoped_dotfile:
+				# #10863: copy, then check the copied bytes (no race with the
+				# host); a file that fails stays hidden, as before.
+				hidden_reason = None
+				if not stat.S_ISREG(info.st_mode) or info.st_mode & (stat.S_ISUID | stat.S_ISGID):
+					hidden_reason = "not_regular"
+				elif info.st_size > PROJECT_DOTFILE_MAX_BYTES:
+					hidden_reason = "too_large"
+				else:
+					try:
+						digest, size, mode = copy_regular(path, dest / name, info, PROJECT_DOTFILE_MAX_BYTES)
+					except Rejected:
+						hidden_reason = "changed_during_copy"
+					else:
+						hidden_reason = npmrc_bytes_verdict(dest / name)
+				if hidden_reason is not None:
+					if (dest / name).exists() or (dest / name).is_symlink():
+						(dest / name).unlink()
+					log(f"dotfile_hidden path={log_field(name)} reason={log_field(hidden_reason)}")
+					continue
+				total += size
+				if total > MAX_WORKSPACE_TOTAL:
+					raise Rejected("workspace size limit exceeded")
+				entries[name] = ["f", digest, mode]
+				log(f"dotfile_admitted path={log_field(name)}")
+				continue
 			if stat.S_ISLNK(info.st_mode):
 				link = os.readlink(path)
 				target = dest / name
@@ -631,6 +899,10 @@ def copy_tree_state(dest, prep_roots):
 			name = (rel / child).as_posix()
 			if not readonly_allowed(name) or under_prep_root(name, prep_roots):
 				dirs.remove(child)
+				if dotfile_only(name) and not under_prep_root(name, prep_roots):
+					# A directory or directory symlink at a scoped dotfile
+					# path is recorded, so transfer rejects it.
+					state[name] = current_state(Path(directory) / child)
 				continue
 			path = Path(directory) / child
 			if path.is_symlink():
@@ -640,7 +912,7 @@ def copy_tree_state(dest, prep_roots):
 			state[name] = ["d"]
 		for child in files:
 			name = (rel / child).as_posix()
-			if not readonly_allowed(name) or under_prep_root(name, prep_roots):
+			if (not readonly_allowed(name) and not dotfile_only(name)) or under_prep_root(name, prep_roots):
 				continue
 			if len(state) > MAX_WORKSPACE_ENTRIES:
 				raise Rejected("result entry limit exceeded")
@@ -1629,6 +1901,12 @@ def transfer(host, dest, manifest):
 	for name in sorted(set(entries) | set(results)):
 		if has_git_part(name) or under_prep_root(name, prep_roots):
 			continue
+		if not readonly_allowed(name) and not dotfile_only(name):
+			# Only a scoped project dotfile can be filtered and still be in
+			# the manifest. When the scope changed between snapshot and
+			# transfer, its missing result must not delete the host file
+			# (#10863).
+			continue
 		old = entries.get(name)
 		new = results.get(name)
 		if old == new:
@@ -1639,6 +1917,15 @@ def transfer(host, dest, manifest):
 			raise Rejected(f"symlink result is not transferred: {name}")
 		if new is not None and new[0] == "x":
 			raise Rejected(f"special file result is not transferred: {name}")
+		if new is not None and new[0] == "d" and dotfile_only(name):
+			# #10863: a directory at a scoped dotfile path is a non-regular
+			# result, not a deletion of the host file.
+			log(f"dotfile_rejected path={log_field(name)} reason=not_regular")
+			raise Rejected(f"dotfile result is not a regular file: {name}")
+		if new is not None and new[0] == "f" and dotfile_only(name) and (dest / name).lstat().st_size > PROJECT_DOTFILE_MAX_BYTES:
+			# Bound the staging copy at the dotfile cap (#10863).
+			log(f"dotfile_rejected path={log_field(name)} reason=too_large")
+			raise Rejected(f"dotfile content not allowed: {name}")
 		if old is not None and old[0] == "d":
 			# A removed directory (or one replaced by a file): its children
 			# are handled as their own entries; the directory itself is
@@ -1681,6 +1968,11 @@ def transfer(host, dest, manifest):
 			if not stat.S_ISDIR(info.st_mode):
 				raise Rejected(f"result parent is not a host directory: {name}")
 		target = host / name
+		if old is None and dotfile_only(name) and (target.exists() or target.is_symlink()):
+			# The host file was hidden at snapshot (it failed the content
+			# check, or is not a regular file): never overwrite it (#10863).
+			log(f"dotfile_rejected path={log_field(name)} reason=hidden_on_host")
+			raise Rejected(f"dotfile hidden on host: {name}")
 		if old is not None and old[0] == "d":
 			if not (target.is_dir() and not target.is_symlink()):
 				raise Rejected(f"host path changed since snapshot: {name}")
@@ -1709,6 +2001,13 @@ def transfer(host, dest, manifest):
 			digest, _size, mode = copy_regular(dest / name, staged / "after" / name, (dest / name).lstat(), MAX_WORKSPACE_FILE)
 			if [digest, mode] != new[1:]:
 				raise Rejected(f"result changed during transfer: {name}")
+			if dotfile_only(name):
+				# #10863: the content check runs on the staged bytes, before
+				# the first host write, so a rejection changes no host file.
+				dotfile_reason = npmrc_bytes_verdict(staged / "after" / name)
+				if dotfile_reason is not None:
+					log(f"dotfile_rejected path={log_field(name)} reason={log_field(dotfile_reason)}")
+					raise Rejected(f"dotfile content not allowed: {name}")
 		changed = []
 		written = 0
 		try:
@@ -1949,9 +2248,12 @@ def main():
 	if command == "seed-git" and len(args) == 3:
 		# BASE_REF is a git ref, not a path; an empty value means none.
 		args[-1] = sys.argv[4]
-	global HIDDEN_NAMES
+	global HIDDEN_NAMES, PROJECT_DOTFILE_PATHS
 	try:
 		HIDDEN_NAMES = hidden_names()
+		if command in ("snapshot-workspace", "prep-finalize", "transfer"):
+			# Only the workspace copy and its write-back honour the scope.
+			PROJECT_DOTFILE_PATHS = project_dotfile_paths()
 		if command == "snapshot-readonly":
 			snapshot_readonly(*args)
 		elif command == "export-oversized":

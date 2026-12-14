@@ -1650,6 +1650,220 @@ def stall_recovery_latch_label(labels: Any) -> str | None:
 			return latch_label
 	return None
 
+
+# Heal `already-fixed` release waits (#10835). Copied from
+# scripts/dependency_wait_resume.py (WAIT_MARKER_RE / RESUME_MARKER_RE /
+# HEAL_PARK_SOURCE), not imported: that helper runs as ``python3 -I``.
+# A parity test keeps the copies aligned.
+HEAL_RELEASE_WAIT_MARKER_RE = re.compile(r"<!--\s*AI_DEPENDENCY_WAIT_V1\s+(\{[^<>]{1,1000}\})\s*-->")
+HEAL_RELEASE_WAIT_RESUMED_RE = re.compile(
+	r"<!--\s*AI_DEPENDENCY_WAIT_RESUMED_V1 issue=([0-9]{1,10}) target=(\S{1,200}) since=(\S{1,64}) outcome=(answer|reclarify|approved)\s*-->"
+)
+HEAL_RELEASE_WAIT_SOURCE = "heal_already_fixed"
+HEAL_RELEASE_WAIT_HEADING = "Waiting on release: fix `"
+HEAL_RELEASE_WAIT_DISABLED_TOKEN = "AI_DEPENDENCY_WAIT_DISABLED_V1"
+# A later /approved or /answer (the park and escalation comments' manual
+# hand-off), or a /reclarify (a person sent the item back to clarification),
+# ends the wait as far as stall recovery is concerned. It counts only when it
+# opens the comment at character zero, as the wrappers' startsWith triggers
+# require (used with .match, no leading whitespace, any letter case, so a plan
+# comment's "To proceed reply: /approved" footer never does) and comes from
+# the trusted login or an OWNER/MEMBER/COLLABORATOR.
+HEAL_RELEASE_WAIT_MANUAL_RE = re.compile(r"/(?:approved|answer|reclarify)\b", re.IGNORECASE)
+HEAL_RELEASE_WAIT_TRUSTED_ASSOCIATIONS = frozenset(("OWNER", "MEMBER", "COLLABORATOR"))
+HEAL_RELEASE_WAIT_MAX_AGE_DAYS = 7
+
+
+def _heal_release_comment_author(comment: dict[str, Any]) -> str:
+	for key in ("user", "author"):
+		author = comment.get(key)
+		if isinstance(author, dict) and isinstance(author.get("login"), str):
+			return author["login"]
+	return ""
+
+
+def _heal_release_comment_association(comment: dict[str, Any]) -> str:
+	"""REST ``author_association`` or GraphQL ``authorAssociation``; empty when absent."""
+	value = comment.get("author_association") or comment.get("authorAssociation") or ""
+	return value.upper() if isinstance(value, str) else ""
+
+
+def _heal_release_max_age_days() -> int:
+	raw = os.environ.get("DEPENDENCY_WAIT_ESCALATE_DAYS", str(HEAL_RELEASE_WAIT_MAX_AGE_DAYS)).strip()
+	if not re.fullmatch(r"[0-9]{1,4}", raw) or not 1 <= int(raw) <= 9999:
+		return HEAL_RELEASE_WAIT_MAX_AGE_DAYS
+	return int(raw)
+
+
+def heal_release_wait_pending(comments: Any, trusted_login: Any, now: datetime | None = None, max_age_days: int | None = None) -> bool:
+	"""True when the newest trusted wait marker is a pending heal fix wait.
+
+	See ``heal_release_wait_pending_marker`` for the rules.
+	"""
+	return heal_release_wait_pending_marker(comments, trusted_login, now, max_age_days) is not None
+
+
+def heal_release_wait_pending_marker(comments: Any, trusted_login: Any, now: datetime | None = None, max_age_days: int | None = None) -> dict[str, Any] | None:
+	"""Payload of the newest trusted wait marker when it is a pending heal fix wait, else None.
+
+	Stall recovery's backstop for an item whose ``AI_DEPENDENCY_WAIT_V1``
+	heal fix marker posted but whose ``ai:waiting-on-dependency`` label add
+	failed: the re-approve ladder must not run while the consumer's wrapper
+	pin still lacks the fix. Accepts REST (``user.login``) and GraphQL
+	(``author.login``) comment shapes, in posting order. A marker counts only
+	from *trusted_login* and only in a comment that starts with the park
+	heading. The wait ends (None) on a later trusted
+	``AI_DEPENDENCY_WAIT_RESUMED_V1`` with the same ``since``, a later trusted
+	``AI_DEPENDENCY_WAIT_DISABLED_V1`` (switch-off), a later comment that opens
+	with ``/approved`` or ``/answer`` from the trusted login or an
+	OWNER/MEMBER/COLLABORATOR (manual hand-off), or once ``since`` is older than
+	``DEPENDENCY_WAIT_ESCALATE_DAYS`` (default 7), so the skip is bounded.
+	Malformed input returns None.
+	"""
+	if not isinstance(comments, list) or not isinstance(trusted_login, str) or not trusted_login:
+		return None
+	login = trusted_login.lower()
+	now = now or datetime.now(timezone.utc)
+	days = max_age_days if isinstance(max_age_days, int) and max_age_days > 0 else _heal_release_max_age_days()
+	entries = [
+		(
+			comment.get("body"),
+			_heal_release_comment_author(comment).lower() == login,
+			_heal_release_comment_association(comment) in HEAL_RELEASE_WAIT_TRUSTED_ASSOCIATIONS,
+		)
+		for comment in comments
+		if isinstance(comment, dict) and isinstance(comment.get("body"), str)
+	]
+	for index in range(len(entries) - 1, -1, -1):
+		body, trusted, _collaborator = entries[index]
+		if not trusted or "AI_DEPENDENCY_WAIT_V1" not in body:
+			continue
+		matches = HEAL_RELEASE_WAIT_MARKER_RE.findall(body)
+		if not matches:
+			return None
+		try:
+			payload = json.loads(matches[-1])
+		except ValueError:
+			return None
+		if isinstance(payload, dict) and payload.get("kind") == "release" and "fix_sha" in payload \
+			and not body.startswith(HEAL_RELEASE_WAIT_HEADING):
+			# A fix marker quoted inside another pipeline comment is not a wait.
+			continue
+		if not isinstance(payload, dict) or payload.get("kind") != "release" or payload.get("source") != HEAL_RELEASE_WAIT_SOURCE:
+			return None
+		fix_sha = payload.get("fix_sha")
+		since = payload.get("since")
+		if not isinstance(fix_sha, str) or not re.fullmatch(r"[0-9a-f]{40}", fix_sha) or not isinstance(since, str) or not since:
+			return None
+		try:
+			since_dt = datetime.fromisoformat(since.replace("Z", "+00:00"))
+		except ValueError:
+			return None
+		if since_dt.tzinfo is None or (now - since_dt).total_seconds() > days * 86400:
+			return None
+		if since_dt > now or payload.get("phase") not in HEAL_RELEASE_WAIT_STRIP_LABELS:
+			# Same rejections as dependency_wait_resume._validate_fix_wait, so a
+			# relabel never hands the scan a marker it reports as invalid.
+			return None
+		for later, later_trusted, later_collaborator in entries[index + 1:]:
+			if (later_trusted or later_collaborator) and HEAL_RELEASE_WAIT_MANUAL_RE.match(later):
+				return None
+			if not later_trusted:
+				continue
+			if HEAL_RELEASE_WAIT_DISABLED_TOKEN in later:
+				return None
+			for match in HEAL_RELEASE_WAIT_RESUMED_RE.finditer(later):
+				if match.group(3) == since:
+					return None
+		return payload
+	return None
+
+
+HEAL_RELEASE_WAIT_LABEL = "ai:waiting-on-dependency"
+# Copy of scripts/dependency_wait_resume.py HEAL_PARK_STRIP_LABELS (parity
+# test): the stage labels a heal park takes off so a queued /approved cannot
+# run implement on the old wrapper pin.
+HEAL_RELEASE_WAIT_STRIP_LABELS: dict[str, tuple[str, ...]] = {
+	"implement": ("ai:awaiting-approval", "ai:implementing", "ai:implementation-failed"),
+	"plan": ("ai:planning", "ai:plan-failed", "ai:clarification"),
+}
+
+
+def heal_release_wait_relabel_plan(events: Any, trusted_login: Any, marker: Any, labels: Any) -> tuple[str, list[str]]:
+	"""What stall recovery's #10835 backstop does for a pending heal fix wait without its label.
+
+	Returns ``("released", [])`` when the trusted login applied
+	``ai:waiting-on-dependency`` at or after the marker's ``since`` and the
+	newest event for that label is its removal (the park succeeded and the
+	label was later removed on purpose, for example by the park comment's
+	manual hand-off: the backstop must not put it back), or when the live
+	labels hold another phase's stage label and none of the marker's phase
+	(the item moved on, as ``park_release_fix``'s ``phase_mismatch``),
+	``("unreadable", [])`` when *events* or *marker* is malformed, otherwise
+	``("relabel", [stage labels to remove])``: the park's label add failed, so
+	the backstop finishes it the way ``_repair_half_park`` does. *events* is
+	the REST ``issues/<n>/events`` list, flat or ``--slurp`` pages; an event
+	without a parseable ``created_at`` never counts as a release (same rule as
+	``_repair_half_park``). *labels* are the issue's current label names.
+	"""
+	if not isinstance(trusted_login, str) or not trusted_login or not isinstance(marker, dict):
+		return "unreadable", []
+	since = marker.get("since")
+	try:
+		since_dt = datetime.fromisoformat(since.replace("Z", "+00:00")) if isinstance(since, str) else None
+	except ValueError:
+		since_dt = None
+	if since_dt is None or since_dt.tzinfo is None or not isinstance(events, list):
+		return "unreadable", []
+	flat: list[Any] = []
+	for item in events:
+		if isinstance(item, list):
+			flat.extend(item)
+		else:
+			flat.append(item)
+	login = trusted_login.lower()
+	# Released only when the trusted login applied the wait label at or after
+	# since AND the newest wait-label event is a removal. A bare add means the
+	# park finished after the poller's label snapshot: the label is on, so
+	# relabel (an idempotent add) rather than letting the ladder run.
+	trusted_add_seen = False
+	last_wait_event = ""
+	for event in flat:
+		if not isinstance(event, dict) or event.get("event") not in ("labeled", "unlabeled"):
+			continue
+		label = event.get("label")
+		if not isinstance(label, dict) or label.get("name") != HEAL_RELEASE_WAIT_LABEL:
+			continue
+		last_wait_event = event["event"]
+		if last_wait_event != "labeled":
+			continue
+		actor = event.get("actor")
+		if not isinstance(actor, dict) or not isinstance(actor.get("login"), str) or actor["login"].lower() != login:
+			continue
+		created = event.get("created_at")
+		try:
+			created_dt = datetime.fromisoformat(created.replace("Z", "+00:00")) if isinstance(created, str) else None
+		except ValueError:
+			created_dt = None
+		if created_dt is not None and created_dt.tzinfo is not None and created_dt >= since_dt:
+			trusted_add_seen = True
+	if trusted_add_seen and last_wait_event == "unlabeled":
+		return "released", []
+	names = set()
+	for label in labels if isinstance(labels, list) else []:
+		name = label.get("name") if isinstance(label, dict) else label
+		if isinstance(name, str):
+			names.add(name)
+	phase = marker.get("phase") if isinstance(marker.get("phase"), str) else ""
+	strip = HEAL_RELEASE_WAIT_STRIP_LABELS.get(phase, ())
+	other_stage = {name for other, group in HEAL_RELEASE_WAIT_STRIP_LABELS.items() if other != phase for name in group}
+	if names & other_stage and not names & set(strip):
+		# The item moved to another phase since the park (for example a
+		# /reclarify): the wait is over, as park_release_fix's phase_mismatch.
+		return "released", []
+	return "relabel", [name for name in strip if name in names]
+
+
 # Escalating recovery actions per detected phase.
 # The poller indexes into this list using the per-issue stall_recovery_count.
 # If recovery_count exceeds the list length, the last entry is repeated.
@@ -4986,6 +5200,476 @@ def cmd_augment_files_touched(args: argparse.Namespace) -> int:
 	return 0
 
 
+# ---------------------------------------------------------------------------
+# Plan drift watch and plan security gate (issue #10944).
+#
+# A plan can change on its plan branch after the orchestrator copied it into
+# wave issues (project #10895: the security fix #10913 landed after wave 1 was
+# filed). orchestrate.yml records the referenced plans' blob SHAs in
+# `state.plan_refs` (build_plan_refs); the poller re-reads the blob SHA once
+# per project per tick and, when it changed, uses the pure helpers below:
+#
+#   plan_section_diff       which `##`/`###` sections changed, and whether the
+#                           change affects implementation
+#   plan_drift_actions      what to do for each wave entry
+#   plan_drift_hold_status  whether a held issue was re-planned against the
+#                           new plan (trusted sync stamp) or released
+#   plan_security_link      which trusted high/critical security-audit
+#                           findings name a dispatched plan PR / branch
+#   plan_security_gate      whether the project-to-main merge must wait
+#
+# All helpers are pure (no GitHub call) and fail safe: unparsable plan text
+# counts as affecting implementation, and the gate holds on open findings.
+# ---------------------------------------------------------------------------
+
+PLAN_DRIFT_IMPL_HEADINGS: tuple[str, ...] = (
+	"approach",
+	"implementation steps",
+	"files & modules",
+	"tests",
+	"constraints",
+)
+PLAN_DRIFT_EXCERPT_CAP = 20000
+PLAN_DRIFT_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+PLAN_DRIFT_PRE_IMPL_LABELS: tuple[str, ...] = ("ai:clarification", "ai:planning", "ai:awaiting-approval", "ai:blocked")
+PLAN_DRIFT_POST_IMPL_LABELS: tuple[str, ...] = ("ai:implementing", "ai:done", "ai:ready-to-merge")
+PLAN_DRIFT_SKIP_STATUSES: frozenset[str] = frozenset({"closed", "skipped"})
+_PLAN_HEADING_RE = re.compile(r"^(#{2,3})[ \t]+(.+?)[ \t]*#*[ \t]*$")
+_PLAN_FENCE_RE = re.compile(r"^\s*(```|~~~)")
+_PLAN_HEADING_PREFIX_RE = re.compile(r"^[\s\d.)(:\-]+")
+_PLAN_PROPOSAL_LINE = "<!-- ai:plan-proposal:v1 -->"
+PLAN_SECURITY_SEVERITY_RANK: dict[str, int] = {"info": 0, "informational": 0, "low": 1, "medium": 2, "moderate": 2, "high": 3, "critical": 4}
+_PLAN_SECURITY_PR_LINE_RE = re.compile(r"^\s*-\s*Pull request:\s*#([0-9]+)\s*$", re.MULTILINE)
+_PLAN_SECURITY_BRANCH_LINE_RE = re.compile(r"^\s*-\s*Integration branch:\s*`([^`\n]+)`\s*$", re.MULTILINE)
+_PLAN_SECURITY_SEVERITY_RE = re.compile(r"^\s*-\s*Severity:\s*`([A-Za-z]+)`", re.MULTILINE)
+
+
+def _plan_sections(text: Any) -> list[tuple[str, str]] | None:
+	"""Split plan markdown on `##`/`###` headings (outside code fences).
+
+	Returns [(heading, raw_body)] in document order, duplicate headings
+	suffixed ` (2)`, ` (3)`...; None when the text has no heading at all.
+	"""
+	if not isinstance(text, str):
+		return None
+	sections: list[tuple[str, list[str]]] = []
+	in_fence = False
+	current: list[str] | None = None
+	for line in text.splitlines():
+		if _PLAN_FENCE_RE.match(line):
+			in_fence = not in_fence
+		match = None if in_fence else _PLAN_HEADING_RE.match(line)
+		if match:
+			current = []
+			sections.append((match.group(2).strip(), current))
+			continue
+		if current is not None:
+			current.append(line)
+	if not sections:
+		return None
+	seen: dict[str, int] = {}
+	result: list[tuple[str, str]] = []
+	for heading, body in sections:
+		count = seen.get(heading, 0) + 1
+		seen[heading] = count
+		key = heading if count == 1 else f"{heading} ({count})"
+		result.append((key, "\n".join(body).strip("\n")))
+	return result
+
+
+def _plan_heading_affects_impl(heading: str) -> bool:
+	cleaned = _PLAN_HEADING_PREFIX_RE.sub("", heading).strip().lower()
+	return any(cleaned.startswith(prefix) for prefix in PLAN_DRIFT_IMPL_HEADINGS)
+
+
+def _plan_normalise(body: str) -> str:
+	return " ".join(body.split())
+
+
+def plan_section_diff(old_text: Any, new_text: Any, *, open_security_finding: bool = False) -> dict[str, Any]:
+	"""Compare two plan texts section by section.
+
+	`affects_impl` is true when a changed, added or removed section heading
+	starts (case-insensitive, after numbering) with one of
+	PLAN_DRIFT_IMPL_HEADINGS (reason `sections`); when a linked high/critical
+	security finding is open (reason `security_finding_open`, issue #10944
+	Q2); or when either text has no heading (reason `unparsed`, fail safe).
+	Otherwise the change is `cosmetic`.
+	"""
+	old_sections = _plan_sections(old_text)
+	new_sections = _plan_sections(new_text)
+	if old_sections is None or new_sections is None:
+		excerpt = new_text if isinstance(new_text, str) else ""
+		return {
+			"changed_sections": [],
+			"affects_impl": True,
+			"reason": "unparsed",
+			"impl_excerpt": excerpt[:PLAN_DRIFT_EXCERPT_CAP],
+		}
+	old_map = dict(old_sections)
+	new_map = dict(new_sections)
+	changed: list[str] = []
+	for heading, body in new_sections:
+		if heading not in old_map or _plan_normalise(old_map[heading]) != _plan_normalise(body):
+			changed.append(heading)
+	for heading, _body in old_sections:
+		if heading not in new_map:
+			changed.append(heading)
+	impl = [heading for heading in changed if _plan_heading_affects_impl(heading)]
+	if impl:
+		reason = "sections"
+		excerpt_headings = impl
+	elif open_security_finding:
+		reason = "security_finding_open"
+		excerpt_headings = changed
+	else:
+		reason = "cosmetic"
+		excerpt_headings = []
+	parts: list[str] = []
+	for heading in excerpt_headings:
+		body = new_map.get(heading)
+		parts.append(f"### {heading}\n{body if body is not None else '(section removed)'}")
+	excerpt = "\n\n".join(parts)
+	return {
+		"changed_sections": changed,
+		"affects_impl": reason != "cosmetic",
+		"reason": reason,
+		"impl_excerpt": excerpt[:PLAN_DRIFT_EXCERPT_CAP],
+	}
+
+
+def _plan_issue_labels(phase_info: Any) -> list[str]:
+	if isinstance(phase_info, dict):
+		labels = phase_info.get("labels")
+		if isinstance(labels, list):
+			return [str(label) for label in labels if isinstance(label, str)]
+	return []
+
+
+def _plan_issue_open_pr(phase_info: Any) -> bool:
+	if not isinstance(phase_info, dict):
+		return False
+	open_pr = phase_info.get("open_pr")
+	return bool(open_pr) and open_pr != "unknown"
+
+
+def plan_drift_actions(
+	state: dict[str, Any],
+	plan_ref_idx: int,
+	new_sha: str,
+	diff_result: dict[str, Any],
+	issue_phases: dict[str, Any],
+) -> dict[str, Any]:
+	"""Return the per-wave-entry actions for one plan change (pure).
+
+	Action kinds: `patch_pending_body` (issue not created yet),
+	`comment_hold` / `comment_only` (unmerged issue), `replan` (issue at
+	ai:awaiting-approval with an implementation-affecting change),
+	`fixup_after_merge` (implementation already started or PR open),
+	`fixup_now` (wave merged). Entries whose `plan_drift_sha` already equals
+	`new_sha` are skipped, so the same change never acts twice.
+	"""
+	if not isinstance(new_sha, str) or not PLAN_DRIFT_SHA_RE.match(new_sha):
+		raise ValueError("new_sha must be a 40-hex blob SHA")
+	affects = bool((diff_result or {}).get("affects_impl"))
+	phases = issue_phases if isinstance(issue_phases, dict) else {}
+	actions: list[dict[str, Any]] = []
+	for wave_idx, wave in enumerate(state.get("waves") or []):
+		if not isinstance(wave, dict):
+			continue
+		for entry in wave.get("issues") or []:
+			if not isinstance(entry, dict):
+				continue
+			local_id = str(entry.get("id") or "")
+			if not local_id or entry.get("plan_drift_sha") == new_sha:
+				continue
+			status = str(entry.get("status") or "")
+			gh_num = entry.get("github_issue")
+			if status in PLAN_DRIFT_SKIP_STATUSES:
+				continue
+			base = {"wave": wave_idx, "id": local_id, "issue": gh_num if isinstance(gh_num, int) else None, "plan_ref_idx": plan_ref_idx}
+			if status == "not_created" or not isinstance(gh_num, int):
+				actions.append({**base, "kinds": ["patch_pending_body"], "hold": False})
+				continue
+			if status == "merged":
+				if affects:
+					actions.append({**base, "kinds": ["fixup_now"], "hold": False})
+				continue
+			info = phases.get(str(gh_num))
+			labels = _plan_issue_labels(info)
+			post_impl = _plan_issue_open_pr(info) or any(label in labels for label in PLAN_DRIFT_POST_IMPL_LABELS)
+			if post_impl:
+				kinds = ["comment_only"] + (["fixup_after_merge"] if affects else [])
+				actions.append({**base, "kinds": kinds, "hold": False, "post_impl": True})
+				continue
+			# An entry still held for an earlier change (plan_drift_sha set and
+			# not yet synced) stays held even when this change is cosmetic, so
+			# the hold moves to the new SHA instead of being dropped while the
+			# older hold marker still blocks auto-approval.
+			prior_drift = entry.get("plan_drift_sha")
+			still_held = bool(prior_drift) and prior_drift != entry.get("plan_synced_sha")
+			if affects or still_held:
+				kinds = ["comment_hold"]
+				if "ai:awaiting-approval" in labels:
+					kinds.append("replan")
+				actions.append({**base, "kinds": kinds, "hold": True})
+			else:
+				actions.append({**base, "kinds": ["comment_only"], "hold": False})
+	return {"new_sha": new_sha, "affects_impl": affects, "actions": actions}
+
+
+def _plan_comment_fields(comment: Any) -> tuple[str, str, int, str] | None:
+	if not isinstance(comment, dict):
+		return None
+	user = comment.get("user") if isinstance(comment.get("user"), dict) else {}
+	author = comment.get("author") if isinstance(comment.get("author"), dict) else {}
+	login = user.get("login") or author.get("login") or comment.get("author_login") or ""
+	created = comment.get("created_at") or comment.get("createdAt") or ""
+	raw_id = comment.get("id") if comment.get("id") is not None else comment.get("databaseId")
+	comment_id = raw_id if isinstance(raw_id, int) and not isinstance(raw_id, bool) else 0
+	body = comment.get("body") if isinstance(comment.get("body"), str) else ""
+	return str(login), str(created), comment_id, body
+
+
+def plan_drift_hold_status(comments: Any, trusted_login: str, sha: str = "") -> dict[str, Any]:
+	"""Decide whether a wave issue is held by a plan drift (pure).
+
+	Only comments by `trusted_login` count. The hold comes from the newest
+	trusted `ai:plan-drift:v1 ... plan_sha=<sha> hold=true` marker (with an
+	empty `sha`, the newest trusted hold marker of any SHA). It is lifted by a
+	trusted plan comment newer than that marker carrying both the plan-proposal
+	marker and `<!-- ai:plan-sync:v1 plan_sha=<sha> -->`, or by a trusted
+	`ai:plan-drift-release:v1` marker for the SHA. `stale_plan` flags a newer
+	trusted plan comment without the matching stamp (planning raced the drift).
+	"""
+	result = {"held": False, "synced": False, "release": False, "stale_plan": False, "sha": "", "reason": "no_marker"}
+	if not trusted_login or not isinstance(comments, list):
+		return result
+	if sha and not PLAN_DRIFT_SHA_RE.match(sha):
+		return result
+	trusted: list[tuple[str, int, str]] = []
+	for comment in comments:
+		fields = _plan_comment_fields(comment)
+		if fields is None or fields[0] != trusted_login:
+			continue
+		trusted.append((fields[1], fields[2], fields[3]))
+	trusted.sort(key=lambda item: (item[0], item[1]))
+	sha_pattern = re.escape(sha) if sha else "[0-9a-f]{40}"
+	marker_re = re.compile(r"<!-- ai:plan-drift:v1 tracking=[0-9]+ issue=[0-9]+ plan_sha=(" + sha_pattern + r") hold=true -->")
+	marker_pos = -1
+	marker_sha = ""
+	for pos, (_created, _cid, body) in enumerate(trusted):
+		match = marker_re.search(body)
+		if match:
+			marker_pos = pos
+			marker_sha = match.group(1)
+	if marker_pos < 0:
+		return result
+	result.update({"held": True, "sha": marker_sha, "reason": "held"})
+	release_line = f"plan_sha={marker_sha} -->"
+	sync_line = f"<!-- ai:plan-sync:v1 plan_sha={marker_sha} -->"
+	for _created, _cid, body in trusted[marker_pos + 1:]:
+		lines = [line.strip() for line in body.splitlines()]
+		if any(line.startswith("<!-- ai:plan-drift-release:v1 ") and line.endswith(release_line) for line in lines):
+			result.update({"held": False, "release": True, "reason": "released"})
+			return result
+		if _PLAN_PROPOSAL_LINE in lines:
+			if sync_line in lines:
+				result.update({"held": False, "synced": True, "stale_plan": False, "reason": "synced"})
+				return result
+			result.update({"stale_plan": True, "reason": "stale_plan"})
+	return result
+
+
+def _plan_ts(value: Any) -> int:
+	parsed = _parse_github_ts(value)
+	return int(parsed.timestamp()) if parsed is not None else 0
+
+
+def plan_security_link(findings: Any, plan_refs: Any, trusted_login: str) -> list[dict[str, Any]]:
+	"""Return the trusted high/critical findings that name a plan ref (pure).
+
+	A finding counts only when it is an issue (not a PR) authored by
+	`trusted_login`, its body starts with `<!-- ai:security-finding:`, it
+	names `- Pull request: #<plan pr>` or `- Integration branch: `<plan
+	branch>``, and its highest `- Severity:` is high or critical.
+	"""
+	if not trusted_login or not isinstance(findings, list) or not isinstance(plan_refs, list):
+		return []
+	prs = {ref.get("pr") for ref in plan_refs if isinstance(ref, dict) and isinstance(ref.get("pr"), int)}
+	branches = {ref.get("branch") for ref in plan_refs if isinstance(ref, dict) and isinstance(ref.get("branch"), str) and ref.get("branch") and ref.get("source") != "default"}
+	linked: list[dict[str, Any]] = []
+	seen: set[int] = set()
+	for item in findings:
+		if not isinstance(item, dict) or "pull_request" in item:
+			continue
+		number = item.get("number")
+		if not isinstance(number, int) or isinstance(number, bool) or number in seen:
+			continue
+		user = item.get("user") if isinstance(item.get("user"), dict) else {}
+		if user.get("login") != trusted_login:
+			continue
+		body = item.get("body") if isinstance(item.get("body"), str) else ""
+		if not body.startswith("<!-- ai:security-finding:"):
+			continue
+		pr_hit = any(int(match) in prs for match in _PLAN_SECURITY_PR_LINE_RE.findall(body))
+		branch_hit = any(match.strip() in branches for match in _PLAN_SECURITY_BRANCH_LINE_RE.findall(body))
+		if not (pr_hit or branch_hit):
+			continue
+		severities = [value.lower() for value in _PLAN_SECURITY_SEVERITY_RE.findall(body)]
+		ranked = [value for value in severities if value in PLAN_SECURITY_SEVERITY_RANK]
+		if not ranked:
+			continue
+		top = max(ranked, key=lambda value: PLAN_SECURITY_SEVERITY_RANK[value])
+		if PLAN_SECURITY_SEVERITY_RANK[top] < PLAN_SECURITY_SEVERITY_RANK["high"]:
+			continue
+		seen.add(number)
+		linked.append({
+			"issue": number,
+			"severity": top,
+			"created_ts": _plan_ts(item.get("created_at")),
+			"state": "closed" if str(item.get("state") or "").lower() == "closed" else "open",
+			"closed_ts": _plan_ts(item.get("closed_at")) if item.get("closed_at") else 0,
+		})
+	linked.sort(key=lambda entry: entry["issue"])
+	return linked
+
+
+def _plan_wave_status_by_issue(state: dict[str, Any]) -> dict[int, str]:
+	statuses: dict[int, str] = {}
+	for wave in state.get("waves") or []:
+		if not isinstance(wave, dict):
+			continue
+		for entry in wave.get("issues") or []:
+			if isinstance(entry, dict) and isinstance(entry.get("github_issue"), int):
+				statuses[entry["github_issue"]] = str(entry.get("status") or "")
+	return statuses
+
+
+def plan_security_gate(state: dict[str, Any]) -> dict[str, Any]:
+	"""Decide whether the project-to-main merge waits on a plan finding (pure).
+
+	Holds while a linked finding is open (`finding_open`), and while any
+	issue of a plan-drift event detected at or after a linked finding was
+	filed (re-plan, fix-up, or fix-up still waiting on its wave PR) has not
+	merged (`fix_not_merged`, issue #10944 Q2).
+	"""
+	# The poller's OPEN findings listing filled every page it reads, so a linked
+	# open finding may be missing from plan_security_findings: hold (fail closed).
+	if state.get("plan_security_findings_truncated") is True:
+		return {"hold": True, "reason": "findings_truncated", "blocking": ["findings_truncated"]}
+	findings = [f for f in (state.get("plan_security_findings") or []) if isinstance(f, dict) and isinstance(f.get("issue"), int)]
+	if not findings:
+		return {"hold": False, "reason": "no_findings", "blocking": []}
+	open_findings = sorted(f["issue"] for f in findings if f.get("state") != "closed")
+	if open_findings:
+		return {"hold": True, "reason": "finding_open", "blocking": [f"finding#{n}" for n in open_findings]}
+	earliest = min(int(f.get("created_ts") or 0) for f in findings)
+	statuses = _plan_wave_status_by_issue(state)
+	blocking: list[str] = []
+	for event in state.get("plan_drift_events") or []:
+		if not isinstance(event, dict) or int(event.get("detected_ts") or 0) < earliest:
+			continue
+		for key in ("replanned_issues", "fixup_issues"):
+			for number in event.get(key) or []:
+				# closed/skipped are terminal (as in PLAN_DRIFT_SKIP_STATUSES and
+				# the deferred fix-up sweep): an issue closed unmerged was a
+				# deliberate decision and must not hold the merge forever.
+				if isinstance(number, int) and statuses.get(number) not in ("merged", *PLAN_DRIFT_SKIP_STATUSES):
+					blocking.append(f"issue#{number}")
+		for pending in event.get("fixup_after_merge") or []:
+			if isinstance(pending, dict) and isinstance(pending.get("orig_issue"), int):
+				blocking.append(f"pending-fixup#{pending['orig_issue']}")
+	blocking = sorted(set(blocking))
+	if blocking:
+		return {"hold": True, "reason": "fix_not_merged", "blocking": blocking}
+	return {"hold": False, "reason": "clear", "blocking": []}
+
+
+def build_plan_refs(meta: Any, default_branch: str, now_ts: int | None = None) -> list[dict[str, Any]]:
+	"""Turn `orchestrate_plan_reference.py --meta-out` entries into `state.plan_refs`.
+
+	Invalid entries are dropped; a non-list input yields [] (project not watched).
+	"""
+	if not isinstance(meta, list):
+		return []
+	ts = int(time.time()) if now_ts is None else int(now_ts)
+	refs: list[dict[str, Any]] = []
+	for item in meta[:3]:
+		if not isinstance(item, dict):
+			continue
+		sha = item.get("blob_sha")
+		path = item.get("path")
+		if not isinstance(sha, str) or not PLAN_DRIFT_SHA_RE.match(sha) or not isinstance(path, str) or not path:
+			continue
+		pr = item.get("pr")
+		refs.append({
+			"path": path,
+			"branch": item.get("branch") if isinstance(item.get("branch"), str) else "",
+			"pr": pr if isinstance(pr, int) and not isinstance(pr, bool) else None,
+			"source": item.get("source") if item.get("source") in ("default", "branch", "pr_head") else "default",
+			"baseline_blob_sha": sha,
+			"last_seen_blob_sha": sha,
+			"last_seen_head_oid": "",
+			"default_branch": default_branch or "",
+			"recorded_ts": ts,
+		})
+	return refs
+
+
+def _plan_read_json_arg(value: str) -> Any:
+	if value == "-":
+		return json.loads(sys.stdin.read() or "null")
+	with open(value, encoding="utf-8") as handle:
+		return json.load(handle)
+
+
+def _plan_read_text_arg(value: str) -> str:
+	with open(value, encoding="utf-8", errors="replace") as handle:
+		return handle.read()
+
+
+def cmd_plan_section_diff(args: argparse.Namespace) -> int:
+	result = plan_section_diff(
+		_plan_read_text_arg(args.old_file),
+		_plan_read_text_arg(args.new_file),
+		open_security_finding=bool(args.open_security_finding),
+	)
+	print(json.dumps(result))
+	return 0
+
+
+def cmd_plan_drift_actions(args: argparse.Namespace) -> int:
+	state = _plan_read_json_arg(args.state)
+	diff_result = _plan_read_json_arg(args.diff_json)
+	phases = _plan_read_json_arg(args.phases_json) if args.phases_json else {}
+	if not isinstance(state, dict):
+		raise ValueError("state must be a JSON object")
+	print(json.dumps(plan_drift_actions(state, args.plan_ref_idx, args.new_sha, diff_result or {}, phases or {})))
+	return 0
+
+
+def cmd_plan_drift_hold_status(args: argparse.Namespace) -> int:
+	print(json.dumps(plan_drift_hold_status(_plan_read_json_arg(args.comments), args.trusted_login, args.sha)))
+	return 0
+
+
+def cmd_plan_security_link(args: argparse.Namespace) -> int:
+	findings = _plan_read_json_arg(args.findings)
+	state = _plan_read_json_arg(args.state)
+	refs = state.get("plan_refs") if isinstance(state, dict) else []
+	print(json.dumps(plan_security_link(findings, refs or [], args.trusted_login)))
+	return 0
+
+
+def cmd_plan_security_gate(args: argparse.Namespace) -> int:
+	state = _plan_read_json_arg(args.state)
+	if not isinstance(state, dict):
+		raise ValueError("state must be a JSON object")
+	print(json.dumps(plan_security_gate(state)))
+	return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
 	parser = argparse.ArgumentParser(description="Orchestrator helper utilities")
 	parser.add_argument(
@@ -5177,6 +5861,37 @@ def build_parser() -> argparse.ArgumentParser:
 	p_expected = subparsers.add_parser("render-expected-files", help="Render the advisory Expected files section for a JSON array of paths ('-' reads stdin)")
 	p_expected.add_argument("--paths-json-file", required=True)
 	p_expected.set_defaults(func=cmd_render_expected_files)
+
+	# Plan drift watch / plan security gate (issue #10944).
+	p_psd = subparsers.add_parser("plan-section-diff", help="Compare two plan texts by ##/### section (JSON on stdout)")
+	p_psd.add_argument("--old-file", required=True)
+	p_psd.add_argument("--new-file", required=True)
+	p_psd.add_argument("--open-security-finding", action="store_true")
+	p_psd.set_defaults(func=cmd_plan_section_diff)
+
+	p_pda = subparsers.add_parser("plan-drift-actions", help="Per-wave-entry actions for one plan change (JSON on stdout)")
+	p_pda.add_argument("--state", required=True, help="State JSON file ('-' reads stdin)")
+	p_pda.add_argument("--diff-json", required=True, help="plan-section-diff output file")
+	p_pda.add_argument("--phases-json", default="", help="{issue: {labels, open_pr}} file")
+	p_pda.add_argument("--plan-ref-idx", type=int, default=0)
+	p_pda.add_argument("--new-sha", required=True)
+	p_pda.set_defaults(func=cmd_plan_drift_actions)
+
+	p_pdh = subparsers.add_parser("plan-drift-hold-status", help="Plan drift hold status of one issue from its comments (JSON on stdout)")
+	p_pdh.add_argument("--comments", required=True, help="Comments JSON file ('-' reads stdin)")
+	p_pdh.add_argument("--trusted-login", required=True)
+	p_pdh.add_argument("--sha", default="")
+	p_pdh.set_defaults(func=cmd_plan_drift_hold_status)
+
+	p_psl = subparsers.add_parser("plan-security-link", help="Trusted high/critical findings naming a plan ref (JSON on stdout)")
+	p_psl.add_argument("--findings", required=True, help="REST issues JSON file ('-' reads stdin)")
+	p_psl.add_argument("--state", required=True)
+	p_psl.add_argument("--trusted-login", required=True)
+	p_psl.set_defaults(func=cmd_plan_security_link)
+
+	p_psg = subparsers.add_parser("plan-security-gate", help="Whether the final merge waits on a plan security finding (JSON on stdout)")
+	p_psg.add_argument("--state", required=True, help="State JSON file ('-' reads stdin)")
+	p_psg.set_defaults(func=cmd_plan_security_gate)
 
 	return parser
 
