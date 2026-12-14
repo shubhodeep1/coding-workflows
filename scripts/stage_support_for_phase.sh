@@ -114,6 +114,7 @@ case "${stage_support_phase}" in
 		stage_support_optional_scripts=(
 			emit_event.sh clarify_blocked_verify.sh dependency_wait_resume.py
 			attempt_journal.py gh_api_retry.py evidence_pack.py targeted_file_context.py
+			web_egress_config.py
 		)
 		# History: P9b (#8873) shipped this list as
 		# stage_support_optional_scripts=(emit_event.sh clarify_blocked_verify.sh);
@@ -151,10 +152,14 @@ case "${stage_support_phase}" in
 		# clarify: without it a WAITING: plan answer takes the BLOCKED path.
 		# The persistence helpers (#8428 P1, #8427 P2/P4/P11) are optional,
 		# as in the legacy step: their PERSIST_* switches default off.
+		# plan_base_ci_gate.sh (#11006) is the red-base hold / work-in-progress
+		# cap helper; "Auto-approve clear plan" sources it from this verified
+		# bundle and logs hold_helper_unavailable when an older ref lacks it.
 		stage_support_optional_scripts=(
 			emit_event.sh dependency_wait_resume.py
 			acceptance_check.py targeted_file_context.py evidence_pack.py evidence_broker.py
-			attempt_journal.py gh_api_retry.py
+			attempt_journal.py gh_api_retry.py plan_base_ci_gate.sh
+			attempt_journal.py gh_api_retry.py web_egress_config.py
 			setup_required_operator_step.sh operator_step_issue.py
 		)
 		# clarify_isolated_run.sh (called by run_plan_codex.sh for PLAN) reads
@@ -175,7 +180,7 @@ case "${stage_support_phase}" in
 			clarify_isolated_run.sh clarify_base_image_preseed.sh sandbox_image.sh
 			clarify_openrouter_broker.py ai_engine.sh claude_engine.py claude_anthropic_relay.py
 			claude_settings.json.tmpl auto_decisions.py clarify_github_facts.py
-			clarify_data_provision_guard.py
+			clarify_data_provision_guard.py files_touched_scope_guard.py
 		)
 		# gh_helpers.sh sources emit_event.sh from its own directory first.
 		# setup_required_operator_step.sh and operator_step_issue.py (#10696)
@@ -218,6 +223,8 @@ case "${stage_support_phase}" in
 			semble_helpers.sh
 			attempt_journal.py acceptance_check.py evidence_pack.py gh_api_retry.py
 			setup_required_operator_step.sh operator_step_issue.py
+			web_egress_config.py
+			implement_approval_hold_preflight.sh
 		)
 		# claude_engine.py reads the Claude settings template from its own
 		# directory; the legacy step fails without it. The Serena template and

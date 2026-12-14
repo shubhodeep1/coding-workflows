@@ -1,3 +1,0 @@
-<!-- changelog: fixed -->
-- **Plan red-base hold now checks the integration branch.**
-  The "Auto-approve clear plan" step in `plan.yml` now gives the red-base approval hold the refctx-resolved base branch through the new `PLAN_RED_BASE_BRANCH` variable. That is the orchestrator integration branch for managed sub-issues and the default branch otherwise. Before this fix, the hold always checked the default branch, so managed sub-issues were gated on main's CI and disagreed with the poller's `_plan_red_base_gate`. An empty ref, or one the helper rejects as invalid, falls back to the default branch, and `PLAN_DEFAULT_BRANCH` is unchanged. The hold summary no longer says that stall recovery approves without re-checking base CI (#9766).

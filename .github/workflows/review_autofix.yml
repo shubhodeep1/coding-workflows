@@ -125,6 +125,8 @@ env:
   # `core` install profile, which has no orchestrate-poll wrapper to resume
   # waiting work; repo variable CLAUDE_POOL_CAPACITY_WAIT_ENABLED=false rolls back.
   CLAUDE_POOL_CAPACITY_WAIT_ENABLED: ${{ vars.CLAUDE_POOL_CAPACITY_WAIT_ENABLED || (vars.WORKFLOW_PROFILE == 'core' && 'false') || 'true' }}
+  # Agent web fetch (Refs #10805, P2): WebFetch through the host web-broker for non-security Claude roles; false turns it off.
+  WEB_EGRESS_FETCH_ENABLED: ${{ vars.WEB_EGRESS_FETCH_ENABLED || 'true' }}
   # Attempt journal (issue #8428, P1): default off; see scripts/attempt_journal.py.
   PERSIST_JOURNAL_ENABLED: ${{ vars.PERSIST_JOURNAL_ENABLED || 'false' }}
   # Plan-granted .github/ai/<file> writes (issue #9920, plan Phase 5 / R3): default on;
@@ -160,14 +162,14 @@ env:
   EVENTS_JSONL_ENABLED: ${{ vars.EVENTS_JSONL_ENABLED || 'false' }}
   UNATTENDED_TRANSCRIPT_ARCHIVE_ENABLED: ${{ vars.UNATTENDED_TRANSCRIPT_ARCHIVE_ENABLED || 'false' }}
   REVIEWER_MODELS: |
-    anthropic/claude-sonnet-5.5
+    anthropic/claude-opus-5.5
     z-ai/glm-5.3-flash
-    openai/gpt-6.2-astra
+    openai/gpt-6-luna
   # The anthropic/claude-* slot above runs on the Claude account pool, not
   # OpenRouter (scripts/review_run_reviewers.sh run_pool_reviewer). When its
-  # Sonnet run does not succeed it retries once on this pool model; a
+  # Opus run does not succeed it retries once on this pool model; a
   # pool-wide outage skips the slot (status skipped_pool).
-  REVIEWER_POOL_FALLBACK_MODEL: ${{ vars.REVIEWER_POOL_FALLBACK_MODEL || 'claude-haiku-5-5' }}
+  REVIEWER_POOL_FALLBACK_MODEL: ${{ vars.REVIEWER_POOL_FALLBACK_MODEL || 'claude-sonnet-5-5' }}
   # ChatGPT account reviewer slot (trial plan Phase 2, Refs #8969). Off unless
   # the trusted .github/ai/chatgpt_pool.json has reviewer_slot_enabled: true
   # (shipped false). REVIEWER_CHATGPT_SLOT_ENABLED=true|false overrides the
@@ -185,7 +187,7 @@ env:
   # slug (or clear it) to disable the switch. Inherited by review_apply_fixes.sh
   # via the step environment.
   MODEL_EDITOR_FALLBACK: ${{ vars.WORKFLOW_EDITOR_FALLBACK_MODEL || 'openai/gpt-5.6-sol' }}
-  # Defaults to xhigh. The reviewer slots (including the openai/gpt-6.2-astra
+  # Defaults to xhigh. The reviewer slots (including the openai/gpt-6-luna
   # slot) sit outside the gpt-6-sol editor `high` default. Override per-repo via vars.THINKING_LEVEL_REVIEWER; the smoke
   # path forces `low` separately in the "Detect smoke test" step.
   REVIEWER_REASONING_EFFORT: ${{ vars.THINKING_LEVEL_REVIEWER || 'xhigh' }}
@@ -672,6 +674,7 @@ jobs:
             workflow-templates/
             scripts/review_autofix_step_evaluate_gate.sh
             scripts/ci_final_status.sh
+            scripts/review_autofix_step_fingerprint_cap_check_run.sh
           sparse-checkout-cone-mode: false
 
       - name: Verify head-gate helper identity
@@ -743,6 +746,8 @@ jobs:
           FINAL_CI_NOW_GREEN_MERGE_ENABLED: ${{ vars.FINAL_CI_NOW_GREEN_MERGE_ENABLED || 'true' }}
           # #10516: a clean security pass on a clean-reviewed head merges without a second panel.
           REVIEW_SKIP_PANEL_AFTER_CLEAN_SECURITY_PASS_ENABLED: ${{ vars.REVIEW_SKIP_PANEL_AFTER_CLEAN_SECURITY_PASS_ENABLED || 'true' }}
+          # #11104: a clean-reviewed head with no security-pass result goes to the skip job for its pass.
+          CLEAN_SAME_HEAD_SECURITY_PASS_REQUIRED_ENABLED: ${{ vars.CLEAN_SAME_HEAD_SECURITY_PASS_REQUIRED_ENABLED || 'true' }}
           # Review a verified resolver commit on its remerge diff (merge-lease plan Phase 3).
           MERGE_RESOLVE_DELTA_REVIEW_ENABLED: ${{ vars.MERGE_RESOLVE_DELTA_REVIEW_ENABLED || 'true' }}
           POST_SYNC_TEST_REPAIR: ${{ inputs.post_sync_test_repair && 'true' || 'false' }}
@@ -823,6 +828,29 @@ jobs:
             exit 1
           fi
           source "${REVIEW_AUTOFIX_STEP_SCRIPT}"
+
+      # #10754: a fingerprint_cap skip leaves codex-agent `success`; post a
+      # separate neutral check run with the job token (fail open).
+      - name: Report fingerprint-cap skip as neutral check
+        if: ${{ steps.evaluate.outputs.skip_reason == 'fingerprint_cap' }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ inputs.pr_number || github.event.inputs.pr_number || github.event.pull_request.number }}
+          PR_HEAD_SHA: ${{ steps.evaluate.outputs.head_sha }}
+          FINGERPRINT_CAP_REASON: ${{ steps.evaluate.outputs.fingerprint_cap_reason }}
+          FINGERPRINT_CAP_FP: ${{ steps.evaluate.outputs.fingerprint_cap_fp }}
+          FINGERPRINT_CAP_NON_RETRYABLE: ${{ steps.evaluate.outputs.fingerprint_cap_non_retryable }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          REVIEW_FINGERPRINT_CAP_CHECK_RUN_ENABLED: ${{ vars.REVIEW_FINGERPRINT_CAP_CHECK_RUN_ENABLED || 'true' }}
+        run: |
+          fpcap_script="${GITHUB_WORKSPACE}/.codex-head-gate-src/scripts/review_autofix_step_fingerprint_cap_check_run.sh"
+          if [ "${HEAD_GATE_HELPER_VERIFIED:-false}" != "true" ] || [ ! -f "${fpcap_script}" ] || [ -L "${fpcap_script}" ]; then
+            echo "::warning::REVIEW_FINGERPRINT_CAP_CHECK outcome=skip reason=helper_unavailable"
+            exit 0
+          fi
+          source "${fpcap_script}"
 
       - name: Withdraw stale auto-merge and publish head-gate status
         id: head_gate
@@ -4751,10 +4779,15 @@ jobs:
           # A red required check on a judge merge goes to the final-CI repair or a
           # hand-over (issue #10063); false keeps the checks_failed page.
           RB_JUDGE_RED_CHECK_REPAIR_ENABLED: ${{ vars.RB_JUDGE_RED_CHECK_REPAIR_ENABLED || 'true' }}
+          # Extra fix passes in the same run when a judge fix changes no file while
+          # blocking items remain (issue #10738; 0..3).
+          RB_JUDGE_FIX_NO_CHANGE_RETRIES: ${{ vars.RB_JUDGE_FIX_NO_CHANGE_RETRIES || '1' }}
           # A merge_with_followup refused on settled failed required checks names
           # them and reruns a cancelled/timed-out run once (issue #10137/#10368).
           RB_JUDGE_SETTLED_CHECK_DIAGNOSTICS_ENABLED: ${{ vars.RB_JUDGE_SETTLED_CHECK_DIAGNOSTICS_ENABLED || 'true' }}
           FINAL_CI_REPAIR_ENABLED: ${{ vars.FINAL_CI_REPAIR_ENABLED || 'true' }}
+          # A red head behind a base that changed its failing tests is updated instead of handed over (issue #11000).
+          RB_JUDGE_BASE_SYNC_ENABLED: ${{ vars.RB_JUDGE_BASE_SYNC_ENABLED || 'true' }}
           REVIEW_AUTOFIX_CALLER_WORKFLOW_REF: ${{ github.workflow_ref }}
           PR_SYNC_MERGE_BLOCKED_GUARD_ENABLED: ${{ vars.PR_SYNC_MERGE_BLOCKED_GUARD_ENABLED || 'true' }}
           REISSUE_PRESERVE_BASELINE_ENABLED: ${{ vars.REISSUE_PRESERVE_BASELINE_ENABLED || 'true' }}
@@ -4939,7 +4972,7 @@ jobs:
         # false so the alert keys on the skip reason); the generic cap comment
         # would contradict it and, as review output newer than the request,
         # keep the gate from re-arming the dispatched repair run.
-        if: success() && steps.retrigger_guard.outputs.max_iterations_reached == 'true' && steps.retrigger_guard.outputs.skip_judge != 'true' && steps.rb_judge.outputs.judge_handled != 'true' && !contains(fromJSON('["final_ci_repair_requested","final_ci_handover","final_ci_handover_posted"]'), steps.rb_judge.outputs.judge_skip_reason) && env.PR_CLOSED != 'true' && env.AUTOFIX_STALE_BASE_SKIP != 'true' && env.CLAUDE_BRANCH_REVIEW_MODE != 'true' && env.INTEGRATION_TEST_REPAIR_ACTIVE != 'true'
+        if: success() && steps.retrigger_guard.outputs.max_iterations_reached == 'true' && steps.retrigger_guard.outputs.skip_judge != 'true' && steps.rb_judge.outputs.judge_handled != 'true' && !contains(fromJSON('["final_ci_repair_requested","final_ci_handover","final_ci_handover_posted","base_synced"]'), steps.rb_judge.outputs.judge_skip_reason) && env.PR_CLOSED != 'true' && env.AUTOFIX_STALE_BASE_SKIP != 'true' && env.CLAUDE_BRANCH_REVIEW_MODE != 'true' && env.INTEGRATION_TEST_REPAIR_ACTIVE != 'true'
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
           AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
@@ -5788,3 +5821,7 @@ jobs:
           fi
           echo "GH_PAT_BUDGET phase=end workflow=review_autofix job=codex-agent remaining=${remaining} reset=${reset} used_in_job=${used} ${counter_keys}"
           gpc_stats="${RUNNER_TEMP:-/nonexistent}/gh_pr_read_cache/${GITHUB_RUN_ID:-local}_${GITHUB_RUN_ATTEMPT:-1}.stats"; [ -r "${gpc_stats}" ] || gpc_stats=/dev/null; echo "GH_PR_READ_CACHE hits=$(awk '$1=="hit"{n++} END{print n+0}' "${gpc_stats}" 2>/dev/null || echo 0) misses=$(awk '$1=="miss"{n++} END{print n+0}' "${gpc_stats}" 2>/dev/null || echo 0) job=codex-agent"
+      - name: Upload web egress records
+        if: always()
+        continue-on-error: true
+        uses: ./.codex-workflow-src/.github/actions/upload-web-egress-records

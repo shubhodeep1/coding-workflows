@@ -29,7 +29,10 @@
 #      stop's resume command (unblock_actions.py hold-followup); unmet, it
 #      refreshes the hold and stops; after UNBLOCK_JUDGE_WAIT_MAX_DAYS, or
 #      when the condition can no longer be met, the hold expires and the
-#      item is judged again. A hold is not a round;
+#      item is judged again. A hold is not a round. A `workflow_run` hold
+#      (#11231) is met once a run of <file> on <branch> that started after
+#      the hold marker completes (one cached runs read per file, branch and
+#      hold time);
 #   3. fingerprints the failure, asks the ledger what is still allowed
 #      (never repeat a verdict per fingerprint, 2 rounds per item, 6 per
 #      project, the terminal close), and, unless only the close is left, asks
@@ -59,6 +62,13 @@
 # UNBLOCK_INSTRUCTION_SANDBOX_CHECK_ENABLED (default true; any value other than
 # `false` keeps it on: verdict instructions that need network or remote access
 # are refused and the model is asked once more, op=instruction_sandbox_check),
+# UNBLOCK_PR_HEAD_CAP_CHECK_ENABLED (default true; only `false` turns it off,
+# issue #10754: for a PR item whose current head carries a trusted
+# non-retryable review failure-cap marker, `retry_budget` is refused with
+# head_capped_non_retryable:<reason> and the model is asked once more,
+# op=head_cap_check; with the sandbox check on, a PR retry_budget whose
+# instructions name a path the review editor never admits is refused with
+# review_editor_path_excluded:<path>; reads only the comments already fetched),
 # MOCK_UNBLOCK_JUDGE_JSON (tests only: used instead of the model),
 # MOCK_UNBLOCK_JUDGE_JSON_REASK (tests only, default empty: the model's answer
 # to the sandbox re-ask when set),
@@ -136,6 +146,16 @@
 # while the issue's `Target branch:` is another branch, the issue is closed as
 # completed instead of resumed; `false` resumes it. Read from the script's
 # environment only; unblock_judge.yml does not forward it.
+# UNBLOCK_HOLD_DELIVERED_CLOSE_ENABLED (default true; #10881): the judge
+# context lists the pull requests on a standalone issue's timeline with their
+# merge facts (`cross_referenced_prs`, from the existing timeline GraphQL
+# read), and a `wait` on `pr_on_branch` may carry `delivers: true` for one of
+# them (the hold marker then carries ` delivers=true`). Once that hold is met,
+# on a later run or checked once on the run that posted it, a standalone
+# issue whose pull request merged into the default branch is closed as
+# completed with `ai:closed` instead of resumed. Only `false` (any case)
+# restores today's resume and a byte-identical judge context. Forwarded by
+# unblock_judge.yml.
 #
 # Both engines run in a network-isolated container with a host-side provider relay;
 # its output is data, and verdicts containing literal or encoded credentials
@@ -162,6 +182,11 @@
 # is reconciled if the item stays blocked; actuation used the item ledger.
 # A hold check reads at most two items (the pull request and its compare
 # against the branch, or the issue) or runs a local `git grep` in TARGET_DIR.
+# #10881: a met `pr_on_branch` hold marked ` delivers=true` reads nothing more
+# (the pull request read gives its merge facts) and closes a standalone issue
+# with three writes (comment, label, close) plus the hold comment update; a
+# new `delivers` hold is checked once on the run that posts it (the same two
+# reads). The cross-referenced pull requests reuse the timeline GraphQL read.
 # Phase 6 (R4a, #9967): a `pr_on_branch` hold whose merged PR is `ahead` of or
 # `diverged` from the branch also makes two git fetches (the branch at depth
 # 300, the merge commit at depth 2) into a scratch bare repository,
@@ -180,17 +205,28 @@
 # For an ai:workflow-heal issue (Q148, unblock_heal_already_fixed): the
 # repository's heal issues (paginated), one re-issue search, and at most three
 # closed-PR reads for the fix branches of matching siblings.
+# For an issue whose newest trusted wait is a pending heal release wait
+# (#11007, unblock_heal_release_wait_skip): one paginated `issues/<n>/events`
+# read, only when the marker is pending and ai:waiting-on-dependency is absent.
 # A `heal_report` op (harness routing): one actions/runs listing and one
 # repository_dispatch to shubhodeep1/coding-workflows; a `hold_request` op:
 # one comment on the tracking issue.
-# CONSIST-001: the identity, item, item re-check, item comments, cited-run
-# chain-title (a trusted PR's `ai/issue-<n>` issue) and fix-up head protection (#10383) reads go through gh_retry, so after a transient error (5xx, connection
+# CONSIST-001: the identity, item, item re-check, delivered-hold item re-check (#10881), item comments, cited-run
+# chain-title (a trusted PR's `ai/issue-<n>` issue), fix-up head protection (#10383) and heal release wait events (#11007) reads,
+# and the watchdog-stall re-check's item and PR-head reads (#10796), go through gh_retry, so after a transient error (5xx, connection
 # reset) one of them may be attempted up to GH_RETRY_MAX_ATTEMPTS times in
 # total, with capped rate-limit waits. Permanent errors and every write still
 # make one attempt.
 # Log: UNBLOCK_JUDGE item= kind= stop= fingerprint= verdict= round= outcome= reason=
 #      UNBLOCK_JUDGE item= op=hold hold= ref= outcome=held|holding|met|expired|skip reason=
 #      UNBLOCK_JUDGE item= kind= stop= op=hold hold=pr_on_branch ref= outcome=met reason=patch_equivalent
+#      UNBLOCK_JUDGE item= op=hold hold=pr_on_branch ref= outcome=closed reason=delivered
+#      UNBLOCK_JUDGE item= op=hold hold=pr_on_branch ref= outcome=skip|warn reason=comment_failed|label_failed|close_failed|hold_refresh_failed
+#      UNBLOCK_JUDGE item= kind= stop= op=hold_delivered ref= outcome=resume reason=disabled|not_applicable|facts_unavailable|not_merged|pr_not_on_default
+#      UNBLOCK_JUDGE item= op=hold_delivered outcome=dropped reason=pr_not_cross_referenced|cross_ref_unavailable|disabled pr=
+#      UNBLOCK_JUDGE item= op=hold hold=pr_on_branch ref= outcome=skip reason=block_state_changed_or_unavailable
+#      UNBLOCK_JUDGE item= kind= stop= fingerprint= op=hold_delivered ref= outcome=skip reason=condition_already_met
+#      UNBLOCK_JUDGE item= op=cross_ref_prs outcome=ok|unavailable count= reason=
 #      UNBLOCK_JUDGE item= kind= stop= op=hold hold=placeholder_retired ref= outcome=impossible reason=no_recurrence green_runs=
 #      UNBLOCK_JUDGE item= kind= stop= op=hold hold=placeholder_retired ref= outcome=skip reason=close_failed|outcome=warn reason=comment_failed
 #      UNBLOCK_JUDGE item= kind= stop= fixup= op=operator_step outcome=resumed_dark placeholder=
@@ -207,10 +243,17 @@
 # recurrence checks.
 #      UNBLOCK_JUDGE item= op=reissue outcome=superseded pr= head=
 #      UNBLOCK_JUDGE item= kind= stop= fingerprint= op=instruction_sandbox_check outcome=reasked|refused_after_reask reason=
+#      UNBLOCK_JUDGE item= kind=pr stop= op=head_cap_check outcome=capped|none|unavailable reason= non_retryable=
+#      UNBLOCK_JUDGE item= kind= stop= fingerprint= op=head_cap_check outcome=reasked|refused_after_reask|held_on_capped_head reason=head_capped_non_retryable cap=
+#      UNBLOCK_JUDGE item= kind= stop= fingerprint= op=instruction_sandbox_check outcome=reasked|refused_after_reask reason=review_editor_path_excluded path=
 #      UNBLOCK_JUDGE item= op=ci_owner outcome= reason=|pr=
 #      UNBLOCK_JUDGE item= op=heal_already_fixed outcome=closed|judge|skip sibling= pr= status=|reason=
+#      UNBLOCK_JUDGE item= op=heal_release_wait outcome=skip reason=pending|events_unavailable phase=
+#      UNBLOCK_JUDGE item= op=heal_release_wait outcome=judge reason=released|support_missing
 #      UNBLOCK_JUDGE item= kind= stop= fixup= op=nothing_to_implement outcome=closed|skip reason=comment_failed|label_failed|close_failed
 #        (fixup=none on the #9946 no-wait path)
+#      UNBLOCK_JUDGE item= kind= stop= fixup=none op=nothing_to_implement outcome=skip reason=verify_failed
+#        (#10728: failed/timeout Verify note on the no-wait path; UNBLOCK_NOTHING_TO_IMPLEMENT_FAILED_VERIFY_HOLD_ENABLED)
 #      UNBLOCK_JUDGE item= kind= stop= fixup=none op=nothing_to_implement outcome=closed reason=verified_noop|outcome=skip reason=comment_failed|label_failed|close_failed
 #      UNBLOCK_JUDGE item= kind= stop= fixup= tracking= op=nothing_to_implement_orchestrator outcome=closed|skip reason=comment_failed|label_failed|close_failed|invalid_flag
 #      UNBLOCK_JUDGE item= kind= stop= fixup= op=fixup_delivered outcome=closed|resume|skip reason=|pr=
@@ -233,6 +276,8 @@ NEEDS_HUMAN_DIGEST_ENABLED="${NEEDS_HUMAN_DIGEST_ENABLED:-true}"
 # #10383: see the header; unblock_actions.py reads the same variable.
 UNBLOCK_FIXUP_HEAD_ROUTING_ENABLED="${UNBLOCK_FIXUP_HEAD_ROUTING_ENABLED:-true}"
 UNBLOCK_INSTRUCTION_SANDBOX_CHECK_ENABLED="${UNBLOCK_INSTRUCTION_SANDBOX_CHECK_ENABLED:-true}"
+# Issue #10754: refuse a no-op retry_budget on a capped PR head (see above).
+UNBLOCK_PR_HEAD_CAP_CHECK_ENABLED="${UNBLOCK_PR_HEAD_CAP_CHECK_ENABLED:-true}"
 # Spliced into the re-ask prompt, so it is never taken from the environment.
 UNBLOCK_JUDGE_REASK_NOTE=""
 # Set by unblock_ask_model when the model gave no answer; never from the environment.
@@ -243,9 +288,12 @@ if [ -f "${SUPPORT_DIR}/scripts/label_helpers.sh" ]; then
 fi
 # CONSIST-001: retry transient GitHub errors (5xx, connection reset) on the
 # judge's read-only GETs the same way the poller paths do. gh_retry wraps only
-# the comments, identity, item-metadata, item re-check, cited-run and
+# the comments, identity, item-metadata, item re-check, delivered-hold item
+# re-check (#10881), cited-run and
 # chain-title (a trusted PR's `ai/issue-<n>` issue) and fix-up head
-# protection (#10383, `repos/<repo>/branches/<head>`) reads;
+# protection (#10383, `repos/<repo>/branches/<head>`) and heal release wait
+# events (#11007, `repos/<repo>/issues/<n>/events`) reads, plus the
+# watchdog-stall re-check's item and PR-head reads (#10796);
 # writes (comment POSTs, label POST/DELETE, PATCH, issue creation, dispatches)
 # stay single-attempt on purpose. gh_helpers.sh has a load guard, so this is a
 # no-op when label_helpers.sh already sourced it. A missing or unsourceable
@@ -437,18 +485,20 @@ unblock_wait_max_hours()
 	echo "$((10#${days} * 24))"
 }
 
-# The newest trusted hold marker on the item: "<id> <kind> <ref> <open|done|expired> <created> <updated>".
+# The newest trusted hold marker on the item: "<id> <kind> <ref> <open|done|expired> <created> <updated> <delivers>".
+# <delivers> is `true` only for a pr_on_branch marker with ` delivers=true` (#10881).
 unblock_latest_hold()
 {
 	jq -r --arg login "${UNBLOCK_LOGIN}" --arg item "${ITEM}" '
 		[.[] | select((.user.login // "") == $login)
 			| . as $c
 			| ((.body // "") | split("\n") | map(select(test("\\S"))) | last // "" | rtrimstr("\r")) as $last
-			| ($last | capture("^<!-- ai:unblock-wait:v1 item=(?<item>[0-9]+) hold=(?<kind>pr_on_branch|item_closed|placeholder_retired|pr_check_green) ref=(?<ref>[A-Za-z0-9_./@%-]{1,120})(?: (?<state>done|expired))? -->$")?) as $m
+			| ($last | capture("^<!-- ai:unblock-wait:v1 item=(?<item>[0-9]+) hold=(?<kind>pr_on_branch|item_closed|placeholder_retired|pr_check_green|workflow_run) ref=(?<ref>[A-Za-z0-9_./@%-]{1,120})(?<delivers> delivers=true)?(?: (?<state>done|expired))? -->$")?) as $m
 			| select($m.item == $item)
-			| {id: $c.id, kind: $m.kind, ref: $m.ref, state: ($m.state // "open"), at: ($c.created_at // ""), updated: ($c.updated_at // $c.created_at // "")}]
+			| {id: $c.id, kind: $m.kind, ref: $m.ref, state: ($m.state // "open"), at: ($c.created_at // ""), updated: ($c.updated_at // $c.created_at // ""),
+				delivers: (($m.delivers // "") != "" and $m.kind == "pr_on_branch")}]
 		| sort_by(.at) | last // empty
-		| "\(.id) \(.kind) \(.ref) \(.state) \(.at) \(.updated)"
+		| "\(.id) \(.kind) \(.ref) \(.state) \(.at) \(.updated) \(.delivers)"
 	' "${RUNTIME_DIR}/item_comments.json" 2>/dev/null || true
 }
 
@@ -471,6 +521,7 @@ unblock_hold_resume_hint()
 	case "$1" in
 		placeholder_retired) printf 'The unblock judge counts that step as done only once a repository Actions variable or secret named `%s` exists. For any other step (a label repair, say), do the step and then post this item'"'"'s resume command yourself; otherwise the judge decides again when the hold expires.' "$2" ;;
 		pr_check_green) printf 'The unblock judge re-checks the pull request'"'"'s CI on each run, and the check-triage gate closes this item with evidence once the check passes on the pull request'"'"'s current head.' ;;
+		workflow_run) printf 'The unblock judge reads the newest completed runs of workflow `%s` on `%s` on each run, and resumes this item once a run that started after this hold has completed. A workflow that never runs again ends the hold when it expires.' "${2%%@*}" "${2#*@}" ;;
 		*) printf 'The unblock judge resumes this item afterwards.' ;;
 	esac
 }
@@ -499,6 +550,7 @@ unblock_hold_description()
 		item_closed) printf '#%s closed' "$2" ;;
 		placeholder_retired) printf 'operator step `%s` done' "$2" ;;
 		pr_check_green) printf 'the `%s` check passing on pull request #%s'"'"'s current head' "$(unblock_hold_check_name "$2")" "${2%%@*}" ;;
+		workflow_run) printf 'a run of workflow `%s` on `%s` that starts after this hold' "${2%%@*}" "${2#*@}" ;;
 	esac
 }
 
@@ -551,6 +603,102 @@ print(unquote(sys.argv[1]))
 	case "${gate_state}" in
 		open) echo unmet ;;
 		closed|merged) echo impossible ;;
+		*) echo unknown ;;
+	esac
+}
+
+# workflow_run (issue #11231): met once a completed run of workflow file $1
+# on branch $2 in this repository (among the newest 20) that did work started
+# after the hold marker's created_at ($3); unmet while none did (or no run completed yet); unknown
+# for a malformed ref or bound, or a failed read, so the hold waits and still
+# ends at UNBLOCK_JUDGE_WAIT_MAX_DAYS. A run counts only when it *started*
+# after the hold: a run already in progress when the judge chose `wait` may
+# lack what the item waits for.
+unblock_workflow_run_condition()
+{
+	local wr_file="$1" wr_branch="$2" wr_since="$3" wr_cache wr_key wr_runs="" wr_started wr_tmp
+	local wr_from="" wr_queue_h="${ZOMBIE_RUN_MAX_QUEUED_HOURS:-24}" wr_since_s=""
+	local wr_ts_re='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
+	# Defence in depth: the ledger validated the ref before the marker was posted.
+	if ! [[ "${wr_file}" =~ ^[A-Za-z0-9_.-]{1,100}\.ya?ml$ ]] || [[ "${wr_file}" == *..* ]] \
+		|| ! [[ "${wr_branch}" =~ ^[A-Za-z0-9._/-]{1,100}$ ]] || [[ "${wr_branch}" == *..* ]] \
+		|| [[ "${wr_branch}" == *//* ]] || [[ "${wr_branch}" == [-./]* ]] || [[ "${wr_branch}" == */.* ]] \
+		|| [[ "${wr_branch}" == *[./] ]] || [[ "${wr_branch}" == *.lock ]] || [[ "${wr_branch}" == *.lock/* ]]; then
+		echo unknown
+		return 0
+	fi
+	[[ "${wr_since}" =~ ${wr_ts_re} ]] || { echo unknown; return 0; }
+	# Listing lower bound: the hold time minus the queued-run allowance
+	# (ZOMBIE_RUN_MAX_QUEUED_HOURS, default 24, as the #9473 reaper), so a run
+	# queued before the hold that started after it is still listed; the
+	# start-time check below decides. Any date failure falls back to the hold time.
+	# Same 1-5 digit grammar as zombie_queued_cutoff_epoch (scripts/gh_helpers.sh);
+	# stderr only, since stdout carries the condition status.
+	if ! [[ "${wr_queue_h}" =~ ^[0-9]{1,5}$ ]]; then
+		echo "::warning::ZOMBIE_RUN_MAX_QUEUED_HOURS is not a whole number of hours; workflow_run hold listing uses 24" >&2
+		wr_queue_h=24
+	fi
+	wr_since_s="$(date -u -d "${wr_since}" +%s 2>/dev/null || true)"
+	if [[ "${wr_since_s}" =~ ^[0-9]{1,12}$ ]]; then
+		wr_from="$(date -u -d "@$(( wr_since_s - 10#${wr_queue_h} * 3600 ))" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || true)"
+	fi
+	[[ "${wr_from}" =~ ${wr_ts_re} ]] || wr_from="${wr_since}"
+	# In-run cache: this function runs inside $(...), so a shell variable would
+	# not survive; the run id in the key keeps a reused RUNTIME_DIR from serving
+	# an older run's answer. Only successful reads are cached.
+	wr_cache="${RUNTIME_DIR}/hold_workflow_runs.json"
+	wr_key="${GITHUB_RUN_ID:-local}|${GITHUB_RUN_ATTEMPT:-1}|${wr_file}|${wr_branch}|${wr_since}|${wr_from}"
+	if [ -s "${wr_cache}" ]; then
+		wr_runs="$(jq -c --arg k "${wr_key}" '.[$k] // empty | select((.runs | type) == "array")' "${wr_cache}" 2>/dev/null || true)"
+	fi
+	if [ -z "${wr_runs}" ]; then
+		# API hygiene (CLAUDE.md §14): calls audited in this script:
+		# unblock_placeholder_recurrence_check lists actions/workflows/<file>/runs
+		# (cache HEAL_STALE_RUNS_CACHE_JSON, key repo|file|branch), but for the
+		# heal source repository with event=push and per_page=green_runs+10, and
+		# only for ai:workflow-heal items, so neither its query nor its cache
+		# fits. No other call in the judge lists one workflow's runs. One page of
+		# up to 20 runs per distinct (file, branch, hold time) per judge run,
+		# cached above. `created>=<hold time minus the queue allowance>` keeps
+		# older runs off the page, so they cannot push a qualifying run off it;
+		# a run queued before the hold still counts once it started after it.
+		wr_runs="$(gh api -X GET "repos/${REPOSITORY}/actions/workflows/${wr_file}/runs" \
+			-f branch="${wr_branch}" -f status=completed -f created=">=${wr_from}" -F per_page=20 2>/dev/null \
+			| jq -c 'select(type == "object" and ((.workflow_runs | type) == "array"))
+				| {runs: [.workflow_runs[] | {id, status, conclusion, started: (.run_started_at // .created_at // ""),
+					repo: (.head_repository.full_name // ""), event: (.event // "")}]}' 2>/dev/null)" || wr_runs=""
+		[ -n "${wr_runs}" ] && [ "${wr_runs}" != "null" ] || { echo unknown; return 0; }
+		wr_tmp="${wr_cache}.tmp.$$"
+		if { if [ -s "${wr_cache}" ] && jq -e 'type == "object"' "${wr_cache}" >/dev/null 2>&1; then cat "${wr_cache}"; else echo '{}'; fi; } \
+			| jq -c --arg k "${wr_key}" --argjson v "${wr_runs}" '.[$k] = $v' > "${wr_tmp}" 2>/dev/null; then
+			mv -f "${wr_tmp}" "${wr_cache}" 2>/dev/null || rm -f "${wr_tmp}"
+		else
+			rm -f "${wr_tmp}"
+		fi
+	fi
+	# The condition is existential: any run in the page that did work and
+	# started after the hold meets it, so a newer no-work run never masks an
+	# earlier qualifying one. A run that did no work (cancelled, e.g. by a
+	# concurrency group, skipped, startup_failure, stale, action_required: a
+	# run still waiting for approval ran no job) produced no log or result and
+	# is ignored; failure and timed_out runs still count, since they may hold
+	# the awaited log line. A run whose head repository is another repository
+	# (a fork pull request on a same-named branch) is not a run of this
+	# repository's branch and is ignored too, as is a pull request run with no
+	# head repository (its fork was deleted). No working run: unmet. A working
+	# run with no usable start time and none qualifying: unknown. Both are
+	# GitHub UTC `Z` timestamps of one fixed width: string order is time order.
+	wr_started="$(jq -r --arg since "${wr_since}" --arg re "${wr_ts_re}" --arg repo "${REPOSITORY}" '
+		[.runs[] | select(((.conclusion // "") as $c | any(["cancelled", "skipped", "startup_failure", "stale", "action_required"][]; . == $c)) | not)
+			| select(((.repo // "") | ascii_downcase) as $r | $r == ($repo | ascii_downcase)
+				or ($r == "" and (((.event // "") | type) != "string" or ((.event // "") | test("^pull_request") | not))))] as $w
+		| def usable: ((.started | type) == "string") and (.started | test($re));
+		if ($w | length) == 0 then "unmet"
+		elif any($w[]; usable and .started > $since) then "met"
+		elif any($w[]; usable | not) then "unknown"
+		else "unmet" end' <<< "${wr_runs}" 2>/dev/null | head -n 1 || true)"
+	case "${wr_started}" in
+		met|unmet) echo "${wr_started}" ;;
 		*) echo unknown ;;
 	esac
 }
@@ -790,6 +938,8 @@ unblock_hold_fixup_escalated()
 unblock_hold_condition()
 {
 	local kind="$1" ref="$2" pr branch pr_json state merged sha status dir issue_json
+	# The hold marker comment's created_at (#11231, workflow_run); empty by default.
+	local hold_since="${3:-}"
 	case "${kind}" in
 		item_closed)
 			[[ "${ref}" =~ ^[1-9][0-9]*$ ]] || { echo unknown; return 0; }
@@ -822,7 +972,10 @@ unblock_hold_condition()
 				echo unknown
 				return 0
 			fi
-			pr_json="$(gh api "repos/${REPOSITORY}/pulls/${pr}" --jq '{state, merged, merge_commit_sha}' 2>/dev/null)" || { echo unknown; return 0; }
+			# #10881: the same read, widened; the delivered close reads the facts
+			# from RUNTIME_DIR/hold_pr_facts.json (callers remove it first).
+			pr_json="$(gh api "repos/${REPOSITORY}/pulls/${pr}" --jq '{state, merged, merge_commit_sha, merged_at, base_ref: (.base.ref // ""), default_branch: (.base.repo.default_branch // "")}' 2>/dev/null)" || { echo unknown; return 0; }
+			printf '%s\n' "${pr_json}" > "${RUNTIME_DIR}/hold_pr_facts.json" 2>/dev/null || true
 			state="$(jq -r '.state // ""' <<< "${pr_json}" 2>/dev/null || true)"
 			merged="$(jq -r '.merged // false' <<< "${pr_json}" 2>/dev/null || true)"
 			sha="$(jq -r '.merge_commit_sha // ""' <<< "${pr_json}" 2>/dev/null || true)"
@@ -886,6 +1039,11 @@ unblock_hold_condition()
 		pr_check_green)
 			[[ "${ref}" =~ ^[1-9][0-9]*@[A-Za-z0-9_.%-]{1,118}$ ]] || { echo unknown; return 0; }
 			unblock_pr_check_green_condition "${ref%%@*}" "${ref#*@}"
+			;;
+		workflow_run)
+			# #11231: <file>@<branch>; the bound is the hold comment's created_at.
+			[[ "${ref}" == *@* ]] || { echo unknown; return 0; }
+			unblock_workflow_run_condition "${ref%%@*}" "${ref#*@}" "${hold_since}"
 			;;
 		*) echo unknown ;;
 	esac
@@ -1083,6 +1241,39 @@ unblock_nothing_to_implement_verified()
 	' "${RUNTIME_DIR}/item_comments.json" >/dev/null 2>&1
 }
 
+# unblock_nothing_to_implement_verify_failed (#10728, AUD-001 part 2): 0 when
+# the newest trusted "Planning blocked" comment (pipeline login, first
+# non-blank line, CR removed, sorted by created_at: the selection of
+# unblock_nothing_to_implement_blocked and unblock_nothing_to_implement_verified)
+# has a `Verify: ` line whose note is failed or timeout (`did not all pass on
+# the planning ref (failed: <detail>)`, `(failed)` or `(timeout)`; see
+# pnti_note_failed in scripts/plan_nothing_to_implement_verify.sh, which writes
+# timeout notes without a detail; the match also accepts a `(timeout: ...)`
+# form in case a detail is added later). 1 otherwise: the env_red note,
+# the no_tests note, the pass note, no `Verify: ` line (blocks from before the
+# verify existed), or a missing/unreadable comments file all keep today's
+# close. The note must sit on its own `Verify: ` line, so the model-derived
+# `Reason:` text cannot satisfy it. Reads only the item_comments.json this run
+# already fetched; no API calls.
+unblock_nothing_to_implement_verify_failed()
+{
+	# jq -e exits 1 when no failed/timeout note is found; any higher exit
+	# (unreadable file, malformed JSON, filter error) still keeps today's close
+	# (fail-open) but leaves one stderr line so a broken check is visible.
+	local unti_vf_rc=0
+	jq -e --arg login "${UNBLOCK_LOGIN}" '
+		([.[] | select((.user.login // "") == $login)
+			| select(((.body // "") | split("\n") | map(rtrimstr("\r")) | map(select(test("\\S"))) | first // "") == "Planning blocked: human input required.")]
+			| sort_by(.created_at // "") | last // {}) as $block
+		| any((($block | .body // "") | split("\n")[] | rtrimstr("\r"));
+			startswith("Verify: ") and test("did not all pass on the planning ref \\((failed|timeout)[:)]"))
+	' "${RUNTIME_DIR}/item_comments.json" >/dev/null 2>&1 || unti_vf_rc=$?
+	if [ "${unti_vf_rc}" -gt 1 ]; then
+		echo "unblock_judge: item=${ITEM} verify-note check failed (jq exit ${unti_vf_rc}); keeping the nothing-to-implement close" >&2
+	fi
+	[ "${unti_vf_rc}" -eq 0 ]
+}
+
 # unblock_nothing_to_implement_write <fixup token> <comment text> <op> <log extra> [<marker>] [<closed suffix>]
 # (#8470, shared with #9808): posts the comment (the text, a blank line, then
 # the `<!-- ai:unblock-nothing-to-implement:v1 item=<n> fixup=<token> -->`
@@ -1150,6 +1341,14 @@ ${marker}" >/dev/null 2>&1; then
 # unblock_main: the block came after the fix-up wait ended, or there was never
 # a wait (#9215). The comment then names no fix-up, the marker and log carry
 # `fixup=none`, and no wait update follows.
+# #10728 (AUD-001 part 2): on that no-wait call (empty <fixup>, not verified),
+# a failed or timeout `Verify: ` note on the newest trusted block
+# (unblock_nothing_to_implement_verify_failed) returns 1 so the item gets a
+# normal judge round, logged as `fixup=none op=nothing_to_implement
+# outcome=skip reason=verify_failed`. env_red, no_tests, the pass note and no
+# note keep the close. UNBLOCK_NOTHING_TO_IMPLEMENT_FAILED_VERIFY_HOLD_ENABLED
+# (default true; only `false`, case-insensitive, turns it off) restores the
+# blind close. The fix-up, verified and orchestrator calls are unchanged.
 # The writes go through unblock_nothing_to_implement_write.
 # API budget: at most three writes (comment, label, close), no reads; the
 # fix-up caller then marks the fix-up wait `done` (one more write, not
@@ -1191,6 +1390,13 @@ unblock_nothing_to_implement_close()
 		marker="<!-- ai:unblock-nothing-to-implement:v1 item=${ITEM} verified -->"
 		close_text="Closing as completed: planning found nothing to implement for this issue (\`${UNBLOCK_NOTHING_TO_IMPLEMENT_REASON}\`), and the plan run's verify passed the listed tests on the planning ref (the comment ending in the \`ai:implement-success-noop:v1\` marker) but could not close the issue. A resume command would only stop planning again, so the unblock judge closed the issue instead. Reopen it and reply with \`/reclarify\` if work is still missing."
 	else
+		# #10728: a failed or timeout verify on the no-wait path is judged, not closed.
+		if [ -z "${fixup}" ] \
+			&& [ "$(printf '%s' "${UNBLOCK_NOTHING_TO_IMPLEMENT_FAILED_VERIFY_HOLD_ENABLED:-true}" | tr '[:upper:]' '[:lower:]' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')" != "false" ] \
+			&& unblock_nothing_to_implement_verify_failed; then
+			unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fixup=none op=nothing_to_implement outcome=skip reason=verify_failed"
+			return 1
+		fi
 		# #9946: an empty <fixup> names no fix-up and carries `fixup=none`.
 		log_fixup="${fixup:-none}"
 		if [ -n "${fixup}" ]; then
@@ -1534,6 +1740,91 @@ ${marker}" >/dev/null 2>&1; then
 	fi
 	UNBLOCK_FIXUP_DELIVERED_RESULT="closed"
 	unblock_log "${log_head} outcome=closed pr=${pr_number}"
+	return 0
+}
+
+# Issue #10881. Default on: only `false` (any case) turns the delivered close
+# and the judge's `cross_referenced_prs` context off.
+unblock_hold_delivered_close_enabled()
+{
+	[ "$(printf '%s' "${UNBLOCK_HOLD_DELIVERED_CLOSE_ENABLED:-true}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')" != "false" ]
+}
+
+# unblock_hold_delivered_close <hold id> <hold ref> <delivers> <tracking>
+# (#10881): a met `pr_on_branch` hold whose trusted marker says the pull
+# request delivers the item closes a standalone issue as completed with
+# `ai:closed` instead of resuming it, which would re-run implement for work
+# that is already done. Only when the pull request merged into the default
+# branch and the hold's branch is the default branch; the merge facts come
+# from the hold check's pull request read (RUNTIME_DIR/hold_pr_facts.json).
+# Same return contract as unblock_fixup_delivered_close: 0 when this run must
+# stop (closed, or a write failed: the hold stays open so the next run
+# retries, and the trusted marker is posted once only); 1 to resume as usual.
+# API budget (CLAUDE.md §15): no read; three writes on a close (comment,
+# label, close) plus the hold comment update.
+unblock_hold_delivered_close()
+{
+	local hold_id="$1" hold_ref="$2" hold_delivers="$3" tracking_issue="$4"
+	local facts="${RUNTIME_DIR}/hold_pr_facts.json" log_head pr branch merged sha merged_at base_ref default_branch marker
+	[ "${hold_delivers}" = "true" ] || return 1
+	log_head="item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} op=hold_delivered ref=${hold_ref}"
+	if ! unblock_hold_delivered_close_enabled; then
+		unblock_log "${log_head} outcome=resume reason=disabled"
+		return 1
+	fi
+	# An ai:check-triage issue closes only with check evidence (Q129), never
+	# on a merged pull request alone (plan.yml promises that evidence). An
+	# ai:orchestrator-managed issue closes by its orchestrator path even
+	# without a parseable tracking line; unreadable labels fail closed.
+	if [ "${ITEM_KIND}" != "issue" ] || [ -n "${tracking_issue}" ] \
+		|| ! jq -e 'type == "array" and index("ai:check-triage") == null and index("ai:orchestrator-managed") == null' \
+			"${RUNTIME_DIR}/labels.json" >/dev/null 2>&1; then
+		unblock_log "${log_head} outcome=resume reason=not_applicable"
+		return 1
+	fi
+	pr="${hold_ref%%@*}"
+	branch="${hold_ref#*@}"
+	sha="$(jq -r '.merge_commit_sha // "" | strings' "${facts}" 2>/dev/null | head -n 1 || true)"
+	if [[ ! "${pr}" =~ ^[1-9][0-9]{0,8}$ ]] || [ "${branch}" = "${hold_ref}" ] || [[ ! "${sha}" =~ ^[0-9a-f]{40}$ ]]; then
+		unblock_log "${log_head} outcome=resume reason=facts_unavailable"
+		return 1
+	fi
+	merged="$(jq -r 'if .merged == true then "true" else "false" end' "${facts}" 2>/dev/null || true)"
+	if [ "${merged}" != "true" ]; then
+		unblock_log "${log_head} outcome=resume reason=not_merged"
+		return 1
+	fi
+	base_ref="$(jq -r '.base_ref // "" | strings' "${facts}" 2>/dev/null | head -n 1 | tr -cd 'A-Za-z0-9._/-' | cut -c1-100)"
+	default_branch="$(jq -r '.default_branch // "" | strings' "${facts}" 2>/dev/null | head -n 1 | tr -cd 'A-Za-z0-9._/-' | cut -c1-100)"
+	merged_at="$(jq -r '.merged_at // "" | strings' "${facts}" 2>/dev/null | head -n 1 | tr -cd '0-9TZ:.+-' | cut -c1-40)"
+	if [ -z "${default_branch}" ] || [ "${base_ref}" != "${default_branch}" ] || [ "${branch}" != "${default_branch}" ]; then
+		unblock_log "${log_head} outcome=resume reason=pr_not_on_default"
+		return 1
+	fi
+	marker="<!-- ai:unblock-hold-delivered:v1 item=${ITEM} pr=${pr} -->"
+	if jq -e --arg login "${UNBLOCK_LOGIN}" --arg marker "${marker}" \
+		'any(.[]; (.user.login // "") == $login and ((.body // "") | sub("\\s+$"; "") | endswith($marker)))' "${RUNTIME_DIR}/item_comments.json" >/dev/null 2>&1; then
+		:
+	elif ! gh api "repos/${REPOSITORY}/issues/${ITEM}/comments" -f body="Closing as completed: pull request #${pr} merged into \`${default_branch}\` as \`${sha}\`${merged_at:+ (${merged_at})}, and the unblock judge recorded that it delivers this issue, so resuming would re-run implement for work that is already done. Reopen this issue and reply \`/reclarify\` if work is still missing.
+
+${marker}" >/dev/null 2>&1; then
+		unblock_log "item=${ITEM} op=hold hold=pr_on_branch ref=${hold_ref} outcome=skip reason=comment_failed"
+		return 0
+	fi
+	if ! gh api -X POST "repos/${REPOSITORY}/issues/${ITEM}/labels" -f "labels[]=ai:closed" >/dev/null 2>&1; then
+		unblock_log "item=${ITEM} op=hold hold=pr_on_branch ref=${hold_ref} outcome=skip reason=label_failed"
+		return 0
+	fi
+	if ! gh api -X PATCH "repos/${REPOSITORY}/issues/${ITEM}" -f state=closed -f state_reason=completed >/dev/null 2>&1; then
+		unblock_log "item=${ITEM} op=hold hold=pr_on_branch ref=${hold_ref} outcome=skip reason=close_failed"
+		return 0
+	fi
+	unblock_patch_comment "${hold_id}" "Waited for $(unblock_hold_description pr_on_branch "${hold_ref}"); that pull request delivers this item, so the unblock judge closed it as completed instead of posting its resume command.
+
+<!-- ai:unblock-wait:v1 item=${ITEM} hold=pr_on_branch ref=${hold_ref} delivers=true done -->" \
+		|| unblock_log "item=${ITEM} op=hold hold=pr_on_branch ref=${hold_ref} outcome=warn reason=hold_refresh_failed"
+	unblock_log "item=${ITEM} op=hold hold=pr_on_branch ref=${hold_ref} outcome=closed reason=delivered"
+	unblock_tg "DEBUG" "Unblock judge closed #${ITEM} as completed: pull request #${pr} merged into ${default_branch} delivers it (${REPOSITORY})."
 	return 0
 }
 
@@ -2223,7 +2514,9 @@ PY
 						# The untrusted-PR close (unblock_actions.py) reports at DEBUG when it
 						# lands; a failed close leaves the PR open, which needs a person.
 						unblock_tg "WARNING" "Unblock judge could not close untrusted PR #${ITEM}; a write failed (${REPOSITORY})."
-					elif [ "${ITEM_KIND}" = "issue" ] && jq -e '.ops[0].op == "operator_step" and .ops[2].op == "telegram" and ((.ops[2].text // "") | startswith("Operator handoff for #"))' "${ops_file}" >/dev/null 2>&1; then
+					elif [[ "${ITEM_KIND}" =~ ^(issue|project|pr)$ ]] && jq -e '.ops[0].op == "operator_step" and .ops[2].op == "telegram" and ((.ops[2].text // "") | startswith("Operator handoff for #"))' "${ops_file}" >/dev/null 2>&1; then
+						# #11213: the no_code_change handoff is planned for every item
+						# kind, so this page covers projects and pull requests too.
 						# Protected-path handoff (#7060): the verdict is already recorded,
 						# so a failed write is not retried; the WARNING is the only page.
 						# A handoff after a merged fix-up (#7287) keeps its wait open and
@@ -2610,17 +2903,44 @@ unblock_state_lists_issue()
 # Fails open: an unreadable fact leaves today's reissue (no or `unverified`
 # ci_owner). §14: no earlier call on this path reads the owning PR, its check
 # runs or its head ref (the item read is an issue read).
+# #10877: `unblock_resolve_ci_owner fixup` (descope / operator_step) skips the
+# merged-PR required-checks gate (reissue only) and adds `lifecycle`
+# (open|closed|merged) and `base_exists`: one git/ref read of the base, only
+# when a closed or merged PR's base is an orchestrator/project-<n> branch and
+# its head is an `ai/issue-<n>` branch (`closed_head_ref`, the head the
+# poller's binding requires). A read failure other than a 404 sets
+# `base_read_failed`. When the base exists, one
+# issues/<n> read sets `tracking_open` (open and ai:orchestrator-tracking),
+# or `tracking_read_failed` when it fails with anything but a 404 (either
+# failure flag makes the caller defer the item before recording the verdict,
+# as do `pr_read_failed` and `head_read_failed`, set in fix-up mode when the
+# owning-PR read or an open PR's head-ref read fails with anything but a 404):
+# the poller reads requests only from open tracking issues, and an abandoned
+# project keeps its branch. §14: no earlier call on this path reads the
+# project ref or its tracking issue. Fix-up mode takes the owning PR only
+# from a check-failure-triage marker outside fenced code blocks, never a
+# `Pull request:` line.
 unblock_resolve_ci_owner()
 {
+	local owner_mode="${1:-}"
 	local owner_json owner_pr owner_reason declared pr_json owner_state="verified" owner_head_sha="" owner_head_ref="" owner_base_ref="" default_branch="" ref_json
+	local owner_lifecycle="" owner_base_exists="false" owner_closed_head_ref="" owner_base_read_failed="false" owner_tracking_open="false" owner_tracking_read_failed="false"
+	local owner_ref_err="" owner_tracking_json=""
 	UNBLOCK_CI_OWNER_STATE=""
 	UNBLOCK_CI_OWNER_PR=""
 	UNBLOCK_CI_OWNER_HEAD=""
-	owner_json="$(unblock_py "${SUPPORT_DIR}/scripts/unblock_actions.py" ci-owner --item-file "${RUNTIME_DIR}/item.json" --repo "${REPOSITORY}" 2>/dev/null)" || return 0
+	# #10877: fix-up mode ignores a marker quoted inside a fenced code block.
+	local -a owner_fence_args=()
+	[ "${owner_mode}" = "fixup" ] && owner_fence_args=(--outside-fences)
+	owner_json="$(unblock_py "${SUPPORT_DIR}/scripts/unblock_actions.py" ci-owner --item-file "${RUNTIME_DIR}/item.json" --repo "${REPOSITORY}" ${owner_fence_args[@]+"${owner_fence_args[@]}"} 2>/dev/null)" || return 0
 	owner_pr="$(jq -r '.pr // empty' <<< "${owner_json}" 2>/dev/null || true)"
 	if ! [[ "${owner_pr}" =~ ^[1-9][0-9]*$ ]]; then
 		owner_reason="$(jq -r '.reason // "unknown"' <<< "${owner_json}" 2>/dev/null | tr -cd 'a-z_' | cut -c1-40)"
 		[ "${owner_reason}" = "not_ci_failure" ] || unblock_log "item=${ITEM} op=ci_owner outcome=none reason=${owner_reason:-unknown}"
+		return 0
+	fi
+	if [ "${owner_mode}" = "fixup" ] && [ "$(jq -r '.reason // ""' <<< "${owner_json}" 2>/dev/null || true)" != "marker" ]; then
+		unblock_log "item=${ITEM} op=ci_owner outcome=none reason=fixup_needs_marker"
 		return 0
 	fi
 	# The marker and `Pull request:` line are issue-body text, so only an issue
@@ -2635,7 +2955,16 @@ unblock_resolve_ci_owner()
 		return 0
 	fi
 	declared="$(jq -r '.declared_branch // ""' <<< "${owner_json}" 2>/dev/null || true)"
-	if ! pr_json="$(gh api "repos/${REPOSITORY}/pulls/${owner_pr}" 2>/dev/null)" \
+	# #10877: fix-up mode tells a failed pulls/<N> read (not a 404) apart from a
+	# PR that was read but failed validation; the caller defers on the former.
+	local owner_pr_read_rc=0 owner_pr_read_failed="false" owner_head_read_failed="false"
+	pr_json="$(gh api "repos/${REPOSITORY}/pulls/${owner_pr}" 2>"${RUNTIME_DIR}/owner_pr.err")" || owner_pr_read_rc=$?
+	if [ "${owner_mode}" = "fixup" ] && [ "${owner_pr_read_rc}" -ne 0 ]; then
+		owner_ref_err="$(head -c 2000 "${RUNTIME_DIR}/owner_pr.err" 2>/dev/null || true)"
+		[[ "${owner_ref_err}" == *"HTTP 404"* ]] || owner_pr_read_failed="true"
+	fi
+	rm -f -- "${RUNTIME_DIR}/owner_pr.err"
+	if [ "${owner_pr_read_rc}" -ne 0 ] \
 		|| ! jq -e --argjson n "${owner_pr}" --arg repo "${REPOSITORY}" '
 			type == "object" and .number == $n
 			and (((.head.repo.full_name // "") | ascii_downcase) == ($repo | ascii_downcase))
@@ -2649,10 +2978,11 @@ unblock_resolve_ci_owner()
 		owner_head_ref="$(jq -r '.head.ref // ""' <<< "${pr_json}")"
 		owner_base_ref="$(jq -r '.base.ref // ""' <<< "${pr_json}")"
 		default_branch="$(jq -r '.base.repo.default_branch // ""' <<< "${pr_json}")"
+		owner_lifecycle="$(jq -r 'if .merged == true then "merged" elif .state == "open" then "open" else "closed" end' <<< "${pr_json}" 2>/dev/null || true)"
 		if jq -e '.merged == true' <<< "${pr_json}" >/dev/null 2>&1; then
 			# Merged into the default branch or the issue's declared integration
 			# branch, with the shared required-checks gate green on its head.
-			if [ -n "${owner_base_ref}" ] && { [ "${owner_base_ref}" = "${default_branch}" ] || [ "${owner_base_ref}" = "${declared}" ]; } \
+			if [ "${owner_mode}" != "fixup" ] && [ -n "${owner_base_ref}" ] && { [ "${owner_base_ref}" = "${default_branch}" ] || [ "${owner_base_ref}" = "${declared}" ]; } \
 				&& [ -f "${SUPPORT_DIR}/scripts/gh_helpers.sh" ] && [ -f "${SUPPORT_DIR}/scripts/pr_checks_lib.sh" ] \
 				&& (
 					# shellcheck source=/dev/null
@@ -2693,16 +3023,62 @@ unblock_resolve_ci_owner()
 		elif [ "$(jq -r '.state // ""' <<< "${pr_json}")" = "open" ] \
 			&& [[ "${owner_head_ref}" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$ ]] \
 			&& [[ "${owner_head_ref}" != *..* && "${owner_head_ref}" != *//* && "${owner_head_ref}" != */ && "${owner_head_ref}" != *. && "${owner_head_ref}" != *.lock ]]; then
-			if ref_json="$(gh api "repos/${REPOSITORY}/git/ref/heads/${owner_head_ref}" 2>/dev/null)" \
-				&& jq -e --arg ref "refs/heads/${owner_head_ref}" '.ref == $ref' <<< "${ref_json}" >/dev/null 2>&1; then
-				owner_state="open"
+			if ref_json="$(gh api "repos/${REPOSITORY}/git/ref/heads/${owner_head_ref}" 2>"${RUNTIME_DIR}/owner_head.err")"; then
+				if jq -e --arg ref "refs/heads/${owner_head_ref}" '.ref == $ref' <<< "${ref_json}" >/dev/null 2>&1; then
+					owner_state="open"
+				fi
+			elif [ "${owner_mode}" = "fixup" ] && [[ "${owner_head_ref}" =~ ^ai/issue-[0-9]+$ ]]; then
+				# #10877: an unreadable (not 404) open head defers the fix-up. Only
+				# an `ai/issue-<n>` head can take the head route
+				# (fixup_triage_route), so any other head's read cannot change it.
+				owner_ref_err="$(head -c 2000 "${RUNTIME_DIR}/owner_head.err" 2>/dev/null || true)"
+				[[ "${owner_ref_err}" == *"HTTP 404"* ]] || owner_head_read_failed="true"
 			fi
+			rm -f -- "${RUNTIME_DIR}/owner_head.err"
+		fi
+		if [ "${owner_mode}" = "fixup" ] && [ "${owner_lifecycle}" != "open" ] && [[ "${owner_head_ref}" =~ ^ai/issue-[0-9]+$ ]]; then
+			owner_closed_head_ref="${owner_head_ref}"
 		fi
 		[ "${owner_state}" = "open" ] || owner_head_ref=""
+		# #10877: a closed or merged PR's project base must still exist, and its
+		# tracking issue be open, before its fix-up is routed to that project.
+		if [ "${owner_mode}" = "fixup" ] && [ -n "${owner_closed_head_ref}" ] \
+			&& [[ "${owner_base_ref}" =~ ^orchestrator/project-[1-9][0-9]*$ ]]; then
+			if ref_json="$(gh api "repos/${REPOSITORY}/git/ref/heads/${owner_base_ref}" 2>"${RUNTIME_DIR}/owner_ref.err")"; then
+				if jq -e --arg ref "refs/heads/${owner_base_ref}" '.ref == $ref' <<< "${ref_json}" >/dev/null 2>&1; then
+					owner_base_exists="true"
+				fi
+			else
+				owner_ref_err="$(head -c 2000 "${RUNTIME_DIR}/owner_ref.err" 2>/dev/null || true)"
+				# Only a confirmed 404 means the branch is gone.
+				[[ "${owner_ref_err}" == *"HTTP 404"* ]] || owner_base_read_failed="true"
+			fi
+			rm -f -- "${RUNTIME_DIR}/owner_ref.err"
+			if [ "${owner_base_exists}" = "true" ]; then
+				if owner_tracking_json="$(gh api "repos/${REPOSITORY}/issues/${owner_base_ref##*-}" 2>"${RUNTIME_DIR}/owner_tracking.err")"; then
+					if jq -e '.state == "open" and (.pull_request == null) and any(.labels[]?; (.name // "") == "ai:orchestrator-tracking")' <<< "${owner_tracking_json}" >/dev/null 2>&1; then
+						owner_tracking_open="true"
+					fi
+				else
+					# A failed (not 404) read is named in the route log, never
+					# reported as a closed tracker.
+					owner_ref_err="$(head -c 2000 "${RUNTIME_DIR}/owner_tracking.err" 2>/dev/null || true)"
+					[[ "${owner_ref_err}" == *"HTTP 404"* ]] || owner_tracking_read_failed="true"
+				fi
+				rm -f -- "${RUNTIME_DIR}/owner_tracking.err"
+			fi
+		fi
 		unblock_log "item=${ITEM} op=ci_owner outcome=${owner_state} pr=${owner_pr}"
 	fi
 	if jq --argjson n "${owner_pr}" --arg state "${owner_state}" --arg sha "${owner_head_sha}" --arg ref "${owner_head_ref}" --arg base "${owner_base_ref}" \
-		'. + {ci_owner: {number: $n, state: $state, head_sha: (if $sha == "" then null else $sha end), head_ref: (if $ref == "" then null else $ref end), base_ref: (if $base == "" then null else $base end)}}' \
+		--arg lifecycle "${owner_lifecycle}" --argjson base_exists "${owner_base_exists}" --arg closed_head "${owner_closed_head_ref}" \
+		--argjson base_read_failed "${owner_base_read_failed}" --argjson tracking_open "${owner_tracking_open}" --argjson tracking_read_failed "${owner_tracking_read_failed}" \
+		--argjson pr_read_failed "${owner_pr_read_failed}" --argjson head_read_failed "${owner_head_read_failed}" \
+		'. + {ci_owner: {number: $n, state: $state, head_sha: (if $sha == "" then null else $sha end), head_ref: (if $ref == "" then null else $ref end), base_ref: (if $base == "" then null else $base end),
+			lifecycle: (if $lifecycle == "" then null else $lifecycle end), base_exists: (if $base_exists then true else null end),
+			closed_head_ref: (if $closed_head == "" then null else $closed_head end), base_read_failed: (if $base_read_failed then true else null end),
+			tracking_open: (if $tracking_open then true else null end), tracking_read_failed: (if $tracking_read_failed then true else null end),
+			pr_read_failed: (if $pr_read_failed then true else null end), head_read_failed: (if $head_read_failed then true else null end)}}' \
 		"${RUNTIME_DIR}/context.json" > "${RUNTIME_DIR}/context_owner.json" 2>/dev/null \
 		&& mv "${RUNTIME_DIR}/context_owner.json" "${RUNTIME_DIR}/context.json"; then
 		UNBLOCK_CI_OWNER_STATE="${owner_state}"
@@ -2721,10 +3097,13 @@ UNBLOCK_IMPL_PR_LOOKUP_FAILED=""
 # Set by unblock_resolve_implementation_pr to its GraphQL response file once
 # the read succeeded, so unblock_resolve_own_prs reuses it (#10241, §14).
 UNBLOCK_IMPL_PR_GRAPHQL_FILE=""
+# Set by unblock_resolve_own_prs when it made its own successful read, so the
+# cross-referenced PR list reuses it (#10881, §14).
+UNBLOCK_OWN_PRS_GRAPHQL_FILE=""
 # One query for both lookups (#9809, #10241): open `ai/issue-<n>` head PRs
 # (with the facts the own-PR guard needs) and the issue's cross-referencing PRs.
 # shellcheck disable=SC2016
-UNBLOCK_OWN_PR_GRAPHQL_QUERY='query($owner:String!,$name:String!,$head:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequests(headRefName:$head,states:OPEN,first:20){pageInfo{hasNextPage} nodes{number state headRefName headRefOid mergeStateStatus headRepository{nameWithOwner} author{login} labels(first:50){nodes{name}} commits(last:1){nodes{commit{oid status{headGate:context(name:"ai-review/head-gate"){state creator{login}} ciFinal:context(name:"ci/final"){state creator{login}}}}}}}} issue(number:$number){timelineItems(itemTypes:[CROSS_REFERENCED_EVENT],last:50){nodes{... on CrossReferencedEvent{source{... on PullRequest{number state body repository{nameWithOwner} headRepository{nameWithOwner} author{login} authorAssociation}}}}}}}}'
+UNBLOCK_OWN_PR_GRAPHQL_QUERY='query($owner:String!,$name:String!,$head:String!,$number:Int!){repository(owner:$owner,name:$name){defaultBranchRef{name} pullRequests(headRefName:$head,states:OPEN,first:20){pageInfo{hasNextPage} nodes{number state headRefName headRefOid mergeStateStatus headRepository{nameWithOwner} author{login} labels(first:50){nodes{name}} commits(last:1){nodes{commit{oid status{headGate:context(name:"ai-review/head-gate"){state creator{login}} ciFinal:context(name:"ci/final"){state creator{login}}}}}}}} issue(number:$number){timelineItems(itemTypes:[CROSS_REFERENCED_EVENT],last:50){nodes{... on CrossReferencedEvent{source{... on PullRequest{number state body merged mergedAt baseRefName mergeCommit{oid} repository{nameWithOwner} headRepository{nameWithOwner} author{login} authorAssociation}}}}}}}}'
 
 # Existing-PR routing (#9809). Default on: unset, empty or `true`; `false`
 # turns it off; any other value turns it off and says so.
@@ -2752,7 +3131,8 @@ unblock_resolve_implementation_pr()
 	local owner name graphql_file result_file impl_pr impl_reason
 	[ "${ITEM_KIND:-}" = "issue" ] || return 0
 	case "${ITEM_STOP:-}" in
-		needs-human|blocked|scope-blocked|destructive-blocked|implement-diagnose-failed) ;;
+		# #10796: watchdog-stall matches EXISTING_PR_ROUTED_STOPS in unblock_actions.py.
+		needs-human|blocked|scope-blocked|destructive-blocked|implement-diagnose-failed|watchdog-stall) ;;
 		*) return 0 ;;
 	esac
 	unblock_existing_pr_routing_enabled || return 0
@@ -2834,6 +3214,8 @@ unblock_resolve_own_prs()
 			> "${graphql_file}" 2>/dev/null; then
 			graphql_file=""
 			reason="read_failed"
+		else
+			UNBLOCK_OWN_PRS_GRAPHQL_FILE="${graphql_file}"
 		fi
 	fi
 	# The parser marks `lease_wait` by the repository's merge-lease wait label.
@@ -2887,6 +3269,46 @@ unblock_resolve_own_prs()
 	else
 		unblock_log "item=${ITEM} op=own_prs outcome=unknown count=0 reason=${reason}"
 	fi
+	return 0
+}
+
+# The issue's cross-referenced pull requests with their merge facts (#10881):
+# writes RUNTIME_DIR/cross_ref_prs.json for the judge context and the
+# `delivers` trust check. Only for an issue item with
+# UNBLOCK_HOLD_DELIVERED_CLOSE_ENABLED on. §14 audit: no read of its own; it
+# parses the GraphQL response unblock_resolve_implementation_pr or
+# unblock_resolve_own_prs already fetched, and fails open without one.
+unblock_resolve_cross_ref_prs()
+{
+	local graphql_file="" result_file="${RUNTIME_DIR}/cross_ref_prs.json" count reason
+	rm -f "${result_file}"
+	[ "${ITEM_KIND:-}" = "issue" ] || return 0
+	# Same scope as unblock_hold_delivered_close: standalone issues only (no
+	# tracking issue; `tracking` is unblock_main's local), never ai:check-triage
+	# or ai:orchestrator-managed (even without a parseable tracking line).
+	[ -z "${tracking:-}" ] || return 0
+	jq -e 'type == "array" and index("ai:check-triage") == null and index("ai:orchestrator-managed") == null' \
+		"${RUNTIME_DIR}/labels.json" >/dev/null 2>&1 || return 0
+	unblock_hold_delivered_close_enabled || return 0
+	if [ -n "${UNBLOCK_IMPL_PR_GRAPHQL_FILE:-}" ] && [ -s "${UNBLOCK_IMPL_PR_GRAPHQL_FILE}" ]; then
+		graphql_file="${UNBLOCK_IMPL_PR_GRAPHQL_FILE}"
+	elif [ -n "${UNBLOCK_OWN_PRS_GRAPHQL_FILE:-}" ] && [ -s "${UNBLOCK_OWN_PRS_GRAPHQL_FILE}" ]; then
+		graphql_file="${UNBLOCK_OWN_PRS_GRAPHQL_FILE}"
+	fi
+	if [ -z "${graphql_file}" ]; then
+		unblock_log "item=${ITEM} op=cross_ref_prs outcome=unavailable count=0 reason=no_shared_read"
+		return 0
+	fi
+	if ! unblock_py "${SUPPORT_DIR}/scripts/unblock_actions.py" cross-ref-prs --graphql-file "${graphql_file}" --item "${ITEM}" \
+		--repo "${REPOSITORY}" --pipeline-login "${UNBLOCK_LOGIN:-}" > "${result_file}" 2>/dev/null \
+		|| ! jq -e '.status == "ok" and (.prs | type) == "array"' "${result_file}" >/dev/null 2>&1; then
+		reason="$(jq -r '.status // "parse_failed"' "${result_file}" 2>/dev/null | tr -cd 'a-z_' | cut -c1-40)"
+		rm -f "${result_file}"
+		unblock_log "item=${ITEM} op=cross_ref_prs outcome=unavailable count=0 reason=${reason:-parse_failed}"
+		return 0
+	fi
+	count="$(jq -r '.prs | length' "${result_file}" 2>/dev/null | tr -cd '0-9' | cut -c1-3)"
+	unblock_log "item=${ITEM} op=cross_ref_prs outcome=ok count=${count:-0} reason=read"
 	return 0
 }
 
@@ -3058,11 +3480,233 @@ unblock_protected_context_merge()
 	return 1
 }
 
+# #10796: whether the pipeline watchdog routed this label-less item here.
+# Prints ok | none | untrusted | stale | wrong_head | error for the newest
+# routing marker (`ai:pipeline-watchdog-route:v1`, the comment's last
+# non-empty line) naming the item. Only the pipeline login's marker counts;
+# it must be younger than PIPELINE_WATCHDOG_ROUTE_MARKER_MAX_HOURS (default
+# 24) and, for a PR, name the current head. Comment text decides nothing else.
+unblock_watchdog_marker_status()
+{
+	local comments_file="$1" item="$2" login="$3" head="${4:-}" max_hours="${PIPELINE_WATCHDOG_ROUTE_MARKER_MAX_HOURS:-24}"
+	[[ "${max_hours}" =~ ^[0-9]{1,4}$ ]] || max_hours=24
+	jq -r --arg login "${login}" --arg item "${item}" --arg head "${head}" --argjson maxh "${max_hours}" '
+		def marker: ((.body // "") | split("\n") | map(rtrimstr("\r") | gsub("^\\s+|\\s+$"; "")) | map(select(length > 0)) | (last // ""))
+			| capture("^<!-- ai:pipeline-watchdog-route:v1 item=(?<item>[1-9][0-9]*) kind=(?<kind>[1-7]) reason=(?<reason>[a-z0-9_]{1,60}) fp=(?<fp>[0-9a-f]{12})(?: head=(?<head>[0-9a-f]{40}))? -->$");
+		[.[]? | select(type == "object") | {login: (.user.login // ""), created: (.created_at // ""), m: marker} | select(.m.item == $item)] as $all
+		| ($all | map(select(.login == $login)) | sort_by(.created) | last) as $t
+		| if $t == null then (if ($all | length) > 0 then "untrusted" else "none" end)
+			elif ((try ($t.created | fromdateiso8601) catch 0) as $c | (now - $c) > ($maxh * 3600)) then "stale"
+			elif ($head != "" and ($t.m.head // "") != $head) then "wrong_head"
+			else "ok" end' "${comments_file}" 2>/dev/null || echo "error"
+}
+
+# #10796: the newest trusted routing marker naming the item, as
+# "<kind> <fp> <head>" (head empty for an issue), or nothing. The judge records
+# it when it substitutes `watchdog-stall` and requires the same marker before
+# acting, so a verdict made for one stall (or head) never acts on another.
+unblock_watchdog_marker_ref()
+{
+	local comments_file="$1" item="$2" login="$3"
+	jq -r --arg login "${login}" --arg item "${item}" '
+		[.[]? | select(type == "object" and (.user.login // "") == $login)
+			| {created: (.created_at // ""), m: ((.body // "") | split("\n") | map(rtrimstr("\r") | gsub("^\\s+|\\s+$"; "")) | map(select(length > 0)) | (last // "")
+				| capture("^<!-- ai:pipeline-watchdog-route:v1 item=(?<item>[1-9][0-9]*) kind=(?<kind>[1-7]) reason=[a-z0-9_]{1,60} fp=(?<fp>[0-9a-f]{12})(?: head=(?<head>[0-9a-f]{40}))? -->$")?)}
+			| select(.m.item == $item)] | sort_by(.created) | last
+		| if . == null then "" else "\(.m.kind) \(.m.fp) \(.m.head // "")" end' "${comments_file}" 2>/dev/null || true
+}
+
+# #10796: before any side effect of a verdict on a `watchdog-stall` item (the
+# `wait` hold, the reissue guard, the round marker, the actions) the routed
+# stall must still hold on fresh reads: the item is open and still has no block
+# label, its newest trusted routing marker is fresh, names the current head for
+# a PR and is the very marker the verdict was based on (`watchdog_marker_ref`
+# of unblock_main), and a kind-2 marker's phase label (the one its fingerprint
+# names) is still present. Logs and returns 1 otherwise; any read failure fails
+# closed. Reads unblock_main's locals (fp, verdict_name, watchdog_marker_ref).
+unblock_watchdog_stall_recheck()
+{
+	local recheck_stop_json recheck_stop recheck_head="" recheck_marker_state="" recheck_ref recheck_marker_kind recheck_marker_fp recheck_phase_ok="false" recheck_label
+	local log_prefix="item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fingerprint=${fp:-} verdict=${verdict_name:-}"
+	if ! gh_retry gh api "repos/${REPOSITORY}/issues/${ITEM}" > "${RUNTIME_DIR}/item_watchdog_recheck.json" 2>/dev/null \
+		|| ! jq -e '.number' "${RUNTIME_DIR}/item_watchdog_recheck.json" >/dev/null 2>&1; then
+		unblock_log "${log_prefix} outcome=skip reason=block_state_recheck_unavailable"
+		return 1
+	fi
+	if [ "$(jq -r '.state' "${RUNTIME_DIR}/item_watchdog_recheck.json")" != "open" ]; then
+		unblock_log "${log_prefix} outcome=skip reason=block_state_changed detail=closed"
+		return 1
+	fi
+	# A watchdog-stall item stays one only while it has no block label.
+	local -a recheck_watchdog_args=(--watchdog-stall)
+	if ! recheck_stop_json="$(unblock_py "${SUPPORT_DIR}/scripts/unblock_ledger.py" stop \
+		--labels-json "$(jq -c '[.labels[]?.name]' "${RUNTIME_DIR}/item_watchdog_recheck.json")" "${recheck_watchdog_args[@]}" 2>/dev/null)"; then
+		unblock_log "${log_prefix} outcome=skip reason=block_state_recheck_unavailable"
+		return 1
+	fi
+	recheck_stop="$(jq -r '.stop // ""' <<< "${recheck_stop_json}" 2>/dev/null || true)"
+	if [ "${recheck_stop}" != "${ITEM_STOP}" ]; then
+		unblock_log "${log_prefix} outcome=skip reason=block_state_changed detail=stop_changed"
+		return 1
+	fi
+	# Label absence alone does not prove the routed stall still holds.
+	if [ "${ITEM_KIND}" = "pr" ]; then
+		recheck_head="$(gh_retry gh api "repos/${REPOSITORY}/pulls/${ITEM}" --jq '.head.sha // ""' 2>/dev/null || true)"
+	fi
+	if { [ "${ITEM_KIND}" = "pr" ] && ! [[ "${recheck_head}" =~ ^[0-9a-f]{40}$ ]]; } \
+		|| ! unblock_fetch_comments "${ITEM}" "${RUNTIME_DIR}/item_comments_watchdog_recheck.json"; then
+		unblock_log "${log_prefix} outcome=skip reason=block_state_recheck_unavailable"
+		return 1
+	fi
+	recheck_marker_state="$(unblock_watchdog_marker_status "${RUNTIME_DIR}/item_comments_watchdog_recheck.json" "${ITEM}" "${UNBLOCK_LOGIN}" "${recheck_head}")"
+	if [ "${recheck_marker_state}" != "ok" ]; then
+		unblock_log "${log_prefix} outcome=skip reason=block_state_changed detail=watchdog_marker_$(printf '%s' "${recheck_marker_state}" | tr -cd 'a-z_' | cut -c1-20)"
+		return 1
+	fi
+	# The verdict was made for one marker (kind, fingerprint, head): a newer
+	# marker for another stall or head is not that verdict's stall.
+	recheck_ref="$(unblock_watchdog_marker_ref "${RUNTIME_DIR}/item_comments_watchdog_recheck.json" "${ITEM}" "${UNBLOCK_LOGIN}")"
+	if [ -z "${recheck_ref}" ] || [ "${recheck_ref}" != "${watchdog_marker_ref:-}" ]; then
+		unblock_log "${log_prefix} outcome=skip reason=block_state_changed detail=watchdog_marker_changed"
+		return 1
+	fi
+	# A kind-2 marker (dedicated phase past its budget) holds only while the
+	# item still carries the phase label the marker was issued for: its fp is
+	# sha1("2|phase_budget_exceeded|<label>")[:12] (scripts/pipeline_watchdog.py
+	# fingerprint), so a phase that moved on during the judge run (validating ->
+	# validation-fixing) is no longer that stall. Kinds 3 and 4 stay bound to
+	# the head above.
+	read -r recheck_marker_kind recheck_marker_fp _ <<< "${recheck_ref}"
+	if [ "${recheck_marker_kind}" = "2" ]; then
+		while IFS= read -r recheck_label; do
+			case "${recheck_label}" in
+				"ai:validating"|"ai:validation-fixing"|"ai:security-pass"|"ai:security-pass-fixing"|"ai:implementation-failed"|"ai:waiting-on-dependency") ;;
+				*) continue ;;
+			esac
+			[ "$(printf '2|phase_budget_exceeded|%s' "${recheck_label}" | sha1sum | cut -c1-12)" != "${recheck_marker_fp}" ] || recheck_phase_ok="true"
+		done < <(jq -r '.labels[]?.name // empty' "${RUNTIME_DIR}/item_watchdog_recheck.json" 2>/dev/null || true)
+		if [ "${recheck_phase_ok}" != "true" ]; then
+			unblock_log "${log_prefix} outcome=skip reason=block_state_changed detail=watchdog_phase_moved"
+			return 1
+		fi
+	fi
+	return 0
+}
+
+# Issue #11007: an issue whose newest trusted wait is a pending heal
+# `already-fixed` release wait (orchestrate_lib.heal_release_wait_pending_marker:
+# an AI_DEPENDENCY_WAIT_V1 fix marker from the pipeline login, no later
+# resume, switch-off or trusted /approved|/answer|/reclarify, and `since`
+# within DEPENDENCY_WAIT_ESCALATE_DAYS, default 7) is not judged: the
+# consumer's wrapper pin lacks the fix, so an operator_step or a fix-up would
+# only run implement on the old pin again. Returns 0 (skip, nothing written)
+# or 1 (judge as before). The wait label released on purpose
+# (heal_release_wait_relabel_plan `released`, the stall-recovery rule) and an
+# escalated wait past the age limit keep today's behaviour.
+# API budget: no read when the wait label is on; one paginated
+# `issues/<n>/events` read (gh_retry) only when the marker is pending and the
+# label is absent. A failed import fails open (judge); an unreadable events
+# read on a pending marker skips (bounded by the helper's age limit).
+# Log: UNBLOCK_JUDGE item= op=heal_release_wait outcome=skip reason=pending|events_unavailable phase=
+#      UNBLOCK_JUDGE item= op=heal_release_wait outcome=judge reason=released|support_missing
+unblock_heal_release_wait_check()
+{
+	local events_file="${1:-}"
+	unblock_py - "${SUPPORT_DIR}/scripts" "${RUNTIME_DIR}/item_comments.json" "${RUNTIME_DIR}/labels.json" \
+		"${UNBLOCK_LOGIN}" "$(unblock_now)" "${events_file}" 2>/dev/null <<'PY'
+import json
+import sys
+from datetime import datetime, timezone
+
+scripts, comments_path, labels_path, login, now_raw, events_path = sys.argv[1:7]
+sys.path.insert(0, scripts)
+from orchestrate_lib import HEAL_RELEASE_WAIT_LABEL, heal_release_wait_pending_marker, heal_release_wait_relabel_plan
+
+now = datetime.fromisoformat(now_raw.replace("Z", "+00:00"))
+if now.tzinfo is None:
+	now = now.replace(tzinfo=timezone.utc)
+with open(comments_path, encoding="utf-8") as handle:
+	comments = json.load(handle)
+with open(labels_path, encoding="utf-8") as handle:
+	labels = json.load(handle)
+# No max_age_days: DEPENDENCY_WAIT_ESCALATE_DAYS bounds the skip (#11007 Q1=A).
+marker = heal_release_wait_pending_marker(comments, login, now)
+if marker is None:
+	print("none -")
+	sys.exit(0)
+phase = marker.get("phase") if marker.get("phase") in ("implement", "plan") else "unknown"
+if events_path:
+	try:
+		with open(events_path, encoding="utf-8") as handle:
+			events = json.load(handle)
+	except (OSError, ValueError):
+		events = None
+	decision, _strip = heal_release_wait_relabel_plan(events, login, marker, labels)
+	print(f"{decision} {phase}")
+elif isinstance(labels, list) and HEAL_RELEASE_WAIT_LABEL in labels:
+	# Empty events: only the label rule (the item moved to another phase) can release it.
+	decision, _strip = heal_release_wait_relabel_plan([], login, marker, labels)
+	print(f"{'released' if decision == 'released' else 'pending'} {phase}")
+else:
+	print(f"need_events {phase}")
+PY
+}
+
+unblock_heal_release_wait_skip()
+{
+	local result decision phase events_file="${RUNTIME_DIR}/item_events.json"
+	# Cheap pre-check: no trusted comment mentions the wait marker, nothing to do.
+	jq -e --arg login "${UNBLOCK_LOGIN}" 'type == "array" and any(.[];
+		((.user.login // "") | ascii_downcase) == ($login | ascii_downcase)
+		and ((.body // "") | type == "string" and contains("AI_DEPENDENCY_WAIT_V1")))' \
+		"${RUNTIME_DIR}/item_comments.json" >/dev/null 2>&1 || return 1
+	result="$(unblock_heal_release_wait_check "" || true)"
+	read -r decision phase <<< "${result}"
+	if [ "${decision:-}" = "need_events" ]; then
+		# §14 audit (#11007): this read departs from the issue's "no new
+		# per-item API call" on purpose. The calls already in this path were
+		# checked: the item read (item.json / labels.json) has only the current
+		# labels, and the item comments read has no label history. Neither can
+		# tell a deliberate removal of the wait label (heal_release_wait_relabel_plan
+		# `released`, AC2) from a park whose label add failed. The read runs only
+		# with a pending marker and the wait label absent; with the label on,
+		# the label rule decides without any read.
+		if ! gh_retry gh api --paginate "repos/${REPOSITORY}/issues/${ITEM}/events?per_page=100" 2>/dev/null | jq -s 'add // []' > "${events_file}" 2>/dev/null \
+			|| ! jq -e 'type == "array"' "${events_file}" >/dev/null 2>&1; then
+			unblock_log "item=${ITEM} op=heal_release_wait outcome=skip reason=events_unavailable phase=${phase:-unknown}"
+			return 0
+		fi
+		result="$(unblock_heal_release_wait_check "${events_file}" || true)"
+		read -r decision phase <<< "${result}"
+	fi
+	case "${decision:-}" in
+		none)
+			return 1
+			;;
+		pending|relabel)
+			unblock_log "item=${ITEM} op=heal_release_wait outcome=skip reason=pending phase=${phase:-unknown}"
+			return 0
+			;;
+		unreadable)
+			unblock_log "item=${ITEM} op=heal_release_wait outcome=skip reason=events_unavailable phase=${phase:-unknown}"
+			return 0
+			;;
+		released)
+			unblock_log "item=${ITEM} op=heal_release_wait outcome=judge reason=released"
+			return 1
+			;;
+		*)
+			unblock_log "item=${ITEM} op=heal_release_wait outcome=judge reason=support_missing"
+			return 1
+			;;
+	esac
+}
+
 unblock_main()
 {
 	local now stop_json fp verdict_name round marker_line comment_body terminal ops_file wait
 	UNBLOCK_PROTECTED_REJECTION_LOADED=""
-	local project_failed_substituted="false" project_status=""
+	local project_failed_substituted="false" project_status="" watchdog_stall_substituted="false" watchdog_marker_state="" watchdog_marker_ref=""
 	if [ "${UNBLOCK_JUDGE_ENABLED:-true}" = "false" ]; then
 		unblock_log "item=${ITEM:-} outcome=skip reason=disabled"
 		return 0
@@ -3096,6 +3740,11 @@ unblock_main()
 	fi
 	if ! unblock_fetch_comments "${ITEM}" "${RUNTIME_DIR}/item_comments.json"; then
 		unblock_log "item=${ITEM} outcome=skip reason=comments_unavailable"
+		return 0
+	fi
+	# Issue #11007: a pending heal release wait gets no verdict, fix-up or
+	# operator step (before the fix-up follow-up, holds and the model call).
+	if [ "${ITEM_KIND}" = "issue" ] && unblock_heal_release_wait_skip; then
 		return 0
 	fi
 
@@ -3182,8 +3831,31 @@ unblock_main()
 			project_failed_substituted="true"
 			stop_json="$(unblock_py "${SUPPORT_DIR}/scripts/unblock_ledger.py" stop --project-failed)"
 		else
-			unblock_log "item=${ITEM} kind=${ITEM_KIND} outcome=skip reason=not_blocked"
-			return 0
+			# #10796: a label-less item the pipeline watchdog routed here is
+			# judged as `watchdog-stall`, only from the pipeline login's fresh
+			# routing marker (bound to the current head for a PR).
+			watchdog_marker_state="$(unblock_watchdog_marker_status "${RUNTIME_DIR}/item_comments.json" "${ITEM}" "${UNBLOCK_LOGIN}" "$([ "${ITEM_KIND}" = "pr" ] && printf '%s' "${head_sha}")")"
+			# The watchdog's kill switch and dry-run also stop the judge from
+			# acting on routing markers already posted (defaults match the
+			# poller; the judge sees them only when its caller forwards them).
+			if [ "${watchdog_marker_state}" = "ok" ] \
+				&& { [ "$(printf '%s' "${PIPELINE_WATCHDOG_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" = "false" ] \
+					|| [ "$(printf '%s' "${PIPELINE_WATCHDOG_DRY_RUN:-false}" | tr '[:upper:]' '[:lower:]')" = "true" ]; }; then
+				unblock_log "item=${ITEM} kind=${ITEM_KIND} op=watchdog_marker outcome=rejected reason=watchdog_disabled"
+				watchdog_marker_state="disabled"
+			fi
+			if [ "${watchdog_marker_state}" = "ok" ] \
+				&& stop_json="$(unblock_py "${SUPPORT_DIR}/scripts/unblock_ledger.py" stop --labels-json "$(cat "${RUNTIME_DIR}/labels.json")" --watchdog-stall)"; then
+				watchdog_stall_substituted="true"
+				watchdog_marker_ref="$(unblock_watchdog_marker_ref "${RUNTIME_DIR}/item_comments.json" "${ITEM}" "${UNBLOCK_LOGIN}")"
+				unblock_log "item=${ITEM} kind=${ITEM_KIND} outcome=watchdog_stop"
+			else
+				case "${watchdog_marker_state}" in
+					untrusted|stale|wrong_head) unblock_log "item=${ITEM} kind=${ITEM_KIND} op=watchdog_marker outcome=rejected reason=watchdog_marker_${watchdog_marker_state}" ;;
+				esac
+				unblock_log "item=${ITEM} kind=${ITEM_KIND} outcome=skip reason=not_blocked"
+				return 0
+			fi
 		fi
 	fi
 	ITEM_STOP="$(jq -r '.stop' <<< "${stop_json}")"
@@ -3224,6 +3896,8 @@ unblock_main()
 	unblock_resolve_implementation_pr
 	# #10241 (G1): the issue's own open PRs, from the same GraphQL response.
 	unblock_resolve_own_prs
+	# #10881: the issue's cross-referenced PRs, from that response too.
+	unblock_resolve_cross_ref_prs
 
 	# A pending fix-up comes first (Q11): wait for it, or run its follow-up.
 	local last_activity="" wait_id wait_fixup wait_state wait_at wait_updated fixup_json
@@ -3527,12 +4201,19 @@ ${step_escalation_marker}" >/dev/null 2>&1; then
 	# Phase 5a (#10658): set when a placeholder_retired hold ends because its fix-up merged.
 	local hold_resumed_dark=""
 	local -a hold_followup_args=()
+	# #10881: the hold marker's ` delivers=true` token, kept on every rewrite.
+	local hold_delivers="false" hold_delivers_token="" hold_post_json="" hold_new_id=""
 	# #10383: set only when this item's hold waits on an escalated fix-up.
 	local unblock_host_terminal="" unblock_host_terminal_hold_id="" unblock_host_terminal_ref=""
 	hold=""
 	[ "${untrusted_project_pr}" = "true" ] || hold="$(unblock_latest_hold)"
 	if [ -n "${hold}" ]; then
-		read -r hold_id hold_kind hold_ref hold_state hold_at hold_updated <<< "${hold}"
+		read -r hold_id hold_kind hold_ref hold_state hold_at hold_updated hold_delivers <<< "${hold}"
+		if [ "${hold_delivers}" = "true" ] && [ "${hold_kind}" = "pr_on_branch" ]; then
+			hold_delivers_token=" delivers=true"
+		else
+			hold_delivers="false"
+		fi
 		if [ "${hold_state}" != "open" ]; then
 			# Like a fix-up's follow-up, the end of a hold restarts the 24-hour clock.
 			if [ -z "${last_activity}" ] || [[ "${hold_updated}" > "${last_activity}" ]]; then
@@ -3544,13 +4225,22 @@ ${step_escalation_marker}" >/dev/null 2>&1; then
 				hold_status="resumed"
 			elif unblock_wait_enabled; then
 				# #9967 handoff files; RUNTIME_DIR may hold a previous run's.
-				rm -f "${RUNTIME_DIR}/hold_met_reason" "${RUNTIME_DIR}/hold_recurrence.json"
-				hold_status="$(unblock_hold_condition "${hold_kind}" "${hold_ref}")"
+				rm -f "${RUNTIME_DIR}/hold_met_reason" "${RUNTIME_DIR}/hold_recurrence.json" "${RUNTIME_DIR}/hold_pr_facts.json"
+				hold_status="$(unblock_hold_condition "${hold_kind}" "${hold_ref}" "${hold_at}")"
 			else
 				hold_status="disabled"
 			fi
 			case "${hold_status}" in
 				met)
+					# #10881: a pull request that delivers a standalone issue closes it.
+					if unblock_hold_delivered_close "${hold_id}" "${hold_ref}" "${hold_delivers}" "${tracking}"; then
+						return 0
+					fi
+					# #10881: with the switch off no delivered close was tried, so the
+					# done marker drops ` delivers=true` and does not use up the one
+					# delivers attempt (holds_met_delivers) once the switch is back on.
+					local hold_done_token="${hold_delivers_token}"
+					unblock_hold_delivered_close_enabled || hold_done_token=""
 					ops_file="${RUNTIME_DIR}/hold_followup_ops.json"
 					if [ "${hold_kind}" = "placeholder_retired" ] \
 						&& [ "$(head -1 "${RUNTIME_DIR}/hold_met_reason" 2>/dev/null || true)" = "resumed_dark" ]; then
@@ -3575,7 +4265,7 @@ ${step_escalation_marker}" >/dev/null 2>&1; then
 					fi
 					unblock_patch_comment "${hold_id}" "Waited for ${hold_desc}; the unblock judge posted this item's resume command.
 
-<!-- ai:unblock-wait:v1 item=${ITEM} hold=${hold_kind} ref=${hold_ref} done -->" \
+<!-- ai:unblock-wait:v1 item=${ITEM} hold=${hold_kind} ref=${hold_ref}${hold_done_token} done -->" \
 						|| unblock_log "item=${ITEM} op=hold hold=${hold_kind} ref=${hold_ref} outcome=skip reason=hold_refresh_failed"
 					hold_met_suffix=""
 					if [ -s "${RUNTIME_DIR}/hold_met_reason" ]; then
@@ -3591,7 +4281,7 @@ ${step_escalation_marker}" >/dev/null 2>&1; then
 						# updatedAt) waits UNBLOCK_JUDGE_RETRY_HOURS before re-dispatching.
 						unblock_patch_comment "${hold_id}" "Waiting for ${hold_desc}; the condition could not be read this time, so the unblock judge checks again later. This hold uses no round. Last checked ${now}.
 
-<!-- ai:unblock-wait:v1 item=${ITEM} hold=${hold_kind} ref=${hold_ref} -->" \
+<!-- ai:unblock-wait:v1 item=${ITEM} hold=${hold_kind} ref=${hold_ref}${hold_delivers_token} -->" \
 							|| unblock_log "item=${ITEM} op=hold hold=${hold_kind} ref=${hold_ref} outcome=skip reason=hold_refresh_failed"
 						unblock_log "item=${ITEM} op=hold hold=${hold_kind} ref=${hold_ref} outcome=skip reason=hold_check_unavailable"
 						return 0
@@ -3602,7 +4292,7 @@ ${step_escalation_marker}" >/dev/null 2>&1; then
 					if [ "$(unblock_hours_since "${hold_at}")" -lt "$(unblock_wait_max_hours)" ]; then
 						unblock_patch_comment "${hold_id}" "Waiting for ${hold_desc}. $(unblock_hold_resume_hint "${hold_kind}" "${hold_ref}") This hold uses no round. Last checked ${now}.
 
-<!-- ai:unblock-wait:v1 item=${ITEM} hold=${hold_kind} ref=${hold_ref} -->" \
+<!-- ai:unblock-wait:v1 item=${ITEM} hold=${hold_kind} ref=${hold_ref}${hold_delivers_token} -->" \
 							|| unblock_log "item=${ITEM} op=hold hold=${hold_kind} ref=${hold_ref} outcome=skip reason=hold_refresh_failed"
 						unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} op=hold hold=${hold_kind} ref=${hold_ref} outcome=holding"
 						return 0
@@ -3633,7 +4323,7 @@ ${step_escalation_marker}" >/dev/null 2>&1; then
 			if [ "${hold_status}" != "escalated" ]; then
 				unblock_patch_comment "${hold_id}" "Stopped waiting for ${hold_desc} (${hold_reason}); the unblock judge decides again.
 
-<!-- ai:unblock-wait:v1 item=${ITEM} hold=${hold_kind} ref=${hold_ref} expired -->" \
+<!-- ai:unblock-wait:v1 item=${ITEM} hold=${hold_kind} ref=${hold_ref}${hold_delivers_token} expired -->" \
 					|| unblock_log "item=${ITEM} op=hold hold=${hold_kind} ref=${hold_ref} outcome=skip reason=hold_refresh_failed"
 				unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} op=hold hold=${hold_kind} ref=${hold_ref} outcome=expired reason=${hold_reason}"
 				last_activity="${now}"
@@ -3837,6 +4527,25 @@ ${unblock_marker_entry}" >/dev/null 2>&1; then
 	else
 		unblock_ask_model || return 0
 	fi
+	# Issue #10754: a PR head with a trusted non-retryable review failure cap
+	# makes the review gate skip every review on it, so retry_budget would be
+	# a silent no-op. head-cap reads only the comments fetched above (no API
+	# call); any failure writes {} and validation runs as before (fail open).
+	local head_cap_reason="" head_cap_non_retryable="false" head_cap_outcome=""
+	echo '{}' > "${RUNTIME_DIR}/pr_head.json"
+	if [ "${ITEM_KIND}" = "pr" ] && [ "${UNBLOCK_PR_HEAD_CAP_CHECK_ENABLED}" != "false" ] && [[ "${head_sha:-}" =~ ^[0-9a-f]{40}$ ]]; then
+		if unblock_py "${SUPPORT_DIR}/scripts/unblock_ledger.py" head-cap --item "${ITEM}" --head-sha "${head_sha}" \
+			--comments-file "${RUNTIME_DIR}/item_comments.json" --trusted-login "${UNBLOCK_LOGIN}" > "${RUNTIME_DIR}/pr_head.json" 2>/dev/null \
+			&& jq -e 'type == "object" and (.status == "capped" or .status == "none")' "${RUNTIME_DIR}/pr_head.json" >/dev/null 2>&1; then
+			head_cap_outcome="$(jq -r '.status' "${RUNTIME_DIR}/pr_head.json")"
+			head_cap_reason="$(jq -r '.reason // ""' "${RUNTIME_DIR}/pr_head.json" | tr -cd 'a-z0-9_' | cut -c1-80)"
+			[ "$(jq -r '.non_retryable == true' "${RUNTIME_DIR}/pr_head.json")" = "true" ] && head_cap_non_retryable="true"
+		else
+			echo '{}' > "${RUNTIME_DIR}/pr_head.json"
+			head_cap_outcome="unavailable"
+		fi
+		unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} op=head_cap_check outcome=${head_cap_outcome} reason=${head_cap_reason:-none} non_retryable=${head_cap_non_retryable}"
+	fi
 	local -a validate_args=()
 	local validate_ok="false" sandbox_reasked="false" validate_err sandbox_reason linked_reason=""
 	# At most two passes: a verdict whose instructions need network or remote
@@ -3857,6 +4566,10 @@ ${unblock_marker_entry}" >/dev/null 2>&1; then
 		if jq -e '(.number | type) == "number"' "${RUNTIME_DIR}/linked_pr.json" >/dev/null 2>&1; then
 			validate_args+=(--linked-pr-file "${RUNTIME_DIR}/linked_pr.json")
 		fi
+		# Issue #10754: head-cap output for a PR item.
+		if jq -e 'type == "object" and (.status | type) == "string"' "${RUNTIME_DIR}/pr_head.json" >/dev/null 2>&1; then
+			validate_args+=(--pr-head-file "${RUNTIME_DIR}/pr_head.json")
+		fi
 		if unblock_py "${SUPPORT_DIR}/scripts/unblock_ledger.py" "${validate_args[@]}" > "${RUNTIME_DIR}/verdict.json"; then
 			validate_ok="true"
 			break
@@ -3875,6 +4588,43 @@ ${unblock_marker_entry}" >/dev/null 2>&1; then
 			UNBLOCK_JUDGE_REASK_NOTE="Your previous verdict was refused: issue has open pull request #${linked_reason} carrying the work; retry_budget and reissue would re-implement it. Judge from the diff, or use wait on that pull request."
 			if ! unblock_ask_model; then
 				unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fingerprint=${fp} op=linked_pr_check outcome=refused_after_reask reason=ask_failed"
+				return 0
+			fi
+			continue
+		fi
+		# Issue #10754: retry_budget on a capped PR head changes nothing.
+		if [[ "${validate_err}" == head_capped_non_retryable:* ]]; then
+			local capped_reason capped_head12
+			capped_reason="$(printf '%s' "${validate_err#head_capped_non_retryable:}" | tr -cd 'a-z0-9_' | cut -c1-80)"
+			capped_head12="$(printf '%s' "${head_sha:-}" | cut -c1-12)"
+			if [ "${sandbox_reasked}" = "true" ] || [ "${terminal}" = "true" ]; then
+				unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fingerprint=${fp} op=head_cap_check outcome=refused_after_reask reason=head_capped_non_retryable cap=${capped_reason}"
+				unblock_tg WARNING "Unblock judge: PR #${ITEM} head ${capped_head12} is capped (${capped_reason}) and no automated route was chosen; it needs a push by hand."
+				break
+			fi
+			sandbox_reasked="true"
+			unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fingerprint=${fp} op=head_cap_check outcome=reasked reason=head_capped_non_retryable cap=${capped_reason}"
+			UNBLOCK_JUDGE_REASK_NOTE="Your previous verdict was refused: the PR head ${capped_head12} carries a non-retryable review failure cap (${capped_reason}), so the review gate skips any review on that head and retry_budget would change nothing. Pick a verdict that changes the head: descope (an implement fix-up that pushes a new commit to the PR head, only for paths in the linked issue's files_touched), or operator_step when nothing automated can edit the path. Do not answer wait: a hold on this head never ends, because nothing pushes a new commit."
+			if ! unblock_ask_model; then
+				unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fingerprint=${fp} op=head_cap_check outcome=refused_after_reask reason=ask_failed"
+				return 0
+			fi
+			continue
+		fi
+		# Issue #10754: a PR retry_budget whose instructions need the review
+		# editor to write a path its sandbox never admits.
+		if [[ "${validate_err}" == review_editor_path_excluded:* ]]; then
+			local excluded_path
+			excluded_path="$(printf '%s' "${validate_err#review_editor_path_excluded:}" | tr -cd 'A-Za-z0-9._/-' | cut -c1-120)"
+			if [ "${sandbox_reasked}" = "true" ] || [ "${terminal}" = "true" ]; then
+				unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fingerprint=${fp} op=instruction_sandbox_check outcome=refused_after_reask reason=review_editor_path_excluded path=${excluded_path}"
+				break
+			fi
+			sandbox_reasked="true"
+			unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fingerprint=${fp} op=instruction_sandbox_check outcome=reasked reason=review_editor_path_excluded path=${excluded_path}"
+			UNBLOCK_JUDGE_REASK_NOTE="Your previous verdict was refused: the review editor sandbox cannot write ${excluded_path}, so a review retry cannot make that change. Do not name that path in retry_budget instructions at all; use descope (an implement fix-up on the PR head) or operator_step instead."
+			if ! unblock_ask_model; then
+				unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fingerprint=${fp} op=instruction_sandbox_check outcome=refused_after_reask reason=ask_failed"
 				return 0
 			fi
 			continue
@@ -3952,13 +4702,65 @@ ${invalid_marker}" >/dev/null 2>&1 || invalid_record_rc=$?
 		unblock_log "item=${ITEM} outcome=skip reason=project_binding_unverified detail=untrusted_pr_verdict"
 		return 0
 	fi
+	# #10796: a watchdog-stall item has no block label whose presence proves the
+	# stall persists, so every verdict on it (the `wait` hold, a retry that posts
+	# /approved or /reclarify or dispatches a review, a close) is acted on only
+	# after a fresh recheck, before its first side effect.
+	if [ "${watchdog_stall_substituted}" = "true" ] && ! unblock_watchdog_stall_recheck; then
+		return 0
+	fi
 	if [ "${verdict_name}" = "wait" ]; then
 		# A hold, not a round: no ai:unblock:v1 marker and no project copy, so
 		# it never counts toward the caps. The item keeps its block.
 		local hold_line
 		hold_kind="$(jq -r '.hold_kind // ""' "${RUNTIME_DIR}/verdict.json")"
 		hold_ref="$(jq -r '.hold_ref // ""' "${RUNTIME_DIR}/verdict.json")"
-		hold_line="$(unblock_py "${SUPPORT_DIR}/scripts/unblock_ledger.py" hold-marker --item "${ITEM}" --kind "${hold_kind}" --ref "${hold_ref}" | jq -r '.marker // empty')"
+		# #10881: `delivers` stands only for a pull request on this issue's
+		# trusted cross-reference list (same repository, trusted author), so
+		# model text alone never picks the pull request that closes the issue.
+		hold_delivers="false"
+		local -a hold_marker_args=(hold-marker --item "${ITEM}" --kind "${hold_kind}" --ref "${hold_ref}")
+		if [ "$(jq -r 'if .hold_delivers == true then "true" else "false" end' "${RUNTIME_DIR}/verdict.json" 2>/dev/null)" = "true" ] \
+			&& [ "${hold_kind}" = "pr_on_branch" ]; then
+			local delivers_pr="${hold_ref%%@*}" delivers_drop_reason="pr_not_cross_referenced"
+			if [[ "${delivers_pr}" =~ ^[1-9][0-9]{0,8}$ ]] \
+				&& jq -e --argjson n "${delivers_pr}" '.status == "ok" and any(.prs[]?; .number == $n)' "${RUNTIME_DIR}/cross_ref_prs.json" >/dev/null 2>&1; then
+				hold_delivers="true"
+				hold_marker_args+=(--delivers)
+			else
+				# Name the real cause: no list at all is not an untrusted PR.
+				if ! unblock_hold_delivered_close_enabled; then
+					delivers_drop_reason="disabled"
+				elif ! jq -e '.status == "ok"' "${RUNTIME_DIR}/cross_ref_prs.json" >/dev/null 2>&1; then
+					delivers_drop_reason="cross_ref_unavailable"
+				fi
+				unblock_log "item=${ITEM} op=hold_delivered outcome=dropped reason=${delivers_drop_reason} pr=$(printf '%s' "${delivers_pr}" | tr -cd '0-9' | cut -c1-20)"
+				# unblock_ledger.py validate lets a delivers wait reuse a condition
+				# an ordinary hold already met; without the flag that would be an
+				# ordinary hold on a met condition, whose next check resumes the
+				# item again (the #986 re-implement loop). Post the hold already
+				# expired instead: it cannot resume the item, but its marker keeps
+				# the scan's recent-marker throttle and MAX_HOLDS_PER_ITEM working,
+				# so the item is not re-judged on every tick.
+				if jq -e --arg c "pr_on_branch:${hold_ref}" '(.holds_met // []) | index($c) != null' "${RUNTIME_DIR}/decision.json" >/dev/null 2>&1; then
+					local met_hold_line
+					met_hold_line="$(unblock_py "${SUPPORT_DIR}/scripts/unblock_ledger.py" hold-marker --item "${ITEM}" --kind pr_on_branch \
+						--ref "${hold_ref}" --state expired 2>/dev/null | jq -r '.marker // empty' 2>/dev/null || true)"
+					if [ -z "${met_hold_line}" ] || ! gh api "repos/${REPOSITORY}/issues/${ITEM}/comments" -f body="## Unblock judge: \`wait\` not recorded
+
+The judge asked to wait for $(unblock_hold_description pr_on_branch "${hold_ref}"), which this item already saw met, and that pull request could not be recorded as delivering this item (${delivers_drop_reason}). Nothing is resumed; the unblock judge decides again later.
+
+${met_hold_line}" >/dev/null 2>&1; then
+						unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fingerprint=${fp} verdict=wait outcome=skip reason=record_failed"
+						# No marker was written, so the scan throttle does not hold: say so.
+						unblock_tg WARNING "Unblock judge: #${ITEM} delivers wait on an already-met ${hold_ref} could not be recorded (${delivers_drop_reason}); nothing was resumed, but the item may be judged again on every scan until a post succeeds (${REPOSITORY})."
+					fi
+					unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fingerprint=${fp} op=hold_delivered ref=${hold_ref} outcome=skip reason=condition_already_met"
+					return 0
+				fi
+			fi
+		fi
+		hold_line="$(unblock_py "${SUPPORT_DIR}/scripts/unblock_ledger.py" "${hold_marker_args[@]}" | jq -r '.marker // empty')"
 		if [ -z "${hold_line}" ]; then
 			unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fingerprint=${fp} verdict=wait outcome=skip reason=marker_failed"
 			return 0
@@ -3967,13 +4769,69 @@ ${invalid_marker}" >/dev/null 2>&1 || invalid_record_rc=$?
 		comment_body="$(jq -r --arg desc "${hold_desc}" --arg days "$(( $(unblock_wait_max_hours) / 24 ))" --arg marker "${hold_line}" '
 			"## Unblock judge: `wait`\n\nReason: " + .reason + "\n\n"
 			+ "Waiting for " + $desc + ". This item keeps its block and the hold uses no round: the unblock judge checks again on its next runs, posts the resume command once the condition holds, and decides again after " + $days + " days.\n\n"
+			+ (if $delivers == "true" then "That pull request delivers this item, so the unblock judge closes it as completed once that holds.\n\n" else "" end)
 			+ $marker
-		' "${RUNTIME_DIR}/verdict.json")"
-		if ! gh api "repos/${REPOSITORY}/issues/${ITEM}/comments" -f body="${comment_body}" >/dev/null 2>&1; then
+		' --arg delivers "${hold_delivers}" "${RUNTIME_DIR}/verdict.json")"
+		if ! hold_post_json="$(gh api "repos/${REPOSITORY}/issues/${ITEM}/comments" -f body="${comment_body}" 2>/dev/null)"; then
 			unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fingerprint=${fp} verdict=wait outcome=skip reason=record_failed"
 			return 0
 		fi
 		unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fingerprint=${fp} verdict=wait op=hold hold=${hold_kind} ref=${hold_ref} outcome=held"
+		# Issue #10754: a hold on a non-retryable capped PR head changes nothing
+		# the review gate sees, so the stall is never silent: warn once per hold.
+		if [ "${head_cap_non_retryable:-false}" = "true" ]; then
+			unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fingerprint=${fp} op=head_cap_check outcome=held_on_capped_head reason=head_capped_non_retryable cap=${head_cap_reason:-unknown}"
+			unblock_tg WARNING "Unblock judge: PR #${ITEM} head $(printf '%s' "${head_sha:-}" | cut -c1-12) is capped (${head_cap_reason:-unknown}) and the verdict was wait; nothing automated will change the head, so it needs a push by hand."
+		fi
+		# #10881: a pull request that already delivered the issue closes it on
+		# this run (one check of the new hold); otherwise the hold stays open.
+		if [ "${hold_delivers}" = "true" ]; then
+			hold_new_id="$(jq -r '.id // empty' <<< "${hold_post_json}" 2>/dev/null | head -n 1 || true)"
+			if [[ "${hold_new_id}" =~ ^[1-9][0-9]{0,19}$ ]]; then
+				rm -f "${RUNTIME_DIR}/hold_met_reason" "${RUNTIME_DIR}/hold_recurrence.json" "${RUNTIME_DIR}/hold_pr_facts.json"
+				if [ "$(unblock_hold_condition pr_on_branch "${hold_ref}")" = "met" ]; then
+					# The model can take minutes: like a `close` verdict (#6557), close
+					# only if a fresh read shows the item still open with the same stop
+					# (a resume or a person clearing the block changes it). Otherwise, or on a
+					# failed read, the hold stays open for the next run's guarded check.
+					# The fresh labels also gate the close scope (ai:check-triage or
+					# ai:orchestrator-managed added meanwhile keep the item open).
+					local delivered_recheck_stop="" delivered_recheck_read="false"
+					# Own file (#10881): the CONSIST-001 gh_retry list names each wrapped read once.
+					if gh_retry gh api "repos/${REPOSITORY}/issues/${ITEM}" > "${RUNTIME_DIR}/item_delivered_recheck.json" 2>/dev/null \
+						&& jq -e '(.state | type) == "string"' "${RUNTIME_DIR}/item_delivered_recheck.json" >/dev/null 2>&1; then
+						delivered_recheck_read="true"
+						if [ "$(jq -r '.state // ""' "${RUNTIME_DIR}/item_delivered_recheck.json" 2>/dev/null)" = "open" ] \
+							&& jq -e '[.labels[]?.name] | index("ai:check-triage") == null and index("ai:orchestrator-managed") == null' \
+								"${RUNTIME_DIR}/item_delivered_recheck.json" >/dev/null 2>&1; then
+							local delivered_stop_json=""
+							if delivered_stop_json="$(unblock_py "${SUPPORT_DIR}/scripts/unblock_ledger.py" stop \
+								--labels-json "$(jq -c '[.labels[]?.name]' "${RUNTIME_DIR}/item_delivered_recheck.json")" 2>/dev/null)"; then
+								delivered_recheck_stop="$(jq -r '.stop // ""' <<< "${delivered_stop_json}" 2>/dev/null || true)"
+							elif [ "$(jq -r '.error // ""' <<< "${delivered_stop_json}" 2>/dev/null || true)" != "no block label on this item" ]; then
+								# Like the `close` recheck: only the ledger's own "no block label"
+								# error confirms a change; any other failure keeps the hold open.
+								delivered_recheck_read="false"
+							fi
+						fi
+					fi
+					if [ -n "${delivered_recheck_stop}" ] && [ "${delivered_recheck_stop}" = "${ITEM_STOP}" ]; then
+						unblock_hold_delivered_close "${hold_new_id}" "${hold_ref}" "true" "${tracking}" || true
+					else
+						unblock_log "item=${ITEM} op=hold hold=pr_on_branch ref=${hold_ref} outcome=skip reason=block_state_changed_or_unavailable"
+						# A read that confirms the change ends the hold: the marker keeps no
+						# stop, so an open hold would close the item later on a verdict
+						# given for the old state. A failed read keeps it open for a retry.
+						if [ "${delivered_recheck_read}" = "true" ]; then
+							unblock_patch_comment "${hold_new_id}" "Stopped waiting for ${hold_desc} (the item changed while the unblock judge ran); the unblock judge decides again.
+
+<!-- ai:unblock-wait:v1 item=${ITEM} hold=pr_on_branch ref=${hold_ref} delivers=true expired -->" \
+								|| unblock_log "item=${ITEM} op=hold hold=pr_on_branch ref=${hold_ref} outcome=skip reason=hold_refresh_failed"
+						fi
+					fi
+				fi
+			fi
+		fi
 		return 0
 	fi
 	# #10241 (G2): before the round marker, so a refused reissue uses no round
@@ -3997,7 +4855,9 @@ ${invalid_marker}" >/dev/null 2>&1 || invalid_record_rc=$?
 		unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fingerprint=${fp} verdict=${verdict_name} outcome=skip reason=marker_failed"
 		return 0
 	fi
-	if [ "${verdict_name}" = "close" ]; then
+	# #10796: a watchdog-stall item was rechecked before the verdict's first
+	# side effect (unblock_watchdog_stall_recheck above).
+	if [ "${verdict_name}" = "close" ] && [ "${watchdog_stall_substituted}" != "true" ]; then
 		# Issue #6557: the decision and the model run can be minutes old, so a
 		# close is recorded and acted on only against a fresh, verified block
 		# state: the item must still be open and still carry the same stop.
@@ -4063,6 +4923,35 @@ ${invalid_marker}" >/dev/null 2>&1 || invalid_record_rc=$?
 			else "Ships on by default; `" + .placeholder + "=false` turns it off.\n\n" end)
 		+ $marker
 	' "${RUNTIME_DIR}/verdict.json")"
+	UNBLOCK_CI_OWNER_STATE=""
+	if { [ "${verdict_name}" = "descope" ] || [ "${verdict_name}" = "operator_step" ]; } && [ "${ITEM_KIND}" = "issue" ] && [ -z "${tracking}" ] \
+		&& ! jq -e 'index("ai:security") != null' "${RUNTIME_DIR}/labels.json" >/dev/null 2>&1 \
+		&& unblock_fixup_head_routing_enabled; then
+		# #10877: a check-triage fix-up follows its owning PR (unblock_actions.py
+		# fixup_triage_route); same trust and scope rules as the reissue read.
+		# With UNBLOCK_FIXUP_HEAD_ROUTING_ENABLED=false the owner reads are skipped.
+		# The reads run before the verdict is recorded: an inconclusive (not 404)
+		# project-ref or tracker read defers the item to a later pass, with no
+		# round used, instead of filing the fix-up on the default branch. A failed
+		# (not 404) owning-PR or open-head read defers the same way. Only a plan
+		# that files a fix-up is deferred: a harness heal report or a
+		# protected-path handoff never uses the route, so it goes ahead (a dry
+		# `plan` run, made only when a read failed; a failed dry run defers nothing).
+		unblock_resolve_ci_owner fixup
+		local unblock_fixup_dry_ops=""
+		if jq -e '(.ci_owner.base_read_failed == true) or (.ci_owner.tracking_read_failed == true)
+			or (.ci_owner.pr_read_failed == true) or (.ci_owner.head_read_failed == true)' "${RUNTIME_DIR}/context.json" >/dev/null 2>&1 \
+			&& unblock_fixup_dry_ops="$(unblock_py "${SUPPORT_DIR}/scripts/unblock_actions.py" plan --verdict-file "${RUNTIME_DIR}/verdict.json" \
+				--context-file "${RUNTIME_DIR}/context.json" 2>/dev/null)" \
+			&& jq -e --argjson item "${ITEM}" 'any(.ops[]?; (.op == "create_issue" and .wait_on == $item)
+				or (.op == "comment" and ((.body // "") | startswith("<!-- ai:unblock-fixup-request:v1 "))))' <<< "${unblock_fixup_dry_ops}" >/dev/null 2>&1; then
+			# The first failed read, so a repeated deferral names its cause.
+			local unblock_fixup_failed_read
+			unblock_fixup_failed_read="$(jq -r '[.ci_owner | to_entries[] | select((.key | IN("pr_read_failed", "head_read_failed", "base_read_failed", "tracking_read_failed")) and .value == true) | .key][0] // "unknown"' "${RUNTIME_DIR}/context.json" 2>/dev/null || echo unknown)"
+			unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fingerprint=${fp} verdict=${verdict_name} round=${round} outcome=skip reason=fixup_route_read_failed pr=${UNBLOCK_CI_OWNER_PR} failed_read=${unblock_fixup_failed_read}"
+			return 0
+		fi
+	fi
 	# The ledger record goes first, so a failed operation below can never
 	# make the same verdict available again.
 	if ! UNBLOCK_VERDICT_URL="$(gh api "repos/${REPOSITORY}/issues/${ITEM}/comments" -f body="${comment_body}" --jq '.html_url // ""' 2>/dev/null)"; then
@@ -4070,7 +4959,6 @@ ${invalid_marker}" >/dev/null 2>&1 || invalid_record_rc=$?
 		return 0
 	fi
 	ops_file="${RUNTIME_DIR}/ops.json"
-	UNBLOCK_CI_OWNER_STATE=""
 	if [ "${verdict_name}" = "reissue" ] && [ "${ITEM_KIND}" = "issue" ] && [ -z "${tracking}" ] \
 		&& ! jq -e 'index("ai:security") != null' "${RUNTIME_DIR}/labels.json" >/dev/null 2>&1; then
 		unblock_resolve_ci_owner
@@ -4286,6 +5174,20 @@ unblock_ask_model()
 		&& [ "$(printf '%s' "${UNBLOCK_JUDGE_LINKED_PR_ENABLED:-true}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')" != "false" ]; then
 		if jq --slurpfile linked "${RUNTIME_DIR}/linked_pr.json" \
 			'. + {linked_open_pr: (($linked[0] // {}) | if (.number | type) == "number" then {number, head_ref, base_ref, head_sha, updated_at, gate_state} else null end)}' \
+			"${RUNTIME_DIR}/judge_context.json" > "${RUNTIME_DIR}/judge_context.json.tmp" 2>/dev/null; then
+			mv -f "${RUNTIME_DIR}/judge_context.json.tmp" "${RUNTIME_DIR}/judge_context.json"
+		else
+			rm -f "${RUNTIME_DIR}/judge_context.json.tmp"
+		fi
+	fi
+	# Issue #10881: the issue's cross-referenced pull requests with their merge
+	# facts, only when cross_ref_prs.json was written (switch on, issue item,
+	# a readable shared GraphQL response); otherwise byte-identical.
+	# `repository_default_branch` (same response, `defaultBranchRef`) lets the
+	# judge tell which merged pull request the delivered close can act on.
+	if [ -s "${RUNTIME_DIR}/cross_ref_prs.json" ] && jq -e '.status == "ok"' "${RUNTIME_DIR}/cross_ref_prs.json" >/dev/null 2>&1; then
+		if jq --slurpfile cross "${RUNTIME_DIR}/cross_ref_prs.json" '. + {cross_referenced_prs: $cross[0].prs}
+			+ (if ($cross[0].default_branch | type) == "string" then {repository_default_branch: $cross[0].default_branch} else {} end)' \
 			"${RUNTIME_DIR}/judge_context.json" > "${RUNTIME_DIR}/judge_context.json.tmp" 2>/dev/null; then
 			mv -f "${RUNTIME_DIR}/judge_context.json.tmp" "${RUNTIME_DIR}/judge_context.json"
 		else

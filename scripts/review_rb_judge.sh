@@ -1555,6 +1555,566 @@ if [ -z "${FIRST_ISSUE}" ]; then
   echo "No linked issues found — judge will use PR title/body as requirement context."
 fi
 
+# BEGIN rb-judge fix no-change (#10738)
+# A judge `fix` whose fix pass changes no file is not a merge (issue #10738;
+# tele-funtoken-msg-scoring PR #5923 got a green head gate with the BLOCKER
+# the judge itself named still in place):
+#   * rb_judge_remaining_severity_class reads the judge's
+#     remaining_issues_summary: BLOCKER / CRITICAL / HIGH / MAJOR (whole
+#     words, any case; MAJOR is the judge prompt's own label) is `blocking`;
+#     a fixed "nothing remains" phrase (`None`, `N/A`, ...) or every
+#     non-empty line starting with a MEDIUM / LOW / NIT label is
+#     `nonblocking`; anything else, including an empty, missing or null
+#     summary on a `fix` verdict (AD-2), is `unclassified`, which blocks too
+#     (fail closed).
+#   * rb_judge_fix_no_change_decide picks `merge` (security branches, or
+#     nothing blocking remains: today's behaviour), `retry_in_run` (another
+#     fix pass in this run, RB_JUDGE_FIX_NO_CHANGE_RETRIES, default 1, 0..3)
+#     or `fail`.
+#   * rb_judge_fix_no_change_fail posts the
+#     `<!-- ai:rb-judge-fix-no-change:v1 pr=<n> head=<sha40> -->` marker
+#     comment, sets ai-review/head-gate=failure ("judge fix produced no
+#     changes") and writes judge_action=fix_failed with
+#     judge_skip_reason=fix_no_changes (retry) or fix_no_changes_exhausted
+#     (escalate). judge_handled stays false, so the workflow's review-blocked
+#     fallback steps run; fix_no_changes_exhausted adds ai:needs-human there
+#     (scripts/review_autofix_step_post_review_blocked_comment.sh), which hands
+#     the PR to the unblock judge's fix-up route.
+#   * rb_judge_fix_no_change_budget_apply adds the trusted markers to the
+#     `[judge-fix]` commit count, so a no-change round uses the same
+#     `Retry: n of MAX_REVIEW_BLOCKED_RETRIES` budget as a fix commit.
+#   * rb_judge_fix_no_change_terminal_check holds the final-attempt
+#     "fix means merge" path for a PR that already has a trusted marker (any
+#     head: the budget counts every head's markers) and still has blocking
+#     items, or whose markers cannot be scanned.
+# Trust: markers count only from the Actions bot (REST `github-actions[bot]`,
+# GraphQL `github-actions`, `app/github-actions`) or the GH_PAT login, and only
+# for this PR's number; a forged marker can only escalate earlier.
+# API cost (§14): the markers are read from PR_COMMENTS, which this script
+# already fetched; one GET /user runs only when a marker by a non-bot author
+# must be authenticated (cached in RB_JUDGE_FIX_NO_CHANGE_LOGIN and reused by
+# the red-check block). A failed round adds one comment POST and one status
+# POST (the status POST replaces today's success POST).
+# Security-exhaustion mode and a security-forced fix keep today's behaviour.
+# Log keys: RB_JUDGE_FIX_NO_CHANGES, RB_JUDGE_FIX_NO_CHANGE_RETRY,
+# RB_JUDGE_FIX_NO_CHANGE_BUDGET.
+RB_JUDGE_FIX_NO_CHANGE_LOGIN=""
+RB_JUDGE_FIX_NO_CHANGE_LOGIN_LOOKUP_FAILED="false"
+RB_FIX_NO_CHANGE_MARKERS=0
+RB_FIX_NO_CHANGE_SCAN=""
+RB_FIX_NO_CHANGE_TERMINAL_HOLD="false"
+RB_FIX_NO_CHANGE_BUDGET_SOURCE=""
+RB_FIX_CLEANUP_BACKUP_DIR=""
+# Latched when the cleanup copy could not be made; the retry is then refused.
+RB_FIX_CLEANUP_BACKUP_FAILED="false"
+# Untracked files the last rb_judge_fix_no_change_drop_new_untracked removed.
+RB_FIX_NO_CHANGE_DROPPED_COUNT=0
+
+# Prints the number of extra fix passes allowed in this run (0..3).
+rb_judge_fix_no_change_retries()
+{
+  local value="${RB_JUDGE_FIX_NO_CHANGE_RETRIES:-1}"
+  if ! [[ "${value}" =~ ^[0-9]+$ ]]; then
+    echo "::warning::RB_JUDGE_FIX_NO_CHANGE_RETRIES is not a whole number; using 1." >&2
+    echo 1
+    return 0
+  fi
+  if [ "${#value}" -gt 2 ]; then
+    echo 3
+    return 0
+  fi
+  value="$((10#${value}))"
+  [ "${value}" -le 3 ] || value=3
+  echo "${value}"
+}
+
+# Prints `blocking <n>`, `nonblocking 0` or `unclassified 0` for $1 (default
+# RB_REMAINING). <n> is the number of lines naming BLOCKER / CRITICAL / HIGH /
+# MAJOR. `nonblocking` needs every non-empty line to start with a MEDIUM / LOW
+# / NIT label (`NIT:`, `- LOW -`, `SEVERITY: MEDIUM:`, `(low)`); a bare word in
+# prose such as "low-level" does not count, so such a summary fails closed.
+# Blocking words count only on lines without such a label, so
+# "NIT: high-level wording" stays non-blocking. Each line is first split into
+# items on `;` (an unlabelled segment joins the previous item only when that
+# item is unlabelled too, so prose after a MEDIUM / LOW / NIT item is its own
+# unlabelled item and fails closed), and a labelled item still blocks when it carries an explicit
+# BLOCKER / CRITICAL / HIGH / MAJOR label (`BLOCKER:`, `- HIGH -`, `(major)`)
+# anywhere, so "NIT: rename variable; BLOCKER: tests fail" and
+# "- LOW: typo. BLOCKER: missing stub" are blocking (fail closed).
+RB_JUDGE_FIX_NO_CHANGE_LABEL_RE='^[[:space:]]*([-*]|[0-9]+[.)])?[[:space:]]*(severity[[:space:]]*[:=][[:space:]]*)?[[(]?(medium|low|nit|nits)[])]?[[:space:]]*(:|-[[:space:]]|[])]|$)'
+# The second and third alternatives also block a labelled item that names
+# `severity high` / `SEVERITY: HIGH` (followed by any non-word character or the
+# end, e.g. "severity high, see auth.py"), or names a blocking word right after
+# a sentence boundary (`- LOW: typo. BLOCKER`, `NIT: x. Critical.`). A bare
+# word at the end of prose ("NIT: ... level is high") stays non-blocking.
+RB_JUDGE_FIX_NO_CHANGE_BLOCKING_LABEL_RE='(^|[^[:alnum:]_])(severity[[:space:]]*[:=][[:space:]]*)?[[(]?(blocker|critical|high|major)[])]?[[:space:]]*(:|-[[:space:]]|[])])|(^|[^[:alnum:]_])severity[[:space:]]*[:=]?[[:space:]]*(blocker|critical|high|major)([^-[:alnum:]_]|$)|[.;][[:space:]]+(blocker|critical|high|major)([^-[:alnum:]_]|$)'
+# A `;` segment starts a new item when the previous item carries a MEDIUM /
+# LOW / NIT label, when it begins with such a label, or when it names BLOCKER /
+# CRITICAL / HIGH / MAJOR as a word not followed by a hyphen anywhere in the
+# segment; any other segment ("also update the docstring") after an unlabelled
+# item is prose that stays part of that item.
+RB_JUDGE_FIX_NO_CHANGE_ITEM_START_RE='(^|[^[:alnum:]_])(blocker|critical|high|major)([^-[:alnum:]_]|$)'
+
+# Prints $1 split into one remaining-issue item per line, with leading
+# whitespace removed. Each line is one item at least; a `;` inside a line
+# separates items after a labelled item (RB_JUDGE_FIX_NO_CHANGE_LABEL_RE), or
+# before a segment matching RB_JUDGE_FIX_NO_CHANGE_LABEL_RE or
+# RB_JUDGE_FIX_NO_CHANGE_ITEM_START_RE. An unlabelled segment is never absorbed
+# into a MEDIUM / LOW / NIT item, so it cannot ride that label to a merge.
+rb_judge_fix_no_change_items()
+{
+  local line="" segment="" item="" first=""
+  while IFS= read -r line || [ -n "${line}" ]; do
+    item=""
+    first="true"
+    while IFS= read -r segment || [ -n "${segment}" ]; do
+      segment="${segment#"${segment%%[![:space:]]*}"}"
+      if [ "${first}" = "true" ]; then
+        item="${segment}"
+        first="false"
+      elif grep -qiE "${RB_JUDGE_FIX_NO_CHANGE_LABEL_RE}" <<< "${segment}" \
+        || grep -qiE "${RB_JUDGE_FIX_NO_CHANGE_ITEM_START_RE}" <<< "${segment}" \
+        || grep -qiE "${RB_JUDGE_FIX_NO_CHANGE_LABEL_RE}" <<< "${item}"; then
+        printf '%s\n' "${item}"
+        item="${segment}"
+      else
+        item="${item}; ${segment}"
+      fi
+    done <<< "${line//;/$'\n'}"
+    printf '%s\n' "${item}"
+  done <<< "${1-}"
+}
+
+# Succeeds when one item is blocking: an unlabelled item naming BLOCKER /
+# CRITICAL / HIGH / MAJOR as a word, or a MEDIUM / LOW / NIT labelled item that
+# also carries an explicit blocking severity label.
+rb_judge_fix_no_change_item_blocking()
+{
+  local item="${1-}"
+  if grep -qiE "${RB_JUDGE_FIX_NO_CHANGE_LABEL_RE}" <<< "${item}"; then
+    # Markdown emphasis (`**BLOCKER**:`, `_HIGH_`) is dropped first, so
+    # "NIT: wording. **BLOCKER**: missing stub" still blocks (fail closed).
+    # Only `*` and `_` runs at a word edge are emphasis; an `_` inside an
+    # identifier (`severity_high`) stays, so it cannot form "severityhigh".
+    # A code span that holds exactly one uppercase severity word (SEVERITY:
+    # `BLOCKER`:) is unwrapped too; any other code span keeps its backticks,
+    # so an identifier such as `major`: in a NIT item is not read as a label.
+    local unemphasized=""
+    unemphasized="$(sed -E 's/\*+//g; s/(^|[^[:alnum:]])_+/\1/g; s/_+([^[:alnum:]]|$)/\1/g; s/`+(BLOCKER|CRITICAL|HIGH|MAJOR)`+/\1/g' <<< "${item}")"
+    grep -qiE "${RB_JUDGE_FIX_NO_CHANGE_BLOCKING_LABEL_RE}" <<< "${unemphasized}"
+  else
+    grep -qiwE 'blocker|critical|high|major' <<< "${item}"
+  fi
+}
+
+# Prints the blocking items of $1, in order (one per line).
+rb_judge_fix_no_change_blocking_items()
+{
+  local item=""
+  while IFS= read -r item; do
+    [ -n "${item//[[:space:]]/}" ] || continue
+    if rb_judge_fix_no_change_item_blocking "${item}"; then
+      printf '%s\n' "${item}"
+    fi
+  done < <(rb_judge_fix_no_change_items "${1-}")
+  return 0
+}
+rb_judge_remaining_severity_class()
+{
+  local text="${1-${RB_REMAINING:-}}"
+  local normalized="" blocking=0 unlabelled="" items=""
+  local label_re="${RB_JUDGE_FIX_NO_CHANGE_LABEL_RE}"
+  normalized="$(printf '%s' "${text}" | tr '[:upper:]' '[:lower:]' | tr -s '[:space:]' ' ' | sed 's/^ //; s/ $//; s/[.!;:]*$//')"
+  if [ -z "${normalized}" ]; then
+    # A `fix` verdict whose summary is empty, missing or null (jq's `// ""`
+    # folds them together) names nothing, so it is no evidence that nothing
+    # blocking remains: fail closed (AD-2). An explicit "None" still merges.
+    echo "unclassified 0"
+    return 0
+  fi
+  items="$(rb_judge_fix_no_change_items "${text}")"
+  blocking="$(rb_judge_fix_no_change_blocking_items "${text}" | { grep -c . || true; } | tr -d '[:space:]')"
+  [[ "${blocking}" =~ ^[0-9]+$ ]] || blocking=0
+  if [ "${blocking}" -gt 0 ]; then
+    echo "blocking ${blocking}"
+    return 0
+  fi
+  case "${normalized}" in
+    none|n/a|na|-|nothing|"no issues"|"no remaining issues")
+      echo "nonblocking 0"
+      return 0
+      ;;
+  esac
+  unlabelled="$(printf '%s\n' "${items}" | { grep -v '^[[:space:]]*$' || true; } | { grep -ciEv "${label_re}" || true; } | tr -d '[:space:]')"
+  if [ "${unlabelled}" = "0" ]; then
+    echo "nonblocking 0"
+    return 0
+  fi
+  echo "unclassified 0"
+}
+
+# Prints the remaining-issue items a retry pass must fix: the blocking items
+# (rb_judge_fix_no_change_item_blocking, so a BLOCKER sharing a line with an
+# earlier NIT item is kept), or the whole summary when none names one. An
+# empty summary (unclassified, AD-2) gets a fixed pointer to the judge context.
+rb_judge_fix_no_change_targets()
+{
+  local text="${RB_REMAINING:-}" lines=""
+  lines="$(rb_judge_fix_no_change_blocking_items "${text}")"
+  if [ -n "${lines}" ]; then
+    printf '%s\n' "${lines}"
+  elif [ -z "${text//[[:space:]]/}" ]; then
+    printf '%s\n' "The judge named no remaining issues. Re-check the blocking findings in the judge context above and fix them."
+  else
+    printf '%s\n' "${text}"
+  fi
+}
+
+# Prints `trusted=<n> head_trusted=<n> unverified=<n>` for the
+# ai:rb-judge-fix-no-change:v1 markers of this PR in PR_COMMENTS
+# ([{author, body, created_at}]). A marker counts only as the last line of a
+# comment by the Actions bot or <login>; with <login> empty, markers by other
+# authors are reported as unverified so the caller can authenticate them.
+rb_judge_fix_no_change_scan()
+{
+  local login="${1:-}"
+  local comments_file="${RUNTIME_DIR:-/tmp}/rb_judge_fix_no_change_comments.json"
+  printf '%s' "${PR_COMMENTS:-[]}" > "${comments_file}" 2>/dev/null || return 1
+  RB_FNC_COMMENTS_FILE="${comments_file}" RB_FNC_PR="${PR_NUMBER:-}" RB_FNC_HEAD="${RB_JUDGED_HEAD_SHA:-}" \
+    RB_FNC_LOGIN="${login}" PYTHONDONTWRITEBYTECODE=1 python3 - <<'PY' 2>/dev/null
+import json
+import os
+import re
+
+pr = (os.environ.get("RB_FNC_PR") or "").strip()
+head = (os.environ.get("RB_FNC_HEAD") or "").strip().lower()
+login = (os.environ.get("RB_FNC_LOGIN") or "").strip().lower()
+if not re.fullmatch(r"[1-9][0-9]*", pr):
+    raise SystemExit(2)
+with open(os.environ["RB_FNC_COMMENTS_FILE"], encoding="utf-8") as handle:
+    comments = json.load(handle)
+if not isinstance(comments, list):
+    raise SystemExit(2)
+marker_re = re.compile(r"<!-- ai:rb-judge-fix-no-change:v1 pr=" + re.escape(pr) + r" head=([0-9a-f]{40}) -->\s*\Z")
+# Only a comment written by rb_judge_fix_no_change_fail counts: it starts with
+# this heading. A judge assessment that ends by quoting the marker in its
+# model-written remaining-issues summary is not a recorded round.
+HEADING = "**Review-blocked judge: fix produced no changes**"
+BOT_AUTHORS = ("github-actions[bot]", "github-actions", "app/github-actions")
+trusted = head_trusted = unverified = 0
+for comment in comments:
+    if not isinstance(comment, dict) or not isinstance(comment.get("body"), str):
+        continue
+    match = marker_re.search(comment["body"])
+    if not match or not comment["body"].lstrip().startswith(HEADING):
+        continue
+    author = comment.get("author")
+    if isinstance(author, dict):
+        author = author.get("login")
+    author = str(author or comment.get("author_login") or "").strip().lower()
+    if author in BOT_AUTHORS or (login and author == login):
+        trusted += 1
+        if match.group(1) == head:
+            head_trusted += 1
+    elif not login and author:
+        unverified += 1
+print(f"trusted={trusted} head_trusted={head_trusted} unverified={unverified}")
+PY
+}
+
+rb_judge_fix_no_change_field()
+{
+  printf '%s\n' "$1" | tr ' ' '\n' | sed -n "s/^$2=\\([0-9]*\\)$/\\1/p" | tail -n 1
+}
+
+# Sets RB_FIX_NO_CHANGE_SCAN to a scan that trusts the GH_PAT login too; the
+# login is looked up once (GET /user) only when a non-bot author wrote a
+# marker. Returns 1 when the comments cannot be scanned.
+rb_judge_fix_no_change_trusted_scan()
+{
+  local scan="" unverified=""
+  RB_FIX_NO_CHANGE_SCAN=""
+  scan="$(rb_judge_fix_no_change_scan "${RB_JUDGE_FIX_NO_CHANGE_LOGIN:-}")" || return 1
+  [ -n "${scan}" ] || return 1
+  unverified="$(rb_judge_fix_no_change_field "${scan}" unverified)"
+  if [ "${unverified:-0}" != "0" ] && [ -z "${RB_JUDGE_FIX_NO_CHANGE_LOGIN:-}" ]; then
+    # One GET /user per run: a failed lookup is latched, not retried.
+    [ "${RB_JUDGE_FIX_NO_CHANGE_LOGIN_LOOKUP_FAILED:-false}" != "true" ] || return 1
+    RB_JUDGE_FIX_NO_CHANGE_LOGIN="$(gh api user --jq '.login // ""' 2>/dev/null || true)"
+    [ -n "${RB_JUDGE_FIX_NO_CHANGE_LOGIN}" ] || RB_JUDGE_FIX_NO_CHANGE_LOGIN_LOOKUP_FAILED="true"
+    # A failed lookup leaves those markers unauthenticated: report the scan as
+    # failed so callers take their fail-closed branches (commits_only budget,
+    # terminal hold) instead of dropping the markers.
+    [ -n "${RB_JUDGE_FIX_NO_CHANGE_LOGIN}" ] || return 1
+    scan="$(rb_judge_fix_no_change_scan "${RB_JUDGE_FIX_NO_CHANGE_LOGIN}")" || return 1
+    [ -n "${scan}" ] || return 1
+  fi
+  RB_FIX_NO_CHANGE_SCAN="${scan}"
+  return 0
+}
+
+# Adds the trusted no-change markers to RETRY_COUNT and recomputes IS_FINAL.
+# Security-exhaustion mode keeps the commit count; incomplete comments or a
+# failed scan fall back to the commit count (more retries, never a merge).
+rb_judge_fix_no_change_budget_apply()
+{
+  local commits="${RETRY_COUNT:-0}" markers=0 budget_source="comments"
+  [[ "${commits}" =~ ^[0-9]+$ ]] || commits=0
+  RB_FIX_NO_CHANGE_MARKERS=0
+  if [ "${RB_SECURITY_MODE:-false}" = "true" ]; then
+    budget_source="security_mode"
+  elif [ "${RB_JUDGE_COMMENTS_INCOMPLETE:-false}" = "true" ] || ! rb_judge_fix_no_change_trusted_scan; then
+    budget_source="commits_only"
+  else
+    markers="$(rb_judge_fix_no_change_field "${RB_FIX_NO_CHANGE_SCAN}" trusted)"
+    if ! [[ "${markers}" =~ ^[0-9]+$ ]]; then
+      markers=0
+      budget_source="commits_only"
+    fi
+  fi
+  RB_FIX_NO_CHANGE_MARKERS="${markers}"
+  RB_FIX_NO_CHANGE_BUDGET_SOURCE="${budget_source}"
+  if [ "${markers}" -gt 0 ]; then
+    RETRY_COUNT="$((commits + markers))"
+    if [ "${RETRY_COUNT}" -ge "${MAX_REVIEW_BLOCKED_RETRIES}" ]; then
+      IS_FINAL="true"
+      echo "Judge retries exhausted (${RETRY_COUNT}/${MAX_REVIEW_BLOCKED_RETRIES}) — final decision."
+    else
+      IS_FINAL="false"
+      echo "Judge retry ${RETRY_COUNT}/${MAX_REVIEW_BLOCKED_RETRIES}."
+    fi
+  fi
+  echo "RB_JUDGE_FIX_NO_CHANGE_BUDGET pr=${PR_NUMBER:-unknown} commits=${commits} markers=${markers} effective=${RETRY_COUNT:-0} max=${MAX_REVIEW_BLOCKED_RETRIES:-unknown} source=${budget_source}"
+}
+
+# Prints `merge`, `retry_in_run` or `fail` for a fix pass number <pass_no>
+# (0 = first pass) that changed no file.
+rb_judge_fix_no_change_decide()
+{
+  local pass_no="${1:-0}" class="" retries=""
+  if [ "${RB_SECURITY_MODE:-false}" = "true" ] || [ "${RB_SECURITY_FORCED_FIX:-false}" = "true" ]; then
+    echo merge
+    return 0
+  fi
+  class="$(rb_judge_remaining_severity_class)"
+  if [ "${class%% *}" = "nonblocking" ]; then
+    echo merge
+    return 0
+  fi
+  retries="$(rb_judge_fix_no_change_retries)"
+  [[ "${pass_no}" =~ ^[0-9]+$ ]] || pass_no="${retries}"
+  if [ "${pass_no}" -lt "${retries}" ]; then
+    echo retry_in_run
+  else
+    echo fail
+  fi
+}
+
+# The consumer-repo artifact cleanup of a fix pass deletes the
+# workflow-staged context files (agents.md, ...). While an in-run retry may
+# still follow, it keeps a copy in RB_FIX_CLEANUP_BACKUP_DIR, and
+# rb_judge_fix_no_change_restore_cleanup puts it back before the retry pass.
+rb_judge_fix_no_change_backup_artifact()
+{
+  [ -n "${RB_FIX_CLEANUP_BACKUP_DIR:-}" ] && [ -e "$1" ] || return 0
+  if ! cp -a --parents -- "$1" "${RB_FIX_CLEANUP_BACKUP_DIR}/" 2>/dev/null; then
+    echo "::warning::Could not back up staged context file $1 before cleanup."
+    RB_FIX_CLEANUP_BACKUP_FAILED="true"
+  fi
+}
+
+# Returns 1 when the restore failed, or when the copy itself could not be
+# made (RB_FIX_CLEANUP_BACKUP_FAILED); the caller then records the round as a
+# failed no-change fix instead of running a retry pass without those files.
+rb_judge_fix_no_change_restore_cleanup()
+{
+  local restore_rc=0
+  if [ "${RB_FIX_CLEANUP_BACKUP_FAILED:-false}" = "true" ]; then
+    echo "::warning::The staged context files were not fully backed up before cleanup; not running the fix retry pass without them."
+    RB_FIX_CLEANUP_BACKUP_FAILED="false"
+    restore_rc=1
+  fi
+  [ -n "${RB_FIX_CLEANUP_BACKUP_DIR:-}" ] && [ -d "${RB_FIX_CLEANUP_BACKUP_DIR}" ] || return "${restore_rc}"
+  if ! cp -a -- "${RB_FIX_CLEANUP_BACKUP_DIR}/." ./ 2>/dev/null; then
+    echo "::warning::Could not restore the staged context files before the fix retry pass."
+    restore_rc=1
+  fi
+  rm -rf -- "${RB_FIX_CLEANUP_BACKUP_DIR}"
+  RB_FIX_CLEANUP_BACKUP_DIR=""
+  return "${restore_rc}"
+}
+
+# A fix pass that only creates files stages nothing (`git add -u`), so it
+# reaches the in-run retry with those files still on disk; the retry would see
+# them and could commit an import of a file that is never committed. Removes
+# the untracked files (git ls-files --others --exclude-standard) that are not
+# in the NUL-separated list $1 taken before the first pass, leaving paths under
+# RUNTIME_DIR alone. Returns 1 when either list cannot be read or a removal
+# fails; the caller then records the round instead of retrying.
+rb_judge_fix_no_change_drop_new_untracked()
+{
+  local baseline="${1:-}" now_file="" path="" dropped=0 runtime_abs=""
+  local -A rb_fnc_known_untracked=()
+  RB_FIX_NO_CHANGE_DROPPED_COUNT=0
+  [ -n "${baseline}" ] && [ -f "${baseline}" ] || return 1
+  # A relative RUNTIME_DIR is made absolute so its files are always kept.
+  if [ -n "${RUNTIME_DIR:-}" ]; then
+    runtime_abs="${RUNTIME_DIR%/}"
+    [[ "${runtime_abs}" = /* ]] || runtime_abs="${PWD%/}/${runtime_abs#./}"
+  fi
+  now_file="${baseline}.now"
+  git ls-files --others --exclude-standard -z > "${now_file}" 2>/dev/null || return 1
+  while IFS= read -r -d '' path; do
+    rb_fnc_known_untracked["${path}"]=1
+  done < "${baseline}"
+  while IFS= read -r -d '' path; do
+    [ -z "${rb_fnc_known_untracked["${path}"]+x}" ] || continue
+    if [ -n "${runtime_abs}" ]; then
+      case "${PWD%/}/${path}" in "${runtime_abs}"/*) continue ;; esac
+    fi
+    if ! rm -f -- "${path}"; then
+      echo "::warning::Could not remove untracked path ${path} created by the previous fix pass."
+      return 1
+    fi
+    dropped="$((dropped + 1))"
+  done < "${now_file}"
+  rm -f -- "${now_file}"
+  RB_FIX_NO_CHANGE_DROPPED_COUNT="${dropped}"
+  [ "${dropped}" -eq 0 ] || echo "Removed ${dropped} untracked file(s) the previous fix pass created; new files are never committed by a judge fix."
+  return 0
+}
+
+# At the "staged no effective changes" site nothing is staged, so any tracked
+# edit still in the working tree sits under a path the commit step excludes
+# (`:!scripts`, `:!prompts`, ... in a consumer repo; the listed helpers in the
+# source repo) and is never committed. A retry pass would build on it and
+# could push a caller of code that was never committed. Succeeds only when
+# `git diff HEAD` matches the file $1 taken before the first pass; returns 1
+# otherwise (or when either diff cannot be read), and the caller then records
+# the round instead of retrying (fail closed). Both diffs leave out
+# pre_assembled_static.txt (RB_FIX_TRACKED_DIFF_PATHSPEC): the cleanup restores
+# a tracked copy to HEAD on purpose, which is not an edit of the fix pass.
+RB_FIX_TRACKED_DIFF_PATHSPEC=(-- . ':(exclude)pre_assembled_static.txt')
+rb_judge_fix_no_change_tracked_unchanged()
+{
+  local baseline="${1:-}" now_file="" changed_paths=""
+  [ -n "${baseline}" ] && [ -f "${baseline}" ] || return 1
+  now_file="${baseline}.now"
+  git diff --no-ext-diff --no-color --binary HEAD "${RB_FIX_TRACKED_DIFF_PATHSPEC[@]}" > "${now_file}" 2>/dev/null || return 1
+  if ! cmp -s -- "${baseline}" "${now_file}"; then
+    # Name only the files whose diff header is new since the baseline; fall
+    # back to every changed path when the pass edited an already-changed file.
+    changed_paths="$(comm -13 <(grep '^diff --git ' "${baseline}" | sort -u) <(grep '^diff --git ' "${now_file}" | sort -u) \
+      | sed 's|^diff --git a/||; s| b/.*$||' | head -n 20 | tr '\n' ' ')" || true
+    [ -n "${changed_paths// /}" ] || changed_paths="$(git diff --name-only HEAD "${RB_FIX_TRACKED_DIFF_PATHSPEC[@]}" 2>/dev/null | head -n 20 | tr '\n' ' ')" || true
+    rm -f -- "${now_file}"
+    echo "::warning::The previous fix pass changed tracked files the judge fix never commits: ${changed_paths}"
+    return 1
+  fi
+  rm -f -- "${now_file}"
+  return 0
+}
+
+# Logs the start of retry pass <attempt> (1-based).
+rb_judge_fix_no_change_retry_log()
+{
+  local attempt="${1:-1}" class=""
+  class="$(rb_judge_remaining_severity_class)"
+  echo "Judge fix pass made no changes; retrying the fix pass with the remaining blocking issues as the target."
+  echo "RB_JUDGE_FIX_NO_CHANGE_RETRY pr=${PR_NUMBER:-unknown} head=${RB_JUDGED_HEAD_SHA:-unknown} attempt=${attempt} of=$(rb_judge_fix_no_change_retries) blockers=${class##* }"
+}
+
+# Records a fix that changed nothing: marker comment (stage fix_pass only),
+# head gate failure, judge_action=fix_failed. Never adds ai:ready-to-merge,
+# never removes ai:review-blocked, leaves judge_handled=false.
+# <stage>: fix_pass (the fix pass of this run) or terminal (final attempt on
+# a PR that already has a trusted marker; always escalates).
+# A round that cannot be counted (marker post failed or skipped, or this run's
+# budget read no markers: RB_FIX_NO_CHANGE_BUDGET_SOURCE=commits_only)
+# escalates too, so the retry budget cannot loop without end.
+rb_judge_fix_no_change_fail()
+{
+  local stage="${1:-fix_pass}" class="" kind="" blockers=0 reason_field="" outcome="retry" skip_reason="fix_no_changes"
+  local attempt=1 max="${MAX_REVIEW_BLOCKED_RETRIES:-2}" marker="" body="" marker_status="posted" outcome_text=""
+  class="$(rb_judge_remaining_severity_class)"
+  kind="${class%% *}"
+  blockers="${class##* }"
+  [[ "${blockers}" =~ ^[0-9]+$ ]] || blockers=0
+  [ "${kind}" != "unclassified" ] || reason_field=" reason=unclassified"
+  [[ "${max}" =~ ^[0-9]+$ ]] || max=2
+  attempt="${RETRY_COUNT:-0}"
+  [[ "${attempt}" =~ ^[0-9]+$ ]] || attempt=0
+  attempt="$((attempt + 1))"
+  if [ "${stage}" = "terminal" ] || [ "${attempt}" -ge "${max}" ] || [ "${RB_FIX_NO_CHANGE_BUDGET_SOURCE:-}" = "commits_only" ]; then
+    outcome="escalate"
+    skip_reason="fix_no_changes_exhausted"
+    outcome_text="The retry budget is used up, so the PR is handed to the unblock judge (\`ai:needs-human\`)."
+  else
+    outcome_text="Stall recovery re-runs the review-blocked judge for another round."
+  fi
+  if ! [[ "${RB_JUDGED_HEAD_SHA:-}" =~ ^[0-9a-f]{40}$ ]]; then
+    marker_status="skipped"
+    echo "::warning::Review-blocked judge fix produced no changes, but the judged head SHA is unresolved for PR #${PR_NUMBER:-unknown}; no marker or head-gate status posted."
+  elif [ "${stage}" = "terminal" ]; then
+    # The PR already carries a trusted marker; a repeat would only add noise.
+    marker_status="existing"
+  else
+    marker="<!-- ai:rb-judge-fix-no-change:v1 pr=${PR_NUMBER} head=${RB_JUDGED_HEAD_SHA} -->"
+    body="**Review-blocked judge: fix produced no changes**
+
+The review-blocked judge decided \`fix\` for head \`${RB_JUDGED_HEAD_SHA}\`, but its fix pass changed no file, so the blocking issues it named are still present (${blockers} blocking item(s) named$([ "${kind}" != "unclassified" ] || printf '; the summary names no severity')). The head gate is set to failure. This counts as retry ${attempt} of ${max}.
+${outcome_text}
+
+${marker}"
+    if ! rb_judge_post_issue_comment -f body="${body}" >/dev/null; then
+      marker_status="failed"
+      echo "::warning::Failed to post the fix-no-change marker on PR #${PR_NUMBER}."
+    fi
+  fi
+  if [ "${marker_status}" != "skipped" ]; then
+    review_head_gate_post_status "${REPOSITORY}" "${RB_JUDGED_HEAD_SHA}" failure "judge fix produced no changes" || true
+  fi
+  if [ "${marker_status}" = "failed" ] || [ "${marker_status}" = "skipped" ]; then
+    # No durable marker, so this round would never count against the budget.
+    outcome="escalate"
+    skip_reason="fix_no_changes_exhausted"
+  fi
+  echo "judge_action=fix_failed" >> "${GITHUB_OUTPUT:-/dev/null}"
+  echo "judge_skip_reason=${skip_reason}" >> "${GITHUB_OUTPUT:-/dev/null}"
+  echo "RB_JUDGE_FIX_NO_CHANGES pr=${PR_NUMBER:-unknown} head=${RB_JUDGED_HEAD_SHA:-unknown} blockers=${blockers} outcome=${outcome} stage=${stage} marker=${marker_status}${reason_field}"
+}
+
+# Sets RB_FIX_NO_CHANGE_TERMINAL_HOLD=true when a final-attempt `fix` (today
+# a merge without a fix commit) still names blocking items on a PR that
+# already has a trusted no-change marker on any head (the budget counts every
+# head's markers, so they can make this attempt final), or whose markers
+# cannot be scanned although its comments are complete (fail closed).
+rb_judge_fix_no_change_terminal_check()
+{
+  local class="" trusted=""
+  RB_FIX_NO_CHANGE_TERMINAL_HOLD="false"
+  [ "${RB_ACTION:-}" = "fix" ] && [ "${IS_FINAL:-false}" = "true" ] || return 0
+  [ "${RB_SECURITY_MODE:-false}" != "true" ] && [ "${RB_SECURITY_FORCED_FIX:-false}" != "true" ] || return 0
+  class="$(rb_judge_remaining_severity_class)"
+  [ "${class%% *}" != "nonblocking" ] || return 0
+  [[ "${RB_JUDGED_HEAD_SHA:-}" =~ ^[0-9a-f]{40}$ ]] || return 0
+  if ! rb_judge_fix_no_change_trusted_scan; then
+    [ "${RB_JUDGE_COMMENTS_INCOMPLETE:-false}" != "true" ] || return 0
+    RB_FIX_NO_CHANGE_TERMINAL_HOLD="true"
+    echo "::warning::Fix no-change markers could not be scanned for PR #${PR_NUMBER:-unknown}; holding the terminal merge of a final-attempt 'fix' with blocking items."
+    return 0
+  fi
+  trusted="$(rb_judge_fix_no_change_field "${RB_FIX_NO_CHANGE_SCAN}" trusted)"
+  # Without a marker the budget was spent on [judge-fix] commits; the
+  # pre-#10738 "final fix means merge" path then stays as it was for every
+  # summary (#10738 covers only fix passes that changed nothing).
+  [[ "${trusted}" =~ ^[0-9]+$ ]] && [ "${trusted}" -gt 0 ] || return 0
+  RB_FIX_NO_CHANGE_TERMINAL_HOLD="true"
+  echo "Judge returned 'fix' on the final attempt, but a fix pass on this PR already made no changes and blocking items remain; holding the terminal merge of head ${RB_JUDGED_HEAD_SHA}."
+  return 0
+}
+# END rb-judge fix no-change (#10738)
+
 # -----------------------------------------------------------
 # Check retry budget
 # -----------------------------------------------------------
@@ -1761,6 +2321,8 @@ fi
 # The checked-out commit is the code snapshot the judge can inspect. Live PR
 # metadata may advance after checkout, so it is not merge authorization.
 RB_JUDGED_HEAD_SHA="$(git rev-parse HEAD 2>/dev/null || echo "")"
+# Issue #10738: fix passes that changed nothing count against the retry budget.
+rb_judge_fix_no_change_budget_apply
 if [ "${RB_SECURITY_MODE:-false}" = "true" ] && [ "${PR_ALREADY_MERGED:-false}" != "true" ] && [ "${IS_FINAL}" = "true" ] \
   && { ! [[ "${RB_SECURITY_BLOCKING_COUNT:-0}" =~ ^[0-9]+$ ]] || [ "${RB_SECURITY_BLOCKING_COUNT}" -gt 0 ]; } \
   && rb_security_block_already_reported "${RB_JUDGED_HEAD_SHA}"; then
@@ -1818,12 +2380,24 @@ fi
 # gate's final-CI repair decision. A trusted request younger than
 # RB_JUDGE_RED_CHECK_INFLIGHT_MINUTES (a fixed 180, not a repo variable) with
 # no repair marker for the head is an in-flight repair (no post, no hand-over).
+# Base sync (issue #11000): before a head_cap / head_requested / pr_cap
+# hand-over, rb_judge_red_check_base_sync updates a branch that is behind its
+# base when the base changed a test file that failed on the head (marker
+# `ai:rb-judge-base-sync:v1`, at most once per head and
+# RB_JUDGE_BASE_SYNC_MAX_PER_PR per PR; switch RB_JUDGE_BASE_SYNC_ENABLED,
+# default true). Log: RB_JUDGE_RED_CHECK ... outcome=base_synced|base_sync_skipped.
 RB_JUDGE_CI_FAILURES_FILE="${RUNTIME_DIR}/rb_judge_ci_failures.txt"
 RB_JUDGE_CI_FAILURE_NAMES_FILE="${RUNTIME_DIR}/rb_judge_ci_failure_names.txt"
 RB_JUDGE_RED_CHECK_COMMENTS_FILE="${RUNTIME_DIR}/rb_judge_red_check_comments.json"
 RB_JUDGE_CI_FAILURE_SUMMARY=""
-RB_JUDGE_RED_CHECK_PIPELINE_LOGIN=""
+# Reuses the GET /user result of the fix no-change budget scan (#10738), if any.
+RB_JUDGE_RED_CHECK_PIPELINE_LOGIN="${RB_JUDGE_FIX_NO_CHANGE_LOGIN:-}"
 RB_JUDGE_RED_CHECK_INFLIGHT_MINUTES=180
+# Issue #11000: fixed, not a repo variable.
+RB_JUDGE_BASE_SYNC_MAX_PER_PR=2
+# The roll-up jobs whose logs name no failing test; keep equal to
+# INHERITED_AGGREGATE_JOBS in scripts/ci_cancelled_rerun.py.
+RB_JUDGE_BASE_SYNC_AGGREGATE_JOBS="lint final-ci-failed budget-watch"
 
 rb_judge_red_check_switch()
 {
@@ -2045,13 +2619,16 @@ PY
 
 # Prints `handover_trusted=<n> handover_untrusted=<n> request=<n>
 # request_unverified=<n> request_age_min=<n> tried=<0|1> repaired=<n>
-# repair_unverified=<n>` for the judged head from PR_COMMENTS
+# repair_unverified=<n> base_sync_head=<0|1> base_sync_pr=<n>
+# base_sync_unverified=<n>` for the judged head from PR_COMMENTS
 # ([{author, body, created_at}]). Hand-over and request markers count only
 # from the Actions bot or <login>; repair markers only from <login> (the
 # gate's rule). With <login> empty, markers by other non-bot authors are
 # reported as *_unverified so the caller can authenticate them with one
 # GET /user. request_age_min is the age of the newest trusted request
-# (999999 when its time is unknown).
+# (999999 when its time is unknown). Base-sync markers (issue #11000) count
+# from the Actions bot or <login>: base_sync_head says one names the judged
+# head, base_sync_pr counts the distinct heads they name on this PR.
 rb_judge_red_check_scan()
 {
   local login="${1:-}"
@@ -2075,6 +2652,7 @@ if not isinstance(comments, list):
 handover_re = re.compile("<!-- ai:final-ci-handover:v1 pr=" + re.escape(pr) + " head=" + re.escape(head) + r" -->\s*$")
 request_re = re.compile("<!-- ai:final-ci-repair-request:v1 pr=" + re.escape(pr) + " head=" + re.escape(head) + r" -->\s*$")
 repair_re = re.compile(r"<!-- ai:final-ci-repair:v1 pr=" + re.escape(pr) + r" from=([0-9a-f]{40}) repair=([0-9a-f]{40}|none) attempt=([1-9][0-9]*) -->\s*$")
+base_sync_re = re.compile(r"<!-- ai:rb-judge-base-sync:v1 pr=" + re.escape(pr) + r" head=([0-9a-f]{40}) -->\s*$")
 # The Actions bot reads back as `github-actions` through GraphQL
 # (gh_pr_with_all_comments) and as `github-actions[bot]` through REST.
 BOT_AUTHORS = ("github-actions[bot]", "github-actions", "app/github-actions")
@@ -2083,6 +2661,8 @@ request_at = None
 request_time_unknown = False
 tried = set()
 repaired = set()
+base_synced = set()
+base_sync_unverified = 0
 for comment in comments:
     if not isinstance(comment, dict) or not isinstance(comment.get("body"), str):
         continue
@@ -2118,12 +2698,19 @@ for comment in comments:
                 repaired.add(match.group(1))
         elif not login and author and not is_bot:
             repair_unverified += 1
+    match = base_sync_re.search(body)
+    if match:
+        if is_bot or is_login:
+            base_synced.add(match.group(1))
+        elif not login and author:
+            base_sync_unverified += 1
 if request and request_at is not None and not request_time_unknown:
     age = max(0, int((datetime.now(timezone.utc) - request_at).total_seconds() // 60))
 else:
     age = 999999
 print(f"handover_trusted={trusted} handover_untrusted={untrusted} request={request} request_unverified={request_unverified} "
-      f"request_age_min={age} tried={1 if head in tried else 0} repaired={len(repaired)} repair_unverified={repair_unverified}")
+      f"request_age_min={age} tried={1 if head in tried else 0} repaired={len(repaired)} repair_unverified={repair_unverified} "
+      f"base_sync_head={1 if head in base_synced else 0} base_sync_pr={len(base_synced)} base_sync_unverified={base_sync_unverified}")
 PY
 }
 
@@ -2191,9 +2778,214 @@ rb_judge_red_check_fill_names()
   return 0
 }
 
+rb_judge_base_sync_switch()
+{
+  local value
+  value="$(printf '%s' "${RB_JUDGE_BASE_SYNC_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')"
+  case "${value}" in
+    ''|true) printf 'true' ;;
+    false) printf 'false' ;;
+    *)
+      echo "::warning::RB_JUDGE_BASE_SYNC_ENABLED has an unrecognised value; the review-blocked judge's base sync is off. Use true or false." >&2
+      printf 'false'
+      ;;
+  esac
+}
+
+# rb_judge_base_sync_test_files: reads text on stdin, prints each distinct
+# `tests/...py` file it names (the part before `::`), one per line. Untrusted
+# text: only whole tokens matching the strict path shape (no `..`) survive.
+rb_judge_base_sync_test_files()
+{
+  tr -s ' \t,;' '\n\n\n\n' | sed 's/::.*$//' \
+    | grep -xE 'tests/[A-Za-z0-9_./-]+\.py' | grep -vF '..' | LC_ALL=C sort -u || true
+}
+
+# rb_judge_red_check_base_sync <mode> <reason> <scan> (issue #11000; PR #10850:
+# its final CI failed on a test main had already fixed in #10942, the branch
+# was 14 commits behind, and the hand-over asked a person to press "update
+# branch"). Called by rb_judge_route_red_checks only for the head_cap,
+# head_requested and pr_cap hand-overs. Returns 0 after GitHub accepted a
+# head-bound update-branch (marker comment posted, RB_MERGE_STATUS=base_synced,
+# no ai:needs-human, no hand-over); returns 1 (the caller hands over as
+# before) when:
+#   disabled          RB_JUDGE_BASE_SYNC_ENABLED is not true,
+#                     MERGE_BASE_FRESHNESS_ENABLED is off, or pr_checks_lib.sh
+#                     is not loaded (detail=library_unavailable);
+#   cap               a trusted marker already names this head, or
+#                     RB_JUDGE_BASE_SYNC_MAX_PER_PR heads were synced;
+#   freshness_unknown the compare or the PR files read failed;
+#   not_behind        the branch has every base commit;
+#   no_base_overlap   no failing test file (tests_found=<n>) is among the
+#                     base-side paths (a truncated base list, 300+ files,
+#                     counts as overlap);
+#   sync_refused      GitHub refused the update (conflict, moved head, ...).
+# Failing test files: tier 0 is the names file the snapshot renderer wrote
+# (no API call); tier 1 runs only when tier 0 finds no overlap and main changed
+# a tests/ file: `ci_cancelled_rerun.py failing-test-files` reads at most 3
+# failed non-aggregate job logs, by PR_CHECKS_LAST_BLOCKING_JOB_IDS (filled by
+# the _pr_checks_completed read of the judged head that set checks_failed;
+# that read resets it on entry, so it never names another head), else from at
+# most 2 jobs listings of PR_CHECKS_LAST_BLOCKING_RUN_IDS.
+# API budget (§14), only on this hand-over path: 0-1 compare + 0-1 paginated
+# pulls/{n}/files (inside _pr_base_freshness; none when the merge gate already
+# computed fresh/clean for this head), at most 2 jobs listings (fallback only),
+# at most 3 job-log reads, at most 1 PUT update-branch and 2 comment-post
+# helper calls (the marker post is retried once when the first attempt fails;
+# each call can POST twice when the job token is refused, so at most 4 POST
+# requests).
+# Log text is untrusted: a path counts only when it equals a base-side path
+# from GitHub's compare, and only base-side paths appear in the comment.
+rb_judge_red_check_base_sync()
+{
+  local mode="${1:-merge}" reason="${2:-}" scan="${3:-}" synced_head="" synced_pr="" behind_by=""
+  local base_paths="" base_tests="" failing="" log_failing="" overlap="" tests_found=0 listed="" body=""
+  local marker="posted" base_label="" idx="" job_entry="" job_id="" job_name="" run_entry="" run_id=""
+  local -a job_names=() job_entries=() run_entries=() file_args=()
+  local skip_tail="handover_reason=${reason}"
+  if [ "$(rb_judge_base_sync_switch)" != "true" ]; then
+    rb_judge_red_check_log base_sync_skipped "mode=${mode} reason=disabled ${skip_tail}"
+    return 1
+  fi
+  case "$(printf '%s' "${MERGE_BASE_FRESHNESS_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" in
+    true|1|yes|on) ;;
+    *)
+      rb_judge_red_check_log base_sync_skipped "mode=${mode} reason=disabled detail=freshness_off ${skip_tail}"
+      return 1
+      ;;
+  esac
+  if ! type _pr_base_freshness >/dev/null 2>&1 || ! type _pr_base_sync_for_fresh_ci >/dev/null 2>&1; then
+    rb_judge_red_check_log base_sync_skipped "mode=${mode} reason=disabled detail=library_unavailable ${skip_tail}"
+    return 1
+  fi
+  synced_head="$(rb_judge_red_check_field "${scan}" base_sync_head)"
+  synced_pr="$(rb_judge_red_check_field "${scan}" base_sync_pr)"
+  if [ "${synced_head:-0}" != "0" ] || [ "${synced_pr:-0}" -ge "${RB_JUDGE_BASE_SYNC_MAX_PER_PR}" ] 2>/dev/null; then
+    rb_judge_red_check_log base_sync_skipped "mode=${mode} reason=cap base_syncs=${synced_pr:-0} this_head=${synced_head:-0} ${skip_tail}"
+    return 1
+  fi
+  # Reuse the merge gate's result for this head when it proved fresh/clean
+  # and no required-checks wait ran since (the wait can take minutes and the
+  # base may have gained the fix meanwhile, as the merge paths' post-wait
+  # re-check assumes); otherwise one _pr_base_freshness (not in $(...): its
+  # globals are needed).
+  if [ "${PR_BASE_FRESHNESS_HEAD_SHA:-}" != "${RB_JUDGED_HEAD_SHA}" ] \
+    || [ "${PR_CHECKS_WAIT_WAITED_S:-0}" != "0" ] \
+    || { [ "${PR_BASE_FRESHNESS_OUTCOME:-}" != "fresh" ] && [ "${PR_BASE_FRESHNESS_OUTCOME:-}" != "clean" ]; }; then
+    PR_CHECKS_REPOSITORY="${REPOSITORY}" _pr_base_freshness "${PR_NUMBER}" "${RB_JUDGED_HEAD_SHA}" "${PR_BASE_REF:-}" >/dev/null 2>&1 || true
+  fi
+  case "${PR_BASE_FRESHNESS_OUTCOME:-}" in
+    fresh|clean|overlap) ;;
+    disabled)
+      rb_judge_red_check_log base_sync_skipped "mode=${mode} reason=disabled detail=freshness_off ${skip_tail}"
+      return 1
+      ;;
+    *)
+      rb_judge_red_check_log base_sync_skipped "mode=${mode} reason=freshness_unknown detail=${PR_BASE_FRESHNESS_LAST_REASON:-unknown} ${skip_tail}"
+      return 1
+      ;;
+  esac
+  behind_by="${PR_BASE_FRESHNESS_BEHIND_BY:-}"
+  if ! [[ "${behind_by}" =~ ^[0-9]+$ ]] || [ "${behind_by}" -eq 0 ]; then
+    rb_judge_red_check_log base_sync_skipped "mode=${mode} reason=not_behind behind_by=${behind_by:-0} ${skip_tail}"
+    return 1
+  fi
+  base_paths="${PR_BASE_FRESHNESS_BASE_PATHS:-}"
+  if [ "${base_paths}" = "__truncated__" ]; then
+    # The base side lists 300+ files: the extent is unknown, so it counts as
+    # overlap (the rule _pr_base_freshness uses), with or without test files.
+    overlap="__truncated__"
+  else
+    base_tests="$(printf '%s\n' "${base_paths}" | grep -xE 'tests/[A-Za-z0-9_./-]+\.py' | grep -vF '..' | LC_ALL=C sort -u || true)"
+    if [ -z "${base_tests}" ]; then
+      rb_judge_red_check_log base_sync_skipped "mode=${mode} reason=no_base_overlap tests_found=0 behind_by=${behind_by} ${skip_tail}"
+      return 1
+    fi
+    # Tier 0: the failing test ids the snapshot renderer already parsed.
+    if [ -s "${RB_JUDGE_CI_FAILURE_NAMES_FILE}" ]; then
+      failing="$(rb_judge_base_sync_test_files < "${RB_JUDGE_CI_FAILURE_NAMES_FILE}")"
+    fi
+    if [ -n "${failing}" ]; then
+      overlap="$(LC_ALL=C comm -12 <(printf '%s\n' "${failing}") <(printf '%s\n' "${base_tests}") | sed '/^$/d')"
+    fi
+    if [ -z "${overlap}" ]; then
+      # Tier 1: the failed jobs' logs.
+      mapfile -t job_names <<< "${PR_CHECKS_LAST_BLOCKING_NAMES:-}"
+      mapfile -t job_entries <<< "${PR_CHECKS_LAST_BLOCKING_JOB_IDS:-}"
+      for idx in "${!job_entries[@]}"; do
+        job_entry="${job_entries[${idx}]}"
+        job_id="${job_entry%%:*}"
+        [ "${job_entry#*:}" = "failure" ] || continue
+        [[ "${job_id}" =~ ^[1-9][0-9]{0,19}$ ]] || continue
+        job_name="${job_names[${idx}]:-}"
+        job_name="${job_name%:*}"
+        case " ${RB_JUDGE_BASE_SYNC_AGGREGATE_JOBS} " in
+          *" ${job_name} "*|*" ${job_name%% / *} "*) continue ;;
+        esac
+        file_args+=(--job-id "${job_id}")
+        [ "${#file_args[@]}" -lt 6 ] || break
+      done
+      if [ "${#file_args[@]}" -eq 0 ]; then
+        mapfile -t run_entries <<< "${PR_CHECKS_LAST_BLOCKING_RUN_IDS:-}"
+        for run_entry in "${run_entries[@]}"; do
+          run_id="${run_entry%%:*}"
+          [[ "${run_id}" =~ ^[1-9][0-9]{0,19}$ ]] || continue
+          case " ${file_args[*]:-} " in *" ${run_id} "*) continue ;; esac
+          file_args+=(--run-id "${run_id}")
+          [ "${#file_args[@]}" -lt 4 ] || break
+        done
+      fi
+      if [ "${#file_args[@]}" -gt 0 ] && [ -f "${SUPPORT_SCRIPTS_DIR:-}/ci_cancelled_rerun.py" ] \
+        && [[ "${REPOSITORY:-}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+        # 260 s covers the subcommand's worst case (2 jobs listings x 30 s +
+        # 3 log reads x 60 s = 240 s); it prints only after every read.
+        log_failing="$(PYTHONDONTWRITEBYTECODE=1 timeout 260 python3 "${SUPPORT_SCRIPTS_DIR}/ci_cancelled_rerun.py" \
+          failing-test-files --repo "${REPOSITORY}" "${file_args[@]}" | rb_judge_base_sync_test_files)" || log_failing=""
+      fi
+      failing="$(printf '%s\n%s\n' "${failing}" "${log_failing}" | sed '/^$/d' | LC_ALL=C sort -u)"
+      if [ -n "${failing}" ]; then
+        overlap="$(LC_ALL=C comm -12 <(printf '%s\n' "${failing}") <(printf '%s\n' "${base_tests}") | sed '/^$/d')"
+      fi
+    fi
+  fi
+  if [ -n "${failing}" ]; then
+    tests_found="$(printf '%s\n' "${failing}" | grep -c .)"
+  fi
+  if [ -z "${overlap}" ]; then
+    rb_judge_red_check_log base_sync_skipped "mode=${mode} reason=no_base_overlap tests_found=${tests_found} behind_by=${behind_by} ${skip_tail}"
+    return 1
+  fi
+  if ! PR_CHECKS_REPOSITORY="${REPOSITORY}" _pr_base_sync_for_fresh_ci "${PR_NUMBER}" "${RB_JUDGED_HEAD_SHA}"; then
+    rb_judge_red_check_log base_sync_skipped "mode=${mode} reason=sync_refused tests_found=${tests_found} behind_by=${behind_by} ${skip_tail}"
+    return 1
+  fi
+  base_label="${PR_BASE_FRESHNESS_BASE_REF:-${PR_BASE_REF:-}}"
+  [[ "${base_label}" =~ ^[A-Za-z0-9._/-]{1,200}$ ]] || base_label="the base branch"
+  if [ "${overlap}" = "__truncated__" ]; then
+    listed="300+ files (the compare list is truncated, so the failing tests may be among them)"
+  else
+    listed="$(printf '%s\n' "${overlap}" | head -n 10 | sed 's/^/`/; s/$/`/' | paste -sd, - | sed 's/,/, /g')"
+  fi
+  body="$(printf '**Final CI is red on head `%s`, but the branch was %s commit(s) behind `%s`, which changed the failing test file(s), so the branch was updated instead of handing this PR to a person.**\n\nThe review-blocked judge chose `%s`; the final-CI repair for this head cannot run again (%s). `%s` changed: %s\n\nThe branch update creates a new head. CI and review run again on it, and it gets its own final-CI repair. This happens at most once per head and %s times per PR; after that a red head is handed over as before.\n\n<!-- ai:rb-judge-base-sync:v1 pr=%s head=%s -->' \
+    "${RB_JUDGED_HEAD_SHA:0:12}" "${behind_by}" "${base_label}" "${decision:-merge}" \
+    "${reason}" "${base_label}" "${listed}" "${RB_JUDGE_BASE_SYNC_MAX_PER_PR}" "${PR_NUMBER}" "${RB_JUDGED_HEAD_SHA}")"
+  # One retry: gh_retry makes a single attempt for a POST create (#6634), and
+  # an unposted marker leaves this sync out of the per-PR cap. A duplicate
+  # names the same head, which rb_judge_red_check_scan counts once.
+  if ! rb_judge_post_issue_comment -f body="${body}" >/dev/null 2>&1 \
+    && { sleep 2; ! rb_judge_post_issue_comment -f body="${body}" >/dev/null; }; then
+    echo "::warning::Review-blocked judge updated the branch of PR #${PR_NUMBER} but could not post the base-sync marker; the per-PR cap may undercount."
+    marker="failed"
+  fi
+  RB_MERGE_STATUS="base_synced"
+  rb_judge_red_check_log base_synced "mode=${mode} behind_by=${behind_by} reason=${reason} tests_found=${tests_found} marker=${marker}"
+  return 0
+}
+
 # rb_judge_route_red_checks <merge|terminal>: called right after the merge
 # path set RB_MERGE_STATUS=checks_failed. Sets RB_MERGE_STATUS to
-# final_ci_repair_requested, final_ci_handover or final_ci_handover_posted,
+# final_ci_repair_requested, final_ci_handover, final_ci_handover_posted or
+# base_synced (issue #11000: the branch was updated instead of a hand-over),
 # or leaves checks_failed (switch off, comments incomplete, a failed post or
 # dispatch: the existing page). Never returns non-zero.
 rb_judge_route_red_checks()
@@ -2217,7 +3009,8 @@ rb_judge_route_red_checks()
     return 0
   fi
   if [ "$(rb_judge_red_check_field "${scan}" request_unverified)" != "0" ] \
-    || [ "$(rb_judge_red_check_field "${scan}" repair_unverified)" != "0" ]; then
+    || [ "$(rb_judge_red_check_field "${scan}" repair_unverified)" != "0" ] \
+    || [ "$(rb_judge_red_check_field "${scan}" base_sync_unverified)" != "0" ]; then
     # Markers by a non-bot author count only when it is the GH_PAT login.
     if [ -z "${RB_JUDGE_RED_CHECK_PIPELINE_LOGIN}" ]; then
       RB_JUDGE_RED_CHECK_PIPELINE_LOGIN="$(gh api user --jq '.login // ""' 2>/dev/null || true)"
@@ -2284,6 +3077,15 @@ rb_judge_route_red_checks()
     fi
     return 0
   fi
+  # Issue #11000: a branch behind a base that changed a failing test file is
+  # updated instead of handed over (repair_disabled never base-syncs).
+  case "${reason}" in
+    head_cap|head_requested|pr_cap)
+      if rb_judge_red_check_base_sync "${mode}" "${reason}" "${scan}"; then
+        return 0
+      fi
+      ;;
+  esac
   body="$(printf '**Final CI is red on head `%s` and the final-CI repair cannot run again (%s), so this PR is handed to a person.**\n\nThe review-blocked judge chose `%s`, but required check-runs failed on this head, so no merge was made. Failed check-runs on this head (required and advisory):\n%s\n\nA new push to the branch starts the pipeline again.\n\n<!-- ai:final-ci-handover:v1 pr=%s head=%s -->' \
     "${short_head}" "${reason}" "${decision}" "$(rb_judge_red_check_failure_list)" "${PR_NUMBER}" "${RB_JUDGED_HEAD_SHA}")"
   if ! rb_judge_post_issue_comment -f body="${body}" >/dev/null 2>&1; then
@@ -3343,6 +4145,12 @@ post_review_blocked_assessment \
   "${RB_JUDGED_HEAD_SHA}" \
   "${POST_REVIEW_HEAD_REF}" || true
 
+# Issue #10738: a final-attempt `fix` on a head whose fix pass already made no
+# changes (trusted marker) and that still names blocking items is not merged;
+# RB_MERGE_ACTION stays false below and the fix) branch records it as
+# fix_failed and escalates.
+rb_judge_fix_no_change_terminal_check
+
 # -----------------------------------------------------------
 # Execute judge action
 # -----------------------------------------------------------
@@ -3358,6 +4166,10 @@ case "${RB_ACTION}" in
   merge|merge_with_followup) RB_MERGE_ACTION="true" ;;
   fix) [ "${IS_FINAL}" = "true" ] && RB_MERGE_ACTION="true" ;;
 esac
+# Issue #10738: see rb_judge_fix_no_change_terminal_check above.
+if [ "${RB_FIX_NO_CHANGE_TERMINAL_HOLD:-false}" = "true" ]; then
+  RB_MERGE_ACTION="false"
+fi
 # Consumer-updater PRs (update_workflows.yml pull-request delivery, #7004):
 # only that workflow's verify job may merge them, after its PR-tree check.
 # Every judge action is held, not only merges: a `fix` commit would land an
@@ -3934,6 +4746,79 @@ rb_judge_mark_merge_pending() {
 }
 # END rb-judge judge-decision lease mark (#9987)
 
+# BEGIN rb-judge final-CI wait mark (#11092)
+# The judge's checks waits keep FINAL_CI_MERGE_RESUME_ENABLED=false on
+# purpose (ai-review/head-gate is posted only right before the merge, so a
+# resume marker would never resume, and an early head-gate would skip the
+# security follow-up guard and the post-wait re-checks). A wait that timed
+# out with the required CI check not green (final CI not dispatched,
+# deferred or still running) therefore left no record, and every sweep
+# re-ran the judge until the review round cap labelled the PR (#10901). This
+# posts the head-bound ai-review/judge-merge-pending status with the
+# `final_ci` kind: the review sweep then dispatches final CI on that head
+# instead of re-running the judge, and the round cap does not label it. The
+# merge itself still runs every gate when the judge comes back after a green
+# final CI. Shares the once-per-run latch with rb_judge_mark_merge_pending;
+# at most one status POST per run. Fail-open: returns 0 always.
+# Log: `RB_JUDGE_MERGE_WAIT pr=<n> head=<sha> reason=final_ci_dispatch_failed|
+# final_ci_wiring_behind|final_ci_release_gate|checks_wait_timeout
+# source=judge outcome=marked|failed|disabled|skipped`.
+rb_judge_mark_final_ci_wait() {
+  local rb_fcw_reason=""
+  [ "${RB_MERGE_STATUS:-}" = "checks_not_ready" ] || return 0
+  [ "${PR_CHECKS_WAIT_OUTCOME:-}" = "timeout" ] || return 0
+  case "${PR_CHECKS_LAST_CI_NAME:-none}" in
+    none|"") return 0 ;;
+  esac
+  case "${PR_CHECKS_LAST_CI_STATE:-}" in
+    success|failure|disabled) return 0 ;;
+  esac
+  [[ "${RB_JUDGED_HEAD_SHA:-}" =~ ^[0-9a-f]{40}$ ]] || return 0
+  declare -F _pr_judge_merge_pending_mark >/dev/null 2>&1 || return 0
+  [ "${RB_JUDGE_MERGE_PENDING_MARKED:-false}" = "true" ] && return 0
+  # Only a branch of REPOSITORY can get a dispatched final CI: the judge sets
+  # PR_FINAL_CI_HEAD_REF_FALLBACK only for such a head. A fork head, an
+  # unread PR, or a refused dispatch (handled by the wait's base update; a
+  # failed update must stay visible) would otherwise be parked by the mark,
+  # with the round cap kept from escalating it.
+  [ -n "${PR_FINAL_CI_HEAD_REF_FALLBACK:-}" ] || return 0
+  case "${PR_FINAL_CI_OUTCOME:-}:${PR_FINAL_CI_REASON:-}" in
+    dispatch_failed:fork_head|dispatch_failed:dispatch_refused) return 0 ;;
+    dispatch_failed:*) rb_fcw_reason="final_ci_dispatch_failed" ;;
+    deferred:ci_wiring_behind) rb_fcw_reason="final_ci_wiring_behind" ;;
+    deferred:release_gate_active) rb_fcw_reason="final_ci_release_gate" ;;
+    *) rb_fcw_reason="checks_wait_timeout" ;;
+  esac
+  RB_JUDGE_MERGE_PENDING_MARKED="true"
+  PR_JUDGE_MERGE_PENDING_OUTCOME=""
+  PR_CHECKS_REPOSITORY="${REPOSITORY}" _pr_judge_merge_pending_mark "${PR_NUMBER}" "${RB_JUDGED_HEAD_SHA}" "${1:-}" "${PR_BASE_FRESHNESS_BASE_SHA:-}" final_ci || true
+  echo "RB_JUDGE_MERGE_WAIT pr=${PR_NUMBER} head=${RB_JUDGED_HEAD_SHA} reason=${rb_fcw_reason} source=judge outcome=${PR_JUDGE_MERGE_PENDING_OUTCOME:-unknown}"
+  return 0
+}
+
+# `rb_judge_head_ref_fallback <pr json>`: prints `.head.ref` of the judge's
+# own PR read only when the head is a branch of REPOSITORY and the ref passes
+# the same validation _pr_ensure_final_ci applies before a dispatch
+# (`^[A-Za-z0-9._/-]+$`, no `..`, no leading `-`), else nothing. A branch
+# that check rejects (e.g. `fix/a+b`) can never get a dispatched final CI, so
+# it must not get the final-CI wait mark either: the mark would keep the
+# round cap from escalating the PR. The judge stores it in
+# PR_FINAL_CI_HEAD_REF_FALLBACK (a plain shell global, not exported), which
+# _pr_ensure_final_ci uses only when its own PR read fails twice (issue
+# #11092). No API call.
+rb_judge_head_ref_fallback() {
+  local rb_hrf_ref=""
+  [ -n "${REPOSITORY:-}" ] || return 0
+  rb_hrf_ref="$(printf '%s' "${1:-}" | jq -r --arg repo "${REPOSITORY}" '
+    if type == "object" and ((.head.repo.full_name // "") == $repo) and ((.head.ref // null) | type) == "string"
+    then .head.ref else "" end' 2>/dev/null | head -n1 || true)"
+  if [[ "${rb_hrf_ref}" =~ ^[A-Za-z0-9._/-]+$ ]] && [[ "${rb_hrf_ref}" != *..* ]] && [[ "${rb_hrf_ref}" != -* ]]; then
+    printf '%s\n' "${rb_hrf_ref}"
+  fi
+  return 0
+}
+# END rb-judge final-CI wait mark (#11092)
+
 case "${RB_ACTION}" in
   merge)
     echo "Judge says merge PR #${PR_NUMBER} as-is."
@@ -3989,6 +4874,14 @@ case "${RB_ACTION}" in
       fi
     done
 
+    # Issue #11092: the head ref from this PR read, for _pr_ensure_final_ci
+    # when its own PR read fails (no extra call).
+    # shellcheck disable=SC2034  # read by _pr_ensure_final_ci (scripts/pr_checks_lib.sh)
+    PR_FINAL_CI_HEAD_REF_FALLBACK="$(rb_judge_head_ref_fallback "${_pr_json:-}")"
+    # Classify a final-CI wait mark only from this run's dispatch result.
+    PR_FINAL_CI_OUTCOME=""
+    PR_FINAL_CI_REASON=""
+
     if [ "${PR_STATE}" = "open" ] && [ "${PR_MERGEABLE}" = "true" ]; then
       if [ "${ENABLE_AUTO_MERGE}" = "true" ]; then
         # NOTE: gh pr merge is intentionally NOT wrapped with gh_retry.
@@ -4024,6 +4917,9 @@ case "${RB_ACTION}" in
           echo "::warning::Review-blocked judge: required check-runs on ${RB_JUDGED_HEAD_SHA:0:7} are ${PR_CHECKS_WAIT_OUTCOME:-unknown}; not enabling auto-merge and withholding ai:ready-to-merge."
           RB_MERGE_STATUS="checks_not_ready"
           [ "${PR_CHECKS_WAIT_OUTCOME:-}" = "failed" ] && RB_MERGE_STATUS="checks_failed"
+          # #11092: a timed-out wait with CI not green leaves a head-bound
+          # final-CI wait mark, so the sweep dispatches final CI, not the judge.
+          rb_judge_mark_final_ci_wait merge || true
           # #10063: a red required check goes to the final-CI repair or a hand-over.
           rb_judge_route_red_checks merge || true
         elif ! rb_judge_merge_open_guard; then
@@ -4134,6 +5030,10 @@ case "${RB_ACTION}" in
     ;;
 
   fix)
+    if [ "${IS_FINAL}" = "true" ] && [ "${RB_FIX_NO_CHANGE_TERMINAL_HOLD:-false}" = "true" ]; then
+      rb_judge_fix_no_change_fail terminal
+      exit 0
+    fi
     if [ "${IS_FINAL}" = "true" ]; then
       echo "Judge returned 'fix' but retries exhausted — treating as merge."
 
@@ -4152,6 +5052,12 @@ case "${RB_ACTION}" in
       # (#9671): `_pr_meta` and `_guard_pr_meta` are unset by now, and this
       # replaces the old `--jq '.state'` read, so it adds no API call.
       _rb_terminal_pr_json="$(gh_retry _safe_gh_jq "repos/${REPOSITORY}/pulls/${PR_NUMBER}" 2>/dev/null || echo '{}')"
+      # Issue #11092: the head ref for _pr_ensure_final_ci's fallback (no call).
+      # shellcheck disable=SC2034  # read by _pr_ensure_final_ci (scripts/pr_checks_lib.sh)
+      PR_FINAL_CI_HEAD_REF_FALLBACK="$(rb_judge_head_ref_fallback "${_rb_terminal_pr_json:-}")"
+      # Classify a final-CI wait mark only from this run's dispatch result.
+      PR_FINAL_CI_OUTCOME=""
+      PR_FINAL_CI_REASON=""
       PR_STATE="$(printf '%s\n' "${_rb_terminal_pr_json}" | jq -r '.state // ""' 2>/dev/null | grep -xE 'open|closed' || echo "")"
       if [ "${PR_STATE}" = "open" ] && [ "${ENABLE_AUTO_MERGE}" = "true" ]; then
         # Best-effort merge — see note above re: gh_retry.
@@ -4177,6 +5083,9 @@ case "${RB_ACTION}" in
           echo "::warning::Review-blocked judge: required check-runs on ${RB_JUDGED_HEAD_SHA:0:7} are ${PR_CHECKS_WAIT_OUTCOME:-unknown}; not enabling the terminal auto-merge and withholding ai:ready-to-merge."
           RB_MERGE_STATUS="checks_not_ready"
           [ "${PR_CHECKS_WAIT_OUTCOME:-}" = "failed" ] && RB_MERGE_STATUS="checks_failed"
+          # #11092: a timed-out wait with CI not green leaves a head-bound
+          # final-CI wait mark, so the sweep dispatches final CI, not the judge.
+          rb_judge_mark_final_ci_wait terminal || true
           # #10063: a red required check goes to the final-CI repair or a hand-over.
           rb_judge_route_red_checks terminal || true
         elif ! rb_judge_merge_open_guard; then
@@ -4277,6 +5186,21 @@ case "${RB_ACTION}" in
     else
       echo "Judge is applying fixes to PR #${PR_NUMBER}..."
 
+      # Issue #10738: a fix pass that changes nothing (with blocking items
+      # left) runs again up to RB_JUDGE_FIX_NO_CHANGE_RETRIES times in this
+      # run; the loop body keeps its original indentation.
+      rb_fix_pass_no=0
+      RB_FIX_NO_CHANGE_TARGETS_FILE="${RUNTIME_DIR}/rb_fix_no_change_targets.txt"
+      # Untracked files before the first pass; a retry drops any the pass adds.
+      RB_FIX_UNTRACKED_BASELINE_FILE="${RUNTIME_DIR}/rb_fix_untracked_baseline.txt"
+      git ls-files --others --exclude-standard -z > "${RB_FIX_UNTRACKED_BASELINE_FILE}" 2>/dev/null \
+        || RB_FIX_UNTRACKED_BASELINE_FILE=""
+      # Tracked edits before the first pass; a retry refuses to build on new ones.
+      RB_FIX_TRACKED_BASELINE_FILE="${RUNTIME_DIR}/rb_fix_tracked_baseline.diff"
+      git diff --no-ext-diff --no-color --binary HEAD "${RB_FIX_TRACKED_DIFF_PATHSPEC[@]}" > "${RB_FIX_TRACKED_BASELINE_FILE}" 2>/dev/null \
+        || RB_FIX_TRACKED_BASELINE_FILE=""
+      rb_fix_untracked_dropped=false
+      while :; do
       # Re-run the judge in editing mode on the PR branch
       RB_FIX_PROMPT="${RUNTIME_DIR}/rb_fix_prompt.txt"
       RB_FIX_OUTPUT="${RUNTIME_DIR}/rb_fix_output.txt"
@@ -4294,6 +5218,17 @@ case "${RB_ACTION}" in
         echo "After applying fixes, output the same JSON with action='fix' and"
         echo "fix_description describing what you changed."
         echo
+        if [ "${rb_fix_pass_no}" -gt 0 ]; then
+          echo "=== PREVIOUS FIX PASS MADE NO CHANGES ==="
+          rb_fix_dropped_note=""
+          [ "${rb_fix_untracked_dropped}" != "true" ] || rb_fix_dropped_note=" (new files it created were removed: a judge fix never commits new files)"
+          echo "The previous fix pass in this run made no committable change${rb_fix_dropped_note}, so the blocking issues below are still present."
+          echo "Edit existing tracked files."
+          echo "Fix each of them now with a concrete file edit; do not finish without a successful write."
+          rb_judge_fix_no_change_targets > "${RB_FIX_NO_CHANGE_TARGETS_FILE}" 2>/dev/null || : > "${RB_FIX_NO_CHANGE_TARGETS_FILE}"
+          emit_review_rb_untrusted_file "REMAINING BLOCKING ISSUES" "${RB_FIX_NO_CHANGE_TARGETS_FILE}" 8000
+          echo
+        fi
         # Edit-discipline guidance is scoped to THIS step (the fix
         # step is an OpenCode writer in review_untrusted_sandbox.sh and is
         # expected to write files). The read-only judge step intentionally
@@ -4354,6 +5289,13 @@ __EDIT_DISCIPLINE__
       if [ "${rb_fix_claude_rc}" -eq 80 ]; then
         # Claude capacity wait (issue #7370): no OpenCode fallback, no commit.
         echo "AI_ENGINE_CAPACITY_WAIT role=RB_JUDGE outcome=deferred" >&2
+        if [ "${rb_fix_pass_no:-0}" -gt 0 ]; then
+          # Issue #10738: an earlier pass of this run already changed nothing
+          # while blocking items remain; record that round (marker, failing
+          # head gate) before the capacity deferral, so it spends the budget.
+          echo "::warning::The judge fix retry pass hit a Claude capacity wait; recording the no-change round."
+          rb_judge_fix_no_change_fail fix_pass
+        fi
         if [ -n "${GITHUB_ENV:-}" ]; then echo "AUTOFIX_FAILURE_REASON=claude_capacity" >> "${GITHUB_ENV}" || true; fi
         exit 1
       fi
@@ -4418,7 +5360,16 @@ __EDIT_DISCIPLINE__
       rm -f "${RB_FIX_STDERR}" "${rb_fix_stall_status_file}"
 
       # Check for changes and commit
-      if [ "${rb_fix_rc}" -ne 0 ] || [ "${RB_SANDBOX_TRANSFER_FAILED:-false}" = "true" ]; then
+      if [ "${rb_fix_pass_no:-0}" -gt 0 ] && { [ "${rb_fix_rc}" -ne 0 ] || [ "${RB_SANDBOX_TRANSFER_FAILED:-false}" = "true" ] \
+        || codex_stall_guard_kill_detected "${rb_fix_rc}" "${rb_fix_stall_state}"; }; then
+        # Issue #10738: an earlier pass of this run already changed nothing
+        # while blocking items remain, so a failed, untransferred or stalled
+        # retry pass records that confirmed no-change round (marker, failing
+        # head gate, judge_action=fix_failed) instead of the plain skip, which
+        # would never spend MAX_REVIEW_BLOCKED_RETRIES.
+        echo "::warning::The judge fix retry pass failed (rc=${rb_fix_rc} transfer_failed=${RB_SANDBOX_TRANSFER_FAILED:-false} stall=${rb_fix_stall_state:-none}); recording the no-change round."
+        rb_judge_fix_no_change_fail fix_pass
+      elif [ "${rb_fix_rc}" -ne 0 ] || [ "${RB_SANDBOX_TRANSFER_FAILED:-false}" = "true" ]; then
         echo "::error::Refusing [judge-fix] commit/push after failed isolated fix (rc=${rb_fix_rc} transfer_failed=${RB_SANDBOX_TRANSFER_FAILED:-false})."
         echo "judge_action=skip" >> "$GITHUB_OUTPUT"
         if [ "${rb_fix_isolation_deferred}" = true ]; then
@@ -4474,6 +5425,17 @@ __EDIT_DISCIPLINE__
             # class as PRs #917/#931 and as the binance-blessings PR #255
             # incident fixed in scripts/review_conflict_resolve.sh.
             # Mirrors the guard in scripts/review_commit_changes.sh.
+            # Issue #10738: keep a copy while an in-run retry pass may follow.
+            if [ "${rb_fix_pass_no:-0}" -lt "$(rb_judge_fix_no_change_retries 2>/dev/null)" ]; then
+              RB_FIX_CLEANUP_BACKUP_DIR="${RUNTIME_DIR}/rb_fix_cleanup_backup"
+              rm -rf -- "${RB_FIX_CLEANUP_BACKUP_DIR}"
+              RB_FIX_CLEANUP_BACKUP_FAILED="false"
+              if ! mkdir -p -- "${RB_FIX_CLEANUP_BACKUP_DIR}"; then
+                echo "::warning::Could not create the cleanup backup directory; a fix retry pass would lack the staged context files."
+                RB_FIX_CLEANUP_BACKUP_DIR=""
+                RB_FIX_CLEANUP_BACKUP_FAILED="true"
+              fi
+            fi
             for _rb_cleanup_artifact in \
               pre_assembled_static.txt unattended_system_instructions.md ai_pipeline.md agents.md probably_unnecessary_but_read_if_stuck.md \
               scripts/git_ref_health_check.sh scripts/generate_symbol_diff_summary.py scripts/label_helpers.sh scripts/codex_model_catalog.json \
@@ -4486,6 +5448,13 @@ __EDIT_DISCIPLINE__
                   git restore --source=HEAD --worktree -- "${_rb_cleanup_artifact}"
                 fi
                 continue
+              fi
+              # Issue #10738: same copy as rb_judge_fix_no_change_backup_artifact,
+              # inlined so this loop stays self-contained.
+              if [ -n "${RB_FIX_CLEANUP_BACKUP_DIR:-}" ] && [ -e "${_rb_cleanup_artifact}" ] \
+                && ! cp -a --parents -- "${_rb_cleanup_artifact}" "${RB_FIX_CLEANUP_BACKUP_DIR}/" 2>/dev/null; then
+                echo "::warning::Could not back up staged context file ${_rb_cleanup_artifact} before cleanup."
+                RB_FIX_CLEANUP_BACKUP_FAILED="true"
               fi
               rm -rf -- "${_rb_cleanup_artifact}"
             done
@@ -4540,6 +5509,36 @@ ${RB_FIX_DESC}"
             rb_security_block_hold "${RB_JUDGED_HEAD_SHA}" "${ISSUE_NUMBERS}" fix_no_changes || exit 1
             exit 0
           fi
+          rb_fix_no_change_decision="$(rb_judge_fix_no_change_decide "${rb_fix_pass_no}")"
+          if [ "${rb_fix_no_change_decision}" = "retry_in_run" ]; then
+            rb_fix_pass_no="$((rb_fix_pass_no + 1))"
+            # Restore the cleanup copy first, so a file the pass created inside
+            # a backed-up artifact (e.g. ai-memory/) is seen by the drop below.
+            if ! rb_judge_fix_no_change_restore_cleanup; then
+              rb_judge_fix_no_change_fail fix_pass
+              break
+            fi
+            if ! rb_judge_fix_no_change_drop_new_untracked "${RB_FIX_UNTRACKED_BASELINE_FILE:-}"; then
+              echo "::warning::Could not drop the untracked files of the previous fix pass; recording the no-change round instead of retrying."
+              rb_judge_fix_no_change_fail fix_pass
+              break
+            fi
+            rb_fix_untracked_dropped=false
+            [ "${RB_FIX_NO_CHANGE_DROPPED_COUNT:-0}" = "0" ] || rb_fix_untracked_dropped=true
+            if ! rb_judge_fix_no_change_tracked_unchanged "${RB_FIX_TRACKED_BASELINE_FILE:-}"; then
+              echo "::warning::The previous fix pass left uncommittable tracked edits; recording the no-change round instead of retrying."
+              rb_judge_fix_no_change_fail fix_pass
+              break
+            fi
+            rb_judge_fix_no_change_retry_log "${rb_fix_pass_no}"
+            continue
+          elif [ "${rb_fix_no_change_decision}" = "fail" ]; then
+            rb_judge_fix_no_change_fail fix_pass
+            break
+          fi
+          # No retry follows a merge decision: drop the cleanup copy (#10738).
+          [ -z "${RB_FIX_CLEANUP_BACKUP_DIR:-}" ] || rm -rf -- "${RB_FIX_CLEANUP_BACKUP_DIR}"
+          RB_FIX_CLEANUP_BACKUP_DIR=""
           echo "Judge staged no effective changes. Treating as merge."
           if [ "${RB_JUDGE_COMMENTS_INCOMPLETE:-false}" = "true" ] && [ "${PR_ALREADY_MERGED:-false}" != "true" ]; then
             rb_judge_comments_incomplete_defer_merge "fix_no_changes"
@@ -4567,6 +5566,16 @@ ${RB_FIX_DESC}"
           rb_security_block_hold "${RB_JUDGED_HEAD_SHA}" "${ISSUE_NUMBERS}" fix_no_changes || exit 1
           exit 0
         fi
+        rb_fix_no_change_decision="$(rb_judge_fix_no_change_decide "${rb_fix_pass_no}")"
+        if [ "${rb_fix_no_change_decision}" = "retry_in_run" ]; then
+          rb_fix_pass_no="$((rb_fix_pass_no + 1))"
+          rb_fix_untracked_dropped=false
+          rb_judge_fix_no_change_retry_log "${rb_fix_pass_no}"
+          continue
+        elif [ "${rb_fix_no_change_decision}" = "fail" ]; then
+          rb_judge_fix_no_change_fail fix_pass
+          break
+        fi
         echo "Judge produced no file changes. Treating as merge."
         if [ "${RB_JUDGE_COMMENTS_INCOMPLETE:-false}" = "true" ] && [ "${PR_ALREADY_MERGED:-false}" != "true" ]; then
           rb_judge_comments_incomplete_defer_merge "fix_no_changes"
@@ -4589,6 +5598,8 @@ ${RB_FIX_DESC}"
         echo "judge_action=merge" >> "$GITHUB_OUTPUT"
         echo "judge_merge_status=ready_to_merge" >> "$GITHUB_OUTPUT"
       fi
+      break
+      done
     fi
     ;;
 
@@ -4790,7 +5801,7 @@ Leaving the PR's linked issues in ai:review-blocked. The workflow's review-block
                 RB_MERGE_STATUS="checks_failed"
                 rb_judge_route_red_checks merge_with_followup || true
                 case "${RB_MERGE_STATUS}" in
-                  final_ci_repair_requested|final_ci_handover|final_ci_handover_posted) _rb_mwf_red_status="${RB_MERGE_STATUS}" ;;
+                  final_ci_repair_requested|final_ci_handover|final_ci_handover_posted|base_synced) _rb_mwf_red_status="${RB_MERGE_STATUS}" ;;
                 esac
               fi
               if [ -n "${_rb_mwf_red_status}" ]; then

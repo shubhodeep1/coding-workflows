@@ -19,9 +19,13 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from agents_doc import fragment_or_agents_text  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 LIB = ROOT / "scripts" / "pr_checks_lib.sh"
@@ -536,7 +540,7 @@ def test_merge_train_resume_guard_order() -> None:
 
 
 def test_skip_log_key_is_documented() -> None:
-	fragment = (ROOT / "agents.d" / "10049-merge-open-pr-guard.md").read_text(encoding="utf-8")
+	fragment = fragment_or_agents_text(ROOT / "agents.d" / "10049-merge-open-pr-guard.md")
 	assert "LOG_PREFIX.name=AUTOFIX_MERGE_SKIPPED" in fragment
 
 

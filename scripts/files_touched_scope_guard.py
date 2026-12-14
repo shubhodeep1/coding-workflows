@@ -76,6 +76,17 @@ Inputs:
                           adds, renames or deletes an inventoried path, the
                           body also lists docs/INVENTORY.md and the record
                           has inventory_companion: true (#10064).
+                          With --decision-grant-comments-file (#10735), a
+                          plan held only by files outside files_touched
+                          approves with reason decision_scope_grant when
+                          trusted ai:decision-scope-grant:v1 markers cover
+                          every such file; the record then has
+                          pipeline_grant_body: true and decision_scope_grant.
+  --decision-scope-grant-markers --decisions-file PATH --issue-meta-file PATH
+                          --issue-number NUMBER [--render-file PATH]
+                          Print {"markers": [...], "grants": [...]} for the
+                          decisions whose chosen options allow files outside
+                          files_touched (#10735); always exits 0.
                           With --issue-meta-file, a plan whose Files section
                           lists an exact file outside the issue's
                           files_touched list holds with reason
@@ -134,6 +145,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import base64
 import fnmatch
 from functools import lru_cache
 import json
@@ -1298,18 +1310,13 @@ def _plan_inventory_class(path: str) -> bool:
 	return candidate.as_posix() in _PLAN_INVENTORY_EXACT_PATHS
 
 
-def plan_inventory_trigger_paths(plan_text: str, plan_paths: list[str]) -> list[str]:
-	"""Inventoried plan paths the plan adds, renames or deletes (#10064).
+def _plan_files_worded_paths(plan_text: str, candidates: list[str], word_re: re.Pattern) -> set[str]:
+	"""Paths named on a Files-section line that names a candidate and whose wording matches ``word_re``.
 
-	A path from ``plan_paths`` (extract_plan_file_paths) in an inventory class
-	triggers when it is missing from the planning checkout (an add or a rename
-	target) or when a Files-section line naming it says delete, remove, rename
-	or move outside its path tokens (a delete or a rename source). Order is the
-	plan's; no duplicates.
+	Shared by plan_inventory_trigger_paths (#10064) and the decision scope
+	grant's destructive-change stop (#10735). The wording is read outside the
+	line's path tokens, and planner metadata lines are skipped.
 	"""
-	candidates = [path for path in plan_paths if _plan_inventory_class(path)]
-	if not candidates:
-		return []
 	worded: set[str] = set()
 	section = _plan_files_section(plan_text or "") or ""
 	inventory_skip_indent: int | None = None
@@ -1345,8 +1352,24 @@ def plan_inventory_trigger_paths(plan_text: str, plan_paths: list[str]) -> list[
 		if bullet and _plan_grant_path(bullet.group(1)):
 			prose = prose.replace(bullet.group(1), " ", 1)
 		prose = _PLAN_PATH_TOKEN_RE.sub(" ", prose)
-		if _PLAN_INVENTORY_CHANGE_RE.search(prose):
+		if word_re.search(prose):
 			worded.update(named)
+	return worded
+
+
+def plan_inventory_trigger_paths(plan_text: str, plan_paths: list[str]) -> list[str]:
+	"""Inventoried plan paths the plan adds, renames or deletes (#10064).
+
+	A path from ``plan_paths`` (extract_plan_file_paths) in an inventory class
+	triggers when it is missing from the planning checkout (an add or a rename
+	target) or when a Files-section line naming it says delete, remove, rename
+	or move outside its path tokens (a delete or a rename source). Order is the
+	plan's; no duplicates.
+	"""
+	candidates = [path for path in plan_paths if _plan_inventory_class(path)]
+	if not candidates:
+		return []
+	worded = _plan_files_worded_paths(plan_text, candidates, _PLAN_INVENTORY_CHANGE_RE)
 	triggers: list[str] = []
 	for path in candidates:
 		if path in triggers:
@@ -1356,12 +1379,29 @@ def plan_inventory_trigger_paths(plan_text: str, plan_paths: list[str]) -> list[
 	return triggers
 
 
-def build_pipeline_plan_grant_body(body: str, plan_paths: list[str], *, inventory_companion: bool = False) -> str:
+def build_pipeline_plan_grant_body(body: str, plan_paths: list[str], *, inventory_companion: bool = False,
+	decision_scope_ids: list[str] | None = None) -> str:
 	"""Issue body with a canonical files_touched block appended after a rule.
 
 	With ``inventory_companion``, docs/INVENTORY.md is listed after the plan's
 	paths (unless the plan lists it) and the sentence says why (#10064).
+
+	With ``decision_scope_ids`` (#10735, a decision scope grant), the block
+	lists exactly ``plan_paths`` (the issue's existing entries plus the paths
+	the recorded clarify decisions allowed): no companions, no inventory
+	entry, and the sentence names the decisions.
 	"""
+	if decision_scope_ids is not None:
+		ids = ", ".join(decision_scope_ids) or "none"
+		block = [
+			"",
+			"---",
+			("**Decision scope grant.** The pipeline added the files that recorded clarify decision(s) "
+				f"{ids} allowed to this `files_touched` list. Implementation is limited to these paths."),
+			PIPELINE_PLAN_GRANT_MARKER,
+			"files_touched:",
+		] + ["  - " + entry for entry in plan_paths]
+		return (body or "").rstrip("\n") + "\n" + "\n".join(block) + "\n"
 	add_inventory = inventory_companion and PIPELINE_PLAN_GRANT_INVENTORY_PATH not in plan_paths
 	entries = list(plan_paths) + ([PIPELINE_PLAN_GRANT_INVENTORY_PATH] if add_inventory else []) \
 		+ [c for c in PIPELINE_PLAN_GRANT_COMPANIONS if c not in plan_paths]
@@ -1450,6 +1490,278 @@ def plan_files_outside_files_touched(plan_text: str, issue_body: str, labels: ob
 			allow_auto_heal_companions=companions)]
 
 
+# Decision scope grant (#10735). A plan held only because it lists files
+# outside files_touched is approved when the pipeline's own recorded clarify
+# decision (clarify-respond, `decision=AD-<k>`) or a trusted human /answer
+# (`decision=Q<n>`) already allowed exactly those files. The grant is a
+# `<!-- ai:decision-scope-grant:v1 issue=<n> decision=<id> paths=<base64 JSON list> -->`
+# line in a trusted comment written after the issue was opened; the gate then
+# appends the paths to files_touched through the pipeline plan-grant block.
+# Protected paths (automation paths and db/contracts/), a delete or remove on
+# a covered path, a heal-route issue and a body that already carries a
+# pipeline plan-grant block still hold (decision D7 of
+# docs/plans/issue-pr-audit-act-and-operator-steps-plan.md, as amended).
+DECISION_SCOPE_GRANT_MARKER_PREFIX = "<!-- ai:decision-scope-grant:v1 "
+_DECISION_SCOPE_GRANT_RE = re.compile(
+	r"<!-- ai:decision-scope-grant:v1 issue=([1-9][0-9]{0,9}) decision=(\S{1,32}) paths=([A-Za-z0-9+/=]{1,8000}) -->")
+_DECISION_SCOPE_GRANT_ID_RE = re.compile(r"(?:AD-|Q)[1-9][0-9]{0,5}")
+DECISION_SCOPE_GRANT_MAX_PATHS = 20
+DECISION_SCOPE_GRANT_REASON = "decision_scope_grant"
+# A grant line counts only in a comment whose first line is one of these, so
+# model-written answer text in a pipeline-authored /answer comment cannot
+# carry a grant: the auto-decisions comment escapes `<` in every entry, and
+# the /answer note comment is written by plan.yml from fixed text.
+DECISION_SCOPE_GRANT_AUTO_DECISIONS_HEAD = "<!-- ai:auto-decisions:v1 -->"
+DECISION_SCOPE_GRANT_ANSWER_HEAD = "<!-- ai:decision-scope-grant-note:v1 -->"
+_DECISION_SCOPE_GRANT_HEADS = (DECISION_SCOPE_GRANT_AUTO_DECISIONS_HEAD, DECISION_SCOPE_GRANT_ANSWER_HEAD)
+# The delete/remove forms _PLAN_INVENTORY_CHANGE_RE reads (no rename/move).
+_PLAN_DESTRUCTIVE_WORD_RE = re.compile(r"\b(delete[sd]?|deleting|deletion|remove[sd]?|removing|removal)\b", re.IGNORECASE)
+# Exclusion wording outside backticks ("`x.py` stays untouched", "do not
+# change"): such an option grants no path at all (fail closed, #10735).
+_DECISION_SCOPE_EXCLUDE_RE = re.compile(
+	r"\b(not|no|never|nor|without|untouched|unchanged|exclud(?:e|es|ed|ing)|except|leave|leaves|keep|keeps|"
+	r"stay|stays|avoid|avoids)\b|n't\b", re.IGNORECASE)
+_DECISION_SCOPE_PICK_RE = re.compile(r"[A-Z](?:\+[A-Z])*")
+
+
+def decision_scope_grant_enabled() -> bool:
+	"""PLAN_DECISION_SCOPE_GRANT_ENABLED: unset or empty is on; false/0/no/off (any case) is off."""
+	return (os.environ.get("PLAN_DECISION_SCOPE_GRANT_ENABLED") or "").strip().lower() not in {"false", "0", "no", "off"}
+
+
+def decision_scope_grant_path_ok(path: object) -> bool:
+	"""True only for an exact, non-protected repo-relative file path."""
+	if not isinstance(path, str) or not path or len(path) > 512:
+		return False
+	if path.startswith("/") or path.endswith("/") or ".." in path.split("/") or any(c in path for c in _GLOB_CHARS):
+		return False
+	if _plan_grant_path(path) != path:
+		return False
+	if is_automation_path(path) or path.lower().startswith("db/contracts/"):
+		return False
+	return True
+
+
+def decision_scope_grant_paths(option_texts: list[str], issue_body: str, issue_number: object) -> list[str]:
+	"""Exact files outside files_touched that the chosen options' text names.
+
+	Only backticked spans and protected-path tokens are read, as in
+	extract_plan_file_paths. An issue without a files_touched list, or more
+	than DECISION_SCOPE_GRANT_MAX_PATHS qualifying paths, gives [] (all or
+	nothing). An option whose text outside backticks has exclusion wording
+	(_DECISION_SCOPE_EXCLUDE_RE) contributes no path.
+	"""
+	allowlist = normalize_allowlist(extract_files_touched(issue_body or "") or [])
+	if not allowlist:
+		return []
+	paths: list[str] = []
+	for text in option_texts:
+		if not isinstance(text, str):
+			continue
+		if _DECISION_SCOPE_EXCLUDE_RE.search(_PLAN_GRANT_BACKTICK_RE.sub(" ", text)):
+			continue
+		raws = _PLAN_GRANT_BACKTICK_RE.findall(text)
+		raws.extend(match.group(1) for match in _PLAN_PATH_TOKEN_RE.finditer(text))
+		for raw in raws:
+			path = _plan_grant_path(raw)
+			if not path or path in paths or not decision_scope_grant_path_ok(path):
+				continue
+			if path_in_scope(path, allowlist, allow_lockfiles=False, own_fragment_issue=issue_number):
+				continue
+			paths.append(path)
+	if len(paths) > DECISION_SCOPE_GRANT_MAX_PATHS:
+		return []
+	return paths
+
+
+def build_decision_scope_grant_marker(issue_number: object, decision_id: str, paths: list[str]) -> str:
+	encoded = base64.b64encode(json.dumps(list(paths), separators=(",", ":")).encode("utf-8")).decode("ascii")
+	return f"{DECISION_SCOPE_GRANT_MARKER_PREFIX}issue={issue_number} decision={decision_id} paths={encoded} -->"
+
+
+def build_decision_scope_grant_markers(decisions: object, render: object, issue_meta: object,
+	issue_number: object) -> dict:
+	"""Markers for the decisions whose chosen options allow files outside files_touched.
+
+	``decisions`` is auto_decisions.py `parse`/`from-answers` output; option
+	text comes only from each decision's ``picked`` list, never from the
+	question, the rationale or the alternatives. With ``render`` (the
+	`render` output), each id is the new `AD-<k>` for that question; without
+	it (a trusted human /answer) the id is the question id `Q<n>`.
+	"""
+	number = str(issue_number or "").strip()
+	if not re.fullmatch(r"[1-9][0-9]{0,9}", number):
+		raise ValueError("issue number")
+	if not isinstance(issue_meta, dict):
+		raise ValueError("issue metadata")
+	if issue_meta.get("number") is not None and str(issue_meta.get("number")) != number:
+		raise ValueError("issue metadata is for another issue")
+	items = decisions.get("decisions") if isinstance(decisions, dict) else None
+	if not isinstance(items, list):
+		raise ValueError("decisions")
+	ad_by_qid: dict[str, str] = {}
+	if render is not None:
+		entries = render.get("new_entries") if isinstance(render, dict) else None
+		for entry in entries if isinstance(entries, list) else []:
+			if isinstance(entry, dict) and isinstance(entry.get("qid"), str) and isinstance(entry.get("ad"), str):
+				ad_by_qid.setdefault(entry["qid"], entry["ad"])
+	body = issue_meta.get("body") if isinstance(issue_meta.get("body"), str) else ""
+	markers: list[str] = []
+	grants: list[dict] = []
+	for decision in items:
+		if not isinstance(decision, dict):
+			continue
+		qid = decision.get("qid")
+		pick = decision.get("pick")
+		if not isinstance(qid, str) or not isinstance(pick, str) or not _DECISION_SCOPE_PICK_RE.fullmatch(pick):
+			continue
+		decision_id = ad_by_qid.get(qid, "") if render is not None else qid
+		if not _DECISION_SCOPE_GRANT_ID_RE.fullmatch(decision_id or ""):
+			continue
+		letters = set(pick.split("+"))
+		picked = decision.get("picked")
+		texts = [option.get("text") for option in (picked if isinstance(picked, list) else [])
+			if isinstance(option, dict) and option.get("letter") in letters and isinstance(option.get("text"), str)]
+		paths = decision_scope_grant_paths(texts, body, number)
+		if not paths:
+			continue
+		markers.append(build_decision_scope_grant_marker(number, decision_id, paths))
+		grants.append({"decision": decision_id, "paths": paths})
+	return {"markers": markers, "grants": grants}
+
+
+def _decision_scope_grant_comment_trusted(comment: dict, pipeline_login: str) -> bool:
+	"""The pipeline login or an OWNER/MEMBER/COLLABORATOR; a plain [bot] login is not trusted."""
+	login = _heal_test_only_comment_login(comment)
+	association = comment.get("author_association")
+	association = association.upper() if isinstance(association, str) else ""
+	if isinstance(pipeline_login, str) and pipeline_login and LOGIN_RE.fullmatch(pipeline_login) \
+			and login == pipeline_login:
+		return True
+	return association in TRUSTED_AUTHOR_ASSOCIATIONS
+
+
+def _decision_scope_grant_decode(encoded: str) -> list[str] | None:
+	try:
+		paths = json.loads(base64.b64decode(encoded, validate=True).decode("utf-8"))
+	except (ValueError, UnicodeDecodeError):
+		return None
+	if not isinstance(paths, list) or not 1 <= len(paths) <= DECISION_SCOPE_GRANT_MAX_PATHS:
+		return None
+	if not all(decision_scope_grant_path_ok(path) for path in paths):
+		return None
+	return list(dict.fromkeys(paths))
+
+
+def collect_decision_scope_grants(comments: object, issue_number: object, issue_created_at: object,
+	pipeline_login: str) -> list[dict]:
+	"""Valid grants for this issue, in comment order: [{"decision", "paths"}].
+
+	A grant counts only when its comment author is trusted, the comment was
+	created after the issue, its first line is a known grant head, its
+	``issue=`` is this issue, its ``decision=`` is `AD-<k>` or `Q<n>`, and its
+	paths decode to 1..20 exact, non-protected files. Any failed check
+	ignores that grant as a whole. A list of page lists is flattened.
+	"""
+	number = str(issue_number or "").strip()
+	if not re.fullmatch(r"[1-9][0-9]{0,9}", number) or not isinstance(issue_created_at, str) or not issue_created_at:
+		return []
+	flat: list = []
+	for item in comments if isinstance(comments, list) else []:
+		if isinstance(item, list):
+			flat.extend(item)
+		else:
+			flat.append(item)
+	grants: list[dict] = []
+	for comment in flat:
+		if not isinstance(comment, dict) or not _decision_scope_grant_comment_trusted(comment, pipeline_login):
+			continue
+		created = _heal_test_only_created(comment)
+		if not created or created <= issue_created_at:
+			continue
+		body = comment.get("body")
+		if not isinstance(body, str):
+			continue
+		lines = [line.strip() for line in body.replace("\r", "").split("\n")]
+		if not lines or lines[0] not in _DECISION_SCOPE_GRANT_HEADS:
+			continue
+		for line in lines[1:]:
+			match = _DECISION_SCOPE_GRANT_RE.fullmatch(line)
+			if not match or match.group(1) != number or not _DECISION_SCOPE_GRANT_ID_RE.fullmatch(match.group(2)):
+				continue
+			paths = _decision_scope_grant_decode(match.group(3))
+			if paths:
+				grants.append({"decision": match.group(2), "paths": paths})
+	return grants
+
+
+def _read_comment_list(path: str) -> list:
+	"""A comments JSON file: one array, or concatenated page arrays (a paginated listing)."""
+	text = _read_text_file(path)
+	try:
+		value = json.loads(text)
+		return value if isinstance(value, list) else []
+	except ValueError:
+		pass
+	decoder = json.JSONDecoder()
+	items: list = []
+	index = 0
+	while True:
+		while index < len(text) and text[index].isspace():
+			index += 1
+		if index >= len(text):
+			return items
+		try:
+			value, index = decoder.raw_decode(text, index)
+		except ValueError:
+			# Unreadable comments give no grants (the plan holds).
+			return []
+		if isinstance(value, list):
+			items.extend(value)
+
+
+def _body_has_pipeline_plan_grant_marker(body: str) -> bool:
+	lines = (body or "").splitlines()
+	fenced = _files_touched_fence_mask(lines)
+	return any(not fenced[idx] and line.strip() == PIPELINE_PLAN_GRANT_MARKER for idx, line in enumerate(lines))
+
+
+def _decision_scope_grant_check(plan_text: str, issue_meta: dict, outside: list[str], issue_number: object,
+	pipeline_login: str, comments_file: str) -> tuple[str, list[str]]:
+	"""("", ids) when trusted grants cover every outside path, else (hold token, []).
+
+	Without ``comments_file`` the caller did not opt in: ("", []), so the hold
+	record stays exactly as before.
+	"""
+	if not comments_file:
+		return "", []
+	if not decision_scope_grant_enabled():
+		return "disabled", []
+	body = issue_meta.get("body") or ""
+	if _issue_on_heal_route(body, issue_meta.get("labels")):
+		return "heal_route", []
+	if any(isinstance(path, str) and (is_automation_path(path) or path.lower().startswith("db/contracts/"))
+			for path in outside):
+		return "protected", []
+	if not all(decision_scope_grant_path_ok(path) for path in outside):
+		return "not_exact", []
+	if _plan_files_worded_paths(plan_text, list(outside), _PLAN_DESTRUCTIVE_WORD_RE).intersection(outside):
+		return "destructive", []
+	if _body_has_pipeline_plan_grant_marker(body):
+		return "existing_plan_grant", []
+	grants = collect_decision_scope_grants(_read_comment_list(comments_file), issue_number,
+		issue_meta.get("created_at"), pipeline_login)
+	if not grants:
+		return "no_grants", []
+	ids: set[str] = set()
+	for path in outside:
+		cover = next((grant["decision"] for grant in grants if path in grant["paths"]), "")
+		if not cover:
+			return "not_covered", []
+		ids.add(cover)
+	return "", sorted(ids)
+
+
 # Re-plan of a hold caused only by non-exact tokens (#8339). A plan whose
 # Files section mentions a placeholder such as `scripts/<helper>` is read as
 # the bare directory `scripts/`, which can never be granted exactly, so the
@@ -1484,7 +1796,7 @@ def _plan_hold_replannable(plan_text: str, protected: list[str], denied: list[st
 
 def run_plan_auto_approval_gate(plan_file: str, flag_value: str, issue_meta_file: str,
 	pipeline_login: str, allow_workflow_edits: str, issue_number: str, origin_repo: str = "",
-	grant_body_out: str = "") -> tuple[dict, int]:
+	grant_body_out: str = "", decision_grant_comments_file: str = "") -> tuple[dict, int]:
 	"""CLI body: returns (decision record, exit code). Errors always hold.
 
 	``origin_repo`` (owner/name) lets a pipeline-authored issue that names a
@@ -1506,8 +1818,20 @@ def run_plan_auto_approval_gate(plan_file: str, flag_value: str, issue_meta_file
 	``path_not_granted``, those paths denied and ``replannable: true``; no
 	grant body is written. On the heal route ``replannable`` stays false
 	(#9387).
+
+	With ``decision_grant_comments_file`` (#10735), a hold caused only by
+	``plan_files_outside_files_touched`` becomes ``approve`` with reason
+	``decision_scope_grant`` when trusted decision scope grants cover every
+	outside path (_decision_scope_grant_check) and no other check holds. The
+	body from build_pipeline_plan_grant_body(..., decision_scope_ids=...) is
+	written to ``grant_body_out``; the record carries ``pipeline_grant_body:
+	true`` and ``decision_scope_grant: {"decisions", "paths"}``. A hold keeps
+	a diagnostic ``decision_scope_grant_hold`` token.
 	"""
 	protected: list[str] = []
+	decision_grant_ids: list[str] = []
+	decision_grant_hold = ""
+	decision_grant_record: dict | None = None
 	grant_proposed = False
 	plan_path_count = 0
 	replannable = False
@@ -1638,6 +1962,10 @@ def run_plan_auto_approval_gate(plan_file: str, flag_value: str, issue_meta_file
 				decision, reason, denied = PLAN_DECISION_HOLD, "identity_unavailable", outside
 			elif outside:
 				decision, reason, denied = PLAN_DECISION_HOLD, PLAN_FILES_TOUCHED_GATE_REASON, outside
+				# #10735: the hold stands until the checks below have run.
+				decision_grant_hold, decision_grant_ids = _decision_scope_grant_check(plan_text, issue_meta,
+					list(outside), issue_number or issue_meta.get("number"), pipeline_login,
+					decision_grant_comments_file)
 			auto_heal_companions = companions_used and decision == PLAN_DECISION_APPROVE
 		# #9387: any other approval of a plan that lists missing extensionless
 		# files holds too; replannable unless the issue is on the heal route.
@@ -1656,6 +1984,31 @@ def run_plan_auto_approval_gate(plan_file: str, flag_value: str, issue_meta_file
 				loaded_meta.get("body") or "", loaded_meta.get("labels"))
 			missing_hold = True
 			auto_heal_companions = False
+		# #10735: a files_touched hold fully covered by trusted decision scope
+		# grants approves through the pipeline plan-grant body, unless a
+		# missing extensionless file (#9387) would hold the plan anyway.
+		if decision_grant_ids and decision == PLAN_DECISION_HOLD and reason == PLAN_FILES_TOUCHED_GATE_REASON \
+				and isinstance(loaded_meta, dict):
+			grant_meta_body = loaded_meta.get("body") or ""
+			existing_entries = extract_files_touched(grant_meta_body) or []
+			covered = [path for path in denied if path not in existing_entries]
+			grant_body = build_pipeline_plan_grant_body(grant_meta_body, list(existing_entries) + covered,
+				decision_scope_ids=decision_grant_ids)
+			if missing_paths:
+				decision_grant_hold = "missing_paths"
+			elif not grant_body_out:
+				decision_grant_hold = "no_body_out"
+			elif plan_files_outside_files_touched(plan_text, grant_body, loaded_meta.get("labels"),
+					issue_number=issue_number or loaded_meta.get("number"),
+					author_login=_issue_meta_author_login(loaded_meta), pipeline_login=pipeline_login):
+				# Self-check: the new block must put every plan file in scope.
+				decision_grant_hold = "not_covered"
+			else:
+				with open(grant_body_out, "w", encoding="utf-8") as handle:
+					handle.write(grant_body)
+				decision, reason, denied = PLAN_DECISION_APPROVE, DECISION_SCOPE_GRANT_REASON, []
+				grant_proposed = True
+				decision_grant_record = {"decisions": ",".join(decision_grant_ids), "paths": len(covered)}
 		if decision == PLAN_DECISION_HOLD and reason == "path_not_granted" and not missing_hold:
 			# The counterfactual approval would be a proposed pipeline plan
 			# grant when the proposal produced this hold, and the real gate
@@ -1676,6 +2029,8 @@ def run_plan_auto_approval_gate(plan_file: str, flag_value: str, issue_meta_file
 		auto_heal_companions = False
 		inventory_added = False
 		inventory_triggers = []
+		decision_grant_record = None
+		decision_grant_hold = ""
 	record = {"decision": decision, "reason": reason, "protected_paths": protected, "denied_paths": denied,
 		"log_paths": plan_gate_log_paths(denied or protected)}
 	if grant_proposed:
@@ -1689,6 +2044,10 @@ def run_plan_auto_approval_gate(plan_file: str, flag_value: str, issue_meta_file
 		record["replannable"] = True
 	if auto_heal_companions:
 		record["auto_heal_companions"] = True
+	if decision_grant_record is not None and decision == PLAN_DECISION_APPROVE:
+		record["decision_scope_grant"] = decision_grant_record
+	elif decision == PLAN_DECISION_HOLD and reason == PLAN_FILES_TOUCHED_GATE_REASON and decision_grant_hold:
+		record["decision_scope_grant_hold"] = decision_grant_hold
 	return record, (EXIT_IN_SCOPE if decision == PLAN_DECISION_APPROVE else EXIT_AUTOMATION_UNGRANTED)
 
 
@@ -2318,7 +2677,23 @@ def main(argv: list[str] | None = None) -> int:
 	parser.add_argument("--lock-file", default="")
 	parser.add_argument("--base-dir", default="")
 	parser.add_argument("--edited-dir", default="")
+	parser.add_argument("--decision-grant-comments-file", default="",
+		help="plan gate: issue comments JSON; trusted decision scope grants can widen files_touched (#10735)")
+	parser.add_argument("--decision-scope-grant-markers", action="store_true",
+		help="#10735: print decision scope grant markers for --decisions-file (and --render-file); always exit 0")
+	parser.add_argument("--decisions-file", default="")
+	parser.add_argument("--render-file", default="")
 	args = parser.parse_args(argv)
+	if args.decision_scope_grant_markers:
+		try:
+			decisions = json.loads(_read_text_file(args.decisions_file))
+			render = json.loads(_read_text_file(args.render_file)) if args.render_file else None
+			issue_meta = json.loads(_read_text_file(args.issue_meta_file))
+			record = build_decision_scope_grant_markers(decisions, render, issue_meta, args.issue_number)
+		except (ValueError, TypeError, KeyError, AttributeError):
+			record = {"markers": [], "grants": [], "error": True}
+		sys.stdout.write(json.dumps(record) + "\n")
+		return 0
 	if args.remediation_no_code_check:
 		# Fail open: a missing body file reads as "" (not a remediation), and
 		# the path list is read only from --staged-file, never from stdin.
@@ -2352,7 +2727,7 @@ def main(argv: list[str] | None = None) -> int:
 	if args.plan_auto_approval_gate:
 		record, code = run_plan_auto_approval_gate(args.plan_file, args.flag_enabled, args.issue_meta_file,
 			args.pipeline_login, args.allow_workflow_edits, args.issue_number, args.origin_repo,
-			args.pipeline_grant_body_out)
+			args.pipeline_grant_body_out, args.decision_grant_comments_file)
 		sys.stdout.write(json.dumps(record) + "\n")
 		return code
 	if args.emit_automation_grant:

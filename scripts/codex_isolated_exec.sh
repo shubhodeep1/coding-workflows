@@ -46,6 +46,7 @@
 #                              --claude-settings FILE --claude-guard-hook FILE
 #                              --claude-instructions FILE [--claude-home DIR]
 #                              [--hide-claude-md] [--claude-web-search]
+#                              [--claude-web-fetch]
 #                              [--workdir DIR]
 #                              [--include PATH]... -- CLAUDE_ARGS...
 #       The Claude engine (scripts/ai_engine.sh claude_run): runs
@@ -62,6 +63,13 @@
 #       --claude-web-search starts the broker with --allow-web-search, so the
 #       provider's web search tool (the CLI's WebSearch) passes the relay;
 #       the container keeps --network none either way.
+#       --claude-web-fetch (Refs #10805, P2) starts the web-broker of
+#       dependency_registry_proxy.py through web_egress_launch.sh on
+#       ${root}/socket/web.sock and mounts it; the container's bridge on
+#       127.0.0.1:3129 is the CLI's HTTPS_PROXY, so WebFetch reaches only
+#       allowlisted hosts. When the broker cannot start the run logs
+#       `WEB_EGRESS outcome=skipped` and goes on without WebFetch (removed
+#       from --tools and denied in the settings).
 #       Exit 75: isolation unavailable (no Docker or python3, image build
 #       failed); the caller falls back to codex (plan D1). Exit 73: the relay
 #       did not start for this account. Otherwise the CLI's exit status.
@@ -72,6 +80,13 @@
 #       CODEX_ISOLATED_GIT_BASE_REF (default empty) names a ref or commit in
 #       the work directory's repository; the sandbox git then also has its
 #       filtered tree as branch `isolated-base`, the parent of HEAD.
+#       CODEX_ISOLATED_DOTFILE_SCOPE_FILE (default empty: no exception) names
+#       a host file listing the run's files_touched scope, and
+#       CODEX_PROJECT_DOTFILE_WRITE_ENABLED (default `true`) switches the
+#       exception on (#10863): an exact in-scope `.npmrc` enters the workspace
+#       copy and is written back only while its content passes the
+#       deny-by-default check in codex_isolated_workspace.py. Both are read
+#       on the host only and never passed into the container.
 #       CODEX_ISOLATED_STATIC_CONTEXT_FILES (default empty; issue #8262) is a
 #       newline-separated list of trusted host files, each named
 #       agents_canonical.md or agents.rendered.md, copied for every run to
@@ -83,7 +98,8 @@
 #       Solidity compilers: up to 5 comma- or space-separated versions, each
 #       matching ^0\.[0-9]{1,2}\.[0-9]{1,3}$. Each is installed at image build
 #       time from binaries.soliditylang.org, its sha256 checked against the
-#       official linux-amd64/list.json (a mismatch fails the build), as
+#       official linux-amd64/list.json (a failure logs the installer outcome,
+#       warns solc_install_failed and builds the image once more without solc), as
 #       /usr/local/bin/solc-<version> (/usr/local/bin/solc = the first one)
 #       and in a Hardhat compilers-v2 cache that the container links into
 #       $HOME/.cache at start. An invalid value, or a runner that is not
@@ -91,6 +107,36 @@
 #       Empty, invalid or skipped, the image context and build args are
 #       unchanged, so the prebuilt image hashes are too. Read by run,
 #       prepare, image and image-context.
+#       Lockfile regeneration (issue #10862): a workspace `run` on a
+#       persistent root that `prepare --deps` created runs a post-agent
+#       lockfile phase before the write-back. For every Node project whose
+#       package.json the agent changed and whose existing lockfile the
+#       grant covers, only that package.json and lockfile (never .npmrc,
+#       .yarnrc*, source or file: packages) are staged into one
+#       --network none container that reaches the registry only through
+#       dependency_registry_proxy.py and runs the package manager with
+#       --ignore-scripts (npm install --package-lock-only, then npm ci;
+#       pnpm --lockfile-only, then --frozen-lockfile; classic yarn install).
+#       The validated lockfile replaces the work copy's, and the refreshed
+#       node_modules becomes a prep root that is never copied back.
+#       CODEX_LOCKFILE_REGEN_ENABLED (default true; `false` turns the phase
+#       off), CODEX_LOCKFILE_REGEN_GRANT_FILE (default empty: every project
+#       is skipped as no_grant; one files_touched allowlist entry per line,
+#       matched by files_touched_scope_guard.py --strict-allowlist) and
+#       CODEX_LOCKFILE_REGEN_TIMEOUT_SECS (default 600, clamped to 60-900).
+#       A granted project that could not be regenerated (resolver, frozen
+#       install, project_limit, timeout, interrupt, or a project the plan
+#       skips: workspaces, file:, Yarn Berry, path_unsupported, unless its
+#       dependency fields are unchanged) is reported failed; an invalid
+#       manifest stays skipped for syntax repair. The exact lockfiles written
+#       back are appended to ${root}/lockfile-regen-handed-back.txt and the
+#       exact failed project paths to ${root}/lockfile-regen-failed-projects.txt
+#       (the implement and repair steps empty both after reading).
+#       One `CODEX_ISOLATION lockfile_regen project=<dir> outcome=<ok|failed|
+#       skipped> reason=<token> refresh=<ok|failed|skipped|none>[ code=E...]`
+#       line per project is appended to ${root}/lockfile-regen.log, never to
+#       stderr (callers classify the agent's last stderr lines); raw resolver
+#       output stays in ${root}/lockfile-regen-container.log.
 #   codex_isolated_exec.sh cleanup --root DIR
 #   codex_isolated_exec.sh image
 #       Build (or pull) the codex sandbox image and print its reference, with
@@ -112,6 +158,9 @@
 # Stable log prefix: CODEX_ISOLATION.
 #
 # supports: CODEX_ISOLATED_STATIC_CONTEXT_FILES
+# supports: CODEX_LOCKFILE_REGEN_ENABLED
+# supports: CODEX_LOCKFILE_REGEN_GRANT_FILE
+# supports: CODEX_LOCKFILE_REGEN_TIMEOUT_SECS
 
 set -euo pipefail
 
@@ -147,6 +196,8 @@ claude_instructions=""
 claude_home=""
 hide_claude_md="false"
 claude_web_search="false"
+claude_web_fetch="false"
+web_egress_sourced="false"
 image_context_out=""
 includes=()
 codex_args=()
@@ -170,6 +221,7 @@ while [ "$#" -gt 0 ]; do
 		--claude-home) claude_home="${2:-}"; shift 2 ;;
 		--hide-claude-md) hide_claude_md="true"; shift ;;
 		--claude-web-search) claude_web_search="true"; shift ;;
+		--claude-web-fetch) claude_web_fetch="true"; shift ;;
 		--out) image_context_out="${2:-}"; shift 2 ;;
 		--) shift; codex_args=("$@"); break ;;
 		*) echo "::error::CODEX_ISOLATION unknown argument: $1" >&2; exit 2 ;;
@@ -178,6 +230,7 @@ done
 
 case "${engine}" in codex|claude) ;; *) echo "::error::CODEX_ISOLATION --engine must be codex or claude" >&2; exit 2 ;; esac
 [ "${engine}" = codex ] || [ "${action}" = run ] || [ "${action}" = image-context ] || { echo "::error::CODEX_ISOLATION --engine claude is only valid for run" >&2; exit 2; }
+[ "${claude_web_fetch}" = false ] || [ "${engine}" = claude ] || { echo "::error::CODEX_ISOLATION --claude-web-fetch needs --engine claude" >&2; exit 2; }
 
 # SANDBOX_SOLC_VERSIONS (default empty, opt-in): validated here, before any
 # use. Only the normalised list (versions joined with `_`, characters [0-9._])
@@ -233,7 +286,7 @@ esac
 write_image_context()
 {
 	local context="$1"
-	cat > "${context}/Dockerfile" <<'DOCKERFILE'
+	cat > "${context}/Dockerfile" <<'DOCKERFILE' || return 1
 # Fixed build context generated by scripts/codex_isolated_exec.sh.
 FROM node:22.16.0-bookworm-slim
 ARG CODEX_VERSION=v0.171.0
@@ -253,7 +306,7 @@ RUN npm install -g "@openai/codex@${CODEX_VERSION}" \
 DOCKERFILE
 	if [ "${engine}" = claude ]; then
 		# The Claude engine adds the pinned CLI; the codex image is unchanged.
-		cat >> "${context}/Dockerfile" <<'DOCKERFILE'
+		cat >> "${context}/Dockerfile" <<'DOCKERFILE' || return 1
 ARG CLAUDE_CLI_VERSION
 RUN npm install -g "@anthropic-ai/claude-code@${CLAUDE_CLI_VERSION}" --no-audit --no-fund
 DOCKERFILE
@@ -261,13 +314,15 @@ DOCKERFILE
 	# Opt-in solc (SANDBOX_SOLC_VERSIONS): only then does the context get the
 	# installer and the extra lines, so the default context stays unchanged.
 	[ -n "${sandbox_solc_versions_arg}" ] || return 0
-	cat > "${context}/solc_install.py" <<'PY'
+	cat > "${context}/solc_install.py" <<'PY' || return 1
 """Install checksum-verified solc binaries into the sandbox image.
 
 Generated by scripts/codex_isolated_exec.sh when SANDBOX_SOLC_VERSIONS is set
 and run once at image build time (the agent container has no network). Each
 binary's sha256 comes from the official linux-amd64/list.json; a mismatch, an
-unknown version or a malformed listing exits 1, which fails the image build.
+unknown version or a malformed listing exits 1, which fails this build step;
+codex_isolated_exec.sh then logs the outcome, warns solc_install_failed and
+builds the image once more without solc.
 Nothing is written before every requested version has been verified, and no
 downloaded binary is executed here.
 """
@@ -291,6 +346,7 @@ BINARY_LIMIT = 128 * 1024 * 1024
 MAX_VERSIONS = 5
 VERSION_RE = re.compile(r"0\.[0-9]{1,2}\.[0-9]{1,3}")
 SHA256_RE = re.compile(r"0x[0-9a-f]{64}")
+SOLC_INSTALL_USER_AGENT = "coding-workflows-solc-install/1"
 
 
 class InstallError(Exception):
@@ -320,7 +376,10 @@ def fetch(url, limit):
 	if not url.startswith("https://"):
 		raise ValueError("https only")
 	# Refuse an off-host redirect before following it; the check below stays.
-	with urllib.request.build_opener(AllowedHostRedirect).open(url, timeout=60) as response:
+	# binaries.soliditylang.org (Cloudflare) answers urllib's default
+	# "Python-urllib/x.y" User-Agent with 403 error 1010, so send our own.
+	request = urllib.request.Request(url, headers={"User-Agent": SOLC_INSTALL_USER_AGENT})
+	with urllib.request.build_opener(AllowedHostRedirect).open(request, timeout=60) as response:
 		final = urllib.parse.urlsplit(response.geturl())
 		if final.scheme != "https" or final.hostname != "binaries.soliditylang.org":
 			raise ValueError("redirected off binaries.soliditylang.org")
@@ -438,7 +497,7 @@ def main(argv):
 if __name__ == "__main__":
 	sys.exit(main(sys.argv))
 PY
-	cat >> "${context}/Dockerfile" <<'DOCKERFILE'
+	cat >> "${context}/Dockerfile" <<'DOCKERFILE' || return 1
 ARG SANDBOX_SOLC_VERSIONS
 COPY solc_install.py /tmp/solc_install.py
 RUN python3 /tmp/solc_install.py "${SANDBOX_SOLC_VERSIONS}" && rm -f /tmp/solc_install.py
@@ -555,9 +614,47 @@ new_root()
 # this build; implement's two `prepare` calls set it inline (#7196). The
 # sleep before attempt n+1 is CODEX_ISOLATED_IMAGE_BUILD_RETRY_SLEEP_SECS
 # (default 15) times n. Every other isolation failure is never retried.
+# build_image_once BUILD_ARGS...: one build attempt from a fresh generated
+# context. Prints the image id and returns 0, or returns 1 after printing the
+# tail of the build error output (and, when solc is opted in, the installer's
+# `CODEX_ISOLATION solc_install ...` outcome lines extracted from all of it).
+build_image_once()
+{
+	local context image
+	context="$(mktemp -d)" || return 1
+	# errexit is off in this `if`-tested call: never build a partial context.
+	write_image_context "${context}" || { rm -rf -- "${context}"; return 1; }
+	if [ -f "${support_dir}/sandbox_image.sh" ] && [ ! -L "${support_dir}/sandbox_image.sh" ]; then
+		image="$(env -i PATH="${PATH}" HOME="${HOME:-/tmp}" SANDBOX_IMAGE_REGISTRY="${SANDBOX_IMAGE_REGISTRY:-}" SANDBOX_IMAGE_PULL_TIMEOUT_SECS="${SANDBOX_IMAGE_PULL_TIMEOUT_SECS:-}" \
+			bash "${support_dir}/sandbox_image.sh" build --family "codex-isolated-${engine}" "$@" "${context}" 2>"${context}.err")" || image=""
+		grep '^SANDBOX_IMAGE ' "${context}.err" >&2 || true
+	else
+		image="$(docker_env build -q "$@" "${context}" 2>"${context}.err")" || image=""
+	fi
+	if [[ "${image}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+		rm -rf -- "${context}" "${context}.err"
+		printf '%s\n' "${image}"
+		return 0
+	fi
+	if [ -n "${sandbox_solc_versions_arg}" ]; then
+		# The installer's outcome is printed once, as the extracted copy below.
+		tail -n 30 "${context}.err" | grep -v 'CODEX_ISOLATION solc_install' >&2 || true
+	else
+		tail -n 30 "${context}.err" >&2 || true
+	fi
+	if [ -n "${sandbox_solc_versions_arg}" ]; then
+		# Build output is untrusted: only the strict installer token is copied
+		# out (no BuildKit prefix, no leading `::`), once each, in order.
+		grep -oE 'CODEX_ISOLATION solc_install( version=(0\.[0-9]{1,2}\.[0-9]{1,3}|-))? outcome=[a-z0-9_]+( reason=[a-z0-9_]+)?' "${context}.err" \
+			| awk '!seen[$0]++' >&2 || true
+	fi
+	rm -rf -- "${context}" "${context}.err"
+	return 1
+}
+
 build_image()
 {
-	local version="${CODEX_VERSION:-v0.171.0}" context image
+	local version="${CODEX_VERSION:-v0.171.0}" image
 	local -a build_args=(--build-arg "CODEX_VERSION=${version}")
 	local max_attempts="${CODEX_ISOLATED_IMAGE_BUILD_ATTEMPTS:-1}" sleep_secs="${CODEX_ISOLATED_IMAGE_BUILD_RETRY_SLEEP_SECS:-15}" attempt
 	[[ "${version}" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "invalid CODEX_VERSION"
@@ -574,29 +671,36 @@ build_image()
 		build_args+=(--build-arg "SANDBOX_SOLC_VERSIONS=${sandbox_solc_versions_arg}")
 	fi
 	for ((attempt = 1; attempt <= max_attempts; attempt++)); do
-		context="$(mktemp -d)"
-		write_image_context "${context}"
-		if [ -f "${support_dir}/sandbox_image.sh" ] && [ ! -L "${support_dir}/sandbox_image.sh" ]; then
-			image="$(env -i PATH="${PATH}" HOME="${HOME:-/tmp}" SANDBOX_IMAGE_REGISTRY="${SANDBOX_IMAGE_REGISTRY:-}" SANDBOX_IMAGE_PULL_TIMEOUT_SECS="${SANDBOX_IMAGE_PULL_TIMEOUT_SECS:-}" \
-				bash "${support_dir}/sandbox_image.sh" build --family "codex-isolated-${engine}" "${build_args[@]}" "${context}" 2>"${context}.err")" || image=""
-			grep '^SANDBOX_IMAGE ' "${context}.err" >&2 || true
-		else
-			image="$(docker_env build -q "${build_args[@]}" "${context}" 2>"${context}.err")" || image=""
-		fi
-		if [[ "${image}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-			rm -rf -- "${context}" "${context}.err"
+		if image="$(build_image_once "${build_args[@]}")"; then
 			[ "${max_attempts}" -eq 1 ] || echo "CODEX_ISOLATION image_build attempt=${attempt}/${max_attempts} outcome=ok" >&2
 			printf '%s\n' "${image}"
 			return 0
 		fi
-		tail -n 30 "${context}.err" >&2 || true
-		rm -rf -- "${context}" "${context}.err"
 		if [ "${attempt}" -lt "${max_attempts}" ]; then
 			echo "CODEX_ISOLATION image_build attempt=${attempt}/${max_attempts} outcome=retry" >&2
 			command -p sleep "$((sleep_secs * attempt))"
 		fi
 	done
 	[ "${max_attempts}" -eq 1 ] || echo "CODEX_ISOLATION image_build attempt=${max_attempts}/${max_attempts} outcome=fail" >&2
+	# Opted-in solc (issue #10801): every attempt with the solc installer failed,
+	# so build once more from the default context (byte-identical to the image
+	# without SANDBOX_SOLC_VERSIONS, so the prebuilt image can be pulled) and
+	# without the solc build arg. Fail only if that build fails too. Neither
+	# the raw variable nor the joined list is logged. Clearing the variable is
+	# local to the $(build_image) subshell of prepare/run; the `image` action
+	# calls build_image directly and exits right after, so nothing reads it.
+	if [ -n "${sandbox_solc_versions_arg}" ]; then
+		echo "::warning::CODEX_ISOLATION solc_install_failed; building the sandbox image without solc" >&2
+		sandbox_solc_versions_arg=""
+		build_args=(--build-arg "CODEX_VERSION=${version}")
+		if [ "${engine}" = claude ]; then
+			build_args+=(--build-arg "CLAUDE_CLI_VERSION=${claude_cli_version}")
+		fi
+		if image="$(build_image_once "${build_args[@]}")"; then
+			printf '%s\n' "${image}"
+			return 0
+		fi
+	fi
 	unavailable image_build_failed "sandbox image build failed"
 }
 
@@ -613,17 +717,46 @@ if [ "${action}" = image ]; then
 	exit 0
 fi
 
+# Registry proxy broker shared by the prepare dependency phase and the
+# post-agent lockfile phase (issue #10862). Holds no credential; the
+# container reaches it only through ${root}/socket/registry.sock.
+# deps_broker_start: 0 when the socket is up, 2 when the proxy support file
+# is missing, 1 when the broker did not come up (already stopped).
+deps_broker_pid=""
+deps_broker_start()
+{
+	if [ ! -f "${support_dir}/dependency_registry_proxy.py" ] || [ -L "${support_dir}/dependency_registry_proxy.py" ]; then
+		return 2
+	fi
+	install -m 0644 "${support_dir}/dependency_registry_proxy.py" "${root}/support/dependency_registry_proxy.py" || return 1
+	env -i PATH="${PATH}" PYTHONDONTWRITEBYTECODE=1 "${python_bin}" "${root}/support/dependency_registry_proxy.py" broker "${root}/socket/registry.sock" "${DEPENDENCY_PROXY_ALLOWED_HOSTS:-}" &
+	deps_broker_pid=$!
+	for _ in $(seq 1 50); do
+		[ -S "${root}/socket/registry.sock" ] && break
+		kill -0 "${deps_broker_pid}" 2>/dev/null || break
+		command -p sleep 0.1
+	done
+	if [ ! -S "${root}/socket/registry.sock" ]; then
+		deps_broker_stop
+		return 1
+	fi
+	return 0
+}
+deps_broker_stop()
+{
+	if [ -n "${deps_broker_pid}" ]; then
+		kill "${deps_broker_pid}" 2>/dev/null || true
+		wait "${deps_broker_pid}" 2>/dev/null || true
+		deps_broker_pid=""
+	fi
+	rm -f -- "${root}/socket/registry.sock"
+}
+
 if [ "${action}" = prepare ]; then
 	root="$(new_root)"
-	deps_broker_pid=""
 	stop_deps_broker()
 	{
-		if [ -n "${deps_broker_pid}" ]; then
-			kill "${deps_broker_pid}" 2>/dev/null || true
-			wait "${deps_broker_pid}" 2>/dev/null || true
-			deps_broker_pid=""
-		fi
-		rm -f -- "${root}/socket/registry.sock"
+		deps_broker_stop
 	}
 	trap 'stop_deps_broker; remove_root_containers "${root}"; rm -rf -- "${root}"' EXIT
 	workspace_py snapshot-workspace "${workdir}" "${root}/work" "${root}/manifest.json" || fail "workspace snapshot failed"
@@ -637,24 +770,13 @@ if [ "${action}" = prepare ]; then
 			if [ -f "${stage}/.codex-deps/nested.json" ] && [ ! -L "${stage}/.codex-deps/nested.json" ]; then
 				cp -- "${stage}/.codex-deps/nested.json" "${root}/nested-deps.json"
 			fi
-			if [ ! -f "${support_dir}/dependency_registry_proxy.py" ] || [ -L "${support_dir}/dependency_registry_proxy.py" ]; then
-				echo "::warning::CODEX_ISOLATION deps_skipped reason=proxy_support_missing" >&2
-			else
-				install -m 0644 "${support_dir}/dependency_registry_proxy.py" "${root}/support/dependency_registry_proxy.py"
-				env -i PATH="${PATH}" PYTHONDONTWRITEBYTECODE=1 "${python_bin}" "${root}/support/dependency_registry_proxy.py" broker "${root}/socket/registry.sock" "${DEPENDENCY_PROXY_ALLOWED_HOSTS:-}" &
-				deps_broker_pid=$!
-				for _ in $(seq 1 50); do
-					[ -S "${root}/socket/registry.sock" ] && break
-					kill -0 "${deps_broker_pid}" 2>/dev/null || break
-					command -p sleep 0.1
-				done
-				if [ ! -S "${root}/socket/registry.sock" ]; then
-					echo "::warning::CODEX_ISOLATION deps_skipped reason=proxy_unavailable" >&2
-					stop_deps_broker
-				else
-					proxy_state="on"
-				fi
-			fi
+			deps_broker_rc=0
+			deps_broker_start || deps_broker_rc=$?
+			case "${deps_broker_rc}" in
+				0) proxy_state="on" ;;
+				2) echo "::warning::CODEX_ISOLATION deps_skipped reason=proxy_support_missing" >&2 ;;
+				*) echo "::warning::CODEX_ISOLATION deps_skipped reason=proxy_unavailable" >&2 ;;
+			esac
 		else
 			echo "::warning::CODEX_ISOLATION dependency staging failed; the agent runs without preinstalled dependencies." >&2
 		fi
@@ -744,6 +866,9 @@ if [ "${action}" = prepare ]; then
 		fi
 		rm -rf -- "${stage}"
 		workspace_py prep-finalize "${workdir}" "${root}/work" "${root}/manifest.json" || fail "dependency phase output rejected"
+		# Host-only marker outside work/: this root may run the post-agent
+		# lockfile phase (issue #10862).
+		: > "${root}/deps-prepared"
 	fi
 	trap - EXIT
 	echo "CODEX_ISOLATION prepare root=${root} workdir=${workdir} deps=${want_deps} proxy=${proxy_state}" >&2
@@ -814,10 +939,19 @@ container="codex-isolated-$$-${RANDOM}"
 broker_pid=""
 docker_pid=""
 interrupted=""
+lockfile_regen_container=""
+lockfile_regen_active=""
 finish()
 {
 	[ -z "${broker_pid}" ] || { kill "${broker_pid}" 2>/dev/null || true; wait "${broker_pid}" 2>/dev/null || true; }
 	docker_env rm -f "${container}" >/dev/null 2>&1 || true
+	if [ -n "${lockfile_regen_container}" ]; then
+		docker_env rm -f "${lockfile_regen_container}" >/dev/null 2>&1 || true
+	fi
+	deps_broker_stop
+	if [ "${web_egress_sourced}" = true ] && declare -F web_egress_collect >/dev/null; then
+		web_egress_collect "${container}" || true
+	fi
 	rm -f "${root}/socket/provider.sock" "${root}/prompt"
 	if [ "${ephemeral}" = true ]; then
 		rm -rf -- "${root}"
@@ -827,6 +961,11 @@ trap finish EXIT
 on_signal()
 {
 	interrupted="$1"
+	if [ -n "${lockfile_regen_active}" ]; then
+		# The lockfile phase stops its container and the write-back still runs.
+		[ -z "${lockfile_regen_container}" ] || docker_env kill "${lockfile_regen_container}" >/dev/null 2>&1 || true
+		return 0
+	fi
 	if [ -z "${docker_pid}" ]; then
 		exit "${interrupted}"
 	fi
@@ -954,6 +1093,61 @@ for _ in $(seq 1 50); do
 done
 [ -S "${root}/socket/provider.sock" ] || relay_unavailable "model broker unavailable"
 
+# Agent web fetch (Refs #10805, P2; --engine claude only). Any failure keeps
+# the run as before this phase: WebFetch leaves --tools and the settings
+# deny it (no CLAUDE_DISALLOWED_TOOLS mechanism exists here), and the copied
+# instructions say web fetch is unavailable, since claude_run rendered the
+# WebFetch note before this start was tried.
+web_egress_drop_fetch()
+{
+	local web_egress_index web_egress_tools
+	for ((web_egress_index = 0; web_egress_index < ${#codex_args[@]}; web_egress_index++)); do
+		if [ "${codex_args[$web_egress_index]}" = "--tools" ] && [ $((web_egress_index + 1)) -lt "${#codex_args[@]}" ]; then
+			web_egress_tools=",${codex_args[$((web_egress_index + 1))]},"
+			web_egress_tools="${web_egress_tools//,WebFetch,/,}"
+			web_egress_tools="${web_egress_tools#,}"
+			codex_args[$((web_egress_index + 1))]="${web_egress_tools%,}"
+		fi
+	done
+	PYTHONDONTWRITEBYTECODE=1 "${python_bin}" -I -c '
+import json, sys
+path = sys.argv[1]
+with open(path, encoding="utf-8") as handle:
+	settings = json.load(handle)
+permissions = settings.setdefault("permissions", {})
+permissions["allow"] = [rule for rule in permissions.get("allow", []) if rule != "WebFetch"]
+deny = [rule for rule in permissions.get("deny", []) if isinstance(rule, str)]
+if "WebFetch" not in deny:
+	deny.append("WebFetch")
+permissions["deny"] = deny
+with open(path, "w", encoding="utf-8") as handle:
+	json.dump(settings, handle, indent=2)
+	handle.write("\n")
+' "${root}/support/settings.json" || fail "web fetch removal failed"
+	printf '\n\nWeb fetch is not available in this run after all: the `WebFetch` tool was removed because the web-broker did not start. Do not try to fetch pages.\n' \
+		>> "${root}/support/instructions.md" || fail "web fetch removal failed"
+}
+web_egress_run_role="${WEB_EGRESS_ROLE:-unknown}"
+[[ "${web_egress_run_role}" =~ ^[A-Z][A-Z0-9_]{0,63}$ ]] || web_egress_run_role="unknown"
+if [ "${engine}" = claude ] && [ "${claude_web_fetch}" = true ]; then
+	web_egress_started=false
+	if [ ! -f "${support_dir}/web_egress_launch.sh" ] || [ -L "${support_dir}/web_egress_launch.sh" ]; then
+		echo "WEB_EGRESS outcome=skipped reason=launcher_missing role=${web_egress_run_role}" >&2
+	else
+		# shellcheck source=web_egress_launch.sh
+		source "${support_dir}/web_egress_launch.sh"
+		web_egress_sourced=true
+		if web_egress_start "${web_egress_run_role}" "${support_dir}" "${root}/web-egress" "${root}/socket/web.sock"; then
+			web_egress_docker_args
+			web_egress_started=true
+		fi
+	fi
+	if [ "${web_egress_started}" != true ]; then
+		claude_web_fetch=false
+		web_egress_drop_fetch
+	fi
+fi
+
 if [ "${mode}" = workspace ]; then
 	limits=(--pids-limit 1024 --memory 6g --cpus "$(cpu_limit 4)" --tmpfs "/tmp:rw,nosuid,nodev,exec,size=2g")
 else
@@ -975,6 +1169,11 @@ if [ "${engine}" = claude ]; then
 	# sandbox. The container runs as the runner's UID, which is root only on
 	# runners that run as root; the container is the sandbox either way.
 	[ "$(id -u)" -ne 0 ] || engine_env+=(--env IS_SANDBOX=1)
+	# Web-broker socket and proxy mounts plus the proxy environment (empty
+	# unless web fetch started above); no --network argument is added.
+	if [ "${claude_web_fetch}" = true ]; then
+		engine_env+=(${WEB_EGRESS_DOCKER_ARGS[@]+"${WEB_EGRESS_DOCKER_ARGS[@]}"})
+	fi
 	inner_name="claude-isolated"
 	# shellcheck disable=SC2016  # expanded inside the container
 	inner_script='
@@ -990,6 +1189,31 @@ if [ "${engine}" = claude ]; then
 		trap "kill ${bridge_pid} 2>/dev/null || true" EXIT
 		python3 -c "import socket,time; [(time.sleep(.1) if s.connect_ex((\"127.0.0.1\",8765)) else exit(0)) for s in (socket.socket() for _ in range(50))]; exit(1)" \
 			|| { echo "::error::CODEX_ISOLATION model bridge unavailable" >&2; exit 98; }
+		# Agent web fetch (Refs #10805, P2): the web bridge is the HTTPS_PROXY
+		# of the CLI.
+		if [ -n "${WEB_EGRESS_BRIDGE_SOCKET:-}" ]; then
+			python3 /web-egress/proxy.py bridge "${WEB_EGRESS_BRIDGE_SOCKET}" 3129 &
+			web_egress_bridge_pid=$!
+			trap "kill ${bridge_pid} ${web_egress_bridge_pid} 2>/dev/null || true" EXIT
+			# A bridge that does not come up takes WebFetch out of --tools.
+			if ! python3 -c "import socket,time; [(time.sleep(.1) if s.connect_ex((\"127.0.0.1\",3129)) else exit(0)) for s in (socket.socket() for _ in range(50))]; exit(1)"; then
+				echo "WEB_EGRESS outcome=skipped reason=bridge_unavailable" >&2
+				web_egress_next=""
+				web_egress_args=()
+				for web_egress_arg in "$@"; do
+					if [ "${web_egress_next}" = tools ]; then
+						web_egress_arg=",${web_egress_arg},"
+						web_egress_arg="${web_egress_arg//,WebFetch,/,}"
+						web_egress_arg="${web_egress_arg#,}"
+						web_egress_arg="${web_egress_arg%,}"
+					fi
+					web_egress_next=""
+					if [ "${web_egress_arg}" = "--tools" ]; then web_egress_next=tools; fi
+					web_egress_args+=("${web_egress_arg}")
+				done
+				set -- "${web_egress_args[@]}"
+			fi
+		fi
 		# Opt-in solc (SANDBOX_SOLC_VERSIONS): HOME is a fresh tmpfs, so link
 		# the Hardhat compilers-v2 cache of the image into it (no-op without solc).
 		if [ -d /opt/solc/hardhat-nodejs/compilers-v2/linux-amd64 ]; then
@@ -1069,7 +1293,198 @@ while :; do
 done
 docker_pid=""
 
+# Post-agent lockfile regeneration (issue #10862). Runs only on a persistent
+# workspace root prepared with --deps. After an interrupted agent turn only
+# the plan and the report run (no grant check, staging or resolver).
+# Fail-open: it never changes rc, and on any failure the work copy keeps the
+# agent's files and the normal write-back runs. Nothing is written to stderr:
+# status lines go to ${root}/lockfile-regen.log, detail to the container log.
+lockfile_regen_phase()
+{
+	local regen_log="${root}/lockfile-regen.log" detail_log="${root}/lockfile-regen-container.log"
+	local plan_file="${root}/lockfile-regen-plan.json" granted_file="${root}/lockfile-regen-granted.txt"
+	local stage="${root}/lock-stage" candidates grant_file guard lock_path staged container_state="none"
+	local timeout_secs="${CODEX_LOCKFILE_REGEN_TIMEOUT_SECS:-600}" regen_pid regen_rc=0 regen_report regen_started=0 regen_broker_rc=0
+	# The hand-off appends the exact lockfiles it wrote back and the exact
+	# failed project paths to ${root}/lockfile-regen-handed-back.txt and
+	# ${root}/lockfile-regen-failed-projects.txt. They are not truncated here:
+	# one syntax-repair turn can be a resumed run plus a second, fresh run on
+	# this root, and the record of the first must survive the second. The
+	# implement and repair steps empty both files when they read them.
+	case "${CODEX_LOCKFILE_REGEN_ENABLED:-true}" in false|False|FALSE|0|no|off) return 0 ;; esac
+	# An interrupted agent turn still runs the (local) plan: its manifest edit
+	# is written back below, so every granted project it changed is reported
+	# outcome=failed reason=interrupted and the caller can stop with BLOCKED.
+	[ "${mode}" = workspace ] && [ "${ephemeral}" = false ] && [ -f "${root}/deps-prepared" ] || return 0
+	# From here a signal only marks the run interrupted (on_signal), so the
+	# agent's edits still reach the write-back.
+	lockfile_regen_active="true"
+	[[ "${timeout_secs}" =~ ^[0-9]{1,4}$ ]] || timeout_secs=600
+	[ "${timeout_secs}" -ge 60 ] || timeout_secs=60
+	[ "${timeout_secs}" -le 900 ] || timeout_secs=900
+	rm -rf -- "${stage}" "${plan_file}" "${granted_file}"
+	# ${workdir} is this run's snapshot source (unchanged until the transfer
+	# below): the plan compares a skipped project's dependency fields with it.
+	candidates="$(workspace_py lockfile-regen-plan "${root}/work" "${root}/manifest.json" "${plan_file}" "${workdir}" 2>>"${detail_log}")" || {
+		echo "CODEX_ISOLATION lockfile_regen project=- outcome=failed reason=plan_failed refresh=none" >> "${regen_log}"
+		lockfile_regen_active=""
+		return 0
+	}
+	# No changed package.json: silent.
+	[ -s "${plan_file}" ] && [ "$(cat "${plan_file}")" != "[]" ] || { rm -f -- "${plan_file}"; lockfile_regen_active=""; return 0; }
+	grant_file="${CODEX_LOCKFILE_REGEN_GRANT_FILE:-}"
+	guard="${support_dir}/files_touched_scope_guard.py"
+	: > "${granted_file}"
+	if [ -n "${interrupted}" ]; then
+		# Interrupted agent turn: no grant checks, staging or resolver, so the
+		# write-back starts inside the caller's kill grace window. The hand-off
+		# reports every changed project with a lockfile as failed interrupted.
+		container_state="interrupted"
+	fi
+	[ -n "${interrupted}" ] || while IFS= read -r lock_path; do
+		# A signal during the grant checks: stop here and skip staging and
+		# the resolver, so the write-back starts inside the kill grace window.
+		[ -z "${interrupted}" ] || { container_state="interrupted"; break; }
+		[ -n "${lock_path}" ] || continue
+		if [ -z "${grant_file}" ] || [ -L "${grant_file}" ] || [ ! -f "${grant_file}" ] || ! grep -q '[^[:space:]]' "${grant_file}" 2>/dev/null \
+			|| [ ! -f "${guard}" ] || [ -L "${guard}" ]; then
+			printf 'no_grant %s\n' "${lock_path}" >> "${granted_file}"
+			continue
+		fi
+		printf '%s\n' "${lock_path}" > "${root}/lockfile-regen-staged-path.txt"
+		# --strict-allowlist: the guard otherwise auto-allows every lockfile.
+		if env -i PATH="${PATH}" PYTHONDONTWRITEBYTECODE=1 "${python_bin}" -I -B "${guard}" --allowlist-file "${grant_file}" --strict-allowlist \
+			--staged-file "${root}/lockfile-regen-staged-path.txt" >>"${detail_log}" 2>&1; then
+			printf 'granted %s\n' "${lock_path}" >> "${granted_file}"
+		else
+			printf 'not_in_grant %s\n' "${lock_path}" >> "${granted_file}"
+		fi
+	done <<< "${candidates}"
+	rm -f -- "${root}/lockfile-regen-staged-path.txt"
+	# A signal during the last guard call: skip staging and the resolver too.
+	[ -z "${interrupted}" ] || container_state="interrupted"
+	[ "${container_state}" != none ] || mkdir -m 0755 "${stage}" || container_state="stage_failed"
+	staged="0"
+	if [ "${container_state}" = none ]; then
+		staged="$(workspace_py lockfile-regen-stage "${root}/work" "${plan_file}" "${granted_file}" "${stage}" 2>>"${detail_log}")" || { staged="0"; container_state="stage_failed"; }
+	fi
+	[[ "${staged}" =~ ^[0-9]+$ ]] || { staged="0"; container_state="stage_failed"; }
+	if [ "${staged}" -gt 0 ] && [ -n "${interrupted}" ]; then
+		container_state="interrupted"
+	elif [ "${staged}" -gt 0 ]; then
+		# The agent turn is over: stop the credential-backed model broker and
+		# remove provider.sock before any registry code runs, so the resolver
+		# can never reach the model relay (only registry.sock is mounted too).
+		if [ -n "${broker_pid}" ]; then
+			kill "${broker_pid}" 2>/dev/null || true
+			wait "${broker_pid}" 2>/dev/null || true
+			broker_pid=""
+		fi
+		rm -f -- "${root}/socket/provider.sock"
+		deps_broker_start 2>>"${detail_log}" || regen_broker_rc=$?
+		if [ "${regen_broker_rc}" -eq 2 ]; then
+			container_state="proxy_support_missing"
+		elif [ "${regen_broker_rc}" -ne 0 ]; then
+			container_state="proxy_unavailable"
+		elif [ -n "${interrupted}" ]; then
+			# A signal during broker startup: never launch the resolver.
+			container_state="interrupted"
+			deps_broker_stop
+		else
+			lockfile_regen_container="codex-isolated-lockfile-$$"
+			regen_started="${SECONDS}"
+			# Only the stage, the registry proxy socket and the proxy itself are
+			# mounted: no work copy, venv, include, codex home, provider socket
+			# or .npmrc.
+			# shellcheck disable=SC2016  # expanded inside the container
+			timeout --signal=TERM --kill-after=10s "${timeout_secs}s" env -i PATH="${PATH}" HOME="${HOME:-/tmp}" docker run --rm --init \
+				--name "${lockfile_regen_container}" --label "coding-workflows.codex-isolated.root=${root}" \
+				--user "$(id -u):$(id -g)" --network none --cap-drop ALL --security-opt no-new-privileges \
+				--pids-limit 512 --memory 6g --cpus "$(cpu_limit 4)" \
+				--mount "type=bind,src=${stage},dst=/codex-lock" \
+				--mount "type=bind,src=${root}/socket/registry.sock,dst=/socket/registry.sock" \
+				--mount "type=bind,src=${root}/support/dependency_registry_proxy.py,dst=/support/dependency_registry_proxy.py,readonly" \
+				--env HTTPS_PROXY=http://127.0.0.1:3128 --env https_proxy=http://127.0.0.1:3128 \
+				--env HTTP_PROXY=http://127.0.0.1:3128 --env http_proxy=http://127.0.0.1:3128 \
+				--env npm_config_https_proxy=http://127.0.0.1:3128 --env npm_config_proxy=http://127.0.0.1:3128 \
+				--env YARN_HTTPS_PROXY=http://127.0.0.1:3128 --env YARN_HTTP_PROXY=http://127.0.0.1:3128 \
+				--env NO_PROXY= --env no_proxy= --env npm_config_ignore_scripts=true \
+				--env HOME=/tmp/agent-home --env PYTHONDONTWRITEBYTECODE=1 --workdir /codex-lock "${image}" /bin/bash -c '
+					set -u
+					python3 /support/dependency_registry_proxy.py bridge /socket/registry.sock 3128 &
+					bridge_pid=$!
+					trap "kill ${bridge_pid} 2>/dev/null || true" EXIT
+					python3 -c "import socket,time; [(time.sleep(.1) if s.connect_ex((\"127.0.0.1\",3128)) else exit(0)) for s in (socket.socket() for _ in range(50))]; exit(1)" \
+						|| { echo "lockfile regen: proxy bridge unavailable"; exit 0; }
+					for project_dir in /codex-lock/.codex-lock/*/; do
+						[ -f "${project_dir}mode" ] || continue
+						regen_status=resolved
+						case "$(cat "${project_dir}mode")" in
+							npm)
+								(cd "${project_dir}" && npm install --package-lock-only --ignore-scripts --no-audit --no-fund) > "${project_dir}resolve.log" 2>&1 || regen_status=resolve_failed
+								if [ "${regen_status}" = resolved ]; then
+									(cd "${project_dir}" && npm ci --ignore-scripts --no-audit --no-fund) >> "${project_dir}resolve.log" 2>&1 || regen_status=refresh_failed
+								fi ;;
+							pnpm)
+								# The pnpm version pinned by packageManager (host-validated in
+								# pm-version) when the project pins one; the host also rejects
+								# a changed lockfileVersion.
+								pnpm_spec=pnpm
+								[ ! -f "${project_dir}pm-version" ] || pnpm_spec="pnpm@$(cat "${project_dir}pm-version")"
+								(cd "${project_dir}" && npx --yes "${pnpm_spec}" install --lockfile-only --ignore-scripts) > "${project_dir}resolve.log" 2>&1 || regen_status=resolve_failed
+								if [ "${regen_status}" = resolved ]; then
+									(cd "${project_dir}" && npx --yes "${pnpm_spec}" install --frozen-lockfile --ignore-scripts) >> "${project_dir}resolve.log" 2>&1 || regen_status=refresh_failed
+								fi ;;
+							yarn)
+								(cd "${project_dir}" && npx --yes yarn install --ignore-scripts --non-interactive) > "${project_dir}resolve.log" 2>&1 || regen_status=resolve_failed ;;
+							*) regen_status=resolve_failed ;;
+						esac
+						# One error token for the report: an npm code, a pnpm
+						# ERR_PNPM_* code, or a yarn classic HTTP status as E<status>.
+						# The host keeps it only when it matches its own pattern.
+						{
+							grep -oE "npm (ERR!|error) code E[A-Z0-9]+" "${project_dir}resolve.log" 2>/dev/null | awk "{print \$NF}"
+							grep -oE "ERR_PNPM_[A-Z0-9_]+" "${project_dir}resolve.log" 2>/dev/null
+							grep -oE "Request failed [^0-9]{0,3}[0-9]{3}" "${project_dir}resolve.log" 2>/dev/null | grep -oE "[0-9]{3}$" | sed "s/^/E/"
+						} | head -n 1 > "${project_dir}error-code" || true
+						printf "%s\n" "${regen_status}" > "${project_dir}status"
+						cat "${project_dir}resolve.log" 2>/dev/null || true
+					done
+				' < /dev/null >> "${detail_log}" 2>&1 &
+			regen_pid=$!
+			# Poll instead of a blocking wait: a signal that arrived before Docker
+			# registered the container made on_signal's single kill miss it, so the
+			# kill is re-issued while the run is interrupted.
+			while kill -0 "${regen_pid}" 2>/dev/null; do
+				[ -z "${interrupted}" ] || docker_env kill "${lockfile_regen_container}" >/dev/null 2>&1 || true
+				command -p sleep 0.5
+			done
+			wait "${regen_pid}" && regen_rc=0 || regen_rc=$?
+			docker_env rm -f "${lockfile_regen_container}" >/dev/null 2>&1 || true
+			if [ -n "${interrupted}" ]; then
+				container_state="interrupted"
+			elif [ "${regen_rc}" -eq 124 ] || { [ "${regen_rc}" -eq 137 ] && [ $((SECONDS - regen_started)) -ge "${timeout_secs}" ]; }; then
+				container_state="timeout"
+			elif [ "${regen_rc}" -eq 137 ]; then
+				# SIGKILL before the budget ran out (for example an OOM kill
+				# under --memory 6g): not a time-budget problem.
+				container_state="killed"
+			else
+				container_state="ran"
+			fi
+			deps_broker_stop
+		fi
+	fi
+	regen_report="$(workspace_py lockfile-regen-handoff "${stage}" "${root}/work" "${plan_file}" "${root}/manifest.json" "${container_state}" "${granted_file}" 2>>"${detail_log}")" \
+		|| regen_report="CODEX_ISOLATION lockfile_regen project=- outcome=failed reason=handoff_rejected refresh=none"
+	[ -z "${regen_report}" ] || printf '%s\n' "${regen_report}" >> "${regen_log}"
+	rm -rf -- "${stage}" "${plan_file}" "${granted_file}"
+	lockfile_regen_active=""
+	return 0
+}
+
 if [ "${mode}" = workspace ]; then
+	lockfile_regen_phase || true
 	# Copied back after a failed or interrupted attempt too: an edit made on
 	# the host before isolation survived those cases, and implement's retry
 	# logic reads the worktree delta.
