@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: How should node reach the app container of the three Python validation-harness families?\nChoices:\nA: Option A. Always add Debian `nodejs` to the existing `apt-get install` line in all three Python `Dockerfile.app.j2` templates. No schema change. Every consumer on these families gets node with no per-repo opt-in, which matches the stated goal \"without per-repo workarounds\". (RECOMMENDED)\nB: Option B. Add an opt-in `apt_packages` slot to `scripts/templates/slot_manifest.schema.json`, checked against a Debian package-name pattern with a count limit, and render it into the three Python Dockerfiles. Each consumer must add `apt_packages: [nodejs]` to `.ai/validate.yml`.\nC: Both A and B. Always install `nodejs`, and also add the `apt_packages` slot for other system packages.\nQ2: Should `npm` be installed alongside `nodejs`?\nChoices:\nA: No. Install only `nodejs`, which is enough to run `node --version` and to run tests that use built-in modules or parse static ES modules (the incident case). This keeps the image small. (RECOMMENDED)\nB: Yes. Install `nodejs` and `npm`, so consumer tests can run `npm`/`npx` scripts. Debian's `npm` package pulls in many dependencies and makes the image noticeably larger.\n**Note:** if you pick Q1:B, this choice only controls which package names the documentation and test fixtures use, because consumers would list packages themselves.",
+  "fingerprint": "4da664162693dc11e1fc1c336752d3eeae43335bdd69a29938282df4bdb20332",
+  "lineage": {
+    "issue_number": 11264,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "49227141534",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49227141534",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261214063443_19b839b3f3",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11264,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "49227141534"
+  },
+  "sensitive": true,
+  "status": "candidate",
+  "summary": "Issue #11264 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-14T06:34:43Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
