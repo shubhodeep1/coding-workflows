@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: The rejection step's logic lives in `scripts/implement_handle_guard_block.sh`, not inline in `.github/workflows/implement.yml`, and that script is not in the R2 `files_touched` list. How should step 2 (label and comment on the source issue, close the remediation as `not_planned`, skip `ai:scope-blocked` and the needs-human alert) be scoped?\nChoices:\nA: Add `scripts/implement_handle_guard_block.sh` to `files_touched` and put the new `remediation-no-cause-in-code` branch there, next to the existing `remediation-no-code` branch. Edit `implement.yml` only if the step needs a new `env:` input, such as the issue author or pipeline login for the marker trust check. If it needs none, leave `implement.yml` untouched. (RECOMMENDED)\nB: Keep `files_touched` exactly as written and put the new branch inline in the `implement.yml` step, before or instead of the script call. This splits the step's logic across two places and goes against the existing pattern of keeping run bodies in scripts (\u00a724).\nC: Keep `files_touched` exactly as written and put the source-issue labelling and the remediation close in `scripts/implement_commit_changes.sh` instead of the rejection step.",
+  "fingerprint": "47c287e388100b12ca6c84d3a22e6cd713f14e1905cc1aaab0acdb887d6a9f1f",
+  "lineage": {
+    "issue_number": 11288,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "49340100309",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49340100309",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261214165436_b34ceb69b5",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11288,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "49340100309"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #11288 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-14T16:54:36Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
