@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/implement_handle_guard_block.sh:285-344 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: In the remediation-no-cause-in-code branch, the handler adds the `auto-heal:human-review` label to the source issue before it closes the remediation. If the close fails (`no_cause_reason=\"close_failed\"`), the handler falls back to `SVB_REASON=\"remediation-no-code\"` and the `ai:scope-blocked` park, but it never removes the source label. It also never posts either hand-off comment, because those are written only in the success block.\n  WHY: The two issues end up disagreeing. The source carries a human-review label with no link to the run or the remediation, and the remediation is parked as if no hand-off happened. This contradicts the agents.d claim that close_failed \"falls through to today's park unchanged\". The close_rc=1 case of the PR's own test `test_guard_handler_no_cause_untrusted_marker_falls_back_to_park` (tests/test_files_touched_scope_guard.py:3016-3023) runs this path but does not check the source label. All three reviewers rated it NIT; the closest value on this scale is low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/implement_handle_guard_block.sh:The remediation-no-cause-in-code branch, about lines 285-306 and 343-344 | severity=NIT | confidence=3\n  PROBLEM: The `guard_block_gh gh issue edit \"${no_cause_source}\" ... --add-label 'auto-heal:human-review'` call runs before `guard_block_gh gh issue close \"${ISSUE_NUMBER}\" ... --reason \"not planned\"`. If the close fails, the handler sets `no_cause_reason=\"close_failed\"`, logs `fallback_park` and sets `SVB_REASON=\"remediation-no-code\"`. It never removes the source label, and the hand-off comments (posted only in the success block, about lines 308-339) are never written.\n  WHY: The source carries `auto-heal:human-review` with no explanation, while the remediation is parked as if no hand-off happened. This contradicts the agents.d claim that close_failed \"falls through to today's park unchanged\". The close_rc=1 case of `test_guard_handler_no_cause_untrusted_marker_falls_back_to_park` never checks the source label.\n- HARDENING_SUGGESTION scripts/implement_handle_guard_block.sh: the `close_failed` fallback, just before `echo \"IMPLEMENT_REMEDIATION_NO_CAUSE outcome=fallback_park ...\"` (about line 343). Make one best-effort `guard_block_gh gh issue edit \"${no_cause_source}\" --repo \"${GITHUB_REPOSITORY}\" --remove-label 'auto-heal:human-review' >/dev/null 2>&1 || true` call and add a test assertion for it in the close_rc=1 case. Estimated 3-4 lines changed; HARDENING_RISK_SCORE: 1.\n- TASK COMPLETENESS: NONE. The reviewer found issue #11288 steps 1-4 implemented.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/implement_handle_guard_block.sh:295-306, 308-321, 343-344 | severity=NIT | confidence=4\n  PROBLEM: The source issue is labeled `auto-heal:human-review` before the remediation is closed. If the close fails, execution skips both hand-off comments and falls back to parking only the remediation.\n  WHY: The source is left marked for human review without the run or remediation context, while the remediation is labeled `ai:scope-blocked` as though no hand-off occurred. The close-failure test at `tests/test_files_touched_scope_guard.py:3016-3023` confirms this path.\n- HARDENING_SUGGESTION scripts/implement_handle_guard_block.sh: the close-failure path before the fallback log at line 343. On close failure, post a best-effort source comment that links the run and remediation and states that closing the remediation failed. Estimated 4-6 lines changed; HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/implement_handle_guard_block.sh:the new remediation-no-cause-in-code branch, the `close_failed` fallback just before `echo \"IMPLEMENT_REMEDIATION_NO_CAUSE outcome=fallback_park ...\"` and the `SVB_REASON=\"remediation-no-code\"` assignment | severity=NIT | confidence=4\n  PROBLEM: The branch labels the source with `auto-heal:human-review` before it closes the remediation. On close failure the standard ai:scope-blocked park runs, the source label is not removed, and no comment is ever posted on the source.\n  WHY: After a transient close failure that gh_retry could not recover, the source shows an unexplained human-review label and the remediation's park comment implies no hand-off happened. Nothing links the two. The close_rc=1 case of `test_guard_handler_no_cause_untrusted_marker_falls_back_to_park` asserts `comment == park_comment` and `\"--add-label ai:scope-blocked\" in log`, so the park proceeds with the source already labelled. Suggested minimal fix (\u22644 lines): make one best-effort `guard_block_gh gh issue edit \"${no_cause_source}\" --repo \"${GITHUB_REPOSITORY}\" --remove-label 'auto-heal:human-review' 2>/dev/null || true` call, or post the source hand-off comment before the close.\n- TASK COMPLETENESS: NONE. The reviewer found all four issue-plan deliverables in the diff.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "74e7583a2872bb5d5b420259adf02e211673d601f90cf0172246339a1bad183c",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11290,
+    "run_id": "49353895337",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49353895337",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261214181458_c7ba3766da",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11290,
+    "run_id": "49353895337"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-14T18:14:58Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
