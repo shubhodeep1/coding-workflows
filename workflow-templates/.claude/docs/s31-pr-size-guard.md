@@ -38,7 +38,15 @@ that also holds a pipe (`|`, `|&`) or a background `&` (redirections such as
 `2>&1` or `&>file` do not count), and, in a command with `&&`, `||` or an
 `if`/`case`/loop body, for a `cd` that is not the command's first one: it
 may run in a subshell or not at all. `cd sub && gh pr create` is still
-followed. A command with more command
+followed. A directory change that is not a `cd` command word is not
+followed either: `eval`, `source` or `.` (they run text in the current
+shell), or a `cd` word later in a command (`function f { cd x; }`). A bare
+relative `cd` target (not `./`, `../` or absolute) is not followed when
+`CDPATH` is set in the hook's environment or appears anywhere in the
+command, because bash looks it up in `CDPATH` first. A `&<`, `&&<` or `&&>`
+operator before a PR creation (bash reads a separator followed by a
+redirect; the guard's parser would merge the two commands) makes the call
+unmeasurable, and `&<` counts as a background `&`. A command with more command
 substitutions than the guard scans (64 texts) is unmeasurable too.
 `--input` and `-F query=@file` files are read from the directory an earlier
 `cd` moved to.

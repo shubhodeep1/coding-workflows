@@ -136,6 +136,9 @@ _SLUG_PART_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 _ASSIGNMENT_WORD_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 _WRITE_PLAN_HEAD_PREFIX = "claude/write-plan-"
 _DIRECTORY_CHANGE_WORDS = frozenset({"cd", "pushd", "popd"})
+# Commands that run text in the current shell, so a `cd` inside it moves every
+# later command to a directory the guard cannot read.
+_CURRENT_SHELL_RUNNERS = frozenset({"eval", "source", "."})
 _MAX_SCANNED_TEXTS = 64
 
 # `gh pr create` flags (gh 2.x) that take a value. Values of the flags this
@@ -570,11 +573,23 @@ def _has_unquoted_paren(guard, text: str) -> bool:
 	for token in tokens:
 		if "(" in token:
 			return True
+		if _is_merged_separator(token) and token.startswith("&<"):
+			return True
 		if "|" in token and token != "||":
 			return True
 		if "&" in token and not set(token) & set("<>") and "&" in token.replace("&&", ""):
 			return True
 	return False
+
+
+def _is_merged_separator(token: str) -> bool:
+	"""True for `&<...` and `&&<...` / `&&>...` operator tokens.
+
+	Bash reads them as a background `&` or `&&` followed by a redirect that
+	starts the next command, but `shell_segments` drops the whole token as a
+	redirect and merges the two commands into one segment.
+	"""
+	return set(token) <= set("<>&") and bool(set(token) & set("<>")) and token.startswith(("&&", "&<"))
 
 
 # Compound-command words whose body may not run (or may run several times).
@@ -620,6 +635,10 @@ def detect_bash_requests(command: str, cwd: str = "") -> list[PrRequest]:
 	for prefix, _quoted, body in heredocs:
 		if _HIDDEN_CREATE_RE.search(body) and guard._EXECUTOR_BEFORE_HEREDOC_RE.search(prefix):
 			uncertain = True
+	# Bash looks a bare relative `cd` target up in CDPATH first (#6038, as in
+	# pr_merge_status_guard.py). A CDPATH in the hook's environment, or one the
+	# command mentions anywhere, makes such a target's destination unknown.
+	cdpath_possible = bool(os.environ.get("CDPATH")) or "CDPATH" in command
 	pending = [stripped]
 	scanned = 0
 	while pending and scanned < _MAX_SCANNED_TEXTS:
@@ -641,6 +660,11 @@ def detect_bash_requests(command: str, cwd: str = "") -> list[PrRequest]:
 		# is followed only when it is the text's first command, which always
 		# runs; `cd sub && gh pr create` stays measurable.
 		conditional_flow = _has_conditional_flow(guard, text, segments)
+		# A merged `&<` / `&&<` hides the start of the next command from the
+		# segments, so a PR creation in this text cannot be read reliably.
+		punctuation = _punctuation_tokens(guard, text) or []
+		if any(_is_merged_separator(token) for token in punctuation) and _HIDDEN_CREATE_RE.search(text):
+			uncertain = True
 		first_seq_of_text = segment_seq + 1
 		for tokens in segments:
 			segment_seq += 1
@@ -660,7 +684,11 @@ def detect_bash_requests(command: str, cwd: str = "") -> list[PrRequest]:
 						break
 			if os.path.basename(word) in _DIRECTORY_CHANGE_WORDS:
 				target = tokens[index + 1] if index + 1 < len(tokens) else ""
-				if word == "popd" or not target or target == "-" or any(ch in target for ch in "$`~"):
+				cdpath_target = (
+					cdpath_possible and not os.path.isabs(target) and target not in (".", "..")
+					and not target.startswith(("./", "../"))
+				)
+				if word == "popd" or not target or target == "-" or any(ch in target for ch in "$`~") or cdpath_target:
 					cd_events.append((segment_seq, "", text_number))
 				else:
 					resolved = os.path.realpath(os.path.join(cwd or os.getcwd(), target))
@@ -699,6 +727,13 @@ def detect_bash_requests(command: str, cwd: str = "") -> list[PrRequest]:
 					# `gh $SUB ...`: the subcommand word expands.
 					uncertain = True
 				continue
+			# `eval cd x`, `source script`, `. script`, or a `cd` word later in the
+			# segment (`function f { cd x; }`, `time -p cd x`) may change the
+			# directory without being a `cd` command word: its destination is unknown.
+			if os.path.basename(word) in _CURRENT_SHELL_RUNNERS or any(
+				os.path.basename(later) in _DIRECTORY_CHANGE_WORDS for later in tokens[index + 1 :]
+			):
+				cd_events.append((segment_seq, "", text_number))
 			executor = os.path.basename(word) in guard._EXECUTOR_COMMANDS or "$" in word or "`" in word
 			# Match the joined words: `pr create` spans two tokens.
 			if executor and _HIDDEN_CREATE_RE.search(" ".join(tokens[index + 1 :])):

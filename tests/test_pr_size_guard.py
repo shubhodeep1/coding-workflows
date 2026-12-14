@@ -52,7 +52,7 @@ HOOK_COMMAND = 'python3 "$CLAUDE_PROJECT_DIR"/.claude/hooks/pr_size_guard.py'
 
 # Variables the hook reads (or that a session might try as an off switch);
 # stripped so the outer environment cannot change a test's outcome.
-_SCRUBBED_ENV = ("GH_REPO", "PR_SIZE_GUARD_MAX_FILES", "CLAUDE_PR_SIZE_GUARD")
+_SCRUBBED_ENV = ("GH_REPO", "PR_SIZE_GUARD_MAX_FILES", "CLAUDE_PR_SIZE_GUARD", "CDPATH")
 
 
 def _load_guard():
@@ -877,3 +877,72 @@ def test_redirections_and_leading_cd_stay_measurable(tmp_path, command):
 	root = _repo(tmp_path, {"a.py": "a = 1\n"})
 	(root / "sub").mkdir()
 	_assert_silent_allow(_run(_bash(root, command), tmp_path))
+
+
+# ──────────────────────────────────────────────────────────────────
+# Review fixes, round 4: hidden directory changes and merged separators
+# ──────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+	"template",
+	[
+		"eval cd {other}; gh pr create --title t",
+		"eval 'cd {other}'; gh pr create --title t",
+		"source {other}/env.sh; gh pr create --title t",
+		". {other}/env.sh; gh pr create --title t",
+		"function f {{ cd {other}; }}; f; gh pr create --title t",
+	],
+)
+def test_directory_change_outside_a_cd_word_is_unmeasurable(tmp_path, template):
+	root = _repo(tmp_path, {"a.py": "a = 1\n"})
+	other_root = tmp_path / "other"
+	other_root.mkdir()
+	other = _repo(other_root, THREE_FILES)
+	reason = _ask_reason(_run(_bash(root, template.format(other=other)), tmp_path))
+	assert "changes directory in a way the guard cannot follow" in reason
+
+
+@pytest.mark.parametrize(
+	("command", "extra_env"),
+	[
+		("CDPATH=/elsewhere cd sub && gh pr create --title t", None),
+		("export CDPATH=/elsewhere; cd sub && gh pr create --title t", None),
+		("cd sub && gh pr create --title t", {"CDPATH": "/elsewhere"}),
+	],
+)
+def test_cdpath_relative_cd_is_unmeasurable(tmp_path, command, extra_env):
+	root = _repo(tmp_path, {"a.py": "a = 1\n"})
+	(root / "sub").mkdir()
+	reason = _ask_reason(_run(_bash(root, command), tmp_path, extra_env))
+	assert "changes directory in a way the guard cannot follow" in reason
+
+
+def test_cdpath_does_not_affect_dot_relative_cd(tmp_path):
+	root = _repo(tmp_path, {"a.py": "a = 1\n"})
+	(root / "sub").mkdir()
+	_assert_silent_allow(_run(_bash(root, "cd ./sub && gh pr create --title t"), tmp_path, {"CDPATH": "/elsewhere"}))
+
+
+@pytest.mark.parametrize(
+	"command",
+	[
+		"true &</dev/null gh pr create --head big --title x",
+		"true &&</dev/null gh pr create --head big --title x",
+		"true &&>/dev/null gh pr create --head big --title x",
+	],
+)
+def test_merged_separator_before_a_creation_is_unmeasurable(tmp_path, command):
+	root = _small_current_big_other(tmp_path)
+	reason = _ask_reason(_run(_bash(root, command), tmp_path))
+	assert "could not measure this PR" in reason
+	assert "hands a PR creation to another program" in reason
+
+
+def test_background_redirect_cd_is_not_followed(tmp_path):
+	root = _repo(tmp_path, THREE_FILES)
+	other_root = tmp_path / "other"
+	other_root.mkdir()
+	other = _repo(other_root, {"a.py": "a = 1\n"})
+	reason = _ask_reason(_run(_bash(root, f"cd {other} &</dev/null true; gh pr create --title t"), tmp_path))
+	assert "changes directory in a way the guard cannot follow" in reason
