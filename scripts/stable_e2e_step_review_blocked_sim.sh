@@ -171,6 +171,10 @@ echo "Posted orchestrator state to tracking issue #${TRACKING_NUMBER}"
 # the run whose status and logs this phase attributes to Phase 6.
 RATE_LIMIT_BACKOFF=0
 . ./scripts/comprehensive_test_and_release_gh_api.sh
+# Issue #10924: runner-wait cap and job ceiling for this phase.
+if declare -F e2e_runner_wait_init >/dev/null; then
+  e2e_runner_wait_init orchestrate "${E2E_ORCHESTRATE_MAX_RUNNER_WAIT_MINUTES:-60}" "${E2E_RESERVE_FROM_ORCHESTRATE_MINUTES:-}"
+fi
 
 REGISTERED_POLLER_RUN_ID=""
 POLLER_DISPATCH_REF="ai/issue-${ISSUE_NUMBER}"
@@ -332,6 +336,8 @@ while true; do
     fi
     LAST_ACTIVITY=$NOW
     IDLE=0
+    # Issue #10924 review: real activity closes any open runner-wait stretch.
+    E2E_RW_LAST_WAITING_AT=0
     PREV_LABELS="$LABELS"
   fi
 
@@ -419,6 +425,32 @@ while true; do
   fi
 
   # Inactivity timeout
+  # Issue #10924: a watched run waiting for a hosted runner is not
+  # inactivity (e2e_runner_wait_probe in comprehensive_test_and_release_gh_api.sh,
+  # throttled to one probe per 60 s while idle). Phase 6 never blocks the
+  # release (Verify reads status=timeout as a non-blocking WARN), so on the
+  # runner-wait cap it takes the same non-blocking timeout path as a stall:
+  # no runner_wait output (its RUNNER_WAIT_ONLY: marker step stays skipped),
+  # no gate stop, and the tracking issue is closed. The probe runs only while
+  # the run read above is queued or in_progress (any other status is never a
+  # runner wait), so it adds no GH_PAT read for a started-and-done run.
+  if [ "$IDLE" -ge 120 ] && { [ "${POLLER_STATUS}" = "queued" ] || [ "${POLLER_STATUS}" = "in_progress" ]; } \
+      && declare -F e2e_runner_wait_probe_due >/dev/null && e2e_runner_wait_probe_due "$NOW"; then
+    E2E_RW_PROBE_RC=0
+    e2e_runner_wait_probe "$NOW" "${POLLER_RUN_ID}" || E2E_RW_PROBE_RC=$?
+    if [ "$E2E_RW_PROBE_RC" -eq 0 ]; then
+      LAST_ACTIVITY=$NOW
+      IDLE=0
+    elif [ "$E2E_RW_PROBE_RC" -eq 3 ]; then
+      echo "E2E_RUNNER_WAIT phase=orchestrate run=${POLLER_RUN_ID:-none} outcome=cap total_wait_secs=${E2E_RW_TOTAL_SECS:-0} cap_secs=${E2E_RW_CAP_SECS:-0} limit=${E2E_RW_LIMIT:-cap}"
+      echo "::warning::Review-blocked sim: orchestrate-poll run ${POLLER_RUN_ID:-none} waited $(( ${E2E_RW_TOTAL_SECS:-0} / 60 )) minutes for a runner (cap); runner wait, non-blocking"
+      echo "status=timeout" >> "$GITHUB_OUTPUT"
+      gh api "repos/${TEST_REPO}/issues/${TRACKING_NUMBER}" \
+        -X PATCH -f state=closed -f state_reason=not_planned 2>/dev/null || true
+      exit 0
+    fi
+  fi
+
   if [ "$IDLE" -ge "$INACTIVITY_LIMIT" ]; then
     echo "::warning::Review-blocked sim stalled — no activity for ${PHASE_TIMEOUT} minutes"
     echo "status=timeout" >> "$GITHUB_OUTPUT"

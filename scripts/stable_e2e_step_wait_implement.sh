@@ -10,6 +10,8 @@
 # The one edit: the inline body's first line sourced scripts/gh_helpers.sh
 # before set -euo pipefail; here set -euo pipefail comes first and the
 # helper is sourced right after it, as in stable_e2e_step_deep_verify.sh.
+# Issue #11080 added the job-deadline ceiling (E2E_IMPLEMENT_DEADLINE_EPOCH,
+# set by Validate prerequisites).
 set -euo pipefail
 
 # Issue #10225: reads below go through gh_api_retry (scripts/gh_helpers.sh),
@@ -53,6 +55,10 @@ if [ -z "${ISSUE_TITLE}" ]; then
 fi
 
 . ./scripts/comprehensive_test_and_release_gh_api.sh
+# Issue #10924: runner-wait cap and job ceiling for this phase.
+if declare -F e2e_runner_wait_init >/dev/null; then
+  e2e_runner_wait_init implement "${E2E_IMPLEMENT_MAX_RUNNER_WAIT_MINUTES:-60}" "${E2E_RESERVE_FROM_IMPLEMENT_MINUTES:-}"
+fi
 
 # Robust workflow run-ID capture — retries on empty results to ride out
 # the brief race window where the matching run isn't yet indexed by the
@@ -297,6 +303,31 @@ log_implement_stall_diagnostics() {
   fi
 }
 
+# Job-deadline ceiling (#11080). Validate prerequisites sets
+# E2E_IMPLEMENT_DEADLINE_EPOCH so this wait (pre-push gate extension
+# included) leaves the serial budget of every later phase plus the
+# finalization reserve; missing or not a number leaves the ceiling off.
+IMPL_WAIT_STARTED_EPOCH=$(date +%s)
+IMPL_WAIT_DEADLINE_EPOCH=""
+if [[ "${E2E_IMPLEMENT_DEADLINE_EPOCH:-}" =~ ^[1-9][0-9]*$ ]]; then
+  IMPL_WAIT_DEADLINE_EPOCH="${E2E_IMPLEMENT_DEADLINE_EPOCH}"
+  echo "E2E_PHASE_DEADLINE phase=implement outcome=armed deadline=${IMPL_WAIT_DEADLINE_EPOCH} remaining_seconds=$((IMPL_WAIT_DEADLINE_EPOCH - IMPL_WAIT_STARTED_EPOCH))"
+fi
+implement_wait_deadline_reached_exit() {
+  [ -n "$IMPL_WAIT_DEADLINE_EPOCH" ] || return 0
+  local impl_deadline_now impl_deadline_run_id
+  impl_deadline_now=$(date +%s)
+  [ "$impl_deadline_now" -ge "$IMPL_WAIT_DEADLINE_EPOCH" ] || return 0
+  impl_deadline_run_id="${IMPL_RUN_ID_LATEST:-}"
+  [[ "$impl_deadline_run_id" =~ ^[0-9]+$ ]] || impl_deadline_run_id="unknown"
+  echo "::error::Implement wait reached its job-deadline ceiling after $(( (impl_deadline_now - IMPL_WAIT_STARTED_EPOCH) / 60 )) minutes; the later phases' budgets would not fit in the remaining job time$(e2e_watched_run_urls)"
+  echo "E2E_PHASE_DEADLINE phase=implement outcome=reached waited_seconds=$((impl_deadline_now - IMPL_WAIT_STARTED_EPOCH)) deadline=${IMPL_WAIT_DEADLINE_EPOCH} run=${impl_deadline_run_id}"
+  echo "status=timeout" >> "$GITHUB_OUTPUT"
+  echo "deadline_reached=true" >> "$GITHUB_OUTPUT"
+  ( log_implement_stall_diagnostics ) || echo "  stall-diag: diagnostics failed (ignored)"
+  exit 1
+}
+
 IMPL_PREV_LABELS=""
 # The counter can read up to SCOPED_RUN_LOOKUP_MAX_PAGES pages, so it
 # re-reads at most every 30s and the last counts are reused in between.
@@ -312,6 +343,7 @@ while true; do
 
   # If rate-limited, skip this cycle (don't corrupt state)
   if [ "$RATE_LIMIT_BACKOFF" -gt 0 ] && [ -z "$PR_NUMBER" ]; then
+    implement_wait_deadline_reached_exit
     sleep "$POLL_INTERVAL"
     continue
   fi
@@ -365,6 +397,10 @@ while true; do
     exit 1
   fi
 
+  # Checked after the success and capacity exits, so a PR or capacity
+  # pause first seen on the deadline's poll keeps its own status (#11080).
+  implement_wait_deadline_reached_exit
+
   # ── Adaptive signals: step name + commit count ──
   IMPL_STEP_NAME=""
   if [ -n "$IMPL_RUN_ID_WORKING" ]; then
@@ -385,6 +421,8 @@ while true; do
     fi
     LAST_ACTIVITY=$NOW
     IDLE=0
+    # Issue #10924 review: real activity closes any open runner-wait stretch.
+    E2E_RW_LAST_WAITING_AT=0
     PREV_STATE="$CUR_STATE"
   fi
 
@@ -444,6 +482,23 @@ while true; do
 
   e2e_note_watched_run "${SCOPED_IMPL_RUN_ID:-}" Implement
   e2e_note_watched_run "${SCOPED_IMPL_ACTIVE_ID:-}" Implement
+
+  # Issue #10924: a watched run waiting for a hosted runner is not
+  # inactivity (e2e_runner_wait_probe in comprehensive_test_and_release_gh_api.sh,
+  # throttled to one probe per 60 s while idle). On the runner-wait cap the
+  # step passes and the RUNNER_WAIT_ONLY: marker step after it fails the job.
+  if [ "$IDLE" -ge 120 ] && declare -F e2e_runner_wait_probe_due >/dev/null && e2e_runner_wait_probe_due "$NOW"; then
+    IMPL_RW_RUN_ID="${IMPL_RUN_ID_WORKING:-${IMPL_RUN_ID_LATEST:-}}"
+    E2E_RW_PROBE_RC=0
+    e2e_runner_wait_probe "$NOW" "${IMPL_RW_RUN_ID}" || E2E_RW_PROBE_RC=$?
+    if [ "$E2E_RW_PROBE_RC" -eq 0 ]; then
+      LAST_ACTIVITY=$NOW
+      IDLE=0
+    elif [ "$E2E_RW_PROBE_RC" -eq 3 ]; then
+      e2e_runner_wait_finish implement "${IMPL_RW_RUN_ID}" runner_wait_cap
+      exit 0
+    fi
+  fi
 
   # Inactivity timeout (extended while the pre-push gate step runs)
   EFFECTIVE_LIMIT=$INACTIVITY_LIMIT
