@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Plan item 1 of issue #11263: \"count as activity any run on the holder's head that **completed** after the record's `updated=`/`acquired=`, or within `MERGE_LEASE_IDLE_MINUTES` of now.\"\n  expected_change_site: The `false)` arm of the idle test in `_mt_merge_lease_tick` (`scripts/review_merge_train.sh` 2597-2598) and in `_mt_merge_lease_tick_multi` (3447-3448)\n  confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna]\n  EVIDENCE: The last autofix run removed `[ \"$((10#${tick_last_done}))\" -gt \"${tick_since}\" ]` and the matching `tm_since` comparison, so both sites now keep a holder only when `tick_idle_now - last_done < idle_s`; At `scripts/review_merge_train.sh:2597-2599` and `3447-3449`, both paths keep a holder for a completed run only when it is within the idle window of now, and neither checks whether the run completed after the lease's `updated=`/`acquired=`; the added test `test_idle_holder_whose_run_completed_after_acquired_but_outside_the_idle_time_is_revoked_idle` at `tests/test_merge_lease.py:1032-1038` asserts revocation as `revoked_idle`, the opposite of the requirement; a holder that is not counted green (wait outcome `allow_all`, or a head-gate that was not confirmed) whose run finished after acquisition but more than `MERGE_LEASE_IDLE_MINUTES` ago is now revoked when the plan would keep it; both reviewers rated it SEVERITY: MAJOR; z-ai_glm-5_3-flash disagrees: it says the narrowing was a deliberate, documented prior-round decision that meets all three acceptance tests, so it did not re-flag the gap\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- TASK_GAP\n  Requirement: Plan item 1 of issue #11263: \"count as activity any run on the holder's head that **completed** after the record's `updated=`/`acquired=`, or within `MERGE_LEASE_IDLE_MINUTES` of now.\"\n  Expected change site: The `false)` arm of the idle test in `_mt_merge_lease_tick` (`scripts/review_merge_train.sh` 2597-2598) and in `_mt_merge_lease_tick_multi` (3447-3448).\n  Evidence of absence: The last autofix run removed `[ \"$((10#${tick_last_done}))\" -gt \"${tick_since}\" ]` and the matching `tm_since` comparison. Both sites now keep a holder only when `tick_idle_now - last_done < idle_s`. The new test `test_idle_holder_whose_run_completed_after_acquired_but_outside_the_idle_time_is_revoked_idle` in `tests/test_merge_lease.py` asserts the opposite of the requirement. The fragments and the G2 contract comment were reworded to match. The narrower rule revokes a holder that is not counted green (`allow_all`, or a head-gate that was not confirmed) whose run finished after acquisition but outside the idle window. That is the slot loss the issue set out to prevent. Fix: restore the `last_done > since` disjunct at both sites and drop or invert the test, or have the plan owner record that the narrower rule is accepted.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 4\n- All other categories: NONE. Verified as correct: the epoch copy in the `ci_run_cancelled` branch (`scripts/pr_checks_lib.sh` 7110-7117), the variable resets (6984-6985, 390-394), the `none)` green arm (1395, 1401-1403), and the arithmetic guards (2587, 3441). No API call is added. HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \"Count as activity any run on the holder's head that completed after the record's updated=/acquired=, or within MERGE_LEASE_IDLE_MINUTES of now.\"\n  Expected change site: `_mt_merge_lease_tick` and `_mt_merge_lease_tick_multi` in `scripts/review_merge_train.sh`.\n  Evidence of absence: At `scripts/review_merge_train.sh:2597-2599` and `3447-3449`, both paths keep a holder for a completed run only when it is within the idle window of now; neither checks whether the run completed after the lease's `updated=`/`acquired=`. The added test at `tests/test_merge_lease.py:1032-1038` explicitly expects a run completed after acquisition but outside the idle window to be revoked, contrary to the stated requirement.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n- All other categories: NONE.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- Note: The reviewer considered the pass-1 TASK_GAP about the idle-window narrowing (`scripts/review_merge_train.sh:2597-2598` and `3447-3448`) and did not re-flag it. It calls the narrowing a deliberate, documented prior-round decision: the fragments were updated and the regression test asserts it. It also says the narrowing satisfies all three acceptance tests of the linked issue and fixes the #10962 scenario. The reviewer verified the epoch copy at `scripts/pr_checks_lib.sh:7110-7117` (and 7061, 7150), the tick reuse at `scripts/review_merge_train.sh:2575-2599` and `3431-3449`, and the uniqueness of the new identifiers.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "a71172355f5928ca5ab213649c875658d1a7be75654e18f71b0879634a8d9445",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11269,
+    "run_id": "49245760621",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49245760621",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261214085618_e86cfb3342",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11269,
+    "run_id": "49245760621"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-14T08:56:18Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
