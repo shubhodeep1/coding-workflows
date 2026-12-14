@@ -3549,11 +3549,14 @@ PROMOTE_CYCLE_INFRA_CRASH_MARKER="<!-- promote-cycle-infra-crash-escape -->"
 # Promote-cycle P2 (Refs #11258, promote_cycle_pin_released_early): early end
 # of a pinned cycle whose promote-cycle-frozen tag was released. The marker
 # keeps the comment to one; the tag result is read at most once per process
-# ("" = unread, ok, failed) and shared by every labelled issue.
+# ("" = unread, ok, failed) and shared by every labelled issue and by
+# promote_cycle_infra_crash_escape (promote_cycle_frozen_tag_info_once; the
+# raw "<commit> <frozen_at>" line, "" when the tag is absent).
 PROMOTE_CYCLE_EVENT_START_ENABLED="${PROMOTE_CYCLE_EVENT_START_ENABLED:-true}"
 PROMOTE_CYCLE_PIN_RELEASED_EARLY_MARKER="<!-- promote-cycle-pin-released-early -->"
 _PROMOTE_CYCLE_EVENT_START_TAG_STATE=""
 _PROMOTE_CYCLE_EVENT_START_TAG_COMMIT=""
+_PROMOTE_CYCLE_FROZEN_TAG_INFO=""
 # Bot logins whose non-code commits may land on main during a cycle without
 # deferring the promotion (comma-separated). Since #7662 this no longer affects
 # the decision: comprehensive_untested_commits_json exempts every single-parent
@@ -18138,6 +18141,52 @@ promote_cycle_frozen_tag_info() {
   printf '%s %s\n' "${pcft_commit}" "${pcft_frozen_at:--}"
 }
 
+# promote_cycle_frozen_tag_info_once (promote-cycle P2, Refs #11258)
+# Cycle-local cache around promote_cycle_frozen_tag_info, shared by
+# promote_cycle_infra_crash_escape and promote_cycle_pin_released_early, so a
+# tick reads the tag (ref + tag object) at most once for all labelled issues.
+# Call it directly, never in $(...), so the globals survive. Sets
+# _PROMOTE_CYCLE_EVENT_START_TAG_STATE (ok|failed), _PROMOTE_CYCLE_FROZEN_TAG_INFO
+# (the raw line, "" when the tag is absent) and _PROMOTE_CYCLE_EVENT_START_TAG_COMMIT.
+# Returns 0 when the read succeeded, 2 when it failed (also cached: a failed
+# read does nothing for the rest of the tick). comprehensive_release_cycle_freeze
+# updates the cache after its DELETE.
+promote_cycle_frozen_tag_info_once() {
+  if [ -z "${_PROMOTE_CYCLE_EVENT_START_TAG_STATE}" ]; then
+    local pcfo_info="" pcfo_rc=0
+    pcfo_info="$(promote_cycle_frozen_tag_info)" || pcfo_rc=$?
+    if [ "${pcfo_rc}" -ne 0 ]; then
+      _PROMOTE_CYCLE_EVENT_START_TAG_STATE="failed"
+      _PROMOTE_CYCLE_FROZEN_TAG_INFO=""
+    else
+      _PROMOTE_CYCLE_EVENT_START_TAG_STATE="ok"
+      _PROMOTE_CYCLE_FROZEN_TAG_INFO="${pcfo_info}"
+    fi
+    _PROMOTE_CYCLE_EVENT_START_TAG_COMMIT="${_PROMOTE_CYCLE_FROZEN_TAG_INFO%% *}"
+    [[ "${_PROMOTE_CYCLE_EVENT_START_TAG_COMMIT}" =~ ^[0-9a-f]{40}$ ]] || _PROMOTE_CYCLE_EVENT_START_TAG_COMMIT=""
+  fi
+  [ "${_PROMOTE_CYCLE_EVENT_START_TAG_STATE}" = "ok" ] || return 2
+  return 0
+}
+
+# promote_cycle_frozen_tag_cache_after_delete <deleted|absent|delete_failed>
+# (promote-cycle P2) After a DELETE of the tag the cache says absent; after a
+# failed DELETE it is cleared so the next caller reads the tag again.
+promote_cycle_frozen_tag_cache_after_delete() {
+  case "${1:-}" in
+    deleted|absent)
+      _PROMOTE_CYCLE_EVENT_START_TAG_STATE="ok"
+      _PROMOTE_CYCLE_FROZEN_TAG_INFO=""
+      _PROMOTE_CYCLE_EVENT_START_TAG_COMMIT=""
+      ;;
+    *)
+      _PROMOTE_CYCLE_EVENT_START_TAG_STATE=""
+      _PROMOTE_CYCLE_FROZEN_TAG_INFO=""
+      _PROMOTE_CYCLE_EVENT_START_TAG_COMMIT=""
+      ;;
+  esac
+}
+
 # poller_release_blocker_safe <text>
 # Prints the text reduced to [A-Za-z0-9_.:/@+=[]-], at most 200 bytes. Mirrors
 # release_blocker_safe in auto_release_stable.sh; brackets are kept so a
@@ -18615,6 +18664,9 @@ comprehensive_release_cycle_freeze() {
     fi
   fi
   rm -f "${err_file}"
+  # Promote-cycle P2: keep the shared tag cache true for later issues of this
+  # tick (a caller that runs this in $(...) updates it from the outcome itself).
+  promote_cycle_frozen_tag_cache_after_delete "${outcome}"
   echo "COMPREHENSIVE_PROMOTION_PIN_RELEASED tracking_issue=${TRACKING_NUM} tag=${outcome}"
   return 0
 }
@@ -18674,12 +18726,16 @@ The \`promote-cycle-frozen\` tag no longer holds the pinned candidate \`${pcpe_c
 # trusted hidden marker follows, then the label is removed. The project keeps
 # running as a normal project; the next cycle can start (reason=cycle_ended).
 #
-# Only for an active project (not complete, failed, validation-failed) whose
+# Only for an active project (not failed or validation-failed; complete only
+# for a proving project whose verifying dispatch is still pending) whose
 # callback is not terminal and whose promotion is still `pending` (a decided
-# or in-flight promotion is never touched), with a trusted pinned marker, and
+# or in-flight promotion is never touched; a P1 `ready_first` project's own
+# merge already proceeds, and its sibling's successful promotion also deletes
+# the tag, so it is left alone), with a trusted pinned marker, and
 # not released by the crash-count escape (that path keeps its own outcome).
-# Reads: the tag at most once per process (promote_cycle_frozen_tag_info: ref
-# + tag object for an annotated tag), and only when an issue qualifies. A
+# Reads: the tag at most once per process, shared with the crash-count escape
+# (promote_cycle_frozen_tag_info_once: ref + tag object for an annotated tag),
+# and only when an issue qualifies. A
 # failed read does nothing this tick. Idempotent across ticks: the state (or
 # the trusted marker) means only the label removal is retried. The tag is
 # never deleted here. PROMOTE_CYCLE_EVENT_START_ENABLED=false turns it off.
@@ -18705,8 +18761,14 @@ promote_cycle_pin_released_early() {
     fi
     return 0
   fi
+  # A complete proving project whose verifying dispatch is still pending (the
+  # callback is unhandled, e.g. a RETRY outcome) is still checked, so a pin
+  # released meanwhile never gets a verifying run; checked below once the
+  # marker role is known. A failed project's callback releases the freeze.
+  local pcpe_complete="false"
   case "${PROJECT_STATUS:-}" in
-    ""|null|complete|failed|validation-failed) return 0 ;;
+    ""|null|failed|validation-failed) return 0 ;;
+    complete) pcpe_complete="true" ;;
   esac
   [ -n "${STATE_FILE:-}" ] && [ -f "${STATE_FILE}" ] || return 0
   # Terminal callback: handled, except the P1 concurrent proving state whose
@@ -18720,6 +18782,10 @@ promote_cycle_pin_released_early() {
   local pcpe_meta pcpe_smoke pcpe_promote pcpe_status pcpe_detail
   pcpe_meta="$(comprehensive_cycle_metadata_json "${COMMENTS:-[]}")"
   [ "$(printf '%s' "${pcpe_meta}" | jq -r 'if .pinned == true and .untrusted_marker != true then "yes" else "no" end' 2>/dev/null || echo no)" = "yes" ] || return 0
+  if [ "${pcpe_complete}" = "true" ] \
+    && [ "$(printf '%s' "${pcpe_meta}" | jq -r '.role // ""' 2>/dev/null || true)" != "proving" ]; then
+    return 0
+  fi
   pcpe_smoke="$(printf '%s' "${pcpe_meta}" | jq -r '.smoke_sha // ""' 2>/dev/null || true)"
   [[ "${pcpe_smoke}" =~ ^[0-9a-f]{40}$ ]] || return 0
   pcpe_promote="$(printf '%s' "${pcpe_meta}" | jq -r '.promote_sha // ""' 2>/dev/null || true)"
@@ -18741,19 +18807,8 @@ promote_cycle_pin_released_early() {
     return 0
   fi
 
-  if [ -z "${_PROMOTE_CYCLE_EVENT_START_TAG_STATE}" ]; then
-    local pcpe_info="" pcpe_rc=0
-    pcpe_info="$(promote_cycle_frozen_tag_info)" || pcpe_rc=$?
-    if [ "${pcpe_rc}" -ne 0 ]; then
-      _PROMOTE_CYCLE_EVENT_START_TAG_STATE="failed"
-      _PROMOTE_CYCLE_EVENT_START_TAG_COMMIT=""
-    else
-      _PROMOTE_CYCLE_EVENT_START_TAG_STATE="ok"
-      _PROMOTE_CYCLE_EVENT_START_TAG_COMMIT="${pcpe_info%% *}"
-      [[ "${_PROMOTE_CYCLE_EVENT_START_TAG_COMMIT}" =~ ^[0-9a-f]{40}$ ]] || _PROMOTE_CYCLE_EVENT_START_TAG_COMMIT=""
-    fi
-  fi
-  if [ "${_PROMOTE_CYCLE_EVENT_START_TAG_STATE}" != "ok" ]; then
+  # Shared with the crash-count escape: one tag read per tick in total.
+  if ! promote_cycle_frozen_tag_info_once; then
     echo "PROMOTE_CYCLE_PIN_RELEASE_EARLY_SKIPPED reason=tag_unavailable tracking_issue=${TRACKING_NUM}"
     return 0
   fi
@@ -18866,7 +18921,10 @@ promote_cycle_infra_crash_escape() {
   fi
 
   local pcic_tag_info="" pcic_tag_rc=0 pcic_candidate="" pcic_frozen_at="" pcic_since=""
-  pcic_tag_info="$(promote_cycle_frozen_tag_info)" || pcic_tag_rc=$?
+  # Promote-cycle P2: the tag read is cached per tick and shared with
+  # promote_cycle_pin_released_early (one read for all labelled issues).
+  promote_cycle_frozen_tag_info_once || pcic_tag_rc=$?
+  pcic_tag_info="${_PROMOTE_CYCLE_FROZEN_TAG_INFO}"
   if [ "${pcic_tag_rc}" -ne 0 ]; then
     echo "PROMOTE_CYCLE_PIN_RELEASE_SKIPPED reason=tag_unavailable tracking_issue=${TRACKING_NUM}"
     return 0
@@ -19022,6 +19080,8 @@ promote_cycle_infra_crash_escape() {
   pcic_freeze_out="$(comprehensive_release_cycle_freeze true)" || true
   [ -z "${pcic_freeze_out}" ] || printf '%s\n' "${pcic_freeze_out}"
   pcic_freeze_outcome="$(printf '%s\n' "${pcic_freeze_out}" | sed -n 's/^COMPREHENSIVE_PROMOTION_PIN_RELEASED .* tag=\([a-z_]*\)$/\1/p' | tail -n 1)"
+  # The DELETE ran in a subshell: update the shared tag cache here.
+  promote_cycle_frozen_tag_cache_after_delete "${pcic_freeze_outcome}"
   case "${pcic_freeze_outcome}" in
     deleted|absent) ;;
     *)
@@ -19973,6 +20033,19 @@ The verifying run could not be dispatched alongside this active proving run (${c
         ;;
     esac
     return 0
+  elif [ "${project_status}" = "complete" ] \
+    && jq -e '(.comprehensive_promotion.status // "") == "deferred" and (.comprehensive_promotion.detail // "") == "ended_early"' "${STATE_FILE}" >/dev/null 2>&1 \
+    && [ "$(comprehensive_cycle_metadata_json "${comments_json}" | jq -r '.role')" = "proving" ]; then
+    # Promote-cycle P2 (Refs #11258): promote_cycle_pin_released_early ended
+    # this pinned cycle (its freeze tag was released) but the label stayed,
+    # e.g. a failed label removal. Never dispatch a verifying run for the
+    # abandoned candidate and never delete the tag here (it may hold another
+    # cycle's candidate); mark the callback handled and remove the label below.
+    jq --arg status "${project_status}" --arg handled_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+      '.comprehensive_release_callback = {handled: true, status: $status, handled_at: $handled_at, role: "proving", verification: "SKIPPED reason=ended_early"}' \
+      "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
+    post_state_comment || true
+    echo "COMPREHENSIVE_VERIFICATION_NOT_DISPATCHED tracking_issue=${TRACKING_NUM} SKIPPED reason=ended_early"
   elif [ "${project_status}" = "complete" ] && [ "$(comprehensive_cycle_metadata_json "${comments_json}" | jq -r '.role')" = "proving" ]; then
     # Promote cycle, proving run merged: dispatch the verifying run. The
     # promotion itself happens at the verifying run's ready-to-merge point.

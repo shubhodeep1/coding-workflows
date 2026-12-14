@@ -2157,7 +2157,8 @@ release_blocker_on_skip()
 #     outcome=read_failed lookup=issues); for the dispatch marker, one
 #     APPLY_ANALYSIS_ORCHESTRATE_WORKFLOW_FILE (default
 #     internal-orchestrate.yml) runs read must also show no queued or running
-#     run, since the tracking issue only exists once that run has decomposed
+#     run created while the cycle run ran (its created_at..updated_at), since
+#     the tracking issue only exists once that run has decomposed
 #     the doc (outcome=cycle_open ... detail=orchestrate_in_flight; a failed
 #     read logs outcome=read_failed lookup=orchestrate_runs);
 #   - a failed newest cycle run (completed/failure) whose "Record smoke-gate
@@ -2180,7 +2181,7 @@ promote_cycle_retry_check()
 	local rc_fm_marker="0" rc_compare_json="" rc_compare_status="" rc_compare_raw="" rc_stable_sha=""
 	local rc_cutoff="0" rc_def="" rc_wait="" rc_wait_outcome="" rc_wait_min=""
 	local rc_event_start="false" rc_gate_failed_run="false" rc_event_marker="0" rc_min_age="60"
-	local rc_issues_json="" rc_open="" rc_cmp_rc="0" rc_dispatch_marker="0" rc_orch_json="" rc_orch_active=""
+	local rc_issues_json="" rc_open="" rc_cmp_rc="0" rc_dispatch_marker="0" rc_orch_json="" rc_orch_active="" rc_created=""
 	if is_truthy "${PROMOTE_CYCLE_EVENT_START_ENABLED}"; then
 		# P2: no floor before the jobs read; only a dispatched cycle waits
 		# 10 minutes, and the legacy reasons 60, once the marker is known.
@@ -2407,11 +2408,17 @@ promote_cycle_retry_check()
 			# orchestrator run has decomposed the doc (§14 audit: no read above
 			# carries orchestrator runs, so one runs read, dispatch marker
 			# only). A queued or running run (wedged queued runs aside) holds
-			# the retry; a failed read dispatches nothing.
+			# the retry; a failed read dispatches nothing. Only a run created
+			# while the cycle run ran (its created_at..updated_at, taken from the
+			# runs listing above, no extra call) can be the one it dispatched,
+			# so an unrelated orchestrator run started later never holds the
+			# retry. An unknown start time keeps only the upper bound.
 			if [ "${rc_dispatch_marker}" = "1" ]; then
 				rc_orch_active=""
+				rc_created="$(printf '%s' "${rc_runs}" | jq -r --arg id "${rc_id}" '[.workflow_runs[]? | select(((.id // "") | tostring) == $id)] | (first // {}) | (.created_at // "") | tostring' 2>/dev/null || true)"
+				[[ "${rc_created}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z$ ]] || rc_created=""
 				if rc_orch_json="$(gh_retry gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/${APPLY_ANALYSIS_ORCHESTRATE_WORKFLOW_FILE:-internal-orchestrate.yml}/runs?per_page=20" 2>/dev/null)"; then
-					rc_orch_active="$(printf '%s' "${rc_orch_json}" | jq -r --argjson zq_cutoff "${rc_cutoff}" "${rc_def}"'if (.workflow_runs | type) == "array" then ([.workflow_runs[] | select(.status == "queued" or .status == "in_progress" or .status == "waiting" or .status == "requested" or .status == "pending") | select(is_wedged_queued($zq_cutoff) | not)] | length) else empty end' 2>/dev/null || true)"
+					rc_orch_active="$(printf '%s' "${rc_orch_json}" | jq -r --argjson zq_cutoff "${rc_cutoff}" --arg lo "${rc_created}" --arg hi "${rc_updated}" "${rc_def}"'if (.workflow_runs | type) == "array" then ([.workflow_runs[] | select(.status == "queued" or .status == "in_progress" or .status == "waiting" or .status == "requested" or .status == "pending") | select(is_wedged_queued($zq_cutoff) | not) | select(((.created_at // "") | tostring) as $c | ($lo == "" or $c >= $lo) and ($c == "" or $c <= $hi))] | length) else empty end' 2>/dev/null || true)"
 				fi
 				if ! [[ "${rc_orch_active}" =~ ^[0-9]+$ ]]; then
 					echo "PROMOTE_CYCLE_RETRY outcome=read_failed lookup=orchestrate_runs run=${rc_id} reason=${rc_reason}"

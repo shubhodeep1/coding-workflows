@@ -1475,3 +1475,62 @@ def test_poll_workflow_passes_the_event_start_switch() -> None:
 	# Both poll-process steps (next to the P1 switch) carry it too.
 	assert text.count(EVENT_START_ENV_LINE) == 3
 	assert text.count("PROMOTE_CYCLE_CONCURRENT_VERIFYING_ENABLED: ${{ vars.PROMOTE_CYCLE_CONCURRENT_VERIFYING_ENABLED || 'true' }}\n") == 2
+
+
+def _complete_pinned_proving_run(state: dict, *, comments: list[dict] | None = None, env: dict | None = None, extra_store: dict | None = None):
+	"""One tick of a pinned proving project that is already complete; the freeze tag is absent."""
+	store: dict = {"tag_refs": {}, "tag_objects": {}}
+	store.update(extra_store or {})
+	with tempfile.TemporaryDirectory() as tmp:
+		stub, env_out = _stub_dispatcher(Path(tmp))
+		result = _run_poller(
+			state=state,
+			enable_validation="false",
+			max_validate_cycles="3",
+			tracking_labels=[LABEL],
+			tracking_comments=comments or [_trusted(_pinned_proving_marker())],
+			issue_labels={10: ["ai:merged"]},
+			existing_branches=["main"],
+			branch_ref_shas={"main": PROMOTE_SHA},
+			mock_store_extra=store,
+			env_overrides={"APPLY_ANALYSIS_DISPATCHER": str(stub), **(env or {})},
+		)
+		dispatched = env_out.exists()
+	return result, dispatched
+
+
+def test_pin_released_early_ends_a_complete_proving_cycle_before_its_verifying_dispatch() -> None:
+	# The proving project completed while its verifying dispatch kept retrying;
+	# the pin is released before the next tick: no verifying run for it.
+	state = _base_state(status="complete")
+	state["comprehensive_release_callback"] = {"verification_retries": 1}
+	result, dispatched = _complete_pinned_proving_run(state)
+	assert not dispatched
+	assert "COMPREHENSIVE_VERIFICATION_DISPATCHED" not in result["stdout"]
+	assert "COMPREHENSIVE_PROMOTION_PIN_RELEASED tracking_issue=192 outcome=ended_early freeze=absent\n" in result["stdout"], result["stdout"]
+	assert result["latest_state"]["comprehensive_promotion"]["detail"] == "ended_early"
+	assert LABEL not in result["tracking_labels"]
+	assert len(_abandoned_comments(result)) == 1
+	assert result.get("deleted_tags", []) == []
+
+
+def test_ended_early_complete_proving_with_a_stuck_label_dispatches_no_verifying_run() -> None:
+	state = _base_state(status="complete")
+	state["comprehensive_promotion"] = {"status": "deferred", "reason": "pin_released", "promote_sha": SMOKE_SHA, "branch_tip": "", "detail": "ended_early"}
+	posted = [_trusted(_pinned_proving_marker()), _bot(EARLY_MARKER)]
+	# Switch off (the early end itself is skipped): the callback still refuses.
+	result, dispatched = _complete_pinned_proving_run(state, comments=posted, env={"PROMOTE_CYCLE_EVENT_START_ENABLED": "false"})
+	assert not dispatched
+	assert "COMPREHENSIVE_VERIFICATION_NOT_DISPATCHED tracking_issue=192 SKIPPED reason=ended_early\n" in result["stdout"], result["stdout"]
+	callback = result["latest_state"]["comprehensive_release_callback"]
+	assert callback["handled"] is True
+	assert callback["verification"] == "SKIPPED reason=ended_early"
+	assert LABEL not in result["tracking_labels"]
+	assert result.get("deleted_tags", []) == []
+	assert _abandoned_comments(result) == []
+	# Switch on, every label removal fails: still no verifying run.
+	result, dispatched = _complete_pinned_proving_run(state, comments=posted, extra_store={"fail_issue_edit_for": [192]})
+	assert not dispatched
+	assert "COMPREHENSIVE_VERIFICATION_DISPATCHED" not in result["stdout"]
+	assert result["latest_state"]["comprehensive_release_callback"]["verification"] == "SKIPPED reason=ended_early"
+	assert result.get("deleted_tags", []) == []
