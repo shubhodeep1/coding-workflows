@@ -538,20 +538,55 @@ def _directory_before(cd_events: list[tuple[int, str, int]], seq: int, text_numb
 	return (earlier[0] if earlier else ""), ""
 
 
-def _has_unquoted_paren(guard, text: str) -> bool:
-	"""True when `text` has an unquoted `(`: a subshell, or an unquoted `$(...)`.
+def _punctuation_tokens(guard, text: str) -> list[str] | None:
+	"""The unquoted shell-operator tokens of `text`, or None when quotes do not balance.
 
-	`shell_segments` flattens both into ordinary segments, so a `cd` inside them
-	looks like a directory change for every later command in the same text.
+	Uses the `shell_segments` tokenizer settings, so operators are split the
+	same way the segments are.
 	"""
 	lexer = shlex.shlex(text.replace("\\\n", ""), posix=True, punctuation_chars=guard._SHELL_PUNCTUATION_CHARS)
 	lexer.commenters = ""
 	lexer.whitespace = " \t\r"
 	lexer.whitespace_split = True
 	try:
-		return any("(" in token and set(token) <= set(guard._SHELL_PUNCTUATION_CHARS) for token in lexer)
+		return [token for token in lexer if token and set(token) <= set(guard._SHELL_PUNCTUATION_CHARS)]
 	except ValueError:
+		return None
+
+
+def _has_unquoted_paren(guard, text: str) -> bool:
+	"""True when a `cd` in `text` may run in a subshell of its own.
+
+	That is an unquoted `(` (a subshell, or an unquoted `$(...)`), a pipe
+	(`|`, `|&`; every pipeline member is a subshell) or a background `&`.
+	`&&`, `||` and the redirections `>&`, `&>`, `<&` do not count here.
+	`shell_segments` flattens all of these into ordinary segments, so a `cd`
+	inside them looks like a directory change for every later command in the
+	same text. Unbalanced quotes count as True (fail closed).
+	"""
+	tokens = _punctuation_tokens(guard, text)
+	if tokens is None:
 		return True
+	for token in tokens:
+		if "(" in token:
+			return True
+		if "|" in token and token != "||":
+			return True
+		if "&" in token and not set(token) & set("<>") and "&" in token.replace("&&", ""):
+			return True
+	return False
+
+
+# Compound-command words whose body may not run (or may run several times).
+_CONDITIONAL_KEYWORDS = frozenset({"if", "then", "elif", "else", "while", "until", "do", "case", "for", "select"})
+
+
+def _has_conditional_flow(guard, text: str, segments: list[list[str]]) -> bool:
+	"""True when a command in `text` may be skipped: `&&`, `||` or a compound command."""
+	tokens = _punctuation_tokens(guard, text)
+	if tokens is None or any("&&" in token or "||" in token for token in tokens):
+		return True
+	return any(segment and segment[0] in _CONDITIONAL_KEYWORDS for segment in segments)
 
 
 def detect_bash_requests(command: str, cwd: str = "") -> list[PrRequest]:
@@ -602,6 +637,11 @@ def detect_bash_requests(command: str, cwd: str = "") -> list[PrRequest]:
 		# `cd` to another directory is not followed (unmeasurable), so a later
 		# creation is never measured in the subshell's checkout.
 		subshell_scope = _has_unquoted_paren(guard, text)
+		# A `cd` that may not run (after `&&`/`||`, inside `if`/`case`/a loop)
+		# is followed only when it is the text's first command, which always
+		# runs; `cd sub && gh pr create` stays measurable.
+		conditional_flow = _has_conditional_flow(guard, text, segments)
+		first_seq_of_text = segment_seq + 1
 		for tokens in segments:
 			segment_seq += 1
 			index = guard._command_word_index(tokens)
@@ -624,7 +664,9 @@ def detect_bash_requests(command: str, cwd: str = "") -> list[PrRequest]:
 					cd_events.append((segment_seq, "", text_number))
 				else:
 					resolved = os.path.realpath(os.path.join(cwd or os.getcwd(), target))
-					if not os.path.isdir(resolved) or (subshell_scope and resolved != os.path.realpath(cwd or os.getcwd())):
+					elsewhere = resolved != os.path.realpath(cwd or os.getcwd())
+					unsure = subshell_scope or (conditional_flow and segment_seq != first_seq_of_text)
+					if not os.path.isdir(resolved) or not os.access(resolved, os.X_OK) or (elsewhere and unsure):
 						resolved = ""
 					cd_events.append((segment_seq, resolved, text_number))
 				continue

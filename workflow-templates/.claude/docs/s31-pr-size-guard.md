@@ -33,7 +33,12 @@ command that also changes directory elsewhere is unmeasurable, because the
 order is unknown. A `cd` to another directory in a command (or a
 substitution body) that also holds a subshell `( ... )` or an unquoted
 `$(...)` is not followed, because the guard cannot tell its scope; a PR
-creation after it is unmeasurable. A command with more command
+creation after it is unmeasurable. The same holds for a `cd` in a command
+that also holds a pipe (`|`, `|&`) or a background `&` (redirections such as
+`2>&1` or `&>file` do not count), and, in a command with `&&`, `||` or an
+`if`/`case`/loop body, for a `cd` that is not the command's first one: it
+may run in a subshell or not at all. `cd sub && gh pr create` is still
+followed. A command with more command
 substitutions than the guard scans (64 texts) is unmeasurable too.
 `--input` and `-F query=@file` files are read from the directory an earlier
 `cd` moved to.

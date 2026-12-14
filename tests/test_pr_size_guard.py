@@ -837,7 +837,20 @@ def test_creation_past_the_substitution_scan_cap_is_unmeasurable(tmp_path):
 	assert "hands a PR creation to another program" in reason
 
 
-@pytest.mark.parametrize("template", ["(cd {other} && git status) && gh pr create --title t", "echo $(cd {other} && pwd); gh pr create --title t"])
+@pytest.mark.parametrize(
+	"template",
+	[
+		"(cd {other} && git status) && gh pr create --title t",
+		"echo $(cd {other} && pwd); gh pr create --title t",
+		"cd {other} | cat; gh pr create --title t",
+		"cd {other} |& cat; gh pr create --title t",
+		"cd {other} & gh pr create --title t",
+		"false && cd {other}; gh pr create --title t",
+		"true || cd {other}; gh pr create --title t",
+		"if false; then cd {other}; fi; gh pr create --title t",
+		"case x in y) cd {other};; esac; gh pr create --title t",
+	],
+)
 def test_cd_inside_a_subshell_does_not_move_the_measurement(tmp_path, template):
 	root = _repo(tmp_path, THREE_FILES)
 	other_root = tmp_path / "other"
@@ -850,3 +863,17 @@ def test_cd_inside_a_subshell_does_not_move_the_measurement(tmp_path, template):
 def test_cd_into_the_same_checkout_inside_a_subshell_is_followed(tmp_path):
 	root = _repo(tmp_path, {"a.py": "a = 1\n"})
 	_assert_silent_allow(_run(_bash(root, f"(cd {root} && git status) && gh pr create --title t"), tmp_path))
+
+
+@pytest.mark.parametrize(
+	"command",
+	[
+		"cd sub && gh pr create --title t",
+		"cd sub; gh pr create --title t 2>&1",
+		"cd sub && gh pr create --title t &>/dev/null",
+	],
+)
+def test_redirections_and_leading_cd_stay_measurable(tmp_path, command):
+	root = _repo(tmp_path, {"a.py": "a = 1\n"})
+	(root / "sub").mkdir()
+	_assert_silent_allow(_run(_bash(root, command), tmp_path))
