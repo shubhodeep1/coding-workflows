@@ -1,0 +1,23 @@
+{
+  "discovered_at": "2026-12-14T07:57:26Z",
+  "issue_number": 11264,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 003 as out-of-scope; anchor=tests/test_family_python_repo_checks.py:280-289; cited_path=examples/validation-fixtures/python-mongo-flask.yml, examples/validation-fixtures/python-mongo-repo-checks.yml, examples/validation-fixtures/python-repo-checks.yml; files_touched=README.md, changelog.d/11264-python-harness-nodejs.md, tests/fixtures/validation_harness/python_mongo_flask/Dockerfile.app, tests/fixtures/validation_harness/python_repo_checks/Dockerfile.app, tests/test_family_python_mongo_flask.py, tests/test_family_python_repo_checks.py, tests/test_render_validation_templates_repo_checks.py, workflow-templates/validation-harness/python-mongo-flask/Dockerfile.app.j2, workflow-templates/validation-harness/python-mongo-repo-checks/Dockerfile.app.j2, workflow-templates/validation-harness/python-repo-checks/Dockerfile.app.j2.",
+  "phase": "review_autofix",
+  "pr_number": 11271,
+  "record_id": "lesson_20261214075726_00a584f3b6",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "examples/validation-fixtures/python-mongo-flask.yml, examples/validation-fixtures/python-mongo-repo-checks.yml, examples/validation-fixtures/python-repo-checks.yml",
+    "tests/test_family_python_repo_checks.py",
+    "README.md",
+    "changelog.d/11264-python-harness-nodejs.md",
+    "tests/fixtures/validation_harness/python_mongo_flask/Dockerfile.app",
+    "tests/fixtures/validation_harness/python_repo_checks/Dockerfile.app",
+    "tests/test_family_python_mongo_flask.py",
+    "tests/test_render_validation_templates_repo_checks.py",
+    "workflow-templates/validation-harness/python-mongo-flask/Dockerfile.app.j2",
+    "workflow-templates/validation-harness/python-mongo-repo-checks/Dockerfile.app.j2",
+    "workflow-templates/validation-harness/python-repo-checks/Dockerfile.app.j2"
+  ]
+}
