@@ -1090,6 +1090,21 @@ def test_refile_cooldown_files_when_another_matrix_leg_crosses(tmp_path: Path) -
 	assert len([c for c in calls if "issues?state=closed" in c["args"][1]]) == 1
 
 
+def test_escape_log_quoted_value_unit() -> None:
+	# #11144: a `"` cannot end the `job="..."` field of the cooldown_bypass line.
+	assert cbw._escape_log_quoted_value('a"b') == "a%22b"
+	assert cbw._escape_log_quoted_value("%22") == "%2522"
+	assert cbw._escape_log_quoted_value("a\rb\nc") == "a%0Db%0Ac"
+	assert cbw._escape_log_quoted_value("tests-system-python (25)") == "tests-system-python (25)"
+
+
+def test_refile_cooldown_bypass_log_escapes_a_quote_in_the_job(tmp_path: Path) -> None:
+	result, env = _run_leg_cooldown(tmp_path, [_closed_leg_issue(11088, "tests-system-python (24)", 48)], job='tests-system-python (2"5) x="y')
+	assert 'action=cooldown_bypass reason=other_leg closed_issue=11088 job="tests-system-python (2%225) x=%22y"' in result.stdout
+	assert not [line for line in result.stdout.splitlines() if 'x="y' in line], result.stdout
+	assert len(_created(env)) == 1, result.stdout
+
+
 def test_refile_cooldown_reads_the_leg_from_a_legacy_issue_body(tmp_path: Path) -> None:
 	result, env = _run_leg_cooldown(tmp_path, [_closed_leg_issue(11088, "tests-system-python (24)", 48, legacy=True)])
 	assert len(_created(env)) == 1, result.stdout
