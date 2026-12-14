@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/unblock_judge.sh:3703-3706 | severity=low | confidence=3\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: When the stripped park body file is empty, the `park_body_unreadable` skip in `unblock_integration_cap_park_refresh` returns 0 without any PATCH, so the park marker comment's timestamp is never refreshed.\n  WHY: scripts/unblock_scan.py's `recent_verdict` gate (lines 634-636) holds re-dispatch only while the newest marker is younger than `--marker-hours`, so a marker that is never refreshed means the parked project is re-dispatched on every scan tick and, with a single dispatch slot (scripts/unblock_scan.py:658), can starve other blocked items; the source severity was NIT, mapped here to low; anthropic_claude-opus-5_5 and openai_gpt-6-luna raised the same root cause only as HARDENING_SUGGESTIONS, not as findings.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding): scripts/unblock_judge.sh, unblock_integration_cap_park_refresh, the park_body_unreadable branch (around lines 3700-3706) | HARDENING_RISK_SCORE: 1\n  ISSUE: When the stripped body is empty (the body read failed), the function returns 0 without a PATCH, so updatedAt is not refreshed; scripts/unblock_scan.py's recent_verdict throttle never restarts and the parked project is re-dispatched on every scan tick.\n  FIX: Leave the existing comment alone and post nothing; optionally PATCH with a fixed one-line fallback plus the \"Still parked...\" line and the marker, only when the comment id matched (about 4 lines).\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding): scripts/unblock_judge.sh lines 3703-3706; scan timestamp mapping at scripts/orchestrate_poll_process.sh:33034 | confidence=3 | HARDENING_RISK_SCORE: 1\n  ISSUE: A trusted park comment that holds only the marker and \"Still parked\" lines filters to an empty body; the function returns success without a PATCH, updatedAt is not refreshed, and the scanner dispatches the parked project again on every scan tick.\n  FIX: For an empty stripped body, rebuild a short fallback from the trusted state's merge text before the PATCH (5-8 lines).\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/unblock_judge.sh:3703-3706 (`park_body_unreadable` skip in `unblock_integration_cap_park_refresh`), interacting with scripts/unblock_scan.py:634-636 (`recent_verdict` skip, keyed on the marker comment's timestamp) | severity=NIT | confidence=3\n  PROBLEM: When the stripped park body file is empty, the function returns 0 without any PATCH, so the park marker comment's timestamp is never refreshed; the parked project is re-dispatched on every scan tick and, with a single dispatch slot (scripts/unblock_scan.py:658), can starve other blocked items.\n  WHY: The path is reachable when the body read yields nothing (a jq/grep failure writes `integration_cap_park_body.txt` empty) or when an existing park comment holds only marker/\"Still parked\" lines; every later run skips again, so the throttle never restarts.\n  FIX: Still PATCH with a fixed fallback line plus \"Still parked for a person; last checked $(unblock_now).\" and `${cap_marker}` before returning 0 (HARDENING_RISK_SCORE: 1, about 4 lines).\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "08124ffb5ca6202fe39758d8eca1054f6d4e0c64aad19a7e01e3c72ebc229a79",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11277,
+    "run_id": "49280669492",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49280669492",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261214121805_49bb04bac9",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11277,
+    "run_id": "49280669492"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-14T12:18:05Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
