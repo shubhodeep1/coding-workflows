@@ -1,0 +1,18 @@
+{
+  "discovered_at": "2026-12-14T10:29:45Z",
+  "issue_number": 11278,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 002 as out-of-scope; anchor=.github/workflows/plan.yml:4379; cited_path=.github/workflows/plan.yml, scripts/plan_base_ci_gate.sh, tests/test_plan_base_ci_gate.py, agents.d/11006-plan-wip-cap-helper-resolution.md, changelog.d/11006-plan-wip-cap-helper-resolution.md; files_touched=agents.d/11278-validation-fix-comment-author-filter.md, changelog.d/11278-validation-fix-comment-author-filter.md, scripts/orchestrate_poll_process.sh, tests/test_orchestrate_poll_process.py.",
+  "phase": "review_autofix",
+  "pr_number": 11280,
+  "record_id": "lesson_20261214102945_e6e93e72b6",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    ".github/workflows/plan.yml, scripts/plan_base_ci_gate.sh, tests/test_plan_base_ci_gate.py, agents.d/11006-plan-wip-cap-helper-resolution.md, changelog.d/11006-plan-wip-cap-helper-resolution.md",
+    ".github/workflows/plan.yml",
+    "agents.d/11278-validation-fix-comment-author-filter.md",
+    "changelog.d/11278-validation-fix-comment-author-filter.md",
+    "scripts/orchestrate_poll_process.sh",
+    "tests/test_orchestrate_poll_process.py"
+  ]
+}
