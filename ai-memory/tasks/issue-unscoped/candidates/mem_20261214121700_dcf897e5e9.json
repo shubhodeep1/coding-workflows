@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/pr_checks_lib.sh:4941-4987 | severity=high | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: In `_merge_lease_skip_release_token` the `waiter_recovery|waiter_recovered` mapping exists only for the `expired|revoked_idle|revoked_no_head_gate` reasons. The `*)` branch (4968-4984) keeps only `unparked_green_spent`, so any other release reason overwrites the `waiter_recovered` marker.\n  WHY: A recovered head can then be granted again and softened a second time, which breaks the once-per-head \"never twice\" contract. Severity disagreement: opus-5_5 said MAJOR, and glm-5_3-flash said NIT with confidence 3, arguing that hard reasons have no runtime effect and that the soft-reason residual converges. The highest severity is used.\n- scripts/pr_checks_lib.sh:1296-1301,5484-5488,8315-8319 | severity=high | confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: The live-copy hold release path (`_merge_lease_release_hold_holder`, called at 8315-8319) removes all skip entries for the PR without preserving the `waiter_recovered` marker that `_merge_lease_skip_block` (5484-5488) grants.\n  WHY: The same head can be granted again without its recovery marker. A later expiry then creates a new `expired_unparked` entry that waiter recovery softens again, violating the once-per-head requirement.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/pr_checks_lib.sh:4968-4984 (also 4945-4950, 5480-5489, 4829-4836) | severity=MAJOR | confidence=4\n  PROBLEM: The `*)` branch of `_merge_lease_skip_release_token` checks only `rt_prev = unparked_green_spent`, so a hard release reason (`revoked_final_ci_failed`, `revoked_final_ci_job_failed`, `revoked_draft`, `revoked_skip_ai`) or the soft `revoked_claude_live_copy_unknown` replaces the `waiter_recovered` marker with the raw reason.\n  WHY: `_merge_lease_skip_block` has no keep rule for the soft token, so the grant drops the entry. A later `expired` release then writes plain `expired`, and waiter recovery softens the head a second time. The linked issue says it is soft \"once ... and never twice\". The suggested fix is a `case` on `rt_prev` that keeps `waiter_recovered` for hard reasons, plus a `revoked_final_ci_failed` subtest.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/pr_checks_lib.sh:5484-5488 (also 1296-1301, 8315-8319) | severity=MAJOR | confidence=4\n  PROBLEM: The grant path stores `waiter_recovered` as the hard marker, but the live-copy hold release path (`_merge_lease_release_hold_holder`) removes all skip entries for that PR without preserving it.\n  WHY: After a `claude_live_copy_hold` or `claude_live_copy_unknown` release, the same head can be granted again without its recovery marker. A later expiry can then create a new `expired_unparked` entry that waiter recovery softens again.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/pr_checks_lib.sh:4941-4987 (also 4935-4937, 4890, 5460-5468) | severity=NIT | confidence=3\n  PROBLEM: The header comment at 4935-4937 overpromises the `waiter_recovered` mapping, because the code applies it only for three soft reasons. A soft release (`revoked_claude_live_copy_unknown`) of a recovered head overwrites the marker, so the head can re-acquire the lease and be softened a second time.\n  WHY: The \"never twice\" contract is broken on the soft-reason path, which gives one extra bounded recovery cycle. It converges, and the same residual class is accepted for `unparked_green_spent` in the #11224 comment. The hard-reason half has no runtime effect, so the severity was downgraded from the pass-1 MAJOR/4. The suggested fix is to extend the `*)` branch or to correct the comment and document the residual.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "345e0299e4be904c82935261d55e7c8717f773844c09e7de7199d721b6e2c5d3",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11230,
+    "run_id": "49278665723",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49278665723",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261214121700_dcf897e5e9",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11230,
+    "run_id": "49278665723"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-14T12:17:00Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
