@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: C\nQ2: A\nQ3: A\n\nRATIONALE:\nQ1: The required set comes from `_pr_required_check_names_for_base` in `scripts/pr_checks_lib.sh` (lines 196-243). It uses branch protection's `required_status_checks.contexts` when that is non-empty. Otherwise it uses `ORCH_FINAL_MERGE_REQUIRED_CHECKS`, and when that is unset it uses `ORCH_FINAL_MERGE_REQUIRED_CHECKS_DEFAULT`. When protection names the checks, GitHub itself enforces them and holds `gh pr merge --auto`. The bug only happens when the set did not come from protection: then GitHub enforces nothing and merges at once (see the comment at `scripts/review_enable_auto_merge.sh:441-445`). Option A covers TFMS whether or not its operator set the env var. Option C would miss TFMS if an allowlist is set, and option B would block every repo on optional checks such as Copilot or CodeQL.\nQ2: The bug is in one place: the path at `scripts/review_enable_auto_merge.sh:446-451` that prints `Enabling auto-merge`. That caller already refuses on any non-zero return, logging `AUTOFIX_AUTO_MERGE_HEAD_BOUND ... action=refuse reason=required_checks_${PR_CHECKS_WAIT_OUTCOME}`. So a `blocked` outcome needs no new handling there. The other callers of `_pr_wait_for_required_checks` keep today's result, so they do not start parking or refusing PRs on optional failures. Those callers are `scripts/review_rb_judge.sh:4677` and `:4843`, `scripts/review_merge_train.sh:4100`, the inline base sync at `scripts/pr_checks_lib.sh:3675` and lease eligibility at `:7067`.\nQ3: Blocking auto-merge is enough to stop the merge. The `ai-review/head-gate` status that `scripts/review_head_gate.sh` posts is also the trusted signal in the `review / gate` supersede logic (issue #9212, documented at `scripts/pr_checks_lib.sh:346-375`). Changing when it posts `success` would change that supersede logic and could hold PRs where the status is required. Plan step 3 was marked optional in the issue, so it is dropped.\n\nEXECUTION PLAN (required for any non-letter decision):\nNone. All three decisions are lettered options. The planner should apply them with these constraints, all taken from the files read:\n- The opt-in is caller-scoped. `scripts/review_enable_auto_merge.sh` sets a new, uniquely named shell variable only on its `_pr_wait_for_required_checks` call. The pattern already exists: `PR_BASE_SYNC_INLINE_CALLER=true` at line 427. The variable defaults to off inside `scripts/pr_checks_lib.sh`, and it is not a repository variable or workflow `env:` entry, so the issue's \"no new env var\" note still holds. No other caller sets it.\n- The new check reuses the head `check-runs` listing that `_pr_checks_completed` already fetches (line 457). There is no new API call.\n- The new check applies only when the required set did not come from branch protection. The caller needs a way to tell which source was used, for example a side-channel variable set by `_pr_required_check_names_for_base`, memoised next to `_pr_wait_required_csv`. A protected base keeps today's behaviour.\n- It takes the newest run per check name. A failed run that a newer success of the same name replaced does not block.\n- It ignores the caller's own run (`PR_CHECKS_SELF_RUN_ID`).\n- It keeps the existing `review / gate` supersede drop.\n- Conclusions that block are `failure`, `timed_out`, `cancelled` and `action_required`. `success`, `neutral` and `skipped` give `ok`, and pending runs keep today's wait logic.\n- In the explicit allow-all case (`ORCH_FINAL_MERGE_REQUIRED_CHECKS=\"\"`), the new check still applies to this opted-in caller. The operator chose \"no required set\", not \"merge red heads\", and that choice is the TFMS failure mode.\n- The `AUTOFIX_AUTO_MERGE_CHECKS` line logs `outcome=blocked reason=failing_check check=<name>` and the function returns non-zero.\n- Tests go under `tests/`, covering the three cases in plan step 4, plus a protected-base case that still gives `ok` and a non-opted-in caller that still gives `ok`.\n- Docs: one `agents.d/11281-*.md` fragment under \"Stable log prefixes (contractual)\" for the new outcome value, and one `changelog.d/` fragment.\n\nESCALATION (required for any ESCALATE decision):\nNone.\n\nDATA-PROVISION GUARD OVERRIDES:\n  Q1: overrode A -> C (option requires external data the auto-responder cannot provide)",
+  "fingerprint": "51ca1d1d8407b529f5f8e759d96c60a4b404d81b46f587da72a3127f07285b72",
+  "lineage": {
+    "issue_number": 11281,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "49270187100",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49270187100",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11281"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261214110756_8f6a5d2132",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11281,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "49270187100"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #11281",
+  "timestamps": {
+    "created_at": "2026-12-14T11:07:56Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
