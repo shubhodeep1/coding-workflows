@@ -67,7 +67,9 @@ JSON_DECODER = json.JSONDecoder()
 # so a failed log fetch for them is expected and must not degrade the run's
 # coverage verdict to "partial" (which escalates the Telegram alert to
 # WARNING). Their logs are still scanned whenever the fetch succeeds.
-UNSCANNABLE_CONCLUSIONS = frozenset({"cancelled", "skipped"})
+# A startup_failure run never started a job (for example a workflow file
+# GitHub rejected), so it has no log to fetch either.
+UNSCANNABLE_CONCLUSIONS = frozenset({"cancelled", "skipped", "startup_failure"})
 
 # Repository checkout root. The audit only files a tracker when a
 # fingerprint names a file that actually exists here, which keeps markers
@@ -462,7 +464,7 @@ def _fetch_run_log(repo: str, run_id: str, *, log_expected: bool = True) -> str 
 		if log_expected:
 			_warn(f"run #{run_id} log fetch failed: {message}")
 		else:
-			_log(f"run #{run_id} has no fetchable log ({message}); cancelled/skipped runs upload none.")
+			_log(f"run #{run_id} has no fetchable log ({message}); cancelled/skipped/startup_failure runs upload none.")
 		return None
 	return stdout
 
@@ -825,6 +827,12 @@ def main() -> int:
 		logs_fetched += 1
 		occurrences.extend(_parse_run_markers(run, log_text))
 	_emit_coverage_summary(len(runs), logs_fetched, missing_run_ids, unscannable_run_ids)
+	if logs_fetched == 0 and unscannable_run_ids:
+		# Not a coverage gap, but zero scannable input is worth surfacing.
+		_notice(
+			f"none of {len(runs)} recent run(s) had a log to scan; "
+			f"{len(unscannable_run_ids)} were cancelled/skipped/startup_failure ({','.join(_sorted_unique_run_ids(unscannable_run_ids))})."
+		)
 	_RESULT["marker_occurrences"] = len(occurrences)
 	if not occurrences:
 		_RESULT["status"] = "no_markers"
@@ -1011,7 +1019,7 @@ case "${da_status}" in
 		;;
 esac
 if [ "${da_logs_unscannable}" -gt 0 ] 2>/dev/null; then
-	da_detail="${da_detail} ${da_logs_unscannable} cancelled/skipped run(s) had no logs to scan (expected; not counted as missing coverage)."
+	da_detail="${da_detail} ${da_logs_unscannable} cancelled/skipped/startup_failure run(s) had no logs to scan (expected; not counted as missing coverage)."
 fi
 if [ "${da_skipped_absent_path}" -gt 0 ] 2>/dev/null; then
 	da_detail="${da_detail} Skipped ${da_skipped_absent_path} cluster(s) for paths absent from the repo."
@@ -1036,7 +1044,7 @@ if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
 			echo "- **Log coverage:** ${da_coverage_status}"
 			echo "- **Log fetches:** fetched ${da_logs_fetched} / missing ${da_logs_missing}"
 			echo "- **Missing log run IDs:** ${da_missing_run_ids}"
-			echo "- **Cancelled/skipped runs without logs:** ${da_logs_unscannable}"
+			echo "- **Cancelled/skipped/startup_failure runs without logs:** ${da_logs_unscannable}"
 		fi
 		echo "- **Tracker issues:** created ${da_created} / updated ${da_edited} / closed ${da_closed} / suppressed ${da_suppressed}"
 		if [ -n "${da_report_url}" ]; then

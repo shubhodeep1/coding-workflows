@@ -52,6 +52,10 @@ class FakeGitHub:
 		self.target_queries = 0
 		self.compare_calls: list[str] = []
 		self.event_reads: list[int] = []
+		self.repo_compares: dict[tuple[str, str, str], str | None] = {}
+		self.repo_compare_calls: list[tuple[str, str, str]] = []
+		self.landing_pulls: dict[tuple[str, str, str], list | None] = {}
+		self.landing_calls: list[tuple[str, str, str, str]] = []
 
 	def add_issue(self, number: int, labels: set[str], comments: list[dict] | None = None, body: str = "") -> None:
 		self.issues[number] = {"labels": set(labels), "comments": list(comments or []), "body": body, "hidden": 0}
@@ -141,9 +145,29 @@ class FakeGitHub:
 		self.event_reads.append(number)
 		return self.events.get(number, [])
 
+	# Issue #11010: default-branch reachability of a project-branch PR.
+	def compare_repo_refs(self, repo: str, base: str, head: str):
+		self.calls += 1
+		self.repo_compare_calls.append((repo, base, head))
+		status = self.repo_compares.get((repo, base, head))
+		return {"status": status} if status else None
 
-def _pr(state: str = "OPEN", merged: bool = False, oid: str | None = None) -> dict:
-	return {"__typename": "PullRequest", "state": state, "merged": merged, "mergeCommit": {"oid": oid} if oid else None}
+	def merged_pulls_from_head(self, repo: str, owner: str, branch: str, base: str):
+		self.calls += 1
+		self.landing_calls.append((repo, owner, branch, base))
+		return self.landing_pulls.get((repo, branch, base))
+
+
+MERGED_AT = "2026-11-04T18:00:00Z"
+PROJECT = "orchestrator/project-6200"
+
+
+def _pr(state: str = "OPEN", merged: bool = False, oid: str | None = None, base: str = "main", base_alive: bool = True, default: str = "main", merged_at: str | None = MERGED_AT) -> dict:
+	return {
+		"__typename": "PullRequest", "state": state, "merged": merged, "mergeCommit": {"oid": oid} if oid else None,
+		"mergedAt": merged_at if merged else None, "baseRefName": base, "baseRef": {"name": base} if base_alive else None,
+		"baseRepository": {"defaultBranchRef": {"name": default}},
+	}
 
 
 def _issue(state: str = "OPEN", labels: tuple[str, ...] = ()) -> dict:
@@ -572,6 +596,156 @@ def test_targets_query_inlines_only_validated_values() -> None:
 	assert query.count("issueOrPullRequest") == 3
 	assert 'repository(owner: "owner", name: "repo")' in query
 	assert set(aliases) == {(REPO, 7), (REPO, 4), (dwr.UPSTREAM_REPO, 9)}
+	# Issue #11010: the base branch fields ride in the same aliased batch.
+	for field in ("mergedAt", "baseRefName", "baseRef { name }", "baseRepository { defaultBranchRef { name } }"):
+		assert query.count(field) == 3, field
+
+
+# ---------------------------------------------------------------------------
+# Issue #11010: a PR merged into a project branch waits for the default branch
+# ---------------------------------------------------------------------------
+
+
+def _project_waiter(gh: FakeGitHub, number: int = 10, since: str = SINCE, **pr: object) -> None:
+	gh.add_issue(number, {dwr.WAIT_LABEL}, [_c(_wait_body(since=since))])
+	gh.targets[(REPO, 7)] = _pr("MERGED", True, SHA, **({"base": PROJECT} | pr))
+
+
+def test_pr_merged_into_default_branch_resumes(capsys: pytest.CaptureFixture) -> None:
+	gh = FakeGitHub()
+	gh.add_issue(10, {dwr.WAIT_LABEL}, [_c(_wait_body())])
+	gh.targets[(REPO, 7)] = _pr("MERGED", True, SHA)
+	out = _scan(gh, capsys)
+	assert "outcome=resumed" in out and gh.posted[0][1].startswith("/answer [auto-answered-by-poller]")
+	assert gh.repo_compare_calls == [] and gh.landing_calls == [] and "base_not_default" not in out
+
+
+def test_pr_merged_into_live_project_branch_waits(capsys: pytest.CaptureFixture) -> None:
+	for status in ("ahead", "diverged"):
+		gh = FakeGitHub()
+		_project_waiter(gh)
+		gh.repo_compares[(REPO, "main", SHA)] = status
+		out = _scan(gh, capsys)
+		assert f"DEPENDENCY_WAIT_RESUME issue=10 target=pr:{REPO}#7 outcome=waiting detail=base_not_default" in out
+		assert gh.posted == [] and gh.label_ops == []
+		assert gh.repo_compare_calls == [(REPO, "main", SHA)] and gh.landing_calls == []
+
+
+def test_pr_merged_into_project_branch_resumes_once_on_default(capsys: pytest.CaptureFixture) -> None:
+	for status in ("behind", "identical"):
+		gh = FakeGitHub()
+		_project_waiter(gh)
+		gh.repo_compares[(REPO, "main", SHA)] = status
+		out = _scan(gh, capsys)
+		assert "outcome=resumed" in out and len(gh.posted) == 1
+		assert gh.posted[0][1].startswith("/answer [auto-answered-by-poller]")
+		_scan(gh, capsys)
+		assert len(gh.posted) == 1
+
+
+def test_pr_merged_into_deleted_project_branch_resumes_after_landing_pr(capsys: pytest.CaptureFixture) -> None:
+	gh = FakeGitHub()
+	_project_waiter(gh, base_alive=False)
+	# An older landing PR (merged before the target) does not count; nor does an unmerged one.
+	gh.landing_pulls[(REPO, PROJECT, "main")] = [{"merged_at": "2026-11-01T00:00:00Z"}, {"merged_at": None}]
+	out = _scan(gh, capsys)
+	assert "outcome=waiting detail=base_not_default" in out and gh.posted == []
+	assert gh.landing_calls == [(REPO, "owner", PROJECT, "main")] and gh.repo_compare_calls == []
+	gh.landing_pulls[(REPO, PROJECT, "main")] = [{"merged_at": "2026-11-05T09:00:00Z"}]
+	out = _scan(gh, capsys)
+	assert "outcome=resumed" in out and len(gh.posted) == 1
+	assert gh.posted[0][1].startswith("/answer [auto-answered-by-poller]")
+
+
+def test_project_branch_compare_failure_is_read_failed(capsys: pytest.CaptureFixture) -> None:
+	for alive in (True, False):
+		gh = FakeGitHub()
+		_project_waiter(gh, base_alive=alive)
+		out = _scan(gh, capsys)
+		assert f"issue=10 target=pr:{REPO}#7 outcome=read_failed" in out
+		assert gh.posted == [] and gh.label_ops == []
+	# An unreadable target merge time on a deleted branch reads nothing and fails closed.
+	gh = FakeGitHub()
+	_project_waiter(gh, base_alive=False, merged_at=None)
+	assert "outcome=read_failed" in _scan(gh, capsys) and gh.landing_calls == [] and gh.posted == []
+
+
+@pytest.mark.parametrize("pr", ({"base": ""}, {"default": None}, {"default": ""}))
+def test_project_branch_with_missing_names_is_read_failed_without_rest(pr: dict, capsys: pytest.CaptureFixture) -> None:
+	gh = FakeGitHub()
+	_project_waiter(gh, **pr)
+	assert "outcome=read_failed" in _scan(gh, capsys)
+	assert gh.repo_compare_calls == [] and gh.landing_calls == [] and gh.posted == []
+
+
+@pytest.mark.parametrize(
+	"pr",
+	(
+		{"base": "../../x"},
+		{"base": "main?x=1"},
+		{"base": "-x"},
+		{"base": "x.lock"},
+		{"base": "release/v1@hotfix"},
+		{"default": "../main"},
+	),
+)
+def test_project_branch_with_unsafe_names_waits_then_escalates_without_rest(pr: dict, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture) -> None:
+	"""A name unsafe for a REST path is permanent: never resumed, but it ages into escalation."""
+	gh = FakeGitHub()
+	_project_waiter(gh, **pr)
+	assert f"issue=10 target=pr:{REPO}#7 outcome=waiting detail=base_name_unsafe" in _scan(gh, capsys)
+	assert gh.repo_compare_calls == [] and gh.landing_calls == [] and gh.posted == []
+	monkeypatch.setenv("DEPENDENCY_WAIT_ESCALATE_DAYS", "7")
+	old = FakeGitHub()
+	_project_waiter(old, since=OLD_SINCE, **pr)
+	assert f"issue=10 target=pr:{REPO}#7 outcome=escalated detail=base_name_unsafe" in _scan(old, capsys)
+	assert old.repo_compare_calls == [] and old.landing_calls == []
+	assert dwr.NEEDS_HUMAN_LABEL in old.issues[10]["labels"]
+
+
+def test_project_branch_with_plus_in_name_is_compared(capsys: pytest.CaptureFixture) -> None:
+	"""``+`` is a legal branch character and the REST helpers URL-encode it, so the wait is checked, not held."""
+	gh = FakeGitHub()
+	_project_waiter(gh, base="release/v1+hotfix")
+	gh.repo_compares[(REPO, "main", SHA)] = "behind"
+	assert "outcome=resumed" in _scan(gh, capsys)
+	assert gh.repo_compare_calls == [(REPO, "main", SHA)]
+
+
+def test_project_branch_wait_escalates_with_detail_and_shares_one_compare(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture) -> None:
+	monkeypatch.setenv("DEPENDENCY_WAIT_ESCALATE_DAYS", "7")
+	gh = FakeGitHub()
+	_project_waiter(gh, number=10, since=OLD_SINCE)
+	gh.add_issue(11, {dwr.WAIT_LABEL}, [_c(_wait_body())])
+	gh.repo_compares[(REPO, "main", SHA)] = "ahead"
+	out = _scan(gh, capsys)
+	assert f"issue=10 target=pr:{REPO}#7 outcome=escalated detail=base_not_default" in out
+	assert f"issue=11 target=pr:{REPO}#7 outcome=waiting detail=base_not_default" in out
+	assert gh.repo_compare_calls == [(REPO, "main", SHA)]
+	assert dwr.NEEDS_HUMAN_LABEL in gh.issues[10]["labels"] and dwr.WAIT_LABEL in gh.issues[10]["labels"]
+
+
+def test_decide_without_on_default_keeps_legacy_resume() -> None:
+	wait = dwr._validate_wait({"kind": "pr", "repo": REPO, "number": 7, "since": SINCE}, REPO, 10, NOW)
+	assert dwr.decide(wait, _pr("MERGED", True, SHA, base=PROJECT), lambda sha: None, NOW, 7) == "resume_answer"
+	assert dwr.decide(wait, _pr("MERGED", True, SHA, base=PROJECT), lambda sha: None, NOW, 7, on_default=lambda *a: False) == "waiting"
+	assert dwr.decide(wait, _pr("MERGED", True, SHA, base=PROJECT), lambda sha: None, NOW, 7, on_default=lambda *a: None) == "read_failed"
+	assert dwr.decide(wait, _pr("MERGED", True, SHA, base=PROJECT), lambda sha: None, NOW, 7, on_default=lambda *a: True) == "resume_answer"
+	# A node without the base fields is unreadable once the callback is wired.
+	legacy = {"__typename": "PullRequest", "state": "MERGED", "merged": True, "mergeCommit": {"oid": SHA}}
+	assert dwr.decide(wait, legacy, lambda sha: None, NOW, 7, on_default=lambda *a: True) == "read_failed"
+
+
+def test_park_on_merged_project_branch_pr_parks() -> None:
+	gh = FakeGitHub()
+	gh.targets[(REPO, 7)] = _pr("MERGED", True, SHA, base=PROJECT)
+	gh.repo_compares[(REPO, "main", SHA)] = "ahead"
+	assert _park(gh) == "parked"
+	assert len(gh.posted) == 1 and gh.label_ops == [("add", 10, dwr.WAIT_LABEL)]
+	other = FakeGitHub()
+	other.targets[(REPO, 7)] = _pr("MERGED", True, SHA, base=PROJECT)
+	other.repo_compares[(REPO, "main", SHA)] = "behind"
+	assert _park(other) == "already_resolved" and other.posted == []
 
 
 # ---------------------------------------------------------------------------
@@ -1377,3 +1551,61 @@ def test_plan_superseded_ignores_a_collaborator_auto_approval_marker() -> None:
 	assert dwr._plan_superseded([dwr._normalize_comment(c) for c in base + [owner]], LOGIN) is False
 	assert dwr._plan_superseded([dwr._normalize_comment(c) for c in base + [plain]], LOGIN) is False
 	assert dwr._plan_superseded([dwr._normalize_comment(c) for c in base + [{"author": {"login": LOGIN}, "body": marked}]], LOGIN) is False
+
+
+# --- issue #11007: an implement fix wait sent back to clarification ----------
+
+def test_scan_retires_implement_fix_wait_after_trusted_reclarify(capsys: pytest.CaptureFixture) -> None:
+	gh = HealFakeGitHub()
+	gh.wrappers["ai-implement.yml"] = _wrapper(NEW_PIN)
+	gh.add_issue(10, {dwr.WAIT_LABEL, "ai:clarification"}, [_c(_fix_body()), _c("/reclarify")])
+	gh.add_issue(11, {dwr.WAIT_LABEL}, [_c(_fix_body()), dict(_c("/Reclarify please", author="human"), association="MEMBER")])
+	out = _scan(gh, capsys)
+	# The pin holds the fix, but no /approved is posted while the item is in clarification.
+	assert gh.posted == []
+	assert f"issue=10 target=release:{FIX} outcome=retired detail=reclarify" in out
+	assert f"issue=11 target=release:{FIX} outcome=retired detail=reclarify" in out
+	assert ("remove", 10, dwr.WAIT_LABEL) in gh.label_ops and ("remove", 11, dwr.WAIT_LABEL) in gh.label_ops
+	assert dwr.WAIT_LABEL not in gh.issues[10]["labels"] and "ai:clarification" in gh.issues[10]["labels"]
+	# Retired before the pin reads.
+	assert gh.wrapper_reads == [] and gh.ref_compares == []
+
+
+def test_scan_retires_implement_fix_wait_on_clarification_label(capsys: pytest.CaptureFixture) -> None:
+	gh = HealFakeGitHub()
+	gh.wrappers["ai-implement.yml"] = _wrapper(NEW_PIN)
+	gh.add_issue(10, {dwr.WAIT_LABEL, "ai:clarification"}, [_c(_fix_body())])
+	out = _scan(gh, capsys)
+	assert f"issue=10 target=release:{FIX} outcome=retired detail=clarification" in out
+	assert gh.posted == [] and gh.label_ops == [("remove", 10, dwr.WAIT_LABEL)]
+
+
+def test_scan_ignores_reclarify_from_an_outsider_or_before_the_park(capsys: pytest.CaptureFixture) -> None:
+	gh = HealFakeGitHub()
+	gh.wrappers["ai-implement.yml"] = _wrapper(NEW_PIN)
+	gh.add_issue(10, {dwr.WAIT_LABEL, "ai:implementing"}, [_c(_fix_body()), dict(_c("/reclarify", author="mallory"), association="NONE")])
+	gh.add_issue(11, {dwr.WAIT_LABEL, "ai:implementing"}, [_c("/reclarify"), _c(_fix_body())])
+	gh.add_issue(12, {dwr.WAIT_LABEL, "ai:implementing"}, [_c(_fix_body()), _c("please /reclarify later")])
+	out = _scan(gh, capsys)
+	assert "outcome=retired" not in out
+	assert [n for n, _ in gh.posted] == [10, 11, 12]
+	assert all(body.startswith("/approved\n") for _n, body in gh.posted)
+
+
+def test_scan_holds_reclarified_fix_wait_when_label_removal_fails(capsys: pytest.CaptureFixture) -> None:
+	gh = HealFakeGitHub()
+	gh.wrappers["ai-implement.yml"] = _wrapper(NEW_PIN)
+	gh.add_issue(10, {dwr.WAIT_LABEL}, [_c(_fix_body()), _c("/reclarify")])
+	gh.remove_label = lambda number, label: False  # type: ignore[method-assign]
+	out = _scan(gh, capsys)
+	assert f"issue=10 target=release:{FIX} outcome=held detail=reclarify" in out
+	assert gh.posted == [] and gh.wrapper_reads == []
+	assert dwr.WAIT_LABEL in gh.issues[10]["labels"]
+
+
+def test_scan_plan_phase_fix_wait_is_not_retired_by_clarification() -> None:
+	gh = HealFakeGitHub()
+	gh.wrappers["ai-plan.yml"] = _wrapper(NEW_PIN, "plan.yml")
+	gh.add_issue(10, {dwr.WAIT_LABEL, "ai:clarification"}, [_c(_fix_body(phase="plan")), _c("/reclarify")])
+	_scan(gh)
+	assert gh.posted and gh.posted[0][1].startswith("/answer [auto-answered-by-poller]")
