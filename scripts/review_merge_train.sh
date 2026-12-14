@@ -2235,8 +2235,8 @@ _mt_lease_pr_runs_active()
 #   required check is running on its head (reason=revoked_idle). A holder
 #   missing from $1 keeps today's closed-check only. Issue #11263: a holder
 #   whose required checks are green on its head, or with a run that completed
-#   since updated=/acquired= or within the idle time, is never revoked_idle
-#   (see G2 below).
+#   within the idle time of now (so also since updated=/acquired=), is never
+#   revoked_idle (see G2 below).
 # - Skip list: an expired or revoked holder is added to the record as
 #   `skip=<pr>:<head>` (the release write); entries whose PR is no longer open
 #   on the base with that head are pruned from $1 (no API call). A labelled
@@ -2281,9 +2281,10 @@ _mt_lease_pr_runs_active()
 #   its head (MERGE_LEASE_REQUIRED_CHECKS_GREEN: confirmed pipeline head-gate,
 #   wait outcome ok with at least one check-run, no live run, named CI check
 #   success) is kept with `outcome=held reason=holder_final_ci_green` and left
-#   to merge-resume; and a run on its head that completed after the record's
-#   updated=/acquired= or within MERGE_LEASE_IDLE_MINUTES of now counts as
-#   activity (`reason=holder_recent_run_completed`). Runs that concluded
+#   to merge-resume; and a run on its head that completed within
+#   MERGE_LEASE_IDLE_MINUTES of now (past the idle test, so also after the
+#   record's updated=/acquired=) counts as activity and restarts the idle clock
+#   (`reason=holder_recent_run_completed`). Runs that concluded
 #   cancelled, skipped or startup_failure do not count. Both come from reads
 #   already made (the `actions/runs?head_sha=` listing and the required-checks
 #   reads); no API call is added. The TTL and the maximum hold still end every
@@ -2588,11 +2589,13 @@ _mt_merge_lease_tick()
 							true) tick_held_why="holder_runs_active" ;;
 							false)
 								# Issue #11263: a run on the head that completed (not
-								# cancelled, skipped or startup_failure) after the
-								# record's updated=/acquired=, or within the idle time
-								# of now, is activity: keep the holder.
+								# cancelled, skipped or startup_failure) within the idle
+								# time of now is activity: keep the holder. Past the idle
+								# test above such a run also completed after the
+								# record's updated=/acquired=. The completion restarts
+								# the idle clock; it does not pin the holder until the TTL.
 								if [ "$((10#${tick_last_done}))" -gt 0 ] \
-									&& { [ "$((10#${tick_last_done}))" -gt "${tick_since}" ] || [ $(( tick_idle_now - 10#${tick_last_done} )) -lt "${tick_idle_s}" ]; }; then
+									&& [ $(( tick_idle_now - 10#${tick_last_done} )) -lt "${tick_idle_s}" ]; then
 									tick_held_why="holder_recent_run_completed"
 								else
 								# #9983 G2: a review dispatch (or any live run on the
@@ -3439,8 +3442,10 @@ _mt_merge_lease_tick_multi()
 					case "${tm_ci_active}" in
 						true) tm_runs_active_prs="${tm_runs_active_prs}${tm_h} " ;;
 						false)
+							# Issue #11263: as the single-holder tick (completed
+							# within the idle time of now).
 							if [ "$((10#${tm_last_done}))" -gt 0 ] \
-								&& { [ "$((10#${tm_last_done}))" -gt "${tm_since}" ] || [ $(( tm_idle_now - 10#${tm_last_done} )) -lt "${tm_idle_s}" ]; }; then
+								&& [ $(( tm_idle_now - 10#${tm_last_done} )) -lt "${tm_idle_s}" ]; then
 								tm_recent_run_prs="${tm_recent_run_prs}${tm_h} "
 							else
 							tm_runs_rc=0

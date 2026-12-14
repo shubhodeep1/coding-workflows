@@ -7110,6 +7110,10 @@ _merge_lease_pr_eligible()
 		if [ "${PR_CHECKS_RUNS_READ:-}" = "true" ]; then
 			MERGE_LEASE_CI_ACTIVE="false"
 			[ "${PR_CHECKS_RUNS_PENDING_LIVE:-0}" -eq 0 ] || MERGE_LEASE_CI_ACTIVE="true"
+			# Issue #11263: the tick does not re-read the runs on this path
+			# (CI_ACTIVE is known), so hand it the newest completed run too.
+			MERGE_LEASE_HEAD_LAST_RUN_COMPLETED_EPOCH="${PR_CHECKS_RUNS_LAST_COMPLETED_EPOCH:-0}"
+			[[ "${MERGE_LEASE_HEAD_LAST_RUN_COMPLETED_EPOCH}" =~ ^[0-9]+$ ]] || MERGE_LEASE_HEAD_LAST_RUN_COMPLETED_EPOCH=0
 		fi
 		return 0
 	fi

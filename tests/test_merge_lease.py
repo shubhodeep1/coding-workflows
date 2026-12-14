@@ -1029,6 +1029,24 @@ class LeaseRevocation(unittest.TestCase):
 		self.assertEqual(h.state["refs"][REF], "c" * 40)
 		self.assertIn(("held", "holder_recent_run_completed"), [(r["event"], r["reason"]) for r in _metrics(out)])
 
+	def test_idle_holder_whose_run_completed_after_acquired_but_outside_the_idle_time_is_revoked_idle(self) -> None:
+		# Review of #11263: a completed run restarts the idle clock; it does not
+		# pin the holder until the TTL. Idle time 60 min, acquired 3 h ago, run
+		# completed 2 h ago (after acquired=), no check-runs, so not green.
+		h, out = _p2_tick(self._holder(updated=OLD, extra=self._final_ci(age_s=2 * 3600, lint=None)))
+		self._assert_revoked(h, out, "revoked_idle")
+		self.assertNotIn("holder_recent_run_completed", out)
+
+	def test_idle_holder_with_a_cancelled_workflow_and_a_recent_run_is_held(self) -> None:
+		# Review of #11263: the ci_run_cancelled fail-open branch of the
+		# eligibility check hands the newest completed run to the idle test.
+		extra = self._final_ci(age_s=600, lint=None)
+		extra["runs"][_sha(4)].append({"id": 14, "name": "Other", "status": "completed", "conclusion": "cancelled",
+			"event": "pull_request", "created_at": _iso(900), "updated_at": _iso(800)})
+		h, out = _p2_tick(self._holder(updated=OLD, extra=extra), env={"AUTO_MERGE_WAIT_WORKFLOWS": "CI,Other"})
+		self.assertIn("MERGE_LEASE pr=4 base=main mode=tick outcome=held reason=holder_recent_run_completed\n", out)
+		self.assertEqual(h.state["refs"][REF], "c" * 40)
+
 	def test_idle_holder_with_only_a_cancelled_run_since_acquisition_is_revoked_idle(self) -> None:
 		h, out = _p2_tick(self._holder(updated=OLD, extra=self._final_ci(age_s=600, conclusion="cancelled", lint=None)))
 		self._assert_revoked(h, out, "revoked_idle")
