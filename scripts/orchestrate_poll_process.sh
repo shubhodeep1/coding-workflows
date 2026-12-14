@@ -4491,6 +4491,32 @@ if ! [[ "${INTEGRATION_CONFLICT_PARK_GATE_CAP}" =~ ^[0-9]+$ ]] || [ "${INTEGRATI
   INTEGRATION_CONFLICT_PARK_GATE_CAP="3"
 fi
 
+# JUDGE_RESUME_INTEGRATION_CAP_RESET_ENABLED (default true) — off switch for
+# the /judge_resume --reset-recovery / --force reset of the integration
+# resolver's lifetime dispatch cap (issue #10912, project #10453). Unset,
+# empty or `true` (any case) keeps the reset on; `false` turns it off; any
+# other value also turns it off and prints a warning. The value is only
+# evaluated when a /judge_resume would reset the cap, so a bad value adds no
+# noise on ticks without a resume. Whitespace is not stripped: a value such
+# as "tr ue" or a whitespace-only value is not "true" or empty, so it is
+# treated as invalid (off, with the warning).
+JUDGE_RESUME_INTEGRATION_CAP_RESET_ENABLED="${JUDGE_RESUME_INTEGRATION_CAP_RESET_ENABLED:-true}"
+_judge_resume_integration_cap_reset_enabled() {
+  local raw normalized
+  raw="${JUDGE_RESUME_INTEGRATION_CAP_RESET_ENABLED:-}"
+  # Parameter expansion, not $(...): a command substitution would strip
+  # trailing newlines, so "true\n" or a newline-only value would pass.
+  normalized="${raw,,}"
+  case "${normalized}" in
+    ""|true) return 0 ;;
+    false) return 1 ;;
+  esac
+  # Newlines would split the workflow command; flatten them for the warning.
+  raw="${raw//[$'\r\n']/ }"
+  echo "::warning::JUDGE_RESUME_INTEGRATION_CAP_RESET_ENABLED='${raw}' is not true or false; treating it as off." >&2
+  return 1
+}
+
 BRANCH_REBUILD_ENABLED="${BRANCH_REBUILD_ENABLED:-false}"
 if is_truthy "${BRANCH_REBUILD_ENABLED}"; then
   BRANCH_REBUILD_ENABLED="true"
@@ -41598,7 +41624,38 @@ This recovery runs once per project. Validation counters were kept (cycle ${VSP_
       if [ "${RESET_RECOVERY}" = "true" ]; then
         RESUME_SUMMARY+="; judge_failed_fingerprints: cleared"
       fi
+
+      # Issue #10912 (project #10453): --reset-recovery / --force also clear
+      # the integration resolver's lifetime dispatch cap when the project
+      # failed on it. Fix-ups are squash-merged and never move the merge
+      # base, so before this only INTEGRATION_FAILED_RECOVERY (which needs a
+      # mergeable final PR) cleared integration_conflict_total_dispatches,
+      # and a resumed project went straight back to failed on the next
+      # conflicted sync without the resolver ever running. The status is set
+      # to "conflict" (the value heal_integration_branch_conflict writes
+      # before it picks the retry budget) so the sync interval gate does not
+      # skip the next sync. The counters themselves (total, dispatch_count,
+      # unresolved_ticks, dispatch_ts) are reset only by the #11212 counter
+      # helper called further down, the single owner
+      # with the trust and once-per-round guards, and that helper runs on
+      # every --reset-recovery whatever the switch says (main's behaviour).
+      # The switch only decides whether, once the helper has actually reset
+      # a capped project, the status is also set. integration_sync_last_error
+      # and the cap itself are left alone: the cap still applies after a
+      # reset. The outcome=reset log line is printed only after the state
+      # comment is written.
+      JUDGE_RESUME_CAP_RESET="false"
+      if [ "${RESET_RECOVERY}" = "true" ] \
+        && jq -e '(.integration_sync_last_error // "") | type == "string" and startswith("lifetime dispatch cap (")' "${STATE_FILE}" >/dev/null 2>&1; then
+        PREV_INTEGRATION_TOTAL="$(jq -r '.integration_conflict_total_dispatches // 0' "${STATE_FILE}" 2>/dev/null || echo 0)"
+        if _judge_resume_integration_cap_reset_enabled; then
+          JUDGE_RESUME_CAP_RESET="true"
+        else
+          echo "JUDGE_RESUME_INTEGRATION_CAP_RESET tracking_issue=${TRACKING_NUM} previous_total=${PREV_INTEGRATION_TOTAL} outcome=disabled"
+        fi
+      fi
       echo "  /judge_resume requested for project #${TRACKING_NUM}. ${RESUME_SUMMARY}. Status failed -> in_progress."
+      JUDGE_RESUME_STATE_WRITE_OK="true"
 
       jq \
         --argjson new_judge_stall "${NEW_JUDGE_STALL}" \
@@ -41609,9 +41666,27 @@ This recovery runs once per project. Validation counters were kept (cycle ${VSP_
          .recovery_count = $new_recovery |
          .final_merge_failure_kind = null |
          (if $reset_recovery == "true" then .judge_failed_fingerprints = [] else . end)' \
-        "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
+        "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}" \
+        || { JUDGE_RESUME_STATE_WRITE_OK="false"; rm -f "${STATE_FILE}.tmp"; }
+      # A failed jq/mv leaves STATE_FILE unchanged (still failed, still
+      # capped). Do not report or process a resume that never reached the
+      # local state: post nothing, keep PROJECT_STATUS=failed, and leave the
+      # /judge_resume comment as the newest one so the next tick re-runs it.
+      # End this project's tick here: the terminal-failed block below can post
+      # a newer state comment (set_failed_completion_status_comment when the
+      # failed completion-status marker is missing), and a /judge_resume
+      # older than the latest state comment is never picked up again.
+      if [ "${JUDGE_RESUME_STATE_WRITE_OK}" != "true" ]; then
+        echo "::warning::/judge_resume local state write failed for #${TRACKING_NUM}; the project stays failed and the next tick retries the resume." >&2
+        if [ "${JUDGE_RESUME_CAP_RESET}" = "true" ]; then
+          echo "JUDGE_RESUME_INTEGRATION_CAP_RESET tracking_issue=${TRACKING_NUM} previous_total=${PREV_INTEGRATION_TOTAL} outcome=write_failed"
+        fi
+        continue
+      else
       # Issue #11212: --reset-recovery / --force also reset the integration-sync
       # lifetime counter, at most once per unblock round (see the helper).
+      # Issue #10912: JUDGE_RESUME_INTEGRATION_CAP_RESET_ENABLED=false does
+      # not skip this reset; it only skips the status flip below.
       if [ "${RESET_RECOVERY}" = "true" ]; then
         JRISC_SUMMARY=""
         judge_resume_reset_integration_sync_counter
@@ -41619,7 +41694,30 @@ This recovery runs once per project. Validation counters were kept (cycle ${VSP_
           RESUME_SUMMARY+="; ${JRISC_SUMMARY}"
         fi
       fi
-      post_state_comment || true
+      # Issue #10912: only when the helper really reset the counter of a capped
+      # project (it refuses untrusted or same-round resumes) is the status set
+      # back to "conflict"; otherwise the cap stays and no reset is reported.
+      if [ "${JUDGE_RESUME_CAP_RESET}" = "true" ]; then
+        if [[ "${JRISC_SUMMARY}" == "integration_conflict_total_dispatches: reset ("* ]]; then
+          if ! { jq '.integration_sync_status = "conflict"' "${STATE_FILE}" > "${STATE_FILE}.tmp" 2>/dev/null \
+            && mv "${STATE_FILE}.tmp" "${STATE_FILE}"; }; then
+            rm -f "${STATE_FILE}.tmp"
+          fi
+        else
+          JUDGE_RESUME_CAP_RESET="false"
+        fi
+      fi
+      if post_state_comment; then
+        if [ "${JUDGE_RESUME_CAP_RESET}" = "true" ]; then
+          echo "JUDGE_RESUME_INTEGRATION_CAP_RESET tracking_issue=${TRACKING_NUM} previous_total=${PREV_INTEGRATION_TOTAL} outcome=reset"
+        fi
+      elif [ "${JUDGE_RESUME_CAP_RESET}" = "true" ]; then
+        # The local state write succeeded but the state comment failed to
+        # post. The reset stays in the local state, so a later state write in
+        # this tick can still save it; otherwise the next tick re-runs this
+        # /judge_resume and re-applies it.
+        echo "JUDGE_RESUME_INTEGRATION_CAP_RESET tracking_issue=${TRACKING_NUM} previous_total=${PREV_INTEGRATION_TOTAL} outcome=write_failed"
+      fi
       post_tracking_comment "## ▶️ Project resumed via /judge_resume
 
 Counter handling: ${RESUME_SUMMARY}
@@ -41629,6 +41727,7 @@ The poller will resume processing on the next cycle."
       tg_notify "/judge_resume: project #${TRACKING_NUM} resumed from failed state. ${RESUME_SUMMARY}." "DEBUG"
       # Fall through to normal processing below instead of continuing
       PROJECT_STATUS="in_progress"
+      fi
     fi
   fi
 
