@@ -2,7 +2,7 @@
 
 Grounding note: this report folds the prior recommendation triage into one final artifact. "Actioned" is based on current repository state on this ref, not on historical intent or external GitHub issue state.
 
-## Processed source docs (143)
+## Processed source docs (144)
 The filenames below are retained for provenance. The source docs listed below are no longer present under `analysis/` on this ref because their triage now lives here.
 
 - `analysis/workflow-optimization-2026-04-21.md`
@@ -148,6 +148,7 @@ The filenames below are retained for provenance. The source docs listed below ar
 - `analysis/workflow-optimization-2026-12-02-2.md`
 - `analysis/issue-pr-audit-2026-12-04.md`
 - `analysis/workflow-optimization-2026-12-11.md`
+- `analysis/issue-pr-audit-2026-12-12.md`
 
 ## Downstream local issue ID recheck (repo-state only)
 | Local ID | Recommendation | Files checked | Result | Current repo evidence |
@@ -2400,3 +2401,24 @@ Source commit: `5ea13dec302ee58995260ddd19519a7c60548745`
 | Semble/Serena assessment, BREAK_GLASS / CONTEXT_BUDGET_WARN note, Orchestrator indicators, Pipeline Flow and Per-Repo restatements, Data gaps / Next collection steps | rejected | The doc proposes no separate change. |
 | Doc-dropped "already fixed" (`workflow_integrity` push path filter; comment-trigger `types: [created]`) | already-implemented | Already on the ref, per the doc's own notes. |
 | Doc-dropped "previously decided" (fun-token-multi-chain dependency audit; CI first-failing-test logging; Semble index cache restore; poller `SEMBLE_AVAILABLE=false` under lazy mode) | rejected | Decided earlier, at the report lines the doc cites. |
+
+### `analysis/issue-pr-audit-2026-12-12.md`
+Source doc: `analysis/issue-pr-audit-2026-12-12.md`
+Processed: 2026-12-13
+Source commit: `8cb5fc92f4695aeb5ab7bd5e5d7efdf218835c80`
+
+| Recommendation | Verdict | Evidence / reason |
+|---|---|---|
+| AUD-001 steps 1-2 (lease scan rotation, `MERGE_LEASE_QUEUE_STARVED`) | applied | `MERGE_LEASE_SCAN_ROTATION_ENABLED` and the `MERGE_LEASE_QUEUE_STARVED` line in `scripts/review_merge_train.sh`; the probe log carries `scan=rotation`. The one-dispatch-per-base-per-tick bound is kept. Changelog `changelog.d/ipa-2026-12-12-lease-scan-rotation.md`, fragment `agents.d/ipa-2026-12-12-lease-scan-rotation.md`. Merged as PR 11219 (issue 11210). |
+| AUD-001 step 3 (un-park a green head) | applied | `MERGE_LEASE_GREEN_UNPARK_ENABLED` in `scripts/pr_checks_lib.sh` and `scripts/review_merge_train.sh`, with the `parked_at=` lease-record line. Changelog `changelog.d/ipa-2026-12-12-lease-green-unpark.md`, fragment `agents.d/ipa-2026-12-12-lease-green-unpark.md`. Merged as PR 11228 (issue 11224). |
+| AUD-001 step 4 (standalone `attempt_merge` dispatches final CI) | rejected | It adds a second final-CI dispatch path next to the lease tick's one-per-base bound (§9, §26). Once the scan rotates (steps 1-2), the tick reaches every waiter. It could not be verified in the decomposer checkout, and #11057 / PR #11062 work in the same stall path. |
+| AUD-002 (forward-merge supersede) | applied | `FORWARD_MERGE_FALLBACK outcome=superseded` (and `outcome=supersede_skipped`) in `.github/workflows/forward-merge-stable-to-main.yml`. Changelog `changelog.d/ipa-2026-12-12-forward-merge-supersede.md`, fragment `agents.d/ipa-2026-12-12-forward-merge-supersede.md`. Merged as PR 11216 (issue 11211). |
+| AUD-003 (heal step scripts) | applied | `HEAL_SCOPE_STEP_SCRIPTS` in `scripts/workflow_failure_heal.py`, `scripts/workflow_failure_heal_intake.sh` and `.github/workflows/workflow-failure-heal-intake.yml`. Changelog `changelog.d/ipa-2026-12-12-heal-step-scripts.md`, fragment `agents.d/ipa-2026-12-12-heal-step-scripts.md`. Merged as PR 11229 (issue 11225). |
+| AUD-004 (`/judge_resume --reset-recovery` resets the sync counter) | applied | PR 11217 added the reset as a new helper, so it was not already present. `judge_resume_reset_integration_sync_counter`, `INTEGRATION_SYNC_COUNTER_RESET` and the state field `integration_sync_counter_reset_round` in `scripts/orchestrate_poll_process.sh`. Changelog `changelog.d/ipa-2026-12-12-judge-resume-sync-counter.md`, fragment `agents.d/ipa-2026-12-12-judge-resume-sync-counter.md`. Merged as PR 11217 (issue 11212). |
+| AUD-005 (`no_code_change`) | applied | The `no_code_change` verdict field in `scripts/unblock_ledger.py` and `scripts/unblock_actions.py`, with the log `UNBLOCK_OPERATOR_HANDOFF item= reason=no_code_change`. Changelog `changelog.d/ipa-2026-12-12-unblock-no-code-change.md`, fragment `agents.d/ipa-2026-12-12-unblock-no-code-change.md`. Merged as PR 11218 (issue 11213). |
+| AUD-006 (`workflow_run` wait) | applied | The `workflow_run` hold kind in `scripts/unblock_ledger.py` and `scripts/unblock_judge.sh`. Changelog `changelog.d/ipa-2026-12-12-unblock-workflow-run-wait.md`, fragment `agents.d/ipa-2026-12-12-unblock-workflow-run-wait.md`. Merged as PR 11232 (issue 11231). |
+| AUD-007 (`duplicate_title` on heal and forward-merge templates) | applied | Heal fingerprint / `red-main-group=` comparison and the forward-merge open-interval overlap check in `waste_signals` (`scripts/issue_pr_audit.py`). Changelog `changelog.d/ipa-2026-12-12-audit-duplicate-title-templates.md`; no agents fragment. Merged as PR 11215 (issue 11214). |
+| Unnecessary items #11095, #11096, #11119 | rejected | No per-item change. Covered by AUD-002, AUD-003 and AUD-005. |
+| Blocked items | rejected | No per-item change. Covered by AUD-001/003/004/006, by the plans in open report PRs #10921 / #10998, by the project #10453 tracker exemption, or metadata-only private items. |
+| Observations (runner saturation, private red PRs, #11018 rollup, #11115 duplicate target, #10809 pre-push failure, #11057 acceptance-test trim) | rejected | The doc proposes no in-repo change, the item is tracked elsewhere, or it is a person's check. |
+| Checkout-gap note (`scripts/orchestrate_poll_process.sh` missing from the audit checkout) | rejected | An environment note, not a recommendation. |
