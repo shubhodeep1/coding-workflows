@@ -1,0 +1,8 @@
+<!-- changelog: added -->
+- **Agent web egress, phase 1: a `web-broker` mode for the dependency proxy and the egress list files.** Refs #10805 (issue #10893, plan `docs/plans/agent-web-egress-self-learning-allowlist-plan.md`).
+
+  - `scripts/dependency_registry_proxy.py web-broker <socket> <config.json> <records.jsonl>` is a host-side HTTPS CONNECT broker for agent web fetching. It allows only `CONNECT host:443` to hosts in a tier (`pinned` = `api.anthropic.com`, `curated`, `probation`), vets every resolved address as the `broker` mode does, caps client upload bytes per connection (curated 65536, probation 16384, pinned 16384) and connections per host (40, 10, 200) and per run (100 across all tiers, pinned included), writes one JSONL record per decision (0600, no symlink follow, 5 MiB per run; each admitted connection reserves room for its record, and a full or failed records file refuses new connections) and prints `WEB_EGRESS` log lines. Any config or records error exits 2 before the socket is bound.
+  - New lists: `.github/ai/web_egress_allowlist.json` (curated seed and limits), `.github/ai/web_egress_probation.json` (empty) and `.github/ai/web_egress_denylist.json` (paste sites, request catchers, tunnels, shorteners, dynamic DNS, user hosting, cloud storage, file drops). `scripts/web_egress_config.py validate|build` checks them and builds the broker config, dropping denylisted hosts from every tier.
+  - The `broker` and `bridge` modes, their argv and their `DEPENDENCY_PROXY` lines are unchanged. The new files are staged as optional support files.
+
+What this means for consumer repos: nothing changes yet; no launcher starts the `web-broker` mode in this phase.

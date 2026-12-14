@@ -20,6 +20,27 @@ GITHUB_OUTPUT="${GITHUB_OUTPUT:-/dev/null}"
 # gate jobs dispatch_watch_stop_release_gate leaves out of its failure count.
 # Unset, empty or `true` (any case) keeps them on; `false` turns them off; any
 # other value turns them off with a warning. Off runs the code as before.
+#
+# Runner-aware completion clock (issue #11042, follow-up to #10924):
+# --max-runner-wait-secs <cap> (default 0 = off, today's behaviour) stops the
+# completion watch counting the child's runner-queue time. While the watched
+# run's status is `queued` or `requested` the deadline is
+# dispatch + --completion-timeout-secs + cap. On the first poll that reads any
+# other status (the child's first job got a runner; a `pending`/`waiting` hold
+# is not a runner wait and starts the clock too), the time waited so far, at
+# most the cap, is credited: deadline = dispatch + completion + credit, which
+# is `now + completion` when the runner came within the cap. The fix stops
+# counting queue time; it does not lengthen the run-time watch, and no watch
+# ends earlier than it did before. A child that never gets a runner still ends
+# at completion + cap as runner_wait (never_assigned), with the same
+# DISPATCH_WATCH_RESULT / RELEASE_GATE_RUNNER_WAIT lines; a job that got its
+# runner at or after the cap counts as late_assigned. Values above 10800
+# are clamped with a warning. Uses the status read each poll already makes (no
+# extra API call). One log line when the clock is on:
+#   DISPATCH_WATCH_RUNNER_CLOCK outcome=started|cap_reached run=<id> waited_secs=<n> [credit_secs=<n>] cap_secs=<n>
+# DISPATCH_WATCH_RUNNER_CLOCK_ENABLED (default true) is its off switch: unset,
+# empty or `true` (any case) keeps it on; `false` turns it off; any other value
+# turns it off with a warning that does not print the value.
 
 usage()
 {
@@ -32,6 +53,7 @@ Usage: dispatch_and_watch_workflow_run.sh \
 	[--registration-poll-interval-secs <secs>] \
 	[--completion-timeout-secs <secs>] \
 	[--completion-poll-interval-secs <secs>] \
+	[--max-runner-wait-secs <secs>] \
 	[--dispatch-max-attempts <n>] \
 	[--dispatch-backoff-base-secs <n>] \
 	[--allowed-conclusions <csv>] \
@@ -45,7 +67,7 @@ Usage: dispatch_and_watch_workflow_run.sh \
 	--repo <child owner/repo> \
 	--watched-run-id <id> \
 	[--display-name <name>] \
-	[--runner-wait-reason <never_assigned|late_assigned>]
+	[--runner-wait-reason <never_assigned|late_assigned|runner_wait_cap>]
 
        dispatch_and_watch_workflow_run.sh --alt-model-runner-wait
 	(env: TEST_REPO, ALT_ISSUE_TITLE, ALT_CREATED_AFTER, ALT_WAIT_STARTED_AT)
@@ -112,6 +134,30 @@ dispatch_watch_final_read_enabled()
 		esac
 	fi
 	[ "${DISPATCH_WATCH_FINAL_READ_STATE}" = "on" ]
+}
+
+# dispatch_watch_runner_clock_enabled (issue #11042)
+# Resolves DISPATCH_WATCH_RUNNER_CLOCK_ENABLED once into
+# DISPATCH_WATCH_RUNNER_CLOCK_STATE (on|off); returns 0 when on, 1 when off.
+# An unrecognised value warns once (the value is never printed) and counts as
+# off. Call it in the parent shell, never inside $( ).
+DISPATCH_WATCH_RUNNER_CLOCK_STATE=""
+
+dispatch_watch_runner_clock_enabled()
+{
+	local runner_clock_switch=""
+	if [ -z "${DISPATCH_WATCH_RUNNER_CLOCK_STATE}" ]; then
+		runner_clock_switch="$(printf '%s' "${DISPATCH_WATCH_RUNNER_CLOCK_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')"
+		case "${runner_clock_switch}" in
+			true) DISPATCH_WATCH_RUNNER_CLOCK_STATE="on" ;;
+			false) DISPATCH_WATCH_RUNNER_CLOCK_STATE="off" ;;
+			*)
+				echo "::warning::DISPATCH_WATCH_RUNNER_CLOCK_ENABLED is neither true nor false; treating it as false"
+				DISPATCH_WATCH_RUNNER_CLOCK_STATE="off"
+				;;
+		esac
+	fi
+	[ "${DISPATCH_WATCH_RUNNER_CLOCK_STATE}" = "on" ]
 }
 
 # dispatch_watch_read_watched_jobs <repo> <run_id> (issue #10541)
@@ -301,15 +347,34 @@ dispatch_workflow()
 # gate jobs whose exact name is listed in DISPATCH_WATCH_STOP_IGNORE_JOBS
 # (default `workflow-log-analysis-test`) are left out of that failure count,
 # so the gate can still cancel; a plain line reports how many were left out.
+# Runner-wait marker (issue #10910): a gate job that ended on its own runner
+# wait fails through a step whose name starts with DISPATCH_WATCH_RUNNER_WAIT_STEP_PREFIX
+# (`RUNNER_WAIT_ONLY:`). A job whose failed steps all carry that prefix (at
+# least one; the job itself not timed_out) is left out of the failure count
+# too, and a plain line reports how many. Any other failed step, or a failed
+# job with no failed step, still counts as a real failure. Other gate jobs
+# reuse the marker by naming their runner-wait fail step the same way.
+# Issue #10924 reuses it in test-and-mark-stable.yml: the e2e-smoke-test
+# job's "RUNNER_WAIT_ONLY: e2e <clarify|plan|implement|review> run got no
+# runner" steps and the e2e-alt-model-test job's "RUNNER_WAIT_ONLY:
+# alt-model run got no runner" step, each right after its wait step, which
+# then passed after hitting its runner-wait cap (reason runner_wait_cap).
+# Phase 6 (orchestrate-poll) is non-blocking: at its cap it ends with a
+# warning and status=timeout and writes no runner_wait output, so its
+# "RUNNER_WAIT_ONLY: e2e orchestrate run got no runner" step stays skipped
+# and never fails the job.
 # Log lines (stable prefix, matched by the heal intake):
 #   RELEASE_GATE_RUNNER_WAIT outcome=cancel_requested|real_failure_present|stop_failed ...
 # API calls: 1 gate-jobs read, 1 cancel. Returns 1 when the gate is not
 # stopped (the caller then fails the step as before).
+DISPATCH_WATCH_RUNNER_WAIT_STEP_PREFIX="RUNNER_WAIT_ONLY:"
 dispatch_watch_stop_release_gate()
 {
 	local stop_watched="${1:-}" stop_display="${2:-}" stop_reason="${3:-}"
 	local stop_jobs="" stop_real="" stop_waited=0 stop_wait_secs="${DISPATCH_WATCH_STOP_WAIT_SECS:-240}"
-	local stop_ignore="" stop_ignored_failed=""
+	local stop_ignore="" stop_ignored_failed="" stop_runner_wait_only=""
+	# Issue #10910: a job that failed only through RUNNER_WAIT_ONLY: steps.
+	local stop_rw_def='def rw_only: [.steps[]? | select(.conclusion == "failure" or .conclusion == "timed_out")] as $fs | (.conclusion != "timed_out") and ($fs | length) > 0 and all($fs[]; (.name // "") | tostring | startswith($rw_prefix));'
 	# Issue #10541: failed gate jobs named in DISPATCH_WATCH_STOP_IGNORE_JOBS
 	# (exact names; unset gives the default, empty ignores none) are left out
 	# of the failure count. Off with DISPATCH_WATCH_FINAL_READ_ENABLED=false.
@@ -325,7 +390,7 @@ dispatch_watch_stop_release_gate()
 		return 1
 	fi
 	if ! stop_jobs="$(gh_api_safe_quiet_print "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/jobs?per_page=100")" \
-		|| ! stop_real="$(printf '%s' "${stop_jobs}" | jq -er --arg stop_ignore "${stop_ignore}" '([$stop_ignore | splits("\\s+") | select(length > 0)]) as $ig | .jobs | if type == "array" then [.[] | select((((.name // "") | tostring) as $n | any($ig[]; . == $n)) | not) | select(.conclusion == "failure" or .conclusion == "timed_out" or any(.steps[]?; .conclusion == "failure" or .conclusion == "timed_out"))] | length else error("no jobs") end' 2>/dev/null)"; then
+		|| ! stop_real="$(printf '%s' "${stop_jobs}" | jq -er --arg stop_ignore "${stop_ignore}" --arg rw_prefix "${DISPATCH_WATCH_RUNNER_WAIT_STEP_PREFIX}" "${stop_rw_def}"' ([$stop_ignore | splits("\\s+") | select(length > 0)]) as $ig | .jobs | if type == "array" then [.[] | select((((.name // "") | tostring) as $n | any($ig[]; . == $n)) | not) | select(.conclusion == "failure" or .conclusion == "timed_out" or any(.steps[]?; .conclusion == "failure" or .conclusion == "timed_out")) | select(rw_only | not)] | length else error("no jobs") end' 2>/dev/null)"; then
 		echo "RELEASE_GATE_RUNNER_WAIT outcome=stop_failed detail=gate_jobs_unreadable gate_run=${GITHUB_RUN_ID} watched_run=${stop_watched} reason=${stop_reason:-unknown} display_name=${stop_display:-unknown}"
 		return 1
 	fi
@@ -336,6 +401,12 @@ dispatch_watch_stop_release_gate()
 		if [[ "${stop_ignored_failed}" =~ ^[0-9]+$ ]] && [ "${stop_ignored_failed}" -gt 0 ]; then
 			echo "Gate jobs left out of the failure count (DISPATCH_WATCH_STOP_IGNORE_JOBS): ignored_failed_jobs=${stop_ignored_failed}"
 		fi
+	fi
+	# Network-free count of the runner-wait-only jobs left out above (issue
+	# #10910); a plain line, not a RELEASE_GATE_RUNNER_WAIT one.
+	stop_runner_wait_only="$(printf '%s' "${stop_jobs}" | jq -r --arg stop_ignore "${stop_ignore}" --arg rw_prefix "${DISPATCH_WATCH_RUNNER_WAIT_STEP_PREFIX}" "${stop_rw_def}"' ([$stop_ignore | splits("\\s+") | select(length > 0)]) as $ig | [.jobs[] | select((((.name // "") | tostring) as $n | any($ig[]; . == $n)) | not) | select(.conclusion == "failure" or any(.steps[]?; .conclusion == "failure" or .conclusion == "timed_out")) | select(rw_only)] | length' 2>/dev/null || true)"
+	if [[ "${stop_runner_wait_only}" =~ ^[0-9]+$ ]] && [ "${stop_runner_wait_only}" -gt 0 ]; then
+		echo "Gate jobs left out of the failure count (${DISPATCH_WATCH_RUNNER_WAIT_STEP_PREFIX} steps only): runner_wait_only_jobs=${stop_runner_wait_only}"
 	fi
 	if [ "${stop_real}" != "0" ]; then
 		echo "RELEASE_GATE_RUNNER_WAIT outcome=real_failure_present gate_run=${GITHUB_RUN_ID} watched_run=${stop_watched} reason=${stop_reason:-unknown} failed_jobs=${stop_real} display_name=${stop_display:-unknown}"
@@ -623,6 +694,7 @@ REGISTRATION_TIMEOUT_SECS=""
 REGISTRATION_POLL_INTERVAL_SECS=5
 COMPLETION_TIMEOUT_SECS=""
 COMPLETION_POLL_INTERVAL_SECS=15
+MAX_RUNNER_WAIT_SECS=0
 DISPATCH_MAX_ATTEMPTS=1
 DISPATCH_BACKOFF_BASE_SECS=2
 ALLOWED_CONCLUSIONS_CSV="success"
@@ -672,6 +744,11 @@ while [ "$#" -gt 0 ]; do
 		--completion-poll-interval-secs)
 			require_option_argument "$@"
 			COMPLETION_POLL_INTERVAL_SECS="$2"
+			shift 2
+			;;
+		--max-runner-wait-secs)
+			require_option_argument "$@"
+			MAX_RUNNER_WAIT_SECS="$2"
 			shift 2
 			;;
 		--dispatch-max-attempts)
@@ -809,6 +886,13 @@ if [ "${SNAPSHOT_ONLY}" != "1" ]; then
 	fi
 	require_numeric "completion timeout" "${COMPLETION_TIMEOUT_SECS}"
 	require_numeric "completion poll interval" "${COMPLETION_POLL_INTERVAL_SECS}"
+	require_numeric "max runner wait" "${MAX_RUNNER_WAIT_SECS}"
+	# Issue #11042: clamp like e2e_runner_wait_init (180 minutes).
+	if [ "${#MAX_RUNNER_WAIT_SECS}" -gt 5 ] || [ "$((10#${MAX_RUNNER_WAIT_SECS}))" -gt 10800 ]; then
+		echo "::warning::--max-runner-wait-secs is above 10800; using 10800"
+		MAX_RUNNER_WAIT_SECS=10800
+	fi
+	MAX_RUNNER_WAIT_SECS=$((10#${MAX_RUNNER_WAIT_SECS}))
 fi
 
 # Start of the rate-limit cap clock (issue #10197): the pre-dispatch lookup
@@ -915,6 +999,17 @@ fi
 
 echo "Watching run #${NEW_ID}"
 COMPLETION_DEADLINE=$((DISPATCH_STARTED_AT + COMPLETION_TIMEOUT_SECS))
+# Runner-aware completion clock (issue #11042; see the header). Off (cap 0 or
+# DISPATCH_WATCH_RUNNER_CLOCK_ENABLED=false) keeps the deadline above.
+WATCH_RUNNER_CLOCK_ON=0
+WATCH_RUNNER_CAP_SECS=0
+WATCH_RUNNER_SEEN=0
+WATCH_RUNNER_CREDIT_SECS=0
+if [ "${MAX_RUNNER_WAIT_SECS}" -gt 0 ] && dispatch_watch_runner_clock_enabled; then
+	WATCH_RUNNER_CLOCK_ON=1
+	WATCH_RUNNER_CAP_SECS="${MAX_RUNNER_WAIT_SECS}"
+	COMPLETION_DEADLINE=$((DISPATCH_STARTED_AT + COMPLETION_TIMEOUT_SECS + WATCH_RUNNER_CAP_SECS))
+fi
 STATUS=""
 CONCLUSION=""
 # Status-read counters for the completion-timeout diagnosis below (#9706).
@@ -939,6 +1034,18 @@ while [ "$(date +%s)" -lt "${COMPLETION_DEADLINE}" ]; do
 			WATCH_SAW_IN_PROGRESS=1
 		fi
 	fi
+	# Issue #11042: the first status other than queued/requested starts the
+	# run-time watch; the wait before it (at most the cap) is credited.
+	if [ "${WATCH_RUNNER_CLOCK_ON}" = "1" ] && [ "${WATCH_RUNNER_SEEN}" = "0" ] && [ -n "${STATUS}" ] \
+		&& [ "${STATUS}" != "queued" ] && [ "${STATUS}" != "requested" ]; then
+		WATCH_RUNNER_SEEN=1
+		WATCH_RUNNER_WAITED_SECS=$(( $(date +%s) - DISPATCH_STARTED_AT ))
+		[ "${WATCH_RUNNER_WAITED_SECS}" -ge 0 ] || WATCH_RUNNER_WAITED_SECS=0
+		WATCH_RUNNER_CREDIT_SECS="${WATCH_RUNNER_WAITED_SECS}"
+		[ "${WATCH_RUNNER_CREDIT_SECS}" -le "${WATCH_RUNNER_CAP_SECS}" ] || WATCH_RUNNER_CREDIT_SECS="${WATCH_RUNNER_CAP_SECS}"
+		COMPLETION_DEADLINE=$((DISPATCH_STARTED_AT + COMPLETION_TIMEOUT_SECS + WATCH_RUNNER_CREDIT_SECS))
+		echo "DISPATCH_WATCH_RUNNER_CLOCK outcome=started run=${NEW_ID} waited_secs=${WATCH_RUNNER_WAITED_SECS} credit_secs=${WATCH_RUNNER_CREDIT_SECS} cap_secs=${WATCH_RUNNER_CAP_SECS}"
+	fi
 	if [ -n "${STATUS_LOG_PREFIX}" ]; then
 		echo "  ${STATUS_LOG_PREFIX} status=${STATUS} conclusion=${CONCLUSION}"
 	else
@@ -955,6 +1062,13 @@ while [ "$(date +%s)" -lt "${COMPLETION_DEADLINE}" ]; do
 	fi
 	sleep "${COMPLETION_POLL_INTERVAL_SECS}"
 done
+
+# Issue #11042: the clock was on and no runner was seen: the whole cap is
+# credited, so the late-assignment window below starts after it.
+if [ "${WATCH_RUNNER_CLOCK_ON}" = "1" ] && [ "${WATCH_RUNNER_SEEN}" = "0" ]; then
+	WATCH_RUNNER_CREDIT_SECS="${WATCH_RUNNER_CAP_SECS}"
+	echo "DISPATCH_WATCH_RUNNER_CLOCK outcome=cap_reached run=${NEW_ID} waited_secs=$(( $(date +%s) - DISPATCH_STARTED_AT )) cap_secs=${WATCH_RUNNER_CAP_SECS}"
+fi
 
 # One more status read after the deadline (issue #10541): a run that
 # completed during the last poll interval ends the step exactly as the loop's
@@ -1019,7 +1133,15 @@ WATCH_RESULT="timeout"
 WATCH_RESULT_REASON="jobs_unreadable"
 WATCH_JOBS_COUNT="-"
 WATCH_JOBS_QUEUED_NO_RUNNER="-"
-WATCH_TWO_THIRDS_EPOCH=$(( DISPATCH_STARTED_AT + COMPLETION_TIMEOUT_SECS * 2 / 3 ))
+# Issue #11042: the window starts after the credited runner wait (0 when the
+# runner-aware clock is off, which keeps the old window).
+WATCH_TWO_THIRDS_EPOCH=$(( DISPATCH_STARTED_AT + WATCH_RUNNER_CREDIT_SECS + COMPLETION_TIMEOUT_SECS * 2 / 3 ))
+# With the clock on, a job whose first step started at or after the runner-wait
+# cap also counts as late: the credit is clamped to the cap, so without this a
+# runner that came past the cap and then overran would read as ran_early.
+if [ "${WATCH_RUNNER_CLOCK_ON}" = "1" ] && [ $(( DISPATCH_STARTED_AT + WATCH_RUNNER_CAP_SECS )) -lt "${WATCH_TWO_THIRDS_EPOCH}" ]; then
+	WATCH_TWO_THIRDS_EPOCH=$(( DISPATCH_STARTED_AT + WATCH_RUNNER_CAP_SECS ))
+fi
 WATCH_JOBS_SUMMARY=""
 # Resolve the #10541 switch in this shell before the read below runs in $( ).
 dispatch_watch_final_read_enabled || true

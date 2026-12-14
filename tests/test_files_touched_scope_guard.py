@@ -675,6 +675,17 @@ def test_alert_step_handles_scope() -> None:
 	assert r"This issue is now labeled \`ai:scope-blocked\`" not in handler_text
 	assert "Issue is now ai:scope-blocked." not in handler_text
 	assert "SVB_REASON: ${{ steps.preflight_destructive_guard.outputs.scope_violation_blocked" in workflow_text
+	# Issue #10935: removing ai:scope-blocked leaves no phase label, so every
+	# scope comment names the ai:awaiting-approval restore before /approved.
+	assert (
+		r"Removing \`ai:scope-blocked\` leaves this issue with no phase label. "
+		r"Add \`ai:awaiting-approval\` back before posting \`/approved\`."
+	) in handler_text
+	assert r"restores it automatically only when a trusted implementation plan is already on the issue." in handler_text
+	redispatch_at = handler_text.index('      echo "${SCOPE_REDISPATCH_HINT}"\n')
+	restore_at = handler_text.index('      echo "${SCOPE_PHASE_RESTORE_HINT}"\n')
+	marker_at = handler_text.index('guard_rejection_marker scope-lock "${SVB_REASON}"')
+	assert redispatch_at < restore_at < marker_at
 
 
 def test_scope_alert_step_verifies_latch_after_write() -> None:

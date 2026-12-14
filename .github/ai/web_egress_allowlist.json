@@ -1,0 +1,41 @@
+{
+  "version": 1,
+  "hosts": [
+    "code.claude.com",
+    "developer.mozilla.org",
+    "developers.cloudflare.com",
+    "docs.claude.com",
+    "docs.digitalocean.com",
+    "docs.docker.com",
+    "docs.github.com",
+    "docs.npmjs.com",
+    "docs.pytest.org",
+    "docs.python.org",
+    "docs.soliditylang.org",
+    "hardhat.org",
+    "nodejs.org",
+    "opencode.ai",
+    "openrouter.ai",
+    "packaging.python.org",
+    "peps.python.org",
+    "pypi.org",
+    "www.mongodb.com",
+    "www.npmjs.com",
+    "www.typescriptlang.org"
+  ],
+  "limits": {
+    "curated": {
+      "upload_bytes": 65536,
+      "connections": 40
+    },
+    "probation": {
+      "upload_bytes": 16384,
+      "connections": 10
+    },
+    "pinned": {
+      "upload_bytes": 16384,
+      "connections": 200
+    },
+    "run_connections": 100
+  }
+}
