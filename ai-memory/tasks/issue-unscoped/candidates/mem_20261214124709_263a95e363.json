@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- agents.d/11281-auto-merge-optional-failing-check.md:2 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: Line 2 says `scripts/review_enable_auto_merge.sh` \"sets the same prefix on its post-wait `_pr_base_sync_inline_merge` call\", but the closing \"Unchanged:\" clause of the same paragraph still lists \"the inline base sync\" as unchanged without qualification, so the paragraph contradicts itself.\n  WHY: Runtime is not affected, but once the fragment is folded into agents.md readers may wrongly conclude that the inline merge on the review auto-merge path never blocks on a failed optional check (`scripts/pr_checks_lib.sh:3803` Step 4 is opted in when called from `review_enable_auto_merge.sh:477`); all three reviewers rated it NIT (mapped to low); confidence ranged from 3 to 4.\n- scripts/review_enable_auto_merge.sh:477-486 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: When the newly opted-in Step 4 wait in `_pr_base_sync_inline_merge` blocks on a failed optional check (pr_checks_lib.sh:3804-3805, `MERGE_BASE_FRESHNESS ... reason=required_checks`), the caller's defer line `AUTOFIX_AUTO_MERGE_HEAD_BOUND ... action=defer reason=$(base_freshness_defer_reason)` reports a freshness reason (e.g. `reason=overlap`) from `base_freshness_defer_reason()` (review_enable_auto_merge.sh:122) rather than the required-checks block.\n  WHY: Nothing merges wrongly, but the `action=defer` log line names the wrong reason, which misleads log-based diagnosis; the reviewer rated it NIT (mapped to low).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- agents.d/11281-auto-merge-optional-failing-check.md:line 2 | severity=NIT | confidence=3\n  PROBLEM: The newly added sentence \"and sets the same prefix on its post-wait `_pr_base_sync_inline_merge` call, whose Step 4 wait is the last check of the update head that is then merged\" contradicts the later clause \"Unchanged: ... every other caller of the wait (`scripts/review_rb_judge.sh`, `scripts/review_merge_train.sh`, the inline base sync and lease eligibility in `scripts/pr_checks_lib.sh`, ...)\". The Step 4 wait (`scripts/pr_checks_lib.sh:3803`) is opted in when `review_enable_auto_merge.sh:477` calls it, and is unchanged only for `review_rb_judge.sh` and the `deterministic-skip-merge` job.\n  WHY: Runtime is not affected, but after folding into agents.md a reader may conclude that the inline merge on the review auto-merge path never blocks on a failed optional check. Fix: change the wording to \"the inline base sync when called from other paths\".\n- HARDENING: tests/test_pr_checks_lib_optional_failing_check.py (or tests/test_merge_lease_inline_sync.py) `CallerOptsIn.test_review_enable_auto_merge_opts_in_on_its_wait`: only a text match pins the opt-in. Add a behavioral case for Step 4 (pr_checks_lib.sh:3803) with the prefix set and a failed `ruff-exception-gate` run, asserting `outcome=blocked`, `MERGE_BASE_FRESHNESS ... reason=required_checks`, and an empty `PR_BASE_SYNC_INLINE_HEAD` (~10 lines). HARDENING_RISK_SCORE: 1\n- No other findings. The reviewer verified the opt-in at `review_enable_auto_merge.sh:453`/`:477`, the default `false` at `pr_checks_lib.sh:889`/`:2453`, and the absence of side effects on the children at lines 3723 and 3784. Task completeness: NONE. Plan step 3 (AD-3) and the deterministic-skip-merge opt-in were deferred on purpose.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- agents.d/11281-auto-merge-optional-failing-check.md:Line 2, the final \"Unchanged\" clause | severity=NIT | confidence=4\n  PROBLEM: The paragraph says the review auto-merge path opts in on its post-wait inline merge, then lists \"the inline base sync\" among the unchanged callers without saying this applies only to other call paths.\n  WHY: Runtime code is unaffected, but the folded workflow documentation contradicts itself about whether this merge path blocks on failed optional checks, which can mislead readers diagnosing or verifying the behavior.\n- HARDENING: tests/test_pr_checks_lib_optional_failing_check.py `CallerOptsIn.test_review_enable_auto_merge_opts_in_on_its_wait`: the inline-merge opt-in is pinned only by a text assertion. Add a behavioral case asserting that the inline merge hands off on a failed optional check and leaves PR_BASE_SYNC_INLINE_HEAD unset (~10 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- agents.d/11281-auto-merge-optional-failing-check.md:line 2, the \"Unchanged:\" sentence | severity=NIT | confidence=4\n  PROBLEM: The fragment says `scripts/review_enable_auto_merge.sh` \"sets the same prefix on its post-wait `_pr_base_sync_inline_merge` call\", yet the \"Unchanged:\" list names \"the inline base sync ... in `scripts/pr_checks_lib.sh`\" without qualification. The reviewer verified that pr_checks_lib.sh:3803-3805 returns 1 before `PR_BASE_SYNC_INLINE_HEAD` is set, so review_enable_auto_merge.sh:477 defers. Only the calls from `review_rb_judge.sh` (review_rb_judge.sh:4665/4831/5589) and the deterministic-skip-merge job remain un-opted-in.\n  WHY: No runtime effect, but the fragment is folded verbatim into agents.md, so future readers will wrongly conclude the review auto-merge path's inline merge never blocks on a failed optional check.\n- scripts/review_enable_auto_merge.sh:lines 477-486 (post-wait inline merge defer branch, `action=defer reason=$(base_freshness_defer_reason)`) | severity=NIT | confidence=4\n  PROBLEM: When the opted-in Step 4 wait blocks (pr_checks_lib.sh:3804-3805, `MERGE_BASE_FRESHNESS ... reason=required_checks`), the defer line takes its reason from `base_freshness_defer_reason()` (review_enable_auto_merge.sh:122), which reads `PR_BASE_FRESHNESS_OUTCOME` (still `overlap`). The line therefore reports a freshness reason rather than the required-checks block.\n  WHY: The merge is correctly withheld and `_pr_base_sync_inline_finish` re-dispatches the review, but the `action=defer` log line names the wrong reason and misleads log-based diagnosis.\n- HARDENING (2 related items): scripts/review_enable_auto_merge.sh line 478: override the defer reason token (e.g. `reason=required_checks_${PR_CHECKS_WAIT_OUTCOME:-unknown}`) on the blocked path (~3 lines, HARDENING_RISK_SCORE: 1). agents.d/11281-auto-merge-optional-failing-check.md line 2: change the wording to \"the inline base sync when called from other paths\" (1 line, HARDENING_RISK_SCORE: 0).\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "a7ce9b310f1176b7dc038efb99d85b9c3a08ffb30e24eedbf441945da9c091d5",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11283,
+    "run_id": "49285880172",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49285880172",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261214124709_263a95e363",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11283,
+    "run_id": "49285880172"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-14T12:47:09Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
