@@ -470,6 +470,10 @@ def test_needs_human_digest_prune_skips_closing_a_duplicate_changed_since_its_re
 # --- operator-step tick (plan item 4d) ----------------------------------------
 
 STEPS = [{"title": "Set NIGHTLY_REPORT_ENABLED", "instructions": "gh variable set NIGHTLY_REPORT_ENABLED --body true"}]
+# `tick` ticks only an entry whose unticked steps are all release steps (the
+# same rule as `resolve`); STEPS above is a person's step, never ticked there.
+TICK_RELEASE_STEPS = [{"title": "Ship the nightly report to consumers", "instructions": "The promote cycle tags stable.",
+	"dormant_until": "@stable contains the merge"}]
 
 
 def _git_repo(tmp_path: Path) -> tuple[Path, str, str, str]:
@@ -509,7 +513,7 @@ def _posts(fake: FakeGitHub, number: int) -> list[list[str]]:
 def test_operator_step_tick_appends_a_superseding_comment_and_never_patches(fake: FakeGitHub, tmp_path: Path) -> None:
 	repo, base, stable, _ = _git_repo(tmp_path)
 	number = _tracker(fake)
-	original = writer.render_entry("pr-1", "Activation of PR #1", STEPS, base)
+	original = writer.render_entry("pr-1", "Activation of PR #1", TICK_RELEASE_STEPS, base)
 	_entry_comment(fake, number, 10, original)
 	result = writer.tick(REPO, stable, str(repo), BOT)
 	assert result["issue"] == number and result["ticked"] == ["pr-1"] and result["skipped"] == {}
@@ -520,7 +524,7 @@ def test_operator_step_tick_appends_a_superseding_comment_and_never_patches(fake
 	lines = ticked["body"].split("\n")
 	assert lines[0] == "<!-- ai:operator-step:entry key=pr-1 -->"
 	assert lines[1] == f"<!-- ai:operator-step:source-sha={base} -->"
-	assert "- [x] **Set NIGHTLY_REPORT_ENABLED**" in lines and "- [ ] **Set NIGHTLY_REPORT_ENABLED**" not in lines
+	assert "- [x] **Ship the nightly report to consumers**" in lines and "- [ ] **Ship the nightly report to consumers**" not in lines
 	assert f"<!-- ai:operator-step:done stable={stable} -->" in lines
 	# A second run finds the done marker on the newest comment: no second write.
 	again = writer.tick(REPO, stable, str(repo), BOT)
@@ -531,8 +535,8 @@ def test_operator_step_tick_appends_a_superseding_comment_and_never_patches(fake
 def test_operator_step_tick_skips_non_ancestor_and_unknown_commits(fake: FakeGitHub, tmp_path: Path) -> None:
 	repo, _, stable, side = _git_repo(tmp_path)
 	number = _tracker(fake)
-	_entry_comment(fake, number, 10, writer.render_entry("pr-2", "two", STEPS, side))
-	_entry_comment(fake, number, 11, writer.render_entry("pr-3", "three", STEPS, "a" * 40))
+	_entry_comment(fake, number, 10, writer.render_entry("pr-2", "two", TICK_RELEASE_STEPS, side))
+	_entry_comment(fake, number, 11, writer.render_entry("pr-3", "three", TICK_RELEASE_STEPS, "a" * 40))
 	result = writer.tick(REPO, stable, str(repo), BOT)
 	assert result["ticked"] == [] and result["skipped"] == {"not_ancestor": 1, "unknown_commit": 1}
 	assert _posts(fake, number) == []
@@ -542,10 +546,10 @@ def test_operator_step_tick_ignores_untrusted_comments(fake: FakeGitHub, tmp_pat
 	repo, base, stable, _ = _git_repo(tmp_path)
 	number = _tracker(fake)
 	# A forged entry by another account is never ticked.
-	_entry_comment(fake, number, 10, writer.render_entry("pr-9", "forged", STEPS, base), login="mallory")
+	_entry_comment(fake, number, 10, writer.render_entry("pr-9", "forged", TICK_RELEASE_STEPS, base), login="mallory")
 	# The pipeline's entry, then a forged newer "done" comment for the same key.
-	_entry_comment(fake, number, 11, writer.render_entry("pr-1", "real", STEPS, base))
-	forged_done = writer.render_entry("pr-1", "real", STEPS, base) + f"\n<!-- ai:operator-step:done stable={stable} -->"
+	_entry_comment(fake, number, 11, writer.render_entry("pr-1", "real", TICK_RELEASE_STEPS, base))
+	forged_done = writer.render_entry("pr-1", "real", TICK_RELEASE_STEPS, base) + f"\n<!-- ai:operator-step:done stable={stable} -->"
 	_entry_comment(fake, number, 12, forged_done, login="mallory")
 	result = writer.tick(REPO, stable, str(repo), BOT)
 	assert result["ticked"] == ["pr-1"]
@@ -556,8 +560,8 @@ def test_operator_step_tick_uses_the_newest_comment_and_skips_entries_without_a_
 	repo, base, stable, side = _git_repo(tmp_path)
 	number = _tracker(fake)
 	# pr-1: an older entry from a merged commit, superseded by a newer one from a commit not yet in stable.
-	_entry_comment(fake, number, 10, writer.render_entry("pr-1", "old", STEPS, base))
-	_entry_comment(fake, number, 20, writer.render_entry("pr-1", "new", STEPS, side))
+	_entry_comment(fake, number, 10, writer.render_entry("pr-1", "old", TICK_RELEASE_STEPS, base))
+	_entry_comment(fake, number, 20, writer.render_entry("pr-1", "new", TICK_RELEASE_STEPS, side))
 	# unblock-7: written without a source commit, so it is never ticked automatically.
 	_entry_comment(fake, number, 15, writer.render_entry("unblock-7", "unblock", STEPS))
 	result = writer.tick(REPO, stable, str(repo), BOT)
@@ -600,12 +604,51 @@ def test_operator_step_model_text_cannot_forge_tick_markers(fake: FakeGitHub, tm
 def test_operator_step_tick_cli_round_trip(fake: FakeGitHub, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
 	repo, base, stable, _ = _git_repo(tmp_path)
 	number = _tracker(fake)
-	_entry_comment(fake, number, 10, writer.render_entry("pr-1", "s", STEPS, base))
+	_entry_comment(fake, number, 10, writer.render_entry("pr-1", "s", TICK_RELEASE_STEPS, base))
 	code = writer.main(["tick", "--repo", REPO, "--stable-sha", stable, "--repo-dir", str(repo), "--trusted-login", BOT])
 	captured = capsys.readouterr()
 	assert code == 0 and json.loads(captured.out)["ticked"] == ["pr-1"]
 	assert f"OPERATOR_STEP_TICK key=pr-1 outcome=ticked stable={stable[:7]}" in captured.err
 	assert writer.main(["tick", "--repo", REPO, "--stable-sha", "x"]) == 1
+
+
+# A person's step that only becomes possible after the release: the shape of
+# the activation entries the promote cycle ticked on #10041 (2026-12-07).
+PERSON_STEP_AFTER_RELEASE = {"title": "Set SANDBOX_SOLC_VERSIONS on the Solidity consumer",
+	"instructions": "After this change reaches @stable, set the repository variable SANDBOX_SOLC_VERSIONS=0.8.34.",
+	"dormant_until": "vars.SANDBOX_SOLC_VERSIONS (default empty)"}
+
+
+def test_operator_step_tick_never_ticks_a_person_step_when_the_merge_reaches_stable(
+		fake: FakeGitHub, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+	repo, base, stable, _ = _git_repo(tmp_path)
+	number = _tracker(fake)
+	_entry_comment(fake, number, 10, writer.render_entry("project-9169", "Activation of project #9169",
+		[PERSON_STEP_AFTER_RELEASE], base))
+	# A title-only step naming a variable is a person's step too (resolve's rule).
+	_entry_comment(fake, number, 11, writer.render_entry("pr-1", "s", STEPS, base))
+	# A release step next to a secret: the whole entry waits for the person.
+	_entry_comment(fake, number, 12, writer.render_entry("pr-2", "mixed", TICK_RELEASE_STEPS + [SECRET_STEP], base))
+	result = writer.tick(REPO, stable, str(repo), BOT)
+	assert result["ticked"] == [] and result["skipped"] == {"not_release": 3}
+	assert _posts(fake, number) == [] and fake.patches() == []
+	err = capsys.readouterr().err
+	assert f"OPERATOR_STEP_TICK key=project-9169 outcome=not_release stable={stable[:7]}" in err
+	# A person's step that is already ticked no longer holds the entry back.
+	done_person = writer.render_entry("pr-3", "s", TICK_RELEASE_STEPS + [SECRET_STEP], base).replace(
+		"- [ ] **Add the DEPLOY_TOKEN secret**", "- [x] **Add the DEPLOY_TOKEN secret**")
+	_entry_comment(fake, number, 13, done_person)
+	assert writer.tick(REPO, stable, str(repo), BOT)["ticked"] == ["pr-3"]
+
+
+def test_operator_step_daily_tick_keeps_the_tracker_open_for_a_sourced_person_step(
+		daily: FakeGitHub, tmp_path: Path) -> None:
+	repo, base, stable, _ = _git_repo(tmp_path)
+	number = _tracker(daily)
+	_entry_comment(daily, number, 10, writer.render_entry("project-9169", "s", [PERSON_STEP_AFTER_RELEASE], base))
+	result = writer.tick(REPO, stable, str(repo), BOT, observable=True)
+	assert result["ticked"] == [] and result["skipped"] == {"not_release": 1}
+	assert result["closed"] is False and daily.closed == [] and _posts(daily, number) == []
 
 
 # --- at most one persisted alert attempt per parking (stuck-states P6b) -------
@@ -1527,8 +1570,8 @@ def test_operator_step_tick_skips_keys_with_an_unverifiable_newer_entry(
 	monkeypatch.delenv("AI_COMMENT_SIGNING_SECRET", raising=False)
 	repo_dir, base, stable, _side = _git_repo(tmp_path)
 	number = _tracker(fake)
-	_entry_comment(fake, number, 10, writer.render_entry("pr-1", "one", STEPS, base))
-	_signed_entry(fake, number, 11, writer.render_entry("pr-1", "one", STEPS, base))
+	_entry_comment(fake, number, 10, writer.render_entry("pr-1", "one", TICK_RELEASE_STEPS, base))
+	_signed_entry(fake, number, 11, writer.render_entry("pr-1", "one", TICK_RELEASE_STEPS, base))
 	result = writer.tick(REPO, stable, str(repo_dir), BOT)
 	assert result["ticked"] == [] and result["skipped"] == {"unverified": 1} and _posts(fake, number) == []
 	assert "OPERATOR_STEP_TICK key=pr-1 outcome=unverified" in capsys.readouterr().err
@@ -1607,7 +1650,7 @@ def test_operator_step_daily_tick_ticks_observable_steps_and_closes_the_tracker(
 	_entry_comment(fake, number, 11, writer.render_entry("unblock-2", "credential", [CREDENTIAL_STEP]))
 	_entry_comment(fake, number, 12, writer.render_entry("unblock-3", "release", [STABLE_PR_STEP, CONDITIONAL_STEP]))
 	# A sourced entry keeps the promote cycle's ancestor path.
-	_entry_comment(fake, number, 13, writer.render_entry("pr-5", "sourced", STEPS, base))
+	_entry_comment(fake, number, 13, writer.render_entry("pr-5", "sourced", TICK_RELEASE_STEPS, base))
 	fake.repo_settings = {"allow_auto_merge": True}
 	fake.workflow_runs = {"review_autofix.yml": [], "internal-review.yml": [{"updated_at": "2026-10-05T00:00:00Z"}]}
 	fake.pulls = {77: {"merged_at": "2026-10-01T00:00:00Z", "merge_commit_sha": base}}
@@ -1767,7 +1810,7 @@ def test_operator_step_daily_tick_switch_off_makes_no_api_call(
 	assert code == 0 and json.loads(captured.out)["reason"] == "disabled" and daily.calls == []
 	assert "OPERATOR_STEP_TICK op=daily outcome=skip reason=disabled" in captured.err
 	# The promote cycle's tick (no --observable) ignores the switch and is unchanged.
-	_entry_comment(daily, number, 11, writer.render_entry("pr-1", "sourced", STEPS, base))
+	_entry_comment(daily, number, 11, writer.render_entry("pr-1", "sourced", TICK_RELEASE_STEPS, base))
 	plain = writer.tick(REPO, stable, str(repo), BOT)
 	assert plain == {"issue": number, "stable": stable, "ticked": ["pr-1"], "skipped": {"no_source_sha": 1}}
 	assert daily.patches() == []

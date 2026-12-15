@@ -41,14 +41,18 @@ The nightly promote cycle (scripts/promote_main_cycle.sh) runs it with the
 commit the `stable` tag points at. For each key, the highest-id entry comment
 written by the pipeline login is authoritative; comments by any other account
 are ignored. An entry is ticked when that comment has a source-sha line, has
-no `<!-- ai:operator-step:done stable=<sha> -->` line yet, and
+no `<!-- ai:operator-step:done stable=<sha> -->` line yet, every unticked
+step is a release step (the same rule as `resolve` below; an entry holding a
+person's step, such as a secret, a variable or a deploy, is `not_release` and
+waits for a person or `done`), and
 `git -C DIR merge-base --is-ancestor <source> <stable>` succeeds. Ticking
 appends one new comment for the key (every `- [ ]` becomes `- [x]`, plus the
 done marker); older comments are never edited. A commit git cannot find is
 not ticked, and `tick` never creates a tracker. Output is one JSON
 line: `issue`, `stable`, `ticked` (keys), `skipped` (`{reason: count}`).
 Each key logs `OPERATOR_STEP_TICK key= outcome=ticked|already_done|
-no_source_sha|not_ancestor|unknown_commit|unverified stable=` on stderr. The
+no_source_sha|not_release|not_ancestor|unknown_commit|unverified stable=` on
+stderr. The
 needs-human digest (below) is a different issue and is never touched.
 
 Signed job-token comments (scripts/comment_signature.py, PR #9643). Every
@@ -828,6 +832,12 @@ def tick(repo: str, stable_sha: str, repo_dir: str = ".", trusted_login: str | N
 			if observable and _unticked_step_blocks(body):
 				observed = _observe_entry(repo, body, repo_dir, stable_sha, observe_cache)
 				outcome = observed[0]
+		elif _unticked_steps(body) and not _is_release_entry(body):
+			# Same rule as resolve (`not_release`): a merge reaching stable does
+			# not do a person's step (a secret, a variable, a Worker deploy), so
+			# an entry holding one is never ticked here. Tracker #10041 was
+			# closed on 2026-12-07 with six such entries marked done.
+			outcome = "not_release"
 		else:
 			ancestry = _is_ancestor(repo_dir, source_match.group(1), stable_sha)
 			outcome = "ticked" if ancestry == "ancestor" else ancestry
