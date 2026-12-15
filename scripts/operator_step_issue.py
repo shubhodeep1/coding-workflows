@@ -100,7 +100,8 @@ observe and every condition holds:
   AUTO_MERGE_URL_SLUG_RE, AUTO_MERGE_BARE_SLUG_RE) or one pull request
   (AUTO_MERGE_PR_TARGET_RE: `#N`, `/pull/N`, a singular "PR"/"pull request").
 - `credentials`: the title starts with set/add/configure/provide/create and the
-  step names GH_PAT or OPENROUTER_API_KEY; met when one of
+  step names GH_PAT or OPENROUTER_API_KEY (and no repository other than this
+  one, by the same slug guards as `allow_auto_merge`); met when one of
   OBSERVABLE_CREDENTIAL_WORKFLOWS that requires every named credential
   (OBSERVABLE_CREDENTIAL_PROOF_WORKFLOWS: `security-audit.yml` proves
   OPENROUTER_API_KEY only) has a successful run updated within
@@ -974,9 +975,14 @@ AUTO_MERGE_PR_TARGET_RE = re.compile(r"#[0-9]|/pull/[0-9]|(?<![A-Za-z])(?:PR|pul
 # Any repository an auto-merge step names, as a bare `OWNER/REPO` token or a
 # `github.com/OWNER/REPO` link, must be this repository: `_check_allow_auto_merge`
 # reads only this repository's setting (pr-9725 review). Fails closed: any other
-# slash-joined token (`acme/other`, `and/or`) keeps the step open.
+# slash-joined token (`acme/other`, `and/or`) keeps the step open. A slug followed
+# by a further path segment counts too (`acme/other/settings` yields `acme/other`,
+# `repos/acme/other` yields `repos/acme`); the bare scan runs on the text with the
+# `github.com/OWNER/REPO` links removed, so this repository's own settings link is
+# not read as `github.com/OWNER`. The same guard covers `credentials` steps:
+# `_check_credentials` reads only this repository's workflow runs.
 AUTO_MERGE_URL_SLUG_RE = re.compile(r"github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)", re.I)
-AUTO_MERGE_BARE_SLUG_RE = re.compile(r"(?<![\w./:-])([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)(?![\w/])")
+AUTO_MERGE_BARE_SLUG_RE = re.compile(r"(?<![\w./:-])([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)(?!\w)")
 CREDENTIAL_TITLE_RE = re.compile(r"^(?:set|add|configure|provide|create)\b", re.I)
 CREDENTIAL_NAMES = ("GH_PAT", "OPENROUTER_API_KEY")
 CREDENTIAL_NAME_RE = re.compile(r"(?<![A-Za-z0-9_])(?:GH_PAT|OPENROUTER_API_KEY)(?![A-Za-z0-9_])")
@@ -1072,9 +1078,10 @@ def _observable_condition(title: str, lines: list[str], repo: str = "") -> tuple
 		return None
 	if condition == "allow_auto_merge" and AUTO_MERGE_PR_TARGET_RE.search(text):
 		return None
-	if condition == "allow_auto_merge" and any(
+	if condition in ("allow_auto_merge", "credentials") and any(
 			slug.rstrip(".").lower() != str(repo or "").lower()
-			for slug in AUTO_MERGE_URL_SLUG_RE.findall(text) + AUTO_MERGE_BARE_SLUG_RE.findall(text)):
+			for slug in AUTO_MERGE_URL_SLUG_RE.findall(text)
+			+ AUTO_MERGE_BARE_SLUG_RE.findall(AUTO_MERGE_URL_SLUG_RE.sub(" ", text))):
 		# Fails closed: without `repo`, any named repository keeps the step open.
 		return None
 	if condition in ("allow_auto_merge", "credentials") and any(
