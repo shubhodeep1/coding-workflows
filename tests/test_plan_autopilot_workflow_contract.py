@@ -70,6 +70,8 @@ def test_enable_variable_defaults_off() -> None:
 	assert "vars.PLAN_AUTOPILOT_ENABLED ||" not in text
 	assert "PLAN_AUTOPILOT_MAINTENANCE_PR_STALE_HOURS: ${{ vars.PLAN_AUTOPILOT_MAINTENANCE_PR_STALE_HOURS || '24' }}" in text
 	assert "PLAN_AUTOPILOT_CODEX_MODEL: ${{ vars.PLAN_AUTOPILOT_CODEX_MODEL || '' }}" in _job("plan_autopilot")
+	# Issue #10848: auto-decide defaults on; job-level env reaches collect and decisions.
+	assert "PLAN_AUTOPILOT_AUTO_DECIDE_ENABLED: ${{ vars.PLAN_AUTOPILOT_AUTO_DECIDE_ENABLED || 'true' }}" in _job("plan_autopilot")
 	switches = (REPO_ROOT / "scripts" / "stage_switches.json").read_text(encoding="utf-8")
 	assert "PLAN_AUTOPILOT_ENABLED" not in switches
 
