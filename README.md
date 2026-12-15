@@ -3097,7 +3097,10 @@ two switches from `.github/ai/alert_inbox.json` (trusted support checkout
 only; `capture_enabled` ships `true` and `route_warning_error_to_inbox` ships
 `false`, so WARNING, ERROR and CRITICAL alerts reach Telegram and are copied
 to the inbox, and DEBUG alerts go to Telegram only) through
-`scripts/alert_inbox_capture.sh`:
+`scripts/alert_inbox_capture.sh`. A third key, `relay_capture`, ships `true`
+since #10895: it turns this copy off (`alert_inbox_mode` returns `off`), so no
+new records reach `ai/alert-inbox`; the alert relay captures them into the
+private inbox instead (see "Stop the public capture (Phase 3)" below):
 
 | Switches | WARNING / ERROR | CRITICAL | DEBUG |
 |---|---|---|---|
@@ -3284,8 +3287,10 @@ Phase 2 (below) routes the pipeline senders through it.
   `repository_dispatch` to `alert-inbox-intake.yml`. The intake,
   `alert_inbox_store.sh` and the dispatch path stay in place. Ships `true`
   since #10895 (2026-12-15); rollback: set it back to `false`. While it is
-  `true`, `ALERT_RELAY_URL=off` sends alerts straight to Telegram with no
-  capture anywhere, so set `relay_capture` back to `false` as well.
+  `true`, a sender that receives `ALERT_RELAY_URL=off` sends straight to
+  Telegram and its alerts are captured nowhere, so set `relay_capture` back to
+  `false` as well. Senders the variable does not reach (see the rollback note
+  above) keep using the relay and are still captured.
 
 ## Required Secrets
 

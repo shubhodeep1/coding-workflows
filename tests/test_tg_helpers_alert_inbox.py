@@ -554,7 +554,9 @@ def _resolved_config_path(env: dict) -> str:
 	result = _run(env, 'printf "CFG=[%s]\\n" "$(_alert_inbox_config_path || true)"')
 	match = re.search(r"CFG=\[(.*)\]", result.stdout)
 	assert match
-	return match.group(1)
+	# Canonical path: the shell builds it from bash's logical `pwd`, which can
+	# differ from the resolved REPO_ROOT in a symlinked checkout.
+	return os.path.realpath(match.group(1))
 
 
 def test_shipped_config_is_off() -> None:
@@ -674,7 +676,8 @@ def test_callers_checkout_config_is_never_read(tmp_path: Path) -> None:
 	assert result.returncode == 0, result.stderr
 	# The caller's capture+route config would give "route"; the shipped
 	# config (relay_capture: true, so "off") is read instead.
-	assert f"CFG=[{SHIPPED_CONFIG_PATH}]" in result.stdout
+	cfg_match = re.search(r"CFG=\[(.*)\]", result.stdout)
+	assert cfg_match and os.path.realpath(cfg_match.group(1)) == SHIPPED_CONFIG_PATH
 	assert "MODE=[off]" in result.stdout
 
 
