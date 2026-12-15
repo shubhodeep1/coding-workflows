@@ -9,4 +9,5 @@ slots:
     - python3
     - jq
     - curl
+    - node
   tap_plan: 6
