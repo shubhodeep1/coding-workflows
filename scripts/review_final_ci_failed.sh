@@ -83,7 +83,7 @@
 # are read by the classifier, as in the sweep. Extra API budget: one jobs GET
 # plus at most 10 annotation GETs, only on a non-sync-quick run on the current
 # head with no marker yet.
-# Logs: REVIEW_FINAL_CI_FAILED pr=<n> head=<sha> outcome=redispatched|already_reported|superseded|disabled|invalid_input|read_failed|marker_failed|dispatch_failed|full_suite_dispatched|inherited_deferred|full_suite_dispatch_failed|infra_rerun_deferred|deferred|stale_workflow_sync_deferred|delta_own_tests_handback [workflow=<file>] [current=<sha>] [reason=<verdict>] [tests=<n>]
+# Logs: REVIEW_FINAL_CI_FAILED pr=<n> head=<sha> outcome=redispatched|already_reported|superseded|disabled|invalid_input|read_failed|marker_failed|dispatch_failed|full_suite_dispatched|inherited_deferred|full_suite_dispatch_failed|infra_rerun_deferred|deferred|stale_workflow_sync_deferred|delta_own_tests_handback|delta_foreign_rerun_deferred|delta_foreign_handback [workflow=<file>] [current=<sha>] [reason=<verdict>] [base_run=<id>] [tests=<n>]
 # `outcome=deferred reason=cancelled_jobs_rerun` (issue #10023) follows the
 # `infra_rerun_deferred reason=abandoned` line: the failed attempt has no
 # failed test, only cancelled jobs the classifier reports as abandoned (no
@@ -159,6 +159,37 @@
 # `changed_files` comes from the same `GET pulls/<n>` read. Extra API budget,
 # only on a failed delta run: one jobs GET, at most 4 job-log GETs and one
 # `pulls/<n>/files` page per 100 changed files (at most 3).
+# Delta run failing on a test the PR does not touch (issue #10925): with
+# FINAL_CI_DELTA_FOREIGN_RERUN_ENABLED on as well (unset, empty or `true` =
+# on; `false` = off; anything else = off with a warning), the delta check
+# above calls `ci_cancelled_rerun.py classify-delta-foreign --base <base ref>`
+# (150 s timeout) instead of classify-delta-own. Its #10916 answers are
+# handled as above. On `foreign_test` it compares the failing tests with the
+# base's newest finished push or scheduled CI run, which must be green (a
+# green full-suite run vouches for every test; see classify-delta-foreign):
+#   - `rerun` (attempt 1, every failing test passed there): no marker and no
+#     dispatch; the job writes the fixed `::notice::` that
+#     DELTA_FOREIGN_RERUN_NOTICE in ci_cancelled_rerun.py holds and logs
+#       REVIEW_FINAL_CI_DELTA_FOREIGN pr=<n> head=<sha> outcome=rerun base_run=<id> tests=<n>
+#     and the terminal `outcome=delta_foreign_rerun_deferred`. GitHub refuses
+#     to re-run a run that is still in progress, so the re-run of the failed
+#     jobs is sent by _pr_final_ci_delta_foreign_rerun (scripts/pr_checks_lib.sh)
+#     once the run has finished: from _pr_ensure_final_ci, where it would
+#     otherwise dispatch the full run, and from the merge-lease eligibility
+#     check, before it would revoke the head with `final_ci_failed`.
+#   - `handback` (attempt 2 or later, the same check, and every failing test
+#     also failed on attempt 1, else `full_run reason=tests_changed`): logs
+#     `REVIEW_FINAL_CI_DELTA_FOREIGN ... outcome=handback base_run=<id> tests=<n>`
+#     and `outcome=delta_foreign_handback tests=<n>`, then takes the normal
+#     hand-back (failed marker, review dispatch; a marker that cannot be
+#     recorded dispatches the full run, as for #10916).
+#   - anything else keeps the full run and logs the #10916 line
+#     (`reason=foreign_test`) plus
+#       REVIEW_FINAL_CI_DELTA_FOREIGN pr=<n> head=<sha> outcome=full_run reason=<token>
+#     (`disabled` when only this switch is off).
+# A rerun answer on any attempt but 1 also keeps the full run (loop guard:
+# one re-run per head). Extra API budget, only on this path: one base runs
+# listing, one base jobs GET and at most 4 base job-log GETs.
 
 set -uo pipefail
 # Signed job-token comments (run-volume plan item 15): route this script's
@@ -399,12 +430,32 @@ review_final_ci_failed_delta_own_enabled()
 	esac
 }
 
-# `review_final_ci_failed_delta_own_verdict <head repo> <changed files>`:
+# FINAL_CI_DELTA_FOREIGN_RERUN_ENABLED (issue #10925): returns 0 when on.
+# Unset, empty or `true` (any case) = on; `false` = off; anything else = off
+# with a warning (the value is never echoed).
+review_final_ci_failed_delta_foreign_enabled()
+{
+	local final_ci_delta_foreign_switch
+	final_ci_delta_foreign_switch="$(printf '%s' "${FINAL_CI_DELTA_FOREIGN_RERUN_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')"
+	case "${final_ci_delta_foreign_switch}" in
+		''|true) return 0 ;;
+		false) return 1 ;;
+		*)
+			echo "::warning::FINAL_CI_DELTA_FOREIGN_RERUN_ENABLED has an unrecognised value; a failed delta final CI run on a test the PR does not touch gets the full run. Use true or false." >&2
+			return 1
+			;;
+	esac
+}
+
+# `review_final_ci_failed_delta_own_verdict <head repo> <changed files> [<base ref>]`:
 # prints `tests=<n>` when the failed delta run failed only on the PR's own
-# tests (issue #10916), otherwise `reason=<token>`. Never fails.
+# tests (issue #10916), otherwise `reason=<token>`. With the delta-foreign
+# switch on (issue #10925) it may also print `rerun=<tests>:<base run>`,
+# `handback=<tests>:<base run>` or `foreign_full=<token>`. Never fails.
 review_final_ci_failed_delta_own_verdict()
 {
 	local final_ci_delta_own_head_repo="$1" final_ci_delta_own_changed="$2" final_ci_delta_own_out
+	local final_ci_delta_foreign_base="${3:-}"
 	if ! review_final_ci_failed_delta_own_enabled; then
 		printf 'reason=disabled'
 		return 0
@@ -425,11 +476,27 @@ review_final_ci_failed_delta_own_verdict()
 		printf 'reason=pull_unreadable'
 		return 0
 	fi
-	final_ci_delta_own_out="$(PYTHONDONTWRITEBYTECODE=1 timeout 120 python3 "${REVIEW_FINAL_CI_FAILED_SCRIPT_DIR}/ci_cancelled_rerun.py" classify-delta-own \
-		--repo "${REPOSITORY}" --run-id "${FINAL_CI_FAILED_RUN_ID}" --attempt "${FINAL_CI_FAILED_RUN_ATTEMPT}" \
-		--pr "${PR_NUMBER}" --changed-files "$((10#${final_ci_delta_own_changed}))" 2>/dev/null | tail -n 1)"
+	if review_final_ci_failed_delta_foreign_enabled; then
+		# Issue #10925: one process runs the delta-own analysis and, on
+		# `foreign_test`, the base comparison (the run's logs are read once).
+		if ! [[ "${final_ci_delta_foreign_base}" =~ ^[A-Za-z0-9._/-]{1,200}$ ]] || [[ "${final_ci_delta_foreign_base}" == -* ]]; then
+			final_ci_delta_foreign_base="none"
+		fi
+		final_ci_delta_own_out="$(PYTHONDONTWRITEBYTECODE=1 timeout 150 python3 "${REVIEW_FINAL_CI_FAILED_SCRIPT_DIR}/ci_cancelled_rerun.py" classify-delta-foreign \
+			--repo "${REPOSITORY}" --run-id "${FINAL_CI_FAILED_RUN_ID}" --attempt "${FINAL_CI_FAILED_RUN_ATTEMPT}" \
+			--pr "${PR_NUMBER}" --changed-files "$((10#${final_ci_delta_own_changed}))" \
+			--base "${final_ci_delta_foreign_base}" 2>/dev/null | tail -n 1)"
+	else
+		final_ci_delta_own_out="$(PYTHONDONTWRITEBYTECODE=1 timeout 120 python3 "${REVIEW_FINAL_CI_FAILED_SCRIPT_DIR}/ci_cancelled_rerun.py" classify-delta-own \
+			--repo "${REPOSITORY}" --run-id "${FINAL_CI_FAILED_RUN_ID}" --attempt "${FINAL_CI_FAILED_RUN_ATTEMPT}" \
+			--pr "${PR_NUMBER}" --changed-files "$((10#${final_ci_delta_own_changed}))" 2>/dev/null | tail -n 1)"
+	fi
 	if [[ "${final_ci_delta_own_out}" =~ ^own_tests\ tests=([1-9][0-9]*)$ ]]; then
 		printf 'tests=%s' "${BASH_REMATCH[1]}"
+	elif [[ "${final_ci_delta_own_out}" =~ ^(rerun|handback)\ tests=([1-9][0-9]*)\ base_run=([1-9][0-9]*)$ ]]; then
+		printf '%s=%s:%s' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}"
+	elif [[ "${final_ci_delta_own_out}" =~ ^full_run\ reason=([a-z_]+)$ ]]; then
+		printf 'foreign_full=%s' "${BASH_REMATCH[1]}"
 	elif [[ "${final_ci_delta_own_out}" =~ ^not_own\ reason=([a-z_]+) ]]; then
 		printf 'reason=%s' "${BASH_REMATCH[1]}"
 	else
@@ -486,6 +553,7 @@ review_final_ci_failed_main()
 	# its own final run, so an old head is never sent back to review.
 	local current_head="" current_pull final_ci_failed_head_ref="" final_ci_failed_head_repo=""
 	local final_ci_failed_base_ref="" final_ci_failed_changed_files="" final_ci_delta_own_handback=false final_ci_delta_own_verdict=""
+	local final_ci_delta_foreign_handback=false final_ci_delta_foreign_tests="" final_ci_delta_foreign_base_run=""
 	current_pull="$(gh api "repos/${REPOSITORY}/pulls/${PR_NUMBER}" --jq 'if .state == "open" then "\(.head.sha // "") \(.head.ref // "-") \(.head.repo.full_name // "-") \(.base.ref // "-") \(.changed_files // "-")" else "closed - - - -" end' 2>/dev/null || echo "")"
 	read -r current_head final_ci_failed_head_ref final_ci_failed_head_repo final_ci_failed_base_ref final_ci_failed_changed_files <<<"${current_pull}"
 	if [ -z "${current_head}" ]; then
@@ -501,13 +569,46 @@ review_final_ci_failed_main()
 	# Issue #10916: a failed delta run that failed only on the PR's own tests
 	# takes the normal hand-back below instead of a full run.
 	if [ "${FINAL_CI_FAILED_SYNC_QUICK:-false}" = "true" ] && [ "${FINAL_CI_FAILED_PR_DELTA:-false}" = "true" ]; then
-		final_ci_delta_own_verdict="$(review_final_ci_failed_delta_own_verdict "${final_ci_failed_head_repo}" "${final_ci_failed_changed_files}")"
+		final_ci_delta_own_verdict="$(review_final_ci_failed_delta_own_verdict "${final_ci_failed_head_repo}" "${final_ci_failed_changed_files}" "${final_ci_failed_base_ref}")"
 		if [[ "${final_ci_delta_own_verdict}" =~ ^tests=[1-9][0-9]*$ ]]; then
 			final_ci_delta_own_handback=true
 			review_final_ci_failed_log delta_own_tests_handback "${final_ci_delta_own_verdict}"
+		elif [[ "${final_ci_delta_own_verdict}" =~ ^rerun=([1-9][0-9]*):([1-9][0-9]*)$ ]] && [ "${FINAL_CI_FAILED_RUN_ATTEMPT:-}" = "1" ]; then
+			# Issue #10925: the failing tests pass on the base. GitHub refuses a
+			# re-run of a run still in progress, so this notice records the
+			# deferral and _pr_ensure_final_ci sends the re-run once the run has
+			# finished. Keep the text equal to DELTA_FOREIGN_RERUN_NOTICE.
+			final_ci_delta_foreign_tests="${BASH_REMATCH[1]}"
+			final_ci_delta_foreign_base_run="${BASH_REMATCH[2]}"
+			echo "::notice::The delta final CI run for PR #${PR_NUMBER} failed only on tests that pass on its base branch; the next final-CI check re-runs its failed jobs once instead of dispatching the full suite."
+			echo "REVIEW_FINAL_CI_DELTA_FOREIGN pr=${PR_NUMBER} head=${PR_HEAD_SHA} outcome=rerun base_run=${final_ci_delta_foreign_base_run} tests=${final_ci_delta_foreign_tests}"
+			review_final_ci_failed_log delta_foreign_rerun_deferred "base_run=${final_ci_delta_foreign_base_run} tests=${final_ci_delta_foreign_tests}"
+			return 0
+		elif [[ "${final_ci_delta_own_verdict}" =~ ^handback=([1-9][0-9]*):([1-9][0-9]*)$ ]]; then
+			# Issue #10925: the one re-run failed again on tests the base passes.
+			final_ci_delta_foreign_tests="${BASH_REMATCH[1]}"
+			final_ci_delta_foreign_base_run="${BASH_REMATCH[2]}"
+			final_ci_delta_own_handback=true
+			final_ci_delta_foreign_handback=true
+			echo "REVIEW_FINAL_CI_DELTA_FOREIGN pr=${PR_NUMBER} head=${PR_HEAD_SHA} outcome=handback base_run=${final_ci_delta_foreign_base_run} tests=${final_ci_delta_foreign_tests}"
+			review_final_ci_failed_log delta_foreign_handback "tests=${final_ci_delta_foreign_tests}"
 		else
+			local final_ci_delta_foreign_reason=""
+			if [[ "${final_ci_delta_own_verdict}" =~ ^foreign_full=([a-z_]+)$ ]]; then
+				final_ci_delta_foreign_reason="${BASH_REMATCH[1]}"
+				final_ci_delta_own_verdict="reason=foreign_test"
+			elif [[ "${final_ci_delta_own_verdict}" =~ ^rerun= ]]; then
+				# A rerun answer on any attempt but 1: never a second re-run.
+				final_ci_delta_foreign_reason="not_attempt_one"
+				final_ci_delta_own_verdict="reason=foreign_test"
+			elif [ "${final_ci_delta_own_verdict}" = "reason=foreign_test" ]; then
+				final_ci_delta_foreign_reason="disabled"
+			fi
 			[[ "${final_ci_delta_own_verdict}" =~ ^reason=[a-z_]+$ ]] || final_ci_delta_own_verdict="reason=classifier_failed"
 			echo "REVIEW_FINAL_CI_DELTA_OWN pr=${PR_NUMBER} head=${PR_HEAD_SHA} outcome=full_run ${final_ci_delta_own_verdict}"
+			if [ -n "${final_ci_delta_foreign_reason}" ]; then
+				echo "REVIEW_FINAL_CI_DELTA_FOREIGN pr=${PR_NUMBER} head=${PR_HEAD_SHA} outcome=full_run reason=${final_ci_delta_foreign_reason}"
+			fi
 		fi
 	fi
 	if [ "${FINAL_CI_FAILED_SYNC_QUICK:-false}" = "true" ] && [ "${final_ci_delta_own_handback}" != "true" ]; then
@@ -603,7 +704,12 @@ review_final_ci_failed_main()
 	# shellcheck disable=SC2016
 	body="$(printf '**The final CI run failed on head `%s`.** CI runs the full suite once, after review finished with this head. The PR goes back to review and autofix, which see the failing checks; the next head gets its own final run.\n\n%s pr=%s head=%s -->' \
 		"${PR_HEAD_SHA:0:12}" "${REVIEW_FINAL_CI_FAILED_MARKER_PREFIX}" "${PR_NUMBER}" "${PR_HEAD_SHA}")"
-	if [ "${final_ci_delta_own_handback}" = "true" ]; then
+	if [ "${final_ci_delta_foreign_handback}" = "true" ]; then
+		# Issue #10925: the re-run of the failed jobs failed again.
+		# shellcheck disable=SC2016
+		body="$(printf '**The delta final CI run failed again on head `%s` after one re-run of its failed jobs, on tests that pass on the base branch.** No full run is started, because it would fail the same way. The PR goes back to review and autofix, which see the failing checks; the next head gets its own final run.\n\n%s pr=%s head=%s -->' \
+			"${PR_HEAD_SHA:0:12}" "${REVIEW_FINAL_CI_FAILED_MARKER_PREFIX}" "${PR_NUMBER}" "${PR_HEAD_SHA}")"
+	elif [ "${final_ci_delta_own_handback}" = "true" ]; then
 		# shellcheck disable=SC2016
 		body="$(printf '**The delta final CI run failed on head `%s`, only on tests this PR adds or changes.** No full run is started, because it would fail the same way. The PR goes back to review and autofix, which see the failing checks; the next head gets its own final run.\n\n%s pr=%s head=%s -->' \
 			"${PR_HEAD_SHA:0:12}" "${REVIEW_FINAL_CI_FAILED_MARKER_PREFIX}" "${PR_NUMBER}" "${PR_HEAD_SHA}")"
