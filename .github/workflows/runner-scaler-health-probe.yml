@@ -14,13 +14,17 @@ name: Runner Scaler Health Probe
 
 permissions:
   contents: read
-  actions: write
 
 concurrency:
   group: runner-scaler-health-probe
   cancel-in-progress: false
 
 jobs:
+  # Own job (§26): 0 -> 144 jobs a day. No existing job runs every 10 minutes,
+  # and the nearest scheduled one (internal-orchestrate-poll.yml, every 15
+  # minutes) holds write permissions and id-token; folding the probe into it
+  # would widen the probe's privileges and make the scaler's outage alert
+  # depend on the poller's own health.
   probe:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -36,11 +40,13 @@ jobs:
           sparse-checkout-cone-mode: false
           persist-credentials: false
 
+      # Cache errors must not fail the run (a missing state counts as "up").
       - name: Restore previous state
+        continue-on-error: true
         uses: actions/cache/restore@v6
         with:
           path: .runner-scaler-probe-state
-          key: runner-scaler-probe-${{ github.run_id }}
+          key: runner-scaler-probe-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: runner-scaler-probe-
 
       - name: Probe /healthz
@@ -49,11 +55,13 @@ jobs:
           PROBE_STATE_FILE: .runner-scaler-probe-state
           TG_BOT_SECRET: ${{ secrets.TG_BOT_SECRET }}
           TG_ADMIN_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID }}
+          ALERT_MSG_LEVEL: ${{ vars.ALERT_MSG_LEVEL || 'WARNING' }}
         run: bash scripts/runner_scaler_health_probe.sh
 
       - name: Save state
         if: always()
+        continue-on-error: true
         uses: actions/cache/save@v6
         with:
           path: .runner-scaler-probe-state
-          key: runner-scaler-probe-${{ github.run_id }}
+          key: runner-scaler-probe-${{ github.run_id }}-${{ github.run_attempt }}

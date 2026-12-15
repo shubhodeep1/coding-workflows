@@ -13,6 +13,11 @@
 #   PROBE_RETRY_DELAY          seconds between attempts (default 20)
 #   PROBE_CURL_TIMEOUT         per-attempt timeout in seconds (default 10)
 #   TG_BOT_SECRET, TG_ADMIN_CHAT_ID  Telegram; without them a change is only logged
+#   ALERT_MSG_LEVEL            tg_helpers.sh threshold (default WARNING); a
+#                              filtered alert logs alert=suppressed
+#
+# A failed send (alert=failed) keeps the previous state in PROBE_STATE_FILE,
+# so the next run sees the same change and retries the alert.
 #
 # Always exits 0 once the inputs are valid: an outage is reported by Telegram
 # and by the RUNNER_SCALER_PROBE log line, never by a failed run.
@@ -66,7 +71,8 @@ while [ "${i}" -le "${attempts}" ]; do
 done
 [ "${i}" -le "${attempts}" ] || i="${attempts}"
 
-printf '%s\n' "${cur}" > "${state_file}"
+# Written after the alert block: a failed send keeps ${prev} so it is retried.
+save_state="${cur}"
 
 change="none"
 if [ "${prev}" = "up" ] && [ "${cur}" = "down" ]; then
@@ -89,16 +95,26 @@ if [ "${change}" != "none" ]; then
 		# shellcheck source=tg_helpers.sh
 		# shellcheck disable=SC1091
 		source "${_dir}/tg_helpers.sh"
-		msg_id="$(tg_send_msg_direct "${msg}" "${level}" 2>/dev/null)" || msg_id=""
-		if [ -n "${msg_id}" ]; then
-			alert="sent"
+		if ! tg_alert_configured "${level}"; then
+			# Dropped on purpose by ALERT_MSG_LEVEL: not a failure, no retry.
+			alert="suppressed"
 		else
-			alert="failed"
+			# stderr stays in the job log: tg_helpers prints the reason as a
+			# ::warning:: (never the bot token).
+			msg_id="$(tg_send_msg_direct "${msg}" "${level}")" || msg_id=""
+			if [ -n "${msg_id}" ]; then
+				alert="sent"
+			else
+				alert="failed"
+				save_state="${prev}"
+			fi
 		fi
 	else
 		alert="unconfigured"
 	fi
 fi
+
+printf '%s\n' "${save_state}" > "${state_file}"
 
 echo "RUNNER_SCALER_PROBE outcome=${cur} prev=${prev} change=${change} http=${code} attempts=${i} alert=${alert}"
 exit 0

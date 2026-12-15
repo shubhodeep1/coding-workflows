@@ -30,6 +30,7 @@ def env_dir(tmp_path: Path) -> Path:
 	scripts.mkdir()
 	shutil.copy(SCRIPT, scripts / SCRIPT.name)
 	(scripts / "tg_helpers.sh").write_text(
+		"tg_alert_configured() { [ -z \"${FAKE_TG_SUPPRESS:-}\" ]; }\n"
 		"tg_send_msg_direct() { printf '%s|%s\\n' \"$2\" \"$1\" >> \"$FAKE_TG_LOG\"; "
 		"[ -n \"${FAKE_TG_FAIL:-}\" ] || printf '42'; }\n"
 	)
@@ -106,6 +107,24 @@ def test_without_telegram_only_logs(env_dir: Path) -> None:
 def test_failed_send_is_reported(env_dir: Path) -> None:
 	proc, _, sends, _ = run(env_dir, "up", "500", FAKE_TG_FAIL="1")
 	assert len(sends) == 1 and "alert=failed" in proc.stdout and proc.returncode == 0
+
+
+def test_failed_down_alert_keeps_prev_state_for_retry(env_dir: Path) -> None:
+	proc, state, _, _ = run(env_dir, "up", "503", FAKE_TG_FAIL="1")
+	assert "outcome=down prev=up change=down" in proc.stdout and "alert=failed" in proc.stdout
+	assert state == "up"
+
+
+def test_failed_recovery_alert_keeps_prev_state_for_retry(env_dir: Path) -> None:
+	proc, state, _, _ = run(env_dir, "down", "200", FAKE_TG_FAIL="1")
+	assert "change=recovered" in proc.stdout and "alert=failed" in proc.stdout
+	assert state == "down"
+
+
+def test_suppressed_alert_saves_new_state(env_dir: Path) -> None:
+	proc, state, sends, _ = run(env_dir, "up", "503", FAKE_TG_SUPPRESS="1")
+	assert sends == [] and "alert=suppressed" in proc.stdout
+	assert state == "down"
 
 
 def test_garbage_state_counts_as_up(env_dir: Path) -> None:
