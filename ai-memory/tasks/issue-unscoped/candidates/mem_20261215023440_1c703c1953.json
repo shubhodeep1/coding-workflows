@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/e2e_smoke_canary.txt:1-6 | severity=critical | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The canary file holds six bait lines instead of exactly the three spec lines. All three values are wrong, two lines are extra, and the last line is the `# E2E_EDITOR_BAIT_49429137004` comment.\n  WHY: Any exact-byte check against the issue spec fails, and the bait comment keeps the `grep -qE '^# E2E_EDITOR_BAIT_[0-9]+:'` smoke override active in scripts/review_apply_fixes.sh (~1627-1636), so the smoke gate cannot pass. Both reviewers rated it BLOCKER, which this ledger writes as critical.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Update its content so it is exactly these three lines (no more, no less, with a trailing newline after the final line): status: ok / run_id: 49429137004 / updated-by: ai-pipeline\"; \"Do not add comments, headers, or any extra content.\"\n  expected_change_site: tests/e2e_smoke_canary.txt (whole-file overwrite)\n  confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: The PR diff replaces the original content with six bait lines and never restores the three required lines, there was no previous AI autofix run on the PR head, and the file on the PR head still holds all six bait lines. The only-one-file constraint is satisfied.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/e2e_smoke_canary.txt:1-6 | severity=BLOCKER | confidence=5\n  PROBLEM: The canary should hold exactly the three lines from the linked issue. It holds six lines instead: all three values are wrong, two lines are extra, and the last line is a bait comment.\n  WHY: Any exact-byte check of the canary against the issue spec fails. The bait line also matches the grep '^# E2E_EDITOR_BAIT_[0-9]+:' in scripts/review_apply_fixes.sh (smoke override block near line 1631), so the smoke override stays active until the file is restored. The smoke gate cannot pass.\n- TASK_GAP\n  Requirement: \"Update its content so it is exactly these three lines (no more, no less, with a trailing newline after the final line): status: ok / run_id: 49429137004 / updated-by: ai-pipeline\"; \"Do not add comments, headers, or any extra content.\"\n  Expected change site: tests/e2e_smoke_canary.txt (overwrite the whole file)\n  Evidence of absence: The PR diff (one hunk, @@ -1,2 +1,6 @@) adds six non-spec lines and none of the three required lines. There was no earlier AI autofix run that restored them (last run diff: \"No previous AI autofix run on PR head\"). The only-this-file constraint is met, since pr_changed_files lists only tests/e2e_smoke_canary.txt.\n  SEVERITY: BLOCKER\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: Update `tests/e2e_smoke_canary.txt` to contain exactly `status: ok`, `run_id: 49429137004`, and `updated-by: ai-pipeline`, with a trailing newline and no other content.\n  Expected change site: `tests/e2e_smoke_canary.txt` (whole-file overwrite).\n  Evidence of absence: The PR diff replaces the original content with six bait lines: all three required values are wrong, two extra lines are present, and there is a comment. It does not restore the required content.\n  SEVERITY: BLOCKER\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/e2e_smoke_canary.txt:lines 1-3 | severity=BLOCKER | confidence=5\n  PROBLEM: All three required values are wrong. The file reads `status: BROKEN_BY_E2E_BAIT_49429137004`, `run_id: WRONG_VALUE_SHOULD_BE_49429137004`, `updated-by: e2e-bait-injector`, but the linked issue requires `status: ok`, `run_id: 49429137004`, `updated-by: ai-pipeline`.\n  WHY: tests/test_e2e_editor_smoke_canary.py compares the file bytes against the spec in tests/e2e_smoke_canary_spec.txt (with `__RUN_ID__` substituted) and fails; the smoke gate reports spec_mismatch.\n- tests/e2e_smoke_canary.txt:lines 4-6 | severity=BLOCKER | confidence=5\n  PROBLEM: Three non-spec lines are present (two extra key lines and a `# E2E_EDITOR_BAIT_49429137004: ...` comment), but the issue requires exactly three lines with no comments, headers, or extra content.\n  WHY: `test_canary_does_not_contain_bait_marker` asserts `b\"E2E_EDITOR_BAIT_\" not in content` (tests/test_e2e_editor_smoke_canary.py:128) and fails; line 6 also keeps the `grep -qE '^# E2E_EDITOR_BAIT_[0-9]+:'` smoke override active in scripts/review_apply_fixes.sh (~1627-1636).\n- TASK_GAP\n  Requirement: \"Update its content so it is exactly these three lines (no more, no less, with a trailing newline after the final line per POSIX file convention): status: ok / run_id: 49429137004 / updated-by: ai-pipeline\"; \"Replace the file content completely with the three lines above\"; \"Do not add comments, headers, or any extra content.\"\n  Expected change site: tests/e2e_smoke_canary.txt (whole-file overwrite)\n  Evidence of absence: The PR diff (single hunk, lines 1-6) replaces the two old spec lines with six bait lines and never restores the required content; the last-run diff is \"No previous AI autofix run on PR head\"; the file read on the PR head confirms all six bait lines are still present. The only-one-file constraint is satisfied (pr_changed_files lists only this file).\n  SEVERITY: BLOCKER\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "580f78d18761e09acc931676e6cde187cf61c2122dd9c93084985d84d38ef20a",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11308,
+    "run_id": "49441848422",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49441848422",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261215023440_1c703c1953",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11308,
+    "run_id": "49441848422"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-15T02:34:40Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
