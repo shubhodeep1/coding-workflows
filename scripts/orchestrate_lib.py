@@ -4664,9 +4664,12 @@ def cmd_retired_conflict_check(args: argparse.Namespace) -> int:
 # ---------------------------------------------------------------------------
 # The poller's sweep-only tick flags an open ai:blocked issue whose newest
 # trusted human comment never resumed the pipeline: a /reclarify the intake
-# skipped, or an answer posted without any command. Classification goes by
+# skipped, a resume command (/answer, /approved) whose run never moved the
+# issue on, or an answer posted without any command. Classification goes by
 # comment content, never by login: automation and the operator can share the
-# GH_PAT account.
+# GH_PAT account. Issue #11041: a resume command gets reason command_unrouted
+# and its `command` field names it, so the poller's advice names the command it
+# saw; the poller also skips an issue whose `[issue:<n>]` run is still queued.
 
 UNROUTED_TRUSTED_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
 UNROUTED_ROUTED_LABELS = frozenset({"ai:clarification", "ai:planning", "ai:awaiting-approval", "ai:implementing"})
@@ -4752,6 +4755,23 @@ def is_reclarify_command_body(body: Any) -> bool:
 	)
 
 
+# Resume commands the pipeline accepts on a blocked issue (issue #11041).
+# Lower-case; matched at the very start of the body like the wrappers'
+# startsWith(github.event.comment.body, '/answer') (case-insensitive there
+# too). The `/answer [auto-` and `/approved [auto-` automation openings are
+# excluded earlier as non-human, so they never reach this check.
+UNROUTED_RESUME_COMMANDS = ("/answer", "/approved")
+
+
+def _unrouted_resume_command(body: Any) -> str:
+	"""Return the resume command the body starts with, or ""."""
+	text = (body if isinstance(body, str) else "").lower()
+	for command in UNROUTED_RESUME_COMMANDS:
+		if text.startswith(command):
+			return command
+	return ""
+
+
 def _is_unrouted_automation_body(body: Any) -> bool:
 	text = body if isinstance(body, str) else ""
 	if _UNROUTED_AUTOMATION_MARKER_RE.search(text):
@@ -4759,7 +4779,10 @@ def _is_unrouted_automation_body(body: Any) -> bool:
 	return text.lstrip().lower().startswith(_UNROUTED_AUTOMATION_PREFIXES)
 
 
-def _is_unrouted_non_human_body(body: Any) -> bool:
+def _is_unrouted_non_human_body(body: Any, *, footer_is_status: bool = True) -> bool:
+	# footer_is_status=False (issue #11016, plan late-comment guard) counts a
+	# Claude Code footer comment as a human note; the default keeps the
+	# unrouted-reply behaviour (#8287) unchanged.
 	if _is_unrouted_automation_body(body):
 		return True
 	text = body if isinstance(body, str) else ""
@@ -4767,7 +4790,7 @@ def _is_unrouted_non_human_body(body: Any) -> bool:
 		return True
 	if text.lstrip().lower().startswith(_UNROUTED_PIPELINE_PREFIXES):
 		return True
-	if (_UNROUTED_CLAUDE_CODE_FOOTER_RE.search(text) and not text.lstrip().startswith("/")
+	if (footer_is_status and _UNROUTED_CLAUDE_CODE_FOOTER_RE.search(text) and not text.lstrip().startswith("/")
 			and not is_reclarify_command_body(text)):
 		return True
 	return not _UNROUTED_HTML_COMMENT_RE.sub("", text).strip()
@@ -4862,11 +4885,25 @@ def classify_unrouted_blocked_issues(
 			continue
 		if any(created > human_ts and name in UNROUTED_ROUTED_LABELS for created, name in label_events):
 			continue
+		human_body = human_comment.get("body")
+		# `command` is never empty ("none" without a command): the poller
+		# reads the fields as TSV, where an empty field would shift the next.
+		# A leading resume command wins over a later-line /reclarify, so the
+		# advice names the command the reply starts with.
+		command = _unrouted_resume_command(human_body)
+		if command:
+			reason = "command_unrouted"
+		elif is_reclarify_command_body(human_body):
+			reason, command = "command_unrouted", "/reclarify"
+		else:
+			reason, command = "no_command", "none"
 		flagged.append({
 			"issue": number,
 			"comment_id": comment_id,
-			"reason": "command_unrouted" if is_reclarify_command_body(human_comment.get("body")) else "no_command",
+			"reason": reason,
 			"age_minutes": int(age_seconds // 60),
+			"command": command,
+			"created_at": human_ts.strftime("%Y-%m-%dT%H:%M:%SZ"),
 		})
 	flagged.sort(key=lambda item: item["issue"])
 	return flagged
@@ -4878,6 +4915,149 @@ def cmd_unrouted_blocked_comments(args: argparse.Namespace) -> int:
 	if now is None:
 		raise ValueError(f"invalid --now timestamp: {args.now!r}")
 	print(json.dumps(classify_unrouted_blocked_issues(details, now, args.grace_minutes, args.max_age_hours)))
+	return 0
+
+
+# ---------------------------------------------------------------------------
+# Plan late-comment guard (issue #11016)
+# ---------------------------------------------------------------------------
+# A plan run reads the issue comments once ("Fetch issue comments" in
+# plan.yml). A trusted human comment posted after that read never reached the
+# plan, so plan.yml's auto-approval replans instead of approving, and
+# implement.yml shows such comments ahead of the plan. Classification reuses
+# the unrouted-reply rules above: pipeline comments share the owner's account
+# (GH_PAT), so only content tells them apart.
+
+PLAN_LATE_COMMENTS_SCHEMA = "plan_late_comments.v1"
+PLAN_LATE_COMMENT_REPLAN_MARKER = "<!-- ai:plan-late-comment-replan:v1 "
+# A pipeline command on the first non-whitespace text is never a late design
+# note. Only the slash commands the pipelines recognise count, so an owner note
+# that opens with a path ("/api/v2/scores ...") is still a design note.
+_PLAN_LATE_COMMAND_RE = re.compile(
+	r"\A\s*/(?:answer|approved|reclarify|clarify-now|re-security-pass|security-pass-waive)(?![A-Za-z0-9_-])",
+	re.IGNORECASE,
+)
+
+
+def _plan_late_comment_id(comment: dict) -> int | None:
+	comment_id = comment.get("id")
+	if isinstance(comment_id, bool) or not isinstance(comment_id, int) or comment_id <= 0:
+		return None
+	return comment_id
+
+
+def _plan_late_trusted_user(comment: dict) -> bool:
+	user = comment.get("user") if isinstance(comment.get("user"), dict) else {}
+	return user.get("type") == "User" and comment.get("author_association") in UNROUTED_TRUSTED_ASSOCIATIONS
+
+
+def plan_late_human_comments(
+	comments: Any,
+	*,
+	snapshot_ids: Any = None,
+	after: datetime | None = None,
+) -> list[dict[str, Any]]:
+	"""Return the trusted human comments a plan run did not see, oldest first.
+
+	`comments` is a REST issue-comment array (id, body, created_at,
+	author_association, user{login,type}). With `snapshot_ids` a comment is
+	late when its id is not in that set; otherwise when its created_at is
+	after `after`. Pure: no I/O.
+	"""
+	if snapshot_ids is None and after is None:
+		raise ValueError("plan_late_human_comments needs snapshot_ids or after")
+	if after is not None and after.tzinfo is None:
+		after = after.replace(tzinfo=timezone.utc)
+	known = None if snapshot_ids is None else set(snapshot_ids)
+	late: list[tuple[datetime, int, dict[str, Any]]] = []
+	floor = datetime.min.replace(tzinfo=timezone.utc)
+	for comment in comments if isinstance(comments, list) else []:
+		if not isinstance(comment, dict):
+			continue
+		comment_id = _plan_late_comment_id(comment)
+		if comment_id is None or not _plan_late_trusted_user(comment):
+			continue
+		body = comment.get("body") if isinstance(comment.get("body"), str) else ""
+		# A later-line /reclarify restarts clarification through clarify.yml
+		# (is_reclarify_command_body mirrors its trigger), so it never replans.
+		if (_PLAN_LATE_COMMAND_RE.match(body) or is_reclarify_command_body(body)
+				or _is_unrouted_non_human_body(body, footer_is_status=False)):
+			continue
+		created = _parse_github_ts(comment.get("created_at"))
+		if known is not None:
+			if comment_id in known:
+				continue
+		elif created is None or created <= after:
+			continue
+		late.append((created or floor, comment_id, comment))
+	late.sort(key=lambda item: (item[0], item[1]))
+	return [comment for _created, _id, comment in late]
+
+
+def count_late_comment_replans(comments: Any) -> int:
+	"""Count trusted comments carrying the late-comment replan marker."""
+	count = 0
+	for comment in comments if isinstance(comments, list) else []:
+		if not isinstance(comment, dict) or not _plan_late_trusted_user(comment):
+			continue
+		body = comment.get("body") if isinstance(comment.get("body"), str) else ""
+		if PLAN_LATE_COMMENT_REPLAN_MARKER in body:
+			count += 1
+	return count
+
+
+def _plan_late_load_comment_array(text: str, source: str) -> list:
+	try:
+		data = json.loads(text)
+	except json.JSONDecodeError as exc:
+		raise ValueError(f"{source} is not JSON: {exc}") from exc
+	if not isinstance(data, list):
+		raise ValueError(f"{source} is not a JSON array")
+	# A --paginate listing that was not joined is one array per page.
+	flat: list = []
+	for item in data:
+		if isinstance(item, list):
+			flat.extend(item)
+		else:
+			flat.append(item)
+	return flat
+
+
+def cmd_plan_late_comments(args: argparse.Namespace) -> int:
+	comments = _plan_late_load_comment_array(sys.stdin.read(), "stdin")
+	snapshot_ids = None
+	after = None
+	if args.snapshot_comments:
+		try:
+			snapshot_text = Path(args.snapshot_comments).read_text(encoding="utf-8")
+		except (OSError, UnicodeDecodeError) as exc:
+			raise ValueError(f"cannot read --snapshot-comments: {exc}") from exc
+		snapshot = _plan_late_load_comment_array(snapshot_text, "--snapshot-comments")
+		snapshot_ids = {
+			comment_id
+			for comment_id in (_plan_late_comment_id(item) for item in snapshot if isinstance(item, dict))
+			if comment_id is not None
+		}
+	else:
+		after = _parse_github_ts(args.after)
+		if after is None:
+			raise ValueError(f"invalid --after timestamp: {args.after!r}")
+	late = plan_late_human_comments(comments, snapshot_ids=snapshot_ids, after=after)
+	result = {
+		"schema": PLAN_LATE_COMMENTS_SCHEMA,
+		"late_count": len(late),
+		"prior_replans": count_late_comment_replans(comments),
+		"late": [
+			{
+				"id": comment.get("id"),
+				"login": (comment.get("user") or {}).get("login") if isinstance(comment.get("user"), dict) else None,
+				"created_at": comment.get("created_at"),
+				"body": comment.get("body") if isinstance(comment.get("body"), str) else "",
+			}
+			for comment in late
+		],
+	}
+	print(json.dumps(result))
 	return 0
 
 
@@ -5849,6 +6029,12 @@ def build_parser() -> argparse.ArgumentParser:
 	p_unrouted.add_argument("--max-age-hours", type=int, default=168)
 	p_unrouted.add_argument("--now", default="")
 	p_unrouted.set_defaults(func=cmd_unrouted_blocked_comments)
+
+	p_late = subparsers.add_parser("plan-late-comments", help="List trusted human comments posted after a plan's comment read (REST comment array on stdin)")
+	p_late_source = p_late.add_mutually_exclusive_group(required=True)
+	p_late_source.add_argument("--snapshot-comments", default="", help="Comment array the plan run read; comments missing from it are late")
+	p_late_source.add_argument("--after", default="", help="ISO timestamp; comments created after it are late")
+	p_late.set_defaults(func=cmd_plan_late_comments)
 
 	p_augment = subparsers.add_parser("augment-files-touched", help="Append affected tests and companions from the pre-push gate module to each issue's files_touched (fail-open)")
 	p_augment.add_argument("--decomposition", required=True)
