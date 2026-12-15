@@ -38,11 +38,11 @@
     "run_id": null
   },
   "sensitive": false,
-  "status": "candidate",
+  "status": "promoted",
   "summary": "GitHub API and PAT usage is a tracked resource. gh call counters, batching and idle-skip logic are tested, so new gh calls in poll or merge-train paths need to fit the existing counters and budget tests.",
   "timestamps": {
     "created_at": "2026-12-15T02:02:14Z",
-    "promoted_at": null,
+    "promoted_at": "2026-12-15T02:02:52Z",
     "superseded_at": null
   }
 }
