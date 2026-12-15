@@ -3,7 +3,9 @@
 Alert triage plan, Phase 1 (docs/plans/alert-triage-auto-heal-plan.md):
 `tg_send_msg` captures alerts through scripts/alert_inbox_capture.sh when the
 switches in the trusted `.github/ai/alert_inbox.json` say so. The shipped
-config is capture-only (capture on, routing off; project #9394 activation).
+config has capture on and routing off (project #9394 activation) and, since
+Refs #10895, `relay_capture` on, so it resolves to "off": the alert relay
+Worker captures alerts into the private inbox instead.
 With both switches off (the off-switch tests pin an explicit off config)
 `tg_send_msg` must behave exactly as before (one Telegram call with the same
 argv, the same stdout and stderr).
@@ -543,6 +545,18 @@ def _mode(env: dict, helpers: str = "scripts/tg_helpers.sh") -> str:
 	return match.group(1)
 
 
+SHIPPED_CONFIG_PATH = str(REPO_ROOT / ".github" / "ai" / "alert_inbox.json")
+
+
+def _resolved_config_path(env: dict) -> str:
+	# "off" is also the no-config result, so the tests that expect the shipped
+	# config to resolve to "off" also pin which trusted file was read.
+	result = _run(env, 'printf "CFG=[%s]\\n" "$(_alert_inbox_config_path || true)"')
+	match = re.search(r"CFG=\[(.*)\]", result.stdout)
+	assert match
+	return match.group(1)
+
+
 def test_shipped_config_is_off() -> None:
 	cfg = json.loads((REPO_ROOT / ".github" / "ai" / "alert_inbox.json").read_text(encoding="utf-8"))
 	# Capture was turned on when project #9394 was activated. Rerouting
@@ -562,6 +576,7 @@ def test_shipped_config_resolves_off(tmp_path: Path) -> None:
 	# activation until relay_capture was turned on (Refs #10895): the relay
 	# Worker now writes alerts to the private inbox, so dispatch capture is off.
 	env, _ = _env(tmp_path, None, SUPPORT_ROOT_DIR=None)
+	assert _resolved_config_path(env) == SHIPPED_CONFIG_PATH
 	assert _mode(env) == "off"
 
 
@@ -637,6 +652,7 @@ def test_symlinked_config_is_ignored(tmp_path: Path) -> None:
 	link.symlink_to(real)
 	# Falls through to the repository's shipped config (relay_capture: true,
 	# so "off"), never the symlinked capture+route config ("route").
+	assert _resolved_config_path(env) == SHIPPED_CONFIG_PATH
 	assert _mode(env) == "off"
 
 
@@ -653,11 +669,12 @@ def test_callers_checkout_config_is_never_read(tmp_path: Path) -> None:
 	caller = tmp_path / "caller"
 	_write_config(caller, True, True)
 	result = subprocess.run(
-		["bash", "-c", f'set -euo pipefail\nsource "{REPO_ROOT}/scripts/tg_helpers.sh"\nprintf "MODE=[%s]\\n" "$(alert_inbox_mode)"\n'],
+		["bash", "-c", f'set -euo pipefail\nsource "{REPO_ROOT}/scripts/tg_helpers.sh"\nprintf "CFG=[%s]\\n" "$(_alert_inbox_config_path || true)"\nprintf "MODE=[%s]\\n" "$(alert_inbox_mode)"\n'],
 		cwd=caller, env=env, capture_output=True, text=True, check=False, timeout=60)
 	assert result.returncode == 0, result.stderr
 	# The caller's capture+route config would give "route"; the shipped
 	# config (relay_capture: true, so "off") is read instead.
+	assert f"CFG=[{SHIPPED_CONFIG_PATH}]" in result.stdout
 	assert "MODE=[off]" in result.stdout
 
 

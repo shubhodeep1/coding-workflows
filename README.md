@@ -3282,8 +3282,10 @@ Phase 2 (below) routes the pipeline senders through it.
   `"relay_capture": true` in `.github/ai/alert_inbox.json`. `alert_inbox_mode`
   then returns `off`, so relayed alerts are no longer also sent by
   `repository_dispatch` to `alert-inbox-intake.yml`. The intake,
-  `alert_inbox_store.sh` and the dispatch path stay in place. Ships `false`;
-  rollback: set it back to `false`.
+  `alert_inbox_store.sh` and the dispatch path stay in place. Ships `true`
+  since #10895 (2026-12-15); rollback: set it back to `false`. While it is
+  `true`, `ALERT_RELAY_URL=off` sends alerts straight to Telegram with no
+  capture anywhere, so set `relay_capture` back to `false` as well.
 
 ## Required Secrets
 
@@ -3671,7 +3673,7 @@ Phase 2 (below) routes the pipeline senders through it.
 | `PLAN_SUPERSEDED_MERGED_PR_CHECK_ENABLED` | `true` | Close a CI-repair issue before planning (#7216), or in implement once its CI-triage pull request is no longer open (#7540), when that pull request already merged with the failing check passing |
 | `capture_enabled` (`.github/ai/alert_inbox.json`) | `true` (shipped `false` until project #9394 was activated) | coding-workflows config, not a repository variable. Alert inbox capture (alert triage Phase 1): when `true`, `tg_send_msg` sends WARNING, ERROR and CRITICAL alerts to the `alert-inbox` intake as well as Telegram. Read only from the trusted support checkout; a missing or invalid file means off. |
 | `route_warning_error_to_inbox` (`.github/ai/alert_inbox.json`) | `false` | coding-workflows config. When `true` together with `capture_enabled`, WARNING and ERROR alerts go only to the inbox (Telegram when capture fails); CRITICAL still goes to Telegram. When `false`, capture alone keeps sending every alert to Telegram and copies WARNING, ERROR and CRITICAL alerts to the inbox (DEBUG is never captured). |
-| `relay_capture` (`.github/ai/alert_inbox.json`) | `false` | coding-workflows config. When JSON `true`, `alert_inbox_mode` returns `off`, so `tg_send_msg` and the orchestrator poller stop dispatching alerts to the public `alert-inbox` intake (the alert relay already stores relayed alerts in the private inbox). Missing, `false` or a non-boolean value keeps the two switches above in charge. Rollback: set it to `false`. |
+| `relay_capture` (`.github/ai/alert_inbox.json`) | `true` (since #10895) | coding-workflows config. When JSON `true`, `alert_inbox_mode` returns `off`, so `tg_send_msg` and the orchestrator poller stop dispatching alerts to the public `alert-inbox` intake (the alert relay already stores relayed alerts in the private inbox). Missing, `false` or a non-boolean value keeps the two switches above in charge. Rollback: set it to `false`. |
 | `SCOPE_GUARD_AUTO_ALLOW_PATHS` | `changelog.d/*.md,tests/fixtures/**` | Globs the general `files_touched` scope guard auto-allows outside the issue's list (automation and `.git` paths never); `none` turns it off. See main table above. |
 | `ALERT_TRIAGE_ENABLED` | `false` | Run the hourly alert triage (`.github/workflows/alert-triage.yml`, alert triage Phase 2, Refs #9394); the job is skipped unless `true` |
 | `ALERT_TRIAGE_DRY_RUN` | `true` | Alert triage logs its decisions (`ALERT_TRIAGE` prefix) and commits done markers and ledger occurrences, but dispatches nothing and sends no Telegram; `false` acts |
