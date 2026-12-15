@@ -546,6 +546,25 @@ def test_unified_path_never_sources_a_checkout_copy() -> None:
 			extra_env={"RED_BASE_APPROVAL_HOLD_ENABLED": off_value})
 		assert f"{HELPER_UNAVAILABLE} staged=true helper=absent" in off["stdout"], off_value
 		assert "::warning::Red-base approval hold and work-in-progress cap skipped" not in off["stdout"], off_value
+		assert "::warning::Work-in-progress cap skipped" not in off["stdout"], off_value
+	# With the red-base hold off, a skipped WIP cap that may still be on keeps a warning.
+	wip_off = _run_step(runs=RED_RUNS, heal=[_heal_issue()], support_dir_helper="none",
+		extra_env={"RED_BASE_APPROVAL_HOLD_ENABLED": "0", "PIPELINE_WIP_CAP": " 2 "})
+	assert "::warning::Work-in-progress cap skipped: plan_base_ci_gate.sh unavailable" in wip_off["stdout"]
+	assert "::warning::Red-base approval hold and work-in-progress cap skipped" not in wip_off["stdout"]
+	# Unset PIPELINE_WIP_CAP means cap 5 only in the source repo (pipeline_wip_cap_value).
+	run = _step("Auto-approve clear plan")["run"]
+	warn_start = run.index("# Off values match _red_base_hold_flag_on")
+	warn_block = run[warn_start:run.index("esac", warn_start) + len("esac")]
+	for repo, expected in (("shubhodeep1/coding-workflows", True), ("owner/repo", False)):
+		env = {k: v for k, v in os.environ.items() if k not in ("BASH_ENV", "ENV", "PIPELINE_WIP_CAP")}
+		env.update({"RED_BASE_APPROVAL_HOLD_ENABLED": "off", "PLAN_STEP_REPO": repo})
+		block = subprocess.run(["bash", "-c", warn_block], env=env, text=True, capture_output=True, check=True)
+		assert ("::warning::Work-in-progress cap skipped" in block.stdout) is expected, repo
+	for wip_env in ({"PIPELINE_WIP_CAP": "0"}, {"PIPELINE_WIP_CAP": "many"}):
+		wip_quiet = _run_step(runs=RED_RUNS, heal=[_heal_issue()], support_dir_helper="none",
+			extra_env={"RED_BASE_APPROVAL_HOLD_ENABLED": "off", **wip_env})
+		assert "::warning::Work-in-progress cap skipped" not in wip_quiet["stdout"], wip_env
 	# An invalid staged flag is reported as such and never sources anything.
 	invalid = _run_step(runs=RED_RUNS, heal=[_heal_issue()], staged=False, support_dir_helper="copy",
 		extra_env={"PLAN_BASE_CI_GATE_STAGED": "yes"})
