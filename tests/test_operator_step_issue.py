@@ -1684,6 +1684,13 @@ def test_operator_step_daily_tick_keeps_a_reopened_tracker_open(daily: FakeGitHu
 	([{"title": "Add the GH_PAT secret", "instructions": "Add it to acme/other."}], {"runs": "recent"}, "unrecognised"),
 	([{"title": "Add the GH_PAT secret", "instructions": "Open https://github.com/acme/other/settings/secrets."}],
 		{"runs": "recent"}, "unrecognised"),
+	# A file path through an API or web route, or under a domain, still names another repository.
+	([{"title": "Enable auto-merge", "instructions": "Read repos/acme/other/contents/x.json first."}],
+		{"repo_settings": {"allow_auto_merge": True}}, "unrecognised"),
+	([{"title": "Enable auto-merge", "instructions": "See acme/other/blob/main/x.py."}],
+		{"repo_settings": {"allow_auto_merge": True}}, "unrecognised"),
+	([{"title": "Enable auto-merge", "instructions": "See raw.githubusercontent.com/acme/other/main/x.py."}],
+		{"repo_settings": {"allow_auto_merge": True}}, "unrecognised"),
 	([AUTO_MERGE_STEP], {"repo_settings": {"allow_auto_merge": False}}, "not_met"),
 	([AUTO_MERGE_STEP], {"repo_settings": {}}, "not_met"),
 	([AUTO_MERGE_STEP], {"repo_settings": {"allow_auto_merge": None}}, "not_met"),
@@ -2048,3 +2055,27 @@ def test_operator_step_daily_tick_keeps_a_sourced_consumer_auto_merge_step_open(
 	result = writer.tick(REPO, stable, str(repo), BOT, observable=True)
 	assert result["ticked"] == [] and result["skipped"] == {"unrecognised": 1}
 	assert _posts(fake, number) == [] and fake.closed == [] and result["closed"] is False
+
+
+# Repository-relative file paths in a step's text (activation_verify.sh appends an
+# `Evidence:` line to every step) name no repository: they keep the step observable
+# (pr-9725 review). A foreign repository next to them still keeps it open.
+@pytest.mark.parametrize(("step", "condition"), [
+	({"title": "Enable Allow auto-merge",
+		"instructions": "Turn it on.\nEvidence: `.github/workflows/review_autofix.yml` checks it."}, "allow_auto_merge"),
+	({"title": "Enable Allow auto-merge",
+		"instructions": "Turn it on.\nEvidence: scripts/review_merge.sh:12 reads the setting."}, "allow_auto_merge"),
+	({"title": "Enable Allow auto-merge",
+		"instructions": "Turn it on.\nEvidence: tools/runner_scaler/app.yaml and docs/plans/x.md."}, "allow_auto_merge"),
+	({"title": "Add the GH_PAT secret", "instructions": "gh secret set GH_PAT --repo o/r\n"
+		"Evidence: `.github/workflows/review_autofix.yml` requires GH_PAT; scripts/foo.py:12."}, "credentials"),
+	({"title": "Add the GH_PAT secret", "instructions": "gh secret set GH_PAT\nEvidence: scripts/foo.sh reads it."},
+		"credentials"),
+	({"title": "Add the GH_PAT secret", "instructions": "Add it to acme/other.\nEvidence: scripts/foo.sh:12."}, None),
+	({"title": "Enable Allow auto-merge", "instructions": "Open acme/other/settings.\nEvidence: scripts/foo.sh:12."}, None),
+])
+def test_operator_step_observable_condition_ignores_repository_file_paths(step: dict, condition: str | None) -> None:
+	blocks = writer._unticked_step_blocks(writer.render_entry("unblock-1", "entry", [step]))
+	assert len(blocks) == 1
+	classified = writer._observable_condition(blocks[0][0], blocks[0][1], REPO)
+	assert (classified[0] if classified else None) == condition

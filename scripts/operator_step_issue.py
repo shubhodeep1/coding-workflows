@@ -983,6 +983,35 @@ AUTO_MERGE_PR_TARGET_RE = re.compile(r"#[0-9]|/pull/[0-9]|(?<![A-Za-z])(?:PR|pul
 # `_check_credentials` reads only this repository's workflow runs.
 AUTO_MERGE_URL_SLUG_RE = re.compile(r"github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)", re.I)
 AUTO_MERGE_BARE_SLUG_RE = re.compile(r"(?<![\w./:-])([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)(?!\w)")
+# A bare candidate that is a repository-relative file path names no repository
+# and is left out (pr-9725 review: activation_verify.sh appends an `Evidence:`
+# line citing paths to every step): a dot-directory (`.github/workflows/x.yml`),
+# a `path:<line>` citation (`scripts/foo.sh:12`), or a full slash-joined path
+# whose first segment is no domain and whose last segment is a file with a known
+# extension (`tools/runner_scaler/app.yaml`). A path through an API or web route
+# (`repos/`, `blob/`, `tree/`, `raw/`, `contents/`, `edit/`) still counts, and a
+# path without an extension (`acme/other/settings`) still fails closed.
+AUTO_MERGE_FULL_PATH_RE = re.compile(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+")
+AUTO_MERGE_FILE_PATH_RE = re.compile(
+	r"\.?[A-Za-z0-9_-]+(?:/[A-Za-z0-9_.-]+)*/[A-Za-z0-9_.-]*\."
+	r"(?:py|sh|bash|ya?ml|md|json|jsonl|txt|toml|js|mjs|cjs|ts|tsx|tmpl|cfg|ini|sql)", re.I)
+AUTO_MERGE_REMOTE_SEGMENT_RE = re.compile(r"(?:^|/)(?:repos|blob|tree|raw|contents|edit)(?:/|$)", re.I)
+
+
+def _named_repo_slugs(text: str) -> list[str]:
+	"""Repository slugs a step's text names: `github.com/OWNER/REPO` links, then
+	bare `OWNER/REPO` tokens that are not repository-relative file paths."""
+	slugs = AUTO_MERGE_URL_SLUG_RE.findall(text)
+	bare_text = AUTO_MERGE_URL_SLUG_RE.sub(" ", text)
+	for match in AUTO_MERGE_BARE_SLUG_RE.finditer(bare_text):
+		full = AUTO_MERGE_FULL_PATH_RE.match(bare_text, match.start())
+		path = full.group(0).rstrip(".") if full else match.group(1)
+		if re.match(r"\.[A-Za-z0-9]", path) or (full and re.match(r":[0-9]", bare_text[full.end():])):
+			continue
+		if AUTO_MERGE_FILE_PATH_RE.fullmatch(path) and not AUTO_MERGE_REMOTE_SEGMENT_RE.search(path):
+			continue
+		slugs.append(match.group(1))
+	return slugs
 CREDENTIAL_TITLE_RE = re.compile(r"^(?:set|add|configure|provide|create)\b", re.I)
 CREDENTIAL_NAMES = ("GH_PAT", "OPENROUTER_API_KEY")
 CREDENTIAL_NAME_RE = re.compile(r"(?<![A-Za-z0-9_])(?:GH_PAT|OPENROUTER_API_KEY)(?![A-Za-z0-9_])")
@@ -1080,8 +1109,7 @@ def _observable_condition(title: str, lines: list[str], repo: str = "") -> tuple
 		return None
 	if condition in ("allow_auto_merge", "credentials") and any(
 			slug.rstrip(".").lower() != str(repo or "").lower()
-			for slug in AUTO_MERGE_URL_SLUG_RE.findall(text)
-			+ AUTO_MERGE_BARE_SLUG_RE.findall(AUTO_MERGE_URL_SLUG_RE.sub(" ", text))):
+			for slug in _named_repo_slugs(text)):
 		# Fails closed: without `repo`, any named repository keeps the step open.
 		return None
 	if condition in ("allow_auto_merge", "credentials") and any(
