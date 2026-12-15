@@ -34,6 +34,8 @@ unreadable file):
       (`AD-<n>`, continuing the existing numbering) and new setup items
       appended (`SETUP-<n>`, skipping ones already listed), and the id of the
       existing trusted comment to update in place, or null to create one.
+      Python callers may pass `intro=` to replace the clarify intro (the plan
+      autopilot does, #10848).
       Existing `ai:decision-scope-grant:v1` lines (#10735) are kept at the
       end, and `new_entries` maps each new `AD-<n>` to its `Q<n>`. Each
       decision from `parse` / `from-answers` also carries `picked`, the
@@ -320,7 +322,8 @@ def _grant_marker_lines(body: str) -> list[str]:
 	return list(dict.fromkeys(lines))[-MAX_GRANT_MARKERS:]
 
 
-def render(comments: object, decisions: object, source: str) -> dict:
+def render(comments: object, decisions: object, source: str, *, intro: str | None = None) -> dict:
+	"""intro=None keeps the clarify INTRO; the plan autopilot passes its own (#10848)."""
 	if not isinstance(decisions, dict) or not isinstance(decisions.get("decisions"), list):
 		raise UsageError("--decisions-file must hold a decisions list from `parse` or `from-answers`")
 	setup = decisions.get("setup", [])
@@ -351,7 +354,7 @@ def render(comments: object, decisions: object, source: str) -> dict:
 		setup_lines.append(f"- **SETUP-{next_setup}** {text}")
 		next_setup += 1
 	setup_lines = setup_lines[-MAX_SETUP:]
-	parts = [MARKER, HEADING, "", INTRO, "", *entries]
+	parts = [MARKER, HEADING, "", INTRO if intro is None else intro, "", *entries]
 	if setup_lines:
 		parts += ["", SETUP_HEADING, "", SETUP_INTRO, "", *setup_lines]
 	grant_lines = _grant_marker_lines(existing_body)

@@ -2842,6 +2842,9 @@ def _run_guard_handler_case(
 			"GH_TOKEN": "test-token",
 			"TG_BOT_SECRET": "test-bot-token",
 			"TG_ADMIN_CHAT_ID": "12345",
+			# Alert relay (Phase 2) off: these cases pin the direct send;
+			# tests/test_alert_relay_senders.py covers the relay path.
+			"ALERT_RELAY_URL": "off",
 			"DCB_REASON": destructive_reason,
 			"DCB_COUNT": "1",
 			"DCB_THRESHOLD_LABEL": "BULK_DELETE_THRESHOLD",
@@ -3111,7 +3114,9 @@ def test_guard_handler_gh_retry_wiring_contract() -> None:
 	assert 'source "${GUARD_BLOCK_GH_HELPERS_FILE}" && declare -F gh_retry' in handler
 	assert "::warning::implement_handle_guard_block: gh_helpers.sh not available beside the handler" in handler
 	assert handler.count("gh_retry gh issue view") == 3
-	assert handler.count("guard_block_gh gh issue edit") == 6
+	# 6 latch writes plus 3 in the #11288 final-attempt hand-off (source label, ai:implementing removal,
+	# source label undo on close failure).
+	assert handler.count("guard_block_gh gh issue edit") == 9
 	assert "gh_retry gh issue comment" not in handler
 	assert "guard_block_gh gh issue comment" not in handler
 
