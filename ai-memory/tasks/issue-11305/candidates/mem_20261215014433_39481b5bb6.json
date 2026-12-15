@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.9,
+  "details": "Implementation Plan\n\n## Plan for issue #11305: rewrite the smoke canary file\n\nPlanning ref: `main` @ `a35af1c9cc235c20b780b6e9bec2d6e6321bcd43`. The planning context reports `Integration branch mismatch: unknown`, not `true`, so the mismatch block does not apply.\n\n## Files likely to change\n- `tests/e2e_smoke_canary.txt`\n\n## Acceptance\nACCEPTANCE: test tests/test_smoke_alert_silencing_contract.py\nACCEPTANCE: post-merge none: data-only canary file change with no post-merge workflow dependency\n\n## Functions or modules to implement\nNone. Replace the whole content of `tests/e2e_smoke_canary.txt`. It currently has two lines: `status: ok` and `decompose-run: 41445772297`. The new content is exactly these three lines:\n```\nstatus: ok\nrun_id: alt-49429137004\nupdated-by: ai-pipeline\n```\nEnd each line with LF. Keep a single trailing newline, as the file has now.\n\n## Data structures affected\nOnly the content of the canary text file.\n\n## API or interface changes\nNone. Several tests mention the file's path, but a search for `read_text` or `open(` calls found none that read its content.\n\n## Decisions\n### D1 \u2014 Full overwrite with a trailing newline\n- Chosen: overwrite the file with exactly the three lines, each ending in LF.\n- Alternatives considered: edit only the second line in place; leave out the final newline.\n- Why: the issue says the file must be \"exactly\" these lines. A full overwrite removes the old `decompose-run` line, and the trailing newline keeps the file's current line-ending convention.\n\n## Security considerations\n- No trust boundaries, endpoints, secrets or money handling are involved.\n- No external input is processed.\n- The only abuse case is editing other files, and the scope rule allows only `tests/e2e_smoke_canary.txt`.\n\n## Potential risks or edge cases\n- A test that pins the file's content could break. The search found no test that reads the content, so the risk is low.\n- Do not add a CR before each line ending or any trailing whitespace.\n\n## Testing considerations\n- Check the result with `cat -A tests/e2e_smoke_canary.txt`. Expect exactly three lines, each ending in `$`.\n- Run `git diff --stat`. Expect only this one file to change.\n\nScope-mode: Hold Scope\nReuse-audit: extends tests/e2e_smoke_canary.txt\nScope-mode justification: The issue fully specifies a single-file content replacement and forbids touching other files. No helper or pattern reuse applies beyond editing the existing file in place, so scope stays exactly as requested.\n\nPLAN_SELF_CHECK: PASS\nSTATUS: CLEAR\nTo proceed reply:\n\n/approved\n\nTo restart clarification reply:\n\n/reclarify\n\n<!-- AI_ACCEPTANCE_V1 {\"checks\":[],\"errors\":[],\"post_merge\":null,\"post_merge_none\":\"data-only canary file change with no post-merge workflow dependency\",\"schema\":\"acceptance.v1\",\"source\":\"plan\",\"state\":\"valid\",\"tests\":[{\"name\":\"\",\"path\":\"tests/test_smoke_alert_silencing_contract.py\",\"red_on_base\":false}]} -->\n<!-- ai:plan-proposal:v1 -->",
+  "fingerprint": "35c293d5b26c72474c7d64b780c8a8c5560b519fc12cd96aa5a937e4363beb7b",
+  "lineage": {
+    "issue_number": 11305,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "49438182880",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49438182880",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11305"
+    ],
+    "workflow": "plan"
+  },
+  "record_id": "mem_20261215014433_39481b5bb6",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11305,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "49438182880"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation plan posted for issue #11305",
+  "timestamps": {
+    "created_at": "2026-12-15T01:44:33Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
