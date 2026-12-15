@@ -1662,6 +1662,14 @@ def test_operator_step_daily_tick_keeps_a_reopened_tracker_open(daily: FakeGitHu
 	([{"title": "Set GH_PAT", "instructions": "Rotate GH_PAT before it expires."}], {"runs": "recent"}, "unrecognised"),
 	([{"title": "Add GH_PAT", "instructions": "A PAT with the repo scope."}], {"runs": "recent"}, "unrecognised"),
 	([{"title": "Disable auto-merge", "instructions": ""}], {"repo_settings": {"allow_auto_merge": True}}, "unrecognised"),
+	# The repository-wide flag cannot prove auto-merge for a consumer, another repository or one PR (pr-9725 review).
+	([{"title": "Enable Allow auto-merge in each consumer repository's settings", "instructions": ""}],
+		{"repo_settings": {"allow_auto_merge": True}}, "unrecognised"),
+	([{"title": "Enable auto-merge", "instructions": "gh repo edit --repo acme/other --enable-auto-merge"}],
+		{"repo_settings": {"allow_auto_merge": True}}, "unrecognised"),
+	([{"title": "Enable auto-merge for PR #123", "instructions": ""}], {"repo_settings": {"allow_auto_merge": True}}, "unrecognised"),
+	([{"title": "Enable auto-merge", "instructions": "Turn it on for pull request 123."}],
+		{"repo_settings": {"allow_auto_merge": True}}, "unrecognised"),
 	([AUTO_MERGE_STEP], {"repo_settings": {"allow_auto_merge": False}}, "not_met"),
 	([AUTO_MERGE_STEP], {"repo_settings": {}}, "not_met"),
 	([AUTO_MERGE_STEP], {"repo_settings": {"allow_auto_merge": None}}, "not_met"),
@@ -2012,3 +2020,17 @@ def test_operator_step_daily_tick_may_prove_a_sourced_entry_through_observable_c
 	assert writer.tick(REPO, stable, str(repo), BOT)["skipped"] == {"human_step": 1}
 	result = writer.tick(REPO, stable, str(repo), BOT, observable=True)
 	assert result["ticked"] == ["pr-4"] and result["observed"] == [{"key": "pr-4", "reasons": ["allow_auto_merge"]}]
+
+
+def test_operator_step_daily_tick_keeps_a_sourced_consumer_auto_merge_step_open(
+		daily: FakeGitHub, tmp_path: Path) -> None:
+	# This repository's own setting cannot prove a step done in the consumers (pr-9725 review).
+	fake = daily
+	repo, base, stable, _ = _git_repo(tmp_path)
+	number = _tracker(fake)
+	step = {"title": "Enable Allow auto-merge in each consumer repository's settings", "instructions": ""}
+	_entry_comment(fake, number, 10, writer.render_entry("pr-6", "consumer auto-merge", [step], base))
+	fake.repo_settings = {"allow_auto_merge": True}
+	result = writer.tick(REPO, stable, str(repo), BOT, observable=True)
+	assert result["ticked"] == [] and result["skipped"] == {"unrecognised": 1}
+	assert _posts(fake, number) == [] and fake.closed == [] and result["closed"] is False

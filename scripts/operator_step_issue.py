@@ -956,6 +956,10 @@ STABLE_CONTAINS_PR_RE = re.compile(
 )
 PR_REF_RE = re.compile(r"#([0-9]+)(?![0-9])")
 ALLOW_AUTO_MERGE_RE = re.compile(r"allow[ _-]auto[ _-]merge|\bauto[ _-]merge", re.I)
+# An auto-merge step aimed at one pull request (`#N`, `PR 12`, a `/pull/N` link)
+# cannot be proven by the repository-wide `allow_auto_merge` flag: it stays open
+# (pr-9725 review: sourced entries with human steps now reach this classifier).
+AUTO_MERGE_PR_TARGET_RE = re.compile(r"#[0-9]|/pull/[0-9]|(?<![A-Za-z])(?:PR|pull\s+request)\s*#?[0-9]", re.I)
 CREDENTIAL_TITLE_RE = re.compile(r"^(?:set|add|configure|provide|create)\b", re.I)
 CREDENTIAL_NAMES = ("GH_PAT", "OPENROUTER_API_KEY")
 CREDENTIAL_NAME_RE = re.compile(r"(?<![A-Za-z0-9_])(?:GH_PAT|OPENROUTER_API_KEY)(?![A-Za-z0-9_])")
@@ -1044,13 +1048,18 @@ def _observable_condition(title: str, lines: list[str], repo: str = "") -> tuple
 		return None
 	if condition in ("allow_auto_merge", "credentials") and NEGATED_ACTION_RE.search(text):
 		return None
-	if condition == "credentials" and CREDENTIAL_HANDOFF_RE.search(text):
+	# The repository-scope guards cover auto-merge too: `_check_allow_auto_merge`
+	# reads only this repository's setting, so a step for a consumer, another
+	# repository or one pull request cannot be proven by it (pr-9725 review).
+	if condition in ("allow_auto_merge", "credentials") and CREDENTIAL_HANDOFF_RE.search(text):
 		return None
-	if condition == "credentials" and any(
+	if condition == "allow_auto_merge" and AUTO_MERGE_PR_TARGET_RE.search(text):
+		return None
+	if condition in ("allow_auto_merge", "credentials") and any(
 			slug.lower() != str(repo or "").lower() for slug in CREDENTIAL_REPO_SLUG_RE.findall(text)):
 		# Fails closed: without `repo`, any named repository keeps the step open.
 		return None
-	if condition == "credentials" and (
+	if condition in ("allow_auto_merge", "credentials") and (
 			len(CREDENTIAL_REPO_FLAG_RE.findall(text)) != len(CREDENTIAL_REPO_SLUG_RE.findall(text))):
 		# Fails closed: a `--repo`/`-R` value that is not a literal slug is unverifiable.
 		return None
@@ -1148,7 +1157,8 @@ def _check_stable_release(repo: str, numbers: list[int], repo_dir: str, stable_s
 
 
 def _observe_entry(repo: str, body: str, repo_dir: str, stable_sha: str, cache: dict) -> tuple[str, list[str], str]:
-	"""(outcome, reasons, done text) for an entry without a source commit.
+	"""(outcome, reasons, done text) for an entry without a source commit, or a
+	sourced entry that holds a non-release step (`tick` outcome `human_step`).
 
 	Every unticked step is classified before any API call; one unrecognised
 	step keeps the entry open. Checks stop at the first step that is not met.
