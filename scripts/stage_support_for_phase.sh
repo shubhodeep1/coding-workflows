@@ -110,7 +110,12 @@ case "${stage_support_phase}" in
 		stage_support_optional_scripts=(
 			emit_event.sh clarify_blocked_verify.sh dependency_wait_resume.py
 			attempt_journal.py gh_api_retry.py evidence_pack.py targeted_file_context.py
+			files_touched_scope_guard.py
+			web_egress_config.py
 		)
+		# files_touched_scope_guard.py runs the advisory --lint-grant check in
+		# Fetch issue comments (#10996); optional so an older support ref that
+		# lacks the mode never fails clarify (the step skips without it).
 		# History: P9b (#8873) shipped this list as
 		# stage_support_optional_scripts=(emit_event.sh clarify_blocked_verify.sh);
 		# P8a-2 and the persistence helpers extended it above.
@@ -131,7 +136,7 @@ case "${stage_support_phase}" in
 	plan)
 		stage_support_required_scripts=(
 			gh_helpers.sh run_plan_codex.sh render_prompt.sh pr_dependency.py partial_delivery.py
-			assemble_prompt.sh render_prompt.py load_workflow_overlay.py tg_helpers.sh label_helpers.sh
+			assemble_prompt.sh render_prompt.py load_workflow_overlay.py tg_helpers.sh orchestrate_lib.py label_helpers.sh
 			memory_helpers.sh ai_memory.py ai_memory_lib.py memory_injection_patterns.py
 			openrouter_prompt_cache.py build_static_context.sh assemble_agents.py install_semble.sh
 			build_semble_wrapper.sh write_codex_config.sh codex_helpers.sh write_guard.sh
@@ -140,6 +145,8 @@ case "${stage_support_phase}" in
 			workflow_failure_heal.py workflow_failure_heal_evidence.sh clarify_base_image_preseed.sh
 			clarify_isolated_run.sh files_touched_scope_guard.py plan_split_dispatch.sh
 		)
+		# orchestrate_lib.py: "Auto-approve clear plan" runs its plan-late-comments
+		# subcommand (issue #11016).
 		# gh_helpers.sh sources emit_event.sh from its own directory first.
 		# run_plan_codex.sh runs the evidence pack and broker (#8427 P4/P11)
 		# from its own directory; optional, as its -f guards skip them.
@@ -147,10 +154,14 @@ case "${stage_support_phase}" in
 		# clarify: without it a WAITING: plan answer takes the BLOCKED path.
 		# The persistence helpers (#8428 P1, #8427 P2/P4/P11) are optional,
 		# as in the legacy step: their PERSIST_* switches default off.
+		# plan_base_ci_gate.sh (#11006) is the red-base hold / work-in-progress
+		# cap helper; "Auto-approve clear plan" sources it from this verified
+		# bundle and logs hold_helper_unavailable when an older ref lacks it.
 		stage_support_optional_scripts=(
 			emit_event.sh dependency_wait_resume.py
 			acceptance_check.py targeted_file_context.py evidence_pack.py evidence_broker.py
-			attempt_journal.py gh_api_retry.py
+			attempt_journal.py gh_api_retry.py plan_base_ci_gate.sh
+			attempt_journal.py gh_api_retry.py web_egress_config.py
 		)
 		# clarify_isolated_run.sh (called by run_plan_codex.sh for PLAN) reads
 		# the Claude settings template and the sandbox Dockerfile from its own
@@ -172,7 +183,8 @@ case "${stage_support_phase}" in
 			clarify_data_provision_guard.py files_touched_scope_guard.py
 		)
 		# gh_helpers.sh sources emit_event.sh from its own directory first.
-		stage_support_optional_scripts=(emit_event.sh)
+		# web_egress_config.py: agent web egress lists (Refs #10805, P1).
+		stage_support_optional_scripts=(emit_event.sh web_egress_config.py)
 		# clarify_isolated_run.sh reads its sandbox Dockerfile from its own
 		# directory or CLARIFY_ISOLATION_SUPPORT_DIR, not the checkout.
 		stage_support_data_files=(clarify_sandbox/Dockerfile)
@@ -189,7 +201,7 @@ case "${stage_support_phase}" in
 			implement_step_run_codex_implementation.sh implement_stale_branch_check.sh implement_commit_changes.sh implement_handle_guard_block.sh
 			build_static_context.sh assemble_agents.py unblock_ledger.py targeted_file_context.py
 			write_codex_config.sh codex_helpers.sh codex_stall_guard.sh watchdog_helpers.sh write_guard.sh
-			ledger_emit_substate.sh orchestrate_force_tick.sh workspace_init.sh workspace_safety_check.sh
+			ledger_emit_substate.sh orchestrate_force_tick.sh orchestrate_lib.py workspace_init.sh workspace_safety_check.sh
 			run_workspace_hook.sh codex_thread_reuse.sh codex_isolated_exec.sh sandbox_image.sh
 			codex_isolated_workspace.py clarify_openrouter_broker.py dependency_registry_proxy.py
 			claude_anthropic_relay.py security_dependency.py auto_decisions.py partial_delivery.py
@@ -207,6 +219,7 @@ case "${stage_support_phase}" in
 			emit_event.sh emit_event.py transcript_archive.sh install_semble.sh build_semble_wrapper.sh
 			semble_helpers.sh
 			attempt_journal.py acceptance_check.py evidence_pack.py gh_api_retry.py
+			web_egress_config.py
 			implement_approval_hold_preflight.sh
 		)
 		# claude_engine.py reads the Claude settings template from its own

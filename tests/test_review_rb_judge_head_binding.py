@@ -1795,6 +1795,8 @@ def test_followup_guard_terminal_arm_uses_its_own_pr_read(base: str, merged: boo
 			# Open-PR guard (#10260): covered by tests/test_pr_merge_state_guard.py.
 			"_pr_merge_open_guard() { return 0; }\n"
 			"review_head_gate_post_status() { :; }\n"
+			# Head-ref fallback for the final-CI dispatch (#11092): no call.
+			"rb_judge_head_ref_fallback() { :; }\n"
 			+ _merge_err_helpers()
 			+ "\n"
 			+ _fg_helper_block()
