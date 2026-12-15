@@ -361,7 +361,9 @@
 # cycle first runs `operator_step_issue.py tick` with the tag's commit, before
 # the code-change guard (right after a promotion that guard usually skips with
 # no_code_changes). Every ai:operator-step entry whose recorded merge commit is
-# an ancestor of the tag commit gets a superseding ticked comment. It fetches
+# an ancestor of the tag commit, and whose every unticked step only waits for a
+# release, gets a superseding ticked comment; an entry with a human step stays
+# open (outcome human_step). It fetches
 # commit history only (--filter=tree:0) for the local ancestor check, and it
 # is fail-open: a fetch or tick failure logs a ::warning:: and the cycle
 # continues unchanged. It rides PROMOTE_CYCLE_ENABLED and this nightly cron.

@@ -41,14 +41,20 @@ The nightly promote cycle (scripts/promote_main_cycle.sh) runs it with the
 commit the `stable` tag points at. For each key, the highest-id entry comment
 written by the pipeline login is authoritative; comments by any other account
 are ignored. An entry is ticked when that comment has a source-sha line, has
-no `<!-- ai:operator-step:done stable=<sha> -->` line yet, and
-`git -C DIR merge-base --is-ancestor <source> <stable>` succeeds. Ticking
+no `<!-- ai:operator-step:done stable=<sha> -->` line yet, every unticked
+step is a release step (the `resolve` rule, `_is_release_entry`: its
+`Stays off until then:` line starts `stable contains`, or a title-only
+release step naming no secret, token, variable, setting or similar), and
+`git -C DIR merge-base --is-ancestor <source> <stable>` succeeds. An entry
+holding any other unticked step is `human_step` and never ticked: the merge
+reaching `stable` proves the code shipped, not that a person did the step
+(pr-9725, 2026-12-07). Ticking
 appends one new comment for the key (every `- [ ]` becomes `- [x]`, plus the
 done marker); older comments are never edited. A commit git cannot find is
 not ticked, and `tick` never creates a tracker. Output is one JSON
 line: `issue`, `stable`, `ticked` (keys), `skipped` (`{reason: count}`).
 Each key logs `OPERATOR_STEP_TICK key= outcome=ticked|already_done|
-no_source_sha|not_ancestor|unknown_commit|unverified stable=` on stderr. The
+no_source_sha|human_step|not_ancestor|unknown_commit|unverified stable=` on stderr. The
 needs-human digest (below) is a different issue and is never touched.
 
 Signed job-token comments (scripts/comment_signature.py, PR #9643). Every
@@ -77,7 +83,8 @@ Daily observable tick (pipeline-human-wait-elimination plan, Phase 9, #10118):
 `0 6 * * *` schedule only) runs it through scripts/operator_step_daily_tick.sh
 with GH_PAT, so the trusted login is the PAT login read from `/user`.
 Without `--observable` (the promote cycle) `tick` behaves exactly as above.
-With it, an entry that has no source-sha line and at least one unticked step
+With it, an entry that has no source-sha line and at least one unticked step,
+or a source-sha entry that holds a non-release step (`human_step` above),
 is also ticked when every unticked step names a condition the pipeline can
 observe and every condition holds:
 
@@ -826,6 +833,16 @@ def tick(repo: str, stable_sha: str, repo_dir: str = ".", trusted_login: str | N
 		elif not source_match:
 			outcome = "no_source_sha"
 			if observable and _unticked_step_blocks(body):
+				observed = _observe_entry(repo, body, repo_dir, stable_sha, observe_cache)
+				outcome = observed[0]
+		elif _unticked_step_blocks(body) and not _is_release_entry(body):
+			# The merge reaching `stable` proves only that the code shipped,
+			# never that a person did a step (pr-9725, 2026-12-07: the GitHub
+			# App, DO token and App Platform app steps were ticked and #10041
+			# closed). Same rule as resolve; the daily tick may still prove
+			# each step through its observable conditions, which fail closed.
+			outcome = "human_step"
+			if observable:
 				observed = _observe_entry(repo, body, repo_dir, stable_sha, observe_cache)
 				outcome = observed[0]
 		else:
