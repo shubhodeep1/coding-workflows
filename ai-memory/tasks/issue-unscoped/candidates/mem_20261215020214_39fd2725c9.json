@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.65,
+  "details": "The gh-pat-burn work added scripts/gh_call_counter, gh_helpers.sh changes and tests such as test_poll_pat_budget.py and test_gh_call_counter.py. New gh calls in orchestrator paths should reuse caches and stay within these budgets, and the tests should be updated with them.",
+  "fingerprint": "670278fdf39b1f8d6900a32e6d2e3553c995096dbd122a6f14644662319026f6",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "49440586597",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49440586597",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11006",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11016",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11282",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11288",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11291",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11009",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11022",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11284",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11290",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11293"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261215020214_39fd2725c9",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "GitHub API and PAT usage is a tracked resource. gh call counters, batching and idle-skip logic are tested, so new gh calls in poll or merge-train paths need to fit the existing counters and budget tests.",
+  "timestamps": {
+    "created_at": "2026-12-15T02:02:14Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
