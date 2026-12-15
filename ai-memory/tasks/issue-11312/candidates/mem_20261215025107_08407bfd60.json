@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\n\nRATIONALE:\nQ1: Option A does what the issue asks for in Fix item 4: a fix that itself adds a default-off flag gets tracked, and a fix can never start another fix. Today the code at `scripts/activation_verify.sh` lines 738\u2013740 returns before grading, so nothing is tracked. Option A fits the code we already have. When the merge closes a linked issue, `target_issue` is set to `LINKED_ISSUE` (line 742), so the verdict comment goes on the fix issue. Operator gaps already go through `operator_step_issue.py upsert --key pr-<n>` (line 1150). The only new rule is to skip opening or updating `ai:activation-fix` issues (lines ~1025\u20131092) on this path. Option B would drop the verdict comment, which this issue treats as the durable record (Fix item 2). Option C leaves the very gap the issue reports.\n\nEXECUTION PLAN (required for any non-letter decision):\nQ1: Not required, because the decision is a letter. Binding notes for the planner:\n  - Replace the `activation_fix_merge` early return (lines 738\u2013740) with a flag that marks the run as a fix merge, and log `outcome=fix_merge_operator_only` in place of the skip. This is a new log token, so add it to an `agents.d/<issue>-*.md` fragment under \"Stable log prefixes (contractual)\".\n  - Keep `target_issue=\"${LINKED_ISSUE}\"` for these merges, so the verdict comment goes on the linked fix issue. Keep the comment's `<!-- ai:activation:v1 ... source=pr-<n> -->` marker unchanged.\n  - While the flag is set, skip every create or update of an `ai:activation-fix` issue. In the verdict comment, list code gaps as lines (the existing `Gaps:` block) and add one note saying no fix issue is opened for a fix merge. Operator gaps still go to the `pr-<n>` upsert.\n  - Apply the Fix item 3 \"unverified\" entry (`activation-unverified-pr-<n>`) and the Fix item 1 and 2 retries to these merges too.\n  - Add tests in `tests/test_activation_verify.py` for three cases:\n    - A fix merge with operator gaps calls the upsert and opens no fix issue.\n    - A fix merge with code gaps posts the verdict comment and calls no `ai:activation-fix` create or search-update.\n    - A fix merge that gets an invalid verdict after the retry writes the unverified entry.\n  - Reversibility: this is one conditional on a single flag. Putting back the early return restores today's behaviour.\n\nESCALATION (required for any ESCALATE decision):\nNone.\n\nSETUP REQUIRED (only when a decision relies on a placeholder):\nNone.",
+  "fingerprint": "5e17411df9c2fe12a00a6e81e8154bfbb2781aa5cfac1fa13ccd587600bb40a0",
+  "lineage": {
+    "issue_number": 11312,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "49449302140",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49449302140",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11312"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261215025107_08407bfd60",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11312,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "49449302140"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #11312",
+  "timestamps": {
+    "created_at": "2026-12-15T02:51:07Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
