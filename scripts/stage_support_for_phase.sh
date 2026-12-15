@@ -192,7 +192,8 @@ case "${stage_support_phase}" in
 		# setup_required_operator_step.sh and operator_step_issue.py (#10696)
 		# record the answer's SETUP REQUIRED: items; optional, as the poster's
 		# -f guard skips them.
-		stage_support_optional_scripts=(emit_event.sh setup_required_operator_step.sh operator_step_issue.py)
+		# web_egress_config.py: agent web egress lists (Refs #10805, P1).
+		stage_support_optional_scripts=(emit_event.sh web_egress_config.py setup_required_operator_step.sh operator_step_issue.py)
 		# clarify_isolated_run.sh reads its sandbox Dockerfile from its own
 		# directory or CLARIFY_ISOLATION_SUPPORT_DIR, not the checkout.
 		stage_support_data_files=(clarify_sandbox/Dockerfile)
