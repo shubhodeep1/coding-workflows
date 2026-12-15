@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_issue_ledger.sh:1487-1498 | severity=high | confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: In process_block, a pass-2 supporter counts toward the reviewer quorum when its pass-1 section is missing or not live, because `counts` starts at 1 and is cleared only when a live pass-1 section fails to support the finding.\n  WHY: When the pass-1 bundle has at least one live section, `p1_active` is true (lines 1211-1231), so a pass-2 echo from a reviewer with no pass-1 section, or with only a failure notice, still increments `cnt` and can bring the finding to quorum, keep it blocking and start another fix round. The issue says support counts only when the same reviewer's pass-1 output also supports the finding, and falls back to the pass-2 count only when the pass-1 bundle is missing or empty. The reviewer stated SEVERITY: MAJOR, mapped here to high.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/review_issue_ledger.sh:process_block, lines 1487-1498 | severity=MAJOR | confidence=5\n  PROBLEM: A pass-2 supporter counts toward the reviewer quorum when its pass-1 section is missing or not live. `counts` starts at 1 and is cleared only when a live pass-1 section fails to support the finding.\n  WHY: When the pass-1 bundle has at least one live section, `p1_active` is true (lines 1211-1231). A pass-2 echo from a reviewer with no pass-1 section, or only a failure notice, still increments `cnt`, can bring the finding to the required quorum, keeps it blocking and starts another fix round. The issue requires support to count only when the same reviewer's pass-1 output also supports the finding, with fallback to the pass-2 count only when the pass-1 bundle is missing or empty.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "fbd573fd9ed315eff8fbbd767eee3aef581634a2aab835847803cc5b5942d885",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10861,
+    "run_id": "49591459084",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49591459084",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261215164957_321f0cd7ac",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10861,
+    "run_id": "49591459084"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-15T16:49:57Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
