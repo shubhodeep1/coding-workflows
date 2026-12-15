@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"A consumer fixture on each Python family can run `node --version` inside the app container during validate.\" (Acceptance section of issue #11264.)\n  expected_change_site: `canary_tools` lists in examples/validation-fixtures/python-repo-checks.yml and examples/validation-fixtures/python-mongo-repo-checks.yml, plus an in-container check through the app service for python-mongo-flask\n  confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna]\n  EVIDENCE: Neither the PR diff nor the last-run diff touches anything under examples/validation-fixtures/, the `canary_tools` lists in those files (python-repo-checks.yml:5, python-mongo-repo-checks.yml:7, python-mongo-flask.yml:6) do not include `node`, the three new tests (test_python_mongo_flask_dockerfile_installs_nodejs, test_python_repo_checks_dockerfile_installs_nodejs, test_repo_checks_family_dockerfile_installs_nodejs) only parse the rendered Dockerfile text and none runs node inside a container, the `python-mongo-flask` canary uses a host-side `command -v` rather than an in-container check (fixture 00_canary.sh:17), earlier editor rounds deferred this because examples/ is outside the plan grant's files_touched but the issue does not defer it, so it should be tracked as a follow-up; SEVERITY: NIT (both reviewers)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- TASK_GAP\n  Requirement: \"A consumer fixture on each Python family can run `node --version` inside the app container during validate.\" (Acceptance section of issue #11264.)\n  Expected change site: The `canary_tools` lists in examples/validation-fixtures/python-repo-checks.yml and examples/validation-fixtures/python-mongo-repo-checks.yml (their canaries check tools inside the app container, as python_repo_checks fixture 00_canary.sh:31 shows), and for python-mongo-flask (host-side canary, fixture 00_canary.sh:17) an in-container check through the app service.\n  Evidence of absence: Neither the PR diff nor the last-run diff touches anything under examples/validation-fixtures/. The `canary_tools` lists (python-repo-checks.yml:5, python-mongo-repo-checks.yml:7, python-mongo-flask.yml:6) do not include `node`. The three new tests (test_python_mongo_flask_dockerfile_installs_nodejs, test_python_repo_checks_dockerfile_installs_nodejs, test_repo_checks_family_dockerfile_installs_nodejs) only parse the rendered Dockerfile text and none runs node inside a container. Earlier editor rounds deferred this as outside the plan grant's files_touched, but the issue does not defer it, so it stays an open acceptance item and should be tracked as a follow-up.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n- HARDENING_SUGGESTION: workflow-templates/validation-harness/python-mongo-flask/tests/00_canary.sh.j2, rendered as tests/fixtures/validation_harness/python_mongo_flask/tests/00_canary.sh:19\n  PROBLEM: The echo after the failed host-side `command -v` check says \"missing required canary tool in app container: ${tool}\", but the check at line 17 runs on the validate host. The README and changelog text this PR adds says the same thing.\n  WHY: The message misleads anyone debugging a canary failure in this family. Suggested fix: change \"in app container\" to \"on validate host\" in the template and regenerate the golden fixture (2 lines). This is outside the current plan grant, so it belongs in the follow-up. HARDENING_RISK_SCORE: 1\n- Note (not raised as defect): the claim in README.md line 5569 and changelog.d/11264-python-harness-nodejs.md line 7 that the python-mongo-repo-checks canary runs inside the container could not be verified. workflow-templates/validation-harness/python-mongo-repo-checks/tests/00_canary.sh.j2 is not in the checkout, and no test checks that it uses `exec -T`. The python-mongo-flask (host) and python-repo-checks (container) claims were verified against tests/fixtures/validation_harness/python_mongo_flask/tests/00_canary.sh:17 and tests/fixtures/validation_harness/python_repo_checks/tests/00_canary.sh:31.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \"A consumer fixture on each Python family can run `node --version` inside the app container during validate.\"\n  Expected change site: `examples/validation-fixtures/python-repo-checks.yml`, `examples/validation-fixtures/python-mongo-repo-checks.yml`, and an in-container check for `python-mongo-flask`.\n  Evidence of absence: The `canary_tools` lists in the three example manifests do not include `node`. The new renderer tests inspect the rendered Dockerfile package lists but do not run `node --version` in an app container. The `python-mongo-flask` canary uses a host-side `command -v`, not an in-container check.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM openai_gpt-6-luna ===",
+  "fingerprint": "60c0a72d98f8696f235a5ff593da0249fe59154fa8f61448a49cb8aa4619b78a",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11271,
+    "run_id": "49517635150",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49517635150",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261215103846_9919b89f89",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11271,
+    "run_id": "49517635150"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-15T10:38:46Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
