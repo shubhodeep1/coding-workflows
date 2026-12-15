@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/runner-scaler-health-probe.yml:13,32-41,56-59 | severity=high | confidence=5\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: `workflow_dispatch` is allowed, but the checkout step pins no `ref`. A dispatch on a non-default branch therefore runs that branch's `scripts/runner_scaler_health_probe.sh` with `TG_BOT_SECRET` in the environment. The allowlist rationale at tests/test_workflow_checkout_integration_ref_audit.py:74 (\"sparse-checks out the default branch only\") is inaccurate.\n  WHY: A user who can dispatch a modified branch could run code that exfiltrates the Telegram bot token. Severity is MAJOR in both reviewers' reports, mapped to high. anthropic_claude-opus-5_5 rejected the secret-exposure claim, because dispatching on a branch already requires write access. It still noted that the allowlist reason is not strictly true, as a hardening suggestion.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\nNote: the reviewer rejected the pass-1 finding from openai_gpt-6-luna, reasoning that dispatching on a branch already requires write access.\nHARDENING_SUGGESTIONS:\n- .github/workflows/runner-scaler-health-probe.yml checkout step (lines 34-41): the allowlist reason in tests/test_workflow_checkout_integration_ref_audit.py line 74 (\"default branch only\") is not strictly true for `workflow_dispatch` on another branch. Suggested fix: add `ref: ${{ github.event.repository.default_branch }}`, or reword the reason. Estimated lines changed: 1.\nHARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/runner-scaler-health-probe.yml:13, 32-34, 56-59 | severity=MAJOR | confidence=5\n  PROBLEM: `workflow_dispatch` permits dispatching from a selected branch, but checkout does not pin `ref` to the default branch. The checked-out branch's `runner_scaler_health_probe.sh` is then executed with `TG_BOT_SECRET` in its environment. The checkout audit's claim that this checks out the default branch (tests/test_workflow_checkout_integration_ref_audit.py:74) is inaccurate; sparse-checkout only limits paths, not the ref.\n  WHY: A user able to dispatch a branch containing a modified probe script can run that code with the Telegram bot secret and exfiltrate it.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/runner-scaler-health-probe.yml:13, 32-34, 56 | severity=MAJOR | confidence=4\n  PROBLEM: The checkout step pins no `ref`. On a `workflow_dispatch` run against a non-default branch or tag, the job runs `scripts/runner_scaler_health_probe.sh` from that ref with `TG_BOT_SECRET` injected. Any change to that script, or to the sparse-checked-out `scripts/tg_helpers.sh`, executes with the token available. The allowlist rationale at tests/test_workflow_checkout_integration_ref_audit.py:74 (\"sparse-checks out the default branch only\") is factually wrong for dispatch runs. `alert-self-fix.yml` (allowlist entry at tests/test_workflow_checkout_integration_ref_audit.py:30) pins its dispatch checkout to the default branch, and this workflow does not.\n  WHY: A user with write access dispatches the workflow on their own branch with a modified probe script. The script can print or POST `TG_BOT_SECRET`, which leaks the bot token and bypasses the default-branch-checkout contract for secret-bearing jobs.\n- .github/workflows/runner-scaler-health-probe.yml:13, 32-41, 56-59 | severity=MAJOR | confidence=4\n  PROBLEM: The workflow combines `workflow_dispatch` (arbitrary-ref execution), a `secrets.TG_BOT_SECRET` env pass-through, and an unpinned checkout of the triggering ref. Nothing ties the executed script to the default branch that the schedule uses. The audit classification at tests/test_workflow_checkout_integration_ref_audit.py:74 declares \"default branch only\", but the effective capability includes any dispatch ref. The minimal fix is a `ref:` on the checkout step, or correcting the audit rationale and restricting the trigger to `schedule`.\n  WHY: Dispatch-on-branch runs execute branch code with the secret. That contradicts the classification that lets this workflow bypass the integration-ref audit without a caveat.\nHARDENING_SUGGESTIONS:\n- .github/workflows/runner-scaler-health-probe.yml checkout step (lines 32-41): add `ref: ${{ github.event.repository.default_branch }}` to the `with:` block, or drop `workflow_dispatch`. Estimated lines changed: 1-2.\nHARDENING_RISK_SCORE: 4\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "08d193b3f00953dbcd4ec1dead62a76e0740d37e59905a1108815eb4d8f7e09f",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11317,
+    "run_id": "49547669937",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49547669937",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261215132207_9af96d6e82",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11317,
+    "run_id": "49547669937"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-15T13:22:07Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
