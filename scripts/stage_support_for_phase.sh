@@ -152,8 +152,11 @@ case "${stage_support_phase}" in
 			emit_event.sh dependency_wait_resume.py
 			acceptance_check.py targeted_file_context.py evidence_pack.py evidence_broker.py
 			attempt_journal.py gh_api_retry.py web_egress_config.py
-			plan_ci_evidence.sh
+			plan_ci_evidence.sh plan_base_ci_gate.sh
 		)
+		# plan_base_ci_gate.sh (#11006/#11294) is the red-base hold /
+		# work-in-progress cap helper; Auto-approve clear plan sources it from
+		# this verified bundle.
 		# clarify_isolated_run.sh (called by run_plan_codex.sh for PLAN) reads
 		# the Claude settings template and the sandbox Dockerfile from its own
 		# directory or CLARIFY_ISOLATION_SUPPORT_DIR.
