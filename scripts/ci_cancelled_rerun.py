@@ -1460,6 +1460,20 @@ def _failed_test_jobs(jobs: list[dict], strict: bool = True) -> dict[str, dict] 
 	return failed
 
 
+def _job_failing_found(repo: str, job_id: int, heal: object) -> dict:
+	"""extract_failing_tests result for the job's log. Raises ValueError when unreadable."""
+	result = subprocess.run(
+		["gh", "api", f"repos/{repo}/actions/jobs/{job_id}/logs"],
+		capture_output=True, timeout=60, check=False,
+	)
+	if result.returncode != 0 or len(result.stdout) > INHERITED_MAX_LOG_BYTES:
+		raise ValueError("log_unreadable")
+	text = result.stdout.decode("utf-8", errors="replace")
+	kept = "\n".join(line for line in text.split("\n") if any(hint in line for hint in INHERITED_LOG_LINE_HINTS))
+	found = heal.extract_failing_tests(kept)
+	return found if isinstance(found, dict) else {}
+
+
 def job_failing_tests(repo: str, job_id: int, heal: object, unexplained: re.Pattern | None = None) \
 		-> tuple[set[str], bool]:
 	"""(failing test ids the job log names, list complete). Raises ValueError when unreadable.
@@ -1582,6 +1596,95 @@ def classify_inherited_cli(argv: list[str]) -> int:
 		return 0
 	print(classify_inherited(values["--repo"], int(values["--run-id"]), values["--base"], values["--workflow"],
 		attempt=int(values["--attempt"])))
+	return 0
+
+
+# failing-test-files (issue #11000): the review-blocked judge's base-sync try
+# names the test files that failed on a red head, so it can tell whether the
+# base branch changed one of them. Bounds: at most 3 job logs
+# (FAILING_TEST_FILES_MAX_JOBS) and at most 2 jobs listings, the latter only
+# when no job id is given. Log text is untrusted: only paths matching
+# FAILING_TEST_FILE_PATTERN (no `..`) are printed, and the caller compares
+# them for exact equality with GitHub's compare file list.
+FAILING_TEST_FILES_MAX_JOBS = 3
+FAILING_TEST_FILES_MAX_RUNS = 2
+FAILING_TEST_FILE_PATTERN = re.compile(r"tests/[A-Za-z0-9_./-]+\.py\Z")
+FAILING_TEST_FILES_ID_PATTERN = re.compile(r"[1-9][0-9]{0,19}\Z")
+
+
+def _failing_test_file(item: object) -> str:
+	"""The `tests/...py` file part of a failing-test entry, else ""."""
+	path = str(item or "").split("::", 1)[0].strip()
+	if FAILING_TEST_FILE_PATTERN.match(path) and ".." not in path:
+		return path
+	return ""
+
+
+def failing_test_files_cli(argv: list[str]) -> int:
+	"""`failing-test-files --repo <o/r> [--job-id <id>]... [--run-id <id>]...`.
+
+	Prints each distinct failing `tests/...py` file (sorted) on stdout and one
+	`FAILING_TEST_FILES jobs=<n> unreadable=<n> files=<n>` line on stderr.
+	With job ids, reads at most 3 of their logs; otherwise lists the latest
+	attempt of at most 2 runs and reads the logs of at most 3 failed,
+	non-aggregate jobs. Always returns 0; invalid input or a missing parser
+	prints nothing on stdout.
+	"""
+	repo = ""
+	job_ids: list[int] = []
+	run_ids: list[int] = []
+	args = list(argv)
+	while args:
+		flag = args.pop(0)
+		if flag not in ("--repo", "--job-id", "--run-id") or not args:
+			print("FAILING_TEST_FILES jobs=0 unreadable=0 files=0 reason=invalid_input", file=sys.stderr)
+			return 0
+		value = args.pop(0)
+		if flag == "--repo":
+			repo = value
+			continue
+		if not FAILING_TEST_FILES_ID_PATTERN.match(value):
+			print("FAILING_TEST_FILES jobs=0 unreadable=0 files=0 reason=invalid_input", file=sys.stderr)
+			return 0
+		target = job_ids if flag == "--job-id" else run_ids
+		if int(value) not in target:
+			target.append(int(value))
+	if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo) or ".." in repo:
+		print("FAILING_TEST_FILES jobs=0 unreadable=0 files=0 reason=invalid_input", file=sys.stderr)
+		return 0
+	heal = _heal_lib()
+	if heal is None:
+		print("FAILING_TEST_FILES jobs=0 unreadable=0 files=0 reason=parser_unavailable", file=sys.stderr)
+		return 0
+	selected = job_ids[:FAILING_TEST_FILES_MAX_JOBS]
+	unreadable = 0
+	if not selected:
+		for run_id in run_ids[:FAILING_TEST_FILES_MAX_RUNS]:
+			try:
+				failed = _failed_test_jobs(_latest_attempt_jobs(repo, run_id), strict=False) or {}
+			except (ValueError, OSError, subprocess.TimeoutExpired):
+				unreadable += 1
+				continue
+			for job in failed.values():
+				if len(selected) >= FAILING_TEST_FILES_MAX_JOBS:
+					break
+				if int(job["id"]) not in selected:
+					selected.append(int(job["id"]))
+	files: set[str] = set()
+	for job_id in selected:
+		try:
+			found = _job_failing_found(repo, job_id, heal)
+		except (ValueError, OSError, subprocess.TimeoutExpired):
+			unreadable += 1
+			continue
+		for key in ("files", "pairs"):
+			for item in found.get(key) or []:
+				path = _failing_test_file(item)
+				if path:
+					files.add(path)
+	for path in sorted(files):
+		print(path)
+	print(f"FAILING_TEST_FILES jobs={len(selected)} unreadable={unreadable} files={len(files)}", file=sys.stderr)
 	return 0
 
 
@@ -3286,6 +3389,8 @@ def main() -> None:
 		raise SystemExit(classify_review_runner_lost_cli(sys.argv[2:]))
 	if sys.argv[1:2] == ["classify-inherited"]:
 		raise SystemExit(classify_inherited_cli(sys.argv[2:]))
+	if sys.argv[1:2] == ["failing-test-files"]:
+		raise SystemExit(failing_test_files_cli(sys.argv[2:]))
 	if sys.argv[1:2] == ["classify-delta-own"]:
 		raise SystemExit(classify_delta_own_cli(sys.argv[2:]))
 	if sys.argv[1:2] == ["review-dead-pr"]:

@@ -267,8 +267,8 @@ while :; do
 				tg_empty no_bridge_evidence
 			fi
 			validate_rc=0
-			# Hourly runs without a successful bridge read keep only the kinds
-			# that need no read data (promo_copy, activity_nudge); excluded
+			# Hourly runs without a successful bridge read keep only the kind
+			# that needs no read data (activity_nudge); excluded
 			# users found in successful bridge results are dropped.
 			# Daily and weekly runs also fail closed (exit 3, no_exclusion_list)
 			# unless a successful bridge result carried tg_group_settings'

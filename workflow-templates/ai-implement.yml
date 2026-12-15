@@ -69,8 +69,18 @@ jobs:
           approver = os.environ.get("APPROVER_LOGIN", "")
           repo = os.environ["REPOSITORY"]
           issue_number = int(os.environ["ISSUE_NUMBER"])
-          if not token or not secret or not approver:
-              reject("required credentials are unset")
+          # Names only, never values (security rule 6); labels match this step's env: sources.
+          missing = [
+              label
+              for label, value in (
+                  ("github.token", token),
+                  ("AI_PIPELINE_APPROVAL_SECRET", secret),
+                  ("AI_PIPELINE_APPROVER_LOGIN", approver),
+              )
+              if not value
+          ]
+          if missing:
+              reject(f"required credentials are unset missing={','.join(missing)}")
 
           marker_re = re.compile(
               r"<!-- ai-plan-approval:v1 issue=(\d+) "

@@ -70,6 +70,23 @@ locally but failed final CI on system-Python shards 18 and 31 because the
 runner's value leaked in. The session fixture strips it, so a test only sees
 a step id it sets itself.
 
+Runner command files
+--------------------
+``GITHUB_PATH`` and ``GITHUB_ENV`` name the runner's command files: a line a
+process appends there changes ``PATH`` or the environment of every later step
+of the job. ``gh_call_counter_install`` and the comment-signing shim append
+their shim directory to ``GITHUB_PATH``, so a test that ran them with the
+runner's value appended its private ``tmp_path`` directory to the CI job's
+``PATH``. In CI run 48923888257 (issue #11182)
+``test_pat_budget_snapshot_and_window_change`` did that in one step of
+system-Python shard 31, and five ``tests/test_comment_signature.py`` tests in
+the next step of the same job then found a fake ``gh`` first on their
+``PATH`` and failed; ``test_python_helpers_put_the_shim_on_path`` leaked the
+same way. That red main also held PR #10808's final CI. The session fixture
+strips both variables, so a test only writes to command files it sets itself,
+and drops any ``/gh_call_counter.`` entry already on ``PATH``, so a counter
+directory inherited from an earlier step cannot shadow a test's fake ``gh``.
+
 Rate-limit breaker isolation
 ----------------------------
 ``scripts/gh_api_retry.py`` and ``scripts/gh_helpers.sh`` keep the GitHub
@@ -131,8 +148,15 @@ RUNNER_STEP_ENV_VARS = (
 	"GITHUB_ACTION",
 )
 
+# Runner command files: a line appended there changes PATH or the environment
+# of every later step of the CI job (see the module docstring, issue #11182).
+RUNNER_COMMAND_FILE_ENV_VARS = (
+	"GITHUB_PATH",
+	"GITHUB_ENV",
+)
+
 # Every workflow-runtime variable the session fixture strips.
-WORKFLOW_RUNTIME_ENV_VARS = REPO_PINNING_GIT_ENV_VARS + STAGED_SUPPORT_RUNTIME_ENV_VARS + COMMENT_SIGNING_ENV_VARS + RUNNER_STEP_ENV_VARS
+WORKFLOW_RUNTIME_ENV_VARS = REPO_PINNING_GIT_ENV_VARS + STAGED_SUPPORT_RUNTIME_ENV_VARS + COMMENT_SIGNING_ENV_VARS + RUNNER_STEP_ENV_VARS + RUNNER_COMMAND_FILE_ENV_VARS
 
 
 @pytest.fixture(autouse=True, scope="session")
@@ -140,7 +164,7 @@ def _isolate_repo_pinning_git_environment():
 	"""Strip workflow-runtime variables for the whole test session.
 
 	Covers the repo-pinning git variables, the staged-support ledger
-	paths, the runner's step id and the signed-comment shim (variables and its PATH entry). Runs once before the first test and restores the original values
+	paths, the runner's step id and command files, and the signed-comment shim (variables and its PATH entry). Runs once before the first test and restores the original values
 	after the last one, so a caller that launched pytest with the variables
 	set (the unattended workflows) gets its environment back unchanged.
 	"""
@@ -149,7 +173,13 @@ def _isolate_repo_pinning_git_environment():
 		if variable_name in os.environ:
 			saved_values[variable_name] = os.environ.pop(variable_name)
 	path_entries = os.environ.get("PATH", "").split(os.pathsep)
-	kept_entries = [entry for entry in path_entries if "/ai_comment_sig_shim." not in entry]
+	# Issue #11182: also drop a gh_call_counter dir an earlier CI step left on
+	# PATH; _gh_call_counter_refront would move it back in front of a fake gh.
+	kept_entries = [
+		entry
+		for entry in path_entries
+		if "/ai_comment_sig_shim." not in entry and "/gh_call_counter." not in entry
+	]
 	if kept_entries != path_entries:
 		saved_values["PATH"] = os.environ["PATH"]
 		os.environ["PATH"] = os.pathsep.join(kept_entries)

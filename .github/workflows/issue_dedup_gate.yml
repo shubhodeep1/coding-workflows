@@ -61,6 +61,8 @@ env:
   # `hold` decision the caller retries.
   AI_ENGINE_FALLBACK_POLICY: 'capacity'
   CLAUDE_POOL_CAPACITY_WAIT_ENABLED: 'false'
+  # Agent web fetch (Refs #10805, P2): WebFetch through the host web-broker for non-security Claude roles; false turns it off.
+  WEB_EGRESS_FETCH_ENABLED: ${{ vars.WEB_EGRESS_FETCH_ENABLED || 'true' }}
   ISSUE_DEDUP_GATE_ENABLED: ${{ vars.ISSUE_DEDUP_GATE_ENABLED || 'true' }}
   ISSUE_DEDUP_GATE_MAX_HOLD_HOURS: ${{ vars.ISSUE_DEDUP_GATE_MAX_HOLD_HOURS || '6' }}
   ISSUE_DEDUP_GATE_MAX_READ_ROUNDS: ${{ vars.ISSUE_DEDUP_GATE_MAX_READ_ROUNDS || '3' }}
@@ -266,3 +268,8 @@ jobs:
             --target-repository "${TARGET_REPOSITORY}"
           verdicts="$(jq -c . "${gate_dir}/verdicts.json")"
           echo "verdicts_json=${verdicts}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload web egress records
+        if: always()
+        continue-on-error: true
+        uses: ./.codex-workflow-src/.github/actions/upload-web-egress-records

@@ -283,6 +283,47 @@ class SweepPriorityLaneTest(unittest.TestCase):
 		self.assertIn("label create ai:priority --repo o/r", labels[0])
 		self.assertIn("PRIORITY_LANE_LABEL outcome=created label=ai:priority", result.stderr)
 
+	FM_REF = "auto/forward-merge-stable-48669855322-1"
+
+	def test_forward_merge_pr_is_dispatched_first(self) -> None:
+		# Issue #11108: a same-repository forward merge from stable ranks first,
+		# as it does in the merge-lease queue, with no closing issue.
+		cases = {
+			"same_repo": ({}, False, True),
+			"fork_head": ({}, True, False),
+			"prefixes_off": ({"MERGE_LEASE_PRIORITY_HEAD_PREFIXES": "none"}, False, False),
+			# Label priority off: the lease still ranks the head first, so the lane does.
+			"labels_off": ({"MERGE_TRAIN_PRIORITY_LABELS": "none"}, False, True),
+		}
+		for name, (env, cross_repo, first) in cases.items():
+			with self.subTest(case=name):
+				(self.tmp / "dispatches.log").unlink(missing_ok=True)
+				prs = [_rest_pr(10), _rest_pr(11), _rest_pr(13, head_ref=self.FM_REF)]
+				nodes = [_node(10, closing=[(10, [])]), _node(11, closing=[(11, ["bug"])]),
+					_node(13, gh_head_ref=self.FM_REF, cross_repo=cross_repo, closing=[])]
+				result = self.run_sweep(prs, nodes, **env)
+				self.assertEqual(result.returncode, 0, result.stderr)
+				if first:
+					self.assertEqual(self.dispatched(), ["13", "10", "11"])
+					self.assertIn("PRIORITY_LANE pr=13 outcome=first reason=verified_label surface=sweep", result.stdout)
+					self.assertIn("priority=1", result.stderr)
+				else:
+					self.assertEqual(self.dispatched(), ["10", "11", "13"])
+					self.assertNotIn("PRIORITY_LANE pr=13 outcome=first", result.stdout)
+					self.assertIn("priority=0", result.stderr)
+
+	def test_queued_forward_merge_review_holds_other_prs(self) -> None:
+		prs = [_rest_pr(10), _rest_pr(11), _rest_pr(13, head_ref=self.FM_REF)]
+		nodes = [_node(10, closing=[(10, [])]), _node(11, closing=[(11, ["bug"])]),
+			_node(13, gh_head_ref=self.FM_REF, closing=[])]
+		result = self.run_sweep(prs, nodes, queued=[_queued_run("Internal: AI Review & Autofix [pr:13]", 30 * 60)])
+		self.assertEqual(result.returncode, 0, result.stderr)
+		self.assertEqual(self.dispatched(), ["13"])
+		self.assertIn("PRIORITY_LANE_HOLD outcome=active pr=13 age_min=30", result.stderr)
+		self.assertIn("PRIORITY_LANE pr=10 outcome=deferred reason=priority_run_queued surface=sweep", result.stdout)
+		self.assertIn("PRIORITY_LANE pr=11 outcome=deferred reason=priority_run_queued surface=sweep", result.stdout)
+		self.assertIn("hold=true\npriority=13\n", (self.tmp / "priority-lane-hold.txt").read_text())
+
 	def test_workflow_wires_the_settings(self) -> None:
 		text = SWEEP_WF.read_text(encoding="utf-8")
 		step = text[text.index("- name: Enumerate open PRs and dispatch internal-review.yml"):]
@@ -319,6 +360,81 @@ class LeaseOrderInputTest(unittest.TestCase):
 		self.assertEqual(_lib(body, ROWS=self.ROWS, P="6").stdout.split(), ["6", "6,9,5", "6,9,5"])
 		# An input that is not a list of PR numbers is ignored.
 		self.assertEqual(_lib(body, ROWS=self.ROWS, P="6;rm").stdout.split(), ["9", "9,5,6"] + ["9,5,6"])
+
+
+FM = "auto/forward-merge-stable-1"
+LANE_LABELS = '["ai:priority","ai:security","ai:workflow-heal"]'
+
+
+def _verified(row: dict, head_prefixes: str | None, **env: str) -> str:
+	"""pr_priority_lane_verified on <row>: the 3-arity form with <head_prefixes>
+	(a JSON array), the 2-arity form when it is None."""
+	call = ("pr_priority_lane_verified($p; $w)" if head_prefixes is None
+		else "pr_priority_lane_verified($p; $w; $hp)")
+	res = _lib('printf "%s" "$ROW" | jq -c --arg p ai/issue- --argjson w "$W" --argjson hp "$HP"'
+		f' "${{PR_PRIORITY_LANE_JQ_DEF}}"\' {call}\'', ROW=json.dumps(row), W=LANE_LABELS, HP=head_prefixes or "[]", **env)
+	assert res.returncode == 0, res.stderr
+	return res.stdout.strip()
+
+
+@unittest.skipUnless(shutil.which("jq"), "jq is required")
+class ForwardMergeLaneTest(unittest.TestCase):
+	"""Issue #11108: the priority lane ranks a same-repository head that starts
+	with a MERGE_LEASE_PRIORITY_HEAD_PREFIXES entry first, as the lease does."""
+
+	HP = '["auto/forward-merge-stable-"]'
+
+	def row(self, **over) -> dict:
+		base = {"head_ref": FM, "gh_head_ref": FM, "cross_repo": False, "closing": []}
+		base.update(over)
+		return {k: v for k, v in base.items() if v is not ...}
+
+	def test_verified_rules(self) -> None:
+		cases = {
+			"same_repo": (self.row(), self.HP, "true"),
+			"fork": (self.row(cross_repo=True), self.HP, "false"),
+			"cross_repo_null": (self.row(cross_repo=None), self.HP, "null"),
+			"cross_repo_missing": (self.row(cross_repo=...), self.HP, "null"),
+			"gh_head_ref_mismatch": (self.row(gh_head_ref="auto/forward-merge-stable-2"), self.HP, "null"),
+			"gh_head_ref_null": (self.row(gh_head_ref=None), self.HP, "null"),
+			"no_prefixes": (self.row(), "[]", "false"),
+			"two_arity": (self.row(), None, "false"),
+			"closing_null_still_true": (self.row(closing=None), self.HP, "true"),
+			"other_ref": (self.row(head_ref="feature/5", gh_head_ref="feature/5"), self.HP, "false"),
+			"linked_issue_priority": (self.row(head_ref="ai/issue-5", gh_head_ref="ai/issue-5",
+				closing=[{"number": 5, "labels": ["ai:priority"]}]), self.HP, "true"),
+			"linked_issue_plain": (self.row(head_ref="ai/issue-5", gh_head_ref="ai/issue-5",
+				closing=[{"number": 5, "labels": ["bug"]}]), self.HP, "false"),
+			"empty_prefix_entry": (self.row(head_ref="feature/5", gh_head_ref="feature/5"), '["", 7]', "false"),
+		}
+		for name, (row, hp, expected) in cases.items():
+			with self.subTest(case=name):
+				self.assertEqual(_verified(row, hp), expected)
+
+	def _settings(self, value: str | None) -> list:
+		env = {} if value is None else {"MERGE_LEASE_PRIORITY_HEAD_PREFIXES": value}
+		res = _lib('_pr_priority_lane_settings; printf "%s" "$PRIORITY_LANE_HEAD_PREFIXES_JSON"', **env)
+		self.assertEqual(res.returncode, 0, res.stderr)
+		return json.loads(res.stdout)
+
+	def test_settings_read_the_lease_prefixes(self) -> None:
+		self.assertEqual(self._settings(None), ["auto/forward-merge-stable-"])
+		for off in ("none", "OFF", ""):
+			with self.subTest(value=off):
+				self.assertEqual(self._settings(off), [])
+		self.assertEqual(self._settings(" release/ , auto/forward-merge-stable- "), ["release/", "auto/forward-merge-stable-"])
+
+	def test_lane_agrees_with_the_lease_order_key(self) -> None:
+		envs = {"default": None, "custom": "release/", "off": "none"}
+		for env_name, value in envs.items():
+			env = {} if value is None else {"MERGE_LEASE_PRIORITY_HEAD_PREFIXES": value}
+			res = _lib('_pr_priority_lane_settings; printf "%s" "$PRIORITY_LANE_HEAD_PREFIXES_JSON"', **env)
+			hp = res.stdout
+			for ref in (FM, "release/x", "feature/5"):
+				with self.subTest(env=env_name, ref=ref):
+					key = _lib(f"_merge_lease_order_key 12 '' {ref!r}", **env).stdout
+					lane = _verified({"head_ref": ref, "gh_head_ref": ref, "cross_repo": False, "closing": []}, hp, **env)
+					self.assertEqual(key.startswith("0"), lane == "true", (key, lane))
 
 
 @unittest.skipUnless(shutil.which("jq"), "jq is required")
