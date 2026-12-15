@@ -39,6 +39,9 @@ Rules enforced here:
   - `auto_answer` and `override_guard` are offered only for an issue, never for
     a pull request or a project;
   - `reissue` is never offered for a whole project;
+  - the optional verdict field `no_code_change` (issue #11213) must be a JSON
+    boolean on any verdict; only an `operator_step` keeps `true`, and only
+    then may it leave `placeholder` out (it requires operator_instructions);
   - `accept_with_followup` is never offered for a failed security pass, a
     failed validation, or an `ai:security` issue (`decide --security-issue`)
     (no waiver, no validation pass);
@@ -65,8 +68,14 @@ Rules enforced here:
     scripts/unblock_judge.sh closes a standalone issue as completed instead
     of resuming it.
 
+    A `workflow_run` hold (#11231) has ref `<file>@<branch>` (for example
+    `hold=workflow_run ref=release-gate.yml@main`) and is met once a run of
+    that workflow on that branch, started after the hold comment's
+    `created_at`, has completed.
+
     It is offered at most MAX_HOLDS_PER_ITEM times per item, never for a
-    condition this item already saw met (one exception, #10881: a
+    condition this item already saw met (except `workflow_run`, whose bound
+    moves with each new hold comment; and #10881: a
     `delivers: true` pr_on_branch wait may reuse, once, a condition an
     ordinary hold met, never one listed in the decision's
     `holds_met_delivers`), and not at all when the caller
@@ -216,7 +225,11 @@ TERMINAL_VERDICT = "close"
 # (issue #8671): pull request <pr>'s current head passes check <check>, read
 # from the check-triage gate (scripts/check_triage_resolution.py). Its ref is
 # <pr>@<percent-encoded check name>, because check names often hold spaces.
-HOLD_KINDS = ("pr_on_branch", "item_closed", "placeholder_retired", "pr_check_green")
+# workflow_run (issue #11231): a run of workflow file <file> on branch <branch>
+# in this repository completes, and that run started after the hold marker
+# comment's `created_at` (no marker field, so old markers parse unchanged).
+# Its ref is <file>@<branch>.
+HOLD_KINDS = ("pr_on_branch", "item_closed", "placeholder_retired", "pr_check_green", "workflow_run")
 HOLD_STATES = ("done", "expired")
 MAX_HOLDS_PER_ITEM = 3
 # The deterministic conditions under which `decide` makes an item terminal;
@@ -321,6 +334,9 @@ DELIVERS_HOLD_KINDS = ("pr_on_branch",)
 # A branch name a hold may name: no option-like start, no `..`, `//`, `@{`,
 # trailing `/` or `.`, or `.lock` suffix, as `git check-ref-format` refuses.
 HOLD_BRANCH_RE = re.compile(r"^(?![-./])(?!.*\.\.)(?!.*//)(?!.*\.lock$)[A-Za-z0-9._/-]{1,100}(?<![./])$")
+# A workflow file a workflow_run hold may name (#11231): a bare file name under
+# .github/workflows/ (no `/`, `@` or `..`), ending in .yml or .yaml.
+HOLD_WORKFLOW_FILE_RE = re.compile(r"^[A-Za-z0-9_.-]{1,100}\.ya?ml$")
 OPERATOR_HANDOFF_RE = re.compile(
 	r"^<!-- ai:unblock-wait:v1 item=(?P<item>[1-9][0-9]*) reason=operator_handoff run=(?P<run>[0-9]+) -->$"
 )
@@ -612,6 +628,18 @@ def hold_ref(wait_for: object, item: int | None = None) -> tuple[str, str]:
 		if len(ref) > 120:
 			raise UsageError("wait_for pr_check_green check name is too long for a hold marker")
 		return kind, ref
+	if kind == "workflow_run":
+		workflow, branch = wait_for.get("workflow"), wait_for.get("branch")
+		if not isinstance(workflow, str) or not HOLD_WORKFLOW_FILE_RE.match(workflow) or ".." in workflow:
+			raise UsageError("wait_for workflow_run needs 'workflow': a bare workflow file name ending in .yml or .yaml")
+		# Also refuse a path component git refuses (`/.` start, `.lock` end); only
+		# here, so the other kinds keep accepting what they accept today.
+		if not isinstance(branch, str) or not HOLD_BRANCH_RE.match(branch) or "/." in branch or ".lock/" in branch:
+			raise UsageError("wait_for workflow_run needs 'branch': a plain branch name")
+		ref = f"{workflow}@{branch}"
+		if len(ref) > 120:
+			raise UsageError("wait_for workflow_run ref is too long for a hold marker")
+		return kind, ref
 	name = wait_for.get("placeholder")
 	if not isinstance(name, str) or not ENV_NAME_RE.match(name) or not name.endswith(OPERATOR_PLACEHOLDER_SUFFIX):
 		raise UsageError(f"wait_for placeholder_retired needs 'placeholder': a name ending in {OPERATOR_PLACEHOLDER_SUFFIX}")
@@ -634,6 +662,11 @@ def wait_for_from_ref(kind: str, ref: str) -> dict:
 		if not sep or not pr.isdigit() or not check:
 			raise UsageError(f"hold ref {ref!r} is not <pr>@<check>")
 		return {"kind": kind, "pr": int(pr), "check": unquote(check)}
+	if kind == "workflow_run":
+		workflow, sep, branch = ref.partition("@")
+		if not sep or not workflow or not branch:
+			raise UsageError(f"hold ref {ref!r} is not <file>@<branch>")
+		return {"kind": kind, "workflow": workflow, "branch": branch}
 	return {"kind": kind, "placeholder": ref}
 
 
@@ -1539,6 +1572,11 @@ def validate(
 		cap_reason = pr_head.get("reason")
 		cap_reason = cap_reason if isinstance(cap_reason, str) and FAILURE_CAP_REASON_RE.match(cap_reason) else "unknown"
 		raise UsageError(f"head_capped_non_retryable:{cap_reason}")
+	# Issue #11213: optional strict boolean; never inferred from instruction text.
+	# A present JSON null is refused too; only a missing key means "absent".
+	no_code_change_value = verdict.get("no_code_change")
+	if "no_code_change" in verdict and type(no_code_change_value) is not bool:
+		raise UsageError("no_code_change must be true or false")
 	# Independent of `allowed`: a hand-built or tampered decision that lists
 	# `close` without a deterministic terminal condition is refused (#6557).
 	if name == TERMINAL_VERDICT and (
@@ -1645,7 +1683,10 @@ def validate(
 		if hold_delivers is True and hold_kind not in DELIVERS_HOLD_KINDS:
 			raise UsageError("delivers is only for pr_on_branch")
 		condition = f"{hold_kind}:{ref}"
-		if condition in (decision.get("holds_met") or []) and (
+		# Issue #11231: a workflow_run hold is bounded by its own comment's
+		# created_at, so a repeat wait on the same <file>@<branch> waits for a
+		# later run; MAX_HOLDS_PER_ITEM still bounds the repeats.
+		if hold_kind != "workflow_run" and condition in (decision.get("holds_met") or []) and (
 			hold_delivers is not True or condition in (decision.get("holds_met_delivers") or [])
 		):
 			raise UsageError(f"wait condition {hold_kind}:{ref} was already met on this item; pick another verdict")
@@ -1655,7 +1696,19 @@ def validate(
 		normalised["hold_ref"] = ref
 		if hold_delivers is True:
 			normalised["hold_delivers"] = True
-	if name == "operator_step":
+	if name == "operator_step" and no_code_change_value is True and verdict.get("placeholder") in (None, ""):
+		# Issue #11213: the operator step needs no repository file change, so
+		# there is no code path to gate and no placeholder; the planner records
+		# only the operator handoff and files no fix-up. A person is paged, so
+		# operator_instructions are required.
+		normalised["placeholder"] = ""
+		normalised["operator_instructions"] = _clean_text(
+			verdict.get("operator_instructions"), "operator_instructions", True
+		)
+		normalised["instructions"] = _clean_text(verdict.get("instructions"), "instructions", True)
+		normalised["operator_step_kind"] = operator_step_kind("", normalised["operator_instructions"])
+		normalised["no_code_change"] = True
+	elif name == "operator_step":
 		flag = verdict.get("placeholder")
 		if not isinstance(flag, str) or not ENV_NAME_RE.match(flag):
 			raise UsageError("operator_step needs 'placeholder': an upper-case flag or env var name")
@@ -1672,6 +1725,8 @@ def validate(
 		)
 		normalised["instructions"] = _clean_text(verdict.get("instructions"), "instructions", True)
 		normalised["operator_step_kind"] = operator_step_kind(flag, normalised["operator_instructions"])
+		if no_code_change_value is True:
+			normalised["no_code_change"] = True
 	if name in TARGET_REPO_VERDICTS:
 		target_repo = verdict.get("target_repo")
 		if target_repo is None or target_repo == "":

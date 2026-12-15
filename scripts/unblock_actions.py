@@ -186,6 +186,10 @@ Output: one JSON line `{"ops": [...]}`. Operations:
       on item n)
   {"op": "edit_files_touched", "issue": n, "paths": [s]}
   {"op": "operator_step", "key": s, "source": s, "steps": [...]}
+      (issue #11213: an `operator_step` verdict with `no_code_change: true`
+      and no placeholder gives only this op, a hold comment ending in the
+      #9484 `escalated=operator_step ref=NO_CODE_CHANGE` marker and an
+      "Operator handoff for #" WARNING, no fix-up)
   {"op": "auto_decision", "issue": n, "decision": {...}}
   {"op": "close", "issue": n, "reason": "not_planned", "pr": bool}
   {"op": "dispatch_review", "pr": n}
@@ -239,7 +243,10 @@ issues.
 Resume commands are the existing ones (Q10): on a project's tracking issue
 `/re-security-pass`, `/revalidate`, `/judge_resume --reset-recovery`; on an
 issue `/approved` (after `ai:awaiting-approval`), `/answer`, `/reclarify`;
-on a pull request a review dispatch. Comments are posted with the pipeline's
+on a pull request a review dispatch. `/judge_resume --reset-recovery` (and
+`--force`) also resets the project's integration-sync lifetime conflict
+counter, at most once per unblock round (issue #11212; the poller's
+judge_resume_reset_integration_sync_counter). Comments are posted with the pipeline's
 GH_PAT identity, which those handlers accept as a trusted human comment.
 
 Model-written text (reason, instructions, answer) never starts a line of a
@@ -2144,6 +2151,10 @@ def hold_description(kind: str, ref: str) -> str:
 		pr, _, check = ref.partition("@")
 		check_name = unquote(check).replace("`", "'")
 		return f"the `{check_name}` check passing on pull request #{pr}'s current head"
+	if kind == "workflow_run":
+		# Issue #11231: <file>@<branch>; the judge writes the marker itself.
+		workflow, _, branch = ref.partition("@")
+		return f"a run of workflow `{workflow}` on `{branch}` that started after the hold"
 	raise UsageError(f"unknown hold kind {kind!r}")
 
 
@@ -2220,6 +2231,67 @@ def plan(verdict: dict, ctx: dict) -> list[dict]:
 		# #10772: a project descope files a follow-up for the scope it drops
 		# (fail open when `dropped_scope` is missing); appended at the end.
 		descope_followup = _descope_followup_ops(ctx, verdict)
+	elif name == "operator_step" and verdict.get("no_code_change") is True and not verdict.get("placeholder"):
+		# Issue #11213 (AUD-005, #11119): the operator step needs no repository
+		# file change, so only the operator handoff is recorded; no fix-up issue
+		# or request comment is filed, and the item stays blocked.
+		print(f"UNBLOCK_OPERATOR_HANDOFF item={item} reason=no_code_change", file=sys.stderr)
+		# The operator steps are the whole handoff here (no fix-up issue carries
+		# them), so they keep the ledger's 1200-character cap (MAX_TEXT in
+		# scripts/unblock_ledger.py, which also strips comment delimiters)
+		# instead of the 300-character MAX_COMMAND_TEXT cut of _one_line.
+		handoff_steps_text = " ".join(str(verdict.get("operator_instructions") or "").split())[
+			:DESCOPE_FOLLOWUP_TEXT_MAX
+		] or _one_line(verdict.get("instructions") or "")
+		ops.append(
+			{
+				"op": "operator_step",
+				"key": f"unblock-{item}",
+				"source": f"Unblock judge, #{item}",
+				"steps": [
+					{
+						"title": f"Clear the block on #{item}",
+						"instructions": handoff_steps_text,
+					}
+				],
+			}
+		)
+		# The hold reuses the #9484 operator-step escalation marker: the judge
+		# skips the item (reason=operator_escalated) until a trusted slash
+		# command follows it, so a later round cannot restart the no-op
+		# pipeline. It goes after the operator step, so it is posted only once
+		# the step is recorded (unblock_run_ops skips later writes on failure).
+		ops.append(
+			{
+				"op": "comment",
+				"issue": item,
+				"body": "\n".join(
+					[
+						"The unblock judge chose `operator_step` with no code change, so no fix-up was filed."
+						" This item stays blocked until a person does the step.",
+						"",
+						"The recorded operator step:",
+						"",
+						f"> {handoff_steps_text}",
+						"",
+						f"Why: {_one_line(verdict.get('reason') or '')}",
+						"",
+						"Do the step, then post this item's resume command.",
+						"",
+						f"<!-- ai:unblock-wait:v1 item={item} escalated=operator_step ref=NO_CODE_CHANGE -->",
+					]
+				),
+			}
+		)
+		# Same op shape and text prefix as _protected_handoff_ops, so a failed
+		# write still pages through unblock_run_ops' operator-handoff WARNING.
+		ops.append(
+			{
+				"op": "telegram",
+				"level": "WARNING",
+				"text": f"Operator handoff for #{item}: no code change; no fix-up created, the item stays blocked",
+			}
+		)
 	elif name == "operator_step":
 		ops += _fixup_ops(ctx, verdict, "operator step")
 		if _placeholder_needs_person(verdict["placeholder"]):
