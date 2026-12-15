@@ -540,11 +540,12 @@ def test_unified_path_never_sources_a_checkout_copy() -> None:
 		assert f"{HELPER_UNAVAILABLE} {state}" in result["stdout"], (kwargs, result["stdout"])
 		assert "::warning::Red-base approval hold and work-in-progress cap skipped" in result["stdout"], kwargs
 		assert _runs_calls(result) == [], kwargs
-	# The kill switch keeps the diagnostic line but drops the warning.
-	off = _run_step(runs=RED_RUNS, heal=[_heal_issue()], support_dir_helper="none",
-		extra_env={"RED_BASE_APPROVAL_HOLD_ENABLED": "false"})
-	assert f"{HELPER_UNAVAILABLE} staged=true helper=absent" in off["stdout"]
-	assert "::warning::Red-base approval hold and work-in-progress cap skipped" not in off["stdout"]
+	# The kill switch (every off value the helper accepts) keeps the diagnostic line but drops the warning.
+	for off_value in ("false", " OFF ", "0", "no"):
+		off = _run_step(runs=RED_RUNS, heal=[_heal_issue()], support_dir_helper="none",
+			extra_env={"RED_BASE_APPROVAL_HOLD_ENABLED": off_value})
+		assert f"{HELPER_UNAVAILABLE} staged=true helper=absent" in off["stdout"], off_value
+		assert "::warning::Red-base approval hold and work-in-progress cap skipped" not in off["stdout"], off_value
 	# An invalid staged flag is reported as such and never sources anything.
 	invalid = _run_step(runs=RED_RUNS, heal=[_heal_issue()], staged=False, support_dir_helper="copy",
 		extra_env={"PLAN_BASE_CI_GATE_STAGED": "yes"})
