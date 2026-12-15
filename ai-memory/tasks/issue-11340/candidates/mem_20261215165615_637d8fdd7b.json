@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: Part 2 overlaps the existing inherited-failure classifier. What should Part 2 deliver?\nChoices:\nA) Extend the existing classifier. Find out why run 49519513405 on #11297 was handed back instead of deferred: possible causes are the `lint` aggregate job, `tests-system-python` failures the base run did not name, or the classifier's \"any doubt keeps the hand-back\" rule. Fix that gap. For a run that is only partly inherited, add `inherited=<count>` to the existing `ai:final-ci-failed:v1` comment. Keep `ai:final-ci-inherited:v1` and the sweep's wait-then-resync behaviour unchanged. (RECOMMENDED)\nB) Drop Part 2 and rely on the existing classifier. Only Part 1 is implemented.\nC) Build Part 2 as written: a new overlap count and a new \"do not route to repair\" path, separate from `classify-inherited`.\n**Note:** C creates a second mechanism that competes with `FINAL_CI_INHERITED_FAILURE_ENABLED`. The plan phase would probably bounce it back.\nQ2: Which existing path should Part 1 use to repair a red sync or merge-resolve head on `orchestrator/project-<N>`?\nChoices:\nA) The orchestrator's fix-up sub-issue path, the same one the judge uses for integration fix-ups. Open one fix-up issue that targets the integration branch, so the repair goes through the usual implement, review and final-CI flow into `orchestrator/project-<N>`. (RECOMMENDED)\nB) The integration post-sync test repair (`review_conflict_resolve.sh --test-repair`, #8210). It pushes an `[ai-merge-resolve]` repair commit straight onto the integration branch, with no phase PR review.\nC) No automatic repair. Only write the marker, apply the stall skip, and send an alert so a person fixes the branch.\nQ3: Besides the stall-budget skip, what else should happen while the integration branch's push CI is red after a sync? The \"Cause\" section mentions holding phase merges and alerting, but the \"Plan\" section includes neither.\nChoices:\nA) Only the stall-budget skip (`STALL_SKIP reason=integration_base_red`), as the plan says. Phase PRs cannot merge on red final CI anyway. (RECOMMENDED)\nB) A plus one Telegram alert per red head, sent through the poller's existing alert helper and deduplicated by the `ai:integration-ci-red:v1` marker.\nC) A plus an explicit hold on merging phase PRs into the red integration branch, until a green push CI run on a newer head.\nD) A plus B plus C.",
+  "fingerprint": "597b4933360c412f8ae7c4d6fd93208c8191208eb7b470ef42a51ffe440b1322",
+  "lineage": {
+    "issue_number": 11340,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "49594790994",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49594790994",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261215165615_637d8fdd7b",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11340,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "49594790994"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #11340 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-15T16:56:15Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
