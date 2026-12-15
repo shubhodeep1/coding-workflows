@@ -44265,7 +44265,7 @@ for rb_brace_match in re.finditer(r'[{]', cleaned):
         data, _rb_end = rb_json_decoder.raw_decode(cleaned, rb_brace_match.start())
     except json.JSONDecodeError:
         continue
-    if isinstance(data, dict) and 'action' in data:
+    if isinstance(data, dict) and isinstance(data.get('action'), str) and data.get('action'):
         json.dump(data, sys.stdout)
         sys.exit(0)
 
