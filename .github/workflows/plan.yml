@@ -4433,7 +4433,11 @@ jobs:
                   false|0|no|off)
                     # The WIP cap has its own switch; mirror pipeline_wip_cap_value
                     # (unset = 5 only in the source repo; invalid or 0 = off).
-                    plan_hold_wip_raw="$(printf '%s' "${PIPELINE_WIP_CAP:-}" | tr -d '[:space:]')"
+                    # Trim only the ends, as the helper does, so "1 0" stays invalid (off);
+                    # the repo literal must match PIPELINE_WIP_CAP_SOURCE_REPO there.
+                    plan_hold_wip_raw="${PIPELINE_WIP_CAP:-}"
+                    plan_hold_wip_raw="${plan_hold_wip_raw#"${plan_hold_wip_raw%%[![:space:]]*}"}"
+                    plan_hold_wip_raw="${plan_hold_wip_raw%"${plan_hold_wip_raw##*[![:space:]]}"}"
                     if { [ -z "${plan_hold_wip_raw}" ] && [ "${PLAN_STEP_REPO:-}" = "shubhodeep1/coding-workflows" ]; } \
                       || [[ "${plan_hold_wip_raw}" =~ ^[0-9]{1,4}$ && "${plan_hold_wip_raw}" =~ [1-9] ]]; then
                       echo "::warning::Work-in-progress cap skipped: plan_base_ci_gate.sh unavailable (staged=${plan_hold_staged_flag} helper=${plan_hold_helper_state})."

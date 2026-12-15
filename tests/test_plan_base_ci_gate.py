@@ -561,7 +561,10 @@ def test_unified_path_never_sources_a_checkout_copy() -> None:
 		env.update({"RED_BASE_APPROVAL_HOLD_ENABLED": "off", "PLAN_STEP_REPO": repo})
 		block = subprocess.run(["bash", "-c", warn_block], env=env, text=True, capture_output=True, check=True)
 		assert ("::warning::Work-in-progress cap skipped" in block.stdout) is expected, repo
-	for wip_env in ({"PIPELINE_WIP_CAP": "0"}, {"PIPELINE_WIP_CAP": "many"}):
+	# The step literal must match the helper's PIPELINE_WIP_CAP_SOURCE_REPO.
+	assert 'PIPELINE_WIP_CAP_SOURCE_REPO="shubhodeep1/coding-workflows"' in HELPER.read_text(encoding="utf-8")
+	# Internal whitespace ("1 0") is invalid in the helper (cap off), so no warning.
+	for wip_env in ({"PIPELINE_WIP_CAP": "0"}, {"PIPELINE_WIP_CAP": "many"}, {"PIPELINE_WIP_CAP": "1 0"}):
 		wip_quiet = _run_step(runs=RED_RUNS, heal=[_heal_issue()], support_dir_helper="none",
 			extra_env={"RED_BASE_APPROVAL_HOLD_ENABLED": "off", **wip_env})
 		assert "::warning::Work-in-progress cap skipped" not in wip_quiet["stdout"], wip_env
