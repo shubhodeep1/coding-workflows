@@ -93,7 +93,12 @@ observe and every condition holds:
   is merged and its 40-hex merge commit is an ancestor of `--stable-sha`
   (local git). At most MAX_OBSERVABLE_PR_READS PR reads per run (`deferred`).
 - `allow_auto_merge`: the repository read returns `allow_auto_merge: true`
-  (missing or null is not met).
+  (missing or null is not met). The read covers only this repository, so the
+  step is unrecognised when it hands the work elsewhere (CREDENTIAL_HANDOFF_RE),
+  names another repository (`--repo`/`-R`, a bare `OWNER/REPO` token or a
+  `github.com/OWNER/REPO` link: CREDENTIAL_REPO_FLAG_RE, CREDENTIAL_REPO_SLUG_RE,
+  AUTO_MERGE_URL_SLUG_RE, AUTO_MERGE_BARE_SLUG_RE) or one pull request
+  (AUTO_MERGE_PR_TARGET_RE: `#N`, `/pull/N`, a singular "PR"/"pull request").
 - `credentials`: the title starts with set/add/configure/provide/create and the
   step names GH_PAT or OPENROUTER_API_KEY; met when one of
   OBSERVABLE_CREDENTIAL_WORKFLOWS that requires every named credential
@@ -114,7 +119,8 @@ ticked comment reuses the done marker, with the line `Done: <reasons>; ticked
 by the daily operator-step tick.` After the entries, the tracker is closed as
 `completed` by the same close logic as `resolve` when no unticked step is left.
 Logs: `OPERATOR_STEP_TICK key= outcome=ticked|unrecognised|not_met|
-check_failed|deferred reason=` and `OPERATOR_STEP_TICK tracker= outcome=closed|
+check_failed|deferred reason=` (plus `path=human_step` for a sourced entry
+the promote-cycle path leaves open as `human_step`) and `OPERATOR_STEP_TICK tracker= outcome=closed|
 open reason=`. Kill switch `OPERATOR_STEP_DAILY_TICK_ENABLED` (default
 `true`): `false` returns `reason` `disabled` before any API call and logs
 `OPERATOR_STEP_TICK op=daily outcome=skip reason=disabled`. Output adds
@@ -826,6 +832,7 @@ def tick(repo: str, stable_sha: str, repo_dir: str = ".", trusted_login: str | N
 		lines = [line.strip() for line in body.split("\n")]
 		source_match = SOURCE_SHA_RE.match(lines[1]) if len(lines) > 1 else None
 		observed: tuple[str, list[str], str] | None = None
+		observe_path = ""
 		if key in unverified:
 			outcome = "unverified"
 		elif any(DONE_RE.match(line) or DONE_HEAD_RE.match(line) or RESOLVED_RE.match(line) for line in lines):
@@ -843,6 +850,7 @@ def tick(repo: str, stable_sha: str, repo_dir: str = ".", trusted_login: str | N
 			# each step through its observable conditions, which fail closed.
 			outcome = "human_step"
 			if observable:
+				observe_path = " path=human_step"
 				observed = _observe_entry(repo, body, repo_dir, stable_sha, observe_cache)
 				outcome = observed[0]
 		else:
@@ -860,7 +868,7 @@ def tick(repo: str, stable_sha: str, repo_dir: str = ".", trusted_login: str | N
 		else:
 			result["skipped"][outcome] = result["skipped"].get(outcome, 0) + 1
 		if observed is not None:
-			print(f"OPERATOR_STEP_TICK key={key} outcome={outcome} reason={','.join(observed[1]) or 'none'}", file=sys.stderr)
+			print(f"OPERATOR_STEP_TICK key={key} outcome={outcome} reason={','.join(observed[1]) or 'none'}{observe_path}", file=sys.stderr)
 		else:
 			print(f"OPERATOR_STEP_TICK key={key} outcome={outcome} stable={stable_sha[:7]}", file=sys.stderr)
 	if observable:
@@ -956,10 +964,19 @@ STABLE_CONTAINS_PR_RE = re.compile(
 )
 PR_REF_RE = re.compile(r"#([0-9]+)(?![0-9])")
 ALLOW_AUTO_MERGE_RE = re.compile(r"allow[ _-]auto[ _-]merge|\bauto[ _-]merge", re.I)
-# An auto-merge step aimed at one pull request (`#N`, `PR 12`, a `/pull/N` link)
-# cannot be proven by the repository-wide `allow_auto_merge` flag: it stays open
-# (pr-9725 review: sourced entries with human steps now reach this classifier).
-AUTO_MERGE_PR_TARGET_RE = re.compile(r"#[0-9]|/pull/[0-9]|(?<![A-Za-z])(?:PR|pull\s+request)\s*#?[0-9]", re.I)
+# An auto-merge step aimed at one pull request (`#N`, a `/pull/N` link, or a
+# singular "PR"/"pull request" word with or without a number: `PR 12`, `PR-12`,
+# "this PR", `gh pr merge 12 --auto`) cannot be proven by the repository-wide
+# `allow_auto_merge` flag: it stays open (pr-9725 review: sourced entries with
+# human steps now reach this classifier). The plural ("PRs", the settings page's
+# "Pull Requests" section) names no single pull request and is not matched.
+AUTO_MERGE_PR_TARGET_RE = re.compile(r"#[0-9]|/pull/[0-9]|(?<![A-Za-z])(?:PR|pull[\s-]+request)(?![A-Za-z])", re.I)
+# Any repository an auto-merge step names, as a bare `OWNER/REPO` token or a
+# `github.com/OWNER/REPO` link, must be this repository: `_check_allow_auto_merge`
+# reads only this repository's setting (pr-9725 review). Fails closed: any other
+# slash-joined token (`acme/other`, `and/or`) keeps the step open.
+AUTO_MERGE_URL_SLUG_RE = re.compile(r"github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)", re.I)
+AUTO_MERGE_BARE_SLUG_RE = re.compile(r"(?<![\w./:-])([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)(?![\w/])")
 CREDENTIAL_TITLE_RE = re.compile(r"^(?:set|add|configure|provide|create)\b", re.I)
 CREDENTIAL_NAMES = ("GH_PAT", "OPENROUTER_API_KEY")
 CREDENTIAL_NAME_RE = re.compile(r"(?<![A-Za-z0-9_])(?:GH_PAT|OPENROUTER_API_KEY)(?![A-Za-z0-9_])")
@@ -1054,6 +1071,11 @@ def _observable_condition(title: str, lines: list[str], repo: str = "") -> tuple
 	if condition in ("allow_auto_merge", "credentials") and CREDENTIAL_HANDOFF_RE.search(text):
 		return None
 	if condition == "allow_auto_merge" and AUTO_MERGE_PR_TARGET_RE.search(text):
+		return None
+	if condition == "allow_auto_merge" and any(
+			slug.rstrip(".").lower() != str(repo or "").lower()
+			for slug in AUTO_MERGE_URL_SLUG_RE.findall(text) + AUTO_MERGE_BARE_SLUG_RE.findall(text)):
+		# Fails closed: without `repo`, any named repository keeps the step open.
 		return None
 	if condition in ("allow_auto_merge", "credentials") and any(
 			slug.lower() != str(repo or "").lower() for slug in CREDENTIAL_REPO_SLUG_RE.findall(text)):
