@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"A consumer fixture on each Python family can run `node --version` inside the app container during validate.\" (Issue #11264, Acceptance)\n  expected_change_site: examples/validation-fixtures/python-mongo-flask.yml, or a python-mongo-flask harness test / generated test suite that runs `node --version` through the app service with `docker compose exec`\n  confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna]\n  EVIDENCE: The PR adds `node` to canary_tools only in examples/validation-fixtures/python-repo-checks.yml and python-mongo-repo-checks.yml, whose canaries run `command -v` inside the container; no hunk touches a python-mongo-flask fixture or adds an in-container node check for that family; the Flask example is unchanged and its canary (tests/fixtures/validation_harness/python_mongo_flask/tests/00_canary.sh line 17) checks `command -v` only on the validate host's PATH; its in-container import-audit test runs Python, not Node; test_python_mongo_flask_dockerfile_installs_nodejs checks only that the rendered Dockerfile installs nodejs and does not run `node --version` in the container; the PR author's hand-fix comment (entry 12) says this was deliberately not added. Reviewers disagree on severity: anthropic_claude-opus-5_5 says NIT (a residual gap the owner acknowledged, not a runtime defect) and openai_gpt-6-luna says MAJOR. z-ai_glm-5_3-flash treats it as an accepted deferral that the operator declined in hand-fix commit 18a86f12, not as a gap.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- TASK_GAP\n  Requirement: \"A consumer fixture on each Python family can run `node --version` inside the app container during validate.\" (Issue #11264, Acceptance)\n  Expected change site: examples/validation-fixtures/python-mongo-flask.yml, or a python-mongo-flask harness test that runs `node --version` through the app service with `docker compose exec`.\n  Evidence of absence: `node` was added to canary_tools only in examples/validation-fixtures/python-repo-checks.yml and python-mongo-repo-checks.yml (in-container canaries); no hunk touches a python-mongo-flask fixture; tests/fixtures/validation_harness/python_mongo_flask/tests/00_canary.sh line 17 only checks the validate host's PATH; the PR author's hand-fix comment (entry 12) says this was deliberately not added; test_python_mongo_flask_dockerfile_installs_nodejs does not run `node --version` in the container; the reviewer calls it a residual gap the owner acknowledged, not a runtime defect.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 3\n- Other categories: NONE. The docs fixes were checked as accurate (README.md line 5569, changelog.d/11264-python-harness-nodejs.md line 7). The python-mongo-repo-checks in-container claim could not be checked because workflow-templates/validation-harness/python-mongo-repo-checks/tests/00_canary.sh.j2 is not in this checkout. HARDENING_SUGGESTIONS: NONE; HARDENING_RISK_SCORE: 0.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \"A consumer fixture on each Python family can run `node --version` inside the app container during validate.\"\n  Expected change site: `examples/validation-fixtures/python-mongo-flask.yml` or the `python-mongo-flask` generated test suite.\n  Evidence of absence: `node` was added to canary tools only for the two repo-checks examples (in-container canaries). The Flask example is unchanged, and its canary checks `command -v` on the validate host. Its in-container import-audit test runs Python, not Node. No Flask fixture or generated test invokes Node inside the app container.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "2b0b7e5514704270e7c7018163a92307d343e5e0862d1fcea1bc96ca2d243d15",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11271,
+    "run_id": "49560978146",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49560978146",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261215143025_776379f5c7",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11271,
+    "run_id": "49560978146"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-15T14:30:25Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
