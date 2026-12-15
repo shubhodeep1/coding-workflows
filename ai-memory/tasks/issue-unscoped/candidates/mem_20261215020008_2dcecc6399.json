@@ -38,11 +38,11 @@
     "run_id": null
   },
   "sensitive": false,
-  "status": "candidate",
+  "status": "promoted",
   "summary": "Check-gating logic is centralized in scripts/pr_checks_lib.sh and used by review_rb_judge.sh, review_enable_auto_merge.sh and ci_cancelled_rerun.py. Changes to required, optional, red or cancelled check handling go there, with matching tests.",
   "timestamps": {
     "created_at": "2026-12-15T02:00:08Z",
-    "promoted_at": null,
+    "promoted_at": "2026-12-15T02:00:45Z",
     "superseded_at": null
   }
 }

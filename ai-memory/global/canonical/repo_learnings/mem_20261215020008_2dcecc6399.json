@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.7,
+  "details": "Auto-merge, the review judge's red-check repair and base-sync handling, and cancelled-run reruns all depend on how checks are classified. Fix the shared classifier and add a test for it. Do not patch each caller separately.",
+  "fingerprint": "c0a4ede430edbd911769b75e06eaa5b0ed00ba6e25d467fc2fa03ba08db72937",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "49440586597",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49440586597",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11006",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11016",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11282",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11288",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11291",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11009",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11022",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11284",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11290",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11293"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261215020008_2dcecc6399",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "active",
+  "summary": "Check-gating logic is centralized in scripts/pr_checks_lib.sh and used by review_rb_judge.sh, review_enable_auto_merge.sh and ci_cancelled_rerun.py. Changes to required, optional, red or cancelled check handling go there, with matching tests.",
+  "timestamps": {
+    "created_at": "2026-12-15T02:00:08Z",
+    "promoted_at": "2026-12-15T02:00:45Z",
+    "superseded_at": null
+  }
+}
