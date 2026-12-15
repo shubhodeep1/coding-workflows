@@ -32,6 +32,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
         with:
+          # Default branch only: a dispatch on another branch must not run that
+          # branch's probe script with TG_BOT_SECRET (scheduled runs are already
+          # on the default branch; github.ref_name covers a payload without it).
+          ref: ${{ github.event.repository.default_branch || github.ref_name }}
           sparse-checkout: |
             scripts/runner_scaler_health_probe.sh
             scripts/tg_helpers.sh
