@@ -3908,6 +3908,21 @@ for i, ch in enumerate(cleaned):
             except json.JSONDecodeError:
                 start = None
 
+# Fallback: the brace counter above does not skip JSON strings, so an
+# unbalanced brace inside a string value (for example a shell variable
+# fragment quoted in the justification) hides a valid object that follows
+# a prose preamble. Decode from each opening brace with the JSON parser
+# itself and accept the first object that carries an action.
+rb_json_decoder = json.JSONDecoder()
+for rb_brace_match in re.finditer(r'[{]', cleaned):
+    try:
+        data, _rb_end = rb_json_decoder.raw_decode(cleaned, rb_brace_match.start())
+    except json.JSONDecodeError:
+        continue
+    if isinstance(data, dict) and 'action' in data:
+        json.dump(data, sys.stdout)
+        sys.exit(0)
+
 print('Could not parse review-blocked judge JSON', file=sys.stderr)
 sys.exit(1)
 " 2>/dev/null || echo "")"
