@@ -3563,7 +3563,10 @@ _stall_lease_deadlock_kick()
 		echo "STALL_LEASE_DEADLOCK pr=${sldk_pr} head=${sldk_head} action=none reason=already_kicked"
 		return 0
 	fi
-	REVIEW_FINAL_CI_WORKFLOW="${_OPP_STALL_MERGE_FINAL_CI_WORKFLOW-${REVIEW_FINAL_CI_WORKFLOW:-}}" \
+	# Only the value captured at startup (issue #9732 contract: nothing outside
+	# _standalone_attempt_merge_required_checks reads the cleared step-wide
+	# variable).
+	REVIEW_FINAL_CI_WORKFLOW="${_OPP_STALL_MERGE_FINAL_CI_WORKFLOW:-}" \
 		_merge_lease_deadlock_kick "${sldk_pr}" "${sldk_head}" "${sldk_base}" "${sldk_ref}" "${sldk_refusal}" "${sldk_pr_json}" || sldk_rc=$?
 	case "${MERGE_LEASE_DEADLOCK_ACTION:-}" in
 		base_sync|final_ci)

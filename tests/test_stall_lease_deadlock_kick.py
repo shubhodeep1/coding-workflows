@@ -118,11 +118,13 @@ def _run(tmp_path: Path, calls: list[tuple[str, str]], env: dict[str, str] | Non
 			'echo "RESULT rc=${rc} action=${MERGE_LEASE_DEADLOCK_ACTION} reason=${MERGE_LEASE_DEADLOCK_REASON}"\n'
 		)
 	script = "set -euo pipefail\n" + STUBS + _sources() + body
-	run_env = {k: v for k, v in os.environ.items() if not k.startswith(("STALL_LEASE_", "PR_BASE_", "PR_CHECKS_", "PR_FINAL_CI_", "MERGE_LEASE_", "HEAD_REF"))}
+	run_env = {k: v for k, v in os.environ.items() if not k.startswith(("STALL_LEASE_", "PR_BASE_", "PR_CHECKS_", "PR_FINAL_CI_", "MERGE_LEASE_", "HEAD_REF", "REVIEW_FINAL_CI_", "_OPP_STALL_MERGE_"))}
 	run_env.update({
 		"LOG": str(log),
 		"GITHUB_REPOSITORY": "owner/repo",
-		"REVIEW_FINAL_CI_WORKFLOW": "ci.yml",
+		# The poller captures the step's workflow at startup and unsets
+		# REVIEW_FINAL_CI_WORKFLOW (#9732); the wrapper reads only the capture.
+		"_OPP_STALL_MERGE_FINAL_CI_WORKFLOW": "ci.yml",
 		"_STALL_LEASE_DEADLOCK_KICK_SEEN_FILE": str(seen),
 		"PR_JSON": LEASE_PR_JSON,
 		"STATUSES_JSON": GATE_GREEN,
@@ -331,7 +333,7 @@ NONE_CASES = {
 	"head_ref_unavailable": ({"HEAD_REF": ""}, "checks_incomplete", "head_ref_unavailable"),
 	"base_sync_failed_in_freshness": ({"PR_BASE_FRESH_UPDATE_OUTCOME": "failed"}, "base_not_fresh", "base_sync_failed"),
 	"freshness_unknown": ({"PR_BASE_FRESHNESS_OUTCOME": "unknown"}, "base_not_fresh", "freshness_unknown"),
-	"final_ci_workflow_unset": ({"REVIEW_FINAL_CI_WORKFLOW": ""}, "checks_incomplete", "final_ci_workflow_unset"),
+	"final_ci_workflow_unset": ({"_OPP_STALL_MERGE_FINAL_CI_WORKFLOW": ""}, "checks_incomplete", "final_ci_workflow_unset"),
 }
 ENSURE_CALLED_CASES = {"final_ci_dispatch_failed", "final_ci_deferred_wiring_held"}
 
