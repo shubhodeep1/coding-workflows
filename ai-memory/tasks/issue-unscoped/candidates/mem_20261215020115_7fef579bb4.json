@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.7,
+  "details": "Changes such as plan-drift watching, validation-fix comment author filtering, event-driven promote cycles and dropping a management key from the poll wrapper template all went through these files. Each came with tests such as test_orchestrate_poll_process.py and test_openrouter_spend_alert.py. Plans for orchestrator changes should name these files and their tests.",
+  "fingerprint": "e9d65f1c6235a52baed80fa694043c3a44c3f01768f0b1bbeb85c831e3c44bfd",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "49440586597",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49440586597",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11006",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11016",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11282",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11288",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11291",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11009",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11022",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11284",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11290",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11293"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261215020115_7fef579bb4",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator poll and promote-cycle behavior lives in scripts/orchestrate_poll_process.sh and scripts/orchestrate_lib.py, with workflow wiring in orchestrate_poll.yml. Poll-wrapper templates under workflow-templates/ are covered by tests.",
+  "timestamps": {
+    "created_at": "2026-12-15T02:01:15Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
