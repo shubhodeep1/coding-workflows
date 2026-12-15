@@ -16505,17 +16505,36 @@ heal_integration_branch_conflict() {
       echo "  [integration-heal] Lifetime cap reached but an autofix run is still in flight for PR #${final_pr}; deferring terminalization one tick."
       return 0
     fi
+    # Issue #11273 (re-issue of #11203): record the files that still conflict
+    # so the unblock judge can name them and the exact merge to do. Local git
+    # only (no API call); fails open to an empty list. Each path must match a
+    # plain-path regex (no spaces, backticks, newlines or a leading `/`) and at
+    # most 20 are kept. The field is always overwritten so a list from an
+    # earlier cap is never left in place.
+    local _ihbc_cap_conflict_raw="" _ihbc_cap_conflict_json="[]" _ihbc_cap_conflict_text=""
+    _ihbc_cap_conflict_raw="$(_list_integration_conflict_files "${integration_branch}" "${default_branch}" 2>/dev/null)" || _ihbc_cap_conflict_raw=""
+    _ihbc_cap_conflict_json="$(printf '%s\n' "${_ihbc_cap_conflict_raw}" | jq -R -s -c '
+        [split("\n")[] | select(test("^[A-Za-z0-9._@+-][A-Za-z0-9._/@+-]{0,199}$"))] | unique | .[0:20]' 2>/dev/null)" \
+      || _ihbc_cap_conflict_json="[]"
+    [ -n "${_ihbc_cap_conflict_json}" ] || _ihbc_cap_conflict_json="[]"
+    _ihbc_cap_conflict_text="$(printf '%s' "${_ihbc_cap_conflict_json}" | jq -r 'if length > 0 then map("`" + . + "`") | join(", ") else "" end' 2>/dev/null)" \
+      || _ihbc_cap_conflict_text=""
+    [ -n "${_ihbc_cap_conflict_text}" ] || _ihbc_cap_conflict_text="could not be listed"
     jq --arg err "lifetime dispatch cap (${INTEGRATION_CONFLICT_LIFETIME_MAX}) reached" \
+      --argjson conflict_files "${_ihbc_cap_conflict_json}" \
       '.integration_failed_from_status = (if .status == "failed" then (.integration_failed_from_status // "") else .status end) |
        .status = "failed" |
        .final_merge_status = "failed" |
        .integration_sync_status = "failed" |
-       .integration_sync_last_error = $err' \
+       .integration_sync_last_error = $err |
+       .integration_sync_conflict_files = $conflict_files' \
       "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
     post_state_comment || true
     post_tracking_comment "## ❌ Integration self-healing capped
 
-Final PR #${final_pr} (\`${integration_branch}\` -> \`${default_branch}\`) hit the lifetime dispatch cap of ${INTEGRATION_CONFLICT_LIFETIME_MAX} resolver+judge attempts. Manual intervention required."
+Final PR #${final_pr} (\`${integration_branch}\` -> \`${default_branch}\`) hit the lifetime dispatch cap of ${INTEGRATION_CONFLICT_LIFETIME_MAX} resolver+judge attempts. Manual intervention required.
+
+Conflicting files: ${_ihbc_cap_conflict_text}"
     set_failed_completion_status_comment \
       "Integration self-healing hit the lifetime dispatch cap of ${INTEGRATION_CONFLICT_LIFETIME_MAX} resolver+judge attempt(s) for final PR #${final_pr}. Manual intervention required. See the \"❌ Integration self-healing capped\" comment for the diagnostic detail."
     tg_notify "❌ Integration self-healing capped at ${INTEGRATION_CONFLICT_LIFETIME_MAX} dispatches for #${TRACKING_NUM} (PR #${final_pr}). Manual intervention required."
@@ -41851,6 +41870,15 @@ This recovery runs once per project. Validation counters were kept (cycle ${VSP_
         if [ -n "${JRISC_SUMMARY}" ]; then
           RESUME_SUMMARY+="; ${JRISC_SUMMARY}"
         fi
+        # Issue #11273 (re-issue of #11203): name the cleared integration
+        # conflict counters only when the helper actually reset them; its
+        # refused_same_round / refused_ambiguous / no_counter outcomes never
+        # write this prefix.
+        case "${JRISC_SUMMARY}" in
+          "integration_conflict_total_dispatches: reset ("*)
+            RESUME_SUMMARY+="; integration_conflicts: cleared"
+            ;;
+        esac
       fi
       # Issue #10912: only when the helper really reset the counter of a capped
       # project (it refuses untrusted or same-round resumes) is the status set

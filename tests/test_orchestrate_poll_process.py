@@ -25299,6 +25299,70 @@ def test_judge_resume_counter_reset_human_on_pipeline_login_falls_back_to_commen
 	assert "integration_sync_counter_reset_round" not in state
 
 
+def _jrisc_resume_comment(result: dict) -> str:
+	bodies = [c.get("body", "") for c in result["issues"]["192"]["comments"]]
+	resumed = [body for body in bodies if body.startswith("## ▶️ Project resumed via /judge_resume")]
+	assert resumed, (result["stdout"] + result["stderr"])[-3000:]
+	return resumed[-1]
+
+
+def test_judge_resume_summary_reports_integration_conflicts_cleared_only_on_reset():
+	"""Issue #11273 (re-issue of #11203): the resume summary names the cleared
+	integration conflict counters only when the #11212 helper reset them."""
+	reset = _run_jrisc_tick(_integration_failed_state(recovery_count=2), [_jrisc_round_marker(1), _jrisc_pipeline_resume()])
+	assert "outcome=reset" in reset["stdout"] + reset["stderr"]
+	reset_body = _jrisc_resume_comment(reset)
+	assert "integration_conflict_total_dispatches: reset (10 -> 0); integration_conflicts: cleared" in reset_body
+	cases = (
+		("refused_same_round", _integration_failed_state(integration_sync_counter_reset_round="r1"),
+			[_jrisc_round_marker(1), _jrisc_pipeline_resume()]),
+		("refused_ambiguous", _integration_failed_state(), [_jrisc_round_marker(1, login="outsider"), _jrisc_pipeline_resume()]),
+		("no_counter", _integration_failed_state(integration_conflict_total_dispatches=0), [_jrisc_round_marker(1), _jrisc_pipeline_resume()]),
+	)
+	for outcome, state, comments in cases:
+		result = _run_jrisc_tick(state, comments)
+		assert f"outcome={outcome}" in result["stdout"] + result["stderr"], outcome
+		assert "integration_conflicts: cleared" not in _jrisc_resume_comment(result), outcome
+	plain = _run_jrisc_tick(_integration_failed_state(), [_jrisc_round_marker(1), _jrisc_pipeline_resume("")])
+	assert "integration_conflicts: cleared" not in _jrisc_resume_comment(plain)
+
+
+def test_judge_resume_summary_pins_helper_reset_prefix():
+	poller = POLLER_SCRIPT.read_text(encoding="utf-8")
+	helper = poller.split("judge_resume_reset_integration_sync_counter() {", 1)[1].split("\n}\n", 1)[0]
+	# The handler keys the summary line on this exact prefix; it is written
+	# only on the helper's `reset` path.
+	assert helper.count('JRISC_SUMMARY="integration_conflict_total_dispatches: reset (') == 1
+	assert helper.index('JRISC_SUMMARY="integration_conflict_total_dispatches: reset (') > helper.index("outcome=reset previous_total=")
+	assert '"integration_conflict_total_dispatches: reset ("*)\n            RESUME_SUMMARY+="; integration_conflicts: cleared"' in poller
+
+
+def test_integration_lifetime_cap_records_conflict_files():
+	"""Issue #11273: the cap write records the conflicting files (filtered,
+	at most 20, `[]` when the probe fails) for the unblock judge's text."""
+	poller = POLLER_SCRIPT.read_text(encoding="utf-8")
+	cap = poller.split('jq --arg err "lifetime dispatch cap (${INTEGRATION_CONFLICT_LIFETIME_MAX}) reached"', 1)
+	assert len(cap) == 2
+	before, after = cap[0][-2500:], cap[1][:1200]
+	assert '_list_integration_conflict_files "${integration_branch}" "${default_branch}"' in before
+	assert 'test("^[A-Za-z0-9._@+-][A-Za-z0-9._/@+-]{0,199}$")' in before and ".[0:20]" in before
+	assert '|| _ihbc_cap_conflict_json="[]"' in before
+	assert ".integration_sync_conflict_files = $conflict_files" in after
+	result = _run_poller(
+		state=_integration_cap_state(10, "__default_head__"), enable_validation="false", max_validate_cycles="3",
+		issue_labels={10: ["ai:implementing"]}, existing_branches=["main", "orchestrator/project-192"],
+		merge_conflict_on_sync=True, mock_local_integration_content_conflict=True, prs=_INTEGRATION_CAP_PRS,
+		codex_json={"action": "redispatch_resolver", "diagnosis": "d", "resolution_guidance": "g"},
+	)
+	latest = result["latest_state"]
+	assert latest["status"] == "failed", (result["stdout"] + result["stderr"])[-2000:]
+	files = latest["integration_sync_conflict_files"]
+	assert isinstance(files, list) and len(files) <= 20
+	assert all(re.fullmatch(r"[A-Za-z0-9._@+-][A-Za-z0-9._/@+-]{0,199}", path) for path in files)
+	bodies = [c.get("body", "") for c in result["issues"]["192"]["comments"]]
+	assert any("## ❌ Integration self-healing capped" in body and "Conflicting files: " in body for body in bodies)
+
+
 def test_judge_resume_counter_reset_helper_reuses_handler_trust_clause():
 	poller = POLLER_SCRIPT.read_text(encoding="utf-8")
 	helper = poller.split("judge_resume_reset_integration_sync_counter() {", 1)[1].split("\n}\n", 1)[0]
