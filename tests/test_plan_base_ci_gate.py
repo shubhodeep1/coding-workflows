@@ -536,7 +536,8 @@ def test_unified_path_never_sources_a_checkout_copy() -> None:
 		({"support_dir_helper": "copy", "copy_helper": True, "verify": "head_only"}, "staged=true helper=unverified"),
 		({"support_dir_helper": "symlink", "copy_helper": True}, "staged=true helper=symlink"),
 		({"support_dir_helper": "broken", "copy_helper": True}, "staged=true helper=source_failed"),
-		({"support_dir_helper": "copy", "copy_helper": False, "staged": False}, "staged=unset helper=absent"),
+		# Staged flag unset (#11006): only the bundle counts, so a checkout copy alone is never sourced.
+		({"support_dir_helper": "none", "copy_helper": True, "staged": False}, "staged=unset helper=absent"),
 	)
 	for kwargs, state in cases:
 		result = _run_step(runs=RED_RUNS, heal=[_heal_issue()], **kwargs)

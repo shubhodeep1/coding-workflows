@@ -4573,13 +4573,16 @@ jobs:
               # path runs. Every read fails open; a missing, symlinked or unsourceable
               # helper skips the check (legacy behaviour). Heal issues are exempt.
               # RED_BASE_APPROVAL_HOLD_ENABLED=false turns it off.
-              # Hold helper resolution (#11006/#11294): sourced only when "Stage
+              # Hold helper resolution (#11006/#11294): sourced when "Stage
               # workflow support files" staged the pipeline copy
-              # (PLAN_BASE_CI_GATE_STAGED=true). With SUPPORT_SCRIPTS_DIR set (the
-              # default unified path) only "${SUPPORT_SCRIPTS_DIR}/plan_base_ci_gate.sh"
-              # counts, and only when SUPPORT_SCRIPTS_VERIFY is exact or ref
-              # (head_only is unverified); otherwise the legacy scripts/ copy the
-              # legacy loop installed. Never a checkout copy or a symlink. A skip
+              # (PLAN_BASE_CI_GATE_STAGED=true) or, on the unified path, when the
+              # flag is unset (#11006: the bundle copy is used when no staged copy
+              # exists). An explicit false or an invalid flag sources nothing.
+              # With SUPPORT_SCRIPTS_DIR set (the default unified path) only
+              # "${SUPPORT_SCRIPTS_DIR}/plan_base_ci_gate.sh" counts, and only when
+              # SUPPORT_SCRIPTS_VERIFY is exact or ref (head_only is unverified);
+              # otherwise the legacy scripts/ copy the legacy loop installed, and
+              # only with the flag true. Never a checkout copy or a symlink. A skip
               # logs one AI_PHASE_GATE_V1 ... reason=hold_helper_unavailable line,
               # plus a ::warning:: while the hold is enabled.
               plan_hold_helper_state="absent"
@@ -4589,7 +4592,8 @@ jobs:
               else
                 plan_hold_helper_candidate="scripts/plan_base_ci_gate.sh"
               fi
-              if [ "${PLAN_BASE_CI_GATE_STAGED:-false}" = "true" ]; then
+              if [ "${PLAN_BASE_CI_GATE_STAGED:-false}" = "true" ] \
+                || { [ -n "${SUPPORT_SCRIPTS_DIR:-}" ] && [ -z "${PLAN_BASE_CI_GATE_STAGED:-}" ]; }; then
                 if [ -L "${plan_hold_helper_candidate}" ]; then
                   plan_hold_helper_state="symlink"
                 elif [ ! -f "${plan_hold_helper_candidate}" ]; then
