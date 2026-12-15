@@ -303,7 +303,28 @@ jobs:
       # failure-notify step below both go quiet.
       ALERT_MSG_LEVEL: ${{ needs.derive_check_name_key.outputs.smoke_pr == 'true' && 'SILENT' || vars.ALERT_MSG_LEVEL || 'WARNING' }}
       ALERT_RELAY_URL: ${{ vars.ALERT_RELAY_URL }}
+      # Issue #11106: GH_PAT budget lines for this job (GH_PAT_BUDGET
+      # phase=start|end). The counter also counts the pages of paginated api
+      # calls unless GH_CALL_COUNTER_PAGES_ENABLED is false.
+      GH_CALL_COUNTER_ENABLED: ${{ vars.GH_CALL_COUNTER_ENABLED || 'true' }}
+      GH_CALL_COUNTER_PAGES_ENABLED: ${{ vars.GH_CALL_COUNTER_PAGES_ENABLED || 'true' }}
     steps:
+      - name: Record GH_PAT budget at triage start
+        # Issue #11106: rate_limit reads do not count against the core budget.
+        # Runs before any checkout; no repository code runs here.
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+          GH_PAT_BUDGET_FILE: ${{ runner.temp }}/gh_pat_budget_${{ github.run_id }}_${{ github.run_attempt }}_triage
+        run: |
+          reading="$(gh api rate_limit --jq '[.resources.core.remaining, .resources.core.reset] | @tsv' 2>/dev/null || true)"
+          if [[ "${reading}" =~ ^[0-9]+[[:space:]][0-9]+$ ]]; then
+            printf '%s\n' "${reading}" > "${GH_PAT_BUDGET_FILE}"
+            read -r remaining reset <<< "${reading}"
+          else
+            remaining=unknown; reset=unknown
+          fi
+          echo "GH_PAT_BUDGET phase=start workflow=check_failure_triage job=triage remaining=${remaining} reset=${reset} used_in_job=unknown"
+
       - name: Log trigger context
         env:
           PR_NUMBER: ${{ inputs.pr_number }}
@@ -603,6 +624,10 @@ jobs:
           for trusted_helper_file in gh_helpers.sh tg_helpers.sh emit_event.sh emit_event.py; do
             install -m 0755 ".codex-workflow-src/scripts/${trusted_helper_file}" "${trusted_dir}/scripts/${trusted_helper_file}"
           done
+          # Issue #11106: the GH_PAT budget steps source only this copy of the
+          # SHA-verified support helpers, outside the workspace.
+          rm -f "${RUNNER_TEMP}/gh_pat_budget_helpers.sh"
+          install -m 0644 .codex-workflow-src/scripts/gh_helpers.sh "${RUNNER_TEMP}/gh_pat_budget_helpers.sh"
           install -m 0755 .codex-workflow-src/scripts/check_failure_triage.sh "${trusted_dir}/scripts/check_failure_triage.sh"
           install -m 0755 .codex-workflow-src/scripts/collect_pr_check_runs_context.py "${trusted_dir}/scripts/collect_pr_check_runs_context.py"
           # Historical mode redacts job logs with redact-stream before diagnosis.
@@ -712,6 +737,18 @@ jobs:
           else
             rm -rf .codex-workflow-src
           fi
+
+      - name: Install gh call counter
+        # Issue #11106: count this job's own gh calls for the GH_PAT_BUDGET end
+        # line. Sources only the trusted RUNNER_TEMP copy; no token here.
+        continue-on-error: true
+        env:
+          GH_CALL_COUNTER_HELPERS: ${{ runner.temp }}/gh_pat_budget_helpers.sh
+        run: |
+          if [ -f "${GH_CALL_COUNTER_HELPERS}" ] && [ ! -L "${GH_CALL_COUNTER_HELPERS}" ] && grep -q '^gh_call_counter_install()' "${GH_CALL_COUNTER_HELPERS}"; then
+            { source "${GH_CALL_COUNTER_HELPERS}" && gh_call_counter_install; } || true
+          fi
+          exit 0
 
       - name: Create Codex config
         run: |
@@ -1120,3 +1157,20 @@ jobs:
         if: always()
         continue-on-error: true
         uses: ./.codex-workflow-src/.github/actions/upload-web-egress-records
+
+      - name: Record GH_PAT budget at triage end
+        # Issue #11106. Holds GH_PAT, so it sources only the trusted
+        # RUNNER_TEMP copy of the support helpers, never the workspace.
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+          GH_PAT_BUDGET_FILE: ${{ runner.temp }}/gh_pat_budget_${{ github.run_id }}_${{ github.run_attempt }}_triage
+          GH_PAT_BUDGET_HELPERS: ${{ runner.temp }}/gh_pat_budget_helpers.sh
+        run: |
+          if [ -f "${GH_PAT_BUDGET_HELPERS}" ] && [ ! -L "${GH_PAT_BUDGET_HELPERS}" ] && grep -q '^gh_pat_budget()' "${GH_PAT_BUDGET_HELPERS}"; then
+            source "${GH_PAT_BUDGET_HELPERS}"
+            gh_pat_budget end check_failure_triage triage "${GH_PAT_BUDGET_FILE}"
+          else
+            counter_keys="$(gh-call-counter-summary 2>/dev/null || printf '%s' 'calls_in_job=unknown paginated_in_job=unknown calls_by_token=unknown paginated_pages=unknown')"
+            echo "GH_PAT_BUDGET phase=end workflow=check_failure_triage job=triage remaining=unknown reset=unknown used_in_job=unknown ${counter_keys}"
+          fi

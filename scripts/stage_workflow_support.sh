@@ -113,6 +113,11 @@ OPTIONAL_BOOTSTRAP_SCRIPTS="${OPTIONAL_BOOTSTRAP_SCRIPTS} review_freshness_ci_fa
 # sandbox cannot follow (#10386). Optional: without it the commit step logs
 # REVIEW_CLAUDE_TWIN_PARITY outcome=skipped reason=helper_absent and pushes as before.
 OPTIONAL_BOOTSTRAP_SCRIPTS="${OPTIONAL_BOOTSTRAP_SCRIPTS} sync_claude_live_copies.py"
+# ci_cancelled_rerun.py: review_rb_judge.sh runs its failing-test-files
+# subcommand to name the failing test files before a final-CI hand-over
+# (base sync, #11000). Optional: without it the judge finds no test files
+# (tests_found=0) and hands the PR over as before.
+OPTIONAL_BOOTSTRAP_SCRIPTS="${OPTIONAL_BOOTSTRAP_SCRIPTS} ci_cancelled_rerun.py"
 # web_egress_config.py: agent web egress list validator and broker config
 # builder (Refs #10805, plan P1). Optional: without it the launchers log
 # WEB_EGRESS outcome=skipped reason=config_missing and run without web fetch.
