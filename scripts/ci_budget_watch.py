@@ -45,6 +45,20 @@ line is printed either way. Workflow-size findings are never held back by the
 cooldown: 0.9 of the 480,000-byte guard is above the 430,000-byte test
 ceiling, so a held-back size finding would let CI fail first (#10166).
 
+Other matrix leg (#11121): matrix legs share one dedup marker (the base job
+name), so the cooldown of a closed issue for `tests-system-python (24)` also
+held back `tests-system-python (25)` after a budget fix moved a step onto it.
+A matrix-leg issue body therefore carries a second hidden line,
+`<!-- ai:ci-budget:job:v1 job=<job> -->`, after the unchanged v1 marker (jobs
+without a matrix keep their body byte for byte). A closed issue opened before
+this change is read from its `CI job `<job>` in `.github/workflows/` (or
+`Release gate job ...`) text. During the cooldown the issue is still opened
+when every closed issue in the window for the same marker names a job and
+none names the finding's job; the log line is then `CI_BUDGET_ISSUE ...
+action=cooldown_bypass reason=other_leg closed_issue=<n> job="<job>"`. A
+closed issue whose job cannot be read keeps the cooldown. No extra API call:
+the closed-issue listing already read is reused.
+
 API calls (CLAUDE.md §15): one `actions/runs/{run_id}/jobs` read (skipped when
 no run id), one listing of the latest completed `test-and-mark-stable.yml` run
 and one `actions/runs/{gate_run_id}/jobs` read for it (skipped when no repo,
@@ -157,6 +171,39 @@ _RUNNER_LOAD_SHA = re.compile(r"^[0-9a-f]{40}$")
 
 def marker(kind: str, subject: str) -> str:
 	return f"<!-- ai:ci-budget:v1 kind={kind} subject={subject} -->"
+
+
+# Longest job name the job marker carries or a closed issue's job is read as (#11121).
+BUDGET_JOB_NAME_MAX_CHARS = 200
+# Only the line `issue_body` writes, directly after a v1 marker, is read, so a
+# job marker quoted on its own elsewhere in an edited body is ignored;
+# `cooldown_other_leg` also anchors the pair at the finding's own v1 marker.
+_BUDGET_JOB_MARKER_RE = re.compile(rf"<!-- ai:ci-budget:v1 kind=[^\r\n<>]*? -->\r?\n<!-- ai:ci-budget:job:v1 job=([^\r\n<>`]{{1,{BUDGET_JOB_NAME_MAX_CHARS}}}?) -->")
+# The job named in the text every job-duration issue body has carried since
+# before the job marker existed (ci.yml and release-gate wording).
+_BUDGET_LEGACY_JOB_RE = re.compile(rf"(?:CI job|Release gate job) `([^`\r\n]{{1,{BUDGET_JOB_NAME_MAX_CHARS}}})` in `\.github/workflows/")
+
+
+def budget_job_marker(job: Any) -> str | None:
+	"""The hidden line naming a finding's exact job, or None for an unsafe name (#11121).
+
+	Job names are workflow-author text: a line break, `<`, `>` or a backtick
+	could end the HTML comment or forge another marker, so such a name (or an
+	empty or over-long one) gets no marker.
+	"""
+	if not isinstance(job, str) or not job or len(job) > BUDGET_JOB_NAME_MAX_CHARS:
+		return None
+	if any(ch in job for ch in ("\r", "\n", "<", ">", "`")):
+		return None
+	return f"<!-- ai:ci-budget:job:v1 job={job} -->"
+
+
+def _closed_issue_job(body: Any) -> str | None:
+	"""The job a ci-budget issue body names: its job marker, else its legacy text, else None."""
+	if not isinstance(body, str):
+		return None
+	match = _BUDGET_JOB_MARKER_RE.search(body) or _BUDGET_LEGACY_JOB_RE.search(body)
+	return match.group(1) if match else None
 
 
 def workflow_size_findings(workflows_dir: Path, warn_bytes: int) -> list[dict[str, Any]]:
@@ -281,6 +328,15 @@ def job_duration_findings(jobs: list[dict[str, Any]], timeouts: dict[str, int], 
 def _escape_command_data(text: str) -> str:
 	"""Escape workflow-command data so API text cannot end a `::` command line."""
 	return text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
+def _escape_log_quoted_value(text: str) -> str:
+	"""Escape a value logged inside `key="..."` so a `"` cannot end the field (#11144).
+
+	`%` is encoded first (by `_escape_command_data`), so a literal `%22` in the
+	value becomes `%2522` and the encoding stays reversible.
+	"""
+	return _escape_command_data(text).replace('"', "%22")
 
 
 def _md_table_cell(text: Any) -> str:
@@ -566,8 +622,18 @@ def issue_body(finding: dict[str, Any], run_url: str) -> str:
 		ci_figures = _planning_figures_text(finding, run_url)
 		if ci_figures:
 			task += "\n\n" + ci_figures
+	# A matrix leg's exact job, on its own line after the unchanged v1 marker,
+	# so the re-file cooldown can tell legs apart (#11121). Jobs without a
+	# matrix leg (`job` equal to its base name) keep their body byte for byte;
+	# their job is read from the "CI job `<job>`" text.
+	job_line = ""
+	if finding["kind"] == "job_duration" and isinstance(finding.get("job"), str) and " (" in finding["job"]:
+		leg_marker = budget_job_marker(finding["job"])
+		if leg_marker:
+			job_line = leg_marker + "\n"
 	return (
 		f"{marker(finding['kind'], finding['subject'])}\n"
+		f"{job_line}"
 		"Opened automatically by the `budget-watch` job in `.github/workflows/ci.yml` "
 		f"(`scripts/ci_budget_watch.py`) on {run_url}.\n\n{task}\n"
 	)
@@ -591,6 +657,57 @@ def recently_closed_issue(closed_issues: list[Any], finding: dict[str, Any], *, 
 			continue
 		when = when if when.tzinfo else when.replace(tzinfo=timezone.utc)
 		if (now - when).total_seconds() <= cooldown_days * 86400 and (newest is None or when > newest[0]):
+			newest = (when, number)
+	return newest[1] if newest else None
+
+
+def cooldown_other_leg(closed_issues: list[Any], finding: dict[str, Any], *, cooldown_days: int, now: datetime) -> int | None:
+	"""Newest in-cooldown closed issue when all of them name another job, else None (#11121).
+
+	Same filters and window as `recently_closed_issue`. Returns a number only
+	when the finding has a job, every in-window issue for its marker names a
+	readable job, and none of them is the finding's job; any other case keeps
+	the cooldown (None).
+	"""
+	job = finding.get("job")
+	if cooldown_days <= 0 or not isinstance(job, str) or not job:
+		return None
+	wanted = marker(finding["kind"], finding["subject"])
+	newest: tuple[datetime, int] | None = None
+	for issue in closed_issues:
+		if not isinstance(issue, dict) or issue.get("pull_request") is not None or wanted not in str(issue.get("body") or ""):
+			continue
+		closed_at, number = issue.get("closed_at"), issue.get("number")
+		if not isinstance(closed_at, str) or not isinstance(number, int):
+			continue
+		try:
+			when = datetime.fromisoformat(closed_at.replace("Z", "+00:00"))
+		except ValueError:
+			continue
+		when = when if when.tzinfo else when.replace(tzinfo=timezone.utc)
+		if (now - when).total_seconds() > cooldown_days * 86400:
+			continue
+		# Read from this finding's own marker on, so a marker pair for another
+		# finding quoted earlier in an edited body cannot decide the leg. The
+		# job marker counts only directly after that marker (`.match` on the
+		# tail), so a pair quoted later cannot override the legacy text. An
+		# ambiguous edited body keeps the cooldown: one that repeats this
+		# finding's marker, does not start with it (`issue_body` always writes
+		# it as the first line, so a marker quoted later is not the issue's
+		# own), or whose legacy text names more than one job.
+		closed_body = str(issue.get("body") or "")
+		if closed_body.count(wanted) != 1 or not closed_body.startswith(wanted):
+			return None
+		closed_tail = closed_body[closed_body.find(wanted):]
+		tail_match = _BUDGET_JOB_MARKER_RE.match(closed_tail)
+		if tail_match:
+			closed_job = tail_match.group(1)
+		else:
+			legacy_jobs = {legacy.group(1) for legacy in _BUDGET_LEGACY_JOB_RE.finditer(closed_tail)}
+			closed_job = legacy_jobs.pop() if len(legacy_jobs) == 1 else None
+		if closed_job is None or closed_job == job:
+			return None
+		if newest is None or when > newest[0]:
 			newest = (when, number)
 	return newest[1] if newest else None
 
@@ -918,7 +1035,7 @@ def main(argv: list[str] | None = None) -> int:
 		try:
 			jobs = _gh([f"repos/{args.repo}/actions/runs/{args.run_id}/jobs?per_page=100"]).get("jobs", [])
 		except Exception as exc:  # noqa: BLE001 - fail-open by contract
-			print(f"::warning::ci_budget_watch: could not read this run's jobs ({exc}); job durations not checked.")
+			print(f"::warning::ci_budget_watch: could not read this run's jobs ({_escape_command_data(str(exc))}); job durations not checked.")
 		if jobs is not None:
 			# Separate from the jobs read so a missing PyYAML or a malformed
 			# ci.yml is not reported as an API failure.
@@ -929,7 +1046,7 @@ def main(argv: list[str] | None = None) -> int:
 				_attach_planning_figures(ci_duration_findings, jobs, ci_job_timeouts)
 				findings += ci_duration_findings
 			except Exception as exc:  # noqa: BLE001 - fail-open by contract
-				print(f"::warning::ci_budget_watch: could not read job timeouts from ci.yml ({exc}); job durations not checked.")
+				print(f"::warning::ci_budget_watch: could not read job timeouts from ci.yml ({_escape_command_data(str(exc))}); job durations not checked.")
 	if args.repo:
 		# Independent of --run-id: the latest completed release-gate run.
 		findings += gate_job_findings(args.repo, root, ratio)
@@ -946,7 +1063,7 @@ def main(argv: list[str] | None = None) -> int:
 	try:
 		open_issues = _gh([f"repos/{args.repo}/issues?state=open&labels={LABEL}&per_page=100"]) or []
 	except Exception as exc:  # noqa: BLE001
-		print(f"::warning::ci_budget_watch: could not list open {LABEL} issues ({exc}); not opening any.")
+		print(f"::warning::ci_budget_watch: could not list open {LABEL} issues ({_escape_command_data(str(exc))}); not opening any.")
 		return 0
 	existing = "\n".join(str(issue.get("body") or "") for issue in open_issues)
 	if any(marker(f["kind"], f["subject"]) not in existing for f in findings):
@@ -958,12 +1075,12 @@ def main(argv: list[str] | None = None) -> int:
 			print(f"CI_BUDGET_LABEL name={LABEL} action=created")
 		except Exception as exc:  # noqa: BLE001 - fail-open; 422 means it exists
 			if "already_exists" not in str(exc) and "422" not in str(exc):
-				print(f"::warning::ci_budget_watch: could not ensure the {LABEL} label ({exc}).")
+				print(f"::warning::ci_budget_watch: could not ensure the {LABEL} label ({_escape_command_data(str(exc))}).")
 	# Read at most once, and only when a finding has no open issue.
 	closed_issues: list[Any] | None = None
 	for f in findings:
 		if marker(f["kind"], f["subject"]) in existing:
-			print(f"CI_BUDGET_ISSUE kind={f['kind']} subject={f['subject']} action=exists")
+			print(f"CI_BUDGET_ISSUE kind={f['kind']} subject={_escape_command_data(str(f['subject']))} action=exists")
 			continue
 		# Workflow-size findings skip the cooldown: urgent_ratio * 480,000 is
 		# above the 430,000-byte test ceiling, so holding one back would let
@@ -973,12 +1090,19 @@ def main(argv: list[str] | None = None) -> int:
 				try:
 					closed_issues = _gh([f"repos/{args.repo}/issues?state=closed&labels={LABEL}&sort=updated&direction=desc&per_page=50"]) or []
 				except Exception as exc:  # noqa: BLE001 - fail-open: open the issue as before
-					print(f"::warning::ci_budget_watch: could not list closed {LABEL} issues ({exc}); re-file cooldown not applied.")
+					print(f"::warning::ci_budget_watch: could not list closed {LABEL} issues ({_escape_command_data(str(exc))}); re-file cooldown not applied.")
 					closed_issues = []
-			recent = recently_closed_issue(closed_issues if isinstance(closed_issues, list) else [], f, cooldown_days=cooldown_days, now=datetime.now(timezone.utc))
+			cooldown_now = datetime.now(timezone.utc)
+			cooldown_closed = closed_issues if isinstance(closed_issues, list) else []
+			recent = recently_closed_issue(cooldown_closed, f, cooldown_days=cooldown_days, now=cooldown_now)
 			if recent is not None:
-				print(f"CI_BUDGET_ISSUE kind={f['kind']} subject={f['subject']} action=cooldown closed_issue={recent} cooldown_days={cooldown_days} urgent_ratio={urgent_ratio}")
-				continue
+				# A closed issue for another matrix leg of the same job does not
+				# hold this leg back (#11121).
+				other_leg_issue = cooldown_other_leg(cooldown_closed, f, cooldown_days=cooldown_days, now=cooldown_now)
+				if other_leg_issue is None:
+					print(f"CI_BUDGET_ISSUE kind={f['kind']} subject={_escape_command_data(str(f['subject']))} action=cooldown closed_issue={recent} cooldown_days={cooldown_days} urgent_ratio={urgent_ratio}")
+					continue
+				print(f"CI_BUDGET_ISSUE kind={f['kind']} subject={_escape_command_data(str(f['subject']))} action=cooldown_bypass reason=other_leg closed_issue={other_leg_issue} job=\"{_escape_log_quoted_value(str(f.get('job')))}\"")
 		try:
 			# GitHub starts no workflow for an issue opened with the job token,
 			# so the create uses CI_BUDGET_ISSUE_TOKEN (a user PAT) when set,
@@ -988,12 +1112,12 @@ def main(argv: list[str] | None = None) -> int:
 				data={"title": issue_title(f), "body": issue_body(f, run_url), "labels": [LABEL]},
 				token=os.environ.get("CI_BUDGET_ISSUE_TOKEN", ""),
 			)
-			print(f"CI_BUDGET_ISSUE kind={f['kind']} subject={f['subject']} action=opened number={created.get('number')}")
+			print(f"CI_BUDGET_ISSUE kind={f['kind']} subject={_escape_command_data(str(f['subject']))} action=opened number={created.get('number')}")
 			# Matrix jobs share a base-name subject, so later findings with the
 			# same marker in this run must see the issue just opened.
 			existing += "\n" + marker(f["kind"], f["subject"])
 		except Exception as exc:  # noqa: BLE001
-			print(f"::warning::ci_budget_watch: could not open the {f['kind']} issue for {f['subject']} ({exc}).")
+			print(f"::warning::ci_budget_watch: could not open the {f['kind']} issue for {_escape_command_data(str(f['subject']))} ({_escape_command_data(str(exc))}).")
 	return 0
 
 
