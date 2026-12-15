@@ -45,6 +45,8 @@ env:
   # `core` install profile, which has no orchestrate-poll wrapper to resume
   # waiting work; repo variable CLAUDE_POOL_CAPACITY_WAIT_ENABLED=false rolls back.
   CLAUDE_POOL_CAPACITY_WAIT_ENABLED: ${{ vars.CLAUDE_POOL_CAPACITY_WAIT_ENABLED || (vars.WORKFLOW_PROFILE == 'core' && 'false') || 'true' }}
+  # Agent web fetch (Refs #10805, P2): WebFetch through the host web-broker for non-security Claude roles; false turns it off.
+  WEB_EGRESS_FETCH_ENABLED: ${{ vars.WEB_EGRESS_FETCH_ENABLED || 'true' }}
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
   # Signed job-token comments (run-volume plan item 15, D16; see
   # scripts/comment_signature.py). The opt-in secret and the job token sit
@@ -618,6 +620,21 @@ jobs:
             fi
             if [ ! -f "${src}" ]; then
               echo "::notice::Optional render_prompt.py backend unavailable on ${SCRIPT_REF}; render_prompt.sh shim (if present) resolves it elsewhere or the bundled bash renderer is used."
+              continue
+            fi
+            install -m 0755 "${src}" "scripts/${f}"
+            _fetched_scripts+=("${f}")
+          done
+
+          # Agent web egress list helper (Refs #10805, plan P1): optional, so a
+          # support ref without it never fails this step; no launcher uses it yet.
+          for f in web_egress_config.py; do
+            src=".codex-workflow-src/scripts/${f}"
+            if [ ! -f "${src}" ] && [ -f ".codex-workflow-src-main/scripts/${f}" ]; then
+              src=".codex-workflow-src-main/scripts/${f}"
+            fi
+            if [ ! -f "${src}" ]; then
+              echo "::notice::Optional web egress helper ${f} unavailable on ${SCRIPT_REF}; agent web egress stays off."
               continue
             fi
             install -m 0755 "${src}" "scripts/${f}"
@@ -1820,3 +1837,7 @@ jobs:
           else
             echo "::warning::AI_ENGINE_FALLBACK_REPORT skip reason=support_missing"
           fi
+      - name: Upload web egress records
+        if: always() && steps.check_orchestrator.outputs.respond == 'true'
+        continue-on-error: true
+        uses: ./.codex-workflow-src/.github/actions/upload-web-egress-records

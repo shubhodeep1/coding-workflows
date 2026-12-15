@@ -20580,6 +20580,12 @@ def test_validation_harness_judge_hold_request_runs_before_tick_check():
 	assert ".[-50:]" in body
 
 
+# Issue #11278: the poller accepts the "fixable issues" comment only from its
+# own login (the mocked authenticated user in the harness).
+_VALIDATION_FIX_TRUSTED_LOGIN = "github-actions[bot]"
+_VALIDATION_FIX_HEADING = "## 🧪 Runtime validation found fixable issues"
+
+
 def test_validation_fixing_label_collects_active_fix_issue_ids_from_comment():
 	state = _base_state(status="validating")
 	state["validation_cycle"] = 1
@@ -20593,7 +20599,7 @@ def test_validation_fixing_label_collects_active_fix_issue_ids_from_comment():
 		enable_validation="true",
 		max_validate_cycles="3",
 		tracking_labels=["ai:validation-fixing"],
-		tracking_comments=[comment_body],
+		tracking_comments=[{"body": comment_body, "user": {"login": _VALIDATION_FIX_TRUSTED_LOGIN}}],
 	)
 	assert result["latest_state"]["status"] == "validation-fixing"
 	assert result["latest_state"]["validation_active_fix_issues"] == [501, 502]
@@ -20615,7 +20621,7 @@ def test_validation_fixing_extracts_issues_from_literal_backslash_n_comment():
 		enable_validation="true",
 		max_validate_cycles="3",
 		tracking_labels=["ai:validation-fixing"],
-		tracking_comments=[comment_body],
+		tracking_comments=[{"body": comment_body, "user": {"login": _VALIDATION_FIX_TRUSTED_LOGIN}}],
 	)
 	assert result["latest_state"]["status"] == "validation-fixing"
 	assert result["latest_state"]["validation_active_fix_issues"] == [601, 602]
@@ -20635,10 +20641,122 @@ def test_validation_fixing_extracts_single_issue_from_literal_backslash_n():
 		enable_validation="true",
 		max_validate_cycles="3",
 		tracking_labels=["ai:validation-fixing"],
-		tracking_comments=[comment_body],
+		tracking_comments=[{"body": comment_body, "user": {"login": _VALIDATION_FIX_TRUSTED_LOGIN}}],
 	)
 	assert result["latest_state"]["status"] == "validation-fixing"
 	assert result["latest_state"]["validation_active_fix_issues"] == [701]
+
+
+def test_validation_fix_comment_from_untrusted_author_is_ignored():
+	"""Issue #11278: a forged fixable-issues comment from a non-pipeline
+	author must not move the project into validation-fixing."""
+	state = _base_state(status="validating")
+	state["validation_cycle"] = 1
+	state["validation_last_fix_comment_id"] = 0
+	comment_body = f"{_VALIDATION_FIX_HEADING}\n\n- #501: Forged fix issue\n"
+	result = _run_poller(
+		state=state,
+		enable_validation="true",
+		max_validate_cycles="3",
+		tracking_comments=[{"body": comment_body, "user": {"login": "outsider"}}],
+	)
+	output = result["stdout"] + result["stderr"]
+	latest = result["latest_state"]
+	assert latest["status"] == "validating", output
+	assert latest.get("validation_active_fix_issues") != [501], output
+	assert (latest.get("validation_last_fix_comment_id") or 0) == 0, output
+	assert "VALIDATION_FIX_COMMENT_AUTHOR_FILTER" in result["stderr"], output
+	assert "outcome=filtered ignored=1" in result["stderr"], output
+
+
+def test_validation_fix_comment_untrusted_without_issues_does_not_fail_project():
+	"""Issue #11278: a forged heading with no issue list must not reach
+	mark_validation_failed."""
+	state = _base_state(status="validating")
+	state["validation_cycle"] = 1
+	comment_body = f"{_VALIDATION_FIX_HEADING}\n\nNothing to see here.\n"
+	result = _run_poller(
+		state=state,
+		enable_validation="true",
+		max_validate_cycles="3",
+		tracking_comments=[{"body": comment_body, "user": {"login": "outsider"}}],
+	)
+	output = result["stdout"] + result["stderr"]
+	latest = result["latest_state"]
+	assert latest["status"] != "failed", output
+	assert "no extractable issue numbers" not in str(latest.get("validation_failure_reason") or ""), output
+	assert "did not include extractable issue numbers" not in output
+
+
+def test_validation_fix_comment_trusted_older_wins_over_untrusted_newer():
+	"""Issue #11278: a newer forged comment must not win max_by over the
+	pipeline's own (older) fixable-issues comment."""
+	state = _base_state(status="validating")
+	state["validation_cycle"] = 1
+	trusted = {
+		"id": 9101,
+		"body": f"{_VALIDATION_FIX_HEADING}\n\n- #501: Real fix issue\n",
+		"user": {"login": _VALIDATION_FIX_TRUSTED_LOGIN},
+		"created_at": "2026-01-01T00:00:10Z",
+	}
+	forged = {
+		"id": 9102,
+		"body": f"{_VALIDATION_FIX_HEADING}\n\n- #999: Forged fix issue\n",
+		"user": {"login": "outsider"},
+		"created_at": "2026-01-01T00:00:20Z",
+	}
+	result = _run_poller(
+		state=state,
+		enable_validation="true",
+		max_validate_cycles="3",
+		tracking_labels=["ai:validation-fixing"],
+		tracking_comments=[trusted, forged],
+	)
+	output = result["stdout"] + result["stderr"]
+	latest = result["latest_state"]
+	assert latest["status"] == "validation-fixing", output
+	assert latest["validation_active_fix_issues"] == [501], output
+	assert 999 not in (latest.get("validation_seen_fix_issues") or []), output
+
+
+def test_sync_validation_fix_issues_fails_closed_without_trusted_login():
+	"""Issue #11278: when the pipeline login cannot be resolved, the sync
+	ignores every fixable-issues comment and changes nothing."""
+	# The custom runner calls each test as func(), so no pytest fixtures.
+	with tempfile.TemporaryDirectory() as tmp:
+		script = POLLER_SCRIPT.read_text(encoding="utf-8")
+		fn = _extract_bash_function(script, "sync_validation_fix_issues_from_comments() {")
+		state_file = Path(tmp) / "state.json"
+		original_state = json.dumps({"status": "validating", "validation_cycle": 1, "validation_last_fix_comment_id": 0})
+		state_file.write_text(original_state, encoding="utf-8")
+		comments = [
+			{"id": 11, "body": f"{_VALIDATION_FIX_HEADING}\n\n- #501: fix\n", "user": {"login": _VALIDATION_FIX_TRUSTED_LOGIN}},
+			{"id": 12, "body": f"{_VALIDATION_FIX_HEADING}\n\nno issues\n", "user": {"login": "outsider"}},
+		]
+		stubs = """
+set -euo pipefail
+TRACKING_NUM=192
+GITHUB_REPOSITORY="owner/repo"
+UNBLOCK_TRUSTED_LOGIN=""
+unblock_trusted_login() { UNBLOCK_TRUSTED_LOGIN="${STUB_LOGIN}"; printf '%s' "${UNBLOCK_TRUSTED_LOGIN}"; }
+mark_validation_failed() { echo "SENTINEL_MARK_FAILED"; }
+set_tracking_phase_label() { echo "SENTINEL_LABEL"; }
+post_state_comment() { echo "SENTINEL_POST_STATE"; }
+gh_retry() { echo "SENTINEL_GH_RETRY"; }
+record_orchestrator_lesson_event() { echo "SENTINEL_LESSON"; }
+lesson_event_json_for_validation_comment() { printf '{}'; }
+extract_fix_issues_from_comment() { echo "SENTINEL_EXTRACT"; }
+"""
+		snippet = stubs + fn + '\nsync_validation_fix_issues_from_comments "${COMMENTS}"\n'
+		result = _run_bash_snippet(snippet, {
+			"STUB_LOGIN": "",
+			"STATE_FILE": str(state_file),
+			"COMMENTS": json.dumps(comments),
+		})
+		assert result.returncode == 0, result.stderr
+		assert "SENTINEL" not in result.stdout, result.stdout
+		assert "VALIDATION_FIX_COMMENT_AUTHOR_FILTER tracking_issue=192 outcome=identity_unavailable" in result.stderr, result.stderr
+		assert state_file.read_text(encoding="utf-8") == original_state
 
 
 def test_invalid_max_validate_cycles_defaults_to_three():
@@ -24803,6 +24921,174 @@ def test_judge_resume_unknown_flags_preserve_counters():
 	assert "judge_stall_cycles: preserved (5); recovery_count: preserved (4)" in result["stdout"]
 
 
+
+# ---------------------------------------------------------------------------
+# Issue #10912 (project #10453): /judge_resume --reset-recovery / --force also
+# reset the integration resolver's lifetime dispatch cap when the project
+# failed on it, behind the JUDGE_RESUME_INTEGRATION_CAP_RESET_ENABLED off
+# switch. CI calls every test as func(), so cases loop inside the tests.
+# ---------------------------------------------------------------------------
+_JR_CAP_RESET_TEXT = "integration_conflict_total_dispatches: reset (10 -> 0)"
+
+
+def _judge_resume_cap_state(last_error: str = "lifetime dispatch cap (10) reached") -> dict:
+	state = _base_state(status="failed")
+	state.update(
+		judge_stall_cycles=4,
+		recovery_count=2,
+		integration_sync_status="failed",
+		integration_sync_last_error=last_error,
+		integration_conflict_total_dispatches=10,
+		integration_conflict_unresolved_ticks=3,
+		integration_conflict_dispatch_count=4,
+		integration_conflict_dispatch_ts=1796700000,
+	)
+	return state
+
+
+def _judge_resume_state_after_resume(result: dict) -> dict:
+	# The first state the resume posted (the seeded state is still "failed");
+	# later processing in the same tick may move the integration fields.
+	tracking_comments = result["issues"]["192"]["comments"]
+	for raw in _extract_state_payloads(tracking_comments):
+		try:
+			payload = json.loads(raw)
+		except json.JSONDecodeError:
+			continue
+		if payload.get("status") == "in_progress":
+			return payload
+	raise AssertionError("no state comment posted by /judge_resume")
+
+
+def _run_judge_resume_cap(command: str, env_overrides: dict | None = None, last_error: str | None = None) -> dict:
+	state = _judge_resume_cap_state() if last_error is None else _judge_resume_cap_state(last_error)
+	return _run_poller(
+		state=state,
+		enable_validation="false",
+		max_validate_cycles="3",
+		issue_labels={10: ["ai:implementing"]},
+		tracking_comments=[command],
+		env_overrides=env_overrides,
+	)
+
+
+def _assert_judge_resume_cap_reset(result: dict, case_id: str) -> None:
+	resumed = _judge_resume_state_after_resume(result)
+	assert resumed["integration_conflict_total_dispatches"] == 0, case_id
+	assert resumed["integration_conflict_unresolved_ticks"] == 0, case_id
+	assert resumed["integration_sync_status"] == "conflict", case_id
+	# The #11212 helper is the single reset owner: it clears the capped
+	# episode's cooldown clock and backoff multiplier and records the round.
+	assert resumed["integration_conflict_dispatch_ts"] == 0, case_id
+	assert resumed["integration_conflict_dispatch_count"] == 0, case_id
+	assert resumed["integration_sync_counter_reset_round"].startswith("c"), case_id
+	assert resumed["recovery_count"] == 0, case_id
+	# The cap and its record are left alone; the cap still applies.
+	assert resumed["integration_sync_last_error"] == "lifetime dispatch cap (10) reached", case_id
+	assert "INTEGRATION_SYNC_COUNTER_RESET project=192 round=c" in result["stdout"], case_id
+	assert "outcome=reset previous_total=10" in result["stdout"], case_id
+	assert "JUDGE_RESUME_INTEGRATION_CAP_RESET tracking_issue=192 previous_total=10 outcome=reset" in result["stdout"], case_id
+	tracking_bodies = [c.get("body", "") for c in result["issues"]["192"]["comments"]]
+	assert any(
+		"Counter handling: " in body and _JR_CAP_RESET_TEXT in body for body in tracking_bodies
+	), case_id
+
+
+def _assert_judge_resume_cap_kept(result: dict, case_id: str) -> dict:
+	resumed = _judge_resume_state_after_resume(result)
+	assert resumed["integration_conflict_total_dispatches"] == 10, case_id
+	assert resumed["integration_conflict_unresolved_ticks"] == 3, case_id
+	assert resumed["integration_sync_status"] == "failed", case_id
+	assert resumed["integration_conflict_dispatch_ts"] == 1796700000, case_id
+	assert "integration_conflict_total_dispatches: reset" not in result["stdout"], case_id
+	tracking_bodies = [c.get("body", "") for c in result["issues"]["192"]["comments"]]
+	assert not any("integration_conflict_total_dispatches: reset" in body for body in tracking_bodies), case_id
+	return resumed
+
+
+def test_judge_resume_reset_recovery_clears_integration_lifetime_cap():
+	for case_id, env_overrides in (
+		("unset", None),
+		("empty", {"JUDGE_RESUME_INTEGRATION_CAP_RESET_ENABLED": ""}),
+		("upper_true", {"JUDGE_RESUME_INTEGRATION_CAP_RESET_ENABLED": "TRUE"}),
+	):
+		result = _run_judge_resume_cap("/judge_resume --reset-recovery", env_overrides)
+		_assert_judge_resume_cap_reset(result, case_id)
+		resumed = _judge_resume_state_after_resume(result)
+		assert resumed["judge_stall_cycles"] == 4, case_id
+
+
+def test_judge_resume_force_clears_integration_lifetime_cap():
+	result = _run_judge_resume_cap("/judge_resume --force")
+	_assert_judge_resume_cap_reset(result, "force")
+	assert _judge_resume_state_after_resume(result)["judge_stall_cycles"] == 0
+
+
+def test_judge_resume_integration_cap_reset_disabled_keeps_status():
+	# The switch turns off only the #10912 status flip. Main's round-guarded
+	# #11212 helper still resets the counters, as it did before this change.
+	invalid_values = ("bogus", "tr ue", "   ")
+	for value in ("false", "FALSE") + invalid_values:
+		result = _run_judge_resume_cap(
+			"/judge_resume --reset-recovery",
+			{"JUDGE_RESUME_INTEGRATION_CAP_RESET_ENABLED": value},
+		)
+		resumed = _judge_resume_state_after_resume(result)
+		assert resumed["integration_conflict_total_dispatches"] == 0, value
+		assert resumed["integration_sync_status"] == "failed", value
+		assert "INTEGRATION_SYNC_COUNTER_RESET project=192 round=c" in result["stdout"], value
+		assert "JUDGE_RESUME_INTEGRATION_CAP_RESET tracking_issue=192 previous_total=10 outcome=reset" not in result["stdout"], value
+		# Existing --reset-recovery behaviour is unchanged.
+		assert resumed["recovery_count"] == 0, value
+		assert "recovery_count: reset (2 -> 0)" in result["stdout"], value
+		assert "JUDGE_RESUME_INTEGRATION_CAP_RESET tracking_issue=192 previous_total=10 outcome=disabled" in result["stdout"], value
+		warning = f"::warning::JUDGE_RESUME_INTEGRATION_CAP_RESET_ENABLED='{value}' is not true or false; treating it as off."
+		combined_log = result["stdout"] + result["stderr"]
+		if value in invalid_values:
+			assert warning in combined_log, value
+		else:
+			assert "::warning::JUDGE_RESUME_INTEGRATION_CAP_RESET_ENABLED" not in combined_log, value
+
+
+def test_judge_resume_without_reset_flag_keeps_integration_cap():
+	for command in ("/judge_resume", "/judge_resume --reset-stall"):
+		result = _run_judge_resume_cap(command)
+		_assert_judge_resume_cap_kept(result, command)
+		assert "JUDGE_RESUME_INTEGRATION_CAP_RESET " not in result["stdout"], command
+	# A failure that is not the lifetime cap gets no #10912 handling: no status
+	# change and no JUDGE_RESUME_INTEGRATION_CAP_RESET line. Its counter is left
+	# to main's round-guarded #11212 helper, as before this change.
+	result = _run_judge_resume_cap(
+		"/judge_resume --reset-recovery", last_error="judge escalation failed: no verdict",
+	)
+	resumed = _judge_resume_state_after_resume(result)
+	assert resumed["recovery_count"] == 0
+	assert resumed["integration_sync_status"] == "failed"
+	assert "JUDGE_RESUME_INTEGRATION_CAP_RESET " not in result["stdout"]
+	assert "INTEGRATION_SYNC_COUNTER_RESET project=192 " in result["stdout"]
+
+
+def test_judge_resume_integration_cap_reset_switch_wired():
+	poller = POLLER_SCRIPT.read_text(encoding="utf-8")
+	assert 'JUDGE_RESUME_INTEGRATION_CAP_RESET_ENABLED="${JUDGE_RESUME_INTEGRATION_CAP_RESET_ENABLED:-true}"' in poller
+	assert "_judge_resume_integration_cap_reset_enabled() {" in poller
+	assert 'startswith("lifetime dispatch cap (")' in poller
+	# A failed local state write ends the tick with the project still failed:
+	# no state comment, no in_progress fall-through (only the success branch).
+	handler = poller.split('if [ "${JUDGE_RESUME_STATE_WRITE_OK}" != "true" ]; then', 1)[1]
+	failed_branch, success_branch = handler.split("\n      else\n", 1)
+	assert "continue" in failed_branch and "post_state_comment" not in failed_branch
+	assert "PROJECT_STATUS=" not in failed_branch
+	assert 'PROJECT_STATUS="in_progress"\n      fi\n    fi\n  fi\n' in success_branch
+	workflow = (REPO_ROOT / ".github" / "workflows" / "orchestrate_poll.yml").read_text(encoding="utf-8")
+	line = "JUDGE_RESUME_INTEGRATION_CAP_RESET_ENABLED: ${{ vars.JUDGE_RESUME_INTEGRATION_CAP_RESET_ENABLED || 'true' }}"
+	park_line = "INTEGRATION_CONFLICT_PARK_ENABLED: ${{ vars.INTEGRATION_CONFLICT_PARK_ENABLED || 'true' }}"
+	assert workflow.count(line) == workflow.count(park_line) == 2
+	# Each switch line sits in the same env block as the park switch.
+	for block in workflow.split(park_line)[1:]:
+		assert line in block.split("run:", 1)[0]
+
+
 def test_judge_resume_ignored_for_validation_failed_project():
 	state = _base_state(status="failed")
 	state["judge_stall_cycles"] = 10
@@ -24820,6 +25106,276 @@ def test_judge_resume_ignored_for_validation_failed_project():
 	assert ls["judge_stall_cycles"] == 10
 	assert ls["recovery_count"] == 3
 	assert ls["validation_recovery_count"] == 2
+
+
+# ---------------------------------------------------------------------------
+# Issue #11212 (AUD-004, refs #11209): /judge_resume --reset-recovery also
+# resets the integration-sync lifetime counter, at most once per unblock round.
+# ---------------------------------------------------------------------------
+
+_JRISC_PIPELINE_LOGIN = "github-actions[bot]"
+
+
+def _jrisc_round_marker(round_num: int, *, login: str = _JRISC_PIPELINE_LOGIN, item: int = 192) -> dict:
+	return {
+		"body": (
+			"## Unblock judge verdict\n\nRetry with a fresh budget.\n\n"
+			f"<!-- ai:unblock:v1 item={item} stop=failed fingerprint=0123456789ab verdict=retry_budget round={round_num} -->"
+		),
+		"user": {"login": login},
+		**({} if login == _JRISC_PIPELINE_LOGIN else {"author_association": "NONE"}),
+	}
+
+
+def _jrisc_pipeline_resume(flags: str = "--reset-recovery") -> dict:
+	return {"body": f"/judge_resume {flags}".strip(), "user": {"login": _JRISC_PIPELINE_LOGIN}}
+
+
+def _run_jrisc_tick(state: dict, tracking_comments: list) -> dict:
+	return _run_poller(
+		state=state, enable_validation="false", max_validate_cycles="3",
+		issue_labels={10: ["ai:implementing"]}, existing_branches=["main", "orchestrator/project-192"],
+		merge_conflict_on_sync=True, mock_local_integration_content_conflict=True, prs=_INTEGRATION_CAP_PRS,
+		codex_json={"action": "redispatch_resolver", "diagnosis": "d", "resolution_guidance": "g"},
+		tracking_comments=tracking_comments,
+	)
+
+
+def test_judge_resume_reset_recovery_resets_capped_integration_counter():
+	state = _integration_failed_state(recovery_count=2)
+	result = _run_jrisc_tick(state, [_jrisc_round_marker(1), _jrisc_pipeline_resume()])
+	output = result["stdout"] + result["stderr"]
+	latest = result["latest_state"]
+	assert "INTEGRATION_SYNC_COUNTER_RESET project=192 round=r1 outcome=reset previous_total=10" in output, output[-3000:]
+	assert "recovery_count: reset (2 -> 0)" in output
+	assert latest["recovery_count"] == 0
+	assert latest["integration_sync_counter_reset_round"] == "r1"
+	assert latest["status"] != "failed", output[-3000:]
+	assert latest["integration_conflict_total_dispatches"] in (0, 1)
+	assert "lifetime dispatch cap (10) reached" not in output
+	tracking_bodies = [c.get("body", "") for c in result["issues"]["192"]["comments"]]
+	assert any("integration_conflict_total_dispatches: reset (10 -> 0)" in body for body in tracking_bodies)
+	# The resolver may be dispatched on the resume tick or on the next one;
+	# either way the lifetime cap does not fire again.
+	if latest["integration_conflict_total_dispatches"] == 0:
+		follow_up = _run_jrisc_tick(latest, [])
+		follow_output = follow_up["stdout"] + follow_up["stderr"]
+		latest = follow_up["latest_state"]
+		assert "lifetime dispatch cap (10) reached" not in follow_output, follow_output[-3000:]
+	assert latest["status"] != "failed"
+	assert latest["integration_conflict_total_dispatches"] == 1
+	assert latest["integration_sync_status"] != "failed"
+
+	# A human OWNER resume is its own round, keyed by its comment id.
+	human = _run_jrisc_tick(_integration_failed_state(), ["/judge_resume --reset-recovery"])
+	human_output = human["stdout"] + human["stderr"]
+	assert "INTEGRATION_SYNC_COUNTER_RESET project=192 round=c2 outcome=reset previous_total=10" in human_output, human_output[-3000:]
+	assert human["latest_state"]["integration_sync_counter_reset_round"] == "c2"
+
+	# Plain /judge_resume keeps the counter and logs no reset line.
+	plain = _run_jrisc_tick(_integration_failed_state(), [_jrisc_round_marker(1), _jrisc_pipeline_resume("")])
+	plain_output = plain["stdout"] + plain["stderr"]
+	assert "INTEGRATION_SYNC_COUNTER_RESET" not in plain_output
+	assert plain["latest_state"]["integration_conflict_total_dispatches"] == 10
+	assert "integration_sync_counter_reset_round" not in plain["latest_state"]
+
+
+def test_judge_resume_reset_recovery_refuses_second_counter_reset_same_round():
+	# Seed a different last error so the cap assertion below can only pass when
+	# the lifetime cap actually fires again after the refused reset.
+	state = _integration_failed_state(
+		recovery_count=2, integration_sync_counter_reset_round="r1", integration_sync_last_error="seeded prior error",
+	)
+	result = _run_jrisc_tick(state, [_jrisc_round_marker(1), _jrisc_pipeline_resume()])
+	output = result["stdout"] + result["stderr"]
+	latest = result["latest_state"]
+	assert "INTEGRATION_SYNC_COUNTER_RESET project=192 round=r1 outcome=refused_same_round previous_total=10" in output, output[-3000:]
+	# recovery_count is still reset; the integration counter is not lowered,
+	# so the lifetime cap ends the project again.
+	assert latest["recovery_count"] == 0
+	assert latest["integration_conflict_total_dispatches"] == 10
+	assert latest["integration_sync_counter_reset_round"] == "r1"
+	if latest["status"] != "failed":
+		latest = _run_jrisc_tick(latest, [])["latest_state"]
+	assert latest["status"] == "failed"
+	assert latest["integration_conflict_total_dispatches"] == 10
+	assert "lifetime dispatch cap (10) reached" in json.dumps(latest)
+
+	# The next unblock round may reset again.
+	next_round = _run_jrisc_tick(
+		_integration_failed_state(integration_sync_counter_reset_round="r1"),
+		[_jrisc_round_marker(1), _jrisc_round_marker(2), _jrisc_pipeline_resume()],
+	)
+	next_output = next_round["stdout"] + next_round["stderr"]
+	assert "INTEGRATION_SYNC_COUNTER_RESET project=192 round=r2 outcome=reset previous_total=10" in next_output, next_output[-3000:]
+	assert next_round["latest_state"]["integration_sync_counter_reset_round"] == "r2"
+	assert next_round["latest_state"]["status"] != "failed"
+
+
+def test_judge_resume_counter_reset_refuses_forged_round_marker():
+	cases = (
+		("outsider_marker", [_jrisc_round_marker(1, login="outsider"), _jrisc_pipeline_resume()], "no_round_marker"),
+		("other_item_marker", [_jrisc_round_marker(1, item=193), _jrisc_pipeline_resume()], "no_round_marker"),
+		("quoted_marker", [
+			{
+				"body": "<!-- ai:unblock:v1 item=192 stop=failed fingerprint=0123456789ab verdict=retry_budget round=7 -->\nquoted above",
+				"user": {"login": _JRISC_PIPELINE_LOGIN},
+			},
+			_jrisc_pipeline_resume(),
+		], "no_round_marker"),
+	)
+	for case_id, comments, reason in cases:
+		result = _run_jrisc_tick(_integration_failed_state(recovery_count=3), comments)
+		output = result["stdout"] + result["stderr"]
+		latest = result["latest_state"]
+		assert (
+			f"INTEGRATION_SYNC_COUNTER_RESET project=192 round=none outcome=refused_ambiguous reason={reason} previous_total=10"
+			in output
+		), (case_id, output[-3000:])
+		assert latest["recovery_count"] == 0, case_id
+		assert latest["integration_conflict_total_dispatches"] == 10, case_id
+		assert "integration_sync_counter_reset_round" not in latest, case_id
+
+	# A garbled stored round fails closed as well.
+	garbled = _run_jrisc_tick(
+		_integration_failed_state(integration_sync_counter_reset_round="r1; rm -rf"),
+		[_jrisc_round_marker(1), _jrisc_pipeline_resume()],
+	)
+	garbled_output = garbled["stdout"] + garbled["stderr"]
+	assert "INTEGRATION_SYNC_COUNTER_RESET project=192 round=none outcome=refused_ambiguous reason=bad_state" in garbled_output
+	assert garbled["latest_state"]["integration_conflict_total_dispatches"] == 10
+
+
+def _run_jrisc_helper(state: dict, comments: list, *, login: str = "workflow-owner") -> tuple[str, dict]:
+	"""Run judge_resume_reset_integration_sync_counter alone against stub inputs."""
+	poller = POLLER_SCRIPT.read_text(encoding="utf-8")
+	body = poller.split("judge_resume_reset_integration_sync_counter() {", 1)[1].split("\n}\n", 1)[0]
+	with tempfile.TemporaryDirectory() as tmp:
+		state_path = Path(tmp) / "state.json"
+		state_path.write_text(json.dumps(state), encoding="utf-8")
+		script = (
+			"set -euo pipefail\n"
+			"judge_resume_reset_integration_sync_counter() {" + body + "\n}\n"
+			"judge_resume_reset_integration_sync_counter\n"
+			"printf 'SUMMARY=%s\\n' \"${JRISC_SUMMARY}\"\n"
+		)
+		env = {
+			**os.environ, "STATE_FILE": str(state_path), "COMMENTS": json.dumps(comments),
+			"UNBLOCK_TRUSTED_LOGIN": login, "TRACKING_NUM": "192",
+		}
+		proc = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, timeout=60)
+		assert proc.returncode == 0, proc.stderr
+		return proc.stdout, json.loads(state_path.read_text(encoding="utf-8"))
+
+
+def test_judge_resume_counter_reset_human_on_pipeline_login_falls_back_to_comment_id():
+	# A human OWNER whose personal PAT is the pipeline login resumes by hand with
+	# no unblock round marker on the issue: the reset is keyed by the comment id.
+	resume = {"id": 41, "body": "/judge_resume --reset-recovery", "user": {"login": "workflow-owner", "type": "User"}, "author_association": "OWNER"}
+	out, state = _run_jrisc_helper({"integration_conflict_total_dispatches": 10}, [resume])
+	assert "INTEGRATION_SYNC_COUNTER_RESET project=192 round=c41 outcome=reset previous_total=10" in out, out
+	assert state["integration_conflict_total_dispatches"] == 0
+	assert state["integration_sync_counter_reset_round"] == "c41"
+
+	# With a trusted round marker before it, the round marker still wins.
+	marker = {**_jrisc_round_marker(3, login="workflow-owner"), "id": 40}
+	out, state = _run_jrisc_helper({"integration_conflict_total_dispatches": 10}, [marker, resume])
+	assert "round=r3 outcome=reset" in out, out
+	assert state["integration_sync_counter_reset_round"] == "r3"
+
+	# A bot-typed resume from the pipeline login without a marker still fails closed.
+	bot_resume = {**resume, "user": {"login": "workflow-owner", "type": "Bot"}}
+	out, state = _run_jrisc_helper({"integration_conflict_total_dispatches": 10}, [bot_resume])
+	assert "outcome=refused_ambiguous reason=no_round_marker previous_total=10" in out, out
+	assert "SUMMARY=integration sync counter: refused (ambiguous round; no_round_marker)" in out
+	assert state["integration_conflict_total_dispatches"] == 10
+	assert "integration_sync_counter_reset_round" not in state
+
+	# A human pipeline-login resume whose comment id is not an integer reports bad_comment_id.
+	bad_id_resume = {**resume, "id": "41"}
+	out, state = _run_jrisc_helper({"integration_conflict_total_dispatches": 10}, [bad_id_resume])
+	assert "outcome=refused_ambiguous reason=bad_comment_id previous_total=10" in out, out
+	assert state["integration_conflict_total_dispatches"] == 10
+	assert "integration_sync_counter_reset_round" not in state
+
+
+def _jrisc_resume_comment(result: dict) -> str:
+	bodies = [c.get("body", "") for c in result["issues"]["192"]["comments"]]
+	resumed = [body for body in bodies if body.startswith("## ▶️ Project resumed via /judge_resume")]
+	assert resumed, (result["stdout"] + result["stderr"])[-3000:]
+	return resumed[-1]
+
+
+def test_judge_resume_summary_reports_integration_conflicts_cleared_only_on_reset():
+	"""Issue #11273 (re-issue of #11203): the resume summary names the cleared
+	integration conflict counters only when the #11212 helper reset them."""
+	reset = _run_jrisc_tick(_integration_failed_state(recovery_count=2), [_jrisc_round_marker(1), _jrisc_pipeline_resume()])
+	assert "outcome=reset" in reset["stdout"] + reset["stderr"]
+	reset_body = _jrisc_resume_comment(reset)
+	assert "integration_conflict_total_dispatches: reset (10 -> 0); integration_conflicts: cleared" in reset_body
+	cases = (
+		("refused_same_round", _integration_failed_state(integration_sync_counter_reset_round="r1"),
+			[_jrisc_round_marker(1), _jrisc_pipeline_resume()]),
+		("refused_ambiguous", _integration_failed_state(), [_jrisc_round_marker(1, login="outsider"), _jrisc_pipeline_resume()]),
+		("no_counter", _integration_failed_state(integration_conflict_total_dispatches=0), [_jrisc_round_marker(1), _jrisc_pipeline_resume()]),
+	)
+	for outcome, state, comments in cases:
+		result = _run_jrisc_tick(state, comments)
+		assert f"outcome={outcome}" in result["stdout"] + result["stderr"], outcome
+		assert "integration_conflicts: cleared" not in _jrisc_resume_comment(result), outcome
+	plain = _run_jrisc_tick(_integration_failed_state(), [_jrisc_round_marker(1), _jrisc_pipeline_resume("")])
+	assert "integration_conflicts: cleared" not in _jrisc_resume_comment(plain)
+
+
+def test_judge_resume_summary_pins_helper_reset_prefix():
+	poller = POLLER_SCRIPT.read_text(encoding="utf-8")
+	helper = poller.split("judge_resume_reset_integration_sync_counter() {", 1)[1].split("\n}\n", 1)[0]
+	# The handler keys the summary line on this exact prefix; it is written
+	# only on the helper's `reset` path.
+	assert helper.count('JRISC_SUMMARY="integration_conflict_total_dispatches: reset (') == 1
+	assert helper.index('JRISC_SUMMARY="integration_conflict_total_dispatches: reset (') > helper.index("outcome=reset previous_total=")
+	assert '"integration_conflict_total_dispatches: reset ("*)\n            RESUME_SUMMARY+="; integration_conflicts: cleared"' in poller
+
+
+def test_integration_lifetime_cap_records_conflict_files():
+	"""Issue #11273: the cap write records the conflicting files (filtered,
+	at most 20, `[]` when the probe fails) for the unblock judge's text."""
+	poller = POLLER_SCRIPT.read_text(encoding="utf-8")
+	cap = poller.split('jq --arg err "lifetime dispatch cap (${INTEGRATION_CONFLICT_LIFETIME_MAX}) reached"', 1)
+	assert len(cap) == 2
+	before, after = cap[0][-2500:], cap[1][:1200]
+	assert '_list_integration_conflict_files "${integration_branch}" "${default_branch}"' in before
+	assert 'test("^[A-Za-z0-9._@+-][A-Za-z0-9._/@+-]{0,199}$")' in before and ".[0:20]" in before
+	assert '|| _ihbc_cap_conflict_json="[]"' in before
+	assert ".integration_sync_conflict_files = $conflict_files" in after
+	result = _run_poller(
+		state=_integration_cap_state(10, "__default_head__"), enable_validation="false", max_validate_cycles="3",
+		issue_labels={10: ["ai:implementing"]}, existing_branches=["main", "orchestrator/project-192"],
+		merge_conflict_on_sync=True, mock_local_integration_content_conflict=True, prs=_INTEGRATION_CAP_PRS,
+		codex_json={"action": "redispatch_resolver", "diagnosis": "d", "resolution_guidance": "g"},
+	)
+	latest = result["latest_state"]
+	assert latest["status"] == "failed", (result["stdout"] + result["stderr"])[-2000:]
+	files = latest["integration_sync_conflict_files"]
+	assert isinstance(files, list) and len(files) <= 20
+	assert all(re.fullmatch(r"[A-Za-z0-9._@+-][A-Za-z0-9._/@+-]{0,199}", path) for path in files)
+	bodies = [c.get("body", "") for c in result["issues"]["192"]["comments"]]
+	assert any("## ❌ Integration self-healing capped" in body and "Conflicting files: " in body for body in bodies)
+
+
+def test_judge_resume_counter_reset_helper_reuses_handler_trust_clause():
+	poller = POLLER_SCRIPT.read_text(encoding="utf-8")
+	helper = poller.split("judge_resume_reset_integration_sync_counter() {", 1)[1].split("\n}\n", 1)[0]
+	assert '--arg login "${UNBLOCK_TRUSTED_LOGIN}"' in helper
+	assert 'IN("OWNER", "MEMBER", "COLLABORATOR")' in helper
+	assert '((.value.user.login // "") == $login)' in helper
+	assert '(((.value.user.login // "") | endswith("[bot]")) | not)' in helper
+	assert "gh " not in helper and "gh_retry" not in helper and "_safe_gh_jq" not in helper
+	handler_start = poller.index("# /judge_resume — manual reset from judge/recovery failure")
+	handler = poller[handler_start:poller.index("PROJECT_STATUS=\"in_progress\"", handler_start)]
+	call_at = handler.index("judge_resume_reset_integration_sync_counter")
+	assert handler.index('if [ "${RESET_RECOVERY}" = "true" ]; then\n        JRISC_SUMMARY=""') < call_at
+	assert call_at < handler.index("if post_state_comment; then")
 
 
 def test_missing_labels_closed_issue_healed_to_terminal_without_retrigger():
@@ -29836,6 +30392,9 @@ def test_actions_runs_shared_loader_reuses_single_fetch_per_tick() -> None:
 			}
 		],
 		validation_workflow_runs=[run],
+		# #10796: the pipeline watchdog's own completed-runs listing (budgeted
+		# separately) also hits /actions/runs; this test pins the shared loader.
+		env_overrides={"PIPELINE_WATCHDOG_ENABLED": "false"},
 	)
 	assert result["actions_runs_fetch_count"] == 3
 
@@ -29914,6 +30473,9 @@ def test_actions_runs_cached_loader_uses_if_none_match_when_stale() -> None:
 		mock_actions_runs_cache_get_json={"ok": True, "enabled": True, "hit": True, "cache": cached_payload},
 		actions_runs_workflow_runs=[run],
 		actions_runs_status=304,
+		# #10796: the pipeline watchdog's own completed-runs listing (budgeted
+		# separately) also hits /actions/runs; this test pins the shared loader.
+		env_overrides={"PIPELINE_WATCHDOG_ENABLED": "false"},
 	)
 	assert result["actions_runs_fetch_count"] == 1
 	assert result["actions_runs_if_none_match_count"] >= 1
@@ -31628,6 +32190,229 @@ def _extract_bash_function(script: str, signature: str) -> str:
 	start = script.index(signature)
 	end = script.index("\n}\n", start) + 3
 	return script[start:end]
+
+
+# ---------------------------------------------------------------------------
+# Issue #11041: unrouted-reply detector skips an issue whose run is pending
+# ---------------------------------------------------------------------------
+
+_UNROUTED_DETECTOR_HARNESS = r'''
+set -euo pipefail
+source "${UNROUTED_WORK}/funcs.sh"
+gh() {
+  printf '%s\n' "$*" >> "${UNROUTED_WORK}/calls.txt"
+  if [ "$1 $2" = "api rate_limit" ]; then echo 5000; return 0; fi
+  if [ "$1 $2" = "issue list" ]; then cat "${UNROUTED_WORK}/listing.json"; return 0; fi
+  if [ "$1 $2 $3" = "api -X GET" ]; then
+    case "$4" in
+      */actions/runs)
+        [ "${UNROUTED_RUNS_FAIL:-0}" != "1" ] || return 1
+        local arg page=1
+        for arg in "$@"; do
+          case "${arg}" in page=*) page="${arg#page=}" ;; esac
+        done
+        printf '%s\n' "$*" >> "${UNROUTED_WORK}/runs_calls.txt"
+        cat "${UNROUTED_WORK}/runs_page_${page}.json"
+        return 0 ;;
+    esac
+  fi
+  if [ "$1 $2 $3" = "api -X POST" ]; then
+    local arg
+    for arg in "$@"; do
+      case "${arg}" in body=*) printf '%s' "${arg#body=}" > "${UNROUTED_WORK}/post_body.txt" ;; esac
+    done
+    echo POST >> "${UNROUTED_WORK}/posts.txt"
+    return 0
+  fi
+  return 1
+}
+gh_retry() { "$@"; }
+_fetch_blocked_issue_routing_graphql() { printf '{}' > "$2"; return 0; }
+python3() { cat "${UNROUTED_WORK}/flagged.json"; }
+tg_send_msg() { printf '%s|%s\n' "$1" "$2" >> "${UNROUTED_WORK}/tg.txt"; }
+detect_unrouted_blocked_comments
+echo "rc=$?"
+'''
+
+_UNROUTED_CREATED_AT = "2026-12-10T03:10:48Z"
+
+
+def _unrouted_run(run_id: int, status: str, title: str) -> dict:
+	return {"id": run_id, "status": status, "display_title": title}
+
+
+def _run_unrouted_detector(runs_pages: list | None, *, command: str = "/answer", reason: str = "command_unrouted",
+		env_extra: dict | None = None, created_at: str = _UNROUTED_CREATED_AT) -> dict:
+	script = POLLER_SCRIPT.read_text(encoding="utf-8")
+	funcs = (_extract_bash_function(script, "_unrouted_blocked_candidate_numbers() {") + "\n"
+		+ _extract_bash_function(script, "_unrouted_pending_issue_run() {") + "\n"
+		+ _extract_bash_function(script, "detect_unrouted_blocked_comments() {") + "\n")
+	with tempfile.TemporaryDirectory() as tmp:
+		work = Path(tmp)
+		(work / "funcs.sh").write_text(funcs, encoding="utf-8")
+		(work / "listing.json").write_text(json.dumps([{"number": 10343, "labels": [{"name": "ai:blocked"}]}]))
+		(work / "flagged.json").write_text(json.dumps([{
+			"issue": 10343, "comment_id": 7573633012, "reason": reason, "age_minutes": 19,
+			"command": command, "created_at": created_at}]))
+		for index, page in enumerate(runs_pages or [], start=1):
+			(work / f"runs_page_{index}.json").write_text(json.dumps(page))
+		env = {
+			"PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+			"HOME": tmp,
+			"TMPDIR": tmp,
+			"GITHUB_REPOSITORY": "owner/repo",
+			"UNROUTED_WORK": tmp,
+			"UNROUTED_RUNS_FAIL": "1" if runs_pages is None else "0",
+		}
+		env.update(env_extra or {})
+		result = subprocess.run(["bash", "-c", _UNROUTED_DETECTOR_HARNESS], cwd=tmp, env=env,
+			capture_output=True, text=True, timeout=60)
+		read = lambda name: (work / name).read_text(encoding="utf-8") if (work / name).exists() else ""
+		return {
+			"stdout": result.stdout,
+			"stderr": result.stderr,
+			"calls": read("calls.txt"),
+			"runs_calls": read("runs_calls.txt"),
+			"posts": read("posts.txt").count("POST"),
+			"body": read("post_body.txt"),
+			"tg": read("tg.txt"),
+		}
+
+
+def test_unrouted_detector_skips_issue_with_pending_run():
+	"""Issue #11041: a reply whose `[issue:<n>]` run still waits for a runner
+	is skipped this tick: no advisory comment and no WARNING alert."""
+	page = {"total_count": 2, "workflow_runs": [
+		_unrouted_run(48462343011, "completed", "Internal: AI Clarify [issue:10343]"),
+		_unrouted_run(48462343014, "queued", "Internal: AI Plan [issue:10343]"),
+	]}
+	out = _run_unrouted_detector([page])
+	assert "rc=0" in out["stdout"], out["stderr"]
+	assert ("RECLARIFY_UNROUTED issue=10343 comment=7573633012 outcome=skip reason=run_pending run=48462343014"
+		in out["stdout"]), out["stdout"]
+	assert "outcome=flagged" not in out["stdout"]
+	assert out["posts"] == 0
+	assert out["tg"] == ""
+	assert "repos/owner/repo/actions/runs" in out["runs_calls"]
+	assert "event=issue_comment" in out["runs_calls"]
+	# The window is bounded to 30 minutes after the reply (review ISSUE 001).
+	assert f"created={_UNROUTED_CREATED_AT}..2026-12-10T03:40:48Z" in out["runs_calls"]
+	assert "per_page=100" in out["runs_calls"]
+
+
+def test_unrouted_detector_flags_when_run_completed():
+	"""Issue #11041: once the run has finished without a label change, the
+	reply is still flagged."""
+	page = {"total_count": 1, "workflow_runs": [
+		_unrouted_run(48462343014, "completed", "Internal: AI Plan [issue:10343]")]}
+	out = _run_unrouted_detector([page])
+	assert "rc=0" in out["stdout"], out["stderr"]
+	assert "reason=run_pending" not in out["stdout"]
+	assert "reason=run_lookup_failed" not in out["stdout"]
+	assert "RECLARIFY_UNROUTED issue=10343 comment=7573633012 reason=command_unrouted age_minutes=19 outcome=flagged" in out["stdout"]
+	assert out["posts"] == 1
+	assert out["tg"].count("|WARNING") == 1
+
+
+def test_unrouted_detector_flags_when_run_lookup_fails():
+	"""Issue #11041: a failed runs read fails open and flags as before."""
+	out = _run_unrouted_detector(None)
+	assert "rc=0" in out["stdout"], out["stderr"]
+	lines = out["stdout"].splitlines()
+	failed = "RECLARIFY_UNROUTED issue=10343 comment=7573633012 reason=run_lookup_failed outcome=lookup_failed_flagging"
+	assert failed in lines, out["stdout"]
+	flagged = [i for i, line in enumerate(lines) if line.endswith("outcome=flagged")]
+	assert flagged and flagged[0] > lines.index(failed)
+	assert out["posts"] == 1
+	assert out["tg"].count("|WARNING") == 1
+	# A bad or missing created_at never reaches gh; it also fails open.
+	page = {"total_count": 0, "workflow_runs": []}
+	bad = _run_unrouted_detector([page], command="none", reason="no_command", created_at="none")
+	assert "reason=run_lookup_failed outcome=lookup_failed_flagging" in bad["stdout"]
+	assert "outcome=flagged" in bad["stdout"]
+	assert bad["runs_calls"] == ""
+	# A non-object payload also fails open.
+	broken = _run_unrouted_detector([["not", "an", "object"]])
+	assert "reason=run_lookup_failed" in broken["stdout"]
+	assert broken["posts"] == 1
+
+
+def test_unrouted_detector_ignores_run_for_other_issue():
+	"""Issue #11041: only an exact `[issue:<n>]` title suffix suppresses the flag."""
+	page = {"total_count": 3, "workflow_runs": [
+		_unrouted_run(1, "queued", "Internal: AI Plan [issue:343]"),
+		_unrouted_run(2, "in_progress", "Internal: AI Plan [issue:103430]"),
+		_unrouted_run(3, "waiting", "Internal: AI Plan [issue:10343] extra"),
+	]}
+	out = _run_unrouted_detector([page])
+	assert "rc=0" in out["stdout"], out["stderr"]
+	assert "reason=run_pending" not in out["stdout"]
+	assert "outcome=flagged" in out["stdout"]
+	assert out["posts"] == 1
+
+
+def test_unrouted_detector_pending_run_check_switch_off():
+	"""Issue #11041: RECLARIFY_UNROUTED_PENDING_RUN_CHECK=false (any case)
+	restores the previous behaviour: no runs read, the issue is flagged."""
+	page = {"total_count": 1, "workflow_runs": [
+		_unrouted_run(48462343014, "queued", "Internal: AI Plan [issue:10343]")]}
+	out = _run_unrouted_detector([page], env_extra={"RECLARIFY_UNROUTED_PENDING_RUN_CHECK": "FALSE"})
+	assert "rc=0" in out["stdout"], out["stderr"]
+	assert "actions/runs" not in out["calls"]
+	assert "reason=run_pending" not in out["stdout"]
+	assert "outcome=flagged" in out["stdout"]
+	assert out["posts"] == 1
+
+
+def test_unrouted_detector_pending_run_on_second_page():
+	"""Issue #11041: the runs read follows total_count to later pages (max 3)."""
+	filler = [_unrouted_run(100 + i, "completed", f"Other run {i}") for i in range(100)]
+	pages = [
+		{"total_count": 150, "workflow_runs": filler},
+		{"total_count": 150, "workflow_runs": [_unrouted_run(777, "pending", "Internal: AI Plan [issue:10343]")]},
+	]
+	out = _run_unrouted_detector(pages)
+	assert "rc=0" in out["stdout"], out["stderr"]
+	assert "outcome=skip reason=run_pending run=777" in out["stdout"]
+	assert out["runs_calls"].count("actions/runs") == 2
+	assert out["posts"] == 0
+
+
+def test_unrouted_detector_page_cap_is_not_no_pending_run():
+	"""Issue #11041 review: reaching the 3-page cap while total_count says more
+	runs exist is a lookup cut short, not a confirmed "no run pending"; it is
+	logged as run_pages_truncated and flags as before (fail open)."""
+	pages = [{"total_count": 400, "workflow_runs": [
+		_unrouted_run(1000 * page + i, "completed", f"Other run {i}") for i in range(100)]} for page in range(1, 4)]
+	out = _run_unrouted_detector(pages)
+	assert "rc=0" in out["stdout"], out["stderr"]
+	assert ("RECLARIFY_UNROUTED issue=10343 comment=7573633012 reason=run_pages_truncated outcome=lookup_failed_flagging"
+		in out["stdout"]), out["stdout"]
+	assert "reason=run_lookup_failed" not in out["stdout"]
+	assert out["runs_calls"].count("actions/runs") == 3
+	assert "outcome=flagged" in out["stdout"]
+	assert out["posts"] == 1
+
+
+def test_unrouted_detector_answer_advice_names_command():
+	"""Issue #11041: an `/answer` reply's advice names `/answer` and says to
+	post `/reclarify` only if no run started; the marker is unchanged."""
+	page = {"total_count": 0, "workflow_runs": []}
+	out = _run_unrouted_detector([page])
+	assert "rc=0" in out["stdout"], out["stderr"]
+	body = out["body"]
+	assert "starts with `/answer`" in body, body
+	assert "If no `[issue:10343]` run started for it" in body
+	assert "post a new comment whose first line is `/reclarify`" in body
+	assert body.endswith("<!-- ai:reclarify-unrouted:v1 comment=7573633012 -->")
+	assert "contains a reclarify command" not in body
+	# A /reclarify reply keeps the previous advice text.
+	reclarify = _run_unrouted_detector([page], command="/reclarify")
+	assert "contains a reclarify command that did not start clarification" in reclarify["body"]
+	# An unknown command value never reaches the body.
+	odd = _run_unrouted_detector([page], command="/answer`<b>")
+	assert "<b>" not in odd["body"]
+	assert "contains a reclarify command" in odd["body"]
 
 
 def test_finalize_fallback_reads_final_pr_once():
@@ -38107,6 +38892,244 @@ def test_open_linked_pr_failed_gate_untrusted_head_gate_status_still_fails():
 	assert len(_opr_dispatches(result)) == 1
 	assert result["latest_state"]["waves"][0]["issues"][0]["stall_recovery_count"] == 1
 
+
+def _run_ensure_eager_final_pr_10865(
+	tmp_path: Path,
+	*,
+	state: dict,
+	read_body: str,
+	listed: str = "",
+	pr_state: str = "",
+	tracking_num: str = "5811",
+	repeat: int = 1,
+) -> dict:
+	"""Issue #10865 harness: run the extracted ensure_eager_final_pr under
+	``set -euo pipefail`` with stubbed gh / gh_retry / _safe_gh_jq and a
+	stubbed tracking-issue reader whose body is ``read_body``. Each call runs
+	in a command substitution, as the poller's callers do; ``repeat`` calls
+	it that many times in one process (one tick)."""
+	script = POLLER_SCRIPT.read_text(encoding="utf-8")
+	func = _extract_bash_function(script, "ensure_eager_final_pr() {")
+	state_file = tmp_path / "state.json"
+	state_file.write_text(json.dumps(state), encoding="utf-8")
+	gh_log = tmp_path / "gh.log"
+	read_log = tmp_path / "read.log"
+	runtime_dir = tmp_path / "runtime"
+	runtime_dir.mkdir()
+	gh_log.write_text("", encoding="utf-8")
+	read_log.write_text("", encoding="utf-8")
+	harness = f"""
+set -euo pipefail
+gh_retry() {{ "$@"; }}
+_safe_gh_jq() {{ echo "${{STUB_PR_STATE:-}}"; }}
+gh() {{
+  printf '%s\\n' "$*" >> "${{GH_LOG}}"
+  case "$1 $2" in
+    "pr list") if [ -n "${{STUB_LISTED:-}}" ]; then printf '%s\\n' "${{STUB_LISTED}}"; fi ;;
+    "pr create") echo "https://github.com/o/r/pull/6124" ;;
+  esac
+}}
+engine_label_create_args() {{ :; }}
+get_issue_state_labels_json() {{
+  echo READ >> "${{READ_LOG}}"
+  {read_body}
+}}
+{func}
+rc=0
+for _call in $(seq 1 {int(repeat)}); do
+  rc=0
+  out="$(ensure_eager_final_pr "orchestrator/project-5811" "main" "Project 5811")" || rc=$?
+  printf '%s\\n' "${{out}}"
+done
+exit "${{rc}}"
+"""
+	env = dict(os.environ)
+	env.update(
+		{
+			"STATE_FILE": str(state_file),
+			"TRACKING_NUM": tracking_num,
+			"GITHUB_REPOSITORY": "o/r",
+			"GITHUB_RUN_ID": "47834226313",
+			"RUNTIME_DIR": str(runtime_dir),
+			"GH_LOG": str(gh_log),
+			"READ_LOG": str(read_log),
+			"STUB_LISTED": listed,
+			"STUB_PR_STATE": pr_state,
+		}
+	)
+	proc = subprocess.run(
+		["bash", "-c", harness],
+		capture_output=True,
+		text=True,
+		env=env,
+		timeout=60,
+	)
+	return {
+		"rc": proc.returncode,
+		"stdout": proc.stdout,
+		"stderr": proc.stderr,
+		"gh_log": gh_log.read_text(encoding="utf-8"),
+		"read_log": read_log.read_text(encoding="utf-8"),
+		"state": json.loads(state_file.read_text(encoding="utf-8")),
+	}
+
+
+_EAGER_FINAL_PR_10865_CLOSED_BODY = (
+	"""echo '{"state":"closed","state_reason":"not_planned","labels":[]}'"""
+)
+
+
+def test_eager_final_pr_skips_create_when_tracking_closed_at_create_point():
+	"""Issue #10865: the tracking issue was listed open at tick start but
+	reads closed at the create point, so no final PR is created and the
+	helper returns the distinct skip code 2."""
+	with tempfile.TemporaryDirectory() as td:
+		result = _run_ensure_eager_final_pr_10865(
+			Path(td),
+			state={},
+			read_body=_EAGER_FINAL_PR_10865_CLOSED_BODY,
+		)
+	assert result["rc"] == 2, result
+	assert result["stdout"].strip() == "", result
+	assert (
+		"EAGER_FINAL_PR_SKIPPED tracking_issue=5811 reason=tracking_closed"
+		in result["stderr"]
+	), result
+	assert "EAGER_DRAFT_PR_CREATED" not in result["stderr"], result
+	assert "pr create" not in result["gh_log"], result
+	assert result["read_log"].count("READ") == 1, result
+	assert "final_merge_pr" not in result["state"], result
+
+
+def test_eager_final_pr_tracking_closed_verdict_kept_for_the_tick():
+	"""Issue #10865: once a call confirms the closure, later create-path
+	calls in the same poller process skip with no second read, so a failed
+	second read cannot fall open and create the orphan PR."""
+	with tempfile.TemporaryDirectory() as td:
+		result = _run_ensure_eager_final_pr_10865(
+			Path(td),
+			state={},
+			read_body=_EAGER_FINAL_PR_10865_CLOSED_BODY,
+			repeat=3,
+		)
+	assert result["rc"] == 2, result
+	assert result["read_log"].count("READ") == 1, result
+	assert result["stderr"].count("EAGER_FINAL_PR_SKIPPED tracking_issue=5811 reason=tracking_closed") == 3, result
+	assert "pr create" not in result["gh_log"], result
+	assert "final_merge_pr" not in result["state"], result
+
+
+def test_eager_final_pr_existing_open_pr_returned_without_tracking_read():
+	"""Issue #10865: an existing open final PR is still returned, and the
+	tracking-issue re-read never runs off the create path."""
+	with tempfile.TemporaryDirectory() as td:
+		case_a = Path(td) / "a"
+		case_a.mkdir()
+		result = _run_ensure_eager_final_pr_10865(
+			case_a,
+			state={"final_merge_pr": 6000},
+			read_body=_EAGER_FINAL_PR_10865_CLOSED_BODY,
+			pr_state="open",
+		)
+		assert result["rc"] == 0, result
+		assert result["stdout"].strip() == "6000", result
+		assert result["read_log"] == "", result
+		assert "pr list" not in result["gh_log"], result
+		assert "pr create" not in result["gh_log"], result
+
+		case_b = Path(td) / "b"
+		case_b.mkdir()
+		result = _run_ensure_eager_final_pr_10865(
+			case_b,
+			state={},
+			read_body=_EAGER_FINAL_PR_10865_CLOSED_BODY,
+			listed="6001",
+		)
+		assert result["rc"] == 0, result
+		assert result["stdout"].strip() == "6001", result
+		assert result["state"].get("final_merge_pr") == 6001, result
+		assert result["read_log"] == "", result
+		assert "pr create" not in result["gh_log"], result
+		assert "EAGER_FINAL_PR_SKIPPED" not in result["stderr"], result
+
+
+def test_eager_final_pr_creates_when_tracking_open_or_read_fails():
+	"""Issue #10865: fail-open. An open tracking issue, a failed read or a
+	non-JSON / empty reply all create the PR as before."""
+	bodies = {
+		"open": """echo '{"state":"open","state_reason":"","labels":[]}'""",
+		"fail": "return 1",
+		"notjson": "echo 'not json'",
+		"empty": "echo ''",
+	}
+	with tempfile.TemporaryDirectory() as td:
+		for name, body in bodies.items():
+			case_dir = Path(td) / name
+			case_dir.mkdir()
+			result = _run_ensure_eager_final_pr_10865(case_dir, state={}, read_body=body)
+			assert result["rc"] == 0, (name, result)
+			assert result["stdout"].strip() == "6124", (name, result)
+			assert "EAGER_DRAFT_PR_CREATED pr=6124" in result["stderr"], (name, result)
+			assert "EAGER_FINAL_PR_SKIPPED" not in result["stderr"], (name, result)
+			assert result["read_log"].count("READ") == 1, (name, result)
+			assert "pr create" in result["gh_log"], (name, result)
+			assert result["state"].get("final_merge_pr") == 6124, (name, result)
+
+		case_dir = Path(td) / "no-tracking"
+		case_dir.mkdir()
+		result = _run_ensure_eager_final_pr_10865(
+			case_dir,
+			state={},
+			read_body="""echo '{"state":"closed","state_reason":"","labels":[]}'""",
+			tracking_num="",
+		)
+		assert result["rc"] == 0, result
+		assert result["stdout"].strip() == "6124", result
+		assert result["read_log"] == "", result
+		assert "EAGER_FINAL_PR_SKIPPED" not in result["stderr"], result
+
+
+def test_eager_final_pr_tracking_read_sits_on_create_path_only():
+	"""Static guard, issue #10865: the tracking-issue re-read in
+	ensure_eager_final_pr sits inside the create branch, before gh pr create,
+	and appears exactly once."""
+	script = POLLER_SCRIPT.read_text(encoding="utf-8")
+	body = _extract_bash_function(script, "ensure_eager_final_pr() {")
+	read_call = 'get_issue_state_labels_json "${TRACKING_NUM}"'
+	assert body.count(read_call) == 1, body.count(read_call)
+	create_branch = body.index('if [ -z "${discovered}" ]; then')
+	read_at = body.index(read_call)
+	create_at = body.index("gh pr create")
+	assert create_branch < read_at < create_at
+	assert "EAGER_FINAL_PR_SKIPPED tracking_issue=${TRACKING_NUM} reason=tracking_closed\" >&2" in body
+
+
+def test_finalize_treats_eager_tracking_closed_skip_as_budget_ineligible():
+	"""Static guard, issue #10865: finalize_integration_merge_if_needed turns
+	the helper's skip code 2 into a budget-ineligible return before the
+	"Final merge could not start" failure arm."""
+	script = POLLER_SCRIPT.read_text(encoding="utf-8")
+	body = _extract_bash_function(script, "finalize_integration_merge_if_needed() {")
+	call = 'final_pr="$(ensure_eager_final_pr "${integration_branch}" "${default_branch}" "${project_title}")" || _eager_final_pr_rc=$?'
+	assert call in body
+	skip_at = body.index('if [ "${_eager_final_pr_rc}" -eq 2 ]; then')
+	ineligible_at = body.index('FINAL_MERGE_BUDGET_ELIGIBLE="0"', skip_at)
+	failure_arm_at = body.index("Final merge could not start")
+	assert body.index(call) < skip_at < ineligible_at < failure_arm_at
+
+
+def test_heal_conflict_treats_eager_tracking_closed_skip_as_no_op():
+	"""Static guard, issue #10865: heal_integration_branch_conflict returns
+	on the helper's skip code 2 before the "could not obtain a final PR"
+	warning and the integration_sync conflict state write."""
+	script = POLLER_SCRIPT.read_text(encoding="utf-8")
+	body = _extract_bash_function(script, "heal_integration_branch_conflict() {")
+	call = 'final_pr="$(ensure_eager_final_pr "${integration_branch}" "${default_branch}" "${project_title}")" || _heal_eager_final_pr_rc=$?'
+	assert call in body
+	skip_at = body.index('if [ "${_heal_eager_final_pr_rc}" -eq 2 ]; then')
+	return_at = body.index("return 0", skip_at)
+	warning_at = body.index("could not obtain a final PR")
+	assert body.index(call) < skip_at < return_at < warning_at
 
 if __name__ == "__main__":
 	raise SystemExit(main())

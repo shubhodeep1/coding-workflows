@@ -37,7 +37,14 @@ the network; the shell only executes.
        (fixup_head_route). A refused head files no fix-up: with the
        needs-human digest on, `plan` parks the PR (`needs_human`, reason
        `fixup_head_unroutable`). Without the facts the `ai/issue-<n>` rule
-       holds. Trusted PR-derived issue bodies
+       holds. In this repository (SOURCE_REPO) a `descope` / `operator_step`
+       fix-up for a project's tracking issue or its trusted final PR (head
+       `orchestrator/project-<n>`) whose instructions name only runtime paths
+       (`scripts/`, `.github/workflows/`, `prompts/`) is filed standalone with
+       no `Integration branch` line and a wait on the item, so it lands on the
+       default branch the poller runs from; it logs
+       `UNBLOCK_FIXUP_TARGET item=<n> fixup=unblock-<n>-r<r> target=main
+       reason=self_hosted_runtime` (#10973). Trusted PR-derived issue bodies
        carry an audit-only `ai:unblock-provenance:v1` marker.
        `accept_with_followup` on an `ai:security` issue is refused here too: it
        yields only a keep-open comment and a WARNING, never a follow-up issue
@@ -64,7 +71,12 @@ the network; the shell only executes.
       the triage PR marker and a standalone `- Integration branch:` line with
       the verified PR head ref), `verified` (the marker only) or `unverified`.
       A missing or malformed object keeps today's re-issue unchanged. Only
-      standalone, non-security issues use it.
+      standalone, non-security issues use it. #10877: optional `lifecycle`
+      (`open|closed|merged`), `base_exists`, `base_read_failed`,
+      `tracking_open`, `tracking_read_failed` (`true` only) and `closed_head_ref` (an `ai/issue-<n>`
+      head) let a `descope` or `operator_step` fix-up follow the owning PR
+      (fixup_triage_route); a malformed value is dropped and never makes the
+      owner `unverified`.
       Optional `implementation_pr` (issues only, #9809): the issue's own open
       implementation PR (`impl-pr` below). For the stops in
       EXISTING_PR_ROUTED_STOPS, reset_ops then posts the judge's note on that
@@ -95,6 +107,23 @@ the network; the shell only executes.
       (the item is still held by an automation-path rejection that the
       verdict followed, #7287): the operator handoff ops with
       `handoff_retry: true` on the WARNING, so a failed write is retried.
+  integration-cap-route --context-file PATH --state-file PATH --pr-facts-file PATH --decision-file PATH
+      Issue #11273 (re-issue of #11203): for a project at `project-failed`
+      whose trusted state shows the integration lifetime dispatch cap
+      (`integration_sync_last_error` "lifetime dispatch cap (<n>) reached"),
+      the judge never asks the model (which used to answer with a
+      placeholder `operator_step` nobody could complete). Prints
+      `{"route": "none"|"resume"|"hold"|"park", "reason": s, "pr": n|null,
+      "verdict": {...}|null, "ops": [...], "merge_text": s}`. `--pr-facts-file`
+      is the integration PR read (`{state, merged, mergeable, mergeable_state,
+      base_ref}`, `{}` when unread). `resume`: the PR is merged or merges
+      without conflicts, so a `retry_budget` verdict (its reset posts
+      `/judge_resume --reset-recovery`; its round marker gives the poller's
+      counter reset a new round). `hold`: a `pr_mergeable` wait whose reason
+      names the conflicting files and the exact merge. `park`: no open
+      integration PR or no allowed verdict (a clean PR without `retry_budget`
+      included), so a `needs_human` (or `telegram`) op, then a comment with
+      that text. Never an `operator_step`. `none`: not this failure.
   fixup-route --verdict-file PATH --context-file PATH
       Prints `{"route": "legacy"|"none"|"refuse"|"check_protection"|"head",
       "reason": s, "verdict": {...}}` for a standalone trusted PR (#10383).
@@ -108,7 +137,9 @@ the network; the shell only executes.
       parked) with `parked_verdict`, `instructions` and `target_repo` kept, so
       `plan` parks the PR and still files the heal report for the
       harness-owned half once. A rewritten answer carries `"action": "park"`.
-  ci-owner --item-file PATH --repo R
+      A self-hosted runtime fix-up (see `plan`, #10973) is `none` with reason
+      `self_hosted_runtime` and its verdict unchanged.
+  ci-owner --item-file PATH --repo R [--outside-fences]
       Reads the already-fetched item JSON and prints
       `{"pr": n|null, "reason": s, "declared_branch": s|null}`: the pull
       request that owns a CI-failure issue (label `ai:check-triage` /
@@ -119,7 +150,9 @@ the network; the shell only executes.
       `<!-- check-failure-triage:base=<ref> -->` on line 5, after the
       fp/gen/root/pr header lines, #9674) also gives `pr: null`, with
       `reason: "base_keyed"`: its PR is only an example, so a re-issue keeps
-      the default branch (#10040).
+      the default branch (#10040). `--outside-fences` (#10877, fix-up
+      routing) reads the body with fenced code blocks removed, so a marker
+      quoted inside a fence names no owner.
   impl-pr --graphql-file PATH --item N --repo R --pipeline-login L
       Reads the already-fetched GraphQL response (open `ai/issue-<N>` head PRs
       and the issue's cross-referencing PRs) and prints `{"pr": n|null,
@@ -156,6 +189,16 @@ the network; the shell only executes.
       `ai:operator-step` issue, a comment ending in
       `<!-- ai:unblock-fixup-escalated:v1 item=<n> -->`, and one WARNING. The
       judge never files a fix-up for a fix-up.
+  cancel-fixups --issues-file PATH --item N --trusted-login LOGIN
+      Issue #11082: `{"fixups": [n]}`, the open issues in the file that are
+      unblock fix-ups of item N (pipeline-authored, first non-blank body line
+      exactly `<!-- ai:unblock-fixup:v1 item=N round=<k> -->`), at most 10.
+      The judge writes them to the context as `cancel_fixups`; `plan` for a
+      verified `cancelled` verdict (`cancel_evidence.status == "verified"`)
+      closes the item `not_planned` with `ai:unblock-closed`, comments on and
+      closes each of them `not_planned` (comment ending in
+      `<!-- ai:unblock-cancelled:v1 item=N fixup=<f> -->`), and sends one
+      DEBUG message (no WARNING or CRITICAL page).
 
 Output: one JSON line `{"ops": [...]}`. Operations:
   {"op": "comment", "issue": n, "body": s}
@@ -170,6 +213,10 @@ Output: one JSON line `{"ops": [...]}`. Operations:
       on item n)
   {"op": "edit_files_touched", "issue": n, "paths": [s]}
   {"op": "operator_step", "key": s, "source": s, "steps": [...]}
+      (issue #11213: an `operator_step` verdict with `no_code_change: true`
+      and no placeholder gives only this op, a hold comment ending in the
+      #9484 `escalated=operator_step ref=NO_CODE_CHANGE` marker and an
+      "Operator handoff for #" WARNING, no fix-up)
   {"op": "auto_decision", "issue": n, "decision": {...}}
   {"op": "close", "issue": n, "reason": "not_planned", "pr": bool}
   {"op": "dispatch_review", "pr": n}
@@ -223,7 +270,10 @@ issues.
 Resume commands are the existing ones (Q10): on a project's tracking issue
 `/re-security-pass`, `/revalidate`, `/judge_resume --reset-recovery`; on an
 issue `/approved` (after `ai:awaiting-approval`), `/answer`, `/reclarify`;
-on a pull request a review dispatch. Comments are posted with the pipeline's
+on a pull request a review dispatch. `/judge_resume --reset-recovery` (and
+`--force`) also resets the project's integration-sync lifetime conflict
+counter, at most once per unblock round (issue #11212; the poller's
+judge_resume_reset_integration_sync_counter). Comments are posted with the pipeline's
 GH_PAT identity, which those handlers accept as a trusted human comment.
 
 Model-written text (reason, instructions, answer) never starts a line of a
@@ -256,7 +306,9 @@ CLARIFY_STOPS = ("clarify-failed", "clarify-respond-failed", "plan-failed")
 GUARD_STOPS = ("scope-blocked", "destructive-blocked")
 # Issue stops whose reset posts `/approved` (or re-plans); with an open
 # implementation PR the reset goes to that PR instead (#9809).
-EXISTING_PR_ROUTED_STOPS = ("needs-human", "blocked", "implement-diagnose-failed") + GUARD_STOPS
+# #10796: a watchdog-stall issue (kind 2: validating, security pass) usually has
+# an open PR, where `/approved` does nothing; route it through that PR.
+EXISTING_PR_ROUTED_STOPS = ("needs-human", "blocked", "implement-diagnose-failed", "watchdog-stall") + GUARD_STOPS
 IMPL_PR_TRUSTED_ASSOCIATIONS = ("OWNER", "MEMBER", "COLLABORATOR")
 CLOSED_LABEL = "ai:unblock-closed"
 SECURITY_LABEL = "ai:security"
@@ -297,6 +349,14 @@ HARNESS_PATH_PREFIXES = (".github/", ".claude/", "validation/", "workflow-templa
 # Well-known file names without an extension, accepted bare or as a last segment.
 HARNESS_EXTENSIONLESS_NAMES = frozenset(("Makefile", "Dockerfile", "Pipfile", "Procfile", "Gemfile", "LICENSE", "CODEOWNERS"))
 HARNESS_MAX_PATH_TOKENS = 50
+# #10973: the pipeline runtime code the poller and the reusable workflows run
+# from the default branch. A self-hosted fix-up touching only these paths must
+# land on that branch to take effect (_self_hosted_runtime_fixup).
+SELF_HOSTED_RUNTIME_PREFIXES = ("scripts/", ".github/workflows/", "prompts/")
+# #10973: the pipeline's resume commands (module docstring, "Resume commands").
+# Only these one-word slash tokens are skipped as commands in
+# _self_hosted_runtime_fixup; any other (`/src`) may name a project path.
+SELF_HOSTED_RESUME_COMMANDS = frozenset(("/judge_resume", "/revalidate", "/re-security-pass", "/approved", "/answer", "/reclarify"))
 # A slash token made only of path characters (`src/config`); one that
 # _instruction_paths skips as not file-like may still name project-side work.
 HARNESS_SLASH_TOKEN_RE = re.compile(r"^[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+/?$")
@@ -333,6 +393,8 @@ CHECK_TRIAGE_BASE_HEADER_RES = (
 )
 CHECK_TRIAGE_BASE_MARKER_RE = re.compile(r"<!-- check-failure-triage:base=([A-Za-z0-9._/-]{1,200}) -->")
 CI_OWNER_STATES = ("superseded", "open", "verified", "unverified")
+# #10877: the owning PR's lifecycle, read by the triage fix-up route only.
+CI_OWNER_LIFECYCLES = ("open", "closed", "merged")
 CI_OWNER_SHA_RE = re.compile(r"^[0-9a-f]{40}(?:[0-9a-f]{24})?$")
 # A fix-up that already delivered a heal issue's fix (#8530): the issue's
 # `## Affected files` entries, `- owner/repo: `path`` (the repository part may
@@ -396,6 +458,24 @@ def _check_triage_base_keyed_ref(body: str) -> str | None:
 	return match.group(1)
 
 
+def _ci_owner_body_outside_fences(body: str) -> str:
+	"""The body without fenced code blocks (#10877), same rule as
+	check_triage_resolution._lines_outside_fences: a quoted marker is not
+	routing metadata."""
+	fence: str | None = None
+	kept: list[str] = []
+	for line in body.replace("\r\n", "\n").split("\n"):
+		match = re.match(r" {0,3}(`{3,}|~{3,})", line)
+		if fence is None:
+			if match:
+				fence = match.group(1)
+				continue
+			kept.append(line)
+		elif match and match.group(1)[0] == fence[0] and len(match.group(1)) >= len(fence) and not line[match.end():].strip():
+			fence = None
+	return "\n".join(kept)
+
+
 def ci_owner_candidate(body: str, labels: list[str], repo: str) -> dict:
 	"""The PR that owns a CI-failure issue, from its body only (no network)."""
 	body = body if isinstance(body, str) else ""
@@ -449,7 +529,22 @@ def _ci_owner(raw: object) -> dict | None:
 		return unverified
 	if state == "open" and head_ref is None:
 		return unverified
-	return {"number": number, "state": state, "head_sha": head_sha, "head_ref": head_ref}
+	# #10877: extra facts for the triage fix-up route. A malformed value is
+	# dropped (None), never a reason to mark the owner unverified, so the
+	# reissue path above is unchanged.
+	base_ref, lifecycle = raw.get("base_ref"), raw.get("lifecycle")
+	return {
+		"number": number, "state": state, "head_sha": head_sha, "head_ref": head_ref,
+		"base_ref": base_ref if isinstance(base_ref, str) and _safe_branch_ref(base_ref) else None,
+		"lifecycle": lifecycle if lifecycle in CI_OWNER_LIFECYCLES else None,
+		"base_exists": raw.get("base_exists") is True,
+		# The closed or merged PR's `ai/issue-<n>` head the poller's binding
+		# needs; only the project route reads it.
+		"closed_head_ref": raw.get("closed_head_ref") if isinstance(raw.get("closed_head_ref"), str) and PR_FIXUP_HEAD_REF_RE.fullmatch(raw.get("closed_head_ref")) else None,
+		"base_read_failed": raw.get("base_read_failed") is True,
+		"tracking_open": raw.get("tracking_open") is True,
+		"tracking_read_failed": raw.get("tracking_read_failed") is True,
+	}
 
 
 def _fixup_delivered_path_ok(path: str) -> bool:
@@ -669,7 +764,57 @@ def _context(raw: object) -> dict:
 		"pr_default_branch": pr_default_branch,
 		"pr_head_protected": pr_head_protected,
 		"own_prs": _own_prs(raw.get("own_prs"), kind, item) if "own_prs" in raw else None,
+		# Issue #11082: open fix-ups of this item a verified `cancelled` closes.
+		"cancel_fixups": _cancel_fixup_numbers(raw.get("cancel_fixups"), item),
 	}
+
+
+CANCEL_FIXUPS_MAX = 10
+_CANCEL_FIXUP_FIRST_LINE_RE = re.compile(r"^<!-- ai:unblock-fixup:v1 item=(?P<item>[1-9][0-9]*) round=[1-9][0-9]* -->$")
+
+
+def _cancel_fixup_numbers(raw: object, item: int) -> list[int]:
+	if not isinstance(raw, list):
+		return []
+	numbers = sorted({number for number in raw if type(number) is int and number > 0 and number != item})
+	return numbers[:CANCEL_FIXUPS_MAX]
+
+
+def cancel_fixups(issues: object, item: int, trusted_login: str) -> list[int]:
+	"""Open unblock fix-ups of ``item`` (issue #11082): the `unblock_fixup_origin` rule.
+
+	An open issue (not a pull request) authored by the pipeline login whose
+	first non-blank body line is exactly `<!-- ai:unblock-fixup:v1 item=<item>
+	round=<k> -->`. At most CANCEL_FIXUPS_MAX, sorted.
+	"""
+	found = set()
+	for issue in issues if isinstance(issues, list) else []:
+		if not isinstance(issue, dict) or "pull_request" in issue or issue.get("state") != "open":
+			continue
+		number = issue.get("number")
+		user = issue.get("user") if isinstance(issue.get("user"), dict) else {}
+		if type(number) is not int or number < 1 or number == item or user.get("login") != trusted_login:
+			continue
+		body = issue.get("body") if isinstance(issue.get("body"), str) else ""
+		first = next((line.rstrip("\r") for line in body.split("\n") if line.strip()), "")
+		match = _CANCEL_FIXUP_FIRST_LINE_RE.match(first)
+		if match and int(match.group("item")) == item:
+			found.add(number)
+	return sorted(found)[:CANCEL_FIXUPS_MAX]
+
+
+def _cancel_evidence_text(evidence: dict) -> str:
+	"""One line naming the verified evidence; model text only after fixed labels."""
+	def clean(value: object, limit: int) -> str:
+		text = _one_line(str(value or "")).replace("`", "'").replace("<!--", "").replace("-->", "")
+		return text[:limit]
+
+	if evidence.get("kind") == "plan":
+		return (
+			f"`{clean(evidence.get('path'), 200)}` at `{clean(evidence.get('ref'), 120)}`, lines "
+			f"{int(evidence.get('line_start') or 0)}-{int(evidence.get('line_end') or 0)}: \"{clean(evidence.get('excerpt'), 300)}\""
+		)
+	return f"comment {clean(evidence.get('html_url'), 200) or '#' + str(int(evidence.get('comment_id') or 0))} by @{clean(evidence.get('author'), 60)}"
 
 
 def _own_prs(raw: object, kind: str, item: int) -> dict | None:
@@ -776,7 +921,8 @@ def _untrusted_pr_ops(ctx: dict, verdict_name: str) -> list[dict]:
 
 
 def _stop_label(stop: str) -> str:
-	return f"ai:{stop}" if stop and stop != "project-failed" else ""
+	# #10796: a watchdog-stall item carries no block label to remove either.
+	return f"ai:{stop}" if stop and stop not in ("project-failed", "watchdog-stall") else ""
 
 
 def _is_security_issue(ctx: dict) -> bool:
@@ -875,8 +1021,61 @@ def fixup_head_route(ctx: dict, env: object = None) -> dict:
 	return result("head", "writable_head")
 
 
+def fixup_triage_route(ctx: dict, env: object = None) -> dict:
+	"""Where a standalone check-triage issue's fix-up goes (#10877); no network.
+
+	`project`: the owning PR is closed or merged from an `ai/issue-<n>` head
+	into an existing `orchestrator/project-<n>` branch whose tracking issue is
+	open, so the fix-up request goes to tracking issue <n> (the poller files
+	it into the current wave; no `Integration branch:` line, project heads
+	stay refused). Any of those facts missing keeps today's fix-up, with the
+	reason logged. `head`: the owning PR is open
+	with a verified `ai/issue-<n>` head (#9938 rule). `none`: today's
+	standalone fix-up on the default branch.
+	"""
+	owner = ctx.get("ci_owner") if ctx["kind"] == "issue" else None
+
+	def result(route: str, reason: str, tracking: int | None = None) -> dict:
+		return {"route": route, "reason": reason, "tracking": tracking, "owner_pr": owner["number"] if owner and "number" in owner else None}
+
+	if ctx["kind"] != "issue" or ctx["tracking"] or _is_security_issue(ctx) or not owner or owner.get("state") == "unverified":
+		return result("none", "not_triage_issue")
+	if not _fixup_head_routing_enabled(env):
+		return result("none", "disabled")
+	base, lifecycle = owner.get("base_ref"), owner.get("lifecycle")
+	if lifecycle in ("closed", "merged") and isinstance(base, str) and FIXUP_PROJECT_HEAD_RE.fullmatch(base):
+		closed_head = owner.get("closed_head_ref")
+		if not (isinstance(closed_head, str) and PR_FIXUP_HEAD_REF_RE.fullmatch(closed_head)):
+			# The poller binds a project request only through an `ai/issue-<n>` head.
+			return result("none", "triage_pr_project_head_unroutable")
+		if owner.get("base_read_failed") is True:
+			return result("none", "triage_pr_base_read_failed")
+		if owner.get("base_exists") is True:
+			if owner.get("tracking_read_failed") is True:
+				# A failed (not 404) tracker read is not reported as a closed tracker.
+				return result("none", "triage_pr_tracking_read_failed")
+			if owner.get("tracking_open") is not True:
+				# The poller reads requests only from open tracking issues.
+				return result("none", "triage_pr_tracking_closed")
+			return result("project", "triage_pr_project_base", int(base.rsplit("-", 1)[1]))
+	if owner.get("state") == "open" or lifecycle == "open":
+		head = owner.get("head_ref")
+		# Only a verified (`state == "open"`) head is routable; an open PR whose
+		# head read failed is logged as a head problem, not a base one.
+		if owner.get("state") == "open" and isinstance(head, str) and PR_FIXUP_HEAD_REF_RE.fullmatch(head):
+			return result("head", "triage_pr_open_head")
+		return result("none", "triage_pr_head_unroutable")
+	return result("none", "triage_pr_base_unroutable")
+
+
 def _fixup_head_line_ref(ctx: dict) -> str | None:
 	"""The head a fix-up's `- Integration branch:` line names, or None (#9938, #10383)."""
+	if ctx["kind"] == "issue":
+		# #10877: only an open owning PR's `ai/issue-<n>` head; a project
+		# route never gets a line.
+		if fixup_triage_route(ctx)["route"] == "head":
+			return ctx["ci_owner"]["head_ref"]
+		return None
 	route = fixup_head_route(ctx)["route"]
 	head = ctx.get("pr_head_ref")
 	if not isinstance(head, str):
@@ -895,6 +1094,11 @@ def fixup_route_result(verdict: dict, ctx: dict, env: object = None) -> dict:
 	route = fixup_head_route(ctx, env)
 	if name not in PROTECTED_HANDOFF_VERDICTS:
 		return {**route, "verdict": verdict}
+	# #10973: a runtime-only fix-up for the project's final PR in the pipeline's
+	# own repository is filed against the default branch, not the refused
+	# `orchestrator/project-<n>` head, so it is never rewritten to a parking close.
+	if _self_hosted_runtime_fixup(verdict, ctx):
+		return {"route": "none", "reason": "self_hosted_runtime", "verdict": verdict}
 	# Harness-owned work files no fix-up here (a heal report instead), so the
 	# head does not matter and no protection read is asked for.
 	harness_mode = _harness_route(verdict, ctx, env)["mode"] if route["route"] in ("refuse", "check_protection", "head") else "off"
@@ -1563,6 +1767,80 @@ def _harness_route(verdict: dict, ctx: dict, env: object = None) -> dict:
 	return route
 
 
+def _self_hosted_runtime_fixup(verdict: dict, ctx: dict) -> bool:
+	"""True when a fix-up must target the default branch because it changes this pipeline's own runtime (#10973).
+
+	In the pipeline's own repository the poller and the reusable workflows run
+	from the default branch, so a fix-up for a stuck project (its tracking
+	issue or its final PR) that changes only runtime code (`scripts/`,
+	`.github/workflows/`, `prompts/`) never takes effect on the project's
+	integration branch. Every check fails safe: any doubt keeps today's
+	routing (#9938, #10877).
+	"""
+	try:
+		if verdict.get("verdict") not in PROTECTED_HANDOFF_VERDICTS:
+			return False
+		if str(ctx.get("repo") or "").lower() != SOURCE_REPO:
+			return False
+		# Security findings keep their own invariants (#6541, project #7604).
+		if _is_security_issue(ctx):
+			return False
+		kind = ctx.get("kind")
+		if kind == "project":
+			eligible = True
+		elif kind == "pr":
+			# The project's final PR: a trusted same-repository PR whose head is
+			# the project's integration branch. Its base is not in the context;
+			# a runtime-only fix-up has to reach the default branch either way.
+			head = ctx.get("pr_head_ref")
+			eligible = (
+				ctx.get("pr_trusted") is True
+				and not ctx.get("tracking")
+				and isinstance(head, str)
+				and FIXUP_PROJECT_HEAD_RE.fullmatch(head) is not None
+				and ctx.get("pr_state") in (None, "open")
+			)
+		else:
+			# Child issues, check-triage issues (#10877) and every other item.
+			eligible = False
+		if not eligible:
+			return False
+		instructions = verdict.get("instructions")
+		tokens = _instruction_paths(instructions, ctx["repo"])
+		if not 1 <= len(tokens) <= HARNESS_MAX_PATH_TOKENS:
+			return False
+		# A `..` segment (`scripts/../src/feature.py`) can leave the runtime
+		# directories, so it names project-side work (as in _harness_route).
+		if any(".." in token.split("/") for token in tokens):
+			return False
+		if not all(token.startswith(SELF_HOSTED_RUNTIME_PREFIXES) for token in tokens):
+			return False
+		# Any other slash token (an absolute `/src/config`, a directory `tests/`)
+		# escapes both helpers and may name project-side work: keep today's routing.
+		skip = {str(ctx["repo"]).lower(), HARNESS_REPO}
+		for raw in HARNESS_PATH_TOKEN_RE.findall(instructions):
+			token = raw
+			while token.startswith("./"):
+				token = token[2:]
+			token = re.sub(r":[0-9]+(?::[0-9]+)?$", "", token.rstrip(".,;:!)]}"))
+			# Markdown emphasis (`**/judge_resume**`) is not part of a command or
+			# a reference; the rejection below still checks the raw token.
+			bare = token.strip("*")
+			# A pipeline resume command (`/judge_resume`, the #10912 remedy) is not
+			# a path; any other absolute token (`/src`, `/src/config`) still is.
+			if bare in SELF_HOSTED_RESUME_COMMANDS:
+				continue
+			# A same-repository reference (`owner/repo#10453`) names an issue, not a path.
+			if re.sub(r"#[0-9]+$", "", bare).lower() in skip:
+				continue
+			if "/" in token and "://" not in token and token.lower() not in skip and token not in tokens:
+				return False
+		return not _has_unclassified_slash_token(instructions, ctx["repo"])
+	except Exception:
+		# Fail safe by design: an unreadable verdict or context keeps today's routing.
+		return False
+
+
 def _heal_report_op(ctx: dict, verdict: dict, route: dict, env: object = None) -> dict:
 	# The intake rejects a label outside HEAL_REPORT_LABELS; prefer the stop's
 	# own label, then ai:harness-broken, then any accepted label on the item.
@@ -1713,6 +1991,13 @@ def reset_ops(ctx: dict, note: str) -> list[dict]:
 	if stop in CLARIFY_STOPS:
 		ops = [{"op": "comment", "issue": item, "body": "/reclarify"}]
 		return ops + ([{"op": "remove_label", "issue": item, "label": present}] if present else [])
+	if stop == "watchdog-stall":
+		# #10796: a label-less stall the pipeline watchdog routed here has no
+		# block label to clear, so resume it the way needs-human does: re-run
+		# the approved plan when there is one, else start over at clarify.
+		if ctx["has_plan"]:
+			return _approve(item, ctx["labels"], "")
+		return [{"op": "comment", "issue": item, "body": "/reclarify"}]
 	# A side pipeline's dead end on an issue (escalated triage or heal chain,
 	# a failed log analysis): clearing the label lets the pipeline that set it
 	# try again, with the judge's instructions on record.
@@ -1763,7 +2048,9 @@ def _fixup_body(ctx: dict, verdict: dict, kind_word: str) -> str:
 	# head branch: any writable head once the judge verified it
 	# (fixup_head_route `head`), else only an `ai/issue-<n>` head. Project
 	# fix-ups and refused heads keep no line.
-	fixup_head_ref = _fixup_head_line_ref(ctx)
+	# #10973: a self-hosted runtime fix-up carries no line, so it is planned on
+	# the default branch the poller runs from.
+	fixup_head_ref = None if _self_hosted_runtime_fixup(verdict, ctx) else _fixup_head_line_ref(ctx)
 	if fixup_head_ref is not None:
 		lines += ["", f"- Integration branch: `{fixup_head_ref}`"]
 	if _provenance_line(ctx):
@@ -1774,6 +2061,34 @@ def _fixup_body(ctx: dict, verdict: dict, kind_word: str) -> str:
 def _fixup_ops(ctx: dict, verdict: dict, kind_word: str) -> list[dict]:
 	body = _fixup_body(ctx, verdict, kind_word)
 	title = f"Unblock {kind_word} for #{ctx['item']}: {_lineage_title(ctx)}"[:240]
+	if _self_hosted_runtime_fixup(verdict, ctx):
+		# #10973: filed standalone against the default branch (no project-wave
+		# request); the wait marker on the item resumes it once this merges.
+		print(
+			f"UNBLOCK_FIXUP_TARGET item={ctx['item']} fixup=unblock-{ctx['item']}-r{verdict['round']} target=main reason=self_hosted_runtime",
+			file=sys.stderr,
+		)
+		return [{"op": "create_issue", "title": title, "body": body, "labels": [], "wait_on": ctx["item"]}]
+	triage = fixup_triage_route(ctx)
+	if triage["reason"] != "not_triage_issue":
+		# Stdout carries the ops JSON; the route line goes to the job log.
+		print(
+			f"UNBLOCK_FIXUP_ROUTE item={ctx['item']} pr={triage['owner_pr']} route={triage['route']} reason={triage['reason']}"
+			+ (f" tracking={triage['tracking']}" if triage["tracking"] else ""),
+			file=sys.stderr,
+		)
+	if triage["route"] == "project":
+		# #10877: the fix-up belongs on the project branch the owning PR merged
+		# into; the poller binds the request through `owner_pr` (never model text).
+		request = "\n".join(
+			[
+				f"<!-- ai:unblock-fixup-request:v1 item={ctx['item']} id=unblock-{ctx['item']}-r{verdict['round']} owner_pr={triage['owner_pr']} -->",
+				f"### {title}",
+				"",
+				body,
+			]
+		)
+		return [{"op": "comment", "issue": triage["tracking"], "body": request}]
 	if ctx["tracking"]:
 		# A project's state is the poller's: it files the fix-up into the
 		# current wave (adopt_unblock_fixup_requests) and posts the wait marker.
@@ -1913,7 +2228,194 @@ def hold_description(kind: str, ref: str) -> str:
 		pr, _, check = ref.partition("@")
 		check_name = unquote(check).replace("`", "'")
 		return f"the `{check_name}` check passing on pull request #{pr}'s current head"
+	if kind == "workflow_run":
+		# Issue #11231: <file>@<branch>; the judge writes the marker itself.
+		workflow, _, branch = ref.partition("@")
+		return f"a run of workflow `{workflow}` on `{branch}` that started after the hold"
+	if kind == "pr_mergeable":
+		# Issue #11273: the integration PR merges without conflicts.
+		return f"pull request #{ref} merging without conflicts"
 	raise UsageError(f"unknown hold kind {kind!r}")
+
+
+def integration_cap_park_marker(item: int) -> str:
+	"""Last line of an integration-cap park comment (#11273); scripts/unblock_judge.sh matches it verbatim."""
+	return f"<!-- ai:unblock-wait:v1 item={item} reason=integration_cap_parked -->"
+
+
+# Issue #11273 (re-issue of #11203): the integration lifetime-cap route.
+INTEGRATION_CAP_ERROR_RE = re.compile(r"^lifetime dispatch cap \([0-9]{1,6}\) reached$")
+INTEGRATION_CAP_BRANCH_RE = re.compile(r"^orchestrator/project-[1-9][0-9]*$")
+INTEGRATION_CAP_PATH_RE = re.compile(r"^[A-Za-z0-9._@+-][A-Za-z0-9._/@+-]{0,199}$")
+INTEGRATION_CAP_MAX_FILES = 20
+INTEGRATION_CAP_TEXT_MAX = 1200
+INTEGRATION_CAP_STOP = "project-failed"
+
+
+def _integration_cap_pr_number(value: object) -> int | None:
+	if isinstance(value, bool):
+		return None
+	if isinstance(value, int):
+		return value if value > 0 else None
+	if isinstance(value, str) and re.fullmatch(r"[1-9][0-9]{0,8}", value):
+		return int(value)
+	return None
+
+
+def _integration_cap_files(value: object) -> list[str]:
+	"""The recorded conflicting files, re-validated: plain paths only, at most 20."""
+	if not isinstance(value, list):
+		return []
+	files: list[str] = []
+	for path in value:
+		if (
+			isinstance(path, str) and INTEGRATION_CAP_PATH_RE.fullmatch(path) and ".." not in path.split("/")
+			and path not in files
+		):
+			files.append(path)
+		if len(files) >= INTEGRATION_CAP_MAX_FILES:
+			break
+	return files
+
+
+def integration_cap_merge_text(state: dict, pr_facts: dict, max_len: int = INTEGRATION_CAP_TEXT_MAX) -> str:
+	"""One line naming the conflicting files and the exact merge; never starts with `/`.
+
+	`max_len` is the length budget: file names are dropped before the merge
+	command is cut, so a caller that prefixes a sentence passes what is left.
+	"""
+	branch = state.get("integration_branch")
+	branch = branch if isinstance(branch, str) and INTEGRATION_CAP_BRANCH_RE.fullmatch(branch) else ""
+	base = pr_facts.get("base_ref") if isinstance(pr_facts, dict) else None
+	# An unread PR leaves the base unknown: never assume `main` (a consumer's
+	# default branch may differ). `origin/HEAD`, set from the remote by
+	# `git remote set-head origin --auto`, is the remote's default branch, so
+	# the command stays runnable as written.
+	set_head = ""
+	if isinstance(base, str) and _safe_branch_ref(base):
+		base = f"origin/{base}"
+	else:
+		base = "origin/HEAD"
+		set_head = "git remote set-head origin --auto && "
+	files = _integration_cap_files(state.get("integration_sync_conflict_files"))
+	head = f"Conflicting files: {', '.join(files)}." if files else (
+		"Conflicting files: not recorded; run the merge below to see the conflicts."
+	)
+	if branch:
+		merge = (
+			f" Merge: `git fetch origin && {set_head}git checkout {branch} && git merge {base}`,"
+			f" resolve the conflicts, then push `{branch}`."
+		)
+	else:
+		merge = (
+			f" Merge: fetch origin, check out the project's integration branch, run `{set_head}git merge {base}`,"
+			" resolve the conflicts, then push the integration branch."
+		)
+	text = head + merge
+	if len(text) > max_len:
+		# Drop file names from the end until the merge command fits.
+		while files and len(text) > max_len:
+			files = files[:-1]
+			head = f"Conflicting files: {', '.join(files)}, and more." if files else "Conflicting files: too many to list."
+			text = head + merge
+	return text[:max_len]
+
+
+def integration_cap_route(ctx: dict, state: object, pr_facts: object, decision: object) -> dict:
+	"""Resume, hold or park a project failed by the integration lifetime cap; never an operator_step.
+
+	Pure: reads only the trusted state, the integration PR facts and the ledger
+	decision the judge already holds (no API call).
+	"""
+	def result(route: str, reason: str, pr: int | None = None, verdict: dict | None = None,
+		ops: list[dict] | None = None, merge_text: str = "") -> dict:
+		return {"route": route, "reason": reason, "pr": pr, "verdict": verdict, "ops": ops or [], "merge_text": merge_text}
+
+	if ctx["kind"] != "project" or ctx["stop"] != INTEGRATION_CAP_STOP:
+		return result("none", "not_project_failed")
+	if not isinstance(state, dict) or state.get("status") != "failed" or state.get("integration_sync_status") != "failed":
+		return result("none", "not_integration_failed")
+	error = state.get("integration_sync_last_error")
+	if not isinstance(error, str) or not INTEGRATION_CAP_ERROR_RE.fullmatch(error):
+		return result("none", "not_lifetime_cap")
+	facts = pr_facts if isinstance(pr_facts, dict) else {}
+	allowed = decision.get("allowed") if isinstance(decision, dict) else None
+	allowed = [name for name in allowed if isinstance(name, str)] if isinstance(allowed, list) else []
+	item = ctx["item"]
+	pr = _integration_cap_pr_number(state.get("final_merge_pr"))
+	merge_text = integration_cap_merge_text(state, facts)
+
+	def park(reason: str) -> dict:
+		body = "\n".join([
+			"## Unblock judge: integration cap",
+			"",
+			"Integration self-healing hit its lifetime dispatch cap and the unblock judge has no automated route left"
+			f" ({reason}). A person must merge the default branch into the integration branch by hand.",
+			"",
+			merge_text,
+			"",
+			# A scan-throttle marker (`reason=`, no `hold=`, so no hold parser
+			# reads it): scripts/unblock_scan.py's recent_verdict skip then
+			# re-dispatches a parked project once per --marker-hours, not on
+			# every tick; the judge refreshes it on each parked run.
+			integration_cap_park_marker(item),
+		])
+		# The park (or page) op runs before the comment: the judge treats the
+		# park comment as proof the item is parked, so a failed park op must
+		# leave no comment behind and the next run retries it.
+		ops: list[dict] = []
+		if ctx["needs_human_digest"]:
+			ops.append({"op": "needs_human", "issue": item, "kind": "project", "stop": INTEGRATION_CAP_STOP, "reason": reason})
+		else:
+			# The digest is off (NEEDS_HUMAN_DIGEST_ENABLED=false): page instead.
+			ops.append({
+				"op": "telegram", "level": "WARNING",
+				"text": f"Unblock judge: project #{item} hit the integration lifetime cap and needs a manual merge ({reason}).",
+			})
+		ops.append({"op": "comment", "issue": item, "body": body})
+		return result("park", reason, pr, None, ops, merge_text)
+
+	def wait_verdict(reason_text: str) -> dict:
+		return {"verdict": "wait", "wait_for": {"kind": "pr_mergeable", "pr": pr}, "reason": reason_text}
+
+	if pr is None:
+		return park("integration_cap_no_open_pr")
+	merged = facts.get("merged") is True
+	pr_state = facts.get("state")
+	if not merged and pr_state == "closed":
+		return park("integration_cap_no_open_pr")
+	clean = merged or (
+		pr_state == "open" and facts.get("mergeable") is True and facts.get("mergeable_state") != "dirty"
+	)
+	if clean:
+		if "retry_budget" in allowed:
+			verdict = {
+				"verdict": "retry_budget",
+				"reason": f"Integration PR #{pr} now merges without conflicts, so the integration lifetime cap no longer applies.",
+				# No paths and no git commands: these instructions pass the sandbox check.
+				"instructions": (
+					f"Integration PR #{pr} now merges without conflicts; resume the project with a fresh"
+					" integration conflict budget."
+				),
+				"target_repo": "consumer",
+			}
+			return result("resume", "pr_mergeable", pr, verdict, None, merge_text)
+		# Without a retry_budget round the resume would carry no new round
+		# marker, so the poller's once-per-round guard (#11212) would keep the
+		# lifetime counter at the cap: a person decides instead.
+		return park("integration_cap_no_verdict")
+	if "wait" in allowed:
+		reason = "pr_conflicting" if pr_state == "open" and facts.get("mergeable") is False else "pr_state_unknown"
+		lead = (
+			f"Integration PR #{pr} still conflicts with the default branch."
+			if reason == "pr_conflicting"
+			else f"Integration PR #{pr}'s merge state is not known yet (GitHub may still be computing it)."
+		)
+		# The ledger cuts a reason at INTEGRATION_CAP_TEXT_MAX: budget the merge
+		# text after the lead so the merge command is never the part cut off.
+		hold_text = integration_cap_merge_text(state, facts, INTEGRATION_CAP_TEXT_MAX - len(lead) - 1)
+		return result("hold", reason, pr, wait_verdict(f"{lead} {hold_text}"), None, merge_text)
+	return park("integration_cap_no_verdict")
 
 
 def plan(verdict: dict, ctx: dict) -> list[dict]:
@@ -1944,7 +2446,12 @@ def plan(verdict: dict, ctx: dict) -> list[dict]:
 	# planned, so the PR is parked instead (the judge normally rewrites the
 	# verdict to a close first, see fixup-route). With the digest off the
 	# fix-up is filed without the line, as before.
-	if name in PROTECTED_HANDOFF_VERDICTS and ctx["needs_human_digest"] and fixup_head_route(ctx)["route"] == "refuse":
+	# #10973: a self-hosted runtime fix-up for the final PR is filed on the
+	# default branch instead of being parked.
+	if (
+		name in PROTECTED_HANDOFF_VERDICTS and ctx["needs_human_digest"] and fixup_head_route(ctx)["route"] == "refuse"
+		and not _self_hosted_runtime_fixup(verdict, ctx)
+	):
 		parked = [{"op": "needs_human", "issue": item, "kind": ctx["kind"], "stop": ctx["stop"], "reason": FIXUP_HEAD_UNROUTABLE_REASON}]
 		return parked + (_mixed_heal_ops(ctx, verdict, route) if route["mode"] == "mixed" else [])
 	# #10383: the parking close fixup-route wrote for a refused mixed remedy
@@ -1984,6 +2491,67 @@ def plan(verdict: dict, ctx: dict) -> list[dict]:
 		# #10772: a project descope files a follow-up for the scope it drops
 		# (fail open when `dropped_scope` is missing); appended at the end.
 		descope_followup = _descope_followup_ops(ctx, verdict)
+	elif name == "operator_step" and verdict.get("no_code_change") is True and not verdict.get("placeholder"):
+		# Issue #11213 (AUD-005, #11119): the operator step needs no repository
+		# file change, so only the operator handoff is recorded; no fix-up issue
+		# or request comment is filed, and the item stays blocked.
+		print(f"UNBLOCK_OPERATOR_HANDOFF item={item} reason=no_code_change", file=sys.stderr)
+		# The operator steps are the whole handoff here (no fix-up issue carries
+		# them), so they keep the ledger's 1200-character cap (MAX_TEXT in
+		# scripts/unblock_ledger.py, which also strips comment delimiters)
+		# instead of the 300-character MAX_COMMAND_TEXT cut of _one_line.
+		handoff_steps_text = " ".join(str(verdict.get("operator_instructions") or "").split())[
+			:DESCOPE_FOLLOWUP_TEXT_MAX
+		] or _one_line(verdict.get("instructions") or "")
+		ops.append(
+			{
+				"op": "operator_step",
+				"key": f"unblock-{item}",
+				"source": f"Unblock judge, #{item}",
+				"steps": [
+					{
+						"title": f"Clear the block on #{item}",
+						"instructions": handoff_steps_text,
+					}
+				],
+			}
+		)
+		# The hold reuses the #9484 operator-step escalation marker: the judge
+		# skips the item (reason=operator_escalated) until a trusted slash
+		# command follows it, so a later round cannot restart the no-op
+		# pipeline. It goes after the operator step, so it is posted only once
+		# the step is recorded (unblock_run_ops skips later writes on failure).
+		ops.append(
+			{
+				"op": "comment",
+				"issue": item,
+				"body": "\n".join(
+					[
+						"The unblock judge chose `operator_step` with no code change, so no fix-up was filed."
+						" This item stays blocked until a person does the step.",
+						"",
+						"The recorded operator step:",
+						"",
+						f"> {handoff_steps_text}",
+						"",
+						f"Why: {_one_line(verdict.get('reason') or '')}",
+						"",
+						"Do the step, then post this item's resume command.",
+						"",
+						f"<!-- ai:unblock-wait:v1 item={item} escalated=operator_step ref=NO_CODE_CHANGE -->",
+					]
+				),
+			}
+		)
+		# Same op shape and text prefix as _protected_handoff_ops, so a failed
+		# write still pages through unblock_run_ops' operator-handoff WARNING.
+		ops.append(
+			{
+				"op": "telegram",
+				"level": "WARNING",
+				"text": f"Operator handoff for #{item}: no code change; no fix-up created, the item stays blocked",
+			}
+		)
 	elif name == "operator_step":
 		ops += _fixup_ops(ctx, verdict, "operator step")
 		if _placeholder_needs_person(verdict["placeholder"]):
@@ -2136,6 +2704,37 @@ def plan(verdict: dict, ctx: dict) -> list[dict]:
 			}
 		)
 		ops += reset_ops(ctx, f"accepted with a follow-up issue: {verdict['reason']}")
+	elif name == "cancelled":
+		# Issue #11082: only a verdict whose evidence the judge re-checked itself.
+		evidence = verdict.get("cancel_evidence")
+		if not isinstance(evidence, dict) or evidence.get("status") != "verified" or evidence.get("kind") not in ("plan", "comment"):
+			raise UsageError("cancelled needs verified cancel_evidence")
+		if ctx["kind"] != "issue" or _is_security_issue(ctx):
+			raise UsageError("cancelled applies only to an issue that is not a security finding")
+		evidence_text = _cancel_evidence_text(evidence)
+		# The fix-ups go first: a failed op skips every later one, and the item
+		# stays open (and `cancelled` stays on the menu) only while it is not
+		# closed, so a failure must never leave a closed item with open fix-ups.
+		for fixup in ctx["cancel_fixups"]:
+			ops.append({
+				"op": "comment",
+				"issue": fixup,
+				"body": "\n".join([
+					f"Closed as not planned: #{item} was cancelled by its owner, so this unblock fix-up for it has nothing left to do.",
+					"",
+					f"Evidence: {evidence_text}",
+					"",
+					f"<!-- ai:unblock-cancelled:v1 item={item} fixup={fixup} -->",
+				]),
+			})
+			ops.append({"op": "close", "issue": fixup, "reason": "not_planned", "pr": False})
+		ops.append({"op": "close", "issue": item, "reason": "not_planned", "pr": False})
+		ops.append({"op": "add_labels", "issue": item, "labels": [CLOSED_LABEL]})
+		ops.append({
+			"op": "telegram",
+			"level": "DEBUG",
+			"text": f"Unblock judge closed #{item} as not planned: cancelled by its owner ({evidence['kind']} evidence); {len(ctx['cancel_fixups'])} fix-up(s) closed.",
+		})
 	elif name == "close":
 		terminal_reason = verdict.get("terminal_reason")
 		if isinstance(terminal_reason, str) and terminal_reason and ctx["needs_human_digest"]:
@@ -2242,6 +2841,12 @@ def build_parser() -> argparse.ArgumentParser:
 	# How the fix-up wait ended (#8191): "merged", or "closed as already
 	# implemented" for an implement success-no-op close.
 	followup_handoff_cmd.add_argument("--done-text", default="merged")
+	# Issue #11273: the integration lifetime-cap route (no model call).
+	cap_route_cmd = sub.add_parser("integration-cap-route")
+	cap_route_cmd.add_argument("--context-file", required=True)
+	cap_route_cmd.add_argument("--state-file", required=True)
+	cap_route_cmd.add_argument("--pr-facts-file", required=True)
+	cap_route_cmd.add_argument("--decision-file", required=True)
 	# #10383: the fix-up head route and the verdict the judge records.
 	route_cmd = sub.add_parser("fixup-route")
 	route_cmd.add_argument("--verdict-file", required=True)
@@ -2249,6 +2854,8 @@ def build_parser() -> argparse.ArgumentParser:
 	owner_cmd = sub.add_parser("ci-owner")
 	owner_cmd.add_argument("--item-file", required=True)
 	owner_cmd.add_argument("--repo", required=True)
+	# #10877: fix-up routing ignores markers quoted inside fenced code blocks.
+	owner_cmd.add_argument("--outside-fences", action="store_true")
 	# #9809: the issue's open implementation PR, from one fetched GraphQL response.
 	impl_pr_cmd = sub.add_parser("impl-pr")
 	impl_pr_cmd.add_argument("--graphql-file", required=True)
@@ -2278,6 +2885,11 @@ def build_parser() -> argparse.ArgumentParser:
 	regrant_cmd = sub.add_parser("regrant")
 	regrant_cmd.add_argument("--context-file", required=True)
 	regrant_cmd.add_argument("--rejection-file", required=True)
+	# Issue #11082: the open fix-ups a verified `cancelled` closes.
+	cancel_fixups_cmd = sub.add_parser("cancel-fixups")
+	cancel_fixups_cmd.add_argument("--issues-file", required=True)
+	cancel_fixups_cmd.add_argument("--item", required=True, type=int)
+	cancel_fixups_cmd.add_argument("--trusted-login", required=True)
 	escalate_cmd = sub.add_parser("fixup-escalate")
 	escalate_cmd.add_argument("--context-file", required=True)
 	escalate_cmd.add_argument("--origin", required=True, type=int)
@@ -2292,6 +2904,8 @@ def run(argv: list[str] | None = None) -> dict:
 			raise UsageError("--item-file must hold a JSON object")
 		labels = [label.get("name") for label in item.get("labels") or [] if isinstance(label, dict) and isinstance(label.get("name"), str)]
 		body = item.get("body") if isinstance(item.get("body"), str) else ""
+		if args.outside_fences:
+			body = _ci_owner_body_outside_fences(body)
 		result = ci_owner_candidate(body, labels, args.repo)
 		result["declared_branch"] = declared_integration_branch(body)
 		return result
@@ -2313,6 +2927,10 @@ def run(argv: list[str] | None = None) -> dict:
 		except InputError:
 			return {"status": "unreadable", "prs": []}
 		return cross_referenced_prs(raw, args.item, args.repo, args.pipeline_login)
+	if args.command == "cancel-fixups":
+		if args.item < 1:
+			raise UsageError("--item must be an issue number")
+		return {"fixups": cancel_fixups(_read_json(args.issues_file, "--issues-file"), args.item, args.trusted_login)}
 	if args.command == "fixup-delivered-body":
 		return fixup_delivered_body(_read_json(args.item_file, "--item-file"), args.repo, args.pipeline_login)
 	ctx = _context(_read_json(args.context_file, "--context-file"))
@@ -2333,6 +2951,13 @@ def run(argv: list[str] | None = None) -> dict:
 		return {"ops": regrant_ops(ctx, rejection.get("run", ""), rejection.get("paths") or [])}
 	if args.command == "fixup-escalate":
 		return {"ops": fixup_escalate_ops(ctx, args.origin)}
+	if args.command == "integration-cap-route":
+		cap_state = _read_json(args.state_file, "--state-file")
+		try:
+			cap_facts = _read_json(args.pr_facts_file, "--pr-facts-file")
+		except InputError:
+			cap_facts = {}
+		return integration_cap_route(ctx, cap_state, cap_facts, _read_json(args.decision_file, "--decision-file"))
 	if args.command == "fixup-route":
 		route_verdict = _read_json(args.verdict_file, "--verdict-file")
 		if not isinstance(route_verdict, dict):

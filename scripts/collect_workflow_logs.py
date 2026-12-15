@@ -116,6 +116,13 @@ PAT_BUDGET_WORKFLOWS = {
     "validation-improvements-intake.yml": "validation-improvements-intake",
     # Issue #9887: release-gate jobs print GH_PAT_BUDGET too.
     "test-and-mark-stable.yml": "test-and-mark-stable",
+    # Issue #11106: the triage and failure-heal report jobs consumer repos run.
+    "check_failure_triage.yml": "check_failure_triage",
+    "internal-check-failure-triage.yml": "check_failure_triage",
+    "ai-check-failure-triage.yml": "check_failure_triage",
+    "workflow_failure_heal.yml": "workflow_failure_heal",
+    "internal-workflow-failure-heal.yml": "workflow_failure_heal",
+    "ai-workflow-failure-heal.yml": "workflow_failure_heal",
 }
 PAT_BUDGET_LINE = re.compile(
     r"^(?:(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z) )?"
@@ -124,7 +131,10 @@ PAT_BUDGET_LINE = re.compile(
     # Issue #9887: optional per-job gh call counter keys appended after
     # used_in_job=. Groups 1-4 keep their indices, so older lines parse as before.
     r"(?: calls_in_job=([0-9]+|unknown) paginated_in_job=([0-9]+|unknown) "
-    r"calls_by_token=((?:[a-z_]+:[0-9]+)(?:,[a-z_]+:[0-9]+)*|unknown))?$"
+    r"calls_by_token=((?:[a-z_]+:[0-9]+)(?:,[a-z_]+:[0-9]+)*|unknown)"
+    # Issue #11106: optional paginated_pages= (pages fetched by paginated
+    # calls) after calls_by_token=; groups 1-7 keep their indices.
+    r"(?: paginated_pages=([0-9]+|unknown))?)?$"
 )
 PAT_BUDGET_TOP_CONSUMERS_LIMIT = 20
 PAT_BUDGET_MAX_RUN_ARCHIVES = 1500
@@ -186,6 +196,24 @@ RESOLVER_TERMINAL_INT_BOUNDS = {
     "fp_violations": 10**7 - 1,
     "markers": 10**7 - 1,
 }
+# Validation failure summary lines (scripts/validate_process.sh, the three
+# VALIDATION_FAILURE_SUMMARY emitters, Refs #11197). Used with .match, so it
+# is anchored at the start only: the fields up to `summary=` are matched in
+# order, and the free-text summary= / failure_summary= payload after them
+# (which may hold spaces and untrusted text) is ignored. repository,
+# tracking_issue, run_id and run_attempt are matched but never stored.
+VALIDATION_SUMMARY_PREFIX = "VALIDATION_FAILURE_SUMMARY "
+VALIDATION_SUMMARY_LINE = re.compile(
+    r"^(?:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z )?VALIDATION_FAILURE_SUMMARY "
+    r'repository="[A-Za-z0-9_.\-/]{0,200}" tracking_issue=[^ ]{0,32} '
+    r"status=([a-z_]{1,32}) raw_status=([a-z_]{1,32}) cycle=([0-9]{1,6}) "
+    r"run_id=[0-9]{0,20} run_attempt=[0-9]{0,6} "
+    r"self_heal_attempt=([0-9]{1,4})/([0-9]{1,4}) fix_issues=([0-9]{1,6}) summary="
+)
+VALIDATION_SUMMARY_INT_BOUNDS = {"cycle": 10**6 - 1, "fix_issues": 10**6 - 1}
+VALIDATION_SUMMARY_TOKEN = re.compile(r"[a-z_]{1,32}")
+VALIDATION_SUMMARY_ATTEMPT = re.compile(r"([0-9]{1,4})/([0-9]{1,4})")
+VALIDATION_SUMMARY_KEYS = ("status", "raw_status", "cycle", "self_heal_attempt", "fix_issues")
 # Memory telemetry lines (scripts/ai_memory.py _emit_telemetry and
 # scripts/memory_helpers.sh, Refs #10290 / issue #10396). Anchored at both
 # ends; the optional prefix is the GitHub Actions log timestamp, so
@@ -455,6 +483,38 @@ def _cached_resolver_terminal(row: dict[str, Any] | None) -> list[dict[str, Any]
         return None
     sanitized = (_sanitized_resolver_terminal_entry(entry) for entry in entries[:RESOLVER_TERMINAL_MAX_PER_RUN])
     return [entry for entry in sanitized if entry is not None]
+
+
+def _sanitized_validation_summary(value: Any) -> dict[str, Any] | None:
+    """Rebuild a validation_summary dict from VALIDATION_SUMMARY_KEYS only
+    (allowlisted tokens, bounded ints, an <int>/<int> attempt string); None
+    when any field fails. Shared by the log parser and every cache path
+    (cached data is untrusted, Refs #11197)."""
+    if not isinstance(value, dict):
+        return None
+    cleaned: dict[str, Any] = {}
+    for key in ("status", "raw_status"):
+        token = value.get(key)
+        if not isinstance(token, str) or VALIDATION_SUMMARY_TOKEN.fullmatch(token) is None:
+            return None
+        cleaned[key] = token
+    for key, upper in VALIDATION_SUMMARY_INT_BOUNDS.items():
+        number = value.get(key)
+        if type(number) is not int or not 0 <= number <= upper:
+            return None
+        cleaned[key] = number
+    attempt = value.get("self_heal_attempt")
+    if not isinstance(attempt, str) or VALIDATION_SUMMARY_ATTEMPT.fullmatch(attempt) is None:
+        return None
+    cleaned["self_heal_attempt"] = attempt
+    return {key: cleaned[key] for key in VALIDATION_SUMMARY_KEYS}
+
+
+def _cached_validation_summary(row: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Re-validate a cached row's validation_summary (fresh dict or None)."""
+    if not isinstance(row, dict):
+        return None
+    return _sanitized_validation_summary(row.get("validation_summary"))
 
 
 def _copy_ai_memory(summary: dict[str, Any]) -> dict[str, Any]:
@@ -1050,6 +1110,41 @@ def _runner_wait_from_jobs(jobs: list[dict[str, Any]]) -> dict[str, int] | None:
     }
 
 
+def _runner_slot_seconds_from_jobs(jobs: list[dict[str, Any]]) -> dict[str, int] | None:
+    """Runner slot occupancy per run (sum of completed_at - started_at over jobs).
+
+    Additive (workflow-optimization-2026-12-11, S1): reads only the jobs
+    payload the collector already fetched, so no new GitHub API call. Each
+    job's slot time is clamped at 0; a job with a missing or unparsable
+    ``started_at`` or ``completed_at`` is skipped. ``job_count`` counts only
+    the jobs that contributed. Returns None when no job yields a value, so the
+    caller omits both fields (fail open). The collector fetches the jobs
+    payload only for failed and cancelled runs, so the value covers those
+    runs only.
+    """
+    slots: list[int] = []
+    for job in jobs or []:
+        if not isinstance(job, dict):
+            continue
+        raw_started = job.get("started_at")
+        raw_completed = job.get("completed_at")
+        if not isinstance(raw_started, str) or not raw_started.strip():
+            continue
+        if not isinstance(raw_completed, str) or not raw_completed.strip():
+            continue
+        started = _parse_iso8601(raw_started)
+        completed = _parse_iso8601(raw_completed)
+        if started is None or completed is None:
+            continue
+        slots.append(max(0, int((completed - started).total_seconds())))
+    if not slots:
+        return None
+    return {
+        "runner_slot_seconds": sum(slots),
+        "job_count": len(slots),
+    }
+
+
 def _ensure_run_diagnostics(run: dict[str, Any]) -> dict[str, Any]:
     normalized_conclusion = str(run.get("conclusion") or "").lower()
     if run.get("jobs_fetch_status") not in {"success", "failure", "not_required", "cached"}:
@@ -1141,7 +1236,7 @@ def _apply_untrusted_origin_exclusion(row: dict[str, Any]) -> bool:
     if row.get("origin_trust", "trusted") == "trusted":
         return False
     row["log_download_status"] = "excluded_untrusted_origin"
-    for key in ("log_excerpts", "cost_telemetry", "log_summary", "log_summary_meta", "full_logs", "reviewer_findings", "resolver_terminal", "ai_memory"):
+    for key in ("log_excerpts", "cost_telemetry", "log_summary", "log_summary_meta", "full_logs", "reviewer_findings", "resolver_terminal", "ai_memory", "validation_summary"):
         row.pop(key, None)
     row["failure_point"] = {"job_name": None, "step_name": None}
     row["workflow_name"] = None
@@ -1447,6 +1542,9 @@ def _carry_cached_log_fields_into_backfill_row(row: dict[str, Any], cached_row: 
     carried_ai_memory = _cached_ai_memory(cached_row)
     if carried_ai_memory is not None:
         row["ai_memory"] = _copy_ai_memory(carried_ai_memory)
+    carried_validation_summary = _cached_validation_summary(cached_row)
+    if carried_validation_summary is not None:
+        row["validation_summary"] = carried_validation_summary
     row["root_failure_class"] = _root_failure_class_from_value(cached_row.get("root_failure_class"))
     if carried_excerpts is not None and carried_cost_telemetry is not None:
         row["log_download_status"] = "cached"
@@ -1534,6 +1632,11 @@ def compute_run_metrics(
     runner_wait = _runner_wait_from_jobs(jobs)
     if runner_wait is not None:
         row.update(runner_wait)
+    # Additive: runner slot occupancy (job run time) from the same jobs
+    # payload; omitted entirely when no job carries usable timestamps.
+    runner_slots = _runner_slot_seconds_from_jobs(jobs)
+    if runner_slots is not None:
+        row.update(runner_slots)
     if diagnostic_failure_reason is not None:
         _set_diagnostic_failure_reason(row, "jobs", diagnostic_failure_reason)
     row["event"] = run.get("event")
@@ -1594,6 +1697,30 @@ def _runner_wait_family_stats(runs: list[dict[str, Any]]) -> dict[str, dict[str,
     }
 
 
+def _runner_slots_family_stats(runs: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Per-family sums of runner_slot_seconds and job_count over runs that carry both.
+
+    Rows without the fields (no jobs payload, or cached before the fields
+    existed) or with a non-int, bool or negative value are left out; families
+    with no qualifying run are omitted. The jobs payload is fetched only for
+    failed and cancelled runs, so these sums describe those runs only.
+    """
+    by_family: dict[str, dict[str, int]] = {}
+    for item in runs:
+        slot_value = item.get("runner_slot_seconds")
+        count_value = item.get("job_count")
+        if isinstance(slot_value, bool) or not isinstance(slot_value, int) or slot_value < 0:
+            continue
+        if isinstance(count_value, bool) or not isinstance(count_value, int) or count_value < 0:
+            continue
+        family = str(item.get("workflow_family") or "other")
+        entry = by_family.setdefault(family, {"n": 0, "slot_seconds_sum": 0, "job_count_sum": 0})
+        entry["n"] += 1
+        entry["slot_seconds_sum"] += slot_value
+        entry["job_count_sum"] += count_value
+    return {family: dict(entry) for family, entry in sorted(by_family.items())}
+
+
 def build_report(
     repositories: list[str],
     runs: list[dict[str, Any]],
@@ -1639,6 +1766,8 @@ def build_report(
             "cost_telemetry": aggregate_run_cost_telemetry(runs),
             # Additive: per-family runner queue wait (see _runner_wait_family_stats).
             "runner_wait_by_family": _runner_wait_family_stats(runs),
+            # Additive: per-family runner slot occupancy (see _runner_slots_family_stats).
+            "runner_slots_by_family": _runner_slots_family_stats(runs),
         },
         "errors": errors,
     }
@@ -2273,6 +2402,62 @@ def _apply_resolver_terminal_from_full_logs(run: dict[str, Any], full_logs: list
         run.pop("resolver_terminal", None)
 
 
+def _validation_summary_from_full_logs(full_logs: Any) -> dict[str, Any] | None:
+    """Parse VALIDATION_FAILURE_SUMMARY lines (Refs #11197).
+
+    Returns the last valid line's allowlisted fields (status, raw_status,
+    cycle, self_heal_attempt, fix_issues) as a fresh dict, or None when no
+    line is valid. repository=, summary= and failure_summary= are never
+    stored. Fails open: a malformed line is skipped, and any other error
+    yields None.
+    """
+    try:
+        if not isinstance(full_logs, list):
+            return None
+        result: dict[str, Any] | None = None
+        for step in full_logs:
+            if not isinstance(step, dict):
+                continue
+            content = step.get("content")
+            if not isinstance(content, str) or VALIDATION_SUMMARY_PREFIX not in content:
+                continue
+            for line in content.splitlines():
+                match = VALIDATION_SUMMARY_LINE.match(line.rstrip())
+                if match is None:
+                    continue
+                try:
+                    candidate = _sanitized_validation_summary(
+                        {
+                            "status": match.group(1),
+                            "raw_status": match.group(2),
+                            "cycle": int(match.group(3)),
+                            "self_heal_attempt": f"{int(match.group(4))}/{int(match.group(5))}",
+                            "fix_issues": int(match.group(6)),
+                        }
+                    )
+                except Exception:  # noqa: BLE001
+                    continue
+                if candidate is not None:
+                    result = candidate
+        return result
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _apply_validation_summary_from_full_logs(run: dict[str, Any], full_logs: list[dict[str, str]]) -> None:
+    """Set run["validation_summary"] for a trusted-origin run with a valid line; otherwise drop the key."""
+    summary: dict[str, Any] | None = None
+    if (
+        run.get("origin_trust", "trusted") == "trusted"
+        and run.get("log_download_status") != "excluded_untrusted_origin"
+    ):
+        summary = _validation_summary_from_full_logs(full_logs)
+    if summary is not None:
+        run["validation_summary"] = summary
+    else:
+        run.pop("validation_summary", None)
+
+
 def _ai_memory_telemetry_payload(line: str) -> dict[str, Any] | None:
     """Parse one AI_MEMORY_TELEMETRY line into whitelisted, strictly typed fields.
 
@@ -2482,8 +2667,8 @@ def build_pat_budget_report(
     ]
     eligible.sort(key=lambda run: (_to_int(run.get("run_id"), 0), _to_int(run.get("run_attempt"), 1)))
     totals: dict[tuple[str, str, str], list[int]] = defaultdict(lambda: [0, 0])
-    # (workflow, job) -> [calls, paginated, pat, github_token, other, jobs]
-    call_totals: dict[tuple[str, str], list[int]] = defaultdict(lambda: [0, 0, 0, 0, 0, 0])
+    # (workflow, job) -> [calls, paginated, pat, github_token, other, jobs, pages]
+    call_totals: dict[tuple[str, str], list[int]] = defaultdict(lambda: [0, 0, 0, 0, 0, 0, 0])
     without_calls = 0
     missing = 0
     unmeasured = 0
@@ -2501,7 +2686,7 @@ def build_pat_budget_report(
             )
             # Read only budget lines, not arbitrary raw workflow output into the report.
             with zipfile.ZipFile(io.BytesIO(archive)) as log_zip:
-                measured: dict[str, tuple[datetime, int | None, bool, int | None, int, dict[str, int]]] = {}
+                measured: dict[str, tuple[datetime, int | None, bool, int | None, int, dict[str, int], int]] = {}
                 for member in log_zip.infolist():
                     if member.is_dir() or member.file_size > 64 * 1024 * 1024:
                         continue
@@ -2524,10 +2709,13 @@ def build_pat_budget_report(
                                 for token_part in match.group(7).split(","):
                                     token_name, token_count = token_part.split(":", 1)
                                     by_token[token_name] = by_token.get(token_name, 0) + int(token_count)
-                            measured[match.group(3)] = (end_time, amount, timestamp is None, calls, paginated, by_token)
+                            # Issue #11106: a line without paginated_pages= (older
+                            # shim) counts one page per paginated call (lower bound).
+                            pages = int(match.group(8)) if match.group(8) not in (None, "unknown") else paginated
+                            measured[match.group(3)] = (end_time, amount, timestamp is None, calls, paginated, by_token, pages)
                 if not measured:
                     unmeasured += 1
-                for job, (end_time, amount, used_fallback, calls, paginated, by_token) in measured.items():
+                for job, (end_time, amount, used_fallback, calls, paginated, by_token, pages) in measured.items():
                     if calls is None:
                         without_calls += 1
                     else:
@@ -2540,6 +2728,7 @@ def build_pat_budget_report(
                             count for name, count in by_token.items() if name not in ("pat", "github_token")
                         )
                         call_entry[5] += 1
+                        call_entry[6] += pages
                     if amount is None:
                         unknown += 1
                         continue
@@ -2579,20 +2768,21 @@ def build_pat_budget_report(
         "",
         f"### Top consumers by calls_in_job (UTC {day:%Y-%m-%d})",
         "",
-        "Each job's own gh invocations; a --paginate call counts once (see Paginated).",
+        "Each job's own gh invocations; a --paginate call counts once (see Paginated). "
+        "Pages counts every page those calls fetched (lower bound for older lines).",
         f"Coverage: {without_calls} job-end lines without calls_in_job.",
         "",
-        "| Rank | Workflow / job | gh calls | Paginated | PAT | GITHUB_TOKEN | Other | Measured jobs |",
-        "| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |",
+        "| Rank | Workflow / job | gh calls | Paginated | PAT | GITHUB_TOKEN | Other | Measured jobs | Pages |",
+        "| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ])
     ranked_consumers = sorted(call_totals.items(), key=lambda item: (-item[1][0], item[0][0], item[0][1]))
     for rank, ((workflow, job), values) in enumerate(ranked_consumers[:PAT_BUDGET_TOP_CONSUMERS_LIMIT], start=1):
-        calls, paginated, pat_calls, token_calls, other_calls, job_count = values
+        calls, paginated, pat_calls, token_calls, other_calls, job_count, page_count = values
         lines.append(
-            f"| {rank} | {workflow} / {job} | {calls} | {paginated} | {pat_calls} | {token_calls} | {other_calls} | {job_count} |"
+            f"| {rank} | {workflow} / {job} | {calls} | {paginated} | {pat_calls} | {token_calls} | {other_calls} | {job_count} | {page_count} |"
         )
     if not call_totals:
-        lines.append("| No jobs reported calls_in_job | | | | | | | |")
+        lines.append("| No jobs reported calls_in_job | | | | | | | | |")
     return "\n".join(lines) + "\n"
 
 
@@ -2664,6 +2854,7 @@ def export_categorized_logs(
                 _apply_reviewer_findings_from_full_logs(run, full_logs)
                 _apply_resolver_terminal_from_full_logs(run, full_logs)
                 _apply_ai_memory_from_full_logs(run, full_logs)
+                _apply_validation_summary_from_full_logs(run, full_logs)
         except Exception as exc:  # noqa: BLE001
             _apply_log_download_exception(run, exc)
             _append_log_error(errors, repository, run_id, exc)
@@ -2823,7 +3014,7 @@ def main(argv: list[str] | None = None) -> int:
             if pat_budget_day_utc is not None:
                 # The unfiltered created search can hit GitHub's 1,000-run
                 # ceiling in a day. Split the two-day window by day and query
-                # only the PAT_BUDGET_WORKFLOWS paths (ten); dedupe boundaries.
+                # only the PAT_BUDGET_WORKFLOWS paths; dedupe boundaries.
                 budget_window_edges = (effective_since, pat_budget_day_utc, pat_budget_day_utc + timedelta(days=1))
                 budget_runs_by_id: dict[int, dict[str, Any]] = {}
                 budget_listing_successes = 0
@@ -2836,6 +3027,14 @@ def main(argv: list[str] | None = None) -> int:
                                 max_pages=args.max_pages, max_runs=args.max_runs, token=token,
                             )
                         except Exception as exc:  # noqa: BLE001
+                            if "(HTTP 404)" in str(exc):
+                                # Issue #11106: a workflow file this repository
+                                # does not have (the ai-* consumer wrappers in
+                                # the source repo, the internal-* ones in a
+                                # consumer) has no runs; not an incomplete
+                                # listing. It is not a success either, so a repo
+                                # where every listing 404s still fails below.
+                                continue
                             pat_budget_listing_incomplete = True
                             budget_repo_incomplete = True
                             errors.append({"repository": repo, "scope": "runs", "message": str(exc)})
@@ -2993,6 +3192,11 @@ def main(argv: list[str] | None = None) -> int:
                     row_copy["ai_memory"] = reused_ai_memory
                 else:
                     row_copy.pop("ai_memory", None)
+                reused_validation_summary = _cached_validation_summary(row_copy)
+                if reused_validation_summary is not None:
+                    row_copy["validation_summary"] = reused_validation_summary
+                else:
+                    row_copy.pop("validation_summary", None)
                 # Re-stamp origin from the live run, never from the cached row,
                 # so a fork row cached before #6637 cannot re-emit its excerpts.
                 _stamp_run_origin(row_copy, run, repo)
@@ -3079,6 +3283,10 @@ def main(argv: list[str] | None = None) -> int:
                     cached_wait = reused_row.get(runner_wait_key)
                     if isinstance(cached_wait, int) and not isinstance(cached_wait, bool) and cached_wait >= 0:
                         row[runner_wait_key] = cached_wait
+                for runner_slot_key in ("runner_slot_seconds", "job_count"):
+                    cached_slot = reused_row.get(runner_slot_key)
+                    if isinstance(cached_slot, int) and not isinstance(cached_slot, bool) and cached_slot >= 0:
+                        row[runner_slot_key] = cached_slot
                 # Hold the version marker so a later run retries this row.
                 terminal_step_backfill_fetch_failed = True
             if needs_terminal_step_backfill and isinstance(reused_row, dict):
@@ -3168,6 +3376,9 @@ def main(argv: list[str] | None = None) -> int:
                     cached_ai_memory = _cached_ai_memory(cached_row)
                     if cached_ai_memory is not None:
                         run["ai_memory"] = _copy_ai_memory(cached_ai_memory)
+                    cached_validation_summary = _cached_validation_summary(cached_row)
+                    if cached_validation_summary is not None:
+                        run["validation_summary"] = dict(cached_validation_summary)
                     run["log_download_status"] = "cached"
                     _set_diagnostic_failure_reason(run, "logs", None)
                     identity = (repository, run_id)
@@ -3182,6 +3393,8 @@ def main(argv: list[str] | None = None) -> int:
                             canonical["resolver_terminal"] = [dict(entry) for entry in cached_resolver_terminal]
                         if cached_ai_memory is not None:
                             canonical["ai_memory"] = _copy_ai_memory(cached_ai_memory)
+                        if cached_validation_summary is not None:
+                            canonical["validation_summary"] = dict(cached_validation_summary)
                         canonical["log_download_status"] = "cached"
                         _set_diagnostic_failure_reason(canonical, "logs", None)
                     continue
@@ -3196,6 +3409,7 @@ def main(argv: list[str] | None = None) -> int:
                 _apply_reviewer_findings_from_full_logs(run, full_logs)
                 _apply_resolver_terminal_from_full_logs(run, full_logs)
                 _apply_ai_memory_from_full_logs(run, full_logs)
+                _apply_validation_summary_from_full_logs(run, full_logs)
                 run["log_excerpts"] = log_excerpts
             else:
                 run.pop("log_excerpts", None)
@@ -3203,6 +3417,7 @@ def main(argv: list[str] | None = None) -> int:
                 run.pop("reviewer_findings", None)
                 run.pop("resolver_terminal", None)
                 run.pop("ai_memory", None)
+                run.pop("validation_summary", None)
             identity = (repository, run_id)
             canonical = run_rows_by_identity.get(identity)
             if canonical is not None:
@@ -3229,6 +3444,10 @@ def main(argv: list[str] | None = None) -> int:
                     canonical["ai_memory"] = _copy_ai_memory(run["ai_memory"])
                 else:
                     canonical.pop("ai_memory", None)
+                if "validation_summary" in run:
+                    canonical["validation_summary"] = dict(run["validation_summary"])
+                else:
+                    canonical.pop("validation_summary", None)
 
             if isinstance(repo_cache, dict) and run["log_download_status"] == "success":
                 logs_seen_set = _touch_seen_set(_normalize_seen_set(repo_cache.get("logs_seen_set")), run_id)
@@ -3256,6 +3475,10 @@ def main(argv: list[str] | None = None) -> int:
                             merged_row["ai_memory"] = _copy_ai_memory(run["ai_memory"])
                         else:
                             merged_row.pop("ai_memory", None)
+                        if "validation_summary" in run:
+                            merged_row["validation_summary"] = dict(run["validation_summary"])
+                        else:
+                            merged_row.pop("validation_summary", None)
                         updated_rows.append(merged_row)
                         replaced = True
                     else:

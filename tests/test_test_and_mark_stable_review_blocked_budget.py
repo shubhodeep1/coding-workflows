@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -219,9 +220,14 @@ def _run_prerequisites_budget(**overrides: str) -> subprocess.CompletedProcess[s
 		"PREPUSH_GATE_STEP_STALL_MINUTES",
 	):
 		env[name] = str(_integer_contract_value(job, name))
+	# The block ends with the #11080 wait deadlines, which read the step's
+	# start epoch and write to GITHUB_ENV.
+	env["E2E_JOB_STARTED_LOCAL_EPOCH"] = "1000000"
 	env.update(overrides)
 	body = "set -euo pipefail\n" + _prerequisites_budget_block(workflow)
-	return subprocess.run(["bash", "-c", body], cwd=REPO_ROOT, env=env, capture_output=True, text=True, timeout=30)
+	with tempfile.TemporaryDirectory() as tmp:
+		env["GITHUB_ENV"] = str(Path(tmp) / "github_env")
+		return subprocess.run(["bash", "-c", body], cwd=REPO_ROOT, env=env, capture_output=True, text=True, timeout=30)
 
 
 def test_prepush_gate_stall_minutes_is_validated_and_budgeted() -> None:
@@ -1201,13 +1207,16 @@ def test_phase4_runner_wait_past_ceiling_names_the_queue() -> None:
 	result, output = _run_phase4_runner_wait([
 		{"until": _RW_START + 99999, "run": _rw_run("pending"), "jobs": _rw_jobs(_rw_queued_job())},
 	])
-	assert result.returncode == 1, result.stderr + result.stdout
-	assert output.splitlines() == ["status=timeout", "runner_wait=true"]
+	# Issue #10924: a runner wait passes the step; the RUNNER_WAIT_ONLY: step fails the job.
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert output.splitlines()[:2] == ["status=timeout", "runner_wait=true"]
+	assert output.splitlines()[2].startswith("runner_wait_secs=")
 	assert "E2E_REVIEW_RUNNER_WAIT run=30 outcome=runner_wait reason=never_assigned" in result.stdout
 	assert re.search(r"E2E_REVIEW_RUNNER_WAIT run=30 outcome=ceiling waited_seconds=\d+", result.stdout)
 	assert re.search(r"::error::Review run 30 was still waiting for a runner after 2\d minutes \(ceiling reached\); "
 		r"the hosted-runner queue, not the review, blocked the release", result.stdout)
-	assert "Review phase exceeded its 10-minute total wall-clock budget" in result.stdout
+	assert "Review phase exceeded its" not in result.stdout
+	assert "runner wait, not a review failure" in result.stdout
 	assert "Review phase stalled" not in result.stdout
 	assert "E2E_REVIEW_DEADLINE_EXTENDED run=30 status=pending" in result.stdout
 
@@ -1220,14 +1229,17 @@ def test_phase4_runner_wait_ceiling_after_unanswered_poll_still_names_the_queue(
 		{"until": _RW_START + 1680, "run": _rw_run("in_progress"), "jobs": _rw_jobs(_rw_queued_job())},
 		{"until": _RW_START + 99999, "run": _rw_run("in_progress"), "jobs": None},
 	])
-	assert result.returncode == 1, result.stderr + result.stdout
+	# Issue #10924: a runner wait passes the step; the RUNNER_WAIT_ONLY: step fails the job.
+	assert result.returncode == 0, result.stderr + result.stdout
 	# The runs lookup still answered, so the open stretch is a runner wait.
-	assert output.splitlines() == ["status=timeout", "runner_wait=true"]
+	assert output.splitlines()[:2] == ["status=timeout", "runner_wait=true"]
+	assert output.splitlines()[2].startswith("runner_wait_secs=")
 	assert re.search(r"E2E_REVIEW_RUNNER_WAIT run=30 outcome=ceiling waited_seconds=\d+", result.stdout)
 	assert re.search(r"::error::Review run 30 had been waiting for a runner for 2\d minutes when the ceiling was reached "
 		r"\(the last poll did not answer, so the wait is unconfirmed\); the hosted-runner queue", result.stdout)
 	assert "was still waiting for a runner" not in result.stdout
-	assert "Review phase exceeded its 10-minute total wall-clock budget" in result.stdout
+	assert "Review phase exceeded its" not in result.stdout
+	assert "runner wait, not a review failure" in result.stdout
 	assert "Review phase stalled" not in result.stdout
 
 
@@ -1386,8 +1398,10 @@ def test_phase4_runner_wait_stops_the_gate_when_enabled() -> None:
 	result, output = _run_phase4_runner_wait([
 		{"until": _RW_START + 99999, "run": _rw_run("pending"), "jobs": _rw_jobs(_rw_queued_job())},
 	], extra_env={"DISPATCH_WATCH_STOP_RELEASE_GATE": "true"}, captured=captured)
-	assert result.returncode == 1, result.stderr + result.stdout
-	assert output.splitlines() == ["status=timeout", "runner_wait=true"]
+	# Issue #10924: a runner wait passes the step; the RUNNER_WAIT_ONLY: step fails the job.
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert output.splitlines()[:2] == ["status=timeout", "runner_wait=true"]
+	assert output.splitlines()[2].startswith("runner_wait_secs=")
 	assert captured["stop_args"] == ["--stop-release-gate", "--repo", "owner/repo", "--watched-run-id", "30",
 		"--display-name", "review", "--runner-wait-reason", "never_assigned"]
 
@@ -1397,7 +1411,7 @@ def test_phase4_runner_wait_does_not_stop_the_gate_by_default() -> None:
 	result, output = _run_phase4_runner_wait([
 		{"until": _RW_START + 99999, "run": _rw_run("pending"), "jobs": _rw_jobs(_rw_queued_job())},
 	], captured=captured)
-	assert result.returncode == 1
+	assert result.returncode == 0
 	assert "runner_wait=true" in output.splitlines()
 	assert "stop_args" not in captured
 
@@ -1410,8 +1424,10 @@ def test_phase4_runner_assigned_in_the_last_third_is_late_assigned() -> None:
 		{"until": _RW_START + 1500, "run": _rw_run("pending"), "jobs": _rw_jobs(_rw_queued_job())},
 		{"until": _RW_START + 99999, "run": _rw_run("in_progress"), "jobs": _rw_jobs(_rw_active_job(_RW_START + 1500))},
 	], extra_env={"DISPATCH_WATCH_STOP_RELEASE_GATE": "true"}, captured=captured)
-	assert result.returncode == 1, result.stderr + result.stdout
-	assert output.splitlines() == ["status=timeout", "runner_wait=true"], result.stdout
+	# Issue #10924: a runner wait passes the step; the RUNNER_WAIT_ONLY: step fails the job.
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert output.splitlines()[:2] == ["status=timeout", "runner_wait=true"], result.stdout
+	assert output.splitlines()[2].startswith("runner_wait_secs=")
 	assert "E2E_REVIEW_RUNNER_WAIT run=30 outcome=runner_wait reason=late_assigned" in result.stdout
 	assert captured["stop_args"][-1] == "late_assigned"
 
@@ -1505,3 +1521,75 @@ def main() -> int:
 
 if __name__ == "__main__":
 	raise SystemExit(main())
+
+
+# ── Phase 4 runner wait does not count against the budget (#10924) ─────
+
+
+def test_phase4_closed_runner_wait_moves_the_deadline_out() -> None:
+	# Queued 11 minutes (past the 10-minute base deadline), then the run
+	# starts and completes: the deadline moves out by the measured wait.
+	result, output = _run_phase4_runner_wait([
+		{"until": _RW_START + 700, "run": _rw_run("pending"), "jobs": _rw_jobs(_rw_queued_job())},
+		{"until": _RW_START + 880, "run": _rw_run("in_progress"), "jobs": _rw_jobs(_rw_active_job(_RW_START + 700))},
+		{"until": _RW_START + 99999, "run": _rw_run("completed", "success"), "jobs": _rw_jobs()},
+	])
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert output.splitlines() == ["status=success", "review_run_id=30"]
+	match = re.search(r"E2E_REVIEW_RUNNER_WAIT run=30 outcome=excluded excluded_seconds=(\d+) deadline=(\d+)", result.stdout)
+	assert match, result.stdout
+	assert int(match.group(2)) == _RW_START + 600 + int(match.group(1))
+	assert int(match.group(2)) <= _RW_START + 1800
+
+
+def test_phase4_runner_wait_cap_ends_as_runner_wait_not_budget() -> None:
+	result, output = _run_phase4_runner_wait([
+		{"until": _RW_START + 99999, "run": _rw_run("pending"), "jobs": _rw_jobs(_rw_queued_job())},
+	], extra_env={"E2E_REVIEW_MAX_RUNNER_WAIT_MINUTES": "12"})
+	assert result.returncode == 0, result.stderr + result.stdout
+	lines = output.splitlines()
+	assert lines[:2] == ["status=timeout", "runner_wait=true"]
+	assert re.fullmatch(r"runner_wait_secs=7[2-8]\d", lines[2]), lines
+	assert "E2E_REVIEW_RUNNER_WAIT run=30 outcome=runner_wait reason=runner_wait_cap" in result.stdout
+	assert "E2E_RUNNER_WAIT phase=review run=30 outcome=cap" in result.stdout
+	assert "runner wait, not a review failure" in result.stdout
+	assert "Review phase exceeded its" not in result.stdout
+
+
+def _phase4_ext_after(after: dict[str, str], **env: str) -> str:
+	"""Run the extension check with ``after`` set once the block's own init lines ran."""
+	block = _phase4_deadline_extension_block(_read_workflow())
+	assigns = "".join("declare -A BAIT_REVIEW_UNKNOWN_COUNTS=()\n" if key == "__decl" else f"{key}={value if '[' in key else shlex.quote(value)}\n" for key, value in after.items())
+	script = "set -euo pipefail\n" + block + assigns + "REVIEW_PHASE_HANDOFF_PENDING=0\nrc=0\nreview_phase_deadline_extension_allowed || rc=$?\necho \"rc=${rc}\"\n"
+	full_env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "TZ": "UTC", "REVIEW_PHASE_DEADLINE": str(_PHASE4_BASE),
+		"INACTIVITY_LIMIT": "3600", "STEP_INACTIVITY_LIMIT": "4500", **_PHASE4_BUDGET_ENV,
+		"E2E_JOB_STARTED_EPOCH": str(_PHASE4_JOB_START), "NOW": str(_PHASE4_BASE + 600), "RUN_ID": "20",
+		"RUN_STATUS": "in_progress", "IDLE": "30", "BAIT_UNCOVERED_RUN_IDS": "", "CURRENT_STEP_STARTED_AT": ""}
+	full_env.update(env)
+	result = subprocess.run(["bash", "-c", script], env=full_env, capture_output=True, text=True, timeout=30)
+	assert result.returncode == 0, result.stderr + result.stdout
+	return result.stdout.strip().splitlines()[-1].split("=", 1)[1]
+
+
+def test_phase4_completed_run_with_unreadable_logs_keeps_polling_past_base() -> None:
+	after = {"BAIT_REVIEW_VERDICT": "unknown", "BAIT_REVIEW_REASON": "logs_unavailable", "BAIT_REVIEW_REASON_RUN_ID": "20"}
+	env = {"RUN_STATUS": "completed", "RUN_CONCLUSION": "success", "IDLE": "9999"}
+	assert _phase4_ext_after(after, **env) == "0"
+	for after_change, env_change in (({"BAIT_REVIEW_REASON": "no_checkout_marker"}, {}), ({"BAIT_REVIEW_REASON_RUN_ID": "19"}, {}),
+			({}, {"RUN_CONCLUSION": "cancelled"}), ({"BAIT_REVIEW_VERDICT": "covered"}, {}), ({}, {"BAIT_UNCOVERED_RUN_IDS": "20"}),
+			({}, {"NOW": str(_PHASE4_DEFAULT_CEILING)})):
+		assert _phase4_ext_after({**after, **after_change}, **{**env, **env_change}) == "1", (after_change, env_change)
+	# The 3-strike rule still drops a run whose logs stay unreadable.
+	three = {**after, "BAIT_REVIEW_UNKNOWN_COUNTS[20]": "3"}
+	assert _phase4_ext_after({"__decl": "1", **three}, **env) == "1"
+
+
+def test_phase4_runner_wait_cap_refuses_the_open_stretch_extension() -> None:
+	now = _PHASE4_BASE + 600
+	stretch = {"REVIEW_RUNNER_WAIT_SINCE": str(now - 600), "REVIEW_RUNNER_WAIT_QUEUED_SEEN": "1", "REVIEW_RUNNER_WAIT_HELD_SEEN": "0"}
+	assert _phase4_ext_after(stretch, RUN_STATUS="queued", E2E_REVIEW_MAX_RUNNER_WAIT_MINUTES="11") == "0"
+	assert _phase4_ext_after(stretch, RUN_STATUS="queued", E2E_REVIEW_MAX_RUNNER_WAIT_MINUTES="10") == "1"
+	# A held stretch is not runner wait, and a cap of 0 turns the cap off.
+	assert _phase4_ext_after({**stretch, "REVIEW_RUNNER_WAIT_HELD_SEEN": "1"}, RUN_STATUS="queued", E2E_REVIEW_MAX_RUNNER_WAIT_MINUTES="10") == "0"
+	assert _phase4_ext_after(stretch, RUN_STATUS="queued", E2E_REVIEW_MAX_RUNNER_WAIT_MINUTES="0") == "0"
+
