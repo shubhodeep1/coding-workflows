@@ -549,18 +549,20 @@ def test_shipped_config_is_off() -> None:
 	# WARNING/ERROR away from Telegram stays off until triage has proven itself.
 	assert cfg["capture_enabled"] is True
 	assert cfg["route_warning_error_to_inbox"] is False
-	# Alert relay Phase 3: the switch ships off, so capture is unchanged.
-	assert cfg["relay_capture"] is False
+	# Alert relay Phase 3: on since the relay began capturing into the private
+	# inbox (Refs #10895, 2026-12-15), so dispatch capture to the public intake stops.
+	assert cfg["relay_capture"] is True
 	for key in ("pipeline_self_files", "break_glass_allowed_paths", "break_glass_denied_paths"):
 		assert isinstance(cfg[key], list) and cfg[key]
 		assert all(isinstance(item, str) and item for item in cfg[key])
 
 
 def test_shipped_config_resolves_off(tmp_path: Path) -> None:
-	# The shipped config resolves to capture-only since project #9394 was
-	# activated; the test name predates that switch.
+	# The shipped config resolved to capture-only from project #9394's
+	# activation until relay_capture was turned on (Refs #10895): the relay
+	# Worker now writes alerts to the private inbox, so dispatch capture is off.
 	env, _ = _env(tmp_path, None, SUPPORT_ROOT_DIR=None)
-	assert _mode(env) == "capture"
+	assert _mode(env) == "off"
 
 
 @pytest.mark.parametrize("raw", [
@@ -633,8 +635,9 @@ def test_symlinked_config_is_ignored(tmp_path: Path) -> None:
 	link = tmp_path / "support" / ".github" / "ai" / "alert_inbox.json"
 	link.parent.mkdir(parents=True, exist_ok=True)
 	link.symlink_to(real)
-	# Falls through to the repository's shipped (capture-only) config.
-	assert _mode(env) == "capture"
+	# Falls through to the repository's shipped config (relay_capture: true,
+	# so "off"), never the symlinked capture+route config ("route").
+	assert _mode(env) == "off"
 
 
 def test_support_root_order(tmp_path: Path) -> None:
@@ -654,8 +657,8 @@ def test_callers_checkout_config_is_never_read(tmp_path: Path) -> None:
 		cwd=caller, env=env, capture_output=True, text=True, check=False, timeout=60)
 	assert result.returncode == 0, result.stderr
 	# The caller's capture+route config would give "route"; the shipped
-	# (capture-only) config is read instead.
-	assert "MODE=[capture]" in result.stdout
+	# config (relay_capture: true, so "off") is read instead.
+	assert "MODE=[off]" in result.stdout
 
 
 # ---------------------------------------------------------------------------
