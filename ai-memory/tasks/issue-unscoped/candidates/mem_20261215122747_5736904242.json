@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/stage_support_for_phase.sh:157-169 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The merge resolution in aab91d6 put duplicate entries back into the plan `stage_support_optional_scripts` list: `attempt_journal.py gh_api_retry.py` appears on lines 163 and 164, `plan_base_ci_gate.sh` appears on lines 163 and 165, and the plan_base_ci_gate.sh comment block appears twice (157-159 and 167-169).\n  WHY: Staging still works because the optional loop skips files already staged, but `plan --list` prints the names twice, plan.yml lines 695-699 add them to `_fetched_scripts` twice (repeated lines in the consumer scripts/.gitignore), and the warning for a missing optional script prints twice on older support refs. This also undoes the autofix cleanup in 2340e98a. All reviewers rated it NIT, mapped here to low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Take the newest completed run of that workflow on that branch whose named job failed.\"\n  expected_change_site: `scripts/plan_ci_evidence.sh`, `pick_run()` and the workflow-branch run/job selection\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: `pick_run()` picks the newest run whose overall conclusion is `failure` or `timed_out`, and only then does `pick_jobs()` check whether the named job failed (lines 175-185, 209-236). Jobs are checked only for that one run (lines 364-385), and older runs are never searched, so the helper returns `none` even when an older run's named job failed. The issue's limit of 1 jobs listing constrains the search but does not meet the requirement.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/stage_support_for_phase.sh:lines 157-169, the plan case `stage_support_optional_scripts=( ... attempt_journal.py gh_api_retry.py plan_base_ci_gate.sh / attempt_journal.py gh_api_retry.py web_egress_config.py / plan_ci_evidence.sh plan_base_ci_gate.sh )` and the two comment blocks on plan_base_ci_gate.sh (157-159 and 167-169) | severity=NIT | confidence=5\n  PROBLEM: The merge resolution in aab91d6 brought back duplicates: `attempt_journal.py gh_api_retry.py` on line 163 and line 164, `plan_base_ci_gate.sh` on line 163 (main's #11006) and line 165 (this branch's #11294), and the plan_base_ci_gate.sh comment written out twice. The working tree no longer matches the last autofix run's diff.\n  WHY: Staging works because the optional loop skips files already staged. However, `--list` prints the names twice, plan.yml lines 695-699 add them to `_fetched_scripts` twice (repeated lines in scripts/.gitignore), and the missing-optional-script warning prints twice on older refs. The judge flagged this as NIT 3 (entry[19]/[23]/[24]) and 2340e98a fixed it, so ledger tracking regressed. Fix: about 4 lines removed.\n- Checks behind the NONE results: the plan.yml env passthrough (lines 651-715) leaves the run body without `${{`; `PLAN_BASE_CI_GATE_STAGED` is set only for a regular, non-symlink copy of the helper in the bundle (lines 700-710); `plan_ci_evidence.sh` is still staged on both the unified and legacy paths (line 817).\n- Closed items not re-reported: only the newest failed run is checked on the workflow-and-branch path (iss_fa175fd9b1528548, accepted as residual and documented in agents.d/11001-plan-ci-evidence.md); a failed artifact listing or download after a log tail still ends `outcome=attached` (iss_404c7ea822cd2ef8, deliberate, documented and tested).\n- TASK COMPLETENESS / INTENT GAPS: NONE\n- HARDENING_SUGGESTIONS: scripts/stage_support_for_phase.sh lines 157-169: keep one row each for `attempt_journal.py gh_api_retry.py web_egress_config.py` and `plan_ci_evidence.sh plan_base_ci_gate.sh` (or `plan_base_ci_gate.sh` once on line 163), and keep one comment block; about 4 lines; HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/stage_support_for_phase.sh:Lines 160-165; `--list` prints the optional-script array at lines 243-247. | severity=NIT | confidence=5\n  PROBLEM: The plan optional-script list repeats `attempt_journal.py`, `gh_api_retry.py`, and `plan_base_ci_gate.sh`.\n  WHY: `plan --list` returns duplicate entries, and a repeated script that is unavailable triggers the same warning more than once. The staging loop skips files already installed, so nothing is installed twice.\n- TASK_GAP | severity=NIT | confidence=5\n  Requirement: \"Take the newest completed run of that workflow on that branch whose named job failed.\"\n  Expected change site: `scripts/plan_ci_evidence.sh`, `pick_run()` and the workflow-branch run/job selection.\n  Evidence of absence: `pick_run()` selects the newest failure/timed_out run before `pick_jobs()` checks the named job (lines 175-185, 209-236); jobs are checked only for that run (lines 364-385); older runs are not searched, so it returns `none` despite an older matching job failure. The one-jobs-listing API budget constrains this but does not fulfill the requirement.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/stage_support_for_phase.sh:lines 157-169 (plan case `stage_support_optional_scripts` at 160-166) | severity=NIT | confidence=5\n  PROBLEM: The merge in aab91d6 reintroduced duplicates: `attempt_journal.py gh_api_retry.py` on line 163 and line 164, `plan_base_ci_gate.sh` on line 163 and line 165, and a duplicated comment block (lines 157-159 say #11006, lines 167-169 say #11006/#11294). This reverts the earlier autofix cleanup.\n  WHY: Nothing fails at runtime: the loop at scripts/stage_support_for_phase.sh:341 skips files already staged, and tests/test_plan_base_ci_gate.py:472-475 checks only that the entries are present, not that they are unique. Visible effects: `plan --list` prints the names twice, plan.yml lines 695-699 add them to `_fetched_scripts` twice (repeated lines in scripts/.gitignore), and the `::warning::` for an unavailable optional script prints twice on older refs.\n- Editor notes: the plan.yml env passthrough (plan.yml:661-662, 951-952, 925) and tests/test_plan_base_ci_gate.py:142/172/465 were verified, behaviour is preserved, and the fix is about 4 deleted lines.\n- TASK COMPLETENESS / INTENT GAPS: NONE\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "3fc53b9d48d60c06e880bb76d0969c37e1c5e0b139c1a1be1b90628ebf67cd24",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11004,
+    "run_id": "49536022800",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49536022800",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261215122747_5736904242",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11004,
+    "run_id": "49536022800"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-15T12:27:47Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
