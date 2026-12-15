@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/plan.yml:4431-4435 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The helper-unavailable warning is suppressed based only on RED_BASE_APPROVAL_HOLD_ENABLED (false/0/no/off), although the message also covers the independent PIPELINE_WIP_CAP, which is skipped at line 4474 when the helper is unavailable.\n  WHY: An operator who disables only the red-base hold gets a silent WIP-cap skip with no ::warning:: (only the AI_PHASE_GATE_V1 line remains); this is a diagnostics gap only, since approval is fail-open by design. All three reviewers rated it NIT, with confidence 4 to 5.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- .github/workflows/plan.yml:4431-4435 | severity=NIT | confidence=4\n  PROBLEM: Only the red-base switch decides whether the warning is printed, but the warning also reports that the WIP cap was skipped. The WIP cap has its own switch, PIPELINE_WIP_CAP, which defaults to 5 (scripts/plan_base_ci_gate.sh:352-353 and 373-379). The WIP-cap call at line 4474 is gated on plan_hold_helper_state=\"present\".\n  WHY: With RED_BASE_APPROVAL_HOLD_ENABLED=0 and the helper unavailable, the WIP cap is skipped and auto-approval goes ahead with no ::warning::. Only the AI_PHASE_GATE_V1 ... reason=hold_helper_unavailable line is logged. This is a diagnostics gap only.\n- Other checklist areas: NONE. The reviewer verified that the case statement uses the same off values as _red_base_hold_flag_on (scripts/plan_base_ci_gate.sh:76-78), and that the task is complete (no task gaps).\n- HARDENING_SUGGESTIONS: In plan.yml lines 4432-4435, in the false|0|no|off branch, still warn about the WIP cap unless PIPELINE_WIP_CAP is \"0\" (about 4 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/plan.yml:4432-4434 (and 4471-4474) | severity=NIT | confidence=5\n  PROBLEM: Disabling the red-base hold also suppresses the warning when the helper is unavailable, even if the WIP cap remains enabled.\n  WHY: The WIP cap defaults to 5 in coding-workflows. With an off RED_BASE_APPROVAL_HOLD_ENABLED value and the helper unavailable, auto-approval proceeds without the WIP cap and without a warning. The AI_PHASE_GATE_V1 diagnostic is still emitted.\n- Other checklist areas: NONE, including task gaps.\n- HARDENING_SUGGESTIONS: In plan.yml lines 4432-4434, suppress the warning only when both the red-base hold and the effective WIP cap are disabled (about 5 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/plan.yml:4431-4435 (and 4474) | severity=NIT | confidence=4\n  PROBLEM: The skip warning is keyed only on RED_BASE_APPROVAL_HOLD_ENABLED (false/0/no/off), but the WIP cap it names is controlled by the independent PIPELINE_WIP_CAP (default 5, scripts/plan_base_ci_gate.sh:352-353). The last run widened the suppression from exactly \"false\" to all four off values.\n  WHY: With any off value and the helper unavailable, an enabled WIP cap is skipped with no warning, and only the AI_PHASE_GATE_V1 line at plan.yml:4430 remains. The two switches are independent (_red_base_hold_flag_on at scripts/plan_base_ci_gate.sh:70-84; WIP cap at plan_base_ci_gate.sh:332, 370-385). This is an observability gap only, and fail-open approval is unchanged.\n- Other checklist areas: NONE. The reviewer confirmed that all five deliverables of issue #11294 are present, so there are no task gaps.\n- HARDENING_SUGGESTIONS: In the off branch of plan.yml lines 4431-4435, keep the warning whenever the WIP cap is not explicitly 0 (about 6 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "33a157181e89a05fed2a7b1ac1bde20bdf55ffc3d223cfdcbb2beeb2171c59aa",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11328,
+    "run_id": "49479613876",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49479613876",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261215070245_e75c9a00a8",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11328,
+    "run_id": "49479613876"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-15T07:02:45Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
