@@ -2073,9 +2073,21 @@ def test_operator_step_daily_tick_keeps_a_sourced_consumer_auto_merge_step_open(
 		"credentials"),
 	({"title": "Add the GH_PAT secret", "instructions": "Add it to acme/other.\nEvidence: scripts/foo.sh:12."}, None),
 	({"title": "Enable Allow auto-merge", "instructions": "Open acme/other/settings.\nEvidence: scripts/foo.sh:12."}, None),
+	# A path whose first segment is not in the checkout may be another repository (fail closed).
+	({"title": "Enable auto-merge on vercel/next.js", "instructions": ""}, None),
+	({"title": "Enable Allow auto-merge", "instructions": "See acme/other/README.md."}, None),
+	({"title": "Add the GH_PAT secret", "instructions": "gh secret set GH_PAT\nEvidence: lib/foo.py:12."}, None),
+	# A repository URL on another host is compared by its host and fails closed.
+	({"title": "Enable Allow auto-merge", "instructions": "Open https://gitlab.com/acme/other and turn it on."}, None),
 ])
-def test_operator_step_observable_condition_ignores_repository_file_paths(step: dict, condition: str | None) -> None:
+def test_operator_step_observable_condition_ignores_repository_file_paths(
+		step: dict, condition: str | None, tmp_path: Path) -> None:
+	for name in ("scripts", "docs", "tools"):
+		(tmp_path / name).mkdir()
 	blocks = writer._unticked_step_blocks(writer.render_entry("unblock-1", "entry", [step]))
 	assert len(blocks) == 1
-	classified = writer._observable_condition(blocks[0][0], blocks[0][1], REPO)
+	classified = writer._observable_condition(blocks[0][0], blocks[0][1], REPO, str(tmp_path))
 	assert (classified[0] if classified else None) == condition
+	# Without a checkout to prove a path local, only a dot-directory path is left out.
+	if condition is not None and ("scripts/" in step["instructions"] or "tools/" in step["instructions"]):
+		assert writer._observable_condition(blocks[0][0], blocks[0][1], REPO) is None
