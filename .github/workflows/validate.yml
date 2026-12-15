@@ -1893,11 +1893,21 @@ jobs:
           # Exit 2 for harness_error so orchestration can distinguish a harness
           # defect (generator/canary produced an incorrect test) from an
           # application-side failure; exit 1 for every other non-pass outcome.
+          # Issue #11194 (R1): print one machine-readable VALIDATE_ENFORCE line
+          # before each failing exit. Values are untrusted step outputs, so
+          # they default to "missing", map every byte outside [a-z_] to "_"
+          # and are cut to 32 chars; the exit-code comparisons stay on the
+          # raw values.
+          enforce_status="$(printf '%s' "${VALIDATION_STATUS:-missing}" | LC_ALL=C tr -c 'a-z_' '_' | LC_ALL=C cut -c1-32)"
+          enforce_raw_status="$(printf '%s' "${VALIDATION_RAW_STATUS:-missing}" | LC_ALL=C tr -c 'a-z_' '_' | LC_ALL=C cut -c1-32)"
+          enforce_line="VALIDATE_ENFORCE outcome=fail status=${enforce_status} raw_status=${enforce_raw_status}"
           if [ "${VALIDATION_RAW_STATUS}" = "harness_error" ]; then
             echo "Validation did not pass (harness error)."
+            echo "${enforce_line}"
             exit 2
           fi
           echo "Validation did not pass."
+          echo "${enforce_line}"
           exit 1
       # Plan item 3e (D1): report every refused (non-capacity) Claude fallback
       # recorded by scripts/ai_engine.sh in this job's RUNNER_TEMP as a
