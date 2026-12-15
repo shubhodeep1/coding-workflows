@@ -9901,11 +9901,15 @@ class MovedPromote10894StepsContractTest(unittest.TestCase):
 # round-robin; tests-system-python legs 4, 10, 19 and 23 run that offload
 # subset in "Orchestrate poll process offloaded unit tests", one
 # `NR % total == n` share per leg, sharded locally like the poll step.
+# Budget-watch issue #11291 (run 49336800990, orchestrate-poll (1)'s slice
+# 22m26s of 23m08s) widened it: i % 3 == 2 (about 1/3) on eight legs, adding
+# 9, 16, 18 and 22. The constant names keep their #11155 suffix.
 POLL_OFFLOAD_11155_STEP = "Orchestrate poll process offloaded unit tests"
 POLL_OFFLOAD_11155_DERIVE_STEP = "Derive orchestrate poll test subsets"
 POLL_OFFLOAD_11155_TARGET_JOB_ID = SYSTEM_PYTHON_JOB_ID_10587
 POLL_OFFLOAD_11155_SHARD_STEP = "System-Python test shard"
-POLL_OFFLOAD_11155_LEGS = [4, 10, 19, 23]
+# Widened from [4, 10, 19, 23] by #11291.
+POLL_OFFLOAD_11155_LEGS = [4, 9, 10, 16, 18, 19, 22, 23]
 POLL_OFFLOAD_11155_GUARD = " || ".join(f"strategy.job-index == {leg}" for leg in POLL_OFFLOAD_11155_LEGS)
 # The poll job's ordered step names when #11155 landed; #11155 renamed, added
 # and removed none of them.
@@ -9945,7 +9949,7 @@ def poll_offload_11155_awk(lines: list[str], total: int, n: int, expression: str
 
 
 class PollSliceOffload11155ContractTest(unittest.TestCase):
-	"""A fixed 1/6 of the poll module runs on four tests-system-python legs, every test once (#11155)."""
+	"""A fixed 1/3 of the poll module runs on eight tests-system-python legs, every test once (#11155, #11291)."""
 
 	def setUp(self) -> None:
 		self.subsets = load_poll_subsets_script_11155()
@@ -9964,10 +9968,10 @@ class PollSliceOffload11155ContractTest(unittest.TestCase):
 		self.assertCountEqual(fast_fail + remaining + offload, names)
 		self.assertEqual(len(names), len(set(names)))
 		post = self.post_fast_fail(names)
-		self.assertEqual(offload, post[5::6])
-		self.assertEqual((self.subsets.OFFLOAD_MODULUS, self.subsets.OFFLOAD_RESIDUE), (6, 5))
-		self.assertGreaterEqual(len(offload), len(post) / 7)
-		self.assertLessEqual(len(offload), len(post) / 5)
+		self.assertEqual(offload, post[2::3])
+		self.assertEqual((self.subsets.OFFLOAD_MODULUS, self.subsets.OFFLOAD_RESIDUE), (3, 2))
+		self.assertGreaterEqual(len(offload), len(post) / 4)
+		self.assertLessEqual(len(offload), len(post) / 2)
 
 	def test_groups_and_offload_legs_run_every_test_exactly_once(self) -> None:
 		names = self.subsets.collect_test_names(POLL_MODULE)
@@ -10047,7 +10051,7 @@ class PollSliceOffload11155ContractTest(unittest.TestCase):
 		env = poll_offload_11155_step()["env"]
 		self.assertEqual(env["CI_POLL_TEST_SHARDS"], "${{ vars.CI_POLL_TEST_SHARDS || '4' }}")
 		self.assertEqual(env["CI_POLL_OFFLOAD_SHARD_INDEX"], "${{ strategy.job-index }}")
-		self.assertEqual(env["CI_POLL_OFFLOAD_LEGS"], "4 10 19 23")
+		self.assertEqual(env["CI_POLL_OFFLOAD_LEGS"], "4 9 10 16 18 19 22 23")
 		self.assertEqual(env["CI_POLL_OFFLOAD_PYTHON"], "${{ steps.poll_offload_python.outputs.python-path }}")
 
 	def test_offload_step_runs_on_python_3_12_without_touching_path(self) -> None:
@@ -10523,6 +10527,82 @@ class MovedPollGroupZero11196FastFailContractTest(unittest.TestCase):
 		self.assertEqual(jobs[POLL_JOB_ID]["strategy"]["max-parallel"], 3)
 		target = jobs[POLL_GROUP_ZERO_11196_TARGET_JOB_ID]
 		self.assertEqual(target.get("timeout-minutes"), SYSTEM_PYTHON_JOB_TIMEOUT_MINUTES_10459)
+
+
+# Budget-watch issue #11291: orchestrate-poll (1)'s "Orchestrate poll process
+# unit tests" slice took 22m26s of the job's 23m08s (run 49336800990), over
+# the 22m30s warning line with nothing pinned worth moving. The #11155 offload
+# grew from 1/6 on four tests-system-python legs to 1/3 on eight, keeping the
+# per-leg share about the same and cutting each group's share by about 20%.
+# Leg 15 is a #10894 promote leg and leg 14 the #11156 source leg, so 9 instead.
+POLL_OFFLOAD_11291_ADDED_LEGS = [9, 16, 18, 22]
+POLL_OFFLOAD_11291_FAST_FAIL_LEG = 4
+# The #11155 split this widened: 1/6 of the post-fast-fail tests on four legs.
+POLL_OFFLOAD_11291_PREVIOUS_MODULUS = 6
+POLL_OFFLOAD_11291_PREVIOUS_LEG_COUNT = 4
+# Each group's share must shrink by at least 15% compared with #11155.
+POLL_OFFLOAD_11291_MAX_GROUP_SHARE_RATIO = 0.85
+
+
+class PollSliceOffload11291ContractTest(unittest.TestCase):
+	"""The poll offload is 1/3 on eight legs, shrinking each group's share (#11291)."""
+
+	def setUp(self) -> None:
+		self.subsets = load_poll_subsets_script_11155()
+		self.jobs = yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+
+	def post_fast_fail(self) -> tuple[list[str], list[str], list[str]]:
+		names = self.subsets.collect_test_names(POLL_MODULE)
+		post = [name for name in names if not name.startswith(self.subsets.FAST_FAIL_PREFIX)]
+		_fast_fail, remaining, offload = self.subsets.select_subsets(names)
+		return post, remaining, offload
+
+	def test_offload_is_one_third(self) -> None:
+		self.assertEqual(self.subsets.OFFLOAD_MODULUS, 3)
+		self.assertEqual(self.subsets.OFFLOAD_RESIDUE, 2)
+
+	def test_each_group_share_shrinks(self) -> None:
+		post, remaining, _offload = self.post_fast_fail()
+		groups = poll_group_count()
+		self.assertEqual(groups, len(self.jobs[POLL_JOB_ID]["strategy"]["matrix"]["poll-group"]))
+		previous_remaining = len(post) - -(-len(post) // POLL_OFFLOAD_11291_PREVIOUS_MODULUS)
+		previous_group_share = -(-previous_remaining // groups)
+		group_share = -(-len(remaining) // groups)
+		self.assertLessEqual(group_share, POLL_OFFLOAD_11291_MAX_GROUP_SHARE_RATIO * previous_group_share)
+
+	def test_per_leg_share_stays_at_the_11155_level(self) -> None:
+		post, _remaining, offload = self.post_fast_fail()
+		previous_offload = -(-len(post) // POLL_OFFLOAD_11291_PREVIOUS_MODULUS)
+		previous_leg_share = -(-previous_offload // POLL_OFFLOAD_11291_PREVIOUS_LEG_COUNT)
+		leg_share = -(-len(offload) // len(POLL_OFFLOAD_11155_LEGS))
+		self.assertLessEqual(leg_share, previous_leg_share + 1)
+
+	def test_added_legs_avoid_reserved_legs(self) -> None:
+		job = self.jobs[POLL_OFFLOAD_11155_TARGET_JOB_ID]
+		shards = job["strategy"]["matrix"]["system-python-shard"]
+		selftest_steps = [step for step in job["steps"] if step.get("name") == VALIDATION_SELFTEST_STEP]
+		self.assertEqual(len(selftest_steps), 1)
+		selftest_match = re.fullmatch(r"strategy\.job-index == (\d+)", str(selftest_steps[0].get("if", "")))
+		self.assertIsNotNone(selftest_match, "the validation self-test step must be guarded to one leg")
+		selftest_leg = int(selftest_match.group(1))
+		group_two_legs = {leg for leg, _modules in MOVED_POLL_GROUP_TWO_11181_STEPS.values()}
+		promote_legs = {leg for leg, _modules in MOVED_PROMOTE_10894_STEPS.values()} | {PROMOTE_11121_FULL_LEG}
+		self.assertEqual(len(POLL_OFFLOAD_11155_LEGS), 8)
+		self.assertEqual(POLL_OFFLOAD_11155_LEGS, sorted(set(POLL_OFFLOAD_11155_LEGS)))
+		for leg in POLL_OFFLOAD_11291_ADDED_LEGS:
+			with self.subTest(leg=leg):
+				self.assertIn(leg, POLL_OFFLOAD_11155_LEGS)
+				self.assertIn(leg, shards)
+				self.assertNotIn(leg, group_two_legs, "that leg runs a #11181 moved step")
+				self.assertNotEqual(leg, selftest_leg, "that leg runs the validation self-test step")
+				self.assertNotIn(leg, promote_legs, "that leg carries a promote-cycle part (#10894, #11121)")
+				self.assertNotEqual(leg, SYSTEM_PYTHON_10884_SOURCE_LEG, "that leg took two steps in the #10884 swap")
+				self.assertNotEqual(leg, SYSTEM_PYTHON_11156_SOURCE_LEG, "that leg took 22m38s before the #11156 move")
+
+	def test_fast_fail_leg_still_offloads(self) -> None:
+		self.assertIn(POLL_OFFLOAD_11291_FAST_FAIL_LEG, POLL_OFFLOAD_11155_LEGS)
+		env = poll_offload_11155_step()["env"]
+		self.assertEqual([int(leg) for leg in env["CI_POLL_OFFLOAD_LEGS"].split()], POLL_OFFLOAD_11155_LEGS)
 
 
 if __name__ == "__main__":

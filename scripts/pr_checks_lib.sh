@@ -66,6 +66,44 @@
 #                            repository, or `none` for any other check.
 #                            The return value and PR_CHECKS_LAST_REASON never
 #                            depend on either (issue #10137/#10368).
+#   PR_CHECKS_LAST_BLOCKING_JOB_IDS — same order and reset rules:
+#                            newline-separated `job_id:conclusion`; job_id is
+#                            the `/job/<id>` segment of an Actions details_url
+#                            on this server and repository, or `none` for any
+#                            other check. Additive (issue #11000; read by the
+#                            review-blocked judge's base-sync try); never
+#                            changes the return value or the globals above.
+#   PR_CHECKS_LAST_REQUIRED_SOURCE — set by _pr_checks_completed (reset to ""
+#                            on entry): where the required set came from
+#                            (protection | env | default | legacy; see
+#                            _pr_required_check_names_and_source_for_base).
+#                            Two-argument callers get `legacy`. Issue #11281.
+#   PR_CHECKS_LAST_OPTIONAL_FAILED_COUNT / PR_CHECKS_LAST_OPTIONAL_FAILED_NAME
+#                          — set by _pr_checks_completed (reset to 0 / "" on
+#                            entry). Filled only on the final `ok` return, only
+#                            when the caller opted in with
+#                            PR_CHECKS_OPTIONAL_FAILURE_GATE_CALLER=true and the
+#                            source is `default`: the number of check names
+#                            with a check-run on the head that completed with
+#                            failure, timed_out or action_required and has no
+#                            newer completed same-name run in the same Actions
+#                            run (or newer successful one when both are bound
+#                            CI runs, as in _bound_rerun_succeeded), or
+#                            completed cancelled and is the newest of its name
+#                            (self run, the #9212 gate drop and names starting
+#                            with the literal `review / ` left out), and the
+#                            first such name in sort order, cleaned to
+#                            [A-Za-z0-9._/()-] and cut to 100 characters. Same
+#                            listing, no API call; the return value and
+#                            PR_CHECKS_LAST_REASON never depend on them (issue
+#                            #11281). Read only by _pr_wait_for_required_checks.
+#   PR_CHECKS_OPTIONAL_FAILURE_GATE_CALLER — call-scoped opt-in (default
+#                            false; never a repository variable or workflow
+#                            env entry). Set only by
+#                            scripts/review_enable_auto_merge.sh on its
+#                            _pr_wait_for_required_checks call and on its
+#                            post-wait _pr_base_sync_inline_merge call (whose
+#                            Step 4 wait inherits it) (issue #11281).
 #   AUTO_MERGE_WAIT_WORKFLOWS — workflow names (comma-separated, default
 #                            "CI"; none/off disables) whose not-yet-completed
 #                            runs on the head keep _pr_wait_for_required_checks
@@ -195,7 +233,24 @@ def _mark_superseded:
 # the env var.
 _pr_required_check_names_for_base()
 {
-	local base_ref="$1"
+	local names_for_base_out="" names_for_base_tab=$'\t'
+	names_for_base_out="$(_pr_required_check_names_and_source_for_base "${1:-}")"
+	echo "${names_for_base_out#*"${names_for_base_tab}"}"
+}
+
+# _pr_required_check_names_and_source_for_base <base_ref>
+# Issue #11281: same resolution (and the same single protection read) as
+# _pr_required_check_names_for_base, but prints one line
+# `<source><TAB><csv>`, where <source> names where the set came from:
+#   protection — non-empty branch protection required_status_checks.contexts
+#   legacy     — "*" for a slash-containing ref that could not be encoded
+#   env        — ORCH_FINAL_MERGE_REQUIRED_CHECKS is set (possibly "")
+#   default    — the built-in ORCH_FINAL_MERGE_REQUIRED_CHECKS_DEFAULT
+# _pr_required_check_names_for_base wraps it and prints only the csv, so its
+# output is unchanged for its callers.
+_pr_required_check_names_and_source_for_base()
+{
+	local base_ref="${1:-}"
 	local repo="${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}"
 	local contexts=""
 	if [ -n "${base_ref}" ]; then
@@ -214,7 +269,7 @@ _pr_required_check_names_for_base()
 		if [ -z "${protection_ref}" ]; then
 			case "${base_ref}" in
 				*/*)
-					echo "*"
+					printf 'legacy\t*\n'
 					return 0
 					;;
 			esac
@@ -231,7 +286,7 @@ _pr_required_check_names_for_base()
 		fi
 	fi
 	if [ -n "${contexts}" ]; then
-		echo "${contexts}"
+		printf 'protection\t%s\n' "${contexts}"
 		return 0
 	fi
 	# ORCH_FINAL_MERGE_REQUIRED_CHECKS resolution: honour an explicit
@@ -239,7 +294,11 @@ _pr_required_check_names_for_base()
 	# `${VAR-…}` not `${VAR:-…}` because an explicit empty string must
 	# remain empty (allow-all sentinel). When the var was never set we
 	# fall back to the built-in default declared above.
-	echo "${ORCH_FINAL_MERGE_REQUIRED_CHECKS-${ORCH_FINAL_MERGE_REQUIRED_CHECKS_DEFAULT}}"
+	if [ -n "${ORCH_FINAL_MERGE_REQUIRED_CHECKS+x}" ]; then
+		printf 'env\t%s\n' "${ORCH_FINAL_MERGE_REQUIRED_CHECKS}"
+	else
+		printf 'default\t%s\n' "${ORCH_FINAL_MERGE_REQUIRED_CHECKS_DEFAULT}"
+	fi
 }
 
 # _pr_checks_blocking_detail <check_runs_json> <required_names_csv> <self_run> <gate_drop_id>
@@ -255,8 +314,10 @@ _pr_checks_blocking_detail()
 {
 	local check_runs_json="${1:-}" names_csv="${2:-}" self_run="${3:-}" gate_drop_id="${4:-}"
 	local detail_repo="${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}" detail_prefix="" detail_selected="" detail_names="" detail_run_ids=""
+	local detail_job_ids=""
 	PR_CHECKS_LAST_BLOCKING_NAMES=""
 	PR_CHECKS_LAST_BLOCKING_RUN_IDS=""
+	PR_CHECKS_LAST_BLOCKING_JOB_IDS=""
 	if [[ "${detail_repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
 		detail_prefix="${GITHUB_SERVER_URL:-https://github.com}/${detail_repo}/actions/runs/"
 	fi
@@ -295,6 +356,10 @@ _pr_checks_blocking_detail()
 				r: (((.details_url // "") | tostring) as $u
 					| if ($prefix != "" and ($u | startswith($prefix))) then
 						(($u | ltrimstr($prefix) | capture("^(?<id>[0-9]+)(/|$)") | .id) // "none")
+					else "none" end),
+				j: (((.details_url // "") | tostring) as $u
+					| if ($prefix != "" and ($u | startswith($prefix))) then
+						(($u | ltrimstr($prefix) | capture("^[0-9]+/job/(?<id>[0-9]+)(/|$)") | .id) // "none")
 					else "none" end)
 			}]
 		end
@@ -302,8 +367,10 @@ _pr_checks_blocking_detail()
 	[ -n "${detail_selected}" ] || return 0
 	detail_names="$(printf '%s' "${detail_selected}" | jq -r '.[] | "\(.n):\(.c)"' 2>/dev/null)" || return 0
 	detail_run_ids="$(printf '%s' "${detail_selected}" | jq -r '.[] | "\(.r):\(.c)"' 2>/dev/null)" || return 0
+	detail_job_ids="$(printf '%s' "${detail_selected}" | jq -r '.[] | "\(.j):\(.c)"' 2>/dev/null)" || return 0
 	PR_CHECKS_LAST_BLOCKING_NAMES="${detail_names}"
 	PR_CHECKS_LAST_BLOCKING_RUN_IDS="${detail_run_ids}"
+	PR_CHECKS_LAST_BLOCKING_JOB_IDS="${detail_job_ids}"
 	return 0
 }
 
@@ -387,7 +454,14 @@ _pr_checks_completed()
 	PR_CHECKS_LAST_BLOCKING_NAMES=""
 	# shellcheck disable=SC2034  # output for callers (documented above)
 	PR_CHECKS_LAST_BLOCKING_RUN_IDS=""
+	# shellcheck disable=SC2034  # output for callers (documented above)
+	PR_CHECKS_LAST_BLOCKING_JOB_IDS=""
 	PR_CHECKS_LAST_TOTAL=""
+	# Issue #11281 side channel (documented above); never changes the result.
+	# shellcheck disable=SC2034  # output for callers (documented above)
+	PR_CHECKS_LAST_REQUIRED_SOURCE=""
+	PR_CHECKS_LAST_OPTIONAL_FAILED_NAME=""
+	PR_CHECKS_LAST_OPTIONAL_FAILED_COUNT=0
 	# stderr dropped: _pr_wait_for_required_checks warns once per wait instead
 	# of this call repeating an invalid-name warning on every poll.
 	PR_CHECKS_LAST_CI_NAME="$(_pr_auto_merge_required_ci_check_name "${3:-}" 2>/dev/null)"
@@ -423,7 +497,7 @@ _pr_checks_completed()
 		return 1
 	fi
 
-	local required_names_csv
+	local required_names_csv required_names_source="legacy" required_names_line="" required_names_tab=$'\t'
 	required_names_csv="*"
 	if [ "${use_required_filter}" = "true" ]; then
 		# Inside _pr_wait_for_required_checks (issue #9926) the required set
@@ -435,15 +509,24 @@ _pr_checks_completed()
 		if [ "${_pr_wait_memo_active:-0}" = "1" ] && [ "${_pr_wait_required_set:-0}" = "1" ] \
 			&& [ "${_pr_wait_required_base-}" = "${base_ref}" ]; then
 			required_names_csv="${_pr_wait_required_csv-}"
+			required_names_source="${_pr_wait_required_source:-unknown}"
 		else
-			required_names_csv="$(_pr_required_check_names_for_base "${base_ref}")"
+			# Issue #11281: the sibling resolver also reports the source (same
+			# single protection read); the csv is exactly what
+			# _pr_required_check_names_for_base prints.
+			required_names_line="$(_pr_required_check_names_and_source_for_base "${base_ref}")"
+			required_names_source="${required_names_line%%"${required_names_tab}"*}"
+			required_names_csv="${required_names_line#*"${required_names_tab}"}"
 			if [ "${_pr_wait_memo_active:-0}" = "1" ]; then
 				_pr_wait_required_set=1
 				_pr_wait_required_base="${base_ref}"
 				_pr_wait_required_csv="${required_names_csv}"
+				_pr_wait_required_source="${required_names_source}"
 			fi
 		fi
 	fi
+	# shellcheck disable=SC2034  # output for callers (documented above)
+	PR_CHECKS_LAST_REQUIRED_SOURCE="${required_names_source}"
 
 	local check_runs_json
 	# Fallback to '{}' (NOT '[]') on API failure. The jq filter below has
@@ -815,6 +898,69 @@ _pr_checks_completed()
 		echo "  [check-runs] All check-runs completed and acceptable for PR #${pr_number} (SHA ${head_sha:0:7}). Proceeding with merge."
 	else
 		echo "  [check-runs] All required check-runs completed and acceptable for PR #${pr_number} (SHA ${head_sha:0:7}). Proceeding with merge."
+	fi
+	# Issue #11281 (TFMS PR #6627): with no required set from branch
+	# protection or the operator (source `default`), GitHub enforces nothing
+	# and `gh pr merge --auto` merges at once, so a failed check outside the
+	# required set landed on the default branch. For the opted-in caller
+	# only, name the check names with a failed run on the head. Same
+	# listing, local jq only; fills the side channel and never changes this
+	# function's return value or reason. Fails closed (count 1, name
+	# `unparseable`) when the listing cannot be scanned. Supersession follows
+	# the blocking contract above (a check-run carries no workflow identity):
+	# a cancelled run counts only while it is the newest run of its name; a
+	# failure, timed_out or action_required run is superseded only by a newer
+	# same-name run of the same Actions run (a re-run attempt; runs without
+	# an Actions run id in details_url compare by name) or, as in
+	# _bound_rerun_succeeded (#9839), by a newer successful run of the same
+	# name when both are bound CI runs (PR_CHECKS_CI_RUN_IDS), so a newer
+	# same-name success from another workflow cannot hide it. Only a completed
+	# newer run supersedes; a queued or running one keeps the failure counted.
+	if [ "${PR_CHECKS_OPTIONAL_FAILURE_GATE_CALLER:-false}" = "true" ] && [ "${required_names_source}" = "default" ]; then
+		local optional_failed_line="" optional_failed_count="" optional_failed_name=""
+		optional_failed_line="$(printf '%s' "${check_runs_json}" | jq -r --arg self_run "${self_run}" --arg gate_drop_id "${gate_sup_drop_id}" --arg bound "${PR_CHECKS_CI_RUN_IDS-__unbound__}" '
+			def _is_self_check_run: ($self_run != "") and ((.details_url // "") | test("/actions/runs/" + $self_run + "(/|$)"));
+			def _opt_run_id: [(.details_url // "") | capture("/actions/runs/(?<id>[0-9]+)(/|$)") | .id] | first;
+			def _opt_bound_ci_run: ($bound != "__unbound__") and (_opt_run_id as $rid | ($rid != null) and (($bound | split(",") | index($rid)) != null));
+			(
+				if (type == "array") then [.[]? | select(type == "object") | (.check_runs // [])[]]
+				elif (type == "object" and (.check_runs | type == "array")) then .check_runs
+				else null end
+			) as $runs |
+			if ($runs == null) then empty
+			else
+				[$runs[]
+					| select(type == "object")
+					| select((_is_self_check_run) | not)
+					| select(($gate_drop_id == "") or (((.id // "") | tostring) != $gate_drop_id))
+					| select(((.name // "") | tostring | startswith("review / ")) | not)
+				] as $scan
+				| [$scan[]
+					| . as $r
+					| ($r | _opt_run_id) as $rrid
+					| ($r | _opt_bound_ci_run) as $rbound
+					| ($r.conclusion // "") as $rconc
+					| select(.status == "completed" and ($rconc as $c | ["failure", "timed_out", "cancelled", "action_required"] | index($c)))
+					| select(([$scan[]
+						| select(((.name // "") | tostring) == (($r.name // "") | tostring))
+						| select(.status == "completed")
+						| select(($rconc == "cancelled") or (_opt_run_id == $rrid) or ($rbound and _opt_bound_ci_run and .conclusion == "success"))
+						| select([(.id // 0), (.started_at // "")] > [($r.id // 0), ($r.started_at // "")])
+					] | length) == 0)
+					| (.name // "") | tostring | gsub("[^A-Za-z0-9._/()-]"; "_") | .[0:100]
+				]
+				| unique
+				| "\(length)\t\(.[0] // "")"
+			end
+		' 2>/dev/null | tail -n1)"
+		IFS=$'\t' read -r optional_failed_count optional_failed_name <<< "${optional_failed_line}"
+		if ! [[ "${optional_failed_count}" =~ ^[0-9]+$ ]]; then
+			optional_failed_count=1
+			optional_failed_name="unparseable"
+		fi
+		[ "${optional_failed_count}" -eq 0 ] || [ -n "${optional_failed_name}" ] || optional_failed_name="unnamed"
+		PR_CHECKS_LAST_OPTIONAL_FAILED_COUNT="${optional_failed_count}"
+		PR_CHECKS_LAST_OPTIONAL_FAILED_NAME="${optional_failed_name}"
 	fi
 	PR_CHECKS_LAST_REASON="ok"
 	return 0
@@ -1339,6 +1485,19 @@ _merge_lease_release_hold_holder()
 #       ok|allow_all|failed|timeout|query_failed|unresolved_head_sha and
 #       logs `AUTOFIX_AUTO_MERGE_CHECKS pr=<n> head_sha=<sha> outcome=<...>
 #       waited_s=<n> pending=<n> ci_check=<name> ci_state=<state>`.
+#       Opt-in outcome `blocked` (issue #11281, TFMS PR #6627): when the
+#       caller sets PR_CHECKS_OPTIONAL_FAILURE_GATE_CALLER=true on the call
+#       (only scripts/review_enable_auto_merge.sh does) and the required set
+#       came from the built-in default (no protection contexts,
+#       ORCH_FINAL_MERGE_REQUIRED_CHECKS unset), a wait that would return
+#       ok instead returns 1 with outcome=blocked when another check name on
+#       the head has a run that completed with failure, timed_out or
+#       action_required (not superseded by a newer completed re-run in the
+#       same Actions run, or a newer bound CI run's success) or a newest run
+#       that completed cancelled, logging
+#       `... outcome=blocked
+#       waited_s=<n> pending=0 reason=failing_check check=<name>
+#       ci_check=<name> ci_state=<state>`. Every other caller is unchanged.
 #
 # Env: AUTO_MERGE_CHECKS_WAIT_MINUTES (default 45; 0 = one check, no wait),
 # AUTO_MERGE_CHECKS_POLL_SECONDS (default 60, the base poll interval),
@@ -2157,6 +2316,8 @@ _pr_wait_for_required_checks()
 	local waited=0 rc=0 ci_runs_fresh=0 ci_bind ci_required_name final_ci_checked=0 final_ci_resolve_quick=""
 	# Wait-scoped memo and back-off state (issue #9926; see the block above).
 	local _pr_wait_memo_active=1 _pr_wait_required_set=0 _pr_wait_required_base="" _pr_wait_required_csv=""
+	# Issue #11281: the memoised required set's source, next to its csv.
+	local _pr_wait_required_source=""
 	local _pr_wait_statuses_sha="" _pr_wait_statuses_json="" _pr_wait_statuses_last="" _pr_wait_route_reads=0
 	local wait_ticks=0 cur_interval=0 last_fp="" next_sleep=0
 	PR_CHECKS_LAST_CHECK_RUNS_FP=""
@@ -2328,6 +2489,19 @@ _pr_wait_for_required_checks()
 					wait_ticks=$((wait_ticks + 1))
 					PR_CHECKS_WAIT_WAITED_S="${waited}"
 					continue
+				fi
+				# Issue #11281: the opted-in caller (review auto-merge) on a base
+				# whose required set is the built-in default withholds the merge
+				# when another check on the head has a failed run that the scan
+				# in _pr_checks_completed does not treat as superseded; GitHub
+				# would merge such a head at once. Checked after every wait step
+				# above, so pending runs keep their wait.
+				if [ "${PR_CHECKS_OPTIONAL_FAILURE_GATE_CALLER:-false}" = "true" ] \
+					&& [ "${PR_CHECKS_LAST_OPTIONAL_FAILED_COUNT:-0}" -gt 0 ] 2>/dev/null; then
+					PR_CHECKS_WAIT_OUTCOME="blocked"
+					echo "  [check-runs] PR #${pr_number}: check-run '${PR_CHECKS_LAST_OPTIONAL_FAILED_NAME:-unnamed}' (+$((PR_CHECKS_LAST_OPTIONAL_FAILED_COUNT - 1)) more) failed on ${head_sha:0:7} and the base requires no checks; auto-merge withheld."
+					echo "AUTOFIX_AUTO_MERGE_CHECKS pr=${pr_number} head_sha=${head_sha:-unknown} outcome=blocked waited_s=${waited} pending=0 reason=failing_check check=${PR_CHECKS_LAST_OPTIONAL_FAILED_NAME:-unnamed} ci_check=${PR_CHECKS_LAST_CI_NAME:-none} ci_state=${PR_CHECKS_LAST_CI_STATE:-unknown}"
+					return 1
 				fi
 				PR_CHECKS_WAIT_OUTCOME="${PR_CHECKS_LAST_REASON}"
 				echo "AUTOFIX_AUTO_MERGE_CHECKS pr=${pr_number} head_sha=${head_sha:-unknown} outcome=${PR_CHECKS_WAIT_OUTCOME} waited_s=${waited} pending=0 ci_check=${PR_CHECKS_LAST_CI_NAME:-none} ci_state=${PR_CHECKS_LAST_CI_STATE:-unknown}"

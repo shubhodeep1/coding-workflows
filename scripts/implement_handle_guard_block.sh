@@ -208,6 +208,165 @@ if [ -n "${SSB_REASON:-}" ]; then
   exit 1
 fi
 
+# Final-attempt remediation hand-off (#11288). The commit step writes
+# scope_violation_blocked=remediation-no-cause-in-code when an auto-heal
+# remediation's final automated attempt (body heading `## Final automated
+# attempt`) staged no code. Such an attempt may correctly find no cause in
+# code, so instead of the ai:scope-blocked park this branch:
+#   a. runs the trust check in the trusted staged-support copy of
+#      files_touched_scope_guard.py (--remediation-final-attempt-source) on the
+#      issue snapshot the commit guard ruled on: pipeline author, unfenced
+#      marker, exactly one same-repo source_issue=<n>;
+#   b. reads the source issue: it must be an open issue (not a PR) labelled
+#      ai:auto-heal-source;
+#   c. labels the source auto-heal:human-review;
+#   d. closes this remediation as not planned;
+#   e. posts one comment on each issue (single raw attempts via the shim).
+# It applies no ai:scope-blocked, sends no Telegram alert and posts no
+# ai:guard-rejection:v1 marker. Any refusal or failure before the close logs
+# IMPLEMENT_REMEDIATION_NO_CAUSE outcome=fallback_park and falls through to
+# today's remediation-no-code park below, unchanged.
+if [ "${SVB_REASON:-}" = "remediation-no-cause-in-code" ]; then
+  no_cause_reason=""
+  no_cause_source=""
+  no_cause_helper_dir="${IMPLEMENT_STAGED_SUPPORT_RUN_DIR:-}"
+  no_cause_helper="${no_cause_helper_dir}/files_touched_scope_guard.py"
+  no_cause_body_file="${ISSUE_BODY_FILE:-}"
+  no_cause_meta_file="${ISSUE_META_FILE:-}"
+  if ! [[ "${ISSUE_NUMBER:-}" =~ ^[1-9][0-9]*$ ]]; then
+    no_cause_reason="issue_number_invalid"
+  elif [ -z "${no_cause_helper_dir}" ] || [ ! -f "${no_cause_helper}" ] || [ -L "${no_cause_helper}" ]; then
+    no_cause_reason="helper_missing"
+  elif [ -z "${no_cause_body_file}" ] || [ ! -f "${no_cause_body_file}" ] \
+    || [ -z "${no_cause_meta_file}" ] || [ ! -f "${no_cause_meta_file}" ]; then
+    no_cause_reason="issue_snapshot_missing"
+  else
+    no_cause_record=""
+    if ! no_cause_record="$(PYTHONDONTWRITEBYTECODE=1 python3 -I -B "${no_cause_helper}" \
+      --remediation-final-attempt-source \
+      --issue-body-file "${no_cause_body_file}" \
+      --issue-meta-file "${no_cause_meta_file}" \
+      --pipeline-login "${IMPLEMENT_SCOPE_PIPELINE_LOGIN:-}" \
+      --issue-number "${ISSUE_NUMBER}" 2>/dev/null)"; then
+      no_cause_reason="helper_error"
+    else
+      no_cause_outcome="$(printf '%s' "${no_cause_record}" | jq -r '.outcome // ""' 2>/dev/null || true)"
+      if [ "${no_cause_outcome}" = "act" ]; then
+        no_cause_source="$(printf '%s' "${no_cause_record}" | jq -r '.source_issue // ""' 2>/dev/null || true)"
+        if ! [[ "${no_cause_source}" =~ ^[1-9][0-9]{0,9}$ ]] || [ "${no_cause_source}" = "${ISSUE_NUMBER}" ]; then
+          no_cause_source=""
+          no_cause_reason="helper_error"
+        fi
+      elif [ -n "${no_cause_outcome}" ]; then
+        no_cause_reason="$(printf '%s' "${no_cause_record}" | jq -r '.reason // ""' 2>/dev/null || true)"
+        [[ "${no_cause_reason}" =~ ^[a-z_]+$ ]] || no_cause_reason="unknown"
+      else
+        no_cause_reason="helper_error"
+      fi
+    fi
+  fi
+  if [ -z "${no_cause_reason}" ]; then
+    # Audited existing calls: this handler reads only the remediation issue's
+    # labels, and the implement job's ISSUE_META_FILE snapshot covers only the
+    # remediation issue. Nothing reads the source issue, so this one GET is
+    # new; it runs only on this rare final-attempt path.
+    no_cause_source_json=""
+    if ! no_cause_source_json="$(guard_block_gh gh api "repos/${GITHUB_REPOSITORY}/issues/${no_cause_source}" 2>/dev/null)" \
+      || ! printf '%s' "${no_cause_source_json}" | jq -e 'type == "object"' >/dev/null 2>&1; then
+      no_cause_reason="source_read_failed"
+    elif printf '%s' "${no_cause_source_json}" | jq -e '.pull_request != null' >/dev/null 2>&1; then
+      no_cause_reason="source_is_pr"
+    elif ! printf '%s' "${no_cause_source_json}" | jq -e '.state == "open"' >/dev/null 2>&1; then
+      no_cause_reason="source_closed"
+    elif ! printf '%s' "${no_cause_source_json}" | jq -e '[.labels[]? | (.name? // .)] | index("ai:auto-heal-source") != null' >/dev/null 2>&1; then
+      no_cause_reason="source_not_auto_heal"
+    fi
+  fi
+  # Whether the source already carried auto-heal:human-review before this run,
+  # so a close-failure undo never removes a label this run did not add.
+  no_cause_label_preexisting=false
+  if [ -z "${no_cause_reason}" ] && printf '%s' "${no_cause_source_json:-}" \
+    | jq -e '[.labels[]? | (.name? // .)] | index("auto-heal:human-review") != null' >/dev/null 2>&1; then
+    no_cause_label_preexisting=true
+  fi
+  if [ -z "${no_cause_reason}" ]; then
+    # edit_existing=false: a label the consumer already defined is never edited.
+    if [ "${GUARD_BLOCK_GH_RETRY_READY}" = "true" ]; then
+      guard_block_ensure_label 'auto-heal:human-review' 'fbca04' \
+        'Auto-heal found no cause in code; human review needed' false || true
+    else
+      gh label create 'auto-heal:human-review' --repo "${GITHUB_REPOSITORY}" \
+        --color 'fbca04' --description 'Auto-heal found no cause in code; human review needed' \
+        2>/dev/null || true
+    fi
+    if ! guard_block_gh gh issue edit "${no_cause_source}" --repo "${GITHUB_REPOSITORY}" \
+      --add-label 'auto-heal:human-review' >/dev/null 2>&1; then
+      no_cause_reason="source_label_failed"
+    fi
+  fi
+  if [ -z "${no_cause_reason}" ]; then
+    guard_block_gh gh issue edit "${ISSUE_NUMBER}" --repo "${GITHUB_REPOSITORY}" \
+      --remove-label 'ai:implementing' >/dev/null 2>&1 || true
+    if ! guard_block_gh gh issue close "${ISSUE_NUMBER}" --repo "${GITHUB_REPOSITORY}" \
+      --reason "not planned" >/dev/null 2>&1; then
+      no_cause_reason="close_failed"
+      # A close GitHub applied but whose response was lost must not undo the
+      # hand-off: re-read the state once (this rare path only) and carry on
+      # when the remediation is already closed as not planned. A close with
+      # another reason (someone else's) or a failed read keeps close_failed.
+      no_cause_state="$(guard_block_gh gh issue view "${ISSUE_NUMBER}" --repo "${GITHUB_REPOSITORY}" \
+        --json state,stateReason -q '.state + ":" + (.stateReason // "")' 2>/dev/null || true)"
+      [ "${no_cause_state}" != "CLOSED:NOT_PLANNED" ] || no_cause_reason=""
+    fi
+    if [ "${no_cause_reason}" = "close_failed" ]; then
+      # Undo the source label this run added so the fallback park leaves the
+      # source unchanged; a label the source already had is kept.
+      if [ "${no_cause_label_preexisting}" != "true" ]; then
+        guard_block_gh gh issue edit "${no_cause_source}" --repo "${GITHUB_REPOSITORY}" \
+          --remove-label 'auto-heal:human-review' >/dev/null 2>&1 \
+          || echo "::warning::Could not remove auto-heal:human-review from source issue #${no_cause_source} after the failed close of #${ISSUE_NUMBER}; the source stays labelled while this remediation parks."
+      fi
+    fi
+  fi
+  if [ -z "${no_cause_reason}" ]; then
+    {
+      echo "🔎 **Auto-heal found no cause in code; this alert needs human review.**"
+      echo
+      echo "Auto-heal remediation #${ISSUE_NUMBER} ended its final automated attempt without finding a cause in code, so nothing was committed and no pull request was opened. The remediation was closed as not planned, and this issue is now labelled \`auto-heal:human-review\`."
+      echo
+      echo "- Remediation: #${ISSUE_NUMBER}"
+      echo "- Workflow run: ${RUN_URL}"
+      echo
+      echo "<!-- auto-heal-human-review:v1 source=${no_cause_source} remediation=${ISSUE_NUMBER} run=${GITHUB_RUN_ID:-} -->"
+    } > "${GUARD_COMMENT_FILE}"
+    gh issue comment "${no_cause_source}" --repo "${GITHUB_REPOSITORY}" \
+      --body-file "${GUARD_COMMENT_FILE}" 2>/dev/null \
+      || echo "::warning::Could not post the human-review hand-off comment on source issue #${no_cause_source}; its auto-heal:human-review label still carries the outcome."
+    {
+      echo "**No cause found in code on the final automated attempt; closed as not planned.**"
+      echo
+      echo "This was the final automated attempt for source issue #${no_cause_source}. The run staged only docs, tests, fragments or DB contracts, which is not a fix, so nothing was committed and no pull request was opened. Source issue #${no_cause_source} is now labelled \`auto-heal:human-review\` for a person to review."
+      echo
+      echo "- Source issue: #${no_cause_source}"
+      echo "- Workflow run: ${RUN_URL}"
+      echo
+      echo "Staged paths (not committed):"
+      echo
+      echo '```'
+      printf '%s\n' "${SVB_FILES:-}" | sed '/^$/d'
+      echo '```'
+    } > "${GUARD_COMMENT_FILE}"
+    gh issue comment "${ISSUE_NUMBER}" --repo "${GITHUB_REPOSITORY}" \
+      --body-file "${GUARD_COMMENT_FILE}" 2>/dev/null \
+      || echo "::warning::Could not post the no-cause-in-code close comment on #${ISSUE_NUMBER}; the close and the source label still carry the outcome."
+    echo "IMPLEMENT_REMEDIATION_NO_CAUSE outcome=handed_off issue=${ISSUE_NUMBER} source=${no_cause_source}"
+    # Keep the job red so the push/PR steps stay skipped, like the scope branch.
+    exit 1
+  fi
+  echo "IMPLEMENT_REMEDIATION_NO_CAUSE outcome=fallback_park reason=${no_cause_reason} issue=${ISSUE_NUMBER:-} source=${no_cause_source:-none}"
+  SVB_REASON="remediation-no-code"
+fi
+
 # Scope-block branch. When either scope guard (files_touched preflight /
 # commit-time, or the post-commit ai:scope label verifier) latched
 # scope_violation_blocked, handle it here with a distinct
