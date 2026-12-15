@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.8,
+  "details": "{\"project_title\":\"Apply analysis recommendations from workflow-optimization-2026-12-14.md\",\"issues\":[{\"id\":\"wfopt-r1-zero-second-last\",\"title\":\"Collector: order zero-second failures after real failures in log selection (wfopt 2026-12-14 R1)\",\"priority\":1},{\"id\":\"wfopt-r3-fallback-reasons\",\"title\":\"cost_audit: carry semble/serena fallback reasons into run-row telemetry (wfopt 2026-12-14 R3)\",\"priority\":2},{\"id\":\"wfopt-g1-sweep-step-ids\",\"title\":\"review_autofix_sweep.yml: add stable step ids so GH_PAT_STEP_CALLS names the hot step (wfopt 2026-12-14 G1)\",\"priority\":3},{\"id\":\"wfopt-r4a-commit-result-line\",\"title\":\"implement_commit_changes.sh: emit one IMPLEMENT_COMMIT_RESULT terminal line with a guard class (wfopt 2026-12-14 R4, script half)\",\"priority\":3},{\"id\":\"wfopt-r2-engine-attempts\",\"title\":\"Collector: parse CLAUDE_POOL run and REVIEWER_ATTEMPT_RESULT lines into runs[].engine_attempts (wfopt 2026-12-14 R2)\",\"priority\":2},{\"id\":\"wfopt-r5-failure-step-duration\",\"title\":\"Collector: add step/job durations to failure_point (wfopt 2026-12-14 R5)\",\"priority\":4},{\"id\":\"wfopt-m1-memory-failopen-ops\",\"title\":\"Collector: name the AI memory ops behind fail-opens and push retries in runs[].ai_memory (wfopt 2026-12-14 M1)\",\"priority\":4},{\"id\":\"wfopt-r4b-commit-result-collector\",\"title\":\"Collector: parse IMPLEMENT_COMMIT_RESULT into runs[].implement_commit (wfopt 2026-12-14 R4, collector half)\",\"priority\":5},{\"id\":\"wfopt-final-report\",\"title\":\"Delete analysis/workflow-optimization-2026-12-14.md and record its verdicts in the processing report\",\"priority\":6}],\"dependency_edges\":[{\"from\":\"wfopt-r1-zero-second-last\",\"to\":\"wfopt-r2-engine-attempts\"},{\"from\":\"wfopt-r2-engine-attempts\",\"to\":\"wfopt-r5-failure-step-duration\"},{\"from\":\"wfopt-r5-failure-step-duration\",\"to\":\"wfopt-m1-memory-failopen-ops\"},{\"from\":\"wfopt-m1-memory-failopen-ops\",\"to\":\"wfopt-r4b-commit-result-collector\"},{\"from\":\"wfopt-r4a-commit-result-line\",\"to\":\"wfopt-r4b-commit-result-collector\"},{\"from\":\"wfopt-r3-fallback-reasons\",\"to\":\"wfopt-final-report\"},{\"from\":\"wfopt-g1-sweep-step-ids\",\"to\":\"wfopt-final-report\"},{\"from\":\"wfopt-r4b-commit-result-collector\",\"to\":\"wfopt-final-report\"},{\"from\":\"wfopt-r1-zero-second-last\",\"to\":\"wfopt-final-report\"},{\"from\":\"wfopt-r2-engine-attempts\",\"to\":\"wfopt-final-report\"},{\"from\":\"wfopt-r5-failure-step-duration\",\"to\":\"wfopt-final-report\"},{\"from\":\"wfopt-m1-memory-failopen-ops\",\"to\":\"wfopt-final-report\"},{\"from\":\"wfopt-r4a-commit-result-line\",\"to\":\"wfopt-final-report\"},{\"from\":\"wfopt-r1-zero-second-last\",\"to\":\"wfopt-r3-fallback-reasons\"},{\"from\":\"wfopt-r2-engine-attempts\",\"to\":\"wfopt-r3-fallback-reasons\"},{\"from\":\"wfopt-r3-fallback-reasons\",\"to\":\"wfopt-r5-failure-step-duration\"}]}",
+  "fingerprint": "68097157010f0540f5abc9752ce381c09ae1c6793720bdc3eb7cab31d61a22af",
+  "lineage": {
+    "issue_number": 11324,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "49466728833",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49466728833",
+    "source_refs": [],
+    "workflow": "orchestrate"
+  },
+  "record_id": "mem_20261215050825_17ab593eef",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11324,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "49466728833"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Decomposed project 'Apply analysis recommendations from workflow-optimization-2026-12-14.md' into 9 issues (tracking #11324)",
+  "timestamps": {
+    "created_at": "2026-12-15T05:08:25Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
