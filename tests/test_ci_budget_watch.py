@@ -278,6 +278,22 @@ def test_default_warn_threshold_is_under_the_test_ceiling() -> None:
 	assert cbw.WORKFLOW_TEST_CEILING_BYTES < cbw.HARD_WORKFLOW_GUARD_BYTES
 
 
+def test_ci_workflow_is_under_the_test_ceiling() -> None:
+	# #11186: the budget-watch issue tells the fixer that contract tests fail
+	# at WORKFLOW_TEST_CEILING_BYTES; this makes that true for ci.yml too.
+	# It lives here rather than in tests/test_workflow_file_size_limit.py,
+	# which must stay self-contained: workflow-failure-heal's scope tests copy
+	# that file into a fixture repo without ci.yml or ci_budget_watch.py and
+	# expect its size-guard test to be the failure it reports.
+	ci_workflow = REPO_ROOT / ".github" / "workflows" / "ci.yml"
+	size = ci_workflow.stat().st_size
+	assert size < cbw.WORKFLOW_TEST_CEILING_BYTES, (
+		f".github/workflows/ci.yml is {size:,} bytes, at or above the "
+		f"{cbw.WORKFLOW_TEST_CEILING_BYTES:,}-byte contract-test ceiling. Move the largest inline run: "
+		"bodies into scripts/ (agents.md, 'Workflow file size limit'); do not raise the ceiling."
+	)
+
+
 def test_refile_cooldown_never_holds_back_a_workflow_size_finding(tmp_path: Path) -> None:
 	# 0.9 of the 480,000-byte guard is above the 430,000-byte test ceiling, so
 	# a size finding held back by the cooldown would let CI fail first (#10166).
