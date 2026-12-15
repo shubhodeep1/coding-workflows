@@ -4885,12 +4885,15 @@ def classify_unrouted_blocked_issues(
 		human_body = human_comment.get("body")
 		# `command` is never empty ("none" without a command): the poller
 		# reads the fields as TSV, where an empty field would shift the next.
-		if is_reclarify_command_body(human_body):
+		# A leading resume command wins over a later-line /reclarify, so the
+		# advice names the command the reply starts with.
+		command = _unrouted_resume_command(human_body)
+		if command:
+			reason = "command_unrouted"
+		elif is_reclarify_command_body(human_body):
 			reason, command = "command_unrouted", "/reclarify"
 		else:
-			command = _unrouted_resume_command(human_body)
-			reason = "command_unrouted" if command else "no_command"
-			command = command or "none"
+			reason, command = "no_command", "none"
 		flagged.append({
 			"issue": number,
 			"comment_id": comment_id,

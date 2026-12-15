@@ -3380,6 +3380,11 @@ def test_unrouted_answer_reply_is_command_unrouted():
 	assert spaced[0]["reason"] == "no_command"
 	# The automation openings stay non-human.
 	assert _unrouted(_unrouted_issue([_unrouted_comment(6, "/answer [auto-answered-by-clarify]", 25)])) == []
+	# A leading /answer wins over a later-line /reclarify (review iss_76b9b3296069de84).
+	mixed = _unrouted(_unrouted_issue([_unrouted_comment(7, "/answer B\n/reclarify if needed", 25)]))
+	assert mixed[0]["reason"] == "command_unrouted" and mixed[0]["command"] == "/answer"
+	only_later = _unrouted(_unrouted_issue([_unrouted_comment(8, "Answer B\n/reclarify", 25)]))
+	assert only_later[0]["command"] == "/reclarify"
 
 def test_unrouted_crlf_and_same_login_as_automation():
 	answer = _unrouted_comment(2, "Answer\r\n/reclarify", 30, login="shubhodeep1")
