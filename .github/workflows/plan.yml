@@ -697,6 +697,17 @@ jobs:
               if [ -d "${support_bundle_dir}" ] && { [ ! -f "${support_bundle_dir}/${support_list_name}" ] || [ -L "${support_bundle_dir}/${support_list_name}" ]; }; then continue; fi
               _fetched_scripts+=("${support_list_name}")
             done <<< "${support_list_names}"
+            # Red-base approval hold helper on the unified path (#11294): the
+            # flag says whether the verified bundle holds a regular, non-symlink
+            # plan_base_ci_gate.sh. Auto-approve clear plan then sources only
+            # "${SUPPORT_SCRIPTS_DIR}/plan_base_ci_gate.sh", never a checkout copy.
+            if [ -n "${support_bundle_dir}" ] && [ -d "${support_bundle_dir}" ] \
+              && [ -f "${support_bundle_dir}/plan_base_ci_gate.sh" ] && [ ! -L "${support_bundle_dir}/plan_base_ci_gate.sh" ]; then
+              echo "PLAN_BASE_CI_GATE_STAGED=true" >> "$GITHUB_ENV"
+            else
+              echo "::notice::Optional red-base approval hold helper plan_base_ci_gate.sh is not in the support bundle on ${SCRIPT_REF}; plan auto-approval is not held on a red base."
+              echo "PLAN_BASE_CI_GATE_STAGED=false" >> "$GITHUB_ENV"
+            fi
             _fetched_scripts+=(codex_model_catalog.json)
             # SUPPORT_SCRIPTS_DIR is only visible from the next step; the
             # helper has just verified this checkout is the bundle's commit.
@@ -4371,12 +4382,70 @@ jobs:
               # inherit the red base, so the approval is held and the awaiting-approval
               # path runs. Every read fails open; a missing, symlinked or unsourceable
               # helper skips the check (legacy behaviour). Heal issues are exempt.
-              # RED_BASE_APPROVAL_HOLD_ENABLED=false turns it off. The helper is
-              # sourced only when "Stage workflow support files" installed the
-              # pipeline copy (PLAN_BASE_CI_GATE_STAGED=true), never a checkout copy.
-              if [ "${PLAN_BASE_CI_GATE_STAGED:-false}" = "true" ] \
-                && [ -f scripts/plan_base_ci_gate.sh ] && [ ! -L scripts/plan_base_ci_gate.sh ] \
-                && { source scripts/plan_base_ci_gate.sh >/dev/null 2>&1; } \
+              # RED_BASE_APPROVAL_HOLD_ENABLED=false turns it off.
+              # Hold helper resolution (#11006/#11294): sourced only when "Stage
+              # workflow support files" staged the pipeline copy
+              # (PLAN_BASE_CI_GATE_STAGED=true). With SUPPORT_SCRIPTS_DIR set (the
+              # default unified path) only "${SUPPORT_SCRIPTS_DIR}/plan_base_ci_gate.sh"
+              # counts, and only when SUPPORT_SCRIPTS_VERIFY is exact or ref
+              # (head_only is unverified); otherwise the legacy scripts/ copy the
+              # legacy loop installed. Never a checkout copy or a symlink. A skip
+              # logs one AI_PHASE_GATE_V1 ... reason=hold_helper_unavailable line,
+              # plus a ::warning:: while the hold is enabled.
+              plan_hold_helper_state="absent"
+              plan_hold_helper_path=""
+              if [ -n "${SUPPORT_SCRIPTS_DIR:-}" ]; then
+                plan_hold_helper_candidate="${SUPPORT_SCRIPTS_DIR}/plan_base_ci_gate.sh"
+              else
+                plan_hold_helper_candidate="scripts/plan_base_ci_gate.sh"
+              fi
+              if [ "${PLAN_BASE_CI_GATE_STAGED:-false}" = "true" ]; then
+                if [ -L "${plan_hold_helper_candidate}" ]; then
+                  plan_hold_helper_state="symlink"
+                elif [ ! -f "${plan_hold_helper_candidate}" ]; then
+                  plan_hold_helper_state="absent"
+                elif [ -n "${SUPPORT_SCRIPTS_DIR:-}" ]; then
+                  case "${SUPPORT_SCRIPTS_VERIFY:-}" in
+                    exact|ref) plan_hold_helper_path="${plan_hold_helper_candidate}" ;;
+                    *) plan_hold_helper_state="unverified" ;;
+                  esac
+                else
+                  plan_hold_helper_path="${plan_hold_helper_candidate}"
+                fi
+              fi
+              if [ -n "${plan_hold_helper_path}" ] && [ ! -L "${plan_hold_helper_candidate}" ]; then
+                # shellcheck disable=SC1090 # resolved above from trusted locations only.
+                if { source "${plan_hold_helper_path}" >/dev/null 2>&1; }; then
+                  plan_hold_helper_state="present"
+                else
+                  plan_hold_helper_state="source_failed"
+                fi
+              fi
+              if [ "${plan_hold_helper_state}" != "present" ] \
+                || ! type red_base_approval_hold_check pipeline_wip_cap_hold_check >/dev/null 2>&1; then
+                case "${PLAN_BASE_CI_GATE_STAGED:-unset}" in
+                  true|false|unset) plan_hold_staged_flag="${PLAN_BASE_CI_GATE_STAGED:-unset}" ;;
+                  *) plan_hold_staged_flag="invalid" ;;
+                esac
+                echo "AI_PHASE_GATE_V1 phase=plan gate=auto_approve reason=hold_helper_unavailable outcome=skipped staged=${plan_hold_staged_flag} helper=${plan_hold_helper_state}"
+                # Off values match _red_base_hold_flag_on in plan_base_ci_gate.sh.
+                case "$(printf '%s' "${RED_BASE_APPROVAL_HOLD_ENABLED:-true}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')" in
+                  false|0|no|off)
+                    # The WIP cap has its own switch; mirror pipeline_wip_cap_value
+                    # (unset = 5 only in the source repo; invalid or 0 = off).
+                    # Trim only the ends, as the helper does, so "1 0" stays invalid (off);
+                    # the repo literal must match PIPELINE_WIP_CAP_SOURCE_REPO there.
+                    plan_hold_wip_raw="${PIPELINE_WIP_CAP:-}"
+                    plan_hold_wip_raw="${plan_hold_wip_raw#"${plan_hold_wip_raw%%[![:space:]]*}"}"
+                    plan_hold_wip_raw="${plan_hold_wip_raw%"${plan_hold_wip_raw##*[![:space:]]}"}"
+                    if { [ -z "${plan_hold_wip_raw}" ] && [ "${PLAN_STEP_REPO:-}" = "shubhodeep1/coding-workflows" ]; } \
+                      || [[ "${plan_hold_wip_raw}" =~ ^[0-9]{1,4}$ && "${plan_hold_wip_raw}" =~ [1-9] ]]; then
+                      echo "::warning::Work-in-progress cap skipped: plan_base_ci_gate.sh unavailable (staged=${plan_hold_staged_flag} helper=${plan_hold_helper_state})."
+                    fi ;;
+                  *) echo "::warning::Red-base approval hold and work-in-progress cap skipped: plan_base_ci_gate.sh unavailable (staged=${plan_hold_staged_flag} helper=${plan_hold_helper_state})." ;;
+                esac
+              fi
+              if [ "${plan_hold_helper_state}" = "present" ] \
                 && type red_base_approval_hold_check >/dev/null 2>&1; then
                 red_base_hold_branch="${PLAN_RED_BASE_BRANCH:-${PLAN_DEFAULT_BRANCH:-}}"
                 red_base_labels_json="$(printf '%s' "${CURRENT_ISSUE_JSON}" | jq -c '[.labels[]?.name // empty]' 2>/dev/null)" || red_base_labels_json="[]"
@@ -4413,7 +4482,7 @@ jobs:
               # PIPELINE_WIP_CAP_EXEMPT_LABELS are never held; PIPELINE_WIP_CAP=0
               # turns it off. The function exists only when the staged pipeline
               # helper was sourced above, never from a checkout copy.
-              if [ "${PLAN_BASE_CI_GATE_STAGED:-false}" = "true" ] && type pipeline_wip_cap_hold_check >/dev/null 2>&1; then
+              if [ "${plan_hold_helper_state}" = "present" ] && type pipeline_wip_cap_hold_check >/dev/null 2>&1; then
                 pipeline_wip_labels_json="$(printf '%s' "${CURRENT_ISSUE_JSON}" | jq -c '[.labels[]?.name // empty]' 2>/dev/null)" || pipeline_wip_labels_json="[]"
                 [ -n "${pipeline_wip_labels_json}" ] || pipeline_wip_labels_json="[]"
                 pipeline_wip_issue_body="$(printf '%s' "${CURRENT_ISSUE_JSON}" | jq -r '.body // "" | strings' 2>/dev/null)" || pipeline_wip_issue_body=""
