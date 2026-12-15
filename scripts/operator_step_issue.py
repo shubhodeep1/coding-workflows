@@ -832,11 +832,14 @@ def tick(repo: str, stable_sha: str, repo_dir: str = ".", trusted_login: str | N
 			if observable and _unticked_step_blocks(body):
 				observed = _observe_entry(repo, body, repo_dir, stable_sha, observe_cache)
 				outcome = observed[0]
-		elif _unticked_steps(body) and not _is_release_entry(body):
+		elif any(line.startswith("- [ ]") for line in body.split("\n")) and (
+				not RELEASE_ENTRY_KEY_RE.match(key) or not _is_release_entry(body)):
 			# Same rule as resolve (`not_release`): a merge reaching stable does
 			# not do a person's step (a secret, a variable, a Worker deploy), so
 			# an entry holding one is never ticked here. Tracker #10041 was
-			# closed on 2026-12-07 with six such entries marked done.
+			# closed on 2026-12-07 with six such entries marked done. Raw
+			# `- [ ]` lines (not only parsed steps) and the key shape are checked
+			# as resolve does, so an unparseable unticked line fails closed.
 			outcome = "not_release"
 		else:
 			ancestry = _is_ancestor(repo_dir, source_match.group(1), stable_sha)
