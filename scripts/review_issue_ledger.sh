@@ -827,6 +827,20 @@ rewrite_review_issues_without_residuals()
 # When it demotes a finding in a round below REVIEW_CONVERGENCE_FROM_ROUND, the
 # log line reports applied=0 reason=docs_only; otherwise that round still
 # reports reason=disabled_round.
+# NIT-only findings (issue #10856, REVIEW_CONVERGENCE_NIT_ADVISORY_ENABLED,
+# default true): where the rule applies, a finding that every supporting
+# reviewer section rated only `SEVERITY: NIT` (the matched anchor sits in a
+# `File:` / `Requirement:` block whose SEVERITY lines all say NIT) is also
+# reclassified `advisory-lone`, however many reviewers support it. A section
+# with BLOCKER / MAJOR or no SEVERITY on the finding keeps it blocking; the
+# exemptions above are unchanged.
+# Pass-1 support (REVIEW_CONVERGENCE_PASS1_SUPPORT_ENABLED, default true):
+# when REVIEWER_BUNDLE_PASS1_FILE (pass1_<slot>.txt outputs, written before
+# cross-pollination) is present, a reviewer counts toward
+# REVIEW_CONVERGENCE_MIN_REVIEWERS only if its live pass-1 section supports
+# the finding too; a reviewer with no live pass-1 section keeps its pass-2
+# support. The log line appends advisory_nit=<n> (the NIT-only subset of
+# advisory_lone) and pass1_support=on|off|unavailable after reason=.
 review_convergence_load_config()
 {
 	local enabled_raw from_raw min_raw count_raw
@@ -870,20 +884,49 @@ review_convergence_load_config()
 	else
 		REVIEW_CONVERGENCE_ROUND="${ITERATION}"
 	fi
+	# Issue #10856: NIT-only findings and pass-1 support. Default on; "false"
+	# (or 0/no/off) restores the rule before the feature for that part.
+	local nit_raw pass1_raw
+	nit_raw="$(printf '%s' "${REVIEW_CONVERGENCE_NIT_ADVISORY_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')"
+	case "${nit_raw}" in
+		0|false|no|off)
+			REVIEW_CONVERGENCE_NIT_ON=0
+			;;
+		*)
+			REVIEW_CONVERGENCE_NIT_ON=1
+			;;
+	esac
+	pass1_raw="$(printf '%s' "${REVIEW_CONVERGENCE_PASS1_SUPPORT_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')"
+	case "${pass1_raw}" in
+		0|false|no|off)
+			REVIEW_CONVERGENCE_PASS1_ON=0
+			;;
+		*)
+			REVIEW_CONVERGENCE_PASS1_ON=1
+			;;
+	esac
+	# on | off | unavailable; set by review_convergence_classify.
+	REVIEW_CONVERGENCE_PASS1_STATE="off"
 	REVIEW_CONVERGENCE_ADVISORY_FILE="${REVIEW_CONVERGENCE_ADVISORY_FILE:-${RUNTIME_DIR}/review_convergence_advisory.txt}"
 	REVIEWER_BUNDLE_FILE="${REVIEWER_BUNDLE_FILE:-${RUNTIME_DIR}/reviewer_bundle.txt}"
+	REVIEWER_BUNDLE_PASS1_FILE="${REVIEWER_BUNDLE_PASS1_FILE:-${RUNTIME_DIR}/reviewer_bundle_pass1.txt}"
 }
 
 review_convergence_log()
 {
 	local blocking="$1" advisory="$2" applied="$3" reason="$4" outcome="continue"
+	# Issue #10856: optional; the NIT-only subset of advisory (default 0).
+	local advisory_nit="${5:-0}"
 	# A failed classification applied nothing and every finding still blocks,
 	# so it never reports an approval.
 	if [ "${blocking}" = "0" ] && [ "${reason}" != "error" ]; then
 		outcome="approve"
 	fi
-	printf 'REVIEW_CONVERGENCE pr=%s round=%s blocking=%s advisory_lone=%s outcome=%s applied=%s reason=%s\n' \
-		"${PR_NUMBER}" "${REVIEW_CONVERGENCE_ROUND}" "${blocking}" "${advisory}" "${outcome}" "${applied}" "${reason}" >&2
+	# The two issue #10856 fields are appended after reason=; the fields
+	# before them keep their order.
+	printf 'REVIEW_CONVERGENCE pr=%s round=%s blocking=%s advisory_lone=%s outcome=%s applied=%s reason=%s advisory_nit=%s pass1_support=%s\n' \
+		"${PR_NUMBER}" "${REVIEW_CONVERGENCE_ROUND}" "${blocking}" "${advisory}" "${outcome}" "${applied}" "${reason}" \
+		"${advisory_nit}" "${REVIEW_CONVERGENCE_PASS1_STATE:-off}" >&2
 }
 
 review_convergence_classify()
@@ -907,9 +950,27 @@ review_convergence_classify()
 		floor_in="/dev/null"
 		force_reason="input_unavailable"
 	fi
+	# Issue #10856: scripts/review_apply_fixes.sh writes this marker when the
+	# floor-rules helper failed or was not found, so the empty floor_tags.txt
+	# it leaves behind is not read as a clean scan with no critical tags.
+	if [ -e "${FLOOR_TAGS_FILE}.failed" ]; then
+		force_reason="input_unavailable"
+	fi
 	if [ ! -f "${issues_in}" ] || [ ! -r "${issues_in}" ]; then
 		issues_in="/dev/null"
 	fi
+	# Issue #10856: pass-1 reviewer outputs (before cross-pollination). A
+	# missing, unreadable or empty bundle keeps today's pass-2 count.
+	local pass1_in="/dev/null"
+	if [ "${REVIEW_CONVERGENCE_PASS1_ON:-0}" != "1" ]; then
+		REVIEW_CONVERGENCE_PASS1_STATE="off"
+	elif [ -f "${REVIEWER_BUNDLE_PASS1_FILE}" ] && [ -r "${REVIEWER_BUNDLE_PASS1_FILE}" ] && [ -s "${REVIEWER_BUNDLE_PASS1_FILE}" ]; then
+		REVIEW_CONVERGENCE_PASS1_STATE="on"
+		pass1_in="${REVIEWER_BUNDLE_PASS1_FILE}"
+	else
+		REVIEW_CONVERGENCE_PASS1_STATE="unavailable"
+	fi
+	local conv_nit conv_p1_state
 	if ! conv_tmp_dir="$(mktemp -d)"; then
 		review_convergence_log 0 0 0 error
 		return 0
@@ -917,6 +978,7 @@ review_convergence_classify()
 	if ! gawk -v apply_round="${REVIEW_CONVERGENCE_ROUND}" -v from_round="${REVIEW_CONVERGENCE_FROM}" \
 		-v min_reviewers="${REVIEW_CONVERGENCE_MIN}" -v tolerance=3 -v force_reason="${force_reason}" \
 		-v docs_on="${REVIEW_CONVERGENCE_DOCS_ON}" \
+		-v nit_on="${REVIEW_CONVERGENCE_NIT_ON:-0}" -v p1_state="${REVIEW_CONVERGENCE_PASS1_STATE}" \
 		-v adv_out="${conv_tmp_dir}/advisory.tsv" -v stats_out="${conv_tmp_dir}/stats.txt" '
 		function trim(s) {
 			sub(/^[[:space:]]+/, "", s)
@@ -961,22 +1023,36 @@ review_convergence_classify()
 			}
 			return e
 		}
-		function section_open(path,    base, key) {
+		# Issue #10856: pass1 = 1 for a section of the pass-1 bundle
+		# (pass1_<slot>.txt). Pass-1 sections live under their own key, so
+		# they never join the panel or the pass-2 support count.
+		function section_open(path, pass1,    base, key, ikey) {
 			base = path
 			sub(/^.*\//, "", base)
 			sub(/\.txt$/, "", base)
 			key = base
-			sub(/^review_/, "", key)
+			if (pass1) {
+				sub(/^pass1_/, "", key)
+			} else {
+				sub(/^review_/, "", key)
+			}
 			if (key == "") {
 				key = "unknown_reviewer"
 			}
-			if (!(key in sec_index)) {
+			ikey = pass1 ? ("p1" SUBSEP key) : key
+			if (!(ikey in sec_index)) {
 				nsec++
-				sec_index[key] = nsec
+				sec_index[ikey] = nsec
 				sec_name[nsec] = key
 				sec_full[nsec] = base
+				sec_p1[nsec] = pass1 ? 1 : 0
 				sec_text[nsec] = ""
 				sec_nonempty[nsec] = 0
+				# Finding blocks (issue #10856): block 0 is the text before
+				# the first `File:` / `Requirement:` line.
+				cur_blk[nsec] = 0
+				blk_sev[nsec, 0] = ""
+				blk_text[nsec, 0] = ""
 				# A section whose every non-empty line is a reviewer failure
 				# or skip notice is not a reviewer that took part in the
 				# round. scripts/review_run_reviewers.sh writes these into
@@ -992,7 +1068,7 @@ review_convergence_classify()
 				pending_ref[nsec] = 0
 				pending_path[nsec] = 0
 			}
-			cur = sec_index[key]
+			cur = sec_index[ikey]
 		}
 		# Range anchor: a reference such as `lines 1020-1060` supports a
 		# finding whose LINES overlap it (within the tolerance), not only one
@@ -1013,6 +1089,7 @@ review_convergence_classify()
 			anc_file[s, nanc[s]] = f
 			anc_line[s, nanc[s]] = ln
 			anc_hi[s, nanc[s]] = ln_hi
+			anc_blk[s, nanc[s]] = cur_blk[s]
 		}
 		function add_ref_anchors(s, ref,    nref, rm) {
 			nref = 0
@@ -1043,7 +1120,7 @@ review_convergence_classify()
 		# `File:` label with the path on the next line, and an empty
 		# `Line or code reference:` / `Code:` label with the reference on the
 		# next line are all accepted; each can only add support.
-		function scan_content_line(s, line,    rest, hit, f, l, ref, lw, fl) {
+		function scan_content_line(s, line,    rest, hit, f, l, ref, lw, fl, sv, sev_val) {
 			if (line ~ /[^[:space:]]/) {
 				sec_nonempty[s] = 1
 				if (line !~ /^[[:space:]]*Reviewer (slot )?[^[:space:]()]+( \([^)]*\))? (failed|skipped|stopped)([[:space:]]+(after|because|on)[[:space:]]|:[[:space:]]|[[:space:]]+—)/) {
@@ -1051,6 +1128,25 @@ review_convergence_classify()
 				}
 			}
 			sec_text[s] = sec_text[s] " " norm_text(line)
+			# Issue #10856: a `File:` line (finding) or `Requirement:` line
+			# (TASK_GAP) starts a new finding block, as
+			# scripts/review_floor_rules.sh delimits them. The block severity
+			# is NIT only when every SEVERITY line in it says NIT; any other
+			# value sticks as OTHER, so a parsing slip can only keep a finding
+			# blocking.
+			lw = tolower(line)
+			if (lw ~ /^[[:space:]]*[-*_[:space:]]*(file|requirement)[*_]*[[:space:]]*:/) {
+				cur_blk[s]++
+				blk_sev[s, cur_blk[s]] = ""
+				blk_text[s, cur_blk[s]] = ""
+			}
+			blk_text[s, cur_blk[s]] = blk_text[s, cur_blk[s]] " " norm_text(line)
+			if (match(lw, /^[[:space:]]*[-*_[:space:]]*severity[*_]*[[:space:]]*:[*_`[:space:]]*(.*)$/, sv)) {
+				sev_val = toupper(trim(sv[1]))
+				if (blk_sev[s, cur_blk[s]] != "OTHER") {
+					blk_sev[s, cur_blk[s]] = (sev_val ~ /^NIT([^A-Z]|$)/ && sev_val !~ /BLOCKER|MAJOR|CRITICAL|HIGH/) ? "NIT" : "OTHER"
+				}
+			}
 			rest = line
 			gsub(/[`"\047]/, " ", rest)
 			fl = rest
@@ -1111,11 +1207,28 @@ review_convergence_classify()
 			}
 			prepared = 1
 			panel = 0
+			p1_live = 0
 			for (s = 1; s <= nsec; s++) {
+				if (sec_p1[s]) {
+					if (live_section(s)) {
+						p1_live++
+					}
+					continue
+				}
+				p1_of[s] = 0
+				if (("p1" SUBSEP sec_name[s]) in sec_index) {
+					p1_of[s] = sec_index["p1" SUBSEP sec_name[s]]
+				}
 				if (live_section(s)) {
 					panel++
 				}
 			}
+			# Issue #10856: the pass-1 filter needs at least one live pass-1
+			# section; otherwise the pass-2 count applies as before.
+			if (p1_state == "on" && p1_live == 0) {
+				p1_state = "unavailable"
+			}
+			p1_active = (p1_state == "on")
 			applied = 0
 			# Documentation paths only, in a round below from_round.
 			docs_applied = 0
@@ -1171,7 +1284,96 @@ review_convergence_classify()
 				print l
 			}
 		}
-		function process_block(    i, l, cls, cls_l, prior, p, has_round, file, lines, lens, sev, in_ev, nev, ev, r, lo, hi, t, has_range, s, k, q, sup, cnt, reviewers, exempt, ulens, eff, summary, extra) {
+		# Issue #10856: shared match routine for pass-1 and pass-2 sections:
+		# an anchor on FILE within the tolerance of LINES, else an EVIDENCE
+		# quote of 24 or more characters. Sets conv_nit_ok to 1 only when
+		# every matched anchor (or, without an anchor, every matched quote)
+		# sits in a finding block whose severity is NIT; an anchor before the
+		# first block, a block with no severity and a quote found only across
+		# blocks are not NIT. A matched EVIDENCE quote (24 or more characters)
+		# that also sits in a non-NIT block of the section, or before its
+		# first block, is ambiguous: it still counts as support but never
+		# makes the section NIT (both the anchor and the quote path).
+		# It also sets conv_m_lo / conv_m_hi to the span of the matched
+		# anchors, or, on the quote path, of the same-file anchors of every
+		# finding block that holds a matched quote ("" when none), so the
+		# FLOOR_CRITICAL_KEYWORD check can widen to the full reviewer range.
+		function conv_section_supports(s, file, has_range, lo, hi, nev, ev,    k, q, b, matched, nit_ok, found_nit, qb, qk) {
+			matched = 0
+			nit_ok = 1
+			conv_m_lo = ""
+			conv_m_hi = ""
+			if (has_range && file != "") {
+				for (k = 1; k <= nanc[s]; k++) {
+					if (anc_file[s, k] == file && anc_line[s, k] <= hi + tolerance && anc_hi[s, k] >= lo - tolerance) {
+						matched = 1
+						if (conv_m_lo == "" || anc_line[s, k] < conv_m_lo) {
+							conv_m_lo = anc_line[s, k]
+						}
+						if (conv_m_hi == "" || anc_hi[s, k] > conv_m_hi) {
+							conv_m_hi = anc_hi[s, k]
+						}
+						b = anc_blk[s, k]
+						if (b < 1 || blk_sev[s, b] != "NIT") {
+							nit_ok = 0
+						}
+					}
+				}
+			}
+			if (!matched) {
+				for (k = 1; k <= nev; k++) {
+					q = norm_text(evidence_text(ev[k]))
+					if (length(q) >= 24 && index(sec_text[s], q) > 0) {
+						matched = 1
+						found_nit = 0
+						for (b = 1; b <= cur_blk[s]; b++) {
+							if (blk_sev[s, b] == "NIT" && index(blk_text[s, b], q) > 0) {
+								found_nit = 1
+								break
+							}
+						}
+						if (!found_nit) {
+							nit_ok = 0
+						}
+						# The same-file anchors of the quoted block widen the
+						# floor window too (fail closed): a FLOOR_CRITICAL_KEYWORD
+						# tag at the line a quote-backed reviewer cited still exempts.
+						for (qb = 0; qb <= cur_blk[s]; qb++) {
+							if (index(blk_text[s, qb], q) == 0) {
+								continue
+							}
+							for (qk = 1; qk <= nanc[s]; qk++) {
+								if (anc_blk[s, qk] == qb && anc_file[s, qk] == file) {
+									if (conv_m_lo == "" || anc_line[s, qk] < conv_m_lo) {
+										conv_m_lo = anc_line[s, qk]
+									}
+									if (conv_m_hi == "" || anc_hi[s, qk] > conv_m_hi) {
+										conv_m_hi = anc_hi[s, qk]
+									}
+								}
+							}
+						}
+					}
+				}
+			}
+			if (matched && nit_ok) {
+				for (k = 1; k <= nev; k++) {
+					q = norm_text(evidence_text(ev[k]))
+					if (length(q) < 24 || index(sec_text[s], q) == 0) {
+						continue
+					}
+					for (b = 0; b <= cur_blk[s]; b++) {
+						if (blk_sev[s, b] != "NIT" && index(blk_text[s, b], q) > 0) {
+							nit_ok = 0
+							break
+						}
+					}
+				}
+			}
+			conv_nit_ok = (matched && nit_ok) ? 1 : 0
+			return matched
+		}
+		function process_block(    i, l, cls, cls_l, prior, p, has_round, file, lines, lens, sev, in_ev, nev, ev, r, lo, hi, t, has_range, s, k, q, sup, cnt, reviewers, exempt, ulens, eff, summary, extra, nit2, nit_all, any_sup, counts, nit_only, demote, wlo, whi, nit_exempt, p1_dropped) {
 			cls = ""
 			prior = ""
 			has_round = 0
@@ -1240,27 +1442,26 @@ review_convergence_classify()
 			reviewers = ""
 			exempt = 0
 			rule_on = (applied || (docs_applied && is_doc_path(file)))
+			nit_all = 1
+			any_sup = 0
+			p1_dropped = 0
+			wlo = lo
+			whi = hi
 			if (rule_on) {
 				for (s = 1; s <= nsec; s++) {
 					sup[s] = 0
-					if (!live_section(s)) {
+					nit2[s] = 0
+					if (sec_p1[s] || !live_section(s)) {
 						continue
 					}
-					if (has_range && file != "") {
-						for (k = 1; k <= nanc[s]; k++) {
-							if (anc_file[s, k] == file && anc_line[s, k] <= hi + tolerance && anc_hi[s, k] >= lo - tolerance) {
-								sup[s] = 1
-								break
-							}
+					sup[s] = conv_section_supports(s, file, has_range, lo, hi, nev, ev)
+					nit2[s] = conv_nit_ok
+					if (sup[s] && conv_m_lo != "") {
+						if (conv_m_lo + 0 < wlo) {
+							wlo = conv_m_lo + 0
 						}
-					}
-					if (!sup[s]) {
-						for (k = 1; k <= nev; k++) {
-							q = norm_text(evidence_text(ev[k]))
-							if (length(q) >= 24 && index(sec_text[s], q) > 0) {
-								sup[s] = 1
-								break
-							}
+						if (conv_m_hi + 0 > whi) {
+							whi = conv_m_hi + 0
 						}
 					}
 				}
@@ -1269,10 +1470,34 @@ review_convergence_classify()
 				# from the per-reviewer files, so an incomplete model
 				# attribution never demotes a finding (safe direction), and a
 				# FLAGGED_BY name without file support never adds one.
+				# Issue #10856: with pass-1 support on, a reviewer whose live
+				# pass-1 section does not support the finding (a pass-2 echo of
+				# a peer) is not counted; a reviewer with no live pass-1
+				# section keeps its pass-2 support. Every pass-2 supporter is
+				# still listed in reviewers.
 				for (s = 1; s <= nsec; s++) {
-					if (sup[s]) {
+					if (!sup[s]) {
+						continue
+					}
+					any_sup = 1
+					reviewers = reviewers (reviewers == "" ? "" : ",") clean_name(sec_name[s])
+					if (!nit2[s]) {
+						nit_all = 0
+					}
+					counts = 1
+					p = p1_active ? p1_of[s] : 0
+					if (p > 0 && live_section(p)) {
+						if (conv_section_supports(p, file, has_range, lo, hi, nev, ev)) {
+							if (!conv_nit_ok) {
+								nit_all = 0
+							}
+						} else {
+							counts = 0
+							p1_dropped = 1
+						}
+					}
+					if (counts) {
 						cnt++
-						reviewers = reviewers (reviewers == "" ? "" : ",") clean_name(sec_name[s])
 					}
 				}
 				# Security lenses (lens 1 and lens 9) always block. LENS is
@@ -1292,7 +1517,40 @@ review_convergence_classify()
 			if (reviewers == "") {
 				reviewers = "none"
 			}
-			if (rule_on && cnt < min_reviewers + 0 && !exempt) {
+			# Issue #10856: a finding every supporting reviewer rated only NIT
+			# is advisory too (same advisory-lone path), with every exemption
+			# above unchanged.
+			nit_only = (any_sup && nit_all)
+			# The floor helper stores only the first line of a cited range,
+			# so a consolidator that narrows the range can move LINES away
+			# from the tag. For the NIT-only branch, a FLOOR_CRITICAL_KEYWORD
+			# tag anywhere in the range of a matched supporting anchor (within the
+			# tolerance) also exempts the finding (fail closed).
+			nit_exempt = exempt
+			for (k = 1; rule_on && !nit_exempt && has_range && k <= ncrit; k++) {
+				if (crit_file[k] == file && crit_line[k] >= wlo - tolerance && crit_line[k] <= whi + tolerance) {
+					nit_exempt = 1
+				}
+			}
+			demote = 0
+			# The quorum branch also honours the widened window when the
+			# finding is NIT-only or the pass-1 filter dropped a supporter:
+			# a floor-tagged finding two pass-2 reviewers raised is never
+			# demoted just because pass-1 filtering lowered cnt. With both
+			# #10856 switches off neither holds, so the earlier LINES-only
+			# window applies unchanged.
+			if (rule_on && cnt < min_reviewers + 0 && !exempt && !(nit_exempt && ((nit_on + 0 == 1 && nit_only) || p1_dropped))) {
+				demote = 1
+			} else if (rule_on && !nit_exempt && nit_on + 0 == 1 && nit_only) {
+				demote = 1
+			}
+			# advisory_nit counts every demoted NIT-only finding, whichever
+			# branch demoted it, so it stays the NIT-only subset of
+			# advisory_lone.
+			if (demote && nit_on + 0 == 1 && nit_only) {
+				nit_advisory++
+			}
+			if (demote) {
 				advisory++
 				if (!applied) {
 					docs_demoted++
@@ -1323,11 +1581,21 @@ review_convergence_classify()
 			in_content = 0
 			blocking = 0
 			advisory = 0
+			nit_advisory = 0
 			in_block = 0
 			nb = 0
 			printf "" > adv_out
 		}
-		ARGIND == 1 {
+		# Issue #10856: each bundle starts with no open section, so an
+		# unterminated pass-2 section can never swallow the pass-1 bundle.
+		FNR == 1 && (ARGIND == 1 || ARGIND == 2) {
+			cur = 0
+			in_content = 0
+			has_bytes = 0
+		}
+		# ARGIND 1: reviewer bundle (pass 2); ARGIND 2: pass-1 bundle
+		# (issue #10856; /dev/null when unavailable).
+		ARGIND == 1 || ARGIND == 2 {
 			line = $0
 			sub(/\r$/, "", line)
 			if (in_content) {
@@ -1347,7 +1615,7 @@ review_convergence_classify()
 				next
 			}
 			if (match(line, /^FILE_PATH:[[:space:]]*(.+)$/, fm)) {
-				section_open(trim(fm[1]))
+				section_open(trim(fm[1]), ARGIND == 2)
 				has_bytes = 0
 				next
 			}
@@ -1369,7 +1637,7 @@ review_convergence_classify()
 			}
 			next
 		}
-		ARGIND == 2 {
+		ARGIND == 3 {
 			split($0, fr, "\t")
 			if (fr[2] !~ /FLOOR_CRITICAL_KEYWORD:/) {
 				next
@@ -1382,7 +1650,7 @@ review_convergence_classify()
 			crit_line[ncrit] = am[2] + 0
 			next
 		}
-		ARGIND == 3 {
+		ARGIND == 4 {
 			prepare()
 			line = $0
 			if (match(line, /^=== ISSUE[[:space:]]+(.+)[[:space:]]+===$/, im)) {
@@ -1416,9 +1684,9 @@ review_convergence_classify()
 			if (docs_demoted > 0) {
 				reason = "docs_only"
 			}
-			printf "blocking=%d advisory=%d applied=%d reason=%s panel=%d\n", blocking, advisory, applied, reason, panel > stats_out
+			printf "blocking=%d advisory=%d applied=%d reason=%s panel=%d nit=%d p1=%s\n", blocking, advisory, applied, reason, panel, nit_advisory, p1_state > stats_out
 		}
-	' "${bundle_in}" "${floor_in}" "${issues_in}" > "${conv_tmp_dir}/issues.txt"; then
+	' "${bundle_in}" "${pass1_in}" "${floor_in}" "${issues_in}" > "${conv_tmp_dir}/issues.txt"; then
 		printf '::warning::review convergence step failed; review_issues.txt left unchanged\n' >&2
 		rm -rf "${conv_tmp_dir}"
 		review_convergence_log 0 0 0 error
@@ -1429,17 +1697,26 @@ review_convergence_classify()
 	conv_advisory="$(printf '%s' "${stats_line}" | sed -n 's/.*advisory=\([0-9]*\).*/\1/p')"
 	conv_applied="$(printf '%s' "${stats_line}" | sed -n 's/.*applied=\([01]\).*/\1/p')"
 	conv_reason="$(printf '%s' "${stats_line}" | sed -n 's/.*reason=\([a-z_]*\).*/\1/p')"
-	if [ -z "${conv_blocking}" ] || [ -z "${conv_advisory}" ] || [ -z "${conv_applied}" ] || [ -z "${conv_reason}" ]; then
+	# Issue #10856: stats names chosen so the extractors above never match them.
+	conv_nit="$(printf '%s' "${stats_line}" | sed -n 's/.* nit=\([0-9]*\).*/\1/p')"
+	conv_p1_state="$(printf '%s' "${stats_line}" | sed -n 's/.* p1=\([a-z]*\).*/\1/p')"
+	if [ -z "${conv_blocking}" ] || [ -z "${conv_advisory}" ] || [ -z "${conv_applied}" ] || [ -z "${conv_reason}" ] \
+		|| [ -z "${conv_nit}" ] || [ -z "${conv_p1_state}" ]; then
 		rm -rf "${conv_tmp_dir}"
 		review_convergence_log 0 0 0 error
 		return 0
 	fi
+	case "${conv_p1_state}" in
+		on|off|unavailable)
+			REVIEW_CONVERGENCE_PASS1_STATE="${conv_p1_state}"
+			;;
+	esac
 	if [ "${issues_in}" != "/dev/null" ]; then
 		mv "${conv_tmp_dir}/issues.txt" "${REVIEW_ISSUES_FILE}"
 	fi
 	mv "${conv_tmp_dir}/advisory.tsv" "${REVIEW_CONVERGENCE_ADVISORY_FILE}"
 	rm -rf "${conv_tmp_dir}"
-	review_convergence_log "${conv_blocking}" "${conv_advisory}" "${conv_applied}" "${conv_reason}"
+	review_convergence_log "${conv_blocking}" "${conv_advisory}" "${conv_applied}" "${conv_reason}" "${conv_nit}"
 	return 0
 }
 
