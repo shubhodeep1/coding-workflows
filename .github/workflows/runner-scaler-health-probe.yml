@@ -26,7 +26,7 @@ jobs:
   # would widen the probe's privileges and make the scaler's outage alert
   # depend on the poller's own health.
   probe:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
       - name: Checkout
