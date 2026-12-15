@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: How should merges that close an `ai:activation-fix` issue (`skip reason=activation_fix_merge`, line 739) be handled?\nChoices:\nA) Run a verification that only records operator gaps. The model grades the merge as usual. Any operator gaps go into the `ai:operator-step` issue under key `pr-<n>`, and the verdict comment is posted on the PR or its linked fix issue. It never opens or updates an `ai:activation-fix` issue, so a fix cannot start another fix. Code gaps appear only as lines in the verdict comment. The step 3 \"unverified\" entry also applies to these merges. (RECOMMENDED)\nB) Same as A, but post no verdict comment: only the operator steps are recorded.\nC) Keep skipping these merges as today, and write down why in a code comment and the docs. A fix that adds a default-off flag stays untracked.",
+  "fingerprint": "876fbe4842001f2284e151e85c351e7073175a3313eaf07df4393a2449154516",
+  "lineage": {
+    "issue_number": 11312,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "49446980162",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49446980162",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261215024447_8b060ab995",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11312,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "49446980162"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #11312 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-15T02:44:47Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
