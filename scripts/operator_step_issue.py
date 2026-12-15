@@ -839,7 +839,10 @@ def tick(repo: str, stable_sha: str, repo_dir: str = ".", trusted_login: str | N
 			# an entry holding one is never ticked here. Tracker #10041 was
 			# closed on 2026-12-07 with six such entries marked done. Raw
 			# `- [ ]` lines (not only parsed steps) and the key shape are checked
-			# as resolve does, so an unparseable unticked line fails closed.
+			# as resolve does, so an entry whose only unticked lines are
+			# unparseable fails closed. Like resolve, an unparseable line next
+			# to a parsed release step is not checked; render_entry never
+			# writes one (every step line is `- [ ] **Title**`).
 			outcome = "not_release"
 		else:
 			ancestry = _is_ancestor(repo_dir, source_match.group(1), stable_sha)
