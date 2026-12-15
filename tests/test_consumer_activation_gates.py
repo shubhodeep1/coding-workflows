@@ -158,7 +158,10 @@ def test_plan_autopilot_is_backfilled_as_a_gate() -> None:
 	gates = {gate["variable"]: gate for gate in _shipped()["gates"]}
 	gate = gates["PLAN_AUTOPILOT_ENABLED"]
 	assert gate["introduced_in"] == 10133
-	# PR #10133's merge commit (docs/deploy-activation/pr-10133.md records 2bad88eaef8).
+	# PR #10133's merge commit, recorded in full in docs/deploy-activation/pr-10133.md.
+	# test_introduced_sha_matches_the_activation_log cross-checks it without git; with
+	# an origin remote, test_introduced_sha_is_a_commit_of_this_repository also ties
+	# the commit subject to #10133.
 	assert gate["introduced_sha"] == "2bad88eaef82f998bfe25a3f98aca96094f91534"
 	assert gate["applies_if"] == {"all_paths_exist": ["docs/plans", ".github/workflows/ai-orchestrate.yml"]}
 	assert "false" in gate["instructions"] and "PLAN_AUTOPILOT_ENABLED" in gate["instructions"]
@@ -242,6 +245,29 @@ def test_introduced_sha_is_a_commit_of_this_repository() -> None:
 			# A git failure must show git's stderr, not read as a subject that misses the PR number.
 			assert subject_log.returncode == 0, (gate["variable"], subject_log.stderr)
 			assert re.search(rf"#{gate['introduced_in']}\b", subject_log.stdout), (gate["variable"], subject_log.stdout)
+
+
+def test_introduced_sha_matches_the_activation_log() -> None:
+	"""Each gate SHA agrees with the merge commit its PR's activation log records (#11243).
+
+	Needs no git, so it runs where the git-backed test above skips (no origin
+	remote). A gate without an activation log, or a log that records no merge
+	commit, is not checked: activation logs are not required for gates.
+	"""
+	for gate in _shipped()["gates"]:
+		sha = gate["introduced_sha"]
+		if not sha:
+			continue
+		log_path = REPO_ROOT / "docs" / "deploy-activation" / f"pr-{gate['introduced_in']}.md"
+		if not log_path.is_file():
+			continue
+		match = re.search(r"merge commit ([0-9a-f]{7,40})\b", log_path.read_text(encoding="utf-8"))
+		if not match:
+			continue
+		assert sha.startswith(match.group(1)), (
+			f"{gate['variable']}: introduced_sha {sha} does not match merge commit "
+			f"{match.group(1)} recorded in {log_path.relative_to(REPO_ROOT)}"
+		)
 
 
 @pytest.mark.parametrize("mutate", [
