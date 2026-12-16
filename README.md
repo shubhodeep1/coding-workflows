@@ -5848,7 +5848,18 @@ sandbox base image. A booting droplet uses the baked tools only when the
 snapshot's `/etc/runner-boot-baked` matches the script's `bake_fingerprint`
 (runner version, apt packages, Codex versions, Docker images); otherwise it
 installs everything as before, so a stale snapshot is slower, never broken.
-Bake again after changing any of those.
+Bake again after changing any of those. The **Runner Image Rebake** workflow
+(`.github/workflows/runner-image-rebake.yml`, daily) does this with
+`tools/runner_scaler/bootstrap/rebake.sh`: it bakes when the current snapshot
+is older than `REBAKE_MAX_AGE_DAYS` (7) or its name lacks the fingerprint of the
+`runner-boot.sh` at the ref the app deploys, boots a test droplet from the new
+snapshot that powers off only if the baked image passes the script's
+self-check, then sets `RUNNER_SCALER_IMAGE` and keeps the previous snapshot for
+rollback (roll back by setting the image to it). It needs the secret
+`RUNNER_REBAKE_DO_TOKEN` (DigitalOcean: app read/update, droplet
+create/read/update/delete, image and snapshot read/delete, tag create/read,
+regions and sizes read) and skips with a warning without it; failures alert the
+Telegram admin chat. Run it by hand with `force` to bake now.
 
 Secrets (encrypted App Platform env vars; the service refuses to start, exit 2
 with `outcome=config_error reason=missing_required`, when `RUNNER_SCALER_REPOS`

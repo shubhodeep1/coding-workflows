@@ -1,0 +1,93 @@
+name: Runner Image Rebake
+
+# Keeps the runner scaler's prebuilt droplet snapshot (RUNNER_SCALER_IMAGE)
+# current: tools/runner_scaler/bootstrap/rebake.sh bakes a new one when the
+# current snapshot is older than REBAKE_MAX_AGE_DAYS (security updates) or was
+# baked from a different runner-boot.sh (bake_fingerprint changed: runner
+# version, apt packages, Codex CLI defaults, Docker images), checks it on a
+# test droplet, points the scaler app at it and keeps the previous snapshot for
+# rollback. Daily, so a boot script change reaches the image within a day; a
+# fresh image makes the run a no-op.
+#
+# Needs secrets.RUNNER_REBAKE_DO_TOKEN: a DigitalOcean token with app read and
+# update, droplet create/read/update/delete, image and snapshot read/delete,
+# tag create/read, regions and sizes read. Without it the run skips with a
+# warning. Failures go to the Telegram admin chat.
+on:
+  schedule:
+    - cron: '23 4 * * *'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Bake even when the current snapshot is fresh
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: runner-image-rebake-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  rebake:
+    if: github.repository == 'shubhodeep1/coding-workflows'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    env:
+      DOCTL_VERSION: '2.18.0'
+      DOCTL_SHA256: '654193c1711c1b6941c575241328d4db251500a54db938d6d7640f852c9045bc'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+
+      - name: Check token
+        id: token
+        env:
+          DIGITALOCEAN_ACCESS_TOKEN: ${{ secrets.RUNNER_REBAKE_DO_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${DIGITALOCEAN_ACCESS_TOKEN:-}" ]; then
+            echo "::warning::secrets.RUNNER_REBAKE_DO_TOKEN is not set; skipping the rebake."
+            echo "present=false" >> "${GITHUB_OUTPUT}"
+          else
+            echo "present=true" >> "${GITHUB_OUTPUT}"
+          fi
+
+      - name: Install doctl
+        if: steps.token.outputs.present == 'true'
+        run: |
+          set -euo pipefail
+          tarball="${RUNNER_TEMP}/doctl.tar.gz"
+          curl -fsSL --retry 3 -o "${tarball}" "https://github.com/digitalocean/doctl/releases/download/v${DOCTL_VERSION}/doctl-${DOCTL_VERSION}-linux-amd64.tar.gz"
+          printf '%s  %s\n' "${DOCTL_SHA256}" "${tarball}" | sha256sum -c -
+          mkdir -p "${RUNNER_TEMP}/bin"
+          tar -xzf "${tarball}" -C "${RUNNER_TEMP}/bin" doctl
+          echo "${RUNNER_TEMP}/bin" >> "${GITHUB_PATH}"
+
+      - name: Rebake runner image
+        if: steps.token.outputs.present == 'true'
+        env:
+          DIGITALOCEAN_ACCESS_TOKEN: ${{ secrets.RUNNER_REBAKE_DO_TOKEN }}
+          RUNNER_SCALER_APP_ID: ${{ vars.RUNNER_SCALER_APP_ID || 'd0c0ef1d-f436-49fb-a919-4d5819d1ba99' }}
+          REBAKE_MAX_AGE_DAYS: ${{ vars.REBAKE_MAX_AGE_DAYS || '7' }}
+          REBAKE_FORCE: ${{ inputs.force && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          bash tools/runner_scaler/bootstrap/rebake.sh
+
+      - name: Telegram alert
+        if: failure()
+        env:
+          TG_BOT_SECRET: ${{ secrets.TG_BOT_SECRET }}
+          TG_ADMIN_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID }}
+          TG_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          # shellcheck source=scripts/tg_helpers.sh
+          source scripts/tg_helpers.sh
+          tg_send_msg "Runner image rebake failed; the scaler stays on its current image. ${RUN_URL}" "ERROR" >/dev/null || true
