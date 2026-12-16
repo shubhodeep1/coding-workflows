@@ -5829,6 +5829,7 @@ does not cancel them.
 | `RUNNER_SCALER_BREAKER_CONSECUTIVE` / `_WINDOW_MINUTES` / `_FAIL_RATIO` / `_MIN_BOOTS` / `_COOLDOWN_MINUTES` | `3` / `15` / `0.5` / `4` / `15` | Circuit breaker settings. |
 | `RUNNER_SCALER_ALERT_COOLDOWN_MINUTES` | `60` | Minimum time between two alerts with the same key. |
 | `RUNNER_SCALER_RERUN_ENABLED` | `true` | `false` turns off the lost-runner re-run. |
+| `RUNNER_SCALER_PUBLIC_URL` | `APP_URL` (`${APP_URL}` in `app.yaml`) | The service's own `https://` origin; droplets post boot reports to `<this>/boot-report`. Only an `https://` origin is accepted: any other value logs `outcome=config_invalid` and, like an empty value or an unset webhook secret, turns boot reports off. |
 | `PORT` | `8080` | HTTP port (App Platform's `http_port`). |
 
 Secrets (encrypted App Platform env vars; the service refuses to start, exit 2

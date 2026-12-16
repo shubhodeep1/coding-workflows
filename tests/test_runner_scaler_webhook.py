@@ -125,6 +125,7 @@ def test_boot_report_route_passes_headers_and_body_to_the_scaler(server) -> None
 	assert _post(url + "/boot-report", body, {"X-Boot-Droplet": "do-runner-x-1", "X-Boot-Token": "bad"}) == 401
 	assert _post(url + "/boot-report", b"not json", {"X-Boot-Token": "good"}) == 400
 	assert _post(url + "/boot-report", b"x" * (16 * 1024 + 1), {"X-Boot-Token": "good"}) == 413
+	assert _post(url + "/boot-report", b"[" * 16000, {"X-Boot-Token": "good"}) == 400  # RecursionError, before any token check
 	assert recorder.reports[0] == ("do-runner-x-1", "good", {"result": "boot_failed", "reason": "apt_install_failed"})
 	assert not wake.is_set()  # a report never triggers a reconcile pass
 

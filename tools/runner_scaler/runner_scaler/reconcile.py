@@ -224,13 +224,17 @@ class Scaler:
 	def handle_boot_report(self, droplet: str, token: str, payload: Any) -> tuple[int, str]:
 		"""Record why a droplet is powering off (POST /boot-report); the boot verdict uses it."""
 		secret = self.config.webhook_secret
-		if not secret or not droplet.startswith(f"{self.config.label}-") or len(droplet) > 100 or not re.fullmatch(r"[a-z0-9-]+", droplet):
-			self.log("boot_report_rejected", reason="bad_droplet")
+		if not secret:
+			self.log("boot_report_rejected", reason="no_secret")
+			return 401, "rejected"
+		if not droplet.startswith(f"{self.config.label}-") or len(droplet) > 100 or not re.fullmatch(r"[a-z0-9-]+", droplet):
+			self.log("boot_report_rejected", reason="bad_droplet", droplet=droplet[:100] or None)
 			return 401, "rejected"
 		if not hmac.compare_digest(boot_report_token(secret, droplet).encode("ascii"), token.encode("utf-8", "replace")):
 			self.log("boot_report_rejected", reason="bad_token", droplet=droplet)
 			return 401, "rejected"
 		if not isinstance(payload, dict) or payload.get("result") not in BOOT_REPORT_RESULTS:
+			self.log("boot_report_rejected", reason="bad_payload", droplet=droplet)
 			return 400, "invalid report"
 		reason = str(payload.get("reason") or "")
 		if not BOOT_REPORT_REASON_RE.match(reason):
@@ -246,9 +250,8 @@ class Scaler:
 		self.log("boot_report", droplet=droplet, result=report["result"], reason=reason, exit_code=exit_code, diag=diag[-200:] or None)
 		return 202, "recorded"
 
-	def _boot_detail(self, name: str) -> str:
-		with self._lock:
-			report = self.boot_reports.get(name)
+	@staticmethod
+	def _boot_detail(report: dict[str, Any] | None) -> str:
 		if not report:
 			return "no boot report"
 		detail = f"{report['result']} {report['reason']}"
@@ -392,9 +395,11 @@ class Scaler:
 		if name in self.counted:
 			return
 		self.counted.add(name)
-		detail = None if success else self._boot_detail(name)
+		# Read and consume the report in one critical section, so a report stored
+		# by the HTTP thread cannot land between a read and the pop and be lost.
 		with self._lock:
 			report = self.boot_reports.pop(name, None)
+		detail = None if success else self._boot_detail(report)
 		fields: dict[str, Any] = {"result": "ok" if success else "failed", "reason": reason, "droplet": name}
 		if not success:
 			fields["reported"] = f"{report['result']}:{report['reason']}" if report else "none"
@@ -424,10 +429,15 @@ class Scaler:
 		self.deleted[droplet_id] = self.clock()
 		self.created.pop(name, None)
 		self.idle_since.pop(name, None)
+		boot_counted = name in self.counted
 		self.counted.discard(name)
 		self.online_seen.discard(name)
 		with self._lock:
 			self.runner_seen.discard(name)
+			if boot_counted:
+				# A normal job end also posts runner_exited after the boot verdict;
+				# drop it so it does not crowd failure reports out of the bounded store.
+				self.boot_reports.pop(name, None)
 		summary["destroyed"] += 1
 		self.log("destroyed", reason=reason, droplet=name)
 
