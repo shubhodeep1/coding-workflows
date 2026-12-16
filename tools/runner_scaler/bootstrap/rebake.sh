@@ -102,6 +102,8 @@ delete_droplet()
 
 main()
 {
+	# 0 or a non-number would make the prune select every runner-bake snapshot.
+	[[ "${KEEP_SNAPSHOTS}" =~ ^[1-9][0-9]*$ ]] || { log "outcome=failed reason=keep_snapshots value=${KEEP_SNAPSHOTS}"; exit 1; }
 	doctl apps spec get "${APP_ID}" --format json > "${WORK}/spec.json"
 	REGION="$(spec_field RUNNER_SCALER_REGION)"
 	SIZE="$(spec_field RUNNER_SCALER_DROPLET_SIZE)"
@@ -171,6 +173,9 @@ main()
 		| awk '$2 ~ /^runner-bake-/' | sort -k3 -r | tail -n +"$((KEEP_SNAPSHOTS + 1))" \
 		| while read -r id name _; do
 			[ "${id}" = "${snapshot}" ] && continue
+			# The image live before this run is the rollback target; a leftover
+			# snapshot from a failed run must not push it out of the kept set.
+			[ "${id}" = "${current_image}" ] && continue
 			# Best effort: the new image is already deployed, so a failed prune
 			# must not turn the run into a false "rebake failed" alert.
 			if doctl compute snapshot delete "${id}" --force > /dev/null; then

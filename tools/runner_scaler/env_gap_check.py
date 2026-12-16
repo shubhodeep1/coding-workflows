@@ -158,11 +158,28 @@ def recent_droplet_jobs(client: Client, repo: str, since: datetime, max_jobs: in
 	return jobs[:max_jobs]
 
 
-def hosted_baseline(client: Client, repo: str, workflow_id: int, job_name: str) -> dict | None:
-	"""The newest completed GitHub-hosted job with this name in this workflow."""
-	runs = client.get_json(f"/repos/{repo}/actions/workflows/{workflow_id}/runs?per_page=50&status=completed").get("workflow_runs", [])
-	for run in runs:
-		for job in client.get_json(f"/repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100").get("jobs", []):
+# Completed runs walked per baseline lookup. A workflow whose runs all used
+# droplets otherwise costs 1 + this many calls per marker job, on the GH_PAT
+# budget every other pipeline job shares.
+HOSTED_BASELINE_MAX_RUNS = 10
+
+
+def hosted_baseline(client: Client, repo: str, workflow_id: int, job_name: str, run_jobs_cache: dict | None = None) -> dict | None:
+	"""The newest completed GitHub-hosted job with this name in this workflow.
+
+	At most 1 + HOSTED_BASELINE_MAX_RUNS calls; a run's jobs listing already in
+	run_jobs_cache (keyed by (repo, run id)) is not read again.
+	"""
+	runs = client.get_json(f"/repos/{repo}/actions/workflows/{workflow_id}/runs?per_page={HOSTED_BASELINE_MAX_RUNS}&status=completed").get("workflow_runs", [])
+	for run in runs[:HOSTED_BASELINE_MAX_RUNS]:
+		key = (repo, run["id"])
+		if run_jobs_cache is not None and key in run_jobs_cache:
+			run_jobs = run_jobs_cache[key]
+		else:
+			run_jobs = client.get_json(f"/repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100").get("jobs", [])
+			if run_jobs_cache is not None:
+				run_jobs_cache[key] = run_jobs
+		for job in run_jobs:
 			if job["name"] == job_name and not is_droplet(job) and job.get("conclusion") in ("success", "failure") and job.get("runner_name"):
 				return job
 	return None
@@ -173,6 +190,8 @@ def check(client: Client, repos: list[str], since: datetime, max_jobs: int) -> d
 	shared: list[dict] = []
 	errors: list[str] = []
 	scanned = 0
+	# Jobs listings read for baselines, shared by every marker job of a pass.
+	run_jobs_cache: dict = {}
 	for repo in repos:
 		try:
 			jobs = recent_droplet_jobs(client, repo, since, max_jobs)
@@ -194,7 +213,7 @@ def check(client: Client, repos: list[str], since: datetime, max_jobs: int) -> d
 			if not found:
 				continue
 			try:
-				baseline_job = hosted_baseline(client, repo, job["_workflow_id"], job["name"])
+				baseline_job = hosted_baseline(client, repo, job["_workflow_id"], job["name"], run_jobs_cache)
 				baseline = markers_in(client.job_log(repo, baseline_job["id"])) if baseline_job else None
 			except (urllib.error.URLError, OSError) as error:
 				errors.append(f"{repo} job {job['id']}: baseline failed: {error}")
