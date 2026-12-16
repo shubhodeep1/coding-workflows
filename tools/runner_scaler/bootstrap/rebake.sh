@@ -57,6 +57,9 @@ cleanup()
 	for id in "${CREATED_DROPLETS[@]+"${CREATED_DROPLETS[@]}"}"; do
 		doctl compute droplet delete "${id}" --force > /dev/null 2>&1 || log "outcome=cleanup_failed droplet=${id}"
 	done
+	# A create that failed after DigitalOcean accepted it never recorded its id;
+	# runner-bake is this script's own tag, not the scaler's.
+	doctl compute droplet delete --tag-name runner-bake --force > /dev/null 2>&1 || true
 	rm -rf "${WORK}"
 }
 trap cleanup EXIT
