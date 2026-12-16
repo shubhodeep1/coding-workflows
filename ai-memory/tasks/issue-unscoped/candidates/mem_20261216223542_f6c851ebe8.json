@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_orchestrate_poll_process.py:21189-21197 | severity=critical | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: _run_security_pass_failed_fix_handler extracts only post_codex_trusted_comments_filter, extract_fix_issues_from_comment and security_pass_handle_failed_fix_issue, but the handler also calls filter_trusted_post_codex_comments (scripts/orchestrate_poll_process.sh:9711) and post_codex_comment_blockers (9725, which calls extract_implement_fixup_blockers_from_comment at 22114), none of which are defined in the snippet.\n  WHY: Under set -euo pipefail the undefined call exits 127 (\"command not found\"), so test_security_pass_failed_fix_ignores_forged_post_codex_heading and its control case fail and CI goes red (severity BLOCKER in all sources).\n- scripts/orchestrate_poll_process.sh:9702-9716 (also 45794-45825) | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: Two author filters (#11338 post_codex_trusted_comments_filter and #11315 filter_trusted_post_codex_comments) run back to back over the same comment list, each emitting POST_CODEX_COMMENT_AUTHOR_FILTER warnings in different formats.\n  WHY: Behaviour stays fail-closed, but log counts are doubled and the agents.d/11338 and agents.d/11315 contracts (\"at most once per reader per issue per tick\") no longer match the output (severity NIT in all sources).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/test_orchestrate_poll_process.py:21191-21198 | severity=BLOCKER | confidence=5\n  PROBLEM: The signatures tuple lists only post_codex_trusted_comments_filter, extract_fix_issues_from_comment and security_pass_handle_failed_fix_issue. The handler calls filter_trusted_post_codex_comments (9711) and post_codex_comment_blockers (9725 -> extract_implement_fixup_blockers_from_comment at 22114), which are neither extracted nor stubbed.\n  WHY: Under set -euo pipefail the forged-only case exits 127 at line 9711, so the assert at 21229 and the control case at 21241 fail. The fail-closed test at 21282-21300 is unaffected. Fix: add the three signatures to the tuple at 21193-21197.\n- scripts/orchestrate_poll_process.sh:9702-9716, 45800-45825 | severity=NIT | confidence=4\n  PROBLEM: Two author filters run in sequence over the same comment list and emit POST_CODEX_COMMENT_AUTHOR_FILTER lines in two formats.\n  WHY: Not functionally broken, but log counts are doubled and the documented contracts in agents.d/11338 and agents.d/11315 no longer match. Fix: reuse POST_CODEX_TRUSTED_COMMENTS_JSON at 9708-9716.\n- HARDENING_SUGGESTIONS: tests/test_orchestrate_poll_process.py 21193-21197: add the three missing signatures and assert 'command not found' not in result.stderr (about 5 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tests/test_orchestrate_poll_process.py:21189-21197 | severity=BLOCKER | confidence=5\n  PROBLEM: The harness omits filter_trusted_post_codex_comments and post_codex_comment_blockers (called at scripts/orchestrate_poll_process.sh:9711 and 9725) from its extracted definitions and stubs.\n  WHY: Under set -euo pipefail the undefined call exits 127, so the security-pass comment tests fail.\n- scripts/orchestrate_poll_process.sh:9702-9716 | severity=NIT | confidence=4\n  PROBLEM: security_pass_handle_failed_fix_issue applies post_codex_trusted_comments_filter and then filter_trusted_post_codex_comments to the same comments.\n  WHY: Both emit POST_CODEX_COMMENT_AUTHOR_FILTER warnings, so duplicate events appear in different formats. This violates the at-most-once-per-reader contract in agents.d/11338-post-codex-comment-author-filter.md.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_orchestrate_poll_process.py:21193-21197 (and scripts/orchestrate_poll_process.sh:9711, 9725) | severity=BLOCKER | confidence=5\n  PROBLEM: The helper extracts only three functions, but the merged handler also calls filter_trusted_post_codex_comments (9711) and post_codex_comment_blockers (9725 -> extract_implement_fixup_blockers_from_comment at 22114), none of which are defined in the snippet.\n  WHY: Under set -euo pipefail the call exits 127. test_security_pass_failed_fix_ignores_forged_post_codex_heading (asserts 21229-21234) and its control case (21241-21245) fail with returncode 127.\n- scripts/orchestrate_poll_process.sh:9699-9716 and 45794-45825 | severity=NIT | confidence=4\n  PROBLEM: Two competing author filters (#11338 post_codex_trusted_comments_filter at 9702/45820 and #11315 filter_trusted_post_codex_comments at 9711/45800) run over the same comment list. Each forged or unfilterable comment produces two POST_CODEX_COMMENT_AUTHOR_FILTER lines in different formats. In the security-pass handler the #11315 output at 9716 overwrites comments_json, so the reader=security_pass_fix ignored= count is decorative.\n  WHY: Behaviour stays fail-closed, but log parsers double-count outcome=filtered and identity_unavailable, and the agents.d/11315 and agents.d/11338 fragments no longer match the output.\n- HARDENING_SUGGESTIONS: tests/test_orchestrate_poll_process.py 21193-21197: add \"filter_trusted_post_codex_comments() {\", \"post_codex_comment_blockers() {\" and \"extract_implement_fixup_blockers_from_comment() {\" to the tuple, optionally asserting no \"command not found\" in stderr (4-6 lines). HARDENING_RISK_SCORE: 1\n- HARDENING_SUGGESTIONS: scripts/orchestrate_poll_process.sh 9699-9716 (and 45794-45825): drop the redundant #11338 call at 9702-9707 or keep a single filter per reader with one documented format (<= 8 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "357bc10cf58fa7c32c09ab8b62492a9e665230c8b473c5b8ffff934fe2c5da69",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11091,
+    "run_id": "49917047780",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49917047780",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261216223542_f6c851ebe8",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11091,
+    "run_id": "49917047780"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-16T22:35:42Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
