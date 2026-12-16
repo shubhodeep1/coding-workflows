@@ -5911,6 +5911,7 @@ does not cancel them.
 | `RUNNER_SCALER_REGION` | `nyc3` | Droplet region. |
 | `RUNNER_SCALER_IMAGE` | `ubuntu-26-04-x64` | Droplet image; keep it on the Ubuntu release `ubuntu-latest` uses. |
 | `RUNNER_SCALER_MAX_DROPLETS` | `60` | Cap on scaler droplets at once (60 × $0.07143/hr is at most $4.29/hr). `0` stops creating. |
+| `RUNNER_SCALER_MAX_DROPLETS_PER_REPO` | `0` | Cap on scaler droplets at once for each consumer repository, inside `RUNNER_SCALER_MAX_DROPLETS` (`skipped reason=repo_cap_reached`, one alert per repository). `0` means no per-repository cap. |
 | `RUNNER_SCALER_RECONCILE_SECONDS` | `120` | Interval between passes when no webhook arrives (30–3600). |
 | `RUNNER_SCALER_FULL_SCAN_SECONDS` | `600` | Interval between full scans of queued and in-progress runs (60–86400). |
 | `RUNNER_SCALER_SCAN_MAX_RUNS` | `20` | Runs read per status per repository per full scan (1–100). |

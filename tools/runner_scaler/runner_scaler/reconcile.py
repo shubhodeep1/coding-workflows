@@ -381,7 +381,16 @@ class Scaler:
 				self.created.pop(name, None)
 				self.log("create_lost", droplet=name, repo=repo)
 		self._delete_orphan_runners(runners_by_repo, alive_names)
-		self._create_for_demand(queued, booting, idle, runners_by_repo, len(alive_names), trial_in_flight, now, summary)
+		live_by_repo: dict[str, int] = {}
+		for droplet in droplets:
+			name = str(droplet.get("name") or "")
+			repo = self._droplet_repo(droplet)
+			if repo and name in alive_names:
+				live_by_repo[repo] = live_by_repo.get(repo, 0) + 1
+		for name, (_created_at, repo) in self.created.items():
+			if name in alive_names and name not in listed_names:
+				live_by_repo[repo] = live_by_repo.get(repo, 0) + 1
+		self._create_for_demand(queued, booting, idle, runners_by_repo, len(alive_names), trial_in_flight, now, summary, live_by_repo)
 		self.last_pass_completed = self.clock()
 		return summary
 
@@ -566,7 +575,7 @@ class Scaler:
 				except ApiError as exc:
 					self.log("runner_delete_failed", repo=repo, runner=name, status=exc.status)
 
-	def _create_for_demand(self, queued: dict[str, dict[int, float]], booting: dict[str, int], idle: dict[str, int], runners_by_repo: dict[str, Any], live: int, trial_in_flight: bool, now: float, summary: dict[str, int]) -> None:
+	def _create_for_demand(self, queued: dict[str, dict[int, float]], booting: dict[str, int], idle: dict[str, int], runners_by_repo: dict[str, Any], live: int, trial_in_flight: bool, now: float, summary: dict[str, int], live_by_repo: dict[str, int] | None = None) -> None:
 		allowed = self.breaker.creates_allowed(trial_in_flight=trial_in_flight)
 		capacity = max(0, self.config.max_droplets - live)
 		order = sorted(self.config.repos, key=lambda repo: min(queued.get(repo, {}).values(), default=now))
@@ -576,19 +585,23 @@ class Scaler:
 				continue
 			want = demand - booting[repo] - idle[repo]
 			created_here = 0
+			per_repo = self.config.max_droplets_per_repo
+			repo_capacity = max(0, per_repo - (live_by_repo or {}).get(repo, 0)) if per_repo else None
 			if want > 0 and runners_by_repo.get(repo) is None:
 				self.log("skipped", reason="runners_unknown", repo=repo, wanted=want)
 				want = 0
 			if want > 0 and allowed == 0:
 				self.log("skipped", reason="breaker_open", repo=repo, wanted=want)
 				want = 0
-			while want > 0 and capacity > 0 and (allowed is None or allowed > 0):
+			while want > 0 and capacity > 0 and (allowed is None or allowed > 0) and (repo_capacity is None or repo_capacity > 0):
 				tracked_before = len(self.created)
 				if not self._create(repo, now):
 					if len(self.created) > tracked_before:
 						# Ambiguous create (no response): the droplet may exist, so it
 						# holds a cap slot and the half-open trial for the rest of the pass.
 						capacity -= 1
+						if repo_capacity is not None:
+							repo_capacity -= 1
 						if allowed is not None:
 							allowed -= 1
 						# It is booting supply (as the next pass counts it), so the
@@ -600,15 +613,20 @@ class Scaler:
 					break
 				want -= 1
 				capacity -= 1
+				if repo_capacity is not None:
+					repo_capacity -= 1
 				created_here += 1
 				summary["created"] += 1
 				if allowed is not None:
 					allowed -= 1
+			if want > 0 and repo_capacity == 0 and capacity > 0:
+				self.log("skipped", reason="repo_cap_reached", repo=repo, wanted=want, cap=per_repo)
+				self.alerter.alert(f"repo_cap_reached:{repo}", f"{repo} reached its cap of {per_repo} droplets; its do-runner jobs wait in GitHub's queue.")
 			if want > 0 and capacity == 0:
 				self.log("skipped", reason="cap_reached", repo=repo, wanted=want, cap=self.config.max_droplets)
 				self.alerter.alert("cap_reached", f"droplet cap of {self.config.max_droplets} reached; do-runner jobs wait in GitHub's queue.")
 			oldest = min(queued.get(repo, {}).values(), default=now)
-			if booting[repo] == 0 and created_here == 0 and now - oldest > self.config.queue_alert_minutes * 60:
+			if booting[repo] == 0 and created_here == 0 and repo_capacity != 0 and now - oldest > self.config.queue_alert_minutes * 60:
 				self.alerter.alert(f"queued_without_supply:{repo}", f"{repo} has do-runner jobs queued for {int((now - oldest) // 60)} min with no droplet booting for them. Rollback: unset PIPELINE_RUNS_ON on {repo}.")
 
 	def _create(self, repo: str, now: float) -> bool:
