@@ -74,6 +74,10 @@ class Client:
 			try:
 				return opener.open(request, timeout=timeout)
 			except urllib.error.HTTPError as error:
+				# One retry for a transient server error, so a blip does not page.
+				if error.code in (500, 502, 503, 504) and attempt == 0:
+					time.sleep(2)
+					continue
 				if error.code not in (403, 429) or attempt == 3:
 					raise
 				if error.code == 403 and "rate limit" not in error.read().decode("utf-8", "replace").lower():
@@ -81,6 +85,11 @@ class Client:
 				wait = int(error.headers.get("Retry-After") or 60 * (attempt + 1))
 				print(f"ENV_GAP_CHECK rate_limited wait={wait}s", file=sys.stderr)
 				time.sleep(min(wait, 300))
+			except urllib.error.URLError:
+				# One retry for a connection error or timeout.
+				if attempt:
+					raise
+				time.sleep(2)
 		raise AssertionError("unreachable")
 
 	def job_log(self, repo: str, job_id: int) -> str:
@@ -186,6 +195,8 @@ def check(client: Client, repos: list[str], since: datetime, max_jobs: int) -> d
 	# Repositories whose job listing failed: their jobs were never looked at,
 	# so a run with any of these has incomplete coverage and is not clean.
 	repos_failed: list[str] = []
+	# Droplet jobs whose own log could not be read: also incomplete coverage.
+	logs_failed: list[str] = []
 	baseline_cache: dict = {}
 	scanned = 0
 	for repo in repos:
@@ -202,9 +213,11 @@ def check(client: Client, repos: list[str], since: datetime, max_jobs: int) -> d
 				if error.code == 404:  # log expired or never uploaded
 					continue
 				errors.append(f"{repo} job {job['id']}: log failed: {error}")
+				logs_failed.append(f"{repo} job {job['id']}")
 				continue
 			except (urllib.error.URLError, OSError) as error:
 				errors.append(f"{repo} job {job['id']}: log failed: {error}")
+				logs_failed.append(f"{repo} job {job['id']}")
 				continue
 			scanned += 1
 			if not found:
@@ -237,6 +250,7 @@ def check(client: Client, repos: list[str], since: datetime, max_jobs: int) -> d
 		"shared": shared,
 		"errors": errors,
 		"repos_failed": repos_failed,
+		"logs_failed": logs_failed,
 	}
 
 
@@ -246,6 +260,10 @@ def telegram_text(summary: dict) -> str:
 		lines.append(f"- {gap['repo']} / {gap['workflow']} / {gap['job']}: {gap['marker']}: {gap['line'][:160]}")
 		lines.append(f"  droplet: {gap['droplet_job']}")
 		lines.append(f"  hosted: {gap['hosted_job'] or 'none found'}")
+	if summary.get("repos_failed"):
+		lines.append("Not scanned (listing failed): " + ", ".join(summary["repos_failed"]))
+	if summary.get("logs_failed"):
+		lines.append("Not scanned (log read failed): " + ", ".join(summary["logs_failed"][:8]))
 	lines.append("Likely fix: tools/runner_scaler/bootstrap/runner-boot.sh.")
 	return "\n".join(lines)
 
@@ -276,7 +294,7 @@ def main(argv: list[str] | None = None) -> int:
 		print(f"ENV_GAP_CHECK gap repo={gap['repo']} job={gap['job']!r} marker={gap['marker']} droplet_job={gap['droplet_job']} hosted_job={gap['hosted_job']}")
 	# A repository whose listing failed was not scanned at all; that is a
 	# failed check even when other repositories scanned clean.
-	failed = bool(summary["repos_failed"]) or (bool(summary["errors"]) and not summary["jobs_scanned"])
+	failed = bool(summary["repos_failed"]) or bool(summary["logs_failed"]) or (bool(summary["errors"]) and not summary["jobs_scanned"])
 	outcome = "gaps" if summary["gaps"] else ("error" if failed else "clean")
 	print(
 		f"ENV_GAP_CHECK outcome={outcome} gaps={len(summary['gaps'])} "
