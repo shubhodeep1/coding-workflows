@@ -74,10 +74,16 @@ class Client:
 			try:
 				return opener.open(request, timeout=timeout)
 			except urllib.error.HTTPError as error:
-				if error.code not in (403, 429) or attempt == 3:
+				if error.code not in (403, 429, 500, 502, 503, 504) or attempt == 3:
 					raise
 				if error.code == 403 and "rate limit" not in error.read().decode("utf-8", "replace").lower():
 					raise
+				if error.code >= 500:
+					# Transient server error: short backoff, then retry.
+					wait = 5 * (attempt + 1)
+					print(f"ENV_GAP_CHECK retry code={error.code} wait={wait}s", file=sys.stderr)
+					time.sleep(wait)
+					continue
 				wait = int(error.headers.get("Retry-After") or 60 * (attempt + 1))
 				print(f"ENV_GAP_CHECK rate_limited wait={wait}s", file=sys.stderr)
 				time.sleep(min(wait, 300))
@@ -129,9 +135,14 @@ def is_droplet(job: dict) -> bool:
 	return DO_LABEL in (job.get("labels") or [])
 
 
-def recent_droplet_jobs(client: Client, repo: str, since: datetime, max_jobs: int) -> list[dict]:
+def recent_droplet_jobs(client: Client, repo: str, since: datetime, max_jobs: int, errors: list[str] | None = None) -> list[dict]:
 	"""Newest completed do-runner job, and newest failed one, per (workflow, job
-	name); failed jobs first."""
+	name); failed jobs first.
+
+	errors (optional): when given, a failed jobs listing for one run is recorded
+	there and that run is skipped, instead of failing the whole repository; the
+	top-level runs listing still raises.
+	"""
 	created_after = (since - timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
 	runs = client.get_json(f"/repos/{repo}/actions/runs?per_page=100&created=>={created_after}").get("workflow_runs", [])
 	picked: dict[tuple[int, str], dict] = {}
@@ -140,7 +151,14 @@ def recent_droplet_jobs(client: Client, repo: str, since: datetime, max_jobs: in
 		# A run last updated before the window holds no job that completed in it.
 		if run.get("updated_at") and _parse(run["updated_at"]) < since:
 			continue
-		for job in client.get_json(f"/repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100").get("jobs", []):
+		try:
+			run_jobs = client.get_json(f"/repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100").get("jobs", [])
+		except (urllib.error.URLError, OSError, ValueError) as error:
+			if errors is None:
+				raise
+			errors.append(f"{repo} run {run['id']}: jobs list failed: {error}")
+			continue
+		for job in run_jobs:
 			# Skipped and cancelled-before-start jobs have no log.
 			if not is_droplet(job) or job.get("status") != "completed" or not job.get("completed_at"):
 				continue
@@ -162,10 +180,14 @@ def recent_droplet_jobs(client: Client, repo: str, since: datetime, max_jobs: in
 				if current is None or _parse(job["completed_at"]) > _parse(current["completed_at"]):
 					picked_failed[key] = job
 	unique = {job["id"]: job for job in list(picked.values()) + list(picked_failed.values())}
-	# Failed jobs first, then the most recent.
-	jobs = sorted(unique.values(), key=lambda j: j["completed_at"], reverse=True)
-	jobs.sort(key=lambda j: j.get("conclusion") != "failure")
-	return jobs[:max_jobs]
+	newest_first = sorted(unique.values(), key=lambda j: j["completed_at"], reverse=True)
+	failed = [j for j in newest_first if j.get("conclusion") == "failure"]
+	green = [j for j in newest_first if j.get("conclusion") != "failure"]
+	# Failed jobs first, then the most recent green ones, but green jobs keep at
+	# least half the cap: with max_jobs or more failing keys a failure-first cut
+	# would drop every green job, the #11377 case (green job, droplet-only marker).
+	green_slots = min(len(green), max(max_jobs - len(failed), max_jobs // 2))
+	return failed[: max_jobs - green_slots] + green[:green_slots]
 
 
 def hosted_baseline(client: Client, repo: str, workflow_id: int, job_name: str, run_jobs_cache: dict | None = None) -> dict | None:
@@ -174,7 +196,15 @@ def hosted_baseline(client: Client, repo: str, workflow_id: int, job_name: str, 
 	run_jobs_cache (optional, run id -> jobs list) is shared across calls in one
 	check() so a workflow's runs are listed once per run, not once per job name.
 	"""
-	runs = client.get_json(f"/repos/{repo}/actions/workflows/{workflow_id}/runs?per_page=50&status=completed").get("workflow_runs", [])
+	# The completed-runs listing shares the cache under a 3-tuple key, so it never
+	# collides with the (repo, run id) keys of the per-run jobs listings.
+	runs_key = (repo, "workflow_runs", workflow_id)
+	if run_jobs_cache is not None and runs_key in run_jobs_cache:
+		runs = run_jobs_cache[runs_key]
+	else:
+		runs = client.get_json(f"/repos/{repo}/actions/workflows/{workflow_id}/runs?per_page=50&status=completed").get("workflow_runs", [])
+		if run_jobs_cache is not None:
+			run_jobs_cache[runs_key] = runs
 	for run in runs:
 		run_key = (repo, run["id"])
 		if run_jobs_cache is not None and run_key in run_jobs_cache:
@@ -201,7 +231,7 @@ def check(client: Client, repos: list[str], since: datetime, max_jobs: int) -> d
 	run_jobs_cache: dict = {}
 	for repo in repos:
 		try:
-			jobs = recent_droplet_jobs(client, repo, since, max_jobs)
+			jobs = recent_droplet_jobs(client, repo, since, max_jobs, errors)
 		except (urllib.error.URLError, OSError, ValueError) as error:
 			errors.append(f"{repo}: list failed: {error}")
 			repos_failed += 1
