@@ -2,7 +2,7 @@
   "deferred": [],
   "running": [],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-15T06:19:47Z",
+  "tick_at": "2026-12-16T15:58:00Z",
   "totals": {
     "deferred": 0,
     "running": 0,
@@ -16,12 +16,12 @@
   "tracking_issues": [
     {
       "current_wave": 9,
-      "integration_ahead_by": "24",
+      "integration_ahead_by": "28",
       "issue_counts": {
         "closed": 0,
-        "done": 1,
+        "done": 0,
         "implementation_failed": 0,
-        "in_progress": 0,
+        "in_progress": 1,
         "merged": 0,
         "not_created": 0,
         "ready_to_merge": 0,
@@ -57,12 +57,12 @@
     },
     {
       "current_wave": 1,
-      "integration_ahead_by": "1",
+      "integration_ahead_by": "2",
       "issue_counts": {
         "closed": 0,
-        "done": 0,
+        "done": 2,
         "implementation_failed": 0,
-        "in_progress": 3,
+        "in_progress": 1,
         "merged": 0,
         "not_created": 0,
         "ready_to_merge": 0,
