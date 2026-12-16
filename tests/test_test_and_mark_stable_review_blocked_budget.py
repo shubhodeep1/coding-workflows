@@ -931,6 +931,9 @@ def _phase4_deadline_extension_block(workflow: str) -> str:
 def _run_phase4_deadline_logic(**env: str) -> dict[str, str]:
 	block = _phase4_deadline_extension_block(_read_workflow())
 	script = "set -euo pipefail\n" + block + textwrap.dedent("""\
+	if [ -n "${TEST_UNKNOWN_COUNT+x}" ]; then
+		declare -A BAIT_REVIEW_UNKNOWN_COUNTS=( ["${TEST_UNKNOWN_RUN:-20}"]="${TEST_UNKNOWN_COUNT}" )
+	fi
 	REVIEW_PHASE_HANDOFF_PENDING="${TEST_HANDOFF_PENDING:-0}"
 	rc=0
 	review_phase_deadline_extension_allowed || rc=$?
@@ -1009,6 +1012,34 @@ def test_phase4_stalled_or_uncovered_candidate_times_out_at_base_deadline() -> N
 	assert values["rc"] == "1"
 	for run_id in ("unknown", "", "20x"):
 		assert _phase4_active(RUN_ID=run_id)["rc"] == "1"
+
+
+def test_phase4_completed_run_with_unknown_coverage_waits_past_base_deadline() -> None:
+	# Issue #10975: a completed review run whose bait coverage read came back
+	# unknown keeps polling past the base deadline for its 1st and 2nd strike.
+	for count in ("1", "2"):
+		assert _phase4_active(RUN_STATUS="completed", IDLE="30", TEST_UNKNOWN_COUNT=count)["rc"] == "0"
+		assert _phase4_active(RUN_STATUS="completed", IDLE="9999", TEST_UNKNOWN_COUNT=count)["rc"] == "0"
+	# No strike, three strikes, a malformed count or another run's count: no extension.
+	for count in ("0", "3", "4", "x", ""):
+		assert _phase4_active(RUN_STATUS="completed", TEST_UNKNOWN_COUNT=count)["rc"] == "1", count
+	assert _phase4_active(RUN_STATUS="completed", TEST_UNKNOWN_COUNT="1", TEST_UNKNOWN_RUN="21")["rc"] == "1"
+	assert _phase4_active(RUN_STATUS="completed")["rc"] == "1"
+	# A run dropped as uncovered is never extended.
+	assert _phase4_active(RUN_STATUS="completed", TEST_UNKNOWN_COUNT="2", BAIT_UNCOVERED_RUN_IDS="20")["rc"] == "1"
+	# The ceiling and the poll margin still bound it.
+	for now in (_PHASE4_DEFAULT_CEILING, _PHASE4_DEFAULT_CEILING + 1):
+		assert _phase4_active(NOW=str(now), RUN_STATUS="completed", TEST_UNKNOWN_COUNT="1")["rc"] == "1"
+	assert _phase4_active(NOW=str(_PHASE4_DEFAULT_CEILING - 10), POLL_INTERVAL="10", RUN_STATUS="completed", TEST_UNKNOWN_COUNT="1")["rc"] == "1"
+	assert _phase4_active(NOW=str(_PHASE4_DEFAULT_CEILING - 11), POLL_INTERVAL="10", RUN_STATUS="completed", TEST_UNKNOWN_COUNT="1")["rc"] == "0"
+	# Without a recorded job start the ceiling equals the base: no extension.
+	assert _phase4_active(E2E_JOB_STARTED_EPOCH="", RUN_STATUS="completed", TEST_UNKNOWN_COUNT="1")["rc"] == "1"
+	# The completed branch sits after the uncovered-run exclusion.
+	block = _phase4_deadline_extension_block(_read_workflow())
+	ext = block[block.index("review_phase_deadline_extension_allowed() {"):]
+	assert ext.index('case ",${BAIT_UNCOVERED_RUN_IDS:-}," in') < ext.index("completed)\n")
+	assert 'ext_unknown="${BAIT_REVIEW_UNKNOWN_COUNTS[$ext_run_id]:-0}"' in ext
+	assert '[ "$ext_unknown" -ge 1 ] && [ "$ext_unknown" -lt 3 ]' in ext
 
 
 def test_phase4_nothing_waits_past_the_ceiling() -> None:

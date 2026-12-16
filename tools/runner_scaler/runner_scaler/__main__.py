@@ -63,7 +63,10 @@ def main(env: Mapping[str, str] = os.environ) -> int:
 	)
 	wake = threading.Event()
 	stop = threading.Event()
-	server = make_server(App(secret=config.webhook_secret, handle_event=scaler.handle_event, healthy=scaler.healthy, wake=wake), config.port)
+	server = make_server(
+		App(secret=config.webhook_secret, handle_event=scaler.handle_event, healthy=scaler.healthy, wake=wake, handle_boot_report=scaler.handle_boot_report),
+		config.port,
+	)
 
 	def _stop(signum: int, _frame: object) -> None:
 		log("stopping", signal=signum)
@@ -73,7 +76,7 @@ def main(env: Mapping[str, str] = os.environ) -> int:
 	signal.signal(signal.SIGTERM, _stop)
 	signal.signal(signal.SIGINT, _stop)
 	threading.Thread(target=server.serve_forever, name="http", daemon=True).start()
-	log("started", repos=len(config.repos), dry_run=str(config.dry_run).lower(), cap=config.max_droplets, port=config.port)
+	log("started", repos=len(config.repos), dry_run=str(config.dry_run).lower(), cap=config.max_droplets, repo_cap=config.max_droplets_per_repo, ssh_keys=len(config.ssh_keys), port=config.port, boot_report="on" if config.public_url and config.webhook_secret else "off")
 	last_pass = 0.0
 	# The first pass runs at once, so a restart picks up existing droplets immediately.
 	wake.set()

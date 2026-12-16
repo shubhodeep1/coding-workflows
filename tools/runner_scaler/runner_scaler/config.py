@@ -23,7 +23,10 @@ from .log import LogFn, log as default_log
 REPO_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9._-]{1,100}$")
 LABEL_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,40}$")
 SLUG_RE = re.compile(r"^[a-z0-9-]{1,63}$")
+PUBLIC_URL_RE = re.compile(r"^https://[A-Za-z0-9.-]{1,253}(?::[0-9]{1,5})?$")
 UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+# A DigitalOcean account SSH key: its numeric id or its MD5 fingerprint.
+SSH_KEY_RE = re.compile(r"^(?:[0-9]{1,12}|[0-9a-f]{2}(?::[0-9a-f]{2}){15})$")
 EXCLUDED_REPOS = ("shubhodeep1/coding-workflows",)
 
 
@@ -35,7 +38,15 @@ class Config:
 	region: str = "nyc3"
 	image: str = "ubuntu-26-04-x64"
 	vpc_uuid: str = ""
+	# The scaler's own https origin (App Platform's ${APP_URL}); droplets post
+	# boot reports to <public_url>/boot-report. Empty turns boot reports off.
+	public_url: str = ""
+	# Account SSH keys added to every droplet. DigitalOcean emails a root
+	# password for each droplet created without one, and marks it expired.
+	ssh_keys: tuple[str, ...] = ()
 	max_droplets: int = 60
+	# Per consumer repository; 0 means only max_droplets applies.
+	max_droplets_per_repo: int = 0
 	reconcile_seconds: int = 120
 	full_scan_seconds: int = 600
 	scan_max_runs: int = 20
@@ -163,6 +174,19 @@ def _repos(env: Mapping[str, str], log: LogFn) -> tuple[str, ...]:
 	return tuple(repos)
 
 
+def _ssh_keys(env: Mapping[str, str], log: LogFn) -> tuple[str, ...]:
+	keys: list[str] = []
+	for item in re.split(r"[\s,]+", env.get("RUNNER_SCALER_SSH_KEYS", "").strip().lower()):
+		if not item:
+			continue
+		if not SSH_KEY_RE.match(item):
+			log("config_invalid", key="RUNNER_SCALER_SSH_KEYS", entry=item[:60], using="skipped")
+			continue
+		if item not in keys:
+			keys.append(item)
+	return tuple(keys)
+
+
 def from_env(env: Mapping[str, str], log: LogFn = default_log) -> Config:
 	defaults = Config()
 	return Config(
@@ -172,7 +196,10 @@ def from_env(env: Mapping[str, str], log: LogFn = default_log) -> Config:
 		region=_str(env, "RUNNER_SCALER_REGION", defaults.region, SLUG_RE, log),
 		image=_str(env, "RUNNER_SCALER_IMAGE", defaults.image, SLUG_RE, log),
 		vpc_uuid=_str(env, "RUNNER_SCALER_VPC_UUID", defaults.vpc_uuid, UUID_RE, log),
+		public_url=_str({"RUNNER_SCALER_PUBLIC_URL": (env.get("RUNNER_SCALER_PUBLIC_URL", "").strip() or env.get("APP_URL", "").strip()).rstrip("/")}, "RUNNER_SCALER_PUBLIC_URL", defaults.public_url, PUBLIC_URL_RE, log),
+		ssh_keys=_ssh_keys(env, log),
 		max_droplets=_int(env, "RUNNER_SCALER_MAX_DROPLETS", defaults.max_droplets, 0, 500, log),
+		max_droplets_per_repo=_int(env, "RUNNER_SCALER_MAX_DROPLETS_PER_REPO", defaults.max_droplets_per_repo, 0, 500, log),
 		reconcile_seconds=_int(env, "RUNNER_SCALER_RECONCILE_SECONDS", defaults.reconcile_seconds, 30, 3600, log),
 		full_scan_seconds=_int(env, "RUNNER_SCALER_FULL_SCAN_SECONDS", defaults.full_scan_seconds, 60, 86400, log),
 		scan_max_runs=_int(env, "RUNNER_SCALER_SCAN_MAX_RUNS", defaults.scan_max_runs, 1, 100, log),
