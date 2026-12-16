@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tools/runner_scaler/env_gap_check.py:261 | severity=low | confidence=3\n  flagged_by: [anthropic_claude-opus-5_5]\n  PROBLEM: main() sets failed = bool(summary[\"errors\"]) and not summary[\"jobs_scanned\"], so one transient list error on a repository, with zero jobs scanned across the others, counts as a total failure. It exits 1 and sends the ERROR Telegram alert. The related check() code is at lines 178-182, and the hardening suggestion points at lines 217-224.\n  WHY: The comment at lines 270-272 says a transient error must not page, but the ::warning:: branch only covers runs with at least one scanned job, so the hourly cron gives a false page. The source labels this severity NIT, which is mapped to low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tools/runner_scaler/env_gap_check.py:261 | severity=NIT | confidence=3\n  PROBLEM: main() treats any scan with at least one error and zero scanned jobs as a total failure. This also involves check() at lines 178-182, where a failed recent_droplet_jobs() adds \"<repo>: list failed\" to errors and the scan continues.\n  WHY: The scaler is on for only a few consumers, so a single transient list error gives outcome=error and exit 1. The Telegram alert step then sends a false ERROR page every hour, which contradicts the comment at lines 270-272.\n- HARDENING_SUGGESTIONS: tools/runner_scaler/env_gap_check.py, check() return dict (lines 217-224) and main() line 261. Count the repositories whose recent_droplet_jobs() call succeeded (repos_listed) and return that count in the summary. In main(), treat the run as failed only when no repository listed successfully, or when zero jobs were scanned and a \"log failed\" error exists. About 4 lines changed.\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "be51ab7aaedcc3097d3aa57fadf028214b04e220c98ef76b2525ad397dfb8902",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11346,
+    "run_id": "49858655892",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49858655892",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261216180644_b60beba638",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11346,
+    "run_id": "49858655892"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-16T18:06:44Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
