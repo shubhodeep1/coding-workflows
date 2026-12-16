@@ -258,6 +258,9 @@ class Harness:
 			"ALERT_BREAK_GLASS_REMOTE_URL": f"file://{self.source}", "CLAUDE_ENGINE_SUPPORT_DIR": str(self.support),
 			"FAKE_LOG_DIR": str(self.logs), "FAKE_WORLD": str(self.tmp / "world.json"),
 			"FAKE_REVIEW_REPLY": '{"verdict": "approve", "reasons": ["matches the diagnosis"]}',
+			# Alert relay (Phase 2) off: these cases count direct sends;
+			# tests/test_alert_relay_senders.py covers the relay path.
+			"ALERT_RELAY_URL": "off",
 		})
 		env.update(extra)
 		return env

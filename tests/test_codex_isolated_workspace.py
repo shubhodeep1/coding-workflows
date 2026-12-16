@@ -25,11 +25,21 @@ MODULE = REPO_ROOT / "scripts" / "codex_isolated_workspace.py"
 TOKEN = "ghp_isolationtesttoken000000000000000000"
 
 
-def run(command, *args, check=True, hide=None):
-	env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_") and key != "CODEX_ISOLATED_HIDE"}
+DOTFILE_ENV = ("CODEX_ISOLATED_DOTFILE_SCOPE_FILE", "CODEX_PROJECT_DOTFILE_WRITE_ENABLED")
+
+
+def run(command, *args, check=True, hide=None, dotfile_scope=None, dotfile_enabled=None):
+	env = {
+		key: value for key, value in os.environ.items()
+		if not key.startswith("GIT_") and key != "CODEX_ISOLATED_HIDE" and key not in DOTFILE_ENV
+	}
 	env["PYTHONDONTWRITEBYTECODE"] = "1"
 	if hide is not None:
 		env["CODEX_ISOLATED_HIDE"] = hide
+	if dotfile_scope is not None:
+		env["CODEX_ISOLATED_DOTFILE_SCOPE_FILE"] = str(dotfile_scope)
+	if dotfile_enabled is not None:
+		env["CODEX_PROJECT_DOTFILE_WRITE_ENABLED"] = dotfile_enabled
 	proc = subprocess.run(
 		[sys.executable, str(MODULE), command, *[str(a) for a in args]],
 		capture_output=True,
@@ -1028,6 +1038,271 @@ def test_isolated_runner_and_implement_step_pass_the_default_branch_base():
 	assert "git show isolated-base:<path>" in inline
 	assert "`git diff HEAD` shows the edits from this run that you have not" in inline
 	assert "`git log isolated-base..HEAD`." in inline
+
+
+# --- project dotfiles (#10863: an in-scope, credential-free .npmrc) ------------
+
+
+def _commit_npmrc(repo, text, name=".npmrc"):
+	path = repo / name
+	path.parent.mkdir(parents=True, exist_ok=True)
+	path.write_text(text)
+	git(repo, "add", "-f", name)
+	git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", f"add {name}")
+	return path
+
+
+def _scope(tmp_path, *lines):
+	scope = tmp_path / "dotfile-scope.txt"
+	scope.write_text("".join(f"{line}\n" for line in lines))
+	return scope
+
+
+def _dotfile_snapshot(repo, tmp_path, scope, enabled=None):
+	dest = tmp_path / "work"
+	manifest = tmp_path / "manifest.json"
+	proc = run("snapshot-workspace", repo, dest, manifest, dotfile_scope=scope, dotfile_enabled=enabled)
+	return dest, manifest, proc
+
+
+def test_in_scope_npmrc_comment_change_is_written_back(repo, tmp_path):
+	_commit_npmrc(repo, "legacy-peer-deps=true\n")
+	scope = _scope(tmp_path, "src/app.py", ".npmrc")
+	dest, manifest, proc = _dotfile_snapshot(repo, tmp_path, scope)
+	assert "dotfile_admitted path=.npmrc" in proc.stderr
+	assert (dest / ".npmrc").read_text() == "legacy-peer-deps=true\n"
+	updated = "# F-06: peer ranges of the wallet SDK conflict; keep legacy resolution.\nlegacy-peer-deps=true\n"
+	(dest / ".npmrc").write_text(updated)
+	run("transfer", repo, dest, manifest, dotfile_scope=scope)
+	assert (repo / ".npmrc").read_text() == updated
+
+
+def test_in_scope_npmrc_setting_change_is_written_back(repo, tmp_path):
+	_commit_npmrc(repo, "legacy-peer-deps=true\n")
+	scope = _scope(tmp_path, ".npmrc")
+	dest, manifest, _proc = _dotfile_snapshot(repo, tmp_path, scope)
+	updated = "legacy-peer-deps=false\nengine-strict=true\n; comment\n\n@scope:registry=https://npm.pkg.github.com/\n"
+	(dest / ".npmrc").write_text(updated)
+	run("transfer", repo, dest, manifest, dotfile_scope=scope)
+	assert (repo / ".npmrc").read_text() == updated
+
+
+@pytest.mark.parametrize("line,reason,secret", [
+	("//registry.npmjs.org/:_authToken=abc123secret", "scoped_auth", "abc123secret"),
+	("_auth=abc123secret", "_auth", "abc123secret"),
+	("registry=${NPM_TOKEN}", "env_reference", "NPM_TOKEN"),
+	("cafile=/x/abc123secret", "cafile", "abc123secret"),
+	("unknown-key=1", "unknown_key", "unknown-key"),
+	("abc123secret=1", "unknown_key", "abc123secret"),
+	("registry=http://r.example", "registry", "r.example"),
+	("registry=https://u:abc123secret@r.example/", "registry", "abc123secret"),
+	("registry=https://r.example/npm/?token=abc123secret", "registry", "abc123secret"),
+	("@org:registry=https://r.example/#authToken=abc123secret", "@org:registry", "abc123secret"),
+	("legacy-peer-deps=abc123secret!", "legacy-peer-deps", "abc123secret"),
+])
+def test_in_scope_npmrc_rejects_credential_or_unknown_content(repo, tmp_path, line, reason, secret):
+	_commit_npmrc(repo, "legacy-peer-deps=true\n")
+	scope = _scope(tmp_path, ".npmrc", "src/app.py")
+	dest, manifest, _proc = _dotfile_snapshot(repo, tmp_path, scope)
+	(dest / ".npmrc").write_text(f"legacy-peer-deps=true\n{line}\n")
+	(dest / "src" / "app.py").write_text("changed\n")
+	proc = run("transfer", repo, dest, manifest, check=False, dotfile_scope=scope)
+	assert proc.returncode == 1
+	assert f"CODEX_ISOLATION dotfile_rejected path=.npmrc reason={reason}" in proc.stderr
+	assert secret not in proc.stderr
+	assert (repo / ".npmrc").read_text() == "legacy-peer-deps=true\n"
+	assert (repo / "src" / "app.py").read_text() == "print('app')\n", "the whole transfer is rejected"
+
+
+@pytest.mark.parametrize("comment", [
+	"# //registry.npmjs.org/:_authToken=abc123secret",
+	";_auth=abc123secret",
+	"# email=abc123secret@example.com",
+	"# registry=https://deploy:abc123secret@npm.example.com/",
+	"# @org:registry=https://r.example/npm/?token=abc123secret",
+	"# npm_token=abc123secret",
+	"# ghp_abc123secretabc123secretabc123",
+	"# npm_token: abc123secret",
+	"# secret: abc123secret",
+	"# npm_abc123secretabc123secretabc123secret",
+	"# github-token: abc123secret",
+	"# mytoken: abc123secret",
+	"# deploy_password = abc123secret",
+])
+def test_commented_credential_lines_are_hidden_and_rejected(repo, tmp_path, comment):
+	_commit_npmrc(repo, f"legacy-peer-deps=true\n{comment}\n")
+	scope = _scope(tmp_path, ".npmrc")
+	dest, _manifest, proc = _dotfile_snapshot(repo, tmp_path, scope)
+	assert not (dest / ".npmrc").exists()
+	assert "dotfile_hidden path=.npmrc reason=comment_credential" in proc.stderr
+	assert "abc123secret" not in proc.stderr
+	clean = tmp_path / "clean"
+	clean.mkdir()
+	_commit_npmrc(repo, "legacy-peer-deps=true\n")
+	dest, manifest, _proc = _dotfile_snapshot(repo, clean, scope)
+	(dest / ".npmrc").write_text(f"legacy-peer-deps=true\n{comment}\n")
+	result = run("transfer", repo, dest, manifest, check=False, dotfile_scope=scope)
+	assert result.returncode == 1
+	assert "dotfile_rejected path=.npmrc reason=comment_credential" in result.stderr
+	assert "abc123secret" not in result.stderr
+	assert (repo / ".npmrc").read_text() == "legacy-peer-deps=true\n"
+
+
+@pytest.mark.parametrize("comment", [
+	"# FUNToken wallet SDK peer ranges conflict; keep legacy resolution.",
+	"# Auth tokens are injected by CI, never commit them here.",
+	"# registry=https://registry.npmjs.org/",
+	"# see https://docs.npmjs.com/cli/v10/configuring-npm/npmrc",
+	"# Same as npm_config_legacy_peer_deps=true in CI",
+	"# npm_audit_settings_are_defaults",
+	"# F-06: peer ranges conflict",
+	"# FUNToken SDK: peer ranges conflict",
+	"# FUNToken: keep legacy resolution",
+	"# Auth tokens: injected by CI",
+	"# token docs https://docs.npmjs.com/cli/v10/configuring-npm/npmrc",
+])
+def test_prose_comment_mentioning_tokens_is_written_back(repo, tmp_path, comment):
+	_commit_npmrc(repo, f"{comment}\nlegacy-peer-deps=true\n")
+	scope = _scope(tmp_path, ".npmrc")
+	dest, manifest, proc = _dotfile_snapshot(repo, tmp_path, scope)
+	assert "dotfile_admitted path=.npmrc" in proc.stderr
+	updated = f"{comment}\n# F-06: keep legacy resolution.\nlegacy-peer-deps=true\n"
+	(dest / ".npmrc").write_text(updated)
+	run("transfer", repo, dest, manifest, dotfile_scope=scope)
+	assert (repo / ".npmrc").read_text() == updated
+
+
+def test_npmrc_comment_check_is_linear_on_hostile_lines():
+	import importlib.util
+	import time
+	spec = importlib.util.spec_from_file_location("codex_isolated_workspace_linear", MODULE)
+	module = importlib.util.module_from_spec(spec)
+	spec.loader.exec_module(module)
+	started = time.monotonic()
+	assert module.npmrc_verdict(("# " + "//:" * 20000 + "\n").encode()) is None
+	assert module.npmrc_verdict(("# " + "//: " * 15000 + "\n").encode()) is None
+	assert time.monotonic() - started < 5
+	assert module.npmrc_verdict(b"# //registry.npmjs.org/:username=bob\n") == "comment_credential"
+	assert module.npmrc_verdict(b"# //r.example/: always-auth = true\n") == "comment_credential"
+
+
+def test_committed_npmrc_with_a_credential_stays_hidden(repo, tmp_path):
+	_commit_npmrc(repo, "legacy-peer-deps=true\n//registry.npmjs.org/:_authToken=abc123secret\n")
+	scope = _scope(tmp_path, ".npmrc")
+	dest, manifest, proc = _dotfile_snapshot(repo, tmp_path, scope)
+	assert not (dest / ".npmrc").exists()
+	assert "dotfile_hidden path=.npmrc reason=scoped_auth" in proc.stderr
+	assert "abc123secret" not in proc.stderr
+	assert ".npmrc" not in json.loads(manifest.read_text())["entries"]
+	(dest / ".npmrc").write_text("legacy-peer-deps=true\n")
+	result = run("transfer", repo, dest, manifest, check=False, dotfile_scope=scope)
+	assert result.returncode == 1 and "dotfile_rejected path=.npmrc reason=hidden_on_host" in result.stderr
+	assert "abc123secret" in (repo / ".npmrc").read_text()
+	# An untouched hidden file is neither written nor deleted.
+	dest2 = tmp_path / "work2"
+	manifest2 = tmp_path / "manifest2.json"
+	run("snapshot-workspace", repo, dest2, manifest2, dotfile_scope=scope)
+	run("transfer", repo, dest2, manifest2, dotfile_scope=scope)
+	assert "abc123secret" in (repo / ".npmrc").read_text()
+
+
+def test_new_in_scope_npmrc_is_created_when_credential_free(repo, tmp_path):
+	scope = _scope(tmp_path, "packages/web/.npmrc")
+	(repo / "packages" / "web").mkdir(parents=True)
+	dest, manifest, _proc = _dotfile_snapshot(repo, tmp_path, scope)
+	(dest / "packages" / "web" / ".npmrc").write_text("save-exact=true\n")
+	run("transfer", repo, dest, manifest, dotfile_scope=scope)
+	assert (repo / "packages" / "web" / ".npmrc").read_text() == "save-exact=true\n"
+
+
+def test_nested_npmrc_is_admitted_only_by_exact_safe_scope_entries(repo, tmp_path):
+	_commit_npmrc(repo, "save-exact=true\n", "packages/web/.npmrc")
+	_commit_npmrc(repo, "save-exact=true\n", ".config/.npmrc")
+	_commit_npmrc(repo, "save-exact=true\n", "apps/api/.npmrc")
+	scope = _scope(tmp_path, "packages/web/.npmrc", ".config/.npmrc", "**/.npmrc", "apps/api/", "apps/*/.npmrc")
+	dest, _manifest, _proc = _dotfile_snapshot(repo, tmp_path, scope)
+	assert (dest / "packages" / "web" / ".npmrc").exists()
+	assert not (dest / ".config").exists()
+	assert not (dest / "apps" / "api" / ".npmrc").exists()
+
+
+@pytest.mark.parametrize("name", [".netrc", ".pypirc"])
+def test_other_credential_dotfiles_stay_blocked_even_in_scope(repo, tmp_path, name):
+	(repo / name).write_text("machine example\n")
+	scope = _scope(tmp_path, name)
+	dest, manifest, _proc = _dotfile_snapshot(repo, tmp_path, scope)
+	assert not (dest / name).exists()
+	(dest / name).write_text("agent\n")
+	run("transfer", repo, dest, manifest, dotfile_scope=scope)
+	assert (repo / name).read_text() == "machine example\n"
+
+
+@pytest.mark.parametrize("enabled,with_scope", [("false", True), ("0", True), (None, False), ("true", "empty")])
+def test_npmrc_stays_blocked_when_switched_off_or_unscoped(repo, tmp_path, enabled, with_scope):
+	_commit_npmrc(repo, "legacy-peer-deps=true\n")
+	if with_scope == "empty":
+		scope = _scope(tmp_path)
+	else:
+		scope = _scope(tmp_path, ".npmrc") if with_scope else None
+	dest, manifest, _proc = _dotfile_snapshot(repo, tmp_path, scope, enabled)
+	assert not (dest / ".npmrc").exists()
+	(dest / ".npmrc").write_text("legacy-peer-deps=false\n")
+	run("transfer", repo, dest, manifest, dotfile_scope=scope, dotfile_enabled=enabled)
+	assert (repo / ".npmrc").read_text() == "legacy-peer-deps=true\n"
+
+
+def test_admitted_npmrc_is_not_deleted_when_transfer_has_no_scope(repo, tmp_path):
+	_commit_npmrc(repo, "legacy-peer-deps=true\n")
+	scope = _scope(tmp_path, ".npmrc")
+	dest, manifest, _proc = _dotfile_snapshot(repo, tmp_path, scope)
+	run("transfer", repo, dest, manifest)
+	assert (repo / ".npmrc").read_text() == "legacy-peer-deps=true\n"
+
+
+def test_symlink_npmrc_result_is_rejected(repo, tmp_path):
+	_commit_npmrc(repo, "legacy-peer-deps=true\n")
+	scope = _scope(tmp_path, ".npmrc")
+	dest, manifest, _proc = _dotfile_snapshot(repo, tmp_path, scope)
+	(dest / ".npmrc").unlink()
+	os.symlink("/etc/passwd", dest / ".npmrc")
+	proc = run("transfer", repo, dest, manifest, check=False, dotfile_scope=scope)
+	assert proc.returncode == 1 and "symlink result is not transferred" in proc.stderr
+	assert (repo / ".npmrc").read_text() == "legacy-peer-deps=true\n"
+
+
+
+def test_directory_replacing_admitted_npmrc_is_rejected(repo, tmp_path):
+	_commit_npmrc(repo, "legacy-peer-deps=true\n")
+	scope = _scope(tmp_path, ".npmrc")
+	dest, manifest, _proc = _dotfile_snapshot(repo, tmp_path, scope)
+	(dest / ".npmrc").unlink()
+	(dest / ".npmrc").mkdir()
+	(dest / ".npmrc" / "x").write_text("y\n")
+	proc = run("transfer", repo, dest, manifest, check=False, dotfile_scope=scope)
+	assert proc.returncode == 1
+	assert "CODEX_ISOLATION dotfile_rejected path=.npmrc reason=not_regular" in proc.stderr
+	assert (repo / ".npmrc").read_text() == "legacy-peer-deps=true\n"
+
+
+def test_oversized_npmrc_result_is_rejected_before_staging(repo, tmp_path):
+	_commit_npmrc(repo, "legacy-peer-deps=true\n")
+	scope = _scope(tmp_path, ".npmrc")
+	dest, manifest, _proc = _dotfile_snapshot(repo, tmp_path, scope)
+	(dest / ".npmrc").write_text("# x\n" * (20 * 1024))
+	proc = run("transfer", repo, dest, manifest, check=False, dotfile_scope=scope)
+	assert proc.returncode == 1
+	assert "CODEX_ISOLATION dotfile_rejected path=.npmrc reason=too_large" in proc.stderr
+	assert (repo / ".npmrc").read_text() == "legacy-peer-deps=true\n"
+
+def test_admitted_npmrc_never_reaches_synthetic_git_or_readonly_snapshots(repo, tmp_path):
+	_commit_npmrc(repo, "legacy-peer-deps=true\n")
+	scope = _scope(tmp_path, ".npmrc")
+	readonly = tmp_path / "ro"
+	run("snapshot-readonly", repo, readonly, dotfile_scope=scope)
+	assert not (readonly / ".npmrc").exists()
+	dest, _manifest, _proc = _dotfile_snapshot(repo, tmp_path, scope)
+	run("seed-git", repo, dest, dotfile_scope=scope)
+	assert subprocess.run(["git", "show", "HEAD:.npmrc"], cwd=dest, capture_output=True).returncode != 0
 
 
 # ---- Post-agent lockfile regeneration (issue #10862) ----
