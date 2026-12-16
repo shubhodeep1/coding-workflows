@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.8,
+  "details": "{\"project_title\":\"[E2E Orchestrate Smoke 49774056825] Update two smoke canary files in parallel\",\"issues\":[{\"id\":\"canary-a\",\"title\":\"[E2E Smoke 49774056825] Set status and decompose-run lines in tests/e2e_smoke_canary.txt\",\"priority\":1},{\"id\":\"canary-b\",\"title\":\"[E2E Smoke 49774056825] Set status and decompose-run lines in tests/e2e_smoke_canary_b.txt\",\"priority\":1}],\"dependency_edges\":[]}",
+  "fingerprint": "9ba3ba4390b384cb46164135a855d7f15b809261a5a3c9921f6c8635841a8a7a",
+  "lineage": {
+    "issue_number": 11385,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "49784540686",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49784540686",
+    "source_refs": [],
+    "workflow": "orchestrate"
+  },
+  "record_id": "mem_20261216112700_a83664db0c",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11385,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "49784540686"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Decomposed project '[E2E Orchestrate Smoke 49774056825] Update two smoke canary files in parallel' into 2 issues (tracking #11385)",
+  "timestamps": {
+    "created_at": "2026-12-16T11:27:00Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
