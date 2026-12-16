@@ -426,6 +426,8 @@ def test_classify_prompt_too_long(exit_code: int | None) -> None:
 	assert verdict["reason"] == "result_prompt_too_long"
 	assert verdict["prompt_tokens"] == 1026898
 	assert verdict["prompt_limit"] == 1000000
+	# Never an account crash (#11138), so claude_run does not rotate accounts.
+	assert verdict["account_crash"] is False
 	assert "prompt_too_long" in ce.OUTCOMES
 	# Existing names keep their order; the new one is appended.
 	assert ce.OUTCOMES[:5] == ("success", "auth_failed", "usage_limit", "crashed", "timeout")
