@@ -18,6 +18,14 @@
 # scaler destroys the droplet. The report URL and its per-droplet token are
 # filled in by the scaler; when either is empty, no report is sent.
 #
+# Prebuilt image: with JIT_CONFIG set to the literal BAKE, the script installs
+# everything, pre-warms the Codex CLI and the review sandbox base image, writes
+# BAKE_MARKER and powers off without registering a runner; a snapshot of that
+# droplet becomes RUNNER_SCALER_IMAGE. A droplet booted from a snapshot whose
+# marker matches bake_fingerprint skips the install steps (boot drops from
+# about 4 minutes to about 1); a stale or missing marker falls back to the full
+# install, so an old snapshot is only slower, never broken.
+#
 # The droplet holds no DigitalOcean or GitHub App credential: the JIT config
 # registers one runner for one job and expires. The scaler destroys the
 # droplet when the job completes or the droplet is off.
@@ -50,6 +58,15 @@ JIT_CONFIG="__RUNNER_JIT_CONFIG__"
 BOOT_REPORT_URL="__BOOT_REPORT_URL__"
 BOOT_REPORT_TOKEN="__BOOT_REPORT_TOKEN__"
 RUN_LOG="/var/log/runner-run.log"
+BAKE_MARKER="/etc/runner-boot-baked"
+# Pre-warmed in the prebuilt image: every Codex CLI version the routed workflows
+# default to (vars.CODEX_VERSION || 'v...'), installed the way
+# .github/actions/install-codex does so npm's cache holds them (the last one
+# stays installed), and the review sandbox's base image
+# (scripts/review_sandbox/Dockerfile). A job asking for another version still
+# installs it as before.
+BAKE_CODEX_VERSIONS=(0.114.0 0.171.0)
+BAKE_DOCKER_IMAGES=(node:22.16.0-bookworm-slim)
 
 console()
 {
@@ -174,6 +191,42 @@ wait_for_docker()
 	return 1
 }
 
+bake_fingerprint()
+{
+	# Changes whenever what the install steps put on the machine changes.
+	printf '%s|%s|%s|%s\n' "${RUNNER_VERSION}" "${APT_PACKAGES[*]}" "${BAKE_CODEX_VERSIONS[*]}" "${BAKE_DOCKER_IMAGES[*]}" | sha256sum | cut -c1-16
+}
+
+is_baked()
+{
+	[ -f "${BAKE_MARKER}" ] && [ "$(cat "${BAKE_MARKER}" 2> /dev/null)" = "$(bake_fingerprint)" ] && [ -x "${RUNNER_DIR}/run.sh" ]
+}
+
+prewarm()
+{
+	local image version
+	for version in "${BAKE_CODEX_VERSIONS[@]}"; do
+		runuser -u "${RUNNER_USER}" -- npm install -g "@openai/codex@${version}" "@openai/codex-linux-x64@npm:@openai/codex@${version}-linux-x64" --no-audit --no-fund > /dev/null || return 1
+	done
+	for image in "${BAKE_DOCKER_IMAGES[@]}"; do
+		docker pull -q "${image}" > /dev/null || return 1
+	done
+}
+
+bake()
+{
+	retry prewarm || fail_boot prewarm_failed
+	self_check
+	apt-get clean || true
+	bake_fingerprint > "${BAKE_MARKER}"
+	# Clones get their own machine id and run their user data again.
+	cloud-init clean --logs --machine-id > /dev/null 2>&1 || cloud-init clean --logs > /dev/null 2>&1 || true
+	console "outcome=baked fingerprint=$(bake_fingerprint)"
+	sync || true
+	shutdown -h now || poweroff -f
+	exit 0
+}
+
 self_check()
 {
 	local cmd free_gb
@@ -188,17 +241,27 @@ self_check()
 	gh --version > /dev/null || fail_boot gh_failed
 	free_gb="$(df --output=avail -BG / | tail -n 1 | tr -dc '0-9')"
 	[ "${free_gb:-0}" -ge "${MIN_FREE_DISK_GB}" ] || fail_boot "low_disk_${free_gb:-0}g"
-	[[ "${JIT_CONFIG}" =~ ^[A-Za-z0-9+/=]{100,}$ ]] || fail_boot jit_config_invalid
+	[ "${JIT_CONFIG}" = "BAKE" ] || [[ "${JIT_CONFIG}" =~ ^[A-Za-z0-9+/=]{100,}$ ]] || fail_boot jit_config_invalid
 }
 
 main()
 {
 	console "outcome=started runner_version=${RUNNER_VERSION}"
-	retry install_packages || fail_boot apt_install_failed
-	retry install_gh || fail_boot gh_install_failed
+	local baked=false
+	if [ "${JIT_CONFIG}" != "BAKE" ] && is_baked; then
+		baked=true
+		console "outcome=baked_image fingerprint=$(bake_fingerprint)"
+	fi
+	if [ "${baked}" = false ]; then
+		retry install_packages || fail_boot apt_install_failed
+		retry install_gh || fail_boot gh_install_failed
+	fi
 	systemctl enable --now docker > /dev/null 2>&1 || fail_boot docker_start_failed
 	create_runner_user || fail_boot runner_user_failed
-	retry install_runner || fail_boot runner_install_failed
+	if [ "${baked}" = false ]; then
+		retry install_runner || fail_boot runner_install_failed
+	fi
+	[ "${JIT_CONFIG}" = "BAKE" ] && bake
 	self_check
 	console "outcome=self_check_passed"
 	# One job, then exit: a JIT runner is ephemeral by construction.

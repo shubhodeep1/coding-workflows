@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import re
+from pathlib import Path
 
 try:
 	import yaml
@@ -15,6 +16,7 @@ from runner_scaler.config import Config, from_env, repo_slug
 from runner_scaler.reconcile import BOOT_REPORT_TOKEN_PLACEHOLDER, BOOT_REPORT_URL_PLACEHOLDER, JIT_PLACEHOLDER
 
 TEXT = BOOT_SCRIPT.read_text(encoding="utf-8")
+REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 def _fallback_scalar(raw: str) -> object:
@@ -218,7 +220,7 @@ def test_boot_script_drops_privileges_with_runuser_not_sudo() -> None:
 	# Root's password is expired on droplets created without an SSH key, so
 	# sudo's PAM account check fails there; runuser does not run it.
 	assert "sudo -u" not in TEXT
-	assert TEXT.count('runuser -u "${RUNNER_USER}" --') == 4
+	assert TEXT.count('runuser -u "${RUNNER_USER}" --') == 5
 
 
 def test_runner_user_can_install_global_npm_packages() -> None:
@@ -234,3 +236,47 @@ def test_ssh_keys_parse_ids_and_fingerprints_and_skip_bad_entries() -> None:
 	assert config.ssh_keys == ("123", "3b:16:bf:e4:8b:00:8b:b8:59:8c:a9:d3:f0:19:45:fa")
 	assert any(k.get("key") == "RUNNER_SCALER_SSH_KEYS" for _, k in logged)
 	assert from_env({}).ssh_keys == ()
+
+
+def test_bake_mode_installs_prewarms_marks_and_powers_off_without_a_runner() -> None:
+	bake = TEXT[TEXT.index("bake()\n{"):TEXT.index("self_check()\n{")]
+	assert "retry prewarm" in bake and "self_check" in bake
+	assert 'bake_fingerprint > "${BAKE_MARKER}"' in bake
+	assert "cloud-init clean" in bake and "shutdown -h now" in bake
+	assert "run.sh" not in bake
+	main = TEXT[TEXT.index("main()\n{"):]
+	# Bake runs after the installs and before the runner could ever start.
+	assert main.index('[ "${JIT_CONFIG}" = "BAKE" ] && bake') < main.index("./run.sh")
+	assert '[ "${JIT_CONFIG}" = "BAKE" ] || [[ "${JIT_CONFIG}" =~' in TEXT
+
+
+def test_baked_image_skips_installs_only_when_the_fingerprint_matches() -> None:
+	main = TEXT[TEXT.index("main()\n{"):]
+	assert '[ "${JIT_CONFIG}" != "BAKE" ] && is_baked' in main
+	for step in ("retry install_packages", "retry install_gh", "retry install_runner"):
+		guard = main.rfind('if [ "${baked}" = false ]; then', 0, main.index(step))
+		assert guard != -1, step
+	fingerprint = TEXT[TEXT.index("bake_fingerprint()"):TEXT.index("is_baked()")]
+	for part in ("RUNNER_VERSION", "APT_PACKAGES", "BAKE_CODEX_VERSIONS", "BAKE_DOCKER_IMAGES"):
+		assert part in fingerprint
+	# Every boot still sets up the user and the npm/docker access it needs.
+	assert main.index("create_runner_user ||") < main.index("self_check\n")
+
+
+def test_prewarmed_codex_versions_are_the_routed_workflows_defaults() -> None:
+	# Only workflows whose jobs can run on droplets (they read PIPELINE_RUNS_ON).
+	defaults = set()
+	for path in (REPO_ROOT / ".github" / "workflows").glob("*.yml"):
+		text = path.read_text(encoding="utf-8")
+		if "PIPELINE_RUNS_ON" in text:
+			defaults |= set(re.findall(r"vars\.CODEX_VERSION \|\| 'v([0-9.]+)'", text))
+	assert defaults, "no CODEX_VERSION default found"
+	baked = set(re.search(r"^BAKE_CODEX_VERSIONS=\(([^)]*)\)$", TEXT, re.M).group(1).split())
+	assert defaults == baked, (defaults, baked)
+
+
+def test_prewarmed_docker_image_is_the_review_sandbox_base() -> None:
+	dockerfile = (REPO_ROOT / "scripts" / "review_sandbox" / "Dockerfile").read_text(encoding="utf-8")
+	base = re.search(r"^FROM (\S+)", dockerfile, re.M).group(1)
+	assert f"BAKE_DOCKER_IMAGES=({base})" in TEXT
+
