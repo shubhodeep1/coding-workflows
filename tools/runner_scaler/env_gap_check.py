@@ -176,7 +176,7 @@ def check(client: Client, repos: list[str], since: datetime, max_jobs: int) -> d
 	for repo in repos:
 		try:
 			jobs = recent_droplet_jobs(client, repo, since, max_jobs)
-		except (urllib.error.URLError, OSError, ValueError) as error:
+		except (urllib.error.URLError, OSError, ValueError, KeyError) as error:
 			errors.append(f"{repo}: list failed: {error}")
 			continue
 		for job in jobs:

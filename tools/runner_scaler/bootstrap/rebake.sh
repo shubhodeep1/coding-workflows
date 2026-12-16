@@ -178,7 +178,7 @@ main()
 			else
 				log "outcome=prune_failed snapshot=${name}"
 			fi
-		done
+		done || log "outcome=prune_failed reason=list_failed"
 }
 
 main "$@"
