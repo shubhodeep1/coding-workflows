@@ -455,6 +455,46 @@ def test_classify_other_outcomes_have_no_prompt_keys() -> None:
 	assert ce.classify(text, 124)["outcome"] == "timeout"
 
 
+# Issue #11138: the incident's API error, reported before any model call.
+ACCOUNT_CRASH_EVENT = {
+	"type": "result",
+	"subtype": "success",
+	"is_error": True,
+	"num_turns": 1,
+	"duration_ms": 355,
+	"modelUsage": {},
+	"total_cost_usd": 0,
+	"result": "API Error: 500",
+}
+
+
+def test_classify_flags_account_crash_without_model_usage() -> None:
+	verdict = ce.classify(_jsonl({"type": "system"}, ACCOUNT_CRASH_EVENT), 1)
+	# outcome and reason stay as they were; only the new flag is added.
+	assert (verdict["outcome"], verdict["reason"]) == ("crashed", "result_success")
+	assert verdict["account_crash"] is True
+	zero_usage = dict(ACCOUNT_CRASH_EVENT, usage={"input_tokens": 0, "output_tokens": 0, "server_tool_use": {"web_search_requests": 0}})
+	assert ce.classify(_jsonl(zero_usage), 1)["account_crash"] is True
+	no_turns = {key: value for key, value in ACCOUNT_CRASH_EVENT.items() if key not in ("num_turns", "modelUsage")}
+	assert ce.classify(_jsonl(no_turns), 1)["account_crash"] is True
+	# The model ran, or the crash is not an account error: never flagged.
+	not_account_crashes = [
+		(_jsonl(dict(ACCOUNT_CRASH_EVENT, num_turns=3)), 1),
+		(_jsonl(dict(ACCOUNT_CRASH_EVENT, usage={"input_tokens": 12, "output_tokens": 0})), 1),
+		(_jsonl(dict(ACCOUNT_CRASH_EVENT, modelUsage={"claude-opus-5-5": {"inputTokens": 3}})), 1),
+		(_jsonl(dict(ACCOUNT_CRASH_EVENT, is_error=False)), 1),
+		(_jsonl({"type": "system"}), 3),
+		("", 1),
+		(AUTH_FAILED, 1),
+		(LIMIT_TEXT, 1),
+		(RATE_REJECTED, 1),
+		(SUCCESS, 0),
+		(_jsonl(ACCOUNT_CRASH_EVENT), 124),
+	]
+	for text, exit_code in not_account_crashes:
+		assert ce.classify(text, exit_code)["account_crash"] is False, (text, exit_code)
+
+
 def test_classify_cli_missing_transcript_is_crashed(tmp_path: Path) -> None:
 	result = _run("classify", "--transcript", str(tmp_path / "absent.jsonl"), "--exit-code", "1")
 	assert result.returncode == 0
@@ -843,3 +883,68 @@ def test_format_reset_in_reads_now_for_a_reset_under_three_minutes_away() -> Non
 	assert ce._format_reset_in(60, 0) == "now"
 	assert ce._format_reset_in(180, 0) == "in 0.1h"
 	assert ce._format_reset_in(None, 0) is None
+
+
+# --- agent web fetch (Refs #10805, P2) ----------------------------------------
+
+TEMPLATE = REPO_ROOT / "scripts" / "claude_settings.json.tmpl"
+
+
+def test_web_fetch_constants_name_the_denied_roles() -> None:
+	assert ce.CLAUDE_WEB_FETCH_TOOL == "WebFetch"
+	# The three security roles plus TG_GROUP_POOL (untrusted Telegram content,
+	# a workflow whose trust model promises no network).
+	assert set(ce.WEB_FETCH_DENIED_ROLES) == {"SECURITY_JUDGE", "SECURITY_AUDIT", "ALERT_BREAK_GLASS_REVIEWER", "TG_GROUP_POOL"}
+	assert all(role in ce.ROLES for role in ce.WEB_FETCH_DENIED_ROLES)
+
+
+@pytest.mark.parametrize("web_search, expected", [(False, ["Read", "Grep", "Glob", "WebFetch"]), (True, ["Read", "Grep", "Glob", "WebSearch", "WebFetch"])])
+def test_render_settings_web_fetch_adds_the_rule_to_read_only(web_search: bool, expected: list) -> None:
+	text = TEMPLATE.read_text(encoding="utf-8")
+	read = ce.render_settings(text, "/work", "/support/guard.py", profile="read", web_search=web_search, web_fetch=True)
+	assert read["permissions"]["allow"] == expected
+	write = ce.render_settings(text, "/work", "/support/guard.py", profile="write", web_search=web_search, web_fetch=True)
+	assert write["permissions"]["allow"] == []
+	assert "WebFetch" not in write["permissions"]["deny"]
+	default = ce.render_settings(text, "/work", "/support/guard.py", profile="read")
+	assert "WebFetch" not in default["permissions"]["allow"]
+
+
+@pytest.mark.parametrize("profile, flag, expected", [
+	("read", True, ["Read", "Grep", "Glob", "WebFetch"]),
+	("read", False, ["Read", "Grep", "Glob"]),
+	("write", True, []),
+])
+def test_settings_cli_web_fetch_flag(tmp_path: Path, profile: str, flag: bool, expected: list) -> None:
+	out = tmp_path / "settings.json"
+	args = ["settings", "--checkout", str(tmp_path), "--out", str(out), "--profile", profile, "--guard-hook", "/support/guard.py", "--template", str(TEMPLATE)]
+	if flag:
+		args.append("--web-fetch")
+	result = _run(*args)
+	assert result.returncode == 0, result.stderr
+	assert json.loads(out.read_text(encoding="utf-8"))["permissions"]["allow"] == expected
+
+
+@pytest.mark.parametrize("role, expected", [
+	("SECURITY_JUDGE", "false"),
+	("SECURITY_AUDIT", "false"),
+	("ALERT_BREAK_GLASS_REVIEWER", "false"),
+	("TG_GROUP_POOL", "false"),
+	("PANEL_REVIEWER_CHATGPT", "false"),
+	("NOT_A_ROLE", "false"),
+	("", "false"),
+	("IMPLEMENT", "true"),
+	("CLARIFY", "true"),
+	("REVIEW_EDITOR", "true"),
+])
+def test_web_fetch_allowed_cli_fails_closed(role: str, expected: str) -> None:
+	result = _run("web-fetch-allowed", "--role", role)
+	assert result.returncode == 0, result.stderr
+	assert result.stdout.strip() == expected
+
+
+def test_security_roles_never_get_web_fetch() -> None:
+	for role in ce.ROLES:
+		assert ce.web_fetch_allowed(role) is (role not in ce.WEB_FETCH_DENIED_ROLES)
+	for role in ce.WEB_FETCH_DENIED_ROLES:
+		assert ce.web_fetch_allowed(role) is False

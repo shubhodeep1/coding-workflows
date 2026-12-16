@@ -46,6 +46,7 @@
 #                              --claude-settings FILE --claude-guard-hook FILE
 #                              --claude-instructions FILE [--claude-home DIR]
 #                              [--hide-claude-md] [--claude-web-search]
+#                              [--claude-web-fetch]
 #                              [--workdir DIR]
 #                              [--include PATH]... -- CLAUDE_ARGS...
 #       The Claude engine (scripts/ai_engine.sh claude_run): runs
@@ -62,6 +63,13 @@
 #       --claude-web-search starts the broker with --allow-web-search, so the
 #       provider's web search tool (the CLI's WebSearch) passes the relay;
 #       the container keeps --network none either way.
+#       --claude-web-fetch (Refs #10805, P2) starts the web-broker of
+#       dependency_registry_proxy.py through web_egress_launch.sh on
+#       ${root}/socket/web.sock and mounts it; the container's bridge on
+#       127.0.0.1:3129 is the CLI's HTTPS_PROXY, so WebFetch reaches only
+#       allowlisted hosts. When the broker cannot start the run logs
+#       `WEB_EGRESS outcome=skipped` and goes on without WebFetch (removed
+#       from --tools and denied in the settings).
 #       Exit 75: isolation unavailable (no Docker or python3, image build
 #       failed); the caller falls back to codex (plan D1). Exit 73: the relay
 #       did not start for this account. Otherwise the CLI's exit status.
@@ -188,6 +196,8 @@ claude_instructions=""
 claude_home=""
 hide_claude_md="false"
 claude_web_search="false"
+claude_web_fetch="false"
+web_egress_sourced="false"
 image_context_out=""
 includes=()
 codex_args=()
@@ -211,6 +221,7 @@ while [ "$#" -gt 0 ]; do
 		--claude-home) claude_home="${2:-}"; shift 2 ;;
 		--hide-claude-md) hide_claude_md="true"; shift ;;
 		--claude-web-search) claude_web_search="true"; shift ;;
+		--claude-web-fetch) claude_web_fetch="true"; shift ;;
 		--out) image_context_out="${2:-}"; shift 2 ;;
 		--) shift; codex_args=("$@"); break ;;
 		*) echo "::error::CODEX_ISOLATION unknown argument: $1" >&2; exit 2 ;;
@@ -219,6 +230,7 @@ done
 
 case "${engine}" in codex|claude) ;; *) echo "::error::CODEX_ISOLATION --engine must be codex or claude" >&2; exit 2 ;; esac
 [ "${engine}" = codex ] || [ "${action}" = run ] || [ "${action}" = image-context ] || { echo "::error::CODEX_ISOLATION --engine claude is only valid for run" >&2; exit 2; }
+[ "${claude_web_fetch}" = false ] || [ "${engine}" = claude ] || { echo "::error::CODEX_ISOLATION --claude-web-fetch needs --engine claude" >&2; exit 2; }
 
 # SANDBOX_SOLC_VERSIONS (default empty, opt-in): validated here, before any
 # use. Only the normalised list (versions joined with `_`, characters [0-9._])
@@ -937,6 +949,9 @@ finish()
 		docker_env rm -f "${lockfile_regen_container}" >/dev/null 2>&1 || true
 	fi
 	deps_broker_stop
+	if [ "${web_egress_sourced}" = true ] && declare -F web_egress_collect >/dev/null; then
+		web_egress_collect "${container}" || true
+	fi
 	rm -f "${root}/socket/provider.sock" "${root}/prompt"
 	if [ "${ephemeral}" = true ]; then
 		rm -rf -- "${root}"
@@ -1078,6 +1093,61 @@ for _ in $(seq 1 50); do
 done
 [ -S "${root}/socket/provider.sock" ] || relay_unavailable "model broker unavailable"
 
+# Agent web fetch (Refs #10805, P2; --engine claude only). Any failure keeps
+# the run as before this phase: WebFetch leaves --tools and the settings
+# deny it (no CLAUDE_DISALLOWED_TOOLS mechanism exists here), and the copied
+# instructions say web fetch is unavailable, since claude_run rendered the
+# WebFetch note before this start was tried.
+web_egress_drop_fetch()
+{
+	local web_egress_index web_egress_tools
+	for ((web_egress_index = 0; web_egress_index < ${#codex_args[@]}; web_egress_index++)); do
+		if [ "${codex_args[$web_egress_index]}" = "--tools" ] && [ $((web_egress_index + 1)) -lt "${#codex_args[@]}" ]; then
+			web_egress_tools=",${codex_args[$((web_egress_index + 1))]},"
+			web_egress_tools="${web_egress_tools//,WebFetch,/,}"
+			web_egress_tools="${web_egress_tools#,}"
+			codex_args[$((web_egress_index + 1))]="${web_egress_tools%,}"
+		fi
+	done
+	PYTHONDONTWRITEBYTECODE=1 "${python_bin}" -I -c '
+import json, sys
+path = sys.argv[1]
+with open(path, encoding="utf-8") as handle:
+	settings = json.load(handle)
+permissions = settings.setdefault("permissions", {})
+permissions["allow"] = [rule for rule in permissions.get("allow", []) if rule != "WebFetch"]
+deny = [rule for rule in permissions.get("deny", []) if isinstance(rule, str)]
+if "WebFetch" not in deny:
+	deny.append("WebFetch")
+permissions["deny"] = deny
+with open(path, "w", encoding="utf-8") as handle:
+	json.dump(settings, handle, indent=2)
+	handle.write("\n")
+' "${root}/support/settings.json" || fail "web fetch removal failed"
+	printf '\n\nWeb fetch is not available in this run after all: the `WebFetch` tool was removed because the web-broker did not start. Do not try to fetch pages.\n' \
+		>> "${root}/support/instructions.md" || fail "web fetch removal failed"
+}
+web_egress_run_role="${WEB_EGRESS_ROLE:-unknown}"
+[[ "${web_egress_run_role}" =~ ^[A-Z][A-Z0-9_]{0,63}$ ]] || web_egress_run_role="unknown"
+if [ "${engine}" = claude ] && [ "${claude_web_fetch}" = true ]; then
+	web_egress_started=false
+	if [ ! -f "${support_dir}/web_egress_launch.sh" ] || [ -L "${support_dir}/web_egress_launch.sh" ]; then
+		echo "WEB_EGRESS outcome=skipped reason=launcher_missing role=${web_egress_run_role}" >&2
+	else
+		# shellcheck source=web_egress_launch.sh
+		source "${support_dir}/web_egress_launch.sh"
+		web_egress_sourced=true
+		if web_egress_start "${web_egress_run_role}" "${support_dir}" "${root}/web-egress" "${root}/socket/web.sock"; then
+			web_egress_docker_args
+			web_egress_started=true
+		fi
+	fi
+	if [ "${web_egress_started}" != true ]; then
+		claude_web_fetch=false
+		web_egress_drop_fetch
+	fi
+fi
+
 if [ "${mode}" = workspace ]; then
 	limits=(--pids-limit 1024 --memory 6g --cpus "$(cpu_limit 4)" --tmpfs "/tmp:rw,nosuid,nodev,exec,size=2g")
 else
@@ -1099,6 +1169,11 @@ if [ "${engine}" = claude ]; then
 	# sandbox. The container runs as the runner's UID, which is root only on
 	# runners that run as root; the container is the sandbox either way.
 	[ "$(id -u)" -ne 0 ] || engine_env+=(--env IS_SANDBOX=1)
+	# Web-broker socket and proxy mounts plus the proxy environment (empty
+	# unless web fetch started above); no --network argument is added.
+	if [ "${claude_web_fetch}" = true ]; then
+		engine_env+=(${WEB_EGRESS_DOCKER_ARGS[@]+"${WEB_EGRESS_DOCKER_ARGS[@]}"})
+	fi
 	inner_name="claude-isolated"
 	# shellcheck disable=SC2016  # expanded inside the container
 	inner_script='
@@ -1114,6 +1189,31 @@ if [ "${engine}" = claude ]; then
 		trap "kill ${bridge_pid} 2>/dev/null || true" EXIT
 		python3 -c "import socket,time; [(time.sleep(.1) if s.connect_ex((\"127.0.0.1\",8765)) else exit(0)) for s in (socket.socket() for _ in range(50))]; exit(1)" \
 			|| { echo "::error::CODEX_ISOLATION model bridge unavailable" >&2; exit 98; }
+		# Agent web fetch (Refs #10805, P2): the web bridge is the HTTPS_PROXY
+		# of the CLI.
+		if [ -n "${WEB_EGRESS_BRIDGE_SOCKET:-}" ]; then
+			python3 /web-egress/proxy.py bridge "${WEB_EGRESS_BRIDGE_SOCKET}" 3129 &
+			web_egress_bridge_pid=$!
+			trap "kill ${bridge_pid} ${web_egress_bridge_pid} 2>/dev/null || true" EXIT
+			# A bridge that does not come up takes WebFetch out of --tools.
+			if ! python3 -c "import socket,time; [(time.sleep(.1) if s.connect_ex((\"127.0.0.1\",3129)) else exit(0)) for s in (socket.socket() for _ in range(50))]; exit(1)"; then
+				echo "WEB_EGRESS outcome=skipped reason=bridge_unavailable" >&2
+				web_egress_next=""
+				web_egress_args=()
+				for web_egress_arg in "$@"; do
+					if [ "${web_egress_next}" = tools ]; then
+						web_egress_arg=",${web_egress_arg},"
+						web_egress_arg="${web_egress_arg//,WebFetch,/,}"
+						web_egress_arg="${web_egress_arg#,}"
+						web_egress_arg="${web_egress_arg%,}"
+					fi
+					web_egress_next=""
+					if [ "${web_egress_arg}" = "--tools" ]; then web_egress_next=tools; fi
+					web_egress_args+=("${web_egress_arg}")
+				done
+				set -- "${web_egress_args[@]}"
+			fi
+		fi
 		# Opt-in solc (SANDBOX_SOLC_VERSIONS): HOME is a fresh tmpfs, so link
 		# the Hardhat compilers-v2 cache of the image into it (no-op without solc).
 		if [ -d /opt/solc/hardhat-nodejs/compilers-v2/linux-amd64 ]; then
