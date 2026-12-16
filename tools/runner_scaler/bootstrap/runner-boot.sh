@@ -34,6 +34,9 @@ set -euo pipefail
 RUNNER_VERSION="2.339.0"
 RUNNER_SHA256="f0838d46be1acab720e7d01fdb60ff7b3b5b6c763c3de9d045aadfcbbb4a1599"
 RUNNER_USER="runner"
+# Commands drop to the runner user with runuser, never sudo: a droplet created
+# without an SSH key has root's password expired, so sudo's PAM account check
+# for root fails ("Authentication token manipulation error"; 2026-12-16 canary).
 RUNNER_HOME="/home/${RUNNER_USER}"
 RUNNER_DIR="${RUNNER_HOME}/actions-runner"
 MIN_FREE_DISK_GB=10
@@ -155,7 +158,7 @@ wait_for_docker()
 	local attempt
 	for attempt in $(seq 1 12); do
 		systemctl is-active --quiet docker || systemctl start docker > /dev/null 2>&1 || true
-		if sudo -u "${RUNNER_USER}" docker info > /dev/null 2> /tmp/docker-info.err; then
+		if runuser -u "${RUNNER_USER}" -- docker info > /dev/null 2> /tmp/docker-info.err; then
 			[ "${attempt}" -eq 1 ] || console "outcome=docker_ready attempt=${attempt}"
 			return 0
 		fi
@@ -172,11 +175,9 @@ self_check()
 	for cmd in "${SELF_CHECK_COMMANDS[@]}"; do
 		command -v "${cmd}" > /dev/null 2>&1 || fail_boot "missing_command_${cmd}"
 	done
-	# The apt runs before this (installdependencies.sh) can make needrestart
-	# restart the Docker daemon, so wait for it instead of failing the boot on
-	# the first try (2026-12-16 canary: every droplet failed docker_unreachable).
+	# Allow for needrestart restarting dockerd after the dependency install.
 	wait_for_docker || fail_boot docker_unreachable
-	sudo -u "${RUNNER_USER}" python3 -m venv /tmp/runner-boot-venv || fail_boot python_venv_failed
+	runuser -u "${RUNNER_USER}" -- python3 -m venv /tmp/runner-boot-venv || fail_boot python_venv_failed
 	rm -rf /tmp/runner-boot-venv
 	gh --version > /dev/null || fail_boot gh_failed
 	free_gb="$(df --output=avail -BG / | tail -n 1 | tr -dc '0-9')"
@@ -196,7 +197,7 @@ main()
 	console "outcome=self_check_passed"
 	# One job, then exit: a JIT runner is ephemeral by construction.
 	set +e
-	sudo -u "${RUNNER_USER}" -H bash -c 'cd "$1" && exec ./run.sh --jitconfig "$2"' runner-boot "${RUNNER_DIR}" "${JIT_CONFIG}" > "${RUN_LOG}" 2>&1
+	runuser -u "${RUNNER_USER}" -- bash -c 'cd "$1" && exec ./run.sh --jitconfig "$2"' runner-boot "${RUNNER_DIR}" "${JIT_CONFIG}" > "${RUN_LOG}" 2>&1
 	local rc=$?
 	set -e
 	console "outcome=runner_exited exit_code=${rc}"
