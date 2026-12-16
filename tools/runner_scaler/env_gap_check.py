@@ -17,6 +17,7 @@ Exit codes: 0 no droplet-only gap, 2 at least one, 1 the check itself failed.
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import os
 import re
@@ -68,6 +69,9 @@ class Client:
 	def _open(self, opener, request, timeout: int):
 		# GitHub's secondary rate limit answers 403/429 with Retry-After; wait
 		# and retry rather than report a gap-free scan.
+		# One retry per request for a transient 5xx or connection error, whichever
+		# attempt it lands on (also after a rate-limit wait).
+		retried = False
 		for attempt in range(4):
 			self.calls += 1
 			time.sleep(0.25)
@@ -75,7 +79,8 @@ class Client:
 				return opener.open(request, timeout=timeout)
 			except urllib.error.HTTPError as error:
 				# One retry for a transient server error, so a blip does not page.
-				if error.code in (500, 502, 503, 504) and attempt == 0:
+				if error.code in (500, 502, 503, 504) and not retried and attempt < 3:
+					retried = True
 					time.sleep(2)
 					continue
 				if error.code not in (403, 429) or attempt == 3:
@@ -85,10 +90,13 @@ class Client:
 				wait = int(error.headers.get("Retry-After") or 60 * (attempt + 1))
 				print(f"ENV_GAP_CHECK rate_limited wait={wait}s", file=sys.stderr)
 				time.sleep(min(wait, 300))
-			except urllib.error.URLError:
-				# One retry for a connection error or timeout.
-				if attempt:
+			except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException):
+				# One retry for a connection error or timeout. urllib wraps only
+				# send-time errors in URLError; a timeout or reset while awaiting the
+				# response headers surfaces as a raw OSError/HTTPException subclass.
+				if retried or attempt == 3:
 					raise
+				retried = True
 				time.sleep(2)
 		raise AssertionError("unreachable")
 
@@ -104,7 +112,8 @@ class Client:
 			location = error.headers.get("Location") if error.code in (301, 302, 303, 307, 308) else None
 			if not location:
 				raise
-		with urllib.request.urlopen(location, timeout=60) as response:
+		# Same retries as the API call; a plain Request carries no token.
+		with self._open(urllib.request.build_opener(), urllib.request.Request(location), 60) as response:
 			return response.read().decode("utf-8", "replace")
 
 	def _headers(self) -> dict[str, str]:
