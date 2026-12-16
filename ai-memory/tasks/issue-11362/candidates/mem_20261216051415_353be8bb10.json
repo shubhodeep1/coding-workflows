@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\nQ2: B\nQ3: B\n\nRATIONALE:\nQ1: Option B asks someone to supply the `CLAUDE_POOL run role=STALL_JUDGE \u2026` lines from run 49716971252, and nothing in the repository or GITHUB FACTS contains them. The data-provision guard therefore rules B out. GITHUB FACTS also show that run concluded `success`, so the refusal deferred the judge rather than failing the job. Option C ships nothing and leaves the next report of this fingerprint just as hard to classify. Option A is the only choice that ships a verifiable change. It keeps the v1 TSV record, the `ai_engine_fallback` signature, the non-capacity refusal and the rule that `all_accounts_failed` never falls back to codex. Its regression test fails on `c4b4d6c6` and passes with the fix.\nQ2: Option A can't be delivered. `scripts/workflow_failure_heal.py` is not in this issue's `ai:workflow-heal-scope:v1 paths=` list. The intake writes that marker, and the implement preflight refuses an issue whose body was edited (`scripts/implement_heal_preflight.sh`). The heal plan gate approves a plan only when every path it lists is inside the verified marker (`scripts/files_touched_scope_guard.py:2054-2060`). A plan that touches the payload builder would be held, then refused. Option B still serves the goal of Q1:A. Today the per-account `CLAUDE_POOL run \u2026` lines only reach the judge's private log via `2>>\"${log_file}\"`, so this issue's diagnosis found no evidence. Writing them into the reporting job's own log and job summary puts them in the run named by the heal marker's `runs=` ref, which the heal pipeline already reads.\nQ3: `scripts/clarify_isolated_run.sh:470-502` has the same per-account loop and the same `ai_engine_fallback \"${engine_role}\" all_accounts_failed` record (line 500) as the two named sites. It also already prints a `CLAUDE_POOL run role=\u2026 account=\u2026 outcome=\u2026 reason=\u2026` line (line 477), and it is inside the heal scope. If one of the three record sites skipped the sidecar, an `all_accounts_failed` report from a clarify role would stay unclassifiable, which is the gap this heal is meant to close.\n\nEXECUTION PLAN (required for any non-letter decision):\nQ2:\n  strategy: reframe\n  inputs:\n    - scripts/ai_engine_fallback_report.sh (lines 341-365 handle the pool reason; lines 416-419 call build-engine-fallback-payload with --records-file, which is not changed)\n    - scripts/review_untrusted_sandbox.sh (account loop at about lines 808-937)\n    - scripts/ai_engine.sh (`claude_run`, about lines 1160-1168)\n    - scripts/clarify_isolated_run.sh (account loop lines 470-502)\n    - scripts/workflow_failure_heal.py lines 2408-2455 (read-only reference: the payload keeps only valid v1 records plus one pool-reason line, so this heal does not change the payload)\n    - tests/test_ai_engine.py\n  steps:\n    - At each of the three `all_accounts_failed` record sites (Q3:B), append one line per account to a sidecar next to `AI_ENGINE_FALLBACK_RECORDS_FILE` (for example `${AI_ENGINE_FALLBACK_RECORDS_FILE}.accounts`). Use the fields epoch, role, account, outcome and reason, all as fixed-vocabulary tokens. Write nothing when `AI_ENGINE_FALLBACK_RECORDS_FILE` is unset, and treat a failed write as non-fatal so the existing refusal and exit code do not change.\n    - In `scripts/ai_engine_fallback_report.sh`, when the sidecar exists, keep only lines that match a strict token pattern, cap the line count, and emit each one as an `AI_ENGINE_FALLBACK_REPORT` log line plus a job-summary row. Leave the `build-engine-fallback-payload` arguments, the v1 records file and the dispatch payload unchanged. Without a sidecar, the output must be byte-identical to today.\n    - Add tests in tests/test_ai_engine.py that run the sandbox account loop with one `auth_failed` account and one `usage_limit` account. Assert that the `all_accounts_failed` v1 record is unchanged and that both per-account lines appear in the sidecar and in the report script's log and summary output. Add a test that a missing sidecar leaves the report output unchanged. The PR records that the new test fails on `c4b4d6c6` and passes with the fix.\n    - The PR body states that the root cause is not removed: this heal only makes the next re-report of this fingerprint classifiable from the reporting run's log.\n  replaces_acceptance_criterion: \"the per-account lines appear in the heal issue's failure evidence\"\n  equivalence_argument: Under the current scope, the heal issue's evidence can't be changed. The per-account outcomes become readable from the reporting run, which the next heal's marker (`runs=`) names and which the heal pipeline already reads. Today they sit only in a judge log that is never surfaced. The classification question this issue could not answer (auth_failed, relay_unavailable or usage_limit for each account) can then be answered from the reporting job's log.\n  reversibility: A later heal or ordinary issue, with `scripts/workflow_failure_heal.py` in its scope, can add an optional payload input that reads the same sidecar. Nothing in this change would need reverting, and without the sidecar the report path behaves exactly as before.\n\nESCALATION (required for any ESCALATE decision):\nNone.",
+  "fingerprint": "ba40d0eeaccf0b30ae45345e5f2d6446e94b70de20b94397a72e68625ab05397",
+  "lineage": {
+    "issue_number": 11362,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "49723650274",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49723650274",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11362"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261216051415_353be8bb10",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11362,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "49723650274"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #11362",
+  "timestamps": {
+    "created_at": "2026-12-16T05:14:15Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
