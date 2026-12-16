@@ -19157,6 +19157,30 @@ gh_retry() { echo "SENTINEL_GH_RETRY"; }
 	assert "POST_CODEX_COMMENT_AUTHOR_FILTER issue=10 outcome=filtered ignored=1" in result.stderr, result.stderr
 
 
+def test_post_codex_comment_blockers_block_invalid_branches():
+	"""Issue #11315: an empty IMPLEMENT_FIXUP_BLOCKERS_V1 block and a block
+	naming another source issue authorise no blockers; a comment without a
+	block (written before the block existed) keeps its "- #N" lines."""
+	script = POLLER_SCRIPT.read_text(encoding="utf-8")
+	fns = "".join(_extract_bash_function(script, sig) for sig in (
+		"extract_fix_issues_from_comment() {",
+		"extract_implement_fixup_blockers_from_comment() {",
+		"post_codex_comment_blockers() {",
+	))
+	snippet = "set -euo pipefail\n" + fns + '\npost_codex_comment_blockers "${BODY}" 10\n'
+	listed = f"{_POST_CODEX_FIX_HEADING}\n\n- #501\n- #999\n"
+	cases = [
+		(listed + "<!-- IMPLEMENT_FIXUP_BLOCKERS_V1\nIMPLEMENT_FIXUP_BLOCKERS_V1 -->", [], True),
+		(listed + '<!-- IMPLEMENT_FIXUP_BLOCKERS_V1\n{"fixup_issue_numbers":[501],"blocks_source_issue":99}\nIMPLEMENT_FIXUP_BLOCKERS_V1 -->', [], True),
+		(listed, [501, 999], False),
+	]
+	for body, expected, invalid in cases:
+		result = _run_bash_snippet(snippet, {"BODY": body})
+		assert result.returncode == 0, result.stderr
+		assert json.loads(result.stdout) == expected, (body, result.stdout)
+		assert ("POST_CODEX_COMMENT_AUTHOR_FILTER issue=10 outcome=block_invalid" in result.stderr) is invalid, result.stderr
+
+
 def test_review_blocked_merged_fix_followup_retargets_base_to_integration_branch():
 	script = POLLER_SCRIPT.read_text(encoding="utf-8")
 	assert "resolve_active_orchestrator_context_for_issue \"${rb_issue}\" \"${TRACKING_NUM:-}\"" in script
