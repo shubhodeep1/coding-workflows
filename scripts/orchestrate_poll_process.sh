@@ -3872,7 +3872,7 @@ PLAN_BASE_CI_GATE_STAGED="${PLAN_BASE_CI_GATE_STAGED:-false}"
 # Pipeline work-in-progress cap (scripts/plan_base_ci_gate.sh). Empty = the
 # helper's default: 5 in shubhodeep1/coding-workflows, 0 (off) elsewhere.
 PIPELINE_WIP_CAP="${PIPELINE_WIP_CAP-}"
-PIPELINE_WIP_CAP_EXEMPT_LABELS="${PIPELINE_WIP_CAP_EXEMPT_LABELS:-ai:comprehensive-test-pending}"
+PIPELINE_WIP_CAP_EXEMPT_LABELS="${PIPELINE_WIP_CAP_EXEMPT_LABELS:-ai:comprehensive-test-pending,ai:priority}"
 
 # Issue #8249: heal-route counterfactual gate for stall-recovery
 # auto-approval (see _plan_heal_counterfactual_check). On by default; `false`
