@@ -227,3 +227,11 @@ def test_runner_user_can_install_global_npm_packages() -> None:
 	assert 'chown -R "${RUNNER_USER}:${RUNNER_USER}" /usr/local/lib/node_modules /usr/local/bin' in setup
 	assert "test -w /usr/local/lib/node_modules || fail_boot npm_global_not_writable" in TEXT
 
+
+def test_ssh_keys_parse_ids_and_fingerprints_and_skip_bad_entries() -> None:
+	logged: list[tuple] = []
+	config = from_env({"RUNNER_SCALER_SSH_KEYS": "123, 3B:16:BF:E4:8B:00:8B:B8:59:8C:A9:D3:F0:19:45:FA ssh-rsa-AAAA 123"}, log=lambda *a, **k: logged.append((a, k)))
+	assert config.ssh_keys == ("123", "3b:16:bf:e4:8b:00:8b:b8:59:8c:a9:d3:f0:19:45:fa")
+	assert any(k.get("key") == "RUNNER_SCALER_SSH_KEYS" for _, k in logged)
+	assert from_env({}).ssh_keys == ()
+
