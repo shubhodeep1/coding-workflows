@@ -26511,18 +26511,28 @@ STALL_EOF
       # the pipeline login on the head, and runs the standalone merge chain
       # (_standalone_attempt_merge_required_checks: open, mergeable, base
       # freshness through the merge lease, green required checks, head-bound
-      # merge). A busy lease labels the PR ai:merge-lease-wait (requeued).
-      # Switch off: the legacy log-only body, unchanged.
+      # merge). A busy lease leaves the PR waiting under the lease gate's own
+      # label decision (requeued). Switch off, ENABLE_AUTO_MERGE not true, or
+      # a PR whose base is an orchestrator integration branch (the main
+      # ready-to-merge loop owns those merges: backpressure, sibling-conflict
+      # probe, pre-merge rebase): the legacy log-only body.
       # Log: ORCH_STALL_MERGE issue=<n> pr=<n|-> head=<sha|invalid>
       # outcome=merge_requested|requeued|refused|skipped|legacy reason=<token>
       # API calls: the resolver's reads, 1 statuses read, one memoized
       # trusted-login read, and the merge chain's reads.
       local _osm_pr="" _osm_pr_json="" _osm_state="" _osm_mergeable="" _osm_head="" _osm_base="" _osm_head_ref=""
       local _osm_head_repo="" _osm_log_head="invalid" _osm_outcome="" _osm_reason="" _osm_statuses="" _osm_login="" _osm_gate=""
+      local _osm_legacy_reason="" _osm_integration="false" _osm_this_repo=""
       if ! _stall_merge_required_checks_enabled; then
+        _osm_legacy_reason="required_checks_chain_disabled"
+      elif [ "${ENABLE_AUTO_MERGE:-true}" != "true" ]; then
+        # The repository-wide auto-merge kill switch also stops this merge.
+        _osm_legacy_reason="auto_merge_disabled"
+      fi
+      if [ -n "${_osm_legacy_reason}" ]; then
         echo "  Issue #${issue_num} stuck at ready-to-merge. Main merge loop will retry."
         tg_notify "Stall recovery: issue #${issue_num} stuck at ready-to-merge for ${stall_minutes}m (attempt $((recovery_count + 1))). Merge loop will retry."$'\n'"Issue: $(_gh_url "issues/${issue_num}")" "DEBUG"
-        echo "ORCH_STALL_MERGE issue=${issue_num} pr=- head=invalid outcome=legacy reason=required_checks_chain_disabled"
+        echo "ORCH_STALL_MERGE issue=${issue_num} pr=- head=invalid outcome=legacy reason=${_osm_legacy_reason}"
         STALL_RECOVERY_SHOULD_INCREMENT="true"
       else
         STALL_IMPL_PR_FAILURE_REASON=""
@@ -26555,18 +26565,28 @@ STALL_EOF
           _osm_base="$(printf '%s' "${_osm_pr_json}" | jq -r 'if (type == "object" and .base.ref?) then .base.ref else empty end' 2>/dev/null | tail -n1)"
           _osm_head_ref="$(printf '%s' "${_osm_pr_json}" | jq -r 'if (type == "object" and .head.ref?) then .head.ref else empty end' 2>/dev/null | tail -n1)"
           _osm_head_repo="$(printf '%s' "${_osm_pr_json}" | jq -r 'if type == "object" then (.head.repo.full_name? // "") else "" end' 2>/dev/null | tail -n1)"
-          # A fork (or deleted-fork) head gets no final-CI dispatch.
-          if [ -z "${_osm_head_repo}" ] || [ "${_osm_head_repo}" != "${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}" ]; then
+          # A fork (or deleted-fork) head gets no final-CI dispatch. GitHub
+          # owner/repo names are case-insensitive.
+          _osm_this_repo="${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}"
+          if [ -z "${_osm_head_repo}" ] || [ "${_osm_head_repo,,}" != "${_osm_this_repo,,}" ]; then
             _osm_head_ref=""
           fi
           if [[ "${_osm_head}" =~ ^[0-9a-f]{40}$ ]]; then
             _osm_log_head="${_osm_head}"
           fi
+          # A sub-issue PR into an orchestrator integration branch merges only
+          # through the main ready-to-merge loop, whose integration gates
+          # (INTEGRATION_BACKPRESSURE_BLOCK_MERGES, probe_sibling_merge_conflicts
+          # / MAX_MERGE_DEFERRALS, _sync_integration_and_rebase_subissue) are
+          # usually why it stalled here; the standalone chain has none of them.
+          if [ -n "${_osm_base}" ] && printf '%s\n' "${_osm_base}" | grep -Eq -- "${ORCH_INTEGRATION_BRANCH_PATTERN:-^orchestrator/project-}"; then
+            _osm_integration="true"
+          fi
           # Approved: the newest ai-review/head-gate status on this head is a
           # success posted by the pipeline's own login (unblock_trusted_login),
           # so a PR author cannot forge it. Any read failure refuses.
           _osm_gate="unavailable"
-          if [ "${_osm_log_head}" != "invalid" ]; then
+          if [ "${_osm_integration}" != "true" ] && [ "${_osm_log_head}" != "invalid" ]; then
             unblock_trusted_login >/dev/null 2>&1 || true
             _osm_login="${UNBLOCK_TRUSTED_LOGIN:-}"
             if [ -n "${_osm_login}" ] \
@@ -26582,7 +26602,12 @@ STALL_EOF
               ' 2>/dev/null || echo "unavailable")"
             fi
           fi
-          if [ "${_osm_gate}" != "success" ]; then
+          if [ "${_osm_integration}" = "true" ]; then
+            echo "  Issue #${issue_num} stuck at ready-to-merge. Main merge loop will retry."
+            _osm_outcome="legacy"
+            _osm_reason="integration_main_loop"
+            STALL_RECOVERY_SHOULD_INCREMENT="true"
+          elif [ "${_osm_gate}" != "success" ]; then
             _osm_outcome="refused"
             _osm_reason="not_approved"
             STALL_RECOVERY_EFFECTIVE_ACTION="attempt_merge_refused_not_approved"
@@ -26593,13 +26618,19 @@ STALL_EOF
             _osm_reason="approved_green"
             STALL_RECOVERY_EFFECTIVE_ACTION="attempt_merge_merge_requested"
             STALL_RECOVERY_SHOULD_INCREMENT="true"
+          elif [ "${PR_BASE_FRESHNESS_OUTCOME:-}" = "lease_wait" ] && [ "${MERGE_LEASE_REASON:-}" = "source_issue_not_planned" ]; then
+            # The lease gate unlabelled an orphan whose source issue is closed
+            # as not planned: no grant will come, so the attempt counts and
+            # the ladder escalates.
+            _osm_outcome="refused"
+            _osm_reason="source_issue_not_planned"
+            STALL_RECOVERY_EFFECTIVE_ACTION="attempt_merge_refused_source_issue_not_planned"
+            STALL_RECOVERY_SHOULD_INCREMENT="true"
           elif [ "${PR_BASE_FRESHNESS_OUTCOME:-}" = "lease_wait" ]; then
-            # The lease gate labelled the PR; re-adding the label is an
-            # idempotent belt-and-braces step. Waiting in the queue is not a
-            # failed attempt.
-            if declare -F _merge_lease_label_wait >/dev/null 2>&1; then
-              PR_CHECKS_REPOSITORY="${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}" _merge_lease_label_wait "${_osm_pr}" || true
-            fi
+            # The lease gate already made the label decision: it labels a
+            # waiter ai:merge-lease-wait, and leaves a live holder waiting on
+            # an earlier holder (holder_shares_paths) unlabelled for the
+            # review sweep. Waiting in the queue is not a failed attempt.
             _osm_outcome="requeued"
             _osm_reason="merge_lease_wait"
             STALL_RECOVERY_EFFECTIVE_ACTION="attempt_merge_requeued_merge_lease_wait"

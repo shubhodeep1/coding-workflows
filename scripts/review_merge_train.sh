@@ -2737,6 +2737,9 @@ _mt_merge_lease_tick()
 				_mt_merge_lease_queue_log "${tick_base}" "${tick_prs_json}" "${MERGE_LEASE_PR}" "${MERGE_LEASE_ACQUIRED:-0}" "${MERGE_LEASE_PR}" || true
 				continue
 			fi
+			# Issue #11331: the release token is per holder; a value left by an
+			# earlier base must not reach the revoked_idle requeue below.
+			tick_rel_token=""
 			if [ "${tick_p2}" = 1 ] && [ "${tick_reason}" != "holder_closed" ]; then
 				# Skip the released holder until its head changes (or, for
 				# revoked_no_head_gate, until its head-gate passes; #9983 G5).
@@ -2778,7 +2781,7 @@ _mt_merge_lease_tick()
 			# Issue #11331: an idle holder that is still approved and green goes
 			# back in the queue instead of being stranded without a label.
 			if [ "${tick_reason}" = "revoked_idle" ]; then
-				_mt_merge_lease_requeue_released "${tick_rel_pr}" "${tick_holder_head}" "${tick_base}" "${tick_holder_row}"
+				_mt_merge_lease_requeue_released "${tick_rel_pr}" "${tick_holder_head}" "${tick_base}" "${tick_holder_row}" "${tick_rel_token:-${tick_reason}}"
 			fi
 			MERGE_LEASE_STATE="released"
 		fi
@@ -3574,6 +3577,8 @@ _mt_merge_lease_tick_multi()
 			fi
 		fi
 		[ -n "${tm_reason}" ] || continue
+		# Issue #11331: as the single-holder tick, no stale release token.
+		tm_rel_token=""
 		if [ "${tm_p2}" = 1 ] && [ "${tm_reason}" != "holder_closed" ]; then
 			tm_skip_head="${tm_listed_head:-${tm_h_head}}"
 			if [[ "${tm_skip_head}" =~ ^[0-9a-f]{40}$ ]]; then
@@ -3610,7 +3615,7 @@ _mt_merge_lease_tick_multi()
 		_mt_log "MERGE_LEASE pr=${tm_h} base=${tm_base} mode=tick outcome=released reason=${tm_reason} held_s=${tm_rel_held:--} merged=${tm_merged}"
 		# Issue #11331: as the single-holder tick.
 		if [ "${tm_reason}" = "revoked_idle" ]; then
-			_mt_merge_lease_requeue_released "${tm_h}" "${tm_listed_head}" "${tm_base}" "${tm_listed_row}"
+			_mt_merge_lease_requeue_released "${tm_h}" "${tm_listed_head}" "${tm_base}" "${tm_listed_row}" "${tm_rel_token:-${tm_reason}}"
 		fi
 		tm_released=1
 		tm_rd_released="${tm_rd_released}${tm_h} "
@@ -4445,7 +4450,7 @@ _mt_merge_lease_block_label()
 _mt_merge_on_grant()
 {
 	local mog_row="$1" mog_base="$2" mog_pr mog_head mog_head_ref mog_head_repo mog_draft mog_labels mog_block
-	local mog_hold_rc mog_issues mog_issue mog_owner="${MT_REPO%%/*}" mog_name="${MT_REPO#*/}"
+	local mog_hold_rc mog_issues mog_issue mog_owner="${MT_REPO%%/*}" mog_name="${MT_REPO#*/}" mog_live_labels=""
 	_MT_MERGE_ON_GRANT_REASON="disabled"
 	_MT_MERGE_ON_GRANT_METHOD="squash"
 	[ "${ENABLE_AUTO_MERGE:-true}" = "true" ] || return 1
@@ -4504,6 +4509,21 @@ _mt_merge_on_grant()
 		_MT_MERGE_ON_GRANT_REASON="base_$(printf '%s' "${PR_BASE_FRESHNESS_OUTCOME:-unknown}" | tr -c 'a-z0-9_' '_')"
 		return 1
 	fi
+	# The listing row can be minutes old, and the review run this path
+	# replaces re-read labels before merging: re-read them live so a block
+	# or hold label added since the listing stops the merge. A failed read
+	# refuses (labels_unavailable) and the caller dispatches the review.
+	if ! mog_live_labels="$(gh_retry _safe_gh_jq "repos/${MT_REPO}/issues/${mog_pr}/labels?per_page=100" 2>/dev/null)" \
+		|| [ -z "${mog_live_labels}" ] \
+		|| ! mog_live_labels="$(jq -r 'if type == "array" then ([ .[] | if type == "object" then (.name // "") else tostring end ] | join("\n")) else error("not an array") end' <<< "${mog_live_labels}" 2>/dev/null)"; then
+		_MT_MERGE_ON_GRANT_REASON="labels_unavailable"
+		return 1
+	fi
+	mog_block="$(_mt_merge_lease_block_label "${mog_live_labels}")"
+	if [ -n "${mog_block}" ]; then
+		_MT_MERGE_ON_GRANT_REASON="blocked_by_${mog_block}"
+		return 1
+	fi
 	if ! gh_retry gh pr merge "${mog_pr}" --repo "${MT_REPO}" "--${_MT_MERGE_ON_GRANT_METHOD}" --auto --match-head-commit "${mog_head}" >/dev/null 2>&1; then
 		_MT_MERGE_ON_GRANT_REASON="merge_call_failed"
 		return 1
@@ -4547,12 +4567,18 @@ _mt_merge_lease_grant_merge()
 	[ "${mlgm_rc}" -eq 0 ] && [ "${_MT_MERGE_ON_GRANT_REASON}" = "head_approved_green" ]
 }
 
-# _mt_merge_lease_requeue_released <pr> <head_sha> <base> <listed_row_json>
+# _mt_merge_lease_requeue_released <pr> <head_sha> <base> <listed_row_json> [<release_token>]
 # Issue #11331: after a `revoked_idle` release, put a holder that is still
 # open, not a draft, unblocked, approved and green back in the queue (re-add
-# the wait label: the back of the queue). Its soft revoked_idle skip entry
-# lets the next grant reach it once (#10044 G3), and that grant goes through
-# merge-on-grant. Same switches as _mt_merge_on_grant. Runs in a subshell
+# the wait label). It rejoins the queue under the existing order (priority
+# group, then lowest PR number); no enqueue position is recorded, so it is
+# not placed behind the waiters already queued. Its soft revoked_idle skip
+# entry lets the next grant reach it once (#10044 G3), and that grant goes
+# through merge-on-grant. <release_token> is the skip token the tick wrote
+# (default revoked_idle): a hard token (revoked_idle_unparked,
+# unparked_green_spent) holds the head out of the queue, so the label would
+# only hide the PR from the review sweep; it logs reason=skip_hard instead.
+# Same switches as _mt_merge_on_grant. Runs in a subshell
 # (no tick state changes). API calls: _mt_merge_lease_head_approved_green and
 # 1 label POST. Never fails the tick.
 # Log: MERGE_LEASE pr=<n> base=<b> mode=tick outcome=requeued
@@ -4560,8 +4586,10 @@ _mt_merge_lease_grant_merge()
 _mt_merge_lease_requeue_released()
 {
 	(
-		mlr_pr="$1"; mlr_head="$2"; mlr_base="$3"; mlr_row="$4"; mlr_why=""
-		if [ "${ENABLE_AUTO_MERGE:-true}" != "true" ] || [ "${MT_PR_CHECKS_LIB_LOADED:-}" != "true" ] \
+		mlr_pr="$1"; mlr_head="$2"; mlr_base="$3"; mlr_row="$4"; mlr_token="${5:-revoked_idle}"; mlr_why=""
+		if [ "${mlr_token}" != "revoked_idle" ]; then
+			mlr_why="skip_hard"
+		elif [ "${ENABLE_AUTO_MERGE:-true}" != "true" ] || [ "${MT_PR_CHECKS_LIB_LOADED:-}" != "true" ] \
 			|| ! declare -F _merge_lease_ready_grant_enabled >/dev/null 2>&1 || ! _merge_lease_ready_grant_enabled \
 			|| ! declare -F _merge_lease_label_wait >/dev/null 2>&1; then
 			mlr_why="disabled"

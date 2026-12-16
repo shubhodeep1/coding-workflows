@@ -60,6 +60,7 @@ _standalone_attempt_merge_required_checks() {
   STALL_MERGE_REFUSAL_REASON="${STUB_REFUSAL}"
   STALL_MERGE_CHECKS_IN_FLIGHT="${STUB_IN_FLIGHT}"
   PR_BASE_FRESHNESS_OUTCOME="${STUB_FRESHNESS}"
+  MERGE_LEASE_REASON="${STUB_LEASE_REASON:-}"
   return "${STUB_CHAIN_RC}"
 }
 _merge_lease_label_wait() { printf '_merge_lease_label_wait %s\\n' "$*" >> "$CALLS_FILE"; }
@@ -87,9 +88,9 @@ def _statuses(state: str = "success", login: str = LOGIN) -> str:
 	])
 
 
-def _pr_json(head_repo: str = "o/r") -> str:
+def _pr_json(head_repo: str = "o/r", base: str = "main") -> str:
 	return json.dumps({"number": 42, "state": "open", "mergeable": True, "head": {"sha": GOOD_SHA, "ref": "ai/issue-7",
-		"repo": {"full_name": head_repo}}, "base": {"ref": "main"}})
+		"repo": {"full_name": head_repo}}, "base": {"ref": base}})
 
 
 def _run(tmp_path: Path, **overrides: str) -> dict:
@@ -129,9 +130,11 @@ def _merge_log(out: str) -> list[str]:
 
 
 def test_lease_wait_requeues_without_spending_budget(tmp_path: Path) -> None:
-	r = _run(tmp_path, STUB_CHAIN_RC="1", STUB_REFUSAL="base_not_fresh", STUB_FRESHNESS="lease_wait")
+	r = _run(tmp_path, STUB_CHAIN_RC="1", STUB_REFUSAL="base_not_fresh", STUB_FRESHNESS="lease_wait", STUB_LEASE_REASON="held")
 	assert _merge_log(r["out"]) == [f"ORCH_STALL_MERGE issue=7 pr=42 head={GOOD_SHA} outcome=requeued reason=merge_lease_wait"]
-	assert "_merge_lease_label_wait 42" in r["calls"]
+	# The lease gate owns the label decision (a live holder waiting on
+	# holder_shares_paths stays unlabelled for the review sweep).
+	assert not [c for c in r["calls"] if c.startswith("_merge_lease_label_wait")]
 	assert r["EFFECTIVE"] == "attempt_merge_requeued_merge_lease_wait"
 	assert r["INCREMENT"] == "false"
 	assert "Merge attempt: requeued" in r["notify"]
@@ -205,3 +208,34 @@ def test_switch_off_keeps_the_legacy_body(tmp_path: Path) -> None:
 	assert r["calls"] == []
 	assert r["EFFECTIVE"] == "attempt_merge"
 	assert r["INCREMENT"] == "true"
+
+
+def test_not_planned_source_issue_counts_the_attempt(tmp_path: Path) -> None:
+	r = _run(tmp_path, STUB_CHAIN_RC="1", STUB_REFUSAL="base_not_fresh", STUB_FRESHNESS="lease_wait",
+		STUB_LEASE_REASON="source_issue_not_planned")
+	assert _merge_log(r["out"]) == [f"ORCH_STALL_MERGE issue=7 pr=42 head={GOOD_SHA} outcome=refused reason=source_issue_not_planned"]
+	assert not [c for c in r["calls"] if c.startswith("_merge_lease_label_wait")]
+	assert r["EFFECTIVE"] == "attempt_merge_refused_source_issue_not_planned"
+	assert r["INCREMENT"] == "true"
+
+
+def test_integration_base_stays_with_the_main_merge_loop(tmp_path: Path) -> None:
+	r = _run(tmp_path, STUB_PR_JSON=_pr_json(base="orchestrator/project-12"))
+	assert _merge_log(r["out"]) == [f"ORCH_STALL_MERGE issue=7 pr=42 head={GOOD_SHA} outcome=legacy reason=integration_main_loop"]
+	assert r["calls"] == []
+	assert r["EFFECTIVE"] == "attempt_merge"
+	assert r["INCREMENT"] == "true"
+
+
+def test_auto_merge_kill_switch_keeps_the_legacy_body(tmp_path: Path) -> None:
+	r = _run(tmp_path, ENABLE_AUTO_MERGE="false")
+	assert _merge_log(r["out"]) == ["ORCH_STALL_MERGE issue=7 pr=- head=invalid outcome=legacy reason=auto_merge_disabled"]
+	assert r["calls"] == []
+	assert r["EFFECTIVE"] == "attempt_merge"
+	assert r["INCREMENT"] == "true"
+
+
+def test_same_repo_head_compares_case_insensitively(tmp_path: Path) -> None:
+	r = _run(tmp_path, STUB_PR_JSON=_pr_json(head_repo="O/R"))
+	chain = [c for c in r["calls"] if c.startswith("_standalone_attempt_merge_required_checks")]
+	assert chain == [f"_standalone_attempt_merge_required_checks 7 42 open true {GOOD_SHA} main ai/issue-7"]

@@ -219,6 +219,22 @@ class MergeOnGrantHelpers(unittest.TestCase):
 		self.assertIn("rc=1 reason=forward_merge_auto_merge_disabled", out)
 		self.assertNotIn("merged", h.state)
 
+	def test_block_label_added_after_the_listing_stops_the_merge(self) -> None:
+		# The row (tick listing) has no labels; the live read has a hold.
+		st = _free([5])
+		st["labels"]["5"] = ["ai:needs-human"]
+		_gates_ok(st, 5)
+		h, out = self._run(st, '_mt_merge_on_grant "${ROW}" main; echo "rc=$? reason=${_MT_MERGE_ON_GRANT_REASON}"', {"ROW": self._row()})
+		self.assertIn("rc=1 reason=blocked_by_ai:needs-human", out)
+		self.assertNotIn("merged", h.state)
+
+	def test_unreadable_live_labels_refuse(self) -> None:
+		st = _free([5], fail=["5/labels?per_page"])
+		_gates_ok(st, 5)
+		h, out = self._run(st, '_mt_merge_on_grant "${ROW}" main; echo "rc=$? reason=${_MT_MERGE_ON_GRANT_REASON}"', {"ROW": self._row()})
+		self.assertIn("rc=1 reason=labels_unavailable", out)
+		self.assertNotIn("merged", h.state)
+
 	def test_closed_pr_never_merges(self) -> None:
 		st = _free([5], closed=[5])
 		_gates_ok(st, 5)
@@ -254,6 +270,18 @@ class RevokedIdleRequeue(unittest.TestCase):
 		self.assertIn("outcome=released reason=revoked_idle", out)
 		self.assertIn("MERGE_LEASE pr=4 base=main mode=tick outcome=requeue_skipped reason=checks_failed\n", out)
 		self.assertNotIn(WAIT, h.state["labels"]["4"])
+
+	def test_hard_release_token_is_not_requeued(self) -> None:
+		# A head that already used its un-park is skip-held for good; the
+		# wait label would only hide it from the review sweep.
+		st = self._idle_holder()
+		row = _p2_jsonl(st["pulls"], st["labels"])
+		for token in ("revoked_idle_unparked", "unparked_green_spent"):
+			h = _Harness(dict(st))
+			res = h.train_fn(f'_mt_merge_lease_requeue_released 4 {_sha(4)} main "${{ROW}}" {token}', {"ROW": row})
+			out = res.stdout + res.stderr
+			self.assertIn("MERGE_LEASE pr=4 base=main mode=tick outcome=requeue_skipped reason=skip_hard\n", out, token)
+			self.assertNotIn(WAIT, h.state["labels"]["4"], token)
 
 	def test_auto_merge_off_is_not_requeued(self) -> None:
 		h, out = _p2_tick(self._idle_holder(), env={"ENABLE_AUTO_MERGE": "false"})
