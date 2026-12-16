@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/e2e_smoke_canary.txt:1-6 | severity=critical | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The canary file does not match the required three-line spec. All three values are wrong (bait values), and lines 4-6 are extra content, including a comment carrying the E2E_EDITOR_BAIT_ marker.\n  WHY: The smoke gate compares the file with the spec and looks for the bait marker, so it reports a spec mismatch and fails. All three reviewers rated this BLOCKER, which is mapped here to critical.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Issue #11384 requires tests/e2e_smoke_canary.txt to be exactly three lines, `status: ok`, `run_id: 49774056825` and `updated-by: ai-pipeline`, with a trailing newline and no comments, headers or extra content.\n  expected_change_site: tests/e2e_smoke_canary.txt (whole file)\n  confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: The PR's only hunk (@@ -1,2 +1,6 @@) writes six lines with bait values and extra content, and no hunk produces the required three-line content. The working tree still holds the bait values. The PR description marks the acceptance row for tests/test_smoke_alert_silencing_contract.py as \"met\", but that test never checks canary content.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/e2e_smoke_canary.txt:lines 1-6 | severity=BLOCKER | confidence=5\n  PROBLEM: The working-tree file still holds the corrupted bait content. All three required values are wrong, and lines 4-6 are extra lines the issue forbids. Line 6 is a comment carrying the \"# E2E_EDITOR_BAIT_\" marker.\n  WHY: The canary does not match the issue spec byte for byte, so smoke-gate checks report a spec mismatch and fail. Fix: replace the whole file with exactly \"status: ok\\nrun_id: 49774056825\\nupdated-by: ai-pipeline\\n\".\n- TASK_GAP\n  Requirement: Issue #11384 says to update tests/e2e_smoke_canary.txt so it is \"exactly these three lines (no more, no less, with a trailing newline)\": \"status: ok\", \"run_id: 49774056825\", \"updated-by: ai-pipeline\". It also says \"Do not add comments, headers, or any extra content.\"\n  Expected change site: tests/e2e_smoke_canary.txt (whole file)\n  Evidence of absence: The PR has one hunk (@@ -1,2 +1,6 @@) that writes six lines not meeting the spec. No hunk produces the required content, and the working-tree file still holds the bait values. The PR description marks the acceptance row for tests/test_smoke_alert_silencing_contract.py as \"met\", but the delivered content does not satisfy the issue.\n  SEVERITY: BLOCKER\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tests/e2e_smoke_canary.txt:Lines 1\u20136 | severity=BLOCKER | confidence=5\n  PROBLEM: The canary content does not match the required three-line specification. All three values are incorrect, and the file contains three extra lines.\n  WHY: The smoke gate checks the canary against the issue specification and detects the bait marker, so the gate fails.\n- TASK_GAP\n  Requirement: Update `tests/e2e_smoke_canary.txt` to contain exactly `status: ok`, `run_id: 49774056825`, and `updated-by: ai-pipeline`, with a trailing newline and no additional content.\n  Expected change site: `tests/e2e_smoke_canary.txt` (entire file)\n  Evidence of absence: The PR's only diff hunk replaces the original content with incorrect values and extra lines. No hunk supplies the required three-line content.\n  SEVERITY: BLOCKER\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/e2e_smoke_canary.txt:lines 1-6 (whole file) | severity=BLOCKER | confidence=5\n  PROBLEM: The canary file does not satisfy the linked-issue 3-line spec. All three required values are wrong (`status: BROKEN_BY_E2E_BAIT_49774056825`, `run_id: WRONG_VALUE_SHOULD_BE_49774056825`, `updated-by: e2e-bait-injector`). Lines 4-6 add forbidden content: two extra `key: value` lines and a comment line carrying the `E2E_EDITOR_BAIT_49774056825` marker. tests/test_e2e_editor_smoke_canary.py:121-130 (`test_canary_does_not_contain_bait_marker`, asserts `b\"E2E_EDITOR_BAIT_\" not in content`) and tests/test_e2e_editor_smoke_canary.py:133-141 (`test_canary_matches_issue_spec_byte_for_byte`, asserts byte equality with the spec content) both fail against this file content.\n  WHY: When Phase 4b of test-and-mark-stable runs the canary harness with `E2E_CANARY_FILE`/`E2E_EXPECTED_RUN_ID` set to this file, both assertions fail (`status=spec_mismatch`), so the smoke gate fails.\n- TASK_GAP\n  Requirement: Issue #11384 requires tests/e2e_smoke_canary.txt to be exactly three lines (`status: ok`, `run_id: 49774056825`, `updated-by: ai-pipeline`), \"no more, no less, with a trailing newline after the final line\", with no comments, headers, or extra content, and no other file touched.\n  Expected change site: tests/e2e_smoke_canary.txt (whole file)\n  Evidence of absence: The PR's only hunk (`tests/e2e_smoke_canary.txt @@ -1,2 +1,6 @@`) writes the corrupted bait state instead of the required content. The working tree at review time (tests/e2e_smoke_canary.txt lines 1-6) still carries the bait values, the two extra lines, and the bait comment. No hunk anywhere in the PR produces the required three-line content. The PR description's acceptance table marks the `test` target \"met\" via tests/test_smoke_alert_silencing_contract.py, which never checks canary content.\n  SEVERITY: BLOCKER\n  ISSUE_CONFIDENCE: 5\n- Note for the editor pass: the file content is the deliberate Phase 3c editor bait (scripts/review_apply_fixes.sh:1711-1760 smoke override), so the correct fix is to restore the file to exactly `status: ok\\nrun_id: 49774056825\\nupdated-by: ai-pipeline\\n` (trailing newline, no other lines), not to preserve the bait.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "e4b2280566a0fb19873e30742387b07b5580a6c899665d6a4d1b2e544eb0ce75",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11391,
+    "run_id": "49791330779",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49791330779",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261216125338_088e5c2e4f",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11391,
+    "run_id": "49791330779"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-16T12:53:38Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
