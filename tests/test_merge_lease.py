@@ -4653,6 +4653,19 @@ source {str(LIB)!r}
 		self.assertIn("rc=1 pr_after=3", out)
 		self.assertNotIn("holder=3", out)
 
+	def test_multi_holder_queued_behind_does_not_report_a_closed_holder(self) -> None:
+		# A live record whose holder PR #8 merged (absent from the open listing)
+		# reports holder=-; an open holder is still named.
+		for pulls, want in (([_pull(5), _pull(7)], "-"), ([_pull(5), _pull(7), _pull(8)], "8")):
+			with self.subTest(want=want):
+				st = {"pulls": pulls, "labels": {"5": [WAIT]}, "files": {"5": ["d.py"], "7": ["c.py"]}}
+				_seed_lease(st, _record(8, paths="a.py"))
+				rc, out = _gate(_Harness(st), 7, "update", {"MERGE_LEASE_MAX_HOLDERS": "2"})
+				self.assertEqual(rc, 1, out)
+				self.assertIn(f"MERGE_LEASE pr=7 base=main mode=update outcome=wait reason=queued_behind holder={want} blocker=5\n", out)
+				rows = [r for r in _metrics(out) if r["reason"] == "queued_behind"]
+				self.assertEqual([r["holder"] for r in rows], [want], out)
+
 	def test_reported_holder(self) -> None:
 		h = _Harness({})
 		future = int(time.time()) + 3600

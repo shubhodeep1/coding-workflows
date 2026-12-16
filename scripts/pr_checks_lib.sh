@@ -8388,13 +8388,18 @@ _merge_lease_gate_multi()
 		# is passed over in the ranking.
 		local gm_hold_skip=""
 		_merge_lease_revoke_enabled && gm_hold_skip=1
+		# Issue #11342 (plan step 3): the queued_behind waits below report the
+		# primary holder only while the listing shows it open, else `-` (no
+		# call). MERGE_LEASE_PR itself is kept (call-scoped prefix).
+		local gm_rep_holder
+		gm_rep_holder="$(_merge_lease_reported_holder "${gm_pulls_json}")"
 		while :; do
 			gm_first="$(_merge_lease_queue_first "${gm_pulls_json}" "${gm_pr}" "${gm_skips}" "${gm_excluded}" "${gm_security_csv}" "${gm_hold_skip}")"
 			[ -n "${gm_first}" ] && [ "${gm_first}" != "${gm_pr}" ] || break
 			gm_cand_n=$((gm_cand_n + 1))
 			if [ "${gm_cand_n}" -gt 10 ]; then
 				MERGE_LEASE_BLOCKER="${gm_first}"
-				_merge_lease_gate_multi_wait "${gm_pr}" "${gm_base}" update queued_behind "" "${gm_pulls_json}"
+				MERGE_LEASE_PR="${gm_rep_holder}" _merge_lease_gate_multi_wait "${gm_pr}" "${gm_base}" update queued_behind "${gm_rep_holder}" "${gm_pulls_json}"
 				return 1
 			fi
 			gm_cand_head="$(jq -r --argjson n "${gm_first}" '[ .[]? | if type == "array" then .[] else . end | select(type == "object" and .number == $n)
@@ -8416,7 +8421,7 @@ _merge_lease_gate_multi()
 				continue
 			fi
 			MERGE_LEASE_BLOCKER="${gm_first}"
-			_merge_lease_gate_multi_wait "${gm_pr}" "${gm_base}" update queued_behind "" "${gm_pulls_json}"
+			MERGE_LEASE_PR="${gm_rep_holder}" _merge_lease_gate_multi_wait "${gm_pr}" "${gm_base}" update queued_behind "${gm_rep_holder}" "${gm_pulls_json}"
 			return 1
 		done
 	fi
