@@ -4577,9 +4577,12 @@ if ! [[ "${INTEGRATION_CONFLICT_PARK_GATE_CAP}" =~ ^[0-9]+$ ]] || [ "${INTEGRATI
 fi
 
 # JUDGE_RESUME_INTEGRATION_CAP_RESET_ENABLED (default true) — off switch for
-# the /judge_resume --reset-recovery / --force reset of the integration
-# resolver's lifetime dispatch cap (issue #10912, project #10453). Unset,
-# empty or `true` (any case) keeps the reset on; `false` turns it off; any
+# the integration_sync_status flip back to "conflict" that /judge_resume
+# --reset-recovery / --force does after the integration resolver's lifetime
+# dispatch cap (issue #10912, project #10453). The counters themselves are
+# reset by judge_resume_reset_integration_sync_counter (#11212) whatever this
+# switch says. Unset,
+# empty or `true` (any case) keeps the flip on; `false` turns it off; any
 # other value also turns it off and prints a warning. The value is only
 # evaluated when a /judge_resume would reset the cap, so a bad value adds no
 # noise on ticks without a resume. Whitespace is not stripped: a value such
@@ -16505,17 +16508,35 @@ heal_integration_branch_conflict() {
       echo "  [integration-heal] Lifetime cap reached but an autofix run is still in flight for PR #${final_pr}; deferring terminalization one tick."
       return 0
     fi
+    # Issue #11273: record the files the integration branch still conflicts
+    # on, for the unblock judge's text. Only plain repo-relative paths are
+    # kept (no leading `/`, no spaces or shell/markdown metacharacters, at
+    # most 200 chars), capped at 20 entries. A failed probe or jq call
+    # records `[]` (fail-open); the cap itself is never skipped.
+    local _ihbc_cap_conflict_json _ihbc_cap_conflict_text
+    _ihbc_cap_conflict_json="$(_list_integration_conflict_files "${integration_branch}" "${default_branch}" 2>/dev/null \
+      | jq -R -s -c 'split("\n") | map(select(length > 0 and test("^[A-Za-z0-9._@+-][A-Za-z0-9._/@+-]{0,199}$"))) | .[0:20]' 2>/dev/null)" \
+      || _ihbc_cap_conflict_json="[]"
+    if ! printf '%s' "${_ihbc_cap_conflict_json}" | jq -e 'type == "array"' >/dev/null 2>&1; then
+      _ihbc_cap_conflict_json="[]"
+    fi
+    _ihbc_cap_conflict_text="$(printf '%s' "${_ihbc_cap_conflict_json}" | jq -r 'map("`" + . + "`") | join(", ")' 2>/dev/null || true)"
+    [ -n "${_ihbc_cap_conflict_text}" ] || _ihbc_cap_conflict_text="none recorded (the merge probe listed no files)"
     jq --arg err "lifetime dispatch cap (${INTEGRATION_CONFLICT_LIFETIME_MAX}) reached" \
+      --argjson conflict_files "${_ihbc_cap_conflict_json}" \
       '.integration_failed_from_status = (if .status == "failed" then (.integration_failed_from_status // "") else .status end) |
        .status = "failed" |
        .final_merge_status = "failed" |
        .integration_sync_status = "failed" |
-       .integration_sync_last_error = $err' \
+       .integration_sync_last_error = $err |
+       .integration_sync_conflict_files = $conflict_files' \
       "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
     post_state_comment || true
     post_tracking_comment "## ❌ Integration self-healing capped
 
-Final PR #${final_pr} (\`${integration_branch}\` -> \`${default_branch}\`) hit the lifetime dispatch cap of ${INTEGRATION_CONFLICT_LIFETIME_MAX} resolver+judge attempts. Manual intervention required."
+Final PR #${final_pr} (\`${integration_branch}\` -> \`${default_branch}\`) hit the lifetime dispatch cap of ${INTEGRATION_CONFLICT_LIFETIME_MAX} resolver+judge attempts. Manual intervention required.
+
+Conflicting files: ${_ihbc_cap_conflict_text}"
     set_failed_completion_status_comment \
       "Integration self-healing hit the lifetime dispatch cap of ${INTEGRATION_CONFLICT_LIFETIME_MAX} resolver+judge attempt(s) for final PR #${final_pr}. Manual intervention required. See the \"❌ Integration self-healing capped\" comment for the diagnostic detail."
     tg_notify "❌ Integration self-healing capped at ${INTEGRATION_CONFLICT_LIFETIME_MAX} dispatches for #${TRACKING_NUM} (PR #${final_pr}). Manual intervention required."
@@ -41927,6 +41948,11 @@ This recovery runs once per project. Validation counters were kept (cycle ${VSP_
           if ! { jq '.integration_sync_status = "conflict"' "${STATE_FILE}" > "${STATE_FILE}.tmp" 2>/dev/null \
             && mv "${STATE_FILE}.tmp" "${STATE_FILE}"; }; then
             rm -f "${STATE_FILE}.tmp"
+            # The counters were reset but the status flip did not persist, so
+            # do not report a full cap reset.
+            echo "::warning::/judge_resume could not set integration_sync_status to conflict for #${TRACKING_NUM}; the integration counters were reset but the status stays failed."
+            echo "JUDGE_RESUME_INTEGRATION_CAP_RESET tracking_issue=${TRACKING_NUM} previous_total=${PREV_INTEGRATION_TOTAL} outcome=write_failed"
+            JUDGE_RESUME_CAP_RESET="false"
           fi
         else
           JUDGE_RESUME_CAP_RESET="false"
