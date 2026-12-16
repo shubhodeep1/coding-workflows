@@ -985,7 +985,9 @@ AI_COMMENT_SIGNER_PY
 # to ${GH_CALL_COUNTER_LOG:-${RUNNER_TEMP}/gh_call_counter.log} and execs the
 # next gh on PATH. gh_pat_budget end appends the summary keys
 #   calls_in_job=<n> paginated_in_job=<n> calls_by_token=pat:<n>,github_token:<n>,other:<n>
-# after used_in_job=. Canonical copies of the embedded scripts live in
+# after used_in_job=, plus paginated_pages=<n> (issue #11106: pages fetched
+# by paginated api calls, counted from gh's own debug request lines; kill
+# switch GH_CALL_COUNTER_PAGES_ENABLED=false). Canonical copies of the embedded scripts live in
 # scripts/gh_call_counter/ (kept byte-identical by tests/test_gh_call_counter.py).
 # Kill switch: GH_CALL_COUNTER_ENABLED=false (default true). No API calls.
 # Defined above the activate-only early return so _ai_comment_sig_activate
@@ -1008,6 +1010,14 @@ _gh_call_counter_write_shim()
 # GITHUB_ACTION (the step id), with every character outside [A-Za-z0-9_-]
 # replaced by `_`, cut to 64 characters, `unknown` when empty. Then the next gh on PATH is exec'd (the comment-signing shim
 # or the real binary), so exit code, stdout, stderr and stdin pass through.
+# Issue #11106: a paginated api call (subcommand `api` with --paginate) is
+# not exec'd but run with GH_DEBUG=1 (only when GH_DEBUG is empty and
+# GH_CALL_COUNTER_PAGES_ENABLED is not `false`); gh's `* Request to|at|took `
+# debug lines are counted and dropped from stderr, every other stderr line
+# passes through unchanged, stdout and stdin are untouched, and the target's
+# exit code is returned. After the call one more line goes to the log:
+#   v1pages pages=<n> step=<id>
+# (the request count only; never a URL, argument or value).
 # The target is found on every call and skips counter dirs, so the shim can
 # never exec itself and never bypasses the comment-signing shim.
 _gcc_self_dir="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
@@ -1061,6 +1071,22 @@ _gcc_step="${_gcc_step:0:64}"
 [ -n "${_gcc_step}" ] || _gcc_step="unknown"
 { printf 'v1 cmd=%s paginate=%s token=%s step=%s\n' "${_gcc_cmd}" "${_gcc_paginate}" "${_gcc_token}" "${_gcc_step}" \
 	>> "${GH_CALL_COUNTER_LOG:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}/gh_call_counter.log}"; } 2>/dev/null || true
+if [ "${_gcc_cmd}" = "api" ] && [ "${_gcc_paginate}" = "1" ] && [ -z "${GH_DEBUG:-}" ] \
+	&& [ "${GH_CALL_COUNTER_PAGES_ENABLED:-true}" != "false" ]; then
+	_gcc_pages_log="${GH_CALL_COUNTER_LOG:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}/gh_call_counter.log}"
+	{ : >> "${_gcc_pages_log}"; } 2>/dev/null || _gcc_pages_log=""
+	{ GH_DEBUG=1 "${_gcc_target}" "$@" 2>&1 1>&3 3>&- \
+		| _GCC_PAGES_LOG="${_gcc_pages_log}" _GCC_PAGES_STEP="${_gcc_step}" LC_ALL=C awk '
+			/^\* Request to / { pages++; next }
+			/^\* Request (at|took) / { next }
+			{ print; fflush() }
+			END {
+				if (ENVIRON["_GCC_PAGES_LOG"] != "") {
+					printf "v1pages pages=%d step=%s\n", pages, ENVIRON["_GCC_PAGES_STEP"] >> ENVIRON["_GCC_PAGES_LOG"]
+				}
+			}' >&2 3>&-; } 3>&1
+	exit "${PIPESTATUS[0]}"
+fi
 exec "${_gcc_target}" "$@"
 GH_CALL_COUNTER_SHIM
 }
@@ -1072,10 +1098,14 @@ _gh_call_counter_write_summary()
 # scripts/gh_helpers.sh (gh_call_counter_install) writes next to the gh
 # shim; kept byte-identical by tests/test_gh_call_counter.py.
 # Prints one line of GH_PAT_BUDGET end-line keys from the job's counter log:
-#   calls_in_job=<n> paginated_in_job=<n> calls_by_token=pat:<n>,github_token:<n>,other:<n>
+#   calls_in_job=<n> paginated_in_job=<n> calls_by_token=pat:<n>,github_token:<n>,other:<n> paginated_pages=<n>
 # Lines that do not match the shim's exact format are skipped; lines with or
 # without the trailing step=<id> field (issue #10567) both count. A missing or
-# unreadable log prints the three keys as `unknown`. Always exits 0.
+# unreadable log prints the four keys as `unknown`. Always exits 0.
+# paginated_pages (issue #11106) is the sum of the shim's `v1pages pages=<n>`
+# lines plus one page for each paginated call without such a line (debug
+# already set, page counting off, or an older shim): a lower bound.
+# `v1pages` lines never count as calls.
 #
 # `--steps <job>` (issue #10567) prints one line instead:
 #   GH_PAT_STEP_CALLS job=<job> top=<step>:<n>,...
@@ -1083,7 +1113,7 @@ _gh_call_counter_write_summary()
 # counted as `unknown`; `top=none` when no line matches, `top=unknown` for a
 # missing or unreadable log. <job> is sanitized like the shim's step field.
 # POSIX awk only (mawk has no asort). Always exits 0.
-_gcc_unknown='calls_in_job=unknown paginated_in_job=unknown calls_by_token=unknown'
+_gcc_unknown='calls_in_job=unknown paginated_in_job=unknown calls_by_token=unknown paginated_pages=unknown'
 _gcc_log="${GH_CALL_COUNTER_LOG:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}/gh_call_counter.log}"
 if [ "${1:-}" = "--steps" ]; then
 	_gcc_job="${2:-}"
@@ -1140,9 +1170,16 @@ _gcc_out="$(awk '
 		sub(/^token=/, "", $4)
 		tokens[$4]++
 	}
+	/^v1pages pages=[0-9]+ step=[A-Za-z0-9_-]+$/ {
+		page_lines++
+		sub(/^pages=/, "", $2)
+		pages += $2
+	}
 	END {
-		printf "calls_in_job=%d paginated_in_job=%d calls_by_token=pat:%d,github_token:%d,other:%d\n", \
-			calls, paginated, tokens["pat"], tokens["github_token"], tokens["other"]
+		extra = paginated - page_lines
+		if (extra < 0) extra = 0
+		printf "calls_in_job=%d paginated_in_job=%d calls_by_token=pat:%d,github_token:%d,other:%d paginated_pages=%d\n", \
+			calls, paginated, tokens["pat"], tokens["github_token"], tokens["other"], pages + extra
 	}' "${_gcc_log}" 2>/dev/null)" || _gcc_out=""
 case "${_gcc_out}" in
 	calls_in_job=[0-9]*) printf '%s\n' "${_gcc_out}" ;;
@@ -1232,10 +1269,12 @@ gh_call_counter_summary()
 	if command -v gh-call-counter-summary >/dev/null 2>&1; then
 		_gcs_out="$(gh-call-counter-summary 2>/dev/null)" || _gcs_out=""
 	fi
-	if [[ "${_gcs_out}" =~ ^calls_in_job=[0-9a-z]+\ paginated_in_job=[0-9a-z]+\ calls_by_token=[a-z_:0-9,]+$ ]]; then
+	# Issue #11106: the 4-key form adds paginated_pages=; the 3-key form of an
+	# older summary command is still accepted.
+	if [[ "${_gcs_out}" =~ ^calls_in_job=[0-9a-z]+\ paginated_in_job=[0-9a-z]+\ calls_by_token=[a-z_:0-9,]+(\ paginated_pages=[0-9a-z]+)?$ ]]; then
 		printf '%s\n' "${_gcs_out}"
 	else
-		printf '%s\n' 'calls_in_job=unknown paginated_in_job=unknown calls_by_token=unknown'
+		printf '%s\n' 'calls_in_job=unknown paginated_in_job=unknown calls_by_token=unknown paginated_pages=unknown'
 	fi
 	return 0
 }
@@ -1351,7 +1390,8 @@ gh_pat_budget()
 # the follow-up poll are never gated.
 #
 # 1. Idle backoff (only with `idle`): POLL_IDLE_SWEEP_EVERY_N_TICKS = N
-#    (default 1; anything but a positive integer becomes 1). Only when N > 1
+#    (default 2 since issue #11106, was 1; anything but a positive integer
+#    becomes 2; 1 turns the backoff off). Only when N > 1
 #    and GITHUB_EVENT_NAME=schedule (in a called workflow, the caller's
 #    event, so dispatched and event-driven runs always go ahead): the tick is
 #    floor(epoch / 900) (_gh_poll_idle_tick_index), computed by the job's
@@ -1371,7 +1411,18 @@ gh_pat_budget()
 #      POLL_BUDGET_DEFER step=<id> remaining=<n|unknown> floor=<n> outcome=deferred|run [reason=breaker|floor]
 #    Below the floor the step is deferred. A failed or non-numeric read runs
 #    the step (fail open, remaining=unknown); the gate never trips the breaker.
-# API calls (§14): at most one rate_limit read per call, no REST core cost.
+# 3. Release-gate reserve (issue #11106): POLL_RELEASE_GATE_PAT_RESERVE = R
+#    (default 1000; 0 turns it off; anything but a non-negative integer
+#    becomes 1000). When floor <= remaining < floor + R and a
+#    test-and-mark-stable.yml run is queued or running
+#    (_gh_poll_release_gate_active = active), the step is deferred with
+#      POLL_BUDGET_DEFER step=<id> remaining=<n> floor=<floor+R> outcome=deferred reason=release_gate
+#    so the release gate keeps budget on the shared PAT. idle/unknown run the
+#    step (fail open).
+# API calls (§14): at most one rate_limit read per call, no REST core cost;
+# plus, only inside the reserve band, at most one REST read per call for the
+# release-gate state (cached in ${RUNNER_TEMP}/poll_release_gate_state:
+# `active` for the job, `idle` for 300 seconds, `unknown` never).
 # Audited existing calls: gh_pat_budget reads rate_limit only at job start
 # and end, so no cached value is fresh enough for a mid-job step decision.
 # Log lines go to stdout.
@@ -1385,13 +1436,14 @@ _gh_poll_idle_tick_index()
 }
 gh_poll_optional_step_gate()
 {
-	local _gpg_step="${1:-}" _gpg_mode="${2:-}" _gpg_every="" _gpg_tick="" _gpg_tick_file="" _gpg_floor="" _gpg_remaining=""
+	local _gpg_step="${1:-}" _gpg_mode="${2:-}" _gpg_every="" _gpg_tick="" _gpg_tick_file="" _gpg_floor="" _gpg_remaining="" _gpg_reserve=""
 	_gpg_step="${_gpg_step//[!A-Za-z0-9_-]/_}"
 	_gpg_step="${_gpg_step:0:64}"
 	[ -n "${_gpg_step}" ] || _gpg_step="unknown"
 	if [ "${_gpg_mode}" = "idle" ]; then
-		_gpg_every="${POLL_IDLE_SWEEP_EVERY_N_TICKS:-1}"
-		[[ "${_gpg_every}" =~ ^[1-9][0-9]{0,5}$ ]] || _gpg_every=1
+		# Issue #11106: default 2 (was 1); scheduled runs only, see above.
+		_gpg_every="${POLL_IDLE_SWEEP_EVERY_N_TICKS:-2}"
+		[[ "${_gpg_every}" =~ ^[1-9][0-9]{0,5}$ ]] || _gpg_every=2
 		if [ "${_gpg_every}" -gt 1 ] && [ "${GITHUB_EVENT_NAME:-}" = "schedule" ]; then
 			# One tick per job: the first idle gate writes the tick to the
 			# job-scoped ${RUNNER_TEMP}/poll_idle_tick, so the idle steps of one
@@ -1447,7 +1499,78 @@ gh_poll_optional_step_gate()
 		echo "POLL_BUDGET_DEFER step=${_gpg_step} remaining=${_gpg_remaining} floor=${_gpg_floor} outcome=deferred reason=floor"
 		return 1
 	fi
+	# Issue #11106: release-gate reserve band above the floor.
+	_gpg_reserve="${POLL_RELEASE_GATE_PAT_RESERVE:-1000}"
+	[[ "${_gpg_reserve}" =~ ^[0-9]{1,9}$ ]] || _gpg_reserve=1000
+	_gpg_reserve=$(( 10#${_gpg_reserve} ))
+	if [ "${_gpg_reserve}" -gt 0 ] && [ "${_gpg_remaining}" -lt $(( _gpg_floor + _gpg_reserve )) ]; then
+		if [ "$(_gh_poll_release_gate_active)" = "active" ]; then
+			echo "POLL_BUDGET_DEFER step=${_gpg_step} remaining=${_gpg_remaining} floor=$(( _gpg_floor + _gpg_reserve )) outcome=deferred reason=release_gate"
+			return 1
+		fi
+	fi
 	echo "POLL_BUDGET_DEFER step=${_gpg_step} remaining=${_gpg_remaining} floor=${_gpg_floor} outcome=run"
+	return 0
+}
+# Issue #11106: print active|idle|unknown for the release gate
+# (test-and-mark-stable.yml in the workflow source repository; repo and
+# workflow are constants, never input). The answer is cached in the
+# job-scoped ${RUNNER_TEMP}/poll_release_gate_state (non-symlink guards as for
+# poll_idle_tick; not exported to later steps' environment). `active` is kept
+# for the rest of the job (conservative: optional work keeps deferring inside
+# the band). `idle` is trusted for 300 seconds by the file's mtime, so a
+# release gate that starts later in an 8-23 minute poll job is still seen.
+# `unknown` (a failed read) is never cached, so the next in-band call retries.
+# API calls (§14): one REST read per gate call at most, only when the caller
+# is inside the reserve band (above the band the gate makes no call), and at
+# most one per 300 seconds while the gate stays idle. Audited:
+# the poller's _load_actions_runs_cached is local to the
+# orchestrate_poll_process.sh process and lists this repository's runs, so it
+# is not available to workflow-step gate calls or to consumer repositories.
+# A failed read prints `unknown` (the caller then runs the step).
+_gh_poll_release_gate_active()
+{
+	local _gpra_file="" _gpra_state="" _gpra_count="" _gpra_mtime="" _gpra_now=""
+	if [ -n "${RUNNER_TEMP:-}" ] && [ -d "${RUNNER_TEMP}" ] && [ ! -L "${RUNNER_TEMP}" ]; then
+		_gpra_file="${RUNNER_TEMP}/poll_release_gate_state"
+	fi
+	if [ -n "${_gpra_file}" ] && [ -f "${_gpra_file}" ] && [ ! -L "${_gpra_file}" ]; then
+		_gpra_state="$(head -c 16 "${_gpra_file}" 2>/dev/null | tr -d '\n' || true)"
+		case "${_gpra_state}" in
+			active)
+				printf '%s\n' "${_gpra_state}"
+				return 0
+				;;
+			idle)
+				_gpra_mtime="$(stat -c %Y "${_gpra_file}" 2>/dev/null || stat -f %m "${_gpra_file}" 2>/dev/null || true)"
+				_gpra_now="$(date +%s 2>/dev/null || true)"
+				if [[ "${_gpra_mtime}" =~ ^[0-9]{1,12}$ ]] && [[ "${_gpra_now}" =~ ^[0-9]{1,12}$ ]] \
+					&& [ "$(( _gpra_now - _gpra_mtime ))" -ge 0 ] && [ "$(( _gpra_now - _gpra_mtime ))" -lt 300 ]; then
+					printf '%s\n' "${_gpra_state}"
+					return 0
+				fi
+				;;
+		esac
+	fi
+	_gpra_state="unknown"
+	if command -v timeout >/dev/null 2>&1; then
+		_gpra_count="$(timeout 30 gh api "repos/shubhodeep1/coding-workflows/actions/workflows/test-and-mark-stable.yml/runs?per_page=10&exclude_pull_requests=true" \
+			--jq '[.workflow_runs[] | select(.status=="queued" or .status=="in_progress" or .status=="waiting" or .status=="pending" or .status=="requested")] | length' 2>/dev/null | tr -d '[:space:]')" || _gpra_count=""
+	else
+		_gpra_count="$(gh api "repos/shubhodeep1/coding-workflows/actions/workflows/test-and-mark-stable.yml/runs?per_page=10&exclude_pull_requests=true" \
+			--jq '[.workflow_runs[] | select(.status=="queued" or .status=="in_progress" or .status=="waiting" or .status=="pending" or .status=="requested")] | length' 2>/dev/null | tr -d '[:space:]')" || _gpra_count=""
+	fi
+	if [[ "${_gpra_count}" =~ ^[0-9]{1,6}$ ]]; then
+		if [ "$(( 10#${_gpra_count} ))" -ge 1 ]; then
+			_gpra_state="active"
+		else
+			_gpra_state="idle"
+		fi
+	fi
+	if [ "${_gpra_state}" != "unknown" ] && [ -n "${_gpra_file}" ] && [ ! -L "${_gpra_file}" ]; then
+		printf '%s\n' "${_gpra_state}" > "${_gpra_file}" 2>/dev/null || true
+	fi
+	printf '%s\n' "${_gpra_state}"
 	return 0
 }
 

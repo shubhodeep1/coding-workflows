@@ -73,6 +73,7 @@ ALLOWLIST_EXCEPTIONS = {
 	"propagate-consumer-secrets.yml": "Push-to-main / dispatch maintenance copies the library's Actions secrets into registered consumers; it reads the consumer registry on main and no tracking-issue metadata.",
 	"runner-env-gap-check.yml": "Scheduled/manual runner env gap check checks out the default branch only for its scan script and Telegram helpers; it reads consumer job logs, no tracking-issue metadata, and runs no orchestrator issue phase.",
 	"runner-image-rebake.yml": "Scheduled/manual runner image rebake checks out the default branch only for its rebake script and Telegram helpers; it reads no tracking-issue metadata and runs no orchestrator issue phase.",
+	"runner-scaler-health-probe.yml": "Scheduled/manual runner-scaler /healthz probe sparse-checks out the default branch only for its probe script and Telegram helpers; it reads no tracking-issue metadata and runs no orchestrator issue phase.",
 }
 
 

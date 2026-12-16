@@ -122,9 +122,47 @@ jobs:
             echo "stable is ${AHEAD} commit(s) ahead of main"
           fi
 
+      # Issue #11027: the direct push ignored the merge lease. On 2026-12-09
+      # it pushed 8a1bfb94 (which changes .github/workflows/implement.yml) to
+      # main while lease holder PR #10867, which changes the same file, had a
+      # green final CI; #10867 was updated from main again and its final CI
+      # restarted while ~10 PRs waited on the lease. This step reads the main
+      # lease and, when a live holder changes a file the forward-merge would
+      # change, tells the direct step to defer to the fallback PR (which gets
+      # lease priority, #9814). It is a separate step so GH_TOKEN and the lease
+      # library stay out of the step that pushes. continue-on-error: a crash
+      # leaves `decision` empty and the direct step pushes as before. It only
+      # reads the record, so the one MERGE_LEASE_* key it passes is the lease
+      # switch: with MERGE_LEASE_ENABLED off no gate enforces a leftover held
+      # record, so it must not defer the forward-merge (read-only entry in
+      # tests/test_merge_lease_env_contract.py).
+      - name: Check merge lease before direct push
+        id: lease_check
+        if: steps.check.outputs.ahead != '0'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT || github.token }}
+          FORWARD_MERGE_LEASE_AWARE: ${{ vars.FORWARD_MERGE_LEASE_AWARE || 'true' }}
+          MERGE_LEASE_ENABLED: ${{ vars.MERGE_LEASE_ENABLED || 'true' }}
+        run: |
+          set -euo pipefail
+          if [ ! -f scripts/forward_merge_lease_check.sh ]; then
+            echo "::warning::scripts/forward_merge_lease_check.sh not found; pushing directly (fail-open)"
+            echo "decision=push_direct" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # shellcheck disable=SC1091
+          source scripts/forward_merge_lease_check.sh
+          forward_merge_lease_check_step || true
+
       - name: Attempt direct merge into main
         id: direct
         if: steps.check.outputs.ahead != '0'
+        env:
+          FORWARD_MERGE_LEASE_DECISION: ${{ steps.lease_check.outputs.decision }}
+          # Issue #11137: carry main's edit to a fragment stable already
+          # folded and deleted. Default on; 'false' restores the old path.
+          FORWARD_MERGE_FRAGMENT_CARRY_ENABLED: ${{ vars.FORWARD_MERGE_FRAGMENT_CARRY_ENABLED || 'true' }}
         run: |
           set -euo pipefail
           # Reset local main to origin/main right before merging.
@@ -157,6 +195,177 @@ jobs:
           done
           git checkout -B main origin/main
 
+          # Fragment carry (issue #11137). A release folds every
+          # changelog.d/ and agents.d/ fragment on stable and deletes it. If
+          # main edited one of them after stable's tip, this merge stops on a
+          # modify/delete conflict (stages 1 and 2: main is "ours" here) and
+          # the next promote cycle skips with base_not_ancestor until a person
+          # or the resolver fixes the fallback PR. The resolution is
+          # deterministic: keep the deletion and swap the folded body (the
+          # merge-base version) for main's version in CHANGELOG.md or the
+          # agents file. Only when every unmerged path is such a fragment and
+          # every fragment carries is the merge committed; otherwise nothing
+          # changes and the conflict path below runs exactly as before.
+          # Log: FORWARD_MERGE_FRAGMENT_CARRY fragment=<path>
+          #      outcome=carried|fallback [reason=<token>]
+          _fmc_enabled="$(printf '%s' "${FORWARD_MERGE_FRAGMENT_CARRY_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')"
+          case "${_fmc_enabled}" in
+            ""|true) _fmc_enabled=true ;;
+            false) _fmc_enabled=false ;;
+            *)
+              echo "::warning::FORWARD_MERGE_FRAGMENT_CARRY_ENABLED is neither true nor false; fragment carry is off for this run"
+              _fmc_enabled=false
+              ;;
+          esac
+          _fmc_dir=""
+          # Unmerged paths as seen before the carry staged anything, so the
+          # conflict block still names them if the carry fails after staging.
+          _fmc_conflicts_before=""
+          if [ "${_fmc_enabled}" = "true" ]; then
+            # Copy main's fold helpers before the merge, so a merge that
+            # changes or conflicts on a helper cannot change the carry. A
+            # missing copy falls back with reason=helper_unavailable.
+            if _fmc_dir="$(mktemp -d "${RUNNER_TEMP:-/tmp}/forward-merge-fragment-carry.XXXXXX")"; then
+              trap 'rm -rf "${_fmc_dir}"' EXIT
+              for _fmc_helper in assemble_changelog.py assemble_agents.py; do
+                if [ -f "scripts/${_fmc_helper}" ] && [ ! -L "scripts/${_fmc_helper}" ]; then
+                  cp "scripts/${_fmc_helper}" "${_fmc_dir}/${_fmc_helper}" || true
+                fi
+              done
+            else
+              # Stay enabled with no helper dir: each conflicting fragment
+              # then logs outcome=fallback reason=helper_unavailable.
+              echo "::warning::Could not create a temp dir for the fragment carry; fragments fall back with reason=helper_unavailable"
+              _fmc_dir=""
+            fi
+          fi
+
+          _fmc_log() {
+            echo "FORWARD_MERGE_FRAGMENT_CARRY fragment=$1 outcome=$2${3:+ reason=$3}"
+          }
+
+          # Returns 0 only after it has committed the merge. Runs in a
+          # conditional context, so errexit is off inside: every failure is
+          # handled explicitly and leaves the merge for `git merge --abort`.
+          _fmc_try_carry() {
+            local _fmc_unmerged _fmc_path _fmc_other=0 _fmc_stages _fmc_helper
+            local _fmc_out _fmc_rc _fmc_reason="" _fmc_failed="" _fmc_index=0
+            local _fmc_base _fmc_main _fmc_file _fmc_touched=""
+            local -a _fmc_fragments=()
+            _fmc_unmerged="$(git diff --name-only --diff-filter=U 2>/dev/null | sort -u)" || return 1
+            _fmc_conflicts_before="$(printf '%s\n' "${_fmc_unmerged}" | tr '\n' ' ' | sed 's/^ *//; s/ *$//')"
+            while IFS= read -r _fmc_path; do
+              [ -n "${_fmc_path}" ] || continue
+              if [[ "${_fmc_path}" =~ ^(changelog|agents)\.d/[A-Za-z0-9._-]+\.md$ ]] && [ "${_fmc_path##*/}" != "README.md" ]; then
+                _fmc_fragments+=("${_fmc_path}")
+              else
+                _fmc_other=1
+              fi
+            done <<< "${_fmc_unmerged}"
+            [ "${#_fmc_fragments[@]}" -gt 0 ] || return 1
+            if [ "${_fmc_other}" -eq 1 ]; then
+              for _fmc_path in "${_fmc_fragments[@]}"; do
+                _fmc_log "${_fmc_path}" fallback other_conflicts
+              done
+              return 1
+            fi
+            for _fmc_path in "${_fmc_fragments[@]}"; do
+              _fmc_index=$((_fmc_index + 1))
+              # stable deleted the fragment (no stage 3), main modified it;
+              # regular files only (no symlink or gitlink stages).
+              _fmc_stages="$(git ls-files -u -- "${_fmc_path}" | awk '{print $1 " " $3}' | sort | tr '\n' ' ')"
+              if [ "${_fmc_stages}" != "100644 1 100644 2 " ]; then
+                _fmc_failed="${_fmc_path}"
+                _fmc_reason=unsupported_stage
+                break
+              fi
+              case "${_fmc_path}" in
+                changelog.d/*) _fmc_helper=assemble_changelog.py ;;
+                *) _fmc_helper=assemble_agents.py ;;
+              esac
+              if [ -z "${_fmc_dir}" ] || [ ! -f "${_fmc_dir}/${_fmc_helper}" ]; then
+                _fmc_failed="${_fmc_path}"
+                _fmc_reason=helper_unavailable
+                break
+              fi
+              _fmc_base="${_fmc_dir}/base-${_fmc_index}.md"
+              _fmc_main="${_fmc_dir}/main-${_fmc_index}.md"
+              if ! git show ":1:${_fmc_path}" > "${_fmc_base}" 2>/dev/null \
+                || ! git show ":2:${_fmc_path}" > "${_fmc_main}" 2>/dev/null; then
+                _fmc_failed="${_fmc_path}"
+                _fmc_reason=unreadable
+                break
+              fi
+              _fmc_rc=0
+              if [ "${_fmc_helper}" = "assemble_changelog.py" ]; then
+                _fmc_out="$(PYTHONDONTWRITEBYTECODE=1 python3 "${_fmc_dir}/${_fmc_helper}" --repo-root . \
+                  --carry-base "${_fmc_base}" --carry-main "${_fmc_main}" carry)" || _fmc_rc=$?
+              else
+                _fmc_out="$(PYTHONDONTWRITEBYTECODE=1 python3 "${_fmc_dir}/${_fmc_helper}" carry --repo-root . \
+                  --base-fragment "${_fmc_base}" --main-fragment "${_fmc_main}")" || _fmc_rc=$?
+              fi
+              if [ "${_fmc_rc}" -ne 0 ]; then
+                _fmc_reason="$(printf '%s\n' "${_fmc_out}" | grep -E '^reason=[a-z_]+$' | tail -n1 | cut -d= -f2 || true)"
+                _fmc_failed="${_fmc_path}"
+                _fmc_reason="${_fmc_reason:-helper_failed}"
+                break
+              fi
+              case "${_fmc_helper}" in
+                assemble_changelog.py) _fmc_touched="${_fmc_touched} CHANGELOG.md" ;;
+                *) _fmc_touched="${_fmc_touched} agents.md AGENTS.md" ;;
+              esac
+            done
+            if [ -n "${_fmc_failed}" ]; then
+              # Undo helper writes to the (cleanly merged) target files, so
+              # the caller's `git merge --abort` restores a clean tree.
+              for _fmc_file in CHANGELOG.md agents.md AGENTS.md; do
+                if [ -f "${_fmc_file}" ] && ! git diff --quiet -- "${_fmc_file}" 2>/dev/null; then
+                  git checkout -q -- "${_fmc_file}" 2>/dev/null \
+                    || echo "::warning::fragment carry could not restore ${_fmc_file}"
+                fi
+              done
+              for _fmc_path in "${_fmc_fragments[@]}"; do
+                if [ "${_fmc_path}" = "${_fmc_failed}" ]; then
+                  _fmc_log "${_fmc_path}" fallback "${_fmc_reason}"
+                else
+                  _fmc_log "${_fmc_path}" fallback sibling_fallback
+                fi
+              done
+              return 1
+            fi
+            # Keep stable's deletion and stage the carried text.
+            for _fmc_path in "${_fmc_fragments[@]}"; do
+              git rm -q -f -- "${_fmc_path}" >/dev/null 2>&1 || true
+            done
+            for _fmc_file in ${_fmc_touched}; do
+              if [ -f "${_fmc_file}" ] && [ ! -L "${_fmc_file}" ]; then
+                git add -- "${_fmc_file}" || true
+              fi
+            done
+            _fmc_reason=""
+            if [ -n "$(git diff --name-only --diff-filter=U 2>/dev/null)" ]; then
+              _fmc_reason=still_unmerged
+            elif ! git commit -q -m "${MSG}" -m "Carried folded fragment edits from main: ${_fmc_fragments[*]}"; then
+              _fmc_reason=commit_failed
+            fi
+            if [ -n "${_fmc_reason}" ]; then
+              for _fmc_path in "${_fmc_fragments[@]}"; do
+                _fmc_log "${_fmc_path}" fallback "${_fmc_reason}"
+              done
+              return 1
+            fi
+            for _fmc_path in "${_fmc_fragments[@]}"; do
+              _fmc_log "${_fmc_path}" carried
+            done
+            echo "fragment_carry=carried" >> "$GITHUB_OUTPUT"
+            echo "carried_fragments=${_fmc_fragments[*]}" >> "$GITHUB_OUTPUT"
+            return 0
+          }
+
+          _fmc_carry_if_enabled() {
+            [ "${_fmc_enabled}" = "true" ] && _fmc_try_carry
+          }
+
           # Source SHA is the stable commit being merged (issue #10363): the
           # auto-release retry dispatches this workflow on main, where
           # GITHUB_SHA is main's tip, not the forwarded stable commit.
@@ -167,7 +376,9 @@ jobs:
           Source SHA: $(git rev-parse origin/stable)
           Triggered at: ${GITHUB_SHA}"
 
-          if ! git merge --no-ff origin/stable -m "${MSG}"; then
+          # A merge conflict that _fmc_carry_if_enabled resolves and commits
+          # (issue #11137) skips the conflict block and goes on to the push.
+          if ! git merge --no-ff origin/stable -m "${MSG}" && ! _fmc_carry_if_enabled; then
             echo "merge_status=conflict" >> "$GITHUB_OUTPUT"
             # Capture the conflicting file list BEFORE aborting so the
             # fallback PR body can surface which files need manual
@@ -176,8 +387,23 @@ jobs:
             # space-separated line so it survives the GITHUB_OUTPUT
             # single-line constraint.
             CONFLICT_FILES=$(git diff --name-only --diff-filter=U 2>/dev/null | tr '\n' ' ' | sed 's/ *$//')
+            # A carry that failed after staging (issue #11137) resolved the
+            # fragments in the index; use the list it saw before staging.
+            if [ -n "${_fmc_conflicts_before}" ]; then
+              CONFLICT_FILES="${_fmc_conflicts_before}"
+            fi
             echo "conflict_files=${CONFLICT_FILES}" >> "$GITHUB_OUTPUT"
             git merge --abort || true
+            exit 0
+          fi
+
+          # Issue #11027: a live merge-lease holder changes files this merge
+          # changes. Keep the merge commit on HEAD and take the push_rejected
+          # fallback, which pushes it to an auto/forward-merge-stable-* PR.
+          if [ "${FORWARD_MERGE_LEASE_DECISION:-}" = "deferred_to_pr" ]; then
+            echo "Direct push deferred: a merge-lease holder changes overlapping files; opening the fallback PR instead"
+            echo "merge_status=push_rejected" >> "$GITHUB_OUTPUT"
+            echo "lease_deferred=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
@@ -277,6 +503,8 @@ jobs:
           GH_TOKEN: ${{ secrets.GH_PAT || github.token }}
           MERGE_STATUS: ${{ steps.direct.outputs.merge_status }}
           CONFLICT_FILES: ${{ steps.direct.outputs.conflict_files }}
+          LEASE_DEFERRED: ${{ steps.direct.outputs.lease_deferred }}
+          LEASE_OVERLAP_PRS: ${{ steps.lease_check.outputs.overlap_prs }}
         run: |
           set -euo pipefail
           # Include GITHUB_RUN_ATTEMPT so a workflow re-run uses a fresh
@@ -289,6 +517,74 @@ jobs:
             # number for the follow-up review dispatch, so look it up by head/base.
             gh pr list --head "${BRANCH}" --base main --state open \
               --json number --jq '.[0].number // empty' 2>/dev/null || true
+          }
+
+          # Close older fallback PRs that the new one supersedes (AUD-002).
+          # #11089 (stable 4571b04c) stayed open after #11095 (stable
+          # 33b63a2b) opened with the same conflicts, and kept running
+          # review and heal: 7 extra rounds, heals #11096 and #11118. An
+          # older PR whose head is still an ancestor of STABLE_TIP carries
+          # no resolution commits, so the new PR replaces it. A head with
+          # commits not on stable (someone resolved it) is kept. A
+          # branch-protection fallback head (a merge of main and an older
+          # stable, pushed by this step) is kept too, but logged as
+          # reason=merge_head so it is not mistaken for a resolution. Reuses the
+          # EXISTING_FALLBACK_PRS listing (same-repo heads only; no new
+          # listing call, CLAUDE.md §15) and re-fetches each head right
+          # before the check. Fails open: every error only warns. The
+          # branch is kept, so a PR closed in a push race can be reopened.
+          supersede_older_fallback_prs() {
+            local new_pr="${1:-}" old_number old_ref old_head anc_rc close_err
+            local tip12="${STABLE_TIP:0:12}"
+            if [ -z "${new_pr}" ]; then
+              echo "::warning::New forward-merge PR number unknown; older superseded PRs were not closed."
+              return 0
+            fi
+            while read -r old_number old_ref; do
+              [ -n "${old_ref:-}" ] || continue
+              [ "${old_number}" != "${new_pr}" ] || continue
+              [ "${old_ref}" != "${BRANCH}" ] || continue
+              old_head=""
+              if ! git fetch --no-tags origin "+refs/heads/${old_ref}:refs/remotes/origin/${old_ref}" >/dev/null 2>&1 \
+                || ! old_head="$(git rev-parse --verify -q "refs/remotes/origin/${old_ref}^{commit}")" \
+                || [ -z "${old_head}" ]; then
+                echo "::warning::Could not read open forward-merge PR #${old_number} (${old_ref}); keeping it."
+                echo "FORWARD_MERGE_FALLBACK outcome=supersede_skipped old_pr=${old_number} reason=read_failed"
+                continue
+              fi
+              if [ "${old_head}" = "${STABLE_TIP}" ]; then
+                echo "FORWARD_MERGE_FALLBACK outcome=supersede_skipped old_pr=${old_number} reason=carries_tip"
+                continue
+              fi
+              anc_rc=0
+              git merge-base --is-ancestor "refs/remotes/origin/${old_ref}" "${STABLE_TIP}" 2>/dev/null || anc_rc=$?
+              if [ "${anc_rc}" -eq 1 ] \
+                && git rev-parse --verify -q "${old_head}^2" >/dev/null 2>&1 \
+                && git merge-base --is-ancestor "${old_head}^2" "${STABLE_TIP}" 2>/dev/null \
+                && git merge-base --is-ancestor "${old_head}^1" "refs/remotes/origin/main" 2>/dev/null; then
+                echo "::warning::Open forward-merge PR #${old_number} heads a merge of main and an older stable, not stable ${tip12}; keeping it."
+                echo "FORWARD_MERGE_FALLBACK outcome=supersede_skipped old_pr=${old_number} reason=merge_head"
+                continue
+              elif [ "${anc_rc}" -eq 1 ]; then
+                echo "::warning::Open forward-merge PR #${old_number} has commits not on stable ${tip12}; keeping it."
+                echo "FORWARD_MERGE_FALLBACK outcome=supersede_skipped old_pr=${old_number} reason=not_ancestor"
+                continue
+              elif [ "${anc_rc}" -ne 0 ]; then
+                echo "::warning::Could not check ancestry of open forward-merge PR #${old_number}; keeping it."
+                echo "FORWARD_MERGE_FALLBACK outcome=supersede_skipped old_pr=${old_number} reason=read_failed"
+                continue
+              fi
+              close_err=""
+              if close_err="$(gh pr close "${old_number}" --comment "Superseded by #${new_pr}, which carries stable ${tip12}." 2>&1 >/dev/null)"; then
+                echo "FORWARD_MERGE_FALLBACK outcome=superseded old_pr=${old_number} new_pr=${new_pr} stable=${tip12}"
+              else
+                # First line of gh's error only, control characters dropped, capped at 200.
+                close_err="$(printf '%s\n' "${close_err}" | head -n 1 | tr -d '\000-\037\177' | cut -c1-200 || true)"
+                echo "::warning::Could not close superseded forward-merge PR #${old_number}; leaving it open (${close_err:-no error text})."
+                echo "FORWARD_MERGE_FALLBACK outcome=supersede_skipped old_pr=${old_number} reason=close_failed"
+              fi
+            done <<< "${EXISTING_FALLBACK_PRS:-}"
+            return 0
           }
 
           BRANCH="auto/forward-merge-stable-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
@@ -377,9 +673,19 @@ jobs:
             # so the PR contains the merge that branch protection
             # rejected on `main`.
             git push origin "HEAD:refs/heads/${BRANCH}"
+            PUSH_REASON="branch protection"
+            if [ "${LEASE_DEFERRED:-}" = "true" ]; then
+              # Issue #11027: the direct push was deferred to the lease.
+              # Only digits and commas reach the body.
+              LEASE_PRS_TEXT=""
+              if [[ "${LEASE_OVERLAP_PRS:-}" =~ ^[0-9,]*$ ]]; then
+                LEASE_PRS_TEXT="$(printf '%s' "${LEASE_OVERLAP_PRS:-}" | tr ',' '\n' | sed '/^$/d; s/^/#/' | paste -sd, - | sed 's/,/, /g')"
+              fi
+              PUSH_REASON="deferred: merge-lease holder PR(s) ${LEASE_PRS_TEXT:-(unknown)} change overlapping files; this PR merges after them"
+            fi
             BODY="${MERGE_STRATEGY_WARNING}
 
-          Automated forward-merge of \`stable\` into \`main\` could not push directly (branch protection). Merge this PR so the bug fix on \`stable\` is also present on \`main\`.
+          Automated forward-merge of \`stable\` into \`main\` could not push directly (${PUSH_REASON}). Merge this PR so the bug fix on \`stable\` is also present on \`main\`.
 
           Source SHA: \`${STABLE_TIP}\`
           Triggered by: forward-merge-stable-to-main.yml"
@@ -407,7 +713,13 @@ jobs:
             # be tolerant of any preceding banner output.
             PR_URL=$(printf '%s' "${PR_OUTPUT}" | grep -oE 'https://github\.com/[^[:space:]]+' | head -n1 || true)
             echo "pr_url=${PR_URL}" >> "$GITHUB_OUTPUT"
-            echo "reason=${MERGE_STATUS}" >> "$GITHUB_OUTPUT"
+            # A lease deferral (issue #11027) is expected, not a protection
+            # rejection: give it its own reason for the alert and summary.
+            if [ "${LEASE_DEFERRED:-}" = "true" ]; then
+              echo "reason=lease_deferred" >> "$GITHUB_OUTPUT"
+            else
+              echo "reason=${MERGE_STATUS}" >> "$GITHUB_OUTPUT"
+            fi
             # Trailing path segment of the PR URL is its number — consumed by
             # the "Dispatch AI review for the fallback PR" step below. A PR
             # opened with GITHUB_TOKEN does not emit the pull_request event
@@ -436,6 +748,10 @@ jobs:
             exit "${PR_RC}"
           fi
 
+          # Runs only once the new PR exists (AUD-002); never fails the step.
+          supersede_older_fallback_prs "${PR_NUMBER:-}" \
+            || echo "::warning::Superseded-PR cleanup failed; leaving older forward-merge PRs open."
+
       - name: Telegram alert — fallback PR opened
         if: steps.fallback.outputs.pr_url != ''
         env:
@@ -460,18 +776,27 @@ jobs:
           source scripts/tg_helpers.sh
 
           run_url="${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          msg_level="ERROR"
+          followup_text="Bug fixes on stable will not reach main until this PR is merged."
           case "${REASON}" in
             conflict)      reason_text="merge conflict" ;;
             push_rejected) reason_text="branch protection / push rejected" ;;
+            # Issue #11027: a by-design deferral behind an overlapping
+            # merge-lease holder; the PR has lease priority.
+            lease_deferred)
+              reason_text="deferred behind a merge-lease holder that changes the same files"
+              followup_text="The PR has merge-lease priority and merges after the holder."
+              msg_level="WARNING"
+              ;;
             *)             reason_text="${REASON}" ;;
           esac
 
           msg="forward-merge stable→main opened a fallback PR (${reason_text})"
           msg+=$'\n'"PR: ${PR_URL}"
           msg+=$'\n'"Run: ${run_url}"
-          msg+=$'\n'"Bug fixes on stable will not reach main until this PR is merged."
+          msg+=$'\n'"${followup_text}"
 
-          tg_send_msg "${msg}" "ERROR" >/dev/null || true
+          tg_send_msg "${msg}" "${msg_level}" >/dev/null || true
 
       - name: Dispatch AI review for the fallback PR
         # A fallback PR opened with GITHUB_TOKEN does not emit the
@@ -520,6 +845,7 @@ jobs:
           AHEAD="${{ steps.check.outputs.ahead }}"
           STATUS="${{ steps.direct.outputs.merge_status }}"
           REUSED_PR="${{ steps.fallback.outputs.reused_pr_number }}"
+          LEASE_DEFERRED="${{ steps.direct.outputs.lease_deferred }}"
           if [ "${AHEAD}" = "0" ]; then
             echo "Result: no-op (stable already merged into main)"
           elif [ -n "${REUSED_PR}" ]; then
@@ -528,6 +854,8 @@ jobs:
             echo "Result: forward-merged ${AHEAD} commit(s) directly to main"
           elif [ "${STATUS}" = "conflict" ]; then
             echo "Result: PR opened for manual conflict resolution"
+          elif [ "${STATUS}" = "push_rejected" ] && [ "${LEASE_DEFERRED}" = "true" ]; then
+            echo "Result: PR opened (direct push deferred to the fallback PR: merge-lease overlap)"
           elif [ "${STATUS}" = "push_rejected" ]; then
             echo "Result: PR opened (direct push rejected)"
           else
