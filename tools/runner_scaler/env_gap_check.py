@@ -180,7 +180,7 @@ def check(client: Client, repos: list[str], since: datetime, max_jobs: int) -> d
 	for repo in repos:
 		try:
 			jobs = recent_droplet_jobs(client, repo, since, max_jobs)
-		except (urllib.error.URLError, OSError, ValueError, KeyError) as error:
+		except (urllib.error.URLError, OSError, ValueError, KeyError, http.client.HTTPException) as error:
 			errors.append(f"{repo}: list failed: {error}")
 			repos_failed.append(repo)
 			continue
@@ -235,6 +235,9 @@ def telegram_text(summary: dict) -> str:
 		lines.append(f"- {gap['repo']} / {gap['workflow']} / {gap['job']}: {gap['marker']}: {gap['line'][:160]}")
 		lines.append(f"  droplet: {gap['droplet_job']}")
 		lines.append(f"  hosted: {gap['hosted_job'] or 'none found'}")
+	# A gap alert exits 2 even when a listing failed; name what went unscanned.
+	if summary.get("repos_failed"):
+		lines.append(f"Not scanned (listing failed): {', '.join(summary['repos_failed'])}")
 	lines.append("Likely fix: tools/runner_scaler/bootstrap/runner-boot.sh.")
 	return "\n".join(lines)
 
