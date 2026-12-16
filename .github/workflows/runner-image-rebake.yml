@@ -31,6 +31,9 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Own job (§26): 0 -> 1 job a day. It needs a DigitalOcean token no other job
+  # holds and can run for up to an hour; folding it into an existing scheduled
+  # job would expose that token to unrelated steps and stretch their runtime.
   rebake:
     if: github.repository == 'shubhodeep1/coding-workflows'
     runs-on: ubuntu-26.04
@@ -42,6 +45,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
         with:
+          # Default branch only: a dispatch on another branch must not run that
+          # branch's rebake.sh with RUNNER_REBAKE_DO_TOKEN (scheduled runs are
+          # already on the default branch; github.ref_name covers a payload
+          # without it).
+          ref: ${{ github.event.repository.default_branch || github.ref_name }}
           fetch-depth: 1
 
       - name: Check token

@@ -171,6 +171,9 @@ main()
 		| awk '$2 ~ /^runner-bake-/' | sort -k3 -r | tail -n +"$((KEEP_SNAPSHOTS + 1))" \
 		| while read -r id name _; do
 			[ "${id}" = "${snapshot}" ] && continue
+			# Never the image the app was on when this run started: a failed
+			# earlier `doctl apps update` can leave it older than the newest kept.
+			[ "${id}" = "${current_image}" ] && continue
 			doctl compute snapshot delete "${id}" --force > /dev/null && log "outcome=pruned snapshot=${name}"
 		done
 }

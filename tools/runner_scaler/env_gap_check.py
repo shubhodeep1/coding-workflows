@@ -130,10 +130,12 @@ def is_droplet(job: dict) -> bool:
 
 
 def recent_droplet_jobs(client: Client, repo: str, since: datetime, max_jobs: int) -> list[dict]:
-	"""Newest completed do-runner job per (workflow, job name); failed jobs first."""
+	"""Newest completed do-runner job, and newest failed one, per (workflow, job
+	name); failed jobs first."""
 	created_after = (since - timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
 	runs = client.get_json(f"/repos/{repo}/actions/runs?per_page=100&created=>={created_after}").get("workflow_runs", [])
 	picked: dict[tuple[int, str], dict] = {}
+	picked_failed: dict[tuple[int, str], dict] = {}
 	for run in runs:
 		# A run last updated before the window holds no job that completed in it.
 		if run.get("updated_at") and _parse(run["updated_at"]) < since:
@@ -149,20 +151,39 @@ def recent_droplet_jobs(client: Client, repo: str, since: datetime, max_jobs: in
 			job["_workflow_id"] = run["workflow_id"]
 			job["_workflow_name"] = run.get("name", "")
 			key = (run["workflow_id"], job["name"])
+			# Keep the newest job as well as the newest failed one: an older
+			# failure must not hide a newer green job that shows a droplet-only
+			# marker (#11377 left every job green).
 			current = picked.get(key)
-			if current is None or (job.get("conclusion") == "failure") > (current.get("conclusion") == "failure"):
+			if current is None or _parse(job["completed_at"]) > _parse(current["completed_at"]):
 				picked[key] = job
+			if job.get("conclusion") == "failure":
+				current = picked_failed.get(key)
+				if current is None or _parse(job["completed_at"]) > _parse(current["completed_at"]):
+					picked_failed[key] = job
+	unique = {job["id"]: job for job in list(picked.values()) + list(picked_failed.values())}
 	# Failed jobs first, then the most recent.
-	jobs = sorted(picked.values(), key=lambda j: j["completed_at"], reverse=True)
+	jobs = sorted(unique.values(), key=lambda j: j["completed_at"], reverse=True)
 	jobs.sort(key=lambda j: j.get("conclusion") != "failure")
 	return jobs[:max_jobs]
 
 
-def hosted_baseline(client: Client, repo: str, workflow_id: int, job_name: str) -> dict | None:
-	"""The newest completed GitHub-hosted job with this name in this workflow."""
+def hosted_baseline(client: Client, repo: str, workflow_id: int, job_name: str, run_jobs_cache: dict | None = None) -> dict | None:
+	"""The newest completed GitHub-hosted job with this name in this workflow.
+
+	run_jobs_cache (optional, run id -> jobs list) is shared across calls in one
+	check() so a workflow's runs are listed once per run, not once per job name.
+	"""
 	runs = client.get_json(f"/repos/{repo}/actions/workflows/{workflow_id}/runs?per_page=50&status=completed").get("workflow_runs", [])
 	for run in runs:
-		for job in client.get_json(f"/repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100").get("jobs", []):
+		run_key = (repo, run["id"])
+		if run_jobs_cache is not None and run_key in run_jobs_cache:
+			run_jobs = run_jobs_cache[run_key]
+		else:
+			run_jobs = client.get_json(f"/repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100").get("jobs", [])
+			if run_jobs_cache is not None:
+				run_jobs_cache[run_key] = run_jobs
+		for job in run_jobs:
 			if job["name"] == job_name and not is_droplet(job) and job.get("conclusion") in ("success", "failure") and job.get("runner_name"):
 				return job
 	return None
@@ -173,11 +194,17 @@ def check(client: Client, repos: list[str], since: datetime, max_jobs: int) -> d
 	shared: list[dict] = []
 	errors: list[str] = []
 	scanned = 0
+	repos_failed = 0
+	# (repo, workflow id, job name) -> (baseline job, baseline markers); a
+	# successful lookup (None included) is reused, a failed one is retried.
+	baseline_cache: dict[tuple[str, int, str], tuple[dict | None, dict | None]] = {}
+	run_jobs_cache: dict = {}
 	for repo in repos:
 		try:
 			jobs = recent_droplet_jobs(client, repo, since, max_jobs)
 		except (urllib.error.URLError, OSError, ValueError) as error:
 			errors.append(f"{repo}: list failed: {error}")
+			repos_failed += 1
 			continue
 		for job in jobs:
 			try:
@@ -193,9 +220,14 @@ def check(client: Client, repos: list[str], since: datetime, max_jobs: int) -> d
 			scanned += 1
 			if not found:
 				continue
+			cache_key = (repo, job["_workflow_id"], job["name"])
 			try:
-				baseline_job = hosted_baseline(client, repo, job["_workflow_id"], job["name"])
-				baseline = markers_in(client.job_log(repo, baseline_job["id"])) if baseline_job else None
+				if cache_key in baseline_cache:
+					baseline_job, baseline = baseline_cache[cache_key]
+				else:
+					baseline_job = hosted_baseline(client, repo, job["_workflow_id"], job["name"], run_jobs_cache)
+					baseline = markers_in(client.job_log(repo, baseline_job["id"])) if baseline_job else None
+					baseline_cache[cache_key] = (baseline_job, baseline)
 			except (urllib.error.URLError, OSError) as error:
 				errors.append(f"{repo} job {job['id']}: baseline failed: {error}")
 				baseline_job, baseline = None, None
@@ -220,6 +252,7 @@ def check(client: Client, repos: list[str], since: datetime, max_jobs: int) -> d
 		"gaps": gaps,
 		"shared": shared,
 		"errors": errors,
+		"repos_failed": repos_failed,
 	}
 
 
@@ -257,8 +290,11 @@ def main(argv: list[str] | None = None) -> int:
 			json.dump(summary, handle, indent=2)
 	for gap in summary["gaps"]:
 		print(f"ENV_GAP_CHECK gap repo={gap['repo']} job={gap['job']!r} marker={gap['marker']} droplet_job={gap['droplet_job']} hosted_job={gap['hosted_job']}")
-	failed = bool(summary["errors"]) and not summary["jobs_scanned"]
-	outcome = "gaps" if summary["gaps"] else ("error" if failed else "clean")
+	# A repository whose run listing failed was not checked at all, so the run
+	# fails (and alerts) even when other repositories scanned clean; other
+	# read errors with some jobs scanned report outcome=partial.
+	failed = (bool(summary["errors"]) and not summary["jobs_scanned"]) or bool(summary.get("repos_failed"))
+	outcome = "gaps" if summary["gaps"] else ("error" if failed else ("partial" if summary["errors"] else "clean"))
 	print(
 		f"ENV_GAP_CHECK outcome={outcome} gaps={len(summary['gaps'])} "
 		f"shared={len(summary['shared'])} jobs={summary['jobs_scanned']} errors={len(summary['errors'])} api_calls={summary['api_calls']}"

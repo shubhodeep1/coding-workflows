@@ -25,6 +25,11 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Own job (§26): 0 -> 24 jobs a day. No existing hourly job reads consumer
+  # job logs, and the nearest scheduled ones (internal-orchestrate-poll.yml,
+  # runner-scaler-health-probe.yml) hold different secrets and permissions;
+  # folding the scan into them would widen their privileges and tie this
+  # alert to their health.
   env-gap-check:
     if: github.repository == 'shubhodeep1/coding-workflows'
     runs-on: ubuntu-26.04
@@ -33,6 +38,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
         with:
+          # Default branch only: a dispatch on another branch must not run that
+          # branch's scan script with GH_PAT (scheduled runs are already on the
+          # default branch; github.ref_name covers a payload without it).
+          ref: ${{ github.event.repository.default_branch || github.ref_name }}
           fetch-depth: 1
 
       - name: Scan do-runner job logs
@@ -47,6 +56,10 @@ jobs:
             echo "::error::secrets.GH_PAT is required to read consumer job logs."
             exit 1
           fi
+          # argparse exits 2 on a bad value, which would read as "gaps found".
+          case "${SINCE_MINUTES}" in
+            ''|*[!0-9]*) echo "::error::since_minutes must be a positive integer, got '${SINCE_MINUTES}'."; exit 1 ;;
+          esac
           body="${RUNNER_TEMP}/env-gap-telegram.txt"
           echo "telegram_body=${body}" >> "${GITHUB_OUTPUT}"
           rc=0
