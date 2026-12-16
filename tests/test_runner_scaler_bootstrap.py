@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import re
+
+import pytest
 from pathlib import Path
 
 try:
@@ -220,7 +222,7 @@ def test_boot_script_drops_privileges_with_runuser_not_sudo() -> None:
 	# Root's password is expired on droplets created without an SSH key, so
 	# sudo's PAM account check fails there; runuser does not run it.
 	assert "sudo -u" not in TEXT
-	assert TEXT.count('runuser -u "${RUNNER_USER}" --') == 8
+	assert TEXT.count('runuser -u "${RUNNER_USER}" --') == 11
 
 
 def test_runner_user_can_install_global_npm_packages() -> None:
@@ -325,7 +327,7 @@ def test_rebake_reads_and_sets_the_app_spec() -> None:
 	updated = render.set_image(spec, "259782140")
 	assert updated["services"][0]["envs"][0]["value"] == "259782140"
 	assert updated["envs"][0]["value"] == "EV[x]"  # secrets round-trip untouched
-	assert render.age_days("2000-01-01T00:00:00Z") > 7
+	assert render.age_hours("2000-01-01T00:00:00Z") > 24
 
 
 def test_rebake_script_never_touches_scaler_droplets_and_verifies_before_deploying() -> None:
@@ -488,3 +490,56 @@ def test_env_gap_workflow_runs_hourly_and_alerts() -> None:
 	assert "cron: '41 * * * *'" in workflow
 	assert "python3 tools/runner_scaler/env_gap_check.py" in workflow
 	assert "secrets.GH_PAT" in workflow and "tg_send_msg" in workflow
+
+
+KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleKeyOnlyForTests0123456789abcdefABCD"
+
+
+def test_rebake_renders_the_repository_preload_into_bake_and_verify_only() -> None:
+	render = _rebake_render()
+	env = {"REBAKE_REPOS": "o/a,o/b.io", "REBAKE_SSH_KEY": KEY + " runner-bake"}
+	bake = render.render(str(BOOT_SCRIPT), "bake", env)
+	assert "BAKE_REPOS=(o/a o/b.io)\nBAKE_SSH_KEY='" + KEY + "'\nmain \"$@\"" in bake
+	verify = render.render(str(BOOT_SCRIPT), "verify", env)
+	assert "BAKE_REPOS=(o/a o/b.io)" in verify and "BAKE_SSH_KEY='" not in verify
+	assert "BAKE_REPOS=(o/" not in render.render(str(BOOT_SCRIPT), "fingerprint", env)
+	assert "BAKE_REPOS=(o/" not in render.render(str(BOOT_SCRIPT), "bake", {})
+	for bad in ({"REBAKE_REPOS": "o/a;rm -rf /", "REBAKE_SSH_KEY": KEY}, {"REBAKE_REPOS": "o/a", "REBAKE_SSH_KEY": "ssh-rsa AAAA"}):
+		with pytest.raises(SystemExit):
+			render.render(str(BOOT_SCRIPT), "bake", bad)
+	import subprocess
+	for mode in ("bake", "verify"):
+		subprocess.run(["bash", "-n"], input=render.render(str(BOOT_SCRIPT), mode, env), text=True, check=True)
+	tail = verify[verify.rindex("# rebake.sh verify mode"):]
+	# The baked image ships each clone, and neither the key nor the inbox.
+	assert 'config --get remote.origin.url' in tail and '"https://github.com/${repo}"' in tail
+	assert "fail_boot bake_key_left" in tail and "fail_boot repo_inbox_left" in tail
+
+
+def test_bake_preloads_repositories_where_actions_checkout_reuses_them() -> None:
+	preload = TEXT[TEXT.index("preload_repos()\n{"):TEXT.index("bake()\n{")]
+	# The runner's workspace path for a repository, and the exact origin URL
+	# actions/checkout compares before reusing a clone.
+	assert 'dir="${WORK_DIR}/${name}/${name}"' in preload
+	assert 'WORK_DIR="${RUNNER_DIR}/_work"' in TEXT
+	assert 'remote set-url origin "https://github.com/${repo}"' in preload
+	assert 'runuser -u "${RUNNER_USER}" -- git clone' in preload
+	assert preload.rstrip().endswith("close_repo_inbox\n}")
+	close = TEXT[TEXT.index("close_repo_inbox()\n{"):TEXT.index("preload_repos()\n{")]
+	assert "rm -f /root/.ssh/authorized_keys" in close and "chage -d 0 root" in close
+	bake = TEXT[TEXT.index("bake()\n{"):TEXT.index("self_check()\n{")]
+	assert bake.index("open_repo_inbox") < bake.index("retry prewarm") < bake.index("preload_repos") < bake.index("self_check") < bake.index("bake_fingerprint >")
+
+
+def test_rebake_sends_repositories_without_the_token_leaving_the_machine() -> None:
+	text = (BOOT_SCRIPT.parent / "rebake.sh").read_text(encoding="utf-8")
+	send = text[text.index("send_repos()\n{"):text.index("delete_droplet()\n{")]
+	assert "GIT_CONFIG_VALUE_0=" in send and "x-access-token" in send
+	assert "@github.com" not in send  # never a token in a URL
+	assert "bundle create" in send and "scp" in send and "touch /root/bake-repos/.done" in send
+	assert "GH_TOKEN" not in text[text.index('create_droplet "${snapshot_name}"'):]
+	assert text.index("send_repos \"${droplet}\"") < text.index('wait_powered_off "${droplet}" "${BAKE_TIMEOUT_SECONDS}"')
+	assert 'MAX_AGE_HOURS="${REBAKE_MAX_AGE_HOURS:-20}"' in text
+	workflow = (REPO_ROOT / ".github" / "workflows" / "runner-image-rebake.yml").read_text(encoding="utf-8")
+	assert "GH_TOKEN: ${{ secrets.GH_PAT }}" in workflow
+	assert "REBAKE_MAX_AGE_HOURS: ${{ vars.REBAKE_MAX_AGE_HOURS || '20' }}" in workflow

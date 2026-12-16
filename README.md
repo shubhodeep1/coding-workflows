@@ -5960,7 +5960,7 @@ installs everything as before, so a stale snapshot is slower, never broken.
 Bake again after changing any of those. The **Runner Image Rebake** workflow
 (`.github/workflows/runner-image-rebake.yml`, daily) does this with
 `tools/runner_scaler/bootstrap/rebake.sh`: it bakes when the current snapshot
-is older than `REBAKE_MAX_AGE_DAYS` (7) or its name lacks the fingerprint of the
+is older than `REBAKE_MAX_AGE_HOURS` (20) or its name lacks the fingerprint of the
 `runner-boot.sh` at the ref the app deploys, boots a test droplet from the new
 snapshot that powers off only if the baked image passes the script's
 self-check, then sets `RUNNER_SCALER_IMAGE` and keeps the previous snapshot for
@@ -5971,7 +5971,15 @@ snapshot than the app's image exists, later runs hold with a warning,
 `RUNNER_REBAKE_DO_TOKEN` (DigitalOcean: app read/update, droplet
 create/read/update/delete, image and snapshot read/delete, tag create/read,
 regions and sizes read) and skips with a warning without it; failures alert the
-Telegram admin chat. Run it by hand with `force` to bake now.
+Telegram admin chat. Run it by hand with `force` to bake now. The image also holds a
+clone of every repository in `RUNNER_SCALER_REPOS`, at the path the runner gives
+that repository's workspace, so a job's `actions/checkout` fetches only the
+changes since the bake (the poller's full-history checkout of tele-funtoken took
+~550 s from scratch). `rebake.sh` clones them with `GH_TOKEN` (the workflow
+passes `secrets.GH_PAT`) and copies them to the bake droplet as git bundles
+over SSH with a one-time key only that droplet trusts and that the bake removes;
+no GitHub credential reaches the droplet or the snapshot. Set
+`REBAKE_PRELOAD_REPOS=false` to bake without them.
 
 **Catching droplet-only environment gaps.** Two checks look for what a
 GitHub-hosted runner has and a droplet lacks, which can fail silently

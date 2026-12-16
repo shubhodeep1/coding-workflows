@@ -8,13 +8,18 @@
 #      current RUNNER_SCALER_IMAGE.
 #   2. Take runner-boot.sh from that ref (the script the scaler renders) and
 #      compute its bake_fingerprint. Stop if the current image is a snapshot
-#      named for that fingerprint and younger than REBAKE_MAX_AGE_DAYS, unless
+#      named for that fingerprint and younger than REBAKE_MAX_AGE_HOURS, unless
 #      REBAKE_FORCE=true. Also stop (outcome=held reason=rollback) when a
 #      runner-bake-* snapshot newer than the current image exists: the app was
 #      rolled back on purpose, and a rebake would redeploy over that.
 #   3. Bake: a droplet from REBAKE_BASE_IMAGE runs the script in bake mode
 #      (JIT_CONFIG=BAKE) and powers off; snapshot it as
-#      runner-bake-<UTC time>-<fingerprint>, delete the droplet.
+#      runner-bake-<UTC time>-<fingerprint>, delete the droplet. Meanwhile
+#      this script clones every repository in RUNNER_SCALER_REPOS (with
+#      GH_TOKEN, which never leaves this machine), and sends each to the bake
+#      droplet as a git bundle over SSH with a one-time key that only that
+#      droplet trusts; the bake clones them where actions/checkout looks, so a
+#      job's checkout fetches only what changed since the bake.
 #   4. Verify: a droplet from the snapshot runs the script's own self-check on
 #      the baked image (marker, runner, Codex CLI, Docker image) and powers
 #      off only if everything passes; otherwise the snapshot is deleted and
@@ -25,8 +30,10 @@
 # Bake and verify droplets are tagged runner-bake (never gh-runner, which the
 # scaler owns) and are deleted on every exit path.
 #
-# Environment: RUNNER_SCALER_APP_ID (required), REBAKE_BASE_IMAGE
-# (ubuntu-26-04-x64), REBAKE_MAX_AGE_DAYS (7), REBAKE_KEEP_SNAPSHOTS (2),
+# Environment: RUNNER_SCALER_APP_ID (required), GH_TOKEN (required while
+# REBAKE_PRELOAD_REPOS=true, the default: reads the consumer repositories),
+# REBAKE_BASE_IMAGE (ubuntu-26-04-x64), REBAKE_MAX_AGE_HOURS (20: the preloaded
+# repositories go stale, so the daily run rebakes), REBAKE_KEEP_SNAPSHOTS (2),
 # REBAKE_FORCE (false), REBAKE_BOOT_SCRIPT (path; default: fetched from the
 # ref the app deploys, which needs a git checkout of this repository).
 
@@ -34,10 +41,12 @@ set -euo pipefail
 
 APP_ID="${RUNNER_SCALER_APP_ID:?RUNNER_SCALER_APP_ID is required}"
 BASE_IMAGE="${REBAKE_BASE_IMAGE:-ubuntu-26-04-x64}"
-MAX_AGE_DAYS="${REBAKE_MAX_AGE_DAYS:-7}"
+MAX_AGE_HOURS="${REBAKE_MAX_AGE_HOURS:-20}"
+PRELOAD="${REBAKE_PRELOAD_REPOS:-true}"
 KEEP_SNAPSHOTS="${REBAKE_KEEP_SNAPSHOTS:-2}"
 FORCE="${REBAKE_FORCE:-false}"
-BAKE_TIMEOUT_SECONDS=1800
+BAKE_TIMEOUT_SECONDS=3600
+SSH_READY_TIMEOUT_SECONDS=1800
 VERIFY_TIMEOUT_SECONDS=600
 BOOT_SCRIPT_PATH="tools/runner_scaler/bootstrap/runner-boot.sh"
 RENDER_PY="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/rebake_render.py"
@@ -96,6 +105,37 @@ create_droplet()
 	DROPLET_ID="${id}"
 }
 
+send_repos()
+{
+	# send_repos <droplet id>: clone, bundle and copy every repository in REPOS
+	# into the bake droplet's inbox, then mark it done.
+	local id="$1" ip repo name deadline count=0
+	local ssh_opts=(-i "${WORK}/bake_key" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=10 -o LogLevel=ERROR)
+	mkdir -p "${WORK}/repos"
+	for repo in ${REPOS}; do
+		name="${repo#*/}"
+		# The token goes in through git's environment config, not argv or a URL,
+		# and only for this clone.
+		GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
+			GIT_CONFIG_VALUE_0="Authorization: basic $(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 | tr -d '\n')" \
+			git clone --quiet --bare "https://github.com/${repo}" "${WORK}/repos/${name}.git" || return 1
+		git -C "${WORK}/repos/${name}.git" bundle create --quiet "${WORK}/repos/${name}.bundle" --all || return 1
+		rm -rf "${WORK}/repos/${name}.git"
+		count=$((count + 1))
+	done
+	ip="$(doctl compute droplet get "${id}" --format PublicIPv4 --no-header)"
+	# The bake opens its inbox (and installs the key) once the packages are in.
+	deadline=$((SECONDS + SSH_READY_TIMEOUT_SECONDS))
+	until ssh "${ssh_opts[@]}" "root@${ip}" test -d /root/bake-repos 2> /dev/null; do
+		[ "${SECONDS}" -lt "${deadline}" ] || return 1
+		sleep 15
+	done
+	scp -q "${ssh_opts[@]}" "${WORK}"/repos/*.bundle "root@${ip}:/root/bake-repos/" || return 1
+	ssh "${ssh_opts[@]}" "root@${ip}" touch /root/bake-repos/.done || return 1
+	rm -rf "${WORK}/repos"
+	log "outcome=repos_sent count=${count}"
+}
+
 delete_droplet()
 {
 	local id="$1" kept=() other
@@ -116,6 +156,14 @@ main()
 	ref="$(spec_field git_ref)"
 	REGION="${REGION:-nyc3}"
 	SIZE="${SIZE:-s-4vcpu-8gb}"
+	REPOS=""
+	if [ "${PRELOAD}" = "true" ]; then
+		REPOS="$(spec_field RUNNER_SCALER_REPOS | tr ',' ' ')"
+		[ -n "${GH_TOKEN:-}" ] || { log "outcome=failed reason=no_github_token (set GH_TOKEN, or REBAKE_PRELOAD_REPOS=false)"; exit 1; }
+		ssh-keygen -q -t ed25519 -N "" -C runner-bake -f "${WORK}/bake_key"
+		export REBAKE_REPOS="${REPOS}" REBAKE_SSH_KEY
+		REBAKE_SSH_KEY="$(cat "${WORK}/bake_key.pub")"
+	fi
 
 	local boot_script="${REBAKE_BOOT_SCRIPT:-}"
 	if [ -z "${boot_script}" ]; then
@@ -133,16 +181,16 @@ main()
 	log "ref=${ref} region=${REGION} size=${SIZE} image=${current_image} fingerprint=${fingerprint}"
 
 	if [ "${FORCE}" != "true" ] && [[ "${current_image}" =~ ^[0-9]+$ ]]; then
-		local name created age_days
+		local name created age_hours
 		name="$(doctl compute snapshot get "${current_image}" --format Name --no-header 2> /dev/null || true)"
 		created="$(doctl compute snapshot get "${current_image}" --format CreatedAt --no-header 2> /dev/null || true)"
 		if [ -n "${created}" ]; then
-			age_days="$(python3 "${RENDER_PY}" age-days "${created}")"
-			if [[ "${name}" == runner-bake-*-"${fingerprint}" ]] && [ "${age_days}" -lt "${MAX_AGE_DAYS}" ]; then
-				log "outcome=fresh snapshot=${name} age_days=${age_days}"
+			age_hours="$(python3 "${RENDER_PY}" age-hours "${created}")"
+			if [[ "${name}" == runner-bake-*-"${fingerprint}" ]] && [ "${age_hours}" -lt "${MAX_AGE_HOURS}" ]; then
+				log "outcome=fresh snapshot=${name} age_hours=${age_hours}"
 				return 0
 			fi
-			log "outcome=stale snapshot=${name} age_days=${age_days}"
+			log "outcome=stale snapshot=${name} age_hours=${age_hours}"
 			# A runner-bake snapshot newer than the deployed one means the app was
 			# moved back on purpose (the README's rollback) or a deploy did not
 			# land. Rebaking the same boot script would redeploy over that, so
@@ -166,6 +214,9 @@ main()
 	create_droplet "${snapshot_name}" "${BASE_IMAGE}" "${WORK}/bake.sh"
 	droplet="${DROPLET_ID}"
 	log "outcome=baking droplet=${droplet}"
+	if [ -n "${REPOS}" ]; then
+		send_repos "${droplet}" || { log "outcome=failed reason=repos_not_sent"; exit 1; }
+	fi
 	wait_powered_off "${droplet}" "${BAKE_TIMEOUT_SECONDS}" || { log "outcome=failed reason=bake_timeout"; exit 1; }
 	doctl compute droplet-action snapshot "${droplet}" --snapshot-name "${snapshot_name}" --wait > /dev/null
 	delete_droplet "${droplet}"
