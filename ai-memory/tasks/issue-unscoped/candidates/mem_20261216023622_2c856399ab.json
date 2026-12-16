@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tools/runner_scaler/runner_scaler/reconcile.py:224-250,321-323,432-440 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: `_destroy` drops a droplet's boot report only when the boot verdict was already counted, so `runner_exited` reports that arrive after destruction, or for droplets destroyed on the `completed_names` path before `_boot_outcome`, stay in `self.boot_reports` unconsumed.\n  WHY: Stale success reports fill the bounded 200-entry store until they are evicted, which wastes slots and may displace diagnostics. All three reviewers rated it NIT, and it is unlikely to cause a lost failure report.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tools/runner_scaler/runner_scaler/reconcile.py:432-440 (also 321-323, 247-250) | severity=NIT | confidence=3\n  PROBLEM: The cleanup in `_destroy` runs only if the boot verdict was already counted and the report arrived before the destroy. Two paths leave a `runner_exited` report in `self.boot_reports`: (a) a short job's `in_progress` and `completed` webhooks arrive between passes, so `completed_names` destroys the droplet before `_boot_outcome`; (b) the droplet posts `runner_exited` after the job-completed pass has already destroyed it.\n  WHY: Stale successful-job reports fill the store up to `MAX_BOOT_REPORTS` (200), then the oldest entries are evicted. Memory stays bounded and a pending failure report is very unlikely to be lost.\n- HARDENING_SUGGESTION: tools/runner_scaler/bootstrap/runner-boot.sh `wait_for_docker()` | `systemctl start docker` and `docker info` have no time limit, so a hung dockerd can stall the loop indefinitely. `fail_boot docker_unreachable` and its report never run, and the scaler sees only `register_timeout` with `reported=none`. Suggested fix: prefix both with `timeout 20`. Estimated lines changed: 2.\n- HARDENING_SUGGESTION: tools/runner_scaler/runner_scaler/reconcile.py `handle_boot_report` (~247) | Reports for droplets already counted or destroyed are stored and never consumed. Suggested fix: skip storing when `result == \"runner_exited\"` and `exit_code == 0`, but still log and return 202. Estimated lines changed: 3.\n- HARDENING_RISK_SCORE: 2\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tools/runner_scaler/runner_scaler/reconcile.py:321-323, 224-250, 435-440 | severity=NIT | confidence=4\n  PROBLEM: A boot report can be stored after its droplet has already been destroyed. `handle_boot_report` does not check whether the droplet is still active.\n  WHY: The late report is never consumed by a boot verdict or removed by `_destroy`, and repeated late reports can displace useful diagnostics in the bounded store.\n- HARDENING_SUGGESTION: tools/runner_scaler/bootstrap/runner-boot.sh line 158 `sudo -u \"${RUNNER_USER}\" docker info` | The 12-attempt loop is bounded only if `docker info` returns, and the call has no timeout. Suggested fix: run the probe under a short `timeout`. Estimated lines changed: 1.\n- HARDENING_RISK_SCORE: 2\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tools/runner_scaler/runner_scaler/reconcile.py:321-323, 432-440 | severity=NIT | confidence=4\n  PROBLEM: `_destroy` drops `boot_reports[name]` only when `boot_counted`, but the `job_completed` destroy path runs before `_boot_outcome(name, True, \"registered\")` can fire in the same pass. The `powered_off` path (line 334) also leaves reports behind.\n  WHY: Stale success reports occupy slots in the 200-entry store until they are evicted. Pending failure reports are consumed by `_boot_outcome` before `_destroy`, so the impact is bounded and smaller than the pass-1 ledger claimed.\n- HARDENING_SUGGESTION: tools/runner_scaler/bootstrap/runner-boot.sh line 158 (and line 157 `systemctl start docker`) in `wait_for_docker()` | `docker info` has no client-side timeout, and a slow `systemctl start docker` can stall an iteration for up to 90 s. Twelve iterations then overrun the 900 s register timeout, so the droplet is destroyed with `reported=none`. Suggested fix: `timeout 30 sudo -u ... docker info`, and optionally `timeout 60 systemctl start docker`. Estimated lines changed: 2.\n- HARDENING_RISK_SCORE: 2\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "e69e302fa19476a7a759737b3cdd57fce6b8619da91109c59bd7792c1a42b3c7",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11346,
+    "run_id": "49700544344",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49700544344",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261216023622_2c856399ab",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11346,
+    "run_id": "49700544344"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-16T02:36:22Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
