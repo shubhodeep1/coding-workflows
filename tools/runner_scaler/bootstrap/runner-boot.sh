@@ -74,6 +74,12 @@ TOOL_CACHE_DIR="/opt/hostedtoolcache"
 # installs it as before.
 BAKE_CODEX_VERSIONS=(0.114.0 0.171.0)
 BAKE_DOCKER_IMAGES=(node:22.16.0-bookworm-slim)
+# Python series the routed workflows ask actions/setup-python for. Baked into
+# TOOL_CACHE_DIR from actions/python-versions the way setup-python installs
+# them, so jobs skip the download and self_check can prove the tool-cache
+# Python runs under `env -i` before a snapshot ships.
+BAKE_PYTHON_SERIES=(3.12)
+PYTHON_VERSIONS_MANIFEST="https://raw.githubusercontent.com/actions/python-versions/main/versions-manifest.json"
 
 console()
 {
@@ -216,12 +222,54 @@ wait_for_docker()
 bake_fingerprint()
 {
 	# Changes whenever what the install steps put on the machine changes.
-	printf '%s|%s|%s|%s\n' "${RUNNER_VERSION}" "${APT_PACKAGES[*]}" "${BAKE_CODEX_VERSIONS[*]}" "${BAKE_DOCKER_IMAGES[*]}" | sha256sum | cut -c1-16
+	printf '%s|%s|%s|%s|%s|%s\n' "${RUNNER_VERSION}" "${APT_PACKAGES[*]}" "${BAKE_CODEX_VERSIONS[*]}" "${BAKE_DOCKER_IMAGES[*]}" "${BAKE_PYTHON_SERIES[*]}" "${TOOL_CACHE_DIR}" | sha256sum | cut -c1-16
 }
 
 is_baked()
 {
 	[ -f "${BAKE_MARKER}" ] && [ "$(cat "${BAKE_MARKER}" 2> /dev/null)" = "$(bake_fingerprint)" ] && [ -x "${RUNNER_DIR}/run.sh" ]
+}
+
+prewarm_python()
+{
+	# prewarm_python <series>: the newest stable build for this Ubuntu release,
+	# installed with the package's own setup.sh as the runner user.
+	local series="$1" os_version version url dir
+	os_version="$(. /etc/os-release && printf '%s' "${VERSION_ID}")"
+	read -r version url < <(curl -fsSL --retry 3 "${PYTHON_VERSIONS_MANIFEST}" | python3 -c '
+import json, sys
+series, os_version = sys.argv[1], sys.argv[2]
+for entry in json.load(sys.stdin):
+	if entry.get("stable") and entry["version"].startswith(series + "."):
+		for item in entry["files"]:
+			if item["platform"] == "linux" and item["arch"] == "x64" and item.get("platform_version") == os_version:
+				print(entry["version"], item["download_url"])
+				sys.exit(0)
+sys.exit(1)
+' "${series}" "${os_version}") || return 1
+	[ -n "${url}" ] || return 1
+	dir="$(mktemp -d)"
+	curl -fsSL --retry 3 "${url}" | tar -xz -C "${dir}" || { rm -rf "${dir}"; return 1; }
+	chown -R "${RUNNER_USER}:${RUNNER_USER}" "${dir}" || return 1
+	runuser -u "${RUNNER_USER}" -- env AGENT_TOOLSDIRECTORY="${TOOL_CACHE_DIR}" RUNNER_TOOL_CACHE="${TOOL_CACHE_DIR}" \
+		bash -c 'cd "$1" && ./setup.sh' prewarm-python "${dir}" > /dev/null || { rm -rf "${dir}"; return 1; }
+	rm -rf "${dir}"
+	console "outcome=prewarmed python=${version}"
+}
+
+check_toolcache_python()
+{
+	# Every tool-cache Python must start with an empty environment, as the
+	# judge sandbox's relay broker and other `env -i ... python3` launches do
+	# (coding-workflows#11377: a build that needs LD_LIBRARY_PATH failed every
+	# isolated Claude judge while every job stayed green).
+	local bin version
+	for bin in "${TOOL_CACHE_DIR}"/Python/*/x64/bin/python3; do
+		[ -x "${bin}" ] || continue
+		version="$(basename "$(dirname "$(dirname "$(dirname "${bin}")")")")"
+		runuser -u "${RUNNER_USER}" -- env -i PATH="${bin%/python3}:/usr/bin:/bin" python3 -c 'import ssl, sqlite3, venv' > /dev/null 2>&1 \
+			|| fail_boot "toolcache_python_broken_${version}"
+	done
 }
 
 prewarm()
@@ -232,6 +280,10 @@ prewarm()
 	done
 	for image in "${BAKE_DOCKER_IMAGES[@]}"; do
 		docker pull -q "${image}" > /dev/null || return 1
+	done
+	local series
+	for series in "${BAKE_PYTHON_SERIES[@]}"; do
+		prewarm_python "${series}" || return 1
 	done
 }
 
@@ -259,6 +311,7 @@ self_check()
 	wait_for_docker || fail_boot docker_unreachable
 	runuser -u "${RUNNER_USER}" -- test -w /usr/local/lib/node_modules || fail_boot npm_global_not_writable
 	runuser -u "${RUNNER_USER}" -- test -w "${TOOL_CACHE_DIR}" || fail_boot tool_cache_unwritable
+	check_toolcache_python
 	runuser -u "${RUNNER_USER}" -- python3 -m venv /tmp/runner-boot-venv || fail_boot python_venv_failed
 	rm -rf /tmp/runner-boot-venv
 	gh --version > /dev/null || fail_boot gh_failed

@@ -5861,6 +5861,19 @@ create/read/update/delete, image and snapshot read/delete, tag create/read,
 regions and sizes read) and skips with a warning without it; failures alert the
 Telegram admin chat. Run it by hand with `force` to bake now.
 
+**Catching droplet-only environment gaps.** Two checks look for what a
+GitHub-hosted runner has and a droplet lacks, which can fail silently
+(#11377 left every job green while every isolated Claude judge was deferred):
+the boot self-check runs every tool-cache Python under `env -i`, as the judge
+sandbox does, so a broken baked image fails its verify boot and never ships;
+and the hourly **Runner Env Gap Check**
+(`.github/workflows/runner-env-gap-check.yml`,
+`tools/runner_scaler/env_gap_check.py`) reads the last hour's do-runner job
+logs for environment-failure markers (missing shared library, exit 127,
+`EACCES`, `relay_unavailable`, judge isolation deferred, Docker or DNS
+failures) and alerts Telegram on any marker the newest GitHub-hosted run of the
+same job does not show.
+
 Secrets (encrypted App Platform env vars; the service refuses to start, exit 2
 with `outcome=config_error reason=missing_required`, when `RUNNER_SCALER_REPOS`
 is set and one of them or `RUNNER_SCALER_VPC_UUID` is missing):

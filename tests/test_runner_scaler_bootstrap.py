@@ -220,7 +220,7 @@ def test_boot_script_drops_privileges_with_runuser_not_sudo() -> None:
 	# Root's password is expired on droplets created without an SSH key, so
 	# sudo's PAM account check fails there; runuser does not run it.
 	assert "sudo -u" not in TEXT
-	assert TEXT.count('runuser -u "${RUNNER_USER}" --') == 6
+	assert TEXT.count('runuser -u "${RUNNER_USER}" --') == 8
 
 
 def test_runner_user_can_install_global_npm_packages() -> None:
@@ -375,3 +375,110 @@ def test_configure_runner_env_keeps_other_keys_and_replaces_ours(tmp_path) -> No
 	assert (tmp_path / ".env").read_text(encoding="utf-8") == (
 		"LANG=C.UTF-8\nAGENT_TOOLSDIRECTORY=/opt/hostedtoolcache\nRUNNER_TOOL_CACHE=/opt/hostedtoolcache\n"
 	)
+
+
+def test_baked_python_series_are_the_routed_workflows_setup_python_versions() -> None:
+	requested = set()
+	for path in (REPO_ROOT / ".github" / "workflows").glob("*.yml"):
+		text = path.read_text(encoding="utf-8")
+		if "PIPELINE_RUNS_ON" in text:
+			requested |= set(re.findall(r"python-version: *['\"]?(\d+\.\d+)", text))
+	baked = set(re.search(r"^BAKE_PYTHON_SERIES=\(([^)]*)\)$", TEXT, re.M).group(1).split())
+	assert requested and requested == baked, (requested, baked)
+	prewarm = TEXT[TEXT.index("prewarm()\n{"):TEXT.index("bake()\n{")]
+	assert 'prewarm_python "${series}"' in prewarm
+	fingerprint = TEXT[TEXT.index("bake_fingerprint()"):TEXT.index("is_baked()")]
+	assert "BAKE_PYTHON_SERIES" in fingerprint and "TOOL_CACHE_DIR" in fingerprint
+
+
+def test_self_check_runs_every_tool_cache_python_with_an_empty_environment() -> None:
+	# coding-workflows#11377: jobs stayed green while `env -i python3` exited 127.
+	check = TEXT[TEXT.index("check_toolcache_python()\n{"):TEXT.index("prewarm()\n{")]
+	assert '"${TOOL_CACHE_DIR}"/Python/*/x64/bin/python3' in check
+	assert "env -i PATH=" in check
+	assert 'fail_boot "toolcache_python_broken_${version}"' in check
+	self_check = TEXT[TEXT.index("self_check()\n{"):TEXT.index("main()\n{")]
+	assert "check_toolcache_python" in self_check
+	verify = _rebake_render().render(str(BOOT_SCRIPT), "verify")
+	tail = verify[verify.rindex("# rebake.sh verify mode"):]
+	assert 'fail_boot "python_missing_${series}"' in tail
+
+
+def _env_gap():
+	import importlib.util
+	path = BOOT_SCRIPT.parent.parent / "env_gap_check.py"
+	spec = importlib.util.spec_from_file_location("env_gap_check", path)
+	module = importlib.util.module_from_spec(spec)
+	spec.loader.exec_module(module)
+	return module
+
+
+def test_env_gap_markers_skip_echoed_script_and_env_lines() -> None:
+	gap = _env_gap()
+	log = "\n".join([
+		"2026-12-16T08:27:58.6437241Z \x1b[36;1m  echo \"error while loading shared libraries\"\x1b[0m",
+		"2026-12-16T08:27:36.9510920Z   SOME_FLAG: EACCES",
+		"2026-12-16T08:42:26.2594333Z JUDGE_ISOLATION role=STALL_JUDGE issue=6706 outcome=deferred reason=unknown",
+		"2026-12-16T08:42:27.0000000Z python3: error while loading shared libraries: libpython3.12.so.1.0",
+	])
+	found = gap.markers_in(log)
+	assert set(found) == {"judge_isolation_deferred", "shared_library_missing"}
+	assert found["shared_library_missing"].startswith("python3: error while loading")
+
+
+def test_env_gap_reports_only_droplet_only_markers() -> None:
+	from datetime import datetime, timedelta, timezone
+	gap = _env_gap()
+	now = datetime.now(timezone.utc)
+	stamp = lambda minutes: (now - timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%SZ")  # noqa: E731
+
+	def job(job_id, name, droplet, conclusion="success"):
+		return {"id": job_id, "name": name, "labels": ["do-runner"] if droplet else ["ubuntu-latest"],
+			"status": "completed", "conclusion": conclusion, "completed_at": stamp(5),
+			"html_url": f"https://x/{job_id}", "runner_name": "r"}
+
+
+	class Fake:
+		calls = 0
+		logs = {
+			1: "2026-12-16T08:00:00Z JUDGE_ISOLATION role=X outcome=deferred\n2026-12-16T08:00:01Z cp: Permission denied",
+			2: "2026-12-16T08:00:01Z cp: Permission denied",
+			3: "2026-12-16T08:00:00Z bash: jq: command not found",
+		}
+
+		def get_json(self, path):
+			if "/workflows/10/runs" in path:
+				return {"workflow_runs": [{"id": 200}]}
+			if "/workflows/11/runs" in path:
+				return {"workflow_runs": []}
+			if path.endswith("/runs/100/jobs?per_page=100"):
+				return {"jobs": [job(1, "poll", True)]}
+			if path.endswith("/runs/101/jobs?per_page=100"):
+				return {"jobs": [job(3, "lint", True, "failure")]}
+			if path.endswith("/runs/200/jobs?per_page=100"):
+				return {"jobs": [job(2, "poll", False)]}
+			if "/actions/runs?" in path:
+				return {"workflow_runs": [
+					{"id": 100, "workflow_id": 10, "name": "Poller", "updated_at": stamp(4)},
+					{"id": 101, "workflow_id": 11, "name": "Lint", "updated_at": stamp(4)},
+					{"id": 102, "workflow_id": 12, "name": "Old", "updated_at": stamp(500)},
+				]}
+			raise AssertionError(path)
+
+		def job_log(self, repo, job_id):
+			return self.logs[job_id]
+
+	summary = gap.check(Fake(), ["o/r"], now - timedelta(minutes=70), 8)
+	gaps = {(g["job"], g["marker"]) for g in summary["gaps"]}
+	# Judge deferral only on the droplet; Permission denied also on hosted; the
+	# lint job has no hosted history, so its marker counts as a gap.
+	assert gaps == {("poll", "judge_isolation_deferred"), ("lint", "command_not_found")}
+	assert {(s["job"], s["marker"]) for s in summary["shared"]} == {("poll", "permission_denied")}
+	assert "Likely fix" in gap.telegram_text(summary)
+
+
+def test_env_gap_workflow_runs_hourly_and_alerts() -> None:
+	workflow = (REPO_ROOT / ".github" / "workflows" / "runner-env-gap-check.yml").read_text(encoding="utf-8")
+	assert "cron: '41 * * * *'" in workflow
+	assert "python3 tools/runner_scaler/env_gap_check.py" in workflow
+	assert "secrets.GH_PAT" in workflow and "tg_send_msg" in workflow
