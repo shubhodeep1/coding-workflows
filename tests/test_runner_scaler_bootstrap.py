@@ -280,3 +280,67 @@ def test_prewarmed_docker_image_is_the_review_sandbox_base() -> None:
 	base = re.search(r"^FROM (\S+)", dockerfile, re.M).group(1)
 	assert f"BAKE_DOCKER_IMAGES=({base})" in TEXT
 
+
+
+def _rebake_render():
+	import importlib.util
+	path = BOOT_SCRIPT.parent / "rebake_render.py"
+	spec = importlib.util.spec_from_file_location("rebake_render", path)
+	module = importlib.util.module_from_spec(spec)
+	spec.loader.exec_module(module)
+	return module
+
+
+def test_rebake_renders_bake_verify_and_fingerprint_from_the_boot_script() -> None:
+	import subprocess
+	render = _rebake_render()
+	bake = render.render(str(BOOT_SCRIPT), "bake")
+	assert 'JIT_CONFIG="BAKE"' in bake and 'BOOT_REPORT_URL=""' in bake
+	assert bake.rstrip().endswith('main "$@"')
+	verify = render.render(str(BOOT_SCRIPT), "verify")
+	tail = verify[verify.rindex("# rebake.sh verify mode"):]
+	# A failing check must leave the droplet on: fail_boot exits instead of powering off.
+	assert "exit 1" in tail[: tail.index("is_baked")] and "shutdown" not in tail[: tail.index("is_baked")]
+	assert tail.index("self_check") < tail.index("shutdown -h now")
+	assert 'main "$@"' not in tail
+	fingerprint = render.render(str(BOOT_SCRIPT), "fingerprint")
+	result = subprocess.run(["bash", "-c", fingerprint], capture_output=True, text=True, check=True)
+	assert re.fullmatch(r"[0-9a-f]{16}\n", result.stdout)
+	for mode in ("bake", "verify", "fingerprint"):
+		subprocess.run(["bash", "-n"], input=render.render(str(BOOT_SCRIPT), mode), text=True, check=True)
+
+
+def test_rebake_reads_and_sets_the_app_spec() -> None:
+	render = _rebake_render()
+	spec = {
+		"services": [{
+			"github": {"repo": "o/r", "branch": "stable"},
+			"envs": [{"key": "RUNNER_SCALER_IMAGE", "value": "1"}, {"key": "RUNNER_SCALER_REGION", "value": "nyc3"}],
+		}],
+		"envs": [{"key": "TOKEN", "type": "SECRET", "value": "EV[x]"}],
+	}
+	assert render.spec_field(spec, "git_ref") == "stable"
+	assert render.spec_field(spec, "RUNNER_SCALER_REGION") == "nyc3"
+	assert render.spec_field(spec, "MISSING") == ""
+	updated = render.set_image(spec, "259782140")
+	assert updated["services"][0]["envs"][0]["value"] == "259782140"
+	assert updated["envs"][0]["value"] == "EV[x]"  # secrets round-trip untouched
+	assert render.age_days("2000-01-01T00:00:00Z") > 7
+
+
+def test_rebake_script_never_touches_scaler_droplets_and_verifies_before_deploying() -> None:
+	text = (BOOT_SCRIPT.parent / "rebake.sh").read_text(encoding="utf-8")
+	assert "gh-runner" not in text.replace("never gh-runner", "")
+	assert "--tag-name runner-bake" in text
+	assert "trap cleanup EXIT" in text
+	assert text.index('"${WORK}/verify.sh"') < text.index("doctl apps update")
+	assert "snapshot delete \"${snapshot}\"" in text[: text.index("doctl apps update")]
+
+
+def test_rebake_workflow_pins_doctl_and_skips_without_a_token() -> None:
+	workflow = (REPO_ROOT / ".github" / "workflows" / "runner-image-rebake.yml").read_text(encoding="utf-8")
+	assert re.search(r"DOCTL_SHA256: '[0-9a-f]{64}'", workflow)
+	assert "sha256sum -c -" in workflow
+	assert "secrets.RUNNER_REBAKE_DO_TOKEN" in workflow
+	assert "steps.token.outputs.present == 'true'" in workflow
+	assert "bash tools/runner_scaler/bootstrap/rebake.sh" in workflow

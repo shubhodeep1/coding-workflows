@@ -1,0 +1,178 @@
+#!/usr/bin/env bash
+# rebake.sh: rebuild the runner scaler's prebuilt droplet snapshot when it is
+# stale, check it, and point the scaler at it.
+#
+# Run by .github/workflows/runner-image-rebake.yml (daily); runs anywhere with
+# doctl authenticated (DIGITALOCEAN_ACCESS_TOKEN) and python3. Steps:
+#   1. Read the scaler app's spec: the git ref it deploys, region, size and the
+#      current RUNNER_SCALER_IMAGE.
+#   2. Take runner-boot.sh from that ref (the script the scaler renders) and
+#      compute its bake_fingerprint. Stop if the current image is a snapshot
+#      named for that fingerprint and younger than REBAKE_MAX_AGE_DAYS, unless
+#      REBAKE_FORCE=true.
+#   3. Bake: a droplet from REBAKE_BASE_IMAGE runs the script in bake mode
+#      (JIT_CONFIG=BAKE) and powers off; snapshot it as
+#      runner-bake-<UTC time>-<fingerprint>, delete the droplet.
+#   4. Verify: a droplet from the snapshot runs the script's own self-check on
+#      the baked image (marker, runner, Codex CLI, Docker image) and powers
+#      off only if everything passes; otherwise the snapshot is deleted and
+#      the run fails, leaving the scaler on its current image.
+#   5. Set RUNNER_SCALER_IMAGE to the new snapshot id (the app redeploys) and
+#      delete runner-bake-* snapshots beyond the newest REBAKE_KEEP_SNAPSHOTS
+#      (the previous one stays, for rollback).
+# Bake and verify droplets are tagged runner-bake (never gh-runner, which the
+# scaler owns) and are deleted on every exit path.
+#
+# Environment: RUNNER_SCALER_APP_ID (required), REBAKE_BASE_IMAGE
+# (ubuntu-26-04-x64), REBAKE_MAX_AGE_DAYS (7), REBAKE_KEEP_SNAPSHOTS (2),
+# REBAKE_FORCE (false), REBAKE_BOOT_SCRIPT (path; default: fetched from the
+# ref the app deploys, which needs a git checkout of this repository).
+
+set -euo pipefail
+
+APP_ID="${RUNNER_SCALER_APP_ID:?RUNNER_SCALER_APP_ID is required}"
+BASE_IMAGE="${REBAKE_BASE_IMAGE:-ubuntu-26-04-x64}"
+MAX_AGE_DAYS="${REBAKE_MAX_AGE_DAYS:-7}"
+KEEP_SNAPSHOTS="${REBAKE_KEEP_SNAPSHOTS:-2}"
+FORCE="${REBAKE_FORCE:-false}"
+BAKE_TIMEOUT_SECONDS=1800
+VERIFY_TIMEOUT_SECONDS=600
+BOOT_SCRIPT_PATH="tools/runner_scaler/bootstrap/runner-boot.sh"
+RENDER_PY="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/rebake_render.py"
+
+WORK="$(mktemp -d)"
+CREATED_DROPLETS=()
+
+log()
+{
+	printf 'REBAKE %s\n' "$*"
+	if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+		printf -- '- %s\n' "$*" >> "${GITHUB_STEP_SUMMARY}"
+	fi
+}
+
+cleanup()
+{
+	local id
+	for id in "${CREATED_DROPLETS[@]+"${CREATED_DROPLETS[@]}"}"; do
+		doctl compute droplet delete "${id}" --force > /dev/null 2>&1 || log "outcome=cleanup_failed droplet=${id}"
+	done
+	rm -rf "${WORK}"
+}
+trap cleanup EXIT
+
+spec_field()
+{
+	python3 "${RENDER_PY}" spec-field "${WORK}/spec.json" "$1"
+}
+
+wait_powered_off()
+{
+	# wait_powered_off <droplet id> <timeout seconds>
+	local id="$1" deadline=$((SECONDS + $2)) status
+	while [ "${SECONDS}" -lt "${deadline}" ]; do
+		status="$(doctl compute droplet get "${id}" --format Status --no-header 2> /dev/null || true)"
+		[ "${status}" = "off" ] && return 0
+		sleep 15
+	done
+	return 1
+}
+
+create_droplet()
+{
+	# create_droplet <name> <image> <user data file>; sets DROPLET_ID. Not in a
+	# subshell, so cleanup sees the id.
+	local id
+	id="$(doctl compute droplet create "$1" --region "${REGION}" --size "${SIZE}" --image "$2" \
+		--user-data-file "$3" --tag-name runner-bake --wait --format ID --no-header)"
+	[[ "${id}" =~ ^[0-9]+$ ]] || { log "outcome=failed reason=droplet_create name=$1"; exit 1; }
+	CREATED_DROPLETS+=("${id}")
+	DROPLET_ID="${id}"
+}
+
+delete_droplet()
+{
+	local id="$1" kept=() other
+	doctl compute droplet delete "${id}" --force > /dev/null
+	for other in "${CREATED_DROPLETS[@]}"; do
+		[ "${other}" = "${id}" ] || kept+=("${other}")
+	done
+	CREATED_DROPLETS=("${kept[@]+"${kept[@]}"}")
+}
+
+main()
+{
+	doctl apps spec get "${APP_ID}" --format json > "${WORK}/spec.json"
+	REGION="$(spec_field RUNNER_SCALER_REGION)"
+	SIZE="$(spec_field RUNNER_SCALER_DROPLET_SIZE)"
+	local current_image ref
+	current_image="$(spec_field RUNNER_SCALER_IMAGE)"
+	ref="$(spec_field git_ref)"
+	REGION="${REGION:-nyc3}"
+	SIZE="${SIZE:-s-4vcpu-8gb}"
+
+	local boot_script="${REBAKE_BOOT_SCRIPT:-}"
+	if [ -z "${boot_script}" ]; then
+		# Same resolution as App Platform: a tag wins over a branch of the same name.
+		git fetch --quiet --no-tags --depth=1 origin "${ref}"
+		boot_script="${WORK}/runner-boot.sh"
+		git show "FETCH_HEAD:${BOOT_SCRIPT_PATH}" > "${boot_script}"
+	fi
+	for mode in bake verify fingerprint; do
+		python3 "${RENDER_PY}" render "${boot_script}" "${mode}" > "${WORK}/${mode}.sh"
+	done
+	local fingerprint
+	fingerprint="$(bash "${WORK}/fingerprint.sh")"
+	[[ "${fingerprint}" =~ ^[0-9a-f]{16}$ ]] || { log "outcome=failed reason=fingerprint"; exit 1; }
+	log "ref=${ref} region=${REGION} size=${SIZE} image=${current_image} fingerprint=${fingerprint}"
+
+	if [ "${FORCE}" != "true" ] && [[ "${current_image}" =~ ^[0-9]+$ ]]; then
+		local name created age_days
+		name="$(doctl compute snapshot get "${current_image}" --format Name --no-header 2> /dev/null || true)"
+		created="$(doctl compute snapshot get "${current_image}" --format CreatedAt --no-header 2> /dev/null || true)"
+		if [ -n "${created}" ]; then
+			age_days="$(python3 "${RENDER_PY}" age-days "${created}")"
+			if [[ "${name}" == runner-bake-*-"${fingerprint}" ]] && [ "${age_days}" -lt "${MAX_AGE_DAYS}" ]; then
+				log "outcome=fresh snapshot=${name} age_days=${age_days}"
+				return 0
+			fi
+			log "outcome=stale snapshot=${name} age_days=${age_days}"
+		fi
+	fi
+
+	local snapshot_name droplet snapshot
+	snapshot_name="runner-bake-$(date -u +%Y%m%d%H%M)-${fingerprint}"
+	create_droplet "${snapshot_name}" "${BASE_IMAGE}" "${WORK}/bake.sh"
+	droplet="${DROPLET_ID}"
+	log "outcome=baking droplet=${droplet}"
+	wait_powered_off "${droplet}" "${BAKE_TIMEOUT_SECONDS}" || { log "outcome=failed reason=bake_timeout"; exit 1; }
+	doctl compute droplet-action snapshot "${droplet}" --snapshot-name "${snapshot_name}" --wait > /dev/null
+	delete_droplet "${droplet}"
+	snapshot="$(doctl compute snapshot list --resource droplet --format ID,Name --no-header | awk -v n="${snapshot_name}" '$2 == n { print $1 }')"
+	[[ "${snapshot}" =~ ^[0-9]+$ ]] || { log "outcome=failed reason=snapshot_missing"; exit 1; }
+	log "outcome=snapshot id=${snapshot} name=${snapshot_name}"
+
+	create_droplet "runner-bake-verify-${fingerprint}" "${snapshot}" "${WORK}/verify.sh"
+	droplet="${DROPLET_ID}"
+	if ! wait_powered_off "${droplet}" "${VERIFY_TIMEOUT_SECONDS}"; then
+		# A failed bake also powers off, so the snapshot is only trusted after this.
+		doctl compute snapshot delete "${snapshot}" --force > /dev/null || true
+		log "outcome=failed reason=verify_failed snapshot=${snapshot} (deleted; scaler stays on ${current_image})"
+		exit 1
+	fi
+	delete_droplet "${droplet}"
+	log "outcome=verified snapshot=${snapshot}"
+
+	python3 "${RENDER_PY}" set-image "${WORK}/spec.json" "${snapshot}" > "${WORK}/spec-new.json"
+	doctl apps update "${APP_ID}" --spec "${WORK}/spec-new.json" --wait > /dev/null
+	log "outcome=deployed image=${snapshot} previous=${current_image}"
+
+	doctl compute snapshot list --resource droplet --format ID,Name,CreatedAt --no-header \
+		| awk '$2 ~ /^runner-bake-/' | sort -k3 -r | tail -n +"$((KEEP_SNAPSHOTS + 1))" \
+		| while read -r id name _; do
+			[ "${id}" = "${snapshot}" ] && continue
+			doctl compute snapshot delete "${id}" --force > /dev/null && log "outcome=pruned snapshot=${name}"
+		done
+}
+
+main "$@"
