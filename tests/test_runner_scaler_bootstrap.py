@@ -220,7 +220,7 @@ def test_boot_script_drops_privileges_with_runuser_not_sudo() -> None:
 	# Root's password is expired on droplets created without an SSH key, so
 	# sudo's PAM account check fails there; runuser does not run it.
 	assert "sudo -u" not in TEXT
-	assert TEXT.count('runuser -u "${RUNNER_USER}" --') == 5
+	assert TEXT.count('runuser -u "${RUNNER_USER}" --') == 6
 
 
 def test_runner_user_can_install_global_npm_packages() -> None:
@@ -344,3 +344,34 @@ def test_rebake_workflow_pins_doctl_and_skips_without_a_token() -> None:
 	assert "secrets.RUNNER_REBAKE_DO_TOKEN" in workflow
 	assert "steps.token.outputs.present == 'true'" in workflow
 	assert "bash tools/runner_scaler/bootstrap/rebake.sh" in workflow
+
+
+def test_tool_cache_matches_github_hosted_runners_on_every_boot() -> None:
+	# coding-workflows#11377: tool-cache Python links libpython via
+	# RUNPATH=/opt/hostedtoolcache; elsewhere every `env -i python3` exits 127.
+	assert 'TOOL_CACHE_DIR="/opt/hostedtoolcache"' in TEXT
+	user = TEXT[TEXT.index("create_runner_user()\n{"):TEXT.index("configure_runner_env()\n{")]
+	assert 'install -d -o "${RUNNER_USER}" -g "${RUNNER_USER}" "${TOOL_CACHE_DIR}"' in user
+	env = TEXT[TEXT.index("configure_runner_env()\n{"):TEXT.index("wait_for_docker()\n{")]
+	assert "AGENT_TOOLSDIRECTORY=%s\\nRUNNER_TOOL_CACHE=%s" in env
+	assert '"${RUNNER_DIR}/.env"' in env
+	check = TEXT[TEXT.index("self_check()\n{"):TEXT.index("main()\n{")]
+	assert 'test -w "${TOOL_CACHE_DIR}" || fail_boot tool_cache_unwritable' in check
+	main = TEXT[TEXT.index("main()\n{"):]
+	# Outside the `baked=false` install branches, so snapshot boots get it too,
+	# and before the runner starts.
+	configure = main.index("configure_runner_env ||")
+	assert configure > main.rindex("fi\n", 0, configure)
+	assert main.index("create_runner_user ||") < configure < main.index("./run.sh")
+	assert configure > main.index('[ "${JIT_CONFIG}" = "BAKE" ] && bake')
+
+
+def test_configure_runner_env_keeps_other_keys_and_replaces_ours(tmp_path) -> None:
+	import subprocess
+	env = TEXT[TEXT.index("configure_runner_env()\n{"):TEXT.index("wait_for_docker()\n{")]
+	(tmp_path / ".env").write_text("LANG=C.UTF-8\nRUNNER_TOOL_CACHE=/old\n", encoding="utf-8")
+	script = f'RUNNER_DIR="{tmp_path}"; TOOL_CACHE_DIR=/opt/hostedtoolcache; RUNNER_USER="$(id -un)"\nchown() {{ :; }}\n{env}\nconfigure_runner_env'
+	subprocess.run(["bash", "-c", script], check=True)
+	assert (tmp_path / ".env").read_text(encoding="utf-8") == (
+		"LANG=C.UTF-8\nAGENT_TOOLSDIRECTORY=/opt/hostedtoolcache\nRUNNER_TOOL_CACHE=/opt/hostedtoolcache\n"
+	)
