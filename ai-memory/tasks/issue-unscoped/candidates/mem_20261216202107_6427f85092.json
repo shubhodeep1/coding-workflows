@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tools/runner_scaler/runner_scaler/reconcile.py:645-680 | severity=high | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The overdue-job re-read (`_create_for_demand` calling `_oldest_still_queued`) makes up to STALE_CHECKS_PER_PASS=5 `get_job` calls per stuck repository on every reconcile pass. It keeps no memory of jobs it already checked.\n  WHY: Passes can run every 15s, so the extra calls can exhaust the installation's 5,000/hour budget. `list_runners` then raises RateLimited and want=0 is set for every repository, which turns one stuck repository into a fleet-wide supply outage. All three reviewers rated this MAJOR, which is mapped to high here. Confidence ranged from 3 to 5, and the highest value is used.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tools/runner_scaler/runner_scaler/reconcile.py:646-680 (`_create_for_demand` lines 646-647 call `_oldest_still_queued` lines 651-680; STALE_CHECKS_PER_PASS=5 at line 73) | severity=MAJOR | confidence=3\n  PROBLEM: The pre-page re-read runs on every pass for each repository with an overdue queued job and no booting droplet, whether or not the alert is in cooldown. Nothing records which jobs were already checked, so up to 5 `get_job` calls are repeated per stuck repository per pass.\n  WHY: At the 15s cadence, 7 repositories x 5 x 240 = 8,400 extra calls an hour on top of the ~3,450 documented in `__main__.py:31-37`. This exhausts the 5,000 budget, `list_runners` raises RateLimited (line 309) and want=0 is set (line 608).\n- HARDENING: reconcile.py `_oldest_still_queued`, except ApiError branch (lines 669-671). After a RateLimited `get_job`, the loop keeps making its remaining lookups. Fix: set checked = STALE_CHECKS_PER_PASS on RateLimited (about 2 lines).\n- HARDENING: tools/runner_scaler/bootstrap/rebake.sh, start of main(). A hard kill skips the EXIT trap and leaves a runner-bake droplet billed. Fix: delete droplets tagged runner-bake at start (about 2 lines).\n- HARDENING_RISK_SCORE: 3\n- Verified with no defect found: the `runner-env-gap-check.yml` alert `if:` and the `runner-image-rebake.yml` alert text.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tools/runner_scaler/runner_scaler/reconcile.py:645-649, 662-679 (rate-limit handling at lines 303-309 and 607-609) | severity=MAJOR | confidence=4\n  PROBLEM: The overdue-job check can issue up to five `get_job` calls per repository on every pass, without remembering jobs already checked. Passes can run every 15s during webhook bursts (`tools/runner_scaler/__main__.py:31-38`).\n  WHY: With two repositories overdue this adds up to 2,400 calls an hour on top of ~3,450 against the 5,000 budget (`__main__.py:31-37`). Once exhausted, `list_runners` is rate-limited and demand is set to zero, leaving queued jobs without droplets.\n- HARDENING_SUGGESTIONS: NONE\n- HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tools/runner_scaler/runner_scaler/reconcile.py:646-680 (`_create_for_demand` stale-check call site and `_oldest_still_queued`; STALE_CHECKS_PER_PASS=5 at line 73) | severity=MAJOR | confidence=4\n  PROBLEM: The overdue-job re-read runs on every pass for every repository with an overdue queued job, no booting droplet and created_here == 0 (line 646). `_oldest_still_queued` keeps no memory, so a persistently stuck repository has the same up-to-5 jobs re-fetched every pass.\n  WHY: At the 15s cadence (`MIN_PASS_INTERVAL_SECONDS`=15, `__main__.py:38,88-91`) this is up to 8,400 extra calls an hour. Even at the default 120s it is up to 1,050 an hour on top of ~3,450 (`__main__.py:31-37`). These calls are missing from the budget accounting. Once the budget is exhausted, RateLimited sets want=0 (reconcile.py:309), which causes a fleet-wide outage.\n- HARDENING: reconcile.py `_oldest_still_queued`, lines 667-671 (except ApiError branch). After a RateLimited `get_job` the loop keeps issuing lookups. Fix: set checked = STALE_CHECKS_PER_PASS or break (about 2 lines).\n- HARDENING: tools/runner_scaler/bootstrap/rebake.sh, start of main() around line 104. A cancel or SIGKILL during `doctl ... --wait` bypasses `trap cleanup EXIT`, leaving a runner-bake droplet billing. Fix: delete pre-existing runner-bake droplets at start-up (about 3 lines).\n- HARDENING_RISK_SCORE: 3\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "4a06b8851c19b8badf00de0935fa25842b3a8b9c336a3cdf38b7bc974cbc27b0",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11401,
+    "run_id": "49887833823",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49887833823",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261216202107_6427f85092",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11401,
+    "run_id": "49887833823"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-16T20:21:07Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
