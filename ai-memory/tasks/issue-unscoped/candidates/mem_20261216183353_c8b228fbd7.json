@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tools/runner_scaler/env_gap_check.py:164-234 | severity=high | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: hosted_baseline() searches only the newest 10 completed runs (HOSTED_BASELINE_MAX_RUNS = 10, lines 173-174) and returns None when none has a hosted job. check() then classifies every marker as a droplet-only gap (line 234), so the \"shared\" class is unreachable.\n  WHY: Consumers on do-runner get false hourly Telegram WARNING alerts that bury real gaps like #11377. Severity note: reviewers rated this MAJOR, mapped to high.\n- tools/runner_scaler/env_gap_check.py:141-181 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: recent_droplet_jobs() fetches each run's jobs list (line 141) but never stores it in run_jobs_cache, so hosted_baseline() (lines 176-181, 194) fetches the same lists again.\n  WHY: This spends extra GH_PAT API calls, up to 10 per marker job, on the budget the cache was added to protect.\n- .github/workflows/runner-env-gap-check.yml:81 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5]\n  PROBLEM: `if: always() && (steps.scan.outputs.rc == '2' || failure())` is false when the job is cancelled at timeout-minutes: 30, because failure() is false and cancelled() is true. rc is never written in that case.\n  WHY: A scan that hangs on a rate limit ends with no \"failed to run\" Telegram alert. Fix: add `|| cancelled()`.\n- .github/workflows/runner-image-rebake.yml:90 | severity=low | confidence=3\n  flagged_by: [anthropic_claude-opus-5_5]\n  PROBLEM: `if: failure()` does not run when the job is cancelled at timeout-minutes: 60. The worst-case bake, snapshot, verify and app-update waits in rebake.sh come close to that limit.\n  WHY: A rebake that times out sends no failure alert, so the stale image goes unnoticed. Fix: `if: failure() || cancelled()`.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tools/runner_scaler/env_gap_check.py:164,173-174,234 | severity=MAJOR | confidence=3\n  PROBLEM: The baseline search was cut from 50 to 10 completed runs. For consumers on do-runner, hosted_baseline() returns None and every marker lands in gaps, so \"shared\" is unreachable.\n  WHY: Every hourly scan sends false \"droplet-only gap\" WARNING alerts that hide real gaps (#11377).\n- .github/workflows/runner-env-gap-check.yml:81 (with line 35 timeout-minutes: 30) | severity=NIT | confidence=4\n  PROBLEM: failure() is false and cancelled() is true when the job times out, so the \"failed to run\" alert is skipped.\n  WHY: A scan hung on a rate limit produces no alert. Fix: add `|| cancelled()`.\n- .github/workflows/runner-image-rebake.yml:90 (with line 40 timeout-minutes: 60) | severity=NIT | confidence=3\n  PROBLEM: `if: failure()` does not run on a timeout cancel, and the rebake.sh worst-case waits approach the 60-minute limit.\n  WHY: A rebake that times out sends no alert. Fix: `if: failure() || cancelled()`.\n- tools/runner_scaler/env_gap_check.py:141 (vs 175-181, 194) | severity=NIT | confidence=4\n  PROBLEM: recent_droplet_jobs() does not populate run_jobs_cache, so hosted_baseline() re-reads the same jobs lists.\n  WHY: Up to 10 extra calls per marker job on the shared PAT budget.\n- HARDENING_SUGGESTIONS: (3 related items)\n  - tools/runner_scaler/env_gap_check.py Client._open line 81: a non-integer Retry-After raises ValueError, which crashes the scan. Fix: try/except ValueError falling back to `60 * (attempt + 1)`, about 4 lines.\n  - .github/workflows/runner-env-gap-check.yml line 81: add `|| cancelled()`, 1 line.\n  - .github/workflows/runner-image-rebake.yml line 90: `if: failure() || cancelled()`, 1 line.\n  - HARDENING_RISK_SCORE: 2\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tools/runner_scaler/env_gap_check.py:173-185,232-234 | severity=MAJOR | confidence=4\n  PROBLEM: hosted_baseline() searches at most 10 completed runs, then returns None. check() treats a missing baseline as a droplet-only gap.\n  WHY: Once a consumer has more than 10 droplet runs since its last hosted run, any marker is reported as a gap, causing recurring false Telegram alerts.\n- tools/runner_scaler/env_gap_check.py:141,193-197,176-181 | severity=NIT | confidence=4\n  PROBLEM: recent_droplet_jobs() fetches run job lists without adding them to run_jobs_cache, so the later hosted-baseline lookup fetches them again.\n  WHY: Duplicate job-list reads spend shared API budget and request time.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tools/runner_scaler/env_gap_check.py:164,173-174,232-234 | severity=MAJOR | confidence=3\n  PROBLEM: The baseline search was narrowed from 50 to the 10 newest completed runs. When the last hosted run is older, hosted_baseline() returns None and check() classifies every marker as a droplet-only gap.\n  WHY: main() exits 2 and sends an hourly WARNING with false gaps, \"shared\" becomes unreachable, and real gaps like #11377 are buried.\n- tools/runner_scaler/env_gap_check.py:141,176-181,216 | severity=NIT | confidence=4\n  PROBLEM: run_jobs_cache is populated only by hosted_baseline(), so hosted_baseline() re-reads the jobs lists that recent_droplet_jobs() already fetched.\n  WHY: Every marker job repeats up to 10 jobs-list calls on the shared GH_PAT budget.\n- HARDENING_SUGGESTIONS: (3 related items)\n  - tools/runner_scaler/env_gap_check.py line 81: a non-numeric Retry-After raises ValueError in Client._open, which check() does not catch on the job_log and baseline paths. Fix: wrap in try/except ValueError and fall back to `60 * (attempt + 1)`, about 4 lines.\n  - .github/workflows/runner-env-gap-check.yml line 81: a cancelled scan skips the \"failed to run\" alert. Fix: add `|| cancelled()`, 1 line.\n  - .github/workflows/runner-image-rebake.yml line 90: a rebake cancelled at its 60-minute timeout sends no alert. Fix: `if: failure() || cancelled()`, 1 line.\n  - HARDENING_RISK_SCORE: 2\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "0abe40e10b5d33089601bf8665e3e40501f55524a2170402472586244cf01b7d",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11401,
+    "run_id": "49864651501",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49864651501",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261216183353_c8b228fbd7",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11401,
+    "run_id": "49864651501"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 4 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-16T18:33:53Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
