@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":11322,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/11322\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/11416\",\"pr_number\":11416,\"branch\":\"ai/issue-11322\",\"run_id\":\"49922760668\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/49922760668\",\"changed_files\":[\"agents.d/11322-broker-stable-tag-peel.md\",\"changelog.d/11322-broker-stable-tag-peel.md\",\"tools/claude-pool-broker/src/index.ts\",\"tools/claude-pool-broker/test/broker.test.ts\"]}",
+  "fingerprint": "f8c4f9d691e331c4acb486315f3edf5cd74494ee91060e65841497f91acffaa0",
+  "lineage": {
+    "issue_number": 11322,
+    "parent_ids": [],
+    "pr_number": 11416,
+    "run_id": "49922760668",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49922760668",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/11416"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261216225125_940b04d84f",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11322,
+    "level": "run",
+    "pr_number": 11416,
+    "run_id": "49922760668"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #11322: https://github.com/shubhodeep1/coding-workflows/pull/11416",
+  "timestamps": {
+    "created_at": "2026-12-16T22:51:25Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
