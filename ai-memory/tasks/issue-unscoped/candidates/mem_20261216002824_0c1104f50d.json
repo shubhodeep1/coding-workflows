@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- workflow-templates/.claude/hooks/prepush_affected_tests.py:1712-1717 (twin: .claude/hooks/prepush_affected_tests.py; used by detect_pushes 1782-1789) | severity=critical | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: `_heredocs_feed_only_data_readers` accepts a heredoc as data based only on the word before `<<`, so `cat <<'EOF' | $SHELL` (also `| python3`, `tee <<'EOF' | \"$BASH\"`, `$SHELL < <(cat <<'EOF' ...)`) has its body dropped and a `git push` inside it is not detected.\n  WHY: The hook makes no decision, so the executed push skips the stamp check, while the comment and changelog line 8 claim the raw command is still checked; severity BLOCKER in all three reviews.\n- workflow-templates/.claude/hooks/prepush_affected_tests.py:1708-1710 (twin: .claude/hooks/prepush_affected_tests.py) | severity=critical | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: `_HEREDOC_LINE_OPERATOR_RE.search(line)` examines only the first `<<` per line, so a second same-line heredoc (`cat <<'A' && $SHELL <<'B'`) is never classified and its body is dropped.\n  WHY: A `git push` in the `$SHELL`-run body B is not detected and the hook allows it. Severity disagreement: opus rated it MAJOR, luna rated it BLOCKER, and glm rated it MAJOR. The highest is used.\n- changelog.d/10814-prepush-heredoc-push-false-positive.md:8 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The sentence \"with any other reader ... the whole command is checked as before, so a push inside such a body still asks\" overpromises; it holds only when the unknown reader sits directly before `<<`.\n  WHY: A reader relying on it would conclude the gate covers `cat <<'EOF' | $SHELL` and `cat <<'A' && $SHELL <<'B'`, which it does not.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- workflow-templates/.claude/hooks/prepush_affected_tests.py:1712-1717 | severity=BLOCKER | confidence=5\n  PROBLEM: `_heredocs_feed_only_data_readers` looks only at the word before `<<`, so `cat`/`tee` counts as a data reader even when its output is piped into an unlisted reader or sits in a process substitution that one consumes (`cat <<'EOF' | $SHELL`, `cat <<'EOF' | python3`, `tee <<'EOF' | \"$BASH\"`, `$SHELL < <(cat <<'EOF' ...)`).\n  WHY: The body is dropped by pr_merge_status_guard._strip_data_heredoc_bodies (lines 544-546), so detect_pushes returns ([], \"\"). The push skips the stamp check, and the commit message and changelog line 8 claims are false. Tests cover only `cat <<'EOF' | sh`.\n- workflow-templates/.claude/hooks/prepush_affected_tests.py:1709 | severity=MAJOR | confidence=5\n  PROBLEM: `.search` returns only the first `<<` per line, so `git commit -F - <<'A' && $SHELL <<'B'` never has its second heredoc checked.\n  WHY: Both bodies are dropped, the `git push` in heredoc B is lost, and the hook allows the command. Tests cover only the two-line form.\n- HARDENING_SUGGESTIONS: loop with `finditer`, return False when text after the operator contains a single `|` or the text before contains `<(` or `>(`, add test cases to test_hook_still_checks_pushes_a_heredoc_runs, and correct the changelog sentence. About 8 lines per hook copy plus 3 test parameters. HARDENING_RISK_SCORE: 4\n- Note: the inlined last_run_diff.patch is stale, because the on-disk changelog line 8 is newer. `sh -c \"$(cat <<'EOF' ...)\"` shapes are not regressions.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- workflow-templates/.claude/hooks/prepush_affected_tests.py:1712-1717 (also detect_pushes 1784-1789) | severity=BLOCKER | confidence=5\n  PROBLEM: The classifier approves a heredoc based only on the command before `<<`. For `cat <<'EOF' | $SHELL` it accepts `cat`, and the guard's `_strip_data_heredoc_bodies` does not recognize uppercase `$SHELL` as a shell reader.\n  WHY: The body containing `git push` is removed before the fallback scan, so no stamp is requested. This contradicts changelog.d/10814-prepush-heredoc-push-false-positive.md:8.\n- workflow-templates/.claude/hooks/prepush_affected_tests.py:1708-1710 | severity=BLOCKER | confidence=5\n  PROBLEM: Only the first `<<` operator per line is checked, so `cat <<'A' && $SHELL <<'B'` is accepted based on the first heredoc.\n  WHY: The guard strips both bodies, `$SHELL` runs the second, and a `git push` there bypasses the stamp check.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- workflow-templates/.claude/hooks/prepush_affected_tests.py:1716-1717 (detect_pushes 1782-1790) | severity=BLOCKER | confidence=5\n  PROBLEM: The helper accepts a heredoc as data based only on the word before `<<`. For `cat <<'EOF' | $SHELL` (or `tee`), the guard's `_strip_data_heredoc_bodies` (pr_merge_status_guard.py:544-546) drops the body because `| $SHELL` matches no listed reader, and detect_pushes returns `([], \"\")`.\n  WHY: On main this shape produced `ask`. Now the push runs with no gate, which contradicts the comment at lines 1688-1689 and the changelog. The tests lack a `cat <<'EOF' | $SHELL` case.\n- workflow-templates/.claude/hooks/prepush_affected_tests.py:1709 | severity=MAJOR | confidence=5\n  PROBLEM: A line with two heredoc operators (`cat <<'A' && $SHELL <<'B'`) is classified from the first `<<` only, and the guard also drops the `$SHELL` body (pr_merge_status_guard.py:447-549).\n  WHY: The push in body B is absent from the stripped text and the raw command is never checked, so it runs without a stamp. Same-line chained heredocs are valid Bash.\n- changelog.d/10814-prepush-horoc-push-false-positive.md:8 | severity=NIT | confidence=4\n  PROBLEM: The \"checked as before\" sentence overpromises. It holds only when the unknown reader sits directly before `<<`.\n  WHY: For `cat <<'EOF' | $SHELL` and `cat <<'A' && $SHELL <<'B'` the push is not checked.\n- HARDENING_SUGGESTIONS: iterate all `<<` matches with `finditer`, return False when the remainder after the delimiter pipes or redirects into a non-data reader, and add repro cases to `test_hook_still_checks_pushes_a_heredoc_runs` in tests/test_prepush_affected_tests.py. About 10 lines. HARDENING_RISK_SCORE: 4\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "51132912b0fcc532dde53d3e195e2b4bedad0f81b6d672c5b4340d2ba1fa6442",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10814,
+    "run_id": "49681745814",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49681745814",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261216002824_0c1104f50d",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10814,
+    "run_id": "49681745814"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-16T00:28:24Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
