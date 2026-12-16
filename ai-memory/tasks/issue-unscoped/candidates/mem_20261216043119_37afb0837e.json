@@ -38,11 +38,11 @@
     "run_id": null
   },
   "sensitive": false,
-  "status": "candidate",
+  "status": "promoted",
   "summary": "Behavioural changes to shell helpers in scripts/ are covered by targeted Python tests under tests/ (e.g. test_orchestrate_poll_process.py, test_unblock_*.py, test_promote_main_cycle.py). Each fix adds or extends tests for the same helper.",
   "timestamps": {
     "created_at": "2026-12-16T04:31:19Z",
-    "promoted_at": null,
+    "promoted_at": "2026-12-16T04:32:01Z",
     "superseded_at": null
   }
 }

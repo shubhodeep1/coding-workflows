@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.75,
+  "details": "The repo tests shell scripts via pytest contract and behaviour tests. Plans should name the specific test file matching each touched script so implement and repair phases have a verification target.",
+  "fingerprint": "7681643c8110ed4106bdd9ffd15d0cf003b2a8bb95f947e31d5ba36ccc6973bd",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "49715418609",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49715418609",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10856",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10975",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10978",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10984",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11120",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10861",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10983",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10985",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10989",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11122"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261216043119_37afb0837e",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "active",
+  "summary": "Behavioural changes to shell helpers in scripts/ are covered by targeted Python tests under tests/ (e.g. test_orchestrate_poll_process.py, test_unblock_*.py, test_promote_main_cycle.py). Each fix adds or extends tests for the same helper.",
+  "timestamps": {
+    "created_at": "2026-12-16T04:31:19Z",
+    "promoted_at": "2026-12-16T04:32:01Z",
+    "superseded_at": null
+  }
+}
