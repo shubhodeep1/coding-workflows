@@ -5964,7 +5964,10 @@ is older than `REBAKE_MAX_AGE_DAYS` (7) or its name lacks the fingerprint of the
 `runner-boot.sh` at the ref the app deploys, boots a test droplet from the new
 snapshot that powers off only if the baked image passes the script's
 self-check, then sets `RUNNER_SCALER_IMAGE` and keeps the previous snapshot for
-rollback (roll back by setting the image to it). It needs the secret
+rollback (roll back by setting the image to it; while a newer `runner-bake-*`
+snapshot than the app's image exists, later runs hold with a warning,
+`outcome=held reason=rollback`, instead of redeploying, until a run with
+`force`). It needs the secret
 `RUNNER_REBAKE_DO_TOKEN` (DigitalOcean: app read/update, droplet
 create/read/update/delete, image and snapshot read/delete, tag create/read,
 regions and sizes read) and skips with a warning without it; failures alert the

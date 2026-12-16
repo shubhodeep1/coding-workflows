@@ -335,6 +335,10 @@ def test_rebake_script_never_touches_scaler_droplets_and_verifies_before_deployi
 	assert "trap cleanup EXIT" in text
 	assert text.index('"${WORK}/verify.sh"') < text.index("doctl apps update")
 	assert "snapshot delete \"${snapshot}\"" in text[: text.index("doctl apps update")]
+	# A rollback (a newer runner-bake snapshot than the app's image) holds
+	# before any bake, so the next daily run does not redeploy over it.
+	assert "outcome=held reason=rollback" in text
+	assert text.index("outcome=held reason=rollback") < text.index('create_droplet "${snapshot_name}"')
 
 
 def test_rebake_workflow_pins_doctl_and_skips_without_a_token() -> None:

@@ -9,7 +9,9 @@
 #   2. Take runner-boot.sh from that ref (the script the scaler renders) and
 #      compute its bake_fingerprint. Stop if the current image is a snapshot
 #      named for that fingerprint and younger than REBAKE_MAX_AGE_DAYS, unless
-#      REBAKE_FORCE=true.
+#      REBAKE_FORCE=true. Also stop (outcome=held reason=rollback) when a
+#      runner-bake-* snapshot newer than the current image exists: the app was
+#      rolled back on purpose, and a rebake would redeploy over that.
 #   3. Bake: a droplet from REBAKE_BASE_IMAGE runs the script in bake mode
 #      (JIT_CONFIG=BAKE) and powers off; snapshot it as
 #      runner-bake-<UTC time>-<fingerprint>, delete the droplet.
@@ -141,6 +143,21 @@ main()
 				return 0
 			fi
 			log "outcome=stale snapshot=${name} age_days=${age_days}"
+			# A runner-bake snapshot newer than the deployed one means the app was
+			# moved back on purpose (the README's rollback) or a deploy did not
+			# land. Rebaking the same boot script would redeploy over that, so
+			# hold until a run with REBAKE_FORCE=true. A failed listing fails the
+			# run (alert) rather than rebaking blind.
+			local newer
+			newer="$(doctl compute snapshot list --resource droplet --format ID,Name,CreatedAt --no-header \
+				| awk -v c="${created}" -v cur="${current_image}" \
+					'$2 ~ /^runner-bake-/ && $1 != cur && $3 > c { if (!n++) first = $2 } END { print first }')" \
+				|| { log "outcome=failed reason=snapshot_list"; exit 1; }
+			if [ -n "${newer}" ]; then
+				log "outcome=held reason=rollback snapshot=${name} newer=${newer}"
+				echo "::warning::Runner image rebake held: the scaler runs ${name}, older than ${newer} (rollback?). Run the workflow with force to bake and deploy again."
+				return 0
+			fi
 		fi
 	fi
 
@@ -170,8 +187,11 @@ main()
 	# Re-read the spec: the bake and verify took up to 40 minutes, and writing
 	# back the copy from the start would revert any change made meanwhile.
 	doctl apps spec get "${APP_ID}" --format json > "${WORK}/spec.json"
-	# An operator rollback (or any image change) during the bake wins: keep the
-	# verified snapshot for a later run but do not deploy over that choice.
+	# An operator rollback (or any image change) during the bake wins: do not
+	# deploy over that choice. No later run reuses the verified snapshot; it
+	# stays until a later deploy prunes it (deploy it by setting
+	# RUNNER_SCALER_IMAGE to its id), and while it is newer than the app's
+	# image later runs hold (outcome=held reason=rollback).
 	local now_image
 	now_image="$(spec_field RUNNER_SCALER_IMAGE)"
 	if [ "${now_image}" != "${current_image}" ]; then
