@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.7,
+  "details": "Tests such as test_review_autofix_review_pipeline_contract.py, test_review_issue_ledger.py, test_review_final_ci.py and test_review_prepush_test_gate.py pin the pipeline behavior. A change to the ledger, a reverted-edit repair or a foreign rerun path needs the corresponding contract test updated in the same PR.",
+  "fingerprint": "4dbfc162668d7402e5b836dba930b832eef8d5cc8d3b21f64b3d7a70c1ea7b5e",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "49740714079",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49740714079",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10856",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10975",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10978",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10984",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11120",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10861",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10983",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10985",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10989",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11122"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261216073215_448ef8ea67",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Review-autofix and CI-rerun helpers (review_apply_fixes.sh, review_issue_ledger.sh, review_final_ci_failed.sh, ci_cancelled_rerun.py, the prepush test gate) are protected by contract tests. Changes to convergence, nit handling or rerun behavior must update those tests.",
+  "timestamps": {
+    "created_at": "2026-12-16T07:32:15Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
