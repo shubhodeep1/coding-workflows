@@ -55,6 +55,8 @@ env:
   # `core` install profile, which has no orchestrate-poll wrapper to resume
   # waiting work; repo variable CLAUDE_POOL_CAPACITY_WAIT_ENABLED=false rolls back.
   CLAUDE_POOL_CAPACITY_WAIT_ENABLED: ${{ vars.CLAUDE_POOL_CAPACITY_WAIT_ENABLED || (vars.WORKFLOW_PROFILE == 'core' && 'false') || 'true' }}
+  # Agent web fetch (Refs #10805, P2): WebFetch through the host web-broker for non-security Claude roles; false turns it off.
+  WEB_EGRESS_FETCH_ENABLED: ${{ vars.WEB_EGRESS_FETCH_ENABLED || 'true' }}
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
   MODEL_EDITOR: ${{ vars.WORKFLOW_ORCHESTRATE_MODEL || vars.WORKFLOW_EDITOR_MODEL || 'openai/gpt-6-sol' }}
   # Defaults to high to match the repo-wide gpt-6-sol reasoning-level
@@ -534,6 +536,21 @@ jobs:
             _fetched_scripts+=("${f}")
           done
 
+          # Agent web egress list helper (Refs #10805, plan P1): optional, so a
+          # support ref without it never fails this step; no launcher uses it yet.
+          for f in web_egress_config.py; do
+            src=".codex-workflow-src/scripts/${f}"
+            if [ ! -f "${src}" ] && [ -f ".codex-workflow-src-main/scripts/${f}" ]; then
+              src=".codex-workflow-src-main/scripts/${f}"
+            fi
+            if [ ! -f "${src}" ]; then
+              echo "::notice::Optional web egress helper ${f} unavailable on ${SCRIPT_REF}; agent web egress stays off."
+              continue
+            fi
+            install -m 0755 "${src}" "scripts/${f}"
+            _fetched_scripts+=("${f}")
+          done
+
           # Orchestrator-context helpers (issue #8427, P7): optional, so a support
           # ref without them never fails decomposition; staged only with
           # PERSIST_ORCH_CONTEXT_ENABLED on, so the workspace is unchanged while it is off.
@@ -877,7 +894,7 @@ jobs:
           PYTHONDONTWRITEBYTECODE: "1"
           PROJECT_DESCRIPTION: ${{ inputs.project_description }}
         run: |
-          if [ -f scripts/orchestrate_plan_reference.py ]; then printf '%s\n' "${PROJECT_DESCRIPTION}" > "${RUNTIME_DIR}/referenced_plan_description.txt" && timeout 240 python3 -B scripts/orchestrate_plan_reference.py --description-file "${RUNTIME_DIR}/referenced_plan_description.txt" --repo "${GITHUB_REPOSITORY}" --checkout . --out "${RUNTIME_DIR}/referenced_plan.txt" || echo "ORCHESTRATE_PLAN_REFERENCE outcome=read_failed reason=step_exit rc=$?"; else echo "ORCHESTRATE_PLAN_REFERENCE outcome=skipped reason=helper_unavailable"; fi
+          if [ -f scripts/orchestrate_plan_reference.py ]; then printf '%s\n' "${PROJECT_DESCRIPTION}" > "${RUNTIME_DIR}/referenced_plan_description.txt" && timeout 240 python3 -B scripts/orchestrate_plan_reference.py --description-file "${RUNTIME_DIR}/referenced_plan_description.txt" --repo "${GITHUB_REPOSITORY}" --checkout . --out "${RUNTIME_DIR}/referenced_plan.txt" --meta-out "${RUNTIME_DIR}/referenced_plan_meta.json" || echo "ORCHESTRATE_PLAN_REFERENCE outcome=read_failed reason=step_exit rc=$?"; else echo "ORCHESTRATE_PLAN_REFERENCE outcome=skipped reason=helper_unavailable"; fi
 
       - name: Build Codex prompt
         env:
@@ -1760,6 +1777,22 @@ jobs:
           state = build_tracking_state(data, waves, issue_map, integration_branch='${INTEGRATION_BRANCH}')
           state['tracking_issue'] = int('${TRACKING_ISSUE_NUMBER}')
 
+          # Plan drift watch (issue #10944): record the referenced plans' blob
+          # SHAs from \"Fetch referenced plan\" so the poller can see a later
+          # change on the plan branch. Fail open: an absent or unreadable file
+          # leaves no plan_refs and the project is not watched.
+          try:
+              import os
+              from orchestrate_lib import build_plan_refs
+              meta_path = os.path.join('${RUNTIME_DIR}', 'referenced_plan_meta.json')
+              if os.path.isfile(meta_path):
+                  with open(meta_path) as f:
+                      plan_refs = build_plan_refs(json.load(f), '')
+                  if plan_refs:
+                      state['plan_refs'] = plan_refs
+          except Exception as exc:
+              print('::warning::PLAN_DRIFT outcome=baseline_failed reason=' + type(exc).__name__)
+
           with open('${STATE_FILE}', 'w') as f:
               json.dump(state, f, indent=2)
           "
@@ -2063,3 +2096,7 @@ jobs:
           else
             echo "::warning::AI_ENGINE_FALLBACK_REPORT skip reason=support_missing"
           fi
+      - name: Upload web egress records
+        if: always()
+        continue-on-error: true
+        uses: ./.codex-workflow-src/.github/actions/upload-web-egress-records

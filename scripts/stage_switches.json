@@ -1172,5 +1172,11 @@
 			"pending": true
 		}
 	],
-	"off_on_purpose": []
+	"off_on_purpose": [
+		{
+			"name": "CHATGPT_POOL_HEALTH_ALERT_ENABLED",
+			"until": "2027-01-31",
+			"reason": "ChatGPT account reviewer trial is on hold (#8969); the pool health alert stays off until the trial resumes."
+		}
+	]
 }

@@ -12,6 +12,7 @@ Text-based on purpose: no PyYAML needed.
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 import sys
@@ -76,6 +77,9 @@ def _env(tmp_path: Path, bin_dir: Path, **extra: str) -> dict[str, str]:
 		"GH_RATE_LIMIT_BREAKER_FILE": str(tmp_path / "breaker"),
 		"GITHUB_OUTPUT": str(tmp_path / "github_output"),
 		"GH_CALL_COUNTER_ENABLED": "false",
+		# Issue #11106: the release-gate reserve band has its own tests below;
+		# the floor and idle tests keep the pre-#11106 band-free behaviour.
+		"POLL_RELEASE_GATE_PAT_RESERVE": "0",
 	}
 	env.update(extra)
 	return env
@@ -222,11 +226,20 @@ def test_idle_backoff_needs_the_idle_argument(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("every", ["0", "-2", "abc", "02x", ""])
-def test_invalid_every_falls_back_to_one(tmp_path: Path, every: str) -> None:
+def test_invalid_every_falls_back_to_two(tmp_path: Path, every: str) -> None:
+	"""Issue #11106: the default (and the fallback) is 2, so tick 3 skips."""
 	result = _gate(tmp_path, args="unblock_scan idle", pre=_stub_date(2700),
 		GITHUB_EVENT_NAME="schedule", POLL_IDLE_SWEEP_EVERY_N_TICKS=every)
-	assert "rc=0" in result.stdout
-	assert "POLL_IDLE_SWEEP" not in result.stdout
+	assert "rc=1" in result.stdout
+	assert "POLL_IDLE_SWEEP outcome=skip tick=3 every=2 step=unblock_scan" in result.stdout
+
+
+def test_unset_every_defaults_to_two_on_schedule(tmp_path: Path) -> None:
+	result = _gate(tmp_path, args="unblock_scan idle", pre=_stub_date(2700), GITHUB_EVENT_NAME="schedule")
+	assert "rc=1" in result.stdout
+	assert "POLL_IDLE_SWEEP outcome=skip tick=3 every=2 step=unblock_scan" in result.stdout
+	dispatched = _gate(tmp_path, args="unblock_scan idle", pre=_stub_date(2700), GITHUB_EVENT_NAME="workflow_dispatch")
+	assert "rc=0" in dispatched.stdout and "POLL_IDLE_SWEEP" not in dispatched.stdout
 
 
 def test_idle_tick_is_shared_through_runner_temp(tmp_path: Path) -> None:
@@ -342,7 +355,10 @@ def test_job_env_defaults() -> None:
 	job = _poll_job()
 	env_block = job[job.index("\n    env:\n"):job.index("\n    steps:\n") + 1]
 	assert "      POLL_OPTIONAL_PAT_FLOOR: ${{ vars.POLL_OPTIONAL_PAT_FLOOR || '1500' }}\n" in env_block
-	assert "      POLL_IDLE_SWEEP_EVERY_N_TICKS: ${{ vars.POLL_IDLE_SWEEP_EVERY_N_TICKS || '1' }}\n" in env_block
+	# Issue #11106: default 2 (was 1).
+	assert "      POLL_IDLE_SWEEP_EVERY_N_TICKS: ${{ vars.POLL_IDLE_SWEEP_EVERY_N_TICKS || '2' }}\n" in env_block
+	assert "      POLL_RELEASE_GATE_PAT_RESERVE: ${{ vars.POLL_RELEASE_GATE_PAT_RESERVE || '1000' }}\n" in env_block
+	assert "      GH_CALL_COUNTER_PAGES_ENABLED: ${{ vars.GH_CALL_COUNTER_PAGES_ENABLED || 'true' }}\n" in env_block
 	assert "      STALL_INFLIGHT_PR_NAMED_MEMO_SECS: ${{ vars.STALL_INFLIGHT_PR_NAMED_MEMO_SECS || '120' }}\n" in env_block
 
 
@@ -490,9 +506,12 @@ def test_poller_gates_the_standalone_sweep_tail() -> None:
 	dedup_tick_call = 'issue_dedup_gate_pending_tick || echo "ISSUE_DEDUP_GATE op=pending_tick outcome=error rc=$?"'
 	assert requeue_call < text.index("\nissue_dedup_gate_pending_tick() {\n", apply_call)
 	assert text.rstrip().endswith(dedup_tick_call + "\n_standalone_sweep_alert_level_restore")
-	# The gate is called only in the post-loop block and before the sweep tail.
+	# The gate is called only in the post-loop block and before the sweep tail,
+	# plus (issue #11106) once before the tracking loop for its backstop sweeps.
 	calls = re.findall(r"_poll_optional_step_allowed ([a-z_]+); then", text)
-	assert sorted(calls) == ["close_merged_sweep", "standalone_pr_sweeps", "standalone_stall_recovery", "unblock_scan"]
+	assert sorted(calls) == [
+		"close_merged_sweep", "process_tracking", "standalone_pr_sweeps", "standalone_stall_recovery", "unblock_scan",
+	]
 	# The helper fails open when the staged gh_helpers.sh has no gate.
 	start = text.index("\n_poll_optional_step_allowed() {\n")
 	helper = text[start:text.index("\n}\n", start)]
@@ -560,6 +579,187 @@ def test_new_variables_are_documented_in_readme() -> None:
 	readme = (REPO_ROOT / "README.md").read_text()
 	for name in ("POLL_OPTIONAL_PAT_FLOOR", "POLL_IDLE_SWEEP_EVERY_N_TICKS", "STALL_INFLIGHT_PR_NAMED_MEMO_SECS"):
 		assert f"| `{name}` |" in readme, name
+
+
+# ---------------------------------------------------------------------------
+# Issue #11106: release-gate reserve band, process_tracking floor, wiring
+# ---------------------------------------------------------------------------
+
+def _gate_band(tmp_path: Path, remaining: str, runs_out: str = "1", runs_rc: int = 0,
+		runner_temp: bool = True, reserve: str | None = None, times: int = 1) -> subprocess.CompletedProcess[str]:
+	bin_dir = _fake_gh(tmp_path, (
+		'case "$*" in\n'
+		f'  *rate_limit*) echo "{remaining}" ;;\n'
+		f'  *test-and-mark-stable.yml/runs*) echo "{runs_out}"; exit {runs_rc} ;;\n'
+		'esac\n'
+	))
+	extra: dict[str, str] = {}
+	if reserve is None:
+		extra["POLL_RELEASE_GATE_PAT_RESERVE"] = ""
+	else:
+		extra["POLL_RELEASE_GATE_PAT_RESERVE"] = reserve
+	if runner_temp:
+		(tmp_path / "runner_temp").mkdir(exist_ok=True)
+		extra["RUNNER_TEMP"] = str(tmp_path / "runner_temp")
+	calls = "".join("rc=0\ngh_poll_optional_step_gate unblock_scan || rc=$?\necho \"rc=${rc}\"\n" for _ in range(times))
+	return subprocess.run(["bash", "-c", f'source "{HELPERS}"\n{calls}'], env=_env(tmp_path, bin_dir, **extra),
+		capture_output=True, text=True, timeout=60)
+
+
+def _release_gate_reads(tmp_path: Path) -> list[str]:
+	return [call for call in _gh_calls(tmp_path) if "test-and-mark-stable.yml/runs" in call]
+
+
+def test_reserve_band_defers_while_the_release_gate_runs(tmp_path: Path) -> None:
+	result = _gate_band(tmp_path, remaining="2000", runs_out="1")
+	assert "rc=1" in result.stdout, result.stderr
+	assert ("POLL_BUDGET_DEFER step=unblock_scan remaining=2000 floor=2500 outcome=deferred reason=release_gate"
+		in result.stdout)
+	reads = _release_gate_reads(tmp_path)
+	assert len(reads) == 1
+	assert "repos/shubhodeep1/coding-workflows/actions/workflows/test-and-mark-stable.yml/runs" in reads[0]
+	assert (tmp_path / "runner_temp" / "poll_release_gate_state").read_text() == "active\n"
+
+
+@pytest.mark.parametrize(("runs_out", "runs_rc", "state"), [("0", 0, "idle"), ("", 1, "unknown"), ("x", 0, "unknown")])
+def test_reserve_band_runs_when_the_gate_is_idle_or_unknown(tmp_path: Path, runs_out: str, runs_rc: int, state: str) -> None:
+	result = _gate_band(tmp_path, remaining="2000", runs_out=runs_out, runs_rc=runs_rc)
+	assert "rc=0" in result.stdout, result.stderr
+	assert "POLL_BUDGET_DEFER step=unblock_scan remaining=2000 floor=1500 outcome=run" in result.stdout
+	state_file = tmp_path / "runner_temp" / "poll_release_gate_state"
+	if state == "unknown":
+		# A failed read is never cached, so the next in-band call retries it.
+		assert not state_file.exists()
+	else:
+		assert state_file.read_text() == f"{state}\n"
+
+
+def test_failed_release_gate_read_is_retried_by_the_next_call(tmp_path: Path) -> None:
+	result = _gate_band(tmp_path, remaining="2000", runs_out="", runs_rc=1, times=2)
+	assert result.stdout.count("outcome=run") == 2, result.stderr
+	assert len(_release_gate_reads(tmp_path)) == 2
+
+
+def test_fresh_idle_state_is_reused(tmp_path: Path) -> None:
+	result = _gate_band(tmp_path, remaining="2000", runs_out="0", times=3)
+	assert result.stdout.count("outcome=run") == 3, result.stderr
+	assert len(_release_gate_reads(tmp_path)) == 1
+
+
+def test_stale_idle_state_is_read_again(tmp_path: Path) -> None:
+	"""A release gate that starts after an `idle` answer older than 300s is seen."""
+	runner_temp = tmp_path / "runner_temp"
+	runner_temp.mkdir()
+	state_file = runner_temp / "poll_release_gate_state"
+	state_file.write_text("idle\n")
+	old = time.time() - 600
+	os.utime(state_file, (old, old))
+	result = _gate_band(tmp_path, remaining="2000", runs_out="1")
+	assert "remaining=2000 floor=2500 outcome=deferred reason=release_gate" in result.stdout, result.stderr
+	assert len(_release_gate_reads(tmp_path)) == 1
+	assert state_file.read_text() == "active\n"
+
+
+def test_reserve_band_reads_the_gate_state_once_per_job(tmp_path: Path) -> None:
+	result = _gate_band(tmp_path, remaining="2000", runs_out="2", times=3)
+	assert result.stdout.count("reason=release_gate") == 3
+	assert len(_release_gate_reads(tmp_path)) == 1
+
+
+def test_above_the_band_makes_no_release_gate_read(tmp_path: Path) -> None:
+	result = _gate_band(tmp_path, remaining="2500", runs_out="1")
+	assert "rc=0" in result.stdout
+	assert _release_gate_reads(tmp_path) == []
+
+
+@pytest.mark.parametrize("reserve", ["0"])
+def test_reserve_zero_turns_the_band_off(tmp_path: Path, reserve: str) -> None:
+	result = _gate_band(tmp_path, remaining="1600", runs_out="1", reserve=reserve)
+	assert "rc=0" in result.stdout
+	assert _release_gate_reads(tmp_path) == []
+
+
+@pytest.mark.parametrize("reserve", ["abc", "-1", ""])
+def test_invalid_reserve_falls_back_to_1000(tmp_path: Path, reserve: str) -> None:
+	result = _gate_band(tmp_path, remaining="2400", runs_out="1", reserve=reserve)
+	assert "remaining=2400 floor=2500 outcome=deferred reason=release_gate" in result.stdout
+
+
+def test_reserve_band_below_the_floor_still_reports_the_floor(tmp_path: Path) -> None:
+	result = _gate_band(tmp_path, remaining="1000", runs_out="1")
+	assert "remaining=1000 floor=1500 outcome=deferred reason=floor" in result.stdout
+	assert _release_gate_reads(tmp_path) == []
+
+
+def test_symlinked_release_gate_state_is_ignored(tmp_path: Path) -> None:
+	runner_temp = tmp_path / "runner_temp"
+	runner_temp.mkdir()
+	target = tmp_path / "elsewhere"
+	target.write_text("idle\n")
+	(runner_temp / "poll_release_gate_state").symlink_to(target)
+	result = _gate_band(tmp_path, remaining="2000", runs_out="1")
+	assert "reason=release_gate" in result.stdout
+	assert target.read_text() == "idle\n"
+
+
+def test_process_tracking_floor_is_one_gate_before_the_loop() -> None:
+	text = POLLER.read_text()
+	assert text.count("_poll_optional_step_allowed process_tracking") == 1
+	gate = text.index("if ! _poll_optional_step_allowed process_tracking; then")
+	count = text.index("\nCOUNT=\"$(echo \"${TRACKING_ISSUES}\" | jq 'length')\"\n")
+	assert count < gate
+	block = text[gate - 400:gate]
+	assert 'POLL_TRACKING_BUDGET_DEFERRED="false"' in block
+	assert '[ "${STANDALONE_PR_SWEEP_ONLY_ACTIVE}" != "true" ]' in block
+
+
+def test_deferred_tracking_skips_only_the_backstop_sweeps() -> None:
+	text = POLLER.read_text()
+	orphan = text.index('echo "POLL_TRACKING_DEFER pass=orphan_rb_sweep tracking=${TRACKING_NUM:-unknown}"')
+	listing = text.index('elif ! ORPHAN_RB_JSON="$(gh_retry gh issue list --repo "${GITHUB_REPOSITORY}"')
+	assert orphan < listing < orphan + 400
+	feature = text.index('echo "POLL_TRACKING_DEFER pass=feature_sweep tracking=${TRACKING_NUM:-unknown}"')
+	scan = text.index('echo "  [feature-sweep] Scanning open ai/issue-* PRs for base-branch drift..."')
+	assert feature < scan
+	assert 'FEATURE_SWEEP_DONE="true"' in text[feature:scan]
+
+
+def _tracking_defer_snippet(deferred: str) -> str:
+	text = POLLER.read_text()
+	start = text.index('  ORPHAN_RB_JSON="[]"\n  if [ "${POLL_TRACKING_BUDGET_DEFERRED:-false}" = "true" ]; then\n')
+	end = text.index("\n  fi\n", text.index("elif ! ORPHAN_RB_JSON=", start)) + len("\n  fi\n")
+	return f'POLL_TRACKING_BUDGET_DEFERRED={deferred}\nTRACKING_NUM=42\nGITHUB_REPOSITORY=o/r\n' + text[start:end] + 'echo "orphans=${ORPHAN_RB_JSON}"\n'
+
+
+@pytest.mark.parametrize(("deferred", "listed"), [("true", False), ("false", True)])
+def test_orphan_sweep_listing_runs_only_above_the_floor(tmp_path: Path, deferred: str, listed: bool) -> None:
+	bin_dir = _fake_gh(tmp_path, 'echo \'[{"number":7,"body":""}]\'\n')
+	script = 'gh_retry() { "$@"; }\n' + _tracking_defer_snippet(deferred)
+	result = subprocess.run(["bash", "-c", script], env=_env(tmp_path, bin_dir), capture_output=True, text=True, timeout=60)
+	assert result.returncode == 0, result.stderr
+	assert bool(_gh_calls(tmp_path)) is listed
+	if listed:
+		assert 'orphans=[{"number":7,"body":""}]' in result.stdout
+	else:
+		assert "POLL_TRACKING_DEFER pass=orphan_rb_sweep tracking=42" in result.stdout
+		assert "orphans=[]" in result.stdout
+
+
+def test_merge_train_step_carries_the_idle_skip_switch() -> None:
+	step = _step("Release merge-queued PRs (merge train backstop)")
+	assert "          MERGE_TRAIN_IDLE_SKIP_ENABLED: ${{ vars.MERGE_TRAIN_IDLE_SKIP_ENABLED || 'true' }}\n" in step
+
+
+def test_issue_11106_variables_are_documented_in_readme() -> None:
+	readme = (REPO_ROOT / "README.md").read_text()
+	for name in ("POLL_RELEASE_GATE_PAT_RESERVE", "MERGE_TRAIN_IDLE_SKIP_ENABLED", "GH_CALL_COUNTER_PAGES_ENABLED"):
+		assert f"| `{name}` |" in readme, name
+
+
+def test_issue_11106_log_prefixes_are_registered() -> None:
+	fragment = fragment_or_agents_text(REPO_ROOT / "agents.d" / "11106-gh-pat-burn.md")
+	for prefix in ("MERGE_TRAIN_IDLE_PROBE", "POLL_TRACKING_DEFER"):
+		assert f"LOG_PREFIX.name={prefix}" in fragment, prefix
 
 
 def test_log_prefixes_are_registered() -> None:

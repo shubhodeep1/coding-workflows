@@ -4607,6 +4607,18 @@ execute_reviewer_attempt() {
     return 0
   fi
 
+  # Agent web fetch (Refs #10805, P3): this OpenCode reviewer runs on the
+  # runner host with full network (opencode_run_cmd), not inside
+  # review_untrusted_sandbox.sh, so it cannot be routed through the host
+  # web-broker's allowlist. It keeps webfetch denied (no --web-fetch flag;
+  # the writer defaults to off, and main's staged writer may not know the
+  # flag) until it runs through the sandbox. Log only; no behaviour change.
+  if [ "${WEB_EGRESS_FETCH_ENABLED:-true}" != "true" ]; then
+    echo "WEB_EGRESS outcome=skipped reason=disabled role=PANEL_REVIEWER" | tee -a "${log_file}" >&2
+  else
+    echo "WEB_EGRESS outcome=skipped reason=unsandboxed_host_run role=PANEL_REVIEWER" | tee -a "${log_file}" >&2
+  fi
+
   if ! bash "${OPENCODE_CONFIG_WRITER_PATH}" \
     --role reviewer \
     --model "${effective_model}" \

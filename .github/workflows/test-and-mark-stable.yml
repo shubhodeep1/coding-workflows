@@ -142,6 +142,11 @@ env:
   # that times out on a runner wait stops this gate run (it ends cancelled,
   # so no release attempt is spent) unless a job already failed.
   DISPATCH_WATCH_STOP_RELEASE_GATE: "true"
+  # Issue #11042: the five watched dispatch steps pass --max-runner-wait-secs,
+  # so their completion watch counts from the child's runner, not from
+  # dispatch (runner-queue time is bounded by that cap instead). Repo variable
+  # DISPATCH_WATCH_RUNNER_CLOCK_ENABLED=false restores the watch from dispatch.
+  DISPATCH_WATCH_RUNNER_CLOCK_ENABLED: ${{ vars.DISPATCH_WATCH_RUNNER_CLOCK_ENABLED || 'true' }}
   # Signed job-token comments (run-volume plan item 15, D16; see
   # scripts/comment_signature.py). The opt-in secret and the job token sit
   # next to each step's GH_PAT, never here, so a step without the PAT never
@@ -3175,7 +3180,11 @@ jobs:
     # and three Claude analyser calls (each up to 345 s: 300 s + 30 s
     # kill-after, Python cap + 45 s, then OpenRouter on exit 75), which
     # alone would use the headroom above the 217m sum: 240 -> 263.
-    timeout-minutes: 263
+    # Issue #11042: + three 1800s runner-wait caps (--max-runner-wait-secs)
+    # = 5400s, so 18420s (307m); step limits 149 + 67 + 97 = 313m: 263 -> 353
+    # (under the 360-minute hosted job limit, which is why these caps are
+    # 30 minutes, not the 60 the other gate dispatches use).
+    timeout-minutes: 353
     # id-token: soft-error analyser Claude pool (Refs #10483); the other four
     # repeat the workflow-level scopes this block replaces.
     permissions:
@@ -3277,13 +3286,14 @@ jobs:
       # deterministic ones whose failures still gate the release.
       - name: Dispatch & watch — validation-refresh
         id: dispatch_validation_refresh
-        timeout-minutes: 119
+        timeout-minutes: 149
         env:
           GH_READ_TOKEN: ${{ vars.GH_READ_TOKEN_ENABLED != 'false' && github.token || '' }}
           # Rate-limit wait cap for the dispatch (issues #10197, #10205): the script
           # default and the 1500s floor enforced in tests/test_dispatch_and_watch_rate_limit.py;
           # raise timeout-minutes to fit it, never lower the cap. Budget:
-          # 4s sleep + 5520s completion + 1500s + 60s margin = 7084s <= 119 min (7140s).
+          # 4s sleep + 5520s completion + 1500s + 60s margin = 7084s, + 1800s
+          # runner-wait cap (#11042) = 8884s <= 149 min (8940s).
           DISPATCH_RATE_LIMIT_MAX_WAIT_SECS: "1500"
         run: |
           set -euo pipefail
@@ -3309,6 +3319,14 @@ jobs:
           # + 1800s queue allowance = 5520s. Run 39694107256 gave up after
           # 2400s on a run that was still in_progress; run 40831286935 gave
           # up 5s before a run that had queued 20m22s finished success.
+          # Issue #11042: with --max-runner-wait-secs the window counts from
+          # the child's runner instead, and its queue wait (up to 1800s) is
+          # bounded by that cap; the 5520s window itself is unchanged.
+          # Issue #11042: runner-wait cap; the guard keeps an older watcher copy working.
+          DW_RUNNER_WAIT_ARGS=()
+          if grep -q -- '--max-runner-wait-secs)' ./scripts/dispatch_and_watch_workflow_run.sh; then
+            DW_RUNNER_WAIT_ARGS=(--max-runner-wait-secs 1800)
+          fi
           DW_TIMEOUT_LOG="$(mktemp)"
           DW_TIMEOUT_RC=0
           bash ./scripts/dispatch_and_watch_workflow_run.sh \
@@ -3319,6 +3337,7 @@ jobs:
             --registration-poll-interval-secs 5 \
             --completion-timeout-secs 5520 \
             --completion-poll-interval-secs 15 \
+            "${DW_RUNNER_WAIT_ARGS[@]}" \
             --dispatch-max-attempts 5 \
             --dispatch-backoff-base-secs 2 \
             --field "branch_name=${BRANCH_NAME}" \
@@ -3329,7 +3348,9 @@ jobs:
           # Run 43590943288: three children stayed queued for hours with no runner,
           # and the orphaned orchestrate child later created a tracking issue the
           # cleanup could not see. Do not lengthen the watch timeouts as a fix.
-          # The step still fails with the watcher's exit code.
+          # The step still fails with the watcher's exit code, except on a
+          # runner wait whose gate stop did not fail: it then exits 0 and its
+          # RUNNER_WAIT_ONLY: step fails the job (#11042).
           if [ "${DW_TIMEOUT_RC}" -ne 0 ]; then
             DW_TIMEOUT_RUN_ID="$(sed -n 's/^::error::.* run #\([0-9][0-9]*\) timed out$/\1/p' "${DW_TIMEOUT_LOG}" | tail -n 1)"
             if [[ "${DW_TIMEOUT_RUN_ID}" =~ ^[0-9]+$ ]]; then
@@ -3354,11 +3375,28 @@ jobs:
                 echo "::warning::Could not cancel timed-out child run #${DW_TIMEOUT_RUN_ID}"
               fi
             fi
+            # Issue #11042: a runner wait (child cancelled above) leaves the job's
+            # failure to the RUNNER_WAIT_ONLY: step that follows this one.
+            # A failed gate stop (stop_failed) keeps the watcher's exit code, so
+            # this step stays the job's only failed step and the heal intake
+            # still skips the run as a runner wait (release_gate_runner_wait).
+            if grep -q '^DISPATCH_WATCH_RESULT outcome=runner_wait ' "${DW_TIMEOUT_LOG}" \
+              && ! grep -q '^RELEASE_GATE_RUNNER_WAIT outcome=stop_failed ' "${DW_TIMEOUT_LOG}"; then
+              echo "::warning::The watched child run got no runner in time; the RUNNER_WAIT_ONLY: step fails this job"
+              rm -f "${DW_TIMEOUT_LOG}"
+              exit 0
+            fi
             rm -f "${DW_TIMEOUT_LOG}"
             exit "${DW_TIMEOUT_RC}"
           fi
           rm -f "${DW_TIMEOUT_LOG}"
           # End dispatch-watch timeout handling.
+
+      - name: "RUNNER_WAIT_ONLY: validation-refresh run got no runner"
+        if: steps.dispatch_validation_refresh.outputs.watch_result == 'runner_wait'
+        run: |
+          echo "::error::The validation-refresh child run got no runner within its runner-wait cap (runner wait, not a failure of the run; #11042)"
+          exit 1
 
       # Soft-error analyser Claude pool (Refs #10483). Both steps fail open:
       # without id-token, a broker grant or a usable account, `available` is
@@ -3399,13 +3437,14 @@ jobs:
 
       - name: Dispatch & watch — update_workflows (allow_workflow_edits=false)
         id: dispatch_update_workflows
-        timeout-minutes: 37
+        timeout-minutes: 67
         env:
           GH_READ_TOKEN: ${{ vars.GH_READ_TOKEN_ENABLED != 'false' && github.token || '' }}
           # Rate-limit wait cap for the dispatch (issues #10197, #10205): the script
           # default and the 1500s floor enforced in tests/test_dispatch_and_watch_rate_limit.py;
           # raise timeout-minutes to fit it, never lower the cap. Budget:
-          # 4s sleep + 600s completion + 1500s + 60s margin = 2164s <= 37 min (2220s).
+          # 4s sleep + 600s completion + 1500s + 60s margin = 2164s, + 1800s
+          # runner-wait cap (#11042) = 3964s <= 67 min (4020s).
           # Release gate run 45927857867 needed 505s here (the 410s cap failed it).
           DISPATCH_RATE_LIMIT_MAX_WAIT_SECS: "1500"
         run: |
@@ -3421,6 +3460,11 @@ jobs:
           # Retry transient GitHub API failures — see the validation-refresh
           # dispatch above for context (release v1.13.8 was blocked here by
           # a single HTTP 500 from /dispatches in run #26328466709).
+          # Issue #11042: runner-wait cap; the guard keeps an older watcher copy working.
+          DW_RUNNER_WAIT_ARGS=()
+          if grep -q -- '--max-runner-wait-secs)' ./scripts/dispatch_and_watch_workflow_run.sh; then
+            DW_RUNNER_WAIT_ARGS=(--max-runner-wait-secs 1800)
+          fi
           DW_TIMEOUT_LOG="$(mktemp)"
           DW_TIMEOUT_RC=0
           bash ./scripts/dispatch_and_watch_workflow_run.sh \
@@ -3431,6 +3475,7 @@ jobs:
             --registration-poll-interval-secs 5 \
             --completion-timeout-secs 600 \
             --completion-poll-interval-secs 15 \
+            "${DW_RUNNER_WAIT_ARGS[@]}" \
             --dispatch-max-attempts 5 \
             --dispatch-backoff-base-secs 2 \
             --allowed-conclusions success,skipped \
@@ -3441,7 +3486,9 @@ jobs:
           # Run 43590943288: three children stayed queued for hours with no runner,
           # and the orphaned orchestrate child later created a tracking issue the
           # cleanup could not see. Do not lengthen the watch timeouts as a fix.
-          # The step still fails with the watcher's exit code.
+          # The step still fails with the watcher's exit code, except on a
+          # runner wait whose gate stop did not fail: it then exits 0 and its
+          # RUNNER_WAIT_ONLY: step fails the job (#11042).
           if [ "${DW_TIMEOUT_RC}" -ne 0 ]; then
             DW_TIMEOUT_RUN_ID="$(sed -n 's/^::error::.* run #\([0-9][0-9]*\) timed out$/\1/p' "${DW_TIMEOUT_LOG}" | tail -n 1)"
             if [[ "${DW_TIMEOUT_RUN_ID}" =~ ^[0-9]+$ ]]; then
@@ -3466,11 +3513,28 @@ jobs:
                 echo "::warning::Could not cancel timed-out child run #${DW_TIMEOUT_RUN_ID}"
               fi
             fi
+            # Issue #11042: a runner wait (child cancelled above) leaves the job's
+            # failure to the RUNNER_WAIT_ONLY: step that follows this one.
+            # A failed gate stop (stop_failed) keeps the watcher's exit code, so
+            # this step stays the job's only failed step and the heal intake
+            # still skips the run as a runner wait (release_gate_runner_wait).
+            if grep -q '^DISPATCH_WATCH_RESULT outcome=runner_wait ' "${DW_TIMEOUT_LOG}" \
+              && ! grep -q '^RELEASE_GATE_RUNNER_WAIT outcome=stop_failed ' "${DW_TIMEOUT_LOG}"; then
+              echo "::warning::The watched child run got no runner in time; the RUNNER_WAIT_ONLY: step fails this job"
+              rm -f "${DW_TIMEOUT_LOG}"
+              exit 0
+            fi
             rm -f "${DW_TIMEOUT_LOG}"
             exit "${DW_TIMEOUT_RC}"
           fi
           rm -f "${DW_TIMEOUT_LOG}"
           # End dispatch-watch timeout handling.
+
+      - name: "RUNNER_WAIT_ONLY: update_workflows run got no runner"
+        if: steps.dispatch_update_workflows.outputs.watch_result == 'runner_wait'
+        run: |
+          echo "::error::The update_workflows child run got no runner within its runner-wait cap (runner wait, not a failure of the run; #11042)"
+          exit 1
 
       - name: "Soft-error analyser (update_workflows)"
         if: always() && steps.dispatch_update_workflows.outputs.run_id != ''
@@ -3489,13 +3553,14 @@ jobs:
 
       - name: Dispatch & watch — internal-memory-maintenance
         id: dispatch_memory_maintenance
-        timeout-minutes: 67
+        timeout-minutes: 97
         env:
           GH_READ_TOKEN: ${{ vars.GH_READ_TOKEN_ENABLED != 'false' && github.token || '' }}
           # Rate-limit wait cap for the dispatch (issues #10197, #10205): the script
           # default and the 1500s floor enforced in tests/test_dispatch_and_watch_rate_limit.py;
           # raise timeout-minutes to fit it, never lower the cap. Budget:
-          # 4s sleep + 2400s completion + 1500s + 60s margin = 3964s <= 67 min (4020s).
+          # 4s sleep + 2400s completion + 1500s + 60s margin = 3964s, + 1800s
+          # runner-wait cap (#11042) = 5764s <= 97 min (5820s).
           DISPATCH_RATE_LIMIT_MAX_WAIT_SECS: "1500"
         run: |
           set -euo pipefail
@@ -3510,6 +3575,11 @@ jobs:
           # Retry transient GitHub API failures — see the validation-refresh
           # dispatch above for context (release v1.13.8 was blocked by a
           # single HTTP 500 from /dispatches in run #26328466709).
+          # Issue #11042: runner-wait cap; the guard keeps an older watcher copy working.
+          DW_RUNNER_WAIT_ARGS=()
+          if grep -q -- '--max-runner-wait-secs)' ./scripts/dispatch_and_watch_workflow_run.sh; then
+            DW_RUNNER_WAIT_ARGS=(--max-runner-wait-secs 1800)
+          fi
           DW_TIMEOUT_LOG="$(mktemp)"
           DW_TIMEOUT_RC=0
           bash ./scripts/dispatch_and_watch_workflow_run.sh \
@@ -3520,6 +3590,7 @@ jobs:
             --registration-poll-interval-secs 5 \
             --completion-timeout-secs 2400 \
             --completion-poll-interval-secs 15 \
+            "${DW_RUNNER_WAIT_ARGS[@]}" \
             --dispatch-max-attempts 5 \
             --dispatch-backoff-base-secs 2 \
             | tee "${DW_TIMEOUT_LOG}" || DW_TIMEOUT_RC=$?
@@ -3527,7 +3598,9 @@ jobs:
           # Run 43590943288: three children stayed queued for hours with no runner,
           # and the orphaned orchestrate child later created a tracking issue the
           # cleanup could not see. Do not lengthen the watch timeouts as a fix.
-          # The step still fails with the watcher's exit code.
+          # The step still fails with the watcher's exit code, except on a
+          # runner wait whose gate stop did not fail: it then exits 0 and its
+          # RUNNER_WAIT_ONLY: step fails the job (#11042).
           if [ "${DW_TIMEOUT_RC}" -ne 0 ]; then
             DW_TIMEOUT_RUN_ID="$(sed -n 's/^::error::.* run #\([0-9][0-9]*\) timed out$/\1/p' "${DW_TIMEOUT_LOG}" | tail -n 1)"
             if [[ "${DW_TIMEOUT_RUN_ID}" =~ ^[0-9]+$ ]]; then
@@ -3552,11 +3625,28 @@ jobs:
                 echo "::warning::Could not cancel timed-out child run #${DW_TIMEOUT_RUN_ID}"
               fi
             fi
+            # Issue #11042: a runner wait (child cancelled above) leaves the job's
+            # failure to the RUNNER_WAIT_ONLY: step that follows this one.
+            # A failed gate stop (stop_failed) keeps the watcher's exit code, so
+            # this step stays the job's only failed step and the heal intake
+            # still skips the run as a runner wait (release_gate_runner_wait).
+            if grep -q '^DISPATCH_WATCH_RESULT outcome=runner_wait ' "${DW_TIMEOUT_LOG}" \
+              && ! grep -q '^RELEASE_GATE_RUNNER_WAIT outcome=stop_failed ' "${DW_TIMEOUT_LOG}"; then
+              echo "::warning::The watched child run got no runner in time; the RUNNER_WAIT_ONLY: step fails this job"
+              rm -f "${DW_TIMEOUT_LOG}"
+              exit 0
+            fi
             rm -f "${DW_TIMEOUT_LOG}"
             exit "${DW_TIMEOUT_RC}"
           fi
           rm -f "${DW_TIMEOUT_LOG}"
           # End dispatch-watch timeout handling.
+
+      - name: "RUNNER_WAIT_ONLY: memory-maintenance run got no runner"
+        if: steps.dispatch_memory_maintenance.outputs.watch_result == 'runner_wait'
+        run: |
+          echo "::error::The memory-maintenance child run got no runner within its runner-wait cap (runner wait, not a failure of the run; #11042)"
+          exit 1
 
       # Issue #10037 (G3): when the gate run is cancelled (the runner-wait
       # stop in scripts/dispatch_and_watch_workflow_run.sh, or an operator),
@@ -3623,7 +3713,9 @@ jobs:
     # Refs #10483: + 12 for the two 3-minute soft-error Claude pool steps
     # and the Claude analyser call (300 s + 30 s kill-after, then OpenRouter
     # on exit 75): 101 -> 113.
-    timeout-minutes: 113
+    # Issue #11042: + the dispatch step's 3600s runner-wait cap
+    # (--max-runner-wait-secs): 113 -> 173.
+    timeout-minutes: 173
     # id-token: soft-error analyser Claude pool (Refs #10483); the other four
     # repeat the workflow-level scopes this block replaces.
     permissions:
@@ -3714,6 +3806,7 @@ jobs:
           # raise timeout-minutes to fit it, never lower the cap. Budget:
           # no step limit; 3000s completion + 1500s + 1200s for one gh_api_retry reset wait (#10225)
           # leaves 360s of the 101 min job (6060s) for its other steps.
+          # Issue #11042: + 3600s runner-wait cap = 9660s, within the 173 min job.
           DISPATCH_RATE_LIMIT_MAX_WAIT_SECS: "1500"
         run: |
           declare -F gh_api_retry >/dev/null || source scripts/gh_helpers.sh  # #10225: rate-limit-aware reads
@@ -3752,6 +3845,11 @@ jobs:
           # and may drop the smoke marker, so the label is what lets the
           # scheduled poller (tracking_issue_is_smoke_fixture) keep this
           # fixture project's Telegram alerts silent.
+          # Issue #11042: runner-wait cap; the guard keeps an older watcher copy working.
+          DW_RUNNER_WAIT_ARGS=()
+          if grep -q -- '--max-runner-wait-secs)' ./scripts/dispatch_and_watch_workflow_run.sh; then
+            DW_RUNNER_WAIT_ARGS=(--max-runner-wait-secs 3600)
+          fi
           DW_TIMEOUT_LOG="$(mktemp)"
           DW_TIMEOUT_RC=0
           bash ./scripts/dispatch_and_watch_workflow_run.sh \
@@ -3762,6 +3860,7 @@ jobs:
             --registration-poll-interval-secs 5 \
             --completion-timeout-secs 3000 \
             --completion-poll-interval-secs 20 \
+            "${DW_RUNNER_WAIT_ARGS[@]}" \
             --status-log-prefix "orchestrate-bootstrap" \
             --field "project_description=${PROJECT_DESC}" \
             --field "tracking_labels=e2e-smoke-test" \
@@ -3770,7 +3869,9 @@ jobs:
           # Run 43590943288: three children stayed queued for hours with no runner,
           # and the orphaned orchestrate child later created a tracking issue the
           # cleanup could not see. Do not lengthen the watch timeouts as a fix.
-          # The step still fails with the watcher's exit code.
+          # The step still fails with the watcher's exit code, except on a
+          # runner wait whose gate stop did not fail: it then exits 0 and its
+          # RUNNER_WAIT_ONLY: step fails the job (#11042).
           if [ "${DW_TIMEOUT_RC}" -ne 0 ]; then
             DW_TIMEOUT_RUN_ID="$(sed -n 's/^::error::.* run #\([0-9][0-9]*\) timed out$/\1/p' "${DW_TIMEOUT_LOG}" | tail -n 1)"
             if [[ "${DW_TIMEOUT_RUN_ID}" =~ ^[0-9]+$ ]]; then
@@ -3794,6 +3895,17 @@ jobs:
               else
                 echo "::warning::Could not cancel timed-out child run #${DW_TIMEOUT_RUN_ID}"
               fi
+            fi
+            # Issue #11042: a runner wait (child cancelled above) leaves the job's
+            # failure to the RUNNER_WAIT_ONLY: step that follows this one.
+            # A failed gate stop (stop_failed) keeps the watcher's exit code, so
+            # this step stays the job's only failed step and the heal intake
+            # still skips the run as a runner wait (release_gate_runner_wait).
+            if grep -q '^DISPATCH_WATCH_RESULT outcome=runner_wait ' "${DW_TIMEOUT_LOG}" \
+              && ! grep -q '^RELEASE_GATE_RUNNER_WAIT outcome=stop_failed ' "${DW_TIMEOUT_LOG}"; then
+              echo "::warning::The watched child run got no runner in time; the RUNNER_WAIT_ONLY: step fails this job"
+              rm -f "${DW_TIMEOUT_LOG}"
+              exit 0
             fi
             rm -f "${DW_TIMEOUT_LOG}"
             exit "${DW_TIMEOUT_RC}"
@@ -3942,6 +4054,12 @@ jobs:
           fi
           rm -f "${CHILDREN_ERR_FILE}"
           echo "✓ Decomposition produced ${CHILD_COUNT} child issues: ${CHILDREN}"
+
+      - name: "RUNNER_WAIT_ONLY: orchestrate decompose run got no runner"
+        if: steps.dispatch.outputs.watch_result == 'runner_wait'
+        run: |
+          echo "::error::The orchestrate decompose child run got no runner within its runner-wait cap (runner wait, not a failure of the run; #11042)"
+          exit 1
 
       # Soft-error analyser Claude pool (Refs #10483). Both steps fail open:
       # without id-token, a broker grant or a usable account, `available` is
@@ -4134,7 +4252,9 @@ jobs:
     # Refs #10483: + 12 for the two 3-minute soft-error Claude pool steps
     # and the Claude analyser call (300 s + 30 s kill-after, then OpenRouter
     # on exit 75), so that gap survives: 67 -> 79.
-    timeout-minutes: 79
+    # Issue #11042: the step's 3600s runner-wait cap (--max-runner-wait-secs)
+    # adds 60 minutes to both: 57 -> 117 and 79 -> 139.
+    timeout-minutes: 139
     # id-token: soft-error analyser Claude pool (Refs #10483); the other four
     # repeat the workflow-level scopes this block replaces.
     permissions:
@@ -4214,14 +4334,15 @@ jobs:
 
       - name: Dispatch internal-validate.yml standalone
         id: dispatch
-        # 1800s watcher wait + one 20s poll + 1500s rate-limit cap + gh retry backoff headroom.
-        timeout-minutes: 57
+        # 1800s watcher wait + 3600s runner-wait cap (#11042) + one 20s poll + 1500s rate-limit cap + gh retry backoff headroom.
+        timeout-minutes: 117
         env:
           GH_READ_TOKEN: ${{ vars.GH_READ_TOKEN_ENABLED != 'false' && github.token || '' }}
           # Rate-limit wait cap for the dispatch (issues #10197, #10205): the script
           # default and the 1500s floor enforced in tests/test_dispatch_and_watch_rate_limit.py;
           # raise timeout-minutes to fit it, never lower the cap. Budget:
-          # 1800s completion + 20s poll + 1500s + 64s margin = 3384s <= 57 min (3420s).
+          # 1800s completion + 20s poll + 1500s + 64s margin = 3384s, + 3600s
+          # runner-wait cap (#11042) = 6984s <= 117 min (7020s).
           DISPATCH_RATE_LIMIT_MAX_WAIT_SECS: "1500"
         run: |
           set -euo pipefail
@@ -4234,6 +4355,11 @@ jobs:
           # single pass/fail Telegram message, so the dispatched validate
           # run must not send its own per-phase alerts (same contract as
           # the workflow-log-analysis and orphan-workflows dispatches).
+          # Issue #11042: runner-wait cap; the guard keeps an older watcher copy working.
+          DW_RUNNER_WAIT_ARGS=()
+          if grep -q -- '--max-runner-wait-secs)' ./scripts/dispatch_and_watch_workflow_run.sh; then
+            DW_RUNNER_WAIT_ARGS=(--max-runner-wait-secs 3600)
+          fi
           DW_TIMEOUT_LOG="$(mktemp)"
           DW_TIMEOUT_RC=0
           bash ./scripts/dispatch_and_watch_workflow_run.sh \
@@ -4244,6 +4370,7 @@ jobs:
             --registration-poll-interval-secs 5 \
             --completion-timeout-secs 1800 \
             --completion-poll-interval-secs 20 \
+            "${DW_RUNNER_WAIT_ARGS[@]}" \
             --allowed-conclusions success,failure \
             --field tracking_issue=0 \
             --field compose_file=docker-compose.yml \
@@ -4254,7 +4381,9 @@ jobs:
           # Run 43590943288: three children stayed queued for hours with no runner,
           # and the orphaned orchestrate child later created a tracking issue the
           # cleanup could not see. Do not lengthen the watch timeouts as a fix.
-          # The step still fails with the watcher's exit code.
+          # The step still fails with the watcher's exit code, except on a
+          # runner wait whose gate stop did not fail: it then exits 0 and its
+          # RUNNER_WAIT_ONLY: step fails the job (#11042).
           if [ "${DW_TIMEOUT_RC}" -ne 0 ]; then
             DW_TIMEOUT_RUN_ID="$(sed -n 's/^::error::.* run #\([0-9][0-9]*\) timed out$/\1/p' "${DW_TIMEOUT_LOG}" | tail -n 1)"
             if [[ "${DW_TIMEOUT_RUN_ID}" =~ ^[0-9]+$ ]]; then
@@ -4279,11 +4408,28 @@ jobs:
                 echo "::warning::Could not cancel timed-out child run #${DW_TIMEOUT_RUN_ID}"
               fi
             fi
+            # Issue #11042: a runner wait (child cancelled above) leaves the job's
+            # failure to the RUNNER_WAIT_ONLY: step that follows this one.
+            # A failed gate stop (stop_failed) keeps the watcher's exit code, so
+            # this step stays the job's only failed step and the heal intake
+            # still skips the run as a runner wait (release_gate_runner_wait).
+            if grep -q '^DISPATCH_WATCH_RESULT outcome=runner_wait ' "${DW_TIMEOUT_LOG}" \
+              && ! grep -q '^RELEASE_GATE_RUNNER_WAIT outcome=stop_failed ' "${DW_TIMEOUT_LOG}"; then
+              echo "::warning::The watched child run got no runner in time; the RUNNER_WAIT_ONLY: step fails this job"
+              rm -f "${DW_TIMEOUT_LOG}"
+              exit 0
+            fi
             rm -f "${DW_TIMEOUT_LOG}"
             exit "${DW_TIMEOUT_RC}"
           fi
           rm -f "${DW_TIMEOUT_LOG}"
           # End dispatch-watch timeout handling.
+
+      - name: "RUNNER_WAIT_ONLY: validate run got no runner"
+        if: steps.dispatch.outputs.watch_result == 'runner_wait'
+        run: |
+          echo "::error::The validate child run got no runner within its runner-wait cap (runner wait, not a failure of the run; #11042)"
+          exit 1
 
       # Issue #10037 (G3): when the gate run is cancelled (the runner-wait
       # stop in scripts/dispatch_and_watch_workflow_run.sh, or an operator),

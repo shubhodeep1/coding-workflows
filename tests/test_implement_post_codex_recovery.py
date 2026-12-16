@@ -3114,7 +3114,9 @@ def test_guard_handler_gh_retry_wiring_contract() -> None:
 	assert 'source "${GUARD_BLOCK_GH_HELPERS_FILE}" && declare -F gh_retry' in handler
 	assert "::warning::implement_handle_guard_block: gh_helpers.sh not available beside the handler" in handler
 	assert handler.count("gh_retry gh issue view") == 3
-	assert handler.count("guard_block_gh gh issue edit") == 6
+	# 6 latch writes plus 3 in the #11288 final-attempt hand-off (source label, ai:implementing removal,
+	# source label undo on close failure).
+	assert handler.count("guard_block_gh gh issue edit") == 9
 	assert "gh_retry gh issue comment" not in handler
 	assert "guard_block_gh gh issue comment" not in handler
 
