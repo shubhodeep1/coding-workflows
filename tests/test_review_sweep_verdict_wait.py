@@ -507,6 +507,31 @@ def test_lease_waiter_alert_keeps_the_holder_when_its_read_fails(tmp_path: Path)
 	assert "blocker=merge lease held by PR #77 outcome=sent" in result.stdout, result.stdout
 
 
+
+# Issue #11342: with 2+ live holders a merged primary must not hide an open
+# second holder (as _merge_lease_gate_multi); at most one more holder read.
+MULTI_RECORD = ("merge-lease v1\nstate=held\nbase=main\npr=77\nhead=" + "b" * 40 + "\nexpires=9999999999\nacquired=1\nupdated=1\n"
+	"holder=77 head=" + "b" * 40 + " expires=9999999999 acquired=1 updated=1\n"
+	"holder=78 head=" + "d" * 40 + " expires=9999999999 acquired=2 updated=2\n"
+	"holder=79 head=" + "e" * 40 + " expires=9999999999 acquired=3 updated=3\npaths:\nx.py")
+
+
+@pytest.mark.parametrize("holder_pulls, want", [
+	({"77": {"number": 77, "state": "closed"}, "78": {"number": 78, "state": "open"}}, "merge lease held by PR #78"),
+	({"77": {"number": 77, "state": "closed"}, "78": {"number": 78, "state": "closed"}}, "merge lease queue (no holder)"),
+	({"77": {"number": 77, "state": "open"}}, "merge lease held by PR #77"),
+])
+def test_lease_waiter_alert_names_an_open_second_holder(tmp_path: Path, holder_pulls: dict, want: str) -> None:
+	meta = {1: {"judge": "SUCCESS", "judge_at": _iso(9)}}
+	result = _run(tmp_path, [_pr(1, ("ai:merge-lease-wait",))], meta, env=TG, holder_pulls=holder_pulls,
+		lease_record=MULTI_RECORD)
+	assert result.returncode == 0, result.stderr
+	assert f"blocker={want} outcome=sent" in result.stdout, result.stdout
+	calls = _lines(tmp_path, "calls.log")
+	assert not any("repos/o/r/pulls/79" in line for line in calls), calls
+	assert sum(1 for line in calls if "repos/o/r/pulls/78" in line) == (0 if want.endswith("#77") else 1), calls
+
+
 def test_dry_run_sends_and_posts_nothing(tmp_path: Path) -> None:
 	meta = {1: {"gate": "SUCCESS", "gate_at": _iso(8), "auto_at": _iso(8)}}
 	result = _run(tmp_path, [_pr(1)], meta, env={**TG, "DRY_RUN": "true"})

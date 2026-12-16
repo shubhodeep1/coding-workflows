@@ -165,8 +165,9 @@
 #   else judge_merge_pending_created_at. The blocker is the merge lease holder
 #   (label MERGE_LEASE_WAIT_LABEL; one _merge_lease_read per base per tick),
 #   named only while the lease is live and the holder PR is open (one
-#   `GET pulls/<holder>` per base per tick, fail-open), else `merge lease
-#   queue (no holder)` (issue #11342),
+#   `GET pulls/<holder>` per base per tick, fail-open; with 2+ live holders
+#   and the primary not open, one more read names the next live row when it
+#   is open), else `merge lease queue (no holder)` (issue #11342),
 #   `final CI queued or running` (FINAL_CI_MERGE_PENDING_LABEL), or
 #   _pr_ruleset_required_check_blockers' summary (e.g. `ci/final (missing)`).
 #   <skip reason> (optional): `auto_merge_waiting` reads the ruleset blocker
@@ -759,6 +760,21 @@ review_sweep_verdict_wait_alert()
 							| jq -r 'if type == "object" then ((.state // "") | tostring | ascii_downcase) else "" end' 2>/dev/null | tail -n1)" || vwa_holder_state=""
 						if [ -n "${vwa_holder_state}" ] && [ "${vwa_holder_state}" != "open" ]; then
 							vwa_blocker="merge lease queue (no holder)"
+							# With 2+ live holders a merged primary must not hide an
+							# open one (as _merge_lease_gate_multi): read the next live
+							# row only, so at most one more GET per base per run.
+							# Fail-open: a failed read names that live row.
+							local vwa_next_pr=""
+							if [ "${MERGE_LEASE_HOLDER_COUNT:-0}" -gt 1 ] 2>/dev/null; then
+								vwa_next_pr="$(printf '%s\n' "${MERGE_LEASE_HOLDER_ROWS:-}" | awk -v p="${MERGE_LEASE_PR}" 'NF && $1 != p { print $1; exit }')"
+							fi
+							if [[ "${vwa_next_pr}" =~ ^[1-9][0-9]*$ ]]; then
+								vwa_holder_state="$("${vwa_get[@]}" "repos/${vwa_repo}/pulls/${vwa_next_pr}" 2>/dev/null \
+									| jq -r 'if type == "object" then ((.state // "") | tostring | ascii_downcase) else "" end' 2>/dev/null | tail -n1)" || vwa_holder_state=""
+								if [ -z "${vwa_holder_state}" ] || [ "${vwa_holder_state}" = "open" ]; then
+									vwa_blocker="merge lease held by PR #${vwa_next_pr}"
+								fi
+							fi
 						fi
 					fi
 				elif [ "${vwa_rc}" -eq 2 ]; then
