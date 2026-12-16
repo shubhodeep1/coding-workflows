@@ -843,6 +843,14 @@ fi
 # log-and-allow. A run that started from a prior PR's branch
 # (PRIOR_PR_BASELINE_BRANCH) is skipped too: that branch may already hold the
 # code change, and this run's staged set is only the delta on top of it.
+# A final automated attempt (#11288: the body also has the
+# `## Final automated attempt` heading on an unfenced line, record field
+# final_attempt=true) may correctly find no cause in code, so it writes
+# scope_violation_blocked=remediation-no-cause-in-code instead: the rejection
+# step hands the alert's source issue to human review and closes the
+# remediation, after its own author/marker trust check, and falls back to the
+# remediation-no-code park when that check refuses. Earlier attempts keep
+# remediation-no-code.
 if [ "${REMEDIATION_NO_CODE_GUARD_ENABLED:-true}" != "true" ]; then
   echo "::notice::Remediation no-code guard disabled (REMEDIATION_NO_CODE_GUARD_ENABLED='${REMEDIATION_NO_CODE_GUARD_ENABLED:-true}')."
 elif [ -n "${PRIOR_PR_BASELINE_BRANCH:-}" ]; then
@@ -878,11 +886,17 @@ elif [ "${HEAL_ROUTE:-false}" != true ] && [ -n "${ISSUE_BODY_FILE:-}" ] && [ -f
         ;;
       40)
         remediation_count="$(printf '%s\n' "${remediation_staged}" | sed '/^$/d' | wc -l | tr -d ' ')"
+        remediation_final="$(printf '%s' "${remediation_record}" | jq -r '.final_attempt // false' 2>/dev/null || true)"
+        [ "${remediation_final}" = "true" ] || remediation_final="false"
         echo "::error::Refusing to commit: issue #${ISSUE_NUMBER:-} is an auto-heal remediation and all ${remediation_count} staged path(s) are docs, tests, fragments or DB contracts. A remediation must change code."
         printf '%s\n' "${remediation_staged}" | sed '/^$/d;s/^/  - /'
-        echo "IMPLEMENT_REMEDIATION_NO_CODE_GUARD outcome=block reason=no_code_change issue=${ISSUE_NUMBER:-} count=${remediation_count}"
+        echo "IMPLEMENT_REMEDIATION_NO_CODE_GUARD outcome=block reason=no_code_change issue=${ISSUE_NUMBER:-} count=${remediation_count} final_attempt=${remediation_final}"
         {
-          echo "scope_violation_blocked=remediation-no-code"
+          if [ "${remediation_final}" = "true" ]; then
+            echo "scope_violation_blocked=remediation-no-cause-in-code"
+          else
+            echo "scope_violation_blocked=remediation-no-code"
+          fi
           echo "scope_violation_count=${remediation_count}"
           echo 'scope_violation_files<<__SVF_EOF__'
           printf '%s\n' "${remediation_staged}" | sed '/^$/d'
