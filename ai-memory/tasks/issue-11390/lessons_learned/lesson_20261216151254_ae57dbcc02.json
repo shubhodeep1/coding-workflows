@@ -1,0 +1,21 @@
+{
+  "discovered_at": "2026-12-16T15:12:54Z",
+  "issue_number": 11390,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 003 as out-of-scope; anchor=README.md:1; cited_path=copilot-pull-request-reviewer check-run (Actions run 49818393606, no repository file); files_touched=.github/workflows/orchestrate_poll.yml, .github/workflows/plan.yml, README.md, agents.d/11390-wip-cap-priority-exempt.md, changelog.d/11390-wip-cap-priority-exempt.md, scripts/orchestrate_poll_process.sh, scripts/plan_base_ci_gate.sh, tests/test_plan_base_ci_gate.py.",
+  "phase": "review_autofix",
+  "pr_number": 11402,
+  "record_id": "lesson_20261216151254_ae57dbcc02",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "copilot-pull-request-reviewer check-run (Actions run 49818393606, no repository file)",
+    "README.md",
+    ".github/workflows/orchestrate_poll.yml",
+    ".github/workflows/plan.yml",
+    "agents.d/11390-wip-cap-priority-exempt.md",
+    "changelog.d/11390-wip-cap-priority-exempt.md",
+    "scripts/orchestrate_poll_process.sh",
+    "scripts/plan_base_ci_gate.sh",
+    "tests/test_plan_base_ci_gate.py"
+  ]
+}
