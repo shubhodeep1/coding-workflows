@@ -171,7 +171,9 @@ main()
 		| awk '$2 ~ /^runner-bake-/' | sort -k3 -r | tail -n +"$((KEEP_SNAPSHOTS + 1))" \
 		| while read -r id name _; do
 			[ "${id}" = "${snapshot}" ] && continue
-			doctl compute snapshot delete "${id}" --force > /dev/null && log "outcome=pruned snapshot=${name}"
+			# Best effort: the scaler already runs the new image, so a failed prune must not fail the run.
+			doctl compute snapshot delete "${id}" --force > /dev/null && log "outcome=pruned snapshot=${name}" \
+				|| log "outcome=prune_failed snapshot=${name}"
 		done
 }
 
