@@ -45,6 +45,10 @@ services:
       - key: RUNNER_SCALER_MAX_DROPLETS
         scope: RUN_TIME
         value: "60"
+      # Droplets post boot-failure reports to <this>/boot-report.
+      - key: RUNNER_SCALER_PUBLIC_URL
+        scope: RUN_TIME
+        value: ${APP_URL}
       - key: RUNNER_SCALER_DO_TOKEN
         scope: RUN_TIME
         type: SECRET

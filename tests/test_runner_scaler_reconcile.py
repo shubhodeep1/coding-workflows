@@ -11,7 +11,18 @@ import pytest
 
 from runner_scaler_fakes import JIT, OTHER_REPO, REPO, VPC, Harness, job_event
 from runner_scaler.api import ApiError
-from runner_scaler.reconcile import JIT_PLACEHOLDER, MIN_HEALTH_WINDOW_SECONDS, PENDING_RERUN_MAX_SECONDS, PENDING_RERUN_RETRY_SECONDS, Scaler, render_user_data, validate_user_data_template
+from runner_scaler.reconcile import (
+	BOOT_REPORT_TOKEN_PLACEHOLDER,
+	BOOT_REPORT_URL_PLACEHOLDER,
+	JIT_PLACEHOLDER,
+	MIN_HEALTH_WINDOW_SECONDS,
+	PENDING_RERUN_MAX_SECONDS,
+	PENDING_RERUN_RETRY_SECONDS,
+	Scaler,
+	boot_report_token,
+	render_user_data,
+	validate_user_data_template,
+)
 
 
 def test_one_droplet_per_queued_job_with_name_tags_and_user_data() -> None:
@@ -28,6 +39,9 @@ def test_one_droplet_per_queued_job_with_name_tags_and_user_data() -> None:
 	assert create[6] == VPC  # the dedicated runner VPC, never the default one
 	user_data = h.do.user_data["do-runner-digital-pa-00000001"]
 	assert JIT in user_data and JIT_PLACEHOLDER not in user_data
+	# No public URL configured: boot reports are off and both placeholders are emptied.
+	assert BOOT_REPORT_URL_PLACEHOLDER not in user_data and BOOT_REPORT_TOKEN_PLACEHOLDER not in user_data
+	assert 'BOOT_REPORT_URL=""' in user_data and 'BOOT_REPORT_TOKEN=""' in user_data
 	assert [call for call in h.github.calls if call[0] == "jit"][0] == ("jit", REPO, "do-runner-digital-pa-00000001", "do-runner")
 
 
@@ -276,6 +290,12 @@ def test_user_data_rendering_rejects_bad_input() -> None:
 		validate_user_data_template("#!/bin/sh\necho no placeholder\n")
 	with pytest.raises(ValueError):
 		validate_user_data_template("#!/bin/sh\n__RUNNER_JIT_CONFIG__ __RUNNER_JIT_CONFIG__\n")
+	with pytest.raises(ValueError):
+		validate_user_data_template("#!/bin/sh\n__RUNNER_JIT_CONFIG__\n")  # no boot report placeholders
+	with pytest.raises(ValueError):
+		render_user_data(template, JIT, report_url="http://example.com/boot-report", report_token="a" * 64)
+	with pytest.raises(ValueError):
+		render_user_data(template, JIT, report_url="https://example.com/boot-report", report_token="not-hex")
 
 
 # --- regressions from the code review ---------------------------------------
@@ -300,7 +320,7 @@ def test_never_connected_droplet_times_out_as_a_boot_failure() -> None:
 	h.scaler.reconcile()
 	h.clock.advance(h.config.register_timeout_seconds + 1)
 	h.scaler.reconcile()
-	assert h.outcomes("boot")[0] == {"result": "failed", "reason": "register_timeout", "droplet": "do-runner-digital-pa-00000001"}
+	assert h.outcomes("boot")[0] == {"result": "failed", "reason": "register_timeout", "droplet": "do-runner-digital-pa-00000001", "reported": "none"}
 
 
 def test_powered_off_with_runner_gone_is_no_boot_failure() -> None:
@@ -464,3 +484,73 @@ def test_waiting_job_is_not_demand_until_it_is_queued_again() -> None:
 	h.queue(1)  # the environment protection rule cleared
 	h.scaler.reconcile()
 	assert len(h.do.droplets) == 1
+
+
+# --- boot reports (why a droplet powered off) --------------------------------
+
+PUBLIC_URL = "https://runner-scaler.example.app"
+
+
+def _failed_boot_with_report(h: Harness, report: dict | None) -> str:
+	h.queue(1)
+	h.scaler.reconcile()
+	name = h.do.names()[0]
+	if report is not None:
+		assert h.scaler.handle_boot_report(name, boot_report_token("s", name), report) == (202, "recorded")
+	h.do.by_name(name)["status"] = "off"
+	h.scaler.reconcile()
+	return name
+
+
+def test_user_data_carries_the_report_url_and_a_per_droplet_token() -> None:
+	h = Harness(public_url=PUBLIC_URL)
+	h.queue(1)
+	h.scaler.reconcile()
+	name = h.do.names()[0]
+	user_data = h.do.user_data[name]
+	assert f'BOOT_REPORT_URL="{PUBLIC_URL}/boot-report"' in user_data
+	assert f'BOOT_REPORT_TOKEN="{boot_report_token("s", name)}"' in user_data
+	assert "s" != boot_report_token("s", name) and boot_report_token("s", name) != boot_report_token("s", name + "x")
+
+
+def test_boot_report_explains_the_boot_failure_and_the_breaker_alert() -> None:
+	h = Harness(public_url=PUBLIC_URL, breaker_consecutive=1)
+	name = _failed_boot_with_report(h, {"result": "runner_exited", "reason": "runner_exit_1", "exit_code": 1, "diag": "line one\nAn error occurred: runner version is too old"})
+	report = h.outcomes("boot_report")[0]
+	assert report["droplet"] == name and report["result"] == "runner_exited" and report["exit_code"] == 1
+	boot = h.outcomes("boot")[0]
+	assert boot == {"result": "failed", "reason": "boot_failed", "droplet": name, "reported": "runner_exited:runner_exit_1", "exit_code": 1}
+	alert = dict(h.alerter.alerts)["breaker_open"]
+	assert "runner_exited runner_exit_1 exit_code=1" in alert and "runner version is too old" in alert
+	assert name not in h.scaler.boot_reports  # consumed by the verdict
+
+
+def test_boot_failure_without_a_report_says_so() -> None:
+	h = Harness(public_url=PUBLIC_URL, breaker_consecutive=1)
+	_failed_boot_with_report(h, None)
+	assert h.outcomes("boot")[0]["reported"] == "none"
+	assert "no boot report" in dict(h.alerter.alerts)["breaker_open"]
+
+
+def test_boot_report_rejects_a_wrong_token_or_droplet_and_bad_payloads() -> None:
+	h = Harness(public_url=PUBLIC_URL)
+	name = "do-runner-digital-pa-00000001"
+	good = {"result": "boot_failed", "reason": "apt_install_failed", "diag": "E: unable to fetch"}
+	assert h.scaler.handle_boot_report(name, boot_report_token("other", name), good)[0] == 401
+	assert h.scaler.handle_boot_report(name, boot_report_token("s", "do-runner-digital-pa-00000002"), good)[0] == 401
+	assert h.scaler.handle_boot_report("someone-else", boot_report_token("s", "someone-else"), good)[0] == 401
+	assert h.scaler.handle_boot_report("DO-RUNNER-X", boot_report_token("s", "DO-RUNNER-X"), good)[0] == 401
+	assert h.scaler.handle_boot_report(name, boot_report_token("s", name), {"result": "rm -rf"})[0] == 400
+	assert h.scaler.handle_boot_report(name, boot_report_token("s", name), ["not", "a", "dict"])[0] == 400
+	assert h.scaler.handle_boot_report(name, boot_report_token("s", name), {**good, "reason": "x; rm -rf /", "exit_code": True}) == (202, "recorded")
+	assert h.scaler.boot_reports[name]["reason"] == "unknown" and h.scaler.boot_reports[name]["exit_code"] is None
+	assert {fields["reason"] for fields in h.outcomes("boot_report_rejected")} == {"bad_token", "bad_droplet"}
+	assert Harness(public_url=PUBLIC_URL, webhook_secret="").scaler.handle_boot_report(name, boot_report_token("", name), good)[0] == 401
+
+
+def test_boot_reports_are_bounded() -> None:
+	h = Harness(public_url=PUBLIC_URL)
+	for index in range(250):
+		name = f"do-runner-digital-pa-{index:08x}"
+		h.scaler.handle_boot_report(name, boot_report_token("s", name), {"result": "runner_exited", "reason": "runner_exit_0", "exit_code": 0})
+	assert len(h.scaler.boot_reports) == 200

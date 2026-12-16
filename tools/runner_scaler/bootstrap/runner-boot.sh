@@ -12,6 +12,11 @@
 #      console and powers the droplet off WITHOUT registering a runner, so no
 #      job ever runs on a broken machine and the scaler counts a boot failure;
 #   3. runs exactly one job as the unprivileged `runner` user and powers off.
+# Before it powers off (step 2 failing, or the runner process exiting in step 3)
+# it posts the reason, the exit code and the tail of the relevant log to the
+# scaler's POST /boot-report, so a boot failure is explained even though the
+# scaler destroys the droplet. The report URL and its per-droplet token are
+# filled in by the scaler; when either is empty, no report is sent.
 #
 # The droplet holds no DigitalOcean or GitHub App credential: the JIT config
 # registers one runner for one job and expires. The scaler destroys the
@@ -26,8 +31,8 @@
 
 set -euo pipefail
 
-RUNNER_VERSION="2.338.2"
-RUNNER_SHA256="baebf204307bac6193480852732f0aba2ae97b6c5597c244f4d5558390147c40"
+RUNNER_VERSION="2.339.0"
+RUNNER_SHA256="f0838d46be1acab720e7d01fdb60ff7b3b5b6c763c3de9d045aadfcbbb4a1599"
 RUNNER_USER="runner"
 RUNNER_HOME="/home/${RUNNER_USER}"
 RUNNER_DIR="${RUNNER_HOME}/actions-runner"
@@ -39,17 +44,44 @@ APT_PACKAGES=(
 )
 SELF_CHECK_COMMANDS=(docker gh git jq shellcheck rg gawk node npm python3 curl make unzip zip)
 JIT_CONFIG="__RUNNER_JIT_CONFIG__"
+BOOT_REPORT_URL="__BOOT_REPORT_URL__"
+BOOT_REPORT_TOKEN="__BOOT_REPORT_TOKEN__"
+RUN_LOG="/var/log/runner-run.log"
 
 console()
 {
-	# The serial console is what the DigitalOcean control panel shows for a
-	# droplet that never registered; cloud-init's own log is on the disk.
-	printf 'RUNNER_BOOT %s\n' "$*" | tee -a /dev/console >&2 || true
+	# /dev/console is the serial port on DigitalOcean droplets; the Recovery
+	# Console in the control panel shows tty1, so write to both.
+	printf 'RUNNER_BOOT %s\n' "$*" | tee -a /dev/console /dev/tty1 >&2 || true
+}
+
+boot_report()
+{
+	# boot_report <result> <reason> <exit_code> <log file>: best effort, never fails the script.
+	local result="$1" reason="$2" exit_code="$3" log_file="$4"
+	[ -n "${BOOT_REPORT_URL}" ] && [ -n "${BOOT_REPORT_TOKEN}" ] || return 0
+	command -v python3 > /dev/null 2>&1 || return 0
+	python3 - "${result}" "${reason}" "${exit_code}" "${log_file}" << 'PY' | curl -fsS --max-time 10 --retry 2 --proto '=https' -o /dev/null \
+		-H "Content-Type: application/json" -H "X-Boot-Droplet: $(hostname)" -H "X-Boot-Token: ${BOOT_REPORT_TOKEN}" \
+		--data-binary @- "${BOOT_REPORT_URL}" > /dev/null 2>&1 || console "outcome=boot_report_failed"
+import json, sys
+result, reason, exit_code, log_file = sys.argv[1:5]
+try:
+	with open(log_file, "rb") as handle:
+		handle.seek(0, 2)
+		handle.seek(max(0, handle.tell() - 4000))
+		diag = handle.read().decode("utf-8", "replace")
+except OSError:
+	diag = ""
+print(json.dumps({"result": result, "reason": reason, "exit_code": int(exit_code) if exit_code.lstrip("-").isdigit() else None, "diag": diag}))
+PY
+	return 0
 }
 
 fail_boot()
 {
 	console "outcome=boot_failed reason=$1"
+	boot_report boot_failed "$1" "" /var/log/cloud-init-output.log
 	sync || true
 	shutdown -h now || poweroff -f
 	exit 1
@@ -142,10 +174,15 @@ main()
 	console "outcome=self_check_passed"
 	# One job, then exit: a JIT runner is ephemeral by construction.
 	set +e
-	sudo -u "${RUNNER_USER}" -H bash -c 'cd "$1" && exec ./run.sh --jitconfig "$2"' runner-boot "${RUNNER_DIR}" "${JIT_CONFIG}"
+	sudo -u "${RUNNER_USER}" -H bash -c 'cd "$1" && exec ./run.sh --jitconfig "$2"' runner-boot "${RUNNER_DIR}" "${JIT_CONFIG}" > "${RUN_LOG}" 2>&1
 	local rc=$?
 	set -e
 	console "outcome=runner_exited exit_code=${rc}"
+	# The runner's own diagnostic log says why it stopped; fall back to its stdout.
+	local diag_log
+	diag_log="$(ls -t "${RUNNER_DIR}"/_diag/Runner_*.log 2> /dev/null | head -n 1 || true)"
+	{ tail -n 40 "${RUN_LOG}" 2> /dev/null; [ -n "${diag_log}" ] && tail -n 60 "${diag_log}"; } > /tmp/runner-exit-diag.log 2>&1 || true
+	boot_report runner_exited "runner_exit_${rc}" "${rc}" /tmp/runner-exit-diag.log
 	sync || true
 	shutdown -h now || poweroff -f
 }
