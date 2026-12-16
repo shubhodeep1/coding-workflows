@@ -179,7 +179,12 @@ main()
 		| while read -r id name _; do
 			[ "${id}" = "${snapshot}" ] && continue
 			[ "${id}" = "${current_image}" ] && continue
-			doctl compute snapshot delete "${id}" --force > /dev/null && log "outcome=pruned snapshot=${name}"
+			# Log each failed delete here: the outer || sees only the loop's last status.
+			if doctl compute snapshot delete "${id}" --force > /dev/null; then
+				log "outcome=pruned snapshot=${name}"
+			else
+				log "outcome=prune_failed snapshot=${name}"
+			fi
 		done \
 		|| log "outcome=prune_failed (deploy of ${snapshot} already succeeded)"
 }
