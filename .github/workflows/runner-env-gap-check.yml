@@ -25,12 +25,14 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # Own job (§26): 0 -> 24 jobs a day. The only other hourly job on this cron,
-  # workflow-failure-heal-intake.yml's intake (up to 168 minutes, writes
-  # issues), would delay this scan behind its own work and couple the two
-  # failures; runner-scaler-health-probe.yml runs every 10 minutes with a
-  # 5-minute timeout and holds no GH_PAT, so folding the scan there would hand
-  # it GH_PAT and outgrow its timeout.
+  # Own job (§26): 0 -> 24 jobs a day. The other jobs on this cron are in
+  # workflow-failure-heal-intake.yml: recovery-candidates (5-minute timeout,
+  # the needs: gate of the up-to-190-minute recovery-scan) and heal-verify
+  # (10-minute timeout, off by default); this scan (up to 30 minutes) would
+  # outgrow either timeout and delay recovery-scan behind it, or run only when
+  # heal verification is on. runner-scaler-health-probe.yml runs every 10
+  # minutes with a 5-minute timeout and holds no GH_PAT, so folding the scan
+  # there would hand it GH_PAT and outgrow its timeout.
   env-gap-check:
     if: github.repository == 'shubhodeep1/coding-workflows'
     runs-on: ubuntu-26.04
@@ -77,7 +79,9 @@ jobs:
           fi
 
       - name: Telegram alert
-        if: always() && (steps.scan.outputs.rc == '2' || failure())
+        # cancelled(): a scan killed by timeout-minutes never writes rc and is
+        # cancelled, not failed; it must still alert.
+        if: always() && (steps.scan.outputs.rc == '2' || failure() || cancelled())
         env:
           TG_BOT_SECRET: ${{ secrets.TG_BOT_SECRET }}
           TG_ADMIN_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID }}

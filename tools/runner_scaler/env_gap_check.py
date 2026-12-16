@@ -158,11 +158,22 @@ def recent_droplet_jobs(client: Client, repo: str, since: datetime, max_jobs: in
 	return jobs[:max_jobs]
 
 
-def hosted_baseline(client: Client, repo: str, workflow_id: int, job_name: str) -> dict | None:
-	"""The newest completed GitHub-hosted job with this name in this workflow."""
-	runs = client.get_json(f"/repos/{repo}/actions/workflows/{workflow_id}/runs?per_page=50&status=completed").get("workflow_runs", [])
-	for run in runs:
-		for job in client.get_json(f"/repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100").get("jobs", []):
+def hosted_baseline(client: Client, repo: str, workflow_id: int, job_name: str, cache: dict | None = None) -> dict | None:
+	"""The newest completed GitHub-hosted job with this name in this workflow.
+
+	`cache` (one per check() call) keeps the workflow's runs listing and each
+	run's jobs, so several marked jobs of one workflow share those reads
+	instead of re-reading up to 1 + 50 documents each.
+	"""
+	cache = {} if cache is None else cache
+	runs_key = ("runs", repo, workflow_id)
+	if runs_key not in cache:
+		cache[runs_key] = client.get_json(f"/repos/{repo}/actions/workflows/{workflow_id}/runs?per_page=50&status=completed").get("workflow_runs", [])
+	for run in cache[runs_key]:
+		jobs_key = ("jobs", repo, run["id"])
+		if jobs_key not in cache:
+			cache[jobs_key] = client.get_json(f"/repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100").get("jobs", [])
+		for job in cache[jobs_key]:
 			if job["name"] == job_name and not is_droplet(job) and job.get("conclusion") in ("success", "failure") and job.get("runner_name"):
 				return job
 	return None
@@ -172,12 +183,17 @@ def check(client: Client, repos: list[str], since: datetime, max_jobs: int) -> d
 	gaps: list[dict] = []
 	shared: list[dict] = []
 	errors: list[str] = []
+	# Repositories whose job listing failed: their jobs were never looked at,
+	# so a run with any of these has incomplete coverage and is not clean.
+	repos_failed: list[str] = []
+	baseline_cache: dict = {}
 	scanned = 0
 	for repo in repos:
 		try:
 			jobs = recent_droplet_jobs(client, repo, since, max_jobs)
 		except (urllib.error.URLError, OSError, ValueError) as error:
 			errors.append(f"{repo}: list failed: {error}")
+			repos_failed.append(repo)
 			continue
 		for job in jobs:
 			try:
@@ -194,7 +210,7 @@ def check(client: Client, repos: list[str], since: datetime, max_jobs: int) -> d
 			if not found:
 				continue
 			try:
-				baseline_job = hosted_baseline(client, repo, job["_workflow_id"], job["name"])
+				baseline_job = hosted_baseline(client, repo, job["_workflow_id"], job["name"], baseline_cache)
 				baseline = markers_in(client.job_log(repo, baseline_job["id"])) if baseline_job else None
 			except (urllib.error.URLError, OSError) as error:
 				errors.append(f"{repo} job {job['id']}: baseline failed: {error}")
@@ -220,6 +236,7 @@ def check(client: Client, repos: list[str], since: datetime, max_jobs: int) -> d
 		"gaps": gaps,
 		"shared": shared,
 		"errors": errors,
+		"repos_failed": repos_failed,
 	}
 
 
@@ -257,7 +274,9 @@ def main(argv: list[str] | None = None) -> int:
 			json.dump(summary, handle, indent=2)
 	for gap in summary["gaps"]:
 		print(f"ENV_GAP_CHECK gap repo={gap['repo']} job={gap['job']!r} marker={gap['marker']} droplet_job={gap['droplet_job']} hosted_job={gap['hosted_job']}")
-	failed = bool(summary["errors"]) and not summary["jobs_scanned"]
+	# A repository whose listing failed was not scanned at all; that is a
+	# failed check even when other repositories scanned clean.
+	failed = bool(summary["repos_failed"]) or (bool(summary["errors"]) and not summary["jobs_scanned"])
 	outcome = "gaps" if summary["gaps"] else ("error" if failed else "clean")
 	print(
 		f"ENV_GAP_CHECK outcome={outcome} gaps={len(summary['gaps'])} "
