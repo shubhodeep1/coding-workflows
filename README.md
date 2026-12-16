@@ -622,7 +622,7 @@ To lift the hold, edit `Status:` (to `IN_PROGRESS`, or `BLOCKED`) and remove
 | `MAX_IMPL_NOOP_REISSUES` | No | `2` | orchestrate_poll | Maximum automatic re-issues for an `ai:implementation-failed` issue before the poller closes it as likely already implemented and defers final verification to the wave-completion judge. Must be a positive integer; invalid values fallback to `2`. A belt-and-braces `count_noop_ancestors` walk of the `Re-issued from #N` chain (same cap) runs in parallel with the state-based counter in all three poller re-issue paths (`execute_stall_recovery_action close_and_reissue`, `run_standalone_stall_recovery close_and_reissue`, and the `no-op-implementation` branch of the `ai:implementation-failed` sweep); either signal trips closure. This catches the failure mode where the state-based counter is stale — e.g. the tracking-issue state comment was truncated or the wave iterator never refreshed `get_impl_noop_count` — which caused tracking issue #1292 to spawn 30+ duplicate sub-issues in ~5 hours. API cost: up to `2 * MAX_IMPL_NOOP_REISSUES` calls per invocation, fail-open on any API error. |
 | `IMPL_NOOP_ANCESTRY_THRESHOLD` | No | `2` | implement | Ancestor-chain no-op cap enforced inside `.github/workflows/implement.yml`'s "Handle no-op implementation" step. When a commit produces zero changes, the step walks up `Re-issued from #N` markers up to this many hops and counts how many ancestors posted the `produced no repository changes` warning comment. At or above the threshold the issue is closed with `ai:closed` and the wave-completion judge is deferred to, rather than labeling `ai:implementation-failed` and letting the poller spawn another re-issue. Must be a positive integer; invalid values fall back to `2`. Complements — does not replace — the poller-side `MAX_IMPL_NOOP_REISSUES` cap. |
 | `MAX_POST_CODEX_REPAIR_ATTEMPTS` | No | `3` | implement | Maximum in-job post-Codex syntax-repair attempts after `Validate syntax of changed files` fails. Must be a non-negative integer (`0` disables in-job repair); invalid values fallback to `3`. |
-| `PREPUSH_TEST_GATE_MODE` | No | `repair` | implement | Pre-push affected-test gate (issue #8190). `off` skips the gate, `report` records the result in the PR body only, `repair` (default) also gives failures this change caused one isolated editor repair turn. Unknown values act as `repair` and log `PREPUSH_TEST_GATE outcome=mode_invalid`. The gate never blocks the push. |
+| `PREPUSH_TEST_GATE_MODE` | No | `repair` | implement | Pre-push affected-test gate (issue #8190). `off` skips the gate, `report` records the result in the PR body only, `repair` (default) also gives failures this change caused one isolated editor repair turn. Unknown values act as `repair` and log `PREPUSH_TEST_GATE outcome=mode_invalid`. In the review loop, a repair turn that puts every code path the review editor changed back to HEAD is undone and the gate reports `fail` (`reason=repair_reverted_review_edit`), so the review edit is still committed; before each repair turn the first failing run's test IDs and up to 40 lines of its output are logged (`PREPUSH_TEST_GATE_INITIAL_FAIL_DETAIL`). The gate never blocks the push. |
 | `PREPUSH_TEST_GATE_TIMEOUT_MINUTES` | No | `15` | implement | Time budget of each pre-push gate run in its container (1-360; invalid values fall back to `15`). The implement step clamps values above `53` to `53`, so one run fits its 60-minute step. |
 | `PREPUSH_TEST_GATE_LARGE_FILE_TESTS` | No | `50` | implement | A Python test file with more tests than this runs only the tests that mention a changed function or file. |
 | `PREPUSH_TEST_GATE_SHARDS` | No | `4` | implement | Parallel test shards inside the pre-push gate container (1-64; invalid values fall back to `4`). |
@@ -5157,6 +5157,23 @@ and resolver chains, a failed project) now goes to the unblock judge
   checks the full paginated comment history for one rotating candidate per tick
   before dispatching; a failed or partial history read defers that candidate
   to another tick. This adds one conditional paginated REST read to the scan.
+  An item waiting on an unblock fix-up does not wait out
+  `UNBLOCK_JUDGE_RETRY_HOURS` once the fix-up is closed (issue #10984). When
+  the item's newest trusted marker is an open fix-up wait
+  (`<!-- ai:unblock-wait:v1 item=<n> fixup=<m> -->`, without ` done`) and
+  fix-up `<m>` closed after that marker, the retry gate does not hold it, and
+  it goes ahead of the oldest-first queue (its dispatch line carries
+  `fixup_closed=<m>`). The bypass covers one judge run per closed fix-up: once
+  a judge run started after the fix-up closed, the retry gate applies again.
+  The other gates (minimum blocked time, a running or
+  recent judge run, one dispatch per tick) still apply. The fix-up states come
+  from one more batched GraphQL query (25 fix-ups per page), made only when a
+  candidate carries such a marker and rebuilt after a full-history read; a
+  failed read logs `outcome=fixup_states_unavailable reason=<token>` and keeps
+  the retry gate. An invalid switch value turns the bypass off and logs
+  `UNBLOCK_SCAN warning=invalid_flag`. `UNBLOCK_JUDGE_FIXUP_CLOSED_BYPASS_ENABLED` (default `true`;
+  `false` restores the plain retry gate) is read from the poll job's
+  environment; it is not yet forwarded from a repository variable.
 - **Judge.** `unblock_judge_dispatch.yml` (from `workflow-templates/` in a
   consumer) calls `.github/workflows/unblock_judge.yml`, which runs
   `scripts/unblock_judge.sh` with the UNBLOCK_JUDGE role

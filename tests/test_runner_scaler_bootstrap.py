@@ -234,4 +234,3 @@ def test_ssh_keys_parse_ids_and_fingerprints_and_skip_bad_entries() -> None:
 	assert config.ssh_keys == ("123", "3b:16:bf:e4:8b:00:8b:b8:59:8c:a9:d3:f0:19:45:fa")
 	assert any(k.get("key") == "RUNNER_SCALER_SSH_KEYS" for _, k in logged)
 	assert from_env({}).ssh_keys == ()
-
