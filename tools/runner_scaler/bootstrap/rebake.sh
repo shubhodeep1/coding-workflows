@@ -57,6 +57,9 @@ cleanup()
 	for id in "${CREATED_DROPLETS[@]+"${CREATED_DROPLETS[@]}"}"; do
 		doctl compute droplet delete "${id}" --force > /dev/null 2>&1 || log "outcome=cleanup_failed droplet=${id}"
 	done
+	# A droplet whose `create --wait` failed after creating it was never recorded
+	# above; runner-bake is used only by this script, and runs are serialised.
+	doctl compute droplet delete --tag-name runner-bake --force > /dev/null 2>&1 || log "outcome=cleanup_failed tag=runner-bake"
 	rm -rf "${WORK}"
 }
 trap cleanup EXIT

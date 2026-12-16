@@ -12,11 +12,13 @@ droplet-only gap; one present on both is ordinary job noise.
 Usage: python3 env_gap_check.py --repos o/a,o/b [--since-minutes 70]
        [--max-jobs-per-repo 8] [--output summary.json]
 Needs GH_TOKEN (or GITHUB_TOKEN) with actions:read on the repositories.
-Exit codes: 0 no droplet-only gap, 2 at least one, 1 the check itself failed.
+Exit codes: 0 no droplet-only gap, 2 at least one, 1 the check itself failed
+(including any repository whose job listing failed).
 """
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import os
 import re
@@ -172,12 +174,15 @@ def check(client: Client, repos: list[str], since: datetime, max_jobs: int) -> d
 	gaps: list[dict] = []
 	shared: list[dict] = []
 	errors: list[str] = []
+	# Repositories whose job listing failed: not scanned at all this run.
+	repos_failed: list[str] = []
 	scanned = 0
 	for repo in repos:
 		try:
 			jobs = recent_droplet_jobs(client, repo, since, max_jobs)
 		except (urllib.error.URLError, OSError, ValueError, KeyError) as error:
 			errors.append(f"{repo}: list failed: {error}")
+			repos_failed.append(repo)
 			continue
 		for job in jobs:
 			try:
@@ -187,7 +192,7 @@ def check(client: Client, repos: list[str], since: datetime, max_jobs: int) -> d
 					continue
 				errors.append(f"{repo} job {job['id']}: log failed: {error}")
 				continue
-			except (urllib.error.URLError, OSError) as error:
+			except (urllib.error.URLError, OSError, http.client.HTTPException) as error:
 				errors.append(f"{repo} job {job['id']}: log failed: {error}")
 				continue
 			scanned += 1
@@ -196,7 +201,7 @@ def check(client: Client, repos: list[str], since: datetime, max_jobs: int) -> d
 			try:
 				baseline_job = hosted_baseline(client, repo, job["_workflow_id"], job["name"])
 				baseline = markers_in(client.job_log(repo, baseline_job["id"])) if baseline_job else None
-			except (urllib.error.URLError, OSError, ValueError, KeyError) as error:
+			except (urllib.error.URLError, OSError, ValueError, KeyError, http.client.HTTPException) as error:
 				errors.append(f"{repo} job {job['id']}: baseline failed: {error}")
 				baseline_job, baseline = None, None
 			for name, line in sorted(found.items()):
@@ -220,6 +225,7 @@ def check(client: Client, repos: list[str], since: datetime, max_jobs: int) -> d
 		"gaps": gaps,
 		"shared": shared,
 		"errors": errors,
+		"repos_failed": repos_failed,
 	}
 
 
@@ -257,7 +263,8 @@ def main(argv: list[str] | None = None) -> int:
 			json.dump(summary, handle, indent=2)
 	for gap in summary["gaps"]:
 		print(f"ENV_GAP_CHECK gap repo={gap['repo']} job={gap['job']!r} marker={gap['marker']} droplet_job={gap['droplet_job']} hosted_job={gap['hosted_job']}")
-	failed = bool(summary["errors"]) and not summary["jobs_scanned"]
+	# A repository that could not be listed is a coverage loss, not a clean scan.
+	failed = bool(summary["repos_failed"]) or (bool(summary["errors"]) and not summary["jobs_scanned"])
 	outcome = "gaps" if summary["gaps"] else ("error" if failed else "clean")
 	print(
 		f"ENV_GAP_CHECK outcome={outcome} gaps={len(summary['gaps'])} "
@@ -265,6 +272,8 @@ def main(argv: list[str] | None = None) -> int:
 	)
 	for error in summary["errors"]:
 		print(f"ENV_GAP_CHECK error {error}", file=sys.stderr)
+	if summary["errors"] and not failed:
+		print(f"::warning::ENV_GAP_CHECK partial errors={len(summary['errors'])}")
 	if summary["gaps"] and args.telegram_output:
 		with open(args.telegram_output, "w", encoding="utf-8") as handle:
 			handle.write(telegram_text(summary))
