@@ -78,7 +78,8 @@ jobs:
           fi
 
       - name: Telegram alert
-        if: always() && (steps.scan.outputs.rc == '2' || failure())
+        # A scan stopped at timeout-minutes is cancelled, not failed, and never writes rc.
+        if: always() && (steps.scan.outputs.rc == '2' || failure() || cancelled())
         env:
           TG_BOT_SECRET: ${{ secrets.TG_BOT_SECRET }}
           TG_ADMIN_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID }}

@@ -98,4 +98,4 @@ jobs:
           set -euo pipefail
           # shellcheck source=scripts/tg_helpers.sh
           source scripts/tg_helpers.sh
-          tg_send_msg "Runner image rebake failed; the scaler stays on its current image. ${RUN_URL}" "ERROR" >/dev/null || true
+          tg_send_msg "Runner image rebake failed or was cancelled; check the run log for an outcome=deployed line to see whether RUNNER_SCALER_IMAGE changed. ${RUN_URL}" "ERROR" >/dev/null || true
