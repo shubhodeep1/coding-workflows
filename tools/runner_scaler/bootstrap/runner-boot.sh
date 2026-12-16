@@ -149,6 +149,11 @@ create_runner_user()
 	usermod -aG docker "${RUNNER_USER}" || return 1
 	printf '%s ALL=(ALL) NOPASSWD:ALL\n' "${RUNNER_USER}" > "/etc/sudoers.d/90-${RUNNER_USER}" || return 1
 	chmod 0440 "/etc/sudoers.d/90-${RUNNER_USER}" || return 1
+	# Jobs run `npm install -g` (the Codex CLI) without sudo, as GitHub-hosted
+	# runners allow; npm's global prefix here is /usr/local (2026-12-16: EACCES
+	# on /usr/local/lib/node_modules failed every model job).
+	mkdir -p /usr/local/lib/node_modules /usr/local/bin /usr/local/share/man || return 1
+	chown -R "${RUNNER_USER}:${RUNNER_USER}" /usr/local/lib/node_modules /usr/local/bin /usr/local/share/man || return 1
 }
 
 wait_for_docker()
@@ -177,6 +182,7 @@ self_check()
 	done
 	# Allow for needrestart restarting dockerd after the dependency install.
 	wait_for_docker || fail_boot docker_unreachable
+	runuser -u "${RUNNER_USER}" -- test -w /usr/local/lib/node_modules || fail_boot npm_global_not_writable
 	runuser -u "${RUNNER_USER}" -- python3 -m venv /tmp/runner-boot-venv || fail_boot python_venv_failed
 	rm -rf /tmp/runner-boot-venv
 	gh --version > /dev/null || fail_boot gh_failed
