@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tools/runner_scaler/bootstrap/rebake.sh:133-183 | severity=high | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The `image_changed` guard only protects a rollback made during a running bake, so a rollback made at any other time is undone by the next daily rebake. The rollback target fails the freshness gate, a fresh snapshot is baked, `now_image == current_image`, and the run redeploys over the operator's rollback with exit 0 and no alert.\n  WHY: The README.md:5967 rollback lasts under 24 hours, and the same failing image can be redeployed silently. Reviewers rated this MAJOR; the ledger maps it to high. Suggested fix: hold with `outcome=held reason=rollback` when a newer `runner-bake-*` snapshot than `current_image` exists, unless `REBAKE_FORCE=true`, or document that a rollback must be paired with disabling the workflow.\n- tools/runner_scaler/bootstrap/rebake.sh:173-174 | severity=low | confidence=3\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The comment on the `image_changed` branch says the verified snapshot is kept \"for a later run\", but no later run reuses it.\n  WHY: This is a hardening suggestion (risk score 1) with no stated severity or confidence, so low/3 are placeholders. The freshness gate looks only at the app's current image, so the next run bakes a new snapshot and the skipped one waits to be pruned. Suggested fix: reword the comment and optionally add a `::notice::` with the snapshot id.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tools/runner_scaler/bootstrap/rebake.sh:133-145, 173-183 (and README.md line 5967) | severity=MAJOR | confidence=4\n  PROBLEM: The `image_changed` guard only protects a rollback made while a bake is in progress. A rollback made at any other time is judged stale by the freshness gate at line 139 and overwritten by the next daily run, because `now_image == current_image` at line 177.\n  WHY: Verify mode never runs `run.sh --jitconfig`, so the same broken content is rebaked and redeployed (lines 181-182) with `outcome=deployed` and exit 0. The `if: failure()` Telegram step sends no alert, and the rollback documented in the README lasts under 24 hours. Suggested fix: when a newer `runner-bake-*` snapshot than `current_image` exists, log `outcome=held reason=rollback` and return 0 unless `REBAKE_FORCE=true`, or document that a rollback must be paired with disabling the workflow.\n- HARDENING: tools/runner_scaler/bootstrap/rebake.sh:173-174\n  PROBLEM: The comment says the snapshot is kept \"for a later run\", but no later run reuses it, and the prune loop does not run on this path.\n  WHY: The suggested fix is to reword the comment to \"kept until a later deploy prunes it; deploy it by setting RUNNER_SCALER_IMAGE to its id\", and optionally add `echo \"::notice::verified snapshot ${snapshot} not deployed (image changed)\"`. Estimated change is 2-3 lines. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tools/runner_scaler/bootstrap/rebake.sh:133-143, 173-179 | severity=MAJOR | confidence=4\n  PROBLEM: The rollback guard only protects an image change made while a rebake is running. After an operator rolls back, the next daily run treats the rollback snapshot as stale. `now_image` then matches `current_image`, so the new snapshot is deployed.\n  WHY: The scheduled rebake overwrites the documented rollback on its next run, potentially returning the scaler to the image that prompted the rollback, without an alert.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tools/runner_scaler/bootstrap/rebake.sh:173-180 (interacting with 133-145 and 181-183) | severity=MAJOR | confidence=4\n  PROBLEM: The guard added in the last run protects an operator rollback only during the 30-40 minute bake/verify window. A rollback made after a run has deployed fails the freshness gate (older fingerprint, or age >= REBAKE_MAX_AGE_DAYS). A new snapshot is then baked, the `now_image != current_image` check at line 177 passes, and line 182 redeploys over the rollback. The comment at lines 173-174 says an operator rollback \"wins\", but the guard only covers one bake window.\n  WHY: The rollback documented at README.md:5967 is undone the next day at 04:23 UTC, the same failing image is redeployed with exit 0 and no alert, and the boot failures resume. Suggested fix: hold with `outcome=held reason=rollback` when a newer `runner-bake-*` snapshot than the one `current_image` names exists, or document that a rollback must be paired with disabling the workflow.\n- HARDENING: tools/runner_scaler/bootstrap/rebake.sh:173-174\n  PROBLEM: The comment says the snapshot is kept \"for a later run\", but no later run reuses it. The next run bakes a new snapshot, and its prune loop (lines 185-197) keeps only its own new snapshot and its `current_image`, deleting the skipped one.\n  WHY: The suggested fix is to reword the comment to \"kept until pruned; deploy it by hand by setting RUNNER_SCALER_IMAGE to it\", and optionally append the snapshot id to the `outcome=skipped` log line as a `::notice::`. Estimated change is 2 lines. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "5cf65887d90eff05db41a2e9a5c5ab222845ea284eb8c4ebba73564788ba6524",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11346,
+    "run_id": "49756681744",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49756681744",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261216092934_c4f3d75ca7",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11346,
+    "run_id": "49756681744"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-16T09:29:34Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
