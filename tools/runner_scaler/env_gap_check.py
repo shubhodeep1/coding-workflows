@@ -73,7 +73,9 @@ class Client:
 		# attempt it lands on (also after a rate-limit wait).
 		retried = False
 		for attempt in range(4):
-			self.calls += 1
+			# api_calls counts GitHub API requests only, not signed blob-storage log downloads.
+			if request.full_url.startswith(API):
+				self.calls += 1
 			time.sleep(0.25)
 			try:
 				return opener.open(request, timeout=timeout)
@@ -211,7 +213,7 @@ def check(client: Client, repos: list[str], since: datetime, max_jobs: int) -> d
 	for repo in repos:
 		try:
 			jobs = recent_droplet_jobs(client, repo, since, max_jobs)
-		except (urllib.error.URLError, OSError, ValueError) as error:
+		except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as error:
 			errors.append(f"{repo}: list failed: {error}")
 			repos_failed.append(repo)
 			continue
@@ -224,7 +226,7 @@ def check(client: Client, repos: list[str], since: datetime, max_jobs: int) -> d
 				errors.append(f"{repo} job {job['id']}: log failed: {error}")
 				logs_failed.append(f"{repo} job {job['id']}")
 				continue
-			except (urllib.error.URLError, OSError) as error:
+			except (urllib.error.URLError, OSError, http.client.HTTPException) as error:
 				errors.append(f"{repo} job {job['id']}: log failed: {error}")
 				logs_failed.append(f"{repo} job {job['id']}")
 				continue
@@ -234,7 +236,7 @@ def check(client: Client, repos: list[str], since: datetime, max_jobs: int) -> d
 			try:
 				baseline_job = hosted_baseline(client, repo, job["_workflow_id"], job["name"], baseline_cache)
 				baseline = markers_in(client.job_log(repo, baseline_job["id"])) if baseline_job else None
-			except (urllib.error.URLError, OSError) as error:
+			except (urllib.error.URLError, OSError, http.client.HTTPException) as error:
 				errors.append(f"{repo} job {job['id']}: baseline failed: {error}")
 				baseline_job, baseline = None, None
 			for name, line in sorted(found.items()):
