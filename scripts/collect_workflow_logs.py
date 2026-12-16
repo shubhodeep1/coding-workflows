@@ -1790,6 +1790,15 @@ def _sort_runs_by_created_desc(runs: list[dict[str, Any]]) -> list[dict[str, Any
     )
 
 
+def _failure_log_rank(run: dict[str, Any]) -> int:
+    # workflow-optimization-2026-12-14 R1: 0-second runs (usually hourly
+    # startup failures) mostly return a 404 log archive, so failures that
+    # actually ran take log slots first. Used as a stable secondary sort over
+    # the recency order, so no run is excluded and recency holds per class.
+    # A missing/unparsable duration counts as 0 (ranked last, still selectable).
+    return 1 if _to_int(run.get("duration_seconds"), 0) <= 0 else 0
+
+
 def _run_created_at(run: dict[str, Any]) -> datetime:
     return _parse_iso8601(run.get("created_at")) or datetime.min.replace(tzinfo=timezone.utc)
 
@@ -1833,12 +1842,15 @@ def select_notable_runs_for_logs(
     if not eligible:
         return []
 
-    failed_runs = _sort_runs_by_created_desc(
-        [
-            run
-            for run in eligible
-            if (run.get("conclusion") or "").lower() in DIAGNOSTIC_FAILURE_CONCLUSIONS
-        ]
+    failed_runs = sorted(
+        _sort_runs_by_created_desc(
+            [
+                run
+                for run in eligible
+                if (run.get("conclusion") or "").lower() in DIAGNOSTIC_FAILURE_CONCLUSIONS
+            ]
+        ),
+        key=_failure_log_rank,
     )
     retried_runs = _sort_runs_by_created_desc([run for run in eligible if _to_int(run.get("retries"), 0) > 0])
 
@@ -1940,12 +1952,15 @@ def select_runs_for_log_export_categories(
     if not eligible:
         return categories
 
-    error_runs = _sort_runs_by_created_desc(
-        [
-            run
-            for run in eligible
-            if (run.get("conclusion") or "").lower() in DIAGNOSTIC_FAILURE_CONCLUSIONS
-        ]
+    error_runs = sorted(
+        _sort_runs_by_created_desc(
+            [
+                run
+                for run in eligible
+                if (run.get("conclusion") or "").lower() in DIAGNOSTIC_FAILURE_CONCLUSIONS
+            ]
+        ),
+        key=_failure_log_rank,
     )
 
     runs_by_repository: dict[str, list[dict[str, Any]]] = {}
