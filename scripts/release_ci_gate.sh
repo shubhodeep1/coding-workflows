@@ -45,7 +45,7 @@
 # call returns check-runs, so these cannot be merged with an earlier read.
 # Only when the gate fails on a completed non-success conclusion
 # (reason=conclusion_*), it reads the same commit check-runs endpoint once
-# more, without check_name and with filter=latest, to name the CI jobs that
+# more, without check_name and with filter=all, to name the CI jobs that
 # failed in the ci.yml run that owns the failing check-run (issue #11405).
 # That read is fail-open and never changes the outcome: a read or parse
 # failure, or an owning check suite that cannot be found, logs
@@ -252,11 +252,14 @@ PY
 # check suite (one ci.yml run) that owns the failing check-run $1 is listed,
 # so a second ci.yml run for the same SHA cannot add its jobs. Observability
 # only: every error prints failed_jobs=unavailable and the gate's outcome
-# stays. The read is held to two attempts so it does not delay the fail line.
+# stays. The read makes a single attempt: gh_retry never sleeps after its
+# last attempt, so a rate limit or error cannot delay the fail line. With
+# filter=all the newest check-run per job name inside that suite decides, so
+# a newer same-named job in another suite cannot hide a failed one.
 _rcg_failed_jobs()
 {
-	if ! GH_RETRY_MAX_ATTEMPTS=2 gh_retry gh api --paginate --slurp \
-		"repos/${_rcg_repo}/commits/${_rcg_sha}/check-runs?filter=latest&per_page=100" \
+	if ! GH_RETRY_MAX_ATTEMPTS=1 gh_retry gh api --paginate --slurp \
+		"repos/${_rcg_repo}/commits/${_rcg_sha}/check-runs?filter=all&per_page=100" \
 		>"${RCG_TMP}/all_checks.json" 2>"${RCG_TMP}/all_checks.err"; then
 		printf 'failed_jobs=unavailable\n'
 		return 0
@@ -337,7 +340,8 @@ if len(owner_suites) != 1:
 	raise SystemExit(0)
 (owner_suite,) = owner_suites
 
-names = set()
+# Newest check-run (highest id) per job name in the owner suite, as in _rcg_poll.
+newest_by_job = {}
 for check in checks:
 	app = check.get("app")
 	suite = check.get("check_suite")
@@ -347,9 +351,18 @@ for check in checks:
 		continue
 	if check.get("head_sha") != sha or check.get("name") == name:
 		continue
+	job = check.get("name")
+	check_id = check.get("id")
+	if not isinstance(job, str) or not isinstance(check_id, int) or isinstance(check_id, bool):
+		continue
+	if job not in newest_by_job or check_id > newest_by_job[job]["id"]:
+		newest_by_job[job] = check
+
+names = set()
+for job, check in newest_by_job.items():
 	if check.get("conclusion") not in FAILED:
 		continue
-	names.add(clean(check.get("name")))
+	names.add(clean(job))
 
 ordered = sorted(names)
 if not ordered:

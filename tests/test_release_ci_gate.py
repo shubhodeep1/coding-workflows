@@ -42,7 +42,7 @@ if [ -f "${fx}/fail" ]; then
 fi
 case "$*" in
   *actions/workflows/ci.yml/runs*) cat "${fx}/runs.json" ;;
-  *"check-runs?filter=latest"*)
+  *"check-runs?filter=all"*)
     # Failed-jobs read (issue #11405): no check_name, never bumps the poll counter.
     if [ -f "${fx}/fail_all_checks" ]; then
       echo "stub gh: forced all-check-runs failure" >&2
@@ -374,6 +374,29 @@ class ReleaseCiGateTest(unittest.TestCase):
 		out = self._assert_gate("two_runs", 1, r"check_run_id=1 .*failed_jobs=tests( |$)")
 		self.assertNotIn("other_run_job", out)
 
+	def test_failed_jobs_newest_check_run_per_job_decides(self) -> None:
+		# filter=all returns every attempt: inside the owner suite the newest
+		# check-run per job name decides, and a newer same-named job in another
+		# ci.yml suite never hides a failed owner-suite job.
+		second_run = {"head_sha": SHA, "path": ".github/workflows/ci.yml", "check_suite_id": 300}
+		all_checks = [
+			_check(run_id=1, conclusion="failure"),
+			_check(run_id=2, conclusion="failure", name="tests"),
+			_check(run_id=9, conclusion="success", suite=300, name="tests"),
+			_check(run_id=3, conclusion="failure", name="rerun_ok"),
+			_check(run_id=8, conclusion="success", name="rerun_ok"),
+			_check(run_id=4, conclusion="success", name="rerun_bad"),
+			_check(run_id=7, conclusion="cancelled", name="rerun_bad"),
+		]
+		self._case(
+			"newest_per_job",
+			runs=[CI_RUN, second_run],
+			checks=[_check(conclusion="failure")],
+			extra={"all_checks.json": _pages("check_runs", all_checks)},
+		)
+		out = self._assert_gate("newest_per_job", 1, r"check_run_id=1 .*failed_jobs=rerun_bad,tests( |$)")
+		self.assertNotIn("rerun_ok", out)
+
 	def test_failed_jobs_none_when_only_aggregate_failed(self) -> None:
 		self._case("only_lint", checks=[_check(conclusion="failure")])
 		self._assert_gate(
@@ -424,7 +447,7 @@ class ReleaseCiGateTest(unittest.TestCase):
 				self.assertEqual(rc, want_rc, out)
 				self.assertNotIn("failed_jobs", out)
 				calls = (self.fx / case / "calls.log").read_text(encoding="utf-8")
-				self.assertNotIn("filter=latest", calls)
+				self.assertNotIn("check-runs?filter=all", calls)
 
 	def test_failure_path_api_calls_are_pinned(self) -> None:
 		self._case("fail_calls", checks=[_check(conclusion="failure")])
@@ -436,7 +459,7 @@ class ReleaseCiGateTest(unittest.TestCase):
 			[
 				f"api --paginate --slurp repos/owner/repo/actions/workflows/ci.yml/runs?head_sha={SHA}&per_page=100",
 				f"api --paginate --slurp repos/owner/repo/commits/{SHA}/check-runs?check_name=lint&filter=all&per_page=100",
-				f"api --paginate --slurp repos/owner/repo/commits/{SHA}/check-runs?filter=latest&per_page=100",
+				f"api --paginate --slurp repos/owner/repo/commits/{SHA}/check-runs?filter=all&per_page=100",
 			],
 		)
 		self.assertNotIn(TOKEN_SENTINEL, out)
