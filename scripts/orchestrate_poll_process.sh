@@ -9504,6 +9504,17 @@ security_pass_handle_failed_fix_issue() {
   fi
   fix_cycle_label="$(jq -r '((.security_pass_cycle // 0) + 1 | tostring) + "/" + $max' --arg max "${MAX_SECURITY_PASS_CYCLES}" "${STATE_FILE}" 2>/dev/null || echo "?/${MAX_SECURITY_PASS_CYCLES}")"
 
+  # Issue #11338: only the pipeline login's post-Codex comments may add
+  # blockers or force a deferral. When that login cannot be resolved and a
+  # post-Codex comment exists, keep the fixing state untouched for a retry.
+  if ! post_codex_trusted_comments_filter security_pass_fix "${issue_number}" heading "${comments_json}"; then
+    if ! printf '%s' "${comments_json}" | jq -e 'any(.[]?; (.body // "") | (test("^## Post-Codex validation") or contains("IMPLEMENT_FIXUP_BLOCKERS_V1"))) | not' >/dev/null 2>&1; then
+      echo "Security-pass fix issue #${issue_number} (cycle ${fix_cycle_label}) is implementation-failed but the pipeline login is unavailable for the post-Codex comment author filter; retaining fixing state for retry."
+      return 0
+    fi
+  fi
+  comments_json="${POST_CODEX_TRUSTED_COMMENTS_JSON}"
+
   if printf '%s' "${comments_json}" | jq -e 'any(.[]; (.body // "") | test("^## Post-Codex validation"))' >/dev/null 2>&1; then
     has_post_codex_context="true"
   fi
@@ -21659,7 +21670,13 @@ sync_implementation_fixup_blockers() {
     return 0
   fi
 
-  latest_blocker_comment_json="$(echo "${comments_json}" | jq -c '[.[] | select((.body // "") | contains("IMPLEMENT_FIXUP_BLOCKERS_V1"))] | max_by([(.created_at // ""), ((.id // 0) | tonumber? // 0)]) // empty')"
+  # Issue #11338: read the marker only from the pipeline login's comments;
+  # fail closed (no state change) when that login cannot be resolved.
+  if ! post_codex_trusted_comments_filter fixup_blockers "${source_issue_num}" marker "${comments_json}"; then
+    return 0
+  fi
+
+  latest_blocker_comment_json="$(echo "${POST_CODEX_TRUSTED_COMMENTS_JSON}" | jq -c '[.[] | select((.body // "") | contains("IMPLEMENT_FIXUP_BLOCKERS_V1"))] | max_by([(.created_at // ""), ((.id // 0) | tonumber? // 0)]) // empty')"
   if [ -z "${latest_blocker_comment_json}" ]; then
     return 0
   fi
@@ -21720,6 +21737,76 @@ sync_implementation_fixup_blockers() {
 
   SYNC_IMPLEMENT_FIXUP_BLOCKERS_CHANGED="true"
 
+  return 0
+}
+
+# Issue #11338 (follows #11278): the post-Codex blocker comments on a
+# sub-issue or security-pass fix issue ("## Post-Codex validation ..."
+# headings and the IMPLEMENT_FIXUP_BLOCKERS_V1 marker) drive depends_on /
+# reissue_depends_on, the implementation-failed deferral and the blocker list
+# copied into the replacement issue body. They are posted only by
+# scripts/implement_diagnose_post_codex_failure.sh through the pipeline login
+# (signed job-token comments are rewritten to that login by the gh shim), so
+# only that login's comments may be read. Anyone else who can comment on the
+# issue could otherwise forge a heading and add blockers, force an endless
+# deferral or inject issue references into the replacement body.
+#
+# Contract:
+#   Inputs:  <reader> impl_failed_reissue|security_pass_fix|fixup_blockers
+#            <issue> issue number (log only)
+#            <kind> heading (body matches ^## Post-Codex validation) or
+#                   marker (body contains IMPLEMENT_FIXUP_BLOCKERS_V1)
+#            <comments_json> JSON array of issue comments with .user.login
+#   Output:  global POST_CODEX_TRUSTED_COMMENTS_JSON (comments by the trusted
+#            login only; '[]' on failure). Call as a plain statement, never
+#            inside $(...), so the memoized UNBLOCK_TRUSTED_LOGIN survives.
+#   API:     none beyond the memoized GET /user in unblock_trusted_login.
+#   Returns: 0 on success; 1 when the login is unknown or the filter fails
+#            (fail closed: never falls back to the unfiltered list).
+#   Logs:    POST_CODEX_COMMENT_AUTHOR_FILTER (counts, reader and issue
+#            number only; never comment bodies or logins).
+POST_CODEX_TRUSTED_COMMENTS_JSON='[]'
+
+post_codex_trusted_comments_filter() {
+  local pctf_reader="$1"
+  local pctf_issue="$2"
+  local pctf_kind="$3"
+  local pctf_comments_json="$4"
+  local pctf_relevant_expr
+  local pctf_filtered_json
+  local pctf_ignored_count
+
+  POST_CODEX_TRUSTED_COMMENTS_JSON='[]'
+  case "${pctf_kind}" in
+    heading) pctf_relevant_expr='test("^## Post-Codex validation")' ;;
+    marker) pctf_relevant_expr='contains("IMPLEMENT_FIXUP_BLOCKERS_V1")' ;;
+    *)
+      echo "::warning::POST_CODEX_COMMENT_AUTHOR_FILTER tracking_issue=${TRACKING_NUM:-?} reader=${pctf_reader} issue=${pctf_issue} outcome=identity_unavailable reason=filter_failed" >&2
+      return 1
+      ;;
+  esac
+
+  unblock_trusted_login >/dev/null
+  if [ -z "${UNBLOCK_TRUSTED_LOGIN}" ]; then
+    echo "::warning::POST_CODEX_COMMENT_AUTHOR_FILTER tracking_issue=${TRACKING_NUM:-?} reader=${pctf_reader} issue=${pctf_issue} outcome=identity_unavailable" >&2
+    return 1
+  fi
+
+  if ! pctf_filtered_json="$(printf '%s' "${pctf_comments_json}" | jq -c --arg login "${UNBLOCK_TRUSTED_LOGIN}" '[.[]? | select((.user.login // "") == $login)]' 2>/dev/null)" \
+    || [ -z "${pctf_filtered_json}" ]; then
+    echo "::warning::POST_CODEX_COMMENT_AUTHOR_FILTER tracking_issue=${TRACKING_NUM:-?} reader=${pctf_reader} issue=${pctf_issue} outcome=identity_unavailable reason=filter_failed" >&2
+    return 1
+  fi
+
+  pctf_ignored_count="$(printf '%s' "${pctf_comments_json}" | jq -r --arg login "${UNBLOCK_TRUSTED_LOGIN}" "[.[]? | select((.user.login // \"\") != \$login and ((.body // \"\") | ${pctf_relevant_expr}))] | length" 2>/dev/null)" || pctf_ignored_count=0
+  if ! [[ "${pctf_ignored_count}" =~ ^[0-9]+$ ]]; then
+    pctf_ignored_count=0
+  fi
+  if [ "${pctf_ignored_count}" -gt 0 ]; then
+    echo "::warning::POST_CODEX_COMMENT_AUTHOR_FILTER tracking_issue=${TRACKING_NUM:-?} reader=${pctf_reader} issue=${pctf_issue} outcome=filtered ignored=${pctf_ignored_count}" >&2
+  fi
+
+  POST_CODEX_TRUSTED_COMMENTS_JSON="${pctf_filtered_json}"
   return 0
 }
 
@@ -45243,8 +45330,20 @@ ${RB_FIX_DESC}
       IF_DEFER_REASON="unable to fetch issue comments for post-codex blocker detection"
     fi
 
-    IF_POST_CODEX_ANY_COMMENT_JSON="$(echo "${IF_COMMENTS_JSON}" | jq -c '[.[] | select((.body // "") | test("^## Post-Codex validation"))] | max_by([(.created_at // ""), ((.id // 0) | tonumber? // 0)]) // empty' 2>/dev/null || true)"
-    IF_POST_CODEX_FIX_COMMENT_JSON="$(echo "${IF_COMMENTS_JSON}" | jq -c '[.[] | select((.body // "") | startswith("## Post-Codex validation diagnosed follow-up fixes"))] | max_by([(.created_at // ""), ((.id // 0) | tonumber? // 0)]) // empty' 2>/dev/null || true)"
+    # Issue #11338: only the pipeline login's post-Codex comments may add
+    # blockers, force a deferral or feed the replacement issue body. When
+    # that login cannot be resolved and such a comment exists, skip this
+    # issue for the tick with no state change (fail closed).
+    IF_TRUSTED_POST_CODEX_COMMENTS_JSON='[]'
+    if post_codex_trusted_comments_filter impl_failed_reissue "${if_issue}" heading "${IF_COMMENTS_JSON}"; then
+      IF_TRUSTED_POST_CODEX_COMMENTS_JSON="${POST_CODEX_TRUSTED_COMMENTS_JSON}"
+    elif ! echo "${IF_COMMENTS_JSON}" | jq -e 'any(.[]?; (.body // "") | (test("^## Post-Codex validation") or contains("IMPLEMENT_FIXUP_BLOCKERS_V1"))) | not' >/dev/null 2>&1; then
+      echo "Skipping implementation-failed reissue for #${if_issue} this tick: pipeline login unavailable for post-Codex comment author filter"
+      continue
+    fi
+
+    IF_POST_CODEX_ANY_COMMENT_JSON="$(echo "${IF_TRUSTED_POST_CODEX_COMMENTS_JSON}" | jq -c '[.[] | select((.body // "") | test("^## Post-Codex validation"))] | max_by([(.created_at // ""), ((.id // 0) | tonumber? // 0)]) // empty' 2>/dev/null || true)"
+    IF_POST_CODEX_FIX_COMMENT_JSON="$(echo "${IF_TRUSTED_POST_CODEX_COMMENTS_JSON}" | jq -c '[.[] | select((.body // "") | startswith("## Post-Codex validation diagnosed follow-up fixes"))] | max_by([(.created_at // ""), ((.id // 0) | tonumber? // 0)]) // empty' 2>/dev/null || true)"
 
     IF_PARSED_BLOCKERS_JSON='[]'
     IF_PARSED_BLOCKER_COUNT=0
