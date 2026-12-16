@@ -2987,7 +2987,10 @@ def test_release_summary_appends_api_cost_fields(tmp_path: Path) -> None:
 		" claim_skipped=0 dispatch_failed=0 oldest_queued_age_secs=none "
 	), line
 	# The four new fields close the line, in this order.
-	assert [token.split("=", 1)[0] for token in line.split()[-4:]] == _MT_API_COST_FIELDS
+	# Issue #11106: lease_tick= is appended after the API-cost fields; a pass
+	# that released a PR always runs the lease tick.
+	assert [token.split("=", 1)[0] for token in line.split()[-5:-1]] == _MT_API_COST_FIELDS
+	assert line.split()[-1] == "lease_tick=ran"
 	for key in _MT_API_COST_FIELDS:
 		assert re.fullmatch(r"[0-9]+", fields[key]), (key, fields[key])
 	assert fields["active_listing_calls"] == "1"

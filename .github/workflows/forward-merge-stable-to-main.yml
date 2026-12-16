@@ -519,6 +519,74 @@ jobs:
               --json number --jq '.[0].number // empty' 2>/dev/null || true
           }
 
+          # Close older fallback PRs that the new one supersedes (AUD-002).
+          # #11089 (stable 4571b04c) stayed open after #11095 (stable
+          # 33b63a2b) opened with the same conflicts, and kept running
+          # review and heal: 7 extra rounds, heals #11096 and #11118. An
+          # older PR whose head is still an ancestor of STABLE_TIP carries
+          # no resolution commits, so the new PR replaces it. A head with
+          # commits not on stable (someone resolved it) is kept. A
+          # branch-protection fallback head (a merge of main and an older
+          # stable, pushed by this step) is kept too, but logged as
+          # reason=merge_head so it is not mistaken for a resolution. Reuses the
+          # EXISTING_FALLBACK_PRS listing (same-repo heads only; no new
+          # listing call, CLAUDE.md §15) and re-fetches each head right
+          # before the check. Fails open: every error only warns. The
+          # branch is kept, so a PR closed in a push race can be reopened.
+          supersede_older_fallback_prs() {
+            local new_pr="${1:-}" old_number old_ref old_head anc_rc close_err
+            local tip12="${STABLE_TIP:0:12}"
+            if [ -z "${new_pr}" ]; then
+              echo "::warning::New forward-merge PR number unknown; older superseded PRs were not closed."
+              return 0
+            fi
+            while read -r old_number old_ref; do
+              [ -n "${old_ref:-}" ] || continue
+              [ "${old_number}" != "${new_pr}" ] || continue
+              [ "${old_ref}" != "${BRANCH}" ] || continue
+              old_head=""
+              if ! git fetch --no-tags origin "+refs/heads/${old_ref}:refs/remotes/origin/${old_ref}" >/dev/null 2>&1 \
+                || ! old_head="$(git rev-parse --verify -q "refs/remotes/origin/${old_ref}^{commit}")" \
+                || [ -z "${old_head}" ]; then
+                echo "::warning::Could not read open forward-merge PR #${old_number} (${old_ref}); keeping it."
+                echo "FORWARD_MERGE_FALLBACK outcome=supersede_skipped old_pr=${old_number} reason=read_failed"
+                continue
+              fi
+              if [ "${old_head}" = "${STABLE_TIP}" ]; then
+                echo "FORWARD_MERGE_FALLBACK outcome=supersede_skipped old_pr=${old_number} reason=carries_tip"
+                continue
+              fi
+              anc_rc=0
+              git merge-base --is-ancestor "refs/remotes/origin/${old_ref}" "${STABLE_TIP}" 2>/dev/null || anc_rc=$?
+              if [ "${anc_rc}" -eq 1 ] \
+                && git rev-parse --verify -q "${old_head}^2" >/dev/null 2>&1 \
+                && git merge-base --is-ancestor "${old_head}^2" "${STABLE_TIP}" 2>/dev/null \
+                && git merge-base --is-ancestor "${old_head}^1" "refs/remotes/origin/main" 2>/dev/null; then
+                echo "::warning::Open forward-merge PR #${old_number} heads a merge of main and an older stable, not stable ${tip12}; keeping it."
+                echo "FORWARD_MERGE_FALLBACK outcome=supersede_skipped old_pr=${old_number} reason=merge_head"
+                continue
+              elif [ "${anc_rc}" -eq 1 ]; then
+                echo "::warning::Open forward-merge PR #${old_number} has commits not on stable ${tip12}; keeping it."
+                echo "FORWARD_MERGE_FALLBACK outcome=supersede_skipped old_pr=${old_number} reason=not_ancestor"
+                continue
+              elif [ "${anc_rc}" -ne 0 ]; then
+                echo "::warning::Could not check ancestry of open forward-merge PR #${old_number}; keeping it."
+                echo "FORWARD_MERGE_FALLBACK outcome=supersede_skipped old_pr=${old_number} reason=read_failed"
+                continue
+              fi
+              close_err=""
+              if close_err="$(gh pr close "${old_number}" --comment "Superseded by #${new_pr}, which carries stable ${tip12}." 2>&1 >/dev/null)"; then
+                echo "FORWARD_MERGE_FALLBACK outcome=superseded old_pr=${old_number} new_pr=${new_pr} stable=${tip12}"
+              else
+                # First line of gh's error only, control characters dropped, capped at 200.
+                close_err="$(printf '%s\n' "${close_err}" | head -n 1 | tr -d '\000-\037\177' | cut -c1-200 || true)"
+                echo "::warning::Could not close superseded forward-merge PR #${old_number}; leaving it open (${close_err:-no error text})."
+                echo "FORWARD_MERGE_FALLBACK outcome=supersede_skipped old_pr=${old_number} reason=close_failed"
+              fi
+            done <<< "${EXISTING_FALLBACK_PRS:-}"
+            return 0
+          }
+
           BRANCH="auto/forward-merge-stable-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           # Exported for the "Dispatch AI review for the fallback PR" step,
           # which logs it. That step dispatches from the default branch
@@ -679,6 +747,10 @@ jobs:
             echo "${PR_OUTPUT}" >&2
             exit "${PR_RC}"
           fi
+
+          # Runs only once the new PR exists (AUD-002); never fails the step.
+          supersede_older_fallback_prs "${PR_NUMBER:-}" \
+            || echo "::warning::Superseded-PR cleanup failed; leaving older forward-merge PRs open."
 
       - name: Telegram alert — fallback PR opened
         if: steps.fallback.outputs.pr_url != ''

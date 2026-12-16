@@ -197,7 +197,7 @@ def test_pass_runs_no_repair_and_appends_the_section(tmp_path):
 
 def test_pr_caused_failure_gets_exactly_one_repair_turn(tmp_path):
 	repo, env = _setup(tmp_path, [FAIL, PASS])
-	(_work(tmp_path) / "edit.sh").write_text("printf 'X = 1\\n' > lib/a.py\n", encoding="utf-8")
+	(_work(tmp_path) / "edit.sh").write_text("printf 'X = 3\\n' > lib/a.py\n", encoding="utf-8")
 	proc = _run_step(tmp_path, repo, env)
 	assert "STEP_RETURNED" in proc.stdout, proc.stderr
 	assert _editor_calls(tmp_path) == 1
@@ -210,7 +210,7 @@ def test_pr_caused_failure_gets_exactly_one_repair_turn(tmp_path):
 	assert len(failures.encode("utf-8")) < 17 * 1024
 	allow = prompt.split("=== EFFECTIVE REPAIR ALLOW-LIST ===", 1)[1].split("===", 1)[0]
 	assert "lib/a.py" in allow and "tests/test_a.py" in allow
-	assert (repo / "lib" / "a.py").read_text(encoding="utf-8") == "X = 1\n"
+	assert (repo / "lib" / "a.py").read_text(encoding="utf-8") == "X = 3\n"
 	text = _summary(tmp_path).read_text(encoding="utf-8")
 	assert "Repair turn: ran" in text and "Status before the repair turn: **fail**" in text
 	assert "repair=ran" in proc.stderr
@@ -295,12 +295,12 @@ def test_relative_support_dir_is_never_trusted(tmp_path):
 
 def test_stray_edits_outside_the_allow_list_are_rolled_back(tmp_path):
 	repo, env = _setup(tmp_path, [FAIL, PASS])
-	(_work(tmp_path) / "edit.sh").write_text("printf 'X = 1\\n' > lib/a.py\nprintf 'changed\\n' > other.txt\nprintf 'new\\n' > stray.txt\n", encoding="utf-8")
+	(_work(tmp_path) / "edit.sh").write_text("printf 'X = 3\\n' > lib/a.py\nprintf 'changed\\n' > other.txt\nprintf 'new\\n' > stray.txt\n", encoding="utf-8")
 	proc = _run_step(tmp_path, repo, env)
 	assert "STEP_RETURNED" in proc.stdout, proc.stderr
 	assert (repo / "other.txt").read_text(encoding="utf-8") == "keep\n"
 	assert not (repo / "stray.txt").exists()
-	assert (repo / "lib" / "a.py").read_text(encoding="utf-8") == "X = 1\n"
+	assert (repo / "lib" / "a.py").read_text(encoding="utf-8") == "X = 3\n"
 	assert "reason=stray_edits_rolled_back" in proc.stderr
 
 
@@ -358,16 +358,20 @@ def test_lint_only_repair_that_keeps_a_change_is_kept(tmp_path):
 	assert "repair=ran" in proc.stderr
 
 
-def test_mixed_failures_repair_that_erases_the_change_is_kept(tmp_path):
+def test_mixed_failures_repair_that_erases_the_change_keeps_the_editor_edit(tmp_path):
 	mixed = _result("fail", failures=LINT_FAIL["failures"] + FAIL["failures"])
 	repo, env = _setup(tmp_path, [mixed, PASS])
 	(_work(tmp_path) / "edit.sh").write_text("printf 'X = 1\\n' > lib/a.py\n", encoding="utf-8")
 	proc = _run_step(tmp_path, repo, env)
 	assert "STEP_RETURNED" in proc.stdout, proc.stderr
-	assert (repo / "lib" / "a.py").read_text(encoding="utf-8") == "X = 1\n"
+	# Issue #10978: the repair put the only code path back to HEAD, so the
+	# review edit is restored and the first run's failure stays final.
+	assert (repo / "lib" / "a.py").read_text(encoding="utf-8") == "X = 2\n"
 	assert "lint_only_change_erased" not in proc.stderr
-	assert "repair=ran" in proc.stderr
-	# Issue #9519: a PR-caused failure keeps today's behaviour.
+	assert "outcome=repair_reverted reason=repair_reverted_review_edit" in proc.stderr
+	assert "repair=reverted_it_removed_the_review_edit" in proc.stderr
+	assert _docker_runs(tmp_path) == 1
+	# Issue #9519: the passing guard never fires on a PR-caused failure.
 	assert "passing_change_erased" not in proc.stderr
 	diag = _repair_diag(proc.stderr)
 	assert len(diag) == 1
@@ -547,6 +551,200 @@ def test_repair_diagnostic_prefix_and_reasons_are_registered():
 	assert "LOG_PREFIX.name=PREPUSH_REPAIR_CHANGES" in docs
 	for token in ("passing_change_erased", "lint_only_change_erased"):
 		assert token in docs
+
+
+REVIEW_COMMIT_SCRIPT = REPO_ROOT / "scripts" / "review_commit_changes.sh"
+RUNTIME_ARTIFACT = ".ai/review_runtime/pr-1/round-3/verified_rejections.json"
+
+
+def _seed_artifacts(repo: Path) -> None:
+	# Untracked pipeline artifacts the review round leaves in the worktree
+	# (PR #6182: the ledger, the round runtime file and pre_assembled_static.txt).
+	(repo / RUNTIME_ARTIFACT).parent.mkdir(parents=True)
+	(repo / RUNTIME_ARTIFACT).write_text("[]\n", encoding="utf-8")
+	(repo / "pre_assembled_static.txt").write_text("static\n", encoding="utf-8")
+
+
+def _detail_block(stderr: str) -> tuple[list[str], list[str]]:
+	lines = stderr.splitlines()
+	heads = [i for i, line in enumerate(lines) if line.startswith("PREPUSH_TEST_GATE_INITIAL_FAIL_DETAIL ")]
+	if not heads:
+		return [], []
+	body = []
+	for line in lines[heads[0] + 1:]:
+		if not line.startswith("  | "):
+			break
+		body.append(line)
+	return [lines[i] for i in heads], body
+
+
+def test_repair_that_reverts_the_review_edit_keeps_it(tmp_path):
+	# Issue #10978 (PR #6182, run 48140088572): the repair turn put the only
+	# code path back to HEAD and left only pipeline artifacts, which the commit
+	# step strips, so every round ended as "Editor changes lost".
+	repo, env = _setup(tmp_path, [FAIL, PASS])
+	_seed_artifacts(repo)
+	(_work(tmp_path) / "edit.sh").write_text("printf 'X = 1\\n' > lib/a.py\n", encoding="utf-8")
+	proc = _run_step(tmp_path, repo, env)
+	assert "STEP_RETURNED" in proc.stdout, proc.stderr
+	assert _editor_calls(tmp_path) == 1
+	assert (repo / "lib" / "a.py").read_text(encoding="utf-8") == "X = 2\n"
+	assert (repo / RUNTIME_ARTIFACT).exists() and (repo / "pre_assembled_static.txt").exists()
+	assert "PREPUSH_REPAIR_REVERTED_REVIEW_EDIT phase=review paths=lib/a.py count=1 truncated=0" in proc.stderr
+	assert "PREPUSH_TEST_GATE phase=review outcome=repair_reverted reason=repair_reverted_review_edit" in proc.stderr
+	assert "review_edit_restore_empty" not in proc.stderr
+	assert _docker_runs(tmp_path) == 1
+	final = [line for line in proc.stderr.splitlines() if " initial=" in line and line.startswith("PREPUSH_TEST_GATE ")]
+	assert len(final) == 1
+	assert "outcome=fail initial=fail failures=1" in final[0]
+	assert final[0].endswith("repair=reverted_it_removed_the_review_edit reason=repair_reverted_review_edit")
+	text = _summary(tmp_path).read_text(encoding="utf-8")
+	assert "Repair turn: reverted (it removed the review edit)" in text and "Status: **fail**" in text
+	assert "tests/test_a.py" in text
+	diag = _repair_diag(proc.stderr)
+	assert len(diag) == 1
+	assert diag[0]["before"] == "3" and diag[0]["after"] == "2"
+	assert set(diag[0]["after_paths"].split(",")) == {RUNTIME_ARTIFACT, "pre_assembled_static.txt"}
+
+
+def test_repair_that_reverts_the_review_edit_in_the_loop_stops_reverted(tmp_path):
+	repo, env = _setup(tmp_path, [FAIL, PASS])
+	_seed_unmet_done_check(tmp_path, env)
+	_seed_artifacts(repo)
+	(_work(tmp_path) / "edit.sh").write_text("printf 'X = 1\\n' > lib/a.py\n", encoding="utf-8")
+	proc = _run_step(tmp_path, repo, env)
+	assert "STEP_RETURNED" in proc.stdout, proc.stderr
+	assert (repo / "lib" / "a.py").read_text(encoding="utf-8") == "X = 2\n"
+	assert "PREPUSH_REPAIR_REVERTED_REVIEW_EDIT phase=review paths=lib/a.py" in proc.stderr
+	assert "PERSIST repair_loop outcome=fail turns=0 stop=reverted" in proc.stderr
+	assert _docker_runs(tmp_path) == 1
+	heads, _body = _detail_block(proc.stderr)
+	assert len(heads) == 1 and "failures=1 tests=tests/test_a.py::test_x" in heads[0]
+
+
+@pytest.mark.parametrize("case", ["changed", "partial", "added"])
+def test_repair_that_keeps_a_review_code_path_is_kept(tmp_path, case):
+	repo, env = _setup(tmp_path, [FAIL, PASS])
+	_seed_artifacts(repo)
+	if case == "changed":
+		edit = "printf 'X = 3\\n' > lib/a.py\n"
+	elif case == "partial":
+		# Two review paths; the repair reverts one and keeps the other.
+		(repo / "tests" / "test_a.py").write_text("# covers lib/a.py\nfrom lib import a\nassert a.X == 2\n", encoding="utf-8")
+		edit = "printf 'X = 1\\n' > lib/a.py\n"
+	else:
+		# The repair keeps lib/a.py and adds a test edit.
+		edit = "printf '# covers lib/a.py\\nfrom lib import a\\nassert a.X\\n' > tests/test_a.py\n"
+	(_work(tmp_path) / "edit.sh").write_text(edit, encoding="utf-8")
+	proc = _run_step(tmp_path, repo, env)
+	assert "STEP_RETURNED" in proc.stdout, proc.stderr
+	assert "PREPUSH_REPAIR_REVERTED_REVIEW_EDIT" not in proc.stderr
+	assert "repair_reverted_review_edit" not in proc.stderr
+	assert "repair=ran" in proc.stderr
+	assert _docker_runs(tmp_path) == 2
+	if case == "partial":
+		assert (repo / "lib" / "a.py").read_text(encoding="utf-8") == "X = 1\n"
+		assert "assert a.X == 2" in (repo / "tests" / "test_a.py").read_text(encoding="utf-8")
+
+
+def test_review_edit_guard_treats_a_tracked_root_file_as_code(tmp_path):
+	# A tracked agents.md or .ai/ file is source (the commit step keeps or
+	# stages it); an untracked one is a pipeline artifact the guard ignores. A
+	# tracked pre_assembled_static.txt stays an artifact (the commit step
+	# restores it to HEAD), and so does .ai/.workspace_source_manifest.txt. A
+	# tracked review ledger stays an artifact too (it changes every pass).
+	repo, env = _setup(tmp_path, [FAIL, PASS])
+	(repo / "lib" / "a.py").write_text("X = 1\n", encoding="utf-8")
+	(repo / "agents.md").write_text("# agents\n", encoding="utf-8")
+	script = tmp_path / "support" / "scripts" / STEP_SCRIPT.name
+	probe = (f'source <(sed -n "/^review_prepush_test_gate_code_paths()$/,/^}}$/p" "{script}")\n'
+		"printf '%s\\n' agents.md .ai/x.py .ai/.workspace_source_manifest.txt .ai/review_issue_ledger/pr-1.txt pre_assembled_static.txt"
+		" lib/a.py sub/node_modules/x.js"
+		" | review_prepush_test_gate_code_paths\n")
+	untracked = subprocess.run(["bash", "-c", probe], cwd=repo, env=env, capture_output=True, text=True, timeout=60)
+	assert untracked.stdout.splitlines() == ["lib/a.py"], untracked.stderr
+	(repo / ".ai" / "review_issue_ledger").mkdir(parents=True, exist_ok=True)
+	for rel in (".ai/x.py", ".ai/.workspace_source_manifest.txt", ".ai/review_issue_ledger/pr-1.txt", "pre_assembled_static.txt"):
+		(repo / rel).write_text("tracked\n", encoding="utf-8")
+	_git(repo, "add", "-f", "agents.md", ".ai/x.py", ".ai/.workspace_source_manifest.txt", ".ai/review_issue_ledger/pr-1.txt",
+		"pre_assembled_static.txt")
+	_git(repo, "-c", "user.email=t@example.invalid", "-c", "user.name=t", "commit", "-q", "-m", "agents")
+	tracked = subprocess.run(["bash", "-c", probe], cwd=repo, env=env, capture_output=True, text=True, timeout=60)
+	assert tracked.stdout.splitlines() == ["agents.md", ".ai/x.py", "lib/a.py"], tracked.stderr
+
+
+def test_review_edit_artifact_patterns_match_the_commit_step():
+	commit = REVIEW_COMMIT_SCRIPT.read_text(encoding="utf-8")
+	match = re.search(r"^\s*(\.ai\|[^\n]*?)\)\s*\n\s*removal_reason=\"pipeline artifact\"", commit, re.M)
+	assert match, "pipeline artifact pattern not found in review_commit_changes.sh"
+	script = STEP_SCRIPT.read_text(encoding="utf-8")
+	body = script.split("review_prepush_test_gate_code_paths()\n{\n", 1)[1].split("\n}\n", 1)[0]
+	gate = re.search(r"^\s*(\.ai\|[^\n]*?)\)\s*$", body, re.M)
+	assert gate, "pipeline artifact pattern not found in review_prepush_test_gate_code_paths"
+	assert set(gate.group(1).split("|")) == set(match.group(1).split("|"))
+	roots = re.search(r"for _artifact in ([^;\n]+); do", commit)
+	assert roots
+	root_arm = re.search(r"^\s*([a-z_.|]+)\)\s*\n\s*git ls-files --error-unmatch", body, re.M)
+	# The commit step restores a tracked pre_assembled_static.txt to HEAD.
+	assert "git restore --source=HEAD --worktree" in commit
+	assert root_arm and set(root_arm.group(1).split("|")) == set(roots.group(1).split()) - {"pre_assembled_static.txt"}
+	assert re.search(r"^\s*\.ai/\*\|\.github/ai/\*\)\s*\n\s*git ls-files --error-unmatch", body, re.M)
+
+
+def test_initial_fail_detail_is_logged_before_the_repair_turn(tmp_path):
+	repo, env = _setup(tmp_path, [FAIL, PASS])
+	(_work(tmp_path) / "edit.sh").write_text("printf 'X = 3\\n' > lib/a.py\n", encoding="utf-8")
+	proc = _run_step(tmp_path, repo, env)
+	assert "STEP_RETURNED" in proc.stdout, proc.stderr
+	heads, body = _detail_block(proc.stderr)
+	assert len(heads) == 1, proc.stderr
+	assert heads[0].startswith("PREPUSH_TEST_GATE_INITIAL_FAIL_DETAIL phase=review failures=1 tests=tests/test_a.py::test_x truncated=0 lines=")
+	count = int(heads[0].rsplit("lines=", 1)[1])
+	assert 1 <= count <= 40 and len(body) == count
+	assert any("::error::boom" in line for line in body)
+	assert all(len(line) <= 4 + 300 for line in body)
+	assert not any(line.startswith("::") for line in proc.stderr.splitlines())
+	lines = proc.stderr.splitlines()
+	assert lines.index(heads[0]) < next(i for i, line in enumerate(lines) if line.startswith("PREPUSH_REPAIR_CHANGES "))
+
+
+@pytest.mark.parametrize("queue,mode", [([PASS], "repair"), ([INHERITED], "repair"), ([FAIL], "report")])
+def test_initial_fail_detail_is_not_logged_without_a_repair_turn(tmp_path, queue, mode):
+	repo, env = _setup(tmp_path, queue)
+	env["PREPUSH_TEST_GATE_MODE"] = mode
+	proc = _run_step(tmp_path, repo, env)
+	assert "STEP_RETURNED" in proc.stdout, proc.stderr
+	assert "PREPUSH_TEST_GATE_INITIAL_FAIL_DETAIL" not in proc.stderr
+
+
+def test_initial_fail_detail_caps_and_sanitises_ids(tmp_path):
+	many = _result("fail", failures=[{"test": "tests/test_a.py", "file": "tests/test_a.py",
+		"names": [f"test_{n} x;y" for n in range(25)], "tail": "\n".join(f"line {n}\x1b[31m" for n in range(60))}])
+	result = tmp_path / "result.json"
+	result.write_text(json.dumps(many), encoding="utf-8")
+	script = f'source <(sed -n "/^REVIEW_PREPUSH_TEST_GATE_PY=/,/^review_prepush_test_gate_py_module()$/p" "{STEP_SCRIPT}" | sed "$ d")\n'
+	script += f'rpg_phase=review\nsource <(sed -n "/^review_prepush_test_gate_initial_fail_detail()$/,/^}}$/p" "{STEP_SCRIPT}")\n'
+	script += f'review_prepush_test_gate_log() {{ echo "PREPUSH_TEST_GATE $*" >&2; }}\nreview_prepush_test_gate_initial_fail_detail "{result}"\n'
+	proc = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60)
+	heads, body = _detail_block(proc.stderr)
+	assert len(heads) == 1, proc.stderr
+	fields = dict(field.split("=", 1) for field in heads[0].split()[1:])
+	ids = fields["tests"].split(",")
+	assert fields["failures"] == "1" and fields["truncated"] == "1" and len(ids) == 20
+	assert all(re.fullmatch(r"[A-Za-z0-9._/+:-]{1,200}", ident) for ident in ids)
+	assert fields["lines"] == "40" and len(body) == 40
+	assert not any("\x1b" in line for line in body)
+
+
+def test_review_edit_guard_prefixes_are_registered():
+	script = STEP_SCRIPT.read_text(encoding="utf-8")
+	assert "PREPUSH_REPAIR_REVERTED_REVIEW_EDIT phase=" in script
+	assert "PREPUSH_TEST_GATE_INITIAL_FAIL_DETAIL phase=" in script
+	docs = (REPO_ROOT / "agents.md").read_text(encoding="utf-8")
+	docs += "".join(path.read_text(encoding="utf-8") for path in sorted((REPO_ROOT / "agents.d").glob("*.md")))
+	for token in ("LOG_PREFIX.name=PREPUSH_REPAIR_REVERTED_REVIEW_EDIT", "LOG_PREFIX.name=PREPUSH_TEST_GATE_INITIAL_FAIL_DETAIL",
+			"repair_reverted_review_edit", "review_edit_restore_empty", "initial_detail_unavailable"):
+		assert token in docs, token
 
 
 def test_editor_without_repair_turn_marker_is_skipped(tmp_path):
@@ -1526,7 +1724,9 @@ def test_pr_caused_repair_that_erases_the_change_is_not_reverted_by_the_passing_
 	proc = _run_step(tmp_path, repo, env)
 	assert "STEP_RETURNED" in proc.stdout, proc.stderr
 	assert "passing_change_erased" not in proc.stderr
-	assert "repair=ran" in proc.stderr
+	# Issue #10978: the review-edit guard undoes it instead.
+	assert "reason=repair_reverted_review_edit" in proc.stderr
+	assert (repo / "lib" / "a.py").read_text(encoding="utf-8") == "X = 2\n"
 	assert "outcome=repair_diff before=1 after=0" in proc.stderr
 
 
