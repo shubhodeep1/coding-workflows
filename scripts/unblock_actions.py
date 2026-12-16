@@ -107,6 +107,23 @@ the network; the shell only executes.
       (the item is still held by an automation-path rejection that the
       verdict followed, #7287): the operator handoff ops with
       `handoff_retry: true` on the WARNING, so a failed write is retried.
+  integration-cap-route --context-file PATH --state-file PATH --pr-facts-file PATH --decision-file PATH
+      Issue #11273 (re-issue of #11203): for a project at `project-failed`
+      whose trusted state shows the integration lifetime dispatch cap
+      (`integration_sync_last_error` "lifetime dispatch cap (<n>) reached"),
+      the judge never asks the model (which used to answer with a
+      placeholder `operator_step` nobody could complete). Prints
+      `{"route": "none"|"resume"|"hold"|"park", "reason": s, "pr": n|null,
+      "verdict": {...}|null, "ops": [...], "merge_text": s}`. `--pr-facts-file`
+      is the integration PR read (`{state, merged, mergeable, mergeable_state,
+      base_ref}`, `{}` when unread). `resume`: the PR is merged or merges
+      without conflicts, so a `retry_budget` verdict (its reset posts
+      `/judge_resume --reset-recovery`; its round marker gives the poller's
+      counter reset a new round). `hold`: a `pr_mergeable` wait whose reason
+      names the conflicting files and the exact merge. `park`: no open
+      integration PR or no allowed verdict (a clean PR without `retry_budget`
+      included), so a `needs_human` (or `telegram`) op, then a comment with
+      that text. Never an `operator_step`. `none`: not this failure.
   fixup-route --verdict-file PATH --context-file PATH
       Prints `{"route": "legacy"|"none"|"refuse"|"check_protection"|"head",
       "reason": s, "verdict": {...}}` for a standalone trusted PR (#10383).
@@ -2215,7 +2232,190 @@ def hold_description(kind: str, ref: str) -> str:
 		# Issue #11231: <file>@<branch>; the judge writes the marker itself.
 		workflow, _, branch = ref.partition("@")
 		return f"a run of workflow `{workflow}` on `{branch}` that started after the hold"
+	if kind == "pr_mergeable":
+		# Issue #11273: the integration PR merges without conflicts.
+		return f"pull request #{ref} merging without conflicts"
 	raise UsageError(f"unknown hold kind {kind!r}")
+
+
+def integration_cap_park_marker(item: int) -> str:
+	"""Last line of an integration-cap park comment (#11273); scripts/unblock_judge.sh matches it verbatim."""
+	return f"<!-- ai:unblock-wait:v1 item={item} reason=integration_cap_parked -->"
+
+
+# Issue #11273 (re-issue of #11203): the integration lifetime-cap route.
+INTEGRATION_CAP_ERROR_RE = re.compile(r"^lifetime dispatch cap \([0-9]{1,6}\) reached$")
+INTEGRATION_CAP_BRANCH_RE = re.compile(r"^orchestrator/project-[1-9][0-9]*$")
+INTEGRATION_CAP_PATH_RE = re.compile(r"^[A-Za-z0-9._@+-][A-Za-z0-9._/@+-]{0,199}$")
+INTEGRATION_CAP_MAX_FILES = 20
+INTEGRATION_CAP_TEXT_MAX = 1200
+INTEGRATION_CAP_STOP = "project-failed"
+
+
+def _integration_cap_pr_number(value: object) -> int | None:
+	if isinstance(value, bool):
+		return None
+	if isinstance(value, int):
+		return value if value > 0 else None
+	if isinstance(value, str) and re.fullmatch(r"[1-9][0-9]{0,8}", value):
+		return int(value)
+	return None
+
+
+def _integration_cap_files(value: object) -> list[str]:
+	"""The recorded conflicting files, re-validated: plain paths only, at most 20."""
+	if not isinstance(value, list):
+		return []
+	files: list[str] = []
+	for path in value:
+		if (
+			isinstance(path, str) and INTEGRATION_CAP_PATH_RE.fullmatch(path) and ".." not in path.split("/")
+			and path not in files
+		):
+			files.append(path)
+		if len(files) >= INTEGRATION_CAP_MAX_FILES:
+			break
+	return files
+
+
+def integration_cap_merge_text(state: dict, pr_facts: dict, max_len: int = INTEGRATION_CAP_TEXT_MAX) -> str:
+	"""One line naming the conflicting files and the exact merge; never starts with `/`.
+
+	`max_len` is the length budget: file names are dropped before the merge
+	command is cut, so a caller that prefixes a sentence passes what is left.
+	"""
+	branch = state.get("integration_branch")
+	branch = branch if isinstance(branch, str) and INTEGRATION_CAP_BRANCH_RE.fullmatch(branch) else ""
+	base = pr_facts.get("base_ref") if isinstance(pr_facts, dict) else None
+	# An unread PR leaves the base unknown: never assume `main` (a consumer's
+	# default branch may differ). `origin/HEAD`, set from the remote by
+	# `git remote set-head origin --auto`, is the remote's default branch, so
+	# the command stays runnable as written.
+	set_head = ""
+	if isinstance(base, str) and _safe_branch_ref(base):
+		base = f"origin/{base}"
+	else:
+		base = "origin/HEAD"
+		set_head = "git remote set-head origin --auto && "
+	files = _integration_cap_files(state.get("integration_sync_conflict_files"))
+	head = f"Conflicting files: {', '.join(files)}." if files else (
+		"Conflicting files: not recorded; run the merge below to see the conflicts."
+	)
+	if branch:
+		merge = (
+			f" Merge: `git fetch origin && {set_head}git checkout {branch} && git merge {base}`,"
+			f" resolve the conflicts, then push `{branch}`."
+		)
+	else:
+		merge = (
+			f" Merge: fetch origin, check out the project's integration branch, run `{set_head}git merge {base}`,"
+			" resolve the conflicts, then push the integration branch."
+		)
+	text = head + merge
+	if len(text) > max_len:
+		# Drop file names from the end until the merge command fits.
+		while files and len(text) > max_len:
+			files = files[:-1]
+			head = f"Conflicting files: {', '.join(files)}, and more." if files else "Conflicting files: too many to list."
+			text = head + merge
+	return text[:max_len]
+
+
+def integration_cap_route(ctx: dict, state: object, pr_facts: object, decision: object) -> dict:
+	"""Resume, hold or park a project failed by the integration lifetime cap; never an operator_step.
+
+	Pure: reads only the trusted state, the integration PR facts and the ledger
+	decision the judge already holds (no API call).
+	"""
+	def result(route: str, reason: str, pr: int | None = None, verdict: dict | None = None,
+		ops: list[dict] | None = None, merge_text: str = "") -> dict:
+		return {"route": route, "reason": reason, "pr": pr, "verdict": verdict, "ops": ops or [], "merge_text": merge_text}
+
+	if ctx["kind"] != "project" or ctx["stop"] != INTEGRATION_CAP_STOP:
+		return result("none", "not_project_failed")
+	if not isinstance(state, dict) or state.get("status") != "failed" or state.get("integration_sync_status") != "failed":
+		return result("none", "not_integration_failed")
+	error = state.get("integration_sync_last_error")
+	if not isinstance(error, str) or not INTEGRATION_CAP_ERROR_RE.fullmatch(error):
+		return result("none", "not_lifetime_cap")
+	facts = pr_facts if isinstance(pr_facts, dict) else {}
+	allowed = decision.get("allowed") if isinstance(decision, dict) else None
+	allowed = [name for name in allowed if isinstance(name, str)] if isinstance(allowed, list) else []
+	item = ctx["item"]
+	pr = _integration_cap_pr_number(state.get("final_merge_pr"))
+	merge_text = integration_cap_merge_text(state, facts)
+
+	def park(reason: str) -> dict:
+		body = "\n".join([
+			"## Unblock judge: integration cap",
+			"",
+			"Integration self-healing hit its lifetime dispatch cap and the unblock judge has no automated route left"
+			f" ({reason}). A person must merge the default branch into the integration branch by hand.",
+			"",
+			merge_text,
+			"",
+			# A scan-throttle marker (`reason=`, no `hold=`, so no hold parser
+			# reads it): scripts/unblock_scan.py's recent_verdict skip then
+			# re-dispatches a parked project once per --marker-hours, not on
+			# every tick; the judge refreshes it on each parked run.
+			integration_cap_park_marker(item),
+		])
+		# The park (or page) op runs before the comment: the judge treats the
+		# park comment as proof the item is parked, so a failed park op must
+		# leave no comment behind and the next run retries it.
+		ops: list[dict] = []
+		if ctx["needs_human_digest"]:
+			ops.append({"op": "needs_human", "issue": item, "kind": "project", "stop": INTEGRATION_CAP_STOP, "reason": reason})
+		else:
+			# The digest is off (NEEDS_HUMAN_DIGEST_ENABLED=false): page instead.
+			ops.append({
+				"op": "telegram", "level": "WARNING",
+				"text": f"Unblock judge: project #{item} hit the integration lifetime cap and needs a manual merge ({reason}).",
+			})
+		ops.append({"op": "comment", "issue": item, "body": body})
+		return result("park", reason, pr, None, ops, merge_text)
+
+	def wait_verdict(reason_text: str) -> dict:
+		return {"verdict": "wait", "wait_for": {"kind": "pr_mergeable", "pr": pr}, "reason": reason_text}
+
+	if pr is None:
+		return park("integration_cap_no_open_pr")
+	merged = facts.get("merged") is True
+	pr_state = facts.get("state")
+	if not merged and pr_state == "closed":
+		return park("integration_cap_no_open_pr")
+	clean = merged or (
+		pr_state == "open" and facts.get("mergeable") is True and facts.get("mergeable_state") != "dirty"
+	)
+	if clean:
+		if "retry_budget" in allowed:
+			verdict = {
+				"verdict": "retry_budget",
+				"reason": f"Integration PR #{pr} now merges without conflicts, so the integration lifetime cap no longer applies.",
+				# No paths and no git commands: these instructions pass the sandbox check.
+				"instructions": (
+					f"Integration PR #{pr} now merges without conflicts; resume the project with a fresh"
+					" integration conflict budget."
+				),
+				"target_repo": "consumer",
+			}
+			return result("resume", "pr_mergeable", pr, verdict, None, merge_text)
+		# Without a retry_budget round the resume would carry no new round
+		# marker, so the poller's once-per-round guard (#11212) would keep the
+		# lifetime counter at the cap: a person decides instead.
+		return park("integration_cap_no_verdict")
+	if "wait" in allowed:
+		reason = "pr_conflicting" if pr_state == "open" and facts.get("mergeable") is False else "pr_state_unknown"
+		lead = (
+			f"Integration PR #{pr} still conflicts with the default branch."
+			if reason == "pr_conflicting"
+			else f"Integration PR #{pr}'s merge state is not known yet (GitHub may still be computing it)."
+		)
+		# The ledger cuts a reason at INTEGRATION_CAP_TEXT_MAX: budget the merge
+		# text after the lead so the merge command is never the part cut off.
+		hold_text = integration_cap_merge_text(state, facts, INTEGRATION_CAP_TEXT_MAX - len(lead) - 1)
+		return result("hold", reason, pr, wait_verdict(f"{lead} {hold_text}"), None, merge_text)
+	return park("integration_cap_no_verdict")
 
 
 def plan(verdict: dict, ctx: dict) -> list[dict]:
@@ -2641,6 +2841,12 @@ def build_parser() -> argparse.ArgumentParser:
 	# How the fix-up wait ended (#8191): "merged", or "closed as already
 	# implemented" for an implement success-no-op close.
 	followup_handoff_cmd.add_argument("--done-text", default="merged")
+	# Issue #11273: the integration lifetime-cap route (no model call).
+	cap_route_cmd = sub.add_parser("integration-cap-route")
+	cap_route_cmd.add_argument("--context-file", required=True)
+	cap_route_cmd.add_argument("--state-file", required=True)
+	cap_route_cmd.add_argument("--pr-facts-file", required=True)
+	cap_route_cmd.add_argument("--decision-file", required=True)
 	# #10383: the fix-up head route and the verdict the judge records.
 	route_cmd = sub.add_parser("fixup-route")
 	route_cmd.add_argument("--verdict-file", required=True)
@@ -2745,6 +2951,13 @@ def run(argv: list[str] | None = None) -> dict:
 		return {"ops": regrant_ops(ctx, rejection.get("run", ""), rejection.get("paths") or [])}
 	if args.command == "fixup-escalate":
 		return {"ops": fixup_escalate_ops(ctx, args.origin)}
+	if args.command == "integration-cap-route":
+		cap_state = _read_json(args.state_file, "--state-file")
+		try:
+			cap_facts = _read_json(args.pr_facts_file, "--pr-facts-file")
+		except InputError:
+			cap_facts = {}
+		return integration_cap_route(ctx, cap_state, cap_facts, _read_json(args.decision_file, "--decision-file"))
 	if args.command == "fixup-route":
 		route_verdict = _read_json(args.verdict_file, "--verdict-file")
 		if not isinstance(route_verdict, dict):

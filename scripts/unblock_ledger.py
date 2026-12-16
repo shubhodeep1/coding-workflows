@@ -68,6 +68,9 @@ Rules enforced here:
     scripts/unblock_judge.sh closes a standalone issue as completed instead
     of resuming it.
 
+    A `pr_mergeable` hold (#11273) has ref `<pr>` and is met once that pull
+    request is merged, or open and free of merge conflicts.
+
     A `workflow_run` hold (#11231) has ref `<file>@<branch>` (for example
     `hold=workflow_run ref=release-gate.yml@main`) and is met once a run of
     that workflow on that branch, started after the hold comment's
@@ -75,7 +78,8 @@ Rules enforced here:
 
     It is offered at most MAX_HOLDS_PER_ITEM times per item, never for a
     condition this item already saw met (except `workflow_run`, whose bound
-    moves with each new hold comment; and #10881: a
+    moves with each new hold comment, and `pr_mergeable`, which can conflict
+    again; and #10881: a
     `delivers: true` pr_on_branch wait may reuse, once, a condition an
     ordinary hold met, never one listed in the decision's
     `holds_met_delivers`), and not at all when the caller
@@ -338,7 +342,11 @@ CANCEL_INTEGRATION_REF_RE = re.compile(r"^orchestrator/", re.IGNORECASE)
 # in this repository completes, and that run started after the hold marker
 # comment's `created_at` (no marker field, so old markers parse unchanged).
 # Its ref is <file>@<branch>.
-HOLD_KINDS = ("pr_on_branch", "item_closed", "placeholder_retired", "pr_check_green", "workflow_run")
+# pr_mergeable (issue #11273, re-issue of #11203): pull request <pr> (an
+# orchestrator project's integration PR) is merged, or open with
+# `mergeable == true` and `mergeable_state != "dirty"` (the conflict signal;
+# failing checks are not a merge conflict). Its ref is <pr>.
+HOLD_KINDS = ("pr_on_branch", "item_closed", "placeholder_retired", "pr_check_green", "workflow_run", "pr_mergeable")
 HOLD_STATES = ("done", "expired")
 MAX_HOLDS_PER_ITEM = 3
 # The deterministic conditions under which `decide` makes an item terminal;
@@ -724,6 +732,11 @@ def hold_ref(wait_for: object, item: int | None = None) -> tuple[str, str]:
 		if item is not None and number == item:
 			raise UsageError("wait_for item_closed cannot wait for the blocked item itself")
 		return kind, str(number)
+	if kind == "pr_mergeable":
+		pr = wait_for.get("pr")
+		if type(pr) is not int or pr < 1:
+			raise UsageError("wait_for pr_mergeable needs 'pr': a positive pull request number")
+		return kind, str(pr)
 	if kind == "pr_check_green":
 		pr, check = wait_for.get("pr"), wait_for.get("check")
 		if type(pr) is not int or pr < 1:
@@ -776,6 +789,10 @@ def wait_for_from_ref(kind: str, ref: str) -> dict:
 		if not sep or not workflow or not branch:
 			raise UsageError(f"hold ref {ref!r} is not <file>@<branch>")
 		return {"kind": kind, "workflow": workflow, "branch": branch}
+	if kind == "pr_mergeable":
+		if not ref.isdigit():
+			raise UsageError(f"hold ref {ref!r} is not a pull request number")
+		return {"kind": kind, "pr": int(ref)}
 	return {"kind": kind, "placeholder": ref}
 
 
@@ -1808,7 +1825,10 @@ def validate(
 		# Issue #11231: a workflow_run hold is bounded by its own comment's
 		# created_at, so a repeat wait on the same <file>@<branch> waits for a
 		# later run; MAX_HOLDS_PER_ITEM still bounds the repeats.
-		if hold_kind != "workflow_run" and condition in (decision.get("holds_met") or []) and (
+		# Issue #11273: a pr_mergeable hold is exempt for the same reason in
+		# another form: the integration PR can conflict again once the default
+		# branch moves, so a met condition says nothing about the next cap.
+		if hold_kind not in ("workflow_run", "pr_mergeable") and condition in (decision.get("holds_met") or []) and (
 			hold_delivers is not True or condition in (decision.get("holds_met_delivers") or [])
 		):
 			raise UsageError(f"wait condition {hold_kind}:{ref} was already met on this item; pick another verdict")
