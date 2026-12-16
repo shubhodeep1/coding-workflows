@@ -171,10 +171,13 @@ main()
 		| awk '$2 ~ /^runner-bake-/' | sort -k3 -r | tail -n +"$((KEEP_SNAPSHOTS + 1))" \
 		| while read -r id name _; do
 			[ "${id}" = "${snapshot}" ] && continue
+			# The image deployed before this run is the rollback target: never prune it,
+			# even when leftover snapshots from failed runs are newer.
+			[ "${id}" = "${current_image}" ] && continue
 			# Best effort: the scaler already runs the new image, so a failed prune must not fail the run.
 			doctl compute snapshot delete "${id}" --force > /dev/null && log "outcome=pruned snapshot=${name}" \
 				|| log "outcome=prune_failed snapshot=${name}"
-		done
+		done || log "outcome=prune_failed reason=list"
 }
 
 main "$@"
