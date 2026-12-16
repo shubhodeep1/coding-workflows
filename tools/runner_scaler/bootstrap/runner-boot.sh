@@ -234,6 +234,7 @@ prewarm_python()
 {
 	# prewarm_python <series>: the newest stable build for this Ubuntu release,
 	# installed with the package's own setup.sh as the runner user.
+	# The tarball's setup.sh is not executable (setup-python runs it with bash).
 	local series="$1" os_version version url dir
 	os_version="$(. /etc/os-release && printf '%s' "${VERSION_ID}")"
 	read -r version url < <(curl -fsSL --retry 3 "${PYTHON_VERSIONS_MANIFEST}" | python3 -c '
@@ -252,7 +253,7 @@ sys.exit(1)
 	curl -fsSL --retry 3 "${url}" | tar -xz -C "${dir}" || { rm -rf "${dir}"; return 1; }
 	chown -R "${RUNNER_USER}:${RUNNER_USER}" "${dir}" || return 1
 	runuser -u "${RUNNER_USER}" -- env AGENT_TOOLSDIRECTORY="${TOOL_CACHE_DIR}" RUNNER_TOOL_CACHE="${TOOL_CACHE_DIR}" \
-		bash -c 'cd "$1" && ./setup.sh' prewarm-python "${dir}" > /dev/null || { rm -rf "${dir}"; return 1; }
+		bash -c 'cd "$1" && bash ./setup.sh' prewarm-python "${dir}" > /dev/null || { rm -rf "${dir}"; return 1; }
 	rm -rf "${dir}"
 	console "outcome=prewarmed python=${version}"
 }
