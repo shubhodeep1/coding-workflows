@@ -30,6 +30,9 @@ from datetime import datetime, timedelta, timezone
 
 API = "https://api.github.com"
 DO_LABEL = "do-runner"
+# Alert body cap: Telegram's sendMessage limit is 4096 characters, and the
+# workflow appends RUN_URL and tg_send_msg a level prefix.
+TELEGRAM_BODY_BUDGET = 3500
 
 # name -> pattern. Each names a missing or broken piece of the machine, not a
 # failing test or a model answer.
@@ -231,15 +234,28 @@ def check(client: Client, repos: list[str], since: datetime, max_jobs: int) -> d
 
 def telegram_text(summary: dict) -> str:
 	lines = [f"DO runner environment gap: {len(summary['gaps'])} marker(s) on droplets that the GitHub-hosted run of the same job does not show."]
-	for gap in summary["gaps"][:8]:
-		lines.append(f"- {gap['repo']} / {gap['workflow']} / {gap['job']}: {gap['marker']}: {gap['line'][:160]}")
-		lines.append(f"  droplet: {gap['droplet_job']}")
-		lines.append(f"  hosted: {gap['hosted_job'] or 'none found'}")
 	# A gap alert exits 2 even when a listing failed; name what went unscanned.
+	closing = []
 	if summary.get("repos_failed"):
-		lines.append(f"Not scanned (listing failed): {', '.join(summary['repos_failed'])}")
-	lines.append("Likely fix: tools/runner_scaler/bootstrap/runner-boot.sh.")
-	return "\n".join(lines)
+		closing.append(f"Not scanned (listing failed): {', '.join(summary['repos_failed'])}"[:300])
+	closing.append("Likely fix: tools/runner_scaler/bootstrap/runner-boot.sh.")
+	# Telegram rejects text over 4096 characters and tg_send_msg only warns, so
+	# stay under TELEGRAM_BODY_BUDGET, leaving room for the workflow's RUN_URL
+	# and the level prefix, and say how many gaps were left out.
+	shown = 0
+	for gap in summary["gaps"][:8]:
+		block = [
+			f"- {gap['repo']} / {gap['workflow']} / {gap['job']}: {gap['marker']}: {gap['line'][:160]}",
+			f"  droplet: {gap['droplet_job']}",
+			f"  hosted: {gap['hosted_job'] or 'none found'}",
+		]
+		if len("\n".join(lines + block + closing)) > TELEGRAM_BODY_BUDGET - 80:
+			break
+		lines.extend(block)
+		shown += 1
+	if shown < len(summary["gaps"]):
+		lines.append(f"(+{len(summary['gaps']) - shown} more gaps; see the run log or the --output JSON)")
+	return "\n".join(lines + closing)
 
 
 def _parse(value: str) -> datetime:

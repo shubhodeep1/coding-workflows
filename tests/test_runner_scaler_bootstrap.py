@@ -485,3 +485,16 @@ def test_env_gap_workflow_runs_hourly_and_alerts() -> None:
 	assert "cron: '41 * * * *'" in workflow
 	assert "python3 tools/runner_scaler/env_gap_check.py" in workflow
 	assert "secrets.GH_PAT" in workflow and "tg_send_msg" in workflow
+
+
+def test_env_gap_telegram_text_stays_under_the_telegram_limit() -> None:
+	gap = _env_gap()
+	gaps = [{
+		"repo": "shubhodeep1/tele-funtoken-msg-scoring", "workflow": "W" * 40, "job": "J" * 40,
+		"marker": "permission_denied", "line": "x" * 300,
+		"droplet_job": "https://github.com/" + "d" * 90, "hosted_job": "https://github.com/" + "h" * 90,
+	} for _ in range(12)]
+	text = gap.telegram_text({"gaps": gaps, "repos_failed": ["owner/" + "r" * 60] * 10})
+	assert len(text) <= gap.TELEGRAM_BODY_BUDGET
+	assert "more gaps" in text and "Not scanned (listing failed)" in text
+	assert text.rstrip().endswith("Likely fix: tools/runner_scaler/bootstrap/runner-boot.sh.")
