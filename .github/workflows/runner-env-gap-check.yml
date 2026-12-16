@@ -25,6 +25,12 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Own job (§26): 0 -> 24 jobs a day. The only other hourly job on this cron,
+  # workflow-failure-heal-intake.yml's intake (up to 168 minutes, writes
+  # issues), would delay this scan behind its own work and couple the two
+  # failures; runner-scaler-health-probe.yml runs every 10 minutes with a
+  # 5-minute timeout and holds no GH_PAT, so folding the scan there would hand
+  # it GH_PAT and outgrow its timeout.
   env-gap-check:
     if: github.repository == 'shubhodeep1/coding-workflows'
     runs-on: ubuntu-26.04
@@ -37,6 +43,7 @@ jobs:
           # branch's env_gap_check.py with GH_PAT.
           ref: ${{ github.event.repository.default_branch || github.ref_name }}
           fetch-depth: 1
+          persist-credentials: false
 
       - name: Scan do-runner job logs
         id: scan
@@ -48,6 +55,11 @@ jobs:
           set -euo pipefail
           if [ -z "${GH_TOKEN:-}" ]; then
             echo "::error::secrets.GH_PAT is required to read consumer job logs."
+            exit 1
+          fi
+          # argparse's usage error is exit 2, the script's gaps-found code.
+          if ! [[ "${SINCE_MINUTES}" =~ ^[0-9]+$ ]]; then
+            echo "::error::since_minutes must be a whole number of minutes, got '${SINCE_MINUTES}'."
             exit 1
           fi
           body="${RUNNER_TEMP}/env-gap-telegram.txt"
