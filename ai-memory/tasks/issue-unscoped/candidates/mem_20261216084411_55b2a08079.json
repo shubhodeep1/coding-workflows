@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tools/runner_scaler/bootstrap/rebake.sh:170-175 | severity=high | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: After re-reading the app spec, `set-image` unconditionally overwrites `RUNNER_SCALER_IMAGE` with the new snapshot without comparing to `current_image`, so an operator rollback made during the bake/verify window is silently reverted.\n  WHY: The README tells operators to roll back by setting the image, and the run then logs `outcome=deployed`; severity disagreement: NIT (anthropic_claude-opus-5_5, z-ai_glm-5_3-flash) vs MAJOR (openai_gpt-6-luna), highest used (MAJOR mapped to high).\n- tools/runner_scaler/bootstrap/rebake.sh:177-189 | severity=high | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The `doctl compute snapshot list ... | awk | sort | tail | while` prune pipeline is unguarded under `set -euo pipefail`, so a list failure after `outcome=deployed` exits 1.\n  WHY: The Telegram alert wrongly says the scaler stays on its current image although the app was already updated; severity disagreement: NIT (anthropic_claude-opus-5_5, openai_gpt-6-luna) vs MAJOR (z-ai_glm-5_3-flash), highest used (MAJOR mapped to high).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tools/runner_scaler/bootstrap/rebake.sh:170-174 | severity=NIT | confidence=3\n  PROBLEM: `set-image` overwrites `RUNNER_SCALER_IMAGE` without comparing the freshly read value to `current_image` (read at line 113), so an operator rollback during the bake is replaced by the new snapshot.\n  WHY: The operator's rollback is switched back and logged as `outcome=deployed`; the prune guard at line 181 protects the stale value.\n- tools/runner_scaler/bootstrap/rebake.sh:177-189 | severity=NIT | confidence=4\n  PROBLEM: The `snapshot list` feeding the prune pipeline is still fatal under `set -euo pipefail`, so `main` exits 1 after `outcome=deployed`.\n  WHY: The job fails and the Telegram alert says the scaler stays on its current image although the app was already updated. Suggested fix: `|| log \"outcome=prune_failed reason=list\"`.\n- (HARDENING_SUGGESTIONS, 2 items) Skip the deploy with `outcome=skipped reason=image_changed` when the re-read image differs from `current_image` (rebake.sh 172-173, ~4 lines); append `|| log \"outcome=prune_failed reason=list\"` to the prune pipeline (line 189, 1 line). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tools/runner_scaler/bootstrap/rebake.sh:170-174 | severity=MAJOR | confidence=4\n  PROBLEM: The script rereads the app spec but unconditionally sets `RUNNER_SCALER_IMAGE` to the snapshot produced by this run.\n  WHY: An operator rollback of the image made during bake and verification is overwritten; the reread preserves other spec changes but not the image rollback.\n- tools/runner_scaler/bootstrap/rebake.sh:177-189 | severity=NIT | confidence=4\n  PROBLEM: The snapshot-list command remains in a pipeline under `set -euo pipefail` without best-effort error handling.\n  WHY: If listing fails after deploy, the workflow reports a rebake failure and the Telegram alert says the scaler stayed on its current image, though line 174 already updated the app.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tools/runner_scaler/bootstrap/rebake.sh:177-189 | severity=MAJOR | confidence=4\n  PROBLEM: The snapshot-list prune pipeline is unguarded under `set -euo pipefail`, although the last run made the snapshot delete best-effort.\n  WHY: After `outcome=deployed`, a transient list failure fails the run and the alert falsely says the scaler stays on its current image, which could prompt an operator to roll back a good image.\n- tools/runner_scaler/bootstrap/rebake.sh:170-175 | severity=NIT | confidence=3\n  PROBLEM: The spec re-read protects non-image changes, but `set-image` overwrites `RUNNER_SCALER_IMAGE` with the earlier-built snapshot, ignoring the re-read value.\n  WHY: An operator rollback during the up-to-40-minute bake/verify window is silently reverted with no log line. Suggested guard: skip with `outcome=concurrent_change` when the image differs from `current_image`.\n- (HARDENING_SUGGESTIONS, 2 items) cleanup(), lines 62-66: `doctl compute droplet delete --tag-name runner-bake --force` is account-wide, so a per-run tag (`REBAKE_TAG=\"runner-bake-${RUN_ID:-$$}\"`) is suggested (~4 lines); line 177: capture the snapshot list first with `|| true` and log `outcome=prune_failed reason=list` (~5 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "5ad0821db544e09f6395d643307ce7a0a7b1d9151b2e978e415b0c74b3d9dc69",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11346,
+    "run_id": "49752739883",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49752739883",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261216084411_55b2a08079",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11346,
+    "run_id": "49752739883"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-16T08:44:11Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
