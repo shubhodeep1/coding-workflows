@@ -42,6 +42,9 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
         with:
+          # Default branch only: a dispatch on another branch must not run that
+          # branch's rebake.sh / rebake_render.py with RUNNER_REBAKE_DO_TOKEN.
+          ref: ${{ github.event.repository.default_branch || github.ref_name }}
           fetch-depth: 1
 
       - name: Check token
