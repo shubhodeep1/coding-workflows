@@ -1,0 +1,21 @@
+{
+  "discovered_at": "2026-12-16T11:12:28Z",
+  "issue_number": null,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 001 as out-of-scope; anchor=tools/runner_scaler/bootstrap/rebake.sh:177-189; cited_path=copilot-pull-request-reviewer (check run 49774403262); files_touched=.github/workflows/runner-image-rebake.yml, README.md, agents.md, changelog.d/9725-runner-boot-reports.md, docs/INVENTORY.md, tests/test_runner_scaler_bootstrap.py, tools/runner_scaler/bootstrap/rebake.sh, tools/runner_scaler/bootstrap/rebake_render.py.",
+  "phase": "review_autofix",
+  "pr_number": 11375,
+  "record_id": "lesson_20261216111228_9eb747b25e",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "copilot-pull-request-reviewer (check run 49774403262)",
+    "tools/runner_scaler/bootstrap/rebake.sh",
+    ".github/workflows/runner-image-rebake.yml",
+    "README.md",
+    "agents.md",
+    "changelog.d/9725-runner-boot-reports.md",
+    "docs/INVENTORY.md",
+    "tests/test_runner_scaler_bootstrap.py",
+    "tools/runner_scaler/bootstrap/rebake_render.py"
+  ]
+}
