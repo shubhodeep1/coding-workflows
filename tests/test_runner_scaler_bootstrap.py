@@ -203,3 +203,13 @@ def test_repo_slugs_are_droplet_and_tag_safe() -> None:
 	assert repo_slug("shubhodeep1/digital_pa") == "digital-pa"
 	assert repo_slug("o/" + "x" * 90) == "x" * 40
 	assert re.fullmatch(r"[a-z0-9-]+", repo_slug("o/--Weird__Name.."))
+
+
+def test_self_check_waits_for_docker_before_failing() -> None:
+	# needrestart can restart dockerd right after the runner's dependency install.
+	wait = TEXT[TEXT.index("wait_for_docker()"):TEXT.index("self_check()")]
+	assert "$(seq 1 12)" in wait and "sleep 5" in wait and 'docker info' in wait
+	assert "docker_info_failed" in wait
+	self_check = TEXT[TEXT.index("self_check()"):TEXT.index("main()")]
+	assert "wait_for_docker || fail_boot docker_unreachable" in self_check
+
