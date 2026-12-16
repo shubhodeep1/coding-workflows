@@ -108,6 +108,38 @@ FAILED_LABEL_RE = re.compile(r"^ai:.+-failed$")
 UNREACHABLE_FOLLOWUP_MARKER = "<!-- AI_REVIEW_UNREACHABLE_FOLLOWUP pr="
 CLASSIFICATION_LINE_RE = re.compile(r"^[ \t]*CLASSIFICATION:[ \t]*(.*?)[ \t]*$", re.MULTILINE)
 GENERATED_CHORE_REF_RE = re.compile(r"^auto/(workflow-log-analysis-report|validation-selftest-status|issue-pr-audit-report)-[0-9]+-[0-9]+$")
+# Heal issue header lines (AUD-007, #11214), copied from scripts/workflow_failure_heal.py
+# (MARKER_PREFIX, _HEAL_RED_MAIN_GROUP_MARKER_LINE_RE, parse_red_main_group_marker)
+# rather than imported. Matched with fullmatch on the leading header lines only.
+AUDIT_HEAL_HEADER_PREFIX = "<!-- workflow-failure-heal:"
+AUDIT_HEAL_FP_LINE_RE = re.compile(r"<!-- workflow-failure-heal:fp=([0-9a-f]{64}) -->")
+AUDIT_HEAL_RED_MAIN_GROUP_LINE_RE = re.compile(r"<!-- workflow-failure-heal:red-main-group=([0-9a-f]{64}) -->")
+# Forward-merge PR heads (AUD-007): one fixed title by design.
+FORWARD_MERGE_REF_RE = re.compile(r"^auto/forward-merge-stable-")
+# Release-gate E2E fixtures (AUD-005, #10729), created under the pipeline token
+# by .github/workflows/test-and-mark-stable.yml and closed by its cleanup.
+# The label is set on the orchestrate fixture's tracking issue
+# (tracking_labels=e2e-smoke-test) and on smoke / alt-model fixture PRs
+# (.github/workflows/implement.yml). The orchestrator tracking title is
+# model-written and may drop the smoke marker, so it is matched by its label,
+# not its title.
+RELEASE_GATE_FIXTURE_LABEL = "e2e-smoke-test"
+# Fixture titles: "[E2E Smoke Test] ... (run N)", "[E2E Clarify Negative Test]
+# ... (run N)", "[E2E Smoke Test alt-model] ... (run N)" and the orchestrate
+# project text "[E2E Orchestrate Smoke N]". The "[Orchestrator] " prefix is the
+# issue's suggestion; it is kept optional because it is not confirmed in the
+# workflow (tracking titles are model-written).
+RELEASE_GATE_FIXTURE_TITLE_RE = re.compile(r"^(\[Orchestrator\] )?\[E2E [A-Za-z -]+( [0-9]+)?\]")
+# Run id shapes, as captured by the fixture reaper in scripts/auto_release_stable.sh.
+RELEASE_GATE_FIXTURE_RUN_RE = re.compile(r"\(run [1-9][0-9]{4,19}\)|E2E Orchestrate Smoke [1-9][0-9]{4,19}")
+# Orchestrator child body footer (.github/workflows/orchestrate.yml). Children
+# carry neither the fixture label nor an E2E title, so they are found through
+# their tracking issue.
+RELEASE_GATE_TRACKING_REF_RE = re.compile(r"^[ \t]*- Tracking issue: #([0-9]{1,10})\b", re.MULTILINE)
+# PR heads of fixture issues: `ai/issue-<n>`, and the orchestrate fixture's
+# integration PR `orchestrator/project-<tracking>`, which the release-gate
+# cleanup also closes unmerged (#10729 review).
+RELEASE_GATE_PR_HEAD_RE = re.compile(r"^(?:ai/issue|orchestrator/project)-([0-9]{1,10})$")
 RUN_URL_RE = re.compile(r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/actions/runs/([0-9]{1,20})")
 SECRET_RE = re.compile(r"(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})")
 CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
@@ -696,6 +728,102 @@ def labels_at_close(labels: set[str], events: list[dict[str, Any]], closed_at: d
 	return result
 
 
+def _release_gate_fixture_marked(item: dict[str, Any], settings: dict[str, Any]) -> bool:
+	"""The item's own fixture markers: pipeline-login author plus the label, or an E2E title with a run id."""
+	pipeline_login = settings.get("pipeline_login") or ""
+	if not pipeline_login or item.get("author") != pipeline_login:
+		return False
+	if RELEASE_GATE_FIXTURE_LABEL in (item.get("labels") or []):
+		return True
+	title = item.get("title") or ""
+	return bool(RELEASE_GATE_FIXTURE_TITLE_RE.match(title) and RELEASE_GATE_FIXTURE_RUN_RE.search(title))
+
+
+def release_gate_fixture(item: dict[str, Any], detail: dict[str, Any] | None, settings: dict[str, Any]) -> bool:
+	"""A release-gate E2E fixture created by the pipeline login (AUD-005, #10729).
+
+	Beyond the item's own markers, ``settings["release_gate_fixture_issues"]``
+	(built per repository by ``classify`` from collected peers; no API calls)
+	adds orchestrator fixture children (``- Tracking issue: #N`` footer) and
+	pull requests on ``ai/issue-<n>`` or ``orchestrator/project-<n>`` heads of
+	fixture issues.
+	"""
+	if _release_gate_fixture_marked(item, settings):
+		return True
+	pipeline_login = settings.get("pipeline_login") or ""
+	fixture_issues = settings.get("release_gate_fixture_issues") or frozenset()
+	if not pipeline_login or item.get("author") != pipeline_login or not fixture_issues:
+		return False
+	if item.get("is_pr"):
+		head = (detail or {}).get("head_ref") or item.get("head_ref") or ""
+		match = RELEASE_GATE_PR_HEAD_RE.match(head)
+		return bool(match) and int(match.group(1)) in fixture_issues
+	if "ai:orchestrator-managed" not in (item.get("labels") or []):
+		return False
+	# Coverage limit: normalize_item keeps only the first BODY_MAX * 2 characters
+	# and the footer sits at the end of the body, so a longer child is not matched
+	# (a false flag only, as before AUD-005; fixture children are short smoke tasks).
+	return any(int(number) in fixture_issues for number in RELEASE_GATE_TRACKING_REF_RE.findall(item.get("body") or ""))
+
+
+def release_gate_fixture_issue_numbers(peers: list[dict[str, Any]], settings: dict[str, Any]) -> frozenset[int]:
+	"""Issue numbers of fixture issues among ``peers``: marked issues, then
+	orchestrator children pointing at them. State peers (title hash only) are skipped."""
+	listed = [peer for peer in peers if isinstance(peer, dict) and "title" in peer and not peer.get("is_pr") and isinstance(peer.get("number"), int)]
+	marked = frozenset(peer["number"] for peer in listed if _release_gate_fixture_marked(peer, settings))
+	if not marked:
+		return marked
+	child_settings = {**settings, "release_gate_fixture_issues": marked}
+	children = {peer["number"] for peer in listed if release_gate_fixture(peer, None, child_settings)}
+	return marked | frozenset(children)
+
+
+def _heal_identity(entry: dict[str, Any], settings: dict[str, Any]) -> tuple[str, str] | None:
+	"""``(fp, red_main_group_or_empty)`` of a trusted heal issue; ``None`` otherwise (AUD-007).
+
+	State peers (no ``title`` key) and untrusted authors never count; the
+	trust check is the one ``nonactionable_followup`` uses. Only the leading
+	run of ``<!-- workflow-failure-heal:`` header lines is read, with exact
+	full-line matches, so a marker quoted later in the body never counts
+	(same rule as workflow_failure_heal.parse_red_main_group_marker, #9823).
+	"""
+	if not isinstance(entry, dict) or "title" not in entry:
+		return None
+	if not is_trusted_author(entry.get("author", ""), entry.get("author_association", ""), settings.get("pipeline_login") or ""):
+		return None
+	fingerprint = ""
+	group = ""
+	for line in str(entry.get("body") or "").split("\n"):
+		line = line.rstrip("\r")
+		if not line.startswith(AUDIT_HEAL_HEADER_PREFIX):
+			break
+		fp_match = AUDIT_HEAL_FP_LINE_RE.fullmatch(line)
+		if fp_match and not fingerprint:
+			fingerprint = fp_match.group(1)
+			continue
+		group_match = AUDIT_HEAL_RED_MAIN_GROUP_LINE_RE.fullmatch(line)
+		if group_match and not group:
+			group = group_match.group(1)
+	if not fingerprint:
+		return None
+	return fingerprint, group
+
+
+def _forward_merge_overlap(item: dict[str, Any], peer: dict[str, Any]) -> bool:
+	"""Whether two PRs' open intervals ``[created, merged or closed)`` overlap (AUD-007).
+
+	A missing end means still open (an infinite end, the same as "now" since
+	every start is in the past). An unparsable start keeps the flag.
+	"""
+	starts = (parse_time(item.get("created_at")), parse_time(peer.get("created_at")))
+	if starts[0] is None or starts[1] is None:
+		return True
+	ends = [parse_time(entry.get("merged_at")) or parse_time(entry.get("closed_at")) for entry in (item, peer)]
+	a_before_b_ends = ends[1] is None or starts[0] < ends[1]
+	b_before_a_ends = ends[0] is None or starts[1] < ends[0]
+	return a_before_b_ends and b_before_a_ends
+
+
 def waste_signals(item: dict[str, Any], detail: dict[str, Any] | None, peers: list[dict[str, Any]], settings: dict[str, Any]) -> list[str]:
 	"""Tier-1 waste signals of one in-window item (see the issue's list)."""
 	signals: list[str] = []
@@ -709,23 +837,48 @@ def waste_signals(item: dict[str, Any], detail: dict[str, Any] | None, peers: li
 	automation = creating_automation(item, detail)
 	# Generated chore PRs reuse one fixed title by design (AUD-005, PR #10581).
 	generated_chore = bool(GENERATED_CHORE_REF_RE.match(detail.get("head_ref") or item.get("head_ref") or ""))
-	if item["is_pr"] and closed and merged_at is None:
+	# AUD-005 (#10729): release-gate E2E fixtures are closed by cleanup (issues
+	# not planned, PRs unmerged); run 47373255811 gave 9 false flags. Only
+	# closed_unmerged_pr, issue_not_planned and fast_close are skipped.
+	fixture = release_gate_fixture(item, detail, settings)
+	if item["is_pr"] and closed and merged_at is None and not fixture:
 		signals.append("closed_unmerged_pr")
-	if not item["is_pr"] and item.get("state_reason") == "not_planned":
+	if not item["is_pr"] and item.get("state_reason") == "not_planned" and not fixture:
 		signals.append("issue_not_planned")
 	if item.get("state_reason") == "duplicate" or "duplicate" in labels:
 		signals.append("issue_duplicate")
 	title_key = normalize_title(item.get("title", ""))
 	if title_key and created is not None and not generated_chore:
 		key_hash = title_hash(title_key)
+		# AUD-007 (#11214): heal issues and forward-merge PRs share a title by
+		# design. Trusted heal issues compare their fingerprint (or red-main
+		# group); forward-merge PRs are duplicates only while both were open.
+		item_heal = _heal_identity(item, settings)
+		item_head = detail.get("head_ref") or item.get("head_ref") or ""
+		item_forward_merge = bool(item["is_pr"]) and bool(FORWARD_MERGE_REF_RE.match(item_head))
+		peer_head_refs = settings.get("peer_head_refs") or {}
 		for peer in peers:
 			if peer is item or peer.get("number") == item.get("number"):
 				continue
 			peer_created = parse_time(peer.get("created_at"))
 			if peer_created is None or abs((peer_created - created).total_seconds()) > RECENT_TITLE_DAYS * 86400:
 				continue
-			# State peers (recent_title_peers) carry only a title hash.
-			same = peer.get("title_hash") == key_hash if "title_hash" in peer else normalize_title(peer.get("title", "")) == title_key
+			peer_heal = _heal_identity(peer, settings) if item_heal is not None else None
+			if "title_hash" in peer:
+				# State peers (recent_title_peers) carry only a title hash.
+				same = peer.get("title_hash") == key_hash
+			elif item_heal is not None and peer_heal is not None:
+				same = item_heal[0] == peer_heal[0] or (bool(item_heal[1]) and item_heal[1] == peer_heal[1])
+			else:
+				same = normalize_title(peer.get("title", "")) == title_key
+				# Listed peers from /issues carry no head ref; the GraphQL detail's
+				# head ref comes in through peer_head_refs (classify). A peer cut by
+				# the detail cap has none, so title equality decides (coverage
+				# limit). A spoofed forked head can at most drop one advisory flag;
+				# concurrent PRs are still flagged.
+				peer_head = peer.get("head_ref") or peer_head_refs.get(peer.get("number"), "")
+				if same and item_forward_merge and peer.get("is_pr") and FORWARD_MERGE_REF_RE.match(peer_head or ""):
+					same = _forward_merge_overlap(item, peer)
 			if same:
 				signals.append("duplicate_title")
 				break
@@ -747,11 +900,15 @@ def waste_signals(item: dict[str, Any], detail: dict[str, Any] | None, peers: li
 		signals.append("many_review_rounds")
 	closers = [event.get("closer") for event in events if event.get("type") == "ClosedEvent"]
 	closed_by_pr = any(closer == "PullRequest" for closer in closers)
+	# AUD-004: sweep-closed ai:merged children and validated tracking issues are delivered, not noop (#10722).
+	noop_delivered_issue = "ai:merged" in labels or {"ai:orchestrator-tracking", "ai:validated"} <= labels
 	if item["is_pr"] and detail.get("changed_files") == 0:
 		signals.append("noop")
-	elif not item["is_pr"] and closed and automation and item.get("state_reason") == "completed" and not closed_by_pr:
+	elif not item["is_pr"] and closed and automation and item.get("state_reason") == "completed" and not closed_by_pr \
+		and not noop_delivered_issue:
 		signals.append("noop")
-	if not item["is_pr"] and closed and automation and created and closed_at and (closed_at - created) <= dt.timedelta(minutes=30) and not closed_by_pr:
+	if not item["is_pr"] and closed and automation and created and closed_at and (closed_at - created) <= dt.timedelta(minutes=30) and not closed_by_pr \
+		and not fixture:
 		signals.append("fast_close")
 	# AUD-006: a review follow-up whose findings are all non-actionable (#10543, PR #10574).
 	# Coverage limit: normalize_item keeps only the first BODY_MAX * 2 characters
@@ -774,10 +931,12 @@ def waste_signals(item: dict[str, Any], detail: dict[str, Any] | None, peers: li
 	return signals
 
 
-def clean_category(item: dict[str, Any], detail: dict[str, Any] | None) -> str:
+def clean_category(item: dict[str, Any], detail: dict[str, Any] | None, settings: dict[str, Any] | None = None) -> str:
 	head = (detail or {}).get("head_ref") or item.get("head_ref") or ""
 	if GENERATED_CHORE_REF_RE.match(head):
 		return "generated_chore_clean"
+	if settings is not None and release_gate_fixture(item, detail, settings):
+		return "release_gate_fixture_clean"
 	automation = creating_automation(item, detail)
 	who = re.sub(r"[^a-z0-9]+", "_", automation.lower()).strip("_") if automation else "human"
 	return f"{who}_{'pr' if item['is_pr'] else 'issue'}_clean"
@@ -1183,6 +1342,18 @@ def classify(raw: dict[str, Any], state: dict[str, Any], settings: dict[str, Any
 		state_peers = [] if redacted else recent_title_peers(old_repos.get(display))
 		listed_numbers = {item.get("number") for item in peers}
 		peers += [peer for peer in state_peers if peer["number"] not in listed_numbers]
+		# Per-repository fixture issues for release_gate_fixture (AUD-005).
+		repo_signal_settings = {**signal_settings, "release_gate_fixture_issues": release_gate_fixture_issue_numbers(peers, signal_settings)}
+		# Listed peers' head refs from the already-read GraphQL details (AUD-007).
+		repo_signal_settings["peer_head_refs"] = {
+			peer["number"]: peer_detail["head_ref"]
+			for peer, peer_detail in (
+				(peer, details.get(item_key(peer["repo"], peer["number"])))
+				for peer in peers
+				if "title" in peer and isinstance(peer.get("number"), int) and isinstance(peer.get("repo"), str)
+			)
+			if isinstance(peer_detail, dict) and peer_detail.get("head_ref")
+		}
 		if not redacted:
 			recent = next_recent_titles(state_peers, window + (record.get("open") or []), now)
 			if recent:
@@ -1192,7 +1363,7 @@ def classify(raw: dict[str, Any], state: dict[str, Any], settings: dict[str, Any
 			detail = details.get(key)
 			if not in_window(item, cursor) and not reopened_since(detail, cursor):
 				continue
-			signals = waste_signals(item, detail, peers, signal_settings)
+			signals = waste_signals(item, detail, peers, repo_signal_settings)
 			if redacted:
 				# nonactionable_followup is derived from the body; keep body-derived
 				# facts about a private item out of the public report (D7).
@@ -1205,7 +1376,7 @@ def classify(raw: dict[str, Any], state: dict[str, Any], settings: dict[str, Any
 				cov["flagged"] += 1
 			else:
 				entry["flagged"] = False
-				entry["category"] = clean_category(item, detail)
+				entry["category"] = clean_category(item, detail, repo_signal_settings)
 				clean_counts[entry["category"]] = clean_counts.get(entry["category"], 0) + 1
 				clean_keys.append(entry["key"])
 			items.append(entry)

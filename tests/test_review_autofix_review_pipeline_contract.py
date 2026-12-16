@@ -1307,7 +1307,7 @@ def _run_review_tier_harness(
 			"REVIEW_TIER_LITE_MAX_LOC": "50",
 			"REVIEW_TIER_LITE_REVIEWER_SLUG": "z-ai/glm-5.3-flash",
 			"REVIEW_TIER_STANDARD_MAX_LOC": "200",
-			"REVIEW_TIER_STANDARD_REVIEWER_SLUGS": "z-ai/glm-5.3-flash,openai/gpt-6.2-astra",
+			"REVIEW_TIER_STANDARD_REVIEWER_SLUGS": "z-ai/glm-5.3-flash,openai/gpt-6-luna",
 			"REVIEWER_MODELS": "\n".join(_workflow_reviewer_models()) + "\n",
 			"PR_DIFF_FILE": str(files["pr_diff"]),
 			"ORIGINAL_PR_DIFF_FILE": str(files["pr_diff"]),
@@ -4473,7 +4473,7 @@ def test_review_tier_resolver_routes_lite_standard_and_full_and_handles_override
 	assert standard_result["review_tier_file"] == "standard"
 	assert standard_result["active_models"] == [
 		"z-ai/glm-5.3-flash",
-		"openai/gpt-6.2-astra",
+		"openai/gpt-6-luna",
 	]
 	assert "REVIEW_CONSOLIDATOR_ENABLED=0\n" not in standard_result["github_env"]
 	assert "protected=true protected_path=scripts/review_helper.sh" in standard_result["stdout"]
@@ -4714,7 +4714,7 @@ def test_review_tier_lite_draws_from_standard_list_and_defaults_use_whole_panel(
 	assert default_standard_picks == set(reviewer_models)
 
 	# A repo that pins the standard list: lite draws from that list only.
-	pinned_standard = ["z-ai/glm-5.3-flash", "openai/gpt-6.2-astra"]
+	pinned_standard = ["z-ai/glm-5.3-flash", "openai/gpt-6-luna"]
 	assert set(pinned_standard) < set(reviewer_models)
 	excluded = set(reviewer_models) - set(pinned_standard)
 	defaults = {"REVIEW_TIER_LITE_REVIEWER_SLUG": "", "REVIEW_TIER_STANDARD_REVIEWER_SLUGS": ",".join(pinned_standard)}
@@ -4785,7 +4785,7 @@ def test_lite_mistral_context_overflow_retries_with_live_larger_window_reviewer(
 		  REVIEWER_HEALTH_DISPATCH_DECISION=run
 		  if [ "$1" = 'mistralai/mistral-small-2603' ]; then
 		    REVIEWER_HEALTH_DISPATCH_DECISION="$TEST_MISTRAL_HEALTH_DECISION"
-		  elif [ "$1" = 'openai/gpt-6.2-astra' ]; then
+		  elif [ "$1" = 'openai/gpt-6-luna' ]; then
 		    REVIEWER_HEALTH_DISPATCH_DECISION="$TEST_HEALTH_DECISION"
 		  fi
 		}
@@ -4807,22 +4807,22 @@ def test_lite_mistral_context_overflow_retries_with_live_larger_window_reviewer(
 		printf 'RESULT=%s\\nACTIVE=%s\\n' "$result" "$(cat "$REVIEWER_ACTIVE_MODELS_FILE")"
 		""")
 	for error, roster, fallback_status, expected_count, health_decision, mistral_status, mistral_health_decision, expected_success in (
-		("maximum context length exceeded", "mistralai/mistral-small-2603,openai/gpt-6.2-astra", "success", 2, "", "failed", "", 1),
-		("maximum context length is 262144 tokens, however you requested 300000 tokens", "mistralai/mistral-small-2603,openai/gpt-6.2-astra", "success", 2, "", "failed", "", 1),
-		("model context window full", "mistralai/mistral-small-2603,openai/gpt-6.2-astra", "success", 2, "", "failed", "", 1),
-		("maximum context length exceeded", "mistralai/mistral-small-2603,openai/gpt-6.2-astra", "failed", 2, "", "failed", "", 0),
-		("HTTP 401 unauthorized", "mistralai/mistral-small-2603,openai/gpt-6.2-astra", "success", 1, "", "failed", "", 0),
+		("maximum context length exceeded", "mistralai/mistral-small-2603,openai/gpt-6-luna", "success", 2, "", "failed", "", 1),
+		("maximum context length is 262144 tokens, however you requested 300000 tokens", "mistralai/mistral-small-2603,openai/gpt-6-luna", "success", 2, "", "failed", "", 1),
+		("model context window full", "mistralai/mistral-small-2603,openai/gpt-6-luna", "success", 2, "", "failed", "", 1),
+		("maximum context length exceeded", "mistralai/mistral-small-2603,openai/gpt-6-luna", "failed", 2, "", "failed", "", 0),
+		("HTTP 401 unauthorized", "mistralai/mistral-small-2603,openai/gpt-6-luna", "success", 1, "", "failed", "", 0),
 		("maximum context length exceeded", "mistralai/mistral-small-2603", "success", 1, "", "failed", "", 0),
-		("maximum context length exceeded", "mistralai/mistral-small-2603,openai/gpt-6.2-astra", "success", 1, "skip_open", "failed", "", 0),
-		("maximum context length exceeded", "mistralai/mistral-small-2603,openai/gpt-6.2-astra", "success", 2, "run", "failed", "", 1),
-		("HTTP 429 rate limit", "mistralai/mistral-small-2603,openai/gpt-6.2-astra", "success", 2, "", "skipped_unmapped", "", 1),
-		("HTTP 429 rate limit", "mistralai/mistral-small-2603,openai/gpt-6.2-astra", "failed", 2, "", "skipped_unmapped", "", 0),
+		("maximum context length exceeded", "mistralai/mistral-small-2603,openai/gpt-6-luna", "success", 1, "skip_open", "failed", "", 0),
+		("maximum context length exceeded", "mistralai/mistral-small-2603,openai/gpt-6-luna", "success", 2, "run", "failed", "", 1),
+		("HTTP 429 rate limit", "mistralai/mistral-small-2603,openai/gpt-6-luna", "success", 2, "", "skipped_unmapped", "", 1),
+		("HTTP 429 rate limit", "mistralai/mistral-small-2603,openai/gpt-6-luna", "failed", 2, "", "skipped_unmapped", "", 0),
 		("HTTP 429 rate limit", "mistralai/mistral-small-2603", "success", 1, "", "skipped_unmapped", "", 0),
-		("", "mistralai/mistral-small-2603,openai/gpt-6.2-astra", "success", 1, "run", "failed", "skip_open", 1),
-		("", "mistralai/mistral-small-2603,openai/gpt-6.2-astra", "success", 0, "skip_open", "failed", "skip_open", 0),
-		("", "mistralai/mistral-small-2603,openai/gpt-6.2-astra", "skipped_budget", 2, "", "skipped_unmapped", "", 0),
-		("", "mistralai/mistral-small-2603,openai/gpt-6.2-astra", "skipped_budget", 1, "run", "failed", "skip_open", 0),
-		("maximum context length exceeded", "mistralai/mistral-small-2603,openai/gpt-6.2-astra", "skipped_budget", 2, "", "failed", "", 0),
+		("", "mistralai/mistral-small-2603,openai/gpt-6-luna", "success", 1, "run", "failed", "skip_open", 1),
+		("", "mistralai/mistral-small-2603,openai/gpt-6-luna", "success", 0, "skip_open", "failed", "skip_open", 0),
+		("", "mistralai/mistral-small-2603,openai/gpt-6-luna", "skipped_budget", 2, "", "skipped_unmapped", "", 0),
+		("", "mistralai/mistral-small-2603,openai/gpt-6-luna", "skipped_budget", 1, "run", "failed", "skip_open", 0),
+		("maximum context length exceeded", "mistralai/mistral-small-2603,openai/gpt-6-luna", "skipped_budget", 2, "", "failed", "", 0),
 	):
 		with tempfile.TemporaryDirectory(prefix="lite-mistral-overflow-") as temp_dir:
 			root = Path(temp_dir)
@@ -4856,11 +4856,11 @@ def test_lite_mistral_context_overflow_retries_with_live_larger_window_reviewer(
 			called_reviewers = (root / "calls.txt").read_text(encoding="utf-8").splitlines() if (root / "calls.txt").exists() else []
 			assert len(called_reviewers) == expected_count, (mistral_status, mistral_health_decision, fallback_status, proc.stdout, proc.stderr)
 			assert f"RESULT={expected_success}" in proc.stdout
-			assert partial_request_file.exists() == (fallback_status == "skipped_budget" and "openai/gpt-6.2-astra" in called_reviewers), (mistral_status, mistral_health_decision, fallback_status, proc.stdout, proc.stderr)
+			assert partial_request_file.exists() == (fallback_status == "skipped_budget" and "openai/gpt-6-luna" in called_reviewers), (mistral_status, mistral_health_decision, fallback_status, proc.stdout, proc.stderr)
 			if partial_request_file.exists():
 				assert partial_request_file.read_text(encoding="utf-8") == "soft_deadline\n"
 			if expected_success:
-				assert "ACTIVE=openai/gpt-6.2-astra" in proc.stdout
+				assert "ACTIVE=openai/gpt-6-luna" in proc.stdout
 			else:
 				assert "ACTIVE=mistralai/mistral-small-2603" in proc.stdout
 
@@ -5221,7 +5221,7 @@ def test_reviewer_failback_mapping_covers_live_reviewer_roster() -> None:
 			)
 
 	assert sorted(mapped) == [
-		"openai/gpt-6.2-astra",
+		"openai/gpt-6-luna",
 		"z-ai/glm-5.3-flash",
 	]
 	# The Claude review-panel slot never runs on OpenRouter: it retries on
@@ -5235,10 +5235,21 @@ def test_reviewer_failback_mapping_covers_live_reviewer_roster() -> None:
 	assert "mistralai/mistral-small-2603" not in chains
 	assert chains["google/gemini-3.1-flash-lite"] == ["google/gemini-3-flash-preview"]
 	assert chains["google/gemini-3.8-flash"] == ["google/gemini-3.1-flash-lite"]
+	# Panel OpenAI seat for part of 2026-12-07; kept for operator overrides.
+	assert chains["openai/gpt-6.2-sol"] == ["openai/gpt-6-sol"]
+	# Panel OpenAI seat from the 2026-12 panel trim until the 2026-12-07 cost
+	# cut; kept for operator overrides.
 	assert chains["openai/gpt-6.2-astra"] == ["openai/gpt-6.2-sol"]
 	# Retired from the panel in the 2026-12 panel trim; kept for operator overrides.
 	assert chains["minimax/minimax-m3"] == ["minimax/minimax-m2.5"]
+	# The panel's OpenAI seat (back from gpt-6.2-sol on 2026-12-07).
 	assert chains["openai/gpt-6-luna"] == ["openai/gpt-5.6-luna"]
+	# The sole-reviewer rescue slug hardcoded in run_reviewer_pass must stay on
+	# the live roster, or a seat swap that misses the script disables the rescue.
+	rescue_script = (REPO_ROOT / "scripts" / "review_run_reviewers.sh").read_text(encoding="utf-8")
+	rescue_match = re.search(r"normalize_reviewer_model_list \"\$\{REVIEWER_MODELS\}\" \| grep -Fxq '([^']+)'", rescue_script)
+	assert rescue_match, "sole-reviewer rescue roster check not found in review_run_reviewers.sh"
+	assert rescue_match.group(1) in reviewer_models
 	# Retired from the panel in the 2026-10-26 cost cut (lowest unique-finding
 	# yield per dollar); kept for operator overrides.
 	assert chains["qwen/qwen3.7-plus"] == ["qwen/qwen3.6-plus"]
@@ -11637,6 +11648,176 @@ def test_review_convergence_log_prefix_registered() -> None:
 	text = _agents_text_with_fragments()
 	assert "LOG_PREFIX.name=REVIEW_CONVERGENCE" in text
 	assert "- `REVIEW_CONVERGENCE`" in text
+
+
+# ── Review convergence: NIT-only findings and pass-1 support (issue #10856) ──
+
+
+def _conv_pass1_builder_fn() -> str:
+	source = APPLY_FIXES.read_text(encoding="utf-8")
+	match = re.search(r"^build_reviewer_bundle_pass1\(\) \{\n.*?^\}\n", source, re.S | re.M)
+	assert match, "build_reviewer_bundle_pass1 not found"
+	return match.group(0)
+
+
+def _conv_run_pass1_builder(tmp_path: Path, extra_env: dict[str, str] | None = None) -> tuple[subprocess.CompletedProcess[str], Path]:
+	reviews = tmp_path / "previous_reviews"
+	reviews.mkdir(exist_ok=True)
+	files = {
+		"pass1_alpha.txt": "File: a.py\nSEVERITY: NIT\n",
+		"pass1_beta.txt": "No findings.\n",
+		"review_alpha.txt": "pass two\n",
+		"status_pass1_alpha.txt": "success\n",
+		"rejected_pass1_beta.txt": "rejected\n",
+		"consensus_pass1.txt": "ledger\n",
+	}
+	for name, content in files.items():
+		(reviews / name).write_text(content, encoding="utf-8")
+	(tmp_path / "outside.txt").write_text("outside\n", encoding="utf-8")
+	(reviews / "pass1_link.txt").symlink_to(tmp_path / "outside.txt")
+	out = tmp_path / "reviewer_bundle_pass1.txt"
+	env = {
+		k: v
+		for k, v in os.environ.items()
+		if k not in ("ENABLE_REVIEWER_TWO_PASS", "REVIEW_CONVERGENCE_PASS1_SUPPORT_ENABLED", "REVIEW_CONVERGENCE_ENABLED")
+	}
+	env["PREVIOUS_REVIEWS_DIR"] = str(reviews)
+	env.update(extra_env or {})
+	script = "set -euo pipefail\n" + _conv_pass1_builder_fn() + f'build_reviewer_bundle_pass1 "{out}"\n'
+	result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env, timeout=30, check=False)
+	return result, out
+
+
+def test_review_convergence_pass1_bundle_lists_only_pass1_outputs(tmp_path: Path) -> None:
+	result, out = _conv_run_pass1_builder(tmp_path)
+	assert result.returncode == 0, result.stderr
+	text = out.read_text(encoding="utf-8")
+	paths = re.findall(r"^FILE_PATH: (.+)$", text, re.M)
+	assert [Path(p).name for p in paths] == ["pass1_alpha.txt", "pass1_beta.txt"]
+	raw = "File: a.py\nSEVERITY: NIT\n"
+	assert f"FILE_PATH: {paths[0]}\nBYTES: {len(raw.encode())}\nSHA256: {hashlib.sha256(raw.encode()).hexdigest()}\nCONTENT_START\n{raw}\nCONTENT_END\n" in text
+	assert not (tmp_path / "reviewer_bundle_pass1.txt.tmp").exists()
+
+
+def test_review_convergence_pass1_bundle_gated_and_stale_copy_removed(tmp_path: Path) -> None:
+	for env in (
+		{"ENABLE_REVIEWER_TWO_PASS": "false"},
+		{"ENABLE_REVIEWER_TWO_PASS": "OFF"},
+		{"REVIEW_CONVERGENCE_PASS1_SUPPORT_ENABLED": "false"},
+		{"REVIEW_CONVERGENCE_PASS1_SUPPORT_ENABLED": "0"},
+		{"REVIEW_CONVERGENCE_ENABLED": "false"},
+	):
+		case_dir = tmp_path / str(len(list(tmp_path.iterdir())))
+		case_dir.mkdir()
+		(case_dir / "reviewer_bundle_pass1.txt").write_text("stale\n", encoding="utf-8")
+		result, out = _conv_run_pass1_builder(case_dir, env)
+		assert result.returncode == 0, result.stderr
+		assert not out.exists(), env
+	# No pass1_*.txt at all: nothing is written.
+	empty_dir = tmp_path / "empty"
+	(empty_dir / "previous_reviews").mkdir(parents=True)
+	script = "set -euo pipefail\n" + _conv_pass1_builder_fn() + f'build_reviewer_bundle_pass1 "{empty_dir / "b.txt"}"\n'
+	env = dict(os.environ, PREVIOUS_REVIEWS_DIR=str(empty_dir / "previous_reviews"))
+	result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env, timeout=30, check=False)
+	assert result.returncode == 0, result.stderr
+	assert not (empty_dir / "b.txt").exists()
+
+
+def test_review_convergence_pass1_bundle_wired_after_reviewer_bundle() -> None:
+	source = APPLY_FIXES.read_text(encoding="utf-8")
+	bundle_loop = source.index('done < "${REVIEWER_MANIFEST_FILE}"\n')
+	call = source.index('if ! build_reviewer_bundle_pass1 "${REVIEWER_BUNDLE_PASS1_FILE}"; then\n')
+	floor_rules = source.index('bash "${floor_rules_script}" "${REVIEWER_BUNDLE_FILE}" "${FLOOR_TAGS_FILE}"')
+	assert bundle_loop < call < floor_rules
+	assert 'REVIEWER_BUNDLE_PASS1_FILE="${RUNTIME_DIR}/reviewer_bundle_pass1.txt"\nexport REVIEWER_BUNDLE_PASS1_FILE\n' in source
+	# Never embedded in a prompt or passed to floor rules.
+	assert "_embed_input_file \"${RUNTIME_DIR}/reviewer_bundle_pass1.txt\"" not in source
+	ledger = (REPO_ROOT / "scripts" / "review_issue_ledger.sh").read_text(encoding="utf-8")
+	assert 'REVIEWER_BUNDLE_PASS1_FILE="${REVIEWER_BUNDLE_PASS1_FILE:-${RUNTIME_DIR}/reviewer_bundle_pass1.txt}"' in ledger
+
+
+def test_review_convergence_nit_and_pass1_workflow_env_defaults() -> None:
+	text = WORKFLOW.read_text(encoding="utf-8")
+	docs = "      REVIEW_CONVERGENCE_DOCS_ENABLED: ${{ vars.REVIEW_CONVERGENCE_DOCS_ENABLED || 'true' }}\n"
+	nit = "      REVIEW_CONVERGENCE_NIT_ADVISORY_ENABLED: ${{ vars.REVIEW_CONVERGENCE_NIT_ADVISORY_ENABLED || 'true' }}\n"
+	pass1 = "      REVIEW_CONVERGENCE_PASS1_SUPPORT_ENABLED: ${{ vars.REVIEW_CONVERGENCE_PASS1_SUPPORT_ENABLED || 'true' }}\n"
+	assert text.count(nit) == 1 and text.count(pass1) == 1
+	assert text.index(docs) < text.index(nit) < text.index(pass1)
+
+
+def test_review_convergence_editor_prompt_mentions_nit_findings(tmp_path: Path) -> None:
+	rendered = _conv_render_editor_fragment(
+		tmp_path, "001\tsrc/a.py:2\tCORRECTNESS & LOGIC\thigh\talpha\t3\tsummary\n"
+	)
+	assert "(not blocking this round; one reviewer) ===" in rendered
+	assert "`not blocking: one reviewer (convergence round 3)`" in rendered
+	assert (
+		"even when the only finding that covers it is listed above. A finding listed there may also be one that every "
+		"reviewer who raised it rated NIT (issue #10856), so several reviewers may have raised it; treat it the same way "
+		"and use the same fixed reason. For every listed finding this also overrides the non-skippable wording for a "
+		"FLOOR_MULTI_REVIEWER row at the same place; a finding with a FLOOR_CRITICAL_KEYWORD row at its place is never "
+		"listed there, and that row still has to be addressed."
+	) in rendered
+
+
+def _conv_run_floor_stage(tmp_path: Path, *, reuse: bool, cached: str | None, extra_env: dict[str, str]) -> tuple[subprocess.CompletedProcess[str], Path]:
+	source = APPLY_FIXES.read_text(encoding="utf-8")
+	start = source.index('floor_rules_script=""\n')
+	end = source.index('consolidate_script=""\n', start)
+	runtime = tmp_path / "runtime"
+	runtime.mkdir()
+	bundle = runtime / "reviewer_bundle.txt"
+	bundle.write_text("FILE_PATH: /tmp/review_a.txt\nBYTES: 3\nSHA256: 0\nCONTENT_START\nok\n\nCONTENT_END\n", encoding="utf-8")
+	floor = runtime / "floor_tags.txt"
+	if cached is not None:
+		floor.write_text(cached, encoding="utf-8")
+	helper = REPO_ROOT / "scripts" / "review_floor_rules.sh"
+	script = (
+		"set -euo pipefail\n"
+		f'REVIEWER_BUNDLE_FILE="{bundle}"\nFLOOR_TAGS_FILE="{floor}"\n'
+		f"autofix_resume_can_reuse_stage() {{ {'return 0' if reuse else 'return 1'}; }}\n"
+		f'resolve_support_script() {{ printf "%s" "{helper}"; }}\n'
+		+ source[start:end]
+	)
+	env = {k: v for k, v in os.environ.items() if k != "REVIEW_FLOOR_RULES_ENABLED"}
+	env.update(extra_env)
+	result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env, timeout=60, check=False)
+	return result, floor
+
+
+def test_review_convergence_floor_fail_open_writes_failed_marker(tmp_path: Path) -> None:
+	# The real helper fails open (mktemp -d fails), truncates its output and
+	# exits 0; the floor stage still writes the .failed marker.
+	result, floor = _conv_run_floor_stage(tmp_path, reuse=False, cached=None, extra_env={"TMPDIR": str(tmp_path / "missing")})
+	assert result.returncode == 0, result.stderr
+	assert "event=fail_open" in result.stderr
+	assert floor.read_text(encoding="utf-8") == ""
+	assert (tmp_path / "runtime" / "floor_tags.txt.failed").exists()
+	assert not (tmp_path / "runtime" / "floor_tags.txt.stderr").exists()
+
+
+def test_review_convergence_floor_clean_scan_has_no_marker(tmp_path: Path) -> None:
+	result, _floor = _conv_run_floor_stage(tmp_path, reuse=False, cached=None, extra_env={})
+	assert result.returncode == 0, result.stderr
+	assert "event=fail_open" not in result.stderr
+	assert not (tmp_path / "runtime" / "floor_tags.txt.failed").exists()
+
+
+def test_review_convergence_floor_resume_reruns_empty_cache(tmp_path: Path) -> None:
+	# Same-head resume: an empty cached floor_tags.txt is not reused, so a
+	# failed scan is marked again; a non-empty cache is reused.
+	result, _floor = _conv_run_floor_stage(tmp_path, reuse=True, cached="", extra_env={"TMPDIR": str(tmp_path / "missing")})
+	assert result.returncode == 0, result.stderr
+	assert "reusing cached floor_tags.txt" not in result.stdout
+	assert (tmp_path / "runtime" / "floor_tags.txt.failed").exists()
+	other = tmp_path / "other"
+	other.mkdir()
+	cached = "src/a.py:2\tFLOOR_HIGH_CONFIDENCE\treview_a\tx\n"
+	result, floor = _conv_run_floor_stage(other, reuse=True, cached=cached, extra_env={"TMPDIR": str(other / "missing")})
+	assert result.returncode == 0, result.stderr
+	assert "reusing cached floor_tags.txt" in result.stdout
+	assert floor.read_text(encoding="utf-8") == cached
+	assert not (other / "runtime" / "floor_tags.txt.failed").exists()
 
 
 # --- deterministic-skip final CI on the no-wait paths (issue #10151) ---------

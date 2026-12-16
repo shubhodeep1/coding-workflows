@@ -18,8 +18,12 @@
  *     reusable workflows that use .github/actions/claude-pool-token), at
  *     refs/heads/main or at a 40-hex commit SHA that equals the signed
  *     job_workflow_sha and that GitHub's compare API reports as an ancestor
- *     of (or identical to) main or stable. Any other ref, including a
- *     feature branch or refs/heads/stable given as a branch, is refused.
+ *     of (or identical to) main or stable, or at refs/tags/stable (what a
+ *     consumer's `uses: ...@stable` resolves to, since a tag wins over the
+ *     branch of the same name) with a signed 40-hex job_workflow_sha that
+ *     passes the same ancestry check. Tags can be moved, so the tag name
+ *     alone never grants anything. Any other ref, including a feature
+ *     branch, another tag or refs/heads/stable given as a branch, is refused.
  *     A verification call that fails, times out or is rate limited is
  *     refused too (403 workflow_sha_unverifiable); nothing is granted on
  *     uncertainty (issue #6636). An unavailable compare against one branch
@@ -153,6 +157,7 @@ export const ALLOWED_WORKFLOW_FILES: readonly string[] = Object.freeze([
 	"review_autofix.yml",
 	"security-audit.yml",
 	"test-and-mark-stable.yml",
+	"tg_group_pool.yml",
 	"unblock_judge.yml",
 	"validate.yml",
 	"validation-refresh.yml",
@@ -167,6 +172,14 @@ export const TRUSTED_BRANCH_REF = "refs/heads/main";
  * (or identical to) main or stable.
  */
 export const CANDIDATE_BRANCH_REF = "refs/heads/promote-candidate";
+/**
+ * The tag a consumer's `uses: <workflow>@stable` resolves to (GitHub prefers
+ * the tag over the `stable` branch). Accepted for any allowed repository, but
+ * only when the signed job_workflow_sha is an ancestor of (or identical to)
+ * main or stable: a tag can be moved, so the ref alone never grants anything.
+ * refs/heads/stable stays refused.
+ */
+export const STABLE_TAG_REF = "refs/tags/stable";
 /**
  * A SHA-pinned workflow is trusted when it is reachable from one of these
  * branches. Assumption: both are protected and never force-pushed; release
@@ -797,7 +810,10 @@ export function createHandler(deps: Deps)
 		};
 		let response: Response;
 		try {
-			response = await deps.fetch(`${GITHUB_API}/compare/${branch}...${sha}?per_page=1`, {
+			// `heads/<branch>`, never the bare name: a `stable` tag exists next to
+			// the `stable` branch, and a bare name that resolved to the tag would
+			// compare a refs/tags/stable job's SHA with itself ("identical").
+			response = await deps.fetch(`${GITHUB_API}/compare/heads/${branch}...${sha}?per_page=1`, {
 				headers,
 				signal: AbortSignal.timeout(VERIFY_TIMEOUT_MS),
 			});
@@ -1137,7 +1153,7 @@ export function createHandler(deps: Deps)
 		if (workflow.ref === TRUSTED_BRANCH_REF) {
 			return repository;
 		}
-		if (workflow.ref === CANDIDATE_BRANCH_REF && repository.toLowerCase() === SELF_REPO.toLowerCase()) {
+		if (workflow.ref === STABLE_TAG_REF || (workflow.ref === CANDIDATE_BRANCH_REF && repository.toLowerCase() === SELF_REPO.toLowerCase())) {
 			const signedSha = claims.job_workflow_sha;
 			if (typeof signedSha !== "string" || !SHA_RE.test(signedSha)) {
 				throw new Refusal(403, "workflow_sha_mismatch");

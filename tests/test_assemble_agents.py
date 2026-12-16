@@ -323,3 +323,71 @@ def test_two_prs_with_fragments_merge_without_conflict(tmp_path: Path) -> None:
 	assert _run("assemble", tmp_path).returncode == 0
 	text = (tmp_path / "agents.md").read_text(encoding="utf-8")
 	assert "LOG_PREFIX.name=P11\nLOG_PREFIX.name=P12\n" in text
+
+
+# carry (issue #11137): swap a folded fragment for main's version of it.
+
+CARRY_BASE = (
+	'<!-- agents: section="Workflow architecture" -->\nCarry paragraph.\n\n'
+	'<!-- agents: section="Stable log prefixes (contractual)" -->\n- `GAMMA` (old)\nLOG_PREFIX.name=GAMMA\n'
+)
+
+
+def _folded(tmp_path: Path, base: str = CARRY_BASE) -> Path:
+	text, _ = _assembled(tmp_path, {"9-c.md": base})
+	assert "Carry paragraph." in text
+	return tmp_path
+
+
+def _carry(repo: Path, base: str, edited: str) -> subprocess.CompletedProcess[str]:
+	(repo / "base.txt").write_text(base, encoding="utf-8")
+	(repo / "main.txt").write_text(edited, encoding="utf-8")
+	return _run("carry", repo, "--base-fragment", str(repo / "base.txt"), "--main-fragment", str(repo / "main.txt"))
+
+
+def test_carry_replaces_prose_and_registry_groups(tmp_path: Path) -> None:
+	repo = _folded(tmp_path)
+	folded = (repo / "agents.md").read_text(encoding="utf-8")
+	edited = CARRY_BASE.replace("Carry paragraph.", "Carry paragraph, edited.").replace("(old)", "(new)")
+	result = _carry(repo, CARRY_BASE, edited)
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert result.stdout.strip() == "carried"
+	text = (repo / "agents.md").read_text(encoding="utf-8")
+	assert text == folded.replace("Carry paragraph.", "Carry paragraph, edited.").replace("- `GAMMA` (old)", "- `GAMMA` (new)")
+
+
+@pytest.mark.parametrize(
+	("edited", "reason"),
+	[
+		('<!-- agents: section="Workflow architecture" -->\nOnly one block.\n', "block_mismatch"),
+		(CARRY_BASE.replace("LOG_PREFIX.name=GAMMA\n", ""), "group_mismatch"),
+		(CARRY_BASE.replace("Carry paragraph.", "Carry.\n## Injected heading"), "parse_error"),
+	],
+)
+def test_carry_falls_back_without_touching_the_file(tmp_path: Path, edited: str, reason: str) -> None:
+	repo = _folded(tmp_path)
+	folded = (repo / "agents.md").read_text(encoding="utf-8")
+	result = _carry(repo, CARRY_BASE, edited)
+	assert result.returncode == 2
+	assert result.stdout.strip() == f"reason={reason}"
+	assert (repo / "agents.md").read_text(encoding="utf-8") == folded
+
+
+def test_carry_body_not_found_and_ambiguous(tmp_path: Path) -> None:
+	repo = _repo(tmp_path, {})
+	missing = '<!-- agents: section="Workflow architecture" -->\nNever folded.\n'
+	result = _carry(repo, missing, missing.replace("Never", "Still never"))
+	assert result.returncode == 2 and result.stdout.strip() == "reason=body_not_found"
+	twice = AGENTS.replace("First paragraph.", "Same.\n\nSame.")
+	(repo / "agents.md").write_text(twice, encoding="utf-8")
+	same = '<!-- agents: section="Workflow architecture" -->\nSame.\n'
+	result = _carry(repo, same, same.replace("Same.", "Changed."))
+	assert result.returncode == 2 and result.stdout.strip() == "reason=body_ambiguous"
+	assert (repo / "agents.md").read_text(encoding="utf-8") == twice
+
+
+def test_carry_needs_both_fragments(tmp_path: Path) -> None:
+	repo = _repo(tmp_path, {})
+	result = _run("carry", repo, "--base-fragment", str(repo / "agents.md"))
+	assert result.returncode == 1
+	assert (repo / "agents.md").read_text(encoding="utf-8") == AGENTS

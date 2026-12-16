@@ -14,7 +14,7 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from review_autofix_step_scripts import expanded_implement_text  # noqa: E402
+from review_autofix_step_scripts import IMPLEMENT_WORKFLOW_PATH, expanded_implement_text  # noqa: E402
 import review_untrusted_workspace as workspace  # noqa: E402
 
 
@@ -1184,7 +1184,13 @@ def test_implement_workflow_maps_exit_43_to_repro_not_fixed() -> None:
 	assert workflow.count(block_43) == 1
 	assert workflow.index(block_42) < workflow.index(block_43)
 	assert "          WORKFLOW_HEAL_REPRODUCE_ENABLED: ${{ vars.WORKFLOW_HEAL_REPRODUCE_ENABLED || 'false' }}\n" in workflow
-	assert len(workflow.encode()) < 480_000
+	# The 480,000-byte guard (CLAUDE.md §24) applies to the workflow file
+	# GitHub loads, not to the expanded text: the expanded text re-inlines the
+	# implement_step_*.sh bodies moved out under #9678, and it was already over
+	# 480,000 bytes before the alert relay (#10945) added its inline send.
+	assert len((ROOT / ".github" / "workflows" / "implement.yml").read_bytes()) < 480_000
+	# The size guard measures the file GitHub loads, not the expanded text (#10942).
+	assert len(IMPLEMENT_WORKFLOW_PATH.read_bytes()) < 480_000
 	runner = (ROOT / "scripts/heal_isolated_implement.sh").read_text()
 	assert "exit 43" in runner and 'WORKFLOW_HEAL_REPRODUCE_ENABLED:-false' in runner
 

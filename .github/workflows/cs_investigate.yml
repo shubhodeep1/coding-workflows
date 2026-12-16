@@ -58,12 +58,14 @@ env:
   # No capacity-resume pass re-runs CS tickets, so an exhausted Claude pool
   # falls back to codex instead of waiting (exit 80).
   CLAUDE_POOL_CAPACITY_WAIT_ENABLED: 'false'
+  # Agent web fetch (Refs #10805, P2): WebFetch through the host web-broker for non-security Claude roles; false turns it off.
+  WEB_EGRESS_FETCH_ENABLED: ${{ vars.WEB_EGRESS_FETCH_ENABLED || 'true' }}
   # Keep the codex fallback whenever Claude is unavailable, not only on
   # exhausted capacity (issue #9440 "keep the existing codex fallback"): no
   # credential, a broker-refused token, isolation unavailable, or every account
   # usage-limited or failed. Under the shared default `capacity`, a missing or
-  # broker-refused credential (for example an @stable caller: the broker
-  # refuses tag refs) returns 76 and no codex runs. A Claude timeout (124/137)
+  # broker-refused credential (for example a caller pinned to a SHA the
+  # broker cannot verify) returns 76 and no codex runs. A Claude timeout (124/137)
   # or crash (other non-zero) is not retried on codex: scripts/cs_investigate.sh
   # emits invalid_verdict (engine_timeout / engine_failed), since a second
   # round could overrun the run deadline.
@@ -126,16 +128,21 @@ jobs:
             exit 1
           fi
 
-      # The support commit comes from the job context (no API call and no
-      # token): the workflow's own repository, ref and SHA. The broker hands
-      # out the Claude pool only to refs/heads/main or a 40-hex SHA pin it can
-      # verify; other approved refs (refs/tags/stable, branches in this repo)
+      # The support commit comes from the job context: the workflow's own
+      # repository, ref and SHA. Only an @stable call makes API calls: two
+      # read-only github.token reads (refs/tags/stable and, for an annotated
+      # tag, the tag object) peel the tag to its commit. The broker hands
+      # out the Claude pool to refs/heads/main, and to refs/tags/stable or a
+      # 40-hex SHA pin whose signed SHA it verifies as an ancestor of main or
+      # stable (refs/heads/promote-candidate too, in this repo only, under the
+      # same SHA check); other approved refs (feature branches in this repo)
       # get no pool token and run on codex (AI_ENGINE_FALLBACK_POLICY above).
       - name: Resolve trusted CS support commit
         id: resolve_support
         env:
           WORKFLOW_JOB_JSON: ${{ toJSON(job) }}
           CALLER_REPOSITORY: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           support_workflow_repository="$(jq -r '.workflow_repository // ""' <<< "${WORKFLOW_JOB_JSON}")"
@@ -159,6 +166,47 @@ jobs:
           fi
           if [ "${approved}" != "true" ]; then
             echo "::error::CS support workflow identity is unapproved."
+            exit 1
+          fi
+          # Issue #11060: for an annotated `stable` tag, job.workflow_sha is the
+          # tag object's SHA, while actions/checkout lands on the peeled commit.
+          # Bind the call to the current refs/tags/stable (it must still name
+          # workflow_sha) and peel a tag object to its commit. Every API
+          # failure, a moved tag and any non-commit target fail closed.
+          if [[ "${support_workflow_ref}" =~ ${stable_ref} ]]; then
+            if ! support_tag_json="$(gh api repos/shubhodeep1/coding-workflows/git/ref/tags/stable)"; then
+              echo "::error::CS support stable tag is unavailable."
+              exit 1
+            fi
+            support_tag_type="$(jq -r '.object.type // ""' <<< "${support_tag_json}")"
+            support_tag_sha="$(jq -r '.object.sha // ""' <<< "${support_tag_json}")"
+            if [[ ! "${support_tag_sha}" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "::error::CS support stable tag ref response is invalid (no 40-hex object SHA)."
+              exit 1
+            fi
+            if [ "${support_tag_sha}" != "${support_sha}" ]; then
+              echo "::error::CS support stable tag moved during this run (refs/tags/stable no longer matches the called workflow SHA)."
+              exit 1
+            fi
+            if [ "${support_tag_type}" = "tag" ]; then
+              if ! support_tag_json="$(gh api "repos/shubhodeep1/coding-workflows/git/tags/${support_sha}")"; then
+                echo "::error::CS support annotated stable tag is unavailable."
+                exit 1
+              fi
+              support_tag_type="$(jq -r '.object.type // ""' <<< "${support_tag_json}")"
+              support_tag_sha="$(jq -r '.object.sha // ""' <<< "${support_tag_json}")"
+              if [ "${support_tag_type}" != "commit" ] || [[ ! "${support_tag_sha}" =~ ^[0-9a-f]{40}$ ]]; then
+                echo "::error::CS support stable tag is not a commit."
+                exit 1
+              fi
+              support_sha="${support_tag_sha}"
+            elif [ "${support_tag_type}" != "commit" ]; then
+              echo "::error::CS support stable tag is not a commit."
+              exit 1
+            fi
+          fi
+          if [[ ! "${support_sha}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::CS support did not resolve to a commit SHA."
             exit 1
           fi
           echo "support_sha=${support_sha}" >> "$GITHUB_OUTPUT"
@@ -274,3 +322,8 @@ jobs:
           TARGET_DIR="${GITHUB_WORKSPACE}/target" \
           RUNTIME_DIR="${RUNNER_TEMP}/cs-investigate" \
             bash "${GITHUB_WORKSPACE}/.codex-workflow-src/scripts/cs_investigate.sh"
+
+      - name: Upload web egress records
+        if: always()
+        continue-on-error: true
+        uses: ./.codex-workflow-src/.github/actions/upload-web-egress-records
