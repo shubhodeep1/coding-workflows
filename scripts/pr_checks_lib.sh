@@ -8338,6 +8338,9 @@ _merge_lease_gate_multi()
 				;;
 		esac
 	fi
+	# Issue #11342: the `held` and `holder_shares_paths` waits keep naming the
+	# live row's PR as holder (it is also the blocker=): no open-PR listing is
+	# loaded yet here, and checking it would add an update-path API call.
 	if [ "${gm_count}" -ge "${gm_max}" ]; then
 		MERGE_LEASE_BLOCKER="${MERGE_LEASE_PR}"
 		_merge_lease_gate_multi_wait "${gm_pr}" "${gm_base}" update held
@@ -8393,6 +8396,15 @@ _merge_lease_gate_multi()
 		# call). MERGE_LEASE_PR itself is kept (call-scoped prefix).
 		local gm_rep_holder
 		gm_rep_holder="$(_merge_lease_reported_holder "${gm_pulls_json}")"
+		# With 2+ live holders, a merged primary must not hide an open one:
+		# report the first live row the listing shows open (no call).
+		if [ "${gm_rep_holder}" = "-" ] && [ "${gm_count}" -gt 1 ]; then
+			for gm_line in ${gm_row_arr[@]+"${gm_row_arr[@]}"}; do
+				read -r gm_h _ <<< "${gm_line}"
+				gm_rep_holder="$(MERGE_LEASE_PR="${gm_h}" _merge_lease_reported_holder "${gm_pulls_json}")"
+				[ "${gm_rep_holder}" = "-" ] || break
+			done
+		fi
 		while :; do
 			gm_first="$(_merge_lease_queue_first "${gm_pulls_json}" "${gm_pr}" "${gm_skips}" "${gm_excluded}" "${gm_security_csv}" "${gm_hold_skip}")"
 			[ -n "${gm_first}" ] && [ "${gm_first}" != "${gm_pr}" ] || break

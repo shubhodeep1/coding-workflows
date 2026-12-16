@@ -4666,6 +4666,18 @@ source {str(LIB)!r}
 				rows = [r for r in _metrics(out) if r["reason"] == "queued_behind"]
 				self.assertEqual([r["holder"] for r in rows], [want], out)
 
+	def test_multi_holder_queued_behind_names_an_open_second_holder(self) -> None:
+		# The primary #8 merged but its row is live; the open second holder #9
+		# is reported instead of `-`.
+		st = {"pulls": [_pull(5), _pull(7), _pull(9)], "labels": {"5": [WAIT]},
+			"files": {"5": ["d.py"], "7": ["c.py"]}}
+		_seed_lease(st, _multi_record([_row(8, ["a.py"]), _row(9, ["b.py"])]))
+		rc, out = _gate(_Harness(st), 7, "update", {MAXH: "3"})
+		self.assertEqual(rc, 1, out)
+		self.assertIn("MERGE_LEASE pr=7 base=main mode=update outcome=wait reason=queued_behind holder=9 blocker=5 holders=2\n", out)
+		rows = [r for r in _metrics(out) if r["reason"] == "queued_behind"]
+		self.assertEqual([r["holder"] for r in rows], ["9"], out)
+
 	def test_reported_holder(self) -> None:
 		h = _Harness({})
 		future = int(time.time()) + 3600
