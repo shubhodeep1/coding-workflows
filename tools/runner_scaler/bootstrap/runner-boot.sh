@@ -215,6 +215,8 @@ prewarm()
 
 bake()
 {
+	# prewarm pulls images, so the daemon must answer first.
+	wait_for_docker || fail_boot docker_unreachable
 	retry prewarm || fail_boot prewarm_failed
 	self_check
 	apt-get clean || true

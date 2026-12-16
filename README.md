@@ -5948,7 +5948,8 @@ with them baked in skips that. To bake one: render
 `tools/runner_scaler/bootstrap/runner-boot.sh` with `__RUNNER_JIT_CONFIG__`
 replaced by `BAKE` and both `__BOOT_REPORT_*__` placeholders replaced by empty
 strings, create a droplet in `RUNNER_SCALER_REGION` from `ubuntu-26-04-x64`
-with that as user data and no `gh-runner` tag, wait until it powers off (its
+of size `RUNNER_SCALER_DROPLET_SIZE` (a snapshot cannot create a droplet with
+a smaller disk than the one it was taken from) with that as user data and no `gh-runner` tag, wait until it powers off (its
 console ends with `RUNNER_BOOT outcome=baked`), snapshot it, delete it, and set
 `RUNNER_SCALER_IMAGE` to the snapshot's numeric id. Bake mode also pre-installs
 the Codex CLI versions the routed workflows default to and pulls the review

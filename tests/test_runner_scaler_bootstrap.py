@@ -104,9 +104,9 @@ def test_placeholder_appears_exactly_once_and_is_validated_before_use() -> None:
 
 
 def test_self_check_runs_before_the_runner_and_powers_off_on_failure() -> None:
-	self_check = TEXT.index("\tself_check\n")
-	run = TEXT.index("./run.sh --jitconfig")
-	assert self_check < run
+	# Inside main(): bake() also calls self_check, earlier in the file.
+	main = TEXT[TEXT.index("main()\n{"):]
+	assert main.index("\tself_check\n") < main.index("./run.sh --jitconfig")
 	fail_boot = TEXT[TEXT.index("fail_boot()"):TEXT.index("retry()")]
 	assert "shutdown -h now" in fail_boot
 	for command in ("docker", "gh", "git", "jq", "shellcheck", "python3"):
