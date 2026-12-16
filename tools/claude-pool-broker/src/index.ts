@@ -22,7 +22,13 @@
  *     consumer's `uses: ...@stable` resolves to, since a tag wins over the
  *     branch of the same name) with a signed 40-hex job_workflow_sha that
  *     passes the same ancestry check. Tags can be moved, so the tag name
- *     alone never grants anything. Any other ref, including a feature
+ *     alone never grants anything. For refs/tags/stable the signed SHA is
+ *     peeled first (issue #11322): for an annotated tag it is the tag
+ *     object's SHA, so GET git/tags/<sha> resolves it to the commit it points
+ *     to; a 404 means it is already a commit (lightweight tag), a tag pointing
+ *     to a non-commit is refused as workflow_sha_unverified, and a failed read
+ *     as workflow_sha_unverifiable. The peeled commit must then pass the
+ *     main/stable ancestry check. Any other ref, including a feature
  *     branch, another tag or refs/heads/stable given as a branch, is refused.
  *     A verification call that fails, times out or is rate limited is
  *     refused too (403 workflow_sha_unverifiable); nothing is granted on
@@ -68,6 +74,8 @@
  * Positive-only: untrusted and unavailable verdicts are never stored, and a
  * read failure is a miss that falls through to the API. Every compare call
  * logs `workflow_sha_compare` with its HTTP status and x-ratelimit-remaining.
+ * Both caches are keyed by the signed job_workflow_sha (for refs/tags/stable
+ * possibly a tag object SHA), so a cache hit also skips the git/tags peel.
  */
 
 export interface Env {
@@ -177,7 +185,8 @@ export const CANDIDATE_BRANCH_REF = "refs/heads/promote-candidate";
  * the tag over the `stable` branch). Accepted for any allowed repository, but
  * only when the signed job_workflow_sha is an ancestor of (or identical to)
  * main or stable: a tag can be moved, so the ref alone never grants anything.
- * refs/heads/stable stays refused.
+ * refs/heads/stable stays refused. The signed SHA of an annotated tag is the
+ * tag object's SHA, so it is peeled to its commit (git/tags) before the check.
  */
 export const STABLE_TAG_REF = "refs/tags/stable";
 /**
@@ -793,7 +802,8 @@ export function createHandler(deps: Deps)
 	// Positive-only cache: an ancestor of a protected branch stays one.
 	const verifiedShas = new Map<string, number>();
 
-	async function compareStatus(branch: string, sha: string, env: Env): Promise<"yes" | "no" | "unavailable">
+	/** Headers of every GitHub read call (compare and git/tags); the read token is optional. */
+	function githubReadHeaders(env: Env): Record<string, string>
 	{
 		const headers: Record<string, string> = {
 			accept: "application/vnd.github+json",
@@ -804,6 +814,69 @@ export function createHandler(deps: Deps)
 		if (typeof readToken === "string" && readToken.trim() !== "") {
 			headers.authorization = `Bearer ${readToken.trim()}`;
 		}
+		return headers;
+	}
+
+	/**
+	 * Resolve a refs/tags/stable signed SHA to a commit (issue #11322). An
+	 * annotated tag's job_workflow_sha is the tag object's SHA, which the
+	 * compare API cannot place. 200 with a commit target: peeled; 404: the SHA
+	 * is already a commit; 200 with another target type: not_commit; anything
+	 * else (network error, timeout, rate limit, other status, unreadable body):
+	 * unavailable, which refuses (fail closed, #6636). One log line per call,
+	 * never the token, URL or body.
+	 */
+	async function peelStableTagSha(sha: string, env: Env): Promise<{ result: "peeled" | "commit" | "not_commit" | "unavailable"; commitSha: string | null }>
+	{
+		const logPeel = (result: string, http: string): void => {
+			deps.log(`CLAUDE_POOL broker workflow_sha_peel sha=${sha.slice(0, 12)} result=${result} http=${http}`);
+		};
+		let response: Response;
+		try {
+			response = await deps.fetch(`${GITHUB_API}/git/tags/${sha}`, {
+				headers: githubReadHeaders(env),
+				signal: AbortSignal.timeout(VERIFY_TIMEOUT_MS),
+			});
+		} catch {
+			logPeel("unavailable", "000");
+			return { result: "unavailable", commitSha: null };
+		}
+		const http = /^[0-9]{3}$/.test(String(response.status)) ? String(response.status) : "000";
+		if (response.status === 404) {
+			logPeel("commit", http);
+			return { result: "commit", commitSha: sha };
+		}
+		if (response.status !== 200) {
+			logPeel("unavailable", http);
+			return { result: "unavailable", commitSha: null };
+		}
+		let body: unknown;
+		try {
+			body = await response.json();
+		} catch {
+			logPeel("unavailable", http);
+			return { result: "unavailable", commitSha: null };
+		}
+		const target = isPlainObject(body) && isPlainObject(body.object) ? body.object : null;
+		if (!target || typeof target.type !== "string") {
+			logPeel("unavailable", http);
+			return { result: "unavailable", commitSha: null };
+		}
+		if (target.type !== "commit") {
+			logPeel("not_commit", http);
+			return { result: "not_commit", commitSha: null };
+		}
+		if (typeof target.sha !== "string" || !SHA_RE.test(target.sha)) {
+			logPeel("unavailable", http);
+			return { result: "unavailable", commitSha: null };
+		}
+		logPeel("peeled", http);
+		return { result: "peeled", commitSha: target.sha };
+	}
+
+	async function compareStatus(branch: string, sha: string, env: Env): Promise<"yes" | "no" | "unavailable">
+	{
+		const headers = githubReadHeaders(env);
 		// One line per compare call; never the token, URL or body (issue #9990).
 		const logCompare = (http: string, remaining: string, cause: string): void => {
 			deps.log(`CLAUDE_POOL broker workflow_sha_compare branch=${branch} sha=${sha.slice(0, 12)} http=${http} ratelimit_remaining=${remaining} cause=${cause}`);
@@ -926,7 +999,12 @@ export function createHandler(deps: Deps)
 		}
 	}
 
-	async function verifyTrustedSha(sha: string, env: Env): Promise<ShaVerdict>
+	/**
+	 * `sha` is the signed job_workflow_sha and the key of both caches. With
+	 * peelTag (refs/tags/stable only) a cache miss peels it to a commit before
+	 * the ancestry check; the caches still store the signed SHA.
+	 */
+	async function verifyTrustedSha(sha: string, env: Env, peelTag: boolean = false): Promise<ShaVerdict>
 	{
 		const now = deps.now();
 		const rememberVerifiedSha = (verified: string, at: number): void => {
@@ -957,12 +1035,27 @@ export function createHandler(deps: Deps)
 			return "trusted";
 		}
 		let verdict: ShaVerdict = "untrusted";
-		if (shaCheckAllBranchesEnabled(env.BROKER_SHA_CHECK_ALL_BRANCHES_ENABLED, deps.log)) {
+		let compareSha: string | null = sha;
+		if (peelTag) {
+			const peel = await peelStableTagSha(sha, env);
+			if (peel.result === "unavailable") {
+				verdict = "unavailable";
+				compareSha = null;
+			} else if (peel.result === "not_commit" || peel.commitSha === null) {
+				verdict = "untrusted";
+				compareSha = null;
+			} else {
+				compareSha = peel.commitSha;
+			}
+		}
+		if (compareSha === null) {
+			// The peel decided the verdict; no compare call.
+		} else if (shaCheckAllBranchesEnabled(env.BROKER_SHA_CHECK_ALL_BRANCHES_ENABLED, deps.log)) {
 			// Issue #10172: an unavailable compare moves on to the next branch;
 			// only a "yes" (HTTP 200 behind/identical) grants trust.
 			let sawUnavailable = false;
 			for (const branch of ANCESTOR_BRANCHES) {
-				const result = await compareStatus(branch, sha, env);
+				const result = await compareStatus(branch, compareSha, env);
 				if (result === "yes") {
 					verdict = "trusted";
 					break;
@@ -976,7 +1069,7 @@ export function createHandler(deps: Deps)
 			}
 		} else {
 			for (const branch of ANCESTOR_BRANCHES) {
-				const result = await compareStatus(branch, sha, env);
+				const result = await compareStatus(branch, compareSha, env);
 				if (result === "unavailable") {
 					verdict = "unavailable";
 					break;
@@ -1158,7 +1251,8 @@ export function createHandler(deps: Deps)
 			if (typeof signedSha !== "string" || !SHA_RE.test(signedSha)) {
 				throw new Refusal(403, "workflow_sha_mismatch");
 			}
-			const verdict = await verifyTrustedSha(signedSha, env);
+			// Only the stable tag is peeled (issue #11322); promote-candidate is a branch.
+			const verdict = await verifyTrustedSha(signedSha, env, workflow.ref === STABLE_TAG_REF);
 			if (verdict === "trusted") {
 				return repository;
 			}

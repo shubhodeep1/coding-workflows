@@ -92,6 +92,8 @@ interface Stub
 	jwks: { ok: boolean };
 	/** Keyed by "<branch>...<sha>"; a missing entry answers 404. */
 	compare: Record<string, CompareAnswer>;
+	/** git/tags answers keyed by SHA; a missing entry answers 404 (the SHA is a commit). */
+	tags: Record<string, CompareAnswer>;
 	headers: Record<string, Record<string, string>>;
 }
 
@@ -105,6 +107,7 @@ function stub(): Stub
 	const registry = { ok: true, body: ["shubhodeep1/digital_pa", "shubhodeep1/btc_sweeper"] as unknown };
 	const jwks = { ok: true };
 	const compare: Record<string, CompareAnswer> = {};
+	const tags: Record<string, CompareAnswer> = {};
 	const headers: Record<string, Record<string, string>> = {};
 	const deps: Deps = {
 		now: () => now,
@@ -131,6 +134,17 @@ function stub(): Stub
 				}
 				return Response.json(answer.body ?? {}, { status: answer.status, headers: answer.headers });
 			}
+			if (input.startsWith(`${GITHUB_API}/git/tags/`)) {
+				headers[input] = { ...((init?.headers as Record<string, string>) ?? {}) };
+				const answer = tags[input.slice(`${GITHUB_API}/git/tags/`.length)] ?? { status: 404, body: { message: "Not Found" } };
+				if (answer === "throw") {
+					throw new Error("network down");
+				}
+				if (answer.raw !== undefined) {
+					return new Response(answer.raw, { status: answer.status, headers: answer.headers });
+				}
+				return Response.json(answer.body ?? {}, { status: answer.status, headers: answer.headers });
+			}
 			if (input === JWKS_URL) {
 				if (!jwks.ok) {
 					return new Response("down", { status: 503 });
@@ -146,7 +160,7 @@ function stub(): Stub
 			return new Response("unexpected", { status: 599 });
 		},
 	};
-	return { deps, calls, logs, setNow: (ms) => (now = ms), registry, jwks, compare, headers };
+	return { deps, calls, logs, setNow: (ms) => (now = ms), registry, jwks, compare, tags, headers };
 }
 
 function request(token: string | null, init: { method?: string; path?: string } = {}): Request
@@ -423,6 +437,11 @@ function pinned(sha: string = SHA, extra: Record<string, unknown> = {}): Record<
 function compareCalls(s: Stub): string[]
 {
 	return s.calls.filter((url) => url.startsWith(`${GITHUB_API}/compare/`));
+}
+
+function tagCalls(s: Stub): string[]
+{
+	return s.calls.filter((url) => url.startsWith(`${GITHUB_API}/git/tags/`));
 }
 
 describe("workflow identity", () => {
@@ -788,6 +807,116 @@ describe("stable tag", () => {
 		const { status, body } = await call(s, request(await sign(tagged({ repository: "shubhodeep1/not_registered" }))));
 		expect([status, body.error]).toEqual([403, "repo_not_allowed"]);
 		expect(compareCalls(s)).toEqual([]);
+	});
+
+	// Issue #11322: an annotated tag's job_workflow_sha is the tag object's SHA.
+	const TAG_SHA = "38a2d9807251d42c299fe72ebd81d1f040b92e91";
+	const peelsTo = (sha: string, type = "commit"): CompareAnswer => ({ status: 200, body: { sha: TAG_SHA, tag: "stable", object: { type, sha, url: "x" } } });
+
+	it("is granted when the annotated stable tag peels to a commit identical to stable", async () => {
+		const s = stub();
+		s.tags[TAG_SHA] = peelsTo(SHA);
+		s.compare[`main...${SHA}`] = { status: 200, body: { status: "diverged" } };
+		s.compare[`stable...${SHA}`] = { status: 200, body: { status: "identical" } };
+		expect((await call(s, request(await sign(tagged({ job_workflow_sha: TAG_SHA }))))).status).toBe(200);
+		expect(tagCalls(s)).toEqual([`${GITHUB_API}/git/tags/${TAG_SHA}`]);
+		expect(compareCalls(s)).toEqual([`${GITHUB_API}/compare/heads/main...${SHA}?per_page=1`, `${GITHUB_API}/compare/heads/stable...${SHA}?per_page=1`]);
+		expect(s.logs).toContain(`CLAUDE_POOL broker workflow_sha_peel sha=${TAG_SHA.slice(0, 12)} result=peeled http=200`);
+		expect(s.logs).toContain(`CLAUDE_POOL broker workflow_sha_check sha=${TAG_SHA.slice(0, 12)} result=trusted source=api`);
+	});
+
+	it("a lightweight tag (git/tags 404) is checked as before", async () => {
+		const s = stub();
+		s.compare[`main...${SHA}`] = { status: 200, body: { status: "behind" } };
+		expect((await call(s, request(await sign(tagged())))).status).toBe(200);
+		expect(tagCalls(s)).toEqual([`${GITHUB_API}/git/tags/${SHA}`]);
+		expect(compareCalls(s)).toEqual([`${GITHUB_API}/compare/heads/main...${SHA}?per_page=1`]);
+		expect(s.logs).toContain(`CLAUDE_POOL broker workflow_sha_peel sha=${SHA.slice(0, 12)} result=commit http=404`);
+	});
+
+	const peelFailures: [string, CompareAnswer, string][] = [
+		["a network error", "throw", "000"],
+		["a 503", { status: 503, body: {} }, "503"],
+		["a 403 rate limit", { status: 403, body: { message: "API rate limit exceeded" } }, "403"],
+		["a 429", { status: 429, body: {} }, "429"],
+		["a 422", { status: 422, body: {} }, "422"],
+		["invalid JSON", { status: 200, raw: "not json" }, "200"],
+		["no object", { status: 200, body: { sha: TAG_SHA } }, "200"],
+		["a malformed commit sha", { status: 200, body: { object: { type: "commit", sha: "abc" } } }, "200"],
+	];
+	for (const [name, answer, http] of peelFailures) {
+		it(`is refused as unverifiable when the git/tags read fails: ${name}`, async () => {
+			const s = stub();
+			s.tags[TAG_SHA] = answer;
+			s.compare[`main...${TAG_SHA}`] = { status: 200, body: { status: "behind" } };
+			const { status, body } = await call(s, request(await sign(tagged({ job_workflow_sha: TAG_SHA }))));
+			expect([status, body.error]).toEqual([403, "workflow_sha_unverifiable"]);
+			expect(compareCalls(s)).toEqual([]);
+			expect(s.logs).toContain(`CLAUDE_POOL broker workflow_sha_peel sha=${TAG_SHA.slice(0, 12)} result=unavailable http=${http}`);
+		});
+	}
+
+	for (const type of ["tree", "tag", "blob"]) {
+		it(`is refused as unverified when the tag points to a non-commit: ${type}`, async () => {
+			const s = stub();
+			s.tags[TAG_SHA] = peelsTo(SHA, type);
+			s.compare[`main...${SHA}`] = { status: 200, body: { status: "behind" } };
+			const { status, body } = await call(s, request(await sign(tagged({ job_workflow_sha: TAG_SHA }))));
+			expect([status, body.error]).toEqual([403, "workflow_sha_unverified"]);
+			expect(compareCalls(s)).toEqual([]);
+			expect(s.logs).toContain(`CLAUDE_POOL broker workflow_sha_peel sha=${TAG_SHA.slice(0, 12)} result=not_commit http=200`);
+		});
+	}
+
+	it("a 40-hex SHA ref and promote-candidate never call git/tags", async () => {
+		const s = stub();
+		s.compare[`main...${SHA}`] = { status: 200, body: { status: "behind" } };
+		expect((await call(s, request(await sign(pinned())))).status).toBe(200);
+		const c = stub();
+		c.compare[`main...${SHA}`] = { status: 200, body: { status: "behind" } };
+		const candidateToken = await sign(claims({ repository: "shubhodeep1/coding-workflows", job_workflow_ref: `${WF}clarify.yml@refs/heads/promote-candidate`, job_workflow_sha: SHA }));
+		expect((await call(c, request(candidateToken))).status).toBe(200);
+		expect(tagCalls(s)).toEqual([]);
+		expect(tagCalls(c)).toEqual([]);
+		const m = stub();
+		expect((await call(m, request(await sign(claims())))).status).toBe(200);
+		expect(tagCalls(m)).toEqual([]);
+	});
+
+	it("a cached signed stable-tag SHA makes no GitHub call", async () => {
+		const store = fakeStore();
+		store.mapFor(WORKFLOW_SHA_CACHE_OBJECT).set("verified_shas", { [TAG_SHA]: NOW_MS - 1000 });
+		const s = stub();
+		expect((await call(s, request(await sign(tagged({ job_workflow_sha: TAG_SHA }))), chatgptEnv(store))).status).toBe(200);
+		expect(tagCalls(s)).toEqual([]);
+		expect(compareCalls(s)).toEqual([]);
+	});
+
+	it("a peeled grant is cached by the signed SHA in memory and durable storage", async () => {
+		const store = fakeStore();
+		const s = stub();
+		s.tags[TAG_SHA] = peelsTo(SHA);
+		s.compare[`main...${SHA}`] = { status: 200, body: { status: "behind" } };
+		expect((await call(s, request(await sign(tagged({ job_workflow_sha: TAG_SHA }))), chatgptEnv(store))).status).toBe(200);
+		expect(store.mapFor(WORKFLOW_SHA_CACHE_OBJECT).get("verified_shas")).toEqual({ [TAG_SHA]: NOW_MS });
+		expect((await call(s, request(await sign(tagged({ job_workflow_sha: TAG_SHA }))), chatgptEnv(store))).status).toBe(200);
+		expect(tagCalls(s).length).toBe(1);
+		expect(compareCalls(s).length).toBe(1);
+		expect(s.logs).toContain(`CLAUDE_POOL broker workflow_sha_check sha=${TAG_SHA.slice(0, 12)} result=trusted source=cache`);
+	});
+
+	it("sends the read token to git/tags but never logs it or the URL", async () => {
+		const s = stub();
+		s.tags[TAG_SHA] = peelsTo(SHA);
+		s.compare[`main...${SHA}`] = { status: 200, body: { status: "behind" } };
+		const env = { ...ENV, BROKER_GITHUB_READ_TOKEN: "ghp_read_only_secret" };
+		expect((await call(s, request(await sign(tagged({ job_workflow_sha: TAG_SHA }))), env)).status).toBe(200);
+		const tagHeaders = s.headers[tagCalls(s)[0]];
+		expect(tagHeaders.authorization).toBe("Bearer ghp_read_only_secret");
+		expect(tagHeaders).toEqual(s.headers[compareCalls(s)[0]]);
+		const peelLines = s.logs.filter((line) => line.includes("workflow_sha_peel"));
+		expect(peelLines.length).toBe(1);
+		expect(s.logs.every((line) => !line.includes("ghp_read_only_secret") && !line.includes("api.github.com"))).toBe(true);
 	});
 });
 
