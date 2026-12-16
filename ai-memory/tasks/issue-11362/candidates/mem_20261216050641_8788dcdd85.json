@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: The cause can't be found from the evidence we have. What should this heal ship?\nChoices:\nA) Logging only, as the issue suggests (RECOMMENDED). Each account's name, outcome and reason is written to a sidecar file next to `AI_ENGINE_FALLBACK_RECORDS_FILE` and passed on to the heal report. The regression test runs the sandbox loop with one account that fails sign-in (`auth_failed`) and one at its usage limit (`usage_limit`). The test fails on `c4b4d6c6` (the per-account outcomes are missing from the report) and passes with the fix. The PR says plainly that the cause is not removed and that the next re-report of this fingerprint will be classifiable. The v1 TSV format, the refusal policy and the no-codex-fallback rule stay unchanged.\nB) Hold the code change until someone supplies the `CLAUDE_POOL run role=STALL_JUDGE \u2026` lines from run 49716971252, or confirms that later poller ticks ran the judge. Then fix the actual cause.\nC) Close as transient or rotate a token by hand. No code change.\nQ2: Where should the per-account outcomes show up? Only option A puts them in the heal issue, because the payload builder sits outside the current heal scope.\nChoices:\nA) Add `scripts/workflow_failure_heal.py` to the scope. Give `build-engine-fallback-payload` an optional, size-limited per-account evidence input that `scripts/ai_engine_fallback_report.sh` passes in, so the lines appear in the heal issue's evidence. With the input left out, the payload stays exactly as it is today (RECOMMENDED)\nB) Stay inside the current scope. `scripts/ai_engine_fallback_report.sh` writes the per-account lines only to its own `AI_ENGINE_FALLBACK_REPORT` log lines and the job summary. The heal issue still won't show them when the logs can't be fetched.\n**Note:** B together with Q1:A leaves the heal issue as hard to classify as this one, which defeats the point of Q1:A. That pairing is likely to come back for re-clarification.\nQ3: Which `all_accounts_failed` record sites should write the per-account sidecar?\nChoices:\nA) The two sites the issue names: `scripts/review_untrusted_sandbox.sh` (`:917-937`, the path the poller judge used) and `claude_run` in `scripts/ai_engine.sh` (`:1160-1168`) (RECOMMENDED)\nB) Both of those, plus `scripts/clarify_isolated_run.sh` (`:410-500`). It has the same account loop and is inside the heal scope.",
+  "fingerprint": "ad056d1fcf3eda4196e3ae8499b3f74d3e3cb7f63bdedc298aa0a4175a85a61e",
+  "lineage": {
+    "issue_number": 11362,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "49722946439",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49722946439",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261216050641_8788dcdd85",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11362,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "49722946439"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #11362 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-16T05:06:41Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
