@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.85,
+  "details": "Nearly all merged PRs add both a changelog.d file and an agents.d fragment alongside script and test changes. Plans should list these files in the scope and should not tell the implementer to edit agents.md directly (\u00a725). Behavior changes also usually update README.md.",
+  "fingerprint": "03a2a77bf9bff07f8089246db196ec719620afcf87414d134e90d45a90a5b9b0",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "49789729118",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49789729118",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10975",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10978",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10984",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10988",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11338",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10983",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10985",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10989",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10994",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11365"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261216120429_8d9687bdcb",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Every PR in coding-workflows ships companion artefacts: a `changelog.d/<issue>-<slug>.md` entry and, for contractual behavior, an `agents.d/<issue>-<slug>.md` fragment. Edits to `agents.md` itself are not made directly.",
+  "timestamps": {
+    "created_at": "2026-12-16T12:04:29Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
