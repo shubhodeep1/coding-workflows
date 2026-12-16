@@ -4425,7 +4425,9 @@ _mt_merge_lease_block_label()
 	# e2e-smoke-test: review_enable_auto_merge.sh never auto-merges such a PR
 	# while its e2e gate runs, so merge on grant and the requeue never do.
 	for mlb_candidate in ai:needs-human ai:review-blocked ai:merge-queued ai:security-pass-failed e2e-smoke-test "${MT_LABEL}"; do
-		if printf '%s\n' "${mlb_labels}" | grep -Fxq -- "${mlb_candidate}"; then
+		# GitHub label names are case-insensitive; the stall arm and
+		# _merge_lease_has_hold_label match the same way.
+		if printf '%s\n' "${mlb_labels}" | grep -Fxiq -- "${mlb_candidate}"; then
 			printf '%s' "${mlb_candidate}"
 			return 0
 		fi

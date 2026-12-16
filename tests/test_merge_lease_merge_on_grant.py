@@ -190,6 +190,7 @@ class MergeOnGrantHelpers(unittest.TestCase):
 	def test_block_labels_fork_draft_and_integration_heads_never_merge(self) -> None:
 		cases = [
 			(self._row(labels=["ai:needs-human"]), "blocked_by_ai:needs-human"),
+			(self._row(labels=["AI:Needs-Human"]), "blocked_by_ai:needs-human"),
 			(self._row(labels=["ai:merge-queued"]), "blocked_by_ai:merge-queued"),
 			(self._row(labels=["ai:security-pass-failed"]), "blocked_by_ai:security-pass-failed"),
 			(self._row(labels=["e2e-smoke-test"]), "blocked_by_e2e-smoke-test"),
