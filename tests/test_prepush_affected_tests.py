@@ -1176,6 +1176,13 @@ def test_hook_ignores_git_push_inside_data_heredocs(tmp_path, command):
 	"git commit -F - <<EOF\nmessage `git push origin HEAD`\nEOF",
 	# A push after the heredoc is still found.
 	"git commit -F - <<'EOF'\nmessage\nEOF\ngit push origin HEAD",
+	# Readers the guard does not name still run the body (PR #10814 review).
+	"$SHELL <<'EOF'\ngit push origin HEAD\nEOF",
+	"\"$BASH\" <<'EOF'\ngit push origin HEAD\nEOF",
+	"python3 - <<'EOF'\ngit push origin HEAD\nEOF",
+	"/usr/local/bin/myshell <<'EOF'\ngit push origin HEAD\nEOF",
+	# One data heredoc does not hide a second heredoc a shell reads.
+	"git commit -F - <<'EOF'\nmsg\nEOF\n$SHELL <<'EOF'\ngit push origin HEAD\nEOF",
 ])
 def test_hook_still_checks_pushes_a_heredoc_runs(tmp_path, command):
 	root = _repo(tmp_path, {"a.txt": ""})
