@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tools/runner_scaler/env_gap_check.py:15-17,271-288 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: When a scan finds both gaps and errors, outcome is logged as `gaps` (line 274 checks gaps first) although the documented outcome for partial coverage is `partial`, and the run returns exit 1.\n  WHY: Anything searching the log for `outcome=partial` misses runs that lost coverage alongside a gap. All three reviewers rated this NIT, so there is no severity disagreement.\n- tools/runner_scaler/env_gap_check.py:84-89 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The 5xx retry branch in Client._open logs the `rate_limited` label for server-error waits.\n  WHY: Operators are sent to the GH_PAT budget instead of GitHub availability during server-error spells.\n- tools/runner_scaler/env_gap_check.py:202-207 | severity=low | confidence=3\n  flagged_by: [anthropic_claude-opus-5_5]\n  PROBLEM: A hosted baseline job log that returns HTTP 404 is recorded as an error (\"baseline failed\"), while the droplet-side read at lines 191-193 treats the same 404 as a benign skip.\n  WHY: Since any error now makes main() return 1, an expired baseline log makes every hourly run that flags a marker exit 1, which is noisy and teaches operators to ignore real coverage loss.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tools/runner_scaler/env_gap_check.py:15-17,274,286-287 | severity=low | confidence=4\n  PROBLEM: A run with both a gap and a scan error logs outcome=gaps but exits 1, because line 274 still checks gaps first.\n  WHY: The log's outcome token no longer matches the exit reason, so searches for outcome=partial miss these runs.\n- tools/runner_scaler/env_gap_check.py:202-207 | severity=low | confidence=3\n  PROBLEM: A hosted baseline log that returns 404 is recorded as an error because HTTPError is a subclass of URLError, unlike the droplet-side read at lines 191-193.\n  WHY: Every hourly run that flags a marker on that job exits 1 and raises an alert for as long as the baseline log is missing.\n- tools/runner_scaler/env_gap_check.py:84-88 | severity=low | confidence=4\n  PROBLEM: The 5xx retry branch reuses the \"ENV_GAP_CHECK rate_limited\" log token.\n  WHY: Operators check the GH_PAT budget instead of GitHub availability.\n- HARDENING: tools/runner_scaler/env_gap_check.py:87 \u2014 a non-integer Retry-After header (HTTP-date form) raises ValueError in Client._open. check() does not catch it, so main() crashes with a traceback. Suggested fix: wrap int() in try/except ValueError and fall back to 60 * (attempt + 1).\n- HARDENING: .github/workflows/runner-env-gap-check.yml, \"Scan do-runner job logs\" step \u2014 only rc=1 fails the step, so other non-zero exits such as 137 or 139 stay green, and argparse exit 2 reads as \"gaps found\". Suggested fix: validate SINCE_MINUTES and exit 1 on any rc other than 0 or 2.\n- HARDENING_RISK_SCORE: 2\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tools/runner_scaler/env_gap_check.py:271-278 | severity=low | confidence=4\n  PROBLEM: When a scan finds both gaps and errors, outcome is logged as `gaps` instead of the documented `partial`.\n  WHY: The run exits 1 but its log status hides the incomplete coverage.\n- tools/runner_scaler/env_gap_check.py:84-89 | severity=low | confidence=4\n  PROBLEM: The HTTP 5xx retry path logs `rate_limited`, the same label used for rate-limit retries.\n  WHY: During a server-error spell the log misidentifies the failure as rate limiting.\n- HARDENING_SUGGESTIONS: NONE\n- HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tools/runner_scaler/env_gap_check.py:15-17,274,284-288 | severity=low | confidence=4\n  PROBLEM: The docstring says a partial scan is logged as outcome=partial \"gaps or not\", but line 274 logs outcome=gaps when gaps and errors coexist, and lines 286-287 return 1.\n  WHY: An operator grepping for outcome=partial misses runs that lost coverage alongside a gap.\n- tools/runner_scaler/env_gap_check.py:84-88 | severity=low | confidence=4\n  PROBLEM: The 500/502/503/504 retry branch reuses the `ENV_GAP_CHECK rate_limited wait=...s` label (line 88).\n  WHY: Every retry line blames the rate limit and sends the operator to the GH_PAT budget instead of GitHub status.\n- HARDENING: tools/runner_scaler/env_gap_check.py:87 \u2014 bare int() on Retry-After raises ValueError for an HTTP-date value. The job_log call sites in check() (lines ~191-199) do not catch it, so it escapes main() as a traceback. Suggested fix: wrap in try/except ValueError and fall back to 60 * (attempt + 1).\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "471f98b2635bb92ad8864a23c3f4805624e0003d9ef6b4a513b18ad973eb783a",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11399,
+    "run_id": "49841419646",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49841419646",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261216163127_46a7bf4871",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11399,
+    "run_id": "49841419646"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-16T16:31:27Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
