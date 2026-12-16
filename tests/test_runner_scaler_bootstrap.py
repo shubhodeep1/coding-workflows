@@ -387,6 +387,8 @@ def test_baked_python_series_are_the_routed_workflows_setup_python_versions() ->
 	assert requested and requested == baked, (requested, baked)
 	prewarm = TEXT[TEXT.index("prewarm()\n{"):TEXT.index("bake()\n{")]
 	assert 'prewarm_python "${series}"' in prewarm
+	# The python-versions tarball ships setup.sh without the executable bit.
+	assert "bash ./setup.sh" in TEXT
 	fingerprint = TEXT[TEXT.index("bake_fingerprint()"):TEXT.index("is_baked()")]
 	assert "BAKE_PYTHON_SERIES" in fingerprint and "TOOL_CACHE_DIR" in fingerprint
 
