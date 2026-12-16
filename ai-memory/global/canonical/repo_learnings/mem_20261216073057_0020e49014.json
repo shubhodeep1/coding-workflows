@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.7,
+  "details": "Several fixes addressed gates that were skipped or misjudged when runs were cancelled or stuck waiting for runners, and review coverage deadlines that needed queue-aware predecessors. Plans touching these scripts should state how each non-success terminal state is treated and add a regression test for each. This keeps queue congestion from being read as a gate failure or from silently bypassing a gate.",
+  "fingerprint": "3040c6817d310ba3d06b875f2cfddf853a723e5738f38595233257e10efd8196",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "49740714079",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49740714079",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10856",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10975",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10978",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10984",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11120",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10861",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10983",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10985",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10989",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11122"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261216073057_0020e49014",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "active",
+  "summary": "Timeout and wait-bound logic in CI gating and promotion scripts (promote_main_cycle.sh, dispatch_and_watch_workflow_run.sh, stable_e2e_step_wait_review.sh) needs explicit handling of cancelled, self-cancelled, queued and runner-wait states.",
+  "timestamps": {
+    "created_at": "2026-12-16T07:30:57Z",
+    "promoted_at": "2026-12-16T07:31:33Z",
+    "superseded_at": null
+  }
+}
