@@ -52,6 +52,14 @@ unblock_trusted_login() { UNBLOCK_TRUSTED_LOGIN="${STUB_LOGIN}"; }
 gh_retry() { "$@"; }
 _safe_gh_jq() {
   printf '_safe_gh_jq %s\\n' "$*" >> "$CALLS_FILE"
+  case "$*" in
+    */labels*)
+      # Live labels read: STUB_LABELS when set, else the PR body's labels.
+      [ "${STUB_LABELS_RC:-0}" = 0 ] || return 1
+      if [ -n "${STUB_LABELS:-}" ]; then printf '%s' "${STUB_LABELS}"; else jq -c '.labels' <<< "${STUB_PR_JSON}"; fi
+      return 0
+      ;;
+  esac
   [ "${STUB_STATUSES_RC}" = 0 ] || return 1
   printf '%s' "${STUB_STATUSES}"
 }
@@ -279,3 +287,20 @@ def test_unreadable_labels_refuse(tmp_path: Path) -> None:
 def test_unrelated_labels_do_not_block(tmp_path: Path) -> None:
 	r = _run(tmp_path, STUB_PR_JSON=_pr_json(labels=["ai:ready-to-merge", "ai:merge-lease-wait"]))
 	assert r["EFFECTIVE"] == "attempt_merge_merge_requested"
+
+
+def test_label_added_after_the_cached_body_refuses(tmp_path: Path) -> None:
+	# The pulls/<n> body can come from the per-cycle cache; the live labels
+	# read sees a hold a human added since.
+	r = _run(tmp_path, STUB_PR_JSON=_pr_json(labels=["ai:ready-to-merge"]),
+		STUB_LABELS=json.dumps([{"name": "ai:ready-to-merge"}, {"name": "ai:needs-human"}]))
+	assert _merge_log(r["out"]) == [f"ORCH_STALL_MERGE issue=7 pr=42 head={GOOD_SHA} outcome=refused reason=blocked_by_ai:needs-human"]
+	assert any(c.startswith("_safe_gh_jq repos/o/r/issues/42/labels") for c in r["calls"])
+	assert not [c for c in r["calls"] if c.startswith("_standalone_attempt_merge_required_checks")]
+
+
+def test_failed_live_labels_read_refuses(tmp_path: Path) -> None:
+	for overrides in ({"STUB_LABELS_RC": "1"}, {"STUB_LABELS": "{}"}):
+		r = _run(tmp_path, **overrides)
+		assert r["EFFECTIVE"] == "attempt_merge_refused_labels_unavailable", overrides
+		assert not [c for c in r["calls"] if c.startswith("_standalone_attempt_merge_required_checks")], overrides

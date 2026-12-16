@@ -26518,8 +26518,13 @@ STALL_EOF
       # probe, pre-merge rebase): the legacy log-only body.
       # Log: ORCH_STALL_MERGE issue=<n> pr=<n|-> head=<sha|invalid>
       # outcome=merge_requested|requeued|refused|skipped|legacy reason=<token>
+      # ENABLE_AUTO_MERGE is honoured only when the step env carries it;
+      # orchestrate_poll.yml does not forward it to stall recovery (nor does
+      # the main ready-to-merge loop read it), so in the poller the switch is
+      # STALL_MERGE_REQUIRED_CHECKS_ENABLED=false.
       # API calls: the resolver's reads, 1 statuses read, one memoized
-      # trusted-login read, and the merge chain's reads.
+      # trusted-login read, 1 labels read (approved candidates only), and the
+      # merge chain's reads.
       local _osm_pr="" _osm_pr_json="" _osm_state="" _osm_mergeable="" _osm_head="" _osm_base="" _osm_head_ref=""
       local _osm_head_repo="" _osm_log_head="invalid" _osm_outcome="" _osm_reason="" _osm_statuses="" _osm_login="" _osm_gate=""
       local _osm_legacy_reason="" _osm_integration="false" _osm_this_repo="" _osm_integ_rc=0
@@ -26613,10 +26618,17 @@ STALL_EOF
           # a PR parked by a human, the e2e gate (review_enable_auto_merge.sh
           # posts the head-gate success but never auto-merges an
           # e2e-smoke-test PR), the merge train or an operator hold label is
-          # never merged here. The labels come from the pulls/<n> body already
-          # read (no API call); labels that cannot be read refuse.
+          # never merged here. The labels are re-read live (1 issues/<n>/labels
+          # read, approved candidates only): the pulls/<n> body may come from
+          # the per-cycle PR JSON cache (_fetch_pr_json), and merge on grant
+          # re-reads them before merging for the same reason. A failed or
+          # malformed read refuses (labels_unavailable). Hold labels use this
+          # step's MERGE_LEASE_HOLD_LABELS, which orchestrate_poll.yml does not
+          # forward here, so the library's built-in default list applies.
           if [ "${_osm_integration}" != "true" ] && [ "${_osm_gate}" = "success" ]; then
-            if ! _osm_labels="$(printf '%s' "${_osm_pr_json}" | jq -r 'if (type == "object" and ((.labels? | type) == "array")) then ([.labels[] | if type == "object" then (.name // "") else tostring end] | join("\n")) else error("labels unavailable") end' 2>/dev/null)"; then
+            if ! _osm_labels="$(gh_retry _safe_gh_jq "repos/${GITHUB_REPOSITORY}/issues/${_osm_pr}/labels?per_page=100" 2>/dev/null)" \
+              || [ -z "${_osm_labels}" ] \
+              || ! _osm_labels="$(jq -r 'if type == "array" then ([.[] | if type == "object" then (.name // "") else tostring end] | join("\n")) else error("labels unavailable") end' <<< "${_osm_labels}" 2>/dev/null)"; then
               _osm_block="labels_unavailable"
             else
               for _osm_candidate in ai:needs-human ai:review-blocked ai:merge-queued ai:security-pass-failed e2e-smoke-test "${MERGE_TRAIN_LABEL:-ai:merge-queued}"; do
