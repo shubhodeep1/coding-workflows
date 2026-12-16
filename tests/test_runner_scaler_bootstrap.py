@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import re
+from pathlib import Path
 
 try:
 	import yaml
@@ -12,9 +13,10 @@ except ImportError:  # pragma: no cover - CI installs PyYAML; the offline pre-pu
 
 from runner_scaler_fakes import BOOT_SCRIPT, SCALER_ROOT
 from runner_scaler.config import Config, from_env, repo_slug
-from runner_scaler.reconcile import JIT_PLACEHOLDER
+from runner_scaler.reconcile import BOOT_REPORT_TOKEN_PLACEHOLDER, BOOT_REPORT_URL_PLACEHOLDER, JIT_PLACEHOLDER
 
 TEXT = BOOT_SCRIPT.read_text(encoding="utf-8")
+REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 def _fallback_scalar(raw: str) -> object:
@@ -78,6 +80,24 @@ def test_runner_release_is_pinned_and_checksummed() -> None:
 	assert "actions-runner-linux-x64-${RUNNER_VERSION}.tar.gz" in TEXT
 
 
+def test_runner_release_is_the_current_one() -> None:
+	# 2.338.2 was a release behind when the 2026-12-16 canary failed every boot.
+	assert 'RUNNER_VERSION="2.339.0"' in TEXT
+	assert 'RUNNER_SHA256="f0838d46be1acab720e7d01fdb60ff7b3b5b6c763c3de9d045aadfcbbb4a1599"' in TEXT
+
+
+def test_boot_report_is_sent_before_every_power_off() -> None:
+	assert TEXT.count(BOOT_REPORT_URL_PLACEHOLDER) == 1 and TEXT.count(BOOT_REPORT_TOKEN_PLACEHOLDER) == 1
+	fail_boot = TEXT[TEXT.index("fail_boot()"):TEXT.index("retry()")]
+	assert fail_boot.index("boot_report boot_failed") < fail_boot.index("shutdown -h now")
+	main = TEXT[TEXT.index("main()"):]
+	assert main.index("boot_report runner_exited") < main.index("shutdown -h now")
+	report = TEXT[TEXT.index("boot_report()"):TEXT.index("fail_boot()")]
+	assert "--proto '=https'" in report and "--max-time 10" in report
+	assert "return 0" in report  # a failed report never fails the boot script
+	assert "/dev/tty1" in TEXT  # the Recovery Console shows tty1, not the serial port
+
+
 def test_placeholder_appears_exactly_once_and_is_validated_before_use() -> None:
 	assert TEXT.count(JIT_PLACEHOLDER) == 1
 	assert "fail_boot jit_config_invalid" in TEXT
@@ -97,7 +117,7 @@ def test_self_check_runs_before_the_runner_and_powers_off_on_failure() -> None:
 
 
 def test_runner_runs_unprivileged_and_the_droplet_holds_no_scaler_credential() -> None:
-	assert 'sudo -u "${RUNNER_USER}" -H bash -c' in TEXT
+	assert 'runuser -u "${RUNNER_USER}" -- bash -c' in TEXT
 	assert 'RUNNER_USER="runner"' in TEXT
 	for secret in ("RUNNER_SCALER_DO_TOKEN", "RUNNER_SCALER_GH_APP_PRIVATE_KEY", "RUNNER_SCALER_WEBHOOK_SECRET", "DIGITALOCEAN_ACCESS_TOKEN", "GH_TOKEN", "GH_PAT"):
 		assert secret not in TEXT
@@ -117,6 +137,7 @@ def test_app_spec_builds_from_stable_with_health_check_and_secret_placeholders()
 	assert envs["RUNNER_SCALER_DRY_RUN"]["value"] == "true"  # first deploy is a dry run (rollout R3)
 	assert envs["RUNNER_SCALER_REPOS"]["value"] == ""
 	assert envs["RUNNER_SCALER_VPC_UUID"]["value"] == ""  # set at rollout to the dedicated runner VPC
+	assert envs["RUNNER_SCALER_PUBLIC_URL"]["value"] == "${APP_URL}"  # where droplets post boot reports
 	for secret in ("RUNNER_SCALER_DO_TOKEN", "RUNNER_SCALER_GH_APP_ID", "RUNNER_SCALER_GH_APP_PRIVATE_KEY", "RUNNER_SCALER_WEBHOOK_SECRET", "TG_BOT_SECRET"):
 		assert envs[secret]["type"] == "SECRET" and "value" not in envs[secret]
 
@@ -171,8 +192,91 @@ def test_config_never_serves_coding_workflows_and_validates_the_vpc() -> None:
 	assert from_env({"RUNNER_SCALER_VPC_UUID": "5a4f0c1e-0000-4000-8000-00000000abcd"}).vpc_uuid == "5a4f0c1e-0000-4000-8000-00000000abcd"
 
 
+def test_public_url_is_an_https_origin_and_falls_back_to_app_url() -> None:
+	assert from_env({"APP_URL": "https://runner-scaler-wlmas.ondigitalocean.app/"}).public_url == "https://runner-scaler-wlmas.ondigitalocean.app"
+	assert from_env({"RUNNER_SCALER_PUBLIC_URL": "https://a.example", "APP_URL": "https://b.example"}).public_url == "https://a.example"
+	lines: list[tuple[str, dict]] = []
+	assert from_env({"RUNNER_SCALER_PUBLIC_URL": "http://insecure.example"}, log=lambda outcome, **fields: lines.append((outcome, fields))).public_url == ""
+	assert lines and lines[0][1]["key"] == "RUNNER_SCALER_PUBLIC_URL"
+
+
 def test_repo_slugs_are_droplet_and_tag_safe() -> None:
 	assert repo_slug("shubhodeep1/bitsafe.io") == "bitsafe-io"
 	assert repo_slug("shubhodeep1/digital_pa") == "digital-pa"
 	assert repo_slug("o/" + "x" * 90) == "x" * 40
 	assert re.fullmatch(r"[a-z0-9-]+", repo_slug("o/--Weird__Name.."))
+
+
+def test_self_check_waits_for_docker_before_failing() -> None:
+	# needrestart can restart dockerd right after the runner's dependency install.
+	wait = TEXT[TEXT.index("wait_for_docker()"):TEXT.index("self_check()")]
+	assert "$(seq 1 12)" in wait and "sleep 5" in wait and 'docker info' in wait
+	assert "docker_info_failed" in wait
+	self_check = TEXT[TEXT.index("self_check()"):TEXT.index("main()")]
+	assert "wait_for_docker || fail_boot docker_unreachable" in self_check
+
+
+def test_boot_script_drops_privileges_with_runuser_not_sudo() -> None:
+	# Root's password is expired on droplets created without an SSH key, so
+	# sudo's PAM account check fails there; runuser does not run it.
+	assert "sudo -u" not in TEXT
+	assert TEXT.count('runuser -u "${RUNNER_USER}" --') == 5
+
+
+def test_runner_user_can_install_global_npm_packages() -> None:
+	# Workflows `npm install -g` the Codex CLI as the runner user, as on GitHub-hosted runners.
+	setup = TEXT[TEXT.index("create_runner_user()"):TEXT.index("wait_for_docker()")]
+	assert 'chown -R "${RUNNER_USER}:${RUNNER_USER}" /usr/local/lib/node_modules /usr/local/bin' in setup
+	assert "test -w /usr/local/lib/node_modules || fail_boot npm_global_not_writable" in TEXT
+
+
+def test_ssh_keys_parse_ids_and_fingerprints_and_skip_bad_entries() -> None:
+	logged: list[tuple] = []
+	config = from_env({"RUNNER_SCALER_SSH_KEYS": "123, 3B:16:BF:E4:8B:00:8B:B8:59:8C:A9:D3:F0:19:45:FA ssh-rsa-AAAA 123"}, log=lambda *a, **k: logged.append((a, k)))
+	assert config.ssh_keys == ("123", "3b:16:bf:e4:8b:00:8b:b8:59:8c:a9:d3:f0:19:45:fa")
+	assert any(k.get("key") == "RUNNER_SCALER_SSH_KEYS" for _, k in logged)
+	assert from_env({}).ssh_keys == ()
+
+
+def test_bake_mode_installs_prewarms_marks_and_powers_off_without_a_runner() -> None:
+	bake = TEXT[TEXT.index("bake()\n{"):TEXT.index("self_check()\n{")]
+	assert "retry prewarm" in bake and "self_check" in bake
+	assert 'bake_fingerprint > "${BAKE_MARKER}"' in bake
+	assert "cloud-init clean" in bake and "shutdown -h now" in bake
+	assert "run.sh" not in bake
+	main = TEXT[TEXT.index("main()\n{"):]
+	# Bake runs after the installs and before the runner could ever start.
+	assert main.index('[ "${JIT_CONFIG}" = "BAKE" ] && bake') < main.index("./run.sh")
+	assert '[ "${JIT_CONFIG}" = "BAKE" ] || [[ "${JIT_CONFIG}" =~' in TEXT
+
+
+def test_baked_image_skips_installs_only_when_the_fingerprint_matches() -> None:
+	main = TEXT[TEXT.index("main()\n{"):]
+	assert '[ "${JIT_CONFIG}" != "BAKE" ] && is_baked' in main
+	for step in ("retry install_packages", "retry install_gh", "retry install_runner"):
+		guard = main.rfind('if [ "${baked}" = false ]; then', 0, main.index(step))
+		assert guard != -1, step
+	fingerprint = TEXT[TEXT.index("bake_fingerprint()"):TEXT.index("is_baked()")]
+	for part in ("RUNNER_VERSION", "APT_PACKAGES", "BAKE_CODEX_VERSIONS", "BAKE_DOCKER_IMAGES"):
+		assert part in fingerprint
+	# Every boot still sets up the user and the npm/docker access it needs.
+	assert main.index("create_runner_user ||") < main.index("self_check\n")
+
+
+def test_prewarmed_codex_versions_are_the_routed_workflows_defaults() -> None:
+	# Only workflows whose jobs can run on droplets (they read PIPELINE_RUNS_ON).
+	defaults = set()
+	for path in (REPO_ROOT / ".github" / "workflows").glob("*.yml"):
+		text = path.read_text(encoding="utf-8")
+		if "PIPELINE_RUNS_ON" in text:
+			defaults |= set(re.findall(r"vars\.CODEX_VERSION \|\| 'v([0-9.]+)'", text))
+	assert defaults, "no CODEX_VERSION default found"
+	baked = set(re.search(r"^BAKE_CODEX_VERSIONS=\(([^)]*)\)$", TEXT, re.M).group(1).split())
+	assert defaults == baked, (defaults, baked)
+
+
+def test_prewarmed_docker_image_is_the_review_sandbox_base() -> None:
+	dockerfile = (REPO_ROOT / "scripts" / "review_sandbox" / "Dockerfile").read_text(encoding="utf-8")
+	base = re.search(r"^FROM (\S+)", dockerfile, re.M).group(1)
+	assert f"BAKE_DOCKER_IMAGES=({base})" in TEXT
+

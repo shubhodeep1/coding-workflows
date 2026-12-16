@@ -39,6 +39,9 @@ Rules enforced here:
   - `auto_answer` and `override_guard` are offered only for an issue, never for
     a pull request or a project;
   - `reissue` is never offered for a whole project;
+  - the optional verdict field `no_code_change` (issue #11213) must be a JSON
+    boolean on any verdict; only an `operator_step` keeps `true`, and only
+    then may it leave `placeholder` out (it requires operator_instructions);
   - `accept_with_followup` is never offered for a failed security pass, a
     failed validation, or an `ai:security` issue (`decide --security-issue`)
     (no waiver, no validation pass);
@@ -65,8 +68,18 @@ Rules enforced here:
     scripts/unblock_judge.sh closes a standalone issue as completed instead
     of resuming it.
 
+    A `pr_mergeable` hold (#11273) has ref `<pr>` and is met once that pull
+    request is merged, or open and free of merge conflicts.
+
+    A `workflow_run` hold (#11231) has ref `<file>@<branch>` (for example
+    `hold=workflow_run ref=release-gate.yml@main`) and is met once a run of
+    that workflow on that branch, started after the hold comment's
+    `created_at`, has completed.
+
     It is offered at most MAX_HOLDS_PER_ITEM times per item, never for a
-    condition this item already saw met (one exception, #10881: a
+    condition this item already saw met (except `workflow_run`, whose bound
+    moves with each new hold comment, and `pr_mergeable`, which can conflict
+    again; and #10881: a
     `delivers: true` pr_on_branch wait may reuse, once, a condition an
     ordinary hold met, never one listed in the decision's
     `holds_met_delivers`), and not at all when the caller
@@ -81,7 +94,7 @@ verdict, 2 unreadable input):
 
   labels
       The block labels the scan searches for, in a fixed order.
-  stop --labels-json <json> [--project-failed]
+  stop --labels-json <json> [--project-failed] [--watchdog-stall]
       The stop id for an item from its labels (the first block label in
       `labels` order wins); `project-failed` for a failed project.
   fingerprint --stop <id> --evidence-file <path>
@@ -134,6 +147,21 @@ verdict, 2 unreadable input):
       The marker line to end the verdict comment with (never for `wait`).
   hold-marker --item <n> --kind <kind> --ref <ref> [--state done|expired] [--delivers]
       The hold marker line for a `wait` verdict or an operator-step hold.
+  cancel-plan-refs --tracking-file <path> --trusted-login <login>
+      The `Path:` / `Branch:` plan pairs of a trusted tracking issue (#11082);
+      `{refs: []}` for an untrusted or unreadable one.
+  cancel-target --verdict-file <path> --tracking-file <path> --trusted-login <login>
+                --default-branch <branch> [--has-tracking]
+      For a validated `cancelled` verdict with plan evidence: the plan path and
+      refs the caller may read (`{status: fetch, path, ref, refs}`) or
+      `{status: missing, reason}`.
+  cancel-evidence --verdict-file <path> --item <n> --title <t> --comments-file <path>
+                  --trusted-login <login> [--plan-file <path> --path <p> --ref <r>]
+      Verify the claim against the plan text or the item comments the caller
+      read: `{status: verified, kind, ...}` or `{status: missing, reason}`.
+      `decide --cancel-disabled` (UNBLOCK_JUDGE_CANCELLED_ENABLED=false) takes
+      `cancelled` off the menu; `validate` refuses bad evidence with
+      `cancel_evidence_missing:<token>`.
 
 No GitHub API calls and no network (CLAUDE.md §15): callers pass the
 comments they already fetched.
@@ -183,7 +211,17 @@ BLOCK_LABELS = (
 	"ai:memory-maintenance-failed",
 )
 PROJECT_FAILED_STOP = "project-failed"
-STOP_IDS = tuple(label[len("ai:"):] for label in BLOCK_LABELS) + (PROJECT_FAILED_STOP,)
+# #10796: an item the pipeline watchdog routed to the judge without any block
+# label. The judge substitutes it only from a fresh routing marker posted by
+# the pipeline login (WATCHDOG_ROUTE_MARKER_RE, scripts/unblock_judge.sh).
+WATCHDOG_STALL_STOP = "watchdog-stall"
+STOP_IDS = tuple(label[len("ai:"):] for label in BLOCK_LABELS) + (PROJECT_FAILED_STOP, WATCHDOG_STALL_STOP)
+# The pipeline watchdog's routing marker (scripts/pipeline_watchdog.py
+# render-marker): the last non-empty line of a pipeline-login comment.
+WATCHDOG_ROUTE_MARKER_RE = re.compile(
+	r"^<!-- ai:pipeline-watchdog-route:v1 item=(?P<item>[1-9][0-9]*) kind=(?P<kind>[1-7]) "
+	r"reason=(?P<reason>[a-z0-9_]{1,60}) fp=(?P<fp>[0-9a-f]{12})(?: head=(?P<head>[0-9a-f]{40}))? -->$"
+)
 
 VERDICTS = (
 	"retry_budget",
@@ -194,9 +232,103 @@ VERDICTS = (
 	"accept_with_followup",
 	"operator_step",
 	"wait",
+	"cancelled",
 	"close",
 )
 TERMINAL_VERDICT = "close"
+# Issue #11082: the owner cancelled the item (a plan line names it superseded
+# or not planned, or a trusted person said so on the item). Offered only for
+# an issue that is not a security finding and not under a no-waiver stop, and
+# acted on only after the pipeline re-checks the cited evidence itself
+# (cancel_target / cancel_evidence); the model's word alone never closes.
+CANCELLED_VERDICT = "cancelled"
+CANCEL_EVIDENCE_KINDS = ("plan", "comment")
+CANCEL_EVIDENCE_MAX_LINES = 40
+CANCEL_EVIDENCE_ERROR_PREFIX = "cancel_evidence_missing"
+CANCEL_ENABLED_ENV = "UNBLOCK_JUDGE_CANCELLED_ENABLED"
+# A verified plan window: our reference, then a cancel word at most this many
+# lines further on, with no heading and no other phase or item in between.
+CANCEL_WINDOW_LINES = 5
+CANCEL_EXCERPT_MAX = 300
+CANCEL_TRUSTED_ASSOCIATIONS = ("OWNER", "MEMBER", "COLLABORATOR")
+CANCEL_WORD_RE = re.compile(
+	r"\b(?:superseded|cancell?ed|canceled|not[\s-]+planned|must\s+not\s+be\s+built|will\s+not\s+be\s+built|withdrawn)\b",
+	re.IGNORECASE,
+)
+# A cancel word right after one of these does not count ("is not superseded",
+# "was never cancelled", "won't be cancelled", "is no longer withdrawn").
+CANCEL_NEGATION_RE = re.compile(
+	r"(?:\bnot|\bnever|\bno\s+longer|n't)(?:\s+(?:be|been|being|yet|get|got|is|was))?\s*$",
+	re.IGNORECASE,
+)
+# Phase labels and issue references in a plan line. `#<n>` after a word
+# character or `/` belongs to another repository (`org/repo#<n>`).
+CANCEL_REF_RE = re.compile(
+	r"(?<![\w/])#(?P<num>[0-9]+)(?![0-9])|\bphase[\s-]*(?P<phase>[0-9]+[a-z]?)(?![a-z0-9])",
+	re.IGNORECASE,
+)
+CANCEL_HEADING_RE = re.compile(r"^\s{0,3}#{1,6}\s")
+# What may stand between a reference and its cancel word: punctuation, an
+# HTML comment and status words only, so the word states that the reference
+# is cancelled (`Phase 5b - superseded`, `#7 was cancelled`) rather than
+# describing the work (`Phase 5b: replace the superseded scorer`).
+CANCEL_GAP_MAX = 80
+CANCEL_GAP_RE = re.compile(
+	r"(?:[\s\-\u2013\u2014:;,.()\[\]*_~|]|<!--[^>]*-->"
+	r"|\b(?:is|was|were|are|has|have|had|been|be|being|now|status|marked|as|already|officially|and|got|it"
+	r"|this\s+(?:phase|item|issue))\b)*",
+	re.IGNORECASE,
+)
+CANCEL_LIST_PREFIX_RE = re.compile(r"^\s*(?:[-*+>]|\d{1,3}[.)])\s+")
+# A comment names its item as `#<item>`, the phase label or `this issue`
+# (never `this step` / `this change`, which name a CI step or a diff).
+CANCEL_SELF_REF_RE = re.compile(r"\bthis\s+(?:issue|phase|item|ticket)\b", re.IGNORECASE)
+# What may follow a cancel word for it to state a status rather than modify a
+# noun (`Cancelled orders`, `Superseded-token cleanup`, `Withdrawn deposits`,
+# `superseded Phase 4`): the end of the line, punctuation, a date or one of
+# these continuation words. Anything else fails closed. Closing emphasis
+# (`**Cancelled** orders`) is stepped over first, so it never stands in for
+# punctuation; an ISO date is the only number accepted (`superseded 2
+# scorers` describes work, not a status). A date, a parenthesised date
+# (`superseded (2026-12-08)`) or an HTML comment must itself end the clause,
+# so `superseded 2026-12-08 then rebuilt` and `superseded <!-- x --> refund
+# the deposit` fail closed. Words that mark a temporary hold (`until`, `for`
+# as in `cancelled for now`, `as` other than `as of`, `any` other than `any
+# more` / `any longer`) are not continuation words, so `#7 is cancelled until
+# the contract is signed` never reads as a cancellation.
+CANCEL_TAIL_CLAUSE_END = r"(?=\s*(?:$|[.,;:!?)\]|\u2013\u2014]|-(?![\w-])))"
+CANCEL_TAIL_RE = re.compile(
+	r"\s*$|\s*(?:[.,;:!?)\]|\u2013\u2014]|-(?![\w-]))"
+	r"|\s*<!--(?:(?!-->).)*-->" + CANCEL_TAIL_CLAUSE_END
+	+ r"|\s+[0-9]{4}-[0-9]{2}-[0-9]{2}\b" + CANCEL_TAIL_CLAUSE_END
+	+ r"|\s*\(\s*[0-9]{4}-[0-9]{2}-[0-9]{2}\s*\)" + CANCEL_TAIL_CLAUSE_END
+	+ r"|\s+(?:on|by|since|as\s+of|per|any\s+(?:more|longer)|now|already|effective|after|because|due|entirely|indefinitely|today)\b(?!-)",
+	re.IGNORECASE,
+)
+# Bounds on the per-line work (issue #11082 review): at most this many cancel
+# words are evaluated per call, and the negation check looks only at the text
+# just before the word. Past the cap a line fails closed.
+CANCEL_WORD_HITS_MAX = 16
+CANCEL_NEGATION_WINDOW = 200
+# A hold word anywhere in the cancel word's own clause (up to the first
+# CANCEL_CLAUSE_SPLIT_RE separator) marks a pause, not a cancellation, also
+# when a continuation word comes first (`withdrawn now until further notice`,
+# `cancelled by the vendor until the contract is signed`, `superseded today
+# pending sign-off`). Later clauses are checked the same way through
+# _cancel_later_clauses_ok.
+CANCEL_HOLD_RE = re.compile(
+	r"\b(?:until|pending|for\s+now|for\s+the\s+time\s+being|temporar(?:y|ily))\b", re.IGNORECASE
+)
+CANCEL_EMPHASIS_CLOSE_RE = re.compile(r"[*_~]*")
+# Every clause of the line after the cancel word's own clause must be blank,
+# a date, or another cancel statement, so a clause that goes on with other
+# prose (`Cancelled: release the hold`, `#7 is cancelled, but do not close
+# this item yet`, `Cancelled after timeout: refund the deposit.`) fails closed.
+CANCEL_CLAUSE_SPLIT_RE = re.compile(r"[,;|\u2013\u2014]|[:.!?](?=\s|$)|(?<=\s)-(?=\s)|\bbut\b", re.IGNORECASE)
+CANCEL_CLAUSE_DATE_RE = re.compile(
+	r"(?:(?:on|since|effective|as\s+of)\s+)?[0-9]{4}-[0-9]{2}-[0-9]{2}", re.IGNORECASE
+)
+CANCEL_INTEGRATION_REF_RE = re.compile(r"^orchestrator/", re.IGNORECASE)
 # What a `wait` verdict may hold an item for: conditions the judge checks
 # itself on its next runs (scripts/unblock_judge.sh unblock_hold_condition).
 # pr_on_branch: pull request <pr> merged and its merge commit is on <branch>;
@@ -206,7 +338,15 @@ TERMINAL_VERDICT = "close"
 # (issue #8671): pull request <pr>'s current head passes check <check>, read
 # from the check-triage gate (scripts/check_triage_resolution.py). Its ref is
 # <pr>@<percent-encoded check name>, because check names often hold spaces.
-HOLD_KINDS = ("pr_on_branch", "item_closed", "placeholder_retired", "pr_check_green")
+# workflow_run (issue #11231): a run of workflow file <file> on branch <branch>
+# in this repository completes, and that run started after the hold marker
+# comment's `created_at` (no marker field, so old markers parse unchanged).
+# Its ref is <file>@<branch>.
+# pr_mergeable (issue #11273, re-issue of #11203): pull request <pr> (an
+# orchestrator project's integration PR) is merged, or open with
+# `mergeable == true` and `mergeable_state != "dirty"` (the conflict signal;
+# failing checks are not a merge conflict). Its ref is <pr>.
+HOLD_KINDS = ("pr_on_branch", "item_closed", "placeholder_retired", "pr_check_green", "workflow_run", "pr_mergeable")
 HOLD_STATES = ("done", "expired")
 MAX_HOLDS_PER_ITEM = 3
 # The deterministic conditions under which `decide` makes an item terminal;
@@ -311,6 +451,9 @@ DELIVERS_HOLD_KINDS = ("pr_on_branch",)
 # A branch name a hold may name: no option-like start, no `..`, `//`, `@{`,
 # trailing `/` or `.`, or `.lock` suffix, as `git check-ref-format` refuses.
 HOLD_BRANCH_RE = re.compile(r"^(?![-./])(?!.*\.\.)(?!.*//)(?!.*\.lock$)[A-Za-z0-9._/-]{1,100}(?<![./])$")
+# A workflow file a workflow_run hold may name (#11231): a bare file name under
+# .github/workflows/ (no `/`, `@` or `..`), ending in .yml or .yaml.
+HOLD_WORKFLOW_FILE_RE = re.compile(r"^[A-Za-z0-9_.-]{1,100}\.ya?ml$")
 OPERATOR_HANDOFF_RE = re.compile(
 	r"^<!-- ai:unblock-wait:v1 item=(?P<item>[1-9][0-9]*) reason=operator_handoff run=(?P<run>[0-9]+) -->$"
 )
@@ -505,7 +648,7 @@ def fingerprint(stop: str, evidence: object) -> str:
 	return hashlib.sha1(canonical.encode("utf-8")).hexdigest()[:12]
 
 
-def stop_for_labels(labels: object, project_failed: bool) -> str:
+def stop_for_labels(labels: object, project_failed: bool, watchdog_stall: bool = False) -> str:
 	if project_failed:
 		return PROJECT_FAILED_STOP
 	if not isinstance(labels, list):
@@ -514,6 +657,9 @@ def stop_for_labels(labels: object, project_failed: bool) -> str:
 	for label in BLOCK_LABELS:
 		if label in names:
 			return label[len("ai:"):]
+	# #10796: only when no block label is present; a real label always wins.
+	if watchdog_stall:
+		return WATCHDOG_STALL_STOP
 	raise UsageError("no block label on this item")
 
 
@@ -586,6 +732,11 @@ def hold_ref(wait_for: object, item: int | None = None) -> tuple[str, str]:
 		if item is not None and number == item:
 			raise UsageError("wait_for item_closed cannot wait for the blocked item itself")
 		return kind, str(number)
+	if kind == "pr_mergeable":
+		pr = wait_for.get("pr")
+		if type(pr) is not int or pr < 1:
+			raise UsageError("wait_for pr_mergeable needs 'pr': a positive pull request number")
+		return kind, str(pr)
 	if kind == "pr_check_green":
 		pr, check = wait_for.get("pr"), wait_for.get("check")
 		if type(pr) is not int or pr < 1:
@@ -598,6 +749,18 @@ def hold_ref(wait_for: object, item: int | None = None) -> tuple[str, str]:
 		ref = f"{pr}@{quote(check, safe='').replace('~', '%7E')}"
 		if len(ref) > 120:
 			raise UsageError("wait_for pr_check_green check name is too long for a hold marker")
+		return kind, ref
+	if kind == "workflow_run":
+		workflow, branch = wait_for.get("workflow"), wait_for.get("branch")
+		if not isinstance(workflow, str) or not HOLD_WORKFLOW_FILE_RE.match(workflow) or ".." in workflow:
+			raise UsageError("wait_for workflow_run needs 'workflow': a bare workflow file name ending in .yml or .yaml")
+		# Also refuse a path component git refuses (`/.` start, `.lock` end); only
+		# here, so the other kinds keep accepting what they accept today.
+		if not isinstance(branch, str) or not HOLD_BRANCH_RE.match(branch) or "/." in branch or ".lock/" in branch:
+			raise UsageError("wait_for workflow_run needs 'branch': a plain branch name")
+		ref = f"{workflow}@{branch}"
+		if len(ref) > 120:
+			raise UsageError("wait_for workflow_run ref is too long for a hold marker")
 		return kind, ref
 	name = wait_for.get("placeholder")
 	if not isinstance(name, str) or not ENV_NAME_RE.match(name) or not name.endswith(OPERATOR_PLACEHOLDER_SUFFIX):
@@ -621,6 +784,15 @@ def wait_for_from_ref(kind: str, ref: str) -> dict:
 		if not sep or not pr.isdigit() or not check:
 			raise UsageError(f"hold ref {ref!r} is not <pr>@<check>")
 		return {"kind": kind, "pr": int(pr), "check": unquote(check)}
+	if kind == "workflow_run":
+		workflow, sep, branch = ref.partition("@")
+		if not sep or not workflow or not branch:
+			raise UsageError(f"hold ref {ref!r} is not <file>@<branch>")
+		return {"kind": kind, "workflow": workflow, "branch": branch}
+	if kind == "pr_mergeable":
+		if not ref.isdigit():
+			raise UsageError(f"hold ref {ref!r} is not a pull request number")
+		return {"kind": kind, "pr": int(ref)}
 	return {"kind": kind, "placeholder": ref}
 
 
@@ -1141,8 +1313,13 @@ def decide(
 	variable_step_placeholders: list[str] | None = None,
 	chain_title: str = "",
 	host_terminal: str = "",
+	cancel_enabled: bool = True,
 ) -> dict:
 	"""What the judge may still do for this item.
+
+	``cancel_enabled`` (issue #11082, UNBLOCK_JUDGE_CANCELLED_ENABLED) false
+	takes `cancelled` off the menu; it is also off for anything but an issue,
+	an ai:security issue and a no-waiver stop.
 
 	``host_terminal`` (issue #10383) is one of HOST_TERMINAL_REASONS when the
 	judge verified a terminal host fact; it is the terminal reason ahead of
@@ -1171,10 +1348,14 @@ def decide(
 		{(entry["item"], entry["round"]) for entry in pool}
 	) if project_entries is not None else None
 	used = sorted({entry["verdict"] for entry in pool if entry["stop"] == stop and entry["fingerprint"] == fp})
+	# Issue #11082: `cancelled` files nothing and acts only on evidence the
+	# judge re-checks every time, but its marker is recorded before its close
+	# runs; a used one stays on the menu so a failed close can be retried. It
+	# never keeps an otherwise exhausted menu open (see menu_exhausted below).
 	allowed = [
 		verdict
 		for verdict in VERDICTS
-		if verdict == TERMINAL_VERDICT or verdict not in used
+		if verdict in (TERMINAL_VERDICT, CANCELLED_VERDICT) or verdict not in used
 	]
 	if stop not in GUARD_STOPS or not isinstance(rejection, dict) or rejection.get("status") != "ok" \
 		or rejection.get("guard") != GUARD_FOR_STOP.get(stop) or not isinstance(rejection.get("paths"), list) \
@@ -1193,6 +1374,10 @@ def decide(
 		allowed = [verdict for verdict in allowed if verdict not in ISSUE_ONLY_VERDICTS]
 	if kind == "project":
 		allowed = [verdict for verdict in allowed if verdict not in NOT_FOR_PROJECT_VERDICTS]
+	# Issue #11082: a cancellation closes the item, so it never waives a
+	# security finding or a failed security pass / validation.
+	if kind != "issue" or security_issue or stop in NO_WAIVER_STOPS or not cancel_enabled:
+		allowed = [verdict for verdict in allowed if verdict != CANCELLED_VERDICT]
 	item_chain_depth = chain_depth(chain_title)
 	chain_capped = item_chain_depth >= MAX_CHAIN_DEPTH
 	if chain_capped:
@@ -1239,7 +1424,7 @@ def decide(
 		terminal_reason = "project_cap"
 	elif last_times and now - max(last_times) >= dt.timedelta(hours=BLOCKED_AFTER_LAST_ROUND_HOURS):
 		terminal_reason = "still_blocked_24h"
-	elif not options:
+	elif not [verdict for verdict in options if verdict != CANCELLED_VERDICT]:
 		terminal_reason = "menu_exhausted"
 	elif invalid_verdicts_in_row >= INVALID_VERDICT_PARK_AFTER:
 		terminal_reason = "invalid_verdicts"
@@ -1526,6 +1711,11 @@ def validate(
 		cap_reason = pr_head.get("reason")
 		cap_reason = cap_reason if isinstance(cap_reason, str) and FAILURE_CAP_REASON_RE.match(cap_reason) else "unknown"
 		raise UsageError(f"head_capped_non_retryable:{cap_reason}")
+	# Issue #11213: optional strict boolean; never inferred from instruction text.
+	# A present JSON null is refused too; only a missing key means "absent".
+	no_code_change_value = verdict.get("no_code_change")
+	if "no_code_change" in verdict and type(no_code_change_value) is not bool:
+		raise UsageError("no_code_change must be true or false")
 	# Independent of `allowed`: a hand-built or tampered decision that lists
 	# `close` without a deterministic terminal condition is refused (#6557).
 	if name == TERMINAL_VERDICT and (
@@ -1632,7 +1822,13 @@ def validate(
 		if hold_delivers is True and hold_kind not in DELIVERS_HOLD_KINDS:
 			raise UsageError("delivers is only for pr_on_branch")
 		condition = f"{hold_kind}:{ref}"
-		if condition in (decision.get("holds_met") or []) and (
+		# Issue #11231: a workflow_run hold is bounded by its own comment's
+		# created_at, so a repeat wait on the same <file>@<branch> waits for a
+		# later run; MAX_HOLDS_PER_ITEM still bounds the repeats.
+		# Issue #11273: a pr_mergeable hold is exempt for the same reason in
+		# another form: the integration PR can conflict again once the default
+		# branch moves, so a met condition says nothing about the next cap.
+		if hold_kind not in ("workflow_run", "pr_mergeable") and condition in (decision.get("holds_met") or []) and (
 			hold_delivers is not True or condition in (decision.get("holds_met_delivers") or [])
 		):
 			raise UsageError(f"wait condition {hold_kind}:{ref} was already met on this item; pick another verdict")
@@ -1642,7 +1838,19 @@ def validate(
 		normalised["hold_ref"] = ref
 		if hold_delivers is True:
 			normalised["hold_delivers"] = True
-	if name == "operator_step":
+	if name == "operator_step" and no_code_change_value is True and verdict.get("placeholder") in (None, ""):
+		# Issue #11213: the operator step needs no repository file change, so
+		# there is no code path to gate and no placeholder; the planner records
+		# only the operator handoff and files no fix-up. A person is paged, so
+		# operator_instructions are required.
+		normalised["placeholder"] = ""
+		normalised["operator_instructions"] = _clean_text(
+			verdict.get("operator_instructions"), "operator_instructions", True
+		)
+		normalised["instructions"] = _clean_text(verdict.get("instructions"), "instructions", True)
+		normalised["operator_step_kind"] = operator_step_kind("", normalised["operator_instructions"])
+		normalised["no_code_change"] = True
+	elif name == "operator_step":
 		flag = verdict.get("placeholder")
 		if not isinstance(flag, str) or not ENV_NAME_RE.match(flag):
 			raise UsageError("operator_step needs 'placeholder': an upper-case flag or env var name")
@@ -1659,6 +1867,10 @@ def validate(
 		)
 		normalised["instructions"] = _clean_text(verdict.get("instructions"), "instructions", True)
 		normalised["operator_step_kind"] = operator_step_kind(flag, normalised["operator_instructions"])
+		if no_code_change_value is True:
+			normalised["no_code_change"] = True
+	if name == CANCELLED_VERDICT:
+		normalised["cancel_evidence_claim"] = _cancel_evidence_claim(verdict.get("evidence"))
 	if name in TARGET_REPO_VERDICTS:
 		target_repo = verdict.get("target_repo")
 		if target_repo is None or target_repo == "":
@@ -1692,6 +1904,364 @@ def validate(
 	return normalised
 
 
+_PLAN_REFERENCE_HELPERS: dict = {}
+
+
+def _load_plan_reference_helpers():
+	"""scripts/orchestrate_plan_reference.py next to this file, or None (fail closed).
+
+	Imported by explicit path under a private module name, as
+	_load_review_editor_helpers does; unlike it, a failed import refuses every
+	plan evidence claim (issue #11082), because the check authorises a close.
+	"""
+	if "helpers" in _PLAN_REFERENCE_HELPERS:
+		return _PLAN_REFERENCE_HELPERS["helpers"]
+	helpers = None
+	try:
+		spec = importlib.util.spec_from_file_location(
+			"_unblock_ledger_plan_reference", Path(__file__).resolve().with_name("orchestrate_plan_reference.py")
+		)
+		if spec is None or spec.loader is None:
+			raise ImportError("orchestrate_plan_reference.py")
+		module = importlib.util.module_from_spec(spec)
+		spec.loader.exec_module(module)
+		for attr in ("parse_reference_groups", "valid_plan_path", "valid_ref"):
+			if not callable(getattr(module, attr, None)):
+				raise ImportError(attr)
+		if type(getattr(module, "MAX_PLAN_BYTES", None)) is not int:
+			raise ImportError("MAX_PLAN_BYTES")
+		helpers = module
+	except Exception:
+		helpers = None
+		print("warning: plan reference helpers unavailable; plan evidence is refused", file=sys.stderr)
+	_PLAN_REFERENCE_HELPERS["helpers"] = helpers
+	return helpers
+
+
+def _cancel_missing(token: str) -> UsageError:
+	return UsageError(f"{CANCEL_EVIDENCE_ERROR_PREFIX}:{token}")
+
+
+def _cancel_evidence_claim(evidence: object) -> dict:
+	"""The structural check of a `cancelled` verdict's `evidence` (issue #11082)."""
+	if not isinstance(evidence, dict):
+		raise _cancel_missing("no_evidence")
+	kind = evidence.get("kind")
+	if kind not in CANCEL_EVIDENCE_KINDS:
+		raise _cancel_missing("bad_kind")
+	if kind == "comment":
+		comment_id = evidence.get("comment_id")
+		if type(comment_id) is not int or comment_id < 1:
+			raise _cancel_missing("bad_comment_id")
+		return {"kind": "comment", "comment_id": comment_id}
+	helpers = _load_plan_reference_helpers()
+	if helpers is None:
+		raise _cancel_missing("helper_unavailable")
+	path = evidence.get("path")
+	if not isinstance(path, str) or not helpers.valid_plan_path(path):
+		raise _cancel_missing("bad_path")
+	claim: dict = {"kind": "plan", "path": path}
+	ref = evidence.get("ref")
+	if ref is not None and ref != "":
+		if not isinstance(ref, str) or not helpers.valid_ref(ref) or CANCEL_INTEGRATION_REF_RE.match(ref):
+			raise _cancel_missing("bad_ref")
+		claim["ref"] = ref
+	start, end = evidence.get("line_start"), evidence.get("line_end")
+	if start is not None or end is not None:
+		if end is None:
+			end = start
+		if type(start) is not int or type(end) is not int or not 1 <= start <= end \
+			or end - start >= CANCEL_EVIDENCE_MAX_LINES:
+			raise _cancel_missing("bad_lines")
+		claim["line_start"] = start
+		claim["line_end"] = end
+	return claim
+
+
+def _cancel_trusted_author(record: object, trusted_login: str) -> bool:
+	if not isinstance(record, dict):
+		return False
+	user = record.get("user") if isinstance(record.get("user"), dict) else {}
+	login = user.get("login") if isinstance(user.get("login"), str) else ""
+	if login and login.lower() == trusted_login.lower():
+		return True
+	return record.get("author_association") in CANCEL_TRUSTED_ASSOCIATIONS
+
+
+def cancel_plan_refs(tracking_issue: object, trusted_login: str) -> list[dict]:
+	"""The plan `Path:` / `Branch:` pairs of a trusted tracking issue, for the judge context."""
+	helpers = _load_plan_reference_helpers()
+	if helpers is None or not _cancel_trusted_author(tracking_issue, trusted_login):
+		return []
+	body = tracking_issue.get("body") if isinstance(tracking_issue.get("body"), str) else ""
+	refs = []
+	for group in helpers.parse_reference_groups(body)[0]:
+		path = group.get("path") or ""
+		if not helpers.valid_plan_path(path):
+			continue
+		branch = group.get("branch") or ""
+		if not branch or not helpers.valid_ref(branch) or CANCEL_INTEGRATION_REF_RE.match(branch):
+			branch = ""
+		refs.append({"path": path, "branch": branch})
+	return refs
+
+
+def cancel_target(claim: object, tracking_issue: object, trusted_login: str, default_branch: str, item_has_tracking: bool) -> dict:
+	"""Which plan file and refs the pipeline may read to check a plan claim (issue #11082).
+
+	Allowed: each `Path:` of a trusted tracking issue at its `Branch:` and the
+	same path at the default branch. A tracking issue that names no plan
+	allows nothing (`no_plan_reference`): phase labels repeat across plans, so
+	another project's plan must never cancel this item. The orchestrator
+	integration branch (pipeline-written) is never allowed. Returns {status: "fetch", path, ref,
+	refs} (refs: the claim's ref, then the default branch for the same path)
+	or {status: "missing", reason}.
+	"""
+	helpers = _load_plan_reference_helpers()
+	if helpers is None:
+		return {"status": "missing", "reason": "helper_unavailable"}
+	if not isinstance(claim, dict) or claim.get("kind") != "plan":
+		return {"status": "missing", "reason": "not_plan_evidence"}
+	if not item_has_tracking:
+		return {"status": "missing", "reason": "no_project"}
+	if not isinstance(default_branch, str) or not helpers.valid_ref(default_branch):
+		return {"status": "missing", "reason": "default_branch_unknown"}
+	if not _cancel_trusted_author(tracking_issue, trusted_login):
+		return {"status": "missing", "reason": "tracking_untrusted"}
+	path = claim.get("path")
+	if not isinstance(path, str) or not helpers.valid_plan_path(path):
+		return {"status": "missing", "reason": "bad_path"}
+	refs = cancel_plan_refs(tracking_issue, trusted_login)
+	if not refs:
+		return {"status": "missing", "reason": "no_plan_reference"}
+	allowed: list[str] = []
+	for entry in refs:
+		if entry["path"] != path:
+			continue
+		if entry["branch"] and entry["branch"] not in allowed:
+			allowed.append(entry["branch"])
+		if default_branch not in allowed:
+			allowed.append(default_branch)
+	if not allowed:
+		return {"status": "missing", "reason": "path_not_referenced"}
+	ref = claim.get("ref") or allowed[0]
+	if ref not in allowed or CANCEL_INTEGRATION_REF_RE.match(ref):
+		return {"status": "missing", "reason": "ref_not_allowed"}
+	ordered = [ref] + ([default_branch] if default_branch != ref and default_branch in allowed else [])
+	return {"status": "fetch", "path": path, "ref": ref, "refs": ordered}
+
+
+def _cancel_word_hits(text: str, prefix: str = ""):
+	"""Positions of non-negated cancel words in ``text`` (``prefix`` is the line text before it)."""
+	for evaluated, match in enumerate(CANCEL_WORD_RE.finditer(text)):
+		if evaluated >= CANCEL_WORD_HITS_MAX:
+			return
+		head = text[max(0, match.start() - CANCEL_NEGATION_WINDOW) : match.start()]
+		if CANCEL_NEGATION_RE.search((prefix[-CANCEL_NEGATION_WINDOW:] + head)[-CANCEL_NEGATION_WINDOW:]):
+			continue
+		tail_at = CANCEL_EMPHASIS_CLOSE_RE.match(text, match.end()).end()
+		if not CANCEL_TAIL_RE.match(text, tail_at):
+			continue
+		own_clause = CANCEL_CLAUSE_SPLIT_RE.split(re.sub(r"<!--.*?-->", " ", text[tail_at:]), maxsplit=1)[0]
+		if CANCEL_HOLD_RE.search(own_clause):
+			continue
+		if not _cancel_later_clauses_ok(text[tail_at:]):
+			continue
+		yield match.start()
+
+
+def _cancel_later_clauses_ok(rest: str) -> bool:
+	"""Whether every clause after the first in ``rest`` is blank, a date or a cancel statement."""
+	clauses = CANCEL_CLAUSE_SPLIT_RE.split(re.sub(r"<!--.*?-->", " ", rest))
+	for clause in clauses[1:]:
+		bare = clause.strip(" \t*_~`()[]")
+		if not bare or CANCEL_CLAUSE_DATE_RE.fullmatch(bare):
+			continue
+		# Strictly shorter text, so the recursion ends.
+		if not any(_cancel_gap_ok(clause[:pos]) for pos in _cancel_word_hits(clause)):
+			return False
+	return True
+
+
+def _phase_label(title: object) -> str:
+	if not isinstance(title, str):
+		return ""
+	for match in CANCEL_REF_RE.finditer(title):
+		if match.group("phase"):
+			return match.group("phase").lower()
+	return ""
+
+
+def _cancel_own_ref(match, item: int, phase: str) -> bool:
+	"""Whether a CANCEL_REF_RE match names this item (`#<item>`) or its phase label."""
+	if match.group("num"):
+		return match.group("num") == str(item)
+	return bool(phase) and match.group("phase").lower() == phase
+
+
+def _cancel_gap_ok(gap: str) -> bool:
+	return len(gap) <= CANCEL_GAP_MAX and CANCEL_GAP_RE.fullmatch(gap) is not None
+
+
+def _comment_line_cancels(line: str, item: int, phase: str) -> bool:
+	"""A comment line naming this item, then (status words only between) a cancel word."""
+	ends = [match.end() for match in CANCEL_REF_RE.finditer(line) if _cancel_own_ref(match, item, phase)]
+	ends += [match.end() for match in CANCEL_SELF_REF_RE.finditer(line)]
+	for end in ends:
+		for pos in _cancel_word_hits(line[end:], line[:end]):
+			if _cancel_gap_ok(line[end : end + pos]):
+				return True
+	return False
+
+
+def _plan_cancel_window(lines: list[str], lo: int, hi: int, item: int, phase: str) -> tuple[int, int] | None:
+	"""The first (i, j) with our reference on line i and a cancel word stating it by line j.
+
+	The cancel word follows the reference on its line with only status words
+	between (CANCEL_GAP_RE), or opens the first non-blank line after it (past a
+	list marker) when line i is a heading, a bare reference, or the next line
+	is indented under it. No heading and no other phase or item may come in
+	between, so `Phase 5b replaces Phase 4, which is superseded` and
+	`## Phase 5b: replace the superseded scorer` do not cancel Phase 5b.
+	"""
+	def own(match) -> bool:
+		return _cancel_own_ref(match, item, phase)
+
+	def indent(text: str) -> int:
+		return len(text) - len(text.lstrip())
+
+	for i in range(max(0, lo), min(hi, len(lines))):
+		for ref_match in CANCEL_REF_RE.finditer(lines[i]):
+			if not own(ref_match):
+				continue
+			rest = CANCEL_REF_RE.sub(lambda m: " " if own(m) else m.group(0), lines[i][ref_match.end():])
+			found = None
+			for j in range(i, min(hi, len(lines), i + CANCEL_WINDOW_LINES)):
+				line = lines[j]
+				gap_from = 0
+				if j > i:
+					if not line.strip():
+						continue
+					if CANCEL_HEADING_RE.match(line):
+						break
+					if not (CANCEL_HEADING_RE.match(lines[i]) or _cancel_gap_ok(rest) or indent(line) > indent(lines[i])):
+						break
+					list_prefix = CANCEL_LIST_PREFIX_RE.match(line)
+					gap_from = list_prefix.end() if list_prefix else 0
+				offset = ref_match.end() if j == i else 0
+				segment = line[offset:]
+				events = [(pos, pos, "cancel") for pos in _cancel_word_hits(segment, line[:offset])]
+				events += [(match.start(), match.end(), "own" if own(match) else "other") for match in CANCEL_REF_RE.finditer(segment)]
+				blocked = False
+				for pos, end, event in sorted(events):
+					if event == "other":
+						blocked = True
+						break
+					if event == "own":
+						gap_from = max(gap_from, end)
+						continue
+					if pos >= gap_from and _cancel_gap_ok(segment[gap_from:pos]):
+						found = (i, j)
+						break
+				# Only the first non-blank line after the reference may carry it.
+				if found or blocked or j > i:
+					break
+			if found:
+				return found
+	return None
+
+
+def _cancel_excerpt(lines: list[str]) -> str:
+	text = " ".join(_strip_comment_delimiters(" ".join(lines)).replace("`", "'").split())
+	return text[:CANCEL_EXCERPT_MAX]
+
+
+def cancel_evidence(
+	claim: object,
+	item: int,
+	title: object,
+	comments: object,
+	trusted_login: str,
+	plan_text: str | None = None,
+	path: str | None = None,
+	ref: str | None = None,
+) -> dict:
+	"""Verify a `cancelled` claim against what the pipeline read itself (issue #11082).
+
+	Plan: a window of the trusted plan text (the cited lines first, else the
+	first matching window) names this item (`#<item>`) or its phase label
+	(from the title) and then a non-negated cancel word. Comment: the cited
+	comment on the item is by a User with OWNER, MEMBER or COLLABORATOR
+	association who is not the pipeline login, carries no `<!-- ai:` marker,
+	and has a non-quoted line naming this item (`#<item>`, its phase label or
+	`this issue` / `this phase` ...) followed by a non-negated cancel word.
+	Returns {status: "verified", ...} or {status: "missing", reason}.
+	"""
+	if not isinstance(claim, dict) or claim.get("kind") not in CANCEL_EVIDENCE_KINDS:
+		return {"status": "missing", "reason": "no_claim"}
+	if claim["kind"] == "comment":
+		comment_id = claim.get("comment_id")
+		found = None
+		for comment in comments if isinstance(comments, list) else []:
+			if isinstance(comment, dict) and type(comment.get("id")) is int and comment["id"] == comment_id:
+				found = comment
+				break
+		if found is None:
+			return {"status": "missing", "reason": "comment_not_found"}
+		user = found.get("user") if isinstance(found.get("user"), dict) else {}
+		login = user.get("login") if isinstance(user.get("login"), str) else ""
+		if user.get("type") != "User" or not LOGIN_RE.fullmatch(login or "-"):
+			return {"status": "missing", "reason": "comment_not_by_user"}
+		if login.lower() == trusted_login.lower():
+			return {"status": "missing", "reason": "comment_by_pipeline"}
+		if found.get("author_association") not in CANCEL_TRUSTED_ASSOCIATIONS:
+			return {"status": "missing", "reason": "comment_untrusted"}
+		body = found.get("body") if isinstance(found.get("body"), str) else ""
+		if "<!-- ai:" in body:
+			return {"status": "missing", "reason": "comment_has_marker"}
+		# The cancel word must say this item is cancelled: the same non-quoted
+		# line names it (`#<item>`, its phase label or `this issue`) with only
+		# status words in between, so "the CI run was cancelled" never counts.
+		comment_phase = _phase_label(title)
+		if not any(
+			_comment_line_cancels(line, item, comment_phase)
+			for line in body.splitlines()
+			if not line.lstrip().startswith(">")
+		):
+			return {"status": "missing", "reason": "comment_no_cancel_word"}
+		html_url = found.get("html_url") if isinstance(found.get("html_url"), str) else ""
+		if not re.fullmatch(r"https://github\.com/[A-Za-z0-9._/-]+#issuecomment-[0-9]+", html_url):
+			html_url = ""
+		return {"status": "verified", "kind": "comment", "comment_id": comment_id, "html_url": html_url, "author": login}
+	if not isinstance(plan_text, str) or not isinstance(path, str) or not isinstance(ref, str):
+		return {"status": "missing", "reason": "plan_unread"}
+	helpers = _load_plan_reference_helpers()
+	if helpers is None:
+		return {"status": "missing", "reason": "helper_unavailable"}
+	if path != claim.get("path") or not helpers.valid_plan_path(path) or not helpers.valid_ref(ref):
+		return {"status": "missing", "reason": "plan_mismatch"}
+	text = plan_text.encode("utf-8")[: helpers.MAX_PLAN_BYTES].decode("utf-8", "ignore")
+	lines = text.splitlines()
+	phase = _phase_label(title)
+	window = None
+	if type(claim.get("line_start")) is int and type(claim.get("line_end")) is int and claim["line_end"] <= len(lines):
+		window = _plan_cancel_window(lines, claim["line_start"] - 1, claim["line_end"], item, phase)
+	if window is None:
+		window = _plan_cancel_window(lines, 0, len(lines), item, phase)
+	if window is None:
+		return {"status": "missing", "reason": "no_matching_line"}
+	start, end = window
+	return {
+		"status": "verified",
+		"kind": "plan",
+		"path": path,
+		"ref": ref,
+		"line_start": start + 1,
+		"line_end": end + 1,
+		"excerpt": _cancel_excerpt(lines[start : end + 1]),
+	}
+
+
 def marker(item: int, stop: str, fp: str, verdict: str, round_number: int, override: str = "") -> str:
 	if verdict not in VERDICTS:
 		raise UsageError(f"unknown verdict {verdict!r}")
@@ -1714,6 +2284,7 @@ def build_parser() -> argparse.ArgumentParser:
 	stop_cmd = sub.add_parser("stop")
 	stop_cmd.add_argument("--labels-json", default="[]")
 	stop_cmd.add_argument("--project-failed", action="store_true")
+	stop_cmd.add_argument("--watchdog-stall", action="store_true")
 	fp_cmd = sub.add_parser("fingerprint")
 	fp_cmd.add_argument("--stop", required=True)
 	fp_cmd.add_argument("--evidence-file", required=True)
@@ -1734,6 +2305,27 @@ def build_parser() -> argparse.ArgumentParser:
 	decide_cmd.add_argument("--chain-title", default="", help="title the chain depth is read from (see MAX_CHAIN_DEPTH)")
 	decide_cmd.add_argument("--host-terminal", default="", choices=("",) + HOST_TERMINAL_REASONS,
 		help="a terminal host fact the judge verified (issue #10383)")
+	decide_cmd.add_argument("--cancel-disabled", action="store_true",
+		help=f"take `cancelled` off the menu ({CANCEL_ENABLED_ENV}=false, issue #11082)")
+	# Issue #11082: the `cancelled` evidence check, from files the shell read.
+	cancel_refs_cmd = sub.add_parser("cancel-plan-refs")
+	cancel_refs_cmd.add_argument("--tracking-file", required=True)
+	cancel_refs_cmd.add_argument("--trusted-login", required=True)
+	cancel_target_cmd = sub.add_parser("cancel-target")
+	cancel_target_cmd.add_argument("--verdict-file", required=True)
+	cancel_target_cmd.add_argument("--tracking-file", required=True)
+	cancel_target_cmd.add_argument("--trusted-login", required=True)
+	cancel_target_cmd.add_argument("--default-branch", default="")
+	cancel_target_cmd.add_argument("--has-tracking", action="store_true")
+	cancel_evidence_cmd = sub.add_parser("cancel-evidence")
+	cancel_evidence_cmd.add_argument("--verdict-file", required=True)
+	cancel_evidence_cmd.add_argument("--item", required=True)
+	cancel_evidence_cmd.add_argument("--title", default="")
+	cancel_evidence_cmd.add_argument("--comments-file", required=True)
+	cancel_evidence_cmd.add_argument("--trusted-login", required=True)
+	cancel_evidence_cmd.add_argument("--plan-file")
+	cancel_evidence_cmd.add_argument("--path")
+	cancel_evidence_cmd.add_argument("--ref")
 	validate_cmd = sub.add_parser("validate")
 	validate_cmd.add_argument("--verdict-file", required=True)
 	validate_cmd.add_argument("--decision-file", required=True)
@@ -1793,7 +2385,7 @@ def run(argv: list[str] | None = None) -> dict:
 			labels = json.loads(args.labels_json)
 		except ValueError as exc:
 			raise UsageError(f"--labels-json is not JSON: {exc}") from exc
-		return {"stop": stop_for_labels(labels, args.project_failed)}
+		return {"stop": stop_for_labels(labels, args.project_failed, args.watchdog_stall)}
 	if args.command == "fingerprint":
 		evidence = _read_json(args.evidence_file, "--evidence-file")
 		return {"stop": args.stop, "fingerprint": fingerprint(args.stop, evidence)}
@@ -1842,6 +2434,34 @@ def run(argv: list[str] | None = None) -> dict:
 			variable_step_placeholders=variable_step_placeholders_from_comments(item_comments, args.trusted_login, item),
 			chain_title=args.chain_title,
 			host_terminal=args.host_terminal,
+			cancel_enabled=not args.cancel_disabled,
+		)
+	if args.command in ("cancel-plan-refs", "cancel-target", "cancel-evidence"):
+		if not LOGIN_RE.fullmatch(args.trusted_login):
+			raise UsageError("--trusted-login is not a GitHub login")
+		if args.command == "cancel-plan-refs":
+			try:
+				tracking_issue = _read_json(args.tracking_file, "--tracking-file")
+			except InputError:
+				tracking_issue = None
+			return {"refs": cancel_plan_refs(tracking_issue, args.trusted_login)}
+		cancel_verdict = _read_json(args.verdict_file, "--verdict-file")
+		claim = cancel_verdict.get("cancel_evidence_claim") if isinstance(cancel_verdict, dict) else None
+		if args.command == "cancel-target":
+			try:
+				tracking_issue = _read_json(args.tracking_file, "--tracking-file")
+			except InputError:
+				tracking_issue = None
+			return cancel_target(claim, tracking_issue, args.trusted_login, args.default_branch, args.has_tracking)
+		plan_text = None
+		if args.plan_file:
+			try:
+				plan_text = Path(args.plan_file).read_bytes()[:1024 * 1024].decode("utf-8", "ignore")
+			except OSError as exc:
+				raise InputError(f"cannot read --plan-file: {exc}") from exc
+		return cancel_evidence(
+			claim, _check_item(args.item), args.title, _read_json(args.comments_file, "--comments-file"),
+			args.trusted_login, plan_text, args.path, args.ref,
 		)
 	if args.command == "validate":
 		return validate(

@@ -12,6 +12,19 @@
 #      console and powers the droplet off WITHOUT registering a runner, so no
 #      job ever runs on a broken machine and the scaler counts a boot failure;
 #   3. runs exactly one job as the unprivileged `runner` user and powers off.
+# Before it powers off (step 2 failing, or the runner process exiting in step 3)
+# it posts the reason, the exit code and the tail of the relevant log to the
+# scaler's POST /boot-report, so a boot failure is explained even though the
+# scaler destroys the droplet. The report URL and its per-droplet token are
+# filled in by the scaler; when either is empty, no report is sent.
+#
+# Prebuilt image: with JIT_CONFIG set to the literal BAKE, the script installs
+# everything, pre-warms the Codex CLI and the review sandbox base image, writes
+# BAKE_MARKER and powers off without registering a runner; a snapshot of that
+# droplet becomes RUNNER_SCALER_IMAGE. A droplet booted from a snapshot whose
+# marker matches bake_fingerprint skips the install steps (boot drops from
+# about 4 minutes to about 1); a stale or missing marker falls back to the full
+# install, so an old snapshot is only slower, never broken.
 #
 # The droplet holds no DigitalOcean or GitHub App credential: the JIT config
 # registers one runner for one job and expires. The scaler destroys the
@@ -26,9 +39,12 @@
 
 set -euo pipefail
 
-RUNNER_VERSION="2.338.2"
-RUNNER_SHA256="baebf204307bac6193480852732f0aba2ae97b6c5597c244f4d5558390147c40"
+RUNNER_VERSION="2.339.0"
+RUNNER_SHA256="f0838d46be1acab720e7d01fdb60ff7b3b5b6c763c3de9d045aadfcbbb4a1599"
 RUNNER_USER="runner"
+# Commands drop to the runner user with runuser, never sudo: a droplet created
+# without an SSH key has root's password expired, so sudo's PAM account check
+# for root fails ("Authentication token manipulation error"; 2026-12-16 canary).
 RUNNER_HOME="/home/${RUNNER_USER}"
 RUNNER_DIR="${RUNNER_HOME}/actions-runner"
 MIN_FREE_DISK_GB=10
@@ -39,17 +55,57 @@ APT_PACKAGES=(
 )
 SELF_CHECK_COMMANDS=(docker gh git jq shellcheck rg gawk node npm python3 curl make unzip zip)
 JIT_CONFIG="__RUNNER_JIT_CONFIG__"
+BOOT_REPORT_URL="__BOOT_REPORT_URL__"
+BOOT_REPORT_TOKEN="__BOOT_REPORT_TOKEN__"
+RUN_LOG="/var/log/runner-run.log"
+BAKE_MARKER="/etc/runner-boot-baked"
+# Pre-warmed in the prebuilt image: every Codex CLI version the routed workflows
+# default to (vars.CODEX_VERSION || 'v...'), installed the way
+# .github/actions/install-codex does so npm's cache holds them (the last one
+# stays installed), and the review sandbox's base image
+# (scripts/review_sandbox/Dockerfile). A job asking for another version still
+# installs it as before.
+BAKE_CODEX_VERSIONS=(0.114.0 0.171.0)
+BAKE_DOCKER_IMAGES=(node:22.16.0-bookworm-slim)
 
 console()
 {
-	# The serial console is what the DigitalOcean control panel shows for a
-	# droplet that never registered; cloud-init's own log is on the disk.
-	printf 'RUNNER_BOOT %s\n' "$*" | tee -a /dev/console >&2 || true
+	# /dev/console is the serial port on DigitalOcean droplets; the Recovery
+	# Console in the control panel shows tty1, so write to both.
+	printf 'RUNNER_BOOT %s\n' "$*" | tee -a /dev/console /dev/tty1 >&2 || true
+}
+
+boot_report()
+{
+	# boot_report <result> <reason> <exit_code> <log file>: best effort, never fails the script.
+	local result="$1" reason="$2" exit_code="$3" log_file="$4"
+	[ -n "${BOOT_REPORT_URL}" ] && [ -n "${BOOT_REPORT_TOKEN}" ] || return 0
+	command -v python3 > /dev/null 2>&1 || return 0
+	python3 - "${result}" "${reason}" "${exit_code}" "${log_file}" << 'PY' | curl -fsS --max-time 10 --retry 2 --retry-connrefused --proto '=https' -o /dev/null \
+		-H "Content-Type: application/json" -H "X-Boot-Droplet: $(hostname)" -H "X-Boot-Token: ${BOOT_REPORT_TOKEN}" \
+		--data-binary @- "${BOOT_REPORT_URL}" > /dev/null 2>&1 || console "outcome=boot_report_failed"
+import json, sys
+result, reason, exit_code, log_file = sys.argv[1:5]
+try:
+	with open(log_file, "rb") as handle:
+		handle.seek(0, 2)
+		handle.seek(max(0, handle.tell() - 4000))
+		diag = handle.read().decode("utf-8", "replace")
+except OSError:
+	diag = ""
+report = {"result": result, "reason": reason, "exit_code": int(exit_code) if exit_code.lstrip("-").isdigit() else None, "diag": diag}
+# Escaped control bytes can grow the tail sixfold; stay under the scaler's 16 KiB limit.
+while len(json.dumps(report)) > 12000 and report["diag"]:
+	report["diag"] = report["diag"][500:]
+print(json.dumps(report))
+PY
+	return 0
 }
 
 fail_boot()
 {
 	console "outcome=boot_failed reason=$1"
+	boot_report boot_failed "$1" "" /var/log/cloud-init-output.log
 	sync || true
 	shutdown -h now || poweroff -f
 	exit 1
@@ -110,6 +166,65 @@ create_runner_user()
 	usermod -aG docker "${RUNNER_USER}" || return 1
 	printf '%s ALL=(ALL) NOPASSWD:ALL\n' "${RUNNER_USER}" > "/etc/sudoers.d/90-${RUNNER_USER}" || return 1
 	chmod 0440 "/etc/sudoers.d/90-${RUNNER_USER}" || return 1
+	# Jobs run `npm install -g` (the Codex CLI) without sudo, as GitHub-hosted
+	# runners allow; npm's global prefix here is /usr/local (2026-12-16: EACCES
+	# on /usr/local/lib/node_modules failed every model job).
+	mkdir -p /usr/local/lib/node_modules /usr/local/bin /usr/local/share/man || return 1
+	chown -R "${RUNNER_USER}:${RUNNER_USER}" /usr/local/lib/node_modules /usr/local/bin /usr/local/share/man || return 1
+}
+
+wait_for_docker()
+{
+	# The runner user reaches the daemon (group membership) without pulling an
+	# image, so a Docker Hub rate limit cannot fail every boot at once.
+	local attempt
+	for attempt in $(seq 1 12); do
+		systemctl is-active --quiet docker || systemctl start docker > /dev/null 2>&1 || true
+		if runuser -u "${RUNNER_USER}" -- docker info > /dev/null 2> /tmp/docker-info.err; then
+			[ "${attempt}" -eq 1 ] || console "outcome=docker_ready attempt=${attempt}"
+			return 0
+		fi
+		sleep 5
+	done
+	# Into the cloud-init log, which the boot report carries.
+	console "outcome=docker_info_failed error=$(tail -c 300 /tmp/docker-info.err 2> /dev/null | tr '\n' ' ')"
+	return 1
+}
+
+bake_fingerprint()
+{
+	# Changes whenever what the install steps put on the machine changes.
+	printf '%s|%s|%s|%s\n' "${RUNNER_VERSION}" "${APT_PACKAGES[*]}" "${BAKE_CODEX_VERSIONS[*]}" "${BAKE_DOCKER_IMAGES[*]}" | sha256sum | cut -c1-16
+}
+
+is_baked()
+{
+	[ -f "${BAKE_MARKER}" ] && [ "$(cat "${BAKE_MARKER}" 2> /dev/null)" = "$(bake_fingerprint)" ] && [ -x "${RUNNER_DIR}/run.sh" ]
+}
+
+prewarm()
+{
+	local image version
+	for version in "${BAKE_CODEX_VERSIONS[@]}"; do
+		runuser -u "${RUNNER_USER}" -- npm install -g "@openai/codex@${version}" "@openai/codex-linux-x64@npm:@openai/codex@${version}-linux-x64" --no-audit --no-fund > /dev/null || return 1
+	done
+	for image in "${BAKE_DOCKER_IMAGES[@]}"; do
+		docker pull -q "${image}" > /dev/null || return 1
+	done
+}
+
+bake()
+{
+	retry prewarm || fail_boot prewarm_failed
+	self_check
+	apt-get clean || true
+	bake_fingerprint > "${BAKE_MARKER}"
+	# Clones get their own machine id and run their user data again.
+	cloud-init clean --logs --machine-id > /dev/null 2>&1 || cloud-init clean --logs > /dev/null 2>&1 || true
+	console "outcome=baked fingerprint=$(bake_fingerprint)"
+	sync || true
+	shutdown -h now || poweroff -f
+	exit 0
 }
 
 self_check()
@@ -118,34 +233,48 @@ self_check()
 	for cmd in "${SELF_CHECK_COMMANDS[@]}"; do
 		command -v "${cmd}" > /dev/null 2>&1 || fail_boot "missing_command_${cmd}"
 	done
-	systemctl is-active --quiet docker || fail_boot docker_inactive
-	# The runner user reaches the daemon (group membership) without pulling an
-	# image, so a Docker Hub rate limit cannot fail every boot at once.
-	sudo -u "${RUNNER_USER}" docker info > /dev/null 2>&1 || fail_boot docker_unreachable
-	sudo -u "${RUNNER_USER}" python3 -m venv /tmp/runner-boot-venv || fail_boot python_venv_failed
+	# Allow for needrestart restarting dockerd after the dependency install.
+	wait_for_docker || fail_boot docker_unreachable
+	runuser -u "${RUNNER_USER}" -- test -w /usr/local/lib/node_modules || fail_boot npm_global_not_writable
+	runuser -u "${RUNNER_USER}" -- python3 -m venv /tmp/runner-boot-venv || fail_boot python_venv_failed
 	rm -rf /tmp/runner-boot-venv
 	gh --version > /dev/null || fail_boot gh_failed
 	free_gb="$(df --output=avail -BG / | tail -n 1 | tr -dc '0-9')"
 	[ "${free_gb:-0}" -ge "${MIN_FREE_DISK_GB}" ] || fail_boot "low_disk_${free_gb:-0}g"
-	[[ "${JIT_CONFIG}" =~ ^[A-Za-z0-9+/=]{100,}$ ]] || fail_boot jit_config_invalid
+	[ "${JIT_CONFIG}" = "BAKE" ] || [[ "${JIT_CONFIG}" =~ ^[A-Za-z0-9+/=]{100,}$ ]] || fail_boot jit_config_invalid
 }
 
 main()
 {
 	console "outcome=started runner_version=${RUNNER_VERSION}"
-	retry install_packages || fail_boot apt_install_failed
-	retry install_gh || fail_boot gh_install_failed
+	local baked=false
+	if [ "${JIT_CONFIG}" != "BAKE" ] && is_baked; then
+		baked=true
+		console "outcome=baked_image fingerprint=$(bake_fingerprint)"
+	fi
+	if [ "${baked}" = false ]; then
+		retry install_packages || fail_boot apt_install_failed
+		retry install_gh || fail_boot gh_install_failed
+	fi
 	systemctl enable --now docker > /dev/null 2>&1 || fail_boot docker_start_failed
 	create_runner_user || fail_boot runner_user_failed
-	retry install_runner || fail_boot runner_install_failed
+	if [ "${baked}" = false ]; then
+		retry install_runner || fail_boot runner_install_failed
+	fi
+	[ "${JIT_CONFIG}" = "BAKE" ] && bake
 	self_check
 	console "outcome=self_check_passed"
 	# One job, then exit: a JIT runner is ephemeral by construction.
 	set +e
-	sudo -u "${RUNNER_USER}" -H bash -c 'cd "$1" && exec ./run.sh --jitconfig "$2"' runner-boot "${RUNNER_DIR}" "${JIT_CONFIG}"
+	runuser -u "${RUNNER_USER}" -- bash -c 'cd "$1" && exec ./run.sh --jitconfig "$2"' runner-boot "${RUNNER_DIR}" "${JIT_CONFIG}" > "${RUN_LOG}" 2>&1
 	local rc=$?
 	set -e
 	console "outcome=runner_exited exit_code=${rc}"
+	# The runner's own diagnostic log says why it stopped; fall back to its stdout.
+	local diag_log
+	diag_log="$(ls -t "${RUNNER_DIR}"/_diag/Runner_*.log 2> /dev/null | head -n 1 || true)"
+	{ tail -n 40 "${RUN_LOG}" 2> /dev/null; [ -n "${diag_log}" ] && tail -n 60 "${diag_log}"; } > /tmp/runner-exit-diag.log 2>&1 || true
+	boot_report runner_exited "runner_exit_${rc}" "${rc}" /tmp/runner-exit-diag.log
 	sync || true
 	shutdown -h now || poweroff -f
 }

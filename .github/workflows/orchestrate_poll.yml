@@ -41,6 +41,8 @@ env:
   # `core` install profile, which has no orchestrate-poll wrapper to resume
   # waiting work; repo variable CLAUDE_POOL_CAPACITY_WAIT_ENABLED=false rolls back.
   CLAUDE_POOL_CAPACITY_WAIT_ENABLED: ${{ vars.CLAUDE_POOL_CAPACITY_WAIT_ENABLED || (vars.WORKFLOW_PROFILE == 'core' && 'false') || 'true' }}
+  # Agent web fetch (Refs #10805, P2): WebFetch through the host web-broker for non-security Claude roles; false turns it off.
+  WEB_EGRESS_FETCH_ENABLED: ${{ vars.WEB_EGRESS_FETCH_ENABLED || 'true' }}
   # Attempt journal (issue #8428, P1): default off; see scripts/attempt_journal.py.
   PERSIST_JOURNAL_ENABLED: ${{ vars.PERSIST_JOURNAL_ENABLED || 'false' }}
   # Check after merge (issue #8427, P5): default off; see scripts/persist_postmerge_verify.py.
@@ -153,7 +155,15 @@ jobs:
       # defer while core remaining is below the floor (0 turns it off); with
       # N > 1, scheduled idle ticks run the standalone sweeps every Nth tick.
       POLL_OPTIONAL_PAT_FLOOR: ${{ vars.POLL_OPTIONAL_PAT_FLOOR || '1500' }}
-      POLL_IDLE_SWEEP_EVERY_N_TICKS: ${{ vars.POLL_IDLE_SWEEP_EVERY_N_TICKS || '1' }}
+      # Issue #11106: default 2 (was 1), scheduled runs only; 1 turns it off.
+      POLL_IDLE_SWEEP_EVERY_N_TICKS: ${{ vars.POLL_IDLE_SWEEP_EVERY_N_TICKS || '2' }}
+      # Issue #11106: while a test-and-mark-stable.yml run is queued or
+      # running, optional work (and the tracking backstop sweeps) also defers
+      # below floor + reserve, keeping budget for the release gate (0 = off).
+      POLL_RELEASE_GATE_PAT_RESERVE: ${{ vars.POLL_RELEASE_GATE_PAT_RESERVE || '1000' }}
+      # Issue #11106: count the pages of paginated api calls (paginated_pages=
+      # on the GH_PAT_BUDGET end line); false turns page counting off.
+      GH_CALL_COUNTER_PAGES_ENABLED: ${{ vars.GH_CALL_COUNTER_PAGES_ENABLED || 'true' }}
       STALL_INFLIGHT_PR_NAMED_MEMO_SECS: ${{ vars.STALL_INFLIGHT_PR_NAMED_MEMO_SECS || '120' }}
     steps:
       - name: Create runtime workspace
@@ -357,6 +367,9 @@ jobs:
           AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           MERGE_TRAIN_ENABLED: ${{ vars.MERGE_TRAIN_ENABLED || 'true' }}
+          # Issue #11106: skip the lease tick when no PR waits and every lease
+          # record is released (_mt_lease_idle_probe; false runs it every tick).
+          MERGE_TRAIN_IDLE_SKIP_ENABLED: ${{ vars.MERGE_TRAIN_IDLE_SKIP_ENABLED || 'true' }}
           # Pre-merge .claude live-copy hold (issue #10612; scripts/pr_checks_lib.sh).
           CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED: ${{ vars.CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED || 'true' }}
           MERGE_LEASE_ENABLED: ${{ vars.MERGE_LEASE_ENABLED || 'true' }}
@@ -873,6 +886,13 @@ jobs:
       - name: Stage workflow support files
         id: stage_support
         continue-on-error: ${{ steps.find_tracking.outputs.has_work != 'true' }}
+        # The run body reads every ${{ }} value through env: so it stays out of
+        # GitHub's expression-length limit
+        # (tests/test_workflow_file_size_limit.py, §24).
+        env:
+          STAGE_SUPPORT_PROMPT_PRELUDE_REFACTOR_ENABLED: ${{ vars.PROMPT_PRELUDE_REFACTOR_ENABLED || 'false' }}
+          STAGE_SUPPORT_IDENTITY_REINJECT_ENABLED: ${{ vars.UNATTENDED_IDENTITY_REINJECT_ENABLED || 'false' }}
+          STAGE_SUPPORT_REPOSITORY: ${{ github.repository }}
         run: |
           set -euo pipefail
           wf_source="shubhodeep1/coding-workflows"
@@ -987,14 +1007,16 @@ jobs:
           # (issue #7095) when an ai:check-triage fix PR merged into the
           # triaged PR's branch instead of the default branch. Optional: when
           # absent, the issue stays open and unlabelled (STALL_CHECK_TRIAGE_GATE
-          # outcome=skip reason=support_missing).
-          for f in check_triage_resolution.py; do
+          # outcome=skip reason=support_missing). Also web_egress_config.py (#10805).
+          for f in check_triage_resolution.py web_egress_config.py; do
             src=".codex-workflow-src/scripts/${f}"
             if [ ! -f "${src}" ] && [ -f ".codex-workflow-src-main/scripts/${f}" ]; then
               src=".codex-workflow-src-main/scripts/${f}"
             fi
             if [ ! -f "${src}" ]; then
-              echo "::notice::Optional support script ${f} is unavailable on ${SCRIPT_REF}; the stall-recovery check-triage close gate stays off."
+              _opt_off="the stall-recovery check-triage close gate"
+              [ "${f}" != web_egress_config.py ] || _opt_off="agent web egress"
+              echo "::notice::Optional support script ${f} is unavailable on ${SCRIPT_REF}; ${_opt_off} stays off."
               continue
             fi
             install -m 0755 "${src}" "scripts/${f}"
@@ -1073,8 +1095,8 @@ jobs:
             --schema-path "ai-memory/schemas/workflow_overlay.v1.json" \
             --github-env "${GITHUB_ENV}"
 
-          echo "PROMPT_PRELUDE_REFACTOR_ENABLED=${{ vars.PROMPT_PRELUDE_REFACTOR_ENABLED || 'false' }}" >> "$GITHUB_ENV"
-          echo "UNATTENDED_IDENTITY_REINJECT_ENABLED=${{ vars.UNATTENDED_IDENTITY_REINJECT_ENABLED || 'false' }}" >> "$GITHUB_ENV"
+          echo "PROMPT_PRELUDE_REFACTOR_ENABLED=${STAGE_SUPPORT_PROMPT_PRELUDE_REFACTOR_ENABLED}" >> "$GITHUB_ENV"
+          echo "UNATTENDED_IDENTITY_REINJECT_ENABLED=${STAGE_SUPPORT_IDENTITY_REINJECT_ENABLED}" >> "$GITHUB_ENV"
 
           for pf in mode-judge.txt mode-judge-review-blocked.txt mode-judge-stall-recovery.txt; do
             src=".codex-workflow-src/prompts/${pf}"
@@ -1156,10 +1178,11 @@ jobs:
             mkdir -p "$(dirname -- "${activation_asset}")"
             install -m 0644 "${asset_src}" "${activation_asset}"
           done
-          # Unblock scan (replace-claude-sessions plan Phase 7) and the orphan
-          # fix-up close that rides its tick (orphan_fixup_close.py). Optional:
+          # Unblock scan (replace-claude-sessions plan Phase 7), the orphan
+          # fix-up close that rides its tick (orphan_fixup_close.py) and the
+          # pipeline watchdog (pipeline_watchdog.py, #10796). Optional:
           # a missing file only skips that step, never the poll.
-          for unblock_asset in scripts/unblock_scan.py scripts/unblock_ledger.py scripts/orphan_fixup_close.py; do
+          for unblock_asset in scripts/unblock_scan.py scripts/unblock_ledger.py scripts/orphan_fixup_close.py scripts/pipeline_watchdog.py; do
             asset_src=".codex-workflow-src/${unblock_asset}"
             if [ ! -f "${asset_src}" ] && [ -f ".codex-workflow-src-main/${unblock_asset}" ]; then
               asset_src=".codex-workflow-src-main/${unblock_asset}"
@@ -1223,7 +1246,7 @@ jobs:
             echo "Model catalog not on ${SCRIPT_REF} yet; using local copy."
           fi
 
-          if [ "${{ github.repository }}" != "${wf_source}" ]; then
+          if [ "${STAGE_SUPPORT_REPOSITORY}" != "${wf_source}" ]; then
             {
               echo "# Auto-generated by coding-workflows — DO NOT EDIT"
               echo "# Prevents runtime-fetched support scripts from being committed."
@@ -1877,6 +1900,26 @@ jobs:
           UNBLOCK_JUDGE_RETRY_HOURS: ${{ vars.UNBLOCK_JUDGE_RETRY_HOURS || '6' }}
           UNBLOCK_JUDGE_INFLIGHT_MINUTES: ${{ vars.UNBLOCK_JUDGE_INFLIGHT_MINUTES || '60' }}
           UNBLOCK_JUDGE_ESCALATED_RECHECK_HOURS: ${{ vars.UNBLOCK_JUDGE_ESCALATED_RECHECK_HOURS || '24' }}
+          # Pipeline watchdog (#10796); defaults also live in the poller.
+          PIPELINE_WATCHDOG_ENABLED: ${{ vars.PIPELINE_WATCHDOG_ENABLED || 'true' }}
+          PIPELINE_WATCHDOG_DRY_RUN: ${{ vars.PIPELINE_WATCHDOG_DRY_RUN || 'false' }}
+          PIPELINE_WATCHDOG_MAX_ACTIONS_PER_TICK: ${{ vars.PIPELINE_WATCHDOG_MAX_ACTIONS_PER_TICK || '5' }}
+          PIPELINE_WATCHDOG_ROUTE_ATTEMPTS_MAX: ${{ vars.PIPELINE_WATCHDOG_ROUTE_ATTEMPTS_MAX || '2' }}
+          PIPELINE_WATCHDOG_NO_LABELS_LOOKBACK_HOURS: ${{ vars.PIPELINE_WATCHDOG_NO_LABELS_LOOKBACK_HOURS || '72' }}
+          PIPELINE_WATCHDOG_AUTOMERGE_STUCK_MINUTES: ${{ vars.PIPELINE_WATCHDOG_AUTOMERGE_STUCK_MINUTES || '120' }}
+          PIPELINE_WATCHDOG_CAPPED_HEAD_MINUTES: ${{ vars.PIPELINE_WATCHDOG_CAPPED_HEAD_MINUTES || '120' }}
+          PIPELINE_WATCHDOG_FAILED_RUN_GRACE_MINUTES: ${{ vars.PIPELINE_WATCHDOG_FAILED_RUN_GRACE_MINUTES || '30' }}
+          PIPELINE_WATCHDOG_VALIDATING_MAX_MINUTES: ${{ vars.PIPELINE_WATCHDOG_VALIDATING_MAX_MINUTES || '360' }}
+          PIPELINE_WATCHDOG_VALIDATION_FIXING_MAX_MINUTES: ${{ vars.PIPELINE_WATCHDOG_VALIDATION_FIXING_MAX_MINUTES || '360' }}
+          PIPELINE_WATCHDOG_SECURITY_PASS_MAX_MINUTES: ${{ vars.PIPELINE_WATCHDOG_SECURITY_PASS_MAX_MINUTES || vars.STALL_SECURITY_PASS_WAIT_MAX_MINUTES || '180' }}
+          PIPELINE_WATCHDOG_IMPLEMENTATION_FAILED_MAX_MINUTES: ${{ vars.PIPELINE_WATCHDOG_IMPLEMENTATION_FAILED_MAX_MINUTES || '120' }}
+          PIPELINE_WATCHDOG_WAITING_ON_DEPENDENCY_MAX_MINUTES: ${{ vars.PIPELINE_WATCHDOG_WAITING_ON_DEPENDENCY_MAX_MINUTES || '0' }}
+          PIPELINE_WATCHDOG_MAX_PAGES: ${{ vars.PIPELINE_WATCHDOG_MAX_PAGES || '5' }}
+          PIPELINE_WATCHDOG_RUNS_MAX_PAGES: ${{ vars.PIPELINE_WATCHDOG_RUNS_MAX_PAGES || '3' }}
+          PIPELINE_WATCHDOG_MAX_CANDIDATES: ${{ vars.PIPELINE_WATCHDOG_MAX_CANDIDATES || '100' }}
+          PIPELINE_WATCHDOG_HEAL_REPO: ${{ vars.PIPELINE_WATCHDOG_HEAL_REPO || 'shubhodeep1/coding-workflows' }}
+          # The heal kill switch also stops the watchdog's pipeline_stall reports.
+          WORKFLOW_HEAL_ENABLED: ${{ vars.WORKFLOW_HEAL_ENABLED || 'true' }}
           MAX_SECURITY_PASS_JUDGE_ROUNDS: ${{ vars.MAX_SECURITY_PASS_JUDGE_ROUNDS || '0' }}
           MAX_SECURITY_PASS_KEEP_FIXING_ROUNDS: ${{ vars.MAX_SECURITY_PASS_KEEP_FIXING_ROUNDS || '2' }}
           SECURITY_PASS_ADVISORY_DEFER_UNTIL_MERGED: ${{ vars.SECURITY_PASS_ADVISORY_DEFER_UNTIL_MERGED || 'true' }}
@@ -1963,6 +2006,10 @@ jobs:
           STALL_THRESHOLD_MINUTES: ${{ vars.STALL_THRESHOLD_MINUTES || '120' }}
           # Issue #10458: re-run a review run that lost its runner once; 'false' turns it off.
           REVIEW_RUNNER_LOST_RERUN_ENABLED: ${{ vars.REVIEW_RUNNER_LOST_RERUN_ENABLED || 'true' }}
+          # Issue #10739/#10931: dead-review retry pass for PRs no pipeline issue links to; anything but 'true' (any case) turns it off.
+          REVIEW_DEAD_PR_RETRY_ENABLED: ${{ vars.REVIEW_DEAD_PR_RETRY_ENABLED || 'true' }}
+          REVIEW_DEAD_PR_RETRY_AFTER_MINUTES: ${{ vars.REVIEW_DEAD_PR_RETRY_AFTER_MINUTES || '60' }}
+          REVIEW_DEAD_PR_MAX_RETRIES: ${{ vars.REVIEW_DEAD_PR_MAX_RETRIES || '3' }}
           # Queue backpressure with hysteresis (scripts/orchestrate_poll_process.sh
           # queue_backpressure_holds_dispatch): on at depth >= HIGH, off below
           # LOW, held in between from the cached marker. HIGH=-1 turns it off.
@@ -2022,10 +2069,16 @@ jobs:
           # automatic resolution attempts (0 disables the alert).
           STANDALONE_CONFLICT_STUCK_ALERT_ATTEMPTS: ${{ vars.STANDALONE_CONFLICT_STUCK_ALERT_ATTEMPTS || '3' }}
           JUDGE_FILES_TOUCHED_COMPANIONS_ENABLED: ${{ vars.JUDGE_FILES_TOUCHED_COMPANIONS_ENABLED || 'true' }}
+          # Plan drift watch + plan security gate (issue #10944); same defaults in the script.
+          PLAN_DRIFT_WATCH_ENABLED: ${{ vars.PLAN_DRIFT_WATCH_ENABLED || 'true' }}
+          PLAN_SECURITY_GATE_ENABLED: ${{ vars.PLAN_SECURITY_GATE_ENABLED || 'true' }}
+          PLAN_DRIFT_MAX_REPLAN_ATTEMPTS: ${{ vars.PLAN_DRIFT_MAX_REPLAN_ATTEMPTS || '2' }}
           # Issue-less review retry pass (issue #9487): re-dispatches per cycle at
           # most this many failed reviews of PRs with no linked issue (0 logs only).
           ISSUELESS_REVIEW_RETRY_MAX_PER_CYCLE: ${{ vars.ISSUELESS_REVIEW_RETRY_MAX_PER_CYCLE || '5' }}
           ISSUELESS_REVIEW_RETRY_MAX_AGE_DAYS: ${{ vars.ISSUELESS_REVIEW_RETRY_MAX_AGE_DAYS || '7' }}
+          # Issue #11104/#11221: poller half of the clean same-head security-pass switch (gate half in review_autofix.yml).
+          CLEAN_SAME_HEAD_SECURITY_PASS_REQUIRED_ENABLED: ${{ vars.CLEAN_SAME_HEAD_SECURITY_PASS_REQUIRED_ENABLED || 'true' }}
           WORKFLOW_INTEGRITY_STALE_BRANCH_RECOVER_ENABLED: ${{ vars.WORKFLOW_INTEGRITY_STALE_BRANCH_RECOVER_ENABLED || 'true' }}
           AUTOMERGE_STALL_ALERT_ENABLED: ${{ vars.AUTOMERGE_STALL_ALERT_ENABLED || 'true' }}
           AUTOMERGE_STALL_ALERT_HOURS: ${{ vars.AUTOMERGE_STALL_ALERT_HOURS || '24' }}
@@ -2080,6 +2133,9 @@ jobs:
           MAX_VALIDATION_FIX_BATCH_CYCLES: ${{ vars.MAX_VALIDATION_FIX_BATCH_CYCLES || '30' }}
           BRANCH_REBUILD_ENABLED: ${{ vars.BRANCH_REBUILD_ENABLED || 'false' }}
           INTEGRATION_CONFLICT_PARK_ENABLED: ${{ vars.INTEGRATION_CONFLICT_PARK_ENABLED || 'true' }}
+          # Issue #10912: /judge_resume --reset-recovery / --force also reset the
+          # integration resolver's lifetime dispatch cap; false turns that off.
+          JUDGE_RESUME_INTEGRATION_CAP_RESET_ENABLED: ${{ vars.JUDGE_RESUME_INTEGRATION_CAP_RESET_ENABLED || 'true' }}
           # Stuck-states P12: resolve db/contracts entrypoint-list append
           # conflicts in the integration sync without the LLM resolver.
           ORCH_SYNC_CONTRACT_LIST_UNION_ENABLED: ${{ vars.ORCH_SYNC_CONTRACT_LIST_UNION_ENABLED || 'true' }}
@@ -2217,6 +2273,26 @@ jobs:
           UNBLOCK_JUDGE_RETRY_HOURS: ${{ vars.UNBLOCK_JUDGE_RETRY_HOURS || '6' }}
           UNBLOCK_JUDGE_INFLIGHT_MINUTES: ${{ vars.UNBLOCK_JUDGE_INFLIGHT_MINUTES || '60' }}
           UNBLOCK_JUDGE_ESCALATED_RECHECK_HOURS: ${{ vars.UNBLOCK_JUDGE_ESCALATED_RECHECK_HOURS || '24' }}
+          # Pipeline watchdog (#10796); defaults also live in the poller.
+          PIPELINE_WATCHDOG_ENABLED: ${{ vars.PIPELINE_WATCHDOG_ENABLED || 'true' }}
+          PIPELINE_WATCHDOG_DRY_RUN: ${{ vars.PIPELINE_WATCHDOG_DRY_RUN || 'false' }}
+          PIPELINE_WATCHDOG_MAX_ACTIONS_PER_TICK: ${{ vars.PIPELINE_WATCHDOG_MAX_ACTIONS_PER_TICK || '5' }}
+          PIPELINE_WATCHDOG_ROUTE_ATTEMPTS_MAX: ${{ vars.PIPELINE_WATCHDOG_ROUTE_ATTEMPTS_MAX || '2' }}
+          PIPELINE_WATCHDOG_NO_LABELS_LOOKBACK_HOURS: ${{ vars.PIPELINE_WATCHDOG_NO_LABELS_LOOKBACK_HOURS || '72' }}
+          PIPELINE_WATCHDOG_AUTOMERGE_STUCK_MINUTES: ${{ vars.PIPELINE_WATCHDOG_AUTOMERGE_STUCK_MINUTES || '120' }}
+          PIPELINE_WATCHDOG_CAPPED_HEAD_MINUTES: ${{ vars.PIPELINE_WATCHDOG_CAPPED_HEAD_MINUTES || '120' }}
+          PIPELINE_WATCHDOG_FAILED_RUN_GRACE_MINUTES: ${{ vars.PIPELINE_WATCHDOG_FAILED_RUN_GRACE_MINUTES || '30' }}
+          PIPELINE_WATCHDOG_VALIDATING_MAX_MINUTES: ${{ vars.PIPELINE_WATCHDOG_VALIDATING_MAX_MINUTES || '360' }}
+          PIPELINE_WATCHDOG_VALIDATION_FIXING_MAX_MINUTES: ${{ vars.PIPELINE_WATCHDOG_VALIDATION_FIXING_MAX_MINUTES || '360' }}
+          PIPELINE_WATCHDOG_SECURITY_PASS_MAX_MINUTES: ${{ vars.PIPELINE_WATCHDOG_SECURITY_PASS_MAX_MINUTES || vars.STALL_SECURITY_PASS_WAIT_MAX_MINUTES || '180' }}
+          PIPELINE_WATCHDOG_IMPLEMENTATION_FAILED_MAX_MINUTES: ${{ vars.PIPELINE_WATCHDOG_IMPLEMENTATION_FAILED_MAX_MINUTES || '120' }}
+          PIPELINE_WATCHDOG_WAITING_ON_DEPENDENCY_MAX_MINUTES: ${{ vars.PIPELINE_WATCHDOG_WAITING_ON_DEPENDENCY_MAX_MINUTES || '0' }}
+          PIPELINE_WATCHDOG_MAX_PAGES: ${{ vars.PIPELINE_WATCHDOG_MAX_PAGES || '5' }}
+          PIPELINE_WATCHDOG_RUNS_MAX_PAGES: ${{ vars.PIPELINE_WATCHDOG_RUNS_MAX_PAGES || '3' }}
+          PIPELINE_WATCHDOG_MAX_CANDIDATES: ${{ vars.PIPELINE_WATCHDOG_MAX_CANDIDATES || '100' }}
+          PIPELINE_WATCHDOG_HEAL_REPO: ${{ vars.PIPELINE_WATCHDOG_HEAL_REPO || 'shubhodeep1/coding-workflows' }}
+          # The heal kill switch also stops the watchdog's pipeline_stall reports.
+          WORKFLOW_HEAL_ENABLED: ${{ vars.WORKFLOW_HEAL_ENABLED || 'true' }}
           MAX_SECURITY_PASS_JUDGE_ROUNDS: ${{ vars.MAX_SECURITY_PASS_JUDGE_ROUNDS || '0' }}
           MAX_SECURITY_PASS_KEEP_FIXING_ROUNDS: ${{ vars.MAX_SECURITY_PASS_KEEP_FIXING_ROUNDS || '2' }}
           SECURITY_PASS_ADVISORY_DEFER_UNTIL_MERGED: ${{ vars.SECURITY_PASS_ADVISORY_DEFER_UNTIL_MERGED || 'true' }}
@@ -2295,6 +2371,10 @@ jobs:
           STALL_THRESHOLD_MINUTES: ${{ vars.STALL_THRESHOLD_MINUTES || '120' }}
           # Issue #10458: re-run a review run that lost its runner once; 'false' turns it off.
           REVIEW_RUNNER_LOST_RERUN_ENABLED: ${{ vars.REVIEW_RUNNER_LOST_RERUN_ENABLED || 'true' }}
+          # Issue #10739/#10931: dead-review retry pass for PRs no pipeline issue links to; anything but 'true' (any case) turns it off.
+          REVIEW_DEAD_PR_RETRY_ENABLED: ${{ vars.REVIEW_DEAD_PR_RETRY_ENABLED || 'true' }}
+          REVIEW_DEAD_PR_RETRY_AFTER_MINUTES: ${{ vars.REVIEW_DEAD_PR_RETRY_AFTER_MINUTES || '60' }}
+          REVIEW_DEAD_PR_MAX_RETRIES: ${{ vars.REVIEW_DEAD_PR_MAX_RETRIES || '3' }}
           # Queue backpressure with hysteresis (scripts/orchestrate_poll_process.sh
           # queue_backpressure_holds_dispatch): on at depth >= HIGH, off below
           # LOW, held in between from the cached marker. HIGH=-1 turns it off.
@@ -2345,8 +2425,14 @@ jobs:
           STALL_FINGERPRINT_REPEAT_MAX: ${{ vars.STALL_FINGERPRINT_REPEAT_MAX || '2' }}
           STANDALONE_CONFLICT_STUCK_ALERT_ATTEMPTS: ${{ vars.STANDALONE_CONFLICT_STUCK_ALERT_ATTEMPTS || '3' }}
           JUDGE_FILES_TOUCHED_COMPANIONS_ENABLED: ${{ vars.JUDGE_FILES_TOUCHED_COMPANIONS_ENABLED || 'true' }}
+          # Plan drift watch + plan security gate (issue #10944); same defaults in the script.
+          PLAN_DRIFT_WATCH_ENABLED: ${{ vars.PLAN_DRIFT_WATCH_ENABLED || 'true' }}
+          PLAN_SECURITY_GATE_ENABLED: ${{ vars.PLAN_SECURITY_GATE_ENABLED || 'true' }}
+          PLAN_DRIFT_MAX_REPLAN_ATTEMPTS: ${{ vars.PLAN_DRIFT_MAX_REPLAN_ATTEMPTS || '2' }}
           ISSUELESS_REVIEW_RETRY_MAX_PER_CYCLE: ${{ vars.ISSUELESS_REVIEW_RETRY_MAX_PER_CYCLE || '5' }}
           ISSUELESS_REVIEW_RETRY_MAX_AGE_DAYS: ${{ vars.ISSUELESS_REVIEW_RETRY_MAX_AGE_DAYS || '7' }}
+          # Issue #11104/#11221: poller half of the clean same-head security-pass switch (gate half in review_autofix.yml).
+          CLEAN_SAME_HEAD_SECURITY_PASS_REQUIRED_ENABLED: ${{ vars.CLEAN_SAME_HEAD_SECURITY_PASS_REQUIRED_ENABLED || 'true' }}
           WORKFLOW_INTEGRITY_STALE_BRANCH_RECOVER_ENABLED: ${{ vars.WORKFLOW_INTEGRITY_STALE_BRANCH_RECOVER_ENABLED || 'true' }}
           AUTOMERGE_STALL_ALERT_ENABLED: ${{ vars.AUTOMERGE_STALL_ALERT_ENABLED || 'true' }}
           AUTOMERGE_STALL_ALERT_HOURS: ${{ vars.AUTOMERGE_STALL_ALERT_HOURS || '24' }}
@@ -2379,6 +2465,9 @@ jobs:
           MAX_VALIDATION_FIX_BATCH_CYCLES: ${{ vars.MAX_VALIDATION_FIX_BATCH_CYCLES || '30' }}
           BRANCH_REBUILD_ENABLED: ${{ vars.BRANCH_REBUILD_ENABLED || 'false' }}
           INTEGRATION_CONFLICT_PARK_ENABLED: ${{ vars.INTEGRATION_CONFLICT_PARK_ENABLED || 'true' }}
+          # Issue #10912: /judge_resume --reset-recovery / --force also reset the
+          # integration resolver's lifetime dispatch cap; false turns that off.
+          JUDGE_RESUME_INTEGRATION_CAP_RESET_ENABLED: ${{ vars.JUDGE_RESUME_INTEGRATION_CAP_RESET_ENABLED || 'true' }}
           # Stuck-states P12: resolve db/contracts entrypoint-list append
           # conflicts in the integration sync without the LLM resolver.
           ORCH_SYNC_CONTRACT_LIST_UNION_ENABLED: ${{ vars.ORCH_SYNC_CONTRACT_LIST_UNION_ENABLED || 'true' }}
@@ -2484,6 +2573,26 @@ jobs:
           UNBLOCK_JUDGE_RETRY_HOURS: ${{ vars.UNBLOCK_JUDGE_RETRY_HOURS || '6' }}
           UNBLOCK_JUDGE_INFLIGHT_MINUTES: ${{ vars.UNBLOCK_JUDGE_INFLIGHT_MINUTES || '60' }}
           UNBLOCK_JUDGE_ESCALATED_RECHECK_HOURS: ${{ vars.UNBLOCK_JUDGE_ESCALATED_RECHECK_HOURS || '24' }}
+          # Pipeline watchdog (#10796); defaults also live in the poller.
+          PIPELINE_WATCHDOG_ENABLED: ${{ vars.PIPELINE_WATCHDOG_ENABLED || 'true' }}
+          PIPELINE_WATCHDOG_DRY_RUN: ${{ vars.PIPELINE_WATCHDOG_DRY_RUN || 'false' }}
+          PIPELINE_WATCHDOG_MAX_ACTIONS_PER_TICK: ${{ vars.PIPELINE_WATCHDOG_MAX_ACTIONS_PER_TICK || '5' }}
+          PIPELINE_WATCHDOG_ROUTE_ATTEMPTS_MAX: ${{ vars.PIPELINE_WATCHDOG_ROUTE_ATTEMPTS_MAX || '2' }}
+          PIPELINE_WATCHDOG_NO_LABELS_LOOKBACK_HOURS: ${{ vars.PIPELINE_WATCHDOG_NO_LABELS_LOOKBACK_HOURS || '72' }}
+          PIPELINE_WATCHDOG_AUTOMERGE_STUCK_MINUTES: ${{ vars.PIPELINE_WATCHDOG_AUTOMERGE_STUCK_MINUTES || '120' }}
+          PIPELINE_WATCHDOG_CAPPED_HEAD_MINUTES: ${{ vars.PIPELINE_WATCHDOG_CAPPED_HEAD_MINUTES || '120' }}
+          PIPELINE_WATCHDOG_FAILED_RUN_GRACE_MINUTES: ${{ vars.PIPELINE_WATCHDOG_FAILED_RUN_GRACE_MINUTES || '30' }}
+          PIPELINE_WATCHDOG_VALIDATING_MAX_MINUTES: ${{ vars.PIPELINE_WATCHDOG_VALIDATING_MAX_MINUTES || '360' }}
+          PIPELINE_WATCHDOG_VALIDATION_FIXING_MAX_MINUTES: ${{ vars.PIPELINE_WATCHDOG_VALIDATION_FIXING_MAX_MINUTES || '360' }}
+          PIPELINE_WATCHDOG_SECURITY_PASS_MAX_MINUTES: ${{ vars.PIPELINE_WATCHDOG_SECURITY_PASS_MAX_MINUTES || vars.STALL_SECURITY_PASS_WAIT_MAX_MINUTES || '180' }}
+          PIPELINE_WATCHDOG_IMPLEMENTATION_FAILED_MAX_MINUTES: ${{ vars.PIPELINE_WATCHDOG_IMPLEMENTATION_FAILED_MAX_MINUTES || '120' }}
+          PIPELINE_WATCHDOG_WAITING_ON_DEPENDENCY_MAX_MINUTES: ${{ vars.PIPELINE_WATCHDOG_WAITING_ON_DEPENDENCY_MAX_MINUTES || '0' }}
+          PIPELINE_WATCHDOG_MAX_PAGES: ${{ vars.PIPELINE_WATCHDOG_MAX_PAGES || '5' }}
+          PIPELINE_WATCHDOG_RUNS_MAX_PAGES: ${{ vars.PIPELINE_WATCHDOG_RUNS_MAX_PAGES || '3' }}
+          PIPELINE_WATCHDOG_MAX_CANDIDATES: ${{ vars.PIPELINE_WATCHDOG_MAX_CANDIDATES || '100' }}
+          PIPELINE_WATCHDOG_HEAL_REPO: ${{ vars.PIPELINE_WATCHDOG_HEAL_REPO || 'shubhodeep1/coding-workflows' }}
+          # The heal kill switch also stops the watchdog's pipeline_stall reports.
+          WORKFLOW_HEAL_ENABLED: ${{ vars.WORKFLOW_HEAL_ENABLED || 'true' }}
           UNBLOCK_SCAN_SWEEP_ONLY: "true"
           # The idle-tick check after merge (#8427 P5) primes the phase caps here.
           STALL_THRESHOLD_MINUTES: ${{ vars.STALL_THRESHOLD_MINUTES || '120' }}
@@ -2511,6 +2620,11 @@ jobs:
           PLAN_FILES_TOUCHED_GATE_ENABLED: ${{ vars.PLAN_FILES_TOUCHED_GATE_ENABLED || 'true' }}
           PLAN_DECISION_SCOPE_GRANT_ENABLED: ${{ vars.PLAN_DECISION_SCOPE_GRANT_ENABLED || 'true' }}
           SCOPE_GUARD_AUTO_ALLOW_PATHS: ${{ vars.SCOPE_GUARD_AUTO_ALLOW_PATHS || 'changelog.d/*.md,tests/fixtures/**' }}
+          # Issue #10796: the idle watchdog fallback runs only when standalone
+          # recovery (which runs the watchdog first) is off, and kind 1 reads the
+          # no-label threshold.
+          ENABLE_STANDALONE_STALL_RECOVERY: ${{ vars.ENABLE_STANDALONE_STALL_RECOVERY || 'true' }}
+          STALL_THRESHOLD_NO_LABELS_MINUTES: ${{ vars.STALL_THRESHOLD_NO_LABELS_MINUTES || '' }}
           PYTHONDONTWRITEBYTECODE: "1"
         # Issue #10567: the poller gates only run_unblock_scan in this mode; the
         # head-bound latch release and the post-merge verify run every idle tick.
@@ -2553,8 +2667,14 @@ jobs:
           ISSUE_DEDUP_GATE_PENDING_SEARCH_FILE: ${{ runner.temp }}/issue_dedup_gate_pending_search.json
           STANDALONE_CONFLICT_STUCK_ALERT_ATTEMPTS: ${{ vars.STANDALONE_CONFLICT_STUCK_ALERT_ATTEMPTS || '3' }}
           JUDGE_FILES_TOUCHED_COMPANIONS_ENABLED: ${{ vars.JUDGE_FILES_TOUCHED_COMPANIONS_ENABLED || 'true' }}
+          # Plan drift watch + plan security gate (issue #10944); same defaults in the script.
+          PLAN_DRIFT_WATCH_ENABLED: ${{ vars.PLAN_DRIFT_WATCH_ENABLED || 'true' }}
+          PLAN_SECURITY_GATE_ENABLED: ${{ vars.PLAN_SECURITY_GATE_ENABLED || 'true' }}
+          PLAN_DRIFT_MAX_REPLAN_ATTEMPTS: ${{ vars.PLAN_DRIFT_MAX_REPLAN_ATTEMPTS || '2' }}
           ISSUELESS_REVIEW_RETRY_MAX_PER_CYCLE: ${{ vars.ISSUELESS_REVIEW_RETRY_MAX_PER_CYCLE || '5' }}
           ISSUELESS_REVIEW_RETRY_MAX_AGE_DAYS: ${{ vars.ISSUELESS_REVIEW_RETRY_MAX_AGE_DAYS || '7' }}
+          # Issue #11104/#11221: poller half of the clean same-head security-pass switch (gate half in review_autofix.yml).
+          CLEAN_SAME_HEAD_SECURITY_PASS_REQUIRED_ENABLED: ${{ vars.CLEAN_SAME_HEAD_SECURITY_PASS_REQUIRED_ENABLED || 'true' }}
           WORKFLOW_INTEGRITY_STALE_BRANCH_RECOVER_ENABLED: ${{ vars.WORKFLOW_INTEGRITY_STALE_BRANCH_RECOVER_ENABLED || 'true' }}
           AUTOMERGE_STALL_ALERT_ENABLED: ${{ vars.AUTOMERGE_STALL_ALERT_ENABLED || 'true' }}
           AUTOMERGE_STALL_ALERT_HOURS: ${{ vars.AUTOMERGE_STALL_ALERT_HOURS || '24' }}
@@ -2563,6 +2683,11 @@ jobs:
           # the digest kill switch on idle ticks too (#10791).
           NEEDS_HUMAN_DIGEST_ENABLED: ${{ vars.NEEDS_HUMAN_DIGEST_ENABLED || 'true' }}
           STALL_THRESHOLD_MINUTES: ${{ vars.STALL_THRESHOLD_MINUTES || '120' }}
+          # Issue #10739/#10931: this sweep-only process runs run_review_dead_pr_retry_pass on idle
+          # ticks (the recovery-only step exits before it); anything but 'true' (any case) turns it off.
+          REVIEW_DEAD_PR_RETRY_ENABLED: ${{ vars.REVIEW_DEAD_PR_RETRY_ENABLED || 'true' }}
+          REVIEW_DEAD_PR_RETRY_AFTER_MINUTES: ${{ vars.REVIEW_DEAD_PR_RETRY_AFTER_MINUTES || '60' }}
+          REVIEW_DEAD_PR_MAX_RETRIES: ${{ vars.REVIEW_DEAD_PR_MAX_RETRIES || '3' }}
           REVIEW_RUN_MAX_RUNTIME_MINUTES: ${{ vars.REVIEW_RUN_MAX_RUNTIME_MINUTES || '250' }}
           MERGE_BASE_FRESHNESS_ENABLED: ${{ vars.MERGE_BASE_FRESHNESS_ENABLED || 'true' }}
           # Pre-merge .claude live-copy hold (issue #10612; scripts/pr_checks_lib.sh).
@@ -2641,6 +2766,9 @@ jobs:
       # [cycle-retry] runs were created in the last 24 hours on any main tip,
       # or ran on the newest cycle run's tip at any age (within the script's
       # one per_page=100 runs listing). The step name is kept (§10).
+      # Issue #10886: it also retries a cycle skipped base_not_ancestor on
+      # heads/<stable> once stable is an ancestor of main again (reason=
+      # forward_merge_landed, same cap; +1 compare read for that candidate).
       - name: Retry a promote cycle skipped for a long runner wait
         if: ${{ !cancelled() && github.repository == 'shubhodeep1/coding-workflows' }}
         continue-on-error: true
@@ -2650,6 +2778,7 @@ jobs:
           PROMOTE_CYCLE_ENABLED: ${{ vars.PROMOTE_CYCLE_ENABLED || 'true' }}
           RELEASE_GATE_MAX_RUNNER_WAIT_MINUTES: ${{ vars.RELEASE_GATE_MAX_RUNNER_WAIT_MINUTES || '30' }}
           PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX: ${{ vars.PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX || '3' }}
+          PROMOTE_CYCLE_FORWARD_MERGE_RETRY_ENABLED: ${{ vars.PROMOTE_CYCLE_FORWARD_MERGE_RETRY_ENABLED || 'true' }}
           ZOMBIE_RUN_MAX_QUEUED_HOURS: ${{ vars.ZOMBIE_RUN_MAX_QUEUED_HOURS || '24' }}
           PYTHONDONTWRITEBYTECODE: "1"
         run: |
@@ -2657,6 +2786,32 @@ jobs:
           src=".codex-workflow-src/scripts/promote_main_cycle.sh"
           if [ ! -f "${src}" ] || ! grep -q 'PROMOTE_CYCLE_RETRY_CHECK_ONLY' "${src}"; then
             echo "::warning::Promote cycle retry support is not yet staged; the retry check is skipped."
+            exit 0
+          fi
+          install -m 0755 "${src}" scripts/promote_main_cycle.sh
+          bash scripts/promote_main_cycle.sh
+
+      # Issue #11043: the daily cycle starts its smoke gate and ends
+      # (outcome=gate_started); this check dispatches one short
+      # `[cycle-finish] [gate:<id>]` run of promote-main-to-stable.yml once
+      # the gate completes, or once it has run PROMOTE_CYCLE_GATE_MAX_HOURS
+      # (log prefix PROMOTE_CYCLE_FINISH). Two runs listings per tick, plus one
+      # artifacts read and one dispatch once per gate. Always exits 0.
+      - name: Finish a promote cycle whose smoke gate completed
+        if: ${{ !cancelled() && github.repository == 'shubhodeep1/coding-workflows' }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+          PROMOTE_CYCLE_FINISH_CHECK_ONLY: "true"
+          PROMOTE_CYCLE_ENABLED: ${{ vars.PROMOTE_CYCLE_ENABLED || 'true' }}
+          PROMOTE_CYCLE_GATE_MAX_HOURS: ${{ vars.PROMOTE_CYCLE_GATE_MAX_HOURS || '24' }}
+          ZOMBIE_RUN_MAX_QUEUED_HOURS: ${{ vars.ZOMBIE_RUN_MAX_QUEUED_HOURS || '24' }}
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          set -euo pipefail
+          src=".codex-workflow-src/scripts/promote_main_cycle.sh"
+          if [ ! -f "${src}" ] || ! grep -q 'PROMOTE_CYCLE_FINISH_CHECK_ONLY' "${src}"; then
+            echo "::warning::Promote cycle finish support is not yet staged; the finish check is skipped."
             exit 0
           fi
           install -m 0755 "${src}" scripts/promote_main_cycle.sh
@@ -3084,6 +3239,11 @@ jobs:
             echo "::warning::AI_ENGINE_FALLBACK_REPORT skip reason=support_missing"
           fi
 
+      - name: Upload web egress records
+        if: always()
+        continue-on-error: true
+        uses: ./.codex-workflow-src/.github/actions/upload-web-egress-records
+
       - name: Record GH_PAT budget at poll end
         if: always()
         env:
@@ -3190,6 +3350,11 @@ jobs:
         with:
           path: .claude-pool-daily-usage/sent
           key: claude-pool-daily-usage-v1-${{ needs.poll.outputs.claude_pool_daily_date }}
+
+      - name: Upload web egress records
+        if: always()
+        continue-on-error: true
+        uses: ./.github/actions/upload-web-egress-records
 
   # Plan autopilot (issue #10091): while no orchestrator project is open, run
   # the /audit-plans procedure unattended (role PLAN_AUDIT, isolated container,
@@ -3360,3 +3525,8 @@ jobs:
         with:
           path: .plan-autopilot-marker/done
           key: ${{ needs.poll.outputs.plan_autopilot_key }}
+
+      - name: Upload web egress records
+        if: always()
+        continue-on-error: true
+        uses: ./.codex-workflow-src/.github/actions/upload-web-egress-records

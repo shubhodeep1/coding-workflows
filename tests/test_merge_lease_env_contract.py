@@ -69,10 +69,13 @@ REQUIRED_KEYS = (
 	"MERGE_LEASE_MAX_HOLDERS",
 )
 
+# MERGE_LEASE_EARLY_JOB_FAILURE_RELEASE (issue #10963): script default `true`
+# in scripts/pr_checks_lib.sh; not a repository variable yet.
 UNWIRED_KEYS = (
 	"MERGE_LEASE_MAX_HOLD_MINUTES",
 	"MERGE_LEASE_REF_PREFIX",
 	"MERGE_LEASE_METRICS_ENABLED",
+	"MERGE_LEASE_EARLY_JOB_FAILURE_RELEASE",
 )
 
 # Per-step settings outside the full set (rule 5). MERGE_LEASE_HOLD_LABELS is
@@ -116,7 +119,11 @@ LITERAL_EXCEPTIONS = {
 # there. It reached this branch from main through the base sync. Its twin
 # "Single-issue security pass (deterministic skip)" runs the same script and is
 # listed too, so its classification does not depend on its job env.
+# forward-merge-stable-to-main.yml's "Check merge lease before direct push"
+# (issue #11027) only calls _merge_lease_read / _merge_lease_holder_paths and
+# honours the lease switch, so it passes only MERGE_LEASE_ENABLED.
 READ_ONLY_LEASE_STEPS = {
+	("forward-merge-stable-to-main.yml", "Check merge lease before direct push"): frozenset({"MERGE_LEASE_ENABLED"}),
 	("review_autofix.yml", "Single-issue security pass"): frozenset({"MERGE_LEASE_ENABLED", "MERGE_LEASE_MAX_HOLDERS"}),
 	("review_autofix.yml", "Single-issue security pass (deterministic skip)"): frozenset({"MERGE_LEASE_ENABLED", "MERGE_LEASE_MAX_HOLDERS"}),
 }
