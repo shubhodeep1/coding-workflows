@@ -11,8 +11,6 @@ dropped, first ones kept) and the suggested `data` shape:
   `{"message_id": <int>, "chat_id": <int>, "user_id": <int>,
   "current_verdict": "<verdict or none>", "suggested_verdict": "<verdict>",
   "reason": "<one or two sentences>"}`
-- `promo_copy` (at most 3): a draft promotional card text for FT.Games / FUN.
-  `{"text": "<at most 500 characters>"}`
 - `trivia_fact` (at most 5): an FT.Games or FUN fact drawn only from data this
   run read; never invent numbers. `{"text": "<the fact>", "source": "<collection
   or doc it came from>"}`

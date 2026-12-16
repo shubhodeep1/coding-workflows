@@ -131,6 +131,8 @@ CLAUDE_COUNT_KEYS = (
     "claude_output_tokens",
     "claude_cache_write_tokens",
     "claude_cache_read_tokens",
+    "claude_num_turns",
+    "claude_duration_ms",
 )
 
 
@@ -162,6 +164,19 @@ def _claude_cost(value: Any) -> float:
     return cost if cost == cost and 0.0 <= cost < float("inf") else 0.0
 
 
+def _claude_count(value: Any) -> int:
+    """A non-negative integer count from a stream-json `result` event.
+
+    Missing, non-numeric and negative values count as 0. `json.loads` accepts
+    `Infinity`, and `int(float("inf"))` raises OverflowError (which `_to_int`
+    does not catch), so that also counts as 0 instead of crashing the parser.
+    """
+    try:
+        return max(_to_int(value, 0), 0)
+    except OverflowError:
+        return 0
+
+
 SEMBLE_QUERY_RE = re.compile(r"(?:^|\s)SEMBLE_QUERY(?:\s|$)")
 SEMBLE_FALLBACK_RE = re.compile(r"(?:^|\s)SEMBLE_FALLBACK(?:\s|$)")
 SEMBLE_BOOTSTRAP_RE = re.compile(r"(?:^|\s)SEMBLE_BOOTSTRAP(?:\s|$)")
@@ -179,6 +194,17 @@ MCP_PROBE_GENERIC_RE = re.compile(
 )
 
 KNOWN_MCP_SERVERS = frozenset({"SEMBLE", "SERENA"})
+# Fallback reason bucketing (SEMBLE_FALLBACK / SERENA_FALLBACK `reason=`).
+# The value is cut at the first whitespace by _extract_log_field, kept only
+# when every character is in [A-Za-z0-9_.-] (otherwise "unknown"; so
+# `reason=exit=7 <stderr>` buckets as "unknown"), and truncated to 32
+# characters. Each reason dict holds at most FALLBACK_REASON_KEY_CAP keys,
+# "other" included, so hostile log text cannot grow the report.
+FALLBACK_REASON_CLASS_RE = re.compile(r"[A-Za-z0-9_.-]+")
+FALLBACK_REASON_MAX_LEN = 32
+FALLBACK_REASON_KEY_CAP = 32
+FALLBACK_REASON_OVERFLOW_KEY = "other"
+FALLBACK_REASON_UNKNOWN = "unknown"
 # Line-start anchor for the BREAK_GLASS / CONTEXT_BUDGET_WARN markers: the
 # marker must be the first token of the line, after only an optional UTF-8 BOM,
 # an optional `<job>\t<step>\t` prefix (the two tab-separated fields
@@ -222,6 +248,7 @@ RUN_COST_TELEMETRY_FIELDS = (
     "semble_fallbacks",
     "semble_contract_test_fallbacks",
     "semble_runtime_fallbacks",
+    "semble_fallbacks_excluding_disabled",
     "semble_bootstraps",
     "semble_bootstraps_failed",
     "semble_bootstraps_unused",
@@ -234,12 +261,18 @@ RUN_COST_TELEMETRY_FIELDS = (
     "serena_query_tool_calls",
     "serena_query_ms",
     "serena_fallbacks",
+    "serena_fallbacks_excluding_disabled",
     "serena_probe_ok",
     "serena_probe_failed",
     "serena_probe_skipped",
     "break_glass_count",
     "context_budget_warn_count",
+    # Inserted before wall_clock_p99_ms: tests pin the order of every entry
+    # from wall_clock_p99_ms to the end of this tuple.
+    "claude_num_turns",
+    "claude_duration_ms",
     "cache_hit_rate",
+    "claude_cache_hit_rate",
     "wall_clock_p50_ms",
     "wall_clock_p99_ms",
     "claude_calls",
@@ -295,6 +328,10 @@ AGGREGATABLE_COST_FIELDS = (
     "or_usage_available_prompt_tokens",
     "or_usage_available_cache_write_tokens",
     "or_usage_available_cache_read_tokens",
+    "claude_num_turns",
+    "claude_duration_ms",
+    "semble_fallbacks_excluding_disabled",
+    "serena_fallbacks_excluding_disabled",
 )
 
 
@@ -389,6 +426,27 @@ def _validated_mcp_telemetry_event(line: str) -> Optional[tuple[str, str]]:
 
 # Public alias for cross-module collectors; keep the underscored name for compatibility.
 validated_mcp_telemetry_event = _validated_mcp_telemetry_event
+
+
+def _fallback_reason_class(line: str) -> str:
+    """Bounded reason class of a validated *_FALLBACK line ("unknown" if invalid)."""
+    raw = _extract_log_field(line, "reason")
+    if not raw or FALLBACK_REASON_CLASS_RE.fullmatch(raw) is None:
+        return FALLBACK_REASON_UNKNOWN
+    return raw[:FALLBACK_REASON_MAX_LEN]
+
+
+def _bump_fallback_reason(bucket: Dict[str, int], reason_class: str, count: int = 1) -> None:
+    """Add `count` to `bucket[reason_class]`, spilling new keys into "other" at the cap.
+
+    The bucket never holds more than FALLBACK_REASON_KEY_CAP keys, the
+    overflow key included.
+    """
+    named_keys = sum(1 for key in bucket if key != FALLBACK_REASON_OVERFLOW_KEY)
+    if reason_class in bucket or named_keys < FALLBACK_REASON_KEY_CAP - 1:
+        bucket[reason_class] = bucket.get(reason_class, 0) + count
+    else:
+        bucket[FALLBACK_REASON_OVERFLOW_KEY] = bucket.get(FALLBACK_REASON_OVERFLOW_KEY, 0) + count
 
 
 def _normalize_log_label(value: str | None) -> str:
@@ -514,6 +572,24 @@ def compute_cache_hit_rate_coverage(values: dict[str, Any]) -> Optional[float]:
     if total_calls <= 0:
         return None
     ratio = available_calls / total_calls
+    ratio = max(0.0, min(1.0, ratio))
+    return round(ratio, 6)
+
+
+def compute_claude_cache_hit_rate(values: dict[str, Any]) -> Optional[float]:
+    """Token-ratio cache hit rate over Claude stream-json `result` usage.
+
+    read / (claude_input_tokens + claude_cache_write_tokens + read), clamped
+    to [0, 1] and rounded to 6 places; None when the denominator is 0. This
+    covers Claude only; `cache_hit_rate` stays OpenRouter-only.
+    """
+    input_tokens = _to_int(values.get("claude_input_tokens"), 0)
+    cache_write_tokens = _to_int(values.get("claude_cache_write_tokens"), 0)
+    cache_read_tokens = _to_int(values.get("claude_cache_read_tokens"), 0)
+    denominator = input_tokens + cache_write_tokens + cache_read_tokens
+    if denominator <= 0:
+        return None
+    ratio = cache_read_tokens / denominator
     ratio = max(0.0, min(1.0, ratio))
     return round(ratio, 6)
 
@@ -671,6 +747,7 @@ def aggregate_run_cost_telemetry(runs: list[dict[str, Any]]) -> dict[str, Any]:
         "runs_with_log_telemetry": 0,
         "wall_clock_sample_count": 0,
         "cache_hit_rate": None,
+        "claude_cache_hit_rate": None,
         "cache_hit_rate_usage_available": None,
         "cache_hit_rate_coverage": None,
         "wall_clock_p50_ms": None,
@@ -699,6 +776,13 @@ def aggregate_run_cost_telemetry(runs: list[dict[str, Any]]) -> dict[str, Any]:
             aggregate["or_usage_available_prompt_tokens"] += _to_int(telemetry.get("or_prompt_tokens"), 0)
             aggregate["or_usage_available_cache_write_tokens"] += _to_int(telemetry.get("or_cache_write_tokens"), 0)
             aggregate["or_usage_available_cache_read_tokens"] += _to_int(telemetry.get("or_cache_read_tokens"), 0)
+        for fallback_server in ("semble", "serena"):
+            # Telemetry written before the reason split did not tell disabled
+            # fallbacks apart: count all of its fallbacks as not disabled.
+            if f"{fallback_server}_fallbacks_excluding_disabled" not in telemetry:
+                aggregate[f"{fallback_server}_fallbacks_excluding_disabled"] += _to_int(
+                    telemetry.get(f"{fallback_server}_fallbacks"), 0
+                )
         aggregate["claude_cost_usd"] += _claude_cost(telemetry.get("claude_cost_usd"))
         sample_ms = _to_int(telemetry.get("wall_clock_p99_ms"), 0)
         if sample_ms <= 0:
@@ -710,6 +794,7 @@ def aggregate_run_cost_telemetry(runs: list[dict[str, Any]]) -> dict[str, Any]:
     aggregate["cache_hit_rate"] = compute_cache_hit_rate(aggregate)
     aggregate["cache_hit_rate_usage_available"] = compute_cache_hit_rate_usage_available(aggregate)
     aggregate["cache_hit_rate_coverage"] = compute_cache_hit_rate_coverage(aggregate)
+    aggregate["claude_cache_hit_rate"] = compute_claude_cache_hit_rate(aggregate)
     aggregate["wall_clock_sample_count"] = len(aggregate["wall_clock_samples_ms"])
     aggregate["wall_clock_p50_ms"] = _percentile_int(aggregate["wall_clock_samples_ms"], 50)
     aggregate["wall_clock_p99_ms"] = _percentile_int(aggregate["wall_clock_samples_ms"], 99)
@@ -762,6 +847,8 @@ def parse_log(log: str, *, fallback_wall_clock_ms: int | None = None, run_key: s
         "claude_output_tokens": 0,
         "claude_cache_write_tokens": 0,
         "claude_cache_read_tokens": 0,
+        "claude_num_turns": 0,
+        "claude_duration_ms": 0,
         "claude_cost_usd": 0.0,
         "claude_models": defaultdict(lambda: defaultdict(float)),
         "or_prompt_tokens": 0,
@@ -789,6 +876,8 @@ def parse_log(log: str, *, fallback_wall_clock_ms: int | None = None, run_key: s
         "semble_static_dup_bytes_total": 0,
         "semble_echo_lines_dropped": 0,
         "semble_targets": defaultdict(lambda: defaultdict(int)),
+        "semble_fallbacks_excluding_disabled": 0,
+        "semble_fallback_reasons": defaultdict(int),
         "serena_query_calls": 0,
         "serena_query_response_bytes": 0,
         "serena_query_tool_calls": 0,
@@ -799,10 +888,13 @@ def parse_log(log: str, *, fallback_wall_clock_ms: int | None = None, run_key: s
         "serena_probe_skipped": 0,
         "serena_targets": defaultdict(lambda: defaultdict(int)),
         "serena_tools": defaultdict(lambda: defaultdict(int)),
+        "serena_fallbacks_excluding_disabled": 0,
+        "serena_fallback_reasons": defaultdict(int),
         "other_mcp": defaultdict(lambda: defaultdict(int)),
         "break_glass_count": 0,
         "context_budget_warn_count": 0,
         "cache_hit_rate": None,
+        "claude_cache_hit_rate": None,
         "cache_hit_rate_usage_available": None,
         "cache_hit_rate_coverage": None,
         "wall_clock_p50_ms": None,
@@ -860,6 +952,8 @@ def parse_log(log: str, *, fallback_wall_clock_ms: int | None = None, run_key: s
             out["claude_calls"] += 1
             for field, key in CLAUDE_USAGE_FIELDS:
                 out[key] += _to_int(usage.get(field), 0)
+            out["claude_num_turns"] += _claude_count(claude_event.get("num_turns"))
+            out["claude_duration_ms"] += _claude_count(claude_event.get("duration_ms"))
             out["claude_cost_usd"] += _claude_cost(claude_event.get("total_cost_usd"))
             model_usage = claude_event.get("modelUsage")
             if isinstance(model_usage, dict):
@@ -905,6 +999,13 @@ def parse_log(log: str, *, fallback_wall_clock_ms: int | None = None, run_key: s
             else:
                 out["semble_runtime_fallbacks"] += 1
                 out["semble_targets"][target]["runtime_fallbacks"] += 1
+            semble_reason_class = _fallback_reason_class(line)
+            _bump_fallback_reason(out["semble_fallback_reasons"], semble_reason_class)
+            # semble_query_block reports a switched-off Semble as
+            # `reason=binary-unavailable cause=disabled` (scripts/semble_helpers.sh,
+            # issue #11163), so the additive cause= field also marks it disabled.
+            if semble_reason_class != "disabled" and _extract_log_field(line, "cause") != "disabled":
+                out["semble_fallbacks_excluding_disabled"] += 1
         elif validated_mcp_event == ("SERENA", "query"):
             target = _extract_log_field(line, "target") or "unknown"
             tool = _extract_log_field(line, "tool") or "unknown"
@@ -926,6 +1027,10 @@ def parse_log(log: str, *, fallback_wall_clock_ms: int | None = None, run_key: s
             target = _extract_log_field(line, "target") or "unknown"
             out["serena_fallbacks"] += 1
             out["serena_targets"][target]["fallbacks"] += 1
+            serena_reason_class = _fallback_reason_class(line)
+            _bump_fallback_reason(out["serena_fallback_reasons"], serena_reason_class)
+            if serena_reason_class != "disabled":
+                out["serena_fallbacks_excluding_disabled"] += 1
         elif validated_mcp_event == ("SERENA", "probe"):
             target = _extract_log_field(line, "target") or "unknown"
             result = (_extract_log_field(line, "result") or "").lower()
@@ -961,6 +1066,7 @@ def parse_log(log: str, *, fallback_wall_clock_ms: int | None = None, run_key: s
     out["cache_hit_rate"] = compute_cache_hit_rate(out)
     out["cache_hit_rate_usage_available"] = compute_cache_hit_rate_usage_available(out)
     out["cache_hit_rate_coverage"] = compute_cache_hit_rate_coverage(out)
+    out["claude_cache_hit_rate"] = compute_claude_cache_hit_rate(out)
     out["wall_clock_p50_ms"] = _percentile_int(wall_clock_samples_ms, 50)
     out["wall_clock_p99_ms"] = _percentile_int(wall_clock_samples_ms, 99)
 
@@ -970,6 +1076,8 @@ def parse_log(log: str, *, fallback_wall_clock_ms: int | None = None, run_key: s
     out["semble_targets"] = {p: dict(v) for p, v in out["semble_targets"].items()}
     out["serena_targets"] = {p: dict(v) for p, v in out["serena_targets"].items()}
     out["serena_tools"] = {p: dict(v) for p, v in out["serena_tools"].items()}
+    out["semble_fallback_reasons"] = dict(out["semble_fallback_reasons"])
+    out["serena_fallback_reasons"] = dict(out["serena_fallback_reasons"])
     out["other_mcp"] = {s: dict(v) for s, v in out["other_mcp"].items()}
     return out
 
@@ -1028,6 +1136,8 @@ def main() -> int:
             "claude_output_tokens": 0,
             "claude_cache_write_tokens": 0,
             "claude_cache_read_tokens": 0,
+            "claude_num_turns": 0,
+            "claude_duration_ms": 0,
             "claude_cost_usd": 0.0,
             "claude_models": defaultdict(lambda: defaultdict(float)),
             "or_prompt_tokens": 0,
@@ -1055,6 +1165,8 @@ def main() -> int:
             "semble_static_dup_bytes_total": 0,
             "semble_echo_lines_dropped": 0,
             "semble_targets": defaultdict(lambda: defaultdict(int)),
+            "semble_fallbacks_excluding_disabled": 0,
+            "semble_fallback_reasons": defaultdict(int),
             "serena_query_calls": 0,
             "serena_query_response_bytes": 0,
             "serena_query_tool_calls": 0,
@@ -1065,10 +1177,13 @@ def main() -> int:
             "serena_probe_skipped": 0,
             "serena_targets": defaultdict(lambda: defaultdict(int)),
             "serena_tools": defaultdict(lambda: defaultdict(int)),
+            "serena_fallbacks_excluding_disabled": 0,
+            "serena_fallback_reasons": defaultdict(int),
             "other_mcp": defaultdict(lambda: defaultdict(int)),
             "break_glass_count": 0,
             "context_budget_warn_count": 0,
             "cache_hit_rate": None,
+            "claude_cache_hit_rate": None,
             "cache_hit_rate_usage_available": None,
             "cache_hit_rate_coverage": None,
             "wall_clock_p50_ms": None,
@@ -1127,7 +1242,9 @@ def main() -> int:
                       "break_glass_count", "context_budget_warn_count",
                       "or_usage_available_prompt_tokens",
                       "or_usage_available_cache_write_tokens",
-                      "or_usage_available_cache_read_tokens"):
+                      "or_usage_available_cache_read_tokens",
+                      "semble_fallbacks_excluding_disabled",
+                      "serena_fallbacks_excluding_disabled"):
                 agg[k] += parsed[k]
             for k in CLAUDE_COUNT_KEYS:
                 agg[k] += parsed[k]
@@ -1147,6 +1264,10 @@ def main() -> int:
             for tool, vals in parsed["serena_tools"].items():
                 for k, v in vals.items():
                     agg["serena_tools"][tool][k] += v
+            for reason_key, reason_count in parsed["semble_fallback_reasons"].items():
+                _bump_fallback_reason(agg["semble_fallback_reasons"], reason_key, reason_count)
+            for reason_key, reason_count in parsed["serena_fallback_reasons"].items():
+                _bump_fallback_reason(agg["serena_fallback_reasons"], reason_key, reason_count)
             for server, vals in parsed["other_mcp"].items():
                 for k, v in vals.items():
                     agg["other_mcp"][server][k] += v
@@ -1174,10 +1295,13 @@ def main() -> int:
                     "serena_probe_failed", "serena_probe_skipped",
                     "break_glass_count", "context_budget_warn_count",
                     "cache_hit_rate", "wall_clock_p50_ms", "wall_clock_p99_ms",
+                    "claude_cache_hit_rate",
                     "cache_hit_rate_usage_available", "cache_hit_rate_coverage",
                     "or_usage_available_prompt_tokens",
                     "or_usage_available_cache_write_tokens",
                     "or_usage_available_cache_read_tokens",
+                    "semble_fallbacks_excluding_disabled",
+                    "serena_fallbacks_excluding_disabled",
                 )},
                 **{k: parsed[k] for k in CLAUDE_COUNT_KEYS},
                 "claude_cost_usd": parsed["claude_cost_usd"],
@@ -1185,6 +1309,8 @@ def main() -> int:
                 "semble_targets": parsed["semble_targets"],
                 "serena_targets": parsed["serena_targets"],
                 "serena_tools": parsed["serena_tools"],
+                "semble_fallback_reasons": parsed["semble_fallback_reasons"],
+                "serena_fallback_reasons": parsed["serena_fallback_reasons"],
                 "other_mcp": parsed["other_mcp"],
             })
             sys.stderr.write(
@@ -1209,6 +1335,7 @@ def main() -> int:
         agg["cache_hit_rate"] = compute_cache_hit_rate(agg)
         agg["cache_hit_rate_usage_available"] = compute_cache_hit_rate_usage_available(agg)
         agg["cache_hit_rate_coverage"] = compute_cache_hit_rate_coverage(agg)
+        agg["claude_cache_hit_rate"] = compute_claude_cache_hit_rate(agg)
         agg["wall_clock_p50_ms"] = _percentile_int(agg["wall_clock_samples_ms"], 50)
         agg["wall_clock_p99_ms"] = _percentile_int(agg["wall_clock_samples_ms"], 99)
         agg.pop("wall_clock_samples_ms", None)
@@ -1218,6 +1345,8 @@ def main() -> int:
         agg["semble_targets"] = {p: dict(v) for p, v in agg["semble_targets"].items()}
         agg["serena_targets"] = {p: dict(v) for p, v in agg["serena_targets"].items()}
         agg["serena_tools"] = {p: dict(v) for p, v in agg["serena_tools"].items()}
+        agg["semble_fallback_reasons"] = dict(agg["semble_fallback_reasons"])
+        agg["serena_fallback_reasons"] = dict(agg["serena_fallback_reasons"])
         agg["other_mcp"] = {s: dict(v) for s, v in agg["other_mcp"].items()}
         per_wf[wf] = agg
 
@@ -1231,8 +1360,8 @@ def main() -> int:
           "or_prompt | or_completion | or_total | or_cache_write | "
           "or_cache_read | or_calls | cache_hit_rate | wall_clock_p50_ms | "
           "usage_available | usage_unavailable | wall_clock_p99_ms | break_glass | context_budget_warn | "
-          "cache_hit_rate_usage_available | cache_hit_rate_coverage |")
-    print("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
+          "cache_hit_rate_usage_available | cache_hit_rate_coverage | claude_cache_hit_rate |")
+    print("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
     for wf, a in per_wf.items():
         print(
             f"| {wf} | {a['run_count']} | {a['runs_with_data']} | "
@@ -1246,7 +1375,8 @@ def main() -> int:
             f"{fmt_ms(a['wall_clock_p99_ms'])} | {fmt(a['break_glass_count'])} | "
             f"{fmt(a['context_budget_warn_count'])} | "
             f"{fmt_rate(a['cache_hit_rate_usage_available'])} | "
-            f"{fmt_rate(a['cache_hit_rate_coverage'])} |"
+            f"{fmt_rate(a['cache_hit_rate_coverage'])} | "
+            f"{fmt_rate(a['claude_cache_hit_rate'])} |"
         )
 
     claude_workflows = [wf for wf, a in per_wf.items() if a["claude_calls"]]
