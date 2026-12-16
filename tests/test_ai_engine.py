@@ -36,6 +36,11 @@ from codex_isolation_fakes import docker_runs, enable_fake_isolation, install_fa
 from test_codex_isolated_exec_claude_contract import (  # noqa: E402
 	test_claude_never_runs_on_the_host_without_the_isolation_helper,  # noqa: F401
 	test_implement_prompt_marks_user_comments_as_untrusted,  # noqa: F401
+	test_isolated_exec_web_fetch_is_claude_only_and_keeps_network_none,  # noqa: F401
+	test_web_egress_launch_sets_the_proxy_and_passes_no_credential,  # noqa: F401
+	test_web_egress_start_mounts_the_socket_and_collects_tagged_records,  # noqa: F401
+	test_web_egress_start_skips_a_proxy_without_web_broker,  # noqa: F401
+	test_web_egress_start_skips_invalid_lists,  # noqa: F401
 )
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -50,7 +55,7 @@ log = os.environ["FAKE_CLAUDE_LOG"]
 # The relay's account token, recovered by the fake container (test only).
 token = os.environ.get("FAKE_RELAY_TOKEN", "")
 account = "ok"
-for prefix, outcome in (("TOK_LIMIT", "limit"), ("TOK_AUTH", "auth"), ("TOK_CRASH", "crash"), ("TOK_WRITE_MD", "write_md")):
+for prefix, outcome in (("TOK_LIMIT", "limit"), ("TOK_AUTH", "auth"), ("TOK_CRASH", "crash"), ("TOK_APIERR", "apierr"), ("TOK_WRITE_MD", "write_md")):
 	if token.startswith(prefix):
 		account = outcome
 		break
@@ -95,6 +100,10 @@ if account == "auth":
 if account == "crash":
 	print("boom", file=sys.stderr)
 	sys.exit(3)
+if account == "apierr":
+	# Issue #11138: an account-level API error before any model call.
+	emit({"type": "result", "subtype": "success", "is_error": True, "num_turns": 1, "duration_ms": 355, "modelUsage": {}, "total_cost_usd": 0, "result": "API Error: 500 ##[error]internal\nretry later"})
+	sys.exit(1)
 if account == "write_md":
 	with open("CLAUDE.md", "w", encoding="utf-8") as handle:
 		handle.write("new instructions\n")
@@ -396,6 +405,43 @@ def test_crash_is_not_retried_on_another_account(sandbox: dict) -> None:
 	assert _rc(result) == 1
 	assert len(_calls(sandbox)) == 1
 	assert "AI_ENGINE_FALLBACK" not in result.stderr
+	# Issue #11138: every crash logs its detail; a crash with no result event stops.
+	assert "CLAUDE_POOL crash_detail role=PLAN account=A exit_code=3 action=stop result=no_result_event" in result.stderr
+
+
+def test_account_crash_without_model_usage_moves_to_the_next_account(sandbox: dict) -> None:
+	_accounts(sandbox, A="TOK_APIERR_a", B="TOK_OK_b")
+	result = _claude_run(sandbox)
+	assert _rc(result) == 0, result.stderr
+	assert [call["token"] for call in _calls(sandbox)] == ["TOK_APIERR_a", "TOK_OK_b"]
+	# The existing run line is unchanged; the detail line is added.
+	assert "CLAUDE_POOL run role=PLAN account=A outcome=crashed reason=result_success exit_code=1" in result.stderr
+	detail = [line for line in result.stderr.splitlines() if line.startswith("CLAUDE_POOL crash_detail")]
+	assert detail == ["CLAUDE_POOL crash_detail role=PLAN account=A exit_code=1 action=next_account result=API Error: 500 ##\\[error]internal retry later"]
+	assert "AI_ENGINE_FALLBACK" not in result.stderr
+	# The API error never reaches out_file.
+	assert (sandbox["tmp"] / "out.txt").read_text(encoding="utf-8") == "done"
+
+
+# The same values as POLICIES, which is defined further down.
+@pytest.mark.parametrize("policy", (None, "capacity", "always", "bogus"))
+def test_every_account_crashing_without_model_usage_is_all_accounts_crashed(sandbox: dict, policy: str | None) -> None:
+	_accounts(sandbox, A="TOK_APIERR_a", B="TOK_APIERR_b")
+	result = _claude_run(sandbox, **_policy_env(policy))
+	assert _rc(result) == _expected_exit("all_accounts_crashed", policy), result.stderr
+	assert len(_calls(sandbox)) == 2
+	assert "AI_ENGINE_FALLBACK role=PLAN reason=all_accounts_crashed" in result.stderr
+	assert "AI_ENGINE_CAPACITY_WAIT" not in result.stderr
+	assert result.stderr.count("action=next_account") == 2
+	[record] = _records(sandbox)
+	assert record[2:5] == ["PLAN", "all_accounts_crashed", "non_capacity"]
+
+
+def test_account_crash_mixed_with_usage_limit_is_all_accounts_failed(sandbox: dict) -> None:
+	_accounts(sandbox, A="TOK_APIERR_a", B="TOK_LIMIT_b")
+	result = _claude_run(sandbox)
+	assert _rc(result) == 76, result.stderr
+	assert "AI_ENGINE_FALLBACK role=PLAN reason=all_accounts_failed" in result.stderr
 
 
 def test_missing_token_file_is_skipped(sandbox: dict) -> None:
@@ -919,6 +965,7 @@ CAPACITY_REASONS = ("all_gated", "all_usage_limit")
 NON_CAPACITY_REASONS = (
 	"host_run_forbidden", "support_missing", "resolve_failed", "instructions_missing", "policy_unavailable",
 	"no_credential", "isolation_unavailable", "all_accounts_failed", "image_build_failed", "sandbox_not_prepared",
+	"all_accounts_crashed",
 )
 POLICIES = (None, "capacity", "always", "bogus")
 
@@ -1959,3 +2006,156 @@ def test_implement_attempt_logs_and_diagnostics_use_the_engine_name() -> None:
 	call = text.index('codex_thread_reuse.sh" direct-run || cmd_rc=$?')
 	finishing = text.index('emit_implement_substate "implement" "implement" "Finishing"', call)
 	assert 'implement_engine_name="$(implement_engine_display_name)"' in text[call:finishing]
+
+
+# --- agent web fetch through the web-broker (Refs #10805, P2) -----------------
+
+WEB_EGRESS_LISTS = ("web_egress_allowlist.json", "web_egress_probation.json", "web_egress_denylist.json")
+WEB_EGRESS_WORKFLOWS = (
+	"alert-self-fix", "alert-triage", "check_failure_triage", "clarify", "cs_investigate", "implement",
+	"issue_dedup_gate", "issue_pr_status", "memory_maintenance", "orchestrate", "orchestrate_clarify_respond",
+	"orchestrate_poll", "plan", "review_autofix", "sync-claude-live-copies", "unblock_judge", "validate",
+	"validation-refresh", "workflow-failure-heal-intake", "workflow-log-analysis",
+)
+
+
+def _web_egress_support(sandbox: dict, proxy_supported: bool = True) -> None:
+	scripts = sandbox["ai_engine"].parent
+	for name in ("web_egress_config.py", "web_egress_launch.sh"):
+		shutil.copyfile(REPO_ROOT / "scripts" / name, scripts / name)
+	lists = sandbox["tmp"] / ".github" / "ai"
+	lists.mkdir(parents=True, exist_ok=True)
+	for name in WEB_EGRESS_LISTS:
+		shutil.copyfile(REPO_ROOT / ".github" / "ai" / name, lists / name)
+	if not proxy_supported:
+		(scripts / "dependency_registry_proxy.py").write_text("# proxy without the web mode\n", encoding="utf-8")
+
+
+def _docker_opts(argv: list) -> list:
+	"""The --mount and --env values of one fake `docker run` (not the inner script)."""
+	return [argv[index + 1] for index, arg in enumerate(argv[:-1]) if arg in ("--mount", "--env")]
+
+
+def _run_stderr(result: subprocess.CompletedProcess) -> str:
+	run_dir = next(line[len("RUN_DIR="):] for line in result.stdout.splitlines() if line.startswith("RUN_DIR="))
+	return "".join(path.read_text(encoding="utf-8", errors="replace") for path in sorted(Path(run_dir).glob("stderr-*.txt")))
+
+
+def test_web_fetch_reaches_the_container_only_through_the_broker(sandbox: dict) -> None:
+	_accounts(sandbox, A="TOK_OK")
+	_web_egress_support(sandbox)
+	result = _claude_run(sandbox, "CLARIFY")
+	assert _rc(result) == 0, result.stderr
+	call = _calls(sandbox)[0]
+	assert call["argv"][call["argv"].index("--tools") + 1] == "Read,Grep,Glob,WebSearch,WebFetch"
+	assert json.loads(call["settings"])["permissions"]["allow"] == ["Read", "Grep", "Glob", "WebSearch", "WebFetch"]
+	run = docker_runs(sandbox["bin"].parent / "fake-docker.jsonl")[-1]
+	argv = run["argv"]
+	assert argv[argv.index("--network") + 1] == "none"
+	assert any(arg.startswith("type=bind,src=") and arg.endswith("/socket/web.sock,dst=/web-egress/web.sock") for arg in argv)
+	assert any(arg.endswith(",dst=/web-egress/proxy.py,readonly") for arg in argv)
+	for name in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"):
+		assert f"{name}=http://127.0.0.1:3129" in argv
+	assert "NO_PROXY=127.0.0.1,localhost" in argv and "no_proxy=127.0.0.1,localhost" in argv
+	assert "WEB_EGRESS_BRIDGE_SOCKET=/web-egress/web.sock" in argv
+	assert "ANTHROPIC_BASE_URL=http://127.0.0.1:8765" in argv
+	assert call["secret_env_names"] == []
+	stderr = _run_stderr(result)
+	assert "WEB_EGRESS outcome=started role=CLARIFY" in stderr
+	assert "WEB_EGRESS outcome=collected records=0 role=CLARIFY" in stderr
+	assert (sandbox["runner_temp"] / "web-egress").is_dir()
+	instructions = _bash(sandbox, "_ai_engine_instructions_file true")
+	assert instructions.returncode == 0, instructions.stderr
+	text = Path(instructions.stdout.strip()).read_text(encoding="utf-8")
+	assert "The `WebFetch` tool is available, but only for domains on the pipeline" in text
+	assert "refusal is expected and logged" in text
+
+
+def test_web_fetch_kill_switch_keeps_the_run_as_before(sandbox: dict) -> None:
+	_accounts(sandbox, A="TOK_OK")
+	_web_egress_support(sandbox)
+	result = _claude_run(sandbox, "CLARIFY", WEB_EGRESS_FETCH_ENABLED="false")
+	assert _rc(result) == 0, result.stderr
+	assert "WEB_EGRESS outcome=skipped reason=disabled role=CLARIFY" in result.stderr
+	call = _calls(sandbox)[0]
+	assert call["argv"][call["argv"].index("--tools") + 1] == "Read,Grep,Glob,WebSearch"
+	argv = docker_runs(sandbox["bin"].parent / "fake-docker.jsonl")[-1]["argv"]
+	assert not any("web-egress" in arg or "PROXY" in arg for arg in _docker_opts(argv))
+	decided = _bash(sandbox, '_ai_engine_instructions_file "$(web_egress_fetch_decide CLARIFY)"', WEB_EGRESS_FETCH_ENABLED="false")
+	text = Path(decided.stdout.strip()).read_text(encoding="utf-8")
+	assert "The `WebSearch` tool is available" in text and "WebFetch" not in text
+
+
+def test_security_role_never_gets_web_fetch(sandbox: dict) -> None:
+	_accounts(sandbox, A="TOK_OK")
+	_web_egress_support(sandbox)
+	result = _claude_run(sandbox, "SECURITY_AUDIT")
+	assert _rc(result) == 0, result.stderr
+	assert "WEB_EGRESS outcome=skipped reason=security_role role=SECURITY_AUDIT" in result.stderr
+	call = _calls(sandbox)[0]
+	assert "WebFetch" not in call["argv"][call["argv"].index("--tools") + 1]
+	assert "WebFetch" not in json.loads(call["settings"])["permissions"]["allow"]
+	argv = docker_runs(sandbox["bin"].parent / "fake-docker.jsonl")[-1]["argv"]
+	assert not any("web-egress" in arg for arg in _docker_opts(argv))
+
+
+def test_web_fetch_without_staged_config_is_skipped(sandbox: dict) -> None:
+	_accounts(sandbox, A="TOK_OK")
+	result = _claude_run(sandbox, "CLARIFY")
+	assert _rc(result) == 0, result.stderr
+	assert "WEB_EGRESS outcome=skipped reason=config_missing role=CLARIFY" in result.stderr
+	call = _calls(sandbox)[0]
+	assert call["argv"][call["argv"].index("--tools") + 1] == "Read,Grep,Glob,WebSearch"
+
+
+def test_proxy_without_web_broker_removes_web_fetch(sandbox: dict) -> None:
+	_accounts(sandbox, A="TOK_OK")
+	_web_egress_support(sandbox, proxy_supported=False)
+	result = _claude_run(sandbox, "CLARIFY")
+	assert _rc(result) == 0, result.stderr
+	assert "WEB_EGRESS outcome=skipped reason=proxy_unsupported role=CLARIFY" in _run_stderr(result)
+	call = _calls(sandbox)[0]
+	assert call["argv"][call["argv"].index("--tools") + 1] == "Read,Grep,Glob,WebSearch"
+	policy = json.loads(call["settings"])["permissions"]
+	assert "WebFetch" not in policy["allow"] and "WebFetch" in policy["deny"]
+	argv = docker_runs(sandbox["bin"].parent / "fake-docker.jsonl")[-1]["argv"]
+	assert argv[argv.index("--network") + 1] == "none"
+	assert not any("web-egress" in arg or "PROXY" in arg for arg in _docker_opts(argv))
+
+
+def test_engine_notes_and_profile_tools_are_unchanged() -> None:
+	text = AI_ENGINE.read_text(encoding="utf-8")
+	assert "AI_ENGINE_CLAUDE_NO_WEB_NOTE='## Engine capabilities" in text
+	assert "AI_ENGINE_CLAUDE_WEB_SEARCH_NOTE='## Engine capabilities" in text
+	assert "AI_ENGINE_CLAUDE_WEB_FETCH_NOTE='## Engine capabilities" in text
+	assert '[ "${WEB_EGRESS_FETCH_ENABLED:-true}" != "true" ]' in text
+	assert "scripts/web_egress_launch.sh" in text
+	assert claude_engine.PROFILE_TOOLS == {"write": "Read,Grep,Glob,Bash,Edit,Write", "read": "Read,Grep,Glob"}
+
+
+@pytest.mark.parametrize("path,prefix,role", [
+	("scripts/clarify_isolated_run.sh", "clarify", "engine_role"),
+	("scripts/review_untrusted_sandbox.sh", "review", "claude_role"),
+])
+def test_sandbox_claude_branches_follow_the_web_fetch_decision(path: str, prefix: str, role: str) -> None:
+	text = (REPO_ROOT / path).read_text(encoding="utf-8")
+	assert f'{prefix}_web_fetch="$(web_egress_fetch_decide "${{{role}}}")"' in text
+	assert "web_egress_launch.sh" in text and "web_egress_start " in text and "web_egress_collect " in text
+	assert f'_ai_engine_instructions_file "${{{prefix}_web_fetch}}"' in text
+	assert "--web-fetch" in text and ",WebFetch" in text
+	assert '${WEB_EGRESS_DOCKER_ARGS[@]+"${WEB_EGRESS_DOCKER_ARGS[@]}"}' in text
+	assert "python3 /web-egress/proxy.py bridge" in text
+	assert "--network none" in text
+	assert "reason=launcher_missing" in text
+
+
+@pytest.mark.parametrize("name", WEB_EGRESS_WORKFLOWS)
+def test_workflows_pass_the_web_fetch_switch(name: str) -> None:
+	text = (REPO_ROOT / ".github" / "workflows" / f"{name}.yml").read_text(encoding="utf-8")
+	assert "WEB_EGRESS_FETCH_ENABLED: ${{ vars.WEB_EGRESS_FETCH_ENABLED || 'true' }}" in text
+
+
+def test_security_audit_workflow_has_no_web_fetch_switch() -> None:
+	path = REPO_ROOT / ".github" / "workflows" / "security-audit.yml"
+	if path.exists():
+		assert "WEB_EGRESS_FETCH_ENABLED" not in path.read_text(encoding="utf-8")

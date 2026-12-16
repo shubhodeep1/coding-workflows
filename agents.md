@@ -8004,6 +8004,7 @@ Active workflow files (regenerate with `make generate`):
 .github/workflows/rollback-stable.yml
 .github/workflows/runner-env-gap-check.yml
 .github/workflows/runner-image-rebake.yml
+.github/workflows/runner-scaler-health-probe.yml
 .github/workflows/security-audit.yml
 .github/workflows/sync-claude-live-copies.yml
 .github/workflows/sync_ai_labels.yml
