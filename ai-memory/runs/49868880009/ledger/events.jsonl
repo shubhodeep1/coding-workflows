@@ -1,0 +1,1 @@
+{"actor": "shubhodeep1", "entry_id": "run_event_20261216182615_3d96068754", "event_type": "phase_started", "issue_number": null, "message": "review_autofix run started", "metadata": {"run_attempt": 1}, "pr_number": 11395, "run_id": "49868880009", "schema_version": "run_ledger_entry.v1", "status": "ok", "timestamp": "2026-12-16T18:26:15Z", "workflow": "review_autofix"}
