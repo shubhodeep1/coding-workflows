@@ -106,7 +106,9 @@ jobs:
     # The audit runs as steps of this job, the only job the 06:00 event runs,
     # so the event still takes one runner (§26).
     # 100 -> 130 for the act stage (#10602 / plan docs/plans/issue-pr-audit-act-and-operator-steps-plan.md): about 10 for the act steps, at most 15 for the private pass, 5 headroom.
-    timeout-minutes: 130
+    # +5 for the web egress review, Refs #10805 P5 (issue #11083): its
+    # steps also run in this job, so the 06:00 event still takes one runner.
+    timeout-minutes: 135
     permissions:
       contents: read
       actions: read

@@ -4581,9 +4581,12 @@ if ! [[ "${INTEGRATION_CONFLICT_PARK_GATE_CAP}" =~ ^[0-9]+$ ]] || [ "${INTEGRATI
 fi
 
 # JUDGE_RESUME_INTEGRATION_CAP_RESET_ENABLED (default true) — off switch for
-# the /judge_resume --reset-recovery / --force reset of the integration
-# resolver's lifetime dispatch cap (issue #10912, project #10453). Unset,
-# empty or `true` (any case) keeps the reset on; `false` turns it off; any
+# the integration_sync_status flip back to "conflict" that /judge_resume
+# --reset-recovery / --force does after the integration resolver's lifetime
+# dispatch cap (issue #10912, project #10453). The counters themselves are
+# reset by judge_resume_reset_integration_sync_counter (#11212) whatever this
+# switch says. Unset,
+# empty or `true` (any case) keeps the flip on; `false` turns it off; any
 # other value also turns it off and prints a warning. The value is only
 # evaluated when a /judge_resume would reset the cap, so a bad value adds no
 # noise on ticks without a resume. Whitespace is not stripped: a value such
@@ -41968,20 +41971,22 @@ This recovery runs once per project. Validation counters were kept (cycle ${VSP_
       # conflicted sync without the resolver ever running. The status is set
       # to "conflict" (the value heal_integration_branch_conflict writes
       # before it picks the retry budget) so the sync interval gate does not
-      # skip the next sync. integration_conflict_dispatch_ts is cleared so
-      # the resolver cooldown (up to 16x CONFLICT_DISPATCH_COOLDOWN_SECS) left
-      # by the capped episode does not defer that dispatch.
-      # integration_conflict_dispatch_count (the backoff multiplier),
-      # integration_sync_last_error and the cap itself are left alone: the
-      # cap still applies after a reset. The outcome=reset log line is
-      # printed only after the state comment is written.
+      # skip the next sync. The counters themselves (total, dispatch_count,
+      # unresolved_ticks, dispatch_ts) are reset only by the #11212 counter
+      # helper called further down, the single owner
+      # with the trust and once-per-round guards, and that helper runs on
+      # every --reset-recovery whatever the switch says (main's behaviour).
+      # The switch only decides whether, once the helper has actually reset
+      # a capped project, the status is also set. integration_sync_last_error
+      # and the cap itself are left alone: the cap still applies after a
+      # reset. The outcome=reset log line is printed only after the state
+      # comment is written.
       JUDGE_RESUME_CAP_RESET="false"
       if [ "${RESET_RECOVERY}" = "true" ] \
         && jq -e '(.integration_sync_last_error // "") | type == "string" and startswith("lifetime dispatch cap (")' "${STATE_FILE}" >/dev/null 2>&1; then
         PREV_INTEGRATION_TOTAL="$(jq -r '.integration_conflict_total_dispatches // 0' "${STATE_FILE}" 2>/dev/null || echo 0)"
         if _judge_resume_integration_cap_reset_enabled; then
           JUDGE_RESUME_CAP_RESET="true"
-          RESUME_SUMMARY+="; integration_conflict_total_dispatches: reset (${PREV_INTEGRATION_TOTAL} -> 0)"
         else
           echo "JUDGE_RESUME_INTEGRATION_CAP_RESET tracking_issue=${TRACKING_NUM} previous_total=${PREV_INTEGRATION_TOTAL} outcome=disabled"
         fi
@@ -41993,13 +41998,11 @@ This recovery runs once per project. Validation counters were kept (cycle ${VSP_
         --argjson new_judge_stall "${NEW_JUDGE_STALL}" \
         --argjson new_recovery "${NEW_RECOVERY}" \
         --arg reset_recovery "${RESET_RECOVERY}" \
-        --arg cap_reset "${JUDGE_RESUME_CAP_RESET}" \
         '.status = "in_progress" |
          .judge_stall_cycles = $new_judge_stall |
          .recovery_count = $new_recovery |
          .final_merge_failure_kind = null |
-         (if $reset_recovery == "true" then .judge_failed_fingerprints = [] else . end) |
-         (if $cap_reset == "true" then .integration_conflict_total_dispatches = 0 | .integration_conflict_unresolved_ticks = 0 | .integration_conflict_dispatch_ts = 0 | .integration_sync_status = "conflict" else . end)' \
+         (if $reset_recovery == "true" then .judge_failed_fingerprints = [] else . end)' \
         "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}" \
         || { JUDGE_RESUME_STATE_WRITE_OK="false"; rm -f "${STATE_FILE}.tmp"; }
       # A failed jq/mv leaves STATE_FILE unchanged (still failed, still
@@ -42019,6 +42022,8 @@ This recovery runs once per project. Validation counters were kept (cycle ${VSP_
       else
       # Issue #11212: --reset-recovery / --force also reset the integration-sync
       # lifetime counter, at most once per unblock round (see the helper).
+      # Issue #10912: JUDGE_RESUME_INTEGRATION_CAP_RESET_ENABLED=false does
+      # not skip this reset; it only skips the status flip below.
       if [ "${RESET_RECOVERY}" = "true" ]; then
         JRISC_SUMMARY=""
         judge_resume_reset_integration_sync_counter
@@ -42034,6 +42039,24 @@ This recovery runs once per project. Validation counters were kept (cycle ${VSP_
             RESUME_SUMMARY+="; integration_conflicts: cleared"
             ;;
         esac
+      fi
+      # Issue #10912: only when the helper really reset the counter of a capped
+      # project (it refuses untrusted or same-round resumes) is the status set
+      # back to "conflict"; otherwise the cap stays and no reset is reported.
+      if [ "${JUDGE_RESUME_CAP_RESET}" = "true" ]; then
+        if [[ "${JRISC_SUMMARY}" == "integration_conflict_total_dispatches: reset ("* ]]; then
+          if ! { jq '.integration_sync_status = "conflict"' "${STATE_FILE}" > "${STATE_FILE}.tmp" 2>/dev/null \
+            && mv "${STATE_FILE}.tmp" "${STATE_FILE}"; }; then
+            rm -f "${STATE_FILE}.tmp"
+            # The counters were reset but the status flip did not persist, so
+            # do not report a full cap reset.
+            echo "::warning::/judge_resume could not set integration_sync_status to conflict for #${TRACKING_NUM}; the integration counters were reset and the project resumes as in_progress, but integration_sync_status stays failed (not retried: the reset round is already recorded)."
+            echo "JUDGE_RESUME_INTEGRATION_CAP_RESET tracking_issue=${TRACKING_NUM} previous_total=${PREV_INTEGRATION_TOTAL} outcome=write_failed"
+            JUDGE_RESUME_CAP_RESET="false"
+          fi
+        else
+          JUDGE_RESUME_CAP_RESET="false"
+        fi
       fi
       if post_state_comment; then
         if [ "${JUDGE_RESUME_CAP_RESET}" = "true" ]; then

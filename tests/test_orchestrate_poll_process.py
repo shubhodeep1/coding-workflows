@@ -24977,14 +24977,16 @@ def _assert_judge_resume_cap_reset(result: dict, case_id: str) -> None:
 	assert resumed["integration_conflict_total_dispatches"] == 0, case_id
 	assert resumed["integration_conflict_unresolved_ticks"] == 0, case_id
 	assert resumed["integration_sync_status"] == "conflict", case_id
-	# The capped episode's resolver cooldown is cleared; the backoff
-	# multiplier (dispatch_count) is kept.
+	# The #11212 helper is the single reset owner: it clears the capped
+	# episode's cooldown clock and backoff multiplier and records the round.
 	assert resumed["integration_conflict_dispatch_ts"] == 0, case_id
-	assert resumed["integration_conflict_dispatch_count"] == 4, case_id
+	assert resumed["integration_conflict_dispatch_count"] == 0, case_id
+	assert resumed["integration_sync_counter_reset_round"].startswith("c"), case_id
 	assert resumed["recovery_count"] == 0, case_id
 	# The cap and its record are left alone; the cap still applies.
 	assert resumed["integration_sync_last_error"] == "lifetime dispatch cap (10) reached", case_id
-	assert _JR_CAP_RESET_TEXT in result["stdout"], case_id
+	assert "INTEGRATION_SYNC_COUNTER_RESET project=192 round=c" in result["stdout"], case_id
+	assert "outcome=reset previous_total=10" in result["stdout"], case_id
 	assert "JUDGE_RESUME_INTEGRATION_CAP_RESET tracking_issue=192 previous_total=10 outcome=reset" in result["stdout"], case_id
 	tracking_bodies = [c.get("body", "") for c in result["issues"]["192"]["comments"]]
 	assert any(
