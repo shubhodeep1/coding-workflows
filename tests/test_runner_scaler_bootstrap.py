@@ -484,3 +484,14 @@ def test_env_gap_workflow_runs_hourly_and_alerts() -> None:
 	assert "cron: '41 * * * *'" in workflow
 	assert "python3 tools/runner_scaler/env_gap_check.py" in workflow
 	assert "secrets.GH_PAT" in workflow and "tg_send_msg" in workflow
+
+
+def test_env_gap_partial_scan_errors_fail_and_alert(tmp_path, monkeypatch) -> None:
+	# One repository's listing failed while another was scanned: not a clean run.
+	gap = _env_gap()
+	summary = {"since": "x", "jobs_scanned": 3, "api_calls": 5, "gaps": [], "shared": [], "errors": ["o/b: list failed: HTTP Error 502"]}
+	monkeypatch.setattr(gap, "check", lambda *args: summary)
+	monkeypatch.setenv("GH_TOKEN", "t")
+	body = tmp_path / "tg.txt"
+	assert gap.main(["--repos", "o/a,o/b", "--telegram-output", str(body)]) == 1
+	assert "1 scan error" in body.read_text(encoding="utf-8")

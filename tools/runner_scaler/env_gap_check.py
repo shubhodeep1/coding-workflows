@@ -12,7 +12,9 @@ droplet-only gap; one present on both is ordinary job noise.
 Usage: python3 env_gap_check.py --repos o/a,o/b [--since-minutes 70]
        [--max-jobs-per-repo 8] [--output summary.json]
 Needs GH_TOKEN (or GITHUB_TOKEN) with actions:read on the repositories.
-Exit codes: 0 no droplet-only gap, 2 at least one, 1 the check itself failed.
+Exit codes: 0 no droplet-only gap, 2 at least one, 1 the check itself failed
+or covered only part of the jobs (outcome=partial: a listing or log read
+failed; the alert body names the errors, so lost coverage is never silent).
 """
 from __future__ import annotations
 
@@ -196,7 +198,7 @@ def check(client: Client, repos: list[str], since: datetime, max_jobs: int) -> d
 			try:
 				baseline_job = hosted_baseline(client, repo, job["_workflow_id"], job["name"])
 				baseline = markers_in(client.job_log(repo, baseline_job["id"])) if baseline_job else None
-			except (urllib.error.URLError, OSError) as error:
+			except (urllib.error.URLError, OSError, ValueError) as error:
 				errors.append(f"{repo} job {job['id']}: baseline failed: {error}")
 				baseline_job, baseline = None, None
 			for name, line in sorted(found.items()):
@@ -224,11 +226,16 @@ def check(client: Client, repos: list[str], since: datetime, max_jobs: int) -> d
 
 
 def telegram_text(summary: dict) -> str:
+	errors = summary.get("errors") or []
+	if not summary["gaps"]:
+		return f"DO runner env gap check incomplete: {len(errors)} scan error(s), so some do-runner jobs were not checked. First: {errors[0][:200] if errors else 'none'}"
 	lines = [f"DO runner environment gap: {len(summary['gaps'])} marker(s) on droplets that the GitHub-hosted run of the same job does not show."]
 	for gap in summary["gaps"][:8]:
 		lines.append(f"- {gap['repo']} / {gap['workflow']} / {gap['job']}: {gap['marker']}: {gap['line'][:160]}")
 		lines.append(f"  droplet: {gap['droplet_job']}")
 		lines.append(f"  hosted: {gap['hosted_job'] or 'none found'}")
+	if errors:
+		lines.append(f"Also {len(errors)} scan error(s): coverage was incomplete.")
 	lines.append("Likely fix: tools/runner_scaler/bootstrap/runner-boot.sh.")
 	return "\n".join(lines)
 
@@ -257,15 +264,17 @@ def main(argv: list[str] | None = None) -> int:
 			json.dump(summary, handle, indent=2)
 	for gap in summary["gaps"]:
 		print(f"ENV_GAP_CHECK gap repo={gap['repo']} job={gap['job']!r} marker={gap['marker']} droplet_job={gap['droplet_job']} hosted_job={gap['hosted_job']}")
-	failed = bool(summary["errors"]) and not summary["jobs_scanned"]
-	outcome = "gaps" if summary["gaps"] else ("error" if failed else "clean")
+	# Any scan error means lost coverage: report it (exit 1, alert) even when
+	# other jobs were scanned, so a persistent per-repository failure is not green.
+	failed = bool(summary["errors"])
+	outcome = "gaps" if summary["gaps"] else (("partial" if summary["jobs_scanned"] else "error") if failed else "clean")
 	print(
 		f"ENV_GAP_CHECK outcome={outcome} gaps={len(summary['gaps'])} "
 		f"shared={len(summary['shared'])} jobs={summary['jobs_scanned']} errors={len(summary['errors'])} api_calls={summary['api_calls']}"
 	)
 	for error in summary["errors"]:
 		print(f"ENV_GAP_CHECK error {error}", file=sys.stderr)
-	if summary["gaps"] and args.telegram_output:
+	if (summary["gaps"] or failed) and args.telegram_output:
 		with open(args.telegram_output, "w", encoding="utf-8") as handle:
 			handle.write(telegram_text(summary))
 	if summary["gaps"]:

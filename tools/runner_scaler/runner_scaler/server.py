@@ -68,7 +68,7 @@ class App:
 		event = str(headers.get("X-GitHub-Event") or "")
 		try:
 			payload = json.loads(body or b"{}")
-		except ValueError:
+		except (ValueError, RecursionError):
 			return 400, "invalid json"
 		outcome = self.handle_event(event, payload)
 		if outcome in ("queued", "in_progress", "waiting", "completed"):
