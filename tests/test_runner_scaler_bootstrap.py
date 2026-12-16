@@ -12,7 +12,7 @@ except ImportError:  # pragma: no cover - CI installs PyYAML; the offline pre-pu
 
 from runner_scaler_fakes import BOOT_SCRIPT, SCALER_ROOT
 from runner_scaler.config import Config, from_env, repo_slug
-from runner_scaler.reconcile import JIT_PLACEHOLDER
+from runner_scaler.reconcile import BOOT_REPORT_TOKEN_PLACEHOLDER, BOOT_REPORT_URL_PLACEHOLDER, JIT_PLACEHOLDER
 
 TEXT = BOOT_SCRIPT.read_text(encoding="utf-8")
 
@@ -78,6 +78,24 @@ def test_runner_release_is_pinned_and_checksummed() -> None:
 	assert "actions-runner-linux-x64-${RUNNER_VERSION}.tar.gz" in TEXT
 
 
+def test_runner_release_is_the_current_one() -> None:
+	# 2.338.2 was a release behind when the 2026-12-16 canary failed every boot.
+	assert 'RUNNER_VERSION="2.339.0"' in TEXT
+	assert 'RUNNER_SHA256="f0838d46be1acab720e7d01fdb60ff7b3b5b6c763c3de9d045aadfcbbb4a1599"' in TEXT
+
+
+def test_boot_report_is_sent_before_every_power_off() -> None:
+	assert TEXT.count(BOOT_REPORT_URL_PLACEHOLDER) == 1 and TEXT.count(BOOT_REPORT_TOKEN_PLACEHOLDER) == 1
+	fail_boot = TEXT[TEXT.index("fail_boot()"):TEXT.index("retry()")]
+	assert fail_boot.index("boot_report boot_failed") < fail_boot.index("shutdown -h now")
+	main = TEXT[TEXT.index("main()"):]
+	assert main.index("boot_report runner_exited") < main.index("shutdown -h now")
+	report = TEXT[TEXT.index("boot_report()"):TEXT.index("fail_boot()")]
+	assert "--proto '=https'" in report and "--max-time 10" in report
+	assert "return 0" in report  # a failed report never fails the boot script
+	assert "/dev/tty1" in TEXT  # the Recovery Console shows tty1, not the serial port
+
+
 def test_placeholder_appears_exactly_once_and_is_validated_before_use() -> None:
 	assert TEXT.count(JIT_PLACEHOLDER) == 1
 	assert "fail_boot jit_config_invalid" in TEXT
@@ -117,6 +135,7 @@ def test_app_spec_builds_from_stable_with_health_check_and_secret_placeholders()
 	assert envs["RUNNER_SCALER_DRY_RUN"]["value"] == "true"  # first deploy is a dry run (rollout R3)
 	assert envs["RUNNER_SCALER_REPOS"]["value"] == ""
 	assert envs["RUNNER_SCALER_VPC_UUID"]["value"] == ""  # set at rollout to the dedicated runner VPC
+	assert envs["RUNNER_SCALER_PUBLIC_URL"]["value"] == "${APP_URL}"  # where droplets post boot reports
 	for secret in ("RUNNER_SCALER_DO_TOKEN", "RUNNER_SCALER_GH_APP_ID", "RUNNER_SCALER_GH_APP_PRIVATE_KEY", "RUNNER_SCALER_WEBHOOK_SECRET", "TG_BOT_SECRET"):
 		assert envs[secret]["type"] == "SECRET" and "value" not in envs[secret]
 
@@ -169,6 +188,14 @@ def test_config_never_serves_coding_workflows_and_validates_the_vpc() -> None:
 	reasons = {fields.get("reason") for outcome, fields in lines if outcome == "config_invalid"}
 	assert "excluded_repo" in reasons
 	assert from_env({"RUNNER_SCALER_VPC_UUID": "5a4f0c1e-0000-4000-8000-00000000abcd"}).vpc_uuid == "5a4f0c1e-0000-4000-8000-00000000abcd"
+
+
+def test_public_url_is_an_https_origin_and_falls_back_to_app_url() -> None:
+	assert from_env({"APP_URL": "https://runner-scaler-wlmas.ondigitalocean.app/"}).public_url == "https://runner-scaler-wlmas.ondigitalocean.app"
+	assert from_env({"RUNNER_SCALER_PUBLIC_URL": "https://a.example", "APP_URL": "https://b.example"}).public_url == "https://a.example"
+	lines: list[tuple[str, dict]] = []
+	assert from_env({"RUNNER_SCALER_PUBLIC_URL": "http://insecure.example"}, log=lambda outcome, **fields: lines.append((outcome, fields))).public_url == ""
+	assert lines and lines[0][1]["key"] == "RUNNER_SCALER_PUBLIC_URL"
 
 
 def test_repo_slugs_are_droplet_and_tag_safe() -> None:

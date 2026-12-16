@@ -5827,6 +5827,13 @@ runner pool. A consumer opts in with the repo variable `PIPELINE_RUNS_ON=do-runn
    installs the pipeline's tools, runs a self-check, then runs exactly one job
    as an unprivileged `runner` user with a single-use just-in-time runner
    configuration, and powers off.
+   Before it powers off (a failed self-check, or the runner process exiting)
+   it posts the reason, the exit code and the tail of the relevant log to the
+   service's `POST /boot-report`, using a token derived per droplet from the
+   webhook secret. The service logs `RUNNER_SCALER outcome=boot_report` and
+   puts the reason in the boot verdict and the circuit-breaker alert.
+   Reports need `RUNNER_SCALER_PUBLIC_URL` (App Platform's `${APP_URL}` in
+   `app.yaml`); without it no report is sent.
 4. Passes run on every webhook and every `RUNNER_SCALER_RECONCILE_SECONDS`. A
    full scan of queued and in-progress runs every
    `RUNNER_SCALER_FULL_SCAN_SECONDS` recovers missed webhooks. The service
