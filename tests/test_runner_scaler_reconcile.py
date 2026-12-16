@@ -244,7 +244,8 @@ def test_do_list_failure_keeps_completions_and_alerts() -> None:
 	h = Harness()
 	h.do.fail["list"] = ApiError(503, "unavailable")
 	h.scaler.handle_event("workflow_job", job_event("completed", 1, runner_name="do-runner-digital-pa-00000009", conclusion="success"))
-	h.scaler.reconcile()
+	for _ in range(3):
+		h.scaler.reconcile()
 	assert "do_api_error" in h.alerter.keys()
 	assert h.scaler.completions  # retried next pass
 	assert h.scaler.healthy()
@@ -666,3 +667,20 @@ def test_queued_without_supply_checks_only_overdue_jobs() -> None:
 	h.queue(1)
 	h.scaler.reconcile()
 	assert not [c for c in h.github.calls if c[0] == "job"]
+
+
+def test_a_single_failed_droplet_list_does_not_page() -> None:
+	# 2026-12-16 14:01: one HTTP 0 (connection error) paged; the next pass worked.
+	h = Harness()
+	h.do.fail["list"] = ApiError(0, "timed out")
+	h.scaler.reconcile()
+	h.scaler.reconcile()
+	del h.do.fail["list"]
+	h.scaler.reconcile()
+	h.do.fail["list"] = ApiError(0, "timed out")
+	h.scaler.reconcile()
+	h.scaler.reconcile()
+	# Never three in a row: the success reset the count.
+	assert "do_api_error" not in h.alerter.keys()
+	h.scaler.reconcile()
+	assert "do_api_error" in h.alerter.keys()

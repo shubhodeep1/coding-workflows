@@ -67,6 +67,8 @@ MAX_COMPLETIONS = 1000
 # A job a webhook reported this recently survives a full scan that does not list
 # it yet (the runs listing can lag the webhook).
 SCAN_GRACE_SECONDS = 60
+# Consecutive failed DigitalOcean droplet lists before a do_api_error page.
+DO_LIST_FAILURES_BEFORE_ALERT = 3
 # Overdue queued jobs re-read per repository per pass before a queued_without_supply page.
 STALE_CHECKS_PER_PASS = 5
 # A job a webhook reported as started or completed is kept out of the queue for
@@ -164,6 +166,7 @@ class Scaler:
 		self.completions: list[tuple[str, dict[str, Any]]] = []
 		self.webhook_seen: dict[int, float] = {}
 		self.started: dict[int, float] = {}
+		self.do_list_failures = 0
 		self.runner_seen: set[str] = set()
 		self.boot_reports: dict[str, dict[str, Any]] = {}
 		# Reconcile-loop state.
@@ -282,12 +285,17 @@ class Scaler:
 		try:
 			droplets = [item for item in self.do.list_droplets(tag=DROPLET_TAG) if int(item.get("id") or 0) not in self.deleted]
 		except ApiError as exc:
-			self.log("skipped", reason="do_list_failed", status=exc.status)
-			self.alerter.alert("do_api_error", f"DigitalOcean droplet list failed (HTTP {exc.status}); no droplet created or destroyed this pass.")
+			self.do_list_failures += 1
+			self.log("skipped", reason="do_list_failed", status=exc.status, consecutive=self.do_list_failures)
+			# One failed list is a network blip the next pass (~15 s) retries; page
+			# only once it persists.
+			if self.do_list_failures >= DO_LIST_FAILURES_BEFORE_ALERT:
+				self.alerter.alert("do_api_error", f"DigitalOcean droplet list failed {self.do_list_failures} passes in a row (last HTTP {exc.status}); no droplet created or destroyed meanwhile.")
 			with self._lock:
 				self.completions = completions + self.completions
 			self.last_pass_completed = now
 			return summary
+		self.do_list_failures = 0
 		completed_names = self._process_completions(completions)
 		self._process_pending_reruns(now, summary)
 		if now - self.last_full_scan >= self.config.full_scan_seconds:
