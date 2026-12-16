@@ -41950,7 +41950,7 @@ This recovery runs once per project. Validation counters were kept (cycle ${VSP_
             rm -f "${STATE_FILE}.tmp"
             # The counters were reset but the status flip did not persist, so
             # do not report a full cap reset.
-            echo "::warning::/judge_resume could not set integration_sync_status to conflict for #${TRACKING_NUM}; the integration counters were reset but the status stays failed."
+            echo "::warning::/judge_resume could not set integration_sync_status to conflict for #${TRACKING_NUM}; the integration counters were reset and the project resumes as in_progress, but integration_sync_status stays failed (not retried: the reset round is already recorded)."
             echo "JUDGE_RESUME_INTEGRATION_CAP_RESET tracking_issue=${TRACKING_NUM} previous_total=${PREV_INTEGRATION_TOTAL} outcome=write_failed"
             JUDGE_RESUME_CAP_RESET="false"
           fi
