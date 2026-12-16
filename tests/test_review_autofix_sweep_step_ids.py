@@ -6,7 +6,9 @@ keys on `GITHUB_ACTION`, which GitHub sets to the step id, or to a positional
 `__run_N` when the step has no id. Sweep run 49182242307 logged
 `GH_PAT_STEP_CALLS top=__run_6:128` (128 of 158 calls) and the step behind it
 could not be identified (issue #11326). These tests pin the ids, check they
-are unique and valid, and check the change added no steps.
+are unique and valid, and check `provider_outage` is unchanged. They do not
+snapshot the full step list, so a later step added to the sweep does not fail
+this contract.
 """
 
 from __future__ import annotations
@@ -34,23 +36,6 @@ EXPECTED_IDS = {
 	"Re-dispatch stale security holds": "sweep_security_holds",
 	"Record GH_PAT budget at sweep end": "sweep_budget_end",
 }
-
-# The step list as it stood before the ids were added; ids must not add steps.
-EXPECTED_STEP_NAMES = [
-	"Check out budget helper",
-	"Record GH_PAT budget at sweep start",
-	"Install gh call counter",
-	"Check out trusted CI recovery helper",
-	"Provider outage probe and resume",
-	"Restore PR head desync idle state",
-	"Enumerate open PRs and dispatch internal-review.yml",
-	"Save PR head desync idle state",
-	"Backfill non-retryable autofix failure reports",
-	"Re-run cancelled CI failed jobs once",
-	"Ensure the final CI run on reviewed PR heads",
-	"Re-dispatch stale security holds",
-	"Record GH_PAT budget at sweep end",
-]
 
 STEP_ID_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]*$")
 
@@ -87,16 +72,15 @@ class ReviewAutofixSweepStepIdsTest(unittest.TestCase):
 		matches = [s for s in self.steps if s.get("name") == "Provider outage probe and resume"]
 		self.assertEqual(len(matches), 1)
 		self.assertEqual(matches[0].get("id"), "provider_outage")
-		self.assertEqual(self.text.count("steps.provider_outage"), 2)
+		# Both existing consumers still read the pause output; more may be added.
+		self.assertIn("PROVIDER_OUTAGE_PAUSED: ${{ steps.provider_outage.outputs.paused }}", self.text)
+		self.assertIn("steps.provider_outage.outputs.paused != 'true'", self.text)
 
 	def test_step_references_resolve(self):
 		ids = {s["id"] for s in self.steps if "id" in s}
 		for ref in re.findall(r"steps\.([A-Za-z_][A-Za-z0-9_-]*)", self.text):
 			with self.subTest(ref=ref):
 				self.assertIn(ref, ids)
-
-	def test_no_steps_added_or_reordered(self):
-		self.assertEqual([s.get("name") for s in self.steps], EXPECTED_STEP_NAMES)
 
 
 if __name__ == "__main__":
