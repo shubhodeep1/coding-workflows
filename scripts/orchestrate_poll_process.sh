@@ -26523,6 +26523,7 @@ STALL_EOF
       local _osm_pr="" _osm_pr_json="" _osm_state="" _osm_mergeable="" _osm_head="" _osm_base="" _osm_head_ref=""
       local _osm_head_repo="" _osm_log_head="invalid" _osm_outcome="" _osm_reason="" _osm_statuses="" _osm_login="" _osm_gate=""
       local _osm_legacy_reason="" _osm_integration="false" _osm_this_repo="" _osm_integ_rc=0
+      local _osm_labels="" _osm_block="" _osm_candidate=""
       if ! _stall_merge_required_checks_enabled; then
         _osm_legacy_reason="required_checks_chain_disabled"
       elif [ "${ENABLE_AUTO_MERGE:-true}" != "true" ]; then
@@ -26607,6 +26608,30 @@ STALL_EOF
               ' 2>/dev/null || echo "unavailable")"
             fi
           fi
+          # Block labels, the list merge on grant refuses
+          # (_mt_merge_lease_block_label in scripts/review_merge_train.sh):
+          # a PR parked by a human, the e2e gate (review_enable_auto_merge.sh
+          # posts the head-gate success but never auto-merges an
+          # e2e-smoke-test PR), the merge train or an operator hold label is
+          # never merged here. The labels come from the pulls/<n> body already
+          # read (no API call); labels that cannot be read refuse.
+          if [ "${_osm_integration}" != "true" ] && [ "${_osm_gate}" = "success" ]; then
+            if ! _osm_labels="$(printf '%s' "${_osm_pr_json}" | jq -r 'if (type == "object" and ((.labels? | type) == "array")) then ([.labels[] | if type == "object" then (.name // "") else tostring end] | join("\n")) else error("labels unavailable") end' 2>/dev/null)"; then
+              _osm_block="labels_unavailable"
+            else
+              for _osm_candidate in ai:needs-human ai:review-blocked ai:merge-queued ai:security-pass-failed e2e-smoke-test "${MERGE_TRAIN_LABEL:-ai:merge-queued}"; do
+                if grep -Fxiq -- "${_osm_candidate}" <<< "${_osm_labels}"; then
+                  _osm_block="blocked_by_${_osm_candidate}"
+                  break
+                fi
+              done
+              if [ -z "${_osm_block}" ] && declare -F _merge_lease_has_hold_label >/dev/null 2>&1 \
+                && _merge_lease_has_hold_label "${_osm_labels}"; then
+                # Hold label names are never logged.
+                _osm_block="blocked_by_hold_label"
+              fi
+            fi
+          fi
           if [ "${_osm_integration}" = "true" ]; then
             echo "  Issue #${issue_num} stuck at ready-to-merge. Main merge loop will retry."
             _osm_outcome="legacy"
@@ -26616,6 +26641,15 @@ STALL_EOF
             _osm_outcome="refused"
             _osm_reason="not_approved"
             STALL_RECOVERY_EFFECTIVE_ACTION="attempt_merge_refused_not_approved"
+            STALL_RECOVERY_SHOULD_INCREMENT="true"
+          elif [ -n "${_osm_block}" ]; then
+            _osm_outcome="refused"
+            _osm_reason="${_osm_block}"
+            if [ "${_osm_block}" = "labels_unavailable" ]; then
+              STALL_RECOVERY_EFFECTIVE_ACTION="attempt_merge_refused_labels_unavailable"
+            else
+              STALL_RECOVERY_EFFECTIVE_ACTION="attempt_merge_refused_blocked"
+            fi
             STALL_RECOVERY_SHOULD_INCREMENT="true"
           elif _standalone_attempt_merge_required_checks "${issue_num}" "${_osm_pr}" "${_osm_state}" "${_osm_mergeable}" \
             "${_osm_head}" "${_osm_base}" "${_osm_head_ref}"; then

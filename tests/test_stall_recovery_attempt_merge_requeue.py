@@ -88,9 +88,12 @@ def _statuses(state: str = "success", login: str = LOGIN) -> str:
 	])
 
 
-def _pr_json(head_repo: str = "o/r", base: str = "main") -> str:
-	return json.dumps({"number": 42, "state": "open", "mergeable": True, "head": {"sha": GOOD_SHA, "ref": "ai/issue-7",
-		"repo": {"full_name": head_repo}}, "base": {"ref": base}})
+def _pr_json(head_repo: str = "o/r", base: str = "main", labels: list[str] | None = None, with_labels: bool = True) -> str:
+	body: dict = {"number": 42, "state": "open", "mergeable": True, "head": {"sha": GOOD_SHA, "ref": "ai/issue-7",
+		"repo": {"full_name": head_repo}}, "base": {"ref": base}}
+	if with_labels:
+		body["labels"] = [{"name": n} for n in (labels or [])]
+	return json.dumps(body)
 
 
 def _run(tmp_path: Path, **overrides: str) -> dict:
@@ -245,3 +248,34 @@ def test_invalid_integration_pattern_fails_closed(tmp_path: Path) -> None:
 	r = _run(tmp_path, ORCH_INTEGRATION_BRANCH_PATTERN="([")
 	assert _merge_log(r["out"]) == [f"ORCH_STALL_MERGE issue=7 pr=42 head={GOOD_SHA} outcome=legacy reason=integration_main_loop"]
 	assert r["calls"] == []
+
+
+@pytest.mark.parametrize("label", [
+	"ai:needs-human",
+	"ai:review-blocked",
+	"ai:merge-queued",
+	"ai:security-pass-failed",
+	"e2e-smoke-test",
+	"AI:Needs-Human",
+])
+def test_block_label_refuses_and_never_runs_the_chain(tmp_path: Path, label: str) -> None:
+	# The merge-on-grant block list: a PR parked by a human, the e2e gate or
+	# the merge train is never merged by the stall arm.
+	r = _run(tmp_path, STUB_PR_JSON=_pr_json(labels=["ai:ready-to-merge", label]))
+	assert _merge_log(r["out"]) == [f"ORCH_STALL_MERGE issue=7 pr=42 head={GOOD_SHA} outcome=refused reason=blocked_by_{label.lower()}"]
+	assert not [c for c in r["calls"] if c.startswith("_standalone_attempt_merge_required_checks")]
+	assert r["EFFECTIVE"] == "attempt_merge_refused_blocked"
+	assert r["INCREMENT"] == "true"
+
+
+def test_unreadable_labels_refuse(tmp_path: Path) -> None:
+	r = _run(tmp_path, STUB_PR_JSON=_pr_json(with_labels=False))
+	assert _merge_log(r["out"]) == [f"ORCH_STALL_MERGE issue=7 pr=42 head={GOOD_SHA} outcome=refused reason=labels_unavailable"]
+	assert not [c for c in r["calls"] if c.startswith("_standalone_attempt_merge_required_checks")]
+	assert r["EFFECTIVE"] == "attempt_merge_refused_labels_unavailable"
+	assert r["INCREMENT"] == "true"
+
+
+def test_unrelated_labels_do_not_block(tmp_path: Path) -> None:
+	r = _run(tmp_path, STUB_PR_JSON=_pr_json(labels=["ai:ready-to-merge", "ai:merge-lease-wait"]))
+	assert r["EFFECTIVE"] == "attempt_merge_merge_requested"

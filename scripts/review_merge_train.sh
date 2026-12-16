@@ -4414,7 +4414,9 @@ _mt_merge_lease_head_approved_green()
 # Prints the first label of <labels_nl> (newline-separated names) that keeps
 # the tick from merging or requeueing a PR: the _mt_final_ci_merge_resume
 # list (ai:needs-human, ai:review-blocked, ai:merge-queued,
-# ai:security-pass-failed, the merge-train label) and, when the staged
+# ai:security-pass-failed, the merge-train label), e2e-smoke-test (mirrors
+# scripts/review_enable_auto_merge.sh's e2e gate; the orchestrator stall
+# attempt_merge arm checks the same list) and, when the staged
 # library has it, any configured merge-lease hold label (printed as
 # `hold_label`; hold label names are never logged). Empty when none.
 _mt_merge_lease_block_label()
