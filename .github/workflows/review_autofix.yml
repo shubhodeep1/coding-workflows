@@ -125,6 +125,8 @@ env:
   # `core` install profile, which has no orchestrate-poll wrapper to resume
   # waiting work; repo variable CLAUDE_POOL_CAPACITY_WAIT_ENABLED=false rolls back.
   CLAUDE_POOL_CAPACITY_WAIT_ENABLED: ${{ vars.CLAUDE_POOL_CAPACITY_WAIT_ENABLED || (vars.WORKFLOW_PROFILE == 'core' && 'false') || 'true' }}
+  # Agent web fetch (Refs #10805, P2): WebFetch through the host web-broker for non-security Claude roles; false turns it off.
+  WEB_EGRESS_FETCH_ENABLED: ${{ vars.WEB_EGRESS_FETCH_ENABLED || 'true' }}
   # Attempt journal (issue #8428, P1): default off; see scripts/attempt_journal.py.
   PERSIST_JOURNAL_ENABLED: ${{ vars.PERSIST_JOURNAL_ENABLED || 'false' }}
   # Plan-granted .github/ai/<file> writes (issue #9920, plan Phase 5 / R3): default on;
@@ -744,6 +746,8 @@ jobs:
           FINAL_CI_NOW_GREEN_MERGE_ENABLED: ${{ vars.FINAL_CI_NOW_GREEN_MERGE_ENABLED || 'true' }}
           # #10516: a clean security pass on a clean-reviewed head merges without a second panel.
           REVIEW_SKIP_PANEL_AFTER_CLEAN_SECURITY_PASS_ENABLED: ${{ vars.REVIEW_SKIP_PANEL_AFTER_CLEAN_SECURITY_PASS_ENABLED || 'true' }}
+          # #11104: a clean-reviewed head with no security-pass result goes to the skip job for its pass.
+          CLEAN_SAME_HEAD_SECURITY_PASS_REQUIRED_ENABLED: ${{ vars.CLEAN_SAME_HEAD_SECURITY_PASS_REQUIRED_ENABLED || 'true' }}
           # Review a verified resolver commit on its remerge diff (merge-lease plan Phase 3).
           MERGE_RESOLVE_DELTA_REVIEW_ENABLED: ${{ vars.MERGE_RESOLVE_DELTA_REVIEW_ENABLED || 'true' }}
           POST_SYNC_TEST_REPAIR: ${{ inputs.post_sync_test_repair && 'true' || 'false' }}
@@ -2047,6 +2051,9 @@ jobs:
       REVIEW_CONVERGENCE_FROM_ROUND: ${{ vars.REVIEW_CONVERGENCE_FROM_ROUND || '3' }}
       REVIEW_CONVERGENCE_MIN_REVIEWERS: ${{ vars.REVIEW_CONVERGENCE_MIN_REVIEWERS || '2' }}
       REVIEW_CONVERGENCE_DOCS_ENABLED: ${{ vars.REVIEW_CONVERGENCE_DOCS_ENABLED || 'true' }}
+      # Issue #10856: NIT-only findings and pass-1 support; defaults also live in the scripts.
+      REVIEW_CONVERGENCE_NIT_ADVISORY_ENABLED: ${{ vars.REVIEW_CONVERGENCE_NIT_ADVISORY_ENABLED || 'true' }}
+      REVIEW_CONVERGENCE_PASS1_SUPPORT_ENABLED: ${{ vars.REVIEW_CONVERGENCE_PASS1_SUPPORT_ENABLED || 'true' }}
       REVIEW_LEDGER_PATH: ${{ vars.REVIEW_LEDGER_PATH || format('.ai/review_issue_ledger/pr-{0}.txt', inputs.pr_number || github.event.inputs.pr_number || github.event.pull_request.number || '0') }}
       # Issue #10057: record findings on paths the editor cannot change, open one
       # follow-up issue per PR, and stop them from starting fix rounds.
@@ -4782,6 +4789,8 @@ jobs:
           # them and reruns a cancelled/timed-out run once (issue #10137/#10368).
           RB_JUDGE_SETTLED_CHECK_DIAGNOSTICS_ENABLED: ${{ vars.RB_JUDGE_SETTLED_CHECK_DIAGNOSTICS_ENABLED || 'true' }}
           FINAL_CI_REPAIR_ENABLED: ${{ vars.FINAL_CI_REPAIR_ENABLED || 'true' }}
+          # A red head behind a base that changed its failing tests is updated instead of handed over (issue #11000).
+          RB_JUDGE_BASE_SYNC_ENABLED: ${{ vars.RB_JUDGE_BASE_SYNC_ENABLED || 'true' }}
           REVIEW_AUTOFIX_CALLER_WORKFLOW_REF: ${{ github.workflow_ref }}
           PR_SYNC_MERGE_BLOCKED_GUARD_ENABLED: ${{ vars.PR_SYNC_MERGE_BLOCKED_GUARD_ENABLED || 'true' }}
           REISSUE_PRESERVE_BASELINE_ENABLED: ${{ vars.REISSUE_PRESERVE_BASELINE_ENABLED || 'true' }}
@@ -4966,7 +4975,7 @@ jobs:
         # false so the alert keys on the skip reason); the generic cap comment
         # would contradict it and, as review output newer than the request,
         # keep the gate from re-arming the dispatched repair run.
-        if: success() && steps.retrigger_guard.outputs.max_iterations_reached == 'true' && steps.retrigger_guard.outputs.skip_judge != 'true' && steps.rb_judge.outputs.judge_handled != 'true' && !contains(fromJSON('["final_ci_repair_requested","final_ci_handover","final_ci_handover_posted"]'), steps.rb_judge.outputs.judge_skip_reason) && env.PR_CLOSED != 'true' && env.AUTOFIX_STALE_BASE_SKIP != 'true' && env.CLAUDE_BRANCH_REVIEW_MODE != 'true' && env.INTEGRATION_TEST_REPAIR_ACTIVE != 'true'
+        if: success() && steps.retrigger_guard.outputs.max_iterations_reached == 'true' && steps.retrigger_guard.outputs.skip_judge != 'true' && steps.rb_judge.outputs.judge_handled != 'true' && !contains(fromJSON('["final_ci_repair_requested","final_ci_handover","final_ci_handover_posted","base_synced"]'), steps.rb_judge.outputs.judge_skip_reason) && env.PR_CLOSED != 'true' && env.AUTOFIX_STALE_BASE_SKIP != 'true' && env.CLAUDE_BRANCH_REVIEW_MODE != 'true' && env.INTEGRATION_TEST_REPAIR_ACTIVE != 'true'
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
           AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
@@ -5813,3 +5822,7 @@ jobs:
           fi
           echo "GH_PAT_BUDGET phase=end workflow=review_autofix job=codex-agent remaining=${remaining} reset=${reset} used_in_job=${used} ${counter_keys}"
           gpc_stats="${RUNNER_TEMP:-/nonexistent}/gh_pr_read_cache/${GITHUB_RUN_ID:-local}_${GITHUB_RUN_ATTEMPT:-1}.stats"; [ -r "${gpc_stats}" ] || gpc_stats=/dev/null; echo "GH_PR_READ_CACHE hits=$(awk '$1=="hit"{n++} END{print n+0}' "${gpc_stats}" 2>/dev/null || echo 0) misses=$(awk '$1=="miss"{n++} END{print n+0}' "${gpc_stats}" 2>/dev/null || echo 0) job=codex-agent"
+      - name: Upload web egress records
+        if: always()
+        continue-on-error: true
+        uses: ./.codex-workflow-src/.github/actions/upload-web-egress-records
