@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.9,
+  "details": "Implementation Plan\n\n## Plan for issue #11351: rewrite `tests/e2e_smoke_canary.txt`\n\nPlanning ref: `main` @ `3b7a2880f22a31ffaa34495c17191e9967f59aa0`. Integration branch mismatch: `unknown` (not `true`, so no block).\n\n## Files likely to change\n- `tests/e2e_smoke_canary.txt`\n\n## Acceptance\nACCEPTANCE: test tests/test_e2e_editor_smoke_canary.py\nACCEPTANCE: post-merge none: data-only canary file; no workflow depends on its merge\n\n## Functions or modules to implement\nNone. Replace the whole content of `tests/e2e_smoke_canary.txt` with exactly these three lines, with LF line endings and one newline after the last line:\n\n```\nstatus: ok\nrun_id: alt-49706042783\nupdated-by: ai-pipeline\n```\n\nThe file currently holds `status: ok` and `decompose-run: 41445772297`. The second line is replaced, not kept.\n\n## Data structures affected\nOnly the content of the canary text file.\n\n## API or interface changes\nNone.\n\n## Decisions\n### D1 \u2014 Replace the whole file with a trailing newline\n- Chosen: overwrite the file with the three lines, ending in a single `\\n`.\n- Alternatives considered: no trailing newline; editing only one line in place.\n- Why: the issue says the content must be exactly these three lines. The current file ends each line with a newline, so keeping that convention avoids an unrelated formatting change.\n\n## Security considerations\nNo trust boundary, endpoint or secret is involved. The file is static test data. The new content must not include any bait marker such as `E2E_EDITOR_BAIT_`, which `tests/test_e2e_editor_smoke_canary.py` checks for.\n\n## Potential risks or edge cases\n- The file is referenced by several smoke and contract tests. `tests/test_e2e_editor_smoke_canary.py` checks the content byte for byte, apparently against an expected run id set by the smoke run, so the bytes must match exactly with no extra whitespace and no CRLF.\n- The first line, `status: ok`, stays the same, so any test that only reads that line is unaffected.\n\n## Testing considerations\n- Run `tests/test_e2e_editor_smoke_canary.py`.\n- Confirm the result with `cat -A tests/e2e_smoke_canary.txt`: there should be exactly three lines, each ending in `$`.\n\nScope-mode: Hold Scope\nReuse-audit: extends tests/e2e_smoke_canary.txt\nScope-mode justification: The issue fully specifies a one-file content replacement and forbids touching any other file, so the scope stays exactly as requested. No helper, script or workflow wiring is involved.\n\nPLAN_SELF_CHECK: PASS\nSTATUS: CLEAR\nTo proceed reply:\n\n/approved\n\nTo restart clarification reply:\n\n/reclarify\n\n<!-- AI_ACCEPTANCE_V1 {\"checks\":[],\"errors\":[],\"post_merge\":null,\"post_merge_none\":\"data-only canary file; no workflow depends on its merge\",\"schema\":\"acceptance.v1\",\"source\":\"plan\",\"state\":\"valid\",\"tests\":[{\"name\":\"\",\"path\":\"tests/test_e2e_editor_smoke_canary.py\",\"red_on_base\":false}]} -->\n<!-- ai:plan-proposal:v1 -->",
+  "fingerprint": "1c62579f363401749e21cff29a072928d275d36e373a78c63e19cb615fa3a53f",
+  "lineage": {
+    "issue_number": 11351,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "49711817080",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49711817080",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11351"
+    ],
+    "workflow": "plan"
+  },
+  "record_id": "mem_20261216034820_33590c0641",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11351,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "49711817080"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation plan posted for issue #11351",
+  "timestamps": {
+    "created_at": "2026-12-16T03:48:20Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
