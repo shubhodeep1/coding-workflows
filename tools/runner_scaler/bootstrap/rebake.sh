@@ -103,6 +103,9 @@ delete_droplet()
 main()
 {
 	doctl apps spec get "${APP_ID}" --format json > "${WORK}/spec.json"
+	# Fail before baking when the spec cannot take the new image (set-image
+	# needs exactly one RUNNER_SCALER_IMAGE), so no snapshot is left behind.
+	python3 "${RENDER_PY}" set-image "${WORK}/spec.json" 0 > /dev/null || { log "outcome=failed reason=spec_image_key"; exit 1; }
 	REGION="$(spec_field RUNNER_SCALER_REGION)"
 	SIZE="$(spec_field RUNNER_SCALER_DROPLET_SIZE)"
 	local current_image ref
@@ -168,7 +171,7 @@ main()
 	log "outcome=deployed image=${snapshot} previous=${current_image}"
 
 	doctl compute snapshot list --resource droplet --format ID,Name,CreatedAt --no-header \
-		| awk '$2 ~ /^runner-bake-/' | sort -k3 -r | tail -n +"$((KEEP_SNAPSHOTS + 1))" \
+		| awk '$2 ~ /^runner-bake-/' | sort -k3b,3r | tail -n +"$((KEEP_SNAPSHOTS + 1))" \
 		| while read -r id name _; do
 			# Never prune the new image or the one it replaced (the rollback
 			# target), even when orphaned newer snapshots fill the keep window.
