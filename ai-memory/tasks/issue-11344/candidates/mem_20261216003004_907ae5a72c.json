@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: Mirroring leaves no difference between the two copies, so today's hold clears. What should keep a person in the loop for a mirrored live `.claude/` change?\nChoices:\n- A: Extend the existing hold (`_claude_live_copy_premerge_hold` plus `premerge-hold`) so it also holds a head when the PR's live `.claude/` change came from a review mirror commit. The commit step would mark the mirror commit in a way the hold can find, for example a trailer listing the mirrored paths. The hold would then set `ai:needs-human`, post the latch comment naming the mirrored paths, withdraw auto-merge and add the operator step. PRs a person edits by hand keep today's behaviour. (RECOMMENDED)\n- B: Extend the hold so it holds any pipeline-branch PR whose diff against the base changes a live `.claude/` file, whatever wrote that change. This is broader and also holds hand-fixed pipeline PRs such as the 837db1a2 fix on #10814.\n- C: Keep no human checkpoint and drop the second acceptance criterion. A mirrored live hook change would merge on green CI like any other review fix.\n  **Note:** if you choose C, Q2 does not apply.\nQ2: With A or B, the head has no difference between the copies, so today's way of releasing the hold doesn't apply. Today `release_head_bound_needs_human_latches` lifts the hold only when a later head shows no difference. What should count as a person releasing the mirror hold for that head?\nChoices:\n- A: An approving pull request review from a repository OWNER, MEMBER or COLLABORATOR (not a bot) on the exact held head SHA. A new push re-arms the hold. (RECOMMENDED)\n- B: A person removing `ai:needs-human` from the PR, with the hold recording which head was released so it does not latch that head again.\n- C: A new slash command (for example `/release-claude-live`) from a trusted author, bound to the head SHA.",
+  "fingerprint": "fe712537dc1265968fe206decbc9a0136e6ef0c4ef1f17d535e1b1672dcece4f",
+  "lineage": {
+    "issue_number": 11344,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "49683308720",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49683308720",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261216003004_907ae5a72c",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11344,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "49683308720"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #11344 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-16T00:30:04Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
