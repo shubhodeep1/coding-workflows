@@ -29,6 +29,9 @@ runuser -u "${RUNNER_USER}" -- codex --version | grep -qF "${BAKE_CODEX_VERSIONS
 for image in "${BAKE_DOCKER_IMAGES[@]}"; do
 	docker image inspect "${image}" > /dev/null 2>&1 || fail_boot "docker_image_missing_${image}"
 done
+for series in "${BAKE_PYTHON_SERIES[@]}"; do
+	compgen -G "${TOOL_CACHE_DIR}/Python/${series}.*/x64.complete" > /dev/null || fail_boot "python_missing_${series}"
+done
 console "outcome=verified fingerprint=$(bake_fingerprint)"
 sync || true
 shutdown -h now || poweroff -f""",
