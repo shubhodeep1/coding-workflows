@@ -7724,7 +7724,8 @@ _merge_lease_unlabel_conflict_released()
 # the tick could grant that PR, so a parked PR never blocks the queue:
 # (a) a PR whose listing labels match a configured hold label
 # (_merge_lease_hold_labels) keeps its entry, decided before any read (a hold
-# label costs no API read); (b) with MERGE_LEASE_READY_GRANT_ENABLED on and
+# label costs no API read), and so does a PR whose listing title carries
+# `[skip ai]` (the tick's skip_ai refusal); (b) with MERGE_LEASE_READY_GRANT_ENABLED on and
 # REVIEW_FINAL_CI_WORKFLOW non-empty, a PR whose newest `ci/final` status in
 # the same statuses response is not `success` (absent, pending, failure,
 # error, or a jq failure) keeps its entry, as _merge_lease_pr_ready decides.
@@ -7736,7 +7737,7 @@ _merge_lease_skips_effective()
 	local eff_skips="${1:-}" eff_pulls="${2:-}" eff_cand="${3:-}" eff_label="${MERGE_LEASE_WAIT_LABEL:-ai:merge-lease-wait}"
 	local eff_repo="${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}" eff_rows eff_entry eff_pair eff_head eff_reads=0
 	local eff_statuses eff_gate eff_login="" eff_drop="" eff_token_fp=""
-	local eff_hold_list="" eff_held="" eff_hnum eff_hlabels eff_num eff_final
+	local eff_hold_list="" eff_held="" eff_hnum eff_hlabels eff_num eff_final eff_hskip
 	MERGE_LEASE_SKIPS_EFFECTIVE="${eff_skips}"
 	[ -n "${eff_skips}" ] || return 0
 	[[ "${eff_repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || return 0
@@ -7746,19 +7747,21 @@ _merge_lease_skips_effective()
 		| "\(.number):\($hs)" ] | .[]' <<< "${eff_pulls}" 2>/dev/null)" || eff_rows=""
 	[ -n "${eff_rows}" ] || return 0
 	# Issue #11342 (a): the open, wait-labelled, non-candidate PRs that carry
-	# a hold label, from the listing already passed in (no call).
+	# a hold label, or a `[skip ai]` title (case-insensitive, as
+	# _merge_lease_pr_eligible's skip_ai refusal), from the listing already
+	# passed in (no call).
 	eff_hold_list="$(_merge_lease_hold_labels)"
-	if [ -n "${eff_hold_list}" ]; then
-		while IFS=$'\t' read -r eff_hnum eff_hlabels; do
-			[[ "${eff_hnum}" =~ ^[1-9][0-9]*$ ]] || continue
-			if _merge_lease_hold_label_match "$(printf '%s' "${eff_hlabels}" | tr ',' '\n')" "${eff_hold_list}" >/dev/null; then
-				eff_held+="${eff_hnum}"$'\n'
-			fi
-		done < <(jq -r --arg l "${eff_label}" --arg c "${eff_cand}" '[ .[]? | if type == "array" then .[] else . end | select(type == "object")
-			| [ (.labels // [])[] | if type == "object" then .name else . end | tostring | gsub("[\t\n\r,]"; "") ] as $ls
-			| select(((.number // "") | tostring) != $c and ($ls | index($l) != null))
-			| "\(.number)\t\($ls | join(","))" ] | .[]' <<< "${eff_pulls}" 2>/dev/null)
-	fi
+	while IFS=$'\t' read -r eff_hnum eff_hskip eff_hlabels; do
+		[[ "${eff_hnum}" =~ ^[1-9][0-9]*$ ]] || continue
+		if [ "${eff_hskip}" = "1" ] || { [ -n "${eff_hold_list}" ] \
+			&& _merge_lease_hold_label_match "$(printf '%s' "${eff_hlabels}" | tr ',' '\n')" "${eff_hold_list}" >/dev/null; }; then
+			eff_held+="${eff_hnum}"$'\n'
+		fi
+	done < <(jq -r --arg l "${eff_label}" --arg c "${eff_cand}" '[ .[]? | if type == "array" then .[] else . end | select(type == "object")
+		| [ (.labels // [])[] | if type == "object" then .name else . end | tostring | gsub("[\t\n\r,]"; "") ] as $ls
+		| select(((.number // "") | tostring) != $c and ($ls | index($l) != null))
+		| (if ((.title // "") | tostring | ascii_downcase | contains("[skip ai]")) then "1" else "0" end) as $sk
+		| "\(.number)\t\($sk)\t\($ls | join(","))" ] | .[]' <<< "${eff_pulls}" 2>/dev/null)
 	while IFS= read -r eff_entry; do
 		_merge_lease_skip_is_soft "${eff_entry}" || continue
 		eff_pair="${eff_entry%%:*}:$(printf '%s' "${eff_entry#*:}" | cut -d: -f1)"

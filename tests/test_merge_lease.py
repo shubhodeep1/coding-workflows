@@ -4560,6 +4560,17 @@ class LeaseUpdateQueueHoldSkip(unittest.TestCase):
 		self.assertEqual([(r["event"], r["holder"]) for r in rows], [("wait", "-")], out)
 		self.assertNotIn(f"commits/{_sha(5)}/statuses", " ".join(h.calls), "a hold label costs no statuses read")
 
+	def test_skip_ai_titled_waiter_keeps_its_soft_entry(self) -> None:
+		# The tick refuses a `[skip ai]` title (skip_ai), so G5 keeps its soft
+		# entry from the listing title alone, with no statuses read.
+		st = self._state(hold=None)
+		st["pulls"][0]["title"] = "Fix it [SKIP AI]"
+		h = _Harness(st)
+		rc, out = _gate(h, 7, "update")
+		self.assertEqual(rc, 1, out)
+		self.assertIn("reason=queued_behind blocker=6", out)
+		self.assertNotIn(f"commits/{_sha(5)}/statuses", " ".join(h.calls))
+
 	def test_hold_label_alone_skips_the_first_waiter(self) -> None:
 		h = _Harness(self._state(soft=False))
 		rc, out = _gate(h, 7, "update")
