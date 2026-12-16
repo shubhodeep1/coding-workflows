@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tools/runner_scaler/bootstrap/rebake.sh:170-182 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The `while read` loop's skip line `{ [ \"${id}\" = \"${snapshot}\" ] || [ \"${id}\" = \"${current_image}\" ]; } && continue` returns 1 when the final iteration is a protected snapshot, so `done || log \"outcome=prune_failed reason=snapshot_list_failed\"` fires although the snapshot list succeeded.\n  WHY: A healthy run can log a false `snapshot_list_failed` line, and the run still exits 0, so only telemetry is affected. The severity is NIT in the source. anthropic_claude-opus-5_5 checked this claim and rejected it: the `if ... fi` block that follows returns 0, and `continue` returns 0.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\nNotes:\n- The pass-1 finding at tools/runner_scaler/bootstrap/rebake.sh:172-182 was checked and rejected. The loop exit status comes from the last body command, which is either `continue` (0) or the `if ... fi` block (0). The new `current_image` skip on line 175 is correct.\n- HARDENING_SUGGESTIONS: tools/runner_scaler/bootstrap/rebake.sh line 171 `sort -k3 -r` should be `sort -b -k3,3r`.\n- HARDENING_SUGGESTIONS: tools/runner_scaler/bootstrap/rebake.sh after line 112. Validate the RUNNER_SCALER_IMAGE spec key before the bake starts, because `set-image` (line 166) runs only after a full bake and verify.\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\nNotes:\n- HARDENING_SUGGESTIONS: tools/runner_scaler/bootstrap/rebake.sh lines 105-110, 166. Validate the RUNNER_SCALER_IMAGE spec entry before baking, because a missing entry fails the run after the costly bake and leaves the snapshot behind.\n- HARDENING_RISK_SCORE: 2\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tools/runner_scaler/bootstrap/rebake.sh:170-182 | severity=low | confidence=4\n  PROBLEM: The `while read` loop's skip line `{ [ \"${id}\" = \"${snapshot}\" ] || [ \"${id}\" = \"${current_image}\" ]; } && continue` returns 1 when the final iteration is a protected snapshot, so `done || log \"outcome=prune_failed reason=snapshot_list_failed\"` fires although the snapshot list succeeded.\n  WHY: A healthy run can log a false `REBAKE outcome=prune_failed reason=snapshot_list_failed` line, and the run still exits 0, so only telemetry is affected. The severity is NIT in the source.\nNotes:\n- HARDENING_SUGGESTIONS: tools/runner_scaler/bootstrap/rebake.sh line 171. Append `|| true` to the skip line, or rewrite it as an `if` block so the body ends with status 0.\n- HARDENING_SUGGESTIONS: tools/runner_scaler/bootstrap/rebake.sh line 171. Change `sort -k3 -r` to `sort -b -k3,3r`.\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "1bebd6598f0831cdc447174d5fae5393cc89b3fa80ce7133e9af69c2e4f3a0f4",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11379,
+    "run_id": "49794025772",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49794025772",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261216125817_1828cc1a14",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11379,
+    "run_id": "49794025772"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-16T12:58:17Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
