@@ -115,7 +115,7 @@ def test_self_check_runs_before_the_runner_and_powers_off_on_failure() -> None:
 
 
 def test_runner_runs_unprivileged_and_the_droplet_holds_no_scaler_credential() -> None:
-	assert 'sudo -u "${RUNNER_USER}" -H bash -c' in TEXT
+	assert 'runuser -u "${RUNNER_USER}" -- bash -c' in TEXT
 	assert 'RUNNER_USER="runner"' in TEXT
 	for secret in ("RUNNER_SCALER_DO_TOKEN", "RUNNER_SCALER_GH_APP_PRIVATE_KEY", "RUNNER_SCALER_WEBHOOK_SECRET", "DIGITALOCEAN_ACCESS_TOKEN", "GH_TOKEN", "GH_PAT"):
 		assert secret not in TEXT
@@ -212,4 +212,11 @@ def test_self_check_waits_for_docker_before_failing() -> None:
 	assert "docker_info_failed" in wait
 	self_check = TEXT[TEXT.index("self_check()"):TEXT.index("main()")]
 	assert "wait_for_docker || fail_boot docker_unreachable" in self_check
+
+
+def test_boot_script_drops_privileges_with_runuser_not_sudo() -> None:
+	# Root's password is expired on droplets created without an SSH key, so
+	# sudo's PAM account check fails there; runuser does not run it.
+	assert "sudo -u" not in TEXT
+	assert TEXT.count('runuser -u "${RUNNER_USER}" --') == 3
 
