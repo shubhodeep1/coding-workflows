@@ -148,16 +148,34 @@ create_runner_user()
 	chmod 0440 "/etc/sudoers.d/90-${RUNNER_USER}" || return 1
 }
 
+wait_for_docker()
+{
+	# The runner user reaches the daemon (group membership) without pulling an
+	# image, so a Docker Hub rate limit cannot fail every boot at once.
+	local attempt
+	for attempt in $(seq 1 12); do
+		systemctl is-active --quiet docker || systemctl start docker > /dev/null 2>&1 || true
+		if sudo -u "${RUNNER_USER}" docker info > /dev/null 2> /tmp/docker-info.err; then
+			[ "${attempt}" -eq 1 ] || console "outcome=docker_ready attempt=${attempt}"
+			return 0
+		fi
+		sleep 5
+	done
+	# Into the cloud-init log, which the boot report carries.
+	console "outcome=docker_info_failed error=$(tail -c 300 /tmp/docker-info.err 2> /dev/null | tr '\n' ' ')"
+	return 1
+}
+
 self_check()
 {
 	local cmd free_gb
 	for cmd in "${SELF_CHECK_COMMANDS[@]}"; do
 		command -v "${cmd}" > /dev/null 2>&1 || fail_boot "missing_command_${cmd}"
 	done
-	systemctl is-active --quiet docker || fail_boot docker_inactive
-	# The runner user reaches the daemon (group membership) without pulling an
-	# image, so a Docker Hub rate limit cannot fail every boot at once.
-	sudo -u "${RUNNER_USER}" docker info > /dev/null 2>&1 || fail_boot docker_unreachable
+	# The apt runs before this (installdependencies.sh) can make needrestart
+	# restart the Docker daemon, so wait for it instead of failing the boot on
+	# the first try (2026-12-16 canary: every droplet failed docker_unreachable).
+	wait_for_docker || fail_boot docker_unreachable
 	sudo -u "${RUNNER_USER}" python3 -m venv /tmp/runner-boot-venv || fail_boot python_venv_failed
 	rm -rf /tmp/runner-boot-venv
 	gh --version > /dev/null || fail_boot gh_failed
