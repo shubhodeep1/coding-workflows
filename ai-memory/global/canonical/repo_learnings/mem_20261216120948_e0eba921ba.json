@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.7,
+  "details": "The closed-bypass, cancelled-verdict and integration-cap changes each spanned the scan, judge, actions and ledger scripts, the poll script and their tests. When planning a change to unblock behavior, identify every stage where a verdict or state is produced or consumed, so the rule applies end to end.",
+  "fingerprint": "3fcc7e35bd422ccb4f1203af5cba746129c6cce3babdf25069a059039d525a9a",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "49789729118",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49789729118",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10975",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10978",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10984",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10988",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11338",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10983",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10985",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10989",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10994",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11365"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261216120948_e0eba921ba",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "active",
+  "summary": "The orchestrator unblock pipeline is a coordinated set of files: `unblock_scan.py`, `unblock_judge.sh`, `unblock_actions.py`, `unblock_ledger.py`, the `mode-judge-unblock` prompt, and `orchestrate_poll_process.sh`. A change to a verdict or bypass rule usually touches several of them together.",
+  "timestamps": {
+    "created_at": "2026-12-16T12:09:48Z",
+    "promoted_at": "2026-12-16T12:10:30Z",
+    "superseded_at": null
+  }
+}
