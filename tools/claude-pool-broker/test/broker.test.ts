@@ -93,11 +93,13 @@ interface Stub
 	/** Keyed by "<branch>...<sha>"; a missing entry answers 404. */
 	compare: Record<string, CompareAnswer>;
 	/** git/tags answers keyed by SHA; a missing entry answers 404 (the SHA is a commit). */
-	tags: Record<string, CompareAnswer>;
+	tags: Record<string, TagAnswer>;
 	headers: Record<string, Record<string, string>>;
 }
 
 type CompareAnswer = { status: number; body?: unknown; raw?: string; headers?: Record<string, string> } | "throw";
+/** "timeout" rejects the git/tags fetch the way AbortSignal.timeout does (issue #11322). */
+type TagAnswer = CompareAnswer | "timeout";
 
 function stub(): Stub
 {
@@ -107,7 +109,7 @@ function stub(): Stub
 	const registry = { ok: true, body: ["shubhodeep1/digital_pa", "shubhodeep1/btc_sweeper"] as unknown };
 	const jwks = { ok: true };
 	const compare: Record<string, CompareAnswer> = {};
-	const tags: Record<string, CompareAnswer> = {};
+	const tags: Record<string, TagAnswer> = {};
 	const headers: Record<string, Record<string, string>> = {};
 	const deps: Deps = {
 		now: () => now,
@@ -139,6 +141,9 @@ function stub(): Stub
 				const answer = tags[input.slice(`${GITHUB_API}/git/tags/`.length)] ?? { status: 404, body: { message: "Not Found" } };
 				if (answer === "throw") {
 					throw new Error("network down");
+				}
+				if (answer === "timeout") {
+					throw new DOMException("The operation timed out.", "TimeoutError");
 				}
 				if (answer.raw !== undefined) {
 					return new Response(answer.raw, { status: answer.status, headers: answer.headers });
@@ -834,8 +839,9 @@ describe("stable tag", () => {
 		expect(s.logs).toContain(`CLAUDE_POOL broker workflow_sha_peel sha=${SHA.slice(0, 12)} result=commit http=404`);
 	});
 
-	const peelFailures: [string, CompareAnswer, string][] = [
+	const peelFailures: [string, TagAnswer, string][] = [
 		["a network error", "throw", "000"],
+		["a timeout", "timeout", "000"],
 		["a 503", { status: 503, body: {} }, "503"],
 		["a 403 rate limit", { status: 403, body: { message: "API rate limit exceeded" } }, "403"],
 		["a 429", { status: 429, body: {} }, "429"],
