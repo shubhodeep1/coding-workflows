@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tools/runner_scaler/env_gap_check.py:179-181,260-273 | severity=high | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: A per-repository listing error, now including KeyError at line 179, is only recorded in `errors`. main() sets `failed` only when there are errors and no jobs were scanned in any repository, so the run reports `outcome=clean` and exits 0 whenever another repository scanned a job.\n  WHY: A repository that fails every hour drops out of coverage with no Telegram alert, and the tool exists to catch silent coverage loss. Severity is MAJOR in all three reviews, shown here as high. Confidence ranges from 3 to 4, and the highest is used.\n- tools/runner_scaler/env_gap_check.py:185-192,199 | severity=low | confidence=3\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: `http.client.HTTPException` (for example IncompleteRead on a truncated log download) is not caught by the except tuples in the per-job log handler (line 190) or the baseline handler (line 199).\n  WHY: One truncated log makes main() exit with a traceback and discards the gaps already collected for other repositories. The source rates this NIT in opus-5_5 and lists it as a hardening suggestion in glm-5_3-flash.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tools/runner_scaler/env_gap_check.py:179, 260, 271-273 | severity=MAJOR | confidence=3\n  PROBLEM: The `except` at line 179 now includes KeyError, so a malformed run or job object is recorded in `errors` instead of raising. main() fails the run only when no job was scanned in any repository, so the run logs `outcome=clean`, exits 0 and sends no alert if another repository scanned a job.\n  WHY: A repository whose listing fails every hour drops out of coverage and the workflow stays green. Suggested fix: count a repository-level `: list failed:` error as failed (rc 1), or add a separate partial exit code.\n- tools/runner_scaler/env_gap_check.py:Client.job_log(), check() lines 185-192 and 199 | severity=NIT | confidence=3\n  PROBLEM: `http.client.IncompleteRead` (an HTTPException subclass) is not caught by the `HTTPError`, `(URLError, OSError)` or `(URLError, OSError, ValueError, KeyError)` handlers.\n  WHY: One truncated log makes main() exit 1 with a traceback, and gaps already found in other repositories are not written to the Telegram body.\n- Hardening: tools/runner_scaler/bootstrap/rebake.sh create_droplet() lines 86-90, cleanup() lines 54-61. A droplet is recorded in CREATED_DROPLETS only after `doctl ... --wait` returns an id, so a failure during the wait leaks a billed droplet. Fix: a best-effort `doctl compute droplet delete --tag-name runner-bake --force` in cleanup().\n- Hardening: tools/runner_scaler/env_gap_check.py check() lines 190 and 199. Add `http.client.HTTPException` to both except tuples.\n- Hardening: tools/runner_scaler/env_gap_check.py main() lines 260-267. Print `::warning::ENV_GAP_CHECK partial errors=<n>` when `errors` is non-empty and `failed` is false.\n- HARDENING_RISK_SCORE: 2\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tools/runner_scaler/env_gap_check.py:179-181, 260-273 | severity=MAJOR | confidence=4\n  PROBLEM: A listing error for one repository is silently treated as a clean scan when another repository has at least one job scanned.\n  WHY: `failed` is true only when there are errors and `jobs_scanned` is zero, so the scanner reports `outcome=clean` and returns 0 with incomplete coverage. The Telegram step alerts only for exit code 2 or a workflow failure.\n- HARDENING_SUGGESTIONS: NONE\n- HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tools/runner_scaler/env_gap_check.py:179-181, 260-273 (with .github/workflows/runner-env-gap-check.yml scan step and Telegram step condition) | severity=MAJOR | confidence=4\n  PROBLEM: The new KeyError handler makes a malformed listing for one repository a soft per-repository error. The run is still reported clean whenever another repository scans a job, and the workflow step exits 0.\n  WHY: Before the change the KeyError crashed main() and the workflow alerted. Now a repository can be permanently excluded from the hourly scan while the run reports `outcome=clean` with no alert.\n- Hardening: tools/runner_scaler/bootstrap/rebake.sh cleanup() lines 55-61, create_droplet() lines 81-91. cleanup() deletes only ids in CREATED_DROPLETS, so a droplet is leaked if `droplet create --wait` fails after creating it, or if the job is cancelled or times out during `sleep 15` in wait_powered_off. Fix: a best-effort tag sweep at the end of cleanup(). This is pre-existing.\n- Hardening: tools/runner_scaler/env_gap_check.py lines 185-192 and 199. `http.client.HTTPException` is not caught, so one truncated log read aborts the whole scan and discards collected gaps. Fix: import http.client and add it to the except tuples at lines 190 and 199, and optionally line 179.\n- HARDENING_RISK_SCORE: 2\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "da4299ec08d51e0dd8bbfd71b89947b3fe46e5677ca631a1fcff8bc22ac9346c",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11393,
+    "run_id": "49832072794",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49832072794",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261216160304_da11a0841e",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11393,
+    "run_id": "49832072794"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-16T16:03:04Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
