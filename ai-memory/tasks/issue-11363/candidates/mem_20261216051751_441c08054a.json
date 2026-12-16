@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\n\nRATIONALE:\nQ1: The defect is real and lives in the script, so it has to be fixed there, and neither B nor C does that. C is wrong on the evidence: lines 331\u2013335 and 344\u2013348 treat helper exit code 75 as fatal, while the helper comment at lines 60\u201361 says the caller should wait. B leaves the release gate broken and adds expected-failure tests that the heal test-only weakening check would likely refuse. This issue cannot fix the script itself because its scope marker is written once by the intake and cannot be changed. `render_heal_scope_marker` (`scripts/workflow_failure_heal.py:5094-5131`) does not include scripts that a step runs (audit AUD-005), and `run_heal_plan_scope_gate` (`scripts/files_touched_scope_guard.py:2236-2239`) holds any plan that lists such a path as `heal_scope_plan_out_of_scope`. The planner therefore must not close this issue, file a new one, or post comments itself; existing automation does the hand-off. The planner writes the full fix exactly as the issue's \"Suggested fix\" describes it, covering both `scripts/stable_e2e_step_verify_bait_removed.sh` and `tests/test_test_and_mark_stable_gh_rate_limit_routing.py`. The three stub cases go in that test file and repeat for the `actions/workflows/.../runs` read. The plan does not raise the retry count or the timeout, and it fails closed when the deadline passes. The plan gate's hold then sends the issue to the maintainer/unblock fix-up route (plan.yml lines 4231-4234). The unblock judge's fix-up, filed as a regular issue that covers the files under `## Affected files`, closes this heal issue as completed once it merges into the default branch (`UNBLOCK_FIXUP_DELIVERED_CLOSE_ENABLED`, `scripts/unblock_judge.sh:140-145`).",
+  "fingerprint": "ea858c21597aaae27ba2ec9458dbd799fdb2cdb6cea6ae73f606e94f138ef8a1",
+  "lineage": {
+    "issue_number": 11363,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "49724416237",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49724416237",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11363"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261216051751_441c08054a",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11363,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "49724416237"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #11363",
+  "timestamps": {
+    "created_at": "2026-12-16T05:17:51Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
