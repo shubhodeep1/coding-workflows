@@ -9527,6 +9527,16 @@ security_pass_handle_failed_fix_issue() {
   fi
   fix_cycle_label="$(jq -r '((.security_pass_cycle // 0) + 1 | tostring) + "/" + $max' --arg max "${MAX_SECURITY_PASS_CYCLES}" "${STATE_FILE}" 2>/dev/null || echo "?/${MAX_SECURITY_PASS_CYCLES}")"
 
+  # Issue #11315: only Post-Codex comments by the pipeline login may name
+  # blockers (same rule as the wave re-issue loop). Fail closed: when the
+  # login is unknown, keep the fixing state and retry on a later tick.
+  filter_trusted_post_codex_comments "${issue_number}" "${comments_json}"
+  if [ "${POST_CODEX_AUTHOR_FILTER_STATUS}" != "ok" ]; then
+    echo "::warning::Security-pass fix issue #${issue_number} is implementation-failed but the pipeline login is unavailable for the post-codex comment author check; retaining fixing state for retry."
+    return 0
+  fi
+  comments_json="${POST_CODEX_TRUSTED_COMMENTS_JSON}"
+
   if printf '%s' "${comments_json}" | jq -e 'any(.[]; (.body // "") | test("^## Post-Codex validation"))' >/dev/null 2>&1; then
     has_post_codex_context="true"
   fi
@@ -9534,7 +9544,10 @@ security_pass_handle_failed_fix_issue() {
   blockers_json='[]'
   if [ -n "${fix_comment_json}" ]; then
     fix_comment_body="$(printf '%s' "${fix_comment_json}" | jq -r '.body // ""')"
-    blockers_json="$(extract_fix_issues_from_comment "${fix_comment_body}" | jq -R 'select(length > 0) | tonumber' | jq -s 'unique')"
+    blockers_json="$(post_codex_comment_blockers "${fix_comment_body}" "${issue_number}")" || blockers_json='[]'
+    if ! printf '%s' "${blockers_json}" | jq -e 'type == "array"' >/dev/null 2>&1; then
+      blockers_json='[]'
+    fi
   fi
   blocker_count="$(printf '%s' "${blockers_json}" | jq 'length' 2>/dev/null || echo 0)"
   [[ "${blocker_count}" =~ ^[0-9]+$ ]] || blocker_count=0
@@ -21743,6 +21756,137 @@ sync_implementation_fixup_blockers() {
 
   SYNC_IMPLEMENT_FIXUP_BLOCKERS_CHANGED="true"
 
+  return 0
+}
+
+# Issue #11315: the Post-Codex comments on a sub-issue decide which blocker
+# issues park its implementation-failed re-issue, so only the pipeline's own
+# login may drive them. scripts/implement_diagnose_post_codex_failure.sh
+# posts them through the pipeline login (signed job-token comments are
+# rewritten to that login by the gh shim). Same pattern as #11278.
+# Call without a subshell so the unblock_trusted_login per-tick cache holds.
+# Sets POST_CODEX_TRUSTED_COMMENTS_JSON (comments by the pipeline login) and
+# POST_CODEX_AUTHOR_FILTER_STATUS (ok | identity_unavailable). Fails closed:
+# when the login is unknown or the filter fails, the trusted list is empty
+# and the status is identity_unavailable; never the unfiltered list.
+# Logs carry counts only, never comment bodies or logins.
+filter_trusted_post_codex_comments() {
+  local source_issue_num="$1"
+  local comments_json="$2"
+  local post_codex_trusted_json
+  local post_codex_ignored_count
+
+  POST_CODEX_TRUSTED_COMMENTS_JSON='[]'
+  POST_CODEX_AUTHOR_FILTER_STATUS="identity_unavailable"
+
+  unblock_trusted_login >/dev/null
+  if [ -z "${UNBLOCK_TRUSTED_LOGIN}" ]; then
+    echo "::warning::POST_CODEX_COMMENT_AUTHOR_FILTER issue=${source_issue_num} outcome=identity_unavailable" >&2
+    return 0
+  fi
+
+  if ! post_codex_trusted_json="$(printf '%s' "${comments_json}" | jq -c --arg login "${UNBLOCK_TRUSTED_LOGIN}" '[.[]? | select((.user.login // "") == $login)]' 2>/dev/null)" \
+    || ! printf '%s' "${post_codex_trusted_json}" | jq -e 'type == "array"' >/dev/null 2>&1; then
+    echo "::warning::POST_CODEX_COMMENT_AUTHOR_FILTER issue=${source_issue_num} outcome=identity_unavailable reason=filter_failed" >&2
+    return 0
+  fi
+
+  post_codex_ignored_count="$(printf '%s' "${comments_json}" | jq -r --arg login "${UNBLOCK_TRUSTED_LOGIN}" '[.[]? | select((.user.login // "") != $login and ((.body // "") | test("^## Post-Codex validation")))] | length' 2>/dev/null)" || post_codex_ignored_count=0
+  if ! [[ "${post_codex_ignored_count}" =~ ^[0-9]+$ ]]; then
+    post_codex_ignored_count=0
+  fi
+  if [ "${post_codex_ignored_count}" -gt 0 ]; then
+    echo "::warning::POST_CODEX_COMMENT_AUTHOR_FILTER issue=${source_issue_num} outcome=filtered ignored=${post_codex_ignored_count}" >&2
+  fi
+
+  POST_CODEX_TRUSTED_COMMENTS_JSON="${post_codex_trusted_json}"
+  POST_CODEX_AUTHOR_FILTER_STATUS="ok"
+  return 0
+}
+
+# Issue #11315: blocker issue numbers one trusted Post-Codex comment may
+# contribute. Pure (no API calls), prints a sorted JSON array of integers.
+#   1. "- #N" lines, positive integers, first appearance wins (comment order).
+#   2. When the comment carries an IMPLEMENT_FIXUP_BLOCKERS_V1 block, keep only
+#      numbers that block lists, normalised as sync_implementation_fixup_blockers
+#      does; a block that is empty, malformed or names another source issue
+#      yields [].
+#      Comments without a block (written before the block existed) keep step 1.
+#   3. Keep at most MAX_POST_CODEX_COMMENT_BLOCKERS numbers, in comment order.
+post_codex_comment_blockers() {
+  local comment_body="$1"
+  local source_issue_num="$2"
+  local post_codex_listed_json
+  local post_codex_block_payload
+  local post_codex_block_marker
+  local post_codex_block_json
+  local post_codex_block_source
+  local post_codex_block_fixups
+  local post_codex_accepted_json
+  local post_codex_listed_count
+  local post_codex_accepted_count
+  local post_codex_cap="${MAX_POST_CODEX_COMMENT_BLOCKERS:-10}"
+
+  [[ "${post_codex_cap}" =~ ^[1-9][0-9]*$ ]] || post_codex_cap=10
+
+  post_codex_listed_json="$(extract_fix_issues_from_comment "${comment_body}" \
+    | jq -R 'select(test("^[0-9]{1,9}$")) | tonumber | select(. > 0)' 2>/dev/null \
+    | jq -cs 'reduce .[] as $n ([]; if any(.[]; . == $n) then . else . + [$n] end)' 2>/dev/null)" || post_codex_listed_json='[]'
+  if ! printf '%s' "${post_codex_listed_json}" | jq -e 'type == "array"' >/dev/null 2>&1; then
+    post_codex_listed_json='[]'
+  fi
+  post_codex_listed_count="$(printf '%s' "${post_codex_listed_json}" | jq 'length' 2>/dev/null || echo 0)"
+  [[ "${post_codex_listed_count}" =~ ^[0-9]+$ ]] || post_codex_listed_count=0
+
+  post_codex_block_payload="$(extract_implement_fixup_blockers_from_comment "${comment_body}" || true)"
+  # An opening marker line with an empty payload is a block that lists
+  # nothing, not a comment without a block: it authorises no blockers.
+  post_codex_block_marker="$(printf '%s' "${comment_body}" | sed 's/\\n/\n/g' | sed -n '/^<!-- IMPLEMENT_FIXUP_BLOCKERS_V1$/p' || true)"
+  if [ -z "${post_codex_block_payload}" ] && [ -n "${post_codex_block_marker}" ]; then
+    echo "::warning::POST_CODEX_COMMENT_AUTHOR_FILTER issue=${source_issue_num} outcome=block_invalid" >&2
+    printf '[]'
+    return 0
+  fi
+  if [ -n "${post_codex_block_payload}" ]; then
+    post_codex_block_json="$(printf '%s' "${post_codex_block_payload}" | jq -cs 'if length == 1 and (.[0] | type) == "object" then .[0] else empty end' 2>/dev/null || true)"
+    post_codex_block_source=""
+    if [ -n "${post_codex_block_json}" ]; then
+      post_codex_block_source="$(printf '%s' "${post_codex_block_json}" | jq -r '.blocks_source_issue // empty' 2>/dev/null || true)"
+    fi
+    if [ -z "${post_codex_block_json}" ] \
+      || ! [[ "${post_codex_block_source}" =~ ^[0-9]+$ ]] \
+      || [ "${post_codex_block_source}" != "${source_issue_num}" ]; then
+      echo "::warning::POST_CODEX_COMMENT_AUTHOR_FILTER issue=${source_issue_num} outcome=block_invalid" >&2
+      printf '[]'
+      return 0
+    fi
+    post_codex_block_fixups="$(printf '%s' "${post_codex_block_json}" | jq -c '
+      if (.fixup_issue_numbers | type) == "array" then
+        .fixup_issue_numbers
+        | map(select(type == "number"))
+        | map(if floor == . then . else empty end)
+        | unique
+      else
+        []
+      end
+    ' 2>/dev/null || echo '[]')"
+    post_codex_accepted_json="$(printf '%s' "${post_codex_listed_json}" | jq -c --argjson fixups "${post_codex_block_fixups}" '[.[] | select(. as $n | $fixups | any(.[]; . == $n))]' 2>/dev/null || echo '[]')"
+    post_codex_accepted_count="$(printf '%s' "${post_codex_accepted_json}" | jq 'length' 2>/dev/null || echo 0)"
+    if ! [[ "${post_codex_accepted_count}" =~ ^[0-9]+$ ]]; then
+      post_codex_accepted_json='[]'
+      post_codex_accepted_count=0
+    fi
+    if [ "${post_codex_accepted_count}" -lt "${post_codex_listed_count}" ]; then
+      echo "::warning::POST_CODEX_COMMENT_AUTHOR_FILTER issue=${source_issue_num} outcome=unlisted dropped=$((post_codex_listed_count - post_codex_accepted_count))" >&2
+    fi
+    post_codex_listed_json="${post_codex_accepted_json}"
+    post_codex_listed_count="${post_codex_accepted_count}"
+  fi
+
+  if [ "${post_codex_listed_count}" -gt "${post_codex_cap}" ]; then
+    echo "::warning::POST_CODEX_COMMENT_AUTHOR_FILTER issue=${source_issue_num} outcome=capped kept=${post_codex_cap} dropped=$((post_codex_listed_count - post_codex_cap))" >&2
+  fi
+  printf '%s' "${post_codex_listed_json}" | jq -c --argjson cap "${post_codex_cap}" '.[:$cap] | unique' 2>/dev/null || printf '[]'
   return 0
 }
 
@@ -37985,6 +38129,12 @@ if ! [[ "${MAX_IMPL_FAILED_DEFER_CYCLES}" =~ ^[1-9][0-9]*$ ]]; then
   MAX_IMPL_FAILED_DEFER_CYCLES=5
 fi
 
+# Issue #11315: most blocker numbers one Post-Codex comment may add to a
+# sub-issue's depends_on/reissue_depends_on. Matches the producer cap
+# MAX_FIXUP_ISSUES=10 in scripts/implement_diagnose_post_codex_failure.sh.
+# A fixed constant, not an env var.
+MAX_POST_CODEX_COMMENT_BLOCKERS=10
+
 # ---------------------------------------------------------------
 # Helper: extract (RECOMMENDED) answers from clarification comments
 # ---------------------------------------------------------------
@@ -45228,9 +45378,19 @@ ${RB_FIX_DESC}
     ' 2>/dev/null || echo '[]')"
 
     IF_COMMENTS_JSON='[]'
+    # Issue #11315: only Post-Codex comments by the pipeline login may name
+    # blockers or write fix-up metadata; fail closed when it is unknown.
+    IF_TRUSTED_COMMENTS_JSON='[]'
     if IF_COMMENTS_JSON="$(gh_retry gh api --paginate "repos/${GITHUB_REPOSITORY}/issues/${if_issue}/comments?sort=created&direction=desc&per_page=100" 2>/dev/null | jq -s 'add // []' 2>/dev/null)" \
       && echo "${IF_COMMENTS_JSON}" | jq -e 'type == "array"' >/dev/null 2>&1; then
-      :
+      filter_trusted_post_codex_comments "${if_issue}" "${IF_COMMENTS_JSON}"
+      IF_TRUSTED_COMMENTS_JSON="${POST_CODEX_TRUSTED_COMMENTS_JSON}"
+      if [ "${POST_CODEX_AUTHOR_FILTER_STATUS}" != "ok" ]; then
+        IF_TRUSTED_COMMENTS_JSON='[]'
+        IF_MODE="post-codex-validation"
+        IF_DEFER_REISSUE="true"
+        IF_DEFER_REASON="pipeline login unavailable for post-codex comment author check"
+      fi
     else
       IF_COMMENTS_JSON='[]'
       IF_MODE="post-codex-validation"
@@ -45238,8 +45398,8 @@ ${RB_FIX_DESC}
       IF_DEFER_REASON="unable to fetch issue comments for post-codex blocker detection"
     fi
 
-    IF_POST_CODEX_ANY_COMMENT_JSON="$(echo "${IF_COMMENTS_JSON}" | jq -c '[.[] | select((.body // "") | test("^## Post-Codex validation"))] | max_by([(.created_at // ""), ((.id // 0) | tonumber? // 0)]) // empty' 2>/dev/null || true)"
-    IF_POST_CODEX_FIX_COMMENT_JSON="$(echo "${IF_COMMENTS_JSON}" | jq -c '[.[] | select((.body // "") | startswith("## Post-Codex validation diagnosed follow-up fixes"))] | max_by([(.created_at // ""), ((.id // 0) | tonumber? // 0)]) // empty' 2>/dev/null || true)"
+    IF_POST_CODEX_ANY_COMMENT_JSON="$(echo "${IF_TRUSTED_COMMENTS_JSON}" | jq -c '[.[] | select((.body // "") | test("^## Post-Codex validation"))] | max_by([(.created_at // ""), ((.id // 0) | tonumber? // 0)]) // empty' 2>/dev/null || true)"
+    IF_POST_CODEX_FIX_COMMENT_JSON="$(echo "${IF_TRUSTED_COMMENTS_JSON}" | jq -c '[.[] | select((.body // "") | startswith("## Post-Codex validation diagnosed follow-up fixes"))] | max_by([(.created_at // ""), ((.id // 0) | tonumber? // 0)]) // empty' 2>/dev/null || true)"
 
     IF_PARSED_BLOCKERS_JSON='[]'
     IF_PARSED_BLOCKER_COUNT=0
@@ -45251,7 +45411,10 @@ ${RB_FIX_DESC}
 
     if [ -n "${IF_POST_CODEX_FIX_COMMENT_JSON}" ]; then
       IF_FIX_COMMENT_BODY="$(echo "${IF_POST_CODEX_FIX_COMMENT_JSON}" | jq -r '.body // ""')"
-      IF_PARSED_BLOCKERS_JSON="$(extract_fix_issues_from_comment "${IF_FIX_COMMENT_BODY}" | jq -R 'select(length > 0) | tonumber' | jq -s 'unique')"
+      IF_PARSED_BLOCKERS_JSON="$(post_codex_comment_blockers "${IF_FIX_COMMENT_BODY}" "${if_issue}")" || IF_PARSED_BLOCKERS_JSON='[]'
+      if ! echo "${IF_PARSED_BLOCKERS_JSON}" | jq -e 'type == "array"' >/dev/null 2>&1; then
+        IF_PARSED_BLOCKERS_JSON='[]'
+      fi
       IF_PARSED_BLOCKER_COUNT="$(echo "${IF_PARSED_BLOCKERS_JSON}" | jq 'length' 2>/dev/null || echo "0")"
     fi
 
@@ -45489,7 +45652,7 @@ ${RB_FIX_DESC}
       continue
     fi
 
-    sync_implementation_fixup_blockers "${if_issue}" "${IF_LOCAL_ID}" "${WAVE_IDX}" "${IF_COMMENTS_JSON}" || true
+    sync_implementation_fixup_blockers "${if_issue}" "${IF_LOCAL_ID}" "${WAVE_IDX}" "${IF_TRUSTED_COMMENTS_JSON}" || true
     if [ "${SYNC_IMPLEMENT_FIXUP_BLOCKERS_CHANGED:-false}" = "true" ]; then
       IMPL_FAILED_STATE_CHANGED=true
     fi
