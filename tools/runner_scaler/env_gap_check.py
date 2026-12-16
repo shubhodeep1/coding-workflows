@@ -174,12 +174,18 @@ def check(client: Client, repos: list[str], since: datetime, max_jobs: int) -> d
 	shared: list[dict] = []
 	errors: list[str] = []
 	scanned = 0
+	# Repositories that listed, and droplet jobs found: a scan in which some
+	# repository listed and nothing failed to read is partial, not failed.
+	repos_listed = 0
+	jobs_found = 0
 	for repo in repos:
 		try:
 			jobs = recent_droplet_jobs(client, repo, since, max_jobs)
 		except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as error:
 			errors.append(f"{repo}: list failed: {error}")
 			continue
+		repos_listed += 1
+		jobs_found += len(jobs)
 		for job in jobs:
 			try:
 				found = markers_in(client.job_log(repo, job["id"]))
@@ -217,6 +223,8 @@ def check(client: Client, repos: list[str], since: datetime, max_jobs: int) -> d
 	return {
 		"since": since.strftime("%Y-%m-%dT%H:%M:%SZ"),
 		"jobs_scanned": scanned,
+		"repos_listed": repos_listed,
+		"jobs_found": jobs_found,
 		"api_calls": client.calls,
 		"gaps": gaps,
 		"shared": shared,
@@ -258,7 +266,12 @@ def main(argv: list[str] | None = None) -> int:
 			json.dump(summary, handle, indent=2)
 	for gap in summary["gaps"]:
 		print(f"ENV_GAP_CHECK gap repo={gap['repo']} job={gap['job']!r} marker={gap['marker']} droplet_job={gap['droplet_job']} hosted_job={gap['hosted_job']}")
-	failed = bool(summary["errors"]) and not summary["jobs_scanned"]
+	# Failed only when nothing was checked: no repository listed, or droplet
+	# jobs were found and none of their logs could be read. One repository's
+	# list error while the others list clean with no droplet jobs is partial.
+	failed = bool(summary["errors"]) and not summary["jobs_scanned"] and (
+		not summary.get("repos_listed") or bool(summary.get("jobs_found"))
+	)
 	outcome = "gaps" if summary["gaps"] else ("error" if failed else "clean")
 	print(
 		f"ENV_GAP_CHECK outcome={outcome} gaps={len(summary['gaps'])} "
