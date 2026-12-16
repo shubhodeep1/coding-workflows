@@ -17,6 +17,16 @@
 # repair that leaves no change while every PR-caused failure is a lint unit is
 # reverted too (the editor's change is kept). Only after a kept repair the
 # gate runs once more; one repair unless PERSIST_REPAIR_LOOP_ENABLED=true.
+# Issue #10978: a repair of a failed result that puts every non-artifact path
+# the review editor changed back to HEAD (artifacts: the commit step's
+# "pipeline artifact" set) is undone too; the review edit is kept and the
+# first run's failure stays final. Logs
+# `PREPUSH_REPAIR_REVERTED_REVIEW_EDIT phase= paths= count= truncated=` and
+# `outcome=repair_reverted reason=repair_reverted_review_edit` (plus
+# `outcome=warning reason=review_edit_restore_empty` when nothing came back).
+# Before a repair turn on a failed first run the gate logs
+# `PREPUSH_TEST_GATE_INITIAL_FAIL_DETAIL phase= failures= tests= truncated= lines=`
+# and at most 40 "  | "-prefixed lines of the first failure's output.
 # The host writes the
 # summary from the final result.json (never from the container's summary.md)
 # and appends it to EDITOR_SUMMARY_FILE as "## Pre-push test gate" when that
@@ -141,6 +151,7 @@ review_prepush_test_gate_log()
 # Modes: status RESULT | synthetic RESULT REASON | failures RESULT |
 #   allow SELECTION RESULT | summary RESULT MODULE OUT MODE REPAIR INITIAL |
 #   donecheck ACCEPTANCE_RESULT (unmet done-check lines, at most 10) |
+#   initial_detail RESULT (issue #10978; failing-test IDs and tail excerpt) |
 #   lint_only RESULT (exit status only) |
 #   final_ci_log_tails CONTEXT HEAD OUT | final_ci_bare_names FAILING LIST WORKTREE |
 #   final_ci_named RESULT LIST (issue #10384; see the header)
@@ -310,6 +321,30 @@ def main(argv):
 			count += 1
 			if count >= 10:
 				break
+	elif mode == "initial_detail":
+		# First-run failure detail (issue #10978): one line
+		# "<failures> <ids> <truncated>", then at most 40 lines of the first
+		# failure tail (control characters dropped, neutralised, 300 chars).
+		failures = entries(load(argv[2]), "failures")
+		ids, truncated = [], 0
+		for entry in failures:
+			test = entry.get("test")
+			if not isinstance(test, str) or not test.strip():
+				continue
+			raw_names = entry.get("names") if isinstance(entry.get("names"), list) else []
+			for ident in [test + "::" + n for n in raw_names if isinstance(n, str)] or [test]:
+				if len(ids) >= 20:
+					truncated = 1
+					break
+				clean = re.sub(r"[^A-Za-z0-9._/+:-]", "_", ident)
+				if len(clean) > 200:
+					clean, truncated = clean[:200], 1
+				ids.append(clean)
+		print(len(failures), ",".join(ids) or "none", truncated)
+		tail = next((e["tail"] for e in failures if isinstance(e.get("tail"), str) and e["tail"].strip()), "")
+		lines = [re.sub(r"[\x00-\x1f\x7f-\x9f]", "", line)[:300] for line in tail.splitlines()[:40]]
+		if lines:
+			print(neutralise("\n".join(lines)))
 	elif mode == "final_ci_log_tails":
 		# Only the failed[i].log_tail blocks of a PR_CHECK_RUNS_CONTEXT file whose
 		# head_sha is HEAD; check-run titles and summaries are never read.
@@ -895,6 +930,74 @@ review_prepush_test_gate_repair_diag()
 	return 0
 }
 
+# Review-edit guard filter (issue #10978): reads one path per line and prints
+# only the paths that are not pipeline artifacts. Keep the pattern aligned
+# with the "pipeline artifact" arm of scripts/review_commit_changes.sh
+# (tests/test_review_prepush_test_gate.py checks it). That arm covers only
+# untracked files; as in that script's staging, a tracked path is source
+# when the commit step would commit it: a tracked agents.md,
+# unattended_system_instructions.md or ai_pipeline.md (kept by its artifact
+# cleanup) and a tracked path under .ai/ or .github/ai/ (staged by its
+# `git add -u`, except .ai/.workspace_source_manifest.txt). A tracked
+# pre_assembled_static.txt stays an artifact: the commit step restores it to
+# HEAD. The review-issue ledger (default .ai/review_issue_ledger/) and the
+# round runtime tree (.ai/review_runtime/) stay artifacts even when tracked:
+# the ledger is rewritten every pass, so counting it as code would keep the
+# guard from ever firing. A REVIEW_LEDGER_PATH override elsewhere is not
+# recognised (this helper reads no environment variable). No API call.
+review_prepush_test_gate_code_paths()
+{
+	local cp_path
+	while IFS= read -r cp_path; do
+		[ -n "${cp_path}" ] || continue
+		case "${cp_path}" in
+			.ai|.ai/*|.github/ai|.github/ai/*|.github/prompts|.github/prompts/*|.github/scripts|.github/scripts/*|ai-memory|ai-memory/*|.codex-workflow-src|.codex-workflow-src/*|.codex-workflow-src-main|.codex-workflow-src-main/*|node_modules|node_modules/*|*/node_modules|*/node_modules/*|pre_assembled_static.txt|unattended_system_instructions.md|ai_pipeline.md|agents.md)
+				case "${cp_path}" in
+					unattended_system_instructions.md|ai_pipeline.md|agents.md)
+						git ls-files --error-unmatch -- "${cp_path}" >/dev/null 2>&1 || continue
+						;;
+					.ai/.workspace_source_manifest.txt) continue ;;
+					.ai/review_issue_ledger/*|.ai/review_runtime/*) continue ;;
+					.ai/*|.github/ai/*)
+						git ls-files --error-unmatch -- "${cp_path}" >/dev/null 2>&1 || continue
+						;;
+					*) continue ;;
+				esac
+				;;
+		esac
+		printf '%s\n' "${cp_path}"
+	done
+	return 0
+}
+
+# PREPUSH_TEST_GATE_INITIAL_FAIL_DETAIL (issue #10978): logged before a repair
+# turn starts on a failed first run, from that run's result.json: the failure
+# count, the failing-test IDs (at most 20, each at most 200 characters of
+# [A-Za-z0-9._/+:-]) and at most 40 lines of the first failure's tail, each
+# prefixed "  | " so test output cannot start a workflow command or forge a
+# log line. Never changes gate state.
+review_prepush_test_gate_initial_fail_detail()
+{
+	local idf_out idf_head idf_failures="" idf_ids="" idf_trunc="" idf_body="" idf_count=0
+	if ! idf_out="$(review_prepush_test_gate_py initial_detail "$1" 2>/dev/null)" || [ -z "${idf_out}" ]; then
+		review_prepush_test_gate_log "outcome=warning reason=initial_detail_unavailable"
+		return 0
+	fi
+	idf_head="${idf_out%%$'\n'*}"
+	read -r idf_failures idf_ids idf_trunc _ <<< "${idf_head}"
+	if ! [[ "${idf_failures}" =~ ^[0-9]+$ ]] || ! [[ "${idf_ids}" =~ ^[A-Za-z0-9._/+:,-]+$ ]] || ! [[ "${idf_trunc}" =~ ^[01]$ ]]; then
+		review_prepush_test_gate_log "outcome=warning reason=initial_detail_unavailable"
+		return 0
+	fi
+	if [[ "${idf_out}" == *$'\n'* ]]; then
+		idf_body="$(printf '%s\n' "${idf_out#*$'\n'}" | head -n 40)"
+		idf_count="$(printf '%s\n' "${idf_body}" | awk 'END{print NR}')"
+	fi
+	echo "PREPUSH_TEST_GATE_INITIAL_FAIL_DETAIL phase=${rpg_phase:-review} failures=${idf_failures} tests=${idf_ids} truncated=${idf_trunc} lines=${idf_count}" >&2
+	[ "${idf_count}" -eq 0 ] || printf '%s\n' "${idf_body}" | sed 's/^/  | /' >&2
+	return 0
+}
+
 # One review editor turn. Sets rpg_repair to ran | skipped (...) | reverted (syntax)
 # | reverted (it removed the whole change for lint findings only)
 # | reverted (it removed the whole change while no failure was caused by it); the gate re-runs only for ran.
@@ -905,6 +1008,8 @@ review_prepush_test_gate_repair()
 	local rpg_pre_repair_changed="" rpg_pre_repair_ok=false rpg_pre_repair_status=unknown rpg_pre_repair_failures=unknown
 	local rpg_post_repair_changed="" rpg_post_repair_ok=false rpg_pre_repair_line=""
 	local repair_changed_before="" repair_changed_after="" repair_diff_paths
+	local rpg_review_code="" rpg_review_path rpg_review_kept=false
+	local rpg_diag_truncated=0 rpg_diag_paths_out="" rpg_diag_paths_count=0
 	sd="$(review_prepush_test_gate_abs "${SUPPORT_SCRIPTS_DIR:-}")"
 	editor="$(review_prepush_test_gate_pick "${sd:+${sd}/review_apply_fixes.sh}")" || editor=""
 	if [ -z "${editor}" ] || ! grep -qxF '# supports: --repair-turn' "${editor}"; then
@@ -1051,6 +1156,46 @@ review_prepush_test_gate_repair()
 		rpg_repair="reverted (it removed the whole change while no failure was caused by it)"
 		return 0
 	fi
+	# Issue #10978 (PR #6182, run 48140088572): the repair turn put every code
+	# path the review editor changed back to HEAD and left only pipeline
+	# artifacts, which the commit step strips, so the round ended as
+	# editor_changes_lost. When the result being repaired failed, the editor
+	# had at least one non-artifact change and none of those paths is still
+	# changed after the repair (read after the validator), restore the
+	# pre-repair tree: the review edit is committed and the gate reports the
+	# first run's failure. A partial revert, an unreadable list or any status
+	# other than fail keeps today's behaviour ("ran").
+	if [ "${rpg_pre_repair_ok}" = true ] && [ "${rpg_post_repair_ok}" = true ] && [ "${rpg_pre_repair_status}" = fail ]; then
+		rpg_review_code="$(printf '%s\n' "${rpg_pre_repair_changed}" | review_prepush_test_gate_code_paths)"
+		while IFS= read -r rpg_review_path; do
+			[ -n "${rpg_review_path}" ] || continue
+			if printf '%s\n' "${rpg_post_repair_changed}" | grep -Fqx -- "${rpg_review_path}"; then
+				rpg_review_kept=true
+				break
+			fi
+		done <<< "${rpg_review_code}"
+		if [ -n "${rpg_review_code}" ] && [ "${rpg_review_kept}" = false ]; then
+			review_prepush_test_gate_revert all || true
+			review_prepush_test_gate_diag_paths "${rpg_review_code}"
+			echo "PREPUSH_REPAIR_REVERTED_REVIEW_EDIT phase=${rpg_phase:-review} paths=${rpg_diag_paths_out} count=${rpg_diag_paths_count} truncated=${rpg_diag_truncated}" >&2
+			review_prepush_test_gate_log "outcome=repair_reverted reason=repair_reverted_review_edit"
+			if ! rpg_post_repair_changed="$(review_prepush_test_gate_changed_checked)" \
+				|| [ -z "$(printf '%s\n' "${rpg_post_repair_changed}" | review_prepush_test_gate_code_paths)" ]; then
+				# Nothing came back (or the restore cannot be confirmed), e.g.
+				# a failed untracked tar restore: flag it as well, so the
+				# summary never claims the review edit was kept.
+				: > "${RUNTIME_DIR}/prepush_gate_restore_failed.flag"
+				review_prepush_test_gate_log "outcome=warning reason=review_edit_restore_empty"
+			elif printf '%s\n' "${rpg_review_code}" | grep -Fvxq -f <(printf '%s\n' "${rpg_post_repair_changed}"); then
+				# A review code path did not come back: flag it so the summary
+				# reads "rollback incomplete".
+				: > "${RUNTIME_DIR}/prepush_gate_restore_failed.flag"
+				review_prepush_test_gate_log "outcome=warning reason=review_edit_restore_partial"
+			fi
+			rpg_repair="reverted (it removed the review edit)"
+			return 0
+		fi
+	fi
 	rpg_repair="ran"
 	return 0
 }
@@ -1159,6 +1304,11 @@ review_prepush_test_gate_persist_loop()
 			last_reason="skipped (step time budget)" stop=budget
 		fi
 		[ -z "${stop}" ] || break
+		# Issue #10978: before the first turn on a failed first run (main's
+		# `initial`), log what the repair is aiming at.
+		if [ "${turn}" -eq 0 ] && [ "${initial:-}" = fail ]; then
+			review_prepush_test_gate_initial_fail_detail "${final}"
+		fi
 		review_prepush_test_gate_repair "${final}"
 		if [ "${rpg_repair}" != ran ]; then
 			last_reason="${rpg_repair}"
@@ -1290,7 +1440,7 @@ review_prepush_test_gate_main()
 {
 	set +eu
 	set +o pipefail
-	local final initial pr_caused inherited status_line run1 run2 summary root
+	local final initial pr_caused inherited status_line run1 run2 summary root rpg_final_reason=""
 	local rpg_started="${SECONDS}" rpg_step_budget=3300 rpg_editor_reserve=900 rpg_run_wall
 	rpg_phase=review
 	rpg_repair="not needed"
@@ -1370,6 +1520,8 @@ review_prepush_test_gate_main()
 			rpg_repair="skipped (step time budget)"
 		elif [ "${rpg_mode}" = repair ]; then
 			rm -f "${RUNTIME_DIR}/prepush_gate_restore_failed.flag"
+			# Issue #10978: what the repair turn is aiming at, from run 1.
+			review_prepush_test_gate_initial_fail_detail "${run1}/result.json"
 			review_prepush_test_gate_repair "${final}"
 			if [ "${rpg_repair}" = ran ] && [ $(( SECONDS - rpg_started + rpg_run_wall )) -gt "${rpg_step_budget}" ]; then
 				review_prepush_test_gate_log "outcome=warning reason=step_budget rerun=skipped"
@@ -1398,7 +1550,12 @@ review_prepush_test_gate_main()
 	fi
 	status_line="$(review_prepush_test_gate_py status "${final}")" || status_line="unverified 0 0"
 	read -r final pr_caused inherited <<< "${status_line}"
-	review_prepush_test_gate_log "outcome=${final} initial=${initial} failures=${pr_caused} inherited=${inherited} mode=${rpg_mode} repair=$(printf '%s' "${rpg_repair}" | tr ' ()' '_  ' | tr -d ' ')"
+	# Issue #10978: when the review-edit guard fired, the final line also
+	# carries reason=repair_reverted_review_edit (appended; fields unchanged).
+	case "${rpg_repair}" in
+		*"reverted (it removed the review edit)"*) rpg_final_reason=" reason=repair_reverted_review_edit" ;;
+	esac
+	review_prepush_test_gate_log "outcome=${final} initial=${initial} failures=${pr_caused} inherited=${inherited} mode=${rpg_mode} repair=$(printf '%s' "${rpg_repair}" | tr ' ()' '_  ' | tr -d ' ')${rpg_final_reason}"
 	return 0
 }
 
