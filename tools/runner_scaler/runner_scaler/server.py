@@ -1,4 +1,9 @@
-"""HTTP endpoints: POST /webhook (GitHub App `workflow_job` events) and GET /healthz.
+"""HTTP endpoints: POST /webhook (GitHub App `workflow_job` events), POST /boot-report
+(a runner droplet saying why it is powering off) and GET /healthz.
+
+A boot report carries `X-Boot-Droplet` and `X-Boot-Token` headers; the token is
+checked by the scaler (reconcile.boot_report_token) and bodies over 16 KiB are
+refused before they are read.
 
 A webhook is accepted only when its `X-Hub-Signature-256` HMAC-SHA256 over the
 raw body verifies against RUNNER_SCALER_WEBHOOK_SECRET; bodies over 1 MiB are
@@ -20,6 +25,7 @@ from typing import Any, Callable
 from .log import LogFn, log as default_log
 
 MAX_BODY_BYTES = 1024 * 1024
+MAX_BOOT_REPORT_BYTES = 16 * 1024
 # Total time a client may take to send the webhook body. The handler's socket
 # timeout only bounds each read, so a client trickling bytes would otherwise
 # hold a thread for as long as it likes.
@@ -38,9 +44,19 @@ def signature_valid(secret: str, body: bytes, header: str | None) -> bool:
 class App:
 	"""What the handler needs; kept separate from the HTTP plumbing for tests."""
 
-	def __init__(self, *, secret: str, handle_event: Callable[[str, Any], str], healthy: Callable[[], bool], wake: threading.Event, log: LogFn = default_log):
+	def __init__(
+		self,
+		*,
+		secret: str,
+		handle_event: Callable[[str, Any], str],
+		healthy: Callable[[], bool],
+		wake: threading.Event,
+		log: LogFn = default_log,
+		handle_boot_report: Callable[[str, str, Any], tuple[int, str]] | None = None,
+	):
 		self.secret = secret
 		self.handle_event = handle_event
+		self.handle_boot_report = handle_boot_report
 		self.healthy = healthy
 		self.wake = wake
 		self.log = log
@@ -58,6 +74,17 @@ class App:
 		if outcome in ("queued", "in_progress", "waiting", "completed"):
 			self.wake.set()
 		return 202, outcome
+
+	def boot_report(self, headers: Any, body: bytes) -> tuple[int, str]:
+		if self.handle_boot_report is None:
+			return 404, "not found"
+		try:
+			payload = json.loads(body or b"{}")
+		except (ValueError, RecursionError):
+			# This body is parsed before the scaler checks the token, so a deeply
+			# nested one (RecursionError) must also get a 400, not a dropped connection.
+			return 400, "invalid json"
+		return self.handle_boot_report(str(headers.get("X-Boot-Droplet") or ""), str(headers.get("X-Boot-Token") or ""), payload)
 
 	def health(self) -> tuple[int, str]:
 		return (200, "ok") if self.healthy() else (503, "reconcile stalled")
@@ -84,14 +111,15 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
 				self._reply(404, "not found")
 
 		def do_POST(self) -> None:  # noqa: N802
-			if self.path != "/webhook":
+			if self.path not in ("/webhook", "/boot-report"):
 				self._reply(404, "not found")
 				return
+			limit = MAX_BODY_BYTES if self.path == "/webhook" else MAX_BOOT_REPORT_BYTES
 			try:
 				length = int(self.headers.get("Content-Length") or 0)
 			except ValueError:
 				length = -1
-			if length < 0 or length > MAX_BODY_BYTES:
+			if length < 0 or length > limit:
 				self._reply(413, "body too large")
 				return
 			body = bytearray()
@@ -107,7 +135,10 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
 				if not chunk:
 					break
 				body += chunk
-			self._reply(*app.webhook(self.headers, bytes(body)))
+			if self.path == "/webhook":
+				self._reply(*app.webhook(self.headers, bytes(body)))
+			else:
+				self._reply(*app.boot_report(self.headers, bytes(body)))
 
 		def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
 			# Request lines are not logged: decisions are logged by the scaler.
