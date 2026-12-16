@@ -38,11 +38,11 @@
     "run_id": null
   },
   "sensitive": false,
-  "status": "candidate",
+  "status": "promoted",
   "summary": "Behavior changes to shell/Python automation scripts under `scripts/` (orchestrate_poll_process.sh, unblock_*.py, review_autofix_step_*.sh, promote_main_cycle.sh) are paired with matching tests in `tests/test_<script>.py`.",
   "timestamps": {
     "created_at": "2026-12-16T12:05:49Z",
-    "promoted_at": null,
+    "promoted_at": "2026-12-16T12:06:37Z",
     "superseded_at": null
   }
 }
