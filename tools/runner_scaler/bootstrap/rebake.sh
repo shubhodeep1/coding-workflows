@@ -170,6 +170,14 @@ main()
 	# Re-read the spec: the bake and verify took up to 40 minutes, and writing
 	# back the copy from the start would revert any change made meanwhile.
 	doctl apps spec get "${APP_ID}" --format json > "${WORK}/spec.json"
+	# An operator rollback (or any image change) during the bake wins: keep the
+	# verified snapshot for a later run but do not deploy over that choice.
+	local now_image
+	now_image="$(spec_field RUNNER_SCALER_IMAGE)"
+	if [ "${now_image}" != "${current_image}" ]; then
+		log "outcome=skipped reason=image_changed image=${now_image} was=${current_image} snapshot=${snapshot}"
+		return 0
+	fi
 	python3 "${RENDER_PY}" set-image "${WORK}/spec.json" "${snapshot}" > "${WORK}/spec-new.json"
 	doctl apps update "${APP_ID}" --spec "${WORK}/spec-new.json" --wait > /dev/null
 	log "outcome=deployed image=${snapshot} previous=${current_image}"
@@ -186,7 +194,7 @@ main()
 			else
 				log "outcome=prune_failed snapshot=${name}"
 			fi
-		done
+		done || log "outcome=prune_failed reason=list"
 }
 
 main "$@"
