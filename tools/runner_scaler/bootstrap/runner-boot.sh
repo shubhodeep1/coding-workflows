@@ -59,6 +59,13 @@ BOOT_REPORT_URL="__BOOT_REPORT_URL__"
 BOOT_REPORT_TOKEN="__BOOT_REPORT_TOKEN__"
 RUN_LOG="/var/log/runner-run.log"
 BAKE_MARKER="/etc/runner-boot-baked"
+# The tool cache GitHub-hosted runners use. actions/python-versions builds link
+# libpython with RUNPATH=/opt/hostedtoolcache/...; installed anywhere else,
+# python3 loads only while setup-python's LD_LIBRARY_PATH is set, and every
+# `env -i ... python3` launch (the judge sandbox's relay broker and others)
+# exits 127 (2026-12-16: every isolated Claude judge failed as
+# all_accounts_failed; coding-workflows#11377).
+TOOL_CACHE_DIR="/opt/hostedtoolcache"
 # Pre-warmed in the prebuilt image: every Codex CLI version the routed workflows
 # default to (vars.CODEX_VERSION || 'v...'), installed the way
 # .github/actions/install-codex does so npm's cache holds them (the last one
@@ -171,6 +178,21 @@ create_runner_user()
 	# on /usr/local/lib/node_modules failed every model job).
 	mkdir -p /usr/local/lib/node_modules /usr/local/bin /usr/local/share/man || return 1
 	chown -R "${RUNNER_USER}:${RUNNER_USER}" /usr/local/lib/node_modules /usr/local/bin /usr/local/share/man || return 1
+	install -d -o "${RUNNER_USER}" -g "${RUNNER_USER}" "${TOOL_CACHE_DIR}" || return 1
+}
+
+configure_runner_env()
+{
+	# Runs on every boot (a baked snapshot skips install_runner): the runner
+	# reads ${RUNNER_DIR}/.env at start, and setup-python/setup-node install
+	# into AGENT_TOOLSDIRECTORY / RUNNER_TOOL_CACHE.
+	local env_file="${RUNNER_DIR}/.env" kept=""
+	[ -f "${env_file}" ] && kept="$(grep -v -E '^(AGENT_TOOLSDIRECTORY|RUNNER_TOOL_CACHE)=' "${env_file}" || true)"
+	{
+		[ -n "${kept}" ] && printf '%s\n' "${kept}"
+		printf 'AGENT_TOOLSDIRECTORY=%s\nRUNNER_TOOL_CACHE=%s\n' "${TOOL_CACHE_DIR}" "${TOOL_CACHE_DIR}"
+	} > "${env_file}.tmp" || return 1
+	chown "${RUNNER_USER}:${RUNNER_USER}" "${env_file}.tmp" && mv -f "${env_file}.tmp" "${env_file}"
 }
 
 wait_for_docker()
@@ -236,6 +258,7 @@ self_check()
 	# Allow for needrestart restarting dockerd after the dependency install.
 	wait_for_docker || fail_boot docker_unreachable
 	runuser -u "${RUNNER_USER}" -- test -w /usr/local/lib/node_modules || fail_boot npm_global_not_writable
+	runuser -u "${RUNNER_USER}" -- test -w "${TOOL_CACHE_DIR}" || fail_boot tool_cache_unwritable
 	runuser -u "${RUNNER_USER}" -- python3 -m venv /tmp/runner-boot-venv || fail_boot python_venv_failed
 	rm -rf /tmp/runner-boot-venv
 	gh --version > /dev/null || fail_boot gh_failed
@@ -262,6 +285,8 @@ main()
 		retry install_runner || fail_boot runner_install_failed
 	fi
 	[ "${JIT_CONFIG}" = "BAKE" ] && bake
+	configure_runner_env || fail_boot runner_env_failed
+	grep -qx "RUNNER_TOOL_CACHE=${TOOL_CACHE_DIR}" "${RUNNER_DIR}/.env" || fail_boot runner_env_failed
 	self_check
 	console "outcome=self_check_passed"
 	# One job, then exit: a JIT runner is ephemeral by construction.
