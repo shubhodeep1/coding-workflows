@@ -239,3 +239,9 @@ def test_same_repo_head_compares_case_insensitively(tmp_path: Path) -> None:
 	r = _run(tmp_path, STUB_PR_JSON=_pr_json(head_repo="O/R"))
 	chain = [c for c in r["calls"] if c.startswith("_standalone_attempt_merge_required_checks")]
 	assert chain == [f"_standalone_attempt_merge_required_checks 7 42 open true {GOOD_SHA} main ai/issue-7"]
+
+
+def test_invalid_integration_pattern_fails_closed(tmp_path: Path) -> None:
+	r = _run(tmp_path, ORCH_INTEGRATION_BRANCH_PATTERN="([")
+	assert _merge_log(r["out"]) == [f"ORCH_STALL_MERGE issue=7 pr=42 head={GOOD_SHA} outcome=legacy reason=integration_main_loop"]
+	assert r["calls"] == []

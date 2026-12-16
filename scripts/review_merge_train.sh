@@ -4420,7 +4420,9 @@ _mt_merge_lease_head_approved_green()
 _mt_merge_lease_block_label()
 {
 	local mlb_labels="$1" mlb_candidate
-	for mlb_candidate in ai:needs-human ai:review-blocked ai:merge-queued ai:security-pass-failed "${MT_LABEL}"; do
+	# e2e-smoke-test: review_enable_auto_merge.sh never auto-merges such a PR
+	# while its e2e gate runs, so merge on grant and the requeue never do.
+	for mlb_candidate in ai:needs-human ai:review-blocked ai:merge-queued ai:security-pass-failed e2e-smoke-test "${MT_LABEL}"; do
 		if printf '%s\n' "${mlb_labels}" | grep -Fxq -- "${mlb_candidate}"; then
 			printf '%s' "${mlb_candidate}"
 			return 0
@@ -4450,7 +4452,7 @@ _mt_merge_lease_block_label()
 _mt_merge_on_grant()
 {
 	local mog_row="$1" mog_base="$2" mog_pr mog_head mog_head_ref mog_head_repo mog_draft mog_labels mog_block
-	local mog_hold_rc mog_issues mog_issue mog_owner="${MT_REPO%%/*}" mog_name="${MT_REPO#*/}" mog_live_labels=""
+	local mog_hold_rc mog_issues mog_issue mog_owner="${MT_REPO%%/*}" mog_name="${MT_REPO#*/}" mog_live_labels="" mog_integ_rc=0
 	_MT_MERGE_ON_GRANT_REASON="disabled"
 	_MT_MERGE_ON_GRANT_METHOD="squash"
 	[ "${ENABLE_AUTO_MERGE:-true}" = "true" ] || return 1
@@ -4463,9 +4465,15 @@ _mt_merge_on_grant()
 	mog_draft="$(jq -r '.draft // false' <<< "${mog_row:-null}" 2>/dev/null)" || mog_draft="true"
 	mog_labels="$(jq -r '[ (.labels // [])[] | if type == "object" then .name else . end ] | join("\n")' <<< "${mog_row:-null}" 2>/dev/null)" || mog_labels=""
 	_MT_MERGE_ON_GRANT_REASON="not_eligible"
+	# An integration head (integration PR into main) or an integration base
+	# (sub-issue PR, merged only by the orchestrator's main ready-to-merge
+	# loop and its integration gates) never merges here. grep exit 0 is a
+	# match; exit >1 (an invalid pattern) also refuses (fail closed).
+	mog_integ_rc=0
+	printf '%s\n%s\n' "${mog_head_ref}" "${mog_base}" | grep -Eq -- "${ORCH_INTEGRATION_BRANCH_PATTERN:-^orchestrator/project-}" || mog_integ_rc=$?
 	if ! [[ "${mog_pr}" =~ ^[1-9][0-9]*$ ]] || [ "${mog_head_repo}" != "${MT_REPO}" ] || [ "${mog_draft}" != "false" ] \
 		|| ! [[ "${mog_head}" =~ ^[0-9a-f]{40}$ ]] \
-		|| printf '%s\n' "${mog_head_ref}" | grep -Eq -- "${ORCH_INTEGRATION_BRANCH_PATTERN:-^orchestrator/project-}"; then
+		|| [ "${mog_integ_rc}" -ne 1 ]; then
 		return 1
 	fi
 	mog_block="$(_mt_merge_lease_block_label "${mog_labels}")"

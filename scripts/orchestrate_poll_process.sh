@@ -26522,7 +26522,7 @@ STALL_EOF
       # trusted-login read, and the merge chain's reads.
       local _osm_pr="" _osm_pr_json="" _osm_state="" _osm_mergeable="" _osm_head="" _osm_base="" _osm_head_ref=""
       local _osm_head_repo="" _osm_log_head="invalid" _osm_outcome="" _osm_reason="" _osm_statuses="" _osm_login="" _osm_gate=""
-      local _osm_legacy_reason="" _osm_integration="false" _osm_this_repo=""
+      local _osm_legacy_reason="" _osm_integration="false" _osm_this_repo="" _osm_integ_rc=0
       if ! _stall_merge_required_checks_enabled; then
         _osm_legacy_reason="required_checks_chain_disabled"
       elif [ "${ENABLE_AUTO_MERGE:-true}" != "true" ]; then
@@ -26579,8 +26579,13 @@ STALL_EOF
           # (INTEGRATION_BACKPRESSURE_BLOCK_MERGES, probe_sibling_merge_conflicts
           # / MAX_MERGE_DEFERRALS, _sync_integration_and_rebase_subissue) are
           # usually why it stalled here; the standalone chain has none of them.
-          if [ -n "${_osm_base}" ] && printf '%s\n' "${_osm_base}" | grep -Eq -- "${ORCH_INTEGRATION_BRANCH_PATTERN:-^orchestrator/project-}"; then
-            _osm_integration="true"
+          if [ -n "${_osm_base}" ]; then
+            # grep exit >1 (an invalid pattern) fails closed to the main loop.
+            _osm_integ_rc=0
+            printf '%s\n' "${_osm_base}" | grep -Eq -- "${ORCH_INTEGRATION_BRANCH_PATTERN:-^orchestrator/project-}" || _osm_integ_rc=$?
+            if [ "${_osm_integ_rc}" -ne 1 ]; then
+              _osm_integration="true"
+            fi
           fi
           # Approved: the newest ai-review/head-gate status on this head is a
           # success posted by the pipeline's own login (unblock_trusted_login),

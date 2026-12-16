@@ -192,6 +192,7 @@ class MergeOnGrantHelpers(unittest.TestCase):
 			(self._row(labels=["ai:needs-human"]), "blocked_by_ai:needs-human"),
 			(self._row(labels=["ai:merge-queued"]), "blocked_by_ai:merge-queued"),
 			(self._row(labels=["ai:security-pass-failed"]), "blocked_by_ai:security-pass-failed"),
+			(self._row(labels=["e2e-smoke-test"]), "blocked_by_e2e-smoke-test"),
 			(self._row(head_repo="attacker/repo"), "not_eligible"),
 			(self._row(draft=True), "not_eligible"),
 			(self._row(head="orchestrator/project-1"), "not_eligible"),
@@ -203,6 +204,17 @@ class MergeOnGrantHelpers(unittest.TestCase):
 			h, out = self._run(st, '_mt_merge_on_grant "${ROW}" main; echo "rc=$? reason=${_MT_MERGE_ON_GRANT_REASON}"', {"ROW": row})
 			self.assertIn(f"rc=1 reason={reason}", out, row)
 			self.assertNotIn("merged", h.state, row)
+
+	def test_integration_base_or_invalid_pattern_never_merges(self) -> None:
+		# A sub-issue PR into an integration branch stays with the main
+		# ready-to-merge loop; an invalid pattern fails closed.
+		for base, env in (("orchestrator/project-12", {}), ("main", {"ORCH_INTEGRATION_BRANCH_PATTERN": "(["})):
+			st = _free([5])
+			_gates_ok(st, 5)
+			h, out = self._run(st, f'_mt_merge_on_grant "${{ROW}}" {base}; echo "rc=$? reason=${{_MT_MERGE_ON_GRANT_REASON}}"',
+				{"ROW": self._row(), **env})
+			self.assertIn("rc=1 reason=not_eligible", out, (base, env))
+			self.assertNotIn("merged", h.state, (base, env))
 
 	def test_forward_merge_head_uses_a_merge_commit_and_honours_its_switch(self) -> None:
 		row = self._row(head="auto/forward-merge-stable-1-1")
