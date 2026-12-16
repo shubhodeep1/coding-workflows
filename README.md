@@ -5818,7 +5818,7 @@ does not cancel them.
 | `RUNNER_SCALER_LABEL` | `do-runner` | Runner label; must match the `runs-on` expression in the reusable workflows. |
 | `RUNNER_SCALER_DROPLET_SIZE` | `s-4vcpu-8gb` | Droplet size slug. |
 | `RUNNER_SCALER_REGION` | `nyc3` | Droplet region. |
-| `RUNNER_SCALER_IMAGE` | `ubuntu-26-04-x64` | Droplet image; keep it on the Ubuntu release `ubuntu-latest` uses. |
+| `RUNNER_SCALER_IMAGE` | `ubuntu-26-04-x64` | Droplet image: a public image slug, or the numeric id of a prebuilt snapshot (see "Prebuilt runner image" below). Keep it on the Ubuntu release `ubuntu-latest` uses. |
 | `RUNNER_SCALER_MAX_DROPLETS` | `60` | Cap on scaler droplets at once (60 × $0.07143/hr is at most $4.29/hr). `0` stops creating. |
 | `RUNNER_SCALER_SSH_KEYS` | empty | DigitalOcean account SSH keys (numeric ids or MD5 fingerprints, comma-separated) added to every droplet. Without one, DigitalOcean emails a root password for each droplet and marks it expired. The runner firewall allows no inbound traffic, so the key is never used to log in. Bad entries are skipped with `config_invalid`. |
 | `RUNNER_SCALER_MAX_DROPLETS_PER_REPO` | `0` | Cap on scaler droplets at once for each consumer repository, inside `RUNNER_SCALER_MAX_DROPLETS` (`skipped reason=repo_cap_reached`, one alert per repository). `0` means no per-repository cap. |
@@ -5833,6 +5833,22 @@ does not cancel them.
 | `RUNNER_SCALER_RERUN_ENABLED` | `true` | `false` turns off the lost-runner re-run. |
 | `RUNNER_SCALER_PUBLIC_URL` | `APP_URL` (`${APP_URL}` in `app.yaml`) | The service's own `https://` origin; droplets post boot reports to `<this>/boot-report`. Only an `https://` origin is accepted: any other value logs `outcome=config_invalid` and, like an empty value or an unset webhook secret, turns boot reports off. |
 | `PORT` | `8080` | HTTP port (App Platform's `http_port`). |
+
+**Prebuilt runner image.** A droplet from the stock image spends about 4 of its
+5 minutes before the job installing packages, `gh` and the runner. A snapshot
+with them baked in skips that. To bake one: render
+`tools/runner_scaler/bootstrap/runner-boot.sh` with `__RUNNER_JIT_CONFIG__`
+replaced by `BAKE` and both `__BOOT_REPORT_*__` placeholders replaced by empty
+strings, create a droplet in `RUNNER_SCALER_REGION` from `ubuntu-26-04-x64`
+with that as user data and no `gh-runner` tag, wait until it powers off (its
+console ends with `RUNNER_BOOT outcome=baked`), snapshot it, delete it, and set
+`RUNNER_SCALER_IMAGE` to the snapshot's numeric id. Bake mode also pre-installs
+the Codex CLI versions the routed workflows default to and pulls the review
+sandbox base image. A booting droplet uses the baked tools only when the
+snapshot's `/etc/runner-boot-baked` matches the script's `bake_fingerprint`
+(runner version, apt packages, Codex versions, Docker images); otherwise it
+installs everything as before, so a stale snapshot is slower, never broken.
+Bake again after changing any of those.
 
 Secrets (encrypted App Platform env vars; the service refuses to start, exit 2
 with `outcome=config_error reason=missing_required`, when `RUNNER_SCALER_REPOS`
