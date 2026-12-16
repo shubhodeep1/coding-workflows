@@ -171,8 +171,14 @@ main()
 		| awk '$2 ~ /^runner-bake-/' | sort -k3 -r | tail -n +"$((KEEP_SNAPSHOTS + 1))" \
 		| while read -r id name _; do
 			[ "${id}" = "${snapshot}" ] && continue
-			doctl compute snapshot delete "${id}" --force > /dev/null && log "outcome=pruned snapshot=${name}"
-		done
+			# Best effort: the new image is already deployed, so a failed prune
+			# must not turn the run into a false "rebake failed" alert.
+			if doctl compute snapshot delete "${id}" --force > /dev/null; then
+				log "outcome=pruned snapshot=${name}"
+			else
+				log "outcome=prune_failed snapshot=${name}"
+			fi
+		done || log "outcome=prune_failed reason=snapshot_list"
 }
 
 main "$@"

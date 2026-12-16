@@ -31,6 +31,9 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Own job (§26): 0 -> 1 job a day. It holds the DigitalOcean rebake token and
+  # runs up to 60 minutes; no existing scheduled job carries that secret, and
+  # folding it into another would widen that job's privileges.
   rebake:
     if: github.repository == 'shubhodeep1/coding-workflows'
     runs-on: ubuntu-26.04

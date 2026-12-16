@@ -25,6 +25,10 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Own job (§26): 0 -> 24 jobs a day. It needs GH_PAT to read consumer job
+  # logs; the runner-scaler-health-probe job runs every 10 minutes with only
+  # the Telegram secrets and a 5-minute timeout, so folding this up-to-30-minute
+  # scan into it would widen the probe's secrets and blow its timeout.
   env-gap-check:
     if: github.repository == 'shubhodeep1/coding-workflows'
     runs-on: ubuntu-26.04
@@ -45,6 +49,11 @@ jobs:
           set -euo pipefail
           if [ -z "${GH_TOKEN:-}" ]; then
             echo "::error::secrets.GH_PAT is required to read consumer job logs."
+            exit 1
+          fi
+          # argparse exits 2 on a bad --since-minutes, the same code as "gaps found".
+          if [[ ! "${SINCE_MINUTES}" =~ ^[0-9]+$ ]]; then
+            echo "::error::since_minutes must be a whole number of minutes (got '${SINCE_MINUTES}')."
             exit 1
           fi
           body="${RUNNER_TEMP}/env-gap-telegram.txt"
