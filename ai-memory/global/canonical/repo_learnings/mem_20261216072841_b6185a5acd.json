@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.82,
+  "details": "The 480,000-byte workflow size guard (tests/test_workflow_file_size_limit.py) drives this pattern. Plans that grow ci.yml, plan.yml or review_autofix.yml should move logic into scripts and keep step name, id, if and env in the workflow. When adding scripts, update docs/INVENTORY.md and any bootstrap or registry lists.",
+  "fingerprint": "95bca4fec9efb7aa1db040ba449236a2f50493bf6c1c611b434f61f0b5c29773",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "49740714079",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49740714079",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10856",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10975",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10978",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10984",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11120",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10861",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10983",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10985",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10989",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11122"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261216072841_b6185a5acd",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "active",
+  "summary": "Large workflow YAML changes are handled by moving inline `run:` bodies into `scripts/<name>.sh` or `.py` helpers, with matching contract tests. Examples are ci.yml step scripts, review_autofix step scripts and stage_support_for_phase.sh.",
+  "timestamps": {
+    "created_at": "2026-12-16T07:28:41Z",
+    "promoted_at": "2026-12-16T07:29:17Z",
+    "superseded_at": null
+  }
+}
