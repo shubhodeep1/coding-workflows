@@ -8002,6 +8002,7 @@ Active workflow files (regenerate with `make generate`):
 .github/workflows/review_autofix_sweep.yml
 .github/workflows/review_rb_judge_dispatch.yml
 .github/workflows/rollback-stable.yml
+.github/workflows/runner-image-rebake.yml
 .github/workflows/runner-scaler-health-probe.yml
 .github/workflows/security-audit.yml
 .github/workflows/sync-claude-live-copies.yml
