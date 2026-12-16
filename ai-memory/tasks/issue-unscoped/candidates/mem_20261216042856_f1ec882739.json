@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.8,
+  "details": "Changes to ci.yml, plan.yml and review_autofix.yml tend to touch a scripts/ helper and a tests/test_*contract*.py file rather than only the YAML. Plans should budget for the script extraction and the matching test registry updates (e.g. tests/test_workflow_file_size_limit.py, docs/INVENTORY.md).",
+  "fingerprint": "c7899d5955d6be032a3d8dbcc071ea3dd30f4da1c5a8751db3d9957b0778a496",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "49715418609",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49715418609",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10856",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10975",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10978",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10984",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11120",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10861",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10983",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10985",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10989",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11122"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261216042856_f1ec882739",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Large inline workflow `run:` bodies are moved into scripts/*.sh (e.g. ci_*.sh, review_autofix_step_*.sh, stage_support_for_phase.sh) to stay under the 480,000-byte workflow size guard. Each move is paired with a contract test.",
+  "timestamps": {
+    "created_at": "2026-12-16T04:28:56Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
