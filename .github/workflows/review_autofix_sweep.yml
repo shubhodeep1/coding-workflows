@@ -144,6 +144,7 @@ jobs:
           persist-credentials: false
 
       - name: Record GH_PAT budget at sweep start
+        id: sweep_budget_start
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
           AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
@@ -158,6 +159,7 @@ jobs:
           fi
 
       - name: Install gh call counter
+        id: sweep_call_counter
         # Issue #9887: count this job's own gh calls for the GH_PAT_BUDGET end
         # line. Sources only this job's trusted support copy; no token here.
         continue-on-error: true
@@ -248,6 +250,7 @@ jobs:
           restore-keys: pr-head-desync-idle-v1-
 
       - name: Enumerate open PRs and dispatch internal-review.yml
+        id: sweep_enumerate
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
           AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
@@ -1254,6 +1257,7 @@ jobs:
       # job's id-token: write lets the reporter attach an OIDC report identity
       # bound to this run (#10476); run_refs keep the failed run. Fail-open.
       - name: Backfill non-retryable autofix failure reports
+        id: sweep_nonretryable_backfill
         continue-on-error: true
         # !cancelled(): this pass is independent of the enumerate step, so a
         # failed dispatch tick does not also skip the backfill.
@@ -1273,6 +1277,7 @@ jobs:
         run: bash .ci-rerun-support/scripts/workflow_failure_heal_non_retryable_backfill.sh
 
       - name: Re-run cancelled CI failed jobs once
+        id: sweep_ci_cancelled_rerun
         env:
           GH_TOKEN: ${{ github.token }}
           # Issue #9887: GH_TOKEN carries the job token here, not GH_PAT.
@@ -1296,6 +1301,7 @@ jobs:
       # REVIEW_FINAL_CI_WORKFLOW must match internal-review.yml's
       # final_ci_workflow; empty turns this step off (no API call).
       - name: Ensure the final CI run on reviewed PR heads
+        id: sweep_final_ci
         if: ${{ !cancelled() }}
         continue-on-error: true
         env:
@@ -1351,6 +1357,7 @@ jobs:
         run: bash .ci-rerun-support/scripts/review_final_ci_sweep.sh
 
       - name: Re-dispatch stale security holds
+        id: sweep_security_holds
         if: github.event_name == 'schedule' && vars.SINGLE_ISSUE_SECURITY_PASS_ENABLED == 'true' && steps.provider_outage.outputs.paused != 'true'
         env:
           GH_TOKEN: ${{ secrets.GH_PAT || github.token }}
@@ -1364,6 +1371,7 @@ jobs:
         run: PYTHONDONTWRITEBYTECODE=1 python3 .ci-rerun-support/scripts/review_security_hold_sweep.py
 
       - name: Record GH_PAT budget at sweep end
+        id: sweep_budget_end
         if: always()
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
