@@ -250,5 +250,44 @@ class ClarifySnapshotAllTextTest(unittest.TestCase):
 				self.assertIn(KILL_SWITCH_LINE, text)
 
 
+class ClarifyWebFetchContractTest(unittest.TestCase):
+	"""Agent web fetch on the Claude path (Refs #10805, P2). The mock-docker
+	harness above drives the codex path only, so the Claude path is checked on
+	its source; web_egress_launch.sh itself is exercised in
+	tests/test_codex_isolated_exec_claude_contract.py."""
+
+	def setUp(self) -> None:
+		self.text = HELPER_PATH.read_text(encoding="utf-8")
+		self.claude = self.text.split('if [ "${engine}" = claude ]; then', 1)[1].split("# Nothing from the privileged checkout", 1)[0]
+		self.codex = self.text.split("# Nothing from the privileged checkout", 1)[1]
+
+	def test_claude_path_decides_and_starts_the_web_broker(self) -> None:
+		self.assertIn('clarify_web_fetch="$(web_egress_fetch_decide "${engine_role}")"', self.claude)
+		self.assertIn('source "${engine_dir}/web_egress_launch.sh"', self.claude)
+		self.assertIn('web_egress_start "${engine_role}" "${engine_dir}" "${run_root}/web-egress" "${run_root}/socket/web.sock"', self.claude)
+		self.assertIn('instructions="$(_ai_engine_instructions_file "${clarify_web_fetch}")"', self.claude)
+		self.assertIn('clarify_claude_tools+=",WebFetch"', self.claude)
+		self.assertIn("clarify_settings_args+=(--web-fetch)", self.claude)
+		# The broker starts once, before the account loop.
+		self.assertLess(self.claude.index("web_egress_start "), self.claude.index('for account in "${claude_accounts[@]}"; do'))
+
+	def test_claude_container_gets_the_socket_mount_and_keeps_network_none(self) -> None:
+		self.assertIn('${WEB_EGRESS_DOCKER_ARGS[@]+"${WEB_EGRESS_DOCKER_ARGS[@]}"}', self.claude)
+		self.assertIn('python3 /web-egress/proxy.py bridge "${WEB_EGRESS_BRIDGE_SOCKET}" 3129 &', self.claude)
+		self.assertIn("--network none --read-only --cap-drop ALL", self.claude)
+		self.assertIn("ANTHROPIC_BASE_URL=http://127.0.0.1:8765", self.claude)
+
+	def test_skip_paths_leave_the_tool_out(self) -> None:
+		self.assertIn("reason=launcher_missing", self.claude)
+		# Every failed start turns the decision off before tools and settings are built.
+		self.assertEqual(self.claude.count("clarify_web_fetch=false"), 2)
+		self.assertLess(self.claude.index("clarify_web_fetch=false"), self.claude.index('clarify_claude_tools+=",WebFetch"'))
+		self.assertIn('if declare -F web_egress_collect >/dev/null; then web_egress_collect "${container_name}" || true; fi', self.text)
+
+	def test_codex_path_is_untouched(self) -> None:
+		self.assertNotIn("WEB_EGRESS", self.codex)
+		self.assertNotIn("web-egress", self.codex)
+
+
 if __name__ == "__main__":
 	unittest.main()

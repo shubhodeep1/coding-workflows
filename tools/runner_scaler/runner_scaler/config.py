@@ -23,6 +23,7 @@ from .log import LogFn, log as default_log
 REPO_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9._-]{1,100}$")
 LABEL_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,40}$")
 SLUG_RE = re.compile(r"^[a-z0-9-]{1,63}$")
+PUBLIC_URL_RE = re.compile(r"^https://[A-Za-z0-9.-]{1,253}(?::[0-9]{1,5})?$")
 UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 EXCLUDED_REPOS = ("shubhodeep1/coding-workflows",)
 
@@ -35,7 +36,12 @@ class Config:
 	region: str = "nyc3"
 	image: str = "ubuntu-26-04-x64"
 	vpc_uuid: str = ""
+	# The scaler's own https origin (App Platform's ${APP_URL}); droplets post
+	# boot reports to <public_url>/boot-report. Empty turns boot reports off.
+	public_url: str = ""
 	max_droplets: int = 60
+	# Per consumer repository; 0 means only max_droplets applies.
+	max_droplets_per_repo: int = 0
 	reconcile_seconds: int = 120
 	full_scan_seconds: int = 600
 	scan_max_runs: int = 20
@@ -172,7 +178,9 @@ def from_env(env: Mapping[str, str], log: LogFn = default_log) -> Config:
 		region=_str(env, "RUNNER_SCALER_REGION", defaults.region, SLUG_RE, log),
 		image=_str(env, "RUNNER_SCALER_IMAGE", defaults.image, SLUG_RE, log),
 		vpc_uuid=_str(env, "RUNNER_SCALER_VPC_UUID", defaults.vpc_uuid, UUID_RE, log),
+		public_url=_str({"RUNNER_SCALER_PUBLIC_URL": (env.get("RUNNER_SCALER_PUBLIC_URL", "").strip() or env.get("APP_URL", "").strip()).rstrip("/")}, "RUNNER_SCALER_PUBLIC_URL", defaults.public_url, PUBLIC_URL_RE, log),
 		max_droplets=_int(env, "RUNNER_SCALER_MAX_DROPLETS", defaults.max_droplets, 0, 500, log),
+		max_droplets_per_repo=_int(env, "RUNNER_SCALER_MAX_DROPLETS_PER_REPO", defaults.max_droplets_per_repo, 0, 500, log),
 		reconcile_seconds=_int(env, "RUNNER_SCALER_RECONCILE_SECONDS", defaults.reconcile_seconds, 30, 3600, log),
 		full_scan_seconds=_int(env, "RUNNER_SCALER_FULL_SCAN_SECONDS", defaults.full_scan_seconds, 60, 86400, log),
 		scan_max_runs=_int(env, "RUNNER_SCALER_SCAN_MAX_RUNS", defaults.scan_max_runs, 1, 100, log),

@@ -316,6 +316,10 @@ host or any parent, and `hosts`, which match exactly. They cover:
 | User hosting | `github.io`, `githubusercontent.com`, `vercel.app`, `netlify.app`, `pages.dev`, `workers.dev`, `herokuapp.com`, `glitch.me`, `replit.dev`, `repl.co`, `onrender.com`, `fly.dev`, `firebaseapp.com`, `web.app`, `azurewebsites.net`, `blogspot.com` |
 | Cloud storage | `s3.amazonaws.com`, `amazonaws.com`, `storage.googleapis.com`, `blob.core.windows.net`, `r2.dev`, `digitaloceanspaces.com` |
 | File drops | `transfer.sh`, `file.io`, `0x0.st`, `anonfiles.com` |
+| Multi-tenant code host (exact hosts) | `github.com`, `www.github.com`, `api.github.com`, `codeload.github.com`, `raw.github.com` |
+
+Every category except the last is a `suffixes` entry. The multi-tenant code host row
+is exact `hosts` entries (Refs #11267), so the curated `docs.github.com` stays allowed.
 
 The review also refuses any host that is an IP, contains `xn--`, or contains `*`.
 

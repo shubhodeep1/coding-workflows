@@ -59,6 +59,8 @@ env:
   # waiting (no capacity-resume pass re-runs triage).
   AI_ENGINE_FALLBACK_POLICY: 'always'
   CLAUDE_POOL_CAPACITY_WAIT_ENABLED: 'false'
+  # Agent web fetch (Refs #10805, P2): WebFetch through the host web-broker for non-security Claude roles; false turns it off.
+  WEB_EGRESS_FETCH_ENABLED: ${{ vars.WEB_EGRESS_FETCH_ENABLED || 'true' }}
   AI_ENGINE: ${{ vars.AI_ENGINE || '' }}
   AI_ENGINE_ALERT_TRIAGE: ${{ vars.AI_ENGINE_ALERT_TRIAGE || '' }}
   ALERT_TRIAGE_DRY_RUN: ${{ vars.ALERT_TRIAGE_DRY_RUN || 'true' }}
@@ -180,3 +182,7 @@ jobs:
           TG_ADMIN_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID }}
           ALERT_TRIAGE_DEFAULT_BRANCH: ${{ github.event.repository.default_branch || 'main' }}
         run: bash scripts/alert_triage_route.sh hotfix-scan
+      - name: Upload web egress records
+        if: always()
+        continue-on-error: true
+        uses: ./.github/actions/upload-web-egress-records
