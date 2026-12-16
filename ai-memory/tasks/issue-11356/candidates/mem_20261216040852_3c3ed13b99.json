@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: Which follow-ups should skip the cap, given that the cache holds issue numbers?\nChoices:\nA) Any follow-up whose audited PR (`- Pull request: #N`) is open in this repository, whatever its branch. To check this, keep the open PR numbers from the open-pulls read the cap already makes, with no new API call. This matches the acceptance line \"whose audited PR is open\". (RECOMMENDED)\nB) Only follow-ups whose audited PR is an open `ai/issue-<M>` PR that the cap already counts as in flight. Keep that PR-to-issue mapping from the same read. A follow-up of an open PR on any other branch (for example a `claude/*` branch) stays held.\nC) Compare `N` with the existing issue-number cache exactly as written in the plan. This usually never matches.",
+  "fingerprint": "87433da8a2ec081d90697f9117ff456c49b665a5f26d9b22ea475b9b159e7888",
+  "lineage": {
+    "issue_number": 11356,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "49713921707",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49713921707",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261216040852_3c3ed13b99",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11356,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "49713921707"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #11356 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-16T04:08:52Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
