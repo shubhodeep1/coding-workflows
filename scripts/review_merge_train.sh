@@ -2775,6 +2775,11 @@ _mt_merge_lease_tick()
 			tick_rel_held="$(_merge_lease_metric_hold_seconds "${MERGE_LEASE_ACQUIRED:-0}" 2>/dev/null)" || tick_rel_held=""
 			_mt_log "MERGE_LEASE pr=${MERGE_LEASE_PR} base=${tick_base} mode=tick outcome=released reason=${tick_reason} held_s=${tick_rel_held:--} merged=${tick_merged}"
 			[ "${tick_metric_ok}" = 1 ] && _merge_lease_metric released "${tick_base}" "${MERGE_LEASE_PR}" tick "${tick_reason}" "$(_merge_lease_metric_hold_seconds "${MERGE_LEASE_ACQUIRED:-0}" 2>/dev/null)" "${tick_waiters}" "" "" "${tick_merged}" || true
+			# Issue #11331: an idle holder that is still approved and green goes
+			# back in the queue instead of being stranded without a label.
+			if [ "${tick_reason}" = "revoked_idle" ]; then
+				_mt_merge_lease_requeue_released "${tick_rel_pr}" "${tick_holder_head}" "${tick_base}" "${tick_holder_row}"
+			fi
 			MERGE_LEASE_STATE="released"
 		fi
 		# The rows keep _mt_list_open_prs's `head` and `head_repo` fields: they
@@ -3088,6 +3093,18 @@ _mt_merge_lease_tick()
 		if [ "${tick_first_gate}" = "judge_decision" ]; then
 			tick_gate_field=" gate=judge_decision"
 			tick_dispatch_fn="_mt_dispatch_rb_judge"
+		else
+			# Issue #11331: an approved, green head merges here; a review
+			# dispatch on it would take the clean_same_head skip and never
+			# merge. Any refusal dispatches as before.
+			if _mt_merge_lease_grant_merge "$(jq -c --argjson n "${tick_first}" '[ .[] | select(.number == $n) ][0] // {}' <<< "${tick_base_prs}" 2>/dev/null)" "${tick_base}"; then
+				_mt_log "MERGE_LEASE pr=${tick_first} base=${tick_base} mode=tick outcome=granted reason=${tick_grant_reason:-first_in_queue}${tick_queue_len_field}${tick_gate_field}"
+				[ "${tick_metric_ok}" = 1 ] && _merge_lease_metric granted "${tick_base}" "${tick_first}" tick "${tick_grant_reason:-first_in_queue}" 0 "${tick_waiters}" "${tick_first}" "${tick_grant_ts}" || true
+				_mt_log "MERGE_LEASE pr=${tick_first} base=${tick_base} mode=tick outcome=merged_on_grant reason=head_approved_green method=${_MT_MERGE_ON_GRANT_METHOD} head=${tick_first_head}"
+				_mt_merge_lease_queue_log "${tick_base}" "${tick_prs_json}" "${tick_first}" "${tick_grant_ts:-0}" "${tick_excluded:+${tick_excluded},}${tick_first}" || true
+				continue
+			fi
+			_mt_log "MERGE_LEASE pr=${tick_first} base=${tick_base} mode=tick outcome=merge_on_grant_skipped reason=${_MT_MERGE_ON_GRANT_REASON:-unknown}"
 		fi
 		if "${tick_dispatch_fn}" "${tick_first}" "$(jq -r --argjson n "${tick_first}" '[ .[] | select(.number == $n) | .head // "" ][0] // ""' <<< "${tick_base_prs}" 2>/dev/null)"; then
 			_mt_log "MERGE_LEASE pr=${tick_first} base=${tick_base} mode=tick outcome=granted reason=${tick_grant_reason:-first_in_queue}${tick_queue_len_field}${tick_gate_field}"
@@ -3591,6 +3608,10 @@ _mt_merge_lease_tick_multi()
 		fi
 		tm_rel_held="$(_merge_lease_metric_hold_seconds "${tm_h_acq:-0}" 2>/dev/null)" || tm_rel_held=""
 		_mt_log "MERGE_LEASE pr=${tm_h} base=${tm_base} mode=tick outcome=released reason=${tm_reason} held_s=${tm_rel_held:--} merged=${tm_merged}"
+		# Issue #11331: as the single-holder tick.
+		if [ "${tm_reason}" = "revoked_idle" ]; then
+			_mt_merge_lease_requeue_released "${tm_h}" "${tm_listed_head}" "${tm_base}" "${tm_listed_row}"
+		fi
 		tm_released=1
 		tm_rd_released="${tm_rd_released}${tm_h} "
 		[ "${tm_metric_ok}" = 1 ] && _merge_lease_metric released "${tm_base}" "${tm_h}" tick "${tm_reason}" "$(_merge_lease_metric_hold_seconds "${tm_h_acq:-0}" 2>/dev/null)" "${tm_waiters}" "${tm_h}" "" "${tm_merged}" || true
@@ -3880,6 +3901,15 @@ _mt_merge_lease_tick_multi()
 		if [ "${tm_first_gate}" = "judge_decision" ]; then
 			tm_gate_field=" gate=judge_decision"
 			tm_dispatch_fn="_mt_dispatch_rb_judge"
+		else
+			# Issue #11331: as the single-holder tick.
+			if _mt_merge_lease_grant_merge "$(jq -c --argjson n "${tm_first}" '[ .[] | select(.number == $n) ][0] // {}' <<< "${tm_base_prs}" 2>/dev/null)" "${tm_base}"; then
+				_mt_log "MERGE_LEASE pr=${tm_first} base=${tm_base} mode=tick outcome=granted reason=${tm_grant_reason:-first_in_queue}${tm_queue_len_field} holders=${tm_count}${tm_gate_field}"
+				[ "${tm_metric_ok}" = 1 ] && _merge_lease_metric granted "${tm_base}" "${tm_first}" tick "${tm_grant_reason:-first_in_queue}" 0 "${tm_waiters}" "${tm_first}" "${tm_grant_ts}" || true
+				_mt_log "MERGE_LEASE pr=${tm_first} base=${tm_base} mode=tick outcome=merged_on_grant reason=head_approved_green method=${_MT_MERGE_ON_GRANT_METHOD} head=${tm_first_head}"
+				continue
+			fi
+			_mt_log "MERGE_LEASE pr=${tm_first} base=${tm_base} mode=tick outcome=merge_on_grant_skipped reason=${_MT_MERGE_ON_GRANT_REASON:-unknown}"
 		fi
 		if "${tm_dispatch_fn}" "${tm_first}" "$(jq -r '.head // ""' <<< "${tm_first_row}" 2>/dev/null)"; then
 			_mt_log "MERGE_LEASE pr=${tm_first} base=${tm_base} mode=tick outcome=granted reason=${tm_grant_reason:-first_in_queue}${tm_queue_len_field} holders=${tm_count}${tm_gate_field}"
@@ -4301,6 +4331,263 @@ _mt_final_ci_merge_resume()
 _mt_final_ci_pending_unlabel()
 {
 	gh_retry _safe_gh_jq -X DELETE "repos/${MT_REPO}/issues/$1/labels/$(printf '%s' "$2" | jq -sRr @uri)" >/dev/null 2>&1 || true
+}
+
+# Issue #11331: merge on grant, and requeue a revoked_idle holder.
+#
+# A lease grant used to dispatch ai-review.yml to do the merge. A review run
+# on an unchanged, already-approved head takes the `clean_same_head`
+# deterministic skip and never reaches its merge step, so the holder idled
+# until `revoked_idle merged=false` and then, with no wait label, no merge
+# path picked it up again (TFMS PRs #6674, #6678, #6698 sat approved and green
+# for hours; coding-workflows #11236 the same).
+#
+# _mt_merge_lease_head_approved_green <pr> <head_sha> <base>
+# 0 when <head_sha> carries an automation-authored ai-review/head-gate
+# success (the newest status of that context; the creator is
+# MT_AUTOMATION_LOGIN, so a PR author cannot forge it) and its required
+# checks are green now (_pr_wait_for_required_checks with a 0-minute budget,
+# no final-CI dispatch, with the #11281 optional-failure gate on). The named
+# CI check must be `success` or `disabled` (a base with no named CI check:
+# the automation head gate proves the review path already finished its
+# zero-check grace on this exact head). Sets _MT_HEAD_READY_REASON on every
+# return (`approved_green`, or the refusal token). Any read failure returns 1
+# (fail closed: the caller keeps today's behaviour).
+# API calls: 1 statuses read (none when MERGE_LEASE_ELIGIBLE_STATUSES_JSON
+# already holds this head's statuses), the check reads of
+# _pr_wait_for_required_checks, and one cached `GET user`.
+_mt_merge_lease_head_approved_green()
+{
+	local hag_pr="$1" hag_head="$2" hag_base="$3" hag_statuses="" hag_gate=""
+	_MT_HEAD_READY_REASON="unknown"
+	if ! [[ "${hag_pr}" =~ ^[1-9][0-9]*$ ]] || ! [[ "${hag_head}" =~ ^[0-9a-f]{40}$ ]]; then
+		_MT_HEAD_READY_REASON="not_eligible"
+		return 1
+	fi
+	if ! _mt_resolve_automation_login || [ -z "${MT_AUTOMATION_LOGIN:-}" ]; then
+		_MT_HEAD_READY_REASON="login_unavailable"
+		return 1
+	fi
+	if [ -n "${MERGE_LEASE_ELIGIBLE_STATUSES_JSON:-}" ] && [ "${MERGE_LEASE_ELIGIBLE_STATUSES_HEAD:-}" = "${hag_head}" ]; then
+		hag_statuses="${MERGE_LEASE_ELIGIBLE_STATUSES_JSON}"
+	elif ! hag_statuses="$(gh_retry _safe_gh_jq "repos/${MT_REPO}/commits/${hag_head}/statuses?per_page=100" 2>/dev/null)"; then
+		hag_statuses=""
+	fi
+	# An empty body is checked on its own: some jq builds exit 0 under -e
+	# when they read no input at all.
+	if [ -z "${hag_statuses}" ] || ! jq -e 'type == "array"' >/dev/null 2>&1 <<< "${hag_statuses}"; then
+		_MT_HEAD_READY_REASON="statuses_unavailable"
+		return 1
+	fi
+	# Newest first: the latest ai-review/head-gate status decides.
+	hag_gate="$(jq -r '[ .[] | select(type == "object" and .context == "ai-review/head-gate") ][0] | if . == null then "" else "\(.state) \((.creator.login // "") | ascii_downcase)" end' <<< "${hag_statuses}" 2>/dev/null)" || hag_gate=""
+	if [ "${hag_gate}" != "success ${MT_AUTOMATION_LOGIN}" ]; then
+		_MT_HEAD_READY_REASON="not_approved"
+		return 1
+	fi
+	if ! declare -F _pr_wait_for_required_checks >/dev/null 2>&1; then
+		_MT_HEAD_READY_REASON="checks_unavailable"
+		return 1
+	fi
+	if ! PR_CHECKS_REPOSITORY="${MT_REPO}" REVIEW_FINAL_CI_WORKFLOW="" PR_CHECKS_OPTIONAL_FAILURE_GATE_CALLER=true \
+		_pr_wait_for_required_checks "${hag_pr}" "${hag_head}" "${hag_base}" 0; then
+		_MT_HEAD_READY_REASON="checks_$(printf '%s' "${PR_CHECKS_WAIT_OUTCOME:-unknown}" | tr -c 'a-z0-9_' '_')"
+		return 1
+	fi
+	case "${PR_CHECKS_LAST_CI_STATE:-}" in
+		success|disabled) ;;
+		*)
+			_MT_HEAD_READY_REASON="ci_$(printf '%s' "${PR_CHECKS_LAST_CI_STATE:-unknown}" | tr -c 'a-z0-9_' '_')"
+			return 1
+			;;
+	esac
+	_MT_HEAD_READY_REASON="approved_green"
+	return 0
+}
+
+# _mt_merge_lease_block_label <labels_nl>
+# Prints the first label of <labels_nl> (newline-separated names) that keeps
+# the tick from merging or requeueing a PR: the _mt_final_ci_merge_resume
+# list (ai:needs-human, ai:review-blocked, ai:merge-queued,
+# ai:security-pass-failed, the merge-train label) and, when the staged
+# library has it, any configured merge-lease hold label (printed as
+# `hold_label`; hold label names are never logged). Empty when none.
+_mt_merge_lease_block_label()
+{
+	local mlb_labels="$1" mlb_candidate
+	for mlb_candidate in ai:needs-human ai:review-blocked ai:merge-queued ai:security-pass-failed "${MT_LABEL}"; do
+		if printf '%s\n' "${mlb_labels}" | grep -Fxq -- "${mlb_candidate}"; then
+			printf '%s' "${mlb_candidate}"
+			return 0
+		fi
+	done
+	if declare -F _merge_lease_has_hold_label >/dev/null 2>&1 && _merge_lease_has_hold_label "${mlb_labels}"; then
+		printf '%s' "hold_label"
+	fi
+	return 0
+}
+
+# _mt_merge_on_grant <pr_row_json> <base>
+# Called by the merge-lease tick right after a grant write and unlabel, before
+# the review dispatch (issue #11331). Runs the _mt_final_ci_merge_resume gate
+# sequence on the granted PR and, when every gate passes, enables head-bound
+# auto-merge (`gh pr merge --auto --match-head-commit <head>`) and labels the
+# linked issues ai:ready-to-merge (best effort). Returns 0 only when the merge
+# call succeeded; the caller then skips the dispatch. Any refusal (including
+# a refused merge call) returns 1 and the caller dispatches as before.
+# Sets _MT_MERGE_ON_GRANT_REASON (refusal token, or head_approved_green) and
+# _MT_MERGE_ON_GRANT_METHOD (squash|merge).
+# Switches (no new env var): ENABLE_AUTO_MERGE (default true; the review
+# path's kill switch) and MERGE_LEASE_READY_GRANT_ENABLED (default true).
+# API calls: _mt_merge_lease_head_approved_green, 1 PR read (open guard), the
+# freshness reads, and on success 1 merge call, 1 GraphQL closing-issues read
+# and 1 label POST per linked issue.
+_mt_merge_on_grant()
+{
+	local mog_row="$1" mog_base="$2" mog_pr mog_head mog_head_ref mog_head_repo mog_draft mog_labels mog_block
+	local mog_hold_rc mog_issues mog_issue mog_owner="${MT_REPO%%/*}" mog_name="${MT_REPO#*/}"
+	_MT_MERGE_ON_GRANT_REASON="disabled"
+	_MT_MERGE_ON_GRANT_METHOD="squash"
+	[ "${ENABLE_AUTO_MERGE:-true}" = "true" ] || return 1
+	[ "${MT_PR_CHECKS_LIB_LOADED:-}" = "true" ] || return 1
+	declare -F _merge_lease_ready_grant_enabled >/dev/null 2>&1 && _merge_lease_ready_grant_enabled || return 1
+	mog_pr="$(jq -r '.number // ""' <<< "${mog_row:-null}" 2>/dev/null)" || mog_pr=""
+	mog_head="$(jq -r '.head_sha // ""' <<< "${mog_row:-null}" 2>/dev/null)" || mog_head=""
+	mog_head_ref="$(jq -r '.head // ""' <<< "${mog_row:-null}" 2>/dev/null)" || mog_head_ref=""
+	mog_head_repo="$(jq -r '.head_repo // ""' <<< "${mog_row:-null}" 2>/dev/null)" || mog_head_repo=""
+	mog_draft="$(jq -r '.draft // false' <<< "${mog_row:-null}" 2>/dev/null)" || mog_draft="true"
+	mog_labels="$(jq -r '[ (.labels // [])[] | if type == "object" then .name else . end ] | join("\n")' <<< "${mog_row:-null}" 2>/dev/null)" || mog_labels=""
+	_MT_MERGE_ON_GRANT_REASON="not_eligible"
+	if ! [[ "${mog_pr}" =~ ^[1-9][0-9]*$ ]] || [ "${mog_head_repo}" != "${MT_REPO}" ] || [ "${mog_draft}" != "false" ] \
+		|| ! [[ "${mog_head}" =~ ^[0-9a-f]{40}$ ]] \
+		|| printf '%s\n' "${mog_head_ref}" | grep -Eq -- "${ORCH_INTEGRATION_BRANCH_PATTERN:-^orchestrator/project-}"; then
+		return 1
+	fi
+	mog_block="$(_mt_merge_lease_block_label "${mog_labels}")"
+	if [ -n "${mog_block}" ]; then
+		_MT_MERGE_ON_GRANT_REASON="blocked_by_${mog_block}"
+		return 1
+	fi
+	# Forward-merge fallback heads keep stable's ancestry: merge commit only.
+	if [[ "${mog_head_ref}" =~ ^auto/forward-merge-stable- ]]; then
+		_MT_MERGE_ON_GRANT_METHOD="merge"
+		if [ "${FORWARD_MERGE_FALLBACK_AUTO_MERGE:-true}" != "true" ]; then
+			_MT_MERGE_ON_GRANT_REASON="forward_merge_auto_merge_disabled"
+			return 1
+		fi
+	fi
+	if declare -F _claude_live_copy_premerge_hold >/dev/null 2>&1; then
+		mog_hold_rc=0
+		PR_CHECKS_REPOSITORY="${MT_REPO}" _claude_live_copy_premerge_hold apply "${mog_pr}" "${mog_head}" "${mog_base}" || mog_hold_rc=$?
+		if [ "${mog_hold_rc}" -eq 1 ]; then
+			_MT_MERGE_ON_GRANT_REASON="claude_live_copy_hold"
+			return 1
+		elif [ "${mog_hold_rc}" -ne 0 ]; then
+			_MT_MERGE_ON_GRANT_REASON="claude_live_copy_unknown"
+			return 1
+		fi
+	fi
+	if ! _mt_merge_lease_head_approved_green "${mog_pr}" "${mog_head}" "${mog_base}"; then
+		_MT_MERGE_ON_GRANT_REASON="${_MT_HEAD_READY_REASON:-unknown}"
+		return 1
+	fi
+	# A missing guard (stale library) fails closed.
+	if ! declare -F _pr_merge_open_guard >/dev/null 2>&1 || ! declare -F _pr_base_fresh_for_merge >/dev/null 2>&1; then
+		_MT_MERGE_ON_GRANT_REASON="pr_state_unavailable"
+		return 1
+	fi
+	if ! PR_MERGE_OPEN_GUARD_LOGGED="" PR_CHECKS_REPOSITORY="${MT_REPO}" _pr_merge_open_guard "${mog_pr}" "${mog_head}" pre_merge; then
+		_MT_MERGE_ON_GRANT_REASON="$(printf '%s' "${PR_MERGE_OPEN_GUARD_REASON:-pr_state_unavailable}" | tr -c 'a-z0-9_' '_')"
+		return 1
+	fi
+	if ! PR_CHECKS_REPOSITORY="${MT_REPO}" REVIEW_FINAL_CI_WORKFLOW="" _pr_base_fresh_for_merge "${mog_pr}" "${mog_head}" "${mog_base}"; then
+		_MT_MERGE_ON_GRANT_REASON="base_$(printf '%s' "${PR_BASE_FRESHNESS_OUTCOME:-unknown}" | tr -c 'a-z0-9_' '_')"
+		return 1
+	fi
+	if ! gh_retry gh pr merge "${mog_pr}" --repo "${MT_REPO}" "--${_MT_MERGE_ON_GRANT_METHOD}" --auto --match-head-commit "${mog_head}" >/dev/null 2>&1; then
+		_MT_MERGE_ON_GRANT_REASON="merge_call_failed"
+		return 1
+	fi
+	_MT_MERGE_ON_GRANT_REASON="head_approved_green"
+	mog_issues="$(gh_retry gh api graphql -f query='query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n){closingIssuesReferences(first:10){nodes{number}}}}}' \
+		-f "o=${mog_owner}" -f "r=${mog_name}" -F "n=${mog_pr}" --jq '.data.repository.pullRequest.closingIssuesReferences.nodes[].number' 2>/dev/null || true)"
+	while IFS= read -r mog_issue; do
+		[[ "${mog_issue}" =~ ^[1-9][0-9]*$ ]] || continue
+		GH_RETRY_IDEMPOTENT=true gh_retry _safe_gh_jq -X POST "repos/${MT_REPO}/issues/${mog_issue}/labels" -f "labels[]=ai:ready-to-merge" >/dev/null 2>&1 \
+			|| _mt_warn "MERGE_LEASE pr=${mog_pr} base=${mog_base} mode=tick issue=${mog_issue} outcome=label_failed reason=merged_on_grant"
+	done <<< "${mog_issues}"
+	return 0
+}
+
+# _mt_merge_lease_grant_merge <pr_row_json> <base>
+# Runs _mt_merge_on_grant in a subshell, so the library globals its gates
+# set (the lease record re-read of _pr_base_fresh_for_merge, the checks
+# state) never leak into the tick that granted the slot. Copies the result
+# back into _MT_MERGE_ON_GRANT_REASON / _MT_MERGE_ON_GRANT_METHOD. Returns 0
+# only when the merge call succeeded. No temp file: refuse (reason
+# tmp_unavailable) and let the caller dispatch.
+_mt_merge_lease_grant_merge()
+{
+	local mlgm_file mlgm_rc=0 mlgm_line=""
+	_MT_MERGE_ON_GRANT_REASON="tmp_unavailable"
+	_MT_MERGE_ON_GRANT_METHOD="squash"
+	mlgm_file="$(mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/merge-on-grant.XXXXXX" 2>/dev/null)" || return 1
+	(
+		mlgm_sub_rc=0
+		_mt_merge_on_grant "$1" "$2" || mlgm_sub_rc=$?
+		printf '%s %s\n' "${_MT_MERGE_ON_GRANT_REASON:-unknown}" "${_MT_MERGE_ON_GRANT_METHOD:-squash}" > "${mlgm_file}"
+		exit "${mlgm_sub_rc}"
+	) || mlgm_rc=$?
+	mlgm_line="$(head -n1 -- "${mlgm_file}" 2>/dev/null)" || mlgm_line=""
+	rm -f -- "${mlgm_file}"
+	_MT_MERGE_ON_GRANT_REASON="${mlgm_line%% *}"
+	_MT_MERGE_ON_GRANT_METHOD="${mlgm_line##* }"
+	[ -n "${_MT_MERGE_ON_GRANT_REASON}" ] || _MT_MERGE_ON_GRANT_REASON="unknown"
+	case "${_MT_MERGE_ON_GRANT_METHOD}" in squash|merge) ;; *) _MT_MERGE_ON_GRANT_METHOD="squash" ;; esac
+	[ "${mlgm_rc}" -eq 0 ] && [ "${_MT_MERGE_ON_GRANT_REASON}" = "head_approved_green" ]
+}
+
+# _mt_merge_lease_requeue_released <pr> <head_sha> <base> <listed_row_json>
+# Issue #11331: after a `revoked_idle` release, put a holder that is still
+# open, not a draft, unblocked, approved and green back in the queue (re-add
+# the wait label: the back of the queue). Its soft revoked_idle skip entry
+# lets the next grant reach it once (#10044 G3), and that grant goes through
+# merge-on-grant. Same switches as _mt_merge_on_grant. Runs in a subshell
+# (no tick state changes). API calls: _mt_merge_lease_head_approved_green and
+# 1 label POST. Never fails the tick.
+# Log: MERGE_LEASE pr=<n> base=<b> mode=tick outcome=requeued
+# reason=revoked_idle_approved_green, or outcome=requeue_skipped reason=<token>.
+_mt_merge_lease_requeue_released()
+{
+	(
+		mlr_pr="$1"; mlr_head="$2"; mlr_base="$3"; mlr_row="$4"; mlr_why=""
+		if [ "${ENABLE_AUTO_MERGE:-true}" != "true" ] || [ "${MT_PR_CHECKS_LIB_LOADED:-}" != "true" ] \
+			|| ! declare -F _merge_lease_ready_grant_enabled >/dev/null 2>&1 || ! _merge_lease_ready_grant_enabled \
+			|| ! declare -F _merge_lease_label_wait >/dev/null 2>&1; then
+			mlr_why="disabled"
+		elif [ -z "${mlr_row}" ] || [ "$(jq -r '.number // ""' <<< "${mlr_row}" 2>/dev/null)" != "${mlr_pr}" ]; then
+			mlr_why="not_listed_open"
+		elif [ "$(jq -r '.draft // false' <<< "${mlr_row}" 2>/dev/null)" != "false" ] \
+			|| [ "$(jq -r '.head_repo // ""' <<< "${mlr_row}" 2>/dev/null)" != "${MT_REPO}" ]; then
+			mlr_why="not_eligible"
+		else
+			mlr_block="$(_mt_merge_lease_block_label "$(jq -r '[ (.labels // [])[] | if type == "object" then .name else . end ] | join("\n")' <<< "${mlr_row}" 2>/dev/null)")"
+			if [ -n "${mlr_block}" ]; then
+				mlr_why="blocked_by_${mlr_block}"
+			elif ! _mt_merge_lease_head_approved_green "${mlr_pr}" "${mlr_head}" "${mlr_base}"; then
+				mlr_why="${_MT_HEAD_READY_REASON:-unknown}"
+			elif ! PR_CHECKS_REPOSITORY="${MT_REPO}" _merge_lease_label_wait "${mlr_pr}"; then
+				mlr_why="label_failed"
+			fi
+		fi
+		if [ -z "${mlr_why}" ]; then
+			_mt_log "MERGE_LEASE pr=${mlr_pr} base=${mlr_base} mode=tick outcome=requeued reason=revoked_idle_approved_green"
+		else
+			_mt_log "MERGE_LEASE pr=${mlr_pr} base=${mlr_base} mode=tick outcome=requeue_skipped reason=${mlr_why}"
+		fi
+		exit 0
+	) || true
+	return 0
 }
 
 _mt_release() {

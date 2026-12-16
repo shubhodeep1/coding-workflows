@@ -26502,9 +26502,126 @@ STALL_EOF
       ;;
 
     attempt_merge)
-      echo "  Issue #${issue_num} stuck at ready-to-merge. Main merge loop will retry."
-      tg_notify "Stall recovery: issue #${issue_num} stuck at ready-to-merge for ${stall_minutes}m (attempt $((recovery_count + 1))). Merge loop will retry."$'\n'"Issue: $(_gh_url "issues/${issue_num}")" "DEBUG"
-      STALL_RECOVERY_SHOULD_INCREMENT="true"
+      # Issue #11331: this arm used to only log, so an approved, green PR
+      # with no merge-queue label (its merge-lease grant dispatched a review
+      # that took the clean_same_head skip, then revoked_idle dropped it)
+      # never merged and the ladder escalated it to a human. With
+      # STALL_MERGE_REQUIRED_CHECKS_ENABLED on (default) it resolves the
+      # implementation PR, requires an ai-review/head-gate success posted by
+      # the pipeline login on the head, and runs the standalone merge chain
+      # (_standalone_attempt_merge_required_checks: open, mergeable, base
+      # freshness through the merge lease, green required checks, head-bound
+      # merge). A busy lease labels the PR ai:merge-lease-wait (requeued).
+      # Switch off: the legacy log-only body, unchanged.
+      # Log: ORCH_STALL_MERGE issue=<n> pr=<n|-> head=<sha|invalid>
+      # outcome=merge_requested|requeued|refused|skipped|legacy reason=<token>
+      # API calls: the resolver's reads, 1 statuses read, one memoized
+      # trusted-login read, and the merge chain's reads.
+      local _osm_pr="" _osm_pr_json="" _osm_state="" _osm_mergeable="" _osm_head="" _osm_base="" _osm_head_ref=""
+      local _osm_head_repo="" _osm_log_head="invalid" _osm_outcome="" _osm_reason="" _osm_statuses="" _osm_login="" _osm_gate=""
+      if ! _stall_merge_required_checks_enabled; then
+        echo "  Issue #${issue_num} stuck at ready-to-merge. Main merge loop will retry."
+        tg_notify "Stall recovery: issue #${issue_num} stuck at ready-to-merge for ${stall_minutes}m (attempt $((recovery_count + 1))). Merge loop will retry."$'\n'"Issue: $(_gh_url "issues/${issue_num}")" "DEBUG"
+        echo "ORCH_STALL_MERGE issue=${issue_num} pr=- head=invalid outcome=legacy reason=required_checks_chain_disabled"
+        STALL_RECOVERY_SHOULD_INCREMENT="true"
+      else
+        STALL_IMPL_PR_FAILURE_REASON=""
+        STALL_MERGE_REFUSAL_REASON=""
+        STALL_MERGE_CHECKS_IN_FLIGHT="false"
+        PR_BASE_FRESHNESS_OUTCOME=""
+        # Never resolve the merge candidate from a bare cross-reference
+        # (issue #3816 / PR #3828 incident).
+        if _resolve_issue_implementation_pr "${issue_num}"; then
+          _osm_pr="${STALL_IMPL_PR_NUM:-}"
+          _osm_pr_json="${STALL_IMPL_PR_JSON:-}"
+        fi
+        if ! [[ "${_osm_pr}" =~ ^[0-9]+$ ]]; then
+          _osm_pr=""
+          _osm_outcome="skipped"
+          if [ "${STALL_IMPL_PR_FAILURE_REASON:-}" = "pr_fetch_failed" ]; then
+            # Inconclusive lookup: retry next poll without spending budget.
+            _osm_reason="pr_lookup_failed"
+            STALL_RECOVERY_EFFECTIVE_ACTION="attempt_merge_skipped_pr_lookup_failed"
+          else
+            _osm_reason="no_implementation_pr"
+            STALL_RECOVERY_EFFECTIVE_ACTION="attempt_merge_skipped_no_implementation_pr"
+            STALL_RECOVERY_SHOULD_INCREMENT="true"
+          fi
+        else
+          [ -n "${_osm_pr_json}" ] || _osm_pr_json="$(gh_retry gh api "repos/${GITHUB_REPOSITORY}/pulls/${_osm_pr}" 2>/dev/null || echo "")"
+          _osm_state="$(printf '%s' "${_osm_pr_json}" | jq -r 'if (type == "object" and .state?) then .state else empty end' 2>/dev/null | tail -n1)"
+          _osm_mergeable="$(printf '%s' "${_osm_pr_json}" | jq -r 'if (type == "object" and (.mergeable == true or .mergeable == false)) then .mergeable else empty end' 2>/dev/null | tail -n1)"
+          _osm_head="$(printf '%s' "${_osm_pr_json}" | jq -r 'if (type == "object" and .head.sha?) then .head.sha else empty end' 2>/dev/null | tail -n1)"
+          _osm_base="$(printf '%s' "${_osm_pr_json}" | jq -r 'if (type == "object" and .base.ref?) then .base.ref else empty end' 2>/dev/null | tail -n1)"
+          _osm_head_ref="$(printf '%s' "${_osm_pr_json}" | jq -r 'if (type == "object" and .head.ref?) then .head.ref else empty end' 2>/dev/null | tail -n1)"
+          _osm_head_repo="$(printf '%s' "${_osm_pr_json}" | jq -r 'if type == "object" then (.head.repo.full_name? // "") else "" end' 2>/dev/null | tail -n1)"
+          # A fork (or deleted-fork) head gets no final-CI dispatch.
+          if [ -z "${_osm_head_repo}" ] || [ "${_osm_head_repo}" != "${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}" ]; then
+            _osm_head_ref=""
+          fi
+          if [[ "${_osm_head}" =~ ^[0-9a-f]{40}$ ]]; then
+            _osm_log_head="${_osm_head}"
+          fi
+          # Approved: the newest ai-review/head-gate status on this head is a
+          # success posted by the pipeline's own login (unblock_trusted_login),
+          # so a PR author cannot forge it. Any read failure refuses.
+          _osm_gate="unavailable"
+          if [ "${_osm_log_head}" != "invalid" ]; then
+            unblock_trusted_login >/dev/null 2>&1 || true
+            _osm_login="${UNBLOCK_TRUSTED_LOGIN:-}"
+            if [ -n "${_osm_login}" ] \
+              && _osm_statuses="$(gh_retry _safe_gh_jq "repos/${GITHUB_REPOSITORY}/commits/${_osm_head}/statuses?per_page=100" 2>/dev/null)"; then
+              _osm_gate="$(printf '%s' "${_osm_statuses}" | jq -r --arg login "${_osm_login}" '
+                if type == "array" then
+                  ([.[] | select(type == "object" and .context == "ai-review/head-gate")]
+                  | if length == 0 then "absent"
+                  else (max_by([(.created_at // ""), (.id // 0)])
+                    | if ((.state // "") == "success") and (((.creator.login? // "") | tostring | ascii_downcase) == ($login | ascii_downcase))
+                      then "success" else "not_success" end) end)
+                else "unavailable" end
+              ' 2>/dev/null || echo "unavailable")"
+            fi
+          fi
+          if [ "${_osm_gate}" != "success" ]; then
+            _osm_outcome="refused"
+            _osm_reason="not_approved"
+            STALL_RECOVERY_EFFECTIVE_ACTION="attempt_merge_refused_not_approved"
+            STALL_RECOVERY_SHOULD_INCREMENT="true"
+          elif _standalone_attempt_merge_required_checks "${issue_num}" "${_osm_pr}" "${_osm_state}" "${_osm_mergeable}" \
+            "${_osm_head}" "${_osm_base}" "${_osm_head_ref}"; then
+            _osm_outcome="merge_requested"
+            _osm_reason="approved_green"
+            STALL_RECOVERY_EFFECTIVE_ACTION="attempt_merge_merge_requested"
+            STALL_RECOVERY_SHOULD_INCREMENT="true"
+          elif [ "${PR_BASE_FRESHNESS_OUTCOME:-}" = "lease_wait" ]; then
+            # The lease gate labelled the PR; re-adding the label is an
+            # idempotent belt-and-braces step. Waiting in the queue is not a
+            # failed attempt.
+            if declare -F _merge_lease_label_wait >/dev/null 2>&1; then
+              PR_CHECKS_REPOSITORY="${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}" _merge_lease_label_wait "${_osm_pr}" || true
+            fi
+            _osm_outcome="requeued"
+            _osm_reason="merge_lease_wait"
+            STALL_RECOVERY_EFFECTIVE_ACTION="attempt_merge_requeued_merge_lease_wait"
+          elif [ "${PR_BASE_FRESHNESS_OUTCOME:-}" = "release_gate_hold" ]; then
+            _osm_outcome="skipped"
+            _osm_reason="release_gate_hold"
+            STALL_RECOVERY_EFFECTIVE_ACTION="attempt_merge_skipped_release_gate_hold"
+          elif [ "${STALL_MERGE_CHECKS_IN_FLIGHT:-false}" = "true" ]; then
+            _osm_outcome="skipped"
+            _osm_reason="checks_in_flight"
+            STALL_RECOVERY_EFFECTIVE_ACTION="attempt_merge_skipped_checks_in_flight"
+          else
+            _osm_outcome="refused"
+            _osm_reason="$(printf '%s' "${STALL_MERGE_REFUSAL_REASON:-unknown}" | tr -c 'a-z0-9_' '_')"
+            [ -n "${_osm_reason}" ] || _osm_reason="unknown"
+            STALL_RECOVERY_EFFECTIVE_ACTION="attempt_merge_refused_${_osm_reason}"
+            STALL_RECOVERY_SHOULD_INCREMENT="true"
+          fi
+        fi
+        echo "ORCH_STALL_MERGE issue=${issue_num} pr=${_osm_pr:--} head=${_osm_log_head} outcome=${_osm_outcome} reason=${_osm_reason}"
+        tg_notify "Stall recovery: issue #${issue_num} stuck at ready-to-merge for ${stall_minutes}m (attempt $((recovery_count + 1))). Merge attempt: ${_osm_outcome} (${_osm_reason})."$'\n'"Issue: $(_gh_url "issues/${issue_num}")" "DEBUG"
+      fi
       ;;
 
     close_and_reissue)

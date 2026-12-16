@@ -1402,8 +1402,11 @@ class JudgeDecisionLeaseGrant(unittest.TestCase):
 		_judge_status(with_judge, _sha(5))
 		with_gate = self._free([5])
 		_gates_ok(with_gate, 5)
-		h1, _ = _p2_tick(with_judge)
-		h2, _ = _p2_tick(with_gate)
+		# Issue #11331: merge on grant adds the approved-green, open-guard and
+		# freshness reads to a head-gate grant only; it is off here so the
+		# eligibility reads of both grants are compared.
+		h1, _ = _p2_tick(with_judge, env={"ENABLE_AUTO_MERGE": "false"})
+		h2, _ = _p2_tick(with_gate, env={"ENABLE_AUTO_MERGE": "false"})
 		def reads(h: _Harness) -> list[str]:
 			# Issue #10098: a confirmed head-gate waiter also gets the ready-
 			# first mergeability read (pulls/<n>); a judge-decision waiter is
@@ -1533,7 +1536,9 @@ class LeaseSkipList(unittest.TestCase):
 	def test_idle_holder_with_cancelled_ci_reads_the_runs_once(self) -> None:
 		runs = {_sha(4): [{"id": 12, "name": "CI", "status": "completed", "conclusion": "cancelled", "event": "pull_request"}]}
 		h = _Harness(LeaseRevocation()._holder(updated=OLD, extra={"runs": runs}))
-		res = h.train_fn('_mt_merge_lease_tick "${PRS_JSONL}" ""', {"PRS_JSONL": _p2_jsonl(h.state["pulls"], {})})
+		# Issue #11331: the revoked_idle requeue's own checks read is off
+		# here; this test counts the revocation's reads.
+		res = h.train_fn('_mt_merge_lease_tick "${PRS_JSONL}" ""', {"PRS_JSONL": _p2_jsonl(h.state["pulls"], {}), "ENABLE_AUTO_MERGE": "false"})
 		self.assertIn("outcome=released reason=revoked_idle", res.stdout + res.stderr)
 		# One head runs read; the active-run listing (issue #9983 G2) reads
 		# actions/runs?status= pages, not the head.
