@@ -25,6 +25,10 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Own job (§26): 0 -> 1 job an hour. No existing job runs on this hourly
+  # schedule in this repository, and folding the scan into another workflow's
+  # job would hand GH_PAT log reads of every consumer to unrelated steps and
+  # tie this alert to that job's trigger and failures.
   env-gap-check:
     if: github.repository == 'shubhodeep1/coding-workflows'
     runs-on: ubuntu-26.04
@@ -50,6 +54,10 @@ jobs:
             echo "::error::secrets.GH_PAT is required to read consumer job logs."
             exit 1
           fi
+          # argparse exits 2 on a bad --since-minutes, the same code as "gaps found".
+          case "${SINCE_MINUTES}" in
+            ''|*[!0-9]*) echo "::error::since_minutes must be a whole number of minutes, got '${SINCE_MINUTES}'."; exit 1 ;;
+          esac
           body="${RUNNER_TEMP}/env-gap-telegram.txt"
           echo "telegram_body=${body}" >> "${GITHUB_OUTPUT}"
           rc=0

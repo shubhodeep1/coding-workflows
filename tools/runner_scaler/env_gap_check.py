@@ -158,11 +158,27 @@ def recent_droplet_jobs(client: Client, repo: str, since: datetime, max_jobs: in
 	return jobs[:max_jobs]
 
 
-def hosted_baseline(client: Client, repo: str, workflow_id: int, job_name: str) -> dict | None:
-	"""The newest completed GitHub-hosted job with this name in this workflow."""
-	runs = client.get_json(f"/repos/{repo}/actions/workflows/{workflow_id}/runs?per_page=50&status=completed").get("workflow_runs", [])
-	for run in runs:
-		for job in client.get_json(f"/repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100").get("jobs", []):
+# Completed runs per workflow searched for a hosted baseline. Bounds the walk
+# (1 runs listing + up to this many jobs listings) on the shared GH_PAT budget
+# when a workflow has no hosted history left (a fully migrated consumer).
+BASELINE_RUNS = 20
+
+
+def hosted_baseline(client: Client, repo: str, workflow_id: int, job_name: str, cache: dict | None = None) -> dict | None:
+	"""The newest completed GitHub-hosted job with this name in this workflow.
+
+	`cache` (one per check() call) keeps the runs listing per workflow and the
+	jobs listing per run, so several job names of one workflow walk it once.
+	"""
+	cache = {} if cache is None else cache
+	runs_key = ("runs", repo, workflow_id)
+	if runs_key not in cache:
+		cache[runs_key] = client.get_json(f"/repos/{repo}/actions/workflows/{workflow_id}/runs?per_page={BASELINE_RUNS}&status=completed").get("workflow_runs", [])
+	for run in cache[runs_key]:
+		jobs_key = ("jobs", repo, run["id"])
+		if jobs_key not in cache:
+			cache[jobs_key] = client.get_json(f"/repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100").get("jobs", [])
+		for job in cache[jobs_key]:
 			if job["name"] == job_name and not is_droplet(job) and job.get("conclusion") in ("success", "failure") and job.get("runner_name"):
 				return job
 	return None
@@ -173,6 +189,7 @@ def check(client: Client, repos: list[str], since: datetime, max_jobs: int) -> d
 	shared: list[dict] = []
 	errors: list[str] = []
 	scanned = 0
+	baseline_cache: dict = {}
 	for repo in repos:
 		try:
 			jobs = recent_droplet_jobs(client, repo, since, max_jobs)
@@ -194,7 +211,7 @@ def check(client: Client, repos: list[str], since: datetime, max_jobs: int) -> d
 			if not found:
 				continue
 			try:
-				baseline_job = hosted_baseline(client, repo, job["_workflow_id"], job["name"])
+				baseline_job = hosted_baseline(client, repo, job["_workflow_id"], job["name"], baseline_cache)
 				baseline = markers_in(client.job_log(repo, baseline_job["id"])) if baseline_job else None
 			except (urllib.error.URLError, OSError) as error:
 				errors.append(f"{repo} job {job['id']}: baseline failed: {error}")
