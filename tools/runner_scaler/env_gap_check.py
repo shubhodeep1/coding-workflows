@@ -17,6 +17,7 @@ Exit codes: 0 no droplet-only gap, 2 at least one, 1 the check itself failed.
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import os
 import re
@@ -187,7 +188,7 @@ def check(client: Client, repos: list[str], since: datetime, max_jobs: int) -> d
 					continue
 				errors.append(f"{repo} job {job['id']}: log failed: {error}")
 				continue
-			except (urllib.error.URLError, OSError) as error:
+			except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as error:
 				errors.append(f"{repo} job {job['id']}: log failed: {error}")
 				continue
 			scanned += 1
@@ -196,7 +197,7 @@ def check(client: Client, repos: list[str], since: datetime, max_jobs: int) -> d
 			try:
 				baseline_job = hosted_baseline(client, repo, job["_workflow_id"], job["name"])
 				baseline = markers_in(client.job_log(repo, baseline_job["id"])) if baseline_job else None
-			except (urllib.error.URLError, OSError) as error:
+			except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as error:
 				errors.append(f"{repo} job {job['id']}: baseline failed: {error}")
 				baseline_job, baseline = None, None
 			for name, line in sorted(found.items()):

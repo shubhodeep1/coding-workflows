@@ -5978,7 +5978,11 @@ changes since the bake (the poller's full-history checkout of tele-funtoken took
 ~550 s from scratch). `rebake.sh` clones them with `GH_TOKEN` (the workflow
 passes `secrets.GH_PAT`) and copies them to the bake droplet as git bundles
 over SSH with a one-time key only that droplet trusts and that the bake removes;
-no GitHub credential reaches the droplet or the snapshot. Set
+no GitHub credential reaches the droplet or the snapshot. Before the runner
+starts, a droplet keeps only the clone of the repository its JIT runner serves
+(read from the JIT config's `gitHubUrl`) and removes every other one, or all of
+them when that repository cannot be read (`RUNNER_BOOT outcome=preload_pruned`),
+so a job cannot read another consumer's source. Set
 `REBAKE_PRELOAD_REPOS=false` to bake without them.
 
 **Catching droplet-only environment gaps.** Two checks look for what a

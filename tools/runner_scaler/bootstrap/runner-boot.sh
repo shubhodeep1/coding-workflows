@@ -387,6 +387,41 @@ self_check()
 	[ "${JIT_CONFIG}" = "BAKE" ] || [[ "${JIT_CONFIG}" =~ ^[A-Za-z0-9+/=]{100,}$ ]] || fail_boot jit_config_invalid
 }
 
+jit_repo()
+{
+	# owner/name of the repository this droplet's JIT runner serves, from the
+	# gitHubUrl in the JIT config's .runner file; empty when it cannot be read.
+	printf '%s' "${JIT_CONFIG}" | base64 -d 2> /dev/null | python3 -c '
+import base64, json, re, sys
+runner = json.loads(base64.b64decode(json.load(sys.stdin)[".runner"]).decode("utf-8-sig"))
+match = re.fullmatch(r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)/?", str(runner.get("gitHubUrl") or ""))
+print(match.group(1) if match else "")
+' 2> /dev/null || true
+}
+
+prune_preloaded_repos()
+{
+	# The image holds a clone of every consumer repository (preload_repos), but
+	# this droplet runs one repository's job, as RUNNER_USER, which owns those
+	# clones. Keep only that repository's clone, so a job cannot read another
+	# consumer's source; when the repository is unknown, remove them all (the
+	# job's checkout then fetches from scratch).
+	[ -d "${WORK_DIR}" ] || return 0
+	local repo name="" keep="" entry
+	repo="$(jit_repo)"
+	if [ -n "${repo}" ]; then
+		name="${repo#*/}"
+		# Read the file directly: git refuses a repository owned by another user.
+		[ "$(git config --file "${WORK_DIR}/${name}/${name}/.git/config" --get remote.origin.url 2> /dev/null)" = "https://github.com/${repo}" ] && keep="${name}"
+	fi
+	for entry in "${WORK_DIR}"/* "${WORK_DIR}"/.[!.]*; do
+		[ -e "${entry}" ] || continue
+		[ -n "${keep}" ] && [ "${entry##*/}" = "${keep}" ] && continue
+		rm -rf "${entry}" || return 1
+	done
+	console "outcome=preload_pruned repo=${repo:-unknown} kept=${keep:-none}"
+}
+
 main()
 {
 	console "outcome=started runner_version=${RUNNER_VERSION}"
@@ -409,6 +444,7 @@ main()
 	grep -qx "RUNNER_TOOL_CACHE=${TOOL_CACHE_DIR}" "${RUNNER_DIR}/.env" || fail_boot runner_env_failed
 	self_check
 	console "outcome=self_check_passed"
+	prune_preloaded_repos || fail_boot preload_prune_failed
 	# One job, then exit: a JIT runner is ephemeral by construction.
 	set +e
 	runuser -u "${RUNNER_USER}" -- bash -c 'cd "$1" && exec ./run.sh --jitconfig "$2"' runner-boot "${RUNNER_DIR}" "${JIT_CONFIG}" > "${RUN_LOG}" 2>&1
