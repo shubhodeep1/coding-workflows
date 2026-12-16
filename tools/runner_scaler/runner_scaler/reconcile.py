@@ -343,6 +343,13 @@ class Scaler:
 				continue
 			if not ran:
 				if age > self.config.register_timeout_seconds:
+					if name not in self.created and runner is None:
+						# Inherited from before a restart, so `ran` (in memory) is
+						# unknown. Its JIT runner was listed from the moment it was
+						# generated; gone now means GitHub removed it after its job,
+						# and the droplet is between job end and power-off.
+						self._destroy(droplet, "runner_gone", summary, alive_names)
+						continue
 					if name in self.created:
 						self._boot_outcome(name, False, "register_timeout")
 					self._destroy(droplet, "register_timeout", summary, alive_names)

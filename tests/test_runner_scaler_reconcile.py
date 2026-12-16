@@ -11,6 +11,7 @@ import pytest
 
 from runner_scaler_fakes import JIT, OTHER_REPO, REPO, VPC, Harness, job_event
 from runner_scaler.api import ApiError
+from runner_scaler.breaker import CLOSED
 from runner_scaler.reconcile import (
 	BOOT_REPORT_TOKEN_PLACEHOLDER,
 	BOOT_REPORT_URL_PLACEHOLDER,
@@ -588,3 +589,50 @@ def test_boot_reports_are_bounded() -> None:
 		name = f"do-runner-digital-pa-{index:08x}"
 		h.scaler.handle_boot_report(name, boot_report_token("s", name), {"result": "runner_exited", "reason": "runner_exit_0", "exit_code": 0})
 	assert len(h.scaler.boot_reports) == 200
+
+
+def _restarted(h: Harness) -> Scaler:
+	return Scaler(config=h.config, github=h.github, do=h.do, breaker=h.breaker, alerter=h.alerter, user_data_template=h.scaler.user_data_template, clock=h.clock, log=h._log, new_suffix=h._suffix)
+
+
+def test_restart_destroys_a_finished_droplet_as_runner_gone_not_register_timeout() -> None:
+	# 2026-12-16: each scaler deploy destroyed one droplet as register_timeout;
+	# it had run its job, but the new process had no memory of that.
+	h = Harness()
+	h.queue(1)
+	h.scaler.reconcile()
+	name = h.do.names()[0]
+	h.clock.advance(h.config.register_timeout_seconds + 1)
+	# The job ran and finished; GitHub removed the ephemeral runner; the droplet
+	# has not powered off yet when the restarted scaler takes its first pass.
+	del h.github.runners[REPO][name]
+	restarted = _restarted(h)
+	restarted.reconcile()
+	assert not h.do.droplets
+	assert [o["reason"] for o in h.outcomes("destroyed")] == ["runner_gone"]
+	assert h.outcomes("boot") == []
+	assert h.breaker.state == CLOSED
+
+
+def test_restart_still_times_out_an_inherited_droplet_whose_runner_never_came_online() -> None:
+	h = Harness()
+	h.queue(1)
+	h.scaler.reconcile()
+	h.clock.advance(h.config.register_timeout_seconds + 1)
+	restarted = _restarted(h)
+	restarted.reconcile()
+	assert [o["reason"] for o in h.outcomes("destroyed")] == ["register_timeout"]
+
+
+def test_same_process_droplet_without_its_runner_is_still_a_boot_failure() -> None:
+	# This process saw the whole life: a runner gone without ever running means
+	# the registration expired before the droplet connected.
+	h = Harness()
+	h.queue(1)
+	h.scaler.reconcile()
+	name = h.do.names()[0]
+	del h.github.runners[REPO][name]
+	h.clock.advance(h.config.register_timeout_seconds + 1)
+	h.scaler.reconcile()
+	assert h.outcomes("destroyed")[0]["reason"] == "register_timeout"
+	assert h.outcomes("boot")[0]["result"] == "failed"
