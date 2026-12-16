@@ -5,13 +5,29 @@
   "entry_id": "processed_command_11390_7772538796_approved",
   "issue_number": 11390,
   "metadata": {
+    "branch": "ai/issue-11390",
+    "changed_files": [
+      ".github/workflows/orchestrate_poll.yml",
+      ".github/workflows/plan.yml",
+      "README.md",
+      "agents.d/11390-wip-cap-priority-exempt.md",
+      "changelog.d/11390-wip-cap-priority-exempt.md",
+      "scripts/orchestrate_poll_process.sh",
+      "scripts/plan_base_ci_gate.sh",
+      "tests/test_plan_base_ci_gate.py"
+    ],
+    "issue_number": 11390,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/11390",
+    "pr_number": 11402,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/11402",
+    "run_attempt": "1",
+    "run_id": "49809381141",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/49809381141"
   },
   "run_attempt": 1,
   "run_id": "49809381141",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-16T13:38:59Z",
+  "status": "completed",
+  "timestamp": "2026-12-16T14:21:31Z",
   "workflow": "implement"
 }
