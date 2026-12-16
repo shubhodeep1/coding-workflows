@@ -254,6 +254,12 @@ class SystemPythonJobTest(unittest.TestCase):
 		jobs = _ci_jobs()
 		for step in jobs[self.SYSTEM_PYTHON_JOB_ID]["steps"]:
 			with self.subTest(step=step.get("name")):
+				if step.get("name") == "Setup Python 3.12 for offloaded orchestrate poll tests":
+					# #11155: 3.12 only for the offloaded poll tests; it must not
+					# touch PATH, so the job keeps testing /usr/bin/python3.
+					self.assertEqual(str(step.get("with", {}).get("update-environment")).lower(), "false")
+					self.assertIn("strategy.job-index", step.get("if", ""))
+					continue
 				self.assertFalse(str(step.get("uses", "")).startswith("actions/setup-python"))
 		steps = self._steps()
 		self.assertIn('/usr/bin/python3 -m venv "${RUNNER_TEMP}/system-python-venv"', steps["Setup Python"]["run"])

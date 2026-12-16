@@ -1,0 +1,4 @@
+<!-- changelog: added -->
+- **Telegram alert when the runner scaler goes down.** Refs #9725. New scheduled workflow `.github/workflows/runner-scaler-health-probe.yml` probes `https://runner-scaler-wlmas.ondigitalocean.app/healthz` every 10 minutes (3 attempts, 20 s apart) through `scripts/runner_scaler_health_probe.sh` and sends one CRITICAL Telegram message when the scaler goes down and one WARNING message when it recovers. The previous state is kept in the Actions cache, so an ongoing outage does not repeat the alert. Each run logs `RUNNER_SCALER_PROBE outcome=<up|down> prev=… change=<none|down|recovered> http=… attempts=… alert=…` and stays green, so an outage never opens a failure-triage or heal issue. DigitalOcean's own Uptime alerts cannot reach Telegram, which is why this lives here.
+
+What this means for consumer repos: nothing; the workflow runs only in `shubhodeep1/coding-workflows`.

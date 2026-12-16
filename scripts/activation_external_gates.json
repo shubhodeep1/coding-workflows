@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "description": "External allowlists a workflow must be added to before it can run (issue #11183). Read by scripts/activation_cross_repo.py from the trusted support checkout. match: literal substrings searched in the called workflow's text and the changed caller workflow's text. entry_template placeholders: {repo}, {file}, {ref} (the callee's), {git_ref} (refs/tags/stable for stable, a 40-hex ref as is, vN[.N...] as refs/tags/<ref>, else refs/heads/<ref>). Deployed state is never read; it stays an operator check.",
+  "gates": [
+    {
+      "id": "agent-db-bridge-oidc",
+      "match": ["cs_bridge_query.sh", "agent-db-bridge"],
+      "system": "DigitalOcean app mongo-explorer (aab42cfa-3295-4556-88c8-3487428020b4), app-level variable CLAUDE_AGENT_DB_BRIDGE_OIDC_ALLOWED_WORKFLOWS (comma-separated exact entries)",
+      "gate": "The agent DB bridge accepts an OIDC caller only when the workflow's job_workflow_ref is listed in CLAUDE_AGENT_DB_BRIDGE_OIDC_ALLOWED_WORKFLOWS on the mongo-explorer app.",
+      "entry_template": "{repo}/.github/workflows/{file}@{git_ref}",
+      "verify": "Read CLAUDE_AGENT_DB_BRIDGE_OIDC_ALLOWED_WORKFLOWS on the mongo-explorer app and confirm it holds the entry exactly; then confirm one authorized bridge read from the workflow succeeds."
+    },
+    {
+      "id": "claude-pool-broker",
+      "match": [".github/actions/claude-pool-token"],
+      "system": "Cloudflare Worker claude-pool-broker (FT_GAMES_CF account), ALLOWED_WORKFLOW_FILES in tools/claude-pool-broker/src/index.ts",
+      "gate": "The broker grants a Claude pool token only to workflow files named in ALLOWED_WORKFLOW_FILES, and the deployed claude-pool-broker Worker must be redeployed from main after that entry merged.",
+      "entry_template": "{file}",
+      "source_allowlist": {
+        "path": "tools/claude-pool-broker/src/index.ts",
+        "symbol": "ALLOWED_WORKFLOW_FILES",
+        "source_repo": "shubhodeep1/coding-workflows"
+      },
+      "verify": "Confirm the deployed claude-pool-broker Worker was deployed from a main commit whose ALLOWED_WORKFLOW_FILES contains the entry (the deployed Worker's allowlist contains the file)."
+    }
+  ]
+}
