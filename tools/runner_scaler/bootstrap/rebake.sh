@@ -170,12 +170,18 @@ main()
 	doctl apps update "${APP_ID}" --spec "${WORK}/spec-new.json" --wait > /dev/null
 	log "outcome=deployed image=${snapshot} previous=${current_image}"
 
+	# Pruning runs after the deploy, so a failure here is logged, not fatal: the
+	# workflow's failure alert would otherwise say the scaler kept its old image.
+	# The image the scaler ran before this deploy (possibly an older rollback
+	# snapshot) is never pruned, so it stays available for rollback.
 	doctl compute snapshot list --resource droplet --format ID,Name,CreatedAt --no-header \
 		| awk '$2 ~ /^runner-bake-/' | sort -k3 -r | tail -n +"$((KEEP_SNAPSHOTS + 1))" \
 		| while read -r id name _; do
 			[ "${id}" = "${snapshot}" ] && continue
+			[ "${id}" = "${current_image}" ] && continue
 			doctl compute snapshot delete "${id}" --force > /dev/null && log "outcome=pruned snapshot=${name}"
-		done
+		done \
+		|| log "outcome=prune_failed (deploy of ${snapshot} already succeeded)"
 }
 
 main "$@"
