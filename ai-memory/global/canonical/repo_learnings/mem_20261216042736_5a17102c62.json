@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.85,
+  "details": "All sampled implementation PRs add both fragment files and put the documentation there. Plans should list these fragment paths in files_touched so scope guards pass. This matters on every plan that changes workflow behaviour.",
+  "fingerprint": "9f8b258f71f7078152f942df390f29581cef964e3988a1dffed5f8a3b7150ec2",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "49715418609",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49715418609",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10856",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10975",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10978",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10984",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11120",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10861",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10983",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10985",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10989",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11122"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261216042736_5a17102c62",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "active",
+  "summary": "Every PR in this repo ships companion fragments: an agents.d/<issue>-<slug>.md and a changelog.d/<issue>-<slug>.md. README.md is updated when behaviour is user-facing. agents.md is never edited directly.",
+  "timestamps": {
+    "created_at": "2026-12-16T04:27:36Z",
+    "promoted_at": "2026-12-16T04:28:17Z",
+    "superseded_at": null
+  }
+}
