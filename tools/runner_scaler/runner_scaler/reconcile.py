@@ -656,6 +656,7 @@ class Scaler:
 				tags=[DROPLET_TAG, f"{REPO_TAG_PREFIX}{slug}"],
 				user_data=user_data,
 				vpc_uuid=self.config.vpc_uuid,
+				ssh_keys=self.config.ssh_keys,
 			)
 		except (ApiError, ValueError) as exc:
 			status = exc.status if isinstance(exc, ApiError) else 0

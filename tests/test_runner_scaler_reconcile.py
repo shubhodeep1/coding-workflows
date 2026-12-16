@@ -45,6 +45,13 @@ def test_one_droplet_per_queued_job_with_name_tags_and_user_data() -> None:
 	assert [call for call in h.github.calls if call[0] == "jit"][0] == ("jit", REPO, "do-runner-digital-pa-00000001", "do-runner")
 
 
+def test_configured_ssh_keys_go_on_every_droplet() -> None:
+	h = Harness(ssh_keys=("123",))
+	h.queue(1)
+	h.scaler.reconcile()
+	assert h.do.ssh_keys[h.do.names()[0]] == ("123",)
+
+
 def test_duplicate_and_replayed_events_never_over_create() -> None:
 	h = Harness()
 	for _ in range(3):
