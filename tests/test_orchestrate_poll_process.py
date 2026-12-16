@@ -21192,7 +21192,11 @@ def _run_security_pass_failed_fix_handler(tmp: str, login: str, comments: list[d
 		_extract_bash_function(script, signature)
 		for signature in (
 			"post_codex_trusted_comments_filter() {",
+			# Issue #11315 helpers the merged handler also calls.
+			"filter_trusted_post_codex_comments() {",
 			"extract_fix_issues_from_comment() {",
+			"extract_implement_fixup_blockers_from_comment() {",
+			"post_codex_comment_blockers() {",
 			"security_pass_handle_failed_fix_issue() {",
 		)
 	)
@@ -21217,6 +21221,8 @@ def _run_security_pass_failed_fix_handler(tmp: str, login: str, comments: list[d
 		"STATE_FILE": str(state_file),
 		"COMMENTS": json.dumps(comments),
 	})
+	# A helper the handler calls but the snippet lacks must fail by name.
+	assert "command not found" not in result.stderr, result.stderr
 	return result, state_file, original_state
 
 
