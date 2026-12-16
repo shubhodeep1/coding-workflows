@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tools/runner_scaler/env_gap_check.py:232-242 | severity=high | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: telegram_text() has no total length cap, so up to 8 gap blocks plus the header, the \"Not scanned (listing failed)\" line, \"Likely fix\" and the appended RUN_URL can exceed Telegram's 4096-character sendMessage limit.\n  WHY: Telegram rejects the message with HTTP 400, and scripts/tg_helpers.sh `_tg_send_now` only warns and returns 0 while the workflow step uses `>/dev/null || true`, so the alert is silently lost during large incidents. The reviewers rated this MAJOR, which is mapped here to high. glm-5_3-flash also notes that `summary[\"gaps\"][:8]` drops gap 9 and later with no \"(+N more)\" indicator.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tools/runner_scaler/env_gap_check.py:232-242 | severity=MAJOR | confidence=4\n  PROBLEM: telegram_text() has no length cap. Each gap adds about 510 characters, so 8 gaps come to about 4,100 characters. The header, the \"Not scanned\" line (up to about 250), \"Likely fix\", RUN_URL and the level prefix push the total past Telegram's 4096-character limit.\n  WHY: Telegram returns HTTP 400 \"message is too long\". scripts/tg_helpers.sh `_tg_send_now` (lines 281-287) only warns and returns 0, and the workflow step wraps the call in `>/dev/null || true`. The step stays green and no alert reaches the admin chat, which happens in fleet-wide incidents.\n- HARDENING_SUGGESTIONS: tools/runner_scaler/env_gap_check.py telegram_text() \u2014 build the closing lines first, with the repo list cut to about 300 characters. Add each gap's lines only while the total stays under about 3,500 characters, and add \"(+N more gaps; ...)\" if any are left out (about 8 lines). HARDENING_RISK_SCORE: 3\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tools/runner_scaler/env_gap_check.py:238-240 | severity=MAJOR | confidence=4\n  PROBLEM: The new \"Not scanned\" line appends every failed repository name without limiting the total alert size.\n  WHY: With gaps and failures across many repos, plus the appended run URL, the message exceeds Telegram's limit. The helper only warns and exits successfully, so the alert is lost while the workflow stays green.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tools/runner_scaler/env_gap_check.py:232-242 | severity=MAJOR | confidence=4\n  PROBLEM: The alert body has no length budget. 8 gap blocks, the header, the \"Not scanned\" line (about 310 characters with the 7 default repos), \"Likely fix\", the level prefix and the appended RUN_URL routinely exceed Telegram's 4096-character limit. `summary[\"gaps\"][:8]` at line 234 also drops gap 9 and later with no \"(+N more)\" indicator.\n  WHY: Telegram returns HTTP 400. scripts/tg_helpers.sh `_tg_send_now` (lines 277-287) only warns and returns 0, and the workflow step uses `>/dev/null || true`, so no alert reaches the admin chat on every hourly run.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "a4a1345c68688b3eb6e3a84561bb0b2038c4a5cfd968516a62dc3ce83f153734",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11393,
+    "run_id": "49849365046",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49849365046",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261216172642_ea5681bf69",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11393,
+    "run_id": "49849365046"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-16T17:26:42Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
