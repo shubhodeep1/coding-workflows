@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.75,
+  "details": "Changes to unblock verdicts (cancelled, closed-bypass, integration-cap) touched the scan, actions, judge and ledger layers together. The prompt template under prompts/_templates and its rendered prompts/mode-*.txt copy change together, and tests/test_assemble_prompt.py checks them. Plans should enumerate all layers and both prompt files.",
+  "fingerprint": "208b25e4cf16cb29cd803557f52a9a0f2541edbec9a59fdff6080f7a95b783fa",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "49715418609",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49715418609",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10856",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10975",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10978",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10984",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11120",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10861",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10983",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10985",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10989",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11122"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261216043016_100547b9ac",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator unblock and poll logic is split across scripts/orchestrate_poll_process.sh, orchestrate_lib.py, unblock_scan.py, unblock_actions.py, unblock_judge.sh and unblock_ledger.py. Verdict or bypass changes usually touch several of these plus the judge prompt.",
+  "timestamps": {
+    "created_at": "2026-12-16T04:30:16Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
