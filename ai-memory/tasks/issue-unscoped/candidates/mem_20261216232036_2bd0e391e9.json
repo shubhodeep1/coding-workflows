@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tools/runner_scaler/env_gap_check.py:164-232 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna]\n  PROBLEM: BASELINE_RUNS = 20 (line 164) limits the completed-run listing in hosted_baseline() (line 176), so hosted_baseline returns None when all 20 newest runs used droplets, and check() treats a missing baseline as a gap (lines 230-232), causing false droplet-only gap alerts.\n  WHY: Opus describes a frequently scheduled do-runner workflow exhausting the window, so common markers such as permission_denied are reported as gaps, with exit 2 and a Telegram WARNING every hour. Luna describes an older hosted run being hidden by the window. Both rated it NIT, mapped here to low; confidence is the highest stated (4).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tools/runner_scaler/env_gap_check.py:164-232 | severity=low (source: NIT) | confidence=3\n  PROBLEM: The last autofix run cut the hosted-baseline search from 50 completed runs to 20. hosted_baseline returns None when all of those runs went to do-runner, and check() then reports every marker as a gap, including ordinary noise such as permission_denied.\n  WHY: For a consumer with PIPELINE_RUNS_ON=do-runner and a frequent workflow such as the poller, no hosted job is left in the window after 20 runs, so each hourly scan reports droplet-only gaps, exits 2 and sends a Telegram WARNING.\n- HARDENING: tools/runner_scaler/env_gap_check.py:216 (check(), the except clause around the baseline job_log calls on lines 214-215)\n  PROBLEM: The clause catches only (urllib.error.URLError, OSError). get_json calls json.load, which raises json.JSONDecodeError (a ValueError) on a non-JSON body, so the exception escapes check() and the whole scan ends with a traceback and exit 1.\n  WHY: Results for every other repository are discarded. The listing call on line 196 already catches ValueError. Suggested fix: change line 216 to except (urllib.error.URLError, OSError, ValueError) as error: (1 line). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tools/runner_scaler/env_gap_check.py:164-232 | severity=low (source: NIT) | confidence=4\n  PROBLEM: The new 20-run limit (BASELINE_RUNS at line 164, hosted_baseline() listing at line 176) can hide an older GitHub-hosted baseline.\n  WHY: After a consumer switches to do-runner, its 20 newest completed runs can all use droplets even though an older hosted run exists. If a marker also appears in that older hosted log, hosted_baseline() returns no baseline and check() (lines 230-232) reports a false droplet-only gap.\n=== END FINDINGS FROM openai_gpt-6-luna ===",
+  "fingerprint": "c62ed28cc32017f0493de0b9d0f5759909629fbf6ceced6cf2b35b6a5a73dd24",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11414,
+    "run_id": "49925013246",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49925013246",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261216232036_2bd0e391e9",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11414,
+    "run_id": "49925013246"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-16T23:20:36Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
