@@ -1,0 +1,16 @@
+{
+  "discovered_at": "2026-12-16T17:18:56Z",
+  "issue_number": 11405,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 003 as out-of-scope; anchor=scripts/release_ci_gate.sh:252-258; cited_path=PR description (Acceptance table rows for test_conclusion_failure_names_failed_ci_jobs and test_failed_jobs_unavailable_when_extra_read_breaks); files_touched=changelog.d/11405-release-ci-gate-failed-jobs.md, scripts/release_ci_gate.sh, tests/test_release_ci_gate.py.",
+  "phase": "review_autofix",
+  "pr_number": 11408,
+  "record_id": "lesson_20261216171856_ce1fc4137e",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "PR description (Acceptance table rows for test_conclusion_failure_names_failed_ci_jobs and test_failed_jobs_unavailable_when_extra_read_breaks)",
+    "scripts/release_ci_gate.sh",
+    "changelog.d/11405-release-ci-gate-failed-jobs.md",
+    "tests/test_release_ci_gate.py"
+  ]
+}
