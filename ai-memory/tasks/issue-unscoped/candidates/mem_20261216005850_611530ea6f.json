@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- README.md:647; agents.d/10912-judge-resume-integration-cap-reset.md:5 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The documented `write_failed` recovery wording is wrong in two cases. After a failed resume state write, the handler hits `continue` at scripts/orchestrate_poll_process.sh:41921 before `judge_resume_reset_integration_sync_counter` runs, so no later same-tick write can save a reset. After a failed status flip plus a failed `post_state_comment`, the round is never persisted and the next tick re-runs `/judge_resume`, which contradicts \"A failed status flip is not retried\".\n  WHY: An operator following the `write_failed` guidance would expect a same-tick save that cannot happen, and would be told a flip failure is never retried when it is retried if the state comment also fails. Code references: scripts/orchestrate_poll_process.sh:41916-41921, 41946-41971, 16032-16040. All three reviewers rated it NIT (mapped to low), so there is no severity disagreement.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- README.md:647; agents.d/10912-judge-resume-integration-cap-reset.md:5 | severity=NIT | confidence=4\n  PROBLEM: The rewritten recovery text is wrong in two cases. First, a failed resume state write hits `continue` at scripts/orchestrate_poll_process.sh:41921 before the counter-reset helper at line 41929, so nothing was reset and no later same-tick write can save it. Second, a failed status flip (line 41948) followed by a failed `post_state_comment` (line 41961) never persists the round, because the helper writes only to the local STATE_FILE (lines 16032-16038). The next tick rebuilds the old state and re-runs `/judge_resume`, so \"not retried\" holds only when the state comment posted.\n  WHY: Runtime behaviour is unchanged, but an operator following the documented recovery after `outcome=write_failed` will expect a same-tick save that cannot happen. They will also be told a flip failure is never retried when it is retried in the flip-plus-comment-failure case. Suggested fix: scope the sentences.\n- Task completeness: no gaps. All three repairs in the PR description are in the diff. These are `web_egress_config.py` in the `clarify_respond` optional scripts of scripts/stage_support_for_phase.sh, `collect-logs` `timeout-minutes: 135` with both wiring tests updated, and the `/judge_resume` counter reset delegated to the #11212 helper. The doc claim about `_integration_sync_throttle_reason` (scripts/orchestrate_poll_process.sh, line 16819) was verified correct.\n- HARDENING_SUGGESTIONS: NONE; HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- README.md:647; agents.d/10912-judge-resume-integration-cap-reset.md:5 (code: scripts/orchestrate_poll_process.sh:41916-21, 41946-70) | severity=NIT | confidence=4\n  PROBLEM: The documented `write_failed` recovery semantics do not match two reachable failure paths. If the initial resume state write fails, the handler continues before calling the counter-reset helper, so there is no reset for a later write to save. If the status flip fails and `post_state_comment` also fails, the reset and round are not persisted, so the next tick can retry `/judge_resume`, contrary to the unqualified statement that a failed status flip is not retried.\n  WHY: An operator reading `write_failed` cannot reliably tell whether the reset was persisted or whether the next tick will retry it.\n- HARDENING_SUGGESTIONS: NONE; HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- README.md:647; agents.d/10912-judge-resume-integration-cap-reset.md:5 (code: scripts/orchestrate_poll_process.sh:41916-41921, 41922-41929) | severity=NIT | confidence=4\n  PROBLEM: The last run's rewrite has two accuracy errors. First, the \"later state write in the same tick can still save the reset\" promise is attributed to the failed-state-write case, but `continue` at scripts/orchestrate_poll_process.sh:41921 runs before `judge_resume_reset_integration_sync_counter`, so nothing was reset. That promise holds only for the failed-state-comment path. Second, the unconditional \"A failed status flip is not retried\" omits the case where the flip succeeds but `post_state_comment` fails. The round marker then exists only in the local STATE_FILE, the next tick re-runs `/judge_resume`, and the two sentences contradict each other.\n  WHY: An operator would wait for a same-tick save the code never performs after a failed state write. They would also conclude a failed-flip resume can never re-run, even when the state comment failed and it does re-run next tick.\n- Task completeness: no gaps. All three PR-description deliverables are present: `web_egress_config.py` in scripts/stage_support_for_phase.sh:196, collect-logs `timeout-minutes: 135` in .github/workflows/workflow-log-analysis.yml:110 with both wiring tests updated, and the counter reset delegated to the #11212 helper. The `::warning::` text at scripts/orchestrate_poll_process.sh:41953 was verified accurate.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "7960cd94bfbfdcb3a80f669d19fb95090b05fd21443e028b480b25d892b6c494",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11343,
+    "run_id": "49686847574",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49686847574",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261216005850_611530ea6f",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11343,
+    "run_id": "49686847574"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-16T00:58:50Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
