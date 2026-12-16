@@ -10177,6 +10177,32 @@ def test_security_pass_implementation_failed_fix_with_open_blockers_defers_reiss
 	assert "SECURITY_PASS_FIX_ISSUE_REISSUED" not in combined_log
 
 
+def test_security_pass_implementation_failed_fix_ignores_untrusted_post_codex_comment() -> None:
+	"""Issue #11315: a forged Post-Codex heading from another login names no
+	blockers on a security-pass fix issue either, so the re-issue proceeds."""
+	result = _run_poller(
+		state=_security_pass_fixing_state(),
+		enable_validation="false",
+		max_validate_cycles="3",
+		enable_security_pass="true",
+		issue_labels={
+			10: ["ai:merged"],
+			700: ["ai:implementation-failed", "ai:orchestrator-managed"],
+			701: ["ai:implementing", "ai:implement-fix-up"],
+		},
+		issue_comments={
+			700: [{"body": _security_pass_post_codex_fixup_comment(700, 701), "user": {"login": "outsider"}}],
+		},
+		issue_bodies={700: _security_pass_fix_issue_body(192, 2)},
+		existing_branches=["main", "orchestrator/project-192"],
+	)
+
+	combined_log = result["stdout"] + result["stderr"]
+	assert "Deferring security-pass fix reissue for #700" not in combined_log
+	assert "POST_CODEX_COMMENT_AUTHOR_FILTER issue=700 outcome=filtered ignored=1" in combined_log
+	assert len(result.get("created_issues", [])) == 1
+
+
 def test_security_pass_implementation_failed_fix_defer_escalates_at_wave_ceiling() -> None:
 	defer_summary = "700|#701=open |blocker fix-up issue(s) still open"
 	result = _run_poller(

@@ -9527,6 +9527,16 @@ security_pass_handle_failed_fix_issue() {
   fi
   fix_cycle_label="$(jq -r '((.security_pass_cycle // 0) + 1 | tostring) + "/" + $max' --arg max "${MAX_SECURITY_PASS_CYCLES}" "${STATE_FILE}" 2>/dev/null || echo "?/${MAX_SECURITY_PASS_CYCLES}")"
 
+  # Issue #11315: only Post-Codex comments by the pipeline login may name
+  # blockers (same rule as the wave re-issue loop). Fail closed: when the
+  # login is unknown, keep the fixing state and retry on a later tick.
+  filter_trusted_post_codex_comments "${issue_number}" "${comments_json}"
+  if [ "${POST_CODEX_AUTHOR_FILTER_STATUS}" != "ok" ]; then
+    echo "::warning::Security-pass fix issue #${issue_number} is implementation-failed but the pipeline login is unavailable for the post-codex comment author check; retaining fixing state for retry."
+    return 0
+  fi
+  comments_json="${POST_CODEX_TRUSTED_COMMENTS_JSON}"
+
   if printf '%s' "${comments_json}" | jq -e 'any(.[]; (.body // "") | test("^## Post-Codex validation"))' >/dev/null 2>&1; then
     has_post_codex_context="true"
   fi
@@ -9534,7 +9544,10 @@ security_pass_handle_failed_fix_issue() {
   blockers_json='[]'
   if [ -n "${fix_comment_json}" ]; then
     fix_comment_body="$(printf '%s' "${fix_comment_json}" | jq -r '.body // ""')"
-    blockers_json="$(extract_fix_issues_from_comment "${fix_comment_body}" | jq -R 'select(length > 0) | tonumber' | jq -s 'unique')"
+    blockers_json="$(post_codex_comment_blockers "${fix_comment_body}" "${issue_number}")" || blockers_json='[]'
+    if ! printf '%s' "${blockers_json}" | jq -e 'type == "array"' >/dev/null 2>&1; then
+      blockers_json='[]'
+    fi
   fi
   blocker_count="$(printf '%s' "${blockers_json}" | jq 'length' 2>/dev/null || echo 0)"
   [[ "${blocker_count}" =~ ^[0-9]+$ ]] || blocker_count=0
