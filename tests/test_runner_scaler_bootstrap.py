@@ -495,3 +495,16 @@ def test_env_gap_partial_scan_errors_fail_and_alert(tmp_path, monkeypatch) -> No
 	body = tmp_path / "tg.txt"
 	assert gap.main(["--repos", "o/a,o/b", "--telegram-output", str(body)]) == 1
 	assert "1 scan error" in body.read_text(encoding="utf-8")
+
+
+def test_env_gap_scan_error_fails_the_run_even_with_gaps(tmp_path, monkeypatch) -> None:
+	# A gap must not hide lost coverage: the workflow treats exit 2 as a warning.
+	gap = _env_gap()
+	found = {"repo": "o/a", "workflow": "W", "job": "j", "marker": "eacces", "line": "EACCES", "droplet_job": "u", "runner": "r", "hosted_job": None}
+	summary = {"since": "x", "jobs_scanned": 2, "api_calls": 5, "gaps": [found], "shared": [], "errors": ["o/b: list failed: HTTP Error 502"]}
+	monkeypatch.setattr(gap, "check", lambda *args: summary)
+	monkeypatch.setenv("GH_TOKEN", "t")
+	body = tmp_path / "tg.txt"
+	assert gap.main(["--repos", "o/a,o/b", "--telegram-output", str(body)]) == 1
+	text = body.read_text(encoding="utf-8")
+	assert "DO runner environment gap" in text and "Also 1 scan error" in text

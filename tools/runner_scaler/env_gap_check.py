@@ -13,7 +13,7 @@ Usage: python3 env_gap_check.py --repos o/a,o/b [--since-minutes 70]
        [--max-jobs-per-repo 8] [--output summary.json]
 Needs GH_TOKEN (or GITHUB_TOKEN) with actions:read on the repositories.
 Exit codes: 0 no droplet-only gap, 2 at least one, 1 the check itself failed
-or covered only part of the jobs (outcome=partial: a listing or log read
+or covered only part of the jobs, gaps or not (outcome=partial: a listing or log read
 failed; the alert body names the errors, so lost coverage is never silent).
 """
 from __future__ import annotations
@@ -69,18 +69,22 @@ class Client:
 
 	def _open(self, opener, request, timeout: int):
 		# GitHub's secondary rate limit answers 403/429 with Retry-After; wait
-		# and retry rather than report a gap-free scan.
+		# and retry rather than report a gap-free scan. A transient 5xx is
+		# retried too, since any scan error fails the run and alerts.
 		for attempt in range(4):
 			self.calls += 1
 			time.sleep(0.25)
 			try:
 				return opener.open(request, timeout=timeout)
 			except urllib.error.HTTPError as error:
-				if error.code not in (403, 429) or attempt == 3:
+				if error.code not in (403, 429, 500, 502, 503, 504) or attempt == 3:
 					raise
 				if error.code == 403 and "rate limit" not in error.read().decode("utf-8", "replace").lower():
 					raise
-				wait = int(error.headers.get("Retry-After") or 60 * (attempt + 1))
+				if error.code >= 500:
+					wait = 5 * (attempt + 1)
+				else:
+					wait = int(error.headers.get("Retry-After") or 60 * (attempt + 1))
 				print(f"ENV_GAP_CHECK rate_limited wait={wait}s", file=sys.stderr)
 				time.sleep(min(wait, 300))
 		raise AssertionError("unreachable")
@@ -250,7 +254,7 @@ def main(argv: list[str] | None = None) -> int:
 	parser.add_argument("--since-minutes", type=int, default=70)
 	parser.add_argument("--max-jobs-per-repo", type=int, default=8)
 	parser.add_argument("--output", help="write the JSON summary here")
-	parser.add_argument("--telegram-output", help="write an alert body here when there are gaps")
+	parser.add_argument("--telegram-output", help="write an alert body here when there are gaps or scan errors")
 	args = parser.parse_args(argv)
 	token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
 	if not token:
@@ -277,9 +281,11 @@ def main(argv: list[str] | None = None) -> int:
 	if (summary["gaps"] or failed) and args.telegram_output:
 		with open(args.telegram_output, "w", encoding="utf-8") as handle:
 			handle.write(telegram_text(summary))
-	if summary["gaps"]:
-		return 2
-	return 1 if failed else 0
+	# A scan error wins over a gap: exit 1 fails the run (the alert step still
+	# sends the body, gaps included), so lost coverage is never green.
+	if failed:
+		return 1
+	return 2 if summary["gaps"] else 0
 
 
 if __name__ == "__main__":
