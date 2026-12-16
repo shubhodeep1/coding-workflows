@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.75,
+  "details": "Fixes to unblock verdicts, such as cancelled runs, closed-fixup bypass and integration-cap handling, touched the shell poller, the Python action and ledger modules, and the judge prompt. When the judge prompt changes, edit both prompts/_templates/mode-judge-unblock.txt and the rendered prompts/mode-judge-unblock.txt, and update tests/test_assemble_prompt.py. Plans for unblock work should cover all layers and the matching tests (test_unblock_*.py, test_orchestrate_poll_process.py).",
+  "fingerprint": "531a2c2bf4c4ffe5a8f4c30a86a5e99385635d2fa2ca6af5fd50dd8fe8ed892d",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "49740714079",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49740714079",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10856",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10975",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10978",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10984",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11120",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10861",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10983",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10985",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10989",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11122"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261216072935_dfde3197a0",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator poll and unblock logic is split across scripts/orchestrate_poll_process.sh, orchestrate_lib.py, unblock_scan.py, unblock_actions.py, unblock_judge.sh and unblock_ledger.py. Behavior changes need synchronized edits and tests in several of these.",
+  "timestamps": {
+    "created_at": "2026-12-16T07:29:35Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
