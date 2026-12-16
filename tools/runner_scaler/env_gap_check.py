@@ -90,7 +90,8 @@ class Client:
 					except ValueError:  # HTTP-date form
 						wait = 60 * (attempt + 1)
 					print(f"ENV_GAP_CHECK rate_limited wait={wait}s", file=sys.stderr)
-				time.sleep(min(wait, 300))
+				# A malformed negative Retry-After must not make time.sleep raise.
+				time.sleep(max(0, min(wait, 300)))
 		raise AssertionError("unreachable")
 
 	def job_log(self, repo: str, job_id: int) -> str:
