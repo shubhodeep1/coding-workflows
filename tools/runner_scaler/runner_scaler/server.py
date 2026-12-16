@@ -80,7 +80,9 @@ class App:
 			return 404, "not found"
 		try:
 			payload = json.loads(body or b"{}")
-		except ValueError:
+		except (ValueError, RecursionError):
+			# This body is parsed before the scaler checks the token, so a deeply
+			# nested one (RecursionError) must also get a 400, not a dropped connection.
 			return 400, "invalid json"
 		return self.handle_boot_report(str(headers.get("X-Boot-Droplet") or ""), str(headers.get("X-Boot-Token") or ""), payload)
 

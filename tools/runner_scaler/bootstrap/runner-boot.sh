@@ -61,7 +61,7 @@ boot_report()
 	local result="$1" reason="$2" exit_code="$3" log_file="$4"
 	[ -n "${BOOT_REPORT_URL}" ] && [ -n "${BOOT_REPORT_TOKEN}" ] || return 0
 	command -v python3 > /dev/null 2>&1 || return 0
-	python3 - "${result}" "${reason}" "${exit_code}" "${log_file}" << 'PY' | curl -fsS --max-time 10 --retry 2 --proto '=https' -o /dev/null \
+	python3 - "${result}" "${reason}" "${exit_code}" "${log_file}" << 'PY' | curl -fsS --max-time 10 --retry 2 --retry-connrefused --proto '=https' -o /dev/null \
 		-H "Content-Type: application/json" -H "X-Boot-Droplet: $(hostname)" -H "X-Boot-Token: ${BOOT_REPORT_TOKEN}" \
 		--data-binary @- "${BOOT_REPORT_URL}" > /dev/null 2>&1 || console "outcome=boot_report_failed"
 import json, sys
@@ -73,7 +73,11 @@ try:
 		diag = handle.read().decode("utf-8", "replace")
 except OSError:
 	diag = ""
-print(json.dumps({"result": result, "reason": reason, "exit_code": int(exit_code) if exit_code.lstrip("-").isdigit() else None, "diag": diag}))
+report = {"result": result, "reason": reason, "exit_code": int(exit_code) if exit_code.lstrip("-").isdigit() else None, "diag": diag}
+# Escaped control bytes can grow the tail sixfold; stay under the scaler's 16 KiB limit.
+while len(json.dumps(report)) > 12000 and report["diag"]:
+	report["diag"] = report["diag"][500:]
+print(json.dumps(report))
 PY
 	return 0
 }

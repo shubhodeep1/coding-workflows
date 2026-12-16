@@ -544,8 +544,10 @@ def test_boot_report_rejects_a_wrong_token_or_droplet_and_bad_payloads() -> None
 	assert h.scaler.handle_boot_report(name, boot_report_token("s", name), ["not", "a", "dict"])[0] == 400
 	assert h.scaler.handle_boot_report(name, boot_report_token("s", name), {**good, "reason": "x; rm -rf /", "exit_code": True}) == (202, "recorded")
 	assert h.scaler.boot_reports[name]["reason"] == "unknown" and h.scaler.boot_reports[name]["exit_code"] is None
-	assert {fields["reason"] for fields in h.outcomes("boot_report_rejected")} == {"bad_token", "bad_droplet"}
-	assert Harness(public_url=PUBLIC_URL, webhook_secret="").scaler.handle_boot_report(name, boot_report_token("", name), good)[0] == 401
+	assert {fields["reason"] for fields in h.outcomes("boot_report_rejected")} == {"bad_token", "bad_droplet", "bad_payload"}
+	no_secret = Harness(public_url=PUBLIC_URL, webhook_secret="")
+	assert no_secret.scaler.handle_boot_report(name, boot_report_token("", name), good)[0] == 401
+	assert no_secret.outcomes("boot_report_rejected")[0]["reason"] == "no_secret"
 
 
 def test_boot_reports_are_bounded() -> None:
