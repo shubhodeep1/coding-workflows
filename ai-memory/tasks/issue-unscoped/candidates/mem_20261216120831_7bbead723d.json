@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.75,
+  "details": "The unblock-judge change edited both prompts/mode-judge-unblock.txt and prompts/_templates/mode-judge-unblock.txt, with tests/test_assemble_prompt.py updated. The plan-command change edited each command file in both .claude/commands and workflow-templates/.claude/commands. Plans that touch only one copy will leave templates and consumer repos out of sync.",
+  "fingerprint": "fd311c50d2c8c9497375d3ad68ad3fb02666fcd17e3c268057c84ce580d9c966",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "49789729118",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49789729118",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10975",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10978",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10984",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10988",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11338",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10983",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10985",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10989",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10994",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11365"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261216120831_7bbead723d",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Prompt changes need to be made in both `prompts/<mode>.txt` and `prompts/_templates/<mode>.txt`. Slash-command docs under `.claude/commands/` need to be mirrored in `workflow-templates/.claude/commands/`.",
+  "timestamps": {
+    "created_at": "2026-12-16T12:08:31Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
