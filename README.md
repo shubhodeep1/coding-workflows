@@ -5982,7 +5982,10 @@ no GitHub credential reaches the droplet or the snapshot. Before the runner
 starts, a droplet keeps only the clone of the repository its JIT runner serves
 (read from the JIT config's `gitHubUrl`) and removes every other one, or all of
 them when that repository cannot be read (`RUNNER_BOOT outcome=preload_pruned`),
-so a job cannot read another consumer's source. Set
+so other consumers' clones are not in the job's workspace. The files are only
+deleted, not erased from the disk, and the runner user keeps passwordless sudo
+as on GitHub-hosted runners, so this is not isolation against a job that reads
+the raw disk. Set
 `REBAKE_PRELOAD_REPOS=false` to bake without them.
 
 **Catching droplet-only environment gaps.** Two checks look for what a

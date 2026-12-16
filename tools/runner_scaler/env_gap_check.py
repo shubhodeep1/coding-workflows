@@ -177,7 +177,7 @@ def check(client: Client, repos: list[str], since: datetime, max_jobs: int) -> d
 	for repo in repos:
 		try:
 			jobs = recent_droplet_jobs(client, repo, since, max_jobs)
-		except (urllib.error.URLError, OSError, ValueError) as error:
+		except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as error:
 			errors.append(f"{repo}: list failed: {error}")
 			continue
 		for job in jobs:
@@ -266,6 +266,11 @@ def main(argv: list[str] | None = None) -> int:
 	)
 	for error in summary["errors"]:
 		print(f"ENV_GAP_CHECK error {error}", file=sys.stderr)
+	if summary["errors"] and not failed:
+		# Partial scan: the exit code stays as before (a transient single-job
+		# error must not page), but the run shows an annotation so a consumer
+		# whose reads keep failing does not look checked.
+		print(f"::warning::Runner env gap check skipped part of the scan ({len(summary['errors'])} error(s)); see ENV_GAP_CHECK error lines.")
 	if summary["gaps"] and args.telegram_output:
 		with open(args.telegram_output, "w", encoding="utf-8") as handle:
 			handle.write(telegram_text(summary))
