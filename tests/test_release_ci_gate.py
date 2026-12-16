@@ -42,6 +42,18 @@ if [ -f "${fx}/fail" ]; then
 fi
 case "$*" in
   *actions/workflows/ci.yml/runs*) cat "${fx}/runs.json" ;;
+  *"check-runs?filter=latest"*)
+    # Failed-jobs read (issue #11405): no check_name, never bumps the poll counter.
+    if [ -f "${fx}/fail_all_checks" ]; then
+      echo "stub gh: forced all-check-runs failure" >&2
+      exit 1
+    fi
+    if [ -f "${fx}/all_checks.json" ]; then
+      cat "${fx}/all_checks.json"
+    else
+      cat "${fx}/checks.json"
+    fi
+    ;;
   *check-runs*)
     if [ -f "${fx}/fail_checks" ]; then
       echo "stub gh: forced check-runs failure" >&2
@@ -311,6 +323,117 @@ class ReleaseCiGateTest(unittest.TestCase):
 		out = self._assert_gate("odd_conclusion", 1, r"outcome=fail reason=conclusion_bad_value__")
 		self.assertNotIn("$(id)", out)
 		self.assertIsNone(re.search(r"conclusion=[^ ]*[;$()]", out))
+
+	# Issue #11405: a conclusion_* failure names the failed CI jobs.
+
+	def test_conclusion_failure_names_failed_ci_jobs(self) -> None:
+		runs = [CI_RUN, {"head_sha": SHA, "path": ".github/workflows/lint.yml", "check_suite_id": 200}]
+		all_checks = [
+			_check(run_id=1, conclusion="failure"),
+			_check(run_id=2, conclusion="failure", name="tests (3)"),
+			_check(run_id=3, conclusion="timed_out", name="shellcheck"),
+			_check(run_id=4, conclusion="success", name="unit"),
+			_check(run_id=5, conclusion="failure", suite=200, name="docs"),
+			_check(run_id=6, conclusion="failure", app="evil-app", name="codeql"),
+			_check(run_id=7, conclusion="failure", head=OTHER_SHA, name="stale"),
+		]
+		self._case(
+			"named",
+			runs=runs,
+			checks=[_check(conclusion="failure")],
+			extra={"all_checks.json": _pages("check_runs", all_checks)},
+		)
+		out = self._assert_gate(
+			"named",
+			1,
+			rf"RELEASE_CI_GATE repo=owner/repo sha={SHA} outcome=fail reason=conclusion_failure "
+			r"check_run_id=1 status=completed conclusion=failure waited_secs=\d+ "
+			r"failed_jobs=shellcheck,tests__3_( |$)",
+		)
+		self.assertIn("::error::RELEASE_CI_GATE ", out)
+		for absent in ("unit", "docs", "codeql", "stale", "failed_jobs_truncated"):
+			self.assertNotIn(absent, out)
+		self.assertEqual(self._check_reads("named"), 1)
+
+	def test_failed_jobs_none_when_only_aggregate_failed(self) -> None:
+		self._case("only_lint", checks=[_check(conclusion="failure")])
+		self._assert_gate(
+			"only_lint", 1, r"outcome=fail reason=conclusion_failure .*waited_secs=\d+ failed_jobs=none( |$)"
+		)
+
+	def test_failed_jobs_unavailable_when_extra_read_breaks(self) -> None:
+		variants = {
+			"all_fail": {"fail_all_checks": ""},
+			"all_not_json": {"all_checks.json": "not json"},
+			"all_dict": {"all_checks.json": json.dumps({"check_runs": []})},
+		}
+		for case, extra in variants.items():
+			with self.subTest(case=case):
+				self._case(case, checks=[_check(conclusion="cancelled")], extra=extra)
+				# The decision and exit code are unchanged; only the extra field degrades.
+				self._assert_gate(
+					case,
+					1,
+					r"outcome=fail reason=conclusion_cancelled check_run_id=1 status=completed "
+					r"conclusion=cancelled waited_secs=\d+ failed_jobs=unavailable( |$)",
+				)
+
+	def test_failed_jobs_list_is_capped(self) -> None:
+		jobs = [_check(run_id=100 + i, conclusion="failure", name=f"job{i:02d}") for i in range(25)]
+		self._case(
+			"capped",
+			checks=[_check(conclusion="failure")],
+			extra={"all_checks.json": _pages("check_runs", [_check(conclusion="failure")] + jobs)},
+		)
+		out = self._assert_gate("capped", 1, r"failed_jobs=[^ ]+ failed_jobs_truncated=5( |$)")
+		match = re.search(r"failed_jobs=([^ \n]+)", out)
+		names = match.group(1).split(",")
+		self.assertEqual(names, [f"job{i:02d}" for i in range(20)])
+
+	def test_non_conclusion_paths_skip_unfiltered_read(self) -> None:
+		variants = {
+			"skip_success": ({}, 0),
+			"skip_pending": ({"checks": [_check(status="in_progress", conclusion=None)]}, 1),
+			"skip_sha_mismatch": ({"checks": [_check(head=OTHER_SHA)]}, 1),
+			"skip_malformed": ({"checks": "not json"}, 1),
+			"skip_missing": ({"runs": [], "checks": []}, 1),
+		}
+		for case, (spec, want_rc) in variants.items():
+			with self.subTest(case=case):
+				self._case(case, runs=spec.get("runs"), checks=spec.get("checks"))
+				rc, out = self._run(case)
+				self.assertEqual(rc, want_rc, out)
+				self.assertNotIn("failed_jobs", out)
+				calls = (self.fx / case / "calls.log").read_text(encoding="utf-8")
+				self.assertNotIn("filter=latest", calls)
+
+	def test_failure_path_api_calls_are_pinned(self) -> None:
+		self._case("fail_calls", checks=[_check(conclusion="failure")])
+		rc, out = self._run("fail_calls")
+		self.assertEqual(rc, 1, out)
+		calls = (self.fx / "fail_calls" / "calls.log").read_text(encoding="utf-8").splitlines()
+		self.assertEqual(
+			calls,
+			[
+				f"api --paginate --slurp repos/owner/repo/actions/workflows/ci.yml/runs?head_sha={SHA}&per_page=100",
+				f"api --paginate --slurp repos/owner/repo/commits/{SHA}/check-runs?check_name=lint&filter=all&per_page=100",
+				f"api --paginate --slurp repos/owner/repo/commits/{SHA}/check-runs?filter=latest&per_page=100",
+			],
+		)
+		self.assertNotIn(TOKEN_SENTINEL, out)
+
+	def test_failed_job_names_are_sanitized(self) -> None:
+		self._case(
+			"odd_job",
+			checks=[_check(conclusion="failure")],
+			extra={
+				"all_checks.json": _pages(
+					"check_runs", [_check(conclusion="failure"), _check(run_id=2, conclusion="failure", name="bad name;$(id)")]
+				)
+			},
+		)
+		out = self._assert_gate("odd_job", 1, r"failed_jobs=bad_name___id_( |$)")
+		self.assertNotIn("$(id)", out)
 
 
 if __name__ == "__main__":

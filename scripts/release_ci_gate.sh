@@ -43,9 +43,19 @@
 # page and retried by gh_retry: the CI workflow's runs for <sha>, and the
 # commit's check-runs filtered to the check name. No existing release-job
 # call returns check-runs, so these cannot be merged with an earlier read.
+# Only when the gate fails on a completed non-success conclusion
+# (reason=conclusion_*), it reads the same commit check-runs endpoint once
+# more, without check_name and with filter=latest, to name the CI jobs that
+# failed (issue #11405). That read is fail-open and never changes the
+# outcome: a read or parse failure logs failed_jobs=unavailable. The pass,
+# wait, wait_timeout, sha_mismatch and api_unreadable paths make no extra call.
 #
 # Log prefix: RELEASE_CI_GATE. Only fixed tokens and sanitized API values
-# ([A-Za-z0-9_.-]) are logged; the token is never printed.
+# ([A-Za-z0-9_.-]) are logged; the token is never printed. On
+# reason=conclusion_* the line ends with failed_jobs=<name,...|none|unavailable>
+# (CI-suite github-actions check-runs for the SHA whose conclusion is failure,
+# timed_out or cancelled, the aggregate itself left out; at most 20 names)
+# and, when names were dropped, failed_jobs_truncated=<k>.
 
 set -euo pipefail
 
@@ -233,6 +243,100 @@ emit("fail", "conclusion_" + clean(conclusion), run_id, clean(status), clean(con
 PY
 }
 
+# Prints one log field naming the CI jobs that failed for <sha> (issue
+# #11405). Called only after a poll failed with reason=conclusion_*, so the
+# runs.json that poll read is still in ${RCG_TMP}. Observability only:
+# every error prints failed_jobs=unavailable and the gate's outcome stays.
+_rcg_failed_jobs()
+{
+	if ! gh_retry gh api --paginate --slurp \
+		"repos/${_rcg_repo}/commits/${_rcg_sha}/check-runs?filter=latest&per_page=100" \
+		>"${RCG_TMP}/all_checks.json" 2>"${RCG_TMP}/all_checks.err"; then
+		printf 'failed_jobs=unavailable\n'
+		return 0
+	fi
+	RCG_SHA="${_rcg_sha}" RCG_NAME="${RCG_CHECK_NAME}" RCG_PATH="${RCG_WORKFLOW_PATH}" \
+		RCG_RUNS_FILE="${RCG_TMP}/runs.json" RCG_ALL_CHECKS_FILE="${RCG_TMP}/all_checks.json" \
+		python3 -I -B - <<'PY' || printf 'failed_jobs=unavailable\n'
+import json
+import os
+import re
+
+MAX_NAMES = 20
+FAILED = {"failure", "timed_out", "cancelled"}
+
+sha = os.environ["RCG_SHA"]
+name = os.environ["RCG_NAME"]
+path = os.environ["RCG_PATH"]
+
+
+def clean(value):
+	text = "null" if value is None else str(value)
+	return re.sub(r"[^A-Za-z0-9_.-]", "_", text)[:64] or "none"
+
+
+def load_pages(file_name, key):
+	with open(file_name, encoding="utf-8") as handle:
+		pages = json.load(handle)
+	if not isinstance(pages, list):
+		raise ValueError("not a page array")
+	items = []
+	for page in pages:
+		if not isinstance(page, dict) or not isinstance(page.get(key), list):
+			raise ValueError("page without " + key)
+		for item in page[key]:
+			if not isinstance(item, dict):
+				raise ValueError("non-object item")
+			items.append(item)
+	return items
+
+
+try:
+	runs = load_pages(os.environ["RCG_RUNS_FILE"], "workflow_runs")
+	checks = load_pages(os.environ["RCG_ALL_CHECKS_FILE"], "check_runs")
+except (OSError, ValueError, json.JSONDecodeError):
+	print("failed_jobs=unavailable")
+	raise SystemExit(0)
+
+# Same CI-suite rule as _rcg_poll.
+ci_suites = set()
+for run in runs:
+	run_path = run.get("path")
+	suite = run.get("check_suite_id")
+	if (
+		run.get("head_sha") == sha
+		and isinstance(run_path, str)
+		and run_path.split("@", 1)[0] == path
+		and isinstance(suite, int)
+		and not isinstance(suite, bool)
+	):
+		ci_suites.add(suite)
+
+names = set()
+for check in checks:
+	app = check.get("app")
+	suite = check.get("check_suite")
+	if not (isinstance(app, dict) and app.get("slug") == "github-actions"):
+		continue
+	if not (isinstance(suite, dict) and suite.get("id") in ci_suites):
+		continue
+	if check.get("head_sha") != sha or check.get("name") == name:
+		continue
+	if check.get("conclusion") not in FAILED:
+		continue
+	names.add(clean(check.get("name")))
+
+ordered = sorted(names)
+if not ordered:
+	print("failed_jobs=none")
+else:
+	line = "failed_jobs=" + ",".join(ordered[:MAX_NAMES])
+	if len(ordered) > MAX_NAMES:
+		line += " failed_jobs_truncated=" + str(len(ordered) - MAX_NAMES)
+	print(line)
+PY
+}
+
 _rcg_start="$(date +%s)"
 while :; do
 	_rcg_result="$(_rcg_poll)"
@@ -258,7 +362,16 @@ while :; do
 			sleep "${_rcg_sleep}"
 			;;
 		fail)
-			_rcg_log fail "${_rcg_reason}" "${_rcg_id}" "${_rcg_status}" "${_rcg_conclusion}"
+			_rcg_jobs_extra=""
+			case "${_rcg_reason}" in
+				conclusion_*)
+					_rcg_jobs_extra="$(_rcg_failed_jobs 2>/dev/null)" || _rcg_jobs_extra="failed_jobs=unavailable"
+					if ! [[ "${_rcg_jobs_extra}" =~ ^failed_jobs=[A-Za-z0-9_.,-]+(\ failed_jobs_truncated=[0-9]+)?$ ]]; then
+						_rcg_jobs_extra="failed_jobs=unavailable"
+					fi
+					;;
+			esac
+			_rcg_log fail "${_rcg_reason}" "${_rcg_id}" "${_rcg_status}" "${_rcg_conclusion}" "${_rcg_jobs_extra}"
 			exit 1
 			;;
 		*)
