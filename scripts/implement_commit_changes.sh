@@ -71,8 +71,9 @@ implement_log_tracked_symlink_deletes() {
 
 FAILED_COMMAND=""
 LAST_COMMAND=""
-# Refusal class reported by on_step_exit in IMPLEMENT_COMMIT_RESULT. Plain
-# assignment (not exported) so an inherited env value cannot spoof it.
+# Refusal class reported by on_step_exit in IMPLEMENT_COMMIT_RESULT. This
+# unconditional assignment overwrites any inherited env value, so it cannot
+# spoof the result line (an inherited export flag is kept; only the value is reset).
 IMPLEMENT_COMMIT_GUARD="none"
 trap 'LAST_COMMAND="${BASH_COMMAND}"' DEBUG
 trap 'FAILED_COMMAND="${BASH_COMMAND}"' ERR
