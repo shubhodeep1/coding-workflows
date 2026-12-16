@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -528,8 +529,17 @@ def test_fragment_master_toggle_off_skips() -> None:
 	assert "disabled" in log.lower()
 
 
+_COMMIT_RESULT_GUARD_LINE = re.compile(r"\s*IMPLEMENT_COMMIT_GUARD=[a-z0-9_]+")
+
+
 def _strip_comments(fragment: str) -> str:
-	keep = [ln for ln in fragment.splitlines() if ln.strip() and not ln.strip().startswith("#")]
+	# The commit helper tags each refusal with an IMPLEMENT_COMMIT_GUARD=<class>
+	# line for its IMPLEMENT_COMMIT_RESULT log line (issue #11327). That tag is
+	# commit-only bookkeeping, not guard logic, so the parity checks ignore it.
+	keep = [
+		ln for ln in fragment.splitlines()
+		if ln.strip() and not ln.strip().startswith("#") and not _COMMIT_RESULT_GUARD_LINE.fullmatch(ln)
+	]
 	return "\n".join(keep)
 
 
