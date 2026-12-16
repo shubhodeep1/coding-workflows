@@ -38,11 +38,11 @@
     "run_id": null
   },
   "sensitive": false,
-  "status": "candidate",
+  "status": "promoted",
   "summary": "Orchestrator unblock and poll logic is split across scripts/orchestrate_poll_process.sh, orchestrate_lib.py, unblock_scan.py, unblock_actions.py, unblock_judge.sh and unblock_ledger.py. Verdict or bypass changes usually touch several of these plus the judge prompt.",
   "timestamps": {
     "created_at": "2026-12-16T04:30:16Z",
-    "promoted_at": null,
+    "promoted_at": "2026-12-16T04:30:59Z",
     "superseded_at": null
   }
 }
