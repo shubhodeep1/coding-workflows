@@ -83,9 +83,13 @@ class Client:
 					raise
 				if error.code >= 500:
 					wait = 5 * (attempt + 1)
+					print(f"ENV_GAP_CHECK server_error code={error.code} wait={wait}s", file=sys.stderr)
 				else:
-					wait = int(error.headers.get("Retry-After") or 60 * (attempt + 1))
-				print(f"ENV_GAP_CHECK rate_limited wait={wait}s", file=sys.stderr)
+					try:
+						wait = int(error.headers.get("Retry-After") or 60 * (attempt + 1))
+					except ValueError:  # HTTP-date form
+						wait = 60 * (attempt + 1)
+					print(f"ENV_GAP_CHECK rate_limited wait={wait}s", file=sys.stderr)
 				time.sleep(min(wait, 300))
 		raise AssertionError("unreachable")
 
@@ -271,7 +275,8 @@ def main(argv: list[str] | None = None) -> int:
 	# Any scan error means lost coverage: report it (exit 1, alert) even when
 	# other jobs were scanned, so a persistent per-repository failure is not green.
 	failed = bool(summary["errors"])
-	outcome = "gaps" if summary["gaps"] else (("partial" if summary["jobs_scanned"] else "error") if failed else "clean")
+	# Same precedence as the exit code: lost coverage is partial/error, gaps or not.
+	outcome = ("partial" if summary["jobs_scanned"] else "error") if failed else ("gaps" if summary["gaps"] else "clean")
 	print(
 		f"ENV_GAP_CHECK outcome={outcome} gaps={len(summary['gaps'])} "
 		f"shared={len(summary['shared'])} jobs={summary['jobs_scanned']} errors={len(summary['errors'])} api_calls={summary['api_calls']}"

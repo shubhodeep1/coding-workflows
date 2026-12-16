@@ -497,7 +497,7 @@ def test_env_gap_partial_scan_errors_fail_and_alert(tmp_path, monkeypatch) -> No
 	assert "1 scan error" in body.read_text(encoding="utf-8")
 
 
-def test_env_gap_scan_error_fails_the_run_even_with_gaps(tmp_path, monkeypatch) -> None:
+def test_env_gap_scan_error_fails_the_run_even_with_gaps(tmp_path, monkeypatch, capsys) -> None:
 	# A gap must not hide lost coverage: the workflow treats exit 2 as a warning.
 	gap = _env_gap()
 	found = {"repo": "o/a", "workflow": "W", "job": "j", "marker": "eacces", "line": "EACCES", "droplet_job": "u", "runner": "r", "hosted_job": None}
@@ -508,3 +508,5 @@ def test_env_gap_scan_error_fails_the_run_even_with_gaps(tmp_path, monkeypatch) 
 	assert gap.main(["--repos", "o/a,o/b", "--telegram-output", str(body)]) == 1
 	text = body.read_text(encoding="utf-8")
 	assert "DO runner environment gap" in text and "Also 1 scan error" in text
+	# The summary line follows the exit code: lost coverage logs outcome=partial.
+	assert "ENV_GAP_CHECK outcome=partial gaps=1" in capsys.readouterr().out
