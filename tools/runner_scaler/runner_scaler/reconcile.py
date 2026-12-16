@@ -67,6 +67,8 @@ MAX_COMPLETIONS = 1000
 # A job a webhook reported this recently survives a full scan that does not list
 # it yet (the runs listing can lag the webhook).
 SCAN_GRACE_SECONDS = 60
+# Overdue queued jobs re-read per repository per pass before a queued_without_supply page.
+STALE_CHECKS_PER_PASS = 5
 # A job a webhook reported as started or completed is kept out of the queue for
 # this long, so a full scan that read it as queued just before it started cannot
 # put it back.
@@ -634,7 +636,40 @@ class Scaler:
 				self.alerter.alert("cap_reached", f"droplet cap of {self.config.max_droplets} reached; do-runner jobs wait in GitHub's queue.")
 			oldest = min(queued.get(repo, {}).values(), default=now)
 			if booting[repo] == 0 and created_here == 0 and repo_capacity != 0 and now - oldest > self.config.queue_alert_minutes * 60:
+				oldest = self._oldest_still_queued(repo, queued.get(repo, {}), now)
+			if booting[repo] == 0 and created_here == 0 and repo_capacity != 0 and now - oldest > self.config.queue_alert_minutes * 60:
 				self.alerter.alert(f"queued_without_supply:{repo}", f"{repo} has do-runner jobs queued for {int((now - oldest) // 60)} min with no droplet booting for them. Rollback: unset PIPELINE_RUNS_ON on {repo}.")
+
+	def _oldest_still_queued(self, repo: str, jobs: dict[int, float], now: float) -> float:
+		"""Re-read the overdue jobs before paging; drop the ones that already started.
+
+		A job's in_progress/completed webhook can miss this process (it went to the
+		instance a deploy was replacing) while the startup scan, reading GitHub a
+		moment late, still lists it as queued: a ghost the next full scan would
+		drop. A lookup that fails keeps the job, so a real outage still pages.
+		"""
+		threshold = now - self.config.queue_alert_minutes * 60
+		oldest = now
+		checked = 0
+		for job_id, first_seen in sorted(jobs.items(), key=lambda item: item[1]):
+			if first_seen >= threshold or checked >= STALE_CHECKS_PER_PASS:
+				oldest = min(oldest, first_seen)
+				continue
+			checked += 1
+			try:
+				status = str(self.github.get_job(repo, job_id).get("status") or "")
+			except ApiError as exc:
+				self.log("stale_check_failed", repo=repo, job=job_id, status=exc.status)
+				status = "queued"
+			if status in ("in_progress", "completed"):
+				with self._lock:
+					self.queued.get(repo, {}).pop(job_id, None)
+					self.webhook_seen.pop(job_id, None)
+					self.started[job_id] = now
+				self.log("stale_dropped", repo=repo, job=job_id, job_status=status)
+				continue
+			oldest = min(oldest, first_seen)
+		return oldest
 
 	def _create(self, repo: str, now: float) -> bool:
 		slug = repo_slug(repo)

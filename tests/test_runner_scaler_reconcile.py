@@ -636,3 +636,33 @@ def test_same_process_droplet_without_its_runner_is_still_a_boot_failure() -> No
 	h.scaler.reconcile()
 	assert h.outcomes("destroyed")[0]["reason"] == "register_timeout"
 	assert h.outcomes("boot")[0]["result"] == "failed"
+
+
+def test_queued_without_supply_skips_a_job_github_says_already_ran() -> None:
+	# 2026-12-16 13:46: a scaler deploy's old instance got the job's in_progress
+	# webhook; the new one's startup scan still read it queued, and idle droplets
+	# could not pick up a job that had already run: a false page.
+	h = Harness(max_droplets=0)
+	h.clock.advance(h.config.queue_alert_minutes * 60 + 1)
+	h.queue(1)
+	h.github.job_status[1] = "completed"
+	h.scaler.reconcile()
+	assert f"queued_without_supply:{REPO}" not in h.alerter.keys()
+	assert not h.scaler.queued[REPO]
+	assert h.outcomes("stale_dropped")[0]["job"] == 1
+
+
+def test_queued_without_supply_still_pages_when_the_job_lookup_fails() -> None:
+	h = Harness(max_droplets=0)
+	h.clock.advance(h.config.queue_alert_minutes * 60 + 1)
+	h.queue(1)
+	h.github.fail["job"] = ApiError(502, "bad gateway")
+	h.scaler.reconcile()
+	assert f"queued_without_supply:{REPO}" in h.alerter.keys()
+
+
+def test_queued_without_supply_checks_only_overdue_jobs() -> None:
+	h = Harness(max_droplets=0)
+	h.queue(1)
+	h.scaler.reconcile()
+	assert not [c for c in h.github.calls if c[0] == "job"]
