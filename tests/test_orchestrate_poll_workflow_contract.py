@@ -240,12 +240,29 @@ def test_unblock_scan_runs_without_tracking_issues() -> None:
 		'  release_head_bound_needs_human_latches || echo "NEEDS_HUMAN_HEAD_LATCH outcome=skip reason=error rc=$?"\n'
 	)
 	assert unblock_head in poller
-	# Issue #10567: only the scan is optional work in this block.
-	assert (
-		"    || gh_poll_optional_step_gate unblock_scan idle; then\n"
+	# Issue #10567: only the scan is optional work in this block. Issue #10796:
+	# with standalone recovery off, the pipeline watchdog that feeds the scan's
+	# handoff file runs inside the same gate, right before the scan.
+	gated = poller[poller.index(unblock_head):]
+	gated = gated[gated.index("    || gh_poll_optional_step_gate unblock_scan idle; then\n"):]
+	gated = gated[:gated.index("\n  fi\n") + len("\n  fi\n")]
+	assert gated.endswith(
 		'    run_unblock_scan || echo "UNBLOCK_SCAN outcome=skip reason=error rc=$?"\n'
 		"  fi\n"
-	) in poller[poller.index(unblock_head):]
+	)
+	assert (
+		'    if [ "${ENABLE_STANDALONE_STALL_RECOVERY:-true}" != "true" ] && declare -F run_pipeline_watchdog >/dev/null 2>&1; then\n'
+		'      run_pipeline_watchdog || echo "PIPELINE_WATCHDOG outcome=skip reason=error rc=$?"\n'
+		"    fi\n"
+	) in gated
+	assert [line.strip() for line in gated.splitlines() if line.strip() and not line.strip().startswith("#")] == [
+		"|| gh_poll_optional_step_gate unblock_scan idle; then",
+		'if [ "${ENABLE_STANDALONE_STALL_RECOVERY:-true}" != "true" ] && declare -F run_pipeline_watchdog >/dev/null 2>&1; then',
+		'run_pipeline_watchdog || echo "PIPELINE_WATCHDOG outcome=skip reason=error rc=$?"',
+		"fi",
+		'run_unblock_scan || echo "UNBLOCK_SCAN outcome=skip reason=error rc=$?"',
+		"fi",
+	]
 	# The idle-tick check after merge (#8427 P5) follows the scan, then the block exits.
 	unblock_block = poller[poller.index(unblock_head):]
 	unblock_block = unblock_block[:unblock_block.index("\nfi\n")]
@@ -897,6 +914,39 @@ def test_promote_cycle_runner_wait_retry_step_is_wired() -> None:
 	assert 'PROMOTE_CYCLE_RETRY_CHECK_ONLY="${PROMOTE_CYCLE_RETRY_CHECK_ONLY:-false}"' in script
 
 
+def test_promote_cycle_finish_step_is_wired() -> None:
+	"""Issue #11043: the poller finishes a cycle whose smoke gate it started asynchronously."""
+	wf = _workflow()
+	name = "Finish a promote cycle whose smoke gate completed"
+	step = _step_block(wf, name)
+	# Right after the retry step, in the same poll job (no new job or trigger).
+	retry_at = wf.index("      - name: Retry a promote cycle skipped for a long runner wait\n")
+	finish_at = wf.index(f"      - name: {name}\n")
+	assert retry_at < finish_at
+	assert "      - name: " not in wf[retry_at + 10:finish_at]
+	assert wf.count(f"      - name: {name}\n") == 1
+	assert "        if: ${{ !cancelled() && github.repository == 'shubhodeep1/coding-workflows' }}\n" in step
+	assert "        continue-on-error: true\n" in step
+	assert "          GH_TOKEN: ${{ secrets.GH_PAT }}\n" in step
+	assert '          PROMOTE_CYCLE_FINISH_CHECK_ONLY: "true"\n' in step
+	assert "          PROMOTE_CYCLE_ENABLED: ${{ vars.PROMOTE_CYCLE_ENABLED || 'true' }}\n" in step
+	assert "          PROMOTE_CYCLE_GATE_MAX_HOURS: ${{ vars.PROMOTE_CYCLE_GATE_MAX_HOURS || '24' }}\n" in step
+	assert "          ZOMBIE_RUN_MAX_QUEUED_HOURS: ${{ vars.ZOMBIE_RUN_MAX_QUEUED_HOURS || '24' }}\n" in step
+	assert 'src=".codex-workflow-src/scripts/promote_main_cycle.sh"' in step
+	assert "grep -q 'PROMOTE_CYCLE_FINISH_CHECK_ONLY' \"${src}\"" in step
+	assert step.index("grep -q 'PROMOTE_CYCLE_FINISH_CHECK_ONLY'") < step.index("exit 0") < step.index('install -m 0755 "${src}" scripts/promote_main_cycle.sh')
+	assert step.index("install -m 0755") < step.index("          bash scripts/promote_main_cycle.sh\n")
+	script = (REPO_ROOT / "scripts" / "promote_main_cycle.sh").read_text(encoding="utf-8")
+	assert 'PROMOTE_CYCLE_FINISH_CHECK_ONLY="${PROMOTE_CYCLE_FINISH_CHECK_ONLY:-false}"' in script
+
+
+def test_promote_cycle_async_log_prefixes_are_registered() -> None:
+	agents_text = _agents_text_with_fragments()
+	for prefix in ("PROMOTE_CYCLE_GATE_STARTED", "PROMOTE_CYCLE_FINISH"):
+		assert f"- `{prefix}`" in agents_text, prefix
+		assert f"LOG_PREFIX.name={prefix}" in agents_text, prefix
+
+
 def main() -> int:
 	test_stall_control_env_defaults_are_declared()
 	test_persist_budget_env_defaults_are_declared()
@@ -929,6 +979,8 @@ def main() -> int:
 	test_find_tracking_step_maps_standalone_recovery_switch()
 	test_standalone_stall_probe_log_prefix_is_registered()
 	test_promote_cycle_runner_wait_retry_step_is_wired()
+	test_promote_cycle_finish_step_is_wired()
+	test_promote_cycle_async_log_prefixes_are_registered()
 	# CI runs this file directly, so run the probe cases here too (#7284).
 	import tempfile
 

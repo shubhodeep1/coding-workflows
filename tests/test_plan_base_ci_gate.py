@@ -38,8 +38,11 @@ GH_STUB = (
 	'gh_retry() { "$@"; }\n'
 	'_safe_gh_jq() { gh api "$@"; }\n'
 	'gh() {\n'
-	'  printf "%s\\n" "$*" >> "${CALL_LOG}"\n'
+	'  if [ "$2" = "graphql" ]; then printf "api graphql\\n" >> "${CALL_LOG}"; else printf "%s\\n" "$*" >> "${CALL_LOG}"; fi\n'
 	'  case "$2" in\n'
+	'    graphql)\n'
+	'      [ "${GRAPHQL_FAIL:-false}" = "false" ] || return 1\n'
+	'      printf "%s" "${GRAPHQL_RESPONSE:-}" ;;\n'
 	'    repos/owner/repo/issues/123)\n'
 	'      printf "%s" "${ISSUE_RESPONSE}" ;;\n'
 	'    repos/owner/repo/actions/workflows/*)\n'
@@ -116,8 +119,13 @@ GREEN_RUNS = _runs((9001, "failure", "2026-11-17T01:00:00Z"), (9002, "success", 
 def _run_step(*, runs: dict | None = None, runs_fail: bool = False, heal: list | None = None,
 	heal_fail: bool = False, comments: list | None = None, issue: dict | None = None,
 	copy_helper: bool = True, symlink_helper: bool = False, staged: bool = True,
-	extra_env: dict | None = None) -> dict:
-	"""Run the shipped auto_approve step against a fake gh."""
+	extra_env: dict | None = None, support_dir_helper: str | None = None, verify: str = "exact") -> dict:
+	"""Run the shipped auto_approve step against a fake gh.
+
+	support_dir_helper (#11006): None leaves SUPPORT_SCRIPTS_DIR unset; "copy",
+	"symlink", "broken" or "none" builds a support bundle directory with the
+	helper in that state and SUPPORT_SCRIPTS_VERIFY=<verify>.
+	"""
 	with tempfile.TemporaryDirectory() as workdir:
 		tmp = Path(workdir)
 		scripts = tmp / "scripts"
@@ -130,6 +138,20 @@ def _run_step(*, runs: dict | None = None, runs_fail: bool = False, heal: list |
 		elif copy_helper:
 			shutil.copy(HELPER, scripts / "plan_base_ci_gate.sh")
 		(scripts / "gh_helpers.sh").write_text(GH_STUB, encoding="utf-8")
+		support_env: dict = {}
+		if support_dir_helper is not None:
+			support = tmp / "support"
+			support.mkdir()
+			for name in ("files_touched_scope_guard.py", "workflow_failure_heal.py", "partial_delivery.py", "gh_helpers.sh"):
+				shutil.copy(scripts / name, support / name)
+			support_helper = support / "plan_base_ci_gate.sh"
+			if support_dir_helper == "copy":
+				shutil.copy(HELPER, support_helper)
+			elif support_dir_helper == "symlink":
+				support_helper.symlink_to(HELPER)
+			elif support_dir_helper == "broken":
+				support_helper.write_text("return 1\n", encoding="utf-8")
+			support_env = {"SUPPORT_SCRIPTS_DIR": str(support), "SUPPORT_SCRIPTS_VERIFY": verify}
 		plan_file = tmp / "codex_output.txt"
 		plan_file.write_text(ORDINARY_PLAN, encoding="utf-8")
 		output = tmp / "output"
@@ -141,7 +163,8 @@ def _run_step(*, runs: dict | None = None, runs_fail: bool = False, heal: list |
 			"HEAL_PLAN_GRANT_BODY_EDIT_FIX_ENABLED", "HEAL_ROUTE", "PLAN_COMMENT_ID", "RED_BASE_APPROVAL_HOLD_ENABLED",
 			"RED_BASE_HOLD_WORKFLOWS", "ENFORCE_FILES_TOUCHED", "ALLOW_OUT_OF_SCOPE_FILES",
 			"PIPELINE_WIP_CAP", "PIPELINE_WIP_CAP_EXEMPT_LABELS",
-			"PLAN_FILES_TOUCHED_GATE_ENABLED", "PLAN_BASE_CI_GATE_STAGED", "PLAN_RED_BASE_BRANCH"):
+			"PLAN_FILES_TOUCHED_GATE_ENABLED", "PLAN_BASE_CI_GATE_STAGED", "PLAN_RED_BASE_BRANCH",
+			"SUPPORT_SCRIPTS_DIR", "SUPPORT_SCRIPTS_VERIFY", "GRAPHQL_RESPONSE", "GRAPHQL_FAIL"):
 			env.pop(name, None)
 		if staged:
 			env["PLAN_BASE_CI_GATE_STAGED"] = "true"
@@ -164,6 +187,7 @@ def _run_step(*, runs: dict | None = None, runs_fail: bool = False, heal: list |
 			"RUNNER_TEMP": str(tmp),
 			"HEAL_COUNTERFACTUAL_GATE_ENABLED": "false",
 		})
+		env.update(support_env)
 		if extra_env:
 			env.update(extra_env)
 		result = subprocess.run(["bash", "-c", _step("Auto-approve clear plan")["run"]], cwd=tmp, env=env,
@@ -827,14 +851,15 @@ def test_wip_cap_holds_at_the_cap_from_pulls_alone() -> None:
 	assert "rc=0 reason=cap_reached in_flight=2 cap=2" in result.stdout
 	assert "PIPELINE_WIP_CAP outcome=held issue=123 in_flight=2 cap=2 reason=cap_reached" in result.stdout
 	calls = _wip_calls(result)
-	assert calls == ["api repos/owner/repo/pulls?state=open&per_page=100"], calls
+	# The held-queue GraphQL read (#11006) runs once the decision needs it; it fails open here.
+	assert calls == ["api repos/owner/repo/pulls?state=open&per_page=100", "api graphql"], calls
 
 
 def test_wip_cap_counts_implementing_issues_without_a_pull_request() -> None:
 	implementing = [{"number": 7}, {"number": 1}, {"number": 9002, "pull_request": {}}]
 	held = _wip_helper(WIP_CHECK, pulls=_pulls(1), implementing=implementing)
 	assert "rc=0 reason=cap_reached in_flight=2 cap=2" in held.stdout
-	assert len(_wip_calls(held)) == 2
+	assert len(_wip_calls(held)) == 3
 	free = _wip_helper(WIP_CHECK, pulls=_pulls(1), implementing=[{"number": 1}])
 	assert "rc=1 reason=slot_free in_flight=1 cap=2" in free.stdout
 
@@ -894,7 +919,8 @@ def test_wip_cap_one_read_per_process_and_one_slot_per_approval() -> None:
 	result = _wip_helper(snippet, pulls=_pulls(1), implementing=[], env={"PIPELINE_WIP_CAP": "3"})
 	assert "pass[201]" in result.stdout and "pass[202]" in result.stdout and "held[203]" in result.stdout
 	assert "set=[1,201,202]" in result.stdout
-	assert len(_wip_calls(result)) == 2
+	# pulls + ai:implementing + one cached (failed) held-queue GraphQL read.
+	assert len(_wip_calls(result)) == 3
 
 
 def test_wip_cap_note_start_is_a_no_op_without_a_read() -> None:
@@ -932,14 +958,18 @@ def test_wip_cap_step_red_base_hold_runs_first() -> None:
 	assert "PIPELINE_WIP_CAP outcome" not in result["stdout"]
 
 
-def _run_poller_wip_gate(snippet: str, *, pulls: list, details: dict, env: dict | None = None, helper_mode: str = "copy") -> dict:
+def _run_poller_wip_gate(snippet: str, *, pulls: list, details: dict, env: dict | None = None, helper_mode: str = "copy",
+	extra_signatures: tuple = (), guard_output: str | None = None) -> dict:
 	poller = POLLER.read_text(encoding="utf-8")
 	functions = "\n".join(_extract_bash_function(poller, signature)
-		for signature in (*POLLER_GATE_SIGNATURES, "_plan_wip_cap_gate()\n{"))
+		for signature in (*POLLER_GATE_SIGNATURES, "_plan_wip_cap_gate()\n{", *extra_signatures))
 	with tempfile.TemporaryDirectory() as workdir:
 		tmp = Path(workdir)
 		scripts = tmp / "scripts"
 		scripts.mkdir()
+		if guard_output is not None:
+			# Fake automation-path guard next to the sourced poller functions.
+			(scripts / "files_touched_scope_guard.py").write_text(f"print({guard_output!r})\n", encoding="utf-8")
 		(scripts / "poller_fns.sh").write_text('declare -gA RED_BASE_HEALTH_CACHE=()\n_RED_BASE_GATE_HELPER_STATE=""\n'
 			+ functions, encoding="utf-8")
 		if helper_mode == "copy":
@@ -989,9 +1019,19 @@ def test_poller_wip_gate_fails_open_without_a_usable_helper() -> None:
 def test_wip_cap_wiring() -> None:
 	poller = POLLER.read_text(encoding="utf-8")
 	gate = _extract_bash_function(poller, "_plan_auto_approval_gate()\n{")
-	wip_check = ('if ! _plan_wip_cap_gate "${issue_num}" "${details_map_json}" "${phase}"; then\n    return 1\n  fi')
+	wip_check = ('if ! _plan_wip_cap_gate "${issue_num}" "${details_map_json}" "${phase}" "${comments_json}" defer; then\n'
+		'    gate_wip_hold="true"\n')
 	assert wip_check in gate
+	# #11006 review: an already-marked plan skips the later gates; only ai:awaiting-approval is marked.
+	assert gate.index(wip_check) < gate.index('pipeline_wip_cap_hold_marked "${comments_json}"') < gate.index("unblock_trusted_login")
+	assert '[ "${gate_decision}" = "approve" ] && [ "${phase}" = "ai:awaiting-approval" ]' in gate
 	assert gate.index("_plan_red_base_gate \"${issue_num}\"") < gate.index(wip_check) < gate.index("unblock_trusted_login")
+	# #11006 review: a cap hold skips the grant write and posts the marker only after the later gates approve.
+	assert '[ "${gate_wip_hold}" != "true" ] && [ "${gate_decision}" = "approve" ]' in gate
+	deferred = gate.index('if [ "${gate_wip_hold}" = "true" ]; then')
+	assert gate.index('rm -f "${gate_plan_file}"') < deferred < gate.index("HEAL_TEST_ONLY_GATE_MARKER:-}")
+	assert gate.count('pipeline_wip_cap_hold_comment "${GITHUB_REPOSITORY:-}"') == 1
+	assert deferred < gate.index('pipeline_wip_cap_hold_comment "${GITHUB_REPOSITORY:-}"')
 	note = ('pipeline_wip_cap_note_start "${issue_num}"\n  fi\n  if [ "${gate_decision}" = "approve" ]; then\n    return 0')
 	assert gate.count(note) == 1 and gate.count("\n    return 0\n") == 1
 	assert 'PIPELINE_WIP_CAP="${PIPELINE_WIP_CAP-}"' in poller
@@ -1004,9 +1044,405 @@ def test_wip_cap_wiring() -> None:
 	assert env["PIPELINE_WIP_CAP"] == "${{ vars.PIPELINE_WIP_CAP || '' }}"
 	assert env["PIPELINE_WIP_CAP_EXEMPT_LABELS"] == "${{ vars.PIPELINE_WIP_CAP_EXEMPT_LABELS || 'ai:comprehensive-test-pending' }}"
 	run = _step("Auto-approve clear plan")["run"]
-	assert run.index("red_base_approval_hold_comment") < run.index("pipeline_wip_cap_hold_check") < run.index("sleep 3")
+	# The resolution block (#11006) names the function earlier; pin the call itself.
+	assert (run.index("red_base_approval_hold_comment") < run.index('pipeline_wip_cap_hold_check "${PLAN_STEP_REPO}"')
+		< run.index("sleep 3"))
 	notify = _step("Telegram plan notification")["run"]
 	assert 'elif [ "${PLAN_AUTO_APPROVE_HOLD_REASON:-}" = "pipeline_wip_cap" ]; then' in notify
+
+
+# --- #11006: helper resolution, FIFO queue, release-blocker exemption --------
+
+
+HELPER_UNAVAILABLE = "AI_PHASE_GATE_V1 phase=plan gate=auto_approve reason=hold_helper_unavailable outcome=skipped"
+
+
+def _gql_comment(body: str, created: str, *, cid: int = 1, assoc: str = "OWNER", login: str = "maintainer") -> dict:
+	return {"databaseId": cid, "createdAt": created, "body": body, "authorAssociation": assoc, "author": {"login": login}}
+
+
+def _held_node(number: int, marker_at: str, *, plan_at: str = "2026-12-09T00:00:00Z", marker_assoc: str = "OWNER",
+	extra: tuple = (), labels: tuple | None = None) -> dict:
+	comments = [_gql_comment(ORDINARY_PLAN, plan_at, cid=number * 10 + 1),
+		_gql_comment("held\n\n" + WIP_MARKER, marker_at, cid=number * 10 + 2, assoc=marker_assoc), *extra]
+	node = {"number": number, "comments": {"nodes": comments}}
+	if labels is not None:
+		node["labels"] = {"nodes": [{"name": name} for name in labels]}
+	return node
+
+
+def _rb_wait_node(waiting: int, dependency: int, *, repo: str = "owner/repo", labels: tuple = ("ai:workflow-heal",
+	"ai:waiting-on-dependency"), author_assoc: str = "OWNER", marker_assoc: str = "OWNER",
+	blocker_line: bool = True, since: object = "2026-01-01T06:00:00Z") -> dict:
+	body = "Release blocker heal\n\n" + ("- **Blocker reason:** `release_gate_red`\n" if blocker_line else "")
+	payload = json.dumps({"kind": "issue", "repo": repo, "number": dependency, "since": since, "source": "seed"})
+	marker = f"Waiting on dependency: issue={repo}#{dependency}\n\n<!-- AI_DEPENDENCY_WAIT_V1 {payload} -->"
+	return {"number": waiting, "body": body, "authorAssociation": author_assoc, "author": {"login": "maintainer"},
+		"labels": {"nodes": [{"name": name} for name in labels]},
+		"comments": {"nodes": [_gql_comment(marker, "2026-12-09T06:00:00Z", cid=waiting * 10 + 1, assoc=marker_assoc)]}}
+
+
+def _gql(held: tuple = (), waiting: tuple = (), *, held_next: bool = False, waiting_next: bool = False) -> dict:
+	return {"data": {"repository": {
+		"held": {"pageInfo": {"hasNextPage": held_next}, "nodes": list(held)},
+		"waiting": {"pageInfo": {"hasNextPage": waiting_next}, "nodes": list(waiting)}}}}
+
+
+def _queue_helper(snippet: str, *, graphql: dict | str | None, pulls: list, cap: int = 2, env: dict | None = None,
+	implementing: list | None = None) -> subprocess.CompletedProcess:
+	run_env = {"PIPELINE_WIP_CAP": str(cap)}
+	if graphql is not None:
+		run_env["GRAPHQL_RESPONSE"] = graphql if isinstance(graphql, str) else json.dumps(graphql)
+	run_env.update(env or {})
+	return _wip_helper(snippet, pulls=pulls, implementing=implementing if implementing is not None else [], env=run_env)
+
+
+def _wip_check_issue(issue: int) -> str:
+	return (f'pipeline_wip_cap_hold_check owner/repo {issue} "[]"; echo "rc[{issue}]=$? reason=${{PIPELINE_WIP_HOLD_REASON}} '
+		'queued=${PIPELINE_WIP_HOLD_QUEUED}"\n')
+
+
+def test_auto_approve_sources_support_dir_helper_when_not_staged() -> None:
+	env = {"PIPELINE_WIP_CAP": "2", "PULLS_RESPONSE": json.dumps(_pulls(1, 2))}
+	result = _run_step(staged=False, copy_helper=False, support_dir_helper="copy", extra_env=env)
+	assert result["approvals"] == [], result
+	assert "PIPELINE_WIP_CAP outcome=held issue=123 in_flight=2 cap=2 reason=cap_reached" in result["stdout"]
+	assert "RED_BASE_APPROVAL_HOLD outcome=pass issue=123" in result["stdout"]
+	assert "auto_approve_hold_reason=pipeline_wip_cap" in result["output"]
+	assert "hold_helper_unavailable" not in result["stdout"]
+	assert len([entry for entry in result["posts"] if WIP_MARKER in entry]) == 1
+	# SUPPORT_SCRIPTS_VERIFY=ref (a verified branch or tag) is accepted too.
+	ref = _run_step(staged=False, copy_helper=False, support_dir_helper="copy", verify="ref", extra_env=env)
+	assert ref["approvals"] == [] and "reason=cap_reached" in ref["stdout"]
+	# A checkout copy is never sourced on the support-dir branch.
+	checkout_only = _run_step(staged=False, copy_helper=True, support_dir_helper="none", extra_env=env)
+	assert len(checkout_only["approvals"]) == 1 and "PIPELINE_WIP_CAP outcome" not in checkout_only["stdout"]
+	assert f"{HELPER_UNAVAILABLE} staged=unset helper=absent" in checkout_only["stdout"]
+
+
+def test_auto_approve_logs_hold_helper_unavailable() -> None:
+	env = {"PIPELINE_WIP_CAP": "2", "PULLS_RESPONSE": json.dumps(_pulls(1, 2))}
+	absent = _run_step(staged=False, copy_helper=False, extra_env=env)
+	assert absent["approvals"] == [APPROVAL_POST], absent
+	assert absent["stdout"].count(HELPER_UNAVAILABLE) == 1
+	assert f"{HELPER_UNAVAILABLE} staged=unset helper=absent" in absent["stdout"]
+	staged_false = _run_step(staged=False, copy_helper=False, extra_env=dict(env, PLAN_BASE_CI_GATE_STAGED="false"))
+	assert f"{HELPER_UNAVAILABLE} staged=false helper=absent" in staged_false["stdout"]
+	for mode, verify, state in (("symlink", "exact", "symlink"), ("broken", "exact", "source_failed"),
+		("copy", "head_only", "unverified"), ("copy", "", "unverified"), ("none", "exact", "absent")):
+		result = _run_step(staged=False, copy_helper=False, support_dir_helper=mode, verify=verify, extra_env=env)
+		assert result["approvals"] == [APPROVAL_POST], (mode, verify, result)
+		assert f"{HELPER_UNAVAILABLE} staged=unset helper={state}" in result["stdout"], (mode, verify)
+		assert "PIPELINE_WIP_CAP outcome" not in result["stdout"]
+	symlinked = _run_step(symlink_helper=True, extra_env=env)
+	assert f"{HELPER_UNAVAILABLE} staged=true helper=symlink" in symlinked["stdout"]
+	# A usable staged helper logs no diagnostic.
+	staged = _run_step(extra_env=env)
+	assert "hold_helper_unavailable" not in staged["stdout"] and staged["approvals"] == []
+
+
+def test_wip_queue_free_slot_goes_to_oldest_held_issue() -> None:
+	queue = _gql(held=(_held_node(302, "2026-12-09T02:00:00Z"), _held_node(301, "2026-12-09T01:00:00Z")))
+	one_slot = _queue_helper(_wip_check_issue(302) + _wip_check_issue(301) + _wip_check_issue(303)
+		+ 'pipeline_wip_cap_held_queue owner/repo\n', graphql=queue, pulls=_pulls(1))
+	out = one_slot.stdout
+	assert "rc[302]=0 reason=queue_waiting queued=1" in out, out
+	assert "rc[301]=1 reason=slot_free" in out
+	assert "rc[303]=0 reason=queue_waiting queued=2" in out
+	assert "PIPELINE_WIP_CAP outcome=held issue=302 in_flight=1 cap=2 reason=queue_waiting" in out
+	assert "301 2026-12-09T01:00:00Z\n302 2026-12-09T02:00:00Z\n" in out
+	assert _wip_calls(one_slot).count("api graphql") == 1
+	# In one poller process: the older hold takes the slot, then the cap is reached.
+	loop = ('for n in 302 301 303; do if pipeline_wip_cap_hold_check owner/repo "${n}" "[]"; then '
+		'echo "held[${n}]=${PIPELINE_WIP_HOLD_REASON}"; else echo "pass[${n}]"; pipeline_wip_cap_note_start "${n}"; fi; done')
+	ordered = _queue_helper(loop, graphql=queue, pulls=_pulls(1))
+	assert "held[302]=queue_waiting" in ordered.stdout and "pass[301]" in ordered.stdout
+	assert "held[303]=cap_reached" in ordered.stdout
+	two_slots = _queue_helper(loop, graphql=queue, pulls=_pulls(1), cap=3)
+	assert "pass[302]" in two_slots.stdout and "pass[301]" in two_slots.stdout, two_slots.stdout
+	assert "held[303]=cap_reached" in two_slots.stdout
+	two_fresh = _queue_helper(_wip_check_issue(303), graphql=queue, pulls=_pulls(1), cap=3)
+	assert "rc[303]=0 reason=queue_waiting queued=2" in two_fresh.stdout
+	# Queue entries already in flight do not count as ahead.
+	in_flight = _queue_helper(_wip_check_issue(303), graphql=queue, pulls=_pulls(301), cap=3)
+	assert "rc[303]=1 reason=slot_free" in in_flight.stdout, in_flight.stdout
+	# An untrusted marker, a marker followed by /approved, or a marker older than the plan is not queued.
+	approved = _gql_comment("/approved", "2026-12-09T03:00:00Z", cid=9)
+	quoted = _gql_comment("Plan text\n/approved", "2026-12-09T03:00:00Z", cid=8)
+	not_queued = _gql(held=(_held_node(301, "2026-12-09T01:00:00Z", marker_assoc="NONE"),
+		_held_node(302, "2026-12-09T02:00:00Z", extra=(approved,)),
+		_held_node(304, "2026-12-08T02:00:00Z"),
+		_held_node(305, "2026-12-09T02:00:00Z", extra=(quoted,))))
+	listing = _queue_helper('pipeline_wip_cap_held_queue owner/repo; echo "rc=$?"', graphql=not_queued, pulls=_pulls(1))
+	assert listing.stdout.split("CALLS_BEGIN")[0] == "305 2026-12-09T02:00:00Z\nrc=0\n", listing.stdout
+	# GraphQL failure, errors or malformed JSON fail open (truncation: see the truncated-page test below).
+	for kwargs in ({"graphql": queue, "env": {"GRAPHQL_FAIL": "true"}}, {"graphql": {"errors": [{"message": "x"}]}},
+		{"graphql": "not json"}):
+		failed = _queue_helper(_wip_check_issue(303) + 'pipeline_wip_cap_held_queue owner/repo; echo "queue_rc=$?"',
+			pulls=_pulls(1), **kwargs)
+		assert "rc[303]=1 reason=slot_free" in failed.stdout, (kwargs, failed.stdout)
+		assert "queue_rc=1" in failed.stdout
+		assert _wip_calls(failed).count("api graphql") == 1
+		# The fallback is logged once (stderr notice), never as a PIPELINE_WIP_CAP line.
+		assert failed.stderr.count("::notice::Work-in-progress cap queue read incomplete") == 1, (kwargs, failed.stderr)
+	# A truncated waiting listing drops only the release-blocker exemption; the held queue still orders slots.
+	waiting_cut = _queue_helper(_wip_check_issue(303), pulls=_pulls(1),
+		graphql=_gql(held=(_held_node(301, "2026-12-09T01:00:00Z"),), waiting=(_rb_wait_node(900, 303),), waiting_next=True))
+	assert "rc[303]=0 reason=queue_waiting queued=1" in waiting_cut.stdout, waiting_cut.stdout
+	assert "unavailable=waiting" in waiting_cut.stderr
+
+
+def test_wip_queue_truncated_held_page_is_a_lower_bound() -> None:
+	"""#11006 review: past 100 held issues, the first page still holds a fresh plan behind the older holds it lists."""
+	cut = _gql(held=(_held_node(301, "2026-12-09T01:00:00Z"), _held_node(302, "2026-12-09T02:00:00Z")), held_next=True)
+	fresh_303 = ('pipeline_wip_cap_hold_check owner/repo 303 "[]" "" false true; '
+		'echo "fresh[303]=$? reason=${PIPELINE_WIP_HOLD_REASON} queued=${PIPELINE_WIP_HOLD_QUEUED}"\n')
+	snippet = (fresh_303 + _wip_check_issue(303) + _wip_check_issue(301) + _wip_check_issue(302)
+		+ 'pipeline_wip_cap_held_queue owner/repo; echo "queue_rc=$?"')
+	result = _queue_helper(snippet, graphql=cut, pulls=_pulls(1), cap=2)
+	out = result.stdout
+	assert "fresh[303]=0 reason=queue_waiting queued=2" in out, out
+	# An issue missing from the page without the fresh flag may be an older hold past
+	# the page (the poller's call), so it keeps the legacy decision, never held behind newer holds.
+	assert "rc[303]=1 reason=slot_free" in out, out
+	assert "rc[301]=1 reason=slot_free" in out and "rc[302]=0 reason=queue_waiting queued=1" in out, out
+	# The plan step passes the fresh flag, so a fresh plan is held behind the visible holds.
+	step = _run_step(extra_env={"PIPELINE_WIP_CAP": "3", "PULLS_RESPONSE": json.dumps(_pulls(1)),
+		"GRAPHQL_RESPONSE": json.dumps(cut)})
+	assert step["approvals"] == [] and "reason=queue_waiting" in step["stdout"], step
+	# The listing itself stays unavailable, and the fallback is logged once.
+	assert "queue_rc=1" in out
+	assert result.stderr.count("::notice::Work-in-progress cap queue read incomplete") == 1
+	assert "unavailable=held" in result.stderr
+	assert _wip_calls(result).count("api graphql") == 1
+	# Visible holds already in flight do not count, so a free slot still passes.
+	free = _queue_helper(_wip_check_issue(303), graphql=cut, pulls=_pulls(301, 302), cap=3)
+	assert "rc[303]=1 reason=slot_free" in free.stdout, free.stdout
+	# A malformed held page (no nodes array) is not a partial queue: legacy decision.
+	broken = {"data": {"repository": {"held": {"pageInfo": {"hasNextPage": True}, "nodes": None},
+		"waiting": {"pageInfo": {"hasNextPage": False}, "nodes": []}}}}
+	legacy = _queue_helper(_wip_check_issue(303), graphql=broken, pulls=_pulls(1), cap=2)
+	assert "rc[303]=1 reason=slot_free" in legacy.stdout, legacy.stdout
+
+
+def test_wip_cap_release_blocker_dependency_is_exempt() -> None:
+	full = _pulls(1, 2)
+	exempt = _queue_helper(WIP_CHECK, graphql=_gql(waiting=(_rb_wait_node(900, 123),)), pulls=full)
+	assert "rc=1 reason=release_blocker_dependency" in exempt.stdout, exempt.stdout
+	assert "PIPELINE_WIP_CAP outcome=skipped issue=123 in_flight=2 cap=2 reason=release_blocker_dependency" in exempt.stdout
+	direct = _queue_helper('_pipeline_wip_cap_exempt "[]" "" false owner/repo 123; echo "exempt=$?"',
+		graphql=_gql(waiting=(_rb_wait_node(900, 123),)), pulls=full)
+	assert "exempt=0" in direct.stdout
+	for node in (_rb_wait_node(900, 123, repo="other/repo"), _rb_wait_node(900, 123, marker_assoc="NONE"),
+		_rb_wait_node(900, 123, blocker_line=False), _rb_wait_node(900, 123, labels=("ai:waiting-on-dependency",)),
+		_rb_wait_node(900, 123, labels=("ai:workflow-heal",)), _rb_wait_node(900, 123, author_assoc="NONE"),
+		_rb_wait_node(900, 124), _rb_wait_node(900, 123, since=None), _rb_wait_node(900, 123, since="2999-01-01T00:00:00Z"),
+		_rb_wait_node(900, 123, since="not-a-time")):
+		held = _queue_helper(WIP_CHECK, graphql=_gql(waiting=(node,)), pulls=full)
+		assert "rc=0 reason=cap_reached" in held.stdout, (node, held.stdout)
+	# Fractional seconds and a +00:00 offset are accepted, as in dependency_wait_resume.py.
+	fractional = _queue_helper(WIP_CHECK, graphql=_gql(waiting=(_rb_wait_node(900, 123, since="2026-01-01T06:00:00.5+00:00"),)),
+		pulls=full)
+	assert "rc=1 reason=release_blocker_dependency" in fractional.stdout, fractional.stdout
+	# A truncated held listing keeps the exemption.
+	held_cut = _queue_helper(WIP_CHECK, graphql=_gql(waiting=(_rb_wait_node(900, 123),), held_next=True), pulls=full)
+	assert "rc=1 reason=release_blocker_dependency" in held_cut.stdout and "unavailable=held" in held_cut.stderr
+	# A newer invalid trusted marker hides an older valid one.
+	node = _rb_wait_node(900, 123)
+	node["comments"]["nodes"].append(_gql_comment("<!-- AI_DEPENDENCY_WAIT_V1 {bad} -->", "2026-12-09T07:00:00Z", cid=5))
+	shadowed = _queue_helper(WIP_CHECK, graphql=_gql(waiting=(node,)), pulls=full)
+	assert "rc=0 reason=cap_reached" in shadowed.stdout
+
+
+def test_wip_cap_replay_issue_11006() -> None:
+	in_flight = [n for n in range(10700, 10737)]
+	graphql = _gql(held=(_held_node(10924, "2026-12-09T07:00:00Z"), _held_node(10802, "2026-12-09T05:00:00Z")),
+		waiting=(_rb_wait_node(10987, 10924),))
+	snippet = _wip_check_issue(10924) + _wip_check_issue(11003) + _wip_check_issue(10802)
+	result = _queue_helper(snippet, graphql=graphql, pulls=_pulls(*in_flight), cap=5)
+	out = result.stdout
+	assert "rc[10924]=1 reason=release_blocker_dependency" in out, out
+	assert "PIPELINE_WIP_CAP outcome=skipped issue=10924 in_flight=37 cap=5 reason=release_blocker_dependency" in out
+	assert "rc[11003]=0 reason=cap_reached" in out
+	assert "PIPELINE_WIP_CAP outcome=held issue=11003 in_flight=37 cap=5 reason=cap_reached" in out
+	assert "rc[10802]=0 reason=cap_reached" in out
+	assert _wip_calls(result).count("api graphql") == 1
+	# The plan step holds a fresh plan the same way (the stub serves issue #123 as the fresh plan).
+	step = _run_step(staged=False, copy_helper=False, support_dir_helper="copy", extra_env={"PIPELINE_WIP_CAP": "5",
+		"PULLS_RESPONSE": json.dumps(_pulls(*in_flight)), "GRAPHQL_RESPONSE": json.dumps(graphql)})
+	assert step["approvals"] == [], step
+	assert "AI_PHASE_GATE_V1 phase=plan gate=auto_approve reason=pipeline_wip_cap outcome=defer issue=123" in step["stdout"]
+	assert "PIPELINE_WIP_CAP outcome=held issue=123 in_flight=37 cap=5 reason=cap_reached" in step["stdout"]
+
+
+def test_wip_queue_waiting_step_hold_comment_names_the_queue() -> None:
+	graphql = _gql(held=(_held_node(301, "2026-12-09T01:00:00Z"), _held_node(302, "2026-12-09T02:00:00Z")))
+	result = _run_step(extra_env={"PIPELINE_WIP_CAP": "3", "PULLS_RESPONSE": json.dumps(_pulls(1)),
+		"GRAPHQL_RESPONSE": json.dumps(graphql)})
+	assert result["approvals"] == [], result
+	assert "reason=queue_waiting" in result["stdout"]
+	holds = [entry for entry in result["posts"] if WIP_MARKER in entry]
+	assert len(holds) == 1 and "2 held issues are ahead of this one" in holds[0]
+	assert "2 held issues are ahead of this one in the approval queue." in result["summary"]
+
+
+def test_poller_wip_gate_posts_the_hold_marker_once_from_supplied_comments() -> None:
+	details = {"602": {"labels": ["ai:awaiting-approval"]}}
+	plan = {"id": 1, "created_at": "2026-12-09T01:00:00Z", "author_association": "OWNER", "user": {"login": "maintainer"},
+		"body": "Implementation Plan\n\nstuff"}
+	marker = {"id": 2, "created_at": "2026-12-09T02:00:00Z", "author_association": "OWNER", "user": {"login": "maintainer"},
+		"body": "held\n\n" + WIP_MARKER}
+	snippet = '_plan_wip_cap_gate 602 "${DETAILS}" ai:awaiting-approval "${SUPPLIED}" || echo "held"'
+	first = _run_poller_wip_gate(snippet, pulls=_pulls(1, 2), details=details, env={"SUPPLIED": json.dumps([plan])})
+	assert "held" in first["stdout"], first
+	assert [call for call in first["calls"] if "--paginate" in call] == []
+	assert len([call for call in first["calls"] if "issues/602/comments -f body=" in call]) == 1
+	again = _run_poller_wip_gate(snippet, pulls=_pulls(1, 2), details=details, env={"SUPPLIED": json.dumps([plan, marker])})
+	assert "held" in again["stdout"] and "already reported" in again["stdout"]
+	assert [call for call in again["calls"] if "/comments" in call] == []
+	# No comments supplied: the helper reads them itself (fail-safe dedup).
+	unsupplied = _run_poller_wip_gate(snippet, pulls=_pulls(1, 2), details=details, env={"SUPPLIED": ""})
+	assert len([call for call in unsupplied["calls"] if "--paginate" in call]) == 1
+
+
+def test_plan_phase_stages_the_hold_helper() -> None:
+	result = subprocess.run(["bash", str(REPO_ROOT / "scripts" / "stage_support_for_phase.sh"), "plan", "--list"],
+		text=True, capture_output=True, check=True)
+	assert "plan_base_ci_gate.sh" in result.stdout.splitlines()
+
+
+
+_POLLER_PLAN_COMMENT = {"id": 1, "created_at": "2026-12-09T01:00:00Z", "author_association": "OWNER",
+	"user": {"login": "pipeline-bot"}, "body": "Implementation Plan\n\n<!-- ai:plan-proposal:v1 -->\n\nstuff"}
+_POLLER_FULL_GATE = ('unblock_trusted_login() { UNBLOCK_TRUSTED_LOGIN=pipeline-bot; }\n'
+	'_plan_heal_counterfactual_check() { return 0; }\n_plan_red_base_gate() { return 0; }\n'
+	'if _plan_auto_approval_gate 602 "${DETAILS}" "${COMMENTS}" ai:awaiting-approval; then echo "gate=approve"; '
+	'else echo "gate=hold"; fi')
+
+
+def test_poller_wip_gate_defer_posts_nothing() -> None:
+	details = {"602": {"labels": ["ai:awaiting-approval"]}}
+	snippet = '_plan_wip_cap_gate 602 "${DETAILS}" ai:awaiting-approval "${SUPPLIED}" defer || echo "held"'
+	result = _run_poller_wip_gate(snippet, pulls=_pulls(1, 2), details=details,
+		env={"SUPPLIED": json.dumps([_POLLER_PLAN_COMMENT])})
+	assert "held" in result["stdout"] and "reason=pipeline_wip_cap outcome=hold issue=602" in result["stdout"]
+	assert [call for call in result["calls"] if "/comments" in call] == []
+
+
+def test_poller_cap_hold_marks_only_plans_the_later_gates_approve() -> None:
+	"""#11006 review: a plan a human gate holds never joins the FIFO queue."""
+	details = {"602": {"labels": ["ai:awaiting-approval"], "body": "x", "author_login": "maintainer"}}
+	env = {"COMMENTS": json.dumps([_POLLER_PLAN_COMMENT])}
+	signatures = ("_plan_auto_approval_gate()\n{",)
+	approve = _run_poller_wip_gate(_POLLER_FULL_GATE, pulls=_pulls(1, 2), details=details, env=env,
+		extra_signatures=signatures, guard_output='{"decision": "approve", "reason": "no_protected_paths"}')
+	assert "gate=hold" in approve["stdout"], approve
+	assert len([call for call in approve["calls"] if "issues/602/comments -f body=" in call]) == 1
+	human = _run_poller_wip_gate(_POLLER_FULL_GATE, pulls=_pulls(1, 2), details=details, env=env,
+		extra_signatures=signatures, guard_output='{"decision": "hold", "reason": "path_not_granted"}')
+	assert "gate=hold" in human["stdout"], human
+	assert [call for call in human["calls"] if "/comments" in call] == []
+	# A plan that needs a pipeline grant written is marked, but the issue body is neither read nor written.
+	grant = _run_poller_wip_gate(_POLLER_FULL_GATE, pulls=_pulls(1, 2), details=details, env=env,
+		extra_signatures=signatures, guard_output='{"decision": "approve", "reason": "ok", "pipeline_grant_body": true}')
+	assert "gate=hold" in grant["stdout"] and "PIPELINE_PLAN_GRANT" not in grant["stdout"]
+	assert [call for call in grant["calls"] if "PATCH" in call or call.endswith("issues/602")] == []
+	assert len([call for call in grant["calls"] if "issues/602/comments -f body=" in call]) == 1
+	# A free slot approves as before.
+	free = _run_poller_wip_gate(_POLLER_FULL_GATE, pulls=_pulls(1), details=details, env=env,
+		extra_signatures=signatures, guard_output='{"decision": "approve", "reason": "no_protected_paths"}')
+	assert "gate=approve" in free["stdout"], free
+
+
+def test_wip_queue_skips_issues_stall_recovery_never_releases() -> None:
+	"""#11006 review: an escalated or latched held issue takes no queue place."""
+	waiting = ("ai:awaiting-approval",)
+	for latch in ("ai:needs-human", "ai:destructive-blocked", "ai:scope-blocked", "ai:workflow-heal-escalated"):
+		queue = _gql(held=(_held_node(301, "2026-12-09T01:00:00Z", labels=(*waiting, latch)),
+			_held_node(302, "2026-12-09T02:00:00Z", labels=waiting)))
+		result = _queue_helper(_wip_check_issue(302) + _wip_check_issue(303) + "pipeline_wip_cap_held_queue owner/repo\n",
+			graphql=queue, pulls=_pulls(1), cap=2)
+		out = result.stdout
+		assert "rc[302]=1 reason=slot_free" in out, (latch, out)
+		assert "rc[303]=1 reason=slot_free" not in out and "rc[303]=0 reason=queue_waiting queued=1" in out, (latch, out)
+		assert "301 2026-12-09T01:00:00Z" not in out and "302 2026-12-09T02:00:00Z" in out
+
+
+def test_wip_queue_waiting_hold_comment_headline_names_the_queue() -> None:
+	snippet = ('PIPELINE_WIP_HOLD_REASON=queue_waiting PIPELINE_WIP_HOLD_IN_FLIGHT=1 PIPELINE_WIP_HOLD_CAP=3 '
+		'PIPELINE_WIP_HOLD_QUEUED=2 pipeline_wip_cap_hold_comment owner/repo 123')
+	result = _queue_helper(snippet, graphql=None, pulls=_pulls(1), cap=3, env={"COMMENTS_RESPONSE": "[]"})
+	assert "plus 2 older held issues fill the cap (3)" in result.stdout + "\n".join(_wip_calls(result)), result.stdout
+
+
+def test_poller_cap_hold_returns_early_once_marked_and_marks_only_awaiting_approval() -> None:
+	details = {"602": {"labels": ["ai:awaiting-approval"], "body": "x", "author_login": "maintainer"}}
+	marker = {"id": 2, "created_at": "2026-12-09T02:00:00Z", "author_association": "OWNER", "user": {"login": "pipeline-bot"},
+		"body": "held\n\n" + WIP_MARKER}
+	gate = ('unblock_trusted_login() { UNBLOCK_TRUSTED_LOGIN=pipeline-bot; LATER_GATES_RAN=1; }\n'
+		'_plan_heal_counterfactual_check() { return 0; }\n_plan_red_base_gate() { return 0; }\n'
+		'if _plan_auto_approval_gate 602 "${DETAILS}" "${COMMENTS}" "${PHASE}"; then echo "gate=approve"; '
+		'else echo "gate=hold"; fi; echo "later=${LATER_GATES_RAN:-0}"')
+	signatures = ("_plan_auto_approval_gate()\n{",)
+	approve = '{"decision": "approve", "reason": "no_protected_paths"}'
+	marked = _run_poller_wip_gate(gate, pulls=_pulls(1, 2), details=details, extra_signatures=signatures, guard_output=approve,
+		env={"COMMENTS": json.dumps([_POLLER_PLAN_COMMENT, marker]), "PHASE": "ai:awaiting-approval"})
+	assert "gate=hold" in marked["stdout"] and "later=0" in marked["stdout"], marked
+	assert [call for call in marked["calls"] if "/comments" in call] == []
+	other = _run_poller_wip_gate(gate, pulls=_pulls(1, 2), details=details, extra_signatures=signatures, guard_output=approve,
+		env={"COMMENTS": json.dumps([_POLLER_PLAN_COMMENT]), "PHASE": "ai:planning"})
+	assert "gate=hold" in other["stdout"] and "later=1" in other["stdout"], other
+	assert [call for call in other["calls"] if "/comments" in call] == []
+
+
+def test_wip_hold_marker_followed_by_approved_is_not_current() -> None:
+	"""#11006 review: a marker with a later trusted /approved no longer counts, so the issue is marked again."""
+	plan = {"id": 1, "created_at": "2026-12-09T01:00:00Z", "author_association": "OWNER", "user": {"login": "maintainer"},
+		"body": "Implementation Plan\n\nstuff"}
+	marker = {"id": 2, "created_at": "2026-12-09T02:00:00Z", "author_association": "OWNER", "user": {"login": "maintainer"},
+		"body": "held\n\n" + WIP_MARKER}
+	approved = {"id": 3, "created_at": "2026-12-09T03:00:00Z", "author_association": "OWNER", "user": {"login": "maintainer"},
+		"body": "/approved [auto-approved-by-plan]"}
+	untrusted = dict(approved, author_association="NONE", user={"login": "someone"})
+	snippet = ('pipeline_wip_cap_hold_marked "${C1}"; echo "m1=$?"; pipeline_wip_cap_hold_marked "${C2}"; echo "m2=$?"; '
+		'pipeline_wip_cap_hold_marked "${C3}"; echo "m3=$?"; '
+		'PIPELINE_WIP_HOLD_REASON=cap_reached PIPELINE_WIP_HOLD_IN_FLIGHT=2 PIPELINE_WIP_HOLD_CAP=2 '
+		'pipeline_wip_cap_hold_comment owner/repo 123 "${C2}"')
+	result = _queue_helper(snippet, graphql=None, pulls=_pulls(1), env={"C1": json.dumps([plan, marker]),
+		"C2": json.dumps([plan, marker, approved]), "C3": json.dumps([plan, marker, untrusted])})
+	out = result.stdout
+	assert "m1=0" in out and "m2=1" in out and "m3=0" in out, out
+	assert "already reported" not in out
+	assert len([call for call in _wip_calls(result) if "issues/123/comments -f body=" in call]) == 1
+
+
+def test_wip_queue_paused_labels_match_stall_recovery_latch_labels() -> None:
+	"""#11006 review: the shell copy must not drift from orchestrate_lib.STALL_RECOVERY_LATCH_LABELS."""
+	import ast
+	import re
+
+	shell = HELPER.read_text(encoding="utf-8")
+	match = re.search(r"^PIPELINE_WIP_QUEUE_PAUSED_LABELS_JSON='(\[[^']*\])'$", shell, re.M)
+	assert match, "PIPELINE_WIP_QUEUE_PAUSED_LABELS_JSON not found"
+	lib = ast.parse((REPO_ROOT / "scripts" / "orchestrate_lib.py").read_text(encoding="utf-8"))
+	latch = None
+	for node in lib.body:
+		if isinstance(node, ast.AnnAssign) and getattr(node.target, "id", "") == "STALL_RECOVERY_LATCH_LABELS":
+			latch = ast.literal_eval(node.value)
+		elif isinstance(node, ast.Assign) and any(getattr(t, "id", "") == "STALL_RECOVERY_LATCH_LABELS" for t in node.targets):
+			latch = ast.literal_eval(node.value)
+	assert latch, "STALL_RECOVERY_LATCH_LABELS not found"
+	assert set(json.loads(match.group(1))) == {"ai:needs-human", *latch}
+
+
+def test_wip_queue_skips_held_issue_with_truncated_labels_page() -> None:
+	"""#11006 review: a paused label past the first 30 cannot be seen, so a truncated labels page takes no queue place."""
+	cut = _held_node(301, "2026-12-09T01:00:00Z", labels=("ai:awaiting-approval",))
+	cut["labels"]["pageInfo"] = {"hasNextPage": True}
+	queue = _gql(held=(cut, _held_node(302, "2026-12-09T02:00:00Z", labels=("ai:awaiting-approval",))))
+	result = _queue_helper("pipeline_wip_cap_held_queue owner/repo\n", graphql=queue, pulls=_pulls(1))
+	assert result.stdout.split("CALLS_BEGIN")[0] == "302 2026-12-09T02:00:00Z\n", result.stdout
+
 
 if __name__ == "__main__":
 	import pytest
