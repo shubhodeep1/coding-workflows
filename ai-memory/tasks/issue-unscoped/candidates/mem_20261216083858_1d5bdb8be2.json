@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Only accept blockers that sync_implementation_fixup_blockers would also accept from a trusted IMPLEMENT_FIXUP_BLOCKERS_V1 block.\"\n  expected_change_site: scripts/orchestrate_poll_process.sh, post_codex_comment_blockers\n  confidence=[4]\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: When a comment has no IMPLEMENT_FIXUP_BLOCKERS_V1 block, post_codex_comment_blockers skips the metadata intersection and returns its parsed \"- #N\" lines. The newly added test at tests/test_orchestrate_poll_process.py:19175 explicitly expects this fallback, so blockers without the required block remain accepted. (Reviewer severity: MAJOR. anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash reported no task gaps; z-ai_glm-5_3-flash noted the no-block fallback as a previously accepted residual decision.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP:\n  Requirement: \"Only accept blockers that sync_implementation_fixup_blockers would also accept from a trusted IMPLEMENT_FIXUP_BLOCKERS_V1 block.\"\n  Expected change site: scripts/orchestrate_poll_process.sh, post_codex_comment_blockers\n  Evidence of absence: When a comment has no IMPLEMENT_FIXUP_BLOCKERS_V1 block, post_codex_comment_blockers skips the metadata intersection and returns its parsed \"- #N\" lines. The newly added test at tests/test_orchestrate_poll_process.py:19175 explicitly expects this fallback, so blockers without the required block remain accepted.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "f39ba0e7a867af26a867ffd67b06854ac41ee1e8204303700ddf1193220f2d05",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11360,
+    "run_id": "49752231885",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49752231885",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261216083858_1d5bdb8be2",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11360,
+    "run_id": "49752231885"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-16T08:38:58Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
