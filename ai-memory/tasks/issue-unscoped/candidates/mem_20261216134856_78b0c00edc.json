@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- agents.md:8004-8005 | severity=critical | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The auto-generated repo-tree omits `.github/workflows/runner-env-gap-check.yml` and `.github/workflows/runner-image-rebake.yml`, which the merge-resolve commit added.\n  WHY: `make generate-check` fails with \"agents.md is out of date\" and exit 2, so the required `quick / static-checks` gate is red and the PR cannot merge. Reviewers rated it BLOCKER, which is mapped here to critical. The fix is `make generate`.\n- external check-run copilot-pull-request-reviewer (Actions run 49801464275, job 153434439883) | severity=low | confidence=3\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The third-party Copilot reviewer fails with \"Prompt too big after adding system message\" (422, custom_instructions_too_large) before it produces a review.\n  WHY: The check reports failure with no review signal, and the log does not map to any repository file. Reviewers rated it NIT, mapped to low, and no code change is appropriate. The z-ai reviewer listed it only under NOTES.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Resolve the conflicts and merge this PR so the bug fix on `stable` is also present on `main`.\" The resolved head must pass the required gates to merge.\n  expected_change_site: agents.md, \"## Repo-tree (auto-generated)\" section, regenerated via `make generate`\n  confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  EVIDENCE: Resolution commit f4983be added the two workflow files and their docs/INVENTORY.md entries, but agents.md:8004-8005 has no matching tree entries, and quick / static-checks fails at `make generate-check` with exit 2.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- agents.md:8004-8005 | severity=BLOCKER | confidence=5\n  PROBLEM: The merge-resolve commit f4983be added `.github/workflows/runner-env-gap-check.yml` and `.github/workflows/runner-image-rebake.yml` (listed in docs/INVENTORY.md lines 103-104) but did not regenerate the repo-tree in agents.md.\n  WHY: `make generate-check` fails with \"FAIL: agents.md is out of date; run make generate\" and exit 2, so the required gate is red. The fix is `make generate`.\n- external check-run copilot-pull-request-reviewer (Actions run 49801464275, job 153434439883) | severity=NIT | confidence=3\n  PROBLEM: The Copilot reviewer stops with \"Prompt too big after adding system message\" (custom_instructions_too_large, 422) before it produces a review.\n  WHY: The check reports failure with no review signal, and no code change in this PR fixes it. It is listed only so the failed check is accounted for.\n- TASK_GAP:\n  Requirement: \"Resolve the conflicts and merge this PR so the bug fix on `stable` is also present on `main`.\" The resolved head has to pass the required gates to merge.\n  Expected change site: The \"## Repo-tree (auto-generated)\" section of agents.md, regenerated with `make generate` in the same resolution commit that updated docs/INVENTORY.md.\n  Evidence of absence: Commit f4983be adds the two workflow files and their docs/INVENTORY.md entries, but agents.md lines 8004-8005 have no matching tree entries. quick / static-checks fails at `make generate-check`.\n  SEVERITY: BLOCKER\n  ISSUE_CONFIDENCE: 5\n- HARDENING_SUGGESTION: tools/runner_scaler/runner_scaler/reconcile.py, handle_boot_report (lines 246-249) with _destroy (lines 441-449). A late runner_exited report stays in `boot_reports` until FIFO eviction at MAX_BOOT_REPORTS (200). Suggested fix: keep a small bounded set of recently destroyed droplet names and skip storing reports for them (4-6 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- agents.md:7953-8024 (`## Repo-tree (auto-generated)`); Makefile:7-9 | severity=BLOCKER | confidence=5\n  PROBLEM: The generated workflow tree omits `.github/workflows/runner-env-gap-check.yml` and `.github/workflows/runner-image-rebake.yml`, both added by this PR.\n  WHY: `make generate-check` compares the generated tree with agents.md and fails because those entries are absent. The PR's `quick / static-checks` check confirms the failure.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- agents.md:8004-8005 | severity=BLOCKER | confidence=5\n  PROBLEM: The generated repo-tree was not regenerated after the resolver commit added `.github/workflows/runner-env-gap-check.yml` and `.github/workflows/runner-image-rebake.yml` (both present in the checkout and in docs/INVENTORY.md:103-104). `tools/repo_tree/update_repo_tree.py --check` exits 2, so `make generate-check` (Makefile:9) fails.\n  WHY: The required `quick / static-checks` gate is red (run 49801446241, job 153434369074: `##[error]FAIL: agents.md is out of date; run make generate`, exit 2), so the PR cannot merge. The fix is `make generate`, never a hand-edit.\n- TASK_GAP:\n  Requirement: PR intent: \"Resolve the conflicts and merge this PR so the bug fix on `stable` is also present on `main`.\" A mergeable PR requires the required checks to pass on the resolved head.\n  Expected change site: agents.md, the `## Repo-tree (auto-generated)` section, regenerated via `make generate`.\n  Evidence of absence: Commit f4983be updated docs/INVENTORY.md but left agents.md's generated tree stale; agents.md:8004-8005 contains neither workflow path, and quick / static-checks fails at `make generate-check` with exit 2.\n  SEVERITY: BLOCKER\n  ISSUE_CONFIDENCE: 5\n- NOTE: check `copilot-pull-request-reviewer` (run 49801464275, job 153434439883) fails with \"Prompt too big after adding system message\" (422, custom_instructions_too_large). It is a third-party reviewer error, not a defect in this PR's diff.\n- NOTE: `review / codex-agent` was still in_progress at collection time, so it gave no signal.\n- HARDENING_SUGGESTION: tools/runner_scaler/runner_scaler/reconcile.py, Scaler._destroy lines 441-449 with Scaler.handle_boot_report lines 246-250. A `runner_exited` report that arrives after `_destroy` is stored in `self.boot_reports` and never consumed, because `_destroy` only pops it when `boot_counted` was true. Suggested fix: track recently destroyed names and skip storing reports for them, or store only when the name is still in `self.created` or `runner_seen` (about 6 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "1fc18672ce47b9f281301bbed1856ff6556d7bba7e3d78d93656ca1ed003e8e5",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11388,
+    "run_id": "49801446222",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49801446222",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261216134856_78b0c00edc",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11388,
+    "run_id": "49801446222"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 3 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-16T13:48:56Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
