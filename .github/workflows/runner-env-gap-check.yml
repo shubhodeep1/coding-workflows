@@ -33,6 +33,9 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
         with:
+          # Default branch only: a dispatch on another branch must not run that
+          # branch's env_gap_check.py with GH_PAT.
+          ref: ${{ github.event.repository.default_branch || github.ref_name }}
           fetch-depth: 1
 
       - name: Scan do-runner job logs
