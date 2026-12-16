@@ -684,3 +684,15 @@ def test_a_single_failed_droplet_list_does_not_page() -> None:
 	assert "do_api_error" not in h.alerter.keys()
 	h.scaler.reconcile()
 	assert "do_api_error" in h.alerter.keys()
+
+
+def test_queued_without_supply_rereads_a_stuck_job_once_per_alert_window() -> None:
+	# Passes can run every 15 s; a stuck repository must not cost get_job calls on each.
+	h = Harness(max_droplets=0)
+	h.clock.advance(h.config.queue_alert_minutes * 60 + 1)
+	h.queue(1)
+	for _ in range(5):
+		h.scaler.reconcile()
+	assert len([c for c in h.github.calls if c[0] == "job"]) == 1
+	# Still queued after its re-read, so the real outage still pages.
+	assert f"queued_without_supply:{REPO}" in h.alerter.keys()

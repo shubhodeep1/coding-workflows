@@ -173,6 +173,9 @@ class Scaler:
 		self.created: dict[str, tuple[float, str]] = {}
 		self.online_seen: set[str] = set()
 		self.counted: set[str] = set()
+		# Overdue job id -> when _oldest_still_queued last re-read it, so a stuck
+		# repository costs at most one get_job per job per queue_alert_minutes.
+		self.stale_checked: dict[int, float] = {}
 		self.idle_since: dict[str, float] = {}
 		self.deleted: dict[int, float] = {}
 		self.pending_reruns: dict[tuple[str, int], float] = {}
@@ -657,18 +660,26 @@ class Scaler:
 		drop. A lookup that fails keeps the job, so a real outage still pages.
 		"""
 		threshold = now - self.config.queue_alert_minutes * 60
+		# Entries older than the window would be re-read anyway; dropping them
+		# keeps the map bounded once jobs leave the queue.
+		self.stale_checked = {job_id: when for job_id, when in self.stale_checked.items() if when > threshold}
 		oldest = now
 		checked = 0
 		for job_id, first_seen in sorted(jobs.items(), key=lambda item: item[1]):
-			if first_seen >= threshold or checked >= STALE_CHECKS_PER_PASS:
+			# A job re-read within the window and still queued then counts as queued.
+			if first_seen >= threshold or checked >= STALE_CHECKS_PER_PASS or job_id in self.stale_checked:
 				oldest = min(oldest, first_seen)
 				continue
 			checked += 1
+			self.stale_checked[job_id] = now
 			try:
 				status = str(self.github.get_job(repo, job_id).get("status") or "")
 			except ApiError as exc:
 				self.log("stale_check_failed", repo=repo, job=job_id, status=exc.status)
 				status = "queued"
+				if isinstance(exc, RateLimited):
+					# No more lookups against an exhausted budget this pass.
+					checked = STALE_CHECKS_PER_PASS
 			if status in ("in_progress", "completed"):
 				with self._lock:
 					self.queued.get(repo, {}).pop(job_id, None)
