@@ -137,7 +137,7 @@ review_phase_deadline_extension_allowed() {
   local ext_now="${NOW:-}" ext_margin="${POLL_INTERVAL:-}" ext_run_id="${RUN_ID:-}"
   local ext_status="${RUN_STATUS:-}" ext_idle="${IDLE:-}" ext_step_at="${CURRENT_STEP_STARTED_AT:-}"
   local ext_inactivity="${INACTIVITY_LIMIT:-}" ext_step_limit="${STEP_INACTIVITY_LIMIT:-}"
-  local ext_step_epoch=0 ext_step_elapsed=0
+  local ext_step_epoch=0 ext_step_elapsed=0 ext_unknown=0
   [[ "$ext_now" =~ ^[0-9]+$ ]] || return 1
   [ "${REVIEW_PHASE_DEADLINE_CEILING}" -gt "${REVIEW_PHASE_BASE_DEADLINE}" ] || return 1
   # A poll and its sleep must end before the ceiling.
@@ -170,6 +170,20 @@ review_phase_deadline_extension_allowed() {
   case "$ext_status" in
     queued|pending|waiting|requested) return 0 ;;
     in_progress) ;;
+    completed)
+      # A completed run whose bait coverage read came back unknown (#10975):
+      # keep polling while it has 1 or 2 unknown strikes, so its finished
+      # log is read again instead of failing at the base deadline. The
+      # strike counter in require_bait_review_coverage bounds this to two
+      # extra polls: the third strike adds the run to
+      # BAIT_UNCOVERED_RUN_IDS (refused above) and the one-shot handoff
+      # looks for its successor. Zero strikes (e.g. a cancelled run) or
+      # 3+ strikes still return 1; the ceiling and poll margin above hold.
+      ext_unknown="${BAIT_REVIEW_UNKNOWN_COUNTS[$ext_run_id]:-0}"
+      [[ "$ext_unknown" =~ ^[0-9]+$ ]] || return 1
+      if [ "$ext_unknown" -ge 1 ] && [ "$ext_unknown" -lt 3 ]; then return 0; fi
+      return 1
+      ;;
     *) return 1 ;;
   esac
   # An in_progress run whose jobs all still wait for a runner (#9480).

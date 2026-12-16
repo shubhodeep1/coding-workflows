@@ -103,9 +103,11 @@ class FakeDO:
 		self.fail: dict[str, ApiError] = {}
 		self.next_id = 1000
 		self.user_data: dict[str, str] = {}
+		self.ssh_keys: dict[str, tuple[str, ...]] = {}
 
-	def create_droplet(self, *, name: str, region: str, size: str, image: str, tags: list[str], user_data: str, vpc_uuid: str) -> dict[str, Any]:
+	def create_droplet(self, *, name: str, region: str, size: str, image: str, tags: list[str], user_data: str, vpc_uuid: str, ssh_keys: tuple[str, ...] = ()) -> dict[str, Any]:
 		self.calls.append(("create", name, region, size, image, tuple(tags), vpc_uuid))
+		self.ssh_keys[name] = tuple(ssh_keys)
 		if "create" in self.fail:
 			raise self.fail["create"]
 		self.next_id += 1

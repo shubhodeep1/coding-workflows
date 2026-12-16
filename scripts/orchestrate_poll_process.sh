@@ -800,11 +800,15 @@ replay_failed_reclarify_commands() {
 # Batching contract (unattended_system_instructions.md §14):
 #   Input:  $1 = JSON array of issue numbers; $2 = output file.
 #   Output: $2 holds one JSON object keyed by issue number (string), each value
-#           the GraphQL issue: number, labels.nodes[].name, the last 20
-#           comments (databaseId, body, createdAt, authorAssociation,
-#           author{login,__typename}) and the last 20 LabeledEvents.
+#           the GraphQL issue: number, state, closedAt, labels.nodes[].name,
+#           the last 20 comments (databaseId, body, createdAt,
+#           authorAssociation, author{login,__typename}) and the last 20
+#           LabeledEvents. `state`/`closedAt` (issue #10984) serve
+#           _unblock_scan_fetch_fixup_states; other callers ignore them.
 #   Calls:  ceil(N/25) GraphQL calls through gh_retry; no per-issue REST read.
-#   Fail-open: returns 1 on any API or parse failure; the caller skips the tick.
+#   Fail-open: returns 1 on any API or parse failure; the caller decides:
+#           detect_unrouted_blocked_comments skips the tick, while
+#           _unblock_scan_fetch_fixup_states writes `{}` and keeps the age gate.
 # Audited before adding: _fetch_candidate_issue_details_graphql and
 # _fetch_linked_pr_status_graphql are defined after the sweep-only exit (so they
 # are unavailable on idle ticks) and fetch cross-reference / PR timelines this
@@ -822,7 +826,7 @@ _fetch_blocked_issue_routing_graphql() {
     aliases=""
     for n in "${all_numbers[@]:i:25}"; do
       if ! [[ "${n}" =~ ^[1-9][0-9]*$ ]]; then rm -rf "${page_dir}"; return 1; fi
-      aliases+=" i${n}: issue(number: ${n}) { number labels(first: 100) { nodes { name } } comments(last: 20) { nodes { databaseId body createdAt authorAssociation author { login __typename } } } timelineItems(last: 20, itemTypes: [LABELED_EVENT]) { nodes { ... on LabeledEvent { createdAt label { name } } } } }"
+      aliases+=" i${n}: issue(number: ${n}) { number state closedAt labels(first: 100) { nodes { name } } comments(last: 20) { nodes { databaseId body createdAt authorAssociation author { login __typename } } } timelineItems(last: 20, itemTypes: [LABELED_EVENT]) { nodes { ... on LabeledEvent { createdAt label { name } } } } }"
     done
     query="query(\$owner: String!, \$name: String!) { repository(owner: \$owner, name: \$name) {${aliases} } }"
     if ! gh_retry gh api graphql -f query="${query}" -f owner="${owner}" -f name="${name}" > "${page_dir}/page_${i}.json" 2>/dev/null; then
@@ -914,6 +918,16 @@ _security_audit_tracker_release_pipeline_labels() {
 # quiet. Fails open on every path; never exits non-zero. One rate-limit read,
 # one issue listing, then ceil(N/25) GraphQL calls; a comment POST and a
 # Telegram WARNING only for flagged issues.
+# Issue #11041: before posting, each flagged issue is checked for a pending
+# run (_unrouted_pending_issue_run): a reply whose `[issue:<n>]` run is still
+# waiting for a runner is skipped this tick (`outcome=skip reason=run_pending`)
+# and looked at again next tick. A failed lookup fails open and flags as
+# before (`reason=run_lookup_failed`; a lookup cut short at the page cap logs
+# `reason=run_pages_truncated`). Cost: one actions/runs REST read (up to
+# 3 pages) per flagged issue, none on quiet ticks.
+# RECLARIFY_UNROUTED_PENDING_RUN_CHECK=false (any case) turns the check off.
+# It is read from the job environment only: orchestrate_poll.yml does not
+# forward it from a repository variable yet.
 # Issue #3576: the long-lived security-audit tracker (label ai:security-audit)
 # is not a work item, so the unrouted-comment detector skips it like
 # ai:orchestrator-tracking. SECURITY_AUDIT_TRACKER_PIPELINE_EXCLUDE_ENABLED=false
@@ -939,10 +953,67 @@ _unrouted_blocked_candidate_numbers() {
     | .number | select(type == "number" and . > 0)] | unique' 2>/dev/null
 }
 
+# Issue #11041: is a run for this issue still waiting or running? A reply on
+# a blocked issue starts its `[issue:<n>]` wrapper runs at once, but their jobs
+# can sit in the runner queue past the grace period.
+# Args: <issue_num> <comment createdAt, YYYY-MM-DDTHH:MM:SSZ>.
+# Prints the pending run id and returns 0; returns 1 when no run is pending;
+# returns 2 on bad input or any gh/jq/payload failure (the caller flags as
+# before); returns 3 when the 3-page cap is reached while total_count says more
+# runs exist, so a lookup cut short is never reported as "no run pending" (the
+# caller flags as before and logs reason=run_pages_truncated). Reads page 1,
+# then pages 2 and 3 only while total_count says more runs exist (hard cap 3
+# pages). The `created` filter is bounded to 30 minutes after the reply
+# (<reply>..<reply+30m>): the reply's own wrapper runs are created within
+# seconds of it, and the bound stops later repo-wide issue_comment runs from
+# pushing them off the pages. If the date arithmetic fails, the unbounded
+# `>=<reply>` filter is used.
+# §14 audit: no existing call on this path covers runs. The detector's
+# _fetch_blocked_issue_routing_graphql batch reads comments and label events
+# only, and ACTIVE_WORKFLOW_ISSUES, _candidate_details_json and
+# STALL_MANAGED_LINKED_PR_CACHE are not built on the sweep-only path. The read
+# is per flagged issue, and flagged issues are rare.
+_unrouted_pending_issue_run() {
+  local upr_issue="${1-}" upr_created="${2-}" upr_page=1 upr_payload upr_run upr_total
+  [[ "${upr_issue}" =~ ^[1-9][0-9]*$ ]] || return 2
+  [[ "${upr_created}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || return 2
+  local upr_epoch upr_until upr_range=">=${upr_created}"
+  upr_epoch="$(date -u -d "${upr_created}" +%s 2>/dev/null || date -u -j -f '%Y-%m-%dT%H:%M:%SZ' "${upr_created}" +%s 2>/dev/null || true)"
+  if [[ "${upr_epoch}" =~ ^[0-9]+$ ]]; then
+    upr_epoch=$((upr_epoch + 1800))
+    upr_until="$(date -u -d "@${upr_epoch}" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -r "${upr_epoch}" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || true)"
+    if [[ "${upr_until}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]; then
+      upr_range="${upr_created}..${upr_until}"
+    fi
+  fi
+  while [ "${upr_page}" -le 3 ]; do
+    upr_payload="$(gh_retry gh api -X GET "repos/${GITHUB_REPOSITORY}/actions/runs" \
+      -f event=issue_comment -f "created=${upr_range}" -f per_page=100 -f "page=${upr_page}" 2>/dev/null)" || return 2
+    [ "$(printf '%s' "${upr_payload}" | jq -r 'if type == "object" and (.workflow_runs | type) == "array" then "ok" else "bad" end' 2>/dev/null)" = "ok" ] || return 2
+    upr_run="$(printf '%s' "${upr_payload}" | jq -r --arg n "${upr_issue}" '[.workflow_runs[]?
+      | select((.status // "") as $s | ["queued","in_progress","waiting","requested","pending"] | any(. == $s))
+      | select((.display_title // "") | endswith("[issue:" + $n + "]"))
+      | .id] | first // empty' 2>/dev/null)" || return 2
+    if [[ "${upr_run}" =~ ^[1-9][0-9]*$ ]]; then
+      printf '%s\n' "${upr_run}"
+      return 0
+    fi
+    [ -z "${upr_run}" ] || return 2
+    upr_total="$(printf '%s' "${upr_payload}" | jq -r '.total_count // 0' 2>/dev/null)" || return 2
+    [[ "${upr_total}" =~ ^[0-9]+$ ]] || return 2
+    [ "${upr_total}" -gt $((upr_page * 100)) ] || return 1
+    upr_page=$((upr_page + 1))
+  done
+  return 3
+}
+
 detect_unrouted_blocked_comments() {
   [ "${RECLARIFY_UNROUTED_DETECT_ENABLED:-true}" = "true" ] || return 0
   local grace="${RECLARIFY_UNROUTED_GRACE_MINUTES:-15}" max_age="${RECLARIFY_UNROUTED_MAX_AGE_HOURS:-168}"
   local budget blocked numbers work_dir lib_py issue_num comment_id reason age body msg
+  local pending_check reply_command reply_created_at pending_run_id pending_lookup_rc
+  # Issue #11041: only `false` (any case) turns the pending-run check off.
+  pending_check="$(printf '%s' "${RECLARIFY_UNROUTED_PENDING_RUN_CHECK:-true}" | tr '[:upper:]' '[:lower:]')"
   [[ "${grace}" =~ ^[0-9]{1,5}$ ]] || grace=15
   [[ "${max_age}" =~ ^[1-9][0-9]{0,4}$ ]] || max_age=168
   budget="$(gh api rate_limit --jq '.resources.core.remaining' 2>/dev/null)" || budget=""
@@ -969,15 +1040,33 @@ detect_unrouted_blocked_comments() {
     echo "RECLARIFY_UNROUTED outcome=skip reason=classifier_failed"
     rm -rf "${work_dir}"; return 0
   fi
-  while IFS=$'\t' read -r issue_num comment_id reason age; do
+  while IFS=$'\t' read -r issue_num comment_id reason age reply_command reply_created_at; do
     [[ "${issue_num}" =~ ^[1-9][0-9]*$ && "${comment_id}" =~ ^[1-9][0-9]*$ && "${age}" =~ ^[0-9]+$ ]] || continue
     case "${reason}" in
       command_unrouted)
-        body="This issue is still blocked: the reply posted ${age} minutes ago (comment ${comment_id}) contains a reclarify command that did not start clarification. To resume, post a new comment whose first line is \`/reclarify\`." ;;
+        # Only these fixed literals reach the body; comment text never does.
+        case "${reply_command}" in
+          /answer|/approved)
+            body="This issue is still blocked: the reply posted ${age} minutes ago (comment ${comment_id}) starts with \`${reply_command}\`, but the pipeline has not resumed. If no \`[issue:${issue_num}]\` run started for it, or that run finished without moving the issue out of \`ai:blocked\`, post a new comment whose first line is \`/reclarify\`." ;;
+          *)
+            body="This issue is still blocked: the reply posted ${age} minutes ago (comment ${comment_id}) contains a reclarify command that did not start clarification. To resume, post a new comment whose first line is \`/reclarify\`." ;;
+        esac ;;
       no_command)
         body="This issue is still blocked: the reply posted ${age} minutes ago (comment ${comment_id}) did not resume the pipeline. To resume, post a new comment whose first line is \`/reclarify\`." ;;
       *) continue ;;
     esac
+    if [ "${pending_check}" != "false" ]; then
+      pending_lookup_rc=0
+      pending_run_id="$(_unrouted_pending_issue_run "${issue_num}" "${reply_created_at}" </dev/null)" || pending_lookup_rc=$?
+      if [ "${pending_lookup_rc}" -eq 0 ] && [[ "${pending_run_id}" =~ ^[1-9][0-9]*$ ]]; then
+        echo "RECLARIFY_UNROUTED issue=${issue_num} comment=${comment_id} outcome=skip reason=run_pending run=${pending_run_id}"
+        continue
+      elif [ "${pending_lookup_rc}" -eq 3 ]; then
+        echo "RECLARIFY_UNROUTED issue=${issue_num} comment=${comment_id} reason=run_pages_truncated outcome=lookup_failed_flagging"
+      elif [ "${pending_lookup_rc}" -ne 1 ]; then
+        echo "RECLARIFY_UNROUTED issue=${issue_num} comment=${comment_id} reason=run_lookup_failed outcome=lookup_failed_flagging"
+      fi
+    fi
     body+=$'\n\n'"<!-- ai:reclarify-unrouted:v1 comment=${comment_id} -->"
     if gh_retry gh api -X POST "repos/${GITHUB_REPOSITORY}/issues/${issue_num}/comments" -f body="${body}" >/dev/null 2>&1; then
       echo "RECLARIFY_UNROUTED issue=${issue_num} comment=${comment_id} reason=${reason} age_minutes=${age} outcome=flagged"
@@ -992,7 +1081,7 @@ detect_unrouted_blocked_comments() {
     else
       echo "RECLARIFY_UNROUTED issue=${issue_num} comment=${comment_id} reason=${reason} age_minutes=${age} outcome=post_failed"
     fi
-  done < <(jq -r '.[]? | [.issue, .comment_id, .reason, .age_minutes] | @tsv' "${work_dir}/flagged.json" 2>/dev/null)
+  done < <(jq -r '.[]? | [.issue, .comment_id, .reason, .age_minutes, (.command // "none"), (.created_at // "none")] | @tsv' "${work_dir}/flagged.json" 2>/dev/null)
   rm -rf "${work_dir}"
   return 0
 }
@@ -16621,17 +16710,36 @@ heal_integration_branch_conflict() {
       echo "  [integration-heal] Lifetime cap reached but an autofix run is still in flight for PR #${final_pr}; deferring terminalization one tick."
       return 0
     fi
+    # Issue #11273 (re-issue of #11203): record the files that still conflict
+    # so the unblock judge can name them and the exact merge to do. Local git
+    # only (no API call); fails open to an empty list. Each path must match a
+    # plain-path regex (no spaces, backticks, newlines or a leading `/`) and at
+    # most 20 are kept. The field is always overwritten so a list from an
+    # earlier cap is never left in place.
+    local _ihbc_cap_conflict_raw="" _ihbc_cap_conflict_json="[]" _ihbc_cap_conflict_text=""
+    _ihbc_cap_conflict_raw="$(_list_integration_conflict_files "${integration_branch}" "${default_branch}" 2>/dev/null)" || _ihbc_cap_conflict_raw=""
+    _ihbc_cap_conflict_json="$(printf '%s\n' "${_ihbc_cap_conflict_raw}" | jq -R -s -c '
+        [split("\n")[] | select(test("^[A-Za-z0-9._@+-][A-Za-z0-9._/@+-]{0,199}$"))] | unique | .[0:20]' 2>/dev/null)" \
+      || _ihbc_cap_conflict_json="[]"
+    [ -n "${_ihbc_cap_conflict_json}" ] || _ihbc_cap_conflict_json="[]"
+    _ihbc_cap_conflict_text="$(printf '%s' "${_ihbc_cap_conflict_json}" | jq -r 'if length > 0 then map("`" + . + "`") | join(", ") else "" end' 2>/dev/null)" \
+      || _ihbc_cap_conflict_text=""
+    [ -n "${_ihbc_cap_conflict_text}" ] || _ihbc_cap_conflict_text="could not be listed"
     jq --arg err "lifetime dispatch cap (${INTEGRATION_CONFLICT_LIFETIME_MAX}) reached" \
+      --argjson conflict_files "${_ihbc_cap_conflict_json}" \
       '.integration_failed_from_status = (if .status == "failed" then (.integration_failed_from_status // "") else .status end) |
        .status = "failed" |
        .final_merge_status = "failed" |
        .integration_sync_status = "failed" |
-       .integration_sync_last_error = $err' \
+       .integration_sync_last_error = $err |
+       .integration_sync_conflict_files = $conflict_files' \
       "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
     post_state_comment || true
     post_tracking_comment "## ❌ Integration self-healing capped
 
-Final PR #${final_pr} (\`${integration_branch}\` -> \`${default_branch}\`) hit the lifetime dispatch cap of ${INTEGRATION_CONFLICT_LIFETIME_MAX} resolver+judge attempts. Manual intervention required."
+Final PR #${final_pr} (\`${integration_branch}\` -> \`${default_branch}\`) hit the lifetime dispatch cap of ${INTEGRATION_CONFLICT_LIFETIME_MAX} resolver+judge attempts. Manual intervention required.
+
+Conflicting files: ${_ihbc_cap_conflict_text}"
     set_failed_completion_status_comment \
       "Integration self-healing hit the lifetime dispatch cap of ${INTEGRATION_CONFLICT_LIFETIME_MAX} resolver+judge attempt(s) for final PR #${final_pr}. Manual intervention required. See the \"❌ Integration self-healing capped\" comment for the diagnostic detail."
     tg_notify "❌ Integration self-healing capped at ${INTEGRATION_CONFLICT_LIFETIME_MAX} dispatches for #${TRACKING_NUM} (PR #${final_pr}). Manual intervention required."
@@ -33468,6 +33576,71 @@ ${ios_marker}"
 	return 0
 }
 
+# Issue #10984: states of the fix-ups that unblock-scan candidates wait on, so
+# scripts/unblock_scan.py can lift the UNBLOCK_JUDGE_RETRY_HOURS gate for an
+# item whose fix-up already closed (`--fixup-states-file`).
+# Batching contract (unattended_system_instructions.md §14):
+#   Input:  $1 = the scan's details.json (item -> {comments: [{login, body,
+#           created_at}]}); $2 = trusted login; $3 = output file.
+#   Output: $3 holds {"<m>": {"state": "closed"|"open", "closed_at": ISO8601|null,
+#           "merged_label": bool}} for the fix-up numbers <m> named by each
+#           item's newest trusted unblock marker when that marker is an open
+#           (not ` done`) `ai:unblock-wait:v1 item=<n> fixup=<m>` wait for the
+#           same item. Digits only, deduped, sorted; not capped, so every
+#           candidate gets an entry (the scan has at most 30 candidates).
+#   Calls:  none when no candidate carries such a marker; otherwise ceil(k/25)
+#           aliased GraphQL pages through _fetch_blocked_issue_routing_graphql
+#           (one page up to 25 fix-ups, two at most for 30 candidates).
+#   Fail-open: any failure leaves $3 as `{}`, logs
+#           `UNBLOCK_SCAN fixups=<k> outcome=fixup_states_unavailable
+#           reason=collect_failed|helper_missing|fetch_failed|map_failed` and
+#           returns 0, which keeps the age gate as before.
+# Audited before adding: the scan's own batched query returns only candidate
+# items, not their fix-ups; _fetch_candidate_issue_details_graphql is defined
+# after the sweep-only exit; close_orphan_fixup_chains_sweep resolves the
+# reverse direction (fix-up -> parent) and keeps no cache the scan can read.
+_unblock_scan_fetch_fixup_states() {
+  local details_file="$1" trusted_login="$2" out_file="$3" fixups count fail_reason=""
+  printf '{}' > "${out_file}" 2>/dev/null || return 0
+  fixups="$(jq -c --arg login "${trusted_login}" '
+    [to_entries[]? | .key as $item | [(.value.comments // [])[]?
+        | select(type == "object" and (.login // "") == $login)
+        | {at: (.created_at // ""), last: ((.body // "") | split("\n") | map(select(test("\\S"))) | last // "" | gsub("^\\s+|\\s+$"; ""))}
+        | select((.last | startswith("<!-- ai:unblock:v1 ")) or (.last | startswith("<!-- ai:unblock-wait:v1 ")))]
+      | select(length > 0)
+      | (map(.at) | max) as $newest
+      | .[] | select(.at == $newest)
+      | (.last | capture("^<!-- ai:unblock-wait:v1 item=(?<item>[1-9][0-9]*) fixup=(?<fixup>[1-9][0-9]*) -->$")?)
+      | select(.item == $item) | .fixup | tonumber]
+    | unique' "${details_file}" 2>/dev/null)" || fixups=""
+  if [ -z "${fixups}" ]; then
+    echo "UNBLOCK_SCAN fixups=unknown outcome=fixup_states_unavailable reason=collect_failed"
+    return 0
+  fi
+  count="$(printf '%s' "${fixups}" | jq 'length' 2>/dev/null || echo 0)"
+  [[ "${count}" =~ ^[0-9]+$ ]] || count=0
+  [ "${count}" -gt 0 ] || return 0
+  if ! declare -F _fetch_blocked_issue_routing_graphql >/dev/null 2>&1; then
+    fail_reason="helper_missing"
+  elif ! _fetch_blocked_issue_routing_graphql "${fixups}" "${out_file}.routing"; then
+    fail_reason="fetch_failed"
+  elif ! jq -c 'with_entries(select((.key | test("^[1-9][0-9]*$")) and (.value | type) == "object")
+        | .value |= {state: ((.state // "") | ascii_downcase), closed_at: (.closedAt // null),
+          merged_label: any((.labels.nodes // [])[]?; (.name // "") == "ai:merged")})' \
+      "${out_file}.routing" > "${out_file}.tmp" 2>/dev/null \
+    || ! mv -f "${out_file}.tmp" "${out_file}"; then
+    fail_reason="map_failed"
+  fi
+  if [ -n "${fail_reason}" ]; then
+    rm -f "${out_file}.tmp" "${out_file}.routing"
+    printf '{}' > "${out_file}" 2>/dev/null || true
+    echo "UNBLOCK_SCAN fixups=${count} outcome=fixup_states_unavailable reason=${fail_reason}"
+    return 0
+  fi
+  rm -f "${out_file}.routing"
+  return 0
+}
+
 # Once per tick, after the per-project loop: find blocked items and dispatch
 # unblock_judge_dispatch.yml for at most UNBLOCK_JUDGE_MAX_DISPATCH_PER_TICK
 # of them (scripts/unblock_scan.py decides).
@@ -33479,6 +33652,11 @@ ${ios_marker}"
 # need one paginated REST history read for the oldest eligible item; GraphQL
 # cannot order comments by edit time, so its last 30 cannot prove whether an
 # older wait marker was refreshed. Failed reads never dispatch on partial data.
+# Issue #10984: one more aliased GraphQL call (a second page only past 25
+# fix-ups) through _unblock_scan_fetch_fixup_states, only when a candidate's
+# newest trusted marker is an open fix-up wait, and once more after a
+# verify_history read so a marker only the full history shows is covered;
+# UNBLOCK_JUDGE_FIXUP_CLOSED_BYPASS_ENABLED=false skips it.
 # --- Pipeline watchdog (issue #10796) -----------------------------------------
 # State-based stall detection: classifies every open issue and PR by who it
 # waits on (scripts/pipeline_watchdog.py classify) and routes pipeline-owned
@@ -33532,7 +33710,8 @@ _pipeline_watchdog_enrolled_since() {
   # The stall-start epoch this tick's watchdog recorded for an enrolled issue,
   # or nothing (the standalone state then starts its window now, as before).
   [ -s "${PIPELINE_WATCHDOG_ENROLL_SINCE_FILE:-}" ] || return 0
-  awk -v n="$1" '$1 == n && $2 ~ /^[0-9]{1,12}$/ { print $2; exit }' "${PIPELINE_WATCHDOG_ENROLL_SINCE_FILE}" 2>/dev/null || true
+  # #11201: no `{m,n}` interval (mawk has none); the same 1-12 digit check.
+  awk -v n="$1" '$1 == n && $2 ~ /^[0-9]+$/ && length($2) <= 12 { print $2; exit }' "${PIPELINE_WATCHDOG_ENROLL_SINCE_FILE}" 2>/dev/null || true
 }
 
 # Sends one `pipeline_stall` heal report (workflow_failure_heal.py) to
@@ -33676,8 +33855,9 @@ pipeline_watchdog_ladder_heal() {
       ladder_outcome="ok"
       PIPELINE_WATCHDOG_TICK_HEALS=$(( ${PIPELINE_WATCHDOG_TICK_HEALS:-0} + 1 ))
     elif [ "${PIPELINE_WATCHDOG_HEAL_SKIP_PERMANENT}" = "true" ]; then
-      # Heal off, helper missing or a refused destination: a retry cannot
-      # succeed, so the hourly retry ignores this record.
+      # Heal off or a refused destination: a retry cannot succeed, so the
+      # hourly retry ignores this record. A missing helper is transient
+      # (pipeline_watchdog_heal_report never marks it permanent).
       ladder_outcome="abandoned"
     fi
     # Writes-only accounting, like run_pipeline_watchdog: a report skipped
@@ -33743,7 +33923,8 @@ run_pipeline_watchdog() {
   if [ "$(printf '%s' "${PIPELINE_WATCHDOG_ENABLED}" | tr '[:upper:]' '[:lower:]')" = "false" ]; then
     # The kill switch also empties the unblock handoff: the scan is the only
     # dispatcher of the judge, so no label-less item reaches it while this is
-    # off (unblock_judge.yml does not forward the switch to the judge itself).
+    # off (unblock_judge.yml also forwards the switch, #11201, so the judge
+    # rejects watchdog routing markers while this is off).
     printf '[]' > "${UNBLOCK_WATCHDOG_ITEMS_FILE}" 2>/dev/null || true
     echo "PIPELINE_WATCHDOG outcome=skip reason=disabled"
     return 0
@@ -34009,7 +34190,10 @@ ${marker}" >/dev/null 2>&1; then
           pr_reads=$((pr_reads + 1))
           pr_json="$(gh_retry gh api "repos/${GITHUB_REPOSITORY}/pulls/${item}" 2>/dev/null || true)"
         fi
-        hold="$(_stall_pr_ai_hold_reason "${pr_json}" "" 2>/dev/null || true)"
+        # #11201: the row's stall age, so a merge-lease hold applies here too.
+        # stderr is kept: the helper records the PR in its per-process dedupe
+        # file before it logs STALL_MERGE_LEASE_HOLD_LAPSED there.
+        hold="$(_stall_pr_ai_hold_reason "${pr_json}" "$(_pipeline_watchdog_int "${age}" 0)" || true)"
         if [ "${pw_read_capped}" = "true" ]; then
           outcome="skip reason=read_cap"
         elif [ -z "${pr_json}" ]; then
@@ -34046,7 +34230,7 @@ ${marker}" >/dev/null 2>&1; then
         # Bound to the classified phase: the label read happens before the
         # write, and any pipeline-label change since the batched listing (the
         # phase moved on, another failure label landed) skips the write.
-        # One pre-write read per item (labels, and for a PR its head), under the
+        # One pre-write read per item (labels, state, and for a PR its head), under the
         # same per-tick read cap as the update-branch route (pr_reads), so the
         # reads cannot grow with N. A PR whose head moved since classification
         # is not labelled: the failed review was of the older head.
@@ -34055,12 +34239,15 @@ ${marker}" >/dev/null 2>&1; then
         elif [ "${pr_reads}" -ge "${max_actions}" ]; then
           outcome="skip reason=read_cap"
         elif ! { pr_reads=$((pr_reads + 1)); if [ "${is_pr}" = "true" ]; then
-              pw_labels_now="$(gh_retry _safe_gh_jq "repos/${GITHUB_REPOSITORY}/pulls/${item}" --jq '{labels: [.labels[]?.name], head: (.head.sha // "")}' 2>/dev/null)"
+              pw_labels_now="$(gh_retry _safe_gh_jq "repos/${GITHUB_REPOSITORY}/pulls/${item}" --jq '{labels: [.labels[]?.name], head: (.head.sha // ""), state: (.state // "")}' 2>/dev/null)"
             else
-              pw_labels_now="$(gh_retry _safe_gh_jq "repos/${GITHUB_REPOSITORY}/issues/${item}/labels" --jq '{labels: [.[].name], head: ""}' 2>/dev/null)"
+              pw_labels_now="$(gh_retry _safe_gh_jq "repos/${GITHUB_REPOSITORY}/issues/${item}" --jq '{labels: [.labels[]?.name], head: "", state: (.state // "")}' 2>/dev/null)"
             fi; } \
           || ! jq -e '.labels | type == "array"' <<< "${pw_labels_now}" >/dev/null 2>&1; then
           outcome="skip reason=labels_unreadable"
+        elif [ "$(jq -r '.state // ""' <<< "${pw_labels_now}" 2>/dev/null)" != "open" ]; then
+          # #11201: an item closed since the listing is never labelled.
+          outcome="skip reason=item_closed"
         elif [ "${is_pr}" = "true" ] && { [ -z "${head}" ] || [ "$(jq -r '.head // ""' <<< "${pw_labels_now}" 2>/dev/null)" != "${head}" ]; }; then
           outcome="skip reason=head_moved"
         elif ! jq -en --argjson now "$(jq -c '.labels' <<< "${pw_labels_now}" 2>/dev/null || echo '[]')" --slurpfile open "${work_dir}/open_items.json" --argjson n "${item}" '
@@ -34393,6 +34580,22 @@ run_unblock_scan() {
   if [ -s "${NEEDS_HUMAN_PARKED_ITEMS_FILE}" ]; then
     parked_args=(--parked-items-file "${NEEDS_HUMAN_PARKED_ITEMS_FILE}")
   fi
+  # Issue #10984: a fix-up that closed after the item's wait marker lifts the
+  # UNBLOCK_JUDGE_RETRY_HOURS gate. Same switch rule as scripts/unblock_scan.py.
+  local -a fixup_args=()
+  local fixup_switch
+  fixup_switch="$(printf '%s' "${UNBLOCK_JUDGE_FIXUP_CLOSED_BYPASS_ENABLED-}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+  case "${fixup_switch}" in
+    ""|true)
+      _unblock_scan_fetch_fixup_states "${work_dir}/details.json" "${UNBLOCK_TRUSTED_LOGIN}" "${work_dir}/fixup_states.json"
+      fixup_args=(--fixup-states-file "${work_dir}/fixup_states.json")
+      ;;
+    false) ;;
+    *)
+      # Any other value is off, as in scripts/unblock_scan.py; say so in the poll log.
+      echo "UNBLOCK_SCAN warning=invalid_flag name=UNBLOCK_JUDGE_FIXUP_CLOSED_BYPASS_ENABLED value=$(printf '%s' "${fixup_switch:0:40}" | tr -c 'a-z0-9._-' '?') fixup_bypass=off"
+      ;;
+  esac
   local -a watchdog_args=()
   if jq -e 'length > 0' "${work_dir}/watchdog.json" >/dev/null 2>&1; then
     watchdog_args=(--watchdog-items-file "${work_dir}/watchdog.json")
@@ -34401,6 +34604,7 @@ run_unblock_scan() {
     --search-file "${work_dir}/search.json" --details-file "${work_dir}/details.json" \
     --runs-file "${work_dir}/runs.json" --failed-projects-file "${work_dir}/failed_projects.json" \
     ${parked_args[@]+"${parked_args[@]}"} \
+    ${fixup_args[@]+"${fixup_args[@]}"} \
     ${watchdog_args[@]+"${watchdog_args[@]}"} \
     --trusted-login "${UNBLOCK_TRUSTED_LOGIN}" --now "${now_iso}" \
     --min-blocked-minutes "${UNBLOCK_JUDGE_MIN_BLOCKED_MINUTES:-30}" \
@@ -34427,10 +34631,16 @@ run_unblock_scan() {
       ' "${work_dir}/details.json" 2>/dev/null || true)"
       if [ -n "${verified_details}" ]; then
         printf '%s' "${verified_details}" > "${work_dir}/details.json"
+        # Issue #10984: the full history can show a wait marker the last-30
+        # window missed, so rebuild the fix-up states from it (switch on only).
+        if [ "${#fixup_args[@]}" -gt 0 ]; then
+          _unblock_scan_fetch_fixup_states "${work_dir}/details.json" "${UNBLOCK_TRUSTED_LOGIN}" "${work_dir}/fixup_states.json"
+        fi
         selection="$(PYTHONDONTWRITEBYTECODE=1 python3 scripts/unblock_scan.py select \
           --search-file "${work_dir}/search.json" --details-file "${work_dir}/details.json" \
           --runs-file "${work_dir}/runs.json" --failed-projects-file "${work_dir}/failed_projects.json" \
           ${parked_args[@]+"${parked_args[@]}"} \
+          ${fixup_args[@]+"${fixup_args[@]}"} \
           ${watchdog_args[@]+"${watchdog_args[@]}"} \
           --trusted-login "${UNBLOCK_TRUSTED_LOGIN}" --now "${now_iso}" \
           --min-blocked-minutes "${UNBLOCK_JUDGE_MIN_BLOCKED_MINUTES:-30}" \
@@ -34446,16 +34656,18 @@ run_unblock_scan() {
       echo "UNBLOCK_SCAN item=${verify_item} outcome=skip reason=full_history_unavailable"
     fi
   fi
-  local dispatched=0 item kind
-  while IFS=$'\t' read -r item kind; do
+  local dispatched=0 item kind fixup_closed fixup_note
+  while IFS=$'\t' read -r item kind fixup_closed; do
     [[ "${item}" =~ ^[0-9]+$ ]] || continue
+    fixup_note=""
+    [[ "${fixup_closed}" =~ ^[1-9][0-9]*$ ]] && fixup_note=" fixup_closed=${fixup_closed}"
     if gh_retry gh workflow run unblock_judge_dispatch.yml --repo "${GITHUB_REPOSITORY}" -f item="${item}" >/dev/null 2>&1; then
       dispatched=$((dispatched + 1))
-      echo "UNBLOCK_SCAN item=${item} kind=${kind} outcome=dispatched"
+      echo "UNBLOCK_SCAN item=${item} kind=${kind} outcome=dispatched${fixup_note}"
     else
-      echo "UNBLOCK_SCAN item=${item} kind=${kind} outcome=dispatch_failed"
+      echo "UNBLOCK_SCAN item=${item} kind=${kind} outcome=dispatch_failed${fixup_note}"
     fi
-  done < <(printf '%s' "${selection}" | jq -r '.dispatch[]? | "\(.item)\t\(.kind)"')
+  done < <(printf '%s' "${selection}" | jq -r '.dispatch[]? | "\(.item)\t\(.kind)\t\(.fixup_closed // "")"')
   echo "UNBLOCK_SCAN candidates=${count} dispatched=${dispatched} skipped=$(printf '%s' "${selection}" | jq -c '.skipped // {}') outcome=done"
 }
 
@@ -42104,6 +42316,15 @@ This recovery runs once per project. Validation counters were kept (cycle ${VSP_
         if [ -n "${JRISC_SUMMARY}" ]; then
           RESUME_SUMMARY+="; ${JRISC_SUMMARY}"
         fi
+        # Issue #11273 (re-issue of #11203): name the cleared integration
+        # conflict counters only when the helper actually reset them; its
+        # refused_same_round / refused_ambiguous / no_counter outcomes never
+        # write this prefix.
+        case "${JRISC_SUMMARY}" in
+          "integration_conflict_total_dispatches: reset ("*)
+            RESUME_SUMMARY+="; integration_conflicts: cleared"
+            ;;
+        esac
       fi
       # Issue #10912: only when the helper really reset the counter of a capped
       # project (it refuses untrusted or same-round resumes) is the status set

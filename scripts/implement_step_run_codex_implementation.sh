@@ -531,6 +531,13 @@ fi
 # mid-run recovery doesn't re-tip the threshold.
 empty_streak=0
 empty_streak_threshold=2
+# Issue #11138: an attempt on which every Claude pool account crashed
+# before any model call (claude_run's `AI_ENGINE_FALLBACK
+# reason=all_accounts_crashed` record with action=refused, so no codex
+# fallback ran either) is not a stuck agent, so it is never counted
+# toward empty_streak; max_attempts stays the bound.
+last_attempt_all_accounts_crashed=false
+implement_fallback_records_file="${AI_ENGINE_FALLBACK_RECORDS_FILE:-${RUNNER_TEMP:-/tmp}/ai-engine-fallback-records.tsv}"
 
 # Stuck-intent / announce-edit detection regex. Matches phrasings
 # the model uses to narrate an upcoming edit ("I'll apply the
@@ -993,6 +1000,16 @@ RETRY_EOF
   # variables on main, but a review-blocked baseline branch or an
   # unsynced integration branch checks out an older conftest.py, so
   # the workflow side has to hold on its own.
+  # Issue #11138: rows the engine call appends to the fallback records
+  # file after this count belong to this attempt (0 when the file is
+  # missing or a symlink, which is never read).
+  attempt_fallback_records_before=0
+  if [ -f "${implement_fallback_records_file}" ] && [ ! -L "${implement_fallback_records_file}" ]; then
+    attempt_fallback_records_before="$(wc -l < "${implement_fallback_records_file}" 2>/dev/null | tr -d '[:space:]')" || attempt_fallback_records_before=0
+    case "${attempt_fallback_records_before}" in
+      ''|*[!0-9]*) attempt_fallback_records_before=0 ;;
+    esac
+  fi
   if [ "${HEAL_ROUTE:-false}" = true ]; then
     bash "${HEAL_TRUSTED_SUPPORT_DIR:-${GITHUB_WORKSPACE}/.codex-workflow-src/scripts}/heal_isolated_implement.sh" "${PROMPT_FILE_TO_USE}" "${CODEX_OUTPUT_FILE}" || cmd_rc=$?
     if [ "${cmd_rc}" -eq 42 ]; then
@@ -1054,6 +1071,21 @@ RETRY_EOF
   if [ "${cmd_rc}" -eq 124 ]; then
     echo "::warning::${implement_engine_name} implement attempt ${attempt} hit the outer wall-clock limit (${attempt_wall}s)."
   fi
+
+  # Issue #11138: did claude_run record that every pool account crashed
+  # before any model call on this attempt? Exact field match only, and
+  # only a refused fallback (column 6 is the action): under
+  # AI_ENGINE_FALLBACK_POLICY=always the row says action=codex and codex
+  # ran on this attempt, so an empty result still counts as usual.
+  attempt_all_accounts_crashed=false
+  if [ "${cmd_rc}" -ne 0 ] && [ -f "${implement_fallback_records_file}" ] && [ ! -L "${implement_fallback_records_file}" ]; then
+    if tail -n +"$((attempt_fallback_records_before + 1))" -- "${implement_fallback_records_file}" 2>/dev/null \
+      | awk -F '\t' '$1 == "v1" && $3 == "IMPLEMENT" && $4 == "all_accounts_crashed" && $6 == "refused" { found = 1 } END { exit found ? 0 : 1 }'; then
+      attempt_all_accounts_crashed=true
+      echo "::warning::${implement_engine_name}: every Claude pool account crashed before any model call on attempt ${attempt} (reason=all_accounts_crashed); not counted toward the no-actionable-output bail."
+    fi
+  fi
+  last_attempt_all_accounts_crashed="${attempt_all_accounts_crashed}"
 
   attempt_was_empty=false
   if [ "${cmd_rc}" -eq 0 ]; then
@@ -1326,7 +1358,11 @@ RETRY_EOF
   # exec-history retry nudge (which tries to break the
   # redo-recon loop) by recovering budget when the nudge
   # doesn't take.
-  if [ "${attempt_was_empty}" = "true" ]; then
+  # Issue #11138: an all-accounts-crashed attempt leaves empty_streak
+  # unchanged (it neither counts nor resets); no model ran on it.
+  if [ "${attempt_all_accounts_crashed}" = "true" ]; then
+    :
+  elif [ "${attempt_was_empty}" = "true" ]; then
     empty_streak=$((empty_streak + 1))
     if [ "${empty_streak}" -ge "${empty_streak_threshold}" ]; then
       echo "::error::${implement_engine_name} produced no actionable output ${empty_streak} attempts in a row (empty-output and/or announced-edit-without-changes) — agent loop is stuck in exploration. Aborting retry loop."
@@ -1383,6 +1419,8 @@ if [ "${implement_succeeded}" != "true" ]; then
     diag_reason="${implement_engine_name} bailed on attempt ${attempt}: deliberate BLOCKED verdict (the model reported the task cannot be completed as specified; its \`BLOCKED:\` line was captured from final assistant output and logged by the Run Codex implementation step, while the tails below contain stderr only; this is a terminal answer, not a retryable failure, so the loop stopped instead of exhausting all ${max_attempts} attempts)"
   elif [ -f "${RUNTIME_DIR}/codex_stuck_in_exploration.flag" ]; then
     diag_reason="${implement_engine_name} bailed: ${empty_streak} consecutive attempts with no actionable output (empty-output and/or announced-edit-without-changes — agent loop stuck in exploration)"
+  elif [ "${last_attempt_all_accounts_crashed}" = "true" ]; then
+    diag_reason="${implement_engine_name} implement failed: every Claude pool account crashed before any model call (reason=all_accounts_crashed); ${attempt} attempt(s) used"
   fi
 
   diag_file="${RUNTIME_DIR}/codex_failure_diagnostics.md"
