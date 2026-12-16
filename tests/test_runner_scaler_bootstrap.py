@@ -398,7 +398,8 @@ def test_self_check_runs_every_tool_cache_python_with_an_empty_environment() -> 
 	check = TEXT[TEXT.index("check_toolcache_python()\n{"):TEXT.index("prewarm()\n{")]
 	assert '"${TOOL_CACHE_DIR}"/Python/*/x64/bin/python3' in check
 	assert "env -i PATH=" in check
-	assert 'fail_boot "toolcache_python_broken_${version}"' in check
+	# The scaler's BOOT_REPORT_REASON_RE accepts only [a-z0-9_]: no dots from 3.12.x.
+	assert 'fail_boot "toolcache_python_broken_${version//[^a-z0-9_]/_}"' in check
 	self_check = TEXT[TEXT.index("self_check()\n{"):TEXT.index("main()\n{")]
 	assert "check_toolcache_python" in self_check
 	verify = _rebake_render().render(str(BOOT_SCRIPT), "verify")

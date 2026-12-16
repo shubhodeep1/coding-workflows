@@ -171,7 +171,13 @@ main()
 		| awk '$2 ~ /^runner-bake-/' | sort -k3 -r | tail -n +"$((KEEP_SNAPSHOTS + 1))" \
 		| while read -r id name _; do
 			[ "${id}" = "${snapshot}" ] && continue
-			doctl compute snapshot delete "${id}" --force > /dev/null && log "outcome=pruned snapshot=${name}"
+			# Keep the rollback target; pruning is best effort once the app is updated.
+			[ "${id}" = "${current_image}" ] && continue
+			if doctl compute snapshot delete "${id}" --force > /dev/null; then
+				log "outcome=pruned snapshot=${name}"
+			else
+				log "outcome=prune_failed snapshot=${name}"
+			fi
 		done
 }
 

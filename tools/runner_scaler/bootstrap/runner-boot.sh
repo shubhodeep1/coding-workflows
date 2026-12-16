@@ -263,13 +263,14 @@ check_toolcache_python()
 	# Every tool-cache Python must start with an empty environment, as the
 	# judge sandbox's relay broker and other `env -i ... python3` launches do
 	# (coding-workflows#11377: a build that needs LD_LIBRARY_PATH failed every
-	# isolated Claude judge while every job stayed green).
+	# isolated Claude judge while every job stayed green). The reason maps the
+	# dotted version to underscores: the scaler accepts only [a-z0-9_] reasons.
 	local bin version
 	for bin in "${TOOL_CACHE_DIR}"/Python/*/x64/bin/python3; do
 		[ -x "${bin}" ] || continue
 		version="$(basename "$(dirname "$(dirname "$(dirname "${bin}")")")")"
 		runuser -u "${RUNNER_USER}" -- env -i PATH="${bin%/python3}:/usr/bin:/bin" python3 -c 'import ssl, sqlite3, venv' > /dev/null 2>&1 \
-			|| fail_boot "toolcache_python_broken_${version}"
+			|| fail_boot "toolcache_python_broken_${version//[^a-z0-9_]/_}"
 	done
 }
 

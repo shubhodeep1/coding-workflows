@@ -196,7 +196,7 @@ def check(client: Client, repos: list[str], since: datetime, max_jobs: int) -> d
 			try:
 				baseline_job = hosted_baseline(client, repo, job["_workflow_id"], job["name"])
 				baseline = markers_in(client.job_log(repo, baseline_job["id"])) if baseline_job else None
-			except (urllib.error.URLError, OSError) as error:
+			except (urllib.error.URLError, OSError, ValueError, KeyError) as error:
 				errors.append(f"{repo} job {job['id']}: baseline failed: {error}")
 				baseline_job, baseline = None, None
 			for name, line in sorted(found.items()):
