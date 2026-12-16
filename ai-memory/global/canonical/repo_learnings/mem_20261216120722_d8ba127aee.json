@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.75,
+  "details": "The ci.yml step-script extraction moved bodies into scripts/ci_install_actionlint.sh, ci_shallow_fetch_base.sh and similar. It also updated docs/INVENTORY.md and tests/test_workflow_file_size_limit.py. Changes that grow a workflow file should plan this extraction rather than add inline shell, and should keep step names, ids and ifs in the workflow.",
+  "fingerprint": "50ae0cf5e0bebdde2f59bf1b4599335f2777b77b7a58a438edd656faff9ad60a",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "49789729118",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49789729118",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10975",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10978",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10984",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10988",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11338",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10983",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10985",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10989",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10994",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11365"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261216120722_d8ba127aee",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "active",
+  "summary": "Large workflow YAML files are kept under the size limit by moving inline `run:` bodies into `scripts/ci_*.sh` or `scripts/review_autofix_step_*.sh` step scripts, with matching tests and an INVENTORY.md update.",
+  "timestamps": {
+    "created_at": "2026-12-16T12:07:22Z",
+    "promoted_at": "2026-12-16T12:07:58Z",
+    "superseded_at": null
+  }
+}
