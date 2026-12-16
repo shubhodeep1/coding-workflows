@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.7,
+  "details": "Several fixes addressed cancelled or timed-out gates being misread as failures, or deadlines that were not bounded when the runner queue was backed up. When planning changes to gating, wait or retry logic, treat cancelled and queued states as distinct from failure. Bound waits and cover them with timeout tests.",
+  "fingerprint": "395fbdd426f7939d09f2079a6e88bb7ea7baa1ca4e414f8f9f457699224150b7",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "49715418609",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49715418609",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10856",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10975",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10978",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10984",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11120",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10861",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10983",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10985",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10989",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11122"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261216043222_d2cc18bbe4",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "CI and review pipelines must handle runner-queue wait, cancelled and self-cancelled gates, and foreign reruns explicitly. Examples are promote_main_cycle wait bounds, ci_cancelled_rerun.py, review_final_ci_failed.sh and dispatch_and_watch_workflow_run.sh.",
+  "timestamps": {
+    "created_at": "2026-12-16T04:32:22Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
