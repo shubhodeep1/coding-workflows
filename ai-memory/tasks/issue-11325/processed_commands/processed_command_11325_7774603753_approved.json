@@ -5,13 +5,24 @@
   "entry_id": "processed_command_11325_7774603753_approved",
   "issue_number": 11325,
   "metadata": {
+    "branch": "ai/issue-11325",
+    "changed_files": [
+      "changelog.d/wfopt-2026-12-14-zero-second-failures-last.md",
+      "scripts/collect_workflow_logs.py",
+      "tests/test_collect_workflow_logs.py"
+    ],
+    "issue_number": 11325,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/11325",
+    "pr_number": 11406,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/11406",
+    "run_attempt": "1",
+    "run_id": "49823182169",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/49823182169"
   },
   "run_attempt": 1,
   "run_id": "49823182169",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-16T14:56:24Z",
+  "status": "completed",
+  "timestamp": "2026-12-16T15:02:58Z",
   "workflow": "implement"
 }
