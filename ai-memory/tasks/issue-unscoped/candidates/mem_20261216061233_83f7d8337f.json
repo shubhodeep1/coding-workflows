@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/orchestrate_poll_process.sh:21834-21840 | severity=low | confidence=4\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: In post_codex_comment_blockers(), an IMPLEMENT_FIXUP_BLOCKERS_V1 block with an empty payload is treated as if the comment had no metadata block, so the cross-check is skipped and every `- #N` line is accepted.\n  WHY: A trusted Post-Codex comment with an empty block can persist blockers the block never authorized. Both reviewers rated it NIT. The producer never emits an empty block and the comment must come from the pipeline login. The opus reviewer looked at the same case and did not raise it.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/orchestrate_poll_process.sh:21839-21840 | severity=NIT | confidence=4\n  PROBLEM: An `IMPLEMENT_FIXUP_BLOCKERS_V1` block with an empty payload is treated as if the comment had no metadata block. The helper then keeps the `- #N` lines parsed earlier instead of rejecting them.\n  WHY: A trusted Post-Codex comment with an empty metadata block can contribute blockers that no valid block authorized. Those blockers can be persisted and defer re-issue.\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/orchestrate_poll_process.sh:21834-21840 (also extract_implement_fixup_blockers_from_comment at 21675) | severity=NIT | confidence=4\n  PROBLEM: An `IMPLEMENT_FIXUP_BLOCKERS_V1` block with an empty body extracts to an empty string, so `[ -n \"${post_codex_block_payload}\" ]` is false and the fixup-block cross-check is skipped. Every `- #N` line in the trusted comment is then accepted. A malformed block is handled correctly (`block_invalid`). The second caller added in the last run (`security_pass_handle_failed_fix_issue` at 9547) inherits this.\n  WHY: A trusted pipeline-login Post-Codex comment with a blocker line and an empty metadata block persists a blocker the block never authorized. This matches the existing `sync_implementation_fixup_blockers` semantics (21710-21712), the comment must come from the pipeline login, and the producer `scripts/implement_diagnose_post_codex_failure.sh` never emits an empty block.\n- HARDENING (test): tests/test_orchestrate_poll_process.py ~10180-10202, `test_security_pass_implementation_failed_fix_ignores_untrusted_post_codex_comment` proves the forged comment did not defer the reissue, but does not assert that the forged `- #701` stayed out of the reissued successor's body. Suggested fix: add assertions that the `SECURITY_PASS_FIX_ISSUE_REISSUED` log line contains `mode=no-op-implementation` and that the created issue body does not contain `#701` as a blocker reference (about 3 lines).\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "3aa87587575d666c187273e86bc25614e51200f92064d258c0c68637d2b5a2ff",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11360,
+    "run_id": "49730422712",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49730422712",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261216061233_83f7d8337f",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11360,
+    "run_id": "49730422712"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-16T06:12:33Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
