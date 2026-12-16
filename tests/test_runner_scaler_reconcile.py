@@ -82,6 +82,31 @@ def test_cap_limits_creates_and_alerts_once_per_pass() -> None:
 	assert h.outcomes("skipped")[-1]["reason"] == "cap_reached"
 
 
+def test_per_repo_cap_limits_each_repo_and_leaves_others_free() -> None:
+	h = Harness(max_droplets=10, max_droplets_per_repo=2)
+	for job_id in range(1, 5):
+		h.queue(job_id)
+	for job_id in range(11, 13):
+		h.queue(job_id, repo=OTHER_REPO)
+	summary = h.scaler.reconcile()
+	assert summary["created"] == 4
+	assert sum(1 for n in h.do.names() if "digital-pa" in n) == 2
+	assert sum(1 for n in h.do.names() if "bitsafe" in n) == 2
+	assert h.alerter.keys().count(f"repo_cap_reached:{REPO}") == 1
+	assert "cap_reached" not in h.alerter.keys()
+	assert not any(k.startswith("queued_without_supply") for k in h.alerter.keys())
+	# The next pass counts the live droplets: still none over the per-repo cap.
+	h.scaler.reconcile()
+	assert sum(1 for n in h.do.names() if "digital-pa" in n) == 2
+
+
+def test_per_repo_cap_zero_means_only_the_overall_cap() -> None:
+	h = Harness(max_droplets=3)
+	for job_id in range(1, 6):
+		h.queue(job_id)
+	assert h.scaler.reconcile()["created"] == 3
+
+
 def test_other_labels_repos_and_events_are_ignored() -> None:
 	h = Harness()
 	assert h.queue(1, labels=["ubuntu-latest"]) == "ignored_label"
