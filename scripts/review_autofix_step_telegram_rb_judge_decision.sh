@@ -141,6 +141,11 @@ if [ "${JUDGE_HANDLED}" = "true" ]; then
         # #10063: the red head goes to the final-CI repair run.
         MSG="$(printf 'Review-blocked judge approved PR as-is, but required check-runs failed\nThe final-CI repair was requested automatically')"
         JUDGE_ALERT_LEVEL="DEBUG"
+      elif [ "${JUDGE_MERGE_STATUS}" = "base_synced" ]; then
+        # #11000: the branch was behind a base that changed the failing
+        # tests; it was updated and the new head is re-validated.
+        MSG="$(printf 'Review-blocked judge approved PR as-is, but required check-runs failed on a head behind the base that changed the failing tests\nBranch updated; CI and review run again automatically')"
+        JUDGE_ALERT_LEVEL="DEBUG"
       elif [ "${JUDGE_MERGE_STATUS}" = "final_ci_handover_posted" ]; then
         MSG="Review-blocked judge: the final-CI hand-over for this head was already posted"
         JUDGE_ALERT_LEVEL="DEBUG"
@@ -197,6 +202,11 @@ else
     final_ci_repair_requested)
       # #10063: merge_with_followup on a red head goes to the final-CI repair.
       MSG="$(printf 'PR review blocked — merge_with_followup approved but required check-runs failed\nThe final-CI repair was requested automatically')"
+      JUDGE_ALERT_LEVEL="DEBUG" ;;
+    base_synced)
+      # #11000: merge_with_followup on a red head behind a base that changed
+      # the failing tests; the branch was updated instead of a hand-over.
+      MSG="$(printf 'PR review blocked — merge_with_followup approved but required check-runs failed on a head behind the base that changed the failing tests\nBranch updated; CI and review run again automatically')"
       JUDGE_ALERT_LEVEL="DEBUG" ;;
     final_ci_handover_posted)
       MSG="PR review blocked — the final-CI hand-over for this head was already posted"
