@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nI've checked the code. Two things settle the questions: the promote cycle blocks on the same label set as the dispatcher, and the orchestrator does not use GitHub sub-issues.\n\nDECISIONS:\nQ1: A\nQ2: A\nQ3: A\n\nRATIONALE:\nQ1: Before any dispatch, the daily cycle checks for open tracking issues. It finds them by listing `ai:orchestrator-tracking` plus `PROMOTE_CYCLE_TRACKING_LABEL`, which defaults to `ai:comprehensive-test-pending` (`scripts/promote_main_cycle.sh` lines 460 and 2987\u20132992). That is the same label set the dispatcher uses (`scripts/apply_analysis_on_main.sh` lines 167 and 595). Today `promote_cycle_hold_guard` (lines 1533\u20131621) only lets go of issues parked on a latch label, so changing only the dispatcher would not break the 2026-12-16 loop. Option A adds the stall release next to the existing latch release, with the same `APPLY_ANALYSIS_STALL_HOURS` progress check and the same `APPLY_ANALYSIS_MAX_PROJECTS` limit. It keeps the freeze-tag check at lines 1560\u20131577, so a new cycle never runs the stalled cycle's older pipeline code. Where it can, the planner should write the progress check once, in `apply_analysis_on_main.sh` or a function both scripts call, so the two cannot drift. It should not add a new script file. `scripts/promote_main_cycle.sh` and its existing test file join the files touched.\nQ2: The repo has no GitHub sub-issue links (no `subIssues` / `sub_issues` anywhere in `scripts/`). Phase issues are tied to their project in two ways: a `Tracking issue: #N` line in the phase issue's body (`TRACKING_ISSUE_LINE_RE`, `scripts/orchestrate_lib.py` line 64), and sub-issue rows in the tracking issue body (`build_tracking_issue_body`, line 1207). So a read of the tracking issues alone (option B) would miss phase-issue label changes and PR pushes, which the issue's definition of progress requires. Option A meets that definition with two batched aliased GraphQL reads, per the API-budget rule. The first finds phase issues from the tracking body rows and the cross-reference events on its timeline. The second reads labeled/unlabeled events on those issues, plus PR created, commit/force-push and merged times. Comments are never counted, so the `ORCHESTRATOR_STATE_V2` bookkeeping comments do not reset the clock. If either read fails or returns an incomplete result, keep today's skip and log `stall_check_failed`.\nQ3: The issue only asks to unblock the analysis-dispatch queue. The WIP-cap priority fix is already tracked separately in open issue #11390 (\"WIP cap: never hold ai:priority issues\u2026\"), and doing it here would overlap that work and widen scope beyond the listed files. The project the stall rule starts waits in the WIP-cap queue like any other.",
+  "fingerprint": "cb974f539d31456d20ac76dfd17059333f105f56809c53a2ad0c1ebb5297fdb5",
+  "lineage": {
+    "issue_number": 11400,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "49815389118",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49815389118",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11400"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261216141453_9345cb24ef",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11400,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "49815389118"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #11400",
+  "timestamps": {
+    "created_at": "2026-12-16T14:14:53Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
