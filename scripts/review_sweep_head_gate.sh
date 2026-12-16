@@ -164,6 +164,9 @@
 #   head_gate_created_at and auto_merge_enabled_at for a head-gate success,
 #   else judge_merge_pending_created_at. The blocker is the merge lease holder
 #   (label MERGE_LEASE_WAIT_LABEL; one _merge_lease_read per base per tick),
+#   named only while the lease is live and the holder PR is open (one
+#   `GET pulls/<holder>` per base per tick, fail-open), else `merge lease
+#   queue (no holder)` (issue #11342),
 #   `final CI queued or running` (FINAL_CI_MERGE_PENDING_LABEL), or
 #   _pr_ruleset_required_check_blockers' summary (e.g. `ci/final (missing)`).
 #   <skip reason> (optional): `auto_merge_waiting` reads the ruleset blocker
@@ -735,6 +738,29 @@ review_sweep_verdict_wait_alert()
 				PR_CHECKS_REPOSITORY="${vwa_repo}" _merge_lease_read "${vwa_base}" >/dev/null 2>&1 || vwa_rc=$?
 				if [ "${vwa_rc}" -eq 0 ] && [[ "${MERGE_LEASE_PR:-}" =~ ^[1-9][0-9]*$ ]]; then
 					vwa_blocker="merge lease held by PR #${MERGE_LEASE_PR}"
+					# Issue #11342: a released or expired record keeps its last
+					# pr=, so name a holder only for a live lease.
+					if declare -F _merge_lease_is_held >/dev/null 2>&1 && ! _merge_lease_is_held 2>/dev/null; then
+						vwa_blocker="merge lease queue (no holder)"
+					else
+						# §14: the calls checked first are the lease ref and commit
+						# reads (_merge_lease_read) and this alert's input row; neither
+						# carries the holder PR's state. This one read runs only past
+						# the threshold and Telegram gates, at most once per base per
+						# run (REVIEW_SWEEP_VERDICT_WAIT_LEASE_HOLDER). Fail-open: a
+						# failed read keeps the held-by text.
+						local -a vwa_get=(gh api)
+						local vwa_holder_state=""
+						if declare -F _safe_gh_jq >/dev/null 2>&1; then
+							vwa_get=(_safe_gh_jq)
+							declare -F gh_retry >/dev/null 2>&1 && vwa_get=(gh_retry _safe_gh_jq)
+						fi
+						vwa_holder_state="$("${vwa_get[@]}" "repos/${vwa_repo}/pulls/${MERGE_LEASE_PR}" 2>/dev/null \
+							| jq -r 'if type == "object" then ((.state // "") | tostring | ascii_downcase) else "" end' 2>/dev/null | tail -n1)" || vwa_holder_state=""
+						if [ -n "${vwa_holder_state}" ] && [ "${vwa_holder_state}" != "open" ]; then
+							vwa_blocker="merge lease queue (no holder)"
+						fi
+					fi
 				elif [ "${vwa_rc}" -eq 2 ]; then
 					vwa_blocker="merge lease (no lease record)"
 				fi

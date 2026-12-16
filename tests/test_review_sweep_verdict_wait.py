@@ -113,7 +113,15 @@ if "/check-runs" in endpoint:
 if "/git/matching-refs/" in endpoint:
 	out([{"ref": "refs/merge-lease/main", "object": {"sha": "c" * 40}}])
 if "/git/commits/" in endpoint:
-	out({"tree": {"sha": "f" * 40}, "message": "merge-lease v1\nstate=held\nbase=main\npr=77\nhead=" + "b" * 40 + "\nexpires=9999999999\nupdated=1\npaths:\nx.py"})
+	record = (root / "lease_record.txt").read_text() if (root / "lease_record.txt").exists() else (
+		"merge-lease v1\nstate=held\nbase=main\npr=77\nhead=" + "b" * 40 + "\nexpires=9999999999\nupdated=1\npaths:\nx.py")
+	out({"tree": {"sha": "f" * 40}, "message": record})
+# Issue #11342: the verdict-wait alert's holder PR read (pulls/<n>).
+if "/pulls/" in endpoint and endpoint.rsplit("/", 1)[1].isdigit():
+	holder = fixture("holder_pulls.json", {}).get(endpoint.rsplit("/", 1)[1])
+	if holder is None:
+		sys.exit(1)
+	out(holder)
 if endpoint.endswith("/actions/artifacts"):
 	out("[]")
 if "/actions/workflows/ci.yml/runs?head_sha=" in endpoint:
@@ -172,7 +180,8 @@ def _iso(hours_ago: float) -> str:
 
 def _run(tmp_path: Path, prs: list[dict], meta: dict[int, dict] | None = None, *, flags: tuple[str, ...] = (),
 		final_ci: dict | None = None, env: dict[str, str] | None = None, review_runs: list[dict] | None = None,
-		jobs: dict | None = None, annotations: dict | None = None) -> subprocess.CompletedProcess:
+		jobs: dict | None = None, annotations: dict | None = None, holder_pulls: dict | None = None,
+		lease_record: str | None = None) -> subprocess.CompletedProcess:
 	bin_dir = tmp_path / "bin"
 	bin_dir.mkdir(exist_ok=True)
 	for name, body in (("gh", FAKE_GH), ("curl", FAKE_CURL)):
@@ -185,6 +194,10 @@ def _run(tmp_path: Path, prs: list[dict], meta: dict[int, dict] | None = None, *
 	(tmp_path / "review_runs.json").write_text(json.dumps(review_runs or []), encoding="utf-8")
 	(tmp_path / "jobs.json").write_text(json.dumps(jobs or {}), encoding="utf-8")
 	(tmp_path / "annotations.json").write_text(json.dumps(annotations or {}), encoding="utf-8")
+	(tmp_path / "holder_pulls.json").write_text(json.dumps(holder_pulls or {}), encoding="utf-8")
+	(tmp_path / "lease_record.txt").unlink(missing_ok=True)
+	if lease_record is not None:
+		(tmp_path / "lease_record.txt").write_text(lease_record, encoding="utf-8")
 	for name in ("graphql_fails", "telegram_fails", "status_post_fails"):
 		(tmp_path / name).unlink(missing_ok=True)
 	for flag in flags:
@@ -454,12 +467,44 @@ def test_unconfigured_telegram_posts_no_marker(tmp_path: Path) -> None:
 def test_lease_waiter_alert_names_the_lease_holder(tmp_path: Path) -> None:
 	meta = {1: {"judge": "SUCCESS", "judge_at": _iso(9)}, 2: {"judge": "SUCCESS", "judge_at": _iso(9)}}
 	prs = [_pr(1, ("ai:merge-lease-wait",)), _pr(2, ("ai:merge-lease-wait",))]
-	result = _run(tmp_path, prs, meta, env=TG)
+	result = _run(tmp_path, prs, meta, env=TG, holder_pulls={"77": {"number": 77, "state": "open"}})
 	assert result.returncode == 0, result.stderr
 	assert "blocker=merge lease held by PR #77 outcome=sent" in result.stdout, result.stdout
 	assert result.stdout.count("VERDICT_WAIT_ALERT ") == 2
-	# One lease read per base per tick.
-	assert sum(1 for line in _lines(tmp_path, "calls.log") if "git/matching-refs" in line) == 1
+	# One lease read per base per tick, and one holder read with it.
+	calls = _lines(tmp_path, "calls.log")
+	assert sum(1 for line in calls if "git/matching-refs" in line) == 1
+	assert sum(1 for line in calls if "repos/o/r/pulls/77" in line) == 1
+
+
+# Issue #11342: the alert named PR #10861 as the lease holder after it had
+# merged and released the lease (the record keeps its last pr=).
+RELEASED_RECORD = "merge-lease v1\nstate=released\nbase=main\npr=77\nhead=" + "b" * 40 + "\nexpires=9999999999\nupdated=1\npaths:\n"
+
+
+@pytest.mark.parametrize("lease_record, holder_pulls", [
+	(RELEASED_RECORD, {"77": {"number": 77, "state": "open"}}),
+	(RELEASED_RECORD.replace("expires=9999999999", "expires=1").replace("state=released", "state=held"), {}),
+	(None, {"77": {"number": 77, "state": "closed", "merged_at": "2026-12-15T19:52:00Z"}}),
+])
+def test_lease_waiter_alert_without_a_live_holder_names_the_queue(tmp_path: Path, lease_record: str | None,
+		holder_pulls: dict) -> None:
+	meta = {1: {"judge": "SUCCESS", "judge_at": _iso(9)}}
+	result = _run(tmp_path, [_pr(1, ("ai:merge-lease-wait",))], meta, env=TG, holder_pulls=holder_pulls,
+		lease_record=lease_record)
+	assert result.returncode == 0, result.stderr
+	assert "blocker=merge lease queue (no holder) outcome=sent" in result.stdout, result.stdout
+	assert "held by PR #77" not in result.stdout
+	if lease_record is not None:
+		# A record that is not live costs no holder read.
+		assert not any("repos/o/r/pulls/77" in line for line in _lines(tmp_path, "calls.log"))
+
+
+def test_lease_waiter_alert_keeps_the_holder_when_its_read_fails(tmp_path: Path) -> None:
+	meta = {1: {"judge": "SUCCESS", "judge_at": _iso(9)}}
+	result = _run(tmp_path, [_pr(1, ("ai:merge-lease-wait",))], meta, env=TG)
+	assert result.returncode == 0, result.stderr
+	assert "blocker=merge lease held by PR #77 outcome=sent" in result.stdout, result.stdout
 
 
 def test_dry_run_sends_and_posts_nothing(tmp_path: Path) -> None:
