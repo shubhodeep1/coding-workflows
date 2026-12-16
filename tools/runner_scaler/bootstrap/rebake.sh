@@ -170,14 +170,16 @@ main()
 	doctl compute snapshot list --resource droplet --format ID,Name,CreatedAt --no-header \
 		| awk '$2 ~ /^runner-bake-/' | sort -k3 -r | tail -n +"$((KEEP_SNAPSHOTS + 1))" \
 		| while read -r id name _; do
-			[ "${id}" = "${snapshot}" ] && continue
+			# Never prune the new image or the one it replaced (the rollback
+			# target), even when orphaned newer snapshots fill the keep window.
+			{ [ "${id}" = "${snapshot}" ] || [ "${id}" = "${current_image}" ]; } && continue
 			# The new image is already deployed: a failed prune is logged, not fatal.
 			if doctl compute snapshot delete "${id}" --force > /dev/null; then
 				log "outcome=pruned snapshot=${name}"
 			else
 				log "outcome=prune_failed snapshot=${name}"
 			fi
-		done
+		done || log "outcome=prune_failed reason=snapshot_list_failed"
 }
 
 main "$@"
