@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.9,
+  "details": "Implementation Plan\n\n## Implementation plan for issue #11383: update `tests/e2e_smoke_canary.txt`\n\nPlanning ref: `main` @ `b9b426762073f4044bfb4913c4266ceeeb0e6737`. The `Integration branch mismatch:` line reads `unknown`, not `true`, so this plan is not blocked on it.\n\n## Files likely to change\n- `tests/e2e_smoke_canary.txt`\n\n## Acceptance\nACCEPTANCE: test tests/test_e2e_editor_smoke_canary.py::test_canary_matches_issue_spec_byte_for_byte\nACCEPTANCE: post-merge none: this is a content-only canary file and no workflow runs after merge for it\n\n## Functions or modules to implement\nNone. This is a content-only change. Replace the file's two current lines (`status: ok` and `decompose-run: 41445772297`) with exactly these three lines:\n\n```\nstatus: ok\nrun_id: alt-49774056825\nupdated-by: ai-pipeline\n```\n\nEnd the file with a single trailing newline after `updated-by: ai-pipeline`. There should be no blank lines and no trailing spaces.\n\n## Data structures affected\nNone.\n\n## API or interface changes\nNone.\n\n## Decisions\n### D1 \u2014 Content and trailing newline\n- Chosen: write the three lines exactly as the issue gives them, ending with one newline (the usual POSIX text-file ending).\n- Alternatives considered: leaving out the final newline.\n- Why: `tests/test_e2e_editor_smoke_canary.py` compares the canary byte-for-byte against `tests/e2e_smoke_canary_spec.txt`, and the usual text-file ending is the safest match. The issue does not specify the trailing newline, so this is an assumption.\n\n## Security considerations\nNo trust boundary, endpoint or input handling is touched. The new content contains no secrets.\n\n## Risks and edge cases\n- The issue says only this one file may change. Leave `tests/e2e_smoke_canary_b.txt` and `tests/e2e_smoke_canary_spec.txt` unchanged.\n- The canary test reads its inputs from environment variables (`E2E_CANARY_FILE` and the expected run id). It runs only in Phase 4b of `test-and-mark-stable.yml`. In ordinary CI it skips when those variables are unset.\n\n## Testing considerations\n- Check the file with `cat -A tests/e2e_smoke_canary.txt`: it should show exactly three lines, each ending in `$`.\n- Run `git diff --stat`: it should list only this file.\n\nScope-mode: Hold Scope\nReuse-audit: extends tests/e2e_smoke_canary.txt\nScope-mode justification: The issue asks for an exact content change to one existing file and forbids touching any other file. No helper or new code is needed.\n\nPLAN_SELF_CHECK: PASS\nSTATUS: CLEAR\nTo proceed reply:\n\n/approved\n\nTo restart clarification reply:\n\n/reclarify\n\n<!-- AI_ACCEPTANCE_V1 {\"checks\":[],\"errors\":[],\"post_merge\":null,\"post_merge_none\":\"this is a content-only canary file and no workflow runs after merge for it\",\"schema\":\"acceptance.v1\",\"source\":\"plan\",\"state\":\"valid\",\"tests\":[{\"name\":\"test_canary_matches_issue_spec_byte_for_byte\",\"path\":\"tests/test_e2e_editor_smoke_canary.py\",\"red_on_base\":false}]} -->\n<!-- ai:plan-proposal:v1 -->",
+  "fingerprint": "8c566c2da3d0e3099bb0e372f17499c8e86ed69d88bf88a8feb366639ac5cdcb",
+  "lineage": {
+    "issue_number": 11383,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "49784106327",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49784106327",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11383"
+    ],
+    "workflow": "plan"
+  },
+  "record_id": "mem_20261216112758_5dbcfc3e85",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11383,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "49784106327"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation plan posted for issue #11383",
+  "timestamps": {
+    "created_at": "2026-12-16T11:27:58Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
