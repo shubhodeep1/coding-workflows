@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: The daily promote cycle skips with `cycle_in_flight` in `promote_main_cycle.sh` before it reaches `apply_analysis_on_main.sh`. Changing only the dispatcher would leave that path blocked. Should the stall rule also go into the promote cycle's hold guard?\nChoices:\nA) Yes. Extend `promote_cycle_hold_guard` in `scripts/promote_main_cycle.sh` so it lets go of a tracking issue that has not progressed for `APPLY_ANALYSIS_STALL_HOURS`. It uses the same progress check and the same `APPLY_ANALYSIS_MAX_PROJECTS` limit, and keeps today's freeze-tag check: a stalled pinned cycle still holds while the `promote-candidate` freeze tag exists. Adds `promote_main_cycle.sh` and its test to the files touched. (RECOMMENDED)\nB) Same as A, but a stalled pinned cycle is also let go while the freeze tag exists, and the planning phase decides how to handle the tag. Risk: the new cycle may run the stalled cycle's older pipeline code.\nC) Change `apply_analysis_on_main.sh` only, as the issue is written. The daily promote cycle keeps skipping with `cycle_in_flight`; only the orchestrator's verifying-run dispatch gets the stall rule.\nQ2: How should \"progress\" be read, given that phase-issue label changes and PR pushes are not on the tracking issue's timeline?\nChoices:\nA) Two batched GraphQL reads. The first is one aliased query over the in-flight tracking issues, which finds their phase issues and PRs from the issue timeline or sub-issue links. The second is one aliased query over those phase issues and PRs for label changes, PR opened, push and merge times. Comments are never counted. If either read fails, keep today's skip and log `stall_check_failed`. (RECOMMENDED)\nB) One aliased timeline query over the tracking issues only (their label changes plus cross-reference and connected events). Cheaper, but a label change on a phase issue, or a push to its PR, is missed unless it shows up on the tracking issue itself.\nQ3: A project started by the stall rule (for example the audit doc with AUD-001) would have its phase issues held by the same WIP cap that is holding #11325\u2013#11327, and queued behind them in first-in-first-out order. Should this issue deal with that?\nChoices:\nA) No, out of scope. This issue only unblocks the dispatch queue, and the new project waits in the WIP-cap queue like any other. (RECOMMENDED)\nB) Yes. Exempt the phase issues of an apply-analysis project started by the stall rule from the WIP cap. Adds `scripts/plan_base_ci_gate.sh` and its tests to the files touched.",
+  "fingerprint": "d543fcc97436489e57d91fd69ea93e8266fd047d3f71c4f963d906715909d670",
+  "lineage": {
+    "issue_number": 11400,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "49814166211",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49814166211",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261216140642_54628e2577",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11400,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "49814166211"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #11400 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-16T14:06:42Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
