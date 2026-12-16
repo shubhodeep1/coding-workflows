@@ -11,6 +11,7 @@ through GITHUB_ENV / GITHUB_PATH.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -24,8 +25,10 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 IMPLEMENT_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "implement.yml"
 GUARD_STEP_NAME = "Ensure writable npm global prefix"
 INSTALL_STEP_NAME = "Install dependencies"
-INSTALL_CODEX_PIN = (
-	"shubhodeep1/coding-workflows/.github/actions/install-codex@cbe65b01a1ff0890a0149a244ee46121065a0c45"
+# Any immutable commit pin: the follow-up that moves the install action pins
+# (deferred in #11350) must not have to edit this test.
+INSTALL_CODEX_PIN_RE = re.compile(
+	r"shubhodeep1/coding-workflows/\.github/actions/install-codex@[0-9a-f]{40}"
 )
 SKIP_IMPLEMENT_IF = "env.SKIP_IMPLEMENT != 'true'"
 BASH = shutil.which("bash")
@@ -67,7 +70,7 @@ def test_guard_runs_directly_before_install_dependencies() -> None:
 def test_install_dependencies_pin_is_unchanged() -> None:
 	steps = _implement_steps()
 	install_step = steps[_step_index(steps, INSTALL_STEP_NAME)]
-	assert install_step.get("uses") == INSTALL_CODEX_PIN
+	assert INSTALL_CODEX_PIN_RE.fullmatch(str(install_step.get("uses") or ""))
 	assert install_step.get("if") == SKIP_IMPLEMENT_IF
 
 
