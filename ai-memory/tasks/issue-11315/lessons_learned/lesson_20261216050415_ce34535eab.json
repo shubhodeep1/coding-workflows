@@ -1,0 +1,17 @@
+{
+  "discovered_at": "2026-12-16T05:04:15Z",
+  "issue_number": 11315,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 003 as out-of-scope; anchor=scripts/orchestrate_lib.py:5388-5392; cited_path=scripts/orchestrate_lib.py; files_touched=agents.d/11315-post-codex-comment-author-filter.md, changelog.d/11315-post-codex-comment-author-filter.md, scripts/orchestrate_poll_process.sh, tests/test_orchestrate_poll_process.py.",
+  "phase": "review_autofix",
+  "pr_number": 11360,
+  "record_id": "lesson_20261216050415_ce34535eab",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "scripts/orchestrate_lib.py",
+    "agents.d/11315-post-codex-comment-author-filter.md",
+    "changelog.d/11315-post-codex-comment-author-filter.md",
+    "scripts/orchestrate_poll_process.sh",
+    "tests/test_orchestrate_poll_process.py"
+  ]
+}
