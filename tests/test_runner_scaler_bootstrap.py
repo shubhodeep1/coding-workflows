@@ -218,5 +218,12 @@ def test_boot_script_drops_privileges_with_runuser_not_sudo() -> None:
 	# Root's password is expired on droplets created without an SSH key, so
 	# sudo's PAM account check fails there; runuser does not run it.
 	assert "sudo -u" not in TEXT
-	assert TEXT.count('runuser -u "${RUNNER_USER}" --') == 3
+	assert TEXT.count('runuser -u "${RUNNER_USER}" --') == 4
+
+
+def test_runner_user_can_install_global_npm_packages() -> None:
+	# Workflows `npm install -g` the Codex CLI as the runner user, as on GitHub-hosted runners.
+	setup = TEXT[TEXT.index("create_runner_user()"):TEXT.index("wait_for_docker()")]
+	assert 'chown -R "${RUNNER_USER}:${RUNNER_USER}" /usr/local/lib/node_modules /usr/local/bin' in setup
+	assert "test -w /usr/local/lib/node_modules || fail_boot npm_global_not_writable" in TEXT
 
