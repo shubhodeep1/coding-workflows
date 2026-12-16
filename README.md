@@ -5844,6 +5844,13 @@ runner pool. A consumer opts in with the repo variable `PIPELINE_RUNS_ON=do-runn
    installs the pipeline's tools, runs a self-check, then runs exactly one job
    as an unprivileged `runner` user with a single-use just-in-time runner
    configuration, and powers off.
+   Before it powers off (a failed self-check, or the runner process exiting)
+   it posts the reason, the exit code and the tail of the relevant log to the
+   service's `POST /boot-report`, using a token derived per droplet from the
+   webhook secret. The service logs `RUNNER_SCALER outcome=boot_report` and
+   puts the reason in the boot verdict and the circuit-breaker alert.
+   Reports need `RUNNER_SCALER_PUBLIC_URL` (App Platform's `${APP_URL}` in
+   `app.yaml`); without it no report is sent.
 4. Passes run on every webhook and every `RUNNER_SCALER_RECONCILE_SECONDS`. A
    full scan of queued and in-progress runs every
    `RUNNER_SCALER_FULL_SCAN_SECONDS` recovers missed webhooks. The service
@@ -5921,6 +5928,7 @@ does not cancel them.
 | `RUNNER_SCALER_REGION` | `nyc3` | Droplet region. |
 | `RUNNER_SCALER_IMAGE` | `ubuntu-26-04-x64` | Droplet image; keep it on the Ubuntu release `ubuntu-latest` uses. |
 | `RUNNER_SCALER_MAX_DROPLETS` | `60` | Cap on scaler droplets at once (60 × $0.07143/hr is at most $4.29/hr). `0` stops creating. |
+| `RUNNER_SCALER_MAX_DROPLETS_PER_REPO` | `0` | Cap on scaler droplets at once for each consumer repository, inside `RUNNER_SCALER_MAX_DROPLETS` (`skipped reason=repo_cap_reached`, one alert per repository). `0` means no per-repository cap. |
 | `RUNNER_SCALER_RECONCILE_SECONDS` | `120` | Interval between passes when no webhook arrives (30–3600). |
 | `RUNNER_SCALER_FULL_SCAN_SECONDS` | `600` | Interval between full scans of queued and in-progress runs (60–86400). |
 | `RUNNER_SCALER_SCAN_MAX_RUNS` | `20` | Runs read per status per repository per full scan (1–100). |
@@ -5930,6 +5938,7 @@ does not cancel them.
 | `RUNNER_SCALER_BREAKER_CONSECUTIVE` / `_WINDOW_MINUTES` / `_FAIL_RATIO` / `_MIN_BOOTS` / `_COOLDOWN_MINUTES` | `3` / `15` / `0.5` / `4` / `15` | Circuit breaker settings. |
 | `RUNNER_SCALER_ALERT_COOLDOWN_MINUTES` | `60` | Minimum time between two alerts with the same key. |
 | `RUNNER_SCALER_RERUN_ENABLED` | `true` | `false` turns off the lost-runner re-run. |
+| `RUNNER_SCALER_PUBLIC_URL` | `APP_URL` (`${APP_URL}` in `app.yaml`) | The service's own `https://` origin; droplets post boot reports to `<this>/boot-report`. Only an `https://` origin is accepted: any other value logs `outcome=config_invalid` and, like an empty value or an unset webhook secret, turns boot reports off. |
 | `PORT` | `8080` | HTTP port (App Platform's `http_port`). |
 
 Secrets (encrypted App Platform env vars; the service refuses to start, exit 2
