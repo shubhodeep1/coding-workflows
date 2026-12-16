@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_implement_npm_prefix_guard.py:27-29, 66-71 | severity=low | confidence=3\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The test hardcodes the exact install-codex SHA pin (INSTALL_CODEX_PIN) and asserts the Install dependencies step uses it (test_install_dependencies_pin_is_unchanged), making a PR-local rule a permanent CI contract.\n  WHY: The planned follow-up that bumps the pin in implement.yml will fail this test until the constant is edited; asserting some 40-hex SHA would keep the contract. Both reviewers rated it NIT.\n- .github/workflows/review_autofix.yml:555 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The \"review / gate\" check (run 49718637554, job 153156521555) failed because gh_api_retry repos/shubhodeep1/coding-workflows/branches/main hit a 403 core rate limit (gave_up, exit 75).\n  WHY: The failure is unrelated to the PR's changed files and needs a re-run after the rate-limit reset, not a code fix. All reviewers rated it NIT; confidence ranged 4-5.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/test_implement_npm_prefix_guard.py:27-29, 66-70 | severity=low | confidence=3\n  PROBLEM: The test pins the exact install-codex commit (INSTALL_CODEX_PIN) used at implement.yml:499 and asserts install_step.get(\"uses\") == INSTALL_CODEX_PIN, making it a permanent CI contract.\n  WHY: The deferred follow-up that moves the pin must change implement.yml:499 and will fail this test until the constant is edited.\n- .github/workflows/review_autofix.yml:555 | severity=low | confidence=4\n  PROBLEM: The gate failed with GH_API_RETRY gave_up status=403 (wait_secs=627, exit 75) on repos/shubhodeep1/coding-workflows/branches/main, a core rate-limit exhaustion.\n  WHY: None of this PR's three files touch the path; the gate needs a re-run after the rate-limit reset, not a code fix.\n- HARDENING_SUGGESTIONS: .github/workflows/implement.yml, \"Ensure writable npm global prefix\" step (line 459) has no step-level timeout; add `timeout-minutes: 2` (about 1 line). HARDENING_RISK_SCORE: 1\n- All other categories (security, concurrency, error paths, performance, DB, naming, trust boundary) reported NONE. TASK COMPLETENESS / INTENT GAPS: NONE (deferred items are out of scope).\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/review_autofix.yml:555 | severity=low | confidence=5\n  PROBLEM: The `review / gate` check failed when `gh_api_retry repos/shubhodeep1/coding-workflows/branches/main` returned HTTP 403 after the GitHub API rate limit was exhausted.\n  WHY: The workflow exits before completing the gate; the log shows a rate-limit failure unrelated to this PR's changed files, so rerun after the limit resets.\n- All other categories reported NONE. TASK COMPLETENESS / INTENT GAPS: NONE (deferred requirements are listed in the PR description). HARDENING_SUGGESTIONS: NONE. HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/review_autofix.yml (gh_api_retry primary call `repos/shubhodeep1/coding-workflows/branches/main` in the gate step; check-run \"review / gate\", run 49718637554, job 153156521555) | severity=low | confidence=4\n  PROBLEM: The failed check-run is a transient core rate-limit exhaustion (GH_API_RETRY outcome=gave_up status=403, reset 627 s away, exit 75).\n  WHY: None of the PR's three files touch this path; no code change can fix it and the gate needs a re-run after the rate-limit reset.\n- tests/test_implement_npm_prefix_guard.py:27-29, 67-71 | severity=low | confidence=3\n  PROBLEM: The test hardcodes the exact install-codex SHA pin (`cbe65b01a1ff...`) and asserts the Install dependencies step uses exactly that value (INSTALL_CODEX_PIN, test_install_dependencies_pin_is_unchanged).\n  WHY: The follow-up that bumps implement.yml:497 to a guarded install-codex commit will fail this test until the test file is edited; asserting some 40-hex SHA would keep the contract.\n- HARDENING_SUGGESTIONS: .github/workflows/implement.yml lines 459-495, \"Ensure writable npm global prefix\" step has no step-level timeout; add `timeout-minutes: 2` (optionally `timeout 60 npm prefix -g`), 1-2 lines. HARDENING_RISK_SCORE: 1\n- Other categories (security, correctness, concurrency, performance, DB, trust boundary) reported NONE with verification notes on the last-run runner_scaler diff. TASK COMPLETENESS / INTENT GAPS: NONE (deferred items are not gaps).\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "aecf3365dd9a818150e1360023d16c4c5632de5b7462b05a39c17ecdd164e02b",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11359,
+    "run_id": "49723010228",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49723010228",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261216051732_4910bb3ff0",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11359,
+    "run_id": "49723010228"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-16T05:17:32Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
