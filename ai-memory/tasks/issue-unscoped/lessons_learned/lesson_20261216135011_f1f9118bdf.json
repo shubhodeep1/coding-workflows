@@ -1,0 +1,23 @@
+{
+  "discovered_at": "2026-12-16T13:50:11Z",
+  "issue_number": null,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 003 as out-of-scope; anchor=README.md:1; cited_path=external check-run copilot-pull-request-reviewer (Actions run 49801464275, job 153434439883); files_touched=.github/workflows/runner-env-gap-check.yml, .github/workflows/runner-image-rebake.yml, README.md, changelog.d/9725-runner-boot-reports.md, docs/INVENTORY.md, tests/test_runner_scaler_bootstrap.py, tools/runner_scaler/bootstrap/rebake.sh, tools/runner_scaler/bootstrap/rebake_render.py, tools/runner_scaler/bootstrap/runner-boot.sh, tools/runner_scaler/env_gap_check.py.",
+  "phase": "review_autofix",
+  "pr_number": 11388,
+  "record_id": "lesson_20261216135011_f1f9118bdf",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "external check-run copilot-pull-request-reviewer (Actions run 49801464275, job 153434439883)",
+    "README.md",
+    ".github/workflows/runner-env-gap-check.yml",
+    ".github/workflows/runner-image-rebake.yml",
+    "changelog.d/9725-runner-boot-reports.md",
+    "docs/INVENTORY.md",
+    "tests/test_runner_scaler_bootstrap.py",
+    "tools/runner_scaler/bootstrap/rebake.sh",
+    "tools/runner_scaler/bootstrap/rebake_render.py",
+    "tools/runner_scaler/bootstrap/runner-boot.sh",
+    "tools/runner_scaler/env_gap_check.py"
+  ]
+}
