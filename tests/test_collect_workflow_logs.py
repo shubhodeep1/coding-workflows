@@ -1458,6 +1458,90 @@ def test_select_runs_for_log_export_categories_tiebreakers_are_deterministic():
 	assert [item["run_id"] for item in categories["recent"]] == [23, 22, 21]
 
 
+def _zero_second_ranking_fixture():
+	return [
+		{
+			"repository": "owner/repo",
+			"run_id": 31,
+			"conclusion": "failure",
+			"retries": 0,
+			"duration_seconds": 0,
+			"created_at": "2026-04-10T12:00:00Z",
+		},
+		{
+			"repository": "owner/repo",
+			"run_id": 32,
+			"conclusion": "failure",
+			"retries": 0,
+			"duration_seconds": 120,
+			"created_at": "2026-04-10T10:00:00Z",
+		},
+	]
+
+
+def test_select_notable_runs_for_logs_ranks_zero_second_failures_last():
+	# workflow-optimization-2026-12-14 R1: a newer 0-second failure (usually a
+	# 404 log archive) must not take the only slot from an older failure that ran.
+	selected = collector.select_notable_runs_for_logs(
+		_zero_second_ranking_fixture(), max_log_runs=1, success_sample_rate=0.0
+	)
+	assert [item["run_id"] for item in selected] == [32]
+
+
+def test_select_runs_for_log_export_categories_ranks_zero_second_errors_last():
+	categories = collector.select_runs_for_log_export_categories(
+		_zero_second_ranking_fixture(), max_log_runs=1
+	)
+	assert [item["run_id"] for item in categories["errors"]] == [32]
+
+
+def test_failure_log_rank_keeps_recency_within_class_and_selects_all_when_cap_covers():
+	runs = [
+		{
+			"repository": "owner/repo",
+			"run_id": 41,
+			"conclusion": "failure",
+			"retries": 0,
+			"duration_seconds": 0,
+			"created_at": "2026-04-10T13:00:00Z",
+		},
+		{
+			"repository": "owner/repo",
+			"run_id": 42,
+			"conclusion": "failure",
+			"retries": 0,
+			"duration_seconds": 60,
+			"created_at": "2026-04-10T12:00:00Z",
+		},
+		{
+			"repository": "owner/repo",
+			"run_id": 43,
+			"conclusion": "startup_failure",
+			"retries": 0,
+			"duration_seconds": 0,
+			"created_at": "2026-04-10T11:00:00Z",
+		},
+		{
+			"repository": "owner/repo",
+			"run_id": 44,
+			"conclusion": "failure",
+			"retries": 0,
+			"duration_seconds": 300,
+			"created_at": "2026-04-10T10:00:00Z",
+		},
+	]
+
+	selected = collector.select_notable_runs_for_logs(runs, max_log_runs=4, success_sample_rate=0.0)
+	assert [item["run_id"] for item in selected] == [42, 44, 41, 43]
+
+	categories = collector.select_runs_for_log_export_categories(runs, max_log_runs=4)
+	assert [item["run_id"] for item in categories["errors"]] == [42, 44, 41, 43]
+
+	assert collector._failure_log_rank({"duration_seconds": 0}) == 1
+	assert collector._failure_log_rank({"duration_seconds": 5}) == 0
+	assert collector._failure_log_rank({}) == 1
+
+
 def test_extract_full_logs_decodes_without_truncation():
 	buffer = io.BytesIO()
 	with zipfile.ZipFile(buffer, mode="w", compression=zipfile.ZIP_DEFLATED) as archive:
