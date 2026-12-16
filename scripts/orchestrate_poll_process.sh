@@ -21809,7 +21809,8 @@ filter_trusted_post_codex_comments() {
 #   1. "- #N" lines, positive integers, first appearance wins (comment order).
 #   2. When the comment carries an IMPLEMENT_FIXUP_BLOCKERS_V1 block, keep only
 #      numbers that block lists, normalised as sync_implementation_fixup_blockers
-#      does; a block that is malformed or names another source issue yields [].
+#      does; a block that is empty, malformed or names another source issue
+#      yields [].
 #      Comments without a block (written before the block existed) keep step 1.
 #   3. Keep at most MAX_POST_CODEX_COMMENT_BLOCKERS numbers, in comment order.
 post_codex_comment_blockers() {
@@ -21817,6 +21818,7 @@ post_codex_comment_blockers() {
   local source_issue_num="$2"
   local post_codex_listed_json
   local post_codex_block_payload
+  local post_codex_block_marker
   local post_codex_block_json
   local post_codex_block_source
   local post_codex_block_fixups
@@ -21837,6 +21839,14 @@ post_codex_comment_blockers() {
   [[ "${post_codex_listed_count}" =~ ^[0-9]+$ ]] || post_codex_listed_count=0
 
   post_codex_block_payload="$(extract_implement_fixup_blockers_from_comment "${comment_body}" || true)"
+  # An opening marker line with an empty payload is a block that lists
+  # nothing, not a comment without a block: it authorises no blockers.
+  post_codex_block_marker="$(printf '%s' "${comment_body}" | sed 's/\\n/\n/g' | sed -n '/^<!-- IMPLEMENT_FIXUP_BLOCKERS_V1$/p' || true)"
+  if [ -z "${post_codex_block_payload}" ] && [ -n "${post_codex_block_marker}" ]; then
+    echo "::warning::POST_CODEX_COMMENT_AUTHOR_FILTER issue=${source_issue_num} outcome=block_invalid" >&2
+    printf '[]'
+    return 0
+  fi
   if [ -n "${post_codex_block_payload}" ]; then
     post_codex_block_json="$(printf '%s' "${post_codex_block_payload}" | jq -cs 'if length == 1 and (.[0] | type) == "object" then .[0] else empty end' 2>/dev/null || true)"
     post_codex_block_source=""
