@@ -46,15 +46,18 @@
 # Only when the gate fails on a completed non-success conclusion
 # (reason=conclusion_*), it reads the same commit check-runs endpoint once
 # more, without check_name and with filter=latest, to name the CI jobs that
-# failed (issue #11405). That read is fail-open and never changes the
-# outcome: a read or parse failure logs failed_jobs=unavailable. The pass,
+# failed in the ci.yml run that owns the failing check-run (issue #11405).
+# That read is fail-open and never changes the outcome: a read or parse
+# failure, or an owning check suite that cannot be found, logs
+# failed_jobs=unavailable. The pass,
 # wait, wait_timeout, sha_mismatch and api_unreadable paths make no extra call.
 #
 # Log prefix: RELEASE_CI_GATE. Only fixed tokens and sanitized API values
 # ([A-Za-z0-9_.-]) are logged; the token is never printed. On
 # reason=conclusion_* the line ends with failed_jobs=<name,...|none|unavailable>
-# (CI-suite github-actions check-runs for the SHA whose conclusion is failure,
-# timed_out or cancelled, the aggregate itself left out; at most 20 names)
+# (github-actions check-runs for the SHA in the check suite of the failing
+# check-run whose conclusion is failure, timed_out or cancelled, the aggregate
+# itself left out; at most 20 names)
 # and, when names were dropped, failed_jobs_truncated=<k>.
 
 set -euo pipefail
@@ -245,11 +248,14 @@ PY
 
 # Prints one log field naming the CI jobs that failed for <sha> (issue
 # #11405). Called only after a poll failed with reason=conclusion_*, so the
-# runs.json that poll read is still in ${RCG_TMP}. Observability only:
-# every error prints failed_jobs=unavailable and the gate's outcome stays.
+# runs.json and checks.json that poll read are still in ${RCG_TMP}. Only the
+# check suite (one ci.yml run) that owns the failing check-run $1 is listed,
+# so a second ci.yml run for the same SHA cannot add its jobs. Observability
+# only: every error prints failed_jobs=unavailable and the gate's outcome
+# stays. The read is held to two attempts so it does not delay the fail line.
 _rcg_failed_jobs()
 {
-	if ! gh_retry gh api --paginate --slurp \
+	if ! GH_RETRY_MAX_ATTEMPTS=2 gh_retry gh api --paginate --slurp \
 		"repos/${_rcg_repo}/commits/${_rcg_sha}/check-runs?filter=latest&per_page=100" \
 		>"${RCG_TMP}/all_checks.json" 2>"${RCG_TMP}/all_checks.err"; then
 		printf 'failed_jobs=unavailable\n'
@@ -257,6 +263,7 @@ _rcg_failed_jobs()
 	fi
 	RCG_SHA="${_rcg_sha}" RCG_NAME="${RCG_CHECK_NAME}" RCG_PATH="${RCG_WORKFLOW_PATH}" \
 		RCG_RUNS_FILE="${RCG_TMP}/runs.json" RCG_ALL_CHECKS_FILE="${RCG_TMP}/all_checks.json" \
+		RCG_GATE_CHECKS_FILE="${RCG_TMP}/checks.json" RCG_FAILED_CHECK_ID="${1:-}" \
 		python3 -I -B - <<'PY' || printf 'failed_jobs=unavailable\n'
 import json
 import os
@@ -294,6 +301,7 @@ def load_pages(file_name, key):
 try:
 	runs = load_pages(os.environ["RCG_RUNS_FILE"], "workflow_runs")
 	checks = load_pages(os.environ["RCG_ALL_CHECKS_FILE"], "check_runs")
+	gate_checks = load_pages(os.environ["RCG_GATE_CHECKS_FILE"], "check_runs")
 except (OSError, ValueError, json.JSONDecodeError):
 	print("failed_jobs=unavailable")
 	raise SystemExit(0)
@@ -312,13 +320,30 @@ for run in runs:
 	):
 		ci_suites.add(suite)
 
+# The suite of the check-run the gate judged (check_run_id on the log line).
+failed_id = os.environ.get("RCG_FAILED_CHECK_ID", "")
+owner_suites = set()
+for gate_check in gate_checks:
+	gate_suite = gate_check.get("check_suite")
+	if (
+		isinstance(gate_check.get("id"), int)
+		and str(gate_check.get("id")) == failed_id
+		and isinstance(gate_suite, dict)
+		and gate_suite.get("id") in ci_suites
+	):
+		owner_suites.add(gate_suite.get("id"))
+if len(owner_suites) != 1:
+	print("failed_jobs=unavailable")
+	raise SystemExit(0)
+(owner_suite,) = owner_suites
+
 names = set()
 for check in checks:
 	app = check.get("app")
 	suite = check.get("check_suite")
 	if not (isinstance(app, dict) and app.get("slug") == "github-actions"):
 		continue
-	if not (isinstance(suite, dict) and suite.get("id") in ci_suites):
+	if not (isinstance(suite, dict) and suite.get("id") == owner_suite):
 		continue
 	if check.get("head_sha") != sha or check.get("name") == name:
 		continue
@@ -365,7 +390,7 @@ while :; do
 			_rcg_jobs_extra=""
 			case "${_rcg_reason}" in
 				conclusion_*)
-					_rcg_jobs_extra="$(_rcg_failed_jobs 2>/dev/null)" || _rcg_jobs_extra="failed_jobs=unavailable"
+					_rcg_jobs_extra="$(_rcg_failed_jobs "${_rcg_id}" 2>/dev/null)" || _rcg_jobs_extra="failed_jobs=unavailable"
 					if ! [[ "${_rcg_jobs_extra}" =~ ^failed_jobs=[A-Za-z0-9_.,-]+(\ failed_jobs_truncated=[0-9]+)?$ ]]; then
 						_rcg_jobs_extra="failed_jobs=unavailable"
 					fi

@@ -355,6 +355,25 @@ class ReleaseCiGateTest(unittest.TestCase):
 			self.assertNotIn(absent, out)
 		self.assertEqual(self._check_reads("named"), 1)
 
+	def test_failed_jobs_only_from_run_owning_failed_check(self) -> None:
+		# A second ci.yml run for the same SHA (e.g. pushes to main and stable)
+		# must not add its jobs to the line the gate's own run produced.
+		second_run = {"head_sha": SHA, "path": ".github/workflows/ci.yml", "check_suite_id": 300}
+		all_checks = [
+			_check(run_id=1, conclusion="failure"),
+			_check(run_id=2, conclusion="failure", name="tests"),
+			_check(run_id=3, conclusion="failure", suite=300, name="lint"),
+			_check(run_id=4, conclusion="failure", suite=300, name="other_run_job"),
+		]
+		self._case(
+			"two_runs",
+			runs=[CI_RUN, second_run],
+			checks=[_check(conclusion="failure")],
+			extra={"all_checks.json": _pages("check_runs", all_checks)},
+		)
+		out = self._assert_gate("two_runs", 1, r"check_run_id=1 .*failed_jobs=tests( |$)")
+		self.assertNotIn("other_run_job", out)
+
 	def test_failed_jobs_none_when_only_aggregate_failed(self) -> None:
 		self._case("only_lint", checks=[_check(conclusion="failure")])
 		self._assert_gate(
