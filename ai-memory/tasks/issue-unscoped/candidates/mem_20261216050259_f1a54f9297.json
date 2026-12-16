@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/orchestrate_poll_process.sh:9530-9537 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: security_pass_handle_failed_fix_issue (caller at 40749) still selects Post-Codex comments without an author filter, cap, or IMPLEMENT_FIXUP_BLOCKERS_V1 check, so a forged heading plus \"- #N\" lines is trusted.\n  WHY: A commenter can force one REST read per forged number on every tick and defer the re-issue until line 9589 escalates to ai:needs-human, so the #11315 attack persists through this second entry point and the changelog claim is false. All three reviewers rated it MAJOR.\n- scripts/orchestrate_poll_process.sh:45342-45355, 45402-45405 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: Blocker numbers already stored in depends_on/reissue_depends_on before the fix are still loaded into IF_BLOCKERS_JSON without revalidation or a cap.\n  WHY: A poisoned issue still costs one REST read per stored number, defers the re-issue, and can escalate even though the forged comment is now filtered. Opus listed this only as a hardening suggestion, with a cap on reissue_depends_on as the fix. Luna and GLM rated it MAJOR. The merged severity is the highest.\n- scripts/orchestrate_lib.py:5388-5392, 5572-5578, 5806-5813 | severity=high | confidence=5\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The working tree holds #11135 judge skip/filter edits in orchestrate_lib.py, tests/test_orchestrate_lib.py:5001-5002, 5124-5128, agents.d/11135-judge-skip-not-planned.md:2 and changelog.d/11135-judge-skip-not-planned.md:4. None of these files appear in the PR's changed files.\n  WHY: The validated tree differs from the reviewed change set and would alter judge behaviour unreviewed. Opus disputed this and ignored it, saying the files come from the base and not from the PR.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/orchestrate_poll_process.sh:9530-9537 | severity=MAJOR | confidence=4\n  PROBLEM: security_pass_handle_failed_fix_issue (caller at line 40749 with SECURITY_FIX_COMMENTS_JSON) has no author filter, cap, or IMPLEMENT_FIXUP_BLOCKERS_V1 check, unlike the wave re-issue loop fixed at 45361-45391.\n  WHY: A forged heading leads to uncapped REST reads per tick and escalation to needs-human at line 9589. The fix is to reuse filter_trusted_post_codex_comments and post_codex_comment_blockers.\n- HARDENING: scripts/orchestrate_poll_process.sh:45342-45355 (used at 45402-45405) IF_STORED_BLOCKERS_JSON\n  PROBLEM: Stored reissue_depends_on from forged comments is read back uncapped.\n  WHY: Suggested fix is to cap only reissue_depends_on at MAX_POST_CODEX_COMMENT_BLOCKERS and log it under POST_CODEX_COMMENT_AUTHOR_FILTER (about 4-6 lines). HARDENING_RISK_SCORE: 3.\n- Task gaps: none. Ignored: the orchestrate_lib.py and #11135 edits, because they are not in this PR's changed files.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/orchestrate_poll_process.sh:9530-9537 | severity=MAJOR | confidence=5\n  PROBLEM: This implementation-failed reissue path selects Post-Codex comments without an author check and parses blockers without the new cap or metadata validation.\n  WHY: A forged heading triggers one lookup per number and defers the re-issue, eventually escalating to ai:needs-human.\n- scripts/orchestrate_poll_process.sh:45342-45355, 45402-45405 | severity=MAJOR | confidence=5\n  PROBLEM: The new author filter does not invalidate blockers already persisted in depends_on or reissue_depends_on.\n  WHY: A later poll filters out the comment but still loads the stored numbers into IF_BLOCKERS_JSON and defers the re-issue while a blocker is open. HARDENING_RISK_SCORE: 5.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/orchestrate_poll_process.sh:9530-9537 (caller 40749) | severity=MAJOR | confidence=5\n  PROBLEM: The PR applied the author filter, cap and fixup-block gating only to the wave re-issue loop (45355-45410). Lines 9530, 9533 and 9537 still trust any author, and the caller at 40739-40749 adds no filter.\n  WHY: A forged heading with many \"- #N\" lines causes one REST read per number on every tick and escalation after MAX_IMPL_FAILED_DEFER_CYCLES. The changelog claim in changelog.d/11315-post-codex-comment-author-filter.md line 2 is false for this path.\n- scripts/orchestrate_poll_process.sh:45383, 45398-45405, 45413-45433, 45440-45464 | severity=MAJOR | confidence=4\n  PROBLEM: Persisted state blockers (depends_on/reissue_depends_on via IF_STORED_BLOCKERS_JSON at line 45402) are used with no revalidation or cleanup when no trusted fix comment is found.\n  WHY: A pre-fix poisoned issue keeps deferring and burning one REST read per stored number, and escalates to ai:needs-human. Nothing prunes stored numbers that no trusted comment lists.\n- scripts/orchestrate_lib.py:5388-5392, 5572-5578, 5806-5813 (working tree); tests/test_orchestrate_lib.py:5001-5002, 5124-5128; agents.d/11135-judge-skip-not-planned.md:2; changelog.d/11135-judge-skip-not-planned.md:4 | severity=MAJOR | confidence=5\n  PROBLEM: The latest autofix run modified four files outside the PR and outside the #11315 files_touched grant, implementing #11135 behaviour.\n  WHY: The validated tree differs from the reviewed change set and would change judge skip/filter behaviour unreviewed. It also risks a fragment-fold collision with #11135.\n- HARDENING: security_pass_handle_failed_fix_issue 9530-9537 (caller 40739-40749). Suggested fix is to call filter_trusted_post_codex_comments, defer when the status is not ok, and use post_codex_comment_blockers (about 8 lines).\n- HARDENING: 45402-45405. Skip the stored-blocker arm when POST_CODEX_AUTHOR_FILTER_STATUS is not ok (about 3 lines). HARDENING_RISK_SCORE: 3.\n- Task gaps: none.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "1d90fc5ca8beb9e08d53aeaaa3baa49c0ec8cbb360d27a6bc77d8c697cc5dcc4",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11360,
+    "run_id": "49720599562",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49720599562",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261216050259_f1a54f9297",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11360,
+    "run_id": "49720599562"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-16T05:02:59Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
