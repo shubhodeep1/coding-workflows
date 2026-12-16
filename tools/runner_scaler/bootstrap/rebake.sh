@@ -57,6 +57,10 @@ cleanup()
 	for id in "${CREATED_DROPLETS[@]+"${CREATED_DROPLETS[@]}"}"; do
 		doctl compute droplet delete "${id}" --force > /dev/null 2>&1 || log "outcome=cleanup_failed droplet=${id}"
 	done
+	# A create whose --wait failed never recorded its id; the runner-bake tag is
+	# this script's alone and the workflow's concurrency group runs one rebake
+	# at a time, so deleting by tag catches that droplet too. Best effort.
+	doctl compute droplet delete --tag-name runner-bake --force > /dev/null 2>&1 || true
 	rm -rf "${WORK}"
 }
 trap cleanup EXIT
@@ -163,6 +167,9 @@ main()
 	delete_droplet "${droplet}"
 	log "outcome=verified snapshot=${snapshot}"
 
+	# Re-read the spec: the bake and verify took up to 40 minutes, and writing
+	# back the copy from the start would revert any change made meanwhile.
+	doctl apps spec get "${APP_ID}" --format json > "${WORK}/spec.json"
 	python3 "${RENDER_PY}" set-image "${WORK}/spec.json" "${snapshot}" > "${WORK}/spec-new.json"
 	doctl apps update "${APP_ID}" --spec "${WORK}/spec-new.json" --wait > /dev/null
 	log "outcome=deployed image=${snapshot} previous=${current_image}"
@@ -170,8 +177,15 @@ main()
 	doctl compute snapshot list --resource droplet --format ID,Name,CreatedAt --no-header \
 		| awk '$2 ~ /^runner-bake-/' | sort -k3 -r | tail -n +"$((KEEP_SNAPSHOTS + 1))" \
 		| while read -r id name _; do
-			[ "${id}" = "${snapshot}" ] && continue
-			doctl compute snapshot delete "${id}" --force > /dev/null && log "outcome=pruned snapshot=${name}"
+			# Keep the new image and the one it replaced (the rollback target).
+			[ "${id}" = "${snapshot}" ] || [ "${id}" = "${current_image}" ] && continue
+			# Best effort: the image is already deployed, so a failed delete must
+			# not fail the run (its alert would say the scaler did not move).
+			if doctl compute snapshot delete "${id}" --force > /dev/null 2>&1; then
+				log "outcome=pruned snapshot=${name}"
+			else
+				log "outcome=prune_failed snapshot=${name}"
+			fi
 		done
 }
 
