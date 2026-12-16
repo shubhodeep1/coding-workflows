@@ -80,6 +80,18 @@ BAKE_DOCKER_IMAGES=(node:22.16.0-bookworm-slim)
 # Python runs under `env -i` before a snapshot ships.
 BAKE_PYTHON_SERIES=(3.12)
 PYTHON_VERSIONS_MANIFEST="https://raw.githubusercontent.com/actions/python-versions/main/versions-manifest.json"
+# Consumer repositories cloned into the runner's work directory, where
+# actions/checkout finds an existing clone and fetches only what changed
+# (2026-12-16: the poller's full-history checkout of tele-funtoken, ~940 MB,
+# took ~550 s on droplets vs ~306 s on GitHub-hosted runners). rebake.sh sets
+# these in bake mode and copies each repository in as a git bundle over SSH,
+# with a key only the bake droplet trusts and that is removed before the
+# snapshot: no GitHub credential reaches the droplet or the image.
+BAKE_REPOS=()
+BAKE_SSH_KEY=""
+BAKE_REPO_INBOX="/root/bake-repos"
+BAKE_REPOS_TIMEOUT_SECONDS=2700
+WORK_DIR="${RUNNER_DIR}/_work"
 
 console()
 {
@@ -288,9 +300,63 @@ prewarm()
 	done
 }
 
+open_repo_inbox()
+{
+	[ "${#BAKE_REPOS[@]}" -gt 0 ] || return 0
+	[[ "${BAKE_SSH_KEY}" =~ ^ssh-ed25519\ [A-Za-z0-9+/=]+$ ]] || fail_boot preload_bad_key
+	install -d -m 700 /root/.ssh "${BAKE_REPO_INBOX}"
+	printf '%s\n' "${BAKE_SSH_KEY}" > /root/.ssh/authorized_keys
+	chmod 600 /root/.ssh/authorized_keys
+	# Created without an account SSH key, the droplet has root's password
+	# expired, and sshd's PAM account check refuses even a key login.
+	chage -d "$(date +%F)" root
+	console "outcome=awaiting_repos count=${#BAKE_REPOS[@]}"
+}
+
+close_repo_inbox()
+{
+	rm -f /root/.ssh/authorized_keys
+	chage -d 0 root || true
+	rm -rf "${BAKE_REPO_INBOX}"
+}
+
+preload_repos()
+{
+	[ "${#BAKE_REPOS[@]}" -gt 0 ] || return 0
+	local deadline=$((SECONDS + BAKE_REPOS_TIMEOUT_SECONDS)) repo name dir bundle
+	until [ -f "${BAKE_REPO_INBOX}/.done" ]; do
+		[ "${SECONDS}" -lt "${deadline}" ] || { close_repo_inbox; fail_boot preload_timeout; }
+		sleep 10
+	done
+	install -d -o "${RUNNER_USER}" -g "${RUNNER_USER}" "${WORK_DIR}"
+	for repo in "${BAKE_REPOS[@]}"; do
+		name="${repo#*/}"
+		# The path the runner gives the job's workspace; actions/checkout reuses
+		# a clone there whose origin URL is exactly https://github.com/<owner>/<repo>.
+		dir="${WORK_DIR}/${name}/${name}"
+		bundle="${WORK_DIR}/${name}/.preload.bundle"
+		install -d -o "${RUNNER_USER}" -g "${RUNNER_USER}" "${WORK_DIR}/${name}"
+		mv "${BAKE_REPO_INBOX}/${name}.bundle" "${bundle}" 2> /dev/null || { close_repo_inbox; fail_boot "preload_missing_${name}"; }
+		chown "${RUNNER_USER}:${RUNNER_USER}" "${bundle}"
+		rm -rf "${dir}"
+		runuser -u "${RUNNER_USER}" -- git clone --quiet "${bundle}" "${dir}" \
+			&& runuser -u "${RUNNER_USER}" -- git -C "${dir}" remote set-url origin "https://github.com/${repo}" \
+			|| { close_repo_inbox; fail_boot "preload_clone_failed_${name}"; }
+		rm -f "${bundle}"
+		console "outcome=preloaded repo=${repo} head=$(runuser -u "${RUNNER_USER}" -- git -C "${dir}" rev-parse --short HEAD)"
+	done
+	close_repo_inbox
+}
+
 bake()
 {
+	# The key goes in first, so rebake.sh can send the repositories while the
+	# rest of the bake runs.
+	open_repo_inbox
+	# prewarm pulls images, so the daemon must answer first.
+	wait_for_docker || fail_boot docker_unreachable
 	retry prewarm || fail_boot prewarm_failed
+	preload_repos
 	self_check
 	apt-get clean || true
 	bake_fingerprint > "${BAKE_MARKER}"
