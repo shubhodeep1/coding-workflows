@@ -37,6 +37,7 @@
 #                      through scripts/workflow_log_analysis_deliver_report.sh.
 #   telegram           TG_BOT_SECRET / TG_ADMIN_CHAT_ID: one blocked-items
 #                      report per UTC day (tg_send_report_msg, plain text).
+#                      #11296: with act-items.json / act-issues.json it starts with "Needs your action" (also sent with no blocked items).
 #
 # Every subcommand returns 0 for handled outcomes (disabled, no digest,
 # invalid report, delivery failure), so the existing daily job keeps its
@@ -131,7 +132,9 @@ ipa_collect()
 	rm -f "${IPA_WORKDIR}"/raw.json "${IPA_WORKDIR}"/digest.json "${IPA_WORKDIR}"/state-next.json "${IPA_WORKDIR}"/model-input.md \
 		"${IPA_WORKDIR}"/report.md "${IPA_WORKDIR}"/report.valid "${IPA_WORKDIR}"/delivered.flag \
 		"${IPA_WORKDIR}"/model-input-private.md "${IPA_WORKDIR}"/actions-private.json \
-		"${IPA_WORKDIR}"/model-input-private.md.tmp "${IPA_WORKDIR}"/actions-private.json.tmp
+		"${IPA_WORKDIR}"/model-input-private.md.tmp "${IPA_WORKDIR}"/actions-private.json.tmp \
+		"${IPA_WORKDIR}"/act-items.json "${IPA_WORKDIR}"/act-issues.json "${IPA_WORKDIR}"/act-private-needs.json \
+		"${IPA_WORKDIR}"/act-private-needs.json.tmp
 	ipa_output day "$(date -u +%Y-%m-%d)"
 	echo "ISSUE_PR_AUDIT_START run=${GITHUB_RUN_ID:-0} event=${GITHUB_EVENT_NAME:-unknown}"
 	if [ -z "${GH_TOKEN:-}" ]; then
@@ -359,7 +362,7 @@ ipa_analyze_private()
 		cp -p -- "${work}/report.md" "${work}/report.md.private-bak" 2>/dev/null || true
 		if ! "${IPA_PY[@]}" validate-private --model-output "${model_out}" --out "${work}/actions-private.json" \
 			--report "${work}/report.md" --max-items "${max_items}" 2>/dev/null; then
-			rm -f -- "${work}/actions-private.json"
+			rm -f -- "${work}/actions-private.json" "${work}/act-private-needs.json"
 			[ -f "${work}/report.md.private-bak" ] && mv -f -- "${work}/report.md.private-bak" "${work}/report.md"
 			echo "ISSUE_PR_AUDIT_PRIVATE outcome=failed reason=validate"
 		fi
@@ -554,6 +557,8 @@ ipa_telegram()
 	cd "${REPO_ROOT}"
 	decision="$("${IPA_PY[@]}" telegram --state "${IPA_STATE_PATH}" ${report_arg[@]+"${report_arg[@]}"} --link "${link}" \
 		--cache-hit "${ISSUE_PR_AUDIT_TG_ALREADY_SENT:-false}" --out-dir "${parts_dir}" --today "${today}" || echo "reason=render_failed")"
+	# #11296: the leak_rejected hand-off is rendered (or skipped); it goes now.
+	rm -f -- "${IPA_WORKDIR}/act-private-needs.json" "${IPA_WORKDIR}/act-private-needs.json.tmp"
 	case "${decision}" in
 		reason=ok*) ;;
 		*)
