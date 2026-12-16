@@ -191,6 +191,8 @@ def check(client: Client, repos: list[str], since: datetime, max_jobs: int) -> d
 				found = markers_in(client.job_log(repo, job["id"]))
 			except urllib.error.HTTPError as error:
 				if error.code == 404:  # log expired or never uploaded
+					# Not checked, not an error: must not make a partial scan read as failed.
+					jobs_found -= 1
 					continue
 				errors.append(f"{repo} job {job['id']}: log failed: {error}")
 				continue
