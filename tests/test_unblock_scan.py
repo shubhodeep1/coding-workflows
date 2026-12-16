@@ -212,6 +212,10 @@ def test_scan_budget_is_one_search_one_graphql_one_runs_list() -> None:
 	assert body.count('gh api --method GET "search/issues"') == 1
 	assert body.count("gh api graphql") == 1
 	assert body.count("unblock_judge_dispatch.yml/runs") == 1
+	# Issue #10984: the fix-up states come from the shared batched helper, outside this body.
+	# A second call rebuilds the states after a verify_history full-history read.
+	assert body.count('_unblock_scan_fetch_fixup_states "${work_dir}/details.json"') == 2
+	assert body.count('${fixup_args[@]+"${fixup_args[@]}"}') == 2
 	assert body.count('gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/issues/${verify_item}/comments?per_page=100"') == 1
 	assert '([.[][]] | length >= $expected)' in body
 	assert 'created_at: (.updated_at // .created_at)' in body
@@ -755,7 +759,7 @@ def test_hand_overs_add_a_scanned_label_or_failed_state() -> None:
 
 def test_poll_workflow_stages_the_scan_and_passes_its_knobs() -> None:
 	text = POLL_WORKFLOW.read_text(encoding="utf-8")
-	assert "for unblock_asset in scripts/unblock_scan.py scripts/unblock_ledger.py scripts/orphan_fixup_close.py; do" in text
+	assert "for unblock_asset in scripts/unblock_scan.py scripts/unblock_ledger.py scripts/orphan_fixup_close.py scripts/pipeline_watchdog.py; do" in text
 	for name, default in (
 		("UNBLOCK_JUDGE_ENABLED", "true"),
 		("UNBLOCK_JUDGE_MAX_DISPATCH_PER_TICK", "5"),
@@ -1132,6 +1136,201 @@ def test_security_audit_tracker_skip_honours_kill_switch(monkeypatch: pytest.Mon
 	monkeypatch.setenv("SECURITY_AUDIT_TRACKER_PIPELINE_EXCLUDE_ENABLED", "")
 	on = _select([_item(3576, ["ai:blocked", "ai:security-audit"])], {"3576": _details("ai:blocked", 10)})
 	assert on["skipped"]["security_audit_tracker"] == 1
+
+
+# --- issue #10984: a fix-up that closed after the wait marker lifts the retry gate ---
+
+def _wait_comment(item: int, fixup: int, hours_ago: float, done: bool = False, login: str = BOT) -> dict:
+	suffix = " done" if done else ""
+	return {"login": login, "created_at": _iso(hours_ago),
+		"body": f"Waiting for the fix-up.\n<!-- ai:unblock-wait:v1 item={item} fixup={fixup}{suffix} -->"}
+
+
+def _fixup_state(state: str, closed_hours_ago: float | None) -> dict:
+	return {"state": state, "closed_at": _iso(closed_hours_ago) if closed_hours_ago is not None else None,
+		"merged_label": state == "closed"}
+
+
+def test_fixup_closed_after_wait_marker_bypasses_retry_hours(monkeypatch: pytest.MonkeyPatch) -> None:
+	monkeypatch.delenv("UNBLOCK_JUDGE_FIXUP_CLOSED_BYPASS_ENABLED", raising=False)
+	# fun-token-multi-chain#1059: parked on fix-up #1060, which merged later.
+	search = [_item(1059, ["ai:blocked"])]
+	details = {"1059": _details("ai:blocked", 10, [_wait_comment(1059, 1060, 1)])}
+	states = {"1060": _fixup_state("closed", 0.5)}
+	result = _select(search, details, fixup_states=states)
+	assert result["dispatch"] == [{"item": 1059, "kind": "issue", "fixup_closed": 1060}]
+	assert result["skipped"] == {}
+	# The raw GraphQL enum casing counts as closed too.
+	raw = {"1060": dict(states["1060"], state="CLOSED")}
+	assert _select(search, details, fixup_states=raw)["dispatch"] == result["dispatch"]
+	# Without the states the six-hour gate holds it, as before.
+	assert _select(search, details)["skipped"] == {"recent_verdict": 1}
+
+
+def test_open_done_or_earlier_closed_fixup_keeps_retry_hours(monkeypatch: pytest.MonkeyPatch) -> None:
+	monkeypatch.delenv("UNBLOCK_JUDGE_FIXUP_CLOSED_BYPASS_ENABLED", raising=False)
+	search = [_item(1059, ["ai:blocked"])]
+	closed = {"1060": _fixup_state("closed", 0.5)}
+	cases = [
+		# The fix-up is still open.
+		([_wait_comment(1059, 1060, 1)], {"1060": _fixup_state("open", None)}),
+		# It closed before the marker was refreshed, or at the same instant.
+		([_wait_comment(1059, 1060, 1)], {"1060": _fixup_state("closed", 2)}),
+		([_wait_comment(1059, 1060, 1)], {"1060": _fixup_state("closed", 1)}),
+		# The judge already saw it closed.
+		([_wait_comment(1059, 1060, 1, done=True)], closed),
+		# The newest marker is a verdict, not a wait.
+		([_wait_comment(1059, 1060, 2), _verdict_comment("retry_budget", 1)], closed),
+		# A forged marker from another login names the closed fix-up.
+		([_wait_comment(1059, 1060, 1, login="mallory"), _wait_comment(1059, 1061, 2)], closed),
+		# A marker for another item.
+		([_wait_comment(1058, 1060, 1)], closed),
+		# A malformed state entry.
+		([_wait_comment(1059, 1060, 1)], {"1060": "closed"}),
+	]
+	for comments, states in cases:
+		result = _select(search, {"1059": _details("ai:blocked", 10, comments)}, fixup_states=states)
+		assert result["dispatch"] == [] and result["skipped"] == {"recent_verdict": 1}, (comments, states)
+
+
+def test_fixup_bypass_off_without_states_file_or_with_switch_off(monkeypatch: pytest.MonkeyPatch,
+	capsys: pytest.CaptureFixture[str]) -> None:
+	search = [_item(1059, ["ai:blocked"])]
+	details = {"1059": _details("ai:blocked", 10, [_wait_comment(1059, 1060, 1)])}
+	states = {"1060": _fixup_state("closed", 0.5)}
+	delivered = [{"item": 1059, "kind": "issue", "fixup_closed": 1060}]
+	monkeypatch.delenv("UNBLOCK_JUDGE_FIXUP_CLOSED_BYPASS_ENABLED", raising=False)
+	assert _select(search, details, fixup_states=None)["skipped"] == {"recent_verdict": 1}
+	assert _select(search, details, fixup_states={})["skipped"] == {"recent_verdict": 1}
+	for value in ("", "TRUE", " true "):
+		monkeypatch.setenv("UNBLOCK_JUDGE_FIXUP_CLOSED_BYPASS_ENABLED", value)
+		assert _select(search, details, fixup_states=states)["dispatch"] == delivered, value
+	monkeypatch.setenv("UNBLOCK_JUDGE_FIXUP_CLOSED_BYPASS_ENABLED", "false")
+	assert _select(search, details, fixup_states=states)["skipped"] == {"recent_verdict": 1}
+	assert "warning=invalid_flag" not in capsys.readouterr().err
+	monkeypatch.setenv("UNBLOCK_JUDGE_FIXUP_CLOSED_BYPASS_ENABLED", "bogus")
+	assert _select(search, details, fixup_states=states)["skipped"] == {"recent_verdict": 1}
+	err = capsys.readouterr().err
+	assert err.count("UNBLOCK_SCAN warning=invalid_flag name=UNBLOCK_JUDGE_FIXUP_CLOSED_BYPASS_ENABLED") == 1
+	assert "fixup_bypass=off" in err
+
+
+def test_fixup_delivered_items_sort_ahead_of_oldest_first(monkeypatch: pytest.MonkeyPatch) -> None:
+	monkeypatch.delenv("UNBLOCK_JUDGE_FIXUP_CLOSED_BYPASS_ENABLED", raising=False)
+	search = [_item(5, ["ai:blocked"]), _item(1059, ["ai:blocked"])]
+	details = {"5": _details("ai:blocked", 30), "1059": _details("ai:blocked", 10, [_wait_comment(1059, 1060, 1)])}
+	states = {"1060": _fixup_state("closed", 0.5)}
+	delivered = [{"item": 1059, "kind": "issue", "fixup_closed": 1060}]
+	result = _select(search, details, fixup_states=states)
+	assert result["dispatch"] == delivered
+	assert result["skipped"] == {"over_tick_cap": 1}
+	# A delivered fix-up wait older than the retry window still goes first.
+	old = {"5": details["5"], "1059": _details("ai:blocked", 10, [_wait_comment(1059, 1060, 8)])}
+	assert _select(search, old, fixup_states={"1060": _fixup_state("closed", 7)})["dispatch"] == delivered
+	# An older item with an incomplete history does not pre-empt a delivered item.
+	unverified = dict(details, **{"5": dict(details["5"], history_incomplete=True)})
+	held = _select(search, unverified, fixup_states=states)
+	assert held["dispatch"] == delivered and held["verify_history"] is None
+	# The in-flight, active-judge and min-blocked gates still hold a delivered item.
+	recent_run = [{"display_title": "Unblock judge #1059", "status": "completed", "created_at": _iso(0.5)}]
+	assert _select([search[1]], details, recent_run, fixup_states=states)["skipped"] == {"judge_running": 1}
+	active = [{"display_title": "Unblock judge #77", "status": "in_progress", "created_at": _iso(0.2)}]
+	assert _select([search[1]], details, active, fixup_states=states)["skipped"] == {"judge_running": 1}
+	fresh = {"1059": _details("ai:blocked", 0.2, [_wait_comment(1059, 1060, 1)])}
+	assert _select([search[1]], fresh, fixup_states=states)["skipped"] == {"blocked_too_recently": 1}
+
+
+def test_unreadable_fixup_states_file_fails_open(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+	(tmp_path / "search.json").write_text(json.dumps([_item(1, ["ai:blocked"])]), encoding="utf-8")
+	(tmp_path / "details.json").write_text(json.dumps({"1": _details("ai:blocked", 5)}), encoding="utf-8")
+	(tmp_path / "runs.json").write_text("[]", encoding="utf-8")
+	(tmp_path / "garbage.json").write_text("{not json", encoding="utf-8")
+	(tmp_path / "list.json").write_text("[1, 2]", encoding="utf-8")
+	base = ["select", "--search-file", str(tmp_path / "search.json"), "--details-file", str(tmp_path / "details.json"),
+		"--runs-file", str(tmp_path / "runs.json"), "--trusted-login", BOT, "--now", "2026-10-04T12:00:00Z"]
+	for states in ("garbage.json", "list.json", "missing.json"):
+		assert scan.main(base + ["--fixup-states-file", str(tmp_path / states)]) == 0, states
+		captured = capsys.readouterr()
+		assert json.loads(captured.out)["dispatch"] == [{"item": 1, "kind": "issue"}], states
+		assert "UNBLOCK_SCAN warning=fixup_states_" in captured.err
+
+
+def test_delivered_item_with_incomplete_history_is_verified_first(monkeypatch: pytest.MonkeyPatch) -> None:
+	monkeypatch.delenv("UNBLOCK_JUDGE_FIXUP_CLOSED_BYPASS_ENABLED", raising=False)
+	# Item 5 is older, complete and not delivered; 1059's fix-up closed but its
+	# history has more comments than the batched window, so it is verified first.
+	search = [_item(5, ["ai:blocked"]), _item(1059, ["ai:blocked"])]
+	delivered_details = dict(_details("ai:blocked", 10, [_wait_comment(1059, 1060, 1)]), history_incomplete=True)
+	details = {"5": _details("ai:blocked", 30), "1059": delivered_details}
+	states = {"1060": _fixup_state("closed", 0.5)}
+	result = _select(search, details, fixup_states=states)
+	assert result["dispatch"] == [] and result["verify_history"] == 1059
+	# Older non-delivered unverified items do not take the rotation from it.
+	search3 = search + [_item(7, ["ai:blocked"])]
+	details3 = dict(details, **{"7": dict(_details("ai:blocked", 40), history_incomplete=True)})
+	assert _select(search3, details3, fixup_states=states)["verify_history"] == 1059
+	# Without the states it is an ordinary item and the older candidate dispatches.
+	plain = _select(search, details)
+	assert plain["dispatch"] == [{"item": 5, "kind": "issue"}] and plain["verify_history"] is None
+
+
+def test_fixup_bypass_allows_one_judge_run_per_closed_fixup(monkeypatch: pytest.MonkeyPatch) -> None:
+	monkeypatch.delenv("UNBLOCK_JUDGE_FIXUP_CLOSED_BYPASS_ENABLED", raising=False)
+	# The fix-up closed 3h ago; the wait marker is 4h old and still open.
+	search = [_item(1059, ["ai:blocked"])]
+	details = {"1059": _details("ai:blocked", 10, [_wait_comment(1059, 1060, 4)])}
+	states = {"1060": _fixup_state("closed", 3)}
+	delivered = [{"item": 1059, "kind": "issue", "fixup_closed": 1060}]
+	# A judge run before the fix-up closed does not use up the bypass.
+	before = [{"display_title": "Unblock judge #1059", "status": "completed", "conclusion": "success", "created_at": _iso(3.5)}]
+	assert _select(search, details, before, fixup_states=states)["dispatch"] == delivered
+	# A judge run after it closed that left the wait open falls back to the retry gate.
+	after = [{"display_title": "Unblock judge #1059", "status": "completed", "conclusion": "success", "created_at": _iso(2)}]
+	assert _select(search, details, after, fixup_states=states)["skipped"] == {"recent_verdict": 1}
+	# A cancelled run after it closed never judged the item, so the bypass stays.
+	cancelled = [dict(after[0], conclusion="cancelled")]
+	assert _select(search, details, cancelled, fixup_states=states)["dispatch"] == delivered
+
+
+# --- issue #10796: items the pipeline watchdog routed without a block label ----
+
+def _watchdog(number: int, kind: str = "issue", since_hours_ago: float = 5) -> dict:
+	return {"number": number, "kind": kind, "since": _iso(since_hours_ago)}
+
+
+def test_watchdog_items_pass_the_label_gate_as_issue_or_pr() -> None:
+	details = {"7": {"labeled": [], "comments": []}, "8": {"labeled": [], "comments": []}}
+	result = _select([], details, watchdog_items=[_watchdog(7, "pr", 6)])
+	assert result["dispatch"] == [{"item": 7, "kind": "pr"}]
+	assert _select([], details, watchdog_items=[_watchdog(8)])["dispatch"] == [{"item": 8, "kind": "issue"}]
+	# A watchdog item is never a project, even in the failed-project set path's absence.
+	assert _select([], details, watchdog_items=[{"number": 8, "kind": "project", "since": _iso(5)}])["dispatch"] == []
+	# Malformed entries are dropped.
+	assert _select([], details, watchdog_items=[{"number": "x", "kind": "issue", "since": _iso(5)}, {"number": 8, "kind": "issue"}])["dispatch"] == []
+	# Without the file, a label-less item is still skipped as before.
+	assert _select([_item(8, [])], details)["skipped"] == {"no_block_label": 1}
+
+
+def test_watchdog_items_keep_every_other_gate() -> None:
+	details = {"7": {"labeled": [], "comments": []}}
+	running = [{"display_title": "Unblock judge #7", "status": "in_progress", "created_at": _iso(0.2)}]
+	assert _select([], details, running, watchdog_items=[_watchdog(7)])["skipped"] == {"judge_running": 1}
+	verdict = {"login": BOT, "created_at": _iso(1), "body": "<!-- ai:unblock:v1 item=7 stop=watchdog-stall fingerprint=0123456789ab verdict=retry_budget round=1 -->"}
+	assert _select([], {"7": {"labeled": [], "comments": [verdict]}}, watchdog_items=[_watchdog(7)])["skipped"] == {"recent_verdict": 1}
+	assert _select([], details, watchdog_items=[_watchdog(7, since_hours_ago=0.1)])["skipped"] == {"blocked_too_recently": 1}
+	assert _select([], {}, watchdog_items=[_watchdog(7)])["skipped"] == {"no_details": 1}
+
+
+def test_cli_watchdog_items_flag(tmp_path: Path) -> None:
+	(tmp_path / "search.json").write_text("[]", encoding="utf-8")
+	(tmp_path / "details.json").write_text(json.dumps({"7": {"labeled": [], "comments": []}}), encoding="utf-8")
+	(tmp_path / "runs.json").write_text("[]", encoding="utf-8")
+	(tmp_path / "watchdog.json").write_text(json.dumps([_watchdog(7, "pr")]), encoding="utf-8")
+	base = [sys.executable, str(SCRIPT), "select", "--search-file", str(tmp_path / "search.json"), "--details-file", str(tmp_path / "details.json"),
+		"--runs-file", str(tmp_path / "runs.json"), "--trusted-login", BOT, "--now", "2026-10-04T12:00:00Z"]
+	assert json.loads(subprocess.run(base, capture_output=True, text=True, check=False).stdout)["dispatch"] == []
+	routed = subprocess.run(base + ["--watchdog-items-file", str(tmp_path / "watchdog.json")], capture_output=True, text=True, check=False)
+	assert json.loads(routed.stdout)["dispatch"] == [{"item": 7, "kind": "pr"}]
 
 
 # --- issue #11007: a pending heal release wait is held, not re-dispatched ------
