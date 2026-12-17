@@ -1146,6 +1146,23 @@ def test_poller_wip_gate_fails_open_without_a_usable_helper() -> None:
 		assert result["calls"] == []
 
 
+def test_wip_cap_priority_label_is_exempt_by_default() -> None:
+	# #11390: ai:priority (the merge-train priority label, #10048) is in the
+	# default exempt list, so a pipeline-queue fix is never held by the cap.
+	full = _pulls(1, 2, 3)
+	exempt = _wip_helper(WIP_CHECK, pulls=full, env={"LABELS": '["ai:priority"]'})
+	assert "rc=1 reason=priority_exempt" in exempt.stdout
+	assert "PIPELINE_WIP_CAP outcome=skipped issue=123 in_flight=unknown cap=2 reason=priority_exempt" in exempt.stdout
+	assert _wip_calls(exempt) == []
+	# A set PIPELINE_WIP_CAP_EXEMPT_LABELS still replaces the whole default list.
+	override = _wip_helper(WIP_CHECK, pulls=full,
+		env={"LABELS": '["ai:priority"]', "PIPELINE_WIP_CAP_EXEMPT_LABELS": "ai:comprehensive-test-pending"})
+	assert "rc=0 reason=cap_reached" in override.stdout
+	# Whitespace or commas only still mean the default.
+	blank = _wip_helper(WIP_CHECK, pulls=full, env={"LABELS": '["ai:priority"]', "PIPELINE_WIP_CAP_EXEMPT_LABELS": " , "})
+	assert "rc=1 reason=priority_exempt" in blank.stdout
+
+
 def test_wip_cap_wiring() -> None:
 	poller = POLLER.read_text(encoding="utf-8")
 	gate = _extract_bash_function(poller, "_plan_auto_approval_gate()\n{")
@@ -1165,14 +1182,14 @@ def test_wip_cap_wiring() -> None:
 	note = ('pipeline_wip_cap_note_start "${issue_num}"\n  fi\n  if [ "${gate_decision}" = "approve" ]; then\n    return 0')
 	assert gate.count(note) == 1 and gate.count("\n    return 0\n") == 1
 	assert 'PIPELINE_WIP_CAP="${PIPELINE_WIP_CAP-}"' in poller
-	assert 'PIPELINE_WIP_CAP_EXEMPT_LABELS="${PIPELINE_WIP_CAP_EXEMPT_LABELS:-ai:comprehensive-test-pending}"' in poller
+	assert 'PIPELINE_WIP_CAP_EXEMPT_LABELS="${PIPELINE_WIP_CAP_EXEMPT_LABELS:-ai:comprehensive-test-pending,ai:priority}"' in poller
 	cap_env = "PIPELINE_WIP_CAP: ${{ vars.PIPELINE_WIP_CAP || '' }}"
-	labels_env = "PIPELINE_WIP_CAP_EXEMPT_LABELS: ${{ vars.PIPELINE_WIP_CAP_EXEMPT_LABELS || 'ai:comprehensive-test-pending' }}"
+	labels_env = "PIPELINE_WIP_CAP_EXEMPT_LABELS: ${{ vars.PIPELINE_WIP_CAP_EXEMPT_LABELS || 'ai:comprehensive-test-pending,ai:priority' }}"
 	poll_workflow = POLL_WF.read_text(encoding="utf-8")
 	assert poll_workflow.count(cap_env) == 5 and poll_workflow.count(labels_env) == 5
 	env = _step("Auto-approve clear plan")["env"]
 	assert env["PIPELINE_WIP_CAP"] == "${{ vars.PIPELINE_WIP_CAP || '' }}"
-	assert env["PIPELINE_WIP_CAP_EXEMPT_LABELS"] == "${{ vars.PIPELINE_WIP_CAP_EXEMPT_LABELS || 'ai:comprehensive-test-pending' }}"
+	assert env["PIPELINE_WIP_CAP_EXEMPT_LABELS"] == "${{ vars.PIPELINE_WIP_CAP_EXEMPT_LABELS || 'ai:comprehensive-test-pending,ai:priority' }}"
 	run = _step("Auto-approve clear plan")["run"]
 	# The resolution block (#11006) names the function earlier; pin the call itself.
 	assert (run.index("red_base_approval_hold_comment") < run.index('pipeline_wip_cap_hold_check "${PLAN_STEP_REPO}"')
