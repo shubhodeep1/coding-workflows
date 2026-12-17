@@ -414,6 +414,46 @@ def test_classify(text: str, exit_code: int | None, outcome: str, reason: str) -
 	assert verdict["outcome"] in ce.OUTCOMES
 
 
+# Issue #11138: the incident's API error, reported before any model call.
+ACCOUNT_CRASH_EVENT = {
+	"type": "result",
+	"subtype": "success",
+	"is_error": True,
+	"num_turns": 1,
+	"duration_ms": 355,
+	"modelUsage": {},
+	"total_cost_usd": 0,
+	"result": "API Error: 500",
+}
+
+
+def test_classify_flags_account_crash_without_model_usage() -> None:
+	verdict = ce.classify(_jsonl({"type": "system"}, ACCOUNT_CRASH_EVENT), 1)
+	# outcome and reason stay as they were; only the new flag is added.
+	assert (verdict["outcome"], verdict["reason"]) == ("crashed", "result_success")
+	assert verdict["account_crash"] is True
+	zero_usage = dict(ACCOUNT_CRASH_EVENT, usage={"input_tokens": 0, "output_tokens": 0, "server_tool_use": {"web_search_requests": 0}})
+	assert ce.classify(_jsonl(zero_usage), 1)["account_crash"] is True
+	no_turns = {key: value for key, value in ACCOUNT_CRASH_EVENT.items() if key not in ("num_turns", "modelUsage")}
+	assert ce.classify(_jsonl(no_turns), 1)["account_crash"] is True
+	# The model ran, or the crash is not an account error: never flagged.
+	not_account_crashes = [
+		(_jsonl(dict(ACCOUNT_CRASH_EVENT, num_turns=3)), 1),
+		(_jsonl(dict(ACCOUNT_CRASH_EVENT, usage={"input_tokens": 12, "output_tokens": 0})), 1),
+		(_jsonl(dict(ACCOUNT_CRASH_EVENT, modelUsage={"claude-opus-5-5": {"inputTokens": 3}})), 1),
+		(_jsonl(dict(ACCOUNT_CRASH_EVENT, is_error=False)), 1),
+		(_jsonl({"type": "system"}), 3),
+		("", 1),
+		(AUTH_FAILED, 1),
+		(LIMIT_TEXT, 1),
+		(RATE_REJECTED, 1),
+		(SUCCESS, 0),
+		(_jsonl(ACCOUNT_CRASH_EVENT), 124),
+	]
+	for text, exit_code in not_account_crashes:
+		assert ce.classify(text, exit_code)["account_crash"] is False, (text, exit_code)
+
+
 def test_classify_cli_missing_transcript_is_crashed(tmp_path: Path) -> None:
 	result = _run("classify", "--transcript", str(tmp_path / "absent.jsonl"), "--exit-code", "1")
 	assert result.returncode == 0
