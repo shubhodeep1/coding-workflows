@@ -155,7 +155,15 @@ jobs:
       # defer while core remaining is below the floor (0 turns it off); with
       # N > 1, scheduled idle ticks run the standalone sweeps every Nth tick.
       POLL_OPTIONAL_PAT_FLOOR: ${{ vars.POLL_OPTIONAL_PAT_FLOOR || '1500' }}
-      POLL_IDLE_SWEEP_EVERY_N_TICKS: ${{ vars.POLL_IDLE_SWEEP_EVERY_N_TICKS || '1' }}
+      # Issue #11106: default 2 (was 1), scheduled runs only; 1 turns it off.
+      POLL_IDLE_SWEEP_EVERY_N_TICKS: ${{ vars.POLL_IDLE_SWEEP_EVERY_N_TICKS || '2' }}
+      # Issue #11106: while a test-and-mark-stable.yml run is queued or
+      # running, optional work (and the tracking backstop sweeps) also defers
+      # below floor + reserve, keeping budget for the release gate (0 = off).
+      POLL_RELEASE_GATE_PAT_RESERVE: ${{ vars.POLL_RELEASE_GATE_PAT_RESERVE || '1000' }}
+      # Issue #11106: count the pages of paginated api calls (paginated_pages=
+      # on the GH_PAT_BUDGET end line); false turns page counting off.
+      GH_CALL_COUNTER_PAGES_ENABLED: ${{ vars.GH_CALL_COUNTER_PAGES_ENABLED || 'true' }}
       STALL_INFLIGHT_PR_NAMED_MEMO_SECS: ${{ vars.STALL_INFLIGHT_PR_NAMED_MEMO_SECS || '120' }}
     steps:
       - name: Create runtime workspace
@@ -359,6 +367,9 @@ jobs:
           AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           MERGE_TRAIN_ENABLED: ${{ vars.MERGE_TRAIN_ENABLED || 'true' }}
+          # Issue #11106: skip the lease tick when no PR waits and every lease
+          # record is released (_mt_lease_idle_probe; false runs it every tick).
+          MERGE_TRAIN_IDLE_SKIP_ENABLED: ${{ vars.MERGE_TRAIN_IDLE_SKIP_ENABLED || 'true' }}
           # Pre-merge .claude live-copy hold (issue #10612; scripts/pr_checks_lib.sh).
           CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED: ${{ vars.CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED || 'true' }}
           MERGE_LEASE_ENABLED: ${{ vars.MERGE_LEASE_ENABLED || 'true' }}
@@ -1155,7 +1166,7 @@ jobs:
           # Activation verification at project completion (port P4,
           # replace-claude-sessions plan Phase 8c). Optional: a missing file
           # only skips the verification, never the poll.
-          for activation_asset in scripts/activation_verify.sh scripts/operator_step_issue.py prompts/mode-activation-verify.txt prompts/_templates/mode-activation-verify.txt; do
+          for activation_asset in scripts/activation_verify.sh scripts/operator_step_issue.py scripts/activation_cross_repo.py scripts/activation_external_gates.json prompts/mode-activation-verify.txt prompts/_templates/mode-activation-verify.txt; do
             asset_src=".codex-workflow-src/${activation_asset}"
             if [ ! -f "${asset_src}" ] && [ -f ".codex-workflow-src-main/${activation_asset}" ]; then
               asset_src=".codex-workflow-src-main/${activation_asset}"
@@ -1865,6 +1876,7 @@ jobs:
           CLAUDE_FIXER_ENABLED: ${{ vars.CLAUDE_FIXER_ENABLED || 'true' }}
           ACTIVATION_VERIFY_ENABLED: ${{ vars.ACTIVATION_VERIFY_ENABLED || 'true' }}
           ACTIVATION_GAP_DEDUP_ENABLED: ${{ vars.ACTIVATION_GAP_DEDUP_ENABLED || 'true' }}
+          ACTIVATION_CROSS_REPO_ENABLED: ${{ vars.ACTIVATION_CROSS_REPO_ENABLED || 'true' }}
           ACTIVATION_VERIFY_MODEL: ${{ vars.ACTIVATION_VERIFY_MODEL || vars.WORKFLOW_EDITOR_MODEL || 'openai/gpt-6-sol' }}
           ACTIVATION_VERIFY_REASONING: ${{ vars.THINKING_LEVEL_ACTIVATION_VERIFY || 'high' }}
           UNBLOCK_JUDGE_ENABLED: ${{ vars.UNBLOCK_JUDGE_ENABLED || 'true' }}
@@ -2060,6 +2072,10 @@ jobs:
           # automatic resolution attempts (0 disables the alert).
           STANDALONE_CONFLICT_STUCK_ALERT_ATTEMPTS: ${{ vars.STANDALONE_CONFLICT_STUCK_ALERT_ATTEMPTS || '3' }}
           JUDGE_FILES_TOUCHED_COMPANIONS_ENABLED: ${{ vars.JUDGE_FILES_TOUCHED_COMPANIONS_ENABLED || 'true' }}
+          # Plan drift watch + plan security gate (issue #10944); same defaults in the script.
+          PLAN_DRIFT_WATCH_ENABLED: ${{ vars.PLAN_DRIFT_WATCH_ENABLED || 'true' }}
+          PLAN_SECURITY_GATE_ENABLED: ${{ vars.PLAN_SECURITY_GATE_ENABLED || 'true' }}
+          PLAN_DRIFT_MAX_REPLAN_ATTEMPTS: ${{ vars.PLAN_DRIFT_MAX_REPLAN_ATTEMPTS || '2' }}
           # Issue-less review retry pass (issue #9487): re-dispatches per cycle at
           # most this many failed reviews of PRs with no linked issue (0 logs only).
           ISSUELESS_REVIEW_RETRY_MAX_PER_CYCLE: ${{ vars.ISSUELESS_REVIEW_RETRY_MAX_PER_CYCLE || '5' }}
@@ -2120,6 +2136,9 @@ jobs:
           MAX_VALIDATION_FIX_BATCH_CYCLES: ${{ vars.MAX_VALIDATION_FIX_BATCH_CYCLES || '30' }}
           BRANCH_REBUILD_ENABLED: ${{ vars.BRANCH_REBUILD_ENABLED || 'false' }}
           INTEGRATION_CONFLICT_PARK_ENABLED: ${{ vars.INTEGRATION_CONFLICT_PARK_ENABLED || 'true' }}
+          # Issue #10912: /judge_resume --reset-recovery / --force also reset the
+          # integration resolver's lifetime dispatch cap; false turns that off.
+          JUDGE_RESUME_INTEGRATION_CAP_RESET_ENABLED: ${{ vars.JUDGE_RESUME_INTEGRATION_CAP_RESET_ENABLED || 'true' }}
           # Stuck-states P12: resolve db/contracts entrypoint-list append
           # conflicts in the integration sync without the LLM resolver.
           ORCH_SYNC_CONTRACT_LIST_UNION_ENABLED: ${{ vars.ORCH_SYNC_CONTRACT_LIST_UNION_ENABLED || 'true' }}
@@ -2233,6 +2252,7 @@ jobs:
           CLAUDE_FIXER_ENABLED: ${{ vars.CLAUDE_FIXER_ENABLED || 'true' }}
           ACTIVATION_VERIFY_ENABLED: ${{ vars.ACTIVATION_VERIFY_ENABLED || 'true' }}
           ACTIVATION_GAP_DEDUP_ENABLED: ${{ vars.ACTIVATION_GAP_DEDUP_ENABLED || 'true' }}
+          ACTIVATION_CROSS_REPO_ENABLED: ${{ vars.ACTIVATION_CROSS_REPO_ENABLED || 'true' }}
           ACTIVATION_VERIFY_MODEL: ${{ vars.ACTIVATION_VERIFY_MODEL || vars.WORKFLOW_EDITOR_MODEL || 'openai/gpt-6-sol' }}
           ACTIVATION_VERIFY_REASONING: ${{ vars.THINKING_LEVEL_ACTIVATION_VERIFY || 'high' }}
           UNBLOCK_JUDGE_ENABLED: ${{ vars.UNBLOCK_JUDGE_ENABLED || 'true' }}
@@ -2411,6 +2431,10 @@ jobs:
           STALL_FINGERPRINT_REPEAT_MAX: ${{ vars.STALL_FINGERPRINT_REPEAT_MAX || '2' }}
           STANDALONE_CONFLICT_STUCK_ALERT_ATTEMPTS: ${{ vars.STANDALONE_CONFLICT_STUCK_ALERT_ATTEMPTS || '3' }}
           JUDGE_FILES_TOUCHED_COMPANIONS_ENABLED: ${{ vars.JUDGE_FILES_TOUCHED_COMPANIONS_ENABLED || 'true' }}
+          # Plan drift watch + plan security gate (issue #10944); same defaults in the script.
+          PLAN_DRIFT_WATCH_ENABLED: ${{ vars.PLAN_DRIFT_WATCH_ENABLED || 'true' }}
+          PLAN_SECURITY_GATE_ENABLED: ${{ vars.PLAN_SECURITY_GATE_ENABLED || 'true' }}
+          PLAN_DRIFT_MAX_REPLAN_ATTEMPTS: ${{ vars.PLAN_DRIFT_MAX_REPLAN_ATTEMPTS || '2' }}
           ISSUELESS_REVIEW_RETRY_MAX_PER_CYCLE: ${{ vars.ISSUELESS_REVIEW_RETRY_MAX_PER_CYCLE || '5' }}
           ISSUELESS_REVIEW_RETRY_MAX_AGE_DAYS: ${{ vars.ISSUELESS_REVIEW_RETRY_MAX_AGE_DAYS || '7' }}
           # Issue #11104/#11221: poller half of the clean same-head security-pass switch (gate half in review_autofix.yml).
@@ -2447,6 +2471,9 @@ jobs:
           MAX_VALIDATION_FIX_BATCH_CYCLES: ${{ vars.MAX_VALIDATION_FIX_BATCH_CYCLES || '30' }}
           BRANCH_REBUILD_ENABLED: ${{ vars.BRANCH_REBUILD_ENABLED || 'false' }}
           INTEGRATION_CONFLICT_PARK_ENABLED: ${{ vars.INTEGRATION_CONFLICT_PARK_ENABLED || 'true' }}
+          # Issue #10912: /judge_resume --reset-recovery / --force also reset the
+          # integration resolver's lifetime dispatch cap; false turns that off.
+          JUDGE_RESUME_INTEGRATION_CAP_RESET_ENABLED: ${{ vars.JUDGE_RESUME_INTEGRATION_CAP_RESET_ENABLED || 'true' }}
           # Stuck-states P12: resolve db/contracts entrypoint-list append
           # conflicts in the integration sync without the LLM resolver.
           ORCH_SYNC_CONTRACT_LIST_UNION_ENABLED: ${{ vars.ORCH_SYNC_CONTRACT_LIST_UNION_ENABLED || 'true' }}
@@ -2646,6 +2673,10 @@ jobs:
           ISSUE_DEDUP_GATE_PENDING_SEARCH_FILE: ${{ runner.temp }}/issue_dedup_gate_pending_search.json
           STANDALONE_CONFLICT_STUCK_ALERT_ATTEMPTS: ${{ vars.STANDALONE_CONFLICT_STUCK_ALERT_ATTEMPTS || '3' }}
           JUDGE_FILES_TOUCHED_COMPANIONS_ENABLED: ${{ vars.JUDGE_FILES_TOUCHED_COMPANIONS_ENABLED || 'true' }}
+          # Plan drift watch + plan security gate (issue #10944); same defaults in the script.
+          PLAN_DRIFT_WATCH_ENABLED: ${{ vars.PLAN_DRIFT_WATCH_ENABLED || 'true' }}
+          PLAN_SECURITY_GATE_ENABLED: ${{ vars.PLAN_SECURITY_GATE_ENABLED || 'true' }}
+          PLAN_DRIFT_MAX_REPLAN_ATTEMPTS: ${{ vars.PLAN_DRIFT_MAX_REPLAN_ATTEMPTS || '2' }}
           ISSUELESS_REVIEW_RETRY_MAX_PER_CYCLE: ${{ vars.ISSUELESS_REVIEW_RETRY_MAX_PER_CYCLE || '5' }}
           ISSUELESS_REVIEW_RETRY_MAX_AGE_DAYS: ${{ vars.ISSUELESS_REVIEW_RETRY_MAX_AGE_DAYS || '7' }}
           # Issue #11104/#11221: poller half of the clean same-head security-pass switch (gate half in review_autofix.yml).
@@ -2761,6 +2792,32 @@ jobs:
           src=".codex-workflow-src/scripts/promote_main_cycle.sh"
           if [ ! -f "${src}" ] || ! grep -q 'PROMOTE_CYCLE_RETRY_CHECK_ONLY' "${src}"; then
             echo "::warning::Promote cycle retry support is not yet staged; the retry check is skipped."
+            exit 0
+          fi
+          install -m 0755 "${src}" scripts/promote_main_cycle.sh
+          bash scripts/promote_main_cycle.sh
+
+      # Issue #11043: the daily cycle starts its smoke gate and ends
+      # (outcome=gate_started); this check dispatches one short
+      # `[cycle-finish] [gate:<id>]` run of promote-main-to-stable.yml once
+      # the gate completes, or once it has run PROMOTE_CYCLE_GATE_MAX_HOURS
+      # (log prefix PROMOTE_CYCLE_FINISH). Two runs listings per tick, plus one
+      # artifacts read and one dispatch once per gate. Always exits 0.
+      - name: Finish a promote cycle whose smoke gate completed
+        if: ${{ !cancelled() && github.repository == 'shubhodeep1/coding-workflows' }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+          PROMOTE_CYCLE_FINISH_CHECK_ONLY: "true"
+          PROMOTE_CYCLE_ENABLED: ${{ vars.PROMOTE_CYCLE_ENABLED || 'true' }}
+          PROMOTE_CYCLE_GATE_MAX_HOURS: ${{ vars.PROMOTE_CYCLE_GATE_MAX_HOURS || '24' }}
+          ZOMBIE_RUN_MAX_QUEUED_HOURS: ${{ vars.ZOMBIE_RUN_MAX_QUEUED_HOURS || '24' }}
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          set -euo pipefail
+          src=".codex-workflow-src/scripts/promote_main_cycle.sh"
+          if [ ! -f "${src}" ] || ! grep -q 'PROMOTE_CYCLE_FINISH_CHECK_ONLY' "${src}"; then
+            echo "::warning::Promote cycle finish support is not yet staged; the finish check is skipped."
             exit 0
           fi
           install -m 0755 "${src}" scripts/promote_main_cycle.sh
