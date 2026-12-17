@@ -631,7 +631,7 @@ def test_ci_profile_placeholder_and_parity_check_only_under_the_ci_profile() -> 
 	self_check = TEXT[TEXT.index("self_check()\n{"):TEXT.index("jit_repo()")]
 	assert 'if [ "${RUNNER_PROFILE}" = "ci" ]; then\n\t\tci_parity_check\n\tfi' in self_check
 	parity = TEXT[TEXT.index("ci_parity_check()\n{"):TEXT.index("self_check()\n{")]
-	for reason in ("ci_parity_python", "ci_parity_docker", "ci_parity_node", "ci_parity_locale", "ci_parity_nofile", "ci_parity_memory"):
+	for reason in ("ci_parity_python", "ci_parity_docker", "ci_parity_node", "ci_parity_node_toolcache", "ci_parity_locale", "ci_parity_nofile", "ci_parity_memory", "ci_parity_memory_available"):
 		assert f"fail_boot {reason}" in parity, reason
 	assert 'CI_PARITY_PYTHON_SERIES="3.14"' in TEXT
 	# Runtime checks change no bake content, so the snapshot fingerprint is unchanged.
@@ -650,3 +650,59 @@ def test_ci_parity_check_fails_the_boot_on_a_mismatch() -> None:
 	])
 	result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60)
 	assert result.returncode == 3 and "FAIL ci_parity_python" in result.stdout
+
+
+def test_baked_node_series_is_what_ci_yml_asks_setup_node_for() -> None:
+	"""Issue #11421: the routed ci.yml jobs find their Node in the tool cache, and the fingerprint covers it."""
+	workflow = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+	requested = set(re.findall(r'^\s+node-version:\s*"?([0-9]+)"?\s*$', workflow, re.M))
+	baked = set(re.search(r"^BAKE_NODE_SERIES=\(([^)]*)\)$", TEXT, re.M).group(1).split())
+	assert requested and requested == baked, (requested, baked)
+	prewarm = TEXT[TEXT.index("prewarm()\n{"):TEXT.index("bake()\n{")]
+	assert 'prewarm_node "${series}"' in prewarm
+	node = TEXT[TEXT.index("prewarm_node()\n{"):TEXT.index("check_toolcache_python()\n{")]
+	assert '"${TOOL_CACHE_DIR}/node/${version}/x64"' in node and 'touch "${dest}.complete"' in node
+	fingerprint = TEXT[TEXT.index("bake_fingerprint()"):TEXT.index("is_baked()")]
+	assert "BAKE_NODE_SERIES" in fingerprint and "BAKE_DOCKER_IMAGES" in fingerprint
+	assert 'CI_PARITY_NODE_SERIES="22"' in TEXT
+
+
+def _parity_run(tmp_path, *, node_version: str | None, min_avail_mb: int) -> "subprocess.CompletedProcess[str]":
+	import subprocess
+
+	cache = tmp_path / "toolcache"
+	if node_version is not None:
+		bin_dir = cache / "node" / node_version / "x64" / "bin"
+		bin_dir.mkdir(parents=True)
+		node = bin_dir / "node"
+		node.write_text(f"#!/bin/sh\necho v{node_version}\n", encoding="utf-8")
+		node.chmod(0o755)
+		(cache / "node" / node_version / "x64.complete").write_text("", encoding="utf-8")
+	parity = TEXT[TEXT.index("ci_parity_check()\n{"):TEXT.index("self_check()\n{")]
+	script = "\n".join([
+		'CI_PARITY_PYTHON_SERIES="3.14"', 'CI_PARITY_NODE_SERIES="22"', "CI_PARITY_MIN_NOFILE=1", "CI_PARITY_MIN_MEM_MB=1",
+		f"CI_PARITY_MIN_AVAIL_MB={min_avail_mb}", f'TOOL_CACHE_DIR="{cache}"', 'RUNNER_USER="nobody"',
+		'fail_boot() { echo "FAIL $1"; exit 3; }', 'console() { echo "$*"; }',
+		"python3() { echo 3.14; }", "docker() { return 0; }", "node() { return 0; }", "locale() { echo C.utf8; }",
+		"runuser() { echo 1048576; }",
+		parity, "ci_parity_check",
+	])
+	return subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60)
+
+
+def test_ci_parity_check_requires_the_tool_cache_node_and_available_memory(tmp_path) -> None:
+	result = _parity_run(tmp_path / "missing", node_version=None, min_avail_mb=1)
+	assert result.returncode == 3 and "FAIL ci_parity_node_toolcache" in result.stdout, result.stdout + result.stderr
+	result = _parity_run(tmp_path / "wrong", node_version="20.1.0", min_avail_mb=1)
+	assert "FAIL ci_parity_node_toolcache" in result.stdout
+	import os
+
+	probe = tmp_path / "probe.sh"
+	probe.write_text("#!/bin/sh\n", encoding="utf-8")
+	probe.chmod(0o755)
+	if not os.access(probe, os.X_OK):
+		pytest.skip("tmp_path is mounted noexec: the fake tool-cache node cannot run")
+	result = _parity_run(tmp_path / "low", node_version="22.9.0", min_avail_mb=10**9)
+	assert result.returncode == 3 and "FAIL ci_parity_memory_available" in result.stdout, result.stdout + result.stderr
+	result = _parity_run(tmp_path / "ok", node_version="22.9.0", min_avail_mb=1)
+	assert result.returncode == 0 and "outcome=ci_parity_passed python=3.14 node=v22.9.0" in result.stdout, result.stdout + result.stderr

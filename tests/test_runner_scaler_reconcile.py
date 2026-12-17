@@ -718,6 +718,7 @@ def test_queued_without_supply_stops_job_lookups_when_rate_limited() -> None:
 
 CI_REPO = "shubhodeep1/coding-workflows"
 CI_RUN = 900
+CI_SHA = "a" * 40
 
 
 def _ci_event(action: str, job_id: int, run_id: int = CI_RUN, *, label_run: int | None = None, runner_name: str = "", created: float | None = None) -> dict:
@@ -744,9 +745,11 @@ def _ci_harness(run_overrides: dict | None = None, pull_overrides: dict | None =
 	h.github.run_docs[CI_RUN] = {
 		"id": CI_RUN, "path": ".github/workflows/ci.yml", "event": "workflow_dispatch", "run_attempt": 1,
 		"head_repository": {"full_name": CI_REPO}, "display_title": "CI [pr:42]", "head_branch": "ai/issue-7",
+		# What the deferred re-run reads after a reroute (the run's cancel completed).
+		"head_sha": CI_SHA, "status": "completed", "conclusion": "cancelled",
 		**(run_overrides or {}),
 	}
-	h.github.pulls[42] = {"state": "open", "head": {"ref": "ai/issue-7", "repo": {"full_name": CI_REPO}}, **(pull_overrides or {})}
+	h.github.pulls[42] = {"state": "open", "head": {"ref": "ai/issue-7", "sha": CI_SHA, "repo": {"full_name": CI_REPO}}, **(pull_overrides or {})}
 	return h
 
 
@@ -933,11 +936,16 @@ def test_ci_full_scan_reads_only_ci_yml_runs() -> None:
 	from runner_scaler_fakes import T0, iso
 
 	h = _ci_harness()
-	h.github.runs[(CI_REPO, "queued")] = [{"id": CI_RUN, "path": ".github/workflows/ci.yml", "run_attempt": 1}, {"id": 5, "path": ".github/workflows/other.yml", "run_attempt": 1}]
+	h.github.runs[(CI_REPO, "queued")] = [
+		{"id": CI_RUN, "path": ".github/workflows/ci.yml", "run_attempt": 1, "event": "workflow_dispatch"},
+		{"id": 5, "path": ".github/workflows/other.yml", "run_attempt": 1, "event": "workflow_dispatch"},
+		{"id": 6, "path": ".github/workflows/ci.yml", "run_attempt": 1, "event": "push"},
+	]
 	h.github.jobs[CI_RUN] = [{"id": 1, "status": "queued", "labels": ["do-runner-ci-900"], "created_at": iso(T0)}, {"id": 2, "status": "queued", "labels": ["do-runner-ci-901"], "created_at": iso(T0)}]
 	h.scaler.reconcile()
 	assert ("runs", CI_REPO, "queued", "ci.yml") in h.github.calls
 	assert ("jobs", CI_REPO, 5) not in h.github.calls
+	assert ("jobs", CI_REPO, 6) not in h.github.calls  # a push run never carries the label
 	assert h.do.names() == ["do-runner-ci-900-00000001"]
 
 
@@ -953,3 +961,86 @@ def test_ci_repo_accepts_only_coding_workflows() -> None:
 	assert (config.ci_max_droplets, config.ci_cap, config.ci_droplet_size, config.ci_queue_fallback_minutes) == (90, 50, "s-8vcpu-16gb", 8)
 	# The consumer exclusion is unchanged: coding-workflows is never a do-runner consumer.
 	assert from_env({"RUNNER_SCALER_REPOS": CI_REPO}).repos == ()
+
+
+def _ci_rerouted_harness(**config: object) -> Harness:
+	h = _ci_harness(ci_max_droplets=0, **config)
+	_ci_queue(h, 1)
+	h.scaler.reconcile()
+	assert h.outcomes("ci_rerouted")
+	return h
+
+
+@pytest.mark.parametrize(
+	("run_overrides", "pull_overrides", "reason"),
+	[
+		({}, {"head": {"ref": "ai/issue-7", "sha": "b" * 40, "repo": {"full_name": CI_REPO}}}, "superseded_head"),
+		({}, {"state": "closed"}, "pr_not_open"),
+		({"run_attempt": 2, "status": "in_progress", "conclusion": None}, {}, "already_rerun"),
+		({"conclusion": "failure"}, {}, "not_cancelled"),
+	],
+)
+def test_ci_deferred_rerun_rechecks_the_run_and_its_pr(run_overrides: dict, pull_overrides: dict, reason: str) -> None:
+	"""A rerouted run's attempt 2 would cancel the current head's final CI (cancel-in-progress group)."""
+	h = _ci_rerouted_harness()
+	h.github.run_docs[CI_RUN].update(run_overrides)
+	h.github.pulls[42].update(pull_overrides)
+	h.clock.advance(PENDING_RERUN_RETRY_SECONDS)
+	h.scaler.reconcile()
+	assert not _calls(h, "rerun_failed_jobs")
+	assert {"repo": CI_REPO, "run": CI_RUN, "reason": reason} in h.outcomes("ci_reroute_skipped")
+	h.clock.advance(PENDING_RERUN_RETRY_SECONDS * 7)
+	h.scaler.reconcile()
+	assert not h.outcomes("ci_reroute_given_up") and not h.alerter.keys()
+
+
+def test_ci_failed_cancel_is_retried_before_the_rerun() -> None:
+	h = _ci_harness(ci_max_droplets=0, run_overrides={"status": "in_progress", "conclusion": None})
+	h.github.fail["cancel_run"] = ApiError(500, "boom")
+	_ci_queue(h, 1)
+	h.scaler.reconcile()
+	assert len(_calls(h, "cancel_run")) == 1
+	del h.github.fail["cancel_run"]
+	h.scaler.reconcile()  # the cancel is retried on the next pass, not after a retry interval
+	assert len(_calls(h, "cancel_run")) == 2 and not _calls(h, "rerun_failed_jobs")
+	h.github.run_docs[CI_RUN].update({"status": "completed", "conclusion": "cancelled"})
+	h.clock.advance(PENDING_RERUN_RETRY_SECONDS)
+	h.scaler.reconcile()
+	assert len(_calls(h, "cancel_run")) == 2
+	assert _calls(h, "rerun_failed_jobs") == [("rerun_failed_jobs", CI_REPO, CI_RUN)]
+
+
+def test_ci_admission_reserves_room_for_an_admitted_runs_later_waves() -> None:
+	"""Two runs need 2 x CI_RUN_RESERVED_JOBS: with a CI cap of 60 the second run is rerouted at admission."""
+	from runner_scaler_fakes import T0
+
+	h = _ci_harness()
+	h.github.run_docs[901] = {**h.github.run_docs[CI_RUN], "id": 901, "display_title": "CI [pr:43]", "head_branch": "ai/issue-8"}
+	h.github.pulls[43] = {"state": "open", "head": {"ref": "ai/issue-8", "sha": CI_SHA, "repo": {"full_name": CI_REPO}}}
+	_ci_queue(h, 1)
+	h.scaler.reconcile()
+	assert h.outcomes("ci_admitted") == [{"run": CI_RUN, "pr": 42, "queued_jobs": 1}]
+	assert h.scaler.handle_event("workflow_job", _ci_event("queued", 2, run_id=901, created=T0)) == "queued"
+	h.scaler.reconcile()
+	assert h.outcomes("ci_rerouted") == [{"run": 901, "reason": "ci_cap", "queued_jobs": 1}]
+
+
+def test_ci_online_idle_runner_counts_as_supply() -> None:
+	h = _ci_harness()
+	_ci_queue(h, 1)
+	h.scaler.reconcile()
+	name = "do-runner-ci-900-00000001"
+	h.github.register(CI_REPO, name)  # online, not busy: the job's in_progress event is still in flight
+	h.clock.advance(9 * 60)
+	h.scaler.reconcile()
+	assert h.do.names() == [name]
+	assert not h.outcomes("ci_rerouted")
+
+
+def test_ci_ambiguous_create_still_counts_for_the_run_summary() -> None:
+	h = _ci_harness()
+	h.do.fail["create"] = ApiError(0, "connection reset")  # DigitalOcean may have accepted it
+	_ci_queue(h, 1)
+	h.scaler.reconcile()
+	assert h.scaler.ci_runs[CI_RUN]["droplets"] == 1
+	assert "do-runner-ci-900-00000001" in h.scaler.created

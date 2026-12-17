@@ -1235,6 +1235,9 @@ def process(prs: list, repo: str, enabled: bool, dry_run: bool, head_filter: str
 		_CI_BACKSTOP_LISTINGS["completed"] = completed
 		_CI_BACKSTOP_LISTINGS["active"] = active
 		current_heads = {} if dry_run else current_pr_heads(repo)
+		if not dry_run:
+			# The backstop's completed arm re-runs only a current head (issue #11421).
+			_CI_BACKSTOP_LISTINGS["heads"] = current_heads
 	except (ValueError, OSError, subprocess.TimeoutExpired) as exc:
 		reason = str(exc) if isinstance(exc, ValueError) else "api_unavailable"
 		for pr in eligible:
@@ -3820,7 +3823,12 @@ def review_dead_pr_cli(argv: list[str]) -> int:
 # (cancelled) jobs are re-run. The re-run is attempt 2, which ci.yml always
 # sends to GitHub-hosted runners. A cancelled attempt-1 run whose re-run never
 # went out (a scaler restart, a re-run refused before the run completed) gets
-# that re-run here, read from the completed listing. At most
+# that re-run here, read from the completed listing, but only while the run's
+# head is still the head of its open PR: final CI's concurrency group
+# (ci-final-pr-<n>, cancel-in-progress) also cancels a superseded head's
+# queued jobs, and an attempt 2 of that head would cancel the current head's
+# final CI. Without a fresh open-PR head map the completed arm sends nothing.
+# At most
 # CI_SELF_HOSTED_BACKSTOP_MAX_RUNS runs get a jobs read per tick. Only the
 # source repository runs it, and a dry run only logs.
 # Log: CI_SELF_HOSTED_BACKSTOP run=<id> outcome=rerouted|rerun_sent|skipped|failed reason=<token>
@@ -3922,7 +3930,7 @@ def _ci_backstop_final_run(run: object) -> bool:
 
 
 def ci_self_hosted_backstop(repo: str, active: list, completed: list, now_epoch: int, dry_run: bool,
-		threshold_minutes: int, sleep=time.sleep) -> None:
+		threshold_minutes: int, sleep=time.sleep, heads: dict | None = None) -> None:
 	if repo != SOURCE_REPO:
 		return
 	threshold = threshold_minutes * 60
@@ -3975,6 +3983,15 @@ def ci_self_hosted_backstop(repo: str, active: list, completed: list, now_epoch:
 		created = _iso_epoch(run.get("created_at"))
 		if created is None or created < now_epoch - CI_SELF_HOSTED_BACKSTOP_RECENT_SECONDS:
 			continue
+		if heads is None:
+			_ci_backstop_log(run["id"], "skipped", "heads_unavailable")
+			continue
+		title = CI_SELF_HOSTED_FINAL_TITLE.fullmatch(run["display_title"])
+		if title is None or heads.get(int(title.group(1))) != run.get("head_sha"):
+			# A superseded head or a closed PR: its re-run would cancel the
+			# current head's final CI.
+			_ci_backstop_log(run["id"], "skipped", "superseded_head")
+			continue
 		if reads >= CI_SELF_HOSTED_BACKSTOP_MAX_RUNS:
 			_ci_backstop_log(run["id"], "skipped", "tick_cap")
 			continue
@@ -4004,19 +4021,38 @@ def ci_self_hosted_backstop(repo: str, active: list, completed: list, now_epoch:
 
 
 def ci_self_hosted_backstop_main(repo: str, dry_run: bool) -> None:
-	"""Run the backstop with process()'s listings, or with two own active listings."""
+	"""Run the backstop with process()'s listings, or with its own listings.
+
+	§14: process() already listed the runs and the open-PR heads on a tick
+	with an eligible PR; they are reused. Otherwise this lists the active
+	statuses and the completed runs (4 GETs), plus the open-PR heads (1
+	paginated GET) only when a recent cancelled final CI could need its
+	re-run.
+	"""
 	if repo != SOURCE_REPO:
 		return
 	minutes = ci_self_hosted_backstop_minutes(os.environ.get("CI_SELF_HOSTED_BACKSTOP_MINUTES"))
 	try:
+		now_epoch = int(time.time())
+		heads = _CI_BACKSTOP_LISTINGS.get("heads")
 		if "active" in _CI_BACKSTOP_LISTINGS:
 			active = _CI_BACKSTOP_LISTINGS["active"]
 			completed = _CI_BACKSTOP_LISTINGS.get("completed") or []
 		else:
-			# process() listed nothing (no eligible PR): at most 2 GETs.
-			active = [run for status in ("queued", "in_progress") for run in list_runs(repo, status)]
-			completed = []
-		ci_self_hosted_backstop(repo, active, completed, int(time.time()), dry_run, minutes)
+			# process() listed nothing (no eligible PR, or its listing failed).
+			active = [run for status in ACTIVE_STATUSES for run in list_runs(repo, status)]
+			completed = list_runs(repo, "completed")
+			heads = None
+			if not dry_run and any(
+				_ci_backstop_final_run(run) and run.get("conclusion") == "cancelled"
+				and (_iso_epoch(run.get("created_at")) or 0) >= now_epoch - CI_SELF_HOSTED_BACKSTOP_RECENT_SECONDS
+				for run in completed
+			):
+				try:
+					heads = current_pr_heads(repo)
+				except (ValueError, OSError, subprocess.TimeoutExpired):
+					heads = None
+		ci_self_hosted_backstop(repo, active, completed, now_epoch, dry_run, minutes, heads=heads)
 	except (ValueError, OSError, subprocess.TimeoutExpired):
 		_ci_backstop_log("-", "failed", "listing_unavailable")
 

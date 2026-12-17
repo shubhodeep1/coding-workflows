@@ -2295,6 +2295,8 @@ def test_job_failing_tests_keeps_its_results():
 # --- Self-hosted final CI (issue #11421) ---------------------------------------
 
 BACKSTOP_NOW = int(datetime(2026, 12, 17, 12, 0, tzinfo=timezone.utc).timestamp())
+BACKSTOP_SHA = "c" * 40
+BACKSTOP_HEADS = {7: BACKSTOP_SHA}
 
 
 def _iso_at(epoch):
@@ -2303,7 +2305,8 @@ def _iso_at(epoch):
 
 def _final_run(run_id=500, *, status="queued", age_minutes=30, attempt=1, conclusion=None, title="CI [pr:7]"):
 	return {"id": run_id, "event": "workflow_dispatch", "path": ".github/workflows/ci.yml", "run_attempt": attempt,
-		"display_title": title, "status": status, "conclusion": conclusion, "created_at": _iso_at(BACKSTOP_NOW - age_minutes * 60)}
+		"display_title": title, "status": status, "conclusion": conclusion, "created_at": _iso_at(BACKSTOP_NOW - age_minutes * 60),
+		"head_sha": BACKSTOP_SHA}
 
 
 def _droplet_job(run_id=500, *, status="queued", age_minutes=30, conclusion=None, steps=None, job_id=1):
@@ -2311,7 +2314,8 @@ def _droplet_job(run_id=500, *, status="queued", age_minutes=30, conclusion=None
 		"labels": [f"do-runner-ci-{run_id}"], "created_at": _iso_at(BACKSTOP_NOW - age_minutes * 60), "steps": steps or []}
 
 
-def _backstop(active=(), completed=(), jobs=None, dry_run=False, minutes=20, repo=None, cancel_ok=True, state="completed", rerun_ok=True):
+def _backstop(active=(), completed=(), jobs=None, dry_run=False, minutes=20, repo=None, cancel_ok=True, state="completed", rerun_ok=True,
+		heads=BACKSTOP_HEADS):
 	output = io.StringIO()
 	jobs = jobs if jobs is not None else {}
 	HELPER._RERUN_SENT_RUN_IDS.clear()
@@ -2319,7 +2323,7 @@ def _backstop(active=(), completed=(), jobs=None, dry_run=False, minutes=20, rep
 		mock.patch.object(HELPER, "cancel_ci_run", return_value=cancel_ok) as cancel, \
 		mock.patch.object(HELPER, "_ci_run_state", return_value={"status": state}), \
 		mock.patch.object(HELPER, "rerun_failed_jobs", return_value=rerun_ok) as post, contextlib.redirect_stdout(output):
-		HELPER.ci_self_hosted_backstop(repo or HELPER.SOURCE_REPO, list(active), list(completed), BACKSTOP_NOW, dry_run, minutes, sleep=lambda _s: None)
+		HELPER.ci_self_hosted_backstop(repo or HELPER.SOURCE_REPO, list(active), list(completed), BACKSTOP_NOW, dry_run, minutes, sleep=lambda _s: None, heads=heads)
 	return output.getvalue().splitlines(), reads, cancel, post
 
 
@@ -2375,9 +2379,43 @@ def test_backstop_sends_the_missing_rerun_for_a_cancelled_unserved_run_once():
 	with mock.patch.object(HELPER, "_ci_latest_jobs_any_status", return_value=[unserved]) as reads2, \
 		mock.patch.object(HELPER, "rerun_failed_jobs") as post2, contextlib.redirect_stdout(output):
 		HELPER._RERUN_SENT_RUN_IDS.add(500)
-		HELPER.ci_self_hosted_backstop(HELPER.SOURCE_REPO, [], [run], BACKSTOP_NOW, False, 20, sleep=lambda _s: None)
+		HELPER.ci_self_hosted_backstop(HELPER.SOURCE_REPO, [], [run], BACKSTOP_NOW, False, 20, sleep=lambda _s: None, heads=BACKSTOP_HEADS)
 	HELPER._RERUN_SENT_RUN_IDS.clear()
 	assert reads2.call_count == 0 and not post2.called
+
+
+@pytest.mark.parametrize(
+	("heads", "reason"),
+	[({7: "d" * 40}, "superseded_head"), ({}, "superseded_head"), (None, "heads_unavailable")],
+)
+def test_backstop_never_reruns_a_superseded_closed_or_unknown_head(heads, reason):
+	"""ci-final-pr-<n> cancels a superseded head's queued jobs too; its attempt 2 would cancel the current head's final CI."""
+	run = _final_run(status="completed", conclusion="cancelled", age_minutes=40)
+	unserved = _droplet_job(status="completed", conclusion="cancelled")
+	lines, reads, cancel, post = _backstop(completed=[run], jobs={500: [unserved]}, heads=heads)
+	assert lines == [f"CI_SELF_HOSTED_BACKSTOP run=500 outcome=skipped reason={reason}"]
+	assert reads.call_count == 0 and not post.called
+
+
+def test_backstop_main_lists_completed_runs_and_heads_without_process_listings():
+	run = _final_run(status="completed", conclusion="cancelled", age_minutes=40)
+	listings = {"queued": [], "in_progress": [], "pending": [], "completed": [run]}
+	HELPER._CI_BACKSTOP_LISTINGS.clear()
+	with mock.patch.object(HELPER.time, "time", return_value=BACKSTOP_NOW), \
+		mock.patch.object(HELPER, "list_runs", side_effect=lambda _r, status: listings[status]) as lister, \
+		mock.patch.object(HELPER, "current_pr_heads", return_value=BACKSTOP_HEADS) as heads, \
+		mock.patch.object(HELPER, "ci_self_hosted_backstop") as backstop, contextlib.redirect_stdout(io.StringIO()):
+		HELPER.ci_self_hosted_backstop_main(HELPER.SOURCE_REPO, False)
+	assert sorted(call.args[1] for call in lister.call_args_list) == ["completed", "in_progress", "pending", "queued"]
+	heads.assert_called_once_with(HELPER.SOURCE_REPO)
+	assert backstop.call_args.args[2] == [run] and backstop.call_args.kwargs["heads"] == BACKSTOP_HEADS
+	# No recent cancelled final CI: no heads read.
+	listings["completed"] = []
+	with mock.patch.object(HELPER, "list_runs", side_effect=lambda _r, status: listings[status]), \
+		mock.patch.object(HELPER, "current_pr_heads") as heads2, \
+		mock.patch.object(HELPER, "ci_self_hosted_backstop"), contextlib.redirect_stdout(io.StringIO()):
+		HELPER.ci_self_hosted_backstop_main(HELPER.SOURCE_REPO, False)
+	assert not heads2.called
 
 
 @pytest.mark.parametrize(("raw", "expected"), [(None, 20), ("", 20), ("45", 45), ("4", 20), ("601", 20), ("x", 20)])

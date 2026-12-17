@@ -5942,17 +5942,21 @@ stay GitHub-hosted.
   itself. Its PR must be open, with a head branch in this repository that
   matches the run's.
 - **Admission.** The scaler admits a run only while the breaker is closed, the
-  droplet list succeeded and the CI cap has room for the run's queued jobs.
+  droplet list succeeded and the CI cap has room for the run's later waves:
+  each admitted run reserves 44 droplets (clamped to the CI cap), so at the
+  default cap of 90 two runs fit and a third is rerouted at admission.
 - **Fallback.** A run that is not admitted, or whose job waits
   `RUNNER_SCALER_CI_QUEUE_FALLBACK_MINUTES` with no droplet booting for it, is
   cancelled. Once the run completes, its failed jobs are re-run on
   GitHub-hosted runners (`outcome=ci_rerouted`). The review sweep's backstop
   does the same after `CI_SELF_HOSTED_BACKSTOP_MINUTES` (default 20) when the
-  scaler is down.
+  scaler is down. Neither re-runs a run whose head is no longer its open PR's
+  head: that attempt would cancel the current head's final CI.
 - **Droplet profile.** CI droplets run the `ci` boot profile. It checks parity
-  with hosted `ubuntu-26.04` (Python 3.14, Docker, Node, a UTF-8 locale, an
-  open-file limit of at least 65536, and at least 15000 MB of memory) and fails
-  the boot on a mismatch.
+  with hosted `ubuntu-26.04` (Python 3.14, Docker, Node, the baked Node 22 in
+  the tool cache, a UTF-8 locale, an open-file limit of at least 65536, at
+  least 15000 MB of memory and 12000 MB available) and fails the boot on a
+  mismatch. A snapshot baked before Node 22 was added fails it until re-baked.
 - **Permissions.** The GitHub App needs "Pull requests: read" on
   coding-workflows. Without it, every CI run falls back to hosted runners.
 - **Rollback.** Unset `CI_SELF_HOSTED_ENABLED`, and new runs go hosted at once.
