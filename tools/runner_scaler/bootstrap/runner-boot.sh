@@ -391,7 +391,7 @@ self_check()
 	gh --version > /dev/null || fail_boot gh_failed
 	# Validation pre-flight runs `docker compose config`; without the plugin
 	# docker reads `-f` as its own flag (TFMS run 50102802108).
-	docker compose version > /dev/null 2>&1 || fail_boot docker_compose_missing
+	docker compose version > /dev/null || fail_boot docker_compose_missing
 	free_gb="$(df --output=avail -BG / | tail -n 1 | tr -dc '0-9')"
 	[ "${free_gb:-0}" -ge "${MIN_FREE_DISK_GB}" ] || fail_boot "low_disk_${free_gb:-0}g"
 	[ "${JIT_CONFIG}" = "BAKE" ] || [[ "${JIT_CONFIG}" =~ ^[A-Za-z0-9+/=]{100,}$ ]] || fail_boot jit_config_invalid
