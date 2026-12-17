@@ -522,3 +522,138 @@ def test_templates_no_longer_advertise_the_wrapper_opt_out() -> None:
 		text = template.read_text(encoding="utf-8")
 		assert "To opt out of auto-updates" not in text, template.name
 		assert "# IMPORTANT: This file is managed by coding-workflows and will be overwritten\n# by the update process." in text, template.name
+
+
+# Agent web egress records (agent web egress plan Phase 4, Refs #10805): every
+# job that runs a Claude or OpenCode agent uploads ${RUNNER_TEMP}/web-egress/
+# as its last step (before a GH_PAT budget end step a contract test pins last).
+WEB_EGRESS_UPLOAD_ACTION = "upload-web-egress-records"
+WEB_EGRESS_UPLOAD_ACTION_FILE = REPO_ROOT / ".github" / "actions" / WEB_EGRESS_UPLOAD_ACTION / "action.yml"
+WEB_EGRESS_UPLOAD_JOBS = {
+	"alert-self-fix.yml": {"self-fix", "break-glass"},
+	"alert-triage.yml": {"triage"},
+	"check_failure_triage.yml": {"triage"},
+	"clarify.yml": {"clarify"},
+	"cs_investigate.yml": {"investigate"},
+	"implement.yml": {"implement"},
+	"issue_dedup_gate.yml": {"gate"},
+	"issue_pr_status.yml": {"activation-verify"},
+	"memory_maintenance.yml": {"memory_maintenance"},
+	"orchestrate.yml": {"orchestrate"},
+	"orchestrate_clarify_respond.yml": {"respond"},
+	"orchestrate_poll.yml": {"poll", "claude_pool_daily_usage", "plan_autopilot"},
+	"plan.yml": {"plan"},
+	"review_autofix.yml": {"codex-agent"},
+	"security-audit.yml": {"security-audit"},
+	"sync-claude-live-copies.yml": {"sync"},
+	"unblock_judge.yml": {"unblock-judge"},
+	"validate.yml": {"validate"},
+	"validation-refresh.yml": {"refresh"},
+	"workflow-failure-heal-intake.yml": {"intake", "recovery-scan"},
+	"workflow-log-analysis.yml": {"collect-logs", "weekly-retro", "analyze-commit-notify", "deep-audit", "api-redundancy"},
+}
+WEB_EGRESS_AGENT_ACTIONS = ("install-claude", "install-opencode", "claude-pool-token")
+# A job whose every later step waits for its own gate keeps that gate on the
+# upload step (tests/test_clarify_respond_standalone.py): when the gate says
+# no, the support checkout holding the action never happens. Clarify and plan
+# skip their support checkout on the label-missing hold (plan also on the
+# rate-limited deferral), and validate stages the action in its own step.
+WEB_EGRESS_UPLOAD_IF_OVERRIDES = {
+	("orchestrate_clarify_respond.yml", "respond"): "always() && steps.check_orchestrator.outputs.respond == 'true'",
+	("clarify.yml", "clarify"): "always() && steps.refctx.outputs.label_missing_hold != 'true'",
+	("plan.yml", "plan"): "always() && steps.refctx.outputs.label_missing_hold != 'true' && steps.refctx.outputs.rate_limited_defer != 'true'",
+	("validate.yml", "validate"): "always() && steps.web_egress_upload_action.outcome == 'success'",
+}
+
+
+def _web_egress_workflow_jobs(workflow_name: str) -> dict:
+	text = (REPO_ROOT / ".github" / "workflows" / workflow_name).read_text(encoding="utf-8")
+	return yaml.safe_load(text)["jobs"]
+
+
+def _web_egress_action_prefix(uses: str, action: str) -> str | None:
+	suffix = f"/.github/actions/{action}"
+	return uses[: -len(suffix)] if uses.endswith(suffix) else None
+
+
+def test_agent_jobs_upload_web_egress_records() -> None:
+	assert sum(len(jobs) for jobs in WEB_EGRESS_UPLOAD_JOBS.values()) == 29
+	for workflow_name, job_ids in sorted(WEB_EGRESS_UPLOAD_JOBS.items()):
+		jobs = _web_egress_workflow_jobs(workflow_name)
+		for job_id in sorted(job_ids):
+			steps = jobs[job_id]["steps"]
+			uploads = [
+				index for index, step in enumerate(steps)
+				if _web_egress_action_prefix(step.get("uses") or "", WEB_EGRESS_UPLOAD_ACTION) is not None
+			]
+			assert len(uploads) == 1, (workflow_name, job_id)
+			upload = steps[uploads[0]]
+			assert upload["name"] == "Upload web egress records", (workflow_name, job_id)
+			assert upload["if"] == WEB_EGRESS_UPLOAD_IF_OVERRIDES.get((workflow_name, job_id), "always()"), (workflow_name, job_id)
+			assert upload["continue-on-error"] is True, (workflow_name, job_id)
+			assert set(upload) == {"name", "if", "continue-on-error", "uses"}, (workflow_name, job_id)
+			install_prefixes = {
+				prefix for step in steps
+				if (prefix := _web_egress_action_prefix(step.get("uses") or "", "install-claude")) is not None
+			}
+			expected_prefix = install_prefixes.pop() if install_prefixes else "."
+			assert not install_prefixes, (workflow_name, job_id)
+			assert _web_egress_action_prefix(upload["uses"], WEB_EGRESS_UPLOAD_ACTION) == expected_prefix, (workflow_name, job_id)
+			if expected_prefix == "./.codex-workflow-src":
+				# The action must actually be under that path: a full support
+				# checkout there, or a step that stages the action by name.
+				assert any(
+					(step.get("with") or {}).get("path") == ".codex-workflow-src"
+					and "sparse-checkout" not in (step.get("with") or {})
+					or WEB_EGRESS_UPLOAD_ACTION in (step.get("run") or "")
+					for step in steps[:uploads[0]]
+				), (workflow_name, job_id)
+			for later in steps[uploads[0] + 1:]:
+				assert re.fullmatch(r"Record GH_PAT budget at .+ end", later.get("name") or ""), (workflow_name, job_id, later.get("name"))
+
+
+def test_agent_job_registry_covers_every_agent_job() -> None:
+	for workflow_name, job_ids in sorted(WEB_EGRESS_UPLOAD_JOBS.items()):
+		jobs = _web_egress_workflow_jobs(workflow_name)
+		assert job_ids <= set(jobs), workflow_name
+		for job_id, job in jobs.items():
+			steps = job.get("steps") or []
+			runs_agent = any(
+				_web_egress_action_prefix(step.get("uses") or "", action) is not None
+				for step in steps for action in WEB_EGRESS_AGENT_ACTIONS
+			)
+			if runs_agent:
+				assert job_id in job_ids, f"{workflow_name} job {job_id} runs an agent but does not upload web egress records"
+			if job_id not in job_ids:
+				assert not any(
+					_web_egress_action_prefix(step.get("uses") or "", WEB_EGRESS_UPLOAD_ACTION) is not None for step in steps
+				), (workflow_name, job_id)
+
+
+def test_upload_web_egress_records_action_contract() -> None:
+	action = yaml.safe_load(WEB_EGRESS_UPLOAD_ACTION_FILE.read_text(encoding="utf-8"))
+	assert "inputs" not in action and "outputs" not in action
+	assert action["runs"]["using"] == "composite"
+	steps = action["runs"]["steps"]
+	assert len(steps) == 1
+	pins = set()
+	for workflow in (REPO_ROOT / ".github" / "workflows").glob("*.yml"):
+		pins.update(int(found) for found in re.findall(r"actions/upload-artifact@v(\d+)\b", workflow.read_text(encoding="utf-8")))
+	assert pins
+	assert steps[0]["uses"] == f"actions/upload-artifact@v{max(pins)}"
+	assert steps[0]["if"] == "always()"
+	assert steps[0]["with"] == {
+		"name": "web-egress-${{ github.run_id }}-${{ github.job }}-${{ github.run_attempt }}",
+		"path": "${{ runner.temp }}/web-egress/",
+		"if-no-files-found": "ignore",
+		"retention-days": 7,
+	}
+	assert "env" not in steps[0] and "secrets." not in WEB_EGRESS_UPLOAD_ACTION_FILE.read_text(encoding="utf-8")
+
+
+def test_check_failure_triage_trim_keeps_upload_action() -> None:
+	text = (REPO_ROOT / ".github" / "workflows" / "check_failure_triage.yml").read_text(encoding="utf-8")
+	trim = text.split("# The Claude credential step's post action", 1)[1].split("\n      - name: ", 1)[0]
+	assert "! -name claude-pool-token ! -name upload-web-egress-records -exec rm -rf {} +" in trim
+	assert "! -name upload-web-egress-records -exec rm -rf {} +" in trim.split("elif ", 1)[1]
+	assert "[ ! -L .codex-workflow-src/.github/actions/upload-web-egress-records ]" in trim

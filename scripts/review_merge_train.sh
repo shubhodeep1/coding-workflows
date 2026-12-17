@@ -791,8 +791,8 @@ _mt_probe_repo_init()
 		return 1
 	fi
 	if ! probe_dir="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/merge-train-probe.XXXXXX" 2>/dev/null)" \
-		|| ! git init -q --bare "${probe_dir}" >/dev/null 2>&1 \
-		|| ! git --git-dir="${probe_dir}" remote add origin "${server%/}/${MT_REPO}.git" >/dev/null 2>&1; then
+		|| ! env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY -u GIT_COMMON_DIR git init -q --bare "${probe_dir}" >/dev/null 2>&1 \
+		|| ! env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY -u GIT_COMMON_DIR git --git-dir="${probe_dir}" remote add origin "${server%/}/${MT_REPO}.git" >/dev/null 2>&1; then
 		[ -n "${probe_dir:-}" ] && rm -rf -- "${probe_dir}"
 		_mt_log "MERGE_TRAIN_PROBE_REPO outcome=unavailable reason=init_failed"
 		return 1
@@ -1776,6 +1776,215 @@ _mt_merge_lease_queue_log()
 	return 0
 }
 
+# Lease scan rotation (AUD-001 of the 2026-12-12 issue/PR audit; Refs #11209).
+# Both tick loops (_mt_merge_lease_tick, _mt_merge_lease_tick_multi) inspect at
+# most 10 waiters per base per tick in queue order and dispatch at most one
+# final CI per base per tick. With ~38 waiters, waiters past the 10th went
+# days with no final-CI run. The 10-candidate grant scan is unchanged (same
+# candidates, same order, same grants, same priority lane). When it hit the
+# cap with the one-dispatch budget still unused, one dispatch-only probe
+# (_mt_merge_lease_rotation_probe) inspects R[GITHUB_RUN_NUMBER mod |R|],
+# where R is the rest of the queue (_merge_lease_queue_order with the same
+# skip, exclude, priority-lane-defer and priority filters), so over |R| ticks
+# every waiter past the cap is offered the dispatch budget, priority ones
+# included. The probe never grants: a ready waiter earlier in order-key order
+# is still granted first, and rotation only decides which not-ready waiter is
+# inspected for the dispatch. Stateless: no lease-record field. API: the probe
+# makes the same reads one more scanned candidate makes: those of
+# _merge_lease_pr_eligible (the .claude live-copy hold check, which can read
+# pulls/<pr>/files in either tick; the statuses read; the required-checks
+# reads of _pr_wait_for_required_checks), pulls/<pr> for readiness, the runs
+# listing before a dispatch and, in the multi-holder tick with a live holder,
+# the paginated pulls/<pr>/files read of _merge_lease_pr_paths. That is one
+# waiter's reads, at most once per base per tick and only on the capped path;
+# no per-waiter loop over the queue.
+# Switch: MERGE_LEASE_SCAN_ROTATION_ENABLED (default true here, §8); only the
+# literal `false` turns the probe off (today's scan exactly).
+# _MT_LEASE_SCAN_SEEN: newline-separated `pr reason final_ci` notes of the
+# waiters the current base scan visited (_mt_merge_lease_scan_note), read by
+# _mt_merge_lease_starved_log; reset before each base scan.
+_MT_LEASE_SCAN_SEEN=""
+
+_mt_merge_lease_scan_rotation_on()
+{
+	[ "${MERGE_LEASE_SCAN_ROTATION_ENABLED:-true}" != "false" ] || return 1
+	return 0
+}
+
+# _mt_merge_lease_rotation_probe <base> <base rows (JSON array)> <skips>
+# <exclude_csv> <priority_csv> <login> <not_planned (newline list)>
+# [<holder rows (`pr head ...` lines)>]: the dispatch-only rotation probe
+# described above. With holder rows (the multi-holder tick) it also skips a
+# waiter whose paths intersect a live holder (holder_shares_paths), as the
+# scan does. Eligibility runs in the live-copy hold's check mode, so the probe
+# posts no hold; the scan applies it once it reaches the waiter. The caller runs it only when
+# its scan reached the candidate cap with readiness on (#10098) and the
+# one-dispatch budget unused; <exclude_csv> holds every waiter the scan
+# visited plus the priority-lane deferrals. Returns 0 when it dispatched a
+# final CI (the caller marks the budget used), 1 otherwise (switch off,
+# GITHUB_RUN_NUMBER unset or not 1-18 digits, empty R, missing helpers, a
+# not-planned source issue, an ineligible or unconfirmed head gate, a ready
+# waiter, or no dispatch needed). No unlabel, skip entry or grant; logs
+# `MERGE_LEASE pr=<n> base=<b> mode=tick outcome=skipped reason=<r>
+# scan=rotation` for the probed waiter and records it for the starved log.
+_mt_merge_lease_rotation_probe()
+{
+	local lrp_base="${1:-}" lrp_prs="${2:-[]}" lrp_skips="${3:-}" lrp_excl="${4:-}" lrp_prio="${5:-}" lrp_login="${6:-}" lrp_np="${7:-}"
+	local lrp_hold="${8:-}" lrp_paths="" lrp_h="" lrp_h_head=""
+	local lrp_run="${GITHUB_RUN_NUMBER:-}" lrp_order="" lrp_pr="" lrp_row="" lrp_head="" lrp_labels="" lrp_why=""
+	local -a lrp_items=()
+	_mt_merge_lease_scan_rotation_on || return 1
+	[[ "${lrp_run}" =~ ^[0-9]{1,18}$ ]] || return 1
+	declare -F _merge_lease_queue_order >/dev/null 2>&1 && declare -F _merge_lease_pr_eligible >/dev/null 2>&1 || return 1
+	[[ "${lrp_prio}" =~ ^[1-9][0-9]*(,[1-9][0-9]*)*$ ]] || lrp_prio=""
+	lrp_excl="$(printf '%s' "${lrp_excl}" | tr -cd '0-9,')"
+	lrp_order="$(_merge_lease_queue_order "${lrp_prs}" "${lrp_skips}" "${lrp_excl}" "${lrp_prio}" 2>/dev/null)" || lrp_order=""
+	[[ "${lrp_order}" =~ ^[1-9][0-9]*(,[1-9][0-9]*)*$ ]] || return 1
+	IFS=',' read -r -a lrp_items <<< "${lrp_order}"
+	[ "${#lrp_items[@]}" -gt 0 ] || return 1
+	lrp_pr="${lrp_items[$(( 10#${lrp_run} % ${#lrp_items[@]} ))]}"
+	[[ "${lrp_pr}" =~ ^[1-9][0-9]*$ ]] || return 1
+	if [ -n "${lrp_np}" ] && grep -qx -- "${lrp_pr}" <<< "${lrp_np}"; then
+		_mt_log "MERGE_LEASE pr=${lrp_pr} base=${lrp_base} mode=tick outcome=skipped reason=source_issue_not_planned scan=rotation"
+		_mt_merge_lease_scan_note "${lrp_pr}" source_issue_not_planned -
+		return 1
+	fi
+	lrp_row="$(jq -c --argjson n "${lrp_pr}" '[ .[] | select(type == "object" and .number == $n) ][0] // {}' <<< "${lrp_prs}" 2>/dev/null)" || lrp_row="{}"
+	lrp_head="$(jq -r '.head_sha // ""' <<< "${lrp_row}" 2>/dev/null)" || lrp_head=""
+	lrp_labels="$(jq -r '[ (.labels // [])[] | if type == "object" then .name else . end ] | join("\n")' <<< "${lrp_row}" 2>/dev/null)" || lrp_labels=""
+	if ! _CLAUDE_LIVE_COPY_HOLD_ELIGIBLE_MODE=check _merge_lease_pr_eligible "${lrp_pr}" "${lrp_head}" "$(jq -r '.title // ""' <<< "${lrp_row}" 2>/dev/null)" \
+		"$(jq -r '.draft // false' <<< "${lrp_row}" 2>/dev/null)" "${lrp_base}" "${lrp_login}" "" "${lrp_labels}"; then
+		lrp_why="${MERGE_LEASE_INELIGIBLE_REASON:-no_head_gate}"
+		_mt_log "MERGE_LEASE pr=${lrp_pr} base=${lrp_base} mode=tick outcome=skipped reason=${lrp_why} scan=rotation"
+		_mt_merge_lease_scan_note "${lrp_pr}" "${lrp_why}" -
+		return 1
+	fi
+	# Only a confirmed head gate is checked for readiness (as the scan does).
+	if [ "${MERGE_LEASE_GATE_CONFIRMED:-false}" != "true" ]; then
+		_mt_log "MERGE_LEASE pr=${lrp_pr} base=${lrp_base} mode=tick outcome=skipped reason=gate_unconfirmed scan=rotation"
+		_mt_merge_lease_scan_note "${lrp_pr}" gate_unconfirmed -
+		return 1
+	fi
+	if [ -n "${lrp_hold}" ]; then
+		lrp_paths="$(_merge_lease_pr_paths "${lrp_pr}" 2>/dev/null)" || lrp_paths="*"
+		[ -n "${lrp_paths}" ] || lrp_paths="*"
+		while read -r lrp_h lrp_h_head _; do
+			[[ "${lrp_h}" =~ ^[1-9][0-9]*$ ]] || continue
+			[ "${lrp_h_head}" != "-" ] || lrp_h_head=""
+			_merge_lease_paths_intersect "$(_merge_lease_holder_paths "${lrp_h}")" "${lrp_paths}" "${lrp_head}" "${lrp_h_head}" || continue
+			MERGE_LEASE_SOFT_SHARED=""
+			_mt_log "MERGE_LEASE pr=${lrp_pr} base=${lrp_base} mode=tick outcome=skipped reason=holder_shares_paths blocker=${lrp_h} scan=rotation"
+			_mt_merge_lease_scan_note "${lrp_pr}" holder_shares_paths -
+			return 1
+		done <<< "${lrp_hold}"
+		MERGE_LEASE_SOFT_SHARED=""
+	fi
+	if _mt_merge_lease_pr_ready_cached "${lrp_pr}" "${lrp_head}" "${lrp_base}"; then
+		# Ready: needs no dispatch, and the probe never grants it ahead of an
+		# earlier waiter; the scan grants it once it is reached in order.
+		_mt_merge_lease_scan_note "${lrp_pr}" rotation_probe_ready "${MERGE_LEASE_FINAL_CI_STATE:-}"
+		return 1
+	fi
+	lrp_why="${MERGE_LEASE_NOT_READY_REASON:-final_ci_pending}"
+	_mt_log "MERGE_LEASE pr=${lrp_pr} base=${lrp_base} mode=tick outcome=skipped reason=${lrp_why} scan=rotation"
+	_mt_merge_lease_scan_note "${lrp_pr}" "${lrp_why}" "${MERGE_LEASE_FINAL_CI_STATE:-}"
+	[ "${lrp_why}" = "final_ci_pending" ] || return 1
+	_mt_merge_lease_ready_final_ci "${lrp_pr}" "${lrp_head}" \
+		"$(jq -r '.head // ""' <<< "${lrp_row}" 2>/dev/null)" "$(jq -r '.head_repo // ""' <<< "${lrp_row}" 2>/dev/null)" || return 1
+	return 0
+}
+
+# _mt_merge_lease_scan_note <pr> <skip_reason> <final_ci_state|->: records a
+# visited waiter for _mt_merge_lease_starved_log. The state maps absent->none,
+# pending, success, failure|error->failure, anything else->unknown.
+_mt_merge_lease_scan_note()
+{
+	local lsn_pr="${1:-}" lsn_why lsn_state
+	[[ "${lsn_pr}" =~ ^[1-9][0-9]*$ ]] || return 0
+	lsn_why="$(printf '%s' "${2:-}" | LC_ALL=C tr -cd 'a-z_')"
+	[ -n "${lsn_why}" ] || lsn_why="unknown"
+	case "${3:-}" in
+		absent) lsn_state="none" ;;
+		pending|success) lsn_state="${3}" ;;
+		failure|error) lsn_state="failure" ;;
+		*) lsn_state="unknown" ;;
+	esac
+	_MT_LEASE_SCAN_SEEN="${_MT_LEASE_SCAN_SEEN}${lsn_pr} ${lsn_why} ${lsn_state}"$'\n'
+	return 0
+}
+
+# _mt_merge_lease_starved_log <base> <base rows> <exclude_csv> <cap_hit 0|1>
+# <defer_csv> <skip_held_prs (space-separated)> <priority_csv>: one
+# `MERGE_LEASE_QUEUE_STARVED pr=<n> base=<b> label_age_min=<m|unknown>
+# final_ci=<none|pending|success|failure|unknown> skip=<reason>` line per
+# labelled non-draft waiter (holders and this tick's grants excluded) whose
+# age is above MERGE_LEASE_MAX_HOLD_MINUTES (_merge_lease_max_hold_seconds),
+# or whose age is unknown and that the 10-candidate cap passed over.
+# label_age_min is now minus the row's updated_at (a lower bound: adding the
+# wait label bumps updated_at; no label timestamp is in the rows the tick
+# holds); unknown when absent or unparsable. final_ci is the ci/final state
+# this tick read, unknown for a waiter it did not read. skip: the visited
+# reason, else skip_head_unchanged, priority_lane_deferred, scan_cap (not
+# visited, cap reached) or not_scanned. jq plus one `date` per base; no API
+# call; logging only, returns 0 on every path.
+_mt_merge_lease_starved_log()
+{
+	local lsl_base="${1:-}" lsl_prs="${2:-[]}" lsl_excl="${3:-}" lsl_cap_hit="${4:-0}" lsl_defer="${5:-}" lsl_held="${6:-}" lsl_prio="${7:-}"
+	local lsl_order="" lsl_limit_s="" lsl_limit_min lsl_now lsl_ages="" lsl_pr lsl_age lsl_why lsl_fci lsl_seen
+	local -a lsl_items=()
+	declare -F _merge_lease_queue_order >/dev/null 2>&1 || return 0
+	[[ "${lsl_prio}" =~ ^[1-9][0-9]*(,[1-9][0-9]*)*$ ]] || lsl_prio=""
+	lsl_excl="$(printf '%s' "${lsl_excl}" | tr -cd '0-9,')"
+	lsl_order="$(_merge_lease_queue_order "${lsl_prs}" "" "${lsl_excl}" "${lsl_prio}" 2>/dev/null)" || lsl_order=""
+	[[ "${lsl_order}" =~ ^[1-9][0-9]*(,[1-9][0-9]*)*$ ]] || return 0
+	if declare -F _merge_lease_max_hold_seconds >/dev/null 2>&1; then
+		lsl_limit_s="$(_merge_lease_max_hold_seconds 2>/dev/null)" || lsl_limit_s=""
+	fi
+	if ! [[ "${lsl_limit_s}" =~ ^[0-9]{1,9}$ ]]; then
+		lsl_limit_min="${MERGE_LEASE_MAX_HOLD_MINUTES:-720}"
+		[[ "${lsl_limit_min}" =~ ^[0-9]{1,6}$ ]] || lsl_limit_min=720
+		lsl_limit_s=$(( 10#${lsl_limit_min} * 60 ))
+	fi
+	lsl_limit_min=$(( 10#${lsl_limit_s} / 60 ))
+	lsl_now="$(date -u +%s 2>/dev/null)" || lsl_now=""
+	if [[ "${lsl_now}" =~ ^[0-9]{1,12}$ ]]; then
+		lsl_ages="$(jq -r --argjson now "${lsl_now}" '.[]? | if type == "array" then .[] else . end | select(type == "object")
+			| "\(.number) \(try ((($now - ((.updated_at // "") | fromdateiso8601)) / 60) | floor | if . < 0 then 0 else . end | tostring) catch "unknown")"' <<< "${lsl_prs}" 2>/dev/null)" || lsl_ages=""
+	fi
+	IFS=',' read -r -a lsl_items <<< "${lsl_order}"
+	for lsl_pr in "${lsl_items[@]}"; do
+		[[ "${lsl_pr}" =~ ^[1-9][0-9]*$ ]] || continue
+		lsl_age="$(awk -v p="${lsl_pr}" '$1 == p { print $2; exit }' <<< "${lsl_ages}" 2>/dev/null)" || lsl_age=""
+		[[ "${lsl_age}" =~ ^[0-9]{1,12}$ ]] || lsl_age="unknown"
+		lsl_seen="$(awk -v p="${lsl_pr}" '$1 == p { print $2 " " $3; exit }' <<< "${_MT_LEASE_SCAN_SEEN:-}" 2>/dev/null)" || lsl_seen=""
+		lsl_why=""
+		lsl_fci="unknown"
+		if [ -n "${lsl_seen}" ]; then
+			read -r lsl_why lsl_fci <<< "${lsl_seen}"
+		elif [[ " ${lsl_held} " == *" ${lsl_pr} "* ]]; then
+			lsl_why="skip_head_unchanged"
+		elif [ -n "${lsl_defer}" ] && printf ',%s,' "${lsl_defer}" | grep -Fq ",${lsl_pr},"; then
+			lsl_why="priority_lane_deferred"
+		elif [ "${lsl_cap_hit}" = 1 ]; then
+			lsl_why="scan_cap"
+		else
+			lsl_why="not_scanned"
+		fi
+		case "${lsl_fci}" in
+			none|pending|success|failure) ;;
+			*) lsl_fci="unknown" ;;
+		esac
+		[[ "${lsl_why}" =~ ^[a-z_]+$ ]] || lsl_why="unknown"
+		if [ "${lsl_age}" = "unknown" ]; then
+			[ "${lsl_why}" = "scan_cap" ] || continue
+		elif [ "${lsl_age}" -le "${lsl_limit_min}" ]; then
+			continue
+		fi
+		_mt_log "MERGE_LEASE_QUEUE_STARVED pr=${lsl_pr} base=${lsl_base} label_age_min=${lsl_age} final_ci=${lsl_fci} skip=${lsl_why}"
+	done
+	return 0
+}
+
 # Priority lane at the lease grant (issue #10048; helpers and env in
 # scripts/pr_checks_lib.sh). Before this, the lease queue ranked only by the
 # PR's own labels and MERGE_LEASE_PRIORITY_HEAD_PREFIXES; a priority label on
@@ -1988,6 +2197,130 @@ _mt_lease_pr_runs_active()
 	return 2
 }
 
+# Merge-train idle probe (issue #11106, GH_PAT budget). Decides, before the
+# lease tick, whether the tick has anything to do. Returns 0 to skip the tick,
+# 1 to run it. Any doubt runs the tick (fail open to today's behaviour).
+#   1. MERGE_TRAIN_IDLE_SKIP_ENABLED false|0|no|off: run, reason=disabled.
+#   2. Library missing or MERGE_LEASE_ENABLED off: run, reason=lease_off (the
+#      tick returns at once on its own; the probe makes no call).
+#   3. An open PR in $1 (the listing _mt_release already read) carries
+#      MERGE_LEASE_WAIT_LABEL, MT_LABEL or FINAL_CI_MERGE_PENDING_LABEL: run,
+#      reason=waiters (no API call).
+#   4. One `git/matching-refs` read (the tick's own first read; the listing is
+#      kept in _MT_LEASE_REFS_SEED so a tick that runs reuses it). Failure or a
+#      non-array: run, reason=probe_failed. No refs: skip, reason=no_refs.
+#   5. Every ref SHA must be 40 lowercase hex, else run, reason=probe_failed.
+#   6. The record commit messages are read with batched GraphQL (at most 50
+#      aliases per query; only validated SHAs are interpolated, owner and name
+#      are GraphQL variables). A missing alias or failed call: run,
+#      reason=probe_failed.
+#   7. A record is held when its first line is not `merge-lease v1`, when it
+#      has a `state=held` line and a `pr=<n>` line, or when it has any
+#      `holder=` line (conservative superset of _merge_lease_read in
+#      scripts/pr_checks_lib.sh). Any held record: run, reason=held.
+#   8. Otherwise skip, reason=all_released.
+# Why skipping is safe: a released record with no labelled waiter gives the
+# tick nothing to free or grant (_merge_lease_queue_first considers only
+# MERGE_LEASE_WAIT_LABEL waiters), so the tick would only read and log.
+# API calls (§14): at most 1 REST read plus ceil(refs / 50) GraphQL reads, in
+# place of the tick's 1 + 2 per lease ref REST reads on an idle pass.
+# Log: MERGE_TRAIN_IDLE_PROBE outcome=skip|run reason=<token> refs=<n|unknown>
+_mt_lease_idle_probe()
+{
+	local probe_prs_json="${1:-}" probe_switch="${MERGE_TRAIN_IDLE_SKIP_ENABLED:-true}" probe_prefix probe_refs_json=""
+	local probe_n=0 probe_sha probe_owner probe_name probe_query probe_resp probe_verdict probe_k
+	local -a probe_shas=()
+	local probe_i probe_start
+	_MT_LEASE_REFS_SEED=""
+	case "${probe_switch,,}" in
+		false|0|no|off)
+			_mt_log "MERGE_TRAIN_IDLE_PROBE outcome=run reason=disabled refs=unknown"
+			return 1
+			;;
+	esac
+	if [ "${MT_PR_CHECKS_LIB_LOADED}" != "true" ] || ! declare -F _merge_lease_enabled >/dev/null 2>&1 || ! _merge_lease_enabled; then
+		_mt_log "MERGE_TRAIN_IDLE_PROBE outcome=run reason=lease_off refs=unknown"
+		return 1
+	fi
+	if ! printf '%s\n' "${probe_prs_json}" | jq -se --arg w "${MERGE_LEASE_WAIT_LABEL:-ai:merge-lease-wait}" --arg q "${MT_LABEL}" \
+		--arg p "${FINAL_CI_MERGE_PENDING_LABEL:-ai:final-ci-merge-pending}" \
+		'[ .[] | select(type == "object") | (.labels // [])[] | if type == "object" then .name else . end
+		| select(. == $w or . == $q or . == $p) ] | length == 0' >/dev/null 2>&1; then
+		_mt_log "MERGE_TRAIN_IDLE_PROBE outcome=run reason=waiters refs=unknown"
+		return 1
+	fi
+	probe_prefix="$(_merge_lease_ref_name "")"
+	if ! probe_refs_json="$(gh_retry _safe_gh_jq "repos/${MT_REPO}/git/matching-refs/${probe_prefix%/}" 2>/dev/null)" \
+		|| ! jq -e 'type == "array"' >/dev/null 2>&1 <<< "${probe_refs_json}"; then
+		_mt_log "MERGE_TRAIN_IDLE_PROBE outcome=run reason=probe_failed refs=unknown"
+		return 1
+	fi
+	_MT_LEASE_REFS_SEED="${probe_refs_json}"
+	while IFS= read -r probe_sha; do
+		if ! [[ "${probe_sha}" =~ ^[0-9a-f]{40}$ ]]; then
+			_mt_log "MERGE_TRAIN_IDLE_PROBE outcome=run reason=probe_failed refs=unknown"
+			return 1
+		fi
+		probe_shas+=("${probe_sha}")
+	done < <(jq -r '.[] | if type == "object" then (.object.sha // "" | tostring) else "" end' <<< "${probe_refs_json}" 2>/dev/null)
+	probe_n="${#probe_shas[@]}"
+	if [ "$(jq -r 'length' <<< "${probe_refs_json}" 2>/dev/null)" != "${probe_n}" ]; then
+		_mt_log "MERGE_TRAIN_IDLE_PROBE outcome=run reason=probe_failed refs=unknown"
+		return 1
+	fi
+	if [ "${probe_n}" -eq 0 ]; then
+		_mt_log "MERGE_TRAIN_IDLE_PROBE outcome=skip reason=no_refs refs=0"
+		return 0
+	fi
+	probe_owner="${MT_REPO%%/*}"
+	probe_name="${MT_REPO#*/}"
+	if ! [[ "${probe_owner}" =~ ^[A-Za-z0-9_.-]+$ ]] || ! [[ "${probe_name}" =~ ^[A-Za-z0-9_.-]+$ ]]; then
+		_mt_log "MERGE_TRAIN_IDLE_PROBE outcome=run reason=probe_failed refs=${probe_n}"
+		return 1
+	fi
+	probe_start=0
+	while [ "${probe_start}" -lt "${probe_n}" ]; do
+		probe_query='query($o:String!,$n:String!){repository(owner:$o,name:$n){'
+		probe_k=0
+		probe_i="${probe_start}"
+		while [ "${probe_i}" -lt "${probe_n}" ] && [ "${probe_k}" -lt 50 ]; do
+			probe_query="${probe_query}r${probe_k}:object(oid:\"${probe_shas[${probe_i}]}\"){... on Commit{message}} "
+			probe_k=$((probe_k + 1))
+			probe_i=$((probe_i + 1))
+		done
+		probe_query="${probe_query}}}"
+		if ! probe_resp="$(gh_retry gh api graphql -f query="${probe_query}" -f o="${probe_owner}" -f n="${probe_name}" 2>/dev/null)"; then
+			_mt_log "MERGE_TRAIN_IDLE_PROBE outcome=run reason=probe_failed refs=${probe_n}"
+			return 1
+		fi
+		probe_verdict="$(jq -r --argjson k "${probe_k}" '
+			(.data.repository // null) as $r
+			| if ($r | type) != "object" then "fail"
+			else [ range(0; $k) | "r\(.)" as $a | $r[$a]
+				| if type == "object" and (.message | type) == "string" then .message else null end ] as $m
+			| if any($m[]; . == null) then "fail"
+			elif any($m[]; split("\n") as $l
+				| ($l[0] != "merge-lease v1")
+				or (any($l[]; startswith("state=held")) and any($l[]; test("^pr=[1-9][0-9]*$")))
+				or any($l[]; startswith("holder="))) then "held"
+			else "released" end end' <<< "${probe_resp}" 2>/dev/null)" || probe_verdict="fail"
+		case "${probe_verdict}" in
+			released) ;;
+			held)
+				_mt_log "MERGE_TRAIN_IDLE_PROBE outcome=run reason=held refs=${probe_n}"
+				return 1
+				;;
+			*)
+				_mt_log "MERGE_TRAIN_IDLE_PROBE outcome=run reason=probe_failed refs=${probe_n}"
+				return 1
+				;;
+		esac
+		probe_start="${probe_i}"
+	done
+	_mt_log "MERGE_TRAIN_IDLE_PROBE outcome=skip reason=all_released refs=${probe_n}"
+	return 0
+}
+
 # Merge-lease tick (scripts/pr_checks_lib.sh "Merge lease"). For each lease
 # ref (one `git/matching-refs` call), frees a held lease whose holder is no
 # longer open (from the open-PR list this pass already read) or whose expiry
@@ -2107,6 +2440,19 @@ _mt_lease_pr_runs_active()
 # `_unparked` tokens are written only when the staged library has both
 # helpers (tick_unpark_lib). No API call is added: the un-park reuses the
 # candidate's statuses read.
+# Issue #11224 (green un-park after the cap, Refs #11209): an
+# `expired_unparked` / `revoked_idle_unparked` entry of a PR that held no row
+# in the record as read, parked for 2 x MERGE_LEASE_MAX_HOLD_MINUTES
+# (_merge_lease_green_unpark_due), is left out of the hard queue filter and
+# reached as a candidate. It is granted only when eligible with a confirmed
+# head-gate success and a newest `ci/final` success in the same statuses read
+# (_merge_lease_green_unpark_confirmed); the token is spent first
+# (`unparked_green_spent`, hard for good on that head) and the grant logs
+# outcome=unparked reason=green_after_cap before the granted line. Otherwise
+# it stays skip-held with its label, and it is never the ready fallback. The
+# rotation probe still gets the unfiltered hard list. Needs the staged helpers
+# and MERGE_LEASE_GREEN_UNPARK_ENABLED not `false` (tick_green_lib). No API
+# call is added: a due waiter uses its candidate statuses read in the cap.
 _mt_merge_lease_tick()
 {
 	local tick_prs_json="$1" tick_base_filter="$2"
@@ -2122,7 +2468,7 @@ _mt_merge_lease_tick()
 	local tick_first_row tick_skip_why tick_skip_held tick_queue_skips tick_skip_held_prs tick_queue_empty
 	# Priority lane (issue #10048): waiters held back this tick, and whether
 	# the queue was empty only because of them.
-	local tick_lane_exclude tick_priority_deferred
+	local tick_lane_exclude tick_priority_deferred tick_scan_gone="" tick_starve_d4=""
 	# Hold labels (Refs #9969): newline-separated label names from the listing.
 	local tick_holder_labels="" tick_first_labels=""
 	# Issue #9987: the gate the granted waiter's eligibility rested on
@@ -2139,6 +2485,15 @@ _mt_merge_lease_tick()
 	local tick_unpark_lib=0 tick_unpark_why="" tick_rel_token=""
 	[ "${tick_skip3}" = 1 ] && declare -F _merge_lease_skip_release_token >/dev/null 2>&1 \
 		&& declare -F _merge_lease_skip_reason_is_soft >/dev/null 2>&1 && tick_unpark_lib=1
+	# Issue #11224: green un-park after the cap (see the header).
+	local tick_green_lib=0 tick_green_due="" tick_green_kept="" tick_read_holder_prs="" tick_hard_skips_all=""
+	local tick_first_green=0 tick_first_green_ok=1 tick_green_wait=0
+	if [ "${tick_unpark_lib}" = 1 ] && declare -F _merge_lease_green_unpark_due >/dev/null 2>&1 \
+		&& declare -F _merge_lease_green_unpark_confirmed >/dev/null 2>&1 \
+		&& declare -F _merge_lease_green_unpark_spend >/dev/null 2>&1 \
+		&& declare -F _merge_lease_green_unpark_enabled >/dev/null 2>&1 && _merge_lease_green_unpark_enabled; then
+		tick_green_lib=1
+	fi
 	# Issue #10098 (ready-first grant, conflict release): on only when the
 	# staged library has the helpers and the switch is not `false`.
 	local tick_ready_on=0 tick_conflict_on=0 tick_free_at_read=0 tick_fb_pr="" tick_fb_gate="" tick_fb_unpark=""
@@ -2184,8 +2539,15 @@ _mt_merge_lease_tick()
 	_merge_lease_enabled || return 0
 	[ "${tick_p5_lib}" = 1 ] && tick_max_holders="$(_merge_lease_max_holders)"
 	tick_prefix="$(_merge_lease_ref_name "")"
-	if ! tick_refs_json="$(gh_retry _safe_gh_jq "repos/${MT_REPO}/git/matching-refs/${tick_prefix%/}" 2>/dev/null)" \
-		|| ! jq -e 'type == "array"' >/dev/null 2>&1 <<< "${tick_refs_json}"; then
+	tick_refs_json=""
+	if [ -n "${_MT_LEASE_REFS_SEED:-}" ]; then
+		# Issue #11106: this pass's idle probe already read the listing.
+		tick_refs_json="${_MT_LEASE_REFS_SEED}"
+		_MT_LEASE_REFS_SEED=""
+	elif ! tick_refs_json="$(gh_retry _safe_gh_jq "repos/${MT_REPO}/git/matching-refs/${tick_prefix%/}" 2>/dev/null)"; then
+		tick_refs_json=""
+	fi
+	if ! jq -e 'type == "array"' >/dev/null 2>&1 <<< "${tick_refs_json}"; then
 		_mt_warn "MERGE_LEASE mode=tick outcome=unavailable reason=refs_list_failed (no lease freed or granted this tick)"
 		[ "${tick_metric_ok}" = 1 ] && _merge_lease_metric unavailable "" "" tick refs_list_failed "" "" "" || true
 		return 0
@@ -2203,6 +2565,16 @@ _mt_merge_lease_tick()
 			_mt_warn "MERGE_LEASE base=${tick_base} mode=tick outcome=unavailable reason=read_failed"
 			[ "${tick_metric_ok}" = 1 ] && _merge_lease_metric unavailable "${tick_base}" "" tick read_failed "" "" "" || true
 			continue
+		fi
+		# Issue #11224: the PRs holding a row in the record as read; only they
+		# are excluded from the green un-park (a release below never makes the
+		# head it released due in the same tick).
+		tick_read_holder_prs=""
+		tick_green_due=""
+		tick_green_wait=0
+		if [ "${tick_green_lib}" = 1 ]; then
+			[ "${MERGE_LEASE_STATE:-}" != "held" ] || tick_read_holder_prs="${MERGE_LEASE_PR:-}"
+			tick_read_holder_prs="${tick_read_holder_prs} $(printf '%s\n' "${MERGE_LEASE_HOLDER_ALL_ROWS:-}" | awk 'NF { print $1 }' | tr '\n' ' ')"
 		fi
 		# Issue #10098: per-base ready-first state; ready_fallback needs a slot
 		# that was already free when the record was read.
@@ -2432,6 +2804,21 @@ _mt_merge_lease_tick()
 		# #9983 G5: only hard entries pass a waiter over; a soft one is reached
 		# as a candidate below.
 		[ "${tick_skip3}" = 1 ] && tick_queue_skips="$(_merge_lease_skips_hard "${MERGE_LEASE_SKIPS:-}")"
+		# Issue #11224: due green un-park entries leave the hard filter (the
+		# rotation probe keeps the unfiltered list). A filter failure keeps
+		# the unfiltered list and un-parks nobody (fail closed).
+		tick_hard_skips_all="${tick_queue_skips}"
+		if [ "${tick_green_lib}" = 1 ] && [ "${tick_p2}" = 1 ] && [ -n "${tick_queue_skips}" ]; then
+			tick_green_due="$(_merge_lease_green_unpark_due "${tick_read_holder_prs}")" || tick_green_due=""
+			if [ -n "${tick_green_due}" ]; then
+				if tick_green_kept="$(awk -F: 'NR == FNR { if ($0 != "") due[$0] = 1; next } $0 != "" && !(($1 ":" $2) in due)' \
+					<(printf '%s\n' "${tick_green_due}") - <<< "${tick_queue_skips}" 2>/dev/null)"; then
+					tick_queue_skips="${tick_green_kept}"
+				else
+					tick_green_due=""
+				fi
+			fi
+		fi
 		if [ "${tick_p2}" = 1 ] && [ -n "${tick_queue_skips}" ]; then
 			# Labelled waiters held back by a skip entry keep their label.
 			while IFS= read -r tick_skip_pr; do
@@ -2446,6 +2833,10 @@ _mt_merge_lease_tick()
 				| select([ (.labels // [])[] | if type == "object" then .name else . end ] | index($l) != null)
 				| .number as $n | (.head_sha // "") as $hs | select(($sk | index("\($n):\($hs)")) != null) | $n' <<< "${tick_base_prs}" 2>/dev/null)
 		fi
+		# Lease scan rotation (Refs #11209): visited-waiter notes and the
+		# waiters this scan unlabelled, for this base.
+		_MT_LEASE_SCAN_SEEN=""
+		tick_scan_gone=""
 		while :; do
 			if [ "${tick_p2}" = 1 ]; then
 				tick_lane_exclude="${tick_excluded}"
@@ -2489,19 +2880,35 @@ _mt_merge_lease_tick()
 					esac
 				fi
 			fi
+			# Issue #11224: a due green un-park entry on this head is handled as
+			# a soft one, and also needs a `ci/final` success (tick_first_green_ok).
+			tick_first_green=0
+			tick_first_green_ok=1
+			if [ "${tick_first_soft}" = 0 ] && [ -n "${tick_green_due}" ] && [[ "${tick_cand_head}" =~ ^[0-9a-f]{40}$ ]] \
+				&& grep -qxF -- "${tick_first}:${tick_cand_head}" <<< "${tick_green_due}"; then
+				tick_first_soft=1
+				tick_first_green=1
+			fi
 			# Issue #10241 (G4): an orphan of an unblock re-issue (its source issue
 			# closed as not planned) takes the ineligible path below, unlabelled.
 			if [ -n "${tick_not_planned}" ] && grep -qx -- "${tick_first}" <<< "${tick_not_planned}"; then
 				MERGE_LEASE_INELIGIBLE_REASON="source_issue_not_planned"
 				tick_first_soft=0
+				tick_first_green=0
 			elif _merge_lease_pr_eligible "${tick_first}" "${tick_cand_head}" \
 				"$(jq -r '.title // ""' <<< "${tick_first_row}" 2>/dev/null)" "$(jq -r '.draft // false' <<< "${tick_first_row}" 2>/dev/null)" \
 				"${tick_base}" "${tick_login}" "" "${tick_first_labels}"; then
+				# Issue #11224: read before any other call can replace the kept
+				# statuses response.
+				if [ "${tick_first_green}" = 1 ] && _merge_lease_green_unpark_confirmed "${tick_cand_head}"; then
+					tick_first_green_ok=0
+				fi
 				tick_first_gate="${MERGE_LEASE_ELIGIBLE_GATE:-}"
 				# #9983 G5: a soft entry clears only on a confirmed head-gate
 				# success; a fail-open eligible (failed login or statuses read)
 				# keeps it, so the waiter stays skip-held below.
-				if ! { [ "${tick_first_soft}" = 1 ] && [ "${MERGE_LEASE_GATE_CONFIRMED:-false}" != "true" ]; }; then
+				if ! { [ "${tick_first_soft}" = 1 ] && [ "${MERGE_LEASE_GATE_CONFIRMED:-false}" != "true" ]; } \
+					&& ! { [ "${tick_first_green}" = 1 ] && [ "${tick_first_green_ok}" != 0 ]; }; then
 					# Issue #10098: a confirmed waiter is granted only when ready
 					# (ci/final success, not conflicting); an unconfirmed
 					# (judge decision, fail-open) one is granted as before.
@@ -2514,7 +2921,11 @@ _mt_merge_lease_tick()
 					tick_skipped_any=1
 					_mt_log "MERGE_LEASE pr=${tick_first} base=${tick_base} mode=tick outcome=skipped reason=${tick_skip_why}"
 					[ "${tick_metric_ok}" = 1 ] && _merge_lease_metric skipped "${tick_base}" "${tick_first}" tick "${tick_skip_why}" "" "${tick_waiters}" - || true
-					if [ -z "${tick_fb_pr}" ]; then
+					_mt_merge_lease_scan_note "${tick_first}" "${tick_skip_why}" "${MERGE_LEASE_FINAL_CI_STATE:-}"
+					# Issue #11224 (D5): a green un-park waiter is never the ready
+					# fallback; it keeps its label and is tried again next tick.
+					[ "${tick_first_green}" != 1 ] || tick_green_wait=1
+					if [ -z "${tick_fb_pr}" ] && [ "${tick_first_green}" != 1 ]; then
 						tick_fb_pr="${tick_first}"
 						tick_fb_gate="${tick_first_gate}"
 						tick_fb_unpark="${tick_unpark_why}"
@@ -2540,26 +2951,44 @@ _mt_merge_lease_tick()
 			tick_skipped_any=1
 			# A confirmed head-gate success clears the soft entry (G5): a waiter
 			# still ineligible for another reason (final_ci_failed, ...) takes
-			# the normal ineligible path below with its real reason.
-			if [ "${tick_first_soft}" = 1 ] && [ "${MERGE_LEASE_GATE_CONFIRMED:-false}" != "true" ]; then
+			# the normal ineligible path below with its real reason. Issue
+			# #11224: a green un-park waiter always stays held by its entry here.
+			if { [ "${tick_first_soft}" = 1 ] && [ "${MERGE_LEASE_GATE_CONFIRMED:-false}" != "true" ]; } \
+				|| [ "${tick_first_green}" = 1 ]; then
 				# Still held back by its soft entry: as a hard skip-held waiter,
 				# it keeps its label (and the D4 lone-waiter rule below applies).
 				tick_skip_held=1
 				tick_skip_held_prs="${tick_skip_held_prs:+${tick_skip_held_prs} }${tick_first}"
 				_mt_log "MERGE_LEASE pr=${tick_first} base=${tick_base} mode=tick outcome=skipped reason=skip_head_unchanged"
 				[ "${tick_metric_ok}" = 1 ] && _merge_lease_metric skipped "${tick_base}" "${tick_first}" tick skip_head_unchanged "" "${tick_waiters}" - || true
+				_mt_merge_lease_scan_note "${tick_first}" skip_head_unchanged -
 				tick_excluded="${tick_excluded:+${tick_excluded},}${tick_first}"
 				tick_first=""
 				[ "${tick_cand_n}" -lt "${tick_max_candidates}" ] || break
 				continue
 			fi
 			_merge_lease_unlabel_wait "${tick_first}"
+			tick_scan_gone="${tick_scan_gone},${tick_first}"
 			_mt_log "MERGE_LEASE pr=${tick_first} base=${tick_base} mode=tick outcome=skipped reason=${tick_skip_why}"
 			[ "${tick_metric_ok}" = 1 ] && _merge_lease_metric skipped "${tick_base}" "${tick_first}" tick "${tick_skip_why}" "" "${tick_waiters}" - || true
+			_mt_merge_lease_scan_note "${tick_first}" "${tick_skip_why}" -
 			tick_excluded="${tick_excluded:+${tick_excluded},}${tick_first}"
 			tick_first=""
 			[ "${tick_cand_n}" -lt "${tick_max_candidates}" ] || break
 		done
+		# Lease scan rotation (Refs #11209): the scan hit the cap, granted
+		# nobody and left the dispatch budget unused: one dispatch-only probe
+		# of a waiter past the cap (never a grant).
+		if [ "${tick_p2}" = 1 ] && [ "${tick_ready_on}" = 1 ] && [ -z "${tick_first}" ] && [ "${tick_fci_dispatched}" = 0 ] \
+			&& [ "${tick_cand_n}" -ge "${tick_max_candidates}" ]; then
+			tick_lane_exclude="${tick_excluded}${tick_scan_gone}"
+			[ -z "${_MT_PRIORITY_LANE_DEFER_CSV}" ] || tick_lane_exclude="${tick_lane_exclude},${_MT_PRIORITY_LANE_DEFER_CSV}"
+			# Issue #11224: the unfiltered hard list, as before the green un-park.
+			if _mt_merge_lease_rotation_probe "${tick_base}" "${tick_base_prs}" "${tick_hard_skips_all}" "${tick_lane_exclude}" \
+				"${_MT_PRIORITY_LANE_PRS:-}" "${tick_login}" "${tick_not_planned}"; then
+				tick_fci_dispatched=1
+			fi
+		fi
 		# Issue #10098 step 4 (liveness): no waiter was ready and the slot has
 		# been free for MERGE_LEASE_IDLE_MINUTES (0 means 60) since the record's
 		# updated= time: grant the first eligible waiter by the old rule.
@@ -2570,9 +2999,22 @@ _mt_merge_lease_tick()
 				tick_first="${tick_fb_pr}"
 				tick_first_gate="${tick_fb_gate}"
 				tick_unpark_why="${tick_fb_unpark}"
+				tick_first_green=0
 				tick_grant_reason="ready_fallback"
 				tick_excluded="$(printf '%s\n' "${tick_excluded}" | tr ',' '\n' | { grep -vxF -- "${tick_fb_pr}" || true; } | sed '/^$/d' | paste -sd, -)"
 			fi
+		fi
+		# Lease scan rotation (Refs #11209): starved-waiter lines; logging only.
+		# Skip-held waiters D4 unlabels below (same condition) get no line.
+		if [ "${tick_p2}" = 1 ]; then
+			tick_starve_d4=""
+			if [ -z "${tick_first}" ] && [ "${tick_priority_deferred}" != 1 ] && [ "${tick_queue_empty}" = 1 ] \
+				&& [ "${tick_skip_held}" = 1 ] && [ -z "${tick_fb_pr}" ] && [ "${tick_green_wait}" = 0 ]; then
+				tick_starve_d4=",$(printf '%s' "${tick_skip_held_prs}" | tr ' ' ',')"
+			fi
+			_mt_merge_lease_starved_log "${tick_base}" "${tick_base_prs}" "${tick_first}${tick_q_gone}${tick_scan_gone}${tick_starve_d4}" \
+				"$([ "${tick_cand_n}" -ge "${tick_max_candidates}" ] && echo 1 || echo 0)" \
+				"${_MT_PRIORITY_LANE_DEFER_CSV:-}" "${tick_skip_held_prs}" "${_MT_PRIORITY_LANE_PRS:-}" || true
 		fi
 		if [ -z "${tick_first}" ] && [ "${tick_priority_deferred}" = 1 ]; then
 			_mt_merge_lease_queue_log "${tick_base}" "${tick_prs_json}" - 0 "${tick_excluded}${tick_q_gone}" || true
@@ -2580,8 +3022,10 @@ _mt_merge_lease_tick()
 		fi
 		if [ -z "${tick_first}" ]; then
 			# Issue #10098: a waiter skipped as not ready (tick_fb_pr) keeps its
-			# label and is still queued, so D4 does not apply.
-			if [ "${tick_p2}" = 1 ] && [ "${tick_queue_empty}" = 1 ] && [ "${tick_skip_held}" = 1 ] && [ -z "${tick_fb_pr}" ]; then
+			# label and is still queued, so D4 does not apply (#11224: nor for a
+			# not-ready green un-park waiter, tick_green_wait).
+			if [ "${tick_p2}" = 1 ] && [ "${tick_queue_empty}" = 1 ] && [ "${tick_skip_held}" = 1 ] && [ -z "${tick_fb_pr}" ] \
+				&& [ "${tick_green_wait}" = 0 ]; then
 				# D4: a skip entry blocks a re-grant on the same head, so the tick
 				# never grants a skip-held waiter. With no other waiter left it
 				# would keep its label, and the sweep skips labelled PRs, so it
@@ -2611,6 +3055,11 @@ _mt_merge_lease_tick()
 		fi
 		tick_first_head="$(jq -r --argjson n "${tick_first}" '[ .[] | select(.number == $n) | .head_sha // "" ][0] // ""' <<< "${tick_base_prs}" 2>/dev/null)"
 		tick_paths="$(_merge_lease_pr_paths "${tick_first}" 2>/dev/null || true)"
+		# Issue #11224: spend the head's green un-park before the grant write
+		# (in memory; a failed write leaves the record as it was).
+		if [ "${tick_green_lib}" = 1 ] && [ "${tick_first_green}" = 1 ]; then
+			_merge_lease_green_unpark_spend "${tick_first}" "${tick_first_head}" || true
+		fi
 		tick_rc=0
 		_merge_lease_write "${tick_base}" held "${tick_first}" "${tick_first_head}" "${tick_paths:-*}" || tick_rc=$?
 		if [ "${tick_rc}" -ne 0 ]; then
@@ -2626,6 +3075,10 @@ _mt_merge_lease_tick()
 		# `_unparked` marker.
 		if [ "${tick_unpark_lib}" = 1 ] && [ -n "${tick_unpark_why}" ]; then
 			_mt_log "MERGE_LEASE pr=${tick_first} base=${tick_base} mode=tick outcome=unparked reason=head_gate_passed_after_${tick_unpark_why}"
+		fi
+		# Issue #11224: the grant used the head's one green un-park.
+		if [ "${tick_green_lib}" = 1 ] && [ "${tick_first_green}" = 1 ]; then
+			_mt_log "MERGE_LEASE pr=${tick_first} base=${tick_base} mode=tick outcome=unparked reason=green_after_cap"
 		fi
 		# Unlabel before the dispatch: if the dispatch fails, the sweep (which
 		# skips labelled waiters) picks the PR up again within 30 minutes.
@@ -2938,7 +3391,7 @@ _mt_merge_lease_tick_multi()
 	local tm_rows="" tm_line tm_h tm_h_head tm_h_exp tm_h_acq tm_h_upd tm_now tm_reason tm_listed_row tm_listed_head tm_title tm_draft
 	local tm_since tm_idle_s tm_ci_active tm_skip_head tm_new_rows tm_rc tm_count=0 tm_outcome tm_base_prs tm_excluded=""
 	local tm_merged="false" tm_holder_state=""
-	local tm_queue_skips tm_skip_pr tm_skip_held=0 tm_skip_held_prs="" tm_skipped_any=0 tm_cand_n=0 tm_granted=0 tm_queue_empty=0
+	local tm_queue_skips tm_skip_pr tm_skip_held=0 tm_skip_held_prs="" tm_starve_d4="" tm_skipped_any=0 tm_cand_n=0 tm_granted=0 tm_queue_empty=0
 	local tm_first tm_first_row tm_first_head tm_first_paths tm_blocker tm_skip_why tm_grant_ts tm_new_row
 	local tm_max_candidates=10 tm_queue_len_field="" tm_rel_held=""
 	# Priority lane (issue #10048), as in _mt_merge_lease_tick.
@@ -2957,6 +3410,15 @@ _mt_merge_lease_tick_multi()
 	local tm_not_planned=""
 	[ "${tm_skip3}" = 1 ] && declare -F _merge_lease_skip_release_token >/dev/null 2>&1 \
 		&& declare -F _merge_lease_skip_reason_is_soft >/dev/null 2>&1 && tm_unpark_lib=1
+	# Issue #11224: as the single-holder tick's tick_green_lib.
+	local tm_green_lib=0 tm_green_due="" tm_green_kept="" tm_read_holder_prs="" tm_hard_skips_all=""
+	local tm_first_green=0 tm_green_wait=0
+	if [ "${tm_unpark_lib}" = 1 ] && declare -F _merge_lease_green_unpark_due >/dev/null 2>&1 \
+		&& declare -F _merge_lease_green_unpark_confirmed >/dev/null 2>&1 \
+		&& declare -F _merge_lease_green_unpark_spend >/dev/null 2>&1 \
+		&& declare -F _merge_lease_green_unpark_enabled >/dev/null 2>&1 && _merge_lease_green_unpark_enabled; then
+		tm_green_lib=1
+	fi
 	# Issue #10098: as the single-holder tick's tick_ready_on/tick_conflict_on.
 	local tm_ready_on=0 tm_conflict_on=0 tm_first_confirmed="false" tm_fb_pr="" tm_fb_gate="" tm_fb_paths="" tm_fb_used=0
 	local tm_fb_take=0 tm_fci_dispatched=0 tm_grant_reason="" tm_released=0 tm_read_count=0 tm_read_newest=0 tm_fb_idle=0
@@ -2983,6 +3445,11 @@ _mt_merge_lease_tick_multi()
 	_MT_LEASE_QUEUE_GONE=""
 	mapfile -t tm_row_arr < <(printf '%s\n' "${tm_rows}" | sed '/^$/d')
 	tm_rd_read_rows="${tm_rows}"
+	# Issue #11224: the PRs holding a row in the record as read.
+	if [ "${tm_green_lib}" = 1 ]; then
+		[ "${MERGE_LEASE_STATE:-}" != "held" ] || tm_read_holder_prs="${MERGE_LEASE_PR:-}"
+		tm_read_holder_prs="${tm_read_holder_prs} $(printf '%s\n' "${tm_rows}" | awk 'NF { print $1 }' | tr '\n' ' ')"
+	fi
 	# Issue #10098 (D8): holders at read and their newest acquired/updated
 	# time, for ready_fallback (no record field is added).
 	tm_read_count="${#tm_row_arr[@]}"
@@ -3158,6 +3625,7 @@ _mt_merge_lease_tick_multi()
 		tm_not_planned="$(_merge_lease_not_planned_source_prs "${tm_base_prs}" "${tm_base}")" || tm_not_planned=""
 	fi
 	tm_queue_skips=""
+	tm_hard_skips_all=""
 	if [ "${tm_p2}" = 1 ] && [ -n "${MERGE_LEASE_SKIPS:-}" ]; then
 		tm_queue_skips="${MERGE_LEASE_SKIPS}"
 		# #9983 G5: only hard entries pass a waiter over.
@@ -3171,6 +3639,20 @@ _mt_merge_lease_tick_multi()
 			if tm_queue_unheld="$(awk -F: 'NR == FNR { if ($1 != "") held[$1] = 1; next } $0 != "" && !($1 in held)' \
 				<(printf '%s\n' "${tm_rows}" | awk 'NF { print $1 }') - <<< "${tm_queue_skips}" 2>/dev/null)"; then
 				tm_queue_skips="${tm_queue_unheld}"
+			fi
+		fi
+		# Issue #11224: as the single-holder tick (the rotation probe keeps
+		# the list above; a filter failure un-parks nobody).
+		tm_hard_skips_all="${tm_queue_skips}"
+		if [ "${tm_green_lib}" = 1 ] && [ -n "${tm_queue_skips}" ]; then
+			tm_green_due="$(_merge_lease_green_unpark_due "${tm_read_holder_prs}")" || tm_green_due=""
+			if [ -n "${tm_green_due}" ]; then
+				if tm_green_kept="$(awk -F: 'NR == FNR { if ($0 != "") due[$0] = 1; next } $0 != "" && !(($1 ":" $2) in due)' \
+					<(printf '%s\n' "${tm_green_due}") - <<< "${tm_queue_skips}" 2>/dev/null)"; then
+					tm_queue_skips="${tm_green_kept}"
+				else
+					tm_green_due=""
+				fi
 			fi
 		fi
 		while IFS= read -r tm_skip_pr; do
@@ -3188,6 +3670,8 @@ _mt_merge_lease_tick_multi()
 	_mt_priority_lane_prepare "${tm_prs_json}"
 	_MT_PRIORITY_LANE_DEFER_CSV=""
 	[ "${tm_p2}" = 1 ] && _mt_priority_lane_defer_for_base "${tm_base_prs}"
+	# Lease scan rotation (Refs #11209): visited-waiter notes for this base.
+	_MT_LEASE_SCAN_SEEN=""
 	while [ "${tm_count}" -lt "${tm_max}" ]; do
 		# Issue #10098: the candidate cap is checked here so an empty queue or
 		# the cap can still take the ready_fallback pick once (tm_fb_take).
@@ -3246,6 +3730,14 @@ _mt_merge_lease_tick_multi()
 				esac
 			fi
 		fi
+		# Issue #11224: a due green un-park entry, as the single-holder tick
+		# (never for the ready fallback pick).
+		tm_first_green=0
+		if [ "${tm_fb_take}" = 0 ] && [ "${tm_first_soft}" = 0 ] && [ -n "${tm_green_due}" ] && [[ "${tm_first_head}" =~ ^[0-9a-f]{40}$ ]] \
+			&& grep -qxF -- "${tm_first}:${tm_first_head}" <<< "${tm_green_due}"; then
+			tm_first_soft=1
+			tm_first_green=1
+		fi
 		# Issue #10241 (G4): an orphan of an unblock re-issue is unlabelled and skipped.
 		if [ "${tm_p2}" = 1 ] && [ -n "${tm_not_planned}" ] && grep -qx -- "${tm_first}" <<< "${tm_not_planned}"; then
 			tm_skipped_any=1
@@ -3253,29 +3745,35 @@ _mt_merge_lease_tick_multi()
 			_MT_LEASE_QUEUE_GONE="${_MT_LEASE_QUEUE_GONE},${tm_first}"
 			_mt_log "MERGE_LEASE pr=${tm_first} base=${tm_base} mode=tick outcome=skipped reason=source_issue_not_planned"
 			[ "${tm_metric_ok}" = 1 ] && _merge_lease_metric skipped "${tm_base}" "${tm_first}" tick source_issue_not_planned "" "${tm_waiters}" - || true
+			_mt_merge_lease_scan_note "${tm_first}" source_issue_not_planned -
 			continue
 		fi
 		# #9983 G5: a soft entry clears only on a confirmed head-gate success.
 		if [ "${tm_fb_take}" = 0 ] && [ "${tm_p2}" = 1 ] && { ! _merge_lease_pr_eligible "${tm_first}" "${tm_first_head}" \
 			"$(jq -r '.title // ""' <<< "${tm_first_row}" 2>/dev/null)" "$(jq -r '.draft // false' <<< "${tm_first_row}" 2>/dev/null)" \
 			"${tm_base}" "${tm_login}" "" "${tm_first_labels}" \
-			|| { [ "${tm_first_soft}" = 1 ] && [ "${MERGE_LEASE_GATE_CONFIRMED:-false}" != "true" ]; }; }; then
+			|| { [ "${tm_first_soft}" = 1 ] && [ "${MERGE_LEASE_GATE_CONFIRMED:-false}" != "true" ]; } \
+			|| { [ "${tm_first_green}" = 1 ] && ! _merge_lease_green_unpark_confirmed "${tm_first_head}"; }; }; then
 			tm_skip_why="${MERGE_LEASE_INELIGIBLE_REASON:-no_head_gate}"
 			tm_skipped_any=1
 			# A confirmed head-gate success clears the soft entry (G5); a waiter
 			# still ineligible for another reason takes the normal path below.
-			if [ "${tm_first_soft}" = 1 ] && [ "${MERGE_LEASE_GATE_CONFIRMED:-false}" != "true" ]; then
+			# Issue #11224: a green un-park waiter always stays held here.
+			if { [ "${tm_first_soft}" = 1 ] && [ "${MERGE_LEASE_GATE_CONFIRMED:-false}" != "true" ]; } \
+				|| [ "${tm_first_green}" = 1 ]; then
 				# #9983 G5: still held back by its soft entry; keeps its label.
 				tm_skip_held=1
 				tm_skip_held_prs="${tm_skip_held_prs:+${tm_skip_held_prs} }${tm_first}"
 				_mt_log "MERGE_LEASE pr=${tm_first} base=${tm_base} mode=tick outcome=skipped reason=skip_head_unchanged"
 				[ "${tm_metric_ok}" = 1 ] && _merge_lease_metric skipped "${tm_base}" "${tm_first}" tick skip_head_unchanged "" "${tm_waiters}" - || true
+				_mt_merge_lease_scan_note "${tm_first}" skip_head_unchanged -
 				continue
 			fi
 			_merge_lease_unlabel_wait "${tm_first}"
 			_MT_LEASE_QUEUE_GONE="${_MT_LEASE_QUEUE_GONE},${tm_first}"
 			_mt_log "MERGE_LEASE pr=${tm_first} base=${tm_base} mode=tick outcome=skipped reason=${tm_skip_why}"
 			[ "${tm_metric_ok}" = 1 ] && _merge_lease_metric skipped "${tm_base}" "${tm_first}" tick "${tm_skip_why}" "" "${tm_waiters}" - || true
+			_mt_merge_lease_scan_note "${tm_first}" "${tm_skip_why}" -
 			continue
 		fi
 		tm_first_confirmed="false"
@@ -3304,6 +3802,7 @@ _mt_merge_lease_tick_multi()
 			tm_skipped_any=1
 			_mt_log "MERGE_LEASE pr=${tm_first} base=${tm_base} mode=tick outcome=skipped reason=holder_shares_paths blocker=${tm_blocker}"
 			[ "${tm_metric_ok}" = 1 ] && _merge_lease_metric skipped "${tm_base}" "${tm_first}" tick holder_shares_paths "" "${tm_waiters}" "${tm_blocker}" || true
+			_mt_merge_lease_scan_note "${tm_first}" holder_shares_paths -
 			continue
 		fi
 		# Issue #10098: readiness last, so pulls/<pr> is read only for a
@@ -3314,7 +3813,10 @@ _mt_merge_lease_tick_multi()
 			tm_skipped_any=1
 			_mt_log "MERGE_LEASE pr=${tm_first} base=${tm_base} mode=tick outcome=skipped reason=${tm_skip_why}"
 			[ "${tm_metric_ok}" = 1 ] && _merge_lease_metric skipped "${tm_base}" "${tm_first}" tick "${tm_skip_why}" "" "${tm_waiters}" - || true
-			if [ -z "${tm_fb_pr}" ]; then
+			_mt_merge_lease_scan_note "${tm_first}" "${tm_skip_why}" "${MERGE_LEASE_FINAL_CI_STATE:-}"
+			# Issue #11224 (D5): a green un-park waiter is never the fallback.
+			[ "${tm_first_green}" != 1 ] || tm_green_wait=1
+			if [ -z "${tm_fb_pr}" ] && [ "${tm_first_green}" != 1 ]; then
 				tm_fb_pr="${tm_first}"
 				tm_fb_gate="${tm_first_gate}"
 				tm_fb_paths="${tm_first_paths}"
@@ -3339,6 +3841,10 @@ _mt_merge_lease_tick_multi()
 		tm_now="$(date -u +%s)"
 		[[ "${tm_first_head}" =~ ^[0-9a-f]{40}$ ]] && tm_new_row="${tm_first} ${tm_first_head}" || tm_new_row="${tm_first} -"
 		tm_new_row="${tm_new_row} $((tm_now + $(_merge_lease_ttl_seconds))) ${tm_now} ${tm_now}"
+		# Issue #11224: spend the head's green un-park before the grant write.
+		if [ "${tm_green_lib}" = 1 ] && [ "${tm_first_green}" = 1 ]; then
+			_merge_lease_green_unpark_spend "${tm_first}" "${tm_first_head}" || true
+		fi
 		tm_rc=0
 		if [ "${tm_count}" -eq 0 ]; then
 			_merge_lease_write "${tm_base}" held "${tm_first}" "${tm_first_head}" "${tm_first_paths}" || tm_rc=$?
@@ -3357,6 +3863,10 @@ _mt_merge_lease_tick_multi()
 		# #10044 G3: as the single-holder tick.
 		if [ "${tm_unpark_lib}" = 1 ] && [ -n "${tm_unpark_why}" ]; then
 			_mt_log "MERGE_LEASE pr=${tm_first} base=${tm_base} mode=tick outcome=unparked reason=head_gate_passed_after_${tm_unpark_why}"
+		fi
+		# Issue #11224: as the single-holder tick.
+		if [ "${tm_green_lib}" = 1 ] && [ "${tm_first_green}" = 1 ]; then
+			_mt_log "MERGE_LEASE pr=${tm_first} base=${tm_base} mode=tick outcome=unparked reason=green_after_cap"
 		fi
 		_merge_lease_holder_paths_set "${tm_first}" "${tm_first_paths}"
 		tm_rows="$(printf '%s\n%s\n' "${tm_rows}" "${tm_new_row}" | sed '/^$/d')"
@@ -3379,10 +3889,35 @@ _mt_merge_lease_tick_multi()
 			[ "${tm_metric_ok}" = 1 ] && _merge_lease_metric granted "${tm_base}" "${tm_first}" tick dispatch_failed_sweep_retries 0 "${tm_waiters}" "${tm_first}" "${tm_grant_ts}" || true
 		fi
 	done
+	# Lease scan rotation (Refs #11209): as the single-holder tick, one
+	# dispatch-only probe past the cap while the dispatch budget is unused.
+	if [ "${tm_p2}" = 1 ] && [ "${tm_ready_on}" = 1 ] && [ "${tm_fci_dispatched}" = 0 ] && [ "${tm_cand_n}" -ge "${tm_max_candidates}" ]; then
+		tm_lane_exclude="${tm_excluded}${_MT_LEASE_QUEUE_GONE}"
+		[ -z "${_MT_PRIORITY_LANE_DEFER_CSV}" ] || tm_lane_exclude="${tm_lane_exclude},${_MT_PRIORITY_LANE_DEFER_CSV}"
+		# Issue #11224: the unfiltered hard list, as before the green un-park.
+		if _mt_merge_lease_rotation_probe "${tm_base}" "${tm_base_prs}" "${tm_hard_skips_all}" "${tm_lane_exclude}" \
+			"${_MT_PRIORITY_LANE_PRS:-}" "${tm_login}" "${tm_not_planned}" "${tm_rows}"; then
+			tm_fci_dispatched=1
+		fi
+	fi
+	# Lease scan rotation (Refs #11209): starved-waiter lines; logging only.
+	# Skip-held waiters D4 unlabels below (same condition) get no line.
+	if [ "${tm_p2}" = 1 ]; then
+		tm_starve_d4=""
+		if [ "${tm_granted}" -eq 0 ] && [ "${tm_queue_empty}" = 1 ] && [ "${tm_skip_held}" = 1 ] && [ -z "${tm_fb_pr}" ] \
+			&& [ "${tm_green_wait}" = 0 ]; then
+			tm_starve_d4=",$(printf '%s' "${tm_skip_held_prs}" | tr ' ' ',')"
+		fi
+		_mt_merge_lease_starved_log "${tm_base}" "${tm_base_prs}" "$(printf '%s\n' "${tm_rows}" | awk 'NF { print $1 }' | paste -sd, -)${_MT_LEASE_QUEUE_GONE}${tm_starve_d4}" \
+			"$([ "${tm_cand_n}" -ge "${tm_max_candidates}" ] && echo 1 || echo 0)" \
+			"${_MT_PRIORITY_LANE_DEFER_CSV:-}" "${tm_skip_held_prs}" "${_MT_PRIORITY_LANE_PRS:-}" || true
+	fi
 	[ "${tm_granted}" -eq 0 ] || return 0
-	if [ "${tm_p2}" = 1 ] && [ "${tm_queue_empty}" = 1 ] && [ "${tm_skip_held}" = 1 ] && [ -z "${tm_fb_pr}" ]; then
+	if [ "${tm_p2}" = 1 ] && [ "${tm_queue_empty}" = 1 ] && [ "${tm_skip_held}" = 1 ] && [ -z "${tm_fb_pr}" ] \
+		&& [ "${tm_green_wait}" = 0 ]; then
 		# D4, as the single-holder tick: hand skip-held waiters back to the sweep
-		# (not while a not-ready waiter, tm_fb_pr, keeps its label; #10098).
+		# (not while a not-ready waiter, tm_fb_pr, keeps its label; #10098;
+		# nor a not-ready green un-park waiter, tm_green_wait; #11224).
 		for tm_skip_pr in ${tm_skip_held_prs}; do
 			_merge_lease_unlabel_wait "${tm_skip_pr}"
 			_MT_LEASE_QUEUE_GONE="${_MT_LEASE_QUEUE_GONE},${tm_skip_pr}"
@@ -3936,9 +4471,18 @@ _mt_release() {
 	_MT_LEASE_DISPATCHED_PRS="${release_released_prs}"
 	# Issue #10612: the tick's eligibility check posts the visible `.claude`
 	# live-copy hold (latch comment, ai:needs-human, operator-step entry).
-	_CLAUDE_LIVE_COPY_HOLD_ELIGIBLE_MODE="apply"
-	_mt_merge_lease_tick "${prs_json}" "${base_filter}" || true
-	_CLAUDE_LIVE_COPY_HOLD_ELIGIBLE_MODE="check"
+	# Issue #11106: on a pass that released nothing, the idle probe skips the
+	# lease tick when no PR waits and every lease record is released
+	# (_mt_lease_idle_probe; any doubt runs the tick).
+	local release_lease_tick="ran"
+	if [ "${released}" -eq 0 ] && _mt_lease_idle_probe "${prs_json}"; then
+		release_lease_tick="skipped_idle"
+	else
+		_CLAUDE_LIVE_COPY_HOLD_ELIGIBLE_MODE="apply"
+		_mt_merge_lease_tick "${prs_json}" "${base_filter}" || true
+		_CLAUDE_LIVE_COPY_HOLD_ELIGIBLE_MODE="check"
+	fi
+	_MT_LEASE_REFS_SEED=""
 	_MT_LEASE_DISPATCHED_PRS=""
 	_mt_final_ci_merge_resume "${prs_json}" "${base_filter}" || true
 	if [ -n "${release_oldest_created_epoch}" ]; then
@@ -3950,10 +4494,11 @@ _mt_release() {
 	# fields (overlap= through oldest_queued_age_secs=) were appended after
 	# base_filter= so the prefix and first three fields stay byte-identical.
 	# The API-cost fields (file_list_fetches= through elapsed_ms=) are appended
-	# last, after oldest_queued_age_secs=; they add no calls.
+	# last, after oldest_queued_age_secs=; they add no calls. lease_tick=
+	# (issue #11106: ran|skipped_idle) is appended after elapsed_ms=.
 	release_elapsed_ms=$(( $(_mt_now_ms) - release_start_ms ))
 	[ "${release_elapsed_ms}" -ge 0 ] || release_elapsed_ms=0
-	_mt_log "MERGE_TRAIN_RELEASE_SUMMARY examined=${examined} released=${released} base_filter=${base_filter:-*} overlap=${release_count_overlap} active_review=${release_count_active_review} runs_incomplete=${release_count_runs_incomplete} files_unavailable=${release_count_files_unavailable} blockers_unavailable=${release_count_blockers_unavailable} marker_unavailable=${release_count_marker_unavailable} claim_skipped=${release_count_claim_skipped} dispatch_failed=${release_count_dispatch_failed} oldest_queued_age_secs=${release_oldest_age} file_list_fetches=${_MT_FILE_LIST_FETCHES} file_list_cache_hits=${_MT_FILE_LIST_CACHE_HITS} active_listing_calls=${release_active_listing_calls} elapsed_ms=${release_elapsed_ms}"
+	_mt_log "MERGE_TRAIN_RELEASE_SUMMARY examined=${examined} released=${released} base_filter=${base_filter:-*} overlap=${release_count_overlap} active_review=${release_count_active_review} runs_incomplete=${release_count_runs_incomplete} files_unavailable=${release_count_files_unavailable} blockers_unavailable=${release_count_blockers_unavailable} marker_unavailable=${release_count_marker_unavailable} claim_skipped=${release_count_claim_skipped} dispatch_failed=${release_count_dispatch_failed} oldest_queued_age_secs=${release_oldest_age} file_list_fetches=${_MT_FILE_LIST_FETCHES} file_list_cache_hits=${_MT_FILE_LIST_CACHE_HITS} active_listing_calls=${release_active_listing_calls} elapsed_ms=${release_elapsed_ms} lease_tick=${release_lease_tick}"
 	if [ -z "${base_filter}" ] && [ -n "${release_oldest_pr}" ] && [[ "${release_oldest_age}" =~ ^[0-9]+$ ]] \
 		&& [[ "${release_released_prs}" != *" ${release_oldest_pr} "* ]]; then
 		_mt_release_stall_alert "${release_oldest_pr}" "${release_oldest_age}" "$((examined - released))" \
