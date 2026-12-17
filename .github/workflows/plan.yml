@@ -3194,10 +3194,11 @@ jobs:
           # A block that only waits for another open PR (the planner's
           # "work is delivered by open PR #<N>" self-check, #8335) needs no
           # human: the unblock judge parks it on a pr_on_branch hold and
-          # resumes it after that PR merges. Say so, and page at WARNING
-          # instead of CRITICAL. Every other reason keeps the old comment and
-          # page. The "Planning blocked:" opening stays, because
-          # orchestrate_lib.py reads it as an automation comment.
+          # resumes it after that PR merges. Say so, and alert at DEBUG
+          # instead of CRITICAL (no person has to act, #11294). Every other
+          # reason keeps the old comment and page. The "Planning blocked:"
+          # opening stays, because orchestrate_lib.py reads it as an
+          # automation comment.
           PLAN_BLOCKED_WAIT_PR=""
           plan_blocked_wait_re='^work is delivered by open PR #([1-9][0-9]{0,8}); resume once it is merged$'
           if [[ "${BLOCKED_REASON}" =~ ${plan_blocked_wait_re} ]]; then
@@ -3269,9 +3270,12 @@ jobs:
             -f body="$(cat "${PLAN_COMMENT_FILE}")" >/dev/null
 
           if [ -n "${PLAN_BLOCKED_WAIT_PR}" ]; then
-            echo "PLAN_BLOCKED_WAIT issue=${ISSUE_NUMBER} pr=${PLAN_BLOCKED_WAIT_PR} level=WARNING"
+            # DEBUG, not WARNING: the unblock judge resumes the issue after the
+            # PR merges, so no person has to act (scripts/tg_helpers.sh level
+            # convention; alert inbox 2026-12-14, issue #11294).
+            echo "PLAN_BLOCKED_WAIT issue=${ISSUE_NUMBER} pr=${PLAN_BLOCKED_WAIT_PR} level=DEBUG"
             MSG="Planning for issue #${ISSUE_NUMBER} is waiting on open PR #${PLAN_BLOCKED_WAIT_PR}; it resumes automatically after that PR merges."
-            PLAN_BLOCKED_TG_LEVEL="WARNING"
+            PLAN_BLOCKED_TG_LEVEL="DEBUG"
           elif [ "${BLOCKED_CHECK_TRIAGE}" = "true" ]; then
             MSG="Planning blocked for issue #${ISSUE_NUMBER} (CI triage; the unblock judge will re-check): ${BLOCKED_REASON}"
             PLAN_BLOCKED_TG_LEVEL="WARNING"
