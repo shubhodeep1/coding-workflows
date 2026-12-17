@@ -265,18 +265,16 @@ main()
 	doctl compute snapshot list --resource droplet --format ID,Name,CreatedAt --no-header \
 		| awk '$2 ~ /^runner-bake-/' | sort -k3 -r | tail -n +"$((KEEP_SNAPSHOTS + 1))" \
 		| while read -r id name _; do
-			[ "${id}" = "${snapshot}" ] && continue
-			# The image live before this run is the rollback target; a leftover
-			# snapshot from a failed run must not push it out of the kept set.
-			[ "${id}" = "${current_image}" ] && continue
-			# Best effort: the new image is already deployed, so a failed prune
-			# must not turn the run into a false "rebake failed" alert.
-			if doctl compute snapshot delete "${id}" --force > /dev/null; then
+			# Keep the new image and the one it replaced (the rollback target).
+			[ "${id}" = "${snapshot}" ] || [ "${id}" = "${current_image}" ] && continue
+			# Best effort: the image is already deployed, so a failed delete must
+			# not fail the run (its alert would say the scaler did not move).
+			if doctl compute snapshot delete "${id}" --force > /dev/null 2>&1; then
 				log "outcome=pruned snapshot=${name}"
 			else
 				log "outcome=prune_failed snapshot=${name}"
 			fi
-		done || log "outcome=prune_failed reason=snapshot_list"
+		done || log "outcome=prune_failed reason=list"
 }
 
 main "$@"
