@@ -7360,7 +7360,7 @@ def _ci_intake_state(event: str = "push", head_branch: str = "main") -> dict:
 		job_logs={"9001": ci_log},
 		branches=["stable", "main"],
 		run_details={"500": {"id": 500, "repository": {"full_name": SELF_REPO}, "status": "completed", "conclusion": "failure",
-			"path": ".github/workflows/ci.yml", "event": event, "head_branch": head_branch}},
+			"path": ".github/workflows/ci.yml", "event": event, "head_branch": head_branch, "name": "CI"}},
 	)
 
 
@@ -16882,6 +16882,9 @@ def test_heal_priority_decision_only_for_default_branch_ci(facts: dict, expected
 	cli = subprocess.run(argv, capture_output=True, text=True, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
 	assert cli.returncode == 0, cli.stderr
 	assert json.loads(cli.stdout) == decision
+
+
+def test_heal_priority_cli_without_arguments_fails_closed() -> None:
 	empty = subprocess.run([sys.executable, str(LIB_PATH), "heal-priority"], capture_output=True, text=True, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
 	assert empty.returncode == 0 and json.loads(empty.stdout) == {"priority": "none", "reason": "not_workflow_run"}
 
@@ -16898,6 +16901,14 @@ def test_intake_default_branch_ci_heal_issue_gets_priority_label() -> None:
 	assert "WORKFLOW_HEAL heal_priority priority=default_branch_ci reason=ok " in result.stdout
 	labels = _heal_priority_composed_labels(state_after)
 	assert heal.HEAL_LABEL in labels and heal.HEAL_PRIORITY_LABEL in labels
+
+
+def test_intake_priority_uses_verified_run_branch_not_payload() -> None:
+	# The payload says feature/x, GitHub's run data says main: the verified run decides.
+	result, state_after, _ = _run_intake(_ci_run_payload("feature/x"), _ci_intake_state(), diagnosis=DIAG_WORKFLOW_DEFECT, extra_env={"WORKFLOW_HEAL_DEFAULT_BRANCH": "main"})
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert "WORKFLOW_HEAL heal_priority priority=default_branch_ci reason=ok " in result.stdout
+	assert heal.HEAL_PRIORITY_LABEL in _heal_priority_composed_labels(state_after)
 
 
 def _heal_priority_fp_from_body(body: str) -> str:
@@ -16937,10 +16948,14 @@ def test_intake_non_default_branch_ci_heal_issues_get_no_priority() -> None:
 	)
 	nightly_state = _ci_intake_state(event="schedule")
 	nightly_state["run_details"]["500"]["path"] = ".github/workflows/nightly-validation-selftest.yml"
+	nightly_state["run_details"]["500"]["name"] = "Nightly Validation Self-Test"
 	nightly_state["jobs"]["500"][0]["workflow_name"] = "Nightly Validation Self-Test"
 	autofix_state = _intake_state(jobs={"500": [{"id": 9001, "name": "review / codex-agent", "workflow_name": "AI Review", "conclusion": "failure", "steps": [{"name": "Run editor", "conclusion": "failure"}]}]}, job_logs={"9001": "2026-09-21T01:49:26.000Z ##[error]Process completed with exit code 1.\n"})
+	# The release run is verified on main, so only its workflow keeps it out.
+	gate_run = {"id": 500, "repository": {"full_name": SELF_REPO}, "head_sha": SHA_A, "html_url": f"https://github.com/{SELF_REPO}/actions/runs/500",
+		"status": "completed", "conclusion": "failure", "path": ".github/workflows/test-and-mark-stable.yml", "head_branch": "main", "name": "Test & Mark Stable Release", "pull_requests": []}
 	for payload, state, expected_reason in (
-		(_gate_run_payload(), _gate_state(), "not_ci_workflow"),
+		(_gate_run_payload(), _gate_state(run_details={"500": gate_run}), "not_ci_workflow"),
 		(_autofix_payload(), autofix_state, "not_workflow_run"),
 		(nightly_payload, nightly_state, "not_ci_workflow"),
 	):
@@ -16964,6 +16979,9 @@ def test_intake_heal_priority_contract() -> None:
 	helper = text[text.index("_heal_priority_decide()"):decide_call]
 	assert 'python3 "${HEAL_PY}" heal-priority' in helper
 	assert "gh api" not in helper and "gh_retry" not in helper
+	# Branch and workflow come from the provenance-verified run, not the payload.
+	assert "HEAD_BRANCH" not in helper and "PAYLOAD_WORKFLOW_NAME" not in helper
+	assert '"${PROVENANCE_RUNS}"' in helper and '--head-branch "${priority_branch}"' in helper
 	assert "log \"heal_priority priority=${HEAL_PRIORITY} reason=${HEAL_PRIORITY_REASON}" in helper
 	# The issue list carries labels from the same read (§14).
 	fetch = text[text.index("_heal_fetch_issue_list()"):text.index("_heal_occurrence_login()")]
@@ -16978,6 +16996,15 @@ def test_intake_heal_priority_contract() -> None:
 	# Occurrence path: the duplicate branch adds the missing label.
 	duplicate = text[text.index('case "${ACTION}" in\n\tduplicate)'):]
 	duplicate = duplicate[:duplicate.index("\n\t\t;;")]
-	assert '--add-label "${HEAL_PRIORITY_LABEL}"' in duplicate
-	assert 'HEAL_PRIORITY}" = "default_branch_ci"' in duplicate
-	assert duplicate.index("_heal_record_occurrence") < duplicate.index('--add-label "${HEAL_PRIORITY_LABEL}"')
+	assert '_heal_priority_label_existing "${EXISTING_REPO}" "${EXISTING}" duplicate' in duplicate
+	assert duplicate.index("_heal_record_occurrence") < duplicate.index("_heal_priority_label_existing")
+	label_existing = text[text.index("_heal_priority_label_existing()"):]
+	label_existing = label_existing[:label_existing.index("\n}\n")]
+	assert '[ "${HEAL_PRIORITY}" = "default_branch_ci" ] || return 0' in label_existing
+	assert '--add-label "${HEAL_PRIORITY_LABEL}"' in label_existing and "pull_request != true" in label_existing
+	assert text.index("_heal_priority_label_existing()") < text.index('case "${ACTION}" in\n\tduplicate)')
+	# Duplicate-issue gate: the occurrence it records relabels a listed heal issue too.
+	gate_arm = text[text.index("\t\tcomment_existing)\n"):]
+	gate_arm = gate_arm[:gate_arm.index("\n\t\t\t;;")]
+	assert '_heal_priority_label_existing "${gate_repo}" "${gate_number}" dedup_gate' in gate_arm
+	assert gate_arm.index("_heal_dedup_gate_occurrence") < gate_arm.index("_heal_priority_label_existing") < gate_arm.index("exit 0")
