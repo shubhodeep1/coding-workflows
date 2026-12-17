@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.88,
+  "details": "Nearly every merged implementation PR adds both an agents.d fragment and a changelog.d fragment, and none edit agents.md. Plans should list both fragments in the files likely to change, so concurrent PRs and orchestrator integration branches don't conflict.",
+  "fingerprint": "9bd144a93a69286e6026c4a8d3088b0964ad02fe8cf05306af651ea50848fc44",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "50067942116",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50067942116",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11094",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11134",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11327",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11342",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11390",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11098",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11140",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11396",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11402",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11407"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261217140139_f599d8b76a",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Docs belong in agents.d/<issue>-<slug>.md fragments, and every PR also adds a changelog.d/ fragment. Do not edit agents.md directly.",
+  "timestamps": {
+    "created_at": "2026-12-17T14:01:39Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
