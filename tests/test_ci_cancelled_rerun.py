@@ -2529,3 +2529,42 @@ def test_backstop_completed_arm_window_covers_a_long_threshold():
 	assert lines == [] and not post.called
 	assert HELPER._ci_backstop_recent_seconds(20) == HELPER.CI_SELF_HOSTED_BACKSTOP_RECENT_SECONDS
 	assert HELPER._ci_backstop_recent_seconds(600) == 600 * 60 + 3600
+
+
+@pytest.mark.parametrize("where", ["active", "completed"])
+def test_backstop_completed_arm_skips_a_run_with_a_newer_final_ci_on_its_head(where):
+	"""Issue #11421: an attempt 2 of the older run would cancel the newer one (ci-final-pr-<n>, cancel-in-progress)."""
+	run = _final_run(status="completed", conclusion="cancelled", age_minutes=40)
+	unserved = _droplet_job(status="completed", conclusion="cancelled")
+	newer = _final_run(501, status="queued" if where == "active" else "completed", age_minutes=10,
+		conclusion=None if where == "active" else "success", title="CI [pr:7] [delta]")
+	kwargs = {"active": [newer], "completed": [run]} if where == "active" else {"completed": [run, newer]}
+	lines, reads, _cancel, post = _backstop(jobs={500: [unserved]}, **kwargs)
+	assert "CI_SELF_HOSTED_BACKSTOP run=500 outcome=skipped reason=newer_run_on_head" in lines
+	assert not post.called and all(call.args[1] != 500 for call in reads.call_args_list)
+	# An older final CI on the same head does not block the re-run.
+	older = _final_run(499, status="completed", conclusion="cancelled", age_minutes=50, attempt=2)
+	lines, _reads, _cancel, post = _backstop(completed=[run, older], jobs={500: [unserved]})
+	assert lines == ["CI_SELF_HOSTED_BACKSTOP run=500 outcome=rerun_sent reason=cancelled_unserved"]
+
+
+def test_backstop_active_arm_defers_the_rerun_when_a_newer_final_ci_exists():
+	newer = _final_run(501, status="completed", conclusion="success", age_minutes=5)
+	lines, _reads, cancel, post = _backstop(active=[_final_run()], completed=[newer], jobs={500: [_droplet_job()]})
+	cancel.assert_called_once_with(HELPER.SOURCE_REPO, 500)
+	assert not post.called
+	assert lines == ["CI_SELF_HOSTED_BACKSTOP run=500 outcome=rerouted reason=rerun_pending queued_jobs=1"]
+
+
+def test_backstop_main_fallback_listing_drops_wedged_queued_runs():
+	run = _final_run()
+	wedged = _final_run(502)
+	listings = {"queued": [run, wedged], "in_progress": [], "pending": [], "completed": []}
+	HELPER._CI_BACKSTOP_LISTINGS.clear()
+	with mock.patch.object(HELPER.time, "time", return_value=BACKSTOP_NOW), \
+		mock.patch.object(HELPER, "list_runs", side_effect=lambda _r, status: listings[status]), \
+		mock.patch.object(HELPER, "_is_wedged_queued", side_effect=lambda item, _now, _guard: item["id"] == 502), \
+		mock.patch.object(HELPER, "current_pr_heads", return_value=BACKSTOP_HEADS), \
+		mock.patch.object(HELPER, "ci_self_hosted_backstop") as backstop, contextlib.redirect_stdout(io.StringIO()):
+		HELPER.ci_self_hosted_backstop_main(HELPER.SOURCE_REPO, False)
+	assert backstop.call_args.args[1] == [run]

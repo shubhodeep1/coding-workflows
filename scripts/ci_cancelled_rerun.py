@@ -3939,6 +3939,30 @@ def _ci_backstop_final_run(run: object) -> bool:
 		and isinstance(run.get("display_title"), str) and bool(CI_SELF_HOSTED_FINAL_TITLE.fullmatch(run["display_title"]))
 
 
+def _ci_backstop_newer_run_on_head(run: dict, active: list, completed: list) -> bool:
+	"""True when a newer final CI (any attempt) exists for the run's head.
+
+	Final CI's concurrency group (ci-final-pr-<n>, cancel-in-progress) would
+	let an attempt 2 of the older run cancel the newer one, which is what CI
+	reports for the head now; process() skips the same way (its `newest`).
+	"""
+	head_sha = run.get("head_sha")
+	if not isinstance(head_sha, str) or not head_sha:
+		return False
+	order = (_iso_epoch(run.get("created_at")) or 0, run["id"])
+	for other in list(active) + list(completed):
+		if not isinstance(other, dict) or other.get("id") == run["id"] or other.get("head_sha") != head_sha \
+				or other.get("event") != "workflow_dispatch" or not isinstance(other.get("path"), str) \
+				or other["path"].split("@", 1)[0] != ".github/workflows/ci.yml" \
+				or not isinstance(other.get("display_title"), str) \
+				or not CI_SELF_HOSTED_FINAL_TITLE.fullmatch(other["display_title"]) \
+				or not positive_number(other.get("id")):
+			continue
+		if (_iso_epoch(other.get("created_at")) or 0, other["id"]) > order:
+			return True
+	return False
+
+
 def ci_self_hosted_backstop(repo: str, active: list, completed: list, now_epoch: int, dry_run: bool,
 		threshold_minutes: int, sleep=time.sleep, heads: dict | None = None) -> None:
 	if repo != SOURCE_REPO:
@@ -3985,7 +4009,8 @@ def ci_self_hosted_backstop(repo: str, active: list, completed: list, now_epoch:
 		# Same rule as the completed arm: re-run only the open PR's current
 		# head now; without a head map the completed arm decides on a later tick.
 		title = CI_SELF_HOSTED_FINAL_TITLE.fullmatch(run["display_title"])
-		current_head = heads is not None and title is not None and heads.get(int(title.group(1))) == run.get("head_sha")
+		current_head = heads is not None and title is not None and heads.get(int(title.group(1))) == run.get("head_sha") \
+			and not _ci_backstop_newer_run_on_head(run, active, completed)
 		if completed_now and current_head and rerun_failed_jobs(repo, run_id):
 			_ci_backstop_log(run_id, "rerouted", f"queue_timeout queued_jobs={len(stuck)}")
 		else:
@@ -4005,6 +4030,11 @@ def ci_self_hosted_backstop(repo: str, active: list, completed: list, now_epoch:
 			# A superseded head or a closed PR: its re-run would cancel the
 			# current head's final CI.
 			_ci_backstop_log(run["id"], "skipped", "superseded_head")
+			continue
+		if _ci_backstop_newer_run_on_head(run, active, completed):
+			# A newer final CI on the same head (dispatched after this run was
+			# cancelled): this run's attempt 2 would cancel it.
+			_ci_backstop_log(run["id"], "skipped", "newer_run_on_head")
 			continue
 		if reads >= CI_SELF_HOSTED_BACKSTOP_MAX_RUNS:
 			_ci_backstop_log(run["id"], "skipped", "tick_cap")
@@ -4059,7 +4089,9 @@ def ci_self_hosted_backstop_main(repo: str, dry_run: bool) -> None:
 			active = []
 			for status in ACTIVE_STATUSES:
 				try:
-					active.extend(list_runs(repo, status))
+					# Wedged queued zombie runs are left out, as in process().
+					active.extend(run for run in list_runs(repo, status)
+						if not _is_wedged_queued(run, now_epoch, "ci_cancelled_rerun"))
 				except (ValueError, OSError, subprocess.TimeoutExpired) as exc:
 					reason = str(exc) if isinstance(exc, ValueError) else "api_unavailable"
 					_ci_backstop_log("-", "failed", f"listing_unavailable status={status} detail={reason}")
