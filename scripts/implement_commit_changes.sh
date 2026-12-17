@@ -10,6 +10,8 @@ set -euo pipefail
 
 if [ "${HEAL_ROUTE:-false}" = true ]; then
   HEAL_SCOPE_FILE="${HEAL_SCOPE_FILE:-${RUNNER_TEMP:-/tmp}/heal-scope-${GITHUB_RUN_ID:-local}.txt}"
+  # Exits before the EXIT trap and STEP_STDERR_FILE exist, so this refusal
+  # emits no IMPLEMENT_COMMIT_RESULT line; its ::error:: text is the record.
   [ -s "${HEAL_SCOPE_FILE}" ] || { echo '::error::Verified heal scope missing; refusing commit.' >&2; exit 1; }
   export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
   export GIT_CONFIG_COUNT=5
@@ -69,12 +71,32 @@ implement_log_tracked_symlink_deletes() {
 
 FAILED_COMMAND=""
 LAST_COMMAND=""
+# Refusal class reported by on_step_exit in IMPLEMENT_COMMIT_RESULT. This
+# unconditional assignment overwrites any inherited env value, so it cannot
+# spoof the result line (an inherited export flag is kept; only the value is reset).
+IMPLEMENT_COMMIT_GUARD="none"
 trap 'LAST_COMMAND="${BASH_COMMAND}"' DEBUG
 trap 'FAILED_COMMAND="${BASH_COMMAND}"' ERR
 on_step_exit() {
   local exit_code="$?"
   trap - DEBUG ERR EXIT
   set +e
+  # IMPLEMENT_COMMIT_RESULT (issue #11327): one parseable result line per
+  # run. The guard class is restricted to [a-z0-9_] with an explicit list
+  # (a [a-z] range can match uppercase in some locales). Never changes the
+  # exit status.
+  local commit_result_guard="${IMPLEMENT_COMMIT_GUARD:-none}"
+  local commit_result_outcome="ok"
+  commit_result_guard="${commit_result_guard//[^abcdefghijklmnopqrstuvwxyz0123456789_]/}"
+  if [ "${exit_code}" -eq 0 ]; then
+    commit_result_guard="none"
+  else
+    commit_result_outcome="refused"
+    if [ -z "${commit_result_guard}" ] || [ "${commit_result_guard}" = "none" ]; then
+      commit_result_guard="unhandled"
+    fi
+  fi
+  echo "IMPLEMENT_COMMIT_RESULT outcome=${commit_result_outcome} exit_code=${exit_code} guard=${commit_result_guard}" || true
   exec 2>&3 || true
   exec 3>&- || true
   wait || true
@@ -130,6 +152,7 @@ if [ -n "${fetched_manifest_path}" ] && [ -f "${fetched_manifest_path}" ]; then
       printf '%s\n' "${unsafe_fetched_paths}"
       echo '__DCD_EOF__'
     } >> "$GITHUB_OUTPUT"
+    IMPLEMENT_COMMIT_GUARD=unsafe_fetched_manifest
     exit 1
   fi
   if [ "${#safe_fetched_paths[@]}" -gt 0 ]; then
@@ -185,6 +208,7 @@ if [ -n "${staged_support_ledger}" ] || [ -n "${staged_support_base_dir}" ]; the
       echo "staged_support_rebase_conflict=true"
       echo "staged_support_rebase_conflict_files=${staged_support_ledger:-STAGED_SUPPORT_LEDGER}"
     } >> "$GITHUB_OUTPUT"
+    IMPLEMENT_COMMIT_GUARD=staged_support_ledger_missing
     exit 1
   fi
   if [ -z "${staged_support_base_dir}" ] || [ ! -d "${staged_support_base_dir}" ]; then
@@ -193,6 +217,7 @@ if [ -n "${staged_support_ledger}" ] || [ -n "${staged_support_base_dir}" ]; the
       echo "staged_support_rebase_conflict=true"
       echo "staged_support_rebase_conflict_files=${staged_support_base_dir:-STAGED_SUPPORT_BASE_DIR}"
     } >> "$GITHUB_OUTPUT"
+    IMPLEMENT_COMMIT_GUARD=staged_support_base_missing
     exit 1
   fi
   staged_support_restored=0
@@ -209,6 +234,7 @@ if [ -n "${staged_support_ledger}" ] || [ -n "${staged_support_base_dir}" ]; the
           echo "staged_support_rebase_conflict=true"
           echo "staged_support_rebase_conflict_files=${staged_support_path}"
         } >> "$GITHUB_OUTPUT"
+        IMPLEMENT_COMMIT_GUARD=staged_support_ledger_invalid
         exit 1
         ;;
     esac
@@ -312,6 +338,7 @@ if [ -n "${staged_support_ledger}" ] || [ -n "${staged_support_base_dir}" ]; the
         echo "staged_support_auto_release_safe=true"
       fi
     } >> "$GITHUB_OUTPUT"
+    IMPLEMENT_COMMIT_GUARD=staged_support_rebase
     exit 1
   fi
 fi
@@ -558,6 +585,7 @@ echo "Staged files before commit:"
 git diff --cached --name-only | sed 's/^/ - /' || true
 if [ "${is_self_repo}" = "false" ] && git diff --cached --name-only | grep -E '^\.github/(prompts|scripts)/'; then
   echo "Error: .github/prompts or .github/scripts is staged"
+  IMPLEMENT_COMMIT_GUARD=github_support_dir_staged
   exit 1
 fi
 
@@ -655,6 +683,7 @@ if [ -n "${deleted_staged}" ]; then
       printf '%s\n' "${deleted_staged}"
       echo '__DCD_EOF__'
     } >> "$GITHUB_OUTPUT"
+    IMPLEMENT_COMMIT_GUARD=canonical_source_delete
     exit 1
   fi
 
@@ -684,6 +713,7 @@ if [ -n "${deleted_staged}" ]; then
       printf '%s\n' "${deleted_staged}"
       echo '__DCD_EOF__'
     } >> "$GITHUB_OUTPUT"
+    IMPLEMENT_COMMIT_GUARD=bulk_delete
     exit 1
   fi
 fi
@@ -736,6 +766,7 @@ if [ -n "${automation_paths}" ]; then
     } >> "$GITHUB_OUTPUT"
     echo "::error::Automation-path grant denied ${automation_count} staged path(s)."
     echo "IMPLEMENT_AUTOMATION_PATH_GUARD mode=check outcome=rejected reason=${automation_reason} issue=${ISSUE_NUMBER} count=${automation_count}"
+    IMPLEMENT_COMMIT_GUARD=automation_path
     exit 1
   fi
   echo "IMPLEMENT_AUTOMATION_PATH_GUARD mode=check outcome=granted issue=${ISSUE_NUMBER} count=0"
@@ -788,6 +819,7 @@ else
       10)
         if [ "${HEAL_ROUTE:-false}" = true ]; then
           echo '::error::Verified heal scope is empty; refusing scope check.' >&2
+          IMPLEMENT_COMMIT_GUARD=heal_scope_empty
           exit 1
         fi
         echo "::notice::files_touched scope guard skipped: issue declares no files_touched allowlist."
@@ -812,12 +844,14 @@ else
             echo '__SVA_EOF__'
           } >> "$GITHUB_OUTPUT"
           rm -f "${scope_allowlist_file}"
+          IMPLEMENT_COMMIT_GUARD=files_touched_scope
           exit 1
         fi
         ;;
       *)
         if [ "${HEAL_ROUTE:-false}" = true ]; then
           echo "::error::Heal scope guard failed with exit ${scope_rc}; refusing scope check." >&2
+          IMPLEMENT_COMMIT_GUARD=heal_scope_guard_error
           exit 1
         fi
         echo "::warning::files_touched scope guard failed open (helper exit ${scope_rc}); staged change set not scope-checked this run."
@@ -902,6 +936,7 @@ elif [ "${HEAL_ROUTE:-false}" != true ] && [ -n "${ISSUE_BODY_FILE:-}" ] && [ -f
           printf '%s\n' "${remediation_staged}" | sed '/^$/d'
           echo '__SVF_EOF__'
         } >> "$GITHUB_OUTPUT"
+        IMPLEMENT_COMMIT_GUARD=remediation_no_code
         exit 1
         ;;
       *)
@@ -1035,6 +1070,7 @@ if [ "${SCOPE_LOCK_LABEL_ENABLED:-false}" = "true" ] && [ -n "${ISSUE_SCOPE_LOCK
         } >> "$GITHUB_OUTPUT"
         rm -f "${scope_allowlist_file}"
         git reset --hard HEAD^ >/dev/null 2>&1
+        IMPLEMENT_COMMIT_GUARD=scope_lock_label
         exit 1
         ;;
       *)
