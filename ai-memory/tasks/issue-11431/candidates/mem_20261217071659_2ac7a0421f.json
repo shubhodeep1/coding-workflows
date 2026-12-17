@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: How should a reader-captured record show where it came from, given that `level_source` currently means \"how the level was decided\" (`header`, `text` or `default`)?\nChoices:\n- A: Leave `level_source` meaning what it does now: the reader's record gets its level from the message text (`text` or `default`). Where the record came from goes only in the new `seen_by` field (`relay`, `reader` or `relay+reader`). (RECOMMENDED)\n- B: Follow the issue as written: add `reader` as a fourth `level_source` value and set it on every reader record, which also changes the field's meaning for anything that reads it.\nQ2: Where should the reader's cursor (the last message id read in each chat) be kept so a restart picks up where it stopped?\nChoices:\n- A: In the relay's Durable Object storage. The reader reads and updates it through a relay endpoint that checks the same `ALERT_READER_TOKEN`, so the reader app holds no GitHub token and the inbox repository has a single writer. (RECOMMENDED)\n- B: As a cursor file in `shubhodeep1/alert-inbox`. The reader app would get its own fine-grained inbox token (a new secret placeholder) and write to the repository directly.\n**Note:** A requires edits to `tools/alert-relay/src/buffer.ts`; see Q3.\nQ3: Matching a reader message to a record the relay already captured, and marking that record `seen_by=relay+reader`, means the Durable Object has to keep a record of recent captures. That needs at least 48 hours to cover the first-start backfill. It also means changing a record the relay has already written to the inbox. Both need edits to `tools/alert-relay/src/buffer.ts`, which is not in `files_touched`. How should this be handled?\nChoices:\n- A: Add `tools/alert-relay/src/buffer.ts` and `tools/alert-relay/test/buffer.test.ts` to scope. Keep a list of recent capture hashes (at least 48 hours) in the Durable Object. On a match, write the relay's record again at its existing path with `seen_by=relay+reader`. New relay records start with `seen_by=relay`. (RECOMMENDED)\n- B: Add the same two files to scope, but leave a matched relay record unchanged: the reader's copy is dropped and logged as `duplicate`, and only records the relay never saw get `seen_by=reader`. Nothing ever gets `relay+reader`.\n- C: Keep `files_touched` as written, so the change stays in `index.ts`. Matching then works only while the relay's record is still waiting in the Durable Object (about `FLUSH_SECONDS`, 60 s by default). Older matches, including the whole backfill, would be logged as `reader_only` by mistake.\n**Note:** C cannot be combined with Q2:A; choosing both will need another round of clarification.",
+  "fingerprint": "0a387a93e2ce7e5ca822bdc9a79e6dff7fcca24cb3da904e2ed58727a3fa2aeb",
+  "lineage": {
+    "issue_number": 11431,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "49998038396",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49998038396",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261217071659_2ac7a0421f",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11431,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "49998038396"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #11431 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-17T07:16:59Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
