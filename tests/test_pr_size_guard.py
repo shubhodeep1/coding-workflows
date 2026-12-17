@@ -549,16 +549,11 @@ def test_settings_wire_the_guard_under_both_matchers():
 	# `.claude/settings.json` is in `.github/ai/claude_template_divergence.json`,
 	# so the live-copy sync never carries it and every settings change goes into
 	# both copies by hand; the pipeline cannot write the live copy. The two
-	# `PreToolUse` entries therefore land in both copies in one hand edit
-	# (tracked in #11289). Until then neither copy carries them, because the
-	# existing `test_template_parity` tests (`settings_match_template()`) fail
-	# when only the template does. Any copy that carries the hook must wire it
-	# exactly under both matchers.
-	paths = [path for path in (TEMPLATE_SETTINGS_PATH, LIVE_SETTINGS_PATH) if path.is_file() and _size_guard_entries(path)]
-	if not paths:
-		# Report the missing wiring instead of passing with no assertion; once
-		# the hand edit lands, the assertions below run on every wired copy.
-		pytest.xfail("pr_size_guard.py is not wired in any .claude/settings.json copy yet (tracked in #11289)")
+	# `PreToolUse` entries are in both copies (the existing `test_template_parity`
+	# tests, `settings_match_template()`, fail when only one copy carries them).
+	# Every copy present must wire the hook exactly under both matchers; an
+	# unwired copy fails here instead of silently detaching the guard.
+	paths = [TEMPLATE_SETTINGS_PATH] + ([LIVE_SETTINGS_PATH] if LIVE_SETTINGS_PATH.is_file() else [])
 	for path in paths:
 		entries = _size_guard_entries(path)
 		assert sorted(entry["matcher"] for entry in entries) == sorted(guard.SETTINGS_MATCHERS), path
