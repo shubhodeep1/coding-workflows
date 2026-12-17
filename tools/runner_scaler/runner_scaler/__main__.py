@@ -35,6 +35,9 @@ BOOT_SCRIPT = Path(__file__).resolve().parent.parent / "bootstrap" / "runner-boo
 # more at the defaults, so the worst case is about 3,450 GitHub calls an hour,
 # under the installation's 5,000 (CLAUDE.md §15). Pending lost-runner re-runs
 # add at most 12 calls an hour per pending job (reconcile.PENDING_RERUN_RETRY_SECONDS).
+# Before a queued_without_supply page, each overdue queued job is re-read at most
+# 12 times an hour (reconcile.STALE_CHECK_RETRY_SECONDS), at most
+# reconcile.STALE_CHECKS_PER_PASS per repository per pass, stopping on a rate limit.
 MIN_PASS_INTERVAL_SECONDS = 15
 
 
