@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/ci.yml:7001-7004 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna]\n  PROBLEM: The `lint` aggregate check failed because the needed job `tests-system-python` (shard 5) was cancelled, and the aggregate treats a cancelled job as unsuccessful and exits 1.\n  WHY: The red required check blocks merge until the cancelled shard is re-run. No hunk in this PR causes it. Both reviewers rated it NIT, and the z-ai_glm-5_3-flash reviewer noted it in its verification notes without raising it as a finding.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- .github/workflows/ci.yml:7003 | severity=NIT | confidence=4\n  PROBLEM: The failed \"lint\" check-run on head fd9f527edfacd3c72165b68d2a75adf7ca20c8a3 is red only because the needed job \"tests-system-python\" (shard 5) ended \"cancelled\". No hunk in this PR maps to it.\n  WHY: The aggregate treats a cancelled needed job as unsuccessful and exits 1, so this required check blocks merge until the shard is re-run.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/ci.yml:7001-7004 | severity=NIT | confidence=5\n  PROBLEM: The PR's `lint` check failed because `tests-system-python` was cancelled. The aggregate treats that result as unsuccessful and exits with status 1.\n  WHY: The PR remains blocked on a red `lint` check until the cancelled test job completes successfully. This failure is not attributable to the changed hunks.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "99fae35e82dc5f6f6416e1ecb0238fa38133503bc4a6cde0a31a3092413727bf",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11295,
+    "run_id": "50035773000",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50035773000",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261217110547_fcc895e765",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11295,
+    "run_id": "50035773000"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-17T11:05:47Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
