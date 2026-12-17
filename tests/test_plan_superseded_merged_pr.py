@@ -8,6 +8,7 @@ is a re-issue (no labels, pipeline author) of check-failure triage issue
 
 from __future__ import annotations
 
+import hashlib
 import json
 import subprocess
 import sys
@@ -321,3 +322,218 @@ def test_cli_writes_json_and_rejects_bad_repo(tmp_path):
 	bad = subprocess.run([sys.executable, "-I", "-B", str(script), "classify", "--issue-meta-file", str(meta),
 		"--repo", "not a repo", "--out", str(out)], capture_output=True, text=True, env=env)
 	assert bad.returncode == 2
+
+
+# ---------------------------------------------------------------------------
+# Issue #11134: `not-planned`, an answered "build nothing" decision.
+# Plain loops rather than pytest.mark.parametrize for the new cases.
+
+NP_QUESTIONS = "\n".join([
+	"### Clarification needed",
+	"",
+	"**Q1:** Should this issue re-deliver Phase 5a?",
+	"- **A** — Keep the decision. Build nothing here and close this issue as not planned (RECOMMENDED)",
+	"- **B** — Re-deliver Phase 5a from the design doc",
+	"- **C** — Close this issue as not planned and open a new one",
+	"",
+	"**Q2:** Which branch?",
+	"- **A** — main (RECOMMENDED)",
+	"- **B** — develop",
+	"",
+	"<!-- ai:clarification-questions -->",
+])
+NP_AUTO_ANSWER = (
+	"/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\n"
+	"DECISIONS:\nQ1: A\nQ2: A\n\nRATIONALE:\nQ1: The owner already decided.\nQ2: main.\n"
+)
+NP_OUTPUT = "\n".join([
+	"PLAN_OUTCOME: not_planned question=Q1 option=A reason=Phase 5 superseded by an owner decision of 2026-12-08",
+	"PLAN_SELF_CHECK: BLOCKER: answered decision is to build nothing; close as not planned",
+	"STATUS: NOT_CLEAR",
+])
+
+
+def np_comment(body: str, *, ts: str, author: str = PIPELINE, association: str = "OWNER", cid: int = 1) -> dict:
+	return {"id": cid, "body": body, "created_at": ts, "user": {"login": author}, "author_association": association,
+		"html_url": f"https://github.com/{REPO}/issues/6428#issuecomment-{cid}"}
+
+
+def np_thread(answer: str = NP_AUTO_ANSWER, *, answer_author: str = PIPELINE, answer_association: str = "OWNER",
+	questions_author: str = PIPELINE, questions_association: str = "OWNER") -> list[dict]:
+	return [
+		np_comment(NP_QUESTIONS, ts="2026-12-10T10:00:00Z", author=questions_author, association=questions_association, cid=11),
+		np_comment(answer, ts="2026-12-10T11:00:00Z", author=answer_author, association=answer_association, cid=12),
+	]
+
+
+def np_meta(*, state: str = "open", labels=("ai:planning", "ai:orchestrator-managed")) -> dict:
+	return {"number": 6428, "state": state, "labels": [{"name": name} for name in labels]}
+
+
+def test_not_planned_auto_answer_picking_recommended_closes():
+	result = psm.not_planned_decision(NP_OUTPUT, np_thread(), np_meta(), PIPELINE, REPO)
+	assert result["outcome"] == "not_planned", result
+	assert (result["question"], result["option"], result["answer_source"]) == ("Q1", "A", "auto")
+	assert "Build nothing here" in result["option_text"]
+	body = result["comment_body"]
+	assert body.rstrip().splitlines()[-1] == "<!-- ai:plan-not-planned:v1 question=Q1 option=A -->"
+	assert "Phase 5 superseded by an owner decision" in body
+	assert "Should this issue re-deliver Phase 5a?" in body
+	assert "RECOMMENDED option" in body
+	assert f"https://github.com/{REPO}/issues/6428#issuecomment-12" in body
+
+
+def test_not_planned_auto_answer_picking_non_recommended_is_refused():
+	answer = NP_AUTO_ANSWER.replace("Q1: A\n", "Q1: C\n", 1)
+	output = NP_OUTPUT.replace("option=A", "option=C")
+	result = psm.not_planned_decision(output, np_thread(answer), np_meta(), PIPELINE, REPO)
+	assert (result["outcome"], result["reason"]) == ("plan", "auto_not_recommended")
+
+
+def test_not_planned_human_answer_may_pick_any_option():
+	for answer in ("/answer Q1: C, Q2: A", "/answer\n\nQ1: C\nQ2: A\n"):
+		output = NP_OUTPUT.replace("option=A", "option=C")
+		result = psm.not_planned_decision(output, np_thread(answer), np_meta(), PIPELINE, REPO)
+		assert result["outcome"] == "not_planned", (answer, result)
+		assert result["answer_source"] == "human"
+		assert "a person" in result["comment_body"]
+
+
+def test_not_planned_refusals_fail_closed():
+	other_answer = NP_AUTO_ANSWER.replace("Q1: A\n", "Q1: B\n", 1)
+	cases = [
+		("pick_mismatch", NP_OUTPUT, np_thread(other_answer), np_meta(), PIPELINE),
+		("no_marker", "STATUS: NOT_CLEAR", np_thread(), np_meta(), PIPELINE),
+		("marker_invalid", NP_OUTPUT + "\n" + NP_OUTPUT.splitlines()[0], np_thread(), np_meta(), PIPELINE),
+		("marker_invalid", "PLAN_OUTCOME: not_planned question=Q1 option=AB reason=x", np_thread(), np_meta(), PIPELINE),
+		("marker_invalid", "PLAN_OUTCOME: superseded", np_thread(), np_meta(), PIPELINE),
+		("untrusted_answer", NP_OUTPUT, np_thread(answer_author="outsider", answer_association="CONTRIBUTOR"), np_meta(), PIPELINE),
+		("no_questions", NP_OUTPUT, np_thread(questions_author="outsider", questions_association="NONE"), np_meta(), PIPELINE),
+		("tracking_issue", NP_OUTPUT, np_thread(), np_meta(labels=("ai:orchestrator-tracking",)), PIPELINE),
+		("terminal_label", NP_OUTPUT, np_thread(), np_meta(labels=("ai:closed",)), PIPELINE),
+		("issue_not_open", NP_OUTPUT, np_thread(), np_meta(state="closed"), PIPELINE),
+		("issue_not_open", NP_OUTPUT, np_thread(), None, PIPELINE),
+		("identity_unavailable", NP_OUTPUT, np_thread(), np_meta(), ""),
+		("no_answer", NP_OUTPUT, np_thread()[:1], np_meta(), PIPELINE),
+		("option_missing", NP_OUTPUT.replace("option=A", "option=D"),
+			np_thread(NP_AUTO_ANSWER.replace("Q1: A\n", "Q1: D\n", 1)), np_meta(), PIPELINE),
+		# Q2's RECOMMENDED option A says nothing about building nothing.
+		("option_not_no_work", NP_OUTPUT.replace("question=Q1", "question=Q2"), np_thread(), np_meta(), PIPELINE),
+	]
+	for reason, output, thread, meta, login in cases:
+		result = psm.not_planned_decision(output, thread, meta, login, REPO)
+		assert (result["outcome"], result["reason"]) == ("plan", reason), (reason, result)
+		assert "comment_body" not in result
+
+
+def test_not_planned_uses_the_latest_answer_and_questions_before_it():
+	later = np_comment("/answer Q1: B", ts="2026-12-10T12:00:00Z", cid=13)
+	result = psm.not_planned_decision(NP_OUTPUT, np_thread() + [later], np_meta(), PIPELINE, REPO)
+	assert (result["outcome"], result["reason"]) == ("plan", "pick_mismatch")
+	# Questions posted after the answer are not used.
+	thread = list(reversed(np_thread()))
+	thread[1] = dict(thread[1], created_at="2026-12-10T12:00:00Z")
+	result = psm.not_planned_decision(NP_OUTPUT, thread, np_meta(), PIPELINE, REPO)
+	assert (result["outcome"], result["reason"]) == ("plan", "no_questions")
+
+
+def test_not_planned_comment_text_is_sanitised():
+	output = NP_OUTPUT.replace("reason=Phase 5", "reason=`rm` @team <b>Phase\x07 5")
+	result = psm.not_planned_decision(output, np_thread(), np_meta(), PIPELINE, REPO)
+	assert result["outcome"] == "not_planned"
+	reason_line = next(line for line in result["comment_body"].splitlines() if line.startswith("- Reason:"))
+	for bad in ("`", "@", "<", ">", "\x07"):
+		assert bad not in reason_line
+	# A foreign answer URL is never shown.
+	thread = np_thread()
+	thread[1]["html_url"] = "https://evil.example/issues/1#issuecomment-1"
+	result = psm.not_planned_decision(NP_OUTPUT, thread, np_meta(), PIPELINE, REPO)
+	assert "evil.example" not in result["comment_body"]
+
+
+def test_not_planned_cli_reads_paginated_comments(tmp_path):
+	output = tmp_path / "output.txt"
+	output.write_text(NP_OUTPUT)
+	comments = tmp_path / "comments.json"
+	thread = np_thread()
+	comments.write_text(json.dumps(thread[:1]) + "\n" + json.dumps(thread[1:]))
+	meta = tmp_path / "meta.json"
+	meta.write_text(json.dumps(np_meta()))
+	out = tmp_path / "out.json"
+	script = REPO_ROOT / "scripts" / "plan_superseded_merged_pr.py"
+	env = {"PATH": "/usr/bin:/bin", "PYTHONDONTWRITEBYTECODE": "1"}
+	proc = subprocess.run([sys.executable, "-I", "-B", str(script), "not-planned", "--output-file", str(output),
+		"--comments-file", str(comments), "--issue-meta-file", str(meta), "--repo", REPO,
+		"--pipeline-login", PIPELINE, "--out", str(out)], capture_output=True, text=True, env=env)
+	assert proc.returncode == 0, proc.stderr
+	assert json.loads(out.read_text())["outcome"] == "not_planned"
+	assert "PLAN_SUPERSEDED_MERGED_PR not-planned outcome=not_planned reason=- question=Q1 option=A source=auto" in proc.stderr
+
+
+def test_not_planned_option_text_needs_a_bounded_positive_no_work_phrase():
+	# Review of #11134: substring matches ("no workaround", "is not planned")
+	# and negated forms never count as a no-work option.
+	for option_text, expected in (
+		("Add retry; no workaround exists", "plan"),
+		("Use the existing workflow, no workers needed", "plan"),
+		("Implement now; a v2 redesign is not planned", "plan"),
+		("Do not close this as not planned; implement the requested fix", "plan"),
+		("Implement the fix in X and do nothing else", "plan"),
+		("Build nothing more than the retry wrapper", "plan"),
+		("Build nothing except the retry wrapper", "plan"),
+		("Build nothing but the retry wrapper", "plan"),
+		("Do nothing besides adding the flag", "plan"),
+		("Implement nothing apart from the guard", "plan"),
+		("No work beyond the retry wrapper", "plan"),
+		("Build nothing except the retry wrapper, and close this issue as not planned", "plan"),
+		("Build nothing here except the guard", "plan"),
+		# The close branch must not accept an option that also asks for work.
+		("Close this issue as not planned and implement the retry wrapper", "plan"),
+		("Close this issue as not planned, then add a follow-up check", "plan"),
+		("Implement the retry wrapper and close this issue as not planned", "plan"),
+		# Unlisted verbs, "re-" forms and doubled consonants are work too.
+		("Close this issue as not planned and update the retry wrapper", "plan"),
+		("Migrate the poller and close this issue as not planned", "plan"),
+		("Close this issue as not planned, then rewrite the parser", "plan"),
+		("Close this issue as not planned after shipping the guard", "plan"),
+		("Close this issue as not planned and remove the old step", "plan"),
+		("Close this issue as not planned and port the helper", "plan"),
+		("Close this issue as not planned; the report already covers it", "not_planned"),
+		("Close this issue as not planned and open a new one", "not_planned"),
+		("Already delivered by PR 123; close this issue as not planned", "not_planned"),
+		("Keep it. Build nothing and close this issue as not planned", "not_planned"),
+		("No work needed; close this issue as not planned", "not_planned"),
+		("Do nothing.", "not_planned"),
+	):
+		questions = NP_QUESTIONS.replace(
+			"Keep the decision. Build nothing here and close this issue as not planned", option_text, 1)
+		thread = np_thread()
+		thread[0] = dict(thread[0], body=questions)
+		result = psm.not_planned_decision(NP_OUTPUT, thread, np_meta(), PIPELINE, REPO)
+		assert result["outcome"] == expected, (option_text, result)
+		if expected == "plan":
+			assert result["reason"] == "option_not_no_work", (option_text, result)
+
+
+def test_not_planned_reports_the_answer_id_and_refuses_without_one():
+	result = psm.not_planned_decision(NP_OUTPUT, np_thread(), np_meta(), PIPELINE, REPO)
+	assert result["answer_id"] == "12"
+	assert result["answer_digest"] == hashlib.sha256(NP_AUTO_ANSWER.encode("utf-8")).hexdigest()
+	thread = np_thread()
+	thread[1] = {key: value for key, value in thread[1].items() if key != "id"}
+	result = psm.not_planned_decision(NP_OUTPUT, thread, np_meta(), PIPELINE, REPO)
+	assert (result["outcome"], result["reason"]) == ("plan", "answer_id_missing")
+
+
+def test_not_planned_answer_command_is_case_insensitive():
+	# Review of #11134: plan.yml's trigger gate and freshness re-read match
+	# `/answer` case-insensitively, so the classifier must too.
+	output = NP_OUTPUT.replace("option=A", "option=C")
+	for answer in ("/Answer Q1: C, Q2: A", "/ANSWER\n\nQ1: C\nQ2: A\n"):
+		result = psm.not_planned_decision(output, np_thread(answer), np_meta(), PIPELINE, REPO)
+		assert result["outcome"] == "not_planned", (answer, result)
+		assert result["answer_source"] == "human"
+	# A capitalised automatic answer keeps the stricter RECOMMENDED rule.
+	answer = NP_AUTO_ANSWER.replace("/answer", "/Answer", 1).replace("Q1: A\n", "Q1: C\n", 1)
+	result = psm.not_planned_decision(output, np_thread(answer), np_meta(), PIPELINE, REPO)
+	assert (result["outcome"], result["reason"]) == ("plan", "auto_not_recommended")
