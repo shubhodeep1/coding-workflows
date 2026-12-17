@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.78,
+  "details": "Workflow edits such as adding step ids to review_autofix_sweep.yml, changing plan.yml, and adding a CI delta worker were paired with contract tests. The plan listed tests/test_workflow_file_size_limit.py and related contract tests as acceptance. New plan or CI logic went into scripts such as plan_ci_evidence.sh, plan_base_ci_gate.sh and ci_main_delta.sh, which keeps workflow files under the 480,000-byte guard.",
+  "fingerprint": "e963618e1a186fa48543589b12d971855b77403319e0223c6552754dcc23bef0",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "50067942116",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50067942116",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11094",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11134",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11327",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11342",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11390",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11098",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11140",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11396",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11402",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11407"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261217140534_7412cebf1f",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Workflow-only changes need guard tests, including the workflow file size limit, and heavy logic goes into scripts/ rather than inline run: bodies.",
+  "timestamps": {
+    "created_at": "2026-12-17T14:05:34Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
