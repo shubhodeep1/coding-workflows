@@ -28,6 +28,8 @@ job at most once per PENDING_RERUN_RETRY_SECONDS.
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import re
 import secrets
 import threading
@@ -45,6 +47,19 @@ DROPLET_TAG = "gh-runner"
 REPO_TAG_PREFIX = "gh-runner-repo-"
 JIT_PLACEHOLDER = "__RUNNER_JIT_CONFIG__"
 JIT_RE = re.compile(r"^[A-Za-z0-9+/=]{100,60000}$")
+# The droplet posts why it powered off (failed self-check, or the runner process
+# exited) to POST <public URL>/boot-report before it shuts down, so a boot
+# failure has a reason even though the droplet, and its console, are destroyed.
+# Each droplet gets its own token, HMAC-SHA256(webhook secret, "boot-report:" +
+# droplet name): it can only report for itself and holds no scaler credential.
+BOOT_REPORT_URL_PLACEHOLDER = "__BOOT_REPORT_URL__"
+BOOT_REPORT_TOKEN_PLACEHOLDER = "__BOOT_REPORT_TOKEN__"
+BOOT_REPORT_PATH = "/boot-report"
+BOOT_REPORT_URL_RE = re.compile(r"^https://[A-Za-z0-9.-]{1,253}(?::[0-9]{1,5})?/boot-report$")
+BOOT_REPORT_TOKEN_RE = re.compile(r"^[0-9a-f]{64}$")
+BOOT_REPORT_RESULTS = ("boot_failed", "runner_exited")
+BOOT_REPORT_REASON_RE = re.compile(r"^[a-z0-9_]{1,64}$")
+MAX_BOOT_REPORTS = 200
 MAX_USER_DATA_BYTES = 64 * 1024
 ORPHAN_RUNNER_DELETES_PER_PASS = 10
 DELETED_MEMORY_SECONDS = 600
@@ -52,6 +67,13 @@ MAX_COMPLETIONS = 1000
 # A job a webhook reported this recently survives a full scan that does not list
 # it yet (the runs listing can lag the webhook).
 SCAN_GRACE_SECONDS = 60
+# Consecutive failed DigitalOcean droplet lists before a do_api_error page.
+DO_LIST_FAILURES_BEFORE_ALERT = 3
+# Overdue queued jobs re-read per repository per pass before a queued_without_supply page.
+STALE_CHECKS_PER_PASS = 5
+# A job re-read by _oldest_still_queued is not re-read again for this long, so
+# an overdue queue costs at most 12 get_job calls an hour per job.
+STALE_CHECK_RETRY_SECONDS = 300
 # A job a webhook reported as started or completed is kept out of the queue for
 # this long, so a full scan that read it as queued just before it started cannot
 # put it back.
@@ -87,14 +109,29 @@ def _epoch(value: Any) -> float | None:
 def validate_user_data_template(template: str) -> None:
 	if template.count(JIT_PLACEHOLDER) != 1:
 		raise ValueError("boot script must contain the JIT placeholder exactly once")
+	for placeholder in (BOOT_REPORT_URL_PLACEHOLDER, BOOT_REPORT_TOKEN_PLACEHOLDER):
+		if template.count(placeholder) != 1:
+			raise ValueError(f"boot script must contain {placeholder} exactly once")
 	if not template.startswith("#!"):
 		raise ValueError("boot script must start with a shebang")
 
 
-def render_user_data(template: str, jit_config: str) -> str:
+def boot_report_token(secret: str, droplet: str) -> str:
+	return hmac.new(secret.encode("utf-8"), f"boot-report:{droplet}".encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def render_user_data(template: str, jit_config: str, *, report_url: str = "", report_token: str = "") -> str:
+	"""Fill the boot script's placeholders; an empty report URL or token turns boot reports off."""
 	if not JIT_RE.match(jit_config):
 		raise ValueError("JIT config is not base64")
+	if report_url and not BOOT_REPORT_URL_RE.match(report_url):
+		raise ValueError("boot report URL is not an https /boot-report URL")
+	if report_token and not BOOT_REPORT_TOKEN_RE.match(report_token):
+		raise ValueError("boot report token is not 64 hex characters")
+	if not (report_url and report_token):
+		report_url = report_token = ""
 	user_data = template.replace(JIT_PLACEHOLDER, jit_config, 1)
+	user_data = user_data.replace(BOOT_REPORT_URL_PLACEHOLDER, report_url, 1).replace(BOOT_REPORT_TOKEN_PLACEHOLDER, report_token, 1)
 	if len(user_data.encode("utf-8")) > MAX_USER_DATA_BYTES:
 		raise ValueError("user data exceeds 64 KiB")
 	return user_data
@@ -132,17 +169,23 @@ class Scaler:
 		self.completions: list[tuple[str, dict[str, Any]]] = []
 		self.webhook_seen: dict[int, float] = {}
 		self.started: dict[int, float] = {}
+		self.do_list_failures = 0
 		self.runner_seen: set[str] = set()
+		self.boot_reports: dict[str, dict[str, Any]] = {}
 		# Reconcile-loop state.
 		self.created: dict[str, tuple[float, str]] = {}
 		self.online_seen: set[str] = set()
 		self.counted: set[str] = set()
+		# Overdue job id -> when _oldest_still_queued last re-read it, so a stuck
+		# repository costs at most one get_job per job per queue_alert_minutes.
+		self.stale_checked: dict[int, float] = {}
 		self.idle_since: dict[str, float] = {}
 		self.deleted: dict[int, float] = {}
 		self.pending_reruns: dict[tuple[str, int], float] = {}
 		self.rerun_deferred_logged: set[tuple[str, int]] = set()
 		self.rerun_last_try: dict[tuple[str, int], float] = {}
 		self.annotation_attempts: dict[int, int] = {}
+		self.stale_checked: dict[int, float] = {}
 		self.last_full_scan = 0.0
 		self.last_pass_completed = clock()
 
@@ -190,6 +233,46 @@ class Scaler:
 				return "ignored_action"
 		return action
 
+	def handle_boot_report(self, droplet: str, token: str, payload: Any) -> tuple[int, str]:
+		"""Record why a droplet is powering off (POST /boot-report); the boot verdict uses it."""
+		secret = self.config.webhook_secret
+		if not secret:
+			self.log("boot_report_rejected", reason="no_secret")
+			return 401, "rejected"
+		if not droplet.startswith(f"{self.config.label}-") or len(droplet) > 100 or not re.fullmatch(r"[a-z0-9-]+", droplet):
+			self.log("boot_report_rejected", reason="bad_droplet", droplet=droplet[:100] or None)
+			return 401, "rejected"
+		if not hmac.compare_digest(boot_report_token(secret, droplet).encode("ascii"), token.encode("utf-8", "replace")):
+			self.log("boot_report_rejected", reason="bad_token", droplet=droplet)
+			return 401, "rejected"
+		if not isinstance(payload, dict) or payload.get("result") not in BOOT_REPORT_RESULTS:
+			self.log("boot_report_rejected", reason="bad_payload", droplet=droplet)
+			return 400, "invalid report"
+		reason = str(payload.get("reason") or "")
+		if not BOOT_REPORT_REASON_RE.match(reason):
+			reason = "unknown"
+		exit_code = payload.get("exit_code")
+		exit_code = exit_code if isinstance(exit_code, int) and not isinstance(exit_code, bool) else None
+		diag = " ".join(str(payload.get("diag") or "").split())[-1500:]
+		report = {"result": str(payload["result"]), "reason": reason, "exit_code": exit_code, "diag": diag}
+		with self._lock:
+			if droplet not in self.boot_reports and len(self.boot_reports) >= MAX_BOOT_REPORTS:
+				self.boot_reports.pop(next(iter(self.boot_reports)))
+			self.boot_reports[droplet] = report
+		self.log("boot_report", droplet=droplet, result=report["result"], reason=reason, exit_code=exit_code, diag=diag[-200:] or None)
+		return 202, "recorded"
+
+	@staticmethod
+	def _boot_detail(report: dict[str, Any] | None) -> str:
+		if not report:
+			return "no boot report"
+		detail = f"{report['result']} {report['reason']}"
+		if report["exit_code"] is not None:
+			detail += f" exit_code={report['exit_code']}"
+		if report["diag"]:
+			detail += f": …{report['diag'][-300:]}"
+		return detail
+
 	# --- reconcile pass ------------------------------------------------------
 
 	def healthy(self) -> bool:
@@ -209,12 +292,17 @@ class Scaler:
 		try:
 			droplets = [item for item in self.do.list_droplets(tag=DROPLET_TAG) if int(item.get("id") or 0) not in self.deleted]
 		except ApiError as exc:
-			self.log("skipped", reason="do_list_failed", status=exc.status)
-			self.alerter.alert("do_api_error", f"DigitalOcean droplet list failed (HTTP {exc.status}); no droplet created or destroyed this pass.")
+			self.do_list_failures += 1
+			self.log("skipped", reason="do_list_failed", status=exc.status, consecutive=self.do_list_failures)
+			# One failed list is a network blip the next pass (~15 s) retries; page
+			# only once it persists.
+			if self.do_list_failures >= DO_LIST_FAILURES_BEFORE_ALERT:
+				self.alerter.alert("do_api_error", f"DigitalOcean droplet list failed {self.do_list_failures} passes in a row (last HTTP {exc.status}); no droplet created or destroyed meanwhile.")
 			with self._lock:
 				self.completions = completions + self.completions
 			self.last_pass_completed = now
 			return summary
+		self.do_list_failures = 0
 		completed_names = self._process_completions(completions)
 		self._process_pending_reruns(now, summary)
 		if now - self.last_full_scan >= self.config.full_scan_seconds:
@@ -272,6 +360,13 @@ class Scaler:
 				continue
 			if not ran:
 				if age > self.config.register_timeout_seconds:
+					if name not in self.created and runner is None:
+						# Inherited from before a restart, so `ran` (in memory) is
+						# unknown. Its JIT runner was listed from the moment it was
+						# generated; gone now means GitHub removed it after its job,
+						# and the droplet is between job end and power-off.
+						self._destroy(droplet, "runner_gone", summary, alive_names)
+						continue
 					if name in self.created:
 						self._boot_outcome(name, False, "register_timeout")
 					self._destroy(droplet, "register_timeout", summary, alive_names)
@@ -310,7 +405,16 @@ class Scaler:
 				self.created.pop(name, None)
 				self.log("create_lost", droplet=name, repo=repo)
 		self._delete_orphan_runners(runners_by_repo, alive_names)
-		self._create_for_demand(queued, booting, idle, runners_by_repo, len(alive_names), trial_in_flight, now, summary)
+		live_by_repo: dict[str, int] = {}
+		for droplet in droplets:
+			name = str(droplet.get("name") or "")
+			repo = self._droplet_repo(droplet)
+			if repo and name in alive_names:
+				live_by_repo[repo] = live_by_repo.get(repo, 0) + 1
+		for name, (_created_at, repo) in self.created.items():
+			if name in alive_names and name not in listed_names:
+				live_by_repo[repo] = live_by_repo.get(repo, 0) + 1
+		self._create_for_demand(queued, booting, idle, runners_by_repo, len(alive_names), trial_in_flight, now, summary, live_by_repo)
 		self.last_pass_completed = self.clock()
 		return summary
 
@@ -324,10 +428,20 @@ class Scaler:
 		if name in self.counted:
 			return
 		self.counted.add(name)
-		self.log("boot", result="ok" if success else "failed", reason=reason, droplet=name)
+		# Read and consume the report in one critical section, so a report stored
+		# by the HTTP thread cannot land between a read and the pop and be lost.
+		with self._lock:
+			report = self.boot_reports.pop(name, None)
+		detail = None if success else self._boot_detail(report)
+		fields: dict[str, Any] = {"result": "ok" if success else "failed", "reason": reason, "droplet": name}
+		if not success:
+			fields["reported"] = f"{report['result']}:{report['reason']}" if report else "none"
+			if report and report["exit_code"] is not None:
+				fields["exit_code"] = report["exit_code"]
+		self.log("boot", **fields)
 		if self.breaker.record(success):
 			self.log("breaker_open", reason=reason)
-			self.alerter.alert("breaker_open", f"circuit breaker opened after droplet boot failures (last: {reason}); no droplet is created until a trial boot succeeds. Rollback: unset PIPELINE_RUNS_ON on the consumers.")
+			self.alerter.alert("breaker_open", f"circuit breaker opened after droplet boot failures (last: {reason}; droplet {name} reported: {detail}); no droplet is created until a trial boot succeeds. Rollback: unset PIPELINE_RUNS_ON on the consumers.")
 
 	def _destroy(self, droplet: dict[str, Any], reason: str, summary: dict[str, int], alive_names: set[str]) -> None:
 		droplet_id = int(droplet.get("id") or 0)
@@ -348,10 +462,15 @@ class Scaler:
 		self.deleted[droplet_id] = self.clock()
 		self.created.pop(name, None)
 		self.idle_since.pop(name, None)
+		boot_counted = name in self.counted
 		self.counted.discard(name)
 		self.online_seen.discard(name)
 		with self._lock:
 			self.runner_seen.discard(name)
+			if boot_counted:
+				# A normal job end also posts runner_exited after the boot verdict;
+				# drop it so it does not crowd failure reports out of the bounded store.
+				self.boot_reports.pop(name, None)
 		summary["destroyed"] += 1
 		self.log("destroyed", reason=reason, droplet=name)
 
@@ -480,7 +599,7 @@ class Scaler:
 				except ApiError as exc:
 					self.log("runner_delete_failed", repo=repo, runner=name, status=exc.status)
 
-	def _create_for_demand(self, queued: dict[str, dict[int, float]], booting: dict[str, int], idle: dict[str, int], runners_by_repo: dict[str, Any], live: int, trial_in_flight: bool, now: float, summary: dict[str, int]) -> None:
+	def _create_for_demand(self, queued: dict[str, dict[int, float]], booting: dict[str, int], idle: dict[str, int], runners_by_repo: dict[str, Any], live: int, trial_in_flight: bool, now: float, summary: dict[str, int], live_by_repo: dict[str, int] | None = None) -> None:
 		allowed = self.breaker.creates_allowed(trial_in_flight=trial_in_flight)
 		capacity = max(0, self.config.max_droplets - live)
 		order = sorted(self.config.repos, key=lambda repo: min(queued.get(repo, {}).values(), default=now))
@@ -490,19 +609,23 @@ class Scaler:
 				continue
 			want = demand - booting[repo] - idle[repo]
 			created_here = 0
+			per_repo = self.config.max_droplets_per_repo
+			repo_capacity = max(0, per_repo - (live_by_repo or {}).get(repo, 0)) if per_repo else None
 			if want > 0 and runners_by_repo.get(repo) is None:
 				self.log("skipped", reason="runners_unknown", repo=repo, wanted=want)
 				want = 0
 			if want > 0 and allowed == 0:
 				self.log("skipped", reason="breaker_open", repo=repo, wanted=want)
 				want = 0
-			while want > 0 and capacity > 0 and (allowed is None or allowed > 0):
+			while want > 0 and capacity > 0 and (allowed is None or allowed > 0) and (repo_capacity is None or repo_capacity > 0):
 				tracked_before = len(self.created)
 				if not self._create(repo, now):
 					if len(self.created) > tracked_before:
 						# Ambiguous create (no response): the droplet may exist, so it
 						# holds a cap slot and the half-open trial for the rest of the pass.
 						capacity -= 1
+						if repo_capacity is not None:
+							repo_capacity -= 1
 						if allowed is not None:
 							allowed -= 1
 						# It is booting supply (as the next pass counts it), so the
@@ -514,16 +637,66 @@ class Scaler:
 					break
 				want -= 1
 				capacity -= 1
+				if repo_capacity is not None:
+					repo_capacity -= 1
 				created_here += 1
 				summary["created"] += 1
 				if allowed is not None:
 					allowed -= 1
+			if want > 0 and repo_capacity == 0 and capacity > 0:
+				self.log("skipped", reason="repo_cap_reached", repo=repo, wanted=want, cap=per_repo)
+				self.alerter.alert(f"repo_cap_reached:{repo}", f"{repo} reached its cap of {per_repo} droplets; its do-runner jobs wait in GitHub's queue.")
 			if want > 0 and capacity == 0:
 				self.log("skipped", reason="cap_reached", repo=repo, wanted=want, cap=self.config.max_droplets)
 				self.alerter.alert("cap_reached", f"droplet cap of {self.config.max_droplets} reached; do-runner jobs wait in GitHub's queue.")
 			oldest = min(queued.get(repo, {}).values(), default=now)
-			if booting[repo] == 0 and created_here == 0 and now - oldest > self.config.queue_alert_minutes * 60:
+			if booting[repo] == 0 and created_here == 0 and repo_capacity != 0 and now - oldest > self.config.queue_alert_minutes * 60:
+				oldest = self._oldest_still_queued(repo, queued.get(repo, {}), now)
+			if booting[repo] == 0 and created_here == 0 and repo_capacity != 0 and now - oldest > self.config.queue_alert_minutes * 60:
 				self.alerter.alert(f"queued_without_supply:{repo}", f"{repo} has do-runner jobs queued for {int((now - oldest) // 60)} min with no droplet booting for them. Rollback: unset PIPELINE_RUNS_ON on {repo}.")
+
+	def _oldest_still_queued(self, repo: str, jobs: dict[int, float], now: float) -> float:
+		"""Re-read the overdue jobs before paging; drop the ones that already started.
+
+		A job's in_progress/completed webhook can miss this process (it went to the
+		instance a deploy was replacing) while the startup scan, reading GitHub a
+		moment late, still lists it as queued: a ghost the next full scan would
+		drop. A lookup that fails keeps the job, so a real outage still pages.
+		"""
+		threshold = now - self.config.queue_alert_minutes * 60
+		oldest = now
+		checked = 0
+		rate_limited = False
+		for checked_id, checked_at in list(self.stale_checked.items()):
+			if now - checked_at >= STALE_CHECK_RETRY_SECONDS:
+				del self.stale_checked[checked_id]
+		for job_id, first_seen in sorted(jobs.items(), key=lambda item: item[1]):
+			if first_seen >= threshold or checked >= STALE_CHECKS_PER_PASS or rate_limited or job_id in self.stale_checked:
+				oldest = min(oldest, first_seen)
+				continue
+			checked += 1
+			self.stale_checked[job_id] = now
+			try:
+				status = str(self.github.get_job(repo, job_id).get("status") or "")
+			except RateLimited as exc:
+				# Stop for this pass: more lookups would only spend the budget the
+				# runner lists need. The job counts as still queued, so it pages.
+				self.log("stale_check_failed", repo=repo, job=job_id, status=exc.status, reason="rate_limited")
+				rate_limited = True
+				oldest = min(oldest, first_seen)
+				continue
+			except ApiError as exc:
+				self.log("stale_check_failed", repo=repo, job=job_id, status=exc.status)
+				status = "queued"
+			if status in ("in_progress", "completed"):
+				with self._lock:
+					self.queued.get(repo, {}).pop(job_id, None)
+					self.webhook_seen.pop(job_id, None)
+					self.started[job_id] = now
+				self.log("stale_dropped", repo=repo, job=job_id, job_status=status)
+				continue
+			oldest = min(oldest, first_seen)
+		return oldest
 
 	def _create(self, repo: str, now: float) -> bool:
 		slug = repo_slug(repo)
@@ -537,7 +710,13 @@ class Scaler:
 			self.log("create_failed", reason="jit_config_failed", repo=repo, status=exc.status)
 			return False
 		try:
-			user_data = render_user_data(self.user_data_template, jit_config)
+			report_url = f"{self.config.public_url}{BOOT_REPORT_PATH}" if self.config.public_url and self.config.webhook_secret else ""
+			user_data = render_user_data(
+				self.user_data_template,
+				jit_config,
+				report_url=report_url,
+				report_token=boot_report_token(self.config.webhook_secret, name) if report_url else "",
+			)
 			self.do.create_droplet(
 				name=name,
 				region=self.config.region,
@@ -546,6 +725,7 @@ class Scaler:
 				tags=[DROPLET_TAG, f"{REPO_TAG_PREFIX}{slug}"],
 				user_data=user_data,
 				vpc_uuid=self.config.vpc_uuid,
+				ssh_keys=self.config.ssh_keys,
 			)
 		except (ApiError, ValueError) as exc:
 			status = exc.status if isinstance(exc, ApiError) else 0

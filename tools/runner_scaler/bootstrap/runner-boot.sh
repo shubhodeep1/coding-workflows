@@ -12,6 +12,19 @@
 #      console and powers the droplet off WITHOUT registering a runner, so no
 #      job ever runs on a broken machine and the scaler counts a boot failure;
 #   3. runs exactly one job as the unprivileged `runner` user and powers off.
+# Before it powers off (step 2 failing, or the runner process exiting in step 3)
+# it posts the reason, the exit code and the tail of the relevant log to the
+# scaler's POST /boot-report, so a boot failure is explained even though the
+# scaler destroys the droplet. The report URL and its per-droplet token are
+# filled in by the scaler; when either is empty, no report is sent.
+#
+# Prebuilt image: with JIT_CONFIG set to the literal BAKE, the script installs
+# everything, pre-warms the Codex CLI and the review sandbox base image, writes
+# BAKE_MARKER and powers off without registering a runner; a snapshot of that
+# droplet becomes RUNNER_SCALER_IMAGE. A droplet booted from a snapshot whose
+# marker matches bake_fingerprint skips the install steps (boot drops from
+# about 4 minutes to about 1); a stale or missing marker falls back to the full
+# install, so an old snapshot is only slower, never broken.
 #
 # The droplet holds no DigitalOcean or GitHub App credential: the JIT config
 # registers one runner for one job and expires. The scaler destroys the
@@ -26,9 +39,12 @@
 
 set -euo pipefail
 
-RUNNER_VERSION="2.338.2"
-RUNNER_SHA256="baebf204307bac6193480852732f0aba2ae97b6c5597c244f4d5558390147c40"
+RUNNER_VERSION="2.339.0"
+RUNNER_SHA256="f0838d46be1acab720e7d01fdb60ff7b3b5b6c763c3de9d045aadfcbbb4a1599"
 RUNNER_USER="runner"
+# Commands drop to the runner user with runuser, never sudo: a droplet created
+# without an SSH key has root's password expired, so sudo's PAM account check
+# for root fails ("Authentication token manipulation error"; 2026-12-16 canary).
 RUNNER_HOME="/home/${RUNNER_USER}"
 RUNNER_DIR="${RUNNER_HOME}/actions-runner"
 MIN_FREE_DISK_GB=10
@@ -39,17 +55,82 @@ APT_PACKAGES=(
 )
 SELF_CHECK_COMMANDS=(docker gh git jq shellcheck rg gawk node npm python3 curl make unzip zip)
 JIT_CONFIG="__RUNNER_JIT_CONFIG__"
+BOOT_REPORT_URL="__BOOT_REPORT_URL__"
+BOOT_REPORT_TOKEN="__BOOT_REPORT_TOKEN__"
+RUN_LOG="/var/log/runner-run.log"
+BAKE_MARKER="/etc/runner-boot-baked"
+# The tool cache GitHub-hosted runners use. actions/python-versions builds link
+# libpython with RUNPATH=/opt/hostedtoolcache/...; installed anywhere else,
+# python3 loads only while setup-python's LD_LIBRARY_PATH is set, and every
+# `env -i ... python3` launch (the judge sandbox's relay broker and others)
+# exits 127 (2026-12-16: every isolated Claude judge failed as
+# all_accounts_failed; coding-workflows#11377).
+TOOL_CACHE_DIR="/opt/hostedtoolcache"
+# Pre-warmed in the prebuilt image: every Codex CLI version the routed workflows
+# default to (vars.CODEX_VERSION || 'v...'), installed the way
+# .github/actions/install-codex does so npm's cache holds them (the last one
+# stays installed), and the review sandbox's base image
+# (scripts/review_sandbox/Dockerfile). A job asking for another version still
+# installs it as before.
+BAKE_CODEX_VERSIONS=(0.114.0 0.171.0)
+BAKE_DOCKER_IMAGES=(node:22.16.0-bookworm-slim)
+# Python series the routed workflows ask actions/setup-python for. Baked into
+# TOOL_CACHE_DIR from actions/python-versions the way setup-python installs
+# them, so jobs skip the download and self_check can prove the tool-cache
+# Python runs under `env -i` before a snapshot ships.
+BAKE_PYTHON_SERIES=(3.12)
+PYTHON_VERSIONS_MANIFEST="https://raw.githubusercontent.com/actions/python-versions/main/versions-manifest.json"
+# Consumer repositories cloned into the runner's work directory, where
+# actions/checkout finds an existing clone and fetches only what changed
+# (2026-12-16: the poller's full-history checkout of tele-funtoken, ~940 MB,
+# took ~550 s on droplets vs ~306 s on GitHub-hosted runners). rebake.sh sets
+# these in bake mode and copies each repository in as a git bundle over SSH,
+# with a key only the bake droplet trusts and that is removed before the
+# snapshot: no GitHub credential reaches the droplet or the image.
+BAKE_REPOS=()
+BAKE_SSH_KEY=""
+BAKE_REPO_INBOX="/root/bake-repos"
+BAKE_REPOS_TIMEOUT_SECONDS=2700
+WORK_DIR="${RUNNER_DIR}/_work"
 
 console()
 {
-	# The serial console is what the DigitalOcean control panel shows for a
-	# droplet that never registered; cloud-init's own log is on the disk.
-	printf 'RUNNER_BOOT %s\n' "$*" | tee -a /dev/console >&2 || true
+	# /dev/console is the serial port on DigitalOcean droplets; the Recovery
+	# Console in the control panel shows tty1, so write to both.
+	printf 'RUNNER_BOOT %s\n' "$*" | tee -a /dev/console /dev/tty1 >&2 || true
+}
+
+boot_report()
+{
+	# boot_report <result> <reason> <exit_code> <log file>: best effort, never fails the script.
+	local result="$1" reason="$2" exit_code="$3" log_file="$4"
+	[ -n "${BOOT_REPORT_URL}" ] && [ -n "${BOOT_REPORT_TOKEN}" ] || return 0
+	command -v python3 > /dev/null 2>&1 || return 0
+	python3 - "${result}" "${reason}" "${exit_code}" "${log_file}" << 'PY' | curl -fsS --max-time 10 --retry 2 --retry-connrefused --proto '=https' -o /dev/null \
+		-H "Content-Type: application/json" -H "X-Boot-Droplet: $(hostname)" -H "X-Boot-Token: ${BOOT_REPORT_TOKEN}" \
+		--data-binary @- "${BOOT_REPORT_URL}" > /dev/null 2>&1 || console "outcome=boot_report_failed"
+import json, sys
+result, reason, exit_code, log_file = sys.argv[1:5]
+try:
+	with open(log_file, "rb") as handle:
+		handle.seek(0, 2)
+		handle.seek(max(0, handle.tell() - 4000))
+		diag = handle.read().decode("utf-8", "replace")
+except OSError:
+	diag = ""
+report = {"result": result, "reason": reason, "exit_code": int(exit_code) if exit_code.lstrip("-").isdigit() else None, "diag": diag}
+# Escaped control bytes can grow the tail sixfold; stay under the scaler's 16 KiB limit.
+while len(json.dumps(report)) > 12000 and report["diag"]:
+	report["diag"] = report["diag"][500:]
+print(json.dumps(report))
+PY
+	return 0
 }
 
 fail_boot()
 {
 	console "outcome=boot_failed reason=$1"
+	boot_report boot_failed "$1" "" /var/log/cloud-init-output.log
 	sync || true
 	shutdown -h now || poweroff -f
 	exit 1
@@ -110,6 +191,181 @@ create_runner_user()
 	usermod -aG docker "${RUNNER_USER}" || return 1
 	printf '%s ALL=(ALL) NOPASSWD:ALL\n' "${RUNNER_USER}" > "/etc/sudoers.d/90-${RUNNER_USER}" || return 1
 	chmod 0440 "/etc/sudoers.d/90-${RUNNER_USER}" || return 1
+	# Jobs run `npm install -g` (the Codex CLI) without sudo, as GitHub-hosted
+	# runners allow; npm's global prefix here is /usr/local (2026-12-16: EACCES
+	# on /usr/local/lib/node_modules failed every model job).
+	mkdir -p /usr/local/lib/node_modules /usr/local/bin /usr/local/share/man || return 1
+	chown -R "${RUNNER_USER}:${RUNNER_USER}" /usr/local/lib/node_modules /usr/local/bin /usr/local/share/man || return 1
+	install -d -o "${RUNNER_USER}" -g "${RUNNER_USER}" "${TOOL_CACHE_DIR}" || return 1
+}
+
+configure_runner_env()
+{
+	# Runs on every boot (a baked snapshot skips install_runner): the runner
+	# reads ${RUNNER_DIR}/.env at start, and setup-python/setup-node install
+	# into AGENT_TOOLSDIRECTORY / RUNNER_TOOL_CACHE.
+	local env_file="${RUNNER_DIR}/.env" kept=""
+	[ -f "${env_file}" ] && kept="$(grep -v -E '^(AGENT_TOOLSDIRECTORY|RUNNER_TOOL_CACHE)=' "${env_file}" || true)"
+	{
+		[ -n "${kept}" ] && printf '%s\n' "${kept}"
+		printf 'AGENT_TOOLSDIRECTORY=%s\nRUNNER_TOOL_CACHE=%s\n' "${TOOL_CACHE_DIR}" "${TOOL_CACHE_DIR}"
+	} > "${env_file}.tmp" || return 1
+	chown "${RUNNER_USER}:${RUNNER_USER}" "${env_file}.tmp" && mv -f "${env_file}.tmp" "${env_file}"
+}
+
+wait_for_docker()
+{
+	# The runner user reaches the daemon (group membership) without pulling an
+	# image, so a Docker Hub rate limit cannot fail every boot at once.
+	local attempt
+	for attempt in $(seq 1 12); do
+		systemctl is-active --quiet docker || systemctl start docker > /dev/null 2>&1 || true
+		if runuser -u "${RUNNER_USER}" -- docker info > /dev/null 2> /tmp/docker-info.err; then
+			[ "${attempt}" -eq 1 ] || console "outcome=docker_ready attempt=${attempt}"
+			return 0
+		fi
+		sleep 5
+	done
+	# Into the cloud-init log, which the boot report carries.
+	console "outcome=docker_info_failed error=$(tail -c 300 /tmp/docker-info.err 2> /dev/null | tr '\n' ' ')"
+	return 1
+}
+
+bake_fingerprint()
+{
+	# Changes whenever what the install steps put on the machine changes.
+	printf '%s|%s|%s|%s|%s|%s\n' "${RUNNER_VERSION}" "${APT_PACKAGES[*]}" "${BAKE_CODEX_VERSIONS[*]}" "${BAKE_DOCKER_IMAGES[*]}" "${BAKE_PYTHON_SERIES[*]}" "${TOOL_CACHE_DIR}" | sha256sum | cut -c1-16
+}
+
+is_baked()
+{
+	[ -f "${BAKE_MARKER}" ] && [ "$(cat "${BAKE_MARKER}" 2> /dev/null)" = "$(bake_fingerprint)" ] && [ -x "${RUNNER_DIR}/run.sh" ]
+}
+
+prewarm_python()
+{
+	# prewarm_python <series>: the newest stable build for this Ubuntu release,
+	# installed with the package's own setup.sh as the runner user.
+	# The tarball's setup.sh is not executable (setup-python runs it with bash).
+	local series="$1" os_version version url dir
+	os_version="$(. /etc/os-release && printf '%s' "${VERSION_ID}")"
+	read -r version url < <(curl -fsSL --retry 3 "${PYTHON_VERSIONS_MANIFEST}" | python3 -c '
+import json, sys
+series, os_version = sys.argv[1], sys.argv[2]
+for entry in json.load(sys.stdin):
+	if entry.get("stable") and entry["version"].startswith(series + "."):
+		for item in entry["files"]:
+			if item["platform"] == "linux" and item["arch"] == "x64" and item.get("platform_version") == os_version:
+				print(entry["version"], item["download_url"])
+				sys.exit(0)
+sys.exit(1)
+' "${series}" "${os_version}") || return 1
+	[ -n "${url}" ] || return 1
+	dir="$(mktemp -d)"
+	curl -fsSL --retry 3 "${url}" | tar -xz -C "${dir}" || { rm -rf "${dir}"; return 1; }
+	chown -R "${RUNNER_USER}:${RUNNER_USER}" "${dir}" || return 1
+	runuser -u "${RUNNER_USER}" -- env AGENT_TOOLSDIRECTORY="${TOOL_CACHE_DIR}" RUNNER_TOOL_CACHE="${TOOL_CACHE_DIR}" \
+		bash -c 'cd "$1" && bash ./setup.sh' prewarm-python "${dir}" > /dev/null || { rm -rf "${dir}"; return 1; }
+	rm -rf "${dir}"
+	console "outcome=prewarmed python=${version}"
+}
+
+check_toolcache_python()
+{
+	# Every tool-cache Python must start with an empty environment, as the
+	# judge sandbox's relay broker and other `env -i ... python3` launches do
+	# (coding-workflows#11377: a build that needs LD_LIBRARY_PATH failed every
+	# isolated Claude judge while every job stayed green).
+	local bin version
+	for bin in "${TOOL_CACHE_DIR}"/Python/*/x64/bin/python3; do
+		[ -x "${bin}" ] || continue
+		version="$(basename "$(dirname "$(dirname "$(dirname "${bin}")")")")"
+		runuser -u "${RUNNER_USER}" -- env -i PATH="${bin%/python3}:/usr/bin:/bin" python3 -c 'import ssl, sqlite3, venv' > /dev/null 2>&1 \
+			|| fail_boot "toolcache_python_broken_${version}"
+	done
+}
+
+prewarm()
+{
+	local image version
+	for version in "${BAKE_CODEX_VERSIONS[@]}"; do
+		runuser -u "${RUNNER_USER}" -- npm install -g "@openai/codex@${version}" "@openai/codex-linux-x64@npm:@openai/codex@${version}-linux-x64" --no-audit --no-fund > /dev/null || return 1
+	done
+	for image in "${BAKE_DOCKER_IMAGES[@]}"; do
+		docker pull -q "${image}" > /dev/null || return 1
+	done
+	local series
+	for series in "${BAKE_PYTHON_SERIES[@]}"; do
+		prewarm_python "${series}" || return 1
+	done
+}
+
+open_repo_inbox()
+{
+	[ "${#BAKE_REPOS[@]}" -gt 0 ] || return 0
+	[[ "${BAKE_SSH_KEY}" =~ ^ssh-ed25519\ [A-Za-z0-9+/=]+$ ]] || fail_boot preload_bad_key
+	install -d -m 700 /root/.ssh "${BAKE_REPO_INBOX}"
+	printf '%s\n' "${BAKE_SSH_KEY}" > /root/.ssh/authorized_keys
+	chmod 600 /root/.ssh/authorized_keys
+	# Created without an account SSH key, the droplet has root's password
+	# expired, and sshd's PAM account check refuses even a key login.
+	chage -d "$(date +%F)" root
+	console "outcome=awaiting_repos count=${#BAKE_REPOS[@]}"
+}
+
+close_repo_inbox()
+{
+	rm -f /root/.ssh/authorized_keys
+	chage -d 0 root || true
+	rm -rf "${BAKE_REPO_INBOX}"
+}
+
+preload_repos()
+{
+	[ "${#BAKE_REPOS[@]}" -gt 0 ] || return 0
+	local deadline=$((SECONDS + BAKE_REPOS_TIMEOUT_SECONDS)) repo name dir bundle
+	until [ -f "${BAKE_REPO_INBOX}/.done" ]; do
+		[ "${SECONDS}" -lt "${deadline}" ] || { close_repo_inbox; fail_boot preload_timeout; }
+		sleep 10
+	done
+	install -d -o "${RUNNER_USER}" -g "${RUNNER_USER}" "${WORK_DIR}"
+	for repo in "${BAKE_REPOS[@]}"; do
+		name="${repo#*/}"
+		# The path the runner gives the job's workspace; actions/checkout reuses
+		# a clone there whose origin URL is exactly https://github.com/<owner>/<repo>.
+		dir="${WORK_DIR}/${name}/${name}"
+		bundle="${WORK_DIR}/${name}/.preload.bundle"
+		install -d -o "${RUNNER_USER}" -g "${RUNNER_USER}" "${WORK_DIR}/${name}"
+		mv "${BAKE_REPO_INBOX}/${name}.bundle" "${bundle}" 2> /dev/null || { close_repo_inbox; fail_boot "preload_missing_${name}"; }
+		chown "${RUNNER_USER}:${RUNNER_USER}" "${bundle}"
+		rm -rf "${dir}"
+		runuser -u "${RUNNER_USER}" -- git clone --quiet "${bundle}" "${dir}" \
+			&& runuser -u "${RUNNER_USER}" -- git -C "${dir}" remote set-url origin "https://github.com/${repo}" \
+			|| { close_repo_inbox; fail_boot "preload_clone_failed_${name}"; }
+		rm -f "${bundle}"
+		console "outcome=preloaded repo=${repo} head=$(runuser -u "${RUNNER_USER}" -- git -C "${dir}" rev-parse --short HEAD)"
+	done
+	close_repo_inbox
+}
+
+bake()
+{
+	# The key goes in first, so rebake.sh can send the repositories while the
+	# rest of the bake runs.
+	open_repo_inbox
+	# prewarm pulls images, so the daemon must answer first.
+	wait_for_docker || fail_boot docker_unreachable
+	retry prewarm || fail_boot prewarm_failed
+	preload_repos
+	self_check
+	apt-get clean || true
+	bake_fingerprint > "${BAKE_MARKER}"
+	# Clones get their own machine id and run their user data again.
+	cloud-init clean --logs --machine-id > /dev/null 2>&1 || cloud-init clean --logs > /dev/null 2>&1 || true
+	console "outcome=baked fingerprint=$(bake_fingerprint)"
+	sync || true
+	shutdown -h now || poweroff -f
+	exit 0
 }
 
 self_check()
@@ -118,34 +374,88 @@ self_check()
 	for cmd in "${SELF_CHECK_COMMANDS[@]}"; do
 		command -v "${cmd}" > /dev/null 2>&1 || fail_boot "missing_command_${cmd}"
 	done
-	systemctl is-active --quiet docker || fail_boot docker_inactive
-	# The runner user reaches the daemon (group membership) without pulling an
-	# image, so a Docker Hub rate limit cannot fail every boot at once.
-	sudo -u "${RUNNER_USER}" docker info > /dev/null 2>&1 || fail_boot docker_unreachable
-	sudo -u "${RUNNER_USER}" python3 -m venv /tmp/runner-boot-venv || fail_boot python_venv_failed
+	# Allow for needrestart restarting dockerd after the dependency install.
+	wait_for_docker || fail_boot docker_unreachable
+	runuser -u "${RUNNER_USER}" -- test -w /usr/local/lib/node_modules || fail_boot npm_global_not_writable
+	runuser -u "${RUNNER_USER}" -- test -w "${TOOL_CACHE_DIR}" || fail_boot tool_cache_unwritable
+	check_toolcache_python
+	runuser -u "${RUNNER_USER}" -- python3 -m venv /tmp/runner-boot-venv || fail_boot python_venv_failed
 	rm -rf /tmp/runner-boot-venv
 	gh --version > /dev/null || fail_boot gh_failed
 	free_gb="$(df --output=avail -BG / | tail -n 1 | tr -dc '0-9')"
 	[ "${free_gb:-0}" -ge "${MIN_FREE_DISK_GB}" ] || fail_boot "low_disk_${free_gb:-0}g"
-	[[ "${JIT_CONFIG}" =~ ^[A-Za-z0-9+/=]{100,}$ ]] || fail_boot jit_config_invalid
+	[ "${JIT_CONFIG}" = "BAKE" ] || [[ "${JIT_CONFIG}" =~ ^[A-Za-z0-9+/=]{100,}$ ]] || fail_boot jit_config_invalid
+}
+
+jit_repo()
+{
+	# owner/name of the repository this droplet's JIT runner serves, from the
+	# gitHubUrl in the JIT config's .runner file; empty when it cannot be read.
+	printf '%s' "${JIT_CONFIG}" | base64 -d 2> /dev/null | python3 -c '
+import base64, json, re, sys
+runner = json.loads(base64.b64decode(json.load(sys.stdin)[".runner"]).decode("utf-8-sig"))
+match = re.fullmatch(r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)/?", str(runner.get("gitHubUrl") or ""))
+print(match.group(1) if match else "")
+' 2> /dev/null || true
+}
+
+prune_preloaded_repos()
+{
+	# The image holds a clone of every consumer repository (preload_repos), but
+	# this droplet runs one repository's job, as RUNNER_USER, which owns those
+	# clones. Keep only that repository's clone, so a job cannot read another
+	# consumer's source; when the repository is unknown, remove them all (the
+	# job's checkout then fetches from scratch).
+	[ -d "${WORK_DIR}" ] || return 0
+	local repo name="" keep="" entry
+	repo="$(jit_repo)"
+	if [ -n "${repo}" ]; then
+		name="${repo#*/}"
+		# Read the file directly: git refuses a repository owned by another user.
+		[ "$(git config --file "${WORK_DIR}/${name}/${name}/.git/config" --get remote.origin.url 2> /dev/null)" = "https://github.com/${repo}" ] && keep="${name}"
+	fi
+	for entry in "${WORK_DIR}"/* "${WORK_DIR}"/.[!.]*; do
+		[ -e "${entry}" ] || continue
+		[ -n "${keep}" ] && [ "${entry##*/}" = "${keep}" ] && continue
+		rm -rf "${entry}" || return 1
+	done
+	console "outcome=preload_pruned repo=${repo:-unknown} kept=${keep:-none}"
 }
 
 main()
 {
 	console "outcome=started runner_version=${RUNNER_VERSION}"
-	retry install_packages || fail_boot apt_install_failed
-	retry install_gh || fail_boot gh_install_failed
+	local baked=false
+	if [ "${JIT_CONFIG}" != "BAKE" ] && is_baked; then
+		baked=true
+		console "outcome=baked_image fingerprint=$(bake_fingerprint)"
+	fi
+	if [ "${baked}" = false ]; then
+		retry install_packages || fail_boot apt_install_failed
+		retry install_gh || fail_boot gh_install_failed
+	fi
 	systemctl enable --now docker > /dev/null 2>&1 || fail_boot docker_start_failed
 	create_runner_user || fail_boot runner_user_failed
-	retry install_runner || fail_boot runner_install_failed
+	if [ "${baked}" = false ]; then
+		retry install_runner || fail_boot runner_install_failed
+	fi
+	[ "${JIT_CONFIG}" = "BAKE" ] && bake
+	configure_runner_env || fail_boot runner_env_failed
+	grep -qx "RUNNER_TOOL_CACHE=${TOOL_CACHE_DIR}" "${RUNNER_DIR}/.env" || fail_boot runner_env_failed
 	self_check
 	console "outcome=self_check_passed"
+	prune_preloaded_repos || fail_boot preload_prune_failed
 	# One job, then exit: a JIT runner is ephemeral by construction.
 	set +e
-	sudo -u "${RUNNER_USER}" -H bash -c 'cd "$1" && exec ./run.sh --jitconfig "$2"' runner-boot "${RUNNER_DIR}" "${JIT_CONFIG}"
+	runuser -u "${RUNNER_USER}" -- bash -c 'cd "$1" && exec ./run.sh --jitconfig "$2"' runner-boot "${RUNNER_DIR}" "${JIT_CONFIG}" > "${RUN_LOG}" 2>&1
 	local rc=$?
 	set -e
 	console "outcome=runner_exited exit_code=${rc}"
+	# The runner's own diagnostic log says why it stopped; fall back to its stdout.
+	local diag_log
+	diag_log="$(ls -t "${RUNNER_DIR}"/_diag/Runner_*.log 2> /dev/null | head -n 1 || true)"
+	{ tail -n 40 "${RUN_LOG}" 2> /dev/null; [ -n "${diag_log}" ] && tail -n 60 "${diag_log}"; } > /tmp/runner-exit-diag.log 2>&1 || true
+	boot_report runner_exited "runner_exit_${rc}" "${rc}" /tmp/runner-exit-diag.log
 	sync || true
 	shutdown -h now || poweroff -f
 }
