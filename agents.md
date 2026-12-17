@@ -4523,7 +4523,7 @@ Phase 4 (`scripts/stable_e2e_step_wait_review.sh`, #9480) does not count the tim
 | implement-repair, implement-repair-syntax | `openai/gpt-6-sol` | `high` | `low` | Claude (Opus 5.5; codex fallback) · `IMPLEMENT_REPAIR` |
 | implement-diagnose | `openai/gpt-6-sol` | `high` | `low` | Claude (Opus 5.5; codex fallback) · `IMPLEMENT_DIAGNOSE` |
 | review autofix editor | `openai/gpt-6-sol` | `high` (smoke: `medium`) | `low` | Claude (Opus 5.5; OpenCode fallback; `CLAUDE_FIXER_ENABLED=false` keeps OpenCode) · `REVIEW_EDITOR` |
-| review autofix reviewers (pass 1) | `REVIEWER_MODELS` (default roster: `anthropic/claude-opus-5.5`, `z-ai/glm-5.3-flash`, `openai/gpt-6-luna`) | `xhigh` per reviewer call (hardcoded at the `run_reviewer_pass ... "xhigh"` callsite in `scripts/review_run_reviewers.sh:4733`; not affected by the smoke `REVIEWER_REASONING_EFFORT=low` override in two-pass mode) | `low` | OpenCode for two slots; the `anthropic/claude-opus-5.5` slot runs on the Claude account pool (Opus 5.5, one Sonnet 5.5 retry, skipped when the pool is unavailable) · `PANEL_REVIEWER` |
+| review autofix reviewers (pass 1) | `REVIEWER_MODELS` (default roster: `anthropic/claude-opus-5.5`, `anthropic/claude-sonnet-5.5`, `z-ai/glm-5.3-flash`, `openai/gpt-6-luna`) | `xhigh` per reviewer call (hardcoded at the `run_reviewer_pass ... "xhigh"` callsite in `scripts/review_run_reviewers.sh:4733`; not affected by the smoke `REVIEWER_REASONING_EFFORT=low` override in two-pass mode) | `low` | OpenCode for two slots; the two `anthropic/claude-*` slots run on the Claude account pool (`anthropic/claude-opus-5.5`: Opus 5.5 with one Sonnet 5.5 retry; `anthropic/claude-sonnet-5.5`: Sonnet 5.5, one attempt; each skipped when the pool is unavailable) · `PANEL_REVIEWER` |
 | review autofix reviewers (pass 2) | `REVIEWER_MODELS` (same roster, after pass-2 scope / tier filtering) | `high` on diffs below `REVIEWER_PASS2_DIFF_LARGE_LOC=200`, `xhigh` at or above that threshold; smoke: `low`; operator override wins | `low` | Same as pass 1 · `PANEL_REVIEWER` for the Claude slot |
 | review consolidator | `openai/gpt-6-sol` | `high` | `low` | Claude (Sonnet 5.5; OpenCode fallback; `CLAUDE_FIXER_ENABLED=false` keeps OpenCode) · `REVIEW_CONSOLIDATOR` |
 | conflict resolver | `openai/gpt-6-sol` | `high` (decoupled from smoke; `scripts/review_conflict_resolve.sh` validates `xhigh`, `high`, `medium`, `none` only — `low` is rejected; default lowered from `xhigh` after runs `25627236793` / `25627316961` hit `timeout`-killed retries on degenerate orchestrator-stack integrations; override per-repo via `vars.THINKING_LEVEL_CONFLICT_RESOLVER`) | `low` | Claude (Opus 5.5; OpenCode fallback; `CLAUDE_FIXER_ENABLED=false` keeps OpenCode) · `CONFLICT_RESOLVER` |
@@ -4546,9 +4546,9 @@ to `claude`, Phase 5b `IMPLEMENT`, `IMPLEMENT_REPAIR` and `IMPLEMENT_DIAGNOSE`, 
 / `ai:codex` labels select it per run. On Claude a role uses its existing
 model variable only when that value starts with `claude-`, else Opus 5.5
 (`claude-opus-5-5`), or Sonnet 5.5 (`claude-sonnet-5-5`) for `LOG_SUMMARY`,
-`RETRO`, `MATERIALITY`, `SUMMARISER`, `BEHAVIOURAL_SMOKE` and `REVIEW_CONSOLIDATOR` (`PANEL_REVIEWER` takes its model from the panel slug, `claude-opus-5-5` by default); the reasoning
+`RETRO`, `MATERIALITY`, `SUMMARISER`, `BEHAVIOURAL_SMOKE` and `REVIEW_CONSOLIDATOR` (`PANEL_REVIEWER` takes its model from the panel slug: `claude-opus-5-5` and `claude-sonnet-5-5` for the two default Claude slots); the reasoning
 column is the effort (`none` / `minimal` → `low`). Apart from the
-`anthropic/claude-opus-5.5` slot (`PANEL_REVIEWER`), the reviewer rows have no
+`anthropic/claude-*` slots (`PANEL_REVIEWER`), the reviewer rows have no
 engine switch. When Claude is unavailable (exit 75, `AI_ENGINE_FALLBACK`),
 poller judges retry OpenCode in a fresh isolated sandbox; other roles use
 their codex/OpenCode fallback. The pinned CLI is `@anthropic-ai/claude-code`
@@ -4588,8 +4588,8 @@ the `model_verbosity = "low"` line that `scripts/write_codex_config.sh:242`
 writes into `config.toml`, and the `"default_verbosity": "low"` for
 `openai/gpt-6-sol` in `scripts/codex_model_catalog.json`. Third-party
 reviewer models (`z-ai/glm-5.3-flash`) carry
-`support_verbosity = false` in the catalog (the `anthropic/claude-opus-5.5`
-slot runs on the Claude account pool, not codex/OpenCode)
+`support_verbosity = false` in the catalog (the `anthropic/claude-*`
+slots run on the Claude account pool, not codex/OpenCode)
 (the `openai/gpt-6-luna` reviewer slot supports it, with catalog default
 `low`) — codex CLI logs
 `model_verbosity is set but ignored as the model does not support verbosity`
@@ -4615,8 +4615,9 @@ the `openai/gpt-5.4` catalog entry — `apply_patch_tool_type` went to
 `function`, then back to `freeform` with the Codex CLI v0.171.0 pin, #10129).
 
 The reviewer-only multi-model run (claude-branch-review) uses the same
-reviewer models (`anthropic/claude-opus-5.5`, `z-ai/glm-5.3-flash`,
-`openai/gpt-6-luna`) plus
+reviewer models (`REVIEWER_MODELS`; its no-PR light profile keeps the first
+three: `anthropic/claude-opus-5.5`, `anthropic/claude-sonnet-5.5`,
+`z-ai/glm-5.3-flash`) plus
 `unattended_system_instructions.md` as system context. Nothing triggers it
 by default any more: PR #6438 removed the `claude/**` push trigger from
 `internal-review.yml`, so a `claude/**` branch is reviewed once it has a

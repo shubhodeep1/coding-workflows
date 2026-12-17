@@ -2424,6 +2424,18 @@ Under PR comment audit: include one bullet per bot PR review/review_comment entr
 - disposition: applied / already satisfied / ignored
 - short reason for the disposition
 Under Ignored suggestions (with short reason): when you intentionally override parsed consolidator guidance, include a bullet with the exact grep-friendly prefix \`CONSOLIDATOR_OVERRIDDEN:\` and the format \`- CONSOLIDATOR_OVERRIDDEN: <issue_id> — <reason>\` (use \`no-issue-id\` when the advisory issue lacks a parsed issue_id).
+Finding IDs in summary bullets: every bullet under "Changes made:",
+"Already satisfied (suggested but already present):" and "Ignored
+suggestions (with short reason):" that is about a finding from an
+\`=== ISSUE <id> ===\` or \`=== ADVISORY ISSUE <id> ===\` block MUST start
+with that id as \`ISSUE <id>:\` (for example \`- ISSUE 001: Edited ...\`).
+A bullet that covers several findings lists each id
+(\`- ISSUE 001, ISSUE 003: ...\`). Bullets about anything else (test
+results, a CI failure with no matching block) carry no prefix, a
+\`CONSOLIDATOR_OVERRIDDEN:\` bullet keeps the format given above, and
+\`- none\` stays exactly \`- none\`. The review findings record
+(scripts/review_findings_record.py) reads these ids to tell which
+reviewer's findings were applied.
 Under Change status: emit exactly one bullet whose value is one of:
 - edited
 - not-edited

@@ -3953,8 +3953,11 @@ ignored with a warning. Role names: `CLARIFY`, `CLARIFY_RESPOND`, `PLAN`,
 `RB_JUDGE`, `VALIDATE`, `VALIDATE_SELF_HEAL`, `VALIDATION_REFRESH`,
 `SECURITY_AUDIT`, `CHECK_TRIAGE`, `WORKFLOW_HEAL`, `ACTIVATION_VERIFY`,
 `LOG_ANALYSIS`, `LOG_AUDIT`, `LOG_SUMMARY`, `RETRO`, `MATERIALITY`,
-`SUMMARISER`, `BEHAVIOURAL_SMOKE`, `PANEL_REVIEWER`. Two of the three reviewer
+`SUMMARISER`, `BEHAVIOURAL_SMOKE`, `PANEL_REVIEWER`. Two of the four reviewer
 slots run on OpenRouter through OpenCode and have no engine switch. The
+`anthropic/claude-sonnet-5.5` slot is `PANEL_REVIEWER` too: it runs
+`claude-sonnet-5-5` on the same pool path with one attempt, because its model
+equals `REVIEWER_POOL_FALLBACK_MODEL`. The
 `anthropic/claude-opus-5.5` slot is `PANEL_REVIEWER`: it runs
 `claude-opus-5-5` on the Claude account pool (utility capacity tier) in a
 read-only `prepare-ephemeral claude` review sandbox, retries once on
