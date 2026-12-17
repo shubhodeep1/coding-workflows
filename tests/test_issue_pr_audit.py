@@ -425,6 +425,96 @@ def test_duplicate_title_skips_generated_chore_refs() -> None:
 	assert "duplicate_title" not in signals
 
 
+HEAL_TITLE = "Workflow heal: CI failed on main"
+
+
+def _heal_body(fp: str, group: str = "") -> str:
+	lines = [f"<!-- workflow-failure-heal:fp={fp * 64} -->", "<!-- workflow-failure-heal:gen=1 -->"]
+	if group:
+		lines.append(f"<!-- workflow-failure-heal:red-main-group={group * 64} -->")
+	return "\n".join(lines + ["", "## Failure", "details"])
+
+
+def test_duplicate_title_heal_fingerprint_replaces_title() -> None:
+	settings = _settings()
+	first = _item(number=1, title=HEAL_TITLE, created_at=_iso(5), body=_heal_body("a"))
+	other = _item(number=2, title=HEAL_TITLE, created_at=_iso(30), body=_heal_body("b"))
+	same = _item(number=3, title=HEAL_TITLE, created_at=_iso(30), body=_heal_body("a"))
+	assert "duplicate_title" not in ipa.waste_signals(first, None, [first, other], settings)
+	assert "duplicate_title" in ipa.waste_signals(first, None, [first, same], settings)
+	# A shared red-main group key is the same failure too.
+	grouped_a = _item(number=4, title=HEAL_TITLE, created_at=_iso(5), body=_heal_body("a", "c"))
+	grouped_b = _item(number=5, title=HEAL_TITLE, created_at=_iso(30), body=_heal_body("b", "c"))
+	other_group = _item(number=6, title=HEAL_TITLE, created_at=_iso(30), body=_heal_body("b", "d"))
+	assert "duplicate_title" in ipa.waste_signals(grouped_a, None, [grouped_a, grouped_b], settings)
+	assert "duplicate_title" not in ipa.waste_signals(grouped_a, None, [grouped_a, other_group], settings)
+	# A marker below a non-header line is ignored, so the title decides.
+	quoted = _item(number=7, title=HEAL_TITLE, created_at=_iso(30), body="quoted:\n" + _heal_body("b"))
+	assert "duplicate_title" in ipa.waste_signals(first, None, [first, quoted], settings)
+	# Different fingerprints with different titles are still not flagged.
+	unrelated = _item(number=8, title="Workflow heal: Release failed on main", created_at=_iso(30), body=_heal_body("a"))
+	assert "duplicate_title" not in ipa.waste_signals(other, None, [other, unrelated], settings)
+
+
+def test_duplicate_title_untrusted_heal_marker_falls_back_to_title() -> None:
+	first = _item(number=1, title=HEAL_TITLE, created_at=_iso(5), body=_heal_body("a"))
+	outsider = _item(number=2, title=HEAL_TITLE, created_at=_iso(30), body=_heal_body("b"), author="mallory", association="NONE")
+	assert "duplicate_title" in ipa.waste_signals(first, None, [first, outsider], _settings())
+	assert "duplicate_title" in ipa.waste_signals(outsider, None, [outsider, first], _settings())
+	# The pipeline login is trusted whatever its association.
+	bot = _item(number=3, title=HEAL_TITLE, created_at=_iso(30), body=_heal_body("b"), author="pipeline-bot", association="NONE")
+	assert "duplicate_title" in ipa.waste_signals(first, None, [first, bot], _settings())
+	assert "duplicate_title" not in ipa.waste_signals(first, None, [first, bot], _settings(pipeline_login="pipeline-bot"))
+
+
+def test_duplicate_title_forward_merge_needs_overlap() -> None:
+	settings = _settings()
+	title = "chore: forward-merge stable into main"
+	earlier = _item(number=1, pr=True, title=title, created_at=_iso(30), merged_at=_iso(25), closed_at=_iso(25), state="closed", head={"ref": "auto/forward-merge-stable-111-1"})
+	later = _item(number=2, pr=True, title=title, created_at=_iso(5), head={"ref": "auto/forward-merge-stable-222-1"})
+	assert "duplicate_title" not in ipa.waste_signals(later, None, [later, earlier], settings)
+	assert "duplicate_title" not in ipa.waste_signals(earlier, None, [earlier, later], settings)
+	overlapping = _item(number=3, pr=True, title=title, created_at=_iso(30), merged_at=_iso(3), closed_at=_iso(3), state="closed", head={"ref": "auto/forward-merge-stable-333-1"})
+	assert "duplicate_title" in ipa.waste_signals(later, None, [later, overlapping], settings)
+	still_open = _item(number=4, pr=True, title=title, created_at=_iso(30), head={"ref": "auto/forward-merge-stable-444-1"})
+	assert "duplicate_title" in ipa.waste_signals(later, None, [later, still_open], settings)
+	# Head refs known only from the GraphQL details (the /issues listing has none).
+	bare_item = _item(number=5, pr=True, title=title, created_at=_iso(5))
+	bare_peer = _item(number=6, pr=True, title=title, created_at=_iso(30), merged_at=_iso(25), closed_at=_iso(25), state="closed")
+	assert bare_item["head_ref"] == "" and bare_peer["head_ref"] == ""
+	detail = {"head_ref": "auto/forward-merge-stable-555-1"}
+	assert "duplicate_title" in ipa.waste_signals(bare_item, detail, [bare_item, bare_peer], settings)
+	with_refs = _settings(peer_head_refs={6: "auto/forward-merge-stable-666-1"})
+	assert "duplicate_title" not in ipa.waste_signals(bare_item, detail, [bare_item, bare_peer], with_refs)
+	# A same-title PR on another head is still flagged.
+	human = _item(number=7, pr=True, title=title, created_at=_iso(30), merged_at=_iso(25), closed_at=_iso(25), state="closed", head={"ref": "feature/x"})
+	assert "duplicate_title" in ipa.waste_signals(later, None, [later, human], settings)
+
+
+def test_duplicate_title_forward_merge_head_refs_from_classify_details() -> None:
+	title = "chore: forward-merge stable into main"
+	earlier = _issue(1, pr=True, title=title, created_at=_iso(30), merged_at=_iso(25), closed_at=_iso(25), state="closed")
+	later = _issue(2, pr=True, title=title, created_at=_iso(5))
+	raw = {
+		"run_id": 1, "listing_start": ipa.fmt_time(NOW), "host": HOST, "pipeline_login": "pipeline-bot",
+		"repos": [{"name": HOST, "display": HOST, "status": "ok", "cursor": _iso(40), "window": [ipa.normalize_item(HOST, earlier), ipa.normalize_item(HOST, later)], "open": []}],
+		"details": {f"{HOST}#1": {"head_ref": "auto/forward-merge-stable-1-1"}, f"{HOST}#2": {"head_ref": "auto/forward-merge-stable-2-1"}},
+	}
+	digest, _ = ipa.classify(raw, {}, _settings(), now=NOW, log=lambda _line: None)
+	assert all("duplicate_title" not in entry["signals"] for entry in digest["items"])
+
+
+def test_duplicate_title_state_peers_unchanged() -> None:
+	settings = _settings()
+	heal = _item(number=1, title=HEAL_TITLE, created_at=_iso(5), body=_heal_body("a"))
+	forward = _item(number=2, pr=True, title="chore: forward-merge stable into main", created_at=_iso(5), head={"ref": "auto/forward-merge-stable-1-1"})
+	for item in (heal, forward):
+		match = {"created_at": _iso(30), "number": 90, "title_hash": ipa.title_hash(ipa.normalize_title(item["title"]))}
+		mismatch = {"created_at": _iso(30), "number": 91, "title_hash": ipa.title_hash("something else")}
+		assert "duplicate_title" in ipa.waste_signals(item, None, [item, match], settings)
+		assert "duplicate_title" not in ipa.waste_signals(item, None, [item, mismatch], settings)
+
+
 def test_creator_attribution() -> None:
 	assert ipa.creating_automation(_item(), {"head_ref": "ai/issue-12"}) == "ai-implement"
 	assert ipa.creating_automation(_item(), {"head_ref": "auto/workflow-log-analysis-report-1-1"}) == "auto:workflow-log-analysis-report"

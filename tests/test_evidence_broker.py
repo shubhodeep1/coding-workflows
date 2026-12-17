@@ -488,7 +488,9 @@ def test_fragment_append_is_gated_and_ordered():
 	assert text.count('if [ "${PERSIST_EVIDENCE_BROKER_ENABLED:-false}" = "true" ]; then') == 1
 	assert 'evidence_broker_prompt="prompts/mode-plan-evidence-request.txt"' in text
 	# The round runs once, after the attempt loop.
-	assert text.rstrip().endswith("# END plan evidence broker (#8427 P11)\nplan_evidence_broker_round")
+	# Issue #11111: the scope paths retry round follows it and is the file's end.
+	assert "# END plan evidence broker (#8427 P11)\nplan_evidence_broker_round\n\n# BEGIN plan scope paths retry (#11111)\n" in text
+	assert text.rstrip().endswith("# END plan scope paths retry (#11111)\nplan_scope_paths_retry_round")
 	assert text.index("\ndone\n", text.index("max_attempts=3")) < text.index("# BEGIN plan evidence broker (#8427 P11)")
 
 

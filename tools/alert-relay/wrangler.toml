@@ -1,0 +1,57 @@
+# alert-relay: forwards every Telegram sendMessage unchanged and copies alerts
+# from registered sources into the private repository shubhodeep1/alert-inbox
+# (docs/plans/telegram-alert-relay-private-inbox-plan.md, Phase 1; issue #10896).
+# Account: FT_GAMES_CF (CLAUDE.md §24). Route: workers.dev only, no routes.
+# Secrets (never in this file; set each with `wrangler secret put <NAME>`):
+# - INBOX_GITHUB_TOKEN: fine-grained, contents read/write on
+#   shubhodeep1/alert-inbox only.
+# - ALERT_CAPTURE_ALLOWLIST: the capture allow-list (#10943), JSON
+#   {"<bot_id>": {"sources": ["@registry" | "owner/repo", ...],
+#   "chat_ids": ["-100...", ...]}}. "@registry" means SELF_REPO plus
+#   consumer_repos.json. It is a secret so the public repo does not map bot ids
+#   to private apps and a merged PR cannot add a bot. Unset, empty or invalid
+#   (one bad entry is enough): nothing is captured.
+# With either secret unset the relay still forwards to Telegram but captures
+# and writes nothing.
+# CAPTURE_PER_BOT_PER_MIN and BOT_QUOTA_BYTES fall back to 30 and 524288 when
+# invalid (the quota also when below 32768).
+# Nothing is deployed by the PR that adds this file; activation (deploy and
+# secret) is an operator step. A later Durable Object migration needs a new,
+# unique tag.
+name = "alert-relay"
+main = "src/index.ts"
+compatibility_date = "2026-09-01"
+workers_dev = true
+
+[vars]
+INBOX_REPO = "shubhodeep1/alert-inbox"
+INBOX_BRANCH = "main"
+REGISTRY_URL = "https://api.github.com/repos/shubhodeep1/coding-workflows/contents/.github/ai/consumer_repos.json?ref=main"
+SELF_REPO = "shubhodeep1/coding-workflows"
+FLUSH_SECONDS = "60"
+CAPTURE_PER_BOT_PER_MIN = "30"
+BOT_QUOTA_BYTES = "524288"
+
+[[durable_objects.bindings]]
+name = "ALERT_BUFFER"
+class_name = "AlertBuffer"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["AlertBuffer"]
+
+[observability]
+enabled = true
+
+# Stored logs are off. Workers Logs records the request method and URL of
+# every fetch invocation, and it attaches that request URL
+# ($workers.event.request.url) to every console event of the invocation too,
+# even with invocation logs off. The URL path holds the bot token
+# (/bot<token>/sendMessage) and query-string redaction does not cover the
+# path, so neither invocation logs nor the Worker's own ALERT_RELAY console
+# lines are stored. Live `wrangler tail` output still shows the URL: treat it
+# as secret. Turn stored logs back on only after checking with a throwaway
+# token that a stored event carries no request URL.
+[observability.logs]
+enabled = false
+invocation_logs = false

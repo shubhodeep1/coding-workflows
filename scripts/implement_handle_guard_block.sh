@@ -69,6 +69,44 @@ guard_block_ensure_label()
 }
 
 RUN_URL="${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+
+# Alert relay (Phase 2): send one CRITICAL Telegram message through
+# ALERT_RELAY_URL (default https://alert-relay.shubhodeep.workers.dev; only an
+# https:// value is used, "off" sends direct) with a 5 s timeout. A reply
+# carrying X-Alert-Relay: 1 is final, even a Telegram error (the header dump is
+# checked whatever curl's exit status); otherwise the
+# direct api.telegram.org call runs. Written inline because tg_helpers.sh may
+# be missing here. Returns the direct curl's status (0 when the relay answered)
+# so each site keeps its own warning. Never logs the URL or the token.
+_ihgb_tg_send()
+{
+  local tg_relay_text="$1" tg_relay_url tg_relay_hdr tg_relay_done=false
+  tg_relay_url="${ALERT_RELAY_URL:-https://alert-relay.shubhodeep.workers.dev}"
+  tg_relay_url="${tg_relay_url%/}"
+  if [[ "${tg_relay_url}" == https://* ]] && tg_relay_hdr="$(mktemp 2>/dev/null)"; then
+    local -a tg_relay_hdrs=(-H "X-Alert-Level: CRITICAL")
+    [ -z "${GITHUB_REPOSITORY:-}" ] || tg_relay_hdrs+=(-H "X-Alert-Source: ${GITHUB_REPOSITORY}")
+    if [ -n "${GITHUB_SERVER_URL:-}" ] && [ -n "${GITHUB_REPOSITORY:-}" ] && [ -n "${GITHUB_RUN_ID:-}" ]; then
+      tg_relay_hdrs+=(-H "X-Alert-Run-Url: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}")
+    fi
+    curl -s --max-time 5 -D "${tg_relay_hdr}" -o /dev/null -X POST "${tg_relay_url}/bot${TG_BOT_SECRET}/sendMessage" \
+      "${tg_relay_hdrs[@]}" \
+      -d "chat_id=${TG_ADMIN_CHAT_ID}" \
+      -d "disable_web_page_preview=true" \
+      --data-urlencode "text=${tg_relay_text}" >/dev/null 2>&1 || true
+    if grep -qi '^x-alert-relay:[[:space:]]*1[[:space:]]*$' "${tg_relay_hdr}" 2>/dev/null; then
+      tg_relay_done=true
+    fi
+    rm -f "${tg_relay_hdr}"
+  fi
+  if [ "${tg_relay_done}" != "true" ]; then
+    curl -s -X POST "https://api.telegram.org/bot${TG_BOT_SECRET}/sendMessage" \
+      -d "chat_id=${TG_ADMIN_CHAT_ID}" \
+      -d "disable_web_page_preview=true" \
+      --data-urlencode "text=${tg_relay_text}" >/dev/null 2>&1 || return $?
+  fi
+  return 0
+}
 GUARD_COMMENT_FILE="$(mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/implement-guard-comment.XXXXXX")"
 trap 'rm -f "${GUARD_COMMENT_FILE}"' EXIT
 
@@ -162,15 +200,171 @@ if [ -n "${SSB_REASON:-}" ]; then
       "" \
       "${SSB_TG_LATCH_LINE}" \
       "Reconcile the editor changes with the branch versions before redispatching.")"
-    curl -s -X POST "https://api.telegram.org/bot${TG_BOT_SECRET}/sendMessage" \
-      -d "chat_id=${TG_ADMIN_CHAT_ID}" \
-      -d "disable_web_page_preview=true" \
-      --data-urlencode "text=${TG_MSG}" >/dev/null 2>&1 || \
+    _ihgb_tg_send "${TG_MSG}" || \
       echo "::warning::Telegram alert send failed for staged-support rejection on issue #${ISSUE_NUMBER}"
   else
     echo "::warning::TG_BOT_SECRET or TG_ADMIN_CHAT_ID unset; staged-support rejection was not sent to Telegram."
   fi
   exit 1
+fi
+
+# Final-attempt remediation hand-off (#11288). The commit step writes
+# scope_violation_blocked=remediation-no-cause-in-code when an auto-heal
+# remediation's final automated attempt (body heading `## Final automated
+# attempt`) staged no code. Such an attempt may correctly find no cause in
+# code, so instead of the ai:scope-blocked park this branch:
+#   a. runs the trust check in the trusted staged-support copy of
+#      files_touched_scope_guard.py (--remediation-final-attempt-source) on the
+#      issue snapshot the commit guard ruled on: pipeline author, unfenced
+#      marker, exactly one same-repo source_issue=<n>;
+#   b. reads the source issue: it must be an open issue (not a PR) labelled
+#      ai:auto-heal-source;
+#   c. labels the source auto-heal:human-review;
+#   d. closes this remediation as not planned;
+#   e. posts one comment on each issue (single raw attempts via the shim).
+# It applies no ai:scope-blocked, sends no Telegram alert and posts no
+# ai:guard-rejection:v1 marker. Any refusal or failure before the close logs
+# IMPLEMENT_REMEDIATION_NO_CAUSE outcome=fallback_park and falls through to
+# today's remediation-no-code park below, unchanged.
+if [ "${SVB_REASON:-}" = "remediation-no-cause-in-code" ]; then
+  no_cause_reason=""
+  no_cause_source=""
+  no_cause_helper_dir="${IMPLEMENT_STAGED_SUPPORT_RUN_DIR:-}"
+  no_cause_helper="${no_cause_helper_dir}/files_touched_scope_guard.py"
+  no_cause_body_file="${ISSUE_BODY_FILE:-}"
+  no_cause_meta_file="${ISSUE_META_FILE:-}"
+  if ! [[ "${ISSUE_NUMBER:-}" =~ ^[1-9][0-9]*$ ]]; then
+    no_cause_reason="issue_number_invalid"
+  elif [ -z "${no_cause_helper_dir}" ] || [ ! -f "${no_cause_helper}" ] || [ -L "${no_cause_helper}" ]; then
+    no_cause_reason="helper_missing"
+  elif [ -z "${no_cause_body_file}" ] || [ ! -f "${no_cause_body_file}" ] \
+    || [ -z "${no_cause_meta_file}" ] || [ ! -f "${no_cause_meta_file}" ]; then
+    no_cause_reason="issue_snapshot_missing"
+  else
+    no_cause_record=""
+    if ! no_cause_record="$(PYTHONDONTWRITEBYTECODE=1 python3 -I -B "${no_cause_helper}" \
+      --remediation-final-attempt-source \
+      --issue-body-file "${no_cause_body_file}" \
+      --issue-meta-file "${no_cause_meta_file}" \
+      --pipeline-login "${IMPLEMENT_SCOPE_PIPELINE_LOGIN:-}" \
+      --issue-number "${ISSUE_NUMBER}" 2>/dev/null)"; then
+      no_cause_reason="helper_error"
+    else
+      no_cause_outcome="$(printf '%s' "${no_cause_record}" | jq -r '.outcome // ""' 2>/dev/null || true)"
+      if [ "${no_cause_outcome}" = "act" ]; then
+        no_cause_source="$(printf '%s' "${no_cause_record}" | jq -r '.source_issue // ""' 2>/dev/null || true)"
+        if ! [[ "${no_cause_source}" =~ ^[1-9][0-9]{0,9}$ ]] || [ "${no_cause_source}" = "${ISSUE_NUMBER}" ]; then
+          no_cause_source=""
+          no_cause_reason="helper_error"
+        fi
+      elif [ -n "${no_cause_outcome}" ]; then
+        no_cause_reason="$(printf '%s' "${no_cause_record}" | jq -r '.reason // ""' 2>/dev/null || true)"
+        [[ "${no_cause_reason}" =~ ^[a-z_]+$ ]] || no_cause_reason="unknown"
+      else
+        no_cause_reason="helper_error"
+      fi
+    fi
+  fi
+  if [ -z "${no_cause_reason}" ]; then
+    # Audited existing calls: this handler reads only the remediation issue's
+    # labels, and the implement job's ISSUE_META_FILE snapshot covers only the
+    # remediation issue. Nothing reads the source issue, so this one GET is
+    # new; it runs only on this rare final-attempt path.
+    no_cause_source_json=""
+    if ! no_cause_source_json="$(guard_block_gh gh api "repos/${GITHUB_REPOSITORY}/issues/${no_cause_source}" 2>/dev/null)" \
+      || ! printf '%s' "${no_cause_source_json}" | jq -e 'type == "object"' >/dev/null 2>&1; then
+      no_cause_reason="source_read_failed"
+    elif printf '%s' "${no_cause_source_json}" | jq -e '.pull_request != null' >/dev/null 2>&1; then
+      no_cause_reason="source_is_pr"
+    elif ! printf '%s' "${no_cause_source_json}" | jq -e '.state == "open"' >/dev/null 2>&1; then
+      no_cause_reason="source_closed"
+    elif ! printf '%s' "${no_cause_source_json}" | jq -e '[.labels[]? | (.name? // .)] | index("ai:auto-heal-source") != null' >/dev/null 2>&1; then
+      no_cause_reason="source_not_auto_heal"
+    fi
+  fi
+  # Whether the source already carried auto-heal:human-review before this run,
+  # so a close-failure undo never removes a label this run did not add.
+  no_cause_label_preexisting=false
+  if [ -z "${no_cause_reason}" ] && printf '%s' "${no_cause_source_json:-}" \
+    | jq -e '[.labels[]? | (.name? // .)] | index("auto-heal:human-review") != null' >/dev/null 2>&1; then
+    no_cause_label_preexisting=true
+  fi
+  if [ -z "${no_cause_reason}" ]; then
+    # edit_existing=false: a label the consumer already defined is never edited.
+    if [ "${GUARD_BLOCK_GH_RETRY_READY}" = "true" ]; then
+      guard_block_ensure_label 'auto-heal:human-review' 'fbca04' \
+        'Auto-heal found no cause in code; human review needed' false || true
+    else
+      gh label create 'auto-heal:human-review' --repo "${GITHUB_REPOSITORY}" \
+        --color 'fbca04' --description 'Auto-heal found no cause in code; human review needed' \
+        2>/dev/null || true
+    fi
+    if ! guard_block_gh gh issue edit "${no_cause_source}" --repo "${GITHUB_REPOSITORY}" \
+      --add-label 'auto-heal:human-review' >/dev/null 2>&1; then
+      no_cause_reason="source_label_failed"
+    fi
+  fi
+  if [ -z "${no_cause_reason}" ]; then
+    guard_block_gh gh issue edit "${ISSUE_NUMBER}" --repo "${GITHUB_REPOSITORY}" \
+      --remove-label 'ai:implementing' >/dev/null 2>&1 || true
+    if ! guard_block_gh gh issue close "${ISSUE_NUMBER}" --repo "${GITHUB_REPOSITORY}" \
+      --reason "not planned" >/dev/null 2>&1; then
+      no_cause_reason="close_failed"
+      # A close GitHub applied but whose response was lost must not undo the
+      # hand-off: re-read the state once (this rare path only) and carry on
+      # when the remediation is already closed as not planned. A close with
+      # another reason (someone else's) or a failed read keeps close_failed.
+      no_cause_state="$(guard_block_gh gh issue view "${ISSUE_NUMBER}" --repo "${GITHUB_REPOSITORY}" \
+        --json state,stateReason -q '.state + ":" + (.stateReason // "")' 2>/dev/null || true)"
+      [ "${no_cause_state}" != "CLOSED:NOT_PLANNED" ] || no_cause_reason=""
+    fi
+    if [ "${no_cause_reason}" = "close_failed" ]; then
+      # Undo the source label this run added so the fallback park leaves the
+      # source unchanged; a label the source already had is kept.
+      if [ "${no_cause_label_preexisting}" != "true" ]; then
+        guard_block_gh gh issue edit "${no_cause_source}" --repo "${GITHUB_REPOSITORY}" \
+          --remove-label 'auto-heal:human-review' >/dev/null 2>&1 \
+          || echo "::warning::Could not remove auto-heal:human-review from source issue #${no_cause_source} after the failed close of #${ISSUE_NUMBER}; the source stays labelled while this remediation parks."
+      fi
+    fi
+  fi
+  if [ -z "${no_cause_reason}" ]; then
+    {
+      echo "🔎 **Auto-heal found no cause in code; this alert needs human review.**"
+      echo
+      echo "Auto-heal remediation #${ISSUE_NUMBER} ended its final automated attempt without finding a cause in code, so nothing was committed and no pull request was opened. The remediation was closed as not planned, and this issue is now labelled \`auto-heal:human-review\`."
+      echo
+      echo "- Remediation: #${ISSUE_NUMBER}"
+      echo "- Workflow run: ${RUN_URL}"
+      echo
+      echo "<!-- auto-heal-human-review:v1 source=${no_cause_source} remediation=${ISSUE_NUMBER} run=${GITHUB_RUN_ID:-} -->"
+    } > "${GUARD_COMMENT_FILE}"
+    gh issue comment "${no_cause_source}" --repo "${GITHUB_REPOSITORY}" \
+      --body-file "${GUARD_COMMENT_FILE}" 2>/dev/null \
+      || echo "::warning::Could not post the human-review hand-off comment on source issue #${no_cause_source}; its auto-heal:human-review label still carries the outcome."
+    {
+      echo "**No cause found in code on the final automated attempt; closed as not planned.**"
+      echo
+      echo "This was the final automated attempt for source issue #${no_cause_source}. The run staged only docs, tests, fragments or DB contracts, which is not a fix, so nothing was committed and no pull request was opened. Source issue #${no_cause_source} is now labelled \`auto-heal:human-review\` for a person to review."
+      echo
+      echo "- Source issue: #${no_cause_source}"
+      echo "- Workflow run: ${RUN_URL}"
+      echo
+      echo "Staged paths (not committed):"
+      echo
+      echo '```'
+      printf '%s\n' "${SVB_FILES:-}" | sed '/^$/d'
+      echo '```'
+    } > "${GUARD_COMMENT_FILE}"
+    gh issue comment "${ISSUE_NUMBER}" --repo "${GITHUB_REPOSITORY}" \
+      --body-file "${GUARD_COMMENT_FILE}" 2>/dev/null \
+      || echo "::warning::Could not post the no-cause-in-code close comment on #${ISSUE_NUMBER}; the close and the source label still carry the outcome."
+    echo "IMPLEMENT_REMEDIATION_NO_CAUSE outcome=handed_off issue=${ISSUE_NUMBER} source=${no_cause_source}"
+    # Keep the job red so the push/PR steps stay skipped, like the scope branch.
+    exit 1
+  fi
+  echo "IMPLEMENT_REMEDIATION_NO_CAUSE outcome=fallback_park reason=${no_cause_reason} issue=${ISSUE_NUMBER:-} source=${no_cause_source:-none}"
+  SVB_REASON="remediation-no-code"
 fi
 
 # Scope-block branch. When either scope guard (files_touched preflight /
@@ -348,10 +542,7 @@ if [ -n "${SVB_REASON:-}" ]; then
       "" \
       "${SCOPE_TG_LATCH_LINE}" \
       "${SCOPE_TG_TRAILER}")"
-    curl -s -X POST "https://api.telegram.org/bot${TG_BOT_SECRET}/sendMessage" \
-      -d "chat_id=${TG_ADMIN_CHAT_ID}" \
-      -d "disable_web_page_preview=true" \
-      --data-urlencode "text=${TG_MSG}" >/dev/null 2>&1 || \
+    _ihgb_tg_send "${TG_MSG}" || \
       echo "::warning::Telegram alert send failed for scope rejection on issue #${ISSUE_NUMBER}"
   else
     echo "::warning::TG_BOT_SECRET or TG_ADMIN_CHAT_ID unset; scope rejection was not sent to Telegram."
@@ -520,10 +711,7 @@ if [ -n "${TG_BOT_SECRET:-}" ] && [ -n "${TG_ADMIN_CHAT_ID:-}" ]; then
     "run: ${RUN_URL}" \
     "" \
     "Issue is now ai:destructive-blocked. A human must review and remove the label before this exact issue ID can be redispatched. The orchestrator judge may still regenerate this task under a different issue number.")"
-  curl -s -X POST "https://api.telegram.org/bot${TG_BOT_SECRET}/sendMessage" \
-    -d "chat_id=${TG_ADMIN_CHAT_ID}" \
-    -d "disable_web_page_preview=true" \
-    --data-urlencode "text=${TG_MSG}" >/dev/null 2>&1 || \
+  _ihgb_tg_send "${TG_MSG}" || \
     echo "::warning::Telegram alert send failed for destructive-commit rejection on issue #${ISSUE_NUMBER}"
 else
   echo "::warning::TG_BOT_SECRET or TG_ADMIN_CHAT_ID unset; destructive-commit rejection was not sent to Telegram."

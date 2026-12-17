@@ -65,7 +65,9 @@ EXPECTED_STEP_DECLARATIONS = {
 	# 6 = four notification steps + "Auto-approve clear plan", whose
 	# automation-path hold (#6838) sends one WARNING, + "Close superseded
 	# CI-repair issue (merged PR)" (#7216).
-	"plan.yml": ["${{ env.ALERT_MSG_LEVEL || vars.ALERT_MSG_LEVEL || 'WARNING' }}"] * 6,
+	# 7 adds "Close answered not-planned decision" (#11134), which sends one
+	# WARNING (close failed, or ai:closed/comment missing) or DEBUG alert.
+	"plan.yml": ["${{ env.ALERT_MSG_LEVEL || vars.ALERT_MSG_LEVEL || 'WARNING' }}"] * 7,
 	# 3 = two notification steps + "Hand off CI-triage issue whose PR is no
 	# longer open" (#7540), which sends one WARNING or DEBUG alert.
 	# 4 adds "Hand off issue whose PR base branch disappeared" (#10872), which
@@ -97,7 +99,9 @@ EXPECTED_STEP_DECLARATIONS = {
 	# and "Send Claude pool daily usage report" (daily pool usage report).
 	# 12 adds "Release merge-queued PRs (merge train backstop)" (merge-train
 	# queue-age warning).
-	"orchestrate_poll.yml": ["${{ env.ALERT_MSG_LEVEL || vars.ALERT_MSG_LEVEL || 'WARNING' }}"] * 12,
+	# 14 adds "Check OpenRouter spend alert slot" and "Run OpenRouter spend
+	# alert" (OpenRouter spend alert, #10829).
+	"orchestrate_poll.yml": ["${{ env.ALERT_MSG_LEVEL || vars.ALERT_MSG_LEVEL || 'WARNING' }}"] * 14,
 	# 3 = "Standalone RECOMMENDED fallback" (pages when the standalone worker
 	# fails with no fallback), "Parse and post answer", the failure alert.
 	"orchestrate_clarify_respond.yml": ["${{ env.ALERT_MSG_LEVEL || vars.ALERT_MSG_LEVEL || 'WARNING' }}"] * 3,

@@ -574,6 +574,79 @@ def test_check_wave_status_mixed_closed_kinds_stays_blocking():
 	assert result["any_failed_blocking"] is True
 
 
+def test_check_wave_status_not_planned_decision_is_not_blocking():
+	"""Issue #11134: closed as not_planned + ai:closed + ai:not-planned-decision
+	(the plan stage's answered no-work close) clears only any_failed_blocking."""
+	state = _make_state()
+	labels = {"10": ["ai:closed", "ai:not-planned-decision"], "11": ["ai:merged"]}
+	baseline = _run_check_wave_status(state, labels, issue_states={"10": "closed", "11": "closed"})
+	result = _run_check_wave_status(
+		state,
+		labels,
+		issue_states={"10": "closed", "11": "closed"},
+		issue_state_reasons={"10": "NOT_PLANNED", "11": "completed"},
+	)
+	assert result["any_failed"] is True
+	assert result["any_failed_blocking"] is False
+	issues_by_gh = {i["github_issue"]: i for i in result["issues"]}
+	assert issues_by_gh[10]["status"] == "closed"
+	assert issues_by_gh[10]["closed_as_not_planned_decision"] is True
+	assert issues_by_gh[10]["closed_as_delivered"] is False
+	assert issues_by_gh[11]["closed_as_not_planned_decision"] is False
+	for key in ("wave_complete", "any_failed", "validation_dispatch_safe_despite_failures", "project_complete"):
+		assert result[key] == baseline[key], key
+	assert baseline["any_failed_blocking"] is True
+
+
+def test_check_wave_status_not_planned_decision_guards_stay_blocking():
+	# Plain loop rather than pytest.mark.parametrize (see above).
+	cases: list[tuple[list[str], dict[str, object] | None]] = [
+		(["ai:closed"], {"10": "not_planned"}),
+		(["ai:not-planned-decision"], {"10": "not_planned"}),
+		(["ai:closed", "ai:not-planned-decision"], None),
+		(["ai:closed", "ai:not-planned-decision", "ai:plan-failed"], {"10": "not_planned"}),
+	]
+	for labels_10, reasons in cases:
+		state = _make_state()
+		result = _run_check_wave_status(
+			state,
+			{"10": labels_10, "11": ["ai:merged"]},
+			issue_states={"10": "closed", "11": "closed"},
+			issue_state_reasons=reasons,
+		)
+		issues_by_gh = {i["github_issue"]: i for i in result["issues"]}
+		case = (labels_10, reasons)
+		assert result["any_failed"] is True, case
+		assert result["any_failed_blocking"] is True, case
+		assert issues_by_gh[10]["closed_as_not_planned_decision"] is False, case
+	# A "completed" close with the decision label is "closed as delivered", not
+	# a decision close.
+	state = _make_state()
+	result = _run_check_wave_status(
+		state,
+		{"10": ["ai:closed", "ai:not-planned-decision"], "11": ["ai:merged"]},
+		issue_states={"10": "closed", "11": "closed"},
+		issue_state_reasons={"10": "completed"},
+	)
+	issues_by_gh = {i["github_issue"]: i for i in result["issues"]}
+	assert issues_by_gh[10]["closed_as_not_planned_decision"] is False
+
+
+def test_check_wave_status_decision_mixed_with_plain_not_planned_stays_blocking():
+	state = _make_state()
+	labels = {"10": ["ai:closed", "ai:not-planned-decision"], "11": ["ai:closed"]}
+	result = _run_check_wave_status(
+		state,
+		labels,
+		issue_states={"10": "closed", "11": "closed"},
+		issue_state_reasons={"10": "not_planned", "11": "not_planned"},
+	)
+	issues_by_gh = {i["github_issue"]: i for i in result["issues"]}
+	assert issues_by_gh[10]["closed_as_not_planned_decision"] is True
+	assert issues_by_gh[11]["closed_as_not_planned_decision"] is False
+	assert result["any_failed_blocking"] is True
+
+
 def test_check_wave_status_issue_state_reasons_must_be_object():
 	state = _make_state()
 	result = _run_check_wave_status(state, {"10": ["ai:closed"]}, issue_state_reasons=["completed"])  # type: ignore[arg-type]
@@ -3359,8 +3432,32 @@ def test_unrouted_flags_trailing_reclarify_after_grace():
 	blocked = _unrouted_comment(1, "Clarification blocked: human input required.\n\nRun: x", 119)
 	answer = _unrouted_comment(2, "Here is the answer.\n\n/reclarify", 20)
 	assert _unrouted(_unrouted_issue([blocked, answer])) == [
-		{"issue": 7, "comment_id": 2, "reason": "command_unrouted", "age_minutes": 20}]
+		{"issue": 7, "comment_id": 2, "reason": "command_unrouted", "age_minutes": 20,
+			"command": "/reclarify", "created_at": _unrouted_ts(20)}]
 
+
+def test_unrouted_answer_reply_is_command_unrouted():
+	# Issue #11041: an `/answer` reply on a blocked issue is a resume command,
+	# not a reply without one; the poller's advice names the command it saw.
+	answer = _unrouted_comment(2, "/answer waited for #10693 closed", 19)
+	assert _unrouted(_unrouted_issue([answer])) == [
+		{"issue": 7, "comment_id": 2, "reason": "command_unrouted", "age_minutes": 19,
+			"command": "/answer", "created_at": _unrouted_ts(19)}]
+	approved = _unrouted_comment(3, "/Approved", 30)
+	result = _unrouted(_unrouted_issue([approved]))
+	assert result[0]["reason"] == "command_unrouted" and result[0]["command"] == "/approved"
+	plain = _unrouted(_unrouted_issue([_unrouted_comment(4, "Pick B, then /answer later", 25)]))
+	assert plain[0]["reason"] == "no_command" and plain[0]["command"] == "none"
+	# A leading space is not a command, matching the wrappers' startsWith.
+	spaced = _unrouted(_unrouted_issue([_unrouted_comment(5, " /answer B", 25)]))
+	assert spaced[0]["reason"] == "no_command"
+	# The automation openings stay non-human.
+	assert _unrouted(_unrouted_issue([_unrouted_comment(6, "/answer [auto-answered-by-clarify]", 25)])) == []
+	# A leading /answer wins over a later-line /reclarify (review iss_76b9b3296069de84).
+	mixed = _unrouted(_unrouted_issue([_unrouted_comment(7, "/answer B\n/reclarify if needed", 25)]))
+	assert mixed[0]["reason"] == "command_unrouted" and mixed[0]["command"] == "/answer"
+	only_later = _unrouted(_unrouted_issue([_unrouted_comment(8, "Answer B\n/reclarify", 25)]))
+	assert only_later[0]["command"] == "/reclarify"
 
 def test_unrouted_crlf_and_same_login_as_automation():
 	answer = _unrouted_comment(2, "Answer\r\n/reclarify", 30, login="shubhodeep1")
@@ -3391,7 +3488,8 @@ def test_unrouted_ignores_untrusted_bots_and_replies_before_the_block():
 
 def test_unrouted_reports_no_command_and_automation_bodies_are_not_human():
 	result = _unrouted(_unrouted_issue([_unrouted_comment(2, "The answer is B. Please mention /reclarify inline.", 25)]))
-	assert result == [{"issue": 7, "comment_id": 2, "reason": "no_command", "age_minutes": 25}]
+	assert result == [{"issue": 7, "comment_id": 2, "reason": "no_command", "age_minutes": 25,
+			"command": "none", "created_at": _unrouted_ts(25)}]
 	plan = _unrouted_comment(3, "Implementation Plan\n\nTo restart clarification reply:\n\n/reclarify", 25)
 	assert _unrouted(_unrouted_issue([plan])) == []
 
@@ -3422,15 +3520,18 @@ def test_unrouted_ignores_claude_code_status_notes():
 	# A footer note does not hide an earlier human reply.
 	answer = _unrouted_comment(4, "Pick option B.", 40)
 	assert _unrouted(_unrouted_issue([answer, _unrouted_comment(5, note, 20)])) == [
-		{"issue": 7, "comment_id": 4, "reason": "no_command", "age_minutes": 40}]
+		{"issue": 7, "comment_id": 4, "reason": "no_command", "age_minutes": 40,
+			"command": "none", "created_at": _unrouted_ts(40)}]
 	# A session's own slash command that did not route is still flagged.
 	command = "/reclarify\n\n---\n_Generated by [Claude Code](https://claude.ai/code)_"
 	assert _unrouted(_unrouted_issue([_unrouted_comment(6, command, 20)])) == [
-		{"issue": 7, "comment_id": 6, "reason": "command_unrouted", "age_minutes": 20}]
+		{"issue": 7, "comment_id": 6, "reason": "command_unrouted", "age_minutes": 20,
+			"command": "/reclarify", "created_at": _unrouted_ts(20)}]
 	# A later-line /reclarify (which clarify routes) is still checked too.
 	later = "Re-running clarification.\n/reclarify\n\n---\n_Generated by [Claude Code](https://claude.ai/code)_"
 	assert _unrouted(_unrouted_issue([_unrouted_comment(8, later, 20)])) == [
-		{"issue": 7, "comment_id": 8, "reason": "command_unrouted", "age_minutes": 20}]
+		{"issue": 7, "comment_id": 8, "reason": "command_unrouted", "age_minutes": 20,
+			"command": "/reclarify", "created_at": _unrouted_ts(20)}]
 	# Mentioning Claude Code without the footer link is still a human reply.
 	plain = _unrouted_comment(7, "I generated this with Claude Code; answer is B.", 20)
 	assert _unrouted(_unrouted_issue([plain]))[0]["comment_id"] == 7
@@ -3469,7 +3570,8 @@ def test_unrouted_ignores_unblock_judge_status_notes():
 	answer = _unrouted_comment(4, "Pick option B.", 40)
 	note = _unrouted_comment(5, "The unblock judge found this work belongs in `o/r` (the shared workflow harness).", 30)
 	assert _unrouted(_unrouted_issue([answer, note])) == [
-		{"issue": 7, "comment_id": 4, "reason": "no_command", "age_minutes": 40}]
+		{"issue": 7, "comment_id": 4, "reason": "no_command", "age_minutes": 40,
+			"command": "none", "created_at": _unrouted_ts(40)}]
 	# A human reply that opens with the bare "stays open" words still counts.
 	for index, body in enumerate(("This security finding stays open until B lands.", "This pull request stays open; use B.")):
 		assert _unrouted(_unrouted_issue([_unrouted_comment(8 + index, body, 20)]))[0]["comment_id"] == 8 + index
@@ -3483,7 +3585,8 @@ def test_unrouted_bookkeeping_after_a_reply_does_not_hide_it():
 	cleanup = _unrouted_comment(3, "<!-- tg_cleanup:1 -->", 30)
 	heal = _unrouted_comment(4, "<!-- workflow-failure-heal:occurrence -->\nAnother occurrence", 25)
 	assert _unrouted(_unrouted_issue([answer, cleanup, heal])) == [
-		{"issue": 7, "comment_id": 2, "reason": "no_command", "age_minutes": 40}]
+		{"issue": 7, "comment_id": 2, "reason": "no_command", "age_minutes": 40,
+			"command": "none", "created_at": _unrouted_ts(40)}]
 	# Visible text around an unrelated HTML comment is still a human reply.
 	quoted = _unrouted_comment(5, "Answer: B <!-- note to self -->", 20)
 	assert _unrouted(_unrouted_issue([quoted]))[0]["comment_id"] == 5
@@ -3497,7 +3600,8 @@ def test_unrouted_cli_reads_stdin():
 		input=json.dumps(details), capture_output=True, text=True, check=True,
 		env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
 	)
-	assert json.loads(result.stdout) == [{"issue": 7, "comment_id": 2, "reason": "command_unrouted", "age_minutes": 20}]
+	assert json.loads(result.stdout) == [{"issue": 7, "comment_id": 2, "reason": "command_unrouted", "age_minutes": 20,
+			"command": "/reclarify", "created_at": _unrouted_ts(20)}]
 
 def _run_extract_integration_branch_cli(body: str) -> subprocess.CompletedProcess:
 	env = os.environ.copy()
@@ -4685,6 +4789,480 @@ def test_linked_pr_evidence_ignores_merge_into_non_target_base():
 	assert "linked_pr_state" in json.dumps(legacy)
 
 
+# ---------------------------------------------------------------------------
+# #10835: stall recovery skips a pending heal `already-fixed` release wait
+# ---------------------------------------------------------------------------
+
+_HEAL_FIX = "f" * 40
+_HEAL_SINCE = "2026-12-07T05:47:00Z"
+_HEAL_NOW = __import__("datetime").datetime(2026, 12, 7, 8, 0, tzinfo=__import__("datetime").timezone.utc)
+
+
+def _heal_pending(comments, login, **kwargs):
+	kwargs.setdefault("now", _HEAL_NOW)
+	return orchestrate_lib.heal_release_wait_pending(comments, login, **kwargs)
+
+
+def _heal_wait_comment(login="pipeline-bot", shape="rest", **overrides):
+	payload = {"kind": "release", "repo": "shubhodeep1/coding-workflows", "fix_sha": _HEAL_FIX, "phase": "implement", "pin": "d" * 40, "since": _HEAL_SINCE, "source": "heal_already_fixed"}
+	payload.update(overrides)
+	body = f"Waiting on release: fix `{_HEAL_FIX[:12]}` is on `stable`.\n<!-- AI_DEPENDENCY_WAIT_V1 {json.dumps(payload)} -->"
+	return {"user": {"login": login}, "body": body} if shape == "rest" else {"author": {"login": login}, "body": body}
+
+
+def _heal_resumed_comment(login="pipeline-bot", since=_HEAL_SINCE, prefix="/approved\n"):
+	return {"user": {"login": login}, "body": f"{prefix}<!-- AI_DEPENDENCY_WAIT_RESUMED_V1 issue=986 target=release:{_HEAL_FIX} since={since} outcome=approved -->"}
+
+
+def test_heal_release_wait_pending_trusted_marker():
+	fn = _heal_pending
+	assert fn([_heal_wait_comment()], "pipeline-bot") is True
+	assert fn([_heal_wait_comment(shape="graphql")], "Pipeline-Bot") is True
+	assert fn([{"user": {"login": "x"}, "body": "hi"}, _heal_wait_comment(), {"user": {"login": "human"}, "body": "ping"}], "pipeline-bot") is True
+	# Resumed afterwards (same since) ends the wait; another since does not.
+	assert fn([_heal_wait_comment(), _heal_resumed_comment()], "pipeline-bot") is False
+	# (marker-only bodies: any later /approved or /answer line is a hand-off)
+	assert fn([_heal_wait_comment(), _heal_resumed_comment(since="2026-01-01T00:00:00Z", prefix="")], "pipeline-bot") is True
+	assert fn([_heal_wait_comment(), _heal_resumed_comment(login="mallory", prefix="")], "pipeline-bot") is True
+
+
+def test_heal_release_wait_pending_rejects_untrusted_and_malformed():
+	fn = _heal_pending
+	assert fn([_heal_wait_comment(login="mallory")], "pipeline-bot") is False
+	assert fn([_heal_wait_comment()], "") is False
+	assert fn(None, "pipeline-bot") is False
+	assert fn("[]", "pipeline-bot") is False
+	assert fn([None, 3, {"body": None}], "pipeline-bot") is False
+	assert fn([_heal_wait_comment(source="seed")], "pipeline-bot") is False
+	assert fn([_heal_wait_comment(fix_sha="abc")], "pipeline-bot") is False
+	assert fn([{"user": {"login": "pipeline-bot"}, "body": "<!-- AI_DEPENDENCY_WAIT_V1 {not json} -->"}], "pipeline-bot") is False
+	# A newer, non-heal wait marker supersedes the heal one.
+	pr_wait = {"user": {"login": "pipeline-bot"}, "body": '<!-- AI_DEPENDENCY_WAIT_V1 {"kind":"pr","repo":"o/r","number":7,"since":"2026-12-07T06:00:00Z"} -->'}
+	assert fn([_heal_wait_comment(), pr_wait], "pipeline-bot") is False
+
+
+def test_heal_release_wait_regex_parity_with_dependency_wait_resume():
+	import dependency_wait_resume as dwr
+
+	assert orchestrate_lib.HEAL_RELEASE_WAIT_MARKER_RE.pattern == dwr.WAIT_MARKER_RE.pattern
+	assert orchestrate_lib.HEAL_RELEASE_WAIT_RESUMED_RE.pattern == dwr.RESUME_MARKER_RE.pattern
+	assert orchestrate_lib.HEAL_RELEASE_WAIT_SOURCE == dwr.HEAL_PARK_SOURCE
+	assert orchestrate_lib.HEAL_RELEASE_WAIT_HEADING == dwr.FIX_WAIT_HEADING
+	assert orchestrate_lib.HEAL_RELEASE_WAIT_DISABLED_TOKEN == dwr.DISABLED_MARKER
+
+
+def test_heal_release_wait_pending_is_bounded():
+	fn = _heal_pending
+	# Switch-off, a manual hand-off and the escalation age all end the skip.
+	disabled = {"user": {"login": "pipeline-bot"}, "body": "<!-- AI_DEPENDENCY_WAIT_DISABLED_V1 issue=986 -->"}
+	assert fn([_heal_wait_comment(), disabled], "pipeline-bot") is False
+	manual = {"user": {"login": "human"}, "author_association": "OWNER", "body": "/approved"}
+	assert fn([_heal_wait_comment(), manual], "pipeline-bot") is False
+	# An outsider's command, or a later plan comment's "/approved" footer, does not end it.
+	outsider = {"user": {"login": "mallory"}, "author_association": "NONE", "body": "/answer"}
+	assert fn([_heal_wait_comment(), outsider], "pipeline-bot") is True
+	plan = {"user": {"login": "pipeline-bot"}, "body": "Implementation Plan\n\nv2\n\nTo proceed reply:\n\n/approved\n"}
+	assert fn([_heal_wait_comment(), plan], "pipeline-bot") is True
+	late = __import__("datetime").datetime(2026, 12, 15, 6, 0, tzinfo=__import__("datetime").timezone.utc)
+	assert fn([_heal_wait_comment()], "pipeline-bot", now=late) is False
+	assert fn([_heal_wait_comment()], "pipeline-bot", now=late, max_age_days=30) is True
+	# A fix marker quoted inside another pipeline comment is not a wait.
+	quoted = _heal_wait_comment()
+	quoted["body"] = "<!-- workflow-failure-heal:outcome -->\n" + quoted["body"]
+	assert fn([quoted], "pipeline-bot") is False
+
+
+def test_heal_release_wait_pending_matches_the_wrapper_triggers():
+	fn = _heal_pending
+	# An indented command starts no wrapper run (startsWith does not trim), so it does not end the skip.
+	indented = {"user": {"login": "human"}, "author_association": "OWNER", "body": "  /approved"}
+	assert fn([_heal_wait_comment(), indented], "pipeline-bot") is True
+	# Letter case does not matter to startsWith, so "/Approved" is a hand-off.
+	capital = dict(indented, body="/Approved")
+	assert fn([_heal_wait_comment(), capital], "pipeline-bot") is False
+	# A collaborator's /reclarify sends the item back to clarification: the wait is over.
+	reclarify = {"user": {"login": "human"}, "author_association": "COLLABORATOR", "body": "/reclarify"}
+	assert fn([_heal_wait_comment(), reclarify], "pipeline-bot") is False
+	# Markers the resume helper rejects (unsupported phase, future since) are not pending waits.
+	assert fn([_heal_wait_comment(phase="clarify")], "pipeline-bot") is False
+	assert fn([_heal_wait_comment(since="2026-12-07T09:00:00Z")], "pipeline-bot") is False
+
+
+def test_standalone_stall_recovery_skips_pending_heal_release_wait():
+	text = (REPO_ROOT / "scripts" / "orchestrate_poll_process.sh").read_text(encoding="utf-8")
+	start = text.index("run_standalone_stall_recovery() {")
+	body = text[start:text.index("\n}\n", start)]
+	assert "from orchestrate_lib import heal_release_wait_pending" in body
+	assert 'echo "STALL_SKIP issue=${issue_num} reason=heal_release_wait_pending phase=${phase} action=none"' in body
+	# The guard runs after the trusted login is resolved and before any recovery action.
+	assert body.index("STANDALONE_STATE_AUTHOR_FILTER") < body.index("reason=heal_release_wait_pending") < body.index("_extract_standalone_state_comment_id_from_comments")
+
+
+def _run_standalone_heal_guard(comments, events="[[]]", labels=("ai:awaiting-approval",), resume_enabled="true"):
+	"""Run the real guard block of run_standalone_stall_recovery inside a one-item loop."""
+	text = (REPO_ROOT / "scripts" / "orchestrate_poll_process.sh").read_text(encoding="utf-8")
+	start = text.index("run_standalone_stall_recovery() {")
+	body = text[start:text.index("\n}\n", start)]
+	snippet = body[body.index('    _std_heal_release_wait="false"\n    _std_heal_release_marker=""'):body.index('    state_comment_id="$(_extract_standalone_state_comment_id_from_comments')]
+	script = (
+		"set -u\nUNBLOCK_TRUSTED_LOGIN=pipeline-bot\nGITHUB_REPOSITORY=o/r\n"
+		"_security_dependency_resume_enabled=\"${RESUME_ENABLED}\"\n"
+		"gh_retry() { printf 'GH %s\\n' \"$*\" >> \"${GH_CALL_LOG}\"; if [ \"$2\" = api ]; then printf '%s' \"${EVENTS_JSON}\"; fi; }\n"
+		"for issue_num in 986; do\n  phase=ai:awaiting-approval\n  comments_json=\"${COMMENTS_JSON}\"\n  labels_json=\"${LABELS_JSON}\"\n"
+		+ snippet
+		+ "  echo \"RECOVERY_ACTION issue=${issue_num} comment=/approved\"\ndone\n"
+	)
+	with tempfile.TemporaryDirectory() as tmp:
+		log = Path(tmp) / "gh_calls.log"
+		log.write_text("", encoding="utf-8")
+		env = dict(
+			os.environ, COMMENTS_JSON=json.dumps(comments), PYTHONDONTWRITEBYTECODE="1", GH_CALL_LOG=str(log),
+			EVENTS_JSON=events, LABELS_JSON=json.dumps(list(labels)), RESUME_ENABLED=resume_enabled,
+		)
+		result = subprocess.run(["bash", "-c", script], cwd=REPO_ROOT, env=env, capture_output=True, text=True, timeout=60)
+		return result, log.read_text(encoding="utf-8")
+
+
+def test_standalone_stall_recovery_does_not_reapprove_a_parked_item():
+	from datetime import datetime, timedelta, timezone
+
+	since = (datetime.now(timezone.utc) - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+	result, gh_calls = _run_standalone_heal_guard([_heal_wait_comment(since=since)])
+	assert result.returncode == 0, result.stderr
+	assert "STALL_SKIP issue=986 reason=heal_release_wait_pending phase=ai:awaiting-approval action=none" in result.stdout
+	# The missing wait label is put back, and the park's stage-label strip is
+	# finished in the same write, so the resume scan takes the item over.
+	assert "issue edit 986 --repo o/r --add-label ai:waiting-on-dependency --remove-label ai:awaiting-approval" in gh_calls
+	assert "STALL_HEAL_RELEASE_WAIT_RELABEL issue=986 outcome=labelled" in result.stdout
+	assert "RECOVERY_ACTION" not in result.stdout
+	# Without a pending heal wait the ladder runs as before.
+	result, gh_calls = _run_standalone_heal_guard([{"user": {"login": "pipeline-bot"}, "body": "hello"}])
+	assert gh_calls == ""
+	assert result.returncode == 0, result.stderr
+	assert "RECOVERY_ACTION issue=986" in result.stdout and "STALL_SKIP" not in result.stdout
+
+
+def test_standalone_stall_recovery_honours_a_deliberate_wait_release_and_the_switch():
+	from datetime import datetime, timedelta, timezone
+
+	now = datetime.now(timezone.utc)
+	since = (now - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+	labelled = (now - timedelta(minutes=59)).strftime("%Y-%m-%dT%H:%M:%SZ")
+	comments = [_heal_wait_comment(since=since)]
+	# The pipeline labelled this wait after its since and a person removed the
+	# label (the park comment's manual hand-off): never put it back.
+	events = json.dumps([[
+		{"event": "labeled", "label": {"name": "ai:waiting-on-dependency"}, "actor": {"login": "pipeline-bot"}, "created_at": labelled},
+		{"event": "unlabeled", "label": {"name": "ai:waiting-on-dependency"}, "actor": {"login": "human"}, "created_at": labelled},
+	]])
+	result, gh_calls = _run_standalone_heal_guard(comments, events=events)
+	assert result.returncode == 0, result.stderr
+	assert "STALL_HEAL_RELEASE_WAIT_RELABEL issue=986 outcome=released" in result.stdout
+	assert "issue edit" not in gh_calls and "STALL_SKIP" not in result.stdout
+	assert "RECOVERY_ACTION issue=986" in result.stdout
+	# The park finished after the poller's label snapshot (add, no removal):
+	# the label is on, so the skip stands and the ladder never runs.
+	added_only = json.dumps([json.loads(events)[0][:1]])
+	result, gh_calls = _run_standalone_heal_guard(comments, events=added_only)
+	assert "STALL_SKIP issue=986 reason=heal_release_wait_pending" in result.stdout
+	assert "RECOVERY_ACTION" not in result.stdout
+	# The item moved to another phase (a /reclarify after a failed implement park): no relabel.
+	result, gh_calls = _run_standalone_heal_guard(comments, labels=("ai:clarification",))
+	assert "STALL_HEAL_RELEASE_WAIT_RELABEL issue=986 outcome=released" in result.stdout
+	assert "issue edit" not in gh_calls
+	# An earlier, finished wait's label event is not a release of this one.
+	old = json.dumps([[{"event": "labeled", "label": {"name": "ai:waiting-on-dependency"}, "actor": {"login": "pipeline-bot"}, "created_at": "2026-01-01T00:00:00Z"}]])
+	result, gh_calls = _run_standalone_heal_guard(comments, events=old, labels=())
+	assert "STALL_HEAL_RELEASE_WAIT_RELABEL issue=986 outcome=labelled" in result.stdout
+	assert "--remove-label" not in gh_calls
+	# Unreadable events: the skip stands and nothing is written.
+	result, gh_calls = _run_standalone_heal_guard(comments, events="")
+	assert "STALL_HEAL_RELEASE_WAIT_RELABEL issue=986 outcome=events_unreadable" in result.stdout
+	assert "issue edit" not in gh_calls and "RECOVERY_ACTION" not in result.stdout
+	# DEPENDENCY_WAIT_RESUME_ENABLED=false: no wait is pending, today's recovery runs.
+	result, gh_calls = _run_standalone_heal_guard(comments, resume_enabled="false")
+	assert gh_calls == "" and "STALL_SKIP" not in result.stdout
+	assert "RECOVERY_ACTION issue=986" in result.stdout
+
+
+def test_heal_release_wait_relabel_plan_and_strip_label_parity():
+	import dependency_wait_resume as dwr
+
+	assert orchestrate_lib.HEAL_RELEASE_WAIT_STRIP_LABELS == dwr.HEAL_PARK_STRIP_LABELS
+	assert orchestrate_lib.HEAL_RELEASE_WAIT_LABEL == dwr.WAIT_LABEL
+	plan = orchestrate_lib.heal_release_wait_relabel_plan
+	marker = {"phase": "plan", "since": _HEAL_SINCE}
+	assert plan([], "pipeline-bot", marker, [{"name": "ai:clarification"}, "ai:planning", "x"]) == ("relabel", ["ai:planning", "ai:clarification"])
+	assert plan(None, "pipeline-bot", marker, []) == ("unreadable", [])
+	assert plan([], "pipeline-bot", {"phase": "plan"}, []) == ("unreadable", [])
+	# A release counts only from the trusted login, and only at or after since.
+	event = {"event": "labeled", "label": {"name": "ai:waiting-on-dependency"}, "actor": {"login": "mallory"}, "created_at": _HEAL_SINCE}
+	assert plan([event], "pipeline-bot", marker, [])[0] == "relabel"
+	assert plan([dict(event, actor={"login": "Pipeline-Bot"})], "pipeline-bot", marker, [])[0] == "relabel"
+	removed = {"event": "unlabeled", "label": {"name": "ai:waiting-on-dependency"}, "actor": {"login": "human"}, "created_at": _HEAL_SINCE}
+	assert plan([dict(event, actor={"login": "Pipeline-Bot"}), removed], "pipeline-bot", marker, [])[0] == "released"
+	# Removed, then labelled again: the label is on, so no release.
+	assert plan([dict(event, actor={"login": "pipeline-bot"}), removed, event], "pipeline-bot", marker, [])[0] == "relabel"
+	# Another phase's stage label and none of the marker's: the wait is over.
+	assert plan([], "pipeline-bot", marker, ["ai:awaiting-approval"]) == ("released", [])
+	assert plan([dict(event, actor={"login": "pipeline-bot"}, created_at=None), removed], "pipeline-bot", marker, [])[0] == "relabel"
+	assert orchestrate_lib.heal_release_wait_pending_marker([_heal_wait_comment()], "pipeline-bot", now=_HEAL_NOW)["since"] == _HEAL_SINCE
+
+
+# ---------------------------------------------------------------------------
+# Issue #11135: judge skip of plan items closed as not planned / superseded
+# ---------------------------------------------------------------------------
+
+_JUDGE_SKIP_STATE = {
+	"waves": [
+		{"wave": 12, "issues": [
+			{"id": "p5a-promo-bandit", "github_issue": 11, "status": "closed"},
+			{"id": "p5b-promo-outcomes", "github_issue": 12, "status": "closed"},
+			{"id": "p6-live-work", "github_issue": 13, "status": "merged"},
+			{"id": "p8-heading", "github_issue": "14", "status": "pending"},
+			{"id": "x", "github_issue": 15, "status": "closed"},
+		]},
+	],
+	"pending_issue_defs": {"p7-marker-only": {"title": "later"}, "p9-pending": {"title": "later"}},
+}
+
+_JUDGE_SKIP_PLAN_DOC = """# Plan
+
+## Phase 5
+Superseded (owner decision, 2026-12-08): p5b-promo-outcomes is closed as not planned.
+
+### Phase 5b
+Sub-phase text.
+
+## Phase 6
+p6-live-work stays live.
+
+```
+<!-- orchestrator-item: id=p6-live-work status=superseded -->
+## Superseded example
+p6-live-work
+```
+
+## Phase 7
+<!-- orchestrator-item: id=P7-marker-only status=do-not-implement -->
+<!-- orchestrator-item: id=unknown-item status=superseded -->
+
+## Do not implement: Phase 8
+p8-heading was dropped.
+
+## Phase 9
+Superseded by a later design (names no plan item id).
+"""
+
+
+def test_judge_skip_items_marker_fallback_and_not_planned():
+	reasons = {"11": "not_planned", "12": "completed", "15": "not_planned"}
+	result = orchestrate_lib.judge_skip_items(_JUDGE_SKIP_STATE, reasons, [_JUDGE_SKIP_PLAN_DOC])
+	assert result == [
+		{"id": "p5a-promo-bandit", "wave_issue": 11, "reason": "closed_not_planned"},
+		{"id": "p5b-promo-outcomes", "wave_issue": 12, "reason": "superseded"},
+		{"id": "p7-marker-only", "wave_issue": None, "reason": "superseded"},
+		{"id": "p8-heading", "wave_issue": 14, "reason": "superseded"},
+		# Short (schema-legal) ids are kept and skipped by their wave issue.
+		{"id": "x", "wave_issue": 15, "reason": "closed_not_planned"},
+	], result
+	# An item that is both closed not planned and superseded reports the close reason.
+	both = orchestrate_lib.judge_skip_items(_JUDGE_SKIP_STATE, {"12": "not_planned"}, [_JUDGE_SKIP_PLAN_DOC])
+	assert {"id": "p5b-promo-outcomes", "wave_issue": 12, "reason": "closed_not_planned"} in both
+	# No docs and no reasons: nothing skipped; bad inputs never raise.
+	assert orchestrate_lib.judge_skip_items(_JUDGE_SKIP_STATE, {}, []) == []
+	assert orchestrate_lib.judge_skip_items(None, None, [None]) == []
+	# A superseded section that names no known id skips nothing.
+	assert orchestrate_lib.judge_skip_superseded_ids("## Superseded\nold work\n", ["p5a-promo-bandit"]) == set()
+	# The replacement named in "Superseded by <id>" stays live.
+	replaced = "## Phase 6\nSuperseded by p6-new-flow: p6-old-flow is dropped.\n"
+	assert orchestrate_lib.judge_skip_superseded_ids(replaced, ["p6-new-flow", "p6-old-flow"]) == {"p6-old-flow"}
+	assert orchestrate_lib.judge_skip_superseded_ids("## Superseded\nin favour of `p6-new-flow`\n", ["p6-new-flow"]) == set()
+	# Successors named with other cues stay live too.
+	moved = "## Phase 5\nSuperseded: p5a-old-flow scope moves to p7-promo-v2; see p7-promo-docs.\nUse p7-alt-v3 instead.\n"
+	assert orchestrate_lib.judge_skip_superseded_ids(moved, ["p5a-old-flow", "p7-promo-v2", "p7-promo-docs", "p7-alt-v3"]) == {"p5a-old-flow"}
+	# A nested subsection is part of its superseded parent's section (it ends at
+	# the next heading of the same or higher level); one marked kept is left out
+	# only through JUDGE_SKIP_KEPT_RE.
+	nested = "## Phase 5\nSuperseded: p5a-old-flow is dropped.\n\n### Phase 5c (kept)\np5c-kept-flow ships.\n"
+	assert orchestrate_lib.judge_skip_superseded_ids(nested, ["p5a-old-flow", "p5c-kept-flow"]) == {"p5a-old-flow"}
+	# A superseded parent (heading or first-line note) covers its nested subsections.
+	parent_heading = "## Superseded: Phase 5\n\n### Phase 5a: p5a-promo-bandit\nText.\n\n### Phase 5b: p5b-promo-outcomes\nText.\n\n## Phase 6\np6-live-work ships.\n"
+	parent_ids = ["p5a-promo-bandit", "p5b-promo-outcomes", "p6-live-work"]
+	assert orchestrate_lib.judge_skip_superseded_ids(parent_heading, parent_ids) == {"p5a-promo-bandit", "p5b-promo-outcomes"}
+	parent_note = "## Phase 5\nSuperseded (owner decision, 2026-12-08): the whole phase is dropped.\n\n### Phase 5a (p5a-promo-bandit)\nText.\n\n## Phase 6\np6-live-work ships.\n"
+	assert orchestrate_lib.judge_skip_superseded_ids(parent_note, parent_ids) == {"p5a-promo-bandit"}
+	# A negated kept marker does not exclude the subsection; a bare "Keep ..." line is not a marker.
+	not_kept = "## Superseded: Phase 5\n\n### Phase 5a (not kept): p5a-promo-bandit\nText.\n\n### Phase 5b: p5b-promo-outcomes\nNo longer retained.\n"
+	assert orchestrate_lib.judge_skip_superseded_ids(not_kept, parent_ids) == {"p5a-promo-bandit", "p5b-promo-outcomes"}
+	keep_line = "## Superseded: Phase 5\n\n### Phase 5a: p5a-promo-bandit\nKeep the old table for audit; the bandit itself is dropped.\n"
+	assert orchestrate_lib.judge_skip_superseded_ids(keep_line, parent_ids) == {"p5a-promo-bandit"}
+	# A document title's "Superseded ..." intro line does not cover the whole document.
+	h1_intro = "# Promo plan\n\nSuperseded sections are marked inline below.\n\n## Phase 6\np6-live-work ships.\n"
+	assert orchestrate_lib.judge_skip_superseded_ids(h1_intro, parent_ids) == set()
+	assert orchestrate_lib.judge_skip_superseded_ids("# Superseded: promo plan\n\n## Phase 6\np6-live-work\n", parent_ids) == {"p6-live-work"}
+	# A doc with several H1s uses them for phases: a phase's first-line cue covers its "##" sub-phases.
+	h1_phases = "# Phase 5\nSuperseded (owner decision): the whole phase is dropped.\n\n## Phase 5a: p5a-promo-bandit\nText.\n\n# Phase 6\np6-live-work ships.\n"
+	assert orchestrate_lib.judge_skip_superseded_ids(h1_phases, parent_ids) == {"p5a-promo-bandit"}
+	# Negations with an intervening "going to" / "planned to" stay superseded.
+	going = "## Superseded: Phase 5\n\n### Phase 5a (not going to be kept): p5a-promo-bandit\nText.\n\n### Phase 5b: p5b-promo-outcomes\nNot planned to be retained.\n"
+	assert orchestrate_lib.judge_skip_superseded_ids(going, parent_ids) == {"p5a-promo-bandit", "p5b-promo-outcomes"}
+	# A negated "do not use <id>" names the dropped item, not a replacement.
+	assert orchestrate_lib.judge_skip_superseded_ids("## Phase 5\nSuperseded: do not use p5a-old-flow.\n", ["p5a-old-flow"]) == {"p5a-old-flow"}
+	# Plain-word ids never match prose; a structured marker still applies.
+	assert orchestrate_lib.judge_skip_superseded_ids("## Superseded\ntests and docs\n", ["tests"]) == set()
+	assert orchestrate_lib.judge_skip_superseded_ids("<!-- orchestrator-item: id=tests status=superseded -->\n", ["tests"]) == {"tests"}
+
+	# CLI: project body references a plan doc read from the checkout; symlinks are refused.
+	with tempfile.TemporaryDirectory() as td:
+		root = Path(td)
+		(root / "docs").mkdir()
+		(root / "docs" / "plan.md").write_text(_JUDGE_SKIP_PLAN_DOC, encoding="utf-8")
+		(root / "docs" / "link.md").symlink_to(root / "docs" / "plan.md")
+		state_file = root / "state.json"
+		state_file.write_text(json.dumps(_JUDGE_SKIP_STATE), encoding="utf-8")
+		body_file = root / "body.md"
+		body_file.write_text("Project\n- Path: docs/plan.md\n", encoding="utf-8")
+		cmd = [
+			sys.executable, str(Path(orchestrate_lib.__file__)), "judge-skip-items",
+			"--state-file", str(state_file),
+			"--state-reasons-json", json.dumps(reasons),
+			"--doc-file", str(body_file),
+			"--plan-checkout", str(root),
+		]
+		env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+		proc = subprocess.run(cmd, capture_output=True, text=True, env=env, check=False)
+		assert proc.returncode == 0, proc.stderr
+		assert json.loads(proc.stdout) == result
+		body_file.write_text("Project\n- Path: docs/link.md\n", encoding="utf-8")
+		proc = subprocess.run(cmd, capture_output=True, text=True, env=env, check=False)
+		assert proc.returncode == 0, proc.stderr
+		assert [item["id"] for item in json.loads(proc.stdout)] == ["p5a-promo-bandit", "x"]
+		assert "JUDGE_SKIP_NOT_PLANNED_LOOKUP outcome=doc_skipped reason=symlink path=docs/link.md" in proc.stderr
+		# --plan-ref: docs come from the committed ref, not the working tree.
+		git_env = dict(
+			env, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
+			GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.invalid",
+			GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.invalid",
+		)
+		for git_args in (["init", "-q"], ["add", "docs/plan.md"], ["commit", "-q", "-m", "plan"]):
+			subprocess.run(["git", "-C", str(root)] + git_args, env=git_env, check=True, capture_output=True)
+		(root / "docs" / "plan.md").write_text("# Plan\n<!-- orchestrator-item: id=p6-live-work status=superseded -->\n", encoding="utf-8")
+		body_file.write_text("Project\n- Path: docs/plan.md\n", encoding="utf-8")
+		ref_cmd = cmd + ["--plan-ref", "HEAD"]
+		proc = subprocess.run(ref_cmd, capture_output=True, text=True, env=git_env, check=False)
+		assert proc.returncode == 0, proc.stderr
+		assert json.loads(proc.stdout) == result
+		ref_cmd[-1] = "no-such-ref"
+		proc = subprocess.run(ref_cmd, capture_output=True, text=True, env=git_env, check=False)
+		assert [item["id"] for item in json.loads(proc.stdout)] == ["p5a-promo-bandit", "x"]
+		assert "outcome=doc_skipped reason=read_failed path=docs/plan.md" in proc.stderr
+		# Unreadable state: fail open with [].
+		cmd[cmd.index("--state-file") + 1] = str(root / "missing.json")
+		proc = subprocess.run(cmd, capture_output=True, text=True, env=env, check=False)
+		assert proc.returncode == 0
+		assert json.loads(proc.stdout) == []
+		assert "JUDGE_SKIP_NOT_PLANNED_LOOKUP outcome=failed" in proc.stderr
+
+
+def test_judge_filter_skipped_drops_only_matching_findings():
+	skip = [
+		{"id": "p5a-promo-bandit", "wave_issue": 11, "reason": "closed_not_planned"},
+		{"id": "p5b-promo-outcomes", "wave_issue": 12, "reason": "superseded"},
+	]
+	judge = {
+		"status": "failed",
+		"justification": "j",
+		"new_issues": [
+			{"id": "redeliver-5a", "title": "Re-deliver P5A-PROMO-BANDIT", "body": "none of its code is on the branch"},
+			{"id": "redeliver-5b", "title": "Phase 5b", "body": "wave issue #12 was never delivered"},
+			{"id": "cross-repo", "title": "Cross repo", "body": "see owner/repo#11 and #110 and p5a-promo-bandit-v2"},
+			{"id": "unrelated", "title": "Fix the migration", "body": "a.py:1 is broken"},
+			# Cites the skipped item for context only: kept.
+			{"id": "cleanup-5a", "title": "Remove dead code", "body": "Remove the dead code left by #11 and p5a-promo-bandit."},
+			# Names the skipped item in the title without asking for re-delivery: kept.
+			{"id": "cleanup-title", "title": "Remove dead p5a-promo-bandit feature flag", "body": "The flag is unused."},
+			{"id": "odd-types", "title": 5, "body": None},
+			"malformed scalar entry",
+		],
+		"issues_to_revert": [],
+	}
+	filtered, dropped = orchestrate_lib.judge_filter_skipped(judge, skip)
+	assert [d["finding_id"] for d in dropped] == ["redeliver-5a", "redeliver-5b"]
+	assert dropped[0] == {"item": "p5a-promo-bandit", "wave_issue": 11, "finding_id": "redeliver-5a"}
+	assert dropped[1] == {"item": "p5b-promo-outcomes", "wave_issue": 12, "finding_id": "redeliver-5b"}
+	kept_ids = [e.get("id") if isinstance(e, dict) else e for e in filtered["new_issues"]]
+	assert kept_ids == ["cross-repo", "unrelated", "cleanup-5a", "cleanup-title", "odd-types", "malformed scalar entry"]
+	assert filtered["status"] == "failed" and filtered["justification"] == "j"
+	# Input is not mutated; non-array new_issues passes through unchanged.
+	assert len(judge["new_issues"]) == 8
+	# A failed verdict whose every finding was dropped is not a failure any more,
+	# unless it still asks for a revert.
+	only_skipped = {"status": "failed", "justification": "j", "new_issues": [judge["new_issues"][0]], "issues_to_revert": []}
+	downgraded, dropped_all = orchestrate_lib.judge_filter_skipped(only_skipped, skip)
+	assert downgraded["status"] == "in_progress" and downgraded["new_issues"] == [] and len(dropped_all) == 1
+	assert only_skipped["status"] == "failed"
+	with_revert = dict(only_skipped, issues_to_revert=[{"pr": 5}])
+	assert orchestrate_lib.judge_filter_skipped(with_revert, skip)[0]["status"] == "failed"
+	# A red CI result is an independent failure: the status stays failed.
+	ci_failed = dict(only_skipped, ci_status="fail")
+	assert orchestrate_lib.judge_filter_skipped(ci_failed, skip)[0]["status"] == "failed"
+	# A title that asks for the skipped item with a plain verb is a re-filing even
+	# without a re-delivery phrase; a cleanup title naming it is kept.
+	plain_titles = {"status": "in_progress", "new_issues": [
+		{"id": "impl-5a", "title": "Implement p5a-promo-bandit", "body": "It is missing."},
+		{"id": "add-11", "title": "Add promo bandit (#11)", "body": "The wave issue is closed."},
+		{"id": "cleanup-11", "title": "Remove dead flag left by #11", "body": "Implement the removal."},
+	]}
+	plain_filtered, plain_dropped = orchestrate_lib.judge_filter_skipped(plain_titles, skip)
+	assert [d["finding_id"] for d in plain_dropped] == ["impl-5a", "add-11"]
+	assert [e["id"] for e in plain_filtered["new_issues"]] == ["cleanup-11"]
+	# A title that reports a defect is kept even with a delivery verb in it.
+	defect_titles = {"status": "failed", "ci_status": "pass", "issues_to_revert": [], "new_issues": [
+		{"id": "ci-build", "title": "CI build fails on p5a-promo-bandit stub", "body": "The stub import raises."},
+		{"id": "guard", "title": "Add a guard to keep p5a-promo-bandit disabled", "body": "The flag can be toggled on."},
+		{"id": "crash", "title": "Fix crash in handler shipped by #11", "body": "Null dereference."},
+		{"id": "break", "title": "Tests added in #11 break the importer", "body": "Import fails."},
+		# A re-delivery phrase in the body does not override a defect / cleanup title.
+		{"id": "ci-body", "title": "CI build fails on p5a-promo-bandit stub", "body": "The stub was never implemented and the import raises."},
+		{"id": "cleanup-body", "title": "Remove dead p5a-promo-bandit feature flag", "body": "The bandit was not implemented, so the flag is dead."},
+	]}
+	defect_filtered, defect_dropped = orchestrate_lib.judge_filter_skipped(defect_titles, skip)
+	assert defect_dropped == [] and defect_filtered["status"] == "failed"
+	assert [e["id"] for e in defect_filtered["new_issues"]] == ["ci-build", "guard", "crash", "break", "ci-body", "cleanup-body"]
+	# A defect title that itself asks for re-delivery is still a re-filing.
+	redo = {"status": "in_progress", "new_issues": [{"id": "redo", "title": "Re-implement p5a-promo-bandit: stub errors", "body": "x"}]}
+	assert [d["finding_id"] for d in orchestrate_lib.judge_filter_skipped(redo, skip)[1]] == ["redo"]
+	# Plain-word ids match by #N only.
+	plain = {"status": "in_progress", "new_issues": [{"id": "f", "title": "Fix tests", "body": "re-deliver tests"}]}
+	assert orchestrate_lib.judge_filter_skipped(plain, [{"id": "tests", "wave_issue": None, "reason": "superseded"}]) == (plain, [])
+	odd = {"status": "failed", "new_issues": "p5a-promo-bandit"}
+	assert orchestrate_lib.judge_filter_skipped(odd, skip) == (odd, [])
+	assert orchestrate_lib.judge_filter_skipped(judge, []) == (judge, [])
+
+	# CLI round trip, and fail-open on unparseable input.
+	env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+	cmd = [sys.executable, str(Path(orchestrate_lib.__file__)), "judge-filter-skipped", "--skip-json", json.dumps(skip)]
+	proc = subprocess.run(cmd, input=json.dumps(judge), capture_output=True, text=True, env=env, check=False)
+	assert proc.returncode == 0, proc.stderr
+	out = json.loads(proc.stdout)
+	assert out["judge_json"] == filtered and out["dropped"] == dropped
+	proc = subprocess.run(cmd, input="not json", capture_output=True, text=True, env=env, check=False)
+	assert proc.returncode == 0
+	assert json.loads(proc.stdout) == {"judge_json": None, "dropped": []}
+
+
+def test_unrouted_footer_default_unchanged_and_late_comment_override():
+	# Issue #11016: footer_is_status defaults to True, so the unrouted-reply
+	# rule (#8287) still treats a Claude Code footer note as a status note.
+	body = "Fixed in #8309, close once it merges.\n\n_Generated with [Claude Code](https://claude.com/claude-code)_"
+	assert orchestrate_lib._is_unrouted_non_human_body(body) is True
+	assert orchestrate_lib._is_unrouted_non_human_body(body, footer_is_status=True) is True
+	assert orchestrate_lib._is_unrouted_non_human_body(body, footer_is_status=False) is False
+	# Markers and pipeline openings stay non-human either way.
+	assert orchestrate_lib._is_unrouted_non_human_body("<!-- ai:plan-proposal:v1 -->", footer_is_status=False) is True
+	assert orchestrate_lib._is_unrouted_non_human_body("Implementation Plan\n\nx", footer_is_status=False) is True
+
+
 if __name__ == "__main__":
 	raise SystemExit(main())
-

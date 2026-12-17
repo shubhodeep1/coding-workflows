@@ -208,6 +208,9 @@ def _run_full(routes: dict, *, event: str = "push", hour: str = "12", now: int =
 			"TG_BOT_SECRET": "synthetic-bot",
 			"TG_CHAT_ID": "123",
 			"ALERT_MSG_LEVEL": "WARNING",
+			# Alert relay (Phase 2) off: these cases count direct sends;
+			# tests/test_alert_relay_senders.py covers the relay path.
+			"ALERT_RELAY_URL": "off",
 			"PYTHONDONTWRITEBYTECODE": "1",
 			**extra,
 		}

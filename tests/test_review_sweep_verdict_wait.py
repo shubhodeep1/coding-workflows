@@ -66,7 +66,8 @@ if args[1:2] == ["graphql"]:
 		else:
 			status["context"] = None
 		if meta.get("judge"):
-			status["judgeMergePending"] = {"state": meta["judge"], "createdAt": meta.get("judge_at", "2026-11-01T00:00:00Z")}
+			status["judgeMergePending"] = {"state": meta["judge"], "createdAt": meta.get("judge_at", "2026-11-01T00:00:00Z"),
+				"description": meta.get("judge_desc")}
 		if meta.get("alerted"):
 			status["verdictWaitAlert"] = {"state": "SUCCESS"}
 		node = {"number": pr["number"], "headRefOid": pr["head"]["sha"],
@@ -112,7 +113,15 @@ if "/check-runs" in endpoint:
 if "/git/matching-refs/" in endpoint:
 	out([{"ref": "refs/merge-lease/main", "object": {"sha": "c" * 40}}])
 if "/git/commits/" in endpoint:
-	out({"tree": {"sha": "f" * 40}, "message": "merge-lease v1\nstate=held\nbase=main\npr=77\nhead=" + "b" * 40 + "\nexpires=9999999999\nupdated=1\npaths:\nx.py"})
+	record = (root / "lease_record.txt").read_text() if (root / "lease_record.txt").exists() else (
+		"merge-lease v1\nstate=held\nbase=main\npr=77\nhead=" + "b" * 40 + "\nexpires=9999999999\nupdated=1\npaths:\nx.py")
+	out({"tree": {"sha": "f" * 40}, "message": record})
+# Issue #11342: the verdict-wait alert's holder PR read (pulls/<n>).
+if "/pulls/" in endpoint and endpoint.rsplit("/", 1)[1].isdigit():
+	holder = fixture("holder_pulls.json", {}).get(endpoint.rsplit("/", 1)[1])
+	if holder is None:
+		sys.exit(1)
+	out(holder)
 if endpoint.endswith("/actions/artifacts"):
 	out("[]")
 if "/actions/workflows/ci.yml/runs?head_sha=" in endpoint:
@@ -171,7 +180,8 @@ def _iso(hours_ago: float) -> str:
 
 def _run(tmp_path: Path, prs: list[dict], meta: dict[int, dict] | None = None, *, flags: tuple[str, ...] = (),
 		final_ci: dict | None = None, env: dict[str, str] | None = None, review_runs: list[dict] | None = None,
-		jobs: dict | None = None, annotations: dict | None = None) -> subprocess.CompletedProcess:
+		jobs: dict | None = None, annotations: dict | None = None, holder_pulls: dict | None = None,
+		lease_record: str | None = None) -> subprocess.CompletedProcess:
 	bin_dir = tmp_path / "bin"
 	bin_dir.mkdir(exist_ok=True)
 	for name, body in (("gh", FAKE_GH), ("curl", FAKE_CURL)):
@@ -184,6 +194,10 @@ def _run(tmp_path: Path, prs: list[dict], meta: dict[int, dict] | None = None, *
 	(tmp_path / "review_runs.json").write_text(json.dumps(review_runs or []), encoding="utf-8")
 	(tmp_path / "jobs.json").write_text(json.dumps(jobs or {}), encoding="utf-8")
 	(tmp_path / "annotations.json").write_text(json.dumps(annotations or {}), encoding="utf-8")
+	(tmp_path / "holder_pulls.json").write_text(json.dumps(holder_pulls or {}), encoding="utf-8")
+	(tmp_path / "lease_record.txt").unlink(missing_ok=True)
+	if lease_record is not None:
+		(tmp_path / "lease_record.txt").write_text(lease_record, encoding="utf-8")
 	for name in ("graphql_fails", "telegram_fails", "status_post_fails"):
 		(tmp_path / name).unlink(missing_ok=True)
 	for flag in flags:
@@ -222,7 +236,9 @@ def _reset_logs(tmp_path: Path) -> None:
 		(tmp_path / name).unlink(missing_ok=True)
 
 
-TG = {"TG_BOT_SECRET": "secret", "TG_CHAT_ID": "1", "ALERT_MSG_LEVEL": "WARNING"}
+# Alert relay (Phase 2) off: these cases count direct sends;
+# tests/test_alert_relay_senders.py covers the relay path.
+TG = {"TG_BOT_SECRET": "secret", "TG_CHAT_ID": "1", "ALERT_MSG_LEVEL": "WARNING", "ALERT_RELAY_URL": "off"}
 
 
 def test_approved_head_with_auto_merge_is_not_dispatched(tmp_path: Path) -> None:
@@ -451,12 +467,69 @@ def test_unconfigured_telegram_posts_no_marker(tmp_path: Path) -> None:
 def test_lease_waiter_alert_names_the_lease_holder(tmp_path: Path) -> None:
 	meta = {1: {"judge": "SUCCESS", "judge_at": _iso(9)}, 2: {"judge": "SUCCESS", "judge_at": _iso(9)}}
 	prs = [_pr(1, ("ai:merge-lease-wait",)), _pr(2, ("ai:merge-lease-wait",))]
-	result = _run(tmp_path, prs, meta, env=TG)
+	result = _run(tmp_path, prs, meta, env=TG, holder_pulls={"77": {"number": 77, "state": "open"}})
 	assert result.returncode == 0, result.stderr
 	assert "blocker=merge lease held by PR #77 outcome=sent" in result.stdout, result.stdout
 	assert result.stdout.count("VERDICT_WAIT_ALERT ") == 2
-	# One lease read per base per tick.
-	assert sum(1 for line in _lines(tmp_path, "calls.log") if "git/matching-refs" in line) == 1
+	# One lease read per base per tick, and one holder read with it.
+	calls = _lines(tmp_path, "calls.log")
+	assert sum(1 for line in calls if "git/matching-refs" in line) == 1
+	assert sum(1 for line in calls if "repos/o/r/pulls/77" in line) == 1
+
+
+# Issue #11342: the alert named PR #10861 as the lease holder after it had
+# merged and released the lease (the record keeps its last pr=).
+RELEASED_RECORD = "merge-lease v1\nstate=released\nbase=main\npr=77\nhead=" + "b" * 40 + "\nexpires=9999999999\nupdated=1\npaths:\n"
+
+
+@pytest.mark.parametrize("lease_record, holder_pulls", [
+	(RELEASED_RECORD, {"77": {"number": 77, "state": "open"}}),
+	(RELEASED_RECORD.replace("expires=9999999999", "expires=1").replace("state=released", "state=held"), {}),
+	(None, {"77": {"number": 77, "state": "closed", "merged_at": "2026-12-15T19:52:00Z"}}),
+])
+def test_lease_waiter_alert_without_a_live_holder_names_the_queue(tmp_path: Path, lease_record: str | None,
+		holder_pulls: dict) -> None:
+	meta = {1: {"judge": "SUCCESS", "judge_at": _iso(9)}}
+	result = _run(tmp_path, [_pr(1, ("ai:merge-lease-wait",))], meta, env=TG, holder_pulls=holder_pulls,
+		lease_record=lease_record)
+	assert result.returncode == 0, result.stderr
+	assert "blocker=merge lease queue (no holder) outcome=sent" in result.stdout, result.stdout
+	assert "held by PR #77" not in result.stdout
+	if lease_record is not None:
+		# A record that is not live costs no holder read.
+		assert not any("repos/o/r/pulls/77" in line for line in _lines(tmp_path, "calls.log"))
+
+
+def test_lease_waiter_alert_keeps_the_holder_when_its_read_fails(tmp_path: Path) -> None:
+	meta = {1: {"judge": "SUCCESS", "judge_at": _iso(9)}}
+	result = _run(tmp_path, [_pr(1, ("ai:merge-lease-wait",))], meta, env=TG)
+	assert result.returncode == 0, result.stderr
+	assert "blocker=merge lease held by PR #77 outcome=sent" in result.stdout, result.stdout
+
+
+
+# Issue #11342: with 2+ live holders a merged primary must not hide an open
+# second holder (as _merge_lease_gate_multi); at most one more holder read.
+MULTI_RECORD = ("merge-lease v1\nstate=held\nbase=main\npr=77\nhead=" + "b" * 40 + "\nexpires=9999999999\nacquired=1\nupdated=1\n"
+	"holder=77 head=" + "b" * 40 + " expires=9999999999 acquired=1 updated=1\n"
+	"holder=78 head=" + "d" * 40 + " expires=9999999999 acquired=2 updated=2\n"
+	"holder=79 head=" + "e" * 40 + " expires=9999999999 acquired=3 updated=3\npaths:\nx.py")
+
+
+@pytest.mark.parametrize("holder_pulls, want", [
+	({"77": {"number": 77, "state": "closed"}, "78": {"number": 78, "state": "open"}}, "merge lease held by PR #78"),
+	({"77": {"number": 77, "state": "closed"}, "78": {"number": 78, "state": "closed"}}, "merge lease queue (no holder)"),
+	({"77": {"number": 77, "state": "open"}}, "merge lease held by PR #77"),
+])
+def test_lease_waiter_alert_names_an_open_second_holder(tmp_path: Path, holder_pulls: dict, want: str) -> None:
+	meta = {1: {"judge": "SUCCESS", "judge_at": _iso(9)}}
+	result = _run(tmp_path, [_pr(1, ("ai:merge-lease-wait",))], meta, env=TG, holder_pulls=holder_pulls,
+		lease_record=MULTI_RECORD)
+	assert result.returncode == 0, result.stderr
+	assert f"blocker={want} outcome=sent" in result.stdout, result.stdout
+	calls = _lines(tmp_path, "calls.log")
+	assert not any("repos/o/r/pulls/79" in line for line in calls), calls
+	assert sum(1 for line in calls if "repos/o/r/pulls/78" in line) == (0 if want.endswith("#77") else 1), calls
 
 
 def test_dry_run_sends_and_posts_nothing(tmp_path: Path) -> None:
@@ -485,7 +558,7 @@ def test_workflow_wires_the_switches_with_defaults() -> None:
 	text = SWEEP_WF.read_text(encoding="utf-8")
 	assert "VERDICT_WAIT_DISPATCH_SKIP_ENABLED: ${{ vars.VERDICT_WAIT_DISPATCH_SKIP_ENABLED || 'true' }}" in text
 	assert "VERDICT_WAIT_ALERT_HOURS: ${{ vars.VERDICT_WAIT_ALERT_HOURS || '6' }}" in text
-	assert "skipped_verdict_wait=${skipped_verdict_wait}\"" in _extract_step_script()
+	assert "skipped_verdict_wait=${skipped_verdict_wait}" in _extract_step_script()
 
 
 # ---------------------------------------------------------------------------
@@ -698,3 +771,95 @@ def test_final_ci_repair_retry_accepts_a_three_digit_limit(tmp_path: Path) -> No
 	assert result.returncode == 0, result.stderr
 	assert _dispatched(tmp_path) == ["1"]
 	assert "reason=infra_failure used=2 max=100" in result.stdout
+
+
+# ---------------------------------------------------------------------------
+# Issue #11092: the review-blocked judge decided merge, its checks wait timed
+# out with final CI missing, and it marked the head `waiting for final CI`.
+# The sweep must not re-run the judge (each run used up a review round until
+# the cap labelled PR #10901 ai:needs-human) while final CI is missing or
+# running; the "Ensure the final CI run" step dispatches it instead.
+
+JUDGE_FINAL_CI = {"judge": "SUCCESS", "judge_desc": "Review-blocked judge decided merge; waiting for final CI; base=" + "e" * 40}
+
+
+def _ci_run(n: int, status: str, conclusion: str | None) -> dict:
+	return {_sha(n): {"workflow_runs": [{"path": ".github/workflows/ci.yml", "head_sha": _sha(n), "status": status,
+		"conclusion": conclusion, "display_title": f"CI [pr:{n}]"}]}}
+
+
+@pytest.mark.parametrize("final_ci, state", [(None, "none"), (_ci_run(1, "in_progress", None), "in_flight")])
+def test_judge_final_ci_wait_head_is_not_re_judged(tmp_path: Path, final_ci: dict | None, state: str) -> None:
+	result = _run(tmp_path, [_pr(1), _pr(2)], {1: dict(JUDGE_FINAL_CI), 2: {}}, final_ci=final_ci)
+	assert result.returncode == 0, result.stderr
+	assert _dispatched(tmp_path) == ["2"]
+	assert f"RB_JUDGE_MERGE_WAIT pr=1 head={_sha(1)} reason=final_ci_{state} source=sweep action=skip" in result.stderr
+	assert f"VERDICT_WAIT_SKIP source=sweep pr=1 head={_sha(1)} reason=judge_final_ci_wait" in result.stdout
+	assert "AUTOFIX_SWEEP_SKIP pr=#1 reason=verdict_wait detail=judge_final_ci_wait head_ref=feature/1" in result.stdout
+	assert "skipped_verdict_wait=1" in result.stdout
+	# One final-CI runs read for the marked head, none for the unmarked one.
+	calls = _lines(tmp_path, "calls.log")
+	assert sum(1 for line in calls if f"head_sha={_sha(1)}" in line) == 1
+	assert not any(f"head_sha={_sha(2)}" in line for line in calls)
+
+
+@pytest.mark.parametrize("final_ci, state", [
+	(_ci_run(1, "completed", "success"), "success"),
+	(_ci_run(1, "completed", "failure"), "failure"),
+	({_sha(1): "not json"}, "read_failed"),
+])
+def test_judge_final_ci_wait_head_with_a_settled_or_unread_final_ci_is_dispatched(tmp_path: Path, final_ci: dict, state: str) -> None:
+	result = _run(tmp_path, [_pr(1)], {1: dict(JUDGE_FINAL_CI)}, final_ci=final_ci)
+	assert result.returncode == 0, result.stderr
+	assert _dispatched(tmp_path) == ["1"]
+	assert f"RB_JUDGE_MERGE_WAIT pr=1 head={_sha(1)} reason=final_ci_{state} source=sweep action=dispatch" in result.stderr
+	assert "VERDICT_WAIT_SKIP" not in result.stdout
+
+
+@pytest.mark.parametrize("meta, env", [
+	# A lease-wait mark keeps today's behaviour.
+	({"judge": "SUCCESS", "judge_desc": "Review-blocked judge decided merge; waiting for the merge lease"}, {}),
+	({"judge": "SUCCESS"}, {}),
+	# A conflicted head is dispatched: a review run resolves conflicts.
+	({**JUDGE_FINAL_CI, "mergeable": "CONFLICTING"}, {}),
+	# Switch off: as before.
+	(JUDGE_FINAL_CI, {"VERDICT_WAIT_DISPATCH_SKIP_ENABLED": "false"}),
+])
+def test_other_judge_marks_and_switch_off_keep_the_dispatch(tmp_path: Path, meta: dict, env: dict) -> None:
+	result = _run(tmp_path, [_pr(1)], {1: dict(meta)}, env=env)
+	assert result.returncode == 0, result.stderr
+	assert _dispatched(tmp_path) == ["1"]
+	assert "RB_JUDGE_MERGE_WAIT" not in result.stderr
+	assert not any(f"head_sha={_sha(1)}" in line for line in _lines(tmp_path, "calls.log"))
+
+
+def _annotate(tmp_path: Path, meta: dict) -> dict:
+	bin_dir = tmp_path / "bin"
+	bin_dir.mkdir(exist_ok=True)
+	gh = bin_dir / "gh"
+	gh.write_text(FAKE_GH, encoding="utf-8")
+	gh.chmod(0o755)
+	(tmp_path / "pulls.json").write_text(json.dumps([_pr(1)]), encoding="utf-8")
+	(tmp_path / "meta.json").write_text(json.dumps({"1": meta}), encoding="utf-8")
+	script = f"source {str(SCRIPTS / 'review_sweep_head_gate.sh')!r}; printf '%s' '[{{\"number\":1,\"head_sha\":\"{_sha(1)}\"}}]' | review_sweep_annotate_head_gate o/r"
+	result = subprocess.run(["bash", "-c", script], env={"PATH": f"{bin_dir}:{os.environ['PATH']}", "FAKE_GH_DIR": str(tmp_path)},
+		capture_output=True, text=True, check=False, timeout=60)
+	return json.loads(result.stdout)[0]
+
+
+@pytest.mark.parametrize("meta, reason", [
+	(JUDGE_FINAL_CI, "final_ci"),
+	({"judge": "SUCCESS", "judge_desc": "Review-blocked judge decided merge; waiting for the merge lease"}, "lease"),
+	({"judge": "SUCCESS"}, "lease"),
+	({}, None),
+])
+def test_annotate_maps_the_judge_mark_description_to_a_reason(tmp_path: Path, meta: dict, reason: str | None) -> None:
+	row = _annotate(tmp_path, dict(meta))
+	assert row["judge_merge_pending_reason"] == reason
+
+
+def test_workflow_wires_the_judge_final_ci_wait_before_the_approved_head_read() -> None:
+	text = SWEEP_WF.read_text(encoding="utf-8")
+	wait = text.index("review_sweep_judge_final_ci_wait \"${REPOSITORY}\" \"${row}\"")
+	assert wait < text.index('approved_final_ci=""', wait - 2000)
+	assert 'if [ "${verdict_wait_on}" = "true" ] && type review_sweep_judge_final_ci_wait' in text

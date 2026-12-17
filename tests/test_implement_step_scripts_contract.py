@@ -92,6 +92,7 @@ STEP_METADATA: dict[str, dict] = {
 			"TARGETED_FILE_CONTEXT_MAX_BYTES": "${{ vars.TARGETED_FILE_CONTEXT_MAX_BYTES || '102400' }}",
 			"IMPLEMENT_PROMPT_CODEX_STDIN_CAP_CHARS": "${{ vars.IMPLEMENT_PROMPT_CODEX_STDIN_CAP_CHARS || '1048576' }}",
 			"IMPLEMENT_ISOLATED_BASE_BRANCH": "${{ github.event.repository.default_branch }}",
+			"CODEX_PROJECT_DOTFILE_WRITE_ENABLED": "${{ vars.CODEX_PROJECT_DOTFILE_WRITE_ENABLED || 'true' }}",
 			"GH_TOKEN": "${{ secrets.GH_PAT }}",
 			"AI_COMMENT_SIGNING_SECRET": "${{ secrets.AI_COMMENT_SIGNING_SECRET }}",
 			"AI_COMMENT_JOB_TOKEN": "${{ github.token }}",
@@ -308,6 +309,71 @@ def test_wrapper_fails_closed_without_the_trusted_copy() -> None:
 		(run_dir / script).write_text("echo ran-trusted\n", encoding="utf-8")
 		trusted = subprocess.run(["bash", "-c", wrapper], env={**env, "IMPLEMENT_STAGED_SUPPORT_RUN_DIR": str(run_dir)}, text=True, capture_output=True, check=False)
 		assert trusted.returncode == 0 and "ran-trusted" in trusted.stdout
+
+
+def test_editor_step_passes_the_dotfile_scope_only_to_this_step() -> None:
+	"""#10863: the `.npmrc` write-back scope is exported before `prepare`, from the trusted copy."""
+	script = (SCRIPTS_DIR / "implement_step_run_codex_implementation.sh").read_text(encoding="utf-8")
+	export_at = script.index('export CODEX_ISOLATED_DOTFILE_SCOPE_FILE="${dotfile_scope_out}"')
+	assert export_at < script.index('prepare --workdir "$(pwd)" --deps')
+	assert script.index("unset CODEX_ISOLATED_DOTFILE_SCOPE_FILE") < export_at
+	assert '"${IMPLEMENT_STAGED_SUPPORT_RUN_DIR}/files_touched_scope_guard.py"' in script
+	assert '--allowlist-out "${dotfile_scope_out}"' in script
+	assert '[ "${HEAL_ROUTE:-false}" != true ]' in script
+	assert '"${CODEX_PROJECT_DOTFILE_WRITE_ENABLED:-true}" | tr \'[:upper:]\' \'[:lower:]\')" = "true" ]' in script
+	for line in script.splitlines():
+		if "GITHUB_ENV" in line:
+			assert "DOTFILE" not in line
+
+
+
+def test_targeted_context_drops_inlined_credential_dotfiles() -> None:
+	"""#10863: a prompt block that inlined `.npmrc` (or another credential dotfile) is dropped."""
+	import tempfile
+	script = (SCRIPTS_DIR / "implement_step_run_codex_implementation.sh").read_text(encoding="utf-8")
+	start = script.index("  # BEGIN targeted-context credential guard")
+	end = script.index("  # END targeted-context credential guard")
+	assert start < script.index("> \"${CODEX_PROMPT_FILE}\"")
+	guard = script[start:end]
+	cases = [
+		("--- FILE: .npmrc (40 bytes) ---\n//r/:_authToken=abc123secret\n--- END FILE: .npmrc ---\n", True),
+		("--- FILE: packages/web/.npmrc (10 bytes) ---\nx\n--- END FILE: packages/web/.npmrc ---\n", True),
+		("--- FILE: .npmrc (not inlined) ---\n--- FILE: src/app.py (6 bytes) ---\nx = 1\n", False),
+		("--- FILE: src/app.py (6 bytes) ---\nx = 1\n--- END FILE: src/app.py ---\n", False),
+		("--- FILE: .npmrc (40 bytes \u2014 chunk-retrieved via semble) ---\n[1] .npmrc:1-1\n//r/:_authToken=abc123secret\n", True),
+		("--- FILE: my dir/.npmrc (40 bytes) ---\n//r/:_authToken=abc123secret\n--- END FILE: my dir/.npmrc ---\n", True),
+		("--- FILE: .env.local (12 bytes) ---\nTOKEN=abc123secret\n--- END FILE: .env.local ---\n", True),
+		("--- FILE: src/app.py (900 bytes \u2014 chunk-retrieved via semble) ---\n[1] src/app.py:1-2\nx = 1\n\n"
+			"[2] packages/web/.npmrc:1-1\n//r/:_authToken=abc123secret\n--- END FILE: src/app.py ---\n", True),
+		("--- FILE: src/app.py (900 bytes \u2014 chunk-retrieved via semble) ---\nabc123secret\n--- END FILE: src/app.py ---\n", True),
+		("--- FILE: src/app.py (900 bytes \u2014 chunk-retrieved via semble) ---\n[1] src/app.py:1-2\nx = 1\n\n"
+			"[2] src/lib.py:3-4\ny = 2\n--- END FILE: src/app.py ---\n", False),
+		("--- FILE: .config/gh/hosts.yml (30 bytes) ---\noauth_token: abc123secret\n", True),
+		("--- FILE: config/secrets.json (30 bytes) ---\n{\"k\": \"abc123secret\"}\n", True),
+		("--- FILE: deploy/app_credentials.yaml (30 bytes) ---\nk: abc123secret\n", True),
+		("--- FILE: src/app.py (900 bytes \u2014 chunk-retrieved via semble) ---\n[1] src/app.py:1-2\n"
+			"--- END FILE: src/app.py ---\n\n[2] packages/web/.npmrc:1-1\n//r/:_authToken=abc123secret\n"
+			"--- END FILE: src/app.py ---\n", True),
+		("--- FILE: src/app.py (900 bytes \u2014 chunk-retrieved via semble) ---\n[1] src/app.py:1-2\n"
+			"--- FILE: x.py (3 bytes) ---\n\n[2] .env.local:1-1\nTOKEN=abc123secret\n--- END FILE: src/app.py ---\n", True),
+		("--- FILE: src/secret_sauce.py (6 bytes) ---\nx = 1\n--- END FILE: src/secret_sauce.py ---\n", False),
+		("--- FILE: .codex-workflow-src/scripts/x.py (6 bytes) ---\nx = 1\n", True),
+	]
+	with tempfile.TemporaryDirectory() as tmp:
+		for text, dropped in cases:
+			context = Path(tmp) / "ctx.txt"
+			context.write_text(text, encoding="utf-8")
+			proc = subprocess.run(
+				["bash", "-c", guard],
+				env={**os.environ, "TARGETED_FILES_CONTEXT_FILE": str(context)},
+				capture_output=True, text=True, check=True,
+			)
+			if dropped:
+				assert context.read_text(encoding="utf-8") == "", text
+				assert "targeted_context_dropped reason=credential_dotfile" in proc.stdout
+				assert "abc123secret" not in proc.stdout + proc.stderr
+			else:
+				assert context.read_text(encoding="utf-8") == text, text
 
 
 def main() -> int:
