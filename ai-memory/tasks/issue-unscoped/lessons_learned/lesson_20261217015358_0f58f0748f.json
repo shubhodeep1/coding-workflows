@@ -1,0 +1,16 @@
+{
+  "discovered_at": "2026-12-17T01:53:58Z",
+  "issue_number": null,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 007 as out-of-scope; anchor=tools/runner_scaler/env_gap_check.py:1-10; cited_path=copilot-pull-request-reviewer external check-run (no repository file); files_touched=tests/test_runner_scaler_bootstrap.py, tools/runner_scaler/env_gap_check.py, tools/runner_scaler/runner_scaler/server.py.",
+  "phase": "review_autofix",
+  "pr_number": 11399,
+  "record_id": "lesson_20261217015358_0f58f0748f",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "copilot-pull-request-reviewer external check-run (no repository file)",
+    "tools/runner_scaler/env_gap_check.py",
+    "tests/test_runner_scaler_bootstrap.py",
+    "tools/runner_scaler/runner_scaler/server.py"
+  ]
+}
