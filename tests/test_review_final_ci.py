@@ -1251,6 +1251,8 @@ def test_annotate_fails_open_with_the_snapshot_unchanged(fake_gh, fixture: dict)
 @pytest.mark.parametrize("runs, expected", [
 	([], "none"),
 	([{"status": "in_progress", "conclusion": None}], "in_flight"),
+	# Issue #10925: a delta run re-running its failed jobs (attempt 2) is in flight.
+	([{"status": "in_progress", "conclusion": None, "display_title": "CI [pr:7] [delta]", "run_attempt": 2}], "in_flight"),
 	([{"status": "completed", "conclusion": "failure"}, {"status": "completed", "conclusion": "success"}], "success"),
 	([{"status": "completed", "conclusion": "failure", "display_title": "CI [pr:7]"}], "failure"),
 	([{"status": "completed", "conclusion": "failure", "display_title": "CI [pr:7] [sync-quick]"}], "none"),
@@ -3012,3 +3014,560 @@ def test_delta_own_handback_that_cannot_post_its_marker_dispatches_the_full_run(
 	assert f"REVIEW_FINAL_CI_FAILED pr=7 head={SHA} outcome={outcome}" in result.stdout, out
 	assert f"REVIEW_FINAL_CI_FAILED pr=7 head={SHA} outcome=full_suite_dispatched workflow=ci.yml" in result.stdout, out
 	assert [call[2] for call in _dispatches(calls)] == ["ci.yml"]
+
+
+# --- delta run failing on a test the base passes (issue #10925) ---------------
+
+
+def _rerun_module():
+	import importlib.util
+	spec = importlib.util.spec_from_file_location("_ci_cancelled_rerun_10925", SCRIPTS / "ci_cancelled_rerun.py")
+	module = importlib.util.module_from_spec(spec)
+	spec.loader.exec_module(module)
+	return module
+
+
+FOREIGN_BASE_RUN = 910
+FOREIGN_BASE_RUNS = [
+	{"id": 905, "event": "push", "head_branch": "main", "conclusion": "success", "created_at": "2026-12-01T20:00:00Z",
+		"updated_at": "2026-12-01T20:40:00Z"},
+	{"id": FOREIGN_BASE_RUN, "event": "schedule", "head_branch": "main", "conclusion": "success",
+		"created_at": "2026-12-01T23:00:00Z", "updated_at": "2026-12-01T23:50:00Z"},
+	{"id": 990, "event": "workflow_dispatch", "head_branch": "main", "conclusion": "success",
+		"created_at": "2026-12-02T01:00:00Z", "updated_at": "2026-12-02T01:30:00Z"},
+]
+FOREIGN_BASE_LOG_KEY = f"repos/{INFRA_REPO}/actions/jobs/31/logs"
+# A push run of main that ran only the delta selection (MAIN_PUSH_DELTA_CI_ENABLED):
+# it proves nothing by its green result, so the base logs must name the test as passed.
+FOREIGN_DELTA_PUSH_BASE_RUNS = [{**run, "event": "push"} if run["id"] == FOREIGN_BASE_RUN else run for run in FOREIGN_BASE_RUNS]
+FOREIGN_TEST_2 = "tests/test_third.py::test_other_untouched_case"
+
+
+def _pytest_pass_log(*passed: str) -> str:
+	lines = ["2026-12-01T23:10:00.0000000Z collected 4000 items"]
+	lines += [f"2026-12-01T23:10:01.0000000Z {test} PASSED [ 10%]" for test in passed]
+	return "\n".join(lines) + "\n"
+
+
+def _foreign_fixtures(*, pr_tests: tuple[str, ...] = (FOREIGN_TEST,), base_jobs: list | None = None,
+		base_log: str | None = None, base_runs: list | None = None, delta_base: bool = False, **overrides) -> dict:
+	fixtures = _delta_fixtures(pr_tests=pr_tests, **overrides)
+	repo = f"repos/{INFRA_REPO}"
+	pr_jobs = fixtures[f"{repo}/{JOBS_KEY}"]
+	fixtures[f"{repo}/actions/runs/555/attempts/2/jobs"] = pr_jobs
+	base_jobs = base_jobs if base_jobs is not None else [
+		_test_job("tests-system-python (10)", 31, "success", ()), _test_job("static-checks", 32, "success", ()),
+		_test_job("lint", 33, "success", ())]
+	if delta_base:
+		base_jobs = [*base_jobs, _test_job("tests-main-delta", 35, "success", ())]
+		base_runs = FOREIGN_DELTA_PUSH_BASE_RUNS if base_runs is None else base_runs
+	fixtures[f"{repo}/actions/workflows/ci.yml/runs"] = {"body": {"workflow_runs": FOREIGN_BASE_RUNS if base_runs is None else base_runs}}
+	fixtures[f"{repo}/actions/runs/{FOREIGN_BASE_RUN}/jobs"] = {"body": {"total_count": len(base_jobs), "jobs": base_jobs}}
+	fixtures[FOREIGN_BASE_LOG_KEY] = {"raw": base_log if base_log is not None else _pytest_pass_log(FOREIGN_TEST)}
+	return fixtures
+
+
+def _classify_delta_foreign(fake_gh, fixtures: dict, extra_args: str = "", args: str | None = None):
+	changed = fixtures[f"repos/{INFRA_REPO}/pulls/7"]["body"]["changed_files"]
+	argv = args if args is not None else f"--repo {INFRA_REPO} --run-id 555 --pr 7 --changed-files {changed} --base main {extra_args}"
+	return fake_gh(f'python3 "{SCRIPTS}/ci_cancelled_rerun.py" classify-delta-foreign {argv}', fixtures)
+
+
+def _count_calls(calls: list[list[str]], fragment: str) -> int:
+	return sum(1 for call in calls if any(fragment in arg for arg in call))
+
+
+@pytest.mark.parametrize("fixture_kwargs, extra, extra_args, args, expected", [
+	# A green scheduled (full-suite) base run vouches for every test without a
+	# log read: one re-run on attempt 1, a hand-back on attempt 2.
+	({}, {}, "", None, f"rerun tests=1 base_run={FOREIGN_BASE_RUN}"),
+	({}, {}, "--attempt 2", None, f"handback tests=1 base_run={FOREIGN_BASE_RUN}"),
+	# A base run that is red overall keeps the full run (issue #10925).
+	({"base_runs": [{**run, "conclusion": "failure"} for run in FOREIGN_BASE_RUNS]}, {}, "", None, "full_run reason=base_red"),
+	# Delta push base: the logs must vouch. The matrix family vouches when no
+	# ran base job has the exact name, also when the same-name job was skipped.
+	({"base_jobs": [_test_job("tests-system-python (3)", 31, "success", ())], "delta_base": True}, {}, "", None,
+		f"rerun tests=1 base_run={FOREIGN_BASE_RUN}"),
+	({"base_jobs": [_test_job("tests-system-python (10)", 30, "skipped", ()), _test_job("tests-system-python (3)", 31, "success", ())],
+		"delta_base": True}, {}, "", None, f"rerun tests=1 base_run={FOREIGN_BASE_RUN}"),
+	# A delta push base whose `tests-main-delta` asked for the full suite
+	# (full_required=true: every gated full-suite job ran) vouches like a full
+	# run, with no log read, even though its `-q` logs name no passing test.
+	({"base_jobs": [_test_job(f"{family} (1)", 50 + index, "success", ())
+		for index, family in enumerate(_rerun_module().DELTA_FOREIGN_FULL_SUITE_JOB_FAMILIES)]
+		+ [_test_job("tests-system-python (10)", 31, "success", ())],
+		"delta_base": True, "base_log": _pytest_pass_log("tests/test_other.py::test_something_else")}, {}, "", None,
+		f"rerun tests=1 base_run={FOREIGN_BASE_RUN}"),
+	# A script-runner `PASS <name>` line vouches for a bare failing id.
+	({"pr_tests": (), "delta_base": True, "base_log": "2026-12-01T23:10:00.0000000Z PASS test_untouched_on_this_pr\n"},
+		{f"repos/{INFRA_REPO}/actions/jobs/11/logs": {"raw": "2026-12-02T00:00:03.0000000Z FAIL test_untouched_on_this_pr: boom\n"}},
+		"", None, f"rerun tests=1 base_run={FOREIGN_BASE_RUN}"),
+	# The base job failed, or the base log names the test as failing.
+	({"base_jobs": [_test_job("tests-system-python (10)", 31, "failure", ("System-Python test shard",))]}, {}, "", None,
+		"full_run reason=base_red_for_test"),
+	({"base_log": _pytest_pass_log(FOREIGN_TEST) + _pytest_log(FOREIGN_TEST), "delta_base": True}, {}, "", None,
+		"full_run reason=base_red_for_test"),
+	# The base run has no such job, only a skipped one, or no pass line for the test.
+	({"base_jobs": [_test_job("orchestrate-poll (1)", 31, "success", ())], "delta_base": True}, {}, "", None,
+		"full_run reason=test_not_in_base"),
+	({"base_jobs": [_test_job("tests-system-python (10)", 31, "skipped", ())]}, {}, "", None, "full_run reason=test_not_in_base"),
+	({"base_log": _pytest_pass_log("tests/test_other.py::test_something_else"), "delta_base": True}, {}, "", None,
+		"full_run reason=test_not_in_base"),
+	# The same name passed only in another file does not vouch for a file-qualified id.
+	({"base_log": _pytest_pass_log("tests/test_third.py::test_untouched_on_this_pr"), "delta_base": True}, {}, "", None,
+		"full_run reason=test_not_in_base"),
+	# Unreadable base log, no base run, a base without push CI.
+	({"delta_base": True}, {FOREIGN_BASE_LOG_KEY: {"rc": 1}}, "", None, "full_run reason=log_unreadable"),
+	({"base_runs": []}, {}, "", None, "full_run reason=base_missing"),
+	({}, {f"repos/{INFRA_REPO}/actions/workflows/ci.yml/runs": {"rc": 1}}, "", None, "full_run reason=base_missing"),
+	({}, {}, None, f"--repo {INFRA_REPO} --run-id 555 --pr 7 --changed-files 3 --base feature/x", "full_run reason=base_missing"),
+	# The #10916 answers pass through unchanged.
+	({"pr_tests": (DELTA_OWN_TEST,)}, {}, "", None, "own_tests tests=1"),
+	({}, {f"repos/{INFRA_REPO}/actions/jobs/11/logs": {"raw": _pytest_log(FOREIGN_TEST) + "2026-12-02T00:00:04.0000000Z INTERNALERROR> x\n"}},
+		"", None, "not_own reason=tests_incomplete"),
+	# Bad arguments.
+	({}, {}, None, f"--repo {INFRA_REPO} --run-id 555 --pr 7 --changed-files 3", "full_run reason=invalid_input"),
+	({}, {}, None, f"--repo {INFRA_REPO} --run-id 555 --pr 7 --changed-files 3 --base -x", "full_run reason=invalid_input"),
+	({}, {}, None, f"--repo {INFRA_REPO} --run-id 555 --pr 7 --changed-files 3 --base main --attempt 0", "full_run reason=invalid_input"),
+])
+def test_classify_delta_foreign_verdicts(fake_gh, fixture_kwargs: dict, extra: dict, extra_args: str | None,
+		args: str | None, expected: str) -> None:
+	fixtures = {**_foreign_fixtures(**fixture_kwargs), **extra}
+	result, calls = _classify_delta_foreign(fake_gh, fixtures, extra_args or "", args)
+	lines = result.stdout.strip().splitlines()
+	assert lines and lines[-1] == expected, result.stdout + result.stderr
+	assert len(lines) == 1 and result.returncode == 0
+	# At most one base log read, never a write.
+	assert _count_calls(calls, "/actions/jobs/31/logs") <= 1
+	assert not any("POST" in call for call in calls)
+
+
+@pytest.mark.parametrize("delta_base", [False, True])
+def test_classify_delta_foreign_replays_pr_10833(fake_gh, delta_base: bool) -> None:
+	# Run 47970165166 failed only in `orchestrate-poll (1)` on a pin test in a
+	# file the PR does not change; main's own run passed that shard.
+	name = "test_step_level_alert_level_declarations_are_pinned"
+	pr_jobs = [_test_job("orchestrate-poll (1)", 11, "failure", ("Run orchestrate-poll tests",)),
+		_test_job("static-checks", 12, "success", ()),
+		_test_job("lint", 13, "failure", ("Require every CI job to succeed",)), _job("final-ci-failed", 14, None, "in_progress")]
+	files = [{"filename": ".github/workflows/orchestrate_poll.yml", "status": "modified", "patch": "@@ -1 +1,2 @@\n x\n+  alert: y"},
+		{"filename": "scripts/alert_step.sh", "status": "added", "patch": "@@ -0,0 +1 @@\n+echo hi"}]
+	base_jobs = [_test_job("orchestrate-poll (1)", 41, "success", ()), _test_job("orchestrate-poll (2)", 42, "success", ()),
+		_test_job("lint", 43, "success", ())]
+	fixtures = _foreign_fixtures(pr_jobs=pr_jobs, files=files, base_jobs=base_jobs, delta_base=delta_base)
+	fixtures[f"repos/{INFRA_REPO}/actions/jobs/11/logs"] = {"raw": "2026-12-08T02:20:00.0000000Z PASS test_alert_levels_known\n"
+		f"2026-12-08T02:20:01.0000000Z FAIL {name}: orchestrate_poll.yml\n"}
+	fixtures[f"repos/{INFRA_REPO}/actions/jobs/41/logs"] = {"raw": "2026-12-08T00:10:00.0000000Z PASS test_alert_levels_known\n"
+		f"2026-12-08T00:10:01.0000000Z PASS {name}\n"}
+	result, calls = _classify_delta_foreign(fake_gh, fixtures)
+	assert result.stdout.strip() == f"rerun tests=1 base_run={FOREIGN_BASE_RUN}", result.stdout + result.stderr
+	assert _count_calls(calls, "/actions/workflows/ci.yml/runs") == 1
+	assert _count_calls(calls, f"/actions/runs/{FOREIGN_BASE_RUN}/jobs") == 1
+	# A green scheduled full run vouches without a log read; a delta push base
+	# needs the same shard's `PASS` line.
+	assert _count_calls(calls, "/actions/jobs/41/logs") == (1 if delta_base else 0)
+	assert _count_calls(calls, "/actions/jobs/42/logs") == 0
+	# The run's own jobs and log are read once (classify-delta-own's reads are reused).
+	assert _count_calls(calls, JOBS_KEY) == 1 and _count_calls(calls, "/actions/jobs/11/logs") == 1
+
+
+def test_delta_foreign_rerun_defers_without_marker_or_dispatch(fake_gh) -> None:
+	result, calls = _delta_failed(fake_gh, _foreign_fixtures())
+	out = result.stdout + result.stderr
+	notice = _rerun_module().DELTA_FOREIGN_RERUN_NOTICE.format(number=7)
+	assert f"::notice::{notice}" in result.stdout.splitlines(), out
+	assert (f"REVIEW_FINAL_CI_DELTA_FOREIGN pr=7 head={SHA} outcome=rerun base_run={FOREIGN_BASE_RUN} tests=1"
+		in result.stdout), out
+	assert (f"REVIEW_FINAL_CI_FAILED pr=7 head={SHA} outcome=delta_foreign_rerun_deferred base_run={FOREIGN_BASE_RUN} tests=1"
+		in result.stdout), out
+	assert "REVIEW_FINAL_CI_DELTA_OWN" not in result.stdout
+	assert _posted_bodies(calls) == [] and _dispatches(calls) == []
+	assert not any("comments" in arg for call in calls for arg in call)
+
+
+def test_delta_foreign_rerun_is_never_deferred_twice(fake_gh) -> None:
+	# Loop guard: attempt 2 answers `handback`, never `rerun`, so no second notice is written.
+	result, calls = _delta_failed(fake_gh, _foreign_fixtures(), {"FINAL_CI_FAILED_RUN_ATTEMPT": "2"})
+	assert "outcome=delta_foreign_rerun_deferred" not in result.stdout, result.stdout + result.stderr
+	assert "::notice::The delta final CI run" not in result.stdout
+
+
+def test_delta_foreign_attempt_two_hands_back(fake_gh) -> None:
+	result, calls = _delta_failed(fake_gh, _foreign_fixtures(), {"FINAL_CI_FAILED_RUN_ATTEMPT": "2"})
+	out = result.stdout + result.stderr
+	assert (f"REVIEW_FINAL_CI_DELTA_FOREIGN pr=7 head={SHA} outcome=handback base_run={FOREIGN_BASE_RUN} tests=1"
+		in result.stdout), out
+	assert f"REVIEW_FINAL_CI_FAILED pr=7 head={SHA} outcome=delta_foreign_handback tests=1" in result.stdout, out
+	assert f"REVIEW_FINAL_CI_FAILED pr=7 head={SHA} outcome=redispatched workflow=internal-review.yml" in result.stdout, out
+	bodies = _posted_bodies(calls)
+	assert len(bodies) == 1 and bodies[0].endswith(f"<!-- ai:final-ci-failed:v1 pr=7 head={SHA} -->"), out
+	assert "failed again" in bodies[0] and "pass on the base branch" in bodies[0]
+	assert [call[2] for call in _dispatches(calls)] == ["internal-review.yml"]
+	assert "::notice::The delta final CI run" not in result.stdout
+	# A hand-back that cannot post its marker dispatches the full run after all.
+	failing = {**_foreign_fixtures(), f"repos/{INFRA_REPO}/issues/7/comments": {"rc": 1},
+		f"repos/{INFRA_REPO}/issues/7/comments?per_page=100": {"body": []}}
+	result, calls = _delta_failed(fake_gh, failing, {"FINAL_CI_FAILED_RUN_ATTEMPT": "2"})
+	assert f"REVIEW_FINAL_CI_FAILED pr=7 head={SHA} outcome=marker_failed" in result.stdout, result.stdout + result.stderr
+	assert [call[2] for call in _dispatches(calls)] == ["ci.yml"]
+
+
+@pytest.mark.parametrize("fixture_kwargs, reason", [
+	({"base_jobs": [_test_job("tests-system-python (10)", 31, "failure", ("System-Python test shard",))]}, "base_red_for_test"),
+	({"base_log": _pytest_pass_log("tests/test_other.py::test_something_else"), "delta_base": True}, "test_not_in_base"),
+	({"base_runs": []}, "base_missing"),
+])
+def test_delta_foreign_full_run_keeps_the_full_suite(fake_gh, fixture_kwargs: dict, reason: str) -> None:
+	result, calls = _delta_failed(fake_gh, _foreign_fixtures(**fixture_kwargs))
+	out = result.stdout + result.stderr
+	assert f"REVIEW_FINAL_CI_DELTA_OWN pr=7 head={SHA} outcome=full_run reason=foreign_test" in result.stdout, out
+	assert f"REVIEW_FINAL_CI_DELTA_FOREIGN pr=7 head={SHA} outcome=full_run reason={reason}" in result.stdout, out
+	assert f"REVIEW_FINAL_CI_FAILED pr=7 head={SHA} outcome=full_suite_dispatched workflow=ci.yml" in result.stdout, out
+	assert _posted_bodies(calls) == [] and [call[2] for call in _dispatches(calls)] == ["ci.yml"]
+
+
+@pytest.mark.parametrize("switch", ["false", "maybe"])
+def test_delta_foreign_switch_off_keeps_the_full_run_and_calls_classify_delta_own(fake_gh, switch: str) -> None:
+	result, calls = _delta_failed(fake_gh, _foreign_fixtures(), {"FINAL_CI_DELTA_FOREIGN_RERUN_ENABLED": switch})
+	out = result.stdout + result.stderr
+	assert f"REVIEW_FINAL_CI_DELTA_OWN pr=7 head={SHA} outcome=full_run reason=foreign_test" in result.stdout, out
+	assert f"REVIEW_FINAL_CI_DELTA_FOREIGN pr=7 head={SHA} outcome=full_run reason=disabled" in result.stdout, out
+	assert "outcome=full_suite_dispatched workflow=ci.yml" in result.stdout
+	# The base is never read with the switch off.
+	assert _count_calls(calls, "/actions/workflows/ci.yml/runs") == 0
+	if switch == "maybe":
+		assert "::warning::FINAL_CI_DELTA_FOREIGN_RERUN_ENABLED has an unrecognised value" in result.stderr
+		assert "maybe" not in out
+
+
+def test_sync_quick_run_never_runs_the_delta_foreign_classifier(fake_gh) -> None:
+	result, calls = _delta_failed(fake_gh, _foreign_fixtures(), {"FINAL_CI_FAILED_PR_DELTA": "false"})
+	assert f"REVIEW_FINAL_CI_FAILED pr=7 head={SHA} outcome=full_suite_dispatched workflow=ci.yml" in result.stdout, result.stdout + result.stderr
+	assert "REVIEW_FINAL_CI_DELTA_FOREIGN" not in result.stdout
+	assert _count_calls(calls, "/actions/workflows/ci.yml/runs") == 0
+
+
+def test_delta_foreign_notice_text_matches_the_classifier() -> None:
+	text = (SCRIPTS / "review_final_ci_failed.sh").read_text(encoding="utf-8")
+	expected = _rerun_module().DELTA_FOREIGN_RERUN_NOTICE.format(number="${PR_NUMBER}")
+	assert f'echo "::notice::{expected}"' in text
+
+
+def test_ci_workflow_passes_the_delta_foreign_switch() -> None:
+	text = (REPO_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+	job = text[text.index("\n  final-ci-failed:\n"):]
+	assert "FINAL_CI_DELTA_FOREIGN_RERUN_ENABLED: ${{ vars.FINAL_CI_DELTA_FOREIGN_RERUN_ENABLED || 'true' }}" in job
+	assert "FINAL_CI_FAILED_RUN_ATTEMPT: ${{ github.run_attempt }}" in job
+
+
+ENSURE_RERUN_KEY = f"repos/{REPO}/actions/runs/555/rerun-failed-jobs"
+ENSURE_RUN_KEY = f"repos/{REPO}/actions/runs/555"
+
+
+def _ensure_delta_fixtures(*, run_attempt: object = 1, notice: bool = True, rerun: dict | None = None,
+		run: dict | None = None) -> dict:
+	delta_run = {"id": 555, "status": "completed", "conclusion": "failure", "display_title": "CI [pr:7] [delta]",
+		"created_at": "2026-12-08T02:00:00Z"}
+	if run_attempt is not None:
+		delta_run["run_attempt"] = run_attempt
+	jobs = [_job("orchestrate-poll (1)", 11), _job("lint", 13), _job("final-ci-failed", 14, "success")]
+	message = _rerun_module().DELTA_FOREIGN_RERUN_NOTICE.format(number=7) if notice else "something else"
+	return {
+		RUNS_KEY: {"body": _runs(delta_run)},
+		f"repos/{REPO}/{JOBS_KEY}": {"body": {"total_count": len(jobs), "jobs": jobs}},
+		f"repos/{REPO}/check-runs/1014/annotations": {"body": [{"message": message, "annotation_level": "notice"}]},
+		ENSURE_RERUN_KEY: rerun if rerun is not None else {"raw": "HTTP/2.0 201 Created\r\n\r\n"},
+		ENSURE_RUN_KEY: {"body": run if run is not None else {"id": 555, "status": "completed", "run_attempt": 1}},
+	}
+
+
+def _posted_reruns(calls: list[list[str]]) -> int:
+	return sum(1 for call in calls if "POST" in call and any("rerun-failed-jobs" in arg for arg in call))
+
+
+def test_ensure_final_ci_reruns_a_noticed_delta_run(fake_gh) -> None:
+	result, calls = _ensure(fake_gh, _ensure_delta_fixtures())
+	out = result.stdout + result.stderr
+	assert f"REVIEW_FINAL_CI_DELTA_FOREIGN_RERUN pr=7 head={SHA} run=555 outcome=posted" in result.stdout, out
+	assert f"REVIEW_FINAL_CI pr=7 head={SHA} outcome=exists reason=in_flight" in result.stdout, out
+	assert "rc=0 outcome=exists" in result.stdout
+	assert _dispatches(calls) == [] and _posted_reruns(calls) == 1
+
+	# No notice: the full run is dispatched as before.
+	result, calls = _ensure(fake_gh, _ensure_delta_fixtures(notice=False))
+	assert f"REVIEW_FINAL_CI_DELTA_FOREIGN_RERUN pr=7 head={SHA} run=555 outcome=skip reason=no_notice" in result.stdout, result.stdout
+	assert "outcome=dispatched reason=delta_failed" in result.stdout
+	assert len(_dispatches(calls)) == 1 and _posted_reruns(calls) == 0
+
+	# A refused POST while the run is running again: another caller re-ran it.
+	result, calls = _ensure(fake_gh, _ensure_delta_fixtures(rerun={"rc": 1}, run={"status": "in_progress", "run_attempt": 2}))
+	assert "outcome=in_flight" in result.stdout and "outcome=exists reason=in_flight" in result.stdout, result.stdout
+	assert _dispatches(calls) == []
+
+	# A refused POST on a finished run: the full run.
+	result, calls = _ensure(fake_gh, _ensure_delta_fixtures(rerun={"rc": 1}))
+	assert "outcome=skip reason=refused" in result.stdout, result.stdout
+	assert len(_dispatches(calls)) == 1
+
+
+@pytest.mark.parametrize("fixture_kwargs, env, reason", [
+	({"run_attempt": 2}, {}, "not_attempt_one"),
+	({"run_attempt": None}, {}, "attempt_unknown"),
+	({}, {"FINAL_CI_DELTA_FOREIGN_RERUN_ENABLED": "false"}, "disabled"),
+])
+def test_ensure_final_ci_delta_foreign_rerun_guards(fake_gh, fixture_kwargs: dict, env: dict, reason: str) -> None:
+	result, calls = _ensure(fake_gh, _ensure_delta_fixtures(**fixture_kwargs), env=env)
+	assert f"REVIEW_FINAL_CI_DELTA_FOREIGN_RERUN pr=7 head={SHA} " in result.stdout, result.stdout + result.stderr
+	assert f"outcome=skip reason={reason}" in result.stdout
+	assert "outcome=dispatched reason=delta_failed" in result.stdout
+	# No jobs, annotations or re-run call on a guarded path.
+	assert _count_calls(calls, JOBS_KEY) == 0 and _count_calls(calls, "annotations") == 0 and _posted_reruns(calls) == 0
+
+
+def test_final_ci_state_sees_a_rerunning_delta_run_as_in_flight(fake_gh) -> None:
+	run = {"status": "in_progress", "conclusion": None, "display_title": "CI [pr:7] [delta]", "run_attempt": 2}
+	result, _ = fake_gh(HELPER_PRELUDE + f'review_sweep_final_ci_state {REPO} {SHA} ci.yml', {RUNS_KEY: {"body": _runs(run)}})
+	assert result.stdout.strip() == "in_flight", result.stdout + result.stderr
+	result, calls = _ensure(fake_gh, {RUNS_KEY: {"body": _runs(run)}})
+	assert f"REVIEW_FINAL_CI pr=7 head={SHA} outcome=exists reason=in_flight" in result.stdout
+	assert _dispatches(calls) == [] and "REVIEW_FINAL_CI_DELTA_FOREIGN_RERUN" not in result.stdout
+
+
+def test_classify_delta_foreign_attempt_two_on_new_tests_keeps_the_full_run(fake_gh) -> None:
+	# Attempt 2 must fail again on tests that failed on attempt 1; a new failing
+	# test (here attempt 2's job 21 names another test) keeps the full run.
+	fixtures = _foreign_fixtures(pr_tests=(FOREIGN_TEST_2,))
+	fixtures[f"repos/{INFRA_REPO}/actions/runs/555/attempts/2/jobs"] = {"body": {"total_count": 2, "jobs": [
+		_test_job("tests-system-python (10)", 21, "failure", ("System-Python test shard",)),
+		_test_job("lint", 23, "failure", ("Require every CI job to succeed",))]}}
+	fixtures[f"repos/{INFRA_REPO}/actions/jobs/21/logs"] = {"raw": _pytest_log(FOREIGN_TEST)}
+	result, calls = _classify_delta_foreign(fake_gh, fixtures, "--attempt 2")
+	assert result.stdout.strip() == "full_run reason=tests_changed", result.stdout + result.stderr
+	assert _count_calls(calls, "/actions/jobs/11/logs") == 1 and not any("POST" in call for call in calls)
+	# The same test on both attempts hands back.
+	fixtures[f"repos/{INFRA_REPO}/actions/jobs/11/logs"] = {"raw": _pytest_log(FOREIGN_TEST)}
+	result, _ = _classify_delta_foreign(fake_gh, fixtures, "--attempt 2")
+	assert result.stdout.strip() == f"handback tests=1 base_run={FOREIGN_BASE_RUN}", result.stdout + result.stderr
+
+
+def test_delta_foreign_rerun_helper_acts_only_on_a_failed_delta_decision(fake_gh) -> None:
+	# The shared helper (also called by the merge-lease eligibility check) makes
+	# no call and logs nothing unless the listing's decision is `dispatch delta_failed`.
+	runs = _runs({"id": 555, "status": "completed", "conclusion": "success", "display_title": "CI [pr:7] [delta]"})
+	script = LIB_PRELUDE + f"""_pr_final_ci_delta_foreign_rerun "{REPO}" 7 "{SHA}" '{json.dumps(runs)}' ci.yml; echo "rc=$?" """
+	result, calls = fake_gh(script, {})
+	assert result.stdout.strip().splitlines()[-1] == "rc=2", result.stdout + result.stderr
+	assert calls == [] and "REVIEW_FINAL_CI_DELTA_FOREIGN_RERUN" not in result.stdout
+	fixtures = _ensure_delta_fixtures()
+	runs = fixtures[RUNS_KEY]["body"]
+	script = LIB_PRELUDE + f"""_pr_final_ci_delta_foreign_rerun "{REPO}" 7 "{SHA}" '{json.dumps(runs)}' ci.yml; echo "rc=$?" """
+	result, calls = fake_gh(script, fixtures)
+	assert f"REVIEW_FINAL_CI_DELTA_FOREIGN_RERUN pr=7 head={SHA} run=555 outcome=posted" in result.stdout, result.stdout + result.stderr
+	assert result.stdout.strip().splitlines()[-1] == "rc=0" and _posted_reruns(calls) == 1
+	# A refused POST on a finished run is a skip with a warning.
+	fixtures = _ensure_delta_fixtures(rerun={"rc": 1})
+	result, _ = fake_gh(script, fixtures)
+	assert "outcome=skip reason=refused" in result.stdout and "::warning::The deferred re-run" in result.stdout, result.stdout
+	assert result.stdout.strip().splitlines()[-1] == "rc=1"
+
+
+def test_merge_lease_eligibility_sends_the_deferred_rerun_before_revoking() -> None:
+	text = (SCRIPTS / "pr_checks_lib.sh").read_text(encoding="utf-8")
+	body = text[text.index("\n_merge_lease_pr_eligible()\n"):]
+	body = body[:body.index("\n}\n")]
+	call = body.index('_pr_final_ci_delta_foreign_rerun "${elig_repo}" "${elig_pr}" "${elig_head}" "${PR_CHECKS_RUNS_RAW_JSON}"')
+	assert call < body.index('MERGE_LEASE_INELIGIBLE_REASON="final_ci_failed"')
+
+
+def test_delta_foreign_full_suite_families_match_the_gated_ci_jobs() -> None:
+	# Issue #10925: the families whose all-ran shape marks a full_required base
+	# run are exactly the jobs ci.yml gates on tests-main-delta's full_required.
+	import re as _re
+	text = (REPO_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+	gated: list[str] = []
+	job = ""
+	for line in text.split("\n"):
+		found = _re.match(r"^  ([A-Za-z0-9_-]+):$", line)
+		if found:
+			job = found.group(1)
+		elif line.startswith("    if:") and "needs.tests-main-delta.outputs.full_required == 'true'" in line:
+			gated.append(job)
+	assert sorted(gated) == sorted(_rerun_module().DELTA_FOREIGN_FULL_SUITE_JOB_FAMILIES)
+
+
+# ---------------------------------------------------------------------------
+# Issue #11092: the review-blocked judge's merge wait never got final CI.
+# The wait passes its all-workflows runs listing as `PR_FINAL_CI_RUNS_JSON=...
+# _pr_ensure_final_ci`; bash exports that prefix to every program the helper
+# starts, and a listing over Linux's 128 KiB per-string limit made every jq
+# and gh fail (E2BIG): `read_failed`, then `head_ref_unavailable`.
+
+
+def _big_listing(tmp_path: Path) -> Path:
+	pad = "x" * 2500
+	runs = [{"path": ".github/workflows/internal-review.yml", "head_sha": SHA, "status": "completed",
+		"conclusion": "success", "display_title": f"review {n}", "padding": pad} for n in range(100)]
+	listing = tmp_path / "listing.json"
+	listing.write_text(json.dumps({"workflow_runs": runs}), encoding="utf-8")
+	assert listing.stat().st_size > 200_000
+	return listing
+
+
+def test_large_caller_listing_no_longer_breaks_the_helper(fake_gh, tmp_path: Path) -> None:
+	listing = _big_listing(tmp_path)
+	# The value is set inside the script: an environment string this large
+	# could not even start bash.
+	script = LIB_PRELUDE + (f'big="$(cat "{listing}")"\n'
+		f'PR_FINAL_CI_RUNS_JSON="${{big}}" PR_FINAL_CI_WIRING_SKIP=true _pr_ensure_final_ci "{REPO}" 7 "{SHA}" ""\n'
+		'echo "rc=$? outcome=${PR_FINAL_CI_OUTCOME}"')
+	fixtures = {f"repos/{REPO}/pulls/7": {"body": {"head": {"ref": "ai/issue-7", "repo": {"full_name": REPO}}}}}
+	result, calls = fake_gh(script, fixtures, {"REVIEW_FINAL_CI_WORKFLOW": "ci.yml"})
+	out = result.stdout + result.stderr
+	assert "outcome=read_failed" not in out, out
+	assert "head_ref_unavailable" not in out, out
+	assert "outcome=dispatched reason=no_run" in result.stdout, out
+	assert [d[6] for d in _dispatches(calls)] == ["ai/issue-7"]
+	# The caller's listing was used: no ci.yml runs read.
+	assert not any("actions/workflows/ci.yml/runs" in " ".join(call) for call in calls)
+
+
+@pytest.mark.parametrize("fixture, env, expected", [
+	({RUNS_KEY: {"rc": 1}}, {}, "detail=runs_json_empty source=own_read bytes=0"),
+	({RUNS_KEY: {"raw": "not json"}}, {}, "detail=runs_json_unparseable source=own_read bytes=8"),
+	({}, {"PR_FINAL_CI_RUNS_JSON": '{"x":1}'}, "detail=runs_json_unparseable source=caller_listing bytes=7"),
+])
+def test_read_failure_names_the_failed_read(fake_gh, fixture: dict, env: dict, expected: str) -> None:
+	result, calls = _ensure(fake_gh, fixture, env={"PR_FINAL_CI_WIRING_SKIP": "true", **env})
+	assert f"REVIEW_FINAL_CI pr=7 head={SHA} outcome=read_failed action=dispatch {expected}" in result.stdout, result.stdout
+	assert len(_dispatches(calls)) == 1
+
+
+def _pull_reads(calls: list[list[str]]) -> int:
+	return sum(1 for call in calls if call[:1] == ["api"] and f"repos/{REPO}/pulls/7" in call)
+
+
+def test_failed_pr_read_is_retried_once_then_uses_the_caller_fallback(fake_gh) -> None:
+	fixtures = {RUNS_KEY: {"body": {"workflow_runs": []}}, f"repos/{REPO}/pulls/7": {"rc": 1}}
+	result, calls = _ensure(fake_gh, fixtures, ref="",
+		env={"PR_FINAL_CI_WIRING_SKIP": "true", "PR_FINAL_CI_HEAD_REF_FALLBACK": "ai/issue-1"})
+	out = result.stdout + result.stderr
+	assert f"REVIEW_FINAL_CI pr=7 head={SHA} outcome=ref_fallback source=caller detail=pr_read_empty" in result.stdout, out
+	assert "outcome=dispatched" in result.stdout, out
+	assert [d[6] for d in _dispatches(calls)] == ["ai/issue-1"]
+	# The first read plus exactly one retry.
+	assert _pull_reads(calls) == 2
+
+
+def test_same_repo_pr_read_without_a_head_ref_uses_the_caller_fallback(fake_gh) -> None:
+	fixtures = {RUNS_KEY: {"body": {"workflow_runs": []}},
+		f"repos/{REPO}/pulls/7": {"body": {"head": {"repo": {"full_name": REPO}}}}}
+	result, calls = _ensure(fake_gh, fixtures, ref="",
+		env={"PR_FINAL_CI_WIRING_SKIP": "true", "PR_FINAL_CI_HEAD_REF_FALLBACK": "ai/issue-1"})
+	out = result.stdout + result.stderr
+	assert f"REVIEW_FINAL_CI pr=7 head={SHA} outcome=ref_fallback source=caller detail=head_ref_missing" in result.stdout, out
+	assert [d[6] for d in _dispatches(calls)] == ["ai/issue-1"]
+	assert _pull_reads(calls) == 2
+
+
+def test_a_successful_pr_read_makes_no_retry(fake_gh) -> None:
+	fixtures = {RUNS_KEY: {"body": {"workflow_runs": []}},
+		f"repos/{REPO}/pulls/7": {"body": {"head": {"ref": "claude/x", "repo": {"full_name": REPO}}}}}
+	result, calls = _ensure(fake_gh, fixtures, ref="",
+		env={"PR_FINAL_CI_WIRING_SKIP": "true", "PR_FINAL_CI_HEAD_REF_FALLBACK": "ai/issue-1"})
+	assert "outcome=ref_fallback" not in result.stdout
+	assert [d[6] for d in _dispatches(calls)] == ["claude/x"]
+	assert _pull_reads(calls) == 1
+
+
+@pytest.mark.parametrize("fallback, pulls, detail", [
+	("", {"rc": 1}, "pr_read_empty"),
+	("--upload-pack=x", {"rc": 1}, "pr_read_empty"),
+	("a/../b", {"raw": "garbage"}, "pr_read_unparseable"),
+	("", {"body": {"head": {}}}, "head_ref_missing"),
+])
+def test_unusable_fallback_ends_head_ref_unavailable_with_the_detail(fake_gh, fallback: str, pulls: dict, detail: str) -> None:
+	fixtures = {RUNS_KEY: {"body": {"workflow_runs": []}}, f"repos/{REPO}/pulls/7": pulls}
+	result, calls = _ensure(fake_gh, fixtures, ref="",
+		env={"PR_FINAL_CI_WIRING_SKIP": "true", "PR_FINAL_CI_HEAD_REF_FALLBACK": fallback})
+	assert f"outcome=dispatch_failed reason=head_ref_unavailable detail={detail}" in result.stdout, result.stdout
+	assert "outcome=ref_fallback" not in result.stdout
+	assert _dispatches(calls) == []
+	# A read with no object or no head ref is retried exactly once.
+	assert _pull_reads(calls) == 2
+
+
+def test_fallback_never_overrides_a_fork_head(fake_gh) -> None:
+	fixtures = {RUNS_KEY: {"body": {"workflow_runs": []}},
+		f"repos/{REPO}/pulls/7": {"body": {"head": {"repo": {"full_name": "someone/fork"}}}}}
+	result, calls = _ensure(fake_gh, fixtures, ref="", env={"PR_FINAL_CI_HEAD_REF_FALLBACK": "ai/issue-1"})
+	assert "outcome=dispatch_failed reason=fork_head" in result.stdout
+	assert _dispatches(calls) == []
+	# The reason is recorded so the judge does not mark a fork head as
+	# waiting for final CI (rb_judge_mark_final_ci_wait).
+	script = LIB_PRELUDE + f'_pr_ensure_final_ci "{REPO}" 7 "{SHA}" ""; echo "reason=${{PR_FINAL_CI_REASON}}"'
+	result, _ = fake_gh(script, fixtures, {"REVIEW_FINAL_CI_WORKFLOW": "ci.yml"})
+	assert "reason=fork_head" in result.stdout, result.stdout
+
+
+def test_unsafe_caller_ref_names_the_detail(fake_gh) -> None:
+	result, calls = _ensure(fake_gh, {RUNS_KEY: {"body": {"workflow_runs": []}}}, ref="a/../b")
+	assert "outcome=dispatch_failed reason=head_ref_unavailable detail=caller_ref_invalid" in result.stdout
+	assert _dispatches(calls) == []
+
+
+JUDGE_FINAL_CI_DESC = "Review-blocked judge decided merge; waiting for final CI"
+
+
+def test_sweep_ensures_final_ci_for_a_judge_final_ci_wait_head(fake_gh, tmp_path: Path) -> None:
+	shas = {n: f"{n:040x}" for n in range(1, 5)}
+	snapshot = [
+		# Judge decided merge and waits for final CI: ensured.
+		{"number": 1, "head_ref": "ai/issue-1", "head_sha": shas[1], "head_gate_state": "absent",
+			"judge_merge_pending_state": "success", "judge_merge_pending_reason": "final_ci"},
+		# A lease-wait mark alone does not make the head approved here.
+		{"number": 2, "head_ref": "ai/issue-2", "head_sha": shas[2], "head_gate_state": "pending",
+			"judge_merge_pending_state": "success", "judge_merge_pending_reason": "lease"},
+		# Unknown gate: the one status read sees the judge's final-CI mark.
+		{"number": 3, "head_ref": "ai/issue-3", "head_sha": shas[3]},
+		# Unknown gate, the mark says lease: not success.
+		{"number": 4, "head_ref": "ai/issue-4", "head_sha": shas[4]},
+	]
+	fixtures = {
+		f"repos/{REPO}/actions/workflows/ci.yml/runs?per_page=100": {"body": {"workflow_runs": []}},
+		f"repos/{REPO}/commits/{shas[3]}/status": {"body": {"statuses": [
+			{"context": "ai-review/head-gate", "state": "pending"},
+			{"context": "ai-review/judge-merge-pending", "state": "success", "description": JUDGE_FINAL_CI_DESC}]}},
+		f"repos/{REPO}/commits/{shas[4]}/status": {"body": {"statuses": [
+			{"context": "ai-review/judge-merge-pending", "state": "success",
+				"description": "Review-blocked judge decided merge; waiting for the merge lease"}]}},
+		"/actions/workflows/ci.yml/runs?head_sha=": {"body": {"workflow_runs": []}},
+	}
+	result, calls = _sweep(fake_gh, tmp_path, snapshot, fixtures, {"PR_FINAL_CI_WIRING_SKIP": "true"})
+	out = result.stdout + result.stderr
+	assert "candidates=4 checked=3 gate_not_success=2 ensured=2" in result.stdout, out
+	assert sorted(d[d.index("-f") + 1] for d in _dispatches(calls)) == ["pr_number=1", "pr_number=3"]
+
+
+def test_sweep_retries_a_wiring_behind_hold_on_the_next_tick(fake_gh, tmp_path: Path) -> None:
+	helpers = tmp_path / "helpers"
+	helpers.mkdir()
+	(helpers / "gh_helpers.sh").write_text(f'source "{SCRIPTS}/gh_helpers.sh"\n', encoding="utf-8")
+	(helpers / "pr_checks_lib.sh").write_text(
+		f'source "{SCRIPTS}/pr_checks_lib.sh"\n'
+		'_pr_final_ci_wiring_enabled() { return 0; }\n'
+		'_pr_final_ci_wiring_behind_update() { echo "WIRING_STUB pr=$1 head=$2"; PR_FINAL_CI_WIRING_OUTCOME=held; return 0; }\n',
+		encoding="utf-8")
+	snapshot = [{"number": 1, "head_ref": "ai/issue-1", "head_sha": SHA, "head_gate_state": "absent",
+		"judge_merge_pending_state": "success", "judge_merge_pending_reason": "final_ci"}]
+	fixtures = {
+		f"repos/{REPO}/actions/workflows/ci.yml/runs?per_page=100": {"body": {"workflow_runs": []}},
+		"/actions/workflows/ci.yml/runs?head_sha=": {"body": {"workflow_runs": []}},
+		f"repos/{REPO}/pulls/1": {"body": {"base": {"ref": "main"}, "head": {"ref": "ai/issue-1", "repo": {"full_name": REPO}}}},
+	}
+	env = {"FINAL_CI_SWEEP_HELPERS_DIR": str(helpers), "FINAL_CI_SWEEP_BASE_SYNC_ENABLED": "false"}
+	for _ in range(2):
+		result, calls = _sweep(fake_gh, tmp_path, snapshot, fixtures, env)
+		out = result.stdout + result.stderr
+		assert f"WIRING_STUB pr=1 head={SHA}" in result.stdout, out
+		assert f"REVIEW_FINAL_CI pr=1 head={SHA} outcome=deferred reason=ci_wiring_behind" in result.stdout, out
+		assert _dispatches(calls) == []

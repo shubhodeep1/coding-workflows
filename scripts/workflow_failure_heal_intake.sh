@@ -157,6 +157,11 @@
 #                                         workflow_run report's linked runs add their workflow,
 #                                         called workflows and step scripts to the frozen scope
 #                                         (#8360); "false" (any case) turns that off
+#   HEAL_SCOPE_STEP_SCRIPTS_ENABLED       default "true": a report of this repository adds the
+#                                         scripts/<name>.(sh|py) and prompts/<name>.txt files its
+#                                         verified run's failed (else longest) step names to the
+#                                         frozen self-repo scope, at most 4 (AUD-003); "false"
+#                                         (any case) turns that off
 #   WORKFLOW_HEAL_OCCURRENCE_THROTTLE_SECS  default 86400: a release_blocker report that
 #                                         duplicates an open heal issue posts no occurrence
 #                                         comment and sends no alert when the pipeline account
@@ -796,6 +801,24 @@ fi
 if [ "${SOURCE_KIND}" = "unblock_harness" ] && [ "${REPORT_AUTH}" != "verified" ]; then
 	_report_auth_reject "unblock_harness_identity_required"
 fi
+# A pipeline_stall report (#10796 kind 7, #11201) names no escalation label and
+# no failed run either, so binding has no label or run proof for it: it needs a
+# verified identity (bound to the consumer's orchestrate_poll.yml run)
+# whatever WORKFLOW_HEAL_REQUIRE_REPORT_AUTH says. `reconstructed` is accepted
+# to match bind_report_claims in scripts/workflow_failure_heal.py; the recovery
+# scan reconstructs only autofix_failure reports today, so it does not occur.
+# The verified reporter run id scopes the heal below; a malformed one is not a
+# rejection here, the scope step skips with a logged reason instead.
+PIPELINE_STALL_REPORTER_RUN_ID=""
+if [ "${SOURCE_KIND}" = "pipeline_stall" ]; then
+	if [ "${REPORT_AUTH}" != "verified" ] && [ "${REPORT_AUTH}" != "reconstructed" ]; then
+		_report_auth_reject "pipeline_stall_identity_required"
+	fi
+	if [ "${REPORT_AUTH}" = "verified" ]; then
+		PIPELINE_STALL_REPORTER_RUN_ID="$(jq -r '.claims.run_id // ""' "${VERIFY_FILE}" 2>/dev/null || echo "")"
+		[[ "${PIPELINE_STALL_REPORTER_RUN_ID}" =~ ^[1-9][0-9]{0,19}$ ]] || PIPELINE_STALL_REPORTER_RUN_ID=""
+	fi
+fi
 # An alert_triage report (#9394 phase 2) comes only from this repository's own
 # alert-triage.yml run: the source must be this repository and the report must
 # carry a verified OIDC identity (verify-report-identity binds it to
@@ -1146,6 +1169,7 @@ _heal_report_claimed_no_runs()
 		&& [ -z "${ENGINE_REPORTER_RUN_REF:-}" ] \
 		&& [ -z "${RELEASE_BLOCKER_REPORTER_RUN_REF:-}" ] \
 		&& [ -z "${ALERT_TRIAGE_SCOPE_PATH:-}" ] \
+		&& [ -z "${PIPELINE_STALL_SCOPE_RUN_REF:-}" ] \
 		&& [ "${HEAL_SCOPE_RECOVERY_ACTIVE:-}" != "true" ] \
 		&& [ "$(jq -r '(.run_refs // []) | if type == "array" then length else -1 end' "${PAYLOAD_FILE}" 2>/dev/null || echo unknown)" = "0" ] \
 		&& [ "$(jq -r '(.run_refs // []) | if type == "array" then length else -1 end' "${PAYLOAD_RAW_FILE}" 2>/dev/null || echo unknown)" = "0" ]
@@ -2423,6 +2447,14 @@ elif [ "${SOURCE_KIND}" = "unblock_harness" ]; then
 	FIRST_WORKFLOW_NAME="unblock-harness"
 	FIRST_FAILING_STEP="item:${SOURCE_REPO}#${ISSUE_NUMBER:-none}"
 	SIGNATURE="unblock-harness:${UNBLOCK_HARNESS_CHANGE_SHA}"
+elif [ "${SOURCE_KIND}" = "pipeline_stall" ]; then
+	# A pipeline watchdog stall report (#10796 kind 7, #11201): one heal issue
+	# per watchdog kind, reason and phase, across every repository and item.
+	# The values were validated by validate-payload (tokens only); the FP is
+	# replaced below by the payload's pipeline_stall_fingerprint.
+	FIRST_WORKFLOW_NAME="pipeline-watchdog"
+	FIRST_FAILING_STEP="stall:$(_pf '.stall_kind // ""'):$(_pf '.stall_reason // ""'):$(_pf '.stall_phase // ""')"
+	SIGNATURE="pipeline-stall:$(_pf '.pipeline_stall_fingerprint // ""')"
 elif [ "${SOURCE_KIND}" = "release_blocker" ] && [ "${READ_JOB_LOG_COUNT}" -eq 0 ]; then
 	# A release-health blocker without a readable failed gate log (D2 of the
 	# stuck-states P4 plan): key on the producer and the validated reason only.
@@ -2505,6 +2537,18 @@ if [ "${SOURCE_KIND}" = "validation_failure" ]; then
 		FP="${VALIDATION_ROUTE_FP}"
 	else
 		VALIDATION_ROUTE_FP="${FP}"
+	fi
+fi
+if [ "${SOURCE_KIND}" = "pipeline_stall" ]; then
+	# #11201: dedup on the normalised payload's pipeline_stall_fingerprint
+	# (sha256 over kind, reason and phase; no repository, no item), so one
+	# root cause maps to one heal issue across all consumers.
+	PIPELINE_STALL_PAYLOAD_FP="$(_pf '.pipeline_stall_fingerprint // ""')"
+	if [[ "${PIPELINE_STALL_PAYLOAD_FP}" =~ ^[0-9a-f]{64}$ ]]; then
+		FP="${PIPELINE_STALL_PAYLOAD_FP}"
+		log "pipeline_stall_fp outcome=payload fp=${FP}"
+	else
+		log "warn pipeline_stall_fp_missing generic=${FP}"
 	fi
 fi
 log "fingerprint fp=${FP} workflow=${FIRST_WORKFLOW_NAME} step=${FIRST_FAILING_STEP:-none} runs=${SUMMARY_COUNT}"
@@ -3474,6 +3518,26 @@ if [ "${SOURCE_KIND}" = "alert_triage" ]; then
 	fi
 fi
 
+# A pipeline_stall report (#10796 kind 7, #11201) names no failed run either.
+# Its scope is the verified reporting run of the consumer's orchestrate_poll.yml
+# (from the OIDC claims, never from the payload) plus a fixed list of the
+# watchdog-owned paths; neither the report nor the diagnosis can widen it.
+# Without a verified run id the report stays run-less and is skipped before
+# the diagnosis below.
+PIPELINE_STALL_SCOPE_RUN_REF=""
+PIPELINE_STALL_SCOPE_PATHS_JSON='["scripts/orchestrate_poll_process.sh","scripts/pipeline_watchdog.py",".github/workflows/orchestrate_poll.yml","scripts/unblock_judge.sh","scripts/unblock_ledger.py",".github/workflows/unblock_judge.yml"]'
+if [ "${SOURCE_KIND}" = "pipeline_stall" ]; then
+	if [[ "${PIPELINE_STALL_REPORTER_RUN_ID}" =~ ^[1-9][0-9]{0,19}$ ]]; then
+		PIPELINE_STALL_SCOPE_RUN_REF="${SOURCE_REPO}:${PIPELINE_STALL_REPORTER_RUN_ID}"
+		# Same freeze inputs as alert_triage above, so the freeze program is unchanged.
+		ENGINE_SCOPE_RUNS_JSON="$(jq -cn --arg r "${PIPELINE_STALL_SCOPE_RUN_REF}" '[$r]')"
+		ENGINE_SCOPE_PATHS_JSON="${PIPELINE_STALL_SCOPE_PATHS_JSON}"
+		log "pipeline_stall_scope outcome=resolved run=${PIPELINE_STALL_SCOPE_RUN_REF} fp=${FP}"
+	else
+		log "pipeline_stall_scope outcome=unresolved fp=${FP}"
+	fi
+fi
+
 # An engine_fallback report whose reporting run is absent or did not bind
 # names no run, so it can never get a heal scope. With the creation gate on,
 # every classification then ends without an issue: the scope guards skip it
@@ -3489,6 +3553,12 @@ fi
 # Same pre-diagnosis skip for an alert_triage report without a resolvable
 # workflow path (#9394 phase 2): it can never get a heal scope either.
 if [ "${SOURCE_KIND}" = "alert_triage" ] && _heal_intake_scope_guard_is_on && _heal_report_claimed_no_runs; then
+	CLASSIFICATION="none"
+	_heal_skip_scope_unavailable pre_diagnosis
+fi
+# Same pre-diagnosis skip for a pipeline_stall report without a verified
+# reporting run (#11201): it can never get a heal scope either.
+if [ "${SOURCE_KIND}" = "pipeline_stall" ] && _heal_intake_scope_guard_is_on && _heal_report_claimed_no_runs; then
 	CLASSIFICATION="none"
 	_heal_skip_scope_unavailable pre_diagnosis
 fi
@@ -3535,6 +3605,78 @@ if [ "${SOURCE_KIND}" = "release_blocker" ]; then
 		_heal_skip_scope_unavailable pre_diagnosis
 	fi
 fi
+
+# _heal_release_blocker_gate_run_evidence (issue #10992)
+#   A promote-cycle release blocker (cycle_stale, cycle_gate_unavailable,
+#   cycle_held_untrusted_marker) whose producer evidence carries a whole
+#   `gate_run=<id> gate_run_key=<last_run|run>` line gets the named gate run's
+#   name, status, conclusion and times, plus each failed or cancelled job's
+#   failed steps and queue delay (at most 20 jobs), in
+#   RELEASE_BLOCKER_GATE_RUN_FILE. The diagnosis prompt and the issue body
+#   show it, so the heal plan can verify or refute the cause instead of
+#   answering UNVERIFIED (logs_unavailable). Every other report kind and
+#   reason leaves the file empty and makes no call.
+#   Fail open: a missing id or a failed read writes
+#   `gate_run_evidence=unavailable reason=<token>` and the issue is filed as
+#   today. Logs exactly one `release_blocker_gate_run outcome=<fetched|
+#   unavailable> run=<id|none> reason=<token|none>` line when it applies.
+#   Always returns 0.
+RELEASE_BLOCKER_GATE_RUN_FILE="${RUNTIME_DIR}/release_blocker_gate_run.txt"
+: > "${RELEASE_BLOCKER_GATE_RUN_FILE}" 2>/dev/null || true
+_heal_release_blocker_gate_run_evidence()
+{
+	local gate_sel="" gate_id="" gate_key="" gate_reason=""
+	local gate_run_json="${RUNTIME_DIR}/release_blocker_gate_run.json"
+	local gate_jobs_json="${RUNTIME_DIR}/release_blocker_gate_run_jobs.json"
+	[ "${SOURCE_KIND}" = "release_blocker" ] || return 0
+	gate_sel="$(python3 "${HEAL_PY}" release-blocker-gate-run --payload-json "${PAYLOAD_FILE}" 2>/dev/null | head -n 1 || true)"
+	# Empty: not a promote-cycle reason, so the issue is unchanged.
+	[ -n "${gate_sel}" ] || return 0
+	read -r gate_id gate_key _ <<< "${gate_sel}" || true
+	if ! [[ "${gate_id}" =~ ^[1-9][0-9]{0,19}$ ]] || ! [[ "${gate_key}" =~ ^(last_run|run)$ ]]; then
+		gate_reason="no_gate_run_id"
+	else
+		# §14 (unattended instructions) / CLAUDE.md §15 audit: at most 2 GETs per
+		# release-blocker filing (the gate run, then its jobs), a single attempt
+		# each, and none for any other heal kind or reason. No earlier intake call
+		# reads this run: the reporter-run GET above reads the reporting run, and
+		# the claim binding reads only run_refs, which promote-cycle reports leave
+		# empty. This point is reached only on the `open` decision.
+		if ! GH_RETRY_MAX_ATTEMPTS=1 gh_api_json_to_file "${gate_run_json}" gh api --method GET "repos/${SOURCE_REPO}/actions/runs/${gate_id}" 2>/dev/null; then
+			gate_reason="run_unreadable"
+		elif ! jq -e --arg id "${gate_id}" 'type == "object" and ((.id | tostring) == $id) and (.repository.full_name | type == "string")' "${gate_run_json}" >/dev/null 2>&1; then
+			# Identity before the jobs read.
+			gate_reason="run_malformed"
+		elif ! jq -e --arg repo "${SOURCE_REPO}" '(.repository.full_name | ascii_downcase) == ($repo | ascii_downcase)' "${gate_run_json}" >/dev/null 2>&1; then
+			gate_reason="other_repository"
+		elif ! GH_RETRY_MAX_ATTEMPTS=1 gh_api_json_to_file "${gate_jobs_json}" gh api --method GET "repos/${SOURCE_REPO}/actions/runs/${gate_id}/jobs" -F per_page=100 2>/dev/null; then
+			gate_reason="jobs_unreadable"
+		fi
+	fi
+	if [ -n "${gate_reason}" ]; then
+		python3 "${HEAL_PY}" render-gate-run-evidence --gate-run-id "${gate_id:-none}" --repo "${SOURCE_REPO}" \
+			--unavailable-reason "${gate_reason}" > "${RELEASE_BLOCKER_GATE_RUN_FILE}" 2>/dev/null \
+			|| printf 'gate_run_evidence=unavailable reason=%s\n' "${gate_reason}" > "${RELEASE_BLOCKER_GATE_RUN_FILE}" || true
+		[[ "${gate_id}" =~ ^[1-9][0-9]{0,19}$ ]] || gate_id="none"
+		log "release_blocker_gate_run outcome=unavailable run=${gate_id} reason=${gate_reason} fp=${FP} source=${SOURCE_LABEL}"
+		return 0
+	fi
+	if ! python3 "${HEAL_PY}" render-gate-run-evidence --gate-run-id "${gate_id}" --gate-run-key "${gate_key}" --repo "${SOURCE_REPO}" \
+		--run-json "${gate_run_json}" --jobs-json "${gate_jobs_json}" > "${RELEASE_BLOCKER_GATE_RUN_FILE}" 2>/dev/null \
+		|| ! [ -s "${RELEASE_BLOCKER_GATE_RUN_FILE}" ]; then
+		printf 'gate_run_evidence=unavailable reason=render_failed\n' > "${RELEASE_BLOCKER_GATE_RUN_FILE}" || true
+		log "release_blocker_gate_run outcome=unavailable run=${gate_id} reason=render_failed fp=${FP} source=${SOURCE_LABEL}"
+		return 0
+	fi
+	if grep -q '^gate_run_evidence=ok ' "${RELEASE_BLOCKER_GATE_RUN_FILE}" 2>/dev/null; then
+		log "release_blocker_gate_run outcome=fetched run=${gate_id} reason=none fp=${FP} source=${SOURCE_LABEL}"
+	else
+		gate_reason="$(sed -n 's/^gate_run_evidence=unavailable reason=\([A-Za-z0-9_.-]*\).*/\1/p' "${RELEASE_BLOCKER_GATE_RUN_FILE}" 2>/dev/null | head -n 1 || true)"
+		log "release_blocker_gate_run outcome=unavailable run=${gate_id} reason=${gate_reason:-render_failed} fp=${FP} source=${SOURCE_LABEL}"
+	fi
+	return 0
+}
+_heal_release_blocker_gate_run_evidence || log "warn release_blocker_gate_run_failed"
 
 # Freeze the heal-scope inputs before the diagnosis prompt assembles any
 # untrusted evidence (#6463): only validated report fields, authenticated run metadata
@@ -3826,10 +3968,106 @@ _heal_scope_suspect_paths()
 _heal_scope_suspect_paths || { SUSPECT_SCOPE_PATHS_JSON='[]'; log "suspect_scope outcome=partial reason=helper_failed paths=0 calls=0 source=none"; }
 jq -e 'type == "array" and length <= 8 and all(.[]; type == "string")' <<< "${SUSPECT_SCOPE_PATHS_JSON:-[]}" >/dev/null 2>&1 || SUSPECT_SCOPE_PATHS_JSON='[]'
 
+# _heal_scope_source_step_scripts (AUD-003, Refs #11209)
+#   Sets STEP_SCRIPTS_SCOPE_JSON to the scripts/<name>.(sh|py) and
+#   prompts/<name>.txt files the failing source run's own step runs, so a
+#   failing review/autofix, resolver or pre-push step widens the frozen scope to
+#   the files it actually runs instead of holding planning at
+#   heal_scope_plan_out_of_scope. Only a report of this repository qualifies
+#   (the step scripts join self_workflows only). `heal-scope step-scripts`
+#   reuses the #8360 helpers: the verified run's first failed step (else its
+#   longest), matched by exact name in the run's workflow and its one-hop
+#   `uses:` callee, read from the tree at the ref _open_issue renders the scope
+#   against, resolved to a commit. Every path must pass _safe_heal_path and be a
+#   regular file there; at most HEAL_SCOPE_STEP_SCRIPTS_MAX (4). The run and
+#   jobs JSON are the files the run loop already cached (${LOG_DIR}/run-<id>-
+#   info.json and -jobs.json): no gh or API call (CLAUDE.md §14); a missing
+#   commit gets the same git fetch _open_issue makes. Prints exactly one
+#   `HEAL_SCOPE_STEP_SCRIPTS outcome=<added|none|disabled> count=<n>` line to
+#   stdout (count is before the freeze trims for room). Fails open: any failure
+#   leaves `[]`, today's scope. HEAL_SCOPE_STEP_SCRIPTS_ENABLED=false (any case)
+#   turns it off. Defaults keep the freeze block runnable on its own
+#   (_run_scope_freeze, #8377).
+STEP_SCRIPTS_SCOPE_JSON='[]'
+_heal_scope_source_step_scripts()
+{
+	local step_scripts_switch="${HEAL_SCOPE_STEP_SCRIPTS_ENABLED:-true}"
+	local step_scripts_self_repo="${SELF_REPO:-}" step_scripts_source_repo="${SOURCE_REPO:-}"
+	local step_scripts_ref="" step_scripts_rev="" step_scripts_sha="" step_scripts_verified="" step_scripts_run_id=""
+	local step_scripts_out="" step_scripts_outcome="none" step_scripts_paths='[]' step_scripts_count=0
+	local -a step_scripts_pairs=()
+	STEP_SCRIPTS_SCOPE_JSON='[]'
+	if [ "${step_scripts_switch,,}" = "false" ]; then
+		echo "HEAL_SCOPE_STEP_SCRIPTS outcome=disabled count=0"
+		return 0
+	fi
+	if [ -z "${step_scripts_self_repo}" ] || [ "${step_scripts_source_repo,,}" != "${step_scripts_self_repo,,}" ]; then
+		echo "HEAL_SCOPE_STEP_SCRIPTS outcome=none count=0"
+		return 0
+	fi
+	# The verified runs' cached run and jobs JSON; none means no ref fetch either.
+	for step_scripts_verified in "${LOG_DIR:-}"/*.verified; do
+		[ -f "${step_scripts_verified}" ] || continue
+		step_scripts_run_id="$(jq -r '(.run_id // "") | tostring' "${step_scripts_verified}" 2>/dev/null || true)"
+		[[ "${step_scripts_run_id}" =~ ^[1-9][0-9]{0,19}$ ]] || continue
+		if [ -s "${LOG_DIR:-}/run-${step_scripts_run_id}-info.json" ] && [ -s "${LOG_DIR:-}/run-${step_scripts_run_id}-jobs.json" ]; then
+			step_scripts_pairs+=(--run-json "${LOG_DIR:-}/run-${step_scripts_run_id}-info.json" --jobs-json "${LOG_DIR:-}/run-${step_scripts_run_id}-jobs.json")
+		fi
+	done
+	if [ "${#step_scripts_pairs[@]}" -eq 0 ]; then
+		echo "HEAL_SCOPE_STEP_SCRIPTS outcome=none count=0"
+		return 0
+	fi
+	# The same ref choice as _open_issue's checkout_ref (the scope commit).
+	step_scripts_ref="${WRAPPER_SHA:-${TARGET_BRANCH_DEFAULT:-stable}}"
+	if [ "${SOURCE_KIND:-}" = workflow_run ]; then step_scripts_ref="${HEAD_SHA:-${TARGET_BRANCH_DEFAULT:-stable}}"; fi
+	if [ "${SOURCE_KIND:-}" = autofix_failure ] && [ -n "${PAYLOAD_SCRIPT_REF:-}" ]; then step_scripts_ref="${PAYLOAD_SCRIPT_REF}"; fi
+	if [[ "${step_scripts_ref}" =~ ^[0-9a-f]{40}$ ]]; then
+		step_scripts_rev="${step_scripts_ref}"
+		if ! git rev-parse --verify --quiet "${step_scripts_rev}^{commit}" >/dev/null 2>&1 && declare -F _git_fetch_ownership_refs >/dev/null 2>&1; then
+			_git_fetch_ownership_refs "${step_scripts_rev}" || true
+		fi
+	elif [[ "${step_scripts_ref}" =~ ^[A-Za-z0-9._/-]+$ ]] && git check-ref-format --branch "${step_scripts_ref}" >/dev/null 2>&1; then
+		step_scripts_rev="refs/remotes/origin/${step_scripts_ref}"
+		if declare -F _git_fetch_ownership_refs >/dev/null 2>&1; then
+			_git_fetch_ownership_refs "+refs/heads/${step_scripts_ref}:refs/remotes/origin/${step_scripts_ref}" || true
+		fi
+	fi
+	if [ -n "${step_scripts_rev}" ]; then
+		step_scripts_sha="$(git rev-parse --verify --quiet "${step_scripts_rev}^{commit}" 2>/dev/null || true)"
+	fi
+	if ! [[ "${step_scripts_sha}" =~ ^[0-9a-f]{40}$ ]]; then
+		echo "HEAL_SCOPE_STEP_SCRIPTS outcome=none count=0"
+		return 0
+	fi
+	if [ "${#step_scripts_pairs[@]}" -gt 0 ] \
+		&& step_scripts_out="$(python3 "${HEAL_PY:-}" heal-scope step-scripts --checkout . --ref "${step_scripts_sha}" \
+			--self-repo "${step_scripts_self_repo}" --source-repo "${step_scripts_source_repo}" --enabled "${step_scripts_switch}" \
+			"${step_scripts_pairs[@]}" 2>/dev/null)" \
+		&& jq -e '(.outcome | type == "string") and (.paths | type == "array") and (.paths | length) <= 4 and all(.paths[]; type == "string")' <<< "${step_scripts_out}" >/dev/null 2>&1; then
+		step_scripts_paths="$(jq -c '.paths' <<< "${step_scripts_out}" 2>/dev/null || echo '[]')"
+	else
+		# Diagnostic only (WORKFLOW_HEAL log line, stdout like the suspect_scope one): tells a broken helper from an empty result;
+		# the contractual HEAL_SCOPE_STEP_SCRIPTS line below is unchanged.
+		log "step_scripts outcome=partial reason=helper_failed" || true
+	fi
+	step_scripts_count="$(jq 'length' <<< "${step_scripts_paths}" 2>/dev/null || echo 0)"
+	[[ "${step_scripts_count}" =~ ^[0-9]+$ ]] || { step_scripts_paths='[]'; step_scripts_count=0; }
+	[ "${step_scripts_count}" -gt 0 ] && step_scripts_outcome="added"
+	STEP_SCRIPTS_SCOPE_JSON="${step_scripts_paths}"
+	echo "HEAL_SCOPE_STEP_SCRIPTS outcome=${step_scripts_outcome} count=${step_scripts_count}"
+	return 0
+}
+_heal_scope_source_step_scripts || { STEP_SCRIPTS_SCOPE_JSON='[]'; echo "HEAL_SCOPE_STEP_SCRIPTS outcome=none count=0"; }
+jq -e 'type == "array" and length <= 4 and all(.[]; type == "string")' <<< "${STEP_SCRIPTS_SCOPE_JSON:-[]}" >/dev/null 2>&1 || STEP_SCRIPTS_SCOPE_JSON='[]'
+
 # In the freeze program below, 20 is the explicit-path cap of render_heal_scope_marker
 # and 8 is HEAL_SCOPE_SUBJECT_RESERVE (scripts/workflow_failure_heal.py); change them
 # together. The suspect_files `[:8]` (and the `length <= 8` checks above) is
 # HEAL_SUSPECT_SCOPE_MAX in the same file; change it with them. test_linked_paths_at_the_cap_leave_the_subject_reserve_in_the_marker pins it.
+# The step_scripts `4` (and the `length <= 4` checks above) is HEAL_SCOPE_STEP_SCRIPTS_MAX
+# in the same file; step scripts take their slots out of $linked_room, ahead of the
+# linked paths, so the subject reserve and the 20 cap still hold.
 jq -n --arg crash "${PAYLOAD_CRASH_FILE}" \
 	--argjson failing_tests "${FAILING_TESTS_JSON}" \
 	--argjson engine_runs "${ENGINE_SCOPE_RUNS_JSON:-[]}" \
@@ -3838,13 +4076,18 @@ jq -n --arg crash "${PAYLOAD_CRASH_FILE}" \
 	--argjson blocker_paths "${RELEASE_BLOCKER_SCOPE_PATHS_JSON:-[]}" \
 	--argjson linked_paths "${LINKED_SCOPE_PATHS_JSON:-[]}" \
 	--argjson suspect_files "${SUSPECT_SCOPE_PATHS_JSON:-[]}" \
+	--argjson step_scripts "${STEP_SCRIPTS_SCOPE_JSON:-[]}" \
 	--argjson runs "$(_heal_slurp_verified_runs '[.[] | select(.run_id != null) | "'"${SOURCE_REPO}"'" + ":" + (.run_id | tostring)] | unique')" \
 	--argjson self_workflows "$(_heal_slurp_verified_runs '[.[] | .referenced_paths[]?] | unique')" \
 	--argjson consumer_workflows "$(_heal_slurp_verified_runs '[.[] | .path | select(type == "string" and . != "")] | unique')" \
 	--argjson changed "$(if [ "${CRASH_OWNERSHIP}" = pr ]; then jq '.changed_files // []' "${PAYLOAD_FILE}"; elif [ "${CRASH_OWNERSHIP}" = base ]; then jq -R -s 'split("\n") | map(select(. != ""))' "${BASE_CHANGED_FILES_FILE}"; else echo '[]'; fi)" \
 	'($self_workflows + $engine_paths + $blocker_paths) as $base
 	| ([20 - 8 - ($base | unique | length) - (if $crash != "" and ($base | any(. == $crash) | not) then 1 else 0 end), 0] | max) as $linked_room
-	| (($ARGS.named.suspect_files // [])[:8] as $sf | if ($sf | length) > 0 then {suspect_files: $sf} else {} end)
+	| ((($ARGS.named.step_scripts // []) - $base - [$crash])[: ([$linked_room, 4] | min)]) as $step_kept
+	| ([$linked_room - ($step_kept | length), 0] | max) as $linked_room
+	| ($linked_paths - $step_kept) as $linked_paths
+	| (if ($step_kept | length) > 0 then {step_scripts: $step_kept} else {} end)
+	+ (($ARGS.named.suspect_files // [])[:8] as $sf | if ($sf | length) > 0 then {suspect_files: $sf} else {} end)
 	+ {crash_file: $crash, runs: (($runs + $engine_runs + $blocker_runs) | unique), self_workflows: ($base + (($linked_paths - $base)[:$linked_room])), consumer_workflows: $consumer_workflows, changed_files: $changed, failing_tests: $failing_tests}' > "${SCOPE_INPUTS_FROZEN}" \
 	&& jq -e '(.runs | type == "array") and (.changed_files | type == "array") and (.self_workflows | type == "array") and (.consumer_workflows | type == "array")' "${SCOPE_INPUTS_FROZEN}" >/dev/null 2>&1 \
 	&& chmod 0444 "${SCOPE_INPUTS_FROZEN}" || { rm -f "${SCOPE_INPUTS_FROZEN}"; log "warn scope_inputs_freeze_failed"; }
@@ -4699,6 +4942,11 @@ DIAGNOSIS_FALLBACK_REASON="produced no output"
 		echo "URL: ${ISSUE_URL}"
 		echo "The consumer's unblock judge found this item's block harness-owned; the item has no escalation label."
 		echo "Other labels: $(_pf '.labels | join(", ")')"
+	elif [ "${SOURCE_KIND}" = "pipeline_stall" ]; then
+		# #11201: tokens only (validated by validate-payload); no item title or label.
+		echo "Pipeline watchdog stall report: $(_pf '.item_kind // "item"') #${ISSUE_NUMBER:-none} in ${SOURCE_REPO}"
+		echo "Watchdog kind $(_pf '.stall_kind // ""'), reason $(_pf '.stall_reason // ""'), phase $(_pf '.stall_phase // ""'), route attempts $(_pf '.stall_attempts // 0')"
+		[ -z "${PIPELINE_STALL_SCOPE_RUN_REF}" ] || echo "Reporting run (verified): https://github.com/${SOURCE_REPO}/actions/runs/${PIPELINE_STALL_REPORTER_RUN_ID}"
 	elif [ -n "${ISSUE_NUMBER}" ]; then
 		echo "Escalated ${SOURCE_KIND}: #${ISSUE_NUMBER} -- ${ISSUE_TITLE}"
 		echo "URL: ${ISSUE_URL}"
@@ -4726,7 +4974,7 @@ DIAGNOSIS_FALLBACK_REASON="produced no output"
 		echo
 	fi
 	if [ "${SOURCE_KIND}" = "autofix_failure" ] || [ "${SOURCE_KIND}" = "engine_fallback" ] || [ "${SOURCE_KIND}" = "alert_triage" ] \
-		|| [ "${SOURCE_KIND}" = "unblock_harness" ]; then
+		|| [ "${SOURCE_KIND}" = "unblock_harness" ] || [ "${SOURCE_KIND}" = "pipeline_stall" ]; then
 		echo "--- Failure evidence from the reporting run (UNTRUSTED) ---"
 		cat "${FAILURE_EVIDENCE_FILE}" 2>/dev/null || true
 		echo
@@ -4735,6 +4983,17 @@ DIAGNOSIS_FALLBACK_REASON="produced no output"
 		echo "--- Release blocker evidence (UNTRUSTED) ---"
 		_pf '.blocker_evidence // ""'
 		echo
+		if [ -s "${RELEASE_BLOCKER_GATE_RUN_FILE:-}" ]; then
+			echo "--- Release blocker gate run (UNTRUSTED names) ---"
+			# Capped so a run with many failed steps cannot inflate the prompt;
+			# the issue-body copy is capped by sanitize_text (#10992).
+			head -c 8000 "${RELEASE_BLOCKER_GATE_RUN_FILE}" 2>/dev/null || true
+			# Tell the diagnosis the block was cut; an unreadable size prints nothing.
+			if [ "$(wc -c < "${RELEASE_BLOCKER_GATE_RUN_FILE}" 2>/dev/null || echo 0)" -gt 8000 ] 2>/dev/null; then
+				printf '\n[... gate run evidence truncated ...]\n'
+			fi
+			echo
+		fi
 	fi
 	echo "=== BRANCH PROGRESS SINCE THE FAILING SHA ==="
 	python3 "${HEAL_PY}" render-branch-progress --summary-json "${PROGRESS_FILE}" 2>/dev/null || echo "(branch progress unavailable)"
@@ -4861,6 +5120,22 @@ fi
 
 CLASSIFICATION="$(python3 "${HEAL_PY}" parse-classification --diagnosis-file "${DIAG_FILE}" 2>/dev/null || echo "inconclusive")"
 log "classification=${CLASSIFICATION} source=${SOURCE_LABEL} fp=${FP} gen=${GEN}"
+
+# A pipeline watchdog stall report (#10796 kind 7, #11201) is always filed as
+# `inconclusive`: the watchdog saw an item stop moving after its routes ran out,
+# not a failed run, so the cause is unknown until someone reads the history.
+# This runs before the already-fixed and transient handling, so neither can
+# suppress the issue; the diagnosis text is kept for the follow-up.
+if [ "${SOURCE_KIND}" = "pipeline_stall" ] && [ "${CLASSIFICATION}" != "inconclusive" ]; then
+	log "classification_remapped from=${CLASSIFICATION} to=inconclusive reason=pipeline_stall source=${SOURCE_LABEL} fp=${FP} gen=${GEN}"
+	PIPELINE_STALL_DIAG_CLASSIFICATION="${CLASSIFICATION}"
+	CLASSIFICATION="inconclusive"
+	{
+		echo "> **Heal intake note:** the diagnosis below classified this pipeline watchdog stall as \`${PIPELINE_STALL_DIAG_CLASSIFICATION}\`. A stall report carries no failed run, so it is always filed as \`inconclusive\`. Confirm the cause from the route history and the watchdog lines before planning a fix."
+		echo
+		cat "${DIAG_FILE}"
+	} > "${DIAG_FILE}.tmp" && mv "${DIAG_FILE}.tmp" "${DIAG_FILE}"
+fi
 
 # An `already-fixed` answer suppresses the issue, so it has to be checkable:
 # the `## Fixed by` section must cite a commit that landed on the branch after
@@ -5598,9 +5873,10 @@ _open_issue()
 	fi
 	# A missing pre-diagnosis snapshot leaves the scope unresolved (fail closed).
 	if [ -n "${scope_ref}" ] && [ -s "${SCOPE_INPUTS_FROZEN:-}" ] && git -C "${scope_checkout}" rev-parse --verify "${scope_ref}^{commit}" >/dev/null 2>&1; then
-		# suspect_files (P4) feed a self-repo scope only; a consumer scope never gets them.
+		# suspect_files (P4) and step_scripts (AUD-003) feed a self-repo scope only; a consumer scope never gets them.
 		jq --arg key "${scope_workflows_key}" '{crash_file: .crash_file, runs: .runs, workflow_paths: .[$key], changed_files: .changed_files, failing_tests: (.failing_tests // {names: [], files: []})}
-			+ (if $key == "self_workflows" and ((.suspect_files // []) | length) > 0 then {suspect_files: .suspect_files} else {} end)' \
+			+ (if $key == "self_workflows" and ((.suspect_files // []) | length) > 0 then {suspect_files: .suspect_files} else {} end)
+			+ (if $key == "self_workflows" and ((.step_scripts // []) | length) > 0 then {step_scripts: .step_scripts} else {} end)' \
 			"${SCOPE_INPUTS_FROZEN}" > "${RUNTIME_DIR}/scope_inputs.json"
 		python3 "${HEAL_PY}" heal-scope render --input-json "${RUNTIME_DIR}/scope_inputs.json" --checkout "${scope_checkout}" --ref "${scope_ref}" > "${scope_marker_file}" || : > "${scope_marker_file}"
 	fi
@@ -5662,6 +5938,12 @@ _open_issue()
 	if [ "${TREND_ENABLED}" = true ] && [ -s "${SUSPECT_COMMITS_FILE:-}" ]; then
 		suspect_commits_args=(--suspect-commits-file "${SUSPECT_COMMITS_FILE}")
 	fi
+	# Gate-run evidence (#10992): only when the intake wrote a block, so every
+	# other kind's body is byte-identical.
+	local -a gate_run_args=()
+	if [ "${SOURCE_KIND}" = "release_blocker" ] && [ -s "${RELEASE_BLOCKER_GATE_RUN_FILE:-}" ]; then
+		gate_run_args=(--gate-run-evidence-file "${RELEASE_BLOCKER_GATE_RUN_FILE}")
+	fi
 	# Cause grouping (P5 / D3): the sixth header line, only with the switch on
 	# and a computed key, so a switch-off body is byte-identical.
 	local -a cause_args=()
@@ -5694,7 +5976,7 @@ _open_issue()
 		--max-depth "${MAX_DEPTH}" \
 		--intake-run-url "${RUN_URL}" \
 		--title-out "${title_file}" \
-		--body-out "${body_file}" "${cause_args[@]}" "${code_ref_args[@]}" "${evidence_pack_args[@]}" "${reproduction_args[@]}" "${trend_args[@]}" "${suspect_commits_args[@]}"; then
+		--body-out "${body_file}" "${gate_run_args[@]}" "${cause_args[@]}" "${code_ref_args[@]}" "${evidence_pack_args[@]}" "${reproduction_args[@]}" "${trend_args[@]}" "${suspect_commits_args[@]}"; then
 		log "error issue_compose_failed repo=${repo} fp=${FP} source=${SOURCE_LABEL}"
 		tg_send_msg "Workflow failure heal FAILED to compose a safe issue in ${repo} for ${SOURCE_LABEL} (workflow '${FIRST_WORKFLOW_NAME}')."$'\n'"Run: ${RUN_URL}" "CRITICAL" >/dev/null 2>&1 || true
 		return 1

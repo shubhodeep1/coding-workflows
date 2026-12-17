@@ -124,6 +124,11 @@ class GitHubApp:
 		jobs = doc.get("jobs") if isinstance(doc, dict) else None
 		return [item for item in jobs or [] if isinstance(item, dict)]
 
+	def get_job(self, repo: str, job_id: int) -> dict[str, Any]:
+		"""1 call."""
+		doc = self.api("GET", repo, f"actions/jobs/{int(job_id)}")
+		return doc if isinstance(doc, dict) else {}
+
 	def job_annotations(self, repo: str, job_id: int) -> list[dict[str, Any]]:
 		"""1 call. An Actions job id is also its check-run id."""
 		doc = self.api("GET", repo, f"check-runs/{int(job_id)}/annotations", query={"per_page": 100})
