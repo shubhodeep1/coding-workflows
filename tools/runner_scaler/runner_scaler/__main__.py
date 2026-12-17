@@ -79,7 +79,7 @@ def main(env: Mapping[str, str] = os.environ) -> int:
 	signal.signal(signal.SIGTERM, _stop)
 	signal.signal(signal.SIGINT, _stop)
 	threading.Thread(target=server.serve_forever, name="http", daemon=True).start()
-	log("started", repos=len(config.repos), dry_run=str(config.dry_run).lower(), cap=config.max_droplets, repo_cap=config.max_droplets_per_repo, warm_pool=config.warm_pool, ssh_keys=len(config.ssh_keys), port=config.port, boot_report="on" if config.public_url and config.webhook_secret else "off")
+	log("started", repos=len(config.repos), dry_run=str(config.dry_run).lower(), cap=config.max_droplets, repo_cap=config.max_droplets_per_repo, warm_pool=config.warm_pool, warm_pool_max=config.warm_pool_max, ssh_keys=len(config.ssh_keys), port=config.port, boot_report="on" if config.public_url and config.webhook_secret else "off")
 	last_pass = 0.0
 	# The first pass runs at once, so a restart picks up existing droplets immediately.
 	wake.set()
