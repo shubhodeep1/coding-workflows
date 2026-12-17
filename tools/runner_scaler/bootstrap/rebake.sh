@@ -162,6 +162,11 @@ delete_droplet()
 
 main()
 {
+	# 0 or a non-number would make the prune select every runner-bake snapshot.
+	[[ "${KEEP_SNAPSHOTS}" =~ ^[1-9][0-9]*$ ]] || { log "outcome=failed reason=keep_snapshots value=${KEEP_SNAPSHOTS}"; exit 1; }
+	# A hard-killed earlier run skips the EXIT trap; the workflow's concurrency
+	# group means any runner-bake droplet left now is such an orphan.
+	doctl compute droplet delete --tag-name runner-bake --force > /dev/null 2>&1 || log "outcome=orphan_sweep_skipped"
 	doctl apps spec get "${APP_ID}" --format json > "${WORK}/spec.json"
 	# Fail before baking when the spec cannot take the new image (set-image
 	# needs exactly one RUNNER_SCALER_IMAGE), so no snapshot is left behind.
