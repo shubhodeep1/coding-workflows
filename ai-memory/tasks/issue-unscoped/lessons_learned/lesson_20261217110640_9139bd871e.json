@@ -1,0 +1,17 @@
+{
+  "discovered_at": "2026-12-17T11:06:40Z",
+  "issue_number": null,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 001 as out-of-scope; anchor=.github/workflows/ci.yml:7001-7004; cited_path=.github/workflows/ci.yml; files_touched=.github/workflows/plan.yml, agents.md, changelog.d/11294-plan-wait-alert-debug.md, tests/test_plan_blocked_wait_on_pr.py.",
+  "phase": "review_autofix",
+  "pr_number": 11295,
+  "record_id": "lesson_20261217110640_9139bd871e",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    ".github/workflows/ci.yml",
+    ".github/workflows/plan.yml",
+    "agents.md",
+    "changelog.d/11294-plan-wait-alert-debug.md",
+    "tests/test_plan_blocked_wait_on_pr.py"
+  ]
+}
