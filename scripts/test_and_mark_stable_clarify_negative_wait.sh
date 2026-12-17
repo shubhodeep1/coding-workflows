@@ -2,10 +2,11 @@
 # shellcheck shell=bash
 # Clarify negative-test run lookup and runner-wait deadline of the
 # clarify-rejects-unsolvable-test job in .github/workflows/test-and-mark-stable.yml
-# (issue #10910, release gate run 47966939488). Used by the steps "Capture
-# clarify run id (negative test)" and "Wait for clarify to flag for
-# clarification". The steps source this file from the job's checkout; a
-# missing file keeps the old behaviour (fail open): no run id and a fixed
+# (issue #10910, release gate run 47966939488). Used by the step "Wait for
+# clarify to flag for clarification", which sources this file from the job's
+# checkout (the capture step matches the run inline since #11059;
+# clarify_negative_find_run_id serves clarify_negative_wait_extend when no run
+# id was captured); a missing file keeps the old behaviour (fail open): a fixed
 # 1500 s deadline. Sourcing only defines functions and state.
 #
 # Why: the wait step's 1500 s deadline counted the time the issue's clarify
@@ -35,6 +36,7 @@
 # Log lines (stable prefix):
 #   CLARIFY_NEGATIVE_WAIT outcome=extended reason=runner_wait queued_secs=<n>
 #   CLARIFY_NEGATIVE_WAIT outcome=started_budget started_at=<iso> remaining_secs=<n>
+#   CLARIFY_NEGATIVE_WAIT outcome=started_budget_capped queued_secs=<n> remaining_secs=<n> (the wait step)
 #   CLARIFY_NEGATIVE_WAIT outcome=budget_spent started_at=<iso>
 #   CLARIFY_NEGATIVE_WAIT outcome=fail_open reason=run_lookup_failed|run_not_found|jobs_read_failed|not_waiting
 #   CLARIFY_NEGATIVE_WAIT outcome=runner_wait_cap queued_secs=<n> cap_secs=<n> (the wait step)

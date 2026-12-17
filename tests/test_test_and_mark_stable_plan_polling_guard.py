@@ -9,6 +9,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import yaml
@@ -41,6 +42,9 @@ if not args or args[0] != "api":
 path = args[1]
 jq_filter = args[args.index("--jq") + 1] if "--jq" in args else None
 issue_path = "repos/" + os.environ["TEST_REPO"] + "/issues/" + os.environ["ISSUE_NUMBER"]
+if path == issue_path and os.environ.get("STUB_LABELS_FAIL"):
+	# A failed label read (gh_api_safe gave up), no stderr: not transient.
+	sys.exit(1)
 if path == issue_path:
 	# STUB_LABELS until STUB_LABELS_SWITCH_AFTER issue reads, then STUB_LABELS_LATER.
 	with open(os.environ["STUB_GH_LOG"], encoding="utf-8") as log:
@@ -122,7 +126,7 @@ def _noise_page(first_id: int, count: int = 100) -> list[dict]:
 	]
 
 
-def _run_wait_plan(pages: list[list[dict]], labels: str, labels_later: str | None = None, switch_after: int = 0, plan_phase_timeout: str = "60", unpaged_runs_invalid: bool = False) -> tuple[int, dict[str, str], list[list[str]], str]:
+def _run_wait_plan(pages: list[list[dict]], labels: str, labels_later: str | None = None, switch_after: int = 0, plan_phase_timeout: str = "60", unpaged_runs_invalid: bool = False, extra_env: dict[str, str] | None = None) -> tuple[int, dict[str, str], list[list[str]], str]:
 	with tempfile.TemporaryDirectory() as tmp:
 		tmp_path = Path(tmp)
 		bin_dir = tmp_path / "bin"
@@ -157,6 +161,8 @@ def _run_wait_plan(pages: list[list[dict]], labels: str, labels_later: str | Non
 		if labels_later is not None:
 			env["STUB_LABELS_LATER"] = labels_later
 			env["STUB_LABELS_SWITCH_AFTER"] = str(switch_after)
+		if extra_env:
+			env.update(extra_env)
 		proc = subprocess.run(["bash", "-c", _wait_plan_script()], cwd=REPO_ROOT, env=env, capture_output=True, text=True, timeout=60)
 		outputs: dict[str, str] = {}
 		for line in output_file.read_text(encoding="utf-8").splitlines():
@@ -384,6 +390,134 @@ def test_unreadable_first_page_fails_as_a_stall_after_the_inactivity_limit() -> 
 	assert outputs.get("status") == "timeout", outputs
 	assert "Unable to confirm concurrent Plan runs yet" in log, log
 	assert "::error::Plan phase stalled — no activity for 0 minutes while concurrent Plan runs could not be confirmed" in log, log
+
+
+def test_active_plan_run_branch_applies_inactivity_limit() -> None:
+	# Issue #11080: the "other active Plan run(s)" branch `continue`d past the
+	# loop's inactivity check, so a queued or slow real Plan run kept the step
+	# waiting with no limit (run 48548732123 spent 144m in Phase 2).
+	# PLAN_PHASE_TIMEOUT=0 makes the limit due at once.
+	active = _run(901, conclusion=None, status="in_progress")
+	active["run_started_at"] = "::error::injected"
+	pages = [_completed_plan_page(extra=[active])]
+	rc, outputs, _calls, log = _run_wait_plan(pages, "", plan_phase_timeout="0")
+	assert rc == 1, log
+	assert outputs.get("status") == "timeout", outputs
+	assert "deadline_reached" not in outputs, outputs
+	assert "Found 1 other active Plan run(s)" in log, log
+	assert "E2E_PLAN_WAIT_ACTIVE_RUN run=901 status=in_progress created_at=2026-09-28T03:50:56Z run_started_at=unknown" in log, log
+	assert "::error::Plan phase stalled — no activity for 0 minutes while Plan run 901 stayed in_progress (https://github.com/owner/repo/actions/runs/901)" in log, log
+	assert "injected" not in log, log
+
+
+def test_active_plan_run_logs_once_and_keeps_waiting_within_limit() -> None:
+	# Fresh created_at values, so the zombie-queued guard (#9473) keeps the
+	# queued run active; the completed run 900 stays the newest.
+	now = datetime.now(timezone.utc)
+	newest = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+	older = (now - timedelta(minutes=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+	pages = [[_run(900, created_at=newest), _run(901, conclusion=None, status="queued", created_at=older)]]
+	rc, outputs, _calls, log = _run_wait_plan(pages, "", labels_later="ai:awaiting-approval", switch_after=3)
+	assert rc == 0, log
+	assert outputs.get("status") == "success", outputs
+	assert log.count("E2E_PLAN_WAIT_ACTIVE_RUN run=901 status=queued") == 1, log
+
+
+def test_plan_wait_stops_at_job_deadline() -> None:
+	# Issue #11080: a past E2E_PLAN_DEADLINE_EPOCH fails the wait by name even
+	# while an active Plan run keeps it otherwise waiting.
+	pages = [_completed_plan_page(extra=[_run(901, conclusion=None, status="in_progress")])]
+	rc, outputs, _calls, log = _run_wait_plan(pages, "", extra_env={"E2E_PLAN_DEADLINE_EPOCH": "1000"})
+	assert rc == 1, log
+	assert outputs.get("status") == "timeout", outputs
+	assert outputs.get("deadline_reached") == "true", outputs
+	assert "E2E_PHASE_DEADLINE phase=plan outcome=armed deadline=1000" in log, log
+	assert re.search(r"E2E_PHASE_DEADLINE phase=plan outcome=reached waited_seconds=\d+ deadline=1000 run=\d+", log), log
+	assert "::error::Plan wait reached its job-deadline ceiling after 0 minutes" in log, log
+	assert "https://github.com/owner/repo/actions/runs/" in log, log
+
+
+def test_plan_deadline_skips_run_lookup_after_failed_label_read() -> None:
+	# Review of #11080: RATE_LIMIT_BACKOFF only changes in the reads' $(...)
+	# subshells, so the deadline exit gates its retrying run lookup on a flag
+	# set in the step's own shell when this poll's label read failed.
+	pages = [[_run(901, conclusion=None, status="in_progress")]]
+	rc, outputs, calls, log = _run_wait_plan(pages, "", extra_env={"E2E_PLAN_DEADLINE_EPOCH": "1000", "STUB_LABELS_FAIL": "1"})
+	assert rc == 1, log
+	assert outputs.get("status") == "timeout", outputs
+	assert outputs.get("deadline_reached") == "true", outputs
+	assert "E2E_PHASE_DEADLINE phase=plan outcome=reached" in log and " run=unknown" in log, log
+	# The lookup was skipped, so the note says so instead of "no run found".
+	assert "(Plan run lookup skipped: a GitHub API read failed on this poll)" in log, log
+	assert "no non-skipped Plan run titled" not in log, log
+	# The deadline exit runs right after the failed label read: no comments
+	# read and no runs-list read.
+	assert sum(1 for call in calls if "/actions/runs?" in call[1]) == 0, calls
+	assert not any("/comments" in call[1] for call in calls), calls
+
+
+def test_plan_deadline_skips_run_lookup_after_failed_status_read() -> None:
+	# Review of #11080: the label read succeeds but this poll's one-page status
+	# read cannot be read, so the deadline exit makes no retrying run lookup.
+	pages = [[_run(901, conclusion=None, status="in_progress")]]
+	rc, outputs, calls, log = _run_wait_plan(pages, "", extra_env={"E2E_PLAN_DEADLINE_EPOCH": "1000", "STUB_RUN_PAGE_FAILS": "1"})
+	assert rc == 1, log
+	assert outputs.get("status") == "timeout", outputs
+	assert outputs.get("deadline_reached") == "true", outputs
+	assert re.search(r"E2E_PHASE_DEADLINE phase=plan outcome=reached waited_seconds=\d+ deadline=1000 run=unknown", log), log
+	# Only the status read's own attempts (at most 4) touched the runs list;
+	# capture_run_id would add up to 5 more lookups.
+	assert sum(1 for call in calls if "/actions/runs?" in call[1]) <= 4, calls
+
+
+def test_active_queued_plan_run_waiting_for_a_runner_ends_on_the_runner_wait_cap() -> None:
+	# Review of #11080: the "other active Plan run(s)" branch probes the active
+	# run (#10924), so a queued run with no runner ends on the runner-wait cap
+	# (runner_wait=true, exit 0) instead of an inactivity stall.
+	with tempfile.TemporaryDirectory() as tmp:
+		clock = Path(tmp) / "clock"
+		bash_env = Path(tmp) / "fake_date.sh"
+		# Every `date +%s` moves the clock on 100 s; other forms use the real date.
+		bash_env.write_text(
+			'date() { if [ "${1:-}" != "+%s" ]; then command date "$@"; return; fi\n'
+			'local fake_n; fake_n=$(cat "$FAKE_CLOCK" 2>/dev/null || echo 0); fake_n=$((fake_n + 100))\n'
+			'echo "$fake_n" > "$FAKE_CLOCK"; echo $((1000000 + fake_n)); }\n',
+			encoding="utf-8",
+		)
+		pages = [_completed_plan_page(extra=[_run(901, conclusion=None, status="queued")])]
+		rc, outputs, calls, log = _run_wait_plan(pages, "", extra_env={
+			"BASH_ENV": str(bash_env),
+			"FAKE_CLOCK": str(clock),
+			"ZOMBIE_RUN_MAX_QUEUED_HOURS": "0",
+			"E2E_PLAN_MAX_RUNNER_WAIT_MINUTES": "1",
+			"E2E_RESERVE_FROM_PLAN_MINUTES": "0",
+			"E2E_JOB_STARTED_EPOCH": "1000000",
+			"E2E_JOB_TIMEOUT_MINUTES": "360",
+			"STUB_ACTIVE_RUN_JSON": json.dumps({"id": 901, "status": "queued"}),
+		})
+	assert rc == 0, log
+	assert outputs.get("status") == "timeout", outputs
+	assert outputs.get("runner_wait") == "true", outputs
+	assert "E2E_RUNNER_WAIT phase=plan run=901 outcome=cap" in log, log
+	assert "Plan phase stalled" not in log, log
+	assert any(call[1].endswith("/actions/runs/901") for call in calls if len(call) > 1), calls
+
+
+def test_plan_success_exit_wins_over_past_deadline() -> None:
+	rc, outputs, _calls, log = _run_wait_plan([[_run(777)]], "ai:awaiting-approval", extra_env={"E2E_PLAN_DEADLINE_EPOCH": "1000"})
+	assert rc == 0, log
+	assert outputs.get("status") == "success", outputs
+	assert "deadline_reached" not in outputs, outputs
+	assert "outcome=reached" not in log, log
+
+
+def test_missing_deadline_keeps_legacy_behaviour() -> None:
+	pages = [_completed_plan_page(), _noise_page(4000, count=40)]
+	for value in ("", "not-a-number", "0", "012"):
+		rc, outputs, _calls, log = _run_wait_plan(pages, "", extra_env={"E2E_PLAN_DEADLINE_EPOCH": value})
+		assert rc == 1, log
+		assert outputs.get("status") == "plan_failed", outputs
+		assert "E2E_PHASE_DEADLINE" not in log, log
 
 
 def test_other_active_plan_runs_avoids_inline_fallback_substitution() -> None:
@@ -773,10 +907,11 @@ def test_implement_stall_diagnostics_only_on_stall_path() -> None:
 	assert "stall-diag" not in log, log
 	script = _phase_step_script("wait-implement")
 	assert "INACTIVITY_LIMIT=$((PHASE_TIMEOUT * 60))" in script
-	assert script.count(STALL_DIAG_CALL) == 1
+	# Two calls: the inactivity stall below and the job-deadline exit (#11080).
+	assert script.count(STALL_DIAG_CALL) == 2
 	error_at = script.index('echo "::error::Implement phase stalled — no activity for ${EFFECTIVE_LIMIT_MINUTES} minutes${LIMIT_SUFFIX}$(e2e_watched_run_urls)"')
 	status_at = script.index('echo "status=timeout" >> "$GITHUB_OUTPUT"', error_at)
-	call_at = script.index(STALL_DIAG_CALL)
+	call_at = script.index(STALL_DIAG_CALL, status_at)
 	assert error_at < status_at < call_at < script.index("exit 1", status_at)
 	assert script[call_at + len(STALL_DIAG_CALL):script.index("exit 1", status_at)].strip() == ""
 

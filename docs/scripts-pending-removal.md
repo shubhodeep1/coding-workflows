@@ -53,6 +53,17 @@ Copy this block when adding a new entry:
 
 ## Entries
 
+### `scripts/consumer_activation_gates.py` + the "Track consumer activation gates" step of `.github/workflows/update_workflows.yml`
+
+- **Introduced in:** PR for #10806 (2026-12-07)
+- **Type:** long-running
+- **Removal trigger:** permanent — review annually. The step keeps every consumer's opt-in decisions for default-off features tracked; it goes only if consumer opt-in variables are retired or tracked by another mechanism.
+- **Removal preflight checks:**
+  - No consumer in `.github/ai/consumer_repos.json` has an open `consumer-gate-*` entry in its `ai:operator-step` issue: for each repo, `gh issue list -R <consumer> -l ai:operator-step -s open --json number` and its comments show no unticked `<!-- ai:operator-step:entry key=consumer-gate-` entry.
+  - The `update_workflows` run logs of every consumer for the last 7 days contain `CONSUMER_ACTIVATION_GATES outcome=synced pending=0` (`grep -c CONSUMER_ACTIVATION_GATES` over the downloaded logs is at least 1 per consumer, with no `pending=` above 0).
+  - The removal PR also drops `.github/ai/consumer_activation_gates.json`, `tests/test_consumer_activation_gates.py` (and its `ci.yml` entry), the `docs/INVENTORY.md` line, the README subsection and the Consumers table of `/deploy-activate` and `/verify-activation` (both copies).
+- **Owner:** @shubhodeep1
+
 ### `scripts/workflow_failure_heal_recovery_scan.sh` + the `recovery-candidates` / `recovery-scan` jobs and `schedule` trigger of `.github/workflows/workflow-failure-heal-intake.yml`
 
 - **Introduced in:** PR for #7333 (2026-10-13)
@@ -423,10 +434,11 @@ Copy this block when adding a new entry:
 
 - **Introduced in:** PR for #9440 (2026-11-13), Refs shubhodeep1/tele-funtoken-msg-scoring#5238
 - **Type:** long-running
-- **Removal trigger:** permanent — review annually. It is the only path from the CS ticket investigation (`.github/workflows/cs_investigate.yml`, run by `scripts/cs_investigate.sh`) to the agent DB bridge: it fetches the `agent-db-bridge` OIDC token on the runner and sends one request to the fixed bridge host.
+- **Removal trigger:** permanent — review annually. It is the only path from the CS ticket investigation (`.github/workflows/cs_investigate.yml`, run by `scripts/cs_investigate.sh`) and the Telegram group pool analysis (`.github/workflows/tg_group_pool.yml`, run by `scripts/tg_group_pool.sh`, #10889) to the agent DB bridge: it fetches the `agent-db-bridge` OIDC token on the runner and sends one request to the fixed bridge host.
 - **Removal preflight checks:**
-  - `rg -n "cs_bridge_query" .github scripts` returns only the lines being removed in the same PR (the `cs_investigate.sh` caller and its `source` line).
+  - `rg -n "cs_bridge_query" .github scripts` returns only the lines being removed in the same PR (the `cs_investigate.sh` and `tg_group_pool.sh` callers and their `source` lines).
   - `gh run list -R shubhodeep1/tele-funtoken-msg-scoring --workflow ai-cs-investigate.yml --created ">=$(date -u -d '30 days ago' +%F)" --json databaseId --jq length` prints `0` (no `cs_investigate.yml` run in the last 30 days), for every caller repo.
+  - `gh run list -R shubhodeep1/tele-funtoken-msg-scoring --workflow ai-tg-group-pool.yml --created ">=$(date -u -d '30 days ago' +%F)" --json databaseId --jq length` prints `0` (no `tg_group_pool.yml` run in the last 30 days), for every caller repo.
   - `tests/test_cs_bridge_query.py` (and its `ci.yml` entry) is removed in the same PR.
 - **Owner:** @shubhodeep1
 
@@ -464,4 +476,16 @@ Copy this block when adding a new entry:
   - For every repository in `.github/ai/consumer_repos.json` and this one, `gh api repos/<repo>/actions/variables/PLAN_AUTOPILOT_ENABLED` returns HTTP 404 or a value other than `true`.
   - `gh api 'repos/shubhodeep1/coding-workflows/pulls?state=open&per_page=100' --jq '[.[] | select((.head.ref | startswith("ai/plan-autopilot-")) and .head.repo.full_name == "shubhodeep1/coding-workflows")] | length'` prints `0` (no maintenance PR is still open).
   - `tests/test_plan_autopilot.py`, `tests/test_plan_autopilot_workflow_contract.py`, `tests/test_plan_audit_prompt_contract.py` (and their `ci.yml` step), `prompts/mode-plan-audit.txt`, its template and render contract, and the `PLAN_AUDIT` role are removed in the same PR.
+- **Owner:** @shubhodeep1
+
+### `tools/telegram-reader/` (entry point `tools/telegram-reader/telegram_reader_main.py`, spec `tools/telegram-reader/app.yaml`, the `/reader/*` routes of `tools/alert-relay`)
+
+- **Introduced in:** PR for #11431 (2026-12-17), Refs #11318
+- **Type:** supervisor
+- **Removal trigger:** permanent — review annually. It is the only way to see alerts that never passed through the alert relay; remove it only when the relay provably sees every alert.
+- **Removal preflight checks:**
+  - A clone of `shubhodeep1/alert-inbox` has no record with `"seen_by": "reader"` and a `captured_at` in the last 30 days (`git clone` the inbox, then `grep -rl '"seen_by": "reader"' inbox/` restricted to the last 30 days of `inbox/<YYYY>/<MM>/<DD>/` folders prints nothing). Exception: `seen_by: "reader"` records written right after the reader resumed from a gap longer than the relay's dedup retention (`READER_DEDUP_RETENTION_HOURS`, default 72) are expected false misses; check each against a relay record with the same bot and message text before counting it.
+  - `wrangler tail alert-relay` (or the Worker's real-time logs) shows no `ALERT_RELAY outcome=reader_only` line over the last 30 days of reader operation.
+  - Every alert sender is routed through the relay and every alert bot is a key of the `ALERT_CAPTURE_ALLOWLIST` Worker secret.
+  - The removal PR also deletes the `telegram-reader` DigitalOcean app (ask-first, CLAUDE.md §22.B), the `ALERT_READER_TOKEN` Worker secret, the `/reader/*` routes and `tests/test_telegram_reader.py`; the owner revokes the session in Telegram (Settings -> Devices).
 - **Owner:** @shubhodeep1
