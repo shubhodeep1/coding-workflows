@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- external check copilot-pull-request-reviewer (no repository source file identified):Run 50109581671, job 154502639298 | severity=low | confidence=5\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The copilot-pull-request-reviewer check failed before producing a review with HTTP 422 `custom_instructions_too_large` (\"Prompt too big after adding system message\").\n  WHY: The reviewer request is rejected because of the external reviewer's own prompt size limit, not a defect in the diff; both reviewers rated it NIT (mapped to low).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- external check copilot-pull-request-reviewer (no repository source file identified):Run 50109581671, job 154502639298 | severity=NIT | confidence=5\n  PROBLEM: The check failed before producing a review because the prompt exceeded its configured size limit (HTTP 422 `custom_instructions_too_large`).\n  WHY: The reviewer request is rejected, leaving this PR check failed without review output. The log does not identify a source-code defect in the PR.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- external GitHub check copilot-pull-request-reviewer (no repository source file):Actions run 50109581671, job 154502639298 | severity=NIT | confidence=5\n  PROBLEM: The Copilot reviewer check fails before producing a review with HTTP 422 `custom_instructions_too_large` (\"Prompt too big after adding system message\").\n  WHY: This is not a defect in the diff. The failure is in the external reviewer action's configuration or prompt budget, and the log identifies no code site in this PR.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "d9ccda17ebe9ef0a384c054c5edd6142092d6c371d05bbda40abaee9b5d0a230",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11455,
+    "run_id": "50109556150",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50109556150",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261217171845_7e92d809e7",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11455,
+    "run_id": "50109556150"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-17T17:18:45Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
