@@ -79,7 +79,10 @@ class Client:
 					raise
 				if error.code == 403 and "rate limit" not in error.read().decode("utf-8", "replace").lower():
 					raise
-				wait = int(error.headers.get("Retry-After") or 60 * (attempt + 1))
+				try:
+					wait = int(error.headers.get("Retry-After") or 60 * (attempt + 1))
+				except ValueError:  # an HTTP-date Retry-After
+					wait = 60 * (attempt + 1)
 				print(f"ENV_GAP_CHECK rate_limited wait={wait}s", file=sys.stderr)
 				time.sleep(min(wait, 300))
 		raise AssertionError("unreachable")
@@ -130,8 +133,13 @@ def is_droplet(job: dict) -> bool:
 	return DO_LABEL in (job.get("labels") or [])
 
 
-def recent_droplet_jobs(client: Client, repo: str, since: datetime, max_jobs: int) -> list[dict]:
-	"""Newest completed do-runner job per (workflow, job name); failed jobs first."""
+def recent_droplet_jobs(client: Client, repo: str, since: datetime, max_jobs: int, run_jobs_cache: dict | None = None) -> list[dict]:
+	"""Newest completed do-runner job per (workflow, job name); failed jobs first.
+
+	Each run's jobs listing is stored in run_jobs_cache (keyed by (repo, run id),
+	as copies, before the job dicts are annotated) so hosted_baseline() does not
+	read it again.
+	"""
 	created_after = (since - timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
 	runs = client.get_json(f"/repos/{repo}/actions/runs?per_page=100&created=>={created_after}").get("workflow_runs", [])
 	picked: dict[tuple[int, str], dict] = {}
@@ -139,7 +147,10 @@ def recent_droplet_jobs(client: Client, repo: str, since: datetime, max_jobs: in
 		# A run last updated before the window holds no job that completed in it.
 		if run.get("updated_at") and _parse(run["updated_at"]) < since:
 			continue
-		for job in client.get_json(f"/repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100").get("jobs", []):
+		run_jobs = client.get_json(f"/repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100").get("jobs", [])
+		if run_jobs_cache is not None:
+			run_jobs_cache[(repo, run["id"])] = [dict(item) for item in run_jobs]
+		for job in run_jobs:
 			# Skipped and cancelled-before-start jobs have no log.
 			if not is_droplet(job) or job.get("status") != "completed" or not job.get("completed_at"):
 				continue
@@ -159,27 +170,49 @@ def recent_droplet_jobs(client: Client, repo: str, since: datetime, max_jobs: in
 	return jobs[:max_jobs]
 
 
-# Completed runs per workflow searched for a hosted baseline. Bounds the walk
-# (1 runs listing + up to this many jobs listings) on the shared GH_PAT budget
-# when a workflow has no hosted history left (a fully migrated consumer).
-BASELINE_RUNS = 20
+# Newest completed runs walked per baseline lookup. Every jobs listing read is
+# cached for the pass (run_jobs_cache), so the cap bounds GH_PAT calls on the
+# budget every other pipeline job shares.
+HOSTED_BASELINE_MAX_RUNS = 10
+# (days back, runs walked): once a consumer routes a workflow to droplets, its
+# newest runs hold no hosted job, so the lookup also walks the newest runs
+# created before these cut-offs (from before the switch) instead of reporting
+# every marker as droplet-only. Adds at most 2 + 10 calls.
+HOSTED_BASELINE_OLDER_WINDOWS = ((7, 5), (30, 5))
 
 
-def hosted_baseline(client: Client, repo: str, workflow_id: int, job_name: str, cache: dict | None = None) -> dict | None:
+def hosted_baseline(client: Client, repo: str, workflow_id: int, job_name: str, run_jobs_cache: dict | None = None) -> dict | None:
 	"""The newest completed GitHub-hosted job with this name in this workflow.
 
-	`cache` (one per check() call) keeps the runs listing per workflow and the
-	jobs listing per run, so several job names of one workflow walk it once.
+	Walks the newest HOSTED_BASELINE_MAX_RUNS completed runs, then the newest
+	runs before each HOSTED_BASELINE_OLDER_WINDOWS cut-off: at most 3 + 20 calls.
+	A run's jobs listing already in run_jobs_cache (keyed by (repo, run id)) is
+	not read again.
 	"""
-	cache = {} if cache is None else cache
-	runs_key = ("runs", repo, workflow_id)
-	if runs_key not in cache:
-		cache[runs_key] = client.get_json(f"/repos/{repo}/actions/workflows/{workflow_id}/runs?per_page={BASELINE_RUNS}&status=completed").get("workflow_runs", [])
-	for run in cache[runs_key]:
-		jobs_key = ("jobs", repo, run["id"])
-		if jobs_key not in cache:
-			cache[jobs_key] = client.get_json(f"/repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100").get("jobs", [])
-		for job in cache[jobs_key]:
+	now = datetime.now(timezone.utc)
+	windows = [("", HOSTED_BASELINE_MAX_RUNS)] + [
+		(f"&created=<={(now - timedelta(days=days)).strftime('%Y-%m-%d')}", limit) for days, limit in HOSTED_BASELINE_OLDER_WINDOWS
+	]
+	seen: set = set()
+	for created_filter, limit in windows:
+		runs = client.get_json(f"/repos/{repo}/actions/workflows/{workflow_id}/runs?per_page={limit}&status=completed{created_filter}").get("workflow_runs", [])
+		job = _hosted_job_in_runs(client, repo, job_name, [run for run in runs[:limit] if run["id"] not in seen], run_jobs_cache)
+		if job is not None:
+			return job
+		seen.update(run["id"] for run in runs[:limit])
+	return None
+
+
+def _hosted_job_in_runs(client: Client, repo: str, job_name: str, runs: list, run_jobs_cache: dict | None) -> dict | None:
+	for run in runs:
+		key = (repo, run["id"])
+		if run_jobs_cache is not None and key in run_jobs_cache:
+			run_jobs = run_jobs_cache[key]
+		else:
+			run_jobs = client.get_json(f"/repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100").get("jobs", [])
+			if run_jobs_cache is not None:
+				run_jobs_cache[key] = run_jobs
+		for job in run_jobs:
 			if job["name"] == job_name and not is_droplet(job) and job.get("conclusion") in ("success", "failure") and job.get("runner_name"):
 				return job
 	return None
@@ -190,14 +223,15 @@ def check(client: Client, repos: list[str], since: datetime, max_jobs: int) -> d
 	shared: list[dict] = []
 	errors: list[str] = []
 	scanned = 0
-	baseline_cache: dict = {}
+	# Jobs listings read for baselines, shared by every marker job of a pass.
+	run_jobs_cache: dict = {}
 	# Repositories that listed, and droplet jobs found: a scan in which some
 	# repository listed and nothing failed to read is partial, not failed.
 	repos_listed = 0
 	jobs_found = 0
 	for repo in repos:
 		try:
-			jobs = recent_droplet_jobs(client, repo, since, max_jobs)
+			jobs = recent_droplet_jobs(client, repo, since, max_jobs, run_jobs_cache)
 		except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as error:
 			errors.append(f"{repo}: list failed: {error}")
 			continue
@@ -220,7 +254,7 @@ def check(client: Client, repos: list[str], since: datetime, max_jobs: int) -> d
 			if not found:
 				continue
 			try:
-				baseline_job = hosted_baseline(client, repo, job["_workflow_id"], job["name"], baseline_cache)
+				baseline_job = hosted_baseline(client, repo, job["_workflow_id"], job["name"], run_jobs_cache)
 				baseline = markers_in(client.job_log(repo, baseline_job["id"])) if baseline_job else None
 			except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as error:
 				errors.append(f"{repo} job {job['id']}: baseline failed: {error}")
