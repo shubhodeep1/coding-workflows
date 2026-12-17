@@ -3347,13 +3347,14 @@ that adds it.
 | `ALERT_READER_TOKEN` | none (secret) | Same random value as the Worker secret of the same name. |
 | `ALERT_RELAY_URL` | `https://alert-relay.shubhodeep.workers.dev` | https only. |
 | `TG_READER_POLL_SECONDS` | `60` | Clamped to 10-3600. |
-| `TG_READER_BACKFILL_HOURS` | `48` | Clamped to 1-60. Messages older than 60 h are never sent (the relay's dedup entries may be gone); the cursor moves past them. |
+| `TG_READER_BACKFILL_HOURS` | `48` | Clamped to 1-60 (first start only; below the 61 h minimum dedup retention). After a gap, the reader resumes from its cursor and sends every message up to 29 days old; a resumed message older than the dedup retention may show up as a false `reader_only`. Older messages are refused by the relay, so the reader skips them, moves the cursor past them and logs `skipped_too_old`. |
 | `TG_BOT_SECRET`, `TG_ADMIN_CHAT_ID` | none (secret) | Set both: they send the one `auth_failed` alert the watchdog needs. Unset, the reader logs `alert_unconfigured` at start and `alert_skipped` on auth_failed. |
 
 - Logs: `TG_READER outcome=<token> chat=<bot_id|none> count=<n>` with outcomes
   `polled`, `captured`, `duplicate`, `capture_failed`, `poll_error`,
   `peer_unresolved`, `auth_failed`, `config_invalid`, `allowlist_invalid`,
-  `alert_sent`, `alert_failed`, `alert_skipped`, `alert_unconfigured` and
+  `alert_sent`, `alert_failed`, `alert_skipped`, `alert_unconfigured`,
+  `skipped_too_old` (messages over 29 days old the relay would refuse) and
   `stopped`. They never carry
   message text, the session, the API hash, the reader token or the bot token.
   The relay adds `ALERT_RELAY reader outcome=duplicate|refused ...` and

@@ -671,6 +671,24 @@ describe("Telegram reader (#11431)", () => {
 		expect(t.storage.recordKeys()).toHaveLength(1);
 	});
 
+	it("re-appends instead of rewriting in place while a flush runs", async () => {
+		const t = setup();
+		const entry = await relayAppend(t.buffer);
+		const [oldKey] = t.storage.recordKeys();
+		t.clock.now += 1;
+		(t.buffer as unknown as { flushing: boolean }).flushing = true;
+		expect((await readerCapture(t.buffer)).status).toBe(200);
+		(t.buffer as unknown as { flushing: boolean }).flushing = false;
+		const keys = t.storage.recordKeys();
+		expect(keys).toHaveLength(2);
+		const newKey = keys.find((key) => key !== oldKey) as string;
+		expect((t.storage.data.get(oldKey) as { path: string }).path).toBe(entry.path);
+		const fresh = t.storage.data.get(newKey) as { path: string; content: string };
+		expect(fresh.path).toBe(entry.path);
+		expect(JSON.parse(fresh.content).seen_by).toBe("relay+reader");
+		expect((t.storage.data.get(`${CAP_PREFIX}${BOT}:${KEY}`) as { rec_key: string }).rec_key).toBe(newKey);
+	});
+
 	it("stores a reader-only record once and answers duplicate for a repeated reader message", async () => {
 		const t = setup();
 		const first = await readerCapture(t.buffer);

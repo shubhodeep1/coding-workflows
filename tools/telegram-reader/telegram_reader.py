@@ -17,7 +17,8 @@ Each poll, per allow-listed bot:
 3. POST <relay>/reader/capture for each message the bot sent with text; the
    relay deduplicates against its own captures and answers `duplicate` or
    `reader_only`. The owner's own messages, messages without text and
-   messages older than MAX_MESSAGE_AGE_SECONDS are skipped.
+   messages older than MAX_MESSAGE_AGE_SECONDS are skipped (the
+   last are logged as `skipped_too_old`).
 4. POST <relay>/reader/cursor with the highest id reached before the first
    failed capture (the relay only moves it forward).
 
@@ -56,12 +57,15 @@ MAX_BACKFILL_HOURS = 60
 MAX_ALLOWLIST = 50
 MAX_MESSAGES_PER_POLL = 200
 SETTLE_SECONDS = 30
-# Bounded by the backfill clamp, which sits below the relay's minimum dedup
-# retention (61 h): an older message may have lost its relay dedup entry, so
-# sending it would store a duplicate `seen_by: "reader"` record and a false
-# `reader_only` miss. Older messages are skipped and the cursor moves past them
-# (after a reader gap longer than this, a true miss in the gap goes unseen).
-MAX_MESSAGE_AGE_SECONDS = MAX_BACKFILL_HOURS * 3600
+# Just under the relay's 30-day date validator (READER_MAX_AGE_SECONDS), so a
+# reader that resumes after a long gap (auth_failed idle, outage) still sends
+# every message after its cursor; only older messages, which the relay would
+# refuse and so stall the chat, are skipped and logged as `skipped_too_old`.
+# A resumed message older than the relay's dedup retention (61 h minimum) may
+# have lost its relay dedup entry and then shows up as a false `reader_only`:
+# a recoverable duplicate, unlike a silently lost alert. The first-start
+# backfill stays below the retention (MAX_BACKFILL_HOURS).
+MAX_MESSAGE_AGE_SECONDS = 29 * 24 * 3600
 RELAY_TIMEOUT = 10
 ALERT_TIMEOUT = 5
 ALERT_SOURCE = "shubhodeep1/coding-workflows/telegram-reader"
@@ -270,6 +274,7 @@ async def poll_chat(client: ReaderClient, relay: Any, bot_id: str, peer: Any, no
 	advance_to = cursor
 	captured = 0
 	duplicates = 0
+	too_old = 0
 	failed = False
 	for msg in sorted(messages, key=lambda item: item.id):
 		if msg.id <= cursor:
@@ -280,7 +285,12 @@ async def poll_chat(client: ReaderClient, relay: Any, bot_id: str, peer: Any, no
 			continue
 		if msg.date_unix > settle_limit:
 			break
-		if msg.outgoing or not msg.text or msg.date_unix <= 0 or msg.date_unix < oldest_allowed:
+		if msg.outgoing or not msg.text or msg.date_unix <= 0:
+			advance_to = msg.id
+			continue
+		if msg.date_unix < oldest_allowed:
+			# The relay refuses it; skipped, but counted so the loss is visible.
+			too_old += 1
 			advance_to = msg.id
 			continue
 		result = await asyncio.to_thread(relay.capture, bot_id, msg)
@@ -294,6 +304,8 @@ async def poll_chat(client: ReaderClient, relay: Any, bot_id: str, peer: Any, no
 		advance_to = msg.id
 	if advance_to > cursor and not await asyncio.to_thread(relay.advance_cursor, bot_id, advance_to):
 		failed = True
+	if too_old:
+		log_event(log, "skipped_too_old", bot_id, too_old)
 	if failed:
 		log_event(log, "capture_failed", bot_id, captured + duplicates)
 		return "capture_failed"

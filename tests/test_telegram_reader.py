@@ -216,12 +216,22 @@ def test_cursor_read_failure_skips_the_chat():
 
 
 def test_outgoing_and_empty_messages_are_skipped_but_advance_the_cursor():
-	client = FakeClient({BOT: [msg(5, outgoing=True), msg(6, text=""), msg(7, age=61 * 3600)]})
+	client = FakeClient({BOT: [msg(5, outgoing=True), msg(6, text=""), msg(7, age=30 * 24 * 3600)]})
 	relay = FakeRelay({BOT: 4})
 	outcome, lines = poll(client, relay)
 	assert relay.captures == []
 	assert relay.advances == [(BOT, 7)]
-	assert lines == [f"TG_READER outcome=polled chat={BOT} count=0"]
+	assert lines == [f"TG_READER outcome=skipped_too_old chat={BOT} count=1", f"TG_READER outcome=polled chat={BOT} count=0"]
+
+
+def test_resume_after_a_long_gap_still_sends_messages_older_than_the_backfill():
+	client = FakeClient({BOT: [msg(5, age=10 * 24 * 3600), msg(6, age=72 * 3600)]})
+	relay = FakeRelay({BOT: 4})
+	outcome, lines = poll(client, relay)
+	assert relay.captures == [(BOT, 5), (BOT, 6)]
+	assert relay.advances == [(BOT, 6)]
+	assert outcome == "captured"
+	assert lines == [f"TG_READER outcome=captured chat={BOT} count=2"]
 
 
 def test_settle_window_leaves_recent_messages_for_the_next_poll():
