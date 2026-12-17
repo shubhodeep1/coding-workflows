@@ -17,7 +17,7 @@ timeout. coding-workflows' live `.claude/settings.json` is listed in
 `.github/ai/claude_template_divergence.json`, so the two entries go into the
 live file and `workflow-templates/.claude/settings.json` together, in one hand
 edit (the pipeline cannot write the live copy, and the settings parity tests
-fail when only one copy changes). Until that edit lands the hook does not run.
+fail when only one copy changes). Both copies carry the entries.
 It checks pull request creation only:
 
 - `gh pr create` (and its alias `gh pr new`);
