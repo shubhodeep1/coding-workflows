@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import re
+
+import pytest
 from pathlib import Path
 
 try:
@@ -104,9 +106,9 @@ def test_placeholder_appears_exactly_once_and_is_validated_before_use() -> None:
 
 
 def test_self_check_runs_before_the_runner_and_powers_off_on_failure() -> None:
-	self_check = TEXT.index("\tself_check\n")
-	run = TEXT.index("./run.sh --jitconfig")
-	assert self_check < run
+	# Inside main(): bake() also calls self_check, earlier in the file.
+	main = TEXT[TEXT.index("main()\n{"):]
+	assert main.index("\tself_check\n") < main.index("./run.sh --jitconfig")
 	fail_boot = TEXT[TEXT.index("fail_boot()"):TEXT.index("retry()")]
 	assert "shutdown -h now" in fail_boot
 	for command in ("docker", "gh", "git", "jq", "shellcheck", "python3"):
@@ -220,7 +222,7 @@ def test_boot_script_drops_privileges_with_runuser_not_sudo() -> None:
 	# Root's password is expired on droplets created without an SSH key, so
 	# sudo's PAM account check fails there; runuser does not run it.
 	assert "sudo -u" not in TEXT
-	assert TEXT.count('runuser -u "${RUNNER_USER}" --') == 8
+	assert TEXT.count('runuser -u "${RUNNER_USER}" --') == 11
 
 
 def test_runner_user_can_install_global_npm_packages() -> None:
@@ -325,7 +327,7 @@ def test_rebake_reads_and_sets_the_app_spec() -> None:
 	updated = render.set_image(spec, "259782140")
 	assert updated["services"][0]["envs"][0]["value"] == "259782140"
 	assert updated["envs"][0]["value"] == "EV[x]"  # secrets round-trip untouched
-	assert render.age_days("2000-01-01T00:00:00Z") > 7
+	assert render.age_hours("2000-01-01T00:00:00Z") > 24
 
 
 def test_rebake_script_never_touches_scaler_droplets_and_verifies_before_deploying() -> None:
@@ -335,6 +337,10 @@ def test_rebake_script_never_touches_scaler_droplets_and_verifies_before_deployi
 	assert "trap cleanup EXIT" in text
 	assert text.index('"${WORK}/verify.sh"') < text.index("doctl apps update")
 	assert "snapshot delete \"${snapshot}\"" in text[: text.index("doctl apps update")]
+	# A rollback (a newer runner-bake snapshot than the app's image) holds
+	# before any bake, so the next daily run does not redeploy over it.
+	assert "outcome=held reason=rollback" in text
+	assert text.index("outcome=held reason=rollback") < text.index('create_droplet "${snapshot_name}"')
 
 
 def test_rebake_workflow_pins_doctl_and_skips_without_a_token() -> None:
@@ -510,3 +516,83 @@ def test_env_gap_scan_error_fails_the_run_even_with_gaps(tmp_path, monkeypatch, 
 	assert "DO runner environment gap" in text and "Also 1 scan error" in text
 	# The summary line follows the exit code: lost coverage logs outcome=partial.
 	assert "ENV_GAP_CHECK outcome=partial gaps=1" in capsys.readouterr().out
+KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleKeyOnlyForTests0123456789abcdefABCD"
+
+
+def test_rebake_renders_the_repository_preload_into_bake_and_verify_only() -> None:
+	render = _rebake_render()
+	env = {"REBAKE_REPOS": "o/a,o/b.io", "REBAKE_SSH_KEY": KEY + " runner-bake"}
+	bake = render.render(str(BOOT_SCRIPT), "bake", env)
+	assert "BAKE_REPOS=(o/a o/b.io)\nBAKE_SSH_KEY='" + KEY + "'\nmain \"$@\"" in bake
+	verify = render.render(str(BOOT_SCRIPT), "verify", env)
+	assert "BAKE_REPOS=(o/a o/b.io)" in verify and "BAKE_SSH_KEY='" not in verify
+	assert "BAKE_REPOS=(o/" not in render.render(str(BOOT_SCRIPT), "fingerprint", env)
+	assert "BAKE_REPOS=(o/" not in render.render(str(BOOT_SCRIPT), "bake", {})
+	for bad in ({"REBAKE_REPOS": "o/a;rm -rf /", "REBAKE_SSH_KEY": KEY}, {"REBAKE_REPOS": "o/a", "REBAKE_SSH_KEY": "ssh-rsa AAAA"}):
+		with pytest.raises(SystemExit):
+			render.render(str(BOOT_SCRIPT), "bake", bad)
+	import subprocess
+	for mode in ("bake", "verify"):
+		subprocess.run(["bash", "-n"], input=render.render(str(BOOT_SCRIPT), mode, env), text=True, check=True)
+	tail = verify[verify.rindex("# rebake.sh verify mode"):]
+	# The baked image ships each clone, and neither the key nor the inbox.
+	assert 'config --get remote.origin.url' in tail and '"https://github.com/${repo}"' in tail
+	assert "fail_boot bake_key_left" in tail and "fail_boot repo_inbox_left" in tail
+
+
+def test_bake_preloads_repositories_where_actions_checkout_reuses_them() -> None:
+	preload = TEXT[TEXT.index("preload_repos()\n{"):TEXT.index("bake()\n{")]
+	# The runner's workspace path for a repository, and the exact origin URL
+	# actions/checkout compares before reusing a clone.
+	assert 'dir="${WORK_DIR}/${name}/${name}"' in preload
+	assert 'WORK_DIR="${RUNNER_DIR}/_work"' in TEXT
+	assert 'remote set-url origin "https://github.com/${repo}"' in preload
+	assert 'runuser -u "${RUNNER_USER}" -- git clone' in preload
+	assert preload.rstrip().endswith("close_repo_inbox\n}")
+	close = TEXT[TEXT.index("close_repo_inbox()\n{"):TEXT.index("preload_repos()\n{")]
+	assert "rm -f /root/.ssh/authorized_keys" in close and "chage -d 0 root" in close
+	bake = TEXT[TEXT.index("bake()\n{"):TEXT.index("self_check()\n{")]
+	assert bake.index("open_repo_inbox") < bake.index("retry prewarm") < bake.index("preload_repos") < bake.index("self_check") < bake.index("bake_fingerprint >")
+
+
+def test_rebake_sends_repositories_without_the_token_leaving_the_machine() -> None:
+	text = (BOOT_SCRIPT.parent / "rebake.sh").read_text(encoding="utf-8")
+	send = text[text.index("send_repos()\n{"):text.index("delete_droplet()\n{")]
+	assert "GIT_CONFIG_VALUE_0=" in send and "x-access-token" in send
+	assert "@github.com" not in send  # never a token in a URL
+	assert "bundle create" in send and "scp" in send and "touch /root/bake-repos/.done" in send
+	assert "GH_TOKEN" not in text[text.index('create_droplet "${snapshot_name}"'):]
+	assert text.index("send_repos \"${droplet}\"") < text.index('wait_powered_off "${droplet}" "${BAKE_TIMEOUT_SECONDS}"')
+	assert 'MAX_AGE_HOURS="${REBAKE_MAX_AGE_HOURS:-20}"' in text
+	workflow = (REPO_ROOT / ".github" / "workflows" / "runner-image-rebake.yml").read_text(encoding="utf-8")
+	assert "GH_TOKEN: ${{ secrets.GH_PAT }}" in workflow
+	assert "REBAKE_MAX_AGE_HOURS: ${{ vars.REBAKE_MAX_AGE_HOURS || '20' }}" in workflow
+
+
+def test_droplet_keeps_only_its_own_repositorys_preloaded_clone(tmp_path) -> None:
+	import base64
+	import json
+	import subprocess
+	main = TEXT[TEXT.index("main()\n{"):]
+	# After the self-check, before the runner starts, and fatal on failure.
+	assert main.index('console "outcome=self_check_passed"') < main.index("prune_preloaded_repos || fail_boot preload_prune_failed") < main.index("./run.sh")
+	funcs = TEXT[TEXT.index("jit_repo()\n{"):TEXT.index("main()\n{")]
+	work = tmp_path / "_work"
+	runner = base64.b64encode(b'\xef\xbb\xbf{"gitHubUrl": "https://github.com/o/b.io", "agentName": "x"}').decode()
+	jit = base64.b64encode(json.dumps({".runner": runner, ".credentials": "eA=="}).encode()).decode()
+
+	def prepare() -> None:
+		for name in ("a", "b.io"):
+			(work / name / name / ".git").mkdir(parents=True, exist_ok=True)
+			(work / name / name / ".git" / "config").write_text(f'[remote "origin"]\n\turl = https://github.com/o/{name}\n', encoding="utf-8")
+		(work / ".hidden").mkdir(exist_ok=True)
+
+	def prune(jit_config: str) -> list[str]:
+		script = f'console() {{ :; }}\nWORK_DIR="{work}"\nJIT_CONFIG="{jit_config}"\n{funcs}\nprune_preloaded_repos'
+		subprocess.run(["bash", "-c", script], check=True)
+		return sorted(path.name for path in work.iterdir())
+
+	prepare()
+	assert prune(jit) == ["b.io"]
+	prepare()
+	assert prune("not-a-jit-config") == []

@@ -67,8 +67,13 @@ MAX_COMPLETIONS = 1000
 # A job a webhook reported this recently survives a full scan that does not list
 # it yet (the runs listing can lag the webhook).
 SCAN_GRACE_SECONDS = 60
+# Consecutive failed DigitalOcean droplet lists before a do_api_error page.
+DO_LIST_FAILURES_BEFORE_ALERT = 3
 # Overdue queued jobs re-read per repository per pass before a queued_without_supply page.
 STALE_CHECKS_PER_PASS = 5
+# A job re-read by _oldest_still_queued is not re-read again for this long, so
+# an overdue queue costs at most 12 get_job calls an hour per job.
+STALE_CHECK_RETRY_SECONDS = 300
 # A job a webhook reported as started or completed is kept out of the queue for
 # this long, so a full scan that read it as queued just before it started cannot
 # put it back.
@@ -164,6 +169,7 @@ class Scaler:
 		self.completions: list[tuple[str, dict[str, Any]]] = []
 		self.webhook_seen: dict[int, float] = {}
 		self.started: dict[int, float] = {}
+		self.do_list_failures = 0
 		self.runner_seen: set[str] = set()
 		self.boot_reports: dict[str, dict[str, Any]] = {}
 		# Reconcile-loop state.
@@ -176,6 +182,7 @@ class Scaler:
 		self.rerun_deferred_logged: set[tuple[str, int]] = set()
 		self.rerun_last_try: dict[tuple[str, int], float] = {}
 		self.annotation_attempts: dict[int, int] = {}
+		self.stale_checked: dict[int, float] = {}
 		self.last_full_scan = 0.0
 		self.last_pass_completed = clock()
 
@@ -282,12 +289,17 @@ class Scaler:
 		try:
 			droplets = [item for item in self.do.list_droplets(tag=DROPLET_TAG) if int(item.get("id") or 0) not in self.deleted]
 		except ApiError as exc:
-			self.log("skipped", reason="do_list_failed", status=exc.status)
-			self.alerter.alert("do_api_error", f"DigitalOcean droplet list failed (HTTP {exc.status}); no droplet created or destroyed this pass.")
+			self.do_list_failures += 1
+			self.log("skipped", reason="do_list_failed", status=exc.status, consecutive=self.do_list_failures)
+			# One failed list is a network blip the next pass (~15 s) retries; page
+			# only once it persists.
+			if self.do_list_failures >= DO_LIST_FAILURES_BEFORE_ALERT:
+				self.alerter.alert("do_api_error", f"DigitalOcean droplet list failed {self.do_list_failures} passes in a row (last HTTP {exc.status}); no droplet created or destroyed meanwhile.")
 			with self._lock:
 				self.completions = completions + self.completions
 			self.last_pass_completed = now
 			return summary
+		self.do_list_failures = 0
 		completed_names = self._process_completions(completions)
 		self._process_pending_reruns(now, summary)
 		if now - self.last_full_scan >= self.config.full_scan_seconds:
@@ -651,13 +663,25 @@ class Scaler:
 		threshold = now - self.config.queue_alert_minutes * 60
 		oldest = now
 		checked = 0
+		rate_limited = False
+		for checked_id, checked_at in list(self.stale_checked.items()):
+			if now - checked_at >= STALE_CHECK_RETRY_SECONDS:
+				del self.stale_checked[checked_id]
 		for job_id, first_seen in sorted(jobs.items(), key=lambda item: item[1]):
-			if first_seen >= threshold or checked >= STALE_CHECKS_PER_PASS:
+			if first_seen >= threshold or checked >= STALE_CHECKS_PER_PASS or rate_limited or job_id in self.stale_checked:
 				oldest = min(oldest, first_seen)
 				continue
 			checked += 1
+			self.stale_checked[job_id] = now
 			try:
 				status = str(self.github.get_job(repo, job_id).get("status") or "")
+			except RateLimited as exc:
+				# Stop for this pass: more lookups would only spend the budget the
+				# runner lists need. The job counts as still queued, so it pages.
+				self.log("stale_check_failed", repo=repo, job=job_id, status=exc.status, reason="rate_limited")
+				rate_limited = True
+				oldest = min(oldest, first_seen)
+				continue
 			except ApiError as exc:
 				self.log("stale_check_failed", repo=repo, job=job_id, status=exc.status)
 				status = "queued"
