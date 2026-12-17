@@ -5859,7 +5859,7 @@ snapshot that powers off only if the baked image passes the script's
 self-check, then sets `RUNNER_SCALER_IMAGE` and keeps the previous snapshot for
 rollback (roll back by setting the image to it). It needs the secret
 `RUNNER_REBAKE_DO_TOKEN` (DigitalOcean: app read/update, droplet
-create/read/update/delete, image and snapshot read/delete, tag create/read,
+create/read/update/delete, image create/read/delete (create is needed to take the snapshot), snapshot read/delete, tag create/read,
 regions and sizes read) and skips with a warning without it; failures alert the
 Telegram admin chat. Run it by hand with `force` to bake now. The image also holds a
 clone of every repository in `RUNNER_SCALER_REPOS`, at the path the runner gives
