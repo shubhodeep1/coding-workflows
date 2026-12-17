@@ -1,0 +1,1 @@
+{"actor": "shubhodeep1", "entry_id": "run_event_20261217160215_e3ea4489f1", "event_type": "phase_failed", "issue_number": 11452, "message": "Clarification failed for issue #11452", "metadata": {"outcome": "failed"}, "pr_number": null, "run_id": "50094051533", "schema_version": "run_ledger_entry.v1", "status": "error", "timestamp": "2026-12-17T16:02:15Z", "workflow": "clarify"}
