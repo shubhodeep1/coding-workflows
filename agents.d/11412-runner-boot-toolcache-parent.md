@@ -1,0 +1,2 @@
+<!-- agents: section="Stable log prefixes (contractual)" -->
+- `RUNNER_SCALER` droplets (the `RUNNER_BOOT` console lines of `tools/runner_scaler/bootstrap/runner-boot.sh`) add the boot failure reason `tool_cache_parent_unwritable`: every boot makes the parent of `/opt/hostedtoolcache` group-writable by the runner user (mode 1775), so a job that deletes the tool cache (the review job's free-disk-space step) can recreate it (#11412).
