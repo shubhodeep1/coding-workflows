@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- changelog.d/11338-post-codex-comment-author-filter.md:7 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The sentence \"With today's caller only `outcome=identity_unavailable` is expected.\" (and the matching sentence in agents.d/11338-post-codex-comment-author-filter.md line 2) is wrong, because the sole caller at scripts/orchestrate_poll_process.sh:46064 never emits the `reader=fixup_blockers` line.\n  WHY: The #11315 filter (lines 45795-45801) defers the reissue on an identity outage and the loop continues (lines 45938/45978) before line 46064. On the success path the login is memoized and the comments are already narrowed, so operators and log parsers would wait for a log line that never appears. All three reviewers rated it NIT, which is mapped to low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- changelog.d/11338-post-codex-comment-author-filter.md:7 (also agents.d/11338-post-codex-comment-author-filter.md:2) | severity=NIT | confidence=4\n  PROBLEM: The claim \"With today's caller only `outcome=identity_unavailable` is expected.\" is wrong. The only caller, scripts/orchestrate_poll_process.sh:46064, is never reached on an identity outage, and on the success path `post_codex_trusted_comments_filter` never reaches `identity_unavailable`, `filter_failed` or `filtered`.\n  WHY: Operators or log parsers will wait for a `POST_CODEX_COMMENT_AUTHOR_FILTER ... reader=fixup_blockers ... outcome=identity_unavailable` line that is never written. The code is correct and the documentation is inaccurate.\n- HARDENING_SUGGESTIONS: replace both sentences with \"With today's caller (already narrowed by the #11315 filter, which defers the reissue on an identity outage before this reader runs) this line is not emitted; it guards future callers that pass unfiltered comments.\" (about 2 lines changed). HARDENING_RISK_SCORE: 1\n- Notes: removing `LOG_PREFIX.name=POST_CODEX_COMMENT_AUTHOR_FILTER` from agents.d/11338 is correct, because agents.d/11315-post-codex-comment-author-filter.md line 3 already registers it. Issue #11087's deliverables are all present. Forwarding the switch through `.github/workflows/orchestrate_poll.yml` was accepted as a follow-up.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- changelog.d/11338-post-codex-comment-author-filter.md:7 (sole caller at scripts/orchestrate_poll_process.sh:46064) | severity=NIT | confidence=4\n  PROBLEM: The sentence \"With today's caller only `outcome=identity_unavailable` is expected\" is inaccurate. The #11315 author filter runs at lines 45795\u201345802, an identity failure sets the defer state, and the loop continues at lines 45938 or 45978 before reaching the call at line 46064. On the successful path the login is memoized and the comments are already filtered.\n  WHY: Operators expecting a `reader=fixup_blockers` log on identity failure will not see one from the current caller. The `identity_unavailable` and `filtered` outcomes are not expected on the normal current call path.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- changelog.d/11338-post-codex-comment-author-filter.md:7 (also agents.d/11338-post-codex-comment-author-filter.md:2) | severity=NIT | confidence=5\n  PROBLEM: With today's sole production caller the `reader=fixup_blockers` `POST_CODEX_COMMENT_AUTHOR_FILTER` line is never emitted, so \"only `outcome=identity_unavailable` is expected/appears\" is wrong. The only call site of `sync_implementation_fixup_blockers` is line 46064 and it passes `IF_TRUSTED_COMMENTS_JSON`, which `filter_trusted_post_codex_comments` (line 45795) already narrowed.\n  WHY: When the identity is unresolved, `POST_CODEX_AUTHOR_FILTER_STATUS != ok` sets `IF_DEFER_REISSUE=\"true\"` (lines 45797-45801) and both deferral branches `continue` (line 45938, and line 45940\u219245978) before line 46064. When the status is `ok`, `unblock_trusted_login` is non-empty, so `identity_unavailable`, `filter_failed` and `filtered` cannot fire. Only the direct unit call at tests/test_orchestrate_poll_process.py:21178 emits `outcome=filtered`. An operator or log parser keyed on the documented expectation waits for a line the production caller never writes.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "737cb192855d23ed32363dc948dabbfee3e998d0705fa80e3c7e545802ab4394",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11091,
+    "run_id": "49946977765",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49946977765",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261217012959_89dc5cd9ed",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11091,
+    "run_id": "49946977765"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-17T01:29:59Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
