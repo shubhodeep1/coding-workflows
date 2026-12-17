@@ -163,16 +163,18 @@ env:
   UNATTENDED_TRANSCRIPT_ARCHIVE_ENABLED: ${{ vars.UNATTENDED_TRANSCRIPT_ARCHIVE_ENABLED || 'false' }}
   REVIEWER_MODELS: |
     anthropic/claude-opus-5.5
-    anthropic/claude-sonnet-5.5
     z-ai/glm-5.3-flash
     openai/gpt-6-luna
+    anthropic/claude-sonnet-5.5
   # The anthropic/claude-* slots above run on the Claude account pool, not
   # OpenRouter (scripts/review_run_reviewers.sh run_pool_reviewer); each slot
   # takes its model from its slug. When the Opus run does not succeed it
   # retries once on this pool model; the Sonnet slot already runs this model,
   # so it gets one attempt. A pool-wide outage skips a slot (status
   # skipped_pool). The Sonnet slot is a trial seat for comparing the two
-  # Claude reviewers with the OpenRouter seats.
+  # Claude reviewers with the OpenRouter seats. It stays last so selections
+  # made by roster position (risk-tier trivial/lite, the no-PR light
+  # profile's first three) keep their pre-trial seats.
   REVIEWER_POOL_FALLBACK_MODEL: ${{ vars.REVIEWER_POOL_FALLBACK_MODEL || 'claude-sonnet-5-5' }}
   # ChatGPT account reviewer slot (trial plan Phase 2, Refs #8969). Off unless
   # the trusted .github/ai/chatgpt_pool.json has reviewer_slot_enabled: true

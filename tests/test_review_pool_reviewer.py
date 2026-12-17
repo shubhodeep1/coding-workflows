@@ -190,8 +190,10 @@ def test_failed_sonnet_slot_is_not_retried_on_itself(tmp_path: Path) -> None:
 def test_panel_lists_both_claude_pool_seats() -> None:
 	# Sonnet joins Opus as a second Claude pool seat (four-seat panel trial).
 	smoke = (REPO_ROOT / ".github" / "workflows" / "opencode-live-smoke.yml").read_text(encoding="utf-8")
-	assert "  REVIEWER_MODELS: |\n    anthropic/claude-opus-5.5\n    anthropic/claude-sonnet-5.5\n    z-ai/glm-5.3-flash\n    openai/gpt-6-luna\n" in WORKFLOW.read_text(encoding="utf-8")
-	assert "      REVIEWER_MODELS: |\n        anthropic/claude-opus-5.5\n        anthropic/claude-sonnet-5.5\n" in smoke
+	# Sonnet is last so the positional risk-tier lite pair stays Opus + GLM and
+	# a pool outage cannot skip both of its seats.
+	assert "  REVIEWER_MODELS: |\n    anthropic/claude-opus-5.5\n    z-ai/glm-5.3-flash\n    openai/gpt-6-luna\n    anthropic/claude-sonnet-5.5\n" in WORKFLOW.read_text(encoding="utf-8")
+	assert "      REVIEWER_MODELS: |\n        anthropic/claude-opus-5.5\n        z-ai/glm-5.3-flash\n        openai/gpt-6-luna\n        anthropic/claude-sonnet-5.5\n" in smoke
 
 
 @pytest.mark.parametrize("rc", ["75", "76"])
@@ -390,6 +392,23 @@ def test_any_skipped_sole_openrouter_slot_is_rescued(tmp_path: Path, sole_model:
 	result = _run_sole_reviewer_pass(tmp_path, sole_model, "skipped_unmapped", ROSTER)
 	assert result["calls"] == [f"openrouter {sole_model}", "openrouter openai/gpt-6-luna"]
 	assert "RESULT=1" in result["stdout"]
+
+
+@pytest.mark.parametrize("sole_model", [SLOT, "anthropic/claude-sonnet-5.5"])
+def test_failed_sole_pool_slot_is_rescued_by_gpt(tmp_path: Path, sole_model: str) -> None:
+	# The Sonnet seat has no in-pool retry (its model is the pool fallback), so
+	# one failed attempt as the sole lite reviewer must not end the review.
+	result = _run_sole_reviewer_pass(tmp_path, sole_model, "failed", ROSTER)
+	assert result["calls"] == [f"pool {sole_model}", "openrouter openai/gpt-6-luna"]
+	assert "RESULT=1" in result["stdout"]
+	assert "ACTIVE=openai/gpt-6-luna" in result["stdout"]
+	assert "(status=failed)" in result["stderr"]
+
+
+def test_failed_sole_openrouter_slot_without_overflow_is_not_rescued(tmp_path: Path) -> None:
+	result = _run_sole_reviewer_pass(tmp_path, "z-ai/glm-5.3-flash", "failed", ROSTER)
+	assert result["calls"] == ["openrouter z-ai/glm-5.3-flash"]
+	assert "RESULT=0" in result["stdout"]
 
 
 def test_sole_gpt_slot_is_not_rescued_by_itself(tmp_path: Path) -> None:

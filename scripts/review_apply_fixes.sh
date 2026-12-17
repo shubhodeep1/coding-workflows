@@ -2436,6 +2436,8 @@ results, a CI failure with no matching block) carry no prefix, a
 \`- none\` stays exactly \`- none\`. The review findings record
 (scripts/review_findings_record.py) reads these ids to tell which
 reviewer's findings were applied.
+A bullet names only the ids its own disposition applies to: do not
+mention another finding's id anywhere in its text.
 Under Change status: emit exactly one bullet whose value is one of:
 - edited
 - not-edited

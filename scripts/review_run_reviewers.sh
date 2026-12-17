@@ -6325,11 +6325,15 @@ run_reviewer_pass() {
   # slot other than the rescue model itself qualifies. The rescue model is
   # the panel's OpenAI seat, openai/gpt-6-luna (openai/gpt-6.2-astra from
   # the 2026-12 panel trim, then openai/gpt-6.2-sol from the 2026-12-07
-  # cost cut, back to Luna later that day).
+  # cost cut, back to Luna later that day). A failed anthropic/claude-* pool
+  # slot qualifies too (#11423): the Sonnet seat's model equals
+  # REVIEWER_POOL_FALLBACK_MODEL, so it has no in-pool retry of its own.
   if [ "${#pass_models[@]}" -eq 1 ] \
     && [ "${pass_models[0]}" != "openai/gpt-6-luna" ] && [ "${pass_successful}" -eq 0 ] \
     && [ -f "${pass_status_files[0]}" ] \
     && { [ "${sf_status}" = "skipped_unmapped" ] || [ "${sf_status}" = "skipped_open" ] || [ "${sf_status}" = "skipped_pool" ] || {
+      [ "${sf_status}" = "failed" ] && reviewer_is_pool_slot "${pass_models[0]}"
+    } || {
       [ "${sf_status}" = "failed" ] \
         && grep -Eiq 'context.{0,50}(exceed|overflow|too long|length is [0-9]+ tokens|window full)|exceed.{0,50}context|too many (input )?tokens|prompt (is )?too long' "${pass_log_files[0]}"
     }; } \
@@ -6339,7 +6343,7 @@ run_reviewer_pass() {
       reviewer_health_dispatch_prepare "openai/gpt-6-luna"
       [ "${REVIEWER_HEALTH_DISPATCH_DECISION}" != "skip_open" ]
     }; then
-      echo "::warning::Sole reviewer ${pass_models[0]} was skipped or exceeded its context window; retrying with live openai/gpt-6-luna." >&2
+      echo "::warning::Sole reviewer ${pass_models[0]} was skipped or exceeded its context window (status=${sf_status}); retrying with live openai/gpt-6-luna." >&2
       run_reviewer "openai/gpt-6-luna" "openai_gpt-6-luna" "${pass_prefix}" "${pass_prompt}" "${pass_reasoning}" >&2
       sf_status="$(cat "${PREVIOUS_REVIEWS_DIR}/status_${pass_prefix}_openai_gpt-6-luna.txt" 2>/dev/null || true)"
       if [ "${sf_status}" = "success" ]; then
