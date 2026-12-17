@@ -10,7 +10,7 @@ from __future__ import annotations
 import pytest
 
 from runner_scaler_fakes import JIT, OTHER_REPO, REPO, VPC, Harness, job_event
-from runner_scaler.api import ApiError
+from runner_scaler.api import ApiError, RateLimited
 from runner_scaler.breaker import CLOSED
 from runner_scaler.reconcile import (
 	BOOT_REPORT_TOKEN_PLACEHOLDER,
@@ -19,6 +19,7 @@ from runner_scaler.reconcile import (
 	MIN_HEALTH_WINDOW_SECONDS,
 	PENDING_RERUN_MAX_SECONDS,
 	PENDING_RERUN_RETRY_SECONDS,
+	STALE_CHECK_RETRY_SECONDS,
 	Scaler,
 	boot_report_token,
 	render_user_data,
@@ -686,13 +687,28 @@ def test_a_single_failed_droplet_list_does_not_page() -> None:
 	assert "do_api_error" in h.alerter.keys()
 
 
-def test_queued_without_supply_rereads_a_stuck_job_once_per_alert_window() -> None:
-	# Passes can run every 15 s; a stuck repository must not cost get_job calls on each.
+def test_queued_without_supply_rereads_a_job_once_per_window_and_still_pages() -> None:
+	# Each pass (~15 s) re-reading every overdue job would spend the App's hourly
+	# budget during exactly the outage this page reports.
 	h = Harness(max_droplets=0)
 	h.clock.advance(h.config.queue_alert_minutes * 60 + 1)
 	h.queue(1)
-	for _ in range(5):
-		h.scaler.reconcile()
+	h.scaler.reconcile()
+	h.clock.advance(15)
+	h.scaler.reconcile()
 	assert len([c for c in h.github.calls if c[0] == "job"]) == 1
-	# Still queued after its re-read, so the real outage still pages.
+	assert f"queued_without_supply:{REPO}" in h.alerter.keys()
+	h.clock.advance(STALE_CHECK_RETRY_SECONDS)
+	h.scaler.reconcile()
+	assert len([c for c in h.github.calls if c[0] == "job"]) == 2
+
+
+def test_queued_without_supply_stops_job_lookups_when_rate_limited() -> None:
+	h = Harness(max_droplets=0)
+	h.clock.advance(h.config.queue_alert_minutes * 60 + 1)
+	h.queue(1)
+	h.queue(2)
+	h.github.fail["job"] = RateLimited(403, "rate limit")
+	h.scaler.reconcile()
+	assert len([c for c in h.github.calls if c[0] == "job"]) == 1
 	assert f"queued_without_supply:{REPO}" in h.alerter.keys()

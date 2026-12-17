@@ -2,12 +2,15 @@ name: Runner Image Rebake
 
 # Keeps the runner scaler's prebuilt droplet snapshot (RUNNER_SCALER_IMAGE)
 # current: tools/runner_scaler/bootstrap/rebake.sh bakes a new one when the
-# current snapshot is older than REBAKE_MAX_AGE_DAYS (security updates) or was
+# current snapshot is older than REBAKE_MAX_AGE_HOURS (the preloaded consumer
+# repositories and security updates go stale) or was
 # baked from a different runner-boot.sh (bake_fingerprint changed: runner
 # version, apt packages, Codex CLI defaults, Docker images), checks it on a
 # test droplet, points the scaler app at it and keeps the previous snapshot for
-# rollback. Daily, so a boot script change reaches the image within a day; a
-# fresh image makes the run a no-op.
+# rollback. Daily, so a boot script change reaches the image within a day.
+# The image also holds a clone of every consumer repository (cloned here with
+# secrets.GH_PAT and copied to the bake droplet as git bundles; the token never
+# leaves this job), so a job's actions/checkout fetches only a day of changes.
 #
 # Needs secrets.RUNNER_REBAKE_DO_TOKEN: a DigitalOcean token with app read and
 # update, droplet create/read/update/delete, image and snapshot read/delete,
@@ -31,13 +34,15 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # Own job (§26): 0 -> 1 job a day. It holds the DigitalOcean rebake token and
-  # runs up to 60 minutes; no existing scheduled job carries that secret, and
-  # folding it into another would widen that job's privileges.
+  # Own job (§26): 0 -> 1 job a day. It holds its own secret
+  # (RUNNER_REBAKE_DO_TOKEN, which can update the scaler app and delete
+  # droplets and snapshots) and runs for up to 100 minutes; folding it into an
+  # existing daily job would hand that token to unrelated steps and stretch
+  # that job's runtime.
   rebake:
     if: github.repository == 'shubhodeep1/coding-workflows'
     runs-on: ubuntu-26.04
-    timeout-minutes: 60
+    timeout-minutes: 100
     env:
       DOCTL_VERSION: '2.18.0'
       DOCTL_SHA256: '654193c1711c1b6941c575241328d4db251500a54db938d6d7640f852c9045bc'
@@ -80,7 +85,9 @@ jobs:
         env:
           DIGITALOCEAN_ACCESS_TOKEN: ${{ secrets.RUNNER_REBAKE_DO_TOKEN }}
           RUNNER_SCALER_APP_ID: ${{ vars.RUNNER_SCALER_APP_ID || 'd0c0ef1d-f436-49fb-a919-4d5819d1ba99' }}
-          REBAKE_MAX_AGE_DAYS: ${{ vars.REBAKE_MAX_AGE_DAYS || '7' }}
+          REBAKE_MAX_AGE_HOURS: ${{ vars.REBAKE_MAX_AGE_HOURS || '20' }}
+          # Reads the consumer repositories for the preload; stays in this job.
+          GH_TOKEN: ${{ secrets.GH_PAT }}
           REBAKE_FORCE: ${{ inputs.force && 'true' || 'false' }}
         run: |
           set -euo pipefail
