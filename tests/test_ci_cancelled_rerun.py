@@ -2465,3 +2465,31 @@ def test_ci_run_timing_cli_never_fails():
 		assert HELPER.ci_run_timing_cli(["--repo", "o/r", "--run-id", "9", "--attempt", "1"]) == 0
 	assert output.getvalue().startswith("CI_RUN_TIMING run=9 attempt=1 event=push route=hosted jobs=0 ")
 	assert "wall_s=60" in output.getvalue()
+
+
+@pytest.mark.parametrize("heads", [{7: "d" * 40}, {}, None])
+def test_backstop_active_arm_cancels_but_never_reruns_a_superseded_or_unknown_head(heads):
+	"""Issue #11421: an attempt 2 of an old head would cancel the current head's final CI (ci-final-pr-<n>)."""
+	lines, reads, cancel, post = _backstop(active=[_final_run()], jobs={500: [_droplet_job()]}, heads=heads)
+	cancel.assert_called_once_with(HELPER.SOURCE_REPO, 500)
+	assert not post.called
+	assert lines == ["CI_SELF_HOSTED_BACKSTOP run=500 outcome=rerouted reason=rerun_pending queued_jobs=1"]
+
+
+def test_backstop_main_keeps_the_completed_arm_when_an_active_listing_is_truncated():
+	run = _final_run(status="completed", conclusion="cancelled", age_minutes=40)
+
+	def lister(_repo, status):
+		if status == "queued":
+			raise ValueError("listing_truncated")
+		return [run] if status == "completed" else []
+
+	HELPER._CI_BACKSTOP_LISTINGS.clear()
+	output = io.StringIO()
+	with mock.patch.object(HELPER.time, "time", return_value=BACKSTOP_NOW), \
+		mock.patch.object(HELPER, "list_runs", side_effect=lister), \
+		mock.patch.object(HELPER, "current_pr_heads", return_value=BACKSTOP_HEADS), \
+		mock.patch.object(HELPER, "ci_self_hosted_backstop") as backstop, contextlib.redirect_stdout(output):
+		HELPER.ci_self_hosted_backstop_main(HELPER.SOURCE_REPO, False)
+	assert "outcome=failed reason=listing_unavailable status=queued detail=listing_truncated" in output.getvalue()
+	assert backstop.called and backstop.call_args.args[2] == [run]

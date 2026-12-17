@@ -3972,7 +3972,11 @@ def ci_self_hosted_backstop(repo: str, active: list, completed: list, now_epoch:
 			if isinstance(state, dict) and state.get("status") == "completed":
 				completed_now = True
 				break
-		if completed_now and rerun_failed_jobs(repo, run_id):
+		# Same rule as the completed arm: re-run only the open PR's current
+		# head now; without a head map the completed arm decides on a later tick.
+		title = CI_SELF_HOSTED_FINAL_TITLE.fullmatch(run["display_title"])
+		current_head = heads is not None and title is not None and heads.get(int(title.group(1))) == run.get("head_sha")
+		if completed_now and current_head and rerun_failed_jobs(repo, run_id):
 			_ci_backstop_log(run_id, "rerouted", f"queue_timeout queued_jobs={len(stuck)}")
 		else:
 			# The completed arm below sends the re-run on a later tick.
@@ -4040,7 +4044,15 @@ def ci_self_hosted_backstop_main(repo: str, dry_run: bool) -> None:
 			completed = _CI_BACKSTOP_LISTINGS.get("completed") or []
 		else:
 			# process() listed nothing (no eligible PR, or its listing failed).
-			active = [run for status in ACTIVE_STATUSES for run in list_runs(repo, status)]
+			# A failed or truncated active status (more than 100 runs) skips only
+			# that status this tick, so the completed arm still runs.
+			active = []
+			for status in ACTIVE_STATUSES:
+				try:
+					active.extend(list_runs(repo, status))
+				except (ValueError, OSError, subprocess.TimeoutExpired) as exc:
+					reason = str(exc) if isinstance(exc, ValueError) else "api_unavailable"
+					_ci_backstop_log("-", "failed", f"listing_unavailable status={status} detail={reason}")
 			completed = list_runs(repo, "completed")
 			heads = None
 			if not dry_run and any(

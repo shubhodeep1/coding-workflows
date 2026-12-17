@@ -443,7 +443,8 @@ ci_parity_check()
 	docker info > /dev/null 2>&1 || fail_boot ci_parity_docker
 	node --version > /dev/null 2>&1 || fail_boot ci_parity_node
 	# The Node actions/setup-node would pick from the tool cache (baked).
-	node_bin="$(ls -d "${TOOL_CACHE_DIR}/node/${CI_PARITY_NODE_SERIES}."*/x64/bin/node 2> /dev/null | sort -V | tail -n 1)"
+	# `|| true`: no match must reach fail_boot below, not end the script (set -e).
+	node_bin="$(ls -d "${TOOL_CACHE_DIR}/node/${CI_PARITY_NODE_SERIES}."*/x64/bin/node 2> /dev/null | sort -V | tail -n 1 || true)"
 	node_version=""
 	if [ -n "${node_bin}" ] && [ -f "${node_bin%/bin/node}.complete" ]; then
 		node_version="$("${node_bin}" --version 2> /dev/null || true)"

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import re
+import subprocess
 
 import pytest
 from pathlib import Path
@@ -680,6 +681,8 @@ def _parity_run(tmp_path, *, node_version: str | None, min_avail_mb: int) -> "su
 		(cache / "node" / node_version / "x64.complete").write_text("", encoding="utf-8")
 	parity = TEXT[TEXT.index("ci_parity_check()\n{"):TEXT.index("self_check()\n{")]
 	script = "\n".join([
+		# The boot script's own shell options: a pipeline that fails must not skip fail_boot.
+		"set -euo pipefail",
 		'CI_PARITY_PYTHON_SERIES="3.14"', 'CI_PARITY_NODE_SERIES="22"', "CI_PARITY_MIN_NOFILE=1", "CI_PARITY_MIN_MEM_MB=1",
 		f"CI_PARITY_MIN_AVAIL_MB={min_avail_mb}", f'TOOL_CACHE_DIR="{cache}"', 'RUNNER_USER="nobody"',
 		'fail_boot() { echo "FAIL $1"; exit 3; }', 'console() { echo "$*"; }',
