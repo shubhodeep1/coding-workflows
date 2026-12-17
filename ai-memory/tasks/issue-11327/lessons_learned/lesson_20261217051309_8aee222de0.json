@@ -1,0 +1,18 @@
+{
+  "discovered_at": "2026-12-17T05:13:09Z",
+  "issue_number": 11327,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 001 as out-of-scope; anchor=tests/test_implement_post_codex_recovery.py:1; cited_path=tests/test_implement_post_codex_recovery.py; files_touched=agents.d/wfopt-2026-12-14-implement-commit-result.md, changelog.d/wfopt-2026-12-14-implement-commit-result.md, scripts/implement_commit_changes.sh, tests/test_files_touched_scope_guard.py, tests/test_implement_commit_result_line.py.",
+  "phase": "review_autofix",
+  "pr_number": 11407,
+  "record_id": "lesson_20261217051309_8aee222de0",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "tests/test_implement_post_codex_recovery.py",
+    "agents.d/wfopt-2026-12-14-implement-commit-result.md",
+    "changelog.d/wfopt-2026-12-14-implement-commit-result.md",
+    "scripts/implement_commit_changes.sh",
+    "tests/test_files_touched_scope_guard.py",
+    "tests/test_implement_commit_result_line.py"
+  ]
+}
