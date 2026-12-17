@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_workflow_failure_heal.py:~16845-17064 | severity=low | confidence=3\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The pre-push test gate already reports `tests/test_workflow_failure_heal.py: timeout` (unverified), and this run adds two more full end-to-end intake subprocess runs and two real git repository setups (bare remote, init, commit, push) to the same file, in `test_intake_default_branch_ci_heal_issue_created_with_priority_label` with `_heal_priority_ci_scope_setup` (~16917).\n  WHY: The gate cannot verify any test in the file, including the PR's own red-on-base acceptance tests, which the PR description still lists as \"not run\", and each added run adds to a wall-clock cost that already exceeds the gate budget; the reviewer stated SEVERITY: NIT, mapped here to low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_workflow_failure_heal.py:`test_intake_default_branch_ci_heal_issue_created_with_priority_label` (~16845-17064 region) with `_heal_priority_ci_scope_setup` (~16917) | severity=NIT | confidence=3\n  PROBLEM: the pre-push test gate already reports `tests/test_workflow_failure_heal.py: timeout` (unverified) on this PR, and this run adds two more full end-to-end intake subprocess runs plus two real git repository setups (bare remote, init, commit, push) to that same file.\n  WHY: the gate cannot verify any test in the file, including the PR's own red-on-base acceptance tests, which the PR description still lists as \"not run\"; each added run compounds the wall-clock cost that already exceeds the gate budget.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "975b2e7f326fb9561a85fe55d1e0dc8dc9d99a3b94865c11b74afa52e3e13672",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11450,
+    "run_id": "50106590973",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50106590973",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261217170856_30f23e9562",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11450,
+    "run_id": "50106590973"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-17T17:08:56Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
