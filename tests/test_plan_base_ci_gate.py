@@ -122,9 +122,10 @@ def _run_step(*, runs: dict | None = None, runs_fail: bool = False, heal: list |
 	extra_env: dict | None = None, support_dir_helper: str | None = None, verify: str = "exact") -> dict:
 	"""Run the shipped auto_approve step against a fake gh.
 
-	support_dir_helper (#11006): None leaves SUPPORT_SCRIPTS_DIR unset; "copy",
-	"symlink", "broken" or "none" builds a support bundle directory with the
-	helper in that state and SUPPORT_SCRIPTS_VERIFY=<verify>.
+	support_dir_helper (#11294): None leaves SUPPORT_SCRIPTS_DIR unset (legacy
+	path); "copy", "symlink", "broken" or "none" builds a support bundle
+	directory (the unified path) with the helper in that state and
+	SUPPORT_SCRIPTS_VERIFY=<verify>.
 	"""
 	with tempfile.TemporaryDirectory() as workdir:
 		tmp = Path(workdir)
@@ -168,6 +169,7 @@ def _run_step(*, runs: dict | None = None, runs_fail: bool = False, heal: list |
 			env.pop(name, None)
 		if staged:
 			env["PLAN_BASE_CI_GATE_STAGED"] = "true"
+		env.update(support_env)
 		env.update({
 			"GITHUB_OUTPUT": str(output),
 			"GITHUB_STEP_SUMMARY": str(summary),
@@ -376,8 +378,21 @@ def test_auto_approve_step_wiring() -> None:
 	assert "${{" not in run
 	hold = run.index("red_base_approval_hold_check \"${PLAN_STEP_REPO}\"")
 	assert run.index("if [ -n \"${heal_to_marker}\" ]; then") < hold < run.index("sleep 3")
-	assert "[ ! -L scripts/plan_base_ci_gate.sh ]" in run
+	# Hold helper resolution (#11294): the verified bundle when SUPPORT_SCRIPTS_DIR
+	# is set, the legacy staged scripts/ copy otherwise; never a symlink.
+	assert 'plan_hold_helper_candidate="${SUPPORT_SCRIPTS_DIR}/plan_base_ci_gate.sh"' in run
+	assert 'plan_hold_helper_candidate="scripts/plan_base_ci_gate.sh"' in run
+	assert '[ -L "${plan_hold_helper_candidate}" ]' in run
+	assert '[ ! -L "${plan_hold_helper_candidate}" ]' in run
+	assert "exact|ref) plan_hold_helper_path=" in run
 	assert 'if [ "${PLAN_BASE_CI_GATE_STAGED:-false}" = "true" ]' in run
+	assert ("AI_PHASE_GATE_V1 phase=plan gate=auto_approve reason=hold_helper_unavailable outcome=skipped "
+		"staged=${plan_hold_staged_flag} helper=${plan_hold_helper_state}") in run
+	assert ('if [ "${plan_hold_helper_state}" = "present" ] \\\n'
+		'      && type red_base_approval_hold_check >/dev/null 2>&1; then') in run
+	assert 'if [ "${plan_hold_helper_state}" = "present" ] && type pipeline_wip_cap_hold_check >/dev/null 2>&1; then' in run
+	assert "source scripts/plan_base_ci_gate.sh" not in run
+	assert run.index("plan_hold_helper_state=\"absent\"") < hold
 	assert 'echo "auto_approve_hold_reason=base_ci_red" >> "$GITHUB_OUTPUT"' in run
 	# The hold tracks the refctx-resolved base, default branch otherwise (Refs #10445).
 	assert env["PLAN_RED_BASE_BRANCH"] == "${{ steps.refctx.outputs.ref || github.event.repository.default_branch }}"
@@ -447,7 +462,122 @@ def test_helper_is_staged_from_the_workflow_source() -> None:
 	assert 'rm -f "scripts/${f}"' in loop
 	assert 'install -m 0755 "${src}" "scripts/${f}"' in loop
 	assert '_fetched_scripts+=("${f}")' in loop
-	assert run.index("for f in plan_base_ci_gate.sh; do") < run.index('if [ "${{ github.repository }}" != "${wf_source}" ]; then')
+	assert run.index("for f in plan_base_ci_gate.sh; do") < run.index('if [ "${GITHUB_REPOSITORY:-}" != "${wf_source}" ]; then')
+
+
+HELPER_UNAVAILABLE = "AI_PHASE_GATE_V1 phase=plan gate=auto_approve reason=hold_helper_unavailable outcome=skipped"
+UNIFIED_BLOCK_START = "# Red-base approval hold helper on the unified path (#11294)"
+
+
+def test_stager_lists_plan_base_ci_gate_for_plan() -> None:
+	stager = REPO_ROOT / "scripts" / "stage_support_for_phase.sh"
+	result = subprocess.run(["bash", str(stager), "plan", "--list"], text=True, capture_output=True, check=True)
+	assert "plan_base_ci_gate.sh" in result.stdout.splitlines()
+
+
+def _unified_block() -> str:
+	run = _step("Stage workflow support files")["run"]
+	start = run.index(UNIFIED_BLOCK_START)
+	end = run.index("\n  fi\n", start) + len("\n  fi\n")
+	return run[start:end]
+
+
+def test_unified_staging_sets_the_staged_flag_from_the_bundle() -> None:
+	run = _step("Stage workflow support files")["run"]
+	block_at = run.index(UNIFIED_BLOCK_START)
+	assert run.index("bash .codex-workflow-src/scripts/stage_support_for_phase.sh plan") < block_at
+	assert block_at < run.index("# support-scripts-legacy:begin")
+	block = _unified_block()
+	assert "scripts/plan_base_ci_gate.sh" not in block.replace("${support_bundle_dir}/plan_base_ci_gate.sh", "")
+	assert "rm " not in block and "install " not in block
+	for case in ("file", "symlink", "absent", "empty"):
+		with tempfile.TemporaryDirectory() as workdir:
+			tmp = Path(workdir)
+			bundle = tmp / "bundle"
+			bundle.mkdir()
+			if case == "file":
+				shutil.copy(HELPER, bundle / "plan_base_ci_gate.sh")
+			elif case == "symlink":
+				(bundle / "plan_base_ci_gate.sh").symlink_to(HELPER)
+			github_env = tmp / "github_env"
+			env = dict(os.environ, GITHUB_ENV=str(github_env), SCRIPT_REF="stable",
+				BUNDLE_DIR="" if case == "empty" else str(bundle))
+			env.pop("BASH_ENV", None)
+			result = subprocess.run(["bash", "-c", 'set -euo pipefail\nsupport_bundle_dir="${BUNDLE_DIR}"\n' + block],
+				cwd=tmp, env=env, text=True, capture_output=True, check=True)
+			written = github_env.read_text(encoding="utf-8")
+			if case == "file":
+				assert written == "PLAN_BASE_CI_GATE_STAGED=true\n", case
+				assert "::notice::" not in result.stdout
+			else:
+				assert written == "PLAN_BASE_CI_GATE_STAGED=false\n", case
+				assert "::notice::Optional red-base approval hold helper plan_base_ci_gate.sh is not in the support bundle on stable" in result.stdout, case
+
+
+def test_red_base_hold_active_on_unified_support_path() -> None:
+	# SUPPORT_SCRIPTS_UNIFIED_ENABLED=true: no checkout copy, the bundle copy is sourced.
+	for verify in ("exact", "ref"):
+		result = _run_step(runs=RED_RUNS, heal=[_heal_issue()], staged=True, copy_helper=False,
+			support_dir_helper="copy", verify=verify)
+		assert result["approvals"] == [], (verify, result)
+		assert "auto_approve_hold_reason=base_ci_red" in result["output"], verify
+		assert len(result["posts"]) == 1 and result["posts"][0].rstrip().endswith(HOLD_MARKER), verify
+		assert "hold_helper_unavailable" not in result["stdout"], verify
+		assert "::warning::Red-base approval hold" not in result["stdout"]
+	wip = _run_step(runs=GREEN_RUNS, heal=[_heal_issue()], staged=True, copy_helper=False, support_dir_helper="copy",
+		extra_env={"PIPELINE_WIP_CAP": "2", "PULLS_RESPONSE": json.dumps(_pulls(1, 2))})
+	assert wip["approvals"] == [], wip
+	assert "auto_approve_hold_reason=pipeline_wip_cap" in wip["output"]
+
+
+def test_unified_path_never_sources_a_checkout_copy() -> None:
+	cases = (
+		({"support_dir_helper": "none", "copy_helper": True}, "staged=true helper=absent"),
+		({"support_dir_helper": "copy", "copy_helper": True, "verify": "head_only"}, "staged=true helper=unverified"),
+		({"support_dir_helper": "symlink", "copy_helper": True}, "staged=true helper=symlink"),
+		({"support_dir_helper": "broken", "copy_helper": True}, "staged=true helper=source_failed"),
+		# Staged flag unset (#11006): only the bundle counts, so a checkout copy alone is never sourced.
+		({"support_dir_helper": "none", "copy_helper": True, "staged": False}, "staged=unset helper=absent"),
+	)
+	for kwargs, state in cases:
+		result = _run_step(runs=RED_RUNS, heal=[_heal_issue()], **kwargs)
+		assert result["approvals"] == [APPROVAL_POST], (kwargs, result)
+		assert f"{HELPER_UNAVAILABLE} {state}" in result["stdout"], (kwargs, result["stdout"])
+		assert "::warning::Red-base approval hold and work-in-progress cap skipped" in result["stdout"], kwargs
+		assert _runs_calls(result) == [], kwargs
+	# The kill switch (every off value the helper accepts) keeps the diagnostic line but drops the warning.
+	for off_value in ("false", " OFF ", "0", "no"):
+		off = _run_step(runs=RED_RUNS, heal=[_heal_issue()], support_dir_helper="none",
+			extra_env={"RED_BASE_APPROVAL_HOLD_ENABLED": off_value})
+		assert f"{HELPER_UNAVAILABLE} staged=true helper=absent" in off["stdout"], off_value
+		assert "::warning::Red-base approval hold and work-in-progress cap skipped" not in off["stdout"], off_value
+		assert "::warning::Work-in-progress cap skipped" not in off["stdout"], off_value
+	# With the red-base hold off, a skipped WIP cap that may still be on keeps a warning.
+	wip_off = _run_step(runs=RED_RUNS, heal=[_heal_issue()], support_dir_helper="none",
+		extra_env={"RED_BASE_APPROVAL_HOLD_ENABLED": "0", "PIPELINE_WIP_CAP": " 2 "})
+	assert "::warning::Work-in-progress cap skipped: plan_base_ci_gate.sh unavailable" in wip_off["stdout"]
+	assert "::warning::Red-base approval hold and work-in-progress cap skipped" not in wip_off["stdout"]
+	# Unset PIPELINE_WIP_CAP means cap 5 only in the source repo (pipeline_wip_cap_value).
+	run = _step("Auto-approve clear plan")["run"]
+	warn_start = run.index("# Off values match _red_base_hold_flag_on")
+	warn_block = run[warn_start:run.index("esac", warn_start) + len("esac")]
+	for repo, expected in (("shubhodeep1/coding-workflows", True), ("owner/repo", False)):
+		env = {k: v for k, v in os.environ.items() if k not in ("BASH_ENV", "ENV", "PIPELINE_WIP_CAP")}
+		env.update({"RED_BASE_APPROVAL_HOLD_ENABLED": "off", "PLAN_STEP_REPO": repo})
+		block = subprocess.run(["bash", "-c", warn_block], env=env, text=True, capture_output=True, check=True)
+		assert ("::warning::Work-in-progress cap skipped" in block.stdout) is expected, repo
+	# The step literal must match the helper's PIPELINE_WIP_CAP_SOURCE_REPO.
+	assert 'PIPELINE_WIP_CAP_SOURCE_REPO="shubhodeep1/coding-workflows"' in HELPER.read_text(encoding="utf-8")
+	# Internal whitespace ("1 0") is invalid in the helper (cap off), so no warning.
+	for wip_env in ({"PIPELINE_WIP_CAP": "0"}, {"PIPELINE_WIP_CAP": "many"}, {"PIPELINE_WIP_CAP": "1 0"}):
+		wip_quiet = _run_step(runs=RED_RUNS, heal=[_heal_issue()], support_dir_helper="none",
+			extra_env={"RED_BASE_APPROVAL_HOLD_ENABLED": "off", **wip_env})
+		assert "::warning::Work-in-progress cap skipped" not in wip_quiet["stdout"], wip_env
+	# An invalid staged flag is reported as such and never sources anything.
+	invalid = _run_step(runs=RED_RUNS, heal=[_heal_issue()], staged=False, support_dir_helper="copy",
+		extra_env={"PLAN_BASE_CI_GATE_STAGED": "yes"})
+	assert f"{HELPER_UNAVAILABLE} staged=invalid helper=absent" in invalid["stdout"]
+	assert invalid["approvals"] == [APPROVAL_POST]
 
 
 def _run_staging_loop(*, src: str | None, main: str | None, checkout: str | None) -> dict:
@@ -1016,6 +1146,23 @@ def test_poller_wip_gate_fails_open_without_a_usable_helper() -> None:
 		assert result["calls"] == []
 
 
+def test_wip_cap_priority_label_is_exempt_by_default() -> None:
+	# #11390: ai:priority (the merge-train priority label, #10048) is in the
+	# default exempt list, so a pipeline-queue fix is never held by the cap.
+	full = _pulls(1, 2, 3)
+	exempt = _wip_helper(WIP_CHECK, pulls=full, env={"LABELS": '["ai:priority"]'})
+	assert "rc=1 reason=priority_exempt" in exempt.stdout
+	assert "PIPELINE_WIP_CAP outcome=skipped issue=123 in_flight=unknown cap=2 reason=priority_exempt" in exempt.stdout
+	assert _wip_calls(exempt) == []
+	# A set PIPELINE_WIP_CAP_EXEMPT_LABELS still replaces the whole default list.
+	override = _wip_helper(WIP_CHECK, pulls=full,
+		env={"LABELS": '["ai:priority"]', "PIPELINE_WIP_CAP_EXEMPT_LABELS": "ai:comprehensive-test-pending"})
+	assert "rc=0 reason=cap_reached" in override.stdout
+	# Whitespace or commas only still mean the default.
+	blank = _wip_helper(WIP_CHECK, pulls=full, env={"LABELS": '["ai:priority"]', "PIPELINE_WIP_CAP_EXEMPT_LABELS": " , "})
+	assert "rc=1 reason=priority_exempt" in blank.stdout
+
+
 def test_wip_cap_wiring() -> None:
 	poller = POLLER.read_text(encoding="utf-8")
 	gate = _extract_bash_function(poller, "_plan_auto_approval_gate()\n{")
@@ -1035,14 +1182,14 @@ def test_wip_cap_wiring() -> None:
 	note = ('pipeline_wip_cap_note_start "${issue_num}"\n  fi\n  if [ "${gate_decision}" = "approve" ]; then\n    return 0')
 	assert gate.count(note) == 1 and gate.count("\n    return 0\n") == 1
 	assert 'PIPELINE_WIP_CAP="${PIPELINE_WIP_CAP-}"' in poller
-	assert 'PIPELINE_WIP_CAP_EXEMPT_LABELS="${PIPELINE_WIP_CAP_EXEMPT_LABELS:-ai:comprehensive-test-pending}"' in poller
+	assert 'PIPELINE_WIP_CAP_EXEMPT_LABELS="${PIPELINE_WIP_CAP_EXEMPT_LABELS:-ai:comprehensive-test-pending,ai:priority}"' in poller
 	cap_env = "PIPELINE_WIP_CAP: ${{ vars.PIPELINE_WIP_CAP || '' }}"
-	labels_env = "PIPELINE_WIP_CAP_EXEMPT_LABELS: ${{ vars.PIPELINE_WIP_CAP_EXEMPT_LABELS || 'ai:comprehensive-test-pending' }}"
+	labels_env = "PIPELINE_WIP_CAP_EXEMPT_LABELS: ${{ vars.PIPELINE_WIP_CAP_EXEMPT_LABELS || 'ai:comprehensive-test-pending,ai:priority' }}"
 	poll_workflow = POLL_WF.read_text(encoding="utf-8")
 	assert poll_workflow.count(cap_env) == 5 and poll_workflow.count(labels_env) == 5
 	env = _step("Auto-approve clear plan")["env"]
 	assert env["PIPELINE_WIP_CAP"] == "${{ vars.PIPELINE_WIP_CAP || '' }}"
-	assert env["PIPELINE_WIP_CAP_EXEMPT_LABELS"] == "${{ vars.PIPELINE_WIP_CAP_EXEMPT_LABELS || 'ai:comprehensive-test-pending' }}"
+	assert env["PIPELINE_WIP_CAP_EXEMPT_LABELS"] == "${{ vars.PIPELINE_WIP_CAP_EXEMPT_LABELS || 'ai:comprehensive-test-pending,ai:priority' }}"
 	run = _step("Auto-approve clear plan")["run"]
 	# The resolution block (#11006) names the function earlier; pin the call itself.
 	assert (run.index("red_base_approval_hold_comment") < run.index('pipeline_wip_cap_hold_check "${PLAN_STEP_REPO}"')
