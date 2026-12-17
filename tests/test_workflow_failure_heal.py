@@ -2129,6 +2129,9 @@ if args[:1] == ["api"]:
 	fail("unexpected api path " + path + " args=" + " ".join(rest))
 if args[:2] == ["label", "create"]:
 	state.setdefault("labels_created", []).append(args[2:])
+	# label_create_fail names labels whose create fails (#11428 label_unavailable path).
+	if len(args) > 2 and args[2] in state.get("label_create_fail", []):
+		fail("HTTP 403: Resource not accessible by integration")
 	out("")
 if args[:2] == ["issue", "create"]:
 	record = {}
@@ -16909,6 +16912,57 @@ def test_intake_priority_uses_verified_run_branch_not_payload() -> None:
 	assert result.returncode == 0, result.stderr + result.stdout
 	assert "WORKFLOW_HEAL heal_priority priority=default_branch_ci reason=ok " in result.stdout
 	assert heal.HEAL_PRIORITY_LABEL in _heal_priority_composed_labels(state_after)
+
+
+def _heal_priority_ci_scope_setup(payload: dict, state: dict):
+	"""A real `main` commit holding the CI workflow and the failing test file.
+
+	A workflow_run scope is resolved at the run's head SHA, which the default
+	fixtures fake, so the scope marker never verifies and the intake stops
+	before `_open_issue`. This setup runs before the payload and state are
+	written, and points both at the real commit so the issue is created.
+	"""
+	def _setup(tmp: Path, work: Path) -> None:
+		remote = tmp / "remote.git"
+		subprocess.run(["git", "init", "--bare", "-q", str(remote)], check=True)
+		subprocess.run(["git", "init", "-q", "-b", "main"], cwd=work, check=True)
+		subprocess.run(["git", "config", "user.name", "test"], cwd=work, check=True)
+		subprocess.run(["git", "config", "user.email", "test@example.invalid"], cwd=work, check=True)
+		for rel in (".github/workflows/ci.yml", "tests/test_example.py"):
+			(work / rel).parent.mkdir(parents=True, exist_ok=True)
+			(work / rel).write_text("support\n", encoding="utf-8")
+		subprocess.run(["git", "add", "-f", ".github/workflows/ci.yml", "tests/test_example.py"], cwd=work, check=True)
+		subprocess.run(["git", "commit", "-qm", "ci"], cwd=work, check=True)
+		subprocess.run(["git", "remote", "add", "origin", str(remote)], cwd=work, check=True)
+		subprocess.run(["git", "push", "-q", "origin", "main"], cwd=work, check=True)
+		head_sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=work, check=True, capture_output=True, text=True).stdout.strip()
+		payload["head_sha"] = head_sha
+		state["run_details"]["500"]["head_sha"] = head_sha
+	return _setup
+
+
+def test_intake_default_branch_ci_heal_issue_created_with_priority_label() -> None:
+	# The real creation path: _open_issue ensures ai:priority and passes it to gh issue create.
+	extra_env = {**SCOPE_GUARD_ON, "WORKFLOW_HEAL_DEFAULT_BRANCH": "main"}
+	payload, state = _ci_run_payload(), _ci_intake_state()
+	result, state_after, _ = _run_intake(payload, state, diagnosis=DIAG_WORKFLOW_DEFECT, setup_git=_heal_priority_ci_scope_setup(payload, state), scope_marker_guard=True, extra_env=extra_env)
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert "WORKFLOW_HEAL scope_guard outcome=verified" in result.stdout
+	assert len(state_after.get("issues_created", [])) == 1, result.stdout
+	created = state_after["issues_created"][0]
+	assert created["repo"] == SELF_REPO and created["labels"][:1] == [heal.HEAL_LABEL]
+	assert heal.HEAL_PRIORITY_LABEL in created["labels"]
+	assert any(args[0] == heal.HEAL_PRIORITY_LABEL for args in state_after["labels_created"])
+	assert f"WORKFLOW_HEAL heal_priority_label outcome=applied_at_create priority=default_branch_ci repo={SELF_REPO} " in result.stdout
+	# The label cannot be ensured: the issue is still filed, without ai:priority.
+	payload, state = _ci_run_payload(), {**_ci_intake_state(), "label_create_fail": [heal.HEAL_PRIORITY_LABEL]}
+	result, state_after, _ = _run_intake(payload, state, diagnosis=DIAG_WORKFLOW_DEFECT, setup_git=_heal_priority_ci_scope_setup(payload, state), scope_marker_guard=True, extra_env=extra_env)
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert len(state_after.get("issues_created", [])) == 1, result.stdout
+	created = state_after["issues_created"][0]
+	assert heal.HEAL_LABEL in created["labels"] and heal.HEAL_PRIORITY_LABEL not in created["labels"]
+	assert f"WORKFLOW_HEAL warn heal_priority_label outcome=label_unavailable priority=default_branch_ci repo={SELF_REPO} " in result.stdout
+	assert "outcome=applied_at_create" not in result.stdout
 
 
 def _heal_priority_fp_from_body(body: str) -> str:
