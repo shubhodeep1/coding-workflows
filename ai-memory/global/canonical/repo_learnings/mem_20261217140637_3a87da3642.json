@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.8,
+  "details": "Plans for workflow edits state that no new script, supervisor or job is added, name the entry-point workflow and its triggers, and describe the jobs per event. Changes to orchestrate, plan, judge and heal intake extend existing scripts such as orchestrate_poll_process.sh and workflow_failure_heal_intake.sh instead of adding standalone ones. Plans should follow this pattern.",
+  "fingerprint": "70c806fde7b415683e8e280191c870f4ec7425f66c591ec2a0d0047133d9b837",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "50067942116",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50067942116",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11094",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11134",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11327",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11342",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11390",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11098",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11140",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11396",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11402",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11407"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261217140637_3a87da3642",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "active",
+  "summary": "Orchestrator-managed work needs plans that say where it is wired in, with no new jobs or manual scripts. They must also state the runner-concurrency impact (\u00a720.E/\u00a726).",
+  "timestamps": {
+    "created_at": "2026-12-17T14:06:37Z",
+    "promoted_at": "2026-12-17T14:07:17Z",
+    "superseded_at": null
+  }
+}

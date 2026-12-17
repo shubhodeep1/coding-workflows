@@ -38,11 +38,11 @@
     "run_id": null
   },
   "sensitive": false,
-  "status": "candidate",
+  "status": "promoted",
   "summary": "Orchestrator-managed work needs plans that say where it is wired in, with no new jobs or manual scripts. They must also state the runner-concurrency impact (\u00a720.E/\u00a726).",
   "timestamps": {
     "created_at": "2026-12-17T14:06:37Z",
-    "promoted_at": null,
+    "promoted_at": "2026-12-17T14:07:17Z",
     "superseded_at": null
   }
 }
