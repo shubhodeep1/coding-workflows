@@ -30,6 +30,25 @@
  * so a flooding bot cannot evict another bot's alerts. The global
  * MAX_BUFFER_BYTES cap stays as a backstop.
  *
+ * Telegram reader (#11431). The Worker's token-checked `/reader/*` routes
+ * reach three more paths here:
+ * - `/append` takes an optional `dedup_key` (sha256 hex of "<date>\n<text>")
+ *   and stores `cap:<bot_id>:<key>` -> {path, content, rec_key, seen_by,
+ *   expires_at}, plus the expiry index `capexp:<expires_at padded>:<bot_id>:<key>`.
+ *   An existing live entry is kept (a repeated send keeps the first record).
+ * - `POST /reader/capture` looks the key up: a `relay` entry is rewritten as
+ *   `seen_by: "relay+reader"` at its stored path (in place while still
+ *   buffered, else as a new buffered record) and answers `duplicate`; a
+ *   `reader` or `relay+reader` entry answers `duplicate` with no write; no
+ *   entry stores a `seen_by: "reader"` record and answers `reader_only`.
+ *   Reader writes have their own per-bot limit (`reader_rate:<bot_id>`,
+ *   READER_CAPTURE_PER_BOT_PER_MIN, default 120), so a backfill is not throttled
+ *   by the relay's 30 per minute and relay captures are not affected by it.
+ * - `GET|POST /reader/cursor` keeps the reader's last message id per bot in
+ *   `reader_cursor:<bot_id>`; a POST only moves it forward.
+ * alarm() prunes expired dedup entries (bounded) before each flush. None of
+ * the new prefixes is listed by a flush.
+ *
  * Log lines carry fixed tokens, bot ids and counts only: never a path, record
  * content, token or GitHub response body.
  */
@@ -60,6 +79,23 @@ export const RATE_PREFIX = "rate:";
 const RATE_WINDOW_MS = 60 * 1000;
 /** Durable Object storage deletes at most 128 keys per call. */
 const DELETE_CHUNK = 128;
+export const READER_CAPTURE_PATH = "/reader/capture";
+export const READER_CURSOR_PATH = "/reader/cursor";
+/** Dedup entries; not under RECORD_PREFIX or RATE_PREFIX, so a flush never reads them. */
+export const CAP_PREFIX = "cap:";
+/** Expiry index of the dedup entries, sorted by expiry (zero-padded epoch ms). */
+export const CAP_EXPIRY_PREFIX = "capexp:";
+export const READER_CURSOR_PREFIX = "reader_cursor:";
+export const READER_RATE_PREFIX = "reader_rate:";
+export const DEFAULT_READER_CAPTURE_PER_BOT_PER_MIN = 120;
+export const DEFAULT_READER_DEDUP_RETENTION_HOURS = 72;
+/** Above the reader's 60 h backfill clamp, so a backfilled message still finds the relay's entry. */
+export const MIN_READER_DEDUP_RETENTION_HOURS = 61;
+/** At most this many chunks of DELETE_CHUNK expiry-index keys are pruned per alarm. */
+export const PRUNE_MAX_CHUNKS = 8;
+export type SeenByValue = "relay" | "reader" | "relay+reader";
+const DEDUP_KEY_RE = /^[0-9a-f]{64}$/;
+const CAP_EXPIRY_KEY_RE = /^capexp:([0-9]{15}):([0-9]{1,20}):([0-9a-f]{64})$/;
 
 const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const BRANCH_RE = /^[A-Za-z0-9._\/-]{1,200}$/;
@@ -93,6 +129,10 @@ export interface AlertBufferEnv {
 	CAPTURE_PER_BOT_PER_MIN?: string;
 	/** Buffered bytes one bot may hold; invalid values (or below MAX_RECORD_BYTES) fall back to the default. */
 	BOT_QUOTA_BYTES?: string;
+	/** Reader captures accepted per bot id per minute; invalid values fall back to the default. */
+	READER_CAPTURE_PER_BOT_PER_MIN?: string;
+	/** Hours a dedup entry is kept; invalid values (or below MIN_READER_DEDUP_RETENTION_HOURS) fall back to the default. */
+	READER_DEDUP_RETENTION_HOURS?: string;
 }
 
 export interface AlertBufferDeps {
@@ -177,6 +217,94 @@ export function botQuotaBytes(raw: unknown): number
 	return DEFAULT_BOT_QUOTA_BYTES;
 }
 
+/** READER_CAPTURE_PER_BOT_PER_MIN as a positive integer; DEFAULT_READER_CAPTURE_PER_BOT_PER_MIN when unset or invalid. */
+export function readerCapturePerBotPerMin(raw: unknown): number
+{
+	if (typeof raw === "string" && /^[0-9]{1,6}$/.test(raw.trim())) {
+		const value = Number.parseInt(raw.trim(), 10);
+		if (value > 0) {
+			return value;
+		}
+	}
+	return DEFAULT_READER_CAPTURE_PER_BOT_PER_MIN;
+}
+
+/**
+ * READER_DEDUP_RETENTION_HOURS as an integer of at least
+ * MIN_READER_DEDUP_RETENTION_HOURS; DEFAULT_READER_DEDUP_RETENTION_HOURS when
+ * unset or invalid.
+ */
+export function readerDedupRetentionHours(raw: unknown): number
+{
+	if (typeof raw === "string" && /^[0-9]{1,5}$/.test(raw.trim())) {
+		const value = Number.parseInt(raw.trim(), 10);
+		if (value >= MIN_READER_DEDUP_RETENTION_HOURS) {
+			return value;
+		}
+	}
+	return DEFAULT_READER_DEDUP_RETENTION_HOURS;
+}
+
+/** One dedup entry, `cap:<bot_id>:<dedup_key>`. */
+export interface CapEntry {
+	path: string;
+	content: string;
+	/** The `rec:` key the record was last buffered under (it may since have been flushed). */
+	rec_key: string;
+	seen_by: SeenByValue;
+	expires_at: number;
+}
+
+function asCapEntry(value: unknown): CapEntry | null
+{
+	if (!isPlainObject(value)) {
+		return null;
+	}
+	const { path, content, rec_key: recKey, seen_by: seenBy, expires_at: expiresAt } = value;
+	if (typeof path !== "string" || typeof content !== "string" || typeof recKey !== "string" || typeof expiresAt !== "number" || !Number.isFinite(expiresAt)) {
+		return null;
+	}
+	if (seenBy !== "relay" && seenBy !== "reader" && seenBy !== "relay+reader") {
+		return null;
+	}
+	return { path, content, rec_key: recKey, seen_by: seenBy, expires_at: expiresAt };
+}
+
+interface ParsedAppend {
+	path: string;
+	record: Record<string, unknown>;
+	botId: string;
+	content: string;
+	bytes: number;
+	dedupKey: string | null;
+}
+
+/** Validate an `{path, record[, dedup_key]}` body; null when invalid. An invalid dedup_key is ignored (null). */
+function parseAppendBody(body: unknown): ParsedAppend | null
+{
+	if (!isPlainObject(body) || !isPlainObject(body.record)) {
+		return null;
+	}
+	const { path, record } = body as { path: unknown; record: Record<string, unknown> };
+	if (record.schema !== "alert_inbox.v2" || typeof record.id !== "string" || !ID_RE.test(record.id)) {
+		return null;
+	}
+	if (typeof path !== "string" || !PATH_RE.test(path)) {
+		return null;
+	}
+	const botId = record.telegram_bot_id;
+	if (typeof botId !== "string" || !BOT_ID_RE.test(botId)) {
+		return null;
+	}
+	const content = `${JSON.stringify(record)}\n`;
+	const bytes = encoder.encode(content).length;
+	if (bytes > MAX_RECORD_BYTES) {
+		return null;
+	}
+	const dedupKey = typeof body.dedup_key === "string" && DEDUP_KEY_RE.test(body.dedup_key) ? body.dedup_key : null;
+	return { path, record, botId, content, bytes, dedupKey };
+}
+
 /** Encode each path segment, keeping the separators (branch names may hold `/`). */
 function encodeSegments(value: string): string
 {
@@ -209,8 +337,80 @@ export class AlertBuffer
 	async fetch(request: Request): Promise<Response>
 	{
 		const url = new URL(request.url);
-		if (request.method !== "POST" || url.pathname !== APPEND_PATH) {
-			return json(404, { error: "not_found" });
+		if (request.method === "POST" && url.pathname === APPEND_PATH) {
+			return this.handleAppend(request);
+		}
+		if (request.method === "POST" && url.pathname === READER_CAPTURE_PATH) {
+			return this.handleReaderCapture(request);
+		}
+		if ((request.method === "GET" || request.method === "POST") && url.pathname === READER_CURSOR_PATH) {
+			return this.handleReaderCursor(request, url);
+		}
+		return json(404, { error: "not_found" });
+	}
+
+	private async handleAppend(request: Request): Promise<Response>
+	{
+		let body: unknown;
+		try {
+			body = await request.json();
+		} catch {
+			return json(400, { error: "invalid_body" });
+		}
+		const parsed = parseAppendBody(body);
+		if (parsed === null) {
+			return json(400, { error: "invalid_body" });
+		}
+		const { path, record, botId, content, bytes, dedupKey } = parsed;
+		if (!(await this.checkRate(botId))) {
+			return json(429, { error: "rate_limited" });
+		}
+		const recKey = await this.append({ path, content, bytes, bot_id: botId }, record.id as string);
+		if (dedupKey !== null && (await this.getCapEntry(botId, dedupKey)) === null) {
+			await this.putCapEntry(botId, dedupKey, { path, content, rec_key: recKey, seen_by: "relay" });
+		}
+		return json(202, { ok: true });
+	}
+
+	private async handleReaderCapture(request: Request): Promise<Response>
+	{
+		let body: unknown;
+		try {
+			body = await request.json();
+		} catch {
+			return json(400, { error: "invalid_body" });
+		}
+		const parsed = parseAppendBody(body);
+		if (parsed === null || parsed.dedupKey === null || parsed.record.seen_by !== "reader") {
+			return json(400, { error: "invalid_body" });
+		}
+		const { path, record, botId, content, bytes, dedupKey } = parsed;
+		const existing = await this.getCapEntry(botId, dedupKey);
+		if (existing !== null && existing.seen_by !== "relay") {
+			// Already seen by the reader: a re-sent message writes nothing.
+			return json(200, { outcome: "duplicate" });
+		}
+		if (!(await this.checkRate(botId, READER_RATE_PREFIX, readerCapturePerBotPerMin(this.env.READER_CAPTURE_PER_BOT_PER_MIN)))) {
+			return json(429, { error: "rate_limited" });
+		}
+		if (existing !== null) {
+			await this.markRelayAndReader(botId, dedupKey, existing);
+			return json(200, { outcome: "duplicate" });
+		}
+		const recKey = await this.append({ path, content, bytes, bot_id: botId }, record.id as string);
+		await this.putCapEntry(botId, dedupKey, { path, content, rec_key: recKey, seen_by: "reader" });
+		return json(202, { outcome: "reader_only" });
+	}
+
+	private async handleReaderCursor(request: Request, url: URL): Promise<Response>
+	{
+		const storage = this.state.storage;
+		if (request.method === "GET") {
+			const botId = url.searchParams.get("bot");
+			if (botId === null || !BOT_ID_RE.test(botId)) {
+				return json(400, { error: "invalid_body" });
+			}
+			return json(200, { cursor: await this.readCursor(botId) });
 		}
 		let body: unknown;
 		try {
@@ -218,34 +418,131 @@ export class AlertBuffer
 		} catch {
 			return json(400, { error: "invalid_body" });
 		}
-		if (!isPlainObject(body) || !isPlainObject(body.record)) {
+		if (!isPlainObject(body)) {
 			return json(400, { error: "invalid_body" });
 		}
-		const { path, record } = body as { path: unknown; record: Record<string, unknown> };
-		if (record.schema !== "alert_inbox.v2" || typeof record.id !== "string" || !ID_RE.test(record.id)) {
+		const { bot_id: botId, message_id: messageId } = body;
+		if (typeof botId !== "string" || !BOT_ID_RE.test(botId) || typeof messageId !== "number" || !Number.isSafeInteger(messageId) || messageId <= 0) {
 			return json(400, { error: "invalid_body" });
 		}
-		if (typeof path !== "string" || !PATH_RE.test(path)) {
-			return json(400, { error: "invalid_body" });
+		const stored = await this.readCursor(botId);
+		// Only forward: a lower id (a late or replayed advance) is ignored.
+		if (messageId > stored) {
+			await storage.put(`${READER_CURSOR_PREFIX}${botId}`, messageId);
+			return json(200, { cursor: messageId });
 		}
-		const botId = record.telegram_bot_id;
-		if (typeof botId !== "string" || !BOT_ID_RE.test(botId)) {
-			return json(400, { error: "invalid_body" });
+		return json(200, { cursor: stored });
+	}
+
+	private async readCursor(botId: string): Promise<number>
+	{
+		const value = await this.state.storage.get(`${READER_CURSOR_PREFIX}${botId}`);
+		return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : 0;
+	}
+
+	/** The live dedup entry, or null when it is missing, malformed or expired. */
+	private async getCapEntry(botId: string, dedupKey: string): Promise<CapEntry | null>
+	{
+		const entry = asCapEntry(await this.state.storage.get(`${CAP_PREFIX}${botId}:${dedupKey}`));
+		if (entry === null || entry.expires_at <= this.deps.now()) {
+			return null;
 		}
-		const content = `${JSON.stringify(record)}\n`;
-		const bytes = encoder.encode(content).length;
-		if (bytes > MAX_RECORD_BYTES) {
-			return json(400, { error: "invalid_body" });
+		return entry;
+	}
+
+	private async putCapEntry(botId: string, dedupKey: string, entry: Omit<CapEntry, "expires_at">): Promise<void>
+	{
+		const expiresAt = Math.max(0, Math.floor(this.deps.now())) + readerDedupRetentionHours(this.env.READER_DEDUP_RETENTION_HOURS) * 3600 * 1000;
+		await this.state.storage.put(`${CAP_PREFIX}${botId}:${dedupKey}`, { ...entry, expires_at: expiresAt });
+		await this.state.storage.put(`${CAP_EXPIRY_PREFIX}${String(expiresAt).padStart(15, "0")}:${botId}:${dedupKey}`, 1);
+	}
+
+	/**
+	 * Rewrite a relay-captured record as `seen_by: "relay+reader"` at its stored
+	 * path: in place while it is still buffered, else as a new buffered record
+	 * (the flush writes fixed paths, so the inbox file is replaced).
+	 */
+	private async markRelayAndReader(botId: string, dedupKey: string, existing: CapEntry): Promise<void>
+	{
+		const storage = this.state.storage;
+		let parsed: unknown = null;
+		try {
+			parsed = JSON.parse(existing.content);
+		} catch {
+			parsed = null;
 		}
-		if (!(await this.checkRate(botId))) {
-			return json(429, { error: "rate_limited" });
+		let content = existing.content;
+		let recKey = existing.rec_key;
+		if (isPlainObject(parsed)) {
+			parsed.seen_by = "relay+reader";
+			content = `${JSON.stringify(parsed)}\n`;
+			const bytes = encoder.encode(content).length;
+			const buffered = existing.rec_key.startsWith(RECORD_PREFIX) ? asBufferedRecord(await storage.get(existing.rec_key)) : null;
+			if (buffered !== null && buffered.path === existing.path) {
+				await storage.put(existing.rec_key, { ...buffered, content, bytes });
+				await storage.put(BUFFERED_BYTES_KEY, Math.max(0, (await this.bufferedBytes()) + bytes - buffered.bytes));
+			} else if (PATH_RE.test(existing.path) && bytes <= MAX_RECORD_BYTES) {
+				const id = typeof parsed.id === "string" && ID_RE.test(parsed.id) ? parsed.id : "0".repeat(32);
+				recKey = await this.append({ path: existing.path, content, bytes, bot_id: botId }, id);
+			}
 		}
-		await this.append({ path, content, bytes, bot_id: botId }, record.id);
-		return json(202, { ok: true });
+		await storage.put(`${CAP_PREFIX}${botId}:${dedupKey}`, { ...existing, content, rec_key: recKey, seen_by: "relay+reader" });
+	}
+
+	/**
+	 * Delete expired dedup entries, oldest expiry first, in at most
+	 * PRUNE_MAX_CHUNKS chunks of DELETE_CHUNK index keys. A `cap:` entry is
+	 * deleted only when it is itself expired, so an entry stored again after
+	 * expiry (with a newer index key) survives its old index key.
+	 */
+	async pruneCaps(): Promise<number>
+	{
+		const storage = this.state.storage;
+		const now = this.deps.now();
+		let pruned = 0;
+		for (let chunk = 0; chunk < PRUNE_MAX_CHUNKS; chunk++) {
+			const page = await storage.list({ prefix: CAP_EXPIRY_PREFIX, limit: DELETE_CHUNK });
+			const indexKeys: string[] = [];
+			const capKeys: string[] = [];
+			let reachedLive = false;
+			for (const key of page.keys()) {
+				const match = CAP_EXPIRY_KEY_RE.exec(key);
+				if (match === null) {
+					indexKeys.push(key);
+					continue;
+				}
+				if (Number(match[1]) > now) {
+					reachedLive = true;
+					break;
+				}
+				indexKeys.push(key);
+				const capKey = `${CAP_PREFIX}${match[2]}:${match[3]}`;
+				const entry = asCapEntry(await storage.get(capKey));
+				if (entry === null || entry.expires_at <= now) {
+					capKeys.push(capKey);
+				}
+			}
+			await this.deleteKeys(capKeys);
+			await this.deleteKeys(indexKeys);
+			pruned += capKeys.length;
+			if (reachedLive || indexKeys.length === 0 || page.size < DELETE_CHUNK) {
+				break;
+			}
+		}
+		if (pruned > 0) {
+			this.deps.log(`ALERT_RELAY dedup outcome=pruned entries=${pruned}`);
+		}
+		return pruned;
 	}
 
 	async alarm(): Promise<void>
 	{
+		try {
+			await this.pruneCaps();
+		} catch {
+			// Pruning never blocks a flush; lookups ignore expired entries anyway.
+			this.deps.log("ALERT_RELAY dedup outcome=failed reason=error");
+		}
 		// Throws only when no replacement alarm could be set: the runtime
 		// retries a throwing alarm with no backoff of ours, so other failures
 		// are logged and the alarm is set again instead.
@@ -274,17 +571,17 @@ export class AlertBuffer
 	 * Returns false (and writes nothing) when the bot is already at its limit.
 	 * The single instance serialises storage operations, like buffered_bytes.
 	 */
-	private async checkRate(botId: string): Promise<boolean>
+	private async checkRate(botId: string, prefix: string = RATE_PREFIX, limit: number = capturePerBotPerMin(this.env.CAPTURE_PER_BOT_PER_MIN)): Promise<boolean>
 	{
 		const storage = this.state.storage;
-		const key = `${RATE_PREFIX}${botId}`;
+		const key = `${prefix}${botId}`;
 		const minute = Math.floor(this.deps.now() / RATE_WINDOW_MS);
 		const stored = await storage.get(key);
 		let count = 0;
 		if (isPlainObject(stored) && stored.minute === minute && typeof stored.count === "number" && Number.isFinite(stored.count) && stored.count > 0) {
 			count = stored.count;
 		}
-		if (count >= capturePerBotPerMin(this.env.CAPTURE_PER_BOT_PER_MIN)) {
+		if (count >= limit) {
 			return false;
 		}
 		await storage.put(key, { minute, count: count + 1 });
@@ -297,7 +594,8 @@ export class AlertBuffer
 		return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0;
 	}
 
-	private async append(entry: BufferedRecord, id: string): Promise<void>
+	/** Buffer one record; returns the `rec:` key it was stored under. */
+	private async append(entry: BufferedRecord, id: string): Promise<string>
 	{
 		const storage = this.state.storage;
 		const now = this.deps.now();
@@ -316,16 +614,17 @@ export class AlertBuffer
 			const backoffUntil = await storage.get(FLUSH_BACKOFF_UNTIL_KEY);
 			if (typeof backoffUntil !== "number" || now >= backoffUntil) {
 				await storage.setAlarm(now);
-				return;
+				return key;
 			}
 			if ((await storage.getAlarm()) === null) {
 				await storage.setAlarm(backoffUntil);
 			}
-			return;
+			return key;
 		}
 		if ((await storage.getAlarm()) === null) {
 			await storage.setAlarm(now + flushSeconds(this.env.FLUSH_SECONDS) * 1000);
 		}
+		return key;
 	}
 
 	/** Drop botId's oldest records while that bot holds more than BOT_QUOTA_BYTES; other bots' records are kept. */
@@ -464,9 +763,17 @@ export class AlertBuffer
 			await this.rescheduleFailed();
 			return;
 		}
+		// Two buffered records can share a path (a relay record rewritten as
+		// relay+reader after its first copy was buffered again): a tree must not
+		// list a path twice, so the later rec: key wins; both keys are deleted
+		// after a successful write.
+		const byPath = new Map<string, BufferedRecord>();
+		for (const [, record] of snapshot) {
+			byPath.set(record.path, record);
+		}
 		let result: FlushResult;
 		try {
-			result = await this.writeCommit(token.trim(), repo, branch, snapshot.map(([, record]) => record), count);
+			result = await this.writeCommit(token.trim(), repo, branch, [...byPath.values()], count);
 		} catch {
 			// Never log the error message: it can carry URLs or response text.
 			result = { ok: false, reason: "error" };
