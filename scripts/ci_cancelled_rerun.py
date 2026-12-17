@@ -3922,6 +3922,16 @@ def _ci_backstop_log(run_id: object, outcome: str, reason: str) -> None:
 	print(f"CI_SELF_HOSTED_BACKSTOP run={run_id} outcome={outcome} reason={reason}")
 
 
+def _ci_backstop_recent_seconds(threshold_minutes: int) -> int:
+	"""How far back the completed arm looks: at least the threshold plus one hour.
+
+	A run becomes an active candidate only once it is threshold old, so a
+	fixed 2-hour window would skip, silently and forever, a run the active arm
+	cancelled under a threshold of about two hours or more (5-600 allowed).
+	"""
+	return max(CI_SELF_HOSTED_BACKSTOP_RECENT_SECONDS, threshold_minutes * 60 + 3600)
+
+
 def _ci_backstop_final_run(run: object) -> bool:
 	return isinstance(run, dict) and positive_number(run.get("id")) and run.get("event") == "workflow_dispatch" \
 		and isinstance(run.get("path"), str) and run["path"].split("@", 1)[0] == ".github/workflows/ci.yml" \
@@ -3985,7 +3995,7 @@ def ci_self_hosted_backstop(repo: str, active: list, completed: list, now_epoch:
 		if not _ci_backstop_final_run(run) or run.get("conclusion") != "cancelled" or run["id"] in _RERUN_SENT_RUN_IDS:
 			continue
 		created = _iso_epoch(run.get("created_at"))
-		if created is None or created < now_epoch - CI_SELF_HOSTED_BACKSTOP_RECENT_SECONDS:
+		if created is None or created < now_epoch - _ci_backstop_recent_seconds(threshold_minutes):
 			continue
 		if heads is None:
 			_ci_backstop_log(run["id"], "skipped", "heads_unavailable")
@@ -4031,7 +4041,7 @@ def ci_self_hosted_backstop_main(repo: str, dry_run: bool) -> None:
 	with an eligible PR; they are reused. Otherwise this lists the active
 	statuses and the completed runs (4 GETs), plus the open-PR heads (1
 	paginated GET) only when a recent cancelled final CI could need its
-	re-run.
+	re-run, or a final CI has been active for at least the threshold.
 	"""
 	if repo != SOURCE_REPO:
 		return
@@ -4055,11 +4065,18 @@ def ci_self_hosted_backstop_main(repo: str, dry_run: bool) -> None:
 					_ci_backstop_log("-", "failed", f"listing_unavailable status={status} detail={reason}")
 			completed = list_runs(repo, "completed")
 			heads = None
-			if not dry_run and any(
+			# The heads are read when either arm can re-run: a recent cancelled
+			# final CI (completed arm), or a final CI active for at least the
+			# threshold (the active arm re-runs a current head in the same tick).
+			if not dry_run and (any(
 				_ci_backstop_final_run(run) and run.get("conclusion") == "cancelled"
-				and (_iso_epoch(run.get("created_at")) or 0) >= now_epoch - CI_SELF_HOSTED_BACKSTOP_RECENT_SECONDS
+				and (_iso_epoch(run.get("created_at")) or 0) >= now_epoch - _ci_backstop_recent_seconds(minutes)
 				for run in completed
-			):
+			) or any(
+				_ci_backstop_final_run(run) and run.get("status") in ("queued", "in_progress", "pending")
+				and (_iso_epoch(run.get("created_at")) or now_epoch) <= now_epoch - minutes * 60
+				for run in active
+			)):
 				try:
 					heads = current_pr_heads(repo)
 				except (ValueError, OSError, subprocess.TimeoutExpired):

@@ -2493,3 +2493,39 @@ def test_backstop_main_keeps_the_completed_arm_when_an_active_listing_is_truncat
 		HELPER.ci_self_hosted_backstop_main(HELPER.SOURCE_REPO, False)
 	assert "outcome=failed reason=listing_unavailable status=queued detail=listing_truncated" in output.getvalue()
 	assert backstop.called and backstop.call_args.args[2] == [run]
+
+
+def test_backstop_main_reads_heads_for_a_stuck_active_run_without_process_listings():
+	"""Issue #11421: without process() listings, a stuck run's same-tick re-run still gets a head map."""
+	run = _final_run()
+	listings = {"queued": [run], "in_progress": [], "pending": [], "completed": []}
+	HELPER._CI_BACKSTOP_LISTINGS.clear()
+	with mock.patch.object(HELPER.time, "time", return_value=BACKSTOP_NOW), \
+		mock.patch.object(HELPER, "list_runs", side_effect=lambda _r, status: listings[status]), \
+		mock.patch.object(HELPER, "current_pr_heads", return_value=BACKSTOP_HEADS) as heads, \
+		mock.patch.object(HELPER, "ci_self_hosted_backstop") as backstop, contextlib.redirect_stdout(io.StringIO()):
+		HELPER.ci_self_hosted_backstop_main(HELPER.SOURCE_REPO, False)
+	heads.assert_called_once_with(HELPER.SOURCE_REPO)
+	assert backstop.call_args.kwargs["heads"] == BACKSTOP_HEADS
+	# A young active run (below the threshold) needs no heads read.
+	listings["queued"] = [_final_run(age_minutes=10)]
+	with mock.patch.object(HELPER.time, "time", return_value=BACKSTOP_NOW), \
+		mock.patch.object(HELPER, "list_runs", side_effect=lambda _r, status: listings[status]), \
+		mock.patch.object(HELPER, "current_pr_heads") as heads2, \
+		mock.patch.object(HELPER, "ci_self_hosted_backstop"), contextlib.redirect_stdout(io.StringIO()):
+		HELPER.ci_self_hosted_backstop_main(HELPER.SOURCE_REPO, False)
+	assert not heads2.called
+
+
+def test_backstop_completed_arm_window_covers_a_long_threshold():
+	"""A run cancelled under a 180-minute threshold is older than 2 hours on the next tick and still gets its re-run."""
+	run = _final_run(status="completed", conclusion="cancelled", age_minutes=200)
+	unserved = _droplet_job(status="completed", conclusion="cancelled")
+	lines, _reads, _cancel, post = _backstop(completed=[run], jobs={500: [unserved]}, minutes=180)
+	assert lines == ["CI_SELF_HOSTED_BACKSTOP run=500 outcome=rerun_sent reason=cancelled_unserved"]
+	post.assert_called_once_with(HELPER.SOURCE_REPO, 500)
+	# The default threshold keeps the 2-hour window.
+	lines, _reads, _cancel, post = _backstop(completed=[run], jobs={500: [unserved]}, minutes=20)
+	assert lines == [] and not post.called
+	assert HELPER._ci_backstop_recent_seconds(20) == HELPER.CI_SELF_HOSTED_BACKSTOP_RECENT_SECONDS
+	assert HELPER._ci_backstop_recent_seconds(600) == 600 * 60 + 3600
