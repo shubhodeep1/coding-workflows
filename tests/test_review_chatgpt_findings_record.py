@@ -329,6 +329,7 @@ def test_editor_prompt_requires_issue_id_prefix() -> None:
 	assert "with that id as \\`ISSUE <id>:\\` (for example \\`- ISSUE 001: Edited ...\\`)." in text
 	assert "\\`CONSOLIDATOR_OVERRIDDEN:\\` bullet keeps the format given above" in text
 	assert "\\`- none\\` stays exactly \\`- none\\`." in text
+	assert "A \\`CONSOLIDATOR_OVERRIDDEN:\\` bullet is only for a finding you leave\nunapplied." in text
 
 
 def test_symlink_output_fails_open(tmp_path: Path) -> None:

@@ -6343,7 +6343,7 @@ run_reviewer_pass() {
       reviewer_health_dispatch_prepare "openai/gpt-6-luna"
       [ "${REVIEWER_HEALTH_DISPATCH_DECISION}" != "skip_open" ]
     }; then
-      echo "::warning::Sole reviewer ${pass_models[0]} was skipped or exceeded its context window (status=${sf_status}); retrying with live openai/gpt-6-luna." >&2
+      echo "::warning::Sole reviewer ${pass_models[0]} was skipped, failed on the Claude account pool, or exceeded its context window (status=${sf_status}); retrying with live openai/gpt-6-luna." >&2
       run_reviewer "openai/gpt-6-luna" "openai_gpt-6-luna" "${pass_prefix}" "${pass_prompt}" "${pass_reasoning}" >&2
       sf_status="$(cat "${PREVIOUS_REVIEWS_DIR}/status_${pass_prefix}_openai_gpt-6-luna.txt" 2>/dev/null || true)"
       if [ "${sf_status}" = "success" ]; then

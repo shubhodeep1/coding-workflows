@@ -2438,6 +2438,11 @@ results, a CI failure with no matching block) carry no prefix, a
 reviewer's findings were applied.
 A bullet names only the ids its own disposition applies to: do not
 mention another finding's id anywhere in its text.
+A \`CONSOLIDATOR_OVERRIDDEN:\` bullet is only for a finding you leave
+unapplied. When you apply a finding against consolidator or ledger
+guidance (for example one the ledger marks accepted-residual), list it
+only under "Changes made:" and write no \`CONSOLIDATOR_OVERRIDDEN:\`
+bullet for it: the findings record reads that bullet as ignored.
 Under Change status: emit exactly one bullet whose value is one of:
 - edited
 - not-edited

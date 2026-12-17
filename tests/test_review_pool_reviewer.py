@@ -384,7 +384,7 @@ def test_sole_pool_slot_skipped_is_rescued_by_gpt(tmp_path: Path) -> None:
 	assert result["calls"] == [f"pool {SLOT}", "openrouter openai/gpt-6-luna"]
 	assert "RESULT=1" in result["stdout"]
 	assert "ACTIVE=openai/gpt-6-luna" in result["stdout"]
-	assert f"Sole reviewer {SLOT} was skipped or exceeded its context window" in result["stderr"]
+	assert f"Sole reviewer {SLOT} was skipped, failed on the Claude account pool, or exceeded its context window" in result["stderr"]
 
 
 @pytest.mark.parametrize("sole_model", ["z-ai/glm-5.3-flash", "mistralai/mistral-small-2603"])
