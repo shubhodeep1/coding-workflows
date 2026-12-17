@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"A default-branch CI failure gets ai:priority at creation.\"\n  expected_change_site: `tests/test_workflow_failure_heal.py`, `test_intake_default_branch_ci_heal_issue_gets_priority_label`, exercising `_open_issue`.\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: That test checks `_composed_issues` at lines 16898\u201316903, not issue creation. The test harness records `issues_composed` only when the scope guard stops intake before creation (`tests/test_workflow_failure_heal.py:2504\u20132525`). The PR has a source-order contract assertion for `_open_issue`, but no behavioral test checks that the creation call includes `ai:priority`. (Reviewer severity: MAJOR. anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash both mention this coverage gap as an earlier documented deferral, TASK_GAP_DEFERRED, and do not report it again.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding; HARDENING_RISK_SCORE: 1): file: scripts/workflow_failure_heal_intake.sh, location: `duplicate)` arm, line 3264 (`_heal_priority_label_existing \"${EXISTING_REPO}\" \"${EXISTING}\" duplicate`)\n  PROBLEM: The relabel runs even when DUPLICATE_OCCURRENCE_STATE=failed, but the gate arm (line 5829) returns before relabeling when its occurrence fails.\n  WHY: The effect is harmless, but the logged order of events differs between the two paths. Optional fix: guard the call with `[ \"${DUPLICATE_OCCURRENCE_STATE}\" != \"failed\" ] &&`, or leave it as is. The reviewer says labelling when the comment failed is arguably preferable. Estimated lines changed: 1.\n- Residual (accepted earlier as deferred, not reported again): no end-to-end test reaches `_open_issue`'s `ensure_label_exists`, label-drop and `applied_at_create` path, because the CI fixture stops at `scope_marker_unresolved`. `test_intake_heal_priority_contract` still checks the order of those steps.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \u201cA default-branch CI failure gets ai:priority at creation.\u201d\n  Expected change site: `tests/test_workflow_failure_heal.py`, `test_intake_default_branch_ci_heal_issue_gets_priority_label`, exercising `_open_issue`.\n  Evidence of absence: That test checks `_composed_issues` at lines 16898\u201316903, not issue creation. The test harness records `issues_composed` only when the scope guard stops intake before creation (`tests/test_workflow_failure_heal.py:2504\u20132525`). The PR has a source-order contract assertion for `_open_issue`, but no behavioral test verifies the creation call includes `ai:priority`.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding; HARDENING_RISK_SCORE: 1): file: scripts/workflow_failure_heal_intake.sh, location: duplicate) arm, line 3264 (`_heal_priority_label_existing \"${EXISTING_REPO}\" \"${EXISTING}\" duplicate`)\n  PROBLEM: The relabel fires even when `DUPLICATE_OCCURRENCE_STATE=failed` (the occurrence comment failed to post at 3258-3261), while the duplicate-issue gate's `comment_existing)` arm returns before relabeling in exactly that situation (5829-5835).\n  WHY: The two occurrence paths handle failure differently. Relabeling without a recorded occurrence is harmless, but the asymmetry can confuse operators comparing `outcome=` logs. Fix: change line 3264 to `[ \"${DUPLICATE_OCCURRENCE_STATE}\" = \"posted\" ] && _heal_priority_label_existing \"${EXISTING_REPO}\" \"${EXISTING}\" duplicate`. Estimated lines changed: 1.\n- Deferred gap noted, not reported again: creation-path runtime coverage for `ensure_label_exists` / `outcome=label_unavailable` / `applied_at_create` inside `_open_issue` is checked only by the text-contract test. It was documented earlier as TASK_GAP_DEFERRED because CI fixtures stop at `scope_marker_unresolved` before `_open_issue`, and the stand-in `gh` cannot make a label create fail.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "a1aa93fe73443b18c3fee9e7027c7f43c982ce947a285e536ec9e2922e4c9f63",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11450,
+    "run_id": "50094053700",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50094053700",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261217162947_f4ff6e8a56",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11450,
+    "run_id": "50094053700"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-17T16:29:47Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
