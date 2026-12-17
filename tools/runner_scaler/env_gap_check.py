@@ -154,7 +154,7 @@ def recent_droplet_jobs(client: Client, repo: str, since: datetime, max_jobs: in
 			continue
 		try:
 			run_jobs = client.get_json(f"/repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100").get("jobs", [])
-		except (urllib.error.URLError, OSError, ValueError) as error:
+		except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as error:
 			if errors is None:
 				raise
 			errors.append(f"{repo} run {run['id']}: jobs list failed: {error}")
@@ -332,9 +332,15 @@ def main(argv: list[str] | None = None) -> int:
 	for gap in summary["gaps"]:
 		print(f"ENV_GAP_CHECK gap repo={gap['repo']} job={gap['job']!r} marker={gap['marker']} droplet_job={gap['droplet_job']} hosted_job={gap['hosted_job']}")
 	# A repository whose run listing failed was not checked at all, so the run
-	# fails (and alerts) even when other repositories scanned clean; other
-	# read errors with some jobs scanned report outcome=partial.
-	failed = (bool(summary["errors"]) and not summary["jobs_scanned"]) or bool(summary.get("repos_failed"))
+	# fails (and alerts) even when other repositories scanned clean. Other read
+	# errors fail the run only when nothing was checked: no repository listed,
+	# or droplet jobs were found and none of their logs could be read. A quiet
+	# hour (no droplet jobs) with one per-run listing error, or read errors with
+	# some jobs scanned, report outcome=partial.
+	failed = bool(summary.get("repos_failed")) or (
+		bool(summary["errors"]) and not summary["jobs_scanned"]
+		and (not summary.get("repos_listed") or bool(summary.get("jobs_found")))
+	)
 	outcome = "gaps" if summary["gaps"] else ("error" if failed else ("partial" if summary["errors"] else "clean"))
 	print(
 		f"ENV_GAP_CHECK outcome={outcome} gaps={len(summary['gaps'])} "
