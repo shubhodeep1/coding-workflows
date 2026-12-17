@@ -106,9 +106,9 @@ def test_placeholder_appears_exactly_once_and_is_validated_before_use() -> None:
 
 
 def test_self_check_runs_before_the_runner_and_powers_off_on_failure() -> None:
-	self_check = TEXT.index("\tself_check\n")
-	run = TEXT.index("./run.sh --jitconfig")
-	assert self_check < run
+	# Inside main(): bake() also calls self_check, earlier in the file.
+	main = TEXT[TEXT.index("main()\n{"):]
+	assert main.index("\tself_check\n") < main.index("./run.sh --jitconfig")
 	fail_boot = TEXT[TEXT.index("fail_boot()"):TEXT.index("retry()")]
 	assert "shutdown -h now" in fail_boot
 	for command in ("docker", "gh", "git", "jq", "shellcheck", "python3"):
@@ -337,6 +337,10 @@ def test_rebake_script_never_touches_scaler_droplets_and_verifies_before_deployi
 	assert "trap cleanup EXIT" in text
 	assert text.index('"${WORK}/verify.sh"') < text.index("doctl apps update")
 	assert "snapshot delete \"${snapshot}\"" in text[: text.index("doctl apps update")]
+	# A rollback (a newer runner-bake snapshot than the app's image) holds
+	# before any bake, so the next daily run does not redeploy over it.
+	assert "outcome=held reason=rollback" in text
+	assert text.index("outcome=held reason=rollback") < text.index('create_droplet "${snapshot_name}"')
 
 
 def test_rebake_workflow_pins_doctl_and_skips_without_a_token() -> None:
@@ -539,3 +543,32 @@ def test_rebake_sends_repositories_without_the_token_leaving_the_machine() -> No
 	workflow = (REPO_ROOT / ".github" / "workflows" / "runner-image-rebake.yml").read_text(encoding="utf-8")
 	assert "GH_TOKEN: ${{ secrets.GH_PAT }}" in workflow
 	assert "REBAKE_MAX_AGE_HOURS: ${{ vars.REBAKE_MAX_AGE_HOURS || '20' }}" in workflow
+
+
+def test_droplet_keeps_only_its_own_repositorys_preloaded_clone(tmp_path) -> None:
+	import base64
+	import json
+	import subprocess
+	main = TEXT[TEXT.index("main()\n{"):]
+	# After the self-check, before the runner starts, and fatal on failure.
+	assert main.index('console "outcome=self_check_passed"') < main.index("prune_preloaded_repos || fail_boot preload_prune_failed") < main.index("./run.sh")
+	funcs = TEXT[TEXT.index("jit_repo()\n{"):TEXT.index("main()\n{")]
+	work = tmp_path / "_work"
+	runner = base64.b64encode(b'\xef\xbb\xbf{"gitHubUrl": "https://github.com/o/b.io", "agentName": "x"}').decode()
+	jit = base64.b64encode(json.dumps({".runner": runner, ".credentials": "eA=="}).encode()).decode()
+
+	def prepare() -> None:
+		for name in ("a", "b.io"):
+			(work / name / name / ".git").mkdir(parents=True, exist_ok=True)
+			(work / name / name / ".git" / "config").write_text(f'[remote "origin"]\n\turl = https://github.com/o/{name}\n', encoding="utf-8")
+		(work / ".hidden").mkdir(exist_ok=True)
+
+	def prune(jit_config: str) -> list[str]:
+		script = f'console() {{ :; }}\nWORK_DIR="{work}"\nJIT_CONFIG="{jit_config}"\n{funcs}\nprune_preloaded_repos'
+		subprocess.run(["bash", "-c", script], check=True)
+		return sorted(path.name for path in work.iterdir())
+
+	prepare()
+	assert prune(jit) == ["b.io"]
+	prepare()
+	assert prune("not-a-jit-config") == []
