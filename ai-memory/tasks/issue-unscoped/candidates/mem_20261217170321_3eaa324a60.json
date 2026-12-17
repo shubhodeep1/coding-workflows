@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- docs/scripts-pending-removal.md:487 | severity=high | confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: The removal exception counts a reader record as an expected duplicate whenever a relay record has the same bot and message text, but the real dedup identity also needs the Telegram timestamp (tools/alert-relay/src/index.ts:447-450), and the reader record does not keep that source timestamp (captured_at is set when the record is created, tools/alert-relay/src/index.ts:429).\n  WHY: After a long gap, a real relay miss that repeats an earlier alert's text can match the earlier relay record, so the preflight discounts a genuine miss and can allow the reader to be removed while alerts still bypass the relay; the reviewer gave severity MAJOR, recorded here as high, and the other two reviewers reported no findings on this line.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- docs/scripts-pending-removal.md:487; the dedup key uses the Telegram timestamp and text in tools/alert-relay/src/index.ts:447-450, while captured_at is set at record creation in tools/alert-relay/src/index.ts:429. | severity=MAJOR | confidence=4\n  PROBLEM: The removal exception treats a reader record as an expected duplicate when a relay record has the same bot and message text, but the actual dedup identity also requires the Telegram timestamp. The reader record does not preserve that source timestamp.\n  WHY: After a long gap, a real relay miss that repeats an earlier alert's text can match that earlier relay record under this check. The preflight can then discount a genuine miss and permit removal of the reader while alerts are still bypassing the relay.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "879986c581a6c23af1761706b9d9c5ea2f6ae845c9c0e0d8514cc63ad8e3c205",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11446,
+    "run_id": "50103693645",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50103693645",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261217170321_3eaa324a60",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11446,
+    "run_id": "50103693645"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-17T17:03:21Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
