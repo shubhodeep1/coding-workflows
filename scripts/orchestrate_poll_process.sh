@@ -3663,6 +3663,9 @@ _standalone_attempt_merge_required_checks()
 	PR_CHECKS_LAST_CI_STATE=""
 	PR_FINAL_CI_OUTCOME=""
 	PR_FINAL_CI_REASON=""
+	# Issue #11087: _merge_lease_deadlock_kick reads these too.
+	PR_FINAL_CI_WIRING_OUTCOME=""
+	PR_FINAL_CI_REFUSED_UPDATE_OUTCOME=""
 	# An empty head_ref means the caller could not confirm a same-repository
 	# head (fork head, or a deleted fork whose head.repo is null, which
 	# _pr_ensure_final_ci's own fork check lets through). Evaluate the
@@ -3688,6 +3691,83 @@ _standalone_attempt_merge_required_checks()
 	fi
 	return 0
 }
+
+# Issue #11087 (unblock fix-up for #10944): off switch for the merge-lease /
+# final-CI deadlock kick in run_standalone_stall_recovery's attempt_merge arm.
+# Unset, empty or "true" (any case) keeps it on; "false" turns it off; any
+# other value also turns it off and logs a warning. Default lives here (§8);
+# no workflow passes it yet.
+_stall_lease_deadlock_kick_enabled()
+{
+	local flag_norm=""
+	flag_norm="$(printf '%s' "${STALL_LEASE_DEADLOCK_KICK_ENABLED-}" | tr '[:upper:]' '[:lower:]' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')" || flag_norm=""
+	case "${flag_norm}" in
+		""|true)
+			return 0
+			;;
+		false)
+			return 1
+			;;
+		*)
+			echo "::warning::STALL_LEASE_DEADLOCK_KICK_ENABLED has invalid value; treating as false"
+			return 1
+			;;
+	esac
+}
+
+# Issue #11087: the poller side of _merge_lease_deadlock_kick
+# (scripts/pr_checks_lib.sh). Called only where a base_not_fresh or
+# checks_incomplete refusal with no final CI in flight would be counted.
+#
+#   _stall_lease_deadlock_kick <issue> <pr> <head_sha> <base_ref> <head_ref> <refusal> <pr_json>
+#   Returns 1 (count as today, no line) when the switch is off, the library
+#   helper is not loaded, the input is invalid or the PR does not carry
+#   MERGE_LEASE_WAIT_LABEL. A <pr>:<head> this process already kicked logs
+#   `STALL_LEASE_DEADLOCK ... action=none reason=already_kicked` and returns 0
+#   (no second update or dispatch). Otherwise the library helper's result,
+#   with the final-CI workflow the poller captured at startup.
+_stall_lease_deadlock_kick()
+{
+	local sldk_pr="${2:-}" sldk_head="${3:-}" sldk_base="${4:-}" sldk_ref="${5:-}" sldk_refusal="${6:-}" sldk_pr_json="${7:-}"
+	local sldk_seen="${_STALL_LEASE_DEADLOCK_KICK_SEEN_FILE:-}" sldk_rc=0
+	MERGE_LEASE_DEADLOCK_ACTION=""
+	MERGE_LEASE_DEADLOCK_REASON=""
+	_stall_lease_deadlock_kick_enabled || return 1
+	declare -F _merge_lease_deadlock_kick >/dev/null 2>&1 || return 1
+	case "${sldk_refusal}" in
+		base_not_fresh|checks_incomplete) ;;
+		*) return 1 ;;
+	esac
+	[[ "${sldk_pr}" =~ ^[1-9][0-9]*$ ]] && [[ "${sldk_head}" =~ ^[0-9a-f]{40}$ ]] || return 1
+	_merge_lease_deadlock_has_wait_label "${sldk_pr_json}" || return 1
+	if [ -n "${sldk_seen}" ] && [ -f "${sldk_seen}" ] && grep -Fxq -- "${sldk_pr}:${sldk_head}" "${sldk_seen}" 2>/dev/null; then
+		MERGE_LEASE_DEADLOCK_ACTION="none"
+		MERGE_LEASE_DEADLOCK_REASON="already_kicked"
+		echo "STALL_LEASE_DEADLOCK pr=${sldk_pr} head=${sldk_head} action=none reason=already_kicked"
+		return 0
+	fi
+	# Only the value captured at startup (issue #9732 contract: nothing outside
+	# _standalone_attempt_merge_required_checks reads the cleared step-wide
+	# variable).
+	REVIEW_FINAL_CI_WORKFLOW="${_OPP_STALL_MERGE_FINAL_CI_WORKFLOW:-}" \
+		_merge_lease_deadlock_kick "${sldk_pr}" "${sldk_head}" "${sldk_base}" "${sldk_ref}" "${sldk_refusal}" "${sldk_pr_json}" || sldk_rc=$?
+	case "${MERGE_LEASE_DEADLOCK_ACTION:-}" in
+		base_sync|final_ci)
+			if [ -n "${sldk_seen}" ]; then
+				printf '%s:%s\n' "${sldk_pr}" "${sldk_head}" >> "${sldk_seen}" 2>/dev/null || true
+			fi
+			;;
+	esac
+	return "${sldk_rc}"
+}
+
+# Per-process dedupe marker for _stall_lease_deadlock_kick (issue #11087),
+# same mktemp pattern as _STALL_MERGE_LEASE_LAPSE_LOG_FILE; tests may preset
+# the path. Empty on failure, in which case there is no in-process dedupe
+# (the runs listing still dedupes a dispatched final CI). No API call.
+if [ -z "${_STALL_LEASE_DEADLOCK_KICK_SEEN_FILE:-}" ]; then
+  _STALL_LEASE_DEADLOCK_KICK_SEEN_FILE="$(mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/stall_lease_deadlock_kick.XXXXXX" 2>/dev/null || true)"
+fi
 
 ENABLE_VALIDATION_RAW="${ENABLE_VALIDATION:-true}"
 ENABLE_VALIDATION="false"
@@ -21803,7 +21883,13 @@ sync_implementation_fixup_blockers() {
     return 0
   fi
 
-  latest_blocker_comment_json="$(echo "${comments_json}" | jq -c '[.[] | select((.body // "") | contains("IMPLEMENT_FIXUP_BLOCKERS_V1"))] | max_by([(.created_at // ""), ((.id // 0) | tonumber? // 0)]) // empty')"
+  # Issue #11338: read the marker only from the pipeline login's comments;
+  # fail closed (no state change) when that login cannot be resolved.
+  if ! post_codex_trusted_comments_filter fixup_blockers "${source_issue_num}" marker "${comments_json}"; then
+    return 0
+  fi
+
+  latest_blocker_comment_json="$(echo "${POST_CODEX_TRUSTED_COMMENTS_JSON}" | jq -c '[.[] | select((.body // "") | contains("IMPLEMENT_FIXUP_BLOCKERS_V1"))] | max_by([(.created_at // ""), ((.id // 0) | tonumber? // 0)]) // empty')"
   if [ -z "${latest_blocker_comment_json}" ]; then
     return 0
   fi
@@ -21864,6 +21950,80 @@ sync_implementation_fixup_blockers() {
 
   SYNC_IMPLEMENT_FIXUP_BLOCKERS_CHANGED="true"
 
+  return 0
+}
+
+# Issue #11338 (follows #11278): the post-Codex blocker comments on a
+# sub-issue or security-pass fix issue ("## Post-Codex validation ..."
+# headings and the IMPLEMENT_FIXUP_BLOCKERS_V1 marker) drive depends_on /
+# reissue_depends_on, the implementation-failed deferral and the blocker list
+# copied into the replacement issue body. They are posted only by
+# scripts/implement_diagnose_post_codex_failure.sh through the pipeline login
+# (signed job-token comments are rewritten to that login by the gh shim), so
+# only that login's comments may be read. Anyone else who can comment on the
+# issue could otherwise forge a heading and add blockers, force an endless
+# deferral or inject issue references into the replacement body.
+# The heading readers (implementation-failed reissue loop and
+# security_pass_handle_failed_fix_issue) use the #11315 filter
+# filter_trusted_post_codex_comments only, so a forged comment is filtered
+# and logged once; this helper guards sync_implementation_fixup_blockers.
+#
+# Contract:
+#   Inputs:  <reader> log label (fixup_blockers today)
+#            <issue> issue number (log only)
+#            <kind> heading (body matches ^## Post-Codex validation) or
+#                   marker (body contains IMPLEMENT_FIXUP_BLOCKERS_V1)
+#            <comments_json> JSON array of issue comments with .user.login
+#   Output:  global POST_CODEX_TRUSTED_COMMENTS_JSON (comments by the trusted
+#            login only; '[]' on failure). Call as a plain statement, never
+#            inside $(...), so the memoized UNBLOCK_TRUSTED_LOGIN survives.
+#   API:     none beyond the memoized GET /user in unblock_trusted_login.
+#   Returns: 0 on success; 1 when the login is unknown or the filter fails
+#            (fail closed: never falls back to the unfiltered list).
+#   Logs:    POST_CODEX_COMMENT_AUTHOR_FILTER (counts, reader and issue
+#            number only; never comment bodies or logins).
+POST_CODEX_TRUSTED_COMMENTS_JSON='[]'
+
+post_codex_trusted_comments_filter() {
+  local pctf_reader="$1"
+  local pctf_issue="$2"
+  local pctf_kind="$3"
+  local pctf_comments_json="$4"
+  local pctf_relevant_expr
+  local pctf_filtered_json
+  local pctf_ignored_count
+
+  POST_CODEX_TRUSTED_COMMENTS_JSON='[]'
+  case "${pctf_kind}" in
+    heading) pctf_relevant_expr='test("^## Post-Codex validation")' ;;
+    marker) pctf_relevant_expr='contains("IMPLEMENT_FIXUP_BLOCKERS_V1")' ;;
+    *)
+      echo "::warning::POST_CODEX_COMMENT_AUTHOR_FILTER tracking_issue=${TRACKING_NUM:-?} reader=${pctf_reader} issue=${pctf_issue} outcome=identity_unavailable reason=filter_failed" >&2
+      return 1
+      ;;
+  esac
+
+  unblock_trusted_login >/dev/null
+  if [ -z "${UNBLOCK_TRUSTED_LOGIN}" ]; then
+    echo "::warning::POST_CODEX_COMMENT_AUTHOR_FILTER tracking_issue=${TRACKING_NUM:-?} reader=${pctf_reader} issue=${pctf_issue} outcome=identity_unavailable" >&2
+    return 1
+  fi
+
+  if ! pctf_filtered_json="$(printf '%s' "${pctf_comments_json}" | jq -c --arg login "${UNBLOCK_TRUSTED_LOGIN}" '[.[]? | select((.user.login // "") == $login)]' 2>/dev/null)" \
+    || [ -z "${pctf_filtered_json}" ]; then
+    echo "::warning::POST_CODEX_COMMENT_AUTHOR_FILTER tracking_issue=${TRACKING_NUM:-?} reader=${pctf_reader} issue=${pctf_issue} outcome=identity_unavailable reason=filter_failed" >&2
+    return 1
+  fi
+
+  pctf_ignored_count="$(printf '%s' "${pctf_comments_json}" | jq -r --arg login "${UNBLOCK_TRUSTED_LOGIN}" "[.[]? | select((.user.login // \"\") != \$login and ((.body // \"\") | ${pctf_relevant_expr}))] | length" 2>/dev/null)" || pctf_ignored_count=0
+  if ! [[ "${pctf_ignored_count}" =~ ^[0-9]+$ ]]; then
+    pctf_ignored_count=0
+  fi
+  if [ "${pctf_ignored_count}" -gt 0 ]; then
+    echo "::warning::POST_CODEX_COMMENT_AUTHOR_FILTER tracking_issue=${TRACKING_NUM:-?} reader=${pctf_reader} issue=${pctf_issue} outcome=filtered ignored=${pctf_ignored_count}" >&2
+  fi
+
+  POST_CODEX_TRUSTED_COMMENTS_JSON="${pctf_filtered_json}"
   return 0
 }
 
@@ -36835,6 +36995,10 @@ PY
       if [ "${_STALL_STANDALONE_NT_SKIP_LOGGED}" != "true" ]; then
         echo "STALL_SKIP issue=${issue_num} reason=linked_pr_merged pr=${STALL_MERGED_PR_NUM} phase=${phase} action=${action}"
       fi
+      # Issue #11087: detail names the non-target-base reconcile's own reason.
+      if [ "${action}" = "retrigger_review" ]; then
+        _stall_retrigger_review_skip_log standalone "${issue_num}" "${STALL_MERGED_PR_NUM}" linked_pr_merged "$([ "${_STALL_STANDALONE_NT_SKIP_LOGGED}" = "true" ] && echo merged_non_target_base || echo none)" "${phase}"
+      fi
       if [ -z "${state_comment_id}" ] || [ "${updated_state}" != "${state_json}" ]; then
         write_standalone_state_json "${issue_num}" "${updated_state}" "${state_comment_id}"
       fi
@@ -36872,6 +37036,9 @@ PY
       [ "${FRESH_PUSH_SOURCE:-cross_ref}" = "branch_fallback" ] && _fp_src_suffix=" source=branch_fallback"
       echo "  [standalone-stall] Issue #${issue_num} linked PR #${FRESH_PUSH_PR_NUM} was pushed ${FRESH_PUSH_AGE_SECS}s ago — skipping recovery (fresh push)."
       echo "STALL_SKIP issue=${issue_num} reason=fresh_push pr=${FRESH_PUSH_PR_NUM} pushed_age_secs=${FRESH_PUSH_AGE_SECS} phase=${phase} action=${action}${_fp_src_suffix}"
+      if [ "${action}" = "retrigger_review" ]; then
+        _stall_retrigger_review_skip_log standalone "${issue_num}" "${FRESH_PUSH_PR_NUM}" fresh_push none "${phase}"
+      fi
       if [ -z "${state_comment_id}" ] || [ "${updated_state}" != "${state_json}" ]; then
         write_standalone_state_json "${issue_num}" "${updated_state}" "${state_comment_id}"
       fi
@@ -36934,6 +37101,9 @@ PY
     if declare -F queue_linkage_truncated_holds_stall_action >/dev/null 2>&1 \
       && queue_linkage_truncated_holds_stall_action "${action}" "${issue_num}"; then
       echo "STALL_SKIP issue=${issue_num} reason=queue_linkage_truncated phase=${phase} action=${action}"
+      if [ "${action}" = "retrigger_review" ]; then
+        _stall_retrigger_review_skip_log standalone "${issue_num}" "$(printf '%s' "${_std_linked_json}" | jq -r '.number // empty' 2>/dev/null || true)" queue_linkage_truncated none "${phase}"
+      fi
       if [ -z "${state_comment_id}" ] || [ "${updated_state}" != "${state_json}" ]; then
         write_standalone_state_json "${issue_num}" "${updated_state}" "${state_comment_id}"
       fi
@@ -37215,10 +37385,18 @@ PY
     _std_phase_cap_state="$(phase_cap_state_for_action "${action}")"
     if [ -n "${_std_phase_cap_state}" ] && ! phase_cap_can_dispatch "${_std_phase_cap_state}" "${action}" "${issue_num}"; then
       echo "STALL_SKIP issue=${issue_num} reason=phase_capped phase=${phase} action=${action}"
+      # Issue #11087: retrigger_review has no phase-cap state today; logged
+      # anyway so every skip of a review retrigger names its reason.
+      if [ "${action}" = "retrigger_review" ]; then
+        _stall_retrigger_review_skip_log standalone "${issue_num}" "$(printf '%s' "${_std_linked_json}" | jq -r '.number // empty' 2>/dev/null || true)" phase_capped none "${phase}"
+      fi
       continue
     fi
     if [ -z "${_std_phase_cap_state}" ] && queue_backpressure_holds_uncapped_stall_action "${action}" "${issue_num}"; then
       echo "STALL_SKIP issue=${issue_num} reason=queue_backpressure phase=${phase} action=${action}"
+      if [ "${action}" = "retrigger_review" ]; then
+        _stall_retrigger_review_skip_log standalone "${issue_num}" "$(printf '%s' "${_std_linked_json}" | jq -r '.number // empty' 2>/dev/null || true)" queue_backpressure none "${phase}"
+      fi
       continue
     fi
 
@@ -37902,6 +38080,16 @@ STALL_EOF
           echo "STANDALONE_STALL_MERGE issue=${issue_num} pr=${merge_pr} head=${_std_merge_log_head} outcome=refused reason=${STALL_MERGE_REFUSAL_REASON}"
           if [ "${STALL_MERGE_CHECKS_IN_FLIGHT:-false}" = "true" ]; then
             echo "  [standalone-stall] Issue #${issue_num}: PR #${merge_pr} final CI is in flight on the head; not counting a recovery attempt."
+          elif { [ "${STALL_MERGE_REFUSAL_REASON}" = "base_not_fresh" ] || [ "${STALL_MERGE_REFUSAL_REASON}" = "checks_incomplete" ]; } \
+            && _stall_lease_deadlock_kick "${issue_num}" "${merge_pr}" "${merge_head_sha}" "${merge_base_ref}" "${merge_head_ref}" "${STALL_MERGE_REFUSAL_REASON}" "${merge_pr_json}"; then
+            # Issue #11087: a lease-waiting PR with a green head gate and no
+            # ci/final status had its base synced or its final CI started (or
+            # it is already in flight / kicked): progress, not a failed merge.
+            STALL_RECOVERY_EFFECTIVE_ACTION="attempt_merge_lease_deadlock_${MERGE_LEASE_DEADLOCK_ACTION:-none}"
+            echo "  [standalone-stall] Issue #${issue_num}: PR #${merge_pr} lease/final-CI deadlock handled (action=${MERGE_LEASE_DEADLOCK_ACTION:-none}); not counting a recovery attempt."
+            if [ "${MERGE_LEASE_DEADLOCK_ACTION:-none}" != "none" ]; then
+              took_action="true"
+            fi
           else
             tg_notify_issue "${issue_num}" "Standalone stall recovery: merge of PR #${merge_pr} refused (reason=${STALL_MERGE_REFUSAL_REASON}; stuck ${elapsed_minutes}m, attempt $((recovery_count + 1)))." "DEBUG"
             STALL_RECOVERY_SHOULD_INCREMENT="true"

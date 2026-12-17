@@ -3294,6 +3294,95 @@ Phase 2 (below) routes the pipeline senders through it.
   `alert_inbox_store.sh` and the dispatch path stay in place. Ships `false`;
   rollback: set it back to `false`.
 
+### Telegram reader (relay misses)
+
+`tools/telegram-reader/` (issue #11431) finds alerts the relay never saw: a
+sender posting straight to api.telegram.org, a relay outage, or a bot that is
+not in `ALERT_CAPTURE_ALLOWLIST`. A bot cannot read another bot's messages,
+so the reader signs in as the owner's own Telegram account (a Telethon user
+session) and reads only the alert bots' chats. Nothing is deployed by the PR
+that adds it.
+
+- Read-only: it resolves only the chats in `TG_READER_CHAT_ALLOWLIST` and reads
+  their history. It never sends, edits, deletes, forwards or reacts, never
+  marks messages read (the owner's unread state is unchanged) and never
+  receives account-wide updates (`receive_updates=False`, no event handlers).
+  `tests/test_telegram_reader.py` fails on any such Telethon call in
+  `tools/telegram-reader/*.py`.
+- Every `TG_READER_POLL_SECONDS` it reads, per allow-listed bot, the messages
+  after its cursor, oldest first (at most 200 a poll; on the first start those
+  of the last `TG_READER_BACKFILL_HOURS`). Messages younger than 30 s wait for
+  the next poll, so the relay's own capture is stored first. The owner's own
+  messages and messages without text are skipped. Each bot message is posted
+  to `POST {ALERT_RELAY_URL}/reader/capture` (`{bot_id, message_id, date,
+  text}`); the cursor (`/reader/cursor`, kept by the relay, forward only)
+  advances only past messages the relay answered 2xx, so a failure is retried
+  on the next poll and nothing is lost.
+- Relay side: the `/reader/*` routes need `Authorization: Bearer
+  <ALERT_READER_TOKEN>` (constant-time check; unset, every request gets 503).
+  The dedup key is `sha256("<unix date>\n<text>")` per bot, taken from
+  Telegram's sendMessage answer on the send path. A match with a relay record
+  rewrites that record at the same inbox path with `seen_by: "relay+reader"`
+  (answer `duplicate`); a message the relay never saw is stored with
+  `seen_by: "reader"`, `source_repo: ""`, `app: "telegram-reader"`,
+  `telegram_message_id: null` at `...-reader-<bot_id>-<id8>.json`, and the
+  relay logs `ALERT_RELAY outcome=reader_only bot=<id>`: that line, and every
+  `seen_by: "reader"` record, is a relay miss to fix (route the sender through
+  the relay or allow-list its bot). Exception: alerts the relay stored before
+  the Worker with these routes was deployed have no dedup entry, so the
+  reader's first backfill reports them as `reader_only` too; deploy the Worker
+  at least `TG_READER_BACKFILL_HOURS` before the reader app, or ignore
+  `reader_only` records older than the Worker deploy. Dedup entries are kept
+  `READER_DEDUP_RETENTION_HOURS` (default 72, at least 61) and pruned by the
+  buffer's alarm. Reader captures have their own limit,
+  `READER_CAPTURE_PER_BOT_PER_MIN` (default 120), so a backfill is not
+  throttled by the relay's 30 per minute; a 429 leaves the cursor in place.
+- New record field `seen_by` on every `alert_inbox.v2` record: `relay`,
+  `reader` or `relay+reader`. Records written before it have no `seen_by`;
+  treat a missing field as `relay`.
+
+| Reader env var | Default | Notes |
+|---|---|---|
+| `TG_READER_SESSION` | none (secret) | Telethon StringSession from `login.py`. Grants full account access. |
+| `TG_READER_API_ID`, `TG_READER_API_HASH` | none (secret) | From my.telegram.org. |
+| `TG_READER_CHAT_ALLOWLIST` | none (secret) | Comma-separated bot user ids, at most 50; one bad entry rejects the list. Deploy-time config because this repository is public. |
+| `ALERT_READER_TOKEN` | none (secret) | Same random value as the Worker secret of the same name. |
+| `ALERT_RELAY_URL` | `https://alert-relay.shubhodeep.workers.dev` | https only. |
+| `TG_READER_POLL_SECONDS` | `60` | Clamped to 10-3600. |
+| `TG_READER_BACKFILL_HOURS` | `48` | Clamped to 1-60 (first start only; below the 61 h minimum dedup retention). After a gap, the reader resumes from its cursor and sends every message up to 29 days old; a resumed message older than the dedup retention may show up as a false `reader_only`. Older messages are refused by the relay, so the reader skips them, moves the cursor past them and logs `skipped_too_old`. |
+| `TG_BOT_SECRET`, `TG_ADMIN_CHAT_ID` | none (secret) | Set both: they send the one `auth_failed` alert the watchdog needs. Unset, the reader logs `alert_unconfigured` at start and `alert_skipped` on auth_failed. |
+
+- Logs: `TG_READER outcome=<token> chat=<bot_id|none> count=<n>` with outcomes
+  `polled`, `captured`, `duplicate`, `capture_failed`, `poll_error`,
+  `peer_unresolved`, `auth_failed`, `config_invalid`, `allowlist_invalid`,
+  `alert_sent`, `alert_failed`, `alert_skipped`, `alert_unconfigured`,
+  `skipped_too_old` (messages over 29 days old the relay would refuse) and
+  `stopped`. They never carry
+  message text, the session, the API hash, the reader token or the bot token.
+  The relay adds `ALERT_RELAY reader outcome=duplicate|refused ...` and
+  `ALERT_RELAY dedup outcome=pruned entries=<n>`.
+- Lifecycle: a separate DigitalOcean App Platform app (`tools/telegram-reader/app.yaml`,
+  one worker, deploys from `stable` on push), so the session shares an app with
+  nothing else and never sits in GitHub Actions secrets. App Platform restarts
+  the worker on exit; SIGTERM finishes the chat being polled and exits 0. When
+  the session is revoked (`auth_failed`) or the config is invalid, the reader
+  logs once, sends one CRITICAL alert through the relay (auth only) and idles
+  until SIGTERM rather than crash-looping.
+- Setup (owner, ask-first): run `python tools/telegram-reader/login.py --out <new file>`
+  on a trusted machine (it asks for the API id and hash, then the phone, the
+  code Telegram sends and the 2FA password; the session is written to a new
+  0600 file and never printed), create the app from `app.yaml`, set the
+  secrets above as encrypted app env vars, set the same `ALERT_READER_TOKEN`
+  with `wrangler secret put ALERT_READER_TOKEN` and deploy the Worker.
+- Revoke the session: Telegram -> Settings -> Devices -> terminate the
+  reader's session; the reader then logs `auth_failed` and alerts once.
+  Rotate the reader token by setting a new value on both the Worker and the
+  app (a leaked token lets its holder write `reader_only` records, within the
+  limits, and move cursors forward).
+- Rollback: stop or delete the app, or unset `ALERT_READER_TOKEN` on the
+  Worker so the `/reader/*` routes refuse every request. The send path does
+  not depend on either.
+
 ## Required Secrets
 
 | Secret | Used By | Description |
