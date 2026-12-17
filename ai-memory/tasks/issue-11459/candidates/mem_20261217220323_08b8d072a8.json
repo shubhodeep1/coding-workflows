@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: B\nQ2: A\n\nRATIONALE:\nQ1: Option A would hold this heal issue. The heal scope is enforced in code. The plan gate in `scripts/files_touched_scope_guard.py` (`run_heal_plan_scope_gate`) holds a plan that touches a path outside scope, with reason `heal_scope_plan_out_of_scope`. Implement refuses one with `out_of_heal_scope` (`scripts/implement_step_run_codex_implementation.sh:1016`, via `implement_heal_preflight.sh`). `scripts/review_autofix_step_iteration_summary.sh` is not in the `ai:workflow-heal-scope:v1 paths=` list, so A would stall an issue meant to run unattended. Option B fits inside the scope. `reviewer_failure_class()` (iteration_summary.sh:443-444) already maps any slot log containing `execution failed` to `non_retryable`, and `review_run_reviewers.sh:5056` already writes lines of the form `Reviewer slot ... execution failed on <attempt> (exit=<rc>).` So the non-retryable branch at `review_run_reviewers.sh:5674-5683` should append a line of that form to `${log_file}`, so the run summary shows `failure_class: non_retryable`. The existing `final_failure_message` line, the `failed` status token and the output-file text stay exactly as they are. A test under `tests/` should run a non-retryable slot through the summary parser and assert `failure_class == \"non_retryable\"`, which locks the coupling between the log text and the parser.\nQ2: Take only the non-retryable failure, as the issue proposes. That is the case actually seen in run 50163312632. The retry-exhausted path at lines 5661-5671 is a separate behaviour that the evidence does not cover, and widening it would raise rescue cost beyond the minimum fix. To detect the case, check for the existing `failed after non-retryable error` line in `${pass_log_files[0]}`, or use a sidecar marker written by the non-retryable branch; do not change the `failed` status token. Every existing rescue guard stays unchanged: the sole model is not `openai/gpt-6-luna`, Luna is in `REVIEWER_MODELS`, there is no PR-closed sentinel, and the circuit breaker is not `skip_open`. Add a regression test next to the existing sole-reviewer rescue tests. It fails a lone `z-ai/glm-5.3-flash` slot non-retryably and asserts that Luna is invoked and the pass succeeds. It also checks that a slot which failed after retries were exhausted still fails the pass.",
+  "fingerprint": "d4c7f7e2a578edd159cad32e0b71b8efc3d4bf834666e48865560d84636595fd",
+  "lineage": {
+    "issue_number": 11459,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "50167139696",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50167139696",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11459"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261217220323_08b8d072a8",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11459,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "50167139696"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #11459",
+  "timestamps": {
+    "created_at": "2026-12-17T22:03:23Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
