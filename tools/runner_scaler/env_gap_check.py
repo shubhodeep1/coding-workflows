@@ -17,6 +17,7 @@ Exit codes: 0 no droplet-only gap, 2 at least one, 1 the check itself failed.
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import os
 import re
@@ -229,22 +230,30 @@ def check(client: Client, repos: list[str], since: datetime, max_jobs: int) -> d
 	# successful lookup (None included) is reused, a failed one is retried.
 	baseline_cache: dict[tuple[str, int, str], tuple[dict | None, dict | None]] = {}
 	run_jobs_cache: dict = {}
+	# Repositories that listed, and droplet jobs found: a scan in which some
+	# repository listed and nothing failed to read is partial, not failed.
+	repos_listed = 0
+	jobs_found = 0
 	for repo in repos:
 		try:
 			jobs = recent_droplet_jobs(client, repo, since, max_jobs, errors)
-		except (urllib.error.URLError, OSError, ValueError) as error:
+		except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as error:
 			errors.append(f"{repo}: list failed: {error}")
 			repos_failed += 1
 			continue
+		repos_listed += 1
+		jobs_found += len(jobs)
 		for job in jobs:
 			try:
 				found = markers_in(client.job_log(repo, job["id"]))
 			except urllib.error.HTTPError as error:
 				if error.code == 404:  # log expired or never uploaded
+					# Not checked, not an error: must not make a partial scan read as failed.
+					jobs_found -= 1
 					continue
 				errors.append(f"{repo} job {job['id']}: log failed: {error}")
 				continue
-			except (urllib.error.URLError, OSError) as error:
+			except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as error:
 				errors.append(f"{repo} job {job['id']}: log failed: {error}")
 				continue
 			scanned += 1
@@ -258,7 +267,7 @@ def check(client: Client, repos: list[str], since: datetime, max_jobs: int) -> d
 					baseline_job = hosted_baseline(client, repo, job["_workflow_id"], job["name"], run_jobs_cache)
 					baseline = markers_in(client.job_log(repo, baseline_job["id"])) if baseline_job else None
 					baseline_cache[cache_key] = (baseline_job, baseline)
-			except (urllib.error.URLError, OSError) as error:
+			except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as error:
 				errors.append(f"{repo} job {job['id']}: baseline failed: {error}")
 				baseline_job, baseline = None, None
 			for name, line in sorted(found.items()):
@@ -278,6 +287,8 @@ def check(client: Client, repos: list[str], since: datetime, max_jobs: int) -> d
 	return {
 		"since": since.strftime("%Y-%m-%dT%H:%M:%SZ"),
 		"jobs_scanned": scanned,
+		"repos_listed": repos_listed,
+		"jobs_found": jobs_found,
 		"api_calls": client.calls,
 		"gaps": gaps,
 		"shared": shared,
@@ -331,6 +342,11 @@ def main(argv: list[str] | None = None) -> int:
 	)
 	for error in summary["errors"]:
 		print(f"ENV_GAP_CHECK error {error}", file=sys.stderr)
+	if summary["errors"] and not failed:
+		# Partial scan: the exit code stays as before (a transient single-job
+		# error must not page), but the run shows an annotation so a consumer
+		# whose reads keep failing does not look checked.
+		print(f"::warning::Runner env gap check skipped part of the scan ({len(summary['errors'])} error(s)); see ENV_GAP_CHECK error lines.")
 	if summary["gaps"] and args.telegram_output:
 		with open(args.telegram_output, "w", encoding="utf-8") as handle:
 			handle.write(telegram_text(summary))

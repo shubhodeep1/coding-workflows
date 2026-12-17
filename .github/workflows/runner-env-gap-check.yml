@@ -25,11 +25,11 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # Own job (§26): 0 -> 24 jobs a day. No existing hourly job reads consumer
-  # job logs, and the nearest scheduled ones (internal-orchestrate-poll.yml,
-  # runner-scaler-health-probe.yml) hold different secrets and permissions;
-  # folding the scan into them would widen their privileges and tie this
-  # alert to their health.
+  # Own job (§26): 0 -> 1 job an hour (and one per manual dispatch). It holds
+  # GH_PAT (reads every consumer's job logs) plus the Telegram secrets; the
+  # other scheduled jobs here run at other times and hold different secrets,
+  # and a slow scan (up to 30 minutes when rate-limited) must not delay or
+  # fail them.
   env-gap-check:
     if: github.repository == 'shubhodeep1/coding-workflows'
     runs-on: ubuntu-26.04
@@ -39,10 +39,11 @@ jobs:
         uses: actions/checkout@v7
         with:
           # Default branch only: a dispatch on another branch must not run that
-          # branch's scan script with GH_PAT (scheduled runs are already on the
-          # default branch; github.ref_name covers a payload without it).
+          # branch's env_gap_check.py with GH_PAT.
           ref: ${{ github.event.repository.default_branch || github.ref_name }}
           fetch-depth: 1
+          # No later step runs git; keep the job token out of .git/config.
+          persist-credentials: false
 
       - name: Scan do-runner job logs
         id: scan

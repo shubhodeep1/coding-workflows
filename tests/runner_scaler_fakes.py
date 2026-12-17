@@ -50,6 +50,7 @@ class FakeGitHub:
 		self.calls: list[tuple[Any, ...]] = []
 		self.fail: dict[str, ApiError] = {}
 		self.next_runner_id = 500
+		self.job_status: dict[int, str] = {}
 
 	def _maybe_fail(self, name: str) -> None:
 		if name in self.fail:
@@ -81,6 +82,15 @@ class FakeGitHub:
 	def list_run_jobs(self, repo: str, run_id: int) -> list[dict[str, Any]]:
 		self.calls.append(("jobs", repo, run_id))
 		return list(self.jobs.get(run_id, []))
+
+	def get_job(self, repo: str, job_id: int) -> dict[str, Any]:
+		self.calls.append(("job", repo, job_id))
+		self._maybe_fail("job")
+		for jobs in self.jobs.values():
+			for job in jobs:
+				if job.get("id") == job_id:
+					return dict(job)
+		return {"id": job_id, "status": self.job_status.get(job_id, "queued")}
 
 	def job_annotations(self, repo: str, job_id: int) -> Any:
 		self.calls.append(("annotations", repo, job_id))
