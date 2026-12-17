@@ -1,0 +1,2 @@
+<!-- agents: section="Stable log prefixes (contractual)" -->
+- `RUNNER_SCALER` warm pool (`RUNNER_SCALER_WARM_POOL`, `tools/runner_scaler/runner_scaler/reconcile.py`): `outcome=warm_targets pool=<n> targets=<owner/repo:n,...>` when the per-repository split changes, `outcome=created ... warm=1` for a spare droplet, `outcome=destroyed reason=warm_recycled` for an idle spare older than `RUNNER_SCALER_WARM_MAX_AGE_MINUTES`; `outcome=started` adds `warm_pool=<n>`.
