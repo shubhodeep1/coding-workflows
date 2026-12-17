@@ -1,0 +1,21 @@
+{
+  "discovered_at": "2026-12-17T01:39:29Z",
+  "issue_number": null,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 002 as out-of-scope; anchor=tools/runner_scaler/bootstrap/rebake.sh:185-193; cited_path=tools/runner_scaler/bootstrap/rebake.sh; files_touched=.github/workflows/implement.yml, changelog.d/11350-implement-npm-prefix-guard.md, changelog.d/11405-release-ci-gate-failed-jobs.md, scripts/release_ci_gate.sh, tests/test_implement_npm_prefix_guard.py, tests/test_release_ci_gate.py, tests/test_workflow_checkout_integration_ref_audit.py, tools/runner_scaler/env_gap_check.py.",
+  "phase": "review_autofix",
+  "pr_number": 11414,
+  "record_id": "lesson_20261217013929_892783f847",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "tools/runner_scaler/bootstrap/rebake.sh",
+    ".github/workflows/implement.yml",
+    "changelog.d/11350-implement-npm-prefix-guard.md",
+    "changelog.d/11405-release-ci-gate-failed-jobs.md",
+    "scripts/release_ci_gate.sh",
+    "tests/test_implement_npm_prefix_guard.py",
+    "tests/test_release_ci_gate.py",
+    "tests/test_workflow_checkout_integration_ref_audit.py",
+    "tools/runner_scaler/env_gap_check.py"
+  ]
+}
