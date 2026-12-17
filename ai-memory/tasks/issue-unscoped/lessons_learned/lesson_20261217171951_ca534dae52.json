@@ -1,0 +1,16 @@
+{
+  "discovered_at": "2026-12-17T17:19:51Z",
+  "issue_number": null,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 001 as out-of-scope; anchor=tools/runner_scaler/bootstrap/runner-boot.sh:394; cited_path=external check `copilot-pull-request-reviewer` (run 50109581671, job 154502639298; no repository file); files_touched=changelog.d/11455-runner-boot-docker-compose.md, tests/test_runner_scaler_bootstrap.py, tools/runner_scaler/bootstrap/runner-boot.sh.",
+  "phase": "review_autofix",
+  "pr_number": 11455,
+  "record_id": "lesson_20261217171951_ca534dae52",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "external check `copilot-pull-request-reviewer` (run 50109581671, job 154502639298; no repository file)",
+    "tools/runner_scaler/bootstrap/runner-boot.sh",
+    "changelog.d/11455-runner-boot-docker-compose.md",
+    "tests/test_runner_scaler_bootstrap.py"
+  ]
+}
