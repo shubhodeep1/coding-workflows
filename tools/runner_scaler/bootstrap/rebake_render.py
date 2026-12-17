@@ -3,6 +3,8 @@ fingerprint runs, and read or change the scaler app's spec (doctl JSON)."""
 from __future__ import annotations
 
 import json
+import os
+import re
 import sys
 from datetime import datetime, timezone
 
@@ -32,13 +34,42 @@ done
 for series in "${BAKE_PYTHON_SERIES[@]}"; do
 	compgen -G "${TOOL_CACHE_DIR}/Python/${series}.*/x64.complete" > /dev/null || fail_boot "python_missing_${series}"
 done
+for repo in "${BAKE_REPOS[@]}"; do
+	name="${repo#*/}"
+	dir="${WORK_DIR}/${name}/${name}"
+	[ "$(runuser -u "${RUNNER_USER}" -- git -C "${dir}" config --get remote.origin.url 2> /dev/null)" = "https://github.com/${repo}" ] || fail_boot "repo_missing_${name}"
+	runuser -u "${RUNNER_USER}" -- git -C "${dir}" rev-parse -q --verify HEAD > /dev/null || fail_boot "repo_broken_${name}"
+done
+[ ! -e /root/.ssh/authorized_keys ] || fail_boot bake_key_left
+[ ! -e "${BAKE_REPO_INBOX}" ] || fail_boot repo_inbox_left
 console "outcome=verified fingerprint=$(bake_fingerprint)"
 sync || true
 shutdown -h now || poweroff -f""",
 }
 
 
-def render(path: str, mode: str) -> str:
+REPO_RE = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
+SSH_KEY_RE = re.compile(r"ssh-ed25519 [A-Za-z0-9+/=]+")
+
+
+def preload_settings(mode: str, environ: dict[str, str]) -> str:
+	"""BAKE_REPOS (bake and verify) and BAKE_SSH_KEY (bake) from REBAKE_REPOS and REBAKE_SSH_KEY."""
+	repos = environ.get("REBAKE_REPOS", "").replace(",", " ").split()
+	if mode not in ("bake", "verify") or not repos:
+		return ""
+	for repo in repos:
+		if not REPO_RE.fullmatch(repo):
+			raise SystemExit(f"bad repository {repo!r} in REBAKE_REPOS")
+	lines = ["BAKE_REPOS=(" + " ".join(repos) + ")"]
+	if mode == "bake":
+		key = " ".join(environ.get("REBAKE_SSH_KEY", "").split()[:2])
+		if not SSH_KEY_RE.fullmatch(key):
+			raise SystemExit("REBAKE_SSH_KEY must be an ssh-ed25519 public key when REBAKE_REPOS is set")
+		lines.append(f"BAKE_SSH_KEY='{key}'")
+	return "\n".join(lines) + "\n"
+
+
+def render(path: str, mode: str, environ: dict[str, str] | None = None) -> str:
 	text = open(path, encoding="utf-8").read()
 	for placeholder, value in PLACEHOLDERS.items():
 		if text.count(placeholder) != 1:
@@ -47,7 +78,8 @@ def render(path: str, mode: str) -> str:
 	body = text.rstrip("\n")
 	if not body.endswith("\n" + MAIN_CALL):
 		raise SystemExit(f"{path} must end with {MAIN_CALL}")
-	return body[: -len(MAIN_CALL)] + TAILS[mode] + "\n"
+	settings = preload_settings(mode, os.environ if environ is None else environ)
+	return body[: -len(MAIN_CALL)] + settings + TAILS[mode] + "\n"
 
 
 def _services(spec: dict) -> list:
@@ -85,9 +117,9 @@ def set_image(spec: dict, image: str) -> dict:
 	return spec
 
 
-def age_days(created_at: str) -> int:
+def age_hours(created_at: str) -> int:
 	created = datetime.fromisoformat(created_at.strip().replace("Z", "+00:00"))
-	return int((datetime.now(timezone.utc) - created).total_seconds() // 86400)
+	return int((datetime.now(timezone.utc) - created).total_seconds() // 3600)
 
 
 def main(argv: list[str]) -> None:
@@ -98,8 +130,8 @@ def main(argv: list[str]) -> None:
 		print(spec_field(json.load(open(argv[2], encoding="utf-8")), argv[3]))
 	elif command == "set-image":
 		print(json.dumps(set_image(json.load(open(argv[2], encoding="utf-8")), argv[3]), indent=2))
-	elif command == "age-days":
-		print(age_days(argv[2]))
+	elif command == "age-hours":
+		print(age_hours(argv[2]))
 	else:
 		raise SystemExit(f"unknown command {command}")
 

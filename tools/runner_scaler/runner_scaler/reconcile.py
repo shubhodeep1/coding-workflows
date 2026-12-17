@@ -71,6 +71,9 @@ SCAN_GRACE_SECONDS = 60
 DO_LIST_FAILURES_BEFORE_ALERT = 3
 # Overdue queued jobs re-read per repository per pass before a queued_without_supply page.
 STALE_CHECKS_PER_PASS = 5
+# A job re-read by _oldest_still_queued is not re-read again for this long, so
+# an overdue queue costs at most 12 get_job calls an hour per job.
+STALE_CHECK_RETRY_SECONDS = 300
 # A job a webhook reported as started or completed is kept out of the queue for
 # this long, so a full scan that read it as queued just before it started cannot
 # put it back.
@@ -179,6 +182,7 @@ class Scaler:
 		self.rerun_deferred_logged: set[tuple[str, int]] = set()
 		self.rerun_last_try: dict[tuple[str, int], float] = {}
 		self.annotation_attempts: dict[int, int] = {}
+		self.stale_checked: dict[int, float] = {}
 		self.last_full_scan = 0.0
 		self.last_pass_completed = clock()
 
@@ -659,13 +663,25 @@ class Scaler:
 		threshold = now - self.config.queue_alert_minutes * 60
 		oldest = now
 		checked = 0
+		rate_limited = False
+		for checked_id, checked_at in list(self.stale_checked.items()):
+			if now - checked_at >= STALE_CHECK_RETRY_SECONDS:
+				del self.stale_checked[checked_id]
 		for job_id, first_seen in sorted(jobs.items(), key=lambda item: item[1]):
-			if first_seen >= threshold or checked >= STALE_CHECKS_PER_PASS:
+			if first_seen >= threshold or checked >= STALE_CHECKS_PER_PASS or rate_limited or job_id in self.stale_checked:
 				oldest = min(oldest, first_seen)
 				continue
 			checked += 1
+			self.stale_checked[job_id] = now
 			try:
 				status = str(self.github.get_job(repo, job_id).get("status") or "")
+			except RateLimited as exc:
+				# Stop for this pass: more lookups would only spend the budget the
+				# runner lists need. The job counts as still queued, so it pages.
+				self.log("stale_check_failed", repo=repo, job=job_id, status=exc.status, reason="rate_limited")
+				rate_limited = True
+				oldest = min(oldest, first_seen)
+				continue
 			except ApiError as exc:
 				self.log("stale_check_failed", repo=repo, job=job_id, status=exc.status)
 				status = "queued"
