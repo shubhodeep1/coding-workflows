@@ -9696,15 +9696,6 @@ security_pass_handle_failed_fix_issue() {
   fi
   fix_cycle_label="$(jq -r '((.security_pass_cycle // 0) + 1 | tostring) + "/" + $max' --arg max "${MAX_SECURITY_PASS_CYCLES}" "${STATE_FILE}" 2>/dev/null || echo "?/${MAX_SECURITY_PASS_CYCLES}")"
 
-  # Issue #11338: only the pipeline login's post-Codex comments may add
-  # blockers or force a deferral. When that login cannot be resolved and a
-  # post-Codex comment exists, keep the fixing state untouched for a retry.
-  if ! post_codex_trusted_comments_filter security_pass_fix "${issue_number}" heading "${comments_json}"; then
-    if ! printf '%s' "${comments_json}" | jq -e 'any(.[]?; (.body // "") | (test("^## Post-Codex validation") or contains("IMPLEMENT_FIXUP_BLOCKERS_V1"))) | not' >/dev/null 2>&1; then
-      echo "Security-pass fix issue #${issue_number} (cycle ${fix_cycle_label}) is implementation-failed but the pipeline login is unavailable for the post-Codex comment author filter; retaining fixing state for retry."
-      return 0
-    fi
-  fi
   # Issue #11315: only Post-Codex comments by the pipeline login may name
   # blockers (same rule as the wave re-issue loop). Fail closed: when the
   # login is unknown, keep the fixing state and retry on a later tick.
@@ -21972,9 +21963,13 @@ sync_implementation_fixup_blockers() {
 # only that login's comments may be read. Anyone else who can comment on the
 # issue could otherwise forge a heading and add blockers, force an endless
 # deferral or inject issue references into the replacement body.
+# The heading readers (implementation-failed reissue loop and
+# security_pass_handle_failed_fix_issue) use the #11315 filter
+# filter_trusted_post_codex_comments only, so a forged comment is filtered
+# and logged once; this helper guards sync_implementation_fixup_blockers.
 #
 # Contract:
-#   Inputs:  <reader> impl_failed_reissue|security_pass_fix|fixup_blockers
+#   Inputs:  <reader> log label (fixup_blockers today)
 #            <issue> issue number (log only)
 #            <kind> heading (body matches ^## Post-Codex validation) or
 #                   marker (body contains IMPLEMENT_FIXUP_BLOCKERS_V1)
@@ -45812,20 +45807,8 @@ ${RB_FIX_DESC}
       IF_DEFER_REASON="unable to fetch issue comments for post-codex blocker detection"
     fi
 
-    # Issue #11338: only the pipeline login's post-Codex comments may add
-    # blockers, force a deferral or feed the replacement issue body. When
-    # that login cannot be resolved and such a comment exists, skip this
-    # issue for the tick with no state change (fail closed).
-    IF_TRUSTED_POST_CODEX_COMMENTS_JSON='[]'
-    if post_codex_trusted_comments_filter impl_failed_reissue "${if_issue}" heading "${IF_COMMENTS_JSON}"; then
-      IF_TRUSTED_POST_CODEX_COMMENTS_JSON="${POST_CODEX_TRUSTED_COMMENTS_JSON}"
-    elif ! echo "${IF_COMMENTS_JSON}" | jq -e 'any(.[]?; (.body // "") | (test("^## Post-Codex validation") or contains("IMPLEMENT_FIXUP_BLOCKERS_V1"))) | not' >/dev/null 2>&1; then
-      echo "Skipping implementation-failed reissue for #${if_issue} this tick: pipeline login unavailable for post-Codex comment author filter"
-      continue
-    fi
-
-    IF_POST_CODEX_ANY_COMMENT_JSON="$(echo "${IF_TRUSTED_POST_CODEX_COMMENTS_JSON}" | jq -c '[.[] | select((.body // "") | test("^## Post-Codex validation"))] | max_by([(.created_at // ""), ((.id // 0) | tonumber? // 0)]) // empty' 2>/dev/null || true)"
-    IF_POST_CODEX_FIX_COMMENT_JSON="$(echo "${IF_TRUSTED_POST_CODEX_COMMENTS_JSON}" | jq -c '[.[] | select((.body // "") | startswith("## Post-Codex validation diagnosed follow-up fixes"))] | max_by([(.created_at // ""), ((.id // 0) | tonumber? // 0)]) // empty' 2>/dev/null || true)"
+    IF_POST_CODEX_ANY_COMMENT_JSON="$(echo "${IF_TRUSTED_COMMENTS_JSON}" | jq -c '[.[] | select((.body // "") | test("^## Post-Codex validation"))] | max_by([(.created_at // ""), ((.id // 0) | tonumber? // 0)]) // empty' 2>/dev/null || true)"
+    IF_POST_CODEX_FIX_COMMENT_JSON="$(echo "${IF_TRUSTED_COMMENTS_JSON}" | jq -c '[.[] | select((.body // "") | startswith("## Post-Codex validation diagnosed follow-up fixes"))] | max_by([(.created_at // ""), ((.id // 0) | tonumber? // 0)]) // empty' 2>/dev/null || true)"
 
     IF_PARSED_BLOCKERS_JSON='[]'
     IF_PARSED_BLOCKER_COUNT=0

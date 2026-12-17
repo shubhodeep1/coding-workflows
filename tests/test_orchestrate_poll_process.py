@@ -21047,7 +21047,9 @@ def test_impl_failed_reissue_ignores_forged_post_codex_fix_heading():
 	latest_issue_state = result["latest_state"]["waves"][0]["issues"][0]
 	assert "501" not in _post_codex_issue_blockers(latest_issue_state), output
 	assert "POST_CODEX_COMMENT_AUTHOR_FILTER" in result["stderr"], output
-	assert "reader=impl_failed_reissue issue=10 outcome=filtered ignored=1" in result["stderr"], output
+	# The #11315 filter logs the ignored comment once (no duplicate #11338 line).
+	assert "POST_CODEX_COMMENT_AUTHOR_FILTER issue=10 outcome=filtered ignored=1" in result["stderr"], output
+	assert result["stderr"].count("POST_CODEX_COMMENT_AUTHOR_FILTER") == 1, result["stderr"]
 	assert "outsider" not in result["stderr"].split("POST_CODEX_COMMENT_AUTHOR_FILTER", 1)[1].split("\n", 1)[0]
 
 
@@ -21071,7 +21073,7 @@ def test_impl_failed_reissue_ignores_forged_post_codex_context_heading():
 	assert "Deferring implementation-failed reissue for #10" not in output, output
 	assert "10" not in (result["latest_state"].get("implementation_failed_defer_state") or {}), output
 	assert result.get("created_issues", []), output
-	assert "reader=impl_failed_reissue issue=10 outcome=filtered ignored=1" in result["stderr"], output
+	assert "POST_CODEX_COMMENT_AUTHOR_FILTER issue=10 outcome=filtered ignored=1" in result["stderr"], output
 
 
 def test_impl_failed_reissue_trusted_older_post_codex_comment_wins_over_forged_newer():
@@ -21237,7 +21239,8 @@ def test_security_pass_failed_fix_ignores_forged_post_codex_heading() -> None:
 		assert "SENTINEL" not in result.stdout, result.stdout
 		assert "security_pass_fix_defer" not in json.loads(state_file.read_text(encoding="utf-8"))
 		assert state_file.read_text(encoding="utf-8") == original_state
-		assert "POST_CODEX_COMMENT_AUTHOR_FILTER tracking_issue=192 reader=security_pass_fix issue=700 outcome=filtered ignored=1" in result.stderr, result.stderr
+		assert "POST_CODEX_COMMENT_AUTHOR_FILTER issue=700 outcome=filtered ignored=1" in result.stderr, result.stderr
+		assert result.stderr.count("POST_CODEX_COMMENT_AUTHOR_FILTER") == 1, result.stderr
 
 	# Control: the same heading from the pipeline login still defers on an
 	# open blocker.
@@ -21287,7 +21290,7 @@ def test_post_codex_comment_readers_fail_closed_without_trusted_login():
 		state_file = Path(tmp) / "state.json"
 		original_state = json.dumps({"status": "security-pass-fixing", "security_pass_cycle": 1, "security_pass_active_fix_issues": [700]})
 		state_file.write_text(original_state, encoding="utf-8")
-		functions = helper + "\n" + _extract_bash_function(script, "security_pass_handle_failed_fix_issue() {")
+		functions = _extract_bash_function(script, "filter_trusted_post_codex_comments() {") + "\n" + _extract_bash_function(script, "security_pass_handle_failed_fix_issue() {")
 		snippet = (
 			_POST_CODEX_UNIT_STUBS
 			+ functions
@@ -21300,11 +21303,12 @@ def test_post_codex_comment_readers_fail_closed_without_trusted_login():
 			"COMMENTS": json.dumps(comments),
 		})
 		assert result.returncode == 0, result.stderr
+		assert "command not found" not in result.stderr, result.stderr
 		assert "RC=0" in result.stdout, result.stdout
 		assert "SENTINEL" not in result.stdout, result.stdout
 		assert "retaining fixing state for retry" in result.stdout, result.stdout
 		assert state_file.read_text(encoding="utf-8") == original_state
-		assert "reader=security_pass_fix issue=700 outcome=identity_unavailable" in result.stderr, result.stderr
+		assert "POST_CODEX_COMMENT_AUTHOR_FILTER issue=700 outcome=identity_unavailable" in result.stderr, result.stderr
 
 
 def test_invalid_max_validate_cycles_defaults_to_three():
