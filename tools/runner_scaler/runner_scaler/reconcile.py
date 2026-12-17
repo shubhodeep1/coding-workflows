@@ -176,6 +176,9 @@ class Scaler:
 		self.created: dict[str, tuple[float, str]] = {}
 		self.online_seen: set[str] = set()
 		self.counted: set[str] = set()
+		# Overdue job id -> when _oldest_still_queued last re-read it, so a stuck
+		# repository costs at most one get_job per job per queue_alert_minutes.
+		self.stale_checked: dict[int, float] = {}
 		self.idle_since: dict[str, float] = {}
 		self.deleted: dict[int, float] = {}
 		self.pending_reruns: dict[tuple[str, int], float] = {}
