@@ -633,6 +633,22 @@ def test_operator_step_tick_never_ticks_a_sourced_entry_with_a_human_step(
 	assert again["ticked"] == ["pr-1"] and again["skipped"] == {"human_steps": 1, "already_done": 1}
 
 
+def test_operator_step_tick_keeps_a_sourced_variable_step_with_a_dormant_line_open(
+		fake: FakeGitHub, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+	# The shape of the activation entries the promote cycle ticked on tracker
+	# #10041 (2026-12-07): a variable a person sets after the release, with a
+	# dormant line naming that variable. The release reaching stable is not it.
+	repo, base, stable, _ = _git_repo(tmp_path)
+	number = _tracker(fake)
+	person_step = {"title": "Set SANDBOX_SOLC_VERSIONS on the Solidity consumer",
+		"instructions": "After this change reaches @stable, set the repository variable SANDBOX_SOLC_VERSIONS=0.8.34.",
+		"dormant_until": "vars.SANDBOX_SOLC_VERSIONS (default empty)"}
+	_entry_comment(fake, number, 10, writer.render_entry("project-9169", "Activation of project #9169", [person_step], base))
+	result = writer.tick(REPO, stable, str(repo), BOT)
+	assert result["ticked"] == [] and result["skipped"] == {"human_steps": 1} and _posts(fake, number) == []
+	assert f"OPERATOR_STEP_TICK key=project-9169 outcome=human_steps stable={stable[:7]}" in capsys.readouterr().err
+
+
 def test_operator_step_tick_keeps_an_entry_with_an_unparsed_unticked_row_open(
 		fake: FakeGitHub, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
 	# _render_ticked flips every `- [ ]` row, but the release-only rule sees only
