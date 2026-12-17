@@ -6722,11 +6722,25 @@ _merge_lease_priority_head_prefixes()
 # linked issue the merge train verified as priority; each gets
 # _merge_lease_order_key's <linked_priority> 1. A value that is not a list of
 # positive numbers is ignored; empty gives exactly the order as before.
+# Optional <hold_skip> (6th, issue #11342): only the literal `1` turns it on.
+# Then every row other than the candidate whose labels match a configured
+# hold label (_merge_lease_hold_labels, read once per call) is passed over
+# before the skip, exclude and order-key logic, and does not count towards
+# MERGE_LEASE_QUEUE_LEN / MERGE_LEASE_QUEUE_PRS. Each such row logs
+# `MERGE_LEASE_QUEUE_HOLD_SKIP pr=<n> label=<configured label>` once per
+# call on stderr (stdout is the returned PR number). Only the update-mode
+# gates pass it (with revocation on): the tick passes hold-labelled waiters
+# over itself (_merge_lease_pr_eligible, reason=hold_label, which also
+# unlabels them), so the tick callers and _merge_lease_queue_order never do.
 _merge_lease_queue_first()
 {
 	local lease_pulls_json="$1" lease_candidate="${2:-}" lease_label="${MERGE_LEASE_WAIT_LABEL:-ai:merge-lease-wait}"
 	local lease_skips="${3:-}" lease_exclude="${4:-}" lease_row_head lease_row_rest lease_row_ref
 	local lease_linked_csv="${5:-}" lease_linked_flag
+	local lease_hold_list="" lease_hold_hit="" lease_hold_logged=","
+	if [ "${6:-}" = "1" ]; then
+		lease_hold_list="$(_merge_lease_hold_labels)"
+	fi
 	[[ "${lease_linked_csv}" =~ ^[1-9][0-9]*(,[1-9][0-9]*)*$ ]] || lease_linked_csv=""
 	local lease_row_repo
 	lease_row_repo="$(printf '%s' "${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}" | tr '[:upper:]' '[:lower:]')"
@@ -6743,6 +6757,16 @@ _merge_lease_queue_first()
 		lease_labels="${lease_row_rest#*$'\t'}"
 		[[ "${lease_num}" =~ ^[1-9][0-9]*$ ]] || continue
 		if [ "${lease_num}" != "${lease_candidate}" ] && ! printf ',%s,' "${lease_labels}" | grep -Fq ",${lease_label},"; then
+			continue
+		fi
+		# Issue #11342: a parked (hold-labelled) waiter never takes the lease,
+		# so it must not rank ahead of the others in update mode.
+		if [ -n "${lease_hold_list}" ] && [ "${lease_num}" != "${lease_candidate}" ] \
+			&& lease_hold_hit="$(_merge_lease_hold_label_match "$(printf '%s' "${lease_labels}" | tr ',' '\n')" "${lease_hold_list}")"; then
+			if [[ "${lease_hold_logged}" != *",${lease_num},"* ]]; then
+				echo "MERGE_LEASE_QUEUE_HOLD_SKIP pr=${lease_num} label=${lease_hold_hit}" >&2
+				lease_hold_logged+="${lease_num},"
+			fi
 			continue
 		fi
 		if [ -n "${lease_exclude}" ] && printf ',%s,' "${lease_exclude}" | grep -Fq ",${lease_num},"; then
@@ -7059,6 +7083,34 @@ _merge_lease_has_hold_label()
 	hold_list="$(_merge_lease_hold_labels)"
 	[ -n "${hold_list}" ] || return 1
 	printf '%s\n' "${hold_have}" | grep -Fxiq -f <(printf '%s\n' "${hold_list}") 2>/dev/null
+}
+
+# _merge_lease_hold_label_match <labels_nl> [<hold_list>] (issue #11342)
+# As _merge_lease_has_hold_label, but prints the first configured hold label
+# (a _merge_lease_hold_labels entry, never the PR's own label text) that
+# matches a line of <labels_nl> (fixed-string, whole-line, case-insensitive),
+# with every character outside [A-Za-z0-9:._/-] printed as `_`. 0 on a match,
+# 1 otherwise or when the hold list is off. Optional <hold_list>: the list
+# already computed by the caller (an empty value means the list is off), so a
+# caller looping over rows reads it once. No API call.
+_merge_lease_hold_label_match()
+{
+	local hlm_have="${1:-}" hlm_list hlm_entry
+	[ -n "${hlm_have}" ] || return 1
+	if [ "$#" -ge 2 ]; then
+		hlm_list="${2:-}"
+	else
+		hlm_list="$(_merge_lease_hold_labels)"
+	fi
+	[ -n "${hlm_list}" ] || return 1
+	while IFS= read -r hlm_entry; do
+		[ -n "${hlm_entry}" ] || continue
+		if printf '%s\n' "${hlm_have}" | grep -Fxiq -- "${hlm_entry}" 2>/dev/null; then
+			printf '%s' "${hlm_entry}" | tr -c 'A-Za-z0-9:._/-' '_'
+			return 0
+		fi
+	done <<< "${hlm_list}"
+	return 1
 }
 
 # Issue #10963: release the merge lease as soon as a holder's final-CI run for
@@ -7945,12 +7997,24 @@ _merge_lease_unlabel_conflict_released()
 # PR_CHECKS_GATE_SUP_SELF_LOGIN_CACHE) and at most 10 commit-statuses
 # reads per call (entries past the cap stay). Fail-closed for the skip: a
 # failed login or statuses read keeps the entry (today's rule). Returns 0.
+# Issue #11342: an entry of a PR other than <candidate> is dropped only when
+# the tick could grant that PR, so a parked PR never blocks the queue:
+# (a) a PR whose listing labels match a configured hold label
+# (_merge_lease_hold_labels) keeps its entry, decided before any read (a hold
+# label costs no API read), and so does a PR whose listing title carries
+# `[skip ai]` (the tick's skip_ai refusal); (b) with MERGE_LEASE_READY_GRANT_ENABLED on and
+# REVIEW_FINAL_CI_WORKFLOW non-empty, a PR whose newest `ci/final` status in
+# the same statuses response is not `success` (absent, pending, failure,
+# error, or a jq failure) keeps its entry, as _merge_lease_pr_ready decides.
+# No extra API call. The candidate keeps the rule above (its own final-CI
+# wait is _merge_lease_direct_ready's).
 _MERGE_LEASE_GATE_LOGIN=""
 _merge_lease_skips_effective()
 {
 	local eff_skips="${1:-}" eff_pulls="${2:-}" eff_cand="${3:-}" eff_label="${MERGE_LEASE_WAIT_LABEL:-ai:merge-lease-wait}"
 	local eff_repo="${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}" eff_rows eff_entry eff_pair eff_head eff_reads=0
 	local eff_statuses eff_gate eff_login="" eff_drop="" eff_token_fp=""
+	local eff_hold_list="" eff_held="" eff_hnum eff_hlabels eff_num eff_final eff_hskip
 	MERGE_LEASE_SKIPS_EFFECTIVE="${eff_skips}"
 	[ -n "${eff_skips}" ] || return 0
 	[[ "${eff_repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || return 0
@@ -7959,10 +8023,30 @@ _merge_lease_skips_effective()
 		| select(((.number // "") | tostring) == $c or ([ (.labels // [])[] | if type == "object" then .name else . end ] | index($l) != null))
 		| "\(.number):\($hs)" ] | .[]' <<< "${eff_pulls}" 2>/dev/null)" || eff_rows=""
 	[ -n "${eff_rows}" ] || return 0
+	# Issue #11342 (a): the open, wait-labelled, non-candidate PRs that carry
+	# a hold label, or a `[skip ai]` title (case-insensitive, as
+	# _merge_lease_pr_eligible's skip_ai refusal), from the listing already
+	# passed in (no call).
+	eff_hold_list="$(_merge_lease_hold_labels)"
+	while IFS=$'\t' read -r eff_hnum eff_hskip eff_hlabels; do
+		[[ "${eff_hnum}" =~ ^[1-9][0-9]*$ ]] || continue
+		if [ "${eff_hskip}" = "1" ] || { [ -n "${eff_hold_list}" ] \
+			&& _merge_lease_hold_label_match "$(printf '%s' "${eff_hlabels}" | tr ',' '\n')" "${eff_hold_list}" >/dev/null; }; then
+			eff_held+="${eff_hnum}"$'\n'
+		fi
+	done < <(jq -r --arg l "${eff_label}" --arg c "${eff_cand}" '[ .[]? | if type == "array" then .[] else . end | select(type == "object")
+		| [ (.labels // [])[] | if type == "object" then .name else . end | tostring | gsub("[\t\n\r,]"; "") ] as $ls
+		| select(((.number // "") | tostring) != $c and ($ls | index($l) != null))
+		| (if ((.title // "") | tostring | ascii_downcase | contains("[skip ai]")) then "1" else "0" end) as $sk
+		| "\(.number)\t\($sk)\t\($ls | join(","))" ] | .[]' <<< "${eff_pulls}" 2>/dev/null)
 	while IFS= read -r eff_entry; do
 		_merge_lease_skip_is_soft "${eff_entry}" || continue
 		eff_pair="${eff_entry%%:*}:$(printf '%s' "${eff_entry#*:}" | cut -d: -f1)"
 		printf '%s\n' "${eff_rows}" | grep -Fxq -- "${eff_pair}" || continue
+		eff_num="${eff_entry%%:*}"
+		if [ "${eff_num}" != "${eff_cand}" ] && [ -n "${eff_held}" ] && printf '%s' "${eff_held}" | grep -Fxq -- "${eff_num}"; then
+			continue
+		fi
 		[ "${eff_reads}" -lt 10 ] || break
 		if [ -z "${eff_login}" ]; then
 			# Once per call, from the token-keyed login cache of the head-gate
@@ -7988,11 +8072,39 @@ _merge_lease_skips_effective()
 		eff_statuses="$(gh_retry _safe_gh_jq "repos/${eff_repo}/commits/${eff_head}/statuses?per_page=100" 2>/dev/null)" || continue
 		eff_gate="$(jq -r '[ .[]? | select(type == "object" and .context == "ai-review/head-gate") ][0] | if . == null then "" else "\(.state) \((.creator.login // "") | ascii_downcase)" end' <<< "${eff_statuses}" 2>/dev/null)" || continue
 		[ "${eff_gate}" = "success ${_MERGE_LEASE_GATE_LOGIN}" ] || continue
+		# Issue #11342 (b): newest first, as _merge_lease_pr_ready's read.
+		if [ "${eff_num}" != "${eff_cand}" ] && _merge_lease_ready_grant_enabled && [ -n "${REVIEW_FINAL_CI_WORKFLOW:-}" ]; then
+			eff_final="$(jq -r '[ .[]? | select(type == "object" and .context == "ci/final") ][0] | if . == null then "absent" else ((.state // "") | tostring) end' <<< "${eff_statuses}" 2>/dev/null)" || continue
+			[ "${eff_final}" = "success" ] || continue
+		fi
 		eff_drop+="${eff_entry}"$'\n'
 	done < <(printf '%s\n' "${eff_skips}" | sed '/^$/d')
 	[ -n "${eff_drop}" ] || return 0
 	MERGE_LEASE_SKIPS_EFFECTIVE="$(printf '%s\n' "${eff_skips}" | sed '/^$/d' | grep -Fxv -f <(printf '%s' "${eff_drop}") || true)"
 	return 0
+}
+
+# _merge_lease_reported_holder [<pulls_json>] (issue #11342): the holder to
+# report for the record _merge_lease_read just read: MERGE_LEASE_PR only when
+# the lease is live (_merge_lease_is_held) and the PR is a number, and, when
+# <pulls_json> (an open-PR listing array) is given, only when that listing
+# shows it open; else `-`. A released or expired record keeps its last
+# holder in MERGE_LEASE_PR (the record write path and many log lines rely on
+# that), so callers that report a live holder use this instead. No API call.
+_merge_lease_reported_holder()
+{
+	local rph_pr="${MERGE_LEASE_PR:-}" rph_pulls="${1:-}"
+	if ! [[ "${rph_pr}" =~ ^[1-9][0-9]*$ ]] || ! _merge_lease_is_held 2>/dev/null; then
+		printf '%s' "-"
+		return 0
+	fi
+	if [ -n "${rph_pulls}" ] && jq -e 'type == "array"' >/dev/null 2>&1 <<< "${rph_pulls}" \
+		&& ! jq -e --argjson n "${rph_pr}" '[ .[]? | if type == "array" then .[] else . end
+			| select(type == "object" and .number == $n and (((.state // "open") | tostring | ascii_downcase) == "open")) ] | length > 0' >/dev/null 2>&1 <<< "${rph_pulls}"; then
+		printf '%s' "-"
+		return 0
+	fi
+	printf '%s' "${rph_pr}"
 }
 
 # Phase 5 (Refs #9781): ` holders=<n>` is appended only with 2+ live holders;
@@ -8506,6 +8618,9 @@ _merge_lease_gate_multi()
 				;;
 		esac
 	fi
+	# Issue #11342: the `held` and `holder_shares_paths` waits keep naming the
+	# live row's PR as holder (it is also the blocker=): no open-PR listing is
+	# loaded yet here, and checking it would add an update-path API call.
 	if [ "${gm_count}" -ge "${gm_max}" ]; then
 		MERGE_LEASE_BLOCKER="${MERGE_LEASE_PR}"
 		_merge_lease_gate_multi_wait "${gm_pr}" "${gm_base}" update held
@@ -8552,13 +8667,31 @@ _merge_lease_gate_multi()
 		fi
 		# Issue #10980: the security-fragment priority, as the single-holder gate.
 		gm_security_csv="$(_merge_lease_security_priority_csv "${gm_pr}" "${gm_pulls_json}")" || gm_security_csv=""
+		# Issue #11342: with revocation on (as the tick), a hold-labelled waiter
+		# is passed over in the ranking.
+		local gm_hold_skip=""
+		_merge_lease_revoke_enabled && gm_hold_skip=1
+		# Issue #11342 (plan step 3): the queued_behind waits below report the
+		# primary holder only while the listing shows it open, else `-` (no
+		# call). MERGE_LEASE_PR itself is kept (call-scoped prefix).
+		local gm_rep_holder
+		gm_rep_holder="$(_merge_lease_reported_holder "${gm_pulls_json}")"
+		# With 2+ live holders, a merged primary must not hide an open one:
+		# report the first live row the listing shows open (no call).
+		if [ "${gm_rep_holder}" = "-" ] && [ "${gm_count}" -gt 1 ]; then
+			for gm_line in ${gm_row_arr[@]+"${gm_row_arr[@]}"}; do
+				read -r gm_h _ <<< "${gm_line}"
+				gm_rep_holder="$(MERGE_LEASE_PR="${gm_h}" _merge_lease_reported_holder "${gm_pulls_json}")"
+				[ "${gm_rep_holder}" = "-" ] || break
+			done
+		fi
 		while :; do
-			gm_first="$(_merge_lease_queue_first "${gm_pulls_json}" "${gm_pr}" "${gm_skips}" "${gm_excluded}" "${gm_security_csv}")"
+			gm_first="$(_merge_lease_queue_first "${gm_pulls_json}" "${gm_pr}" "${gm_skips}" "${gm_excluded}" "${gm_security_csv}" "${gm_hold_skip}")"
 			[ -n "${gm_first}" ] && [ "${gm_first}" != "${gm_pr}" ] || break
 			gm_cand_n=$((gm_cand_n + 1))
 			if [ "${gm_cand_n}" -gt 10 ]; then
 				MERGE_LEASE_BLOCKER="${gm_first}"
-				_merge_lease_gate_multi_wait "${gm_pr}" "${gm_base}" update queued_behind "" "${gm_pulls_json}"
+				MERGE_LEASE_PR="${gm_rep_holder}" _merge_lease_gate_multi_wait "${gm_pr}" "${gm_base}" update queued_behind "${gm_rep_holder}" "${gm_pulls_json}"
 				return 1
 			fi
 			gm_cand_head="$(jq -r --argjson n "${gm_first}" '[ .[]? | if type == "array" then .[] else . end | select(type == "object" and .number == $n)
@@ -8580,7 +8713,7 @@ _merge_lease_gate_multi()
 				continue
 			fi
 			MERGE_LEASE_BLOCKER="${gm_first}"
-			_merge_lease_gate_multi_wait "${gm_pr}" "${gm_base}" update queued_behind "" "${gm_pulls_json}"
+			MERGE_LEASE_PR="${gm_rep_holder}" _merge_lease_gate_multi_wait "${gm_pr}" "${gm_base}" update queued_behind "${gm_rep_holder}" "${gm_pulls_json}"
 			return 1
 		done
 	fi
@@ -8777,7 +8910,9 @@ _merge_lease_gate()
 					# still acquires, and its write drops its own entry. Issue #9983
 					# G5: a soft entry whose head-gate passed no longer blocks.
 					_merge_lease_skips_effective "${MERGE_LEASE_SKIPS:-}" "${lease_pulls_json}" "${lease_pr}"
-					lease_first="$(_merge_lease_queue_first "${lease_pulls_json}" "${lease_pr}" "${MERGE_LEASE_SKIPS_EFFECTIVE:-}" "" "${lease_security_csv}")"
+					# Issue #11342: a hold-labelled waiter is passed over in the
+					# ranking (the tick never grants it either).
+					lease_first="$(_merge_lease_queue_first "${lease_pulls_json}" "${lease_pr}" "${MERGE_LEASE_SKIPS_EFFECTIVE:-}" "" "${lease_security_csv}" 1)"
 				else
 					lease_first="$(_merge_lease_queue_first "${lease_pulls_json}" "${lease_pr}" "" "" "${lease_security_csv}")"
 				fi
@@ -8802,8 +8937,12 @@ _merge_lease_gate()
 					MERGE_LEASE_BLOCKER="${lease_first}"
 					MERGE_LEASE_OUTCOME="wait"
 					MERGE_LEASE_REASON="queued_behind"
-					_merge_lease_log "${lease_pr}" "${lease_base}" update wait queued_behind
-					_merge_lease_metric wait "${lease_base}" "${lease_pr}" update queued_behind || true
+					# Issue #11342: report the live holder (`-` here), not the
+					# released record's last pr=; MERGE_LEASE_PR itself is kept.
+					local lease_reported_holder
+					lease_reported_holder="$(_merge_lease_reported_holder "${lease_pulls_json}")"
+					MERGE_LEASE_PR="${lease_reported_holder}" _merge_lease_log "${lease_pr}" "${lease_base}" update wait queued_behind
+					_merge_lease_metric wait "${lease_base}" "${lease_pr}" update queued_behind "" "" "${lease_reported_holder}" || true
 					_merge_lease_label_wait "${lease_pr}" "${lease_pulls_json}"
 					return 1
 				fi
@@ -8832,8 +8971,11 @@ _merge_lease_gate()
 			MERGE_LEASE_BLOCKER=""
 			MERGE_LEASE_OUTCOME="wait"
 			MERGE_LEASE_REASON="final_ci_pending"
-			_merge_lease_log "${lease_pr}" "${lease_base}" update wait final_ci_pending
-			_merge_lease_metric wait "${lease_base}" "${lease_pr}" update final_ci_pending || true
+			# Issue #11342: the live holder, not the record's last pr=.
+			local lease_fcp_holder
+			lease_fcp_holder="$(_merge_lease_reported_holder "${lease_pulls_json}")"
+			MERGE_LEASE_PR="${lease_fcp_holder}" _merge_lease_log "${lease_pr}" "${lease_base}" update wait final_ci_pending
+			_merge_lease_metric wait "${lease_base}" "${lease_pr}" update final_ci_pending "" "" "${lease_fcp_holder}" || true
 			_merge_lease_label_wait "${lease_pr}" "${lease_pulls_json}"
 			return 1
 		fi
