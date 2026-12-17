@@ -56,6 +56,11 @@ MARKERS: dict[str, re.Pattern[str]] = {
 # Lines GitHub echoes from a step's own script (cyan) or env block: they
 # contain marker text without anything having happened.
 ECHO_LINE = re.compile(r"\x1b\[36;1m|^\S+\s{3}[A-Z_][A-Z0-9_]*: ")
+# Lines of the pre-push test gate's report (a PR body echoed into the log)
+# that quote a test failure seen on the merge-base: they name an error the
+# repository's tests hit, not one the runner's environment caused, and the
+# same text appears on any runner that reads the PR body.
+REPORTED_TEST_LINE = re.compile(r"\(merge-base: `")
 TIMESTAMP = re.compile(r"^\d{4}-\d\d-\d\dT[\d:.]+Z ")
 
 
@@ -143,7 +148,7 @@ def markers_in(log: str) -> dict[str, str]:
 	"""Marker name -> first matching line (trimmed), skipping echoed script lines."""
 	found: dict[str, str] = {}
 	for raw in log.splitlines():
-		if ECHO_LINE.search(raw):
+		if ECHO_LINE.search(raw) or REPORTED_TEST_LINE.search(raw):
 			continue
 		line = TIMESTAMP.sub("", raw.lstrip("﻿")).strip()
 		for name, pattern in MARKERS.items():
@@ -270,14 +275,15 @@ def check(client: Client, repos: list[str], since: datetime, max_jobs: int) -> d
 	gaps: list[dict] = []
 	shared: list[dict] = []
 	errors: list[str] = []
+	# Count of repositories whose job listing failed (an int: main() and the
+	# tests read it as a count). Their names go to repos_failed_names.
+	repos_failed: int = 0
 	# Repositories whose job listing failed: their jobs were never looked at,
 	# so a run with any of these has incomplete coverage and is not clean.
-	repos_failed: list[str] = []
+	repos_failed_names: list[str] = []
 	# Droplet jobs whose own log could not be read: also incomplete coverage.
 	logs_failed: list[str] = []
-	baseline_cache: dict = {}
 	scanned = 0
-	repos_failed = 0
 	# (repo, workflow id, job name) -> (baseline job, baseline markers); a
 	# successful lookup (None included) is reused, a failed one is retried.
 	baseline_cache: dict[tuple[str, int, str], tuple[dict | None, dict | None]] = {}
@@ -293,6 +299,7 @@ def check(client: Client, repos: list[str], since: datetime, max_jobs: int) -> d
 		except (urllib.error.URLError, OSError, ValueError, KeyError, http.client.HTTPException) as error:
 			errors.append(f"{repo}: list failed: {error}")
 			repos_failed += 1
+			repos_failed_names.append(repo)
 			continue
 		repos_listed += 1
 		jobs_found += len(jobs)
@@ -349,6 +356,8 @@ def check(client: Client, repos: list[str], since: datetime, max_jobs: int) -> d
 		"shared": shared,
 		"errors": errors,
 		"repos_failed": repos_failed,
+		"repos_failed_names": repos_failed_names,
+		"logs_failed": logs_failed,
 	}
 
 
@@ -356,8 +365,13 @@ def telegram_text(summary: dict) -> str:
 	lines = [f"DO runner environment gap: {len(summary['gaps'])} marker(s) on droplets that the GitHub-hosted run of the same job does not show."]
 	# A gap alert exits 2 even when a listing failed; name what went unscanned.
 	closing = []
-	if summary.get("repos_failed"):
-		closing.append(f"Not scanned (listing failed): {', '.join(summary['repos_failed'])}"[:300])
+	# repos_failed is an int count; the names live in repos_failed_names. Fall
+	# back to the count for a summary without names, and never join a non-list.
+	failed_names = summary.get("repos_failed_names")
+	if isinstance(failed_names, list) and failed_names:
+		lines.append("Not scanned (listing failed): " + ", ".join(str(name) for name in failed_names[:8]))
+	elif summary.get("repos_failed"):
+		lines.append(f"Not scanned (listing failed): {summary['repos_failed']} repository(ies)")
 	closing.append("Likely fix: tools/runner_scaler/bootstrap/runner-boot.sh.")
 	# Telegram rejects text over 4096 characters and tg_send_msg only warns, so
 	# stay under TELEGRAM_BODY_BUDGET, leaving room for the workflow's RUN_URL

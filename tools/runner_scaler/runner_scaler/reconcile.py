@@ -186,6 +186,10 @@ class Scaler:
 		self.rerun_last_try: dict[tuple[str, int], float] = {}
 		self.annotation_attempts: dict[int, int] = {}
 		self.stale_checked: dict[int, float] = {}
+		# Warm pool: job id -> (repo, first seen queued), guarded by _lock, and the
+		# last per-repository targets (kept while the window holds no jobs).
+		self.demand_seen: dict[int, tuple[str, float]] = {}
+		self.warm_last: dict[str, int] = {}
 		self.last_full_scan = 0.0
 		self.last_pass_completed = clock()
 
@@ -216,6 +220,7 @@ class Scaler:
 				if job_id not in self.started:
 					self.queued[repo].setdefault(job_id, _epoch(job.get("created_at")) or now)
 					self.webhook_seen[job_id] = now
+					self.demand_seen.setdefault(job_id, (repo, now))
 			elif action in ("in_progress", "waiting", "completed"):
 				# `waiting` is a job held by an environment protection rule (GitHub
 				# changelog 2022-11-22), not one waiting for a runner: it is not demand
@@ -320,6 +325,14 @@ class Scaler:
 		with self._lock:
 			queued = {repo: dict(jobs) for repo, jobs in self.queued.items()}
 			runner_seen = set(self.runner_seen)
+			for repo, jobs in queued.items():
+				for job_id in jobs:
+					self.demand_seen.setdefault(job_id, (repo, now))
+		# Busy runners show where the work is now, even right after a restart,
+		# when the job history is still empty.
+		busy = {repo: sum(1 for item in (runners or {}).values() if item.get("busy")) for repo, runners in runners_by_repo.items()}
+		targets = self._warm_targets(now, busy)
+		warm_kept = {repo: 0 for repo in self.config.repos}
 		trial_in_flight = False
 		listed_names = {str(droplet.get("name") or "") for droplet in droplets}
 		for droplet in droplets:
@@ -380,6 +393,16 @@ class Scaler:
 				self._boot_outcome(name, True, "registered")
 			alive_names.add(name)
 			if runner is not None and runner.get("status") == "online" and not runner.get("busy"):
+				if not queued.get(repo) and warm_kept[repo] < targets.get(repo, 0):
+					if age > self.config.warm_max_age_minutes * 60:
+						# Replaced by a fresh one below, so a job never lands on a
+						# droplet near max_lifetime.
+						self._destroy(droplet, "warm_recycled", summary, alive_names)
+						continue
+					warm_kept[repo] += 1
+					self.idle_since.pop(name, None)
+					idle[repo] += 1
+					continue
 				if not queued.get(repo):
 					first_idle = self.idle_since.setdefault(name, now)
 					if now - first_idle > self.config.register_timeout_seconds:
@@ -414,7 +437,7 @@ class Scaler:
 		for name, (_created_at, repo) in self.created.items():
 			if name in alive_names and name not in listed_names:
 				live_by_repo[repo] = live_by_repo.get(repo, 0) + 1
-		self._create_for_demand(queued, booting, idle, runners_by_repo, len(alive_names), trial_in_flight, now, summary, live_by_repo)
+		self._create_for_demand(queued, booting, idle, runners_by_repo, len(alive_names), trial_in_flight, now, summary, live_by_repo, targets)
 		self.last_pass_completed = self.clock()
 		return summary
 
@@ -599,9 +622,11 @@ class Scaler:
 				except ApiError as exc:
 					self.log("runner_delete_failed", repo=repo, runner=name, status=exc.status)
 
-	def _create_for_demand(self, queued: dict[str, dict[int, float]], booting: dict[str, int], idle: dict[str, int], runners_by_repo: dict[str, Any], live: int, trial_in_flight: bool, now: float, summary: dict[str, int], live_by_repo: dict[str, int] | None = None) -> None:
+	def _create_for_demand(self, queued: dict[str, dict[int, float]], booting: dict[str, int], idle: dict[str, int], runners_by_repo: dict[str, Any], live: int, trial_in_flight: bool, now: float, summary: dict[str, int], live_by_repo: dict[str, int] | None = None, targets: dict[str, int] | None = None) -> None:
 		allowed = self.breaker.creates_allowed(trial_in_flight=trial_in_flight)
 		capacity = max(0, self.config.max_droplets - live)
+		made: dict[str, int] = {}
+		repo_left: dict[str, int | None] = {}
 		order = sorted(self.config.repos, key=lambda repo: min(queued.get(repo, {}).values(), default=now))
 		for repo in order:
 			demand = len(queued.get(repo, {}))
@@ -643,6 +668,8 @@ class Scaler:
 				summary["created"] += 1
 				if allowed is not None:
 					allowed -= 1
+			made[repo] = created_here
+			repo_left[repo] = repo_capacity
 			if want > 0 and repo_capacity == 0 and capacity > 0:
 				self.log("skipped", reason="repo_cap_reached", repo=repo, wanted=want, cap=per_repo)
 				self.alerter.alert(f"repo_cap_reached:{repo}", f"{repo} reached its cap of {per_repo} droplets; its do-runner jobs wait in GitHub's queue.")
@@ -654,6 +681,92 @@ class Scaler:
 				oldest = self._oldest_still_queued(repo, queued.get(repo, {}), now)
 			if booting[repo] == 0 and created_here == 0 and repo_capacity != 0 and now - oldest > self.config.queue_alert_minutes * 60:
 				self.alerter.alert(f"queued_without_supply:{repo}", f"{repo} has do-runner jobs queued for {int((now - oldest) // 60)} min with no droplet booting for them. Rollback: unset PIPELINE_RUNS_ON on {repo}.")
+
+		# Warm pool, after every queued job had its turn: top each repository up
+		# to its target of spare (booting or idle, not needed by a queued job)
+		# droplets with what the caps and the breaker leave. No alerts: a short
+		# pool only means the next job waits for a boot.
+		for repo in self.config.repos:
+			target = (targets or {}).get(repo, 0)
+			if target <= 0 or runners_by_repo.get(repo) is None:
+				continue
+			spare = booting[repo] + idle[repo] + made.get(repo, 0) - len(queued.get(repo, {}))
+			want = target - max(0, spare)
+			per_repo = self.config.max_droplets_per_repo
+			if repo in repo_left:
+				repo_capacity = repo_left[repo]
+			else:
+				repo_capacity = max(0, per_repo - (live_by_repo or {}).get(repo, 0)) if per_repo else None
+			while want > 0 and capacity > 0 and (allowed is None or allowed > 0) and (repo_capacity is None or repo_capacity > 0):
+				tracked_before = len(self.created)
+				ok = self._create(repo, now, warm=True)
+				if ok or len(self.created) > tracked_before:
+					capacity -= 1
+					if repo_capacity is not None:
+						repo_capacity -= 1
+					if allowed is not None:
+						allowed -= 1
+				if not ok:
+					break
+				want -= 1
+				summary["created"] += 1
+
+	def _warm_targets(self, now: float, busy: dict[str, int] | None = None) -> dict[str, int]:
+		"""Per-repository warm droplets: warm_pool split by each repository's
+		share of do-runner jobs first seen queued in the last warm_window_minutes
+		plus its runners busy now (largest remainder). An empty window keeps the last split, so a quiet
+		spell does not drain the pool."""
+		pool = self._warm_pool_size(now)
+		if pool <= 0:
+			return {}
+		window = max(self.config.warm_window_minutes, self.config.warm_rate_window_minutes) * 60
+		with self._lock:
+			for job_id, (_repo, seen) in list(self.demand_seen.items()):
+				if now - seen > window:
+					del self.demand_seen[job_id]
+			counts: dict[str, int] = {}
+			for repo, _seen in self.demand_seen.values():
+				counts[repo] = counts.get(repo, 0) + 1
+		for repo, n in (busy or {}).items():
+			if n > 0:
+				counts[repo] = counts.get(repo, 0) + n
+		if not counts:
+			if sum(self.warm_last.values()) != pool:
+				self.warm_last = self._split(pool, {repo: 1 for repo in self.warm_last}) if self.warm_last else {}
+			return dict(self.warm_last)
+		targets = self._split(pool, counts)
+		if targets != self.warm_last:
+			self.log("warm_targets", pool=pool, targets=",".join(f"{repo}:{n}" for repo, n in sorted(targets.items())))
+		self.warm_last = targets
+		return dict(targets)
+
+	@staticmethod
+	def _split(pool: int, counts: dict[str, int]) -> dict[str, int]:
+		"""pool split by counts, largest remainder; repositories at 0 dropped."""
+		total = sum(counts.values())
+		if pool <= 0 or total <= 0:
+			return {}
+		quotas = {repo: pool * count / total for repo, count in counts.items()}
+		targets = {repo: int(quota) for repo, quota in quotas.items()}
+		rest = pool - sum(targets.values())
+		for repo in sorted(quotas, key=lambda r: (-(quotas[r] - targets[r]), -counts[r], r))[:rest]:
+			targets[repo] += 1
+		return {repo: n for repo, n in targets.items() if n > 0}
+
+	def _warm_pool_size(self, now: float) -> int:
+		"""warm_pool, or with warm_pool_max above it, the jobs expected to arrive
+		while a droplet boots (arrivals over warm_rate_window_minutes x
+		warm_boot_minutes x warm_headroom_percent), clamped to
+		[warm_pool, warm_pool_max]."""
+		floor, ceiling = self.config.warm_pool, self.config.warm_pool_max
+		if ceiling <= floor:
+			return floor
+		window = self.config.warm_rate_window_minutes * 60
+		with self._lock:
+			arrivals = sum(1 for _repo, seen in self.demand_seen.values() if now - seen <= window)
+		expected = arrivals * self.config.warm_boot_minutes * self.config.warm_headroom_percent
+		size = -(-expected // (self.config.warm_rate_window_minutes * 100))
+		return max(floor, min(ceiling, size))
 
 	def _oldest_still_queued(self, repo: str, jobs: dict[int, float], now: float) -> float:
 		"""Re-read the overdue jobs before paging; drop the ones that already started.
@@ -698,7 +811,7 @@ class Scaler:
 			oldest = min(oldest, first_seen)
 		return oldest
 
-	def _create(self, repo: str, now: float) -> bool:
+	def _create(self, repo: str, now: float, warm: bool = False) -> bool:
 		slug = repo_slug(repo)
 		name = f"{self.config.label}-{slug}-{self.new_suffix()}"
 		if self.config.dry_run:
@@ -746,5 +859,8 @@ class Scaler:
 				pass
 			return False
 		self.created[name] = (now, repo)
-		self.log("created", repo=repo, droplet=name, size=self.config.droplet_size)
+		if warm:
+			self.log("created", repo=repo, droplet=name, size=self.config.droplet_size, warm=1)
+		else:
+			self.log("created", repo=repo, droplet=name, size=self.config.droplet_size)
 		return True
