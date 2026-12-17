@@ -798,3 +798,34 @@ def test_warm_split_counts_busy_runners_so_a_restart_does_not_skew_it() -> None:
 	h.queue(1)
 	h.scaler.reconcile()
 	assert h.scaler.warm_last == {OTHER_REPO: 3, REPO: 1}
+
+
+def test_dynamic_warm_pool_grows_with_a_burst_and_falls_back_to_the_floor() -> None:
+	h = Harness(warm_pool=2, warm_pool_max=12, warm_rate_window_minutes=10, warm_boot_minutes=2, warm_headroom_percent=150)
+	h.queue(1)
+	h.scaler.reconcile()
+	# 1 job in 10 min -> 0.3 expected during a boot -> the floor of 2.
+	assert sum(h.scaler.warm_last.values()) == 2
+	for job in range(2, 32):
+		h.queue(job)
+	assert h.scaler._warm_pool_size(h.clock()) == 10  # 31 jobs/10 min x 2 min x 1.5 = 9.3 -> 10
+	for job in range(32, 80):
+		h.queue(job)
+	assert h.scaler._warm_pool_size(h.clock()) == 12  # capped at the ceiling
+	h.clock.advance(11 * 60)
+	assert h.scaler._warm_pool_size(h.clock()) == 2  # lull: back to the floor
+
+
+def test_fixed_warm_pool_when_no_ceiling_is_set() -> None:
+	h = Harness(warm_pool=5)
+	for job in range(1, 50):
+		h.queue(job)
+	assert h.scaler._warm_pool_size(h.clock()) == 5
+
+
+def test_dynamic_warm_pool_config_from_env() -> None:
+	from runner_scaler.config import from_env as _from_env
+
+	env = {"RUNNER_SCALER_REPOS": REPO, "RUNNER_SCALER_WARM_POOL": "2", "RUNNER_SCALER_WARM_POOL_MAX": "12", "RUNNER_SCALER_WARM_RATE_WINDOW_MINUTES": "5", "RUNNER_SCALER_WARM_BOOT_MINUTES": "3", "RUNNER_SCALER_WARM_HEADROOM_PERCENT": "200"}
+	c = _from_env(env, log=lambda *a, **k: None)
+	assert (c.warm_pool, c.warm_pool_max, c.warm_rate_window_minutes, c.warm_boot_minutes, c.warm_headroom_percent) == (2, 12, 5, 3, 200)

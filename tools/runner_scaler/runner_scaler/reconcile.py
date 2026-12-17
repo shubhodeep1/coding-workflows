@@ -716,10 +716,10 @@ class Scaler:
 		share of do-runner jobs first seen queued in the last warm_window_minutes
 		plus its runners busy now (largest remainder). An empty window keeps the last split, so a quiet
 		spell does not drain the pool."""
-		pool = self.config.warm_pool
+		pool = self._warm_pool_size(now)
 		if pool <= 0:
 			return {}
-		window = self.config.warm_window_minutes * 60
+		window = max(self.config.warm_window_minutes, self.config.warm_rate_window_minutes) * 60
 		with self._lock:
 			for job_id, (_repo, seen) in list(self.demand_seen.items()):
 				if now - seen > window:
@@ -731,18 +731,42 @@ class Scaler:
 			if n > 0:
 				counts[repo] = counts.get(repo, 0) + n
 		if not counts:
+			if sum(self.warm_last.values()) != pool:
+				self.warm_last = self._split(pool, {repo: 1 for repo in self.warm_last}) if self.warm_last else {}
 			return dict(self.warm_last)
+		targets = self._split(pool, counts)
+		if targets != self.warm_last:
+			self.log("warm_targets", pool=pool, targets=",".join(f"{repo}:{n}" for repo, n in sorted(targets.items())))
+		self.warm_last = targets
+		return dict(targets)
+
+	@staticmethod
+	def _split(pool: int, counts: dict[str, int]) -> dict[str, int]:
+		"""pool split by counts, largest remainder; repositories at 0 dropped."""
 		total = sum(counts.values())
+		if pool <= 0 or total <= 0:
+			return {}
 		quotas = {repo: pool * count / total for repo, count in counts.items()}
 		targets = {repo: int(quota) for repo, quota in quotas.items()}
 		rest = pool - sum(targets.values())
 		for repo in sorted(quotas, key=lambda r: (-(quotas[r] - targets[r]), -counts[r], r))[:rest]:
 			targets[repo] += 1
-		targets = {repo: n for repo, n in targets.items() if n > 0}
-		if targets != self.warm_last:
-			self.log("warm_targets", pool=pool, targets=",".join(f"{repo}:{n}" for repo, n in sorted(targets.items())))
-		self.warm_last = targets
-		return dict(targets)
+		return {repo: n for repo, n in targets.items() if n > 0}
+
+	def _warm_pool_size(self, now: float) -> int:
+		"""warm_pool, or with warm_pool_max above it, the jobs expected to arrive
+		while a droplet boots (arrivals over warm_rate_window_minutes x
+		warm_boot_minutes x warm_headroom_percent), clamped to
+		[warm_pool, warm_pool_max]."""
+		floor, ceiling = self.config.warm_pool, self.config.warm_pool_max
+		if ceiling <= floor:
+			return floor
+		window = self.config.warm_rate_window_minutes * 60
+		with self._lock:
+			arrivals = sum(1 for _repo, seen in self.demand_seen.values() if now - seen <= window)
+		expected = arrivals * self.config.warm_boot_minutes * self.config.warm_headroom_percent
+		size = -(-expected // (self.config.warm_rate_window_minutes * 100))
+		return max(floor, min(ceiling, size))
 
 	def _oldest_still_queued(self, repo: str, jobs: dict[int, float], now: float) -> float:
 		"""Re-read the overdue jobs before paging; drop the ones that already started.
