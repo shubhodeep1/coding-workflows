@@ -800,11 +800,15 @@ replay_failed_reclarify_commands() {
 # Batching contract (unattended_system_instructions.md §14):
 #   Input:  $1 = JSON array of issue numbers; $2 = output file.
 #   Output: $2 holds one JSON object keyed by issue number (string), each value
-#           the GraphQL issue: number, labels.nodes[].name, the last 20
-#           comments (databaseId, body, createdAt, authorAssociation,
-#           author{login,__typename}) and the last 20 LabeledEvents.
+#           the GraphQL issue: number, state, closedAt, labels.nodes[].name,
+#           the last 20 comments (databaseId, body, createdAt,
+#           authorAssociation, author{login,__typename}) and the last 20
+#           LabeledEvents. `state`/`closedAt` (issue #10984) serve
+#           _unblock_scan_fetch_fixup_states; other callers ignore them.
 #   Calls:  ceil(N/25) GraphQL calls through gh_retry; no per-issue REST read.
-#   Fail-open: returns 1 on any API or parse failure; the caller skips the tick.
+#   Fail-open: returns 1 on any API or parse failure; the caller decides:
+#           detect_unrouted_blocked_comments skips the tick, while
+#           _unblock_scan_fetch_fixup_states writes `{}` and keeps the age gate.
 # Audited before adding: _fetch_candidate_issue_details_graphql and
 # _fetch_linked_pr_status_graphql are defined after the sweep-only exit (so they
 # are unavailable on idle ticks) and fetch cross-reference / PR timelines this
@@ -822,7 +826,7 @@ _fetch_blocked_issue_routing_graphql() {
     aliases=""
     for n in "${all_numbers[@]:i:25}"; do
       if ! [[ "${n}" =~ ^[1-9][0-9]*$ ]]; then rm -rf "${page_dir}"; return 1; fi
-      aliases+=" i${n}: issue(number: ${n}) { number labels(first: 100) { nodes { name } } comments(last: 20) { nodes { databaseId body createdAt authorAssociation author { login __typename } } } timelineItems(last: 20, itemTypes: [LABELED_EVENT]) { nodes { ... on LabeledEvent { createdAt label { name } } } } }"
+      aliases+=" i${n}: issue(number: ${n}) { number state closedAt labels(first: 100) { nodes { name } } comments(last: 20) { nodes { databaseId body createdAt authorAssociation author { login __typename } } } timelineItems(last: 20, itemTypes: [LABELED_EVENT]) { nodes { ... on LabeledEvent { createdAt label { name } } } } }"
     done
     query="query(\$owner: String!, \$name: String!) { repository(owner: \$owner, name: \$name) {${aliases} } }"
     if ! gh_retry gh api graphql -f query="${query}" -f owner="${owner}" -f name="${name}" > "${page_dir}/page_${i}.json" 2>/dev/null; then
@@ -914,6 +918,16 @@ _security_audit_tracker_release_pipeline_labels() {
 # quiet. Fails open on every path; never exits non-zero. One rate-limit read,
 # one issue listing, then ceil(N/25) GraphQL calls; a comment POST and a
 # Telegram WARNING only for flagged issues.
+# Issue #11041: before posting, each flagged issue is checked for a pending
+# run (_unrouted_pending_issue_run): a reply whose `[issue:<n>]` run is still
+# waiting for a runner is skipped this tick (`outcome=skip reason=run_pending`)
+# and looked at again next tick. A failed lookup fails open and flags as
+# before (`reason=run_lookup_failed`; a lookup cut short at the page cap logs
+# `reason=run_pages_truncated`). Cost: one actions/runs REST read (up to
+# 3 pages) per flagged issue, none on quiet ticks.
+# RECLARIFY_UNROUTED_PENDING_RUN_CHECK=false (any case) turns the check off.
+# It is read from the job environment only: orchestrate_poll.yml does not
+# forward it from a repository variable yet.
 # Issue #3576: the long-lived security-audit tracker (label ai:security-audit)
 # is not a work item, so the unrouted-comment detector skips it like
 # ai:orchestrator-tracking. SECURITY_AUDIT_TRACKER_PIPELINE_EXCLUDE_ENABLED=false
@@ -939,10 +953,67 @@ _unrouted_blocked_candidate_numbers() {
     | .number | select(type == "number" and . > 0)] | unique' 2>/dev/null
 }
 
+# Issue #11041: is a run for this issue still waiting or running? A reply on
+# a blocked issue starts its `[issue:<n>]` wrapper runs at once, but their jobs
+# can sit in the runner queue past the grace period.
+# Args: <issue_num> <comment createdAt, YYYY-MM-DDTHH:MM:SSZ>.
+# Prints the pending run id and returns 0; returns 1 when no run is pending;
+# returns 2 on bad input or any gh/jq/payload failure (the caller flags as
+# before); returns 3 when the 3-page cap is reached while total_count says more
+# runs exist, so a lookup cut short is never reported as "no run pending" (the
+# caller flags as before and logs reason=run_pages_truncated). Reads page 1,
+# then pages 2 and 3 only while total_count says more runs exist (hard cap 3
+# pages). The `created` filter is bounded to 30 minutes after the reply
+# (<reply>..<reply+30m>): the reply's own wrapper runs are created within
+# seconds of it, and the bound stops later repo-wide issue_comment runs from
+# pushing them off the pages. If the date arithmetic fails, the unbounded
+# `>=<reply>` filter is used.
+# §14 audit: no existing call on this path covers runs. The detector's
+# _fetch_blocked_issue_routing_graphql batch reads comments and label events
+# only, and ACTIVE_WORKFLOW_ISSUES, _candidate_details_json and
+# STALL_MANAGED_LINKED_PR_CACHE are not built on the sweep-only path. The read
+# is per flagged issue, and flagged issues are rare.
+_unrouted_pending_issue_run() {
+  local upr_issue="${1-}" upr_created="${2-}" upr_page=1 upr_payload upr_run upr_total
+  [[ "${upr_issue}" =~ ^[1-9][0-9]*$ ]] || return 2
+  [[ "${upr_created}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || return 2
+  local upr_epoch upr_until upr_range=">=${upr_created}"
+  upr_epoch="$(date -u -d "${upr_created}" +%s 2>/dev/null || date -u -j -f '%Y-%m-%dT%H:%M:%SZ' "${upr_created}" +%s 2>/dev/null || true)"
+  if [[ "${upr_epoch}" =~ ^[0-9]+$ ]]; then
+    upr_epoch=$((upr_epoch + 1800))
+    upr_until="$(date -u -d "@${upr_epoch}" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -r "${upr_epoch}" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || true)"
+    if [[ "${upr_until}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]; then
+      upr_range="${upr_created}..${upr_until}"
+    fi
+  fi
+  while [ "${upr_page}" -le 3 ]; do
+    upr_payload="$(gh_retry gh api -X GET "repos/${GITHUB_REPOSITORY}/actions/runs" \
+      -f event=issue_comment -f "created=${upr_range}" -f per_page=100 -f "page=${upr_page}" 2>/dev/null)" || return 2
+    [ "$(printf '%s' "${upr_payload}" | jq -r 'if type == "object" and (.workflow_runs | type) == "array" then "ok" else "bad" end' 2>/dev/null)" = "ok" ] || return 2
+    upr_run="$(printf '%s' "${upr_payload}" | jq -r --arg n "${upr_issue}" '[.workflow_runs[]?
+      | select((.status // "") as $s | ["queued","in_progress","waiting","requested","pending"] | any(. == $s))
+      | select((.display_title // "") | endswith("[issue:" + $n + "]"))
+      | .id] | first // empty' 2>/dev/null)" || return 2
+    if [[ "${upr_run}" =~ ^[1-9][0-9]*$ ]]; then
+      printf '%s\n' "${upr_run}"
+      return 0
+    fi
+    [ -z "${upr_run}" ] || return 2
+    upr_total="$(printf '%s' "${upr_payload}" | jq -r '.total_count // 0' 2>/dev/null)" || return 2
+    [[ "${upr_total}" =~ ^[0-9]+$ ]] || return 2
+    [ "${upr_total}" -gt $((upr_page * 100)) ] || return 1
+    upr_page=$((upr_page + 1))
+  done
+  return 3
+}
+
 detect_unrouted_blocked_comments() {
   [ "${RECLARIFY_UNROUTED_DETECT_ENABLED:-true}" = "true" ] || return 0
   local grace="${RECLARIFY_UNROUTED_GRACE_MINUTES:-15}" max_age="${RECLARIFY_UNROUTED_MAX_AGE_HOURS:-168}"
   local budget blocked numbers work_dir lib_py issue_num comment_id reason age body msg
+  local pending_check reply_command reply_created_at pending_run_id pending_lookup_rc
+  # Issue #11041: only `false` (any case) turns the pending-run check off.
+  pending_check="$(printf '%s' "${RECLARIFY_UNROUTED_PENDING_RUN_CHECK:-true}" | tr '[:upper:]' '[:lower:]')"
   [[ "${grace}" =~ ^[0-9]{1,5}$ ]] || grace=15
   [[ "${max_age}" =~ ^[1-9][0-9]{0,4}$ ]] || max_age=168
   budget="$(gh api rate_limit --jq '.resources.core.remaining' 2>/dev/null)" || budget=""
@@ -969,15 +1040,33 @@ detect_unrouted_blocked_comments() {
     echo "RECLARIFY_UNROUTED outcome=skip reason=classifier_failed"
     rm -rf "${work_dir}"; return 0
   fi
-  while IFS=$'\t' read -r issue_num comment_id reason age; do
+  while IFS=$'\t' read -r issue_num comment_id reason age reply_command reply_created_at; do
     [[ "${issue_num}" =~ ^[1-9][0-9]*$ && "${comment_id}" =~ ^[1-9][0-9]*$ && "${age}" =~ ^[0-9]+$ ]] || continue
     case "${reason}" in
       command_unrouted)
-        body="This issue is still blocked: the reply posted ${age} minutes ago (comment ${comment_id}) contains a reclarify command that did not start clarification. To resume, post a new comment whose first line is \`/reclarify\`." ;;
+        # Only these fixed literals reach the body; comment text never does.
+        case "${reply_command}" in
+          /answer|/approved)
+            body="This issue is still blocked: the reply posted ${age} minutes ago (comment ${comment_id}) starts with \`${reply_command}\`, but the pipeline has not resumed. If no \`[issue:${issue_num}]\` run started for it, or that run finished without moving the issue out of \`ai:blocked\`, post a new comment whose first line is \`/reclarify\`." ;;
+          *)
+            body="This issue is still blocked: the reply posted ${age} minutes ago (comment ${comment_id}) contains a reclarify command that did not start clarification. To resume, post a new comment whose first line is \`/reclarify\`." ;;
+        esac ;;
       no_command)
         body="This issue is still blocked: the reply posted ${age} minutes ago (comment ${comment_id}) did not resume the pipeline. To resume, post a new comment whose first line is \`/reclarify\`." ;;
       *) continue ;;
     esac
+    if [ "${pending_check}" != "false" ]; then
+      pending_lookup_rc=0
+      pending_run_id="$(_unrouted_pending_issue_run "${issue_num}" "${reply_created_at}" </dev/null)" || pending_lookup_rc=$?
+      if [ "${pending_lookup_rc}" -eq 0 ] && [[ "${pending_run_id}" =~ ^[1-9][0-9]*$ ]]; then
+        echo "RECLARIFY_UNROUTED issue=${issue_num} comment=${comment_id} outcome=skip reason=run_pending run=${pending_run_id}"
+        continue
+      elif [ "${pending_lookup_rc}" -eq 3 ]; then
+        echo "RECLARIFY_UNROUTED issue=${issue_num} comment=${comment_id} reason=run_pages_truncated outcome=lookup_failed_flagging"
+      elif [ "${pending_lookup_rc}" -ne 1 ]; then
+        echo "RECLARIFY_UNROUTED issue=${issue_num} comment=${comment_id} reason=run_lookup_failed outcome=lookup_failed_flagging"
+      fi
+    fi
     body+=$'\n\n'"<!-- ai:reclarify-unrouted:v1 comment=${comment_id} -->"
     if gh_retry gh api -X POST "repos/${GITHUB_REPOSITORY}/issues/${issue_num}/comments" -f body="${body}" >/dev/null 2>&1; then
       echo "RECLARIFY_UNROUTED issue=${issue_num} comment=${comment_id} reason=${reason} age_minutes=${age} outcome=flagged"
@@ -992,7 +1081,7 @@ detect_unrouted_blocked_comments() {
     else
       echo "RECLARIFY_UNROUTED issue=${issue_num} comment=${comment_id} reason=${reason} age_minutes=${age} outcome=post_failed"
     fi
-  done < <(jq -r '.[]? | [.issue, .comment_id, .reason, .age_minutes] | @tsv' "${work_dir}/flagged.json" 2>/dev/null)
+  done < <(jq -r '.[]? | [.issue, .comment_id, .reason, .age_minutes, (.command // "none"), (.created_at // "none")] | @tsv' "${work_dir}/flagged.json" 2>/dev/null)
   rm -rf "${work_dir}"
   return 0
 }
@@ -1683,6 +1772,185 @@ PY
 	fi
 	rm -f "${truncated_tmp}"
 	return 1
+}
+
+# _judge_skip_not_planned_collect — Issue #11135. Build the set of plan items
+# the project judge must not report: wave issues closed with
+# state_reason=not_planned, and items a plan doc marks superseded /
+# do-not-implement (`<!-- orchestrator-item: id=<id> status=... -->` marker,
+# or a "Superseded" / "Do not implement" section that names the item id).
+# Input: state file path, project body text. Sets JUDGE_SKIP_NOT_PLANNED_JSON
+# (JSON array of {id, wave_issue, reason}; '[]' on any failure) and logs one
+# JUDGE_SKIP_NOT_PLANNED line per item plus one JUDGE_SKIP_NOT_PLANNED_LOOKUP
+# summary. Fail-open: never blocks the judge.
+#
+# §14 audit: ISSUE_STATE_REASONS_JSON (issue #10059) is read from the
+# current-wave GraphQL batch only; no existing call reads the close reasons of
+# earlier-wave issues (the incident item was in wave 12, judged in wave 20).
+# So one extra _fetch_candidate_issue_details_graphql call runs (it batches 25
+# issues per GraphQL request; at most 100 candidates, so <= 4 requests), and
+# only for unmerged numbered issues the cache does not cover and that are not
+# known to be open (ISSUE_STATES_JSON) or re-issued by the unblock judge.
+#
+# Re-issued items: scripts/unblock_actions.py closes a wave item as
+# not_planned while it re-issues the work through an
+# `<!-- ai:unblock-fixup-request:v1 item=<n> ... -->` tracking comment, so that
+# work is still owed. Items named by such a marker in the already-fetched
+# COMMENTS are never skipped as closed_not_planned. Only markers posted by the
+# pipeline login (UNBLOCK_TRUSTED_LOGIN, as the unblock handler checks) count,
+# so a commenter cannot keep a deliberately dropped item from being skipped.
+# The login is resolved (at most one cached `user` read per tick) only when a
+# marker is present; if it cannot be resolved every marker counts, which only
+# removes skips (the pre-#11135 behaviour).
+#
+# Plan docs referenced by the project body are read at the default-branch ref
+# (git, no API call), never from the integration-branch working tree that agent
+# PRs write to; if that ref cannot be resolved, only the project body is used.
+_judge_skip_not_planned_collect()
+{
+	local state_file="$1"
+	local project_body="$2"
+	local reasons_json candidates_json details_json fetched_count
+	local total=0 outcome="ok" body_file out_file err_file skipped=0
+	local reissued_json='[]' reissued_count=0 plan_ref="" states_json
+	local reissue_marker_login="" judge_skip_lib_py
+	local -a plan_doc_args=()
+
+	JUDGE_SKIP_NOT_PLANNED_JSON='[]'
+	if [ "${JUDGE_SKIP_NOT_PLANNED_ENABLED:-true}" != "true" ]; then
+		echo "JUDGE_SKIP_NOT_PLANNED_LOOKUP outcome=disabled candidates=0 skipped=0"
+		return 0
+	fi
+	reasons_json="${ISSUE_STATE_REASONS_JSON:-}"
+	printf '%s' "${reasons_json}" | jq -e 'type == "object"' >/dev/null 2>&1 || reasons_json='{}'
+	if printf '%s' "${COMMENTS:-[]}" | jq -e 'any(.[]?; type == "object" and ((.body // "") | tostring | contains("<!-- ai:unblock-fixup-request:v1 ")))' >/dev/null 2>&1; then
+		unblock_trusted_login >/dev/null 2>&1 || true
+		reissue_marker_login="${UNBLOCK_TRUSTED_LOGIN:-}"
+	fi
+	reissued_json="$(printf '%s' "${COMMENTS:-[]}" | jq -c --arg login "${reissue_marker_login}" '[.[]? | select(type == "object")
+		| select($login == "" or (.user.login // "") == $login)
+		| (.body // "") | tostring
+		| scan("<!-- ai:unblock-fixup-request:v1 item=([1-9][0-9]{0,9}) ")[0]] | unique' 2>/dev/null || echo '[]')"
+	printf '%s' "${reissued_json}" | jq -e 'type == "array"' >/dev/null 2>&1 || reissued_json='[]'
+	reissued_count="$(printf '%s' "${reissued_json}" | jq 'length' 2>/dev/null || echo 0)"
+	[[ "${reissued_count}" =~ ^[0-9]+$ ]] || reissued_count=0
+	if [ "${reissued_count}" -gt 0 ]; then
+		reasons_json="$(printf '%s' "${reasons_json}" | jq -c --argjson r "${reissued_json}" 'with_entries(select(.key as $k | ($r | index($k)) == null))' 2>/dev/null || echo '{}')"
+		echo "JUDGE_SKIP_NOT_PLANNED_LOOKUP outcome=reissued_kept count=${reissued_count}"
+	fi
+	states_json="${ISSUE_STATES_JSON:-}"
+	printf '%s' "${states_json}" | jq -e 'type == "object"' >/dev/null 2>&1 || states_json='{}'
+	candidates_json="$(jq -c --argjson known "${reasons_json}" --argjson states "${states_json}" --argjson reissued "${reissued_json}" '
+		[.waves[]?.issues[]?
+		 | select(type == "object" and ((.status // "") != "merged"))
+		 | .github_issue
+		 | if type == "number" and . > 0 and . == floor then tostring
+		   elif type == "string" and test("^[1-9][0-9]{0,9}$") then .
+		   else empty end
+		 | . as $num
+		 | select(($known | has($num)) | not)
+		 | select(($states[$num] // "") != "open")
+		 | select(($reissued | index($num)) == null)]
+		| map(tonumber) | unique' "${state_file}" 2>/dev/null || echo '[]')"
+	printf '%s' "${candidates_json}" | jq -e 'type == "array"' >/dev/null 2>&1 || candidates_json='[]'
+	total="$(printf '%s' "${candidates_json}" | jq 'length' 2>/dev/null || echo 0)"
+	[[ "${total}" =~ ^[0-9]+$ ]] || total=0
+	if [ "${total}" -gt 100 ]; then
+		# Keep the newest (highest-numbered) issues: later waves are the
+		# likeliest to be re-judged against an outdated schedule.
+		candidates_json="$(printf '%s' "${candidates_json}" | jq -c '.[-100:]' 2>/dev/null || echo '[]')"
+		outcome="truncated"
+	fi
+	if [ "${total}" -gt 0 ]; then
+		details_json="$(_fetch_candidate_issue_details_graphql "${candidates_json}" 2>/dev/null || echo '{}')"
+		printf '%s' "${details_json}" | jq -e 'type == "object"' >/dev/null 2>&1 || details_json='{}'
+		fetched_count="$(printf '%s' "${details_json}" | jq 'length' 2>/dev/null || echo 0)"
+		if ! [[ "${fetched_count}" =~ ^[0-9]+$ ]] || [ "${fetched_count}" -eq 0 ]; then
+			# Lookup failed: keep today's behaviour for these issues (no
+			# close-reason skips); doc-derived skips still apply.
+			outcome="failed"
+		else
+			reasons_json="$(printf '%s' "${reasons_json}" | jq -c --argjson d "${details_json}" '
+				. + ($d
+				     | with_entries(select((.value | type) == "object" and (.value.state // "") == "closed")
+				                    | .value = ((.value.state_reason // "") | tostring | ascii_downcase))
+				     | with_entries(select(.value | test("^[a-z_]{1,32}$"))))' 2>/dev/null || printf '%s' "${reasons_json}")"
+		fi
+	fi
+	body_file="$(mktemp)"
+	out_file="$(mktemp)"
+	err_file="$(mktemp)"
+	printf '%s\n' "${project_body}" > "${body_file}" 2>/dev/null || true
+	if plan_ref="$(resolve_branch_analysis_ref "${DEFAULT_BRANCH_TRACKING:-${DEFAULT_BRANCH:-main}}" 2>/dev/null)" && [ -n "${plan_ref}" ]; then
+		plan_doc_args=(--plan-checkout "${PWD}" --plan-ref "${plan_ref}")
+	else
+		echo "JUDGE_SKIP_NOT_PLANNED_LOOKUP outcome=doc_skipped reason=default_ref_unavailable"
+	fi
+	# Run the helper shipped next to this script (the trusted support copy),
+	# not the integration-branch checkout's copy (same pattern as
+	# unrouted-blocked-comments); fall back to the relative path.
+	judge_skip_lib_py="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd)/orchestrate_lib.py"
+	[ -f "${judge_skip_lib_py}" ] || judge_skip_lib_py="scripts/orchestrate_lib.py"
+	if PYTHONDONTWRITEBYTECODE=1 python3 "${judge_skip_lib_py}" judge-skip-items \
+		--state-file "${state_file}" \
+		--state-reasons-json "${reasons_json}" \
+		--doc-file "${body_file}" \
+		${plan_doc_args[@]+"${plan_doc_args[@]}"} > "${out_file}" 2> "${err_file}" \
+		&& jq -e 'type == "array"' "${out_file}" >/dev/null 2>&1; then
+		JUDGE_SKIP_NOT_PLANNED_JSON="$(jq -c '[.[] | select(type == "object"
+			and ((.id // "") | type == "string" and test("^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$"))
+			and ((.reason // "") | IN("closed_not_planned", "superseded")))
+			| {id, wave_issue: (if (.wave_issue | type) == "number" then .wave_issue else null end), reason}]' "${out_file}" 2>/dev/null || echo '[]')"
+	else
+		outcome="failed"
+		JUDGE_SKIP_NOT_PLANNED_JSON='[]'
+	fi
+	grep -E '^JUDGE_SKIP_NOT_PLANNED_LOOKUP ' "${err_file}" 2>/dev/null | head -n 20 || true
+	rm -f "${body_file}" "${out_file}" "${err_file}"
+	printf '%s' "${JUDGE_SKIP_NOT_PLANNED_JSON}" | jq -r '.[] | "JUDGE_SKIP_NOT_PLANNED item=\(.id) wave_issue=\(.wave_issue // "-") reason=\(.reason)"' 2>/dev/null || true
+	skipped="$(printf '%s' "${JUDGE_SKIP_NOT_PLANNED_JSON}" | jq 'length' 2>/dev/null || echo 0)"
+	[[ "${skipped}" =~ ^[0-9]+$ ]] || skipped=0
+	if [ "${outcome}" = "ok" ] && [ "${skipped}" -eq 0 ]; then
+		outcome="none"
+	fi
+	echo "JUDGE_SKIP_NOT_PLANNED_LOOKUP outcome=${outcome} candidates=${total} skipped=${skipped}"
+	return 0
+}
+
+# _judge_skip_not_planned_filter — Issue #11135. Drop judge new_issues entries
+# whose title or body names a skipped plan item id or its wave issue (#N).
+# Reads/writes JUDGE_JSON; logs JUDGE_SKIP_NOT_PLANNED_FINDING_DROPPED per
+# dropped finding. On any failure JUDGE_JSON stays unchanged. No API calls.
+_judge_skip_not_planned_filter()
+{
+	local filtered_json new_json status_before status_after judge_filter_lib_py
+
+	[ "${JUDGE_SKIP_NOT_PLANNED_ENABLED:-true}" = "true" ] || return 0
+	printf '%s' "${JUDGE_SKIP_NOT_PLANNED_JSON:-[]}" | jq -e 'type == "array" and length > 0' >/dev/null 2>&1 || return 0
+	judge_filter_lib_py="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd)/orchestrate_lib.py"
+	[ -f "${judge_filter_lib_py}" ] || judge_filter_lib_py="scripts/orchestrate_lib.py"
+	filtered_json="$(printf '%s' "${JUDGE_JSON}" | PYTHONDONTWRITEBYTECODE=1 python3 "${judge_filter_lib_py}" judge-filter-skipped \
+		--skip-json "${JUDGE_SKIP_NOT_PLANNED_JSON}" 2>/dev/null || true)"
+	if ! printf '%s' "${filtered_json}" | jq -e '(.judge_json | type) == "object" and (.dropped | type) == "array"' >/dev/null 2>&1; then
+		echo "JUDGE_SKIP_NOT_PLANNED_LOOKUP outcome=filter_failed"
+		return 0
+	fi
+	printf '%s' "${filtered_json}" | jq -r '.dropped[]
+		| "JUDGE_SKIP_NOT_PLANNED_FINDING_DROPPED item=\((.item // "") | tostring | if test("^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$") then . else "<invalid>" end) wave_issue=\(if (.wave_issue | type) == "number" then .wave_issue else "-" end) finding=\((.finding_id // "") | tostring | if test("^[A-Za-z0-9._-]{1,80}$") then . else "<invalid>" end)"' 2>/dev/null || true
+	if printf '%s' "${filtered_json}" | jq -e '(.dropped | length) > 0' >/dev/null 2>&1; then
+		new_json="$(printf '%s' "${filtered_json}" | jq -c '.judge_json' 2>/dev/null || true)"
+		if [ -n "${new_json}" ]; then
+			status_before="$(printf '%s' "${JUDGE_JSON}" | jq -r '.status // ""' 2>/dev/null || true)"
+			status_after="$(printf '%s' "${new_json}" | jq -r '.status // ""' 2>/dev/null || true)"
+			JUDGE_JSON="${new_json}"
+			# Every finding of a failed verdict was dropped: the failure rests on
+			# skipped items only, so do not charge the failure fingerprint.
+			if [ "${status_before}" != "${status_after}" ]; then
+				echo "JUDGE_SKIP_NOT_PLANNED_LOOKUP outcome=status_downgraded from=${status_before//[^a-z_]/} to=${status_after//[^a-z_]/}"
+			fi
+		fi
+	fi
+	return 0
 }
 
 extract_judge_json_with_status() {
@@ -3783,7 +4051,7 @@ PLAN_BASE_CI_GATE_STAGED="${PLAN_BASE_CI_GATE_STAGED:-false}"
 # Pipeline work-in-progress cap (scripts/plan_base_ci_gate.sh). Empty = the
 # helper's default: 5 in shubhodeep1/coding-workflows, 0 (off) elsewhere.
 PIPELINE_WIP_CAP="${PIPELINE_WIP_CAP-}"
-PIPELINE_WIP_CAP_EXEMPT_LABELS="${PIPELINE_WIP_CAP_EXEMPT_LABELS:-ai:comprehensive-test-pending}"
+PIPELINE_WIP_CAP_EXEMPT_LABELS="${PIPELINE_WIP_CAP_EXEMPT_LABELS:-ai:comprehensive-test-pending,ai:priority}"
 
 # Issue #8249: heal-route counterfactual gate for stall-recovery
 # auto-approval (see _plan_heal_counterfactual_check). On by default; `false`
@@ -4012,7 +4280,10 @@ fi
 # (a test pins the two as equal). The exclude set covers ai:review-blocked,
 # the human gates and orchestrate_lib.STALL_RECOVERY_LATCH_LABELS.
 ISSUELESS_REVIEW_RETRY_MARKER_TAG="issueless-review-retry:v1"
-ISSUELESS_REVIEW_RETRY_REASONS_JSON='["reviewers_failed","provider_unavailable","sandbox_prepare_failed"]'
+# security_pass_held (issue #11104) is listed but never accepted as a
+# failure-marker reason (the failure branch of _issueless_review_retry_decide
+# rejects it); it names the clean-review / held-security-pass retry there.
+ISSUELESS_REVIEW_RETRY_REASONS_JSON='["reviewers_failed","provider_unavailable","sandbox_prepare_failed","security_pass_held"]'
 ISSUELESS_REVIEW_RETRY_PIPELINE_LABELS_JSON='["ai:clarification","ai:planning","ai:awaiting-approval","ai:implementing","ai:done","ai:ready-to-merge","ai:review-blocked"]'
 ISSUELESS_REVIEW_RETRY_EXCLUDE_LABELS_JSON='["ai:review-blocked","ai:needs-human","ai:claude-capacity-wait","force-review","e2e-smoke-test","ai:destructive-blocked","ai:scope-blocked","ai:workflow-heal-escalated"]'
 
@@ -4120,6 +4391,15 @@ if is_truthy "${ENABLE_CLEAN_WAVE_JUDGE_SKIP}"; then
   ENABLE_CLEAN_WAVE_JUDGE_SKIP="true"
 else
   ENABLE_CLEAN_WAVE_JUDGE_SKIP="false"
+fi
+
+# Issue #11135: skip plan items closed as not planned or marked superseded in
+# the project judge (prompt block + new_issues filter). Kill switch.
+JUDGE_SKIP_NOT_PLANNED_ENABLED="${JUDGE_SKIP_NOT_PLANNED_ENABLED:-true}"
+if is_truthy "${JUDGE_SKIP_NOT_PLANNED_ENABLED}"; then
+  JUDGE_SKIP_NOT_PLANNED_ENABLED="true"
+else
+  JUDGE_SKIP_NOT_PLANNED_ENABLED="false"
 fi
 
 ENABLE_STANDALONE_STALL_RECOVERY="${ENABLE_STANDALONE_STALL_RECOVERY:-true}"
@@ -4487,6 +4767,32 @@ if ! [[ "${INTEGRATION_CONFLICT_PARK_GATE_CAP}" =~ ^[0-9]+$ ]] || [ "${INTEGRATI
   echo "::warning::INTEGRATION_CONFLICT_PARK_GATE_CAP must be a positive integer; defaulting to 3"
   INTEGRATION_CONFLICT_PARK_GATE_CAP="3"
 fi
+
+# JUDGE_RESUME_INTEGRATION_CAP_RESET_ENABLED (default true) — off switch for
+# the /judge_resume --reset-recovery / --force reset of the integration
+# resolver's lifetime dispatch cap (issue #10912, project #10453). Unset,
+# empty or `true` (any case) keeps the reset on; `false` turns it off; any
+# other value also turns it off and prints a warning. The value is only
+# evaluated when a /judge_resume would reset the cap, so a bad value adds no
+# noise on ticks without a resume. Whitespace is not stripped: a value such
+# as "tr ue" or a whitespace-only value is not "true" or empty, so it is
+# treated as invalid (off, with the warning).
+JUDGE_RESUME_INTEGRATION_CAP_RESET_ENABLED="${JUDGE_RESUME_INTEGRATION_CAP_RESET_ENABLED:-true}"
+_judge_resume_integration_cap_reset_enabled() {
+  local raw normalized
+  raw="${JUDGE_RESUME_INTEGRATION_CAP_RESET_ENABLED:-}"
+  # Parameter expansion, not $(...): a command substitution would strip
+  # trailing newlines, so "true\n" or a newline-only value would pass.
+  normalized="${raw,,}"
+  case "${normalized}" in
+    ""|true) return 0 ;;
+    false) return 1 ;;
+  esac
+  # Newlines would split the workflow command; flatten them for the warning.
+  raw="${raw//[$'\r\n']/ }"
+  echo "::warning::JUDGE_RESUME_INTEGRATION_CAP_RESET_ENABLED='${raw}' is not true or false; treating it as off." >&2
+  return 1
+}
 
 BRANCH_REBUILD_ENABLED="${BRANCH_REBUILD_ENABLED:-false}"
 if is_truthy "${BRANCH_REBUILD_ENABLED}"; then
@@ -9310,6 +9616,16 @@ security_pass_handle_failed_fix_issue() {
   fi
   fix_cycle_label="$(jq -r '((.security_pass_cycle // 0) + 1 | tostring) + "/" + $max' --arg max "${MAX_SECURITY_PASS_CYCLES}" "${STATE_FILE}" 2>/dev/null || echo "?/${MAX_SECURITY_PASS_CYCLES}")"
 
+  # Issue #11315: only Post-Codex comments by the pipeline login may name
+  # blockers (same rule as the wave re-issue loop). Fail closed: when the
+  # login is unknown, keep the fixing state and retry on a later tick.
+  filter_trusted_post_codex_comments "${issue_number}" "${comments_json}"
+  if [ "${POST_CODEX_AUTHOR_FILTER_STATUS}" != "ok" ]; then
+    echo "::warning::Security-pass fix issue #${issue_number} is implementation-failed but the pipeline login is unavailable for the post-codex comment author check; retaining fixing state for retry."
+    return 0
+  fi
+  comments_json="${POST_CODEX_TRUSTED_COMMENTS_JSON}"
+
   if printf '%s' "${comments_json}" | jq -e 'any(.[]; (.body // "") | test("^## Post-Codex validation"))' >/dev/null 2>&1; then
     has_post_codex_context="true"
   fi
@@ -9317,7 +9633,10 @@ security_pass_handle_failed_fix_issue() {
   blockers_json='[]'
   if [ -n "${fix_comment_json}" ]; then
     fix_comment_body="$(printf '%s' "${fix_comment_json}" | jq -r '.body // ""')"
-    blockers_json="$(extract_fix_issues_from_comment "${fix_comment_body}" | jq -R 'select(length > 0) | tonumber' | jq -s 'unique')"
+    blockers_json="$(post_codex_comment_blockers "${fix_comment_body}" "${issue_number}")" || blockers_json='[]'
+    if ! printf '%s' "${blockers_json}" | jq -e 'type == "array"' >/dev/null 2>&1; then
+      blockers_json='[]'
+    fi
   fi
   blocker_count="$(printf '%s' "${blockers_json}" | jq 'length' 2>/dev/null || echo 0)"
   [[ "${blocker_count}" =~ ^[0-9]+$ ]] || blocker_count=0
@@ -15809,6 +16128,127 @@ integration_conflict_reset_on_progress() {
   echo "INTEGRATION_CONFLICT_EPISODE_RESOLVED tracking_issue=${TRACKING_NUM:-?} base_sha=${episode_base_sha} previous_total=${previous_total}"
 }
 
+# judge_resume_reset_integration_sync_counter
+#
+# Issue #11212 (AUD-004, refs #11209): `/judge_resume --reset-recovery` (and
+# `--force`) reset recovery_count but left integration_conflict_total_dispatches
+# at the lifetime cap, so the next sync tick hit INTEGRATION_CONFLICT_LIFETIME_MAX
+# again without running the resolver (#11119, final PR #10954). Called from the
+# /judge_resume handler only when RESET_RECOVERY=true, after its own state
+# write and before its single post_state_comment, so the reset is persisted by
+# the state comment the handler already posts.
+#
+# Inputs (already in scope): COMMENTS, UNBLOCK_TRUSTED_LOGIN, STATE_FILE,
+# TRACKING_NUM. No GitHub API calls (§14).
+# Output: sets the global JRISC_SUMMARY (empty when there was no counter) and
+# prints exactly one log line:
+#   INTEGRATION_SYNC_COUNTER_RESET project=<n> round=<token|none> outcome=reset|refused_same_round|refused_ambiguous|no_counter[ reason=<r>][ previous_total=<n>]
+# Always returns 0: the resume itself is never blocked, only the counter reset.
+#
+# At most once per round. The round token is stored in the state field
+# integration_sync_counter_reset_round:
+#   r<k>   the resume came from the pipeline login; k is the round of the newest
+#          trusted `ai:unblock:v1 item=<TRACKING_NUM> ... round=<k>` marker
+#          posted before the resume (unblock_judge.sh posts the verdict before it
+#          runs the ops unblock_actions.py plans);
+#   c<id>  the resume came from a human OWNER / MEMBER / COLLABORATOR; each such
+#          comment is one deliberate operator request. A human resume posted
+#          from the pipeline login itself (a personal GH_PAT) is keyed by the
+#          newest trusted round marker when one exists, and falls back to c<id>
+#          only when no marker for this item precedes it.
+# Trust: the resume comment is selected with the handler's own JUDGE_RESUME_BODY
+# filter; markers count only from UNBLOCK_TRUSTED_LOGIN, with an integer id, as
+# the full last non-empty line. A missing or forged marker, a bad comment id,
+# malformed state or any jq / write failure fails closed (refused_ambiguous) and
+# leaves the counters unchanged. The one exception is the c<id> fallback above:
+# a pipeline-login resume from a non-Bot OWNER / MEMBER / COLLABORATOR with an
+# integer comment id and no trusted marker for this item resets with round=c<id>.
+judge_resume_reset_integration_sync_counter() {
+  local jrisc_prev_total="" jrisc_prev_round="" jrisc_lookup="" jrisc_token="" jrisc_reason=""
+  JRISC_SUMMARY=""
+  if ! jrisc_prev_total="$(jq -r '.integration_conflict_total_dispatches // 0' "${STATE_FILE}" 2>/dev/null)"; then
+    jrisc_prev_total="<invalid>"
+  fi
+  if ! jrisc_prev_round="$(jq -r '(.integration_sync_counter_reset_round // "") | if type == "string" then . else "<invalid>" end' "${STATE_FILE}" 2>/dev/null)"; then
+    jrisc_prev_round="<invalid>"
+  fi
+  if ! [[ "${jrisc_prev_total}" =~ ^[0-9]{1,9}$ ]] \
+    || { [ -n "${jrisc_prev_round}" ] && ! [[ "${jrisc_prev_round}" =~ ^[rc][1-9][0-9]{0,19}$ ]]; }; then
+    echo "INTEGRATION_SYNC_COUNTER_RESET project=${TRACKING_NUM:-?} round=none outcome=refused_ambiguous reason=bad_state"
+    JRISC_SUMMARY="integration sync counter: refused (ambiguous round; bad_state)"
+    return 0
+  fi
+  if [ "$((10#${jrisc_prev_total}))" -eq 0 ]; then
+    echo "INTEGRATION_SYNC_COUNTER_RESET project=${TRACKING_NUM:-?} round=none outcome=no_counter"
+    return 0
+  fi
+  # The resume trust clause below is copied verbatim from the handler's
+  # JUDGE_RESUME_BODY filter so both pick the same comment.
+  if ! jrisc_lookup="$(printf '%s' "${COMMENTS}" | jq -r --arg login "${UNBLOCK_TRUSTED_LOGIN}" --arg item "${TRACKING_NUM}" '
+      to_entries as $entries |
+      ($entries | map(select((.value.user.login // "") == $login and ((.value.body // "") | (startswith("<!-- ORCHESTRATOR_STATE_V1") or test("^<!-- ORCHESTRATOR_STATE_V2 part=([0-9]+)/\\1 manifest=[0-9a-f]{64} -->"))))) | last | .key // -1) as $last_state_idx |
+      [$entries[]
+        | select(.key > $last_state_idx and ((.value.body // "") | test("^\\s*/judge_resume(\\s|$)"; "m"))
+          and (((.value.user.login // "") == $login) or
+            (((.value.author_association // "") | IN("OWNER", "MEMBER", "COLLABORATOR"))
+              and ((.value.user.type // "") != "Bot") and (((.value.user.login // "") | endswith("[bot]")) | not))))
+      ]
+      | last as $resume
+      | if $resume == null then "|no_resume_comment"
+        elif $login != "" and (($resume.value.user.login // "") == $login) then
+          ([$entries[] | select(.key < $resume.key) | .value
+            | select((.user.login // "") == $login and (.id | type) == "number" and .id > 0 and .id == (.id | floor))
+            | ((.body // "") | split("\n") | map(gsub("^\\s+|\\s+$"; "")) | map(select(length > 0)) | last // "") as $last
+            | ($last | capture("^<!-- ai:unblock:v1 item=(?<item>[1-9][0-9]*) stop=[a-z-]+ fingerprint=[0-9a-f]{12} verdict=[a-z_]+ round=(?<round>[1-9][0-9]*)(?: override=[a-z_]+)? -->$")?) as $marker
+            | select($marker.item == $item)
+            | $marker.round] | last // "") as $round
+          | ($resume.value.id) as $pcid
+          | if $round != "" then "r\($round)|"
+            elif (($resume.value.author_association // "") | IN("OWNER", "MEMBER", "COLLABORATOR"))
+              and (($resume.value.user.type // "") != "Bot") and ((($resume.value.user.login // "") | endswith("[bot]")) | not) then
+              (if ($pcid | type) == "number" and $pcid > 0 and $pcid == ($pcid | floor) then "c\($pcid)|" else "|bad_comment_id" end)
+            else "|no_round_marker" end
+        elif (($resume.value.author_association // "") | IN("OWNER", "MEMBER", "COLLABORATOR"))
+          and (($resume.value.user.type // "") != "Bot") and ((($resume.value.user.login // "") | endswith("[bot]")) | not) then
+          ($resume.value.id) as $cid
+          | if ($cid | type) == "number" and $cid > 0 and $cid == ($cid | floor) then "c\($cid)|" else "|bad_comment_id" end
+        else "|untrusted_author" end
+    ' 2>/dev/null)"; then
+    jrisc_lookup="|jq_failed"
+  fi
+  IFS='|' read -r jrisc_token jrisc_reason <<< "${jrisc_lookup}"
+  if [ -z "${jrisc_reason}" ] && ! [[ "${jrisc_token}" =~ ^[rc][1-9][0-9]{0,19}$ ]]; then
+    jrisc_token=""
+    jrisc_reason="jq_failed"
+  fi
+  if [ -n "${jrisc_reason}" ]; then
+    echo "INTEGRATION_SYNC_COUNTER_RESET project=${TRACKING_NUM:-?} round=none outcome=refused_ambiguous reason=${jrisc_reason} previous_total=${jrisc_prev_total}"
+    JRISC_SUMMARY="integration sync counter: refused (ambiguous round; ${jrisc_reason})"
+    return 0
+  fi
+  if [ "${jrisc_prev_round}" = "${jrisc_token}" ]; then
+    echo "INTEGRATION_SYNC_COUNTER_RESET project=${TRACKING_NUM:-?} round=${jrisc_token} outcome=refused_same_round previous_total=${jrisc_prev_total}"
+    JRISC_SUMMARY="integration sync counter: preserved (${jrisc_prev_total}; already reset this round)"
+    return 0
+  fi
+  if jq --arg round "${jrisc_token}" '.integration_conflict_total_dispatches = 0 |
+      .integration_conflict_dispatch_count = 0 |
+      .integration_conflict_unresolved_ticks = 0 |
+      .integration_conflict_dispatch_ts = 0 |
+      .integration_conflict_episode_base_sha = "" |
+      .integration_sync_counter_reset_round = $round' \
+    "${STATE_FILE}" > "${STATE_FILE}.tmp" 2>/dev/null && mv "${STATE_FILE}.tmp" "${STATE_FILE}"; then
+    echo "INTEGRATION_SYNC_COUNTER_RESET project=${TRACKING_NUM:-?} round=${jrisc_token} outcome=reset previous_total=${jrisc_prev_total}"
+    JRISC_SUMMARY="integration_conflict_total_dispatches: reset (${jrisc_prev_total} -> 0)"
+  else
+    # Our own temp file only; the state file itself is left as it was.
+    rm -f "${STATE_FILE}.tmp" 2>/dev/null || true
+    echo "INTEGRATION_SYNC_COUNTER_RESET project=${TRACKING_NUM:-?} round=${jrisc_token} outcome=refused_ambiguous reason=state_write_failed previous_total=${jrisc_prev_total}"
+    JRISC_SUMMARY="integration sync counter: refused (ambiguous round; state_write_failed)"
+  fi
+  return 0
+}
+
 # recover_failed_integration_if_mergeable
 #
 # Integration self-healing ends a project as failed when it reaches
@@ -16270,17 +16710,36 @@ heal_integration_branch_conflict() {
       echo "  [integration-heal] Lifetime cap reached but an autofix run is still in flight for PR #${final_pr}; deferring terminalization one tick."
       return 0
     fi
+    # Issue #11273 (re-issue of #11203): record the files that still conflict
+    # so the unblock judge can name them and the exact merge to do. Local git
+    # only (no API call); fails open to an empty list. Each path must match a
+    # plain-path regex (no spaces, backticks, newlines or a leading `/`) and at
+    # most 20 are kept. The field is always overwritten so a list from an
+    # earlier cap is never left in place.
+    local _ihbc_cap_conflict_raw="" _ihbc_cap_conflict_json="[]" _ihbc_cap_conflict_text=""
+    _ihbc_cap_conflict_raw="$(_list_integration_conflict_files "${integration_branch}" "${default_branch}" 2>/dev/null)" || _ihbc_cap_conflict_raw=""
+    _ihbc_cap_conflict_json="$(printf '%s\n' "${_ihbc_cap_conflict_raw}" | jq -R -s -c '
+        [split("\n")[] | select(test("^[A-Za-z0-9._@+-][A-Za-z0-9._/@+-]{0,199}$"))] | unique | .[0:20]' 2>/dev/null)" \
+      || _ihbc_cap_conflict_json="[]"
+    [ -n "${_ihbc_cap_conflict_json}" ] || _ihbc_cap_conflict_json="[]"
+    _ihbc_cap_conflict_text="$(printf '%s' "${_ihbc_cap_conflict_json}" | jq -r 'if length > 0 then map("`" + . + "`") | join(", ") else "" end' 2>/dev/null)" \
+      || _ihbc_cap_conflict_text=""
+    [ -n "${_ihbc_cap_conflict_text}" ] || _ihbc_cap_conflict_text="could not be listed"
     jq --arg err "lifetime dispatch cap (${INTEGRATION_CONFLICT_LIFETIME_MAX}) reached" \
+      --argjson conflict_files "${_ihbc_cap_conflict_json}" \
       '.integration_failed_from_status = (if .status == "failed" then (.integration_failed_from_status // "") else .status end) |
        .status = "failed" |
        .final_merge_status = "failed" |
        .integration_sync_status = "failed" |
-       .integration_sync_last_error = $err' \
+       .integration_sync_last_error = $err |
+       .integration_sync_conflict_files = $conflict_files' \
       "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
     post_state_comment || true
     post_tracking_comment "## ❌ Integration self-healing capped
 
-Final PR #${final_pr} (\`${integration_branch}\` -> \`${default_branch}\`) hit the lifetime dispatch cap of ${INTEGRATION_CONFLICT_LIFETIME_MAX} resolver+judge attempts. Manual intervention required."
+Final PR #${final_pr} (\`${integration_branch}\` -> \`${default_branch}\`) hit the lifetime dispatch cap of ${INTEGRATION_CONFLICT_LIFETIME_MAX} resolver+judge attempts. Manual intervention required.
+
+Conflicting files: ${_ihbc_cap_conflict_text}"
     set_failed_completion_status_comment \
       "Integration self-healing hit the lifetime dispatch cap of ${INTEGRATION_CONFLICT_LIFETIME_MAX} resolver+judge attempt(s) for final PR #${final_pr}. Manual intervention required. See the \"❌ Integration self-healing capped\" comment for the diagnostic detail."
     tg_notify "❌ Integration self-healing capped at ${INTEGRATION_CONFLICT_LIFETIME_MAX} dispatches for #${TRACKING_NUM} (PR #${final_pr}). Manual intervention required."
@@ -17436,6 +17895,7 @@ finalize_integration_merge_if_needed() {
         jq --argjson final_pr "${final_pr}" '.final_merge_pr = $final_pr | .final_merge_status = "merged" | .final_merge_error = ""' \
           "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
 		mark_integration_branch_squash_fresh
+        plan_security_gate_note_external_merge "${final_pr}" || true
         security_pass_unblock_filed_advisory_followups "${integration_branch}" "${default_branch}" "${final_pr}"
         security_pass_file_deferred_advisory_followups "${integration_branch}" "${default_branch}" "${final_pr}"
         post_state_comment || true
@@ -17493,6 +17953,7 @@ Unable to create or locate the final integration PR from \`${integration_branch}
     jq --argjson final_pr "${final_pr}" '.final_merge_pr = $final_pr | .final_merge_status = "merged" | .final_merge_error = ""' \
       "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
 	mark_integration_branch_squash_fresh
+    plan_security_gate_note_external_merge "${final_pr}" || true
     security_pass_unblock_filed_advisory_followups "${integration_branch}" "${default_branch}" "${final_pr}"
     security_pass_file_deferred_advisory_followups "${integration_branch}" "${default_branch}" "${final_pr}"
     post_state_comment || true
@@ -17530,6 +17991,18 @@ Unable to create or locate the final integration PR from \`${integration_branch}
 	if [ -z "${validation_history_gate_wait_message}" ]; then
 		update_eager_pr_validation_status_section "${final_pr}" || true
 	fi
+    # Plan security gate (issue #10944): an already-ready final PR waiting on
+    # the readiness gate is still re-drafted while a plan finding holds, so
+    # auto-merge cannot take it in the meantime. The return value is unused
+    # here (this path holds anyway).
+    if [ "${pr_draft}" != "true" ]; then
+      plan_security_gate_before_final_merge "${final_pr}" "${pr_draft}" || true
+    fi
+    return 1
+  fi
+
+  # Plan security gate (issue #10944): hold before the draft promotion.
+  if [ "${pr_state}" = "open" ] && ! plan_security_gate_before_final_merge "${final_pr}" "${pr_draft}"; then
     return 1
   fi
 
@@ -21394,6 +21867,145 @@ sync_implementation_fixup_blockers() {
   return 0
 }
 
+# Issue #11315: the Post-Codex comments on a sub-issue decide which blocker
+# issues park its implementation-failed re-issue, so only the pipeline's own
+# login may drive them. scripts/implement_diagnose_post_codex_failure.sh
+# posts them through the pipeline login (signed job-token comments are
+# rewritten to that login by the gh shim). Same pattern as #11278.
+# Call without a subshell so the unblock_trusted_login per-tick cache holds.
+# Sets POST_CODEX_TRUSTED_COMMENTS_JSON (comments by the pipeline login) and
+# POST_CODEX_AUTHOR_FILTER_STATUS (ok | identity_unavailable). Fails closed:
+# when the login is unknown or the filter fails, the trusted list is empty
+# and the status is identity_unavailable; never the unfiltered list.
+# Logs carry counts only, never comment bodies or logins.
+filter_trusted_post_codex_comments() {
+  local source_issue_num="$1"
+  local comments_json="$2"
+  local post_codex_trusted_json
+  local post_codex_ignored_count
+
+  POST_CODEX_TRUSTED_COMMENTS_JSON='[]'
+  POST_CODEX_AUTHOR_FILTER_STATUS="identity_unavailable"
+
+  unblock_trusted_login >/dev/null
+  if [ -z "${UNBLOCK_TRUSTED_LOGIN}" ]; then
+    echo "::warning::POST_CODEX_COMMENT_AUTHOR_FILTER issue=${source_issue_num} outcome=identity_unavailable" >&2
+    return 0
+  fi
+
+  if ! post_codex_trusted_json="$(printf '%s' "${comments_json}" | jq -c --arg login "${UNBLOCK_TRUSTED_LOGIN}" '[.[]? | select((.user.login // "") == $login)]' 2>/dev/null)" \
+    || ! printf '%s' "${post_codex_trusted_json}" | jq -e 'type == "array"' >/dev/null 2>&1; then
+    echo "::warning::POST_CODEX_COMMENT_AUTHOR_FILTER issue=${source_issue_num} outcome=identity_unavailable reason=filter_failed" >&2
+    return 0
+  fi
+
+  post_codex_ignored_count="$(printf '%s' "${comments_json}" | jq -r --arg login "${UNBLOCK_TRUSTED_LOGIN}" '[.[]? | select((.user.login // "") != $login and ((.body // "") | test("^## Post-Codex validation")))] | length' 2>/dev/null)" || post_codex_ignored_count=0
+  if ! [[ "${post_codex_ignored_count}" =~ ^[0-9]+$ ]]; then
+    post_codex_ignored_count=0
+  fi
+  if [ "${post_codex_ignored_count}" -gt 0 ]; then
+    echo "::warning::POST_CODEX_COMMENT_AUTHOR_FILTER issue=${source_issue_num} outcome=filtered ignored=${post_codex_ignored_count}" >&2
+  fi
+
+  POST_CODEX_TRUSTED_COMMENTS_JSON="${post_codex_trusted_json}"
+  POST_CODEX_AUTHOR_FILTER_STATUS="ok"
+  return 0
+}
+
+# Issue #11315: blocker issue numbers one trusted Post-Codex comment may
+# contribute. Pure (no API calls), prints a sorted JSON array of integers.
+#   1. "- #N" lines, positive integers, first appearance wins (comment order).
+#   2. When the comment carries an IMPLEMENT_FIXUP_BLOCKERS_V1 block, keep only
+#      numbers that block lists, normalised as sync_implementation_fixup_blockers
+#      does; a block that is empty, malformed or names another source issue
+#      yields [].
+#      Comments without a block (written before the block existed) keep step 1.
+#   3. Keep at most MAX_POST_CODEX_COMMENT_BLOCKERS numbers, in comment order.
+post_codex_comment_blockers() {
+  local comment_body="$1"
+  local source_issue_num="$2"
+  local post_codex_listed_json
+  local post_codex_block_payload
+  local post_codex_block_marker
+  local post_codex_block_json
+  local post_codex_block_source
+  local post_codex_block_fixups
+  local post_codex_accepted_json
+  local post_codex_listed_count
+  local post_codex_accepted_count
+  local post_codex_cap="${MAX_POST_CODEX_COMMENT_BLOCKERS:-10}"
+
+  [[ "${post_codex_cap}" =~ ^[1-9][0-9]*$ ]] || post_codex_cap=10
+
+  post_codex_listed_json="$(extract_fix_issues_from_comment "${comment_body}" \
+    | jq -R 'select(test("^[0-9]{1,9}$")) | tonumber | select(. > 0)' 2>/dev/null \
+    | jq -cs 'reduce .[] as $n ([]; if any(.[]; . == $n) then . else . + [$n] end)' 2>/dev/null)" || post_codex_listed_json='[]'
+  if ! printf '%s' "${post_codex_listed_json}" | jq -e 'type == "array"' >/dev/null 2>&1; then
+    post_codex_listed_json='[]'
+  fi
+  post_codex_listed_count="$(printf '%s' "${post_codex_listed_json}" | jq 'length' 2>/dev/null || echo 0)"
+  [[ "${post_codex_listed_count}" =~ ^[0-9]+$ ]] || post_codex_listed_count=0
+
+  post_codex_block_payload="$(extract_implement_fixup_blockers_from_comment "${comment_body}" || true)"
+  # An opening marker line with an empty payload is a block that lists
+  # nothing, not a comment without a block: it authorises no blockers.
+  post_codex_block_marker="$(printf '%s' "${comment_body}" | sed 's/\\n/\n/g' | sed -n '/^<!-- IMPLEMENT_FIXUP_BLOCKERS_V1$/p' || true)"
+  if [ -z "${post_codex_block_payload}" ] && [ -n "${post_codex_block_marker}" ]; then
+    echo "::warning::POST_CODEX_COMMENT_AUTHOR_FILTER issue=${source_issue_num} outcome=block_invalid" >&2
+    printf '[]'
+    return 0
+  fi
+  if [ -n "${post_codex_block_payload}" ]; then
+    post_codex_block_json="$(printf '%s' "${post_codex_block_payload}" | jq -cs 'if length == 1 and (.[0] | type) == "object" then .[0] else empty end' 2>/dev/null || true)"
+    post_codex_block_source=""
+    if [ -n "${post_codex_block_json}" ]; then
+      post_codex_block_source="$(printf '%s' "${post_codex_block_json}" | jq -r '.blocks_source_issue // empty' 2>/dev/null || true)"
+    fi
+    if [ -z "${post_codex_block_json}" ] \
+      || ! [[ "${post_codex_block_source}" =~ ^[0-9]+$ ]] \
+      || [ "${post_codex_block_source}" != "${source_issue_num}" ]; then
+      echo "::warning::POST_CODEX_COMMENT_AUTHOR_FILTER issue=${source_issue_num} outcome=block_invalid" >&2
+      printf '[]'
+      return 0
+    fi
+    post_codex_block_fixups="$(printf '%s' "${post_codex_block_json}" | jq -c '
+      if (.fixup_issue_numbers | type) == "array" then
+        .fixup_issue_numbers
+        | map(select(type == "number"))
+        | map(if floor == . then . else empty end)
+        | unique
+      else
+        []
+      end
+    ' 2>/dev/null || echo '[]')"
+    post_codex_accepted_json="$(printf '%s' "${post_codex_listed_json}" | jq -c --argjson fixups "${post_codex_block_fixups}" '[.[] | select(. as $n | $fixups | any(.[]; . == $n))]' 2>/dev/null || echo '[]')"
+    post_codex_accepted_count="$(printf '%s' "${post_codex_accepted_json}" | jq 'length' 2>/dev/null || echo 0)"
+    if ! [[ "${post_codex_accepted_count}" =~ ^[0-9]+$ ]]; then
+      post_codex_accepted_json='[]'
+      post_codex_accepted_count=0
+    fi
+    if [ "${post_codex_accepted_count}" -lt "${post_codex_listed_count}" ]; then
+      echo "::warning::POST_CODEX_COMMENT_AUTHOR_FILTER issue=${source_issue_num} outcome=unlisted dropped=$((post_codex_listed_count - post_codex_accepted_count))" >&2
+    fi
+    post_codex_listed_json="${post_codex_accepted_json}"
+    post_codex_listed_count="${post_codex_accepted_count}"
+  fi
+
+  if [ "${post_codex_listed_count}" -gt "${post_codex_cap}" ]; then
+    echo "::warning::POST_CODEX_COMMENT_AUTHOR_FILTER issue=${source_issue_num} outcome=capped kept=${post_codex_cap} dropped=$((post_codex_listed_count - post_codex_cap))" >&2
+  fi
+  printf '%s' "${post_codex_listed_json}" | jq -c --argjson cap "${post_codex_cap}" '.[:$cap] | unique' 2>/dev/null || printf '[]'
+  return 0
+}
+
+# Issue #11278: the "fixable issues" comment moves the project into
+# validation-fixing (or straight to mark_validation_failed when it names no
+# issues), so only the pipeline's own login may drive it. That comment is
+# posted by scripts/validate_process.sh through the pipeline login (signed
+# job-token comments are rewritten to that login by the gh shim). Anyone
+# else who can comment on the tracking issue could otherwise forge the
+# heading and burn validation cycles or fail the project. When the trusted
+# login cannot be resolved, fail closed: ignore every such comment this tick.
 sync_validation_fix_issues_from_comments() {
   local comments_json="$1"
   local latest_fix_comment_json
@@ -21402,8 +22014,37 @@ sync_validation_fix_issues_from_comments() {
   local last_fix_comment_id
   local new_fix_issues_json
   local new_fix_count
+  local untrusted_fix_comment_count
 
-  latest_fix_comment_json="$(echo "${comments_json}" | jq -c '[.[] | select((.body // "") | startswith("## 🧪 Runtime validation found fixable issues"))] | max_by([(.created_at // ""), ((.id // 0) | tonumber? // 0)]) // empty')"
+  unblock_trusted_login >/dev/null
+  if [ -z "${UNBLOCK_TRUSTED_LOGIN}" ]; then
+    echo "::warning::VALIDATION_FIX_COMMENT_AUTHOR_FILTER tracking_issue=${TRACKING_NUM:-?} outcome=identity_unavailable" >&2
+    return 0
+  fi
+
+  last_fix_comment_id="$(jq -r '.validation_last_fix_comment_id // 0' "${STATE_FILE}")"
+  if ! [[ "${last_fix_comment_id}" =~ ^[0-9]+$ ]]; then
+    last_fix_comment_id="0"
+  fi
+
+  # Never fall back to the unfiltered list when the author filter fails.
+  if ! latest_fix_comment_json="$(printf '%s' "${comments_json}" | jq -c --arg login "${UNBLOCK_TRUSTED_LOGIN}" '[.[]? | select((.user.login // "") == $login and ((.body // "") | startswith("## 🧪 Runtime validation found fixable issues")))] | max_by([(.created_at // ""), ((.id // 0) | tonumber? // 0)]) // empty' 2>/dev/null)"; then
+    echo "::warning::VALIDATION_FIX_COMMENT_AUTHOR_FILTER tracking_issue=${TRACKING_NUM:-?} outcome=identity_unavailable reason=filter_failed" >&2
+    return 0
+  fi
+
+  # Count only untrusted heading comments newer than the last processed trusted
+  # comment id (validation_last_fix_comment_id), so forged comments older than
+  # that id stop warning. A forged comment posted after the last trusted one
+  # warns on each tick until a newer trusted comment advances that id.
+  untrusted_fix_comment_count="$(printf '%s' "${comments_json}" | jq -r --arg login "${UNBLOCK_TRUSTED_LOGIN}" --argjson last_id "${last_fix_comment_id}" '[.[]? | select((.user.login // "") != $login and ((.body // "") | startswith("## 🧪 Runtime validation found fixable issues")) and (((.id // 0) | tonumber? // 0) > $last_id))] | length' 2>/dev/null)" || untrusted_fix_comment_count=0
+  if ! [[ "${untrusted_fix_comment_count}" =~ ^[0-9]+$ ]]; then
+    untrusted_fix_comment_count=0
+  fi
+  if [ "${untrusted_fix_comment_count}" -gt 0 ]; then
+    echo "::warning::VALIDATION_FIX_COMMENT_AUTHOR_FILTER tracking_issue=${TRACKING_NUM:-?} outcome=filtered ignored=${untrusted_fix_comment_count}" >&2
+  fi
+
   if [ -z "${latest_fix_comment_json}" ]; then
     return 0
   fi
@@ -21411,11 +22052,6 @@ sync_validation_fix_issues_from_comments() {
   fix_comment_id="$(echo "${latest_fix_comment_json}" | jq -r '.id // 0')"
   if ! [[ "${fix_comment_id}" =~ ^[0-9]+$ ]]; then
     return 0
-  fi
-
-  last_fix_comment_id="$(jq -r '.validation_last_fix_comment_id // 0' "${STATE_FILE}")"
-  if ! [[ "${last_fix_comment_id}" =~ ^[0-9]+$ ]]; then
-    last_fix_comment_id="0"
   fi
 
   if [ "${fix_comment_id}" -le "${last_fix_comment_id}" ]; then
@@ -24632,7 +25268,7 @@ _plan_red_base_gate()
   return 0
 }
 
-# _plan_wip_cap_gate <issue_num> <details_map_json> [phase]
+# _plan_wip_cap_gate <issue_num> <details_map_json> [phase] [comments_json] [defer]
 # Pipeline work-in-progress cap in the poller's plan auto-approval gate.
 # plan.yml holds `/approved [auto-approved-by-plan]` while PIPELINE_WIP_CAP or
 # more pipeline pull requests are in review or CI; this is the same check for
@@ -24643,13 +25279,23 @@ _plan_red_base_gate()
 # (no hold). Labels and body come from the batched details map, so the gate
 # adds no per-issue read. §14: the helper reads the in-flight set at most once
 # per poller process (one open-pulls read, plus one ai:implementing issues
-# read when the pulls alone are under the cap); every read fails open.
+# read when the pulls alone are under the cap, plus one GraphQL call for the
+# held queue and release-blocker dependencies); every read fails open.
+# Issue #11006: on a hold the gate posts the existing
+# `<!-- ai:pipeline-wip-cap-hold:v1 -->` comment once per plan (deduplicated
+# against comments_json, the comments the caller already has, so no extra
+# read), so poller-held issues get a hold time in the FIFO queue the helper
+# releases oldest first. With a fifth argument `defer` the gate posts nothing:
+# _plan_auto_approval_gate posts the marker itself, only once every later gate
+# would approve, so a plan a human gate holds never takes a queue place.
 # Returns 0 to allow, 1 to hold (after logging).
 _plan_wip_cap_gate()
 {
   local issue_num="$1"
   local details_map_json="${2:-}"
   local wcg_phase="${3:-}"
+  local wcg_comments_json="${4:-}"
+  local wcg_defer_comment="${5:-}"
   local wcg_labels_json="[]"
   local wcg_body=""
 
@@ -24663,6 +25309,9 @@ _plan_wip_cap_gate()
   if pipeline_wip_cap_hold_check "${GITHUB_REPOSITORY:-}" "${issue_num}" "${wcg_labels_json}" "${wcg_body}" false; then
     echo "AI_PHASE_GATE_V1 phase=stall_recovery gate=auto_approve reason=pipeline_wip_cap outcome=hold issue=${issue_num} in_flight=${PIPELINE_WIP_HOLD_IN_FLIGHT:-unknown} cap=${PIPELINE_WIP_HOLD_CAP:-0}"
     echo "STALL_SKIP issue=${issue_num} reason=pipeline_wip_cap_hold phase=${wcg_phase:-unknown} action=none"
+    if [ "${wcg_defer_comment}" != "defer" ] && declare -F pipeline_wip_cap_hold_comment >/dev/null 2>&1; then
+      pipeline_wip_cap_hold_comment "${GITHUB_REPOSITORY:-}" "${issue_num}" "${wcg_comments_json}" || true
+    fi
     return 1
   fi
   return 0
@@ -24721,6 +25370,7 @@ _plan_auto_approval_gate()
   local gate_replan_landed="false"
   local gate_dsg_file=""
   local gate_dsg_reason=""
+  local gate_wip_hold="false"
 
   # Issue #9766: red-base hold first; a hold is not a recovery attempt.
   # Fail open (no hold) when the red-base gate is not defined in this shell,
@@ -24730,10 +25380,30 @@ _plan_auto_approval_gate()
   if ! _plan_red_base_gate "${issue_num}" "${details_map_json}" "${integration_branch}" "${phase}"; then
     return 1
   fi
-  # Work-in-progress cap: held before any issue-body write or comment, and
+  # Work-in-progress cap: decided before any issue-body write or comment, and
   # not a recovery attempt. Fails open like the red-base gate.
+  # The fallback stub accepts (and ignores) the optional arguments.
+  # Issue #11006 review: a cap hold still runs the read-only later gates (plan
+  # comment, heal counterfactual, automation-path guard; no GitHub call), with
+  # every body write and hold notice skipped, and posts the FIFO hold marker
+  # only when they would approve. A plan a human gate holds never gets a queue
+  # place it could not use, so it cannot keep fresh plans at queue_waiting.
   declare -F _plan_wip_cap_gate >/dev/null 2>&1 || _plan_wip_cap_gate() { return 0; }
-  if ! _plan_wip_cap_gate "${issue_num}" "${details_map_json}" "${phase}"; then
+  if ! _plan_wip_cap_gate "${issue_num}" "${details_map_json}" "${phase}" "${comments_json}" defer; then
+    gate_wip_hold="true"
+    # Issue #11006 review: a plan already marked (trusted marker newer than
+    # the newest plan comment in comments_json) keeps its queue place and the
+    # later gates cannot change the outcome, so skip them on every later tick.
+    if declare -F pipeline_wip_cap_hold_marked >/dev/null 2>&1 \
+      && pipeline_wip_cap_hold_marked "${comments_json}"; then
+      return 1
+    fi
+  fi
+  # Issue #10944: plan_drift_hold holds an issue whose plan changed until it
+  # is re-planned against the new text. Uses the comments already passed in;
+  # fails open when the helper is not defined in this shell.
+  declare -F _plan_drift_hold_gate >/dev/null 2>&1 || _plan_drift_hold_gate() { return 0; }
+  if ! _plan_drift_hold_gate "${issue_num}" "${comments_json:-[]}" "${phase}"; then
     return 1
   fi
 
@@ -24816,7 +25486,8 @@ _plan_auto_approval_gate()
         # and the write is skipped when the body changed since, so a newer
         # edit is never overwritten. This runs at most once per issue: the
         # written block makes later ticks take the ordinary exact grant.
-        if [ "${gate_decision}" = "approve" ] && printf '%s' "${gate_result}" | jq -e '.pipeline_grant_body == true' >/dev/null 2>&1; then
+        if [ "${gate_wip_hold}" != "true" ] && [ "${gate_decision}" = "approve" ] \
+          && printf '%s' "${gate_result}" | jq -e '.pipeline_grant_body == true' >/dev/null 2>&1; then
           gate_fresh_file="$(mktemp "${RUNTIME_DIR:-${TMPDIR:-/tmp}}/plan_gate_fresh.XXXXXX" 2>/dev/null || true)"
           gate_decision="hold"
           if [ -z "${gate_fresh_file}" ] || [ ! -s "${gate_grant_body_file}" ]; then
@@ -24865,6 +25536,19 @@ _plan_auto_approval_gate()
     fi
   fi
   rm -f "${gate_plan_file}" "${gate_meta_file}" "${gate_grant_body_file}" "${gate_fresh_file}" "${gate_dsg_file}" 2>/dev/null || true
+  if [ "${gate_wip_hold}" = "true" ]; then
+    # _plan_wip_cap_gate already logged the cap hold and STALL_SKIP. No grant
+    # write, no other hold notice, no recovery attempt; the marker is posted
+    # (once per plan) only for a plan every later gate would approve.
+    # Only ai:awaiting-approval issues are marked: the FIFO queue
+    # (_pipeline_wip_cap_load_queue) lists only that label, so a marker on an
+    # issue in another phase (a stall-judge choice) would never be queued.
+    if [ "${gate_decision}" = "approve" ] && [ "${phase}" = "ai:awaiting-approval" ] \
+      && declare -F pipeline_wip_cap_hold_comment >/dev/null 2>&1; then
+      pipeline_wip_cap_hold_comment "${GITHUB_REPOSITORY:-}" "${issue_num}" "${comments_json}" || true
+    fi
+    return 1
+  fi
   if [ "${gate_decision}" = "approve" ] && [ -n "${HEAL_TEST_ONLY_GATE_MARKER:-}" ]; then
     # Issue #8809: the test-only approval marker binds implement to the
     # plan's paths, so it is posted before any /approved (all four callers
@@ -31101,6 +31785,818 @@ VALIDATION_HARNESS_HOLD_UNBLOCK_SKIP_FILE="$(mktemp "${RUNNER_TEMP:-/tmp}/unbloc
 # Definitive rejections are recorded so they are not read again. No batched
 # cache in this path holds a PR's head repo or ref; _fetch_pr_json is the
 # smallest existing call that supplies both (§14).
+# ---------------------------------------------------------------------------
+# Plan drift watch and plan security gate (issue #10944).
+#
+# orchestrate.yml records the referenced plans' blob SHAs in state.plan_refs.
+# Once per tick, plan_drift_project_hook re-reads them with ONE aliased
+# GraphQL query per project (§14 audit: a cross-project prefetch would need
+# every project's state parsed before the loop, and no existing batched cache
+# - ACTIVE_WORKFLOW_ISSUES, STALL_MANAGED_LINKED_PR_CACHE,
+# _candidate_details_json - holds blob OIDs; the issue budgets one read per
+# project per tick). Only when a blob SHA changed does it fetch the old and
+# new text (one more GraphQL call) and the unmerged wave issues' phases (one
+# _fetch_candidate_issue_details_graphql call). Pure decisions live in
+# scripts/orchestrate_lib.py (plan-section-diff, plan-drift-actions,
+# plan-drift-hold-status, plan-security-link, plan-security-gate).
+#
+# Everything here fails open (log `PLAN_DRIFT outcome=read_failed` and carry
+# on) except the final-merge release decision, which holds unless a
+# successful read shows every linked finding closed and its fix merged.
+#
+# Switches: PLAN_DRIFT_WATCH_ENABLED (default true), PLAN_SECURITY_GATE_ENABLED
+# (default true), PLAN_DRIFT_MAX_REPLAN_ATTEMPTS (default 2),
+# PLAN_DRIFT_MAX_FIXUPS_PER_TICK (default 5).
+# ---------------------------------------------------------------------------
+PLAN_DRIFT_WATCH_ENABLED="${PLAN_DRIFT_WATCH_ENABLED:-true}"
+PLAN_SECURITY_GATE_ENABLED="${PLAN_SECURITY_GATE_ENABLED:-true}"
+PLAN_DRIFT_MAX_REPLAN_ATTEMPTS="${PLAN_DRIFT_MAX_REPLAN_ATTEMPTS:-2}"
+PLAN_DRIFT_MAX_FIXUPS_PER_TICK="${PLAN_DRIFT_MAX_FIXUPS_PER_TICK:-5}"
+PLAN_DRIFT_SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd)"
+# Cycle-local cache of the ai:security issue listing, shared across projects.
+PLAN_SECURITY_FINDINGS_CACHE=""
+PLAN_SECURITY_FINDINGS_CACHE_SINCE=""
+# "true" when the cached OPEN listing filled all 3 pages (more open findings
+# than were read): the final-merge gate then holds (fail closed).
+PLAN_SECURITY_FINDINGS_CACHE_TRUNCATED="false"
+PLAN_DRIFT_FIXUPS_CREATED_THIS_TICK=0
+
+_plan_drift_flag_on() {
+  local value
+  value="$(printf '%s' "${1:-true}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+  case "${value}" in
+    false|0|no|off) return 1 ;;
+  esac
+  return 0
+}
+
+_plan_drift_int() {
+  local value="${1:-}" fallback="$2"
+  if [[ "${value}" =~ ^[0-9]+$ ]]; then printf '%s' "${value}"; else printf '%s' "${fallback}"; fi
+}
+
+_plan_drift_lib() {
+  PYTHONDONTWRITEBYTECODE=1 python3 "${PLAN_DRIFT_SCRIPT_DIR}/orchestrate_lib.py" "$@"
+}
+
+_plan_drift_state_update() {
+  # Usage: _plan_drift_state_update <jq filter> [jq args...]; leaves the state
+  # untouched when the filter fails.
+  local filter="$1"
+  shift
+  jq "$@" "${filter}" "${STATE_FILE}" > "${STATE_FILE}.plan_drift.tmp" 2>/dev/null \
+    && mv "${STATE_FILE}.plan_drift.tmp" "${STATE_FILE}" \
+    || { rm -f "${STATE_FILE}.plan_drift.tmp"; return 1; }
+}
+
+# Untrusted plan text goes into comments only through this filter: no HTML
+# comment opener (markers cannot be forged inside our own trusted comment),
+# no fence breakout, and every line prefixed so none starts with `/` (no
+# slash-command trigger).
+_plan_drift_sanitize_excerpt() {
+  sed -e 's/<!--/\&lt;!--/g' -e 's/~~~/~ ~ ~/g' -e 's/^/| /'
+}
+
+_plan_drift_sanitize_inline() {
+  tr -d '`\r' | tr '\n' ' ' | sed -e 's/<!--/\&lt;!--/g' | cut -c1-300
+}
+
+_plan_drift_post_issue_comment() {
+  local issue="$1" body_file="$2"
+  [[ "${issue}" =~ ^[1-9][0-9]*$ ]] || return 1
+  gh_retry gh issue comment "${issue}" --repo "${GITHUB_REPOSITORY}" --body-file "${body_file}" >/dev/null 2>&1
+}
+
+plan_drift_project_hook() {
+  local refs_count
+  # Both switches off: nothing to do. The security-findings refresh below has
+  # its own PLAN_SECURITY_GATE_ENABLED check, so turning the drift watch off
+  # does not silently turn the plan security gate off.
+  if ! _plan_drift_flag_on "${PLAN_DRIFT_WATCH_ENABLED}" && ! _plan_drift_flag_on "${PLAN_SECURITY_GATE_ENABLED}"; then
+    return 0
+  fi
+  [ -f "${STATE_FILE:-}" ] || return 0
+  refs_count="$(jq -r '(.plan_refs // []) | if type == "array" then length else 0 end' "${STATE_FILE}" 2>/dev/null || echo 0)"
+  if ! [[ "${refs_count}" =~ ^[0-9]+$ ]] || [ "${refs_count}" -eq 0 ]; then
+    echo "::debug::PLAN_DRIFT tracking=${TRACKING_NUM} outcome=no_plan_ref"
+    return 0
+  fi
+  case "${PROJECT_STATUS:-}" in
+    failed|abandoned|complete|completed|done|merged|closed) return 0 ;;
+  esac
+  if [ "$(jq -r '.final_merge_status // ""' "${STATE_FILE}" 2>/dev/null || true)" = "merged" ]; then
+    return 0
+  fi
+  plan_security_findings_refresh || echo "PLAN_DRIFT tracking=${TRACKING_NUM} outcome=read_failed reason=findings_refresh"
+  _plan_drift_flag_on "${PLAN_DRIFT_WATCH_ENABLED}" || return 0
+  plan_drift_check_refs || echo "PLAN_DRIFT tracking=${TRACKING_NUM} outcome=read_failed reason=check_refs"
+  plan_drift_release_held || echo "PLAN_DRIFT tracking=${TRACKING_NUM} outcome=read_failed reason=release_held"
+  plan_drift_create_deferred_fixups || echo "PLAN_DRIFT tracking=${TRACKING_NUM} outcome=read_failed reason=deferred_fixups"
+  return 0
+}
+
+# Builds the aliased blob query from state.plan_refs. Path and branch are
+# validated with scripts/orchestrate_plan_reference.py's own validators and
+# are passed only as GraphQL variables, never spliced into the query text.
+_plan_drift_build_blob_query() {
+  PLAN_DRIFT_SCRIPT_DIR="${PLAN_DRIFT_SCRIPT_DIR}" python3 -B -c '
+import json, os, sys
+sys.path.insert(0, os.environ["PLAN_DRIFT_SCRIPT_DIR"])
+from orchestrate_plan_reference import valid_plan_path, valid_ref
+state = json.load(open(sys.argv[1], encoding="utf-8"))
+refs = state.get("plan_refs") or []
+decl = ["$owner: String!", "$name: String!"]
+fields = []
+variables = {}
+indexes = []
+for i, ref in enumerate(refs[:3]):
+    if not isinstance(ref, dict):
+        continue
+    path = ref.get("path") or ""
+    branch = ref.get("branch") or ""
+    if not valid_plan_path(path):
+        print(f"PLAN_DRIFT ref={i} outcome=read_failed reason=invalid_path", file=sys.stderr)
+        continue
+    if branch and not valid_ref(branch):
+        print(f"PLAN_DRIFT ref={i} outcome=read_failed reason=invalid_ref", file=sys.stderr)
+        branch = ""
+    indexes.append(i)
+    decl.append(f"$de{i}: String!")
+    variables[f"de{i}"] = f"HEAD:{path}"
+    fields.append(f"d{i}: object(expression: $de{i}) {{ ... on Blob {{ oid }} }}")
+    if branch:
+        decl += [f"$e{i}: String!", f"$r{i}: String!"]
+        variables[f"e{i}"] = f"{branch}:{path}"
+        variables[f"r{i}"] = f"refs/heads/{branch}"
+        fields.append(f"b{i}: object(expression: $e{i}) {{ ... on Blob {{ oid }} }}")
+        fields.append(f"h{i}: ref(qualifiedName: $r{i}) {{ target {{ oid }} }}")
+query = "query(" + ", ".join(decl) + ") { repository(owner: $owner, name: $name) { " + " ".join(fields) + " } }"
+print(json.dumps({"query": query, "variables": variables, "indexes": indexes}))
+' "${STATE_FILE}"
+}
+
+_plan_drift_graphql() {
+  # Usage: _plan_drift_graphql <query> <variables-json>; prints the response.
+  local query="$1" vars_json="$2"
+  local -a var_args=()
+  local key
+  while IFS= read -r key; do
+    [[ "${key}" =~ ^[a-z]+[0-9]*$ ]] || return 1
+    var_args+=(-f "${key}=$(printf '%s' "${vars_json}" | jq -r --arg k "${key}" '.[$k]')")
+  done < <(printf '%s' "${vars_json}" | jq -r 'keys[]')
+  gh_retry gh api graphql -f query="${query}" -f owner="${GITHUB_REPOSITORY%%/*}" -f name="${GITHUB_REPOSITORY##*/}" "${var_args[@]}" 2>/dev/null
+}
+
+plan_drift_check_refs() {
+  local built query vars_json resp idx oid head_oid last_seen source_expr
+  built="$(_plan_drift_build_blob_query)" || { echo "PLAN_DRIFT tracking=${TRACKING_NUM} outcome=read_failed reason=query_build"; return 0; }
+  [ "$(printf '%s' "${built}" | jq -r '.indexes | length' 2>/dev/null || echo 0)" != "0" ] || return 0
+  query="$(printf '%s' "${built}" | jq -r '.query')"
+  vars_json="$(printf '%s' "${built}" | jq -c '.variables')"
+  if ! resp="$(_plan_drift_graphql "${query}" "${vars_json}")" || ! printf '%s' "${resp}" | jq -e '.data.repository | type == "object"' >/dev/null 2>&1; then
+    echo "PLAN_DRIFT tracking=${TRACKING_NUM} outcome=read_failed reason=blob_read"
+    return 0
+  fi
+  while IFS= read -r idx; do
+    [[ "${idx}" =~ ^[0-9]+$ ]] || continue
+    oid="$(printf '%s' "${resp}" | jq -r --arg b "b${idx}" '.data.repository[$b].oid // ""')"
+    source_expr="branch"
+    if [ -z "${oid}" ]; then
+      oid="$(printf '%s' "${resp}" | jq -r --arg d "d${idx}" '.data.repository[$d].oid // ""')"
+      source_expr="default"
+    fi
+    head_oid="$(printf '%s' "${resp}" | jq -r --arg h "h${idx}" '.data.repository[$h].target.oid // ""')"
+    if ! [[ "${oid}" =~ ^[0-9a-f]{40}$ ]]; then
+      echo "PLAN_DRIFT tracking=${TRACKING_NUM} ref=${idx} outcome=plan_missing"
+      continue
+    fi
+    last_seen="$(jq -r --argjson i "${idx}" '.plan_refs[$i].last_seen_blob_sha // ""' "${STATE_FILE}")"
+    if [ "${oid}" = "${last_seen}" ]; then
+      # last_checked_ts: when this ref was last seen unchanged, so a change
+      # can tell whether a linked finding was still open at the previous check.
+      # Rounded down to the hour so an unchanged tick leaves state.json
+      # byte-identical within the hour and post_state_comment keeps its
+      # unchanged-state skip. Rounding down only widens the window of closed
+      # findings that still count (fail safe).
+      _plan_drift_state_update '.plan_refs[$i].last_checked_ts = ($now - ($now % 3600)) | (if ($h | test("^[0-9a-f]{40}$")) then .plan_refs[$i].last_seen_head_oid = $h else . end)' \
+        --argjson i "${idx}" --arg h "${head_oid}" --argjson now "$(date -u +%s)" || true
+      echo "PLAN_DRIFT tracking=${TRACKING_NUM} ref=${idx} outcome=unchanged"
+      continue
+    fi
+    plan_drift_handle_change "${idx}" "${oid}" "${head_oid}" "${source_expr}" || \
+      echo "PLAN_DRIFT tracking=${TRACKING_NUM} ref=${idx} outcome=read_failed reason=handle_change"
+  done < <(printf '%s' "${built}" | jq -r '.indexes[]')
+  return 0
+}
+
+plan_drift_handle_change() {
+  local idx="$1" new_sha="$2" new_head="$3" source_expr="$4"
+  local ref_json path branch old_sha old_head expr resp work old_file new_file diff_file phases_file actions_file
+  local open_finding_flag="" diff_url changed affects reason now event_idx nums_json details prev_check_ts comment_sha
+  local action kinds issue local_id hold wave entry_ok body_file excerpt_file all_ok="true" post_impl
+  ref_json="$(jq -c --argjson i "${idx}" '.plan_refs[$i]' "${STATE_FILE}")"
+  path="$(printf '%s' "${ref_json}" | jq -r '.path // ""')"
+  branch="$(printf '%s' "${ref_json}" | jq -r '.branch // ""')"
+  old_sha="$(printf '%s' "${ref_json}" | jq -r '.last_seen_blob_sha // ""')"
+  old_head="$(printf '%s' "${ref_json}" | jq -r '.last_seen_head_oid // ""')"
+  [[ "${old_sha}" =~ ^[0-9a-f]{40}$ ]] || return 1
+  if [ "${source_expr}" = "branch" ] && [ -n "${branch}" ]; then expr="${branch}:${path}"; else expr="HEAD:${path}"; fi
+  if ! resp="$(_plan_drift_graphql 'query($owner: String!, $name: String!, $old: GitObjectID!, $new: String!) { repository(owner: $owner, name: $name) { old: object(oid: $old) { ... on Blob { text } } new: object(expression: $new) { ... on Blob { oid text } } } }' \
+      "$(jq -cn --arg old "${old_sha}" --arg new "${expr}" '{old: $old, new: $new}')")"; then
+    echo "PLAN_DRIFT tracking=${TRACKING_NUM} ref=${idx} outcome=read_failed reason=text_read"
+    return 0
+  fi
+  if [ "$(printf '%s' "${resp}" | jq -r '.data.repository.new.oid // ""')" != "${new_sha}" ] \
+    || ! printf '%s' "${resp}" | jq -e '.data.repository.new.text | type == "string"' >/dev/null 2>&1; then
+    # The branch moved between the two reads, or the blob has no text: retry next tick.
+    echo "PLAN_DRIFT tracking=${TRACKING_NUM} ref=${idx} outcome=read_failed reason=text_unavailable"
+    return 0
+  fi
+  work="$(mktemp -d "${RUNTIME_DIR:-${TMPDIR:-/tmp}}/plan_drift.XXXXXX")" || return 1
+  old_file="${work}/old.md"; new_file="${work}/new.md"; diff_file="${work}/diff.json"
+  phases_file="${work}/phases.json"; actions_file="${work}/actions.json"
+  # A missing old text (blob no longer readable) diffs as unparsed, which
+  # counts as affecting implementation (fail safe).
+  printf '%s' "${resp}" | jq -r '.data.repository.old.text // ""' > "${old_file}"
+  printf '%s' "${resp}" | jq -r '.data.repository.new.text' > "${new_file}"
+  # A linked finding counts when it is open now, or closed at or after this
+  # ref's previous check (the plan fix and the finding's closure often land
+  # between the same two ticks, and the refresh has already marked it closed).
+  prev_check_ts="$(printf '%s' "${ref_json}" | jq -r '(.last_checked_ts // .recorded_ts // 0) | if type == "number" then floor else 0 end' 2>/dev/null || echo 0)"
+  [[ "${prev_check_ts}" =~ ^[0-9]+$ ]] || prev_check_ts=0
+  if jq -e --argjson pc "${prev_check_ts}" '[.plan_security_findings[]? | select(.state != "closed" or ((.closed_ts // 0) | if type == "number" then . else 0 end) >= $pc)] | length > 0' "${STATE_FILE}" >/dev/null 2>&1; then
+    open_finding_flag="--open-security-finding"
+  fi
+  if ! _plan_drift_lib plan-section-diff --old-file "${old_file}" --new-file "${new_file}" ${open_finding_flag} > "${diff_file}" 2>/dev/null; then
+    echo "PLAN_DRIFT tracking=${TRACKING_NUM} ref=${idx} outcome=read_failed reason=diff_helper"
+    rm -rf "${work}"
+    return 0
+  fi
+  # Issue phases (labels + open PR) of the unmerged wave issues: one batched call.
+  nums_json="$(jq -c '[.waves[]?.issues[]? | select(type == "object") | select((.status // "") as $s | ["merged", "closed", "skipped", "not_created"] | index($s) | not) | .github_issue | select(type == "number")] | unique' "${STATE_FILE}" 2>/dev/null || echo '[]')"
+  details='{}'
+  if [ "${nums_json}" != "[]" ]; then
+    details="$(_fetch_candidate_issue_details_graphql "${nums_json}" 2>/dev/null || echo '{}')"
+    if ! printf '%s' "${details}" | jq -e --argjson nums "${nums_json}" '. as $d | type == "object" and all($nums[]; . as $n | $d | has($n | tostring))' >/dev/null 2>&1; then
+      echo "PLAN_DRIFT tracking=${TRACKING_NUM} ref=${idx} outcome=read_failed reason=issue_phases"
+      rm -rf "${work}"
+      return 0
+    fi
+  fi
+  printf '%s' "${details}" | jq -c 'with_entries(.value = {labels: (.value.labels // []), open_pr: (((.value.open_issue_branch_pr | type) == "object") or (((.value.linked_pr | type) == "object") and ((.value.linked_pr.state // "") == "OPEN")))})' > "${phases_file}" 2>/dev/null || echo '{}' > "${phases_file}"
+  if ! _plan_drift_lib plan-drift-actions --state "${STATE_FILE}" --diff-json "${diff_file}" --phases-json "${phases_file}" --plan-ref-idx "${idx}" --new-sha "${new_sha}" > "${actions_file}" 2>/dev/null; then
+    echo "PLAN_DRIFT tracking=${TRACKING_NUM} ref=${idx} outcome=read_failed reason=actions_helper"
+    rm -rf "${work}"
+    return 0
+  fi
+  if [[ "${old_head}" =~ ^[0-9a-f]{40}$ ]] && [[ "${new_head}" =~ ^[0-9a-f]{40}$ ]]; then
+    diff_url="https://github.com/${GITHUB_REPOSITORY}/compare/${old_head}...${new_head}"
+  elif [ -n "${branch}" ] && [ "${source_expr}" = "branch" ]; then
+    diff_url="https://github.com/${GITHUB_REPOSITORY}/commits/${branch}/${path}"
+  else
+    diff_url="https://github.com/${GITHUB_REPOSITORY}/commits/HEAD/${path}"
+  fi
+  changed="$(jq -r '.changed_sections | join(", ")' "${diff_file}" | _plan_drift_sanitize_inline)"
+  affects="$(jq -r '.affects_impl' "${diff_file}")"
+  reason="$(jq -r '.reason' "${diff_file}")"
+  now="$(date -u +%s)"
+  # One event per (plan, new SHA); a retry after a partial failure reuses it.
+  event_idx="$(jq -r --arg p "${path}" --arg s "${new_sha}" '[(.plan_drift_events // [])[] | (.plan_path == $p and .to_sha == $s)] | index(true) // ""' "${STATE_FILE}")"
+  if [ -z "${event_idx}" ]; then
+    _plan_drift_state_update '.plan_drift_events = ((.plan_drift_events // []) + [{plan_path: $p, from_sha: $from, to_sha: $to, from_head_oid: $fh, to_head_oid: $th, detected_ts: $now, affects_impl: ($aff == "true"), reason: $reason, changed_sections: $changed, diff_url: $url, replanned_issues: [], fixup_after_merge: [], fixup_issues: []}])' \
+      --arg p "${path}" --arg from "${old_sha}" --arg to "${new_sha}" --arg fh "${old_head}" --arg th "${new_head}" \
+      --argjson now "${now}" --arg aff "${affects}" --arg reason "${reason}" --argjson changed "$(jq -c '.changed_sections' "${diff_file}")" --arg url "${diff_url}" || { rm -rf "${work}"; return 1; }
+    event_idx="$(jq -r '(.plan_drift_events | length) - 1' "${STATE_FILE}")"
+  fi
+  echo "PLAN_DRIFT tracking=${TRACKING_NUM} ref=${idx} outcome=changed from=${old_sha:0:12} to=${new_sha:0:12} affects_impl=${affects} reason=${reason} actions=$(jq -r '.actions | length' "${actions_file}")"
+  excerpt_file="${work}/excerpt.txt"
+  jq -r '.impl_excerpt // ""' "${diff_file}" | _plan_drift_sanitize_excerpt > "${excerpt_file}"
+  while IFS= read -r action; do
+    [ -n "${action}" ] || continue
+    kinds="$(printf '%s' "${action}" | jq -r '.kinds | join(",")')"
+    issue="$(printf '%s' "${action}" | jq -r '.issue // ""')"
+    local_id="$(printf '%s' "${action}" | jq -r '.id')"
+    hold="$(printf '%s' "${action}" | jq -r '.hold')"
+    wave="$(printf '%s' "${action}" | jq -r '.wave')"
+    post_impl="$(printf '%s' "${action}" | jq -r '.post_impl // false')"
+    entry_ok="true"
+    case ",${kinds}," in
+      *,patch_pending_body,*)
+        _plan_drift_state_update 'if (.pending_issue_defs[$id] | type) == "object" then .pending_issue_defs[$id].body = ((.pending_issue_defs[$id].body // "") + $section) else . end' \
+          --arg id "${local_id}" --arg section "$(printf '\n\n---\n**Plan changed after decomposition** (plan `%s`, blob %s, %s). Changed sections: %s. Implement against the plan text at blob %s.\n' "${path}" "${new_sha:0:12}" "${diff_url}" "${changed:-none}" "${new_sha:0:12}")" || entry_ok="false"
+        ;;
+    esac
+    case ",${kinds}," in
+      *,comment_hold,*|*,comment_only,*)
+        # Idempotent per entry: a retry after a partial failure (label swap,
+        # /answer, state write) skips a comment already posted for this SHA.
+        comment_sha="$(jq -r --argjson w "${wave}" --arg id "${local_id}" '[.waves[$w].issues[]? | select(type == "object" and .id == $id) | .plan_drift_comment_key // ""] | first // ""' "${STATE_FILE}" 2>/dev/null || true)"
+        if [ "${comment_sha}" = "${new_sha}:${hold}" ]; then
+          echo "PLAN_DRIFT tracking=${TRACKING_NUM} issue=${issue} outcome=comment_exists"
+        else
+        body_file="${work}/comment_${issue}.md"
+        {
+          echo "### Plan changed after this issue was written"
+          echo
+          echo "The plan \`${path}\` changed after the orchestrator filed this issue (plan blob \`${old_sha:0:12}\` -> \`${new_sha:0:12}\`)."
+          echo
+          echo "- Diff: ${diff_url}"
+          echo "- Changed sections: ${changed:-none}"
+          echo "- Affects implementation: ${affects} (${reason})"
+          if [ "${hold}" = "true" ]; then
+            echo "- This issue is held before implementation until it is re-planned against the new plan text (the new plan comment carries the plan-sync stamp for blob \`${new_sha:0:12}\`)."
+          elif [ "${post_impl}" = "true" ] && [ "${affects}" = "true" ]; then
+            echo "- Implementation has already started; a fix-up issue will follow after this issue's PR merges."
+          else
+            echo "- No hold: the change does not touch the sections that drive implementation."
+          fi
+          if [ -s "${excerpt_file}" ]; then
+            echo
+            echo "<details><summary>New text of the changed implementation sections</summary>"
+            echo
+            echo '~~~text'
+            cat "${excerpt_file}"
+            echo '~~~'
+            echo
+            echo "</details>"
+          fi
+          echo
+          echo "<!-- ai:plan-drift:v1 tracking=${TRACKING_NUM} issue=${issue} plan_sha=${new_sha} hold=${hold} -->"
+        } > "${body_file}"
+        if ! _plan_drift_post_issue_comment "${issue}" "${body_file}"; then
+          echo "PLAN_DRIFT tracking=${TRACKING_NUM} issue=${issue} outcome=read_failed reason=comment_failed"
+          entry_ok="false"
+        else
+          _plan_drift_state_update '(.waves[$w].issues[] | select(type == "object" and .id == $id)) |= (.plan_drift_comment_key = $k)' \
+            --argjson w "${wave}" --arg id "${local_id}" --arg k "${new_sha}:${hold}" || true
+        fi
+        fi
+        ;;
+    esac
+    if [ "${entry_ok}" = "true" ] && [[ ",${kinds}," == *,replan,* ]]; then
+      # Idempotent per entry: a retry after a partial failure (a later state
+      # write) does not post a second /answer for the same plan SHA.
+      if [ "$(jq -r --argjson w "${wave}" --arg id "${local_id}" '[.waves[$w].issues[]? | select(type == "object" and .id == $id) | .plan_drift_replan_key // ""] | first // ""' "${STATE_FILE}" 2>/dev/null || true)" = "${new_sha}" ]; then
+        echo "PLAN_DRIFT tracking=${TRACKING_NUM} issue=${issue} outcome=replan_exists"
+      else
+        plan_drift_replan_issue "${issue}" "${wave}" "${local_id}" "${new_sha}" || entry_ok="false"
+      fi
+    fi
+    if [ "${entry_ok}" = "true" ] && [[ ",${kinds}," == *,fixup_now,* || ",${kinds}," == *,fixup_after_merge,* ]]; then
+      _plan_drift_state_update '.plan_drift_events[$e].fixup_after_merge = (((.plan_drift_events[$e].fixup_after_merge // []) | map(select(.orig_issue != $n))) + [{orig_issue: $n, local_id: $id, wave: $w}])' \
+        --argjson e "${event_idx}" --argjson n "${issue}" --arg id "${local_id}" --argjson w "${wave}" || entry_ok="false"
+    fi
+    if [ "${entry_ok}" = "true" ] && [ "${hold}" = "true" ] && [[ "${issue}" =~ ^[0-9]+$ ]]; then
+      _plan_drift_state_update '.plan_drift_events[$e].replanned_issues = (((.plan_drift_events[$e].replanned_issues // []) + [$n]) | unique)' \
+        --argjson e "${event_idx}" --argjson n "${issue}" || entry_ok="false"
+    fi
+    if [ "${entry_ok}" = "true" ]; then
+      # plan_drift_sha is set only after this entry's writes succeeded, so a
+      # retry finishes the rest without repeating it. A held entry keeps its
+      # old plan_synced_sha until re-planned.
+      _plan_drift_state_update '(.waves[$w].issues[] | select(.id == $id)) |= (.plan_drift_sha = $s | if $hold then . else .plan_synced_sha = $s end)' \
+        --argjson w "${wave}" --arg id "${local_id}" --arg s "${new_sha}" --argjson hold "${hold}" || entry_ok="false"
+    fi
+    if [ "${entry_ok}" != "true" ]; then
+      all_ok="false"
+    fi
+    echo "PLAN_DRIFT tracking=${TRACKING_NUM} issue=${issue:-none} local_id=${local_id} actions=${kinds} hold=${hold} outcome=$([ "${entry_ok}" = "true" ] && echo applied || echo partial)"
+  done < <(jq -c '.actions[]?' "${actions_file}")
+  rm -rf "${work}"
+  if [ "${all_ok}" = "true" ]; then
+    _plan_drift_state_update '.plan_refs[$i].last_seen_blob_sha = $s | .plan_refs[$i].last_checked_ts = $now | (if ($h | test("^[0-9a-f]{40}$")) then .plan_refs[$i].last_seen_head_oid = $h else . end)' \
+      --argjson i "${idx}" --arg s "${new_sha}" --arg h "${new_head}" --argjson now "$(date -u +%s)" || true
+  fi
+  _plan_drift_trim_events || true
+  post_state_comment || true
+  return 0
+}
+
+# Keep at most 50 events; the oldest events whose issues have all merged go first.
+_plan_drift_trim_events() {
+  _plan_drift_state_update '
+    ([.waves[]?.issues[]? | select(type == "object" and (.github_issue | type) == "number") | {key: (.github_issue | tostring), value: (.status // "")}] | from_entries) as $st
+    | if ((.plan_drift_events // []) | length) <= 50 then . else
+      .plan_drift_events |= (
+        (to_entries | map(.value + {_i: .key, _done: ((((.value.replanned_issues // []) + (.value.fixup_issues // [])) | all(. as $n | $st[$n | tostring] == "merged")) and (((.value.fixup_after_merge // []) | length) == 0))})) as $all
+        | ($all | length - 50) as $excess
+        | ([$all[] | select(._done)] | sort_by(._i) | .[0:$excess] | map(._i)) as $drop
+        | [$all[] | select(._i as $i | $drop | index($i) | not) | del(._i, ._done)])
+    end'
+}
+
+# Re-plan a held issue at ai:awaiting-approval: swap the label back to
+# ai:clarification before the command (same order as the stall-recovery
+# label-swap-before-command pattern), then post the /answer trigger with the
+# pipeline token. Planning then runs with the drift comment in context.
+plan_drift_replan_issue() {
+  local issue="$1" wave="$2" local_id="$3" replan_sha="${4:-}" body_file
+  [[ "${issue}" =~ ^[1-9][0-9]*$ ]] || return 1
+  # Every attempt counts, failed ones too, so PLAN_DRIFT_MAX_REPLAN_ATTEMPTS
+  # bounds a persistent label or /answer failure (plan_drift_release_held then
+  # releases the hold to the fix-up path instead of retrying every tick).
+  _plan_drift_state_update '(.waves[$w].issues[] | select(.id == $id)) |= (.plan_drift_replan_attempts = ((.plan_drift_replan_attempts // 0) + 1))' \
+    --argjson w "${wave}" --arg id "${local_id}" || true
+  ensure_label_exists "ai:clarification" >/dev/null 2>&1 || true
+  if ! gh_retry gh issue edit "${issue}" --repo "${GITHUB_REPOSITORY}" --remove-label "ai:awaiting-approval" --add-label "ai:clarification" >/dev/null 2>&1; then
+    echo "PLAN_DRIFT tracking=${TRACKING_NUM} issue=${issue} outcome=replan_label_failed"
+    return 1
+  fi
+  body_file="$(mktemp "${RUNTIME_DIR:-${TMPDIR:-/tmp}}/plan_drift_replan.XXXXXX")" || return 1
+  printf '%s\n\n%s\n' "/answer [plan-drift-replan]" "The plan changed after this issue was planned (see the plan-drift comment above). Re-plan against the new plan text." > "${body_file}"
+  if ! _plan_drift_post_issue_comment "${issue}" "${body_file}"; then
+    rm -f "${body_file}"
+    echo "PLAN_DRIFT tracking=${TRACKING_NUM} issue=${issue} outcome=replan_comment_failed"
+    # Undo the label swap (best effort) so the issue is back at
+    # ai:awaiting-approval, where plan_drift_release_held re-plans it, instead
+    # of sitting in ai:clarification with no /answer trigger.
+    gh_retry gh issue edit "${issue}" --repo "${GITHUB_REPOSITORY}" --remove-label "ai:clarification" --add-label "ai:awaiting-approval" >/dev/null 2>&1 || true
+    return 1
+  fi
+  rm -f "${body_file}"
+  declare -F phase_cap_note_dispatch >/dev/null 2>&1 && phase_cap_note_dispatch "ai:planning"
+  if [[ "${replan_sha}" =~ ^[0-9a-f]{40}$ ]]; then
+    _plan_drift_state_update '(.waves[$w].issues[] | select(.id == $id)) |= (.plan_drift_replan_key = $k)' \
+      --argjson w "${wave}" --arg id "${local_id}" --arg k "${replan_sha}" || true
+  fi
+  echo "PLAN_DRIFT tracking=${TRACKING_NUM} issue=${issue} outcome=replan"
+  return 0
+}
+
+# Release held issues once re-planned (trusted plan comment with the plan-sync
+# stamp), or move them to the fix-up path when planning raced the drift and
+# the re-plan budget is spent, or when the issue already moved to
+# implementation. Runs only while some entry is held.
+plan_drift_release_held() {
+  local held_json nums_json details login entry issue sha wave local_id status_json attempts max_attempts labels open_pr event_idx state_hash_before
+  held_json="$(jq -c '[.waves | to_entries[]? | .key as $w | .value.issues[]? | select(type == "object") | select((.plan_drift_sha // "") != "" and (.plan_drift_sha // "") != (.plan_synced_sha // "")) | select((.status // "") as $s | ["merged", "closed", "skipped", "not_created"] | index($s) | not) | select((.github_issue | type) == "number") | {wave: $w, id: .id, issue: .github_issue, sha: .plan_drift_sha, attempts: (.plan_drift_replan_attempts // 0)}]' "${STATE_FILE}" 2>/dev/null || echo '[]')"
+  [ "${held_json}" != "[]" ] || return 0
+  unblock_trusted_login >/dev/null 2>&1 || true
+  login="${UNBLOCK_TRUSTED_LOGIN:-}"
+  [ -n "${login}" ] || { echo "PLAN_DRIFT tracking=${TRACKING_NUM} outcome=read_failed reason=identity"; return 0; }
+  nums_json="$(printf '%s' "${held_json}" | jq -c '[.[].issue] | unique')"
+  details="$(_fetch_candidate_issue_details_graphql "${nums_json}" 2>/dev/null || echo '{}')"
+  max_attempts="$(_plan_drift_int "${PLAN_DRIFT_MAX_REPLAN_ATTEMPTS}" 2)"
+  state_hash_before="$(sha256sum "${STATE_FILE}" 2>/dev/null | cut -c1-64)"
+  while IFS= read -r entry; do
+    issue="$(printf '%s' "${entry}" | jq -r '.issue')"
+    sha="$(printf '%s' "${entry}" | jq -r '.sha')"
+    wave="$(printf '%s' "${entry}" | jq -r '.wave')"
+    local_id="$(printf '%s' "${entry}" | jq -r '.id')"
+    attempts="$(printf '%s' "${entry}" | jq -r '.attempts')"
+    if ! printf '%s' "${details}" | jq -e --arg n "${issue}" '.[$n].comments_available == true' >/dev/null 2>&1; then
+      echo "PLAN_DRIFT tracking=${TRACKING_NUM} issue=${issue} outcome=read_failed reason=issue_details"
+      continue
+    fi
+    if ! status_json="$(printf '%s' "${details}" | jq -c --arg n "${issue}" '.[$n].comments' | _plan_drift_lib plan-drift-hold-status --comments - --trusted-login "${login}" --sha "${sha}" 2>/dev/null)"; then
+      echo "PLAN_DRIFT tracking=${TRACKING_NUM} issue=${issue} outcome=read_failed reason=hold_helper"
+      continue
+    fi
+    labels="$(printf '%s' "${details}" | jq -c --arg n "${issue}" '.[$n].labels // []')"
+    open_pr="$(printf '%s' "${details}" | jq -r --arg n "${issue}" '((.[$n].open_issue_branch_pr | type) == "object") or (((.[$n].linked_pr | type) == "object") and ((.[$n].linked_pr.state // "") == "OPEN"))')"
+    event_idx="$(jq -r --arg s "${sha}" '[(.plan_drift_events // [])[] | .to_sha == $s] | index(true) // ""' "${STATE_FILE}")"
+    if [ "$(printf '%s' "${status_json}" | jq -r '.synced or .release')" = "true" ]; then
+      _plan_drift_state_update '(.waves[$w].issues[] | select(.id == $id)) |= (.plan_synced_sha = $s)' --argjson w "${wave}" --arg id "${local_id}" --arg s "${sha}" || continue
+      echo "PLAN_DRIFT tracking=${TRACKING_NUM} issue=${issue} outcome=released reason=$(printf '%s' "${status_json}" | jq -r '.reason')"
+      continue
+    fi
+    if [ "${open_pr}" = "true" ] || printf '%s' "${labels}" | jq -e 'any(.[]; . == "ai:implementing" or . == "ai:done" or . == "ai:ready-to-merge")' >/dev/null 2>&1; then
+      plan_drift_release_to_fixup "${issue}" "${wave}" "${local_id}" "${sha}" "${event_idx}" "moved_to_implementation" || true
+      continue
+    fi
+    # Held at ai:awaiting-approval without a synced plan comment: either a stale
+    # plan (planning raced the drift) or a plan older than the drift marker
+    # (the drift was seen while the issue was in ai:planning, so no `replan`
+    # was emitted). Both re-plan, within the same attempt budget. The trusted
+    # hold marker must be visible in the comments (held or stale_plan).
+    if [ "$(printf '%s' "${status_json}" | jq -r '.stale_plan or .held')" = "true" ] \
+      && printf '%s' "${labels}" | jq -e 'index("ai:awaiting-approval") != null' >/dev/null 2>&1; then
+      if [ "${attempts}" -lt "${max_attempts}" ]; then
+        plan_drift_replan_issue "${issue}" "${wave}" "${local_id}" || true
+      else
+        plan_drift_release_to_fixup "${issue}" "${wave}" "${local_id}" "${sha}" "${event_idx}" "replan_attempts_exhausted" || true
+      fi
+      continue
+    fi
+    echo "PLAN_DRIFT tracking=${TRACKING_NUM} issue=${issue} outcome=held"
+  done < <(printf '%s' "${held_json}" | jq -c '.[]')
+  # Post state only when this pass changed it (a held issue waits many ticks).
+  if [ "$(sha256sum "${STATE_FILE}" 2>/dev/null | cut -c1-64)" != "${state_hash_before}" ]; then
+    post_state_comment || true
+  fi
+  return 0
+}
+
+plan_drift_release_to_fixup() {
+  local issue="$1" wave="$2" local_id="$3" sha="$4" event_idx="$5" why="$6" body_file
+  body_file="$(mktemp "${RUNTIME_DIR:-${TMPDIR:-/tmp}}/plan_drift_release.XXXXXX")" || return 1
+  {
+    echo "The plan-drift hold on this issue is released (${why}). A fix-up issue against the new plan text (blob \`${sha:0:12}\`) will be filed after this issue's PR merges."
+    echo
+    echo "<!-- ai:plan-drift-release:v1 issue=${issue} plan_sha=${sha} -->"
+  } > "${body_file}"
+  if ! _plan_drift_post_issue_comment "${issue}" "${body_file}"; then
+    rm -f "${body_file}"
+    echo "PLAN_DRIFT tracking=${TRACKING_NUM} issue=${issue} outcome=read_failed reason=release_comment_failed"
+    return 1
+  fi
+  rm -f "${body_file}"
+  if [[ "${event_idx}" =~ ^[0-9]+$ ]]; then
+    _plan_drift_state_update '.plan_drift_events[$e].fixup_after_merge = (((.plan_drift_events[$e].fixup_after_merge // []) | map(select(.orig_issue != $n))) + [{orig_issue: $n, local_id: $id, wave: $w}])' \
+      --argjson e "${event_idx}" --argjson n "${issue}" --arg id "${local_id}" --argjson w "${wave}" || true
+  fi
+  _plan_drift_state_update '(.waves[$w].issues[] | select(.id == $id)) |= (.plan_synced_sha = $s)' --argjson w "${wave}" --arg id "${local_id}" --arg s "${sha}" || true
+  echo "PLAN_DRIFT tracking=${TRACKING_NUM} issue=${issue} outcome=released reason=${why}"
+  if [ "${why}" = "replan_attempts_exhausted" ]; then
+    tg_send_msg "Plan drift: issue #${issue} (project #${TRACKING_NUM}) could not be re-planned against the new plan; a fix-up issue will follow after its PR merges." "WARNING" >/dev/null 2>&1 || true
+  fi
+  return 0
+}
+
+# Every tick: file the fix-up for each queued entry whose wave issue merged
+# (at most PLAN_DRIFT_MAX_FIXUPS_PER_TICK per tick across projects; the rest
+# stay queued). A queued entry whose issue closed without merging is dropped.
+plan_drift_create_deferred_fixups() {
+  local queued pending event_idx orig status cap
+  queued="$(jq -c '[(.plan_drift_events // []) | to_entries[] | .key as $e | (.value.fixup_after_merge // [])[] | select(type == "object") | . + {event: $e}]' "${STATE_FILE}" 2>/dev/null || echo '[]')"
+  [ "${queued}" != "[]" ] || return 0
+  cap="$(_plan_drift_int "${PLAN_DRIFT_MAX_FIXUPS_PER_TICK}" 5)"
+  while IFS= read -r pending; do
+    event_idx="$(printf '%s' "${pending}" | jq -r '.event')"
+    orig="$(printf '%s' "${pending}" | jq -r '.orig_issue')"
+    status="$(jq -r --argjson n "${orig}" '[.waves[]?.issues[]? | select(.github_issue == $n) | .status] | first // ""' "${STATE_FILE}")"
+    case "${status}" in
+      merged)
+        if [ "${PLAN_DRIFT_FIXUPS_CREATED_THIS_TICK}" -ge "${cap}" ]; then
+          echo "PLAN_DRIFT tracking=${TRACKING_NUM} issue=${orig} outcome=fixup_deferred reason=per_tick_cap"
+          continue
+        fi
+        create_plan_drift_fixup_issue "${orig}" "${pending}" "${event_idx}" || true
+        ;;
+      closed|skipped)
+        _plan_drift_state_update '.plan_drift_events[$e].fixup_after_merge |= map(select(.orig_issue != $n))' --argjson e "${event_idx}" --argjson n "${orig}" || true
+        echo "PLAN_DRIFT tracking=${TRACKING_NUM} issue=${orig} outcome=fixup_dropped reason=issue_${status}"
+        ;;
+    esac
+  done < <(printf '%s' "${queued}" | jq -c '.[]')
+  return 0
+}
+
+# Fix-up issue for a merged wave whose plan changed (issue #10944). Reuses the
+# judge fix-up conventions of create_judge_fixup_issues_from_verdict: the
+# issue_number_map dedup, apply_judge_files_touched_companions, the
+# orchestrator metadata block, ai:clarification + ai:orchestrator-managed +
+# engine labels, and the append to the current wave.
+# Usage: create_plan_drift_fixup_issue <orig_issue> <wave_entry_json> <event_idx>
+create_plan_drift_fixup_issue() {
+  local orig="$1" pending="$2" event_idx="$3"
+  local event sha sha12 orig_id fix_id existing wave_idx files_block title body full_body url new_num orig_pr excerpt
+  event="$(jq -c --argjson e "${event_idx}" '.plan_drift_events[$e]' "${STATE_FILE}" 2>/dev/null || echo null)"
+  [ "${event}" != "null" ] || return 1
+  sha="$(printf '%s' "${event}" | jq -r '.to_sha')"
+  sha12="${sha:0:12}"
+  orig_id="$(printf '%s' "${pending}" | jq -r '.local_id')"
+  fix_id="plan-drift-${sha12}-$(printf '%s' "${orig_id}" | tr -c 'A-Za-z0-9._-' '_' | cut -c1-60)"
+  wave_idx="$(jq -r '((.current_wave // 1) - 1) | if . < 0 then 0 else . end' "${STATE_FILE}")"
+  existing="$(jq -r --arg id "${fix_id}" '.issue_number_map[$id] // empty' "${STATE_FILE}")"
+  if [ -n "${existing}" ]; then
+    _plan_drift_state_update '.plan_drift_events[$e].fixup_after_merge |= map(select(.orig_issue != $n)) | .plan_drift_events[$e].fixup_issues = (((.plan_drift_events[$e].fixup_issues // []) + [$num]) | unique)' \
+      --argjson e "${event_idx}" --argjson n "${orig}" --argjson num "${existing}" || true
+    echo "PLAN_DRIFT tracking=${TRACKING_NUM} issue=${orig} outcome=fixup_exists fixup=${existing}"
+    return 0
+  fi
+  files_block="$(jq -r --argjson n "${orig}" '[.waves[]?.issues[]? | select(.github_issue == $n) | .files_touched[]?] | unique | map(select(type == "string" and test("^[A-Za-z0-9._/*-]+$"))) | if length == 0 then "" else "files_touched:\n" + (map("  - " + .) | join("\n")) end' "${STATE_FILE}")"
+  orig_pr="$(jq -r --argjson n "${orig}" '[.waves[]?.issues[]? | select(.github_issue == $n) | (.pr // .pr_number // empty)] | first // ""' "${STATE_FILE}")"
+  excerpt="$(printf '%s' "${event}" | jq -r '.changed_sections | join(", ")' | _plan_drift_sanitize_inline)"
+  title="Plan drift fix-up for #${orig}: align with plan blob ${sha12}"
+  body="The plan \`$(printf '%s' "${event}" | jq -r '.plan_path')\` changed after #${orig} was implemented${orig_pr:+ (PR #${orig_pr})}. Bring the merged work in line with the new plan text.
+
+- Original issue: #${orig}
+- Diff: $(printf '%s' "${event}" | jq -r '.diff_url')
+- Changed sections: ${excerpt:-none}
+- Plan blob: \`${sha}\`
+
+Read the plan-drift comment on #${orig} for the new text of the changed sections."
+  if [ -n "${files_block}" ]; then
+    body="${body}
+
+${files_block}"
+  fi
+  apply_judge_files_touched_companions "${body}" plan-drift-fixup "${fix_id}"
+  body="${JUDGE_COMPANIONS_BODY_OUT}"
+  full_body="${body}
+
+---
+**Orchestrator metadata** (do not edit)
+- Tracking issue: #${TRACKING_NUM}
+- Integration branch: $(jq -r '.integration_branch // ""' "${STATE_FILE}")
+- Local ID: \`${fix_id}\`
+- Type: plan-drift-fix-up (plan ${sha12})
+- Managed by: AI Orchestrator"
+  ensure_label_exists "ai:clarification"
+  ensure_label_exists "ai:orchestrator-managed"
+  # Same engine-label array the judge fix-up path fills (engine label contract).
+  mapfile -t _engine_label_args < <(engine_label_create_args)
+  if ! url="$(gh_retry gh issue create "${_engine_label_args[@]}" \
+      --repo "${GITHUB_REPOSITORY}" \
+      --title "${title}" \
+      --body "${full_body}" \
+      --label "ai:clarification" \
+      --label "ai:orchestrator-managed")"; then
+    echo "PLAN_DRIFT tracking=${TRACKING_NUM} issue=${orig} outcome=read_failed reason=fixup_create_failed"
+    return 1
+  fi
+  url="$(printf '%s\n' "${url}" | grep -oE 'https://[^ ]+' | tail -n1 || true)"
+  new_num="$(basename "${url%%[?#]*}")"
+  if ! [[ "${new_num}" =~ ^[0-9]+$ ]]; then
+    echo "PLAN_DRIFT tracking=${TRACKING_NUM} issue=${orig} outcome=read_failed reason=fixup_number"
+    return 1
+  fi
+  PLAN_DRIFT_FIXUPS_CREATED_THIS_TICK=$((PLAN_DRIFT_FIXUPS_CREATED_THIS_TICK + 1))
+  _plan_drift_state_update '.issue_number_map[$id] = $num
+    | .waves[$w].issues |= (map(select(.id != $id)) + [{id: $id, github_issue: $num, status: "pending", plan_drift_sha: $s, plan_synced_sha: $s}])
+    | .plan_drift_events[$e].fixup_after_merge |= map(select(.orig_issue != $n))
+    | .plan_drift_events[$e].fixup_issues = (((.plan_drift_events[$e].fixup_issues // []) + [$num]) | unique)' \
+    --arg id "${fix_id}" --argjson num "${new_num}" --argjson w "${wave_idx}" --arg s "${sha}" --argjson e "${event_idx}" --argjson n "${orig}" \
+    || echo "::warning::PLAN_DRIFT tracking=${TRACKING_NUM} issue=${orig} outcome=fixup_state_write_failed fixup=${new_num} local_id=${fix_id}"
+  echo "PLAN_DRIFT tracking=${TRACKING_NUM} issue=${orig} outcome=fixup_created fixup=${new_num}"
+  post_state_comment || true
+  return 0
+}
+
+# Hold check for the poller's auto-approval site (_plan_auto_approval_gate).
+# Uses the comments the gate already has (no API call). Holds while the
+# newest trusted ai:plan-drift:v1 hold=true marker has no trusted re-plan
+# stamp or release after it. Fails open.
+_plan_drift_hold_gate() {
+  local issue_num="$1" comments_json="$2" phase="$3" login status_json
+  _plan_drift_flag_on "${PLAN_DRIFT_WATCH_ENABLED:-true}" || return 0
+  case "${comments_json}" in
+    *ai:plan-drift:v1*) ;;
+    *) return 0 ;;
+  esac
+  unblock_trusted_login >/dev/null 2>&1 || true
+  login="${UNBLOCK_TRUSTED_LOGIN:-}"
+  [ -n "${login}" ] || return 0
+  if ! status_json="$(printf '%s' "${comments_json}" | _plan_drift_lib plan-drift-hold-status --comments - --trusted-login "${login}" 2>/dev/null)"; then
+    return 0
+  fi
+  if [ "$(printf '%s' "${status_json}" | jq -r '.held // false' 2>/dev/null)" = "true" ]; then
+    echo "AI_PHASE_GATE_V1 phase=stall_recovery gate=auto_approve reason=plan_drift_hold outcome=hold issue=${issue_num}"
+    echo "STALL_SKIP issue=${issue_num} reason=plan_drift_hold phase=${phase} action=none"
+    return 1
+  fi
+  return 0
+}
+
+# Link trusted high/critical security-audit findings that name a plan PR or
+# plan branch to this project. One cycle-local REST listing shared across
+# projects (PLAN_SECURITY_FINDINGS_CACHE, at most 3 pages); a failed read
+# keeps the stored statuses, which can only delay a release.
+plan_security_findings_refresh() {
+  local since_ts since_iso page resp all linked_file findings_file now marker count finding state_hash_before plan_security_query open_truncated
+  _plan_drift_flag_on "${PLAN_SECURITY_GATE_ENABLED}" || return 0
+  jq -e '[.plan_refs[]? | select((.pr | type) == "number" or ((.branch // "") != "" and (.source // "") != "default"))] | length > 0' "${STATE_FILE}" >/dev/null 2>&1 || return 0
+  unblock_trusted_login >/dev/null 2>&1 || true
+  [ -n "${UNBLOCK_TRUSTED_LOGIN:-}" ] || { echo "PLAN_SECURITY_GATE tracking=${TRACKING_NUM} outcome=read_failed reason=identity"; return 0; }
+  since_ts="$(jq -r '[.plan_refs[]?.recorded_ts | numbers] | min // 0' "${STATE_FILE}")"
+  [[ "${since_ts}" =~ ^[0-9]+$ ]] || since_ts=0
+  since_ts=$(( since_ts > 259200 ? since_ts - 259200 : 0 ))
+  if [ -z "${PLAN_SECURITY_FINDINGS_CACHE}" ] || [ -z "${PLAN_SECURITY_FINDINGS_CACHE_SINCE}" ] || [ "${since_ts}" -lt "${PLAN_SECURITY_FINDINGS_CACHE_SINCE}" ]; then
+    since_iso="$(date -u -d "@${since_ts}" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo 1970-01-01T00:00:00Z)"
+    all='[]'
+    open_truncated="false"
+    # Two listings, newest update first, at most 3 pages each: every OPEN
+    # finding (no `since`, so a finding filed against the plan PR long before
+    # dispatch is still linked), and findings CLOSED since the project's
+    # window (closures of linked findings). Duplicates are dropped by the link
+    # helper. A full third page is logged as truncated; the newest updates are
+    # the ones kept.
+    for plan_security_query in "state=open" "state=closed&since=${since_iso}"; do
+      for page in 1 2 3; do
+        if ! resp="$(gh_retry gh api "repos/${GITHUB_REPOSITORY}/issues?labels=ai%3Asecurity&${plan_security_query}&sort=updated&direction=desc&per_page=100&page=${page}" 2>/dev/null)" \
+          || ! printf '%s' "${resp}" | jq -e 'type == "array"' >/dev/null 2>&1; then
+          echo "PLAN_SECURITY_GATE tracking=${TRACKING_NUM} outcome=read_failed reason=findings_read"
+          return 0
+        fi
+        all="$(jq -cn --argjson a "${all}" --argjson b "$(printf '%s' "${resp}" | jq -c '[.[] | {number, state, created_at, closed_at, body, user: {login: (.user.login // "")}} + (if has("pull_request") then {pull_request: true} else {} end)]')" '$a + $b')"
+        [ "$(printf '%s' "${resp}" | jq 'length')" -ge 100 ] || break
+        # A full third page is truncated only when item 301 exists: one
+        # per_page=1 probe. A failed probe counts as truncated (fail closed).
+        if [ "${page}" -eq 3 ] && [ "$( (gh_retry gh api "repos/${GITHUB_REPOSITORY}/issues?labels=ai%3Asecurity&${plan_security_query}&sort=updated&direction=desc&per_page=1&page=301" 2>/dev/null || echo null) | jq -r 'if type == "array" then length else -1 end' 2>/dev/null || echo -1)" != "0" ]; then
+          echo "::warning::PLAN_SECURITY_GATE tracking=${TRACKING_NUM} outcome=read_failed reason=findings_truncated query=${plan_security_query%%&*}"
+          # A truncated OPEN listing may miss a linked open finding, so the
+          # final-merge gate holds (fail closed). A truncated CLOSED listing
+          # can only miss closures, which keeps a hold in place anyway.
+          [ "${plan_security_query}" = "state=open" ] && open_truncated="true"
+        fi
+      done
+    done
+    PLAN_SECURITY_FINDINGS_CACHE="${all}"
+    PLAN_SECURITY_FINDINGS_CACHE_SINCE="${since_ts}"
+    PLAN_SECURITY_FINDINGS_CACHE_TRUNCATED="${open_truncated}"
+  fi
+  # Written only when it changes, so an unchanged tick leaves the state as is.
+  if ! jq -e --argjson t "${PLAN_SECURITY_FINDINGS_CACHE_TRUNCATED}" '(.plan_security_findings_truncated // false) == $t' "${STATE_FILE}" >/dev/null 2>&1; then
+    _plan_drift_state_update '.plan_security_findings_truncated = $t' --argjson t "${PLAN_SECURITY_FINDINGS_CACHE_TRUNCATED}" || true
+  fi
+  findings_file="$(mktemp "${RUNTIME_DIR:-${TMPDIR:-/tmp}}/plan_security_findings.XXXXXX")" || return 0
+  printf '%s' "${PLAN_SECURITY_FINDINGS_CACHE}" > "${findings_file}"
+  if ! linked_file="$(_plan_drift_lib plan-security-link --findings "${findings_file}" --state "${STATE_FILE}" --trusted-login "${UNBLOCK_TRUSTED_LOGIN}" 2>/dev/null)"; then
+    rm -f "${findings_file}"
+    echo "PLAN_SECURITY_GATE tracking=${TRACKING_NUM} outcome=read_failed reason=link_helper"
+    return 0
+  fi
+  rm -f "${findings_file}"
+  now="$(date -u +%s)"
+  state_hash_before="$(sha256sum "${STATE_FILE}" 2>/dev/null | cut -c1-64)"
+  while IFS= read -r finding; do
+    [ -n "${finding}" ] || continue
+    count="$(printf '%s' "${finding}" | jq -r '.issue')"
+    if ! jq -e --argjson n "${count}" 'any(.plan_security_findings[]?; .issue == $n)' "${STATE_FILE}" >/dev/null 2>&1; then
+      _plan_drift_state_update '.plan_security_findings = ((.plan_security_findings // []) + [$f + {linked_ts: $now}])' --argjson f "${finding}" --argjson now "${now}" || continue
+      marker="<!-- ai:plan-security-finding:v1 tracking=${TRACKING_NUM} finding=${count} -->"
+      if ! printf '%s' "${COMMENTS:-[]}" | jq -e --arg m "${marker}" 'any(.[]?; (.body // "") | contains($m))' >/dev/null 2>&1; then
+        post_tracking_comment "Security finding #${count} ($(printf '%s' "${finding}" | jq -r '.severity')) was filed against this project's plan. The project-to-main merge is held until it is closed and every re-plan or fix-up issue filed for a plan change after it has merged into the integration branch.
+
+${marker}" || true
+      fi
+      echo "PLAN_SECURITY_GATE tracking=${TRACKING_NUM} outcome=linked finding=${count} severity=$(printf '%s' "${finding}" | jq -r '.severity')"
+    else
+      _plan_drift_state_update '.plan_security_findings |= map(if .issue == $f.issue then . + {state: $f.state, closed_ts: $f.closed_ts, severity: $f.severity} else . end)' --argjson f "${finding}" || true
+    fi
+  done < <(printf '%s' "${linked_file}" | jq -c '.[]?')
+  if [ "$(sha256sum "${STATE_FILE}" 2>/dev/null | cut -c1-64)" != "${state_hash_before}" ]; then
+    post_state_comment || true
+  fi
+  return 0
+}
+
+# Final-merge gate (issue #10944 Goal 2), called in
+# finalize_integration_merge_if_needed before the draft promotion. Holds the
+# project-to-main PR while a linked finding is open or its plan-change fix has
+# not merged; un-drafts nothing, re-drafts an already-ready PR once per hold
+# signature so review_autofix auto-merge cannot merge it. ai:force-merge stays
+# the operator override. Returns 1 to hold.
+plan_security_gate_before_final_merge() {
+  local final_pr="$1" pr_draft="$2" gate_json hold reason blocking sig prev_sig prev_undraft
+  _plan_drift_flag_on "${PLAN_SECURITY_GATE_ENABLED:-true}" || return 0
+  [ -f "${STATE_FILE:-}" ] || return 0
+  jq -e '(((.plan_security_findings // []) | length) > 0) or (.plan_security_findings_truncated == true)' "${STATE_FILE}" >/dev/null 2>&1 || return 0
+  if ! gate_json="$(_plan_drift_lib plan-security-gate --state "${STATE_FILE}" 2>/dev/null)"; then
+    gate_json='{"hold": true, "reason": "gate_error", "blocking": []}'
+  fi
+  hold="$(printf '%s' "${gate_json}" | jq -r '.hold')"
+  reason="$(printf '%s' "${gate_json}" | jq -r '.reason')"
+  blocking="$(printf '%s' "${gate_json}" | jq -r '.blocking | join(",")')"
+  if [ "${hold}" != "true" ]; then
+    if [ "$(jq -r '.plan_security_gate.status // ""' "${STATE_FILE}")" = "held" ]; then
+      _plan_drift_state_update '.plan_security_gate = ((.plan_security_gate // {}) + {status: "clear", reason: $r, checked_ts: $now})' --arg r "${reason}" --argjson now "$(date -u +%s)" || true
+      echo "PLAN_SECURITY_GATE tracking=${TRACKING_NUM} pr=${final_pr} outcome=clear"
+    fi
+    return 0
+  fi
+  if has_label "${TRACKING_LABELS:-[]}" "ai:force-merge"; then
+    echo "PLAN_SECURITY_GATE tracking=${TRACKING_NUM} pr=${final_pr} outcome=bypassed reason=force_merge findings=${blocking:-none}"
+    return 0
+  fi
+  FINAL_MERGE_BUDGET_ELIGIBLE="0"
+  echo "PLAN_SECURITY_GATE tracking=${TRACKING_NUM} pr=${final_pr} outcome=hold reason=${reason} findings=${blocking:-none}"
+  sig="$(printf '%s|%s' "${reason}" "${blocking}" | sha256sum | cut -c1-16)"
+  prev_sig="$(jq -r '.plan_security_gate.comment_sig // ""' "${STATE_FILE}")"
+  prev_undraft="$(jq -r '.plan_security_gate.undrafted_sig // ""' "${STATE_FILE}")"
+  if [ "${sig}" != "${prev_sig}" ]; then
+    post_tracking_comment "The project-to-main PR #${final_pr} is held by the plan security gate (reason: ${reason}; waiting on: ${blocking:-none}). It is released once every linked plan security finding is closed and the re-plan or fix-up issues filed after it have merged into the integration branch.
+
+<!-- ai:plan-security-gate:v1 tracking=${TRACKING_NUM} sig=${sig} -->" || true
+  fi
+  if [ "${pr_draft}" != "true" ] && [ "${sig}" != "${prev_undraft}" ]; then
+    if gh_retry gh pr ready "${final_pr}" --undo --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+      echo "PLAN_SECURITY_GATE tracking=${TRACKING_NUM} pr=${final_pr} outcome=redrafted"
+      # Recorded only on success, so a failed re-draft is retried next tick.
+      prev_undraft="${sig}"
+    else
+      echo "::warning::PLAN_SECURITY_GATE tracking=${TRACKING_NUM} pr=${final_pr} outcome=redraft_failed"
+    fi
+  fi
+  _plan_drift_state_update '.plan_security_gate = ((.plan_security_gate // {}) + {status: "held", reason: $r, comment_sig: $sig, undrafted_sig: $u, checked_ts: $now})' \
+    --arg r "${reason}" --arg sig "${sig}" --arg u "${prev_undraft}" --argjson now "$(date -u +%s)" || true
+  return 1
+}
+
+# The final PR merged outside the poller while the gate would hold: log it.
+plan_security_gate_note_external_merge() {
+  local final_pr="$1" gate_json
+  _plan_drift_flag_on "${PLAN_SECURITY_GATE_ENABLED:-true}" || return 0
+  jq -e '(((.plan_security_findings // []) | length) > 0) or (.plan_security_findings_truncated == true)' "${STATE_FILE}" >/dev/null 2>&1 || return 0
+  gate_json="$(_plan_drift_lib plan-security-gate --state "${STATE_FILE}" 2>/dev/null || echo '{"hold": true}')"
+  if [ "$(printf '%s' "${gate_json}" | jq -r '.hold')" = "true" ]; then
+    echo "PLAN_SECURITY_GATE tracking=${TRACKING_NUM} pr=${final_pr} outcome=bypassed reason=external_merge"
+    tg_send_msg "Plan security gate: project #${TRACKING_NUM} final PR #${final_pr} merged outside the poller while a plan security finding or its fix was still pending." "WARNING" >/dev/null 2>&1 || true
+  fi
+  return 0
+}
+
 handle_unblock_judge_project_hooks() {
   local login requests count idx request req_item req_id req_title req_body full_body wave_idx new_url new_num
   local req_reissue filed_num reissue_retarget repair_resume
@@ -31721,7 +33217,7 @@ close_orphan_fixup_chains_sweep() {
 				ofc_fragment+=$'\n'"    p${ofc_n}: issueOrPullRequest(number: ${ofc_n}) {
       __typename
       ... on Issue { state stateReason closedAt }
-      ... on PullRequest { state merged mergedAt closedAt }
+      ... on PullRequest { state merged mergedAt closedAt baseRefName baseRef { name } baseRepository { defaultBranchRef { name } } }
     }"
 			done
 			[ -n "${ofc_fragment}" ] || continue
@@ -31743,7 +33239,7 @@ close_orphan_fixup_chains_sweep() {
 			fi
 			if ! printf '%s' "${ofc_gql}" | jq -c --slurpfile prev "${ofc_dir}/parents.json" '
 				$prev[0] + ((.data.repository // {}) | to_entries
-				| map(select(.value != null) | {key: (.key | ltrimstr("p")), value: {type: .value.__typename, state: (.value.state // null), state_reason: (.value.stateReason // null), closed_at: (.value.closedAt // null), merged: (.value.merged // null), merged_at: (.value.mergedAt // null)}})
+				| map(select(.value != null) | {key: (.key | ltrimstr("p")), value: {type: .value.__typename, state: (.value.state // null), state_reason: (.value.stateReason // null), closed_at: (.value.closedAt // null), merged: (.value.merged // null), merged_at: (.value.mergedAt // null), base_ref: (.value.baseRefName // null), base_ref_exists: (if .value.__typename == "PullRequest" then (.value.baseRef != null) else null end), default_branch: (.value.baseRepository.defaultBranchRef.name // null)}})
 				| from_entries)' > "${ofc_dir}/parents.next.json" 2>/dev/null; then
 				echo "ORPHAN_FIXUP_CLOSE outcome=skip reason=parent_lookup_invalid"
 				return 0
@@ -32080,6 +33576,71 @@ ${ios_marker}"
 	return 0
 }
 
+# Issue #10984: states of the fix-ups that unblock-scan candidates wait on, so
+# scripts/unblock_scan.py can lift the UNBLOCK_JUDGE_RETRY_HOURS gate for an
+# item whose fix-up already closed (`--fixup-states-file`).
+# Batching contract (unattended_system_instructions.md §14):
+#   Input:  $1 = the scan's details.json (item -> {comments: [{login, body,
+#           created_at}]}); $2 = trusted login; $3 = output file.
+#   Output: $3 holds {"<m>": {"state": "closed"|"open", "closed_at": ISO8601|null,
+#           "merged_label": bool}} for the fix-up numbers <m> named by each
+#           item's newest trusted unblock marker when that marker is an open
+#           (not ` done`) `ai:unblock-wait:v1 item=<n> fixup=<m>` wait for the
+#           same item. Digits only, deduped, sorted; not capped, so every
+#           candidate gets an entry (the scan has at most 30 candidates).
+#   Calls:  none when no candidate carries such a marker; otherwise ceil(k/25)
+#           aliased GraphQL pages through _fetch_blocked_issue_routing_graphql
+#           (one page up to 25 fix-ups, two at most for 30 candidates).
+#   Fail-open: any failure leaves $3 as `{}`, logs
+#           `UNBLOCK_SCAN fixups=<k> outcome=fixup_states_unavailable
+#           reason=collect_failed|helper_missing|fetch_failed|map_failed` and
+#           returns 0, which keeps the age gate as before.
+# Audited before adding: the scan's own batched query returns only candidate
+# items, not their fix-ups; _fetch_candidate_issue_details_graphql is defined
+# after the sweep-only exit; close_orphan_fixup_chains_sweep resolves the
+# reverse direction (fix-up -> parent) and keeps no cache the scan can read.
+_unblock_scan_fetch_fixup_states() {
+  local details_file="$1" trusted_login="$2" out_file="$3" fixups count fail_reason=""
+  printf '{}' > "${out_file}" 2>/dev/null || return 0
+  fixups="$(jq -c --arg login "${trusted_login}" '
+    [to_entries[]? | .key as $item | [(.value.comments // [])[]?
+        | select(type == "object" and (.login // "") == $login)
+        | {at: (.created_at // ""), last: ((.body // "") | split("\n") | map(select(test("\\S"))) | last // "" | gsub("^\\s+|\\s+$"; ""))}
+        | select((.last | startswith("<!-- ai:unblock:v1 ")) or (.last | startswith("<!-- ai:unblock-wait:v1 ")))]
+      | select(length > 0)
+      | (map(.at) | max) as $newest
+      | .[] | select(.at == $newest)
+      | (.last | capture("^<!-- ai:unblock-wait:v1 item=(?<item>[1-9][0-9]*) fixup=(?<fixup>[1-9][0-9]*) -->$")?)
+      | select(.item == $item) | .fixup | tonumber]
+    | unique' "${details_file}" 2>/dev/null)" || fixups=""
+  if [ -z "${fixups}" ]; then
+    echo "UNBLOCK_SCAN fixups=unknown outcome=fixup_states_unavailable reason=collect_failed"
+    return 0
+  fi
+  count="$(printf '%s' "${fixups}" | jq 'length' 2>/dev/null || echo 0)"
+  [[ "${count}" =~ ^[0-9]+$ ]] || count=0
+  [ "${count}" -gt 0 ] || return 0
+  if ! declare -F _fetch_blocked_issue_routing_graphql >/dev/null 2>&1; then
+    fail_reason="helper_missing"
+  elif ! _fetch_blocked_issue_routing_graphql "${fixups}" "${out_file}.routing"; then
+    fail_reason="fetch_failed"
+  elif ! jq -c 'with_entries(select((.key | test("^[1-9][0-9]*$")) and (.value | type) == "object")
+        | .value |= {state: ((.state // "") | ascii_downcase), closed_at: (.closedAt // null),
+          merged_label: any((.labels.nodes // [])[]?; (.name // "") == "ai:merged")})' \
+      "${out_file}.routing" > "${out_file}.tmp" 2>/dev/null \
+    || ! mv -f "${out_file}.tmp" "${out_file}"; then
+    fail_reason="map_failed"
+  fi
+  if [ -n "${fail_reason}" ]; then
+    rm -f "${out_file}.tmp" "${out_file}.routing"
+    printf '{}' > "${out_file}" 2>/dev/null || true
+    echo "UNBLOCK_SCAN fixups=${count} outcome=fixup_states_unavailable reason=${fail_reason}"
+    return 0
+  fi
+  rm -f "${out_file}.routing"
+  return 0
+}
+
 # Once per tick, after the per-project loop: find blocked items and dispatch
 # unblock_judge_dispatch.yml for at most UNBLOCK_JUDGE_MAX_DISPATCH_PER_TICK
 # of them (scripts/unblock_scan.py decides).
@@ -32091,6 +33652,707 @@ ${ios_marker}"
 # need one paginated REST history read for the oldest eligible item; GraphQL
 # cannot order comments by edit time, so its last 30 cannot prove whether an
 # older wait marker was refreshed. Failed reads never dispatch on partial data.
+# Issue #10984: one more aliased GraphQL call (a second page only past 25
+# fix-ups) through _unblock_scan_fetch_fixup_states, only when a candidate's
+# newest trusted marker is an open fix-up wait, and once more after a
+# verify_history read so a marker only the full history shows is covered;
+# UNBLOCK_JUDGE_FIXUP_CLOSED_BYPASS_ENABLED=false skips it.
+# --- Pipeline watchdog (issue #10796) -----------------------------------------
+# State-based stall detection: classifies every open issue and PR by who it
+# waits on (scripts/pipeline_watchdog.py classify) and routes pipeline-owned
+# stalls into existing recovery only (standalone `no_labels` ladder, unblock
+# judge via a trusted routing marker + UNBLOCK_WATCHDOG_ITEMS_FILE, the
+# conflict sweep's guarded update-branch call, existing failure labels, heal
+# intake). Called once per tick at the top of run_standalone_stall_recovery,
+# so it runs on full and idle ticks. Every failure logs
+# `PIPELINE_WATCHDOG outcome=skip reason=<token>` and returns 0 (fail open).
+PIPELINE_WATCHDOG_ENABLED="${PIPELINE_WATCHDOG_ENABLED:-true}"
+PIPELINE_WATCHDOG_DRY_RUN="${PIPELINE_WATCHDOG_DRY_RUN:-false}"
+PIPELINE_WATCHDOG_MAX_ACTIONS_PER_TICK="${PIPELINE_WATCHDOG_MAX_ACTIONS_PER_TICK:-5}"
+PIPELINE_WATCHDOG_ROUTE_ATTEMPTS_MAX="${PIPELINE_WATCHDOG_ROUTE_ATTEMPTS_MAX:-2}"
+PIPELINE_WATCHDOG_NO_LABELS_LOOKBACK_HOURS="${PIPELINE_WATCHDOG_NO_LABELS_LOOKBACK_HOURS:-72}"
+PIPELINE_WATCHDOG_AUTOMERGE_STUCK_MINUTES="${PIPELINE_WATCHDOG_AUTOMERGE_STUCK_MINUTES:-120}"
+PIPELINE_WATCHDOG_CAPPED_HEAD_MINUTES="${PIPELINE_WATCHDOG_CAPPED_HEAD_MINUTES:-120}"
+PIPELINE_WATCHDOG_FAILED_RUN_GRACE_MINUTES="${PIPELINE_WATCHDOG_FAILED_RUN_GRACE_MINUTES:-30}"
+PIPELINE_WATCHDOG_VALIDATING_MAX_MINUTES="${PIPELINE_WATCHDOG_VALIDATING_MAX_MINUTES:-360}"
+PIPELINE_WATCHDOG_VALIDATION_FIXING_MAX_MINUTES="${PIPELINE_WATCHDOG_VALIDATION_FIXING_MAX_MINUTES:-360}"
+PIPELINE_WATCHDOG_SECURITY_PASS_MAX_MINUTES="${PIPELINE_WATCHDOG_SECURITY_PASS_MAX_MINUTES:-${STALL_SECURITY_PASS_WAIT_MAX_MINUTES:-180}}"
+PIPELINE_WATCHDOG_IMPLEMENTATION_FAILED_MAX_MINUTES="${PIPELINE_WATCHDOG_IMPLEMENTATION_FAILED_MAX_MINUTES:-120}"
+PIPELINE_WATCHDOG_WAITING_ON_DEPENDENCY_MAX_MINUTES="${PIPELINE_WATCHDOG_WAITING_ON_DEPENDENCY_MAX_MINUTES:-0}"
+PIPELINE_WATCHDOG_MAX_PAGES="${PIPELINE_WATCHDOG_MAX_PAGES:-5}"
+PIPELINE_WATCHDOG_RUNS_MAX_PAGES="${PIPELINE_WATCHDOG_RUNS_MAX_PAGES:-3}"
+PIPELINE_WATCHDOG_MAX_CANDIDATES="${PIPELINE_WATCHDOG_MAX_CANDIDATES:-100}"
+PIPELINE_WATCHDOG_HEAL_REPO="${PIPELINE_WATCHDOG_HEAL_REPO:-shubhodeep1/coding-workflows}"
+PIPELINE_WATCHDOG_STATE_FILE="${PIPELINE_WATCHDOG_STATE_FILE:-$(dirname -- "${QUEUE_BACKPRESSURE_STATE_FILE:-${RUNNER_TEMP:-/tmp}/queue-backpressure-state/state.json}")/pipeline_watchdog_state.json}"
+# A fixed path: the idle unblock-scan step of the same job reads what the idle
+# recovery step wrote. run_pipeline_watchdog rewrites it every tick.
+UNBLOCK_WATCHDOG_ITEMS_FILE="${UNBLOCK_WATCHDOG_ITEMS_FILE:-${RUNNER_TEMP:-/tmp}/pipeline-watchdog/unblock_items.json}"
+PIPELINE_WATCHDOG_ENROLL_FILE="$(mktemp "${RUNNER_TEMP:-/tmp}/pipeline_watchdog_enroll.XXXXXX" 2>/dev/null || echo "${RUNNER_TEMP:-/tmp}/pipeline_watchdog_enroll.txt")"
+: > "${PIPELINE_WATCHDOG_ENROLL_FILE}" 2>/dev/null || true
+# `<issue> <epoch>` lines: when each enrolled issue's stall began, so the
+# `no_labels` ladder ages a fresh enrollment from its real stall start, not
+# from the tick that enrolled it (otherwise it waits a second full budget).
+PIPELINE_WATCHDOG_ENROLL_SINCE_FILE="$(mktemp "${RUNNER_TEMP:-/tmp}/pipeline_watchdog_enroll_since.XXXXXX" 2>/dev/null || echo "${RUNNER_TEMP:-/tmp}/pipeline_watchdog_enroll_since.txt")"
+: > "${PIPELINE_WATCHDOG_ENROLL_SINCE_FILE}" 2>/dev/null || true
+
+_pipeline_watchdog_int() {
+  # A non-negative integer env value, else the default.
+  local value="$1" default="$2"
+  if [[ "${value}" =~ ^[0-9]{1,7}$ ]]; then printf '%s' "$((10#${value}))"; else printf '%s' "${default}"; fi
+}
+
+_pipeline_watchdog_enrolled() {
+  # Whether this tick's watchdog enrolled the issue as `no_labels` (kind 1).
+  [ -s "${PIPELINE_WATCHDOG_ENROLL_FILE:-}" ] && grep -qxF -- "$1" "${PIPELINE_WATCHDOG_ENROLL_FILE}" 2>/dev/null
+}
+
+_pipeline_watchdog_enrolled_since() {
+  # The stall-start epoch this tick's watchdog recorded for an enrolled issue,
+  # or nothing (the standalone state then starts its window now, as before).
+  [ -s "${PIPELINE_WATCHDOG_ENROLL_SINCE_FILE:-}" ] || return 0
+  # #11201: no `{m,n}` interval (mawk has none); the same 1-12 digit check.
+  awk -v n="$1" '$1 == n && $2 ~ /^[0-9]+$/ && length($2) <= 12 { print $2; exit }' "${PIPELINE_WATCHDOG_ENROLL_SINCE_FILE}" 2>/dev/null || true
+}
+
+# Sends one `pipeline_stall` heal report (workflow_failure_heal.py) to
+# PIPELINE_WATCHDOG_HEAL_REPO: build -> OIDC identity -> wrap -> one dispatch,
+# never retried. The intake requires a verified identity, so a report without
+# one is skipped (fail closed). Returns 0 when dispatched, 1 otherwise.
+pipeline_watchdog_heal_report() {
+  local item="$1" item_kind="$2" stall_kind="$3" reason="$4" phase="$5" fp="$6" attempts="${7:-0}" history_json="${8:-[]}"
+  local heal_py="${RELEASE_BLOCKER_HEAL_PY:-scripts/workflow_failure_heal.py}" work_dir identity_status detail
+  local log_prefix="PIPELINE_WATCHDOG_ROUTE item=${item} kind=7 route=heal_report"
+  if [ "$(printf '%s' "${WORKFLOW_HEAL_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" = "false" ]; then
+    echo "${log_prefix} outcome=skip reason=workflow_heal_disabled"
+    PIPELINE_WATCHDOG_HEAL_SKIP_PERMANENT="true"
+    return 1
+  fi
+  if [ ! -f "${heal_py}" ] || [ -L "${heal_py}" ]; then
+    # Transient (the helper is staged per tick): the ladder record stays
+    # retryable, never `abandoned`.
+    echo "${log_prefix} outcome=skip reason=helper_missing"
+    return 1
+  fi
+  # The dispatch body carries the poller's OIDC token: only the heal intake
+  # repository (WORKFLOW_HEAL_UPSTREAM_REPO, default coding-workflows) may
+  # receive it, whatever PIPELINE_WATCHDOG_HEAL_REPO says.
+  if ! [[ "${PIPELINE_WATCHDOG_HEAL_REPO}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] \
+    || [ "${PIPELINE_WATCHDOG_HEAL_REPO}" != "${WORKFLOW_HEAL_UPSTREAM_REPO:-shubhodeep1/coding-workflows}" ]; then
+    echo "${log_prefix} outcome=skip reason=heal_repo_untrusted"
+    PIPELINE_WATCHDOG_HEAL_SKIP_PERMANENT="true"
+    return 1
+  fi
+  if [ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]; then
+    echo "${log_prefix} outcome=skip reason=identity_unavailable"
+    return 1
+  fi
+  work_dir="$(mktemp -d 2>/dev/null)" || work_dir=""
+  if [ -z "${work_dir}" ] || [ ! -d "${work_dir}" ]; then
+    echo "${log_prefix} outcome=skip reason=work_dir_unavailable"
+    return 1
+  fi
+  printf '%s' "${history_json}" > "${work_dir}/history.json"
+  # Only this item's lines (route history is passed separately).
+  grep -E '^(PIPELINE_WATCHDOG|STALL_|UNBLOCK_SCAN)' "${PIPELINE_WATCHDOG_LOG_FILE:-/dev/null}" 2>/dev/null \
+    | grep -E "(item=|issue=|pr=|#)${item}([^0-9]|$)" | tail -n 20 | cut -c1-300 > "${work_dir}/lines.txt" || : > "${work_dir}/lines.txt"
+  local -a build_args=(build-stall-payload --repo "${GITHUB_REPOSITORY}" --item "${item}" --item-kind "${item_kind}"
+    --stall-kind "${stall_kind}" --reason "${reason}" --phase "${phase}" --fp "${fp}" --attempts "${attempts}"
+    --route-history-file "${work_dir}/history.json" --poller-lines-file "${work_dir}/lines.txt")
+  if [[ "${GITHUB_RUN_ID:-}" =~ ^[0-9]{1,20}$ ]]; then
+    build_args+=(--reporter-run-id "${GITHUB_RUN_ID}" --reporter-run-attempt "${GITHUB_RUN_ATTEMPT:-1}")
+  fi
+  if ! PYTHONDONTWRITEBYTECODE=1 python3 "${heal_py}" "${build_args[@]}" > "${work_dir}/payload.json" 2>/dev/null; then
+    rm -rf "${work_dir}"
+    echo "${log_prefix} outcome=skip reason=payload_invalid"
+    return 1
+  fi
+  identity_status="$( (umask 077; PYTHONDONTWRITEBYTECODE=1 python3 "${heal_py}" request-report-identity --out "${work_dir}/identity.jwt") 2>/dev/null || echo "identity=absent reason=helper_failed")"
+  identity_status="$(printf '%s' "${identity_status}" | head -1 | tr -cd 'A-Za-z0-9_=. -')"
+  if [ ! -s "${work_dir}/identity.jwt" ]; then
+    rm -rf "${work_dir}"
+    echo "${log_prefix} outcome=skip reason=identity_unavailable ${identity_status:-identity=absent}"
+    return 1
+  fi
+  # The dispatch body embeds the OIDC token: owner-only, removed right after.
+  if ! ( umask 077; PYTHONDONTWRITEBYTECODE=1 python3 "${heal_py}" wrap-dispatch --payload-json "${work_dir}/payload.json" \
+    --report-identity-file "${work_dir}/identity.jwt" > "${work_dir}/dispatch.json" 2>/dev/null ); then
+    rm -rf "${work_dir}"
+    echo "${log_prefix} outcome=skip reason=wrap_failed"
+    return 1
+  fi
+  rm -f "${work_dir}/identity.jwt"
+  PIPELINE_WATCHDOG_HEAL_DISPATCHED="true"
+  if ! GH_RETRY_MAX_ATTEMPTS=1 gh_retry gh api -X POST "repos/${PIPELINE_WATCHDOG_HEAL_REPO}/dispatches" --input "${work_dir}/dispatch.json" >/dev/null 2> "${work_dir}/error.txt"; then
+    # Redacted: only a token-safe excerpt of the error reaches the log.
+    detail="$(head -c 120 "${work_dir}/error.txt" 2>/dev/null | tr -c 'A-Za-z0-9_.-' '_' | cut -c1-80)"
+    rm -rf "${work_dir}"
+    echo "${log_prefix} outcome=failed reason=dispatch_denied detail=${detail:-none}"
+    return 1
+  fi
+  rm -rf "${work_dir}"
+  echo "${log_prefix} outcome=ok stalled_kind=${stall_kind} reason=${reason} fp=${fp}"
+  return 0
+}
+
+# Issue #10796 (kind 7, second trigger): the standalone ladder ended in a
+# verified `escalate_human`. One report per issue and fingerprint: the send is
+# latched in the watchdog state (heal_sent), shares the tick's write cap with
+# run_pipeline_watchdog (PIPELINE_WATCHDOG_TICK_WRITES) and carries the item's
+# recorded route history. Never fatal.
+pipeline_watchdog_ladder_heal() {
+  local issue_num="$1" phase_raw="${2:-none}" ladder_count="${3:-0}" ladder_phase ladder_fp ladder_key ladder_history ladder_outcome="failed" cap ladder_fix
+  [ "$(printf '%s' "${PIPELINE_WATCHDOG_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" != "false" ] || return 0
+  [ "$(printf '%s' "${PIPELINE_WATCHDOG_DRY_RUN:-false}" | tr '[:upper:]' '[:lower:]')" != "true" ] || return 0
+  [[ "${issue_num}" =~ ^[1-9][0-9]*$ ]] || return 0
+  ladder_phase="$(printf '%s' "${phase_raw}" | tr -cd 'a-z0-9_:.-' | cut -c1-60)"
+  [ -n "${ladder_phase}" ] || ladder_phase="none"
+  ladder_fp="$(printf '7|ladder_exhausted|%s' "${ladder_phase}" | sha1sum | cut -c1-12)"
+  ladder_key="${issue_num}:${ladder_fp}"
+  ladder_count="$(_pipeline_watchdog_int "${ladder_count}" 0)"
+  [ "${ladder_count}" -le 1000 ] || ladder_count=1000
+  cap="$(_pipeline_watchdog_int "${PIPELINE_WATCHDOG_MAX_ACTIONS_PER_TICK}" 5)"
+  if jq -e --arg k "${ladder_key}" '.schema == "pipeline_watchdog_state.v1" and (.items[$k].heal_sent == true)' "${PIPELINE_WATCHDOG_STATE_FILE}" >/dev/null 2>&1; then
+    echo "PIPELINE_WATCHDOG_ROUTE item=${issue_num} kind=7 route=heal_report age_minutes=0 outcome=skip reason=heal_sent"
+    return 0
+  fi
+  # PR comment 7469256512: an open trusted `ai:audit-fix` issue already covers
+  # the item (this tick's classify output): reference it, send no report. A
+  # missing or unreadable classify output means not covered (fail open).
+  ladder_fix="$(jq -r --arg n "${issue_num}" '.audit_fix_covered[$n] // empty' "${RUNNER_TEMP:-/tmp}/pipeline-watchdog/classified.json" 2>/dev/null | grep -E '^[1-9][0-9]*$' | head -n 1 || true)"
+  if [ -n "${ladder_fix}" ]; then
+    echo "PIPELINE_WATCHDOG_ROUTE item=${issue_num} kind=7 route=heal_report age_minutes=0 outcome=skip reason=audit_fix_covered fix=#${ladder_fix}"
+    return 0
+  fi
+  # PR comment 7469256512 item 1: an item held by the daily audit (this tick's
+  # classify output, kind 6 reason audit_hold) is never sent to heal. A
+  # missing classify output means not held (fail open).
+  if jq -e --argjson n "${issue_num}" 'any(.items[]?; .item == $n and .reason == "audit_hold")' \
+    "${RUNNER_TEMP:-/tmp}/pipeline-watchdog/classified.json" >/dev/null 2>&1; then
+    echo "PIPELINE_WATCHDOG_ROUTE item=${issue_num} kind=7 route=heal_report age_minutes=0 outcome=skip reason=audit_hold"
+    return 0
+  fi
+  # No classify output this tick (the watchdog skipped): the hold and
+  # audit-fix state is unknown, so the report waits (pending) for a tick whose
+  # classification ran instead of going out on missing evidence. A hold is
+  # only possible while an audit-fix issue covers the item, and covered items
+  # were skipped above (the same rule classify uses for long threads).
+  if ! jq -e '.items | type == "array"' "${RUNNER_TEMP:-/tmp}/pipeline-watchdog/classified.json" >/dev/null 2>&1; then
+    echo "PIPELINE_WATCHDOG_ROUTE item=${issue_num} kind=7 route=heal_report age_minutes=0 outcome=skip reason=hold_state_unknown"
+    ladder_outcome="pending"
+  elif [ "${PIPELINE_WATCHDOG_TICK_WRITES:-0}" -ge "${cap}" ]; then
+    # Recorded as pending: run_pipeline_watchdog retries it on a later tick
+    # (the item is parked on ai:needs-human, so the ladder never ends again).
+    echo "PIPELINE_WATCHDOG_ROUTE item=${issue_num} kind=7 route=heal_report age_minutes=0 outcome=skip reason=tick_cap"
+    ladder_outcome="pending"
+  else
+    # The item's whole route history (every fingerprint), not only this key.
+    ladder_history="$(jq -c --arg p "${issue_num}:" '[(.items // {}) | to_entries[] | select(.key | startswith($p)) | .value.history[]?
+      | select(type == "object")] | sort_by(.ts // "") | .[-20:]' "${PIPELINE_WATCHDOG_STATE_FILE}" 2>/dev/null || echo '[]')"
+    [ -n "${ladder_history}" ] || ladder_history='[]'
+    PIPELINE_WATCHDOG_HEAL_DISPATCHED="false"
+    PIPELINE_WATCHDOG_HEAL_SKIP_PERMANENT="false"
+    if pipeline_watchdog_heal_report "${issue_num}" "issue" 7 "ladder_exhausted" "${ladder_phase}" "${ladder_fp}" "${ladder_count}" "${ladder_history}"; then
+      ladder_outcome="ok"
+      PIPELINE_WATCHDOG_TICK_HEALS=$(( ${PIPELINE_WATCHDOG_TICK_HEALS:-0} + 1 ))
+    elif [ "${PIPELINE_WATCHDOG_HEAL_SKIP_PERMANENT}" = "true" ]; then
+      # Heal off or a refused destination: a retry cannot succeed, so the
+      # hourly retry ignores this record. A missing helper is transient
+      # (pipeline_watchdog_heal_report never marks it permanent).
+      ladder_outcome="abandoned"
+    fi
+    # Writes-only accounting, like run_pipeline_watchdog: a report skipped
+    # before its dispatch uses no slot.
+    [ "${PIPELINE_WATCHDOG_HEAL_DISPATCHED}" != "true" ] || PIPELINE_WATCHDOG_TICK_WRITES=$(( ${PIPELINE_WATCHDOG_TICK_WRITES:-0} + 1 ))
+  fi
+  if [ ! -f scripts/pipeline_watchdog.py ]; then
+    # The helper is staged per tick and is missing now (the tick's watchdog
+    # skipped with support_missing, which is when the report waits as
+    # `pending`): keep the record with jq so the hourly retry finds it once
+    # the helper is back. Same entry shape as `pipeline_watchdog.py record`.
+    local ladder_now ladder_state
+    ladder_now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    mkdir -p "$(dirname -- "${PIPELINE_WATCHDOG_STATE_FILE}")" 2>/dev/null || true
+    ladder_state='{"schema":"pipeline_watchdog_state.v1","items":{},"needs_action":[]}'
+    if jq -e '.schema == "pipeline_watchdog_state.v1" and (.items | type == "object")' "${PIPELINE_WATCHDOG_STATE_FILE}" >/dev/null 2>&1; then
+      ladder_state="$(cat "${PIPELINE_WATCHDOG_STATE_FILE}")"
+    fi
+    if ! printf '%s' "${ladder_state}" | jq -c --arg k "${ladder_key}" --arg now "${ladder_now}" --arg outcome "${ladder_outcome}" \
+        --arg phase "${ladder_phase}" --argjson ladder_count "${ladder_count}" '
+        .updated_at = $now
+        | .items[$k] = ((.items[$k] // {attempts: 0, first_ts: $now, heal_sent: false, history: []})
+          + {last_ts: $now, kind: 7, route: "heal_report", outcome: $outcome, reason: "ladder_exhausted", ladder_count: $ladder_count}
+          | (if ($phase | test("^[a-z0-9][a-z0-9_:.-]{0,59}$")) then .phase = $phase else . end)
+          | (if $outcome == "ok" then .heal_sent = true else . end)
+          | .history = (((.history // []) + [{route: "heal_report", ts: $now}]) | .[-20:]))' \
+        > "${PIPELINE_WATCHDOG_STATE_FILE}.tmp" 2>/dev/null \
+      || ! mv -f "${PIPELINE_WATCHDOG_STATE_FILE}.tmp" "${PIPELINE_WATCHDOG_STATE_FILE}"; then
+      echo "PIPELINE_WATCHDOG_ROUTE item=${issue_num} kind=7 route=heal_report age_minutes=0 outcome=skip reason=state_write_failed"
+    fi
+    return 0
+  fi
+  local ladder_routed
+  ladder_routed="$(mktemp 2>/dev/null)" || return 0
+  jq -cn --argjson item "${issue_num}" --arg fp "${ladder_fp}" --arg outcome "${ladder_outcome}" --arg phase "${ladder_phase}" \
+    --argjson ladder_count "${ladder_count}" \
+    '[{item: $item, fp: $fp, kind: 7, route: "heal_report", outcome: $outcome, reason: "ladder_exhausted", phase: $phase, ladder_count: $ladder_count}]' > "${ladder_routed}" 2>/dev/null \
+    && PYTHONDONTWRITEBYTECODE=1 python3 scripts/pipeline_watchdog.py record --state-file "${PIPELINE_WATCHDOG_STATE_FILE}" \
+      --now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --routed-file "${ladder_routed}" >/dev/null 2>&1 \
+    || echo "PIPELINE_WATCHDOG_ROUTE item=${issue_num} kind=7 route=heal_report age_minutes=0 outcome=skip reason=state_write_failed"
+  rm -f "${ladder_routed}"
+  return 0
+}
+
+# §14 audit: the existing reads cannot serve the watchdog.
+#   _fetch_standalone_pipeline_label_issues_graphql filters by phase label (a
+#   label-less item is the point here); the orphan sweep's issues?state=open
+#   listing runs later, inside run_unblock_scan, and drops PRs;
+#   _load_actions_runs_cached reads per_page=20 runs with no time window; the
+#   conflict sweep's gh pr list runs after recovery. So one tick adds: one
+#   open-issue listing (<= PIPELINE_WATCHDOG_MAX_PAGES pages), one completed
+#   runs listing (<= PIPELINE_WATCHDOG_RUNS_MAX_PAGES pages), ceil(N/25)
+#   aliased GraphQL calls (N <= PIPELINE_WATCHDOG_MAX_CANDIDATES), and at most
+#   PIPELINE_WATCHDOG_MAX_ACTIONS_PER_TICK routing writes. Any failed read
+#   skips the watchdog for this tick (fail open).
+run_pipeline_watchdog() {
+  local work_dir="${RUNNER_TEMP:-/tmp}/pipeline-watchdog" helper="scripts/pipeline_watchdog.py"
+  local trusted_login now_iso page page_items page_count max_pages runs_max_pages lookback_hours since_iso runs_truncated="false"
+  local candidates count i batch query fragment n resp classified config_json max_actions applied=0 open_truncated="false" wrote heal_ok=0
+  # Shared with pipeline_watchdog_ladder_heal (same tick, same write cap).
+  PIPELINE_WATCHDOG_TICK_WRITES=0
+  PIPELINE_WATCHDOG_TICK_HEALS=0
+  if [ "$(printf '%s' "${PIPELINE_WATCHDOG_ENABLED}" | tr '[:upper:]' '[:lower:]')" = "false" ]; then
+    # The kill switch also empties the unblock handoff: the scan is the only
+    # dispatcher of the judge, so no label-less item reaches it while this is
+    # off (unblock_judge.yml also forwards the switch, #11201, so the judge
+    # rejects watchdog routing markers while this is off).
+    printf '[]' > "${UNBLOCK_WATCHDOG_ITEMS_FILE}" 2>/dev/null || true
+    echo "PIPELINE_WATCHDOG outcome=skip reason=disabled"
+    return 0
+  fi
+  mkdir -p "${work_dir}" "$(dirname -- "${UNBLOCK_WATCHDOG_ITEMS_FILE}")" 2>/dev/null || true
+  # Truncate first: a skipped tick must never leave last tick's routes behind.
+  printf '[]' > "${UNBLOCK_WATCHDOG_ITEMS_FILE}" 2>/dev/null || true
+  : > "${PIPELINE_WATCHDOG_ENROLL_FILE}" 2>/dev/null || true
+  : > "${PIPELINE_WATCHDOG_ENROLL_SINCE_FILE}" 2>/dev/null || true
+  # The ladder-end report reads this tick's audit-fix coverage from here.
+  rm -f "${work_dir}/classified.json" 2>/dev/null || true
+  if [ ! -f "${helper}" ]; then
+    echo "PIPELINE_WATCHDOG outcome=skip reason=support_missing"
+    return 0
+  fi
+  # Parent shell, not a command substitution: keeps the helper's cached login
+  # and its one-alert-per-tick latch.
+  unblock_trusted_login >/dev/null 2>&1 || true
+  trusted_login="${UNBLOCK_TRUSTED_LOGIN:-}"
+  if [ -z "${trusted_login}" ]; then
+    echo "PIPELINE_WATCHDOG outcome=skip reason=login_unavailable"
+    return 0
+  fi
+  PIPELINE_WATCHDOG_LOG_FILE="${work_dir}/log.txt"
+  : > "${PIPELINE_WATCHDOG_LOG_FILE}"
+  max_pages="$(_pipeline_watchdog_int "${PIPELINE_WATCHDOG_MAX_PAGES}" 5)"
+  runs_max_pages="$(_pipeline_watchdog_int "${PIPELINE_WATCHDOG_RUNS_MAX_PAGES}" 3)"
+  lookback_hours="$(_pipeline_watchdog_int "${PIPELINE_WATCHDOG_NO_LABELS_LOOKBACK_HOURS}" 72)"
+  max_actions="$(_pipeline_watchdog_int "${PIPELINE_WATCHDOG_MAX_ACTIONS_PER_TICK}" 5)"
+  now_iso="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  since_iso="$(date -u -d "-${lookback_hours} hours" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo "")"
+
+  # Active runs from the shared per-tick loader (no extra API call).
+  if declare -F _ensure_actions_runs_blob_has_self_run >/dev/null 2>&1; then
+    _ensure_actions_runs_blob_has_self_run || true
+  fi
+  # Missing run evidence is never proof of idleness: skip the tick.
+  if [ "${STALL_ACTIVE_SET_UNVERIFIABLE:-false}" = "true" ]; then
+    echo "PIPELINE_WATCHDOG outcome=skip reason=active_set_unverifiable"
+    return 0
+  fi
+  # Issue numbers (build_active_issue_set) plus, from the same cached blob, the
+  # items of every running or recently queued run with no freshness cut-off:
+  # the PR of a review workflow run (PR association, review paths only, so a
+  # CI run behind a pending required check does not hide its PR), and the
+  # item of a run whose title is exactly `<workflow name> [issue:N]` /
+  # `[pr:N]` for the events that tag runs that way (an author-controlled PR
+  # title cannot mark another item active).
+  local active_issue_nums active_pr_nums
+  active_issue_nums="$(build_active_issue_set 2>/dev/null | grep -E '^[0-9]+$' || true)"
+  active_pr_nums="$(_load_actions_runs_cached 2>/dev/null | jq -r '[.workflow_runs[]?
+      | select((.status // "") == "in_progress" or ((.status // "") == "queued"
+        and (((.created_at // "") | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601?) // 0) > (now - 86400)))
+      | (.name // "") as $name | (.display_title // "") as $title | (.event // "") as $event
+      | ((if ((.path // "") | test("(^|/)(review_autofix|internal-review|ai-review)[^/]*\\.ya?ml(@.*)?$")) then (.pull_requests[]?.number // empty | tostring) else empty end),
+         (if ($name != "" and ($event == "issues" or $event == "issue_comment" or $event == "workflow_dispatch"))
+          then ($title | capture("\\[(?<t>issue|pr):(?<n>[1-9][0-9]{0,9})\\]$")? | select($title == "\($name) [\(.t):\(.n)]") | .n)
+          else empty end))] | unique | .[]' 2>/dev/null || true)"
+  if ! printf '%s\n%s\n' "${active_issue_nums}" "${active_pr_nums}" | grep -E '^[1-9][0-9]*$' | sort -un \
+    | jq -R 'tonumber' | jq -cs '.' > "${work_dir}/active.json" 2>/dev/null; then
+    printf '[]' > "${work_dir}/active.json"
+  fi
+
+  # 1) One open-issue listing (issues and PRs), at most max_pages pages.
+  printf '[]' > "${work_dir}/open_items.json"
+  for ((page = 1; page <= max_pages; page++)); do
+    if ! page_items="$(gh_retry gh api --method GET "repos/${GITHUB_REPOSITORY}/issues?state=open&per_page=100&page=${page}" \
+      --jq '[.[]? | {number, title, labels: [.labels[]?.name], is_pr: (.pull_request != null), draft: (.draft // false),
+        author_login: (.user.login // ""), author_association: (.author_association // ""), created_at, updated_at,
+        audit_fix: (if any(.labels[]?; .name == "ai:audit-fix") then {marker: ((.body // "") | startswith("<!-- ai:audit-fix:v1 ")),
+          refs: ([(.body // "") | scan("github\\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/(?:issues|pull)/([1-9][0-9]{0,9})") | "\(.[0])#\(.[1])"] | unique | .[:50])}
+          else null end)}]' 2>/dev/null)"; then
+      echo "PIPELINE_WATCHDOG outcome=skip reason=open_items_failed"
+      return 0
+    fi
+    if ! { jq -c --argjson more "${page_items:-[]}" '. + $more' "${work_dir}/open_items.json" > "${work_dir}/open_items.tmp" 2>/dev/null \
+      && mv -f "${work_dir}/open_items.tmp" "${work_dir}/open_items.json"; }; then
+      echo "PIPELINE_WATCHDOG outcome=skip reason=open_items_failed"
+      return 0
+    fi
+    page_count="$(printf '%s' "${page_items}" | jq 'length' 2>/dev/null || echo 0)"
+    [ "${page_count:-0}" -ge 100 ] 2>/dev/null || break
+    # A full last page: open items past the cap exist, so the listing is no
+    # proof that an item missing from it is closed (state is not pruned).
+    [ "${page}" -lt "${max_pages}" ] || open_truncated="true"
+  done
+  [ "${max_pages}" -gt 0 ] || open_truncated="true"
+
+  # 2) One completed-runs listing inside the lookback window.
+  printf '[]' > "${work_dir}/runs.json"
+  if [ -n "${since_iso}" ]; then
+    for ((page = 1; page <= runs_max_pages; page++)); do
+      if ! page_items="$(gh_retry gh api --method GET "repos/${GITHUB_REPOSITORY}/actions/runs?status=completed&created=>=${since_iso}&per_page=100&page=${page}" \
+        --jq '[.workflow_runs[]? | {id, name, display_title, event, status, conclusion, created_at, updated_at, head_sha, path,
+          pull_requests: [.pull_requests[]? | {number}]}]' 2>/dev/null)"; then
+        echo "PIPELINE_WATCHDOG outcome=skip reason=runs_failed"
+        return 0
+      fi
+      if ! { jq -c --argjson more "${page_items:-[]}" '. + $more' "${work_dir}/runs.json" > "${work_dir}/runs.tmp" 2>/dev/null \
+        && mv -f "${work_dir}/runs.tmp" "${work_dir}/runs.json"; }; then
+        echo "PIPELINE_WATCHDOG outcome=skip reason=runs_failed"
+        return 0
+      fi
+      page_count="$(printf '%s' "${page_items}" | jq 'length' 2>/dev/null || echo 0)"
+      if [ "${page_count:-0}" -lt 100 ] 2>/dev/null; then break; fi
+      [ "${page}" -lt "${runs_max_pages}" ] || runs_truncated="true"
+    done
+    # No page read at all is no proof that no clarify run exists.
+    [ "${runs_max_pages}" -gt 0 ] || runs_truncated="true"
+  else
+    runs_truncated="true"
+  fi
+
+  # 3) Aliased GraphQL details for the oldest non-excluded candidates.
+  # Up to half the detail slots go to issues created inside the kind-1
+  # lookback window (newest first), the rest to the least recently updated
+  # items, so a busy repository does not starve new issues of details.
+  # Of those remaining slots, half stay on the oldest-updated items and half
+  # take a window that rotates every 15-minute tick over the rest, so an item
+  # past the cap still gets details within ceil(rest / window) ticks instead
+  # of never (G1; the per-tick GraphQL bound is unchanged). The window rotates
+  # over issue numbers, not over `updated_at` (which every comment, including
+  # the watchdog's own marker, reorders between ticks), and the eligible list
+  # is deduplicated first: a listing that shifts between page reads can return
+  # one number twice, which would otherwise spend two detail slots.
+  candidates="$(jq -c --argjson max "$(_pipeline_watchdog_int "${PIPELINE_WATCHDOG_MAX_CANDIDATES}" 100)" --arg since "${since_iso}" '
+    [.[] | select((.labels | any(. == "ai:operator-step" or . == "ai:retro" or . == "ai:security-audit"
+      or . == "ai:heal-intake-queue" or . == "ai:orchestrator-tracking" or . == "ai:orchestrator-managed")) | not)
+      | select(.draft != true)] | unique_by(.number) as $eligible
+    | (if $since == "" then [] else [$eligible[] | select((.is_pr | not) and ((.created_at // "") >= $since))]
+        | sort_by(.created_at) | reverse | .[:(($max / 2) | floor)] end) as $recent
+    | ($recent | map(.number)) as $recent_numbers
+    | [$eligible | sort_by(.updated_at) | .[] | .number | select(. as $n | $recent_numbers | index($n) | not)] as $oldest
+    | ([$max - ($recent_numbers | length), 0] | max) as $slots
+    | ((($slots + 1) / 2) | floor) as $fixed
+    | ($oldest[$fixed:] | sort) as $rest
+    | ($slots - $fixed) as $window
+    | (if $window > 0 and ($rest | length) > $window
+        then (((now / 900 | floor) * $window) % ($rest | length)) as $offset | ($rest[$offset:] + $rest[:$offset])
+        else $rest end) as $rotated
+    | ($recent_numbers + $oldest[:$fixed] + $rotated[:$window]) | .[:$max]' "${work_dir}/open_items.json" 2>/dev/null || echo '[]')"
+  count="$(printf '%s' "${candidates}" | jq 'length' 2>/dev/null || echo 0)"
+  printf '{}' > "${work_dir}/details.json"
+  for ((i = 0; i < count; i += 25)); do
+    batch="$(printf '%s' "${candidates}" | jq -r ".[${i}:$((i + 25))][]" 2>/dev/null)"
+    fragment=""
+    for n in ${batch}; do
+      [[ "${n}" =~ ^[1-9][0-9]*$ ]] || continue
+      fragment="${fragment} i${n}: issueOrPullRequest(number: ${n}) { __typename
+        ... on Issue { timelineItems(last: 30, itemTypes: [LABELED_EVENT, UNLABELED_EVENT]) { nodes { __typename ... on LabeledEvent { createdAt label { name } } ... on UnlabeledEvent { createdAt label { name } } } }
+          comments(last: 30) { totalCount nodes { author { login } body createdAt url } } }
+        ... on PullRequest { timelineItems(last: 30, itemTypes: [LABELED_EVENT, UNLABELED_EVENT]) { nodes { __typename ... on LabeledEvent { createdAt label { name } } ... on UnlabeledEvent { createdAt label { name } } } }
+          comments(last: 30) { totalCount nodes { author { login } body createdAt url } }
+          headRefOid isDraft isCrossRepository mergeStateStatus autoMergeRequest { enabledAt }
+          commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { nodes { __typename
+            ... on CheckRun { name status conclusion startedAt isRequired(pullRequestNumber: ${n}) }
+            ... on StatusContext { context state createdAt isRequired(pullRequestNumber: ${n}) } } } } } } } } }"
+    done
+    [ -n "${fragment}" ] || continue
+    query="query(\$owner: String!, \$name: String!) { repository(owner: \$owner, name: \$name) { ${fragment} } }"
+    if ! resp="$(gh_retry gh api graphql -f query="${query}" -f owner="${GITHUB_REPOSITORY%%/*}" -f name="${GITHUB_REPOSITORY#*/}" 2>/dev/null)"; then
+      echo "PIPELINE_WATCHDOG outcome=skip reason=details_failed"
+      return 0
+    fi
+    printf '%s' "${resp}" | jq -c '(.data.repository // {}) | to_entries | map(select(.value != null) | {key: (.key | ltrimstr("i")), value: {
+        labeled: [.value.timelineItems.nodes[]? | select(.label != null) | {label: .label.name, created_at: .createdAt,
+          removed: ((.__typename // "") == "UnlabeledEvent")}],
+        comments: [.value.comments.nodes[]? | {login: (.author.login // ""), body: (.body // ""), created_at: .createdAt}],
+        comments_total: (.value.comments.totalCount // 0),
+        pr: (if .value.__typename == "PullRequest" then {head: (.value.headRefOid // ""), draft: (.value.isDraft // false),
+          cross_repo: (.value.isCrossRepository // false), merge_state: (.value.mergeStateStatus // ""),
+          auto_merge_enabled_at: (.value.autoMergeRequest.enabledAt // null),
+          checks: [.value.commits.nodes[0].commit.statusCheckRollup.contexts.nodes[]? | if .__typename == "CheckRun"
+            then {name, required: (.isRequired // false), status, conclusion, started_at: (.startedAt // null)}
+            else {name: .context, required: (.isRequired // false), status: (if (.state == "PENDING" or .state == "EXPECTED") then "PENDING" else "COMPLETED" end), conclusion: .state, started_at: (.createdAt // null)} end]}
+          else null end)}}) | from_entries' > "${work_dir}/batch.json" 2>/dev/null || printf '{}' > "${work_dir}/batch.json"
+    jq -c -s '.[0] + .[1]' "${work_dir}/details.json" "${work_dir}/batch.json" > "${work_dir}/details.tmp" 2>/dev/null \
+      && mv -f "${work_dir}/details.tmp" "${work_dir}/details.json"
+  done
+
+  config_json="$(jq -cn \
+    --arg no_labels "${STALL_THRESHOLD_NO_LABELS_MINUTES:-60}" --arg lookback "${lookback_hours}" \
+    --arg validating "${PIPELINE_WATCHDOG_VALIDATING_MAX_MINUTES}" --arg vfixing "${PIPELINE_WATCHDOG_VALIDATION_FIXING_MAX_MINUTES}" \
+    --arg secpass "${PIPELINE_WATCHDOG_SECURITY_PASS_MAX_MINUTES}" --arg implfailed "${PIPELINE_WATCHDOG_IMPLEMENTATION_FAILED_MAX_MINUTES}" \
+    --arg dependency "${PIPELINE_WATCHDOG_WAITING_ON_DEPENDENCY_MAX_MINUTES}" --arg automerge "${PIPELINE_WATCHDOG_AUTOMERGE_STUCK_MINUTES}" \
+    --arg capped "${PIPELINE_WATCHDOG_CAPPED_HEAD_MINUTES}" --arg grace "${PIPELINE_WATCHDOG_FAILED_RUN_GRACE_MINUTES}" \
+    --arg attempts "${PIPELINE_WATCHDOG_ROUTE_ATTEMPTS_MAX}" --arg truncated "${runs_truncated}" '
+    {no_labels_minutes: $no_labels, no_labels_lookback_hours: $lookback, validating_max_minutes: $validating,
+     validation_fixing_max_minutes: $vfixing, security_pass_max_minutes: $secpass, implementation_failed_max_minutes: $implfailed,
+     waiting_on_dependency_max_minutes: $dependency, automerge_stuck_minutes: $automerge, capped_head_minutes: $capped,
+     failed_run_grace_minutes: $grace, route_attempts_max: $attempts, runs_truncated: $truncated}')"
+  if ! classified="$(PYTHONDONTWRITEBYTECODE=1 python3 "${helper}" classify --open-items-file "${work_dir}/open_items.json" \
+    --details-file "${work_dir}/details.json" --runs-file "${work_dir}/runs.json" --active-file "${work_dir}/active.json" \
+    --state-file "${PIPELINE_WATCHDOG_STATE_FILE}" --trusted-login "${trusted_login}" --now "${now_iso}" --config-json "${config_json}" \
+    --repo "${GITHUB_REPOSITORY}" 2>/dev/null)" \
+    || ! printf '%s' "${classified}" | jq -e '.items | type == "array"' >/dev/null 2>&1; then
+    echo "PIPELINE_WATCHDOG outcome=skip reason=classify_failed"
+    return 0
+  fi
+  printf '%s' "${classified}" > "${work_dir}/classified.json"
+
+  # 4) Apply routes, oldest stall first, through existing mechanisms only.
+  local row item kind route reason phase fp head label age since is_pr item_kind outcome marker stalled_kind attempts history pr_json hold new_episode pr_reads=0 pw_read_capped
+  local pw_record_outcome pw_labels_now pw_since_epoch
+  : > "${work_dir}/routed.jsonl"
+  printf '[]' > "${work_dir}/unblock_items.json"
+  while IFS= read -r row; do
+    [ -n "${row}" ] || continue
+    item="$(jq -r '.item' <<< "${row}")"; kind="$(jq -r '.kind' <<< "${row}")"; route="$(jq -r '.route' <<< "${row}")"
+    reason="$(jq -r '.reason' <<< "${row}")"; phase="$(jq -r '.phase' <<< "${row}")"; fp="$(jq -r '.fp' <<< "${row}")"
+    head="$(jq -r '.head // ""' <<< "${row}")"; label="$(jq -r '.label // ""' <<< "${row}")"
+    age="$(jq -r '.age_minutes' <<< "${row}")"; since="$(jq -r '.since' <<< "${row}")"; is_pr="$(jq -r '.is_pr' <<< "${row}")"
+    new_episode="$(jq -r 'if .new_episode == true then "true" else "false" end' <<< "${row}")"
+    [[ "${item}" =~ ^[1-9][0-9]*$ ]] || continue
+    item_kind="issue"; [ "${is_pr}" = "true" ] && item_kind="pr"
+    if [ "${applied}" -ge "${max_actions}" ]; then
+      echo "PIPELINE_WATCHDOG_ROUTE item=${item} kind=${kind} route=${route} age_minutes=${age} outcome=skip reason=tick_cap" | tee -a "${PIPELINE_WATCHDOG_LOG_FILE}"
+      continue
+    fi
+    if [ "$(printf '%s' "${PIPELINE_WATCHDOG_DRY_RUN}" | tr '[:upper:]' '[:lower:]')" = "true" ]; then
+      echo "PIPELINE_WATCHDOG_ROUTE item=${item} kind=${kind} route=${route} age_minutes=${age} outcome=dry_run reason=${reason}" | tee -a "${PIPELINE_WATCHDOG_LOG_FILE}"
+      continue
+    fi
+    # The tick cap counts writes only: a no-write skip uses no slot.
+    wrote=0
+    outcome="failed"
+    pw_record_outcome=""
+    case "${route}" in
+      enroll_no_labels)
+        if [ "${ENABLE_STANDALONE_STALL_RECOVERY}" != "true" ]; then
+          outcome="skip reason=recovery_disabled"
+        elif wrote=1 && printf '%s\n' "${item}" >> "${PIPELINE_WATCHDOG_ENROLL_FILE}"; then
+          # The stall start rides along, so the ladder does not restart the
+          # issue's window at this tick (it is already past its budget).
+          pw_since_epoch="$(date -u -d "${since}" +%s 2>/dev/null || true)"
+          [[ "${pw_since_epoch}" =~ ^[0-9]{1,12}$ ]] && printf '%s %s\n' "${item}" "${pw_since_epoch}" >> "${PIPELINE_WATCHDOG_ENROLL_SINCE_FILE}" 2>/dev/null
+          outcome="ok"
+        fi
+        ;;
+      unblock_route)
+        if [ "${UNBLOCK_JUDGE_ENABLED:-true}" = "false" ]; then
+          outcome="skip reason=unblock_disabled"
+        elif wrote=1 && marker="$(PYTHONDONTWRITEBYTECODE=1 python3 "${helper}" render-marker --item "${item}" --kind "${kind}" \
+          --reason "${reason}" --fp "${fp}" ${head:+--head "${head}"} 2>/dev/null | head -n 1)" \
+          && [[ "${marker}" == "<!-- ai:pipeline-watchdog-route:v1 "* ]] \
+          && gh_retry gh api "repos/${GITHUB_REPOSITORY}/issues/${item}/comments" \
+            -f body="The pipeline watchdog found this item stalled (\`${reason}\`, ${age} minutes) and handed it to the unblock judge.
+
+${marker}" >/dev/null 2>&1; then
+          jq -c --argjson n "${item}" --arg k "${item_kind}" --arg s "${since}" '. + [{number: $n, kind: $k, since: $s}]' \
+            "${work_dir}/unblock_items.json" > "${work_dir}/unblock_items.tmp" 2>/dev/null \
+            && mv -f "${work_dir}/unblock_items.tmp" "${work_dir}/unblock_items.json"
+          outcome="ok"
+        fi
+        ;;
+      update_branch)
+        # The write cap counts writes only, so the pre-write PR reads get
+        # their own per-tick cap (same value) and cannot grow with N.
+        pr_json=""
+        pw_read_capped="true"
+        if [ "${pr_reads}" -lt "${max_actions}" ]; then
+          pw_read_capped="false"
+          pr_reads=$((pr_reads + 1))
+          pr_json="$(gh_retry gh api "repos/${GITHUB_REPOSITORY}/pulls/${item}" 2>/dev/null || true)"
+        fi
+        # #11201: the row's stall age, so a merge-lease hold applies here too.
+        # stderr is kept: the helper records the PR in its per-process dedupe
+        # file before it logs STALL_MERGE_LEASE_HOLD_LAPSED there.
+        hold="$(_stall_pr_ai_hold_reason "${pr_json}" "$(_pipeline_watchdog_int "${age}" 0)" || true)"
+        if [ "${pw_read_capped}" = "true" ]; then
+          outcome="skip reason=read_cap"
+        elif [ -z "${pr_json}" ]; then
+          outcome="skip reason=pr_unreadable"
+        elif [ -n "${hold}" ]; then
+          outcome="skip reason=held"
+        elif [ "$(jq -r '.head.sha // ""' <<< "${pr_json}" 2>/dev/null)" != "${head}" ] || [ -z "${head}" ]; then
+          outcome="skip reason=head_moved"
+        elif [ "$(jq -r 'if (.auto_merge // null) == null then "off" else "on" end' <<< "${pr_json}" 2>/dev/null)" != "on" ]; then
+          # Auto-merge turned off since the classification: no longer this route.
+          outcome="skip reason=automerge_off"
+        elif [[ "$(jq -r '.head.ref // ""' <<< "${pr_json}" 2>/dev/null)" == orchestrator/project-* ]] \
+          || [[ "$(jq -r '.base.ref // ""' <<< "${pr_json}" 2>/dev/null)" == orchestrator/project-* ]]; then
+          # The conflict sweep's exclusions: integration branches heal themselves,
+          # the merge train and the capacity-resume pass own their PRs.
+          outcome="skip reason=integration_branch"
+        elif declare -F _linked_pr_is_merge_queued >/dev/null 2>&1 && _linked_pr_is_merge_queued "${pr_json}"; then
+          outcome="skip reason=merge_queued"
+        elif declare -F _linked_pr_is_capacity_waiting >/dev/null 2>&1 && _linked_pr_is_capacity_waiting "${pr_json}"; then
+          outcome="skip reason=claude_capacity_wait"
+        elif wrote=1 && GH_RETRY_MAX_ATTEMPTS=1 gh_retry gh api "repos/${GITHUB_REPOSITORY}/pulls/${item}/update-branch" \
+          -X PUT -f expected_head_sha="${head}" >/dev/null 2>&1; then
+          outcome="ok"
+        fi
+        # An ineligible PR found by its read gets a cooldown without an attempt
+        # (`deferred`), so a few older ineligible PRs cannot take every tick's
+        # read slots and starve an eligible one.
+        case "${outcome}" in
+          "skip reason=held"|"skip reason=head_moved"|"skip reason=automerge_off"|"skip reason=integration_branch"|"skip reason=merge_queued"|"skip reason=claude_capacity_wait")
+            pw_record_outcome="deferred" ;;
+        esac
+        ;;
+      add_failure_label)
+        # Bound to the classified phase: the label read happens before the
+        # write, and any pipeline-label change since the batched listing (the
+        # phase moved on, another failure label landed) skips the write.
+        # One pre-write read per item (labels, state, and for a PR its head), under the
+        # same per-tick read cap as the update-branch route (pr_reads), so the
+        # reads cannot grow with N. A PR whose head moved since classification
+        # is not labelled: the failed review was of the older head.
+        if [ -z "${label}" ]; then
+          outcome="skip reason=no_label"
+        elif [ "${pr_reads}" -ge "${max_actions}" ]; then
+          outcome="skip reason=read_cap"
+        elif ! { pr_reads=$((pr_reads + 1)); if [ "${is_pr}" = "true" ]; then
+              pw_labels_now="$(gh_retry _safe_gh_jq "repos/${GITHUB_REPOSITORY}/pulls/${item}" --jq '{labels: [.labels[]?.name], head: (.head.sha // ""), state: (.state // "")}' 2>/dev/null)"
+            else
+              pw_labels_now="$(gh_retry _safe_gh_jq "repos/${GITHUB_REPOSITORY}/issues/${item}" --jq '{labels: [.labels[]?.name], head: "", state: (.state // "")}' 2>/dev/null)"
+            fi; } \
+          || ! jq -e '.labels | type == "array"' <<< "${pw_labels_now}" >/dev/null 2>&1; then
+          outcome="skip reason=labels_unreadable"
+        elif [ "$(jq -r '.state // ""' <<< "${pw_labels_now}" 2>/dev/null)" != "open" ]; then
+          # #11201: an item closed since the listing is never labelled.
+          outcome="skip reason=item_closed"
+        elif [ "${is_pr}" = "true" ] && { [ -z "${head}" ] || [ "$(jq -r '.head // ""' <<< "${pw_labels_now}" 2>/dev/null)" != "${head}" ]; }; then
+          outcome="skip reason=head_moved"
+        elif ! jq -en --argjson now "$(jq -c '.labels' <<< "${pw_labels_now}" 2>/dev/null || echo '[]')" --slurpfile open "${work_dir}/open_items.json" --argjson n "${item}" '
+            def phase_labels: map(select(type == "string" and startswith("ai:") and . != "ai:engine-claude" and . != "ai:codex")) | unique;
+            ([$open[0][]? | select(.number == $n) | .labels[]?] | phase_labels) == ($now | phase_labels)' >/dev/null 2>&1; then
+          outcome="skip reason=phase_moved"
+        elif wrote=1 && gh_retry gh issue edit "${item}" --repo "${GITHUB_REPOSITORY}" --add-label "${label}" >/dev/null 2>&1; then
+          outcome="ok"
+        fi
+        ;;
+      heal_report)
+        stalled_kind="$(jq -r '.stalled_kind // 0' <<< "${row}")"; attempts="$(jq -r '.attempts // 0' <<< "${row}")"
+        history="$(jq -c '.history // []' <<< "${row}")"
+        PIPELINE_WATCHDOG_HEAL_DISPATCHED="false"
+        if pipeline_watchdog_heal_report "${item}" "${item_kind}" "${stalled_kind}" "${reason}" "${phase}" "${fp}" "${attempts}" "${history}"; then
+          outcome="ok"
+          heal_ok=$((heal_ok + 1))
+        fi
+        # A report skipped before its dispatch (no identity, helper missing)
+        # used no write; it still records as failed for the route cooldown.
+        [ "${PIPELINE_WATCHDOG_HEAL_DISPATCHED}" != "true" ] || wrote=1
+        ;;
+      *)
+        outcome="skip reason=unknown_route"
+        ;;
+    esac
+    applied=$((applied + wrote))
+    PIPELINE_WATCHDOG_TICK_WRITES="${applied}"
+    echo "PIPELINE_WATCHDOG_ROUTE item=${item} kind=${kind} route=${route} age_minutes=${age} outcome=${outcome}" | tee -a "${PIPELINE_WATCHDOG_LOG_FILE}"
+    jq -cn --argjson item "${item}" --arg fp "${fp}" --argjson kind "${kind}" --arg route "${route}" --arg outcome "${pw_record_outcome:-${outcome%% *}}" \
+      --argjson new_episode "${new_episode}" --arg head "${head}" \
+      '{item: $item, fp: $fp, kind: $kind, route: $route, outcome: $outcome, new_episode: $new_episode, head: $head}' >> "${work_dir}/routed.jsonl" 2>/dev/null || true
+  done < <(jq -c '.items[] | select(.route != "none")' "${work_dir}/classified.json" 2>/dev/null)
+  # PR comment 7469256512: a kind-7 report an open `ai:audit-fix` issue covers
+  # is not sent; the line names that issue instead.
+  jq -r '.items[] | select(.reason_hold == "audit_fix_covered" and ((.audit_fix // 0) | type == "number"))
+    | "PIPELINE_WATCHDOG_ROUTE item=\(.item) kind=7 route=heal_report age_minutes=\(.age_minutes) outcome=skip reason=audit_fix_covered fix=#\(.audit_fix)"' \
+    "${work_dir}/classified.json" 2>/dev/null | tee -a "${PIPELINE_WATCHDOG_LOG_FILE}" || true
+  # A handoff still inside its cooldown stays pending for the unblock scan
+  # (its routing marker is already posted; no new comment), so an item the scan
+  # did not pick last tick is not dropped between routes. Dry-run publishes no
+  # handoff at all (the file stays the empty list written above).
+  [ "$(printf '%s' "${PIPELINE_WATCHDOG_DRY_RUN}" | tr '[:upper:]' '[:lower:]')" != "true" ] \
+    && jq -c --slurpfile held <(jq -c '[.items[] | select(.route == "none" and .reason_hold == "route_cooldown" and .held_route == "unblock_route")
+      | {number: .item, kind: (if .is_pr then "pr" else "issue" end), since}]' "${work_dir}/classified.json" 2>/dev/null || echo '[]') \
+    '(. + ($held[0] // [])) | unique_by(.number)' "${work_dir}/unblock_items.json" > "${work_dir}/unblock_items.tmp" 2>/dev/null \
+    && mv -f "${work_dir}/unblock_items.tmp" "${work_dir}/unblock_items.json"
+  cp -f "${work_dir}/unblock_items.json" "${UNBLOCK_WATCHDOG_ITEMS_FILE}" 2>/dev/null || true
+
+  # Ladder-end reports that hit the tick cap or failed to dispatch are retried
+  # here (never in dry-run), at most once per hour for 72 hours after the
+  # first try, for items still open; pipeline_watchdog_ladder_heal latches and
+  # caps them as before.
+  if [ "$(printf '%s' "${PIPELINE_WATCHDOG_DRY_RUN}" | tr '[:upper:]' '[:lower:]')" != "true" ]; then
+    local retry_before retry_after retry_row retry_phase retry_count
+    retry_before="$(date -u -d '-60 minutes' +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo "")"
+    retry_after="$(date -u -d '-72 hours' +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo "")"
+    if [ -n "${retry_before}" ] && [ -n "${retry_after}" ]; then
+      # Only items still parked by the ladder (open, still `ai:needs-human`,
+      # no run in progress) are retried; an `abandoned` report never is, and the
+      # ladder's recorded recovery count is passed back.
+      while IFS=' ' read -r retry_row retry_phase retry_count; do
+        [[ "${retry_row}" =~ ^[1-9][0-9]*$ ]] || continue
+        pipeline_watchdog_ladder_heal "${retry_row}" "${retry_phase:-none}" "${retry_count:-0}" || true
+      done < <(jq -r --slurpfile open "${work_dir}/open_items.json" --slurpfile active "${work_dir}/active.json" \
+          --arg before "${retry_before}" --arg after "${retry_after}" '
+          ([$open[0][]? | select(any(.labels[]?; . == "ai:needs-human")) | .number | tostring]) as $parked_numbers
+          | (($active[0] // []) | map(tostring)) as $active_numbers
+          | (.items // {}) | to_entries[]
+          | select(.value.route == "heal_report" and .value.reason == "ladder_exhausted" and (.value.heal_sent != true)
+            and ((.value.outcome // "") != "abandoned")
+            and ((.value.last_ts // "") < $before) and ((.value.first_ts // "") > $after))
+          | (.key | split(":")[0]) as $n | select($parked_numbers | index($n)) | select(($active_numbers | index($n)) | not)
+          | "\($n) \(.value.phase // "none") \(.value.ladder_count // 0)"' "${PIPELINE_WATCHDOG_STATE_FILE}" 2>/dev/null | sort -u -k1,1n | head -n 20)
+    fi
+  fi
+
+  # 5) Persist attempts and the person/release list (#10453 reads needs_action).
+  jq -s '.' "${work_dir}/routed.jsonl" > "${work_dir}/routed.json" 2>/dev/null || printf '[]' > "${work_dir}/routed.json"
+  jq -c '[.items[] | select(.waits_on != "pipeline") | {item, waits_on, reason, age_minutes}]' "${work_dir}/classified.json" > "${work_dir}/needs_action.json" 2>/dev/null \
+    || printf '[]' > "${work_dir}/needs_action.json"
+  # Prune closed items only from a complete open listing.
+  local -a prune_args=()
+  [ "${open_truncated}" = "true" ] || prune_args=(--open-items-file "${work_dir}/open_items.json")
+  PYTHONDONTWRITEBYTECODE=1 python3 "${helper}" record --state-file "${PIPELINE_WATCHDOG_STATE_FILE}" --now "${now_iso}" \
+    --routed-file "${work_dir}/routed.json" --needs-action-file "${work_dir}/needs_action.json" \
+    ${prune_args[@]+"${prune_args[@]}"} >/dev/null 2>&1 || echo "PIPELINE_WATCHDOG_ROUTE item=0 kind=0 route=none age_minutes=0 outcome=skip reason=state_write_failed"
+  if [ -n "${GITHUB_STEP_SUMMARY:-}" ] && [ -w "${GITHUB_STEP_SUMMARY}" ] && jq -e 'length > 0' "${work_dir}/needs_action.json" >/dev/null 2>&1; then
+    {
+      echo "### Pipeline watchdog: waiting on a person, a release or time"
+      jq -r '.[] | "- #\(.item) waits on \(.waits_on) (`\(.reason)`) for \(.age_minutes) minutes"' "${work_dir}/needs_action.json"
+    } >> "${GITHUB_STEP_SUMMARY}" 2>/dev/null || true
+  fi
+  local summary_outcome="ok"
+  [ "$(printf '%s' "${PIPELINE_WATCHDOG_DRY_RUN}" | tr '[:upper:]' '[:lower:]')" = "true" ] && summary_outcome="dry_run"
+  # routed= counts routing writes made this tick, heal= delivered heal reports,
+  # both including the ladder-end retries above (ladder ends later in the tick
+  # log their own PIPELINE_WATCHDOG_ROUTE line).
+  printf '%s' "${classified}" | jq -r --arg outcome "${summary_outcome}" --argjson applied "${PIPELINE_WATCHDOG_TICK_WRITES:-${applied}}" \
+    --argjson heal "$(( heal_ok + ${PIPELINE_WATCHDOG_TICK_HEALS:-0} ))" '.counts as $c
+    | "PIPELINE_WATCHDOG outcome=\($outcome) items=\($c.items) pipeline=\($c.pipeline) person=\($c.person) release=\($c.release) time=\($c.time) routed=\($applied) heal=\($heal)"' \
+    | tee -a "${PIPELINE_WATCHDOG_LOG_FILE}" || echo "PIPELINE_WATCHDOG outcome=skip reason=summary_failed"
+  return 0
+}
+
 run_unblock_scan() {
   local labels_q search_items numbers_json count query fragment i n details_resp details runs now_iso selection verify_item verified_details
   local work_dir="${RUNNER_TEMP:-/tmp}/unblock-scan"
@@ -32140,13 +34402,22 @@ run_unblock_scan() {
   fi
   sort -u "${UNBLOCK_FAILED_PROJECTS_FILE}" 2>/dev/null | jq -R 'select(test("^[0-9]+$")) | tonumber' | jq -s '.' > "${work_dir}/failed_projects.json" 2>/dev/null \
     || echo '[]' > "${work_dir}/failed_projects.json"
-  numbers_json="$(jq -c --slurpfile failed "${work_dir}/failed_projects.json" '
+  # Issue #10796: items the pipeline watchdog routed this tick (no block
+  # label; the judge substitutes `watchdog-stall` from their trusted marker).
+  jq -c '[.[]? | select(type == "object" and ((.number | tostring) | test("^[1-9][0-9]{0,9}$"))
+      and (.kind == "issue" or .kind == "pr")
+      and ((.since // "") | type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")))
+    | {number: (.number | tostring | tonumber), kind, since}] | unique_by(.number)' \
+    "${UNBLOCK_WATCHDOG_ITEMS_FILE:-/nonexistent}" > "${work_dir}/watchdog.json" 2>/dev/null || echo '[]' > "${work_dir}/watchdog.json"
+  [ -s "${work_dir}/watchdog.json" ] || echo '[]' > "${work_dir}/watchdog.json"
+  numbers_json="$(jq -c --slurpfile failed "${work_dir}/failed_projects.json" --slurpfile watchdog "${work_dir}/watchdog.json" '
     ($failed[0] | unique) as $all_projects
     | ($all_projects | if length > 30 then
         ((now / 300 | floor) % ($all_projects | length)) as $offset
         | .[$offset:] + .[:$offset]
       else . end | .[:30]) as $projects
-    | $projects + ([.[].number] | unique | map(select(. as $number | $projects | index($number) == null)) | .[:(30 - ($projects | length))])
+    | ($projects + ([.[].number] | unique | map(select(. as $number | $projects | index($number) == null)) | .[:(30 - ($projects | length))])) as $base
+    | $base + ((($watchdog[0] // []) | map(.number) | unique) | map(select(. as $number | $base | index($number) == null)) | .[:(30 - ($base | length))])
   ' "${work_dir}/search.json" 2>/dev/null || echo '[]')"
   count="$(printf '%s' "${numbers_json}" | jq 'length' 2>/dev/null || echo 0)"
   [[ "${count}" =~ ^[0-9]+$ ]] || count=0
@@ -32286,11 +34557,20 @@ run_unblock_scan() {
       | select(($exclude_tracker and any((.labels // [])[]?; . == "ai:security-audit")) | not)
       | select(any(($failed[0] // [])[]?; . == $n) | not)
       | select(($details[0][($n | tostring)].body // "") | test("(^|\n)[ \t]*-?[ \t]*(Depends[ \t]+on[ \t]+PR|Requires[ \t]+on[ \t]+main)[ \t]*:"; "i"))
-      | $n' "${work_dir}/search.json" 2>/dev/null || true)
+      | $n' "${work_dir}/search.json" 2>/dev/null || true
+      # Issue #10796: watchdog-routed issues carry no block label, so they are
+      # not in search.json; the same dependency hold applies to them.
+      jq -r --slurpfile details "${work_dir}/details.json" '
+      .[]? | select(.kind == "issue" and ((.number | type) == "number")) | .number as $n
+      | select(($details[0][($n | tostring)].body // "") | test("(^|\n)[ \t]*-?[ \t]*(Depends[ \t]+on[ \t]+PR|Requires[ \t]+on[ \t]+main)[ \t]*:"; "i"))
+      | $n' "${work_dir}/watchdog.json" 2>/dev/null || true)
   if [ "${_scan_pr_dependency_held}" != "[]" ]; then
     if ! jq -c --argjson held "${_scan_pr_dependency_held}" '[.[]? | select(.number as $n | any($held[]; . == $n) | not)]' \
       "${work_dir}/search.json" > "${work_dir}/search_unheld.json" 2>/dev/null \
-      || ! mv -f "${work_dir}/search_unheld.json" "${work_dir}/search.json"; then
+      || ! mv -f "${work_dir}/search_unheld.json" "${work_dir}/search.json" \
+      || ! jq -c --argjson held "${_scan_pr_dependency_held}" '[.[]? | select(.number as $n | any($held[]; . == $n) | not)]' \
+        "${work_dir}/watchdog.json" > "${work_dir}/watchdog_unheld.json" 2>/dev/null \
+      || ! mv -f "${work_dir}/watchdog_unheld.json" "${work_dir}/watchdog.json"; then
       echo "UNBLOCK_SCAN candidates=${count} outcome=skip reason=pr_dependency_filter_failed"
       return 0
     fi
@@ -32300,10 +34580,32 @@ run_unblock_scan() {
   if [ -s "${NEEDS_HUMAN_PARKED_ITEMS_FILE}" ]; then
     parked_args=(--parked-items-file "${NEEDS_HUMAN_PARKED_ITEMS_FILE}")
   fi
+  # Issue #10984: a fix-up that closed after the item's wait marker lifts the
+  # UNBLOCK_JUDGE_RETRY_HOURS gate. Same switch rule as scripts/unblock_scan.py.
+  local -a fixup_args=()
+  local fixup_switch
+  fixup_switch="$(printf '%s' "${UNBLOCK_JUDGE_FIXUP_CLOSED_BYPASS_ENABLED-}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+  case "${fixup_switch}" in
+    ""|true)
+      _unblock_scan_fetch_fixup_states "${work_dir}/details.json" "${UNBLOCK_TRUSTED_LOGIN}" "${work_dir}/fixup_states.json"
+      fixup_args=(--fixup-states-file "${work_dir}/fixup_states.json")
+      ;;
+    false) ;;
+    *)
+      # Any other value is off, as in scripts/unblock_scan.py; say so in the poll log.
+      echo "UNBLOCK_SCAN warning=invalid_flag name=UNBLOCK_JUDGE_FIXUP_CLOSED_BYPASS_ENABLED value=$(printf '%s' "${fixup_switch:0:40}" | tr -c 'a-z0-9._-' '?') fixup_bypass=off"
+      ;;
+  esac
+  local -a watchdog_args=()
+  if jq -e 'length > 0' "${work_dir}/watchdog.json" >/dev/null 2>&1; then
+    watchdog_args=(--watchdog-items-file "${work_dir}/watchdog.json")
+  fi
   if ! selection="$(PYTHONDONTWRITEBYTECODE=1 python3 scripts/unblock_scan.py select \
     --search-file "${work_dir}/search.json" --details-file "${work_dir}/details.json" \
     --runs-file "${work_dir}/runs.json" --failed-projects-file "${work_dir}/failed_projects.json" \
     ${parked_args[@]+"${parked_args[@]}"} \
+    ${fixup_args[@]+"${fixup_args[@]}"} \
+    ${watchdog_args[@]+"${watchdog_args[@]}"} \
     --trusted-login "${UNBLOCK_TRUSTED_LOGIN}" --now "${now_iso}" \
     --min-blocked-minutes "${UNBLOCK_JUDGE_MIN_BLOCKED_MINUTES:-30}" \
     --marker-hours "${UNBLOCK_JUDGE_RETRY_HOURS:-6}" \
@@ -32329,10 +34631,17 @@ run_unblock_scan() {
       ' "${work_dir}/details.json" 2>/dev/null || true)"
       if [ -n "${verified_details}" ]; then
         printf '%s' "${verified_details}" > "${work_dir}/details.json"
+        # Issue #10984: the full history can show a wait marker the last-30
+        # window missed, so rebuild the fix-up states from it (switch on only).
+        if [ "${#fixup_args[@]}" -gt 0 ]; then
+          _unblock_scan_fetch_fixup_states "${work_dir}/details.json" "${UNBLOCK_TRUSTED_LOGIN}" "${work_dir}/fixup_states.json"
+        fi
         selection="$(PYTHONDONTWRITEBYTECODE=1 python3 scripts/unblock_scan.py select \
           --search-file "${work_dir}/search.json" --details-file "${work_dir}/details.json" \
           --runs-file "${work_dir}/runs.json" --failed-projects-file "${work_dir}/failed_projects.json" \
           ${parked_args[@]+"${parked_args[@]}"} \
+          ${fixup_args[@]+"${fixup_args[@]}"} \
+          ${watchdog_args[@]+"${watchdog_args[@]}"} \
           --trusted-login "${UNBLOCK_TRUSTED_LOGIN}" --now "${now_iso}" \
           --min-blocked-minutes "${UNBLOCK_JUDGE_MIN_BLOCKED_MINUTES:-30}" \
           --marker-hours "${UNBLOCK_JUDGE_RETRY_HOURS:-6}" \
@@ -32347,16 +34656,18 @@ run_unblock_scan() {
       echo "UNBLOCK_SCAN item=${verify_item} outcome=skip reason=full_history_unavailable"
     fi
   fi
-  local dispatched=0 item kind
-  while IFS=$'\t' read -r item kind; do
+  local dispatched=0 item kind fixup_closed fixup_note
+  while IFS=$'\t' read -r item kind fixup_closed; do
     [[ "${item}" =~ ^[0-9]+$ ]] || continue
+    fixup_note=""
+    [[ "${fixup_closed}" =~ ^[1-9][0-9]*$ ]] && fixup_note=" fixup_closed=${fixup_closed}"
     if gh_retry gh workflow run unblock_judge_dispatch.yml --repo "${GITHUB_REPOSITORY}" -f item="${item}" >/dev/null 2>&1; then
       dispatched=$((dispatched + 1))
-      echo "UNBLOCK_SCAN item=${item} kind=${kind} outcome=dispatched"
+      echo "UNBLOCK_SCAN item=${item} kind=${kind} outcome=dispatched${fixup_note}"
     else
-      echo "UNBLOCK_SCAN item=${item} kind=${kind} outcome=dispatch_failed"
+      echo "UNBLOCK_SCAN item=${item} kind=${kind} outcome=dispatch_failed${fixup_note}"
     fi
-  done < <(printf '%s' "${selection}" | jq -r '.dispatch[]? | "\(.item)\t\(.kind)"')
+  done < <(printf '%s' "${selection}" | jq -r '.dispatch[]? | "\(.item)\t\(.kind)\t\(.fixup_closed // "")"')
   echo "UNBLOCK_SCAN candidates=${count} dispatched=${dispatched} skipped=$(printf '%s' "${selection}" | jq -c '.skipped // {}') outcome=done"
 }
 
@@ -33476,6 +35787,9 @@ run_standalone_stall_recovery() {
   if [ "${_QUEUE_BACKPRESSURE_EVALUATED:-false}" != "true" ] && declare -F queue_backpressure_refresh_tick_state >/dev/null 2>&1; then
     queue_backpressure_refresh_tick_state
   fi
+  # Issue #10796: the state-based pipeline watchdog runs once per tick here
+  # (full and idle ticks), before the recovery switch below; never fatal.
+  run_pipeline_watchdog || echo "PIPELINE_WATCHDOG outcome=skip reason=error rc=$?"
   if [ "${ENABLE_STANDALONE_STALL_RECOVERY}" != "true" ]; then
     echo "Standalone stall recovery disabled by ENABLE_STANDALONE_STALL_RECOVERY=${ENABLE_STANDALONE_STALL_RECOVERY}."
     return
@@ -33580,6 +35894,13 @@ run_standalone_stall_recovery() {
 
   local candidates
   candidates="$(jq -s 'add | unique_by(.number)' <(printf '%s\n' "${labeled_issues}") <(printf '%s\n' "${marker_issues}"))"
+  # Issue #10796: label-less issues the pipeline watchdog enrolled (kind 1);
+  # the `no_labels` ladder and the #10337 author-trust guard handle them.
+  if [ -s "${PIPELINE_WATCHDOG_ENROLL_FILE:-}" ]; then
+    local _pw_enrolled
+    _pw_enrolled="$(grep -E '^[1-9][0-9]*$' "${PIPELINE_WATCHDOG_ENROLL_FILE}" 2>/dev/null | sort -un | jq -R 'tonumber' | jq -cs 'map({number: .})' 2>/dev/null || echo '[]')"
+    candidates="$(jq -s 'add | unique_by(.number)' <(printf '%s\n' "${candidates}") <(printf '%s\n' "${_pw_enrolled:-[]}") 2>/dev/null || printf '%s' "${candidates}")"
+  fi
 
   # Verify the shared actions-runs blob contains this run before building the
   # active set (parent shell; at most one live refetch per tick, shared with
@@ -33818,7 +36139,7 @@ run_standalone_stall_recovery() {
       _STANDALONE_LADDER_MARKER_ISSUES_JSON="$(printf '%s' "${_STANDALONE_LADDER_MARKER_ISSUES_JSON}" | jq -c --argjson n "${issue_num}" '. + [$n] | unique' 2>/dev/null || printf '%s' "${_STANDALONE_LADDER_MARKER_ISSUES_JSON}")"
     fi
 
-    if [ "${has_pipeline_label}" -eq 0 ] && [ "${has_marker}" -eq 0 ]; then
+    if [ "${has_pipeline_label}" -eq 0 ] && [ "${has_marker}" -eq 0 ] && ! _pipeline_watchdog_enrolled "${issue_num}"; then
       _std_marker_any="$(echo "${comments_json}" | jq -r '[.[] | select((.body // "") | test("<!-- AI_STANDALONE_STALL_STATE_V1|<!-- ai:clarification-questions -->"))] | length' 2>/dev/null || echo 0)"
       if [[ "${_std_marker_any}" =~ ^[0-9]+$ ]] && [ "${_std_marker_any}" -gt 0 ]; then
         # #10343: a pipeline-login comment that only quotes the state marker
@@ -34226,20 +36547,30 @@ print(action + (" " + ",".join(remove) if remove else ""))
     state_comment_id="$(_extract_standalone_state_comment_id_from_comments "${comments_json}")"
     state_json="$(_extract_standalone_state_json_from_comments "${comments_json}")"
 
+    # Issue #10796: the watchdog's recorded stall start for an enrolled issue
+    # reaches the state update through the environment (empty: start now).
+    PIPELINE_WATCHDOG_ENROLL_SINCE_SEED="$(_pipeline_watchdog_enrolled_since "${issue_num}")"
+    export PIPELINE_WATCHDOG_ENROLL_SINCE_SEED
     updated_state="$(python3 - "$state_json" "$phase" <<'PY'
-import json, sys, time
+import json, os, sys, time
 state = json.loads(sys.argv[1])
 phase = sys.argv[2]
 now = int(time.time())
+# Issue #10796: a fresh state of an issue the pipeline watchdog enrolled starts
+# its window at the stall start the watchdog saw, never in the future, and only
+# while the issue is still in the `no_labels` phase it was enrolled for (a phase
+# entered since then starts now, like any other new phase).
+seed = os.environ.get("PIPELINE_WATCHDOG_ENROLL_SINCE_SEED", "").strip()
+fresh_since = int(seed) if phase == "no_labels" and seed.isdigit() and 0 < int(seed) <= now and not state.get("status_since_ts") else now
 last = state.get("last_seen_phase", "")
 if phase != last:
     state["last_seen_phase"] = phase
-    state["status_since_ts"] = now
+    state["status_since_ts"] = fresh_since
     if last:
         state["stall_recovery_count"] = 0
     state["updated_ts"] = now
 elif not state.get("status_since_ts"):
-    state["status_since_ts"] = now
+    state["status_since_ts"] = fresh_since
     state["updated_ts"] = now
 # Stuck-states P8c: an issue reaches this point only when it is not held, so
 # the next ordinary state write ends any security-dependency hold episode.
@@ -34249,6 +36580,7 @@ state["schema_version"] = 1
 print(json.dumps(state, separators=(",", ":")))
 PY
 )"
+    unset PIPELINE_WATCHDOG_ENROLL_SINCE_SEED
 
     # Stuck-states P3b: failure-signature breaker. Runs before the
     # capacity-wait and threshold checks so a phase that fails the same way
@@ -35601,6 +37933,12 @@ To resume automation, remove `ai:needs-human` and apply the intended pipeline ph
 STALL_EOF
 )" >/dev/null 2>&1 || true
           tg_notify_issue "${issue_num}" "Standalone stall recovery escalated issue #${issue_num} to ai:needs-human after ${elapsed_minutes}m in '${phase}'." "WARNING"
+          # Issue #10796 (watchdog kind 7): a ladder that ended here is reported
+          # to heal intake once (latched), within the watchdog's tick cap, and
+          # only once the escalation is verified (an unverified one retries).
+          if declare -F pipeline_watchdog_ladder_heal >/dev/null 2>&1; then
+            pipeline_watchdog_ladder_heal "${issue_num}" "${phase:-none}" "${recovery_count:-0}" || true
+          fi
         else
           echo "::warning::Standalone stall recovery could not verify ai:needs-human label on #${issue_num}; continuing bounded recovery retries." >&2
           tg_notify_issue "${issue_num}" "Standalone stall recovery attempted escalation for issue #${issue_num} after ${elapsed_minutes}m in '${phase}', but ai:needs-human could not be verified." "WARNING"
@@ -36002,6 +38340,12 @@ MAX_IMPL_FAILED_DEFER_CYCLES="${MAX_IMPL_FAILED_DEFER_CYCLES:-5}"
 if ! [[ "${MAX_IMPL_FAILED_DEFER_CYCLES}" =~ ^[1-9][0-9]*$ ]]; then
   MAX_IMPL_FAILED_DEFER_CYCLES=5
 fi
+
+# Issue #11315: most blocker numbers one Post-Codex comment may add to a
+# sub-issue's depends_on/reissue_depends_on. Matches the producer cap
+# MAX_FIXUP_ISSUES=10 in scripts/implement_diagnose_post_codex_failure.sh.
+# A fixed constant, not an env var.
+MAX_POST_CODEX_COMMENT_BLOCKERS=10
 
 # ---------------------------------------------------------------
 # Helper: extract (RECOMMENDED) answers from clarification comments
@@ -37907,6 +40251,12 @@ if _is_truthy "${UNBLOCK_SCAN_SWEEP_ONLY:-false}"; then
   # without the gate runs the scan as before.
   if ! declare -F gh_poll_optional_step_gate >/dev/null 2>&1 \
     || gh_poll_optional_step_gate unblock_scan idle; then
+    # Issue #10796: with standalone recovery off, the idle recovery step (which
+    # runs the watchdog first) is skipped, so the watchdog runs here instead,
+    # before the scan that reads its handoff file.
+    if [ "${ENABLE_STANDALONE_STALL_RECOVERY:-true}" != "true" ] && declare -F run_pipeline_watchdog >/dev/null 2>&1; then
+      run_pipeline_watchdog || echo "PIPELINE_WATCHDOG outcome=skip reason=error rc=$?"
+    fi
     run_unblock_scan || echo "UNBLOCK_SCAN outcome=skip reason=error rc=$?"
   fi
   # Check after merge (#8427 P5) on idle ticks. This step runs on every idle
@@ -37978,6 +40328,19 @@ fi
 COUNT="$(echo "${TRACKING_ISSUES}" | jq 'length')"
 if [[ "${COUNT}" =~ ^[0-9]+$ ]]; then _ORCH_POLL_CYCLE_PROJECTS_SEEN="${COUNT}"; _ORCH_POLL_CYCLE_PROJECTS_PROCESSED=0; fi || true
 FEATURE_SWEEP_DONE="false"
+# Issue #11106: process_tracking budget floor. One gate call per run (the
+# same POLL_OPTIONAL_PAT_FLOOR / release-gate reserve as the optional steps;
+# it logs POLL_BUDGET_DEFER step=process_tracking). Below the floor the
+# tracking loop still runs (state, comments, dispatches, merges, judges move
+# projects forward); only its two backstop sub-passes, the orphan
+# review-blocked sweep and the feature drift sweep, are deferred to the next
+# tick above the floor (POLL_TRACKING_DEFER pass=<pass> tracking=<n>).
+POLL_TRACKING_BUDGET_DEFERRED="false"
+if [ "${STANDALONE_PR_SWEEP_ONLY_ACTIVE}" != "true" ] && [[ "${COUNT}" =~ ^[0-9]+$ ]] && [ "${COUNT}" -gt 0 ]; then
+  if ! _poll_optional_step_allowed process_tracking; then
+    POLL_TRACKING_BUDGET_DEFERRED="true"
+  fi
+fi
 # Smoke-gate fixture projects in this tick; tg_notify stays silent for them
 # whatever TRACKING_NUM currently names (Q42: A).
 SMOKE_FIXTURE_TRACKING_NUMS=""
@@ -38248,6 +40611,8 @@ for ((tidx=0; tidx<COUNT; tidx++)); do
   if [ "${unblock_hook_rc}" -eq 10 ]; then
     continue
   fi
+  # Plan drift watch + plan security findings (issue #10944); fails open.
+  plan_drift_project_hook || true
   # A project held for a harness fix (Refs #7913) is not offered to the
   # unblock judge; the hold resumes or ends it.
   VALIDATION_HARNESS_HOLD_SKIP_UNBLOCK="false"
@@ -39882,7 +42247,38 @@ This recovery runs once per project. Validation counters were kept (cycle ${VSP_
       if [ "${RESET_RECOVERY}" = "true" ]; then
         RESUME_SUMMARY+="; judge_failed_fingerprints: cleared"
       fi
+
+      # Issue #10912 (project #10453): --reset-recovery / --force also clear
+      # the integration resolver's lifetime dispatch cap when the project
+      # failed on it. Fix-ups are squash-merged and never move the merge
+      # base, so before this only INTEGRATION_FAILED_RECOVERY (which needs a
+      # mergeable final PR) cleared integration_conflict_total_dispatches,
+      # and a resumed project went straight back to failed on the next
+      # conflicted sync without the resolver ever running. The status is set
+      # to "conflict" (the value heal_integration_branch_conflict writes
+      # before it picks the retry budget) so the sync interval gate does not
+      # skip the next sync. The counters themselves (total, dispatch_count,
+      # unresolved_ticks, dispatch_ts) are reset only by the #11212 counter
+      # helper called further down, the single owner
+      # with the trust and once-per-round guards, and that helper runs on
+      # every --reset-recovery whatever the switch says (main's behaviour).
+      # The switch only decides whether, once the helper has actually reset
+      # a capped project, the status is also set. integration_sync_last_error
+      # and the cap itself are left alone: the cap still applies after a
+      # reset. The outcome=reset log line is printed only after the state
+      # comment is written.
+      JUDGE_RESUME_CAP_RESET="false"
+      if [ "${RESET_RECOVERY}" = "true" ] \
+        && jq -e '(.integration_sync_last_error // "") | type == "string" and startswith("lifetime dispatch cap (")' "${STATE_FILE}" >/dev/null 2>&1; then
+        PREV_INTEGRATION_TOTAL="$(jq -r '.integration_conflict_total_dispatches // 0' "${STATE_FILE}" 2>/dev/null || echo 0)"
+        if _judge_resume_integration_cap_reset_enabled; then
+          JUDGE_RESUME_CAP_RESET="true"
+        else
+          echo "JUDGE_RESUME_INTEGRATION_CAP_RESET tracking_issue=${TRACKING_NUM} previous_total=${PREV_INTEGRATION_TOTAL} outcome=disabled"
+        fi
+      fi
       echo "  /judge_resume requested for project #${TRACKING_NUM}. ${RESUME_SUMMARY}. Status failed -> in_progress."
+      JUDGE_RESUME_STATE_WRITE_OK="true"
 
       jq \
         --argjson new_judge_stall "${NEW_JUDGE_STALL}" \
@@ -39893,8 +42289,67 @@ This recovery runs once per project. Validation counters were kept (cycle ${VSP_
          .recovery_count = $new_recovery |
          .final_merge_failure_kind = null |
          (if $reset_recovery == "true" then .judge_failed_fingerprints = [] else . end)' \
-        "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
-      post_state_comment || true
+        "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}" \
+        || { JUDGE_RESUME_STATE_WRITE_OK="false"; rm -f "${STATE_FILE}.tmp"; }
+      # A failed jq/mv leaves STATE_FILE unchanged (still failed, still
+      # capped). Do not report or process a resume that never reached the
+      # local state: post nothing, keep PROJECT_STATUS=failed, and leave the
+      # /judge_resume comment as the newest one so the next tick re-runs it.
+      # End this project's tick here: the terminal-failed block below can post
+      # a newer state comment (set_failed_completion_status_comment when the
+      # failed completion-status marker is missing), and a /judge_resume
+      # older than the latest state comment is never picked up again.
+      if [ "${JUDGE_RESUME_STATE_WRITE_OK}" != "true" ]; then
+        echo "::warning::/judge_resume local state write failed for #${TRACKING_NUM}; the project stays failed and the next tick retries the resume." >&2
+        if [ "${JUDGE_RESUME_CAP_RESET}" = "true" ]; then
+          echo "JUDGE_RESUME_INTEGRATION_CAP_RESET tracking_issue=${TRACKING_NUM} previous_total=${PREV_INTEGRATION_TOTAL} outcome=write_failed"
+        fi
+        continue
+      else
+      # Issue #11212: --reset-recovery / --force also reset the integration-sync
+      # lifetime counter, at most once per unblock round (see the helper).
+      # Issue #10912: JUDGE_RESUME_INTEGRATION_CAP_RESET_ENABLED=false does
+      # not skip this reset; it only skips the status flip below.
+      if [ "${RESET_RECOVERY}" = "true" ]; then
+        JRISC_SUMMARY=""
+        judge_resume_reset_integration_sync_counter
+        if [ -n "${JRISC_SUMMARY}" ]; then
+          RESUME_SUMMARY+="; ${JRISC_SUMMARY}"
+        fi
+        # Issue #11273 (re-issue of #11203): name the cleared integration
+        # conflict counters only when the helper actually reset them; its
+        # refused_same_round / refused_ambiguous / no_counter outcomes never
+        # write this prefix.
+        case "${JRISC_SUMMARY}" in
+          "integration_conflict_total_dispatches: reset ("*)
+            RESUME_SUMMARY+="; integration_conflicts: cleared"
+            ;;
+        esac
+      fi
+      # Issue #10912: only when the helper really reset the counter of a capped
+      # project (it refuses untrusted or same-round resumes) is the status set
+      # back to "conflict"; otherwise the cap stays and no reset is reported.
+      if [ "${JUDGE_RESUME_CAP_RESET}" = "true" ]; then
+        if [[ "${JRISC_SUMMARY}" == "integration_conflict_total_dispatches: reset ("* ]]; then
+          if ! { jq '.integration_sync_status = "conflict"' "${STATE_FILE}" > "${STATE_FILE}.tmp" 2>/dev/null \
+            && mv "${STATE_FILE}.tmp" "${STATE_FILE}"; }; then
+            rm -f "${STATE_FILE}.tmp"
+          fi
+        else
+          JUDGE_RESUME_CAP_RESET="false"
+        fi
+      fi
+      if post_state_comment; then
+        if [ "${JUDGE_RESUME_CAP_RESET}" = "true" ]; then
+          echo "JUDGE_RESUME_INTEGRATION_CAP_RESET tracking_issue=${TRACKING_NUM} previous_total=${PREV_INTEGRATION_TOTAL} outcome=reset"
+        fi
+      elif [ "${JUDGE_RESUME_CAP_RESET}" = "true" ]; then
+        # The local state write succeeded but the state comment failed to
+        # post. The reset stays in the local state, so a later state write in
+        # this tick can still save it; otherwise the next tick re-runs this
+        # /judge_resume and re-applies it.
+        echo "JUDGE_RESUME_INTEGRATION_CAP_RESET tracking_issue=${TRACKING_NUM} previous_total=${PREV_INTEGRATION_TOTAL} outcome=write_failed"
+      fi
       post_tracking_comment "## ▶️ Project resumed via /judge_resume
 
 Counter handling: ${RESUME_SUMMARY}
@@ -39904,6 +42359,7 @@ The poller will resume processing on the next cycle."
       tg_notify "/judge_resume: project #${TRACKING_NUM} resumed from failed state. ${RESUME_SUMMARY}." "DEBUG"
       # Fall through to normal processing below instead of continuing
       PROJECT_STATUS="in_progress"
+      fi
     fi
   fi
 
@@ -40366,7 +42822,11 @@ These issues will enter the AI pipeline (clarify → plan → implement → revi
   # this sweep re-injecting them.
   # ---------------------------------------------------------------
   ORPHAN_RB_JSON="[]"
-  if ! ORPHAN_RB_JSON="$(gh_retry gh issue list --repo "${GITHUB_REPOSITORY}" \
+  if [ "${POLL_TRACKING_BUDGET_DEFERRED:-false}" = "true" ]; then
+    # Issue #11106: a backstop sweep; below the budget floor it waits for the
+    # next tick above the floor (orphans keep their labels meanwhile).
+    echo "POLL_TRACKING_DEFER pass=orphan_rb_sweep tracking=${TRACKING_NUM:-unknown}"
+  elif ! ORPHAN_RB_JSON="$(gh_retry gh issue list --repo "${GITHUB_REPOSITORY}" \
     --label "ai:review-blocked" --state open \
     --json number,body --limit 50)"; then
     echo "::warning::Failed to list ai:review-blocked issues during orphan sweep; skipping orphan injection for this pass."
@@ -41213,6 +43673,13 @@ These issues will enter the AI pipeline (clarify → plan → implement → revi
   #
   # This pass is bounded per poll tick via --limit 100 and does not
   # dispatch review workflows; it only attempts update-branch.
+  if [ "${FEATURE_SWEEP_DONE}" != "true" ] && [ "${POLL_TRACKING_BUDGET_DEFERRED:-false}" = "true" ]; then
+    # Issue #11106: a backstop sweep; below the budget floor it skips the
+    # listing and the update-branch calls and reruns on the next tick above
+    # the floor (real drift still reaches the conflict loop meanwhile).
+    echo "POLL_TRACKING_DEFER pass=feature_sweep tracking=${TRACKING_NUM:-unknown}"
+    FEATURE_SWEEP_DONE="true"
+  fi
   if [ "${FEATURE_SWEEP_DONE}" != "true" ]; then
     echo "  [feature-sweep] Scanning open ai/issue-* PRs for base-branch drift..."
     _FEATURE_SWEEP_JSON="$(gh_retry gh pr list \
@@ -43132,9 +45599,19 @@ ${RB_FIX_DESC}
     ' 2>/dev/null || echo '[]')"
 
     IF_COMMENTS_JSON='[]'
+    # Issue #11315: only Post-Codex comments by the pipeline login may name
+    # blockers or write fix-up metadata; fail closed when it is unknown.
+    IF_TRUSTED_COMMENTS_JSON='[]'
     if IF_COMMENTS_JSON="$(gh_retry gh api --paginate "repos/${GITHUB_REPOSITORY}/issues/${if_issue}/comments?sort=created&direction=desc&per_page=100" 2>/dev/null | jq -s 'add // []' 2>/dev/null)" \
       && echo "${IF_COMMENTS_JSON}" | jq -e 'type == "array"' >/dev/null 2>&1; then
-      :
+      filter_trusted_post_codex_comments "${if_issue}" "${IF_COMMENTS_JSON}"
+      IF_TRUSTED_COMMENTS_JSON="${POST_CODEX_TRUSTED_COMMENTS_JSON}"
+      if [ "${POST_CODEX_AUTHOR_FILTER_STATUS}" != "ok" ]; then
+        IF_TRUSTED_COMMENTS_JSON='[]'
+        IF_MODE="post-codex-validation"
+        IF_DEFER_REISSUE="true"
+        IF_DEFER_REASON="pipeline login unavailable for post-codex comment author check"
+      fi
     else
       IF_COMMENTS_JSON='[]'
       IF_MODE="post-codex-validation"
@@ -43142,8 +45619,8 @@ ${RB_FIX_DESC}
       IF_DEFER_REASON="unable to fetch issue comments for post-codex blocker detection"
     fi
 
-    IF_POST_CODEX_ANY_COMMENT_JSON="$(echo "${IF_COMMENTS_JSON}" | jq -c '[.[] | select((.body // "") | test("^## Post-Codex validation"))] | max_by([(.created_at // ""), ((.id // 0) | tonumber? // 0)]) // empty' 2>/dev/null || true)"
-    IF_POST_CODEX_FIX_COMMENT_JSON="$(echo "${IF_COMMENTS_JSON}" | jq -c '[.[] | select((.body // "") | startswith("## Post-Codex validation diagnosed follow-up fixes"))] | max_by([(.created_at // ""), ((.id // 0) | tonumber? // 0)]) // empty' 2>/dev/null || true)"
+    IF_POST_CODEX_ANY_COMMENT_JSON="$(echo "${IF_TRUSTED_COMMENTS_JSON}" | jq -c '[.[] | select((.body // "") | test("^## Post-Codex validation"))] | max_by([(.created_at // ""), ((.id // 0) | tonumber? // 0)]) // empty' 2>/dev/null || true)"
+    IF_POST_CODEX_FIX_COMMENT_JSON="$(echo "${IF_TRUSTED_COMMENTS_JSON}" | jq -c '[.[] | select((.body // "") | startswith("## Post-Codex validation diagnosed follow-up fixes"))] | max_by([(.created_at // ""), ((.id // 0) | tonumber? // 0)]) // empty' 2>/dev/null || true)"
 
     IF_PARSED_BLOCKERS_JSON='[]'
     IF_PARSED_BLOCKER_COUNT=0
@@ -43155,7 +45632,10 @@ ${RB_FIX_DESC}
 
     if [ -n "${IF_POST_CODEX_FIX_COMMENT_JSON}" ]; then
       IF_FIX_COMMENT_BODY="$(echo "${IF_POST_CODEX_FIX_COMMENT_JSON}" | jq -r '.body // ""')"
-      IF_PARSED_BLOCKERS_JSON="$(extract_fix_issues_from_comment "${IF_FIX_COMMENT_BODY}" | jq -R 'select(length > 0) | tonumber' | jq -s 'unique')"
+      IF_PARSED_BLOCKERS_JSON="$(post_codex_comment_blockers "${IF_FIX_COMMENT_BODY}" "${if_issue}")" || IF_PARSED_BLOCKERS_JSON='[]'
+      if ! echo "${IF_PARSED_BLOCKERS_JSON}" | jq -e 'type == "array"' >/dev/null 2>&1; then
+        IF_PARSED_BLOCKERS_JSON='[]'
+      fi
       IF_PARSED_BLOCKER_COUNT="$(echo "${IF_PARSED_BLOCKERS_JSON}" | jq 'length' 2>/dev/null || echo "0")"
     fi
 
@@ -43393,7 +45873,7 @@ ${RB_FIX_DESC}
       continue
     fi
 
-    sync_implementation_fixup_blockers "${if_issue}" "${IF_LOCAL_ID}" "${WAVE_IDX}" "${IF_COMMENTS_JSON}" || true
+    sync_implementation_fixup_blockers "${if_issue}" "${IF_LOCAL_ID}" "${WAVE_IDX}" "${IF_TRUSTED_COMMENTS_JSON}" || true
     if [ "${SYNC_IMPLEMENT_FIXUP_BLOCKERS_CHANGED:-false}" = "true" ]; then
       IMPL_FAILED_STATE_CHANGED=true
     fi
@@ -44185,6 +46665,9 @@ ${PR_DIFF}
     PROJECT_BODY="$(gh_retry _safe_gh_jq "repos/${GITHUB_REPOSITORY}/issues/${TRACKING_NUM}" --jq '.body' || echo "")"
   fi
 
+  # Issue #11135: plan items closed as not planned / superseded (fail-open).
+  _judge_skip_not_planned_collect "${STATE_FILE}" "${PROJECT_BODY}" || JUDGE_SKIP_NOT_PLANNED_JSON='[]'
+
   JUDGE_VALIDATION_RAW_STATUS="$(jq -r '.validation_last_raw_status // ""' "${STATE_FILE}" 2>/dev/null || echo "")"
   JUDGE_VALIDATION_FAILURE_CLASS="$(jq -r '.validation_failure_class // ""' "${STATE_FILE}" 2>/dev/null || echo "")"
   JUDGE_VALIDATION_FAILURE_REASON="$(jq -r '.validation_failure_reason // ""' "${STATE_FILE}" 2>/dev/null || echo "")"
@@ -44283,6 +46766,13 @@ ${PR_DIFF}
       echo
       echo "=== REMAINING WAVES (issues not yet created) ==="
       jq -r '.pending_issue_defs | to_entries[] | "- \(.key): \(.value.title)"' "${STATE_FILE}"
+    fi
+    # Issue #11135: host-derived ids / issue numbers only (never doc text);
+    # omitted when empty so the prompt stays byte-identical.
+    if printf '%s' "${JUDGE_SKIP_NOT_PLANNED_JSON:-[]}" | jq -e 'type == "array" and length > 0' >/dev/null 2>&1; then
+      echo
+      echo "=== SKIPPED PLAN ITEMS (closed as not planned or superseded; do not report) ==="
+      printf '%s' "${JUDGE_SKIP_NOT_PLANNED_JSON}" | jq -r '.[] | "- \(.id) (\(if (.wave_issue | type) == "number" then "wave issue #\(.wave_issue)" else "no wave issue" end)): \(.reason)"' 2>/dev/null || true
     fi
     if [ "${ANY_FAILED}" = "true" ]; then
       echo "WARNING: Some issues in this wave were closed without merge."
@@ -44424,6 +46914,10 @@ ${PR_DIFF}
     jq '.judge_output_failures = 0' "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
   fi
 
+  # Issue #11135: drop findings that re-file skipped plan items (fail-open).
+  # Runs before the lessons-learned records so dropped findings are not fed
+  # back into later prompts.
+  _judge_skip_not_planned_filter || true
   emit_judge_lessons_learned_records "orchestrate_judge" "${TRACKING_NUM}" "" "${JUDGE_JSON}"
 
   JUDGE_STATUS="$(echo "${JUDGE_JSON}" | jq -r '.status')"
@@ -45767,6 +48261,11 @@ declare -A _STANDALONE_CONFLICT_STATE_LOADED=()
 # own-line ai:dead-review-retry:v1 marker; run_review_dead_pr_retry_pass
 # reads them. gate_status also carries the status creator's login, and an
 # entry carries skip_ai_title and skip_ai_body (owner hold).
+# Issue #11104: a comment item also carries clean ({head}) and sec_pass
+# ({status, head}) only when its body holds an own-line
+# review-autofix-clean:v1 or ai:single-issue-security-pass:v1 marker, and
+# retry carries reason only when the retry marker names one;
+# _issueless_review_retry_decide reads them for reason security_pass_held.
 declare -A _STANDALONE_ISSUELESS_RETRY_STATE=()
 # Issue #10739: PRs whose branch the conflict sweep updated this tick; their
 # snapshot head is stale, so run_review_dead_pr_retry_pass skips them.
@@ -45899,6 +48398,7 @@ if [[ "${GITHUB_REPOSITORY}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
 					--arg fail_tag "review-autofix-failure:v1" --arg retry_tag "${ISSUELESS_REVIEW_RETRY_MARKER_TAG}" \
 					--arg gate_tag "ai:review-gate-rate-limited:v1" --arg gate_retry_tag "ai:review-gate-rate-limit-requeue:v1" \
 					--arg gate_esc_tag "ai:review-gate-rate-limit-escalated:v1" --arg dead_tag "${REVIEW_DEAD_PR_RETRY_MARKER_TAG:-ai:dead-review-retry:v1}" \
+					--arg clean_tag "review-autofix-clean:v1" --arg sec_pass_tag "ai:single-issue-security-pass:v1" \
 					--arg gate_url_prefix "https://github.com/${GITHUB_REPOSITORY:-}/actions/runs/" --arg self_repo "${GITHUB_REPOSITORY:-}" '
 					def own_marker($tag):
 						[capture("(^|\n)<!-- " + $tag + " (?<f>[^>\n]*?) -->[ \r]*(\n|$)"; "g") | .f] | last
@@ -45965,8 +48465,10 @@ if [[ "${GITHUB_REPOSITORY}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
 							comments: [($n.comments.nodes // [])[]? | (.body // "" | if type == "string" then . else "" end) as $b | ({
 								a: ((.author.login // "") | if type == "string" then . else "" end),
 								fail: ($b | own_marker($fail_tag) | if . == null then null else {head: (.head // ""), reason: (.reason // ""), support: (.support // ""), fp: (.fp // "")} end),
-								retry: ($b | own_marker($retry_tag) | if . == null then null else {head: (.head // ""), support: (.support // "")} end)
+								retry: ($b | own_marker($retry_tag) | if . == null then null else {head: (.head // ""), support: (.support // "")} + (if (.reason // "") == "" then {} else {reason: .reason} end) end)
 							}
+							+ ($b | own_marker($clean_tag) | if . == null then {} else {clean: {head: (.head // "")}} end)
+							+ ($b | own_marker($sec_pass_tag) | if . == null then {} else {sec_pass: {status: (.status // ""), head: (.head // "")}} end)
 							+ ($b | own_marker($gate_tag) | if . == null then {} else {gate: {head: (.head // ""), reset: (.reset // ""), run: (.run // "")}} end)
 							+ ($b | own_marker($gate_retry_tag) | if . == null then {} else {gate_retry: {run: (.run // ""), head: (.head // "")}} end)
 							+ ($b | own_marker($gate_esc_tag) | if . == null then {} else {gate_escalated: {run: (.run // "")}} end)
@@ -47011,7 +49513,8 @@ echo "Noop-suspicious recovery skipped (fingerprint cap already applied on head)
 # _issueless_review_retry_decide <entry_json> <trusted_login> <pinned_support_sha> <support_state> <now_epoch> <max_age_days>
 # Pure: prints one line "<decision>|<reason>|<head>|<failing_support>" where
 # decision is none, skipped, waiting_for_release, already_retried or
-# eligible. Malformed input prints "none|||" (fail closed).
+# eligible. Malformed input prints "none|||" (fail closed). The
+# security_pass_held branch (issue #11104) prints "held" as the fourth field.
 _issueless_review_retry_decide() {
 	local entry="${1:-}" login="${2:-}" pinned="${3:-}" state="${4:-}" now="${5:-0}" max_age="${6:-0}" result
 	[[ "${now}" =~ ^[0-9]+$ ]] || now=0
@@ -47034,7 +49537,10 @@ _issueless_review_retry_decide() {
 		| (if ($fails | length) >= 2 then $fails[-2] else null end) as $prior_fail
 		| if $newest == null or ($newest.fail | type) != "object" then "none|||"
 		else $newest.fail as $f
-		| if ($e.oid | sha | not) or $f.head != $e.oid or (($f.reason | type) != "string") or ($reasons | index($f.reason)) == null then "none|||"
+		# security_pass_held (issue #11104) names the held-pass branch below,
+		# never a failure marker: such a marker fails closed here.
+		| if ($e.oid | sha | not) or $f.head != $e.oid or (($f.reason | type) != "string") or ($reasons | index($f.reason)) == null
+			or $f.reason == "security_pass_held" then "none|||"
 		else (if ($f.support | sha) then $f.support else "" end) as $fs
 		| "|\($f.head)|\($fs)" as $tail
 		| if ($e.cross != "false") or (($e.owner // "") == "") or (($e.owner | ascii_downcase) != ($repo_owner | ascii_downcase)) then "skipped|fork_or_unknown_head\($tail)"
@@ -47051,13 +49557,68 @@ _issueless_review_retry_decide() {
 		else "eligible|\($tail)" end
 		end end end' 2>/dev/null || true)"
 	[ -n "${result}" ] || result="none|||"
+	# Issue #11104: a clean-reviewed head whose security pass never posted a
+	# result (held, e.g. on a rate-limited read) keeps ai-review/head-gate
+	# pending, and every later review skips it as clean. Only when the
+	# failure-marker branch found nothing: the snapshot head's head-gate is
+	# PENDING by the trusted login and older than
+	# REVIEW_DEAD_PR_RETRY_AFTER_MINUTES, the newest trusted clean marker
+	# names the head, and no trusted security-pass or failure marker for the
+	# head follows it. One dispatch per head (retry marker reason=
+	# security_pass_held). Same snapshot, no extra read (CLAUDE.md §14).
+	# The plan's "newest review run for the head ended success" condition is
+	# stood in for by a stale PENDING head gate posted by the trusted login:
+	# the snapshot has no run conclusion (gate_status.run is only the run
+	# URL), and a run still active is caught by _dispatch_review_for_conflicts
+	# (rc 2, outcome=in_flight), so no per-PR run read is added.
+	# CLEAN_SAME_HEAD_SECURITY_PASS_REQUIRED_ENABLED: only empty or true
+	# (case-insensitive) turns it on, as in the gate; any other value is off.
+	# The poller reads it only when its environment sets it.
+	local held_after="${REVIEW_DEAD_PR_RETRY_AFTER_MINUTES:-60}" held_switch
+	[[ "${held_after}" =~ ^[0-9]{1,6}$ ]] || held_after=60
+	held_after="$((10#${held_after}))"
+	held_switch="$(printf '%s' "${CLEAN_SAME_HEAD_SECURITY_PASS_REQUIRED_ENABLED:-true}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+	if [ "${result}" = "none|||" ] && { [ -z "${held_switch}" ] || [ "${held_switch}" = "true" ]; }; then
+		result="$(printf '%s' "${entry}" | jq -r --arg login "${login}" --argjson now "${now}" --argjson max_age "${max_age}" \
+			--argjson after "${held_after}" --arg repo_owner "${GITHUB_REPOSITORY%%/*}" \
+			--argjson exclude "${ISSUELESS_REVIEW_RETRY_EXCLUDE_LABELS_JSON}" '
+			def sha: (type == "string") and test("^[0-9a-f]{40}$");
+			. as $e
+			| if ($e | type) != "object" or $login == "" or ($e.oid | sha | not) or (($e.comments // []) | type) != "array" then "none|||" else
+			($e.gate_status // null) as $g
+			| if ($g | type) != "object" or $g.state != "PENDING"
+				or ((($g.creator // "") | if type == "string" then ascii_downcase else "" end) != ($login | ascii_downcase)) then "none|||" else
+			((($g.created_at // "") | if type == "string" then (try fromdateiso8601 catch null) else null end)) as $gc
+			| if $gc == null or $gc > ($now - $after * 60) then "none|||" else
+			$e.comments as $c
+			| [range(0; $c | length) | select(($c[.].a // "") == $login and (($c[.].clean // null) | type) == "object" and $c[.].clean.head == $e.oid)] as $clean_idx
+			| if ($clean_idx | length) == 0 then "none|||" else
+			($clean_idx | last) as $ci
+			| if any(range($ci + 1; $c | length); ($c[.].a // "") == $login
+				and (((($c[.].sec_pass // null) | type) == "object" and $c[.].sec_pass.head == $e.oid)
+					or ((($c[.].fail // null) | type) == "object" and $c[.].fail.head == $e.oid))) then "none|||" else
+			# "held" in the failing-support field tells the pass this is the
+			# security_pass_held branch (its skip lines get trigger=).
+			"|\($e.oid)|held" as $tail
+			| if ($e.cross != "false") or (($e.owner // "") == "") or (($e.owner | ascii_downcase) != ($repo_owner | ascii_downcase)) then "skipped|fork_or_unknown_head\($tail)"
+			elif $e.draft != false then "skipped|draft\($tail)"
+			elif $e.linked_pipeline != false or (($e.closing_total // 2147483647) > ($e.closing_seen // 0)) then "skipped|linked_pipeline_issue\($tail)"
+			elif any(($e.labels // [])[]; . as $l | $exclude | index($l) != null) then "skipped|excluded_label\($tail)"
+			# The head pass already failed for good; the gate would only re-run the panel.
+			elif any(($e.labels // [])[]; . == "ai:security-pass-failed") then "skipped|security_pass_failed_label\($tail)"
+			elif $max_age > 0 and ((($e.updated_at // "") | try fromdateiso8601 catch null) as $u | $u == null or $u < ($now - $max_age * 86400)) then "skipped|too_old\($tail)"
+			elif any($c[]; (.a // "") == $login and ((.retry // null) | type) == "object" and .retry.head == $e.oid and (.retry.reason // "") == "security_pass_held") then "already_retried|security_pass_held\($tail)"
+			else "eligible|security_pass_held\($tail)" end
+			end end end end end' 2>/dev/null || true)"
+		[ -n "${result}" ] || result="none|||"
+	fi
 	printf '%s\n' "${result}"
 }
 
 # run_issueless_review_retry_pass: one pass per cycle; always returns 0.
 run_issueless_review_retry_pass() {
 	local repo="${GITHUB_REPOSITORY:-}" login pinned="" state now pr entry decision reason head failing head_ref
-	local dispatch_rc body attempts=0 retriggered=0 log_head log_support log_pinned log_line
+	local dispatch_rc body attempts=0 retriggered=0 log_head log_support log_pinned log_line held_reason held_trigger
 	echo ""
 	echo "========================================"
 	echo "Issue-less review retry pass"
@@ -47096,20 +49657,28 @@ run_issueless_review_retry_pass() {
 		log_support="${failing:-}"; [[ "${log_support}" =~ ^[0-9a-f]{40}$ ]] || log_support="none"
 		log_pinned="${pinned:-}"; [[ "${log_pinned}" =~ ^[0-9a-f]{40}$ ]] || log_pinned="none"
 		log_line="pr=${pr} repo=${repo} head=${log_head} support=${log_support} pinned=${log_pinned}"
+		# Issue #11104: the held-security-pass retry names its reason on the
+		# retriggered / already_retried / in_flight lines (reason=) and as
+		# trigger= after the skip reason on skipped lines.
+		held_reason="" held_trigger=""
+		if [ "${failing:-}" = "held" ]; then
+			held_reason=" reason=security_pass_held"
+			held_trigger=" trigger=security_pass_held"
+		fi
 		case "${decision}" in
 			skipped)
-				echo "ISSUELESS_REVIEW_RETRY outcome=skipped ${log_line} reason=${reason:-unknown}"
+				echo "ISSUELESS_REVIEW_RETRY outcome=skipped ${log_line} reason=${reason:-unknown}${held_trigger}"
 				continue
 				;;
 			waiting_for_release|already_retried)
-				echo "ISSUELESS_REVIEW_RETRY outcome=${decision} ${log_line}"
+				echo "ISSUELESS_REVIEW_RETRY outcome=${decision} ${log_line}${held_reason}"
 				continue
 				;;
 			eligible) ;;
 			*) continue ;;
 		esac
 		if [ "${attempts}" -ge "${ISSUELESS_REVIEW_RETRY_MAX_PER_CYCLE}" ]; then
-			echo "ISSUELESS_REVIEW_RETRY outcome=skipped ${log_line} reason=cycle_cap"
+			echo "ISSUELESS_REVIEW_RETRY outcome=skipped ${log_line} reason=cycle_cap${held_trigger}"
 			continue
 		fi
 		attempts=$((attempts + 1))
@@ -47122,17 +49691,22 @@ run_issueless_review_retry_pass() {
 				body="Issue-less review retry: re-dispatched the review of \`${log_head}\`; review support \`${log_support}\` → \`${log_pinned}\`.
 
 <!-- ${ISSUELESS_REVIEW_RETRY_MARKER_TAG} head=${log_head} support=${log_support} -->"
+				if [ -n "${held_reason}" ]; then
+					body="Issue-less review retry: re-dispatched the review of \`${log_head}\` because its clean review has no security-pass result and \`ai-review/head-gate\` is still pending.
+
+<!-- ${ISSUELESS_REVIEW_RETRY_MARKER_TAG} head=${log_head} support=none reason=security_pass_held -->"
+				fi
 				if gh_retry gh api "repos/${repo}/issues/${pr}/comments" -f body="${body}" >/dev/null 2>&1; then
-					echo "ISSUELESS_REVIEW_RETRY outcome=retriggered ${log_line}"
+					echo "ISSUELESS_REVIEW_RETRY outcome=retriggered ${log_line}${held_reason}"
 				else
-					echo "ISSUELESS_REVIEW_RETRY outcome=retriggered ${log_line} marker=write_failed"
+					echo "ISSUELESS_REVIEW_RETRY outcome=retriggered ${log_line}${held_reason} marker=write_failed"
 				fi
 				;;
 			2)
-				echo "ISSUELESS_REVIEW_RETRY outcome=in_flight ${log_line}"
+				echo "ISSUELESS_REVIEW_RETRY outcome=in_flight ${log_line}${held_reason}"
 				;;
 			*)
-				echo "ISSUELESS_REVIEW_RETRY outcome=skipped ${log_line} reason=dispatch_failed"
+				echo "ISSUELESS_REVIEW_RETRY outcome=skipped ${log_line} reason=dispatch_failed${held_trigger}"
 				;;
 		esac
 	done < <(printf '%s\n' "${!_STANDALONE_ISSUELESS_RETRY_STATE[@]}" | sort -n)

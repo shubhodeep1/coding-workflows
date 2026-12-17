@@ -53,8 +53,10 @@ env:
 jobs:
   update-wrappers:
     runs-on: ${{ vars.PIPELINE_RUNS_ON == 'do-runner' && 'do-runner' || 'ubuntu-latest' }}
-    # 5 min of work + up to 25 min manifest-fetch rate-limit wait (1500 s clamp) + headroom (#9937).
-    timeout-minutes: 35
+    # 5 min of work + up to 25 min manifest-fetch rate-limit wait (1500 s clamp) + headroom (#9937),
+    # + 5 min for the "Track consumer activation gates" step's own timeout (#10806),
+    # so a stalled gate read never eats the headroom the notification and summary steps need.
+    timeout-minutes: 40
     # allow_workflow_edits (vars.ALLOW_WORKFLOW_EDITS) no longer skips this
     # job: managed wrappers always follow the release (the consumer's
     # ai-workflow-integrity.yml locks them). With it false, only the
@@ -1997,6 +1999,89 @@ jobs:
           else
             pr_log refreshed "${PUSH_REASON}"
           fi
+
+      # Consumer activation gates (#10806). Runs after the delivery above, so
+      # it never changes the delivered tree, and only when the attested
+      # release manifest check returned verified=true (checked in the body:
+      # verified=skipped, with UPDATER_VERIFY_RELEASE_MANIFEST=false, logs
+      # reason=manifest_unverified and writes nothing). Opens one operator
+      # step per shipped, applicable default-off consumer opt-in that this
+      # repository has not decided, and ticks it once the variable is set to
+      # any value. applies_if is read from a detached worktree of the commit
+      # this job checked out (the default branch before this sync's own
+      # updates), so a wrapper the delivery PR only proposes does not count.
+      # The updater declares only GH_PAT and TG_BOT_SECRET, so the tracker
+      # posts with GH_PAT (no comment signing). Fails open and never fails
+      # the sync. A run whose ref is not the default branch (a
+      # workflow_dispatch from another branch, where GITHUB_SHA is that
+      # branch's tip) logs reason=not_default_branch and writes nothing, so
+      # applies_if is never read from a tree the default branch lacks.
+      # CONSUMER_ACTIVATION_GATES_ENABLED=false skips before the worktree is
+      # created. The step has its own timeout so a stalled API read cannot
+      # use up the job's deadline.
+      - name: Track consumer activation gates
+        id: consumer_gates
+        if: ${{ github.repository != 'shubhodeep1/coding-workflows' }}
+        continue-on-error: true
+        # The job budget (40 min) reserves these 5 minutes on top of the
+        # work, the full 25-min manifest-fetch rate-limit wait and the
+        # headroom the later notification/summary steps need: continue-on-error
+        # does not cover a job-level timeout, so this step must stay within
+        # its reserved share.
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+          GATES_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          UPSTREAM_DIR: ${{ steps.fetch.outputs.upstream_dir }}
+          UPSTREAM_SHA: ${{ steps.fetch.outputs.upstream_sha }}
+          RELEASE_MANIFEST_VERIFIED: ${{ steps.verify_release_manifest.outputs.verified }}
+          CONSUMER_ACTIVATION_GATES_ENABLED: ${{ vars.CONSUMER_ACTIVATION_GATES_ENABLED || 'true' }}
+        run: |
+          set -uo pipefail
+          gates_skip() {
+            echo "CONSUMER_ACTIVATION_GATES outcome=skip pending=0 decided=0 reason=$1 opened=0 ticked=0 failed=0"
+            exit 0
+          }
+          if [ "${RELEASE_MANIFEST_VERIFIED:-}" != "true" ]; then
+            gates_skip manifest_unverified
+          fi
+          # Trim the whole value at both ends (newlines and CRs included) and
+          # keep interior whitespace, like the script's .strip().lower().
+          GATES_ENABLED_VALUE="${CONSUMER_ACTIVATION_GATES_ENABLED:-true}"
+          GATES_ENABLED_VALUE="${GATES_ENABLED_VALUE#"${GATES_ENABLED_VALUE%%[![:space:]]*}"}"
+          GATES_ENABLED_VALUE="${GATES_ENABLED_VALUE%"${GATES_ENABLED_VALUE##*[![:space:]]}"}"
+          GATES_ENABLED_VALUE="${GATES_ENABLED_VALUE,,}"
+          # Same gate as the script: anything but true is off (a value that is
+          # neither true nor false also warns), so no worktree is created.
+          if [ "${GATES_ENABLED_VALUE}" != "true" ]; then
+            if [ "${GATES_ENABLED_VALUE}" != "false" ]; then
+              echo "::warning::CONSUMER_ACTIVATION_GATES_ENABLED is neither true nor false; consumer activation gate tracking stays off."
+            fi
+            gates_skip disabled
+          fi
+          # 1 default-branch read, only when the event carries no repository payload.
+          if [ -z "${GATES_DEFAULT_BRANCH:-}" ]; then
+            GATES_DEFAULT_BRANCH="$(gh api "repos/${GITHUB_REPOSITORY}" --jq .default_branch 2>/dev/null)" || gates_skip default_branch_unavailable
+          fi
+          [[ "${GATES_DEFAULT_BRANCH}" =~ ^[A-Za-z0-9._/-]+$ ]] || gates_skip default_branch_unavailable
+          if [ "${GITHUB_REF:-}" != "refs/heads/${GATES_DEFAULT_BRANCH}" ]; then
+            gates_skip not_default_branch
+          fi
+          UPSTREAM_ROOT="$(dirname "${UPSTREAM_DIR}")"
+          GATES_SCRIPT="${UPSTREAM_ROOT}/scripts/consumer_activation_gates.py"
+          if [ ! -f "${GATES_SCRIPT}" ]; then
+            gates_skip script_absent
+          fi
+          GATES_BASE_TREE="${RUNNER_TEMP:-/tmp}/consumer-gates-base"
+          rm -rf "${GATES_BASE_TREE}"
+          git worktree prune >/dev/null 2>&1 || true
+          if ! git -c core.hooksPath=/dev/null worktree add -q --detach "${GATES_BASE_TREE}" "${GITHUB_SHA}" >/dev/null 2>&1; then
+            gates_skip base_tree_unavailable
+          fi
+          PYTHONDONTWRITEBYTECODE=1 python3 "${GATES_SCRIPT}" sync --repo "${GITHUB_REPOSITORY}" --repo-root "${GATES_BASE_TREE}" \
+            --upstream-root "${UPSTREAM_ROOT}" --stable-sha "${UPSTREAM_SHA}" \
+            || echo "::warning::Consumer activation gate tracking failed; the next sync retries."
+          git worktree remove --force "${GATES_BASE_TREE}" >/dev/null 2>&1 || true
 
       - name: Send Telegram notification
         if: steps.update.outputs.has_updates == 'true' || steps.audit_gate.outputs.status == 'applied' || steps.claude_sync.outputs.claude_has_changes == 'true' || steps.retired_files.outputs.retired_has_changes == 'true' || steps.claude_md_sync.outputs.claude_md_changed == 'true' || steps.changelog_sync.outputs.changelog_assets_has_changes == 'true' || steps.dependabot_sync.outputs.dependabot_has_changes == 'true' || steps.changelog_assemble.outputs.changelog_assembled == 'true' || steps.agents_assemble.outputs.agents_assembled == 'true'

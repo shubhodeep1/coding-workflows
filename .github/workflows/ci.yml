@@ -187,7 +187,8 @@ jobs:
     # quick no longer runs it; full and final CI still do.
     # Since #10375 it runs in tests-system-python leg 0 instead, and since
     # #10413 in tests-system-python leg 7 (see that step); since #10884 in
-    # tests-system-python leg 14.
+    # tests-system-python leg 14, and since #11156 in tests-system-python
+    # leg 4; since #11233 in tests-system-python leg 25.
     runs-on: ${{ inputs.runner_image || 'ubuntu-26.04' }}
     timeout-minutes: 15
     # Explicit since #9939: ci_pr_quick.yml grants `statuses: write` for
@@ -232,169 +233,7 @@ jobs:
         run: bash scripts/ci_final_merge_ref_fresh.sh --depth 1
 
       - name: Shared shell-block anti-regression checks
-        run: |
-          set -euo pipefail
-
-          ci_guard_report_failure() {
-            local ci_guard_identifier="$1"
-            local ci_guard_condition="$2"
-            local ci_guard_file_path="$3"
-            local ci_guard_line_number="$4"
-            local ci_guard_expected_policy="$5"
-            local ci_guard_scanned_file_set="$6"
-            printf '::error::CI_GUARD_FAILURE guard=%s check=%s file=%s line=%s expected=%s scanned_files=%s\n' \
-              "${ci_guard_identifier}" \
-              "${ci_guard_condition}" \
-              "${ci_guard_file_path}" \
-              "${ci_guard_line_number}" \
-              "${ci_guard_expected_policy}" \
-              "${ci_guard_scanned_file_set}"
-          }
-
-          ci_guard_codex_files=(
-            .github/workflows/clarify.yml
-            .github/workflows/plan.yml
-            .github/workflows/implement.yml
-            .github/workflows/review_autofix.yml
-            scripts/validate_process.sh
-          )
-          ci_guard_codex_scanned="$(IFS=,; echo "${ci_guard_codex_files[*]}")"
-          ci_guard_failure_count=0
-          # Use ubiquitous grep instead of ripgrep so this gate does not
-          # fail on runner images that omit `rg`.
-          for ci_guard_file in "${ci_guard_codex_files[@]}"; do
-            while IFS= read -r ci_guard_line; do
-              ci_guard_report_failure \
-                "codex-config-shared-helper" \
-                "forbidden-inline-config-assembly" \
-                "${ci_guard_file}" \
-                "${ci_guard_line}" \
-                "scripts/codex_helpers.sh:codex_config_assemble" \
-                "${ci_guard_codex_scanned}"
-              ci_guard_failure_count=$((ci_guard_failure_count + 1))
-            done < <(
-              grep -nE 'bash ("\$\{[^}]+\}/|scripts/)?write_codex_config\.sh|WRITE_CODEX_CONFIG=' \
-                "${ci_guard_file}" | cut -d: -f1 || true
-            )
-          done
-          if [ "${ci_guard_failure_count}" -ne 0 ]; then
-            exit 1
-          fi
-
-          ci_guard_required_codex_files=(
-            .github/workflows/clarify.yml
-            .github/workflows/plan.yml
-            .github/workflows/implement.yml
-            scripts/validate_process.sh
-          )
-          ci_guard_required_codex_scanned="$(IFS=,; echo "${ci_guard_required_codex_files[*]}")"
-          for ci_guard_file in "${ci_guard_required_codex_files[@]}"; do
-            if ! grep -q 'codex_config_assemble' "${ci_guard_file}"; then
-              ci_guard_report_failure \
-                "codex-config-shared-helper" \
-                "required-helper-missing" \
-                "${ci_guard_file}" \
-                "none" \
-                "codex_config_assemble" \
-                "${ci_guard_required_codex_scanned}"
-              exit 1
-            fi
-          done
-
-          ci_guard_review_file=.github/workflows/review_autofix.yml
-          ci_guard_review_scanned="${ci_guard_review_file}"
-          if grep -q 'codex_config_assemble' .github/workflows/review_autofix.yml; then
-            while IFS= read -r ci_guard_line; do
-              ci_guard_report_failure \
-                "opencode-only-review" \
-                "forbidden-codex-config-assembly" \
-                "${ci_guard_review_file}" \
-                "${ci_guard_line}" \
-                "OpenCode-only-review-without-codex_config_assemble" \
-                "${ci_guard_review_scanned}"
-            done < <(grep -n 'codex_config_assemble' "${ci_guard_review_file}" | cut -d: -f1 || true)
-            exit 1
-          fi
-
-          ci_guard_memory_files=(
-            .github/workflows/clarify.yml
-            .github/workflows/plan.yml
-            .github/workflows/implement.yml
-            .github/workflows/validate.yml
-            .github/workflows/review_autofix.yml
-          )
-          ci_guard_memory_scanned="$(IFS=,; echo "${ci_guard_memory_files[*]}")"
-          for ci_guard_file in "${ci_guard_memory_files[@]}"; do
-            if ! grep -q 'memory_bootstrap' "${ci_guard_file}"; then
-              ci_guard_report_failure \
-                "memory-bootstrap-shared-helper" \
-                "required-helper-missing" \
-                "${ci_guard_file}" \
-                "none" \
-                "memory_bootstrap" \
-                "${ci_guard_memory_scanned}"
-              exit 1
-            fi
-          done
-
-          ci_guard_telegram_files=(
-            .github/workflows/clarify.yml
-            .github/workflows/plan.yml
-            .github/workflows/implement.yml
-            .github/workflows/review_autofix.yml
-          )
-          ci_guard_telegram_scanned="$(IFS=,; echo "${ci_guard_telegram_files[*]}")"
-          for ci_guard_file in "${ci_guard_telegram_files[@]}"; do
-            if ! grep -q 'tg_send_phase_failure' "${ci_guard_file}"; then
-              ci_guard_report_failure \
-                "telegram-failure-shared-helper" \
-                "required-helper-missing" \
-                "${ci_guard_file}" \
-                "none" \
-                "tg_send_phase_failure" \
-                "${ci_guard_telegram_scanned}"
-              exit 1
-            fi
-          done
-
-          ci_guard_watchdog_files=(
-            .github/workflows/implement.yml
-            scripts/review_apply_fixes.sh
-            scripts/validate_process.sh
-          )
-          ci_guard_watchdog_scanned="$(IFS=,; echo "${ci_guard_watchdog_files[*]}")"
-          ci_guard_failure_count=0
-          for ci_guard_file in "${ci_guard_watchdog_files[@]}"; do
-            while IFS= read -r ci_guard_line; do
-              ci_guard_report_failure \
-                "watchdog-shared-helper" \
-                "forbidden-inline-stall-parser" \
-                "${ci_guard_file}" \
-                "${ci_guard_line}" \
-                "scripts/watchdog_helpers.sh" \
-                "${ci_guard_watchdog_scanned}"
-              ci_guard_failure_count=$((ci_guard_failure_count + 1))
-            done < <(
-              grep -nE 'read_codex_stall_guard_state\(\)|read_validate_codex_stall_guard_state\(\)|codex_stall_guard_kill_detected\(\)|resolve_editor_network_probe_pid\(\)|_reap_editor_fifo_holders\(\)' \
-                "${ci_guard_file}" | cut -d: -f1 || true
-            )
-          done
-          if [ "${ci_guard_failure_count}" -ne 0 ]; then
-            exit 1
-          fi
-
-          for ci_guard_file in "${ci_guard_watchdog_files[@]}"; do
-            if ! grep -qE 'watchdog_helpers\.sh' "${ci_guard_file}"; then
-              ci_guard_report_failure \
-                "watchdog-shared-helper" \
-                "required-helper-missing" \
-                "${ci_guard_file}" \
-                "none" \
-                "watchdog_helpers.sh" \
-                "${ci_guard_watchdog_scanned}"
-              exit 1
-            fi
-          done
+        run: bash scripts/ci_shared_shell_block_guard.sh
 
       # Runner-image canary only (empty input on push / pull_request skips it):
       # runs the image's own system python3, before setup-python replaces it,
@@ -549,57 +388,7 @@ jobs:
         env:
           ACTIONLINT_VERSION: "1.7.12"
           ACTIONLINT_SHA256: "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
-        run: |
-          set -euo pipefail
-          # Dogfood gate: actionlint catches GitHub Actions schema errors that
-          # yamllint cannot (bad action refs, invalid contexts, unresolved
-          # `uses:` targets, etc.). Pinned to a specific upstream release
-          # with sha256 verification for supply-chain safety and reproducible
-          # CI (no `bash <(curl ...)` or moving-target `latest` refs).
-          mkdir -p "${ACTIONLINT_CACHE_DIR}"
-          cd "${ACTIONLINT_CACHE_DIR}"
-          tarball="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
-          if [ -s "${tarball}" ]; then
-            echo "actionlint: ${tarball} restored from cache; verifying sha256"
-          else
-            # Bounded retries cover transient 5xx and connection resets (CI run
-            # 35615284953 failed on an HTTP 504 here). CI run 42465389350
-            # (PR #9038) hit HTTP 504 again and used up the old 1s/2s/4s
-            # exponential backoff in about 7 seconds, so curl now makes up to 5
-            # retries (6 attempts in total) a fixed 15 seconds apart. When each
-            # attempt fails fast, that rides out an outage of about 75 seconds.
-            # `--retry-max-time 300` only caps the total time spent retrying, so
-            # slow attempts (each bounded by `--max-time 120`) get fewer retries.
-            # The sha256 check below still guards integrity. Runs 42465084748
-            # and 42469096786 also failed on 504s after one curl run gave up, so
-            # an outer loop runs curl up to 4 times with a 20-second pause
-            # between runs to ride out a longer outage.
-            actionlint_rc=1
-            for actionlint_attempt in 1 2 3 4; do
-              actionlint_rc=0
-              curl -sSLf --retry 5 --retry-all-errors --retry-delay 15 --retry-max-time 300 \
-                --connect-timeout 20 --max-time 120 -o "${tarball}" \
-                "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/${tarball}" || actionlint_rc=$?
-              if [ "${actionlint_rc}" -eq 0 ]; then
-                break
-              fi
-              echo "actionlint download run ${actionlint_attempt}/4 failed (curl exit ${actionlint_rc})."
-              if [ "${actionlint_attempt}" -lt 4 ]; then
-                sleep 20
-              fi
-            done
-            if [ "${actionlint_rc}" -ne 0 ]; then
-              echo "::error::actionlint download failed after 4 curl runs (curl exit ${actionlint_rc})."
-              exit "${actionlint_rc}"
-            fi
-          fi
-          # Runs on a cache hit and on a miss: a corrupt or poisoned cache entry fails closed.
-          echo "${ACTIONLINT_SHA256}  ${tarball}" | sha256sum -c -
-          tar -xzf "${tarball}" actionlint
-          sudo mv actionlint /usr/local/bin/actionlint
-          # The tarball stays in ACTIONLINT_CACHE_DIR so the cache step's
-          # post-job save stores it.
-          actionlint -version
+        run: bash scripts/ci_install_actionlint.sh
 
       - name: Actionlint — reusable workflows and consumer templates
         run: |
@@ -801,133 +590,7 @@ jobs:
           PUSH_BEFORE_SHA: ${{ github.event.before }}
           FINAL_CI_PR_NUMBER: ${{ github.event_name == 'workflow_dispatch' && inputs.pr_number || '' }}
           GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          # The checkout above is depth 1 (cut-ci-runner-time Phase 1). Two readers
-          # need more than the checked-out commit: tests/claude_template_drift.py
-          # diffs `base...HEAD`, which needs the merge-base, and the Prepare step's
-          # sync runs a per-path `git log` and `merge-base --is-ancestor`. So this
-          # step fetches a 200-commit window of HEAD and main plus the base (or push
-          # before) commit, and unshallows those two refs only when the merge-base
-          # is deeper. A missing commit fails the job; it never skips the parity or
-          # drift tests.
-          retry_delay="${SHALLOW_FETCH_RETRY_DELAY_SECONDS:-5}"
-          case "${retry_delay}" in
-            ''|*[!0-9]*) retry_delay=5 ;;
-          esac
-          shallow_fetch() {
-            local attempt
-            for attempt in 1 2 3; do
-              if git fetch --no-tags --quiet "$@"; then
-                return 0
-              fi
-              if [ "${attempt}" -lt 3 ]; then
-                sleep "$(( attempt * retry_delay ))"
-              fi
-            done
-            return 1
-          }
-          event="${GITHUB_EVENT_NAME:-}"
-          head_commit="${GITHUB_SHA}"
-          head_fetch=("${head_commit}")
-          final_ci=false
-          if [ "${event}" = "workflow_dispatch" ] && [ -n "${FINAL_CI_PR_NUMBER:-}" ]; then
-            # Final-CI dispatch run (Phase 4): the checkout is the PR's merge
-            # ref, so HEAD is GitHub's test merge and its first parent is the
-            # base tip, exactly what a pull_request run's base.sha names. The
-            # base is resolved below and exported for the later steps.
-            if ! [[ "${FINAL_CI_PR_NUMBER}" =~ ^[1-9][0-9]*$ ]]; then
-              echo "::error::Shallow checkout: final-CI pr_number is not a pull request number."
-              exit 1
-            fi
-            final_ci=true
-            event="pull_request"
-            head_commit="$(git rev-parse HEAD)"
-            head_fetch=("${head_commit}")
-            if [ "${CI_FINAL_MERGE_REF_LOCAL_MERGE:-}" = "${head_commit}" ]; then
-              # scripts/ci_final_merge_ref_fresh.sh built this merge locally;
-              # origin has only its parents, which carry the same history.
-              head_fetch=("$(git rev-parse "${head_commit}^1")" "${GITHUB_SHA}")
-            fi
-          fi
-          case "${GITHUB_REF:-}" in
-            refs/heads/orchestrator/project-*) project_push=true ;;
-            *) project_push=false ;;
-          esac
-          if [ "${event}" != "pull_request" ] && [ "${project_push}" != "true" ]; then
-            # Pushes to main and stable read no base: the Prepare steps are off and
-            # CLAUDE_PARITY_PR_BASE_SHA is empty.
-            echo "Shallow checkout: ${event:-unknown} on ${GITHUB_REF:-unknown} reads no base commit; nothing to fetch."
-            exit 0
-          fi
-          main_refspec="+refs/heads/main:refs/remotes/origin/main"
-          if ! shallow_fetch --depth=200 origin "${head_fetch[@]}" "${main_refspec}"; then
-            echo "::error::Shallow checkout: could not fetch history for ${head_commit} and main from origin."
-            exit 1
-          fi
-          base="${PR_BASE_SHA:-${PUSH_BEFORE_SHA:-}}"
-          if [ "${final_ci}" = "true" ]; then
-            # The run's check-runs attach to GITHUB_SHA (the dispatched branch
-            # tip), so the merge ref must merge exactly that head: a stale
-            # merge ref would report another head's results on this one.
-            merged_head="$(git rev-parse --verify --quiet "${head_commit}^2" || true)"
-            if [ "${merged_head}" != "${GITHUB_SHA}" ]; then
-              echo "::error::Shallow checkout: refs/pull/${FINAL_CI_PR_NUMBER}/merge merges ${merged_head:-no second parent}, not the dispatched head ${GITHUB_SHA}; this run cannot report on that head."
-              exit 1
-            fi
-            base="$(git rev-parse --verify --quiet "${head_commit}^1" || true)"
-            # One read for the base branch name (the Prepare step skips PRs
-            # into stable, as pull_request runs do); a failed read only warns.
-            final_base_ref="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${FINAL_CI_PR_NUMBER}" --jq '.base.ref // ""' 2>/dev/null || true)"
-            if ! [[ "${final_base_ref}" =~ ^[A-Za-z0-9._/-]+$ ]]; then
-              echo "::warning::Shallow checkout: could not read the base branch of PR #${FINAL_CI_PR_NUMBER}; the template-parity Prepare step runs as for a non-stable base."
-              final_base_ref=""
-            fi
-            {
-              echo "CI_FINAL_PR_BASE_SHA=${base}"
-              echo "CI_FINAL_PR_BASE_REF=${final_base_ref}"
-            } >> "${GITHUB_ENV}"
-          fi
-          shown_base="${base:-empty}"
-          base_usable=false
-          if [[ "${base}" =~ ^[0-9a-f]{40}$ ]]; then
-            if [ -n "${base//0/}" ]; then
-              if git cat-file -e "${base}^{commit}" 2>/dev/null || shallow_fetch --depth=1 origin "${base}"; then
-                base_usable=true
-              fi
-            fi
-          elif [ -n "${base}" ]; then
-            shown_base="invalid"
-          fi
-          if [ "${base_usable}" != "true" ]; then
-            if [ "${event}" = "pull_request" ]; then
-              echo "::error::Shallow checkout: the pull request base ${shown_base} is not a commit origin can serve; parity and drift tests cannot run."
-              exit 1
-            fi
-            echo "::warning::Shallow checkout: push before=${shown_base} is not a reachable commit; the Prepare step falls back to the merge-base with main."
-            base=""
-          fi
-          history_ready() {
-            if [ -z "${base}" ]; then
-              git merge-base HEAD origin/main >/dev/null 2>&1
-            elif [ "${event}" = "pull_request" ]; then
-              git merge-base "${base}" HEAD >/dev/null 2>&1
-            fi
-          }
-          if ! history_ready; then
-            if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then
-              echo "Shallow checkout: the merge-base is deeper than the 200-commit window; unshallowing ${head_commit} and main."
-              if ! shallow_fetch --unshallow origin "${head_fetch[@]}" "${main_refspec}"; then
-                echo "::error::Shallow checkout: could not unshallow ${head_commit} and main from origin."
-                exit 1
-              fi
-            fi
-            if ! history_ready; then
-              echo "::error::Shallow checkout: no common history between ${base:-HEAD} and HEAD/main after unshallow; parity and drift tests cannot run."
-              exit 1
-            fi
-          fi
-          echo "Shallow checkout: history ready for ${head_commit} (base=${base:-none})."
+        run: bash scripts/ci_shallow_fetch_base.sh
 
       - name: Prepare template-only PR live copies for parity tests
         if: >-
@@ -1643,6 +1306,8 @@ jobs:
     # left is the sharded heal step. If budget-watch flags this job again,
     # moving the remaining small steps will not help: read the step timings
     # first.
+    # Since #11181, `Tracking issue comment cap tests` runs on
+    # tests-system-python leg 24 (moved on from orchestrate-poll group 2).
     # Budget-watch issue #10400: this job took 18m08s of its 20 minutes on
     # main (run 46343350862). Most of that is the sharded heal step, which
     # cannot move whole (#7387), and #10200's five moved steps saved only
@@ -1666,8 +1331,10 @@ jobs:
     # it, no leg has room under the 22m30s warning line.
     # Push to main (issue #10156): skipped while tests-main-delta's selection
     # holds; runs when that job asks for the full suite (full_required).
+    # Issue #11094: also runs in a held delta run whose selection named this
+    # job in delta_owner_jobs (a sharded test file this job already splits).
     needs: tests-main-delta
-    if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (((github.event_name != 'push' || ((github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false') && (!startsWith(github.ref, 'refs/heads/orchestrator/project-') || vars.INTEGRATION_PUSH_DELTA_CI_ENABLED == 'false'))) && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true')) || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
+    if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (((github.event_name != 'push' || ((github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false') && (!startsWith(github.ref, 'refs/heads/orchestrator/project-') || vars.INTEGRATION_PUSH_DELTA_CI_ENABLED == 'false'))) && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true')) || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true') || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'false' && contains(needs.tests-main-delta.outputs.delta_owner_jobs, ',tests-heal-plan-and-validation,')))"
     runs-on: ${{ inputs.runner_image || 'ubuntu-26.04' }}
     timeout-minutes: 30
     steps:
@@ -1896,6 +1563,7 @@ jobs:
           PYTHONDONTWRITEBYTECODE=1 python3 tests/test_validate_lint_test_script_prologue.py
 
       # `Tracking issue comment cap tests` moved on to orchestrate-poll group 2 in #10200.
+      # #11181 moved it on again, to tests-system-python leg 24.
 
       # `Alert inbox capture and store tests` moved on to tests-system-python
       # leg 29 in #10628.
@@ -1960,6 +1628,11 @@ jobs:
     # tests-system-python legs 28, 15 and 5 (#11121).
     # Since #10884 the self-test step runs on leg 14 and leg 7 runs leg 14's
     # two moved steps, so the moved steps run on legs 0-13 and 15-31.
+    # Since #11156 the self-test step runs on leg 4 and leg 14 runs leg 4's
+    # two moved steps (plus leg 4's #10956 harness step from orchestrate-poll),
+    # so the moved steps run on legs 0-3 and 5-31.
+    # Since #11233 the self-test step runs on leg 25 and leg 4 runs leg 25's
+    # #10432 step (k=24), so the moved steps run on legs 0-24 and 26-31.
     # Skipped in quick mode (Phase 4): only static-checks runs there.
     # Push to main (issue #10156): skipped while tests-main-delta's selection
     # holds; runs when that job asks for the full suite (full_required).
@@ -2161,133 +1834,7 @@ jobs:
           PUSH_BEFORE_SHA: ${{ github.event.before }}
           FINAL_CI_PR_NUMBER: ${{ github.event_name == 'workflow_dispatch' && inputs.pr_number || '' }}
           GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          # The checkout above is depth 1 (cut-ci-runner-time Phase 1). Two readers
-          # need more than the checked-out commit: tests/claude_template_drift.py
-          # diffs `base...HEAD`, which needs the merge-base, and the Prepare step's
-          # sync runs a per-path `git log` and `merge-base --is-ancestor`. So this
-          # step fetches a 200-commit window of HEAD and main plus the base (or push
-          # before) commit, and unshallows those two refs only when the merge-base
-          # is deeper. A missing commit fails the job; it never skips the parity or
-          # drift tests.
-          retry_delay="${SHALLOW_FETCH_RETRY_DELAY_SECONDS:-5}"
-          case "${retry_delay}" in
-            ''|*[!0-9]*) retry_delay=5 ;;
-          esac
-          shallow_fetch() {
-            local attempt
-            for attempt in 1 2 3; do
-              if git fetch --no-tags --quiet "$@"; then
-                return 0
-              fi
-              if [ "${attempt}" -lt 3 ]; then
-                sleep "$(( attempt * retry_delay ))"
-              fi
-            done
-            return 1
-          }
-          event="${GITHUB_EVENT_NAME:-}"
-          head_commit="${GITHUB_SHA}"
-          head_fetch=("${head_commit}")
-          final_ci=false
-          if [ "${event}" = "workflow_dispatch" ] && [ -n "${FINAL_CI_PR_NUMBER:-}" ]; then
-            # Final-CI dispatch run (Phase 4): the checkout is the PR's merge
-            # ref, so HEAD is GitHub's test merge and its first parent is the
-            # base tip, exactly what a pull_request run's base.sha names. The
-            # base is resolved below and exported for the later steps.
-            if ! [[ "${FINAL_CI_PR_NUMBER}" =~ ^[1-9][0-9]*$ ]]; then
-              echo "::error::Shallow checkout: final-CI pr_number is not a pull request number."
-              exit 1
-            fi
-            final_ci=true
-            event="pull_request"
-            head_commit="$(git rev-parse HEAD)"
-            head_fetch=("${head_commit}")
-            if [ "${CI_FINAL_MERGE_REF_LOCAL_MERGE:-}" = "${head_commit}" ]; then
-              # scripts/ci_final_merge_ref_fresh.sh built this merge locally;
-              # origin has only its parents, which carry the same history.
-              head_fetch=("$(git rev-parse "${head_commit}^1")" "${GITHUB_SHA}")
-            fi
-          fi
-          case "${GITHUB_REF:-}" in
-            refs/heads/orchestrator/project-*) project_push=true ;;
-            *) project_push=false ;;
-          esac
-          if [ "${event}" != "pull_request" ] && [ "${project_push}" != "true" ]; then
-            # Pushes to main and stable read no base: the Prepare steps are off and
-            # CLAUDE_PARITY_PR_BASE_SHA is empty.
-            echo "Shallow checkout: ${event:-unknown} on ${GITHUB_REF:-unknown} reads no base commit; nothing to fetch."
-            exit 0
-          fi
-          main_refspec="+refs/heads/main:refs/remotes/origin/main"
-          if ! shallow_fetch --depth=200 origin "${head_fetch[@]}" "${main_refspec}"; then
-            echo "::error::Shallow checkout: could not fetch history for ${head_commit} and main from origin."
-            exit 1
-          fi
-          base="${PR_BASE_SHA:-${PUSH_BEFORE_SHA:-}}"
-          if [ "${final_ci}" = "true" ]; then
-            # The run's check-runs attach to GITHUB_SHA (the dispatched branch
-            # tip), so the merge ref must merge exactly that head: a stale
-            # merge ref would report another head's results on this one.
-            merged_head="$(git rev-parse --verify --quiet "${head_commit}^2" || true)"
-            if [ "${merged_head}" != "${GITHUB_SHA}" ]; then
-              echo "::error::Shallow checkout: refs/pull/${FINAL_CI_PR_NUMBER}/merge merges ${merged_head:-no second parent}, not the dispatched head ${GITHUB_SHA}; this run cannot report on that head."
-              exit 1
-            fi
-            base="$(git rev-parse --verify --quiet "${head_commit}^1" || true)"
-            # One read for the base branch name (the Prepare step skips PRs
-            # into stable, as pull_request runs do); a failed read only warns.
-            final_base_ref="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${FINAL_CI_PR_NUMBER}" --jq '.base.ref // ""' 2>/dev/null || true)"
-            if ! [[ "${final_base_ref}" =~ ^[A-Za-z0-9._/-]+$ ]]; then
-              echo "::warning::Shallow checkout: could not read the base branch of PR #${FINAL_CI_PR_NUMBER}; the template-parity Prepare step runs as for a non-stable base."
-              final_base_ref=""
-            fi
-            {
-              echo "CI_FINAL_PR_BASE_SHA=${base}"
-              echo "CI_FINAL_PR_BASE_REF=${final_base_ref}"
-            } >> "${GITHUB_ENV}"
-          fi
-          shown_base="${base:-empty}"
-          base_usable=false
-          if [[ "${base}" =~ ^[0-9a-f]{40}$ ]]; then
-            if [ -n "${base//0/}" ]; then
-              if git cat-file -e "${base}^{commit}" 2>/dev/null || shallow_fetch --depth=1 origin "${base}"; then
-                base_usable=true
-              fi
-            fi
-          elif [ -n "${base}" ]; then
-            shown_base="invalid"
-          fi
-          if [ "${base_usable}" != "true" ]; then
-            if [ "${event}" = "pull_request" ]; then
-              echo "::error::Shallow checkout: the pull request base ${shown_base} is not a commit origin can serve; parity and drift tests cannot run."
-              exit 1
-            fi
-            echo "::warning::Shallow checkout: push before=${shown_base} is not a reachable commit; the Prepare step falls back to the merge-base with main."
-            base=""
-          fi
-          history_ready() {
-            if [ -z "${base}" ]; then
-              git merge-base HEAD origin/main >/dev/null 2>&1
-            elif [ "${event}" = "pull_request" ]; then
-              git merge-base "${base}" HEAD >/dev/null 2>&1
-            fi
-          }
-          if ! history_ready; then
-            if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then
-              echo "Shallow checkout: the merge-base is deeper than the 200-commit window; unshallowing ${head_commit} and main."
-              if ! shallow_fetch --unshallow origin "${head_fetch[@]}" "${main_refspec}"; then
-                echo "::error::Shallow checkout: could not unshallow ${head_commit} and main from origin."
-                exit 1
-              fi
-            fi
-            if ! history_ready; then
-              echo "::error::Shallow checkout: no common history between ${base:-HEAD} and HEAD/main after unshallow; parity and drift tests cannot run."
-              exit 1
-            fi
-          fi
-          echo "Shallow checkout: history ready for ${head_commit} (base=${base:-none})."
+        run: bash scripts/ci_shallow_fetch_base.sh
 
       - name: Setup Python
         uses: actions/setup-python@v7
@@ -2684,7 +2231,8 @@ jobs:
     # #10413 tried the validation self-test step in group 1 (cancelled at
     # its 30-minute timeout in final CI run 46495389189) and group 3; it
     # runs in tests-system-python leg 7 instead (see that step), and since
-    # #10884 in tests-system-python leg 14.
+    # #10884 in tests-system-python leg 14, and since #11156 in
+    # tests-system-python leg 4; since #11233 in tests-system-python leg 25.
     # Since #10443, group 0 pins the review-pipeline plumbing step (moved from
     # group 1), and the CI wiring guard part 1 step runs in
     # tests-heal-plan-and-validation (moved from group 1, which took 27m00s
@@ -2715,13 +2263,38 @@ jobs:
     # unblock 4m17s, judges 0m11s, harness 0m10s). Group 4 now runs only its
     # poll slice: about 22m28s in that run (27m06s minus the 4m38s moved),
     # seconds under budget-watch's 22m30s warning line (0.75 x 30 minutes,
-    # scripts/ci_budget_watch.py). No pinned step is left to move, so the
-    # next job_duration warning for group 4 needs the poll slice rebalanced.
+    # scripts/ci_budget_watch.py). No pinned step was left to move, so the
+    # next job_duration warning needed the poll slice rebalanced; #11155 did
+    # that (below).
+    # Since #11155, 1/6 of the post-fast-fail tests (167 of 1004, every test
+    # at sorted index i with i % 6 == 5, scripts/ci_poll_test_subsets.py) run
+    # in "Orchestrate poll process offloaded unit tests" on tests-system-python
+    # legs 4, 10, 19 and 23. Group 3's slice took 22m45s of its 30 minutes in
+    # run 48865693539; each group now splits 837 tests instead of 1004, an
+    # estimated 19m slice (an estimate from that one run, not a measurement).
+    # Those legs run the offloaded tests on Python 3.12 too (a 3.12 venv from
+    # setup-python with update-environment: false), as this job does.
+    # Since #11181, the prebuilt sandbox image, review sandbox build retry and
+    # tracking comment cap steps run in tests-system-python legs 12, 0 and 24
+    # (moved from group 2, which took 23m53s of its 30 minutes, run
+    # 48923888257; slice 23m05s). Group 2 now pins no step.
+    # Since #11196, "Orchestrate poll implementation-failed regression
+    # fast-fail" runs in tests-system-python leg 4, after the offloaded poll
+    # tests (group 0 took 23m19s of its 30 minutes, run 48963765188: slice
+    # 21m05s, fast-fail 2m01s). Group 0 now pins no step.
+    # Since #11291, 1/3 of the post-fast-fail tests (every test at sorted
+    # index i with i % 3 == 2) run in the offload step, on tests-system-python
+    # legs 4, 9, 10, 16, 18, 19, 22 and 23. Group 1's slice took 22m26s of
+    # the job's 23m08s in run 49336800990; the five groups now split about
+    # 676 tests instead of about 845 (about 135 each instead of about 169),
+    # an estimated 18m slice (from that one run, not a measurement).
     # Skipped in quick mode (Phase 4): only static-checks runs there.
     # Push to main (issue #10156): skipped while tests-main-delta's selection
     # holds; runs when that job asks for the full suite (full_required).
+    # Issue #11094: also runs in a held delta run whose selection named this
+    # job in delta_owner_jobs (a sharded test file this job already splits).
     needs: tests-main-delta
-    if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (((github.event_name != 'push' || ((github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false') && (!startsWith(github.ref, 'refs/heads/orchestrator/project-') || vars.INTEGRATION_PUSH_DELTA_CI_ENABLED == 'false'))) && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true')) || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
+    if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (((github.event_name != 'push' || ((github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false') && (!startsWith(github.ref, 'refs/heads/orchestrator/project-') || vars.INTEGRATION_PUSH_DELTA_CI_ENABLED == 'false'))) && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true')) || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true') || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'false' && contains(needs.tests-main-delta.outputs.delta_owner_jobs, ',orchestrate-poll,')))"
     runs-on: ${{ inputs.runner_image || 'ubuntu-26.04' }}
     strategy:
       # Every group reports on its own; `lint` fails if any of them fails.
@@ -2767,44 +2340,15 @@ jobs:
           python3 -m pip install yamllint coverage pyyaml jsonschema jinja2 pytest ruff
 
       - name: Derive orchestrate poll test subsets
+        # Since #11155 the selection lives in scripts/ci_poll_test_subsets.py,
+        # which tests-system-python's "Orchestrate poll process offloaded unit
+        # tests" step also runs, so both jobs derive identical lists. The
+        # remaining file no longer holds the offload subset (about 1/3 of the
+        # post-fast-fail tests since #11291, 1/6 before); the fast-fail file is
+        # unchanged.
         run: |
           set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 - <<'PY'
-          import ast
-          from pathlib import Path
-
-          module = ast.parse(
-              Path("tests/test_orchestrate_poll_process.py").read_text(encoding="utf-8")
-          )
-          tests = [
-              node.name
-              for node in module.body
-              if isinstance(node, ast.FunctionDef) and node.name.startswith("test_")
-          ]
-          tests.sort()
-
-          fast_fail = [name for name in tests if name.startswith("test_implementation_failed_")]
-          if not fast_fail:
-              raise SystemExit("No implementation-failed orchestrate-poll regression tests found")
-
-          fast_fail_set = set(fast_fail)
-          remaining = [name for name in tests if name not in fast_fail_set]
-          if not remaining:
-              raise SystemExit(
-                  "Fast-fail selection unexpectedly captured the entire orchestrate-poll test module"
-              )
-
-          Path("/tmp/orchestrate_poll_fast_fail_tests.txt").write_text("\n".join(fast_fail) + "\n")
-          Path("/tmp/orchestrate_poll_remaining_tests.txt").write_text("\n".join(remaining) + "\n")
-          PY
-
-      - name: Orchestrate poll implementation-failed regression fast-fail
-        # The fast-fail subset is not part of the group split; run it once.
-        if: strategy.job-index == 0
-        run: |
-          set -euo pipefail
-          mapfile -t selected_tests < /tmp/orchestrate_poll_fast_fail_tests.txt
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_orchestrate_poll_process.py "${selected_tests[@]}"
+          PYTHONDONTWRITEBYTECODE=1 python3 scripts/ci_poll_test_subsets.py --module tests/test_orchestrate_poll_process.py --out-dir /tmp
 
       - name: Orchestrate poll process unit tests
         env:
@@ -3013,18 +2557,6 @@ jobs:
             exit 1
           fi
 
-      - name: Prebuilt sandbox image tests
-        if: strategy.job-index == 2
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_sandbox_image.py
-
-      - name: Review sandbox image build retry tests
-        if: strategy.job-index == 2
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_review_sandbox_build_retry.py
-
       # Moved on from tests-release-and-log-analysis, which took 19m01s of its
       # 20 minutes on main (run 45035315687, budget-watch issue #9966), to
       # group 1. The run's step timings were not readable, so the pick is an
@@ -3109,36 +2641,6 @@ jobs:
           # The fake docker lives in a temp dir, so TMPDIR must allow executables.
           TMPDIR="${RUNNER_TEMP}" PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_clarify_sandbox_base_image_preseed.py
 
-      # Moved on from tests-heal-plan-and-validation, which took 18m44s of its
-      # 20 minutes on main (run 45931627782, budget-watch issue #10200), to
-      # group 2. The run's step timings were not readable, so the pick is an
-      # estimate from test and subprocess counts (about 65 tests and 45
-      # subprocess sites), not timings. This job has the only 30-minute
-      # budget. Group choice: groups 3 and 2 pinned the least load when this
-      # was planned (group 3 only the single-file module step, group 2 four
-      # steps); the three review steps of the same move went to group 3, so
-      # this one and the workflow log analysis step went to group 2. Name and
-      # body unchanged; only the group guard is new. This job also checks out
-      # at depth 1, like the heal job.
-      # In the older text below, "the hooks job" is tests-hooks-and-orchestrator
-      # and "this job" is tests-heal-plan-and-validation.
-      # Moved from tests-hooks-and-orchestrator, which took 15m09s of its 20
-      # minutes on main (run 38508333607, budget-watch issue #7366). Step
-      # timings were not readable when this was planned; these are the hooks
-      # job's heaviest subprocess-driven steps. None needs git history, the
-      # prepared .claude/ live copies or Node, which only the hooks job has.
-      # Three of those six steps (the Claude-engine judges, the validation
-      # harness sandbox and the check-failure triage security tests) moved on
-      # to tests-release-and-log-analysis after this job took 15m19s of its
-      # 20 minutes on main (run 38564033998, budget-watch issue #7383).
-      # The activation verification step moved on to
-      # tests-release-and-log-analysis in #8279.
-      - name: Tracking issue comment cap tests
-        if: strategy.job-index == 2
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_tracking_comment_cap.py tests/test_tg_helpers_cleanup.py tests/test_tg_tracking_write_status.py
-
   tests-system-python:
     # The whole pytest-collected tests/ suite on the runner's own
     # /usr/bin/python3 (#9233). The unattended pipelines (plan, clarify,
@@ -3159,6 +2661,11 @@ jobs:
     # Since #10884 the validation self-test step runs on leg 14, and leg 7
     # runs leg 14's two #10432 steps (leg 7 took 27m03s of its 30 minutes,
     # run 47921070076).
+    # Since #11156 the validation self-test step runs on leg 4, and leg 14
+    # runs leg 4's two #10432 steps and the #10956 harness step (leg 14 took
+    # 22m38s of its 30 minutes, run 48865693539).
+    # Since #11233 the validation self-test step runs on leg 25, and leg 4
+    # runs leg 25's #10432 step (see the job comment below).
     # Since #10587, legs 21, 31, 30 and 18 also run the validation bootstrap,
     # merge-train, workflow log analysis and post-Codex recovery steps after
     # their shard (moved from orchestrate-poll (2), which took 27m35s of its
@@ -3196,7 +2703,54 @@ jobs:
     # (48710358399) and 21m01s (48696137490) on main, 9-11 minutes of it in
     # part 1; PR #10808's final CI run 48740129328 ran its shard for 906s and
     # was cancelled at the 30-minute limit inside part 1. Leg 28 took 11-12
-    # minutes in run 48736637967; leg 5's main-branch time was not read.
+    # minutes in run 48736637967. No main run after #11127 had finished when
+    # #11144 was planned, so legs 28 and 5 have not yet been measured with
+    # their part. budget-watch (scripts/ci_budget_watch.py) times both only
+    # on main runs where this job runs: scheduled runs, pushes where
+    # tests-main-delta sets full_required, and pushes with
+    # MAIN_PUSH_DELTA_CI_ENABLED=false; on other main pushes the legs are
+    # skipped and not timed. A leg at 22m30s (0.75 of 30 minutes) always
+    # logs a ::warning::CI_BUDGET line. It opens an ai:ci-budget issue for
+    # that leg, even while another leg's issue is in its re-file cooldown
+    # (#11121), but not while any tests-system-python issue is open (all
+    # legs share the base-name marker; logged action=exists), and not below
+    # 27 minutes (0.9) within 7 days of that same leg's closed issue
+    # (action=cooldown). The issue, or a CI_BUDGET warning for leg 28 or 5,
+    # is the trigger to move single modules between the promote-cycle parts, or
+    # to move a part to another measured leg under the #10432, #10628,
+    # #10662, #10703 and #10956 per-leg caps. Leg 14 stays the validation
+    # self-test leg, and no part goes on leg 25.
+    # Since #11155, legs 4, 10, 19 and 23 also run "Orchestrate poll process
+    # offloaded unit tests" after their shard: 1/6 of
+    # tests/test_orchestrate_poll_process.py (167 of 1004 post-fast-fail tests)
+    # moved out of the orchestrate-poll groups, whose slice took 22m45s of 30
+    # minutes in run 48865693539 (group 3). Each leg takes about 42 tests,
+    # estimated at 4-5 minutes (not measured). They run on Python 3.12 like
+    # orchestrate-poll, from "Setup Python 3.12 for offloaded orchestrate poll
+    # tests" (update-environment: false, so PATH keeps /usr/bin/python3's venv).
+    # Since #11291 the offload is 1/3 of the post-fast-fail tests and legs 9,
+    # 16, 18 and 22 run it too (eight legs, still about 42 tests each), after
+    # orchestrate-poll (1)'s slice took 22m26s in run 49336800990.
+    # Since #11181, legs 12, 0 and 24 also run "Prebuilt sandbox image tests",
+    # "Review sandbox image build retry tests" and "Tracking issue comment cap
+    # tests", one step per leg, moved from orchestrate-poll group 2 (23m53s of
+    # its 30 minutes, run 48923888257; slice 23m05s). Every leg had already
+    # taken a moved step, so these share three #10662 legs (12, 0 and 24). In
+    # that run legs 0 and 24 had the most headroom (19m55s and 19m41s) and
+    # leg 12 had 18m05s.
+    # Since #11196, leg 4 also runs "Orchestrate poll implementation-failed
+    # regression fast-fail" after its offloaded poll tests, from the same
+    # Python 3.12 venv, moved from orchestrate-poll group 0 (23m19s of its 30
+    # minutes, run 48963765188; slice 21m05s, fast-fail 2m01s).
+    # Since #11233, "Validation self-test unit tests" runs on leg 25, not
+    # leg 4, and leg 25's "Review autofix force-tick REPOSITORY env contract
+    # test" (#10432) and "Review conflict-resolve sandbox-only tests" (#10662)
+    # run on leg 4 instead; only the three guards changed. Leg 4 took 27m27s
+    # of its 30 minutes in run 49118218994 (shard 13m31s, self-test 6m43s,
+    # offloaded poll tests 4m57s, fast-fail 2m00s); leg 25 took 11m36s. Leg
+    # 25 is now the validation self-test leg, superseding "Leg 14 stays the
+    # validation self-test leg" above; no promote-cycle part goes on leg 25
+    # still holds.
     # #10459: the repository owner raised this job's limit from 20 to 30
     # minutes, as #9916 did for orchestrate-poll and #10400 for
     # tests-heal-plan-and-validation. In final CI run 46597811875 leg 7 ran
@@ -3211,8 +2765,10 @@ jobs:
     # Skipped in quick mode (Phase 4): only static-checks runs there.
     # Push to main (issue #10156): skipped while tests-main-delta's selection
     # holds; runs when that job asks for the full suite (full_required).
+    # Issue #11094: also runs in a held delta run whose selection named this
+    # job in delta_owner_jobs (a sharded test file this job already splits).
     needs: tests-main-delta
-    if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (((github.event_name != 'push' || ((github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false') && (!startsWith(github.ref, 'refs/heads/orchestrator/project-') || vars.INTEGRATION_PUSH_DELTA_CI_ENABLED == 'false'))) && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true')) || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
+    if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (((github.event_name != 'push' || ((github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false') && (!startsWith(github.ref, 'refs/heads/orchestrator/project-') || vars.INTEGRATION_PUSH_DELTA_CI_ENABLED == 'false'))) && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true')) || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true') || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'false' && contains(needs.tests-main-delta.outputs.delta_owner_jobs, ',tests-system-python,')))"
     runs-on: ${{ inputs.runner_image || 'ubuntu-26.04' }}
     timeout-minutes: 30
     strategy:
@@ -3280,133 +2836,7 @@ jobs:
           PUSH_BEFORE_SHA: ${{ github.event.before }}
           FINAL_CI_PR_NUMBER: ${{ github.event_name == 'workflow_dispatch' && inputs.pr_number || '' }}
           GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          # The checkout above is depth 1 (cut-ci-runner-time Phase 1). Two readers
-          # need more than the checked-out commit: tests/claude_template_drift.py
-          # diffs `base...HEAD`, which needs the merge-base, and the Prepare step's
-          # sync runs a per-path `git log` and `merge-base --is-ancestor`. So this
-          # step fetches a 200-commit window of HEAD and main plus the base (or push
-          # before) commit, and unshallows those two refs only when the merge-base
-          # is deeper. A missing commit fails the job; it never skips the parity or
-          # drift tests.
-          retry_delay="${SHALLOW_FETCH_RETRY_DELAY_SECONDS:-5}"
-          case "${retry_delay}" in
-            ''|*[!0-9]*) retry_delay=5 ;;
-          esac
-          shallow_fetch() {
-            local attempt
-            for attempt in 1 2 3; do
-              if git fetch --no-tags --quiet "$@"; then
-                return 0
-              fi
-              if [ "${attempt}" -lt 3 ]; then
-                sleep "$(( attempt * retry_delay ))"
-              fi
-            done
-            return 1
-          }
-          event="${GITHUB_EVENT_NAME:-}"
-          head_commit="${GITHUB_SHA}"
-          head_fetch=("${head_commit}")
-          final_ci=false
-          if [ "${event}" = "workflow_dispatch" ] && [ -n "${FINAL_CI_PR_NUMBER:-}" ]; then
-            # Final-CI dispatch run (Phase 4): the checkout is the PR's merge
-            # ref, so HEAD is GitHub's test merge and its first parent is the
-            # base tip, exactly what a pull_request run's base.sha names. The
-            # base is resolved below and exported for the later steps.
-            if ! [[ "${FINAL_CI_PR_NUMBER}" =~ ^[1-9][0-9]*$ ]]; then
-              echo "::error::Shallow checkout: final-CI pr_number is not a pull request number."
-              exit 1
-            fi
-            final_ci=true
-            event="pull_request"
-            head_commit="$(git rev-parse HEAD)"
-            head_fetch=("${head_commit}")
-            if [ "${CI_FINAL_MERGE_REF_LOCAL_MERGE:-}" = "${head_commit}" ]; then
-              # scripts/ci_final_merge_ref_fresh.sh built this merge locally;
-              # origin has only its parents, which carry the same history.
-              head_fetch=("$(git rev-parse "${head_commit}^1")" "${GITHUB_SHA}")
-            fi
-          fi
-          case "${GITHUB_REF:-}" in
-            refs/heads/orchestrator/project-*) project_push=true ;;
-            *) project_push=false ;;
-          esac
-          if [ "${event}" != "pull_request" ] && [ "${project_push}" != "true" ]; then
-            # Pushes to main and stable read no base: the Prepare steps are off and
-            # CLAUDE_PARITY_PR_BASE_SHA is empty.
-            echo "Shallow checkout: ${event:-unknown} on ${GITHUB_REF:-unknown} reads no base commit; nothing to fetch."
-            exit 0
-          fi
-          main_refspec="+refs/heads/main:refs/remotes/origin/main"
-          if ! shallow_fetch --depth=200 origin "${head_fetch[@]}" "${main_refspec}"; then
-            echo "::error::Shallow checkout: could not fetch history for ${head_commit} and main from origin."
-            exit 1
-          fi
-          base="${PR_BASE_SHA:-${PUSH_BEFORE_SHA:-}}"
-          if [ "${final_ci}" = "true" ]; then
-            # The run's check-runs attach to GITHUB_SHA (the dispatched branch
-            # tip), so the merge ref must merge exactly that head: a stale
-            # merge ref would report another head's results on this one.
-            merged_head="$(git rev-parse --verify --quiet "${head_commit}^2" || true)"
-            if [ "${merged_head}" != "${GITHUB_SHA}" ]; then
-              echo "::error::Shallow checkout: refs/pull/${FINAL_CI_PR_NUMBER}/merge merges ${merged_head:-no second parent}, not the dispatched head ${GITHUB_SHA}; this run cannot report on that head."
-              exit 1
-            fi
-            base="$(git rev-parse --verify --quiet "${head_commit}^1" || true)"
-            # One read for the base branch name (the Prepare step skips PRs
-            # into stable, as pull_request runs do); a failed read only warns.
-            final_base_ref="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${FINAL_CI_PR_NUMBER}" --jq '.base.ref // ""' 2>/dev/null || true)"
-            if ! [[ "${final_base_ref}" =~ ^[A-Za-z0-9._/-]+$ ]]; then
-              echo "::warning::Shallow checkout: could not read the base branch of PR #${FINAL_CI_PR_NUMBER}; the template-parity Prepare step runs as for a non-stable base."
-              final_base_ref=""
-            fi
-            {
-              echo "CI_FINAL_PR_BASE_SHA=${base}"
-              echo "CI_FINAL_PR_BASE_REF=${final_base_ref}"
-            } >> "${GITHUB_ENV}"
-          fi
-          shown_base="${base:-empty}"
-          base_usable=false
-          if [[ "${base}" =~ ^[0-9a-f]{40}$ ]]; then
-            if [ -n "${base//0/}" ]; then
-              if git cat-file -e "${base}^{commit}" 2>/dev/null || shallow_fetch --depth=1 origin "${base}"; then
-                base_usable=true
-              fi
-            fi
-          elif [ -n "${base}" ]; then
-            shown_base="invalid"
-          fi
-          if [ "${base_usable}" != "true" ]; then
-            if [ "${event}" = "pull_request" ]; then
-              echo "::error::Shallow checkout: the pull request base ${shown_base} is not a commit origin can serve; parity and drift tests cannot run."
-              exit 1
-            fi
-            echo "::warning::Shallow checkout: push before=${shown_base} is not a reachable commit; the Prepare step falls back to the merge-base with main."
-            base=""
-          fi
-          history_ready() {
-            if [ -z "${base}" ]; then
-              git merge-base HEAD origin/main >/dev/null 2>&1
-            elif [ "${event}" = "pull_request" ]; then
-              git merge-base "${base}" HEAD >/dev/null 2>&1
-            fi
-          }
-          if ! history_ready; then
-            if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then
-              echo "Shallow checkout: the merge-base is deeper than the 200-commit window; unshallowing ${head_commit} and main."
-              if ! shallow_fetch --unshallow origin "${head_fetch[@]}" "${main_refspec}"; then
-                echo "::error::Shallow checkout: could not unshallow ${head_commit} and main from origin."
-                exit 1
-              fi
-            fi
-            if ! history_ready; then
-              echo "::error::Shallow checkout: no common history between ${base:-HEAD} and HEAD/main after unshallow; parity and drift tests cannot run."
-              exit 1
-            fi
-          fi
-          echo "Shallow checkout: history ready for ${head_commit} (base=${base:-none})."
+        run: bash scripts/ci_shallow_fetch_base.sh
 
       - name: Prepare template-only PR live copies for system-Python tests
         if: >-
@@ -3681,8 +3111,27 @@ jobs:
       # still takes no other moved step. If budget-watch flags
       # tests-system-python (14), read its step timings and this step's
       # CI_SUBTEST_END lines first.
+      # Moved again, within tests-system-python, from leg 14 to leg 4
+      # (#11156): tests-system-python (14) took 22m38s of its 30 minutes (run
+      # 48865693539), 14m26s in its shard and 7m57s in this step. Leg 4 took
+      # 10m07s in that run (most headroom), so it reaches about 17.5 minutes
+      # with this step; that figure is an estimate from that one run. Leg 4's
+      # three moved steps (two #10432, one #10956) moved to leg 14 so the
+      # self-test leg still takes no other moved step. If budget-watch flags
+      # tests-system-python (4), read its step timings and this step's
+      # CI_SUBTEST_END lines first.
+      # Moved again, within tests-system-python, from leg 4 to leg 25
+      # (#11233): tests-system-python (4) took 27m27s of its 30 minutes (run
+      # 49118218994): shard 13m31s, this step 6m43s, offloaded poll tests
+      # 4m57s, fast-fail 2m00s. Leg 25 took 11m36s in that run (most
+      # headroom), so it reaches about 18 minutes with this step; that figure
+      # is an estimate from that one run. Leg 25's two moved steps (one
+      # #10432, one #10662) moved to leg 4 so the self-test leg again takes no
+      # other moved step; this also clears the leg-4 collision with #11196's
+      # fast-fail step. If budget-watch flags tests-system-python (25), read
+      # its step timings and this step's CI_SUBTEST_END lines first.
       - name: Validation self-test unit tests
-        if: strategy.job-index == 14
+        if: strategy.job-index == 25
         run: |
           set -euo pipefail
           # One entry per original command, in the original order. py:<path>
@@ -3841,6 +3290,279 @@ jobs:
             exit 1
           fi
 
+      # Issue #11155 (budget-watch, run 48865693539): orchestrate-poll (3)'s
+      # "Orchestrate poll process unit tests" slice took 22m45s of its 30
+      # minutes, and no group-pinned step was left to move. That step is one
+      # matrix-sliced step, so it cannot move unchanged; instead 1/6 of its
+      # tests (167 of 1004) run here, on legs 4, 10, 19 and 23, which had the
+      # most headroom in that run (18m40s-19m53s of 30 minutes). Estimates
+      # from that one run, not measurements: about 4m45s plus setup per leg,
+      # and about 19m per orchestrate-poll group slice. Job ids, existing job
+      # and step names, matrices and timeout-minutes are unchanged; deleting this step,
+      # the Python 3.12 setup step before it and the offload split in
+      # scripts/ci_poll_test_subsets.py reverts it.
+      # Interpreter: orchestrate-poll and the production poller
+      # (orchestrate_poll.yml) run Python 3.12, so the offloaded tests keep
+      # running on 3.12 here. The setup step below uses update-environment:
+      # false, so it leaves PATH and this job's /usr/bin/python3 venv
+      # (#9233) alone; the offload step puts a 3.12 venv first on PATH for its
+      # own shell only. The "System-Python test shard" step still runs every
+      # poll test on the system Python, as before #11155.
+      # Since #11291 (budget-watch, run 49336800990): orchestrate-poll (1)'s
+      # slice took 22m26s of the job's 23m08s, still over the 22m30s warning
+      # line, and no group-pinned step big enough was left to move. The
+      # offload share grew from 1/6 to 1/3 (i % 3 == 2 in
+      # scripts/ci_poll_test_subsets.py) and runs on eight legs: 4, 10, 19 and
+      # 23 as before plus 9, 16, 18 and 22. Headroom in that run: leg 18
+      # 18m44s, leg 16 17m54s, leg 9 17m13s and leg 22 17m12s of 30 minutes.
+      # Skipped: leg 24 (19m56s) runs a #11181 move, leg 15 (18m13s) runs
+      # "Promote cycle unit tests (moved part 2)" (#10894), and leg 14
+      # (17m20s) is the #11156 source leg (22m38s before that move); none of
+      # the four added legs runs a promote-cycle part, a #11181 move or the
+      # validation self-test. Each leg still takes about 42 tests.
+      # Estimates from that one run, not measurements: about 4m45s plus about
+      # 1m setup per leg, and about 18m per orchestrate-poll group slice.
+      # Restoring 6/5 in the script and the four-leg list here reverts it.
+      - name: Setup Python 3.12 for offloaded orchestrate poll tests
+        id: poll_offload_python
+        if: strategy.job-index == 4 || strategy.job-index == 9 || strategy.job-index == 10 || strategy.job-index == 16 || strategy.job-index == 18 || strategy.job-index == 19 || strategy.job-index == 22 || strategy.job-index == 23
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          update-environment: false
+
+      - name: Orchestrate poll process offloaded unit tests
+        if: strategy.job-index == 4 || strategy.job-index == 9 || strategy.job-index == 10 || strategy.job-index == 16 || strategy.job-index == 18 || strategy.job-index == 19 || strategy.job-index == 22 || strategy.job-index == 23
+        env:
+          CI_POLL_TEST_SHARDS: ${{ vars.CI_POLL_TEST_SHARDS || '4' }}
+          CI_POLL_OFFLOAD_LEGS: "4 9 10 16 18 19 22 23"
+          CI_POLL_OFFLOAD_SHARD_INDEX: ${{ strategy.job-index }}
+          CI_POLL_OFFLOAD_PYTHON: ${{ steps.poll_offload_python.outputs.python-path }}
+        run: |
+          set -euo pipefail
+          # Issue #11155: the offload subset of tests/test_orchestrate_poll_process.py
+          # (every post-fast-fail test at sorted index i with i % 3 == 2,
+          # scripts/ci_poll_test_subsets.py) runs here instead of in orchestrate-poll.
+          # The legs in CI_POLL_OFFLOAD_LEGS each take the `NR % total == n` share at
+          # their position in that list, then shard it locally exactly as "Orchestrate
+          # poll process unit tests" does; the shard, reap and judge block below is a
+          # copy of that step's. orchestrate-poll's Derive step runs the same script,
+          # so the groups and these legs together run every test exactly once.
+          shards="${CI_POLL_TEST_SHARDS:-4}"
+          if ! [ "${shards}" -ge 1 ] 2>/dev/null; then
+            echo "::warning::CI_POLL_TEST_SHARDS='${shards}' is not a positive integer; falling back to 1 (sequential)."
+            shards=1
+          fi
+
+          # The leg's position in CI_POLL_OFFLOAD_LEGS picks its share. A leg the
+          # step's `if:` runs but the list does not name would drop a share of the
+          # offload subset, so fail instead of falling back.
+          read -r -a offload_leg_list <<< "${CI_POLL_OFFLOAD_LEGS:-}"
+          offload_legs="${#offload_leg_list[@]}"
+          offload_leg=""
+          for offload_leg_position in "${!offload_leg_list[@]}"; do
+            if [ "${offload_leg_list[${offload_leg_position}]}" = "${CI_POLL_OFFLOAD_SHARD_INDEX:-}" ]; then
+              offload_leg="${offload_leg_position}"
+            fi
+          done
+          if [ -z "${offload_leg}" ] || ! [ "${offload_legs}" -ge 1 ] 2>/dev/null; then
+            echo "::error::Invalid orchestrate-poll offload leg '${CI_POLL_OFFLOAD_SHARD_INDEX:-}': not in CI_POLL_OFFLOAD_LEGS='${CI_POLL_OFFLOAD_LEGS:-}'."
+            exit 1
+          fi
+
+          # Run on Python 3.12 like orchestrate-poll (the tests and the scripts
+          # they start call python3 from PATH). The venv is first on PATH for
+          # this step only; fail rather than fall back to the system Python.
+          offload_python="${CI_POLL_OFFLOAD_PYTHON:-}"
+          if [ -z "${offload_python}" ] || [ ! -x "${offload_python}" ]; then
+            echo "::error::Python 3.12 for the offloaded orchestrate-poll tests is missing (CI_POLL_OFFLOAD_PYTHON='${offload_python}')."
+            exit 1
+          fi
+          offload_venv="${RUNNER_TEMP:-/tmp}/poll-offload-python-venv"
+          "${offload_python}" -m venv "${offload_venv}"
+          export PATH="${offload_venv}/bin:${PATH}"
+          python3 -m pip install yamllint coverage pyyaml jsonschema jinja2 pytest ruff
+          offload_python_version="$(python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])')"
+          if [ "${offload_python_version}" != "3.12" ]; then
+            echo "::error::Offloaded orchestrate-poll tests need Python 3.12; python3 on PATH is ${offload_python_version}."
+            exit 1
+          fi
+          echo "orchestrate-poll offload python: $(command -v python3) $(python3 --version 2>&1)"
+
+          PYTHONDONTWRITEBYTECODE=1 python3 scripts/ci_poll_test_subsets.py --module tests/test_orchestrate_poll_process.py --out-dir /tmp
+
+          awk -v n="${offload_leg}" -v total="${offload_legs}" 'NR % total == n' \
+            /tmp/orchestrate_poll_offload_tests.txt > /tmp/orchestrate_poll_offload_leg_tests.txt
+          if ! [ -s /tmp/orchestrate_poll_offload_leg_tests.txt ]; then
+            echo "::error::orchestrate-poll offload leg ${offload_leg} of ${offload_legs} has no tests."
+            exit 1
+          fi
+          echo "orchestrate-poll offload leg ${offload_leg} of ${offload_legs} (tests-system-python leg ${CI_POLL_OFFLOAD_SHARD_INDEX}): $(wc -l < /tmp/orchestrate_poll_offload_leg_tests.txt | tr -d '[:space:]') tests"
+
+          # Copied from "Orchestrate poll process unit tests" (its comments explain
+          # each check); tests/test_ci_poll_test_sharding.py runs both judges.
+          rm -f /tmp/poll_shard_*.txt /tmp/poll_shard_*.log /tmp/poll_shard_*.rc
+          shard_pids=()
+          for shard in $(seq 0 "$((shards - 1))"); do
+            awk -v n="${shard}" -v total="${shards}" 'NR % total == n' \
+              /tmp/orchestrate_poll_offload_leg_tests.txt > "/tmp/poll_shard_${shard}.txt"
+            [ -s "/tmp/poll_shard_${shard}.txt" ] || continue
+            (
+              mapfile -t shard_tests < "/tmp/poll_shard_${shard}.txt"
+              set +e
+              PYTHONDONTWRITEBYTECODE=1 python3 tests/test_orchestrate_poll_process.py \
+                "${shard_tests[@]}" > "/tmp/poll_shard_${shard}.log" 2>&1
+              echo "$?" > "/tmp/poll_shard_${shard}.rc"
+            ) &
+            shard_pids+=("$!")
+          done
+
+          for shard_pid in "${shard_pids[@]}"; do
+            wait "${shard_pid}" || true
+          done
+
+          shard_failures=0
+          shard_failure_lines=()
+          shard_failure_summaries=()
+          failed_shard_ids=()
+          for shard in $(seq 0 "$((shards - 1))"); do
+            [ -s "/tmp/poll_shard_${shard}.txt" ] || continue
+            if [ ! -f "/tmp/poll_shard_${shard}.log" ]; then
+              echo "::error::orchestrate-poll shard ${shard} produced no log; its tests did not run"
+              shard_failures=$((shard_failures + 1))
+              shard_failure_lines+=("shard ${shard}: no log recorded, its tests did not run")
+              shard_failure_summaries+=("orchestrate-poll shard ${shard} exit none failed tests: no log (tests did not run)")
+              failed_shard_ids+=("${shard}")
+              continue
+            fi
+            echo "::group::orchestrate-poll shard ${shard} ($(wc -l < "/tmp/poll_shard_${shard}.txt" | tr -d '[:space:]') tests)"
+            cat "/tmp/poll_shard_${shard}.log"
+            echo "::endgroup::"
+            shard_rc="$(cat "/tmp/poll_shard_${shard}.rc" 2>/dev/null || echo 1)"
+            case "${shard_rc}" in
+              ''|*[!0-9]*) shard_rc=1 ;;
+            esac
+            if [ "${shard_rc}" -ne 0 ]; then
+              echo "::error::orchestrate-poll shard ${shard} failed (exit ${shard_rc})"
+              mapfile -t shard_fail_lines < <(grep -a -E '^  FAIL  ' "/tmp/poll_shard_${shard}.log" | head -n 20 || true)
+              if [ "${#shard_fail_lines[@]}" -gt 0 ]; then
+                for shard_fail_line in "${shard_fail_lines[@]}"; do
+                  shard_fail_line="${shard_fail_line//%/%25}"
+                  shard_fail_line="${shard_fail_line//$'\r'/%0D}"
+                  shard_fail_line="${shard_fail_line//$'\n'/%0A}"
+                  echo "::error::orchestrate-poll shard ${shard}: ${shard_fail_line#  }"
+                done
+              else
+                echo "::error::orchestrate-poll shard ${shard} had no FAIL line; last log lines follow"
+                while IFS= read -r shard_tail_line || [ -n "${shard_tail_line}" ]; do
+                  echo "orchestrate-poll shard ${shard} | ${shard_tail_line}"
+                done < <(tail -n 20 "/tmp/poll_shard_${shard}.log" || true)
+              fi
+              shard_failures=$((shard_failures + 1))
+              mapfile -t shard_fail_matches < <(grep -a -E '^[[:space:]]*FAIL[[:space:]]' "/tmp/poll_shard_${shard}.log" 2>/dev/null || true)
+              if [ "${#shard_fail_matches[@]}" -eq 0 ]; then
+                mapfile -t shard_fail_matches < <(grep -a -E '^TEST_CASE_EVENT: .*"event":"complete"' "/tmp/poll_shard_${shard}.log" 2>/dev/null | grep -a -F '"status":"fail"' || true)
+              fi
+              if [ "${#shard_fail_matches[@]}" -eq 0 ]; then
+                shard_failure_lines+=("shard ${shard}: exit ${shard_rc}, no FAIL line recorded (runner likely died)")
+              else
+                for shard_fail_match in "${shard_fail_matches[@]}"; do
+                  shard_failure_lines+=("shard ${shard}: ${shard_fail_match#"${shard_fail_match%%[![:space:]]*}"}")
+                done
+              fi
+              shard_failed_names="$(grep -a -E '^  FAIL  [A-Za-z0-9_]+:' "/tmp/poll_shard_${shard}.log" \
+                | sed -E 's/^  FAIL  ([A-Za-z0-9_]+):.*/\1/' | awk '!seen[$0]++' || true)"
+              if [ -z "${shard_failed_names}" ]; then
+                shard_failed_list="no FAIL lines (process failure)"
+              else
+                shard_failed_count="$(printf '%s\n' "${shard_failed_names}" | wc -l | tr -d '[:space:]')"
+                shard_failed_list="$(printf '%s\n' "${shard_failed_names}" | head -n 20 | paste -sd ',' - | sed 's/,/, /g')"
+                if [ "${shard_failed_count}" -gt 20 ]; then
+                  shard_failed_list="${shard_failed_list} (+$((shard_failed_count - 20)) more)"
+                fi
+              fi
+              shard_failure_summaries+=("orchestrate-poll shard ${shard} exit ${shard_rc} failed tests: ${shard_failed_list}")
+              failed_shard_ids+=("${shard}")
+            fi
+          done
+          if [ "${shard_failures}" -ne 0 ]; then
+            echo "orchestrate-poll failed-shard summary (full shard logs are in the groups above):"
+            for failed_shard in "${failed_shard_ids[@]}"; do
+              failed_shard_log="/tmp/poll_shard_${failed_shard}.log"
+              if [ ! -f "${failed_shard_log}" ]; then
+                echo "  shard ${failed_shard}: no log; its tests did not run"
+                continue
+              fi
+              failed_test_names="$({ grep -a -m 10 -E '^  FAIL  [A-Za-z0-9_]+:' "${failed_shard_log}" || true; } \
+                | sed -E 's/^  FAIL  ([A-Za-z0-9_]+):.*/\1/' | tr '\n' ' ')"
+              if [ -n "${failed_test_names// /}" ]; then
+                echo "::error::orchestrate-poll shard ${failed_shard} failing tests: ${failed_test_names% }"
+              fi
+              echo "  shard ${failed_shard}: FAIL lines (first 50):"
+              { grep -a -m 50 -E '^  FAIL  ' "${failed_shard_log}" || true; } | sed 's/^/    | /'
+              echo "  shard ${failed_shard}: last 20 log lines:"
+              tail -n 20 "${failed_shard_log}" | sed 's/^/    | /'
+            done
+            shard_failure_shown=0
+            for shard_failure_line in "${shard_failure_lines[@]}"; do
+              if [ "${shard_failure_shown}" -ge 20 ]; then
+                break
+              fi
+              shard_failure_line="${shard_failure_line//$'\r'/}"
+              shard_failure_line="${shard_failure_line:0:400}"
+              shard_failure_line="${shard_failure_line//\%/%25}"
+              echo "::error::orchestrate-poll failing test: ${shard_failure_line}"
+              shard_failure_shown=$((shard_failure_shown + 1))
+            done
+            if [ "${#shard_failure_lines[@]}" -gt 20 ]; then
+              echo "::error::orchestrate-poll failing test: ... and $(( ${#shard_failure_lines[@]} - 20 )) more (see the shard groups above)"
+            fi
+            for shard_failure_summary in "${shard_failure_summaries[@]}"; do
+              echo "::error::${shard_failure_summary}"
+            done
+            echo "::error::${shard_failures} orchestrate-poll shard(s) failed."
+            exit 1
+          fi
+
+      # Issue #11196 (budget-watch, run 48963765188): orchestrate-poll (0) took
+      # 23m19s of its 30 minutes (poll slice 21m05s, this step 2m01s). The
+      # slice is matrix-split and cannot move unchanged, so this step, the only
+      # one pinned to group 0, moved here with its name and test command
+      # unchanged. Leg 4 runs the #11155 offloaded poll tests, so it already
+      # has the Python 3.12 venv this step needs, and it had the most headroom
+      # of the four offload legs in that run (16m12s of 30 minutes). The step
+      # re-derives the subset lists itself instead of reading another step's
+      # /tmp output (#9214), and fails if the venv is missing rather than
+      # falling back to the system Python. Deleting this step and restoring
+      # the `strategy.job-index == 0` step in orchestrate-poll reverts it.
+      # Accepted tradeoff: the step now runs after the leg's shard and offload
+      # steps, so it is skipped when either fails. `always()`/`!cancelled()`
+      # is not used: a skipped offload step leaves no venv, and the prelude
+      # would then report a misleading "venv is missing" error. The
+      # system-Python shards still run the whole module on every run.
+      - name: Orchestrate poll implementation-failed regression fast-fail
+        if: strategy.job-index == 4
+        run: |
+          set -euo pipefail
+          # Issue #11196: run on Python 3.12 like orchestrate-poll, from the venv
+          # "Orchestrate poll process offloaded unit tests" builds on this leg.
+          poll_fast_fail_venv="${RUNNER_TEMP:-/tmp}/poll-offload-python-venv"
+          if [ ! -x "${poll_fast_fail_venv}/bin/python3" ]; then
+            echo "::error::Python 3.12 venv for the orchestrate-poll fast-fail subset is missing (${poll_fast_fail_venv})."
+            exit 1
+          fi
+          export PATH="${poll_fast_fail_venv}/bin:${PATH}"
+          poll_fast_fail_python_version="$(python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])')"
+          if [ "${poll_fast_fail_python_version}" != "3.12" ]; then
+            echo "::error::The orchestrate-poll fast-fail subset needs Python 3.12; python3 on PATH is ${poll_fast_fail_python_version}."
+            exit 1
+          fi
+          echo "orchestrate-poll fast-fail python: $(command -v python3) $(python3 --version 2>&1)"
+          # Re-derive the lists, so this step does not depend on another step's /tmp output (#9214).
+          PYTHONDONTWRITEBYTECODE=1 python3 scripts/ci_poll_test_subsets.py --module tests/test_orchestrate_poll_process.py --out-dir /tmp
+          mapfile -t selected_tests < /tmp/orchestrate_poll_fast_fail_tests.txt
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_orchestrate_poll_process.py "${selected_tests[@]}"
+
       # Moved from tests-promote-stall-and-review, which took 19m08s of its 20
       # minutes on main (run 46245730399, budget-watch issue #10432, re-issued
       # from #10355). The run's step timings could not be read, so the pick is
@@ -3857,6 +3579,10 @@ jobs:
       # legs 17-31 one, and leg 7 none.
       # Since #10884 the validation self-test step runs on leg 14, and leg 7
       # runs leg 14's two steps (k=13 and k=44), so leg 14 takes none.
+      # Since #11156 the self-test step runs on leg 4, so leg 4's two steps
+      # (k=3 and k=34) run on leg 14 and leg 4 takes none.
+      # Since #11233 the self-test step runs on leg 25, so leg 25's step
+      # (k=24, the force-tick step) runs on leg 4 and leg 25 takes none.
       # Like that step, the moved modules now run on the venv built from the
       # runner's /usr/bin/python3, no longer on setup-python 3.12; the
       # catch-all shard step already runs the Python modules under tests/ on
@@ -3887,8 +3613,9 @@ jobs:
           PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_editor_fifo_drain.py
           PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q tests/test_editor_watchdog_kill_contract.py
 
+      # leg 14 since #11156 (was 4)
       - name: Sub-issue closing-PR resolution unit tests
-        if: strategy.job-index == 4
+        if: strategy.job-index == 14
         run: |
           set -euo pipefail
           PYTHONDONTWRITEBYTECODE=1 python3 tests/test_subissue_closing_pr.py
@@ -4028,8 +3755,9 @@ jobs:
           set -euo pipefail
           PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_autofix_failure_log_upload.py
 
+      # Since #11233 on leg 4, not leg 25; only the guard changed.
       - name: Review autofix force-tick REPOSITORY env contract test
-        if: strategy.job-index == 25
+        if: strategy.job-index == 4
         run: |
           set -euo pipefail
           PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_autofix_force_tick_repository_env.py
@@ -4093,8 +3821,9 @@ jobs:
           # commands (budget-watch issue #9362).
           PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_sync_contract_list_union.py
 
+      # leg 14 since #11156 (was 4)
       - name: Review conflict folded-fragment keep test
-        if: strategy.job-index == 4
+        if: strategy.job-index == 14
         run: |
           set -euo pipefail
           PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_conflict_folded_fragment_keep.py
@@ -4206,6 +3935,8 @@ jobs:
       # is "Tracking issue comment cap tests", which stays in orchestrate-poll
       # group 2, and "the two steps below" in the post-Codex paragraph stay
       # in tests-release-and-log-analysis.
+      # (#11181 later moved "Tracking issue comment cap tests" on to
+      # tests-system-python leg 24.)
       # Moved again from tests-promote-stall-and-review, which took 15m33s of
       # its 20 minutes on main (run 41042353484, budget-watch issue #8466).
       # Picked by test and subprocess counts because the run's step timings
@@ -4839,6 +4570,58 @@ jobs:
             tests/test_heal_reproduce_docker_e2e.py \
             tests/test_integration_judge_scope_guard.py tests/test_clarify_sandbox_base_image_preseed.py
 
+      # Moved from orchestrate-poll group 2 (23m53s of 30 minutes, run
+      # 48923888257, budget-watch issue #11181) to leg 12. Name and body
+      # unchanged; only the guard changed.
+      - name: Prebuilt sandbox image tests
+        if: strategy.job-index == 12
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_sandbox_image.py
+
+      # Moved from orchestrate-poll group 2 (23m53s of 30 minutes, run
+      # 48923888257, budget-watch issue #11181) to leg 0. Name and body
+      # unchanged; only the guard changed.
+      - name: Review sandbox image build retry tests
+        if: strategy.job-index == 0
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_review_sandbox_build_retry.py
+
+      # Moved from orchestrate-poll group 2 (23m53s of 30 minutes, run
+      # 48923888257, budget-watch issue #11181) to leg 24. Name and body
+      # unchanged; only the guard changed. In the older text below, "this
+      # job" and "group 2" mean orchestrate-poll and its group 2.
+      # Moved on from tests-heal-plan-and-validation, which took 18m44s of its
+      # 20 minutes on main (run 45931627782, budget-watch issue #10200), to
+      # group 2. The run's step timings were not readable, so the pick is an
+      # estimate from test and subprocess counts (about 65 tests and 45
+      # subprocess sites), not timings. This job has the only 30-minute
+      # budget. Group choice: groups 3 and 2 pinned the least load when this
+      # was planned (group 3 only the single-file module step, group 2 four
+      # steps); the three review steps of the same move went to group 3, so
+      # this one and the workflow log analysis step went to group 2. Name and
+      # body unchanged; only the group guard is new. This job also checks out
+      # at depth 1, like the heal job.
+      # In the older text below, "the hooks job" is tests-hooks-and-orchestrator
+      # and "this job" is tests-heal-plan-and-validation.
+      # Moved from tests-hooks-and-orchestrator, which took 15m09s of its 20
+      # minutes on main (run 38508333607, budget-watch issue #7366). Step
+      # timings were not readable when this was planned; these are the hooks
+      # job's heaviest subprocess-driven steps. None needs git history, the
+      # prepared .claude/ live copies or Node, which only the hooks job has.
+      # Three of those six steps (the Claude-engine judges, the validation
+      # harness sandbox and the check-failure triage security tests) moved on
+      # to tests-release-and-log-analysis after this job took 15m19s of its
+      # 20 minutes on main (run 38564033998, budget-watch issue #7383).
+      # The activation verification step moved on to
+      # tests-release-and-log-analysis in #8279.
+      - name: Tracking issue comment cap tests
+        if: strategy.job-index == 24
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_tracking_comment_cap.py tests/test_tg_helpers_cleanup.py tests/test_tg_tracking_write_status.py
+
       # Moved from orchestrate-poll group 3 in #10662 (27m50s of its 30
       # minutes, run 47316818387) to leg 3. Name and body unchanged; only
       # the guard changed.
@@ -5055,8 +4838,9 @@ jobs:
       # step timings were not readable; the pick is an estimate from test and
       # subprocess counts. These three ran on that job's depth-1 checkout, the
       # same as this job's. Names and bodies unchanged.
+      # Since #11233 on leg 4, not leg 25; only the guard changed.
       - name: Review conflict-resolve sandbox-only tests
-        if: strategy.job-index == 25
+        if: strategy.job-index == 4
         run: |
           set -euo pipefail
           PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_review_conflict_resolve_sandbox_only.py
@@ -5185,7 +4969,8 @@ jobs:
         if: strategy.job-index == 19
         run: |
           set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_activation_verify.py tests/test_operator_step_issue.py
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_activation_verify.py tests/test_activation_cross_repo.py tests/test_operator_step_issue.py
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_activation_verify.py tests/test_operator_step_issue.py tests/test_consumer_activation_gates.py
 
       # Moved from tests-heal-plan-and-validation, which took 15m26s of its 20
       # minutes on main (run 39230958248, budget-watch issue #7690). That run's
@@ -5515,7 +5300,9 @@ jobs:
       # the most headroom; leg 25 since #11088, below); part 2 (152 tests)
       # after leg 15's (12m50s). Leg 14 (9m29s in that run) is not used:
       # since #10884 it runs the ~7.5 minute validation self-test step and
-      # takes no other guarded step.
+      # takes no other guarded step (since #11156 that step ran on leg 4,
+      # and leg 14 runs leg 4's three moved steps instead; since #11233 the
+      # self-test step runs on leg 25).
       # Leg 29 is not used either: it carries a #10628 step, whose cap is two
       # guarded steps per leg. Each leg then carries three guarded steps, the
       # #10662 cap. If budget-watch flags leg 25 or leg 15, read that run's
@@ -5530,8 +5317,10 @@ jobs:
       # headroom in that run; it carries the #10432 force-tick step and the
       # #10662 conflict-resolve sandbox-only step, so this makes three guarded
       # steps, the #10662 cap. Leg 30 (10m27s) would have reached about
-      # 22m33s, past the 22m30s warning line. Leg 14 is still the validation
-      # self-test leg. Name and body are unchanged; only the guard changed.
+      # 22m33s, past the 22m30s warning line. Leg 14 was then the validation
+      # self-test leg (leg 4 since #11156, leg 25 since #11233; leg 25's two
+      # #10432 and #10662 steps then moved to leg 4). Name and body are
+      # unchanged; only the guard changed.
       # #11121 took part 1 off leg 25, which used 20.5 to 25 of its 30 minutes
       # on main: 22m07s (run 48736637967), 20m33s (48714765102), 25m01s
       # (48710358399) and 21m01s (48696137490), 9-11 minutes of it in this
@@ -5547,9 +5336,12 @@ jobs:
       # 28; "Promote cycle unit tests (moved part 3)" below runs the other two
       # (88) on leg 5. Each half is projected at about 4.5-5.6 minutes, so
       # leg 28 at about 16.5-17.5 minutes and leg 25 at about 11-14 minutes.
-      # Leg 5's main-branch time was not read; it carries only two light
-      # #10432 steps, and since #11121 budget-watch files an issue for it
-      # even while another leg's issue is in its re-file cooldown.
+      # #11144: these projections are not yet measured on main. Leg 5
+      # carries only two light #10432 steps. budget-watch times legs 28 and 5
+      # on the main runs where this job is not skipped and warns at 22m30s;
+      # that warning or its ai:ci-budget issue is the trigger to rebalance.
+      # The job header comment lists when the job is skipped and when the
+      # issue is held back (an open issue for any leg, same-leg cooldown).
       - name: Promote cycle unit tests (moved part 1)
         if: strategy.job-index == 28
         run: |
@@ -5709,8 +5501,13 @@ jobs:
       # test_orchestrate_poll_promote_cycle.py and
       # test_promote_candidate_follow.py (88 test functions) once, after leg
       # 5's shard. Leg 5 carries two #10432 steps, so this makes three guarded
-      # steps, the #10662 cap; leg 14 is the validation self-test leg. The body
+      # steps, the #10662 cap; leg 25 is the validation self-test leg (leg 14
+      # until #11156, leg 4 until #11233). The body
       # is part 2's body with its own module list, /tmp stem and "part 3" label.
+      # #11144: leg 5 with this step has not yet been measured on main;
+      # budget-watch warns at 22m30s for leg 5 when this job runs, and that
+      # warning or its ai:ci-budget issue (held back in the cases the job
+      # header comment lists) is the trigger to move a module or this part.
       - name: Promote cycle unit tests (moved part 3)
         if: strategy.job-index == 5
         run: |
@@ -5798,9 +5595,11 @@ jobs:
       # Legs 30, 13, 2 and 25 had more headroom but are at their #10587 or
       # #10662 guarded-step cap, leg 17 belongs to #10703, leg 7 took two
       # steps in the #10884 swap, and leg 28 failed in that run, so its timing
-      # is not reliable. The harness step keeps the literal guard
-      # "strategy.job-index == 4", but it now means leg 4 of this job, not
+      # is not reliable. Until #11156 the harness step kept the literal guard
+      # "strategy.job-index == 4", but it meant leg 4 of this job, not
       # poll group 4. Names and bodies unchanged; only the guards changed.
+      # Since #11156 the harness step runs on leg 14: leg 4 took the
+      # validation self-test step.
       # This job runs them on /usr/bin/python3 instead of the pinned 3.12. A
       # red shard on a leg skips that leg's later steps, as for the other
       # moved steps. In the older text below, "this group", "group 4" and
@@ -5971,8 +5770,9 @@ jobs:
           set -euo pipefail
           PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_orchestrator_judges_claude_engine.py
 
+      # leg 14 since #11156 (was 4)
       - name: Validation harness sandbox tests
-        if: strategy.job-index == 4
+        if: strategy.job-index == 14
         run: |
           set -euo pipefail
           PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_validation_harness_sandbox.py
@@ -6046,157 +5846,7 @@ jobs:
           CI_SANDBOX_PYTHON_FAMILY: ${{ matrix.sandbox-family }}
           CODEX_VERSION: ${{ vars.CODEX_VERSION || 'v0.171.0' }}
           OPENCODE_VERSION: ${{ vars.OPENCODE_VERSION || '1.18.23' }}
-        run: |
-          # Resolve the family's image as its call sites do (sandbox_image.sh:
-          # GHCR pull by input hash, local build fallback), derive a throwaway
-          # image with Debian's python3-pytest (no pip), and run the covering
-          # tests tests/test_sandbox_python_coverage.py registers for the family.
-          # The test container gets no network, no credential, no capability and
-          # no root: uid 65534, read-only root and checkout (/src), tmpfs /tmp.
-          #
-          # Each phase (image resolution, derived python3-pytest build, pytest
-          # run) is timed and bounded on its own (#9560: the review leg ran past
-          # the job's 20-minute timeout in run 43771105041 and was cancelled with
-          # no message). Budget: 300 + 180 + 480 = 960 s, plus 3 x 10 s kill-after,
-          # plus about 2 minutes for checkout, setup-python, pip install and the
-          # coverage guard: about 18 minutes, under timeout-minutes: 20. The step
-          # env: deliberately maps no repository variable for these limits, so in
-          # CI they change only by editing the defaults below (keeping the sum
-          # under the job budget); the env names exist for local runs of this
-          # body (1-9999 s; anything else falls back to the default).
-          set -euo pipefail
-
-          image_limit="${CI_SANDBOX_PYTHON_IMAGE_TIMEOUT_SECS:-300}"
-          [[ "${image_limit}" =~ ^[1-9][0-9]{0,3}$ ]] || image_limit=300
-          derive_limit="${CI_SANDBOX_PYTHON_DERIVE_TIMEOUT_SECS:-180}"
-          [[ "${derive_limit}" =~ ^[1-9][0-9]{0,3}$ ]] || derive_limit=180
-          pytest_limit="${CI_SANDBOX_PYTHON_PYTEST_TIMEOUT_SECS:-480}"
-          [[ "${pytest_limit}" =~ ^[1-9][0-9]{0,3}$ ]] || pytest_limit=480
-
-          family="${CI_SANDBOX_PYTHON_FAMILY:-}"
-          codex_version="${CODEX_VERSION:-v0.171.0}"
-          opencode_version="${OPENCODE_VERSION:-1.18.23}"
-          workspace="${GITHUB_WORKSPACE:-$(pwd)}"
-
-          case "${family}" in
-            clarify|review|codex-isolated-codex) ;;
-            *)
-              echo "::error::CI_SANDBOX_PYTHON_FAMILY must be clarify, review or codex-isolated-codex (got '${family}')."
-              exit 2
-              ;;
-          esac
-
-          mapfile -t family_tests < <(python3 tests/test_sandbox_python_coverage.py --print-tests "${family}")
-          if [ "${#family_tests[@]}" -eq 0 ]; then
-            echo "::error::No covering tests registered for sandbox family ${family}."
-            exit 1
-          fi
-
-          # One timing line per phase; GNU timeout exits 124 (TERM was enough) or
-          # 137 (kill-after fired), and either names the family and the phase.
-          # 137 is also an OOM kill, so it counts as a limit hit only once the
-          # limit has elapsed (as scripts/run_workspace_hook.sh and
-          # scripts/review_untrusted_sandbox.sh do); an earlier 137 is reported
-          # by the caller as an ordinary phase failure with its rc.
-          ci_sandbox_phase_done()
-          {
-            local phase="$1" start="$2" rc="$3" limit="$4" limit_var="$5"
-            echo "sandbox-python timing family=${family} phase=${phase} elapsed_secs=$(( SECONDS - start )) rc=${rc}"
-            if [ "${rc}" -eq 124 ] || { [ "${rc}" -eq 137 ] && [ "$(( SECONDS - start ))" -ge "${limit}" ]; }; then
-              echo "::error::Sandbox family ${family} phase ${phase} hit its ${limit}s limit (${limit_var}); see the sandbox-python timing lines above."
-              return 1
-            fi
-            return 0
-          }
-
-          # No credential reaches the image helpers; GHCR pulls are anonymous.
-          # timeout (without --foreground) signals its whole process group, so a
-          # hanging local-build fallback's docker CLI is stopped too.
-          image_start="${SECONDS}"
-          image_rc=0
-          case "${family}" in
-            clarify)
-              image_id="$(env -u GH_TOKEN -u GITHUB_TOKEN timeout --signal=TERM --kill-after=10s "${image_limit}s" bash scripts/sandbox_image.sh build --family clarify \
-                --build-arg "CODEX_VERSION=${codex_version}" -f scripts/clarify_sandbox/Dockerfile scripts/clarify_sandbox)" || image_rc=$?
-              ;;
-            review)
-              image_id="$(env -u GH_TOKEN -u GITHUB_TOKEN timeout --signal=TERM --kill-after=10s "${image_limit}s" bash scripts/sandbox_image.sh build --family review \
-                --build-arg "OPENCODE_VERSION=${opencode_version}" -f scripts/review_sandbox/Dockerfile scripts/review_sandbox)" || image_rc=$?
-              ;;
-            codex-isolated-codex)
-              image_id="$(env -u GH_TOKEN -u GITHUB_TOKEN CODEX_VERSION="${codex_version}" timeout --signal=TERM --kill-after=10s "${image_limit}s" bash scripts/codex_isolated_exec.sh image | tail -n 1)" || image_rc=$?
-              ;;
-          esac
-          ci_sandbox_phase_done image_resolve "${image_start}" "${image_rc}" "${image_limit}" CI_SANDBOX_PYTHON_IMAGE_TIMEOUT_SECS || exit 1
-          if [ "${image_rc}" -ne 0 ]; then
-            image_id=""
-          fi
-          if ! [[ "${image_id}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-            echo "::error::Could not resolve the ${family} sandbox image (got '${image_id}', rc=${image_rc})."
-            exit 1
-          fi
-          echo "sandbox family=${family} image=${image_id}"
-
-          run_tag="${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-1}-$$"
-          base_ref="ci-sandbox-python-base:${family}-${run_tag}"
-          derived_ref="ci-sandbox-python:${family}-${run_tag}"
-          # Named so a timed-out run is killed on the daemon, not just its CLI.
-          pytest_container="ci-sandbox-python-${family}-${run_tag}"
-          cleanup()
-          {
-            docker rm -f "${pytest_container}" >/dev/null 2>&1 || true
-            docker image rm -f "${derived_ref}" "${base_ref}" >/dev/null 2>&1 || true
-          }
-          trap cleanup EXIT
-
-          docker tag "${image_id}" "${base_ref}"
-          derive_start="${SECONDS}"
-          derive_rc=0
-          printf 'FROM %s\nUSER root\nRUN apt-get update \\\n && apt-get install -y --no-install-recommends python3-pytest \\\n && rm -rf /var/lib/apt/lists/*\n' "${base_ref}" \
-            | timeout --signal=TERM --kill-after=10s "${derive_limit}s" docker build -q -t "${derived_ref}" - >/dev/null || derive_rc=$?
-          ci_sandbox_phase_done derive_build "${derive_start}" "${derive_rc}" "${derive_limit}" CI_SANDBOX_PYTHON_DERIVE_TIMEOUT_SECS || exit 1
-          if [ "${derive_rc}" -ne 0 ]; then
-            echo "::error::Sandbox family ${family} phase derive_build failed (rc=${derive_rc})."
-            exit 1
-          fi
-
-          # Git identity and safe.directory live in the throwaway HOME, so tests that
-          # commit in temp repos or read the read-only /src checkout work as uid 65534.
-          # faulthandler_timeout (300 s, below the pytest phase limit) and
-          # --durations name a hanging or slow test, as tests-system-python does
-          # (run 43085524213); see #9560 / run 43771105041.
-          pytest_start="${SECONDS}"
-          set +e
-          timeout --signal=TERM --kill-after=10s "${pytest_limit}s" \
-            docker run --name "${pytest_container}" --rm --network none --user 65534:65534 --cap-drop ALL \
-            --security-opt no-new-privileges --read-only \
-            --tmpfs /tmp:rw,exec,size=512m \
-            -e HOME=/tmp/home -e TMPDIR=/tmp -e PYTHONDONTWRITEBYTECODE=1 \
-            --mount "type=bind,src=${workspace},dst=/src,readonly" \
-            -w /src "${derived_ref}" \
-            sh -c '
-              set -e
-              mkdir -p /tmp/home
-              if command -v git >/dev/null 2>&1; then
-                git config --global user.name "ci-sandbox-python"
-                git config --global user.email "ci-sandbox-python@example.invalid"
-                git config --global init.defaultBranch main
-                git config --global --add safe.directory "*"
-              fi
-              echo "sandbox python: $(command -v python3) $(python3 --version 2>&1)"
-              # Template/live-copy parity is not interpreter-specific; the 3.12 jobs and
-              # tests-system-python check it with the PR-base drift tolerance this
-              # shallow, base-SHA-free container cannot provide.
-              python3 -m pytest -q -p no:cacheprovider -o faulthandler_timeout=300 --durations=15 \
-                --deselect tests/test_gh_api_write_guard.py::test_template_parity "$@"
-            ' _ "${family_tests[@]}"
-          pytest_rc=$?
-          set -e
-          if ! ci_sandbox_phase_done pytest_run "${pytest_start}" "${pytest_rc}" "${pytest_limit}" CI_SANDBOX_PYTHON_PYTEST_TIMEOUT_SECS; then
-            docker kill "${pytest_container}" >/dev/null 2>&1 || true
-            exit 1
-          fi
-          exit "${pytest_rc}"
+        run: bash scripts/ci_sandbox_python_tests.sh
 
   tests-sync-quick:
     # Sync-quick final CI (merge-base sync churn, 2026-11-17): runs only in a
@@ -6282,12 +5932,15 @@ jobs:
     # (workflow-templates/.claude/hooks/prepush_affected_tests.py select);
     # `run-tests` runs them plus the CI-structure tests. When the selection
     # cannot be trusted (read failure, red base, selector error, over
-    # MAIN_PUSH_DELTA_MAX_TEST_FILES, a sharded test, a timeout) the job sets
+    # MAIN_PUSH_DELTA_MAX_TEST_FILES, a sharded test with
+    # MAIN_PUSH_DELTA_SHARDED_FILES_ENABLED=false, a timeout) the job sets
     # full_required=true and the seven jobs run in this same run. Issue
     # #10316: a selection above MAIN_PUSH_DELTA_MAX_TEST_FILES but not above
     # MAIN_PUSH_DELTA_SHARD_MAX_TEST_FILES is not run here; `select` writes
     # shard_count/shard_indexes/shard_tests and tests-main-delta-shards runs
-    # it. A job of its
+    # it. Issue #11094: a selected sharded test file runs in the gated job that
+    # already splits it (delta_owner_jobs), and allowlisted Worker vitest
+    # files run in this job (main_delta_worker). A job of its
     # own, not steps in static-checks: static-checks has hit its 15-minute
     # limit on main (14m21s, 15m18s), and this work needs `actions: read` and
     # the full history. Skipped in every other run (`lint` accepts that skip),
@@ -6311,6 +5964,12 @@ jobs:
       shard_count: ${{ steps.main_delta_select.outputs.shard_count }}
       shard_indexes: ${{ steps.main_delta_select.outputs.shard_indexes }}
       shard_tests: ${{ steps.main_delta_select.outputs.shard_tests }}
+      # Issue #11094: "true" when the selection holds Worker vitest files
+      # (run here by main_delta_worker); `,<job>,<job>,` or `none`: the gated
+      # jobs that run a selected sharded test file (their `if:` matches
+      # `,<own id>,`), which `lint` then requires to succeed.
+      worker_tests: ${{ steps.main_delta_select.outputs.worker_tests }}
+      delta_owner_jobs: ${{ steps.main_delta_select.outputs.delta_owner_jobs }}
     steps:
       # Full history: the range runs from the last green base to this push.
       # The ref expression is empty here (push only); every worker job carries it.
@@ -6361,7 +6020,40 @@ jobs:
           MAIN_PUSH_DELTA_MAX_TEST_FILES: ${{ vars.MAIN_PUSH_DELTA_MAX_TEST_FILES || '60' }}
           MAIN_PUSH_DELTA_SHARD_MAX_TEST_FILES: ${{ vars.MAIN_PUSH_DELTA_SHARD_MAX_TEST_FILES || '240' }}
           MAIN_PUSH_DELTA_SHARD_TEST_FILES: ${{ vars.MAIN_PUSH_DELTA_SHARD_TEST_FILES || '30' }}
+          # Issue #11094: a selected sharded test file runs in the gated job
+          # that already splits it (delta_owner_jobs); `false` runs the full
+          # suite for it instead (sharded_test_selected), as before.
+          MAIN_PUSH_DELTA_SHARDED_FILES_ENABLED: ${{ vars.MAIN_PUSH_DELTA_SHARDED_FILES_ENABLED || 'true' }}
+          # Issue #11094: tells the script this ci.yml runs Worker tests and
+          # owner jobs; without it (an older head-branch ci.yml in PR-delta
+          # final CI) select keeps the full-suite fallbacks.
+          CI_MAIN_DELTA_ROUTING_SUPPORTED: "true"
         run: bash scripts/ci_main_delta.sh select
+
+      # Issue #11094: a selection with tools/<tool>/test/*.test.ts files runs
+      # those Worker vitest suites here (the commands of the Worker steps in
+      # tests-release-and-log-analysis, which a delta run skips). Before
+      # run-tests on purpose: its window counts from the job start (#10737),
+      # so a slow `npm ci` only shortens it, at worst into tests_timed_out
+      # and the full suite. A Worker step that runs past its own 8-minute
+      # timeout-minutes fails tests-main-delta red instead (run-tests never
+      # starts, so no full-suite fallback). No token reaches these steps; the tool names come
+      # only through env and are re-checked against the script's allowlist.
+      - name: Set up Node 22 for the delta Worker tests
+        if: steps.main_delta_select.outputs.full_required == 'false' && steps.main_delta_select.outputs.worker_tests == 'true'
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+
+      - name: Run the delta Worker tests (vitest)
+        id: main_delta_worker
+        if: steps.main_delta_select.outputs.full_required == 'false' && steps.main_delta_select.outputs.worker_tests == 'true'
+        # A hung `npm ci` or vitest run fails here, not at the job timeout.
+        timeout-minutes: 8
+        env:
+          CI_MAIN_DELTA_HEAD_SHA: ${{ github.sha }}
+          CI_MAIN_DELTA_WORKER_TOOLS: ${{ steps.main_delta_select.outputs.worker_tools }}
+        run: bash scripts/ci_main_delta.sh run-worker-tests
 
       - name: Run the delta tests
         id: main_delta_run
@@ -6582,6 +6274,8 @@ jobs:
           CI_MAIN_DELTA_JOB: tests-main-delta
           # Issue #10316: must succeed when tests-main-delta's held selection
           # has shard_count 2-8; its skip is accepted in every other case.
+          # Issue #11094: in a held selection, the gated jobs named in
+          # tests-main-delta's delta_owner_jobs must succeed too.
           CI_MAIN_DELTA_SHARDS_JOB: tests-main-delta-shards
         run: |
           set -euo pipefail
@@ -6629,8 +6323,37 @@ jobs:
                   exit 1
                   ;;
               esac
-              ci_skip_allowed_jobs="$(jq -cn --argjson have "${ci_skip_allowed_jobs}" --arg names "${CI_DOCS_ONLY_GATED_JOBS:-}" '$have + ($names | split(" ") | map(select(length > 0))) | unique')"
-              echo "Delta run on main: ${ci_main_delta_job} passed its selection; skipped is accepted for ${CI_DOCS_ONLY_GATED_JOBS:-}."
+              # Issue #11094: owner jobs run a selected sharded test file and
+              # must succeed; a missing, malformed or unknown value fails closed.
+              ci_main_delta_skip_names="${CI_DOCS_ONLY_GATED_JOBS:-}"
+              ci_main_delta_owner_jobs="$(printf '%s' "${CI_NEEDS_JSON}" | jq -r --arg job "${ci_main_delta_job}" '.[$job].outputs.delta_owner_jobs // "missing" | tostring')"
+              case "${ci_main_delta_owner_jobs}" in
+                none) ;;
+                missing|"")
+                  echo "::error::${ci_main_delta_job} wrote no delta_owner_jobs output; the delta result cannot be trusted."
+                  exit 1
+                  ;;
+                *)
+                  if ! [[ "${ci_main_delta_owner_jobs}" =~ ^,([a-z0-9-]+,)+$ ]]; then
+                    echo "::error::${ci_main_delta_job} wrote an invalid delta_owner_jobs (${ci_main_delta_owner_jobs}); the delta result cannot be trusted."
+                    exit 1
+                  fi
+                  ci_main_delta_owner_list="$(printf '%s' "${ci_main_delta_owner_jobs}" | tr ',' ' ')"
+                  for ci_main_delta_owner in ${ci_main_delta_owner_list}; do
+                    case " ${CI_DOCS_ONLY_GATED_JOBS:-} " in
+                      *" ${ci_main_delta_owner} "*) ;;
+                      *)
+                        echo "::error::${ci_main_delta_job} named an unknown owner job (${ci_main_delta_owner}); the delta result cannot be trusted."
+                        exit 1
+                        ;;
+                    esac
+                  done
+                  ci_main_delta_skip_names="$(jq -rn --arg names "${CI_DOCS_ONLY_GATED_JOBS:-}" --arg owners "${ci_main_delta_owner_jobs}" '($owners | split(",") | map(select(length > 0))) as $o | $names | split(" ") | map(select(length > 0)) | map(select(. as $n | $o | any(. == $n) | not)) | join(" ")')"
+                  echo "Delta run: owner jobs ${ci_main_delta_owner_list} must succeed."
+                  ;;
+              esac
+              ci_skip_allowed_jobs="$(jq -cn --argjson have "${ci_skip_allowed_jobs}" --arg names "${ci_main_delta_skip_names}" '$have + ($names | split(" ") | map(select(length > 0))) | unique')"
+              echo "Delta run on main: ${ci_main_delta_job} passed its selection; skipped is accepted for ${ci_main_delta_skip_names}."
             elif [ "${ci_main_delta_result}" = "success" ]; then
               echo "Delta run on main: ${ci_main_delta_job} asked for the full suite (full_required=${ci_main_delta_full}); every gated job must succeed."
             fi
@@ -6741,6 +6464,7 @@ jobs:
           # A failed delta run whose failing tests are all the PR's own goes back to review, not to a full run (issue #10916).
           FINAL_CI_FAILED_PR_DELTA: ${{ inputs.pr_delta == 'true' && inputs.sync_quick != 'true' }}
           FINAL_CI_DELTA_OWN_TEST_HANDBACK_ENABLED: ${{ vars.FINAL_CI_DELTA_OWN_TEST_HANDBACK_ENABLED || 'true' }}
+          FINAL_CI_DELTA_FOREIGN_RERUN_ENABLED: ${{ vars.FINAL_CI_DELTA_FOREIGN_RERUN_ENABLED || 'true' }}
           # Infra failures are left to the sweep's failed-jobs re-run
           # (docs/plans/final-ci-failure-ci-fix-plan.md Phase 1); the
           # classifier switches match the sweep's step.
