@@ -3,7 +3,10 @@
 
 from __future__ import annotations
 
+import os
 import re
+
+import pytest
 from pathlib import Path
 
 try:
@@ -104,9 +107,9 @@ def test_placeholder_appears_exactly_once_and_is_validated_before_use() -> None:
 
 
 def test_self_check_runs_before_the_runner_and_powers_off_on_failure() -> None:
-	self_check = TEXT.index("\tself_check\n")
-	run = TEXT.index("./run.sh --jitconfig")
-	assert self_check < run
+	# Inside main(): bake() also calls self_check, earlier in the file.
+	main = TEXT[TEXT.index("main()\n{"):]
+	assert main.index("\tself_check\n") < main.index("./run.sh --jitconfig")
 	fail_boot = TEXT[TEXT.index("fail_boot()"):TEXT.index("retry()")]
 	assert "shutdown -h now" in fail_boot
 	for command in ("docker", "gh", "git", "jq", "shellcheck", "python3"):
@@ -220,7 +223,7 @@ def test_boot_script_drops_privileges_with_runuser_not_sudo() -> None:
 	# Root's password is expired on droplets created without an SSH key, so
 	# sudo's PAM account check fails there; runuser does not run it.
 	assert "sudo -u" not in TEXT
-	assert TEXT.count('runuser -u "${RUNNER_USER}" --') == 5
+	assert TEXT.count('runuser -u "${RUNNER_USER}" --') == 12
 
 
 def test_runner_user_can_install_global_npm_packages() -> None:
@@ -280,3 +283,426 @@ def test_prewarmed_docker_image_is_the_review_sandbox_base() -> None:
 	base = re.search(r"^FROM (\S+)", dockerfile, re.M).group(1)
 	assert f"BAKE_DOCKER_IMAGES=({base})" in TEXT
 
+
+
+def _rebake_render():
+	import importlib.util
+	path = BOOT_SCRIPT.parent / "rebake_render.py"
+	spec = importlib.util.spec_from_file_location("rebake_render", path)
+	module = importlib.util.module_from_spec(spec)
+	spec.loader.exec_module(module)
+	return module
+
+
+def test_rebake_renders_bake_verify_and_fingerprint_from_the_boot_script() -> None:
+	import subprocess
+	render = _rebake_render()
+	bake = render.render(str(BOOT_SCRIPT), "bake")
+	assert 'JIT_CONFIG="BAKE"' in bake and 'BOOT_REPORT_URL=""' in bake
+	assert bake.rstrip().endswith('main "$@"')
+	verify = render.render(str(BOOT_SCRIPT), "verify")
+	tail = verify[verify.rindex("# rebake.sh verify mode"):]
+	# A failing check must leave the droplet on: fail_boot exits instead of powering off.
+	assert "exit 1" in tail[: tail.index("is_baked")] and "shutdown" not in tail[: tail.index("is_baked")]
+	assert tail.index("self_check") < tail.index("shutdown -h now")
+	assert 'main "$@"' not in tail
+	fingerprint = render.render(str(BOOT_SCRIPT), "fingerprint")
+	result = subprocess.run(["bash", "-c", fingerprint], capture_output=True, text=True, check=True)
+	assert re.fullmatch(r"[0-9a-f]{16}\n", result.stdout)
+	for mode in ("bake", "verify", "fingerprint"):
+		subprocess.run(["bash", "-n"], input=render.render(str(BOOT_SCRIPT), mode), text=True, check=True)
+
+
+def test_rebake_reads_and_sets_the_app_spec() -> None:
+	render = _rebake_render()
+	spec = {
+		"services": [{
+			"github": {"repo": "o/r", "branch": "stable"},
+			"envs": [{"key": "RUNNER_SCALER_IMAGE", "value": "1"}, {"key": "RUNNER_SCALER_REGION", "value": "nyc3"}],
+		}],
+		"envs": [{"key": "TOKEN", "type": "SECRET", "value": "EV[x]"}],
+	}
+	assert render.spec_field(spec, "git_ref") == "stable"
+	assert render.spec_field(spec, "RUNNER_SCALER_REGION") == "nyc3"
+	assert render.spec_field(spec, "MISSING") == ""
+	updated = render.set_image(spec, "259782140")
+	assert updated["services"][0]["envs"][0]["value"] == "259782140"
+	assert updated["envs"][0]["value"] == "EV[x]"  # secrets round-trip untouched
+	assert render.age_hours("2000-01-01T00:00:00Z") > 24
+
+
+def test_rebake_script_never_touches_scaler_droplets_and_verifies_before_deploying() -> None:
+	text = (BOOT_SCRIPT.parent / "rebake.sh").read_text(encoding="utf-8")
+	assert "gh-runner" not in text.replace("never gh-runner", "")
+	assert "--tag-name runner-bake" in text
+	assert "trap cleanup EXIT" in text
+	assert text.index('"${WORK}/verify.sh"') < text.index("doctl apps update")
+	assert "snapshot delete \"${snapshot}\"" in text[: text.index("doctl apps update")]
+	# A rollback (a newer runner-bake snapshot than the app's image) holds
+	# before any bake, so the next daily run does not redeploy over it.
+	assert "outcome=held reason=rollback" in text
+	assert text.index("outcome=held reason=rollback") < text.index('create_droplet "${snapshot_name}"')
+
+
+def test_rebake_workflow_pins_doctl_and_skips_without_a_token() -> None:
+	workflow = (REPO_ROOT / ".github" / "workflows" / "runner-image-rebake.yml").read_text(encoding="utf-8")
+	assert re.search(r"DOCTL_SHA256: '[0-9a-f]{64}'", workflow)
+	assert "sha256sum -c -" in workflow
+	assert "secrets.RUNNER_REBAKE_DO_TOKEN" in workflow
+	assert "steps.token.outputs.present == 'true'" in workflow
+	assert "bash tools/runner_scaler/bootstrap/rebake.sh" in workflow
+	# Default-branch checkout: a dispatch on another branch must not run its scripts with secrets.
+	assert "ref: ${{ github.event.repository.default_branch || github.ref_name }}" in workflow
+
+
+def test_tool_cache_matches_github_hosted_runners_on_every_boot() -> None:
+	# coding-workflows#11377: tool-cache Python links libpython via
+	# RUNPATH=/opt/hostedtoolcache; elsewhere every `env -i python3` exits 127.
+	assert 'TOOL_CACHE_DIR="/opt/hostedtoolcache"' in TEXT
+	user = TEXT[TEXT.index("create_runner_user()\n{"):TEXT.index("configure_runner_env()\n{")]
+	assert 'install -d -o "${RUNNER_USER}" -g "${RUNNER_USER}" "${TOOL_CACHE_DIR}"' in user
+	env = TEXT[TEXT.index("configure_runner_env()\n{"):TEXT.index("wait_for_docker()\n{")]
+	assert "AGENT_TOOLSDIRECTORY=%s\\nRUNNER_TOOL_CACHE=%s" in env
+	assert '"${RUNNER_DIR}/.env"' in env
+	check = TEXT[TEXT.index("self_check()\n{"):TEXT.index("main()\n{")]
+	assert 'test -w "${TOOL_CACHE_DIR}" || fail_boot tool_cache_unwritable' in check
+	main = TEXT[TEXT.index("main()\n{"):]
+	# Outside the `baked=false` install branches, so snapshot boots get it too,
+	# and before the runner starts.
+	configure = main.index("configure_runner_env ||")
+	assert configure > main.rindex("fi\n", 0, configure)
+	assert main.index("create_runner_user ||") < configure < main.index("./run.sh")
+	assert configure > main.index('[ "${JIT_CONFIG}" = "BAKE" ] && bake')
+
+
+def test_configure_runner_env_keeps_other_keys_and_replaces_ours(tmp_path) -> None:
+	import subprocess
+	env = TEXT[TEXT.index("configure_runner_env()\n{"):TEXT.index("wait_for_docker()\n{")]
+	(tmp_path / ".env").write_text("LANG=C.UTF-8\nRUNNER_TOOL_CACHE=/old\n", encoding="utf-8")
+	script = f'RUNNER_DIR="{tmp_path}"; TOOL_CACHE_DIR=/opt/hostedtoolcache; RUNNER_USER="$(id -un)"\nchown() {{ :; }}\nchgrp() {{ :; }}\nchmod() {{ :; }}\n{env}\nconfigure_runner_env'
+	subprocess.run(["bash", "-c", script], check=True)
+	assert (tmp_path / ".env").read_text(encoding="utf-8") == (
+		"LANG=C.UTF-8\nAGENT_TOOLSDIRECTORY=/opt/hostedtoolcache\nRUNNER_TOOL_CACHE=/opt/hostedtoolcache\n"
+	)
+
+
+def test_baked_python_series_are_the_routed_workflows_setup_python_versions() -> None:
+	requested = set()
+	for path in (REPO_ROOT / ".github" / "workflows").glob("*.yml"):
+		text = path.read_text(encoding="utf-8")
+		if "PIPELINE_RUNS_ON" in text:
+			requested |= set(re.findall(r"python-version: *['\"]?(\d+\.\d+)", text))
+	baked = set(re.search(r"^BAKE_PYTHON_SERIES=\(([^)]*)\)$", TEXT, re.M).group(1).split())
+	assert requested and requested == baked, (requested, baked)
+	prewarm = TEXT[TEXT.index("prewarm()\n{"):TEXT.index("bake()\n{")]
+	assert 'prewarm_python "${series}"' in prewarm
+	# The python-versions tarball ships setup.sh without the executable bit.
+	assert "bash ./setup.sh" in TEXT
+	fingerprint = TEXT[TEXT.index("bake_fingerprint()"):TEXT.index("is_baked()")]
+	assert "BAKE_PYTHON_SERIES" in fingerprint and "TOOL_CACHE_DIR" in fingerprint
+
+
+def test_self_check_runs_every_tool_cache_python_with_an_empty_environment() -> None:
+	# coding-workflows#11377: jobs stayed green while `env -i python3` exited 127.
+	check = TEXT[TEXT.index("check_toolcache_python()\n{"):TEXT.index("prewarm()\n{")]
+	assert '"${TOOL_CACHE_DIR}"/Python/*/x64/bin/python3' in check
+	assert "env -i PATH=" in check
+	assert 'fail_boot "toolcache_python_broken_${version}"' in check
+	self_check = TEXT[TEXT.index("self_check()\n{"):TEXT.index("main()\n{")]
+	assert "check_toolcache_python" in self_check
+	verify = _rebake_render().render(str(BOOT_SCRIPT), "verify")
+	tail = verify[verify.rindex("# rebake.sh verify mode"):]
+	assert 'fail_boot "python_missing_${series}"' in tail
+
+
+def _env_gap():
+	import importlib.util
+	path = BOOT_SCRIPT.parent.parent / "env_gap_check.py"
+	spec = importlib.util.spec_from_file_location("env_gap_check", path)
+	module = importlib.util.module_from_spec(spec)
+	spec.loader.exec_module(module)
+	return module
+
+
+def test_env_gap_markers_skip_echoed_script_and_env_lines() -> None:
+	gap = _env_gap()
+	log = "\n".join([
+		"2026-12-16T08:27:58.6437241Z \x1b[36;1m  echo \"error while loading shared libraries\"\x1b[0m",
+		"2026-12-16T08:27:36.9510920Z   SOME_FLAG: EACCES",
+		"2026-12-16T08:42:26.2594333Z JUDGE_ISOLATION role=STALL_JUDGE issue=6706 outcome=deferred reason=unknown",
+		"2026-12-16T08:42:27.0000000Z python3: error while loading shared libraries: libpython3.12.so.1.0",
+	])
+	found = gap.markers_in(log)
+	assert set(found) == {"judge_isolation_deferred", "shared_library_missing"}
+	assert found["shared_library_missing"].startswith("python3: error while loading")
+
+
+def test_env_gap_markers_skip_pre_push_gate_report_lines() -> None:
+	gap = _env_gap()
+	log = "\n".join([
+		"2026-12-17T13:19:47.8250766Z - `tests/test_fantasy_helpers.py`: `tests/test_fantasy_helpers.py::test_x` (merge-base: `ModuleNotFoundError: No module named 'fantasy_position_reclass'`)",
+		"2026-12-17T13:20:00.0000000Z ModuleNotFoundError: No module named 'yaml'",
+	])
+	found = gap.markers_in(log)
+	assert set(found) == {"module_not_found"}
+	assert "yaml" in found["module_not_found"]
+	assert gap.markers_in(log.splitlines()[0]) == {}
+
+
+def test_env_gap_reports_only_droplet_only_markers() -> None:
+	from datetime import datetime, timedelta, timezone
+	gap = _env_gap()
+	now = datetime.now(timezone.utc)
+	stamp = lambda minutes: (now - timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%SZ")  # noqa: E731
+
+	def job(job_id, name, droplet, conclusion="success"):
+		return {"id": job_id, "name": name, "labels": ["do-runner"] if droplet else ["ubuntu-latest"],
+			"status": "completed", "conclusion": conclusion, "completed_at": stamp(5),
+			"html_url": f"https://x/{job_id}", "runner_name": "r"}
+
+
+	class Fake:
+		calls = 0
+		logs = {
+			1: "2026-12-16T08:00:00Z JUDGE_ISOLATION role=X outcome=deferred\n2026-12-16T08:00:01Z cp: Permission denied",
+			2: "2026-12-16T08:00:01Z cp: Permission denied",
+			3: "2026-12-16T08:00:00Z bash: jq: command not found",
+		}
+
+		def get_json(self, path):
+			if "/workflows/10/runs" in path:
+				return {"workflow_runs": [{"id": 200}]}
+			if "/workflows/11/runs" in path:
+				return {"workflow_runs": []}
+			if path.endswith("/runs/100/jobs?per_page=100"):
+				return {"jobs": [job(1, "poll", True)]}
+			if path.endswith("/runs/101/jobs?per_page=100"):
+				return {"jobs": [job(3, "lint", True, "failure")]}
+			if path.endswith("/runs/200/jobs?per_page=100"):
+				return {"jobs": [job(2, "poll", False)]}
+			if "/actions/runs?" in path:
+				return {"workflow_runs": [
+					{"id": 100, "workflow_id": 10, "name": "Poller", "updated_at": stamp(4)},
+					{"id": 101, "workflow_id": 11, "name": "Lint", "updated_at": stamp(4)},
+					{"id": 102, "workflow_id": 12, "name": "Old", "updated_at": stamp(500)},
+				]}
+			raise AssertionError(path)
+
+		def job_log(self, repo, job_id):
+			return self.logs[job_id]
+
+	summary = gap.check(Fake(), ["o/r"], now - timedelta(minutes=70), 8)
+	gaps = {(g["job"], g["marker"]) for g in summary["gaps"]}
+	# Judge deferral only on the droplet; Permission denied also on hosted; the
+	# lint job has no hosted history, so its marker counts as a gap.
+	assert gaps == {("poll", "judge_isolation_deferred"), ("lint", "command_not_found")}
+	assert {(s["job"], s["marker"]) for s in summary["shared"]} == {("poll", "permission_denied")}
+	assert "Likely fix" in gap.telegram_text(summary)
+
+
+def test_env_gap_failure_classification(monkeypatch, capsys) -> None:
+	# Pins main()'s gate; merge resolution b33f48f once dropped the quiet-hour clause.
+	gap = _env_gap()
+	monkeypatch.setenv("GH_TOKEN", "t")
+	base = {"since": "x", "api_calls": 0, "gaps": [], "shared": [], "repos_failed": 0}
+	cases = [  # (jobs_scanned, repos_listed, jobs_found, errors, repos_failed) -> (rc, outcome)
+		((0, 1, 0, ["r run 1: jobs list failed"], 0), (0, "partial")),  # quiet hour
+		((3, 2, 3, ["r: list failed"], 1), (1, "error")),  # a repository not checked
+		((0, 0, 0, ["r: list failed"], 0), (1, "error")),  # nothing listed
+		((0, 1, 2, ["r job 1: log failed"], 0), (1, "error")),  # logs unreadable
+		((2, 1, 2, [], 0), (0, "clean")),
+	]
+	for (scanned, listed, found, errors, failed), (rc, outcome) in cases:
+		summary = dict(base, jobs_scanned=scanned, repos_listed=listed, jobs_found=found, errors=errors, repos_failed=failed)
+		monkeypatch.setattr(gap, "check", lambda *a, s=summary: s)
+		assert gap.main(["--repos", "o/r"]) == rc
+		assert f"outcome={outcome} " in capsys.readouterr().out
+
+
+def test_env_gap_repository_with_every_run_unread_fails() -> None:
+	from datetime import datetime, timedelta, timezone
+	gap = _env_gap()
+	now = datetime.now(timezone.utc)
+
+	class Fake:
+		calls = 0
+
+		def get_json(self, path):
+			if "/actions/runs?" in path:
+				return {"workflow_runs": [{"id": 1, "workflow_id": 9, "updated_at": now.strftime("%Y-%m-%dT%H:%M:%SZ")}]}
+			raise OSError("boom")
+
+	summary = gap.check(Fake(), ["o/r"], now - timedelta(minutes=70), 8)
+	assert summary["repos_failed"] == 1 and any("jobs list failed" in e for e in summary["errors"])
+
+
+def test_env_gap_workflow_runs_hourly_and_alerts() -> None:
+	workflow = (REPO_ROOT / ".github" / "workflows" / "runner-env-gap-check.yml").read_text(encoding="utf-8")
+	assert "cron: '41 * * * *'" in workflow
+	assert "python3 tools/runner_scaler/env_gap_check.py" in workflow
+	assert "secrets.GH_PAT" in workflow and "tg_send_msg" in workflow
+	# Default-branch checkout: a dispatch on another branch must not run its scan with GH_PAT.
+	assert "ref: ${{ github.event.repository.default_branch || github.ref_name }}" in workflow
+
+
+KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleKeyOnlyForTests0123456789abcdefABCD"
+
+
+def test_rebake_renders_the_repository_preload_into_bake_and_verify_only() -> None:
+	render = _rebake_render()
+	env = {"REBAKE_REPOS": "o/a,o/b.io", "REBAKE_SSH_KEY": KEY + " runner-bake"}
+	bake = render.render(str(BOOT_SCRIPT), "bake", env)
+	assert "BAKE_REPOS=(o/a o/b.io)\nBAKE_SSH_KEY='" + KEY + "'\nmain \"$@\"" in bake
+	verify = render.render(str(BOOT_SCRIPT), "verify", env)
+	assert "BAKE_REPOS=(o/a o/b.io)" in verify and "BAKE_SSH_KEY='" not in verify
+	assert "BAKE_REPOS=(o/" not in render.render(str(BOOT_SCRIPT), "fingerprint", env)
+	assert "BAKE_REPOS=(o/" not in render.render(str(BOOT_SCRIPT), "bake", {})
+	for bad in ({"REBAKE_REPOS": "o/a;rm -rf /", "REBAKE_SSH_KEY": KEY}, {"REBAKE_REPOS": "o/a", "REBAKE_SSH_KEY": "ssh-rsa AAAA"}):
+		with pytest.raises(SystemExit):
+			render.render(str(BOOT_SCRIPT), "bake", bad)
+	import subprocess
+	for mode in ("bake", "verify"):
+		subprocess.run(["bash", "-n"], input=render.render(str(BOOT_SCRIPT), mode, env), text=True, check=True)
+	tail = verify[verify.rindex("# rebake.sh verify mode"):]
+	# The baked image ships each clone, and neither the key nor the inbox.
+	assert 'config --get remote.origin.url' in tail and '"https://github.com/${repo}"' in tail
+	assert "fail_boot bake_key_left" in tail and "fail_boot repo_inbox_left" in tail
+
+
+def test_bake_preloads_repositories_where_actions_checkout_reuses_them() -> None:
+	preload = TEXT[TEXT.index("preload_repos()\n{"):TEXT.index("bake()\n{")]
+	# The runner's workspace path for a repository, and the exact origin URL
+	# actions/checkout compares before reusing a clone.
+	assert 'dir="${WORK_DIR}/${name}/${name}"' in preload
+	assert 'WORK_DIR="${RUNNER_DIR}/_work"' in TEXT
+	assert 'remote set-url origin "https://github.com/${repo}"' in preload
+	assert 'runuser -u "${RUNNER_USER}" -- git clone' in preload
+	assert preload.rstrip().endswith("close_repo_inbox\n}")
+	close = TEXT[TEXT.index("close_repo_inbox()\n{"):TEXT.index("preload_repos()\n{")]
+	assert "rm -f /root/.ssh/authorized_keys" in close and "chage -d 0 root" in close
+	bake = TEXT[TEXT.index("bake()\n{"):TEXT.index("self_check()\n{")]
+	assert bake.index("open_repo_inbox") < bake.index("retry prewarm") < bake.index("preload_repos") < bake.index("self_check") < bake.index("bake_fingerprint >")
+
+
+def test_rebake_sends_repositories_without_the_token_leaving_the_machine() -> None:
+	text = (BOOT_SCRIPT.parent / "rebake.sh").read_text(encoding="utf-8")
+	send = text[text.index("send_repos()\n{"):text.index("delete_droplet()\n{")]
+	assert "GIT_CONFIG_VALUE_0=" in send and "x-access-token" in send
+	assert "@github.com" not in send  # never a token in a URL
+	assert "bundle create" in send and "scp" in send and "touch /root/bake-repos/.done" in send
+	assert "GH_TOKEN" not in text[text.index('create_droplet "${snapshot_name}"'):]
+	assert text.index("send_repos \"${droplet}\"") < text.index('wait_powered_off "${droplet}" "${BAKE_TIMEOUT_SECONDS}"')
+	assert 'MAX_AGE_HOURS="${REBAKE_MAX_AGE_HOURS:-20}"' in text
+	workflow = (REPO_ROOT / ".github" / "workflows" / "runner-image-rebake.yml").read_text(encoding="utf-8")
+	assert "GH_TOKEN: ${{ secrets.GH_PAT }}" in workflow
+	assert "REBAKE_MAX_AGE_HOURS: ${{ vars.REBAKE_MAX_AGE_HOURS || '20' }}" in workflow
+
+
+def test_droplet_keeps_only_its_own_repositorys_preloaded_clone(tmp_path) -> None:
+	import base64
+	import json
+	import subprocess
+	main = TEXT[TEXT.index("main()\n{"):]
+	# After the self-check, before the runner starts, and fatal on failure.
+	assert main.index('console "outcome=self_check_passed"') < main.index("prune_preloaded_repos || fail_boot preload_prune_failed") < main.index("./run.sh")
+	funcs = TEXT[TEXT.index("jit_repo()\n{"):TEXT.index("main()\n{")]
+	work = tmp_path / "_work"
+	runner = base64.b64encode(b'\xef\xbb\xbf{"gitHubUrl": "https://github.com/o/b.io", "agentName": "x"}').decode()
+	jit = base64.b64encode(json.dumps({".runner": runner, ".credentials": "eA=="}).encode()).decode()
+
+	def prepare() -> None:
+		for name in ("a", "b.io"):
+			(work / name / name / ".git").mkdir(parents=True, exist_ok=True)
+			(work / name / name / ".git" / "config").write_text(f'[remote "origin"]\n\turl = https://github.com/o/{name}\n', encoding="utf-8")
+		(work / ".hidden").mkdir(exist_ok=True)
+
+	def prune(jit_config: str) -> list[str]:
+		script = f'console() {{ :; }}\nWORK_DIR="{work}"\nJIT_CONFIG="{jit_config}"\n{funcs}\nprune_preloaded_repos'
+		subprocess.run(["bash", "-c", script], check=True)
+		return sorted(path.name for path in work.iterdir())
+
+	prepare()
+	assert prune(jit) == ["b.io"]
+	prepare()
+	assert prune("not-a-jit-config") == []
+
+
+def _boot_main_script(tmp_path: Path, baked: bool, create_cache: bool) -> tuple[str, Path, Path]:
+	"""Run runner-boot.sh's real create_runner_user, configure_runner_env,
+	self_check and main under stubs (#11412): every boot path must leave a
+	runner-writable tool cache before run.sh, or fail the boot."""
+	funcs = (
+		TEXT[TEXT.index("create_runner_user()\n{"):TEXT.index("wait_for_docker()\n{")]
+		+ TEXT[TEXT.index("self_check()\n{"):TEXT.index("jit_repo()\n{")]
+		+ TEXT[TEXT.index("main()\n{"):TEXT.rindex('main "$@"')]
+	)
+	root = tmp_path / "root"
+	for sub in ("etc/sudoers.d", "usr/local"):
+		(root / sub).mkdir(parents=True)
+	funcs = funcs.replace("/etc/sudoers.d/", f"{root}/etc/sudoers.d/").replace("/usr/local/", f"{root}/usr/local/")
+	funcs = funcs.replace("/tmp/runner-exit-diag.log", f"{tmp_path}/runner-exit-diag.log")
+	runner_dir = tmp_path / "runner"
+	runner_dir.mkdir()
+	cache = tmp_path / "hostedtoolcache"
+	log = tmp_path / "boot.log"
+	run_sh = runner_dir / "run.sh"
+	run_sh.write_text(f'#!/usr/bin/env bash\nif [ -d "{cache}" ] && [ -w "{cache}" ]; then echo "RUN cache_writable=1" >> "{log}"; else echo "RUN cache_writable=0" >> "{log}"; fi\n', encoding="utf-8")
+	run_sh.chmod(0o755)
+	stubs = "\n".join([
+		f'RUNNER_USER="$(id -un)"; RUNNER_DIR="{runner_dir}"; TOOL_CACHE_DIR="{cache}"',
+		f'SELF_CHECK_COMMANDS=(); MIN_FREE_DISK_GB=0; JIT_CONFIG="{"A" * 120}"; RUN_LOG="{tmp_path}/run.log"; BOOT_LOG="{log}"',
+		f'CREATE_CACHE={1 if create_cache else 0}; BAKED={1 if baked else 0}',
+		"for stub in console boot_report shutdown poweroff sync systemctl useradd usermod chown chgrp chmod prune_preloaded_repos check_toolcache_python wait_for_docker gh python3 bake_fingerprint id; do eval \"${stub}() { return 0; }\"; done",
+		"df() { printf 'Avail\\n50G\\n'; }",
+		'retry() { "$@"; }',
+		'install_packages() { echo "INSTALL packages" >> "${BOOT_LOG}"; }',
+		'install_gh() { echo "INSTALL gh" >> "${BOOT_LOG}"; }',
+		'install_runner() { echo "INSTALL runner" >> "${BOOT_LOG}"; }',
+		'is_baked() { [ "${BAKED}" = 1 ]; }',
+		'fail_boot() { echo "FAIL $1" >> "${BOOT_LOG}"; exit 1; }',
+		'runuser() { shift 3; "$@"; }',
+		'install() { [ "${CREATE_CACHE}" = 1 ] && command mkdir -p "${@: -1}"; return 0; }',
+	])
+	return f"{stubs}\n{funcs}\nmain\n", log, cache
+
+
+def _run_boot_main(tmp_path: Path, baked: bool, create_cache: bool):
+	import subprocess
+	script, log, cache = _boot_main_script(tmp_path, baked, create_cache)
+	result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=False)
+	lines = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+	return result, lines, cache
+
+
+def test_baked_snapshot_boot_creates_tool_cache_before_the_runner_starts(tmp_path) -> None:
+	for baked in (True, False):
+		case = tmp_path / ("baked" if baked else "fresh")
+		case.mkdir()
+		result, lines, cache = _run_boot_main(case, baked=baked, create_cache=True)
+		assert result.returncode == 0, (baked, result.stderr, lines)
+		assert not [line for line in lines if line.startswith("FAIL")], lines
+		assert any(line.startswith("INSTALL") for line in lines) is (not baked), lines
+		assert cache.is_dir() and os.access(cache, os.W_OK)
+		env = (case / "runner" / ".env").read_text(encoding="utf-8").splitlines()
+		assert f"RUNNER_TOOL_CACHE={cache}" in env and f"AGENT_TOOLSDIRECTORY={cache}" in env
+		# run.sh saw the cache already in place and writable.
+		assert lines[-1] == "RUN cache_writable=1", lines
+
+
+def test_baked_snapshot_boot_fails_without_a_writable_tool_cache(tmp_path) -> None:
+	result, lines, cache = _run_boot_main(tmp_path, baked=True, create_cache=False)
+	assert result.returncode != 0
+	assert "FAIL tool_cache_unwritable" in lines, (lines, result.stderr)
+	assert not [line for line in lines if line.startswith("RUN")], lines
+	assert not cache.exists()
+	bake = TEXT[TEXT.index("bake()\n{"):TEXT.index("self_check()\n{")]
+	assert bake.index("\tself_check\n") < bake.index('bake_fingerprint > "${BAKE_MARKER}"')
+
+
+def test_runner_user_can_recreate_a_deleted_tool_cache() -> None:
+	# review_autofix's free-disk-space step deletes AGENT_TOOLSDIRECTORY with
+	# sudo; on droplets setup-node then failed `EACCES: mkdir /opt/hostedtoolcache`.
+	env = TEXT[TEXT.index("configure_runner_env()\n{"):TEXT.index("wait_for_docker()\n{")]
+	assert 'chgrp "${RUNNER_USER}" "${TOOL_CACHE_DIR%/*}" && chmod 1775 "${TOOL_CACHE_DIR%/*}" || return 1' in env
+	check = TEXT[TEXT.index("self_check()\n{"):TEXT.index("main()\n{")]
+	assert 'test -w "${TOOL_CACHE_DIR%/*}" || fail_boot tool_cache_parent_unwritable' in check

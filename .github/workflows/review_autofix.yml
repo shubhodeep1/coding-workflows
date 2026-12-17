@@ -2173,10 +2173,14 @@ jobs:
       # Only enabled on codex-agent — the deterministic-skip-merge job
       # has no checkout, no LLM, and no working tree, so the ~30 s spent
       # here would be pure waste there.
+      # tool-cache is kept on self-hosted / do-runner droplets: there it is the
+      # runner's own /opt/hostedtoolcache (baked Python, setup-node target under
+      # root-owned /opt), and deleting it failed install-claude with EACCES
+      # (#11412, TFMS run 49966202339).
       - name: Free disk space
         uses: jlumbroso/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6  # v2.0.0
         with:
-          tool-cache: true
+          tool-cache: ${{ runner.environment != 'self-hosted' && vars.PIPELINE_RUNS_ON != 'do-runner' }}
           android: true
           dotnet: true
           haskell: true

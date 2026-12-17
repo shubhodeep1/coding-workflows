@@ -52,6 +52,10 @@ services:
       - key: RUNNER_SCALER_MAX_DROPLETS_PER_REPO
         scope: RUN_TIME
         value: "0"
+      # Idle, booted droplets kept ready so jobs skip the ~2 min boot.
+      - key: RUNNER_SCALER_WARM_POOL
+        scope: RUN_TIME
+        value: "0"
       # Droplets post boot-failure reports to <this>/boot-report.
       - key: RUNNER_SCALER_PUBLIC_URL
         scope: RUN_TIME

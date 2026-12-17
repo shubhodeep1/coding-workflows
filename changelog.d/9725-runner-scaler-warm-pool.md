@@ -1,0 +1,4 @@
+<!-- changelog: added -->
+- **Runner scaler: a warm pool of idle droplets, so `do-runner` jobs start at once.** Refs #9725. Every `do-runner` job waited about 2 minutes (median 107 s on 2026-12-17) for its droplet to be created and boot, while GitHub-hosted jobs usually start within seconds. `RUNNER_SCALER_WARM_POOL` keeps that many idle, booted droplets ready across the consumer repositories, split by each repository's share of recent jobs and of its busy runners; they are filled only after every queued job has a droplet, stay inside `RUNNER_SCALER_MAX_DROPLETS`, `RUNNER_SCALER_MAX_DROPLETS_PER_REPO` and the circuit breaker, and are replaced once 60 minutes old (`RUNNER_SCALER_WARM_MAX_AGE_MINUTES`) so a job never lands on a droplet near its maximum lifetime. Default `0` (off).
+
+What this means for consumer repos: with the pool on, most `do-runner` jobs start within seconds; nothing to change in the repositories.
