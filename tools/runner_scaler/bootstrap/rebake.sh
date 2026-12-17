@@ -56,6 +56,9 @@ CREATED_DROPLETS=()
 # A snapshot made this run but not yet verified; cleanup() deletes it so an
 # unverified runner-bake-* snapshot never makes later runs hold as a rollback.
 PENDING_SNAPSHOT=""
+# Its name, set before the snapshot is taken, so cleanup() can still find it
+# when the run fails before the id is known (snapshot action or list failed).
+PENDING_SNAPSHOT_NAME=""
 
 log()
 {
@@ -75,6 +78,11 @@ cleanup()
 	# this script's alone and the workflow's concurrency group runs one rebake
 	# at a time, so deleting by tag catches that droplet too. Best effort.
 	doctl compute droplet delete --tag-name runner-bake --force > /dev/null 2>&1 || true
+	if [ -z "${PENDING_SNAPSHOT}" ] && [ -n "${PENDING_SNAPSHOT_NAME}" ]; then
+		PENDING_SNAPSHOT="$(doctl compute snapshot list --resource droplet --format ID,Name --no-header 2> /dev/null \
+			| awk -v n="${PENDING_SNAPSHOT_NAME}" '$2 == n { print $1 }' || true)"
+		[[ "${PENDING_SNAPSHOT}" =~ ^[0-9]+$ ]] || PENDING_SNAPSHOT=""
+	fi
 	if [ -n "${PENDING_SNAPSHOT}" ]; then
 		doctl compute snapshot delete "${PENDING_SNAPSHOT}" --force > /dev/null 2>&1 || log "outcome=cleanup_failed snapshot=${PENDING_SNAPSHOT}"
 	fi
@@ -231,23 +239,32 @@ main()
 		send_repos "${droplet}" || { log "outcome=failed reason=repos_not_sent"; exit 1; }
 	fi
 	wait_powered_off "${droplet}" "${BAKE_TIMEOUT_SECONDS}" || { log "outcome=failed reason=bake_timeout"; exit 1; }
+	PENDING_SNAPSHOT_NAME="${snapshot_name}"
 	doctl compute droplet-action snapshot "${droplet}" --snapshot-name "${snapshot_name}" --wait > /dev/null
-	delete_droplet "${droplet}"
+	# Record the id before deleting the bake droplet, so a failed delete still
+	# leaves cleanup() able to remove the unverified snapshot.
 	snapshot="$(doctl compute snapshot list --resource droplet --format ID,Name --no-header | awk -v n="${snapshot_name}" '$2 == n { print $1 }')"
 	[[ "${snapshot}" =~ ^[0-9]+$ ]] || { log "outcome=failed reason=snapshot_missing"; exit 1; }
 	log "outcome=snapshot id=${snapshot} name=${snapshot_name}"
 	PENDING_SNAPSHOT="${snapshot}"
+	delete_droplet "${droplet}"
 
 	create_droplet "runner-bake-verify-${fingerprint}" "${snapshot}" "${WORK}/verify.sh"
 	droplet="${DROPLET_ID}"
 	if ! wait_powered_off "${droplet}" "${VERIFY_TIMEOUT_SECONDS}"; then
 		# A failed bake also powers off, so the snapshot is only trusted after this.
-		doctl compute snapshot delete "${snapshot}" --force > /dev/null || true
+		# Clear the pending state only once deleted, so cleanup() neither retries a
+		# gone snapshot (a false cleanup_failed) nor skips one still present.
+		if doctl compute snapshot delete "${snapshot}" --force > /dev/null; then
+			PENDING_SNAPSHOT=""
+			PENDING_SNAPSHOT_NAME=""
+		fi
 		log "outcome=failed reason=verify_failed snapshot=${snapshot} (deleted; scaler stays on ${current_image})"
 		exit 1
 	fi
 	delete_droplet "${droplet}"
 	PENDING_SNAPSHOT=""
+	PENDING_SNAPSHOT_NAME=""
 	log "outcome=verified snapshot=${snapshot}"
 
 	# Re-read the spec: the bake and verify took up to 40 minutes, and writing
