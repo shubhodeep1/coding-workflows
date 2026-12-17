@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.9,
+  "details": "Implementation Plan\n\n## Plan for issue #11442: set the smoke canary file to the three required lines\n\nPlanning ref: `main` at `b70e2a71473f38f20b220b841490e0f1039481f3`. The integration branch mismatch flag reads `unknown`, not `true`, so the plan goes ahead.\n\n## Files likely to change\n- `tests/e2e_smoke_canary.txt`\n\n## Acceptance\nACCEPTANCE: test tests/test_e2e_editor_smoke_canary.py\nACCEPTANCE: post-merge none: data-only change to a canary fixture; no workflow behaviour changes after merge\n\n## Functions or modules to implement\nNone. This is a data-only edit.\n\n## Current state (checked in the repo)\n`tests/e2e_smoke_canary.txt` now holds two lines, each ending in a newline:\n```\nstatus: ok\ndecompose-run: 41445772297\n```\n\n## Change\nReplace the whole file so it holds exactly these bytes, LF line endings, with a single newline after the last line (the same style as the existing file and `tests/e2e_smoke_canary_spec.txt`):\n```\nstatus: ok\nrun_id: alt-50054470010\nupdated-by: ai-pipeline\n```\nNo other line, no leading or trailing blank lines, no CRLF line endings.\n\n## Data structures affected\nNone.\n\n## API or interface changes\nNone.\n\n## Decisions\n### D1 \u2014 Trailing newline\n- Chosen: end the file with a single newline after `updated-by: ai-pipeline`.\n- Alternatives considered: no newline at the end of the file.\n- Why: the existing canary and its spec template (`tests/e2e_smoke_canary_spec.txt`) both end each line with a newline, and POSIX treats a line as ending with a newline.\n\n### D2 \u2014 Leave the spec and test files alone\n- Chosen: edit only the canary file.\n- Alternatives considered: changing `tests/e2e_smoke_canary_spec.txt` or `tests/test_e2e_editor_smoke_canary.py` to accept a non-numeric run id.\n- Why: the issue limits the change to the canary file. The test in `tests/test_e2e_editor_smoke_canary.py` only runs during Phase 4b, which fetches the canary from a pull request branch. In a normal `pytest` run it skips.\n\n## Security considerations\nNo trust boundary, endpoint, secret or external input is involved. The file is a fixed fixture.\n\n## Potential risks or edge cases\n- The issue's `run_id` value is `alt-50054470010`, which is not a number. The Phase 4b fixture in `tests/test_e2e_editor_smoke_canary.py` requires `E2E_EXPECTED_RUN_ID` to be all digits. This is not a conflict for this pull request: that check applies only to the environment variable during a Phase 4b run, never to this committed file.\n- Writing the file with CRLF line endings or a missing final newline would break the exact-byte expectation.\n\n## Testing considerations\n- Check the result with `cat -A tests/e2e_smoke_canary.txt`. The output should be exactly three lines, each ending in `$` and none ending in `^M$`.\n- `pytest tests/test_e2e_editor_smoke_canary.py` skips outside Phase 4b, so it should pass.\n- `git diff --stat` should show only the canary file changed.\n\nScope-mode: Hold Scope\nReuse-audit: extends tests/e2e_smoke_canary.txt\nScope-mode justification: The issue fully specifies a content replacement for one existing file and limits the change to that file. No helpers, workflows or tests need to change, so holding scope is the safe and complete choice. Under the \u00a76 priorities, correctness here means exact bytes, and this plan delivers them with the smallest change.\n\nPLAN_SELF_CHECK: PASS\nSTATUS: CLEAR\nTo proceed reply:\n\n/approved\n\nTo restart clarification reply:\n\n/reclarify\n\n<!-- AI_ACCEPTANCE_V1 {\"checks\":[],\"errors\":[],\"post_merge\":null,\"post_merge_none\":\"data-only change to a canary fixture; no workflow behaviour changes after merge\",\"schema\":\"acceptance.v1\",\"source\":\"plan\",\"state\":\"valid\",\"tests\":[{\"name\":\"\",\"path\":\"tests/test_e2e_editor_smoke_canary.py\",\"red_on_base\":false}]} -->\n<!-- ai:plan-proposal:v1 -->",
+  "fingerprint": "4d544fbaad479fab70eb3da90b4e48db35402b144bf43f280bee36f9ef3ef4fa",
+  "lineage": {
+    "issue_number": 11442,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "50068935995",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50068935995",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11442"
+    ],
+    "workflow": "plan"
+  },
+  "record_id": "mem_20261217140006_a77813ec76",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11442,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "50068935995"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation plan posted for issue #11442",
+  "timestamps": {
+    "created_at": "2026-12-17T14:00:06Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
