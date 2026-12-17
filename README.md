@@ -5950,7 +5950,8 @@ with them baked in skips that. To bake one: render
 `tools/runner_scaler/bootstrap/runner-boot.sh` with `__RUNNER_JIT_CONFIG__`
 replaced by `BAKE` and both `__BOOT_REPORT_*__` placeholders replaced by empty
 strings, create a droplet in `RUNNER_SCALER_REGION` from `ubuntu-26-04-x64`
-with that as user data and no `gh-runner` tag, wait until it powers off (its
+of size `RUNNER_SCALER_DROPLET_SIZE` (a snapshot cannot create a droplet with
+a smaller disk than the one it was taken from) with that as user data and no `gh-runner` tag, wait until it powers off (its
 console ends with `RUNNER_BOOT outcome=baked`), snapshot it, delete it, and set
 `RUNNER_SCALER_IMAGE` to the snapshot's numeric id. Bake mode also pre-installs
 the Codex CLI versions the routed workflows default to and pulls the review
@@ -5958,7 +5959,49 @@ sandbox base image. A booting droplet uses the baked tools only when the
 snapshot's `/etc/runner-boot-baked` matches the script's `bake_fingerprint`
 (runner version, apt packages, Codex versions, Docker images); otherwise it
 installs everything as before, so a stale snapshot is slower, never broken.
-Bake again after changing any of those.
+Bake again after changing any of those. The **Runner Image Rebake** workflow
+(`.github/workflows/runner-image-rebake.yml`, daily) does this with
+`tools/runner_scaler/bootstrap/rebake.sh`: it bakes when the current snapshot
+is older than `REBAKE_MAX_AGE_HOURS` (20) or its name lacks the fingerprint of the
+`runner-boot.sh` at the ref the app deploys, boots a test droplet from the new
+snapshot that powers off only if the baked image passes the script's
+self-check, then sets `RUNNER_SCALER_IMAGE` and keeps the previous snapshot for
+rollback (roll back by setting the image to it; while a newer `runner-bake-*`
+snapshot than the app's image exists, later runs hold with a warning,
+`outcome=held reason=rollback`, instead of redeploying, until a run with
+`force`). It needs the secret
+`RUNNER_REBAKE_DO_TOKEN` (DigitalOcean: app read/update, droplet
+create/read/update/delete, image and snapshot read/delete, tag create/read,
+regions and sizes read) and skips with a warning without it; failures alert the
+Telegram admin chat. Run it by hand with `force` to bake now. The image also holds a
+clone of every repository in `RUNNER_SCALER_REPOS`, at the path the runner gives
+that repository's workspace, so a job's `actions/checkout` fetches only the
+changes since the bake (the poller's full-history checkout of tele-funtoken took
+~550 s from scratch). `rebake.sh` clones them with `GH_TOKEN` (the workflow
+passes `secrets.GH_PAT`) and copies them to the bake droplet as git bundles
+over SSH with a one-time key only that droplet trusts and that the bake removes;
+no GitHub credential reaches the droplet or the snapshot. Before the runner
+starts, a droplet keeps only the clone of the repository its JIT runner serves
+(read from the JIT config's `gitHubUrl`) and removes every other one, or all of
+them when that repository cannot be read (`RUNNER_BOOT outcome=preload_pruned`),
+so other consumers' clones are not in the job's workspace. The files are only
+deleted, not erased from the disk, and the runner user keeps passwordless sudo
+as on GitHub-hosted runners, so this is not isolation against a job that reads
+the raw disk. Set
+`REBAKE_PRELOAD_REPOS=false` to bake without them.
+
+**Catching droplet-only environment gaps.** Two checks look for what a
+GitHub-hosted runner has and a droplet lacks, which can fail silently
+(#11377 left every job green while every isolated Claude judge was deferred):
+the boot self-check runs every tool-cache Python under `env -i`, as the judge
+sandbox does, so a broken baked image fails its verify boot and never ships;
+and the hourly **Runner Env Gap Check**
+(`.github/workflows/runner-env-gap-check.yml`,
+`tools/runner_scaler/env_gap_check.py`) reads the last hour's do-runner job
+logs for environment-failure markers (missing shared library, exit 127,
+`EACCES`, `relay_unavailable`, judge isolation deferred, Docker or DNS
+failures) and alerts Telegram on any marker the newest GitHub-hosted run of the
+same job does not show.
 
 Secrets (encrypted App Platform env vars; the service refuses to start, exit 2
 with `outcome=config_error reason=missing_required`, when `RUNNER_SCALER_REPOS`
