@@ -59,10 +59,13 @@ jobs:
             exit 1
           fi
           # argparse exits 2 on a bad value, which would read as "gaps found".
-          if ! [[ "${SINCE_MINUTES}" =~ ^[0-9]+$ ]]; then
-            echo "::error::since_minutes must be a whole number of minutes."
-            exit 1
-          fi
+          # All-zero values are rejected too: since=now would scan nothing and
+          # report clean.
+          case "${SINCE_MINUTES}" in
+            ''|*[!0-9]*) echo "::error::since_minutes must be a positive integer, got '${SINCE_MINUTES}'."; exit 1 ;;
+            *[1-9]*) ;;
+            *) echo "::error::since_minutes must be a positive integer, got '${SINCE_MINUTES}'."; exit 1 ;;
+          esac
           body="${RUNNER_TEMP}/env-gap-telegram.txt"
           echo "telegram_body=${body}" >> "${GITHUB_OUTPUT}"
           rc=0

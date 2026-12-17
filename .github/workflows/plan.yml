@@ -3813,7 +3813,7 @@ jobs:
           # Work-in-progress cap (scripts/plan_base_ci_gate.sh). Empty = the helper's
           # default: 5 in shubhodeep1/coding-workflows, 0 (off) elsewhere.
           PIPELINE_WIP_CAP: ${{ vars.PIPELINE_WIP_CAP || '' }}
-          PIPELINE_WIP_CAP_EXEMPT_LABELS: ${{ vars.PIPELINE_WIP_CAP_EXEMPT_LABELS || 'ai:comprehensive-test-pending' }}
+          PIPELINE_WIP_CAP_EXEMPT_LABELS: ${{ vars.PIPELINE_WIP_CAP_EXEMPT_LABELS || 'ai:comprehensive-test-pending,ai:priority' }}
           PLAN_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           # Red-base hold tracks the refctx-resolved base (integration branch for
           # orchestrator-managed issues), default branch otherwise (Refs #9421, #10445).

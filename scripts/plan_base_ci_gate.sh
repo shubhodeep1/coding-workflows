@@ -335,7 +335,12 @@ red_base_approval_hold_comment()
 #                                   Any other value turns it off with a
 #                                   ::warning::.
 #   PIPELINE_WIP_CAP_EXEMPT_LABELS  comma-separated labels that are never
-#                                   held, default `ai:comprehensive-test-pending`.
+#                                   held, default
+#                                   `ai:comprehensive-test-pending,ai:priority`.
+#                                   `ai:priority` is the merge-train priority
+#                                   label (#10048), so pipeline-queue fixes are
+#                                   not held by the backlog they fix (#11390).
+#                                   A set value replaces the whole list.
 #
 # Also never held (#11006): an issue that an open, trusted release-blocker
 # heal issue waits on (labels ai:workflow-heal + ai:waiting-on-dependency, a
@@ -371,7 +376,7 @@ red_base_approval_hold_comment()
 
 PIPELINE_WIP_CAP_SOURCE_REPO="shubhodeep1/coding-workflows"
 PIPELINE_WIP_CAP_SOURCE_REPO_DEFAULT=5
-PIPELINE_WIP_CAP_DEFAULT_EXEMPT_LABELS="ai:comprehensive-test-pending"
+PIPELINE_WIP_CAP_DEFAULT_EXEMPT_LABELS="ai:comprehensive-test-pending,ai:priority"
 PIPELINE_WIP_CAP_HOLD_MARKER="<!-- ai:pipeline-wip-cap-hold:v1 -->"
 # Sorted JSON array of in-flight issue numbers, or empty when not read yet.
 PIPELINE_WIP_IN_FLIGHT_CACHE=""
