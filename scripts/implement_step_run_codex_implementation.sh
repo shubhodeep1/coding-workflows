@@ -1504,7 +1504,7 @@ if [ "${implement_succeeded}" != "true" ]; then
     diag_reason="${implement_engine_name} bailed: request_user_input rejected in exec mode (issue/plan ambiguity — route back to clarify)"
   elif [ -f "${RUNTIME_DIR}/codex_blocked.flag" ]; then
     diag_reason="${implement_engine_name} bailed on attempt ${attempt}: deliberate BLOCKED verdict (the model reported the task cannot be completed as specified; its \`BLOCKED:\` line was captured from final assistant output and logged by the Run Codex implementation step, while the tails below contain stderr only; this is a terminal answer, not a retryable failure, so the loop stopped instead of exhausting all ${max_attempts} attempts)"
-  elif [ -f "${implement_prompt_too_long_flag}" ]; then
+  elif [ -f "${implement_prompt_too_long_flag:-}" ]; then
     implement_prompt_too_long_detail="$(head -c 200 "${implement_prompt_too_long_flag}" 2>/dev/null | head -n 1 | tr -cd 'a-z0-9= ' || true)"
     diag_reason="${implement_engine_name} bailed: the prompt is too long for the model (${implement_prompt_too_long_detail:-tokens=unknown limit=unknown}, prompt ${implement_prompt_assembled_bytes} bytes, IMPLEMENT_PROMPT_MAX_BYTES ${IMPLEMENT_PROMPT_MAX_BYTES}); retrying the same prompt cannot succeed"
     if [ "${implement_prompt_too_long_resumed:-false}" = true ]; then

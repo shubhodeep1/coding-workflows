@@ -6705,7 +6705,9 @@ def test_implement_loop_stops_on_prompt_too_long() -> None:
 	engine_call = text.index('CODEX_THREAD_REUSE_PROMPT_FILE="${PROMPT_FILE_TO_USE}"', loop)
 	assert retry_build < retry_cap < engine_call
 	# The failure report names the real cause ahead of the exploration bail.
-	too_long_reason = text.index('elif [ -f "${implement_prompt_too_long_flag}" ]; then')
+	# `:-` keeps the diag chain safe under `set -u` when it runs without the
+	# preflight (test_all_accounts_crashed_attempts_run_through_the_retry_loop).
+	too_long_reason = text.index('elif [ -f "${implement_prompt_too_long_flag:-}" ]; then')
 	stuck_reason = text.index('elif [ -f "${RUNTIME_DIR}/codex_stuck_in_exploration.flag" ]; then')
 	assert retry_sleep < too_long_reason < stuck_reason
 	assert "bailed: the prompt is too long for the model" in text[too_long_reason:stuck_reason]
