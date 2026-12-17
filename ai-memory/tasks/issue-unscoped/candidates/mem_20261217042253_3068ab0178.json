@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_apply_fixes.sh:2102-2104,2426 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The editor prompt at lines 2102-2104 and 2426 tells the editor to write a CONSOLIDATOR_OVERRIDDEN bullet whenever it diverges from consolidator guidance. Lines 2441-2445 say that bullet is only for findings left unapplied, so the two sets of instructions conflict.\n  WHY: parse_editor_summary (scripts/review_findings_record.py:482-488) checks override bullets first and records the id as ignored. An applied finding is therefore counted in lone_rejected instead of lone_accepted. Reviewers rated this NIT; confidence ranged 3-4.\n- README.md:3507 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The REVIEW_TIER_LITE_REVIEWER_SLUG row says partial finalize happens after a skipped sole reviewer or context overflow. It omits the newly added failed sole Claude pool slot rescue trigger. The agents.md circuit-breaker bullet (\"after either case\") has the same gap.\n  WHY: In scripts/review_run_reviewers.sh, a failed pool slot with a budget-skipped Luna rescue reaches partial finalize (lines 6352-6355, 6404-6405). The docs imply a hard failure, which misleads operators. Reviewers rated this NIT.\n- scripts/review_run_reviewers.sh:6354 | severity=low | confidence=3\n  flagged_by: [anthropic_claude-opus-5_5]\n  PROBLEM: The comment says only a sole-slot context overflow is deferrable when GPT cannot start. A failed sole Claude pool slot now takes the same pass_hard_failures=0 reset.\n  WHY: The comment is out of date. This was offered as a hardening suggestion and rated risk 1 (low).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/review_apply_fixes.sh:2102-2104,2426 | severity=NIT | confidence=3\n  PROBLEM: The editor prompt gives two conflicting rules on CONSOLIDATOR_OVERRIDDEN bullets. Lines 2102-2104 and 2426 say to write one whenever the editor diverges. Lines 2441-2445 say to write one only for findings left unapplied.\n  WHY: parse_editor_summary (scripts/review_findings_record.py:482-488) checks the override bullet first and sets disposition=ignored. Applied findings are then counted in lone_rejected instead of lone_accepted. Suggested fix: add \"and leave unapplied\" to the sentences at lines 2102 and 2426.\n- README.md:3507 | severity=NIT | confidence=4\n  PROBLEM: The partial-finalize sentence in README.md and in the agents.md circuit-breaker bullet names only the skipped-reviewer and context-overflow triggers. It omits the failed sole Claude pool slot trigger.\n  WHY: In scripts/review_run_reviewers.sh, lines 6315, 6334-6335, 6352-6355 and 6404-6405 give a failed pool slot the same partial-finalize behaviour. The docs say the run fails, which misleads operators.\n- scripts/review_run_reviewers.sh:6354 (hardening suggestion) | risk=1\n  PROBLEM: The comment covers only a sole-slot context overflow, but a failed sole pool slot takes the same reset.\n  WHY: Suggested rewording: \"A sole-slot context overflow or failed Claude pool slot is deferrable when GPT cannot start.\" (about 1 line changed)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/review_apply_fixes.sh:2102-2104,2426 | severity=NIT | confidence=4\n  PROBLEM: The earlier instructions tell the editor to add a CONSOLIDATOR_OVERRIDDEN bullet on divergence. The newer instructions at lines 2441-2445 say it is only for findings left unapplied.\n  WHY: parse_editor_summary checks override bullets first and records the finding as ignored even if it is listed under \"Changes made\", so applied findings are miscounted.\n- README.md:3507 | severity=NIT | confidence=4\n  PROBLEM: The README omits the failed-Claude-pool-slot rescue case from the partial-finalize sentence.\n  WHY: A failed sole Claude pool slot can trigger the Luna rescue. If that attempt is budget-skipped, the script requests partial finalize (scripts/review_run_reviewers.sh lines 6352-6355 and 6404-6405), and the README does not say so.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/review_apply_fixes.sh:2102-2104,2426 | severity=NIT | confidence=4\n  PROBLEM: The prompt still tells the editor to write CONSOLIDATOR_OVERRIDDEN bullets on divergence, in two places. The lines added at 2441-2445 say the bullet is only for findings left unapplied.\n  WHY: parse_editor_summary (scripts/review_findings_record.py:482-488) checks the Ignored section for an override bullet first and marks the id ignored. An editor following the older instructions gets counted in lone_rejected instead of lone_accepted.\n- README.md:3507 | severity=NIT | confidence=4\n  PROBLEM: The partial-finalize sentence was not updated when the same row's retry-trigger sentence was. In scripts/review_run_reviewers.sh (lines 6335-6338 area), the rescue path now also triggers when a sole anthropic/claude-* pool slot ends failed.\n  WHY: This is documentation drift. Operators see partial finalize promised for two of the three rescue triggers and can misread the failed-pool-slot case as a hard failure.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "e318f41884c2222f53922b5227fcd940e5654663fb370ec340403a3e6dc71524",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11423,
+    "run_id": "49972916767",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49972916767",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261217042253_3068ab0178",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11423,
+    "run_id": "49972916767"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-17T04:22:53Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
