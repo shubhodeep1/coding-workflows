@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.75,
+  "details": "Changes to scripts/orchestrate_lib.py, orchestrate_poll_process.sh and plan_*.sh each came with updates to a matching tests/test_*.py file. Plan outputs use ACCEPTANCE lines such as 'test <path> red-on-base', plus 'post-merge none: <reason>' when nothing is checked after merge. Clarify and plan runs should name the concrete test files and the reason for any post-merge check.",
+  "fingerprint": "34512c061c17f5150f6b16f5c3ecb26622e4490ddced63d26fd27aaf72634178",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "50067942116",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50067942116",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11094",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11134",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11327",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11342",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11390",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11098",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11140",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11396",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11402",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11407"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261217140419_72bedc9e00",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "active",
+  "summary": "Behavior changes to orchestration scripts are covered by paired tests in the matching tests/test_*.py file. Plans for new behavior should name the acceptance tests, including red-on-base ones.",
+  "timestamps": {
+    "created_at": "2026-12-17T14:04:19Z",
+    "promoted_at": "2026-12-17T14:05:04Z",
+    "superseded_at": null
+  }
+}
