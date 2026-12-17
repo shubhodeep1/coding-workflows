@@ -53,6 +53,9 @@ RENDER_PY="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/rebake_render.py"
 
 WORK="$(mktemp -d)"
 CREATED_DROPLETS=()
+# A snapshot made this run but not yet verified; cleanup() deletes it so an
+# unverified runner-bake-* snapshot never makes later runs hold as a rollback.
+PENDING_SNAPSHOT=""
 
 log()
 {
@@ -72,6 +75,9 @@ cleanup()
 	# this script's alone and the workflow's concurrency group runs one rebake
 	# at a time, so deleting by tag catches that droplet too. Best effort.
 	doctl compute droplet delete --tag-name runner-bake --force > /dev/null 2>&1 || true
+	if [ -n "${PENDING_SNAPSHOT}" ]; then
+		doctl compute snapshot delete "${PENDING_SNAPSHOT}" --force > /dev/null 2>&1 || log "outcome=cleanup_failed snapshot=${PENDING_SNAPSHOT}"
+	fi
 	rm -rf "${WORK}"
 }
 trap cleanup EXIT
@@ -230,6 +236,7 @@ main()
 	snapshot="$(doctl compute snapshot list --resource droplet --format ID,Name --no-header | awk -v n="${snapshot_name}" '$2 == n { print $1 }')"
 	[[ "${snapshot}" =~ ^[0-9]+$ ]] || { log "outcome=failed reason=snapshot_missing"; exit 1; }
 	log "outcome=snapshot id=${snapshot} name=${snapshot_name}"
+	PENDING_SNAPSHOT="${snapshot}"
 
 	create_droplet "runner-bake-verify-${fingerprint}" "${snapshot}" "${WORK}/verify.sh"
 	droplet="${DROPLET_ID}"
@@ -240,6 +247,7 @@ main()
 		exit 1
 	fi
 	delete_droplet "${droplet}"
+	PENDING_SNAPSHOT=""
 	log "outcome=verified snapshot=${snapshot}"
 
 	# Re-read the spec: the bake and verify took up to 40 minutes, and writing
@@ -272,7 +280,7 @@ main()
 			else
 				log "outcome=prune_failed snapshot=${name}"
 			fi
-		done || log "outcome=prune_failed reason=snapshot_list_failed"
+		done || log "outcome=prune_failed reason=list"
 }
 
 main "$@"
