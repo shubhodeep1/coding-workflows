@@ -10,7 +10,8 @@ from __future__ import annotations
 import pytest
 
 from runner_scaler_fakes import JIT, OTHER_REPO, REPO, VPC, Harness, job_event
-from runner_scaler.api import ApiError
+from runner_scaler.api import ApiError, RateLimited
+from runner_scaler.breaker import CLOSED
 from runner_scaler.reconcile import (
 	BOOT_REPORT_TOKEN_PLACEHOLDER,
 	BOOT_REPORT_URL_PLACEHOLDER,
@@ -18,6 +19,7 @@ from runner_scaler.reconcile import (
 	MIN_HEALTH_WINDOW_SECONDS,
 	PENDING_RERUN_MAX_SECONDS,
 	PENDING_RERUN_RETRY_SECONDS,
+	STALE_CHECK_RETRY_SECONDS,
 	Scaler,
 	boot_report_token,
 	render_user_data,
@@ -243,7 +245,8 @@ def test_do_list_failure_keeps_completions_and_alerts() -> None:
 	h = Harness()
 	h.do.fail["list"] = ApiError(503, "unavailable")
 	h.scaler.handle_event("workflow_job", job_event("completed", 1, runner_name="do-runner-digital-pa-00000009", conclusion="success"))
-	h.scaler.reconcile()
+	for _ in range(3):
+		h.scaler.reconcile()
 	assert "do_api_error" in h.alerter.keys()
 	assert h.scaler.completions  # retried next pass
 	assert h.scaler.healthy()
@@ -588,3 +591,124 @@ def test_boot_reports_are_bounded() -> None:
 		name = f"do-runner-digital-pa-{index:08x}"
 		h.scaler.handle_boot_report(name, boot_report_token("s", name), {"result": "runner_exited", "reason": "runner_exit_0", "exit_code": 0})
 	assert len(h.scaler.boot_reports) == 200
+
+
+def _restarted(h: Harness) -> Scaler:
+	return Scaler(config=h.config, github=h.github, do=h.do, breaker=h.breaker, alerter=h.alerter, user_data_template=h.scaler.user_data_template, clock=h.clock, log=h._log, new_suffix=h._suffix)
+
+
+def test_restart_destroys_a_finished_droplet_as_runner_gone_not_register_timeout() -> None:
+	# 2026-12-16: each scaler deploy destroyed one droplet as register_timeout;
+	# it had run its job, but the new process had no memory of that.
+	h = Harness()
+	h.queue(1)
+	h.scaler.reconcile()
+	name = h.do.names()[0]
+	h.clock.advance(h.config.register_timeout_seconds + 1)
+	# The job ran and finished; GitHub removed the ephemeral runner; the droplet
+	# has not powered off yet when the restarted scaler takes its first pass.
+	del h.github.runners[REPO][name]
+	restarted = _restarted(h)
+	restarted.reconcile()
+	assert not h.do.droplets
+	assert [o["reason"] for o in h.outcomes("destroyed")] == ["runner_gone"]
+	assert h.outcomes("boot") == []
+	assert h.breaker.state == CLOSED
+
+
+def test_restart_still_times_out_an_inherited_droplet_whose_runner_never_came_online() -> None:
+	h = Harness()
+	h.queue(1)
+	h.scaler.reconcile()
+	h.clock.advance(h.config.register_timeout_seconds + 1)
+	restarted = _restarted(h)
+	restarted.reconcile()
+	assert [o["reason"] for o in h.outcomes("destroyed")] == ["register_timeout"]
+
+
+def test_same_process_droplet_without_its_runner_is_still_a_boot_failure() -> None:
+	# This process saw the whole life: a runner gone without ever running means
+	# the registration expired before the droplet connected.
+	h = Harness()
+	h.queue(1)
+	h.scaler.reconcile()
+	name = h.do.names()[0]
+	del h.github.runners[REPO][name]
+	h.clock.advance(h.config.register_timeout_seconds + 1)
+	h.scaler.reconcile()
+	assert h.outcomes("destroyed")[0]["reason"] == "register_timeout"
+	assert h.outcomes("boot")[0]["result"] == "failed"
+
+
+def test_queued_without_supply_skips_a_job_github_says_already_ran() -> None:
+	# 2026-12-16 13:46: a scaler deploy's old instance got the job's in_progress
+	# webhook; the new one's startup scan still read it queued, and idle droplets
+	# could not pick up a job that had already run: a false page.
+	h = Harness(max_droplets=0)
+	h.clock.advance(h.config.queue_alert_minutes * 60 + 1)
+	h.queue(1)
+	h.github.job_status[1] = "completed"
+	h.scaler.reconcile()
+	assert f"queued_without_supply:{REPO}" not in h.alerter.keys()
+	assert not h.scaler.queued[REPO]
+	assert h.outcomes("stale_dropped")[0]["job"] == 1
+
+
+def test_queued_without_supply_still_pages_when_the_job_lookup_fails() -> None:
+	h = Harness(max_droplets=0)
+	h.clock.advance(h.config.queue_alert_minutes * 60 + 1)
+	h.queue(1)
+	h.github.fail["job"] = ApiError(502, "bad gateway")
+	h.scaler.reconcile()
+	assert f"queued_without_supply:{REPO}" in h.alerter.keys()
+
+
+def test_queued_without_supply_checks_only_overdue_jobs() -> None:
+	h = Harness(max_droplets=0)
+	h.queue(1)
+	h.scaler.reconcile()
+	assert not [c for c in h.github.calls if c[0] == "job"]
+
+
+def test_a_single_failed_droplet_list_does_not_page() -> None:
+	# 2026-12-16 14:01: one HTTP 0 (connection error) paged; the next pass worked.
+	h = Harness()
+	h.do.fail["list"] = ApiError(0, "timed out")
+	h.scaler.reconcile()
+	h.scaler.reconcile()
+	del h.do.fail["list"]
+	h.scaler.reconcile()
+	h.do.fail["list"] = ApiError(0, "timed out")
+	h.scaler.reconcile()
+	h.scaler.reconcile()
+	# Never three in a row: the success reset the count.
+	assert "do_api_error" not in h.alerter.keys()
+	h.scaler.reconcile()
+	assert "do_api_error" in h.alerter.keys()
+
+
+def test_queued_without_supply_rereads_a_job_once_per_window_and_still_pages() -> None:
+	# Each pass (~15 s) re-reading every overdue job would spend the App's hourly
+	# budget during exactly the outage this page reports.
+	h = Harness(max_droplets=0)
+	h.clock.advance(h.config.queue_alert_minutes * 60 + 1)
+	h.queue(1)
+	h.scaler.reconcile()
+	h.clock.advance(15)
+	h.scaler.reconcile()
+	assert len([c for c in h.github.calls if c[0] == "job"]) == 1
+	assert f"queued_without_supply:{REPO}" in h.alerter.keys()
+	h.clock.advance(STALE_CHECK_RETRY_SECONDS)
+	h.scaler.reconcile()
+	assert len([c for c in h.github.calls if c[0] == "job"]) == 2
+
+
+def test_queued_without_supply_stops_job_lookups_when_rate_limited() -> None:
+	h = Harness(max_droplets=0)
+	h.clock.advance(h.config.queue_alert_minutes * 60 + 1)
+	h.queue(1)
+	h.queue(2)
+	h.github.fail["job"] = RateLimited(403, "rate limit")
+	h.scaler.reconcile()
+	assert len([c for c in h.github.calls if c[0] == "job"]) == 1
+	assert f"queued_without_supply:{REPO}" in h.alerter.keys()
