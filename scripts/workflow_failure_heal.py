@@ -4630,6 +4630,57 @@ def red_main_group_key(
 	return hashlib.sha256(material.encode("utf-8")).hexdigest()
 
 
+# Issue #11428: a heal issue for a failed CI run on the default branch gets
+# this label next to ai:workflow-heal, so the pipeline WIP cap (which skips
+# ai:priority issues, #11390) does not hold the fix for a red main. The intake
+# (scripts/workflow_failure_heal_intake.sh) applies it at creation and on an
+# occurrence for an issue that lacks it.
+HEAL_PRIORITY_LABEL = "ai:priority"
+HEAL_PRIORITY_DEFAULT_BRANCH_CI = "default_branch_ci"
+HEAL_PRIORITY_NONE = "none"
+
+
+def heal_priority_decision(
+	*,
+	source_kind: Any,
+	workflow_name: Any,
+	head_branch: Any,
+	default_branch: Any,
+	source_repo: Any,
+	self_repo: Any,
+) -> dict[str, str]:
+	"""Whether a heal issue gets ai:priority (issue #11428).
+
+	Returns ``{"priority": "default_branch_ci", "reason": "ok"}`` only for a
+	``workflow_run`` report from this repository whose head branch is the
+	(valid) default branch and whose workflow, with the ``[cycle:<n>]``
+	run-name suffix stripped, is in MAIN_CI_WORKFLOW_NAMES. Otherwise
+	``{"priority": "none", "reason": <token>}``; the reasons are checked in
+	the order not_workflow_run, not_self_repo, default_branch_unknown,
+	not_default_branch, not_ci_workflow. Any doubt fails closed to ``none``.
+
+	Pure: no API call, no I/O.
+	"""
+	def _none(reason: str) -> dict[str, str]:
+		return {"priority": HEAL_PRIORITY_NONE, "reason": reason}
+
+	if source_kind != "workflow_run":
+		return _none("not_workflow_run")
+	src = source_repo.strip().lower() if isinstance(source_repo, str) else ""
+	own = self_repo.strip().lower() if isinstance(self_repo, str) else ""
+	if not src or not own or src != own:
+		return _none("not_self_repo")
+	if not is_valid_branch(default_branch):
+		return _none("default_branch_unknown")
+	if not isinstance(head_branch, str) or head_branch != default_branch:
+		return _none("not_default_branch")
+	name = workflow_name if isinstance(workflow_name, str) else ""
+	stable_workflow_name = _CYCLE_RUN_NAME_SUFFIX_RE.sub("", single_line(name, 200))
+	if stable_workflow_name not in MAIN_CI_WORKFLOW_NAMES:
+		return _none("not_ci_workflow")
+	return {"priority": HEAL_PRIORITY_DEFAULT_BRANCH_CI, "reason": "ok"}
+
+
 # ---------------------------------------------------------------------------
 # Phase failure-fingerprint marker (stuck-states P3a, producer side)
 # ---------------------------------------------------------------------------
@@ -13114,6 +13165,19 @@ def _cmd_red_main_group_key(args: argparse.Namespace) -> int:
 	return 0
 
 
+def _cmd_heal_priority(args: argparse.Namespace) -> int:
+	"""Print {"priority", "reason"} for a heal report (#11428). Pure, no API call; always exits 0."""
+	_write_json(heal_priority_decision(
+		source_kind=args.source_kind,
+		workflow_name=args.workflow_name,
+		head_branch=args.head_branch,
+		default_branch=args.default_branch,
+		source_repo=args.source_repo,
+		self_repo=args.self_repo,
+	))
+	return 0
+
+
 def _cmd_heal_already_fixed(args: argparse.Namespace) -> int:
 	item = _load_json_file(args.item_json)
 	heal_issues = _load_json_file(args.heal_issues_json)
@@ -14358,6 +14422,15 @@ def build_parser() -> argparse.ArgumentParser:
 	p.add_argument("--event", default="")
 	p.add_argument("--workflow-path", default="")
 	p.set_defaults(func=_cmd_red_main_group_key)
+
+	p = sub.add_parser("heal-priority", help="Whether a heal issue gets ai:priority (default-branch CI failure, #11428); pure, always exits 0")
+	p.add_argument("--source-kind", default="")
+	p.add_argument("--workflow-name", default="")
+	p.add_argument("--head-branch", default="")
+	p.add_argument("--default-branch", default="")
+	p.add_argument("--source-repo", default="")
+	p.add_argument("--self-repo", default="")
+	p.set_defaults(func=_cmd_heal_priority)
 
 	p = sub.add_parser("heal-already-fixed", help="Closed siblings whose fix merged, for a blocked heal issue (Q148)")
 	p.add_argument("--item-json", required=True)

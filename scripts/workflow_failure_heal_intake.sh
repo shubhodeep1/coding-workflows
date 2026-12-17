@@ -395,6 +395,13 @@ esac
 unset HEAL_SOURCE_DEDUPE_SWITCH
 HEAL_LABEL="ai:workflow-heal"
 ESCALATED_LABEL="ai:workflow-heal-escalated"
+# Issue #11428: a heal issue for a failed CI run on the default branch also
+# gets ai:priority (exempt from the pipeline WIP cap, #11390). The decision is
+# `heal-priority` in workflow_failure_heal.py (_heal_priority_decide below);
+# every path that runs before it, or where it fails, sees `none`.
+HEAL_PRIORITY_LABEL="ai:priority"
+HEAL_PRIORITY="none"
+HEAL_PRIORITY_REASON="not_evaluated"
 RUN_URL="${GITHUB_SERVER_URL:-https://github.com}/${SELF_REPO}/actions/runs/${GITHUB_RUN_ID:-0}"
 export PYTHONDONTWRITEBYTECODE=1
 
@@ -1017,11 +1024,14 @@ log "received source=${SOURCE_REPO} kind=${SOURCE_KIND} issue=${ISSUE_NUMBER:-no
 
 # The ai:workflow-heal issues of one repository (any state), one record per
 # issue tagged with its repository, for the dedup / lineage / budget decision.
+# `labels` (names only, #11428) comes from the same paginated response, so the
+# occurrence path can tell whether a heal issue already has ai:priority
+# without another per-issue read (§14).
 _heal_fetch_issue_list()
 {
 	local list_repo="$1" list_out="$2"
 	gh_retry gh api --method GET --paginate "repos/${list_repo}/issues" -F state=all -F labels="${HEAL_LABEL}" -F per_page=100 \
-		--jq '.[] | {number, state, state_reason, title, body: (.body // ""), author: (.user.login // ""), created_at, closed_at, html_url, pull_request: (.pull_request != null)}' 2>/dev/null \
+		--jq '.[] | {number, state, state_reason, title, body: (.body // ""), author: (.user.login // ""), created_at, closed_at, html_url, pull_request: (.pull_request != null), labels: [(.labels // [])[] | .name? // empty]}' 2>/dev/null \
 		| jq -s --arg repository "${list_repo}" 'map(. + {repository: $repository})' > "${list_out}" 2>/dev/null
 }
 
@@ -2710,6 +2720,28 @@ fi
 jq -s 'add // []' "${SELF_ISSUES_FILE}" "${SOURCE_ISSUES_FILE}" > "${ISSUES_FILE}"
 jq -e 'type == "array"' "${ISSUES_FILE}" >/dev/null 2>&1 || printf '[]' > "${ISSUES_FILE}"
 
+# Issue #11428: does this report's heal issue get ai:priority? Only a
+# workflow_run report from this repository for a CI workflow
+# (MAIN_CI_WORKFLOW_NAMES) on the default branch does. The decision is the
+# pure `heal-priority` helper: local inputs only, no GitHub call. Any helper
+# failure or malformed output fails closed to `none`.
+_heal_priority_decide()
+{
+	local heal_priority_json=""
+	HEAL_PRIORITY="none"
+	HEAL_PRIORITY_REASON="helper_failed"
+	if heal_priority_json="$(python3 "${HEAL_PY}" heal-priority --source-kind "${SOURCE_KIND}" \
+		--workflow-name "${PAYLOAD_WORKFLOW_NAME:-}" --head-branch "${HEAD_BRANCH:-}" \
+		--default-branch "${PROVENANCE_DEFAULT_BRANCH:-}" --source-repo "${SOURCE_REPO}" --self-repo "${SELF_REPO}" 2>/dev/null)" \
+		&& jq -e '(.priority == "default_branch_ci" or .priority == "none") and (.reason | type == "string" and test("^[a-z_]{1,40}$"))' <<< "${heal_priority_json}" >/dev/null 2>&1; then
+		HEAL_PRIORITY="$(jq -r '.priority' <<< "${heal_priority_json}")"
+		HEAL_PRIORITY_REASON="$(jq -r '.reason' <<< "${heal_priority_json}")"
+	fi
+	log "heal_priority priority=${HEAL_PRIORITY} reason=${HEAL_PRIORITY_REASON} source=${SOURCE_LABEL} fp=${FP}"
+	return 0
+}
+_heal_priority_decide || { HEAL_PRIORITY="none"; HEAL_PRIORITY_REASON="helper_failed"; }
+
 HEAL_TRUSTED_AUTHOR=""
 if [[ "${SOURCE_GEN}" =~ ^[0-9]+$ ]]; then
 	HEAL_TRUSTED_AUTHOR="${PHASE_COMMENT_AUTHOR:-}"
@@ -3173,6 +3205,24 @@ case "${ACTION}" in
 		else
 			DUPLICATE_OCCURRENCE_STATE="failed"
 			log "warn duplicate_comment_failed existing_issue=${EXISTING} existing_repo=${EXISTING_REPO} fp=${FP}"
+		fi
+		if [ "${HEAL_PRIORITY}" = "default_branch_ci" ] && [[ "${EXISTING}" =~ ^[1-9][0-9]*$ ]]; then
+			# Issue #11428: a heal issue for a red default-branch CI that lacks
+			# ai:priority gets it on this occurrence. Its labels come from the
+			# heal issue list already read for the budget (no new read, §14);
+			# both name strings and {name} objects are accepted. A failed
+			# write only warns; the next occurrence retries.
+			HEAL_PRIORITY_PRESENT="$(jq -r --argjson n "${EXISTING}" --arg r "${EXISTING_REPO}" --arg l "${HEAL_PRIORITY_LABEL}" \
+				'[.[] | select(.number == $n and (.repository // "") == $r)] | first // {} | (.labels // []) | map(if type == "object" then .name else . end) | index($l) != null' \
+				"${ISSUES_FILE}" 2>/dev/null || echo false)"
+			if [ "${HEAL_PRIORITY_PRESENT}" = "true" ]; then
+				log "heal_priority_label outcome=already_present priority=${HEAL_PRIORITY} issue=${EXISTING} repo=${EXISTING_REPO}"
+			elif ensure_label_exists "${HEAL_PRIORITY_LABEL}" "${EXISTING_REPO}" >/dev/null 2>&1 \
+				&& gh_retry gh issue edit "${EXISTING}" --repo "${EXISTING_REPO}" --add-label "${HEAL_PRIORITY_LABEL}" >/dev/null 2>&1; then
+				log "heal_priority_label outcome=added priority=${HEAL_PRIORITY} issue=${EXISTING} repo=${EXISTING_REPO}"
+			else
+				log "warn heal_priority_label outcome=failed priority=${HEAL_PRIORITY} issue=${EXISTING} repo=${EXISTING_REPO}"
+			fi
 		fi
 		if [ "${SOURCE_KIND}" = "phase_failure" ] && { [ "${DUPLICATE_MATCH}" = "fingerprint" ] || [ "${DUPLICATE_MATCH}" = "cause" ]; } && [ "${EXISTING}" = "${ISSUE_NUMBER}" ] && [ "${EXISTING_REPO}" = "${SOURCE_REPO}" ]; then
 			# The heal issue's own clarify / plan / implement run failed the way
@@ -5995,6 +6045,13 @@ _open_issue()
 		label_args+=(--label "ai:alert-triage")
 		issue_label_names="${issue_label_names},ai:alert-triage"
 	fi
+	if [ "${HEAL_PRIORITY}" = "default_branch_ci" ]; then
+		# Issue #11428: red default-branch CI; ai:priority exempts the heal
+		# issue from the pipeline WIP cap. issue_label_names is only logged by
+		# the scope guard, which still checks the body against [HEAL_LABEL].
+		label_args+=(--label "${HEAL_PRIORITY_LABEL}")
+		issue_label_names="${issue_label_names},${HEAL_PRIORITY_LABEL}"
+	fi
 	# Nothing below this gate may run unless it permits creation (#6871).
 	_heal_intake_scope_guard_permits_create "${repo}" "${body_file}" "${issue_label_names}" "${target_branch}" || return 1
 	# Duplicate-issue gate (issue-dedup-gate Phase 2): returns to create
@@ -6009,6 +6066,17 @@ _open_issue()
 	if [ "${SOURCE_KIND}" = "alert_triage" ]; then
 		ensure_label_exists "ai:alert-triage" "${repo}" || true
 	fi
+	if [ "${HEAL_PRIORITY}" = "default_branch_ci" ] && ! ensure_label_exists "${HEAL_PRIORITY_LABEL}" "${repo}"; then
+		# Filing the heal issue matters more than its priority: gh issue create
+		# fails on a missing label, so drop it; the next occurrence retries.
+		local priority_kept_args=() priority_arg_idx
+		for (( priority_arg_idx = 0; priority_arg_idx < ${#label_args[@]}; priority_arg_idx += 2 )); do
+			[ "${label_args[priority_arg_idx + 1]}" = "${HEAL_PRIORITY_LABEL}" ] && continue
+			priority_kept_args+=("${label_args[priority_arg_idx]}" "${label_args[priority_arg_idx + 1]}")
+		done
+		label_args=("${priority_kept_args[@]}")
+		log "warn heal_priority_label outcome=label_unavailable priority=${HEAL_PRIORITY} repo=${repo} fp=${FP}"
+	fi
 	local issue_url issue_create_err="${RUNTIME_DIR}/issue_create_error.txt"
 	issue_url="$(gh_retry gh issue create --repo "${repo}" --title "${title}" --body-file "${body_file}" "${label_args[@]}" 2>"${issue_create_err}" || echo '')"
 	if [ -z "${issue_url}" ]; then
@@ -6017,6 +6085,9 @@ _open_issue()
 		return 1
 	fi
 	NEW_ISSUE_URL="${issue_url}"
+	if [ "${HEAL_PRIORITY}" = "default_branch_ci" ] && printf '%s\n' "${label_args[@]}" | grep -Fxq -- "${HEAL_PRIORITY_LABEL}"; then
+		log "heal_priority_label outcome=applied_at_create priority=${HEAL_PRIORITY} repo=${repo} issue_url=${issue_url}"
+	fi
 	if [ "${HEAL_SCOPE_RECOVERY_ACTIVE}" = "true" ]; then
 		_heal_scope_recovery_finalize "${repo}" "${issue_url}"
 	fi
