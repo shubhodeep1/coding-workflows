@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":11421,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/11421\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/11449\",\"pr_number\":11449,\"branch\":\"ai/issue-11421\",\"run_id\":\"50067895479\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/50067895479\",\"changed_files\":[\".github/ai/consumer_activation_gates.json\",\".github/workflows/ci.yml\",\".github/workflows/review_autofix_sweep.yml\",\"README.md\",\"agents.d/11421-ci-self-hosted-routing.md\",\"changelog.d/11421-ci-self-hosted-routing.md\",\"docs/plans/digitalocean-runners-for-consumer-pipelines-plan.md\",\"docs/scripts-pending-removal.md\",\"scripts/ci_cancelled_rerun.py\",\"scripts/pr_checks_lib.sh\",\"tests/runner_scaler_fakes.py\",\"tests/test_ci_cancelled_rerun.py\",\"tests/test_ci_final_status.py\",\"tests/test_ci_job_split_contract.py\",\"tests/test_merge_lease.py\",\"tests/test_review_final_ci.py\",\"tests/test_runner_image_pin_contract.py\",\"tests/test_runner_scaler_bootstrap.py\",\"tests/test_runner_scaler_clients.py\",\"tests/test_runner_scaler_reconcile.py\",\"tests/test_runner_scaler_rerun.py\",\"tools/runner_scaler/app.yaml\",\"tools/runner_scaler/bootstrap/runner-boot.sh\",\"tools/runner_scaler/runner_scaler/__main__.py\",\"tools/runner_scaler/runner_scaler/config.py\",\"tools/runner_scaler/runner_scaler/github_app.py\",\"tools/runner_scaler/runner_scaler/reconcile.py\",\"tools/runner_scaler/runner_scaler/rerun.py\"]}",
+  "fingerprint": "e0254c498d737efdc2ed79dae3ff36cb3c1069ea3f020a2e1f50167e2728a009",
+  "lineage": {
+    "issue_number": 11421,
+    "parent_ids": [],
+    "pr_number": 11449,
+    "run_id": "50067895479",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50067895479",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/11449"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261217145136_dca0497030",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11421,
+    "level": "run",
+    "pr_number": 11449,
+    "run_id": "50067895479"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #11421: https://github.com/shubhodeep1/coding-workflows/pull/11449",
+  "timestamps": {
+    "created_at": "2026-12-17T14:51:36Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
