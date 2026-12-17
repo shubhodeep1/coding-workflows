@@ -8,11 +8,18 @@
 #      current RUNNER_SCALER_IMAGE.
 #   2. Take runner-boot.sh from that ref (the script the scaler renders) and
 #      compute its bake_fingerprint. Stop if the current image is a snapshot
-#      named for that fingerprint and younger than REBAKE_MAX_AGE_DAYS, unless
-#      REBAKE_FORCE=true.
+#      named for that fingerprint and younger than REBAKE_MAX_AGE_HOURS, unless
+#      REBAKE_FORCE=true. Also stop (outcome=held reason=rollback) when a
+#      runner-bake-* snapshot newer than the current image exists: the app was
+#      rolled back on purpose, and a rebake would redeploy over that.
 #   3. Bake: a droplet from REBAKE_BASE_IMAGE runs the script in bake mode
 #      (JIT_CONFIG=BAKE) and powers off; snapshot it as
-#      runner-bake-<UTC time>-<fingerprint>, delete the droplet.
+#      runner-bake-<UTC time>-<fingerprint>, delete the droplet. Meanwhile
+#      this script clones every repository in RUNNER_SCALER_REPOS (with
+#      GH_TOKEN, which never leaves this machine), and sends each to the bake
+#      droplet as a git bundle over SSH with a one-time key that only that
+#      droplet trusts; the bake clones them where actions/checkout looks, so a
+#      job's checkout fetches only what changed since the bake.
 #   4. Verify: a droplet from the snapshot runs the script's own self-check on
 #      the baked image (marker, runner, Codex CLI, Docker image) and powers
 #      off only if everything passes; otherwise the snapshot is deleted and
@@ -23,8 +30,10 @@
 # Bake and verify droplets are tagged runner-bake (never gh-runner, which the
 # scaler owns) and are deleted on every exit path.
 #
-# Environment: RUNNER_SCALER_APP_ID (required), REBAKE_BASE_IMAGE
-# (ubuntu-26-04-x64), REBAKE_MAX_AGE_DAYS (7), REBAKE_KEEP_SNAPSHOTS (2),
+# Environment: RUNNER_SCALER_APP_ID (required), GH_TOKEN (required while
+# REBAKE_PRELOAD_REPOS=true, the default: reads the consumer repositories),
+# REBAKE_BASE_IMAGE (ubuntu-26-04-x64), REBAKE_MAX_AGE_HOURS (20: the preloaded
+# repositories go stale, so the daily run rebakes), REBAKE_KEEP_SNAPSHOTS (2),
 # REBAKE_FORCE (false), REBAKE_BOOT_SCRIPT (path; default: fetched from the
 # ref the app deploys, which needs a git checkout of this repository).
 
@@ -32,10 +41,12 @@ set -euo pipefail
 
 APP_ID="${RUNNER_SCALER_APP_ID:?RUNNER_SCALER_APP_ID is required}"
 BASE_IMAGE="${REBAKE_BASE_IMAGE:-ubuntu-26-04-x64}"
-MAX_AGE_DAYS="${REBAKE_MAX_AGE_DAYS:-7}"
+MAX_AGE_HOURS="${REBAKE_MAX_AGE_HOURS:-20}"
+PRELOAD="${REBAKE_PRELOAD_REPOS:-true}"
 KEEP_SNAPSHOTS="${REBAKE_KEEP_SNAPSHOTS:-2}"
 FORCE="${REBAKE_FORCE:-false}"
-BAKE_TIMEOUT_SECONDS=1800
+BAKE_TIMEOUT_SECONDS=3600
+SSH_READY_TIMEOUT_SECONDS=1800
 VERIFY_TIMEOUT_SECONDS=600
 BOOT_SCRIPT_PATH="tools/runner_scaler/bootstrap/runner-boot.sh"
 RENDER_PY="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/rebake_render.py"
@@ -57,6 +68,10 @@ cleanup()
 	for id in "${CREATED_DROPLETS[@]+"${CREATED_DROPLETS[@]}"}"; do
 		doctl compute droplet delete "${id}" --force > /dev/null 2>&1 || log "outcome=cleanup_failed droplet=${id}"
 	done
+	# A create whose --wait failed never recorded its id; the runner-bake tag is
+	# this script's alone and the workflow's concurrency group runs one rebake
+	# at a time, so deleting by tag catches that droplet too. Best effort.
+	doctl compute droplet delete --tag-name runner-bake --force > /dev/null 2>&1 || true
 	rm -rf "${WORK}"
 }
 trap cleanup EXIT
@@ -90,6 +105,37 @@ create_droplet()
 	DROPLET_ID="${id}"
 }
 
+send_repos()
+{
+	# send_repos <droplet id>: clone, bundle and copy every repository in REPOS
+	# into the bake droplet's inbox, then mark it done.
+	local id="$1" ip repo name deadline count=0
+	local ssh_opts=(-i "${WORK}/bake_key" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=10 -o LogLevel=ERROR)
+	mkdir -p "${WORK}/repos"
+	for repo in ${REPOS}; do
+		name="${repo#*/}"
+		# The token goes in through git's environment config, not argv or a URL,
+		# and only for this clone.
+		GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
+			GIT_CONFIG_VALUE_0="Authorization: basic $(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 | tr -d '\n')" \
+			git clone --quiet --bare "https://github.com/${repo}" "${WORK}/repos/${name}.git" || return 1
+		git -C "${WORK}/repos/${name}.git" bundle create --quiet "${WORK}/repos/${name}.bundle" --all || return 1
+		rm -rf "${WORK}/repos/${name}.git"
+		count=$((count + 1))
+	done
+	ip="$(doctl compute droplet get "${id}" --format PublicIPv4 --no-header)"
+	# The bake opens its inbox (and installs the key) once the packages are in.
+	deadline=$((SECONDS + SSH_READY_TIMEOUT_SECONDS))
+	until ssh "${ssh_opts[@]}" "root@${ip}" test -d /root/bake-repos 2> /dev/null; do
+		[ "${SECONDS}" -lt "${deadline}" ] || return 1
+		sleep 15
+	done
+	scp -q "${ssh_opts[@]}" "${WORK}"/repos/*.bundle "root@${ip}:/root/bake-repos/" || return 1
+	ssh "${ssh_opts[@]}" "root@${ip}" touch /root/bake-repos/.done || return 1
+	rm -rf "${WORK}/repos"
+	log "outcome=repos_sent count=${count}"
+}
+
 delete_droplet()
 {
 	local id="$1" kept=() other
@@ -110,6 +156,14 @@ main()
 	ref="$(spec_field git_ref)"
 	REGION="${REGION:-nyc3}"
 	SIZE="${SIZE:-s-4vcpu-8gb}"
+	REPOS=""
+	if [ "${PRELOAD}" = "true" ]; then
+		REPOS="$(spec_field RUNNER_SCALER_REPOS | tr ',' ' ')"
+		[ -n "${GH_TOKEN:-}" ] || { log "outcome=failed reason=no_github_token (set GH_TOKEN, or REBAKE_PRELOAD_REPOS=false)"; exit 1; }
+		ssh-keygen -q -t ed25519 -N "" -C runner-bake -f "${WORK}/bake_key"
+		export REBAKE_REPOS="${REPOS}" REBAKE_SSH_KEY
+		REBAKE_SSH_KEY="$(cat "${WORK}/bake_key.pub")"
+	fi
 
 	local boot_script="${REBAKE_BOOT_SCRIPT:-}"
 	if [ -z "${boot_script}" ]; then
@@ -127,16 +181,35 @@ main()
 	log "ref=${ref} region=${REGION} size=${SIZE} image=${current_image} fingerprint=${fingerprint}"
 
 	if [ "${FORCE}" != "true" ] && [[ "${current_image}" =~ ^[0-9]+$ ]]; then
-		local name created age_days
+		local name created age_hours
 		name="$(doctl compute snapshot get "${current_image}" --format Name --no-header 2> /dev/null || true)"
 		created="$(doctl compute snapshot get "${current_image}" --format CreatedAt --no-header 2> /dev/null || true)"
+		# Fail closed: an unreadable current image would skip the freshness and
+		# rollback-hold checks below and rebake over a deliberate rollback. The
+		# failure alerts; a run with REBAKE_FORCE=true bakes regardless.
+		[ -n "${created}" ] || { log "outcome=failed reason=snapshot_lookup image=${current_image}"; exit 1; }
 		if [ -n "${created}" ]; then
-			age_days="$(python3 "${RENDER_PY}" age-days "${created}")"
-			if [[ "${name}" == runner-bake-*-"${fingerprint}" ]] && [ "${age_days}" -lt "${MAX_AGE_DAYS}" ]; then
-				log "outcome=fresh snapshot=${name} age_days=${age_days}"
+			age_hours="$(python3 "${RENDER_PY}" age-hours "${created}")"
+			if [[ "${name}" == runner-bake-*-"${fingerprint}" ]] && [ "${age_hours}" -lt "${MAX_AGE_HOURS}" ]; then
+				log "outcome=fresh snapshot=${name} age_hours=${age_hours}"
 				return 0
 			fi
-			log "outcome=stale snapshot=${name} age_days=${age_days}"
+			log "outcome=stale snapshot=${name} age_hours=${age_hours}"
+			# A runner-bake snapshot newer than the deployed one means the app was
+			# moved back on purpose (the README's rollback) or a deploy did not
+			# land. Rebaking the same boot script would redeploy over that, so
+			# hold until a run with REBAKE_FORCE=true. A failed listing fails the
+			# run (alert) rather than rebaking blind.
+			local newer
+			newer="$(doctl compute snapshot list --resource droplet --format ID,Name,CreatedAt --no-header \
+				| awk -v c="${created}" -v cur="${current_image}" \
+					'$2 ~ /^runner-bake-/ && $1 != cur && $3 > c { if (!n++) first = $2 } END { print first }')" \
+				|| { log "outcome=failed reason=snapshot_list"; exit 1; }
+			if [ -n "${newer}" ]; then
+				log "outcome=held reason=rollback snapshot=${name} newer=${newer}"
+				echo "::warning::Runner image rebake held: the scaler runs ${name}, older than ${newer} (rollback?). Run the workflow with force to bake and deploy again."
+				return 0
+			fi
 		fi
 	fi
 
@@ -145,6 +218,9 @@ main()
 	create_droplet "${snapshot_name}" "${BASE_IMAGE}" "${WORK}/bake.sh"
 	droplet="${DROPLET_ID}"
 	log "outcome=baking droplet=${droplet}"
+	if [ -n "${REPOS}" ]; then
+		send_repos "${droplet}" || { log "outcome=failed reason=repos_not_sent"; exit 1; }
+	fi
 	wait_powered_off "${droplet}" "${BAKE_TIMEOUT_SECONDS}" || { log "outcome=failed reason=bake_timeout"; exit 1; }
 	doctl compute droplet-action snapshot "${droplet}" --snapshot-name "${snapshot_name}" --wait > /dev/null
 	delete_droplet "${droplet}"
@@ -163,6 +239,20 @@ main()
 	delete_droplet "${droplet}"
 	log "outcome=verified snapshot=${snapshot}"
 
+	# Re-read the spec: the bake and verify took up to 40 minutes, and writing
+	# back the copy from the start would revert any change made meanwhile.
+	doctl apps spec get "${APP_ID}" --format json > "${WORK}/spec.json"
+	# An operator rollback (or any image change) during the bake wins: do not
+	# deploy over that choice. No later run reuses the verified snapshot; it
+	# stays until a later deploy prunes it (deploy it by setting
+	# RUNNER_SCALER_IMAGE to its id), and while it is newer than the app's
+	# image later runs hold (outcome=held reason=rollback).
+	local now_image
+	now_image="$(spec_field RUNNER_SCALER_IMAGE)"
+	if [ "${now_image}" != "${current_image}" ]; then
+		log "outcome=skipped reason=image_changed image=${now_image} was=${current_image} snapshot=${snapshot}"
+		return 0
+	fi
 	python3 "${RENDER_PY}" set-image "${WORK}/spec.json" "${snapshot}" > "${WORK}/spec-new.json"
 	doctl apps update "${APP_ID}" --spec "${WORK}/spec-new.json" --wait > /dev/null
 	log "outcome=deployed image=${snapshot} previous=${current_image}"
@@ -170,13 +260,15 @@ main()
 	doctl compute snapshot list --resource droplet --format ID,Name,CreatedAt --no-header \
 		| awk '$2 ~ /^runner-bake-/' | sort -k3 -r | tail -n +"$((KEEP_SNAPSHOTS + 1))" \
 		| while read -r id name _; do
-			[ "${id}" = "${snapshot}" ] && continue
-			# The image deployed before this run is the rollback target: never prune it,
-			# even when leftover snapshots from failed runs are newer.
-			[ "${id}" = "${current_image}" ] && continue
-			# Best effort: the scaler already runs the new image, so a failed prune must not fail the run.
-			doctl compute snapshot delete "${id}" --force > /dev/null && log "outcome=pruned snapshot=${name}" \
-				|| log "outcome=prune_failed snapshot=${name}"
+			# Keep the new image and the one it replaced (the rollback target).
+			[ "${id}" = "${snapshot}" ] || [ "${id}" = "${current_image}" ] && continue
+			# Best effort: the image is already deployed, so a failed delete must
+			# not fail the run (its alert would say the scaler did not move).
+			if doctl compute snapshot delete "${id}" --force > /dev/null 2>&1; then
+				log "outcome=pruned snapshot=${name}"
+			else
+				log "outcome=prune_failed snapshot=${name}"
+			fi
 		done || log "outcome=prune_failed reason=list"
 }
 

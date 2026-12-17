@@ -80,6 +80,18 @@ BAKE_DOCKER_IMAGES=(node:22.16.0-bookworm-slim)
 # Python runs under `env -i` before a snapshot ships.
 BAKE_PYTHON_SERIES=(3.12)
 PYTHON_VERSIONS_MANIFEST="https://raw.githubusercontent.com/actions/python-versions/main/versions-manifest.json"
+# Consumer repositories cloned into the runner's work directory, where
+# actions/checkout finds an existing clone and fetches only what changed
+# (2026-12-16: the poller's full-history checkout of tele-funtoken, ~940 MB,
+# took ~550 s on droplets vs ~306 s on GitHub-hosted runners). rebake.sh sets
+# these in bake mode and copies each repository in as a git bundle over SSH,
+# with a key only the bake droplet trusts and that is removed before the
+# snapshot: no GitHub credential reaches the droplet or the image.
+BAKE_REPOS=()
+BAKE_SSH_KEY=""
+BAKE_REPO_INBOX="/root/bake-repos"
+BAKE_REPOS_TIMEOUT_SECONDS=2700
+WORK_DIR="${RUNNER_DIR}/_work"
 
 console()
 {
@@ -234,6 +246,7 @@ prewarm_python()
 {
 	# prewarm_python <series>: the newest stable build for this Ubuntu release,
 	# installed with the package's own setup.sh as the runner user.
+	# The tarball's setup.sh is not executable (setup-python runs it with bash).
 	local series="$1" os_version version url dir
 	os_version="$(. /etc/os-release && printf '%s' "${VERSION_ID}")"
 	read -r version url < <(curl -fsSL --retry 3 "${PYTHON_VERSIONS_MANIFEST}" | python3 -c '
@@ -252,7 +265,7 @@ sys.exit(1)
 	curl -fsSL --retry 3 "${url}" | tar -xz -C "${dir}" || { rm -rf "${dir}"; return 1; }
 	chown -R "${RUNNER_USER}:${RUNNER_USER}" "${dir}" || return 1
 	runuser -u "${RUNNER_USER}" -- env AGENT_TOOLSDIRECTORY="${TOOL_CACHE_DIR}" RUNNER_TOOL_CACHE="${TOOL_CACHE_DIR}" \
-		bash -c 'cd "$1" && ./setup.sh' prewarm-python "${dir}" > /dev/null || { rm -rf "${dir}"; return 1; }
+		bash -c 'cd "$1" && bash ./setup.sh' prewarm-python "${dir}" > /dev/null || { rm -rf "${dir}"; return 1; }
 	rm -rf "${dir}"
 	console "outcome=prewarmed python=${version}"
 }
@@ -287,9 +300,63 @@ prewarm()
 	done
 }
 
+open_repo_inbox()
+{
+	[ "${#BAKE_REPOS[@]}" -gt 0 ] || return 0
+	[[ "${BAKE_SSH_KEY}" =~ ^ssh-ed25519\ [A-Za-z0-9+/=]+$ ]] || fail_boot preload_bad_key
+	install -d -m 700 /root/.ssh "${BAKE_REPO_INBOX}"
+	printf '%s\n' "${BAKE_SSH_KEY}" > /root/.ssh/authorized_keys
+	chmod 600 /root/.ssh/authorized_keys
+	# Created without an account SSH key, the droplet has root's password
+	# expired, and sshd's PAM account check refuses even a key login.
+	chage -d "$(date +%F)" root
+	console "outcome=awaiting_repos count=${#BAKE_REPOS[@]}"
+}
+
+close_repo_inbox()
+{
+	rm -f /root/.ssh/authorized_keys
+	chage -d 0 root || true
+	rm -rf "${BAKE_REPO_INBOX}"
+}
+
+preload_repos()
+{
+	[ "${#BAKE_REPOS[@]}" -gt 0 ] || return 0
+	local deadline=$((SECONDS + BAKE_REPOS_TIMEOUT_SECONDS)) repo name dir bundle
+	until [ -f "${BAKE_REPO_INBOX}/.done" ]; do
+		[ "${SECONDS}" -lt "${deadline}" ] || { close_repo_inbox; fail_boot preload_timeout; }
+		sleep 10
+	done
+	install -d -o "${RUNNER_USER}" -g "${RUNNER_USER}" "${WORK_DIR}"
+	for repo in "${BAKE_REPOS[@]}"; do
+		name="${repo#*/}"
+		# The path the runner gives the job's workspace; actions/checkout reuses
+		# a clone there whose origin URL is exactly https://github.com/<owner>/<repo>.
+		dir="${WORK_DIR}/${name}/${name}"
+		bundle="${WORK_DIR}/${name}/.preload.bundle"
+		install -d -o "${RUNNER_USER}" -g "${RUNNER_USER}" "${WORK_DIR}/${name}"
+		mv "${BAKE_REPO_INBOX}/${name}.bundle" "${bundle}" 2> /dev/null || { close_repo_inbox; fail_boot "preload_missing_${name}"; }
+		chown "${RUNNER_USER}:${RUNNER_USER}" "${bundle}"
+		rm -rf "${dir}"
+		runuser -u "${RUNNER_USER}" -- git clone --quiet "${bundle}" "${dir}" \
+			&& runuser -u "${RUNNER_USER}" -- git -C "${dir}" remote set-url origin "https://github.com/${repo}" \
+			|| { close_repo_inbox; fail_boot "preload_clone_failed_${name}"; }
+		rm -f "${bundle}"
+		console "outcome=preloaded repo=${repo} head=$(runuser -u "${RUNNER_USER}" -- git -C "${dir}" rev-parse --short HEAD)"
+	done
+	close_repo_inbox
+}
+
 bake()
 {
+	# The key goes in first, so rebake.sh can send the repositories while the
+	# rest of the bake runs.
+	open_repo_inbox
+	# prewarm pulls images, so the daemon must answer first.
+	wait_for_docker || fail_boot docker_unreachable
 	retry prewarm || fail_boot prewarm_failed
+	preload_repos
 	self_check
 	apt-get clean || true
 	bake_fingerprint > "${BAKE_MARKER}"
@@ -320,6 +387,41 @@ self_check()
 	[ "${JIT_CONFIG}" = "BAKE" ] || [[ "${JIT_CONFIG}" =~ ^[A-Za-z0-9+/=]{100,}$ ]] || fail_boot jit_config_invalid
 }
 
+jit_repo()
+{
+	# owner/name of the repository this droplet's JIT runner serves, from the
+	# gitHubUrl in the JIT config's .runner file; empty when it cannot be read.
+	printf '%s' "${JIT_CONFIG}" | base64 -d 2> /dev/null | python3 -c '
+import base64, json, re, sys
+runner = json.loads(base64.b64decode(json.load(sys.stdin)[".runner"]).decode("utf-8-sig"))
+match = re.fullmatch(r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)/?", str(runner.get("gitHubUrl") or ""))
+print(match.group(1) if match else "")
+' 2> /dev/null || true
+}
+
+prune_preloaded_repos()
+{
+	# The image holds a clone of every consumer repository (preload_repos), but
+	# this droplet runs one repository's job, as RUNNER_USER, which owns those
+	# clones. Keep only that repository's clone, so a job cannot read another
+	# consumer's source; when the repository is unknown, remove them all (the
+	# job's checkout then fetches from scratch).
+	[ -d "${WORK_DIR}" ] || return 0
+	local repo name="" keep="" entry
+	repo="$(jit_repo)"
+	if [ -n "${repo}" ]; then
+		name="${repo#*/}"
+		# Read the file directly: git refuses a repository owned by another user.
+		[ "$(git config --file "${WORK_DIR}/${name}/${name}/.git/config" --get remote.origin.url 2> /dev/null)" = "https://github.com/${repo}" ] && keep="${name}"
+	fi
+	for entry in "${WORK_DIR}"/* "${WORK_DIR}"/.[!.]*; do
+		[ -e "${entry}" ] || continue
+		[ -n "${keep}" ] && [ "${entry##*/}" = "${keep}" ] && continue
+		rm -rf "${entry}" || return 1
+	done
+	console "outcome=preload_pruned repo=${repo:-unknown} kept=${keep:-none}"
+}
+
 main()
 {
 	console "outcome=started runner_version=${RUNNER_VERSION}"
@@ -342,6 +444,7 @@ main()
 	grep -qx "RUNNER_TOOL_CACHE=${TOOL_CACHE_DIR}" "${RUNNER_DIR}/.env" || fail_boot runner_env_failed
 	self_check
 	console "outcome=self_check_passed"
+	prune_preloaded_repos || fail_boot preload_prune_failed
 	# One job, then exit: a JIT runner is ephemeral by construction.
 	set +e
 	runuser -u "${RUNNER_USER}" -- bash -c 'cd "$1" && exec ./run.sh --jitconfig "$2"' runner-boot "${RUNNER_DIR}" "${JIT_CONFIG}" > "${RUN_LOG}" 2>&1
