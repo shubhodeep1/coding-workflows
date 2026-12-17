@@ -50,9 +50,10 @@ runs:
         if [ "${state}" = missing ] || [ "${state}" = unwritable ]; then
           # Only an absolute, plain path at least two levels deep, with no
           # `.`/`..` segment and not a symlink: sudo must never re-own `/`,
-          # a top-level directory or a symlink target.
+          # a top-level directory or a symlink target. `readlink -m` also
+          # refuses a path whose parent is a symlink (or that cannot resolve).
           segments="$(printf '%s' "${dir}" | tr '/' '\n' | grep -c . || true)"
-          if [[ ! "${dir}" =~ ^/[A-Za-z0-9._/-]+$ ]] || [[ "/${dir}/" == *"/../"* ]] || [[ "/${dir}/" == *"/./"* ]] || [ "${dir}" = "/" ] || [ "${segments:-0}" -lt 2 ] || [ -L "${dir}" ]; then
+          if [[ ! "${dir}" =~ ^/[A-Za-z0-9._/-]+$ ]] || [[ "/${dir}/" == *"/../"* ]] || [[ "/${dir}/" == *"/./"* ]] || [ "${dir}" = "/" ] || [ "${segments:-0}" -lt 2 ] || [ -L "${dir}" ] || [ "$(readlink -m -- "${dir}" 2> /dev/null)" != "${dir}" ]; then
             repair=refused
           elif ! command -v sudo > /dev/null 2>&1; then
             repair=sudo_unavailable

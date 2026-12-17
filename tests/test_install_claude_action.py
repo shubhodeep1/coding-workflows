@@ -217,9 +217,12 @@ def test_tool_cache_prep_refuses_unsafe_paths(tmp_path):
 	link.symlink_to(link_target)
 	link_target.chmod(0o555)
 	try:
-		cases = ["relative/x", "/tmp/../etc/hostedtoolcache-11412", "/", "/hostedtoolcache-11412-absent"]
+		# A child of a symlinked parent is missing (even for root), so it reaches
+		# the refusal check on every uid.
+		cases = ["relative/x", "/tmp/../etc/hostedtoolcache-11412", "/hostedtoolcache-11412-absent", str(link / "hostedtoolcache")]
 		if os.geteuid() != 0:
-			cases.append(str(link))
+			# Root can write `/` and a 0555 symlink target, so neither reaches the refusal check.
+			cases.extend(["/", str(link)])
 		for value in cases:
 			result, output, sudo_log = _run_step(tmp_path, _step_script("tool_cache"), {"RUNNER_TOOL_CACHE": value})
 			assert result.returncode == 0, (value, result.stderr)
