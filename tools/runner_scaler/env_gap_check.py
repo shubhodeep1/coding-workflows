@@ -53,6 +53,11 @@ MARKERS: dict[str, re.Pattern[str]] = {
 # Lines GitHub echoes from a step's own script (cyan) or env block: they
 # contain marker text without anything having happened.
 ECHO_LINE = re.compile(r"\x1b\[36;1m|^\S+\s{3}[A-Z_][A-Z0-9_]*: ")
+# Lines of the pre-push test gate's report (a PR body echoed into the log)
+# that quote a test failure seen on the merge-base: they name an error the
+# repository's tests hit, not one the runner's environment caused, and the
+# same text appears on any runner that reads the PR body.
+REPORTED_TEST_LINE = re.compile(r"\(merge-base: `")
 TIMESTAMP = re.compile(r"^\d{4}-\d\d-\d\dT[\d:.]+Z ")
 
 
@@ -140,7 +145,7 @@ def markers_in(log: str) -> dict[str, str]:
 	"""Marker name -> first matching line (trimmed), skipping echoed script lines."""
 	found: dict[str, str] = {}
 	for raw in log.splitlines():
-		if ECHO_LINE.search(raw):
+		if ECHO_LINE.search(raw) or REPORTED_TEST_LINE.search(raw):
 			continue
 		line = TIMESTAMP.sub("", raw.lstrip("﻿")).strip()
 		for name, pattern in MARKERS.items():

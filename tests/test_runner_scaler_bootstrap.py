@@ -436,6 +436,18 @@ def test_env_gap_markers_skip_echoed_script_and_env_lines() -> None:
 	assert found["shared_library_missing"].startswith("python3: error while loading")
 
 
+def test_env_gap_markers_skip_pre_push_gate_report_lines() -> None:
+	gap = _env_gap()
+	log = "\n".join([
+		"2026-12-17T13:19:47.8250766Z - `tests/test_fantasy_helpers.py`: `tests/test_fantasy_helpers.py::test_x` (merge-base: `ModuleNotFoundError: No module named 'fantasy_position_reclass'`)",
+		"2026-12-17T13:20:00.0000000Z ModuleNotFoundError: No module named 'yaml'",
+	])
+	found = gap.markers_in(log)
+	assert set(found) == {"module_not_found"}
+	assert "yaml" in found["module_not_found"]
+	assert gap.markers_in(log.splitlines()[0]) == {}
+
+
 def test_env_gap_reports_only_droplet_only_markers() -> None:
 	from datetime import datetime, timedelta, timezone
 	gap = _env_gap()
