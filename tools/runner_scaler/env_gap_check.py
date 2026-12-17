@@ -142,16 +142,21 @@ def recent_droplet_jobs(client: Client, repo: str, since: datetime, max_jobs: in
 
 	errors (optional): when given, a failed jobs listing for one run is recorded
 	there and that run is skipped, instead of failing the whole repository; the
-	top-level runs listing still raises.
+	top-level runs listing still raises, and so does a repository in which every
+	in-window run's jobs listing failed (nothing was checked, so it must not read
+	as a quiet hour).
 	"""
 	created_after = (since - timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
 	runs = client.get_json(f"/repos/{repo}/actions/runs?per_page=100&created=>={created_after}").get("workflow_runs", [])
 	picked: dict[tuple[int, str], dict] = {}
 	picked_failed: dict[tuple[int, str], dict] = {}
+	runs_tried = 0
+	errors_before = len(errors) if errors is not None else 0
 	for run in runs:
 		# A run last updated before the window holds no job that completed in it.
 		if run.get("updated_at") and _parse(run["updated_at"]) < since:
 			continue
+		runs_tried += 1
 		try:
 			run_jobs = client.get_json(f"/repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100").get("jobs", [])
 		except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as error:
@@ -180,6 +185,8 @@ def recent_droplet_jobs(client: Client, repo: str, since: datetime, max_jobs: in
 				current = picked_failed.get(key)
 				if current is None or _parse(job["completed_at"]) > _parse(current["completed_at"]):
 					picked_failed[key] = job
+	if errors is not None and runs_tried and len(errors) - errors_before == runs_tried:
+		raise OSError(f"all {runs_tried} run job listing(s) failed")
 	unique = {job["id"]: job for job in list(picked.values()) + list(picked_failed.values())}
 	newest_first = sorted(unique.values(), key=lambda j: j["completed_at"], reverse=True)
 	failed = [j for j in newest_first if j.get("conclusion") == "failure"]

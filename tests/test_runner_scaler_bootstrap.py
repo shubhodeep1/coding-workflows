@@ -485,6 +485,42 @@ def test_env_gap_reports_only_droplet_only_markers() -> None:
 	assert "Likely fix" in gap.telegram_text(summary)
 
 
+def test_env_gap_failure_classification(monkeypatch, capsys) -> None:
+	# Pins main()'s gate; merge resolution b33f48f once dropped the quiet-hour clause.
+	gap = _env_gap()
+	monkeypatch.setenv("GH_TOKEN", "t")
+	base = {"since": "x", "api_calls": 0, "gaps": [], "shared": [], "repos_failed": 0}
+	cases = [  # (jobs_scanned, repos_listed, jobs_found, errors, repos_failed) -> (rc, outcome)
+		((0, 1, 0, ["r run 1: jobs list failed"], 0), (0, "partial")),  # quiet hour
+		((3, 2, 3, ["r: list failed"], 1), (1, "error")),  # a repository not checked
+		((0, 0, 0, ["r: list failed"], 0), (1, "error")),  # nothing listed
+		((0, 1, 2, ["r job 1: log failed"], 0), (1, "error")),  # logs unreadable
+		((2, 1, 2, [], 0), (0, "clean")),
+	]
+	for (scanned, listed, found, errors, failed), (rc, outcome) in cases:
+		summary = dict(base, jobs_scanned=scanned, repos_listed=listed, jobs_found=found, errors=errors, repos_failed=failed)
+		monkeypatch.setattr(gap, "check", lambda *a, s=summary: s)
+		assert gap.main(["--repos", "o/r"]) == rc
+		assert f"outcome={outcome} " in capsys.readouterr().out
+
+
+def test_env_gap_repository_with_every_run_unread_fails() -> None:
+	from datetime import datetime, timedelta, timezone
+	gap = _env_gap()
+	now = datetime.now(timezone.utc)
+
+	class Fake:
+		calls = 0
+
+		def get_json(self, path):
+			if "/actions/runs?" in path:
+				return {"workflow_runs": [{"id": 1, "workflow_id": 9, "updated_at": now.strftime("%Y-%m-%dT%H:%M:%SZ")}]}
+			raise OSError("boom")
+
+	summary = gap.check(Fake(), ["o/r"], now - timedelta(minutes=70), 8)
+	assert summary["repos_failed"] == 1 and any("jobs list failed" in e for e in summary["errors"])
+
+
 def test_env_gap_workflow_runs_hourly_and_alerts() -> None:
 	workflow = (REPO_ROOT / ".github" / "workflows" / "runner-env-gap-check.yml").read_text(encoding="utf-8")
 	assert "cron: '41 * * * *'" in workflow
