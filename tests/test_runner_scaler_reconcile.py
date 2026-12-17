@@ -788,3 +788,13 @@ def test_warm_pool_config_from_env() -> None:
 	env = {"RUNNER_SCALER_REPOS": REPO, "RUNNER_SCALER_WARM_POOL": "5", "RUNNER_SCALER_WARM_WINDOW_MINUTES": "120", "RUNNER_SCALER_WARM_MAX_AGE_MINUTES": "45"}
 	config = _from_env(env, log=lambda *a, **k: None)
 	assert (config.warm_pool, config.warm_window_minutes, config.warm_max_age_minutes) == (5, 120, 45)
+
+
+def test_warm_split_counts_busy_runners_so_a_restart_does_not_skew_it() -> None:
+	h = Harness(warm_pool=4)
+	# Right after a restart: OTHER_REPO has 3 busy runners, REPO one queued job.
+	for i in range(3):
+		h.github.register(OTHER_REPO, f"do-runner-other-{i}", busy=True)
+	h.queue(1)
+	h.scaler.reconcile()
+	assert h.scaler.warm_last == {OTHER_REPO: 3, REPO: 1}

@@ -328,7 +328,10 @@ class Scaler:
 			for repo, jobs in queued.items():
 				for job_id in jobs:
 					self.demand_seen.setdefault(job_id, (repo, now))
-		targets = self._warm_targets(now)
+		# Busy runners show where the work is now, even right after a restart,
+		# when the job history is still empty.
+		busy = {repo: sum(1 for item in (runners or {}).values() if item.get("busy")) for repo, runners in runners_by_repo.items()}
+		targets = self._warm_targets(now, busy)
 		warm_kept = {repo: 0 for repo in self.config.repos}
 		trial_in_flight = False
 		listed_names = {str(droplet.get("name") or "") for droplet in droplets}
@@ -708,10 +711,10 @@ class Scaler:
 				want -= 1
 				summary["created"] += 1
 
-	def _warm_targets(self, now: float) -> dict[str, int]:
+	def _warm_targets(self, now: float, busy: dict[str, int] | None = None) -> dict[str, int]:
 		"""Per-repository warm droplets: warm_pool split by each repository's
 		share of do-runner jobs first seen queued in the last warm_window_minutes
-		(largest remainder). An empty window keeps the last split, so a quiet
+		plus its runners busy now (largest remainder). An empty window keeps the last split, so a quiet
 		spell does not drain the pool."""
 		pool = self.config.warm_pool
 		if pool <= 0:
@@ -724,6 +727,9 @@ class Scaler:
 			counts: dict[str, int] = {}
 			for repo, _seen in self.demand_seen.values():
 				counts[repo] = counts.get(repo, 0) + 1
+		for repo, n in (busy or {}).items():
+			if n > 0:
+				counts[repo] = counts.get(repo, 0) + n
 		if not counts:
 			return dict(self.warm_last)
 		total = sum(counts.values())
