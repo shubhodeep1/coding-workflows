@@ -5,13 +5,28 @@
   "entry_id": "processed_command_11412_7797101708_approved",
   "issue_number": 11412,
   "metadata": {
+    "branch": "ai/issue-11412",
+    "changed_files": [
+      ".github/actions/install-claude/action.yml",
+      ".github/workflows/review_autofix.yml",
+      "agents.d/11412-claude-cli-install-log.md",
+      "changelog.d/11412-claude-cli-install-log.md",
+      "tests/test_install_claude_action.py",
+      "tests/test_review_autofix_disk_headroom_contract.py",
+      "tests/test_runner_scaler_bootstrap.py"
+    ],
+    "issue_number": 11412,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/11412",
+    "pr_number": 11429,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/11429",
+    "run_attempt": "1",
+    "run_id": "49990443155",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/49990443155"
   },
   "run_attempt": 1,
   "run_id": "49990443155",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-17T06:20:04Z",
+  "status": "completed",
+  "timestamp": "2026-12-17T07:06:50Z",
   "workflow": "implement"
 }
