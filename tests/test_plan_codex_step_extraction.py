@@ -67,6 +67,9 @@ from codex_isolation_fakes import enable_fake_isolation  # noqa: E402
 # Issue #10696 (Phase 5b) added the one-line "Run-time credentials" rule
 # after the "Missing scope" rule, matching prompts/mode-plan.txt (272 -> 273
 # lines, 19_726 -> 20_465 bytes).
+# Issue #11134 added the 9-line "Answered no-work decision" `PLAN_OUTCOME:`
+# rule after the implement-only rule, matching prompts/mode-plan.txt
+# (272 -> 281 lines, 19_726 -> 20_358 bytes).
 PRE_EXTRACTION_PROMPT_SHA256 = (
 	"42c05f8726f992b6e12d494921a127d2f0cbeddbbad92176eadc1c995b670d23"
 )
