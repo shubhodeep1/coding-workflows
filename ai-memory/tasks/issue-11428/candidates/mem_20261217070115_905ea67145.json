@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\n\nRATIONALE:\nQ1: Labels are applied in the shell script, not in Python. `scripts/workflow_failure_heal_intake.sh` builds them in `_open_issue` at line 5842 (`label_args=(--label \"${HEAL_LABEL}\")`, with `ai:orchestrator-managed` and `ai:alert-triage` appended near lines 5990\u20135995). It also runs `gh issue create --label \"${HEAL_LABEL}\"` at lines 1451 and 1636. So a scope limited to the Python file (C) cannot do what the issue asks. Option A still follows the issue's plan: the decision lives in `scripts/workflow_failure_heal.py`, where `MAIN_CI_WORKFLOW_NAMES = (\"CI\",)` (line 76) is already the authoritative CI-workflow list and is already used to recognise a default-branch CI failure (line 9148). The tests in `tests/test_workflow_failure_heal.py` can then check it directly. Option B would copy the CI-name list into shell, and the two lists could drift apart.\n\nEXECUTION PLAN (required for any non-letter decision):\n\nNot required, because Q1 is a letter decision. This binding note goes to the planner:\n- The decision for the planner and implementer:\n  - Add `scripts/workflow_failure_heal_intake.sh` to `files_touched`, alongside `scripts/workflow_failure_heal.py`, `tests/test_workflow_failure_heal.py`, `changelog.d/*` and `agents.d/*`.\n  - In `scripts/workflow_failure_heal.py`, add a pure helper and a subcommand next to the existing `sub.add_parser(...)` entries.\n    - It returns `priority=default_branch_ci` only when all of these hold: `source_kind == \"workflow_run\"`, `workflow_name` is in `MAIN_CI_WORKFLOW_NAMES`, `default_branch` passes `is_valid_branch`, and `head_branch == default_branch`.\n    - Otherwise it returns `priority=none`. An empty or invalid default branch counts as `none` (fail closed).\n  - In the intake script:\n    - Call the helper before creating a heal issue. When the result is `default_branch_ci`, make sure the `ai:priority` label exists in the repo and add `--label ai:priority`.\n    - On an occurrence for an existing heal issue that lacks `ai:priority`, add the label.\n    - Log the decision with the existing heal log prefix and the new key `priority=default_branch_ci|none`.\n    - Reuse the issue labels already fetched in the heal-issue list (`ISSUES_FILE`). Do not add a new per-issue GitHub API read (\u00a714).\n  - Leave PR-scoped streaks, release/stable, scheduled-check and non-CI workflow failures on main unchanged.\n  - Add the issue's tests to `tests/test_workflow_failure_heal.py`, plus a shell-contract test showing that the intake script calls the helper on both the creation path and the occurrence path.",
+  "fingerprint": "44cade819cfa44f4d18c6f8d6ec8135b8dda52412dc5dd82ff5bf99af770e2dc",
+  "lineage": {
+    "issue_number": 11428,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "49996269451",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49996269451",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11428"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261217070115_905ea67145",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11428,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "49996269451"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #11428",
+  "timestamps": {
+    "created_at": "2026-12-17T07:01:15Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
