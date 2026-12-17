@@ -234,6 +234,14 @@ def test_resume_after_a_long_gap_still_sends_messages_older_than_the_backfill():
 	assert lines == [f"TG_READER outcome=captured chat={BOT} count=2"]
 
 
+def test_reader_age_bound_stays_below_the_relay_date_validator():
+	# A message the relay refuses (400) stops poll_chat at that message, so the chat's cursor would never move again.
+	index_ts = (ROOT / "tools" / "alert-relay" / "src" / "index.ts").read_text(encoding="utf-8")
+	match = re.search(r"READER_MAX_AGE_SECONDS = (\d+) \* 24 \* 3600;", index_ts)
+	assert match is not None
+	assert tr.MAX_MESSAGE_AGE_SECONDS < int(match.group(1)) * 24 * 3600
+
+
 def test_settle_window_leaves_recent_messages_for_the_next_poll():
 	client = FakeClient({BOT: [msg(5, age=60), msg(6, age=10), msg(7, age=100)]})
 	relay = FakeRelay({BOT: 4})

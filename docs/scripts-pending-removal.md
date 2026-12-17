@@ -484,7 +484,7 @@ Copy this block when adding a new entry:
 - **Type:** supervisor
 - **Removal trigger:** permanent — review annually. It is the only way to see alerts that never passed through the alert relay; remove it only when the relay provably sees every alert.
 - **Removal preflight checks:**
-  - A clone of `shubhodeep1/alert-inbox` has no record with `"seen_by": "reader"` and a `captured_at` in the last 30 days (`git clone` the inbox, then `grep -rl '"seen_by": "reader"' inbox/` restricted to the last 30 days of `inbox/<YYYY>/<MM>/<DD>/` folders prints nothing).
+  - A clone of `shubhodeep1/alert-inbox` has no record with `"seen_by": "reader"` and a `captured_at` in the last 30 days (`git clone` the inbox, then `grep -rl '"seen_by": "reader"' inbox/` restricted to the last 30 days of `inbox/<YYYY>/<MM>/<DD>/` folders prints nothing). Exception: `seen_by: "reader"` records written right after the reader resumed from a gap longer than the relay's dedup retention (`READER_DEDUP_RETENTION_HOURS`, default 72) are expected false misses; check each against a relay record with the same bot and message text before counting it.
   - `wrangler tail alert-relay` (or the Worker's real-time logs) shows no `ALERT_RELAY outcome=reader_only` line over the last 30 days of reader operation.
   - Every alert sender is routed through the relay and every alert bot is a key of the `ALERT_CAPTURE_ALLOWLIST` Worker secret.
   - The removal PR also deletes the `telegram-reader` DigitalOcean app (ask-first, CLAUDE.md §22.B), the `ALERT_READER_TOKEN` Worker secret, the `/reader/*` routes and `tests/test_telegram_reader.py`; the owner revokes the session in Telegram (Settings -> Devices).
