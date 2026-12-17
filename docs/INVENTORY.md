@@ -101,7 +101,7 @@ This file is the authoritative inventory for the Phase B drift-control surfaces.
 - `.github/workflows/review_autofix_sweep.yml` — GitHub Actions workflow: Internal: AI Review Autofix Sweep.
 - `.github/workflows/review_rb_judge_dispatch.yml` — GitHub Actions workflow: Internal: Review-Blocked Judge Dispatch.
 - `.github/workflows/runner-env-gap-check.yml` — GitHub Actions workflow: Runner Env Gap Check (hourly; `tools/runner_scaler/env_gap_check.py` scans the last hour's do-runner job logs for environment-failure markers and alerts Telegram on any the GitHub-hosted run of the same job does not show; #11377).
-- `.github/workflows/runner-image-rebake.yml` — GitHub Actions workflow: Runner Image Rebake (daily; rebuilds, verifies and deploys the runner scaler's prebuilt droplet snapshot with `tools/runner_scaler/bootstrap/rebake.sh` when it is older than `REBAKE_MAX_AGE_HOURS` (default 20 hours) or the boot script changed; Telegram alert on failure; #9725).
+- `.github/workflows/runner-image-rebake.yml` — GitHub Actions workflow: Runner Image Rebake (daily; rebuilds, verifies and deploys the runner scaler's prebuilt droplet snapshot with `tools/runner_scaler/bootstrap/rebake.sh` when it is older than `REBAKE_MAX_AGE_HOURS` (default 20) or the boot script changed; Telegram alert on failure; #9725).
 - `.github/workflows/runner-scaler-health-probe.yml` — GitHub Actions workflow: Runner Scaler Health Probe (probes the runner scaler's `/healthz` every 10 minutes and sends a Telegram alert when it goes down or recovers; #9725).
 - `.github/workflows/security-audit.yml` — GitHub Actions workflow: Security Audit.
 - `.github/workflows/sync-claude-live-copies.yml` — GitHub Actions workflow: Sync live .claude copies.

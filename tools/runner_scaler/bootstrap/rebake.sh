@@ -184,6 +184,10 @@ main()
 		local name created age_hours
 		name="$(doctl compute snapshot get "${current_image}" --format Name --no-header 2> /dev/null || true)"
 		created="$(doctl compute snapshot get "${current_image}" --format CreatedAt --no-header 2> /dev/null || true)"
+		# Fail closed: an unreadable current image would skip the freshness and
+		# rollback-hold checks below and rebake over a deliberate rollback. The
+		# failure alerts; a run with REBAKE_FORCE=true bakes regardless.
+		[ -n "${created}" ] || { log "outcome=failed reason=snapshot_lookup image=${current_image}"; exit 1; }
 		if [ -n "${created}" ]; then
 			age_hours="$(python3 "${RENDER_PY}" age-hours "${created}")"
 			if [[ "${name}" == runner-bake-*-"${fingerprint}" ]] && [ "${age_hours}" -lt "${MAX_AGE_HOURS}" ]; then
