@@ -350,6 +350,8 @@ def test_rebake_workflow_pins_doctl_and_skips_without_a_token() -> None:
 	assert "secrets.RUNNER_REBAKE_DO_TOKEN" in workflow
 	assert "steps.token.outputs.present == 'true'" in workflow
 	assert "bash tools/runner_scaler/bootstrap/rebake.sh" in workflow
+	# Default-branch checkout: a dispatch on another branch must not run its scripts with secrets.
+	assert "ref: ${{ github.event.repository.default_branch || github.ref_name }}" in workflow
 
 
 def test_tool_cache_matches_github_hosted_runners_on_every_boot() -> None:
@@ -490,6 +492,8 @@ def test_env_gap_workflow_runs_hourly_and_alerts() -> None:
 	assert "cron: '41 * * * *'" in workflow
 	assert "python3 tools/runner_scaler/env_gap_check.py" in workflow
 	assert "secrets.GH_PAT" in workflow and "tg_send_msg" in workflow
+	# Default-branch checkout: a dispatch on another branch must not run its scan with GH_PAT.
+	assert "ref: ${{ github.event.repository.default_branch || github.ref_name }}" in workflow
 
 
 KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleKeyOnlyForTests0123456789abcdefABCD"
