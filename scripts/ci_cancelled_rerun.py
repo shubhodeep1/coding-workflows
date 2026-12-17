@@ -770,7 +770,11 @@ def rerun_failed_jobs(repo: str, run_id: int) -> bool:
 		return False
 	# A refused startup_failure (often no failed job exists) is not a
 	# license to rerun the entire workflow. Never print the response body.
-	return result.returncode == 0 and bool(re.match(r"HTTP/\S+ 201\b", result.stdout))
+	sent = result.returncode == 0 and bool(re.match(r"HTTP/\S+ 201\b", result.stdout))
+	if sent:
+		# Issue #11421: the self-hosted backstop skips a run re-run this tick.
+		_RERUN_SENT_RUN_IDS.add(run_id)
+	return sent
 
 
 
@@ -1227,6 +1231,9 @@ def process(prs: list, repo: str, enabled: bool, dry_run: bool, head_filter: str
 			for run in list_runs(repo, status)
 			if not _is_wedged_queued(run, active_now_epoch, "ci_cancelled_rerun")
 		]
+		# Issue #11421: the self-hosted backstop reuses these listings (§14).
+		_CI_BACKSTOP_LISTINGS["completed"] = completed
+		_CI_BACKSTOP_LISTINGS["active"] = active
 		current_heads = {} if dry_run else current_pr_heads(repo)
 	except (ValueError, OSError, subprocess.TimeoutExpired) as exc:
 		reason = str(exc) if isinstance(exc, ValueError) else "api_unavailable"
@@ -3800,6 +3807,297 @@ def review_dead_pr_cli(argv: list[str]) -> int:
 	return 0
 
 
+
+# ---------------------------------------------------------------------------
+# Self-hosted final CI (issue #11421): queue timing and the backstop reroute.
+#
+# ci.yml routes a same-repository final CI's read-only test jobs to the
+# per-run runner-scaler label do-runner-ci-<run id> (attempt 1 only). The
+# scaler reroutes a run it cannot serve; this backstop covers a scaler that
+# is down: a final-CI run at attempt 1 with a job queued on its
+# do-runner-ci-<run id> label for more than CI_SELF_HOSTED_BACKSTOP_MINUTES
+# (default 20, range 5-600) is cancelled and, once completed, its failed
+# (cancelled) jobs are re-run. The re-run is attempt 2, which ci.yml always
+# sends to GitHub-hosted runners. A cancelled attempt-1 run whose re-run never
+# went out (a scaler restart, a re-run refused before the run completed) gets
+# that re-run here, read from the completed listing. At most
+# CI_SELF_HOSTED_BACKSTOP_MAX_RUNS runs get a jobs read per tick. Only the
+# source repository runs it, and a dry run only logs.
+# Log: CI_SELF_HOSTED_BACKSTOP run=<id> outcome=rerouted|rerun_sent|skipped|failed reason=<token>
+CI_SELF_HOSTED_LABEL_PREFIX = "do-runner-ci-"
+CI_SELF_HOSTED_BACKSTOP_MAX_RUNS = 5
+CI_SELF_HOSTED_BACKSTOP_DEFAULT_MINUTES = 20
+CI_SELF_HOSTED_BACKSTOP_RECENT_SECONDS = 7200
+CI_SELF_HOSTED_BACKSTOP_POLLS = 6
+CI_SELF_HOSTED_BACKSTOP_POLL_SECONDS = 10
+CI_SELF_HOSTED_FINAL_TITLE = re.compile(r"CI \[pr:([1-9][0-9]*)\]( \[delta\]| \[sync-quick\])?\Z")
+_CI_BACKSTOP_LISTINGS: dict = {}
+_RERUN_SENT_RUN_IDS: set = set()
+
+
+def ci_self_hosted_backstop_minutes(raw: str | None) -> int:
+	value = (raw or "").strip()
+	if not value:
+		return CI_SELF_HOSTED_BACKSTOP_DEFAULT_MINUTES
+	if not re.fullmatch(r"[0-9]{1,4}", value) or not 5 <= int(value) <= 600:
+		print("::warning::CI_SELF_HOSTED_BACKSTOP_MINUTES must be a whole number from 5 to 600; "
+			f"using {CI_SELF_HOSTED_BACKSTOP_DEFAULT_MINUTES}.")
+		return CI_SELF_HOSTED_BACKSTOP_DEFAULT_MINUTES
+	return int(value)
+
+
+def _iso_epoch(value: object) -> int | None:
+	if not isinstance(value, str) or not value:
+		return None
+	try:
+		parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+	except ValueError:
+		return None
+	if parsed.tzinfo is None:
+		return None
+	return int(parsed.timestamp())
+
+
+def _ci_self_hosted_label(job: dict, run_id: int) -> bool:
+	labels = job.get("labels")
+	return isinstance(labels, list) and labels == [f"{CI_SELF_HOSTED_LABEL_PREFIX}{run_id}"]
+
+
+def _ci_latest_jobs_any_status(repo: str, run_id: int) -> list[dict]:
+	"""Jobs of the run's latest attempt, any status (one GET; `filter=latest`)."""
+	result = subprocess.run(
+		["gh", "api", "-X", "GET", f"repos/{repo}/actions/runs/{run_id}/jobs", "-f", "filter=latest", "-f", "per_page=100"],
+		capture_output=True, text=True, timeout=30, check=False,
+	)
+	if result.returncode != 0:
+		raise ValueError("jobs_unreadable")
+	try:
+		jobs = json.loads(result.stdout).get("jobs")
+	except (ValueError, AttributeError) as exc:
+		raise ValueError("jobs_unreadable") from exc
+	if not isinstance(jobs, list) or len(jobs) >= 100:
+		raise ValueError("jobs_unreadable")
+	for job in jobs:
+		if not isinstance(job, dict) or not positive_number(job.get("id")) or not isinstance(job.get("name"), str) \
+				or not isinstance(job.get("status"), str):
+			raise ValueError("jobs_unreadable")
+	return jobs
+
+
+def _ci_run_state(repo: str, run_id: int) -> dict | None:
+	result = subprocess.run(
+		["gh", "api", "-X", "GET", f"repos/{repo}/actions/runs/{run_id}"],
+		capture_output=True, text=True, timeout=30, check=False,
+	)
+	if result.returncode != 0:
+		return None
+	try:
+		payload = json.loads(result.stdout)
+	except ValueError:
+		return None
+	return payload if isinstance(payload, dict) else None
+
+
+def cancel_ci_run(repo: str, run_id: int) -> bool:
+	try:
+		result = subprocess.run(
+			["gh", "api", "-i", "-X", "POST", f"repos/{repo}/actions/runs/{run_id}/cancel"],
+			capture_output=True, text=True, timeout=30, check=False,
+		)
+	except (OSError, subprocess.TimeoutExpired):
+		return False
+	# Never print the response body.
+	return result.returncode == 0 and bool(re.match(r"HTTP/\S+ 202\b", result.stdout))
+
+
+def _ci_backstop_log(run_id: object, outcome: str, reason: str) -> None:
+	print(f"CI_SELF_HOSTED_BACKSTOP run={run_id} outcome={outcome} reason={reason}")
+
+
+def _ci_backstop_final_run(run: object) -> bool:
+	return isinstance(run, dict) and positive_number(run.get("id")) and run.get("event") == "workflow_dispatch" \
+		and isinstance(run.get("path"), str) and run["path"].split("@", 1)[0] == ".github/workflows/ci.yml" \
+		and run.get("run_attempt") == 1 \
+		and isinstance(run.get("display_title"), str) and bool(CI_SELF_HOSTED_FINAL_TITLE.fullmatch(run["display_title"]))
+
+
+def ci_self_hosted_backstop(repo: str, active: list, completed: list, now_epoch: int, dry_run: bool,
+		threshold_minutes: int, sleep=time.sleep) -> None:
+	if repo != SOURCE_REPO:
+		return
+	threshold = threshold_minutes * 60
+	reads = 0
+	active_candidates = [
+		run for run in active
+		if _ci_backstop_final_run(run) and run.get("status") in ("queued", "in_progress", "pending")
+		and (_iso_epoch(run.get("created_at")) or now_epoch) <= now_epoch - threshold
+	]
+	active_candidates.sort(key=lambda run: _iso_epoch(run.get("created_at")) or 0, reverse=True)
+	for run in active_candidates:
+		if reads >= CI_SELF_HOSTED_BACKSTOP_MAX_RUNS:
+			_ci_backstop_log(run["id"], "skipped", "tick_cap")
+			continue
+		reads += 1
+		run_id = run["id"]
+		try:
+			jobs = _ci_latest_jobs_any_status(repo, run_id)
+		except (ValueError, OSError, subprocess.TimeoutExpired):
+			_ci_backstop_log(run_id, "failed", "jobs_unreadable")
+			continue
+		stuck = [
+			job for job in jobs
+			if job.get("status") == "queued" and _ci_self_hosted_label(job, run_id) and job.get("run_attempt", 1) == 1
+			and (_iso_epoch(job.get("created_at")) or now_epoch) <= now_epoch - threshold
+		]
+		if not stuck:
+			continue
+		if dry_run:
+			_ci_backstop_log(run_id, "skipped", f"dry_run queued_jobs={len(stuck)}")
+			continue
+		if not cancel_ci_run(repo, run_id):
+			_ci_backstop_log(run_id, "failed", "cancel_refused")
+			continue
+		completed_now = False
+		for _ in range(CI_SELF_HOSTED_BACKSTOP_POLLS):
+			sleep(CI_SELF_HOSTED_BACKSTOP_POLL_SECONDS)
+			state = _ci_run_state(repo, run_id)
+			if isinstance(state, dict) and state.get("status") == "completed":
+				completed_now = True
+				break
+		if completed_now and rerun_failed_jobs(repo, run_id):
+			_ci_backstop_log(run_id, "rerouted", f"queue_timeout queued_jobs={len(stuck)}")
+		else:
+			# The completed arm below sends the re-run on a later tick.
+			_ci_backstop_log(run_id, "rerouted", f"rerun_pending queued_jobs={len(stuck)}")
+	for run in completed:
+		if not _ci_backstop_final_run(run) or run.get("conclusion") != "cancelled" or run["id"] in _RERUN_SENT_RUN_IDS:
+			continue
+		created = _iso_epoch(run.get("created_at"))
+		if created is None or created < now_epoch - CI_SELF_HOSTED_BACKSTOP_RECENT_SECONDS:
+			continue
+		if reads >= CI_SELF_HOSTED_BACKSTOP_MAX_RUNS:
+			_ci_backstop_log(run["id"], "skipped", "tick_cap")
+			continue
+		reads += 1
+		run_id = run["id"]
+		try:
+			jobs = _ci_latest_jobs_any_status(repo, run_id)
+		except (ValueError, OSError, subprocess.TimeoutExpired):
+			_ci_backstop_log(run_id, "failed", "jobs_unreadable")
+			continue
+		# Only a job cancelled while still queued on the droplet label (it ran
+		# no step) proves a reroute that never got its re-run.
+		unserved = [
+			job for job in jobs
+			if _ci_self_hosted_label(job, run_id) and job.get("conclusion") == "cancelled"
+			and job.get("run_attempt", 1) == 1 and not job.get("steps")
+		]
+		if not unserved:
+			continue
+		if dry_run:
+			_ci_backstop_log(run_id, "skipped", "dry_run")
+			continue
+		if rerun_failed_jobs(repo, run_id):
+			_ci_backstop_log(run_id, "rerun_sent", "cancelled_unserved")
+		else:
+			_ci_backstop_log(run_id, "failed", "rerun_refused")
+
+
+def ci_self_hosted_backstop_main(repo: str, dry_run: bool) -> None:
+	"""Run the backstop with process()'s listings, or with two own active listings."""
+	if repo != SOURCE_REPO:
+		return
+	minutes = ci_self_hosted_backstop_minutes(os.environ.get("CI_SELF_HOSTED_BACKSTOP_MINUTES"))
+	try:
+		if "active" in _CI_BACKSTOP_LISTINGS:
+			active = _CI_BACKSTOP_LISTINGS["active"]
+			completed = _CI_BACKSTOP_LISTINGS.get("completed") or []
+		else:
+			# process() listed nothing (no eligible PR): at most 2 GETs.
+			active = [run for status in ("queued", "in_progress") for run in list_runs(repo, status)]
+			completed = []
+		ci_self_hosted_backstop(repo, active, completed, int(time.time()), dry_run, minutes)
+	except (ValueError, OSError, subprocess.TimeoutExpired):
+		_ci_backstop_log("-", "failed", "listing_unavailable")
+
+
+def _percentile(values: list[int], fraction: float) -> int:
+	if not values:
+		return 0
+	ordered = sorted(values)
+	index = max(0, min(len(ordered) - 1, int(-(-fraction * len(ordered) // 1)) - 1))
+	return ordered[index]
+
+
+def ci_run_timing_line(run_id: int, attempt: int, event: str, requested: bool, jobs: list[dict],
+		run_created: int | None) -> str:
+	route = "hosted" if not requested else ("self_hosted" if attempt == 1 else "rerouted")
+	waits: list[int] = []
+	starts: list[int] = []
+	self_hosted_jobs = 0
+	lint_started: int | None = None
+	counted = 0
+	for job in jobs:
+		started = _iso_epoch(job.get("started_at"))
+		if job.get("name") == CI_AGGREGATE_JOB_NAME:
+			lint_started = started
+			continue
+		if started is None:
+			continue
+		counted += 1
+		labels = job.get("labels")
+		if isinstance(labels, list) and any(isinstance(label, str) and label.startswith(CI_SELF_HOSTED_LABEL_PREFIX) for label in labels):
+			self_hosted_jobs += 1
+		created = _iso_epoch(job.get("created_at"))
+		if created is not None:
+			waits.append(max(0, started - created))
+		starts.append(started)
+	first_start = (min(starts) - run_created) if starts and run_created is not None else 0
+	wall = (lint_started - run_created) if lint_started is not None and run_created is not None else 0
+	return (f"CI_RUN_TIMING run={run_id} attempt={attempt} event={event} route={route} jobs={counted} "
+		f"self_hosted_jobs={self_hosted_jobs} queue_wait_p50_s={_percentile(waits, 0.5)} "
+		f"queue_wait_p90_s={_percentile(waits, 0.9)} queue_wait_max_s={max(waits) if waits else 0} "
+		f"first_job_start_s={max(0, first_start)} wall_s={max(0, wall)}")
+
+
+def ci_run_timing_cli(argv: list[str]) -> int:
+	"""`ci-run-timing --repo R --run-id N --attempt N`: one CI_RUN_TIMING line, always exit 0.
+
+	§14: no step of `lint` reads the run's jobs on the success path
+	(`classify-cancelled-run` runs only for cancelled needs), so this makes one
+	jobs read plus one run read for the run's created_at.
+	"""
+	opts: dict[str, str] = {}
+	index = 0
+	while index + 1 < len(argv):
+		opts[argv[index]] = argv[index + 1]
+		index += 2
+	repo = opts.get("--repo", "")
+	run_raw = opts.get("--run-id", "")
+	attempt_raw = opts.get("--attempt", "")
+	if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo) or not re.fullmatch(r"[1-9][0-9]{0,19}", run_raw) \
+			or not re.fullmatch(r"[1-9][0-9]{0,3}", attempt_raw):
+		print(f"CI_RUN_TIMING run={run_raw if re.fullmatch(r'[0-9]{1,20}', run_raw) else '-'} outcome=unavailable reason=invalid_input")
+		return 0
+	run_id, attempt = int(run_raw), int(attempt_raw)
+	event = os.environ.get("CI_RUN_TIMING_EVENT", "")
+	if not re.fullmatch(r"[a-z_]{1,40}", event):
+		event = "unknown"
+	requested = os.environ.get("CI_RUN_TIMING_SELF_HOSTED_REQUESTED", "false").strip().lower() == "true"
+	try:
+		jobs = _ci_latest_jobs_any_status(repo, run_id)
+		state = _ci_run_state(repo, run_id)
+	except (ValueError, OSError, subprocess.TimeoutExpired):
+		print(f"CI_RUN_TIMING run={run_id} outcome=unavailable")
+		return 0
+	run_created = _iso_epoch(state.get("created_at")) if isinstance(state, dict) else None
+	if run_created is None:
+		print(f"CI_RUN_TIMING run={run_id} outcome=unavailable")
+		return 0
+	print(ci_run_timing_line(run_id, attempt, event, requested, jobs, run_created))
+	return 0
+
+
 def main() -> None:
 	if sys.argv[1:2] == ["classify-run"]:
 		raise SystemExit(classify_run_cli(sys.argv[2:]))
@@ -3823,6 +4121,8 @@ def main() -> None:
 		raise SystemExit(delta_foreign_rerun_cli(sys.argv[2:]))
 	if sys.argv[1:2] == ["review-dead-pr"]:
 		raise SystemExit(review_dead_pr_cli(sys.argv[2:]))
+	if sys.argv[1:2] == ["ci-run-timing"]:
+		raise SystemExit(ci_run_timing_cli(sys.argv[2:]))
 	path = os.environ.get("CI_CANCELLED_PR_SNAPSHOT", "")
 	try:
 		prs = json.loads(Path(path).read_text(encoding="utf-8"))
@@ -3845,6 +4145,8 @@ def main() -> None:
 		budget_timeout_enabled=budget_timeout_rerun_enabled(
 			os.environ.get("CI_BUDGET_TIMEOUT_RERUN_ENABLED")),
 	)
+	# Self-hosted final-CI backstop (issue #11421); never fails the step.
+	ci_self_hosted_backstop_main(os.environ.get("REPOSITORY", ""), os.environ.get("DRY_RUN", "false").lower() == "true")
 
 
 if __name__ == "__main__":

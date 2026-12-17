@@ -157,6 +157,8 @@ User answers, 2026-11-18.
 
 ### D15 — coding-workflows itself (Q24 C)
 
+> **Superseded by Q152 A for ci.yml test jobs (Refs #11421).** A same-repository final CI's read-only test jobs may run on the per-run `do-runner-ci-<run id>` label while `CI_SELF_HOSTED_ENABLED` is true. The scaler serves the label only with `RUNNER_SCALER_CI_REPO` set. Everything else below still holds: the release workflows, the reusable workflows' own runs and the consumer `do-runner` label exclusion.
+
 - **Chosen:** coding-workflows never moves to the droplet fleet. Its `ci.yml`, release workflows and its own runs of the reusable workflows stay on GitHub-hosted runners. The `runs-on` expression excludes this repository by `github.repository` (so its jobs never request `do-runner`, whatever the variable says), and the scaler's `config.py` drops it from `RUNNER_SCALER_REPOS` at load with a `reason=self_repo_excluded` log line, even if it is listed.
 - **Alternatives considered:** moving it after 7 days of consumer use; moving it now in a Phase 3.
 - **Why:** it is public, so its hosted minutes cost nothing; its `CI` at about 56,000 runner-minutes a day would cost about $2,000–2,400 a month on droplets; and its fork PRs would need same-repo-only routing. Run-volume reduction stays the remedy for its share of the queue.

@@ -222,7 +222,8 @@ def test_boot_script_drops_privileges_with_runuser_not_sudo() -> None:
 	# Root's password is expired on droplets created without an SSH key, so
 	# sudo's PAM account check fails there; runuser does not run it.
 	assert "sudo -u" not in TEXT
-	assert TEXT.count('runuser -u "${RUNNER_USER}" --') == 12
+	# 13 since issue #11421 (ci_parity_check reads the runner user's open-file limit).
+	assert TEXT.count('runuser -u "${RUNNER_USER}" --') == 13
 
 
 def test_runner_user_can_install_global_npm_packages() -> None:
@@ -621,3 +622,31 @@ def test_runner_user_can_recreate_a_deleted_tool_cache() -> None:
 	assert 'chgrp "${RUNNER_USER}" "${TOOL_CACHE_DIR%/*}" && chmod 1775 "${TOOL_CACHE_DIR%/*}" || return 1' in env
 	check = TEXT[TEXT.index("self_check()\n{"):TEXT.index("main()\n{")]
 	assert 'test -w "${TOOL_CACHE_DIR%/*}" || fail_boot tool_cache_parent_unwritable' in check
+
+
+def test_ci_profile_placeholder_and_parity_check_only_under_the_ci_profile() -> None:
+	"""Issue #11421: a ci-profile droplet checks hosted ubuntu-26.04 parity before its runner starts."""
+	assert TEXT.count("__RUNNER_PROFILE__") == 1
+	assert 'RUNNER_PROFILE="__RUNNER_PROFILE__"' in TEXT
+	self_check = TEXT[TEXT.index("self_check()\n{"):TEXT.index("jit_repo()")]
+	assert 'if [ "${RUNNER_PROFILE}" = "ci" ]; then\n\t\tci_parity_check\n\tfi' in self_check
+	parity = TEXT[TEXT.index("ci_parity_check()\n{"):TEXT.index("self_check()\n{")]
+	for reason in ("ci_parity_python", "ci_parity_docker", "ci_parity_node", "ci_parity_locale", "ci_parity_nofile", "ci_parity_memory"):
+		assert f"fail_boot {reason}" in parity, reason
+	assert 'CI_PARITY_PYTHON_SERIES="3.14"' in TEXT
+	# Runtime checks change no bake content, so the snapshot fingerprint is unchanged.
+	fingerprint = TEXT[TEXT.index("bake_fingerprint()"):TEXT.index("is_baked()")]
+	assert "CI_PARITY" not in fingerprint and "RUNNER_PROFILE" not in fingerprint
+
+
+def test_ci_parity_check_fails_the_boot_on_a_mismatch() -> None:
+	import subprocess
+
+	parity = TEXT[TEXT.index("ci_parity_check()\n{"):TEXT.index("self_check()\n{")]
+	script = "\n".join([
+		'CI_PARITY_PYTHON_SERIES="0.1"', "CI_PARITY_MIN_NOFILE=1", "CI_PARITY_MIN_MEM_MB=1", 'RUNNER_USER="nobody"',
+		'fail_boot() { echo "FAIL $1"; exit 3; }', 'console() { echo "$*"; }',
+		parity, "ci_parity_check",
+	])
+	result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60)
+	assert result.returncode == 3 and "FAIL ci_parity_python" in result.stdout

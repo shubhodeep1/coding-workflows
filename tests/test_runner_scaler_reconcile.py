@@ -712,3 +712,244 @@ def test_queued_without_supply_stops_job_lookups_when_rate_limited() -> None:
 	h.scaler.reconcile()
 	assert len([c for c in h.github.calls if c[0] == "job"]) == 1
 	assert f"queued_without_supply:{REPO}" in h.alerter.keys()
+
+
+# --- Self-hosted final CI of coding-workflows (issue #11421) -------------------
+
+CI_REPO = "shubhodeep1/coding-workflows"
+CI_RUN = 900
+
+
+def _ci_event(action: str, job_id: int, run_id: int = CI_RUN, *, label_run: int | None = None, runner_name: str = "", created: float | None = None) -> dict:
+	from runner_scaler_fakes import T0, iso
+
+	return {
+		"action": action,
+		"repository": {"full_name": CI_REPO},
+		"workflow_job": {
+			"id": job_id,
+			"run_id": run_id,
+			"run_attempt": 1,
+			"labels": [f"do-runner-ci-{label_run if label_run is not None else run_id}"],
+			"runner_name": runner_name,
+			"status": "completed" if action == "completed" else action,
+			"conclusion": "success" if action == "completed" else None,
+			"created_at": iso(created if created is not None else T0),
+		},
+	}
+
+
+def _ci_harness(run_overrides: dict | None = None, pull_overrides: dict | None = None, **config: object) -> Harness:
+	h = Harness(ci_repo=CI_REPO, **config)
+	h.github.run_docs[CI_RUN] = {
+		"id": CI_RUN, "path": ".github/workflows/ci.yml", "event": "workflow_dispatch", "run_attempt": 1,
+		"head_repository": {"full_name": CI_REPO}, "display_title": "CI [pr:42]", "head_branch": "ai/issue-7",
+		**(run_overrides or {}),
+	}
+	h.github.pulls[42] = {"state": "open", "head": {"ref": "ai/issue-7", "repo": {"full_name": CI_REPO}}, **(pull_overrides or {})}
+	return h
+
+
+def _ci_queue(h: Harness, *job_ids: int) -> None:
+	for job_id in job_ids:
+		assert h.scaler.handle_event("workflow_job", _ci_event("queued", job_id)) == "queued"
+
+
+def _calls(h: Harness, kind: str) -> list[tuple]:
+	return [call for call in h.github.calls if call[0] == kind]
+
+
+def test_ci_run_gets_its_own_label_size_profile_and_tags() -> None:
+	h = _ci_harness()
+	_ci_queue(h, 1, 2)
+	summary = h.scaler.reconcile()
+	assert summary["created"] == 2
+	assert h.do.names() == ["do-runner-ci-900-00000001", "do-runner-ci-900-00000002"]
+	droplet = h.do.by_name("do-runner-ci-900-00000001")
+	assert droplet["tags"] == ["gh-runner", "gh-runner-repo-coding-workflows"]
+	create = next(call for call in h.do.calls if call[0] == "create")
+	assert create[3] == "s-8vcpu-16gb"
+	assert create[6] == VPC
+	assert _calls(h, "jit")[0] == ("jit", CI_REPO, "do-runner-ci-900-00000001", "do-runner-ci-900")
+	assert 'RUNNER_PROFILE="ci"' in h.do.user_data["do-runner-ci-900-00000001"]
+	assert h.outcomes("ci_admitted") == [{"run": CI_RUN, "pr": 42, "queued_jobs": 2}]
+	h.scaler.reconcile()
+	# Validation is cached for the run's life: one run read and one PR read.
+	assert len(_calls(h, "get_run")) == 1 and len(_calls(h, "get_pull")) == 1
+	assert len(h.do.names()) == 2  # booting supply covers the queued jobs
+
+
+def test_consumer_droplets_keep_the_consumer_profile() -> None:
+	h = Harness()
+	h.queue(1)
+	h.scaler.reconcile()
+	assert 'RUNNER_PROFILE="consumer"' in h.do.user_data["do-runner-digital-pa-00000001"]
+
+
+def test_ci_label_is_ignored_while_ci_repo_is_empty() -> None:
+	h = Harness()
+	assert h.scaler.handle_event("workflow_job", _ci_event("queued", 1)) == "ignored_repo"
+	h.scaler.reconcile()
+	assert h.do.names() == [] and not _calls(h, "get_run") and not _calls(h, "cancel_run")
+	assert ("runners", CI_REPO) not in h.github.calls
+
+
+def test_ci_label_naming_another_run_is_rejected_at_the_webhook() -> None:
+	h = _ci_harness()
+	assert h.scaler.handle_event("workflow_job", _ci_event("queued", 1, run_id=901, label_run=CI_RUN)) == "ignored_label"
+	assert h.outcomes("skipped") == [{"reason": "ci_job_rejected", "run": 901, "detail": "label_run_mismatch"}]
+	h.scaler.reconcile()
+	assert h.do.names() == []
+
+
+@pytest.mark.parametrize(
+	("run_overrides", "pull_overrides", "detail"),
+	[
+		({}, {"head": {"ref": "ai/issue-7", "repo": {"full_name": "someone/fork"}}}, "fork_head"),
+		({}, {"head": {"ref": "ai/issue-7", "repo": None}}, "fork_head"),
+		({}, {"state": "closed"}, "pr_not_open"),
+		({}, {"head": {"ref": "other", "repo": {"full_name": CI_REPO}}}, "head_ref_mismatch"),
+		({"path": ".github/workflows/evil.yml"}, {}, "wrong_path"),
+		({"event": "push"}, {}, "wrong_event"),
+		({"event": "schedule"}, {}, "wrong_event"),
+		({"event": "pull_request"}, {}, "wrong_event"),
+		({"run_attempt": 2}, {}, "rerun_attempt"),
+		({"head_repository": {"full_name": "someone/fork"}}, {}, "head_repository"),
+		({"display_title": "CI"}, {}, "not_final_ci"),
+		({"id": 901}, {}, "run_id_mismatch"),
+	],
+)
+def test_ci_run_validation_rejects_without_a_droplet(run_overrides: dict, pull_overrides: dict, detail: str) -> None:
+	h = _ci_harness(run_overrides, pull_overrides)
+	_ci_queue(h, 1)
+	h.scaler.reconcile()
+	h.clock.advance(3600)
+	h.scaler.reconcile()
+	assert h.do.names() == []
+	assert {"reason": "ci_job_rejected", "run": CI_RUN, "detail": detail} in h.outcomes("skipped")
+	assert len(_calls(h, "get_run")) == 1  # the verdict is cached
+	assert not _calls(h, "cancel_run")  # a rejected run is left to the hosted backstop
+
+
+def test_ci_admission_reroutes_while_the_breaker_is_open() -> None:
+	from runner_scaler.breaker import OPEN
+
+	h = _ci_harness()
+	h.breaker.state = OPEN
+	h.breaker.opened_at = h.clock()
+	_ci_queue(h, 1, 2)
+	h.scaler.reconcile()
+	assert h.do.names() == []
+	assert h.outcomes("ci_rerouted") == [{"run": CI_RUN, "reason": "breaker_open", "queued_jobs": 2}]
+	assert _calls(h, "cancel_run") == [("cancel_run", CI_REPO, CI_RUN)]
+
+
+def test_ci_admission_reroutes_when_the_ci_cap_has_no_room() -> None:
+	h = _ci_harness(ci_max_droplets=1)
+	_ci_queue(h, 1, 2)
+	h.scaler.reconcile()
+	assert h.do.names() == []
+	assert h.outcomes("ci_rerouted") == [{"run": CI_RUN, "reason": "ci_cap", "queued_jobs": 2}]
+
+
+def test_ci_admission_reroutes_when_the_droplet_list_fails() -> None:
+	h = _ci_harness()
+	h.do.fail["list"] = ApiError(500, "boom")
+	_ci_queue(h, 1)
+	h.scaler.reconcile()
+	assert h.outcomes("ci_rerouted") == [{"run": CI_RUN, "reason": "do_api_error", "queued_jobs": 1}]
+
+
+def test_ci_queue_timeout_reroutes_once_and_never_pages_queued_without_supply() -> None:
+	h = _ci_harness()
+	h.do.fail["create"] = ApiError(422, "no capacity")
+	_ci_queue(h, 1)
+	h.scaler.reconcile()
+	assert h.outcomes("ci_admitted") and not h.outcomes("ci_rerouted")
+	h.clock.advance(9 * 60)
+	h.scaler.reconcile()
+	assert h.outcomes("ci_rerouted") == [{"run": CI_RUN, "reason": "queue_timeout", "queued_jobs": 1}]
+	h.clock.advance(9 * 60)
+	h.scaler.handle_event("workflow_job", _ci_event("queued", 3))
+	h.scaler.reconcile()
+	assert len(h.outcomes("ci_rerouted")) == 1
+	assert not any(key.startswith("queued_without_supply") for key in h.alerter.keys())
+
+
+def test_ci_reroute_retries_the_failed_jobs_rerun_then_gives_up_with_an_alert() -> None:
+	h = _ci_harness(ci_max_droplets=0)
+	h.github.fail["rerun_failed_jobs"] = ApiError(403, "run not completed")
+	_ci_queue(h, 1)
+	h.scaler.reconcile()
+	assert h.outcomes("ci_rerouted")
+	assert not _calls(h, "rerun_failed_jobs")  # the run completes only after its hosted jobs
+	for _ in range(7):
+		h.clock.advance(PENDING_RERUN_RETRY_SECONDS)
+		h.scaler.reconcile()
+	assert len(h.outcomes("rerun_deferred")) == 1
+	assert h.outcomes("ci_reroute_given_up")
+	assert f"rerun_given_up:{CI_REPO}" in h.alerter.keys()
+	tries = len(_calls(h, "rerun_failed_jobs"))
+	h.clock.advance(PENDING_RERUN_RETRY_SECONDS)
+	h.scaler.reconcile()
+	assert len(_calls(h, "rerun_failed_jobs")) == tries
+
+
+def test_ci_reroute_rerun_succeeds_once_the_run_completed() -> None:
+	h = _ci_harness(ci_max_droplets=0)
+	_ci_queue(h, 1)
+	h.scaler.reconcile()
+	h.clock.advance(PENDING_RERUN_RETRY_SECONDS)
+	summary = h.scaler.reconcile()
+	assert summary["reruns"] == 1
+	assert _calls(h, "rerun_failed_jobs") == [("rerun_failed_jobs", CI_REPO, CI_RUN)]
+	assert {"reason": "ci_rerouted", "repo": CI_REPO, "run": CI_RUN} in h.outcomes("rerun")
+
+
+def test_ci_run_summary_is_logged_once_after_the_last_droplet() -> None:
+	from runner_scaler.reconcile import CI_RUN_SUMMARY_QUIET_SECONDS
+
+	h = _ci_harness()
+	_ci_queue(h, 1)
+	h.scaler.reconcile()
+	name = "do-runner-ci-900-00000001"
+	h.clock.advance(100)
+	h.github.register(CI_REPO, name)
+	h.scaler.handle_event("workflow_job", _ci_event("in_progress", 1, runner_name=name))
+	h.scaler.reconcile()
+	h.clock.advance(600)
+	h.scaler.handle_event("workflow_job", _ci_event("completed", 1, runner_name=name))
+	h.scaler.reconcile()
+	assert h.do.names() == []
+	assert h.outcomes("ci_run_summary") == []
+	h.clock.advance(CI_RUN_SUMMARY_QUIET_SECONDS)
+	h.scaler.reconcile()
+	h.clock.advance(60)
+	h.scaler.reconcile()
+	assert h.outcomes("ci_run_summary") == [{"run": CI_RUN, "droplets": 1, "droplet_seconds": 700, "boot_p50_s": 100, "rerouted": 0}]
+
+
+def test_ci_full_scan_reads_only_ci_yml_runs() -> None:
+	from runner_scaler_fakes import T0, iso
+
+	h = _ci_harness()
+	h.github.runs[(CI_REPO, "queued")] = [{"id": CI_RUN, "path": ".github/workflows/ci.yml", "run_attempt": 1}, {"id": 5, "path": ".github/workflows/other.yml", "run_attempt": 1}]
+	h.github.jobs[CI_RUN] = [{"id": 1, "status": "queued", "labels": ["do-runner-ci-900"], "created_at": iso(T0)}, {"id": 2, "status": "queued", "labels": ["do-runner-ci-901"], "created_at": iso(T0)}]
+	h.scaler.reconcile()
+	assert ("runs", CI_REPO, "queued", "ci.yml") in h.github.calls
+	assert ("jobs", CI_REPO, 5) not in h.github.calls
+	assert h.do.names() == ["do-runner-ci-900-00000001"]
+
+
+def test_ci_repo_accepts_only_coding_workflows() -> None:
+	from runner_scaler.config import from_env
+
+	lines: list[tuple] = []
+	config = from_env({"RUNNER_SCALER_CI_REPO": "someone/other"}, log=lambda outcome, **fields: lines.append((outcome, fields)))
+	assert config.ci_repo == "" and not config.active
+	assert ("config_invalid", {"key": "RUNNER_SCALER_CI_REPO", "entry": "someone/other", "using": "skipped"}) in lines
+	config = from_env({"RUNNER_SCALER_CI_REPO": CI_REPO, "RUNNER_SCALER_MAX_DROPLETS": "50"})
+	assert config.ci_repo == CI_REPO and config.active
+	assert (config.ci_max_droplets, config.ci_cap, config.ci_droplet_size, config.ci_queue_fallback_minutes) == (90, 50, "s-8vcpu-16gb", 8)
+	# The consumer exclusion is unchanged: coding-workflows is never a do-runner consumer.
+	assert from_env({"RUNNER_SCALER_REPOS": CI_REPO}).repos == ()

@@ -51,6 +51,8 @@ class FakeGitHub:
 		self.fail: dict[str, ApiError] = {}
 		self.next_runner_id = 500
 		self.job_status: dict[int, str] = {}
+		self.run_docs: dict[int, dict[str, Any]] = {}
+		self.pulls: dict[int, dict[str, Any]] = {}
 
 	def _maybe_fail(self, name: str) -> None:
 		if name in self.fail:
@@ -74,8 +76,8 @@ class FakeGitHub:
 			if runner.get("id") == runner_id:
 				del self.runners[repo][name]
 
-	def list_runs(self, repo: str, *, status: str, per_page: int) -> list[dict[str, Any]]:
-		self.calls.append(("runs", repo, status))
+	def list_runs(self, repo: str, *, status: str, per_page: int, workflow: str = "") -> list[dict[str, Any]]:
+		self.calls.append(("runs", repo, status) if not workflow else ("runs", repo, status, workflow))
 		self._maybe_fail("runs")
 		return list(self.runs.get((repo, status), []))[:per_page]
 
@@ -99,6 +101,25 @@ class FakeGitHub:
 
 	def rerun_job(self, repo: str, job_id: int) -> None:
 		self.calls.append(("rerun", repo, job_id))
+
+	# Self-hosted final CI (issue #11421).
+	def get_run(self, repo: str, run_id: int) -> dict[str, Any]:
+		self.calls.append(("get_run", repo, run_id))
+		self._maybe_fail("get_run")
+		return dict(self.run_docs.get(run_id, {}))
+
+	def get_pull(self, repo: str, number: int) -> dict[str, Any]:
+		self.calls.append(("get_pull", repo, number))
+		self._maybe_fail("get_pull")
+		return dict(self.pulls.get(number, {}))
+
+	def cancel_run(self, repo: str, run_id: int) -> None:
+		self.calls.append(("cancel_run", repo, run_id))
+		self._maybe_fail("cancel_run")
+
+	def rerun_failed_jobs(self, repo: str, run_id: int) -> None:
+		self.calls.append(("rerun_failed_jobs", repo, run_id))
+		self._maybe_fail("rerun_failed_jobs")
 
 	def register(self, repo: str, name: str, *, status: str = "online", busy: bool = False) -> None:
 		self.next_runner_id += 1

@@ -57,6 +57,21 @@ SELF_CHECK_COMMANDS=(docker gh git jq shellcheck rg gawk node npm python3 curl m
 JIT_CONFIG="__RUNNER_JIT_CONFIG__"
 BOOT_REPORT_URL="__BOOT_REPORT_URL__"
 BOOT_REPORT_TOKEN="__BOOT_REPORT_TOKEN__"
+# Droplet profile (issue #11421): the scaler writes `ci` for a droplet that
+# serves coding-workflows' own final CI (label do-runner-ci-<run id>) and
+# `consumer` otherwise. Any value other than `ci` (also the unreplaced
+# placeholder a bake or verify render leaves) means consumer.
+RUNNER_PROFILE="__RUNNER_PROFILE__"
+# CI parity with GitHub's hosted ubuntu-26.04 runner, checked only under the
+# ci profile (ci_parity_check). Hosted ubuntu-26.04 ships Python 3.14 as
+# /usr/bin/python3 (#9200), 16 GB of memory on its 4 vCPU size and a soft
+# open-file limit of 65536; the floors are those values with headroom for the
+# kernel's reserve. Runtime checks only: they change no bake content, so they
+# are not part of bake_fingerprint (a fingerprint change would make every
+# droplet re-install until the next re-bake).
+CI_PARITY_PYTHON_SERIES="3.14"
+CI_PARITY_MIN_NOFILE=65536
+CI_PARITY_MIN_MEM_MB=15000
 RUN_LOG="/var/log/runner-run.log"
 BAKE_MARKER="/etc/runner-boot-baked"
 # The tool cache GitHub-hosted runners use. actions/python-versions builds link
@@ -374,6 +389,27 @@ bake()
 	exit 0
 }
 
+ci_parity_check()
+{
+	# Issue #11421: a ci-profile droplet must match the hosted image the routed
+	# ci.yml jobs were written for. A mismatch fails the boot, which the breaker
+	# counts, and the scaler then reroutes CI runs to GitHub-hosted runners.
+	local series nofile mem_mb
+	series="$(python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2> /dev/null || true)"
+	[ "${series}" = "${CI_PARITY_PYTHON_SERIES}" ] || fail_boot ci_parity_python
+	docker info > /dev/null 2>&1 || fail_boot ci_parity_docker
+	node --version > /dev/null 2>&1 || fail_boot ci_parity_node
+	locale -a 2> /dev/null | grep -qiE '^(c\.utf-?8|en_us\.utf-?8)$' || fail_boot ci_parity_locale
+	# The runner process inherits this shell's limits through runuser.
+	[ "$(ulimit -n)" = "unlimited" ] || [ "$(ulimit -n)" -ge "${CI_PARITY_MIN_NOFILE}" ] 2> /dev/null \
+		|| ulimit -n "${CI_PARITY_MIN_NOFILE}" 2> /dev/null || true
+	nofile="$(runuser -u "${RUNNER_USER}" -- bash -c 'ulimit -n' 2> /dev/null || true)"
+	[ "${nofile}" = "unlimited" ] || { [[ "${nofile}" =~ ^[0-9]+$ ]] && [ "${nofile}" -ge "${CI_PARITY_MIN_NOFILE}" ]; } || fail_boot ci_parity_nofile
+	mem_mb="$(awk '/^MemTotal:/ { print int($2 / 1024) }' /proc/meminfo 2> /dev/null || true)"
+	[[ "${mem_mb}" =~ ^[0-9]+$ ]] && [ "${mem_mb}" -ge "${CI_PARITY_MIN_MEM_MB}" ] || fail_boot ci_parity_memory
+	console "outcome=ci_parity_passed python=${series} nofile=${nofile} mem_mb=${mem_mb}"
+}
+
 self_check()
 {
 	local cmd free_gb
@@ -392,6 +428,9 @@ self_check()
 	free_gb="$(df --output=avail -BG / | tail -n 1 | tr -dc '0-9')"
 	[ "${free_gb:-0}" -ge "${MIN_FREE_DISK_GB}" ] || fail_boot "low_disk_${free_gb:-0}g"
 	[ "${JIT_CONFIG}" = "BAKE" ] || [[ "${JIT_CONFIG}" =~ ^[A-Za-z0-9+/=]{100,}$ ]] || fail_boot jit_config_invalid
+	if [ "${RUNNER_PROFILE}" = "ci" ]; then
+		ci_parity_check
+	fi
 }
 
 jit_repo()

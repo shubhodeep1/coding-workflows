@@ -2290,3 +2290,140 @@ def test_job_failing_tests_keeps_its_results():
 	with mock.patch.object(HELPER.subprocess, "run", return_value=mock.Mock(returncode=1, stdout=b"")):
 		with pytest.raises(ValueError):
 			HELPER.job_failing_tests("o/r", 901, heal)
+
+
+# --- Self-hosted final CI (issue #11421) ---------------------------------------
+
+BACKSTOP_NOW = int(datetime(2026, 12, 17, 12, 0, tzinfo=timezone.utc).timestamp())
+
+
+def _iso_at(epoch):
+	return datetime.fromtimestamp(epoch, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _final_run(run_id=500, *, status="queued", age_minutes=30, attempt=1, conclusion=None, title="CI [pr:7]"):
+	return {"id": run_id, "event": "workflow_dispatch", "path": ".github/workflows/ci.yml", "run_attempt": attempt,
+		"display_title": title, "status": status, "conclusion": conclusion, "created_at": _iso_at(BACKSTOP_NOW - age_minutes * 60)}
+
+
+def _droplet_job(run_id=500, *, status="queued", age_minutes=30, conclusion=None, steps=None, job_id=1):
+	return {"id": job_id, "name": "tests-system-python (0)", "status": status, "conclusion": conclusion, "run_attempt": 1,
+		"labels": [f"do-runner-ci-{run_id}"], "created_at": _iso_at(BACKSTOP_NOW - age_minutes * 60), "steps": steps or []}
+
+
+def _backstop(active=(), completed=(), jobs=None, dry_run=False, minutes=20, repo=None, cancel_ok=True, state="completed", rerun_ok=True):
+	output = io.StringIO()
+	jobs = jobs if jobs is not None else {}
+	HELPER._RERUN_SENT_RUN_IDS.clear()
+	with mock.patch.object(HELPER, "_ci_latest_jobs_any_status", side_effect=lambda r, run_id: jobs.get(run_id, [])) as reads, \
+		mock.patch.object(HELPER, "cancel_ci_run", return_value=cancel_ok) as cancel, \
+		mock.patch.object(HELPER, "_ci_run_state", return_value={"status": state}), \
+		mock.patch.object(HELPER, "rerun_failed_jobs", return_value=rerun_ok) as post, contextlib.redirect_stdout(output):
+		HELPER.ci_self_hosted_backstop(repo or HELPER.SOURCE_REPO, list(active), list(completed), BACKSTOP_NOW, dry_run, minutes, sleep=lambda _s: None)
+	return output.getvalue().splitlines(), reads, cancel, post
+
+
+def test_backstop_reroutes_a_run_stuck_on_its_droplet_label():
+	lines, reads, cancel, post = _backstop(active=[_final_run()], jobs={500: [_droplet_job()]})
+	assert lines == ["CI_SELF_HOSTED_BACKSTOP run=500 outcome=rerouted reason=queue_timeout queued_jobs=1"]
+	cancel.assert_called_once_with(HELPER.SOURCE_REPO, 500)
+	post.assert_called_once_with(HELPER.SOURCE_REPO, 500)
+
+
+def test_backstop_skips_young_hosted_or_other_repo_runs():
+	lines, reads, cancel, post = _backstop(active=[_final_run(age_minutes=10)], jobs={500: [_droplet_job(age_minutes=10)]})
+	assert lines == [] and reads.call_count == 0 and not cancel.called
+	hosted_job = {**_droplet_job(), "labels": ["ubuntu-26.04"]}
+	lines, reads, cancel, post = _backstop(active=[_final_run()], jobs={500: [hosted_job]})
+	assert lines == [] and not cancel.called
+	lines, reads, cancel, post = _backstop(active=[_final_run(attempt=2)], jobs={500: [_droplet_job()]})
+	assert reads.call_count == 0 and not cancel.called
+	lines, reads, cancel, post = _backstop(active=[_final_run()], jobs={500: [_droplet_job()]}, repo="o/r")
+	assert lines == [] and reads.call_count == 0
+
+
+def test_backstop_leaves_the_rerun_to_a_later_tick_until_the_run_completed():
+	lines, reads, cancel, post = _backstop(active=[_final_run()], jobs={500: [_droplet_job()]}, state="in_progress")
+	assert lines == ["CI_SELF_HOSTED_BACKSTOP run=500 outcome=rerouted reason=rerun_pending queued_jobs=1"]
+	assert not post.called
+
+
+def test_backstop_reads_at_most_five_runs_per_tick():
+	runs = [_final_run(run_id) for run_id in range(501, 508)]
+	jobs = {run_id: [_droplet_job(run_id)] for run_id in range(501, 508)}
+	lines, reads, cancel, post = _backstop(active=runs, jobs=jobs, dry_run=True)
+	assert reads.call_count == HELPER.CI_SELF_HOSTED_BACKSTOP_MAX_RUNS == 5
+	assert sum("reason=tick_cap" in line for line in lines) == 2
+	assert not cancel.called and not post.called
+
+
+def test_backstop_sends_the_missing_rerun_for_a_cancelled_unserved_run_once():
+	run = _final_run(status="completed", conclusion="cancelled", age_minutes=40)
+	unserved = _droplet_job(status="completed", conclusion="cancelled")
+	lines, reads, cancel, post = _backstop(completed=[run], jobs={500: [unserved]})
+	assert lines == ["CI_SELF_HOSTED_BACKSTOP run=500 outcome=rerun_sent reason=cancelled_unserved"]
+	post.assert_called_once_with(HELPER.SOURCE_REPO, 500)
+	# A job that ran steps was a real cancellation, not a reroute.
+	ran = _droplet_job(status="completed", conclusion="cancelled", steps=[{"name": "Set up job"}])
+	lines, reads, cancel, post = _backstop(completed=[run], jobs={500: [ran]})
+	assert lines == [] and not post.called
+	# Attempt 2 exists: never re-run twice.
+	lines, reads, cancel, post = _backstop(completed=[{**run, "run_attempt": 2}], jobs={500: [unserved]})
+	assert reads.call_count == 0 and not post.called
+	# Re-run already sent by the per-PR loop this tick.
+	output = io.StringIO()
+	with mock.patch.object(HELPER, "_ci_latest_jobs_any_status", return_value=[unserved]) as reads2, \
+		mock.patch.object(HELPER, "rerun_failed_jobs") as post2, contextlib.redirect_stdout(output):
+		HELPER._RERUN_SENT_RUN_IDS.add(500)
+		HELPER.ci_self_hosted_backstop(HELPER.SOURCE_REPO, [], [run], BACKSTOP_NOW, False, 20, sleep=lambda _s: None)
+	HELPER._RERUN_SENT_RUN_IDS.clear()
+	assert reads2.call_count == 0 and not post2.called
+
+
+@pytest.mark.parametrize(("raw", "expected"), [(None, 20), ("", 20), ("45", 45), ("4", 20), ("601", 20), ("x", 20)])
+def test_backstop_minutes_are_clamped_to_the_default(raw, expected):
+	with contextlib.redirect_stdout(io.StringIO()):
+		assert HELPER.ci_self_hosted_backstop_minutes(raw) == expected
+
+
+def _timing_job(name, created, started, labels=("ubuntu-26.04",)):
+	return {"id": abs(hash(name)) % 10_000 + 1, "name": name, "status": "completed", "conclusion": "success",
+		"labels": list(labels), "created_at": _iso_at(created) if created is not None else None,
+		"started_at": _iso_at(started) if started is not None else None}
+
+
+def test_ci_run_timing_line_percentiles_and_routes():
+	t0 = BACKSTOP_NOW
+	jobs = [
+		_timing_job("static-checks", t0, t0 + 10, labels=("do-runner-ci-9",)),
+		_timing_job("tests-a", t0 + 100, t0 + 200, labels=("do-runner-ci-9",)),
+		_timing_job("tests-b", t0 + 100, t0 + 400),
+		_timing_job("tests-c", t0 + 100, None),
+		_timing_job("lint", t0 + 900, t0 + 1000),
+	]
+	line = HELPER.ci_run_timing_line(9, 1, "workflow_dispatch", True, jobs, t0)
+	assert line == ("CI_RUN_TIMING run=9 attempt=1 event=workflow_dispatch route=self_hosted jobs=3 self_hosted_jobs=2 "
+		"queue_wait_p50_s=100 queue_wait_p90_s=300 queue_wait_max_s=300 first_job_start_s=10 wall_s=1000")
+	assert "route=rerouted" in HELPER.ci_run_timing_line(9, 2, "workflow_dispatch", True, jobs, t0)
+	assert "route=hosted" in HELPER.ci_run_timing_line(9, 1, "push", False, jobs, t0)
+
+
+def test_ci_run_timing_cli_never_fails():
+	output = io.StringIO()
+	with mock.patch.object(HELPER, "_ci_latest_jobs_any_status", side_effect=ValueError("jobs_unreadable")), \
+		contextlib.redirect_stdout(output):
+		assert HELPER.ci_run_timing_cli(["--repo", "o/r", "--run-id", "9", "--attempt", "1"]) == 0
+	assert output.getvalue().strip() == "CI_RUN_TIMING run=9 outcome=unavailable"
+	output = io.StringIO()
+	with contextlib.redirect_stdout(output):
+		assert HELPER.ci_run_timing_cli(["--repo", "o/r", "--run-id", "x; rm", "--attempt", "1"]) == 0
+	assert "outcome=unavailable reason=invalid_input" in output.getvalue()
+	output = io.StringIO()
+	t0 = BACKSTOP_NOW
+	with mock.patch.object(HELPER, "_ci_latest_jobs_any_status", return_value=[_timing_job("lint", t0, t0 + 60)]), \
+		mock.patch.object(HELPER, "_ci_run_state", return_value={"created_at": _iso_at(t0)}), \
+		mock.patch.dict(HELPER.os.environ, {"CI_RUN_TIMING_EVENT": "push", "CI_RUN_TIMING_SELF_HOSTED_REQUESTED": "false"}), \
+		contextlib.redirect_stdout(output):
+		assert HELPER.ci_run_timing_cli(["--repo", "o/r", "--run-id", "9", "--attempt", "1"]) == 0
+	assert output.getvalue().startswith("CI_RUN_TIMING run=9 attempt=1 event=push route=hosted jobs=0 ")
+	assert "wall_s=60" in output.getvalue()
