@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 
 import pytest
@@ -624,6 +625,78 @@ def test_droplet_keeps_only_its_own_repositorys_preloaded_clone(tmp_path) -> Non
 	assert prune(jit) == ["b.io"]
 	prepare()
 	assert prune("not-a-jit-config") == []
+
+
+def _boot_main_script(tmp_path: Path, baked: bool, create_cache: bool) -> tuple[str, Path, Path]:
+	"""Run runner-boot.sh's real create_runner_user, configure_runner_env,
+	self_check and main under stubs (#11412): every boot path must leave a
+	runner-writable tool cache before run.sh, or fail the boot."""
+	funcs = (
+		TEXT[TEXT.index("create_runner_user()\n{"):TEXT.index("wait_for_docker()\n{")]
+		+ TEXT[TEXT.index("self_check()\n{"):TEXT.index("jit_repo()\n{")]
+		+ TEXT[TEXT.index("main()\n{"):TEXT.rindex('main "$@"')]
+	)
+	root = tmp_path / "root"
+	for sub in ("etc/sudoers.d", "usr/local"):
+		(root / sub).mkdir(parents=True)
+	funcs = funcs.replace("/etc/sudoers.d/", f"{root}/etc/sudoers.d/").replace("/usr/local/", f"{root}/usr/local/")
+	funcs = funcs.replace("/tmp/runner-exit-diag.log", f"{tmp_path}/runner-exit-diag.log")
+	runner_dir = tmp_path / "runner"
+	runner_dir.mkdir()
+	cache = tmp_path / "hostedtoolcache"
+	log = tmp_path / "boot.log"
+	run_sh = runner_dir / "run.sh"
+	run_sh.write_text(f'#!/usr/bin/env bash\nif [ -d "{cache}" ] && [ -w "{cache}" ]; then echo "RUN cache_writable=1" >> "{log}"; else echo "RUN cache_writable=0" >> "{log}"; fi\n', encoding="utf-8")
+	run_sh.chmod(0o755)
+	stubs = "\n".join([
+		f'RUNNER_USER="$(id -un)"; RUNNER_DIR="{runner_dir}"; TOOL_CACHE_DIR="{cache}"',
+		f'SELF_CHECK_COMMANDS=(); MIN_FREE_DISK_GB=0; JIT_CONFIG="{"A" * 120}"; RUN_LOG="{tmp_path}/run.log"; BOOT_LOG="{log}"',
+		f'CREATE_CACHE={1 if create_cache else 0}; BAKED={1 if baked else 0}',
+		"for stub in console boot_report shutdown poweroff sync systemctl useradd usermod chown chgrp chmod prune_preloaded_repos check_toolcache_python wait_for_docker gh python3 bake_fingerprint id; do eval \"${stub}() { return 0; }\"; done",
+		"df() { printf 'Avail\\n50G\\n'; }",
+		'retry() { "$@"; }',
+		'install_packages() { echo "INSTALL packages" >> "${BOOT_LOG}"; }',
+		'install_gh() { echo "INSTALL gh" >> "${BOOT_LOG}"; }',
+		'install_runner() { echo "INSTALL runner" >> "${BOOT_LOG}"; }',
+		'is_baked() { [ "${BAKED}" = 1 ]; }',
+		'fail_boot() { echo "FAIL $1" >> "${BOOT_LOG}"; exit 1; }',
+		'runuser() { shift 3; "$@"; }',
+		'install() { [ "${CREATE_CACHE}" = 1 ] && command mkdir -p "${@: -1}"; return 0; }',
+	])
+	return f"{stubs}\n{funcs}\nmain\n", log, cache
+
+
+def _run_boot_main(tmp_path: Path, baked: bool, create_cache: bool):
+	import subprocess
+	script, log, cache = _boot_main_script(tmp_path, baked, create_cache)
+	result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=False)
+	lines = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+	return result, lines, cache
+
+
+def test_baked_snapshot_boot_creates_tool_cache_before_the_runner_starts(tmp_path) -> None:
+	for baked in (True, False):
+		case = tmp_path / ("baked" if baked else "fresh")
+		case.mkdir()
+		result, lines, cache = _run_boot_main(case, baked=baked, create_cache=True)
+		assert result.returncode == 0, (baked, result.stderr, lines)
+		assert not [line for line in lines if line.startswith("FAIL")], lines
+		assert any(line.startswith("INSTALL") for line in lines) is (not baked), lines
+		assert cache.is_dir() and os.access(cache, os.W_OK)
+		env = (case / "runner" / ".env").read_text(encoding="utf-8").splitlines()
+		assert f"RUNNER_TOOL_CACHE={cache}" in env and f"AGENT_TOOLSDIRECTORY={cache}" in env
+		# run.sh saw the cache already in place and writable.
+		assert lines[-1] == "RUN cache_writable=1", lines
+
+
+def test_baked_snapshot_boot_fails_without_a_writable_tool_cache(tmp_path) -> None:
+	result, lines, cache = _run_boot_main(tmp_path, baked=True, create_cache=False)
+	assert result.returncode != 0
+	assert "FAIL tool_cache_unwritable" in lines, (lines, result.stderr)
+	assert not [line for line in lines if line.startswith("RUN")], lines
+	assert not cache.exists()
+	bake = TEXT[TEXT.index("bake()\n{"):TEXT.index("self_check()\n{")]
+	assert bake.index("\tself_check\n") < bake.index('bake_fingerprint > "${BAKE_MARKER}"')
 
 
 def test_runner_user_can_recreate_a_deleted_tool_cache() -> None:
