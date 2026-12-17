@@ -185,8 +185,9 @@ def check(client: Client, repos: list[str], since: datetime, max_jobs: int) -> d
 	shared: list[dict] = []
 	errors: list[str] = []
 	scanned = 0
-	# Repositories that listed, and droplet jobs found: a scan in which some
-	# repository listed and nothing failed to read is partial, not failed.
+	# Repositories that listed, and droplet jobs found (with a readable log or a
+	# read error): main() labels a run with scan errors outcome=error only when
+	# nothing was checked, outcome=partial otherwise. Either way it exits 1.
 	repos_listed = 0
 	jobs_found = 0
 	for repo in repos:
@@ -202,7 +203,7 @@ def check(client: Client, repos: list[str], since: datetime, max_jobs: int) -> d
 				found = markers_in(client.job_log(repo, job["id"]))
 			except urllib.error.HTTPError as error:
 				if error.code == 404:  # log expired or never uploaded
-					# Not checked, not an error: must not make a partial scan read as failed.
+					# Not checked, not an error: an expired log must not fail the run.
 					jobs_found -= 1
 					continue
 				errors.append(f"{repo} job {job['id']}: log failed: {error}")
@@ -215,7 +216,14 @@ def check(client: Client, repos: list[str], since: datetime, max_jobs: int) -> d
 				continue
 			try:
 				baseline_job = hosted_baseline(client, repo, job["_workflow_id"], job["name"])
-				baseline = markers_in(client.job_log(repo, baseline_job["id"])) if baseline_job else None
+				try:
+					baseline = markers_in(client.job_log(repo, baseline_job["id"])) if baseline_job else None
+				except urllib.error.HTTPError as error:
+					if error.code != 404:
+						raise
+					# Expired hosted log, as on the droplet side: not a scan error;
+					# no hosted markers to compare, so the marker counts as a gap.
+					baseline = None
 			except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as error:
 				errors.append(f"{repo} job {job['id']}: baseline failed: {error}")
 				baseline_job, baseline = None, None
@@ -288,7 +296,10 @@ def main(argv: list[str] | None = None) -> int:
 	# other jobs were scanned, so a persistent per-repository failure is not green.
 	failed = bool(summary["errors"])
 	# Same precedence as the exit code: lost coverage is partial/error, gaps or not.
-	outcome = ("partial" if summary["jobs_scanned"] else "error") if failed else ("gaps" if summary["gaps"] else "clean")
+	# error: nothing was checked (no repository listed, or droplet jobs were
+	# found and none could be read); partial: some coverage was lost.
+	nothing_checked = not summary["jobs_scanned"] and (not summary.get("repos_listed") or bool(summary.get("jobs_found")))
+	outcome = ("error" if nothing_checked else "partial") if failed else ("gaps" if summary["gaps"] else "clean")
 	print(
 		f"ENV_GAP_CHECK outcome={outcome} gaps={len(summary['gaps'])} "
 		f"shared={len(summary['shared'])} jobs={summary['jobs_scanned']} errors={len(summary['errors'])} api_calls={summary['api_calls']}"

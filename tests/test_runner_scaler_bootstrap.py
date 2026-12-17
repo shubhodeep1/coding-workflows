@@ -516,6 +516,21 @@ def test_env_gap_scan_error_fails_the_run_even_with_gaps(tmp_path, monkeypatch, 
 	assert "DO runner environment gap" in text and "Also 1 scan error" in text
 	# The summary line follows the exit code: lost coverage logs outcome=partial.
 	assert "ENV_GAP_CHECK outcome=partial gaps=1" in capsys.readouterr().out
+
+
+def test_env_gap_listed_repos_without_droplet_jobs_log_partial_not_error(monkeypatch, capsys) -> None:
+	# o/a listed with no droplet jobs, o/b failed: part of the fleet was checked.
+	gap = _env_gap()
+	summary = {"since": "x", "jobs_scanned": 0, "repos_listed": 1, "jobs_found": 0, "api_calls": 3, "gaps": [], "shared": [], "errors": ["o/b: list failed: HTTP Error 502"]}
+	monkeypatch.setattr(gap, "check", lambda *args: summary)
+	monkeypatch.setenv("GH_TOKEN", "t")
+	assert gap.main(["--repos", "o/a,o/b"]) == 1
+	assert "ENV_GAP_CHECK outcome=partial gaps=0" in capsys.readouterr().out
+	summary["repos_listed"] = 0
+	assert gap.main(["--repos", "o/a,o/b"]) == 1
+	assert "ENV_GAP_CHECK outcome=error gaps=0" in capsys.readouterr().out
+
+
 KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleKeyOnlyForTests0123456789abcdefABCD"
 
 
