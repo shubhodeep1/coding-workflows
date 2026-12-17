@@ -222,7 +222,7 @@ def test_boot_script_drops_privileges_with_runuser_not_sudo() -> None:
 	# Root's password is expired on droplets created without an SSH key, so
 	# sudo's PAM account check fails there; runuser does not run it.
 	assert "sudo -u" not in TEXT
-	assert TEXT.count('runuser -u "${RUNNER_USER}" --') == 11
+	assert TEXT.count('runuser -u "${RUNNER_USER}" --') == 12
 
 
 def test_runner_user_can_install_global_npm_packages() -> None:
@@ -376,7 +376,7 @@ def test_configure_runner_env_keeps_other_keys_and_replaces_ours(tmp_path) -> No
 	import subprocess
 	env = TEXT[TEXT.index("configure_runner_env()\n{"):TEXT.index("wait_for_docker()\n{")]
 	(tmp_path / ".env").write_text("LANG=C.UTF-8\nRUNNER_TOOL_CACHE=/old\n", encoding="utf-8")
-	script = f'RUNNER_DIR="{tmp_path}"; TOOL_CACHE_DIR=/opt/hostedtoolcache; RUNNER_USER="$(id -un)"\nchown() {{ :; }}\n{env}\nconfigure_runner_env'
+	script = f'RUNNER_DIR="{tmp_path}"; TOOL_CACHE_DIR=/opt/hostedtoolcache; RUNNER_USER="$(id -un)"\nchown() {{ :; }}\nchgrp() {{ :; }}\nchmod() {{ :; }}\n{env}\nconfigure_runner_env'
 	subprocess.run(["bash", "-c", script], check=True)
 	assert (tmp_path / ".env").read_text(encoding="utf-8") == (
 		"LANG=C.UTF-8\nAGENT_TOOLSDIRECTORY=/opt/hostedtoolcache\nRUNNER_TOOL_CACHE=/opt/hostedtoolcache\n"
@@ -572,3 +572,12 @@ def test_droplet_keeps_only_its_own_repositorys_preloaded_clone(tmp_path) -> Non
 	assert prune(jit) == ["b.io"]
 	prepare()
 	assert prune("not-a-jit-config") == []
+
+
+def test_runner_user_can_recreate_a_deleted_tool_cache() -> None:
+	# review_autofix's free-disk-space step deletes AGENT_TOOLSDIRECTORY with
+	# sudo; on droplets setup-node then failed `EACCES: mkdir /opt/hostedtoolcache`.
+	env = TEXT[TEXT.index("configure_runner_env()\n{"):TEXT.index("wait_for_docker()\n{")]
+	assert 'chgrp "${RUNNER_USER}" "${TOOL_CACHE_DIR%/*}" && chmod 1775 "${TOOL_CACHE_DIR%/*}" || return 1' in env
+	check = TEXT[TEXT.index("self_check()\n{"):TEXT.index("main()\n{")]
+	assert 'test -w "${TOOL_CACHE_DIR%/*}" || fail_boot tool_cache_parent_unwritable' in check

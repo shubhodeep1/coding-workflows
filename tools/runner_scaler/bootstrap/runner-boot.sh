@@ -205,6 +205,12 @@ configure_runner_env()
 	# reads ${RUNNER_DIR}/.env at start, and setup-python/setup-node install
 	# into AGENT_TOOLSDIRECTORY / RUNNER_TOOL_CACHE.
 	local env_file="${RUNNER_DIR}/.env" kept=""
+	# review_autofix's free-disk-space step runs `sudo rm -rf
+	# "$AGENT_TOOLSDIRECTORY"`; on GitHub-hosted runners the job can then
+	# recreate it, so let the runner user recreate it here too (setup-node
+	# failed EACCES on mkdir /opt/hostedtoolcache, so no Claude CLI). The sticky
+	# bit keeps the runner from removing anything else in the parent.
+	chgrp "${RUNNER_USER}" "${TOOL_CACHE_DIR%/*}" && chmod 1775 "${TOOL_CACHE_DIR%/*}" || return 1
 	[ -f "${env_file}" ] && kept="$(grep -v -E '^(AGENT_TOOLSDIRECTORY|RUNNER_TOOL_CACHE)=' "${env_file}" || true)"
 	{
 		[ -n "${kept}" ] && printf '%s\n' "${kept}"
@@ -378,6 +384,7 @@ self_check()
 	wait_for_docker || fail_boot docker_unreachable
 	runuser -u "${RUNNER_USER}" -- test -w /usr/local/lib/node_modules || fail_boot npm_global_not_writable
 	runuser -u "${RUNNER_USER}" -- test -w "${TOOL_CACHE_DIR}" || fail_boot tool_cache_unwritable
+	runuser -u "${RUNNER_USER}" -- test -w "${TOOL_CACHE_DIR%/*}" || fail_boot tool_cache_parent_unwritable
 	check_toolcache_python
 	runuser -u "${RUNNER_USER}" -- python3 -m venv /tmp/runner-boot-venv || fail_boot python_venv_failed
 	rm -rf /tmp/runner-boot-venv
