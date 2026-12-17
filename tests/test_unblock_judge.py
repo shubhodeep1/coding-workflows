@@ -2173,6 +2173,10 @@ if endpoint.startswith("repos/o/r/pulls/"):
 		pr_payload["state"] = os.environ["FAKE_GH_PR_STATE"]
 	if os.environ.get("FAKE_GH_DEFAULT_BRANCH"):
 		pr_payload["base"]["repo"] = {"default_branch": os.environ["FAKE_GH_DEFAULT_BRANCH"]}
+	# #11273: the integration PR's merge facts (pr_mergeable), only when a test sets them.
+	if os.environ.get("FAKE_GH_PR_MERGE_FACTS"):
+		pr_payload.update(json.loads(os.environ["FAKE_GH_PR_MERGE_FACTS"]))
+		pr_payload["base_ref"] = pr_payload["base"]["ref"]
 	done(json.dumps(pr_payload))
 if method == "GET" and endpoint == "repos/o/r/issues/7" and not jq:
 	# CONSIST-001: fail the first N item reads with a chosen stderr; failed
@@ -7664,8 +7668,9 @@ def test_pr_check_green_marker_must_be_canonical() -> None:
 
 def test_judge_marker_regex_accepts_pr_check_green() -> None:
 	text = JUDGE.read_text(encoding="utf-8")
-	# #11231 extended the alternation with workflow_run; the ref group is unchanged.
-	assert "hold=(?<kind>pr_on_branch|item_closed|placeholder_retired|pr_check_green|workflow_run) ref=(?<ref>[A-Za-z0-9_./@%-]{1,120})" in text
+	# #11231 extended the alternation with workflow_run, #11273 with
+	# pr_mergeable; the ref group is unchanged.
+	assert "hold=(?<kind>pr_on_branch|item_closed|placeholder_retired|pr_check_green|workflow_run|pr_mergeable) ref=(?<ref>[A-Za-z0-9_./@%-]{1,120})" in text
 
 
 def _green_support(tmp_path: Path) -> tuple[Path, Path, Path]:
@@ -9852,6 +9857,25 @@ def test_heal_release_wait_ended_or_untrusted_keeps_todays_judge(tmp_path: Path,
 	assert state.get("event_reads", []) == []
 
 
+def test_unblock_workflow_forwards_the_pipeline_watchdog_switches() -> None:
+	# #11201: the judge's watchdog-stall marker check (op=watchdog_marker) reads
+	# these switches, so the repository's values must reach scripts/unblock_judge.sh.
+	import yaml
+
+	text = (ROOT / ".github/workflows/unblock_judge.yml").read_text(encoding="utf-8")
+	reusable = yaml.safe_load(text)
+	steps = {step["name"]: step for step in reusable["jobs"]["unblock-judge"]["steps"]}
+	env = steps["Judge the blocked item"]["env"]
+	assert env["PIPELINE_WATCHDOG_ENABLED"] == "${{ vars.PIPELINE_WATCHDOG_ENABLED || 'true' }}"
+	assert env["PIPELINE_WATCHDOG_DRY_RUN"] == "${{ vars.PIPELINE_WATCHDOG_DRY_RUN || 'false' }}"
+	assert env["PIPELINE_WATCHDOG_ROUTE_MARKER_MAX_HOURS"] == "${{ vars.PIPELINE_WATCHDOG_ROUTE_MARKER_MAX_HOURS || '24' }}"
+	# The workflow defaults match the script defaults.
+	script = (ROOT / "scripts" / "unblock_judge.sh").read_text(encoding="utf-8")
+	for default in ("${PIPELINE_WATCHDOG_ENABLED:-true}", "${PIPELINE_WATCHDOG_DRY_RUN:-false}", "${PIPELINE_WATCHDOG_ROUTE_MARKER_MAX_HOURS:-24}"):
+		assert default in script
+	assert len(text.encode("utf-8")) < 480_000
+
+
 # --- Issue #11082: the `cancelled` verdict -----------------------------------
 
 CANCEL_PLAN_PATH = "docs/plans/promo.md"
@@ -10435,3 +10459,274 @@ def test_existing_hold_kinds_and_old_markers_still_parse() -> None:
 			("placeholder_retired", "DOC_SYNC_UNSET_OPERATOR_STEP"), ("pr_check_green", "8430@CI%20pull")):
 		assert ledger.hold_marker(7, kind, ref) == f"<!-- ai:unblock-wait:v1 item=7 hold={kind} ref={ref} -->"
 	assert ledger.HOLD_KINDS[:4] == ("pr_on_branch", "item_closed", "placeholder_retired", "pr_check_green")
+
+
+# ---------------------------------------------------------------------------
+# Issue #11273 (re-issue of #11203): a project the integration lifetime cap
+# ended is resumed, held on its integration PR (pr_mergeable) or parked by the
+# host; the model is never asked, so it never gets a placeholder operator_step.
+# ---------------------------------------------------------------------------
+
+def test_pr_mergeable_hold_ref_round_trip_and_refusals() -> None:
+	assert ledger.hold_ref({"kind": "pr_mergeable", "pr": 10954}) == ("pr_mergeable", "10954")
+	assert ledger.wait_for_from_ref("pr_mergeable", "10954") == {"kind": "pr_mergeable", "pr": 10954}
+	assert ledger.hold_marker(10892, "pr_mergeable", "10954") == "<!-- ai:unblock-wait:v1 item=10892 hold=pr_mergeable ref=10954 -->"
+	assert ledger.hold_marker(10892, "pr_mergeable", "10954", "done").endswith(" done -->")
+	for bad in (0, -1, "10954", True, None, 1.5):
+		with pytest.raises(ledger.UsageError, match="pr_mergeable needs 'pr'"):
+			ledger.hold_ref({"kind": "pr_mergeable", "pr": bad})
+	with pytest.raises(ledger.UsageError):
+		ledger.wait_for_from_ref("pr_mergeable", "10954@main")
+	with pytest.raises(ledger.UsageError):
+		ledger.hold_marker(10892, "pr_mergeable", "10954", delivers=True)
+	parsed = ledger.parse_holds([_comment("Waiting.\n\n" + ledger.hold_marker(7, "pr_mergeable", "300", "done"))], BOT, 7)
+	assert parsed[0]["kind"] == "pr_mergeable" and parsed[0]["state"] == "done"
+	# D4: a met pr_mergeable condition does not refuse a later wait on the same PR.
+	decision = dict(_decide("project-failed", "project"), holds_met=["pr_mergeable:300"], item=7)
+	wait = {"verdict": "wait", "reason": "still conflicts", "wait_for": {"kind": "pr_mergeable", "pr": 300}}
+	assert ledger.validate(wait, decision, "o/r")["hold_ref"] == "300"
+
+
+def _hold_condition_states(tmp_path: Path, ref: str, payload: str, fail: bool = False) -> tuple[str, list[str]]:
+	script_text = JUDGE.read_text(encoding="utf-8")
+	body = "unblock_hold_condition()\n" + script_text.split("\nunblock_hold_condition()\n", 1)[1].split("\n}\n", 1)[0] + "\n}\n"
+	calls = tmp_path / "calls.txt"
+	runner = (
+		"set -uo pipefail\n"
+		'gh() { printf "%s\\n" "$*" >> "$FAKE_CALLS"; [ -n "${FAKE_FAIL:-}" ] && return 1; printf "%s\\n" "$FAKE_PAYLOAD"; }\n'
+		+ body + 'unblock_hold_condition pr_mergeable "$1"\n'
+	)
+	(tmp_path / "rt").mkdir(exist_ok=True)
+	env = dict(os.environ, REPOSITORY="o/r", RUNTIME_DIR=str(tmp_path / "rt"), FAKE_CALLS=str(calls), FAKE_PAYLOAD=payload)
+	if fail:
+		env["FAKE_FAIL"] = "1"
+	result = subprocess.run(["bash", "-c", runner, "hold", ref], capture_output=True, text=True, env=env, check=False)
+	assert result.returncode == 0, result.stderr
+	return result.stdout.strip(), calls.read_text(encoding="utf-8").splitlines() if calls.exists() else []
+
+
+def test_pr_mergeable_hold_condition_states(tmp_path: Path) -> None:
+	if not shutil.which("jq"):
+		pytest.skip("jq is required")
+	cases = (
+		({"state": "open", "merged": False, "mergeable": True, "mergeable_state": "blocked"}, "met"),
+		({"state": "open", "merged": False, "mergeable": True, "mergeable_state": "clean"}, "met"),
+		({"state": "closed", "merged": True, "mergeable": None, "mergeable_state": "unknown"}, "met"),
+		({"state": "open", "merged": False, "mergeable": False, "mergeable_state": "dirty"}, "unmet"),
+		({"state": "open", "merged": False, "mergeable": True, "mergeable_state": "dirty"}, "unknown"),
+		({"state": "open", "merged": False, "mergeable": None, "mergeable_state": "unknown"}, "unknown"),
+		({"state": "closed", "merged": False, "mergeable": None, "mergeable_state": "unknown"}, "impossible"),
+	)
+	for payload, expected in cases:
+		status, calls = _hold_condition_states(tmp_path, "300", json.dumps(payload))
+		assert status == expected, payload
+		assert calls[-1].startswith("api repos/o/r/pulls/300 --jq ")
+	assert json.loads((tmp_path / "rt" / "integration_cap_pr.json").read_text(encoding="utf-8"))["state"] == "closed"
+	# A read error, a non-object answer and a malformed ref are unknown.
+	assert _hold_condition_states(tmp_path, "300", "", fail=True)[0] == "unknown"
+	assert _hold_condition_states(tmp_path, "300", '"text"')[0] == "unknown"
+	before = len(_hold_condition_states(tmp_path, "300", "{}")[1])
+	status, calls = _hold_condition_states(tmp_path, "300@main", "{}")
+	assert status == "unknown" and len(calls) == before
+
+
+def _cap_state_comment(**extra) -> dict:
+	state = {
+		"status": "failed",
+		"integration_sync_status": "failed",
+		"integration_sync_last_error": "lifetime dispatch cap (10) reached",
+		"final_merge_pr": 300,
+		"integration_branch": "orchestrator/project-7",
+		"integration_sync_conflict_files": ["validation-refresh.yml", "scripts/stage_support_for_phase.sh"],
+	}
+	state.update(extra)
+	payload = json.dumps(state).encode("utf-8")
+	manifest = hashlib.sha256(payload).hexdigest()
+	body = f"<!-- ORCHESTRATOR_STATE_V2 part=1/1 manifest={manifest} -->\n{base64.b64encode(payload).decode('ascii')}\nORCHESTRATOR_STATE_V2 -->"
+	return _comment(body)
+
+
+CAP_PROJECT = dict(ISSUE, labels=[{"name": "ai:orchestrator-tracking"}])
+PLACEHOLDER_STEP = {
+	"verdict": "operator_step", "reason": "integration conflicts", "placeholder": "ORCH_7_INTEGRATION_SYNC_UNSET_OPERATOR_STEP",
+	"instructions": "Gate the integration sync", "operator_instructions": "Set the ORCH_7_INTEGRATION_SYNC_UNSET_OPERATOR_STEP repository variable",
+}
+
+
+def _cap_judge(tmp_path: Path, facts: dict | None, comments: list | None = None, **env):
+	if facts is not None:
+		env["FAKE_GH_PR_MERGE_FACTS"] = json.dumps(facts)
+	return _judge(tmp_path, CAP_PROJECT, comments=comments or [_cap_state_comment()], verdict=PLACEHOLDER_STEP, **env)
+
+
+def _posted(state: dict) -> list[str]:
+	return [c["body"] for c in state["comments"]] + [str(p) for p in state["patched"]]
+
+
+def test_integration_cap_project_failed_never_emits_placeholder_operator_step(tmp_path: Path) -> None:
+	if not shutil.which("jq"):
+		pytest.skip("jq is required")
+	for index, facts in enumerate((
+		{"state": "open", "merged": False, "mergeable": True, "mergeable_state": "blocked"},
+		{"state": "open", "merged": False, "mergeable": False, "mergeable_state": "dirty"},
+		{"state": "open", "merged": False, "mergeable": None, "mergeable_state": "unknown"},
+		{"state": "closed", "merged": False},
+	)):
+		case_dir = tmp_path / f"case{index}"
+		case_dir.mkdir()
+		result, state = _cap_judge(case_dir, facts, NEEDS_HUMAN_DIGEST_ENABLED="false")
+		assert result.returncode == 0, result.stderr
+		assert "op=integration_cap_route outcome=" in result.stdout, result.stdout[-3000:]
+		# The model is never asked, so its placeholder answer never lands.
+		assert not (case_dir / "rt" / "prompt.txt").exists(), facts
+		assert not any("_UNSET_OPERATOR_STEP" in body for body in _posted(state)), facts
+		assert not any("verdict=operator_step" in body for body in _posted(state)), facts
+
+
+def test_integration_cap_clean_merge_posts_judge_resume_reset_recovery(tmp_path: Path) -> None:
+	if not shutil.which("jq"):
+		pytest.skip("jq is required")
+	result, state = _cap_judge(tmp_path, {"state": "open", "merged": False, "mergeable": True, "mergeable_state": "unstable"})
+	assert result.returncode == 0, result.stderr
+	assert "op=integration_cap_route outcome=resume reason=pr_mergeable pr=300 verdict=retry_budget" in result.stdout, result.stdout[-3000:]
+	bodies = [c["body"] for c in state["comments"]]
+	# The round marker is recorded before the resume, so the poller's counter
+	# reset (#11212) gets a new round.
+	marker_index = next(i for i, b in enumerate(bodies) if "<!-- ai:unblock:v1 item=7 stop=project-failed " in b and "verdict=retry_budget round=1" in b)
+	resume_index = bodies.index("/judge_resume --reset-recovery")
+	assert marker_index < resume_index
+	assert [call for call in state["calls"] if "repos/o/r/pulls/300" in call]
+
+
+def test_integration_cap_dirty_merge_posts_pr_mergeable_hold(tmp_path: Path) -> None:
+	if not shutil.which("jq"):
+		pytest.skip("jq is required")
+	result, state = _cap_judge(tmp_path, {"state": "open", "merged": False, "mergeable": False, "mergeable_state": "dirty"})
+	assert result.returncode == 0, result.stderr
+	assert "op=integration_cap_route outcome=hold reason=pr_conflicting pr=300 verdict=wait" in result.stdout, result.stdout[-3000:]
+	holds = [c["body"] for c in state["comments"] if "hold=pr_mergeable" in c["body"]]
+	assert len(holds) == 1
+	hold = holds[0]
+	assert hold.rstrip().endswith("<!-- ai:unblock-wait:v1 item=7 hold=pr_mergeable ref=300 -->")
+	assert "Conflicting files: validation-refresh.yml, scripts/stage_support_for_phase.sh." in hold
+	assert "git merge origin/main" in hold and "orchestrator/project-7" in hold
+	assert "/judge_resume" not in "\n".join(c["body"] for c in state["comments"])
+
+
+def test_integration_cap_closed_pr_parks_without_operator_step(tmp_path: Path) -> None:
+	if not shutil.which("jq"):
+		pytest.skip("jq is required")
+	result, state = _cap_judge(tmp_path, {"state": "closed", "merged": False}, NEEDS_HUMAN_DIGEST_ENABLED="false")
+	assert result.returncode == 0, result.stderr
+	assert "op=integration_cap_route outcome=park reason=integration_cap_no_open_pr" in result.stdout, result.stdout[-3000:]
+	parks = [c["body"] for c in state["comments"] if c["body"].startswith("## Unblock judge: integration cap")]
+	assert len(parks) == 1 and "Conflicting files: validation-refresh.yml" in parks[0]
+	# No round was recorded and nothing resumed.
+	assert not any("<!-- ai:unblock:v1 " in c["body"] or c["body"].startswith("/") for c in state["comments"])
+	assert parks[0].rstrip().endswith("<!-- ai:unblock-wait:v1 item=7 reason=integration_cap_parked -->")
+	# Parked already: the next scan does not post the same text again, and the
+	# park marker is refreshed so the scan's recent_verdict throttle holds it.
+	again_dir = tmp_path / "again"
+	again_dir.mkdir()
+	park_comment = _comment(parks[0])
+	park_comment["id"] = 401
+	again, again_state = _cap_judge(again_dir, {"state": "closed", "merged": False},
+		comments=[_cap_state_comment(), park_comment], NEEDS_HUMAN_DIGEST_ENABLED="false")
+	assert "op=integration_cap_route outcome=park reason=already_parked" in again.stdout, again.stdout[-3000:]
+	assert not again_state["comments"]
+	refreshed = json.dumps(again_state["patched"])
+	assert "Still parked for a person; last checked " in refreshed and "reason=integration_cap_parked -->" in refreshed
+	assert "Conflicting files: validation-refresh.yml" in refreshed
+
+
+def test_integration_cap_park_refresh_rebuilds_an_empty_park_body(tmp_path: Path) -> None:
+	"""#11273 review: a park comment whose stripped body is empty is still
+	refreshed (the scan throttle restarts), with text rebuilt from the trusted
+	state; nothing new is posted."""
+	if not shutil.which("jq"):
+		pytest.skip("jq is required")
+	bare = _comment("<!-- ai:unblock-wait:v1 item=7 reason=integration_cap_parked -->")
+	bare["id"] = 402
+	result, state = _cap_judge(tmp_path, {"state": "closed", "merged": False},
+		comments=[_cap_state_comment(), bare], NEEDS_HUMAN_DIGEST_ENABLED="false")
+	assert result.returncode == 0, result.stderr
+	assert "op=integration_cap_park_refresh outcome=rebuilt reason=park_body_unreadable" in result.stdout, result.stdout[-3000:]
+	assert "op=integration_cap_route outcome=park reason=already_parked" in result.stdout
+	assert not state["comments"]
+	refreshed = json.dumps(state["patched"])
+	assert "Still parked for a person; last checked " in refreshed and "reason=integration_cap_parked -->" in refreshed
+	assert "Conflicting files: validation-refresh.yml" in refreshed
+
+
+def test_integration_cap_other_failure_still_asks_the_model(tmp_path: Path) -> None:
+	if not shutil.which("jq"):
+		pytest.skip("jq is required")
+	result, state = _judge(tmp_path, CAP_PROJECT, comments=[_cap_state_comment(integration_sync_last_error="judge escalated")],
+		verdict={"verdict": "retry_budget", "reason": "retry", "instructions": "try again"})
+	assert result.returncode == 0, result.stderr
+	assert "op=integration_cap_route" not in result.stdout
+	assert not [call for call in state["calls"] if "repos/o/r/pulls/300" in call]
+
+
+def test_integration_cap_met_hold_posts_judge_resume(tmp_path: Path) -> None:
+	if not shutil.which("jq"):
+		pytest.skip("jq is required")
+	hold = _comment("Waiting.\n\n" + ledger.hold_marker(7, "pr_mergeable", "300"), created_at="2026-10-04T11:00:00Z")
+	hold["id"] = 321
+	result, state = _cap_judge(tmp_path, {"state": "open", "merged": False, "mergeable": True, "mergeable_state": "clean"},
+		comments=[_cap_state_comment(), hold])
+	assert result.returncode == 0, result.stderr
+	# #11273 review: the met hold is closed and the item decided again, so the
+	# resume comes from a retry_budget round whose new round marker lets the
+	# poller reset the lifetime counter (a hold-driven resume has no round).
+	assert "op=hold hold=pr_mergeable ref=300 outcome=met reason=decide_again" in result.stdout, result.stdout[-3000:]
+	assert "op=integration_cap_route outcome=resume reason=pr_mergeable pr=300 verdict=retry_budget" in result.stdout
+	assert "hold=pr_mergeable ref=300 done -->" in json.dumps(state["patched"])
+	bodies = [c["body"] for c in state["comments"]]
+	marker_index = next(i for i, b in enumerate(bodies) if "<!-- ai:unblock:v1 item=7 stop=project-failed " in b and "verdict=retry_budget round=1" in b)
+	assert marker_index < bodies.index("/judge_resume --reset-recovery")
+	# Still conflicting: the hold refresh keeps naming the files and the merge.
+	unmet_dir = tmp_path / "unmet"
+	unmet_dir.mkdir()
+	result, state = _cap_judge(unmet_dir, {"state": "open", "merged": False, "mergeable": False, "mergeable_state": "dirty"},
+		comments=[_cap_state_comment(), hold])
+	assert "op=hold hold=pr_mergeable ref=300 outcome=holding" in result.stdout, result.stdout[-3000:]
+	refreshed = json.dumps(state["patched"])
+	assert "merging without conflicts" in refreshed and "Conflicting files: validation-refresh.yml" in refreshed
+
+
+def test_integration_cap_needs_human_parked_project_never_asks_the_model(tmp_path: Path) -> None:
+	"""#11273 review: a park adds ai:needs-human, so the next run's stop comes
+	from the label; a lifetime-capped project must still never reach the model."""
+	if not shutil.which("jq"):
+		pytest.skip("jq is required")
+	parked = dict(CAP_PROJECT, labels=[{"name": "ai:orchestrator-tracking"}, {"name": "ai:needs-human"}])
+	result, state = _judge(tmp_path, parked, comments=[_cap_state_comment()], verdict=PLACEHOLDER_STEP)
+	assert result.returncode == 0, result.stderr
+	assert "stop=needs-human op=integration_cap_route outcome=park reason=needs_human_parked" in result.stdout, result.stdout[-3000:]
+	assert not (tmp_path / "rt" / "prompt.txt").exists()
+	assert not any("_UNSET_OPERATOR_STEP" in body for body in _posted(state))
+	# No park comment yet: one note carries the scan-throttle marker, so the
+	# scan does not re-dispatch the parked project on every tick.
+	notes = [c["body"] for c in state["comments"] if "reason=integration_cap_parked -->" in c["body"]]
+	assert len(notes) == 1 and notes[0].rstrip().endswith("<!-- ai:unblock-wait:v1 item=7 reason=integration_cap_parked -->")
+	# The note still names the conflicting files and the exact merge (#11273
+	# review: a park whose comment POST failed leaves only this note).
+	assert "Conflicting files: validation-refresh.yml, scripts/stage_support_for_phase.sh." in notes[0]
+	assert "git checkout orchestrator/project-7" in notes[0]
+
+
+def test_integration_cap_ends_a_placeholder_retired_hold(tmp_path: Path) -> None:
+	"""#11273 review: a lifetime-capped project already on a placeholder_retired
+	hold (#10892) reaches the integration-cap route instead of waiting it out."""
+	if not shutil.which("jq"):
+		pytest.skip("jq is required")
+	hold = _comment("Waiting.\n\n" + ledger.hold_marker(7, "placeholder_retired", "ORCH_7_INTEGRATION_SYNC_UNSET_OPERATOR_STEP"),
+		created_at="2026-10-04T11:00:00Z")
+	hold["id"] = 322
+	result, _state = _cap_judge(tmp_path, {"state": "open", "merged": False, "mergeable": False, "mergeable_state": "dirty"},
+		comments=[_cap_state_comment(), hold])
+	assert result.returncode == 0, result.stderr
+	assert "op=hold hold=placeholder_retired ref=ORCH_7_INTEGRATION_SYNC_UNSET_OPERATOR_STEP outcome=expired reason=integration_cap" in result.stdout, result.stdout[-3000:]
+	assert "op=integration_cap_route outcome=hold reason=pr_conflicting pr=300 verdict=wait" in result.stdout
+	assert not (tmp_path / "rt" / "prompt.txt").exists()

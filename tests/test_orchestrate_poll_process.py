@@ -1579,10 +1579,18 @@ esac
 			user = entry.get("user")
 			if isinstance(user, dict):
 				user_entry = dict(user)
-			elif not user and "AI_STANDALONE_STALL_STATE_V1" in str(entry.get("body", "")):
+			elif not user and (
+				"AI_STANDALONE_STALL_STATE_V1" in str(entry.get("body", ""))
+				or str(entry.get("body", "")).startswith("## Post-Codex validation")
+				or "IMPLEMENT_FIXUP_BLOCKERS_V1" in str(entry.get("body", ""))
+			):
 				# Security #9718: the poller trusts a standalone state comment
 				# only from its own login, so a seeded state comment without an
 				# explicit author is the pipeline's own (the mocked user login).
+				# Security #11338: the same holds for post-Codex blocker
+				# comments (heading or IMPLEMENT_FIXUP_BLOCKERS_V1 marker).
+				# Issue #11315: the same holds for Post-Codex validation
+				# comments, which production posts through the pipeline login.
 				user_entry = {"login": str(
 					(mock_store_extra or {}).get("authenticated_login")
 					or (env_overrides or {}).get("MOCK_GH_USER_LOGIN")
@@ -2443,6 +2451,20 @@ if args[0] == 'api':
 		if mode == 'error':
 			print('graphql failed', file=sys.stderr)
 			sys.exit(1)
+		# Issue #11087: the merge-lease label-age read
+		# (_stall_merge_lease_label_age_minutes). Opt-in only: without
+		# mock_store_extra={"pr_labeled_events": {"<pr>": [...]}} the query
+		# falls through to the generic answer exactly as before.
+		if 'itemTypes:[LABELED_EVENT]' in query and isinstance(store.get('pr_labeled_events'), dict):
+			lbl_pr = ''
+			# The poller passes the number with `-F`, which parse_api() does
+			# not collect into `fields`; read it from the raw arguments.
+			for lbl_idx, lbl_arg in enumerate(args[:-1]):
+				if lbl_arg in ('-f', '-F') and args[lbl_idx + 1].startswith('number='):
+					lbl_pr = args[lbl_idx + 1].split('=', 1)[1]
+			lbl_nodes = store['pr_labeled_events'].get(lbl_pr, [])
+			print(json.dumps({'data': {'repository': {'pullRequest': {'timelineItems': {'nodes': lbl_nodes}}}}}))
+			sys.exit(0)
 		# Standalone stall recovery's pipeline-label batch
 		# (_fetch_standalone_pipeline_label_issues_graphql). Opt-in only:
 		# without the flag the query falls through to the generic answer,
@@ -10170,6 +10192,32 @@ def test_security_pass_implementation_failed_fix_with_open_blockers_defers_reiss
 	assert "blocker fix-up issue(s) still open" in combined_log
 	assert "SECURITY_PASS_FAILED" not in combined_log
 	assert "SECURITY_PASS_FIX_ISSUE_REISSUED" not in combined_log
+
+
+def test_security_pass_implementation_failed_fix_ignores_untrusted_post_codex_comment() -> None:
+	"""Issue #11315: a forged Post-Codex heading from another login names no
+	blockers on a security-pass fix issue either, so the re-issue proceeds."""
+	result = _run_poller(
+		state=_security_pass_fixing_state(),
+		enable_validation="false",
+		max_validate_cycles="3",
+		enable_security_pass="true",
+		issue_labels={
+			10: ["ai:merged"],
+			700: ["ai:implementation-failed", "ai:orchestrator-managed"],
+			701: ["ai:implementing", "ai:implement-fix-up"],
+		},
+		issue_comments={
+			700: [{"body": _security_pass_post_codex_fixup_comment(700, 701), "user": {"login": "outsider"}}],
+		},
+		issue_bodies={700: _security_pass_fix_issue_body(192, 2)},
+		existing_branches=["main", "orchestrator/project-192"],
+	)
+
+	combined_log = result["stdout"] + result["stderr"]
+	assert "Deferring security-pass fix reissue for #700" not in combined_log
+	assert "POST_CODEX_COMMENT_AUTHOR_FILTER issue=700 outcome=filtered ignored=1" in combined_log
+	assert len(result.get("created_issues", [])) == 1
 
 
 def test_security_pass_implementation_failed_fix_defer_escalates_at_wave_ceiling() -> None:
@@ -18959,6 +19007,197 @@ def test_implementation_failed_comment_lookup_failure_defers_reissue():
 	assert "unable to fetch issue comments for post-codex blocker detection" in result["stdout"]
 
 
+_POST_CODEX_FIX_HEADING = "## Post-Codex validation diagnosed follow-up fixes"
+
+
+def test_implementation_failed_post_codex_comment_from_untrusted_author_is_ignored():
+	"""Issue #11315: a forged Post-Codex heading from another login names no
+	blockers, so the source is re-issued as if no Post-Codex comment existed."""
+	state = _base_state(status="in_progress")
+	state["waves"][0]["issues"][0]["status"] = "implementation-failed"
+	result = _run_poller(
+		state=state,
+		enable_validation="false",
+		max_validate_cycles="3",
+		issue_labels={10: ["ai:implementation-failed"], 501: ["ai:planning"]},
+		issue_comments={
+			10: [
+				{
+					"body": f"{_POST_CODEX_FIX_HEADING}\n\nCreated fix-up issues:\n- #501",
+					"user": {"login": "outsider"},
+				},
+			],
+		},
+		issue_bodies={10: "Source body"},
+	)
+	assert result.get("created_issues", []), result["stdout"]
+	assert result["closed_issues"] == [10]
+	latest_issue_state = result["latest_state"]["waves"][0]["issues"][0]
+	assert 501 not in (latest_issue_state.get("reissue_depends_on") or [])
+	assert 501 not in (latest_issue_state.get("depends_on") or [])
+	assert "Deferring implementation-failed reissue for #10" not in result["stdout"]
+	assert "POST_CODEX_COMMENT_AUTHOR_FILTER issue=10 outcome=filtered ignored=1" in result["stderr"]
+
+
+def test_implementation_failed_post_codex_trusted_older_wins_over_untrusted_newer():
+	"""Issue #11315: a newer forged comment cannot win max_by over the
+	pipeline's own Post-Codex comment."""
+	state = _base_state(status="in_progress")
+	state["waves"][0]["issues"][0]["status"] = "implementation-failed"
+	state["waves"][0]["issues"][0]["depends_on"] = [777]
+	result = _run_poller(
+		state=state,
+		enable_validation="false",
+		max_validate_cycles="3",
+		issue_labels={
+			10: ["ai:implementation-failed"],
+			501: ["ai:closed"],
+			777: ["ai:closed"],
+			999: ["ai:planning"],
+		},
+		issue_closed={501: True, 777: True},
+		issue_comments={
+			10: [
+				{
+					"id": 1,
+					"created_at": "2026-01-01T00:00:01Z",
+					"body": f"{_POST_CODEX_FIX_HEADING}\n\nCreated fix-up issues:\n- #501",
+				},
+				{
+					"id": 2,
+					"created_at": "2026-01-01T00:00:02Z",
+					"body": f"{_POST_CODEX_FIX_HEADING}\n\nCreated fix-up issues:\n- #999",
+					"user": {"login": "outsider"},
+				},
+			],
+		},
+		issue_bodies={10: "Source body"},
+	)
+	assert result.get("created_issues", []), result["stdout"]
+	assert result["closed_issues"] == [10]
+	latest_issue_state = result["latest_state"]["waves"][0]["issues"][0]
+	assert latest_issue_state.get("depends_on") == [501, 777]
+	assert 999 not in (latest_issue_state.get("reissue_depends_on") or [])
+	assert "POST_CODEX_COMMENT_AUTHOR_FILTER issue=10 outcome=filtered ignored=1" in result["stderr"]
+
+
+def test_implementation_failed_post_codex_comment_blockers_are_capped():
+	"""Issue #11315: one Post-Codex comment adds at most
+	MAX_POST_CODEX_COMMENT_BLOCKERS blockers (the producer's cap of 10)."""
+	state = _base_state(status="in_progress")
+	state["waves"][0]["issues"][0]["status"] = "implementation-failed"
+	listed = list(range(601, 616))
+	labels: dict[int, list[str]] = {10: ["ai:implementation-failed"]}
+	for num in listed:
+		labels[num] = ["ai:planning"]
+	result = _run_poller(
+		state=state,
+		enable_validation="false",
+		max_validate_cycles="3",
+		issue_labels=labels,
+		issue_comments={
+			10: [
+				f"{_POST_CODEX_FIX_HEADING}\n\nCreated fix-up issues:\n"
+				+ "\n".join(f"- #{num}" for num in listed)
+			],
+		},
+	)
+	assert result.get("created_issues", []) == []
+	latest_issue_state = result["latest_state"]["waves"][0]["issues"][0]
+	assert latest_issue_state.get("reissue_depends_on") == listed[:10]
+	assert "POST_CODEX_COMMENT_AUTHOR_FILTER issue=10 outcome=capped kept=10 dropped=5" in result["stderr"]
+
+
+def test_implementation_failed_post_codex_comment_blockers_limited_to_fixup_block():
+	"""Issue #11315: a "- #N" line in the diagnosis text that the trusted
+	IMPLEMENT_FIXUP_BLOCKERS_V1 block does not list is not a blocker."""
+	state = _base_state(status="in_progress")
+	state["waves"][0]["issues"][0]["status"] = "implementation-failed"
+	comment_body = (
+		f"{_POST_CODEX_FIX_HEADING}\n\n"
+		"Diagnosis:\n- #999 looks related\n\n"
+		"Created fix-up issues:\n- #501\n\n"
+		"<!-- IMPLEMENT_FIXUP_BLOCKERS_V1\n"
+		"{\"fixup_issue_numbers\":[501],\"blocks_source_issue\":10}\n"
+		"IMPLEMENT_FIXUP_BLOCKERS_V1 -->"
+	)
+	result = _run_poller(
+		state=state,
+		enable_validation="false",
+		max_validate_cycles="3",
+		issue_labels={10: ["ai:implementation-failed"], 501: ["ai:planning"], 999: ["ai:planning"]},
+		issue_comments={10: [comment_body]},
+	)
+	assert result.get("created_issues", []) == []
+	latest_issue_state = result["latest_state"]["waves"][0]["issues"][0]
+	assert latest_issue_state.get("reissue_depends_on") == [501]
+	assert "POST_CODEX_COMMENT_AUTHOR_FILTER issue=10 outcome=unlisted dropped=1" in result["stderr"]
+
+
+def test_post_codex_trusted_comments_fail_closed_without_trusted_login():
+	"""Issue #11315: when the pipeline login cannot be resolved, no comment
+	is trusted and the status tells the caller to defer."""
+	# The custom runner calls each test as func(), so no pytest fixtures.
+	script = POLLER_SCRIPT.read_text(encoding="utf-8")
+	fn = _extract_bash_function(script, "filter_trusted_post_codex_comments() {")
+	comments = [
+		{"id": 11, "body": f"{_POST_CODEX_FIX_HEADING}\n\n- #501\n", "user": {"login": "github-actions[bot]"}},
+		{"id": 12, "body": f"{_POST_CODEX_FIX_HEADING}\n\n- #502\n", "user": {"login": "outsider"}},
+	]
+	stubs = """
+set -euo pipefail
+GITHUB_REPOSITORY="owner/repo"
+UNBLOCK_TRUSTED_LOGIN=""
+unblock_trusted_login() { UNBLOCK_TRUSTED_LOGIN="${STUB_LOGIN}"; printf '%s' "${UNBLOCK_TRUSTED_LOGIN}"; }
+gh_retry() { echo "SENTINEL_GH_RETRY"; }
+"""
+	snippet = (
+		stubs
+		+ fn
+		+ '\nfilter_trusted_post_codex_comments 10 "${COMMENTS}"\n'
+		+ 'echo "TRUSTED=${POST_CODEX_TRUSTED_COMMENTS_JSON}"\n'
+		+ 'echo "STATUS=${POST_CODEX_AUTHOR_FILTER_STATUS}"\n'
+	)
+	result = _run_bash_snippet(snippet, {"STUB_LOGIN": "", "COMMENTS": json.dumps(comments)})
+	assert result.returncode == 0, result.stderr
+	assert "SENTINEL" not in result.stdout, result.stdout
+	assert "TRUSTED=[]" in result.stdout, result.stdout
+	assert "STATUS=identity_unavailable" in result.stdout, result.stdout
+	assert "POST_CODEX_COMMENT_AUTHOR_FILTER issue=10 outcome=identity_unavailable" in result.stderr, result.stderr
+
+	# With the login resolved, only the pipeline's own comment is kept.
+	result = _run_bash_snippet(snippet, {"STUB_LOGIN": "github-actions[bot]", "COMMENTS": json.dumps(comments)})
+	assert result.returncode == 0, result.stderr
+	assert "STATUS=ok" in result.stdout, result.stdout
+	trusted_line = next(line for line in result.stdout.splitlines() if line.startswith("TRUSTED="))
+	assert [c["id"] for c in json.loads(trusted_line[len("TRUSTED="):])] == [11]
+	assert "POST_CODEX_COMMENT_AUTHOR_FILTER issue=10 outcome=filtered ignored=1" in result.stderr, result.stderr
+
+
+def test_post_codex_comment_blockers_block_invalid_branches():
+	"""Issue #11315: an empty IMPLEMENT_FIXUP_BLOCKERS_V1 block and a block
+	naming another source issue authorise no blockers; a comment without a
+	block (written before the block existed) keeps its "- #N" lines."""
+	script = POLLER_SCRIPT.read_text(encoding="utf-8")
+	fns = "".join(_extract_bash_function(script, sig) for sig in (
+		"extract_fix_issues_from_comment() {",
+		"extract_implement_fixup_blockers_from_comment() {",
+		"post_codex_comment_blockers() {",
+	))
+	snippet = "set -euo pipefail\n" + fns + '\npost_codex_comment_blockers "${BODY}" 10\n'
+	listed = f"{_POST_CODEX_FIX_HEADING}\n\n- #501\n- #999\n"
+	cases = [
+		(listed + "<!-- IMPLEMENT_FIXUP_BLOCKERS_V1\nIMPLEMENT_FIXUP_BLOCKERS_V1 -->", [], True),
+		(listed + '<!-- IMPLEMENT_FIXUP_BLOCKERS_V1\n{"fixup_issue_numbers":[501],"blocks_source_issue":99}\nIMPLEMENT_FIXUP_BLOCKERS_V1 -->', [], True),
+		(listed, [501, 999], False),
+	]
+	for body, expected, invalid in cases:
+		result = _run_bash_snippet(snippet, {"BODY": body})
+		assert result.returncode == 0, result.stderr
+		assert json.loads(result.stdout) == expected, (body, result.stdout)
+		assert ("POST_CODEX_COMMENT_AUTHOR_FILTER issue=10 outcome=block_invalid" in result.stderr) is invalid, result.stderr
+
+
 def test_review_blocked_merged_fix_followup_retargets_base_to_integration_branch():
 	script = POLLER_SCRIPT.read_text(encoding="utf-8")
 	assert "resolve_active_orchestrator_context_for_issue \"${rb_issue}\" \"${TRACKING_NUM:-}\"" in script
@@ -20757,6 +20996,319 @@ extract_fix_issues_from_comment() { echo "SENTINEL_EXTRACT"; }
 		assert "SENTINEL" not in result.stdout, result.stdout
 		assert "VALIDATION_FIX_COMMENT_AUTHOR_FILTER tracking_issue=192 outcome=identity_unavailable" in result.stderr, result.stderr
 		assert state_file.read_text(encoding="utf-8") == original_state
+
+
+# ---------------------------------------------------------------------------
+# Issue #11338: post-Codex blocker comments are trusted only from the
+# pipeline login (impl-failed reissue, security-pass fix, fixup blockers).
+# ---------------------------------------------------------------------------
+
+_POST_CODEX_FIX_HEADING = "## Post-Codex validation diagnosed follow-up fixes"
+
+
+def _post_codex_fix_body(*issue_numbers: int) -> str:
+	return (
+		f"{_POST_CODEX_FIX_HEADING}\n\n"
+		"Investigate captured diagnostics.\n\n"
+		"Created fix-up issues:\n"
+		+ "\n".join(f"- #{num}" for num in issue_numbers)
+	)
+
+
+def _post_codex_issue_blockers(issue_state: dict) -> list:
+	blockers: list = []
+	for key in ("depends_on", "reissue_depends_on"):
+		value = issue_state.get(key)
+		if isinstance(value, list):
+			blockers.extend(value)
+	return [str(item).lstrip("#") for item in blockers]
+
+
+def test_impl_failed_reissue_ignores_forged_post_codex_fix_heading():
+	"""A forged fix heading from another author must not add blockers,
+	defer the reissue or reach the replacement issue body."""
+	state = _base_state(status="in_progress")
+	state["waves"][0]["issues"][0]["status"] = "implementation-failed"
+	result = _run_poller(
+		state=state,
+		enable_validation="false",
+		max_validate_cycles="3",
+		issue_labels={10: ["ai:implementation-failed"], 501: ["ai:planning"]},
+		issue_comments={10: [{"body": _post_codex_fix_body(501), "user": {"login": "outsider"}}]},
+		issue_bodies={10: "Source body"},
+	)
+	output = result["stdout"] + result["stderr"]
+	assert "Deferring implementation-failed reissue for #10" not in output, output
+	assert result.get("created_issues", []), output
+	new_issue_num = result["created_issues"][0]["number"]
+	new_issue_body = result["issues"][str(new_issue_num)]["body"]
+	assert "#501" not in new_issue_body
+	assert "Post-Codex blocker context" not in new_issue_body
+	latest_issue_state = result["latest_state"]["waves"][0]["issues"][0]
+	assert "501" not in _post_codex_issue_blockers(latest_issue_state), output
+	assert "POST_CODEX_COMMENT_AUTHOR_FILTER" in result["stderr"], output
+	# The #11315 filter logs the ignored comment once (no duplicate #11338 line).
+	assert "POST_CODEX_COMMENT_AUTHOR_FILTER issue=10 outcome=filtered ignored=1" in result["stderr"], output
+	assert result["stderr"].count("POST_CODEX_COMMENT_AUTHOR_FILTER") == 1, result["stderr"]
+	assert "outsider" not in result["stderr"].split("POST_CODEX_COMMENT_AUTHOR_FILTER", 1)[1].split("\n", 1)[0]
+
+
+def test_impl_failed_reissue_ignores_forged_post_codex_context_heading():
+	"""A forged bare post-Codex heading must not force a 'metadata missing'
+	deferral."""
+	state = _base_state(status="in_progress")
+	state["waves"][0]["issues"][0]["status"] = "implementation-failed"
+	result = _run_poller(
+		state=state,
+		enable_validation="false",
+		max_validate_cycles="3",
+		issue_labels={10: ["ai:implementation-failed"]},
+		issue_comments={
+			10: [{"body": "## Post-Codex validation harness error\n\nNo blocker issue was created.", "user": {"login": "outsider"}}],
+		},
+		issue_bodies={10: "Source body"},
+	)
+	output = result["stdout"] + result["stderr"]
+	assert "post-codex blocker metadata missing or malformed" not in output, output
+	assert "Deferring implementation-failed reissue for #10" not in output, output
+	assert "10" not in (result["latest_state"].get("implementation_failed_defer_state") or {}), output
+	assert result.get("created_issues", []), output
+	assert "POST_CODEX_COMMENT_AUTHOR_FILTER issue=10 outcome=filtered ignored=1" in result["stderr"], output
+
+
+def test_impl_failed_reissue_trusted_older_post_codex_comment_wins_over_forged_newer():
+	"""A newer forged fix heading must not win max_by over the pipeline's
+	own older comment."""
+	state = _base_state(status="in_progress")
+	state["waves"][0]["issues"][0]["status"] = "implementation-failed"
+	trusted = {
+		"id": 9201,
+		"body": _post_codex_fix_body(501),
+		"user": {"login": _VALIDATION_FIX_TRUSTED_LOGIN},
+		"created_at": "2026-01-01T00:00:10Z",
+	}
+	forged = {
+		"id": 9202,
+		"body": _post_codex_fix_body(999),
+		"user": {"login": "outsider"},
+		"created_at": "2026-01-01T00:00:20Z",
+	}
+	result = _run_poller(
+		state=state,
+		enable_validation="false",
+		max_validate_cycles="3",
+		issue_labels={10: ["ai:implementation-failed"], 501: ["ai:closed"], 999: ["ai:planning"]},
+		issue_closed={501: True},
+		issue_comments={10: [trusted, forged]},
+		issue_bodies={10: "Source body"},
+	)
+	output = result["stdout"] + result["stderr"]
+	assert "Deferring implementation-failed reissue for #10" not in output, output
+	assert result.get("created_issues", []), output
+	new_issue_num = result["created_issues"][0]["number"]
+	new_issue_body = result["issues"][str(new_issue_num)]["body"]
+	assert "- #501" in new_issue_body
+	assert "#999" not in new_issue_body
+	latest_issue_state = result["latest_state"]["waves"][0]["issues"][0]
+	assert "999" not in _post_codex_issue_blockers(latest_issue_state), output
+
+
+_POST_CODEX_UNIT_STUBS = """
+set -euo pipefail
+TRACKING_NUM=192
+GITHUB_REPOSITORY="owner/repo"
+MAX_SECURITY_PASS_CYCLES=3
+UNBLOCK_TRUSTED_LOGIN=""
+unblock_trusted_login() { UNBLOCK_TRUSTED_LOGIN="${STUB_LOGIN}"; printf '%s' "${UNBLOCK_TRUSTED_LOGIN}"; }
+gh_retry() { echo "SENTINEL_GH_RETRY"; }
+gh() { echo "SENTINEL_GH"; }
+tg_send_msg() { echo "SENTINEL_TG"; }
+ensure_label_exists() { echo "SENTINEL_LABEL"; }
+extract_fix_issues_from_comment() { echo "SENTINEL_EXTRACT"; }
+security_pass_reissue_failed_fix_issue() { echo "SENTINEL_REISSUE"; }
+"""
+
+
+def _post_codex_marker_body(source_issue: int, fixup_issue: int) -> str:
+	return (
+		f"{_POST_CODEX_FIX_HEADING}\n\n"
+		f"Created fix-up issues:\n- #{fixup_issue}\n\n"
+		"<!-- IMPLEMENT_FIXUP_BLOCKERS_V1\n"
+		f'{{"fixup_issue_numbers":[{fixup_issue}],"blocks_source_issue":{source_issue}}}\n'
+		"IMPLEMENT_FIXUP_BLOCKERS_V1 -->"
+	)
+
+
+def _run_fixup_blockers_sync(tmp: str, login: str, comments: list[dict]) -> tuple[subprocess.CompletedProcess, Path, str]:
+	script = POLLER_SCRIPT.read_text(encoding="utf-8")
+	functions = "\n".join(
+		_extract_bash_function(script, signature)
+		for signature in (
+			"post_codex_trusted_comments_filter() {",
+			"extract_implement_fixup_blockers_from_comment() {",
+			"sync_implementation_fixup_blockers() {",
+		)
+	)
+	state_file = Path(tmp) / "state.json"
+	original_state = json.dumps({"waves": [{"issues": [{"id": "task-1", "github_issue": 10}]}]})
+	state_file.write_text(original_state, encoding="utf-8")
+	snippet = (
+		_POST_CODEX_UNIT_STUBS
+		+ functions
+		+ '\nsync_implementation_fixup_blockers 10 task-1 0 "${COMMENTS}"\n'
+		+ 'echo "CHANGED=${SYNC_IMPLEMENT_FIXUP_BLOCKERS_CHANGED}"\n'
+	)
+	result = _run_bash_snippet(snippet, {
+		"STUB_LOGIN": login,
+		"STATE_FILE": str(state_file),
+		"COMMENTS": json.dumps(comments),
+	})
+	return result, state_file, original_state
+
+
+def test_fixup_blockers_marker_from_untrusted_author_is_ignored():
+	"""A forged IMPLEMENT_FIXUP_BLOCKERS_V1 payload from another author must
+	not rewrite fixup_issue_numbers / blocks_source_issue."""
+	forged = [{"id": 31, "body": _post_codex_marker_body(10, 777), "user": {"login": "outsider"}}]
+	with tempfile.TemporaryDirectory() as tmp:
+		result, state_file, original_state = _run_fixup_blockers_sync(tmp, _VALIDATION_FIX_TRUSTED_LOGIN, forged)
+		assert result.returncode == 0, result.stderr
+		assert "CHANGED=false" in result.stdout, result.stdout
+		assert state_file.read_text(encoding="utf-8") == original_state
+		assert "POST_CODEX_COMMENT_AUTHOR_FILTER tracking_issue=192 reader=fixup_blockers issue=10 outcome=filtered ignored=1" in result.stderr, result.stderr
+
+	# Control: the same payload from the pipeline login is applied.
+	trusted = [{"id": 32, "body": _post_codex_marker_body(10, 778), "user": {"login": _VALIDATION_FIX_TRUSTED_LOGIN}}]
+	with tempfile.TemporaryDirectory() as tmp:
+		result, state_file, _ = _run_fixup_blockers_sync(tmp, _VALIDATION_FIX_TRUSTED_LOGIN, forged + trusted)
+		assert result.returncode == 0, result.stderr
+		assert "CHANGED=true" in result.stdout, result.stdout
+		issue_state = json.loads(state_file.read_text(encoding="utf-8"))["waves"][0]["issues"][0]
+		assert issue_state["blocks_source_issue"] == 10
+		assert issue_state["fixup_issue_numbers"] == [778]
+
+
+def _run_security_pass_failed_fix_handler(tmp: str, login: str, comments: list[dict]) -> tuple[subprocess.CompletedProcess, Path, str]:
+	script = POLLER_SCRIPT.read_text(encoding="utf-8")
+	functions = "\n".join(
+		_extract_bash_function(script, signature)
+		for signature in (
+			"post_codex_trusted_comments_filter() {",
+			# Issue #11315 helpers the merged handler also calls.
+			"filter_trusted_post_codex_comments() {",
+			"extract_fix_issues_from_comment() {",
+			"extract_implement_fixup_blockers_from_comment() {",
+			"post_codex_comment_blockers() {",
+			"security_pass_handle_failed_fix_issue() {",
+		)
+	)
+	state_file = Path(tmp) / "state.json"
+	original_state = json.dumps({"status": "security-pass-fixing", "security_pass_cycle": 1, "security_pass_active_fix_issues": [700]})
+	state_file.write_text(original_state, encoding="utf-8")
+	# Every blocker lookup reports "open"; a reissue cap of 0 makes the
+	# non-deferred path stop at the (stubbed) exhausted handler.
+	snippet = (
+		_POST_CODEX_UNIT_STUBS
+		+ "MAX_IMPL_FAILED_DEFER_CYCLES=5\nMAX_SECURITY_PASS_FIX_REISSUES=0\n"
+		+ 'gh_retry() { echo "open"; }\n'
+		+ 'post_state_comment() { echo "SENTINEL_POST_STATE"; }\n'
+		+ '_gh_url() { printf "https://github.com/owner/repo/%s" "$1"; }\n'
+		+ 'tg_notify() { :; }\n'
+		+ 'security_pass_fix_reissue_exhausted() { echo "REISSUE_PATH_REACHED"; }\n'
+		+ functions
+		+ '\nsecurity_pass_handle_failed_fix_issue 700 "${COMMENTS}"\n'
+	)
+	result = _run_bash_snippet(snippet, {
+		"STUB_LOGIN": login,
+		"STATE_FILE": str(state_file),
+		"COMMENTS": json.dumps(comments),
+	})
+	# A helper the handler calls but the snippet lacks must fail by name.
+	assert "command not found" not in result.stderr, result.stderr
+	return result, state_file, original_state
+
+
+def test_security_pass_failed_fix_ignores_forged_post_codex_heading() -> None:
+	"""A forged fix heading on a security-pass fix issue must not defer the
+	reissue: it takes the normal reissue path with no security_pass_fix_defer."""
+	forged = [{"id": 51, "body": _post_codex_fix_body(701), "user": {"login": "outsider"}}]
+	with tempfile.TemporaryDirectory() as tmp:
+		result, state_file, original_state = _run_security_pass_failed_fix_handler(tmp, _VALIDATION_FIX_TRUSTED_LOGIN, forged)
+		assert result.returncode == 0, result.stderr
+		assert "REISSUE_PATH_REACHED" in result.stdout, result.stdout
+		assert "SENTINEL" not in result.stdout, result.stdout
+		assert "security_pass_fix_defer" not in json.loads(state_file.read_text(encoding="utf-8"))
+		assert state_file.read_text(encoding="utf-8") == original_state
+		assert "POST_CODEX_COMMENT_AUTHOR_FILTER issue=700 outcome=filtered ignored=1" in result.stderr, result.stderr
+		assert result.stderr.count("POST_CODEX_COMMENT_AUTHOR_FILTER") == 1, result.stderr
+
+	# Control: the same heading from the pipeline login still defers on an
+	# open blocker.
+	trusted = [{"id": 52, "body": _post_codex_fix_body(701), "user": {"login": _VALIDATION_FIX_TRUSTED_LOGIN}}]
+	with tempfile.TemporaryDirectory() as tmp:
+		result, state_file, _ = _run_security_pass_failed_fix_handler(tmp, _VALIDATION_FIX_TRUSTED_LOGIN, forged + trusted)
+		assert result.returncode == 0, result.stderr
+		assert "REISSUE_PATH_REACHED" not in result.stdout, result.stdout
+		defer_state = json.loads(state_file.read_text(encoding="utf-8"))["security_pass_fix_defer"]
+		assert defer_state["issue"] == 700
+		assert "#701" in defer_state["summary"]
+
+
+def test_post_codex_comment_readers_fail_closed_without_trusted_login():
+	"""With no resolvable pipeline login, every post-Codex reader ignores the
+	comments and changes nothing."""
+	script = POLLER_SCRIPT.read_text(encoding="utf-8")
+	trusted_comments = [
+		{"id": 41, "body": _post_codex_marker_body(10, 777), "user": {"login": _VALIDATION_FIX_TRUSTED_LOGIN}},
+	]
+
+	# Helper: empty output and a non-zero return.
+	helper = _extract_bash_function(script, "post_codex_trusted_comments_filter() {")
+	snippet = (
+		_POST_CODEX_UNIT_STUBS
+		+ helper
+		+ '\nPOST_CODEX_TRUSTED_COMMENTS_JSON="stale"\n'
+		+ 'if post_codex_trusted_comments_filter impl_failed_reissue 10 heading "${COMMENTS}"; then echo "RC=0"; else echo "RC=1"; fi\n'
+		+ 'echo "OUT=${POST_CODEX_TRUSTED_COMMENTS_JSON}"\n'
+	)
+	result = _run_bash_snippet(snippet, {"STUB_LOGIN": "", "COMMENTS": json.dumps(trusted_comments)})
+	assert result.returncode == 0, result.stderr
+	assert "RC=1" in result.stdout and "OUT=[]" in result.stdout, result.stdout
+	assert "POST_CODEX_COMMENT_AUTHOR_FILTER tracking_issue=192 reader=impl_failed_reissue issue=10 outcome=identity_unavailable" in result.stderr, result.stderr
+
+	# sync_implementation_fixup_blockers: no state change.
+	with tempfile.TemporaryDirectory() as tmp:
+		result, state_file, original_state = _run_fixup_blockers_sync(tmp, "", trusted_comments)
+		assert result.returncode == 0, result.stderr
+		assert "CHANGED=false" in result.stdout, result.stdout
+		assert "SENTINEL" not in result.stdout, result.stdout
+		assert state_file.read_text(encoding="utf-8") == original_state
+		assert "reader=fixup_blockers issue=10 outcome=identity_unavailable" in result.stderr, result.stderr
+
+	# security_pass_handle_failed_fix_issue: no defer, no reissue, no label.
+	with tempfile.TemporaryDirectory() as tmp:
+		state_file = Path(tmp) / "state.json"
+		original_state = json.dumps({"status": "security-pass-fixing", "security_pass_cycle": 1, "security_pass_active_fix_issues": [700]})
+		state_file.write_text(original_state, encoding="utf-8")
+		functions = _extract_bash_function(script, "filter_trusted_post_codex_comments() {") + "\n" + _extract_bash_function(script, "security_pass_handle_failed_fix_issue() {")
+		snippet = (
+			_POST_CODEX_UNIT_STUBS
+			+ functions
+			+ '\nsecurity_pass_handle_failed_fix_issue 700 "${COMMENTS}"\necho "RC=$?"\n'
+		)
+		comments = [{"id": 42, "body": _post_codex_fix_body(701), "user": {"login": _VALIDATION_FIX_TRUSTED_LOGIN}}]
+		result = _run_bash_snippet(snippet, {
+			"STUB_LOGIN": "",
+			"STATE_FILE": str(state_file),
+			"COMMENTS": json.dumps(comments),
+		})
+		assert result.returncode == 0, result.stderr
+		assert "command not found" not in result.stderr, result.stderr
+		assert "RC=0" in result.stdout, result.stdout
+		assert "SENTINEL" not in result.stdout, result.stdout
+		assert "retaining fixing state for retry" in result.stdout, result.stdout
+		assert state_file.read_text(encoding="utf-8") == original_state
+		assert "POST_CODEX_COMMENT_AUTHOR_FILTER issue=700 outcome=identity_unavailable" in result.stderr, result.stderr
 
 
 def test_invalid_max_validate_cycles_defaults_to_three():
@@ -25297,6 +25849,70 @@ def test_judge_resume_counter_reset_human_on_pipeline_login_falls_back_to_commen
 	assert "outcome=refused_ambiguous reason=bad_comment_id previous_total=10" in out, out
 	assert state["integration_conflict_total_dispatches"] == 10
 	assert "integration_sync_counter_reset_round" not in state
+
+
+def _jrisc_resume_comment(result: dict) -> str:
+	bodies = [c.get("body", "") for c in result["issues"]["192"]["comments"]]
+	resumed = [body for body in bodies if body.startswith("## ▶️ Project resumed via /judge_resume")]
+	assert resumed, (result["stdout"] + result["stderr"])[-3000:]
+	return resumed[-1]
+
+
+def test_judge_resume_summary_reports_integration_conflicts_cleared_only_on_reset():
+	"""Issue #11273 (re-issue of #11203): the resume summary names the cleared
+	integration conflict counters only when the #11212 helper reset them."""
+	reset = _run_jrisc_tick(_integration_failed_state(recovery_count=2), [_jrisc_round_marker(1), _jrisc_pipeline_resume()])
+	assert "outcome=reset" in reset["stdout"] + reset["stderr"]
+	reset_body = _jrisc_resume_comment(reset)
+	assert "integration_conflict_total_dispatches: reset (10 -> 0); integration_conflicts: cleared" in reset_body
+	cases = (
+		("refused_same_round", _integration_failed_state(integration_sync_counter_reset_round="r1"),
+			[_jrisc_round_marker(1), _jrisc_pipeline_resume()]),
+		("refused_ambiguous", _integration_failed_state(), [_jrisc_round_marker(1, login="outsider"), _jrisc_pipeline_resume()]),
+		("no_counter", _integration_failed_state(integration_conflict_total_dispatches=0), [_jrisc_round_marker(1), _jrisc_pipeline_resume()]),
+	)
+	for outcome, state, comments in cases:
+		result = _run_jrisc_tick(state, comments)
+		assert f"outcome={outcome}" in result["stdout"] + result["stderr"], outcome
+		assert "integration_conflicts: cleared" not in _jrisc_resume_comment(result), outcome
+	plain = _run_jrisc_tick(_integration_failed_state(), [_jrisc_round_marker(1), _jrisc_pipeline_resume("")])
+	assert "integration_conflicts: cleared" not in _jrisc_resume_comment(plain)
+
+
+def test_judge_resume_summary_pins_helper_reset_prefix():
+	poller = POLLER_SCRIPT.read_text(encoding="utf-8")
+	helper = poller.split("judge_resume_reset_integration_sync_counter() {", 1)[1].split("\n}\n", 1)[0]
+	# The handler keys the summary line on this exact prefix; it is written
+	# only on the helper's `reset` path.
+	assert helper.count('JRISC_SUMMARY="integration_conflict_total_dispatches: reset (') == 1
+	assert helper.index('JRISC_SUMMARY="integration_conflict_total_dispatches: reset (') > helper.index("outcome=reset previous_total=")
+	assert '"integration_conflict_total_dispatches: reset ("*)\n            RESUME_SUMMARY+="; integration_conflicts: cleared"' in poller
+
+
+def test_integration_lifetime_cap_records_conflict_files():
+	"""Issue #11273: the cap write records the conflicting files (filtered,
+	at most 20, `[]` when the probe fails) for the unblock judge's text."""
+	poller = POLLER_SCRIPT.read_text(encoding="utf-8")
+	cap = poller.split('jq --arg err "lifetime dispatch cap (${INTEGRATION_CONFLICT_LIFETIME_MAX}) reached"', 1)
+	assert len(cap) == 2
+	before, after = cap[0][-2500:], cap[1][:1200]
+	assert '_list_integration_conflict_files "${integration_branch}" "${default_branch}"' in before
+	assert 'test("^[A-Za-z0-9._@+-][A-Za-z0-9._/@+-]{0,199}$")' in before and ".[0:20]" in before
+	assert '|| _ihbc_cap_conflict_json="[]"' in before
+	assert ".integration_sync_conflict_files = $conflict_files" in after
+	result = _run_poller(
+		state=_integration_cap_state(10, "__default_head__"), enable_validation="false", max_validate_cycles="3",
+		issue_labels={10: ["ai:implementing"]}, existing_branches=["main", "orchestrator/project-192"],
+		merge_conflict_on_sync=True, mock_local_integration_content_conflict=True, prs=_INTEGRATION_CAP_PRS,
+		codex_json={"action": "redispatch_resolver", "diagnosis": "d", "resolution_guidance": "g"},
+	)
+	latest = result["latest_state"]
+	assert latest["status"] == "failed", (result["stdout"] + result["stderr"])[-2000:]
+	files = latest["integration_sync_conflict_files"]
+	assert isinstance(files, list) and len(files) <= 20
+	assert all(re.fullmatch(r"[A-Za-z0-9._@+-][A-Za-z0-9._/@+-]{0,199}", path) for path in files)
+	bodies = [c.get("body", "") for c in result["issues"]["192"]["comments"]]
+	assert any("## ❌ Integration self-healing capped" in body and "Conflicting files: " in body for body in bodies)
 
 
 def test_judge_resume_counter_reset_helper_reuses_handler_trust_clause():
@@ -38556,6 +39172,33 @@ def test_completion_status_two_delivered_items_warn_once_each() -> None:
 	_assert_wave_judge_ran(result)
 
 
+def test_completion_status_not_planned_decision_does_not_stall() -> None:
+	"""Issue #11134: a wave item the plan stage closed as not planned from an
+	answered no-work decision (ai:not-planned-decision) counts as finished:
+	no failed state, no CRITICAL page, and the judge is told not to re-create it."""
+	result = _run_closed_kind_poller(
+		_closed_kind_state([10]),
+		{10: "not_planned"},
+		{10: ["ai:closed", "ai:not-planned-decision"]},
+	)
+	comment = _completion_comment(result)
+	assert "<!-- status:failed -->" not in comment
+	assert "**State:** `failed`" not in comment
+	assert "Wave issues closed without merge / implementation-failed" not in comment
+	assert "**Wave issues closed as not planned by an answered decision:**" in comment
+	assert "- #10: closed (" in comment
+	assert "closed as already delivered" not in comment
+	assert _closed_without_merge_criticals(result) == []
+	assert _delivered_warnings(result) == []
+	assert result["latest_state"].get("completion_status_failure_alert_sent") is not True
+	combined = result["stdout"] + result["stderr"]
+	assert "COMPLETION_NOT_PLANNED_DECISION tracking_issue=192 items=10" in combined
+	assert "delivered-closed items could not be enumerated" not in combined
+	assert result["judge_prompt"]
+	assert "NOTE: #10 was closed as not planned by an answered no-work clarification decision" in result["judge_prompt"]
+	_assert_wave_judge_ran(result)
+
+
 # ---------------------------------------------------------------------------
 # Issue #10641: an open linked PR blocks early-phase stall recovery only while
 # it is progressing (no failed review gate, activity within
@@ -38829,6 +39472,124 @@ def test_open_linked_pr_failed_gate_untrusted_head_gate_status_still_fails():
 	assert result["latest_state"]["waves"][0]["issues"][0]["stall_recovery_count"] == 1
 
 
+# --- issue #10984: fix-up states for the unblock scan's retry-gate bypass ---
+
+def test_unblock_scan_passes_fixup_states_file_to_both_selects():
+	script = POLLER_SCRIPT.read_text(encoding="utf-8")
+	body = _extract_bash_function(script, "run_unblock_scan() {")
+	# The switch guard uses the selector's rule: unset, empty or `true` is on.
+	assert '"${UNBLOCK_JUDGE_FIXUP_CLOSED_BYPASS_ENABLED-}"' in body
+	assert '""|true)' in body
+	assert body.count('_unblock_scan_fetch_fixup_states "${work_dir}/details.json" "${UNBLOCK_TRUSTED_LOGIN}" "${work_dir}/fixup_states.json"') == 2
+	assert body.count('fixup_args=(--fixup-states-file "${work_dir}/fixup_states.json")') == 1
+	# An invalid switch value is off and logged; `false` is off silently.
+	assert "    false) ;;" in body
+	assert "UNBLOCK_SCAN warning=invalid_flag name=UNBLOCK_JUDGE_FIXUP_CLOSED_BYPASS_ENABLED" in body
+	selects = [m.start() for m in re.finditer(r"python3 scripts/unblock_scan\.py select", body)]
+	assert len(selects) == 2
+	# The verify_history reselect rebuilds the states from the full history first.
+	verified_write = body.index('printf \'%s\' "${verified_details}" > "${work_dir}/details.json"')
+	refetch = body.index("_unblock_scan_fetch_fixup_states", verified_write)
+	assert verified_write < refetch < selects[1]
+	for start in selects:
+		call = body[start:body.index("--max ", start)]
+		assert '${fixup_args[@]+"${fixup_args[@]}"}' in call
+	# The fetch runs before the first select, after details.json is written.
+	assert body.index('printf \'%s\' "${details}" > "${work_dir}/details.json"') < body.index("_unblock_scan_fetch_fixup_states") < selects[0]
+	assert 'outcome=dispatched${fixup_note}' in body
+	assert '\\t\\(.fixup_closed // "")' in body
+	# The routing batch helper carries state and closedAt for the mapping.
+	routing = _extract_bash_function(script, "_fetch_blocked_issue_routing_graphql() {")
+	assert "issue(number: ${n}) { number state closedAt labels(first: 100)" in routing
+	assert script.index("_unblock_scan_fetch_fixup_states() {") < script.index("run_unblock_scan() {")
+
+
+def _run_fixup_states_helper(tmp_path, comments_by_item, stub_body):
+	script = POLLER_SCRIPT.read_text(encoding="utf-8")
+	helper = _extract_bash_function(script, "_unblock_scan_fetch_fixup_states() {")
+	details = {str(item): {"labeled": [], "comments": comments} for item, comments in comments_by_item.items()}
+	details_file = tmp_path / "details.json"
+	details_file.write_text(json.dumps(details), encoding="utf-8")
+	out_file = tmp_path / "fixup_states.json"
+	calls_file = tmp_path / "calls"
+	harness = (
+		"_fetch_blocked_issue_routing_graphql() {\n"
+		f"  printf '%s\\n' \"$1\" >> {shlex.quote(str(calls_file))}\n"
+		f"{stub_body}\n"
+		"}\n"
+		+ helper
+		+ f"\n_unblock_scan_fetch_fixup_states {shlex.quote(str(details_file))} pipeline-bot {shlex.quote(str(out_file))}\n"
+	)
+	result = subprocess.run(["bash", "-c", harness], capture_output=True, text=True, check=False)
+	calls = calls_file.read_text(encoding="utf-8").splitlines() if calls_file.exists() else []
+	return result, json.loads(out_file.read_text(encoding="utf-8")), calls
+
+
+def _fixup_wait(item, fixup, at, login="pipeline-bot", done=False):
+	suffix = " done" if done else ""
+	return {"login": login, "created_at": at, "body": f"Waiting.\n<!-- ai:unblock-wait:v1 item={item} fixup={fixup}{suffix} -->"}
+
+
+def test_unblock_scan_fixup_states_fetch_shape_and_fail_open():
+	# The custom runner calls every test as func(), so no pytest tmp_path fixture.
+	with tempfile.TemporaryDirectory() as tmp_dir:
+		_check_unblock_scan_fixup_states_fetch(Path(tmp_dir))
+
+
+def _check_unblock_scan_fixup_states_fetch(tmp_path):
+	routing = {
+		"1060": {"number": 1060, "state": "CLOSED", "closedAt": "2026-12-08T20:37:00Z",
+			"labels": {"nodes": [{"name": "ai:merged"}, {"name": "ai:closed"}]}},
+		"2001": {"number": 2001, "state": "OPEN", "closedAt": None, "labels": {"nodes": []}},
+	}
+	ok_stub = f"  printf '%s' {shlex.quote(json.dumps(routing))} > \"$2\""
+	comments = {
+		1059: [_fixup_wait(1059, 1060, "2026-12-08T18:05:00Z")],
+		2000: [_fixup_wait(2000, 2001, "2026-12-08T18:00:00Z")],
+		# Ignored: a `done` wait, an untrusted marker, a wait for another item,
+		# and a wait superseded by a newer verdict.
+		3000: [_fixup_wait(3000, 3001, "2026-12-08T18:00:00Z", done=True)],
+		4000: [_fixup_wait(4000, 4001, "2026-12-08T18:00:00Z", login="mallory")],
+		5000: [_fixup_wait(5999, 5001, "2026-12-08T18:00:00Z")],
+		6000: [_fixup_wait(6000, 6001, "2026-12-08T17:00:00Z"),
+			{"login": "pipeline-bot", "created_at": "2026-12-08T18:00:00Z",
+				"body": "<!-- ai:unblock:v1 item=6000 stop=blocked fingerprint=0123456789ab verdict=retry_budget round=1 -->"}],
+	}
+	result, states, calls = _run_fixup_states_helper(tmp_path, comments, ok_stub)
+	assert result.returncode == 0, result.stderr
+	assert calls == ["[1060,2001]"]
+	assert states == {
+		"1060": {"state": "closed", "closed_at": "2026-12-08T20:37:00Z", "merged_label": True},
+		"2001": {"state": "open", "closed_at": None, "merged_label": False},
+	}
+	assert "fixup_states_unavailable" not in result.stdout
+
+	# No open fix-up wait marker: no API call and an empty map.
+	(tmp_path / "none").mkdir()
+	result, states, calls = _run_fixup_states_helper(tmp_path / "none", {3000: comments[3000], 4000: comments[4000]}, ok_stub)
+	assert result.returncode == 0 and states == {} and calls == []
+	assert result.stdout == ""
+
+	# A failed fetch fails open to an empty map and logs the outcome.
+	(tmp_path / "fail").mkdir()
+	result, states, calls = _run_fixup_states_helper(tmp_path / "fail", {1059: comments[1059]}, "  return 1")
+	assert result.returncode == 0, result.stderr
+	assert states == {} and calls == ["[1060]"]
+	assert "UNBLOCK_SCAN fixups=1 outcome=fixup_states_unavailable reason=fetch_failed" in result.stdout
+
+	# An unparseable response fails open too.
+	(tmp_path / "bad").mkdir()
+	result, states, _ = _run_fixup_states_helper(tmp_path / "bad", {1059: comments[1059]}, "  printf 'not json' > \"$2\"")
+	assert result.returncode == 0 and states == {}
+	assert "outcome=fixup_states_unavailable reason=map_failed" in result.stdout
+
+	# More than 25 fix-ups are not cut: every one reaches the paged helper.
+	(tmp_path / "many").mkdir()
+	many = {item: [_fixup_wait(item, item + 1000, "2026-12-08T18:00:00Z")] for item in range(100, 130)}
+	_, _, calls = _run_fixup_states_helper(tmp_path / "many", many, ok_stub)
+	assert len(calls) == 1 and len(json.loads(calls[0])) == 30
+
+
 def _run_ensure_eager_final_pr_10865(
 	tmp_path: Path,
 	*,
@@ -39066,6 +39827,100 @@ def test_heal_conflict_treats_eager_tracking_closed_skip_as_no_op():
 	return_at = body.index("return 0", skip_at)
 	warning_at = body.index("could not obtain a final PR")
 	assert body.index(call) < skip_at < return_at < warning_at
+
+
+# ---------------------------------------------------------------------------
+# Issue #11135: the project judge skips plan items closed as not planned or
+# marked superseded (prompt block + new_issues filter).
+# ---------------------------------------------------------------------------
+
+
+def _judge_skip_not_planned_state() -> dict:
+	state = _base_state(status="in_progress")
+	state["total_waves"] = 2
+	state["current_wave"] = 2
+	state["waves"] = [
+		{"wave": 1, "issues": [
+			{"id": "p5a-promo-bandit", "github_issue": 11, "status": "failed"},
+			{"id": "p5b-promo-outcomes", "github_issue": 12, "status": "failed"},
+		]},
+		{"wave": 2, "issues": [
+			{"id": "issue-1", "github_issue": 10, "status": "pending"},
+		]},
+	]
+	state["issue_number_map"] = {"p5a-promo-bandit": 11, "p5b-promo-outcomes": 12, "issue-1": 10}
+	state["project_body_snapshot"] = (
+		"Project spec\n\n"
+		"## Phase 5b\n"
+		"Superseded (owner decision, 2026-12-08): p5b-promo-outcomes is closed as not planned.\n\n"
+		"## Phase 6\n"
+		"issue-1 ships the live work.\n"
+	)
+	return state
+
+
+def _judge_skip_not_planned_verdict() -> dict:
+	return {
+		"status": "in_progress",
+		"justification": "plan items missing from the integration branch",
+		"assessment": "two scheduled phases have no code",
+		"new_issues": [
+			{"id": "redeliver-5a", "title": "Re-deliver Phase 5a", "body": "Scheduled as wave 1 (#11), but none of its code is on the integration branch."},
+			{"id": "redeliver-5b", "title": "Re-deliver p5b-promo-outcomes", "body": "None of its code is on the integration branch."},
+			{"id": "fixup-unrelated", "title": "Fix the migration", "body": "a.py:1 drops a column."},
+		],
+		"issues_to_revert": [],
+	}
+
+
+def _judge_skip_not_planned_run(enabled: str) -> dict:
+	return _run_poller(
+		state=_judge_skip_not_planned_state(),
+		enable_validation="false",
+		max_validate_cycles="3",
+		enable_clean_wave_judge_skip="false",
+		issue_labels={10: ["ai:merged"], 11: [], 12: []},
+		issue_closed={11: True, 12: True},
+		mock_store_extra={"issue_extra_fields": {"11": {"state_reason": "not_planned"}, "12": {"state_reason": "completed"}}},
+		codex_json=_judge_skip_not_planned_verdict(),
+		env_overrides={"JUDGE_SKIP_NOT_PLANNED_ENABLED": enabled},
+	)
+
+
+def _judge_skip_not_planned_filed_ids(result: dict) -> set[str]:
+	latest = result["latest_state"]
+	ids = {issue["id"] for wave in latest["waves"] for issue in wave["issues"]}
+	ids |= set((latest.get("pending_issue_defs") or {}).keys())
+	return ids
+
+
+def test_judge_skip_not_planned_drops_findings_for_skipped_items():
+	result = _judge_skip_not_planned_run("true")
+	stdout = result["stdout"]
+	assert "JUDGE_SKIP_NOT_PLANNED item=p5a-promo-bandit wave_issue=11 reason=closed_not_planned" in stdout, stdout[-4000:]
+	assert "JUDGE_SKIP_NOT_PLANNED item=p5b-promo-outcomes wave_issue=12 reason=superseded" in stdout
+	assert "JUDGE_SKIP_NOT_PLANNED_LOOKUP outcome=ok candidates=2 skipped=2" in stdout
+	assert "JUDGE_SKIP_NOT_PLANNED_FINDING_DROPPED item=p5a-promo-bandit wave_issue=11 finding=redeliver-5a" in stdout
+	assert "JUDGE_SKIP_NOT_PLANNED_FINDING_DROPPED item=p5b-promo-outcomes wave_issue=12 finding=redeliver-5b" in stdout
+	prompt = result["judge_prompt"]
+	assert "=== SKIPPED PLAN ITEMS (closed as not planned or superseded; do not report) ===" in prompt
+	assert "- p5a-promo-bandit (wave issue #11): closed_not_planned" in prompt
+	assert "- p5b-promo-outcomes (wave issue #12): superseded" in prompt
+	filed = _judge_skip_not_planned_filed_ids(result)
+	assert "fixup-unrelated" in filed, filed
+	assert "redeliver-5a" not in filed and "redeliver-5b" not in filed, filed
+
+
+def test_judge_skip_not_planned_disabled_keeps_prompt_and_findings():
+	result = _judge_skip_not_planned_run("false")
+	stdout = result["stdout"]
+	assert "JUDGE_SKIP_NOT_PLANNED_LOOKUP outcome=disabled candidates=0 skipped=0" in stdout
+	assert "JUDGE_SKIP_NOT_PLANNED item=" not in stdout
+	assert "JUDGE_SKIP_NOT_PLANNED_FINDING_DROPPED" not in stdout
+	assert "=== SKIPPED PLAN ITEMS" not in result["judge_prompt"]
+	filed = _judge_skip_not_planned_filed_ids(result)
+	assert {"redeliver-5a", "redeliver-5b", "fixup-unrelated"} <= filed, filed
+
 
 if __name__ == "__main__":
 	raise SystemExit(main())
