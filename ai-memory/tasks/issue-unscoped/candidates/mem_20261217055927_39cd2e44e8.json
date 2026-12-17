@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_workflow_checkout_integration_ref_audit.py:74-78 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: ALLOWLIST_EXCEPTIONS declares the keys \"runner-env-gap-check.yml\" and \"runner-image-rebake.yml\" twice because the merge-conflict resolution kept both sides' entries, so Python silently discards the earlier rationales on lines 74-75.\n  WHY: No test fails, but the dead entries hide edits and cause maintenance drift. All three reviewers rated it NIT, which maps to low, so there is no severity disagreement.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/test_workflow_checkout_integration_ref_audit.py:74-75 (ALLOWLIST_EXCEPTIONS; duplicates at lines 77-78) | severity=NIT | confidence=5\n  PROBLEM: The merge-conflict resolution kept both sides' entries, so the dict literal has the same two keys twice and the rationale strings on lines 74-75 are overwritten and dead.\n  WHY: No test fails, because test_checkout_workflows_are_all_classified (line 95) and test_allowlist_entries_have_rationale (line 104) only see the surviving values. Later edits to lines 74-75 would have no effect, and ruff F601 would flag the file. The fix is to delete lines 74-75 (or lines 77-78).\n- HARDENING_SUGGESTIONS: delete the earlier duplicate pair at lines 74-75 (about 2 lines changed). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tests/test_workflow_checkout_integration_ref_audit.py:74-78 | severity=NIT | confidence=5\n  PROBLEM: The dictionary defines `runner-env-gap-check.yml` and `runner-image-rebake.yml` twice, and Python silently keeps the later values and discards the earlier rationales.\n  WHY: test_allowlist_entries_have_rationale iterates only the surviving entries, so the earlier rationales are not retained or checked.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_workflow_checkout_integration_ref_audit.py:74-78 | severity=NIT | confidence=5\n  PROBLEM: Commit 6635545 kept both sides' additions, so \"runner-env-gap-check.yml\" (lines 74 and 77) and \"runner-image-rebake.yml\" (lines 75 and 78) are each declared twice with different rationale text. Python keeps the later value, so the rationales on lines 74-75 are dead.\n  WHY: No runtime failure occurs, and no test catches it, because test_checkout_workflows_are_all_classified (line 97) and test_allowlist_entries_have_rationale (line 105) only see the surviving entries. ruff runs with --select E,F only on scripts/*.py, not on tests/. The failure mode is maintenance drift, and the defect comes from this PR's own conflict resolution.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "6093fde354918c7a7ce561612c89732e01b9079392aae8776cd437cf162085f7",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11404,
+    "run_id": "49986128604",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "49986128604",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261217055927_39cd2e44e8",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11404,
+    "run_id": "49986128604"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-17T05:59:27Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
