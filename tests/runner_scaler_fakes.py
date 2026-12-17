@@ -50,6 +50,7 @@ class FakeGitHub:
 		self.calls: list[tuple[Any, ...]] = []
 		self.fail: dict[str, ApiError] = {}
 		self.next_runner_id = 500
+		self.job_status: dict[int, str] = {}
 
 	def _maybe_fail(self, name: str) -> None:
 		if name in self.fail:
@@ -82,6 +83,15 @@ class FakeGitHub:
 		self.calls.append(("jobs", repo, run_id))
 		return list(self.jobs.get(run_id, []))
 
+	def get_job(self, repo: str, job_id: int) -> dict[str, Any]:
+		self.calls.append(("job", repo, job_id))
+		self._maybe_fail("job")
+		for jobs in self.jobs.values():
+			for job in jobs:
+				if job.get("id") == job_id:
+					return dict(job)
+		return {"id": job_id, "status": self.job_status.get(job_id, "queued")}
+
 	def job_annotations(self, repo: str, job_id: int) -> Any:
 		self.calls.append(("annotations", repo, job_id))
 		self._maybe_fail("annotations")
@@ -103,9 +113,11 @@ class FakeDO:
 		self.fail: dict[str, ApiError] = {}
 		self.next_id = 1000
 		self.user_data: dict[str, str] = {}
+		self.ssh_keys: dict[str, tuple[str, ...]] = {}
 
-	def create_droplet(self, *, name: str, region: str, size: str, image: str, tags: list[str], user_data: str, vpc_uuid: str) -> dict[str, Any]:
+	def create_droplet(self, *, name: str, region: str, size: str, image: str, tags: list[str], user_data: str, vpc_uuid: str, ssh_keys: tuple[str, ...] = ()) -> dict[str, Any]:
 		self.calls.append(("create", name, region, size, image, tuple(tags), vpc_uuid))
+		self.ssh_keys[name] = tuple(ssh_keys)
 		if "create" in self.fail:
 			raise self.fail["create"]
 		self.next_id += 1

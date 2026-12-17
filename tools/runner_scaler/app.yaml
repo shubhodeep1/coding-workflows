@@ -45,6 +45,17 @@ services:
       - key: RUNNER_SCALER_MAX_DROPLETS
         scope: RUN_TIME
         value: "60"
+      # Account SSH key ids or fingerprints; stops DigitalOcean's root-password emails.
+      - key: RUNNER_SCALER_SSH_KEYS
+        scope: RUN_TIME
+        value: ""
+      - key: RUNNER_SCALER_MAX_DROPLETS_PER_REPO
+        scope: RUN_TIME
+        value: "0"
+      # Droplets post boot-failure reports to <this>/boot-report.
+      - key: RUNNER_SCALER_PUBLIC_URL
+        scope: RUN_TIME
+        value: ${APP_URL}
       - key: RUNNER_SCALER_DO_TOKEN
         scope: RUN_TIME
         type: SECRET
