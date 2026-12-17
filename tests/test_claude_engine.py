@@ -414,6 +414,89 @@ def test_classify(text: str, exit_code: int | None, outcome: str, reason: str) -
 	assert verdict["outcome"] in ce.OUTCOMES
 
 
+# Issue #11177: the API's answer to an over-sized prompt (run 48906130589).
+PROMPT_TOO_LONG_TEXT = "Prompt is too long \u2014 the request is ~1,026,898 tokens (limit 1000000). Shorten the prompt."
+
+
+@pytest.mark.parametrize("exit_code", [1, 0, None])
+def test_classify_prompt_too_long(exit_code: int | None) -> None:
+	text = _jsonl({"type": "result", "subtype": "success", "is_error": True, "result": PROMPT_TOO_LONG_TEXT, "duration_ms": 350})
+	verdict = ce.classify(text, exit_code)
+	assert verdict["outcome"] == "prompt_too_long"
+	assert verdict["reason"] == "result_prompt_too_long"
+	assert verdict["prompt_tokens"] == 1026898
+	assert verdict["prompt_limit"] == 1000000
+	# Never an account crash (#11138), so claude_run does not rotate accounts.
+	assert verdict["account_crash"] is False
+	assert "prompt_too_long" in ce.OUTCOMES
+	# Existing names keep their order; the new one is appended.
+	assert ce.OUTCOMES[:5] == ("success", "auth_failed", "usage_limit", "crashed", "timeout")
+
+
+def test_classify_prompt_too_long_without_numbers() -> None:
+	text = _jsonl({"type": "result", "subtype": "success", "is_error": True, "result": "  prompt is too long"})
+	verdict = ce.classify(text, 1)
+	assert verdict["outcome"] == "prompt_too_long"
+	assert verdict["prompt_tokens"] is None and verdict["prompt_limit"] is None
+
+
+def test_classify_prompt_too_long_needs_an_error_result() -> None:
+	# Model-written text that happens to start with the phrase is not terminal.
+	text = _jsonl({"type": "result", "subtype": "success", "is_error": False, "result": PROMPT_TOO_LONG_TEXT})
+	verdict = ce.classify(text, 1)
+	assert verdict["outcome"] == "crashed"
+	assert "prompt_tokens" not in verdict
+
+
+def test_classify_other_outcomes_have_no_prompt_keys() -> None:
+	for text in (SUCCESS, MAX_TURNS, AUTH_FAILED):
+		verdict = ce.classify(text, 1)
+		assert "prompt_tokens" not in verdict and "prompt_limit" not in verdict
+	# Timeouts win over the result text.
+	text = _jsonl({"type": "result", "subtype": "success", "is_error": True, "result": PROMPT_TOO_LONG_TEXT})
+	assert ce.classify(text, 124)["outcome"] == "timeout"
+
+
+# Issue #11138: the incident's API error, reported before any model call.
+ACCOUNT_CRASH_EVENT = {
+	"type": "result",
+	"subtype": "success",
+	"is_error": True,
+	"num_turns": 1,
+	"duration_ms": 355,
+	"modelUsage": {},
+	"total_cost_usd": 0,
+	"result": "API Error: 500",
+}
+
+
+def test_classify_flags_account_crash_without_model_usage() -> None:
+	verdict = ce.classify(_jsonl({"type": "system"}, ACCOUNT_CRASH_EVENT), 1)
+	# outcome and reason stay as they were; only the new flag is added.
+	assert (verdict["outcome"], verdict["reason"]) == ("crashed", "result_success")
+	assert verdict["account_crash"] is True
+	zero_usage = dict(ACCOUNT_CRASH_EVENT, usage={"input_tokens": 0, "output_tokens": 0, "server_tool_use": {"web_search_requests": 0}})
+	assert ce.classify(_jsonl(zero_usage), 1)["account_crash"] is True
+	no_turns = {key: value for key, value in ACCOUNT_CRASH_EVENT.items() if key not in ("num_turns", "modelUsage")}
+	assert ce.classify(_jsonl(no_turns), 1)["account_crash"] is True
+	# The model ran, or the crash is not an account error: never flagged.
+	not_account_crashes = [
+		(_jsonl(dict(ACCOUNT_CRASH_EVENT, num_turns=3)), 1),
+		(_jsonl(dict(ACCOUNT_CRASH_EVENT, usage={"input_tokens": 12, "output_tokens": 0})), 1),
+		(_jsonl(dict(ACCOUNT_CRASH_EVENT, modelUsage={"claude-opus-5-5": {"inputTokens": 3}})), 1),
+		(_jsonl(dict(ACCOUNT_CRASH_EVENT, is_error=False)), 1),
+		(_jsonl({"type": "system"}), 3),
+		("", 1),
+		(AUTH_FAILED, 1),
+		(LIMIT_TEXT, 1),
+		(RATE_REJECTED, 1),
+		(SUCCESS, 0),
+		(_jsonl(ACCOUNT_CRASH_EVENT), 124),
+	]
+	for text, exit_code in not_account_crashes:
+		assert ce.classify(text, exit_code)["account_crash"] is False, (text, exit_code)
+
+
 def test_classify_cli_missing_transcript_is_crashed(tmp_path: Path) -> None:
 	result = _run("classify", "--transcript", str(tmp_path / "absent.jsonl"), "--exit-code", "1")
 	assert result.returncode == 0

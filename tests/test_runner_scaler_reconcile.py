@@ -10,8 +10,21 @@ from __future__ import annotations
 import pytest
 
 from runner_scaler_fakes import JIT, OTHER_REPO, REPO, VPC, Harness, job_event
-from runner_scaler.api import ApiError
-from runner_scaler.reconcile import JIT_PLACEHOLDER, MIN_HEALTH_WINDOW_SECONDS, PENDING_RERUN_MAX_SECONDS, PENDING_RERUN_RETRY_SECONDS, Scaler, render_user_data, validate_user_data_template
+from runner_scaler.api import ApiError, RateLimited
+from runner_scaler.breaker import CLOSED
+from runner_scaler.reconcile import (
+	BOOT_REPORT_TOKEN_PLACEHOLDER,
+	BOOT_REPORT_URL_PLACEHOLDER,
+	JIT_PLACEHOLDER,
+	MIN_HEALTH_WINDOW_SECONDS,
+	PENDING_RERUN_MAX_SECONDS,
+	PENDING_RERUN_RETRY_SECONDS,
+	STALE_CHECK_RETRY_SECONDS,
+	Scaler,
+	boot_report_token,
+	render_user_data,
+	validate_user_data_template,
+)
 
 
 def test_one_droplet_per_queued_job_with_name_tags_and_user_data() -> None:
@@ -28,7 +41,17 @@ def test_one_droplet_per_queued_job_with_name_tags_and_user_data() -> None:
 	assert create[6] == VPC  # the dedicated runner VPC, never the default one
 	user_data = h.do.user_data["do-runner-digital-pa-00000001"]
 	assert JIT in user_data and JIT_PLACEHOLDER not in user_data
+	# No public URL configured: boot reports are off and both placeholders are emptied.
+	assert BOOT_REPORT_URL_PLACEHOLDER not in user_data and BOOT_REPORT_TOKEN_PLACEHOLDER not in user_data
+	assert 'BOOT_REPORT_URL=""' in user_data and 'BOOT_REPORT_TOKEN=""' in user_data
 	assert [call for call in h.github.calls if call[0] == "jit"][0] == ("jit", REPO, "do-runner-digital-pa-00000001", "do-runner")
+
+
+def test_configured_ssh_keys_go_on_every_droplet() -> None:
+	h = Harness(ssh_keys=("123",))
+	h.queue(1)
+	h.scaler.reconcile()
+	assert h.do.ssh_keys[h.do.names()[0]] == ("123",)
 
 
 def test_duplicate_and_replayed_events_never_over_create() -> None:
@@ -66,6 +89,31 @@ def test_cap_limits_creates_and_alerts_once_per_pass() -> None:
 	assert summary["created"] == 2 and len(h.do.droplets) == 2
 	assert h.alerter.keys().count("cap_reached") == 1
 	assert h.outcomes("skipped")[-1]["reason"] == "cap_reached"
+
+
+def test_per_repo_cap_limits_each_repo_and_leaves_others_free() -> None:
+	h = Harness(max_droplets=10, max_droplets_per_repo=2)
+	for job_id in range(1, 5):
+		h.queue(job_id)
+	for job_id in range(11, 13):
+		h.queue(job_id, repo=OTHER_REPO)
+	summary = h.scaler.reconcile()
+	assert summary["created"] == 4
+	assert sum(1 for n in h.do.names() if "digital-pa" in n) == 2
+	assert sum(1 for n in h.do.names() if "bitsafe" in n) == 2
+	assert h.alerter.keys().count(f"repo_cap_reached:{REPO}") == 1
+	assert "cap_reached" not in h.alerter.keys()
+	assert not any(k.startswith("queued_without_supply") for k in h.alerter.keys())
+	# The next pass counts the live droplets: still none over the per-repo cap.
+	h.scaler.reconcile()
+	assert sum(1 for n in h.do.names() if "digital-pa" in n) == 2
+
+
+def test_per_repo_cap_zero_means_only_the_overall_cap() -> None:
+	h = Harness(max_droplets=3)
+	for job_id in range(1, 6):
+		h.queue(job_id)
+	assert h.scaler.reconcile()["created"] == 3
 
 
 def test_other_labels_repos_and_events_are_ignored() -> None:
@@ -197,7 +245,8 @@ def test_do_list_failure_keeps_completions_and_alerts() -> None:
 	h = Harness()
 	h.do.fail["list"] = ApiError(503, "unavailable")
 	h.scaler.handle_event("workflow_job", job_event("completed", 1, runner_name="do-runner-digital-pa-00000009", conclusion="success"))
-	h.scaler.reconcile()
+	for _ in range(3):
+		h.scaler.reconcile()
 	assert "do_api_error" in h.alerter.keys()
 	assert h.scaler.completions  # retried next pass
 	assert h.scaler.healthy()
@@ -276,6 +325,12 @@ def test_user_data_rendering_rejects_bad_input() -> None:
 		validate_user_data_template("#!/bin/sh\necho no placeholder\n")
 	with pytest.raises(ValueError):
 		validate_user_data_template("#!/bin/sh\n__RUNNER_JIT_CONFIG__ __RUNNER_JIT_CONFIG__\n")
+	with pytest.raises(ValueError):
+		validate_user_data_template("#!/bin/sh\n__RUNNER_JIT_CONFIG__\n")  # no boot report placeholders
+	with pytest.raises(ValueError):
+		render_user_data(template, JIT, report_url="http://example.com/boot-report", report_token="a" * 64)
+	with pytest.raises(ValueError):
+		render_user_data(template, JIT, report_url="https://example.com/boot-report", report_token="not-hex")
 
 
 # --- regressions from the code review ---------------------------------------
@@ -300,7 +355,7 @@ def test_never_connected_droplet_times_out_as_a_boot_failure() -> None:
 	h.scaler.reconcile()
 	h.clock.advance(h.config.register_timeout_seconds + 1)
 	h.scaler.reconcile()
-	assert h.outcomes("boot")[0] == {"result": "failed", "reason": "register_timeout", "droplet": "do-runner-digital-pa-00000001"}
+	assert h.outcomes("boot")[0] == {"result": "failed", "reason": "register_timeout", "droplet": "do-runner-digital-pa-00000001", "reported": "none"}
 
 
 def test_powered_off_with_runner_gone_is_no_boot_failure() -> None:
@@ -464,3 +519,282 @@ def test_waiting_job_is_not_demand_until_it_is_queued_again() -> None:
 	h.queue(1)  # the environment protection rule cleared
 	h.scaler.reconcile()
 	assert len(h.do.droplets) == 1
+
+
+# --- boot reports (why a droplet powered off) --------------------------------
+
+PUBLIC_URL = "https://runner-scaler.example.app"
+
+
+def _failed_boot_with_report(h: Harness, report: dict | None) -> str:
+	h.queue(1)
+	h.scaler.reconcile()
+	name = h.do.names()[0]
+	if report is not None:
+		assert h.scaler.handle_boot_report(name, boot_report_token("s", name), report) == (202, "recorded")
+	h.do.by_name(name)["status"] = "off"
+	h.scaler.reconcile()
+	return name
+
+
+def test_user_data_carries_the_report_url_and_a_per_droplet_token() -> None:
+	h = Harness(public_url=PUBLIC_URL)
+	h.queue(1)
+	h.scaler.reconcile()
+	name = h.do.names()[0]
+	user_data = h.do.user_data[name]
+	assert f'BOOT_REPORT_URL="{PUBLIC_URL}/boot-report"' in user_data
+	assert f'BOOT_REPORT_TOKEN="{boot_report_token("s", name)}"' in user_data
+	assert "s" != boot_report_token("s", name) and boot_report_token("s", name) != boot_report_token("s", name + "x")
+
+
+def test_boot_report_explains_the_boot_failure_and_the_breaker_alert() -> None:
+	h = Harness(public_url=PUBLIC_URL, breaker_consecutive=1)
+	name = _failed_boot_with_report(h, {"result": "runner_exited", "reason": "runner_exit_1", "exit_code": 1, "diag": "line one\nAn error occurred: runner version is too old"})
+	report = h.outcomes("boot_report")[0]
+	assert report["droplet"] == name and report["result"] == "runner_exited" and report["exit_code"] == 1
+	boot = h.outcomes("boot")[0]
+	assert boot == {"result": "failed", "reason": "boot_failed", "droplet": name, "reported": "runner_exited:runner_exit_1", "exit_code": 1}
+	alert = dict(h.alerter.alerts)["breaker_open"]
+	assert "runner_exited runner_exit_1 exit_code=1" in alert and "runner version is too old" in alert
+	assert name not in h.scaler.boot_reports  # consumed by the verdict
+
+
+def test_boot_failure_without_a_report_says_so() -> None:
+	h = Harness(public_url=PUBLIC_URL, breaker_consecutive=1)
+	_failed_boot_with_report(h, None)
+	assert h.outcomes("boot")[0]["reported"] == "none"
+	assert "no boot report" in dict(h.alerter.alerts)["breaker_open"]
+
+
+def test_boot_report_rejects_a_wrong_token_or_droplet_and_bad_payloads() -> None:
+	h = Harness(public_url=PUBLIC_URL)
+	name = "do-runner-digital-pa-00000001"
+	good = {"result": "boot_failed", "reason": "apt_install_failed", "diag": "E: unable to fetch"}
+	assert h.scaler.handle_boot_report(name, boot_report_token("other", name), good)[0] == 401
+	assert h.scaler.handle_boot_report(name, boot_report_token("s", "do-runner-digital-pa-00000002"), good)[0] == 401
+	assert h.scaler.handle_boot_report("someone-else", boot_report_token("s", "someone-else"), good)[0] == 401
+	assert h.scaler.handle_boot_report("DO-RUNNER-X", boot_report_token("s", "DO-RUNNER-X"), good)[0] == 401
+	assert h.scaler.handle_boot_report(name, boot_report_token("s", name), {"result": "rm -rf"})[0] == 400
+	assert h.scaler.handle_boot_report(name, boot_report_token("s", name), ["not", "a", "dict"])[0] == 400
+	assert h.scaler.handle_boot_report(name, boot_report_token("s", name), {**good, "reason": "x; rm -rf /", "exit_code": True}) == (202, "recorded")
+	assert h.scaler.boot_reports[name]["reason"] == "unknown" and h.scaler.boot_reports[name]["exit_code"] is None
+	assert {fields["reason"] for fields in h.outcomes("boot_report_rejected")} == {"bad_token", "bad_droplet", "bad_payload"}
+	no_secret = Harness(public_url=PUBLIC_URL, webhook_secret="")
+	assert no_secret.scaler.handle_boot_report(name, boot_report_token("", name), good)[0] == 401
+	assert no_secret.outcomes("boot_report_rejected")[0]["reason"] == "no_secret"
+
+
+def test_boot_reports_are_bounded() -> None:
+	h = Harness(public_url=PUBLIC_URL)
+	for index in range(250):
+		name = f"do-runner-digital-pa-{index:08x}"
+		h.scaler.handle_boot_report(name, boot_report_token("s", name), {"result": "runner_exited", "reason": "runner_exit_0", "exit_code": 0})
+	assert len(h.scaler.boot_reports) == 200
+
+
+def _restarted(h: Harness) -> Scaler:
+	return Scaler(config=h.config, github=h.github, do=h.do, breaker=h.breaker, alerter=h.alerter, user_data_template=h.scaler.user_data_template, clock=h.clock, log=h._log, new_suffix=h._suffix)
+
+
+def test_restart_destroys_a_finished_droplet_as_runner_gone_not_register_timeout() -> None:
+	# 2026-12-16: each scaler deploy destroyed one droplet as register_timeout;
+	# it had run its job, but the new process had no memory of that.
+	h = Harness()
+	h.queue(1)
+	h.scaler.reconcile()
+	name = h.do.names()[0]
+	h.clock.advance(h.config.register_timeout_seconds + 1)
+	# The job ran and finished; GitHub removed the ephemeral runner; the droplet
+	# has not powered off yet when the restarted scaler takes its first pass.
+	del h.github.runners[REPO][name]
+	restarted = _restarted(h)
+	restarted.reconcile()
+	assert not h.do.droplets
+	assert [o["reason"] for o in h.outcomes("destroyed")] == ["runner_gone"]
+	assert h.outcomes("boot") == []
+	assert h.breaker.state == CLOSED
+
+
+def test_restart_still_times_out_an_inherited_droplet_whose_runner_never_came_online() -> None:
+	h = Harness()
+	h.queue(1)
+	h.scaler.reconcile()
+	h.clock.advance(h.config.register_timeout_seconds + 1)
+	restarted = _restarted(h)
+	restarted.reconcile()
+	assert [o["reason"] for o in h.outcomes("destroyed")] == ["register_timeout"]
+
+
+def test_same_process_droplet_without_its_runner_is_still_a_boot_failure() -> None:
+	# This process saw the whole life: a runner gone without ever running means
+	# the registration expired before the droplet connected.
+	h = Harness()
+	h.queue(1)
+	h.scaler.reconcile()
+	name = h.do.names()[0]
+	del h.github.runners[REPO][name]
+	h.clock.advance(h.config.register_timeout_seconds + 1)
+	h.scaler.reconcile()
+	assert h.outcomes("destroyed")[0]["reason"] == "register_timeout"
+	assert h.outcomes("boot")[0]["result"] == "failed"
+
+
+def test_queued_without_supply_skips_a_job_github_says_already_ran() -> None:
+	# 2026-12-16 13:46: a scaler deploy's old instance got the job's in_progress
+	# webhook; the new one's startup scan still read it queued, and idle droplets
+	# could not pick up a job that had already run: a false page.
+	h = Harness(max_droplets=0)
+	h.clock.advance(h.config.queue_alert_minutes * 60 + 1)
+	h.queue(1)
+	h.github.job_status[1] = "completed"
+	h.scaler.reconcile()
+	assert f"queued_without_supply:{REPO}" not in h.alerter.keys()
+	assert not h.scaler.queued[REPO]
+	assert h.outcomes("stale_dropped")[0]["job"] == 1
+
+
+def test_queued_without_supply_still_pages_when_the_job_lookup_fails() -> None:
+	h = Harness(max_droplets=0)
+	h.clock.advance(h.config.queue_alert_minutes * 60 + 1)
+	h.queue(1)
+	h.github.fail["job"] = ApiError(502, "bad gateway")
+	h.scaler.reconcile()
+	assert f"queued_without_supply:{REPO}" in h.alerter.keys()
+
+
+def test_queued_without_supply_checks_only_overdue_jobs() -> None:
+	h = Harness(max_droplets=0)
+	h.queue(1)
+	h.scaler.reconcile()
+	assert not [c for c in h.github.calls if c[0] == "job"]
+
+
+def test_a_single_failed_droplet_list_does_not_page() -> None:
+	# 2026-12-16 14:01: one HTTP 0 (connection error) paged; the next pass worked.
+	h = Harness()
+	h.do.fail["list"] = ApiError(0, "timed out")
+	h.scaler.reconcile()
+	h.scaler.reconcile()
+	del h.do.fail["list"]
+	h.scaler.reconcile()
+	h.do.fail["list"] = ApiError(0, "timed out")
+	h.scaler.reconcile()
+	h.scaler.reconcile()
+	# Never three in a row: the success reset the count.
+	assert "do_api_error" not in h.alerter.keys()
+	h.scaler.reconcile()
+	assert "do_api_error" in h.alerter.keys()
+
+
+def test_queued_without_supply_rereads_a_job_once_per_window_and_still_pages() -> None:
+	# Each pass (~15 s) re-reading every overdue job would spend the App's hourly
+	# budget during exactly the outage this page reports.
+	h = Harness(max_droplets=0)
+	h.clock.advance(h.config.queue_alert_minutes * 60 + 1)
+	h.queue(1)
+	h.scaler.reconcile()
+	h.clock.advance(15)
+	h.scaler.reconcile()
+	assert len([c for c in h.github.calls if c[0] == "job"]) == 1
+	assert f"queued_without_supply:{REPO}" in h.alerter.keys()
+	h.clock.advance(STALE_CHECK_RETRY_SECONDS)
+	h.scaler.reconcile()
+	assert len([c for c in h.github.calls if c[0] == "job"]) == 2
+
+
+def test_queued_without_supply_stops_job_lookups_when_rate_limited() -> None:
+	h = Harness(max_droplets=0)
+	h.clock.advance(h.config.queue_alert_minutes * 60 + 1)
+	h.queue(1)
+	h.queue(2)
+	h.github.fail["job"] = RateLimited(403, "rate limit")
+	h.scaler.reconcile()
+	assert len([c for c in h.github.calls if c[0] == "job"]) == 1
+	assert f"queued_without_supply:{REPO}" in h.alerter.keys()
+
+
+# --- warm pool (RUNNER_SCALER_WARM_POOL) -----------------------------------
+
+
+def test_warm_pool_off_by_default_keeps_old_idle_behaviour() -> None:
+	h = Harness()
+	assert h.config.warm_pool == 0
+	h.queue(1)
+	h.scaler.reconcile()
+	assert len(h.do.droplets) == 1
+
+
+def test_warm_pool_creates_spare_droplets_split_by_recent_demand() -> None:
+	h = Harness(warm_pool=3)
+	h.queue(1)
+	h.queue(2)
+	h.queue(3, repo=OTHER_REPO)
+	h.scaler.reconcile()
+	# 3 for the queued jobs, then the pool: 2 for REPO (2 of 3 jobs), 1 for OTHER_REPO.
+	assert len(h.do.droplets) == 6
+	warm = [f for f in h.outcomes("created") if f.get("warm") == 1]
+	assert sorted(f["repo"] for f in warm) == [OTHER_REPO, REPO, REPO]
+	assert h.outcomes("warm_targets")[-1]["targets"] == f"{OTHER_REPO}:1,{REPO}:2"
+
+
+def test_warm_idle_droplet_is_kept_past_the_idle_window_and_recycled_when_old() -> None:
+	h = Harness(warm_pool=1, max_lifetime_minutes=300, warm_max_age_minutes=60)
+	h.queue(1)
+	h.scaler.reconcile()
+	names = h.do.names()
+	assert len(names) == 2
+	for name in names:
+		h.github.register(REPO, name)
+	# The job ran on one droplet and completed; the other idles as the warm spare.
+	h.scaler.handle_event("workflow_job", job_event("in_progress", 1, runner_name=names[0]))
+	h.scaler.handle_event("workflow_job", job_event("completed", 1, runner_name=names[0], conclusion="success"))
+	h.scaler.reconcile()
+	assert h.do.names() == [names[1]]
+	h.clock.advance(h.config.register_timeout_seconds + 1)
+	h.scaler.reconcile()
+	# Past the idle window but inside the pool: kept.
+	assert h.do.names() == [names[1]]
+	h.clock.advance(60 * 60)
+	h.scaler.reconcile()
+	# Older than warm_max_age: destroyed and replaced by a fresh spare.
+	assert names[1] not in h.do.names()
+	assert len(h.do.droplets) == 1
+	assert any(f["reason"] == "warm_recycled" for f in h.outcomes("destroyed"))
+
+
+def test_warm_pool_never_exceeds_the_droplet_cap_and_queued_jobs_go_first() -> None:
+	h = Harness(warm_pool=5, max_droplets=3)
+	for job in (1, 2, 3):
+		h.queue(job)
+	h.scaler.reconcile()
+	assert len(h.do.droplets) == 3
+	assert not [f for f in h.outcomes("created") if f.get("warm") == 1]
+	assert "cap_reached" not in h.alerter.keys()
+
+
+def test_warm_targets_keep_the_last_split_when_the_window_is_empty() -> None:
+	h = Harness(warm_pool=2, warm_window_minutes=10)
+	h.queue(1)
+	h.scaler.reconcile()
+	first = h.scaler.warm_last
+	h.clock.advance(11 * 60)
+	assert h.scaler._warm_targets(h.clock()) == first == {REPO: 2}
+
+
+def test_warm_pool_config_from_env() -> None:
+	from runner_scaler.config import from_env as _from_env
+
+	env = {"RUNNER_SCALER_REPOS": REPO, "RUNNER_SCALER_WARM_POOL": "5", "RUNNER_SCALER_WARM_WINDOW_MINUTES": "120", "RUNNER_SCALER_WARM_MAX_AGE_MINUTES": "45"}
+	config = _from_env(env, log=lambda *a, **k: None)
+	assert (config.warm_pool, config.warm_window_minutes, config.warm_max_age_minutes) == (5, 120, 45)
+
+
+def test_warm_split_counts_busy_runners_so_a_restart_does_not_skew_it() -> None:
+	h = Harness(warm_pool=4)
+	# Right after a restart: OTHER_REPO has 3 busy runners, REPO one queued job.
+	for i in range(3):
+		h.github.register(OTHER_REPO, f"do-runner-other-{i}", busy=True)
+	h.queue(1)
+	h.scaler.reconcile()
+	assert h.scaler.warm_last == {OTHER_REPO: 3, REPO: 1}
