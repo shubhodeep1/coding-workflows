@@ -795,3 +795,286 @@ def test_implement_handoff_edit_failure_still_exits_zero(tmp_path):
 	assert "::warning::" in proc.stdout + proc.stderr
 	# No hand-off comment while the label is missing, so a retry cannot duplicate it.
 	assert _posted_bodies(calls) == []
+
+
+# ---------------------------------------------------------------------------
+# Issue #11134: "Close answered not-planned decision" (after the planner).
+
+NP_STEP = "Close answered not-planned decision"
+NP_FAKE_GH = r'''#!/usr/bin/env python3
+import json, os, sys
+args = sys.argv[1:]
+with open(os.environ["GH_LOG"], "a", encoding="utf-8") as handle:
+	handle.write(json.dumps(args) + "\n")
+if args[:2] == ["api", "user"]:
+	print(os.environ["FAKE_LOGIN"])
+	sys.exit(0)
+if args[:2] == ["issue", "edit"]:
+	if os.environ.get("FAKE_SWAP_FAIL") == "1" and "--remove-label" in args:
+		sys.exit(1)
+	if os.environ.get("FAKE_CLOSED_ADD_FAIL") == "1" and "ai:closed" in args:
+		sys.exit(1)
+	sys.exit(1 if os.environ.get("FAKE_EDIT_FAIL") == "1" else 0)
+if args[:2] == ["issue", "close"]:
+	sys.exit(1 if os.environ.get("FAKE_CLOSE_FAIL") == "1" else 0)
+if args and args[0] == "api" and "--paginate" in args:
+	if os.environ.get("FAKE_REFRESH_FAIL") == "1":
+		sys.exit(1)
+	with open(os.environ["FAKE_FRESH_COMMENTS"], encoding="utf-8") as handle:
+		sys.stdout.write(handle.read())
+	sys.exit(0)
+if args and args[0] == "api":
+	sys.exit(1 if os.environ.get("FAKE_COMMENT_FAIL") == "1" else 0)
+if args[:2] == ["label", "create"]:
+	sys.exit(0)
+sys.exit(2)
+'''
+NP_QUESTIONS_BODY = "\n".join([
+	"**Q1:** Should this issue re-deliver Phase 5a?",
+	"- **A** — Keep the decision. Build nothing here and close this issue as not planned (RECOMMENDED)",
+	"- **B** — Re-deliver Phase 5a",
+	"",
+	"<!-- ai:clarification-questions -->",
+])
+NP_ANSWER_BODY = "/answer [auto-answered-by-orchestrator]\n\nDECISIONS:\nQ1: A\n"
+NP_PLAN_OUTPUT = "\n".join([
+	"PLAN_OUTCOME: not_planned question=Q1 option=A reason=Phase 5 superseded by an owner decision",
+	"PLAN_SELF_CHECK: BLOCKER: answered decision is to build nothing; close as not planned",
+	"STATUS: NOT_CLEAR",
+])
+NP_MARKER = "<!-- ai:plan-not-planned:v1 question=Q1 option=A -->"
+
+
+def _np_comments(extra=None) -> list[dict]:
+	comments = [
+		{"id": 1, "body": NP_QUESTIONS_BODY, "created_at": "2026-12-10T10:00:00Z", "user": {"login": PIPELINE},
+			"author_association": "OWNER"},
+		{"id": 2, "body": NP_ANSWER_BODY, "created_at": "2026-12-10T11:00:00Z", "user": {"login": PIPELINE},
+			"author_association": "OWNER", "html_url": f"https://github.com/{REPO}/issues/6428#issuecomment-2"},
+	]
+	return comments + (extra or [])
+
+
+def _run_np_step(tmp_path: Path, *, output=NP_PLAN_OUTPUT, comments=None, env_extra=None, stage_helper=True,
+	fresh_comments=None):
+	work = tmp_path / "work"
+	work.mkdir(exist_ok=True)
+	if stage_helper:
+		support = work / ".codex-workflow-src" / "scripts"
+		support.mkdir(parents=True, exist_ok=True)
+		for name in ("plan_superseded_merged_pr.py", "files_touched_scope_guard.py", "auto_decisions.py"):
+			shutil.copy2(REPO_ROOT / "scripts" / name, support / name)
+	bin_dir = tmp_path / "bin"
+	bin_dir.mkdir(exist_ok=True)
+	gh = bin_dir / "gh"
+	gh.write_text(NP_FAKE_GH)
+	gh.chmod(0o755)
+	runtime = tmp_path / "runtime"
+	runtime.mkdir(exist_ok=True)
+	meta = runtime / "issue_meta.json"
+	meta.write_text(json.dumps({"number": 6428, "state": "open", "body": "Phase 5a",
+		"user": {"login": PIPELINE}, "labels": [{"name": "ai:planning"}]}))
+	(runtime / "issue_comments.json").write_text(json.dumps(_np_comments() if comments is None else comments))
+	# The step re-reads the thread before closing; by default nothing changed.
+	fresh = runtime / "fresh_comments.json"
+	fresh.write_text(json.dumps(fresh_comments) if fresh_comments is not None
+		else (runtime / "issue_comments.json").read_text())
+	parse_file = runtime / "codex_output_parse.txt"
+	parse_file.write_text(output)
+	github_output = tmp_path / "github_output"
+	github_output.write_text("")
+	log = tmp_path / "gh.log"
+	env = {
+		"PATH": f"{bin_dir}:/usr/local/bin:/usr/bin:/bin",
+		"HOME": str(tmp_path),
+		"GH_LOG": str(log), "FAKE_LOGIN": PIPELINE, "FAKE_FRESH_COMMENTS": str(fresh),
+		"GITHUB_OUTPUT": str(github_output), "RUNTIME_DIR": str(runtime),
+		"ISSUE_META_FILE": str(meta), "ISSUE_COMMENTS_FILE": str(runtime / "issue_comments.json"),
+		"CODEX_OUTPUT_PARSE_FILE": str(parse_file),
+		"ISSUE_NUMBER": "6428", "REPO_SLUG": REPO, "PLAN_NOT_PLANNED_DECISION_CLOSE_ENABLED": "true",
+		"PYTHONDONTWRITEBYTECODE": "1",
+	}
+	env.update(env_extra or {})
+	proc = subprocess.run(["bash", "-c", _step_run(NP_STEP)], cwd=str(work), env=env, text=True,
+		capture_output=True, timeout=120)
+	calls = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+	return proc, calls, github_output.read_text()
+
+
+def _np_writes(calls: list[list[str]]) -> list[list[str]]:
+	return [call for call in calls if call[:2] in (["issue", "edit"], ["issue", "close"])
+		or (call[0] == "api" and "-f" in call)]
+
+
+def test_not_planned_step_order_and_gating():
+	names = _step_names()
+	position = names.index(NP_STEP)
+	assert names.index("Fetch issue comments") < names.index("Delete clarification question comments")
+	assert names.index("Fetch issue comments") < position
+	assert names.index("Parse planning output") < position
+	assert names.index("Verify nothing-to-implement block") < position < names.index("Handle blocked planning output")
+	block = "\n".join(_step_block(NP_STEP))
+	assert ("        if: env.SKIP_PLAN != 'true' && steps.parse_plan.outputs.blocked == 'true' && "
+		"steps.parse_plan.outputs.waiting != 'true' && steps.nothing_to_implement_verify.outputs.outcome != 'closed'") in block
+	assert "        id: not_planned_decision" in block
+	assert "        continue-on-error: true" in block
+	assert "PLAN_NOT_PLANNED_DECISION_CLOSE_ENABLED: ${{ vars.PLAN_NOT_PLANNED_DECISION_CLOSE_ENABLED || 'true' }}" in block
+	handler = "\n".join(_step_block("Handle blocked planning output"))
+	assert "steps.not_planned_decision.outputs.outcome != 'closed'" in handler
+	assert "PLAN_NOT_PLANNED_DECISION_NOTE: ${{ steps.not_planned_decision.outputs.note }}" in handler
+	assert 'printf \'%s\\n\' "${PLAN_NOT_PLANNED_DECISION_NOTE}"' in handler
+
+
+def test_not_planned_step_runs_only_the_trusted_helper():
+	body = _step_run(NP_STEP)
+	assert "${{" not in body
+	assert 'python3 -I -B "${helper}" not-planned' in body
+	assert ".codex-workflow-src/scripts/plan_superseded_merged_pr.py" in body
+	assert "scripts/plan_superseded_merged_pr.py\"" not in body.replace(".codex-workflow-src/scripts/", "").replace(
+		".codex-workflow-src-main/scripts/", "")
+
+
+def test_not_planned_step_closes_in_order(tmp_path):
+	proc, calls, github_output = _run_np_step(tmp_path)
+	output = proc.stdout + proc.stderr
+	assert proc.returncode == 0, output
+	writes = _np_writes(calls)
+	# The thread is re-read once before any write.
+	refresh = [index for index, call in enumerate(calls) if call[0] == "api" and "--paginate" in call]
+	assert len(refresh) == 1 and refresh[0] < calls.index(writes[0])
+	assert writes[0][:2] == ["issue", "edit"] and "ai:not-planned-decision" in writes[0] and "ai:closed" not in writes[0]
+	assert writes[1][:2] == ["issue", "close"] and writes[1][writes[1].index("--reason") + 1] == "not planned"
+	assert writes[2][:2] == ["issue", "edit"] and "ai:closed" in writes[2]
+	for label in ("ai:planning", "ai:clarification", "ai:awaiting-approval", "ai:blocked", "ai:waiting-on-dependency"):
+		assert label in writes[2]
+	# The "Closed as not planned" comment goes last, after the close.
+	assert writes[3][0] == "api" and writes[3][1].endswith("/issues/6428/comments")
+	body = writes[3][writes[3].index("-f") + 1]
+	assert body.rstrip().endswith(NP_MARKER)
+	assert len(writes) == 4
+	assert "outcome=closed" in github_output.splitlines()
+	assert ("PLAN_SUPERSEDED_MERGED_PR issue=6428 question=Q1 option=A source=auto outcome=not_planned "
+		"label=applied close=done comment=posted") in output
+
+
+def test_not_planned_step_existing_marker_skips_the_post(tmp_path):
+	existing = {"id": 3, "body": "done\n" + NP_MARKER, "created_at": "2026-12-10T12:00:00Z", "user": {"login": PIPELINE},
+		"author_association": "OWNER"}
+	proc, calls, github_output = _run_np_step(tmp_path, comments=_np_comments([existing]))
+	output = proc.stdout + proc.stderr
+	assert not [call for call in calls if call[0] == "api" and "-f" in call]
+	assert "comment=present" in output
+	assert "outcome=closed" in github_output.splitlines()
+
+
+def test_not_planned_step_switch_off_or_no_marker_makes_no_writes(tmp_path):
+	for case, kwargs in (
+		("off", {"env_extra": {"PLAN_NOT_PLANNED_DECISION_CLOSE_ENABLED": "false"}}),
+		("no_marker", {"output": "BLOCKED: something else\nSTATUS: NOT_CLEAR"}),
+	):
+		run_dir = tmp_path / case
+		run_dir.mkdir()
+		proc, calls, github_output = _run_np_step(run_dir, **kwargs)
+		assert proc.returncode == 0, case
+		assert calls == [], case
+		assert "outcome=skipped" in github_output.splitlines(), case
+		assert "outcome=closed" not in github_output, case
+
+
+def test_not_planned_step_guard_refusal_writes_a_note(tmp_path):
+	answer = dict(_np_comments()[1], body="/answer [auto-answered-by-orchestrator]\n\nDECISIONS:\nQ1: B\n")
+	proc, calls, github_output = _run_np_step(tmp_path, comments=[_np_comments()[0], answer])
+	assert proc.returncode == 0
+	assert _np_writes(calls) == []
+	lines = github_output.splitlines()
+	assert "outcome=skipped" in lines
+	assert "note=Not-planned close skipped: pick_mismatch" in lines
+	assert "outcome=plan reason=pick_mismatch" in proc.stdout
+
+
+def test_not_planned_step_close_failure_is_failed(tmp_path):
+	proc, calls, github_output = _run_np_step(tmp_path, env_extra={"FAKE_CLOSE_FAIL": "1"})
+	output = proc.stdout + proc.stderr
+	assert proc.returncode == 0, output
+	lines = github_output.splitlines()
+	assert "outcome=failed" in lines and "outcome=closed" not in lines
+	assert "label=applied close=failed" in output
+	# No ai:closed swap after a failed close.
+	assert not [call for call in calls if call[:2] == ["issue", "edit"] and "ai:closed" in call]
+
+
+def test_not_planned_step_label_failure_closes_nothing(tmp_path):
+	proc, calls, github_output = _run_np_step(tmp_path, env_extra={"FAKE_EDIT_FAIL": "1"})
+	assert "outcome=failed" in github_output.splitlines()
+	assert not [call for call in calls if call[:2] == ["issue", "close"]]
+	assert "label=failed close=skipped" in proc.stdout + proc.stderr
+
+
+def test_not_planned_step_without_helper_plans_as_usual(tmp_path):
+	proc, calls, github_output = _run_np_step(tmp_path, stage_helper=False)
+	assert proc.returncode == 0
+	assert calls == []
+	assert "note=Not-planned close skipped: helper_missing" in github_output.splitlines()
+
+
+def test_not_planned_step_newer_answer_closes_nothing(tmp_path):
+	# Review of #11134: a newer /answer posted while planning ran wins.
+	newer = {"id": 9, "body": "/answer Q1: B", "created_at": "2026-12-10T12:00:00Z", "user": {"login": "maintainer"},
+		"author_association": "MEMBER"}
+	proc, calls, github_output = _run_np_step(tmp_path, fresh_comments=_np_comments([newer]))
+	assert proc.returncode == 0, proc.stdout + proc.stderr
+	assert _np_writes(calls) == []
+	assert "note=Not-planned close skipped: answer_superseded" in github_output.splitlines()
+
+
+def test_not_planned_step_edited_answer_closes_nothing(tmp_path):
+	# Review of #11134: an edit keeps the comment id, so the body digest decides.
+	comments = _np_comments()
+	comments[1] = dict(comments[1], body=NP_ANSWER_BODY.replace("Q1: A", "Q1: B"))
+	proc, calls, github_output = _run_np_step(tmp_path, fresh_comments=comments)
+	assert proc.returncode == 0, proc.stdout + proc.stderr
+	assert _np_writes(calls) == []
+	assert "note=Not-planned close skipped: answer_superseded" in github_output.splitlines()
+
+
+def test_not_planned_step_failed_writes_log_comment_skipped(tmp_path):
+	# No marker comment exists and none is posted, so the log must not say present.
+	for case, env_extra in (("label", {"FAKE_EDIT_FAIL": "1"}), ("close", {"FAKE_CLOSE_FAIL": "1"})):
+		run_dir = tmp_path / case
+		run_dir.mkdir()
+		proc, _calls, _github_output = _run_np_step(run_dir, env_extra=env_extra)
+		output = proc.stdout + proc.stderr
+		assert "comment=skipped" in output, (case, output)
+		assert "comment=present" not in output, (case, output)
+
+
+def test_not_planned_step_refresh_failure_closes_nothing(tmp_path):
+	proc, calls, github_output = _run_np_step(tmp_path, env_extra={"FAKE_REFRESH_FAIL": "1"})
+	assert proc.returncode == 0, proc.stdout + proc.stderr
+	assert _np_writes(calls) == []
+	assert "note=Not-planned close skipped: comments_refresh_failed" in github_output.splitlines()
+
+
+def test_not_planned_step_swap_failure_retries_the_closed_label(tmp_path):
+	proc, calls, github_output = _run_np_step(tmp_path, env_extra={"FAKE_SWAP_FAIL": "1"})
+	output = proc.stdout + proc.stderr
+	assert proc.returncode == 0, output
+	assert ["issue", "edit", "6428", "--repo", REPO, "--add-label", "ai:closed"] in calls
+	assert "closed_label=applied" in output
+	assert "outcome=closed" in github_output.splitlines()
+
+
+def test_not_planned_step_closed_label_failure_still_reports_closed_and_warns(tmp_path):
+	proc, calls, github_output = _run_np_step(tmp_path, env_extra={"FAKE_CLOSED_ADD_FAIL": "1"})
+	output = proc.stdout + proc.stderr
+	assert proc.returncode == 0, output
+	# The issue is closed, so the blocked handler must not post on it.
+	assert "outcome=closed" in github_output.splitlines()
+	assert "closed_label=failed" in output
+	assert "::warning::" in output
+
+
+def test_not_planned_step_failed_close_posts_no_closed_comment(tmp_path):
+	proc, calls, _github_output = _run_np_step(tmp_path, env_extra={"FAKE_CLOSE_FAIL": "1"})
+	assert proc.returncode == 0
+	assert not [call for call in calls if call[0] == "api" and "-f" in call]
