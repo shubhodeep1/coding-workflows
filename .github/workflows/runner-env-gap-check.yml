@@ -25,6 +25,11 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Own job (§26): 0 -> 1 job an hour (and one per manual dispatch). It holds
+  # GH_PAT (reads every consumer's job logs) plus the Telegram secrets; the
+  # other scheduled jobs here run at other times and hold different secrets,
+  # and a slow scan (up to 30 minutes when rate-limited) must not delay or
+  # fail them.
   env-gap-check:
     if: github.repository == 'shubhodeep1/coding-workflows'
     runs-on: ubuntu-26.04
@@ -38,6 +43,7 @@ jobs:
           # payload without default_branch).
           ref: ${{ github.event.repository.default_branch || github.ref_name }}
           fetch-depth: 1
+          # No later step runs git; keep the job token out of .git/config.
           persist-credentials: false
 
       - name: Scan do-runner job logs
@@ -50,6 +56,11 @@ jobs:
           set -euo pipefail
           if [ -z "${GH_TOKEN:-}" ]; then
             echo "::error::secrets.GH_PAT is required to read consumer job logs."
+            exit 1
+          fi
+          # argparse exits 2 on a bad value, which would read as "gaps found".
+          if ! [[ "${SINCE_MINUTES}" =~ ^[0-9]+$ ]]; then
+            echo "::error::since_minutes must be a whole number of minutes."
             exit 1
           fi
           body="${RUNNER_TEMP}/env-gap-telegram.txt"
