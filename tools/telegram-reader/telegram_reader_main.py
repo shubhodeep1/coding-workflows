@@ -42,8 +42,13 @@ async def main_async(environ: Mapping[str, str], stop_event: Optional[asyncio.Ev
 
 		client = TelethonReaderClient(config.session, config.api_id, config.api_hash)
 		relay = RelayApi(config.relay_url, config.reader_token)
+		if not config.bot_secret or not config.admin_chat_id:
+			# The auth_failed alert cannot be sent: say so at start, not only after a failure.
+			log_event(default_log, "alert_unconfigured")
 		outcome = await run_loop(config, client, relay, stop)
-		log_event(default_log, outcome)
+		# run_loop already logged auth_failed once; log only the clean stop here.
+		if outcome != "auth_failed":
+			log_event(default_log, outcome)
 		return 0
 	finally:
 		if installed:

@@ -47,15 +47,21 @@ DEFAULT_POLL_SECONDS = 60
 MIN_POLL_SECONDS = 10
 MAX_POLL_SECONDS = 3600
 DEFAULT_BACKFILL_HOURS = 48
+# At least 1 h: with 0 the first query would start at "now", every message it
+# returns would still be inside the settle window, and no cursor would ever be set.
+MIN_BACKFILL_HOURS = 1
 # Below the relay's minimum dedup retention (61 h), so a backfilled message
 # still finds the relay's own capture.
 MAX_BACKFILL_HOURS = 60
 MAX_ALLOWLIST = 50
 MAX_MESSAGES_PER_POLL = 200
 SETTLE_SECONDS = 30
-# The relay refuses dates older than 30 days; older messages are skipped so a
-# long outage cannot stall a chat on a message the relay will never accept.
-MAX_MESSAGE_AGE_SECONDS = 29 * 24 * 3600
+# Bounded by the backfill clamp, which sits below the relay's minimum dedup
+# retention (61 h): an older message may have lost its relay dedup entry, so
+# sending it would store a duplicate `seen_by: "reader"` record and a false
+# `reader_only` miss. Older messages are skipped and the cursor moves past them
+# (after a reader gap longer than this, a true miss in the gap goes unseen).
+MAX_MESSAGE_AGE_SECONDS = MAX_BACKFILL_HOURS * 3600
 RELAY_TIMEOUT = 10
 ALERT_TIMEOUT = 5
 ALERT_SOURCE = "shubhodeep1/coding-workflows/telegram-reader"
@@ -155,7 +161,7 @@ def config_from_env(environ: Mapping[str, str]) -> tuple[Optional[Config], str]:
 			chat_ids=chats,
 			reader_token=token,
 			poll_seconds=_bounded_int(environ.get("TG_READER_POLL_SECONDS"), DEFAULT_POLL_SECONDS, MIN_POLL_SECONDS, MAX_POLL_SECONDS),
-			backfill_hours=_bounded_int(environ.get("TG_READER_BACKFILL_HOURS"), DEFAULT_BACKFILL_HOURS, 0, MAX_BACKFILL_HOURS),
+			backfill_hours=_bounded_int(environ.get("TG_READER_BACKFILL_HOURS"), DEFAULT_BACKFILL_HOURS, MIN_BACKFILL_HOURS, MAX_BACKFILL_HOURS),
 			relay_url=relay_url,
 			bot_secret=environ.get("TG_BOT_SECRET", "").strip(),
 			admin_chat_id=environ.get("TG_ADMIN_CHAT_ID", "").strip(),

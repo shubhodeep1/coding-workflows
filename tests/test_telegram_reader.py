@@ -137,7 +137,7 @@ def test_config_defaults_and_clamping():
 	assert make_config(TG_READER_POLL_SECONDS="abc").poll_seconds == 60
 	assert make_config(TG_READER_BACKFILL_HOURS="500").backfill_hours == 60
 	assert make_config(TG_READER_BACKFILL_HOURS="-1").backfill_hours == 48
-	assert make_config(TG_READER_BACKFILL_HOURS="0").backfill_hours == 0
+	assert make_config(TG_READER_BACKFILL_HOURS="0").backfill_hours == 1
 	assert SESSION not in repr(config) and API_HASH not in repr(config) and READER_TOKEN not in repr(config)
 
 
@@ -216,7 +216,7 @@ def test_cursor_read_failure_skips_the_chat():
 
 
 def test_outgoing_and_empty_messages_are_skipped_but_advance_the_cursor():
-	client = FakeClient({BOT: [msg(5, outgoing=True), msg(6, text=""), msg(7, age=40 * 24 * 3600)]})
+	client = FakeClient({BOT: [msg(5, outgoing=True), msg(6, text=""), msg(7, age=61 * 3600)]})
 	relay = FakeRelay({BOT: 4})
 	outcome, lines = poll(client, relay)
 	assert relay.captures == []
@@ -453,6 +453,29 @@ def test_main_idles_on_invalid_config_until_stopped(capsys):
 	out = capsys.readouterr().out
 	assert out.strip() == "TG_READER outcome=config_invalid chat=none count=0"
 	assert SESSION not in out
+
+
+def test_main_logs_auth_failed_once_and_warns_when_the_alert_is_unconfigured(capsys, monkeypatch):
+	class AuthFailClient(FakeClient):
+		def __init__(self, *_args):
+			super().__init__(authorized=False)
+
+	adapter = types.ModuleType("telegram_reader_telethon")
+	adapter.TelethonReaderClient = AuthFailClient
+	monkeypatch.setitem(sys.modules, "telegram_reader_telethon", adapter)
+
+	async def go():
+		stop = asyncio.Event()
+		task = asyncio.create_task(trm.main_async(BASE_ENV, stop))
+		for _ in range(50):
+			await asyncio.sleep(0)
+		stop.set()
+		return await asyncio.wait_for(task, timeout=5)
+
+	assert asyncio.run(go()) == 0
+	lines = capsys.readouterr().out.strip().splitlines()
+	assert lines.count("TG_READER outcome=auth_failed chat=none count=0") == 1
+	assert "TG_READER outcome=alert_unconfigured chat=none count=0" in lines
 
 
 def test_telethon_adapter_builds_a_no_updates_client_and_maps_auth_errors(monkeypatch):

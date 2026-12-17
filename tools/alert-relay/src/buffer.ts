@@ -478,7 +478,10 @@ export class AlertBuffer
 			content = `${JSON.stringify(parsed)}\n`;
 			const bytes = encoder.encode(content).length;
 			const buffered = existing.rec_key.startsWith(RECORD_PREFIX) ? asBufferedRecord(await storage.get(existing.rec_key)) : null;
-			if (buffered !== null && buffered.path === existing.path) {
+			// Never in place during a flush: the flush's snapshot still holds the
+			// old content and deletes this key after its commit, which would lose
+			// the mark. Re-appending under a new key lets the next flush write it.
+			if (buffered !== null && buffered.path === existing.path && !this.flushing) {
 				await storage.put(existing.rec_key, { ...buffered, content, bytes });
 				await storage.put(BUFFERED_BYTES_KEY, Math.max(0, (await this.bufferedBytes()) + bytes - buffered.bytes));
 			} else if (PATH_RE.test(existing.path) && bytes <= MAX_RECORD_BYTES) {

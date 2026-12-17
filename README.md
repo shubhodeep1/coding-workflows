@@ -3326,7 +3326,11 @@ that adds it.
   `telegram_message_id: null` at `...-reader-<bot_id>-<id8>.json`, and the
   relay logs `ALERT_RELAY outcome=reader_only bot=<id>`: that line, and every
   `seen_by: "reader"` record, is a relay miss to fix (route the sender through
-  the relay or allow-list its bot). Dedup entries are kept
+  the relay or allow-list its bot). Exception: alerts the relay stored before
+  the Worker with these routes was deployed have no dedup entry, so the
+  reader's first backfill reports them as `reader_only` too; deploy the Worker
+  at least `TG_READER_BACKFILL_HOURS` before the reader app, or ignore
+  `reader_only` records older than the Worker deploy. Dedup entries are kept
   `READER_DEDUP_RETENTION_HOURS` (default 72, at least 61) and pruned by the
   buffer's alarm. Reader captures have their own limit,
   `READER_CAPTURE_PER_BOT_PER_MIN` (default 120), so a backfill is not
@@ -3343,13 +3347,14 @@ that adds it.
 | `ALERT_READER_TOKEN` | none (secret) | Same random value as the Worker secret of the same name. |
 | `ALERT_RELAY_URL` | `https://alert-relay.shubhodeep.workers.dev` | https only. |
 | `TG_READER_POLL_SECONDS` | `60` | Clamped to 10-3600. |
-| `TG_READER_BACKFILL_HOURS` | `48` | Clamped to 0-60. |
-| `TG_BOT_SECRET`, `TG_ADMIN_CHAT_ID` | unset | Only for the one `auth_failed` alert; unset logs `alert_skipped`. |
+| `TG_READER_BACKFILL_HOURS` | `48` | Clamped to 1-60. Messages older than 60 h are never sent (the relay's dedup entries may be gone); the cursor moves past them. |
+| `TG_BOT_SECRET`, `TG_ADMIN_CHAT_ID` | none (secret) | Set both: they send the one `auth_failed` alert the watchdog needs. Unset, the reader logs `alert_unconfigured` at start and `alert_skipped` on auth_failed. |
 
 - Logs: `TG_READER outcome=<token> chat=<bot_id|none> count=<n>` with outcomes
   `polled`, `captured`, `duplicate`, `capture_failed`, `poll_error`,
   `peer_unresolved`, `auth_failed`, `config_invalid`, `allowlist_invalid`,
-  `alert_sent`, `alert_failed`, `alert_skipped` and `stopped`. They never carry
+  `alert_sent`, `alert_failed`, `alert_skipped`, `alert_unconfigured` and
+  `stopped`. They never carry
   message text, the session, the API hash, the reader token or the bot token.
   The relay adds `ALERT_RELAY reader outcome=duplicate|refused ...` and
   `ALERT_RELAY dedup outcome=pruned entries=<n>`.
