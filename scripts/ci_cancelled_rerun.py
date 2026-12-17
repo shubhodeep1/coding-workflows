@@ -3950,6 +3950,11 @@ def _ci_backstop_newer_run_on_head(run: dict, active: list, completed: list) -> 
 	if not isinstance(head_sha, str) or not head_sha:
 		return False
 	order = (_iso_epoch(run.get("created_at")) or 0, run["id"])
+	# The group is keyed by PR number: only a newer run of the same PR can be
+	# cancelled by this run's attempt 2. An unparsed own title keeps the
+	# conservative any-PR match.
+	own_title = CI_SELF_HOSTED_FINAL_TITLE.fullmatch(run.get("display_title") or "") \
+		if isinstance(run.get("display_title"), str) else None
 	for other in list(active) + list(completed):
 		if not isinstance(other, dict) or other.get("id") == run["id"] or other.get("head_sha") != head_sha \
 				or other.get("event") != "workflow_dispatch" or not isinstance(other.get("path"), str) \
@@ -3958,7 +3963,14 @@ def _ci_backstop_newer_run_on_head(run: dict, active: list, completed: list) -> 
 				or not CI_SELF_HOSTED_FINAL_TITLE.fullmatch(other["display_title"]) \
 				or not positive_number(other.get("id")):
 			continue
-		if (_iso_epoch(other.get("created_at")) or 0, other["id"]) > order:
+		if own_title is not None \
+				and CI_SELF_HOSTED_FINAL_TITLE.fullmatch(other["display_title"]).group(1) != own_title.group(1):
+			continue
+		other_created = _iso_epoch(other.get("created_at"))
+		if other_created is None:
+			# Fail closed: an unordered same-PR run might be the newer one.
+			return True
+		if (other_created, other["id"]) > order:
 			return True
 	return False
 

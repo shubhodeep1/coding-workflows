@@ -2568,3 +2568,23 @@ def test_backstop_main_fallback_listing_drops_wedged_queued_runs():
 		mock.patch.object(HELPER, "ci_self_hosted_backstop") as backstop, contextlib.redirect_stdout(io.StringIO()):
 		HELPER.ci_self_hosted_backstop_main(HELPER.SOURCE_REPO, False)
 	assert backstop.call_args.args[1] == [run]
+
+
+def test_backstop_newer_final_ci_of_another_pr_on_the_same_head_does_not_block_the_rerun():
+	"""Issue #11421: ci-final-pr-<n> is keyed by PR number, so another PR's newer run on the same SHA is never cancelled."""
+	run = _final_run(status="completed", conclusion="cancelled", age_minutes=40)
+	unserved = _droplet_job(status="completed", conclusion="cancelled")
+	other_pr = _final_run(501, status="queued", age_minutes=10, title="CI [pr:8]")
+	lines, _reads, _cancel, post = _backstop(active=[other_pr], completed=[run], jobs={500: [unserved]})
+	assert lines == ["CI_SELF_HOSTED_BACKSTOP run=500 outcome=rerun_sent reason=cancelled_unserved"]
+	post.assert_called_once_with(HELPER.SOURCE_REPO, 500)
+
+
+def test_backstop_same_pr_run_without_created_at_counts_as_newer():
+	"""Fail closed: a same-PR, same-head final CI that cannot be ordered blocks the re-run."""
+	run = _final_run(status="completed", conclusion="cancelled", age_minutes=40)
+	unserved = _droplet_job(status="completed", conclusion="cancelled")
+	unordered = {**_final_run(499, status="queued"), "created_at": None}
+	lines, _reads, _cancel, post = _backstop(active=[unordered], completed=[run], jobs={500: [unserved]})
+	assert lines == ["CI_SELF_HOSTED_BACKSTOP run=500 outcome=skipped reason=newer_run_on_head"]
+	assert not post.called
