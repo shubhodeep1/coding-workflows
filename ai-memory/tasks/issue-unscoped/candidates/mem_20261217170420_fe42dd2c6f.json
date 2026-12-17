@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- changelog.d/11455-runner-boot-docker-compose.md:6 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The changelog names the next droplet image rebake as the rollout trigger, but the fix reaches droplets when the scaler redeploys from stable, because the scaler sends its own deployed copy of runner-boot.sh as user data (tools/runner_scaler/runner_scaler/__main__.py:30). The line also says a droplet lacking the plugin \"powers off at boot\", which the fingerprint fallback prevents.\n  WHY: Adding docker-compose-v2 to APT_PACKAGES changes bake_fingerprint() (runner-boot.sh:243), so is_baked() (line 248) is false on the current snapshot and droplets run the full install (about 4 minutes instead of about 1) until the next rebake. Operators get the wrong timing and no explanation for the slower boots. All three reviewers rated this NIT, which is mapped to low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- changelog.d/11455-runner-boot-docker-compose.md:6 | severity=NIT | confidence=4\n  PROBLEM: The changelog gets the activation trigger and its side effect wrong. The scaler sends its own deployed copy of the boot script as user data (tools/runner_scaler/runner_scaler/__main__.py:30), so the package reaches droplets when the scaler redeploys from stable, not at the next rebake. The package is part of the fingerprint (bake_fingerprint() at runner-boot.sh:243), so is_baked() at line 248 is false and main() at lines 443-451 runs the full install. The claim that a droplet lacking the plugin \"powers off at boot\" describes a state the fingerprint fallback prevents.\n  WHY: Nothing breaks, but boots take about 4 minutes instead of about 1 between the scaler deploy and the next rebake, and the changelog does not say so. The daily rebake bounds the window. Suggested fix: reword line 6 to say the fix applies once the scaler redeploys from stable, and that boots run the full install until the next daily rebake.\n- HARDENING_SUGGESTION: tools/runner_scaler/bootstrap/runner-boot.sh self_check(), line 394 (`docker compose version > /dev/null 2>&1 || fail_boot docker_compose_missing`)\n  PROBLEM: Docker's stderr is discarded, so a missing plugin and a broken plugin produce the same boot report with no docker error text. The gh check at line 391 keeps stderr.\n  WHY: Suggested fix: drop `2>&1` and update the string assertion at tests/test_runner_scaler_bootstrap.py:118 (about 2 lines changed). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- changelog.d/11455-runner-boot-docker-compose.md:6 (also tools/runner_scaler/runner_scaler/__main__.py:30,64; tools/runner_scaler/bootstrap/runner-boot.sh:243,248,443-446) | severity=NIT | confidence=4\n  PROBLEM: The changelog says the fix takes effect \"after the next droplet image rebake\", but the scaler loads this boot script from its deployed tree, so a scaler deployment makes the new package install available immediately. Until the rebake, the changed package list invalidates the baked-image fingerprint and droplets use the full install path.\n  WHY: Operators are given the wrong rollout timing and are not told that boots take the full-install path until the snapshot is refreshed.\n- HARDENING_SUGGESTION: tools/runner_scaler/bootstrap/runner-boot.sh line 394\n  PROBLEM: Redirecting stderr to `/dev/null` hides the Compose error from the boot report's captured log.\n  WHY: Suggested fix: remove `2>&1` so stderr is retained in the cloud-init log (about 1 line changed). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- changelog.d/11455-runner-boot-docker-compose.md:6 | severity=NIT | confidence=4\n  PROBLEM: The changelog names the next droplet image rebake as the rollout trigger, but the fix reaches droplets when the scaler is next deployed from stable. The scaler reads the boot script from its own deployed tree (tools/runner_scaler/runner_scaler/__main__.py:30, used as user_data_template at line 64) and passes it to every new droplet as user data, independent of any rebake.\n  WHY: No runtime failure, but operators will wait for a rebake that is not the trigger and will have no explanation when boots slow down. Adding docker-compose-v2 to APT_PACKAGES changes bake_fingerprint() (runner-boot.sh:243), so is_baked() (line 248) returns false on existing snapshots and droplets run the full install (about 4 minutes instead of about 1) until the next rebake.\n- HARDENING_SUGGESTION: tools/runner_scaler/bootstrap/runner-boot.sh line 394 (`docker compose version > /dev/null 2>&1 || fail_boot docker_compose_missing`)\n  PROBLEM: The check discards stderr, so the boot report sent by fail_boot carries no docker error text, and a missing plugin looks the same as a broken one. The neighboring `gh --version` check at line 391 and the `docker info` helper at line 236 keep diagnostics.\n  WHY: Suggested fix: `docker compose version > /dev/null || fail_boot docker_compose_missing` plus the same string update at tests/test_runner_scaler_bootstrap.py:118 (about 2 lines changed). HARDENING_RISK_SCORE: 1\n- TASK COMPLETENESS: none. All PR-description deliverables are present: runner-boot.sh:52, runner-boot.sh:394, tests/test_runner_scaler_bootstrap.py:117-118, and no DigitalOcean change.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "c693e7a877c79a09f1aee332ac64199a322bbb0e0412b40ae5bcc9d4f399b120",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11455,
+    "run_id": "50106487121",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50106487121",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261217170420_fe42dd2c6f",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11455,
+    "run_id": "50106487121"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-17T17:04:20Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
