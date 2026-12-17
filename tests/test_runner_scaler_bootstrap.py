@@ -534,6 +534,61 @@ def test_env_gap_repository_with_every_run_unread_fails() -> None:
 
 	summary = gap.check(Fake(), ["o/r"], now - timedelta(minutes=70), 8)
 	assert summary["repos_failed"] == 1 and any("jobs list failed" in e for e in summary["errors"])
+	assert summary["repos_failed_names"] == ["o/r"] and summary["logs_failed"] == []
+
+
+def test_env_gap_gaps_with_failed_listing_alert_names_repo(monkeypatch, tmp_path) -> None:
+	# #11433: gaps plus a failed listing raised TypeError in telegram_text and exited 1.
+	import json
+	from datetime import datetime, timedelta, timezone
+	gap = _env_gap()
+	now = datetime.now(timezone.utc)
+	stamp = (now - timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+	class Fake:
+		calls = 0
+
+		def get_json(self, path):
+			if path.startswith("/repos/o/bad/"):
+				raise OSError("listing down")
+			if "/workflows/11/runs" in path:
+				return {"workflow_runs": []}
+			if path.endswith("/runs/100/jobs?per_page=100"):
+				return {"jobs": [{"id": 3, "name": "lint", "labels": ["do-runner"], "status": "completed", "conclusion": "failure",
+					"completed_at": stamp, "html_url": "https://x/3", "runner_name": "r"}]}
+			if "/actions/runs?" in path:
+				return {"workflow_runs": [{"id": 100, "workflow_id": 11, "name": "Lint", "updated_at": stamp}]}
+			raise AssertionError(path)
+
+		def job_log(self, repo, job_id):
+			return "2026-12-16T08:00:00Z bash: jq: command not found"
+
+	monkeypatch.setenv("GH_TOKEN", "t")
+	monkeypatch.setattr(gap, "Client", lambda token: Fake())
+	out, tg = tmp_path / "summary.json", tmp_path / "tg.txt"
+	assert gap.main(["--repos", "o/bad,o/r", "--output", str(out), "--telegram-output", str(tg)]) == 2
+	text = tg.read_text(encoding="utf-8")
+	assert "o/r / Lint / lint: command_not_found" in text
+	assert "Not scanned (listing failed): o/bad" in text.splitlines()
+	summary = json.loads(out.read_text(encoding="utf-8"))
+	assert summary["repos_failed"] == 1 and summary["repos_failed_names"] == ["o/bad"] and summary["logs_failed"] == []
+
+
+def test_env_gap_telegram_text_lists_failed_repos_and_logs() -> None:
+	gap = _env_gap()
+	entry = {"repo": "o/r", "workflow": "W", "job": "j", "marker": "eacces", "line": "EACCES", "droplet_job": "https://x/1", "hosted_job": None}
+	text = gap.telegram_text({"gaps": [entry], "repos_failed": 1, "repos_failed_names": ["o/bad"], "logs_failed": ["o/r job 7"]})
+	assert "Not scanned (listing failed): o/bad" in text
+	assert "Not scanned (log read failed): o/r job 7" in text
+	# A summary with only the count (no names) must not join an int.
+	assert "Not scanned (listing failed): 2 repository(ies)" in gap.telegram_text({"gaps": [entry], "repos_failed": 2})
+
+
+def test_env_gap_check_declares_each_accumulator_once() -> None:
+	import inspect
+	source = inspect.getsource(_env_gap().check)
+	assert len(re.findall(r"^\tbaseline_cache\b.*=", source, re.M)) == 1
+	assert len(re.findall(r"^\trepos_failed\b[^_].*=", source, re.M)) == 1
 
 
 def test_env_gap_workflow_runs_hourly_and_alerts() -> None:
