@@ -86,6 +86,14 @@ def test_rb_judge_parser_keeps_plain_json_path(script, anchor, path_expr, tmp_pa
 	assert json.loads(out) == verdict
 
 
+@pytest.mark.parametrize("script, anchor, path_expr", RB_SNIPPETS)
+def test_rb_judge_parser_fallback_skips_object_without_a_string_action(script, anchor, path_expr, tmp_path):
+	body = _python_c_snippet(script.read_text(encoding="utf-8"), anchor, path_expr)
+	verdict = _verdict("action", "fix")
+	raw = PROSE_PREAMBLE + 'x ${X {"action": null} ' + json.dumps(verdict)
+	assert json.loads(_run_snippet(body, raw, tmp_path)) == verdict
+
+
 def _status_heredoc() -> str:
 	text = POLL_SCRIPT.read_text(encoding="utf-8")
 	start = text.index("extract_judge_json_with_status() {")
