@@ -118,6 +118,8 @@ def test_self_check_runs_before_the_runner_and_powers_off_on_failure() -> None:
 	assert re.search(r"APT_PACKAGES=\([^)]*\bdocker-compose-v2\b", TEXT)
 	assert "docker compose version > /dev/null || fail_boot docker_compose_missing" in TEXT
 	assert "hello-world" not in TEXT  # no Docker Hub pull in the self-check
+	assert TEXT.index("90-runner-lock-timeout") < TEXT.index("installdependencies.sh\" > /dev/null")
+	assert 'DPkg::Lock::Timeout \"300\";' in TEXT
 	assert TEXT.count("DPkg::Lock::Timeout=300") == 4
 
 
