@@ -25,7 +25,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 POLLER_SCRIPT = REPO_ROOT / "scripts" / "orchestrate_poll_process.sh"
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from codex_isolation_fakes import enable_fake_isolation  # noqa: E402
+from codex_isolation_fakes import enable_fake_isolation, short_temp_dir  # noqa: E402
 from agents_doc import agents_text as _agents_text_with_fragments  # noqa: E402
 
 # Upper bound for a single poller invocation under test. The mocked poller
@@ -4287,17 +4287,10 @@ sys.exit(proc.returncode)
 		# that need the scheduled path set both via env_overrides.
 		env.pop("GITHUB_EVENT_NAME", None)
 		env.pop("POLL_IDLE_TICK", None)
-		# Per-invocation RUNNER_TEMP so the job-shared poll_idle_tick and
-		# poll_release_gate_state caches cannot leak between tests. It sits
-		# next to runtime_dir (not inside it) so runtime_dir globs see no
-		# new files.
-		poller_runner_temp_dir = tmp / "runner-temp"
-		poller_runner_temp_dir.mkdir(parents=True, exist_ok=True)
 		env.update(
 			{
 				"HOME": str(home_dir),
 				"RUNTIME_DIR": str(runtime_dir),
-				"RUNNER_TEMP": str(poller_runner_temp_dir),
 				# The breaker file defaults to a shared /tmp path; a core
 				# breaker written by an earlier test would defer idle steps
 				# (POLL_BUDGET_DEFER reason=breaker). Keep it per-invocation.
@@ -4366,13 +4359,23 @@ sys.exit(proc.returncode)
 		# Judges launch Codex through scripts/codex_isolated_exec.sh; the
 		# recording fake docker runs the mock codex in the fake container.
 		env = enable_fake_isolation(bin_dir, sandbox / "scripts", env)
+		# enable_fake_isolation points RUNNER_TEMP at one short directory
+		# shared by the whole test process. Give each invocation its own so
+		# the poll_idle_tick and poll_release_gate_state caches cannot leak
+		# between tests (#11292). It must stay short (short_temp_dir): the
+		# fake broker's Unix socket path is limited to 108 bytes.
+		poller_runner_temp_dir = short_temp_dir()
+		env["RUNNER_TEMP"] = str(poller_runner_temp_dir)
 
-		proc = _run_poller_subprocess(
-			["bash", str(POLLER_SCRIPT)],
-			cwd=str(REPO_ROOT),
-			env=env,
-			sandbox=sandbox,
-		)
+		try:
+			proc = _run_poller_subprocess(
+				["bash", str(POLLER_SCRIPT)],
+				cwd=str(REPO_ROOT),
+				env=env,
+				sandbox=sandbox,
+			)
+		finally:
+			shutil.rmtree(poller_runner_temp_dir, ignore_errors=True)
 		if proc.returncode != 0:
 			raise AssertionError(
 				"poller exited non-zero\n"
