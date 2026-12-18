@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":11453,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/11453\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/11468\",\"pr_number\":11468,\"branch\":\"ai/issue-11453\",\"run_id\":\"50196291405\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/50196291405\",\"changed_files\":[\".github/workflows/clarify.yml\",\"changelog.d/11453-clarify-phase-label-fallback.md\",\"scripts/gh_helpers.sh\",\"tests/test_clarify_phase_label_fallback.py\"]}",
+  "fingerprint": "6b196f7c2da5aa7f15fe7e86729c5ae73efa321ed7ecd2bfa6d9b58479359670",
+  "lineage": {
+    "issue_number": 11453,
+    "parent_ids": [],
+    "pr_number": 11468,
+    "run_id": "50196291405",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50196291405",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/11468"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261218011609_4a16338411",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11453,
+    "level": "run",
+    "pr_number": 11468,
+    "run_id": "50196291405"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #11453: https://github.com/shubhodeep1/coding-workflows/pull/11468",
+  "timestamps": {
+    "created_at": "2026-12-18T01:16:09Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
