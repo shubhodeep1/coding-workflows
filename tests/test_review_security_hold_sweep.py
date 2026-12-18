@@ -439,3 +439,53 @@ def test_transient_retry_minutes_env_falls_back_to_30(monkeypatch, value: str | 
 	else:
 		monkeypatch.setenv("SECURITY_PASS_TRANSIENT_HOLD_RETRY_MINUTES", value)
 	assert SWEEP._transient_retry_minutes() == expected
+
+
+def _rest_comment(node: dict) -> dict:
+	return {"user": {"login": node["author"]["login"]}, "body": node["body"], "created_at": node["createdAt"]}
+
+
+@pytest.mark.parametrize("capped", [False, True])
+def test_transient_hold_beyond_comment_window_uses_full_history(monkeypatch, capsys, capped: bool) -> None:
+	# Review of #11426: when the sweep already read the full history (the page
+	# has a previous page and no current-head result), the transient check uses
+	# it too, so an older hold marker is retried and older transient dispatch
+	# markers still count toward the per-head cap.
+	filler = [{"author": {"login": "bot"}, "body": "noise", "createdAt": NOW.isoformat()}]
+	pr_payload = {**_pr(*filler), "comments": {"nodes": filler, "pageInfo": {"hasPreviousPage": True}}}
+	graphql_payload = {"data": {"repository": {
+		"defaultBranchRef": {"name": "main"},
+		"pullRequests": {"nodes": [pr_payload], "pageInfo": {"hasNextPage": False}},
+	}}}
+	hold = _transient_hold(45)
+	history = [hold]
+	if capped:
+		earlier = [_transient_hold(minutes) for minutes in (200, 150, 100)]
+		history = [*earlier, *[_transient_dispatch(item) for item in earlier], hold]
+	rest_pages = [[_rest_comment(node) for node in history + filler]]
+	calls: list[list[str]] = []
+
+	def fake_run(arguments: list[str]) -> subprocess.CompletedProcess[str]:
+		calls.append(arguments)
+		stdout = "bot\n" if arguments[:2] == ["api", "user"] else "{}"
+		return subprocess.CompletedProcess(arguments, 0, stdout, "")
+
+	monkeypatch.setattr(SWEEP, "_run_gh", fake_run)
+	monkeypatch.setattr(SWEEP, "_gh_json", lambda arguments: rest_pages if "--paginate" in arguments else graphql_payload)
+	monkeypatch.setattr(SWEEP.dt, "datetime", type("FixedDateTime", (dt.datetime,), {
+		"now": classmethod(lambda cls, tz=None: NOW),
+	}))
+	monkeypatch.setenv("SINGLE_ISSUE_SECURITY_PASS_ENABLED", "true")
+	monkeypatch.setenv("REPOSITORY", "o/r")
+	monkeypatch.setenv("SECURITY_HOLD_REVIEW_WORKFLOW", "ai-review.yml")
+	monkeypatch.delenv("SECURITY_HOLD_SWEEP_TOKEN_MODE", raising=False)
+	monkeypatch.delenv("SECURITY_HOLD_FINDING_AUTHOR_TOKEN", raising=False)
+	monkeypatch.delenv("SECURITY_PASS_TRANSIENT_HOLD_RETRY_MINUTES", raising=False)
+	assert SWEEP.main() == 0
+	out = capsys.readouterr().out
+	if capped:
+		assert not _dispatched(calls)
+		assert "kind=transient_hold outcome=skip reason=retry_cap" in out
+	else:
+		assert _dispatched(calls)
+		assert f"<!-- ai:security-followup-stale-dispatch:v1 head={HEAD} transient_hold={_hold_key(hold)} -->" in "\n".join(call[-1] for call in calls if call[:2] == ["api", "repos/o/r/issues/42/comments"])

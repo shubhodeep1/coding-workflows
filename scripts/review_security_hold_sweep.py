@@ -12,7 +12,8 @@ or PR; a later scheduled run retries it.
 Transient holds (issue #11426): when the single-issue security gate could not
 read a PR's comments (detail rate_limited or fresh_read_failed) it posts
 `<!-- ai:security-pass-transient-hold:v1 head=<sha> detail=<detail> -->`.
-The sweep reads that marker from the same GraphQL page (no new reads) and,
+The sweep reads that marker from the same GraphQL page, or from the full
+comment history when the stale check already fetched it (no new reads), and
 once it is SECURITY_PASS_TRANSIENT_HOLD_RETRY_MINUTES (default 30) old, names
 the current head, and no newer trusted result marker exists, makes one
 dispatch plus up to two marker POSTs per transient hold. The dispatch marker
@@ -431,6 +432,10 @@ def main() -> int:
 			return 0
 		for pr_payload in pull_requests.get("nodes") or []:
 			candidate = stale_candidate(pr_payload, trusted_login, stale_hours, now, sweep_marker_logins)
+			# Issue #11426: the transient-hold check sees the full history whenever
+			# it was fetched below, so a hold marker or earlier transient dispatch
+			# marker beyond the newest 100 comments still counts (no extra read).
+			transient_payload = pr_payload
 			comments_page = (pr_payload.get("comments") or {}).get("pageInfo") if isinstance(pr_payload, dict) and isinstance(pr_payload.get("comments"), dict) else None
 			if (candidate is None and isinstance(pr_payload, dict) and isinstance(pr_payload.get("number"), int)
 				and isinstance(comments_page, dict) and comments_page.get("hasPreviousPage") is True
@@ -440,10 +445,11 @@ def main() -> int:
 				if full_nodes is None:
 					_log(f"pr={pr_payload['number']} outcome=skip reason=comment_history_unavailable")
 					continue
-				candidate = stale_candidate({**pr_payload, "comments": {"nodes": full_nodes}}, trusted_login, stale_hours, now, sweep_marker_logins)
+				transient_payload = {**pr_payload, "comments": {"nodes": full_nodes}}
+				candidate = stale_candidate(transient_payload, trusted_login, stale_hours, now, sweep_marker_logins)
 			if candidate is None:
-				# Issue #11426: same page nodes, no new read.
-				transient = transient_hold_candidate(pr_payload, trusted_login, transient_retry_minutes, now, sweep_marker_logins)
+				# Issue #11426: same page or already-fetched history nodes, no new read.
+				transient = transient_hold_candidate(transient_payload, trusted_login, transient_retry_minutes, now, sweep_marker_logins)
 				if transient is None:
 					continue
 				pr_number, head_sha, detail, hold_key = transient
