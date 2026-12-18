@@ -5744,3 +5744,34 @@ zombie_queued_live_count()
 	printf '%s\t%s\n' "$((_zq_total - _zq_wedged))" "${_zq_wedged}"
 	return 0
 }
+
+# stable_direct_push_guard SOURCE REF (issue #11415)
+# Pipeline phases (review editor push, rb judge, implement, heal) never push to
+# the `stable` branch directly: commit 7a2f3128 ("[judge-fix] address
+# review-blocked issues") once landed on `stable` with no pull request because
+# the judge pushed to a PR head that was `stable` itself. A fix whose target
+# is `stable` goes through a pull request into `stable` instead.
+# REF may be a branch name, refs/heads/<name> or a refspec (`HEAD:<dst>`, with
+# an optional leading `+`); only the destination counts. SOURCE is the calling
+# step, logged sanitised to [a-z0-9_] (at most 32 characters).
+# Returns 1 after logging
+#   STABLE_DIRECT_PUSH_REFUSED source=<step> ref=refs/heads/stable
+# when the destination is `stable`, 0 otherwise. Callers fail closed with an
+# inline `case` when this helper is not available.
+stable_direct_push_guard()
+{
+	local _sdpg_source="${1:-}" _sdpg_ref="${2:-}"
+	_sdpg_source="$(printf '%s' "${_sdpg_source}" | LC_ALL=C tr '[:upper:]' '[:lower:]' | LC_ALL=C tr -c 'a-z0-9_' '_' | cut -c1-32)"
+	[ -n "${_sdpg_source}" ] || _sdpg_source="unknown"
+	_sdpg_ref="${_sdpg_ref#+}"
+	case "${_sdpg_ref}" in
+		*:*) _sdpg_ref="${_sdpg_ref##*:}" ;;
+	esac
+	_sdpg_ref="${_sdpg_ref#refs/heads/}"
+	if [ "${_sdpg_ref}" = "stable" ]; then
+		echo "STABLE_DIRECT_PUSH_REFUSED source=${_sdpg_source} ref=refs/heads/stable"
+		echo "::error::STABLE_DIRECT_PUSH_REFUSED source=${_sdpg_source}: pipeline phases never push to stable directly; open a PR into stable instead."
+		return 1
+	fi
+	return 0
+}

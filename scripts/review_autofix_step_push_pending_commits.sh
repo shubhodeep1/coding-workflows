@@ -18,6 +18,30 @@ if [[ "${TARGET_BRANCH:-}" =~ ^auto/update-workflows-[0-9a-f]{12}(-r[2-5])?$ ]];
   exit 0
 fi
 
+# Stable direct-push guard (issue #11415): a pull request whose head branch is
+# `stable` must never get a review push straight onto `stable` (commit
+# 7a2f3128 landed there with no PR). stable_direct_push_guard (gh_helpers.sh)
+# logs STABLE_DIRECT_PUSH_REFUSED source=review_push and the step fails; when
+# the helper cannot be loaded the inline case below still refuses (fail closed).
+stable_guard_rc=0
+(
+  source "${SUPPORT_SCRIPTS_DIR:-}/gh_helpers.sh" >/dev/null 2>&1 || true
+  if declare -F stable_direct_push_guard >/dev/null 2>&1; then
+    stable_direct_push_guard review_push "${TARGET_BRANCH:-}"
+  else
+    case "${TARGET_BRANCH:-}" in
+      stable|refs/heads/stable)
+        echo "STABLE_DIRECT_PUSH_REFUSED source=review_push ref=refs/heads/stable"
+        echo "::error::STABLE_DIRECT_PUSH_REFUSED source=review_push: pipeline phases never push to stable directly; open a PR into stable instead."
+        exit 1
+        ;;
+    esac
+  fi
+) || stable_guard_rc=$?
+if [ "${stable_guard_rc}" -ne 0 ]; then
+  exit 1
+fi
+
 # Pre-push stale-base gate.  Soft-exit 0 if the remote tip
 # advanced past INITIAL_HEAD_SHA with a non-autofix commit
 # during the editor run — the synchronize event from that
