@@ -1,0 +1,2 @@
+<!-- changelog: fixed -->
+- **The orchestrate-poll tests no longer inherit the CI runner's event name, temp directory or rate-limit breaker file.** On a scheduled CI run, a leaked `GITHUB_EVENT_NAME=schedule` turned on the idle-tick backoff and skipped the unblock scan on odd 15-minute ticks, which failed `test_unblock_scan_sweep_only_mode_runs_without_tracking_work`. The poller and its gate are unchanged. Refs #11292

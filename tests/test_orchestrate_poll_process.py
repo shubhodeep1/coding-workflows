@@ -4279,10 +4279,29 @@ sys.exit(proc.returncode)
 		# release-blocker reporter (producer gate, OIDC) unless a test asks.
 		for actions_identity_var in ("GITHUB_WORKFLOW_REF", "ACTIONS_ID_TOKEN_REQUEST_URL", "ACTIONS_ID_TOKEN_REQUEST_TOKEN", "RELEASE_BLOCKER_HEAL_ENABLED", "RELEASE_BLOCKER_HEAL_PY"):
 			env.pop(actions_identity_var, None)
+		# A scheduled CI run's GITHUB_EVENT_NAME=schedule must not turn on the
+		# #11106 idle backoff (gh_poll_optional_step_gate in
+		# scripts/gh_helpers.sh): it would skip idle steps such as the unblock
+		# scan on odd 15-minute ticks (#11292). POLL_IDLE_TICK is only read on
+		# scheduled runs; drop it too so a pinned tick cannot leak in. Tests
+		# that need the scheduled path set both via env_overrides.
+		env.pop("GITHUB_EVENT_NAME", None)
+		env.pop("POLL_IDLE_TICK", None)
+		# Per-invocation RUNNER_TEMP so the job-shared poll_idle_tick and
+		# poll_release_gate_state caches cannot leak between tests. It sits
+		# next to runtime_dir (not inside it) so runtime_dir globs see no
+		# new files.
+		poller_runner_temp_dir = tmp / "runner-temp"
+		poller_runner_temp_dir.mkdir(parents=True, exist_ok=True)
 		env.update(
 			{
 				"HOME": str(home_dir),
 				"RUNTIME_DIR": str(runtime_dir),
+				"RUNNER_TEMP": str(poller_runner_temp_dir),
+				# The breaker file defaults to a shared /tmp path; a core
+				# breaker written by an earlier test would defer idle steps
+				# (POLL_BUDGET_DEFER reason=breaker). Keep it per-invocation.
+				"GH_RATE_LIMIT_BREAKER_FILE": str(tmp / "gh_rate_limit_circuit_breaker"),
 				"STATE_FILE": str(runtime_dir / "state.json"),
 				"JUDGE_PROMPT_FILE": str(runtime_dir / "judge_prompt.txt"),
 				"JUDGE_OUTPUT_FILE": str(runtime_dir / "judge_output.txt"),
@@ -6336,11 +6355,40 @@ def test_unblock_scan_sweep_only_mode_runs_without_tracking_work() -> None:
 			},
 		)
 		combined_log = result["stdout"] + result["stderr"]
-		assert f"UNBLOCK_SCAN {expected}" in combined_log
+		assert f"UNBLOCK_SCAN {expected}" in combined_log, combined_log[-2000:]
 		assert "Processing tracking issue" not in combined_log
 		assert "Standalone issue stall recovery" not in combined_log
 		assert "Staged-support needs-human latch release" not in combined_log
 		assert result["api_calls"].count("search/issues") == (enabled == "true")
+
+
+def test_run_poller_ignores_runner_schedule_event_for_idle_gate() -> None:
+	"""#11292: a scheduled CI run's GITHUB_EVENT_NAME=schedule (and a pinned
+	odd POLL_IDLE_TICK) must not leak from the test runner into the poller,
+	where the #11106 idle backoff would skip the unblock scan."""
+	leaked_runner_env = {"GITHUB_EVENT_NAME": "schedule", "POLL_IDLE_TICK": "1", "POLL_IDLE_SWEEP_EVERY_N_TICKS": "2"}
+	saved_runner_env = {name: os.environ.get(name) for name in leaked_runner_env}
+	try:
+		os.environ.update(leaked_runner_env)
+		result = _run_poller(
+			state=_base_state(status="in_progress"),
+			enable_validation="false",
+			max_validate_cycles="3",
+			env_overrides={
+				"UNBLOCK_SCAN_SWEEP_ONLY": "true",
+				"UNBLOCK_JUDGE_ENABLED": "false",
+				"OPENROUTER_API_KEY": "",
+			},
+		)
+	finally:
+		for name, saved_value in saved_runner_env.items():
+			if saved_value is None:
+				os.environ.pop(name, None)
+			else:
+				os.environ[name] = saved_value
+	combined_log = result["stdout"] + result["stderr"]
+	assert "UNBLOCK_SCAN outcome=skip reason=disabled" in combined_log, combined_log[-2000:]
+	assert "POLL_IDLE_SWEEP outcome=skip" not in combined_log, combined_log[-2000:]
 
 
 def test_full_poller_without_tracking_issues_runs_standalone_recovery() -> None:
