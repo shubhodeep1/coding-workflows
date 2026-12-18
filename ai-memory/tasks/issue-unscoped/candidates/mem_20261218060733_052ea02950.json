@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"count as activity any run on the holder's head that completed after the record's `updated=`/`acquired=`, or within `MERGE_LEASE_IDLE_MINUTES` of now\" (issue #11263 plan item 1)\n  expected_change_site: scripts/pr_checks_lib.sh `_pr_head_ci_runs_pending` (the `$last_completed` jq computation) and the idle-test consumption of `PR_CHECKS_RUNS_LAST_COMPLETED_EPOCH` in scripts/review_merge_train.sh `_mt_merge_lease_tick` / `_mt_merge_lease_tick_multi`\n  confidence=4\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: _pr_head_ci_runs_pending filters runs to those matching AUTO_MERGE_WAIT_WORKFLOWS at scripts/pr_checks_lib.sh:1519-1522 (`$runs` built with `select(_wait_wf_key($wanted) != \"\")`, `_wait_wf_key` at :1468-1474, default \"CI\" at :1487), PR_CHECKS_RUNS_LAST_COMPLETED_EPOCH is computed only from that filtered list at :1528-1530, the idle checks at scripts/review_merge_train.sh:2595-2597 and 3445-3447 use only that timestamp, so a completed run from a workflow outside the list is not counted and the holder can still be revoked as idle, and the agents.d fragment says \"a run on the head\" without naming a workflow, so it overstates what the code does. Severity disagreement: openai_gpt-6-luna rated it MAJOR and z-ai_glm-5_3-flash rated it NIT. z-ai_glm-5_3-flash notes it is a plan-fidelity shortfall, not a regression. anthropic_claude-opus-5_5 and anthropic_claude-sonnet-5_5 reviewed this gap and did not adopt it. Their view is that it is within scope because the issue says to reuse the existing `actions/runs?head_sha=` read, which already applies the same filter.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- TASK_GAP (conditional; the reviewer explicitly says it is NOT reporting this and gives it only as the reading a strictly literal \"any run\" interpretation would produce)\n  Requirement: \"count as activity any run on the holder's head that completed after the record's updated=/acquired=, or within MERGE_LEASE_IDLE_MINUTES of now\"\n  Expected change site: `_pr_head_ci_runs_pending` in `scripts/pr_checks_lib.sh`\n  Evidence of absence: the completion-time max is computed only over runs in the listed wait workflows. The issue's own wording (\"final CI\", \"required CI\") and the plan's \"reuse the read, no new call\" constraint support that scope.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 2\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \"Count as activity any run on the holder's head that completed after the record's updated=/acquired=, or within MERGE_LEASE_IDLE_MINUTES of now.\"\n  Expected change site: scripts/pr_checks_lib.sh::_pr_head_ci_runs_pending and the merge-lease idle checks in scripts/review_merge_train.sh.\n  Evidence of absence: _pr_head_ci_runs_pending filters runs to those matching AUTO_MERGE_WAIT_WORKFLOWS at scripts/pr_checks_lib.sh:1519-1522, and calculates PR_CHECKS_RUNS_LAST_COMPLETED_EPOCH only from that filtered list at lines 1528-1530. AUTO_MERGE_WAIT_WORKFLOWS defaults to \"CI\" at line 1487. The idle checks in scripts/review_merge_train.sh:2595-2597 and 3445-3447 use only that timestamp, so a completed run on the holder's head from a workflow not in the configured list is not counted as activity and the holder can still be revoked as idle.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- TASK_GAP: the new \"recently completed run counts as activity\" rule only counts runs of the AUTO_MERGE_WAIT_WORKFLOWS list, not \"any run on the holder's head\".\n  Requirement: issue #11263 plan item 1 \u2014 \"count as activity any run on the holder's head that completed after the record's `updated=`/`acquired=`, or within `MERGE_LEASE_IDLE_MINUTES` of now\" (the agents.d/changelog.d fragments carry the same \"a run on the head\" wording, unqualified by workflow).\n  Expected change site: scripts/pr_checks_lib.sh `_pr_head_ci_runs_pending` (the `$last_completed` jq computation) and the idle-test consumption of `PR_CHECKS_RUNS_LAST_COMPLETED_EPOCH` in scripts/review_merge_train.sh `_mt_merge_lease_tick` / `_mt_merge_lease_tick_multi`.\n  Evidence of absence: at scripts/pr_checks_lib.sh:1520-1522, `$runs` is built as `[(.workflow_runs // [])[] | select((.id | tostring) != $self_run) | select(_wait_wf_key($wanted) != \"\")]`, where `$wanted` is the `AUTO_MERGE_WAIT_WORKFLOWS` list (default `CI`, names_csv at :1487) and `_wait_wf_key` (:1468-1474) matches only workflow names in that list (plus `[pr:N]`-titled workflow_dispatch runs). The completion-time computation at :1528-1530 uses only that filtered `$runs`, so `PR_CHECKS_RUNS_LAST_COMPLETED_EPOCH` never sees a completed run from a workflow outside the list, and such a run cannot produce `holder_recent_run_completed`. The agents.d fragment overstates the implementation. Mitigating context: the plan's own reuse-the-read constraint points at a read whose activity semantics were already wait-workflow-scoped (`MERGE_LEASE_CI_ACTIVE` uses the same filter). The #10962 `CI [pr:...]` evidence case is covered. The remaining gap only affects a holder without green CI whose only completed run after acquisition is from a workflow outside the list. This is a plan-fidelity shortfall, not a regression.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 3\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "29c7e6f77c92a105586fede7091266ffd045f8f25830ad7db310e7bdff735c77",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11269,
+    "run_id": "50233139167",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50233139167",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261218060733_052ea02950",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11269,
+    "run_id": "50233139167"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-18T06:07:33Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
