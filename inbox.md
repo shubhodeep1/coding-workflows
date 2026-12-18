@@ -23,3 +23,10 @@
 - symptom (exact error line): `Standalone PR #11449 is still in merge conflict after 3 automatic resolution attempt(s) on head e494568`; unblock judge: `fixup_head_unroutable` / `conflict_resolver_provenance_rejected`
 - first seen / how many runs: parked 2026-12-18 00:45 UTC after 3 resolver attempts
 - suspected cause (optional): the only conflict is tools/runner_scaler/runner_scaler/reconcile.py, where main added the runner-scaler warm pool (_create_for_demand targets loop, _warm_targets; changelog.d/9725-runner-scaler-warm-pool.md). The rest of the PR was approved merge_with_followup 3 times and its security audit is clean. This is your launcher code, so the watchdog leaves the merge to you.
+
+## 2026-12-18T03:58Z R5
+- repo: shubhodeep1/coding-workflows
+- run or PR link: https://github.com/shubhodeep1/coding-workflows/actions/runs/50207663020 (also 50198393678, 50166852242; branch hotfix/runner-scaler-live, workflow_dispatch)
+- symptom (exact error line): `REBAKE outcome=failed reason=verify_failed snapshot=260071727 (deleted; scaler stays on 259803326)`
+- first seen / how many runs: 2026-12-17T21:54Z; 3 failed of the last 6 (2 cancelled), run 50215684524 in progress at 03:15Z
+- suspected cause (optional): the bake step succeeds (snapshot made, 7 repos sent); the verify droplet booted from the new snapshot fails its check. Also seen in the same job: `ALERT_INBOX capture outcome=failed reason=no_token` (the relay still caught the Telegram copy).
