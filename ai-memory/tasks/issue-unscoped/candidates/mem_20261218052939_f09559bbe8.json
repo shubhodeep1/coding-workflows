@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- none (external check-run `copilot-pull-request-reviewer`, job 154897273293) | severity=low | confidence=[1]\n  flagged_by: [anthropic_claude-opus-5_5]\n  PROBLEM: The only failed check on head e30c68b5 is GitHub Copilot's hosted reviewer, which rejected the repository's custom instructions as too large (422 `custom_instructions_too_large`, \"Prompt too big after adding system message\").\n  WHY: The failure is in the external Copilot service and maps to no file in this PR, so no edit here can clear it. The reviewer rated it NIT and listed it only to account for the failed check.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- none (external check-run `copilot-pull-request-reviewer`, job 154897273293) | severity=low (source: NIT) | confidence=1\n  PROBLEM: The only failed check on head e30c68b5 is GitHub Copilot's hosted reviewer, which rejected the repository's custom instructions as too large (422 `custom_instructions_too_large`, \"Prompt too big after adding system message\").\n  WHY: The failure is in the external Copilot service and does not come from any file this PR changes. No edit within this PR can clear it.\n- HARDENING_SUGGESTIONS (1 item): tests/test_pytest_git_env_isolation.py, `_run_github_output_probes` (around line 242) and its two callers. The nested-run callers check only the return code and `\" passed\"`. Renaming or skipping `test_inherited_github_output_accepts_a_set_u_append` would silently drop the fixture check. Suggested fix: add `-rA` and assert a `PASSED ...::test_inherited_github_output_accepts_a_set_u_append` line (4-6 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTIONS (1 item): tests/test_pytest_git_env_isolation.py, `test_nested_pytest_without_github_output_passes_review_judge_probes` and `test_nested_pytest_with_runner_github_output_leaves_it_untouched`. Both assert only `returncode == 0` and `\" passed\" in stdout`, so a skip marker on the probe would silently stop the fixture regression check. Suggested fix: add `-rA` and assert a `PASSED ` line containing `::test_inherited_github_output_accepts_a_set_u_append` (about 5 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- HARDENING_SUGGESTIONS (1 item): tests/test_pytest_git_env_isolation.py, `_run_github_output_probes` argv at :242 and its callers at :252-257 and :260-266. The nested runs assert only `returncode == 0` and `\" passed\"`, so a rename, skip marker or collection error on the probe would silently drop the fixture check. The sibling test at :188-198 already guards against this. Suggested fix: add `\"-rA\"` and assert a `PASSED ` line containing `::test_inherited_github_output_accepts_a_set_u_append` (about 6 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "37e6ba81218697f7e4dc5371ddbe0c11d08fef98afe08a1fbf6db062f60f9c0e",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11476,
+    "run_id": "50223748577",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50223748577",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261218052939_f09559bbe8",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11476,
+    "run_id": "50223748577"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-18T05:29:39Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
