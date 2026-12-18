@@ -1,0 +1,16 @@
+{
+  "discovered_at": "2026-12-18T07:05:06Z",
+  "issue_number": 11417,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 003 as out-of-scope; anchor=scripts/ci_main_delta.sh:773-822; cited_path=scripts/ci_main_delta.sh; files_touched=.github/workflows/ci.yml, changelog.d/11417-plumbing-step-leg-7.md, tests/test_ci_poll_test_sharding.py.",
+  "phase": "review_autofix",
+  "pr_number": 11471,
+  "record_id": "lesson_20261218070506_9adf242a98",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "scripts/ci_main_delta.sh",
+    ".github/workflows/ci.yml",
+    "changelog.d/11417-plumbing-step-leg-7.md",
+    "tests/test_ci_poll_test_sharding.py"
+  ]
+}
