@@ -41,14 +41,20 @@ The nightly promote cycle (scripts/promote_main_cycle.sh) runs it with the
 commit the `stable` tag points at. For each key, the highest-id entry comment
 written by the pipeline login is authoritative; comments by any other account
 are ignored. An entry is ticked when that comment has a source-sha line, has
-no `<!-- ai:operator-step:done stable=<sha> -->` line yet, and
-`git -C DIR merge-base --is-ancestor <source> <stable>` succeeds. Ticking
+no `<!-- ai:operator-step:done stable=<sha> -->` line yet, every unticked
+step is a release step (`_is_release_entry`, the same rule `resolve` uses),
+and `git -C DIR merge-base --is-ancestor <source> <stable>` succeeds. An
+entry that holds a human step (a secret, a setting, a deploy, a go-live
+switch) is never ticked by the release reaching `stable`: its outcome is
+`human_steps`. Before this guard (dormant-work audit of 2026-12-12, Refs
+#11183) the promote cycle ticked 29 such entries in this repository, among
+them GitHub App, ruleset and go-live steps, and so hid them from operators. Ticking
 appends one new comment for the key (every `- [ ]` becomes `- [x]`, plus the
 done marker); older comments are never edited. A commit git cannot find is
 not ticked, and `tick` never creates a tracker. Output is one JSON
 line: `issue`, `stable`, `ticked` (keys), `skipped` (`{reason: count}`).
 Each key logs `OPERATOR_STEP_TICK key= outcome=ticked|already_done|
-no_source_sha|not_ancestor|unknown_commit|unverified stable=` on stderr. The
+no_source_sha|human_steps|not_ancestor|unknown_commit|unverified stable=` on stderr. The
 needs-human digest (below) is a different issue and is never touched.
 
 Signed job-token comments (scripts/comment_signature.py, PR #9643). Every
@@ -77,9 +83,10 @@ Daily observable tick (pipeline-human-wait-elimination plan, Phase 9, #10118):
 `0 6 * * *` schedule only) runs it through scripts/operator_step_daily_tick.sh
 with GH_PAT, so the trusted login is the PAT login read from `/user`.
 Without `--observable` (the promote cycle) `tick` behaves exactly as above.
-With it, an entry that has no source-sha line and at least one unticked step
-is also ticked when every unticked step names a condition the pipeline can
-observe and every condition holds:
+With it, an entry that has no source-sha line and at least one unticked step,
+or a sourced entry that holds a human step (outcome `human_steps` above), in
+both cases with every `- [ ]` row parsed, is also ticked when every unticked
+step names a condition the pipeline can observe and every condition holds:
 
 - `conditional_not_a_gate`: "only when/if ... run `/cmd`"; not a gate, always met.
 - `stable_release`: "stable ... contains/includes #N"; every `#N` in the step
@@ -134,7 +141,10 @@ release verb naming `stable` or the consumer sync. A step whose own dormant
 line names anything else is a human step whatever its title says, a
 title-only step whose title names a secret, token, credential, password,
 variable, setting, permission, account or key is a human step too, and an
-entry that also holds a real human step (a secret, a setting) is never ticked. Containment is `GET compare/<source>...stable`:
+entry that also holds a real human step (a secret, a setting) is never ticked.
+Every `- [ ]` row must be a step the parser reads: a row it cannot read (e.g.
+a title broken over two lines) counts as a human step, so such an entry skips
+as `not_release` (`_is_release_entry`, shared with `tick`). Containment is `GET compare/<source>...stable`:
 only `ahead` or `identical` count; `behind`, `diverged` or an unreadable
 status do not. Compares are cached per commit and capped at
 MAX_RESOLVE_COMPARES per run, oldest entry first; the first compare error
@@ -825,7 +835,21 @@ def tick(repo: str, stable_sha: str, repo_dir: str = ".", trusted_login: str | N
 			outcome = "already_done"
 		elif not source_match:
 			outcome = "no_source_sha"
-			if observable and _unticked_step_blocks(body):
+			# Observed only when every `- [ ]` row is a parsed step: _render_ticked
+			# flips every row, so an unparsed human row would be ticked too.
+			if observable and _unticked_step_blocks(body) and _count_unticked(body) == len(_unticked_step_blocks(body)):
+				observed = _observe_entry(repo, body, repo_dir, stable_sha, observe_cache)
+				outcome = observed[0]
+		elif _count_unticked(body) and (_count_unticked(body) != len(_unticked_steps(body))
+				or not _is_release_entry(body)):
+			# A human step is never done because the release shipped: leave the
+			# entry open. The daily tick may still observe its conditions
+			# (fail-closed, same as an unsourced entry). A `- [ ]` row the step
+			# parser cannot read (e.g. a multiline title) counts as a human step:
+			# _render_ticked would flip it, but neither _is_release_entry nor
+			# _observe_entry can see it, so such an entry is never observed.
+			outcome = "human_steps"
+			if observable and _count_unticked(body) == len(_unticked_steps(body)):
 				observed = _observe_entry(repo, body, repo_dir, stable_sha, observe_cache)
 				outcome = observed[0]
 		else:
@@ -1131,7 +1155,8 @@ def _check_stable_release(repo: str, numbers: list[int], repo_dir: str, stable_s
 
 
 def _observe_entry(repo: str, body: str, repo_dir: str, stable_sha: str, cache: dict) -> tuple[str, list[str], str]:
-	"""(outcome, reasons, done text) for an entry without a source commit.
+	"""(outcome, reasons, done text) for an entry without a source commit, or a
+	sourced entry that holds a human step (the daily tick's `human_steps` path).
 
 	Every unticked step is classified before any API call; one unrecognised
 	step keeps the entry open. Checks stop at the first step that is not met.
@@ -1222,9 +1247,15 @@ def _unticked_step_blocks(body: str) -> list[tuple[str, list[str]]]:
 
 
 def _is_release_entry(body: str) -> bool:
-	"""True when at least one step is unticked and every unticked step is a release step."""
+	"""True when at least one step is unticked and every unticked step is a release step.
+
+	Every `- [ ]` row must be a step the parser reads: _render_resolved and
+	_render_ticked flip every `- [ ]` row, so a row the parser cannot read
+	(e.g. a title broken over two lines) counts as a human step, for `resolve`
+	and `tick` alike.
+	"""
 	steps = _unticked_steps(body)
-	return bool(steps) and all(
+	return bool(steps) and len(steps) == _count_unticked(body) and all(
 		# The step's own dormant line decides; a release-verb title counts only
 		# for a step that has no dormant line, so a human step such as "Sync the
 		# DEPLOY_TOKEN secret to the stable environment" (dormant `DEPLOY_TOKEN`)

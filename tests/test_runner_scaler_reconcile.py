@@ -712,3 +712,120 @@ def test_queued_without_supply_stops_job_lookups_when_rate_limited() -> None:
 	h.scaler.reconcile()
 	assert len([c for c in h.github.calls if c[0] == "job"]) == 1
 	assert f"queued_without_supply:{REPO}" in h.alerter.keys()
+
+
+# --- warm pool (RUNNER_SCALER_WARM_POOL) -----------------------------------
+
+
+def test_warm_pool_off_by_default_keeps_old_idle_behaviour() -> None:
+	h = Harness()
+	assert h.config.warm_pool == 0
+	h.queue(1)
+	h.scaler.reconcile()
+	assert len(h.do.droplets) == 1
+
+
+def test_warm_pool_creates_spare_droplets_split_by_recent_demand() -> None:
+	h = Harness(warm_pool=3)
+	h.queue(1)
+	h.queue(2)
+	h.queue(3, repo=OTHER_REPO)
+	h.scaler.reconcile()
+	# 3 for the queued jobs, then the pool: 2 for REPO (2 of 3 jobs), 1 for OTHER_REPO.
+	assert len(h.do.droplets) == 6
+	warm = [f for f in h.outcomes("created") if f.get("warm") == 1]
+	assert sorted(f["repo"] for f in warm) == [OTHER_REPO, REPO, REPO]
+	assert h.outcomes("warm_targets")[-1]["targets"] == f"{OTHER_REPO}:1,{REPO}:2"
+
+
+def test_warm_idle_droplet_is_kept_past_the_idle_window_and_recycled_when_old() -> None:
+	h = Harness(warm_pool=1, max_lifetime_minutes=300, warm_max_age_minutes=60)
+	h.queue(1)
+	h.scaler.reconcile()
+	names = h.do.names()
+	assert len(names) == 2
+	for name in names:
+		h.github.register(REPO, name)
+	# The job ran on one droplet and completed; the other idles as the warm spare.
+	h.scaler.handle_event("workflow_job", job_event("in_progress", 1, runner_name=names[0]))
+	h.scaler.handle_event("workflow_job", job_event("completed", 1, runner_name=names[0], conclusion="success"))
+	h.scaler.reconcile()
+	assert h.do.names() == [names[1]]
+	h.clock.advance(h.config.register_timeout_seconds + 1)
+	h.scaler.reconcile()
+	# Past the idle window but inside the pool: kept.
+	assert h.do.names() == [names[1]]
+	h.clock.advance(60 * 60)
+	h.scaler.reconcile()
+	# Older than warm_max_age: destroyed and replaced by a fresh spare.
+	assert names[1] not in h.do.names()
+	assert len(h.do.droplets) == 1
+	assert any(f["reason"] == "warm_recycled" for f in h.outcomes("destroyed"))
+
+
+def test_warm_pool_never_exceeds_the_droplet_cap_and_queued_jobs_go_first() -> None:
+	h = Harness(warm_pool=5, max_droplets=3)
+	for job in (1, 2, 3):
+		h.queue(job)
+	h.scaler.reconcile()
+	assert len(h.do.droplets) == 3
+	assert not [f for f in h.outcomes("created") if f.get("warm") == 1]
+	assert "cap_reached" not in h.alerter.keys()
+
+
+def test_warm_targets_keep_the_last_split_when_the_window_is_empty() -> None:
+	h = Harness(warm_pool=2, warm_window_minutes=10)
+	h.queue(1)
+	h.scaler.reconcile()
+	first = h.scaler.warm_last
+	h.clock.advance(11 * 60)
+	assert h.scaler._warm_targets(h.clock()) == first == {REPO: 2}
+
+
+def test_warm_pool_config_from_env() -> None:
+	from runner_scaler.config import from_env as _from_env
+
+	env = {"RUNNER_SCALER_REPOS": REPO, "RUNNER_SCALER_WARM_POOL": "5", "RUNNER_SCALER_WARM_WINDOW_MINUTES": "120", "RUNNER_SCALER_WARM_MAX_AGE_MINUTES": "45"}
+	config = _from_env(env, log=lambda *a, **k: None)
+	assert (config.warm_pool, config.warm_window_minutes, config.warm_max_age_minutes) == (5, 120, 45)
+
+
+def test_warm_split_counts_busy_runners_so_a_restart_does_not_skew_it() -> None:
+	h = Harness(warm_pool=4)
+	# Right after a restart: OTHER_REPO has 3 busy runners, REPO one queued job.
+	for i in range(3):
+		h.github.register(OTHER_REPO, f"do-runner-other-{i}", busy=True)
+	h.queue(1)
+	h.scaler.reconcile()
+	assert h.scaler.warm_last == {OTHER_REPO: 3, REPO: 1}
+
+
+def test_dynamic_warm_pool_grows_with_a_burst_and_falls_back_to_the_floor() -> None:
+	h = Harness(warm_pool=2, warm_pool_max=12, warm_rate_window_minutes=10, warm_boot_minutes=2, warm_headroom_percent=150)
+	h.queue(1)
+	h.scaler.reconcile()
+	# 1 job in 10 min -> 0.3 expected during a boot -> the floor of 2.
+	assert sum(h.scaler.warm_last.values()) == 2
+	for job in range(2, 32):
+		h.queue(job)
+	assert h.scaler._warm_pool_size(h.clock()) == 10  # 31 jobs/10 min x 2 min x 1.5 = 9.3 -> 10
+	for job in range(32, 80):
+		h.queue(job)
+	assert h.scaler._warm_pool_size(h.clock()) == 12  # capped at the ceiling
+	h.clock.advance(11 * 60)
+	assert h.scaler._warm_pool_size(h.clock()) == 2  # lull: back to the floor
+
+
+def test_fixed_warm_pool_when_no_ceiling_is_set() -> None:
+	h = Harness(warm_pool=5)
+	for job in range(1, 50):
+		h.queue(job)
+	assert h.scaler._warm_pool_size(h.clock()) == 5
+
+
+def test_dynamic_warm_pool_config_from_env() -> None:
+	from runner_scaler.config import from_env as _from_env
+
+	env = {"RUNNER_SCALER_REPOS": REPO, "RUNNER_SCALER_WARM_POOL": "2", "RUNNER_SCALER_WARM_POOL_MAX": "12", "RUNNER_SCALER_WARM_RATE_WINDOW_MINUTES": "5", "RUNNER_SCALER_WARM_BOOT_MINUTES": "3", "RUNNER_SCALER_WARM_HEADROOM_PERCENT": "200"}
+	c = _from_env(env, log=lambda *a, **k: None)
+	assert (c.warm_pool, c.warm_pool_max, c.warm_rate_window_minutes, c.warm_boot_minutes, c.warm_headroom_percent) == (2, 12, 5, 3, 200)

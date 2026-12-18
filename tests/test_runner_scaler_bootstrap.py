@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 
 import pytest
@@ -114,10 +115,17 @@ def test_self_check_runs_before_the_runner_and_powers_off_on_failure() -> None:
 	for command in ("docker", "gh", "git", "jq", "shellcheck", "python3"):
 		assert re.search(rf"SELF_CHECK_COMMANDS=\([^)]*\b{command}\b", TEXT), command
 	assert 'docker info' in TEXT and "python3 -m venv" in TEXT
-	assert re.search(r"APT_PACKAGES=\([^)]*\bdocker-compose-v2\b", TEXT)
+	for package in ("docker-ce", "docker-compose-plugin", "docker-ce-rootless-extras", "uidmap"):
+		assert re.search(rf"DOCKER_PACKAGES=\([^)]*\b{re.escape(package)}\b", TEXT), package
+	assert not re.search(r"APT_PACKAGES=\([^)]*\bdocker\.io\b", TEXT)
+	assert 'DOCKER_APT_KEY_FINGERPRINT="9DC858229FC7DD38854AE2D88D81803C0EBFCD88"' in TEXT
+	assert "command -v dockerd-rootless.sh > /dev/null || fail_boot docker_rootless_missing" in TEXT
+	assert '"${APT_PACKAGES[*]} ${DOCKER_PACKAGES[*]}"' in TEXT.split("bake_fingerprint()", 1)[1].split("sha256sum", 1)[0]
 	assert "docker compose version > /dev/null || fail_boot docker_compose_missing" in TEXT
 	assert "hello-world" not in TEXT  # no Docker Hub pull in the self-check
-	assert TEXT.count("DPkg::Lock::Timeout=300") == 4
+	assert TEXT.index("90-runner-lock-timeout") < TEXT.index("installdependencies.sh\" > /dev/null")
+	assert 'DPkg::Lock::Timeout \"300\";' in TEXT
+	assert TEXT.count("DPkg::Lock::Timeout=300") == 6
 
 
 def test_runner_runs_unprivileged_and_the_droplet_holds_no_scaler_credential() -> None:
@@ -257,7 +265,7 @@ def test_bake_mode_installs_prewarms_marks_and_powers_off_without_a_runner() -> 
 def test_baked_image_skips_installs_only_when_the_fingerprint_matches() -> None:
 	main = TEXT[TEXT.index("main()\n{"):]
 	assert '[ "${JIT_CONFIG}" != "BAKE" ] && is_baked' in main
-	for step in ("retry install_packages", "retry install_gh", "retry install_runner"):
+	for step in ("retry install_packages", "retry install_gh", "retry install_docker", "retry install_runner"):
 		guard = main.rfind('if [ "${baked}" = false ]; then', 0, main.index(step))
 		assert guard != -1, step
 	fingerprint = TEXT[TEXT.index("bake_fingerprint()"):TEXT.index("is_baked()")]
@@ -535,6 +543,61 @@ def test_env_gap_repository_with_every_run_unread_fails() -> None:
 
 	summary = gap.check(Fake(), ["o/r"], now - timedelta(minutes=70), 8)
 	assert summary["repos_failed"] == 1 and any("jobs list failed" in e for e in summary["errors"])
+	assert summary["repos_failed_names"] == ["o/r"] and summary["logs_failed"] == []
+
+
+def test_env_gap_gaps_with_failed_listing_alert_names_repo(monkeypatch, tmp_path) -> None:
+	# #11433: gaps plus a failed listing raised TypeError in telegram_text and exited 1.
+	import json
+	from datetime import datetime, timedelta, timezone
+	gap = _env_gap()
+	now = datetime.now(timezone.utc)
+	stamp = (now - timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+	class Fake:
+		calls = 0
+
+		def get_json(self, path):
+			if path.startswith("/repos/o/bad/"):
+				raise OSError("listing down")
+			if "/workflows/11/runs" in path:
+				return {"workflow_runs": []}
+			if path.endswith("/runs/100/jobs?per_page=100"):
+				return {"jobs": [{"id": 3, "name": "lint", "labels": ["do-runner"], "status": "completed", "conclusion": "failure",
+					"completed_at": stamp, "html_url": "https://x/3", "runner_name": "r"}]}
+			if "/actions/runs?" in path:
+				return {"workflow_runs": [{"id": 100, "workflow_id": 11, "name": "Lint", "updated_at": stamp}]}
+			raise AssertionError(path)
+
+		def job_log(self, repo, job_id):
+			return "2026-12-16T08:00:00Z bash: jq: command not found"
+
+	monkeypatch.setenv("GH_TOKEN", "t")
+	monkeypatch.setattr(gap, "Client", lambda token: Fake())
+	out, tg = tmp_path / "summary.json", tmp_path / "tg.txt"
+	assert gap.main(["--repos", "o/bad,o/r", "--output", str(out), "--telegram-output", str(tg)]) == 2
+	text = tg.read_text(encoding="utf-8")
+	assert "o/r / Lint / lint: command_not_found" in text
+	assert "Not scanned (listing failed): o/bad" in text.splitlines()
+	summary = json.loads(out.read_text(encoding="utf-8"))
+	assert summary["repos_failed"] == 1 and summary["repos_failed_names"] == ["o/bad"] and summary["logs_failed"] == []
+
+
+def test_env_gap_telegram_text_lists_failed_repos_and_logs() -> None:
+	gap = _env_gap()
+	entry = {"repo": "o/r", "workflow": "W", "job": "j", "marker": "eacces", "line": "EACCES", "droplet_job": "https://x/1", "hosted_job": None}
+	text = gap.telegram_text({"gaps": [entry], "repos_failed": 1, "repos_failed_names": ["o/bad"], "logs_failed": ["o/r job 7"]})
+	assert "Not scanned (listing failed): o/bad" in text
+	assert "Not scanned (log read failed): o/r job 7" in text
+	# A summary with only the count (no names) must not join an int.
+	assert "Not scanned (listing failed): 2 repository(ies)" in gap.telegram_text({"gaps": [entry], "repos_failed": 2})
+
+
+def test_env_gap_check_declares_each_accumulator_once() -> None:
+	import inspect
+	source = inspect.getsource(_env_gap().check)
+	assert len(re.findall(r"^\tbaseline_cache\b.*=", source, re.M)) == 1
+	assert len(re.findall(r"^\trepos_failed\b[^_].*=", source, re.M)) == 1
 
 
 def test_env_gap_workflow_runs_hourly_and_alerts() -> None:
@@ -626,6 +689,78 @@ def test_droplet_keeps_only_its_own_repositorys_preloaded_clone(tmp_path) -> Non
 	assert prune(jit) == ["b.io"]
 	prepare()
 	assert prune("not-a-jit-config") == []
+
+
+def _boot_main_script(tmp_path: Path, baked: bool, create_cache: bool) -> tuple[str, Path, Path]:
+	"""Run runner-boot.sh's real create_runner_user, configure_runner_env,
+	self_check and main under stubs (#11412): every boot path must leave a
+	runner-writable tool cache before run.sh, or fail the boot."""
+	funcs = (
+		TEXT[TEXT.index("create_runner_user()\n{"):TEXT.index("wait_for_docker()\n{")]
+		+ TEXT[TEXT.index("self_check()\n{"):TEXT.index("jit_repo()\n{")]
+		+ TEXT[TEXT.index("main()\n{"):TEXT.rindex('main "$@"')]
+	)
+	root = tmp_path / "root"
+	for sub in ("etc/sudoers.d", "usr/local"):
+		(root / sub).mkdir(parents=True)
+	funcs = funcs.replace("/etc/sudoers.d/", f"{root}/etc/sudoers.d/").replace("/usr/local/", f"{root}/usr/local/")
+	funcs = funcs.replace("/tmp/runner-exit-diag.log", f"{tmp_path}/runner-exit-diag.log")
+	runner_dir = tmp_path / "runner"
+	runner_dir.mkdir()
+	cache = tmp_path / "hostedtoolcache"
+	log = tmp_path / "boot.log"
+	run_sh = runner_dir / "run.sh"
+	run_sh.write_text(f'#!/usr/bin/env bash\nif [ -d "{cache}" ] && [ -w "{cache}" ]; then echo "RUN cache_writable=1" >> "{log}"; else echo "RUN cache_writable=0" >> "{log}"; fi\n', encoding="utf-8")
+	run_sh.chmod(0o755)
+	stubs = "\n".join([
+		f'RUNNER_USER="$(id -un)"; RUNNER_DIR="{runner_dir}"; TOOL_CACHE_DIR="{cache}"',
+		f'SELF_CHECK_COMMANDS=(); MIN_FREE_DISK_GB=0; JIT_CONFIG="{"A" * 120}"; RUN_LOG="{tmp_path}/run.log"; BOOT_LOG="{log}"',
+		f'CREATE_CACHE={1 if create_cache else 0}; BAKED={1 if baked else 0}',
+		"for stub in console boot_report shutdown poweroff sync systemctl useradd usermod chown chgrp chmod prune_preloaded_repos check_toolcache_python wait_for_docker gh python3 bake_fingerprint id; do eval \"${stub}() { return 0; }\"; done",
+		"df() { printf 'Avail\\n50G\\n'; }",
+		'retry() { "$@"; }',
+		'install_packages() { echo "INSTALL packages" >> "${BOOT_LOG}"; }',
+		'install_gh() { echo "INSTALL gh" >> "${BOOT_LOG}"; }',
+		'install_runner() { echo "INSTALL runner" >> "${BOOT_LOG}"; }',
+		'is_baked() { [ "${BAKED}" = 1 ]; }',
+		'fail_boot() { echo "FAIL $1" >> "${BOOT_LOG}"; exit 1; }',
+		'runuser() { shift 3; "$@"; }',
+		'install() { [ "${CREATE_CACHE}" = 1 ] && command mkdir -p "${@: -1}"; return 0; }',
+	])
+	return f"{stubs}\n{funcs}\nmain\n", log, cache
+
+
+def _run_boot_main(tmp_path: Path, baked: bool, create_cache: bool):
+	import subprocess
+	script, log, cache = _boot_main_script(tmp_path, baked, create_cache)
+	result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=False)
+	lines = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+	return result, lines, cache
+
+
+def test_baked_snapshot_boot_creates_tool_cache_before_the_runner_starts(tmp_path) -> None:
+	for baked in (True, False):
+		case = tmp_path / ("baked" if baked else "fresh")
+		case.mkdir()
+		result, lines, cache = _run_boot_main(case, baked=baked, create_cache=True)
+		assert result.returncode == 0, (baked, result.stderr, lines)
+		assert not [line for line in lines if line.startswith("FAIL")], lines
+		assert any(line.startswith("INSTALL") for line in lines) is (not baked), lines
+		assert cache.is_dir() and os.access(cache, os.W_OK)
+		env = (case / "runner" / ".env").read_text(encoding="utf-8").splitlines()
+		assert f"RUNNER_TOOL_CACHE={cache}" in env and f"AGENT_TOOLSDIRECTORY={cache}" in env
+		# run.sh saw the cache already in place and writable.
+		assert lines[-1] == "RUN cache_writable=1", lines
+
+
+def test_baked_snapshot_boot_fails_without_a_writable_tool_cache(tmp_path) -> None:
+	result, lines, cache = _run_boot_main(tmp_path, baked=True, create_cache=False)
+	assert result.returncode != 0
+	assert "FAIL tool_cache_unwritable" in lines, (lines, result.stderr)
+	assert not [line for line in lines if line.startswith("RUN")], lines
+	assert not cache.exists()
+	bake = TEXT[TEXT.index("bake()\n{"):TEXT.index("self_check()\n{")]
+	assert bake.index("\tself_check\n") < bake.index('bake_fingerprint > "${BAKE_MARKER}"')
 
 
 def test_runner_user_can_recreate_a_deleted_tool_cache() -> None:

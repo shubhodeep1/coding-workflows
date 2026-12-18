@@ -49,10 +49,19 @@ RUNNER_HOME="/home/${RUNNER_USER}"
 RUNNER_DIR="${RUNNER_HOME}/actions-runner"
 MIN_FREE_DISK_GB=10
 APT_PACKAGES=(
-	build-essential ca-certificates curl docker-buildx docker-compose-v2 docker.io file gawk git gnupg jq
+	build-essential ca-certificates curl file gawk git gnupg jq
 	nodejs npm python3 python3-pip python3-venv ripgrep rsync shellcheck tree unzip
 	uuid-runtime xz-utils zip
 )
+# Docker from Docker's own apt repository, as on GitHub-hosted runners, not
+# Ubuntu's docker.io: the validation harness sandbox adds
+# docker-ce-rootless-extras, which only works beside docker-ce (2026-12-18:
+# rootless_dockerd_start_timeout on droplets).
+DOCKER_PACKAGES=(
+	containerd.io docker-buildx-plugin docker-ce docker-ce-cli docker-ce-rootless-extras
+	docker-compose-plugin slirp4netns uidmap
+)
+DOCKER_APT_KEY_FINGERPRINT="9DC858229FC7DD38854AE2D88D81803C0EBFCD88"
 SELF_CHECK_COMMANDS=(docker gh git jq shellcheck rg gawk node npm python3 curl make unzip zip)
 JIT_CONFIG="__RUNNER_JIT_CONFIG__"
 BOOT_REPORT_URL="__BOOT_REPORT_URL__"
@@ -167,6 +176,25 @@ install_gh()
 	apt-get -o DPkg::Lock::Timeout=300 update -q && apt-get -o DPkg::Lock::Timeout=300 install -y -q --no-install-recommends gh
 }
 
+install_docker()
+{
+	# Docker's apt repository; the key is checked against the pinned fingerprint
+	# (the same one scripts/validation_harness_sandbox.sh pins).
+	local key_tmp="/tmp/docker-apt.gpg" fingerprint codename
+	install -d -m 0755 /etc/apt/keyrings || return 1
+	curl -fsSL --retry 3 https://download.docker.com/linux/ubuntu/gpg -o "${key_tmp}" || return 1
+	fingerprint="$(gpg --show-keys --with-colons "${key_tmp}" 2> /dev/null | awk -F: '$1 == "fpr" { print $10; exit }')"
+	if [ "${fingerprint}" != "${DOCKER_APT_KEY_FINGERPRINT}" ]; then
+		console "outcome=retry step=install_docker reason=key_fingerprint_mismatch"
+		return 1
+	fi
+	gpg --dearmor --yes -o /etc/apt/keyrings/docker.gpg "${key_tmp}" || return 1
+	chmod 0644 /etc/apt/keyrings/docker.gpg || return 1
+	codename="$(. /etc/os-release && printf '%s' "${VERSION_CODENAME}")"
+	printf 'deb [arch=%s signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/ubuntu %s stable\n' "$(dpkg --print-architecture)" "${codename}" > /etc/apt/sources.list.d/docker.list || return 1
+	apt-get -o DPkg::Lock::Timeout=300 update -q && apt-get -o DPkg::Lock::Timeout=300 install -y -q --no-install-recommends "${DOCKER_PACKAGES[@]}"
+}
+
 install_runner()
 {
 	local tarball="/tmp/actions-runner-${RUNNER_VERSION}.tar.gz"
@@ -180,6 +208,11 @@ install_runner()
 	tar -xzf "${tarball}" -C "${RUNNER_DIR}" || return 1
 	rm -f "${tarball}"
 	chown -R "${RUNNER_USER}:${RUNNER_USER}" "${RUNNER_DIR}" || return 1
+	# installdependencies.sh runs plain apt-get, which fails at once while
+	# cloud-init or unattended-upgrades holds the dpkg lock (2026-12-18:
+	# runner_install_failed "Could not get lock /var/lib/dpkg/lock-frontend").
+	# A system-wide timeout makes it, and job apt-get calls, wait instead.
+	printf 'DPkg::Lock::Timeout "300";\n' > /etc/apt/apt.conf.d/90-runner-lock-timeout || return 1
 	"${RUNNER_DIR}/bin/installdependencies.sh" > /dev/null || return 1
 }
 
@@ -240,7 +273,7 @@ wait_for_docker()
 bake_fingerprint()
 {
 	# Changes whenever what the install steps put on the machine changes.
-	printf '%s|%s|%s|%s|%s|%s\n' "${RUNNER_VERSION}" "${APT_PACKAGES[*]}" "${BAKE_CODEX_VERSIONS[*]}" "${BAKE_DOCKER_IMAGES[*]}" "${BAKE_PYTHON_SERIES[*]}" "${TOOL_CACHE_DIR}" | sha256sum | cut -c1-16
+	printf '%s|%s|%s|%s|%s|%s\n' "${RUNNER_VERSION}" "${APT_PACKAGES[*]} ${DOCKER_PACKAGES[*]}" "${BAKE_CODEX_VERSIONS[*]}" "${BAKE_DOCKER_IMAGES[*]}" "${BAKE_PYTHON_SERIES[*]}" "${TOOL_CACHE_DIR}" | sha256sum | cut -c1-16
 }
 
 is_baked()
@@ -392,6 +425,7 @@ self_check()
 	# Validation pre-flight runs `docker compose config`; without the plugin
 	# docker reads `-f` as its own flag (TFMS run 50102802108).
 	docker compose version > /dev/null || fail_boot docker_compose_missing
+	command -v dockerd-rootless.sh > /dev/null || fail_boot docker_rootless_missing
 	free_gb="$(df --output=avail -BG / | tail -n 1 | tr -dc '0-9')"
 	[ "${free_gb:-0}" -ge "${MIN_FREE_DISK_GB}" ] || fail_boot "low_disk_${free_gb:-0}g"
 	[ "${JIT_CONFIG}" = "BAKE" ] || [[ "${JIT_CONFIG}" =~ ^[A-Za-z0-9+/=]{100,}$ ]] || fail_boot jit_config_invalid
@@ -443,6 +477,7 @@ main()
 	if [ "${baked}" = false ]; then
 		retry install_packages || fail_boot apt_install_failed
 		retry install_gh || fail_boot gh_install_failed
+		retry install_docker || fail_boot docker_install_failed
 	fi
 	systemctl enable --now docker > /dev/null 2>&1 || fail_boot docker_start_failed
 	create_runner_user || fail_boot runner_user_failed
