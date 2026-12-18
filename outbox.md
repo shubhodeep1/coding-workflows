@@ -32,3 +32,8 @@
 - From now on launcher stopgaps go to hotfix/runner-scaler-live first (the scaler deploys from it); they reach stable in batches, only when no stable CI run is in progress, so stable CI can finish on one tip.
 - Stable is at f7ea4b0; I will not push to it while CI 50223684214 runs.
 - Rebake: 50223685008 (f7ea4b0) prints the verify droplet's boot lines on failure; the 04:25Z scheduled run 50224615340 is queued behind it.
+
+## 2026-12-18T06:10Z R5 follow-up — rebake fixed, new image live
+- Real cause: verify's `bake_key_left` refused any /root/.ssh/authorized_keys, and DigitalOcean's cloud-init writes an empty one; every bake since 2026-12-17 was good and failed only that check (found by booting snapshot 260111432 by hand).
+- Deployed that snapshot: RUNNER_SCALER_IMAGE=260111432 (docker-ce, compose, rootless extras, 7 preloaded repos); droplets now register about 100-125 s after create, down from about 4 min.
+- Fix: check fails only on a non-empty file; verify unexpires root so failures are readable. On hotfix/runner-scaler-live 3c16dfb; reaches stable (and main, where the rebake workflow reads rebake_render.py) after stable CI on f7ea4b0 finishes.
