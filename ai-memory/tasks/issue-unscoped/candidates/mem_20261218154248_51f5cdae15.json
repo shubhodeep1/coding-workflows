@@ -38,11 +38,11 @@
     "run_id": null
   },
   "sensitive": false,
-  "status": "candidate",
+  "status": "promoted",
   "summary": "Changes to implement/plan pipeline scripts typically touch the workflow YAML, the scripts/ step helper, prompts (including prompts/_templates), and the contract tests together. These tests include test_implement_step_scripts_contract.py and the test_plan_* family.",
   "timestamps": {
     "created_at": "2026-12-18T15:42:48Z",
-    "promoted_at": null,
+    "promoted_at": "2026-12-18T15:43:16Z",
     "superseded_at": null
   }
 }
