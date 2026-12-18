@@ -180,6 +180,11 @@ install_runner()
 	tar -xzf "${tarball}" -C "${RUNNER_DIR}" || return 1
 	rm -f "${tarball}"
 	chown -R "${RUNNER_USER}:${RUNNER_USER}" "${RUNNER_DIR}" || return 1
+	# installdependencies.sh runs plain apt-get, which fails at once while
+	# cloud-init or unattended-upgrades holds the dpkg lock (2026-12-18:
+	# runner_install_failed "Could not get lock /var/lib/dpkg/lock-frontend").
+	# A system-wide timeout makes it, and job apt-get calls, wait instead.
+	printf 'DPkg::Lock::Timeout "300";\n' > /etc/apt/apt.conf.d/90-runner-lock-timeout || return 1
 	"${RUNNER_DIR}/bin/installdependencies.sh" > /dev/null || return 1
 }
 
