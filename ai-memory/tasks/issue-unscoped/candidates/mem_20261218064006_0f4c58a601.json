@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Pass them through env: only where the script's other APPLY_ANALYSIS_* vars are passed today.\"\n  expected_change_site: The existing APPLY_ANALYSIS_ON_MAIN_ENABLED environment mappings in .github/workflows/promote-main-to-stable.yml and .github/workflows/orchestrate_poll.yml.\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The PR does not change those workflow files, and README.md says neither new variable is forwarded. Scheduled automation therefore cannot receive overrides for APPLY_ANALYSIS_STALL_HOURS or APPLY_ANALYSIS_MAX_PROJECTS and always uses the script defaults.\n- requirement: \"ACCEPTANCE: test tests/test_apply_analysis_on_main.py red-on-base.\"\n  expected_change_site: tests/test_apply_analysis_on_main.py and its red-on-base acceptance check.\n  confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The PR description's acceptance table marks this criterion \"unmet (passes on base).\"\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \"Pass them through env: only where the script's other APPLY_ANALYSIS_* vars are passed today.\"\n  Expected change site: The existing APPLY_ANALYSIS_ON_MAIN_ENABLED environment mappings in .github/workflows/promote-main-to-stable.yml and .github/workflows/orchestrate_poll.yml.\n  Evidence of absence: The PR does not change those workflow files, and README.md says neither new variable is forwarded. Scheduled automation therefore cannot receive overrides for APPLY_ANALYSIS_STALL_HOURS or APPLY_ANALYSIS_MAX_PROJECTS and always uses the script defaults.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n- TASK_GAP\n  Requirement: \"ACCEPTANCE: test tests/test_apply_analysis_on_main.py red-on-base.\"\n  Expected change site: tests/test_apply_analysis_on_main.py and its red-on-base acceptance check.\n  Evidence of absence: The PR description's acceptance table marks this criterion \"unmet (passes on base).\"\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "3a4bfdc6d65cf1368c69c4964aa102cf475b07a035a5577ca2b6b3a7a513c194",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11475,
+    "run_id": "50235379210",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50235379210",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261218064006_0f4c58a601",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11475,
+    "run_id": "50235379210"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 2 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-18T06:40:06Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
