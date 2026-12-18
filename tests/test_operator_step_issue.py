@@ -2100,11 +2100,11 @@ def test_operator_step_tick_never_ticks_a_sourced_entry_with_human_steps(
 	_entry_comment(fake, number, 11, writer.render_entry("pr-2", "mixed", TICK_STEPS + STEPS, base))
 	_entry_comment(fake, number, 12, writer.render_entry("pr-3", "release", TICK_STEPS, base))
 	result = writer.tick(REPO, stable, str(repo), BOT)
-	assert result["ticked"] == ["pr-3"] and result["skipped"] == {"human_step": 2}
+	assert result["ticked"] == ["pr-3"] and result["skipped"] == {"human_steps": 2}
 	assert [args for args in _posts(fake, number) if "key=pr-9725" in args[-1] or "key=pr-2 " in args[-1]] == []
 	err = capsys.readouterr().err
-	assert f"OPERATOR_STEP_TICK key=pr-9725 outcome=human_step stable={stable[:7]}" in err
-	assert f"OPERATOR_STEP_TICK key=pr-2 outcome=human_step stable={stable[:7]}" in err
+	assert f"OPERATOR_STEP_TICK key=pr-9725 outcome=human_steps stable={stable[:7]}" in err
+	assert f"OPERATOR_STEP_TICK key=pr-2 outcome=human_steps stable={stable[:7]}" in err
 
 
 def test_operator_step_daily_tick_keeps_a_sourced_human_entry_and_its_tracker_open(
@@ -2130,7 +2130,7 @@ def test_operator_step_daily_tick_may_prove_a_sourced_entry_through_observable_c
 	number = _tracker(fake)
 	_entry_comment(fake, number, 10, writer.render_entry("pr-4", "auto-merge", [AUTO_MERGE_STEP], base))
 	fake.repo_settings = {"allow_auto_merge": True}
-	assert writer.tick(REPO, stable, str(repo), BOT)["skipped"] == {"human_step": 1}
+	assert writer.tick(REPO, stable, str(repo), BOT)["skipped"] == {"human_steps": 1}
 	result = writer.tick(REPO, stable, str(repo), BOT, observable=True)
 	assert result["ticked"] == ["pr-4"] and result["observed"] == [{"key": "pr-4", "reasons": ["allow_auto_merge"]}]
 

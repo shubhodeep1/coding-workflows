@@ -1045,7 +1045,7 @@ activation_main()
 	# the operator-step entry records it so the nightly promote cycle can tick
 	# the entry once the `stable` tag includes it (operator_step_issue.py tick,
 	# plan item 4d), but only when every unticked step waits for a release: an
-	# entry with a human step stays open (`human_step`, Refs #9725). PR mode:
+	# entry with a human step stays open (`human_steps`, Refs #9725). PR mode:
 	# the merge commit; project mode: the checked-out
 	# default branch. Without a valid commit the entry is recorded but never
 	# auto-ticked.

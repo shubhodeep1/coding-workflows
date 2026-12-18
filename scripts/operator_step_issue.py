@@ -120,8 +120,7 @@ ticked comment reuses the done marker, with the line `Done: <reasons>; ticked
 by the daily operator-step tick.` After the entries, the tracker is closed as
 `completed` by the same close logic as `resolve` when no unticked step is left.
 Logs: `OPERATOR_STEP_TICK key= outcome=ticked|unrecognised|not_met|
-check_failed|deferred reason=` (plus `path=human_step` for a sourced entry
-the promote-cycle path leaves open as `human_step`) and `OPERATOR_STEP_TICK tracker= outcome=closed|
+check_failed|deferred reason=` and `OPERATOR_STEP_TICK tracker= outcome=closed|
 open reason=`. Kill switch `OPERATOR_STEP_DAILY_TICK_ENABLED` (default
 `true`): `false` returns `reason` `disabled` before any API call and logs
 `OPERATOR_STEP_TICK op=daily outcome=skip reason=disabled`. Output adds
@@ -836,7 +835,6 @@ def tick(repo: str, stable_sha: str, repo_dir: str = ".", trusted_login: str | N
 		lines = [line.strip() for line in body.split("\n")]
 		source_match = SOURCE_SHA_RE.match(lines[1]) if len(lines) > 1 else None
 		observed: tuple[str, list[str], str] | None = None
-		observe_path = ""
 		if key in unverified:
 			outcome = "unverified"
 		elif any(DONE_RE.match(line) or DONE_HEAD_RE.match(line) or RESOLVED_RE.match(line) for line in lines):
@@ -860,17 +858,6 @@ def tick(repo: str, stable_sha: str, repo_dir: str = ".", trusted_login: str | N
 			if observable and _count_unticked(body) == len(_unticked_steps(body)):
 				observed = _observe_entry(repo, body, repo_dir, stable_sha, observe_cache)
 				outcome = observed[0]
-		elif _unticked_step_blocks(body) and not _is_release_entry(body):
-			# The merge reaching `stable` proves only that the code shipped,
-			# never that a person did a step (pr-9725, 2026-12-07: the GitHub
-			# App, DO token and App Platform app steps were ticked and #10041
-			# closed). Same rule as resolve; the daily tick may still prove
-			# each step through its observable conditions, which fail closed.
-			outcome = "human_step"
-			if observable:
-				observe_path = " path=human_step"
-				observed = _observe_entry(repo, body, repo_dir, stable_sha, observe_cache)
-				outcome = observed[0]
 		else:
 			ancestry = _is_ancestor(repo_dir, source_match.group(1), stable_sha)
 			outcome = "ticked" if ancestry == "ancestor" else ancestry
@@ -886,7 +873,7 @@ def tick(repo: str, stable_sha: str, repo_dir: str = ".", trusted_login: str | N
 		else:
 			result["skipped"][outcome] = result["skipped"].get(outcome, 0) + 1
 		if observed is not None:
-			print(f"OPERATOR_STEP_TICK key={key} outcome={outcome} reason={','.join(observed[1]) or 'none'}{observe_path}", file=sys.stderr)
+			print(f"OPERATOR_STEP_TICK key={key} outcome={outcome} reason={','.join(observed[1]) or 'none'}", file=sys.stderr)
 		else:
 			print(f"OPERATOR_STEP_TICK key={key} outcome={outcome} stable={stable_sha[:7]}", file=sys.stderr)
 	if observable:
