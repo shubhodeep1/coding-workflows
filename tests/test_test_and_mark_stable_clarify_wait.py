@@ -444,6 +444,9 @@ def _run_alt_wait(title: str, runs: list[dict]) -> tuple[int, list[list[str]], s
 		# The step reads the Actions-provided GITHUB_RUN_ID under set -u;
 		# pin it so the test does not depend on running inside Actions.
 		"GITHUB_RUN_ID": "4242",
+		# The step's timeout-wrapped gh call runs the gh executable, not the
+		# gh() stub; an unresolvable host keeps a real gh from reaching GitHub.
+		"GH_HOST": "github.invalid",
 	}, fake_date=True)
 	return rc, calls, log
 
