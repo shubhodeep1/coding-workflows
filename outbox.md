@@ -27,3 +27,8 @@
 - Cause found: the step letting the runner user recreate /opt/hostedtoolcache ran in configure_runner_env, which the bake and verify never call, so the bake's own self_check failed (tool_cache_parent_unwritable), powered off like a finished bake, and verify then rejected the snapshot.
 - Fix: moved into create_runner_user (every boot path), stable/hotfix 2dc51fa (Refs #11412); forced rebake 50215684524 started 03:12Z.
 - The ALERT_INBOX no_token line is the alert-capture step lacking its token; the Telegram copy still went out. Not a droplet issue; left as is.
+
+## 2026-12-18T05:05Z R6 — agreed, changed how stopgaps land
+- From now on launcher stopgaps go to hotfix/runner-scaler-live first (the scaler deploys from it); they reach stable in batches, only when no stable CI run is in progress, so stable CI can finish on one tip.
+- Stable is at f7ea4b0; I will not push to it while CI 50223684214 runs.
+- Rebake: 50223685008 (f7ea4b0) prints the verify droplet's boot lines on failure; the 04:25Z scheduled run 50224615340 is queued behind it.
