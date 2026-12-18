@@ -115,12 +115,17 @@ def test_self_check_runs_before_the_runner_and_powers_off_on_failure() -> None:
 	for command in ("docker", "gh", "git", "jq", "shellcheck", "python3"):
 		assert re.search(rf"SELF_CHECK_COMMANDS=\([^)]*\b{command}\b", TEXT), command
 	assert 'docker info' in TEXT and "python3 -m venv" in TEXT
-	assert re.search(r"APT_PACKAGES=\([^)]*\bdocker-compose-v2\b", TEXT)
+	for package in ("docker-ce", "docker-compose-plugin", "docker-ce-rootless-extras", "uidmap"):
+		assert re.search(rf"DOCKER_PACKAGES=\([^)]*\b{re.escape(package)}\b", TEXT), package
+	assert not re.search(r"APT_PACKAGES=\([^)]*\bdocker\.io\b", TEXT)
+	assert 'DOCKER_APT_KEY_FINGERPRINT="9DC858229FC7DD38854AE2D88D81803C0EBFCD88"' in TEXT
+	assert "command -v dockerd-rootless.sh > /dev/null || fail_boot docker_rootless_missing" in TEXT
+	assert '"${APT_PACKAGES[*]} ${DOCKER_PACKAGES[*]}"' in TEXT.split("bake_fingerprint()", 1)[1].split("sha256sum", 1)[0]
 	assert "docker compose version > /dev/null || fail_boot docker_compose_missing" in TEXT
 	assert "hello-world" not in TEXT  # no Docker Hub pull in the self-check
 	assert TEXT.index("90-runner-lock-timeout") < TEXT.index("installdependencies.sh\" > /dev/null")
 	assert 'DPkg::Lock::Timeout \"300\";' in TEXT
-	assert TEXT.count("DPkg::Lock::Timeout=300") == 4
+	assert TEXT.count("DPkg::Lock::Timeout=300") == 6
 
 
 def test_runner_runs_unprivileged_and_the_droplet_holds_no_scaler_credential() -> None:
@@ -260,7 +265,7 @@ def test_bake_mode_installs_prewarms_marks_and_powers_off_without_a_runner() -> 
 def test_baked_image_skips_installs_only_when_the_fingerprint_matches() -> None:
 	main = TEXT[TEXT.index("main()\n{"):]
 	assert '[ "${JIT_CONFIG}" != "BAKE" ] && is_baked' in main
-	for step in ("retry install_packages", "retry install_gh", "retry install_runner"):
+	for step in ("retry install_packages", "retry install_gh", "retry install_docker", "retry install_runner"):
 		guard = main.rfind('if [ "${baked}" = false ]; then', 0, main.index(step))
 		assert guard != -1, step
 	fingerprint = TEXT[TEXT.index("bake_fingerprint()"):TEXT.index("is_baked()")]
