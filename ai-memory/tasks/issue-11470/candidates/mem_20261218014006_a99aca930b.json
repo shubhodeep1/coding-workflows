@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nI checked the repository before deciding:\n- `scripts/review_sandbox/Dockerfile` line 8 installs `python3-yaml` and `python3-jsonschema` but not `python3-jinja2`.\n- In `scripts/prepush_test_gate_run.sh`, a non-zero container exit already returns at lines 452-455. The log line at line 499 is therefore only reached when `rc=0`.\n- `tests/test_review_conflict_resolve_provenance_park.py` exists.\n\nDECISIONS:\nQ1: A\nQ2: B\n\nRATIONALE:\nQ1: The root cause the diagnosis confirms is in two files outside the heal scope marker. One is `scripts/review_sandbox/Dockerfile`: line 8 has no `python3-jinja2`, so three test families fail on every run as inherited failures. The other is `scripts/prepush_test_gate_run.sh`: line 499 always prints `reason=container_rc_0`, because the non-zero exit path already returned at lines 452-455. Option C leaves both untouched and can only weaken the guard, and option B leaves the reason for `unverified` hidden. So widen the scope to both files, plus `tests/**` and a `changelog.d/*.md` fragment. For backward compatibility, fix 2 should not change what `reason=container_rc_${rc}` means on line 499. It should keep that token and add new fields after it, such as `units_unverified=<n>` and a `result_reason=<token>` read from `result.json`, with `none` when absent. That way, log parsers that match `reason=container_rc_` keep working.\nQ2: The fix constraints say \"Do not disable, skip, or weaken the failing check, guard, or escalation\". The issue itself says fix 3 changes when the guard accepts a combined resolution and needs review first. The evidence also cannot show that the `tools/runner_scaler` tests covering `reconcile.py` were among the verified units. So the safest choice is to keep `_resolver_combined_resolution_gate` accepting only `pass`, ship fixes 1 and 2, and add regression tests (b), (c) and (d). These pin the retry-then-park path (`conflict_resolver_combined_unverified`, `prepush_unverified`), the park on `fail`, and the `python3-jinja2` install. No identifiers are renamed. Fix 3 can come later as its own issue if, once jinja2 is installed and the new fields are logged, `unverified` still parks correct resolutions.\n\nEXECUTION PLAN (required for any non-letter decision):\n\nESCALATION (required for any ESCALATE decision):",
+  "fingerprint": "0a564e948887f3bc76ba5144d8b6802e643566e58a24d99bd6d57b4171852d39",
+  "lineage": {
+    "issue_number": 11470,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "50202031148",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50202031148",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11470"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261218014006_a99aca930b",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11470,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "50202031148"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #11470",
+  "timestamps": {
+    "created_at": "2026-12-18T01:40:06Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
