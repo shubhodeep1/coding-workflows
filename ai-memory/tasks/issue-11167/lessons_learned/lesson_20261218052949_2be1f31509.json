@@ -1,0 +1,32 @@
+{
+  "discovered_at": "2026-12-18T05:29:49Z",
+  "issue_number": 11167,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 001 as out-of-scope; anchor=.github/workflows/ci.yml:6368; cited_path=.github/workflows/ci.yml; files_touched=.github/workflows/test-and-mark-stable.yml, agents.d/11167-stable-gate-step-scripts-phase1.md, changelog.d/11167-stable-gate-step-scripts-phase1.md, docs/INVENTORY.md, scripts/stable_e2e_step_create_issue.sh, scripts/stable_e2e_step_hot_poller_guard.sh, scripts/stable_e2e_step_orchestrator_scripts.sh, scripts/stable_e2e_step_validate_prerequisites.sh, scripts/stable_e2e_step_wait_clarify.sh, tests/review_autofix_step_scripts.py, tests/test_branch_rebuild_threshold_decision_log.py, tests/test_poll_issue_run_linkage.py, tests/test_stable_e2e_wait_deadlines.py, tests/test_stable_gate_runner_wait_budgets.py, tests/test_test_and_mark_stable_clarify_wait.py, tests/test_test_and_mark_stable_gh_rate_limit_routing.py, tests/test_test_and_mark_stable_plan_polling_guard.py, tests/test_test_and_mark_stable_step_scripts_contract.py, tests/test_workflow_untrusted_input_contract.py.",
+  "phase": "review_autofix",
+  "pr_number": 11175,
+  "record_id": "lesson_20261218052949_2be1f31509",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    ".github/workflows/ci.yml",
+    ".github/workflows/test-and-mark-stable.yml",
+    "agents.d/11167-stable-gate-step-scripts-phase1.md",
+    "changelog.d/11167-stable-gate-step-scripts-phase1.md",
+    "docs/INVENTORY.md",
+    "scripts/stable_e2e_step_create_issue.sh",
+    "scripts/stable_e2e_step_hot_poller_guard.sh",
+    "scripts/stable_e2e_step_orchestrator_scripts.sh",
+    "scripts/stable_e2e_step_validate_prerequisites.sh",
+    "scripts/stable_e2e_step_wait_clarify.sh",
+    "tests/review_autofix_step_scripts.py",
+    "tests/test_branch_rebuild_threshold_decision_log.py",
+    "tests/test_poll_issue_run_linkage.py",
+    "tests/test_stable_e2e_wait_deadlines.py",
+    "tests/test_stable_gate_runner_wait_budgets.py",
+    "tests/test_test_and_mark_stable_clarify_wait.py",
+    "tests/test_test_and_mark_stable_gh_rate_limit_routing.py",
+    "tests/test_test_and_mark_stable_plan_polling_guard.py",
+    "tests/test_test_and_mark_stable_step_scripts_contract.py",
+    "tests/test_workflow_untrusted_input_contract.py"
+  ]
+}
