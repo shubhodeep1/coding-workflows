@@ -300,7 +300,14 @@ def _normalized_run_view(run: dict[str, Any]) -> dict[str, Any]:
 		for map_name in ("claude", "reviewer"):
 			attempt_counts = engine_attempts.get(map_name)
 			if isinstance(attempt_counts, dict) and attempt_counts:
-				engine_attempts_view[map_name] = dict(list(attempt_counts.items())[:ENGINE_ATTEMPTS_MAX_KEYS])
+				# Keep only str keys with real int (non-bool) counts, so a
+				# hand-edited collector_report cannot pass other values.
+				typed_counts = [
+					(count_key, count) for count_key, count in attempt_counts.items()
+					if isinstance(count_key, str) and type(count) is int
+				]
+				if typed_counts:
+					engine_attempts_view[map_name] = dict(typed_counts[:ENGINE_ATTEMPTS_MAX_KEYS])
 		if engine_attempts_view:
 			view["engine_attempts"] = engine_attempts_view
 	# Additive diagnostic fields so the analysis can tell a missing/404 log
