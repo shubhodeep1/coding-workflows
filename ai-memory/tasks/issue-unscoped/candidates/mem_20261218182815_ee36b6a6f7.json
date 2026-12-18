@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/stable_e2e_step_verify_cancel_on_close.sh:449-573 | severity=high | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: Each open-PR poll lists only the 10 newest internal-cancel-on-pr-close runs (`phase7_list_cancel_runs 10`, line 449). With the new head_branch pin (lines 462-473), this PR's run can fall off that page. `CANDIDATE` then becomes null, the block at lines 474-490 is skipped, and `NEW_RUN_ID`/`STATUS` stay stale until the post-loop `queued_timeout` or `timeout` at lines 562-573.\n  WHY: The gate reports a false Cancel-PR timeout for a run that may have succeeded, which is the failure the PR set out to fix. The suggested fix is to list 50 runs, as line 165 already does, and update the test pins. Severity: all four reviewers rated it MAJOR (mapped to high). Confidence ranged from 3 to 4.\n- scripts/stable_e2e_step_verify_cancel_on_close.sh:474-490 | severity=low | confidence=3\n  flagged_by: [anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: When `NEW_RUN_ID` is set but `CANDIDATE` is null, nothing is logged, so a run lost from the listing looks the same as a slow run.\n  WHY: A lost run cannot be diagnosed from the job log. Opus raised the same point only as a hardening suggestion, not a finding. Severity is NIT in the sources (mapped to low).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/stable_e2e_step_verify_cancel_on_close.sh:449, 462-490, 562-573 | severity=MAJOR | confidence=3\n  PROBLEM: Each poll reads only the 10 newest runs. Once the head_branch pin is in place, a run pushed off that page by 10 or more newer runs leaves `CANDIDATE` null, and `NEW_RUN_ID`/`STATUS` stay stale.\n  WHY: The loop never sees the run complete and reports `queued_timeout` or `timeout` for a run that may have succeeded. The fix is to list 50 runs and update the pins in tests/test_test_and_mark_stable_cancel_on_close_single_fetch.py lines 117 and 119, tests/test_release_smoke_run_lookup.py lines 459 and 467, and tests/test_test_and_mark_stable_phase7_rate_limit_wait.py lines 100 and 118. Alternatively, read `actions/runs/${NEW_RUN_ID}` directly.\n- HARDENING_SUGGESTIONS: (1) After lines 474-490, add an `elif` that logs when the pinned run is not in the listing (2 lines). (2) At line 534, add head_branch to the no-run diagnostic and `pr_branch=${BRANCH}` to the header printf at line 529 (2 lines). HARDENING_RISK_SCORE: 2\n- TASK COMPLETENESS / INTENT GAPS: NONE.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/stable_e2e_step_verify_cancel_on_close.sh:449, 462-474 | severity=MAJOR | confidence=3\n  PROBLEM: Only the 10 newest runs are listed. Once other runs push this PR's run off the page, `CANDIDATE` is null and `NEW_RUN_ID`/`STATUS`/`NEW_CONCLUSION` stay stale.\n  WHY: The result is a false `queued_timeout` or `timeout` after the deadline. The fix is to list 50 runs, as line 165 does, and update the test pins.\n- scripts/stable_e2e_step_verify_cancel_on_close.sh:474-490 | severity=NIT | confidence=2\n  PROBLEM: A previously seen run that disappears from the listing is not logged.\n  WHY: A lost run looks the same as a slow run, and it ends in a generic timeout.\n- HARDENING_SUGGESTIONS: (1) Change line 449 from 10 to 50 and update the tests that pin `phase7_list_cancel_runs 10`. (2) After line 490, add an `elif` that logs when the run is missing from the listing (3 lines). HARDENING_RISK_SCORE: 2\n- TASK COMPLETENESS / INTENT GAPS: NONE.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/stable_e2e_step_verify_cancel_on_close.sh:449, 462-490, 562-573 | severity=MAJOR | confidence=3\n  PROBLEM: Each poll fetches only 10 runs and then filters by this PR's branch. If 10 newer runs push the matching run off the page, `CANDIDATE` is null and `NEW_RUN_ID`/`STATUS` stay unchanged.\n  WHY: The loop reports `queued_timeout` or `timeout` for a run that has completed but is no longer in the listing, which can fail the release gate during a burst of unrelated PR runs.\n- HARDENING_SUGGESTIONS: NONE. HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/stable_e2e_step_verify_cancel_on_close.sh:449, 462-473, 474-490, 562-573 | severity=MAJOR | confidence=4\n  PROBLEM: The head_branch pin counts a run only when it matches `BRANCH`, but each poll still fetches only the 10 newest runs. When 10 or more newer runs appear, this PR's run falls off the page, `CANDIDATE` is null, and `NEW_RUN_ID`/`STATUS` keep the last-seen values.\n  WHY: Line 568 or line 562 then reports a false `timeout` or `queued_timeout`. The new tests cannot catch this because their fake `phase7_list_cancel_runs` (tests/test_test_and_mark_stable_phase7_pin_cancel_run.py) ignores page size. The fix is `phase7_list_cancel_runs 50`, plus the pins at tests/test_release_smoke_run_lookup.py:459,467,495-497 and tests/test_test_and_mark_stable_phase7_rate_limit_wait.py:118.\n- scripts/stable_e2e_step_verify_cancel_on_close.sh:474-490 | severity=NIT | confidence=3\n  PROBLEM: When `CANDIDATE` is null after a run was found, the loop silently reuses the stale state with no log line.\n  WHY: A run lost from the 10-run page cannot be told apart from a slow run in the diagnostics.\n- HARDENING_SUGGESTIONS: Add an `elif [ -n \"${NEW_RUN_ID}\" ]` log line after the candidate block, before line 492 (about 3 lines). HARDENING_RISK_SCORE: 2\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "ca05ffa4a38b7939a26b272abc51101455f4317e25400a1f066f3dd46e6b6a72",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11499,
+    "run_id": "50355440177",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50355440177",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261218182815_ee36b6a6f7",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11499,
+    "run_id": "50355440177"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-18T18:28:15Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
