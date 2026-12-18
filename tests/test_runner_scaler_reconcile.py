@@ -829,3 +829,22 @@ def test_dynamic_warm_pool_config_from_env() -> None:
 	env = {"RUNNER_SCALER_REPOS": REPO, "RUNNER_SCALER_WARM_POOL": "2", "RUNNER_SCALER_WARM_POOL_MAX": "12", "RUNNER_SCALER_WARM_RATE_WINDOW_MINUTES": "5", "RUNNER_SCALER_WARM_BOOT_MINUTES": "3", "RUNNER_SCALER_WARM_HEADROOM_PERCENT": "200"}
 	c = _from_env(env, log=lambda *a, **k: None)
 	assert (c.warm_pool, c.warm_pool_max, c.warm_rate_window_minutes, c.warm_boot_minutes, c.warm_headroom_percent) == (2, 12, 5, 3, 200)
+
+
+def test_idle_warm_spare_from_before_a_restart_is_replaced() -> None:
+	h = Harness(warm_pool=1)
+	h.queue(1)
+	h.scaler.reconcile()
+	names = h.do.names()
+	for name in names:
+		h.github.register(REPO, name)
+	h.scaler.handle_event("workflow_job", job_event("in_progress", 1, runner_name=names[0]))
+	h.scaler.handle_event("workflow_job", job_event("completed", 1, runner_name=names[0], conclusion="success"))
+	h.scaler.reconcile()
+	assert h.do.names() == [names[1]]
+	# A redeploy: a new process with the same droplets and job history.
+	h.clock.advance(60)
+	h.scaler.process_started = h.clock()
+	h.scaler.reconcile()
+	assert names[1] not in h.do.names() and len(h.do.droplets) == 1
+	assert any(f["reason"] == "warm_stale" for f in h.outcomes("destroyed"))

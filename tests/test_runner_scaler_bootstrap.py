@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 
 import pytest
 from pathlib import Path
@@ -630,7 +631,10 @@ def test_rebake_renders_the_repository_preload_into_bake_and_verify_only() -> No
 	bake = render.render(str(BOOT_SCRIPT), "bake", env)
 	assert "BAKE_REPOS=(o/a o/b.io)\nBAKE_SSH_KEY='" + KEY + "'\nmain \"$@\"" in bake
 	verify = render.render(str(BOOT_SCRIPT), "verify", env)
-	assert "BAKE_REPOS=(o/a o/b.io)" in verify and "BAKE_SSH_KEY='" not in verify
+	assert "BAKE_REPOS=(o/a o/b.io)" in verify and "BAKE_SSH_KEY='" in verify
+	# verify puts the key in authorized_keys2 only, so bake_key_left still
+	# checks the snapshot's authorized_keys.
+	assert "/root/.ssh/authorized_keys2" in verify and "> /root/.ssh/authorized_keys\n" not in verify.split("# rebake.sh verify mode", 1)[1]
 	assert "BAKE_REPOS=(o/" not in render.render(str(BOOT_SCRIPT), "fingerprint", env)
 	assert "BAKE_REPOS=(o/" not in render.render(str(BOOT_SCRIPT), "bake", {})
 	for bad in ({"REBAKE_REPOS": "o/a;rm -rf /", "REBAKE_SSH_KEY": KEY}, {"REBAKE_REPOS": "o/a", "REBAKE_SSH_KEY": "ssh-rsa AAAA"}):
@@ -703,10 +707,21 @@ def test_droplet_keeps_only_its_own_repositorys_preloaded_clone(tmp_path) -> Non
 	assert prune("not-a-jit-config") == []
 
 
-def _boot_main_script(tmp_path: Path, baked: bool, create_cache: bool) -> tuple[str, Path, Path]:
+def _boot_main_script(tmp_path: Path, baked: bool, create_cache: bool, rootless: bool = True) -> tuple[str, Path, Path]:
 	"""Run runner-boot.sh's real create_runner_user, configure_runner_env,
 	self_check and main under stubs (#11412): every boot path must leave a
-	runner-writable tool cache before run.sh, or fail the boot."""
+	runner-writable tool cache before run.sh, or fail the boot.
+
+	The docker compose and rootless checks are stubbed so the result does not
+	depend on the host image (#11481): `docker` is a shell function, and
+	`dockerd-rootless.sh` is an executable in a stub directory first on PATH
+	(left out when rootless is False, so the boot guard can be seen firing)."""
+	stub_bin = tmp_path / "stub-bin"
+	stub_bin.mkdir(parents=True, exist_ok=True)
+	if rootless:
+		rootless_stub = stub_bin / "dockerd-rootless.sh"
+		rootless_stub.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+		rootless_stub.chmod(0o755)
 	funcs = (
 		TEXT[TEXT.index("create_runner_user()\n{"):TEXT.index("wait_for_docker()\n{")]
 		+ TEXT[TEXT.index("self_check()\n{"):TEXT.index("jit_repo()\n{")]
@@ -725,14 +740,17 @@ def _boot_main_script(tmp_path: Path, baked: bool, create_cache: bool) -> tuple[
 	run_sh.write_text(f'#!/usr/bin/env bash\nif [ -d "{cache}" ] && [ -w "{cache}" ]; then echo "RUN cache_writable=1" >> "{log}"; else echo "RUN cache_writable=0" >> "{log}"; fi\n', encoding="utf-8")
 	run_sh.chmod(0o755)
 	stubs = "\n".join([
+		f'export PATH="{stub_bin}:$PATH"',
 		f'RUNNER_USER="$(id -un)"; RUNNER_DIR="{runner_dir}"; TOOL_CACHE_DIR="{cache}"',
 		f'SELF_CHECK_COMMANDS=(); MIN_FREE_DISK_GB=0; JIT_CONFIG="{"A" * 120}"; RUN_LOG="{tmp_path}/run.log"; BOOT_LOG="{log}"',
 		f'CREATE_CACHE={1 if create_cache else 0}; BAKED={1 if baked else 0}',
-		"for stub in console boot_report shutdown poweroff sync systemctl useradd usermod chown chgrp chmod prune_preloaded_repos check_toolcache_python wait_for_docker gh python3 bake_fingerprint id; do eval \"${stub}() { return 0; }\"; done",
+		"for stub in console boot_report shutdown poweroff sync systemctl useradd usermod chown chgrp chmod prune_preloaded_repos check_toolcache_python wait_for_docker gh python3 bake_fingerprint id docker; do eval \"${stub}() { return 0; }\"; done",
 		"df() { printf 'Avail\\n50G\\n'; }",
 		'retry() { "$@"; }',
 		'install_packages() { echo "INSTALL packages" >> "${BOOT_LOG}"; }',
 		'install_gh() { echo "INSTALL gh" >> "${BOOT_LOG}"; }',
+		# main's fresh-boot path also runs `retry install_docker` (#11481).
+		'install_docker() { echo "INSTALL docker" >> "${BOOT_LOG}"; }',
 		'install_runner() { echo "INSTALL runner" >> "${BOOT_LOG}"; }',
 		'is_baked() { [ "${BAKED}" = 1 ]; }',
 		'fail_boot() { echo "FAIL $1" >> "${BOOT_LOG}"; exit 1; }',
@@ -742,10 +760,17 @@ def _boot_main_script(tmp_path: Path, baked: bool, create_cache: bool) -> tuple[
 	return f"{stubs}\n{funcs}\nmain\n", log, cache
 
 
-def _run_boot_main(tmp_path: Path, baked: bool, create_cache: bool):
+def _run_boot_main(tmp_path: Path, baked: bool, create_cache: bool, rootless: bool = True, path: str | None = None):
 	import subprocess
-	script, log, cache = _boot_main_script(tmp_path, baked, create_cache)
-	result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=False)
+	# Without an explicit PATH a host dockerd-rootless.sh would hide the guard (#11481).
+	assert rootless or path is not None, "rootless=False needs an explicit PATH"
+	script, log, cache = _boot_main_script(tmp_path, baked, create_cache, rootless=rootless)
+	if path is None:
+		result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=False)
+	else:
+		bash = shutil.which("bash")
+		assert bash is not None
+		result = subprocess.run([bash, "-c", script], capture_output=True, text=True, check=False, env={**os.environ, "PATH": path})
 	lines = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
 	return result, lines, cache
 
@@ -775,10 +800,60 @@ def test_baked_snapshot_boot_fails_without_a_writable_tool_cache(tmp_path) -> No
 	assert bake.index("\tself_check\n") < bake.index('bake_fingerprint > "${BAKE_MARKER}"')
 
 
+def _host_tool_path(tmp_path: Path) -> str:
+	"""A PATH holding only the host tools the boot harness runs, and no docker
+	binaries, so a test sees the harness ignore the host's docker install (#11481)."""
+	host_bin = tmp_path / "host-bin"
+	host_bin.mkdir()
+	for tool in ("bash", "id", "mkdir", "grep", "mv", "tail", "tr", "ls", "head", "rm"):
+		found = shutil.which(tool)
+		assert found is not None, tool
+		(host_bin / tool).symlink_to(found)
+	return str(host_bin)
+
+
+def test_boot_harness_does_not_read_the_host_docker_install(tmp_path) -> None:
+	# Nightly run 50208364522: ubuntu-latest 20261214.36.1 has no
+	# dockerd-rootless.sh, and the harness failed `docker_rootless_missing`.
+	for baked in (True, False):
+		case = tmp_path / ("baked" if baked else "fresh")
+		case.mkdir()
+		result, lines, _cache = _run_boot_main(case, baked=baked, create_cache=True, path=_host_tool_path(case))
+		assert "command not found" not in result.stderr, result.stderr
+		assert result.returncode == 0, (baked, result.stderr, lines)
+		assert not [line for line in lines if line.startswith("FAIL")], lines
+		assert lines[-1] == "RUN cache_writable=1", lines
+
+
+def test_boot_self_check_still_fails_without_rootless_docker(tmp_path) -> None:
+	result, lines, _cache = _run_boot_main(tmp_path, baked=True, create_cache=True, rootless=False, path=_host_tool_path(tmp_path))
+	assert result.returncode != 0
+	assert "FAIL docker_rootless_missing" in lines, (lines, result.stderr)
+	assert not [line for line in lines if line.startswith("RUN")], lines
+
+
 def test_runner_user_can_recreate_a_deleted_tool_cache() -> None:
 	# review_autofix's free-disk-space step deletes AGENT_TOOLSDIRECTORY with
 	# sudo; on droplets setup-node then failed `EACCES: mkdir /opt/hostedtoolcache`.
+	# In create_runner_user, which the bake and its verify also run before
+	# self_check (in configure_runner_env the rebake's verify failed).
+	user = TEXT[TEXT.index("create_runner_user()\n{"):TEXT.index("configure_runner_env()\n{")]
+	assert 'chgrp "${RUNNER_USER}" "${TOOL_CACHE_DIR%/*}" && chmod 1775 "${TOOL_CACHE_DIR%/*}" || return 1' in user
 	env = TEXT[TEXT.index("configure_runner_env()\n{"):TEXT.index("wait_for_docker()\n{")]
-	assert 'chgrp "${RUNNER_USER}" "${TOOL_CACHE_DIR%/*}" && chmod 1775 "${TOOL_CACHE_DIR%/*}" || return 1' in env
+	assert "chmod 1775" not in env
 	check = TEXT[TEXT.index("self_check()\n{"):TEXT.index("main()\n{")]
 	assert 'test -w "${TOOL_CACHE_DIR%/*}" || fail_boot tool_cache_parent_unwritable' in check
+
+
+def test_rebake_streams_the_bake_log_so_a_failed_bake_says_why() -> None:
+	rebake = (Path(__file__).resolve().parents[1] / "tools/runner_scaler/bootstrap/rebake.sh").read_text(encoding="utf-8")
+	send = rebake[rebake.index("send_repos()\n{"):rebake.index("delete_droplet()\n{")]
+	assert "tail -n +1 -F /var/log/cloud-init-output.log" in send
+	assert "REBAKE bake_log " in send
+	assert send.index("tail -n +1 -F") < send.index("touch /root/bake-repos/.done")
+
+
+def test_rebake_prints_the_verify_droplets_boot_lines_on_failure() -> None:
+	rebake = (Path(__file__).resolve().parents[1] / "tools/runner_scaler/bootstrap/rebake.sh").read_text(encoding="utf-8")
+	failed = rebake[rebake.index('if ! wait_powered_off "${droplet}" "${VERIFY_TIMEOUT_SECONDS}"'):rebake.index("reason=verify_failed")]
+	assert "REBAKE verify_log " in failed and "grep '^RUNNER_BOOT ' /var/log/cloud-init-output.log" in failed
