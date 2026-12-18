@@ -3114,7 +3114,9 @@ def test_guard_handler_gh_retry_wiring_contract() -> None:
 	assert 'source "${GUARD_BLOCK_GH_HELPERS_FILE}" && declare -F gh_retry' in handler
 	assert "::warning::implement_handle_guard_block: gh_helpers.sh not available beside the handler" in handler
 	assert handler.count("gh_retry gh issue view") == 3
-	assert handler.count("guard_block_gh gh issue edit") == 6
+	# 6 latch writes plus 3 in the #11288 final-attempt hand-off (source label, ai:implementing removal,
+	# source label undo on close failure).
+	assert handler.count("guard_block_gh gh issue edit") == 9
 	assert "gh_retry gh issue comment" not in handler
 	assert "guard_block_gh gh issue comment" not in handler
 
@@ -5213,6 +5215,140 @@ def test_codex_empty_output_streak_bail_and_flag() -> None:
 	)
 
 
+def test_all_accounts_crashed_attempt_is_not_counted_toward_empty_streak() -> None:
+	"""Pin issue #11138: an attempt on which every Claude pool account
+	crashed before any model call (claude_run's `AI_ENGINE_FALLBACK
+	reason=all_accounts_crashed` record) is not a stuck agent, so it must
+	not count toward the no-actionable-output bail; max_attempts stays
+	the bound and the diag reason names the distinct cause.
+	"""
+	codex_block = _step_block_text("Run Codex implementation")
+	# The records file the engine call appends to, with the same default
+	# path ai_engine_fallback writes.
+	assert 'implement_fallback_records_file="${AI_ENGINE_FALLBACK_RECORDS_FILE:-${RUNNER_TEMP:-/tmp}/ai-engine-fallback-records.tsv}"' in codex_block
+	# Its line count before the engine call, never read through a symlink.
+	assert 'attempt_fallback_records_before="$(wc -l < "${implement_fallback_records_file}"' in codex_block
+	assert '[ ! -L "${implement_fallback_records_file}" ]' in codex_block
+	before_index = codex_block.index("attempt_fallback_records_before=0")
+	assert before_index < codex_block.index('heal_isolated_implement.sh" "${PROMPT_FILE_TO_USE}"')
+	# Only rows added during the attempt, matched on exact fields.
+	assert 'tail -n +"$((attempt_fallback_records_before + 1))"' in codex_block
+	assert '$1 == "v1" && $3 == "IMPLEMENT" && $4 == "all_accounts_crashed" && $6 == "refused"' in codex_block
+	assert (
+		"every Claude pool account crashed before any model call on attempt ${attempt} "
+		"(reason=all_accounts_crashed); not counted toward the no-actionable-output bail."
+	) in codex_block
+	# The increment is guarded: the crashed attempt neither counts nor resets.
+	guard_index = codex_block.index('if [ "${attempt_all_accounts_crashed}" = "true" ]; then')
+	increment_index = codex_block.index("empty_streak=$((empty_streak + 1))")
+	assert guard_index < increment_index
+	assert 'elif [ "${attempt_was_empty}" = "true" ]; then' in codex_block
+	assert "max_attempts=5" in codex_block
+	# The distinct diag reason, after the stuck-in-exploration branch.
+	diag = (
+		"implement failed: every Claude pool account crashed before any model call "
+		"(reason=all_accounts_crashed); ${attempt} attempt(s) used"
+	)
+	assert diag in codex_block
+	assert codex_block.index('elif [ "${last_attempt_all_accounts_crashed}" = "true" ]; then') > codex_block.index("agent loop stuck in exploration)")
+	# The existing bail wording is unchanged.
+	assert "no actionable output ${empty_streak} attempts in a row" in codex_block
+
+
+
+def _all_accounts_crashed_loop_snippets() -> tuple[str, str, str, str, str]:
+	"""The issue #11138 pieces of the implement retry loop, verbatim from
+	scripts/implement_step_run_codex_implementation.sh: the records count
+	before the engine call, the detection after it, the empty_streak update
+	and the diagnostics reason chain."""
+	text = (REPO_ROOT / "scripts" / "implement_step_run_codex_implementation.sh").read_text(encoding="utf-8")
+
+	def between(start: str, end: str, *, include_end: bool = False) -> str:
+		begin = text.index(start)
+		stop = text.index(end, begin)
+		return text[begin:stop + len(end) if include_end else stop]
+
+	records_file = between("implement_fallback_records_file=", "\n", include_end=True)
+	before = between("  attempt_fallback_records_before=0\n", '  if [ "${HEAL_ROUTE:-false}" = true ]; then')
+	detect = between("  attempt_all_accounts_crashed=false\n", 'last_attempt_all_accounts_crashed="${attempt_all_accounts_crashed}"', include_end=True)
+	streak = between('  if [ "${attempt_all_accounts_crashed}" = "true" ]; then', "    empty_streak=0\n  fi\n", include_end=True)
+	diag = between('  diag_reason="${implement_engine_name} implement failed after ${max_attempts} attempts"', "\n  diag_file=")
+	return records_file, before, detect, streak, diag
+
+
+# Each case: per attempt, the fallback action claude_run recorded (or ""
+# for no row) and the role of the row; then the expected empty_streak,
+# stuck-in-exploration flag and all_accounts_crashed diag reason.
+ALL_ACCOUNTS_CRASHED_LOOP_CASES = (
+	# Every attempt crashed on every account with a refused fallback: never
+	# counted, so all 5 attempts run and the diag names the cause.
+	((("refused", "IMPLEMENT"),) * 5, 0, False, True),
+	# Two genuinely empty attempts still trip the bail.
+	((("", "IMPLEMENT"), ("", "IMPLEMENT")), 2, True, False),
+	# A crashed attempt between two empty ones neither counts nor resets.
+	((("", "IMPLEMENT"), ("refused", "IMPLEMENT"), ("", "IMPLEMENT")), 2, True, False),
+	# Under policy `always` codex ran on the attempt: it counts as usual.
+	((("codex", "IMPLEMENT"), ("codex", "IMPLEMENT")), 2, True, False),
+	# Another role's row is not this attempt's engine call.
+	((("refused", "PLAN"), ("refused", "PLAN")), 2, True, False),
+)
+
+
+def test_all_accounts_crashed_attempts_run_through_the_retry_loop(tmp_path: Path) -> None:
+	"""Behavioural pin for issue #11138: run the loop's real detection and
+	empty_streak code against a records file that already holds an older
+	all_accounts_crashed row (never re-read) and gains one row per attempt."""
+	for index, case in enumerate(ALL_ACCOUNTS_CRASHED_LOOP_CASES):
+		_run_all_accounts_crashed_loop_case(tmp_path / f"case{index}", *case)
+
+
+def _run_all_accounts_crashed_loop_case(
+	tmp_path: Path, attempt_rows: tuple[tuple[str, str], ...], expected_streak: int, expect_flag: bool, expect_crash_diag: bool,
+) -> None:
+	tmp_path.mkdir()
+	records_file, before, detect, streak, diag = _all_accounts_crashed_loop_snippets()
+	records = tmp_path / "ai-engine-fallback-records.tsv"
+	# A row from an earlier attempt or job: the per-attempt offset skips it.
+	records.write_text("v1\t1\tIMPLEMENT\tall_accounts_crashed\tnon_capacity\trefused\tcapacity\n", encoding="utf-8")
+	runtime = tmp_path / "runtime"
+	runtime.mkdir()
+	actions = " ".join(action or "-" for action, _ in attempt_rows)
+	roles = " ".join(role for _, role in attempt_rows)
+	script = f"""set -u
+RUNTIME_DIR={runtime}
+implement_engine_name=Claude
+max_attempts=5
+empty_streak=0
+empty_streak_threshold=2
+last_attempt_all_accounts_crashed=false
+emit_implement_substate() {{ :; }}
+attempt_log_file=/dev/null
+actions=({actions})
+roles=({roles})
+{records_file}attempt=0
+for (( idx = 0; idx < ${{#actions[@]}}; idx++ )); do
+  attempt=$((idx + 1))
+{before}  cmd_rc=1
+  if [ "${{actions[idx]}}" != "-" ]; then
+    printf 'v1\t2\t%s\tall_accounts_crashed\tnon_capacity\t%s\tcapacity\n' "${{roles[idx]}}" "${{actions[idx]}}" >> "${{implement_fallback_records_file}}"
+  fi
+  attempt_was_empty=true
+{detect}
+{streak}
+done
+implement_succeeded=false
+{diag}
+echo "STREAK=${{empty_streak}}"
+echo "DIAG=${{diag_reason}}"
+"""
+	proc = _run_shell_script(script, cwd=tmp_path, env={"AI_ENGINE_FALLBACK_RECORDS_FILE": str(records)})
+	assert proc.returncode == 0, proc.stderr
+	assert f"STREAK={expected_streak}" in proc.stdout, proc.stdout
+	assert (runtime / "codex_stuck_in_exploration.flag").exists() is expect_flag
+	crash_diag = "DIAG=Claude implement failed: every Claude pool account crashed before any model call (reason=all_accounts_crashed); 5 attempt(s) used"
+	assert (crash_diag in proc.stdout) is expect_crash_diag, proc.stdout
+	assert ("reason=all_accounts_crashed); not counted" in proc.stdout) is ("refused" in [a for a, r in attempt_rows if r == "IMPLEMENT"]), proc.stdout
+
 def _extract_announce_edit_regex() -> str:
 	"""Pull the live ANNOUNCE_EDIT_REGEX value from implement.yml.
 
@@ -6524,6 +6660,68 @@ def test_preflight_and_commit_staging_skip_scripts_pycache() -> None:
 			assert "__pycache__/" in gitignore, f"{label}: {gitignore}"
 
 
+# --- issue #11177: "Prompt is too long" stops the implement loop ----------------------
+
+
+IMPLEMENT_RUN_STEP_SCRIPT = REPO_ROOT / "scripts" / "implement_step_run_codex_implementation.sh"
+
+
+def test_implement_loop_stops_on_prompt_too_long() -> None:
+	text = IMPLEMENT_RUN_STEP_SCRIPT.read_text(encoding="utf-8")
+	size_line = text.index('echo "Implement prompt assembled size:')
+	preflight = text.index('if [ "${implement_prompt_assembled_bytes}" -gt "${IMPLEMENT_PROMPT_MAX_BYTES}" ]; then')
+	loop = text.index('for attempt in $(seq 1 "${max_attempts}"); do')
+	# The byte cap reuses the assembled-size measurement and sits before every engine call.
+	assert size_line < preflight < loop
+	assert 'IMPLEMENT_PROMPT_MAX_BYTES="${IMPLEMENT_PROMPT_MAX_BYTES:-3200000}"' in text
+	assert "IMPLEMENT_PROMPT_TOO_LONG source=preflight tokens=unknown limit=unknown bytes=${implement_prompt_assembled_bytes} max_bytes=${IMPLEMENT_PROMPT_MAX_BYTES}" in text
+	assert 'export AI_ENGINE_PROMPT_TOO_LONG_FILE="${RUNTIME_DIR}/implement_prompt_too_long.marker"' in text
+	# The first statement of the loop breaks while the flag is set.
+	loop_head = text[loop:loop + 400]
+	assert 'if [ -f "${implement_prompt_too_long_flag}" ]; then' in loop_head
+	assert loop_head.index("break") < loop_head.index('rm -f "${AI_ENGINE_PROMPT_TOO_LONG_FILE}"')
+	# The engine marker is read after the capacity-wait block and stops the loop
+	# with a break, before the empty-output streak and the retry sleep.
+	capacity_wait = text.index('if [ "${cmd_rc}" -eq 80 ]; then', loop)
+	marker_check = text.index('if [ -f "${AI_ENGINE_PROMPT_TOO_LONG_FILE}" ] && [ ! -L "${AI_ENGINE_PROMPT_TOO_LONG_FILE}" ]', loop)
+	engine_line = text.index("IMPLEMENT_PROMPT_TOO_LONG source=engine tokens=${implement_prompt_too_long_tokens} limit=${implement_prompt_too_long_limit}", loop)
+	marker_break = text.index("    break\n", engine_line)
+	streak = text.index('if [ "${attempt_was_empty}" = "true" ]; then', loop)
+	retry_sleep = text.index('sleep "${sleep_secs}"', loop)
+	assert capacity_wait < marker_check < engine_line < marker_break < streak < retry_sleep
+	# Substantive edits and a resumed-session overflow are not terminal: the
+	# salvage check and the fresh-session retry come before the terminal stop.
+	salvage_first = text.index('if delta_is_substantive "${implement_prompt_too_long_delta}"; then', marker_check)
+	resumed = text.index('[ "${implement_prev_attempt_rc}" -eq 0 ]', marker_check)
+	# The resumed-session retry applies only while another attempt remains.
+	resumed_line = text[text.rindex("\n", 0, resumed):text.index("\n", resumed)]
+	assert '[ "${attempt}" -lt "${max_attempts}" ]' in resumed_line
+	terminal = text.index('if [ "${implement_prompt_too_long_terminal}" = true ]; then', marker_check)
+	assert marker_check < salvage_first < resumed < terminal < engine_line
+	assert 'implement_prev_attempt_rc="${cmd_rc:-0}"' in loop_head + text[loop:loop + 1200]
+	# The retry note never pushes a prompt over the cap.
+	retry_build = text.index('} > "${PROMPT_FILE_TO_USE}"', loop)
+	retry_cap = text.index('"${implement_retry_prompt_bytes}" -gt "${IMPLEMENT_PROMPT_MAX_BYTES}"', loop)
+	engine_call = text.index('CODEX_THREAD_REUSE_PROMPT_FILE="${PROMPT_FILE_TO_USE}"', loop)
+	assert retry_build < retry_cap < engine_call
+	# The failure report names the real cause ahead of the exploration bail.
+	# `:-` keeps the diag chain safe under `set -u` when it runs without the
+	# preflight (test_all_accounts_crashed_attempts_run_through_the_retry_loop).
+	too_long_reason = text.index('elif [ -f "${implement_prompt_too_long_flag:-}" ]; then')
+	stuck_reason = text.index('elif [ -f "${RUNTIME_DIR}/codex_stuck_in_exploration.flag" ]; then')
+	assert retry_sleep < too_long_reason < stuck_reason
+	assert "bailed: the prompt is too long for the model" in text[too_long_reason:stuck_reason]
+	# The contractual engine line ends with the resumed-session field, and a
+	# last-attempt resumed-session overflow gets its own failure reason.
+	assert text[engine_line:text.index("\n", engine_line)].endswith('resumed_session=${implement_prompt_too_long_resumed}"')
+	assert "bailed on the last attempt: the context overflowed in a resumed session" in text[too_long_reason:stuck_reason]
+
+
+def test_implement_run_step_passes_the_prompt_byte_cap() -> None:
+	text = _workflow_text()
+	assert "IMPLEMENT_PROMPT_MAX_BYTES: ${{ vars.IMPLEMENT_PROMPT_MAX_BYTES || '3200000' }}" in text
+
+
 def main() -> int:
 	test_funcs = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
 	passed = 0
@@ -6532,7 +6730,11 @@ def main() -> int:
 	for func in test_funcs:
 		name = func.__name__
 		try:
-			if func is test_generated_manifest_staging_excludes_modifications_but_accepts_deletion:
+			# Tests that take pytest's tmp_path get a temp dir under this plain-script runner.
+			if func in (
+				test_generated_manifest_staging_excludes_modifications_but_accepts_deletion,
+				test_all_accounts_crashed_attempts_run_through_the_retry_loop,
+			):
 				with tempfile.TemporaryDirectory() as tmp_dir:
 					func(Path(tmp_dir))
 			else:
