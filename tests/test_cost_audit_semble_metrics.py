@@ -973,6 +973,25 @@ def test_aggregate_run_cost_telemetry_sums_fallback_reason_maps() -> None:
 	assert json.loads(json.dumps(first)) == first_snapshot
 	assert malformed_entries["serena_fallback_reasons"] == {"disabled": 2, "negative": -1}
 
+	# Keys follow parse_log's reason-class rules: outside the charset is
+	# skipped, longer than FALLBACK_REASON_MAX_LEN is truncated.
+	long_key = "x" * (cost_audit.FALLBACK_REASON_MAX_LEN + 8)
+	key_rules = aggregate_run_cost_telemetry([
+		{
+			"cost_telemetry": {
+				"log_parsed": True,
+				"semble_fallback_reasons": {
+					"bad\nkey": 1,
+					"": 1,
+					"has space": 1,
+					long_key: 2,
+					"timeout": 1,
+				},
+			}
+		}
+	])["semble_fallback_reasons"]
+	assert key_rules == {long_key[:cost_audit.FALLBACK_REASON_MAX_LEN]: 2, "timeout": 1}
+
 	# 40 distinct keys cap at 32, overflow spills into "other", totals kept.
 	wide_rows = [
 		{

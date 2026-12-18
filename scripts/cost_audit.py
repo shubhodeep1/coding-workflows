@@ -464,15 +464,18 @@ def _merge_fallback_reason_map(bucket: Dict[str, int], value: Any) -> None:
     """Merge an untrusted {reason_class: count} map into `bucket`.
 
     Cached run rows are untrusted: a non-dict value (or a missing key) adds
-    nothing, non-str keys are skipped, and only non-negative, non-bool ints
+    nothing, non-str keys and keys outside FALLBACK_REASON_CLASS_RE are
+    skipped, kept keys are cut to FALLBACK_REASON_MAX_LEN (the same rules
+    _fallback_reason_class applies), and only non-negative, non-bool ints
     are added. Merging goes through _bump_fallback_reason, so `bucket` keeps
     the FALLBACK_REASON_KEY_CAP limit and spills new keys into "other".
     """
     if not isinstance(value, dict):
         return
     for reason_key, reason_count in value.items():
-        if not isinstance(reason_key, str):
+        if not isinstance(reason_key, str) or FALLBACK_REASON_CLASS_RE.fullmatch(reason_key) is None:
             continue
+        reason_key = reason_key[:FALLBACK_REASON_MAX_LEN]
         if not isinstance(reason_count, int) or isinstance(reason_count, bool) or reason_count < 0:
             continue
         _bump_fallback_reason(bucket, reason_key, reason_count)
