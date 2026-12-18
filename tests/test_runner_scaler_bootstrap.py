@@ -770,3 +770,11 @@ def test_runner_user_can_recreate_a_deleted_tool_cache() -> None:
 	assert 'chgrp "${RUNNER_USER}" "${TOOL_CACHE_DIR%/*}" && chmod 1775 "${TOOL_CACHE_DIR%/*}" || return 1' in env
 	check = TEXT[TEXT.index("self_check()\n{"):TEXT.index("main()\n{")]
 	assert 'test -w "${TOOL_CACHE_DIR%/*}" || fail_boot tool_cache_parent_unwritable' in check
+
+
+def test_rebake_streams_the_bake_log_so_a_failed_bake_says_why() -> None:
+	rebake = (Path(__file__).resolve().parents[1] / "tools/runner_scaler/bootstrap/rebake.sh").read_text(encoding="utf-8")
+	send = rebake[rebake.index("send_repos()\n{"):rebake.index("delete_droplet()\n{")]
+	assert "tail -n +1 -F /var/log/cloud-init-output.log" in send
+	assert "REBAKE bake_log " in send
+	assert send.index("tail -n +1 -F") < send.index("touch /root/bake-repos/.done")
