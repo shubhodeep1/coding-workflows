@@ -1,0 +1,19 @@
+{
+  "discovered_at": "2026-12-18T05:44:23Z",
+  "issue_number": 11239,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 002 as out-of-scope; anchor=scripts/ci_main_delta.sh:818-822; cited_path=scripts/ci_main_delta.sh; files_touched=.github/workflows/ci.yml, README.md, agents.d/11239-integration-push-ci-cancel-superseded.md, changelog.d/11239-integration-push-ci-cancel-superseded.md, tests/test_ci_concurrency.py, tests/test_runner_image_pin_contract.py.",
+  "phase": "review_autofix",
+  "pr_number": 11240,
+  "record_id": "lesson_20261218054423_fba9b2e66d",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "scripts/ci_main_delta.sh",
+    ".github/workflows/ci.yml",
+    "README.md",
+    "agents.d/11239-integration-push-ci-cancel-superseded.md",
+    "changelog.d/11239-integration-push-ci-cancel-superseded.md",
+    "tests/test_ci_concurrency.py",
+    "tests/test_runner_image_pin_contract.py"
+  ]
+}
