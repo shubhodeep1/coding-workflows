@@ -1597,6 +1597,11 @@ def _run_skip_step(tmp_path: Path, comments: list | None = None, pr: dict | None
 	for name, body in (("gh", FAKE_GH), ("git", FAKE_GIT)):
 		(bin_dir / name).write_text(body, encoding="utf-8")
 		(bin_dir / name).chmod(0o755)
+	# Issue #11426: same sleep stub as _run, so a failing fresh comments read
+	# does not spend the gate's real 3s + 6s retry delays (CI shard window).
+	sleep_stub = bin_dir / "sleep"
+	sleep_stub.write_text('#!/bin/sh\necho "$1" >> "$(dirname "$0")/../sleeps.log"\n', encoding="utf-8")
+	sleep_stub.chmod(0o755)
 	support = tmp_path / "freshness-src" / "scripts"
 	support.mkdir(parents=True, exist_ok=True)
 	for src in (SCRIPT, FRESHNESS, HEAD_GATE, GH_HELPERS):
