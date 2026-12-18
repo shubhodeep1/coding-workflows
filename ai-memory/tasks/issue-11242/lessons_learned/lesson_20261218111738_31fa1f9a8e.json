@@ -1,0 +1,19 @@
+{
+  "discovered_at": "2026-12-18T11:17:38Z",
+  "issue_number": 11242,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 004 as out-of-scope; anchor=.github/workflows/ci.yml:6065-6081; cited_path=.github/workflows/ci.yml; files_touched=.github/workflows/promote-candidate-follow.yml, README.md, agents.d/11242-follower-freeze-liveness.md, changelog.d/11242-follower-freeze-liveness.md, scripts/promote_candidate_follow.sh, tests/test_promote_candidate_follow.py.",
+  "phase": "review_autofix",
+  "pr_number": 11473,
+  "record_id": "lesson_20261218111738_31fa1f9a8e",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    ".github/workflows/ci.yml",
+    ".github/workflows/promote-candidate-follow.yml",
+    "README.md",
+    "agents.d/11242-follower-freeze-liveness.md",
+    "changelog.d/11242-follower-freeze-liveness.md",
+    "scripts/promote_candidate_follow.sh",
+    "tests/test_promote_candidate_follow.py"
+  ]
+}
