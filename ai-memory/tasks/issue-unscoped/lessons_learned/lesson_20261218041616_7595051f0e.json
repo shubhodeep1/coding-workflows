@@ -1,0 +1,19 @@
+{
+  "discovered_at": "2026-12-18T04:16:16Z",
+  "issue_number": null,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 003 as out-of-scope; anchor=tests/test_pytest_git_env_isolation.py:212-250; cited_path=external check copilot-pull-request-reviewer (run 50216847006, job 154874590651); files_touched=agents.d/11476-github-output-test-isolation.md, tests/conftest.py, tests/test_pytest_git_env_isolation.py, tests/test_review_rereview_and_approval_rubric.py, tests/test_review_surface_prompt_hardening.py, tests/test_test_and_mark_stable_clarify_wait.py.",
+  "phase": "review_autofix",
+  "pr_number": 11476,
+  "record_id": "lesson_20261218041616_7595051f0e",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "external check copilot-pull-request-reviewer (run 50216847006, job 154874590651)",
+    "tests/test_pytest_git_env_isolation.py",
+    "agents.d/11476-github-output-test-isolation.md",
+    "tests/conftest.py",
+    "tests/test_review_rereview_and_approval_rubric.py",
+    "tests/test_review_surface_prompt_hardening.py",
+    "tests/test_test_and_mark_stable_clarify_wait.py"
+  ]
+}
