@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/promote_candidate_follow.sh:1012-1047 | severity=high | confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: The hard-ceiling path skips the tag-identity recheck and then deletes the tag by its reusable name. The follower workflow's concurrency group serializes only follower runs, not the poller or the promote-cycle workflow.\n  WHY: Another workflow can release the old tag, and a new cycle can create a replacement tag, after the follower reads the old tag but before this DELETE. The follower then deletes the new cycle's freeze and advances the branch based on the old freeze's age. (Source severity MAJOR, cited at 1012-1014 and 1044-1047.)\n- scripts/promote_candidate_follow.sh:535-578 | severity=low | confidence=5\n  flagged_by: [z-ai_glm-5_3-flash, anthropic_claude-sonnet-5_5, anthropic_claude-opus-5_5]\n  PROBLEM: In follow_freeze_liveness, the guard at lines 535-538 returns `integration_branch_unavailable` for any branch that fails `^[A-Za-z0-9._/-]{1,200}$` or equals `main`. That makes the old wrapper `if [[ \"${int_branch}\" =~ ^[A-Za-z0-9._/-]{1,200}$ ]]; then` at line 539 (closing `fi` at line 578) always true, so it is dead code.\n  WHY: Runtime behaviour does not change, but a later edit that relaxes the guard could send an invalid branch to `cycle_idle` and delete the freeze. Severity is NIT from glm and sonnet. glm reported this as a finding; sonnet and opus raised it under HARDENING_SUGGESTIONS, and opus gave it no severity.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING: scripts/promote_candidate_follow.sh follow_freeze_liveness, line 539 (`if [[ \"${int_branch}\" =~ ^[A-Za-z0-9._/-]{1,200}$ ]]; then`) and its closing `fi` at line 578\n  PROBLEM: After the guard at lines 535-538, this condition is always true, so it is dead code. It suggests a second invalid-branch path that no longer exists.\n  WHY: Runtime behaviour does not change. If the guard were later relaxed, this path would fall through to `cycle_idle` and a delete. Fix: remove the redundant `if` and `fi` (about 2 lines).\n- HARDENING: scripts/promote_candidate_follow.sh header env comment, lines 20-21 (`PROMOTE_CYCLE_FREEZE_IDLE_SECS ... whose newest pipeline comment is older than this is idle`)\n  PROBLEM: The header describes idleness by the comment signal only. It leaves out the wave/final PR update signal and the fail-closed tokens.\n  WHY: Documentation only, and already recorded as not blocking in round 4. Fix: add \"and no wave/final PR of its integration branch was updated within it\" (1 line).\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n- HARDENING: scripts/promote_candidate_follow.sh `follow_freeze_liveness`, line 539 (`if [[ \"${int_branch}\" =~ ^[A-Za-z0-9._/-]{1,200}$ ]]; then`) and its closing `fi` | severity=NIT | confidence=5\n  PROBLEM: The guard at lines 535-538 already returns when the branch does not match the pattern, so this condition is always true. It is dead code left over from before the last run.\n  WHY: If a later edit relaxes the guard, this condition could send a run to `cycle_idle` and delete a live freeze. Fix: remove the redundant `if` and `fi` (about 2 lines).\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/promote_candidate_follow.sh:1012-1014, 1044-1047 | severity=MAJOR | confidence=4\n  PROBLEM: The hard-ceiling path skips the tag-identity recheck, then deletes the tag by its reusable name. The follower workflow's concurrency group serializes follower runs, not the poller or promote-cycle workflow.\n  WHY: If another workflow releases the old tag and a new cycle creates a replacement tag after the follower reads the old tag but before this DELETE, the follower deletes the new cycle's freeze and advances the branch based on the old freeze's age.\n- HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/promote_candidate_follow.sh:follow_freeze_liveness, lines 535-539 (guard) and line 539 with closing `fi` at line 578 | severity=NIT | confidence=5\n  PROBLEM: The guard added by the last run at lines 535-538 returns `integration_branch_unavailable` whenever the branch fails `^[A-Za-z0-9._/-]{1,200}$` or equals `main`. The old wrapper `if [[ \"${int_branch}\" =~ ^[A-Za-z0-9._/-]{1,200}$ ]]; then` at line 539 is therefore always true: dead code wrapping the pulls listing (through line 578).\n  WHY: There is no runtime failure, but the dead condition misleads a future editor. If a later edit relaxes the guard, the stale condition would silently send such a branch to `cycle_idle` and delete the freeze. The reviewer checked this on the current ref.\n- HARDENING: same location, line 539 and its closing `fi` at line 578. Fix: unwrap the block by deleting the `if` at line 539 and the matching `fi` (2 lines).\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "69a5bcd1a11895020f28c876c266ace188a8660481e5f0207ee6a93c8944fb13",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11473,
+    "run_id": "50312058009",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50312058009",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261218150047_692032b02c",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11473,
+    "run_id": "50312058009"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-18T15:00:47Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
