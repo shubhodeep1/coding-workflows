@@ -565,7 +565,9 @@ To lift the hold, edit `Status:` (to `IN_PROGRESS`, or `BLOCKED`) and remove
 | `STALL_THRESHOLD_AWAITING_APPROVAL_MINUTES` | No | `60` | orchestrate_poll | Stall threshold for `ai:awaiting-approval` phase. |
 | `STALL_THRESHOLD_IMPLEMENTING_MINUTES` | No | `120` | orchestrate_poll | Stall threshold for `ai:implementing` phase. |
 | `STALL_THRESHOLD_DONE_MINUTES` | No | `120` | orchestrate_poll | Stall threshold for `ai:done` phase (review/autofix). |
-| `STALL_MERGE_LEASE_WAIT_MAX_MINUTES` | No | `1440` | orchestrate_poll | How long stall recovery treats an open implementation PR labelled `ai:merge-lease-wait` (`MERGE_LEASE_WAIT_LABEL`) as held: no judge, no dispatch, no close. Measured from the label's last `labeled` event on the PR (one GraphQL read per PR per poller run, cached, only while the label is present; a failed read keeps the hold and is retried on the next check, until the PR itself has not been updated for longer than this value (logged `label_age_minutes=read_error`; the close guard still refuses with `check_unavailable` while the read fails); when no `labeled` event can be found the hold lapses once the stall clock passes twice this value); past it the hold lapses once (`STALL_MERGE_LEASE_HOLD_LAPSED`) and normal recovery runs. `0` turns the hold off; a non-numeric value warns and uses `1440` (issue #9892). |
+| `STALL_MERGE_LEASE_WAIT_MAX_MINUTES` | No | `1440` | orchestrate_poll | How long stall recovery treats an open implementation PR labelled `ai:merge-lease-wait` (`MERGE_LEASE_WAIT_LABEL`) as held: no judge, no dispatch, no close. Measured from the label's last `labeled` event on the PR (one GraphQL read per PR per poller run, cached, only while the label is present; a failed read keeps the hold and is retried on the next check, until the PR itself has not been updated for longer than this value (logged `label_age_minutes=read_error`; the close guard still refuses with `check_unavailable` while the read fails); when no `labeled` event can be found the hold lapses once the stall clock passes twice this value); past it the hold lapses once (`STALL_MERGE_LEASE_HOLD_LAPSED`) and normal recovery runs. `0` turns the hold off; a non-numeric value warns and uses `1440` (issue #9892). Past this value the hold is still kept while the lease queue for the PR's base is moving (`STALL_MERGE_LEASE_QUEUE_STALL_MINUTES`, up to `STALL_MERGE_LEASE_WAIT_HARD_MAX_MINUTES`; logged once per PR per run as `STALL_MERGE_LEASE_HOLD_KEPT`), and the lapse line ends with `queue_progress_minutes=<q|unknown>` (issue #11057). |
+| `STALL_MERGE_LEASE_QUEUE_STALL_MINUTES` | No | `360` | orchestrate_poll (job environment only) | Once a PR's `ai:merge-lease-wait` label is older than `STALL_MERGE_LEASE_WAIT_MAX_MINUTES`, stall recovery keeps the merge-lease hold while the newest merge into the PR's base is at most this many minutes old (newest `merged_at` among the 100 most recently updated closed PRs on that base, any merge counted, including merges that skip the lease; one REST read per base per poller run, failed reads included). A stalled queue, a failed read or a base with no recent merge lapses the hold as before. `0` turns this extension off; a non-numeric value warns and uses `360` (issue #11057). |
+| `STALL_MERGE_LEASE_WAIT_HARD_MAX_MINUTES` | No | `10080` | orchestrate_poll (job environment only) | Absolute cap on the queue-progress extension: once the lease label is older than this, the hold lapses even while the queue moves, so a PR the lease never picks up still surfaces. A value at or below `STALL_MERGE_LEASE_WAIT_MAX_MINUTES` (including `0`) turns the extension off; a non-numeric value warns and uses `10080` (issue #11057). |
 | `STALL_SECURITY_PASS_WAIT_MAX_MINUTES` | No | `180` | orchestrate_poll | Standalone stall recovery skips `retrigger_review` on an `ai:done` issue while the newest `ai:single-issue-security-pass:v1` marker on its PR, written by the pipeline's own login, is `status=pending` for the current head and either a `Security Audit (PR #<n>)` run of `security-audit.yml` (consumers: `AI Security Audit (PR #<n>)` of `ai-security-audit.yml`) is queued or in progress (in the cached Actions run listing) or the marker is younger than this many minutes. Past the bound with no live audit run the stall ladder acts as before. Logged `STALL_SKIP ... reason=security_pass_pending ... detail=audit_run\|marker_fresh ... requested_action=retrigger_review`. Reads only data the poller already fetches. `0` turns this guard off; a non-numeric value warns and uses `180` (issue #10503). |
 | `STALL_RECENT_REVIEW_GRACE_MINUTES` | No | `30` | orchestrate_poll | Standalone stall recovery skips `retrigger_review` when a review run for the PR's current head finished successfully less than this many minutes ago (logged `STALL_SKIP ... reason=recent_review_success ... detail=cached\|branch_run\|pr_named_run`). After the window, or once the head moves, the stall ladder acts as before. `0` turns this guard off; a non-numeric value warns and uses `30` (issue #10503). |
 | `STALL_REISSUE_GREEN_PR_GUARD_ENABLED` | No | `true` | orchestrate_poll | Kill switch for the last guard before every `close_and_reissue`: it refuses (`STALL_REISSUE_REFUSED`) to close an open implementation PR that is held (draft, `[skip ai]` title, merge-lease wait) or whose head has a successful `ai-review/head-gate` status and a successful required CI check from `ci.yml`, and refuses on any read error. `false` turns the guard off (issue #9892). |
@@ -671,6 +673,8 @@ To lift the hold, edit `Status:` (to `IN_PROGRESS`, or `BLOCKED`) and remove
 | `TARGETED_FILE_CONTEXT_MAX_BYTES` | No | `102400` (100 KB ≈ 25k tokens) | implement, review_autofix, orchestrate_poll | Total byte budget for the targeted-file-context block built by `scripts/targeted_file_context.py`. The mechanism pre-loads files named in the plan (implement) / `LAST_RUN_CHANGED_FILES_FILE` (autofix) / conflicted-file allowlist (resolver) so the model's first turn is a write rather than a recon read. Files are processed in source order until the budget is exhausted; a file that would push the cumulative byte count over the cap is NOT head-truncated, it gets a `(NN bytes; would overflow total budget — read with read tool, max_bytes=…, used=…)` marker so the model uses its native targeted-read flow rather than being misled by a truncated head. Only when `TARGETED_FILE_CONTEXT_SEMBLE_OVERFLOW_ENABLED=true` does the Semble overflow fallback run (the unscoped query can retrieve the same off-file chunks for every overflowing file). The fallback (which renders retrieved chunks instead of the marker) is clamped to the same total budget: chunk size is set by the index rather than by the file that triggered the query, so a block is truncated on a line boundary to whatever budget remains and its header says `truncated to NN byte(s) to fit the remaining total budget`; once the budget is exhausted no further query is issued and the remaining paths get the plain marker. This cap is a **total**, never a per-file allowance — the Semble path previously emitted ~129 KB per overflowing file against the 100 KB budget (implement run 33796624872 / issue #3990), which pushed the implement prompt past codex-cli's 1,048,576-character `turn/start` stdin cap and failed every attempt before the editor ran. Every path the caller passes is reported, either inlined or as a marker — there is no separate file-count cap. Set to `0` to disable inlining entirely (block becomes a single-line "(disabled)" marker). Lower this on cost-sensitive repos; raise on small-file repos to fit more verbatim content. |
 | `TARGETED_FILE_CONTEXT_SEMBLE_OVERFLOW_ENABLED` | No | `false` | implement, review_autofix, orchestrate_poll | Enable Semble retrieval for oversized targeted files; otherwise use the read-tool marker. This also requires `SEMBLE_BOOTSTRAP_MODE=eager` to build an index before prompt assembly. |
 | `IMPLEMENT_PROMPT_CODEX_STDIN_CAP_CHARS` | No | `1048576` | implement | Character cap that codex-cli enforces on `turn/start` stdin. `implement.yml` measures the assembled `${CODEX_PROMPT_FILE}` in characters (`wc -m` under `C.UTF-8`; a non-UTF-8 locale degrades to a byte count, which is never smaller and so only warns early), logs that count alongside the byte size, and emits a `::warning::` when the character count is at or over this value. Diagnostic only — it never truncates the prompt and never fails the step. It exists because overshooting the cap fails every attempt before the editor runs, with only an opaque `Input exceeds the maximum length of 1048576 characters` on stderr, which the retry loop then misreads as an ordinary no-actionable-output bail. A non-numeric or non-positive value falls back to the default. Counterpart of `REVIEWER_PROMPT_CODEX_STDIN_CAP_BYTES` in `scripts/review_run_reviewers.sh`, which compares bytes against the same cap; this one compares in the cap's own unit. |
+| `IMPLEMENT_PROMPT_MAX_BYTES` | No | `3200000` | implement | Byte cap on the assembled implement prompt (issue #11177), measured right after the `Implement prompt assembled size` line. Over it the run makes no engine call: it logs `IMPLEMENT_PROMPT_TOO_LONG source=preflight tokens=unknown limit=unknown bytes=<n> max_bytes=<n>` and an `::error::`, and fails with a "prompt is too long" diagnostic instead of the stuck-in-exploration bail. A Claude run whose error result says "Prompt is too long" is classified `prompt_too_long`; `claude_run` tries no other account and the loop stops with `IMPLEMENT_PROMPT_TOO_LONG source=engine tokens=<n> limit=<n> bytes=<n> resumed_session=true|false`, unless the run left substantive edits (kept by the partial-work salvage) or resumed the previous attempt's session while another attempt remains (the next attempt starts fresh). On the last attempt a resumed-session overflow stops the loop with `resumed_session=true`, and the diagnostic says a fresh re-run may succeed. A retry prompt over the cap is replaced by the base prompt. A non-numeric or non-positive value falls back to the default. |
+| `STATIC_CONTEXT_HEAL_INLINE_MAX_BYTES` | No | `400000` | implement (workflow-heal route) | Byte budget of the heal route's static context (issue #11177). The heal route inlines the agents files only while `pre_assembled_static.txt` fits; over it `scripts/build_static_context.sh` indexes the repo's own agents file (the heal editor reads it from `/source`) and, when a canonical agents file is still over the budget, inlines it only up to the last `## ` heading that fits plus an index of the remaining sections (`canonical=trimmed`). Logs `STATIC_CONTEXT_AGENTS implement mode=<mode> reason=heal_route|heal_route_over_budget|heal_route_trimmed bytes=<n>`. A value outside 1-999999999 warns and falls back to the default. |
 | `EDITOR_MIN_ATTEMPT_SECS` | No | `300` | review_autofix | Minimum remaining job budget (seconds) required to start an editor attempt. Prevents futile retries near the job deadline. |
 | `EDITOR_DRAIN_GRACE_SECS` | No | `60` | review_autofix | Upper bound (seconds) on draining the editor's stderr-FIFO heartbeat reader after codex exits. A stall-killed codex can leave orphaned tool-subprocesses holding the FIFO's write-end open, so the reader never sees EOF; without this bound the drain blocks until the ~4h job ceiling. On timeout the FIFO holders are reaped (releasing the reader and stopping any lingering `danger-full-access` child). |
 | `REVIEW_PR_STATE_POLL_INTERVAL_SECS` | No | `10` | review_autofix | Sleep interval in seconds for the reviewer watchdog loop in `scripts/review_run_reviewers.sh`; the GitHub PR-state API check runs every 9 polls (default ~90s). Must be an integer in `10..3600`; invalid or out-of-range values emit `rate_limit_audit_fallback` warning and fail open to `10`. |
@@ -3292,6 +3296,95 @@ Phase 2 (below) routes the pipeline senders through it.
   `alert_inbox_store.sh` and the dispatch path stay in place. Ships `false`;
   rollback: set it back to `false`.
 
+### Telegram reader (relay misses)
+
+`tools/telegram-reader/` (issue #11431) finds alerts the relay never saw: a
+sender posting straight to api.telegram.org, a relay outage, or a bot that is
+not in `ALERT_CAPTURE_ALLOWLIST`. A bot cannot read another bot's messages,
+so the reader signs in as the owner's own Telegram account (a Telethon user
+session) and reads only the alert bots' chats. Nothing is deployed by the PR
+that adds it.
+
+- Read-only: it resolves only the chats in `TG_READER_CHAT_ALLOWLIST` and reads
+  their history. It never sends, edits, deletes, forwards or reacts, never
+  marks messages read (the owner's unread state is unchanged) and never
+  receives account-wide updates (`receive_updates=False`, no event handlers).
+  `tests/test_telegram_reader.py` fails on any such Telethon call in
+  `tools/telegram-reader/*.py`.
+- Every `TG_READER_POLL_SECONDS` it reads, per allow-listed bot, the messages
+  after its cursor, oldest first (at most 200 a poll; on the first start those
+  of the last `TG_READER_BACKFILL_HOURS`). Messages younger than 30 s wait for
+  the next poll, so the relay's own capture is stored first. The owner's own
+  messages and messages without text are skipped. Each bot message is posted
+  to `POST {ALERT_RELAY_URL}/reader/capture` (`{bot_id, message_id, date,
+  text}`); the cursor (`/reader/cursor`, kept by the relay, forward only)
+  advances only past messages the relay answered 2xx, so a failure is retried
+  on the next poll and nothing is lost.
+- Relay side: the `/reader/*` routes need `Authorization: Bearer
+  <ALERT_READER_TOKEN>` (constant-time check; unset, every request gets 503).
+  The dedup key is `sha256("<unix date>\n<text>")` per bot, taken from
+  Telegram's sendMessage answer on the send path. A match with a relay record
+  rewrites that record at the same inbox path with `seen_by: "relay+reader"`
+  (answer `duplicate`); a message the relay never saw is stored with
+  `seen_by: "reader"`, `source_repo: ""`, `app: "telegram-reader"`,
+  `telegram_message_id: null` at `...-reader-<bot_id>-<id8>.json`, and the
+  relay logs `ALERT_RELAY outcome=reader_only bot=<id>`: that line, and every
+  `seen_by: "reader"` record, is a relay miss to fix (route the sender through
+  the relay or allow-list its bot). Exception: alerts the relay stored before
+  the Worker with these routes was deployed have no dedup entry, so the
+  reader's first backfill reports them as `reader_only` too; deploy the Worker
+  at least `TG_READER_BACKFILL_HOURS` before the reader app, or ignore
+  `reader_only` records older than the Worker deploy. Dedup entries are kept
+  `READER_DEDUP_RETENTION_HOURS` (default 72, at least 61) and pruned by the
+  buffer's alarm. Reader captures have their own limit,
+  `READER_CAPTURE_PER_BOT_PER_MIN` (default 120), so a backfill is not
+  throttled by the relay's 30 per minute; a 429 leaves the cursor in place.
+- New record field `seen_by` on every `alert_inbox.v2` record: `relay`,
+  `reader` or `relay+reader`. Records written before it have no `seen_by`;
+  treat a missing field as `relay`.
+
+| Reader env var | Default | Notes |
+|---|---|---|
+| `TG_READER_SESSION` | none (secret) | Telethon StringSession from `login.py`. Grants full account access. |
+| `TG_READER_API_ID`, `TG_READER_API_HASH` | none (secret) | From my.telegram.org. |
+| `TG_READER_CHAT_ALLOWLIST` | none (secret) | Comma-separated bot user ids, at most 50; one bad entry rejects the list. Deploy-time config because this repository is public. |
+| `ALERT_READER_TOKEN` | none (secret) | Same random value as the Worker secret of the same name. |
+| `ALERT_RELAY_URL` | `https://alert-relay.shubhodeep.workers.dev` | https only. |
+| `TG_READER_POLL_SECONDS` | `60` | Clamped to 10-3600. |
+| `TG_READER_BACKFILL_HOURS` | `48` | Clamped to 1-60 (first start only; below the 61 h minimum dedup retention). After a gap, the reader resumes from its cursor and sends every message up to 29 days old; a resumed message older than the dedup retention may show up as a false `reader_only`. Older messages are refused by the relay, so the reader skips them, moves the cursor past them and logs `skipped_too_old`. |
+| `TG_BOT_SECRET`, `TG_ADMIN_CHAT_ID` | none (secret) | Set both: they send the one `auth_failed` alert the watchdog needs. Unset, the reader logs `alert_unconfigured` at start and `alert_skipped` on auth_failed. |
+
+- Logs: `TG_READER outcome=<token> chat=<bot_id|none> count=<n>` with outcomes
+  `polled`, `captured`, `duplicate`, `capture_failed`, `poll_error`,
+  `peer_unresolved`, `auth_failed`, `config_invalid`, `allowlist_invalid`,
+  `alert_sent`, `alert_failed`, `alert_skipped`, `alert_unconfigured`,
+  `skipped_too_old` (messages over 29 days old the relay would refuse) and
+  `stopped`. They never carry
+  message text, the session, the API hash, the reader token or the bot token.
+  The relay adds `ALERT_RELAY reader outcome=duplicate|refused ...` and
+  `ALERT_RELAY dedup outcome=pruned entries=<n>`.
+- Lifecycle: a separate DigitalOcean App Platform app (`tools/telegram-reader/app.yaml`,
+  one worker, deploys from `stable` on push), so the session shares an app with
+  nothing else and never sits in GitHub Actions secrets. App Platform restarts
+  the worker on exit; SIGTERM finishes the chat being polled and exits 0. When
+  the session is revoked (`auth_failed`) or the config is invalid, the reader
+  logs once, sends one CRITICAL alert through the relay (auth only) and idles
+  until SIGTERM rather than crash-looping.
+- Setup (owner, ask-first): run `python tools/telegram-reader/login.py --out <new file>`
+  on a trusted machine (it asks for the API id and hash, then the phone, the
+  code Telegram sends and the 2FA password; the session is written to a new
+  0600 file and never printed), create the app from `app.yaml`, set the
+  secrets above as encrypted app env vars, set the same `ALERT_READER_TOKEN`
+  with `wrangler secret put ALERT_READER_TOKEN` and deploy the Worker.
+- Revoke the session: Telegram -> Settings -> Devices -> terminate the
+  reader's session; the reader then logs `auth_failed` and alerts once.
+  Rotate the reader token by setting a new value on both the Worker and the
+  app (a leaked token lets its holder write `reader_only` records, within the
+  limits, and move cursors forward).
+- Rollback: stop or delete the app, or unset `ALERT_READER_TOKEN` on the
+  Worker so the `/reader/*` routes refuse every request. The send path does
+  not depend on either.
+
 ## Required Secrets
 
 | Secret | Used By | Description |
@@ -3505,7 +3598,7 @@ Phase 2 (below) routes the pipeline senders through it.
 | `STALL_RETIRED_CONFLICT_REISSUE_ENABLED` | `true` | Stall recovery closes and re-issues a PR (managed and standalone) instead of dispatching the conflict resolver or, for an `ai:review-blocked` issue, the review-blocked judge, when every host-only conflicted path is listed in the verified support checkout's `workflow-templates/retired_files.txt` and absent from the base. The replacement issue lists the retired paths and the closed PR's changed files; the branch is kept. Managed recovery confirms replacement creation before closing the source issue and PR; a failed create leaves both open for retry, alerts the issue and spends one recovery attempt, so a persistent failure still reaches the skip or escalation rung. For this reissue only, an old `Target branch` header is removed when the PR base is the default branch, or replaced with the PR base for an integration-branch PR, so planning does not target the closed PR's head. A verified retired conflict bypasses the ancestor no-op cap; other reissues still obey the cap. Any other conflict keeps the resolver dispatch, which still fails closed on host-only paths. Logs `STALL_RETIRED_CONFLICT_REISSUE`. Set `false` to restore the previous behaviour. |
 | `REVIEW_TIER_RESOLVER_ENABLED` | `true` | Size-based `lite \| standard \| full` review tiers: `lite` runs 1 reviewer, `standard` 4 (capped at the panel size), `full` the whole `REVIEWER_MODELS` panel. Set to `false` to turn the size tiers off: the full panel then runs unless `REVIEWER_RISK_TIER_ENABLED` is also on, in which case that resolver's selection (which can be smaller) stands. `AUTOFIX_SKIP_*` fast paths remain authoritative, `[force-review]` / `force-review` still force `full`, and so does a full panel the `REVIEWER_RISK_TIER_*` resolver already forced. The `REVIEW_TIER: tier=… reason=… models_source=… protected=…` log line records each decision. |
 | `REVIEW_TIER_LITE_MAX_LOC` | `50` | Maximum total diff LOC for the `lite` (one-reviewer) tier. Any file type qualifies, but a diff touching a protected path (the same list as the deterministic skip gate: `agents.md` / `CLAUDE.md` / `unattended_system_instructions.md`, `.github/`, `.claude/`, `scripts/`, `prompts/`, `workflow-templates/`, `validation/`, `ai-memory/`, `db/contracts/`, and build, dependency, config and script files; both sides of a rename count) goes to `standard` instead. `lite` reuses `REVIEW_CONSOLIDATOR_ENABLED=0` to skip the consolidator. |
-| `REVIEW_TIER_LITE_REVIEWER_SLUG` | empty | Reviewer slug for the `lite` tier. Empty (the default) draws one reviewer from the whole `REVIEWER_MODELS` panel (from the `REVIEW_TIER_STANDARD_REVIEWER_SLUGS` list instead when a repo sets it and every slug in it is on the panel; a slug not on the panel falls back to the whole panel with a warning), seeded by the PR number: the lowest `sha256("<PR number>:<model>")` wins, so a PR keeps the same reviewer on every round and rerun and PRs spread evenly across the pool (`models_source=random_lite`). A set value pins that reviewer (`models_source=configured_lite`); unknown or unavailable slugs fail open to the full live reviewer roster. If the sole active reviewer is any slot other than `openai/gpt-6-luna` and is skipped (`skipped_open`, `skipped_unmapped`, or `skipped_pool` for the Claude account-pool slot) or reports a context overflow, review retries once with `openai/gpt-6-luna` when that model is in the live roster and its circuit breaker has not marked it `skip_open` (this rescue was Mistral-only until the 2026-10 panel refresh, `openai/gpt-6-luna` until the 2026-12 panel trim, then `openai/gpt-6.2-astra`, then briefly `openai/gpt-6.2-sol` on 2026-12-07, before returning to Luna). If GPT cannot start before the soft deadline after a skipped sole reviewer or context overflow, the run requests partial finalize; otherwise an unsuccessful single-reviewer run fails rather than passing with zero successful reviewers. This includes risk-tier-only single-reviewer runs when size tiers are disabled. Other failed reviewer errors do not trigger this retry. Multi-reviewer runs retain their skip-only fail-open behavior. |
+| `REVIEW_TIER_LITE_REVIEWER_SLUG` | empty | Reviewer slug for the `lite` tier. Empty (the default) draws one reviewer from the whole `REVIEWER_MODELS` panel (from the `REVIEW_TIER_STANDARD_REVIEWER_SLUGS` list instead when a repo sets it and every slug in it is on the panel; a slug not on the panel falls back to the whole panel with a warning), seeded by the PR number: the lowest `sha256("<PR number>:<model>")` wins, so a PR keeps the same reviewer on every round and rerun and PRs spread evenly across the pool (`models_source=random_lite`). A set value pins that reviewer (`models_source=configured_lite`); unknown or unavailable slugs fail open to the full live reviewer roster. If the sole active reviewer is any slot other than `openai/gpt-6-luna` and is skipped (`skipped_open`, `skipped_unmapped`, or `skipped_pool` for the two Claude account-pool slots), is an `anthropic/claude-*` pool slot that ends `failed`, or reports a context overflow, review retries once with `openai/gpt-6-luna` when that model is in the live roster and its circuit breaker has not marked it `skip_open` (this rescue was Mistral-only until the 2026-10 panel refresh, `openai/gpt-6-luna` until the 2026-12 panel trim, then `openai/gpt-6.2-astra`, then briefly `openai/gpt-6.2-sol` on 2026-12-07, before returning to Luna). If GPT cannot start before the soft deadline after a skipped sole reviewer, a failed sole `anthropic/claude-*` pool slot or a context overflow, the run requests partial finalize; otherwise an unsuccessful single-reviewer run fails rather than passing with zero successful reviewers. This includes risk-tier-only single-reviewer runs when size tiers are disabled. Other failed reviewer errors (an OpenRouter slot that fails without a context overflow) do not trigger this retry. Multi-reviewer runs retain their skip-only fail-open behavior. |
 | `REVIEW_TIER_STANDARD_MAX_LOC` | `200` | Maximum total diff LOC for the `standard` (four-reviewer, capped at the panel size) tier, in any folder. Larger diffs run the full panel. |
 | `REVIEW_TIER_STANDARD_REVIEWER_SLUGS` | empty | Comma-separated reviewer subset for the `standard` tier, and the pool an unpinned `lite` tier draws from. Empty (the default) draws four reviewers (capped at the panel size) at random from the whole `REVIEWER_MODELS` panel, seeded by the PR number the same way as `REVIEW_TIER_LITE_REVIEWER_SLUG`, so every panel model can run on any tier (`models_source=random_standard`). A set value pins those reviewers (`models_source=configured_standard`); unknown or unavailable slugs fail open to the full live reviewer roster. |
 | `REVIEWER_MAX_STEPS` | `120` | Hard turn cap per review-panel reviewer attempt. The reviewer watchdog kills an attempt that starts more OpenCode turns, and the slot fails without a retry or failback. Real reviewer passes peaked at 101 turns. |
@@ -3945,7 +4038,7 @@ rejected without draining. All rejection responses, including GET and CONNECT,
 use the same one-second socket timeout for the response write.
 
 **Which engine a role uses**, first match wins: `CLAUDE_FIXER_ENABLED=false`
-for the four review write roles, the work item's labels (`ai:codex` beats `ai:engine-claude`, which also forces Opus 5.5 at `high`),
+for the four review write roles, the work item's labels (`ai:codex` beats `ai:engine-claude`, which also forces Opus 5.5 at `high`, except that each `PANEL_REVIEWER` slot keeps its own `claude-` model, so the Sonnet seat stays on Sonnet 5.5),
 `AI_ENGINE_<ROLE>`, `AI_ENGINE`, then the role's default in
 `claude_engine.json`. Values are `codex` or `claude`; anything else is
 ignored with a warning. Role names: `CLARIFY`, `CLARIFY_RESPOND`, `PLAN`,
@@ -3955,8 +4048,11 @@ ignored with a warning. Role names: `CLARIFY`, `CLARIFY_RESPOND`, `PLAN`,
 `RB_JUDGE`, `VALIDATE`, `VALIDATE_SELF_HEAL`, `VALIDATION_REFRESH`,
 `SECURITY_AUDIT`, `CHECK_TRIAGE`, `WORKFLOW_HEAL`, `ACTIVATION_VERIFY`,
 `LOG_ANALYSIS`, `LOG_AUDIT`, `LOG_SUMMARY`, `RETRO`, `MATERIALITY`,
-`SUMMARISER`, `BEHAVIOURAL_SMOKE`, `PANEL_REVIEWER`. Two of the three reviewer
+`SUMMARISER`, `BEHAVIOURAL_SMOKE`, `PANEL_REVIEWER`. Two of the four reviewer
 slots run on OpenRouter through OpenCode and have no engine switch. The
+`anthropic/claude-sonnet-5.5` slot is `PANEL_REVIEWER` too: it runs
+`claude-sonnet-5-5` on the same pool path with one attempt, because its model
+equals `REVIEWER_POOL_FALLBACK_MODEL`. The
 `anthropic/claude-opus-5.5` slot is `PANEL_REVIEWER`: it runs
 `claude-opus-5-5` on the Claude account pool (utility capacity tier) in a
 read-only `prepare-ephemeral claude` review sandbox, retries once on
@@ -5934,6 +6030,8 @@ does not cancel them.
 | `RUNNER_SCALER_MAX_DROPLETS` | `60` | Cap on scaler droplets at once (60 × $0.07143/hr is at most $4.29/hr). `0` stops creating. |
 | `RUNNER_SCALER_SSH_KEYS` | empty | DigitalOcean account SSH keys (numeric ids or MD5 fingerprints, comma-separated) added to every droplet. Without one, DigitalOcean emails a root password for each droplet and marks it expired. The runner firewall allows no inbound traffic, so the key is never used to log in. Bad entries are skipped with `config_invalid`. |
 | `RUNNER_SCALER_MAX_DROPLETS_PER_REPO` | `0` | Cap on scaler droplets at once for each consumer repository, inside `RUNNER_SCALER_MAX_DROPLETS` (`skipped reason=repo_cap_reached`, one alert per repository). `0` means no per-repository cap. |
+| `RUNNER_SCALER_WARM_POOL` | `0` | Idle, booted droplets kept ready across all consumer repositories, so a job starts at once instead of waiting about 2 minutes for a droplet to boot. Split by each repository's share of `do-runner` jobs over `RUNNER_SCALER_WARM_WINDOW_MINUTES` plus its busy runners (default `180`; an empty window keeps the last split), filled only after every queued job has a droplet, inside both caps and the circuit breaker, and never alerted on. An idle spare older than `RUNNER_SCALER_WARM_MAX_AGE_MINUTES` (default `60`) is replaced (`destroyed reason=warm_recycled`), so a job never lands near `RUNNER_SCALER_MAX_LIFETIME_MINUTES`. An idle spare created before the scaler last started is also replaced (`destroyed reason=warm_stale`), so a fixed `runner-boot.sh` reaches the spares on the next pass after a deploy. Each spare costs its droplet's hourly price. `0` turns the pool off. |
+| `RUNNER_SCALER_WARM_POOL_MAX` | `0` | Makes the warm pool follow load: above `RUNNER_SCALER_WARM_POOL` (then the floor), the pool is the `do-runner` jobs expected to arrive while a droplet boots, from the arrival rate over `RUNNER_SCALER_WARM_RATE_WINDOW_MINUTES` (default `10`) times `RUNNER_SCALER_WARM_BOOT_MINUTES` (default `2`) times `RUNNER_SCALER_WARM_HEADROOM_PERCENT` (default `150`), rounded up and clamped to [floor, this ceiling]. A burst raises it on the next pass; in a lull it falls back to the floor and the extra idle spares are destroyed after `RUNNER_SCALER_REGISTER_TIMEOUT_SECONDS`. `0` keeps the pool fixed. |
 | `RUNNER_SCALER_RECONCILE_SECONDS` | `120` | Interval between passes when no webhook arrives (30–3600). |
 | `RUNNER_SCALER_FULL_SCAN_SECONDS` | `600` | Interval between full scans of queued and in-progress runs (60–86400). |
 | `RUNNER_SCALER_SCAN_MAX_RUNS` | `20` | Runs read per status per repository per full scan (1–100). |
@@ -5973,7 +6071,7 @@ snapshot than the app's image exists, later runs hold with a warning,
 `outcome=held reason=rollback`, instead of redeploying, until a run with
 `force`). It needs the secret
 `RUNNER_REBAKE_DO_TOKEN` (DigitalOcean: app read/update, droplet
-create/read/update/delete, image and snapshot read/delete, tag create/read,
+create/read/update/delete, image create/read/delete (create is needed to take the snapshot), snapshot read/delete, tag create/read,
 regions and sizes read) and skips with a warning without it; failures alert the
 Telegram admin chat. Run it by hand with `force` to bake now. The image also holds a
 clone of every repository in `RUNNER_SCALER_REPOS`, at the path the runner gives
