@@ -1,0 +1,17 @@
+{
+  "discovered_at": "2026-12-18T15:25:29Z",
+  "issue_number": 11453,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 002 as out-of-scope; anchor=scripts/ci_main_delta.sh:820; cited_path=scripts/ci_main_delta.sh; files_touched=.github/workflows/clarify.yml, changelog.d/11453-clarify-phase-label-fallback.md, scripts/gh_helpers.sh, tests/test_clarify_phase_label_fallback.py.",
+  "phase": "review_autofix",
+  "pr_number": 11468,
+  "record_id": "lesson_20261218152529_8ae7302ac1",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "scripts/ci_main_delta.sh",
+    ".github/workflows/clarify.yml",
+    "changelog.d/11453-clarify-phase-label-fallback.md",
+    "scripts/gh_helpers.sh",
+    "tests/test_clarify_phase_label_fallback.py"
+  ]
+}
