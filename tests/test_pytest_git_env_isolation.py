@@ -239,7 +239,7 @@ def _run_github_output_probes(tmp_path: Path, runner_output: Path | None) -> sub
 	if runner_output is not None:
 		nested_env[RUNNER_STEP_OUTPUT_ENV_VAR] = str(runner_output)
 	return subprocess.run(
-		[sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *GITHUB_OUTPUT_PROBE_TESTS],
+		[sys.executable, "-m", "pytest", "-q", "-rA", "-p", "no:cacheprovider", *GITHUB_OUTPUT_PROBE_TESTS],
 		cwd=str(REPO_ROOT),
 		env=nested_env,
 		capture_output=True,
@@ -255,6 +255,11 @@ def test_nested_pytest_without_github_output_passes_review_judge_probes(tmp_path
 	completed = _run_github_output_probes(tmp_path, None)
 	assert completed.returncode == 0, f"stdout:\n{completed.stdout}\nstderr:\n{completed.stderr}"
 	assert " passed" in completed.stdout, completed.stdout
+	# The fixture probe must actually run, so a rename or skip cannot drop it.
+	assert any(
+		line.startswith("PASSED ") and "::test_inherited_github_output_accepts_a_set_u_append" in line
+		for line in completed.stdout.splitlines()
+	), completed.stdout
 
 
 def test_nested_pytest_with_runner_github_output_leaves_it_untouched(tmp_path: Path) -> None:
@@ -263,6 +268,10 @@ def test_nested_pytest_with_runner_github_output_leaves_it_untouched(tmp_path: P
 	runner_output.write_text("", encoding="utf-8")
 	completed = _run_github_output_probes(tmp_path, runner_output)
 	assert completed.returncode == 0, f"stdout:\n{completed.stdout}\nstderr:\n{completed.stderr}"
+	assert any(
+		line.startswith("PASSED ") and "::test_inherited_github_output_accepts_a_set_u_append" in line
+		for line in completed.stdout.splitlines()
+	), completed.stdout
 	assert runner_output.read_text(encoding="utf-8") == "", "a test wrote to the runner's GITHUB_OUTPUT"
 
 
