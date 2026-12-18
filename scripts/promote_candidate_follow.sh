@@ -103,7 +103,10 @@
 # once the freeze is within PROMOTE_CYCLE_FREEZE_IDLE_SECS of the hard ceiling.
 # A freeze between the two limits makes the crash check's cycle reads (1 user
 # read, 1 issue listing, at most 5 paginated comment reads), shared with the
-# crash check in the same run; past the hard ceiling no extra read is made.
+# crash check in the same run, plus 1 pulls listing (one page of 100, only
+# when the tracking issue has no recent pipeline comment: the poller skips
+# unchanged-state writes, so its wave and final PRs are the other progress
+# signal); past the hard ceiling no extra read is made.
 #
 # Every exit prints exactly one line:
 #   PROMOTE_CANDIDATE_FOLLOW outcome=<advanced|current|frozen|frozen_extended|created|
@@ -436,8 +439,10 @@ follow_find_cycle()
 # unknown, FOLLOW_LIVENESS_REASON (token, empty for alive) and
 # FOLLOW_LAST_PROGRESS_AGE (seconds or `unknown`). Progress is the newest
 # updated_at/created_at of a comment by the token's own login on the matched
-# tracking issue: the poller posts a state chain only when the state changes,
-# and an outside comment never counts. A read failure is `unknown` (the
+# tracking issue, or, since the poller posts a state chain only when the state
+# changes, the newest update of a same-repository PR into or from the cycle's
+# integration branch (one pulls listing, only when the comments look idle).
+# An outside comment never counts. A read failure is `unknown` (the
 # freeze is kept; the hard ceiling bounds it). Needs NOW.
 FOLLOW_LIVENESS=""
 FOLLOW_LIVENESS_REASON=""
@@ -447,7 +452,7 @@ follow_freeze_liveness()
 	FOLLOW_LIVENESS=unknown
 	FOLLOW_LIVENESS_REASON=""
 	FOLLOW_LAST_PROGRESS_AGE=unknown
-	local candidate="" newest=""
+	local candidate="" newest="" newest_rc=0
 	if [ "${TAG_TYPE}" = "tag" ] && [ -s "${FOLLOW_TMP}/tag_object.json" ]; then
 		candidate="$(follow_json_get "${FOLLOW_TMP}/tag_object.json" object sha)"
 	fi
@@ -494,21 +499,78 @@ follow_freeze_liveness()
 				and (split("\n") | last | startswith($sigpfx) and endswith(" -->"))))))
 		 | (.updated_at // .created_at // "") | select(type == "string")
 		 | (try (sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) catch empty) | select(type == "number") | floor]
-		| max // empty' "${FOLLOW_CYCLE_COMMENTS}" 2>/dev/null || true)"
-	if ! [[ "${newest}" =~ ^[0-9]{1,12}$ ]]; then
-		FOLLOW_LIVENESS=idle
-		FOLLOW_LIVENESS_REASON=cycle_idle
+		| max // empty' "${FOLLOW_CYCLE_COMMENTS}" 2>/dev/null)" || newest_rc=$?
+	# A comments file jq cannot read is a read failure (fail closed), not idle.
+	if [ "${newest_rc}" -ne 0 ]; then
+		FOLLOW_LIVENESS_REASON=comments_unavailable
 		return 0
 	fi
-	# A comment dated in the future counts as now.
-	[ "${newest}" -le "${NOW}" ] || newest="${NOW}"
-	FOLLOW_LAST_PROGRESS_AGE=$(( NOW - newest ))
-	if [ "${FOLLOW_LAST_PROGRESS_AGE}" -le "${FREEZE_IDLE_SECS}" ]; then
-		FOLLOW_LIVENESS=alive
-	else
-		FOLLOW_LIVENESS=idle
-		FOLLOW_LIVENESS_REASON=cycle_idle
+	if [[ "${newest}" =~ ^[0-9]{1,12}$ ]]; then
+		# A comment dated in the future counts as now.
+		[ "${newest}" -le "${NOW}" ] || newest="${NOW}"
+		FOLLOW_LAST_PROGRESS_AGE=$(( NOW - newest ))
+		if [ "${FOLLOW_LAST_PROGRESS_AGE}" -le "${FREEZE_IDLE_SECS}" ]; then
+			FOLLOW_LIVENESS=alive
+			return 0
+		fi
 	fi
+	# Second signal: the poller writes no state comment while its state is
+	# unchanged (post_state_comment, ORCH_STATE_SKIP_UNCHANGED), so a cycle in
+	# one long phase (review-fix rounds, CI) can be quiet on its tracking issue
+	# for hours. One bounded pulls listing, made only when the comments look
+	# idle: a same-repository PR into the cycle's integration branch (a wave PR)
+	# or from it (the final PR) updated within the idle window (a push, review,
+	# comment or merge) is progress. An unreadable state, a failed listing or
+	# a listing whose 100 newest entries are all inside the window keeps the
+	# freeze; a state without an integration branch has no PR to check.
+	local int_branch="" pr_newest="" pr_oldest="" pr_count="" pr_rc=0
+	if ! follow_crash_cycle_state "${FOLLOW_CYCLE_COMMENTS}" "${FOLLOW_CYCLE_LOGIN}" "${FOLLOW_TMP}/liveness_state.json"; then
+		FOLLOW_LIVENESS_REASON=state_unavailable
+		return 0
+	fi
+	int_branch="$(jq -r '.integration_branch // "" | tostring' "${FOLLOW_TMP}/liveness_state.json" 2>/dev/null || true)"
+	if [[ "${int_branch}" =~ ^[A-Za-z0-9._/-]{1,200}$ ]]; then
+		follow_api "${FOLLOW_TMP}/liveness_pulls.json" "repos/${REPO}/pulls?state=all&sort=updated&direction=desc&per_page=100"
+		if [ "${FOLLOW_RC}" -ne 0 ]; then
+			FOLLOW_LIVENESS_REASON=pulls_unavailable
+			return 0
+		fi
+		pr_newest="$(jq -r --arg branch "${int_branch}" --arg repo "$(printf '%s' "${REPO}" | tr '[:upper:]' '[:lower:]')" '
+			def epoch: (.updated_at // "") | select(type == "string")
+				| (try (sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) catch empty) | select(type == "number") | floor;
+			if type != "array" then error("not a list") else . end
+			| [.[] | select(type == "object"
+				and ((.head.repo.full_name // "") | type == "string" and ascii_downcase == $repo)
+				and ((.base.ref // "") == $branch or (.head.ref // "") == $branch)) | epoch]
+			| max // empty' "${FOLLOW_TMP}/liveness_pulls.json" 2>/dev/null)" || pr_rc=$?
+		[ "${pr_rc}" -ne 0 ] || pr_count="$(jq -r 'length' "${FOLLOW_TMP}/liveness_pulls.json" 2>/dev/null)" || pr_rc=$?
+		[ "${pr_rc}" -ne 0 ] || pr_oldest="$(jq -r '[.[] | select(type == "object") | (.updated_at // "") | select(type == "string")
+			| (try (sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) catch empty) | select(type == "number") | floor] | min // empty' \
+			"${FOLLOW_TMP}/liveness_pulls.json" 2>/dev/null)" || pr_rc=$?
+		if [ "${pr_rc}" -ne 0 ]; then
+			FOLLOW_LIVENESS_REASON=pulls_unavailable
+			return 0
+		fi
+		if [[ "${pr_newest}" =~ ^[0-9]{1,12}$ ]]; then
+			[ "${pr_newest}" -le "${NOW}" ] || pr_newest="${NOW}"
+			if [ "${FOLLOW_LAST_PROGRESS_AGE}" = "unknown" ] || [ $(( NOW - pr_newest )) -lt "${FOLLOW_LAST_PROGRESS_AGE}" ]; then
+				FOLLOW_LAST_PROGRESS_AGE=$(( NOW - pr_newest ))
+			fi
+			if [ $(( NOW - pr_newest )) -le "${FREEZE_IDLE_SECS}" ]; then
+				FOLLOW_LIVENESS=alive
+				return 0
+			fi
+		fi
+		# Sorted newest first: a full page whose oldest entry is still inside the
+		# window may hide a cycle PR on the next page.
+		if [[ "${pr_count}" =~ ^[0-9]+$ ]] && [ "${pr_count}" -ge 100 ] \
+			&& { ! [[ "${pr_oldest}" =~ ^[0-9]{1,12}$ ]] || [ $(( NOW - pr_oldest )) -le "${FREEZE_IDLE_SECS}" ]; }; then
+			FOLLOW_LIVENESS_REASON=pulls_truncated
+			return 0
+		fi
+	fi
+	FOLLOW_LIVENESS=idle
+	FOLLOW_LIVENESS_REASON=cycle_idle
 	return 0
 }
 
