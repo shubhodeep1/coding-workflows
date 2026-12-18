@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \u201cNo direct pipeline commits to `stable`\u201d and the guard must refuse pushes to `refs/heads/stable` from review paths.\n  expected_change_site: `scripts/orchestrate_poll_process.sh`, managed and standalone stall-recovery empty-commit fallbacks.\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: Lines 26957 and 38025 still push `HEAD:${head_ref}` without checking `stable_direct_push_guard`. Since `head_ref` can be `stable`, these review-retrigger paths can still push directly to that branch. The file is absent from the PR diff. Severity is MAJOR. Three reviewers disagree: anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5 and z-ai_glm-5_3-flash each say these stall-recovery pushes fall outside the issue's named paths and `files_touched` grant, so they treat them as a scoped follow-up deferral, not a gap.\n- requirement: \"Add a guard to the shared push helper that refuses a push to refs/heads/stable from any review, judge, heal or implement path\", the deploy-key push path in the three stable workflows, the judge fix-PR route, tests, and the changelog.d / agents.d fragments (issue #11415).\n  expected_change_site: scripts/gh_helpers.sh, scripts/review_rb_judge.sh, scripts/review_autofix_step_push_pending_commits.sh, .github/workflows/implement.yml, promote-main-to-stable.yml, mark-stable.yml, test-and-mark-stable.yml, tests/test_stable_push_deploy_key.py, tests/test_stable_direct_push_guard.py, changelog.d/11415-stable-push-deploy-key.md, agents.d/11415-stable-push-deploy-key.md.\n  confidence=5\n  flagged_by: [z-ai_glm-5_3-flash]\n  EVIDENCE: none \u2014 every named deliverable is present in the PR diff, the review-bundle registry addition (lint_pr_body_auto_close.py in stage_workflow_support.sh) is in place, and CI on the head is green. The reviewer rated this NIT and says it is not a gap.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \u201cNo direct pipeline commits to `stable`\u201d and the guard must refuse pushes to `refs/heads/stable` from review paths.\n  Expected change site: `scripts/orchestrate_poll_process.sh`, managed and standalone stall-recovery empty-commit fallbacks.\n  Evidence of absence: Lines 26957 and 38025 still push `HEAD:${head_ref}` without checking `stable_direct_push_guard`. Since `head_ref` can be `stable`, these review-retrigger paths can still push directly to that branch. The file is absent from the PR diff.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- TASK_GAP\n  Requirement: \"Add a guard to the shared push helper that refuses a push to refs/heads/stable from any review, judge, heal or implement path\", the deploy-key push path in the three stable workflows, the judge fix-PR route, tests, and the changelog.d / agents.d fragments (issue #11415).\n  Expected change site: scripts/gh_helpers.sh, scripts/review_rb_judge.sh, scripts/review_autofix_step_push_pending_commits.sh, .github/workflows/implement.yml, promote-main-to-stable.yml, mark-stable.yml, test-and-mark-stable.yml, tests/test_stable_push_deploy_key.py, tests/test_stable_direct_push_guard.py, changelog.d/11415-stable-push-deploy-key.md, agents.d/11415-stable-push-deploy-key.md.\n  Evidence of absence: none \u2014 every named deliverable is present in the PR diff, the review-bundle registry addition (lint_pr_body_auto_close.py in stage_workflow_support.sh) is in place, and CI on the head is green. The deferred guard coverage in scripts/orchestrate_poll_process.sh (stall-recovery push sites) is outside the issue's pipeline plan grant and was accepted as a scoped follow-up in earlier rounds, so it is not a gap.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "fb4038864e8b09fe37a592866c4dca60a092a2688997ec4f86da31011898106b",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11477,
+    "run_id": "50380170839",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50380170839",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261218203058_5c5c4c6b11",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11477,
+    "run_id": "50380170839"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 2 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-18T20:30:58Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
