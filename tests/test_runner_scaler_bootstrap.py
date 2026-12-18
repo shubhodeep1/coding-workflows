@@ -750,6 +750,8 @@ def _boot_main_script(tmp_path: Path, baked: bool, create_cache: bool, rootless:
 
 def _run_boot_main(tmp_path: Path, baked: bool, create_cache: bool, rootless: bool = True, path: str | None = None):
 	import subprocess
+	# Without an explicit PATH a host dockerd-rootless.sh would hide the guard (#11481).
+	assert rootless or path is not None, "rootless=False needs an explicit PATH"
 	script, log, cache = _boot_main_script(tmp_path, baked, create_cache, rootless=rootless)
 	if path is None:
 		result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=False)
@@ -805,6 +807,7 @@ def test_boot_harness_does_not_read_the_host_docker_install(tmp_path) -> None:
 		case = tmp_path / ("baked" if baked else "fresh")
 		case.mkdir()
 		result, lines, _cache = _run_boot_main(case, baked=baked, create_cache=True, path=_host_tool_path(case))
+		assert "command not found" not in result.stderr, result.stderr
 		assert result.returncode == 0, (baked, result.stderr, lines)
 		assert not [line for line in lines if line.startswith("FAIL")], lines
 		assert lines[-1] == "RUN cache_writable=1", lines
