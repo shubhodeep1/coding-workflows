@@ -26,6 +26,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 POLLER_SCRIPT = REPO_ROOT / "scripts" / "orchestrate_poll_process.sh"
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from codex_isolation_fakes import enable_fake_isolation  # noqa: E402
+from codex_isolation_fakes import _shared_short_temp_dir  # noqa: E402
 from agents_doc import agents_text as _agents_text_with_fragments  # noqa: E402
 
 # Upper bound for a single poller invocation under test. The mocked poller
@@ -4279,6 +4280,14 @@ sys.exit(proc.returncode)
 		# release-blocker reporter (producer gate, OIDC) unless a test asks.
 		for actions_identity_var in ("GITHUB_WORKFLOW_REF", "ACTIONS_ID_TOKEN_REQUEST_URL", "ACTIONS_ID_TOKEN_REQUEST_TOKEN", "RELEASE_BLOCKER_HEAL_ENABLED", "RELEASE_BLOCKER_HEAL_PY"):
 			env.pop(actions_identity_var, None)
+		# A scheduled CI run's own GITHUB_EVENT_NAME=schedule turns on the
+		# idle-tick backoff in gh_poll_optional_step_gate (#10567/#11106); the
+		# sweep-only unblock-scan test then failed on odd 15-minute ticks
+		# (#11493, #11502). Run the dispatched/event-driven path by default;
+		# tests opt in to the scheduled path through env_overrides.
+		# RUNNER_TEMP is left alone: enable_fake_isolation always replaces it.
+		for poll_gate_var in ("GITHUB_EVENT_NAME", "POLL_IDLE_TICK", "POLL_IDLE_SWEEP_EVERY_N_TICKS"):
+			env.pop(poll_gate_var, None)
 		env.update(
 			{
 				"HOME": str(home_dir),
@@ -6336,11 +6345,63 @@ def test_unblock_scan_sweep_only_mode_runs_without_tracking_work() -> None:
 			},
 		)
 		combined_log = result["stdout"] + result["stderr"]
-		assert f"UNBLOCK_SCAN {expected}" in combined_log
+		assert f"UNBLOCK_SCAN {expected}" in combined_log, combined_log[-4000:]
 		assert "Processing tracking issue" not in combined_log
 		assert "Standalone issue stall recovery" not in combined_log
 		assert "Staged-support needs-human latch release" not in combined_log
 		assert result["api_calls"].count("search/issues") == (enabled == "true")
+
+
+def test_run_poller_isolates_scheduled_runner_idle_tick() -> None:
+	"""Issue #11502 (after #11493): a scheduled CI run's own
+	GITHUB_EVENT_NAME=schedule, and an odd tick in the shared harness
+	RUNNER_TEMP, turned on the idle-tick backoff in gh_poll_optional_step_gate
+	and skipped the sweep-only unblock scan. _run_poller must not pass those
+	inputs to the poller; a test can still opt in through env_overrides."""
+	poll_gate_inputs = {"GITHUB_EVENT_NAME": "schedule", "POLL_IDLE_TICK": "1", "POLL_IDLE_SWEEP_EVERY_N_TICKS": "2"}
+	saved_gate_env = {name: os.environ.get(name) for name in poll_gate_inputs}
+	tick_file = _shared_short_temp_dir() / "poll_idle_tick"
+	saved_tick = tick_file.read_text() if tick_file.is_file() else None
+	sweep_only_overrides = {
+		"UNBLOCK_SCAN_SWEEP_ONLY": "true",
+		"UNBLOCK_JUDGE_ENABLED": "false",
+		"OPENROUTER_API_KEY": "",
+	}
+	try:
+		os.environ.update(poll_gate_inputs)
+		tick_file.write_text("1\n")
+		result = _run_poller(
+			state=_base_state(status="in_progress"),
+			enable_validation="false",
+			max_validate_cycles="3",
+			env_overrides=sweep_only_overrides,
+		)
+		combined_log = result["stdout"] + result["stderr"]
+		assert "UNBLOCK_SCAN outcome=skip reason=disabled" in combined_log, combined_log[-4000:]
+		assert "POLL_IDLE_SWEEP outcome=skip" not in combined_log, combined_log[-4000:]
+		assert tick_file.read_text() == "1\n", combined_log[-4000:]
+
+		# Opt-in leg: the gate is not weakened and overrides still reach the
+		# poller. POLL_IDLE_TICK wins, so the tick file is neither read nor written.
+		opted_in = _run_poller(
+			state=_base_state(status="in_progress"),
+			enable_validation="false",
+			max_validate_cycles="3",
+			env_overrides={**sweep_only_overrides, **poll_gate_inputs},
+		)
+		opted_in_log = opted_in["stdout"] + opted_in["stderr"]
+		assert "POLL_IDLE_SWEEP outcome=skip tick=1 every=2 step=unblock_scan" in opted_in_log, opted_in_log[-4000:]
+		assert "UNBLOCK_SCAN " not in opted_in_log, opted_in_log[-4000:]
+	finally:
+		for name, value in saved_gate_env.items():
+			if value is None:
+				os.environ.pop(name, None)
+			else:
+				os.environ[name] = value
+		if saved_tick is None:
+			tick_file.unlink(missing_ok=True)
+		else:
+			tick_file.write_text(saved_tick)
 
 
 def test_full_poller_without_tracking_issues_runs_standalone_recovery() -> None:
