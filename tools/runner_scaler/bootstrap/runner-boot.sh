@@ -262,6 +262,14 @@ create_runner_user()
 	mkdir -p /usr/local/lib/node_modules /usr/local/bin /usr/local/share/man || return 1
 	chown -R "${RUNNER_USER}:${RUNNER_USER}" /usr/local/lib/node_modules /usr/local/bin /usr/local/share/man || return 1
 	install -d -o "${RUNNER_USER}" -g "${RUNNER_USER}" "${TOOL_CACHE_DIR}" || return 1
+	# Here, not in configure_runner_env: the bake and its verify run
+	# self_check without configure_runner_env (2026-12-18 rebakes failed
+	# tool_cache_parent_unwritable). review_autofix's free-disk-space step runs `sudo rm -rf
+	# "$AGENT_TOOLSDIRECTORY"`; on GitHub-hosted runners the job can then
+	# recreate it, so let the runner user recreate it here too (setup-node
+	# failed EACCES on mkdir /opt/hostedtoolcache, so no Claude CLI). The sticky
+	# bit keeps the runner from removing anything else in the parent.
+	chgrp "${RUNNER_USER}" "${TOOL_CACHE_DIR%/*}" && chmod 1775 "${TOOL_CACHE_DIR%/*}" || return 1
 }
 
 configure_runner_env()
@@ -270,12 +278,6 @@ configure_runner_env()
 	# reads ${RUNNER_DIR}/.env at start, and setup-python/setup-node install
 	# into AGENT_TOOLSDIRECTORY / RUNNER_TOOL_CACHE.
 	local env_file="${RUNNER_DIR}/.env" kept=""
-	# review_autofix's free-disk-space step runs `sudo rm -rf
-	# "$AGENT_TOOLSDIRECTORY"`; on GitHub-hosted runners the job can then
-	# recreate it, so let the runner user recreate it here too (setup-node
-	# failed EACCES on mkdir /opt/hostedtoolcache, so no Claude CLI). The sticky
-	# bit keeps the runner from removing anything else in the parent.
-	chgrp "${RUNNER_USER}" "${TOOL_CACHE_DIR%/*}" && chmod 1775 "${TOOL_CACHE_DIR%/*}" || return 1
 	[ -f "${env_file}" ] && kept="$(grep -v -E '^(AGENT_TOOLSDIRECTORY|RUNNER_TOOL_CACHE)=' "${env_file}" || true)"
 	{
 		[ -n "${kept}" ] && printf '%s\n' "${kept}"

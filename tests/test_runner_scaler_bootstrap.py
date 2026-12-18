@@ -769,8 +769,12 @@ def test_baked_snapshot_boot_fails_without_a_writable_tool_cache(tmp_path) -> No
 def test_runner_user_can_recreate_a_deleted_tool_cache() -> None:
 	# review_autofix's free-disk-space step deletes AGENT_TOOLSDIRECTORY with
 	# sudo; on droplets setup-node then failed `EACCES: mkdir /opt/hostedtoolcache`.
+	# In create_runner_user, which the bake and its verify also run before
+	# self_check (in configure_runner_env the rebake's verify failed).
+	user = TEXT[TEXT.index("create_runner_user()\n{"):TEXT.index("configure_runner_env()\n{")]
+	assert 'chgrp "${RUNNER_USER}" "${TOOL_CACHE_DIR%/*}" && chmod 1775 "${TOOL_CACHE_DIR%/*}" || return 1' in user
 	env = TEXT[TEXT.index("configure_runner_env()\n{"):TEXT.index("wait_for_docker()\n{")]
-	assert 'chgrp "${RUNNER_USER}" "${TOOL_CACHE_DIR%/*}" && chmod 1775 "${TOOL_CACHE_DIR%/*}" || return 1' in env
+	assert "chmod 1775" not in env
 	check = TEXT[TEXT.index("self_check()\n{"):TEXT.index("main()\n{")]
 	assert 'test -w "${TOOL_CACHE_DIR%/*}" || fail_boot tool_cache_parent_unwritable' in check
 
@@ -859,3 +863,11 @@ def test_ci_parity_check_requires_the_tool_cache_node_and_available_memory(tmp_p
 	assert result.returncode == 3 and "FAIL ci_parity_memory_available" in result.stdout, result.stdout + result.stderr
 	result = _parity_run(tmp_path / "ok", node_version="22.9.0", min_avail_mb=1)
 	assert result.returncode == 0 and "outcome=ci_parity_passed python=3.14 node=v22.9.0" in result.stdout, result.stdout + result.stderr
+
+
+def test_rebake_streams_the_bake_log_so_a_failed_bake_says_why() -> None:
+	rebake = (Path(__file__).resolve().parents[1] / "tools/runner_scaler/bootstrap/rebake.sh").read_text(encoding="utf-8")
+	send = rebake[rebake.index("send_repos()\n{"):rebake.index("delete_droplet()\n{")]
+	assert "tail -n +1 -F /var/log/cloud-init-output.log" in send
+	assert "REBAKE bake_log " in send
+	assert send.index("tail -n +1 -F") < send.index("touch /root/bake-repos/.done")
