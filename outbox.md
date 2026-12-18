@@ -37,3 +37,9 @@
 - Real cause: verify's `bake_key_left` refused any /root/.ssh/authorized_keys, and DigitalOcean's cloud-init writes an empty one; every bake since 2026-12-17 was good and failed only that check (found by booting snapshot 260111432 by hand).
 - Deployed that snapshot: RUNNER_SCALER_IMAGE=260111432 (docker-ce, compose, rootless extras, 7 preloaded repos); droplets now register about 100-125 s after create, down from about 4 min.
 - Fix: check fails only on a non-empty file; verify unexpires root so failures are readable. On hotfix/runner-scaler-live 3c16dfb; reaches stable (and main, where the rebake workflow reads rebake_render.py) after stable CI on f7ea4b0 finishes.
+
+## 2026-12-18T09:05Z R7 — no stable change needed
+- Checked: stable's copy of tests/test_runner_scaler_bootstrap.py (blob deeda52 at f7ea4b0, and hotfix 3c16dfb) has no `test_baked_snapshot_boot_creates_tool_cache_before_the_runner_starts` and no `_boot_main_script` harness; that test came with #11429 on main only. `git grep baked_snapshot_boot f7ea4b0 -- tests/` finds nothing, so stable CI cannot fail on it.
+- The other tests on stable that read runner-boot.sh only grep its text (no host docker needed); they passed locally (185 passed on 3c16dfb).
+- So PR #11484 on main is the whole fix; nothing to batch onto stable. If #11429's harness is later back-ported to stable, it must come with #11484's stubs.
+- Stable CI on f7ea4b0 is still queued on GitHub-hosted runners (backlog since 04:18Z), not on droplets.
