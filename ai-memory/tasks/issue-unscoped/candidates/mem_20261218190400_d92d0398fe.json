@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tools/runner_scaler/bootstrap/runner-boot.sh:428 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5]\n  PROBLEM: Check-run `tests-system-python (25)` fails on head 402fce743d35 because the CI runner has no `dockerd-rootless.sh`. The boot harness then exits through `command -v dockerd-rootless.sh > /dev/null || fail_boot docker_rootless_missing` before the success assertion in `tests/test_runner_scaler_bootstrap.py::test_baked_snapshot_boot_creates_tool_cache_before_the_runner_starts` (`assert result.returncode == 0, (baked, result.stderr, lines)`, at line 746/749 per the CI logs). The aggregate `lint` gate fails only because it depends on that job.\n  WHY: Both reviewers rated this NIT (mapped to low). They agree the PR does not cause it: neither the file nor the test is in the PR's changed files, so the fix belongs on the base branch (stub the binary in the test harness, or gate the check), followed by a re-run. Confidence differs: opus 5, sonnet 4; the higher value is used.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Log the effective exempt list once per run\" with its source.\n  expected_change_site: scripts/plan_base_ci_gate.sh, pipeline_wip_cap_hold_check\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The logger is called at lines 786-787. That is after the disabled-cap return at lines 776-780 and the invalid-input return at lines 781-784, so those runs do not log the effective list. tests/test_plan_base_ci_gate.py:1193-1197 explicitly expects no log when the cap is disabled. Reviewer severity: NIT. anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5 and z-ai_glm-5_3-flash explicitly dispute this gap: the function returns before the exempt list is used, the existing `PIPELINE_WIP_CAP outcome=... reason=disabled|input_invalid` line already records those runs, and the test pins this placement on purpose.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/test_runner_scaler_bootstrap.py (test_baked_snapshot_boot_creates_tool_cache_before_the_runner_starts, assertion at line 746/749 per the CI logs) and tools/runner_scaler/bootstrap/runner-boot.sh (the line the CI logs cite as `command -v dockerd-rootless.sh > /dev/null || fail_boot docker_rootless_missing`, line 428) | severity=NIT | confidence=5\n  PROBLEM: Check-run `tests-system-python (25)` fails on head 402fce743d35 in runs 50221776258 and 50267675875 with `AssertionError: (True, '', ['FAIL docker_rootless_missing'])`. The aggregate `lint` gate fails only because it needs that job. This PR's diff does not cause the failure: neither file is changed, and `scripts/plan_base_ci_gate.sh` is not on that code path. The reviewer lists it only so the editor can account for the failed check.\n  WHY: The CI runner has no `dockerd-rootless.sh`, so the boot harness exits through `fail_boot docker_rootless_missing` before the success assertion. The fix (stub the binary, or gate the check) belongs on main, followed by a re-run; no edit inside this PR can fix it.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tools/runner_scaler/bootstrap/runner-boot.sh:428 | severity=NIT | confidence=4\n  PROBLEM: The CI runner has no `dockerd-rootless.sh`, so the boot harness exits 1 before the success assertion in `tests/test_runner_scaler_bootstrap.py::test_baked_snapshot_boot_creates_tool_cache_before_the_runner_starts` (`FAIL docker_rootless_missing`). The aggregate `lint` gate fails only because it depends on that job.\n  WHY: The PR does not touch this file or the test. It needs a base-branch fix and a re-run, not a PR edit. The `tests-main-delta-shards` timeouts did not recur in run 50267675875.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP | severity=NIT | confidence=5\n  Requirement: \"Log the effective exempt list once per run\" with its source.\n  Expected change site: scripts/plan_base_ci_gate.sh, pipeline_wip_cap_hold_check.\n  Evidence of absence: The logger is called at lines 786-787, after the disabled-cap return at lines 776-780 and the invalid-input return at lines 781-784. Those runs do not log the effective list; tests/test_plan_base_ci_gate.py:1193-1197 explicitly expects no log when the cap is disabled.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "2c34d6c9e1e58d9079d9a8bd12086732c5812f1af9135735d93cd80b642055f0",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11472,
+    "run_id": "50364436946",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50364436946",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261218190400_d92d0398fe",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11472,
+    "run_id": "50364436946"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-18T19:04:00Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
