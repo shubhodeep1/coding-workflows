@@ -22,3 +22,8 @@
 ## 2026-12-18T01:20Z R4 — fixed
 - Merged main into ai/issue-11421 (c0431b1): consumer queued creates, then the warm pool, then the CI allowance; _create takes warm and ci_run; fingerprint keeps BAKE_NODE_SERIES and DOCKER_PACKAGES; warm bookkeeping skips the CI repo. Runner-scaler tests 247/248 pass locally (the one left reads /proc/meminfo, Linux-only).
 - #11449 is no longer DIRTY; removed ai:needs-human so the pipeline continues.
+
+## 2026-12-18T04:05Z R5 — fix shipped, rebake running
+- Cause found: the step letting the runner user recreate /opt/hostedtoolcache ran in configure_runner_env, which the bake and verify never call, so the bake's own self_check failed (tool_cache_parent_unwritable), powered off like a finished bake, and verify then rejected the snapshot.
+- Fix: moved into create_runner_user (every boot path), stable/hotfix 2dc51fa (Refs #11412); forced rebake 50215684524 started 03:12Z.
+- The ALERT_INBOX no_token line is the alert-capture step lacking its token; the Telegram copy still went out. Not a droplet issue; left as is.
