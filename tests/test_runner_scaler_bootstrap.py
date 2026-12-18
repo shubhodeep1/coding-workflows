@@ -510,7 +510,10 @@ def test_rebake_renders_the_repository_preload_into_bake_and_verify_only() -> No
 	bake = render.render(str(BOOT_SCRIPT), "bake", env)
 	assert "BAKE_REPOS=(o/a o/b.io)\nBAKE_SSH_KEY='" + KEY + "'\nmain \"$@\"" in bake
 	verify = render.render(str(BOOT_SCRIPT), "verify", env)
-	assert "BAKE_REPOS=(o/a o/b.io)" in verify and "BAKE_SSH_KEY='" not in verify
+	assert "BAKE_REPOS=(o/a o/b.io)" in verify and "BAKE_SSH_KEY='" in verify
+	# verify puts the key in authorized_keys2 only, so bake_key_left still
+	# checks the snapshot's authorized_keys.
+	assert "/root/.ssh/authorized_keys2" in verify and "> /root/.ssh/authorized_keys\n" not in verify.split("# rebake.sh verify mode", 1)[1]
 	assert "BAKE_REPOS=(o/" not in render.render(str(BOOT_SCRIPT), "fingerprint", env)
 	assert "BAKE_REPOS=(o/" not in render.render(str(BOOT_SCRIPT), "bake", {})
 	for bad in ({"REBAKE_REPOS": "o/a;rm -rf /", "REBAKE_SSH_KEY": KEY}, {"REBAKE_REPOS": "o/a", "REBAKE_SSH_KEY": "ssh-rsa AAAA"}):
@@ -602,3 +605,9 @@ def test_rebake_streams_the_bake_log_so_a_failed_bake_says_why() -> None:
 	assert "tail -n +1 -F /var/log/cloud-init-output.log" in send
 	assert "REBAKE bake_log " in send
 	assert send.index("tail -n +1 -F") < send.index("touch /root/bake-repos/.done")
+
+
+def test_rebake_prints_the_verify_droplets_boot_lines_on_failure() -> None:
+	rebake = (Path(__file__).resolve().parents[1] / "tools/runner_scaler/bootstrap/rebake.sh").read_text(encoding="utf-8")
+	failed = rebake[rebake.index('if ! wait_powered_off "${droplet}" "${VERIFY_TIMEOUT_SECONDS}"'):rebake.index("reason=verify_failed")]
+	assert "REBAKE verify_log " in failed and "grep '^RUNNER_BOOT ' /var/log/cloud-init-output.log" in failed
