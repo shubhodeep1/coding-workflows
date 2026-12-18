@@ -52,6 +52,10 @@ services:
       - key: RUNNER_SCALER_MAX_DROPLETS_PER_REPO
         scope: RUN_TIME
         value: "0"
+      # Idle, booted droplets kept ready so jobs skip the ~2 min boot.
+      - key: RUNNER_SCALER_WARM_POOL
+        scope: RUN_TIME
+        value: "0"
       # Self-hosted final CI of coding-workflows (issue #11421, owner decisions
       # Q152 A, Q153 A, Q156 A). Empty RUNNER_SCALER_CI_REPO is off; the only
       # accepted value is shubhodeep1/coding-workflows. Setting it is an

@@ -56,6 +56,21 @@ class Config:
 	max_droplets: int = 60
 	# Per consumer repository; 0 means only max_droplets applies.
 	max_droplets_per_repo: int = 0
+	# Idle, booted droplets kept ready across all repositories, split by each
+	# repository's share of do-runner jobs over warm_window_minutes; 0 is off.
+	warm_pool: int = 0
+	# When above warm_pool, the pool follows load between warm_pool (the floor)
+	# and this ceiling: the do-runner jobs that arrive while a droplet boots,
+	# from the arrival rate over warm_rate_window_minutes, times
+	# warm_headroom_percent. 0 keeps the pool fixed at warm_pool.
+	warm_pool_max: int = 0
+	warm_rate_window_minutes: int = 10
+	warm_boot_minutes: int = 2
+	warm_headroom_percent: int = 150
+	warm_window_minutes: int = 180
+	# An idle warm droplet older than this is replaced, so the droplet a job
+	# lands on still has room for the longest job before max_lifetime_minutes.
+	warm_max_age_minutes: int = 60
 	reconcile_seconds: int = 120
 	full_scan_seconds: int = 600
 	scan_max_runs: int = 20
@@ -230,6 +245,13 @@ def from_env(env: Mapping[str, str], log: LogFn = default_log) -> Config:
 		ssh_keys=_ssh_keys(env, log),
 		max_droplets=_int(env, "RUNNER_SCALER_MAX_DROPLETS", defaults.max_droplets, 0, 500, log),
 		max_droplets_per_repo=_int(env, "RUNNER_SCALER_MAX_DROPLETS_PER_REPO", defaults.max_droplets_per_repo, 0, 500, log),
+		warm_pool=_int(env, "RUNNER_SCALER_WARM_POOL", defaults.warm_pool, 0, 100, log),
+		warm_pool_max=_int(env, "RUNNER_SCALER_WARM_POOL_MAX", defaults.warm_pool_max, 0, 200, log),
+		warm_rate_window_minutes=_int(env, "RUNNER_SCALER_WARM_RATE_WINDOW_MINUTES", defaults.warm_rate_window_minutes, 1, 120, log),
+		warm_boot_minutes=_int(env, "RUNNER_SCALER_WARM_BOOT_MINUTES", defaults.warm_boot_minutes, 1, 30, log),
+		warm_headroom_percent=_int(env, "RUNNER_SCALER_WARM_HEADROOM_PERCENT", defaults.warm_headroom_percent, 50, 1000, log),
+		warm_window_minutes=_int(env, "RUNNER_SCALER_WARM_WINDOW_MINUTES", defaults.warm_window_minutes, 10, 1440, log),
+		warm_max_age_minutes=_int(env, "RUNNER_SCALER_WARM_MAX_AGE_MINUTES", defaults.warm_max_age_minutes, 10, 1440, log),
 		reconcile_seconds=_int(env, "RUNNER_SCALER_RECONCILE_SECONDS", defaults.reconcile_seconds, 30, 3600, log),
 		full_scan_seconds=_int(env, "RUNNER_SCALER_FULL_SCAN_SECONDS", defaults.full_scan_seconds, 60, 86400, log),
 		scan_max_runs=_int(env, "RUNNER_SCALER_SCAN_MAX_RUNS", defaults.scan_max_runs, 1, 100, log),

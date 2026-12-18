@@ -116,8 +116,17 @@ def test_self_check_runs_before_the_runner_and_powers_off_on_failure() -> None:
 	for command in ("docker", "gh", "git", "jq", "shellcheck", "python3"):
 		assert re.search(rf"SELF_CHECK_COMMANDS=\([^)]*\b{command}\b", TEXT), command
 	assert 'docker info' in TEXT and "python3 -m venv" in TEXT
+	for package in ("docker-ce", "docker-compose-plugin", "docker-ce-rootless-extras", "uidmap"):
+		assert re.search(rf"DOCKER_PACKAGES=\([^)]*\b{re.escape(package)}\b", TEXT), package
+	assert not re.search(r"APT_PACKAGES=\([^)]*\bdocker\.io\b", TEXT)
+	assert 'DOCKER_APT_KEY_FINGERPRINT="9DC858229FC7DD38854AE2D88D81803C0EBFCD88"' in TEXT
+	assert "command -v dockerd-rootless.sh > /dev/null || fail_boot docker_rootless_missing" in TEXT
+	assert '"${APT_PACKAGES[*]} ${DOCKER_PACKAGES[*]}"' in TEXT.split("bake_fingerprint()", 1)[1].split("sha256sum", 1)[0]
+	assert "docker compose version > /dev/null || fail_boot docker_compose_missing" in TEXT
 	assert "hello-world" not in TEXT  # no Docker Hub pull in the self-check
-	assert TEXT.count("DPkg::Lock::Timeout=300") == 4
+	assert TEXT.index("90-runner-lock-timeout") < TEXT.index("installdependencies.sh\" > /dev/null")
+	assert 'DPkg::Lock::Timeout \"300\";' in TEXT
+	assert TEXT.count("DPkg::Lock::Timeout=300") == 6
 
 
 def test_runner_runs_unprivileged_and_the_droplet_holds_no_scaler_credential() -> None:
@@ -258,7 +267,7 @@ def test_bake_mode_installs_prewarms_marks_and_powers_off_without_a_runner() -> 
 def test_baked_image_skips_installs_only_when_the_fingerprint_matches() -> None:
 	main = TEXT[TEXT.index("main()\n{"):]
 	assert '[ "${JIT_CONFIG}" != "BAKE" ] && is_baked' in main
-	for step in ("retry install_packages", "retry install_gh", "retry install_runner"):
+	for step in ("retry install_packages", "retry install_gh", "retry install_docker", "retry install_runner"):
 		guard = main.rfind('if [ "${baked}" = false ]; then', 0, main.index(step))
 		assert guard != -1, step
 	fingerprint = TEXT[TEXT.index("bake_fingerprint()"):TEXT.index("is_baked()")]
@@ -536,6 +545,61 @@ def test_env_gap_repository_with_every_run_unread_fails() -> None:
 
 	summary = gap.check(Fake(), ["o/r"], now - timedelta(minutes=70), 8)
 	assert summary["repos_failed"] == 1 and any("jobs list failed" in e for e in summary["errors"])
+	assert summary["repos_failed_names"] == ["o/r"] and summary["logs_failed"] == []
+
+
+def test_env_gap_gaps_with_failed_listing_alert_names_repo(monkeypatch, tmp_path) -> None:
+	# #11433: gaps plus a failed listing raised TypeError in telegram_text and exited 1.
+	import json
+	from datetime import datetime, timedelta, timezone
+	gap = _env_gap()
+	now = datetime.now(timezone.utc)
+	stamp = (now - timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+	class Fake:
+		calls = 0
+
+		def get_json(self, path):
+			if path.startswith("/repos/o/bad/"):
+				raise OSError("listing down")
+			if "/workflows/11/runs" in path:
+				return {"workflow_runs": []}
+			if path.endswith("/runs/100/jobs?per_page=100"):
+				return {"jobs": [{"id": 3, "name": "lint", "labels": ["do-runner"], "status": "completed", "conclusion": "failure",
+					"completed_at": stamp, "html_url": "https://x/3", "runner_name": "r"}]}
+			if "/actions/runs?" in path:
+				return {"workflow_runs": [{"id": 100, "workflow_id": 11, "name": "Lint", "updated_at": stamp}]}
+			raise AssertionError(path)
+
+		def job_log(self, repo, job_id):
+			return "2026-12-16T08:00:00Z bash: jq: command not found"
+
+	monkeypatch.setenv("GH_TOKEN", "t")
+	monkeypatch.setattr(gap, "Client", lambda token: Fake())
+	out, tg = tmp_path / "summary.json", tmp_path / "tg.txt"
+	assert gap.main(["--repos", "o/bad,o/r", "--output", str(out), "--telegram-output", str(tg)]) == 2
+	text = tg.read_text(encoding="utf-8")
+	assert "o/r / Lint / lint: command_not_found" in text
+	assert "Not scanned (listing failed): o/bad" in text.splitlines()
+	summary = json.loads(out.read_text(encoding="utf-8"))
+	assert summary["repos_failed"] == 1 and summary["repos_failed_names"] == ["o/bad"] and summary["logs_failed"] == []
+
+
+def test_env_gap_telegram_text_lists_failed_repos_and_logs() -> None:
+	gap = _env_gap()
+	entry = {"repo": "o/r", "workflow": "W", "job": "j", "marker": "eacces", "line": "EACCES", "droplet_job": "https://x/1", "hosted_job": None}
+	text = gap.telegram_text({"gaps": [entry], "repos_failed": 1, "repos_failed_names": ["o/bad"], "logs_failed": ["o/r job 7"]})
+	assert "Not scanned (listing failed): o/bad" in text
+	assert "Not scanned (log read failed): o/r job 7" in text
+	# A summary with only the count (no names) must not join an int.
+	assert "Not scanned (listing failed): 2 repository(ies)" in gap.telegram_text({"gaps": [entry], "repos_failed": 2})
+
+
+def test_env_gap_check_declares_each_accumulator_once() -> None:
+	import inspect
+	source = inspect.getsource(_env_gap().check)
+	assert len(re.findall(r"^\tbaseline_cache\b.*=", source, re.M)) == 1
+	assert len(re.findall(r"^\trepos_failed\b[^_].*=", source, re.M)) == 1
 
 
 def test_env_gap_workflow_runs_hourly_and_alerts() -> None:
@@ -654,11 +718,12 @@ def _boot_main_script(tmp_path: Path, baked: bool, create_cache: bool) -> tuple[
 		f'RUNNER_USER="$(id -un)"; RUNNER_DIR="{runner_dir}"; TOOL_CACHE_DIR="{cache}"',
 		f'SELF_CHECK_COMMANDS=(); MIN_FREE_DISK_GB=0; JIT_CONFIG="{"A" * 120}"; RUN_LOG="{tmp_path}/run.log"; BOOT_LOG="{log}"',
 		f'CREATE_CACHE={1 if create_cache else 0}; BAKED={1 if baked else 0}',
-		"for stub in console boot_report shutdown poweroff sync systemctl useradd usermod chown chgrp chmod prune_preloaded_repos check_toolcache_python wait_for_docker gh python3 bake_fingerprint id; do eval \"${stub}() { return 0; }\"; done",
+		"for stub in console boot_report shutdown poweroff sync systemctl useradd usermod chown chgrp chmod prune_preloaded_repos check_toolcache_python wait_for_docker docker dockerd-rootless.sh gh python3 bake_fingerprint id; do eval \"${stub}() { return 0; }\"; done",
 		"df() { printf 'Avail\\n50G\\n'; }",
 		'retry() { "$@"; }',
 		'install_packages() { echo "INSTALL packages" >> "${BOOT_LOG}"; }',
 		'install_gh() { echo "INSTALL gh" >> "${BOOT_LOG}"; }',
+		'install_docker() { echo "INSTALL docker" >> "${BOOT_LOG}"; }',
 		'install_runner() { echo "INSTALL runner" >> "${BOOT_LOG}"; }',
 		'is_baked() { [ "${BAKED}" = 1 ]; }',
 		'fail_boot() { echo "FAIL $1" >> "${BOOT_LOG}"; exit 1; }',
