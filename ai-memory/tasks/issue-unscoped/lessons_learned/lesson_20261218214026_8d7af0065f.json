@@ -1,0 +1,17 @@
+{
+  "discovered_at": "2026-12-18T21:40:26Z",
+  "issue_number": null,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 002 as out-of-scope; anchor=tests/test_orchestrate_poll_process.py:15893-15925; cited_path=tests/test_orchestrate_poll_process.py; files_touched=changelog.d/11091-judge-json-parse-fallback.md, scripts/orchestrate_poll_process.sh, scripts/review_rb_judge.sh, tests/test_judge_json_parse_fallback.py.",
+  "phase": "review_autofix",
+  "pr_number": 11337,
+  "record_id": "lesson_20261218214026_8d7af0065f",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "tests/test_orchestrate_poll_process.py",
+    "changelog.d/11091-judge-json-parse-fallback.md",
+    "scripts/orchestrate_poll_process.sh",
+    "scripts/review_rb_judge.sh",
+    "tests/test_judge_json_parse_fallback.py"
+  ]
+}
