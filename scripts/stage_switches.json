@@ -785,7 +785,7 @@
 		{
 			"name": "SECURITY_PASS_MARKER_REREAD_ENABLED",
 			"default": "true",
-			"stage": "Issue #10176. Before the single-issue security pass dispatches an audit, and when its comments snapshot is unusable, it reads the PR comments once more, fresh: other markers re-enter the gate on that view, and a failed or empty read holds with markers_unverifiable (detail=fresh_read_failed|fresh_read_empty) without dispatching or posting a marker (review_autofix.yml); false keeps the job-start snapshot only."
+			"stage": "Issue #10176. Before the single-issue security pass dispatches an audit, and when its comments snapshot is unusable, it reads the PR comments once more, fresh: other markers re-enter the gate on that view, and a failed or empty read holds with markers_unverifiable (detail=rate_limited|fresh_read_failed|fresh_read_empty) without dispatching an audit or posting a result marker; a rate_limited or fresh_read_failed hold posts the transient-hold marker that review_security_hold_sweep.py retries on (issue #11426) (review_autofix.yml); false keeps the job-start snapshot only."
 		},
 		{
 			"name": "SECURITY_PASS_REBIND_ENABLED",

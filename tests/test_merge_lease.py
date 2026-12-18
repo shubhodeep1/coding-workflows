@@ -16,6 +16,7 @@ PATCH, so the lease's compare-and-swap is exercised for real.
 
 from __future__ import annotations
 
+import calendar
 import json
 import os
 import re
@@ -986,6 +987,86 @@ class LeaseRevocation(unittest.TestCase):
 		# Issue #9983 D3: a hold kept past the idle time by a live run.
 		self.assertIn("outcome=held reason=holder_runs_active", out)
 		self.assertEqual(h.state["refs"][REF], "c" * 40)
+
+	# Issue #11263: the idle test keeps a holder whose final CI just passed,
+	# and counts a run completed since acquisition as activity.
+	_GREEN_ENV = {"ORCH_FINAL_MERGE_REQUIRED_CHECKS": "lint", "AUTO_MERGE_REQUIRED_CI_CHECK": "lint"}
+
+	@staticmethod
+	def _final_ci(*, age_s: int, conclusion: str = "success", lint: str | None = "success") -> dict:
+		runs = {_sha(4): [{"id": 13, "name": "CI", "display_title": "CI [pr:4] [delta]", "status": "completed",
+			"conclusion": conclusion, "event": "workflow_dispatch", "created_at": _iso(age_s + 3600), "updated_at": _iso(age_s)}]}
+		checks = {_sha(4): [] if lint is None else [{"id": 1, "name": "lint", "status": "completed", "conclusion": lint,
+			"details_url": "https://github.com/owner/repo/actions/runs/13/job/1"}]}
+		return {"runs": runs, "check_runs": checks}
+
+	def test_idle_holder_with_final_ci_green_one_minute_ago_is_held(self) -> None:
+		h, out = _p2_tick(self._holder(updated=OLD, extra=self._final_ci(age_s=60)), env=self._GREEN_ENV)
+		self.assertIn("MERGE_LEASE pr=4 base=main mode=tick outcome=held reason=holder_final_ci_green\n", out)
+		self.assertNotIn("revoked_idle", out)
+		self.assertEqual(h.state["refs"][REF], "c" * 40)
+		self.assertEqual(_skips(h.record()), [])
+		self.assertIn(("held", "holder_final_ci_green"), [(r["event"], r["reason"]) for r in _metrics(out)])
+		# No extra API call: one head-runs read, no active-run listing.
+		self.assertEqual(_calls_with(h, "actions/runs?head_sha="), 1, h.calls)
+		self.assertEqual(_calls_with(h, "actions/runs?status="), 0, h.calls)
+
+	def test_idle_holder_with_no_run_since_acquisition_is_revoked_idle(self) -> None:
+		h, out = _p2_tick(self._holder(updated=OLD), env=self._GREEN_ENV)
+		self._assert_revoked(h, out, "revoked_idle")
+
+	def test_idle_holder_whose_last_run_completed_before_acquired_is_revoked_idle(self) -> None:
+		# Completed an hour before acquired= (OLD), so outside the idle window
+		# too; no check-runs, so the head is not green.
+		extra = self._final_ci(age_s=int(time.time()) - (OLD - 3600), lint=None)
+		h, out = _p2_tick(self._holder(updated=OLD, extra=extra))
+		self._assert_revoked(h, out, "revoked_idle")
+		self.assertNotIn("holder_recent_run_completed", out)
+
+	def test_idle_holder_with_a_run_completed_since_acquisition_is_held(self) -> None:
+		h, out = _p2_tick(self._holder(updated=OLD, extra=self._final_ci(age_s=600, lint=None)))
+		self.assertIn("MERGE_LEASE pr=4 base=main mode=tick outcome=held reason=holder_recent_run_completed\n", out)
+		self.assertEqual(h.state["refs"][REF], "c" * 40)
+		self.assertIn(("held", "holder_recent_run_completed"), [(r["event"], r["reason"]) for r in _metrics(out)])
+
+	def test_idle_holder_whose_run_completed_after_acquired_but_outside_the_idle_time_is_held(self) -> None:
+		# Issue #11263 plan item 1: a run completed after updated=/acquired= is
+		# activity even outside the idle time of now (the TTL and maximum hold
+		# still end the hold). Acquired 3 h ago, run completed 2 h ago, no
+		# check-runs, so not green.
+		h, out = _p2_tick(self._holder(updated=OLD, extra=self._final_ci(age_s=2 * 3600, lint=None)))
+		self.assertIn("MERGE_LEASE pr=4 base=main mode=tick outcome=held reason=holder_recent_run_completed\n", out)
+		self.assertNotIn("revoked_idle", out)
+		self.assertEqual(h.state["refs"][REF], "c" * 40)
+
+	def test_idle_holder_with_a_cancelled_workflow_and_a_recent_run_is_held(self) -> None:
+		# Review of #11263: the ci_run_cancelled fail-open branch of the
+		# eligibility check hands the newest completed run to the idle test.
+		extra = self._final_ci(age_s=600, lint=None)
+		extra["runs"][_sha(4)].append({"id": 14, "name": "Other", "status": "completed", "conclusion": "cancelled",
+			"event": "pull_request", "created_at": _iso(900), "updated_at": _iso(800)})
+		h, out = _p2_tick(self._holder(updated=OLD, extra=extra), env={"AUTO_MERGE_WAIT_WORKFLOWS": "CI,Other"})
+		self.assertIn("MERGE_LEASE pr=4 base=main mode=tick outcome=held reason=holder_recent_run_completed\n", out)
+		self.assertEqual(h.state["refs"][REF], "c" * 40)
+
+	def test_idle_holder_with_only_a_cancelled_run_since_acquisition_is_revoked_idle(self) -> None:
+		h, out = _p2_tick(self._holder(updated=OLD, extra=self._final_ci(age_s=600, conclusion="cancelled", lint=None)))
+		self._assert_revoked(h, out, "revoked_idle")
+		self.assertNotIn("holder_recent_run_completed", out)
+		self.assertNotIn("holder_final_ci_green", out)
+
+	def test_idle_holder_with_a_red_final_ci_is_not_held_green(self) -> None:
+		h, out = _p2_tick(self._holder(updated=OLD, extra=self._final_ci(age_s=60, conclusion="failure", lint="failure")),
+			env=self._GREEN_ENV)
+		self._assert_revoked(h, out, "revoked_final_ci_failed")
+
+	def test_green_holder_past_its_expiry_is_still_released(self) -> None:
+		st = {"pulls": [dict(_pull(4), draft=False, title="")], **self._final_ci(age_s=60)}
+		_seed_lease(st, _record(4, expires=int(time.time()) - 60, updated=OLD, acquired=OLD))
+		_head_gate(st, _sha(4))
+		h, out = _p2_tick(st, env=self._GREEN_ENV)
+		self.assertRegex(out, r"MERGE_LEASE pr=4 base=main mode=tick outcome=released reason=expired ")
+		self.assertNotIn("holder_final_ci_green", out)
 
 	def test_idle_minutes_zero_turns_the_idle_test_off(self) -> None:
 		h, out = _p2_tick(self._holder(updated=OLD), env={"MERGE_LEASE_IDLE_MINUTES": "0"})
@@ -2987,6 +3068,30 @@ class HolderRunsActive(unittest.TestCase):
 		self.assertLessEqual(_calls_with(h, "actions/runs?status="), 10, h.calls)
 		self.assertEqual(_calls_with(h, "repos/owner/repo --jq"), 1, h.calls)
 
+	def test_multi_holder_idle_with_final_ci_green_is_held(self) -> None:
+		# Issue #11263: holder 4's final CI passed a minute ago, holder 6 has
+		# no run since acquisition: only 6 is revoked as idle.
+		now = int(time.time())
+		rows = [(4, _sha(4), now + 3600, OLD, OLD, ["a.py"]), (6, _sha(6), now + 3600, OLD, OLD, ["b.py"])]
+		st = {"pulls": [_pull(4), _pull(6)], **LeaseRevocation._final_ci(age_s=60)}
+		_seed_lease(st, _multi_record(rows))
+		_gates_ok(st, 4, 6)
+		h, out = _p2_tick(st, env={MAXH: "2", **LeaseRevocation._GREEN_ENV})
+		self.assertIn("MERGE_LEASE pr=4 base=main mode=tick outcome=held reason=holder_final_ci_green holders=1\n", out)
+		self.assertIn("MERGE_LEASE pr=6 base=main mode=tick outcome=released reason=revoked_idle", out)
+		self.assertEqual(_skips(h.record()), [f"6:{_sha(6)}:revoked_idle"])
+		self.assertIn(("held", "holder_final_ci_green"), [(r["event"], r["reason"]) for r in _metrics(out)])
+
+	def test_multi_holder_idle_with_a_run_completed_since_acquisition_is_held(self) -> None:
+		now = int(time.time())
+		rows = [(4, _sha(4), now + 3600, OLD, OLD, ["a.py"]), (6, _sha(6), now + 3600, OLD, OLD, ["b.py"])]
+		st = {"pulls": [_pull(4), _pull(6)], **LeaseRevocation._final_ci(age_s=600, lint=None)}
+		_seed_lease(st, _multi_record(rows))
+		_gates_ok(st, 4, 6)
+		h, out = _p2_tick(st, env={MAXH: "2"})
+		self.assertIn("MERGE_LEASE pr=4 base=main mode=tick outcome=held reason=holder_recent_run_completed holders=1\n", out)
+		self.assertEqual(_skips(h.record()), [f"6:{_sha(6)}:revoked_idle"])
+
 	def test_pending_head_gate_holder_with_a_queued_dispatch_review_is_held(self) -> None:
 		# The sweep's review dispatch runs on the default branch, so the head
 		# runs read cannot see it; the cached listing does (review of #9983).
@@ -3400,6 +3505,30 @@ class RunsHelpers(unittest.TestCase):
 		cancelled = [{"id": 4, "name": "CI", "status": "completed", "conclusion": "cancelled", "event": "pull_request"}]
 		res = _Harness({"runs": {HEAD: cancelled}}).lib(f'_pr_head_ci_runs_pending {HEAD}; echo "p=$PR_CHECKS_RUNS_PENDING u=$PR_CHECKS_RUNS_UNRUN l=$PR_CHECKS_RUNS_PENDING_LIVE"')
 		self.assertIn("p=0 u=1 l=0", res.stdout, res.stderr)
+
+	def test_last_completed_epoch(self) -> None:
+		# Issue #11263: newest completed run that produced a CI result; the
+		# caller's own run, cancelled / skipped / startup_failure runs and a
+		# malformed updated_at do not count.
+		body = f'PR_CHECKS_SELF_RUN_ID=9 _pr_head_ci_runs_pending {HEAD}; echo "e=$PR_CHECKS_RUNS_LAST_COMPLETED_EPOCH r=$PR_CHECKS_RUNS_READ"'
+		newest = "2026-12-14T05:31:18Z"
+		runs = [{"id": 1, "name": "CI", "status": "completed", "conclusion": "success", "event": "pull_request", "updated_at": "2026-12-14T04:00:00Z"},
+			{"id": 2, "name": "CI", "status": "completed", "conclusion": "failure", "event": "pull_request", "updated_at": newest},
+			{"id": 3, "name": "CI", "status": "completed", "conclusion": "cancelled", "event": "pull_request", "updated_at": "2026-12-14T06:00:00Z"},
+			{"id": 4, "name": "CI", "status": "completed", "conclusion": "skipped", "event": "pull_request", "updated_at": "2026-12-14T06:00:00Z"},
+			{"id": 5, "name": "CI", "status": "completed", "conclusion": "startup_failure", "event": "pull_request", "updated_at": "2026-12-14T06:00:00Z"},
+			{"id": 6, "name": "CI", "status": "completed", "conclusion": "success", "event": "pull_request", "updated_at": "2026-13-99T06:00:00Z"},
+			{"id": 7, "name": "CI", "status": "in_progress", "event": "pull_request", "updated_at": "2026-12-14T07:00:00Z"},
+			{"id": 8, "name": "Other", "status": "completed", "conclusion": "success", "event": "pull_request", "updated_at": "2026-12-14T07:00:00Z"},
+			{"id": 9, "name": "CI", "status": "completed", "conclusion": "success", "event": "pull_request", "updated_at": "2026-12-14T07:00:00Z"}]
+		want = int(calendar.timegm(time.strptime(newest, "%Y-%m-%dT%H:%M:%SZ")))
+		res = _Harness({"runs": {HEAD: runs}}).lib(body)
+		self.assertIn(f"e={want} r=true", res.stdout, res.stderr)
+		for case in ([], [runs[2]], [dict(runs[1], updated_at="garbage")]):
+			res = _Harness({"runs": {HEAD: case}}).lib(body)
+			self.assertIn("e=0 r=true", res.stdout, res.stderr)
+		res = _Harness({"runs": {HEAD: runs}, "fail": ["actions/runs?head_sha="]}).lib(body)
+		self.assertIn("e=0 ", res.stdout, res.stderr)
 
 	def test_listing_keeps_its_raw_runs_only_when_complete(self) -> None:
 		run = dict(_dispatch_run(4), head_sha="7" * 40)
