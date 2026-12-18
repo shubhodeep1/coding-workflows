@@ -30,3 +30,10 @@
 - symptom (exact error line): `REBAKE outcome=failed reason=verify_failed snapshot=260071727 (deleted; scaler stays on 259803326)`
 - first seen / how many runs: 2026-12-17T21:54Z; 3 failed of the last 6 (2 cancelled), run 50215684524 in progress at 03:15Z
 - suspected cause (optional): the bake step succeeds (snapshot made, 7 repos sent); the verify droplet booted from the new snapshot fails its check. Also seen in the same job: `ALERT_INBOX capture outcome=failed reason=no_token` (the relay still caught the Telegram copy).
+
+## 2026-12-18T04:58Z R6
+- repo: shubhodeep1/coding-workflows (branch stable)
+- run or PR link: CI on stable: https://github.com/shubhodeep1/coding-workflows/actions/runs/50215683416 (cancelled), 50203166871, 50196821602, 50194471287 (cancelled); 50207662701 (32207b6) still queued since 02:13Z
+- symptom (exact error line): 4 of the last 6 stable CI runs ended `cancelled` because a newer hotfix push to stable replaced them; last green stable tip is db7a88f (00:06Z). Also R5 follow-up: forced rebake 50215684524 on 2dc51fa still ended `REBAKE outcome=failed reason=verify_failed snapshot=260072922`; new runs 50223685008 / 50224615340 on f7ea4b0 are in flight.
+- first seen / how many runs: 2026-12-18T00:40Z; 11 commits on stable since 2026-12-17T12:00Z
+- suspected cause (optional): release gate (Test & Mark Stable) needs a green stable tip; each hotfix push restarts stable CI. Could the runner hotfixes be batched, or land after a stable CI run finishes, so the release gate sees one green tip? (This session now owns releases, R13.)
