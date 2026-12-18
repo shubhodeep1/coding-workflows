@@ -49,7 +49,7 @@ RUNNER_HOME="/home/${RUNNER_USER}"
 RUNNER_DIR="${RUNNER_HOME}/actions-runner"
 MIN_FREE_DISK_GB=10
 APT_PACKAGES=(
-	build-essential ca-certificates curl docker-buildx docker.io file gawk git gnupg jq
+	build-essential ca-certificates curl docker-buildx docker-compose-v2 docker.io file gawk git gnupg jq
 	nodejs npm python3 python3-pip python3-venv ripgrep rsync shellcheck tree unzip
 	uuid-runtime xz-utils zip
 )
@@ -389,6 +389,9 @@ self_check()
 	runuser -u "${RUNNER_USER}" -- python3 -m venv /tmp/runner-boot-venv || fail_boot python_venv_failed
 	rm -rf /tmp/runner-boot-venv
 	gh --version > /dev/null || fail_boot gh_failed
+	# Validation pre-flight runs `docker compose config`; without the plugin
+	# docker reads `-f` as its own flag (TFMS run 50102802108).
+	docker compose version > /dev/null || fail_boot docker_compose_missing
 	free_gb="$(df --output=avail -BG / | tail -n 1 | tr -dc '0-9')"
 	[ "${free_gb:-0}" -ge "${MIN_FREE_DISK_GB}" ] || fail_boot "low_disk_${free_gb:-0}g"
 	[ "${JIT_CONFIG}" = "BAKE" ] || [[ "${JIT_CONFIG}" =~ ^[A-Za-z0-9+/=]{100,}$ ]] || fail_boot jit_config_invalid
