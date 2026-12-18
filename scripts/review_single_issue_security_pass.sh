@@ -217,7 +217,10 @@
 #      age_s=<n|unknown> sig_shim=<on|off>, once per view (also for the view a
 #      markers_unverifiable hold rejects, with markers=0); a markers_unverifiable
 #      hold after a fresh read adds detail=rate_limited|fresh_read_failed|fresh_read_empty
-#      and writes hold_detail=<detail> to GITHUB_OUTPUT (issue #11426);
+#      (markers_unparseable when a fresh view's markers cannot be parsed) and
+#      writes hold_detail=<detail> to GITHUB_OUTPUT for fresh_read_empty, or for
+#      rate_limited|fresh_read_failed once its transient-hold marker was posted
+#      (issue #11426);
 #      outcome=fresh_read_quota resource=core limit= used= remaining= reset=
 #      (one quota-exempt /rate_limit read, only when all fresh read attempts
 #      failed); outcome=transient_hold_marker head= detail= result=posted|failed
@@ -589,25 +592,27 @@ single_pass_fresh_fail_detail()
 # hold, post one comment ending with the transient-hold marker, so
 # review_security_hold_sweep.py re-dispatches the review once the quota has
 # had time to reset. One attempt, no retry (a spent quota does not recover
-# within seconds). A failed post only logs: the hold output is already
-# written. No audit result marker is posted and no cycle is counted. `status`
-# mode posts nothing.
+# within seconds). Returns 0 only when the marker was posted; the caller then
+# writes hold_detail=<detail>, so the judge reports a transient hold (WARNING)
+# only when the sweep has a marker to retry on. A failed or skipped post
+# returns 1 and the hold stays plain markers_unverifiable (CRITICAL). No audit
+# result marker is posted and no cycle is counted. `status` mode posts nothing.
 single_pass_post_transient_hold_marker()
 {
 	local transient_head="$1" transient_detail="$2" transient_body transient_minutes="${SECURITY_PASS_TRANSIENT_HOLD_RETRY_MINUTES:-30}"
-	[ "${SINGLE_PASS_STATUS_ONLY}" != "true" ] || return 0
-	[[ "${transient_head}" =~ ^[0-9a-f]{40}$ ]] || return 0
-	case "${transient_detail}" in rate_limited|fresh_read_failed) ;; *) return 0 ;; esac
+	[ "${SINGLE_PASS_STATUS_ONLY}" != "true" ] || return 1
+	[[ "${transient_head}" =~ ^[0-9a-f]{40}$ ]] || return 1
+	case "${transient_detail}" in rate_limited|fresh_read_failed) ;; *) return 1 ;; esac
 	[[ "${transient_minutes}" =~ ^[1-9][0-9]{0,4}$ ]] || transient_minutes=30
 	transient_body="The single-issue security pass could not read this PR's comments (${transient_detail}), so the merge stays held. The security hold sweep re-runs the review after about ${transient_minutes} minutes, once the API quota has had time to reset.
 
 <!-- ai:security-pass-transient-hold:v1 head=${transient_head} detail=${transient_detail} -->"
 	if single_pass_post_comment_logged "${transient_body}"; then
 		single_pass_log "mode=gate pr=${PR_NUMBER} outcome=transient_hold_marker head=${transient_head} detail=${transient_detail} result=posted"
-	else
-		single_pass_log "mode=gate pr=${PR_NUMBER} outcome=transient_hold_marker head=${transient_head} detail=${transient_detail} result=failed"
+		return 0
 	fi
-	return 0
+	single_pass_log "mode=gate pr=${PR_NUMBER} outcome=transient_hold_marker head=${transient_head} detail=${transient_detail} result=failed"
+	return 1
 }
 
 single_pass_fresh_cleanup()
@@ -1641,8 +1646,14 @@ single_pass_gate()
 		fi
 		single_pass_log "mode=gate pr=${PR_NUMBER} head=${head_sha} outcome=hold reason=markers_unverifiable${snapshot_detail}"
 		single_pass_state unverifiable
-		single_pass_output true markers_unverifiable "${snapshot_detail# detail=}"
-		single_pass_post_transient_hold_marker "${head_sha}" "${snapshot_detail# detail=}"
+		# Issue #11426: a transient detail reaches the judge only when its
+		# marker was posted (no marker, nothing for the sweep to retry).
+		local gate_hold_detail="${snapshot_detail# detail=}"
+		if [ "${gate_hold_detail}" != "fresh_read_empty" ] \
+			&& ! single_pass_post_transient_hold_marker "${head_sha}" "${gate_hold_detail}"; then
+			gate_hold_detail=""
+		fi
+		single_pass_output true markers_unverifiable "${gate_hold_detail}"
 		return 0
 	fi
 	if ! markers="$(single_pass_markers "${comments}")"; then
@@ -1943,7 +1954,9 @@ No completed audit exists for \`${head_sha}\`. Auto-merge stays off. A new push 
 	# models), after an audit already posted its markers. Before a dispatch, and
 	# so before any pending or failed marker is posted, read the comments once
 	# more, fresh. A failed read, or an empty one while the PR payload counts
-	# comments, holds (markers_unverifiable): no dispatch, no marker, no cycle.
+	# comments, holds (markers_unverifiable): no dispatch, no audit marker, no
+	# cycle. Issue #11426: a rate_limited or fresh_read_failed read posts the
+	# transient-hold marker that review_security_hold_sweep.py retries on.
 	# Other markers in the fresh view re-enter the gate once on that view, which
 	# then decides clean, pending or a dispatch numbered from it.
 	[ "${SECURITY_PASS_MARKER_REREAD_ENABLED:-true}" != "false" ] || gate_reread_on="false"
@@ -1960,6 +1973,10 @@ No completed audit exists for \`${head_sha}\`. Auto-merge stays off. A new push 
 				fresh_detail="fresh_read_empty"
 			elif fresh_markers="$(single_pass_markers "${fresh_view}")"; then
 				fresh_detail=""
+			else
+				# Issue #11426: a marker parse failure does not clear on a
+				# retry, so it is not a transient fresh_read_failed hold.
+				fresh_detail="markers_unparseable"
 			fi
 		fi
 		if [ -n "${fresh_detail}" ]; then
@@ -1969,8 +1986,14 @@ No completed audit exists for \`${head_sha}\`. Auto-merge stays off. A new push 
 			if [ "${gate_reread_on}" = "true" ]; then
 				single_pass_log "mode=gate pr=${PR_NUMBER} head=${head_sha} outcome=hold reason=markers_unverifiable detail=${fresh_detail} cycle=${cycles_used}"
 				single_pass_state unverifiable
-				single_pass_output true markers_unverifiable "${fresh_detail}"
-				single_pass_post_transient_hold_marker "${head_sha}" "${fresh_detail}"
+				# Issue #11426: transient details only with a posted marker;
+				# markers_unparseable writes no detail (stays CRITICAL).
+				local gate_reread_hold_detail=""
+				if [ "${fresh_detail}" = "fresh_read_empty" ] \
+					|| single_pass_post_transient_hold_marker "${head_sha}" "${fresh_detail}"; then
+					gate_reread_hold_detail="${fresh_detail}"
+				fi
+				single_pass_output true markers_unverifiable "${gate_reread_hold_detail}"
 				return 0
 			fi
 			single_pass_log "mode=gate pr=${PR_NUMBER} head=${head_sha} outcome=cycle_guard result=unverified detail=${fresh_detail}"

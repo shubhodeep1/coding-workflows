@@ -459,7 +459,10 @@ def test_fresh_read_failure_class_uses_stderr_and_quota_probe(tmp_path: Path, fa
 def test_transient_hold_marker_post_failure_keeps_the_hold(tmp_path: Path) -> None:
 	result, calls, output = _run(tmp_path, "gate", env={"FAKE_GH_FAIL": "fresh_rate_limited,comment_write"})
 	assert result.returncode == 0, result.stderr
-	assert output == "hold=true\nhold_reason=markers_unverifiable\nhold_detail=rate_limited\n"
+	# No marker for the sweep to retry on: no hold_detail, so the judge keeps
+	# plain markers_unverifiable and its CRITICAL alert.
+	assert output == "hold=true\nhold_reason=markers_unverifiable\n"
+	assert "outcome=hold reason=markers_unverifiable detail=rate_limited" in result.stdout
 	assert f"outcome=transient_hold_marker head={HEAD} detail=rate_limited result=failed" in result.stdout
 	assert len(_comment_posts(calls)) == 1 and not _audit_dispatches(calls)
 

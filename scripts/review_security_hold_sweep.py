@@ -227,6 +227,9 @@ def transient_hold_candidate(pr_payload: Any, trusted_login: str, retry_minutes:
 		return None
 	if len(dispatched_holds) >= TRANSIENT_HOLD_MAX_DISPATCHES_PER_HEAD:
 		_log(f"pr={pr_number} head={head_sha} kind=transient_hold outcome=skip reason=retry_cap")
+		# The judge's last alert was a WARNING promising a re-run; retries have
+		# stopped, so make the give-up visible to a person.
+		print(f"::error::Security pass on PR #{pr_number} is still held (transient hold, {detail}) after {TRANSIENT_HOLD_MAX_DISPATCHES_PER_HEAD} review re-runs on head {head_sha}; the sweep stopped retrying. Needs a human: check the security-pass comments, then re-run the audit or decide the merge.", flush=True)
 		return None
 	return pr_number, head_sha, detail, hold_key
 
@@ -458,6 +461,10 @@ def main() -> int:
 				)
 				marker_state = "posted" if _post_dispatch_marker(repository, pr_number, marker_body) else "failed"
 				_log(f"pr={pr_number} head={head_sha} kind=transient_hold detail={detail} outcome=dispatched marker={marker_state}")
+				if marker_state == "failed":
+					# Without the marker neither the per-hold dedupe nor the per-head cap
+					# sees this dispatch, so the next tick dispatches again (§26).
+					print(f"::warning::Could not record the transient-hold dispatch marker on PR #{pr_number}; the next scheduled sweep may dispatch the review again.", flush=True)
 				dispatched += 1
 				continue
 			pr_number, head_sha, cycle = candidate
