@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/ci_main_delta.sh:773-779,818-822 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna]\n  PROBLEM: On PR head 402fce743d35, shards 0, 1 and 3 of the `tests-main-delta-shards` check hit the 600-second window and logged `CI_MAIN_DELTA mode=run_tests outcome=fail reason=shard_timed_out ... changed=0`; in shard mode a timeout exits 1 instead of falling back to the full suite.\n  WHY: The required check stays red for this head, but both reviewers say the cause is outside the PR diff (changed=0, unrelated test files, runner contention) and the logs do not show that the PR caused it; opus recommends re-running the shards rather than changing code; both reviewers rated it MAJOR (opus confidence 2, luna confidence 5).\n- .github/workflows/ci.yml (tests-main-delta-shards), via `scripts/ci_main_delta.sh` run-shard:log lines `CI_MAIN_DELTA mode=run_tests outcome=fail reason=shard_timed_out` for shards 0, 1 and 3 | severity=low | confidence=2\n  flagged_by: [anthropic_claude-sonnet-5_5]\n  PROBLEM: Three required shard checks failed on the PR head because they ran out the 600-second window with only passing tests and no assertion errors, and `tests/test_plan_base_ci_gate.py` does not appear in those logs.\n  WHY: The shard hits its timeout and the check ends red, but the failure cannot be mapped to the diff (29 checks queued points to runner contention, and the last run changed only comments and docs); the reviewer rated it NIT; this is likely the same root cause as the entry above, but it was not merged because it cites a different file and no line range.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/ciMain_delta.sh:line 775 (`test_window=$((10#${limit}))`) and line 820 (`ci_main_delta_log run_tests fail shard_timed_out`) | severity=MAJOR | confidence=2\n  PROBLEM: Shards 0, 1 and 3 of the `tests-main-delta-shards` check on head 402fce743d35 failed after each hit the 600-second window and logged `CI_MAIN_DELTA mode=run_tests outcome=fail reason=shard_timed_out ... changed=0`; in shard mode a timeout exits 1 instead of falling back, so the check stays red.\n  WHY: The timeouts cannot be tied to this PR: changed=0, the shards were running unrelated test files, and the passes that finished show no failures. The only runtime change is one extra `jq` call per `_pipeline_wip_cap_exempt` call (scripts/plan_base_ci_gate.sh:548), made only at lines 541 and 787. The 29 queued `tests-system-python` legs point to runner contention, so the editor should re-run the shards, not change code.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- .github/workflows/ci.yml (tests-main-delta-shards), via `scripts/ci_main_delta.sh` run-shard:log lines `CI_MAIN_DELTA mode=run_tests outcome=fail reason=shard_timed_out` for shards 0, 1 and 3 | severity=NIT | confidence=2\n  PROBLEM: Three required shard checks failed on the PR head; the logs show only passing tests until the 600-second window ran out, with no test failure or assertion error, and `tests/test_plan_base_ci_gate.py` is not named in them.\n  WHY: The shard hits its timeout and the check ends red. The cause looks like runner contention (29 more checks queued or in progress), and the last run changed only comments and docs, so it cannot have slowed the shards.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/ci_main_delta.sh:773-779, 818-822 | severity=MAJOR | confidence=5\n  PROBLEM: The PR-head CI run failed because shards 0, 1, and 3 exceeded the 600-second test window, and the shard path returns failure on timeout instead of falling back to the full suite.\n  WHY: The reported `tests-main-delta-shards` check remains red for this head; this path is outside the PR diff, and the supplied logs do not establish that the PR caused the timeouts.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "86b3fe3b265a629e734186e059e93ddb03726fa8bd48a1a4329bb8358f805563",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11472,
+    "run_id": "50232183984",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50232183984",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261218055404_cea1b953ea",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11472,
+    "run_id": "50232183984"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-18T05:54:04Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
