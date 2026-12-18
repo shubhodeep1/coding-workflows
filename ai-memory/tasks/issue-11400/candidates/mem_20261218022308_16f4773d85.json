@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":11400,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/11400\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/11475\",\"pr_number\":11475,\"branch\":\"ai/issue-11400\",\"run_id\":\"50197785793\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/50197785793\",\"changed_files\":[\"README.md\",\"agents.d/11400-apply-analysis-stall-timebox.md\",\"changelog.d/11400-apply-analysis-stall-timebox.md\",\"scripts/apply_analysis_on_main.sh\",\"scripts/promote_main_cycle.sh\",\"tests/test_apply_analysis_on_main.py\",\"tests/test_promote_main_cycle.py\"]}",
+  "fingerprint": "3622e9062df49e1d697338bf73d3da7a533361d1fe66595eb22e5ae32ab0f27c",
+  "lineage": {
+    "issue_number": 11400,
+    "parent_ids": [],
+    "pr_number": 11475,
+    "run_id": "50197785793",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50197785793",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/11475"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261218022308_16f4773d85",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11400,
+    "level": "run",
+    "pr_number": 11475,
+    "run_id": "50197785793"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #11400: https://github.com/shubhodeep1/coding-workflows/pull/11475",
+  "timestamps": {
+    "created_at": "2026-12-18T02:23:08Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
