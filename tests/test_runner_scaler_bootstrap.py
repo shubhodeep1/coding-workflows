@@ -586,8 +586,12 @@ def test_droplet_keeps_only_its_own_repositorys_preloaded_clone(tmp_path) -> Non
 def test_runner_user_can_recreate_a_deleted_tool_cache() -> None:
 	# review_autofix's free-disk-space step deletes AGENT_TOOLSDIRECTORY with
 	# sudo; on droplets setup-node then failed `EACCES: mkdir /opt/hostedtoolcache`.
+	# In create_runner_user, which the bake and its verify also run before
+	# self_check (in configure_runner_env the rebake's verify failed).
+	user = TEXT[TEXT.index("create_runner_user()\n{"):TEXT.index("configure_runner_env()\n{")]
+	assert 'chgrp "${RUNNER_USER}" "${TOOL_CACHE_DIR%/*}" && chmod 1775 "${TOOL_CACHE_DIR%/*}" || return 1' in user
 	env = TEXT[TEXT.index("configure_runner_env()\n{"):TEXT.index("wait_for_docker()\n{")]
-	assert 'chgrp "${RUNNER_USER}" "${TOOL_CACHE_DIR%/*}" && chmod 1775 "${TOOL_CACHE_DIR%/*}" || return 1' in env
+	assert "chmod 1775" not in env
 	check = TEXT[TEXT.index("self_check()\n{"):TEXT.index("main()\n{")]
 	assert 'test -w "${TOOL_CACHE_DIR%/*}" || fail_boot tool_cache_parent_unwritable' in check
 
