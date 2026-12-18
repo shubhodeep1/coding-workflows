@@ -8779,7 +8779,10 @@ def test_push_pending_commits_transient_retry_contract() -> None:
 	assert '"${push_transient_enabled,,}" != "false"' in block
 	assert "push_transient_max=2" in block
 	assert 'sleep "$((5 * push_transient_retry))"' in block
-	protected = "grep -qiE 'GH006|GH013|protected branch|push declined|repository rule'"
+	protected = (
+		"grep -qiE 'GH006|GH013|protected branch|push declined|repository rule|Repository rule violations|"
+		"must be made through a pull request|Required status check'"
+	)
 	server = "grep -qiE 'Internal Server Error|The requested URL returned error: 5[0-9][0-9]|HTTP 5[0-9][0-9]'"
 	rejected_failed = "grep -qiE 'remote rejected.*\\(failed\\)'"
 	network = "grep -qiE 'RPC failed|unexpected disconnect|early EOF|Connection reset|Could not resolve host|Operation timed out'"

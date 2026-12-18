@@ -4256,8 +4256,11 @@ rb_judge_head_ref_is_orchestrator_integration()
 # pull request (7a2f3128). stable_direct_push_guard refuses that push; this
 # helper routes the fix through a pull request into `stable`, the same lane
 # as the alert stable-hotfix (alert_self_fix.sh):
-#   1. one `gh pr list --base stable` read; an open
-#      ai/judge-fix-stable-pr<N>-* pull request is reused and nothing is pushed;
+#   1. one `gh pr list --base stable` read; an open same-repository
+#      ai/judge-fix-stable-pr<N>-* pull request (never a fork PR) is updated:
+#      HEAD is pushed to its head branch, never forced, so a non-fast-forward
+#      or any other refusal fails closed (push_failed) into the existing
+#      review-blocked fallback instead of dropping this round's fix;
 #   2. otherwise the body is linted with lint_pr_body_auto_close.py (§21; a
 #      non-zero exit or a missing linter blocks the pull request), HEAD is
 #      pushed to ai/judge-fix-stable-pr<N>-<run>-<attempt> (never `stable`,
@@ -4266,8 +4269,8 @@ rb_judge_head_ref_is_orchestrator_integration()
 #   STABLE_JUDGE_FIX_PR outcome=<existing|opened|list_failed|lint_blocked|push_failed|create_failed|invalid_input> pr=<n> fix_pr=<n|none> branch=<b|none>
 # The local [judge-fix] commit is dropped afterwards in every case, so no
 # later push step publishes it on `stable`. Returns 0 (and writes
-# judge_handled=true, judge_action=fix and judge_fix_pr_url) when a fix pull
-# request exists, 1 otherwise.
+# judge_handled=true, judge_action=fix and judge_fix_pr_url) when this run's
+# fix reached a fix pull request (outcome existing or opened), 1 otherwise.
 rb_judge_stable_fix_pr()
 {
   local _rsf_pr="${PR_NUMBER:-}"
@@ -4285,16 +4288,25 @@ rb_judge_stable_fix_pr()
     _rsf_pr="${_rsf_pr:-unknown}"
   else
     _rsf_prefix="ai/judge-fix-stable-pr${_rsf_pr}-"
-    if ! _rsf_list="$(gh_retry gh pr list --repo "${_rsf_repo}" --base stable --state open --limit 100 --json number,headRefName,url 2>/dev/null)"; then
+    if ! _rsf_list="$(gh_retry gh pr list --repo "${_rsf_repo}" --base stable --state open --limit 100 --json number,headRefName,url,isCrossRepository 2>/dev/null)"; then
       _rsf_outcome="list_failed"
     else
       _rsf_existing="$(printf '%s' "${_rsf_list}" | jq -r --arg p "${_rsf_prefix}" \
-        '[.[]? | select(((.headRefName // "") | startswith($p)) and ((.number | type) == "number"))] | first // empty | "\(.number)\t\(.url // "")"' 2>/dev/null || true)"
+        '[.[]? | select(((.headRefName // "") | startswith($p)) and ((.number | type) == "number") and (.isCrossRepository == false))] | first // empty | "\(.number)\t\(.headRefName)\t\(.url // "")"' 2>/dev/null || true)"
       if [ -n "${_rsf_existing}" ]; then
         _rsf_fix_pr="${_rsf_existing%%$'\t'*}"
+        _rsf_existing="${_rsf_existing#*$'\t'}"
+        _rsf_branch="${_rsf_existing%%$'\t'*}"
         _rsf_url="${_rsf_existing#*$'\t'}"
-        _rsf_outcome="existing"
-        _rsf_rc=0
+        # Update the open fix PR with this round's commit (never forced).
+        if ! [[ "${_rsf_branch}" =~ ^ai/judge-fix-stable-pr[0-9]+-[A-Za-z0-9._-]+$ ]]; then
+          _rsf_outcome="invalid_input"
+        elif ! git push origin "HEAD:refs/heads/${_rsf_branch}"; then
+          _rsf_outcome="push_failed"
+        else
+          _rsf_outcome="existing"
+          _rsf_rc=0
+        fi
       else
         _rsf_branch="${_rsf_prefix}${_rsf_run}-${_rsf_attempt}"
         _rsf_body="$(mktemp)"

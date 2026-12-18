@@ -137,7 +137,7 @@ while :; do
     echo "AUTOFIX_EDITS_PUSHED=true" >> "$GITHUB_ENV"
     break
   fi
-  if grep -qiE 'GH006|GH013|protected branch|push declined|repository rule' "${push_stderr_file}"; then
+  if grep -qiE 'GH006|GH013|protected branch|push declined|repository rule|Repository rule violations|must be made through a pull request|Required status check' "${push_stderr_file}"; then
     echo "::error::git push failed (exit ${push_exit}) for a reason other than [rejected] (fetch first/non-fast-forward); not retrying."
     exit "${push_exit}"
   fi

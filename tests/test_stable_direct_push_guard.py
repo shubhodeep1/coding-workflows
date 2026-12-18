@@ -273,24 +273,63 @@ class JudgeStableFixPrTest(unittest.TestCase):
 			self.assertNotIn(f"{keyword} #", lowered)
 		self.assertIn("git reset -q --hard aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", order)
 
-	def test_existing_fix_pull_request_is_reused_without_pushing(self):
+	EXISTING_LISTING = json.dumps(
+		[
+			{
+				"number": 5,
+				"headRefName": "ai/other",
+				"url": "https://github.com/octo/repo/pull/5",
+				"isCrossRepository": False,
+			},
+			{
+				"number": 812,
+				"headRefName": "ai/judge-fix-stable-pr42-1-1",
+				"url": "https://github.com/octo/repo/pull/812",
+				"isCrossRepository": False,
+			},
+		]
+	)
+
+	def test_existing_fix_pull_request_is_updated_with_this_rounds_commit(self):
+		proc, order, out, _body = self._run(FAKE_GH_LIST_JSON=self.EXISTING_LISTING)
+		self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+		self.assertEqual(self._pushes(order), ["git push origin HEAD:refs/heads/ai/judge-fix-stable-pr42-1-1"])
+		self.assertFalse([line for line in order if line.startswith("gh pr create")])
+		list_call = next(line for line in order if line.startswith("gh pr list"))
+		self.assertIn("isCrossRepository", list_call)
+		self.assertIn(
+			"STABLE_JUDGE_FIX_PR outcome=existing pr=42 fix_pr=812 branch=ai/judge-fix-stable-pr42-1-1",
+			proc.stdout,
+		)
+		self.assertIn("judge_handled=true", out)
+		self.assertIn("judge_fix_pr_url=https://github.com/octo/repo/pull/812", out)
+		self.assertIn("git reset -q --hard aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", order)
+
+	def test_refused_update_of_existing_fix_pull_request_fails_closed(self):
+		proc, order, out, _body = self._run(FAKE_GH_LIST_JSON=self.EXISTING_LISTING, FAKE_GIT_PUSH_RC="1")
+		self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+		self.assertEqual(self._pushes(order), ["git push origin HEAD:refs/heads/ai/judge-fix-stable-pr42-1-1"])
+		self.assertFalse([line for line in order if line.startswith("gh pr create")])
+		self.assertIn("STABLE_JUDGE_FIX_PR outcome=push_failed pr=42", proc.stdout)
+		self.assertNotIn("judge_handled=true", out)
+
+	def test_fork_pull_request_with_matching_branch_is_ignored(self):
 		listing = json.dumps(
 			[
-				{"number": 5, "headRefName": "ai/other", "url": "https://github.com/octo/repo/pull/5"},
 				{
-					"number": 812,
-					"headRefName": "ai/judge-fix-stable-pr42-1-1",
-					"url": "https://github.com/octo/repo/pull/812",
+					"number": 813,
+					"headRefName": "ai/judge-fix-stable-pr42-9-9",
+					"url": "https://github.com/octo/repo/pull/813",
+					"isCrossRepository": True,
 				},
 			]
 		)
 		proc, order, out, _body = self._run(FAKE_GH_LIST_JSON=listing)
 		self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-		self.assertEqual(self._pushes(order), [])
-		self.assertFalse([line for line in order if line.startswith("gh pr create")])
-		self.assertIn("STABLE_JUDGE_FIX_PR outcome=existing pr=42 fix_pr=812", proc.stdout)
-		self.assertIn("judge_fix_pr_url=https://github.com/octo/repo/pull/812", out)
-		self.assertIn("git reset -q --hard aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", order)
+		branch = "ai/judge-fix-stable-pr42-777-2"
+		self.assertEqual(self._pushes(order), [f"git push origin HEAD:refs/heads/{branch}"])
+		self.assertIn(f"STABLE_JUDGE_FIX_PR outcome=opened pr=42 fix_pr=900 branch={branch}", proc.stdout)
+		self.assertNotIn("pull/813", out)
 
 	def test_lint_failure_blocks_before_any_push(self):
 		for extra in ({"FAKE_LINT_RC": "1"}, {"NO_LINTER": "1"}):
