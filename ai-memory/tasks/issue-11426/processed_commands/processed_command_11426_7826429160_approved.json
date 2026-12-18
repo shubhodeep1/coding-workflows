@@ -5,13 +5,29 @@
   "entry_id": "processed_command_11426_7826429160_approved",
   "issue_number": 11426,
   "metadata": {
+    "branch": "ai/issue-11426",
+    "changed_files": [
+      "agents.d/11426-security-pass-transient-hold.md",
+      "changelog.d/11426-security-pass-transient-hold.md",
+      "scripts/review_autofix_step_telegram_rb_judge_decision.sh",
+      "scripts/review_rb_judge_security_pass.sh",
+      "scripts/review_security_hold_sweep.py",
+      "scripts/review_single_issue_security_pass.sh",
+      "tests/test_review_security_hold_sweep.py",
+      "tests/test_single_issue_security_pass.py"
+    ],
+    "issue_number": 11426,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/11426",
+    "pr_number": 11474,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/11474",
+    "run_attempt": "1",
+    "run_id": "50197866784",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/50197866784"
   },
   "run_attempt": 1,
   "run_id": "50197866784",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-18T01:09:19Z",
+  "status": "completed",
+  "timestamp": "2026-12-18T02:04:10Z",
   "workflow": "implement"
 }
