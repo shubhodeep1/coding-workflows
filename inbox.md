@@ -11,3 +11,15 @@
 - symptom (exact error line): `Forbidden: missing image:create`
 - first seen / how many runs: 2026-12-17 21:54 UTC, 1 run (owner-dispatched); no leftover bake droplet (38 droplets listed, none named bake)
 - suspected cause (optional): the DigitalOcean token the rebake uses lacks the image:create scope. This blocks a rebake that would carry the compose fix from R1.
+
+## 2026-12-18T00:51Z R3
+- repo / run or PR link: TFMS validation run https://github.com/shubhodeep1/tele-funtoken-msg-scoring/actions/runs/50192389185 (tracking #6797; this is the /revalidate after R1), job 154792794093 on do-runner-tele-funtoken-msg-scoring-69917be5
+- symptom (exact error line): `VALIDATION_HARNESS_SANDBOX phase=provision outcome=fail reason=rootless_dockerd_start_timeout` (00:31:55Z; provision had passed `rootless_packages_from_docker_repo` at 00:30:19Z)
+- first seen / how many runs: 2026-12-18 00:31 UTC, 1 run so far
+- suspected cause (optional): compose is now present (R1 stopgap), but rootless dockerd does not come up in time on a fresh droplet. This may be the ~4 min full-install boot path still running, or a missing piece for rootless mode (uidmap/slirp4netns/subuid) on the stock image.
+
+## 2026-12-18T00:51Z R4
+- repo / run or PR link: cw PR https://github.com/shubhodeep1/coding-workflows/pull/11449 (issue #11421, head ai/issue-11421 at e4945687)
+- symptom (exact error line): `Standalone PR #11449 is still in merge conflict after 3 automatic resolution attempt(s) on head e494568`; unblock judge: `fixup_head_unroutable` / `conflict_resolver_provenance_rejected`
+- first seen / how many runs: parked 2026-12-18 00:45 UTC after 3 resolver attempts
+- suspected cause (optional): the only conflict is tools/runner_scaler/runner_scaler/reconcile.py, where main added the runner-scaler warm pool (_create_for_demand targets loop, _warm_targets; changelog.d/9725-runner-scaler-warm-pool.md). The rest of the PR was approved merge_with_followup 3 times and its security audit is clean. This is your launcher code, so the watchdog leaves the merge to you.
