@@ -1,0 +1,21 @@
+{
+  "discovered_at": "2026-12-18T05:55:23Z",
+  "issue_number": 11447,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 001 as out-of-scope; anchor=scripts/ci_main_delta.sh:773-822; cited_path=scripts/ci_main_delta.sh; files_touched=README.md, agents.d/11390-wip-cap-priority-exempt.md, agents.d/11447-wip-cap-priority-always-exempt.md, agents.d/pipeline-wip-cap.md, changelog.d/11390-wip-cap-priority-exempt.md, changelog.d/11447-wip-cap-priority-always-exempt.md, scripts/plan_base_ci_gate.sh, tests/test_plan_base_ci_gate.py.",
+  "phase": "review_autofix",
+  "pr_number": 11472,
+  "record_id": "lesson_20261218055523_bec16ad559",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "scripts/ci_main_delta.sh",
+    "README.md",
+    "agents.d/11390-wip-cap-priority-exempt.md",
+    "agents.d/11447-wip-cap-priority-always-exempt.md",
+    "agents.d/pipeline-wip-cap.md",
+    "changelog.d/11390-wip-cap-priority-exempt.md",
+    "changelog.d/11447-wip-cap-priority-always-exempt.md",
+    "scripts/plan_base_ci_gate.sh",
+    "tests/test_plan_base_ci_gate.py"
+  ]
+}
