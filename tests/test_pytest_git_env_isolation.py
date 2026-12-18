@@ -209,7 +209,23 @@ def test_github_output_points_at_a_private_per_test_file() -> None:
 	assert Path(output_path).parent.name.startswith("github_output")
 
 
+def test_inherited_github_output_accepts_a_set_u_append() -> None:
+	"""Nested probe for the fixture itself: unlike the judge-prompt helpers,
+	which now set their own GITHUB_OUTPUT, this copies os.environ unchanged,
+	so it fails under set -u (or writes to the runner's file) without
+	tests/conftest.py's _isolate_github_output_file."""
+	subprocess.run(
+		["bash", "-c", 'set -u; printf "probe_key=probe_value\\n" >> "$GITHUB_OUTPUT"'],
+		env=os.environ.copy(),
+		check=True,
+		timeout=30,
+	)
+	output_path = Path(os.environ[RUNNER_STEP_OUTPUT_ENV_VAR])
+	assert output_path.read_text(encoding="utf-8") == "probe_key=probe_value\n"
+
+
 GITHUB_OUTPUT_PROBE_TESTS = (
+	"tests/test_pytest_git_env_isolation.py::test_inherited_github_output_accepts_a_set_u_append",
 	"tests/test_review_rereview_and_approval_rubric.py",
 	"tests/test_review_surface_prompt_hardening.py::test_phase_e_review_surface_prompts_keep_injected_fence_text_as_data",
 )
