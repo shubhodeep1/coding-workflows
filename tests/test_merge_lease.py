@@ -4659,5 +4659,180 @@ class GreenUnparkAfterCap(unittest.TestCase):
 		# entry stays hard.
 		self.assertIn(f"5:{_sha(5)}:expired_unparked", _skips(h.record()))
 
+
+class LeaseUpdateQueueHoldSkip(unittest.TestCase):
+	"""Issue #11342: a parked (hold-labelled) PR at the front of the queue
+	never takes the lease, so in update mode it must not block every waiter
+	(poller run 49651520348: PR #10814 blocked 28 waiters for days), and a
+	released record's last pr= is not reported as the holder."""
+
+	def _state(self, *, hold: str | None = "ai:needs-human", soft: bool = True, final_ci: str | None = None) -> dict:
+		labels5 = [WAIT] + ([hold] if hold else [])
+		st = {"pulls": [_pull(5), _pull(6), _pull(7)], "labels": {"5": labels5, "6": [WAIT]},
+			"files": {"5": ["a"], "6": ["b"], "7": ["c"]}}
+		skips = [f"5:{_sha(5)}:revoked_no_head_gate"] if soft else []
+		_seed_lease(st, _record(3, state="released", paths="", skips=skips))
+		if final_ci is not None:
+			st.setdefault("statuses", {}).setdefault(_sha(5), []).insert(0,
+				{"context": "ci/final", "state": final_ci, "creator": {"login": "pipeline-bot"}})
+		_gates_ok(st, 5, 6)
+		return st
+
+	def test_hold_labelled_first_waiter_with_a_dropped_soft_entry_does_not_block(self) -> None:
+		h = _Harness(self._state())
+		rc, out = _gate(h, 7, "update")
+		self.assertEqual(rc, 1, out)
+		self.assertIn("MERGE_LEASE_QUEUE_HOLD_SKIP pr=5 label=ai:needs-human\n", out)
+		self.assertIn("MERGE_LEASE pr=7 base=main mode=update outcome=wait reason=queued_behind holder=- blocker=6\n", out)
+		self.assertIn("outcome=wait reason=queued_behind blocker=6", out)
+		rows = [r for r in _metrics(out) if r["reason"] == "queued_behind"]
+		self.assertEqual([(r["event"], r["holder"]) for r in rows], [("wait", "-")], out)
+		self.assertNotIn(f"commits/{_sha(5)}/statuses", " ".join(h.calls), "a hold label costs no statuses read")
+
+	def test_skip_ai_titled_waiter_keeps_its_soft_entry(self) -> None:
+		# The tick refuses a `[skip ai]` title (skip_ai), so G5 keeps its soft
+		# entry from the listing title alone, with no statuses read.
+		st = self._state(hold=None)
+		st["pulls"][0]["title"] = "Fix it [SKIP AI]"
+		h = _Harness(st)
+		rc, out = _gate(h, 7, "update")
+		self.assertEqual(rc, 1, out)
+		self.assertIn("reason=queued_behind blocker=6", out)
+		self.assertNotIn(f"commits/{_sha(5)}/statuses", " ".join(h.calls))
+
+	def test_hold_label_alone_skips_the_first_waiter(self) -> None:
+		h = _Harness(self._state(soft=False))
+		rc, out = _gate(h, 7, "update")
+		self.assertEqual(rc, 1, out)
+		self.assertIn("MERGE_LEASE_QUEUE_HOLD_SKIP pr=5 label=ai:needs-human\n", out)
+		self.assertIn("reason=queued_behind blocker=6", out)
+
+	def test_hold_label_is_matched_case_insensitively_and_logs_the_configured_name(self) -> None:
+		rc, out = _gate(_Harness(self._state(hold="AI:Needs-Human", soft=False)), 7, "update")
+		self.assertEqual(rc, 1, out)
+		self.assertIn("MERGE_LEASE_QUEUE_HOLD_SKIP pr=5 label=ai:needs-human\n", out)
+		self.assertNotIn("AI:Needs-Human", out)
+
+	def test_off_switches_keep_the_old_blocker(self) -> None:
+		for env in ({"MERGE_LEASE_HOLD_LABELS": "none"}, {"MERGE_LEASE_REVOKE_ENABLED": "false"}):
+			with self.subTest(env=env):
+				rc, out = _gate(_Harness(self._state()), 7, "update", env)
+				self.assertEqual(rc, 1, out)
+				self.assertIn("reason=queued_behind blocker=5", out)
+				self.assertNotIn("MERGE_LEASE_QUEUE_HOLD_SKIP", out)
+
+	def test_dropped_soft_entry_with_final_ci_not_green_keeps_blocking_nobody(self) -> None:
+		for final_ci in (None, "pending", "failure"):
+			with self.subTest(final_ci=final_ci):
+				h = _Harness(self._state(hold=None, final_ci=final_ci))
+				rc, out = _gate(h, 7, "update", {"REVIEW_FINAL_CI_WORKFLOW": "ci.yml"})
+				self.assertEqual(rc, 1, out)
+				self.assertIn("reason=queued_behind blocker=6", out)
+				self.assertEqual(_calls_with(h, f"commits/{_sha(5)}/statuses"), 1, h.calls)
+
+	def test_dropped_soft_entry_with_green_final_ci_blocks_as_before(self) -> None:
+		rc, out = _gate(_Harness(self._state(hold=None, final_ci="success")), 7, "update", {"REVIEW_FINAL_CI_WORKFLOW": "ci.yml"})
+		self.assertEqual(rc, 1, out)
+		self.assertIn("reason=queued_behind blocker=5", out)
+
+	def test_final_ci_rule_is_off_without_its_switches(self) -> None:
+		for env in ({"REVIEW_FINAL_CI_WORKFLOW": "ci.yml", "MERGE_LEASE_READY_GRANT_ENABLED": "false"}, {}):
+			with self.subTest(env=env):
+				rc, out = _gate(_Harness(self._state(hold=None, final_ci="pending")), 7, "update", env)
+				self.assertEqual(rc, 1, out)
+				self.assertIn("reason=queued_behind blocker=5", out)
+
+	def test_candidate_soft_entry_keeps_the_old_rule(self) -> None:
+		# The candidate's own entry is not subject to the final-CI keep rule.
+		st = LeaseSkipList()._gate_state(_sha(7), [9], [f"7:{_sha(7)}:revoked_no_head_gate"])
+		_head_gate(st, _sha(7))
+		st["statuses"][_sha(7)].insert(0, {"context": "ci/final", "state": "pending", "creator": {"login": "pipeline-bot"}})
+		rc, out = _gate(_Harness(st), 7, "update", {"REVIEW_FINAL_CI_WORKFLOW": "ci.yml"})
+		self.assertEqual(rc, 0, out)
+		self.assertIn("outcome=acquired", out)
+
+	def test_tick_still_passes_the_held_waiter_over_and_grants_the_next(self) -> None:
+		h, out = _p2_tick(self._state())
+		self.assertRegex(out, r"MERGE_LEASE pr=5 base=main mode=tick outcome=skipped reason=\w+\n")
+		self.assertIn("MERGE_LEASE pr=6 base=main mode=tick outcome=granted", out)
+		self.assertNotIn("MERGE_LEASE_QUEUE_HOLD_SKIP", out, "the tick never passes the ranker's hold skip")
+		self.assertIn("pr=6", h.record())
+
+	def test_queue_first_hold_skip_argument(self) -> None:
+		h = _Harness({})
+		pulls = json.dumps([dict(_pull(5), labels=[{"name": WAIT}, {"name": "ai:review-blocked"}]),
+			dict(_pull(6), labels=[{"name": WAIT}]), dict(_pull(7), labels=[{"name": "ai:needs-human"}])])
+		body = ('P="$(cat)"; a="$(_merge_lease_queue_first "$P" 7 "" "" "" 1)"; b="$(_merge_lease_queue_first "$P" 7)"; '
+			'c="$(_merge_lease_queue_first "$P" 7 "" "" "" yes 2>/dev/null)"; '
+			'_merge_lease_queue_first "$P" "" "" "" "" 1 >/dev/null 2>&1; printf "A<%s> B<%s> C<%s> Q<%s>\\n" "$a" "$b" "$c" "$MERGE_LEASE_QUEUE_PRS"')
+		res = subprocess.run(["bash", "-c", f"""
+set -uo pipefail
+source {str(LIB)!r}
+{body}"""], input=pulls, env=h.env, capture_output=True, text=True, timeout=120)
+		self.assertIn("A<6> B<5> C<5> Q<6>", res.stdout, res.stderr)
+		self.assertEqual(res.stderr.count("MERGE_LEASE_QUEUE_HOLD_SKIP pr=5 label=ai:review-blocked\n"), 1, res.stderr)
+		self.assertNotIn("pr=7", res.stderr, "the candidate is never hold-skipped")
+
+	def test_hold_label_match_prints_the_configured_label_only(self) -> None:
+		h = _Harness({})
+		res = h.lib('_merge_lease_hold_label_match "other"$\'\\n\'"AI:SCOPE-BLOCKED"; echo " rc=$?"; '
+			'_merge_lease_hold_label_match "other"; echo " rc=$?"; '
+			'_merge_lease_hold_label_match "x:y" "x:y"; echo " rc=$?"; '
+			'_merge_lease_hold_label_match "ai:needs-human" ""; echo " rc=$?"')
+		self.assertEqual(res.stdout.splitlines(), ["ai:scope-blocked rc=0", " rc=1", "x:y rc=0", " rc=1"], res.stderr)
+		res = h.lib('_merge_lease_hold_label_match "a b"; echo " rc=$?"', {"MERGE_LEASE_HOLD_LABELS": "a b"})
+		self.assertEqual(res.stdout, "a_b rc=0\n", res.stderr)
+
+	def test_stale_holder_is_not_reported_and_the_global_is_kept(self) -> None:
+		st = {"pulls": [_pull(5), _pull(7)], "labels": {"5": [WAIT]}}
+		_seed_lease(st, _record(3, state="released", paths=""))
+		h = _Harness(st)
+		res = h.lib(f'_merge_lease_gate 7 main {HEAD} update; echo "rc=$? pr_after=$MERGE_LEASE_PR"')
+		out = res.stdout + res.stderr
+		self.assertIn("MERGE_LEASE pr=7 base=main mode=update outcome=wait reason=queued_behind holder=- blocker=5\n", out)
+		self.assertIn("rc=1 pr_after=3", out)
+		self.assertNotIn("holder=3", out)
+
+	def test_multi_holder_queued_behind_does_not_report_a_closed_holder(self) -> None:
+		# A live record whose holder PR #8 merged (absent from the open listing)
+		# reports holder=-; an open holder is still named.
+		for pulls, want in (([_pull(5), _pull(7)], "-"), ([_pull(5), _pull(7), _pull(8)], "8")):
+			with self.subTest(want=want):
+				st = {"pulls": pulls, "labels": {"5": [WAIT]}, "files": {"5": ["d.py"], "7": ["c.py"]}}
+				_seed_lease(st, _record(8, paths="a.py"))
+				rc, out = _gate(_Harness(st), 7, "update", {"MERGE_LEASE_MAX_HOLDERS": "2"})
+				self.assertEqual(rc, 1, out)
+				self.assertIn(f"MERGE_LEASE pr=7 base=main mode=update outcome=wait reason=queued_behind holder={want} blocker=5\n", out)
+				rows = [r for r in _metrics(out) if r["reason"] == "queued_behind"]
+				self.assertEqual([r["holder"] for r in rows], [want], out)
+
+	def test_multi_holder_queued_behind_names_an_open_second_holder(self) -> None:
+		# The primary #8 merged but its row is live; the open second holder #9
+		# is reported instead of `-`.
+		st = {"pulls": [_pull(5), _pull(7), _pull(9)], "labels": {"5": [WAIT]},
+			"files": {"5": ["d.py"], "7": ["c.py"]}}
+		_seed_lease(st, _multi_record([_row(8, ["a.py"]), _row(9, ["b.py"])]))
+		rc, out = _gate(_Harness(st), 7, "update", {MAXH: "3"})
+		self.assertEqual(rc, 1, out)
+		self.assertIn("MERGE_LEASE pr=7 base=main mode=update outcome=wait reason=queued_behind holder=9 blocker=5 holders=2\n", out)
+		rows = [r for r in _metrics(out) if r["reason"] == "queued_behind"]
+		self.assertEqual([r["holder"] for r in rows], ["9"], out)
+
+	def test_reported_holder(self) -> None:
+		h = _Harness({})
+		future = int(time.time()) + 3600
+		listing = json.dumps([_pull(4)])
+		cases = (
+			(f"MERGE_LEASE_STATE=held MERGE_LEASE_EXPIRES={future} MERGE_LEASE_PR=4", "", "4"),
+			(f"MERGE_LEASE_STATE=held MERGE_LEASE_EXPIRES={future} MERGE_LEASE_PR=4", listing, "4"),
+			(f"MERGE_LEASE_STATE=held MERGE_LEASE_EXPIRES={future} MERGE_LEASE_PR=8", listing, "-"),
+			(f"MERGE_LEASE_STATE=released MERGE_LEASE_EXPIRES={future} MERGE_LEASE_PR=4", "", "-"),
+			("MERGE_LEASE_STATE=held MERGE_LEASE_EXPIRES=1 MERGE_LEASE_HOLDER_COUNT=0 MERGE_LEASE_PR=4", "", "-"),
+		)
+		for assigns, pulls, want in cases:
+			with self.subTest(assigns=assigns, pulls=bool(pulls)):
+				res = h.lib(f'{assigns}; printf "<%s>" "$(_merge_lease_reported_holder "$P")"', {"P": pulls})
+				self.assertEqual(res.stdout, f"<{want}>", res.stderr)
+
 if __name__ == "__main__":
 	unittest.main()
