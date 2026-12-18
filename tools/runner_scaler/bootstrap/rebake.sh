@@ -131,6 +131,12 @@ send_repos()
 		sleep 15
 	done
 	scp -q "${ssh_opts[@]}" "${WORK}"/repos/*.bundle "root@${ip}:/root/bake-repos/" || return 1
+	# Stream the rest of the bake's RUNNER_BOOT lines into this log (the session
+	# ends when the bake powers off), so a failed bake says why: in bake mode a
+	# failure also powers off and only the verify step notices, with no reason.
+	ssh "${ssh_opts[@]}" -o ServerAliveInterval=15 -o ServerAliveCountMax=4 "root@${ip}" \
+		"tail -n +1 -F /var/log/cloud-init-output.log 2> /dev/null | grep --line-buffered '^RUNNER_BOOT '" \
+		2> /dev/null | sed -u 's/^/REBAKE bake_log /' &
 	ssh "${ssh_opts[@]}" "root@${ip}" touch /root/bake-repos/.done || return 1
 	rm -rf "${WORK}/repos"
 	log "outcome=repos_sent count=${count}"
