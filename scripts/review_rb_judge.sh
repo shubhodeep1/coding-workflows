@@ -4263,8 +4263,11 @@ rb_judge_head_ref_is_orchestrator_integration()
 #      job's checkout is not touched) and the result is pushed to the branch,
 #      never forced. HEAD alone (`stable` + this round's commit) never
 #      descends from the earlier round's fix commit on that branch, so a
-#      plain push could not fast-forward. A failed fetch, a conflicting or
-#      empty cherry-pick, or a refused push is push_failed: the function
+#      plain push could not fast-forward. An empty cherry-pick (the branch
+#      already holds this round's change, the usual case in later rounds,
+#      which rebuild the same fix on the unchanged `stable` head) pushes
+#      nothing and counts as existing. A failed fetch, a conflicting
+#      cherry-pick, or a refused push is push_failed: the function
 #      returns 1 into the existing review-blocked fallback (the local commit
 #      is still dropped below; a later judge round re-creates it);
 #   2. otherwise the body is linted with lint_pr_body_auto_close.py (§21; a
@@ -4317,7 +4320,18 @@ rb_judge_stable_fix_pr()
             && _rsf_base="$(git rev-parse --verify -q FETCH_HEAD 2>/dev/null)" \
             && git worktree add -q --detach "${_rsf_wt}" "${_rsf_base}"; then
             if ! git -C "${_rsf_wt}" cherry-pick "${_rsf_fix_sha}"; then
-              git -C "${_rsf_wt}" cherry-pick --abort >/dev/null 2>&1 || true
+              # An empty pick (git stops with CHERRY_PICK_HEAD set and the
+              # index and worktree equal to HEAD) means the open fix branch
+              # already holds this round's change: nothing to push, the fix
+              # PR is current. A conflict leaves a diff and stays push_failed.
+              if git -C "${_rsf_wt}" rev-parse -q --verify CHERRY_PICK_HEAD >/dev/null 2>&1 \
+                && git -C "${_rsf_wt}" diff --quiet HEAD \
+                && git -C "${_rsf_wt}" diff --cached --quiet HEAD; then
+                _rsf_outcome="existing"
+                _rsf_rc=0
+              fi
+              git -C "${_rsf_wt}" cherry-pick --abort >/dev/null 2>&1 \
+                || git -C "${_rsf_wt}" reset -q --hard "${_rsf_base}" >/dev/null 2>&1 || true
             elif git -C "${_rsf_wt}" push origin "HEAD:refs/heads/${_rsf_branch}"; then
               _rsf_outcome="existing"
               _rsf_rc=0

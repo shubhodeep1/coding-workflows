@@ -177,14 +177,20 @@ def _judge_function() -> str:
 
 # A push to FAKE_GIT_PUSH_NONFF_BRANCH is rejected (as a real non-fast-forward
 # would be) unless this round's commit was first cherry-picked onto its tip.
+# A failed cherry-pick leaves a diff (a conflict) unless FAKE_GIT_CHERRY_PICK_EMPTY
+# is 1 (an empty pick: the branch already holds the change, tree stays clean).
 FAKE_JUDGE_GIT = """#!/usr/bin/env bash
 if [ "$1" = "-C" ]; then shift 2; fi
 printf 'git %s\\n' "$*" >> "${FAKE_STATE}/order.txt"
 case "$1" in
   rev-parse) echo "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" ;;
+  diff) [ -e "${FAKE_STATE}/conflict" ] && exit 1; exit 0 ;;
   cherry-pick)
     [ "$2" = "--abort" ] && exit 0
-    [ "${FAKE_GIT_CHERRY_PICK_RC:-0}" = "0" ] || exit 1
+    if [ "${FAKE_GIT_CHERRY_PICK_RC:-0}" != "0" ]; then
+      [ "${FAKE_GIT_CHERRY_PICK_EMPTY:-0}" = "1" ] || : > "${FAKE_STATE}/conflict"
+      exit 1
+    fi
     : > "${FAKE_STATE}/cherry_picked" ;;
   push)
     if [ -n "${FAKE_GIT_PUSH_NONFF_BRANCH:-}" ] && [ "$3" = "HEAD:refs/heads/${FAKE_GIT_PUSH_NONFF_BRANCH}" ] \\
@@ -348,6 +354,28 @@ class JudgeStableFixPrTest(unittest.TestCase):
 		self.assertFalse([line for line in order if line.startswith("gh pr create")])
 		self.assertIn("STABLE_JUDGE_FIX_PR outcome=push_failed pr=42", proc.stdout)
 		self.assertNotIn("judge_handled=true", out)
+		self.assertIn("git reset -q --hard aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", order)
+
+	def test_empty_cherry_pick_onto_existing_fix_branch_counts_as_existing(self):
+		# Later judge rounds rebuild the same fix on the unchanged `stable` head;
+		# the open fix branch already holds it, so nothing is pushed.
+		proc, order, out, _body = self._run(
+			FAKE_GH_LIST_JSON=self.EXISTING_LISTING,
+			FAKE_GIT_PUSH_NONFF_BRANCH=self.EXISTING_BRANCH,
+			FAKE_GIT_CHERRY_PICK_RC="1",
+			FAKE_GIT_CHERRY_PICK_EMPTY="1",
+		)
+		self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+		self.assertEqual(self._pushes(order), [])
+		self.assertIn("git rev-parse -q --verify CHERRY_PICK_HEAD", order)
+		self.assertIn("git cherry-pick --abort", order)
+		self.assertFalse([line for line in order if line.startswith("gh pr create")])
+		self.assertIn(
+			"STABLE_JUDGE_FIX_PR outcome=existing pr=42 fix_pr=812 branch=ai/judge-fix-stable-pr42-1-1",
+			proc.stdout,
+		)
+		self.assertIn("judge_handled=true", out)
+		self.assertIn("judge_fix_pr_url=https://github.com/octo/repo/pull/812", out)
 		self.assertIn("git reset -q --hard aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", order)
 
 	def test_fork_pull_request_with_matching_branch_is_ignored(self):
