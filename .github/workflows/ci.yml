@@ -5246,8 +5246,21 @@ jobs:
       # This step took 3m42s; leg 16 took 9m57s, the most headroom in that
       # run. Name and body unchanged; only the guard changed. This job builds
       # its venv from /usr/bin/python3 and installs the same pip set.
+      #
+      # Seventh move: from tests-system-python leg 16 to leg 7 in #11417. Leg
+      # 16 was cancelled at 30m10s of its 30 minutes in final CI for PR #11098
+      # (run 49895206366, job 153766498430): shard step 19m47s, offloaded poll
+      # tests 5m58s, this step 3m40s (cancelled). The same leg on main the same
+      # day took 20m14s, 24m15s and 25m56s (runs 49796895249, 49805339054,
+      # 49840506142). Leg 7 is the only leg the contract caps allow: it runs
+      # no offloaded poll share, promote part or validation self-test, takes no
+      # #10587, #10628, #10662 or #10703 step, and its two pinned steps each run
+      # one small module. Per-leg durations from recent main runs could not be
+      # read, so the pick follows the caps and recorded step costs, not a
+      # measurement. Leg 16 keeps its offloaded poll share. Name and body
+      # unchanged; only the guard changed.
       - name: Review autofix review-pipeline plumbing contract test
-        if: strategy.job-index == 16
+        if: strategy.job-index == 7
         run: |
           set -euo pipefail
           PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_autofix_review_pipeline_contract.py
