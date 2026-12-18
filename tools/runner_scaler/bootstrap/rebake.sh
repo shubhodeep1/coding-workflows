@@ -263,6 +263,14 @@ main()
 	create_droplet "runner-bake-verify-${fingerprint}" "${snapshot}" "${WORK}/verify.sh"
 	droplet="${DROPLET_ID}"
 	if ! wait_powered_off "${droplet}" "${VERIFY_TIMEOUT_SECONDS}"; then
+		# The verify droplet stays on after a failure and holds the bake key in
+		# authorized_keys2: print its RUNNER_BOOT lines, which name the check.
+		if [ -n "${REPOS}" ]; then
+			local vip
+			vip="$(doctl compute droplet get "${droplet}" --format PublicIPv4 --no-header 2> /dev/null || true)"
+			[ -z "${vip}" ] || ssh -i "${WORK}/bake_key" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=10 -o LogLevel=ERROR "root@${vip}" \
+				"grep '^RUNNER_BOOT ' /var/log/cloud-init-output.log | tail -n 15" 2> /dev/null | sed 's/^/REBAKE verify_log /' || true
+		fi
 		# A failed bake also powers off, so the snapshot is only trusted after this.
 		# Clear the pending state only once deleted, so cleanup() neither retries a
 		# gone snapshot (a false cleanup_failed) nor skips one still present.
