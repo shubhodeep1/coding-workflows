@@ -175,11 +175,23 @@ def _judge_function() -> str:
 	return "\n".join(lines[start : end + 1]) + "\n"
 
 
+# A push to FAKE_GIT_PUSH_NONFF_BRANCH is rejected (as a real non-fast-forward
+# would be) unless this round's commit was first cherry-picked onto its tip.
 FAKE_JUDGE_GIT = """#!/usr/bin/env bash
+if [ "$1" = "-C" ]; then shift 2; fi
 printf 'git %s\\n' "$*" >> "${FAKE_STATE}/order.txt"
 case "$1" in
   rev-parse) echo "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" ;;
-  push) exit "${FAKE_GIT_PUSH_RC:-0}" ;;
+  cherry-pick)
+    [ "$2" = "--abort" ] && exit 0
+    [ "${FAKE_GIT_CHERRY_PICK_RC:-0}" = "0" ] || exit 1
+    : > "${FAKE_STATE}/cherry_picked" ;;
+  push)
+    if [ -n "${FAKE_GIT_PUSH_NONFF_BRANCH:-}" ] && [ "$3" = "HEAD:refs/heads/${FAKE_GIT_PUSH_NONFF_BRANCH}" ] \\
+      && [ ! -e "${FAKE_STATE}/cherry_picked" ]; then
+      exit 1
+    fi
+    exit "${FAKE_GIT_PUSH_RC:-0}" ;;
 esac
 exit 0
 """
@@ -290,10 +302,21 @@ class JudgeStableFixPrTest(unittest.TestCase):
 		]
 	)
 
+	EXISTING_BRANCH = "ai/judge-fix-stable-pr42-1-1"
+
 	def test_existing_fix_pull_request_is_updated_with_this_rounds_commit(self):
-		proc, order, out, _body = self._run(FAKE_GH_LIST_JSON=self.EXISTING_LISTING)
+		proc, order, out, _body = self._run(
+			FAKE_GH_LIST_JSON=self.EXISTING_LISTING, FAKE_GIT_PUSH_NONFF_BRANCH=self.EXISTING_BRANCH
+		)
 		self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
 		self.assertEqual(self._pushes(order), ["git push origin HEAD:refs/heads/ai/judge-fix-stable-pr42-1-1"])
+		# The commit is rebuilt on the fetched branch tip before the push.
+		fetch_at = order.index("git fetch -q --no-tags origin refs/heads/ai/judge-fix-stable-pr42-1-1")
+		pick_at = order.index("git cherry-pick aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+		push_at = order.index("git push origin HEAD:refs/heads/ai/judge-fix-stable-pr42-1-1")
+		self.assertLess(fetch_at, pick_at)
+		self.assertLess(pick_at, push_at)
+		self.assertTrue([line for line in order if line.startswith("git worktree remove --force ")])
 		self.assertFalse([line for line in order if line.startswith("gh pr create")])
 		list_call = next(line for line in order if line.startswith("gh pr list"))
 		self.assertIn("isCrossRepository", list_call)
@@ -312,6 +335,20 @@ class JudgeStableFixPrTest(unittest.TestCase):
 		self.assertFalse([line for line in order if line.startswith("gh pr create")])
 		self.assertIn("STABLE_JUDGE_FIX_PR outcome=push_failed pr=42", proc.stdout)
 		self.assertNotIn("judge_handled=true", out)
+
+	def test_conflicting_cherry_pick_onto_existing_fix_branch_fails_closed(self):
+		proc, order, out, _body = self._run(
+			FAKE_GH_LIST_JSON=self.EXISTING_LISTING,
+			FAKE_GIT_PUSH_NONFF_BRANCH=self.EXISTING_BRANCH,
+			FAKE_GIT_CHERRY_PICK_RC="1",
+		)
+		self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+		self.assertEqual(self._pushes(order), [])
+		self.assertIn("git cherry-pick --abort", order)
+		self.assertFalse([line for line in order if line.startswith("gh pr create")])
+		self.assertIn("STABLE_JUDGE_FIX_PR outcome=push_failed pr=42", proc.stdout)
+		self.assertNotIn("judge_handled=true", out)
+		self.assertIn("git reset -q --hard aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", order)
 
 	def test_fork_pull_request_with_matching_branch_is_ignored(self):
 		listing = json.dumps(

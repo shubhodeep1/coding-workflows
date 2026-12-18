@@ -4258,9 +4258,15 @@ rb_judge_head_ref_is_orchestrator_integration()
 # as the alert stable-hotfix (alert_self_fix.sh):
 #   1. one `gh pr list --base stable` read; an open same-repository
 #      ai/judge-fix-stable-pr<N>-* pull request (never a fork PR) is updated:
-#      HEAD is pushed to its head branch, never forced, so a non-fast-forward
-#      or any other refusal fails closed (push_failed) into the existing
-#      review-blocked fallback instead of dropping this round's fix;
+#      its head branch is fetched, this round's [judge-fix] commit is
+#      cherry-picked onto that tip in a temporary detached worktree (the
+#      job's checkout is not touched) and the result is pushed to the branch,
+#      never forced. HEAD alone (`stable` + this round's commit) never
+#      descends from the earlier round's fix commit on that branch, so a
+#      plain push could not fast-forward. A failed fetch, a conflicting or
+#      empty cherry-pick, or a refused push is push_failed: the function
+#      returns 1 into the existing review-blocked fallback (the local commit
+#      is still dropped below; a later judge round re-creates it);
 #   2. otherwise the body is linted with lint_pr_body_auto_close.py (§21; a
 #      non-zero exit or a missing linter blocks the pull request), HEAD is
 #      pushed to ai/judge-fix-stable-pr<N>-<run>-<attempt> (never `stable`,
@@ -4279,7 +4285,7 @@ rb_judge_stable_fix_pr()
   local _rsf_attempt="${GITHUB_RUN_ATTEMPT:-1}"
   local _rsf_prefix="" _rsf_branch="none" _rsf_parent="" _rsf_list="" _rsf_existing=""
   local _rsf_url="" _rsf_fix_pr="none" _rsf_body="" _rsf_linter="" _rsf_lint_rc=0
-  local _rsf_outcome="" _rsf_rc=1
+  local _rsf_outcome="" _rsf_rc=1 _rsf_fix_sha="" _rsf_wt="" _rsf_base=""
   _rsf_parent="$(git rev-parse --verify -q 'HEAD^' 2>/dev/null || true)"
   [[ "${_rsf_run}" =~ ^[0-9]+$ ]] || _rsf_run=0
   [[ "${_rsf_attempt}" =~ ^[0-9]+$ ]] || _rsf_attempt=1
@@ -4298,14 +4304,29 @@ rb_judge_stable_fix_pr()
         _rsf_existing="${_rsf_existing#*$'\t'}"
         _rsf_branch="${_rsf_existing%%$'\t'*}"
         _rsf_url="${_rsf_existing#*$'\t'}"
-        # Update the open fix PR with this round's commit (never forced).
+        # Update the open fix PR with this round's commit (never forced):
+        # rebuild it on the fetched branch tip so the push fast-forwards.
         if ! [[ "${_rsf_branch}" =~ ^ai/judge-fix-stable-pr[0-9]+-[A-Za-z0-9._-]+$ ]]; then
           _rsf_outcome="invalid_input"
-        elif ! git push origin "HEAD:refs/heads/${_rsf_branch}"; then
-          _rsf_outcome="push_failed"
         else
-          _rsf_outcome="existing"
-          _rsf_rc=0
+          _rsf_outcome="push_failed"
+          _rsf_fix_sha="$(git rev-parse --verify -q HEAD 2>/dev/null || true)"
+          _rsf_wt="$(mktemp -d "${RUNNER_TEMP:-/tmp}/rb-judge-stable-fix.XXXXXX" 2>/dev/null || true)"
+          if [ -n "${_rsf_fix_sha}" ] && [ -n "${_rsf_wt}" ] \
+            && git fetch -q --no-tags origin "refs/heads/${_rsf_branch}" \
+            && _rsf_base="$(git rev-parse --verify -q FETCH_HEAD 2>/dev/null)" \
+            && git worktree add -q --detach "${_rsf_wt}" "${_rsf_base}"; then
+            if ! git -C "${_rsf_wt}" cherry-pick "${_rsf_fix_sha}"; then
+              git -C "${_rsf_wt}" cherry-pick --abort >/dev/null 2>&1 || true
+            elif git -C "${_rsf_wt}" push origin "HEAD:refs/heads/${_rsf_branch}"; then
+              _rsf_outcome="existing"
+              _rsf_rc=0
+            fi
+          fi
+          if [ -n "${_rsf_wt}" ]; then
+            git worktree remove --force "${_rsf_wt}" >/dev/null 2>&1 || true
+            rm -rf -- "${_rsf_wt}"
+          fi
         fi
       else
         _rsf_branch="${_rsf_prefix}${_rsf_run}-${_rsf_attempt}"
