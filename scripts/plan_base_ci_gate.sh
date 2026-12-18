@@ -325,8 +325,9 @@ red_base_approval_hold_comment()
 #
 # Never held (they jump the queue): a heal issue for red default-branch CI
 # (label ai:workflow-heal plus a `<!-- workflow-failure-heal:red-main-group=`
-# header line), the heal route, and any issue carrying a label listed in
-# PIPELINE_WIP_CAP_EXEMPT_LABELS.
+# header line), the heal route, any issue labelled ai:priority
+# (PIPELINE_WIP_CAP_ALWAYS_EXEMPT_LABELS, #11447), and any issue carrying a
+# label listed in PIPELINE_WIP_CAP_EXEMPT_LABELS.
 #
 # Environment (each with a default here, as well as in the workflow env):
 #   PIPELINE_WIP_CAP                non-negative integer; 0 turns the cap off.
@@ -340,7 +341,12 @@ red_base_approval_hold_comment()
 #                                   `ai:priority` is the merge-train priority
 #                                   label (#10048), so pipeline-queue fixes are
 #                                   not held by the backlog they fix (#11390).
-#                                   A set value replaces the whole list.
+#                                   A set value replaces the default list
+#                                   only: `ai:priority`
+#                                   (PIPELINE_WIP_CAP_ALWAYS_EXEMPT_LABELS) is
+#                                   always added to it (#11447). The cap
+#                                   itself has one off switch,
+#                                   PIPELINE_WIP_CAP=0.
 #
 # Also never held (#11006): an issue that an open, trusted release-blocker
 # heal issue waits on (labels ai:workflow-heal + ai:waiting-on-dependency, a
@@ -373,10 +379,26 @@ red_base_approval_hold_comment()
 #   reasons: disabled, input_invalid, priority_exempt, in_flight_lookup_failed,
 #   already_in_flight, cap_reached, slot_free, queue_waiting (held),
 #   release_blocker_dependency (skipped).
+#
+# Log line (stable prefix PIPELINE_WIP_CAP_EXEMPT, #11447), printed once per
+# process by pipeline_wip_cap_hold_check after the disabled and input checks:
+#   PIPELINE_WIP_CAP_EXEMPT effective=<comma-separated labels> source=<var|default>
+#   source=default when PIPELINE_WIP_CAP_EXEMPT_LABELS is blank or lists the
+#   same labels as the default; source=var otherwise, so an override that
+#   drops a label shows up in the log.
 
 PIPELINE_WIP_CAP_SOURCE_REPO="shubhodeep1/coding-workflows"
 PIPELINE_WIP_CAP_SOURCE_REPO_DEFAULT=5
 PIPELINE_WIP_CAP_DEFAULT_EXEMPT_LABELS="ai:comprehensive-test-pending,ai:priority"
+# #11447: always exempt, added to the configured or default list. A set
+# PIPELINE_WIP_CAP_EXEMPT_LABELS (e.g. one written before #11390) cannot drop
+# it; PIPELINE_WIP_CAP=0 stays the only off switch.
+PIPELINE_WIP_CAP_ALWAYS_EXEMPT_LABELS="ai:priority"
+# Effective exempt list and its source (var|default), set by
+# _pipeline_wip_cap_exempt_resolve; "true" once the list has been logged.
+PIPELINE_WIP_CAP_EXEMPT_EFFECTIVE=""
+PIPELINE_WIP_CAP_EXEMPT_SOURCE=""
+PIPELINE_WIP_CAP_EXEMPT_LOGGED=""
 PIPELINE_WIP_CAP_HOLD_MARKER="<!-- ai:pipeline-wip-cap-hold:v1 -->"
 # Sorted JSON array of in-flight issue numbers, or empty when not read yet.
 PIPELINE_WIP_IN_FLIGHT_CACHE=""
@@ -452,6 +474,55 @@ pipeline_wip_cap_value()
 	printf '0\n'
 }
 
+# _pipeline_wip_cap_exempt_resolve: sets PIPELINE_WIP_CAP_EXEMPT_EFFECTIVE to
+# the configured list (PIPELINE_WIP_CAP_EXEMPT_LABELS, or the default when it
+# holds only spaces and commas) followed by
+# PIPELINE_WIP_CAP_ALWAYS_EXEMPT_LABELS, trimmed, without empty entries or
+# duplicates (first seen order), and PIPELINE_WIP_CAP_EXEMPT_SOURCE to
+# `default` (variable blank, or the same labels as the default) or `var`.
+# Must run in the caller's shell, not in $(...). Always returns 0; when jq
+# fails the plain `<configured>,<always>` string is used, which the trimming
+# membership check still reads, so ai:priority stays exempt.
+_pipeline_wip_cap_exempt_resolve()
+{
+	local wip_resolve_var="${PIPELINE_WIP_CAP_EXEMPT_LABELS-}" wip_resolve_configured="" wip_resolve_out=""
+	wip_resolve_configured="${wip_resolve_var}"
+	[ -n "${wip_resolve_configured//[[:space:],]/}" ] || wip_resolve_configured="${PIPELINE_WIP_CAP_DEFAULT_EXEMPT_LABELS}"
+	if wip_resolve_out="$(jq -rn --arg configured "${wip_resolve_configured}" --arg always "${PIPELINE_WIP_CAP_ALWAYS_EXEMPT_LABELS}" \
+		--arg var "${wip_resolve_var}" --arg default "${PIPELINE_WIP_CAP_DEFAULT_EXEMPT_LABELS}" '
+		def labels: split(",") | map(gsub("^\\s+|\\s+$"; "")) | map(select(. != ""));
+		def first_seen: reduce .[] as $l ([]; if any(.[]; . == $l) then . else . + [$l] end);
+		(($configured | labels) + ($always | labels) | first_seen | join(",")) as $effective
+		| (if ($var | labels) == [] or (($var | labels | unique) == ($default | labels | unique)) then "default" else "var" end) as $source
+		| "\($source) \($effective)"' 2>/dev/null)" && [ -n "${wip_resolve_out}" ]; then
+		PIPELINE_WIP_CAP_EXEMPT_SOURCE="${wip_resolve_out%% *}"
+		PIPELINE_WIP_CAP_EXEMPT_EFFECTIVE="${wip_resolve_out#* }"
+		return 0
+	fi
+	PIPELINE_WIP_CAP_EXEMPT_EFFECTIVE="${wip_resolve_configured},${PIPELINE_WIP_CAP_ALWAYS_EXEMPT_LABELS}"
+	if [ -z "${wip_resolve_var//[[:space:],]/}" ] || [ "${wip_resolve_var}" = "${PIPELINE_WIP_CAP_DEFAULT_EXEMPT_LABELS}" ]; then
+		PIPELINE_WIP_CAP_EXEMPT_SOURCE="default"
+	else
+		PIPELINE_WIP_CAP_EXEMPT_SOURCE="var"
+	fi
+	return 0
+}
+
+# _pipeline_wip_cap_exempt_log_once: prints one
+# `PIPELINE_WIP_CAP_EXEMPT effective=<labels> source=<var|default>` line per
+# process (stdout, like _pipeline_wip_cap_log). Control characters are removed
+# from the logged value only. Always returns 0.
+_pipeline_wip_cap_exempt_log_once()
+{
+	local wip_exempt_log_value=""
+	[ "${PIPELINE_WIP_CAP_EXEMPT_LOGGED:-}" != "true" ] || return 0
+	PIPELINE_WIP_CAP_EXEMPT_LOGGED="true"
+	_pipeline_wip_cap_exempt_resolve
+	wip_exempt_log_value="$(printf '%s' "${PIPELINE_WIP_CAP_EXEMPT_EFFECTIVE}" | tr -d '[:cntrl:]')" || wip_exempt_log_value=""
+	echo "PIPELINE_WIP_CAP_EXEMPT effective=${wip_exempt_log_value:-none} source=${PIPELINE_WIP_CAP_EXEMPT_SOURCE:-default}"
+	return 0
+}
+
 # _pipeline_wip_cap_exempt <labels_json> <issue_body> <heal_route> [repo issue_number]:
 # returns 0 when the issue is in a class that is never held. With the
 # optional repo and issue number it also applies the release-blocker
@@ -467,9 +538,11 @@ _pipeline_wip_cap_exempt()
 		_pipeline_wip_cap_rb_dependency "${wip_exempt_repo}" "${wip_exempt_issue}"
 		return $?
 	fi
-	local wip_exempt_list="${PIPELINE_WIP_CAP_EXEMPT_LABELS-}" wip_exempt_line=""
+	local wip_exempt_list="" wip_exempt_line=""
 	[ "${wip_exempt_heal_route}" != "true" ] || return 0
-	[ -n "${wip_exempt_list//[[:space:],]/}" ] || wip_exempt_list="${PIPELINE_WIP_CAP_DEFAULT_EXEMPT_LABELS}"
+	# #11447: the configured (or default) list plus the always-exempt labels.
+	_pipeline_wip_cap_exempt_resolve
+	wip_exempt_list="${PIPELINE_WIP_CAP_EXEMPT_EFFECTIVE}"
 	if printf '%s' "${wip_exempt_labels}" | jq -e --arg list "${wip_exempt_list}" '
 			($list | split(",") | map(gsub("^\\s+|\\s+$"; "")) | map(select(. != ""))) as $exempt
 			| type == "array" and any(.[]?; . as $l | ($l | type) == "string" and ($exempt | index($l)) != null)' >/dev/null 2>&1; then
@@ -706,6 +779,7 @@ pipeline_wip_cap_hold_check()
 		_pipeline_wip_cap_log pass "${wip_issue}"
 		return 1
 	fi
+	_pipeline_wip_cap_exempt_log_once
 	if _pipeline_wip_cap_exempt "${wip_labels}" "${wip_body}" "${wip_heal_route}"; then
 		PIPELINE_WIP_HOLD_REASON="priority_exempt"
 		_pipeline_wip_cap_log skipped "${wip_issue}"
