@@ -603,12 +603,26 @@ def _carry_forward(root: Path, after: str, branch: str, paths: list[str], drifte
 	return previous_sha, extra_paths
 
 
+def _copy_template_to_live(root: Path, relative: str) -> None:
+	"""Copy one template over its live copy: content and permission bits, fresh mtime.
+
+	Not `shutil.copy2` (issue #11480): it carries the template's mtime onto the
+	live file, which is rewritten in place (same inode). On a same-size edit
+	git's stat cache then sees an unchanged file, `git add` stages nothing and
+	the commit fails with `git_stage_failed`.
+	"""
+	src = root / TEMPLATE_PREFIX / relative
+	dst = root / LIVE_PREFIX / relative
+	dst.parent.mkdir(parents=True, exist_ok=True)
+	shutil.copyfile(src, dst)
+	shutil.copymode(src, dst)
+
+
 def _commit_and_push(root: Path, branch: str, after: str, relatives: list[str], previous_sha: str, message: str) -> bool:
 	try:
 		_git(root, "checkout", "-B", branch, after)
 		for relative in relatives:
-			(root / LIVE_PREFIX / relative).parent.mkdir(parents=True, exist_ok=True)
-			shutil.copy2(root / TEMPLATE_PREFIX / relative, root / LIVE_PREFIX / relative)
+			_copy_template_to_live(root, relative)
 			log(f"copied path={LIVE_PREFIX}{relative}")
 		_git(root, "add", "--", *[LIVE_PREFIX + relative for relative in relatives])
 		_git(root, *SYNC_COMMIT_IDENTITY, "commit", "-q", "-m", message)
@@ -624,7 +638,12 @@ def _commit_and_push(root: Path, branch: str, after: str, relatives: list[str], 
 			_git(root, "reset", "-q", "--soft", merged)
 			log(f"fast_forward branch={branch} previous={previous_sha[:12]} after={after[:12]}")
 	except subprocess.CalledProcessError as exc:
-		log(f"error reason=git_stage_failed detail={_push_failure_detail(exc.stderr)}")
+		# Issue #11480: `git commit` prints "nothing to commit" on stdout with
+		# an empty stderr; fall back to stdout so the line names the reason.
+		stage_detail = _push_failure_detail(exc.stderr)
+		if stage_detail == "none":
+			stage_detail = _push_failure_detail(exc.stdout)
+		log(f"error reason=git_stage_failed detail={stage_detail}")
 		return False
 	except OSError:
 		log("error reason=git_stage_failed")
@@ -780,8 +799,7 @@ def sync(root: Path, before: str, after: str, *, dry_run: bool, keep_committed_s
 		# CI preparation never writes to the remote; the provenance gate applies
 		# only to the privileged sync, not to disposable test checkouts.
 		for relative in paths:
-			(root / LIVE_PREFIX / relative).parent.mkdir(parents=True, exist_ok=True)
-			shutil.copy2(root / TEMPLATE_PREFIX / relative, root / LIVE_PREFIX / relative)
+			_copy_template_to_live(root, relative)
 			log(f"copied path={LIVE_PREFIX}{relative}")
 		return 0
 	if not repository or "/" not in repository:

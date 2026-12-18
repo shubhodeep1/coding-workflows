@@ -4685,7 +4685,7 @@ def test_review_tier_lite_draws_from_standard_list_and_defaults_use_whole_panel(
 	becomes the lite pool (PR #6438: the panel models now cost about the same,
 	so no model is reserved for the full tier)."""
 	reviewer_models = _workflow_reviewer_models()
-	assert len(reviewer_models) == 3
+	assert len(reviewer_models) == 4
 
 	workflow_text = (REPO_ROOT / ".github" / "workflows" / "review_autofix.yml").read_text(encoding="utf-8")
 	default_line = "REVIEW_TIER_STANDARD_REVIEWER_SLUGS: ${{ vars.REVIEW_TIER_STANDARD_REVIEWER_SLUGS || '' }}"
@@ -5207,7 +5207,13 @@ def test_reviewer_failback_mapping_covers_live_reviewer_roster() -> None:
 			assert candidate.startswith(provider_prefix)
 			assert candidate != model
 			assert candidate in catalog_slugs
-		if catalog_alternates:
+		if model.startswith("anthropic/claude-"):
+			# Claude pool slots (run_pool_reviewer) never consult the chains:
+			# they retry on REVIEWER_POOL_FALLBACK_MODEL in the pool itself, so
+			# another anthropic/ catalog slug is not a fallback for them.
+			unmapped.append(model)
+			assert model not in chains
+		elif catalog_alternates:
 			mapped.append(model)
 			assert configured_candidates, (
 				f"live reviewer {model} has catalog-declared same-provider fallback(s) "
@@ -5224,11 +5230,12 @@ def test_reviewer_failback_mapping_covers_live_reviewer_roster() -> None:
 		"openai/gpt-6-luna",
 		"z-ai/glm-5.3-flash",
 	]
-	# The Claude review-panel slot never runs on OpenRouter: it retries on
-	# REVIEWER_POOL_FALLBACK_MODEL in the Claude account pool itself, so it has
-	# no chain entry and the catalog ships no other anthropic/ slug.
-	assert sorted(unmapped) == ["anthropic/claude-opus-5.5"]
+	# The Claude review-panel slots never run on OpenRouter: they retry on
+	# REVIEWER_POOL_FALLBACK_MODEL in the Claude account pool itself, so they
+	# have no chain entry.
+	assert sorted(unmapped) == ["anthropic/claude-opus-5.5", "anthropic/claude-sonnet-5.5"]
 	assert "anthropic/claude-opus-5.5" not in chains
+	assert "anthropic/claude-sonnet-5.5" not in chains
 	assert chains["z-ai/glm-5.3-flash"] == ["z-ai/glm-5.3-flashx"]
 	# Retired from the panel in the 2026-10 refresh; kept for operator overrides.
 	assert chains["deepseek/deepseek-v4-pro"] == ["deepseek/deepseek-v3.2"]
