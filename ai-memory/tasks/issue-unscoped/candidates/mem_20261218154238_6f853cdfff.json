@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tools/runner_scaler/bootstrap/runner-boot.sh:428 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The `tests-system-python (25)` check fails in tests/test_runner_scaler_bootstrap.py::test_baked_snapshot_boot_creates_tool_cache_before_the_runner_starts (assertion at line 746/749) with `FAIL docker_rootless_missing`, which fails the aggregate `lint` gate on head 402fce743d35.\n  WHY: The CI runner has no `dockerd-rootless.sh`, so `command -v dockerd-rootless.sh > /dev/null || fail_boot docker_rootless_missing` exits 1. Neither file is changed by this PR, and the check came from #11455 on the base branch, so the fix is a base-branch stub or a re-run, not an edit in this PR. All three reviewers rated it SEVERITY: NIT, which is mapped here to low, the lowest allowed value.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tools/runner_scaler/bootstrap/runner-boot.sh:line 428, `command -v dockerd-rootless.sh > /dev/null || fail_boot docker_rootless_missing`; failing test tests/test_runner_scaler_bootstrap.py::test_baked_snapshot_boot_creates_tool_cache_before_the_runner_starts (assertion at line 746/749) | severity=NIT | confidence=4\n  PROBLEM: The `tests-system-python (25)` check fails with `AssertionError: (True, '', ['FAIL docker_rootless_missing'])` in both final CI runs on head 402fce743d35 (runs 50221776258 and 50267675875), which fails the aggregate `lint` gate.\n  WHY: The test runs `main` on a runner without `dockerd-rootless.sh`, so `fail_boot` exits 1. Neither file is in this PR, so the fix belongs on the base branch (stub `dockerd-rootless.sh` in `_run_boot_main`) or comes from a re-run, not from an edit here. The earlier `tests-main-delta-shards` 600-second timeouts (`changed=0`) did not recur.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tools/runner_scaler/bootstrap/runner-boot.sh:line 428, `command -v dockerd-rootless.sh > /dev/null || fail_boot docker_rootless_missing`. The failing assertion is in tests/test_runner_scaler_bootstrap.py::test_baked_snapshot_boot_creates_tool_cache_before_the_runner_starts, around line 746. | severity=NIT | confidence=4\n  PROBLEM: The `tests-system-python (25)` check fails with `FAIL docker_rootless_missing` and fails the aggregate `lint` gate. This PR changes neither file, so the failure is not a regression.\n  WHY: The CI runner has no `dockerd-rootless.sh`, so `fail_boot` exits 1. The same failure occurred on the base branch's #11455 change. The `tests-main-delta-shards` 600s timeouts show `changed=0` and need a re-run, not a code edit.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tools/runner_scaler/bootstrap/runner-boot.sh:line 428 (`command -v dockerd-rootless.sh > /dev/null || fail_boot docker_rootless_missing`); failing assertion at tests/test_runner_scaler_bootstrap.py:746 (also reported as 749) | severity=NIT | confidence=4\n  PROBLEM: The `tests-system-python (25)` check-run on the PR head fails in `test_baked_snapshot_boot_creates_tool_cache_before_the_runner_starts` with `FAIL docker_rootless_missing`. This fails the aggregate `lint` gate and the final CI run on head `402fce743d35`.\n  WHY: The check came from #11455 on the base branch, and this PR touches neither file. The failure depends on the environment (no rootless docker on the runner) and is not a regression. It needs a re-run or a stub/gating fix in the #11455 follow-up.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "fb49c67f604fb4bdc37bedcfd0aa6f00753246e84529323f351236fc02694fce",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11472,
+    "run_id": "50319305018",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "github-actions[bot]",
+    "run_attempt": 1,
+    "run_id": "50319305018",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261218154238_6f853cdfff",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11472,
+    "run_id": "50319305018"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-18T15:42:38Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
