@@ -315,7 +315,10 @@ def test_aggregate_run_cost_telemetry_sums_fallbacks_excluding_disabled() -> Non
 	)
 	assert first["serena_fallbacks_excluding_disabled"] == 1
 	assert first["semble_fallbacks_excluding_disabled"] == 0
-	assert "serena_fallback_reasons" not in first
+	assert first["serena_fallback_reasons"] == {"disabled": 1, "timeout": 1}
+	assert first["semble_fallback_reasons"] == {"disabled": 1}
+	assert second["serena_fallback_reasons"] == {"setup-failure": 1}
+	assert second["semble_fallback_reasons"] == {"timeout": 1, "unknown": 1}
 
 	legacy = {"log_parsed": True, "serena_fallbacks": 4, "semble_fallbacks": 2}
 	aggregate = aggregate_run_cost_telemetry([
@@ -329,6 +332,9 @@ def test_aggregate_run_cost_telemetry_sums_fallbacks_excluding_disabled() -> Non
 	assert aggregate["serena_fallbacks_excluding_disabled"] == 6
 	assert aggregate["semble_fallbacks"] == 5
 	assert aggregate["semble_fallbacks_excluding_disabled"] == 4
+	# Reason maps are summed key by key; the legacy row (no maps) adds nothing.
+	assert aggregate["serena_fallback_reasons"] == {"disabled": 1, "timeout": 1, "setup-failure": 1}
+	assert aggregate["semble_fallback_reasons"] == {"disabled": 1, "timeout": 1, "unknown": 1}
 
 
 def main() -> int:

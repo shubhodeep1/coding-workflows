@@ -271,6 +271,11 @@ RUN_COST_TELEMETRY_FIELDS = (
     # from wall_clock_p99_ms to the end of this tuple.
     "claude_num_turns",
     "claude_duration_ms",
+    # {reason_class: count} maps (copied, never aliased; see
+    # build_run_cost_telemetry). Not in AGGREGATABLE_COST_FIELDS: the
+    # aggregate merges them key by key via _merge_fallback_reason_map.
+    "semble_fallback_reasons",
+    "serena_fallback_reasons",
     "cache_hit_rate",
     "claude_cache_hit_rate",
     "wall_clock_p50_ms",
@@ -332,6 +337,12 @@ AGGREGATABLE_COST_FIELDS = (
     "claude_duration_ms",
     "semble_fallbacks_excluding_disabled",
     "serena_fallbacks_excluding_disabled",
+)
+# Fallback reason maps carried in run rows and merged key by key into the
+# aggregate (never summed through the _to_int loop above).
+FALLBACK_REASON_MAP_FIELDS = (
+    "semble_fallback_reasons",
+    "serena_fallback_reasons",
 )
 
 
@@ -447,6 +458,24 @@ def _bump_fallback_reason(bucket: Dict[str, int], reason_class: str, count: int 
         bucket[reason_class] = bucket.get(reason_class, 0) + count
     else:
         bucket[FALLBACK_REASON_OVERFLOW_KEY] = bucket.get(FALLBACK_REASON_OVERFLOW_KEY, 0) + count
+
+
+def _merge_fallback_reason_map(bucket: Dict[str, int], value: Any) -> None:
+    """Merge an untrusted {reason_class: count} map into `bucket`.
+
+    Cached run rows are untrusted: a non-dict value (or a missing key) adds
+    nothing, non-str keys are skipped, and only non-negative, non-bool ints
+    are added. Merging goes through _bump_fallback_reason, so `bucket` keeps
+    the FALLBACK_REASON_KEY_CAP limit and spills new keys into "other".
+    """
+    if not isinstance(value, dict):
+        return
+    for reason_key, reason_count in value.items():
+        if not isinstance(reason_key, str):
+            continue
+        if not isinstance(reason_count, int) or isinstance(reason_count, bool) or reason_count < 0:
+            continue
+        _bump_fallback_reason(bucket, reason_key, reason_count)
 
 
 def _normalize_log_label(value: str | None) -> str:
@@ -738,6 +767,9 @@ def build_context_budget_warn_line_for_file(
 def build_run_cost_telemetry(log: str, *, fallback_wall_clock_ms: int | None = None, run_key: str | None = None) -> dict[str, Any]:
     parsed = parse_log(log, fallback_wall_clock_ms=fallback_wall_clock_ms, run_key=run_key)
     telemetry = {field: parsed[field] for field in RUN_COST_TELEMETRY_FIELDS}
+    for reason_map_field in FALLBACK_REASON_MAP_FIELDS:
+        # Copy so the row shares no state with parse_log's output.
+        telemetry[reason_map_field] = dict(parsed[reason_map_field])
     telemetry["log_parsed"] = True
     return telemetry
 
@@ -759,12 +791,17 @@ def aggregate_run_cost_telemetry(runs: list[dict[str, Any]]) -> dict[str, Any]:
     # claude_cost_usd is a float; _to_int would truncate it, so it is summed
     # separately and re-sanitised with _claude_cost (non-negative, finite).
     aggregate["claude_cost_usd"] = 0.0
+    # Fresh dicts that only receive int additions, so they never alias rows.
+    for reason_map_field in FALLBACK_REASON_MAP_FIELDS:
+        aggregate[reason_map_field] = {}
 
     for run in runs:
         telemetry = run.get("cost_telemetry")
         if not isinstance(telemetry, dict) or telemetry.get("log_parsed") is not True:
             continue
         aggregate["runs_with_log_telemetry"] += 1
+        for reason_map_field in FALLBACK_REASON_MAP_FIELDS:
+            _merge_fallback_reason_map(aggregate[reason_map_field], telemetry.get(reason_map_field))
         for field in AGGREGATABLE_COST_FIELDS:
             aggregate[field] += _to_int(telemetry.get(field), 0)
         if (
