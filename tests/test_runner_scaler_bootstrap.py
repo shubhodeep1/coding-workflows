@@ -845,3 +845,15 @@ def test_rebake_prints_the_verify_droplets_boot_lines_on_failure() -> None:
 	rebake = (Path(__file__).resolve().parents[1] / "tools/runner_scaler/bootstrap/rebake.sh").read_text(encoding="utf-8")
 	failed = rebake[rebake.index('if ! wait_powered_off "${droplet}" "${VERIFY_TIMEOUT_SECONDS}"'):rebake.index("reason=verify_failed")]
 	assert "REBAKE verify_log " in failed and "grep '^RUNNER_BOOT ' /var/log/cloud-init-output.log" in failed
+
+
+def test_verify_accepts_cloud_inits_empty_authorized_keys_and_is_readable() -> None:
+	import importlib.util
+
+	spec = importlib.util.spec_from_file_location("rebake_render", Path(__file__).resolve().parents[1] / "tools/runner_scaler/bootstrap/rebake_render.py")
+	module = importlib.util.module_from_spec(spec)
+	spec.loader.exec_module(module)
+	verify = module.TAILS["verify"]
+	assert "[ ! -s /root/.ssh/authorized_keys ] || fail_boot bake_key_left" in verify
+	assert "[ ! -e /root/.ssh/authorized_keys ]" not in verify
+	assert verify.index('chage -d "$(date +%F)" root') < verify.index("fail_boot()")
