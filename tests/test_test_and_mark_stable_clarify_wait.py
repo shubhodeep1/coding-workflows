@@ -441,6 +441,9 @@ def _run_alt_wait(title: str, runs: list[dict]) -> tuple[int, list[list[str]], s
 		"ALT_CREATED_AFTER": CREATED_AFTER if title else "",
 		"STUB_LABELS": "ai:clarification",
 		"STUB_RUNS": json.dumps(runs),
+		# The step reads the Actions-provided GITHUB_RUN_ID under set -u;
+		# pin it so the test does not depend on running inside Actions.
+		"GITHUB_RUN_ID": "4242",
 	}, fake_date=True)
 	return rc, calls, log
 
