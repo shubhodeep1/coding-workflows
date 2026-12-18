@@ -38,11 +38,11 @@
     "run_id": null
   },
   "sensitive": false,
-  "status": "candidate",
+  "status": "promoted",
   "summary": "Runner-scaler and tooling bootstrap changes (tools/runner_scaler/*, install-claude action, disk headroom) are verified through tests/test_runner_scaler_bootstrap.py. Docker and other external commands are stubbed in those tests.",
   "timestamps": {
     "created_at": "2026-12-18T15:41:59Z",
-    "promoted_at": null,
+    "promoted_at": "2026-12-18T15:42:34Z",
     "superseded_at": null
   }
 }

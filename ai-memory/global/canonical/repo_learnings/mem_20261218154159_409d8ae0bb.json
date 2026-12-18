@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.7,
+  "details": "Issues 11433, 11481 and 11412 each touched tests/test_runner_scaler_bootstrap.py. Contract tests such as test_install_claude_action.py and test_review_autofix_disk_headroom_contract.py guard workflow and action YAML. Plans that change the bootstrap, env-gap checks or install actions should update these tests in the same PR.",
+  "fingerprint": "21f0e93ead935c8fadb8b7e87654f71848d884225e31d21152cd3671c27ac188",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "50324532177",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50324532177",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11057",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11433",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11435",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11480",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11481",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11062",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11461",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11479",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11482",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11484"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261218154159_409d8ae0bb",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "active",
+  "summary": "Runner-scaler and tooling bootstrap changes (tools/runner_scaler/*, install-claude action, disk headroom) are verified through tests/test_runner_scaler_bootstrap.py. Docker and other external commands are stubbed in those tests.",
+  "timestamps": {
+    "created_at": "2026-12-18T15:41:59Z",
+    "promoted_at": "2026-12-18T15:42:34Z",
+    "superseded_at": null
+  }
+}
