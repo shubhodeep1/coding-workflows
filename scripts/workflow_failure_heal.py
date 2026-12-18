@@ -4630,6 +4630,57 @@ def red_main_group_key(
 	return hashlib.sha256(material.encode("utf-8")).hexdigest()
 
 
+# Issue #11428: a heal issue for a failed CI run on the default branch gets
+# this label next to ai:workflow-heal, so the pipeline WIP cap (which skips
+# ai:priority issues, #11390) does not hold the fix for a red main. The intake
+# (scripts/workflow_failure_heal_intake.sh) applies it at creation and on an
+# occurrence for an issue that lacks it.
+HEAL_PRIORITY_LABEL = "ai:priority"
+HEAL_PRIORITY_DEFAULT_BRANCH_CI = "default_branch_ci"
+HEAL_PRIORITY_NONE = "none"
+
+
+def heal_priority_decision(
+	*,
+	source_kind: Any,
+	workflow_name: Any,
+	head_branch: Any,
+	default_branch: Any,
+	source_repo: Any,
+	self_repo: Any,
+) -> dict[str, str]:
+	"""Whether a heal issue gets ai:priority (issue #11428).
+
+	Returns ``{"priority": "default_branch_ci", "reason": "ok"}`` only for a
+	``workflow_run`` report from this repository whose head branch is the
+	(valid) default branch and whose workflow, with the ``[cycle:<n>]``
+	run-name suffix stripped, is in MAIN_CI_WORKFLOW_NAMES. Otherwise
+	``{"priority": "none", "reason": <token>}``; the reasons are checked in
+	the order not_workflow_run, not_self_repo, default_branch_unknown,
+	not_default_branch, not_ci_workflow. Any doubt fails closed to ``none``.
+
+	Pure: no API call, no I/O.
+	"""
+	def _none(reason: str) -> dict[str, str]:
+		return {"priority": HEAL_PRIORITY_NONE, "reason": reason}
+
+	if source_kind != "workflow_run":
+		return _none("not_workflow_run")
+	src = source_repo.strip().lower() if isinstance(source_repo, str) else ""
+	own = self_repo.strip().lower() if isinstance(self_repo, str) else ""
+	if not src or not own or src != own:
+		return _none("not_self_repo")
+	if not is_valid_branch(default_branch):
+		return _none("default_branch_unknown")
+	if not isinstance(head_branch, str) or head_branch != default_branch:
+		return _none("not_default_branch")
+	name = workflow_name if isinstance(workflow_name, str) else ""
+	stable_workflow_name = _CYCLE_RUN_NAME_SUFFIX_RE.sub("", single_line(name, 200))
+	if stable_workflow_name not in MAIN_CI_WORKFLOW_NAMES:
+		return _none("not_ci_workflow")
+	return {"priority": HEAL_PRIORITY_DEFAULT_BRANCH_CI, "reason": "ok"}
+
+
 # ---------------------------------------------------------------------------
 # Phase failure-fingerprint marker (stuck-states P3a, producer side)
 # ---------------------------------------------------------------------------
@@ -5284,9 +5335,14 @@ HEAL_SCOPE_SUBJECT_RESERVE = 8
 # also subtracts the source workflow, engine and crash paths already ahead of
 # the subjects, so the reserve holds when those are present too.
 HEAL_SCOPE_LINKED_PATHS_MAX = 20 - HEAL_SCOPE_SUBJECT_RESERVE
+# Scripts and prompts the failing source step runs (AUD-003, Refs #11209;
+# heal_scope_source_step_scripts). They share the slots ahead of the subject
+# reserve with the workflow paths, so this cap (and the freeze's `4`) keeps
+# HEAL_SCOPE_SUBJECT_RESERVE and the 20-path marker cap intact.
+HEAL_SCOPE_STEP_SCRIPTS_MAX = 4
 
 
-def render_heal_scope_marker(*, crash_file: str | None, workflow_paths: Iterable[str], changed_files: Iterable[str], exists: Any, runs: Iterable[str] = (), test_subjects: Iterable[str] = (), suspect_files: Iterable[str] = ()) -> str:
+def render_heal_scope_marker(*, crash_file: str | None, workflow_paths: Iterable[str], changed_files: Iterable[str], exists: Any, runs: Iterable[str] = (), test_subjects: Iterable[str] = (), suspect_files: Iterable[str] = (), step_scripts: Iterable[str] = ()) -> str:
 	paths = []
 	dropped = 0
 	# Test files are already covered by the trailing ``tests/**`` glob, so only
@@ -5302,12 +5358,28 @@ def render_heal_scope_marker(*, crash_file: str | None, workflow_paths: Iterable
 	# reserve's slots. They are never step globs (only ``subjects`` may be), and
 	# an empty list leaves the order, and so the marker, byte-identical.
 	suspects = [path for path in suspect_files if isinstance(path, str)]
-	ordered = [crash_file, *workflow_paths, *subjects[:HEAL_SCOPE_SUBJECT_RESERVE], *suspects, *changed_files, *subjects[HEAL_SCOPE_SUBJECT_RESERVE:]]
-	for path in ordered:
+	# Step scripts (AUD-003) follow the workflow paths and precede the subject
+	# reserve. One is kept only while fewer than 20 - HEAL_SCOPE_SUBJECT_RESERVE
+	# paths are kept and fewer than HEAL_SCOPE_STEP_SCRIPTS_MAX step scripts are;
+	# otherwise it is skipped without counting as dropped. They are never step
+	# globs, and an empty list leaves the order, and so the marker, byte-identical.
+	workflow_list = list(workflow_paths)
+	steps = [path for path in step_scripts if isinstance(path, str)][:HEAL_SCOPE_STEP_SCRIPTS_MAX]
+	step_start = 1 + len(workflow_list)
+	step_end = step_start + len(steps)
+	steps_kept = 0
+	ordered = [crash_file, *workflow_list, *steps, *subjects[:HEAL_SCOPE_SUBJECT_RESERVE], *suspects, *changed_files, *subjects[HEAL_SCOPE_SUBJECT_RESERVE:]]
+	for index, path in enumerate(ordered):
 		if not isinstance(path, str) or path in paths:
 			continue
-		step_glob = bool(_HEAL_SCOPE_STEP_GLOB_RE.fullmatch(path)) and path in subjects
+		is_step_script = step_start <= index < step_end
+		step_glob = not is_step_script and bool(_HEAL_SCOPE_STEP_GLOB_RE.fullmatch(path)) and path in subjects
 		if not step_glob and not _safe_heal_path(path):
+			continue
+		if is_step_script:
+			if len(paths) < 20 - HEAL_SCOPE_SUBJECT_RESERVE and steps_kept < HEAL_SCOPE_STEP_SCRIPTS_MAX and exists(path):
+				paths.append(path)
+				steps_kept += 1
 			continue
 		if len(paths) >= 20:
 			# Counted without an existence lookup, so this is an upper bound.
@@ -11470,7 +11542,59 @@ def _linked_scope_workflow_steps(doc: Any) -> list[dict[str, Any]]:
 	return steps
 
 
-def heal_scope_linked_workflow_paths(run: Any, jobs: Any, *, repo: str, exists: Any, read_file: Any) -> dict[str, Any]:
+def _heal_source_step_bound_ids(docs: list[Any], jobs: Any, step_name: str | None) -> set[int]:
+	"""ids of the workflow steps named ``step_name`` in the failed job (AUD-003).
+
+	The name match of heal_scope_linked_workflow_paths spans every job of the
+	run's workflow and its callee, so a same-named step of another job could
+	widen the source-step scope. The failed job is the first jobs-JSON job
+	whose step of that name failed (the job _linked_scope_step_name took the
+	step from); with no failed step, the only job with that step, and none when
+	several have it (skipped steps are ignored). Its name's last `` / ``
+	segment, as written, else without a matrix `` (...)`` suffix when the raw
+	form binds nothing, binds to a workflow job by key or ``name:``. With
+	no binding, the steps count only when they all sit in one workflow job;
+	otherwise the match is ambiguous and nothing is kept (fail closed: today's
+	scope). A binding whose steps sit in more than one workflow job (the
+	run's workflow and its callee, or several jobs with one ``name:``) is
+	ambiguous too and keeps nothing.
+	"""
+	if step_name is None or not isinstance(jobs, dict):
+		return set()
+	owners: list[tuple[tuple[int, str], Any, dict[str, Any]]] = []
+	for doc_index, doc in enumerate(docs):
+		workflow_jobs = doc.get("jobs") if isinstance(doc, dict) else None
+		if not isinstance(workflow_jobs, dict):
+			continue
+		for key, job in workflow_jobs.items():
+			if isinstance(job, dict) and isinstance(job.get("steps"), list):
+				owners += [((doc_index, str(key)), job.get("name"), step) for step in job["steps"] if isinstance(step, dict) and step.get("name") == step_name]
+	runtime_jobs = [job for job in jobs.get("jobs") or [] if isinstance(job, dict) and isinstance(job.get("name"), str)]
+	# Skipped steps are ignored, as _linked_scope_step_name ignores them.
+	with_step = [job for job in runtime_jobs if any(isinstance(step, dict) and step.get("name") == step_name and step.get("conclusion") != "skipped" for step in job.get("steps") or [])]
+	failed = [job for job in with_step if any(isinstance(step, dict) and step.get("name") == step_name and step.get("conclusion") in _LINKED_SCOPE_FAILED_CONCLUSIONS for step in job.get("steps") or [])]
+	# Only the job the selected step came from: a same-named step of a second
+	# failed job must not widen the scope (AUD-003 review).
+	chosen = failed[:1] or (with_step if len(with_step) == 1 else [])
+	segments = [job["name"].rsplit(" / ", 1)[-1] for job in chosen]
+	# The raw segment first, so a job whose own name ends in "(...)" binds; the
+	# matrix-suffix-stripped form only when the raw one binds nothing, so the
+	# failed job "Tests (unit)" never also binds a separate "Tests" job.
+	raw_labels = {segment.strip() for segment in segments}
+	stripped_labels = {re.sub(r"\s*\([^()]*\)$", "", segment).strip() for segment in segments}
+	bound = [(owner, step) for owner, name, step in owners if owner[1] in raw_labels or (isinstance(name, str) and name in raw_labels)]
+	if not bound:
+		bound = [(owner, step) for owner, name, step in owners if owner[1] in stripped_labels or (isinstance(name, str) and name in stripped_labels)]
+	if not bound and len({owner for owner, _, _ in owners}) == 1:
+		bound = [(owner, step) for owner, _, step in owners]
+	# A label that binds steps of more than one workflow job (the caller and the
+	# callee share a job key, or jobs share a ``name:``) is ambiguous: fail closed.
+	if len({owner for owner, _ in bound}) > 1:
+		return set()
+	return {id(step) for _, step in bound}
+
+
+def heal_scope_linked_workflow_paths(run: Any, jobs: Any, *, repo: str, exists: Any, read_file: Any, step_bodies: list[str] | None = None) -> dict[str, Any]:
 	"""Scope paths one linked run adds (issue #8360), with skip reasons.
 
 	``exists(path)`` checks for a regular file at the scope commit and
@@ -11478,6 +11602,11 @@ def heal_scope_linked_workflow_paths(run: Any, jobs: Any, *, repo: str, exists: 
 	``{"paths": [...], "skipped": [{"run_id", "reason"}]}``; paths are unique
 	and in order (own workflow, called workflows, step scripts). The caller
 	applies HEAL_SCOPE_LINKED_PATHS_MAX.
+
+	``step_bodies`` (AUD-003): when a list is given, the string ``run:`` body of
+	every matched step bound to the failed job (_heal_source_step_bound_ids) is
+	appended to it, for heal_scope_source_step_scripts.
+	The default ``None`` leaves the behaviour unchanged.
 	"""
 	paths: list[str] = []
 	skipped: list[dict[str, str]] = []
@@ -11579,10 +11708,14 @@ def heal_scope_linked_workflow_paths(run: Any, jobs: Any, *, repo: str, exists: 
 	if not matching:
 		_skip("step_unmatched")
 		return _result()
+	# AUD-003: step_bodies only take the matched steps of the failed job.
+	bound_step_ids = _heal_source_step_bound_ids(docs, jobs, step_name) if step_bodies is not None else set()
 	for step in matching:
 		body = step.get("run")
 		if not isinstance(body, str):
 			continue
+		if step_bodies is not None and id(step) in bound_step_ids:
+			step_bodies.append(body)
 		candidates: list[str] = []
 		for match in _CRASH_ERROR_PATH_RE.finditer(body):
 			candidate = match.group("path")
@@ -11649,6 +11782,88 @@ def _heal_scope_linked_workflow_paths_cli(args: argparse.Namespace) -> dict[str,
 		return result.stdout.decode("utf-8", errors="replace")
 
 	return heal_scope_linked_paths_for_runs(pairs, repo=args.repo or args.self_repo, exists=_exists, read_file=_read_file)
+
+
+# --- Source-step scope scripts (AUD-003, Refs #11209) -----------------------
+# A failing review/autofix, resolver or pre-push step of the source run itself
+# names the scripts and prompts it runs, often through the staged support dir
+# (``${SUPPORT_SCRIPTS_DIR:-scripts}/x.sh``, or the empty-default
+# ``${SUPPORT_SCRIPTS_DIR:-}/x.sh`` review_autofix.yml uses), which _CRASH_ERROR_PATH_RE does
+# not match. heal_scope_source_step_scripts reuses heal_scope_linked_workflow_paths
+# (#8360) for the run identity checks, the one-hop ``uses:`` callee and the
+# step match, and collects ``scripts/<name>.(sh|py)`` and ``prompts/<name>.txt``
+# from the matched step bodies. Every hit is rewritten to the repository path
+# and must pass _safe_heal_path and exist as a regular file at the scope commit.
+_HEAL_SOURCE_STEP_SCRIPT_RE = re.compile(r"(?:^|[^A-Za-z0-9_.-])(?:scripts/|\$\{SUPPORT_SCRIPTS_DIR:-scripts\}/|\$\{SUPPORT_SCRIPTS_DIR\}/|\$\{SUPPORT_SCRIPTS_DIR:-\}/|\$SUPPORT_SCRIPTS_DIR/)(?P<name>[A-Za-z0-9_.-]+\.(?:sh|py))(?![A-Za-z0-9_.-])")
+_HEAL_SOURCE_STEP_PROMPT_RE = re.compile(r"(?:^|[^A-Za-z0-9_.-])(?:prompts/|\$\{SUPPORT_PROMPTS_DIR:-prompts\}/|\$\{SUPPORT_PROMPTS_DIR\}/|\$\{SUPPORT_PROMPTS_DIR:-\}/|\$SUPPORT_PROMPTS_DIR/)(?P<name>[A-Za-z0-9_.-]+\.txt)(?![A-Za-z0-9_.-])")
+
+
+def _heal_source_step_candidates(body: str) -> list[str]:
+	"""Repository paths of the scripts and prompts a step body names, in text order."""
+	found: list[tuple[int, str]] = []
+	for match in _HEAL_SOURCE_STEP_SCRIPT_RE.finditer(body):
+		found.append((match.start("name"), "scripts/" + match.group("name")))
+	for match in _HEAL_SOURCE_STEP_PROMPT_RE.finditer(body):
+		found.append((match.start("name"), "prompts/" + match.group("name")))
+	ordered: list[str] = []
+	for _, candidate in sorted(found):
+		if candidate not in ordered:
+			ordered.append(candidate)
+	return ordered
+
+
+def heal_scope_source_step_scripts(pairs: Iterable[tuple[str, str]], *, repo: str, exists: Any, read_file: Any) -> dict[str, Any]:
+	"""Scripts and prompts the failing source runs' steps name (AUD-003).
+
+	For each cached ``(run_file, jobs_file)`` pair, the first failed step
+	(else the longest) is matched in the run's workflow and its one-hop
+	``uses:`` callee through heal_scope_linked_workflow_paths; its ``run:``
+	bodies are scanned in order. Kept paths are unique, safe, existing and at
+	most HEAL_SCOPE_STEP_SCRIPTS_MAX across all pairs. An unreadable pair is
+	skipped. Returns ``{"outcome": "added"|"none", "paths": [...], "count": n}``.
+	"""
+	paths: list[str] = []
+	for run_file, jobs_file in pairs:
+		if len(paths) >= HEAL_SCOPE_STEP_SCRIPTS_MAX:
+			break
+		try:
+			run = _load_json_file(run_file)
+			jobs = _load_json_file(jobs_file)
+		except (OSError, ValueError):
+			continue
+		bodies: list[str] = []
+		heal_scope_linked_workflow_paths(run, jobs, repo=repo, exists=exists, read_file=read_file, step_bodies=bodies)
+		for body in bodies:
+			for candidate in _heal_source_step_candidates(body):
+				if len(paths) >= HEAL_SCOPE_STEP_SCRIPTS_MAX:
+					break
+				if candidate in paths or not _safe_heal_path(candidate) or not exists(candidate):
+					continue
+				paths.append(candidate)
+	return {"outcome": "added" if paths else "none", "paths": paths, "count": len(paths)}
+
+
+def _heal_scope_source_step_scripts_cli(args: argparse.Namespace) -> dict[str, Any]:
+	if str(args.enabled if args.enabled is not None else "").strip().lower() == "false":
+		return {"outcome": "disabled", "paths": [], "count": 0}
+	source_repo = args.source_repo or ""
+	self_repo = args.self_repo or ""
+	if not source_repo or not self_repo or source_repo.casefold() != self_repo.casefold() or not _SHA_RE.match(args.ref or ""):
+		return {"outcome": "none", "paths": [], "count": 0}
+	run_files = list(args.run_json or [])
+	jobs_files = list(args.jobs_json or [])
+	pairs = [(run_file, jobs_files[index] if index < len(jobs_files) else "") for index, run_file in enumerate(run_files)]
+
+	def _exists(path: str) -> bool:
+		return _heal_regular_file_at_ref(args.checkout, args.ref, path)
+
+	def _read_file(path: str) -> str | None:
+		result = subprocess.run(["git", "show", f"{args.ref}:{path}"], cwd=args.checkout, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False)
+		if result.returncode != 0 or len(result.stdout) > HEAL_SCOPE_LINKED_YAML_MAX_BYTES:
+			return None
+		return result.stdout.decode("utf-8", errors="replace")
+
+	return heal_scope_source_step_scripts(pairs, repo=self_repo, exists=_exists, read_file=_read_file)
 
 
 def _heal_test_files_for_names(checkout: str, ref: str, names: Iterable[str]) -> list[str]:
@@ -11725,7 +11940,9 @@ def _cmd_heal_scope(args: argparse.Namespace) -> int:
 		subjects += [path for path in heal_scope_guard_subjects(test_files, exists, lambda: _heal_oversized_workflows(args.checkout, args.ref)) if path not in subjects]
 		# suspect_files (P4) is present only in a self-repo scope's frozen inputs.
 		suspect_files = [path for path in (data.get("suspect_files") or []) if isinstance(path, str)][:HEAL_SUSPECT_SCOPE_MAX]
-		marker = render_heal_scope_marker(crash_file=data.get("crash_file"), workflow_paths=data.get("workflow_paths", []), changed_files=data.get("changed_files", []), runs=data.get("runs", []), exists=exists, test_subjects=subjects, suspect_files=suspect_files)
+		# step_scripts (AUD-003) is present only in a self-repo scope's frozen inputs.
+		step_scripts = [path for path in (data.get("step_scripts") or []) if isinstance(path, str)][:HEAL_SCOPE_STEP_SCRIPTS_MAX]
+		marker = render_heal_scope_marker(crash_file=data.get("crash_file"), workflow_paths=data.get("workflow_paths", []), changed_files=data.get("changed_files", []), runs=data.get("runs", []), exists=exists, test_subjects=subjects, suspect_files=suspect_files, step_scripts=step_scripts)
 		sys.stdout.write(marker + "\n")
 	elif args.operation == "failing-tests":
 		merged: dict[str, list[str]] = {"names": [], "files": [], "pairs": []}
@@ -11747,6 +11964,13 @@ def _cmd_heal_scope(args: argparse.Namespace) -> int:
 		except Exception:  # noqa: BLE001 - never block the scope freeze
 			linked_result = {"outcome": "skipped", "paths": [], "skipped": [{"run_id": "?", "reason": "helper_failed"}], "runs": 0}
 		_write_json(linked_result)
+	elif args.operation == "step-scripts":
+		# Fail open (AUD-003): any error adds no path, today's scope.
+		try:
+			step_scripts_result = _heal_scope_source_step_scripts_cli(args)
+		except Exception:  # noqa: BLE001 - never block the scope freeze
+			step_scripts_result = {"outcome": "none", "paths": [], "count": 0}
+		_write_json(step_scripts_result)
 	elif args.operation == "check-marker":
 		result = check_heal_scope_marker_file(args.marker_file)
 		_write_json(result)
@@ -12941,6 +13165,19 @@ def _cmd_red_main_group_key(args: argparse.Namespace) -> int:
 	return 0
 
 
+def _cmd_heal_priority(args: argparse.Namespace) -> int:
+	"""Print {"priority", "reason"} for a heal report (#11428). Pure, no API call; always exits 0."""
+	_write_json(heal_priority_decision(
+		source_kind=args.source_kind,
+		workflow_name=args.workflow_name,
+		head_branch=args.head_branch,
+		default_branch=args.default_branch,
+		source_repo=args.source_repo,
+		self_repo=args.self_repo,
+	))
+	return 0
+
+
 def _cmd_heal_already_fixed(args: argparse.Namespace) -> int:
 	item = _load_json_file(args.item_json)
 	heal_issues = _load_json_file(args.heal_issues_json)
@@ -13953,7 +14190,7 @@ def build_parser() -> argparse.ArgumentParser:
 	p.set_defaults(func=_cmd_heal_queue)
 
 	p = sub.add_parser("heal-scope")
-	p.add_argument("operation", choices=("render", "verify", "verify-edits", "carry", "strip", "failing-tests", "check-marker", "linked-workflow-paths"))
+	p.add_argument("operation", choices=("render", "verify", "verify-edits", "carry", "strip", "failing-tests", "check-marker", "linked-workflow-paths", "step-scripts"))
 	p.add_argument("--log-files", nargs="*")
 	# linked-workflow-paths (issue #8360): cached linked run / jobs JSON pairs.
 	p.add_argument("--run-json", action="append", default=[])
@@ -14185,6 +14422,15 @@ def build_parser() -> argparse.ArgumentParser:
 	p.add_argument("--event", default="")
 	p.add_argument("--workflow-path", default="")
 	p.set_defaults(func=_cmd_red_main_group_key)
+
+	p = sub.add_parser("heal-priority", help="Whether a heal issue gets ai:priority (default-branch CI failure, #11428); pure, always exits 0")
+	p.add_argument("--source-kind", default="")
+	p.add_argument("--workflow-name", default="")
+	p.add_argument("--head-branch", default="")
+	p.add_argument("--default-branch", default="")
+	p.add_argument("--source-repo", default="")
+	p.add_argument("--self-repo", default="")
+	p.set_defaults(func=_cmd_heal_priority)
 
 	p = sub.add_parser("heal-already-fixed", help="Closed siblings whose fix merged, for a blocked heal issue (Q148)")
 	p.add_argument("--item-json", required=True)

@@ -154,6 +154,9 @@ jobs:
       # report, the workflows and scripts its linked runs used join the frozen
       # heal scope. 'false' turns that off and restores the previous scope.
       WORKFLOW_HEAL_SCOPE_LINKED_WORKFLOWS_ENABLED: ${{ vars.WORKFLOW_HEAL_SCOPE_LINKED_WORKFLOWS_ENABLED || 'true' }}
+      # Source-step scope scripts (AUD-003): the scripts and prompts the failing
+      # step of a run of this repository names join the frozen heal scope (max 4).
+      HEAL_SCOPE_STEP_SCRIPTS_ENABLED: ${{ vars.HEAL_SCOPE_STEP_SCRIPTS_ENABLED || 'true' }}
       # Evidence pack (P1): 'true' adds the failed-run and linked-run step
       # timelines to the heal issue body after the scope freeze; off by default.
       WORKFLOW_HEAL_EVIDENCE_PACK_ENABLED: ${{ vars.WORKFLOW_HEAL_EVIDENCE_PACK_ENABLED || 'false' }}
@@ -567,6 +570,9 @@ jobs:
       HEAL_SOURCE_DEDUPE_ENABLED: ${{ vars.HEAL_SOURCE_DEDUPE_ENABLED || 'true' }}
       # Linked-run scope paths (#8360); kept in step with the intake job's env.
       WORKFLOW_HEAL_SCOPE_LINKED_WORKFLOWS_ENABLED: ${{ vars.WORKFLOW_HEAL_SCOPE_LINKED_WORKFLOWS_ENABLED || 'true' }}
+      # Source-step scope scripts (AUD-003): the scripts and prompts the failing
+      # step of a run of this repository names join the frozen heal scope (max 4).
+      HEAL_SCOPE_STEP_SCRIPTS_ENABLED: ${{ vars.HEAL_SCOPE_STEP_SCRIPTS_ENABLED || 'true' }}
       # Evidence pack (P1): 'true' adds the failed-run and linked-run step
       # timelines to the heal issue body after the scope freeze; off by default.
       WORKFLOW_HEAL_EVIDENCE_PACK_ENABLED: ${{ vars.WORKFLOW_HEAL_EVIDENCE_PACK_ENABLED || 'false' }}

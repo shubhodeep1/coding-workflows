@@ -135,6 +135,14 @@ if args[0] == "api" and any("/actions/workflows/" in arg for arg in args):
 if args[0] == "api" and "--paginate" in args and "repos/o/r/issues/42/comments?per_page=100" in args:
 	# Issue #10176: the gate's fresh comments read.
 	if "fresh_comments" in fail:
+		sys.stderr.write("HTTP 502: Bad Gateway (https://api.github.com/repos/o/r/issues/42/comments)\n")
+		sys.exit(1)
+	if "fresh_paren" in fail:
+		# gh's own HTTP error shape: the status sits in trailing parentheses.
+		sys.stderr.write("gh: Server Error (HTTP 502)\n")
+		sys.exit(1)
+	if "fresh_once" in fail and sum("repos/o/r/issues/42/comments?per_page=100" in line and '"--paginate"' in line for line in open(os.environ["FAKE_GH_LOG"])) == 1:
+		sys.stderr.write("HTTP 502: Bad Gateway\n")
 		sys.exit(1)
 	if os.environ.get("FAKE_GH_FRESH_COMMENTS"):
 		print(open(os.environ["FAKE_GH_FRESH_COMMENTS"]).read())
@@ -224,6 +232,11 @@ def _run(tmp_path: Path, mode: str, pr: dict | None = None, comments: list | Non
 	gh = bin_dir / "gh"
 	gh.write_text(FAKE_GH, encoding="utf-8")
 	gh.chmod(0o755)
+	# PR #11139 fix: the fresh comments read retries with sleeps; a stub keeps
+	# failing-read tests fast and records each delay.
+	sleep_stub = bin_dir / "sleep"
+	sleep_stub.write_text('#!/bin/sh\necho "$1" >> "$(dirname "$0")/../sleeps.log"\n', encoding="utf-8")
+	sleep_stub.chmod(0o755)
 	git = bin_dir / "git"
 	if real_git:
 		git.unlink(missing_ok=True)
@@ -431,6 +444,43 @@ def test_failed_or_empty_fresh_comments_read_holds_markers_unverifiable(tmp_path
 		assert "outcome=markers_read comments=0 markers=0 author=owner source=fresh age_s=0 " in result.stdout
 	# No dispatch, no marker, so no cycle is counted.
 	assert not _audit_dispatches(calls) and not _comment_posts(calls)
+
+
+def test_fresh_comments_read_retries_a_transient_failure(tmp_path: Path) -> None:
+	# PR #11139 (2026-12-14): one silent fresh-read failure held an approved
+	# merge as markers_unverifiable on the judge's last retry. A transient
+	# failure is now retried and the clean marker is read.
+	env = {
+		"FAKE_GH_FAIL": "fresh_once",
+		"PR_ISSUE_COMMENTS_FILE": str(tmp_path / "missing.json"),
+		"FAKE_GH_FRESH_COMMENTS": _fresh_comments(tmp_path, [_comment("ok\n" + _marker("clean", HEAD, 1))]),
+	}
+	result, calls, output = _run(tmp_path, "gate", env=env)
+	assert result.returncode == 0, result.stderr
+	assert output == "hold=false\n" and "outcome=clean" in result.stdout, result.stdout
+	assert 'outcome=fresh_read_retry attempt=1 of=3 error="HTTP 502: Bad Gateway"' in result.stdout
+	assert "markers_unverifiable" not in result.stdout
+	assert sum("--paginate" in call and "repos/o/r/issues/42/comments?per_page=100" in call for call in calls) == 2
+	assert (tmp_path / "sleeps.log").read_text(encoding="utf-8").split() == ["3"]
+	assert not _audit_dispatches(calls) and not _comment_posts(calls)
+
+
+def test_fresh_comments_read_gives_up_after_three_attempts_and_logs_each(tmp_path: Path) -> None:
+	result, calls, output = _run(tmp_path, "gate", env={"FAKE_GH_FAIL": "fresh_comments"})
+	assert output == "hold=true\nhold_reason=markers_unverifiable\n"
+	for attempt in (1, 2, 3):
+		assert f"outcome=fresh_read_retry attempt={attempt} of=3 error=" in result.stdout
+	# The URL is dropped from the logged error; the HTTP status stays.
+	assert "api.github.com" not in result.stdout and "HTTP 502" in result.stdout
+	assert sum("--paginate" in call and "repos/o/r/issues/42/comments?per_page=100" in call for call in calls) == 3
+	assert (tmp_path / "sleeps.log").read_text(encoding="utf-8").split() == ["3", "6"]
+	assert not _audit_dispatches(calls) and not _comment_posts(calls)
+
+
+def test_fresh_read_retry_log_keeps_a_trailing_http_status_parenthesis(tmp_path: Path) -> None:
+	result, _calls, output = _run(tmp_path, "gate", env={"FAKE_GH_FAIL": "fresh_paren"})
+	assert output == "hold=true\nhold_reason=markers_unverifiable\n"
+	assert 'outcome=fresh_read_retry attempt=3 of=3 error="gh: Server Error (HTTP 502)"' in result.stdout, result.stdout
 
 
 def test_empty_fresh_read_on_a_pr_without_comments_still_dispatches(tmp_path: Path) -> None:

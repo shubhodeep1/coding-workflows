@@ -341,7 +341,10 @@ def test_human_needed_label_parity_across_workflows() -> None:
 	assert heal.HEAL_LABEL in contract
 	assert heal.ESCALATED_LABEL in contract
 	# The validate step of the reusable workflow carries the same allow-list.
-	validate_step = reusable["jobs"]["report"]["steps"][0]["run"]
+	# Issue #11106: looked up by name; the GH_PAT budget start step runs first.
+	validate_step = next(
+		step for step in reusable["jobs"]["report"]["steps"] if step.get("name") == "Validate inputs"
+	)["run"]
 	report_script = REPORT_SCRIPT.read_text(encoding="utf-8")
 	for label in expected:
 		assert label in validate_step
@@ -2126,6 +2129,9 @@ if args[:1] == ["api"]:
 	fail("unexpected api path " + path + " args=" + " ".join(rest))
 if args[:2] == ["label", "create"]:
 	state.setdefault("labels_created", []).append(args[2:])
+	# label_create_fail names labels whose create fails (#11428 label_unavailable path).
+	if len(args) > 2 and args[2] in state.get("label_create_fail", []):
+		fail("HTTP 403: Resource not accessible by integration")
 	out("")
 if args[:2] == ["issue", "create"]:
 	record = {}
@@ -3747,9 +3753,9 @@ def test_intake_report_without_runs_skips_quietly_instead_of_paging(tmp_path: Pa
 		assert "skip reason=scope_marker_unresolved" not in result.stdout
 	# A report that named a run still pages: there the unresolved scope is a fault.
 	intake = INTAKE_SCRIPT.read_text(encoding="utf-8")
-	# Five call sites: the engine_fallback, alert_triage and release_blocker
-	# pre-diagnosis skips, the marker guard and the creation gate.
-	assert intake.count("_heal_report_claimed_no_runs; then") == 5
+	# Six call sites: the engine_fallback, alert_triage, pipeline_stall (#11201)
+	# and release_blocker pre-diagnosis skips, the marker guard and the creation gate.
+	assert intake.count("_heal_report_claimed_no_runs; then") == 6
 	# Claimed runs that validate-payload drops (here a foreign repository) still
 	# page: the raw report named runs, so the missing scope is a fault.
 	tg_log = tmp_path / "tg-dropped.log"
@@ -7357,7 +7363,7 @@ def _ci_intake_state(event: str = "push", head_branch: str = "main") -> dict:
 		job_logs={"9001": ci_log},
 		branches=["stable", "main"],
 		run_details={"500": {"id": 500, "repository": {"full_name": SELF_REPO}, "status": "completed", "conclusion": "failure",
-			"path": ".github/workflows/ci.yml", "event": event, "head_branch": head_branch}},
+			"path": ".github/workflows/ci.yml", "event": event, "head_branch": head_branch, "name": "CI"}},
 	)
 
 
@@ -9860,7 +9866,11 @@ def test_heal_scope_recovery_scan_workflow_wiring() -> None:
 	assert any(step.get("run", "").strip().endswith("bash scripts/workflow_failure_heal_recovery_scan.sh") for step in scan["steps"])
 	intake_script = INTAKE_SCRIPT.read_text(encoding="utf-8")
 	# reconstructed is accepted only by recovery and needs a schedule event.
-	assert intake_script.count('"${REPORT_AUTH}" != "reconstructed"') == 1
+	# The second site is the pipeline_stall identity gate (#11201), which only
+	# lets a reconstructed report through to match bind_report_claims.
+	assert intake_script.count('"${REPORT_AUTH}" != "reconstructed"') == 2
+	assert intake_script.count('if [ "${SOURCE_KIND}" = "pipeline_stall" ]; then\n\tif [ "${REPORT_AUTH}" != "verified" ] && [ "${REPORT_AUTH}" != "reconstructed" ]; then') == 1
+	assert intake_script.count('log "heal_scope_recovery outcome=skip reason=report_unauthenticated') == 1
 	assert '[ "${GITHUB_EVENT_NAME:-}" != "schedule" ]' in intake_script
 
 
@@ -16464,3 +16474,591 @@ def test_pipeline_stall_binding_requires_a_verified_reporter() -> None:
 	assert heal.bind_report_claims(normalized, issue_json=pr_item, trusted_excerpts=True)["ok"] is True
 	assert heal.bind_report_claims(normalized, issue_json={"number": 909}, trusted_excerpts=True)["reason"] == "kind_mismatch"
 	assert heal.bind_report_claims(normalized, issue_json={"number": 12}, trusted_excerpts=True)["reason"] == "issue_not_found"
+
+
+# --- issue #11201: the heal intake's `pipeline_stall` arm -------------------------
+
+def _stall_intake_identity(tmp: Path, repository: str = CONSUMER_REPO) -> dict[str, str]:
+	# The intake files this kind only with a verified orchestrate_poll.yml identity.
+	token_file, jwks_file, _ = _fresh_identity(tmp, repository=repository, job_workflow_ref=f"{SELF_REPO}/.github/workflows/orchestrate_poll.yml@refs/heads/stable")
+	return _identity_env(token_file, jwks_file)
+
+
+def _stall_intake_payload(repo: str = CONSUMER_REPO, item: int = 909) -> dict:
+	return _stall_payload(repo=repo, item=item, reporter_run={"run_id": _ID_RUN_ID, "run_attempt": "1"})
+
+
+def test_intake_pipeline_stall_files_once_and_dedups_across_repositories() -> None:
+	fp = heal.pipeline_stall_fingerprint(3, "automerge_behind", "none")
+	with tempfile.TemporaryDirectory(prefix="heal-stall-") as tmp_name:
+		result, state_after, prompt = _run_intake(_stall_intake_payload(), _intake_state(), diagnosis=DIAG_WORKFLOW_DEFECT, extra_env=_stall_intake_identity(Path(tmp_name)))
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert f"report_auth=verified reason=bound source={CONSUMER_REPO}" in result.stdout
+	assert f"pipeline_stall_fp outcome=payload fp={fp}" in result.stdout
+	assert f"fingerprint fp={fp} workflow=pipeline-watchdog step=stall:3:automerge_behind:none" in result.stdout
+	assert f"pipeline_stall_scope outcome=resolved run={CONSUMER_REPO}:{_ID_RUN_ID} fp={fp}" in result.stdout
+	assert f"classification_remapped from=workflow-defect to=inconclusive reason=pipeline_stall source={CONSUMER_REPO}#909 fp={fp}" in result.stdout
+	# The model sees the stall tokens, never an escalation label line.
+	assert f"Pipeline watchdog stall report: pr #909 in {CONSUMER_REPO}" in prompt
+	assert "Escalation label:" not in prompt and "PIPELINE_WATCHDOG_ROUTE item=909 kind=3" in prompt
+	# Exactly one issue is composed (this fixture's scope guard creates none), filed as inconclusive.
+	composed = _composed_issues(state_after)
+	assert len(composed) == 1
+	assert "inconclusive" in composed[0]["body"] and "always filed as `inconclusive`" in composed[0]["body"]
+	# Another repository's stall with the same kind, reason and phase, on another
+	# item, lands on that issue as an occurrence.
+	state = _intake_state(heal_issues=[_heal_issue(31, state="open", fp=fp)])
+	with tempfile.TemporaryDirectory(prefix="heal-stall-dup-") as tmp_name:
+		result, state_after, _ = _run_intake(_stall_intake_payload(repo=SELF_REPO, item=12), state, diagnosis=DIAG_WORKFLOW_DEFECT,
+			extra_env=_stall_intake_identity(Path(tmp_name), repository=SELF_REPO))
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert f"fingerprint fp={fp} workflow=pipeline-watchdog" in result.stdout
+	assert "WORKFLOW_HEAL duplicate existing_issue=31" in result.stdout
+	assert "issues_created" not in state_after
+	occurrence = [c for c in state_after["comments_posted"] if c["path"] == f"repos/{SELF_REPO}/issues/31/comments"]
+	assert occurrence and f"{heal.MARKER_PREFIX}occurrence" in occurrence[0]["body"]
+
+
+def test_intake_pipeline_stall_requires_a_verified_identity() -> None:
+	# No label or run proof binds this kind, so an unauthenticated report is
+	# refused before binding, even with WORKFLOW_HEAL_REQUIRE_REPORT_AUTH off.
+	result, state_after, _ = _run_intake(_stall_intake_payload(), _intake_state(), diagnosis=DIAG_WORKFLOW_DEFECT)
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert "report_auth=rejected reason=pipeline_stall_identity_required" in result.stdout
+	assert "reason=bound" not in result.stdout
+	assert _api_writes(state_after) == []
+
+
+def test_intake_pipeline_stall_arm_contract() -> None:
+	text = INTAKE_SCRIPT.read_text(encoding="utf-8")
+	gate = text.index('if [ "${SOURCE_KIND}" = "pipeline_stall" ]; then\n\tif [ "${REPORT_AUTH}" != "verified" ] && [ "${REPORT_AUTH}" != "reconstructed" ]; then')
+	assert gate < text.index('_report_auth_reject "pipeline_stall_identity_required"', gate) < text.index("# --- Claim binding (issue #6559)")
+	assert '&& [ -z "${PIPELINE_STALL_SCOPE_RUN_REF:-}" ] \\' in text
+	assert 'if [ "${SOURCE_KIND}" = "pipeline_stall" ] && _heal_intake_scope_guard_is_on && _heal_report_claimed_no_runs; then' in text
+	remap = text.index("reason=pipeline_stall source=")
+	assert text.index("parse-classification --diagnosis-file") < remap < text.index('if [ "${CLASSIFICATION}" = "already-fixed" ]; then')
+	for path in ("scripts/orchestrate_poll_process.sh", "scripts/pipeline_watchdog.py", ".github/workflows/orchestrate_poll.yml",
+			"scripts/unblock_judge.sh", "scripts/unblock_ledger.py", ".github/workflows/unblock_judge.yml"):
+		assert f'"{path}"' in text and (REPO_ROOT / path).is_file()
+
+
+# --- Source-step scope scripts (AUD-003, Refs #11209) -----------------------
+# A failing review/autofix, resolver or pre-push step of the source run itself
+# adds the scripts and prompts it names to the frozen heal scope (#11096 needed
+# scripts/review_conflict_resolve.sh and prompts/conflict-resolver.txt).
+
+_SSS_RUN_ID = 4242
+_SSS_WRAPPER = ".github/workflows/internal-review.yml"
+_SSS_CALLEE = ".github/workflows/review_autofix.yml"
+_SSS_RESOLVER_BODY = 'bash "${SUPPORT_SCRIPTS_DIR:-scripts}/review_conflict_resolve.sh" --prompt prompts/conflict-resolver.txt\n'
+
+
+def _sss_tree(body: str = _SSS_RESOLVER_BODY, extra: dict[str, str] | None = None) -> dict[str, str]:
+	tree = {
+		_SSS_WRAPPER: yaml.safe_dump({"name": "Internal review", "jobs": {"review": {"uses": f"./{_SSS_CALLEE}"}}}),
+		_SSS_CALLEE: yaml.safe_dump({"name": "Review", "jobs": {"autofix": {"runs-on": "ubuntu-latest", "steps": [
+			{"name": "Checkout", "run": "bash scripts/checkout_helper.sh\n"},
+			{"name": "Resolve conflicts", "run": body},
+		]}}}),
+		"scripts/review_conflict_resolve.sh": "#!/bin/bash\n",
+		"prompts/conflict-resolver.txt": "prompt\n",
+		"scripts/checkout_helper.sh": "#!/bin/bash\n",
+	}
+	tree.update(extra or {})
+	return tree
+
+
+def _sss_run(*, repo: str = SELF_REPO, head_repo: str = SELF_REPO) -> dict:
+	return {"id": _SSS_RUN_ID, "repository": {"full_name": repo}, "head_repository": {"full_name": head_repo}, "path": _SSS_WRAPPER,
+		"status": "completed", "conclusion": "failure", "updated_at": "2026-12-12T10:40:00Z"}
+
+
+def _sss_jobs() -> dict:
+	return {"jobs": [{"id": 1, "name": "review / autofix", "conclusion": "failure", "steps": [
+		{"name": "Checkout", "status": "completed", "conclusion": "success", "started_at": "2026-12-12T10:01:00Z", "completed_at": "2026-12-12T10:30:00Z"},
+		{"name": "Resolve conflicts", "status": "completed", "conclusion": "failure", "started_at": "2026-12-12T10:30:00Z", "completed_at": "2026-12-12T10:31:00Z"},
+	]}]}
+
+
+def _sss_pair(tmp_path: Path, run: dict | None = None, jobs: dict | None = None, name: str = "a") -> tuple[str, str]:
+	run_file, jobs_file = tmp_path / f"run-{name}-info.json", tmp_path / f"run-{name}-jobs.json"
+	run_file.write_text(json.dumps(run if run is not None else _sss_run()))
+	jobs_file.write_text(json.dumps(jobs if jobs is not None else _sss_jobs()))
+	return str(run_file), str(jobs_file)
+
+
+def _sss_scan(tmp_path: Path, tree: dict[str, str], **pair_kwargs) -> dict:
+	return heal.heal_scope_source_step_scripts([_sss_pair(tmp_path, **pair_kwargs)], repo=SELF_REPO, exists=lambda path: path in tree, read_file=tree.get)
+
+
+def _sss_marker_paths(marker: str) -> list[str]:
+	return marker.split("paths=", 1)[1].split(" ", 1)[0].split(",")
+
+
+def test_source_step_scripts_collects_resolver_script_and_prompt(tmp_path: Path) -> None:
+	tree = _sss_tree()
+	result = _sss_scan(tmp_path, tree)
+	assert result == {"outcome": "added", "paths": ["scripts/review_conflict_resolve.sh", "prompts/conflict-resolver.txt"], "count": 2}
+	marker = heal.render_heal_scope_marker(crash_file="", workflow_paths=[_SSS_WRAPPER], changed_files=[], runs=[f"{SELF_REPO}:{_SSS_RUN_ID}"],
+		exists=lambda path: path in tree, step_scripts=result["paths"])
+	assert _sss_marker_paths(marker) == [_SSS_WRAPPER, "scripts/review_conflict_resolve.sh", "prompts/conflict-resolver.txt", "tests/**", "changelog.d/*.md"]
+	verified = heal.verify_heal_scope(body=marker, author_login="bot", last_edited_at=None, labels=[heal.HEAL_LABEL], pipeline_login="bot")
+	assert verified["status"] == "verified" and "prompts/conflict-resolver.txt" in verified["paths"]
+
+
+def test_source_step_scripts_drops_missing_unsafe_and_caps_at_four(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	body = ("bash scripts/missing.sh\nbash scripts/blocked.sh\nbash ${SUPPORT_SCRIPTS_DIR}/s1.sh\nbash scripts/s2.sh\n"
+		"python3 $SUPPORT_SCRIPTS_DIR/s3.py\nbash \"${SUPPORT_SCRIPTS_DIR:-scripts}/s4.sh\"\nbash scripts/s5.sh\nbash scripts/s6.sh\n"
+		"cat .github/ai/secret.txt scripts/sub/nested.sh\n")
+	extra = {f"scripts/s{index}.sh": "#!/bin/bash\n" for index in (1, 2, 4, 5, 6)}
+	extra.update({"scripts/s3.py": "print(1)\n", "scripts/blocked.sh": "#!/bin/bash\n", "scripts/sub/nested.sh": "#!/bin/bash\n"})
+	tree = _sss_tree(body, extra)
+	original_safe = heal._safe_heal_path
+	monkeypatch.setattr(heal, "_safe_heal_path", lambda path: path != "scripts/blocked.sh" and original_safe(path))
+	result = _sss_scan(tmp_path, tree)
+	assert result == {"outcome": "added", "paths": ["scripts/s1.sh", "scripts/s2.sh", "scripts/s3.py", "scripts/s4.sh"], "count": 4}
+	assert len(result["paths"]) == heal.HEAL_SCOPE_STEP_SCRIPTS_MAX == 4
+	# A fork head or another repository's run adds nothing.
+	assert _sss_scan(tmp_path, tree, run=_sss_run(head_repo="someone/fork")) == {"outcome": "none", "paths": [], "count": 0}
+	assert _sss_scan(tmp_path, tree, run=_sss_run(repo=CONSUMER_REPO, head_repo=CONSUMER_REPO)) == {"outcome": "none", "paths": [], "count": 0}
+	# An unreadable pair is skipped.
+	assert heal.heal_scope_source_step_scripts([(str(tmp_path / "absent.json"), "")], repo=SELF_REPO, exists=lambda path: True, read_file=tree.get)["outcome"] == "none"
+
+
+def test_render_heal_scope_marker_step_scripts_keep_reserve_and_cap(capsys: pytest.CaptureFixture[str]) -> None:
+	steps = [f"scripts/step{index}.sh" for index in range(6)]
+	subjects = [f"scripts/subject{index}.sh" for index in range(8)]
+	runs = [f"{SELF_REPO}:1"]
+	# Twelve workflow paths fill the room ahead of the reserve: no step script, every subject.
+	workflows = [f".github/workflows/w{index}.yml" for index in range(12)]
+	marker = heal.render_heal_scope_marker(crash_file=None, workflow_paths=workflows, changed_files=[], runs=runs, exists=lambda path: True,
+		test_subjects=subjects, step_scripts=steps[:4])
+	paths = _sss_marker_paths(marker)[:-2]
+	assert paths == workflows + subjects
+	assert "heal_scope_truncated" not in capsys.readouterr().err
+	# Three workflow paths: the step scripts follow them, the reserve holds and the 20 cap too.
+	changed = [f"scripts/changed{index}.sh" for index in range(10)]
+	marker = heal.render_heal_scope_marker(crash_file=None, workflow_paths=workflows[:3], changed_files=changed, runs=runs, exists=lambda path: True,
+		test_subjects=subjects, step_scripts=steps[:4])
+	paths = _sss_marker_paths(marker)[:-2]
+	assert paths[:7] == workflows[:3] + steps[:4]
+	assert paths[7:15] == subjects
+	assert len(paths) == 20 and paths[15:] == changed[:5]
+	# More than four step scripts are capped at four.
+	marker = heal.render_heal_scope_marker(crash_file=None, workflow_paths=[], changed_files=[], runs=runs, exists=lambda path: True, step_scripts=steps)
+	assert _sss_marker_paths(marker)[:-2] == steps[:4]
+	# A missing step script is dropped.
+	marker = heal.render_heal_scope_marker(crash_file=None, workflow_paths=[], changed_files=[], runs=runs, exists=lambda path: path != steps[0], step_scripts=steps[:2])
+	assert _sss_marker_paths(marker)[:-2] == steps[1:2]
+
+
+def test_render_heal_scope_marker_empty_step_scripts_is_byte_identical() -> None:
+	changed = [f"scripts/changed{index}.sh" for index in range(25)]
+	fixtures = [
+		{"crash_file": "scripts/crash.sh", "workflow_paths": [".github/workflows/ci.yml"], "changed_files": changed},
+		{"crash_file": None, "workflow_paths": [f".github/workflows/w{index}.yml" for index in range(14)], "changed_files": changed,
+			"test_subjects": [f"scripts/subject{index}.sh" for index in range(10)]},
+		{"crash_file": "", "workflow_paths": [".github/workflows/ci.yml"], "changed_files": [], "suspect_files": ["scripts/suspect.sh"],
+			"test_subjects": ["scripts/review_autofix_step_*.sh", "tests/test_x.py"]},
+	]
+	for fixture in fixtures:
+		base = heal.render_heal_scope_marker(runs=[f"{SELF_REPO}:1"], exists=lambda path: True, **fixture)
+		assert base
+		assert heal.render_heal_scope_marker(runs=[f"{SELF_REPO}:1"], exists=lambda path: True, step_scripts=(), **fixture) == base
+		assert heal.render_heal_scope_marker(runs=[f"{SELF_REPO}:1"], exists=lambda path: True, step_scripts=[], **fixture) == base
+
+
+def test_source_step_scripts_matches_empty_default_support_dir_form(tmp_path: Path) -> None:
+	# review_autofix.yml names its step scripts as ${SUPPORT_SCRIPTS_DIR:-}/<name> with no fallback line.
+	body = 'REVIEW_AUTOFIX_STEP_SCRIPT="${SUPPORT_SCRIPTS_DIR:-}/review_autofix_step_prepush_test_gate.sh"\ncat "${SUPPORT_PROMPTS_DIR:-}/conflict-resolver.txt"\n'
+	tree = _sss_tree(body, {"scripts/review_autofix_step_prepush_test_gate.sh": "#!/bin/bash\n"})
+	result = _sss_scan(tmp_path, tree)
+	assert result == {"outcome": "added", "paths": ["scripts/review_autofix_step_prepush_test_gate.sh", "prompts/conflict-resolver.txt"], "count": 2}
+
+
+def test_source_step_scripts_bind_to_the_failed_job(tmp_path: Path) -> None:
+	# A same-named step in another job of the callee adds nothing (AUD-003 review).
+	callee = yaml.safe_dump({"name": "Review", "jobs": {
+		"autofix": {"runs-on": "ubuntu-latest", "steps": [{"name": "Resolve conflicts", "run": _SSS_RESOLVER_BODY}]},
+		"other": {"runs-on": "ubuntu-latest", "steps": [{"name": "Resolve conflicts", "run": "bash scripts/other_job.sh\n"}]},
+	}})
+	tree = _sss_tree(extra={_SSS_CALLEE: callee, "scripts/other_job.sh": "#!/bin/bash\n"})
+	result = _sss_scan(tmp_path, tree)
+	assert result == {"outcome": "added", "paths": ["scripts/review_conflict_resolve.sh", "prompts/conflict-resolver.txt"], "count": 2}
+	# A matrix suffix on the failed job's name still binds.
+	jobs = _sss_jobs()
+	jobs["jobs"][0]["name"] = "review / other (ubuntu, 3.12)"
+	assert _sss_scan(tmp_path, tree, jobs=jobs)["paths"] == ["scripts/other_job.sh"]
+	# A failed job that binds to neither job is ambiguous: nothing is added.
+	jobs["jobs"][0]["name"] = "review / ${{ matrix.name }}"
+	assert _sss_scan(tmp_path, tree, jobs=jobs) == {"outcome": "none", "paths": [], "count": 0}
+
+
+def test_source_step_scripts_bind_only_the_first_failed_job(tmp_path: Path) -> None:
+	# Two jobs fail on a same-named step: only the first failed job's body is scanned.
+	callee = yaml.safe_dump({"name": "Review", "jobs": {
+		"autofix": {"runs-on": "ubuntu-latest", "steps": [{"name": "Resolve conflicts", "run": _SSS_RESOLVER_BODY}]},
+		"other": {"name": "Tests (unit)", "runs-on": "ubuntu-latest", "steps": [{"name": "Resolve conflicts", "run": "bash scripts/other_job.sh\n"}]},
+	}})
+	tree = _sss_tree(extra={_SSS_CALLEE: callee, "scripts/other_job.sh": "#!/bin/bash\n"})
+	jobs = _sss_jobs()
+	second = json.loads(json.dumps(jobs["jobs"][0]))
+	second.update({"id": 2, "name": "review / Tests (unit)"})
+	jobs["jobs"].append(second)
+	assert _sss_scan(tmp_path, tree, jobs=jobs)["paths"] == ["scripts/review_conflict_resolve.sh", "prompts/conflict-resolver.txt"]
+	# A job whose own name ends in "(...)" still binds by that name.
+	jobs["jobs"] = [second]
+	assert _sss_scan(tmp_path, tree, jobs=jobs)["paths"] == ["scripts/other_job.sh"]
+
+
+def test_source_step_scripts_raw_job_label_does_not_also_bind_stripped_job(tmp_path: Path) -> None:
+	# Workflow jobs "Tests (unit)" and "Tests" both carry the step: the failed job
+	# "review / Tests (unit)" binds only the raw-named one (AUD-003 review).
+	callee = yaml.safe_dump({"name": "Review", "jobs": {
+		"unit": {"name": "Tests (unit)", "runs-on": "ubuntu-latest", "steps": [{"name": "Resolve conflicts", "run": _SSS_RESOLVER_BODY}]},
+		"Tests": {"runs-on": "ubuntu-latest", "steps": [{"name": "Resolve conflicts", "run": "bash scripts/other_job.sh\n"}]},
+	}})
+	tree = _sss_tree(extra={_SSS_CALLEE: callee, "scripts/other_job.sh": "#!/bin/bash\n"})
+	jobs = _sss_jobs()
+	jobs["jobs"][0]["name"] = "review / Tests (unit)"
+	assert _sss_scan(tmp_path, tree, jobs=jobs)["paths"] == ["scripts/review_conflict_resolve.sh", "prompts/conflict-resolver.txt"]
+
+
+def test_source_step_scripts_longest_step_ignores_skipped_same_named_step(tmp_path: Path) -> None:
+	# No step failed: a skipped same-named step of a second job does not make the
+	# longest-step fallback ambiguous.
+	callee = yaml.safe_dump({"name": "Review", "jobs": {
+		"autofix": {"runs-on": "ubuntu-latest", "steps": [{"name": "Resolve conflicts", "run": _SSS_RESOLVER_BODY}]},
+		"other": {"runs-on": "ubuntu-latest", "steps": [{"name": "Resolve conflicts", "run": "bash scripts/other_job.sh\n"}]},
+	}})
+	tree = _sss_tree(extra={_SSS_CALLEE: callee, "scripts/other_job.sh": "#!/bin/bash\n"})
+	jobs = _sss_jobs()
+	jobs["jobs"][0]["steps"] = [{"name": "Resolve conflicts", "status": "completed", "conclusion": "success", "started_at": "2026-12-12T10:01:00Z", "completed_at": "2026-12-12T10:30:00Z"}]
+	jobs["jobs"].append({"id": 2, "name": "review / other", "conclusion": "skipped", "steps": [
+		{"name": "Resolve conflicts", "status": "completed", "conclusion": "skipped"}]})
+	assert _sss_scan(tmp_path, tree, jobs=jobs)["paths"] == ["scripts/review_conflict_resolve.sh", "prompts/conflict-resolver.txt"]
+
+
+def test_source_step_scripts_multi_owner_binding_fails_closed(tmp_path: Path) -> None:
+	# The caller and the callee both have an "autofix" job with the step: the
+	# failed job "review / autofix" binds both, which is ambiguous (AUD-003 review).
+	wrapper = yaml.safe_dump({"name": "Internal review", "jobs": {
+		"review": {"uses": f"./{_SSS_CALLEE}"},
+		"autofix": {"runs-on": "ubuntu-latest", "steps": [{"name": "Resolve conflicts", "run": "bash scripts/other_job.sh\n"}]},
+	}})
+	tree = _sss_tree(extra={_SSS_WRAPPER: wrapper, "scripts/other_job.sh": "#!/bin/bash\n"})
+	assert _sss_scan(tmp_path, tree) == {"outcome": "none", "paths": [], "count": 0}
+	# Two callee jobs share the name "Tests": the stripped label binds both, nothing is added.
+	callee = yaml.safe_dump({"name": "Review", "jobs": {
+		"tests-1": {"name": "Tests", "runs-on": "ubuntu-latest", "steps": [{"name": "Resolve conflicts", "run": _SSS_RESOLVER_BODY}]},
+		"tests-2": {"name": "Tests", "runs-on": "ubuntu-latest", "steps": [{"name": "Resolve conflicts", "run": "bash scripts/other_job.sh\n"}]},
+	}})
+	tree = _sss_tree(extra={_SSS_CALLEE: callee, "scripts/other_job.sh": "#!/bin/bash\n"})
+	jobs = _sss_jobs()
+	jobs["jobs"][0]["name"] = "review / Tests (unit)"
+	assert _sss_scan(tmp_path, tree, jobs=jobs) == {"outcome": "none", "paths": [], "count": 0}
+
+
+def _sss_git_repo(root: Path, tree: dict[str, str]) -> str:
+	subprocess.run(["git", "init", "-q", "-b", "main", str(root)], check=True)
+	for rel, content in tree.items():
+		target = root / rel
+		target.parent.mkdir(parents=True, exist_ok=True)
+		target.write_text(content)
+	subprocess.run(["git", "-C", str(root), "add", "-A"], check=True)
+	subprocess.run(["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "init"], check=True)
+	return subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+
+
+def test_heal_scope_step_scripts_cli(tmp_path: Path) -> None:
+	root = tmp_path / "repo"
+	sha = _sss_git_repo(root, _sss_tree())
+	run_file, jobs_file = _sss_pair(tmp_path)
+
+	def _cli(*extra: str) -> dict:
+		cmd = [sys.executable, str(LIB_PATH), "heal-scope", "step-scripts", "--checkout", str(root), "--run-json", run_file, "--jobs-json", jobs_file, *extra]
+		return json.loads(subprocess.run(cmd, capture_output=True, text=True, check=True, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}).stdout)
+
+	ok = ("--ref", sha, "--self-repo", SELF_REPO, "--source-repo", SELF_REPO)
+	assert _cli(*ok) == {"outcome": "added", "paths": ["scripts/review_conflict_resolve.sh", "prompts/conflict-resolver.txt"], "count": 2}
+	assert _cli(*ok, "--enabled", "FALSE")["outcome"] == "disabled"
+	assert _cli("--ref", "main", "--self-repo", SELF_REPO, "--source-repo", SELF_REPO)["outcome"] == "none"
+	assert _cli("--ref", sha, "--self-repo", SELF_REPO, "--source-repo", CONSUMER_REPO)["outcome"] == "none"
+	assert _cli("--ref", sha, "--self-repo", "", "--source-repo", "")["outcome"] == "none"
+
+
+def _sss_run_freeze(cwd: Path, log_dir: Path, runtime_dir: Path, extra_env: dict[str, str]) -> subprocess.CompletedProcess:
+	if shutil.which("jq") is None:
+		pytest.skip("jq is required to run the intake's scope-freeze block")
+	text = INTAKE_SCRIPT.read_text(encoding="utf-8")
+	start = text.index('SCOPE_INPUTS_FROZEN="${RUNTIME_DIR}/scope_inputs_frozen.json"')
+	end_marker = 'log "warn scope_inputs_freeze_failed"; }'
+	block = text[start:text.index(end_marker, start) + len(end_marker)]
+	script = 'set -euo pipefail\nlog() { echo "WORKFLOW_HEAL $*" >&2; }\n' + block + "\n"
+	env = {"PATH": "/usr/bin:/bin:/usr/local/bin", "PYTHONDONTWRITEBYTECODE": "1", "RUNTIME_DIR": str(runtime_dir), "LOG_DIR": str(log_dir),
+		"HEAL_PY": str(LIB_PATH), "PAYLOAD_CRASH_FILE": "", "CRASH_OWNERSHIP": "none", "SOURCE_REPO": SELF_REPO, "MAX_LINKED_RUNS": "0",
+		"SOURCE_KIND": "", "SELF_REPO": SELF_REPO, "SCOPE_LINKED_WORKFLOWS_ENABLED": "true", **extra_env}
+	runtime_dir.mkdir()
+	return subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env, check=True, cwd=str(cwd))
+
+
+def test_intake_scope_freeze_records_step_scripts(tmp_path: Path) -> None:
+	root = tmp_path / "repo"
+	sha = _sss_git_repo(root, _sss_tree())
+	log_dir = tmp_path / "logs"
+	log_dir.mkdir()
+	(log_dir / f"run-{_SSS_RUN_ID}-info.json.verified").write_text(json.dumps({"run_id": _SSS_RUN_ID, "path": _SSS_WRAPPER, "referenced_paths": [_SSS_WRAPPER]}))
+	(log_dir / f"run-{_SSS_RUN_ID}-info.json").write_text(json.dumps(_sss_run()))
+	(log_dir / f"run-{_SSS_RUN_ID}-jobs.json").write_text(json.dumps(_sss_jobs()))
+	result = _sss_run_freeze(root, log_dir, tmp_path / "rt-on", {"WRAPPER_SHA": sha})
+	assert "HEAL_SCOPE_STEP_SCRIPTS outcome=added count=2" in result.stdout.splitlines()
+	frozen = json.loads((tmp_path / "rt-on" / "scope_inputs_frozen.json").read_text(encoding="utf-8"))
+	assert frozen["step_scripts"] == ["scripts/review_conflict_resolve.sh", "prompts/conflict-resolver.txt"]
+	assert frozen["self_workflows"] == [_SSS_WRAPPER]
+	off = _sss_run_freeze(root, log_dir, tmp_path / "rt-off", {"WRAPPER_SHA": sha, "HEAL_SCOPE_STEP_SCRIPTS_ENABLED": "false"})
+	assert "HEAL_SCOPE_STEP_SCRIPTS outcome=disabled count=0" in off.stdout.splitlines()
+	off_text = (tmp_path / "rt-off" / "scope_inputs_frozen.json").read_text(encoding="utf-8")
+	assert "step_scripts" not in json.loads(off_text)
+	# A consumer report adds nothing.
+	consumer = _sss_run_freeze(root, log_dir, tmp_path / "rt-consumer", {"WRAPPER_SHA": sha, "SOURCE_REPO": CONSUMER_REPO})
+	assert "HEAL_SCOPE_STEP_SCRIPTS outcome=none count=0" in consumer.stdout.splitlines()
+	# Without the cached run and jobs files the snapshot is byte-identical to the switch-off one.
+	(log_dir / f"run-{_SSS_RUN_ID}-info.json").unlink()
+	(log_dir / f"run-{_SSS_RUN_ID}-jobs.json").unlink()
+	bare = _sss_run_freeze(root, log_dir, tmp_path / "rt-bare", {"WRAPPER_SHA": sha})
+	assert "HEAL_SCOPE_STEP_SCRIPTS outcome=none count=0" in bare.stdout.splitlines()
+	assert (tmp_path / "rt-bare" / "scope_inputs_frozen.json").read_text(encoding="utf-8") == off_text
+
+
+def test_heal_scope_step_scripts_wiring_contract() -> None:
+	text = INTAKE_SCRIPT.read_text(encoding="utf-8")
+	assert 'local step_scripts_switch="${HEAL_SCOPE_STEP_SCRIPTS_ENABLED:-true}"' in text
+	suspect_check = text.index("jq -e 'type == \"array\" and length <= 8 and all(.[]; type == \"string\")' <<< \"${SUSPECT_SCOPE_PATHS_JSON:-[]}\"")
+	helper_call = text.index("_heal_scope_source_step_scripts || {")
+	freeze = text.index('jq -n --arg crash "${PAYLOAD_CRASH_FILE}"')
+	assert suspect_check < helper_call < freeze
+	assert '--argjson step_scripts "${STEP_SCRIPTS_SCOPE_JSON:-[]}"' in text
+	assert "self_workflows: ($base + (($linked_paths - $base)[:$linked_room]))" in text
+	assert '+ (if $key == "self_workflows" and ((.step_scripts // []) | length) > 0 then {step_scripts: .step_scripts} else {} end)' in text
+	# The helper makes no GitHub API call (CLAUDE.md §14).
+	helper = text[text.index("_heal_scope_source_step_scripts()"):helper_call]
+	assert "gh api" not in helper and "gh_api" not in helper
+	workflow = INTAKE_WORKFLOW.read_text(encoding="utf-8")
+	assert workflow.count("HEAL_SCOPE_STEP_SCRIPTS_ENABLED: ${{ vars.HEAL_SCOPE_STEP_SCRIPTS_ENABLED || 'true' }}") == 2
+
+
+# ---------------------------------------------------------------------------
+# Issue #11428: ai:priority for heal issues on a red default-branch CI
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+	("facts", "expected"),
+	[
+		({}, ("default_branch_ci", "ok")),
+		({"workflow_name": "CI [cycle:7]"}, ("default_branch_ci", "ok")),
+		({"source_repo": SELF_REPO.upper()}, ("default_branch_ci", "ok")),
+		({"head_branch": "feature/x"}, ("none", "not_default_branch")),
+		({"workflow_name": "Test & Mark Stable Release", "head_branch": "stable"}, ("none", "not_default_branch")),
+		({"workflow_name": "Nightly Validation Self-Test"}, ("none", "not_ci_workflow")),
+		({"workflow_name": "Test & Mark Stable Release [cycle:35939056453]"}, ("none", "not_ci_workflow")),
+		({"workflow_name": ""}, ("none", "not_ci_workflow")),
+		({"default_branch": ""}, ("none", "default_branch_unknown")),
+		({"default_branch": "bad..branch", "head_branch": "bad..branch"}, ("none", "default_branch_unknown")),
+		({"source_kind": "autofix_failure"}, ("none", "not_workflow_run")),
+		({"source_kind": "phase_failure"}, ("none", "not_workflow_run")),
+		({"source_repo": CONSUMER_REPO}, ("none", "not_self_repo")),
+		({"source_repo": ""}, ("none", "not_self_repo")),
+		({"self_repo": ""}, ("none", "not_self_repo")),
+	],
+)
+def test_heal_priority_decision_only_for_default_branch_ci(facts: dict, expected: tuple[str, str]) -> None:
+	base = {"source_kind": "workflow_run", "workflow_name": "CI", "head_branch": "main", "default_branch": "main", "source_repo": SELF_REPO, "self_repo": SELF_REPO}
+	decision = heal.heal_priority_decision(**{**base, **facts})
+	assert (decision["priority"], decision["reason"]) == expected
+	assert re.fullmatch(r"[a-z_]{1,40}", decision["reason"])
+	assert heal.HEAL_PRIORITY_LABEL == "ai:priority"
+	assert "no API call" in (heal.heal_priority_decision.__doc__ or "")
+	argv = [sys.executable, str(LIB_PATH), "heal-priority"]
+	for key, value in {**base, **facts}.items():
+		argv += ["--" + key.replace("_", "-"), value]
+	cli = subprocess.run(argv, capture_output=True, text=True, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
+	assert cli.returncode == 0, cli.stderr
+	assert json.loads(cli.stdout) == decision
+
+
+def test_heal_priority_cli_without_arguments_fails_closed() -> None:
+	empty = subprocess.run([sys.executable, str(LIB_PATH), "heal-priority"], capture_output=True, text=True, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
+	assert empty.returncode == 0 and json.loads(empty.stdout) == {"priority": "none", "reason": "not_workflow_run"}
+
+
+def _heal_priority_composed_labels(state_after: dict) -> list[str]:
+	composed = _composed_issues(state_after)
+	assert composed, "the intake composed no heal issue"
+	return composed[0]["labels"]
+
+
+def test_intake_default_branch_ci_heal_issue_gets_priority_label() -> None:
+	result, state_after, _ = _run_intake(_ci_run_payload(), _ci_intake_state(), diagnosis=DIAG_WORKFLOW_DEFECT, extra_env={"WORKFLOW_HEAL_DEFAULT_BRANCH": "main"})
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert "WORKFLOW_HEAL heal_priority priority=default_branch_ci reason=ok " in result.stdout
+	labels = _heal_priority_composed_labels(state_after)
+	assert heal.HEAL_LABEL in labels and heal.HEAL_PRIORITY_LABEL in labels
+
+
+def test_intake_priority_uses_verified_run_branch_not_payload() -> None:
+	# The payload says feature/x, GitHub's run data says main: the verified run decides.
+	result, state_after, _ = _run_intake(_ci_run_payload("feature/x"), _ci_intake_state(), diagnosis=DIAG_WORKFLOW_DEFECT, extra_env={"WORKFLOW_HEAL_DEFAULT_BRANCH": "main"})
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert "WORKFLOW_HEAL heal_priority priority=default_branch_ci reason=ok " in result.stdout
+	assert heal.HEAL_PRIORITY_LABEL in _heal_priority_composed_labels(state_after)
+
+
+def _heal_priority_ci_scope_setup(payload: dict, state: dict):
+	"""A real `main` commit holding the CI workflow and the failing test file.
+
+	A workflow_run scope is resolved at the run's head SHA, which the default
+	fixtures fake, so the scope marker never verifies and the intake stops
+	before `_open_issue`. This setup runs before the payload and state are
+	written, and points both at the real commit so the issue is created.
+	"""
+	def _setup(tmp: Path, work: Path) -> None:
+		remote = tmp / "remote.git"
+		subprocess.run(["git", "init", "--bare", "-q", str(remote)], check=True)
+		subprocess.run(["git", "init", "-q", "-b", "main"], cwd=work, check=True)
+		subprocess.run(["git", "config", "user.name", "test"], cwd=work, check=True)
+		subprocess.run(["git", "config", "user.email", "test@example.invalid"], cwd=work, check=True)
+		for rel in (".github/workflows/ci.yml", "tests/test_example.py"):
+			(work / rel).parent.mkdir(parents=True, exist_ok=True)
+			(work / rel).write_text("support\n", encoding="utf-8")
+		subprocess.run(["git", "add", "-f", ".github/workflows/ci.yml", "tests/test_example.py"], cwd=work, check=True)
+		subprocess.run(["git", "commit", "-qm", "ci"], cwd=work, check=True)
+		subprocess.run(["git", "remote", "add", "origin", str(remote)], cwd=work, check=True)
+		subprocess.run(["git", "push", "-q", "origin", "main"], cwd=work, check=True)
+		head_sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=work, check=True, capture_output=True, text=True).stdout.strip()
+		payload["head_sha"] = head_sha
+		state["run_details"]["500"]["head_sha"] = head_sha
+	return _setup
+
+
+def test_intake_default_branch_ci_heal_issue_created_with_priority_label() -> None:
+	# The real creation path: _open_issue ensures ai:priority and passes it to gh issue create.
+	extra_env = {**SCOPE_GUARD_ON, "WORKFLOW_HEAL_DEFAULT_BRANCH": "main"}
+	payload, state = _ci_run_payload(), _ci_intake_state()
+	result, state_after, _ = _run_intake(payload, state, diagnosis=DIAG_WORKFLOW_DEFECT, setup_git=_heal_priority_ci_scope_setup(payload, state), scope_marker_guard=True, extra_env=extra_env)
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert "WORKFLOW_HEAL scope_guard outcome=verified" in result.stdout
+	assert len(state_after.get("issues_created", [])) == 1, result.stdout
+	created = state_after["issues_created"][0]
+	assert created["repo"] == SELF_REPO and created["labels"][:1] == [heal.HEAL_LABEL]
+	assert heal.HEAL_PRIORITY_LABEL in created["labels"]
+	assert any(args[0] == heal.HEAL_PRIORITY_LABEL for args in state_after["labels_created"])
+	assert f"WORKFLOW_HEAL heal_priority_label outcome=applied_at_create priority=default_branch_ci repo={SELF_REPO} " in result.stdout
+	# The label cannot be ensured: the issue is still filed, without ai:priority.
+	payload, state = _ci_run_payload(), {**_ci_intake_state(), "label_create_fail": [heal.HEAL_PRIORITY_LABEL]}
+	result, state_after, _ = _run_intake(payload, state, diagnosis=DIAG_WORKFLOW_DEFECT, setup_git=_heal_priority_ci_scope_setup(payload, state), scope_marker_guard=True, extra_env=extra_env)
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert len(state_after.get("issues_created", [])) == 1, result.stdout
+	created = state_after["issues_created"][0]
+	assert heal.HEAL_LABEL in created["labels"] and heal.HEAL_PRIORITY_LABEL not in created["labels"]
+	assert f"WORKFLOW_HEAL warn heal_priority_label outcome=label_unavailable priority=default_branch_ci repo={SELF_REPO} " in result.stdout
+	assert "outcome=applied_at_create" not in result.stdout
+
+
+def _heal_priority_fp_from_body(body: str) -> str:
+	match = re.search(r"<!-- " + re.escape(heal.MARKER_PREFIX) + r"fp=([0-9a-f]{64}) -->", body)
+	assert match, body
+	return match.group(1)
+
+
+def test_intake_occurrence_adds_missing_priority_label() -> None:
+	extra_env = {"WORKFLOW_HEAL_DEFAULT_BRANCH": "main"}
+	result, state_after, _ = _run_intake(_ci_run_payload(), _ci_intake_state(), diagnosis=DIAG_WORKFLOW_DEFECT, extra_env=extra_env)
+	assert result.returncode == 0, result.stderr + result.stdout
+	fp = _heal_priority_fp_from_body(state_after["composed_issue"]["body"])
+	# An open heal issue for the same failure without ai:priority gets it.
+	state = _ci_intake_state()
+	state["heal_issues"] = [{**_heal_issue(77, state="open", fp=fp), "labels": [heal.HEAL_LABEL]}]
+	result, state_after, _ = _run_intake(_ci_run_payload(), state, diagnosis=DIAG_WORKFLOW_DEFECT, extra_env=extra_env)
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert "WORKFLOW_HEAL duplicate existing_issue=77" in result.stdout
+	assert ["77", "--repo", SELF_REPO, "--add-label", heal.HEAL_PRIORITY_LABEL] in state_after.get("issue_edits", [])
+	assert f"WORKFLOW_HEAL heal_priority_label outcome=added priority=default_branch_ci issue=77 repo={SELF_REPO}" in result.stdout
+	# Already labelled (either label shape): no write.
+	for present in ([heal.HEAL_LABEL, heal.HEAL_PRIORITY_LABEL], [{"name": heal.HEAL_LABEL}, {"name": heal.HEAL_PRIORITY_LABEL}]):
+		state = _ci_intake_state()
+		state["heal_issues"] = [{**_heal_issue(77, state="open", fp=fp), "labels": present}]
+		result, state_after, _ = _run_intake(_ci_run_payload(), state, diagnosis=DIAG_WORKFLOW_DEFECT, extra_env=extra_env)
+		assert result.returncode == 0, result.stderr + result.stdout
+		assert "WORKFLOW_HEAL duplicate existing_issue=77" in result.stdout
+		assert not any(heal.HEAL_PRIORITY_LABEL in edit for edit in state_after.get("issue_edits", []))
+		assert f"WORKFLOW_HEAL heal_priority_label outcome=already_present priority=default_branch_ci issue=77 repo={SELF_REPO}" in result.stdout
+
+
+def test_intake_non_default_branch_ci_heal_issues_get_no_priority() -> None:
+	nightly_payload = heal.build_workflow_run_payload(
+		repo=SELF_REPO,
+		workflow_run={"id": 500, "name": "Nightly Validation Self-Test", "conclusion": "failure", "head_sha": SHA_A, "head_branch": "main", "html_url": f"https://github.com/{SELF_REPO}/actions/runs/500", "display_title": "Nightly Validation Self-Test"},
+	)
+	nightly_state = _ci_intake_state(event="schedule")
+	nightly_state["run_details"]["500"]["path"] = ".github/workflows/nightly-validation-selftest.yml"
+	nightly_state["run_details"]["500"]["name"] = "Nightly Validation Self-Test"
+	nightly_state["jobs"]["500"][0]["workflow_name"] = "Nightly Validation Self-Test"
+	autofix_state = _intake_state(jobs={"500": [{"id": 9001, "name": "review / codex-agent", "workflow_name": "AI Review", "conclusion": "failure", "steps": [{"name": "Run editor", "conclusion": "failure"}]}]}, job_logs={"9001": "2026-09-21T01:49:26.000Z ##[error]Process completed with exit code 1.\n"})
+	# The release run is verified on main, so only its workflow keeps it out.
+	gate_run = {"id": 500, "repository": {"full_name": SELF_REPO}, "head_sha": SHA_A, "html_url": f"https://github.com/{SELF_REPO}/actions/runs/500",
+		"status": "completed", "conclusion": "failure", "path": ".github/workflows/test-and-mark-stable.yml", "head_branch": "main", "name": "Test & Mark Stable Release", "pull_requests": []}
+	for payload, state, expected_reason in (
+		(_gate_run_payload(), _gate_state(run_details={"500": gate_run}), "not_ci_workflow"),
+		(_autofix_payload(), autofix_state, "not_workflow_run"),
+		(nightly_payload, nightly_state, "not_ci_workflow"),
+	):
+		result, state_after, _ = _run_intake(payload, state, diagnosis=DIAG_WORKFLOW_DEFECT, extra_env={"WORKFLOW_HEAL_DEFAULT_BRANCH": "main"})
+		assert result.returncode == 0, result.stderr + result.stdout
+		assert f"WORKFLOW_HEAL heal_priority priority=none reason={expected_reason} " in result.stdout, result.stdout
+		for issue in state_after.get("issues_created", []) + state_after.get("issues_composed", []):
+			assert heal.HEAL_PRIORITY_LABEL not in issue.get("labels", [])
+		assert not any(heal.HEAL_PRIORITY_LABEL in edit for edit in state_after.get("issue_edits", []))
+		assert "heal_priority_label" not in result.stdout
+
+
+def test_intake_heal_priority_contract() -> None:
+	text = INTAKE_SCRIPT.read_text(encoding="utf-8")
+	assert 'HEAL_PRIORITY_LABEL="ai:priority"' in text and 'HEAL_PRIORITY="none"' in text
+	# The decision runs once, after the heal issue list is built and before the budget.
+	decide_call = text.index('\n_heal_priority_decide || {')
+	issues_at = text.index('ISSUES_FILE="${RUNTIME_DIR}/heal_issues.json"')
+	assert issues_at < decide_call < text.index('python3 "${HEAL_PY}" budget', issues_at)
+	assert text.count('\n_heal_priority_decide || {') == 1
+	helper = text[text.index("_heal_priority_decide()"):decide_call]
+	assert 'python3 "${HEAL_PY}" heal-priority' in helper
+	assert "gh api" not in helper and "gh_retry" not in helper
+	# Branch and workflow come from the provenance-verified run, not the payload.
+	assert "HEAD_BRANCH" not in helper and "PAYLOAD_WORKFLOW_NAME" not in helper
+	assert '"${PROVENANCE_RUNS}"' in helper and '--head-branch "${priority_branch}"' in helper
+	assert "log \"heal_priority priority=${HEAL_PRIORITY} reason=${HEAL_PRIORITY_REASON}" in helper
+	# The issue list carries labels from the same read (§14).
+	fetch = text[text.index("_heal_fetch_issue_list()"):text.index("_heal_occurrence_login()")]
+	assert "labels: [(.labels // [])[] | .name? // empty]" in fetch
+	# Creation path: the label is added only under default_branch_ci and ensured before create.
+	open_issue = text[text.index("\n_open_issue()"):]
+	open_issue = open_issue[:open_issue.index("\n}\n")]
+	add_at = open_issue.index('label_args+=(--label "${HEAL_PRIORITY_LABEL}")')
+	assert 'if [ "${HEAL_PRIORITY}" = "default_branch_ci" ]; then' in open_issue[:add_at]
+	ensure_at = open_issue.index('ensure_label_exists "${HEAL_PRIORITY_LABEL}" "${repo}"')
+	assert add_at < ensure_at < open_issue.index("gh issue create")
+	# Occurrence path: the duplicate branch adds the missing label.
+	duplicate = text[text.index('case "${ACTION}" in\n\tduplicate)'):]
+	duplicate = duplicate[:duplicate.index("\n\t\t;;")]
+	assert '_heal_priority_label_existing "${EXISTING_REPO}" "${EXISTING}" duplicate' in duplicate
+	assert duplicate.index("_heal_record_occurrence") < duplicate.index("_heal_priority_label_existing")
+	label_existing = text[text.index("_heal_priority_label_existing()"):]
+	label_existing = label_existing[:label_existing.index("\n}\n")]
+	assert '[ "${HEAL_PRIORITY}" = "default_branch_ci" ] || return 0' in label_existing
+	assert '--add-label "${HEAL_PRIORITY_LABEL}"' in label_existing and "pull_request != true" in label_existing
+	assert text.index("_heal_priority_label_existing()") < text.index('case "${ACTION}" in\n\tduplicate)')
+	# Duplicate-issue gate: the occurrence it records relabels a listed heal issue too.
+	gate_arm = text[text.index("\t\tcomment_existing)\n"):]
+	gate_arm = gate_arm[:gate_arm.index("\n\t\t\t;;")]
+	assert '_heal_priority_label_existing "${gate_repo}" "${gate_number}" dedup_gate' in gate_arm
+	assert gate_arm.index("_heal_dedup_gate_occurrence") < gate_arm.index("_heal_priority_label_existing") < gate_arm.index("exit 0")

@@ -8,11 +8,13 @@ three places, and every test must run exactly once:
   `orchestrate-poll (0)`;
 * the remaining tests, split round-robin across the `orchestrate-poll` matrix
   groups ("Orchestrate poll process unit tests");
-* the offload subset, split across four `tests-system-python` legs
+* the offload subset, split across eight `tests-system-python` legs
   ("Orchestrate poll process offloaded unit tests"). Budget-watch issue #11155:
   `orchestrate-poll (3)`'s slice took 22m45s of its 30 minutes in run
   48865693539, so every OFFLOAD_MODULUS-th test of the post-fast-fail list
-  runs on legs with headroom instead.
+  runs on legs with headroom instead. Budget-watch issue #11291:
+  `orchestrate-poll (1)`'s slice still took 22m26s of the job's 23m08s in run
+  49336800990, so the share grew from 1/6 (four legs) to 1/3 (eight legs).
 
 Both jobs call this script, so they derive identical lists by construction.
 It writes three files into --out-dir:
@@ -33,9 +35,10 @@ from pathlib import Path
 
 FAST_FAIL_PREFIX = "test_implementation_failed_"
 # Post-fast-fail index i goes to the offload subset when
-# i % OFFLOAD_MODULUS == OFFLOAD_RESIDUE (about 1/6 of the module).
-OFFLOAD_MODULUS = 6
-OFFLOAD_RESIDUE = 5
+# i % OFFLOAD_MODULUS == OFFLOAD_RESIDUE (about 1/3 of the module since
+# #11291; it was 6 / 5, about 1/6, under #11155).
+OFFLOAD_MODULUS = 3
+OFFLOAD_RESIDUE = 2
 
 DEFAULT_MODULE = "tests/test_orchestrate_poll_process.py"
 DEFAULT_OUT_DIR = "/tmp"

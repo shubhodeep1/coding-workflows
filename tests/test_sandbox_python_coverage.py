@@ -40,6 +40,10 @@ CI_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 SANDBOX_JOB_ID = "tests-sandbox-python"
 SANDBOX_TEST_STEP_NAME = "Sandbox-image Python tests"
 SANDBOX_FAMILIES = ("clarify", "review", "codex-isolated-codex")
+# #11186: the test step's body moved out of ci.yml into this script; the step
+# runs it with a one-line `run:`.
+SANDBOX_TEST_SCRIPT = REPO_ROOT / "scripts" / "ci_sandbox_python_tests.sh"
+SANDBOX_TEST_STEP_RUN = "bash scripts/ci_sandbox_python_tests.sh"
 
 SCANNED_LAUNCH_SCRIPTS = (
 	"scripts/codex_isolated_exec.sh",
@@ -381,13 +385,19 @@ class SandboxJobWiringTest(unittest.TestCase):
 		self.assertEqual(len(steps), 1)
 		return steps[0]
 
+	def _test_step_body(self) -> str:
+		"""Script text the test step runs; pins the step's one-line `run:`."""
+		self.assertEqual(str(self._test_step().get("run") or "").strip(), SANDBOX_TEST_STEP_RUN)
+		return SANDBOX_TEST_SCRIPT.read_text(encoding="utf-8")
+
 	def test_job_runs_the_registry_for_its_family(self) -> None:
 		step = self._test_step()
 		self.assertEqual(step["env"]["CI_SANDBOX_PYTHON_FAMILY"], "${{ matrix.sandbox-family }}")
-		self.assertIn('tests/test_sandbox_python_coverage.py --print-tests "${family}"', step["run"])
-		self.assertIn('"${family_tests[@]}"', step["run"])
-		self.assertIn("scripts/sandbox_image.sh build --family", step["run"])
-		self.assertIn("scripts/codex_isolated_exec.sh image", step["run"])
+		body = self._test_step_body()
+		self.assertIn('tests/test_sandbox_python_coverage.py --print-tests "${family}"', body)
+		self.assertIn('"${family_tests[@]}"', body)
+		self.assertIn("scripts/sandbox_image.sh build --family", body)
+		self.assertIn("scripts/codex_isolated_exec.sh image", body)
 
 	def test_job_passes_no_secret_or_token(self) -> None:
 		job = _ci_jobs()[SANDBOX_JOB_ID]
@@ -400,7 +410,7 @@ class SandboxJobWiringTest(unittest.TestCase):
 			self.assertNotIn("GH_TOKEN", blob)
 
 	def test_test_container_gets_no_network_root_or_credential(self) -> None:
-		run = self._test_step()["run"]
+		run = self._test_step_body()
 		for flag in (
 			"--network none",
 			"--user 65534:65534",
@@ -423,7 +433,7 @@ class SandboxJobWiringTest(unittest.TestCase):
 	)
 
 	def test_each_sandbox_phase_has_its_own_limit(self) -> None:
-		run = self._test_step()["run"]
+		run = self._test_step_body()
 		for env_name, shell_var, phase in self.SANDBOX_PHASE_LIMITS:
 			with self.subTest(phase=phase):
 				default = re.search(r'\b' + shell_var + r'="\$\{' + env_name + r':-([1-9][0-9]*)\}"', run)
@@ -448,7 +458,7 @@ class SandboxJobWiringTest(unittest.TestCase):
 
 	def test_sandbox_phase_limits_fit_the_job_timeout(self) -> None:
 		job = _ci_jobs()[SANDBOX_JOB_ID]
-		run = self._test_step()["run"]
+		run = self._test_step_body()
 		self.assertEqual(job["timeout-minutes"], 20)
 		defaults = re.findall(r"\$\{CI_SANDBOX_PYTHON_(IMAGE|DERIVE|PYTEST)_TIMEOUT_SECS:-(\d+)\}", run)
 		self.assertEqual(sorted(name for name, _ in defaults), ["DERIVE", "IMAGE", "PYTEST"])
@@ -463,7 +473,7 @@ class SandboxJobWiringTest(unittest.TestCase):
 		self.assertLess(300, pytest_default)
 
 	def test_sandbox_pytest_names_hangs_and_kills_its_container(self) -> None:
-		run = self._test_step()["run"]
+		run = self._test_step_body()
 		for needle in (
 			'pytest_container="ci-sandbox-python-${family}-${run_tag}"',
 			'docker run --name "${pytest_container}" --rm',

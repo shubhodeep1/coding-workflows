@@ -39,6 +39,18 @@ GATED_JOBS = (
 )
 # Issue #10156 added the push-to-main delta gate (tests-main-delta).
 GATED_IF = "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (((github.event_name != 'push' || ((github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false') && (!startsWith(github.ref, 'refs/heads/orchestrator/project-') || vars.INTEGRATION_PUSH_DELTA_CI_ENABLED == 'false'))) && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true')) || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
+# Issue #11094: these three also run a selected sharded test file in a held
+# delta run; their `if:` adds one arm naming their own job id.
+OWNER_JOBS = ("orchestrate-poll", "tests-heal-plan-and-validation", "tests-system-python")
+
+
+def _gated_if(job_id: str) -> str:
+	if job_id not in OWNER_JOBS:
+		return GATED_IF
+	return GATED_IF[:-1] + (" || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'false'"
+		f" && contains(needs.tests-main-delta.outputs.delta_owner_jobs, ',{job_id},')))")
+
+
 AGGREGATE_STEP_NAME = "Require every CI job to succeed"
 
 
@@ -263,7 +275,7 @@ def test_exactly_the_test_jobs_are_gated() -> None:
 	# docs-only run, so a docs-only dispatch never runs the delta selection.
 	assert gated == sorted([*GATED_JOBS, "tests-main-delta"])
 	for job_id in GATED_JOBS:
-		assert jobs[job_id]["if"] == GATED_IF, job_id
+		assert jobs[job_id]["if"] == _gated_if(job_id), job_id
 	assert "if" not in jobs["static-checks"]
 
 

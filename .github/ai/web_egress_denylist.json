@@ -65,5 +65,11 @@
     "webhook.site",
     "workers.dev"
   ],
-  "hosts": []
+  "hosts": [
+    "api.github.com",
+    "codeload.github.com",
+    "github.com",
+    "raw.github.com",
+    "www.github.com"
+  ]
 }
