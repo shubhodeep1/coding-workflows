@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"The fix must remove the cause and ship a regression test that reproduces the failing condition: it fails on the reported head and passes with the fix. Record in the PR that you ran it both ways.\"\n  expected_change_site: PR description's Acceptance table or a PR comment (PR metadata, not a repository file)\n  confidence=[5]\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: The Acceptance table still lists every row, including the red-on-base row for tests/test_runner_scaler_bootstrap.py::test_boot_harness_does_not_read_the_host_docker_install, as \"not run\", and no PR comment records a run on the reported head d3da14cbc537 and on the fixed head. The previous autofix round left this out because the editor cannot write PR text. CI check-runs on head af609558 supply only the \"passes with the fix\" half. Severity disagreement: NIT (opus, sonnet, luna) vs MAJOR (glm); highest is MAJOR.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No code findings reported. All categories were NONE. The reviewer verified the last run's two additions: the `rootless or path is not None` guard and the `\"command not found\" not in result.stderr` assertion.)\n\nTASK_GAP:\nRequirement: \"The fix must remove the cause and ship a regression test that reproduces the failing condition: it fails on the reported head and passes with the fix. Record in the PR that you ran it both ways.\"\nExpected change site: PR description (the Acceptance table) or a PR comment. This is PR metadata, not a repository file.\nEvidence of absence: The Acceptance table still lists every row as \"not run\", including the red-on-base row. No PR comment records a run on the reported head d3da14cbc537 and on the fixed head. The code deliverables are all present.\nSEVERITY: NIT\nISSUE_CONFIDENCE: 3\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No code findings reported. All categories were NONE. The reviewer verified that the harness's restricted PATH links every command it needs and that the two latest autofix guards work as intended.)\n\nTASK_GAP:\nRequirement: \"The fix must remove the cause and ship a regression test that reproduces the failing condition: it fails on the reported head and passes with the fix. Record in the PR that you ran it both ways.\"\nExpected change site: The PR description's Acceptance table or a PR comment. This is PR metadata, not a repository file.\nEvidence of absence: The Acceptance table still shows every row as \"not run\". No comment records a run on the reported head and on the fixed head. Only the both-ways record is missing, and it needs a gate or operator step rather than a code change.\nSEVERITY: NIT\nISSUE_CONFIDENCE: 3\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No code findings reported. All categories were NONE.)\n\nTASK_GAP:\nRequirement: \"The fix must remove the cause and ship a regression test that reproduces the failing condition: it fails on the reported head and passes with the fix. Record in the PR that you ran it both ways.\"\nExpected change site: PR description or a PR comment documenting the regression test results on the reported head and the fixed version.\nEvidence of absence: The Acceptance table still marks the red-on-base test and the other listed tests \"not run.\" The comments describe sandbox failures and a test-gate pass, but do not record the regression test failing on the reported head and passing with the fix.\nSEVERITY: NIT\nISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No code findings reported. All categories were NONE. Verification notes: the `rootless or path is not None` guard at tests/test_runner_scaler_bootstrap.py:753-754 and the `command not found` assertion at tests/test_runner_scaler_bootstrap.py:810 are present and sound. runner-boot.sh is untouched, with its docker checks at tools/runner_scaler/bootstrap/runner-boot.sh:429-430 and `retry install_docker` at :482. Check-runs on head af609558 show failed_count 0.)\n\nTASK_GAP:\nRequirement: \"The fix must remove the cause and ship a regression test that reproduces the failing condition: it fails on the reported head and passes with the fix. Record in the PR that you ran it both ways.\"\nExpected change site: the PR description's Acceptance table (PR metadata) or a PR comment.\nEvidence of absence: The Acceptance table lists all four tests as \"not run\". The PR diff (changelog.d/11481-runner-boot-test-docker-stubs.md, tests/test_runner_scaler_bootstrap.py) contains no record of a red-on-base run, and no PR comment records the failing-on-reported-head run. CI check-runs on head af609558 supply the \"passes with the fix\" half, but the \"fails on the reported head\" half remains unrecorded.\nSEVERITY: MAJOR\nISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "3c09052559dc029b8cdfb89cb144e7e19d70f2f4ed565478c5a5e4f48697e089",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11484,
+    "run_id": "50249058850",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50249058850",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261218081430_72a3af1a7a",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11484,
+    "run_id": "50249058850"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-18T08:14:30Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
