@@ -46,8 +46,13 @@ if args[:1] == ["api"]:
         if state.get("graphql_fail"):
             save(); sys.stderr.write("gh: Server Error (HTTP 502)\n"); sys.exit(1)
         repo = {}
+        not_found_errors = []
         for kind, num in _re.findall(r"\b([tp])(\d+):(?:issue|issueOrPullRequest)\(number:", query):
             if kind + num in state.get("graphql_drop", []):
+                continue
+            if kind + num in state.get("graphql_not_found", []):
+                repo[kind + num] = None
+                not_found_errors.append({"type": "NOT_FOUND", "path": ["repository", kind + num], "message": "Could not resolve"})
                 continue
             src = state.get("graphql_tracking" if kind == "t" else "graphql_items", {}).get(num)
             if src is None:
@@ -56,6 +61,8 @@ if args[:1] == ["api"]:
             node.setdefault("number", int(num))
             repo[kind + num] = node
         payload = {"data": {"repository": repo}}
+        if not_found_errors:
+            payload["errors"] = not_found_errors
         if state.get("graphql_errors"):
             payload["errors"] = [{"message": "simulated"}]
         respond(payload)
@@ -1069,7 +1076,8 @@ def _stalled_project_state() -> dict:
 	return {
 		"open_tracking": [_tracking(7, "ai:comprehensive-test-pending")],
 		"graphql_tracking": {"7": _tracking_node(200, [11325], xrefs=[
-			{"__typename": "CrossReferencedEvent", "isCrossRepository": False, "source": {"__typename": "Issue", "number": 11326}},
+			# A phase issue carries the orchestrator back-reference line.
+			{"__typename": "CrossReferencedEvent", "isCrossRepository": False, "source": {"__typename": "Issue", "number": 11326, "body": "Plan\r\n\n---\n**Orchestrator metadata** (do not edit)\n- Tracking issue: #7\n- Local ID: `P1-2`\n"}},
 			# Another repository's reference never becomes a linked item.
 			{"__typename": "CrossReferencedEvent", "isCrossRepository": True, "source": {"__typename": "Issue", "number": 99}},
 		])},
@@ -1228,3 +1236,48 @@ def test_stall_check_only_mode_prints_one_line() -> None:
 		assert proc.returncode == 1, bad
 		assert "::error::APPLY_ANALYSIS_STALL_CHECK_ISSUES must be" in proc.stderr
 		assert not final.get("calls")
+
+
+def test_unrelated_cross_reference_does_not_count_as_progress() -> None:
+	"""An issue that only says `Refs #7` (like #11400 for #11324) is not a phase issue."""
+	state = _stalled_project_state()
+	state["graphql_tracking"]["7"]["timelineItems"]["nodes"].append(
+		{"__typename": "CrossReferencedEvent", "isCrossRepository": False, "source": {"__typename": "Issue", "number": 11400, "body": "Refs owner/repo#7\n- Tracking issue: #70\n"}}
+	)
+	state["graphql_items"]["11400"] = _phase_issue(1, "ai:implementing", [_label_event("ai:implementing", 1)])
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final = _run(Path(tmp), state, docs=STALL_DOCS)
+	assert proc.returncode == 0, proc.stderr
+	assert "APPLY_ANALYSIS_DISPATCHED reason=in_flight_stalled stalled=7 idle_hours=25" in proc.stdout
+	assert "p11400:" not in final["graphql_queries"][1]
+	assert "p11326:issueOrPullRequest(number:11326)" in final["graphql_queries"][1]
+
+
+def test_not_found_linked_item_is_dropped_not_failed() -> None:
+	state = {**_stalled_project_state(), "graphql_not_found": ["p11326"]}
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final = _run(Path(tmp), state, docs=STALL_DOCS)
+	assert proc.returncode == 0, proc.stderr
+	assert "stall_check_failed" not in proc.stdout
+	assert "APPLY_ANALYSIS_DISPATCHED reason=in_flight_stalled stalled=7 idle_hours=25" in proc.stdout
+	assert len(final["dispatches"]) == 1
+
+
+def test_validation_label_change_counts_as_progress() -> None:
+	state = _stalled_project_state()
+	state["graphql_items"]["11325"]["timelineItems"]["nodes"].append(_label_event("ai:validating", 3))
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final = _run(Path(tmp), state, docs=STALL_DOCS)
+	assert "APPLY_ANALYSIS_SKIPPED reason=project_in_flight tracking_issues=7" in proc.stdout
+	assert not final.get("dispatches")
+
+
+def test_excluded_open_project_still_counts_toward_the_cap() -> None:
+	state = _stalled_project_state()
+	state["open_tracking"].append(_tracking(8, "ai:comprehensive-test-pending"))
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final = _run(Path(tmp), state, docs=STALL_DOCS, env={"APPLY_ANALYSIS_IN_FLIGHT_EXCLUDE_ISSUE": "8"})
+	assert proc.returncode == 0, proc.stderr
+	assert "APPLY_ANALYSIS_STALL_CHECK outcome=ok stalled=7 active=none" in proc.stdout
+	assert "APPLY_ANALYSIS_SKIPPED reason=projects_at_cap tracking_issues=7,8 max_projects=2" in proc.stdout
+	assert not final.get("dispatches")

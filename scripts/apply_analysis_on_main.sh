@@ -236,10 +236,13 @@ if ! [[ "${APPLY_ANALYSIS_MAX_PROJECTS}" =~ ^[1-9][0-9]{0,5}$ ]]; then
 fi
 APPLY_ANALYSIS_STALL_CHECK_ONLY="${APPLY_ANALYSIS_STALL_CHECK_ONLY:-false}"
 APPLY_ANALYSIS_STALL_CHECK_ISSUES="${APPLY_ANALYSIS_STALL_CHECK_ISSUES:-}"
-# Phase labels whose add or remove counts as progress. Fixed internal list
-# (the core phase labels; a subset of the issue_phase group of
-# .github/ai/label_contract.v1.json), not an env var.
-APPLY_ANALYSIS_PHASE_LABELS_JSON='["ai:clarification","ai:planning","ai:awaiting-approval","ai:implementing","ai:done","ai:ready-to-merge","ai:merged"]'
+# Phase labels whose add or remove counts as progress. Fixed internal list,
+# not an env var: the stage labels of PHASE_LABELS_PRIORITY in
+# scripts/orchestrate_lib.py, including the validation, review-blocked and
+# security-pass stages. Human and dependency latches (ai:needs-human,
+# ai:blocked, ai:waiting-on-dependency) and the *-failed workflow labels are
+# left out on purpose: moving into them is not forward progress.
+APPLY_ANALYSIS_PHASE_LABELS_JSON='["ai:clarification","ai:planning","ai:awaiting-approval","ai:implementing","ai:done","ai:validating","ai:validation-fixing","ai:validation-recovery","ai:validated","ai:validation-failed","ai:review-blocked","ai:security-pass","ai:security-pass-fixing","ai:security-pass-failed","ai:ready-to-merge","ai:merged"]'
 APPLY_ANALYSIS_STALL_ALERT_TIMED_OUT=false
 apply_analysis_stall_dispatch=false
 # Same setting the poller uses for its marker parser: comment authors whose
@@ -453,13 +456,16 @@ orchestrate_run_in_flight()
 	return 1
 }
 
-# apply_analysis_graphql_call <query>
+# apply_analysis_graphql_call <query> [allow_item_not_found]
 # One `gh api graphql` call with the repository owner/name as variables.
 # Prints the response; non-zero when the call failed, the response carries
 # `errors`, or `.data.repository` is not an object (callers fail closed).
+# With allow_item_not_found=true, NOT_FOUND errors on `p<n>` aliases only
+# (a deleted or transferred linked item) are accepted; the alias is null.
 apply_analysis_graphql_call()
 {
 	local query="$1"
+	local allow_item_not_found="${2:-false}"
 	local owner="${GITHUB_REPOSITORY%%/*}"
 	local name="${GITHUB_REPOSITORY#*/}"
 	local response err_file err_line
@@ -476,7 +482,10 @@ apply_analysis_graphql_call()
 		return 1
 	fi
 	rm -f "${err_file}"
-	if ! printf '%s' "${response}" | jq -e 'type == "object" and (((.errors // []) | length) == 0) and ((.data.repository? // null) | type) == "object"' >/dev/null 2>&1; then
+	[ "${allow_item_not_found}" = "true" ] || allow_item_not_found=false
+	if ! printf '%s' "${response}" | jq -e --argjson allow "${allow_item_not_found}" 'type == "object" and ((.data.repository? // null) | type) == "object"
+		and ((.errors // []) | type == "array" and all(.[]; $allow and type == "object" and .type == "NOT_FOUND"
+			and ((.path // []) | type == "array" and length == 2 and .[0] == "repository" and (.[1] | type == "string" and test("^p[1-9][0-9]*$")))))' >/dev/null 2>&1; then
 		echo "::warning::Apply-analysis stall check: GraphQL progress read returned errors or no repository data." >&2
 		return 1
 	fi
@@ -504,7 +513,11 @@ apply_analysis_graphql_call()
 # force pushes, commits and merges. Comments, cross-reference times and
 # updatedAt never count, so ORCHESTRATOR_STATE_V2 comments cannot reset the
 # clock. Linked items are the tracking body's `**<id>**: #<n>` rows plus
-# same-repository cross-reference sources.
+# same-repository cross-reference sources whose body carries the orchestrator
+# back-reference line `- Tracking issue: #<T>` (TRACKING_ISSUE_LINE_RE in
+# scripts/orchestrate_lib.py), so an unrelated issue or PR that only mentions
+# the tracking issue (`Refs #<T>`) never resets the clock. A linked item that
+# no longer resolves (NOT_FOUND) adds no times instead of failing the read.
 # Audited calls: open_tracking_issue_numbers returns numbers only; no other
 # call in this script reads timelines.
 apply_analysis_progress_read()
@@ -521,12 +534,14 @@ apply_analysis_progress_read()
 	fi
 	pr_frag="number createdAt mergedAt timelineItems(itemTypes:[HEAD_REF_FORCE_PUSHED_EVENT,PULL_REQUEST_COMMIT,MERGED_EVENT,LABELED_EVENT,UNLABELED_EVENT],last:30){nodes{__typename ... on HeadRefForcePushedEvent{createdAt} ... on PullRequestCommit{commit{committedDate}} ... on MergedEvent{createdAt} ${label_frag}}}"
 	for n in "${tracking_list[@]}"; do
-		aliases+=" t${n}:issue(number:${n}){number createdAt body timelineItems(itemTypes:[LABELED_EVENT,UNLABELED_EVENT,CROSS_REFERENCED_EVENT],last:100){nodes{__typename ${label_frag} ... on CrossReferencedEvent{isCrossRepository source{__typename ... on Issue{number} ... on PullRequest{number}}}}}}"
+		aliases+=" t${n}:issue(number:${n}){number createdAt body timelineItems(itemTypes:[LABELED_EVENT,UNLABELED_EVENT,CROSS_REFERENCED_EVENT],last:100){nodes{__typename ${label_frag} ... on CrossReferencedEvent{isCrossRepository source{__typename ... on Issue{number body} ... on PullRequest{number body}}}}}}"
 	done
 	query="query(\$owner:String!,\$name:String!){repository(owner:\$owner,name:\$name){${aliases} }}"
 	read1="$(apply_analysis_graphql_call "${query}")" || return 1
 	# {"<T>": [linked numbers]}; a missing or mismatched alias is an error.
 	links_json="$(printf '%s' "${read1}" | jq -c --arg csv "${tracking_csv}" '
+		def backref($t): (if type == "string" then . else "" end)
+			| any(split("\n")[]; test("^[ \\t]*(-[ \\t]*)?(\\*\\*Tracking issue:\\*\\*|Tracking issue:)[ \\t]*#\($t)[ \\t\\r]*$"));
 		.data.repository as $r
 		| reduce ($csv | split(",")[] | tonumber) as $t ({};
 			($r["t\($t)"]) as $node
@@ -534,7 +549,7 @@ apply_analysis_progress_read()
 			| .[($t | tostring)] = ([
 				(($node.body // "") | if type == "string" then . else "" end | scan("\\*\\*[^*\\n]+\\*\\*: #([0-9]+)") | .[0] | tonumber),
 				((($node.timelineItems // {}).nodes // [])[]? | select(type == "object" and .__typename == "CrossReferencedEvent" and .isCrossRepository == false)
-					| (.source.number? // empty) | select(type == "number"))
+					| .source | select(type == "object" and (.body | backref($t))) | (.number? // empty) | select(type == "number"))
 			  ] | map(select(. > 0 and . != $t)) | unique))' 2>/dev/null)" || return 1
 	mapfile -t linked_list < <(printf '%s' "${links_json}" | jq -r '[.[][]] | unique | .[]' 2>/dev/null || true)
 	if [ "${#linked_list[@]}" -gt 200 ]; then
@@ -553,7 +568,7 @@ apply_analysis_progress_read()
 			page_aliases+=" p${n}:issueOrPullRequest(number:${n}){__typename ... on Issue{number state createdAt labels(first:20){nodes{name}} timelineItems(itemTypes:[LABELED_EVENT,UNLABELED_EVENT,CROSS_REFERENCED_EVENT,CONNECTED_EVENT],last:50){nodes{__typename ${label_frag} ... on CrossReferencedEvent{isCrossRepository source{__typename ... on PullRequest{${pr_frag}}}} ... on ConnectedEvent{isCrossRepository source{__typename ... on PullRequest{${pr_frag}}} subject{__typename ... on PullRequest{${pr_frag}}}}}}} ... on PullRequest{${pr_frag}}}"
 		done
 		query="query(\$owner:String!,\$name:String!){repository(owner:\$owner,name:\$name){${page_aliases} }}"
-		if ! read2="$(apply_analysis_graphql_call "${query}")"; then
+		if ! read2="$(apply_analysis_graphql_call "${query}" true)"; then
 			rm -f "${items_file}"
 			return 1
 		fi
@@ -574,6 +589,8 @@ apply_analysis_progress_read()
 		def pr_times:
 			(.createdAt | ts),
 			(if .mergedAt != null then (.mergedAt | ts) else empty end),
+			# GraphQL has no event for an ordinary push: committedDate stands in
+			# for its time. A rebase shows up as a HeadRefForcePushedEvent.
 			(tl[] | if .__typename == "HeadRefForcePushedEvent" or .__typename == "MergedEvent" then (.createdAt | ts)
 				elif .__typename == "PullRequestCommit" then (.commit.committedDate | ts)
 				elif (.__typename == "LabeledEvent" or .__typename == "UnlabeledEvent") and isphase then (.createdAt | ts)
@@ -591,7 +608,8 @@ apply_analysis_progress_read()
 		| reduce ($links | keys[]) as $k ({};
 			($r["t\($k)"]) as $t
 			| [$links[$k][] as $n | ($it["p\($n)"]) as $node
-				| if ($node | type) != "object" or $node.number != $n then error("alias p\($n) missing") else $node end] as $linked
+				| if $node == null and ($it | has("p\($n)")) then empty
+				  elif ($node | type) != "object" or $node.number != $n then error("alias p\($n) missing") else $node end] as $linked
 			| .[$k] = {
 				last_progress_epoch: ([($t.createdAt | ts), ($t | label_times), ($linked[] | item_times)] | max | floor),
 				open_phases: [$linked[] | select(.__typename == "Issue" and .state == "OPEN")
@@ -913,6 +931,11 @@ if is_truthy "${APPLY_ANALYSIS_LIST_ONLY}"; then
 fi
 
 in_flight_json="$(open_tracking_issue_numbers "${APPLY_ANALYSIS_TRACKING_LABEL}")"
+# The project cap counts every open tracking issue, including the one
+# APPLY_ANALYSIS_IN_FLIGHT_EXCLUDE_ISSUE names: the poller's verifying
+# dispatch excludes its own project, which is still open (#11400).
+in_flight_open_total="$(printf '%s' "${in_flight_json}" | jq -r 'length')"
+in_flight_open_csv="$(printf '%s' "${in_flight_json}" | jq -r 'join(",")')"
 if [ -n "${APPLY_ANALYSIS_IN_FLIGHT_EXCLUDE_ISSUE}" ]; then
 	in_flight_json="$(printf '%s' "${in_flight_json}" | jq -c --argjson n "${APPLY_ANALYSIS_IN_FLIGHT_EXCLUDE_ISSUE}" '[.[] | select(. != $n)]')"
 fi
@@ -934,8 +957,12 @@ if [ "${in_flight_count}" -gt 0 ]; then
 	if [ -n "${APPLY_ANALYSIS_ACTIVE_CSV}" ] || [ -z "${APPLY_ANALYSIS_STALLED_CSV}" ]; then
 		skip_dispatch project_in_flight "tracking_issues=${in_flight_csv}"
 	fi
-	if [ "${in_flight_count}" -ge "${APPLY_ANALYSIS_MAX_PROJECTS}" ]; then
-		skip_dispatch projects_at_cap "tracking_issues=${in_flight_csv} max_projects=${APPLY_ANALYSIS_MAX_PROJECTS}"
+	# Check-then-dispatch, no reservation: a promote cycle and a poller
+	# verifying dispatch that overlap before either run is visible can open
+	# one project over the cap (the same accepted window as project_in_flight;
+	# orchestrate_run_in_flight below narrows it).
+	if [ "${in_flight_open_total}" -ge "${APPLY_ANALYSIS_MAX_PROJECTS}" ]; then
+		skip_dispatch projects_at_cap "tracking_issues=${in_flight_open_csv} max_projects=${APPLY_ANALYSIS_MAX_PROJECTS}"
 	fi
 	apply_analysis_stall_dispatch=true
 fi
