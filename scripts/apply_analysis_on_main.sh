@@ -1038,6 +1038,13 @@ if [ "${apply_analysis_stall_dispatch}" = "true" ] && [ -n "${APPLY_ANALYSIS_DOC
 		fi
 	done <<< "${docs_output}"
 	docs_output="${stall_audit_docs}${stall_other_docs}"
+	# The marker cap (APPLY_ANALYSIS_MAX_MARKER_SEARCHES) can end the past-cap
+	# audit search before it reaches an audit doc. The run still dispatches the
+	# newest unprocessed doc it found (skipping would bring back the starvation
+	# #11400 fixes), but says so: stderr only, stdout is parsed by callers.
+	if [ -z "${stall_audit_docs}" ] && [ "${docs_rc}" -eq 3 ]; then
+		echo "::warning::Apply-analysis stall dispatch: the marker-search cap (APPLY_ANALYSIS_MAX_MARKER_SEARCHES=${APPLY_ANALYSIS_MAX_MARKER_SEARCHES}) stopped the scan before an unprocessed audit doc was found; dispatching the newest other doc instead. Record abandoned marker docs in ${APPLY_ANALYSIS_REPORT_PATH} to clear the backlog." >&2
+	fi
 fi
 # The first unprocessed doc that still exists on the dispatch branch tip; the
 # plan and implement stages read the doc from that branch, not from this

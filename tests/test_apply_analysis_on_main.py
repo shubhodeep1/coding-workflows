@@ -1314,3 +1314,22 @@ def test_no_stall_keeps_the_candidate_cap_in_list_only_mode() -> None:
 		proc, _ = _run(Path(tmp), {"open_tracking": []}, docs=docs, env={"APPLY_ANALYSIS_LIST_ONLY": "true"})
 	assert proc.returncode == 0, proc.stderr
 	assert "APPLY_ANALYSIS_CANDIDATES count=3 docs=analysis/workflow-optimization-2026-12-17.md,analysis/workflow-optimization-2026-12-16.md,analysis/workflow-optimization-2026-12-15.md" in proc.stdout
+
+
+def test_stall_dispatch_capped_behind_markers_warns_and_dispatches_the_other_doc() -> None:
+	"""The marker cap ends the past-cap audit search: the run still dispatches, with a warning."""
+	docs = [
+		"analysis/workflow-optimization-2026-12-17.md",
+		"analysis/workflow-optimization-2026-12-16.md",
+		"analysis/workflow-optimization-2026-12-15.md",
+		"analysis/issue-pr-audit-2026-12-14.md",
+	]
+	state = {**_stalled_project_state(), "search_hits": {docs[1]: 1, docs[2]: 1}}
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final = _run(Path(tmp), state, docs=docs, env={"APPLY_ANALYSIS_MAX_MARKER_SEARCHES": "2"})
+	assert proc.returncode == 0, proc.stderr
+	assert "APPLY_ANALYSIS_DISPATCHED doc=analysis/workflow-optimization-2026-12-17.md role=proving" in proc.stdout
+	assert "APPLY_ANALYSIS_DISPATCHED reason=in_flight_stalled stalled=7 idle_hours=25" in proc.stdout
+	assert "::warning::Apply-analysis stall dispatch: the marker-search cap" in proc.stderr
+	assert "::warning::" not in proc.stdout
+	assert len(final["dispatches"]) == 1
