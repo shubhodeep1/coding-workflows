@@ -18,6 +18,15 @@
 #   APPLY_ANALYSIS_SKIPPED reason=disabled                   kill switch
 #   APPLY_ANALYSIS_SKIPPED reason=project_in_flight          an open tracking issue
 #                                                            still carries the label
+#                                                            and has progressed in the
+#                                                            last APPLY_ANALYSIS_STALL_HOURS
+#                                                            (or the stall check failed:
+#                                                            APPLY_ANALYSIS_STALL_CHECK
+#                                                            outcome=failed reason=stall_check_failed)
+#   APPLY_ANALYSIS_SKIPPED reason=projects_at_cap            every in-flight project is
+#                                                            stalled, but
+#                                                            APPLY_ANALYSIS_MAX_PROJECTS are
+#                                                            already open (#11400)
 #   APPLY_ANALYSIS_SKIPPED reason=orchestrate_run_in_flight  the orchestrator
 #                                                            workflow is queued or
 #                                                            running (its tracking
@@ -48,6 +57,12 @@
 #                                                            the scan
 #   APPLY_ANALYSIS_IN_FLIGHT_DOCS count=<n> docs=<a,b>       in-flight-docs mode
 #   APPLY_ANALYSIS_DISPATCHED doc=<path> role=<role>
+#   APPLY_ANALYSIS_DISPATCHED reason=in_flight_stalled stalled=<n,...> idle_hours=<h>
+#                                                            second line after a dispatch
+#                                                            the stall rule let through
+#   APPLY_ANALYSIS_STALL_CHECK outcome=ok|failed|disabled ... stall check result
+#                                                            (dispatch mode and
+#                                                            stall-check-only mode)
 #   APPLY_ANALYSIS_CANDIDATE_CAP raised_to=<n> reason=promote_cycle_min_docs
 #                                                            (stderr) PROMOTE_CYCLE_MIN_DOCS
 #                                                            raised the candidate cap
@@ -120,6 +135,28 @@
 #   APPLY_ANALYSIS_MAX_MARKER_SEARCHES         default 20; marker-skipped docs before the
 #                                              scan stops (rc 3, capped_behind_markers)
 #   PROMOTE_CYCLE_MIN_DOCS                     read only to raise the candidate cap
+#   APPLY_ANALYSIS_STALL_HOURS                 default 24; an in-flight project with no
+#                                              progress for this many hours stops
+#                                              blocking the queue (#11400); 0 turns the
+#                                              stall rule off (today's project_in_flight)
+#   APPLY_ANALYSIS_MAX_PROJECTS                default 2; most apply-analysis projects
+#                                              open at once, stalled or not
+#   APPLY_ANALYSIS_STALL_CHECK_ONLY            true: print one APPLY_ANALYSIS_STALL_CHECK
+#                                              line for APPLY_ANALYSIS_STALL_CHECK_ISSUES
+#                                              and exit (read-only; used by the promote
+#                                              cycle's hold guard)
+#   APPLY_ANALYSIS_STALL_CHECK_ISSUES          CSV of tracking issue numbers (at most 100)
+#   TG_BOT_SECRET, TG_ADMIN_CHAT_ID / TG_CHAT_ID, ALERT_MSG_LEVEL
+#                                              Telegram settings for the one WARNING sent
+#                                              when the stall rule dispatches (best effort)
+#
+# Stall time-box (#11400): one project at a time stays the normal case, but a
+# project whose tracking issue, phase issues and pull requests show no
+# progress (a phase-label change, a PR opened, a push or a merge) for
+# APPLY_ANALYSIS_STALL_HOURS no longer blocks the queue. Comments, such as the
+# hourly ORCHESTRATOR_STATE_V2 bookkeeping, never count. A stall dispatch
+# prefers the newest APPLY_ANALYSIS_DOC_GLOB_EXTRA (audit) doc. A failed or
+# incomplete progress read keeps today's project_in_flight skip.
 
 set -euo pipefail
 
@@ -145,6 +182,12 @@ declare -F zombie_queued_log_ignored >/dev/null 2>&1 || zombie_queued_log_ignore
 	cat >/dev/null 2>&1 || true
 	return 0
 }
+# Telegram helpers for the stall-dispatch WARNING (#11400); fail open when absent.
+if [ -r "${SCRIPT_DIR}/tg_helpers.sh" ]; then
+	# shellcheck source=tg_helpers.sh
+	# shellcheck disable=SC1091
+	source "${SCRIPT_DIR}/tg_helpers.sh" || true
+fi
 
 APPLY_ANALYSIS_SOURCE_DOC_MARKER="apply-analysis-source-doc"
 APPLY_ANALYSIS_ON_MAIN_ENABLED="${APPLY_ANALYSIS_ON_MAIN_ENABLED:-true}"
@@ -179,6 +222,26 @@ for apply_analysis_cap_env in APPLY_ANALYSIS_MAX_CANDIDATES:3 APPLY_ANALYSIS_MAX
 		printf -v "${apply_analysis_cap_name}" '%s' "${apply_analysis_cap_default}"
 	fi
 done
+# Stall time-box settings (#11400). Bounded integers so the hours-to-seconds
+# product cannot overflow; no leading zero (bash would read it as octal).
+APPLY_ANALYSIS_STALL_HOURS="${APPLY_ANALYSIS_STALL_HOURS:-24}"
+if ! [[ "${APPLY_ANALYSIS_STALL_HOURS}" =~ ^(0|[1-9][0-9]{0,5})$ ]]; then
+	printf '::warning::APPLY_ANALYSIS_STALL_HOURS must be an integer from 0 to 999999 (got %q); using 24.\n' "$(printf '%s' "${APPLY_ANALYSIS_STALL_HOURS}" | cut -c1-40)" >&2
+	APPLY_ANALYSIS_STALL_HOURS=24
+fi
+APPLY_ANALYSIS_MAX_PROJECTS="${APPLY_ANALYSIS_MAX_PROJECTS:-2}"
+if ! [[ "${APPLY_ANALYSIS_MAX_PROJECTS}" =~ ^[1-9][0-9]{0,5}$ ]]; then
+	printf '::warning::APPLY_ANALYSIS_MAX_PROJECTS must be a positive integer from 1 to 999999 (got %q); using 2.\n' "$(printf '%s' "${APPLY_ANALYSIS_MAX_PROJECTS}" | cut -c1-40)" >&2
+	APPLY_ANALYSIS_MAX_PROJECTS=2
+fi
+APPLY_ANALYSIS_STALL_CHECK_ONLY="${APPLY_ANALYSIS_STALL_CHECK_ONLY:-false}"
+APPLY_ANALYSIS_STALL_CHECK_ISSUES="${APPLY_ANALYSIS_STALL_CHECK_ISSUES:-}"
+# Phase labels whose add or remove counts as progress. Fixed internal list
+# (the core phase labels; a subset of the issue_phase group of
+# .github/ai/label_contract.v1.json), not an env var.
+APPLY_ANALYSIS_PHASE_LABELS_JSON='["ai:clarification","ai:planning","ai:awaiting-approval","ai:implementing","ai:done","ai:ready-to-merge","ai:merged"]'
+APPLY_ANALYSIS_STALL_ALERT_TIMED_OUT=false
+apply_analysis_stall_dispatch=false
 # Same setting the poller uses for its marker parser: comment authors whose
 # author_association is listed (plus github-actions[bot]) may vouch that a
 # doc was dispatched before. Anyone else's comment is ignored.
@@ -390,6 +453,241 @@ orchestrate_run_in_flight()
 	return 1
 }
 
+# apply_analysis_graphql_call <query>
+# One `gh api graphql` call with the repository owner/name as variables.
+# Prints the response; non-zero when the call failed, the response carries
+# `errors`, or `.data.repository` is not an object (callers fail closed).
+apply_analysis_graphql_call()
+{
+	local query="$1"
+	local owner="${GITHUB_REPOSITORY%%/*}"
+	local name="${GITHUB_REPOSITORY#*/}"
+	local response err_file err_line
+	if ! [[ "${owner}" =~ ^[A-Za-z0-9_.-]+$ ]] || ! [[ "${name}" =~ ^[A-Za-z0-9_.-]+$ ]]; then
+		return 1
+	fi
+	err_file="$(mktemp)" || return 1
+	if ! response="$(gh_retry gh api graphql -f query="${query}" -f owner="${owner}" -f name="${name}" 2>"${err_file}")"; then
+		# One short, single-line reason: the last stderr line, without a
+		# leading workflow-command prefix.
+		err_line="$(grep -v '^[[:space:]]*$' "${err_file}" 2>/dev/null | tail -n1 | sed 's/^::[a-z]*:://' | tr -d '\r' | tr -c '[:print:]' ' ' | cut -c1-120 | tr -s ':' | sed 's/::/: :/g' || true)"
+		rm -f "${err_file}"
+		echo "::warning::Apply-analysis stall check: GraphQL progress read failed: ${err_line:-no error output}" >&2
+		return 1
+	fi
+	rm -f "${err_file}"
+	if ! printf '%s' "${response}" | jq -e 'type == "object" and (((.errors // []) | length) == 0) and ((.data.repository? // null) | type) == "object"' >/dev/null 2>&1; then
+		echo "::warning::Apply-analysis stall check: GraphQL progress read returned errors or no repository data." >&2
+		return 1
+	fi
+	printf '%s\n' "${response}"
+}
+
+# apply_analysis_progress_read <tracking_csv>
+# The single progress check of the stall time-box (#11400); the promote
+# cycle's hold guard reaches it through APPLY_ANALYSIS_STALL_CHECK_ONLY.
+# Batching contract (§14):
+#   input   CSV of up to 100 tracking issue numbers (^[1-9][0-9]*$ each), the
+#           numbers open_tracking_issue_numbers already returned.
+#   output  one compact JSON object on stdout:
+#           {"<T>":{"last_progress_epoch":<n>,"open_phases":[{"number":N,"label":"ai:..."}]}}
+#   calls   1 aliased read over the tracking issues (createdAt, body, label and
+#           cross-reference timeline) + ceil(linked/50) aliased reads over the
+#           linked phase issues and pull requests (at most 200 linked, so at
+#           most 5 calls). Never a per-item loop.
+#   failure non-zero on a failed call, `errors` in a response, a missing or
+#           mismatched alias, an unparseable timestamp, more than 100 tracking
+#           issues or more than 200 linked items; callers keep today's
+#           project_in_flight skip (stall_check_failed).
+# Progress: createdAt of the tracking issue, phase issues and PRs; phase-label
+# (APPLY_ANALYSIS_PHASE_LABELS_JSON) LabeledEvent/UnlabeledEvent times; PR
+# force pushes, commits and merges. Comments, cross-reference times and
+# updatedAt never count, so ORCHESTRATOR_STATE_V2 comments cannot reset the
+# clock. Linked items are the tracking body's `**<id>**: #<n>` rows plus
+# same-repository cross-reference sources.
+# Audited calls: open_tracking_issue_numbers returns numbers only; no other
+# call in this script reads timelines.
+apply_analysis_progress_read()
+{
+	local tracking_csv="$1"
+	local -a tracking_list=() linked_list=()
+	local aliases="" page_aliases n i query read1 read2 links_json items_file merged rc=0
+	local label_frag='... on LabeledEvent{createdAt label{name}} ... on UnlabeledEvent{createdAt label{name}}'
+	local pr_frag
+	[[ "${tracking_csv}" =~ ^[1-9][0-9]*(,[1-9][0-9]*)*$ ]] || return 1
+	IFS=',' read -r -a tracking_list <<< "${tracking_csv}"
+	if [ "${#tracking_list[@]}" -lt 1 ] || [ "${#tracking_list[@]}" -gt 100 ]; then
+		return 1
+	fi
+	pr_frag="number createdAt mergedAt timelineItems(itemTypes:[HEAD_REF_FORCE_PUSHED_EVENT,PULL_REQUEST_COMMIT,MERGED_EVENT,LABELED_EVENT,UNLABELED_EVENT],last:30){nodes{__typename ... on HeadRefForcePushedEvent{createdAt} ... on PullRequestCommit{commit{committedDate}} ... on MergedEvent{createdAt} ${label_frag}}}"
+	for n in "${tracking_list[@]}"; do
+		aliases+=" t${n}:issue(number:${n}){number createdAt body timelineItems(itemTypes:[LABELED_EVENT,UNLABELED_EVENT,CROSS_REFERENCED_EVENT],last:100){nodes{__typename ${label_frag} ... on CrossReferencedEvent{isCrossRepository source{__typename ... on Issue{number} ... on PullRequest{number}}}}}}"
+	done
+	query="query(\$owner:String!,\$name:String!){repository(owner:\$owner,name:\$name){${aliases} }}"
+	read1="$(apply_analysis_graphql_call "${query}")" || return 1
+	# {"<T>": [linked numbers]}; a missing or mismatched alias is an error.
+	links_json="$(printf '%s' "${read1}" | jq -c --arg csv "${tracking_csv}" '
+		.data.repository as $r
+		| reduce ($csv | split(",")[] | tonumber) as $t ({};
+			($r["t\($t)"]) as $node
+			| if ($node | type) != "object" or $node.number != $t then error("alias t\($t) missing") else . end
+			| .[($t | tostring)] = ([
+				(($node.body // "") | if type == "string" then . else "" end | scan("\\*\\*[^*\\n]+\\*\\*: #([0-9]+)") | .[0] | tonumber),
+				((($node.timelineItems // {}).nodes // [])[]? | select(type == "object" and .__typename == "CrossReferencedEvent" and .isCrossRepository == false)
+					| (.source.number? // empty) | select(type == "number"))
+			  ] | map(select(. > 0 and . != $t)) | unique))' 2>/dev/null)" || return 1
+	mapfile -t linked_list < <(printf '%s' "${links_json}" | jq -r '[.[][]] | unique | .[]' 2>/dev/null || true)
+	if [ "${#linked_list[@]}" -gt 200 ]; then
+		echo "::warning::Apply-analysis stall check: ${#linked_list[@]} linked items exceed the 200-item bound." >&2
+		return 1
+	fi
+	items_file="$(mktemp)" || return 1
+	printf '{}' > "${items_file}"
+	for (( i = 0; i < ${#linked_list[@]}; i += 50 )); do
+		page_aliases=""
+		for n in "${linked_list[@]:i:50}"; do
+			if ! [[ "${n}" =~ ^[1-9][0-9]*$ ]]; then
+				rm -f "${items_file}"
+				return 1
+			fi
+			page_aliases+=" p${n}:issueOrPullRequest(number:${n}){__typename ... on Issue{number state createdAt labels(first:20){nodes{name}} timelineItems(itemTypes:[LABELED_EVENT,UNLABELED_EVENT,CROSS_REFERENCED_EVENT,CONNECTED_EVENT],last:50){nodes{__typename ${label_frag} ... on CrossReferencedEvent{isCrossRepository source{__typename ... on PullRequest{${pr_frag}}}} ... on ConnectedEvent{isCrossRepository source{__typename ... on PullRequest{${pr_frag}}} subject{__typename ... on PullRequest{${pr_frag}}}}}}} ... on PullRequest{${pr_frag}}}"
+		done
+		query="query(\$owner:String!,\$name:String!){repository(owner:\$owner,name:\$name){${page_aliases} }}"
+		if ! read2="$(apply_analysis_graphql_call "${query}")"; then
+			rm -f "${items_file}"
+			return 1
+		fi
+		if ! merged="$(printf '%s' "${read2}" | jq -c --slurpfile cur "${items_file}" '$cur[0] + .data.repository' 2>/dev/null)"; then
+			rm -f "${items_file}"
+			return 1
+		fi
+		printf '%s' "${merged}" > "${items_file}"
+	done
+	printf '%s' "${read1}" | jq -c \
+		--slurpfile items "${items_file}" \
+		--argjson links "${links_json}" \
+		--argjson P "${APPLY_ANALYSIS_PHASE_LABELS_JSON}" '
+		def ts: if type == "string" then fromdateiso8601 else error("unparseable timestamp") end;
+		def isphase: (((.label // {}) | if type == "object" then (.name // "") else "" end)) as $l | ($P | index($l)) != null;
+		def tl: [((.timelineItems // {}).nodes // [])[]? | select(type == "object")];
+		def label_times: tl[] | select((.__typename == "LabeledEvent" or .__typename == "UnlabeledEvent") and isphase) | .createdAt | ts;
+		def pr_times:
+			(.createdAt | ts),
+			(if .mergedAt != null then (.mergedAt | ts) else empty end),
+			(tl[] | if .__typename == "HeadRefForcePushedEvent" or .__typename == "MergedEvent" then (.createdAt | ts)
+				elif .__typename == "PullRequestCommit" then (.commit.committedDate | ts)
+				elif (.__typename == "LabeledEvent" or .__typename == "UnlabeledEvent") and isphase then (.createdAt | ts)
+				else empty end);
+		def item_times:
+			if .__typename == "PullRequest" then pr_times
+			else
+				(.createdAt | ts),
+				label_times,
+				(tl[] | select((.__typename == "CrossReferencedEvent" or .__typename == "ConnectedEvent") and .isCrossRepository == false)
+					| (.source, .subject) | select(type == "object" and .__typename == "PullRequest") | pr_times)
+			end;
+		.data.repository as $r
+		| ($items[0] // {}) as $it
+		| reduce ($links | keys[]) as $k ({};
+			($r["t\($k)"]) as $t
+			| [$links[$k][] as $n | ($it["p\($n)"]) as $node
+				| if ($node | type) != "object" or $node.number != $n then error("alias p\($n) missing") else $node end] as $linked
+			| .[$k] = {
+				last_progress_epoch: ([($t.createdAt | ts), ($t | label_times), ($linked[] | item_times)] | max | floor),
+				open_phases: [$linked[] | select(.__typename == "Issue" and .state == "OPEN")
+					| . as $i
+					| ([$P[] as $p | select(any(((($i.labels // {}).nodes) // [])[]?; (.name? // "") == $p)) | $p] | first) as $l
+					| select($l != null) | {number: $i.number, label: $l}]
+			})' 2>/dev/null || rc=$?
+	rm -f "${items_file}"
+	return "${rc}"
+}
+
+# apply_analysis_stall_classify <tracking_csv>
+# Runs apply_analysis_progress_read and sets APPLY_ANALYSIS_STALLED_CSV,
+# APPLY_ANALYSIS_ACTIVE_CSV, APPLY_ANALYSIS_IDLE_SECS_PAIRS (n:secs,...),
+# APPLY_ANALYSIS_MIN_IDLE_HOURS (floor of the smallest stalled idle time) and
+# APPLY_ANALYSIS_STALL_REASON_TEXT (up to 5 open phase issues as `#N <label>`,
+# built from numbers and the fixed label list only, never titles). An issue is
+# stalled when it has not progressed for APPLY_ANALYSIS_STALL_HOURS. Returns 1
+# when the progress read failed. Runs in the calling shell (sets globals).
+apply_analysis_stall_classify()
+{
+	local tracking_csv="$1"
+	local progress now stall_secs classified
+	local -a classified_lines=()
+	APPLY_ANALYSIS_STALLED_CSV=""
+	APPLY_ANALYSIS_ACTIVE_CSV=""
+	APPLY_ANALYSIS_IDLE_SECS_PAIRS=""
+	APPLY_ANALYSIS_MIN_IDLE_HOURS=""
+	APPLY_ANALYSIS_STALL_REASON_TEXT=""
+	progress="$(apply_analysis_progress_read "${tracking_csv}")" || return 1
+	[ -n "${progress}" ] || return 1
+	now="$(date -u +%s)"
+	stall_secs=$((APPLY_ANALYSIS_STALL_HOURS * 3600))
+	classified="$(printf '%s' "${progress}" | jq -r --arg csv "${tracking_csv}" --argjson now "${now}" --argjson cap "${stall_secs}" '
+		. as $p
+		| [($csv | split(",")[] | tonumber) as $n | ($p[($n | tostring)]) as $e
+			| if ($e | type) != "object" or (($e.last_progress_epoch | type) != "number") then error("missing \($n)") else . end
+			| {n: $n, idle: ([($now - $e.last_progress_epoch), 0] | max | floor), phases: ($e.open_phases // [])}] as $rows
+		| [$rows[] | select(.idle >= $cap)] as $st
+		| [$rows[] | select(.idle < $cap)] as $ac
+		| ([$st[].n | tostring] | join(",")),
+		  ([$ac[].n | tostring] | join(",")),
+		  ([$rows[] | "\(.n):\(.idle)"] | join(",")),
+		  (if ($st | length) > 0 then ([$st[].idle] | min / 3600 | floor | tostring) else "" end),
+		  ([$st[].phases[]? | select(type == "object" and (.number | type) == "number" and (.label | type) == "string")] | .[0:5]
+			| if length == 0 then "no open phase issue carries a phase label"
+			  else (map("#\(.number) \(.label)") | join(", "))
+				+ (if any(.[]; .label == "ai:awaiting-approval") then " (often held by the pipeline WIP cap or a plan gate)" else "" end)
+			  end)' 2>/dev/null)" || return 1
+	mapfile -t classified_lines <<< "${classified}"
+	[ "${#classified_lines[@]}" -eq 5 ] || return 1
+	APPLY_ANALYSIS_STALLED_CSV="${classified_lines[0]}"
+	APPLY_ANALYSIS_ACTIVE_CSV="${classified_lines[1]}"
+	APPLY_ANALYSIS_IDLE_SECS_PAIRS="${classified_lines[2]}"
+	APPLY_ANALYSIS_MIN_IDLE_HOURS="${classified_lines[3]}"
+	APPLY_ANALYSIS_STALL_REASON_TEXT="${classified_lines[4]}"
+	return 0
+}
+
+# apply_analysis_stall_check_line
+# The APPLY_ANALYSIS_STALL_CHECK outcome=ok line for the last classification.
+apply_analysis_stall_check_line()
+{
+	echo "APPLY_ANALYSIS_STALL_CHECK outcome=ok stalled=${APPLY_ANALYSIS_STALLED_CSV:-none} active=${APPLY_ANALYSIS_ACTIVE_CSV:-none} idle_secs=${APPLY_ANALYSIS_IDLE_SECS_PAIRS} stall_hours=${APPLY_ANALYSIS_STALL_HOURS}"
+}
+
+# apply_analysis_stall_alert <text>: best-effort WARNING; never fails the run.
+# tg_send_msg's curl has no time limit, so the send runs in the background and
+# is abandoned after 30 seconds (the promote_cycle_hold_alert pattern).
+apply_analysis_stall_alert()
+{
+	local pid waited=0 limit=150
+	if [ "${APPLY_ANALYSIS_STALL_ALERT_TIMED_OUT}" = "true" ]; then
+		return 0
+	fi
+	if type tg_send_msg >/dev/null 2>&1; then
+		( tg_send_msg "$1" WARNING >/dev/null 2>&1 || true ) &
+		pid=$!
+		# 150 polls of 0.2 s = 30 s.
+		while kill -0 "${pid}" 2>/dev/null && [ "${waited}" -lt "${limit}" ]; do
+			sleep 0.2
+			waited=$((waited + 1))
+		done
+		if kill -0 "${pid}" 2>/dev/null; then
+			pkill -P "${pid}" 2>/dev/null || true
+			kill "${pid}" 2>/dev/null || true
+			APPLY_ANALYSIS_STALL_ALERT_TIMED_OUT=true
+			echo "::warning::apply_analysis_on_main: stall-dispatch alert timed out after 30s; not sent" >&2
+		fi
+		wait "${pid}" 2>/dev/null || true
+	else
+		echo "::warning::apply_analysis_on_main: tg_helpers.sh not available; stall-dispatch alert not sent" >&2
+	fi
+	return 0
+}
+
 # apply_analysis_last_stream
 # Prints `extra` when the doc listed last in the processing report belongs to
 # the APPLY_ANALYSIS_DOC_GLOB_EXTRA stream, `primary` when it belongs to
@@ -541,6 +839,28 @@ if is_truthy "${APPLY_ANALYSIS_IN_FLIGHT_DOCS}"; then
 	exit 0
 fi
 
+# Stall-check-only mode (#11400): read-only, runs whatever the kill switch
+# says (the promote cycle's hold guard calls it), prints exactly one
+# APPLY_ANALYSIS_STALL_CHECK line on stdout and exits 0.
+if is_truthy "${APPLY_ANALYSIS_STALL_CHECK_ONLY}"; then
+	stall_check_commas="${APPLY_ANALYSIS_STALL_CHECK_ISSUES//[^,]/}"
+	if ! [[ "${APPLY_ANALYSIS_STALL_CHECK_ISSUES}" =~ ^[1-9][0-9]*(,[1-9][0-9]*)*$ ]] \
+		|| [ "$(( ${#stall_check_commas} + 1 ))" -gt 100 ]; then
+		echo "::error::APPLY_ANALYSIS_STALL_CHECK_ISSUES must be a comma-separated list of 1 to 100 issue numbers." >&2
+		exit 1
+	fi
+	if [ "${APPLY_ANALYSIS_STALL_HOURS}" -eq 0 ]; then
+		echo "APPLY_ANALYSIS_STALL_CHECK outcome=disabled stall_hours=0"
+		exit 0
+	fi
+	if apply_analysis_stall_classify "${APPLY_ANALYSIS_STALL_CHECK_ISSUES}"; then
+		apply_analysis_stall_check_line
+	else
+		echo "APPLY_ANALYSIS_STALL_CHECK outcome=failed reason=stall_check_failed"
+	fi
+	exit 0
+fi
+
 if ! is_truthy "${APPLY_ANALYSIS_ON_MAIN_ENABLED}"; then
 	skip_dispatch disabled
 fi
@@ -596,8 +916,28 @@ in_flight_json="$(open_tracking_issue_numbers "${APPLY_ANALYSIS_TRACKING_LABEL}"
 if [ -n "${APPLY_ANALYSIS_IN_FLIGHT_EXCLUDE_ISSUE}" ]; then
 	in_flight_json="$(printf '%s' "${in_flight_json}" | jq -c --argjson n "${APPLY_ANALYSIS_IN_FLIGHT_EXCLUDE_ISSUE}" '[.[] | select(. != $n)]')"
 fi
-if [ "$(printf '%s' "${in_flight_json}" | jq -r 'length')" -gt 0 ]; then
-	skip_dispatch project_in_flight "tracking_issues=$(printf '%s' "${in_flight_json}" | jq -r 'join(",")')"
+in_flight_count="$(printf '%s' "${in_flight_json}" | jq -r 'length')"
+if [ "${in_flight_count}" -gt 0 ]; then
+	in_flight_csv="$(printf '%s' "${in_flight_json}" | jq -r 'join(",")')"
+	# Stall time-box (#11400): an in-flight project that has not progressed
+	# for APPLY_ANALYSIS_STALL_HOURS stops blocking the queue, up to
+	# APPLY_ANALYSIS_MAX_PROJECTS open projects. Any failure keeps today's skip.
+	if [ "${APPLY_ANALYSIS_STALL_HOURS}" -eq 0 ]; then
+		skip_dispatch project_in_flight "tracking_issues=${in_flight_csv}"
+	fi
+	if apply_analysis_stall_classify "${in_flight_csv}"; then
+		apply_analysis_stall_check_line
+	else
+		echo "APPLY_ANALYSIS_STALL_CHECK outcome=failed reason=stall_check_failed"
+		skip_dispatch project_in_flight "tracking_issues=${in_flight_csv}"
+	fi
+	if [ -n "${APPLY_ANALYSIS_ACTIVE_CSV}" ] || [ -z "${APPLY_ANALYSIS_STALLED_CSV}" ]; then
+		skip_dispatch project_in_flight "tracking_issues=${in_flight_csv}"
+	fi
+	if [ "${in_flight_count}" -ge "${APPLY_ANALYSIS_MAX_PROJECTS}" ]; then
+		skip_dispatch projects_at_cap "tracking_issues=${in_flight_csv} max_projects=${APPLY_ANALYSIS_MAX_PROJECTS}"
+	fi
+	apply_analysis_stall_dispatch=true
 fi
 
 set +e
@@ -628,6 +968,24 @@ if [ -z "$(printf '%s\n' "${docs_output}" | sed '/^$/d')" ]; then
 		skip_dispatch scan_capped_behind_markers "searches=${APPLY_ANALYSIS_MAX_MARKER_SEARCHES}"
 	fi
 	skip_dispatch all_docs_processed
+fi
+# Audit docs first on a stall dispatch (#11400): audit reports carry the fixes
+# for whatever blocks the pipeline. A stable partition of the docs already
+# scanned (newest first within each group); no extra API call.
+if [ "${apply_analysis_stall_dispatch}" = "true" ] && [ -n "${APPLY_ANALYSIS_DOC_GLOB_EXTRA}" ]; then
+	stall_extra_base="$(basename -- "${APPLY_ANALYSIS_DOC_GLOB_EXTRA}")"
+	stall_audit_docs=""
+	stall_other_docs=""
+	while IFS= read -r stall_doc_line; do
+		[ -n "${stall_doc_line}" ] || continue
+		# shellcheck disable=SC2053
+		if [[ "$(basename -- "${stall_doc_line}")" == ${stall_extra_base} ]]; then
+			stall_audit_docs+="${stall_doc_line}"$'\n'
+		else
+			stall_other_docs+="${stall_doc_line}"$'\n'
+		fi
+	done <<< "${docs_output}"
+	docs_output="${stall_audit_docs}${stall_other_docs}"
 fi
 # The first unprocessed doc that still exists on the dispatch branch tip; the
 # plan and implement stages read the doc from that branch, not from this
@@ -720,6 +1078,11 @@ gh_retry gh workflow run "${APPLY_ANALYSIS_ORCHESTRATE_WORKFLOW_FILE}" \
 	-f "tracking_comment=${marker_comment}"
 
 echo "APPLY_ANALYSIS_DISPATCHED doc=${selected_doc} role=${APPLY_ANALYSIS_ROLE}"
+if [ "${apply_analysis_stall_dispatch}" = "true" ]; then
+	# Second line only; the poller and the promote cycle parse the doc= line.
+	echo "APPLY_ANALYSIS_DISPATCHED reason=in_flight_stalled stalled=${APPLY_ANALYSIS_STALLED_CSV} idle_hours=${APPLY_ANALYSIS_MIN_IDLE_HOURS}"
+	apply_analysis_stall_alert "Apply-analysis: project(s) #${APPLY_ANALYSIS_STALLED_CSV//,/, #} in ${GITHUB_REPOSITORY} have not progressed for ${APPLY_ANALYSIS_MIN_IDLE_HOURS}h (limit ${APPLY_ANALYSIS_STALL_HOURS}h): ${APPLY_ANALYSIS_STALL_REASON_TEXT}. Dispatched ${selected_doc} anyway." || true
+fi
 emit_output dispatched true
 emit_output doc "${selected_doc}"
 emit_output role "${APPLY_ANALYSIS_ROLE}"

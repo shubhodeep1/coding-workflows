@@ -273,6 +273,16 @@ save(); sys.stderr.write("unexpected gh call " + " ".join(args) + "\n"); sys.exi
 
 STUB_DISPATCHER = r'''#!/usr/bin/env bash
 set -euo pipefail
+# Issue #11400: the hold guard's stall check (stall-check-only mode).
+if [ "${APPLY_ANALYSIS_STALL_CHECK_ONLY:-false}" = "true" ]; then
+  if [ -n "${STUB_STALL_CHECK_LOG:-}" ]; then
+    printf '%s\n' "${APPLY_ANALYSIS_STALL_CHECK_ISSUES:-}" >> "${STUB_STALL_CHECK_LOG}"
+  fi
+  if [ -n "${STUB_STALL_CHECK_LINE:-}" ]; then
+    echo "${STUB_STALL_CHECK_LINE}"
+  fi
+  exit 0
+fi
 if [ "${APPLY_ANALYSIS_LIST_ONLY:-false}" = "true" ]; then
   echo "APPLY_ANALYSIS_CANDIDATES count=${STUB_CANDIDATES:-2} docs=a,b${STUB_CANDIDATES_SUFFIX:-}"
   exit 0
@@ -3591,3 +3601,105 @@ def test_promote_workflow_routes_the_cycle_finish() -> None:
 	assert 'PROMOTE_CYCLE_ASYNC_GATE_ENABLED="${PROMOTE_CYCLE_ASYNC_GATE_ENABLED:-true}"' in script
 	assert 'PROMOTE_CYCLE_GATE_MAX_HOURS="${PROMOTE_CYCLE_GATE_MAX_HOURS:-24}"' in script
 	assert 'PROMOTE_CYCLE_FINISH_CHECK_ONLY="${PROMOTE_CYCLE_FINISH_CHECK_ONLY:-false}"' in script
+
+
+# --- Stall release in the hold guard (#11400) --------------------------------
+
+STALLED_42 = "APPLY_ANALYSIS_STALL_CHECK outcome=ok stalled=42 active=none idle_secs=42:90000 stall_hours=24"
+
+
+def _stall_run(tmp: Path, state: dict, env: dict[str, str] | None = None):
+	log = tmp / "stall_check_calls.txt"
+	run_env = {"STUB_STALL_CHECK_LOG": str(log)}
+	run_env.update(env or {})
+	proc, final, env_out = _run(tmp, state, env=run_env)
+	calls = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+	return proc, final, calls
+
+
+def test_stalled_unlatched_issue_is_released_without_a_guard_alert() -> None:
+	state = {"in_flight": [42], "in_flight_labels": {"42": ["ai:orchestrator-tracking", "ai:comprehensive-test-pending"]}, "gate_runs_sequence": GATE_SUCCESS}
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final, calls = _stall_run(Path(tmp), state, env={**TG_ENV, "STUB_STALL_CHECK_LINE": STALLED_42})
+	assert proc.returncode == 0, proc.stderr
+	assert calls == ["42"]
+	assert re.search(r"^PROMOTE_CYCLE_HOLD_RELEASED tracking_issue=42 reason=in_flight_stalled latch_age_secs=90000 max_hours=24$", proc.stdout, re.MULTILINE), proc.stdout
+	assert "has made no progress for 25h (stall limit 24h)" in proc.stdout
+	assert "reason=cycle_in_flight" not in proc.stdout
+	assert "PROMOTE_CYCLE_DISPATCHED" in proc.stdout
+	# The dispatcher sends the single WARNING when it dispatches; the guard does not.
+	assert final["tg_posts"] == []
+	assert _graphql_calls(final) == 0
+	assert "PROMOTE_CYCLE_PIN outcome=frozen" not in proc.stdout
+
+
+def test_active_unlatched_issue_keeps_holding() -> None:
+	state = {"in_flight": [42], "in_flight_labels": {"42": ["ai:orchestrator-tracking"]}}
+	line = "APPLY_ANALYSIS_STALL_CHECK outcome=ok stalled=none active=42 idle_secs=42:7200 stall_hours=24"
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final, calls = _stall_run(Path(tmp), state, env={"STUB_STALL_CHECK_LINE": line})
+	assert calls == ["42"]
+	assert "PROMOTE_CYCLE_SKIPPED reason=cycle_in_flight tracking_issues=42" in proc.stdout
+	assert "PROMOTE_CYCLE_HOLD_RELEASED" not in proc.stdout
+	assert not final.get("dispatches")
+
+
+def test_failed_or_missing_stall_check_keeps_holding() -> None:
+	for line, outcome in (("APPLY_ANALYSIS_STALL_CHECK outcome=failed reason=stall_check_failed", "failed"), ("", "missing"), ("APPLY_ANALYSIS_STALL_CHECK outcome=disabled stall_hours=0", "disabled")):
+		state = {"in_flight": [42], "in_flight_labels": {"42": []}}
+		with tempfile.TemporaryDirectory() as tmp:
+			proc, final, calls = _stall_run(Path(tmp), state, env={"STUB_STALL_CHECK_LINE": line})
+		assert calls == ["42"], line
+		assert "PROMOTE_CYCLE_SKIPPED reason=cycle_in_flight tracking_issues=42" in proc.stdout, line
+		assert f"stall check unavailable ({outcome}); keeping tracking issues 42 holding." in proc.stderr, line
+		assert "PROMOTE_CYCLE_HOLD_RELEASED" not in proc.stdout
+
+
+def test_two_listed_issues_reach_the_project_cap_without_a_stall_check() -> None:
+	state = {"in_flight": [42, 43], "in_flight_labels": {"42": [], "43": []}}
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, _final, calls = _stall_run(Path(tmp), state, env={"STUB_STALL_CHECK_LINE": STALLED_42})
+	assert calls == []
+	assert "PROMOTE_CYCLE_SKIPPED reason=cycle_in_flight tracking_issues=42,43\n" in proc.stdout
+
+
+def test_every_issue_latch_released_at_the_cap_skips_with_projects_at_cap() -> None:
+	state = {
+		"in_flight": [42, 43],
+		"in_flight_labels": {"42": ["ai:blocked"], "43": ["ai:blocked"]},
+		"latch_events": {"42": [{"label": "ai:blocked", "createdAt": _hours_ago(30)}], "43": [{"label": "ai:blocked", "createdAt": _hours_ago(30)}]},
+	}
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final, calls = _stall_run(Path(tmp), state)
+	assert calls == []
+	assert "PROMOTE_CYCLE_SKIPPED reason=cycle_in_flight tracking_issues=42,43 projects_at_cap=2/2" in proc.stdout
+	assert not final.get("dispatches")
+
+
+def test_freeze_tag_keeps_a_stalled_issue_holding() -> None:
+	state = {"in_flight": [42], "in_flight_labels": {"42": []}, "pin_tag_exists": True}
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final, calls = _stall_run(Path(tmp), state, env={"STUB_STALL_CHECK_LINE": STALLED_42})
+	assert calls == ["42"]
+	assert "PROMOTE_CYCLE_SKIPPED reason=cycle_in_flight tracking_issues=42 tag=promote-cycle-frozen" in proc.stdout
+	assert "PROMOTE_CYCLE_HOLD_RELEASED" not in proc.stdout
+	assert not final.get("dispatches")
+
+
+def test_stall_release_off_makes_no_stall_check() -> None:
+	for env in ({"PROMOTE_CYCLE_HOLD_RELEASE_ENABLED": "false"}, {"APPLY_ANALYSIS_STALL_HOURS": "0"}):
+		state = {"in_flight": [42], "in_flight_labels": {"42": []}}
+		with tempfile.TemporaryDirectory() as tmp:
+			proc, _final, calls = _stall_run(Path(tmp), state, env={**env, "STUB_STALL_CHECK_LINE": STALLED_42})
+		assert calls == [], env
+		assert "PROMOTE_CYCLE_SKIPPED reason=cycle_in_flight tracking_issues=42" in proc.stdout, env
+		assert "PROMOTE_CYCLE_HOLD_RELEASED" not in proc.stdout
+
+
+def test_invalid_stall_settings_fall_back_with_a_warning() -> None:
+	state = {"in_flight": [42], "in_flight_labels": {"42": []}}
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, _final, calls = _stall_run(Path(tmp), state, env={"APPLY_ANALYSIS_STALL_HOURS": "x", "APPLY_ANALYSIS_MAX_PROJECTS": "0"})
+	assert "::warning::APPLY_ANALYSIS_STALL_HOURS must be an integer from 0 to 999999; using 24." in proc.stdout
+	assert "::warning::APPLY_ANALYSIS_MAX_PROJECTS must be a positive integer; using 2." in proc.stdout
+	assert calls == ["42"]

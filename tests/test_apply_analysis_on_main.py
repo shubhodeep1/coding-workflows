@@ -38,6 +38,27 @@ def respond(payload):
     sys.exit(0)
 if args[:1] == ["api"]:
     path = next(a for a in args[1:] if not a.startswith("-") and a not in ("GET",))
+    if path == "graphql":
+        # Issue #11400: the stall check's aliased progress reads.
+        import re as _re
+        query = next(a for a in args if a.startswith("query=")).split("=", 1)[1]
+        state.setdefault("graphql_queries", []).append(query)
+        if state.get("graphql_fail"):
+            save(); sys.stderr.write("gh: Server Error (HTTP 502)\n"); sys.exit(1)
+        repo = {}
+        for kind, num in _re.findall(r"\b([tp])(\d+):(?:issue|issueOrPullRequest)\(number:", query):
+            if kind + num in state.get("graphql_drop", []):
+                continue
+            src = state.get("graphql_tracking" if kind == "t" else "graphql_items", {}).get(num)
+            if src is None:
+                continue
+            node = dict(src)
+            node.setdefault("number", int(num))
+            repo[kind + num] = node
+        payload = {"data": {"repository": repo}}
+        if state.get("graphql_errors"):
+            payload["errors"] = [{"message": "simulated"}]
+        respond(payload)
     if path.startswith("search/issues"):
         q = next(a for a in args if a.startswith("q="))
         total = 0
@@ -96,12 +117,14 @@ save(); sys.stderr.write("unexpected gh call " + " ".join(args) + "\n"); sys.exi
 '''
 
 
-def _run(tmp: Path, state: dict, env: dict[str, str] | None = None, docs: list[str] | None = None, report: str | None = None) -> tuple[subprocess.CompletedProcess[str], dict]:
+def _run(tmp: Path, state: dict, env: dict[str, str] | None = None, docs: list[str] | None = None, report: str | None = None, extra_scripts: dict[str, str] | None = None) -> tuple[subprocess.CompletedProcess[str], dict]:
 	repo = tmp / "repo"
 	(repo / "scripts").mkdir(parents=True)
 	(repo / "analysis").mkdir()
 	# The script cds to its own parent's parent, so install it inside the temp repo.
 	(repo / "scripts" / "apply_analysis_on_main.sh").write_text(SCRIPT.read_text(encoding="utf-8"), encoding="utf-8")
+	for name, content in (extra_scripts or {}).items():
+		(repo / "scripts" / name).write_text(content, encoding="utf-8")
 	for doc in docs or []:
 		(repo / doc).write_text("# rec\n", encoding="utf-8")
 	if report is not None:
@@ -1006,3 +1029,202 @@ def test_processed_audit_report_is_skipped() -> None:
 	with tempfile.TemporaryDirectory() as tmp:
 		proc, _ = _run(Path(tmp), {"open_tracking": []}, docs=docs, report="- issue-pr-audit-2026-11-22.md: applied\n", env={"APPLY_ANALYSIS_LIST_ONLY": "true"})
 	assert _listed_docs(proc) == ["analysis/issue-pr-audit-2026-11-21.md"]
+
+
+# --- Stall time-box (#11400) --------------------------------------------------
+
+from datetime import datetime, timedelta, timezone  # noqa: E402
+
+# Records each tg_send_msg call instead of sending it.
+FAKE_TG_HELPERS = """tg_send_msg()
+{
+	printf '%s\\t%s\\n' "${2:-}" "$1" >> "${TG_FAKE_LOG}"
+}
+"""
+
+
+def _ago(hours: float) -> str:
+	return (datetime.now(timezone.utc) - timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _label_event(label: str, hours: float, kind: str = "LabeledEvent") -> dict:
+	return {"__typename": kind, "createdAt": _ago(hours), "label": {"name": label}}
+
+
+def _tracking_node(created_hours: float, rows: list[int], xrefs: list[dict] | None = None) -> dict:
+	body = "## Sub-issues\n" + "\n".join(f"- [ ] **P1-{i}**: #{n}" for i, n in enumerate(rows, 1))
+	return {"createdAt": _ago(created_hours), "body": body, "timelineItems": {"nodes": xrefs or []}}
+
+
+def _phase_issue(created_hours: float, label: str, events: list[dict], state: str = "OPEN") -> dict:
+	return {"__typename": "Issue", "state": state, "createdAt": _ago(created_hours), "labels": {"nodes": [{"name": label}]}, "timelineItems": {"nodes": events}}
+
+
+def _stalled_project_state() -> dict:
+	"""Project #7: last progress 25 hours ago; only newer comments and a non-phase label."""
+	pr = {
+		"__typename": "PullRequest", "number": 11400, "createdAt": _ago(30), "mergedAt": None,
+		"timelineItems": {"nodes": [{"__typename": "PullRequestCommit", "commit": {"committedDate": _ago(26)}}]},
+	}
+	return {
+		"open_tracking": [_tracking(7, "ai:comprehensive-test-pending")],
+		"graphql_tracking": {"7": _tracking_node(200, [11325], xrefs=[
+			{"__typename": "CrossReferencedEvent", "isCrossRepository": False, "source": {"__typename": "Issue", "number": 11326}},
+			# Another repository's reference never becomes a linked item.
+			{"__typename": "CrossReferencedEvent", "isCrossRepository": True, "source": {"__typename": "Issue", "number": 99}},
+		])},
+		"graphql_items": {
+			"11325": _phase_issue(100, "ai:awaiting-approval", [
+				_label_event("ai:awaiting-approval", 25),
+				_label_event("ai:pipeline-wip-hold", 1),
+				{"__typename": "CrossReferencedEvent", "isCrossRepository": False, "source": pr},
+			]),
+			"11326": _phase_issue(40, "ai:planning", [], state="CLOSED"),
+		},
+		# The hourly bookkeeping comments are newer but never read as progress.
+		"comments_by_issue": {"7": [{"body": "<!-- ORCHESTRATOR_STATE_V2 -->", "user": {"login": "github-actions[bot]"}, "author_association": "NONE", "created_at": _ago(0.5)}]},
+	}
+
+
+STALL_DOCS = ["analysis/workflow-optimization-2026-12-17.md", "analysis/issue-pr-audit-2026-12-16.md"]
+
+
+def test_in_flight_project_with_recent_progress_is_skipped_as_today() -> None:
+	state = _stalled_project_state()
+	state["graphql_items"]["11325"]["timelineItems"]["nodes"].append(_label_event("ai:implementing", 2))
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final = _run(Path(tmp), state, docs=STALL_DOCS)
+	assert proc.returncode == 0, proc.stderr
+	assert "APPLY_ANALYSIS_SKIPPED reason=project_in_flight tracking_issues=7" in proc.stdout
+	assert "APPLY_ANALYSIS_STALL_CHECK outcome=ok stalled=none active=7 idle_secs=7:" in proc.stdout
+	assert not final.get("dispatches")
+	# One tracking read plus one page of linked items.
+	assert len(final["graphql_queries"]) == 2
+	assert "t7:issue(number:7)" in final["graphql_queries"][0]
+	assert "p11325:issueOrPullRequest(number:11325)" in final["graphql_queries"][1]
+	assert "p11326:issueOrPullRequest(number:11326)" in final["graphql_queries"][1]
+	assert "p99:" not in final["graphql_queries"][1]
+
+
+def test_stalled_project_dispatches_the_audit_doc_and_alerts_once() -> None:
+	with tempfile.TemporaryDirectory() as tmp:
+		tg_log = Path(tmp) / "tg.log"
+		proc, final = _run(
+			Path(tmp),
+			_stalled_project_state(),
+			docs=STALL_DOCS,
+			env={"TG_FAKE_LOG": str(tg_log)},
+			extra_scripts={"tg_helpers.sh": FAKE_TG_HELPERS},
+		)
+		alerts = tg_log.read_text(encoding="utf-8").splitlines() if tg_log.exists() else []
+	assert proc.returncode == 0, proc.stderr + proc.stdout
+	lines = proc.stdout.splitlines()
+	assert "APPLY_ANALYSIS_DISPATCHED doc=analysis/issue-pr-audit-2026-12-16.md role=proving" in lines
+	assert "APPLY_ANALYSIS_DISPATCHED reason=in_flight_stalled stalled=7 idle_hours=25" in lines
+	assert lines.index("APPLY_ANALYSIS_DISPATCHED doc=analysis/issue-pr-audit-2026-12-16.md role=proving") < lines.index("APPLY_ANALYSIS_DISPATCHED reason=in_flight_stalled stalled=7 idle_hours=25")
+	assert "APPLY_ANALYSIS_SKIPPED" not in proc.stdout
+	assert len(final["dispatches"]) == 1
+	assert "dispatched=true" in final["github_output"]
+	assert len(alerts) == 1
+	level, text = alerts[0].split("\t", 1)
+	assert level == "WARNING"
+	assert "#7" in text and "25h (limit 24h)" in text
+	assert "#11325 ai:awaiting-approval (often held by the pipeline WIP cap or a plan gate)" in text
+	assert "Dispatched analysis/issue-pr-audit-2026-12-16.md anyway." in text
+	# Comments are never part of the progress read.
+	assert all("comments" not in q for q in final["graphql_queries"])
+
+
+def test_stall_dispatch_without_telegram_helpers_only_warns() -> None:
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final = _run(Path(tmp), _stalled_project_state(), docs=STALL_DOCS)
+	assert proc.returncode == 0, proc.stderr
+	assert len(final["dispatches"]) == 1
+	assert "tg_helpers.sh not available; stall-dispatch alert not sent" in proc.stderr
+
+
+def test_two_stalled_projects_skip_at_the_project_cap() -> None:
+	state = _stalled_project_state()
+	state["open_tracking"].append(_tracking(8, "ai:comprehensive-test-pending"))
+	state["graphql_tracking"]["8"] = _tracking_node(300, [])
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final = _run(Path(tmp), state, docs=STALL_DOCS)
+	assert proc.returncode == 0, proc.stderr
+	assert "APPLY_ANALYSIS_STALL_CHECK outcome=ok stalled=7,8 active=none" in proc.stdout
+	assert "APPLY_ANALYSIS_SKIPPED reason=projects_at_cap tracking_issues=7,8 max_projects=2" in proc.stdout
+	assert not final.get("dispatches")
+	assert "dispatched=false" in final["github_output"]
+
+
+def test_progress_read_failure_keeps_project_in_flight() -> None:
+	for extra in ({"graphql_fail": True}, {"graphql_errors": True}, {"graphql_drop": ["p11325"]}, {"graphql_drop": ["t7"]}):
+		state = {**_stalled_project_state(), **extra}
+		with tempfile.TemporaryDirectory() as tmp:
+			proc, final = _run(Path(tmp), state, docs=STALL_DOCS)
+		assert proc.returncode == 0, (extra, proc.stderr)
+		assert "APPLY_ANALYSIS_STALL_CHECK outcome=failed reason=stall_check_failed" in proc.stdout, extra
+		assert "APPLY_ANALYSIS_SKIPPED reason=project_in_flight tracking_issues=7" in proc.stdout, extra
+		assert not final.get("dispatches"), extra
+
+
+def test_unparseable_progress_timestamp_fails_closed() -> None:
+	state = _stalled_project_state()
+	state["graphql_items"]["11325"]["timelineItems"]["nodes"].append({"__typename": "LabeledEvent", "createdAt": "not-a-date", "label": {"name": "ai:planning"}})
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final = _run(Path(tmp), state, docs=STALL_DOCS)
+	assert "stall_check_failed" in proc.stdout
+	assert "APPLY_ANALYSIS_SKIPPED reason=project_in_flight tracking_issues=7" in proc.stdout
+	assert not final.get("dispatches")
+
+
+def test_stall_hours_zero_keeps_todays_skip_without_graphql() -> None:
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final = _run(Path(tmp), _stalled_project_state(), docs=STALL_DOCS, env={"APPLY_ANALYSIS_STALL_HOURS": "0"})
+	assert "APPLY_ANALYSIS_SKIPPED reason=project_in_flight tracking_issues=7" in proc.stdout
+	assert "APPLY_ANALYSIS_STALL_CHECK" not in proc.stdout
+	assert not final.get("graphql_queries")
+	assert not final.get("dispatches")
+
+
+def test_no_project_in_flight_makes_no_graphql_call() -> None:
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final = _run(Path(tmp), {"open_tracking": []}, docs=STALL_DOCS)
+	assert proc.returncode == 0, proc.stderr
+	# Without the stall rule the newest doc goes first, as before.
+	assert "APPLY_ANALYSIS_DISPATCHED doc=analysis/workflow-optimization-2026-12-17.md role=proving" in proc.stdout
+	assert "in_flight_stalled" not in proc.stdout
+	assert not final.get("graphql_queries")
+
+
+def test_invalid_stall_settings_warn_and_use_defaults() -> None:
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final = _run(Path(tmp), _stalled_project_state(), docs=STALL_DOCS, env={"APPLY_ANALYSIS_STALL_HOURS": "-1", "APPLY_ANALYSIS_MAX_PROJECTS": "0"})
+	assert "::warning::APPLY_ANALYSIS_STALL_HOURS must be an integer from 0 to 999999" in proc.stderr
+	assert "::warning::APPLY_ANALYSIS_MAX_PROJECTS must be a positive integer" in proc.stderr
+	assert "::warning::" not in proc.stdout
+	assert "APPLY_ANALYSIS_DISPATCHED reason=in_flight_stalled stalled=7 idle_hours=25" in proc.stdout
+	assert len(final["dispatches"]) == 1
+
+
+def test_stall_check_only_mode_prints_one_line() -> None:
+	env = {"APPLY_ANALYSIS_STALL_CHECK_ONLY": "true", "APPLY_ANALYSIS_STALL_CHECK_ISSUES": "7", "APPLY_ANALYSIS_ON_MAIN_ENABLED": "false"}
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final = _run(Path(tmp), _stalled_project_state(), env=env)
+	assert proc.returncode == 0, proc.stderr
+	assert re.fullmatch(r"APPLY_ANALYSIS_STALL_CHECK outcome=ok stalled=7 active=none idle_secs=7:9\d{4} stall_hours=24\n", proc.stdout), proc.stdout
+	assert not final.get("dispatches")
+	# Read-only: no issue listing, search or workflow-runs read.
+	assert all(c[:2] == ["api", "graphql"] for c in final["calls"])
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, _ = _run(Path(tmp), {**_stalled_project_state(), "graphql_fail": True}, env=env)
+	assert proc.stdout == "APPLY_ANALYSIS_STALL_CHECK outcome=failed reason=stall_check_failed\n"
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final = _run(Path(tmp), _stalled_project_state(), env={**env, "APPLY_ANALYSIS_STALL_HOURS": "0"})
+	assert proc.stdout == "APPLY_ANALYSIS_STALL_CHECK outcome=disabled stall_hours=0\n"
+	assert not final.get("calls")
+	for bad in ("", "7,", "0", "7;8", ",".join(str(n) for n in range(1, 102))):
+		with tempfile.TemporaryDirectory() as tmp:
+			proc, final = _run(Path(tmp), _stalled_project_state(), env={**env, "APPLY_ANALYSIS_STALL_CHECK_ISSUES": bad})
+		assert proc.returncode == 1, bad
+		assert "::error::APPLY_ANALYSIS_STALL_CHECK_ISSUES must be" in proc.stderr
+		assert not final.get("calls")
