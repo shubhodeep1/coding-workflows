@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: Which files may this fix change? The scope marker leaves out the Dockerfile and the pre-push gate script, and both fix 1 and fix 2 need them.\nChoices:\nA) Widen the scope to add `scripts/review_sandbox/Dockerfile` (fix 1: install `python3-jinja2`) and `scripts/prepush_test_gate_run.sh` (fix 2: a `units_unverified=` log field, with `container_rc_<rc>` kept for a non-zero exit). Tests and a changelog fragment are included. (RECOMMENDED)\nB) Widen the scope for the Dockerfile only (fix 1). Leave the log-reason change (fix 2) for a follow-up issue.\nC) Stay inside the current scope (`scripts/review_conflict_resolve.sh`, `tests/**`, `changelog.d/*.md`). This rules out fixes 1 and 2, so only fix 3 (Q2) could land.\n   **Note:** if you pick C, you must also pick Q2:A. Otherwise nothing in the fix addresses the root cause, and the plan will come back for re-clarification.\nQ2: Should fix 3 be adopted? It would let `_resolver_combined_resolution_gate` accept `unverified` when the PR caused zero failures, every selected test covering the combined-region paths ran and passed, and the provenance re-check succeeds.\nChoices:\nA) Adopt it now, behind a new default-on repository variable so it can be turned off. Add regression tests (a)-(d) from the issue.\nB) Do not adopt it. Keep the guard accepting only `pass`. Ship fixes 1 and 2 (whichever Q1 allows) plus regression tests (b), (c) and (d), which pin the current retry-then-park behaviour and the jinja2 install. (RECOMMENDED)\nC) Adopt it with no switch (always on).",
+  "fingerprint": "f7311433c17ea3f7406554483a2acb8d1378c63a49649e7ec03c3da102940aaa",
+  "lineage": {
+    "issue_number": 11470,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "50200925683",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50200925683",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261218013251_ae5f7fbd53",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11470,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "50200925683"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #11470 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-18T01:32:51Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
