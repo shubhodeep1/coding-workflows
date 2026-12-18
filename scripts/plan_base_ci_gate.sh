@@ -480,9 +480,13 @@ pipeline_wip_cap_value()
 # PIPELINE_WIP_CAP_ALWAYS_EXEMPT_LABELS, trimmed, without empty entries or
 # duplicates (first seen order), and PIPELINE_WIP_CAP_EXEMPT_SOURCE to
 # `default` (variable blank, or the same labels as the default) or `var`.
-# Must run in the caller's shell, not in $(...). Always returns 0; when jq
-# fails the plain `<configured>,<always>` string is used, which the trimming
-# membership check still reads, so ai:priority stays exempt.
+# Must run in the caller's shell, not in $(...). Always returns 0. When jq
+# fails, the plain `<configured>,<always>` string is stored only so the log
+# line stays readable; it is approximate (untrimmed, may repeat a label, and
+# `source` comes from a raw string comparison). It does NOT keep ai:priority
+# exempt: the membership check in _pipeline_wip_cap_exempt is `jq -e` too, so
+# without jq no label is exempt and the cap fails open through the in-flight
+# read, which also needs jq (same as before #11447).
 _pipeline_wip_cap_exempt_resolve()
 {
 	local wip_resolve_var="${PIPELINE_WIP_CAP_EXEMPT_LABELS-}" wip_resolve_configured="" wip_resolve_out=""
