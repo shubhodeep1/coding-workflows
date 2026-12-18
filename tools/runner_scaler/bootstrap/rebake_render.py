@@ -18,6 +18,9 @@ TAILS = {
 	"bake": MAIN_CALL,
 	"fingerprint": "bake_fingerprint",
 	"verify": """# rebake.sh verify mode: power off only when the baked image passes.
+if [ -n "${BAKE_SSH_KEY}" ]; then
+	install -d -m 0700 /root/.ssh && printf '%s\\n' "${BAKE_SSH_KEY}" > /root/.ssh/authorized_keys2 && chmod 600 /root/.ssh/authorized_keys2
+fi
 fail_boot()
 {
 	console "outcome=verify_failed reason=$1"
@@ -53,7 +56,7 @@ SSH_KEY_RE = re.compile(r"ssh-ed25519 [A-Za-z0-9+/=]+")
 
 
 def preload_settings(mode: str, environ: dict[str, str]) -> str:
-	"""BAKE_REPOS (bake and verify) and BAKE_SSH_KEY (bake) from REBAKE_REPOS and REBAKE_SSH_KEY."""
+	"""BAKE_REPOS and BAKE_SSH_KEY (bake and verify) from REBAKE_REPOS and REBAKE_SSH_KEY."""
 	repos = environ.get("REBAKE_REPOS", "").replace(",", " ").split()
 	if mode not in ("bake", "verify") or not repos:
 		return ""
@@ -61,7 +64,9 @@ def preload_settings(mode: str, environ: dict[str, str]) -> str:
 		if not REPO_RE.fullmatch(repo):
 			raise SystemExit(f"bad repository {repo!r} in REBAKE_REPOS")
 	lines = ["BAKE_REPOS=(" + " ".join(repos) + ")"]
-	if mode == "bake":
+	# verify gets the key too, in authorized_keys2 (the image check is only
+	# about authorized_keys), so rebake.sh can read why a verify failed.
+	if mode in ("bake", "verify"):
 		key = " ".join(environ.get("REBAKE_SSH_KEY", "").split()[:2])
 		if not SSH_KEY_RE.fullmatch(key):
 			raise SystemExit("REBAKE_SSH_KEY must be an ssh-ed25519 public key when REBAKE_REPOS is set")
