@@ -1082,3 +1082,23 @@ def test_unreadable_comment_keeps_the_freeze() -> None:
 	assert f"outcome=extended liveness=unknown reason=comments_unavailable age_secs=172801 tracking_issue={TRACKING} " in _freeze_age_line(run)
 	assert run["line"].startswith("PROMOTE_CANDIDATE_FOLLOW outcome=frozen_extended ")
 	assert run["writes"] == []
+
+
+def test_quiet_cycle_without_usable_integration_branch_keeps_the_freeze() -> None:
+	"""A valid state whose integration_branch is missing, empty, invalid or
+	`main` cannot be checked for PR progress: the freeze is kept, never deleted
+	as idle (issue #11242)."""
+	idle = [_progress_comment(NOW - 21_601)]
+	for branch in (None, "", "bad branch!", "main"):
+		state = cycle_state([])
+		if branch is None:
+			del state["integration_branch"]
+		else:
+			state["integration_branch"] = branch
+		run = run_crash_cycle(state=state, frozen_at=OLD_FREEZE, comments=idle)
+		assert run["result"].returncode == 0, run["result"].stderr
+		assert run["line"] == (f"PROMOTE_CANDIDATE_FOLLOW outcome=frozen_extended age_secs=172801 tracking_issue={TRACKING} "
+			"reason=integration_branch_unavailable protected=true"), branch
+		assert (f"outcome=extended liveness=unknown reason=integration_branch_unavailable age_secs=172801 "
+			f"tracking_issue={TRACKING} ") in _freeze_age_line(run), branch
+		assert run["writes"] == [] and _count_calls(run, PULLS_LISTING.split(" ", 1)[1]) == 0, branch

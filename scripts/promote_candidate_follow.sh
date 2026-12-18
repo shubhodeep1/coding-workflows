@@ -522,13 +522,20 @@ follow_freeze_liveness()
 	# or from it (the final PR) updated within the idle window (a push, review,
 	# comment or merge) is progress. An unreadable state, a failed listing or
 	# a listing whose 100 newest entries are all inside the window keeps the
-	# freeze; a state without an integration branch has no PR to check.
+	# freeze. So does a state with no usable integration branch (missing,
+	# empty, invalid or unreadable, or `main`, which every PR into main would
+	# match): its PRs cannot be checked, so the cycle is not known to be idle
+	# (reason=integration_branch_unavailable; the hard ceiling bounds it).
 	local int_branch="" pr_newest="" pr_oldest="" pr_count="" pr_rc=0
 	if ! follow_crash_cycle_state "${FOLLOW_CYCLE_COMMENTS}" "${FOLLOW_CYCLE_LOGIN}" "${FOLLOW_TMP}/liveness_state.json"; then
 		FOLLOW_LIVENESS_REASON=state_unavailable
 		return 0
 	fi
-	int_branch="$(jq -r '.integration_branch // "" | tostring' "${FOLLOW_TMP}/liveness_state.json" 2>/dev/null || true)"
+	int_branch="$(jq -r '.integration_branch // "" | tostring' "${FOLLOW_TMP}/liveness_state.json" 2>/dev/null)" || int_branch=""
+	if ! [[ "${int_branch}" =~ ^[A-Za-z0-9._/-]{1,200}$ ]] || [ "${int_branch}" = "main" ]; then
+		FOLLOW_LIVENESS_REASON=integration_branch_unavailable
+		return 0
+	fi
 	if [[ "${int_branch}" =~ ^[A-Za-z0-9._/-]{1,200}$ ]]; then
 		follow_api "${FOLLOW_TMP}/liveness_pulls.json" "repos/${REPO}/pulls?state=all&sort=updated&direction=desc&per_page=100"
 		if [ "${FOLLOW_RC}" -ne 0 ]; then
