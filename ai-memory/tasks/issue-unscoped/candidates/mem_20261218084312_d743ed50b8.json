@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_runner_scaler_bootstrap.py:746 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, openai_gpt-6-luna]\n  PROBLEM: Four CI checks fail on the PR head. `tests-system-python (25)` fails at `tests/test_runner_scaler_bootstrap.py:746` with `FAIL docker_rootless_missing`, and `tests-main-delta-shards (0)`, `(1)` and `(3)` fail with `shard_timed_out` (openai_gpt-6-luna also cites `scripts/ci_main_delta.sh:819-822`).\n  WHY: Both reviewers rated it NIT, mapped here to low. Neither reviewer could tie the failures to any hunk in this PR; anthropic_claude-sonnet-5_5 calls them environmental. The checks need to be re-run or investigated before CI counts as clean.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Log the effective exempt list once per run (`PIPELINE_WIP_CAP_EXEMPT effective=<labels> source=var|default`)\"\n  expected_change_site: `pipeline_wip_cap_hold_check()` in `scripts/plan_base_ci_gate.sh`\n  confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, openai_gpt-6-luna]\n  EVIDENCE: `pipeline_wip_cap_hold_check()` returns early for a disabled cap (lines 776-780) and for invalid input (lines 781-784), before it calls `_pipeline_wip_cap_exempt_log_once` at line 786. As a result, a run with `PIPELINE_WIP_CAP=0` logs no exempt list. `tests/test_plan_base_ci_gate.py:1193-1197` asserts this on purpose. anthropic_claude-sonnet-5_5 notes that the issue's goal is still met on every run where the cap is active. Both reviewers rated it NIT.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tests/test_runner_scaler_bootstrap.py (test_baked_snapshot_boot_creates_tool_cache_before_the_runner_starts, line 746) | severity=NIT | confidence=2\n  PROBLEM: `assert result.returncode == 0` fails with `['FAIL docker_rootless_missing']` in CI check `tests-system-python (25)`, and `tests-main-delta-shards (0)`, `(1)` and `(3)` fail with `shard_timed_out changed=0`. No hunk in this PR touches the runner-scaler bootstrap or its test.\n  WHY: The failures do not come from this change; the docker failure is environmental. The checks should be re-run on the head, and the reviewer reports it only because a failed check-run cannot be ignored.\n- TASK_GAP\n  Requirement: \"Log the effective exempt list once per run (`PIPELINE_WIP_CAP_EXEMPT effective=<labels> source=var|default`)\".\n  Expected change site: `pipeline_wip_cap_hold_check()` in `scripts/plan_base_ci_gate.sh`.\n  Evidence of absence: The log line is only emitted after the disabled and input-invalid early returns, so a `PIPELINE_WIP_CAP=0` run logs no exempt list, and `tests/test_plan_base_ci_gate.py` asserts this on purpose. The exempt list has no effect when the cap is off, and the `reason=disabled` line already records that run, so the goal is met whenever the cap is active.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 2\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tests/test_runner_scaler_bootstrap.py; scripts/ci_main_delta.sh:`tests/test_runner_scaler_bootstrap.py:746`; `scripts/ci_main_delta.sh:819-822` | severity=NIT | confidence=5\n  PROBLEM: CI reports `tests-system-python (25)` failing because the bootstrap test received `FAIL docker_rootless_missing`, and `tests-main-delta-shards (0)`, `(1)` and `(3)` failing with `shard_timed_out`.\n  WHY: These checks fail on the current PR head. The logs provided do not connect them to this PR's changes, but they still need to be investigated or re-run before CI counts as clean.\n- TASK_GAP\n  Requirement: \"Log the effective exempt list once per run\" with its source.\n  Expected change site: `pipeline_wip_cap_hold_check()` in `scripts/plan_base_ci_gate.sh`\n  Evidence of absence: The function returns for a disabled cap at lines 776-780 and for invalid input at lines 781-784, before it calls `_pipeline_wip_cap_exempt_log_once` at line 786. The test at `tests/test_plan_base_ci_gate.py:1193-1197` also asserts that a disabled-cap run emits no exempt-list log.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "0025733069586e6ae6eaa60909a673e26c6184392188c869308d9fffa80fa73d",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11472,
+    "run_id": "50251354258",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50251354258",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261218084312_d743ed50b8",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11472,
+    "run_id": "50251354258"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-18T08:43:12Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
