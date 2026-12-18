@@ -216,7 +216,14 @@
 #      markers=<n> author=<login|unknown> source=<cache_hit|cache_miss|fallback|cache|direct|synthesized|fresh|unknown>
 #      age_s=<n|unknown> sig_shim=<on|off>, once per view (also for the view a
 #      markers_unverifiable hold rejects, with markers=0); a markers_unverifiable
-#      hold after a fresh read adds detail=fresh_read_failed|fresh_read_empty;
+#      hold after a fresh read adds detail=rate_limited|fresh_read_failed|fresh_read_empty
+#      and writes hold_detail=<detail> to GITHUB_OUTPUT (issue #11426);
+#      outcome=fresh_read_quota resource=core limit= used= remaining= reset=
+#      (one quota-exempt /rate_limit read, only when all fresh read attempts
+#      failed); outcome=transient_hold_marker head= detail= result=posted|failed
+#      for the <!-- ai:security-pass-transient-hold:v1 head= detail= --> comment
+#      a rate_limited or fresh_read_failed hold posts, on which
+#      review_security_hold_sweep.py re-dispatches the review;
 #      outcome=reread reason=markers_changed before a re-entry;
 #      outcome=fresh_read_retry attempt=<k> of=3 error="<first gh stderr
 #      line, URLs removed>|none" after each failed fresh read attempt;
@@ -256,6 +263,12 @@ single_pass_output()
 	# hold_reason=<reason> (see the header) accompanies every hold=true.
 	if [ "$1" = "true" ] && [ -n "${2:-}" ]; then
 		decision+=$'\n'"hold_reason=$2"
+		# Issue #11426: optional hold_detail=<detail> after hold_reason= (only
+		# the fresh-read markers_unverifiable holds pass one). Readers that do
+		# not know the line ignore it.
+		if [ -n "${3:-}" ] && [[ "$3" =~ ^[a-z_]+$ ]]; then
+			decision+=$'\n'"hold_detail=$3"
+		fi
 	fi
 	if ! printf '%s\n' "${decision}" >> "${GITHUB_OUTPUT}"; then
 		echo "::error::Could not record the security-pass decision; failing closed." >&2
@@ -472,25 +485,30 @@ single_pass_post_comment_logged()
 # shape as the collect step's read; through the signing shim when it is on
 # PATH). At most one per gate run: always sets SINGLE_PASS_COMMENTS_REREAD=done.
 # On success SINGLE_PASS_FRESH_COMMENTS_PATH holds a JSON array file; returns 1
-# when all 3 attempts (3s, then 6s apart; PR #11139) fail.
+# when all 3 attempts (3s, then 6s apart; PR #11139) fail. Issue #11426: then
+# SINGLE_PASS_FRESH_READ_FAIL_CLASS is rate_limited (the last attempt's stderr
+# names a rate limit, or carries HTTP 403/429 while /rate_limit reports core
+# remaining=0) or other, and one fresh_read_quota line is logged.
 # Files are listed in SINGLE_PASS_FRESH_COMMENTS_FILES and removed by
 # single_pass_fresh_cleanup.
 SINGLE_PASS_COMMENTS_REREAD=""
 SINGLE_PASS_GATE_REENTRY=""
 SINGLE_PASS_FRESH_COMMENTS_PATH=""
 SINGLE_PASS_FRESH_COMMENTS_FILES=()
+SINGLE_PASS_FRESH_READ_FAIL_CLASS=""
 single_pass_fresh_comments()
 {
 	local fresh_out
 	SINGLE_PASS_COMMENTS_REREAD="done"
 	SINGLE_PASS_FRESH_COMMENTS_PATH=""
+	SINGLE_PASS_FRESH_READ_FAIL_CLASS=""
 	fresh_out="$(mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/single_pass_fresh_comments.XXXXXX" 2>/dev/null)" || return 1
 	SINGLE_PASS_FRESH_COMMENTS_FILES+=("${fresh_out}")
 	# A failed fresh read holds markers_unverifiable, and on a review-blocked
 	# judge's last retry nothing re-runs the review (PR #11139, 2026-12-14:
 	# one silent read failure left an approved merge held for good). Retry a
 	# transient failure twice (3s, then 6s) and log why each attempt failed.
-	local fresh_attempt fresh_err fresh_err_line
+	local fresh_attempt fresh_err fresh_err_line fresh_err_text=""
 	for fresh_attempt in 1 2 3; do
 		if [ "${fresh_attempt}" -gt 1 ]; then
 			sleep "$((3 * (fresh_attempt - 1)))"
@@ -504,7 +522,11 @@ single_pass_fresh_comments()
 			return 0
 		fi
 		fresh_err_line=""
+		fresh_err_text=""
 		if [ -n "${fresh_err}" ]; then
+			# Issue #11426: keep the attempt's stderr (bounded) in memory for the
+			# rate-limit classification below; it is never logged whole.
+			fresh_err_text="$(head -c 4096 "${fresh_err}" 2>/dev/null || true)"
 			# First stderr line only, reduced to safe characters (no tokens are
 			# printed by gh; URLs and quotes are dropped for log parsers).
 			fresh_err_line="$(head -n 1 "${fresh_err}" 2>/dev/null | sed -E 's#https?://[^[:space:])]*##g' | tr -c 'A-Za-z0-9 ().:_-' ' ' | tr -s ' ' | sed -E 's/[ ]*\([ ]*\)[ ]*$//; s/[ ]+$//; s/^ //' | cut -c1-160)"
@@ -512,7 +534,80 @@ single_pass_fresh_comments()
 		fi
 		single_pass_log "mode=gate pr=${PR_NUMBER} outcome=fresh_read_retry attempt=${fresh_attempt} of=3 error=\"${fresh_err_line:-none}\""
 	done
+	single_pass_classify_fresh_read_failure "${fresh_err_text}"
 	return 1
+}
+
+# Issue #11426: classifies the last failed fresh read and logs the REST quota
+# once. Sets SINGLE_PASS_FRESH_READ_FAIL_CLASS=rate_limited|other. It never
+# changes the hold decision; a failed probe logs `unknown` fields and the class
+# then comes from the stderr text alone.
+single_pass_classify_fresh_read_failure()
+{
+	local err_text="${1:-}" err_lower quota_json="" quota_limit="" quota_used="" quota_remaining="" quota_reset="" quota_reset_iso=""
+	err_lower="${err_text,,}"
+	SINGLE_PASS_FRESH_READ_FAIL_CLASS="other"
+	if [[ "${err_lower}" == *"api rate limit exceeded"* ]] || [[ "${err_lower}" == *"secondary rate limit"* ]] \
+		|| [ "$(single_pass_dispatch_error_class "${err_text}")" = "rate_limited" ]; then
+		SINGLE_PASS_FRESH_READ_FAIL_CLASS="rate_limited"
+	fi
+	# API audit (CLAUDE.md §14): no call this gate already makes returns the
+	# quota numbers, and `gh api -i` headers would break the jq-parsed fresh
+	# read. GitHub does not count GET /rate_limit against the REST quota.
+	quota_json="$(gh api rate_limit 2>/dev/null)" || quota_json=""
+	if [ -n "${quota_json}" ]; then
+		quota_limit="$(jq -r '.resources.core.limit // empty' <<< "${quota_json}" 2>/dev/null || true)"
+		quota_used="$(jq -r '.resources.core.used // empty' <<< "${quota_json}" 2>/dev/null || true)"
+		quota_remaining="$(jq -r '.resources.core.remaining // empty' <<< "${quota_json}" 2>/dev/null || true)"
+		quota_reset="$(jq -r '.resources.core.reset // empty' <<< "${quota_json}" 2>/dev/null || true)"
+	fi
+	[[ "${quota_limit}" =~ ^[0-9]{1,10}$ ]] || quota_limit="unknown"
+	[[ "${quota_used}" =~ ^[0-9]{1,10}$ ]] || quota_used="unknown"
+	[[ "${quota_remaining}" =~ ^[0-9]{1,10}$ ]] || quota_remaining="unknown"
+	if [[ "${quota_reset}" =~ ^[0-9]{1,10}$ ]]; then
+		quota_reset_iso="$(date -u -d "@${quota_reset}" '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || true)"
+	fi
+	[[ "${quota_reset_iso}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || quota_reset_iso="unknown"
+	if [ "${SINGLE_PASS_FRESH_READ_FAIL_CLASS}" != "rate_limited" ] && [ "${quota_remaining}" = "0" ] \
+		&& [[ "${err_text}" =~ HTTP\ (403|429) ]]; then
+		SINGLE_PASS_FRESH_READ_FAIL_CLASS="rate_limited"
+	fi
+	single_pass_log "mode=gate pr=${PR_NUMBER} outcome=fresh_read_quota resource=core limit=${quota_limit} used=${quota_used} remaining=${quota_remaining} reset=${quota_reset_iso}"
+}
+
+# Issue #11426: the markers_unverifiable detail of a failed fresh read.
+single_pass_fresh_fail_detail()
+{
+	if [ "${SINGLE_PASS_FRESH_READ_FAIL_CLASS:-}" = "rate_limited" ]; then
+		echo rate_limited
+	else
+		echo fresh_read_failed
+	fi
+}
+
+# Issue #11426: after a rate_limited or fresh_read_failed markers_unverifiable
+# hold, post one comment ending with the transient-hold marker, so
+# review_security_hold_sweep.py re-dispatches the review once the quota has
+# had time to reset. One attempt, no retry (a spent quota does not recover
+# within seconds). A failed post only logs: the hold output is already
+# written. No audit result marker is posted and no cycle is counted. `status`
+# mode posts nothing.
+single_pass_post_transient_hold_marker()
+{
+	local transient_head="$1" transient_detail="$2" transient_body transient_minutes="${SECURITY_PASS_TRANSIENT_HOLD_RETRY_MINUTES:-30}"
+	[ "${SINGLE_PASS_STATUS_ONLY}" != "true" ] || return 0
+	[[ "${transient_head}" =~ ^[0-9a-f]{40}$ ]] || return 0
+	case "${transient_detail}" in rate_limited|fresh_read_failed) ;; *) return 0 ;; esac
+	[[ "${transient_minutes}" =~ ^[1-9][0-9]{0,4}$ ]] || transient_minutes=30
+	transient_body="The single-issue security pass could not read this PR's comments (${transient_detail}), so the merge stays held. The security hold sweep re-runs the review after about ${transient_minutes} minutes, once the API quota has had time to reset.
+
+<!-- ai:security-pass-transient-hold:v1 head=${transient_head} detail=${transient_detail} -->"
+	if single_pass_post_comment_logged "${transient_body}"; then
+		single_pass_log "mode=gate pr=${PR_NUMBER} outcome=transient_hold_marker head=${transient_head} detail=${transient_detail} result=posted"
+	else
+		single_pass_log "mode=gate pr=${PR_NUMBER} outcome=transient_hold_marker head=${transient_head} detail=${transient_detail} result=failed"
+	fi
+	return 0
 }
 
 single_pass_fresh_cleanup()
@@ -1530,6 +1625,8 @@ single_pass_gate()
 				comments="${SINGLE_PASS_FRESH_COMMENTS_PATH}"
 				gate_view_source="fresh"
 			fi
+		else
+			snapshot_detail=" detail=$(single_pass_fresh_fail_detail)"
 		fi
 	fi
 	if [ -z "${SECURITY_PASS_AUTHOR_LOGIN}" ] || [ ! -s "${comments}" ] \
@@ -1544,7 +1641,8 @@ single_pass_gate()
 		fi
 		single_pass_log "mode=gate pr=${PR_NUMBER} head=${head_sha} outcome=hold reason=markers_unverifiable${snapshot_detail}"
 		single_pass_state unverifiable
-		single_pass_output true markers_unverifiable
+		single_pass_output true markers_unverifiable "${snapshot_detail# detail=}"
+		single_pass_post_transient_hold_marker "${head_sha}" "${snapshot_detail# detail=}"
 		return 0
 	fi
 	if ! markers="$(single_pass_markers "${comments}")"; then
@@ -1853,7 +1951,9 @@ No completed audit exists for \`${head_sha}\`. Auto-merge stays off. A new push 
 	guard_markers="${markers}"
 	if { [ "${gate_reread_on}" = "true" ] || [ "${gate_guard_on}" = "true" ]; } && [ "${SINGLE_PASS_COMMENTS_REREAD}" != "done" ]; then
 		fresh_detail="fresh_read_failed"
-		if single_pass_fresh_comments; then
+		if ! single_pass_fresh_comments; then
+			fresh_detail="$(single_pass_fresh_fail_detail)"
+		else
 			fresh_view="${SINGLE_PASS_FRESH_COMMENTS_PATH}"
 			if [ "$(jq -r 'length' "${fresh_view}" 2>/dev/null)" = "0" ] \
 				&& [ "$(single_pass_payload_comment_count "${pr_json}")" -ge 1 ]; then
@@ -1869,7 +1969,8 @@ No completed audit exists for \`${head_sha}\`. Auto-merge stays off. A new push 
 			if [ "${gate_reread_on}" = "true" ]; then
 				single_pass_log "mode=gate pr=${PR_NUMBER} head=${head_sha} outcome=hold reason=markers_unverifiable detail=${fresh_detail} cycle=${cycles_used}"
 				single_pass_state unverifiable
-				single_pass_output true markers_unverifiable
+				single_pass_output true markers_unverifiable "${fresh_detail}"
+				single_pass_post_transient_hold_marker "${head_sha}" "${fresh_detail}"
 				return 0
 			fi
 			single_pass_log "mode=gate pr=${PR_NUMBER} head=${head_sha} outcome=cycle_guard result=unverified detail=${fresh_detail}"

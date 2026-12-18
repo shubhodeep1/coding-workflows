@@ -9,6 +9,17 @@ stale-dispatch marker in that window, and one dispatch plus up to two marker POS
 Missing, partial, or malformed data fails open by skipping the affected page
 or PR; a later scheduled run retries it.
 
+Transient holds (issue #11426): when the single-issue security gate could not
+read a PR's comments (detail rate_limited or fresh_read_failed) it posts
+`<!-- ai:security-pass-transient-hold:v1 head=<sha> detail=<detail> -->`.
+The sweep reads that marker from the same GraphQL page (no new reads) and,
+once it is SECURITY_PASS_TRANSIENT_HOLD_RETRY_MINUTES (default 30) old, names
+the current head, and no newer trusted result marker exists, makes one
+dispatch plus up to two marker POSTs per transient hold. The dispatch marker
+`<!-- ai:security-followup-stale-dispatch:v1 head=<sha> transient_hold=<YYYYMMDDTHHMMSSZ> -->`
+deduplicates per hold marker, and at most
+TRANSIENT_HOLD_MAX_DISPATCHES_PER_HEAD dispatches run per head.
+
 Token modes (SECURITY_HOLD_SWEEP_TOKEN_MODE, issue #7209):
 - legacy (default): GH_TOKEN does everything and its account authors both the
   findings markers and the stale-dispatch markers.
@@ -45,6 +56,18 @@ TOKEN_MODES = ("legacy", "actions_token")
 SWEEP_MARKER_RE = re.compile(
 	r"^<!-- ai:security-followup-stale-dispatch:v1 head=([0-9a-f]{40}) cycle=([1-9][0-9]*) -->$"
 )
+# Issue #11426: transient-hold marker the gate posts, and the dispatch marker
+# that deduplicates its retry. The dispatch form carries no cycle=, so
+# SWEEP_MARKER_RE (fullmatch) never matches it.
+TRANSIENT_HOLD_MARKER_RE = re.compile(
+	r"^<!-- ai:security-pass-transient-hold:v1 head=([0-9a-f]{40}) detail=(rate_limited|fresh_read_failed) -->$"
+)
+TRANSIENT_DISPATCH_MARKER_RE = re.compile(
+	r"^<!-- ai:security-followup-stale-dispatch:v1 head=([0-9a-f]{40}) transient_hold=([0-9]{8}T[0-9]{6}Z) -->$"
+)
+# A read failure that never clears (auth, say) must not dispatch a review on
+# every tick forever (§26); three retries span more than one REST quota hour.
+TRANSIENT_HOLD_MAX_DISPATCHES_PER_HEAD = 3
 GRAPHQL_QUERY = """
 query($owner:String!,$name:String!,$cursor:String){
   repository(owner:$owner,name:$name){
@@ -145,6 +168,85 @@ def stale_candidate(pr_payload: Any, trusted_login: str, stale_hours: int, now: 
 	if now - created_at < dt.timedelta(hours=stale_hours) or (head_sha, cycle) in dispatched_keys:
 		return None
 	return pr_number, head_sha, cycle
+
+
+def transient_hold_candidate(pr_payload: Any, trusted_login: str, retry_minutes: int, now: dt.datetime, sweep_marker_logins: Any = None) -> tuple[int, str, str, str] | None:
+	"""(pr, head, detail, hold_key) for a transient hold to retry, else None.
+
+	The newest trusted transient-hold marker must name the current head, be at
+	least retry_minutes old, and have no newer trusted current-head result
+	marker. hold_key (the marker's createdAt as YYYYMMDDTHHMMSSZ) must not have
+	a trusted dispatch marker yet, and the head stays under the dispatch cap.
+	"""
+	if not isinstance(pr_payload, dict) or pr_payload.get("isDraft") is True:
+		return None
+	pr_number = pr_payload.get("number")
+	head_sha = pr_payload.get("headRefOid")
+	comments_payload = pr_payload.get("comments") or {}
+	if not isinstance(pr_number, int) or pr_number < 1 or not isinstance(head_sha, str):
+		return None
+	if not isinstance(comments_payload, dict) or not isinstance(comments_payload.get("nodes"), list):
+		return None
+	finding_logins = {trusted_login}
+	marker_logins = set(sweep_marker_logins) if sweep_marker_logins is not None else {trusted_login}
+
+	latest_hold: tuple[str, dt.datetime] | None = None
+	latest_result_at: dt.datetime | None = None
+	dispatched_holds: set[str] = set()
+	for comment_payload in comments_payload["nodes"]:
+		if not isinstance(comment_payload, dict):
+			continue
+		last_line = _last_nonempty_line(comment_payload.get("body"))
+		result_match = RESULT_MARKER_RE.fullmatch(last_line)
+		if result_match:
+			if result_match.group(2) == head_sha and _author_matches(comment_payload, finding_logins):
+				created_at = _parse_utc(comment_payload.get("createdAt"))
+				if created_at is not None and (latest_result_at is None or created_at > latest_result_at):
+					latest_result_at = created_at
+			continue
+		hold_match = TRANSIENT_HOLD_MARKER_RE.fullmatch(last_line)
+		if hold_match:
+			if hold_match.group(1) == head_sha and _author_matches(comment_payload, finding_logins):
+				created_at = _parse_utc(comment_payload.get("createdAt"))
+				if created_at is not None and (latest_hold is None or created_at >= latest_hold[1]):
+					latest_hold = (hold_match.group(2), created_at)
+			continue
+		dispatch_match = TRANSIENT_DISPATCH_MARKER_RE.fullmatch(last_line)
+		if dispatch_match and dispatch_match.group(1) == head_sha and _author_matches(comment_payload, marker_logins):
+			dispatched_holds.add(dispatch_match.group(2))
+
+	if latest_hold is None:
+		return None
+	detail, hold_at = latest_hold
+	if latest_result_at is not None and latest_result_at >= hold_at:
+		return None
+	if now - hold_at < dt.timedelta(minutes=retry_minutes):
+		return None
+	hold_key = hold_at.astimezone(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+	if hold_key in dispatched_holds:
+		return None
+	if len(dispatched_holds) >= TRANSIENT_HOLD_MAX_DISPATCHES_PER_HEAD:
+		_log(f"pr={pr_number} head={head_sha} kind=transient_hold outcome=skip reason=retry_cap")
+		return None
+	return pr_number, head_sha, detail, hold_key
+
+
+def _transient_retry_minutes() -> int:
+	try:
+		retry_minutes = int(os.environ.get("SECURITY_PASS_TRANSIENT_HOLD_RETRY_MINUTES", "30"))
+	except ValueError:
+		return 30
+	return retry_minutes if retry_minutes > 0 else 30
+
+
+def _post_dispatch_marker(repository: str, pr_number: int, marker_body: str) -> bool:
+	"""One marker POST plus one retry after 2s; True when it was posted."""
+	comment_result = _run_gh(["api", f"repos/{repository}/issues/{pr_number}/comments", "-f", f"body={marker_body}"])
+	if comment_result.returncode != 0:
+		# One retry: a lost marker costs a duplicate judge run on the next tick.
+		time.sleep(2)
+		comment_result = _run_gh(["api", f"repos/{repository}/issues/{pr_number}/comments", "-f", f"body={marker_body}"])
+	return comment_result.returncode == 0
 
 
 def _has_current_head_result(pr_payload: Any, trusted_login: str, sweep_marker_logins: Any = None) -> bool:
@@ -301,6 +403,7 @@ def main() -> int:
 	workflow_name = os.environ.get("SECURITY_HOLD_REVIEW_WORKFLOW", "") or (
 		"internal-review.yml" if repository == "shubhodeep1/coding-workflows" else "ai-review.yml"
 	)
+	transient_retry_minutes = _transient_retry_minutes()
 	now = dt.datetime.now(dt.timezone.utc)
 	cursor = ""
 	dispatched = 0
@@ -336,6 +439,26 @@ def main() -> int:
 					continue
 				candidate = stale_candidate({**pr_payload, "comments": {"nodes": full_nodes}}, trusted_login, stale_hours, now, sweep_marker_logins)
 			if candidate is None:
+				# Issue #11426: same page nodes, no new read.
+				transient = transient_hold_candidate(pr_payload, trusted_login, transient_retry_minutes, now, sweep_marker_logins)
+				if transient is None:
+					continue
+				pr_number, head_sha, detail, hold_key = transient
+				dispatch_result = _run_gh([
+					"workflow", "run", workflow_name, "--repo", repository, "--ref", default_branch,
+					"-f", f"pr_number={pr_number}", "-f", "allow_workflow_edits=false", "-f", "force_rb_judge=true",
+				])
+				if dispatch_result.returncode != 0:
+					_log(f"pr={pr_number} head={head_sha} kind=transient_hold detail={detail} outcome=dispatch_failed")
+					print(f"::warning::Could not dispatch {workflow_name} for transient security hold on PR #{pr_number}; the next scheduled sweep retries.", flush=True)
+					continue
+				marker_body = (
+					"Scheduled a review re-run because the single-issue security pass could not read this PR's comments "
+					f"({detail}).\n\n<!-- ai:security-followup-stale-dispatch:v1 head={head_sha} transient_hold={hold_key} -->"
+				)
+				marker_state = "posted" if _post_dispatch_marker(repository, pr_number, marker_body) else "failed"
+				_log(f"pr={pr_number} head={head_sha} kind=transient_hold detail={detail} outcome=dispatched marker={marker_state}")
+				dispatched += 1
 				continue
 			pr_number, head_sha, cycle = candidate
 			dispatch_result = _run_gh([
