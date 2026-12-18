@@ -1043,7 +1043,7 @@ if [ "${apply_analysis_stall_dispatch}" = "true" ] && [ -n "${APPLY_ANALYSIS_DOC
 	# newest unprocessed doc it found (skipping would bring back the starvation
 	# #11400 fixes), but says so: stderr only, stdout is parsed by callers.
 	if [ -z "${stall_audit_docs}" ] && [ "${docs_rc}" -eq 3 ]; then
-		echo "::warning::Apply-analysis stall dispatch: the marker-search cap (APPLY_ANALYSIS_MAX_MARKER_SEARCHES=${APPLY_ANALYSIS_MAX_MARKER_SEARCHES}) stopped the scan before an unprocessed audit doc was found; dispatching the newest other doc instead. Record abandoned marker docs in ${APPLY_ANALYSIS_REPORT_PATH} to clear the backlog." >&2
+		echo "::warning::Apply-analysis stall dispatch: the marker-search cap (APPLY_ANALYSIS_MAX_MARKER_SEARCHES=${APPLY_ANALYSIS_MAX_MARKER_SEARCHES}) stopped the scan before an unprocessed audit doc was found; the newest other unprocessed doc that still exists on ${GITHUB_REF_NAME} is dispatched instead (none, if every one is gone: see APPLY_ANALYSIS_SKIPPED below). Record abandoned marker docs in ${APPLY_ANALYSIS_REPORT_PATH} to clear the backlog." >&2
 	fi
 fi
 # The first unprocessed doc that still exists on the dispatch branch tip; the
