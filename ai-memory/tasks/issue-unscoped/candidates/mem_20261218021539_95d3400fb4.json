@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- changelog.d/11455-runner-boot-docker-compose.md:4 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The changelog fragment says `runner-boot.sh` now installs `docker-compose-v2`, but the merge resolution removed that package from `APT_PACKAGES` (runner-boot.sh:51-55) and Compose now comes from `docker-compose-plugin` in `DOCKER_PACKAGES` (runner-boot.sh:60-63).\n  WHY: Nothing fails at runtime, but release notes built from `changelog.d` would name a package the script does not install. They would also disagree with the sibling fragment `changelog.d/11455-runner-boot-docker-ce.md`. All four reviewers rated it NIT (mapped to low).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Add `docker-compose-v2` (Ubuntu universe, the same package line as `docker-buildx`) to `APT_PACKAGES`.\"\n  expected_change_site: tools/runner_scaler/bootstrap/runner-boot.sh `APT_PACKAGES`; tests/test_runner_scaler_bootstrap.py assertion\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: `APT_PACKAGES` at lines 51-55 contains neither `docker-compose-v2` nor `docker-buildx`, and the test asserts `docker-compose-plugin` in `DOCKER_PACKAGES` at lines 118-124 instead. anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5 and z-ai_glm-5_3-flash explicitly disagreed, saying the base tip's `docker-compose-plugin` supersedes this requirement.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- changelog.d/11455-runner-boot-docker-compose.md:4 | severity=NIT | confidence=5\n  PROBLEM: The fragment still names `docker-compose-v2` and the old pre-fix droplet state, but Compose is now installed as `docker-compose-plugin` (runner-boot.sh:60-63). It also disagrees with the sibling fragment `changelog.d/11455-runner-boot-docker-ce.md` (line 2).\n  WHY: Documentation error only. An operator checking for `docker-compose-v2` would think the fix did not land.\n(Task completeness: none. The reviewer explicitly disagrees with openai_gpt-6-luna's TASK_GAP.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- changelog.d/11455-runner-boot-docker-compose.md:4 | severity=NIT | confidence=5\n  PROBLEM: The fragment still names the removed `docker-compose-v2` package and the old Docker install. Compose is now `docker-compose-plugin` in `DOCKER_PACKAGES` (runner-boot.sh:62).\n  WHY: Nothing breaks at runtime, but release notes would tell operators the script installs a package it does not.\n(Task completeness: none. Compose is installed by another package, and both deliverables are present.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- changelog.d/11455-runner-boot-docker-compose.md:4 | severity=NIT | confidence=5\n  PROBLEM: The changelog says `runner-boot.sh` installs `docker-compose-v2`, but the package list installs `docker-compose-plugin` from Docker's repository (`tools/runner_scaler/bootstrap/runner-boot.sh:60-62`).\n  WHY: Release notes would describe a package the bootstrap does not install, misleading operators.\n- TASK_GAP:\n  Requirement: \"Add `docker-compose-v2` (Ubuntu universe, the same package line as `docker-buildx`) to `APT_PACKAGES`.\"\n  Expected change site: `tools/runner_scaler/bootstrap/runner-boot.sh`, `APT_PACKAGES`; corresponding assertion in `tests/test_runner_scaler_bootstrap.py`.\n  Evidence of absence: `APT_PACKAGES` at lines 51-55 contains neither `docker-compose-v2` nor `docker-buildx`. The test asserts `docker-compose-plugin` in `DOCKER_PACKAGES` at lines 118-124 instead. That package provides the Compose plugin, but the explicitly requested package and package-list change are absent.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- changelog.d/11455-runner-boot-docker-compose.md:4 | severity=NIT | confidence=5\n  PROBLEM: The fragment says `runner-boot.sh` \"now installs `docker-compose-v2`\", but the merge resolution (commit e41bc3b) removed it from `APT_PACKAGES` (runner-boot.sh:51-55). Compose is now `docker-compose-plugin` in `DOCKER_PACKAGES` (runner-boot.sh:62), and the changelog was not updated to match.\n  WHY: No runtime failure. Release notes would name a package the script does not install, and could lead an operator to install the Ubuntu package, which can collide with Docker's compose plugin.\n(Task completeness: none. The literal `docker-compose-v2` step was superseded by the base tip's `docker-compose-plugin`, so the reviewer did not adopt openai_gpt-6-luna's TASK_GAP.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "9de7b55c9b1c747125882b14f499c67b320ebfbe902929db735a71be365d8210",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11455,
+    "run_id": "50202618954",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50202618954",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261218021539_95d3400fb4",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11455,
+    "run_id": "50202618954"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-18T02:15:39Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
