@@ -5,13 +5,24 @@
   "entry_id": "processed_command_11480_7831969783_approved",
   "issue_number": 11480,
   "metadata": {
+    "branch": "ai/issue-11480",
+    "changed_files": [
+      "changelog.d/11480-live-copy-sync-mtime.md",
+      "scripts/sync_claude_live_copies.py",
+      "tests/test_claude_template_live_parity.py"
+    ],
+    "issue_number": 11480,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/11480",
+    "pr_number": 11482,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/11482",
+    "run_attempt": "1",
+    "run_id": "50237571943",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/50237571943"
   },
   "run_attempt": 1,
   "run_id": "50237571943",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-18T06:22:27Z",
+  "status": "completed",
+  "timestamp": "2026-12-18T06:29:19Z",
   "workflow": "implement"
 }
