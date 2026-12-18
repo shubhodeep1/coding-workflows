@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"The fix must remove the cause and ship a regression test that reproduces the failing condition: it fails on the reported head and passes with the fix. Record in the PR that you ran it both ways.\" (Fix constraints, issue #11481)\n  expected_change_site: PR description Acceptance table (or a PR comment) recording runs of tests/test_runner_scaler_bootstrap.py::test_boot_harness_does_not_read_the_host_docker_install on the reported head d3da14cbc537 and on the fixed PR head\n  confidence=[5]\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: The Acceptance table marks every listed test, including the red-on-base item, \"not run\"; no PR text or comment records a run on either head; the only PR comment is the AI issue summary; on base, _run_boot_main has no `path` parameter so the new test would raise TypeError before reaching the docker checks; the regression test and guard test themselves are present, so only the run record is missing. (Severity NIT in all reviewers.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\nTASK_GAP:\nRequirement: \"The fix must remove the cause and ship a regression test that reproduces the failing condition: it fails on the reported head and passes with the fix. Record in the PR that you ran it both ways.\" (Fix constraints, issue #11481)\nExpected change site: the PR description's Acceptance section, or a PR comment, recording the runs of tests/test_runner_scaler_bootstrap.py::test_boot_harness_does_not_read_the_host_docker_install on the reported head d3da14cbc537 and with the fix.\nEvidence of absence: The Acceptance table marks every listed test \"not run\", including the red-on-base item. No PR text or comment records a run on either side. The only PR comment, entry[0], is the AI issue summary. On base the new test would also fail before the docker checks: base's _run_boot_main has no `path` parameter, so the call raises a TypeError. The code does deliver the regression test and the guard test; the gap is the missing record.\nSEVERITY: NIT\nISSUE_CONFIDENCE: 4\n\nHARDENING_SUGGESTIONS:\n- tests/test_runner_scaler_bootstrap.py, test_boot_harness_does_not_read_the_host_docker_install: tools missing from _host_tool_path used in `|| true` or numeric-default contexts (e.g. tail/tr in the free-disk check, runner-boot.sh line 431) would not fail the test. Fix: add `assert \"command not found\" not in result.stderr, result.stderr` in the loop (1 line).\nHARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\nTASK_GAP:\nRequirement: \"The fix must remove the cause and ship a regression test that reproduces the failing condition: it fails on the reported head and passes with the fix. Record in the PR that you ran it both ways.\"\nExpected change site: the PR description, or a PR comment, recording a run of `tests/test_runner_scaler_bootstrap.py::test_boot_harness_does_not_read_the_host_docker_install` on the reported head and on the fixed head.\nEvidence of absence: The Acceptance table lists that test with Status \"not run\". No PR text or comment records a run on either head. The only PR comment is the issue summary. The code delivers the regression test and the guard test; the gap is only the missing record.\nSEVERITY: NIT\nISSUE_CONFIDENCE: 4\n\nHARDENING_SUGGESTIONS:\n- tests/test_runner_scaler_bootstrap.py, `_run_boot_main`, `path is None` branch with `rootless=False`: the host PATH could hide the `docker_rootless_missing` guard if the host ships `dockerd-rootless.sh`. Fix: add `assert rootless or path is not None` at the top (1 line).\nHARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\nTASK_GAP:\nRequirement: \"The fix must remove the cause and ship a regression test that reproduces the failing condition: it fails on the reported head and passes with the fix. Record in the PR that you ran it both ways.\"\nExpected change site: PR description or a PR comment documenting the regression test results on the reported head and fixed PR head.\nEvidence of absence: The PR description marks the red-on-base test as \"not run\", and the PR comments contain no record of running the test on both heads. The regression test is present; the missing deliverable is the run record.\nSEVERITY: NIT\nISSUE_CONFIDENCE: 5\n\nHARDENING_SUGGESTIONS:\n- tests/test_runner_scaler_bootstrap.py, _run_boot_main, lines 751-759: rootless=False with no explicit path uses the host PATH, so a host with dockerd-rootless.sh can prevent the missing-rootless guard from firing. Fix: assert that rootless=False requires an explicit path (1 line).\nHARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\nTASK_GAP:\nRequirement: \"The fix must remove the cause and ship a regression test that reproduces the failing condition: it fails on the reported head and passes with the fix. Record in the PR that you ran it both ways.\" (Fix constraints, issue #11481)\nExpected change site: the PR description's Acceptance table (or a PR comment) recording the run of tests/test_runner_scaler_bootstrap.py::test_boot_harness_does_not_read_the_host_docker_install on the reported head d3da14cbc537 and on the fixed PR head.\nEvidence of absence: The Acceptance table lists all four tests, including the red-on-base item, with Status \"not run\"; no PR text or comment records either run (the only PR comment, entry[0] id 7832686713, is the AI issue summary). The regression test exists in the diff and fails on the reported head; the gap is only the missing run record.\nSEVERITY: NIT\nISSUE_CONFIDENCE: 5\n\nHARDENING_SUGGESTIONS:\n- tests/test_runner_scaler_bootstrap.py, test_boot_harness_does_not_read_the_host_docker_install, line 808: _host_tool_path hardcodes external commands; a later addition to runner-boot.sh would fail with an opaque `command not found`. Fix: add `assert \"command not found\" not in result.stderr, result.stderr` before the returncode assertion (1 line).\n- tests/test_runner_scaler_bootstrap.py, `_run_boot_main`, line 751: rootless=False with default path=None runs on the host PATH, where a real dockerd-rootless.sh could hide the guard. Fix: add `assert rootless or path is not None, \"rootless=False needs an explicit PATH\"` (1 line).\nHARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "0e5f84866a965176c930db8358598013125b8f0088261b999b50d6327b363314",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11484,
+    "run_id": "50242112112",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50242112112",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261218073054_1b9c25dfdd",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11484,
+    "run_id": "50242112112"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-18T07:30:54Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
