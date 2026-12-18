@@ -15,7 +15,18 @@
 # schedule, workflow_dispatch). Environment (defaults live here, §8):
 #   GITHUB_REPOSITORY, GH_TOKEN      required
 #   PROMOTE_CYCLE_PIN_ENABLED        default true; `false` ignores the freeze tag
-#   PROMOTE_CYCLE_FREEZE_MAX_SECS    default 172800; an older freeze is deleted
+#   PROMOTE_CYCLE_FREEZE_MAX_SECS    default 172800; past this age the freeze is
+#                                    checked for a live owning cycle (issue #11242)
+#   PROMOTE_CYCLE_FREEZE_IDLE_SECS   default 21600; an owning cycle whose newest
+#                                    pipeline comment is older than this is idle
+#   PROMOTE_CYCLE_FREEZE_HARD_MAX_SECS
+#                                    default 345600; an older freeze is deleted
+#                                    whatever its cycle does. A value not above
+#                                    PROMOTE_CYCLE_FREEZE_MAX_SECS restores the
+#                                    old delete-at-MAX behaviour (rollback)
+#   PROMOTE_FOLLOW_FREEZE_ALERT_FILE default empty; which freeze-extension alerts
+#                                    were already sent for the current tag object
+#                                    (kept in the same Actions cache directory)
 #   PROMOTE_CYCLE_INFRA_CRASH_LIMIT  default 3; 0 turns the crash-limit release off
 #   COMPREHENSIVE_CYCLE_MARKER_TRUSTED_ASSOCIATIONS
 #                                    default OWNER,MEMBER,COLLABORATOR (the poller's rule)
@@ -73,10 +84,28 @@
 # every push, so a per-head lookup would miss attempts of earlier heads. The
 # carried-over progress keeps classification reads to attempts not seen yet.
 #
+# Freeze liveness (issue #11242): a healthy promote cycle can take 48-52 h,
+# longer than PROMOTE_CYCLE_FREEZE_MAX_SECS. A freeze older than that is no
+# longer deleted on age alone: follow_freeze_liveness finds the owning cycle
+# (the same lookup the crash check uses, follow_find_cycle, run once per run)
+# and keeps the freeze (outcome=frozen_extended) while the token's own login
+# commented on the tracking issue within PROMOTE_CYCLE_FREEZE_IDLE_SECS, or
+# while the cycle cannot be read (fail closed). An idle or missing cycle, and
+# any freeze older than PROMOTE_CYCLE_FREEZE_HARD_MAX_SECS, is deleted as
+# before (outcome=stale_tag_deleted). One detail line per age decision:
+#   PROMOTE_CYCLE_FREEZE_AGE outcome=extended|deleted liveness=<alive|unknown|
+#     idle|not_found|unchecked> reason=<token|none> age_secs=<n>
+#     tracking_issue=<n|none> last_progress_age_secs=<n|unknown>
+# The extension sends one WARNING alert per tag object, and one CRITICAL alert
+# once the freeze is within PROMOTE_CYCLE_FREEZE_IDLE_SECS of the hard ceiling.
+# A freeze between the two limits makes the crash check's cycle reads (1 user
+# read, 1 issue listing, at most 5 paginated comment reads), shared with the
+# crash check in the same run; past the hard ceiling no extra read is made.
+#
 # Every exit prints exactly one line:
-#   PROMOTE_CANDIDATE_FOLLOW outcome=<advanced|current|frozen|created|
+#   PROMOTE_CANDIDATE_FOLLOW outcome=<advanced|current|frozen|frozen_extended|created|
 #     unfrozen_disabled|stale_tag_deleted|crash_limit_released|unprotected|error>
-#     [action=] [crashes=] [from= to=] [reason=] protected=<true|false|unknown>
+#     [action=] [age_secs= tracking_issue=] [crashes=] [from= to=] [reason=] protected=<true|false|unknown>
 # Exit 0 for every outcome except `error` (exit 1). The token is never printed.
 
 set -euo pipefail
@@ -85,6 +114,10 @@ FOLLOW_BRANCH="promote-candidate"
 FOLLOW_TAG="promote-cycle-frozen"
 FOLLOW_DEFAULT_FREEZE_MAX_SECS=172800
 FOLLOW_DEFAULT_INFRA_CRASH_LIMIT=3
+FOLLOW_DEFAULT_FREEZE_IDLE_SECS=21600
+FOLLOW_DEFAULT_FREEZE_HARD_MAX_SECS=345600
+FOLLOW_FREEZE_ALERT_FILE="${PROMOTE_FOLLOW_FREEZE_ALERT_FILE:-}"
+FOLLOW_FREEZE_ALERT_SCHEMA="promote_follow_freeze_alerts.v1"
 # Classification reads per follower run. The follower runs hourly, not every
 # poller tick, so it reads more attempts per run than the poller's cap of 5.
 FOLLOW_CRASH_SCAN_MAX_READS=30
@@ -158,6 +191,25 @@ if ! [[ "${FREEZE_MAX_SECS}" =~ ^[0-9]{1,12}$ ]] || [ "$(( 10#${FREEZE_MAX_SECS}
 	FREEZE_MAX_SECS="${FOLLOW_DEFAULT_FREEZE_MAX_SECS}"
 fi
 FREEZE_MAX_SECS="$(( 10#${FREEZE_MAX_SECS} ))"
+
+# follow_positive_secs <name> <raw> <default>: the FREEZE_MAX_SECS parsing for
+# the liveness settings (issue #11242); prints the value, warns on fallback.
+follow_positive_secs()
+{
+	local name="$1" raw="$2" fallback="$3"
+	if ! [[ "${raw}" =~ ^[0-9]{1,12}$ ]] || [ "$(( 10#${raw} ))" -eq 0 ]; then
+		echo "::warning::${name} is not a positive integer; using ${fallback}" >&2
+		raw="${fallback}"
+	fi
+	echo "$(( 10#${raw} ))"
+}
+FREEZE_IDLE_SECS="$(follow_positive_secs PROMOTE_CYCLE_FREEZE_IDLE_SECS "${PROMOTE_CYCLE_FREEZE_IDLE_SECS:-${FOLLOW_DEFAULT_FREEZE_IDLE_SECS}}" "${FOLLOW_DEFAULT_FREEZE_IDLE_SECS}")"
+FREEZE_HARD_MAX_SECS="$(follow_positive_secs PROMOTE_CYCLE_FREEZE_HARD_MAX_SECS "${PROMOTE_CYCLE_FREEZE_HARD_MAX_SECS:-${FOLLOW_DEFAULT_FREEZE_HARD_MAX_SECS}}" "${FOLLOW_DEFAULT_FREEZE_HARD_MAX_SECS}")"
+if [ "${FREEZE_HARD_MAX_SECS}" -le "${FREEZE_MAX_SECS}" ]; then
+	# Rollback switch: no extension, the freeze is deleted at FREEZE_MAX_SECS.
+	echo "::warning::PROMOTE_CYCLE_FREEZE_HARD_MAX_SECS is not above PROMOTE_CYCLE_FREEZE_MAX_SECS; the freeze is deleted at PROMOTE_CYCLE_FREEZE_MAX_SECS" >&2
+	FREEZE_HARD_MAX_SECS="${FREEZE_MAX_SECS}"
+fi
 
 FOLLOW_TMP="$(mktemp -d "${TMPDIR:-/tmp}/promote_candidate_follow.XXXXXX")" || follow_fail tmpdir_unavailable
 trap 'rm -rf "${FOLLOW_TMP}"' EXIT
@@ -278,6 +330,229 @@ follow_crash_save_progress()
 	return 0
 }
 
+# follow_find_cycle <candidate> (issues #10753, #11242): the token's login,
+# then the open ai:comprehensive-test-pending issue whose trusted, pinned
+# apply-analysis marker names the candidate (comprehensive_cycle_metadata_json's
+# rule). Makes its reads at most once per run and candidate; prints nothing.
+# Sets FOLLOW_CYCLE_RESULT=found|identity_unavailable|issues_unavailable|
+# comments_unavailable|issues_truncated|cycle_not_found|cycle_ambiguous, and
+# FOLLOW_CYCLE_LOGIN, FOLLOW_CYCLE_TRACKING, FOLLOW_CYCLE_COMMENTS (normalised
+# comments file), FOLLOW_CYCLE_FAIL_ISSUE, FOLLOW_CYCLE_ISSUE_TOTAL.
+FOLLOW_CYCLE_CANDIDATE=""
+FOLLOW_CYCLE_RESULT=""
+FOLLOW_CYCLE_LOGIN=""
+FOLLOW_CYCLE_TRACKING=""
+FOLLOW_CYCLE_COMMENTS=""
+FOLLOW_CYCLE_FAIL_ISSUE=""
+FOLLOW_CYCLE_ISSUE_TOTAL=0
+follow_find_cycle()
+{
+	local candidate="$1"
+	if [ -n "${FOLLOW_CYCLE_RESULT}" ] && [ "${FOLLOW_CYCLE_CANDIDATE}" = "${candidate}" ]; then
+		return 0
+	fi
+	FOLLOW_CYCLE_CANDIDATE="${candidate}"
+	FOLLOW_CYCLE_LOGIN=""
+	FOLLOW_CYCLE_TRACKING=""
+	FOLLOW_CYCLE_COMMENTS=""
+	FOLLOW_CYCLE_FAIL_ISSUE=""
+	FOLLOW_CYCLE_ISSUE_TOTAL=0
+
+	# Identity: state comments count only from the token's own login.
+	local login
+	follow_api "${FOLLOW_TMP}/user.json" user
+	if [ "${FOLLOW_RC}" -ne 0 ]; then
+		FOLLOW_CYCLE_RESULT=identity_unavailable
+		return 0
+	fi
+	login="$(follow_json_get "${FOLLOW_TMP}/user.json" login)"
+	if ! [[ "${login}" =~ ^[A-Za-z0-9][A-Za-z0-9-]*(\[bot\])?$ ]]; then
+		FOLLOW_CYCLE_RESULT=identity_unavailable
+		return 0
+	fi
+	FOLLOW_CYCLE_LOGIN="${login}"
+
+	# The cycle: an open labelled issue whose trusted, pinned apply-analysis
+	# marker names the candidate.
+	follow_api "${FOLLOW_TMP}/issues.json" "repos/${REPO}/issues?labels=${FOLLOW_CRASH_LABEL}&state=open&per_page=20"
+	if [ "${FOLLOW_RC}" -ne 0 ]; then
+		FOLLOW_CYCLE_RESULT=issues_unavailable
+		return 0
+	fi
+	local issue_list issue matches=0 tracking="" issue_total=0
+	if ! issue_list="$(jq -r '[.[]? | select(type == "object" and .pull_request == null) | .number | select(type == "number" and . > 0) | floor] | .[:5] | .[] | tostring' "${FOLLOW_TMP}/issues.json" 2>/dev/null)"; then
+		FOLLOW_CYCLE_RESULT=issues_unavailable
+		return 0
+	fi
+	issue_total="$(jq -r '[.[]? | select(type == "object" and .pull_request == null) | .number | select(type == "number" and . > 0)] | length' "${FOLLOW_TMP}/issues.json" 2>/dev/null || echo 0)"
+	[[ "${issue_total}" =~ ^[0-9]+$ ]] || issue_total=0
+	FOLLOW_CYCLE_ISSUE_TOTAL="${issue_total}"
+	for issue in ${issue_list}; do
+		[[ "${issue}" =~ ^[1-9][0-9]{0,9}$ ]] || continue
+		follow_api "${FOLLOW_TMP}/comments_raw_${issue}.json" --paginate "repos/${REPO}/issues/${issue}/comments?per_page=100"
+		if [ "${FOLLOW_RC}" -ne 0 ] \
+			|| ! jq -s -c '[.[] | if type == "array" then .[] else empty end]' "${FOLLOW_TMP}/comments_raw_${issue}.json" > "${FOLLOW_TMP}/comments_${issue}.json" 2>/dev/null; then
+			FOLLOW_CYCLE_RESULT=comments_unavailable
+			FOLLOW_CYCLE_FAIL_ISSUE="${issue}"
+			return 0
+		fi
+		if jq -e --arg trusted "${FOLLOW_CRASH_TRUSTED_ASSOCIATIONS}" --arg cand "${candidate}" '
+			def line($body; $key): (($body | capture("(?m)^" + $key + ": (?<v>[^\r\n]+)")? // {v: ""}) | .v | gsub("^\\s+|\\s+$"; ""));
+			def is_marker: ((.body // "") | test("(?m)^apply-analysis-source-doc: "));
+			def trusted: (((.author_association // "") as $a | ($trusted | split(",") | map(gsub("^\\s+|\\s+$"; "")) | index($a)) != null)
+			              or ((.user.login // "") == "github-actions[bot]"));
+			([ .[] | select(is_marker and trusted) | .body ] | last // "") as $body
+			| ([ .[] | select(is_marker and (trusted | not)) ] | length > 0) as $untrusted
+			| (line($body; "apply-analysis-pinned") == "true") and ($untrusted | not)
+			  and ($cand == line($body; "apply-analysis-smoke-sha") or $cand == line($body; "apply-analysis-promote-sha"))' \
+			"${FOLLOW_TMP}/comments_${issue}.json" >/dev/null 2>&1; then
+			matches=$((matches + 1))
+			tracking="${issue}"
+		fi
+	done
+	if [ "${matches}" -eq 0 ]; then
+		if [ "${issue_total}" -gt 5 ]; then
+			FOLLOW_CYCLE_RESULT=issues_truncated
+		else
+			FOLLOW_CYCLE_RESULT=cycle_not_found
+		fi
+		return 0
+	fi
+	if [ "${matches}" -gt 1 ]; then
+		FOLLOW_CYCLE_RESULT=cycle_ambiguous
+		return 0
+	fi
+	FOLLOW_CYCLE_TRACKING="${tracking}"
+	FOLLOW_CYCLE_COMMENTS="${FOLLOW_TMP}/comments_${tracking}.json"
+	FOLLOW_CYCLE_RESULT=found
+	return 0
+}
+
+# follow_freeze_liveness (issue #11242): is the cycle owning a freeze older than
+# FREEZE_MAX_SECS still progressing? Sets FOLLOW_LIVENESS=alive|idle|not_found|
+# unknown, FOLLOW_LIVENESS_REASON (token, empty for alive) and
+# FOLLOW_LAST_PROGRESS_AGE (seconds or `unknown`). Progress is the newest
+# updated_at/created_at of a comment by the token's own login on the matched
+# tracking issue: the poller posts a state chain only when the state changes,
+# and an outside comment never counts. A read failure is `unknown` (the
+# freeze is kept; the hard ceiling bounds it). Needs NOW.
+FOLLOW_LIVENESS=""
+FOLLOW_LIVENESS_REASON=""
+FOLLOW_LAST_PROGRESS_AGE=unknown
+follow_freeze_liveness()
+{
+	FOLLOW_LIVENESS=unknown
+	FOLLOW_LIVENESS_REASON=""
+	FOLLOW_LAST_PROGRESS_AGE=unknown
+	local candidate="" newest=""
+	if [ "${TAG_TYPE}" = "tag" ] && [ -s "${FOLLOW_TMP}/tag_object.json" ]; then
+		candidate="$(follow_json_get "${FOLLOW_TMP}/tag_object.json" object sha)"
+	fi
+	if ! follow_valid_sha "${candidate}"; then
+		FOLLOW_LIVENESS_REASON=tag_unavailable
+		return 0
+	fi
+	follow_find_cycle "${candidate}"
+	case "${FOLLOW_CYCLE_RESULT}" in
+		found) ;;
+		cycle_not_found)
+			FOLLOW_LIVENESS=not_found
+			FOLLOW_LIVENESS_REASON=cycle_not_found
+			return 0
+			;;
+		identity_unavailable|issues_unavailable|comments_unavailable|issues_truncated|cycle_ambiguous)
+			FOLLOW_LIVENESS_REASON="${FOLLOW_CYCLE_RESULT}"
+			return 0
+			;;
+		*)
+			FOLLOW_LIVENESS_REASON=cycle_unknown
+			return 0
+			;;
+	esac
+	# A trusted crash-escape marker: the pin was already released for this cycle.
+	if jq -e --arg trusted "${FOLLOW_CRASH_TRUSTED_ASSOCIATIONS}" --arg marker "${FOLLOW_CRASH_MARKER}" '
+		def trusted: (((.author_association // "") as $a | ($trusted | split(",") | map(gsub("^\\s+|\\s+$"; "")) | index($a)) != null)
+		              or ((.user.login // "") == "github-actions[bot]"));
+		any(.[]?; type == "object" and ((.body // "") | type == "string" and contains($marker)) and trusted)' "${FOLLOW_CYCLE_COMMENTS}" >/dev/null 2>&1; then
+		FOLLOW_LIVENESS=not_found
+		FOLLOW_LIVENESS_REASON=already_released
+		return 0
+	fi
+	newest="$(jq -r --arg login "${FOLLOW_CYCLE_LOGIN}" '
+		[.[]? | select(type == "object" and (.user.login // "") == $login)
+		 | (.updated_at // .created_at // "") | select(type == "string")
+		 | (try (sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) catch empty) | select(type == "number") | floor]
+		| max // empty' "${FOLLOW_CYCLE_COMMENTS}" 2>/dev/null || true)"
+	if ! [[ "${newest}" =~ ^[0-9]{1,12}$ ]]; then
+		FOLLOW_LIVENESS=idle
+		FOLLOW_LIVENESS_REASON=cycle_idle
+		return 0
+	fi
+	# A comment dated in the future counts as now.
+	[ "${newest}" -le "${NOW}" ] || newest="${NOW}"
+	FOLLOW_LAST_PROGRESS_AGE=$(( NOW - newest ))
+	if [ "${FOLLOW_LAST_PROGRESS_AGE}" -le "${FREEZE_IDLE_SECS}" ]; then
+		FOLLOW_LIVENESS=alive
+	else
+		FOLLOW_LIVENESS=idle
+		FOLLOW_LIVENESS_REASON=cycle_idle
+	fi
+	return 0
+}
+
+# follow_freeze_alert_once <kind> <threshold-secs> <message> <level> (issue
+# #11242): sends each kind (extended|ceiling) at most once per tag object.
+# The sent kinds live in PROMOTE_FOLLOW_FREEZE_ALERT_FILE (4 KiB cap, schema
+# promote_follow_freeze_alerts.v1, an entry for another tag object counts as
+# empty), in the Actions cache directory the crash-scan progress uses; a
+# write sets crash_progress=saved so the existing save step keeps it. Without
+# a usable file (unset, oversized or unparsable, or its cache directory was
+# not restored) the alert goes out only while the freeze is at most one hour
+# past <threshold-secs>, so the hourly runs send it about once.
+# Needs FREEZE_AGE and TAG_OBJECT_SHA.
+follow_freeze_alert_once()
+{
+	local kind="$1" threshold="$2" message="$3" level="$4"
+	local file="${FOLLOW_FREEZE_ALERT_FILE}" known=false state='{"extended":false,"ceiling":false}' bytes parsed=""
+	if [ -n "${file}" ]; then
+		if [ -f "${file}" ]; then
+			bytes="$(wc -c < "${file}" 2>/dev/null | tr -d ' \n' || true)"
+			if [[ "${bytes}" =~ ^[0-9]+$ ]] && [ "${bytes}" -le 4096 ] \
+				&& parsed="$(jq -c --arg schema "${FOLLOW_FREEZE_ALERT_SCHEMA}" --arg tag "${TAG_OBJECT_SHA}" '
+					if type == "object" and .schema_version == $schema and .tag_object == $tag
+					then {extended: (.extended == true), ceiling: (.ceiling == true)}
+					else {extended: false, ceiling: false} end' "${file}" 2>/dev/null)" && [ -n "${parsed}" ]; then
+				known=true
+				state="${parsed}"
+			fi
+		elif [ -d "$(dirname "${file}")" ]; then
+			# The cache directory was restored but holds no alert record yet.
+			known=true
+		fi
+	fi
+	if [ "${known}" = "true" ]; then
+		if [ "$(printf '%s' "${state}" | jq -r --arg kind "${kind}" '.[$kind] == true' 2>/dev/null || echo false)" = "true" ]; then
+			return 0
+		fi
+	elif [ $(( FREEZE_AGE - threshold )) -gt 3600 ]; then
+		return 0
+	fi
+	follow_alert "${message}" "${level}"
+	[ -n "${file}" ] || return 0
+	if mkdir -p "$(dirname "${file}")" 2>/dev/null \
+		&& printf '%s' "${state}" | jq -c --arg schema "${FOLLOW_FREEZE_ALERT_SCHEMA}" --arg tag "${TAG_OBJECT_SHA}" --arg kind "${kind}" \
+			'{schema_version: $schema, tag_object: $tag, extended: .extended, ceiling: .ceiling} | .[$kind] = true' > "${file}.tmp" 2>/dev/null \
+		&& mv -f "${file}.tmp" "${file}"; then
+		if [ -n "${GITHUB_OUTPUT:-}" ]; then
+			echo "crash_progress=saved" >> "${GITHUB_OUTPUT}" 2>/dev/null || true
+		fi
+	else
+		rm -f "${file}.tmp" 2>/dev/null || true
+		echo "::warning::promote_candidate_follow: the freeze alert state could not be written; the ${kind} alert may repeat within its first hour."
+	fi
+	return 0
+}
+
 # follow_infra_crash_check (issue #10753): the poller's crash-count escape
 # (scripts/orchestrate_poll_process.sh promote_cycle_infra_crash_escape), run
 # from main during a freeze. Called only while a fresh freeze tag exists and the
@@ -325,69 +600,31 @@ follow_infra_crash_check()
 		return 0
 	fi
 
-	# Identity: state comments count only from the token's own login.
-	local login
-	follow_api "${FOLLOW_TMP}/user.json" user
-	if [ "${FOLLOW_RC}" -ne 0 ]; then
-		follow_crash_skip identity_unavailable "candidate=${candidate}"
-		return 0
-	fi
-	login="$(follow_json_get "${FOLLOW_TMP}/user.json" login)"
-	if ! [[ "${login}" =~ ^[A-Za-z0-9][A-Za-z0-9-]*(\[bot\])?$ ]]; then
-		follow_crash_skip identity_unavailable "candidate=${candidate}"
-		return 0
-	fi
-
-	# The cycle: an open labelled issue whose trusted, pinned apply-analysis
-	# marker names the candidate (comprehensive_cycle_metadata_json's rule).
-	follow_api "${FOLLOW_TMP}/issues.json" "repos/${REPO}/issues?labels=${FOLLOW_CRASH_LABEL}&state=open&per_page=20"
-	if [ "${FOLLOW_RC}" -ne 0 ]; then
-		follow_crash_skip issues_unavailable "candidate=${candidate}"
-		return 0
-	fi
-	local issue_list issue matches=0 tracking="" issue_total=0
-	if ! issue_list="$(jq -r '[.[]? | select(type == "object" and .pull_request == null) | .number | select(type == "number" and . > 0) | floor] | .[:5] | .[] | tostring' "${FOLLOW_TMP}/issues.json" 2>/dev/null)"; then
-		follow_crash_skip issues_unavailable "candidate=${candidate}"
-		return 0
-	fi
-	issue_total="$(jq -r '[.[]? | select(type == "object" and .pull_request == null) | .number | select(type == "number" and . > 0)] | length' "${FOLLOW_TMP}/issues.json" 2>/dev/null || echo 0)"
-	[[ "${issue_total}" =~ ^[0-9]+$ ]] || issue_total=0
-	for issue in ${issue_list}; do
-		[[ "${issue}" =~ ^[1-9][0-9]{0,9}$ ]] || continue
-		follow_api "${FOLLOW_TMP}/comments_raw_${issue}.json" --paginate "repos/${REPO}/issues/${issue}/comments?per_page=100"
-		if [ "${FOLLOW_RC}" -ne 0 ] \
-			|| ! jq -s -c '[.[] | if type == "array" then .[] else empty end]' "${FOLLOW_TMP}/comments_raw_${issue}.json" > "${FOLLOW_TMP}/comments_${issue}.json" 2>/dev/null; then
-			follow_crash_skip comments_unavailable "tracking_issue=${issue}" "candidate=${candidate}"
+	# Identity, the labelled-issue listing and the marker match: shared with
+	# the freeze liveness check (follow_find_cycle runs at most once per run).
+	follow_find_cycle "${candidate}"
+	case "${FOLLOW_CYCLE_RESULT}" in
+		found) ;;
+		comments_unavailable)
+			follow_crash_skip comments_unavailable "tracking_issue=${FOLLOW_CYCLE_FAIL_ISSUE}" "candidate=${candidate}"
 			return 0
-		fi
-		if jq -e --arg trusted "${FOLLOW_CRASH_TRUSTED_ASSOCIATIONS}" --arg cand "${candidate}" '
-			def line($body; $key): (($body | capture("(?m)^" + $key + ": (?<v>[^\r\n]+)")? // {v: ""}) | .v | gsub("^\\s+|\\s+$"; ""));
-			def is_marker: ((.body // "") | test("(?m)^apply-analysis-source-doc: "));
-			def trusted: (((.author_association // "") as $a | ($trusted | split(",") | map(gsub("^\\s+|\\s+$"; "")) | index($a)) != null)
-			              or ((.user.login // "") == "github-actions[bot]"));
-			([ .[] | select(is_marker and trusted) | .body ] | last // "") as $body
-			| ([ .[] | select(is_marker and (trusted | not)) ] | length > 0) as $untrusted
-			| (line($body; "apply-analysis-pinned") == "true") and ($untrusted | not)
-			  and ($cand == line($body; "apply-analysis-smoke-sha") or $cand == line($body; "apply-analysis-promote-sha"))' \
-			"${FOLLOW_TMP}/comments_${issue}.json" >/dev/null 2>&1; then
-			matches=$((matches + 1))
-			tracking="${issue}"
-		fi
-	done
-	if [ "${matches}" -eq 0 ]; then
-		if [ "${issue_total}" -gt 5 ]; then
+			;;
+		issues_truncated)
 			# Only the first 5 labelled issues are read: say so instead of cycle_not_found.
-			follow_crash_skip issues_truncated "candidate=${candidate}" "labelled_issues=${issue_total}"
-		else
+			follow_crash_skip issues_truncated "candidate=${candidate}" "labelled_issues=${FOLLOW_CYCLE_ISSUE_TOTAL}"
+			return 0
+			;;
+		identity_unavailable|issues_unavailable|cycle_not_found|cycle_ambiguous)
+			follow_crash_skip "${FOLLOW_CYCLE_RESULT}" "candidate=${candidate}"
+			return 0
+			;;
+		*)
 			follow_crash_skip cycle_not_found "candidate=${candidate}"
-		fi
-		return 0
-	fi
-	if [ "${matches}" -gt 1 ]; then
-		follow_crash_skip cycle_ambiguous "candidate=${candidate}"
-		return 0
-	fi
-	local comments="${FOLLOW_TMP}/comments_${tracking}.json"
+			return 0
+			;;
+	esac
+	local login="${FOLLOW_CYCLE_LOGIN}" tracking="${FOLLOW_CYCLE_TRACKING}"
+	local comments="${FOLLOW_CYCLE_COMMENTS}"
 
 	# The cycle's state: the V2 chain from the token's own comments (8 MiB cap).
 	local state="${FOLLOW_TMP}/state.json"
@@ -665,6 +902,7 @@ fi
 
 # 3. Freeze tag.
 ACTION=""
+FOLLOW_EXTEND_FIELDS=""
 if [ "${TAG_EXISTS}" = "true" ]; then
 	if [ "${PIN_ENABLED}" = "false" ]; then
 		ACTION=unfrozen_disabled
@@ -680,12 +918,62 @@ if [ "${TAG_EXISTS}" = "true" ]; then
 			fi
 		fi
 		NOW="$(date +%s)"
-		if [[ "${FROZEN_AT}" =~ ^[0-9]+$ ]] && [[ "${NOW}" =~ ^[0-9]+$ ]] \
-			&& [ "${FROZEN_AT}" -le "${NOW}" ] && [ $(( NOW - FROZEN_AT )) -gt "${FREEZE_MAX_SECS}" ]; then
-			follow_api "${FOLLOW_TMP}/delete.json" -X DELETE "repos/${REPO}/git/refs/tags/${FOLLOW_TAG}"
-			[ "${FOLLOW_RC}" -eq 0 ] || follow_fail stale_tag_delete_failed
-			follow_alert "promote-candidate follower (${REPO}): the freeze tag ${FOLLOW_TAG} was older than ${FREEZE_MAX_SECS}s (frozen_at=${FROZEN_AT}) and was deleted; the branch ${FOLLOW_BRANCH} follows main again. Check why the promote cycle did not finish."
-			ACTION=stale_tag_deleted
+		FREEZE_AGE=""
+		if [[ "${FROZEN_AT}" =~ ^[0-9]+$ ]] && [[ "${NOW}" =~ ^[0-9]+$ ]] && [ "${FROZEN_AT}" -le "${NOW}" ]; then
+			FREEZE_AGE=$(( NOW - FROZEN_AT ))
+		fi
+		if [ -n "${FREEZE_AGE}" ] && [ "${FREEZE_AGE}" -gt "${FREEZE_MAX_SECS}" ]; then
+			# Issue #11242: past FREEZE_MAX_SECS, delete only a freeze whose cycle
+			# is gone or idle, or any freeze past FREEZE_HARD_MAX_SECS.
+			FREEZE_DELETE_REASON=""
+			FREEZE_TRACKING=none
+			if [ "${FREEZE_AGE}" -gt "${FREEZE_HARD_MAX_SECS}" ]; then
+				FREEZE_DELETE_REASON=hard_ceiling
+				FOLLOW_LIVENESS=unchecked
+			else
+				follow_freeze_liveness
+				[ -z "${FOLLOW_CYCLE_TRACKING}" ] || FREEZE_TRACKING="${FOLLOW_CYCLE_TRACKING}"
+				case "${FOLLOW_LIVENESS}" in
+					idle|not_found) FREEZE_DELETE_REASON="${FOLLOW_LIVENESS_REASON}" ;;
+				esac
+			fi
+			if [ -n "${FREEZE_DELETE_REASON}" ]; then
+				echo "PROMOTE_CYCLE_FREEZE_AGE outcome=deleted liveness=${FOLLOW_LIVENESS} reason=${FREEZE_DELETE_REASON} age_secs=${FREEZE_AGE} tracking_issue=${FREEZE_TRACKING} last_progress_age_secs=${FOLLOW_LAST_PROGRESS_AGE}"
+				follow_api "${FOLLOW_TMP}/delete.json" -X DELETE "repos/${REPO}/git/refs/tags/${FOLLOW_TAG}"
+				[ "${FOLLOW_RC}" -eq 0 ] || follow_fail stale_tag_delete_failed
+				if [ "${FREEZE_DELETE_REASON}" = "hard_ceiling" ]; then
+					FREEZE_DELETE_WHY="it was older than PROMOTE_CYCLE_FREEZE_HARD_MAX_SECS=${FREEZE_HARD_MAX_SECS}s (reason=hard_ceiling)"
+				else
+					FREEZE_DELETE_WHY="it was older than ${FREEZE_MAX_SECS}s and its promote cycle is not progressing (reason=${FREEZE_DELETE_REASON}, tracking issue ${FREEZE_TRACKING})"
+				fi
+				follow_alert "promote-candidate follower (${REPO}): the freeze tag ${FOLLOW_TAG} (frozen_at=${FROZEN_AT}) was deleted because ${FREEZE_DELETE_WHY}; the branch ${FOLLOW_BRANCH} follows main again. Check why the promote cycle did not finish."
+				ACTION=stale_tag_deleted
+			else
+				# alive, or unknown (fail closed): keep the freeze.
+				FREEZE_TRACKING_TEXT="#${FREEZE_TRACKING}"
+				[ "${FREEZE_TRACKING}" != "none" ] || FREEZE_TRACKING_TEXT="unknown"
+				FREEZE_EXTEND_REASON="${FOLLOW_LIVENESS_REASON:-none}"
+				echo "PROMOTE_CYCLE_FREEZE_AGE outcome=extended liveness=${FOLLOW_LIVENESS} reason=${FREEZE_EXTEND_REASON} age_secs=${FREEZE_AGE} tracking_issue=${FREEZE_TRACKING} last_progress_age_secs=${FOLLOW_LAST_PROGRESS_AGE}"
+				ACTION=frozen_extended
+				FOLLOW_EXTEND_FIELDS="age_secs=${FREEZE_AGE} tracking_issue=${FREEZE_TRACKING}"
+				if [ "${FOLLOW_LIVENESS}" = "alive" ]; then
+					FREEZE_STATE_TEXT="the cycle owning it (${FREEZE_TRACKING_TEXT}) is still progressing"
+				else
+					FOLLOW_EXTEND_FIELDS="${FOLLOW_EXTEND_FIELDS} reason=${FREEZE_EXTEND_REASON}"
+					FREEZE_STATE_TEXT="the cycle owning it could not be checked (reason=${FREEZE_EXTEND_REASON})"
+				fi
+				follow_freeze_alert_once extended "${FREEZE_MAX_SECS}" \
+					"promote-candidate follower (${REPO}): the freeze tag ${FOLLOW_TAG} is $(( FREEZE_AGE / 3600 ))h old (over PROMOTE_CYCLE_FREEZE_MAX_SECS=${FREEZE_MAX_SECS}s); ${FREEZE_STATE_TEXT}, so it was kept, up to PROMOTE_CYCLE_FREEZE_HARD_MAX_SECS=${FREEZE_HARD_MAX_SECS}s." WARNING
+				FREEZE_CEILING_AT=$(( FREEZE_HARD_MAX_SECS - FREEZE_IDLE_SECS ))
+				[ "${FREEZE_CEILING_AT}" -ge "${FREEZE_MAX_SECS}" ] || FREEZE_CEILING_AT="${FREEZE_MAX_SECS}"
+				if [ "${FREEZE_AGE}" -gt "${FREEZE_CEILING_AT}" ]; then
+					follow_freeze_alert_once ceiling "${FREEZE_CEILING_AT}" \
+						"promote-candidate follower (${REPO}): the freeze tag ${FOLLOW_TAG} held by tracking issue ${FREEZE_TRACKING_TEXT} is $(( FREEZE_AGE / 3600 ))h old and is deleted at PROMOTE_CYCLE_FREEZE_HARD_MAX_SECS=${FREEZE_HARD_MAX_SECS}s, in about $(( (FREEZE_HARD_MAX_SECS - FREEZE_AGE) / 3600 ))h; the candidate is then not promoted. Check why the promote cycle has not finished." CRITICAL
+				fi
+				# The infra-crash escape still applies to an extended freeze; it
+				# reuses the cycle lookup made above.
+				follow_infra_crash_check || ACTION=frozen_extended
+			fi
 		else
 			# Lightweight, unparsable, fresh or future freeze: leave the branch,
 			# unless the cycle reached the infra-crash limit (issue #10753).
@@ -697,7 +985,8 @@ fi
 
 # 4. Fast-forward to the main tip (never force, never rewind).
 FROM_TO=""
-if [ "${ACTION}" != "frozen" ]; then
+# An extended freeze (issue #11242) keeps the branch on the candidate too.
+if [ "${ACTION}" != "frozen" ] && [ "${ACTION}" != "frozen_extended" ]; then
 	if [ "${BRANCH_SHA}" = "${MAIN_SHA}" ]; then
 		[ -n "${ACTION}" ] || ACTION=current
 	else
@@ -709,15 +998,19 @@ if [ "${ACTION}" != "frozen" ]; then
 	fi
 fi
 
+# The age and tracking issue of an extended freeze, on its lines only.
+EXTEND_OUT=""
+[ "${ACTION}" != "frozen_extended" ] || EXTEND_OUT="${FOLLOW_EXTEND_FIELDS}"
+
 # 5. Unprotected branch: one CRITICAL alert per UTC day, no stored state.
 if [ "${FOLLOW_PROTECTED}" != "true" ] && [ "${GITHUB_EVENT_NAME:-}" = "schedule" ] \
 	&& [ "$(date -u +%H)" = "00" ]; then
 	follow_alert "promote-candidate follower (${REPO}): the branch ${FOLLOW_BRANCH} is not protected (protected=${FOLLOW_PROTECTED}). Operator step: add the promote-candidate ruleset (no deletion, no force-push, updates only from the pipeline account)."
 	# shellcheck disable=SC2086
-	follow_emit unprotected "action=${ACTION}" ${FOLLOW_CRASHES:+"crashes=${FOLLOW_CRASHES}"} ${FROM_TO}
+	follow_emit unprotected "action=${ACTION}" ${EXTEND_OUT} ${FOLLOW_CRASHES:+"crashes=${FOLLOW_CRASHES}"} ${FROM_TO}
 	exit 0
 fi
 
 # shellcheck disable=SC2086
-follow_emit "${ACTION}" ${FOLLOW_CRASHES:+"crashes=${FOLLOW_CRASHES}"} ${FROM_TO}
+follow_emit "${ACTION}" ${EXTEND_OUT} ${FOLLOW_CRASHES:+"crashes=${FOLLOW_CRASHES}"} ${FROM_TO}
 exit 0
