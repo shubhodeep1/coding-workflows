@@ -1,0 +1,27 @@
+{
+  "discovered_at": "2026-12-18T22:43:01Z",
+  "issue_number": 11415,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 005 as out-of-scope; anchor=scripts/orchestrate_poll_process.sh:26957, 38025; cited_path=scripts/orchestrate_poll_process.sh; files_touched=.github/workflows/implement.yml, .github/workflows/mark-stable.yml, .github/workflows/promote-main-to-stable.yml, .github/workflows/test-and-mark-stable.yml, README.md, agents.d/11415-stable-push-deploy-key.md, changelog.d/11415-stable-push-deploy-key.md, scripts/gh_helpers.sh, scripts/review_autofix_step_push_pending_commits.sh, scripts/review_rb_judge.sh, scripts/stage_workflow_support.sh, tests/test_review_autofix_review_pipeline_contract.py, tests/test_stable_direct_push_guard.py, tests/test_stable_push_deploy_key.py.",
+  "phase": "review_autofix",
+  "pr_number": 11477,
+  "record_id": "lesson_20261218224301_87c8edcb82",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "scripts/orchestrate_poll_process.sh",
+    ".github/workflows/implement.yml",
+    ".github/workflows/mark-stable.yml",
+    ".github/workflows/promote-main-to-stable.yml",
+    ".github/workflows/test-and-mark-stable.yml",
+    "README.md",
+    "agents.d/11415-stable-push-deploy-key.md",
+    "changelog.d/11415-stable-push-deploy-key.md",
+    "scripts/gh_helpers.sh",
+    "scripts/review_autofix_step_push_pending_commits.sh",
+    "scripts/review_rb_judge.sh",
+    "scripts/stage_workflow_support.sh",
+    "tests/test_review_autofix_review_pipeline_contract.py",
+    "tests/test_stable_direct_push_guard.py",
+    "tests/test_stable_push_deploy_key.py"
+  ]
+}
