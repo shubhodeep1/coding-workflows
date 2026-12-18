@@ -54,6 +54,10 @@ REVIEWER_FINDINGS_COUNT_KEYS = ("raised", "lone", "lone_rejected", "lone_accepte
 # startup just for one integer. A parity test in
 # tests/test_analyze_workflow_logs.py keeps the two values equal (Refs #11161).
 RESOLVER_TERMINAL_MAX_PER_RUN = 16
+# Mirrors ENGINE_ATTEMPTS_MAX_KEYS in scripts/collect_workflow_logs.py (same
+# reason as above; parity test in tests/test_analyze_workflow_logs.py,
+# Refs #11324).
+ENGINE_ATTEMPTS_MAX_KEYS = 16
 RUN_DIAGNOSTIC_STATUS_FIELDS = (
 	"log_download_status",
 	"jobs_fetch_status",
@@ -286,6 +290,26 @@ def _normalized_run_view(run: dict[str, Any]) -> dict[str, Any]:
 		}
 		if validation_summary_view:
 			view["validation_summary"] = validation_summary_view
+	# R2 in analysis/workflow-optimization-2026-12-14.md (Refs #11324): the
+	# collector rebuilds engine_attempts from allowlisted tokens
+	# (_sanitized_engine_attempts); pass a fresh copy through holding only
+	# the claude/reviewer maps, each capped at ENGINE_ATTEMPTS_MAX_KEYS.
+	engine_attempts = run.get("engine_attempts")
+	if isinstance(engine_attempts, dict) and engine_attempts:
+		engine_attempts_view: dict[str, dict[str, Any]] = {}
+		for map_name in ("claude", "reviewer"):
+			attempt_counts = engine_attempts.get(map_name)
+			if isinstance(attempt_counts, dict) and attempt_counts:
+				# Keep only str keys with real int (non-bool) counts, so a
+				# hand-edited collector_report cannot pass other values.
+				typed_counts = [
+					(count_key, count) for count_key, count in attempt_counts.items()
+					if isinstance(count_key, str) and type(count) is int
+				]
+				if typed_counts:
+					engine_attempts_view[map_name] = dict(typed_counts[:ENGINE_ATTEMPTS_MAX_KEYS])
+		if engine_attempts_view:
+			view["engine_attempts"] = engine_attempts_view
 	# Additive diagnostic fields so the analysis can tell a missing/404 log
 	# archive or an unknown duration apart from a genuine 0s run.
 	for field_name in RUN_DIAGNOSTIC_STATUS_FIELDS:

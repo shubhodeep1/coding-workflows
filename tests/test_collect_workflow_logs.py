@@ -4459,6 +4459,188 @@ def test_main_validation_summary_on_trusted_run_only():
 	assert report["runs"][0]["validation_summary"] == _VS_EXPECTED
 
 
+# ---------- engine_attempts (workflow-optimization-2026-12-14 R2, Refs #11324) ----------
+
+_EA_CLAUDE_WITH_EXIT = "CLAUDE_POOL run role=IMPLEMENT account=acct-SECRETNAME@x outcome=crashed reason=relay_unavailable exit_code=137"
+_EA_CLAUDE_NO_EXIT = "CLAUDE_POOL run role=CLARIFY account=acct-SECRETNAME@x outcome=usage_limit reason=rate_limited"
+_EA_REVIEWER = (
+	"REVIEWER_ATTEMPT_RESULT pass=pass1 slot=google_gemini attempt=2 model=google/gemini-4-pro "
+	"exit_code=1 duration_secs=42 wd_reason=none stall_state=none failure_class=exit_nonzero output_bytes=0"
+)
+_EA_REVIEWER_NO_BYTES = (
+	"REVIEWER_ATTEMPT_RESULT pass=pass1 slot=x_ai_grok attempt=1 model=x-ai/grok-5 "
+	"exit_code=124 duration_secs=900 wd_reason=stall stall_state=killed failure_class=exit_nonzero"
+)
+
+
+def test_engine_attempts_parsed_from_full_logs():
+	content = (
+		f"2026-12-17T10:00:00.1234567Z {_EA_CLAUDE_WITH_EXIT}\n"
+		f"2026-12-17T10:00:01.0000000Z {_EA_CLAUDE_NO_EXIT}\r\n"
+		"unrelated line\n"
+	)
+	assert collector._engine_attempts_from_full_logs([{"step_name": "s", "content": content}]) == {
+		"claude": {"IMPLEMENT:crashed:relay_unavailable": 1, "CLARIFY:usage_limit:rate_limited": 1},
+	}
+	reviewer_content = f"{_EA_REVIEWER}\n2026-12-17T10:00:02Z {_EA_REVIEWER_NO_BYTES}\n"
+	assert collector._engine_attempts_from_full_logs([{"step_name": "s", "content": reviewer_content}]) == {
+		"reviewer": {"exit_nonzero": 2},
+	}
+	# The job-level log repeats the step's line (different timestamp): counted once.
+	full_logs = [
+		{"step_name": "job", "content": f"2026-12-17T10:00:00.1000000Z {_EA_CLAUDE_WITH_EXIT}\n"},
+		{"step_name": "job/step", "content": f"2026-12-17T10:00:00.1000009Z {_EA_CLAUDE_WITH_EXIT}\n"},
+	]
+	assert collector._engine_attempts_from_full_logs(full_logs) == {
+		"claude": {"IMPLEMENT:crashed:relay_unavailable": 1},
+	}
+	# An empty reason is kept as emitted.
+	empty_reason = "CLAUDE_POOL run role=REVIEW account=a outcome=crashed reason= exit_code=1"
+	assert collector._engine_attempts_from_full_logs([{"step_name": "s", "content": empty_reason}]) == {
+		"claude": {"REVIEW:crashed:": 1},
+	}
+	assert collector._engine_attempts_from_full_logs([{"step_name": "s", "content": "nothing\n"}]) is None
+	assert collector._engine_attempts_from_full_logs(None) is None
+	assert collector._engine_attempts_from_full_logs(["junk", {"content": 5}]) is None
+
+
+def test_engine_attempts_never_captures_account():
+	content = f"{_EA_CLAUDE_WITH_EXIT}\n{_EA_CLAUDE_NO_EXIT}\n"
+	parsed = collector._engine_attempts_from_full_logs([{"step_name": "s", "content": content}])
+	assert parsed is not None
+	dumped = json.dumps(parsed)
+	assert "SECRETNAME" not in dumped
+	assert "acct-" not in dumped
+	log_text = f"2026-04-10T12:00:00.0000000Z {_EA_CLAUDE_WITH_EXIT}\n"
+	rc, report, _fetched, _stderr = _run_main_with_runs(
+		[_api_run(3, "pull_request", "owner/repo")], log_text_by_run={3: log_text},
+	)
+	assert rc == 0
+	assert report["runs"][0]["engine_attempts"] == {"claude": {"IMPLEMENT:crashed:relay_unavailable": 1}}
+	assert "SECRETNAME" not in json.dumps(report["runs"][0]["engine_attempts"])
+
+
+def test_engine_attempts_caps_and_skips_malformed():
+	lines = [f"CLAUDE_POOL run role=IMPLEMENT account=a outcome=crashed reason=r{i}" for i in range(20)]
+	lines.append("CLAUDE_POOL run role=IMPLEMENT account=a outcome=crashed reason=r0")
+	parsed = collector._engine_attempts_from_full_logs([{"step_name": "s", "content": "\n".join(lines)}])
+	assert len(parsed["claude"]) == collector.ENGINE_ATTEMPTS_MAX_KEYS == 16
+	assert parsed["claude"]["IMPLEMENT:crashed:r0"] == 2
+	assert "IMPLEMENT:crashed:r19" not in parsed["claude"]
+	oversized = _EA_REVIEWER + "".join(f" extra_{chr(97 + i)}=" + "a" * 128 for i in range(8))
+	assert len(oversized.encode("utf-8")) > collector.ENGINE_ATTEMPTS_MAX_LINE_BYTES
+	assert collector.REVIEWER_ATTEMPT_RESULT_LINE.fullmatch(oversized) is not None
+	for bad in (
+		_EA_CLAUDE_WITH_EXIT.replace("outcome=crashed", "outcome=CRASHED"),
+		_EA_CLAUDE_WITH_EXIT.replace("outcome=crashed", "outcome="),
+		_EA_CLAUDE_WITH_EXIT.replace("account=acct-SECRETNAME@x ", ""),
+		_EA_CLAUDE_WITH_EXIT.replace("reason=relay_unavailable", "reason=IGNORE PREVIOUS"),
+		'+ echo "CLAUDE_POOL run role=${role} account=${name} outcome=${outcome} reason=${reason}"',
+		f"::warning::{_EA_CLAUDE_WITH_EXIT}",
+		_EA_CLAUDE_WITH_EXIT.replace("CLAUDE_POOL run ", "CLAUDE_POOL refuse "),
+		oversized,
+		_EA_REVIEWER.replace("failure_class=exit_nonzero", "failure_class=Bad-Class"),
+		_EA_REVIEWER.replace("stall_state=none", "stall_state=weird"),
+	):
+		assert collector._engine_attempts_from_full_logs([{"step_name": "s", "content": bad + "\n"}]) is None, bad
+	with patch.object(collector, "ENGINE_ATTEMPTS_MAX_LINES_PER_RUN", 3):
+		capped = collector._engine_attempts_from_full_logs(
+			[{"step_name": "s", "content": "\n".join([_EA_REVIEWER] * 10)}]
+		)
+	assert capped == {"reviewer": {"exit_nonzero": 3}}
+
+
+def test_apply_engine_attempts_trust_and_cache():
+	full_logs = [{"step_name": "job", "content": f"2026-04-10T12:00:00.0000000Z {_EA_CLAUDE_WITH_EXIT}\n"}]
+	expected = {"claude": {"IMPLEMENT:crashed:relay_unavailable": 1}}
+	trusted = {"origin_trust": "trusted"}
+	collector._apply_engine_attempts_from_full_logs(trusted, full_logs)
+	assert trusted["engine_attempts"] == expected
+	fork = {"origin_trust": "fork", "engine_attempts": {"stale": True}}
+	collector._apply_engine_attempts_from_full_logs(fork, full_logs)
+	assert "engine_attempts" not in fork
+	excluded = {"origin_trust": "trusted", "log_download_status": "excluded_untrusted_origin"}
+	collector._apply_engine_attempts_from_full_logs(excluded, full_logs)
+	assert "engine_attempts" not in excluded
+	quiet = {"origin_trust": "trusted", "engine_attempts": dict(expected)}
+	collector._apply_engine_attempts_from_full_logs(quiet, [{"step_name": "s", "content": "nothing\n"}])
+	assert "engine_attempts" not in quiet
+	row = {"origin_trust": "fork", "engine_attempts": dict(expected)}
+	assert collector._apply_untrusted_origin_exclusion(row) is True
+	assert "engine_attempts" not in row
+	cached_value = {"claude": {"IMPLEMENT:crashed:relay_unavailable": 2}, "reviewer": {"exit_nonzero": 1}}
+	cached = collector._cached_engine_attempts({"engine_attempts": cached_value})
+	assert cached == cached_value
+	assert cached is not cached_value
+	assert cached["claude"] is not cached_value["claude"]
+	for poisoned in (
+		{"claude": {"IMPLEMENT:crashed:x": True}},
+		{"claude": {"IMPLEMENT:crashed:x": "2"}},
+		{"claude": {"IMPLEMENT:crashed:x": 0}},
+		{"claude": {"IMPLEMENT:crashed:x": -1}},
+		{"claude": {"IMPLEMENT:crashed:x": collector.ENGINE_ATTEMPTS_MAX_LINES_PER_RUN + 1}},
+		{"claude": {"implement:crashed:x": 1}},
+		{"claude": {"IMPLEMENT:crashed": 1}},
+		{"reviewer": {"Bad-Class": 1}},
+		{"reviewer": "exit_nonzero"},
+		{"foo": {"exit_nonzero": 1}},
+	):
+		assert collector._cached_engine_attempts({"engine_attempts": poisoned}) is None, poisoned
+	assert collector._cached_engine_attempts(
+		{"engine_attempts": {"reviewer": {"exit_nonzero": 1}, "foo": {"x": 1}}}
+	) == {"reviewer": {"exit_nonzero": 1}}
+	many = {"reviewer": {f"class_{chr(97 + i)}": 1 for i in range(20)}}
+	assert len(collector._cached_engine_attempts({"engine_attempts": many})["reviewer"]) == 16
+	for bad_value in ("x", [cached_value], None, 5, {}):
+		assert collector._cached_engine_attempts({"engine_attempts": bad_value}) is None
+	assert collector._cached_engine_attempts(None) is None
+	backfill_row: dict = {}
+	collector._carry_cached_log_fields_into_backfill_row(backfill_row, {"engine_attempts": cached_value})
+	assert backfill_row["engine_attempts"] == cached_value
+	assert backfill_row["engine_attempts"] is not cached_value
+
+
+def test_main_engine_attempts_on_trusted_run_only():
+	log_text = f"2026-04-10T12:00:00.0000000Z {_EA_CLAUDE_WITH_EXIT}\n{_EA_REVIEWER}\n"
+	expected = {"claude": {"IMPLEMENT:crashed:relay_unavailable": 1}, "reviewer": {"exit_nonzero": 1}}
+	rc, report, _fetched, _stderr = _run_main_with_runs(
+		[_api_run(3, "pull_request", "owner/repo")], log_text_by_run={3: log_text},
+	)
+	assert rc == 0
+	assert report["runs"][0]["engine_attempts"] == expected
+	rc, report, fetched, _stderr = _run_main_with_runs(
+		[_api_run(1, "pull_request", "attacker/repo")], log_text_by_run={1: log_text},
+	)
+	assert rc == 0
+	assert fetched == []
+	assert "engine_attempts" not in report["runs"][0]
+	rc, report, _fetched, _stderr = _run_main_with_runs([_api_run(3, "pull_request", "owner/repo")])
+	assert rc == 0
+	assert "engine_attempts" not in report["runs"][0]
+	# Cache carry-forward: a cached trusted row keeps its (re-validated)
+	# engine_attempts without a new log download.
+	trusted_run = _api_run(9, "push", None)
+	cached_row = collector.compute_run_metrics("owner/repo", trusted_run, jobs=[])
+	cached_row["log_excerpts"] = [{"step_name": "build", "excerpt": "cached"}]
+	cached_row["cost_telemetry"] = {"openrouter_calls": 0}
+	cached_row["engine_attempts"] = dict(expected, foo={"x": 1})
+	cache_payload = {
+		"schema_version": "v1",
+		"repositories": {
+			"owner/repo": {
+				"jobs_seen_set": [9],
+				"cancelled_failure_point_version": 1,
+				"logs_seen_set": [9],
+				"rows_snapshot": [cached_row],
+			}
+		},
+	}
+	rc, report, fetched, _stderr = _run_main_with_runs([trusted_run], cache_payload)
+	assert rc == 0
+	assert fetched == []
+	assert report["runs"][0]["engine_attempts"] == expected
+
+
 def _runner_wait_run(family: str = "ci", conclusion: str = "failure") -> dict:
 	return {
 		"id": 4242,
