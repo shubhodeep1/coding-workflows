@@ -306,6 +306,32 @@ def test_override_bullet_marks_ignored(tmp_path: Path) -> None:
 	assert record["editor"]["override_count"] == 1
 
 
+def test_issue_id_prefixed_bullets_set_each_disposition(tmp_path: Path) -> None:
+	# The editor prompt (scripts/review_apply_fixes.sh) asks every finding
+	# bullet to start with "ISSUE <id>:"; one bullet may name several ids.
+	env = _fixture(tmp_path)
+	editor = (
+		"Changes made:\n- ISSUE 001, ISSUE 002: Edited scripts/foo.sh and docs/bar.md.\n"
+		"- Test results: 3 tests pass.\n"
+		"Change status:\n- edited\n"
+		"Already satisfied (suggested but already present):\n- none\n"
+		"Ignored suggestions (with short reason):\n- none\n"
+	)
+	_write(Path(env["RUNTIME_DIR"]) / "editor_summary.txt", editor)
+	output = Path(env["PREVIOUS_REVIEWS_DIR"]) / "review_findings_record.json"
+	assert _run(env, output).returncode == 0
+	record = json.loads(output.read_text(encoding="utf-8"))
+	assert [issue["editor"]["disposition"] for issue in record["issues"]] == ["applied", "applied"]
+
+
+def test_editor_prompt_requires_issue_id_prefix() -> None:
+	text = (REPO_ROOT / "scripts" / "review_apply_fixes.sh").read_text(encoding="utf-8")
+	assert "with that id as \\`ISSUE <id>:\\` (for example \\`- ISSUE 001: Edited ...\\`)." in text
+	assert "\\`CONSOLIDATOR_OVERRIDDEN:\\` bullet keeps the format given above" in text
+	assert "\\`- none\\` stays exactly \\`- none\\`." in text
+	assert "A \\`CONSOLIDATOR_OVERRIDDEN:\\` bullet is only for a finding you leave\nunapplied." in text
+
+
 def test_symlink_output_fails_open(tmp_path: Path) -> None:
 	env = _fixture(tmp_path)
 	target = tmp_path / "target.txt"
