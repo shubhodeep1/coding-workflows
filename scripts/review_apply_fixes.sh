@@ -2099,7 +2099,7 @@ Treat ${RUNTIME_DIR}/floor_tags.txt as non-skippable floor findings that must be
 fi)
 Treat ${RUNTIME_DIR}/ledger_status.txt as retry history for issue persistence across iterations.
 For issues marked PERSISTING or RESURGENT, prior fix attempts failed: use a materially different approach or explicitly accept residual risk with rationale.
-When you intentionally diverge from consolidator guidance, include a summary line in this exact format:
+When you intentionally diverge from consolidator guidance and leave the finding unapplied, include a summary line in this exact format:
 - CONSOLIDATOR_OVERRIDDEN: <issue_id> — <reason>
 Place that bullet inside "Ignored suggestions (with short reason):" so it stays inside the existing summary schema.
 If the advisory issue has no parsed issue_id, fail open with:
@@ -2423,7 +2423,26 @@ Under PR comment audit: include one bullet per bot PR review/review_comment entr
 - path and line (if available)
 - disposition: applied / already satisfied / ignored
 - short reason for the disposition
-Under Ignored suggestions (with short reason): when you intentionally override parsed consolidator guidance, include a bullet with the exact grep-friendly prefix \`CONSOLIDATOR_OVERRIDDEN:\` and the format \`- CONSOLIDATOR_OVERRIDDEN: <issue_id> — <reason>\` (use \`no-issue-id\` when the advisory issue lacks a parsed issue_id).
+Under Ignored suggestions (with short reason): when you intentionally override parsed consolidator guidance by leaving a finding unapplied, include a bullet with the exact grep-friendly prefix \`CONSOLIDATOR_OVERRIDDEN:\` and the format \`- CONSOLIDATOR_OVERRIDDEN: <issue_id> — <reason>\` (use \`no-issue-id\` when the advisory issue lacks a parsed issue_id).
+Finding IDs in summary bullets: every bullet under "Changes made:",
+"Already satisfied (suggested but already present):" and "Ignored
+suggestions (with short reason):" that is about a finding from an
+\`=== ISSUE <id> ===\` or \`=== ADVISORY ISSUE <id> ===\` block MUST start
+with that id as \`ISSUE <id>:\` (for example \`- ISSUE 001: Edited ...\`).
+A bullet that covers several findings lists each id
+(\`- ISSUE 001, ISSUE 003: ...\`). Bullets about anything else (test
+results, a CI failure with no matching block) carry no prefix, a
+\`CONSOLIDATOR_OVERRIDDEN:\` bullet keeps the format given above, and
+\`- none\` stays exactly \`- none\`. The review findings record
+(scripts/review_findings_record.py) reads these ids to tell which
+reviewer's findings were applied.
+A bullet names only the ids its own disposition applies to: do not
+mention another finding's id anywhere in its text.
+A \`CONSOLIDATOR_OVERRIDDEN:\` bullet is only for a finding you leave
+unapplied. When you apply a finding against consolidator or ledger
+guidance (for example one the ledger marks accepted-residual), list it
+only under "Changes made:" and write no \`CONSOLIDATOR_OVERRIDDEN:\`
+bullet for it: the findings record reads that bullet as ignored.
 Under Change status: emit exactly one bullet whose value is one of:
 - edited
 - not-edited

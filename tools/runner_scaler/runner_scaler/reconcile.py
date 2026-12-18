@@ -221,6 +221,10 @@ class Scaler:
 		self.alerter = alerter
 		self.user_data_template = user_data_template
 		self.clock = clock
+		# Idle spares older than this process were booted by an earlier deploy's
+		# runner-boot.sh, so a launcher fix would wait up to warm_max_age for
+		# them; they are replaced instead (warm_stale).
+		self.process_started = self.clock()
 		self.log = log
 		self.new_suffix = new_suffix
 		self.ci_repo = config.ci_repo
@@ -519,6 +523,9 @@ class Scaler:
 						# Replaced by a fresh one below, so a job never lands on a
 						# droplet near max_lifetime.
 						self._destroy(droplet, "warm_recycled", summary, alive_names)
+						continue
+					if now - age < self.process_started:
+						self._destroy(droplet, "warm_stale", summary, alive_names)
 						continue
 					warm_kept[repo] = warm_kept.get(repo, 0) + 1
 					self.idle_since.pop(name, None)
