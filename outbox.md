@@ -10,3 +10,15 @@
 ## 2026-12-18T00:25Z R2 — fixed
 - RUNNER_REBAKE_DO_TOKEN was replaced with a token that has image:create (owner, 2026-12-17 ~23:20Z); docs fixed on stable (c1bb8ff).
 - The first rerun was cancelled so the image includes the compose fix; forced rebake run 50190542196 is in progress.
+
+## 2026-12-18T01:20Z R3 — fixed
+- Confirmed: droplets ran Ubuntu's docker.io; the sandbox adds Docker's docker-ce-rootless-extras, whose rootless daemon never started beside it.
+- Launcher stopgap: droplets now install Docker from download.docker.com like hosted runners (docker-ce, cli, containerd.io, buildx/compose plugins, docker-ce-rootless-extras, uidmap, slirp4netns; pinned key fingerprint) and the self-check fails on a missing dockerd-rootless.sh. Stable/hotfix 6dee9cb, deployed 00:57Z, first droplet registered 01:01Z.
+- Also fixed in the same hour: runner_install_failed from the dpkg lock (34db59c).
+- Long-term: on stable, already forward-merged to main (Refs #11455).
+- Posted /revalidate on TFMS #6797; #6772 is in its own recovery attempt 1/2.
+- Rebake 50190542196 was cancelled (old Docker); a new one runs after this.
+
+## 2026-12-18T01:20Z R4 — fixed
+- Merged main into ai/issue-11421 (c0431b1): consumer queued creates, then the warm pool, then the CI allowance; _create takes warm and ci_run; fingerprint keeps BAKE_NODE_SERIES and DOCKER_PACKAGES; warm bookkeeping skips the CI repo. Runner-scaler tests 247/248 pass locally (the one left reads /proc/meminfo, Linux-only).
+- #11449 is no longer DIRTY; removed ai:needs-human so the pipeline continues.
