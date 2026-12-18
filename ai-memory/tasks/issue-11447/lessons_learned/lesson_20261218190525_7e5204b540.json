@@ -1,0 +1,22 @@
+{
+  "discovered_at": "2026-12-18T19:05:25Z",
+  "issue_number": 11447,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 001 as out-of-scope; anchor=tools/runner_scaler/bootstrap/runner-boot.sh:428; cited_path=tools/runner_scaler/bootstrap/runner-boot.sh, tests/test_runner_scaler_bootstrap.py; files_touched=README.md, agents.d/11390-wip-cap-priority-exempt.md, agents.d/11447-wip-cap-priority-always-exempt.md, agents.d/pipeline-wip-cap.md, changelog.d/11390-wip-cap-priority-exempt.md, changelog.d/11447-wip-cap-priority-always-exempt.md, scripts/plan_base_ci_gate.sh, tests/test_plan_base_ci_gate.py.",
+  "phase": "review_autofix",
+  "pr_number": 11472,
+  "record_id": "lesson_20261218190525_7e5204b540",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "tools/runner_scaler/bootstrap/runner-boot.sh, tests/test_runner_scaler_bootstrap.py",
+    "tools/runner_scaler/bootstrap/runner-boot.sh",
+    "README.md",
+    "agents.d/11390-wip-cap-priority-exempt.md",
+    "agents.d/11447-wip-cap-priority-always-exempt.md",
+    "agents.d/pipeline-wip-cap.md",
+    "changelog.d/11390-wip-cap-priority-exempt.md",
+    "changelog.d/11447-wip-cap-priority-always-exempt.md",
+    "scripts/plan_base_ci_gate.sh",
+    "tests/test_plan_base_ci_gate.py"
+  ]
+}
