@@ -995,8 +995,12 @@ def test_signed_progress_comment_keeps_the_freeze() -> None:
 	run = run_crash_cycle(crash_times=[], frozen_at=OLD_FREEZE, comments=[signed])
 	assert run["line"] == f"PROMOTE_CANDIDATE_FOLLOW outcome=frozen_extended age_secs=172801 tracking_issue={TRACKING} protected=true"
 	assert "liveness=alive" in _freeze_age_line(run) and run["writes"] == []
-	# An unsigned bot comment, or one signed for another login, is not progress.
-	for body in ("state update", "state update" + sig.replace(f"as={LOGIN} ", "as=someone-else ")):
+	# An unsigned bot comment, one signed for another login, issue or repo, or a
+	# signature line quoted above other text, is not progress.
+	for body in ("state update", "state update" + sig.replace(f"as={LOGIN} ", "as=someone-else "),
+			"state update" + sig.replace(f"issue={TRACKING} ", f"issue={TRACKING + 1} "),
+			"state update" + sig.replace(f"repo={REPO} ", "repo=other/repo "),
+			"quoted:" + sig + "\nreply text"):
 		other = dict(signed, body=body)
 		run = run_crash_cycle(crash_times=[], frozen_at=OLD_FREEZE, comments=[other])
 		assert run["line"] == STALE_FREEZE_LINE, body

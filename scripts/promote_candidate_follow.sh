@@ -485,11 +485,13 @@ follow_freeze_liveness()
 	# secret AI_COMMENT_SIGNING_SECRET, scripts/gh_helpers.sh) reads here as
 	# github-actions[bot] with an `ai-comment-sig:v1 ... as=<login>` line: the
 	# follower holds no secret, so it is counted unverified. That can only
-	# keep a freeze longer, and FREEZE_HARD_MAX_SECS still bounds it.
-	newest="$(jq -r --arg login "${FOLLOW_CYCLE_LOGIN}" '
+	# keep a freeze longer, and FREEZE_HARD_MAX_SECS still bounds it. Like the
+	# signer (scripts/comment_signature.py SIG_LINE_RE), the line must be the
+	# body's last one and name this repo (lower case), this issue and the login.
+	newest="$(jq -r --arg login "${FOLLOW_CYCLE_LOGIN}" --arg sigpfx "<!-- ai-comment-sig:v1 repo=$(printf '%s' "${REPO}" | tr '[:upper:]' '[:lower:]') issue=${FOLLOW_CYCLE_TRACKING} as=${FOLLOW_CYCLE_LOGIN} " '
 		[.[]? | select(type == "object" and (((.user.login // "") == $login)
-			or ((.user.login // "") == "github-actions[bot]" and ((.body // "") | type == "string"
-				and contains("<!-- ai-comment-sig:v1 ") and contains(" as=" + $login + " ")))))
+			or ((.user.login // "") == "github-actions[bot]" and ((.body // "") | type == "string" and contains("\n")
+				and (split("\n") | last | startswith($sigpfx) and endswith(" -->"))))))
 		 | (.updated_at // .created_at // "") | select(type == "string")
 		 | (try (sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) catch empty) | select(type == "number") | floor]
 		| max // empty' "${FOLLOW_CYCLE_COMMENTS}" 2>/dev/null || true)"
