@@ -37,3 +37,10 @@
 - symptom (exact error line): 4 of the last 6 stable CI runs ended `cancelled` because a newer hotfix push to stable replaced them; last green stable tip is db7a88f (00:06Z). Also R5 follow-up: forced rebake 50215684524 on 2dc51fa still ended `REBAKE outcome=failed reason=verify_failed snapshot=260072922`; new runs 50223685008 / 50224615340 on f7ea4b0 are in flight.
 - first seen / how many runs: 2026-12-18T00:40Z; 11 commits on stable since 2026-12-17T12:00Z
 - suspected cause (optional): release gate (Test & Mark Stable) needs a green stable tip; each hotfix push restarts stable CI. Could the runner hotfixes be batched, or land after a stable CI run finishes, so the release gate sees one green tip? (This session now owns releases, R13.)
+
+## 2026-12-18T08:58Z R7
+- repo: shubhodeep1/coding-workflows (stable and main)
+- run or PR link: final CI of PR #11393 (forward-merge) https://github.com/shubhodeep1/coding-workflows/actions/runs/50224908443/job/154901016754 and PR #11329 https://github.com/shubhodeep1/coding-workflows/actions/runs/50222343776/job/154892642004; nightly canary heal #11481
+- symptom (exact error line): `FAILED tests/test_runner_scaler_bootstrap.py::test_baked_snapshot_boot_creates_tool_cache_before_the_runner_starts - AssertionError: (True, '', ['FAIL docker_rootless_missing'])`
+- first seen / how many runs: nightly canary (#11481), then every final CI run that reaches tests-system-python shard 25 since the runner-boot self_check gained the docker checks; 2 PRs sent back to review today
+- suspected cause (optional): runner-boot.sh self_check now runs `command -v dockerd-rootless.sh` and `docker compose version`; the test does not stub them, so it fails on GitHub-hosted runners. PR #11484 adds the stubs on main (security pass clean, merging). Stable has its own copy of the test (blob deeda52 vs main 5db117e), so stable CI on f7ea4b0 (shard 25 still queued) will likely fail the same way and hold the release gate. Could you land the same stub fix on stable in your next batch?
