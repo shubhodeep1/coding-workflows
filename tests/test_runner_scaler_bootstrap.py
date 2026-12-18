@@ -716,7 +716,7 @@ def _boot_main_script(tmp_path: Path, baked: bool, create_cache: bool) -> tuple[
 		f'RUNNER_USER="$(id -un)"; RUNNER_DIR="{runner_dir}"; TOOL_CACHE_DIR="{cache}"',
 		f'SELF_CHECK_COMMANDS=(); MIN_FREE_DISK_GB=0; JIT_CONFIG="{"A" * 120}"; RUN_LOG="{tmp_path}/run.log"; BOOT_LOG="{log}"',
 		f'CREATE_CACHE={1 if create_cache else 0}; BAKED={1 if baked else 0}',
-		"for stub in console boot_report shutdown poweroff sync systemctl useradd usermod chown chgrp chmod prune_preloaded_repos check_toolcache_python wait_for_docker gh python3 bake_fingerprint id; do eval \"${stub}() { return 0; }\"; done",
+		"for stub in console boot_report shutdown poweroff sync systemctl useradd usermod chown chgrp chmod prune_preloaded_repos check_toolcache_python wait_for_docker gh python3 bake_fingerprint id docker dockerd-rootless.sh install_docker; do eval \"${stub}() { return 0; }\"; done",
 		"df() { printf 'Avail\\n50G\\n'; }",
 		'retry() { "$@"; }',
 		'install_packages() { echo "INSTALL packages" >> "${BOOT_LOG}"; }',
