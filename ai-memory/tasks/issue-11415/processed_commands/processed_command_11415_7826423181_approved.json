@@ -5,13 +5,34 @@
   "entry_id": "processed_command_11415_7826423181_approved",
   "issue_number": 11415,
   "metadata": {
+    "branch": "ai/issue-11415",
+    "changed_files": [
+      ".github/workflows/implement.yml",
+      ".github/workflows/mark-stable.yml",
+      ".github/workflows/promote-main-to-stable.yml",
+      ".github/workflows/test-and-mark-stable.yml",
+      "README.md",
+      "agents.d/11415-stable-push-deploy-key.md",
+      "changelog.d/11415-stable-push-deploy-key.md",
+      "scripts/gh_helpers.sh",
+      "scripts/review_autofix_step_push_pending_commits.sh",
+      "scripts/review_rb_judge.sh",
+      "scripts/stage_workflow_support.sh",
+      "tests/test_stable_direct_push_guard.py",
+      "tests/test_stable_push_deploy_key.py"
+    ],
+    "issue_number": 11415,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/11415",
+    "pr_number": 11477,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/11477",
+    "run_attempt": "1",
+    "run_id": "50197823934",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/50197823934"
   },
   "run_attempt": 1,
   "run_id": "50197823934",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-18T01:08:21Z",
+  "status": "completed",
+  "timestamp": "2026-12-18T02:29:56Z",
   "workflow": "implement"
 }
