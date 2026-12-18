@@ -984,3 +984,40 @@ def test_freeze_liveness_variables_fall_back_to_defaults() -> None:
 	assert "PROMOTE_CYCLE_FREEZE_HARD_MAX_SECS is not above PROMOTE_CYCLE_FREEZE_MAX_SECS" in run["result"].stderr
 	assert run["line"] == STALE_FREEZE_LINE
 	assert "reason=hard_ceiling" in _freeze_age_line(run) and _count_calls(run, "user") == 0
+
+
+def test_signed_progress_comment_keeps_the_freeze() -> None:
+	"""A poller state comment signed through the job token (AI_COMMENT_SIGNING_SECRET)
+	reads as github-actions[bot] in the follower, which has no secret: its
+	`as=<login>` signature line still counts as progress (issue #11242)."""
+	sig = f"\n<!-- ai-comment-sig:v1 repo={REPO} issue={TRACKING} as={LOGIN} type=User uid=1 sig={'a' * 64} -->"
+	signed = dict(_progress_comment(NOW - 600, login="github-actions[bot]"), body="state update" + sig)
+	run = run_crash_cycle(crash_times=[], frozen_at=OLD_FREEZE, comments=[signed])
+	assert run["line"] == f"PROMOTE_CANDIDATE_FOLLOW outcome=frozen_extended age_secs=172801 tracking_issue={TRACKING} protected=true"
+	assert "liveness=alive" in _freeze_age_line(run) and run["writes"] == []
+	# An unsigned bot comment, or one signed for another login, is not progress.
+	for body in ("state update", "state update" + sig.replace(f"as={LOGIN} ", "as=someone-else ")):
+		other = dict(signed, body=body)
+		run = run_crash_cycle(crash_times=[], frozen_at=OLD_FREEZE, comments=[other])
+		assert run["line"] == STALE_FREEZE_LINE, body
+		assert "reason=cycle_idle" in _freeze_age_line(run), body
+
+
+def test_old_freeze_delete_rereads_the_tag() -> None:
+	tag_ref = f"GET repos/{REPO}/git/ref/tags/promote-cycle-frozen"
+	idle = [_progress_comment(NOW - 21_601)]
+	# Released by someone else during the liveness reads: no DELETE, no alert, follow main.
+	run = run_crash_cycle(crash_times=[], frozen_at=OLD_FREEZE, comments=idle,
+		writes={tag_ref: [_annotated_tag(), [404, {"message": "Not Found"}]]})
+	assert run["result"].returncode == 0, run["result"].stderr
+	assert run["line"] == f"PROMOTE_CANDIDATE_FOLLOW outcome=advanced from={OLD_SHA} to={MAIN_SHA} protected=true"
+	assert "outcome=skipped liveness=idle reason=tag_gone " in _freeze_age_line(run)
+	assert run["writes"] == ["PATCH"] and run["curl"] == ""
+	# Now another freeze, or an unreadable ref: never deleted, the branch stays.
+	other = [200, {"ref": "refs/tags/promote-cycle-frozen", "object": {"sha": "f" * 40, "type": "tag"}}]
+	for second, reason in ((other, "tag_changed"), ([500, {"message": "Server Error"}], "tag_unavailable")):
+		run = run_crash_cycle(crash_times=[], frozen_at=OLD_FREEZE, comments=idle, writes={tag_ref: [_annotated_tag(), second]})
+		assert run["result"].returncode == 0, reason
+		assert run["line"] == "PROMOTE_CANDIDATE_FOLLOW outcome=frozen protected=true", reason
+		assert f"outcome=skipped liveness=idle reason={reason} " in _freeze_age_line(run), reason
+		assert run["writes"] == [] and run["curl"] == "", reason

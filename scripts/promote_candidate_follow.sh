@@ -92,8 +92,11 @@
 # commented on the tracking issue within PROMOTE_CYCLE_FREEZE_IDLE_SECS, or
 # while the cycle cannot be read (fail closed). An idle or missing cycle, and
 # any freeze older than PROMOTE_CYCLE_FREEZE_HARD_MAX_SECS, is deleted as
-# before (outcome=stale_tag_deleted). One detail line per age decision:
-#   PROMOTE_CYCLE_FREEZE_AGE outcome=extended|deleted liveness=<alive|unknown|
+# before (outcome=stale_tag_deleted), after one more tag read: a tag gone
+# meanwhile (reason=tag_gone) is not deleted, and one that changed or cannot be
+# read (reason=tag_changed|tag_unavailable) keeps the freeze (outcome=skipped).
+# One detail line per age decision:
+#   PROMOTE_CYCLE_FREEZE_AGE outcome=extended|deleted|skipped liveness=<alive|unknown|
 #     idle|not_found|unchecked> reason=<token|none> age_secs=<n>
 #     tracking_issue=<n|none> last_progress_age_secs=<n|unknown>
 # The extension sends one WARNING alert per tag object, and one CRITICAL alert
@@ -478,8 +481,15 @@ follow_freeze_liveness()
 		FOLLOW_LIVENESS_REASON=already_released
 		return 0
 	fi
+	# A comment the poller posted signed through the job token (repository
+	# secret AI_COMMENT_SIGNING_SECRET, scripts/gh_helpers.sh) reads here as
+	# github-actions[bot] with an `ai-comment-sig:v1 ... as=<login>` line: the
+	# follower holds no secret, so it is counted unverified. That can only
+	# keep a freeze longer, and FREEZE_HARD_MAX_SECS still bounds it.
 	newest="$(jq -r --arg login "${FOLLOW_CYCLE_LOGIN}" '
-		[.[]? | select(type == "object" and (.user.login // "") == $login)
+		[.[]? | select(type == "object" and (((.user.login // "") == $login)
+			or ((.user.login // "") == "github-actions[bot]" and ((.body // "") | type == "string"
+				and contains("<!-- ai-comment-sig:v1 ") and contains(" as=" + $login + " ")))))
 		 | (.updated_at // .created_at // "") | select(type == "string")
 		 | (try (sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) catch empty) | select(type == "number") | floor]
 		| max // empty' "${FOLLOW_CYCLE_COMMENTS}" 2>/dev/null || true)"
@@ -926,6 +936,7 @@ if [ "${TAG_EXISTS}" = "true" ]; then
 			# Issue #11242: past FREEZE_MAX_SECS, delete only a freeze whose cycle
 			# is gone or idle, or any freeze past FREEZE_HARD_MAX_SECS.
 			FREEZE_DELETE_REASON=""
+			FREEZE_SKIP_REASON=""
 			FREEZE_TRACKING=none
 			if [ "${FREEZE_AGE}" -gt "${FREEZE_HARD_MAX_SECS}" ]; then
 				FREEZE_DELETE_REASON=hard_ceiling
@@ -937,7 +948,29 @@ if [ "${TAG_EXISTS}" = "true" ]; then
 					idle|not_found) FREEZE_DELETE_REASON="${FOLLOW_LIVENESS_REASON}" ;;
 				esac
 			fi
-			if [ -n "${FREEZE_DELETE_REASON}" ]; then
+			if [ -n "${FREEZE_DELETE_REASON}" ] && [ "${FREEZE_DELETE_REASON}" != "hard_ceiling" ]; then
+				# The liveness reads took time: the tag must still be the one this run
+				# read (the crash release's rule), so another freeze is never deleted.
+				FREEZE_TAG_NOW=""
+				follow_api "${FOLLOW_TMP}/age_tag_recheck.json" "repos/${REPO}/git/ref/tags/${FOLLOW_TAG}"
+				if follow_is_not_found; then
+					FREEZE_SKIP_REASON=tag_gone
+				else
+					[ "${FOLLOW_RC}" -ne 0 ] || FREEZE_TAG_NOW="$(follow_json_get "${FOLLOW_TMP}/age_tag_recheck.json" object sha)"
+					if [ -z "${FREEZE_TAG_NOW}" ]; then
+						FREEZE_SKIP_REASON=tag_unavailable
+					elif [ "${FREEZE_TAG_NOW}" != "${TAG_OBJECT_SHA}" ]; then
+						FREEZE_SKIP_REASON=tag_changed
+					fi
+				fi
+			fi
+			if [ -n "${FREEZE_SKIP_REASON}" ]; then
+				# Gone meanwhile: nothing to delete, follow main. Changed or
+				# unreadable: keep the freeze; the next hourly run decides again.
+				echo "PROMOTE_CYCLE_FREEZE_AGE outcome=skipped liveness=${FOLLOW_LIVENESS} reason=${FREEZE_SKIP_REASON} age_secs=${FREEZE_AGE} tracking_issue=${FREEZE_TRACKING} last_progress_age_secs=${FOLLOW_LAST_PROGRESS_AGE}"
+				ACTION=frozen
+				[ "${FREEZE_SKIP_REASON}" != "tag_gone" ] || ACTION=""
+			elif [ -n "${FREEZE_DELETE_REASON}" ]; then
 				echo "PROMOTE_CYCLE_FREEZE_AGE outcome=deleted liveness=${FOLLOW_LIVENESS} reason=${FREEZE_DELETE_REASON} age_secs=${FREEZE_AGE} tracking_issue=${FREEZE_TRACKING} last_progress_age_secs=${FOLLOW_LAST_PROGRESS_AGE}"
 				follow_api "${FOLLOW_TMP}/delete.json" -X DELETE "repos/${REPO}/git/refs/tags/${FOLLOW_TAG}"
 				[ "${FOLLOW_RC}" -eq 0 ] || follow_fail stale_tag_delete_failed
