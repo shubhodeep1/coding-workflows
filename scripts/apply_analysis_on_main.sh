@@ -239,9 +239,13 @@ APPLY_ANALYSIS_STALL_CHECK_ISSUES="${APPLY_ANALYSIS_STALL_CHECK_ISSUES:-}"
 # Phase labels whose add or remove counts as progress. Fixed internal list,
 # not an env var: the stage labels of PHASE_LABELS_PRIORITY in
 # scripts/orchestrate_lib.py, including the validation, review-blocked and
-# security-pass stages. Human and dependency latches (ai:needs-human,
-# ai:blocked, ai:waiting-on-dependency) and the *-failed workflow labels are
-# left out on purpose: moving into them is not forward progress.
+# security-pass stages; the stage outcomes ai:validation-failed and
+# ai:security-pass-failed are kept on purpose. Left out on purpose, because
+# moving into them is not forward progress: the human and dependency latches
+# (ai:needs-human, ai:blocked, ai:waiting-on-dependency), the per-workflow
+# failure labels (ai:clarify-failed, ai:plan-failed, ai:implementation-failed,
+# ai:review-autofix-failed, ai:validate-failed and the like) and the terminal
+# or wait states ai:closed, ai:claude-capacity-wait and ai:split-to-project.
 APPLY_ANALYSIS_PHASE_LABELS_JSON='["ai:clarification","ai:planning","ai:awaiting-approval","ai:implementing","ai:done","ai:validating","ai:validation-fixing","ai:validation-recovery","ai:validated","ai:validation-failed","ai:review-blocked","ai:security-pass","ai:security-pass-fixing","ai:security-pass-failed","ai:ready-to-merge","ai:merged"]'
 APPLY_ANALYSIS_STALL_ALERT_TIMED_OUT=false
 apply_analysis_stall_dispatch=false
@@ -781,12 +785,22 @@ apply_analysis_candidate_docs()
 # reached; 3 only when the marker cap stopped the scan with at least one
 # candidate unexamined (a cap reached on the last candidate is a complete
 # scan); 2 when the marker search is unavailable (fail closed).
+# On a stall dispatch (#11400) the scan goes on past the candidate cap, looking
+# only at APPLY_ANALYSIS_DOC_GLOB_EXTRA (audit) docs, until it has printed one
+# audit doc, so the audit-first partition below can prefer the newest
+# unprocessed audit doc even behind newer workflow-optimization docs. Still
+# bounded by APPLY_ANALYSIS_MAX_MARKER_SEARCHES and the candidate list.
 unprocessed_docs()
 {
 	local candidate candidate_basename dispatched_rc
 	local candidates=()
 	local docs_printed=0 marker_skips=0 candidate_index candidate_total
 	local candidate_cap="${APPLY_ANALYSIS_EFFECTIVE_MAX_CANDIDATES:-${APPLY_ANALYSIS_MAX_CANDIDATES}}"
+	local stall_want_extra=false stall_extra_found=false stall_extra_glob_base="" candidate_is_extra
+	if [ "${apply_analysis_stall_dispatch:-false}" = "true" ] && [ -n "${APPLY_ANALYSIS_DOC_GLOB_EXTRA}" ]; then
+		stall_want_extra=true
+		stall_extra_glob_base="$(basename -- "${APPLY_ANALYSIS_DOC_GLOB_EXTRA}")"
+	fi
 	while IFS= read -r candidate; do
 		[ -n "${candidate}" ] && candidates+=("${candidate}")
 	done < <(apply_analysis_candidate_docs)
@@ -794,6 +808,15 @@ unprocessed_docs()
 	for (( candidate_index = 0; candidate_index < candidate_total; candidate_index++ )); do
 		candidate="${candidates[${candidate_index}]}"
 		candidate_basename="$(basename "${candidate}")"
+		candidate_is_extra=false
+		# shellcheck disable=SC2053
+		if [ "${stall_want_extra}" = "true" ] && [[ "${candidate_basename}" == ${stall_extra_glob_base} ]]; then
+			candidate_is_extra=true
+		fi
+		# Past the cap (stall dispatch only): look at audit docs only.
+		if [ "${docs_printed}" -ge "${candidate_cap}" ] && [ "${candidate_is_extra}" != "true" ]; then
+			continue
+		fi
 		if [ -f "${APPLY_ANALYSIS_REPORT_PATH}" ] && grep -qF -- "${candidate_basename}" "${APPLY_ANALYSIS_REPORT_PATH}"; then
 			echo "::warning::${candidate} is already listed in ${APPLY_ANALYSIS_REPORT_PATH} but still exists; skipping it (delete it by hand or via a normal PR)." >&2
 			continue
@@ -815,7 +838,9 @@ unprocessed_docs()
 			1)
 				printf '%s\n' "${candidate}"
 				docs_printed=$((docs_printed + 1))
-				if [ "${docs_printed}" -ge "${candidate_cap}" ]; then
+				[ "${candidate_is_extra}" = "true" ] && stall_extra_found=true
+				if [ "${docs_printed}" -ge "${candidate_cap}" ] \
+					&& { [ "${stall_want_extra}" != "true" ] || [ "${stall_extra_found}" = "true" ]; }; then
 					return 0
 				fi
 				;;

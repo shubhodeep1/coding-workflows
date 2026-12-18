@@ -1281,3 +1281,36 @@ def test_excluded_open_project_still_counts_toward_the_cap() -> None:
 	assert "APPLY_ANALYSIS_STALL_CHECK outcome=ok stalled=7 active=none" in proc.stdout
 	assert "APPLY_ANALYSIS_SKIPPED reason=projects_at_cap tracking_issues=7,8 max_projects=2" in proc.stdout
 	assert not final.get("dispatches")
+
+
+def test_stall_dispatch_finds_the_audit_doc_behind_the_candidate_cap() -> None:
+	"""Three newer workflow-optimization docs fill the default cap of 3; the stall scan still reaches the audit doc."""
+	docs = [
+		"analysis/workflow-optimization-2026-12-17.md",
+		"analysis/workflow-optimization-2026-12-16.md",
+		"analysis/workflow-optimization-2026-12-15.md",
+		"analysis/issue-pr-audit-2026-12-14.md",
+		"analysis/issue-pr-audit-2026-12-13.md",
+	]
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final = _run(Path(tmp), _stalled_project_state(), docs=docs)
+	assert proc.returncode == 0, proc.stderr
+	assert "APPLY_ANALYSIS_DISPATCHED doc=analysis/issue-pr-audit-2026-12-14.md role=proving" in proc.stdout
+	assert "APPLY_ANALYSIS_DISPATCHED reason=in_flight_stalled stalled=7 idle_hours=25" in proc.stdout
+	searches = [c for c in final["calls"] if c[:2] == ["api", "-X"] and "search/issues" in c]
+	# Three capped docs plus the first audit doc; the older audit doc is never searched.
+	assert len(searches) == 4
+	assert not any("issue-pr-audit-2026-12-13.md" in " ".join(c) for c in searches)
+
+
+def test_no_stall_keeps_the_candidate_cap_in_list_only_mode() -> None:
+	docs = [
+		"analysis/workflow-optimization-2026-12-17.md",
+		"analysis/workflow-optimization-2026-12-16.md",
+		"analysis/workflow-optimization-2026-12-15.md",
+		"analysis/issue-pr-audit-2026-12-14.md",
+	]
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, _ = _run(Path(tmp), {"open_tracking": []}, docs=docs, env={"APPLY_ANALYSIS_LIST_ONLY": "true"})
+	assert proc.returncode == 0, proc.stderr
+	assert "APPLY_ANALYSIS_CANDIDATES count=3 docs=analysis/workflow-optimization-2026-12-17.md,analysis/workflow-optimization-2026-12-16.md,analysis/workflow-optimization-2026-12-15.md" in proc.stdout
