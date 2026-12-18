@@ -1,0 +1,1 @@
+{"actor": "github-actions[bot]", "entry_id": "run_event_20261218211447_020df507d1", "event_type": "phase_started", "issue_number": null, "message": "review_autofix run started", "metadata": {"run_attempt": 1}, "pr_number": 11337, "run_id": "50387879032", "schema_version": "run_ledger_entry.v1", "status": "ok", "timestamp": "2026-12-18T21:14:47Z", "workflow": "review_autofix"}
