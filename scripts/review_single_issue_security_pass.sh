@@ -223,9 +223,10 @@
 #      (issue #11426);
 #      outcome=fresh_read_quota resource=core limit= used= remaining= reset=
 #      (one quota-exempt /rate_limit read, only when all fresh read attempts
-#      failed); outcome=transient_hold_marker head= detail= result=posted|failed
+#      failed); outcome=transient_hold_marker head= detail= result=posted|posted_graphql|failed
 #      for the <!-- ai:security-pass-transient-hold:v1 head= detail= --> comment
-#      a rate_limited or fresh_read_failed hold posts, on which
+#      a rate_limited or fresh_read_failed hold posts (a rate_limited hold whose
+#      REST post fails tries one GraphQL addComment: posted_graphql), on which
 #      review_security_hold_sweep.py re-dispatches the review;
 #      outcome=reread reason=markers_changed before a re-entry;
 #      outcome=fresh_read_retry attempt=<k> of=3 error="<first gh stderr
@@ -611,8 +612,31 @@ single_pass_post_transient_hold_marker()
 		single_pass_log "mode=gate pr=${PR_NUMBER} outcome=transient_hold_marker head=${transient_head} detail=${transient_detail} result=posted"
 		return 0
 	fi
+	# A rate_limited hold means the REST core quota is spent, so the REST POST
+	# above fails the same way (PR #11379). One GraphQL addComment draws on the
+	# separate GraphQL quota with the same token (same author login, so the
+	# sweep still trusts the marker).
+	if [ "${transient_detail}" = "rate_limited" ] && single_pass_post_comment_graphql "${transient_body}"; then
+		single_pass_log "mode=gate pr=${PR_NUMBER} outcome=transient_hold_marker head=${transient_head} detail=${transient_detail} result=posted_graphql"
+		return 0
+	fi
 	single_pass_log "mode=gate pr=${PR_NUMBER} outcome=transient_hold_marker head=${transient_head} detail=${transient_detail} result=failed"
 	return 1
+}
+
+# Issue #11426: posts one comment on the PR through the GraphQL addComment
+# mutation (GraphQL quota, not the REST core quota) with the caller's token.
+# The subject is the node_id of PR_PAYLOAD_FILE, used only when that payload's
+# number is PR_NUMBER. Returns 0 only when GraphQL returns the new comment id.
+single_pass_post_comment_graphql()
+{
+	local graphql_body="$1" graphql_node="" graphql_out="" graphql_comment_id=""
+	[ -s "${PR_PAYLOAD_FILE:-}" ] || return 1
+	graphql_node="$(jq -r --arg n "${PR_NUMBER}" 'if (.number | tostring) == $n then (.node_id // "") else "" end' "${PR_PAYLOAD_FILE}" 2>/dev/null || true)"
+	[[ "${graphql_node}" =~ ^[A-Za-z0-9_=-]{1,128}$ ]] || return 1
+	graphql_out="$(gh api graphql -f query='mutation($subject:ID!,$body:String!){addComment(input:{subjectId:$subject,body:$body}){commentEdge{node{id}}}}' -f subject="${graphql_node}" -f body="${graphql_body}" 2>/dev/null)" || return 1
+	graphql_comment_id="$(jq -r '.data.addComment.commentEdge.node.id // ""' <<< "${graphql_out}" 2>/dev/null || true)"
+	[ -n "${graphql_comment_id}" ]
 }
 
 single_pass_fresh_cleanup()

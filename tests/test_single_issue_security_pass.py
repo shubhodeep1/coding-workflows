@@ -56,6 +56,12 @@ if args[:2] == ["api", "rate_limit"]:
 		print(os.environ["FAKE_GH_RATE_LIMIT"])
 		sys.exit(0)
 	sys.exit(1)
+if args[:2] == ["api", "graphql"] and any(arg.startswith("query=mutation") for arg in args):
+	# Issue #11426: the transient-hold marker's addComment fallback.
+	if "graphql_comment" in fail:
+		sys.exit(1)
+	print(json.dumps({"data": {"addComment": {"commentEdge": {"node": {"id": "IC_1"}}}}}))
+	sys.exit(0)
 if args[:2] == ["api", "user"]:
 	if "identity" in fail:
 		sys.exit(1)
@@ -96,6 +102,10 @@ if args[:2] == ["api", "repos/o/r/issues/42/comments"]:
 		# Issue #10176: what the signing shim writes on a fallback, plus an
 		# error body the gate must not echo.
 		sys.stderr.write("AI_COMMENT_SIG outcome=fallback reason=job_token_rate_limited issue=42 status=403\nHTTP 403: private error body\n")
+	if "comment_rate_limited" in fail:
+		# Issue #11426: the marker POST on the same spent REST core quota.
+		sys.stderr.write("gh: API rate limit exceeded for user ID 1. (HTTP 403)\n")
+		sys.exit(1)
 	if "comment_write" in fail and (fail != "comment_write_once" or sum(
 		json.loads(line)[:2] == args[:2] for line in open(os.environ["FAKE_GH_LOG"])
 	) == 1):
@@ -465,6 +475,43 @@ def test_transient_hold_marker_post_failure_keeps_the_hold(tmp_path: Path) -> No
 	assert "outcome=hold reason=markers_unverifiable detail=rate_limited" in result.stdout
 	assert f"outcome=transient_hold_marker head={HEAD} detail=rate_limited result=failed" in result.stdout
 	assert len(_comment_posts(calls)) == 1 and not _audit_dispatches(calls)
+
+
+def _graphql_comment_posts(calls: list) -> list:
+	return [call for call in calls if call[:2] == ["api", "graphql"] and any(arg.startswith("query=mutation") for arg in call)]
+
+
+@pytest.mark.parametrize("graphql_fail, pr_extra, expected_detail, result_word", [
+	("", {"number": 42, "node_id": "PR_kwDOAB42"}, "rate_limited", "posted_graphql"),
+	(",graphql_comment", {"number": 42, "node_id": "PR_kwDOAB42"}, None, "failed"),
+	("", {"number": 43, "node_id": "PR_kwDOAB42"}, None, "failed"),
+	("", {"number": 42}, None, "failed"),
+])
+def test_rate_limited_marker_post_falls_back_to_graphql_add_comment(tmp_path: Path, graphql_fail: str, pr_extra: dict, expected_detail: str | None, result_word: str) -> None:
+	# Review of #11426: the REST marker POST hits the same spent core quota as
+	# the fresh read; one GraphQL addComment (separate quota, same token) posts
+	# the marker so the sweep can retry. Without a usable PR node id, or when
+	# GraphQL fails too, no hold_detail is written (CRITICAL stays).
+	result, calls, output = _run(tmp_path, "gate", pr={**_pr(), **pr_extra}, env={"FAKE_GH_FAIL": f"fresh_rate_limited,comment_rate_limited{graphql_fail}"})
+	assert result.returncode == 0, result.stderr
+	expected = "hold=true\nhold_reason=markers_unverifiable\n" + (f"hold_detail={expected_detail}\n" if expected_detail else "")
+	assert output == expected
+	assert len(_comment_posts(calls)) == 1 and not _audit_dispatches(calls)
+	graphql_posts = _graphql_comment_posts(calls)
+	if "node_id" in pr_extra and pr_extra["number"] == 42:
+		assert len(graphql_posts) == 1
+		assert "subject=PR_kwDOAB42" in graphql_posts[0]
+		assert any(arg.startswith("body=") and arg.endswith(_transient_marker(HEAD, "rate_limited")) for arg in graphql_posts[0])
+	else:
+		assert not graphql_posts
+	assert f"outcome=transient_hold_marker head={HEAD} detail=rate_limited result={result_word}" in result.stdout
+
+
+def test_fresh_read_failed_marker_post_does_not_use_graphql(tmp_path: Path) -> None:
+	result, calls, output = _run(tmp_path, "gate", pr={**_pr(), "number": 42, "node_id": "PR_kwDOAB42"}, env={"FAKE_GH_FAIL": "fresh_comments,comment_write"})
+	assert result.returncode == 0, result.stderr
+	assert output == "hold=true\nhold_reason=markers_unverifiable\n"
+	assert not _graphql_comment_posts(calls)
 
 
 def test_status_mode_posts_no_transient_hold_marker(tmp_path: Path) -> None:
