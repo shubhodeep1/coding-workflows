@@ -56,8 +56,9 @@ def _run(runs_by_time: list[tuple[int, list[dict]]], budget_minutes: str = "1") 
 				"set -euo pipefail",
 				'date() { if [ "${1:-}" = "+%s" ]; then cat "$CLOCK"; else command date "$@"; fi; }',
 				'sleep() { echo $(( $(cat "$CLOCK") + $1 )) > "$CLOCK"; }',
-				# The listing in force is the latest plan file at or before now.
-				'phase7_list_cancel_runs() { local now f best=""; now=$(cat "$CLOCK"); for f in $(ls "$PLAN_DIR" | sort -n); do [ "$now" -ge "$f" ] && best="$f"; done; PHASE7_CANCEL_RUNS_JSON=$(cat "$PLAN_DIR/$best"); return 0; }',
+				# The listing in force is the latest plan file at or before now,
+				# cut to the requested page size (newest first, as the API lists).
+				'phase7_list_cancel_runs() { local now f best=""; now=$(cat "$CLOCK"); for f in $(ls "$PLAN_DIR" | sort -n); do [ "$now" -ge "$f" ] && best="$f"; done; PHASE7_CANCEL_RUNS_JSON=$(jq -c --argjson n "$1" \'.workflow_runs |= .[:$n]\' "$PLAN_DIR/$best"); return 0; }',
 				"PR_NUMBER=42",
 				f"BRANCH={BRANCH}",
 				"PR_CLOSED_AT=2026-10-20T00:00:00Z",
@@ -130,3 +131,30 @@ def test_candidate_change_resets_budget_clock() -> None:
 	assert "candidate changed: #202 -> #210; budget clock reset" in proc.stdout, proc.stdout
 	assert "REACHED_CONCLUSION_CHECK run=210 conclusion=success" in proc.stdout, proc.stdout
 	assert "status=" not in out, out
+
+
+def test_own_run_stays_on_the_page_behind_other_prs_runs() -> None:
+	# Twelve newer runs of other PRs are listed ahead of ours (201). A
+	# 10-run page dropped it and the wait timed out on a stale status.
+	others = [_run_json(300 + i, f"ai/issue-{500 + i}", "completed", "success") for i in range(12)]
+	ours_running = _run_json(201, BRANCH, "in_progress")
+	ours_done = _run_json(201, BRANCH, "completed", "success")
+	proc, out = _run([
+		(START, [ours_running]),
+		(START + 20, others + [ours_running]),
+		(START + 40, others + [ours_done]),
+	])
+	assert proc.returncode == 0, (proc.stdout, proc.stderr)
+	assert "not in the latest listing" not in proc.stdout, proc.stdout
+	assert "REACHED_CONCLUSION_CHECK run=201 conclusion=success" in proc.stdout, proc.stdout
+
+
+def test_run_missing_from_listing_is_logged() -> None:
+	# Our run (201) was seen in progress and then is absent from the
+	# listing: each such poll says so instead of looking like a slow run.
+	ours_running = _run_json(201, BRANCH, "in_progress")
+	proc, out = _run([
+		(START, [ours_running]),
+		(START + 20, []),
+	])
+	assert "cancel-on-close run #201 not in the latest listing; keeping last status=in_progress" in proc.stdout, proc.stdout

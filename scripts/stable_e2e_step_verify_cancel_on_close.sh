@@ -446,7 +446,11 @@ NEW_CONCLUSION=""
 PHASE7_POLL_COUNT=0
 PHASE7_SLOW_POLL_COUNT=0
 while [ "$(date +%s)" -lt "${DEADLINE}" ]; do
-  if ! phase7_list_cancel_runs 10; then
+  # 50 runs, as the already-closed lookup above: the head_branch pin
+  # below only accepts this PR's run, so a 10-run page lost it once 10
+  # other runs were created after it, and the wait then timed out on a
+  # stale status.
+  if ! phase7_list_cancel_runs 50; then
     echo "::error::Could not list internal-cancel-on-pr-close runs after closing PR #${PR_NUMBER}."
     echo "status=lookup_failed" >> "$GITHUB_OUTPUT"
     exit 1
@@ -487,6 +491,9 @@ while [ "$(date +%s)" -lt "${DEADLINE}" ]; do
     if [ "${STATUS}" = "completed" ]; then
       break
     fi
+  elif [ -n "${NEW_RUN_ID}" ]; then
+    # Diagnostic only: a run missing from the listing reads apart from a slow one.
+    echo "  cancel-on-close run #${NEW_RUN_ID} not in the latest listing; keeping last status=${STATUS:-?}"
   fi
   # Queued time does not use the budget (deadline helpers above).
   phase7_wait_deadline "${POLL_START}" "${STATUS:-}"
