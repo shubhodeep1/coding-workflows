@@ -3802,7 +3802,7 @@ class MovedPollGroupThree8472StepsContractTest(unittest.TestCase):
 
 
 class MovedHealToHooksStepsContractTest(unittest.TestCase):
-	"""The step moved out of tests-heal-plan-and-validation runs once (#8395); orchestrate-poll from #8759, tests-system-python leg 16 since #10695."""
+	"""The step moved out of tests-heal-plan-and-validation runs once (#8395); orchestrate-poll from #8759, tests-system-python leg 16 from #10695, leg 7 since #11417."""
 
 	def jobs(self) -> dict:
 		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
@@ -4409,9 +4409,9 @@ class MovedPollGroupOne8805StepsContractTest(unittest.TestCase):
 		# #8805 kept the plumbing step apart from the moved bootstrap step.
 		# #10443 moved the plumbing step on to group 0; the two steps must
 		# still run on different legs. Since #10587 the bootstrap step runs in
-		# tests-system-python. Since #10695 the plumbing step runs there too,
-		# on leg 16, so the two must carry different leg guards (the bootstrap
-		# step runs on leg 21).
+		# tests-system-python. Since #10695 the plumbing step runs there too
+		# (leg 16 from #10695, leg 7 since #11417), so the two must carry
+		# different leg guards (the bootstrap step runs on leg 21).
 		self.assertIsNone(GROUP_PINNED_STEPS.get(POLL_GROUP_ONE_8805_KEPT_STEP_NAME))
 		kept_steps = self.owning_steps(POLL_GROUP_ONE_8805_KEPT_STEP_NAME)
 		moved_steps = self.owning_steps(POLL_GROUP_ONE_8805_STEP_NAME)
@@ -5146,8 +5146,9 @@ class MovedPollGroupThree9639StepsContractTest(unittest.TestCase):
 		# #10443) and the heavy pre-push gate step must not share a leg.
 		# Since #9895 the step is in no poll leg, so this reads the workflow.
 		# Since #10695 the plumbing step is in no poll leg either: it runs on
-		# its one tests-system-python leg (16), and the pre-push gate step is
-		# absent from the poll job, so the two can share no leg.
+		# its one tests-system-python leg (16 from #10695, 7 since #11417),
+		# and the pre-push gate step is absent from the poll job, so the two
+		# can share no leg.
 		self.assertNotIn(POLL_GROUP_ONE_8805_KEPT_STEP_NAME, GROUP_PINNED_STEPS)
 		poll_names = {step.get("name") for step in load_poll_job()["steps"]}
 		self.assertNotIn(POLL_GROUP_ONE_8805_KEPT_STEP_NAME, poll_names)
@@ -9277,8 +9278,11 @@ class MovedPollGroupZero10695StepsContractTest(unittest.TestCase):
 # final CI for PR #11098 (run 49895206366, job 153766498430): shard step
 # 19m47s, offloaded poll tests 5m58s, this step 3m40s. The same leg on main
 # the same day took 20m14s, 24m15s and 25m56s (runs 49796895249, 49805339054,
-# 49840506142). Leg 7 is the only leg the #10587, #10628, #10662, #10695 and
-# #10703 caps allow, and it runs no offloaded poll share or self-test. Leg 16
+# 49840506142). Leg 7 was picked from the #10587, #10628, #10662, #10695,
+# #10703, #10776 and #10956 caps (no step from those moves) and runs no
+# offloaded poll share or self-test; it already ran the two #10432 steps
+# swapped in by #10884, so it now sits at the three-step cap. Per-leg
+# durations were not read; the pick is not a measurement. Leg 16
 # keeps its offloaded poll share: that share is assigned by list position, and
 # dropping leg 16 would grow every other listed leg. Names, bodies, timeout
 # and matrix unchanged; only the job-index guard changed.
@@ -9345,6 +9349,8 @@ class MovedSystemPythonLegSixteen11417StepsContractTest(unittest.TestCase):
 				*MOVED_POLL_GROUP_TWO_10587_STEPS.values(),
 				*MOVED_HEAL_10628_STEPS.values(),
 				*MOVED_POLL_GROUP_THREE_10662_STEPS.values(),
+				*MOVED_HOOKS_10776_STEPS.values(),
+				*MOVED_POLL_GROUP_FOUR_10956_STEPS.values(),
 			)
 		}
 		self.assertNotIn(leg, other_legs)

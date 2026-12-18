@@ -2686,9 +2686,10 @@ jobs:
     # verification and CI wiring guard part 2 steps after their shard (moved
     # from tests-release-and-log-analysis, 15m24s of 20 minutes, run
     # 47455364938), one step per leg.
-    # Since #10695, leg 16 also runs the review-pipeline plumbing step after
+    # From #10695, leg 16 also ran the review-pipeline plumbing step after
     # its shard (moved from orchestrate-poll (0), which took 27m47s of its 30
-    # minutes, run 47437794073).
+    # minutes, run 47437794073). Since #11417 that step runs on leg 7 instead
+    # (leg 16 was cancelled at 30m10s, run 49895206366).
     # Since #10776, legs 8 and 9 also run the issue dedup gate and Claude
     # Anthropic relay steps after their shard (moved from
     # tests-hooks-and-orchestrator, 16m24s of 20 minutes, run 47639015007),
@@ -5252,13 +5253,20 @@ jobs:
       # (run 49895206366, job 153766498430): shard step 19m47s, offloaded poll
       # tests 5m58s, this step 3m40s (cancelled). The same leg on main the same
       # day took 20m14s, 24m15s and 25m56s (runs 49796895249, 49805339054,
-      # 49840506142). Leg 7 is the only leg the contract caps allow: it runs
-      # no offloaded poll share, promote part or validation self-test, takes no
-      # #10587, #10628, #10662 or #10703 step, and its two pinned steps each run
-      # one small module. Per-leg durations from recent main runs could not be
-      # read, so the pick follows the caps and recorded step costs, not a
-      # measurement. Leg 16 keeps its offloaded poll share. Name and body
-      # unchanged; only the guard changed.
+      # 49840506142). Leg 7 was picked from the contract caps: it runs no
+      # offloaded poll share, promote-cycle part or validation self-test and
+      # takes no #10587, #10628, #10662, #10703, #10776 or #10956 step. It does
+      # run the two #10432 steps swapped in by #10884 ("Actions-runs
+      # fetch-unconfirmed diagnostic unit tests" and "Consumer secrets
+      # propagation contract tests", one small module each), so this move
+      # brings it to the three-step cap. Per-leg durations from recent main
+      # runs could not be read, so the pick follows the caps and recorded step
+      # costs, not a measurement. Leg 7's only recorded shard is 19m09s (run
+      # 47921070076, the slowest seen), so a slow draw can bring it near 24
+      # minutes: if budget-watch flags tests-system-python (7), read its step
+      # timings and move this step to the leg with the most measured headroom.
+      # Leg 16 keeps its offloaded poll share. Name and body unchanged; only
+      # the guard changed.
       - name: Review autofix review-pipeline plumbing contract test
         if: strategy.job-index == 7
         run: |
