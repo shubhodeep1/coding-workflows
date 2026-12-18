@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_orchestrate_poll_process.py:15893-15925 | severity=high | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: Final CI on head 5e2f435d35cd is red because test_external_finalize_detect_leaves_validation_completion_path_intact timed out (\"poller did not exit within 180s; process group killed\", run 50349908809, job tests-system-python (18)).\n  WHY: The test path does not reach the changed judge parsers, so the timeout looks like runner load, but the red CI blocks auto-merge. Severity disagreement: opus-5_5, sonnet-5_5 and glm-5_3-flash rated it NIT, and luna rated it MAJOR. This entry uses the highest.\n- tests/test_judge_json_parse_fallback.py:62-134 | severity=low | confidence=3\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: No committed test pins the non-empty-string `action` check at scripts/review_rb_judge.sh:3922 and scripts/orchestrate_poll_process.sh:45095.\n  WHY: Reverting either copy to `'action' in data` would still pass all 9 tests, so the two duplicated parser copies can drift without CI noticing. The other three reviewers raised this only as a hardening suggestion.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/test_orchestrate_poll_process.py:15893-15925 | severity=NIT | confidence=4\n  PROBLEM: Final CI on head 5e2f435d35cd is red because of this timeout (run 50349908809, job tests-system-python (18)). The test never reaches the review-blocked parse block (orchestrate_poll_process.sh:45050-45101) or extract_judge_json_with_status (1956-2022).\n  WHY: Both failures are wall-clock timeouts on a loaded runner. Auto-merge stays blocked until the jobs are re-run, and no edit to the changed files would fix it.\n- HARDENING: tests/test_judge_json_parse_fallback.py, after line 87. No test pins the non-empty-string `action` check. Suggested fix: a parametrized test over RB_SNIPPETS (~6 lines).\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tests/test_orchestrate_poll_process.py:~15893 | severity=NIT | confidence=3\n  PROBLEM: Final CI on head 5e2f435d35cd is red. The test reported \"poller did not exit within 180s; process group killed\". Earlier run 50290731178 failed with \"Delta test shard 3/6 ran out of time\".\n  WHY: The PR does not cause these failures, because the test never reaches the changed parsers. They look like runner load, and the red CI blocks auto-merge until the jobs are re-run.\n- HARDENING: tests/test_judge_json_parse_fallback.py, ~line 87. No test pins the non-empty-string `action` check at scripts/review_rb_judge.sh:3922 and scripts/orchestrate_poll_process.sh:45095 (~6 lines).\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tests/test_orchestrate_poll_process.py:15910 (`_run_poller_subprocess` 180-second timeout at lines 413-430) | severity=MAJOR | confidence=4\n  PROBLEM: Final CI on the reviewed head failed because test_external_finalize_detect_leaves_validation_completion_path_intact timed out after 180 seconds.\n  WHY: The poller subprocess did not exit before its deadline. This test path exercises validation finalization, not the review-blocked judge parser, so the evidence does not attribute the timeout to this change.\n- HARDENING: tests/test_judge_json_parse_fallback.py, lines 74-86. The tests do not pin skipping an invalid `action: null` candidate before a valid verdict (~6 lines).\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_orchestrate_poll_process.py:15893-15925 | severity=NIT | confidence=4\n  PROBLEM: Final CI on head 5e2f435d35cd is red and blocks auto-merge (run 50349908809, job tests-system-python (18): \"poller did not exit within 180s; process group killed\"). The last-run diff (scripts/review_rb_judge.sh:3922, scripts/orchestrate_poll_process.sh:45095) is not exercised by this test.\n  WHY: The poller exceeds the 180s wall on the runner. The same head passed orchestrate-poll in run 50290731178, so this points at runner load. No edit to the changed files fixes it.\n- tests/test_judge_json_parse_fallback.py:62-134 | severity=NIT | confidence=3\n  PROBLEM: No committed test pins the tightened `isinstance(data.get('action'), str) and data.get('action')` check (scripts/review_rb_judge.sh:3922, scripts/orchestrate_poll_process.sh:45095).\n  WHY: There is no runtime failure today. The two duplicated parser copies can drift or regress without CI noticing.\n- HARDENING: tests/test_judge_json_parse_fallback.py, after line 87. Add one parametrized test over RB_SNIPPETS (~6 lines).\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "43b3d3ca70b590621bcf28889411d854c979b81b88165d6e5cbbb48ec55db4ec",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11337,
+    "run_id": "50387879032",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "github-actions[bot]",
+    "run_attempt": 1,
+    "run_id": "50387879032",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261218213916_12f8652816",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11337,
+    "run_id": "50387879032"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-18T21:39:16Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
