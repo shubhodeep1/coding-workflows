@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- agents.md:6534-6536, 7233-7234 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The merge left a stale folded copy of the REBAKE, ENV_GAP_CHECK and preload_pruned registry bullets and their LOG_PREFIX.name lines in agents.md, and agents.d/9725-runner-image-rebake-log.md (lines 1-6) still holds newer versions of the same entries.\n  WHY: scripts/assemble_agents.py appends fragment entries without deduplicating, so the registry ends up with duplicate, contradictory prefix definitions and the stale one comes first. Severity disagreement: openai_gpt-6-luna rated it NIT, the others MAJOR, and the highest is used.\n- CHANGELOG.md:7147 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The folded CHANGELOG entry says runner-boot.sh installs `docker-compose-v2`, but tools/runner_scaler/bootstrap/runner-boot.sh:62 installs `docker-compose-plugin`, and the pending changelog.d/11455-runner-boot-docker-compose.md has the correct wording.\n  WHY: The next scripts/assemble_changelog.py fold adds a second entry with the same headline, so the release notes carry one wrong entry and one right one.\n- .github/workflows/runner-env-gap-check.yml:14,41-47,52-56,88-96 | severity=high | confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: The checkout is pinned to the default branch, but a workflow_dispatch on a non-default ref still runs that ref's workflow definition, and its steps receive GH_PAT and TG_BOT_SECRET.\n  WHY: A workflow definition on the selected branch can change its inline steps to expose those secrets, and pinning actions/checkout does not pin the workflow definition. Other reviewers judged the default-branch pin safe.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- agents.md:6534-6536, 7233-7234 (with agents.d/9725-runner-image-rebake-log.md lines 1-6) | severity=MAJOR | confidence=4\n  PROBLEM: The merge kept stale folded copies of the REBAKE, ENV_GAP_CHECK and preload_pruned registry bullets and LOG_PREFIX.name lines, and the newer pending fragment defines the same entries. The folded REBAKE text lacks `spec_image_key` and `cleanup_failed snapshot=<id>`. The folded ENV_GAP_CHECK text lacks `partial`, the `retry code=` line and the `jobs list failed` line.\n  WHY: The next fold appends duplicates with the stale copy first, so readers and log tooling that trust the first entry get the wrong outcome set.\n- CHANGELOG.md:~7145 (with changelog.d/11455-runner-boot-docker-compose.md lines 1-6) | severity=NIT | confidence=4\n  PROBLEM: The folded entry names `docker-compose-v2`, but tools/runner_scaler/bootstrap/runner-boot.sh:62 installs `docker-compose-plugin`.\n  WHY: Nothing breaks at runtime, but the next changelog fold adds a second entry with the same headline.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- agents.md:6534-6536, 7233-7234 (with agents.d/9725-runner-image-rebake-log.md lines 2-6) | severity=MAJOR | confidence=4\n  PROBLEM: The merge kept both stable's older folded registry entries and main's pending fragment holding the same entries. The folded copy lacks `spec_image_key`, `cleanup_failed snapshot=<id>`, `outcome=partial`, and the `retry` and `jobs list failed` lines.\n  WHY: Folding the fragment appends duplicates without removing the stale contractual definition, which comes first.\n- CHANGELOG.md:7147 (with changelog.d/11455-runner-boot-docker-compose.md line 4) | severity=NIT | confidence=4\n  PROBLEM: The folded entry names `docker-compose-v2`, while tools/runner_scaler/bootstrap/runner-boot.sh:62 installs `docker-compose-plugin`.\n  WHY: No code breaks, but the next fold of the fragment adds a duplicate entry for the same fix.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/runner-env-gap-check.yml:14,41-47,52-56,88-96 | severity=MAJOR | confidence=4\n  PROBLEM: The checkout is pinned to the default branch, but a workflow_dispatch on a non-default ref still runs that ref's workflow definition, and the scan and Telegram steps receive GH_PAT and TG_BOT_SECRET.\n  WHY: A workflow definition on the selected branch can replace its inline steps to expose those secrets, and pinning actions/checkout does not pin the workflow definition.\n- agents.md:6534-6535, 7233-7234 (with agents.d/9725-runner-image-rebake-log.md:2-5) | severity=NIT | confidence=5\n  PROBLEM: The folded REBAKE and ENV_GAP_CHECK contracts are stale, and the fragment holds newer versions. The folded REBAKE entry omits `spec_image_key` and `cleanup_failed snapshot=<id>`, and the folded ENV_GAP_CHECK entry omits `partial` and the related error forms.\n  WHY: Folding the fragment appends rather than replaces, so future agent context holds duplicate, contradictory log contracts.\n- CHANGELOG.md:7147 (with changelog.d/11455-runner-boot-docker-compose.md:2-6; tools/runner_scaler/bootstrap/runner-boot.sh:60-63) | severity=NIT | confidence=5\n  PROBLEM: The folded changelog says docker-compose-v2, but the script and the pending fragment specify docker-compose-plugin.\n  WHY: The next assembly adds a duplicate entry without deduplicating, leaving conflicting package names in the release notes.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- CHANGELOG.md:7147 (with changelog.d/11455-runner-boot-docker-compose.md line 4; tools/runner_scaler/bootstrap/runner-boot.sh line 62) | severity=NIT | confidence=5\n  PROBLEM: The folded entry says runner-boot.sh installs `docker-compose-v2`, while the corrected pending fragment and the script say `docker-compose-plugin`.\n  WHY: The next scripts/assemble_changelog.py run appends a second entry with the same headline without deduplicating, so the release notes drift from the code.\n- agents.md:6534-6536, 7233-7234 (with agents.d/9725-runner-image-rebake-log.md lines 2-6) | severity=MAJOR | confidence=4\n  PROBLEM: The merge kept both the older folded copy and the unfolded fragment. The folded copy omits `spec_image_key`, `cleanup_failed snapshot=<id>`, `outcome=partial`, and the `retry code=` and `jobs list failed` lines that rebake.sh and env_gap_check.py emit.\n  WHY: After the next fold, the contractual registry holds both copies with the stale one first and duplicate LOG_PREFIX.name lines, and no CI check guards LOG_PREFIX.name uniqueness.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "d1f225c66636088491ec948301be256411acea33b7e9dd7fe48dfb697f43ea0f",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11556,
+    "run_id": "50545445942",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50545445942",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261219223230_a6ef585a58",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11556,
+    "run_id": "50545445942"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-19T22:32:30Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
