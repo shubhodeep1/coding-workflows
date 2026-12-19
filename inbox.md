@@ -51,3 +51,10 @@
 - symptom (exact error line): "Runner scaler: droplet delete failed (HTTP 0); it is retried every pass and counts against the cap."
 - first seen / how many runs: first seen 2026-12-18T23:58:34Z; 1 alert so far
 - suspected cause (optional): HTTP 0 means no response from the DigitalOcean API (connection or DNS failure), possibly the same network trouble as the GitHub 503s that evening. Worth checking the droplet was deleted on a later pass and does not still hold a cap slot.
+
+## 2026-12-19T04:05Z R9
+- repo: shubhodeep1/tele-funtoken-msg-scoring (AI Validate, job "validate / validate")
+- run or PR link: https://github.com/shubhodeep1/tele-funtoken-msg-scoring/actions/runs/50226729445 (runner do-runner-tele-funtoken-msg-scoring-d8330d2e), https://github.com/shubhodeep1/tele-funtoken-msg-scoring/actions/runs/50284209582 (runner do-runner-tele-funtoken-msg-scoring-44043213), also 50252629531, 50317441821, 50353741828
+- symptom (exact error line): job ran exactly 3h 05m (04:43:03 -> 07:48:03, 11:18:04 -> 14:23:04) then "cancelled"; the job log is missing (log download returns BlobNotFound), so the runner never uploaded it
+- first seen / how many runs: 2026-12-18T04:43Z; 5 validation runs in a row for TFMS projects #6797 and #6772; it parks the projects as ai:harness-broken (3 dispatches per cycle)
+- suspected cause (optional): the droplet or runner process stops reporting mid-job (docker compose validation is the heaviest job), so GitHub waits for the job timeout. I re-ran validation on #6790, #6797 and #6772 now; please check whether it hangs again.
