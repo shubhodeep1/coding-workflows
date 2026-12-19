@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/test-and-mark-stable.yml:368-397 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: Both \"Checkout release-gate reuse check\" and \"Check for a reusable cycle gate\" carry `if: ${{ !inputs.gate_only && inputs.reuse_cycle_gate }}`, so the `not_requested` branches in scripts/release_gate_reuse_check.sh:88-93 can never run from the workflow. Manual promotions, `auto-release-stable.yml` patch releases and gate_only runs therefore log no `RELEASE_GATE_REUSE` line.\n  WHY: The gate stays fail-closed, because an empty `gate_reused` runs the full gate. But `outcome=not_requested` is still listed as a contractual outcome in agents.d/promote-cycle-p3-release-gate-reuse.md, in the README row and in issue #11518, so log and heal consumers that key on it will never see it. All four reviewers rated it SEVERITY: NIT, mapped here to low. They placed it in different categories: three under NAMING / BACKWARD COMPATIBILITY, openai_gpt-6-luna under CORRECTNESS & LOGIC.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- .github/workflows/test-and-mark-stable.yml:lines 368 and 387. Both \"Checkout release-gate reuse check\" and \"Check for a reusable cycle gate\" now carry `if: ${{ !inputs.gate_only && inputs.reuse_cycle_gate }}`. Compare scripts/release_gate_reuse_check.sh lines 88-93, which hold the `not_requested` branches for `REUSE_CYCLE_GATE != \"true\"` and `GATE_ONLY = \"true\"`. | severity=NIT | confidence=3\n  PROBLEM: The last run added `&& inputs.reuse_cycle_gate` to the step's `if:`, so the script's two `not_requested` exits can never run from the workflow. Manual promotions, `auto-release-stable.yml` patch releases and gate_only cycle runs therefore emit no `RELEASE_GATE_REUSE` line and no job summary line. `outcome=not_requested` is still listed as contractual in agents.d/promote-cycle-p3-release-gate-reuse.md, in the README `RELEASE_GATE_REUSE_SMOKE_ENABLED` row and in issue #11518 step 2.\n  WHY: The gate stays fail-closed, because an empty `gate_reused` runs every test job. But a consumer keying on `RELEASE_GATE_REUSE outcome=not_requested` never sees it. There are two possible fixes. The first is to document in the fragment and the README that a skipped step means \"not requested\". The second is to gate only the checkout on `inputs.reuse_cycle_gate` and run the check step under `!inputs.gate_only`, which costs one sparse checkout per manual release.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- .github/workflows/test-and-mark-stable.yml (steps \"Checkout release-gate reuse check\" and \"Check for a reusable cycle gate\"); scripts/release_gate_reuse_check.sh (the `REUSE_CYCLE_GATE != true` and `GATE_ONLY = true` branches):`if: ${{ !inputs.gate_only && inputs.reuse_cycle_gate }}` on both steps | severity=NIT | confidence=3\n  PROBLEM: The autofix added `inputs.reuse_cycle_gate` to the step `if:`, so the script's `not_requested` branches are unreachable from the workflow. Manual, patch-release and `gate_only` runs log no `RELEASE_GATE_REUSE` line, yet the README row, the agents fragment and issue #11518 still list `outcome=not_requested`.\n  WHY: Nothing breaks, because an empty `gate_reused` still runs the full gate. The outcome is documented but never logged from the workflow. It is only produced when the script runs directly, as the tests do.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/test-and-mark-stable.yml:385-397, `if: ${{ !inputs.gate_only && inputs.reuse_cycle_gate }}` | severity=NIT | confidence=4\n  PROBLEM: The workflow skips the check step whenever reuse was not requested, so the documented `RELEASE_GATE_REUSE outcome=not_requested` is never logged for manual promotions or patch releases.\n  WHY: Those runs have no `RELEASE_GATE_REUSE` line to tell an intentional non-reuse apart from a check step that was never scheduled. The gate still runs, because an empty `gate_reused` output is not `true`.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/test-and-mark-stable.yml:lines 368 and 387 \u2014 `if: ${{ !inputs.gate_only && inputs.reuse_cycle_gate }}` on both \"Checkout release-gate reuse check\" and \"Check for a reusable cycle gate\" | severity=NIT | confidence=4\n  PROBLEM: The check step runs only when `inputs.reuse_cycle_gate` is true and `gate_only` is false, so the `not_requested` branches (scripts/release_gate_reuse_check.sh:88-93) can never fire from the workflow. Manual promotions, `auto-release-stable.yml` patch releases and gate_only runs log no `RELEASE_GATE_REUSE` line. Meanwhile agents.d/promote-cycle-p3-release-gate-reuse.md and the README row still list `outcome=not_requested`. The `disabled` outcome is still reachable.\n  WHY: There is no runtime failure and the gate stays fail-closed; this is a mismatch between a documented outcome and what is actually emitted. One pass-1 reviewer raised it, and it was previously ruled not blocking; it is re-emitted as a NIT because the log-prefix registry is contractual. Minimal fix: one sentence in the agents fragment or README stating that a skipped step means `not_requested`.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "dea2811546bb8aed312d1df600c0aec48196934b7d70bc376c3aa372cd444ee1",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11539,
+    "run_id": "50498205090",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50498205090",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261219152149_9db28a8b97",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11539,
+    "run_id": "50498205090"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-19T15:21:49Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
