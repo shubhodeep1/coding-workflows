@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- README.md:538 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The `RELEASE_GATE_REUSE_SMOKE_ENABLED` row says \"`false` (or any value other than `true`) always runs the full gate\", but the script runs `case \"${rgr_enabled,,}\"` (scripts/release_gate_reuse_check.sh:75), which lowercases the value first, so `TRUE` and `True` also turn gate reuse on.\n  WHY: An operator who sets the variable to `TRUE` silently turns on gate reuse while the documentation says the full gate runs. The source severity was NIT, mapped here to low. anthropic_claude-opus-5_5 and anthropic_claude-sonnet-5_5 both mentioned the same issue as a known, non-blocking nit from earlier rounds and chose not to report it again.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- README.md: line 538 (`RELEASE_GATE_REUSE_SMOKE_ENABLED` row), final sentence; vs scripts/release_gate_reuse_check.sh:74-82 | severity=NIT | confidence=4\n  PROBLEM: The row states \"`false` (or any value other than `true`) always runs the full gate\", but the script evaluates `case \"${rgr_enabled,,}\"` (scripts/release_gate_reuse_check.sh:75), lowercasing the value before matching, so `TRUE` and `True` fall into the `true)` branch and turn gate reuse ON. The last run rewrote this row but left the inaccurate claim in place.\n  WHY: An operator who sets the repo variable to `TRUE` silently enables gate reuse while the documented contract says the full gate runs; the doc contradicts the shipped behavior on the very row this run edited.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "88fa3b1ef0240bcd0a4936a22c37f39f7b26ac96ad51c2458a7098ad621b0168",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11539,
+    "run_id": "50520118533",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50520118533",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261219182541_6fe51f2cec",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11539,
+    "run_id": "50520118533"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-19T18:25:41Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
