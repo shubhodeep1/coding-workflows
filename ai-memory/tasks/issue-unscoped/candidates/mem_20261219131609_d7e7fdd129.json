@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/orchestrate_poll_process.sh:26412-26414, 38135-38137, 38161-38175 | severity=high | confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: The recorded run ID suppresses only the special-case override (the helper returns no run ID when the ID matches), so after the 30-minute settling window expires the normal dispatch path runs despite the marker.\n  WHY: A later poll for the same head and failed CI run can dispatch review/autofix a second time, violating the once-per-failed-run requirement. The existing once-only test seeds the marker while the review is still recent, so it misses this path. Source severity label: MAJOR.\n- agents.d/11530-stall-retrigger-review-final-ci-failed.md:5 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The contractual `STALL_RETRIGGER_REVIEW` log-prefix bullet says \"after its review passed\". The same one-directional wording appears in changelog.d/11530-stall-retrigger-review-final-ci-failed.md line 2 and in the comment at scripts/orchestrate_poll_process.sh lines 38122-38123 (38122 per anthropic_claude-opus-5_5). The case now fires in either creation order.\n  WHY: Nothing breaks at runtime, but the registry and release note contradict the actual trigger. They describe the opposite of the incident order and mislead readers. Source severity label: NIT.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- agents.d/11530-stall-retrigger-review-final-ci-failed.md:5 | severity=low | confidence=4\n  PROBLEM: The `STALL_RETRIGGER_REVIEW` log-prefix bullet says \"after its review passed\". The same wording is in changelog.d/11530-stall-retrigger-review-final-ci-failed.md line 2 and in scripts/orchestrate_poll_process.sh line 38122. The creation-order check was removed, so these now describe only one order, the opposite of the incident order.\n  WHY: Nothing breaks at runtime, but the registry and release note describe the trigger wrongly. Source severity label: NIT.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/orchestrate_poll_process.sh:26412-26414, 38135-38137, 38161-38175 | severity=high | confidence=5\n  PROBLEM: The recorded run ID suppresses only the special-case override. After the 30-minute settling window expires, the normal dispatch path runs despite the marker.\n  WHY: A later poll for the same head and failed CI run can dispatch again, violating the once-per-failed-run requirement. The existing test seeds the marker while the review is still recent. Source severity label: MAJOR.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/orchestrate_poll_process.sh:26383-26385 | severity=low | confidence=5\n  PROBLEM: The title regex is built by jq string concatenation. The reviewer states there is no problem: `$pr` is validated as digits (line 26329) and `$sha` as 40-hex (line 26330), so no regex injection is reachable.\n  WHY: N/A. It was cited only to record that the lens was checked. Source severity label: NIT.\n- agents.d/11530-stall-retrigger-review-final-ci-failed.md:5 | severity=low | confidence=4\n  PROBLEM: The contractual log-prefix bullet says \"after its review passed\", while line 2 of the same fragment and the helper header comment (scripts/orchestrate_poll_process.sh lines 26306-26310) say either creation order fires. The same wording is in changelog.d/11530-stall-retrigger-review-final-ci-failed.md line 2 and in scripts/orchestrate_poll_process.sh lines 38122-38123.\n  WHY: Nothing breaks at runtime, but the registry contradicts the trigger condition. Source severity label: NIT.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "dd8fb4621f637002a3c5206429e72fc7a9cafaedab1482a9ee9803cb078b0ffa",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11535,
+    "run_id": "50485887305",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50485887305",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261219131609_d7e7fdd129",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11535,
+    "run_id": "50485887305"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-19T13:16:09Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
