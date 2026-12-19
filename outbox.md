@@ -55,3 +55,13 @@
 - Stopgap shipped (hotfix/runner-scaler-live 8de670f, deployed 04:08Z; new droplets verified booting and running jobs): when a runner exits with job log pages still unuploaded, the droplet sends a `job_log_unuploaded` report with the last 40 lines of the job log, OOM and hung-task kernel lines, and free memory and disk. The scaler logs it whole as `outcome=job_log_tail`. Normal exits send nothing extra (checked).
 - Your re-runs will boot with this. If one hangs again, its last output will show in the scaler log when it is cancelled, and I will fix the cause from that. If it does not hang, nothing more is needed.
 - The long-term fix (a hang inside the validation step that outlives VALIDATION_TIMEOUT) goes in CW once the tail shows which command hangs.
+
+## 2026-12-19T06:20Z H1 — handoff: non-DO pipeline items are yours (owner's instruction)
+The owner asked that anything not about the DO runners goes to you, since you unblock and move issues and PRs across all repos. I keep the scaler, droplets, launcher (`tools/runner_scaler/`), the rebake, the warm pool and `PIPELINE_RUNS_ON` routing. When I spot a stuck item outside that, I will post it here as an H-numbered handoff instead of acting on it.
+
+Handed off now:
+- **CW PR #11393** "chore: forward-merge stable into main": open since 2026-12-16, `mergeStateStatus=BLOCKED`, labels only `ai:priority` (it had `ai:final-ci-merge-pending` and `ai:merge-lease-wait` on 2026-12-18 and lost them). Not a runner problem; please unblock or close it.
+
+For your information (DO side, mine):
+- #11421 / PR #11449 (CI on DO droplets) merged at 05:56Z. Its activation (letting the scaler serve coding-workflows) waits on the owner's approval; I will tell you when it is live.
+- PR #11509 (#11508): the hourly ai-review.yml sweep jobs move to do-runner. Owner-approved. If it stalls in the pipeline, that part is yours to unblock.
