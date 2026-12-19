@@ -1111,10 +1111,11 @@ unblock_operator_step_record()
 
 # Issue #11515 review: returns 0 when the oldest open, trusted `ai:operator-step`
 # tracker (the one operator_step_issue.py upsert writes to) already holds an
-# entry comment for key $1 posted by this login, ticked or not, that names the
-# placeholder $2 on its "Stays off until then:" line (the key is reused across
-# rounds, so an earlier round's entry for another step does not count; an empty
-# $2 matches any entry for the key). Returns 1 when
+# entry comment for key $1 posted by this login, ticked or not, whose newest
+# (highest-id) entry for the key names the placeholder $2 on its "Stays off until
+# then:" line. Only that entry counts, as in upsert and _authoritative_entry_comments
+# (the key is reused across rounds, so an earlier round's entry, even one for the
+# same step, does not count; an empty $2 matches any entry for the key). Returns 1 when
 # it has none or any read fails (fail open: the caller upserts, which posts
 # nothing for an identical entry). upsert compares bodies only, so writing over
 # an entry a person has ticked would post a fresh pending entry that supersedes it.
@@ -1132,9 +1133,9 @@ unblock_operator_step_entry_exists()
 	[[ "${tracker_number}" =~ ^[1-9][0-9]*$ ]] || return 1
 	tracker_pages="$(gh api --paginate --slurp "repos/${REPOSITORY}/issues/${tracker_number}/comments?per_page=100" 2>/dev/null)" || return 1
 	jq -e --arg login "${UNBLOCK_LOGIN}" --arg marker "<!-- ai:operator-step:entry key=${entry_key} -->" --arg ref "${entry_dormant_ref}" '
-		$login != "" and ([.[]? | arrays | .[]] | any(.[]; type == "object" and ((.user.login // "") == $login)
-			and (((.body // "") | split("\n") | first // "" | sub("^\\s+"; "") | sub("\\s+$"; "")) == $marker)
-			and ($ref == "" or ((.body // "") | contains("Stays off until then: `" + $ref + "`.")))))
+		$login != "" and ([.[]? | arrays | .[] | select(type == "object" and ((.user.login // "") == $login) and ((.id | type) == "number")
+			and (((.body // "") | split("\n") | first // "" | sub("^\\s+"; "") | sub("\\s+$"; "")) == $marker))]
+			| max_by(.id) | . != null and ($ref == "" or ((.body // "") | contains("Stays off until then: `" + $ref + "`."))))
 	' <<< "${tracker_pages}" >/dev/null 2>&1
 }
 

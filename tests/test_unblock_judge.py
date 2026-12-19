@@ -5747,6 +5747,15 @@ def test_operator_step_escalation_rerun_does_not_duplicate_entry(tmp_path: Path)
 		FAKE_GH_OPERATOR_TRACKER="1", FAKE_GH_OPERATOR_TRACKER_COMMENTS=stale, **NOOP_FIXUP_ENV)
 	assert "reason=entry_exists" not in result.stdout, result.stdout + result.stderr
 	assert len([c for c in fourth["comments"] if c["endpoint"] == "repos/o/r/issues/950/comments"]) == 1
+	# Only the newest entry for the key counts, as in upsert: an older entry for
+	# this step under a newer entry for another step does not skip the write.
+	other_body = entries[0]["body"].replace(f"`{PIN_STEP}`", "`OTHER_UNSET_OPERATOR_STEP`")
+	reverted = json.dumps([[{"id": 1000, "user": {"login": BOT}, "body": entries[0]["body"]},
+		{"id": 1001, "user": {"login": BOT}, "body": other_body}]])
+	result, fifth = _judge(tmp_path, labelled, comments=comments + [posted], issues=NOOP_CLOSED_FIXUP,
+		FAKE_GH_OPERATOR_TRACKER="1", FAKE_GH_OPERATOR_TRACKER_COMMENTS=reverted, **NOOP_FIXUP_ENV)
+	assert "reason=entry_exists" not in result.stdout, result.stdout + result.stderr
+	assert len([c for c in fifth["comments"] if c["endpoint"] == "repos/o/r/issues/950/comments"]) == 1
 
 
 def test_operator_escalation_ends_on_a_resume_command(tmp_path: Path) -> None:
