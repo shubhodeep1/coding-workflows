@@ -610,13 +610,15 @@ main()
 	console "outcome=self_check_passed"
 	prune_preloaded_repos || fail_boot preload_prune_failed
 	# One job, then exit: a JIT runner is ephemeral by construction.
-	# Every 5 min, snapshot the runner user's processes, oldest first, and the top
-	# CPU users (long tokens masked), so
-	# a job that hangs until its timeout shows what it was stuck in. The mask runs
+	# Every 5 min, snapshot the top CPU users, then the runner user's processes,
+	# youngest first (long tokens masked), so a job that hangs until its timeout
+	# shows what it was stuck in: the job tail report keeps only the snapshot's
+	# first 1200 bytes, which then hold the hung step's processes, not the
+	# long-lived Runner.Listener and Runner.Worker rows. The mask runs
 	# before the cut, so a token crossing column 160 is masked whole, and `|| true`
 	# keeps a SIGPIPE from `head` (pipefail) from skipping the publish.
 	( while sleep 300; do
-		{ { date -u +%FT%TZ; ps -u "${RUNNER_USER}" -o pid,etimes,pcpu,rss,args --sort=-etimes | head -n 18 || true; ps -eo pid,pcpu,rss,args --sort=-pcpu | head -n 5 || true; } \
+		{ { date -u +%FT%TZ; ps -eo pid,pcpu,rss,args --sort=-pcpu | head -n 5 || true; ps -u "${RUNNER_USER}" -o pid,etimes,pcpu,rss,args --sort=etimes | head -n 18 || true; } \
 			| sed -E 's/--jitconfig [^ ]+/--jitconfig <redacted>/; s/[A-Za-z0-9+\/=_-]{32,}/<redacted>/g' | cut -c1-160; } > /tmp/runner-ps.log.tmp 2>&1 \
 			&& mv -f /tmp/runner-ps.log.tmp /tmp/runner-ps.log
 	done ) > /dev/null 2>&1 &
@@ -657,15 +659,16 @@ main()
 	job_pages="$(ls -t "${RUNNER_DIR}"/_diag/pages/*.log 2> /dev/null | head -n 1 || true)"
 	if [ -n "${job_pages}" ]; then
 		# boot_report keeps the last 4000 bytes: the process snapshot goes first,
-		# capped at 1200, so the kernel (5 x 200), memory, disk and page-tail
-		# (8 x 200) lines always fit.
+		# capped at 1200, so the kernel (5 x 201), memory, disk and page-tail
+		# (8 x 201) lines always fit. The byte caps after each `cut` hold that
+		# budget even where `cut -c` counts multi-byte characters.
 		{
 			cat /tmp/runner-ps.log 2> /dev/null | head -c 1200
 			echo
-			dmesg 2> /dev/null | grep -i -E 'out of memory|oom-kill|killed process|hung_task' | tail -n 5 | cut -c1-200
+			dmesg 2> /dev/null | grep -i -E 'out of memory|oom-kill|killed process|hung_task' | tail -n 5 | cut -c1-200 | head -c 1005
 			free -m | sed -n 2p
 			df -h / | tail -n 1
-			tail -n 8 "${job_pages}" | cut -c1-200
+			tail -n 8 "${job_pages}" | cut -c1-200 | head -c 1608
 		} > /tmp/runner-job-tail.log 2>&1 || true
 		boot_report runner_exited job_log_unuploaded "${rc}" /tmp/runner-job-tail.log
 	fi

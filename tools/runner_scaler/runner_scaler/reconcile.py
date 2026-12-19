@@ -334,7 +334,7 @@ class Scaler:
 			# RUNNER_SCALER_SIZE_LABELS, or its entry was rejected): its job waits in
 			# GitHub's queue with no droplet, so say so instead of dropping it silently.
 			asked = job.get("labels") if isinstance(job, dict) else None
-			if payload.get("action") == "queued" and isinstance(asked, list) and len(asked) == 1 and isinstance(asked[0], str) and asked[0].startswith(f"{self.config.label}-") and not asked[0].startswith(f"{self.config.label}-ci-"):
+			if label is None and payload.get("action") == "queued" and isinstance(asked, list) and len(asked) == 1 and isinstance(asked[0], str) and asked[0].startswith(f"{self.config.label}-") and not asked[0].startswith(f"{self.config.label}-ci-"):
 				self.log("skipped", reason="label_not_served", repo=repo, label=asked[0][:60], job=job.get("id"))
 			return "ignored_label"
 		pool = self._pool(repo, label)
