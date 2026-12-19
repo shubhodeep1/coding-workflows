@@ -10790,6 +10790,13 @@ def test_workflow_run_branch_check_helper_decisions(tmp_path: Path) -> None:
 		assert check(wf, "main", "o/r", ever, None)["reason"] == "needs_recent", ever
 	assert check(wf, "main", "o/r", empty, None) == {
 		"decision": "keep", "reason": "needs_recent", "to": None, "observed": [], "observed_count": 0}
+	# A full check 1 page of fork or pull request runs may hide an older run of
+	# this repository on the branch: unclear, so keep without check 2.
+	full = {"runs": [{"repo": "someone/r", "event": "pull_request", "branch": "main"}] * ledger.BRANCH_CHECK_EVER_PAGE}
+	assert check(wf, "main", "o/r", full, None)["reason"] == "ever_inconclusive"
+	assert check(wf, "main", "o/r", full, {"runs": [own("stable")]})["decision"] == "keep"
+	short = {"runs": full["runs"][:-1]}
+	assert check(wf, "main", "o/r", short, None)["reason"] == "needs_recent"
 	assert check(wf, "main", "o/r", empty, "unreadable")["reason"] == "recent_unreadable"
 	assert check(wf, "main", "o/r", empty, {"runs": None})["reason"] == "recent_unreadable"
 	assert check(wf, "main", "o/r", empty, empty)["reason"] == "no_recent_runs"
@@ -10893,6 +10900,9 @@ def test_workflow_run_hold_branch_check_fails_open(tmp_path: Path) -> None:
 				"FAKE_GH_WORKFLOW_RUNS_RECENT": _branch_runs(("stable", "push", "someone/r"))}, 3),
 			("recent-pr-only", {"FAKE_GH_WORKFLOW_RUNS_EVER": empty,
 				"FAKE_GH_WORKFLOW_RUNS_RECENT": _branch_runs(("stable", "pull_request", "o/r"), ("x", "pull_request", None))}, 3),
+			# A full check 1 page of fork pull request runs is not evidence: no check 2.
+			("ever-saturated", {"FAKE_GH_WORKFLOW_RUNS_EVER": _branch_runs(*([("main", "pull_request", "someone/r")] * 30)),
+				"FAKE_GH_WORKFLOW_RUNS_RECENT": _branch_runs(("stable", "push", "o/r"))}, 2),
 			# A run of this repository in the filtered window: no extra read at all.
 			("window-has-run", {"FAKE_GH_WORKFLOW_RUNS_EVER": empty,
 				"FAKE_GH_WORKFLOW_RUNS_RECENT": _branch_runs(("stable", "push", "o/r"))}, 1)):
@@ -10924,6 +10934,9 @@ def test_workflow_run_wait_record_wrong_branch_never_posted_open(tmp_path: Path)
 	assert len(state["comments"]) == 1
 	assert state["comments"][0]["body"].rstrip().splitlines()[-1] == \
 		"<!-- ai:unblock-wait:v1 item=7 hold=workflow_run ref=test-and-mark-stable.yml@stable -->"
+	# The comment says why it waits on another branch than the verdict named.
+	assert "has never run on `main`" in state["comments"][0]["body"]
+	assert "recorded this hold on that branch" in state["comments"][0]["body"]
 	# Several branches: only an already-expired marker is posted.
 	result, state = _judge(_subdir(tmp_path, "reject"), ISSUE, verdict=verdict, FAKE_GH_WORKFLOW_RUNS_EVER=_branch_runs(),
 		FAKE_GH_WORKFLOW_RUNS_RECENT=_branch_runs(("stable", "push", "o/r"), ("promote-candidate", "push", "o/r")))

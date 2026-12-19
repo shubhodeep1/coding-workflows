@@ -465,6 +465,11 @@ HOLD_WORKFLOW_FILE_RE = re.compile(r"^[A-Za-z0-9_.-]{1,100}\.ya?ml$")
 BRANCH_CHECK_REPOSITORY_RE = re.compile(r"^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$")
 # At most this many observed branch names are returned (and so shown in a comment).
 BRANCH_CHECK_OBSERVED_MAX = 20
+# The page size of the branch-filtered check 1 read (`per_page` in
+# unblock_workflow_run_branch_read, scripts/unblock_judge.sh). A full page with
+# no qualifying run (all fork or pull request runs) may hide an older run of
+# this repository on the branch, so it is not evidence that it never ran there.
+BRANCH_CHECK_EVER_PAGE = 30
 OPERATOR_HANDOFF_RE = re.compile(
 	r"^<!-- ai:unblock-wait:v1 item=(?P<item>[1-9][0-9]*) reason=operator_handoff run=(?P<run>[0-9]+) -->$"
 )
@@ -876,6 +881,8 @@ def workflow_run_branch_check(workflow: str, branch: str, repository: str, ever:
 			run_repo == "" and (not isinstance(event, str) or not event.startswith("pull_request"))
 		):
 			return result("keep", "branch_has_runs")
+	if len(ever_runs) >= BRANCH_CHECK_EVER_PAGE:
+		return result("keep", "ever_inconclusive")
 	if recent is None:
 		return result("keep", "needs_recent")
 	recent_runs = _branch_check_runs(recent)

@@ -5262,7 +5262,7 @@ ${invalid_marker}" >/dev/null 2>&1 || invalid_record_rc=$?
 		# it; several end the wait at once (an already-expired marker keeps the
 		# scan throttle and MAX_HOLDS_PER_ITEM working). Unclear evidence keeps it.
 		# The CORRECTED line is logged only once the corrected hold is posted.
-		local wait_wb_corrected=""
+		local wait_wb_corrected="" wait_wb_corrected_note=""
 		if [ "${hold_kind}" = "workflow_run" ] && [[ "${hold_ref}" == *@* ]]; then
 			local wait_wb_json wait_wb_decision wait_wb_file wait_wb_branch wait_wb_to wait_wb_count wait_wb_note wait_wb_line
 			wait_wb_file="${hold_ref%%@*}"
@@ -5275,6 +5275,7 @@ ${invalid_marker}" >/dev/null 2>&1 || invalid_record_rc=$?
 					if [ -n "${wait_wb_to}" ]; then
 						# hold-marker below validates the corrected ref.
 						wait_wb_corrected="UNBLOCK_HOLD_BRANCH_CORRECTED item=${ITEM} file=${wait_wb_file} from=${wait_wb_branch} to=${wait_wb_to}"
+						wait_wb_corrected_note="Workflow \`${wait_wb_file}\` has never run on \`${wait_wb_branch}\` and its recent runs are all on \`${wait_wb_to}\`, so the unblock judge recorded this hold on that branch."
 						hold_ref="${wait_wb_file}@${wait_wb_to}"
 					fi
 					;;
@@ -5353,9 +5354,10 @@ ${met_hold_line}" >/dev/null 2>&1; then
 		comment_body="$(jq -r --arg desc "${hold_desc}" --arg days "$(( $(unblock_wait_max_hours) / 24 ))" --arg marker "${hold_line}" '
 			"## Unblock judge: `wait`\n\nReason: " + .reason + "\n\n"
 			+ "Waiting for " + $desc + ". This item keeps its block and the hold uses no round: the unblock judge checks again on its next runs, posts the resume command once the condition holds, and decides again after " + $days + " days.\n\n"
+			+ (if $wbnote != "" then $wbnote + "\n\n" else "" end)
 			+ (if $delivers == "true" then "That pull request delivers this item, so the unblock judge closes it as completed once that holds.\n\n" else "" end)
 			+ $marker
-		' --arg delivers "${hold_delivers}" "${RUNTIME_DIR}/verdict.json")"
+		' --arg delivers "${hold_delivers}" --arg wbnote "${wait_wb_corrected_note}" "${RUNTIME_DIR}/verdict.json")"
 		if ! hold_post_json="$(gh api "repos/${REPOSITORY}/issues/${ITEM}/comments" -f body="${comment_body}" 2>/dev/null)"; then
 			unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fingerprint=${fp} verdict=wait outcome=skip reason=record_failed"
 			return 0
