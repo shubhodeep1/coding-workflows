@@ -241,6 +241,17 @@ def test_engine_claude_label_beats_variables_and_forces_opus_high() -> None:
 	assert (resolved["model"], resolved["effort"]) == ("claude-opus-5-5", "high")
 
 
+def test_engine_claude_label_keeps_the_panel_reviewer_slot_model() -> None:
+	# Each review-panel Claude seat runs the model named by its slug (#11423),
+	# so the label must not turn the Sonnet seat into a second Opus seat.
+	labels = {"AI_ENGINE_LABELS": "ai:engine-claude"}
+	sonnet = _resolve("PANEL_REVIEWER", labels, model_hint="claude-sonnet-5-5", effort_hint="xhigh")
+	assert (sonnet["source"], sonnet["model"], sonnet["effort"]) == ("label:ai:engine-claude", "claude-sonnet-5-5", "high")
+	assert _resolve("PANEL_REVIEWER", labels, model_hint="claude-opus-5-5")["model"] == "claude-opus-5-5"
+	assert _resolve("PANEL_REVIEWER", labels, model_hint="z-ai/glm-5.3-flash")["model"] == "claude-opus-5-5"
+	assert _resolve("RETRO", labels, model_hint="claude-sonnet-5-5")["model"] == "claude-opus-5-5"
+
+
 def test_codex_label_wins_over_engine_claude_label() -> None:
 	resolved = _resolve("PLAN", {"AI_ENGINE_LABELS": '[{"name": "ai:engine-claude"}, {"name": "ai:codex"}]', "AI_ENGINE": "claude"})
 	assert (resolved["engine"], resolved["source"]) == ("codex", "label:ai:codex")
@@ -412,6 +423,49 @@ def test_classify(text: str, exit_code: int | None, outcome: str, reason: str) -
 	verdict = ce.classify(text, exit_code)
 	assert (verdict["outcome"], verdict["reason"]) == (outcome, reason)
 	assert verdict["outcome"] in ce.OUTCOMES
+
+
+# Issue #11177: the API's answer to an over-sized prompt (run 48906130589).
+PROMPT_TOO_LONG_TEXT = "Prompt is too long \u2014 the request is ~1,026,898 tokens (limit 1000000). Shorten the prompt."
+
+
+@pytest.mark.parametrize("exit_code", [1, 0, None])
+def test_classify_prompt_too_long(exit_code: int | None) -> None:
+	text = _jsonl({"type": "result", "subtype": "success", "is_error": True, "result": PROMPT_TOO_LONG_TEXT, "duration_ms": 350})
+	verdict = ce.classify(text, exit_code)
+	assert verdict["outcome"] == "prompt_too_long"
+	assert verdict["reason"] == "result_prompt_too_long"
+	assert verdict["prompt_tokens"] == 1026898
+	assert verdict["prompt_limit"] == 1000000
+	# Never an account crash (#11138), so claude_run does not rotate accounts.
+	assert verdict["account_crash"] is False
+	assert "prompt_too_long" in ce.OUTCOMES
+	# Existing names keep their order; the new one is appended.
+	assert ce.OUTCOMES[:5] == ("success", "auth_failed", "usage_limit", "crashed", "timeout")
+
+
+def test_classify_prompt_too_long_without_numbers() -> None:
+	text = _jsonl({"type": "result", "subtype": "success", "is_error": True, "result": "  prompt is too long"})
+	verdict = ce.classify(text, 1)
+	assert verdict["outcome"] == "prompt_too_long"
+	assert verdict["prompt_tokens"] is None and verdict["prompt_limit"] is None
+
+
+def test_classify_prompt_too_long_needs_an_error_result() -> None:
+	# Model-written text that happens to start with the phrase is not terminal.
+	text = _jsonl({"type": "result", "subtype": "success", "is_error": False, "result": PROMPT_TOO_LONG_TEXT})
+	verdict = ce.classify(text, 1)
+	assert verdict["outcome"] == "crashed"
+	assert "prompt_tokens" not in verdict
+
+
+def test_classify_other_outcomes_have_no_prompt_keys() -> None:
+	for text in (SUCCESS, MAX_TURNS, AUTH_FAILED):
+		verdict = ce.classify(text, 1)
+		assert "prompt_tokens" not in verdict and "prompt_limit" not in verdict
+	# Timeouts win over the result text.
+	text = _jsonl({"type": "result", "subtype": "success", "is_error": True, "result": PROMPT_TOO_LONG_TEXT})
+	assert ce.classify(text, 124)["outcome"] == "timeout"
 
 
 # Issue #11138: the incident's API error, reported before any model call.

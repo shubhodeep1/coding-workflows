@@ -44,6 +44,7 @@ from conftest import (
 	REPO_PINNING_GIT_ENV_VARS,
 	RUNNER_COMMAND_FILE_ENV_VARS,
 	RUNNER_STEP_ENV_VARS,
+	RUNNER_STEP_OUTPUT_ENV_VAR,
 	STAGED_SUPPORT_RUNTIME_ENV_VARS,
 	WORKFLOW_RUNTIME_ENV_VARS,
 )
@@ -197,6 +198,81 @@ def test_nested_pytest_with_runner_command_files_leaves_them_untouched(tmp_path:
 		)
 	assert runner_path_file.read_text(encoding="utf-8") == "", "a test appended to the runner's GITHUB_PATH"
 	assert runner_env_file.read_text(encoding="utf-8") == "", "a test appended to the runner's GITHUB_ENV"
+
+
+def test_github_output_points_at_a_private_per_test_file() -> None:
+	"""PR #11423: every test gets its own writable GITHUB_OUTPUT file."""
+	output_path = os.environ.get(RUNNER_STEP_OUTPUT_ENV_VAR, "")
+	assert RUNNER_STEP_OUTPUT_ENV_VAR == "GITHUB_OUTPUT"
+	assert output_path, "tests/conftest.py must set GITHUB_OUTPUT for every test"
+	assert Path(output_path).is_file()
+	assert Path(output_path).parent.name.startswith("github_output")
+
+
+def test_inherited_github_output_accepts_a_set_u_append() -> None:
+	"""Nested probe for the fixture itself: unlike the judge-prompt helpers,
+	which now set their own GITHUB_OUTPUT, this copies os.environ unchanged,
+	so it fails under set -u (or writes to the runner's file) without
+	tests/conftest.py's _isolate_github_output_file."""
+	subprocess.run(
+		["bash", "-c", 'set -u; printf "probe_key=probe_value\\n" >> "$GITHUB_OUTPUT"'],
+		env=os.environ.copy(),
+		check=True,
+		timeout=30,
+	)
+	output_path = Path(os.environ[RUNNER_STEP_OUTPUT_ENV_VAR])
+	assert output_path.read_text(encoding="utf-8") == "probe_key=probe_value\n"
+
+
+GITHUB_OUTPUT_PROBE_TESTS = (
+	"tests/test_pytest_git_env_isolation.py::test_inherited_github_output_accepts_a_set_u_append",
+	"tests/test_review_rereview_and_approval_rubric.py",
+	"tests/test_review_surface_prompt_hardening.py::test_phase_e_review_surface_prompts_keep_injected_fence_text_as_data",
+)
+
+
+def _run_github_output_probes(tmp_path: Path, runner_output: Path | None) -> subprocess.CompletedProcess:
+	home = tmp_path / "home"
+	home.mkdir(exist_ok=True)
+	nested_env = _clean_git_env(home)
+	nested_env.pop(RUNNER_STEP_OUTPUT_ENV_VAR, None)
+	if runner_output is not None:
+		nested_env[RUNNER_STEP_OUTPUT_ENV_VAR] = str(runner_output)
+	return subprocess.run(
+		[sys.executable, "-m", "pytest", "-q", "-rA", "-p", "no:cacheprovider", *GITHUB_OUTPUT_PROBE_TESTS],
+		cwd=str(REPO_ROOT),
+		env=nested_env,
+		capture_output=True,
+		text=True,
+		check=False,
+		timeout=300,
+	)
+
+
+def test_nested_pytest_without_github_output_passes_review_judge_probes(tmp_path: Path) -> None:
+	"""A local run has no GITHUB_OUTPUT; the review-blocked judge prompt block
+	writes to it under set -u and used to fail with an unbound variable."""
+	completed = _run_github_output_probes(tmp_path, None)
+	assert completed.returncode == 0, f"stdout:\n{completed.stdout}\nstderr:\n{completed.stderr}"
+	assert " passed" in completed.stdout, completed.stdout
+	# The fixture probe must actually run, so a rename or skip cannot drop it.
+	assert any(
+		line.startswith("PASSED ") and "::test_inherited_github_output_accepts_a_set_u_append" in line
+		for line in completed.stdout.splitlines()
+	), completed.stdout
+
+
+def test_nested_pytest_with_runner_github_output_leaves_it_untouched(tmp_path: Path) -> None:
+	"""In CI the runner's GITHUB_OUTPUT must never receive a test's lines."""
+	runner_output = tmp_path / "runner_github_output"
+	runner_output.write_text("", encoding="utf-8")
+	completed = _run_github_output_probes(tmp_path, runner_output)
+	assert completed.returncode == 0, f"stdout:\n{completed.stdout}\nstderr:\n{completed.stderr}"
+	assert any(
+		line.startswith("PASSED ") and "::test_inherited_github_output_accepts_a_set_u_append" in line
+		for line in completed.stdout.splitlines()
+	), completed.stdout
+	assert runner_output.read_text(encoding="utf-8") == "", "a test wrote to the runner's GITHUB_OUTPUT"
 
 
 def test_nested_pytest_with_workflow_staged_support_env_leaves_sentinel_ledger_untouched(tmp_path: Path) -> None:
