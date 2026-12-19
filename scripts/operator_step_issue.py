@@ -93,9 +93,15 @@ step names a condition the pipeline can observe and every condition holds:
   is merged and its 40-hex merge commit is an ancestor of `--stable-sha`
   (local git). At most MAX_OBSERVABLE_PR_READS PR reads per run (`deferred`).
 - `allow_auto_merge`: the repository read returns `allow_auto_merge: true`
-  (missing or null is not met).
+  (missing or null is not met). The read covers only this repository, so the
+  step is unrecognised when it hands the work elsewhere (CREDENTIAL_HANDOFF_RE),
+  names another repository (`--repo`/`-R`, a bare `OWNER/REPO` token or a
+  `github.com/OWNER/REPO` link: CREDENTIAL_REPO_FLAG_RE, CREDENTIAL_REPO_SLUG_RE,
+  AUTO_MERGE_URL_SLUG_RE, AUTO_MERGE_BARE_SLUG_RE) or one pull request
+  (AUTO_MERGE_PR_TARGET_RE: `#N`, `/pull/N`, a singular "PR"/"pull request").
 - `credentials`: the title starts with set/add/configure/provide/create and the
-  step names GH_PAT or OPENROUTER_API_KEY; met when one of
+  step names GH_PAT or OPENROUTER_API_KEY (and no repository other than this
+  one, by the same slug guards as `allow_auto_merge`); met when one of
   OBSERVABLE_CREDENTIAL_WORKFLOWS that requires every named credential
   (OBSERVABLE_CREDENTIAL_PROOF_WORKFLOWS: `security-audit.yml` proves
   OPENROUTER_API_KEY only) has a successful run updated within
@@ -963,6 +969,63 @@ STABLE_CONTAINS_PR_RE = re.compile(
 )
 PR_REF_RE = re.compile(r"#([0-9]+)(?![0-9])")
 ALLOW_AUTO_MERGE_RE = re.compile(r"allow[ _-]auto[ _-]merge|\bauto[ _-]merge", re.I)
+# An auto-merge step aimed at one pull request (`#N`, a `/pull/N` link, or a
+# singular "PR"/"pull request" word with or without a number: `PR 12`, `PR-12`,
+# "this PR", `gh pr merge 12 --auto`) cannot be proven by the repository-wide
+# `allow_auto_merge` flag: it stays open (pr-9725 review: sourced entries with
+# human steps now reach this classifier). The plural ("PRs", the settings page's
+# "Pull Requests" section) names no single pull request and is not matched.
+AUTO_MERGE_PR_TARGET_RE = re.compile(r"#[0-9]|/pull/[0-9]|(?<![A-Za-z])(?:PR|pull[\s-]+request)(?![A-Za-z])", re.I)
+# Any repository an auto-merge step names, as a bare `OWNER/REPO` token or a
+# `github.com/OWNER/REPO` link, must be this repository: `_check_allow_auto_merge`
+# reads only this repository's setting (pr-9725 review). Fails closed: any other
+# slash-joined token (`acme/other`, `and/or`) keeps the step open. A slug followed
+# by a further path segment counts too (`acme/other/settings` yields `acme/other`,
+# `repos/acme/other` yields `repos/acme`); the bare scan runs on the text with the
+# `github.com/OWNER/REPO` links removed, so this repository's own settings link is
+# not read as `github.com/OWNER`. The same guard covers `credentials` steps:
+# `_check_credentials` reads only this repository's workflow runs.
+AUTO_MERGE_URL_SLUG_RE = re.compile(r"github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)", re.I)
+AUTO_MERGE_BARE_SLUG_RE = re.compile(r"(?<![\w./:-])([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)(?!\w)")
+# A bare candidate that is a repository-relative file path names no repository
+# and is left out (pr-9725 review: activation_verify.sh appends an `Evidence:`
+# line citing paths to every step): a dot-directory (`.github/workflows/x.yml`),
+# or a `path:<line>` citation (`scripts/foo.sh:12`) or a full slash-joined path
+# whose last segment is a file with a known extension (`tools/runner_scaler/app.yaml`)
+# when its first segment is a top-level entry of the checkout (`repo_dir`). The
+# text alone cannot tell `vercel/next.js` or `acme/other/README.md` from a local
+# path, so without that proof the candidate counts as a repository (fail closed).
+# A path through an API or web route (`repos/`, `blob/`, `tree/`, `raw/`,
+# `contents/`, `edit/`) still counts, and a path without an extension
+# (`acme/other/settings`) still fails closed.
+AUTO_MERGE_FULL_PATH_RE = re.compile(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+")
+AUTO_MERGE_FILE_PATH_RE = re.compile(
+	r"\.?[A-Za-z0-9_-]+(?:/[A-Za-z0-9_.-]+)*/[A-Za-z0-9_.-]*\."
+	r"(?:py|sh|bash|ya?ml|md|json|jsonl|txt|toml|js|mjs|cjs|ts|tsx|tmpl|cfg|ini|sql)", re.I)
+AUTO_MERGE_REMOTE_SEGMENT_RE = re.compile(r"(?:^|/)(?:repos|blob|tree|raw|contents|edit)(?:/|$)", re.I)
+
+
+def _named_repo_slugs(text: str, repo_dir: str = "") -> list[str]:
+	"""Repository slugs a step's text names: `github.com/OWNER/REPO` links, then
+	bare `OWNER/REPO` tokens that are not repository-relative file paths of the
+	checkout at `repo_dir` (without `repo_dir`, only dot-directory paths are)."""
+	slugs = AUTO_MERGE_URL_SLUG_RE.findall(text)
+	bare_text = AUTO_MERGE_URL_SLUG_RE.sub(" ", text)
+	# A URL on another host (`https://gitlab.com/acme/other`) keeps its host as a
+	# slug (`gitlab.com/acme`), so it is compared and fails closed.
+	bare_text = re.sub(r"\b[A-Za-z][A-Za-z0-9+.-]*://", " ", bare_text)
+	for match in AUTO_MERGE_BARE_SLUG_RE.finditer(bare_text):
+		full = AUTO_MERGE_FULL_PATH_RE.match(bare_text, match.start())
+		path = full.group(0).rstrip(".") if full else match.group(1)
+		if re.match(r"\.[A-Za-z0-9]", path):
+			continue
+		first = path.split("/", 1)[0]
+		local = bool(repo_dir) and first not in ("", ".", "..") and os.path.lexists(os.path.join(repo_dir, first))
+		if local and not AUTO_MERGE_REMOTE_SEGMENT_RE.search(path) and (
+				(full and re.match(r":[0-9]", bare_text[full.end():])) or AUTO_MERGE_FILE_PATH_RE.fullmatch(path)):
+			continue
+		slugs.append(match.group(1))
+	return slugs
 CREDENTIAL_TITLE_RE = re.compile(r"^(?:set|add|configure|provide|create)\b", re.I)
 CREDENTIAL_NAMES = ("GH_PAT", "OPENROUTER_API_KEY")
 CREDENTIAL_NAME_RE = re.compile(r"(?<![A-Za-z0-9_])(?:GH_PAT|OPENROUTER_API_KEY)(?![A-Za-z0-9_])")
@@ -1025,7 +1088,7 @@ def _tick_close_log(**fields: object) -> None:
 		file=sys.stderr)
 
 
-def _observable_condition(title: str, lines: list[str], repo: str = "") -> tuple[str, list[int]] | None:
+def _observable_condition(title: str, lines: list[str], repo: str = "", repo_dir: str = "") -> tuple[str, list[int]] | None:
 	"""(condition, PR numbers) for a step the pipeline can observe, else None.
 
 	Fails closed: any other UPPER_SNAKE name, rotate/revoke/scope/expire/
@@ -1051,13 +1114,23 @@ def _observable_condition(title: str, lines: list[str], repo: str = "") -> tuple
 		return None
 	if condition in ("allow_auto_merge", "credentials") and NEGATED_ACTION_RE.search(text):
 		return None
-	if condition == "credentials" and CREDENTIAL_HANDOFF_RE.search(text):
+	# The repository-scope guards cover auto-merge too: `_check_allow_auto_merge`
+	# reads only this repository's setting, so a step for a consumer, another
+	# repository or one pull request cannot be proven by it (pr-9725 review).
+	if condition in ("allow_auto_merge", "credentials") and CREDENTIAL_HANDOFF_RE.search(text):
 		return None
-	if condition == "credentials" and any(
+	if condition == "allow_auto_merge" and AUTO_MERGE_PR_TARGET_RE.search(text):
+		return None
+	if condition in ("allow_auto_merge", "credentials") and any(
+			slug.rstrip(".").lower() != str(repo or "").lower()
+			for slug in _named_repo_slugs(text, repo_dir)):
+		# Fails closed: without `repo`, any named repository keeps the step open.
+		return None
+	if condition in ("allow_auto_merge", "credentials") and any(
 			slug.lower() != str(repo or "").lower() for slug in CREDENTIAL_REPO_SLUG_RE.findall(text)):
 		# Fails closed: without `repo`, any named repository keeps the step open.
 		return None
-	if condition == "credentials" and (
+	if condition in ("allow_auto_merge", "credentials") and (
 			len(CREDENTIAL_REPO_FLAG_RE.findall(text)) != len(CREDENTIAL_REPO_SLUG_RE.findall(text))):
 		# Fails closed: a `--repo`/`-R` value that is not a literal slug is unverifiable.
 		return None
@@ -1162,7 +1235,7 @@ def _observe_entry(repo: str, body: str, repo_dir: str, stable_sha: str, cache: 
 	step keeps the entry open. Checks stop at the first step that is not met.
 	"""
 	blocks = _unticked_step_blocks(body)
-	classified = [_observable_condition(title, lines, repo) for title, lines in blocks]
+	classified = [_observable_condition(title, lines, repo, repo_dir) for title, lines in blocks]
 	reasons = [found[0] if found else "unrecognised" for found in classified]
 	if not classified or any(found is None for found in classified):
 		return "unrecognised", reasons, ""

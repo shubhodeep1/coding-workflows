@@ -1607,8 +1607,14 @@ _pr_auto_merge_required_ci_check_name()
 # with a missing or malformed created_at, or an unreadable clock, stays live
 # (fail-open). Only the merge-lease activity decisions read it; every other
 # caller keeps PR_CHECKS_RUNS_PENDING. Same jq pass, no extra call.
+# Issue #11263: PR_CHECKS_RUNS_LAST_COMPLETED_EPOCH is the newest updated_at
+# (epoch seconds; a completed run's updated_at is its completion time) of a
+# completed run of the listed workflows on the head, self excluded. Runs that
+# concluded cancelled, skipped or startup_failure produced no CI result and
+# do not count. 0 when there is none, the read failed or updated_at is
+# malformed. Only the merge-lease idle test reads it. Same jq pass.
 # Input: head SHA. Output: PR_CHECKS_RUNS_PENDING, PR_CHECKS_RUNS_UNRUN,
-# PR_CHECKS_RUNS_PENDING_LIVE (integers), PR_CHECKS_RUNS_IDS (comma-separated run ids of the listed
+# PR_CHECKS_RUNS_PENDING_LIVE, PR_CHECKS_RUNS_LAST_COMPLETED_EPOCH (integers), PR_CHECKS_RUNS_IDS (comma-separated run ids of the listed
 # workflows on the head, self excluded) and PR_CHECKS_RUNS_READ
 # (true | false when the read failed or was skipped | disabled), return 0.
 # API calls: one REST `actions/runs?head_sha=` read (per_page=100); none
@@ -1633,6 +1639,7 @@ _pr_head_ci_runs_pending()
 	PR_CHECKS_RUNS_PENDING=0
 	PR_CHECKS_RUNS_UNRUN=0
 	PR_CHECKS_RUNS_PENDING_LIVE=0
+	PR_CHECKS_RUNS_LAST_COMPLETED_EPOCH=0
 	PR_CHECKS_RUNS_READ="false"
 	PR_CHECKS_RUNS_IDS=""
 	PR_CHECKS_RUNS_RAW_JSON=""
@@ -1662,6 +1669,12 @@ _pr_head_ci_runs_pending()
 					then ((sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) <= ($now - $wedged_s))
 					else false
 					end);
+		def _runs_done_epoch:
+			(.updated_at
+				| if type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$")
+					then (try (sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) catch 0)
+					else 0
+					end);
 		($names | split(",") | map(gsub("^\\s+|\\s+$"; "") | ascii_downcase) | map(select(length > 0))) as $wanted
 		| [(.workflow_runs // [])[]
 			| select((.id | tostring) != $self_run)
@@ -1671,13 +1684,17 @@ _pr_head_ci_runs_pending()
 		| ($runs | group_by(_wait_wf_key($wanted))
 			| map(select(all(.[]; .status == "completed" and (.conclusion == "cancelled" or .conclusion == "startup_failure"))))
 			| length) as $unrun
-		| "\($pending) \($unrun) \($live)"' 2>/dev/null | tail -n1)"
-	# Three fields since #9983: read them by position, so the live count never
-	# lands in PR_CHECKS_RUNS_UNRUN.
-	read -r PR_CHECKS_RUNS_PENDING PR_CHECKS_RUNS_UNRUN PR_CHECKS_RUNS_PENDING_LIVE _ <<< "${counts}" || true
+		| ([$runs[] | select(.status == "completed"
+				and ((.conclusion // "") as $c | ($c == "cancelled" or $c == "skipped" or $c == "startup_failure") | not))
+			| _runs_done_epoch] | max // 0 | floor) as $last_completed
+		| "\($pending) \($unrun) \($live) \($last_completed)"' 2>/dev/null | tail -n1)"
+	# Three fields since #9983 (four since #11263): read them by position, so
+	# the live count never lands in PR_CHECKS_RUNS_UNRUN.
+	read -r PR_CHECKS_RUNS_PENDING PR_CHECKS_RUNS_UNRUN PR_CHECKS_RUNS_PENDING_LIVE PR_CHECKS_RUNS_LAST_COMPLETED_EPOCH _ <<< "${counts}" || true
 	[[ "${PR_CHECKS_RUNS_PENDING}" =~ ^[0-9]+$ ]] || PR_CHECKS_RUNS_PENDING=0
 	[[ "${PR_CHECKS_RUNS_UNRUN}" =~ ^[0-9]+$ ]] || PR_CHECKS_RUNS_UNRUN=0
 	[[ "${PR_CHECKS_RUNS_PENDING_LIVE}" =~ ^[0-9]+$ ]] || PR_CHECKS_RUNS_PENDING_LIVE="${PR_CHECKS_RUNS_PENDING}"
+	[[ "${PR_CHECKS_RUNS_LAST_COMPLETED_EPOCH}" =~ ^[0-9]+$ ]] || PR_CHECKS_RUNS_LAST_COMPLETED_EPOCH=0
 	# Run ids of the listed workflows on this head (self excluded), for the
 	# named CI check binding (issue #6963). Same listing, no extra call.
 	local run_ids
@@ -7334,6 +7351,18 @@ _merge_lease_final_ci_job_failed()
 # response is kept in MERGE_LEASE_ELIGIBLE_STATUSES_JSON, with the head it
 # belongs to in MERGE_LEASE_ELIGIBLE_STATUSES_HEAD (both empty when it was not
 # read), so _merge_lease_pr_ready reads `ci/final` without another call.
+# Issue #11263 (idle holder whose final CI just passed): two more outputs,
+# both from reads made above (no extra API call).
+# MERGE_LEASE_REQUIRED_CHECKS_GREEN=true only for a holder (<hold_since_epoch>
+# given) with a confirmed pipeline head-gate success whose 0-minute
+# required-checks wait ended `ok` (not allow_all or timeout) with at least one
+# check-run, the runs on the head read with none live, and the named CI check
+# (when one is required, i.e. not `none`) at success; every unclear value
+# leaves it false. MERGE_LEASE_HEAD_LAST_RUN_COMPLETED_EPOCH copies
+# PR_CHECKS_RUNS_LAST_COMPLETED_EPOCH from the head-runs read this call made
+# (0 when none was made). The tick's idle test keeps a green holder
+# (reason=holder_final_ci_green) and counts a recently completed run as
+# activity (reason=holder_recent_run_completed).
 _merge_lease_pr_eligible()
 {
 	local elig_pr="$1" elig_head="$2" elig_title="$3" elig_draft="$4" elig_base="${5:-}" elig_login="${6:-}" elig_since="${7:-}"
@@ -7345,6 +7374,8 @@ _merge_lease_pr_eligible()
 	MERGE_LEASE_CI_ACTIVE="unknown"
 	MERGE_LEASE_HEAD_RUNS_READ="false"
 	MERGE_LEASE_GATE_CONFIRMED="false"
+	MERGE_LEASE_REQUIRED_CHECKS_GREEN="false"
+	MERGE_LEASE_HEAD_LAST_RUN_COMPLETED_EPOCH=0
 	MERGE_LEASE_ELIGIBLE_STATUSES_JSON=""
 	MERGE_LEASE_ELIGIBLE_STATUSES_HEAD=""
 	if [ "${elig_draft}" = "true" ]; then
@@ -7420,6 +7451,8 @@ _merge_lease_pr_eligible()
 						MERGE_LEASE_CI_ACTIVE="unknown"
 						return 0
 					fi
+					MERGE_LEASE_HEAD_LAST_RUN_COMPLETED_EPOCH="${PR_CHECKS_RUNS_LAST_COMPLETED_EPOCH:-0}"
+					[[ "${MERGE_LEASE_HEAD_LAST_RUN_COMPLETED_EPOCH}" =~ ^[0-9]+$ ]] || MERGE_LEASE_HEAD_LAST_RUN_COMPLETED_EPOCH=0
 					if [ "${PR_CHECKS_RUNS_PENDING_LIVE:-0}" -gt 0 ]; then
 						MERGE_LEASE_CI_ACTIVE="true"
 						return 0
@@ -7453,6 +7486,7 @@ _merge_lease_pr_eligible()
 	PR_CHECKS_RUNS_READ=""
 	PR_CHECKS_RUNS_PENDING=0
 	PR_CHECKS_RUNS_PENDING_LIVE=0
+	PR_CHECKS_RUNS_LAST_COMPLETED_EPOCH=0
 	PR_CHECKS_LAST_PENDING=0
 	PR_CHECKS_RUNS_UNRUN=0
 	PR_CHECKS_WAIT_OUTCOME=""
@@ -7469,6 +7503,10 @@ _merge_lease_pr_eligible()
 		if [ "${PR_CHECKS_RUNS_READ:-}" = "true" ]; then
 			MERGE_LEASE_CI_ACTIVE="false"
 			[ "${PR_CHECKS_RUNS_PENDING_LIVE:-0}" -eq 0 ] || MERGE_LEASE_CI_ACTIVE="true"
+			# Issue #11263: the tick does not re-read the runs on this path
+			# (CI_ACTIVE is known), so hand it the newest completed run too.
+			MERGE_LEASE_HEAD_LAST_RUN_COMPLETED_EPOCH="${PR_CHECKS_RUNS_LAST_COMPLETED_EPOCH:-0}"
+			[[ "${MERGE_LEASE_HEAD_LAST_RUN_COMPLETED_EPOCH}" =~ ^[0-9]+$ ]] || MERGE_LEASE_HEAD_LAST_RUN_COMPLETED_EPOCH=0
 		fi
 		return 0
 	fi
@@ -7512,6 +7550,22 @@ _merge_lease_pr_eligible()
 				MERGE_LEASE_CI_ACTIVE="true"
 			elif [ "${PR_CHECKS_RUNS_READ:-}" = "true" ]; then
 				MERGE_LEASE_CI_ACTIVE="false"
+			fi
+			# Issue #11263: outputs for the tick's idle test (no extra call).
+			if [ "${PR_CHECKS_RUNS_READ:-}" = "true" ]; then
+				MERGE_LEASE_HEAD_LAST_RUN_COMPLETED_EPOCH="${PR_CHECKS_RUNS_LAST_COMPLETED_EPOCH:-0}"
+				[[ "${MERGE_LEASE_HEAD_LAST_RUN_COMPLETED_EPOCH}" =~ ^[0-9]+$ ]] || MERGE_LEASE_HEAD_LAST_RUN_COMPLETED_EPOCH=0
+			fi
+			if [ -n "${elig_since}" ] && [ "${MERGE_LEASE_GATE_CONFIRMED}" = "true" ] \
+				&& [ "${PR_CHECKS_WAIT_OUTCOME}" = "ok" ] \
+				&& [[ "${PR_CHECKS_LAST_TOTAL:-}" =~ ^[0-9]+$ ]] && [ "${PR_CHECKS_LAST_TOTAL}" -gt 0 ] \
+				&& [ "${PR_CHECKS_RUNS_READ:-}" = "true" ] && [ "${PR_CHECKS_RUNS_PENDING_LIVE:-0}" -eq 0 ]; then
+				# shellcheck disable=SC2034  # output for the tick's idle test (documented above)
+				case "${PR_CHECKS_LAST_CI_NAME:-}" in
+					none) MERGE_LEASE_REQUIRED_CHECKS_GREEN="true" ;;
+					"") ;;
+					*) [ "${PR_CHECKS_LAST_CI_STATE:-}" != "success" ] || MERGE_LEASE_REQUIRED_CHECKS_GREEN="true" ;;
+				esac
 			fi
 			;;
 	esac
