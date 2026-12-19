@@ -474,11 +474,19 @@ def test_every_final_ci_checkout_is_followed_by_the_check() -> None:
 def test_steps_that_fetch_the_merge_commit_fetch_a_local_merges_parents() -> None:
 	"""origin does not have a locally built merge commit, so a fetch of HEAD would fail."""
 	ci = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
-	bodies = [
-		step["run"]
+	# #11186: the three shallow-fetch steps run scripts/ci_shallow_fetch_base.sh
+	# with a one-line `run:`; read the script body for those steps.
+	shallow_fetch_run = "bash scripts/ci_shallow_fetch_base.sh"
+	shallow_fetch_body = (REPO_ROOT / "scripts" / "ci_shallow_fetch_base.sh").read_text(encoding="utf-8")
+	runs = [
+		shallow_fetch_body if str(step.get("run", "")).strip() == shallow_fetch_run else str(step.get("run", ""))
 		for job in ci["jobs"].values()
 		for step in job.get("steps") or []
-		if 'origin "${head_commit}"' in str(step.get("run", "")) or '"${head_fetch[@]}"' in str(step.get("run", ""))
+	]
+	bodies = [
+		run
+		for run in runs
+		if 'origin "${head_commit}"' in run or '"${head_fetch[@]}"' in run
 	]
 	assert len(bodies) == 4
 	for body in bodies:

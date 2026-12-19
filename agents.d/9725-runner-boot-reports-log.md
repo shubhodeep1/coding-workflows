@@ -1,0 +1,2 @@
+<!-- agents: section="Stable log prefixes (contractual)" -->
+- `RUNNER_SCALER` adds `outcome=boot_report droplet= result=<boot_failed|runner_exited> reason= exit_code= diag=` and `outcome=boot_report_rejected reason=<no_secret|bad_droplet|bad_token|bad_payload>`; a failed `outcome=boot` line also carries `reported=<result>:<reason>|none` and, when reported, `exit_code=`; `outcome=started` carries `boot_report=<on|off>`. On the droplet, `RUNNER_BOOT outcome=boot_report_failed` means the report could not be posted.

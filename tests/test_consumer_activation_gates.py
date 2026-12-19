@@ -31,7 +31,9 @@ UPDATE_WORKFLOWS = WORKFLOWS / "update_workflows.yml"
 REPO = "owner/consumer"
 STABLE = "a" * 40
 TRUE_RE = re.compile(r"vars\.([A-Z][A-Z0-9_]*)\s*==\s*'true'")
-FALSE_DEFAULT_RE = re.compile(r"vars\.([A-Z][A-Z0-9_]*_ENABLED)\s*\|\|\s*['\"]false['\"]")
+# Any name, not only `*_ENABLED`: ALLOW_*, *_DISABLED and *_DRY_RUN forwards are
+# default-off switches too (#10811).
+FALSE_DEFAULT_RE = re.compile(r"vars\.([A-Z][A-Z0-9_]*)\s*\|\|\s*['\"]false['\"]")
 LOGIN = "pipeline-bot"
 
 
@@ -149,13 +151,18 @@ def test_shipped_gate_list_validates_and_variables_are_unique() -> None:
 	names = [gate["variable"] for gate in data["gates"]] + [entry["variable"] for entry in data["not_consumer_opt_in"]]
 	assert len(names) == len(set(names))
 	for entry in data["not_consumer_opt_in"]:
-		assert entry["reason"].split(":", 1)[0] in {"source_repo_only", "rollout_flag", "emergency", "tuning"}, entry
+		assert entry["reason"].split(":", 1)[0] in {"source_repo_only", "rollout_flag", "emergency", "safety_control", "tuning"}, entry
 
 
 def test_plan_autopilot_is_backfilled_as_a_gate() -> None:
 	gates = {gate["variable"]: gate for gate in _shipped()["gates"]}
 	gate = gates["PLAN_AUTOPILOT_ENABLED"]
 	assert gate["introduced_in"] == 10133
+	# PR #10133's merge commit, recorded in full in docs/deploy-activation/pr-10133.md.
+	# test_introduced_sha_matches_the_activation_log cross-checks it without git; with
+	# an origin remote, test_introduced_sha_is_a_commit_of_this_repository also ties
+	# the commit subject to #10133.
+	assert gate["introduced_sha"] == "2bad88eaef82f998bfe25a3f98aca96094f91534"
 	assert gate["applies_if"] == {"all_paths_exist": ["docs/plans", ".github/workflows/ai-orchestrate.yml"]}
 	assert "false" in gate["instructions"] and "PLAN_AUTOPILOT_ENABLED" in gate["instructions"]
 	assert cag.gate_key("PLAN_AUTOPILOT_ENABLED") == "consumer-gate-plan-autopilot-enabled"
@@ -190,6 +197,12 @@ def test_every_default_off_switch_is_classified() -> None:
 	)
 
 
+def test_false_default_pattern_catches_names_without_enabled_suffix() -> None:
+	assert FALSE_DEFAULT_RE.findall("X: ${{ vars.ALLOW_BULK_DELETE || 'false' }}") == ["ALLOW_BULK_DELETE"]
+	assert FALSE_DEFAULT_RE.findall('X: ${{ vars.FOO_DRY_RUN || "false" }}') == ["FOO_DRY_RUN"]
+	assert FALSE_DEFAULT_RE.findall("X: ${{ vars.FOO || 'true' }}") == []
+
+
 def test_every_gate_is_read_by_a_reusable_workflow() -> None:
 	text = "\n".join(path.read_text(encoding="utf-8") for path in _workflow_call_files())
 	for gate in _shipped()["gates"]:
@@ -207,21 +220,54 @@ def test_introduced_sha_is_a_commit_of_this_repository() -> None:
 	# pre-push snapshot has a single commit, so a real merge commit is often
 	# absent locally. A missing commit is fetched from origin; only a
 	# checkout with no origin remote (the snapshot) skips.
+	# The named object itself must be a commit; a tag that only peels to one is refused.
 	def has_commit(sha: str) -> bool:
-		return subprocess.run(["git", "-C", str(REPO_ROOT), "cat-file", "-e", f"{sha}^{{commit}}"],
-			capture_output=True, text=True, check=False).returncode == 0
+		result = subprocess.run(["git", "-C", str(REPO_ROOT), "cat-file", "-t", sha],
+			capture_output=True, text=True, check=False, timeout=60)
+		return result.returncode == 0 and result.stdout.strip() == "commit"
 
 	missing = [sha for sha in shas if not has_commit(sha)]
-	if not missing:
-		return
-	origin = subprocess.run(["git", "-C", str(REPO_ROOT), "remote", "get-url", "origin"],
-		capture_output=True, text=True, check=False)
-	if origin.returncode != 0:
-		pytest.skip("no origin remote: introduced_sha cannot be looked up in this checkout")
-	for sha in missing:
-		subprocess.run(["git", "-C", str(REPO_ROOT), "fetch", "-q", "--no-tags", "--depth=1", "--filter=tree:0", "origin", sha],
-			capture_output=True, text=True, check=False, timeout=120)
-		assert has_commit(sha), f"introduced_sha {sha} is not a commit of this repository"
+	if missing:
+		origin = subprocess.run(["git", "-C", str(REPO_ROOT), "remote", "get-url", "origin"],
+			capture_output=True, text=True, check=False)
+		if origin.returncode != 0:
+			pytest.skip("no origin remote: introduced_sha cannot be looked up in this checkout")
+		for sha in missing:
+			subprocess.run(["git", "-C", str(REPO_ROOT), "fetch", "-q", "--no-tags", "--depth=1", "--filter=tree:0", "origin", sha],
+				capture_output=True, text=True, check=False, timeout=120)
+			assert has_commit(sha), f"introduced_sha {sha} is not a commit of this repository"
+	# Tie each SHA to its PR, not just to some commit: a squash subject ends in
+	# "(#<n>)" and a merge subject reads "Merge pull request #<n> ..." (#10811).
+	for gate in gates:
+		if gate["introduced_sha"]:
+			subject_log = subprocess.run(["git", "-C", str(REPO_ROOT), "log", "-1", "--format=%s", gate["introduced_sha"]],
+				capture_output=True, text=True, check=False, timeout=60)
+			# A git failure must show git's stderr, not read as a subject that misses the PR number.
+			assert subject_log.returncode == 0, (gate["variable"], subject_log.stderr)
+			assert re.search(rf"#{gate['introduced_in']}\b", subject_log.stdout), (gate["variable"], subject_log.stdout)
+
+
+def test_introduced_sha_matches_the_activation_log() -> None:
+	"""Each gate SHA agrees with the merge commit its PR's activation log records (#11243).
+
+	Needs no git, so it runs where the git-backed test above skips (no origin
+	remote). A gate without an activation log, or a log that records no merge
+	commit, is not checked: activation logs are not required for gates.
+	"""
+	for gate in _shipped()["gates"]:
+		sha = gate["introduced_sha"]
+		if not sha:
+			continue
+		log_path = REPO_ROOT / "docs" / "deploy-activation" / f"pr-{gate['introduced_in']}.md"
+		if not log_path.is_file():
+			continue
+		match = re.search(r"merge commit ([0-9a-f]{7,40})\b", log_path.read_text(encoding="utf-8"))
+		if not match:
+			continue
+		assert sha.startswith(match.group(1)), (
+			f"{gate['variable']}: introduced_sha {sha} does not match merge commit "
+			f"{match.group(1)} recorded in {log_path.relative_to(REPO_ROOT)}"
+		)
 
 
 @pytest.mark.parametrize("mutate", [

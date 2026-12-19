@@ -123,6 +123,14 @@ def test_digitalocean_requests() -> None:
 	assert do.create_droplet(name="n", region="nyc3", size="s", image="i", tags=["gh-runner"], user_data="#!", vpc_uuid="v-1")["id"] == 3
 	body = recorder.calls[0][3]
 	assert body["user_data"] == "#!" and body["tags"] == ["gh-runner"] and body["monitoring"] is False and body["vpc_uuid"] == "v-1"
+	assert "ssh_keys" not in body
+	assert body["image"] == "i"
+	do.create_droplet(name="n", region="nyc3", size="s", image="187654321", tags=["gh-runner"], user_data="#!", vpc_uuid="v-1")
+	assert recorder.calls[-1][3]["image"] == 187654321  # a snapshot id goes as a number
+	recorder.calls.pop()
+	do.create_droplet(name="n", region="nyc3", size="s", image="i", tags=["gh-runner"], user_data="#!", vpc_uuid="v-1", ssh_keys=("123", "3b:16:bf:e4:8b:00:8b:b8:59:8c:a9:d3:f0:19:45:fa"))
+	assert recorder.calls[-1][3]["ssh_keys"] == [123, "3b:16:bf:e4:8b:00:8b:b8:59:8c:a9:d3:f0:19:45:fa"]
+	recorder.calls.pop()
 	with pytest.raises(ValueError):
 		do.create_droplet(name="n", region="nyc3", size="s", image="i", tags=["gh-runner"], user_data="#!", vpc_uuid="")
 	assert recorder.calls[0][2] == {"Authorization": "Bearer do-token"}
