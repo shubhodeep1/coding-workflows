@@ -4272,6 +4272,9 @@ jobs:
           # Keep the PR's copy of a changelog.d / agents.d fragment that the
           # base branch folded and deleted (modify/delete, #7130).
           CONFLICT_FOLDED_FRAGMENT_KEEP_ENABLED: ${{ vars.CONFLICT_FOLDED_FRAGMENT_KEEP_ENABLED || 'true' }}
+          # #11513: resolve append-only doc / test-file conflict hunks before the
+          # model (additive pre-pass); 'false' sends every conflict to the model.
+          CONFLICT_ADDITIVE_PREPASS_ENABLED: ${{ vars.CONFLICT_ADDITIVE_PREPASS_ENABLED || 'true' }}
           # Take the default branch's .ai/validate.yml on an orchestrator/project-*
           # integration-sync conflict (the sandbox excludes .ai/).
           CONFLICT_AI_ASSET_TAKE_BASE_ENABLED: ${{ vars.CONFLICT_AI_ASSET_TAKE_BASE_ENABLED || 'true' }}
