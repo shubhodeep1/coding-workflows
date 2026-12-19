@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.8,
+  "details": "Merged PRs touching release gates, forward-merge, promote-candidate-follow, merge-lease, clarify label fallback and operator-step tooling all updated or added tests under tests/. Plans should name the test file to extend, because the workflows are largely thin wrappers around scripts that are tested directly.",
+  "fingerprint": "562aec0585d8ccc1ff4e345ce222607a9e1f46e345ee3725c277040cb265c839",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "50532928498",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50532928498",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11264",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11485",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11514",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11519",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11526",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11271",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11486",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11521",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11522",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11533"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261219201101_48d95b130a",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "active",
+  "summary": "Behavior changes in scripts/*.sh and scripts/*.py come with a matching tests/test_<topic>.py. Workflow YAML changes are usually paired with a script change and a contract test.",
+  "timestamps": {
+    "created_at": "2026-12-19T20:11:01Z",
+    "promoted_at": "2026-12-19T20:11:39Z",
+    "superseded_at": null
+  }
+}
