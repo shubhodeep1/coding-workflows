@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_conflict_prepare.sh:1580\u20131595 | severity=high | confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: The 180-second reserve leaves only 30\u201389 seconds beyond the gate wrapper\u2019s Docker timeout and its 30-second kill grace for wrapper setup and cleanup.\n  WHY: If setup (Git tree preparation, prepush_test_gate_run.sh 202\u2013243) plus the wrapper's `timeout_minutes * 60 + 120` wall and up to 30 s Docker termination (428\u2013443) run past the outer timeout, the gate is cut off before it reports a result; the empty status reads as unverified and additive test-file resolutions go back to the model. The source severity was MAJOR, shown here as high. anthropic_claude-opus-5_5 described the same risk only as a hardening suggestion (\"too small to report as a finding\"), and z-ai_glm-5_3-flash judged the math correct and fail-safe.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING (not a finding): scripts/review_conflict_prepare.sh, _conflict_prepare_additive_test_gate, the line `local ap_fit_minutes=$(( (ap_left - 180) / 60 ))` | HARDENING_RISK_SCORE: 1\n  PROBLEM: At minute boundaries the guaranteed setup headroom before the outer timeout is only 30 s. On a large repo the wrapper's checkout and snapshot work can use that up, so the gate reads as unverified even when its tests would pass.\n  WHY: Suggested fix: reserve 240 s instead of 180 s in both the `ap_left` cap and the `ap_fit_minutes` calculation, and optionally add a `::notice::` when `ap_fit_minutes` < `ap_gate_minutes` (2-3 lines). The failure is fail-safe: the result is unverified, the EXIT trap removes the container, and no text results are duplicated or lost.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/review_conflict_prepare.sh:1580\u20131595, especially the `ap_left` cap and `ap_fit_minutes` calculation | severity=MAJOR | confidence=4\n  PROBLEM: The 180-second reserve leaves only 30\u201389 seconds beyond the gate wrapper\u2019s Docker timeout and its 30-second kill grace for wrapper setup and cleanup.\n  WHY: `prepush_test_gate_run.sh` performs setup, including Git tree preparation, before starting Docker (202\u2013243), then allows `timeout_minutes * 60 + 120` plus up to 30 seconds for Docker termination (428\u2013443). If setup and cleanup exceed the remaining 30\u201389 seconds, the outer timeout interrupts the gate before it reports a result. The empty status is treated as unverified, so additive test-file resolutions are restored to the model instead of being accepted after the gate.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "23609c5bea148c9e0bef93fb50c14b2fa14291c1932809b3e8b5a0b392044f83",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11524,
+    "run_id": "50500734683",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50500734683",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261219154458_873335a9e5",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11524,
+    "run_id": "50500734683"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-19T15:44:58Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
