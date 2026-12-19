@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/orchestrate_poll_process.sh:26361-26406 | severity=high | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The ordering guard `and $ci.created >= $rv.created` in `_stall_final_ci_failed_review_redispatch_run` compares run creation times only. The linked issue sets no time order. A green review created after the failed final CI run, which is the shape of the `review_final_ci_failed.sh` hand-back, makes the helper print nothing, so the `recent_review_success` settle is not lifted.\n  WHY: Reviewers rated this MAJOR. The `final_ci_failed_redispatch_run_id` marker already caps dispatches at one per failed run, so the guard adds no safety. It narrows the case below the spec, and the single dispatch test fixture does not cover a review newer than the CI run. Luna and GLM also note that creation times are compared instead of completion times, which can skip or issue a dispatch wrongly. Confidence varied (Opus 4, Sonnet 3, Luna 4, GLM 3). Sonnet noted that the incident's review ordering could not be confirmed from the repository.\n- scripts/orchestrate_poll_process.sh:26365,26405 | severity=low | confidence=3\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: If both run timestamps are missing or unparseable, `rfci_epoch` returns null and `// 0` coerces both sides to 0, so `0 >= 0` passes and the dispatch is allowed.\n  WHY: The impact is bounded to one duplicate dispatch by the run-id marker, and it needs both timestamps to be malformed. The severity is NIT. Opus noted the same point and did not report it as a finding.\n- scripts/orchestrate_poll_process.sh:26405 | severity=low | confidence=2\n  flagged_by: [anthropic_claude-sonnet-5_5]\n  PROBLEM: The guard compares run creation times, not completion times. A review that started before the CI run and finished successfully after it still passes the guard.\n  WHY: The effect is one extra dispatch, bounded by the run-id marker. The severity is NIT.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/orchestrate_poll_process.sh:26405 | severity=high | confidence=4\n  PROBLEM: `and $ci.created >= $rv.created` turns the new case off for the incident it was written for. The hand-back review from `review_final_ci_failed.sh` is created after the failed CI run, so the helper prints nothing and `recent_review_success` is not lifted.\n  WHY: The issue sets no creation order, and the run-id marker already limits repeat dispatches. No test covers a review newer than the CI run. The suggested fix is to remove the conjunct, or to compare against the newest successful review that does not come from the hand-back.\n- HARDENING: scripts/orchestrate_poll_process.sh:26410-26412 | The `already_dispatched` skip line is printed on every poll while the marker matches. Print it only when the settle reason starts with `recent_review_success` (about 4 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/orchestrate_poll_process.sh:~26405 | severity=high | confidence=3\n  PROBLEM: The last run added a creation-time ordering that the linked issue does not require. The case fires only when the failed CI run was created at or after the newest successful review.\n  WHY: `review_final_ci_failed.sh` dispatches a review after a failed CI run, so that review is newer than the CI run. The helper then prints nothing and the settle stays. The marker already bounds dispatches, and the tests do not cover this order. The incident's actual ordering could not be confirmed from the repository.\n- scripts/orchestrate_poll_process.sh:`rfci_norm` and `$ci.created >= $rv.created` | severity=low | confidence=2\n  PROBLEM: The guard compares run creation times, not completion times.\n  WHY: A review that started before the CI run and finished successfully after it still passes the guard. The effect is one extra dispatch, bounded by the marker. The severity is NIT.\n- HARDENING: In the jq condition, if both timestamps fail to parse then `0 >= 0` passes. Add `and $ci.created > 0 and $rv.created > 0` (1 line). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/orchestrate_poll_process.sh:26361-26368,26402-26406 | severity=high | confidence=4\n  PROBLEM: The ordering guard compares run creation times, not completion times. A final CI run created before a successful review but failing afterward is rejected. A CI run created after a review starts but failing before the review succeeds passes.\n  WHY: The helper can skip the requested redispatch when final CI fails after review passed, or trigger it when the review passed after CI had already failed. The guard needs to compare completion times.\n- HARDENING: NONE. HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/orchestrate_poll_process.sh:26405 (with 26365) | severity=high | confidence=3\n  PROBLEM: The guard compares creation timestamps only. `rfci_norm` discards `updatedAt`/`updated_at`, so the guard matches neither the issue spec nor the documented intent. A successful review created after the failed CI run, as in the `review_final_ci_failed.sh:744` hand-back, makes the helper print nothing and keeps the `recent_review_success` settle for the full 30-minute window. A review still in flight when the CI run is created, which then fails, still passes the guard and causes a redundant dispatch.\n  WHY: The first case delays the unblock by up to the whole settle window. The second causes one redundant dispatch, bounded by the run-id marker. The guard does not implement the issue spec or what the helper header and agents fragment claim.\n- scripts/orchestrate_poll_process.sh:26365,26405 | severity=low | confidence=3\n  PROBLEM: If both timestamps are missing or unparseable, `rfci_epoch` returns null and `// 0` makes `0 >= 0` pass, so the dispatch is allowed.\n  WHY: The effect is bounded to one duplicate dispatch by the marker, and it needs both timestamps to be absent or malformed. The severity is NIT.\n- HARDENING: scripts/orchestrate_poll_process.sh:26405 | Add `and $ci.created > 0 and $rv.created > 0` (1 line). HARDENING_RISK_SCORE: 1\n- HARDENING: scripts/orchestrate_poll_process.sh:26361-26367 with 26405 | `rfci_norm` drops `updatedAt`/`updated_at`. Carry the review run's completion epoch and compare `$ci.created >= $rv.completed`, or drop the conjunct (3-5 lines).\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "6cd58d46877d5beab3b0067084abfbcac11627248d5ef9629a95b034a91eaa46",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11535,
+    "run_id": "50478365311",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50478365311",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261219115133_f24db4129a",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11535,
+    "run_id": "50478365311"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-19T11:51:33Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
