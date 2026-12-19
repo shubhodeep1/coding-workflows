@@ -1577,11 +1577,13 @@ _conflict_prepare_additive_test_gate()
   [[ "${ap_gate_minutes}" =~ ^[0-9]{1,3}$ ]] && [ "$((10#${ap_gate_minutes}))" -ge 1 ] || ap_gate_minutes=15
   ap_gate_minutes=$((10#${ap_gate_minutes}))
   ap_left=$(( ap_deadline - SECONDS ))
-  [ "${ap_left}" -le $(( ap_gate_minutes * 60 + 120 )) ] || ap_left=$(( ap_gate_minutes * 60 + 120 ))
-  # The gate's own wall bound is its timeout plus 120 s; give it only the whole
-  # minutes that fit inside ap_left, so it reports its own result instead of
-  # being killed with an empty status line.
-  local ap_fit_minutes=$(( (ap_left - 120) / 60 ))
+  [ "${ap_left}" -le $(( ap_gate_minutes * 60 + 180 )) ] || ap_left=$(( ap_gate_minutes * 60 + 180 ))
+  # The gate's own wall bound is its timeout plus 120 s, and its Docker wrapper
+  # (scripts/prepush_test_gate_run.sh) adds setup time before `docker run` and
+  # up to 30 s of kill grace before its `docker rm -f` cleanup. Give it only the
+  # whole minutes that fit inside ap_left less 180 s, so it reports its own
+  # result and removes its container before the outer timeout fires.
+  local ap_fit_minutes=$(( (ap_left - 180) / 60 ))
   if [ "${ap_fit_minutes}" -lt 1 ]; then
     if [ -n "${ap_root}" ] && [ -f "${ap_sandbox}" ] && [ ! -L "${ap_sandbox}" ]; then
       REVIEW_SANDBOX_ROOT="${ap_root}" bash "${ap_sandbox}" cleanup >/dev/null 2>&1 || true
