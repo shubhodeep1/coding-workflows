@@ -424,13 +424,17 @@ class ReleaseCiGateTest(unittest.TestCase):
 			with self.subTest(case=case):
 				self._case(case, checks=[_check(conclusion="cancelled")], extra=extra)
 				# The decision and exit code are unchanged; only the extra field degrades.
-				# A cancelled aggregate stays ci_cancelled (issue #11519).
-				self._assert_gate(
+				# Without a readable leg list a cancelled aggregate keeps
+				# conclusion_cancelled and makes no compare call (issue #11519).
+				out = self._assert_gate(
 					case,
 					1,
-					r"outcome=fail reason=ci_cancelled check_run_id=1 status=completed "
-					r"conclusion=cancelled waited_secs=\d+ failed_jobs=unavailable superseded=false( |$)",
+					r"outcome=fail reason=conclusion_cancelled check_run_id=1 status=completed "
+					r"conclusion=cancelled waited_secs=\d+ failed_jobs=unavailable( |$)",
 				)
+				self.assertNotIn("superseded=", out)
+				self.assertNotIn("ci_cancelled", out)
+				self.assertEqual(self._compare_calls(case), [])
 
 	def test_failed_jobs_list_is_capped(self) -> None:
 		jobs = [_check(run_id=100 + i, conclusion="failure", name=f"job{i:02d}") for i in range(25)]

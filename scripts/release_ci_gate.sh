@@ -62,9 +62,10 @@
 # reason=ci_cancelled instead of conclusion_* when the aggregate's own
 # conclusion is `cancelled` and no failing CI job in its run ended `failure`
 # or `timed_out`, or when it is `failure` and every failing CI job in its run
-# was `cancelled` (a newer push superseded the run). A `failure`
-# aggregate whose failed-jobs read is unavailable, or that has no failing
-# job, keeps reason=conclusion_failure. The ci_cancelled line ends with
+# was `cancelled` (a newer push superseded the run). A `cancelled` aggregate
+# whose failed-jobs read is unavailable keeps reason=conclusion_cancelled; a
+# `failure` aggregate whose failed-jobs read is unavailable, or that has no
+# failing job, keeps reason=conclusion_failure. The ci_cancelled line ends with
 # superseded=true|false after the failed_jobs= field; the heal intake skips
 # a Test & Mark Stable run only on superseded=true.
 #
@@ -472,8 +473,10 @@ while :; do
 					# aggregate with a failing leg that was not cancelled (failure
 					# or timed_out) keeps conclusion_cancelled, so a real red leg
 					# still files a heal issue. A cancelled aggregate whose leg read
-					# is unavailable has no evidence of a red leg and stays
-					# ci_cancelled (the aggregate's own conclusion is the evidence).
+					# is unavailable (empty marker) has no evidence about its legs,
+					# so it also keeps conclusion_cancelled (fail closed: the heal
+					# intake still files), as a failure aggregate keeps
+					# conclusion_failure in the same case.
 					_rcg_cancelled_marker=""
 					if [ "${_rcg_jobs_extra}" != "failed_jobs=unavailable" ] \
 						&& [ -f "${RCG_TMP}/failed_jobs_cancelled_only" ]; then
@@ -483,7 +486,8 @@ while :; do
 					if [ "${_rcg_cancelled_marker}" = "true" ]; then
 						_rcg_cancelled_only="true"
 					fi
-					if { [ "${_rcg_reason}" = "conclusion_cancelled" ] && [ "${_rcg_cancelled_marker}" != "false" ]; } \
+					if { [ "${_rcg_reason}" = "conclusion_cancelled" ] \
+						&& { [ "${_rcg_cancelled_marker}" = "none" ] || [ "${_rcg_cancelled_marker}" = "true" ]; }; } \
 						|| { [ "${_rcg_reason}" = "conclusion_failure" ] && [ "${_rcg_cancelled_only}" = "true" ]; }; then
 						_rcg_reason="ci_cancelled"
 						_rcg_superseded_field="$(_rcg_superseded 2>/dev/null)" || _rcg_superseded_field="superseded=false"
