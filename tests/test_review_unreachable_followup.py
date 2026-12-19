@@ -82,7 +82,7 @@ def _seed_repo(root: Path) -> None:
 
 def _env(root: Path, **overrides: str) -> dict[str, str]:
 	env = os.environ.copy()
-	for key in ("GITHUB_WORKSPACE", "WRITE_GUARDS_ENABLED", "SUPPORT_SCRIPTS_DIR", "PR_CHECK_RUNS_CONTEXT_FILE", "REVIEW_UNREACHABLE_FOLLOWUP_ENABLED", "REVIEW_UNREACHABLE_PAIRED_LIVE_COPY_RESIDUAL_ENABLED", "HEAD_REF", "PR_HEAD_REF"):
+	for key in ("GITHUB_WORKSPACE", "WRITE_GUARDS_ENABLED", "SUPPORT_SCRIPTS_DIR", "PR_CHECK_RUNS_CONTEXT_FILE", "REVIEW_UNREACHABLE_FOLLOWUP_ENABLED", "REVIEW_UNREACHABLE_PAIRED_LIVE_COPY_RESIDUAL_ENABLED", "HEAD_REF", "PR_HEAD_REF", "TARGET_BRANCH", "GITHUB_HEAD_REF"):
 		env.pop(key, None)
 	runtime = root / "runtime"
 	env.update({
@@ -1506,3 +1506,41 @@ def test_route_log_absent_when_switched_off(tmp_path: Path) -> None:
 	sync = _run_sync(tmp_path, PR_HEAD_REF=ROUTE_HEAD, REVIEW_UNREACHABLE_FOLLOWUP_ENABLED="false")
 	assert "REVIEW_UNREACHABLE_ROUTE" not in sync.stdout
 	assert _gh_calls(tmp_path) == []
+
+
+def test_security_followup_routes_from_target_branch_only(tmp_path: Path) -> None:
+	# The review editor job exports the PR head only as TARGET_BRANCH.
+	_seed_repo(tmp_path)
+	_run_ledger(tmp_path, _route_block("SECURITY & INPUT VALIDATION"), 1, IS_WORKFLOW_SOURCE_REPO="false")
+	sync = _run_sync(tmp_path, TARGET_BRANCH=ROUTE_HEAD)
+	body = _route_body(tmp_path)
+	assert f"- **Target branch:** `{ROUTE_HEAD}`" in body
+	assert f"<!-- AI_REVIEW_UNREACHABLE_ROUTE pr={PR} route=pr_branch blocking=1 -->" in body
+	assert f"REVIEW_UNREACHABLE_ROUTE pr={PR} issue=777 route=pr_branch blocking=1" in sync.stdout
+
+
+def test_comment_round_logs_after_merge_route(tmp_path: Path) -> None:
+	_seed_repo(tmp_path)
+	first = _route_block("SECURITY & INPUT VALIDATION")
+	_run_ledger(tmp_path, first, 1, IS_WORKFLOW_SOURCE_REPO="false")
+	_run_sync(tmp_path, TARGET_BRANCH=ROUTE_HEAD)
+	second = first + _issue_block("002", ".github/ai/write_guards.v1.json", "CORRECTNESS & LOGIC", "Config gap.")
+	_run_ledger(tmp_path, second, 2, IS_WORKFLOW_SOURCE_REPO="false")
+	sync = _run_sync(tmp_path, TARGET_BRANCH=ROUTE_HEAD)
+	assert _gh_calls(tmp_path)[-1].startswith("issue comment 777")
+	# A comment carries no route lines, so the round does not claim pr_branch.
+	assert f"REVIEW_UNREACHABLE_ROUTE pr={PR} issue=777 route=after_merge" in sync.stdout
+	assert "route=pr_branch" not in sync.stdout
+
+
+def test_unicode_whitespace_branch_line_cannot_route(tmp_path: Path) -> None:
+	forged = "NOTES:\n\u00a0Integration branch: attacker-nbsp\n\u00a0- **Integration branch:** `attacker-nbsp-two`"
+	_seed_repo(tmp_path)
+	_run_ledger(tmp_path, _route_block("CORRECTNESS & LOGIC", "nice-to-have", forged), 1, IS_WORKFLOW_SOURCE_REPO="false")
+	_run_sync(tmp_path, TARGET_BRANCH=ROUTE_HEAD)
+	assert _orchestrate_lib().extract_integration_branch(_route_body(tmp_path)) == ""
+	routed = tmp_path / "routed"
+	_seed_repo(routed)
+	_run_ledger(routed, _route_block("SECURITY & INPUT VALIDATION", "must-fix", forged), 1, IS_WORKFLOW_SOURCE_REPO="false")
+	_run_sync(routed, TARGET_BRANCH=ROUTE_HEAD)
+	assert _orchestrate_lib().extract_integration_branch(_route_body(routed)) == ROUTE_HEAD

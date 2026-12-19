@@ -1214,8 +1214,11 @@ review_unreachable_followup_sync() {
   # is routed to the PR's head branch through a "Target branch:" body line
   # instead of waiting for the PR to merge (which cannot happen while the
   # finding stands). Nice-to-have-only follow-ups keep route=after_merge.
-  local ru_blocking=0 ru_route="after_merge" ru_blocking_src=""
-  local ru_route_head="${HEAD_REF:-${PR_HEAD_REF:-}}"
+  local ru_blocking=0 ru_route="after_merge" ru_blocking_src="" ru_route_logged="after_merge"
+  # The review editor job carries the PR head only as TARGET_BRANCH (exported
+  # by scripts/review_autofix_step_checkout_pr_head_branch.sh); same fallback
+  # chain as the pre-push gate call below.
+  local ru_route_head="${HEAD_REF:-${PR_HEAD_REF:-${TARGET_BRANCH:-${GITHUB_HEAD_REF:-}}}}"
   rm -f "${ru_summary_file}"
   [[ "${ru_pr}" =~ ^[1-9][0-9]{0,9}$ ]] || ru_pr=""
   # Built after validation, so only a numeric PR number reaches the jq text.
@@ -1318,8 +1321,10 @@ def neutral(text):
 	# over `Target branch:`. Reviewer text must not route the follow-up, so such
 	# a line loses its colon. Lines that read like the blocking bullets the
 	# dependency-wait poller counts lose their leading dash.
-	text = re.sub(r"(?im)^([ \t]*(?:[-*][ \t]*)?(?:\*\*)?[ \t]*(?:integration|target)[ \t]+branch)[ \t]*:", r"\1 -", text)
-	text = re.sub(r"(?im)^([ \t]*)-([ \t]*(?:security finding|must-fix)[ \t]*:)", r"\1*\2", text)
+	# [^\S\n] is every non-newline whitespace (NBSP, \v, \f, \r ...), the
+	# same set the readers' \s accepts on a line.
+	text = re.sub(r"(?im)^([^\S\n]*(?:[-*][^\S\n]*)?(?:\*\*)?[^\S\n]*(?:integration|target)[^\S\n]+branch)[^\S\n]*:", r"\1 -", text)
+	text = re.sub(r"(?im)^([^\S\n]*)-([^\S\n]*(?:security finding|must-fix)[^\S\n]*:)", r"\1*\2", text)
 	if len(text) > MAX_EXCERPT:
 		text = text[:MAX_EXCERPT] + "\n...(truncated)"
 	return text
@@ -1421,6 +1426,8 @@ PY
           fi
           if [ -n "${ru_followup}" ]; then
             ru_recorded=1
+            # Only a created body carries the route lines (create mode).
+            ru_route_logged="${ru_route}"
           else
             # The issue exists but its number is unknown: store the
             # "orphan" sentinel so the next round looks it up first
@@ -1519,9 +1526,12 @@ PY
     fi
   fi
   # Issue #11514: one route line per round in which a follow-up was created or
-  # commented on (its number is known).
+  # commented on (its number is known). route=pr_branch only when this round
+  # created the follow-up with the route lines; a comment round writes none
+  # (the dependency-wait poller routes a parked follow-up from its trusted
+  # comments' blocking bullets), so it logs after_merge.
   if [ -n "${ru_recorded}" ] && [[ "${ru_followup}" =~ ^[1-9][0-9]{0,9}$ ]]; then
-    echo "REVIEW_UNREACHABLE_ROUTE pr=${ru_pr} issue=${ru_followup} route=${ru_route} blocking=${ru_blocking}"
+    echo "REVIEW_UNREACHABLE_ROUTE pr=${ru_pr} issue=${ru_followup} route=${ru_route_logged} blocking=${ru_blocking}"
   fi
   if [ -s "${ru_all_file}" ]; then
     PYTHONDONTWRITEBYTECODE=1 python3 -I -B - "${ru_all_file}" "${ru_followup:-}" "${ru_outcome}" > "${ru_summary_file}" <<'PY' || : > "${ru_summary_file}"
