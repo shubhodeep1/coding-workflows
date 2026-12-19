@@ -4107,8 +4107,26 @@ unblock_integration_rearm_decide()
 	fi
 	[ -s "${rearm_facts}" ] || echo '{}' > "${rearm_facts}"
 	rm -f "${rearm_out}" 2>/dev/null || true
+	# Key the head on the base branch's current tip, which is what the poller
+	# records as integration_conflict_episode_base_sha; the PR object's base.sha
+	# can lag while nothing pushes the integration head. §14: the hold's PR read
+	# in unblock_hold_condition was audited and carries no branch-tip field, so
+	# one ref read is made here, only for a lifetime-capped project with an unmet
+	# pr_mergeable hold and the switch on. A failed or malformed read falls back
+	# to the PR's base.sha (fail open).
+	local rearm_base_ref="" rearm_tip="" rearm_decide_facts="${RUNTIME_DIR}/integration_rearm_facts.json"
+	cp -f -- "${rearm_facts}" "${rearm_decide_facts}" 2>/dev/null || echo '{}' > "${rearm_decide_facts}"
+	rearm_base_ref="$(jq -r '.base_ref // "" | strings' "${rearm_facts}" 2>/dev/null || true)"
+	if [[ "${rearm_base_ref}" =~ ^[A-Za-z0-9._/-]{1,200}$ ]] && [[ "${rearm_base_ref}" != *..* ]]; then
+		rearm_tip="$(gh api "repos/${REPOSITORY}/git/ref/heads/${rearm_base_ref}" --jq '.object.sha' 2>/dev/null)" || rearm_tip=""
+		rearm_tip="$(printf '%s' "${rearm_tip}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+		if [[ "${rearm_tip}" =~ ^[0-9a-f]{40}$ ]]; then
+			jq --arg tip "${rearm_tip}" '. + {base_sha: $tip}' "${rearm_facts}" > "${rearm_decide_facts}" 2>/dev/null \
+				|| cp -f -- "${rearm_facts}" "${rearm_decide_facts}" 2>/dev/null || true
+		fi
+	fi
 	if ! unblock_py "${SUPPORT_DIR}/scripts/unblock_actions.py" integration-rearm-decide \
-		--state-file "${RUNTIME_DIR}/project_state_trusted.json" --pr-facts-file "${rearm_facts}" \
+		--state-file "${RUNTIME_DIR}/project_state_trusted.json" --pr-facts-file "${rearm_decide_facts}" \
 		--hold-body-file "${rearm_body_file}" --per-head "${INTEGRATION_CONFLICT_REARM_PER_HEAD:-2}" > "${rearm_out}" 2>/dev/null \
 		|| ! jq -e 'type == "object" and ((.decision // "") | IN("dispatch", "skip"))' "${rearm_out}" >/dev/null 2>&1; then
 		UNBLOCK_REARM_REASON="decide_failed"
@@ -4686,15 +4704,18 @@ ${step_escalation_marker}" >/dev/null 2>&1; then
 			fi
 			case "${hold_status}" in
 				met_decide_again)
-					# Issue #11513: a hold the re-arm dispatched for logs the resolve;
-					# its marker line is kept above the hold marker.
-					local rearm_met_marker="" rearm_met_sha="" rearm_met_attempts=""
+					# Issue #11513: a hold the re-arm dispatched for logs the resolve
+					# (after the done PATCH, so a failed PATCH never logs it twice);
+					# its marker line is kept above the hold marker. attempts=99 is
+					# the head the resolver failed on, spent without a re-arm
+					# dispatch (INTEGRATION_REARM_SPENT), so it is not a re-arm resolve.
+					local rearm_met_marker="" rearm_met_sha="" rearm_met_attempts="" rearm_met_log="false"
 					rearm_met_marker="$(unblock_integration_rearm_previous_marker "${hold_id}")"
 					if [[ "${rearm_met_marker}" =~ main_sha=([0-9a-f]{40})\ attempts=([0-9]{1,2}) ]]; then
 						rearm_met_sha="${BASH_REMATCH[1]}"
-						rearm_met_attempts="${BASH_REMATCH[2]}"
-						if [ "$((10#${rearm_met_attempts}))" -gt 0 ]; then
-							unblock_integration_rearm_log "${hold_ref}" "${rearm_met_sha}" resolved hold_met
+						rearm_met_attempts="$((10#${BASH_REMATCH[2]}))"
+						if [ "${rearm_met_attempts}" -gt 0 ] && [ "${rearm_met_attempts}" -ne 99 ]; then
+							rearm_met_log="true"
 						fi
 					fi
 					if ! unblock_patch_comment "${hold_id}" "Waited for ${hold_desc}; the unblock judge decides this item again, so its resume opens a new round.${rearm_met_marker:+
@@ -4708,6 +4729,7 @@ ${rearm_met_marker}}
 						unblock_log "item=${ITEM} op=hold hold=${hold_kind} ref=${hold_ref} outcome=skip reason=hold_refresh_failed"
 						return 0
 					fi
+					[ "${rearm_met_log}" != "true" ] || unblock_integration_rearm_log "${hold_ref}" "${rearm_met_sha}" resolved hold_met
 					unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} op=hold hold=${hold_kind} ref=${hold_ref} outcome=met reason=decide_again"
 					last_activity="${now}"
 					;;

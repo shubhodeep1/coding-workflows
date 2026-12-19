@@ -392,7 +392,9 @@ def _rearm_body(sha: str = REARM_HEAD, attempts: int = 1) -> str:
 	[
 		("new_head", REARM_CONFLICTING, "", "2", "dispatch", "new_head", 1),
 		("new_head_upper", dict(REARM_CONFLICTING, base_sha=REARM_HEAD.upper()), "", "2", "dispatch", "new_head", 1),
-		("cap_head", dict(REARM_CONFLICTING, base_sha=REARM_EPISODE), "", "2", "skip", "same_head", 2),
+		("cap_head", dict(REARM_CONFLICTING, base_sha=REARM_EPISODE), "", "2", "skip", "same_head", 99),
+		# A spent cap head stays spent when the per-head budget is raised later.
+		("cap_head_budget_raised", REARM_CONFLICTING, _rearm_body(attempts=99), "5", "skip", "budget_spent", 99),
 		("same_head_below_budget", REARM_CONFLICTING, _rearm_body(attempts=1), "2", "dispatch", "retry_head", 2),
 		("same_head_at_budget", REARM_CONFLICTING, _rearm_body(attempts=2), "2", "skip", "budget_spent", 2),
 		("older_head_marker", REARM_CONFLICTING, _rearm_body(sha="d" * 40, attempts=2), "2", "dispatch", "new_head", 1),

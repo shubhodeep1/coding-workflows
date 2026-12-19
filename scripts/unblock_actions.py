@@ -130,7 +130,8 @@ the network; the shell only executes.
       the current default-branch head (`base_sha` in the PR facts). Prints
       `{"decision": "dispatch"|"skip", "reason": s, "main_sha": sha|"",
       "attempts": n, "marker": line|""}`. The head the resolver already failed
-      on (`integration_conflict_episode_base_sha`) is marked spent; any other
+      on (`integration_conflict_episode_base_sha`) is marked spent
+      (`attempts=99`, never a dispatch); any other
       head gets at most N attempts (default 2, clamped 1..5). `marker` is the
       `<!-- ai:integration-rearm:v1 main_sha=<sha> attempts=<n> -->` line the
       judge writes into the hold comment before it dispatches. No API call.
@@ -2337,6 +2338,10 @@ def integration_cap_merge_text(state: dict, pr_facts: dict, max_len: int = INTEG
 INTEGRATION_REARM_MARKER_RE = re.compile(r"^<!-- ai:integration-rearm:v1 main_sha=([0-9a-f]{40}) attempts=([0-9]{1,2}) -->$")
 INTEGRATION_REARM_PER_HEAD_DEFAULT = 2
 INTEGRATION_REARM_PER_HEAD_MAX = 5
+# `attempts=99` marks the head the resolver already failed on as spent without
+# a re-arm dispatch: above any per-head budget (so raising the budget never
+# reopens it), and the judge's met branch does not log it as a re-arm resolve.
+INTEGRATION_REARM_SPENT = 99
 _SHA40_RE = re.compile(r"^[0-9a-f]{40}$")
 
 
@@ -2386,9 +2391,10 @@ def integration_rearm_decide(state: object, pr_facts: object, hold_body: object,
 		return {"decision": "skip", "reason": "not_conflicting", "main_sha": main_sha, "attempts": attempts, "marker": kept}
 	episode_base = str(state_obj.get("integration_conflict_episode_base_sha") or "").strip().lower()
 	if previous is None and episode_base == main_sha:
-		# The resolver already spent its budget on this head: mark it spent.
-		return {"decision": "skip", "reason": "same_head", "main_sha": main_sha, "attempts": budget,
-			"marker": integration_rearm_marker(main_sha, budget)}
+		# The resolver already spent its budget on this head: mark it spent
+		# (no dispatch made, so not a count of re-arm attempts).
+		return {"decision": "skip", "reason": "same_head", "main_sha": main_sha, "attempts": INTEGRATION_REARM_SPENT,
+			"marker": integration_rearm_marker(main_sha, INTEGRATION_REARM_SPENT)}
 	if attempts >= budget:
 		return {"decision": "skip", "reason": "budget_spent", "main_sha": main_sha, "attempts": attempts,
 			"marker": integration_rearm_marker(main_sha, min(attempts, 99))}

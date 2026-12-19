@@ -1330,11 +1330,14 @@ fi
 #     other's, B is a prefix of the shorter side, the extra text starts at a
 #     line or word boundary and holds no blank line (same paragraph): keep the
 #     longer side;
-#   - both-append shape: B is empty: T's lines, then O's lines (the default
-#     branch first, as in the .gitleaksignore union);
+#   - both-append shape: B is empty and the two sides do not open with the
+#     same line: T's lines, then O's lines (the default branch first, as in
+#     the .gitleaksignore union); a prefix shape refused only by the
+#     blank-line rule is not additive;
 #   - any other hunk leaves the whole file unmerged (all or nothing per file),
 #     so the model gets it unchanged.
-# A file qualifies only with index stages exactly "1 2 3" or "2 3", every stage
+# A file qualifies only with index stages exactly "1 2 3" (an add/add "2 3"
+# file would be one whole-file hunk and repeat shared lines), every stage
 # a regular 100644 blob, each blob at most 1 MiB, NUL-free UTF-8 text, and no
 # input line starting with a 41-character conflict marker. Blobs are read from
 # the index (git show :<n>:), never the worktree. The staged blob must carry no
@@ -1426,7 +1429,17 @@ def resolve(o_side, b_side, t_side):
 		segs = extra.split("\n")
 		if boundary and all(not blank(s) for s in (segs if shorter == "" else segs[1:])):
 			return list(long_side)
+		if boundary and shorter != "":
+			# A prefix extension refused only by the blank-line rule: both
+			# sides together would repeat the shorter one, so the model gets it.
+			return None
 	if not b_side:
+		# Pure append only: sides that open with the same line (a line both
+		# branches appended, or a shared header) would repeat it; the model gets it.
+		lead_o = [bare(l).strip() for l in o_side if not blank(l)][:1]
+		lead_t = [bare(l).strip() for l in t_side if not blank(l)][:1]
+		if lead_o and lead_o == lead_t:
+			return None
 		first = list(t_side)
 		if first and not first[-1].endswith("\n"):
 			first[-1] += "\n"
@@ -1528,15 +1541,23 @@ _conflict_prepare_additive_test_gate()
   [ "${ap_mode}" != off ] || return 0
   mkdir -p "${ap_gate_dir}" 2>/dev/null || return 0
   ap_prep_env="${ap_gate_dir}/prepare_github_env"
+  # One shared bound for the whole path (sandbox prepare, its fallback and the
+  # gate): 900 s plus kill grace, so with ~24 min before this step, a reverted
+  # test file still leaves the resolver step its full 170 minutes and the
+  # post-resolver work (EXIT-trap dispatch) inside the 240-minute job. A stage
+  # that runs out of time reads as unverified: the test files go to the model.
+  local ap_deadline=$((SECONDS + 900)) ap_left=0
   if [ -f "${ap_sandbox}" ] && [ ! -L "${ap_sandbox}" ] && : > "${ap_prep_env}" 2>/dev/null \
     && GITHUB_ENV="${ap_prep_env}" REVIEW_BOUNDED_DEPENDENCY_INSTALL_ENABLED=true REVIEW_DEPENDENCY_INSTALL_BUDGET_SECS=300 \
-      DEPENDENCY_INSTALL_TIMEOUT_SECONDS=300 timeout --kill-after=30s 600 bash "${ap_sandbox}" prepare codex >/dev/null 2>&1; then
+      DEPENDENCY_INSTALL_TIMEOUT_SECONDS=300 timeout --kill-after=15s 420 bash "${ap_sandbox}" prepare codex >/dev/null 2>&1; then
     ap_root="$(sed -n 's/^REVIEW_SANDBOX_ROOT=//p' "${ap_prep_env}" | tail -n 1)"
   fi
   case "${ap_root}" in "${RUNNER_TEMP:-/tmp}"/review-isolated-*) ;; *) ap_root="" ;; esac
   [ -z "${ap_root}" ] || [ -d "${ap_root}" ] || ap_root=""
-  if [ -z "${ap_root}" ] && [ -f "${ap_sandbox}" ] && [ ! -L "${ap_sandbox}" ]; then
-    ap_root="$(timeout --kill-after=30s 600 bash "${ap_sandbox}" prepare-ephemeral codex 2>/dev/null)" || ap_root=""
+  ap_left=$(( ap_deadline - SECONDS ))
+  [ "${ap_left}" -le 300 ] || ap_left=300
+  if [ -z "${ap_root}" ] && [ "${ap_left}" -ge 60 ] && [ -f "${ap_sandbox}" ] && [ ! -L "${ap_sandbox}" ]; then
+    ap_root="$(timeout --kill-after=15s "${ap_left}" bash "${ap_sandbox}" prepare-ephemeral codex 2>/dev/null)" || ap_root=""
     case "${ap_root}" in /*) ;; *) ap_root="" ;; esac
     [ -z "${ap_root}" ] || [ -d "${ap_root}" ] || ap_root=""
   fi
@@ -1550,13 +1571,19 @@ _conflict_prepare_additive_test_gate()
     ap_venv_args+=(--node-modules "${ap_root}/source/node_modules")
   fi
   # Bounded like the resolver's gate (PREPUSH_TEST_GATE_TIMEOUT_MINUTES, default
-  # 15), capped at 25 minutes so a reverted test file still leaves the resolver
-  # step its full budget inside the job timeout.
+  # 15) and by what is left of the shared 900 s bound above.
   local ap_gate_minutes="${PREPUSH_TEST_GATE_TIMEOUT_MINUTES:-15}"
   [[ "${ap_gate_minutes}" =~ ^[0-9]{1,3}$ ]] && [ "$((10#${ap_gate_minutes}))" -ge 1 ] || ap_gate_minutes=15
   ap_gate_minutes=$((10#${ap_gate_minutes}))
-  [ "${ap_gate_minutes}" -le 25 ] || ap_gate_minutes=25
-  timeout --kill-after=30s "$(( ap_gate_minutes * 60 + 120 ))" bash "${ap_step}" gate --phase resolver --worktree "${PWD}" --base "$(git rev-parse HEAD 2>/dev/null || true)" \
+  ap_left=$(( ap_deadline - SECONDS ))
+  [ "${ap_left}" -le $(( ap_gate_minutes * 60 )) ] || ap_left=$(( ap_gate_minutes * 60 ))
+  if [ "${ap_left}" -lt 60 ]; then
+    if [ -n "${ap_root}" ] && [ -f "${ap_sandbox}" ] && [ ! -L "${ap_sandbox}" ]; then
+      REVIEW_SANDBOX_ROOT="${ap_root}" bash "${ap_sandbox}" cleanup >/dev/null 2>&1 || true
+    fi
+    return 0
+  fi
+  timeout --kill-after=15s "${ap_left}" bash "${ap_step}" gate --phase resolver --worktree "${PWD}" --base "$(git rev-parse HEAD 2>/dev/null || true)" \
     --image "${ap_image}" --image-reason resolver_image_unavailable ${ap_venv_args[@]+"${ap_venv_args[@]}"} \
     --out "${ap_gate_dir}/run1" > "${ap_gate_dir}/run1.status" 2>/dev/null || true
   read -r ap_status ap_caused ap_inherited < "${ap_gate_dir}/run1.status" 2>/dev/null || true
@@ -1600,8 +1627,10 @@ if [ "${_resolver_allowlist_count}" -gt 0 ]; then
       _ap_file_reason=""
       _ap_stages="$(git ls-files -u -s -- "${_ap_path}" | awk '{print $3}' | sort -u | tr '\n' ' ')"
       _ap_stages="${_ap_stages% }"
+      # Only "1 2 3": an add/add file ("2 3") is one whole-file hunk with an
+      # empty base, so keeping both sides would repeat every shared line.
       case "${_ap_stages}" in
-        '1 2 3'|'2 3') ;;
+        '1 2 3') ;;
         *) _ap_file_reason="stage_shape" ;;
       esac
       if [ -z "${_ap_file_reason}" ] \

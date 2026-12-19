@@ -269,6 +269,41 @@ def test_word_extension_without_boundary_is_not_additive(scratch) -> None:
 	assert _git(repo, "show", "HEAD:README.md").stdout == "# T\nValue 10\nValue 1\n"
 
 
+def test_word_extension_without_boundary_over_a_non_empty_base_is_not_additive(scratch) -> None:
+	repo, tmp = scratch
+	_make_conflict(repo, {"README.md": ("# T\nValue\n", "# T\nValue 1\n", "# T\nValue 10\n")})
+	result, _ = _run(repo, tmp)
+	out = result.stdout + result.stderr
+	assert _lines(out) == ["CONFLICT_RESOLVER_ADDITIVE_PREPASS pr=585 outcome=skip reason=not_additive files=none remaining=1 tests=none"]
+	assert _unmerged(repo, "README.md")
+
+
+@pytest.mark.parametrize(("ours", "theirs"), [
+	# Both sides appended the same line, then a different one.
+	("# T\n| shared |\n| ours |\n", "# T\n| shared |\n| theirs |\n"),
+	# A prefix extension refused only by the blank-line rule.
+	("# T\nA\n", "# T\nA\n\nB\n"),
+])
+def test_append_hunks_that_would_repeat_a_shared_line_go_to_the_model(scratch, ours: str, theirs: str) -> None:
+	repo, tmp = scratch
+	_make_conflict(repo, {"README.md": ("# T\n", ours, theirs)})
+	result, _ = _run(repo, tmp)
+	out = result.stdout + result.stderr
+	assert _lines(out) == ["CONFLICT_RESOLVER_ADDITIVE_PREPASS pr=585 outcome=skip reason=not_additive files=none remaining=1 tests=none"]
+	assert _unmerged(repo, "README.md")
+
+
+def test_add_add_file_is_left_to_the_model(scratch) -> None:
+	repo, tmp = scratch
+	_make_conflict(repo, {"tests/test_new.py": (None, "import os\n\ndef test_ours():\n\tassert 1\n", "import os\n\ndef test_theirs():\n\tassert 2\n")})
+	stages = sorted({line.split()[2] for line in _git(repo, "ls-files", "-u", "-s", "--", "tests/test_new.py").stdout.splitlines()})
+	assert stages == ["2", "3"]
+	result, _ = _run(repo, tmp)
+	out = result.stdout + result.stderr
+	assert _lines(out) == ["CONFLICT_RESOLVER_ADDITIVE_PREPASS pr=585 outcome=skip reason=stage_shape files=none remaining=1 tests=none"]
+	assert _unmerged(repo, "tests/test_new.py")
+
+
 def test_non_additive_same_line_edit_goes_to_the_model_unchanged(scratch) -> None:
 	repo, tmp = scratch
 	_make_conflict(repo, {"README.md": ("Value one.\n", "Value two.\n", "Value three.\n")})

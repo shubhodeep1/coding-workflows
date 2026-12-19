@@ -2131,6 +2131,10 @@ if endpoint.startswith("repos/o/r/commits/") and endpoint.endswith("/check-runs"
 	done(os.environ.get("FAKE_GH_GATE_CHECK_RUNS", json.dumps({"total_count": 0, "check_runs": []})))
 if endpoint.startswith("repos/o/r/actions/runs?head_sha="):
 	done(os.environ.get("FAKE_GH_OWNER_RUNS", ""))
+# #11513 review: the re-arm's base-branch tip read, only when a test sets it.
+if endpoint.startswith("repos/o/r/git/ref/heads/") and jq == ".object.sha" and os.environ.get("FAKE_GH_BASE_TIP_SHA"):
+	state.setdefault("tip_reads", []).append(endpoint)
+	done(os.environ["FAKE_GH_BASE_TIP_SHA"])
 if endpoint.startswith("repos/o/r/git/ref/heads/"):
 	if not os.environ.get("FAKE_GH_OWNER_REF"):
 		json.dump(state, open(state_path, "w"))
@@ -10774,13 +10778,32 @@ def test_integration_cap_pr_mergeable_rearm_dispatches_once_per_new_main_head(tm
 	assert _rearm_lines(cap_head.stdout) == [
 		f"INTEGRATION_CONFLICT_REARM project=7 pr=300 main_sha={REARM_EPISODE_SHA} outcome=skipped reason=same_head"]
 	assert not cap_state["dispatched"]
-	assert f"main_sha={REARM_EPISODE_SHA} attempts=2 -->" in _rearm_patched_bodies(cap_state)[0]
+	assert f"main_sha={REARM_EPISODE_SHA} attempts=99 -->" in _rearm_patched_bodies(cap_state)[0]
 
 	# A newer head after a spent one gets a fresh budget.
 	newer_sha = "d" * 40
 	newer, newer_state = _rearm_run(tmp_path / "newer", newer_sha, hold_body=_rearm_patched_bodies(cap_state)[0])
 	assert f"main_sha={newer_sha} outcome=dispatched reason=new_head" in newer.stdout, newer.stdout[-3000:]
 	assert len(newer_state["dispatched"]) == 1
+
+
+def test_integration_cap_pr_mergeable_rearm_keys_on_the_base_branch_tip(tmp_path: Path) -> None:
+	"""#11513 review: a stale PR base.sha (still the cap head) does not hide a moved default branch."""
+	if not shutil.which("jq"):
+		pytest.skip("jq is required")
+	result, state = _rearm_run(tmp_path / "tip", REARM_EPISODE_SHA, FAKE_GH_BASE_TIP_SHA=REARM_NEW_SHA)
+	assert result.returncode == 0, result.stderr
+	assert state.get("tip_reads") == ["repos/o/r/git/ref/heads/main"]
+	assert _rearm_lines(result.stdout) == [
+		f"INTEGRATION_CONFLICT_REARM project=7 pr=300 main_sha={REARM_NEW_SHA} outcome=dispatched reason=new_head"]
+	assert len(state["dispatched"]) == 1
+	# A spent cap head never logs a re-arm resolve when the hold is later met.
+	spent = f"<!-- ai:integration-rearm:v1 main_sha={REARM_EPISODE_SHA} attempts=99 -->"
+	clean = {"state": "open", "merged": False, "mergeable": True, "mergeable_state": "clean"}
+	met, _ = _rearm_run(tmp_path / "met", REARM_EPISODE_SHA, hold_body="Waiting.\n\n" + spent + "\n\n" + REARM_HOLD_MARKER, facts=clean)
+	assert met.returncode == 0, met.stderr
+	assert "outcome=met reason=decide_again" in met.stdout, met.stdout[-3000:]
+	assert not _rearm_lines(met.stdout)
 
 
 def test_integration_cap_pr_mergeable_rearm_claim_failure_disabled_and_dispatch_failure(tmp_path: Path) -> None:
