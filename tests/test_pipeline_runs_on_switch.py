@@ -8,7 +8,9 @@ repository's variable PIPELINE_RUNS_ON is exactly `do-runner`; any other value,
 or none, keeps the job's previous GitHub-hosted runner. The heal and triage
 workflows, `ci.yml` (called only by this repository) and every workflow that is
 not reusable never read the variable, so the repair path and coding-workflows'
-own jobs never depend on the droplet fleet.
+own jobs never depend on the droplet fleet. The one exception is the consumer
+wrapper template jobs in ROUTED_TEMPLATE_JOBS (the hourly `ai-review.yml`
+sweeps), whose `runs-on` reads the variable with their previous pin as fallback.
 """
 
 from __future__ import annotations
@@ -102,6 +104,11 @@ def test_unrouted_workflows_never_read_the_variable(path: Path) -> None:
 def test_routed_template_jobs_read_the_caller_variable_and_no_other_template_job_does() -> None:
 	for name in sorted({name for name, _ in ROUTED_TEMPLATE_JOBS}):
 		jobs = _load(TEMPLATES_DIR / name).get("jobs") or {}
+		routed = [job_id for template, job_id in ROUTED_TEMPLATE_JOBS if template == name]
+		# Every registered job exists, and the file reads the variable only in their runs-on.
+		assert all(job_id in jobs for job_id in routed), (name, routed, sorted(jobs))
+		text = (TEMPLATES_DIR / name).read_text(encoding="utf-8")
+		assert text.count(f"vars.{VARIABLE}") == len(routed), (name, text.count(f"vars.{VARIABLE}"))
 		for job_id, job in jobs.items():
 			runs_on = job.get("runs-on")
 			if (name, job_id) in ROUTED_TEMPLATE_JOBS:
