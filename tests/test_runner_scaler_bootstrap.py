@@ -966,3 +966,21 @@ def test_each_job_reports_its_memory_and_cpu_for_droplet_sizing() -> None:
 	report = TEXT[TEXT.index("job_resources_report()"):TEXT.index("main()")]
 	assert "Running job: " in report and "boot_report runner_exited job_resources" in report
 	assert "asort(" not in report.replace("no asort()", "")  # Ubuntu's awk is mawk
+
+
+def test_size_labels_parse_and_reject_bad_entries() -> None:
+	lines: list[tuple[str, dict]] = []
+	config = from_env(
+		{"RUNNER_SCALER_SIZE_LABELS": "do-runner-4gb=s-2vcpu-4gb, do-runner-16gb=s-8vcpu-16gb,other-4gb=s-2vcpu-4gb,do-runner-ci-1=s-1vcpu-1gb,do-runner-4gb=s-1vcpu-2gb,do-runner-x=Bad_Size"},
+		lambda outcome, **fields: lines.append((outcome, fields)),
+	)
+	assert config.size_labels == (("do-runner-4gb", "s-2vcpu-4gb"), ("do-runner-16gb", "s-8vcpu-16gb"))
+	skipped = [fields["entry"] for outcome, fields in lines if outcome == "config_invalid" and fields["key"] == "RUNNER_SCALER_SIZE_LABELS"]
+	assert skipped == ["other-4gb=s-2vcpu-4gb", "do-runner-ci-1=s-1vcpu-1gb", "do-runner-4gb=s-1vcpu-2gb", "do-runner-x=Bad_Size"]
+	assert from_env({}).size_labels == ()
+
+
+def test_rebake_bakes_on_the_bake_size_when_the_app_sets_one() -> None:
+	rebake = (Path(__file__).resolve().parents[1] / "tools/runner_scaler/bootstrap/rebake.sh").read_text(encoding="utf-8")
+	main = rebake[rebake.index("main()"):]
+	assert main.index("spec_field RUNNER_SCALER_BAKE_SIZE") < main.index('SIZE="${bake_size:-${SIZE}}"') < main.index('log "ref=${ref}')
