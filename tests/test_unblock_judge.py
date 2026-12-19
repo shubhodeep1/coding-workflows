@@ -1885,7 +1885,7 @@ if "/actions/workflows/" in endpoint and endpoint.endswith("/runs"):
 	# set; otherwise they fall back to FAKE_GH_WORKFLOW_RUNS as before.
 	wf_branch = any(a.startswith("branch=") for a in args)
 	wf_plain = not any(a.startswith(("created=", "event=")) for a in args)
-	for wf_name, wf_match in (("EVER", wf_branch and wf_plain), ("RECENT", not wf_branch)):
+	for wf_name, wf_match in (("EVER", wf_branch and wf_plain), ("RECENT", not wf_branch and wf_plain)):
 		if not wf_match:
 			continue
 		if os.environ.get(f"FAKE_GH_FAIL_WORKFLOW_RUNS_{wf_name}"):
@@ -10852,11 +10852,13 @@ def test_workflow_run_hold_wrong_branch_corrected(tmp_path: Path) -> None:
 	# Filtered read on main, check 1, check 2, then the corrected ref is checked now.
 	reads = _workflow_run_reads(state)
 	assert len(reads) == 4, reads
-	assert "branch=main" in reads[1] and "per_page=5" in reads[1] and not any(a.startswith("created=") for a in reads[1])
+	assert "branch=main" in reads[1] and "per_page=30" in reads[1] and not any(a.startswith("created=") for a in reads[1])
 	assert not any(a.startswith("branch=") for a in reads[2]) and "per_page=100" in reads[2]
 	assert "branch=stable" in reads[3] and "status=completed" in reads[3]
 	assert f"op=hold hold=workflow_run ref={new_ref} outcome=holding" in result.stdout
 	assert state["patched"][-1][1]["body"].endswith(f"ref={new_ref} -->")
+	# The later patch of the same run keeps the reason for the move.
+	assert "has never run on `main`" in state["patched"][-1][1]["body"]
 	assert not any(p[1]["body"].rstrip().endswith(f"ref={WRONG_BRANCH_REF} -->") for p in state["patched"])
 	assert state["comments"] == []
 
@@ -10873,6 +10875,8 @@ def test_workflow_run_hold_wrong_branch_rejected(tmp_path: Path) -> None:
 	hold_patches = [p[1]["body"] for p in state["patched"] if p[0] == "repos/o/r/issues/comments/321"]
 	assert hold_patches and hold_patches[0].endswith(f"<!-- ai:unblock-wait:v1 item=7 hold=workflow_run ref={WRONG_BRANCH_REF} expired -->")
 	assert not any(body.endswith(f"ref={WRONG_BRANCH_REF} -->") for body in hold_patches)
+	# The expiry comment names the branches the workflow runs on.
+	assert "(`promote-candidate`, `stable`)" in hold_patches[0]
 
 
 def test_workflow_run_hold_branch_check_fails_open(tmp_path: Path) -> None:
@@ -10933,13 +10937,25 @@ def test_workflow_run_wait_record_wrong_branch_never_posted_open(tmp_path: Path)
 	assert "`promote-candidate`, `stable`" in body
 	assert body.rstrip().splitlines()[-1] == f"<!-- ai:unblock-wait:v1 item=7 hold=workflow_run ref={WRONG_BRANCH_REF} expired -->"
 	assert not any(c["body"].rstrip().endswith(open_wrong) for c in state["comments"])
+	# One branch a hold cannot name: the comment says so, not "1 other branches".
+	result, state = _judge(_subdir(tmp_path, "reject-invalid"), ISSUE, verdict=verdict, FAKE_GH_WORKFLOW_RUNS_EVER=_branch_runs(),
+		FAKE_GH_WORKFLOW_RUNS_RECENT=_branch_runs(("a..b", "push", "o/r")))
+	assert "UNBLOCK_HOLD_BRANCH_REJECTED item=7 file=test-and-mark-stable.yml branch=main observed=1" in result.stdout, \
+		result.stdout + result.stderr
+	body = state["comments"][0]["body"]
+	assert "all on one other branch, whose name a hold cannot use" in body and "other branches" not in body
+	# A failed post of the corrected hold logs no correction.
+	result, state = _judge(_subdir(tmp_path, "correct-post-fail"), ISSUE, verdict=verdict, FAKE_GH_WORKFLOW_RUNS_EVER=_branch_runs(),
+		FAKE_GH_WORKFLOW_RUNS_RECENT=_branch_runs(("stable", "push", "o/r")), FAKE_GH_FAIL_HOLD="1")
+	assert "UNBLOCK_HOLD_BRANCH_CORRECTED" not in result.stdout, result.stdout + result.stderr
+	assert "verdict=wait outcome=skip reason=record_failed" in result.stdout
 	# The branch has runs: recorded unchanged, with check 1 only.
 	result, state = _judge(_subdir(tmp_path, "keep"), ISSUE, verdict=verdict,
 		FAKE_GH_WORKFLOW_RUNS_EVER=_branch_runs(("main", "push", "o/r")), FAKE_GH_WORKFLOW_RUNS_RECENT=_branch_runs(("stable", "push", "o/r")))
 	assert f"verdict=wait op=hold hold=workflow_run ref={WRONG_BRANCH_REF} outcome=held" in result.stdout, result.stdout + result.stderr
 	assert "UNBLOCK_HOLD_BRANCH_" not in result.stdout
 	reads = _workflow_run_reads(state)
-	assert len(reads) == 1 and "branch=main" in reads[0] and "per_page=5" in reads[0], reads
+	assert len(reads) == 1 and "branch=main" in reads[0] and "per_page=30" in reads[0], reads
 	# A failed read keeps the verdict's branch (fail open).
 	result, state = _judge(_subdir(tmp_path, "fail"), ISSUE, verdict=verdict, FAKE_GH_FAIL_WORKFLOW_RUNS_EVER="1")
 	assert f"ref={WRONG_BRANCH_REF} outcome=held" in result.stdout and "UNBLOCK_HOLD_BRANCH_" not in result.stdout

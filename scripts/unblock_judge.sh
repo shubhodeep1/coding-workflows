@@ -722,7 +722,7 @@ unblock_workflow_run_condition()
 
 # Issue #11512: one projected runs read of workflow file $3 for the
 # workflow_run branch check, cached in cache file $1 under key $2. With branch
-# $4 it asks whether the workflow ever ran there (newest 5, no time or status
+# $4 it asks whether the workflow ever ran there (newest 30, no time or status
 # filter); without it, it lists the newest 100 runs on any branch. Prints
 # {runs: [{repo, event, branch}]}, or nothing for a failed or malformed read
 # (never cached).
@@ -737,7 +737,9 @@ unblock_workflow_run_branch_read()
 		printf '%s\n' "${wb_runs}"
 		return 0
 	fi
-	[ -n "${wb_branch}" ] && wb_query=(-f branch="${wb_branch}" -F per_page=5)
+	# 30, not 5: fork pull request runs on a branch of the same name are not
+	# evidence and must not fill the page that answers "did it ever run here".
+	[ -n "${wb_branch}" ] && wb_query=(-f branch="${wb_branch}" -F per_page=30)
 	# API hygiene (CLAUDE.md §14): calls audited in this script:
 	# unblock_workflow_run_condition lists this workflow's runs too, but only
 	# on the hold's branch, with status=completed and created>=<hold time minus
@@ -806,6 +808,22 @@ unblock_workflow_run_branch_check()
 		<<< "${wb_json}" 2>/dev/null | head -n 1 || true)"
 	[ -n "${wb_json}" ] || wb_json='{"decision":"keep","reason":"helper_failed"}'
 	printf '%s\n' "${wb_json}"
+}
+
+# Issue #11512: one sentence for a comment on why a workflow_run hold on file
+# $2 and branch $3 was rejected, from the branch-check JSON $1. The wording
+# follows the helper's reason, and only names that pass the branch rule are shown.
+unblock_workflow_run_branch_reject_note()
+{
+	local rn_json="$1" rn_file="$2" rn_branch="$3" rn_count rn_names
+	rn_count="$(jq -r '.observed_count // 0' <<< "${rn_json}" 2>/dev/null | tr -cd '0-9' | cut -c1-6)"
+	rn_names="$(jq -r '[.observed[]? | select(type == "string" and test("^[A-Za-z0-9._/-]{1,100}$")) | "`" + . + "`"] | join(", ")' \
+		<<< "${rn_json}" 2>/dev/null || true)"
+	if [ "$(jq -r '.reason // ""' <<< "${rn_json}" 2>/dev/null || true)" = "invalid_branch" ]; then
+		printf '%s\n' "Workflow \`${rn_file}\` has never run on \`${rn_branch}\`; its recent runs are all on one other branch${rn_names:+ (${rn_names})}, whose name a hold cannot use."
+	else
+		printf '%s\n' "Workflow \`${rn_file}\` has never run on \`${rn_branch}\`; its recent runs are on ${rn_count:-0} other branches${rn_names:+ (${rn_names})}."
+	fi
 }
 
 # Phase 6 (R4a, #9967) hold switches: on unless the value is `false`
@@ -4655,6 +4673,9 @@ ${step_escalation_marker}" >/dev/null 2>&1; then
 			# moves the hold there (same comment, so created_at stays the bound)
 			# and checks it again now; several branches end it (cannot_be_met),
 			# so the judge decides again. Anything unclear keeps the hold.
+			# hold_wb_note carries the reason into every later patch of this
+			# hold in this run, so the final comment still says why.
+			local hold_wb_note=""
 			if [ "${hold_kind}" = "workflow_run" ] && [ "${hold_status}" = "unmet" ] \
 				&& [ -f "${RUNTIME_DIR}/hold_workflow_run_branch_unseen" ]; then
 				local hold_wb_json hold_wb_decision hold_wb_file hold_wb_branch hold_wb_to="" hold_wb_line="" hold_wb_count
@@ -4670,7 +4691,8 @@ ${step_escalation_marker}" >/dev/null 2>&1; then
 							hold_wb_line="$(unblock_py "${SUPPORT_DIR}/scripts/unblock_ledger.py" hold-marker --item "${ITEM}" --kind workflow_run \
 								--ref "${hold_wb_file}@${hold_wb_to}" 2>/dev/null | jq -r '.marker // empty' 2>/dev/null || true)"
 						fi
-						if [ -n "${hold_wb_line}" ] && unblock_patch_comment "${hold_id}" "Waiting for $(unblock_hold_description workflow_run "${hold_wb_file}@${hold_wb_to}"). Workflow \`${hold_wb_file}\` has never run on \`${hold_wb_branch}\` and its recent runs are all on \`${hold_wb_to}\`, so the unblock judge moved this hold to that branch. This hold uses no round. Last checked ${now}.
+						hold_wb_note="Workflow \`${hold_wb_file}\` has never run on \`${hold_wb_branch}\` and its recent runs are all on \`${hold_wb_to}\`, so the unblock judge moved this hold to that branch."
+						if [ -n "${hold_wb_line}" ] && unblock_patch_comment "${hold_id}" "Waiting for $(unblock_hold_description workflow_run "${hold_wb_file}@${hold_wb_to}"). ${hold_wb_note} This hold uses no round. Last checked ${now}.
 
 ${hold_wb_line}"; then
 							echo "UNBLOCK_HOLD_BRANCH_CORRECTED item=${ITEM} file=${hold_wb_file} from=${hold_wb_branch} to=${hold_wb_to}"
@@ -4681,12 +4703,15 @@ ${hold_wb_line}"; then
 							hold_status="$(unblock_hold_condition "${hold_kind}" "${hold_ref}" "${hold_at}")"
 						else
 							# The hold stays on its old branch; the next run tries again.
+							hold_wb_note=""
 							unblock_log "item=${ITEM} op=hold hold=${hold_kind} ref=${hold_ref} outcome=skip reason=hold_refresh_failed"
 						fi
 						;;
 					reject)
 						hold_wb_count="$(jq -r '.observed_count // 0' <<< "${hold_wb_json}" 2>/dev/null | tr -cd '0-9' | cut -c1-6)"
 						echo "UNBLOCK_HOLD_BRANCH_REJECTED item=${ITEM} file=${hold_wb_file} branch=${hold_wb_branch} observed=${hold_wb_count:-0}"
+						# Named in the expiry comment so the judge does not pick it again.
+						hold_wb_note="$(unblock_workflow_run_branch_reject_note "${hold_wb_json}" "${hold_wb_file}" "${hold_wb_branch}")"
 						# The impossible arm below ends the hold (cannot_be_met).
 						hold_status="impossible"
 						;;
@@ -4738,7 +4763,7 @@ ${hold_wb_line}"; then
 						unblock_log "item=${ITEM} op=hold hold=${hold_kind} ref=${hold_ref} outcome=skip reason=followup_failed"
 						return 0
 					fi
-					unblock_patch_comment "${hold_id}" "Waited for ${hold_desc}; the unblock judge posted this item's resume command.
+					unblock_patch_comment "${hold_id}" "Waited for ${hold_desc}; the unblock judge posted this item's resume command.${hold_wb_note:+ ${hold_wb_note}}
 
 <!-- ai:unblock-wait:v1 item=${ITEM} hold=${hold_kind} ref=${hold_ref}${hold_done_token} done -->" \
 						|| unblock_log "item=${ITEM} op=hold hold=${hold_kind} ref=${hold_ref} outcome=skip reason=hold_refresh_failed"
@@ -4757,7 +4782,7 @@ ${hold_wb_line}"; then
 						# Issue #11273: a pr_mergeable hold keeps naming the files and the merge.
 						local hold_cap_unknown_text=""
 						[ "${hold_kind}" = "pr_mergeable" ] && hold_cap_unknown_text="$(unblock_integration_cap_hold_text)"
-						unblock_patch_comment "${hold_id}" "Waiting for ${hold_desc}; the condition could not be read this time, so the unblock judge checks again later.${hold_cap_unknown_text:+ ${hold_cap_unknown_text}} This hold uses no round. Last checked ${now}.
+						unblock_patch_comment "${hold_id}" "Waiting for ${hold_desc}; the condition could not be read this time, so the unblock judge checks again later.${hold_cap_unknown_text:+ ${hold_cap_unknown_text}}${hold_wb_note:+ ${hold_wb_note}} This hold uses no round. Last checked ${now}.
 
 <!-- ai:unblock-wait:v1 item=${ITEM} hold=${hold_kind} ref=${hold_ref}${hold_delivers_token} -->" \
 							|| unblock_log "item=${ITEM} op=hold hold=${hold_kind} ref=${hold_ref} outcome=skip reason=hold_refresh_failed"
@@ -4771,7 +4796,7 @@ ${hold_wb_line}"; then
 						# Issue #11273: a pr_mergeable hold keeps naming the conflicting files and the merge.
 						local hold_cap_text=""
 						[ "${hold_kind}" = "pr_mergeable" ] && hold_cap_text="$(unblock_integration_cap_hold_text)"
-						unblock_patch_comment "${hold_id}" "Waiting for ${hold_desc}. $(unblock_hold_resume_hint "${hold_kind}" "${hold_ref}" "${hold_cap_text}") This hold uses no round. Last checked ${now}.
+						unblock_patch_comment "${hold_id}" "Waiting for ${hold_desc}. $(unblock_hold_resume_hint "${hold_kind}" "${hold_ref}" "${hold_cap_text}")${hold_wb_note:+ ${hold_wb_note}} This hold uses no round. Last checked ${now}.
 
 <!-- ai:unblock-wait:v1 item=${ITEM} hold=${hold_kind} ref=${hold_ref}${hold_delivers_token} -->" \
 							|| unblock_log "item=${ITEM} op=hold hold=${hold_kind} ref=${hold_ref} outcome=skip reason=hold_refresh_failed"
@@ -4802,7 +4827,7 @@ ${hold_wb_line}"; then
 				*) hold_reason="waits_disabled" ;;
 			esac
 			if [ "${hold_status}" != "escalated" ] && [ "${hold_status}" != "met_decide_again" ]; then
-				unblock_patch_comment "${hold_id}" "Stopped waiting for ${hold_desc} (${hold_reason}); the unblock judge decides again.
+				unblock_patch_comment "${hold_id}" "Stopped waiting for ${hold_desc} (${hold_reason}); the unblock judge decides again.${hold_wb_note:+ ${hold_wb_note}}
 
 <!-- ai:unblock-wait:v1 item=${ITEM} hold=${hold_kind} ref=${hold_ref}${hold_delivers_token} expired -->" \
 					|| unblock_log "item=${ITEM} op=hold hold=${hold_kind} ref=${hold_ref} outcome=skip reason=hold_refresh_failed"
@@ -5236,8 +5261,10 @@ ${invalid_marker}" >/dev/null 2>&1 || invalid_record_rc=$?
 		# recorded as an open hold: one other branch in its recent runs replaces
 		# it; several end the wait at once (an already-expired marker keeps the
 		# scan throttle and MAX_HOLDS_PER_ITEM working). Unclear evidence keeps it.
+		# The CORRECTED line is logged only once the corrected hold is posted.
+		local wait_wb_corrected=""
 		if [ "${hold_kind}" = "workflow_run" ] && [[ "${hold_ref}" == *@* ]]; then
-			local wait_wb_json wait_wb_decision wait_wb_file wait_wb_branch wait_wb_to wait_wb_count wait_wb_names wait_wb_line
+			local wait_wb_json wait_wb_decision wait_wb_file wait_wb_branch wait_wb_to wait_wb_count wait_wb_note wait_wb_line
 			wait_wb_file="${hold_ref%%@*}"
 			wait_wb_branch="${hold_ref#*@}"
 			wait_wb_json="$(unblock_workflow_run_branch_check "${wait_wb_file}" "${wait_wb_branch}")"
@@ -5247,20 +5274,19 @@ ${invalid_marker}" >/dev/null 2>&1 || invalid_record_rc=$?
 					wait_wb_to="$(jq -r '.to // ""' <<< "${wait_wb_json}" 2>/dev/null || true)"
 					if [ -n "${wait_wb_to}" ]; then
 						# hold-marker below validates the corrected ref.
-						echo "UNBLOCK_HOLD_BRANCH_CORRECTED item=${ITEM} file=${wait_wb_file} from=${wait_wb_branch} to=${wait_wb_to}"
+						wait_wb_corrected="UNBLOCK_HOLD_BRANCH_CORRECTED item=${ITEM} file=${wait_wb_file} from=${wait_wb_branch} to=${wait_wb_to}"
 						hold_ref="${wait_wb_file}@${wait_wb_to}"
 					fi
 					;;
 				reject)
 					wait_wb_count="$(jq -r '.observed_count // 0' <<< "${wait_wb_json}" 2>/dev/null | tr -cd '0-9' | cut -c1-6)"
-					wait_wb_names="$(jq -r '[.observed[]? | select(type == "string" and test("^[A-Za-z0-9._/-]{1,100}$")) | "`" + . + "`"] | join(", ")' \
-						<<< "${wait_wb_json}" 2>/dev/null || true)"
+					wait_wb_note="$(unblock_workflow_run_branch_reject_note "${wait_wb_json}" "${wait_wb_file}" "${wait_wb_branch}")"
 					echo "UNBLOCK_HOLD_BRANCH_REJECTED item=${ITEM} file=${wait_wb_file} branch=${wait_wb_branch} observed=${wait_wb_count:-0}"
 					wait_wb_line="$(unblock_py "${SUPPORT_DIR}/scripts/unblock_ledger.py" hold-marker --item "${ITEM}" --kind workflow_run \
 						--ref "${hold_ref}" --state expired 2>/dev/null | jq -r '.marker // empty' 2>/dev/null || true)"
 					if [ -z "${wait_wb_line}" ] || ! gh api "repos/${REPOSITORY}/issues/${ITEM}/comments" -f body="## Unblock judge: \`wait\` not recorded
 
-The judge asked to wait for $(unblock_hold_description workflow_run "${hold_ref}"), but workflow \`${wait_wb_file}\` has never run on \`${wait_wb_branch}\`; its recent runs are on ${wait_wb_count:-0} other branches${wait_wb_names:+ (${wait_wb_names})}. Nothing is resumed; the unblock judge decides again later.
+The judge asked to wait for $(unblock_hold_description workflow_run "${hold_ref}"). ${wait_wb_note} Nothing is resumed; the unblock judge decides again later.
 
 ${wait_wb_line}" >/dev/null 2>&1; then
 						unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fingerprint=${fp} verdict=wait outcome=skip reason=record_failed"
@@ -5335,6 +5361,7 @@ ${met_hold_line}" >/dev/null 2>&1; then
 			return 0
 		fi
 		unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fingerprint=${fp} verdict=wait op=hold hold=${hold_kind} ref=${hold_ref} outcome=held"
+		[ -z "${wait_wb_corrected}" ] || echo "${wait_wb_corrected}"
 		# Issue #10754: a hold on a non-retryable capped PR head changes nothing
 		# the review gate sees, so the stall is never silent: warn once per hold.
 		if [ "${head_cap_non_retryable:-false}" = "true" ]; then
