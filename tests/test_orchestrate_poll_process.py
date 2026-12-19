@@ -344,12 +344,86 @@ def _rewrite_cmd_for_sandbox(cmd: list, sandbox: Path) -> list:
 	return rewritten
 
 
+# Issue #11504: how many trailing stderr lines the timeout diagnostic repeats
+# under `stderr tail:` so the poller's last step is visible at a glance.
+_POLLER_STALL_STDERR_TAIL_LINES = 20
+
+
+def _poller_process_tree_snapshot(pgid: int) -> tuple[list[str], str]:
+	"""Return ``(rows, step)`` for the processes in process group ``pgid``.
+
+	Issue #11504: when a poller test hits the harness timeout, the failure
+	message names what the poller was waiting on. ``rows`` are the raw
+	``ps`` rows (``pid ppid pgid etime args``, each capped at 300 chars) of
+	the group; ``step`` is the command line of the most recently started
+	process (smallest elapsed time), newlines stripped and capped at 200
+	chars. Fails open: if ``ps`` is missing, errors, or its ``etime`` column
+	cannot be parsed, ``step`` is ``"unavailable"``. Only command lines are
+	read, never environment variables.
+	"""
+	try:
+		ps_proc = subprocess.run(
+			["ps", "-eo", "pid=,ppid=,pgid=,etime=,args="],
+			capture_output=True,
+			text=True,
+			timeout=5,
+			check=False,
+		)
+	except (OSError, subprocess.SubprocessError):
+		return [], "unavailable"
+	if ps_proc.returncode != 0:
+		return [], "unavailable"
+	rows: list[str] = []
+	newest: tuple[int, int, str] | None = None
+	parse_failed = False
+	for ps_line in ps_proc.stdout.splitlines():
+		fields = ps_line.split(None, 4)
+		if len(fields) < 4:
+			continue
+		try:
+			row_pid = int(fields[0])
+			row_pgid = int(fields[2])
+		except ValueError:
+			continue
+		if row_pgid != pgid:
+			continue
+		row_args = fields[4] if len(fields) > 4 else ""
+		if row_args.startswith("ps -eo pid="):
+			continue
+		rows.append(ps_line.strip()[:300])
+		try:
+			etime_text = fields[3]
+			etime_days = 0
+			if "-" in etime_text:
+				day_text, etime_text = etime_text.split("-", 1)
+				etime_days = int(day_text)
+			etime_parts = [int(part) for part in etime_text.split(":")]
+			if not 1 <= len(etime_parts) <= 3:
+				raise ValueError(fields[3])
+			etime_seconds = 0
+			for part in etime_parts:
+				etime_seconds = etime_seconds * 60 + part
+			etime_seconds += etime_days * 86400
+		except ValueError:
+			parse_failed = True
+			continue
+		# Smallest elapsed time wins; on a tie the higher pid started later.
+		candidate = (etime_seconds, -row_pid, row_args)
+		if newest is None or candidate[:2] < newest[:2]:
+			newest = candidate
+	if parse_failed or newest is None:
+		return rows, "unavailable"
+	step = " ".join(newest[2].splitlines()).strip()[:200]
+	return rows, step or "unavailable"
+
+
 def _run_poller_subprocess(
 	cmd: list,
 	*,
 	cwd: str | None = None,
 	env: dict,
 	sandbox: Path | None = None,
+	timeout_sec: float | None = None,
 ) -> subprocess.CompletedProcess:
 	"""Run the poller under test in an isolated sandbox directory with a
 	bounded timeout, reaping the whole process group on timeout.
@@ -379,8 +453,16 @@ def _run_poller_subprocess(
 	sandbox state after the run may pre-stage and pass a ``sandbox``
 	path; otherwise one is auto-created per call and removed when the
 	call returns.
+
+	``timeout_sec`` defaults to ``POLLER_SUBPROCESS_TIMEOUT_SEC``. On a
+	timeout the ``AssertionError`` keeps its first line
+	(``poller did not exit within Ns; process group killed``) and adds a
+	``POLLER_TEST_STALL elapsed_sec=.. timeout_sec=.. step=.. procs=..``
+	line, the poller's process tree and its last stderr lines (issue
+	#11504), before the full stdout and stderr.
 	"""
 	del cwd  # explicit: sandbox always overrides caller cwd
+	effective_timeout_sec = POLLER_SUBPROCESS_TIMEOUT_SEC if timeout_sec is None else float(timeout_sec)
 	owns_sandbox = False
 	if sandbox is None:
 		sandbox = Path(tempfile.mkdtemp(prefix="poller-sandbox-"))
@@ -400,6 +482,7 @@ def _run_poller_subprocess(
 		env["PWD"] = str(sandbox)
 		env.pop("OLDPWD", None)
 		cmd = _rewrite_cmd_for_sandbox(cmd, sandbox)
+		poller_started_monotonic = time.monotonic()
 		proc = subprocess.Popen(
 			cmd,
 			cwd=str(sandbox),
@@ -410,8 +493,12 @@ def _run_poller_subprocess(
 			start_new_session=True,
 		)
 		try:
-			stdout, stderr = proc.communicate(timeout=POLLER_SUBPROCESS_TIMEOUT_SEC)
+			stdout, stderr = proc.communicate(timeout=effective_timeout_sec)
 		except subprocess.TimeoutExpired:
+			# Issue #11504: snapshot what the group is running before the kill,
+			# so the failure names the step the poller was stuck in.
+			stall_rows, stall_step = _poller_process_tree_snapshot(proc.pid)
+			stall_elapsed_sec = time.monotonic() - poller_started_monotonic
 			# Kill the entire process group, not just the direct child, so the
 			# bash -> bash -> sleep descendants observed in hung jobs get reaped.
 			try:
@@ -422,9 +509,18 @@ def _run_poller_subprocess(
 				stdout, stderr = proc.communicate(timeout=5)
 			except subprocess.TimeoutExpired:
 				stdout, stderr = "", ""
+			stdout = stdout or ""
+			stderr = stderr or ""
+			stall_stderr_tail = "\n".join(stderr.splitlines()[-_POLLER_STALL_STDERR_TAIL_LINES:])
+			stall_tree_text = "\n".join(stall_rows) if stall_rows else "(none)"
 			raise AssertionError(
 				"poller did not exit within "
-				f"{POLLER_SUBPROCESS_TIMEOUT_SEC:.0f}s; process group killed\n"
+				f"{effective_timeout_sec:.0f}s; process group killed\n"
+				f"POLLER_TEST_STALL elapsed_sec={int(stall_elapsed_sec)} "
+				f"timeout_sec={int(effective_timeout_sec)} step={stall_step} "
+				f"procs={len(stall_rows)}\n"
+				f"process tree:\n{stall_tree_text}\n"
+				f"stderr tail:\n{stall_stderr_tail}\n"
 				f"stdout:\n{stdout}\n"
 				f"stderr:\n{stderr}"
 			)
@@ -447,6 +543,33 @@ def _run_poller_subprocess(
 	finally:
 		if owns_sandbox:
 			shutil.rmtree(sandbox, ignore_errors=True)
+
+
+def test_run_poller_subprocess_timeout_emits_stall_diagnostic():
+	"""Issue #11504: a poller that outlives the harness timeout fails with the
+	unchanged first line plus a POLLER_TEST_STALL line naming the step it was
+	stuck in, its process tree and the tail of its stderr."""
+	with tempfile.TemporaryDirectory(prefix="poller-stall-diag-") as stall_tmp:
+		raised = None
+		try:
+			_run_poller_subprocess(
+				["bash", "-c", "echo started >&2; sleep 30"],
+				env=dict(os.environ),
+				sandbox=Path(stall_tmp),
+				timeout_sec=2,
+			)
+		except AssertionError as exc:
+			raised = str(exc)
+	assert raised is not None, "expected the 2s timeout to raise AssertionError"
+	assert raised.startswith("poller did not exit within 2s; process group killed\n"), raised[:500]
+	assert "POLLER_TEST_STALL elapsed_sec=" in raised, raised[:2000]
+	assert " timeout_sec=2 " in raised, raised[:2000]
+	stall_line = next(line for line in raised.splitlines() if line.startswith("POLLER_TEST_STALL "))
+	if "step=unavailable" not in stall_line:
+		assert "step=sleep 30" in stall_line, stall_line
+	assert "process tree:\n" in raised
+	tail_section = raised.split("stderr tail:\n", 1)[1].split("\nstdout:\n", 1)[0]
+	assert "started" in tail_section, raised[:2000]
 
 
 def test_judge_reasoning_effort_uses_configured_value_without_downgrade():
@@ -3741,6 +3864,57 @@ if args and args[0] == 'fetch':
 					sys.exit(update_ref.returncode)
 				sys.exit(1)
 
+# Issue #11504: the fake never lets a test reach a network remote. The
+# multi-refspec branch above counts option flags such as `--quiet` as
+# refspecs, so `git fetch --quiet origin main` (activation verify) and the
+# heal probe's `git fetch --no-tags --quiet origin A B` fell through to real
+# git and fetched the sandbox's https://github.com/... origin with no timeout,
+# which hung poller tests until the 180s harness kill in CI. A pass-through
+# fetch/pull/push/ls-remote whose remote is a network URL now fails fast with
+# exit 128 (the outcome the fetch of the non-existent sandbox repo always had)
+# and is recorded under `git_network_blocked_calls`. Local-path and file://
+# remotes still reach real git, so tests passing a local origin_url keep
+# working. The multi-refspec parser is left as it is on purpose: emulating the
+# `--quiet` fetches would turn the heal probe's failing fetch into a clean
+# merge-tree result and change what the conflict tests exercise.
+_MOCK_GIT_NETWORK_SUBCOMMANDS = ('fetch', 'pull', 'push', 'ls-remote')
+if args and args[0] in _MOCK_GIT_NETWORK_SUBCOMMANDS and '--get-url' not in args[1:]:
+	import re as _mock_git_re
+	_mock_git_network_url_re = _mock_git_re.compile(r'^(?:(?:https?|ssh|git)://|[^/\s]+@[^:/\s]+:)')
+
+	def _mock_git_configured_remote_url(remote_name):
+		looked_up = subprocess.run(
+			[real_git, *global_opts, 'config', '--get', f'remote.{remote_name}.url'],
+			capture_output=True,
+			text=True,
+		)
+		return looked_up.stdout.strip() if looked_up.returncode == 0 else ''
+
+	_mock_git_target_url = None
+	for _mock_git_token in args[1:]:
+		if _mock_git_token.startswith('-'):
+			continue
+		if _mock_git_network_url_re.match(_mock_git_token) or _mock_git_token.startswith('file://'):
+			_mock_git_target_url = _mock_git_token
+			break
+		_mock_git_named_url = _mock_git_configured_remote_url(_mock_git_token)
+		if _mock_git_named_url:
+			_mock_git_target_url = _mock_git_named_url
+			break
+		if _mock_git_token.startswith(('/', './', '../')) or os.path.isdir(_mock_git_token):
+			_mock_git_target_url = _mock_git_token
+			break
+		# Otherwise an option value (`--depth 1`) or a refspec: keep looking.
+	if _mock_git_target_url is None:
+		_mock_git_target_url = _mock_git_configured_remote_url('origin')
+	if _mock_git_network_url_re.match(_mock_git_target_url or ''):
+		store.setdefault('git_network_blocked_calls', []).append(list(raw_args))
+		_mock_store_write_atomic(store_path, json.dumps(store))
+		sys.stderr.write(
+			'POLLER_TEST_NETWORK_GIT_BLOCKED args=' + ' '.join(raw_args)[:300] + '\n'
+		)
+		sys.exit(128)
+
 # The store is not touched past this point; let a concurrent fake (for
 # example a `done < <(git diff ...)` loop body) run while real git works.
 _mock_store_lock_release()
@@ -4376,6 +4550,7 @@ sys.exit(proc.returncode)
 		result["api_calls"] = result.get("api_calls", [])
 		result["release_dispatches"] = result.get("release_dispatches", [])
 		result["heal_dispatches"] = result.get("heal_dispatches", [])
+		result["git_network_blocked_calls"] = result.get("git_network_blocked_calls", [])
 		result["issue_body_edit_calls"] = result.get("issue_body_edit_calls", [])
 		result["commit_status_posts"] = result.get("commit_status_posts", [])
 		result["pr_ready_calls"] = result.get("pr_ready_calls", [])
@@ -4670,8 +4845,16 @@ def test_security_pass_audit_input_rejection_is_not_reported_as_engine_outage() 
 
 	CI runs this module through main(), which calls every test as func(), so
 	the phases loop here instead of using pytest.mark.parametrize (see
-	test_custom_runner_tests_need_no_pytest_arguments)."""
-	for input_phase in (
+	test_custom_runner_tests_need_no_pytest_arguments).
+
+	Issue #11504: seven full poller runs took about 143s. Every per-phase
+	assertion is still made, split three ways: the classification of all
+	seven phases through the `case` arm of run_security_pass_inline, the
+	comment's `last audit error:` text for all seven through
+	security_pass_report_audit_stderr, and the fail-closed state, labels and
+	comment end to end for one phase of each family (input check and
+	preflight)."""
+	input_phases = (
 		"oversized-scope",
 		"diff-scope",
 		"prior-findings",
@@ -4679,18 +4862,61 @@ def test_security_pass_audit_input_rejection_is_not_reported_as_engine_outage() 
 		"project-spec-preflight",
 		"prior-findings-preflight",
 		"waived-findings-preflight",
-	):
-		audit_stderr = (
+	)
+
+	def _input_phase_audit_stderr(input_phase: str) -> str:
+		return (
 			f"security-audit: phase={input_phase} cwd=/w path=/w "
 			"error=::error::CODEX_ISOLATION\\ export-oversized\\ rejected\n"
 		)
+
+	# Classification, all seven phases: they share the audit_input_rejected
+	# arm, and only the default arm reports engine_unavailable.
+	poller = POLLER_SCRIPT.read_text(encoding="utf-8")
+	security_runner = poller.split("run_security_pass_inline() {", 1)[1].split("\n}", 1)[0]
+	input_arm_lines = [
+		line for line in security_runner.splitlines()
+		if line.strip().endswith(")") and "oversized-scope|" in line
+	]
+	assert len(input_arm_lines) == 1, input_arm_lines
+	assert set(input_arm_lines[0].strip()[:-1].split("|")) == set(input_phases)
+	after_input_arm = security_runner.split(input_arm_lines[0], 1)[1]
+	default_arm_match = re.search(r"\n[ \t]*\*\)\n", after_input_arm)
+	assert default_arm_match is not None, after_input_arm[:2000]
+	input_arm_body = after_input_arm[:default_arm_match.start()]
+	default_arm_body = after_input_arm[default_arm_match.end():].split("esac", 1)[0]
+	input_fail_closed = input_arm_body[input_arm_body.index("security_pass_fail_closed "):].splitlines()[0]
+	assert input_fail_closed.startswith('security_pass_fail_closed "audit_input_rejected" '), input_fail_closed
+	assert "rejected its input before any model ran (exit status ${security_pass_audit_rc};" in input_fail_closed
+	assert "last audit error: \\`${security_pass_audit_failure_summary}\\`" in input_fail_closed
+	assert "This is not an engine outage" in input_fail_closed
+	assert 'security_pass_fail_closed "engine_unavailable"' not in input_arm_body
+	assert 'security_pass_fail_closed "engine_unavailable"' in default_arm_body
+
+	# Comment text, all seven phases: the summary that fills `last audit
+	# error:` names the phase.
+	report_function = _extract_bash_function(poller, "security_pass_report_audit_stderr() {")
+	with tempfile.TemporaryDirectory(prefix="security-pass-input-phase-") as phase_tmp:
+		for input_phase in input_phases:
+			phase_stderr_path = Path(phase_tmp) / f"{input_phase}.stderr"
+			phase_stderr_path.write_text(_input_phase_audit_stderr(input_phase), encoding="utf-8")
+			report = _run_bash_snippet(
+				report_function + '\nsecurity_pass_report_audit_stderr "${SECURITY_PASS_UNIT_STDERR_PATH}" 1\n',
+				{"TRACKING_NUM": "192", "SECURITY_PASS_UNIT_STDERR_PATH": str(phase_stderr_path)},
+			)
+			assert report.returncode == 0, (input_phase, report.stderr)
+			assert report.stdout.startswith(f"phase {input_phase}, error "), (input_phase, report.stdout)
+			assert "SECURITY_PASS_AUDIT_STDERR tracking_issue=192 rc=1 lines=1" in report.stderr, input_phase
+
+	# End to end, one phase of each family.
+	for input_phase in ("oversized-scope", "waived-findings-preflight"):
 		result = _run_poller(
 			state=_security_pass_audit_tree_state(),
 			enable_validation="false",
 			max_validate_cycles="3",
 			enable_security_pass="true",
 			security_audit_exit_code=1,
-			security_audit_stderr=audit_stderr,
+			security_audit_stderr=_input_phase_audit_stderr(input_phase),
 			issue_labels={10: ["ai:merged"]},
 			existing_branches=["main", "orchestrator/project-192"],
 		)
@@ -13942,6 +14168,12 @@ def test_final_merge_conflict_sets_merge_conflict_status():
 		f"expected a review workflow dispatch for final PR #351 "
 		f"(via heal_integration_branch_conflict), "
 		f"got: {result['review_dispatches']}"
+	)
+	# Issue #11504: the heal probe's `git fetch --no-tags --quiet origin ...`
+	# used to reach the sandbox's GitHub origin through the fake git and hang
+	# CI until the 180s kill. The fake now refuses it with exit 128.
+	assert any("fetch" in call for call in result["git_network_blocked_calls"]), (
+		result["git_network_blocked_calls"]
 	)
 
 
@@ -26502,6 +26734,15 @@ def test_managed_stall_recovery_reconciles_merged_pr_with_stale_merge_train_labe
 	assert "ai:done" not in result["issues"]["10"]["labels"]
 	assert result["latest_state"]["waves"][0]["issues"][0]["status"] == "merged"
 	assert "reason=merge_train_queued pr=88" not in result["stdout"]
+	# Issue #11504: activation verify's `git fetch --quiet origin main` used
+	# to reach the sandbox's GitHub origin through the fake git and hang CI
+	# until the 180s kill. The fake now refuses it, and the verify step skips.
+	assert any("fetch" in call for call in result["git_network_blocked_calls"]), (
+		result["git_network_blocked_calls"]
+	)
+	assert "ACTIVATION_VERIFY mode=project item=192 outcome=skip reason=worktree_failed" in result["stdout"], (
+		result["stdout"][-2000:]
+	)
 
 
 def test_linked_pr_graphql_queries_request_full_label_page():
