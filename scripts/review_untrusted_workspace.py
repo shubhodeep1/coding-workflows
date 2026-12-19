@@ -80,6 +80,7 @@ PAIRED_LIVE_COPIES = {
 	# enforces it), so a conflict on them cannot park a PR the same way.
 	".claude/hooks/gh_api_write_guard.py": "workflow-templates/.claude/hooks/gh_api_write_guard.py",
 	".claude/hooks/pr_watch_guard.py": "workflow-templates/.claude/hooks/pr_watch_guard.py",
+	".claude/hooks/pr_size_guard.py": "workflow-templates/.claude/hooks/pr_size_guard.py",
 	".claude/hooks/session-start.sh": "workflow-templates/.claude/hooks/session-start.sh",
 }
 _UNMERGED_MODE_RE = re.compile(r"[0-7]{6}")
