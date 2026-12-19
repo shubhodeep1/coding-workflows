@@ -470,6 +470,11 @@ def test_needs_human_digest_prune_skips_closing_a_duplicate_changed_since_its_re
 # --- operator-step tick (plan item 4d) ----------------------------------------
 
 STEPS = [{"title": "Set NIGHTLY_REPORT_ENABLED", "instructions": "gh variable set NIGHTLY_REPORT_ENABLED --body true"}]
+# `tick` ticks a sourced entry only when every unticked step waits for a release
+# (the resolve rule); STEPS is a human step (a repository variable) and is never
+# ticked by the merge reaching stable (pr-9725, 2026-12-07).
+TICK_STEPS = [{"title": "Ship the change to consumers", "instructions": "The promote cycle tags stable.",
+	"dormant_until": "@stable contains the merge"}]
 # The promote cycle ticks a sourced entry only when every unticked step is a
 # release step (same rule as `resolve`): STEPS is a human step, so the tick
 # tests below use RELEASE_STEPS (defined with the resolve tests).
@@ -1749,6 +1754,35 @@ def test_operator_step_daily_tick_keeps_a_reopened_tracker_open(daily: FakeGitHu
 	([{"title": "Set GH_PAT", "instructions": "Rotate GH_PAT before it expires."}], {"runs": "recent"}, "unrecognised"),
 	([{"title": "Add GH_PAT", "instructions": "A PAT with the repo scope."}], {"runs": "recent"}, "unrecognised"),
 	([{"title": "Disable auto-merge", "instructions": ""}], {"repo_settings": {"allow_auto_merge": True}}, "unrecognised"),
+	# The repository-wide flag cannot prove auto-merge for a consumer, another repository or one PR (pr-9725 review).
+	([{"title": "Enable Allow auto-merge in each consumer repository's settings", "instructions": ""}],
+		{"repo_settings": {"allow_auto_merge": True}}, "unrecognised"),
+	([{"title": "Enable auto-merge", "instructions": "gh repo edit --repo acme/other --enable-auto-merge"}],
+		{"repo_settings": {"allow_auto_merge": True}}, "unrecognised"),
+	([{"title": "Enable auto-merge for PR #123", "instructions": ""}], {"repo_settings": {"allow_auto_merge": True}}, "unrecognised"),
+	([{"title": "Enable auto-merge", "instructions": "Turn it on for pull request 123."}],
+		{"repo_settings": {"allow_auto_merge": True}}, "unrecognised"),
+	([{"title": "Enable auto-merge in acme/other", "instructions": ""}], {"repo_settings": {"allow_auto_merge": True}}, "unrecognised"),
+	([{"title": "Enable Allow auto-merge", "instructions": "Open https://github.com/acme/other/settings and turn it on."}],
+		{"repo_settings": {"allow_auto_merge": True}}, "unrecognised"),
+	([{"title": "Enable auto-merge for this PR", "instructions": ""}], {"repo_settings": {"allow_auto_merge": True}}, "unrecognised"),
+	([{"title": "Enable auto-merge on PR-123", "instructions": ""}], {"repo_settings": {"allow_auto_merge": True}}, "unrecognised"),
+	([{"title": "Enable auto-merge", "instructions": "gh pr merge 123 --auto --squash"}], {"repo_settings": {"allow_auto_merge": True}}, "unrecognised"),
+	# A repository named in a longer path, and a credential step naming another repository without --repo (pr-9725 review).
+	([{"title": "Enable Allow auto-merge", "instructions": "Open acme/other/settings and turn it on."}],
+		{"repo_settings": {"allow_auto_merge": True}}, "unrecognised"),
+	([{"title": "Enable auto-merge", "instructions": "gh api -X PATCH repos/acme/other -F allow_auto_merge=true"}],
+		{"repo_settings": {"allow_auto_merge": True}}, "unrecognised"),
+	([{"title": "Add the GH_PAT secret", "instructions": "Add it to acme/other."}], {"runs": "recent"}, "unrecognised"),
+	([{"title": "Add the GH_PAT secret", "instructions": "Open https://github.com/acme/other/settings/secrets."}],
+		{"runs": "recent"}, "unrecognised"),
+	# A file path through an API or web route, or under a domain, still names another repository.
+	([{"title": "Enable auto-merge", "instructions": "Read repos/acme/other/contents/x.json first."}],
+		{"repo_settings": {"allow_auto_merge": True}}, "unrecognised"),
+	([{"title": "Enable auto-merge", "instructions": "See acme/other/blob/main/x.py."}],
+		{"repo_settings": {"allow_auto_merge": True}}, "unrecognised"),
+	([{"title": "Enable auto-merge", "instructions": "See raw.githubusercontent.com/acme/other/main/x.py."}],
+		{"repo_settings": {"allow_auto_merge": True}}, "unrecognised"),
 	([AUTO_MERGE_STEP], {"repo_settings": {"allow_auto_merge": False}}, "not_met"),
 	([AUTO_MERGE_STEP], {"repo_settings": {}}, "not_met"),
 	([AUTO_MERGE_STEP], {"repo_settings": {"allow_auto_merge": None}}, "not_met"),
@@ -2172,3 +2206,117 @@ def test_operator_step_daily_tick_item_resolved_rotates_the_read_window(daily: F
 	second = writer.tick(REPO, stable, str(repo), BOT, observable=True)
 	assert second["skipped"] == {"not_met": 10, "deferred": 1}
 	assert len(_item_reads(daily, {111})) == 1 and _item_reads(daily, {110}) == []
+
+
+# --- a merge on stable never ticks a human step (pr-9725, 2026-12-07) ---------
+
+# The shape of the pr-9725 runner-scaler entry the daily tick ticked and closed
+# #10041 over: the merge was on stable, none of the human steps was done.
+PR9725_STEPS = [
+	{"title": "Create and install the GitHub App shubhodeep1-runner-scaler",
+		"instructions": "On github.com, create the GitHub App. Generate a private key. Record the App ID, the private key and the webhook secret."},
+	{"title": "Create the dedicated VPC, the cloud firewall and a scoped DigitalOcean token",
+		"instructions": "Create a VPC in nyc3, a firewall on the tag gh-runner and a custom-scoped API token."},
+	{"title": "Create the App Platform app runner-scaler from app.yaml, with its secrets and Uptime check",
+		"instructions": "Run `doctl apps create --spec tools/runner_scaler/app.yaml`. Set the six secrets. Set RUNNER_SCALER_VPC_UUID."},
+	{"title": "The fleet is off by default: RUNNER_SCALER_REPOS is empty and RUNNER_SCALER_DRY_RUN is true",
+		"instructions": "Set RUNNER_SCALER_DRY_RUN=false and RUNNER_SCALER_REPOS, then redeploy.",
+		"dormant_until": "RUNNER_SCALER_REPOS non-empty and RUNNER_SCALER_DRY_RUN=false on the App Platform app"},
+	{"title": "Each consumer must opt in with PIPELINE_RUNS_ON=do-runner",
+		"instructions": "Set the repository variable PIPELINE_RUNS_ON=do-runner on each consumer.",
+		"dormant_until": "PIPELINE_RUNS_ON unset on the consumer repo (jobs stay on GitHub-hosted runners)"},
+]
+
+
+def test_operator_step_tick_never_ticks_a_sourced_entry_with_human_steps(
+		fake: FakeGitHub, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+	repo, base, stable, _ = _git_repo(tmp_path)
+	number = _tracker(fake)
+	_entry_comment(fake, number, 10, writer.render_entry("pr-9725", "Activation of PR #9725", PR9725_STEPS, base))
+	# A release step next to a human step does not make the entry a release entry.
+	_entry_comment(fake, number, 11, writer.render_entry("pr-2", "mixed", TICK_STEPS + STEPS, base))
+	_entry_comment(fake, number, 12, writer.render_entry("pr-3", "release", TICK_STEPS, base))
+	result = writer.tick(REPO, stable, str(repo), BOT)
+	assert result["ticked"] == ["pr-3"] and result["skipped"] == {"human_steps": 2}
+	assert [args for args in _posts(fake, number) if "key=pr-9725" in args[-1] or "key=pr-2 " in args[-1]] == []
+	err = capsys.readouterr().err
+	assert f"OPERATOR_STEP_TICK key=pr-9725 outcome=human_steps stable={stable[:7]}" in err
+	assert f"OPERATOR_STEP_TICK key=pr-2 outcome=human_steps stable={stable[:7]}" in err
+
+
+def test_operator_step_daily_tick_keeps_a_sourced_human_entry_and_its_tracker_open(
+		daily: FakeGitHub, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+	fake = daily
+	repo, base, stable, _ = _git_repo(tmp_path)
+	number = _tracker(fake)
+	# The other entries are done, as on #10041 that morning: only pr-9725 is left.
+	_done_entry(fake, number, 9, "pr-1")
+	_entry_comment(fake, number, 10, writer.render_entry("pr-9725", "Activation of PR #9725", PR9725_STEPS, base))
+	result = writer.tick(REPO, stable, str(repo), BOT, observable=True)
+	assert result["ticked"] == [] and result["skipped"] == {"already_done": 1, "unrecognised": 1}
+	assert _posts(fake, number) == [] and fake.patches() == [] and fake.closed == [] and result["closed"] is False
+	err = capsys.readouterr().err
+	assert "OPERATOR_STEP_TICK key=pr-9725 outcome=unrecognised" in err
+	assert f"OPERATOR_STEP_TICK tracker={number} outcome=open reason=unticked" in err
+
+
+def test_operator_step_daily_tick_may_prove_a_sourced_entry_through_observable_conditions(
+		daily: FakeGitHub, tmp_path: Path) -> None:
+	fake = daily
+	repo, base, stable, _ = _git_repo(tmp_path)
+	number = _tracker(fake)
+	_entry_comment(fake, number, 10, writer.render_entry("pr-4", "auto-merge", [AUTO_MERGE_STEP], base))
+	fake.repo_settings = {"allow_auto_merge": True}
+	assert writer.tick(REPO, stable, str(repo), BOT)["skipped"] == {"human_steps": 1}
+	result = writer.tick(REPO, stable, str(repo), BOT, observable=True)
+	assert result["ticked"] == ["pr-4"] and result["observed"] == [{"key": "pr-4", "reasons": ["allow_auto_merge"]}]
+
+
+def test_operator_step_daily_tick_keeps_a_sourced_consumer_auto_merge_step_open(
+		daily: FakeGitHub, tmp_path: Path) -> None:
+	# This repository's own setting cannot prove a step done in the consumers (pr-9725 review).
+	fake = daily
+	repo, base, stable, _ = _git_repo(tmp_path)
+	number = _tracker(fake)
+	step = {"title": "Enable Allow auto-merge in each consumer repository's settings", "instructions": ""}
+	_entry_comment(fake, number, 10, writer.render_entry("pr-6", "consumer auto-merge", [step], base))
+	fake.repo_settings = {"allow_auto_merge": True}
+	result = writer.tick(REPO, stable, str(repo), BOT, observable=True)
+	assert result["ticked"] == [] and result["skipped"] == {"unrecognised": 1}
+	assert _posts(fake, number) == [] and fake.closed == [] and result["closed"] is False
+
+
+# Repository-relative file paths in a step's text (activation_verify.sh appends an
+# `Evidence:` line to every step) name no repository: they keep the step observable
+# (pr-9725 review). A foreign repository next to them still keeps it open.
+@pytest.mark.parametrize(("step", "condition"), [
+	({"title": "Enable Allow auto-merge",
+		"instructions": "Turn it on.\nEvidence: `.github/workflows/review_autofix.yml` checks it."}, "allow_auto_merge"),
+	({"title": "Enable Allow auto-merge",
+		"instructions": "Turn it on.\nEvidence: scripts/review_merge.sh:12 reads the setting."}, "allow_auto_merge"),
+	({"title": "Enable Allow auto-merge",
+		"instructions": "Turn it on.\nEvidence: tools/runner_scaler/app.yaml and docs/plans/x.md."}, "allow_auto_merge"),
+	({"title": "Add the GH_PAT secret", "instructions": "gh secret set GH_PAT --repo o/r\n"
+		"Evidence: `.github/workflows/review_autofix.yml` requires GH_PAT; scripts/foo.py:12."}, "credentials"),
+	({"title": "Add the GH_PAT secret", "instructions": "gh secret set GH_PAT\nEvidence: scripts/foo.sh reads it."},
+		"credentials"),
+	({"title": "Add the GH_PAT secret", "instructions": "Add it to acme/other.\nEvidence: scripts/foo.sh:12."}, None),
+	({"title": "Enable Allow auto-merge", "instructions": "Open acme/other/settings.\nEvidence: scripts/foo.sh:12."}, None),
+	# A path whose first segment is not in the checkout may be another repository (fail closed).
+	({"title": "Enable auto-merge on vercel/next.js", "instructions": ""}, None),
+	({"title": "Enable Allow auto-merge", "instructions": "See acme/other/README.md."}, None),
+	({"title": "Add the GH_PAT secret", "instructions": "gh secret set GH_PAT\nEvidence: lib/foo.py:12."}, None),
+	# A repository URL on another host is compared by its host and fails closed.
+	({"title": "Enable Allow auto-merge", "instructions": "Open https://gitlab.com/acme/other and turn it on."}, None),
+])
+def test_operator_step_observable_condition_ignores_repository_file_paths(
+		step: dict, condition: str | None, tmp_path: Path) -> None:
+	for name in ("scripts", "docs", "tools"):
+		(tmp_path / name).mkdir()
+	blocks = writer._unticked_step_blocks(writer.render_entry("unblock-1", "entry", [step]))
+	assert len(blocks) == 1
+	classified = writer._observable_condition(blocks[0][0], blocks[0][1], REPO, str(tmp_path))
+	assert (classified[0] if classified else None) == condition
+	# Without a checkout to prove a path local, only a dot-directory path is left out.
+	if condition is not None and ("scripts/" in step["instructions"] or "tools/" in step["instructions"]):
+		assert writer._observable_condition(blocks[0][0], blocks[0][1], REPO) is None
