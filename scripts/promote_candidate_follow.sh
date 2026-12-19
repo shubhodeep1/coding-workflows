@@ -531,7 +531,9 @@ follow_freeze_liveness()
 		FOLLOW_LIVENESS_REASON=state_unavailable
 		return 0
 	fi
-	int_branch="$(jq -r '.integration_branch // "" | tostring' "${FOLLOW_TMP}/liveness_state.json" 2>/dev/null)" || int_branch=""
+	# Only a JSON string counts: a number or boolean must not become a
+	# branch-shaped name (e.g. 123 -> "123") and turn "unusable" into "idle".
+	int_branch="$(jq -r 'if (.integration_branch | type) == "string" then .integration_branch else "" end' "${FOLLOW_TMP}/liveness_state.json" 2>/dev/null)" || int_branch=""
 	if ! [[ "${int_branch}" =~ ^[A-Za-z0-9._/-]{1,200}$ ]] || [ "${int_branch}" = "main" ]; then
 		FOLLOW_LIVENESS_REASON=integration_branch_unavailable
 		return 0

@@ -1089,7 +1089,7 @@ def test_quiet_cycle_without_usable_integration_branch_keeps_the_freeze() -> Non
 	`main` cannot be checked for PR progress: the freeze is kept, never deleted
 	as idle (issue #11242)."""
 	idle = [_progress_comment(NOW - 21_601)]
-	for branch in (None, "", "bad branch!", "main"):
+	for branch in (None, "", "bad branch!", "main", 123, True):
 		state = cycle_state([])
 		if branch is None:
 			del state["integration_branch"]
