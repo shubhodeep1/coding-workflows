@@ -26303,7 +26303,8 @@ _stall_retrigger_review_final_ci_enabled()
 #     bindings of _stall_review_settling_reason guard B (no grace window); it
 #     must be completed with conclusion=success. Wedged queued runs are
 #     ignored.
-# When both hold, prints the final-CI run id, unless that id equals
+# When both hold and the failed CI run was created at or after that review
+# run, prints the final-CI run id, unless that id equals
 # last_dispatched_run (the standalone state's
 # final_ci_failed_redispatch_run_id): then it prints nothing and logs
 # `STALL_RETRIGGER_REVIEW outcome=skipped reason=already_dispatched ...` on
@@ -26401,6 +26402,7 @@ _stall_final_ci_failed_review_redispatch_run()
 		| if $ci != null and $rv != null
 		     and $ci.status == "completed" and $ci.conclusion == "failure"
 		     and $rv.status == "completed" and $rv.conclusion == "success"
+		     and $ci.created >= $rv.created
 		  then ($ci.id | tostring)
 		  else empty end
 	' 2>/dev/null || true)"
@@ -38186,7 +38188,15 @@ STALL_EOF
                 # triggers a second dispatch (written by the tail's state write).
                 if [[ "${_std_rtr_fci_run:-}" =~ ^[0-9]+$ ]] && [[ "${head_sha}" =~ ^[0-9a-f]{40}$ ]]; then
                   echo "STALL_RETRIGGER_REVIEW outcome=dispatched reason=final_ci_failed pr=${pr_num} head=${head_sha} ci_run=${_std_rtr_fci_run}"
-                  updated_state="$(printf '%s' "${updated_state}" | jq -c --arg run "${_std_rtr_fci_run}" '.final_ci_failed_redispatch_run_id = $run' 2>/dev/null || echo "${updated_state}")"
+                  local _std_rtr_fci_state=""
+                  _std_rtr_fci_state="$(printf '%s' "${updated_state}" | jq -c --arg run "${_std_rtr_fci_run}" '.final_ci_failed_redispatch_run_id = $run' 2>/dev/null || true)"
+                  if [ -n "${_std_rtr_fci_state}" ]; then
+                    updated_state="${_std_rtr_fci_state}"
+                  else
+                    # The dispatch already happened; make a lost marker visible
+                    # (a later poll may dispatch once more for this run).
+                    echo "::warning::Issue #${issue_num} PR #${pr_num}: could not record final_ci_failed_redispatch_run_id=${_std_rtr_fci_run} in the standalone stall state." >&2
+                  fi
                 fi
               elif [ "${_std_rtr_dispatch_rc}" -eq 2 ]; then
                 echo "  [standalone-stall] Issue #${issue_num} PR #${pr_num} dispatch helper skipped (already active or already dispatched this cycle); not incrementing stall recovery."
