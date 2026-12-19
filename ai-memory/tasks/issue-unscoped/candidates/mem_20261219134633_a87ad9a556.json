@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- README.md:547 | severity=low | confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: The documentation says a cancelled aggregate with no failed or timed-out CI job logs reason=ci_cancelled, but it omits that the failed-jobs read must also succeed. The same behaviour is described in changelog.d/11519-release-gate-ci-superseded.md:2.\n  WHY: When that read is unavailable, scripts/release_ci_gate.sh:481-490 keeps reason=conclusion_cancelled, so the documented condition does not match the gate's output. The source rated this SEVERITY: NIT, which is mapped here to the lowest allowed value, low. anthropic_claude-opus-5_5 mentioned the same wording only in its informational notes and called it non-blocking. anthropic_claude-sonnet-5_5 considered the wording accurate.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- README.md:547 (also changelog.d/11519-release-gate-ci-superseded.md:2) | severity=NIT | confidence=5\n  PROBLEM: The documentation says a cancelled aggregate with no failed or timed-out CI job logs reason=ci_cancelled, but omits that the failed-jobs read must also succeed.\n  WHY: When that read is unavailable, scripts/release_ci_gate.sh:481-490 keeps reason=conclusion_cancelled, even if the aggregate had no failed jobs. The documented condition therefore does not match the gate's output.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "1cf8ccb30f5262b4280e3d40527a1b75312f89005b13b4150ee98e3554fe4b5a",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11522,
+    "run_id": "50488695088",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50488695088",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261219134633_a87ad9a556",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11522,
+    "run_id": "50488695088"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-19T13:46:33Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
