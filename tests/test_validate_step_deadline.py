@@ -287,6 +287,47 @@ def test_collect_fallback_reports_harness_ownership_for_the_heal_intake(tmp_path
 	assert off["failure_owner"] == "none" and off["harness_report"] is False
 
 
+def test_collect_fallback_keeps_a_bounced_fingerprint_unreported(tmp_path: Path) -> None:
+	env = {"VALIDATE_HELPER_STAGE_DIR": str(REPO_ROOT), "TRACKING_ISSUE": "42", "GITHUB_REPOSITORY": "owner/consumer"}
+	(tmp_path / "first").mkdir()
+	first = _run_collect(tmp_path / "first", deadline="1", phase="provision", extra_env=env)
+	fp = first["harness_fp"]
+	assert re.fullmatch(r"[0-9a-f]{64}", fp)
+	step = _workflow_step_body("Collect validation status")
+	assert 'grep -qxF -- "${validation_deadline_fp}" "${validation_deadline_bounced}"' in step
+	runtime = tmp_path / "bounced" / "runtime"
+	runtime.mkdir(parents=True)
+	(runtime / "validation_harness_bounced_fps.txt").write_text(fp + "\n", encoding="utf-8")
+	# _run_collect creates the runtime dir itself, so seed it through a copy.
+	body = step.split("        run: |\n", 1)[1]
+	body = "\n".join(line[10:] if line.startswith("          ") else line.strip() for line in body.splitlines())
+	(runtime / "validation_deadline_epoch").write_text("1\n", encoding="utf-8")
+	(runtime / "validation_phase.json").write_text(json.dumps({"phase": "provision"}), encoding="utf-8")
+	output = tmp_path / "bounced" / "out"
+	result = subprocess.run(
+		["bash", "-c", body], capture_output=True, text=True, timeout=60,
+		env={"PATH": os.environ.get("PATH", ""), "HOME": str(tmp_path), "RUNTIME_DIR": str(runtime),
+			"GITHUB_OUTPUT": str(output), "SUPPORT_STAGING_OUTCOME": "success", **env},
+	)
+	assert result.returncode == 0, result.stderr
+	status = json.loads((runtime / "validation_status.json").read_text(encoding="utf-8"))
+	assert status["raw_status"] == "harness_deadline"
+	assert (status["failure_owner"], status["harness_report"], status["harness_fp"]) == ("none", False, "")
+
+
+def test_editor_attempts_leave_a_breadcrumb_in_the_current_phase() -> None:
+	text = PROCESS.read_text(encoding="utf-8")
+	engine = text.split("run_validate_engine_attempt() {", 1)[1].split("\n}\n", 1)[0]
+	assert 'validation_phase_breadcrumb "${VALIDATION_CURRENT_PHASE:-unknown}" "editor ${phase_name}"' in engine
+	assert engine.index("validation_phase_breadcrumb") < engine.index("run_validate_codex_attempt")
+
+
+def test_phase3_clears_the_reaped_pid_and_scans_to_the_last_newline() -> None:
+	text = PROCESS.read_text(encoding="utf-8")
+	assert 'VALIDATION_EXIT=$?\n# Reaped (issue #11536): a TERM from here on must not signal a reused PID.\nVALIDATION_PID=""\n' in text
+	assert "PHASE3_REPO_CHECK_SCAN_OFFSET=$((PHASE3_REPO_CHECK_SCAN_OFFSET + phase3_scan_len))" in text
+
+
 def test_collect_fallback_rejects_an_unsafe_phase(tmp_path: Path) -> None:
 	status = _run_collect(tmp_path, deadline="1", phase="pro vision; rm")
 	assert status["raw_status"] == "harness_deadline"

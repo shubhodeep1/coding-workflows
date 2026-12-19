@@ -1575,7 +1575,14 @@ jobs:
               && [ ! -L "${validation_deadline_sig}" ] \
               && printf '%s\n' "${validation_deadline_phase}" > "${validation_deadline_sig}" 2>/dev/null; then
               validation_deadline_fp="$(python3 -I -B "${validation_deadline_helper}" validation-failure-fingerprint --stage deadline --reason harness_deadline --signature-file "${validation_deadline_sig}" --source-repo "${GITHUB_REPOSITORY:-}" 2>/dev/null | head -n 1 || true)"
-              if [[ "${validation_deadline_fp}" =~ ^[0-9a-f]{64}$ ]]; then
+              validation_deadline_bounced="${RUNTIME_DIR}/validation_harness_bounced_fps.txt"
+              # A fingerprint already bounced to the consumer stays unreported,
+              # as validation_owner_classify does on the TERM-trap path.
+              if [[ "${validation_deadline_fp}" =~ ^[0-9a-f]{64}$ ]] && [ -f "${validation_deadline_bounced}" ] \
+                && [ ! -L "${validation_deadline_bounced}" ] && grep -qxF -- "${validation_deadline_fp}" "${validation_deadline_bounced}" 2>/dev/null; then
+                echo "Step deadline fallback: harness fingerprint was already bounced to the consumer; no heal report."
+                validation_deadline_fp=""
+              elif [[ "${validation_deadline_fp}" =~ ^[0-9a-f]{64}$ ]]; then
                 validation_deadline_owner="harness"
                 validation_deadline_heal="true"
               else

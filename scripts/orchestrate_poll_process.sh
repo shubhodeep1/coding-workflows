@@ -20219,7 +20219,9 @@ get_last_validation_run_info() {
         stopped_step="$(printf '%s' "${stopped_step}" | tr -cd 'A-Za-z0-9 _-' | cut -c1-80)"
       fi
       if [ "${conclusion}" != "success" ] && [ -z "${raw_status}" ]; then
-        echo "::warning::validation_raw_status_fallback helper=get_last_validation_run_info reason=missing_outputs run_id=${run_id} conclusion=${conclusion}" >&2
+        # Plain log line, not a ::warning:: (issue #11536): the run view has no
+        # outputs field, so an empty raw_status is the steady state here.
+        echo "validation_raw_status_fallback helper=get_last_validation_run_info reason=missing_outputs run_id=${run_id} conclusion=${conclusion}" >&2
       fi
     else
       echo "::warning::validation_raw_status_fallback helper=get_last_validation_run_info reason=run_view_failed run_id=${run_id} conclusion=${conclusion}" >&2
@@ -20391,7 +20393,9 @@ Run: ${nv_run_url}}
 
 The orchestrator counts this toward \`MAX_VALIDATION_DISPATCHES_PER_CYCLE\` and re-dispatches validation until that cap is reached." || true
   # post_tracking_comment returns 0 even when the POST failed; only its
-  # success signal marks the run reported, so a failed post is retried.
+  # success signal marks the run reported, so a failed post is retried on a
+  # later poll while this run is still the latest validation run (a
+  # re-dispatch in this poll moves the run selection past it).
   if [ "${POST_TRACKING_COMMENT_LAST_OK:-false}" != "true" ]; then
     nv_outcome="comment_failed"
   fi

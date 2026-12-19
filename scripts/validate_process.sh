@@ -4242,6 +4242,10 @@ run_validate_engine_attempt() {
   local engine_root="${CLAUDE_ENGINE_SUPPORT_DIR:-${RUNNER_TEMP:-/tmp}/claude-engine-support}"
   local engine_script="${engine_root}/scripts/ai_engine.sh"
 
+  # Editor sub-step breadcrumb (issue #11536): the phase stays the current
+  # one (discover, diagnose, ...); the detail names the editor attempt.
+  validation_phase_breadcrumb "${VALIDATION_CURRENT_PHASE:-unknown}" "editor ${phase_name}"
+
   if [ ! -f "${engine_script}" ] || [ -L "${engine_script}" ]; then
     echo "AI_ENGINE_FALLBACK role=${role} reason=engine_support_missing" >&2
     run_validate_codex_attempt "${phase_name}" "${prompt_file}" "${output_file}" "${log_file}" "${status_file}"
@@ -5184,9 +5188,16 @@ while kill -0 "${VALIDATION_PID}" 2>/dev/null; do
     CURRENT_SIZE=$(stat -c%s "${VALIDATION_LOG_FILE}" 2>/dev/null || echo 0)
   fi
   if [[ "${CURRENT_SIZE}" =~ ^[0-9]+$ ]] && [ "${CURRENT_SIZE}" -gt "${PHASE3_REPO_CHECK_SCAN_OFFSET}" ]; then
+    phase3_scan_len=$((CURRENT_SIZE - PHASE3_REPO_CHECK_SCAN_OFFSET))
+    # Stop at the last newline, so a line still being written is read whole on
+    # a later tick (a partial line over 64 KiB is scanned as it is).
+    if [ "$(tail -c +"${CURRENT_SIZE}" "${VALIDATION_LOG_FILE}" 2>/dev/null | head -c 1 | wc -l)" -eq 0 ]; then
+      phase3_scan_partial="$(tail -c +"$((PHASE3_REPO_CHECK_SCAN_OFFSET + 1))" "${VALIDATION_LOG_FILE}" 2>/dev/null | head -c "${phase3_scan_len}" | tail -n 1 | wc -c)"
+      [[ "${phase3_scan_partial// /}" =~ ^[0-9]+$ ]] && [ "${phase3_scan_partial// /}" -le 65536 ] && phase3_scan_len=$((phase3_scan_len - ${phase3_scan_partial// /}))
+    fi
     phase3_new_checks="$(tail -c +"$((PHASE3_REPO_CHECK_SCAN_OFFSET + 1))" "${VALIDATION_LOG_FILE}" 2>/dev/null \
-      | head -c "$((CURRENT_SIZE - PHASE3_REPO_CHECK_SCAN_OFFSET))" | grep -a '# repo-check start:' || true)"
-    PHASE3_REPO_CHECK_SCAN_OFFSET="${CURRENT_SIZE}"
+      | head -c "${phase3_scan_len}" | grep -a '# repo-check start:' || true)"
+    PHASE3_REPO_CHECK_SCAN_OFFSET=$((PHASE3_REPO_CHECK_SCAN_OFFSET + phase3_scan_len))
     if [ -n "${phase3_new_checks}" ]; then
       PHASE3_REPO_CHECK_COUNT=$(( PHASE3_REPO_CHECK_COUNT + $(printf '%s\n' "${phase3_new_checks}" | wc -l) ))
       validation_phase_breadcrumb harness "repo_check ${PHASE3_REPO_CHECK_COUNT}: $(printf '%s\n' "${phase3_new_checks}" | tail -n 1 | sed 's/^.*# repo-check start:[[:space:]]*//')"
@@ -5231,6 +5242,8 @@ done
 
 wait "${VALIDATION_PID}" 2>/dev/null
 VALIDATION_EXIT=$?
+# Reaped (issue #11536): a TERM from here on must not signal a reused PID.
+VALIDATION_PID=""
 set -e
 
 if [ "${VALIDATION_IDLE_KILLED}" -eq 0 ] && [ "${VALIDATION_TOTAL_CAP_KILLED}" -eq 0 ] && [ "${VALIDATION_EXIT}" -eq 3 ] \
