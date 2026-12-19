@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\n\nRATIONALE:\nQ1: In `.github/workflows/forward-merge-stable-to-main.yml`, the fallback step that defines and calls `supersede_older_fallback_prs` (lines 498-499, 536, 752) only runs when `steps.check.outputs.ahead != '0'`. A run after #11381 merged sees `ahead=0` and skips that step, so option B could never have closed #11393 and misses the issue's own goal. Option A puts the sweep in the existing `forward-merge` job so it runs on every path: `ahead=0`, after a direct push, and before and after the fallback opens or reuses a PR. It keeps the existing `push: branches: [stable]` and `workflow_dispatch` triggers (lines 19-22) and the single `pulls?state=open&base=main` listing per run. Option C adds a trigger the issue rules out (\"existing triggers\") and adds runs on every PR closed into `main` (\u00a726 run volume), so it is rejected.\n\nBinding constraints for the planner under option A:\n- **Where it runs:**\n  - Add the sweep as a step, or a script that step calls, in the existing `forward-merge` job. Do not add a new job or workflow.\n  - Its condition must not depend on `steps.check.outputs.ahead`, so it also runs when `ahead=0`.\n  - On the fallback path it runs before and after the PR is opened or reused. On the `ahead=0` and direct-push paths it runs once.\n  - Fetch the listing once per run and reuse it. Re-list only when needed to pick up a PR opened later in the same run, and record that choice in the plan.\n  - If the step body is large, move it into `scripts/` (\u00a724).\n- **Which PRs it closes:**\n  - Close an open `auto/forward-merge-stable-*` PR only when its stable side is an ancestor of `origin/main`. The stable side is the second parent of the PR's first merge commit, or else its merge-base with `stable`.\n  - Leave the PR open when its stable side is not in `main`.\n  - Leave everything untouched when the listing, a fetch, or the ancestry check fails (fail closed). Log a reason when that happens.\n  - Never close the PR this same run just opened or reused while its stable side is not yet in `main`.\n  - The close comment names the merged PR or commit that carried `stable`.\n- **Logging:** emit `FORWARD_MERGE_FALLBACK outcome=superseded_by_main old_pr=<n>` for each PR the sweep closes. Leave the existing `supersede_older_fallback_prs` behaviour and its log reasons unchanged (\u00a710).\n- **Tests and extras:**\n  - Cover four cases: a PR with resolve and autofix commits whose stable side is in `main` is closed; a PR whose stable side is not in `main` is kept; a failed read keeps it; the sweep runs on the `ahead=0` path.\n  - Add a `changelog.d` fragment and an `agents.d` fragment for the new log outcome. Do not edit `agents.md` directly (\u00a725).\n- **Already handled:** GITHUB FACTS show #11393 already closed, so no step acts on it.",
+  "fingerprint": "55f955e2471aaae36f9c75044c324df3411ad7d7f89d3513069db3dd6902c6ca",
+  "lineage": {
+    "issue_number": 11526,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "50457402455",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50457402455",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11526"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261219070724_3854bb5336",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11526,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "50457402455"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #11526",
+  "timestamps": {
+    "created_at": "2026-12-19T07:07:24Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
