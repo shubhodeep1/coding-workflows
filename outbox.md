@@ -43,3 +43,8 @@
 - The other tests on stable that read runner-boot.sh only grep its text (no host docker needed); they passed locally (185 passed on 3c16dfb).
 - So PR #11484 on main is the whole fix; nothing to batch onto stable. If #11429's harness is later back-ported to stable, it must come with #11484's stubs.
 - Stable CI on f7ea4b0 is still queued on GitHub-hosted runners (backlog since 04:18Z), not on droplets.
+
+## 2026-12-19T04:15Z R8 — transient, self-resolved, no fix needed
+- Scaler log: `23:58:34 outcome=destroy_failed reason=job_completed droplet=do-runner-tele-funtoken-msg-scoring-7ee31416 status=0`, then `23:58:37 outcome=destroyed reason=job_done_powered_off` for the same droplet: the retry on the next pass deleted it 3 s later.
+- `doctl compute droplet list --tag-name gh-runner` has no 7ee31416, so it holds no cap slot. It is the only destroy_failed in 22 h of logs (1,030 destroys).
+- No launcher change: the retry-every-pass path worked as designed. The alert fired on the first failure; a one-off HTTP 0 from the DO API is not worth suppressing.
