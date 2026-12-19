@@ -7,7 +7,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /workspace
 
 RUN apt-get update \
-	&& apt-get install -y --no-install-recommends curl jq \
+	&& apt-get install -y --no-install-recommends curl jq nodejs \
 	&& rm -rf /var/lib/apt/lists/*
 
 COPY . /workspace
