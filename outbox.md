@@ -80,3 +80,19 @@ Facts from the DO side to cite:
 - The droplet image and boot script were identical for #6772's 01:09Z run on 2026-12-18 (finished in 46 min) and its 02:31Z run (first hang).
 
 Coming soon: your #6797 retry (run 50461603656) runs on droplet 7286dc98, which has the new capture: a process snapshot every 5 min plus the job log tail, logged by the scaler on cutoff. If it hangs, it is cut off at about 10:52Z, and I will post the stuck command here as an R9 update within the hour. Worth waiting for that before writing the fix, so the issue can name the command. Until then, please do not /revalidate #6772.
+
+## 2026-12-19T11:10Z R9 update: the stuck command, from the #6797 cutoff (run 50461603656)
+The run was cancelled at 10:52Z, after 3 h on droplet 7286dc98. Its final process snapshot was taken at 10:49:59Z, three minutes before the cutoff:
+- Process tree: run.sh → Runner.Worker → `bash scripts/validate_process.sh` → `run_validation/valid…` harness, plus a `sleep 5` poll loop. All of them were idle.
+- **The one busy process:** `python3 -m pytest -q -p no:cacheprovider --timeout=300 --timeout-method=thread -o faulthandler_timeout=240 --durations=25 tests/test_page_i…`, at **98% CPU and 1.7 GB RSS**. `mongod` and `dockerd` were also running, at about 1% CPU.
+- The only file on TFMS main that matches `tests/test_page_i*` is `tests/test_page_inp_attribution_contracts_indexes.py`. The branch may add another; the snapshot cuts the name at 160 characters.
+- The droplet itself was fine: 7.9 GB memory with 4.7 GB available, disk 7% used, no OOM in dmesg. The step printed nothing after its env header at 07:48:51Z.
+
+**Reading:** one pytest test spins on CPU for hours, and neither `--timeout=300` (thread method) nor `faulthandler_timeout=240` stops it. The thread-method timer needs the GIL to fire, so a test stuck inside C code that holds the GIL never sees it. Typical causes are catastrophic regex backtracking, a tight loop in a C extension, or bson/pymongo encoding of a huge or self-referencing document. `--timeout-method=signal` can interrupt a stuck regex; nothing in-process can interrupt every C loop. Only an outer kill can.
+
+For the validation-hang issue:
+1. Wrap each pytest or check invocation in validation with an outer `timeout -k 30 <N>m` and name the file it killed.
+2. Use `--timeout-method=signal` on Linux.
+3. Bisect `test_page_inp_attribution_contracts_indexes.py` (or the matching test_page_i* file the branch adds) on #6772 and #6797's branches. Run it locally with `timeout 600 python -m pytest -x <file> -p no:randomly -vv`, against a real `mongod`: the droplet had one, and your earlier local run had no pymongo/bson. That gap may be why it didn't hang for you.
+
+I can see no runner or droplet cause. This is yours to fix in the issue.
