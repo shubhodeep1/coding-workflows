@@ -124,6 +124,16 @@ the network; the shell only executes.
       integration PR or no allowed verdict (a clean PR without `retry_budget`
       included), so a `needs_human` (or `telegram`) op, then a comment with
       that text. Never an `operator_step`. `none`: not this failure.
+  integration-rearm-decide --state-file PATH --pr-facts-file PATH --hold-body-file PATH [--per-head N]
+      Issue #11513: while a lifetime-cap `pr_mergeable` hold is open, whether
+      to dispatch one more review run (the integration conflict resolver) for
+      the current default-branch head (`base_sha` in the PR facts). Prints
+      `{"decision": "dispatch"|"skip", "reason": s, "main_sha": sha|"",
+      "attempts": n, "marker": line|""}`. The head the resolver already failed
+      on (`integration_conflict_episode_base_sha`) is marked spent; any other
+      head gets at most N attempts (default 2, clamped 1..5). `marker` is the
+      `<!-- ai:integration-rearm:v1 main_sha=<sha> attempts=<n> -->` line the
+      judge writes into the hold comment before it dispatches. No API call.
   fixup-route --verdict-file PATH --context-file PATH
       Prints `{"route": "legacy"|"none"|"refuse"|"check_protection"|"head",
       "reason": s, "verdict": {...}}` for a standalone trusted PR (#10383).
@@ -2321,6 +2331,72 @@ def integration_cap_merge_text(state: dict, pr_facts: dict, max_len: int = INTEG
 	return text[:max_len]
 
 
+# Issue #11513: re-arm the integration conflict resolver while a lifetime-cap
+# `pr_mergeable` hold is open. The per-head budget lives in one marker line
+# inside the trusted hold comment, above the hold marker (which stays last).
+INTEGRATION_REARM_MARKER_RE = re.compile(r"^<!-- ai:integration-rearm:v1 main_sha=([0-9a-f]{40}) attempts=([0-9]{1,2}) -->$")
+INTEGRATION_REARM_PER_HEAD_DEFAULT = 2
+INTEGRATION_REARM_PER_HEAD_MAX = 5
+_SHA40_RE = re.compile(r"^[0-9a-f]{40}$")
+
+
+def integration_rearm_marker(main_sha: str, attempts: int) -> str:
+	return f"<!-- ai:integration-rearm:v1 main_sha={main_sha} attempts={attempts} -->"
+
+
+def integration_rearm_parse_marker(body: object) -> tuple[str, int] | None:
+	"""The last well-formed re-arm marker line in a hold body; a malformed one counts as absent."""
+	if not isinstance(body, str):
+		return None
+	found = None
+	for line in body.splitlines():
+		match = INTEGRATION_REARM_MARKER_RE.fullmatch(line.strip())
+		if match:
+			found = (match.group(1), int(match.group(2)))
+	return found
+
+
+def _integration_rearm_per_head(raw: object) -> int:
+	try:
+		value = int(str(raw).strip())
+	except (TypeError, ValueError):
+		return INTEGRATION_REARM_PER_HEAD_DEFAULT
+	return max(1, min(INTEGRATION_REARM_PER_HEAD_MAX, value))
+
+
+def integration_rearm_decide(state: object, pr_facts: object, hold_body: object, per_head: object) -> dict:
+	"""Whether to dispatch one more resolver run for the current default-branch head.
+
+	Pure (no API call). The head is the integration PR's `base_sha`. The head
+	the resolver already failed on (`integration_conflict_episode_base_sha`)
+	gets no attempt; every other head gets at most `per_head` (clamped 1..5).
+	`marker` is the line the caller writes into the hold before it dispatches.
+	"""
+	budget = _integration_rearm_per_head(per_head)
+	facts = pr_facts if isinstance(pr_facts, dict) else {}
+	state_obj = state if isinstance(state, dict) else {}
+	main_sha = str(facts.get("base_sha") or "").strip().lower()
+	previous = integration_rearm_parse_marker(hold_body)
+	# A skip that does not consume the head keeps the previous marker as it was.
+	kept = integration_rearm_marker(previous[0], previous[1]) if previous else ""
+	if not _SHA40_RE.fullmatch(main_sha):
+		return {"decision": "skip", "reason": "base_unknown", "main_sha": "", "attempts": 0, "marker": kept}
+	attempts = previous[1] if previous and previous[0] == main_sha else 0
+	if facts.get("state") != "open" or facts.get("merged") is True or facts.get("mergeable") is not False:
+		return {"decision": "skip", "reason": "not_conflicting", "main_sha": main_sha, "attempts": attempts, "marker": kept}
+	episode_base = str(state_obj.get("integration_conflict_episode_base_sha") or "").strip().lower()
+	if previous is None and episode_base == main_sha:
+		# The resolver already spent its budget on this head: mark it spent.
+		return {"decision": "skip", "reason": "same_head", "main_sha": main_sha, "attempts": budget,
+			"marker": integration_rearm_marker(main_sha, budget)}
+	if attempts >= budget:
+		return {"decision": "skip", "reason": "budget_spent", "main_sha": main_sha, "attempts": attempts,
+			"marker": integration_rearm_marker(main_sha, min(attempts, 99))}
+	attempts += 1
+	return {"decision": "dispatch", "reason": "new_head" if attempts == 1 else "retry_head", "main_sha": main_sha,
+		"attempts": attempts, "marker": integration_rearm_marker(main_sha, attempts)}
+
+
 def integration_cap_route(ctx: dict, state: object, pr_facts: object, decision: object) -> dict:
 	"""Resume, hold or park a project failed by the integration lifetime cap; never an operator_step.
 
@@ -2847,6 +2923,12 @@ def build_parser() -> argparse.ArgumentParser:
 	cap_route_cmd.add_argument("--state-file", required=True)
 	cap_route_cmd.add_argument("--pr-facts-file", required=True)
 	cap_route_cmd.add_argument("--decision-file", required=True)
+	# Issue #11513: re-arm the resolver under a pr_mergeable hold (no model call).
+	rearm_cmd = sub.add_parser("integration-rearm-decide")
+	rearm_cmd.add_argument("--state-file", required=True)
+	rearm_cmd.add_argument("--pr-facts-file", required=True)
+	rearm_cmd.add_argument("--hold-body-file", required=True)
+	rearm_cmd.add_argument("--per-head", default=str(INTEGRATION_REARM_PER_HEAD_DEFAULT))
 	# #10383: the fix-up head route and the verdict the judge records.
 	route_cmd = sub.add_parser("fixup-route")
 	route_cmd.add_argument("--verdict-file", required=True)
@@ -2933,6 +3015,20 @@ def run(argv: list[str] | None = None) -> dict:
 		return {"fixups": cancel_fixups(_read_json(args.issues_file, "--issues-file"), args.item, args.trusted_login)}
 	if args.command == "fixup-delivered-body":
 		return fixup_delivered_body(_read_json(args.item_file, "--item-file"), args.repo, args.pipeline_login)
+	if args.command == "integration-rearm-decide":
+		try:
+			rearm_state = _read_json(args.state_file, "--state-file")
+		except InputError:
+			rearm_state = {}
+		try:
+			rearm_facts = _read_json(args.pr_facts_file, "--pr-facts-file")
+		except InputError:
+			rearm_facts = {}
+		try:
+			rearm_body = Path(args.hold_body_file).read_text(encoding="utf-8")
+		except (OSError, UnicodeDecodeError):
+			rearm_body = ""
+		return integration_rearm_decide(rearm_state, rearm_facts, rearm_body, args.per_head)
 	ctx = _context(_read_json(args.context_file, "--context-file"))
 	if args.command == "followup":
 		if args.fixup < 1:

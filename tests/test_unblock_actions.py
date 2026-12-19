@@ -371,3 +371,74 @@ def test_integration_cap_hold_reason_keeps_the_merge_command_within_the_ledger_c
 		assert len(reason) <= actions.INTEGRATION_CAP_TEXT_MAX
 		assert reason.endswith("then push `orchestrator/project-10892`.")
 		assert "git merge origin/main`" in reason and ", and more." in reason
+
+
+# ---------------------------------------------------------------------------
+# Issue #11513: re-arm the integration conflict resolver while a lifetime-cap
+# pr_mergeable hold is open; once per new default-branch head, bounded per head.
+# ---------------------------------------------------------------------------
+
+REARM_EPISODE = "c" * 40
+REARM_HEAD = "b" * 40
+REARM_CONFLICTING = {"state": "open", "merged": False, "mergeable": False, "mergeable_state": "dirty", "base_sha": REARM_HEAD}
+
+
+def _rearm_body(sha: str = REARM_HEAD, attempts: int = 1) -> str:
+	return f"Waiting.\n\n<!-- ai:integration-rearm:v1 main_sha={sha} attempts={attempts} -->\n\n<!-- ai:unblock-wait:v1 item=7 hold=pr_mergeable ref=300 -->"
+
+
+@pytest.mark.parametrize(
+	"case,facts,body,per_head,decision,reason,attempts",
+	[
+		("new_head", REARM_CONFLICTING, "", "2", "dispatch", "new_head", 1),
+		("new_head_upper", dict(REARM_CONFLICTING, base_sha=REARM_HEAD.upper()), "", "2", "dispatch", "new_head", 1),
+		("cap_head", dict(REARM_CONFLICTING, base_sha=REARM_EPISODE), "", "2", "skip", "same_head", 2),
+		("same_head_below_budget", REARM_CONFLICTING, _rearm_body(attempts=1), "2", "dispatch", "retry_head", 2),
+		("same_head_at_budget", REARM_CONFLICTING, _rearm_body(attempts=2), "2", "skip", "budget_spent", 2),
+		("older_head_marker", REARM_CONFLICTING, _rearm_body(sha="d" * 40, attempts=2), "2", "dispatch", "new_head", 1),
+		("malformed_marker", REARM_CONFLICTING, "<!-- ai:integration-rearm:v1 main_sha=xyz attempts=9 -->", "2", "dispatch", "new_head", 1),
+		("malformed_count", REARM_CONFLICTING, f"<!-- ai:integration-rearm:v1 main_sha={REARM_HEAD} attempts=123 -->", "2", "dispatch", "new_head", 1),
+		("base_unknown", dict(REARM_CONFLICTING, base_sha="main"), "", "2", "skip", "base_unknown", 0),
+		("base_missing", {"state": "open", "mergeable": False}, "", "2", "skip", "base_unknown", 0),
+		("not_conflicting", dict(REARM_CONFLICTING, mergeable=True), "", "2", "skip", "not_conflicting", 0),
+		("unknown_mergeable", dict(REARM_CONFLICTING, mergeable=None), "", "2", "skip", "not_conflicting", 0),
+		("closed", dict(REARM_CONFLICTING, state="closed"), "", "2", "skip", "not_conflicting", 0),
+		("clamp_low", REARM_CONFLICTING, _rearm_body(attempts=1), "0", "skip", "budget_spent", 1),
+		("clamp_high", REARM_CONFLICTING, _rearm_body(attempts=5), "99", "skip", "budget_spent", 5),
+		("clamp_high_below", REARM_CONFLICTING, _rearm_body(attempts=4), "99", "dispatch", "retry_head", 5),
+		("invalid_per_head", REARM_CONFLICTING, _rearm_body(attempts=2), "lots", "skip", "budget_spent", 2),
+	],
+)
+def test_integration_rearm_decide(case, facts, body, per_head, decision, reason, attempts) -> None:
+	state = {"integration_conflict_episode_base_sha": REARM_EPISODE}
+	result = actions.integration_rearm_decide(state, facts, body, per_head)
+	assert result["decision"] == decision, case
+	assert result["reason"] == reason, case
+	assert result["attempts"] == attempts, case
+	if decision == "dispatch" or reason in ("same_head", "budget_spent"):
+		assert result["main_sha"] == REARM_HEAD.lower() if case != "cap_head" else result["main_sha"] == REARM_EPISODE
+		assert result["marker"] == f"<!-- ai:integration-rearm:v1 main_sha={result['main_sha']} attempts={attempts} -->", case
+		assert actions.INTEGRATION_REARM_MARKER_RE.fullmatch(result["marker"]), case
+
+
+def test_integration_rearm_decide_skip_keeps_previous_marker_and_cli(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
+	body = _rearm_body(sha="d" * 40, attempts=2)
+	kept = f"<!-- ai:integration-rearm:v1 main_sha={'d' * 40} attempts=2 -->"
+	for facts in (dict(REARM_CONFLICTING, base_sha=""), dict(REARM_CONFLICTING, mergeable=True)):
+		assert actions.integration_rearm_decide({}, facts, body, "2")["marker"] == kept
+	assert actions.integration_rearm_decide({}, {}, "", "2")["marker"] == ""
+	state_file = tmp_path / "state.json"
+	facts_file = tmp_path / "facts.json"
+	body_file = tmp_path / "body.txt"
+	state_file.write_text(json.dumps({"integration_conflict_episode_base_sha": REARM_EPISODE}), encoding="utf-8")
+	facts_file.write_text(json.dumps(REARM_CONFLICTING), encoding="utf-8")
+	body_file.write_text("", encoding="utf-8")
+	code = actions.main(["integration-rearm-decide", "--state-file", str(state_file), "--pr-facts-file", str(facts_file),
+		"--hold-body-file", str(body_file), "--per-head", "2"])
+	out = json.loads(capsys.readouterr().out)
+	assert code == 0 and out["decision"] == "dispatch" and out["attempts"] == 1, out
+	# Unreadable inputs fail safe: no base SHA, so skip.
+	code = actions.main(["integration-rearm-decide", "--state-file", str(tmp_path / "missing.json"), "--pr-facts-file",
+		str(tmp_path / "missing2.json"), "--hold-body-file", str(tmp_path / "missing.txt")])
+	out = json.loads(capsys.readouterr().out)
+	assert code == 0 and out["decision"] == "skip" and out["reason"] == "base_unknown", out

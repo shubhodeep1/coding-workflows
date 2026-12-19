@@ -1052,9 +1052,11 @@ unblock_hold_condition()
 			# (never hold_pr_facts.json, which the delivered close owns). Met on
 			# the conflict signal, not on `clean`: failing checks are not a merge
 			# conflict. A null `mergeable` (GitHub still computing) is unknown.
+			# Issue #11513: the same read carries base.sha (the default-branch
+			# head the re-arm budget is keyed on) and head.sha; no extra call.
 			[[ "${ref}" =~ ^[1-9][0-9]*$ ]] || { echo unknown; return 0; }
 			rm -f "${RUNTIME_DIR}/integration_cap_pr.json" 2>/dev/null || true
-			pr_json="$(gh api "repos/${REPOSITORY}/pulls/${ref}" --jq '{state, merged, mergeable, mergeable_state, base_ref: (.base.ref // "")}' 2>/dev/null)" || { echo unknown; return 0; }
+			pr_json="$(gh api "repos/${REPOSITORY}/pulls/${ref}" --jq '{state, merged, mergeable, mergeable_state, base_ref: (.base.ref // ""), base_sha: (.base.sha // ""), head_sha: (.head.sha // "")}' 2>/dev/null)" || { echo unknown; return 0; }
 			jq -e 'type == "object"' <<< "${pr_json}" >/dev/null 2>&1 || { echo unknown; return 0; }
 			printf '%s\n' "${pr_json}" > "${RUNTIME_DIR}/integration_cap_pr.json" 2>/dev/null || true
 			jq -r '
@@ -4031,6 +4033,127 @@ Still parked for a person; last checked $(unblock_now).
 	return 2
 }
 
+# Issue #11513: re-arm the integration conflict resolver while a lifetime-cap
+# pr_mergeable hold is open. Once per new default-branch head (the PR's
+# base.sha from the condition read), at most INTEGRATION_CONFLICT_REARM_PER_HEAD
+# (default 2, clamped 1..5) review dispatches, at most one per judge run, and
+# never on the head the resolver already failed on
+# (integration_conflict_episode_base_sha). The budget is a
+# `<!-- ai:integration-rearm:v1 main_sha=<sha> attempts=<n> -->` line inside
+# the trusted hold comment, above the hold marker (which stays the last line),
+# written by the hold refresh PATCH before the dispatch (claim first, then act).
+# API budget (§14): no read beyond the hold's PR read; one workflow dispatch
+# through the existing dispatch_review op per re-arm.
+# Log: INTEGRATION_CONFLICT_REARM project=<n> pr=<n> main_sha=<sha|none>
+#   outcome=dispatched|resolved|failed|skipped reason=<token>
+UNBLOCK_REARM_DECISION=""
+UNBLOCK_REARM_REASON=""
+UNBLOCK_REARM_SHA=""
+UNBLOCK_REARM_MARKER=""
+
+unblock_integration_rearm_enabled()
+{
+	local rearm_switch="${INTEGRATION_CONFLICT_REARM_ENABLED:-true}"
+	case "${rearm_switch,,}" in
+		""|true) return 0 ;;
+		false) return 1 ;;
+	esac
+	echo "::warning::INTEGRATION_CONFLICT_REARM_ENABLED is not true or false; the integration conflict re-arm stays off."
+	return 1
+}
+
+unblock_integration_rearm_log()
+{
+	echo "INTEGRATION_CONFLICT_REARM project=${ITEM} pr=$1 main_sha=${2:-none} outcome=$3 reason=$4"
+}
+
+# The trusted hold comment's body (id $1) into $2, from the comments already
+# fetched (the same set unblock_latest_hold reads). Empty when unreadable.
+unblock_integration_rearm_hold_body()
+{
+	: > "$2" 2>/dev/null || return 0
+	[[ "$1" =~ ^[1-9][0-9]*$ ]] || return 0
+	jq -r --argjson id "$1" --arg login "${UNBLOCK_LOGIN}" \
+		'[.[] | select(.id == $id and (.user.login // "") == $login) | (.body // "")] | first // ""' \
+		"${RUNTIME_DIR}/item_comments.json" > "$2" 2>/dev/null || : > "$2"
+}
+
+# The last well-formed re-arm marker line in the hold comment $1 (empty if none).
+unblock_integration_rearm_previous_marker()
+{
+	local rearm_body_file="${RUNTIME_DIR}/integration_rearm_hold_body.txt"
+	unblock_integration_rearm_hold_body "$1" "${rearm_body_file}"
+	tr -d '\r' < "${rearm_body_file}" 2>/dev/null \
+		| sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' \
+		| grep -E '^<!-- ai:integration-rearm:v1 main_sha=[0-9a-f]{40} attempts=[0-9]{1,2} -->$' | tail -n 1 || true
+}
+
+# Decide for hold id $1. Sets UNBLOCK_REARM_DECISION (dispatch|skip),
+# UNBLOCK_REARM_REASON, UNBLOCK_REARM_SHA and UNBLOCK_REARM_MARKER (the line
+# the refresh PATCH writes; the previous one on a skip that keeps it). Never
+# fails: a decide error is a skip with reason=decide_failed.
+unblock_integration_rearm_decide()
+{
+	local rearm_hold_id="$1" rearm_out="${RUNTIME_DIR}/integration_rearm.json"
+	local rearm_body_file="${RUNTIME_DIR}/integration_rearm_hold_body.txt" rearm_facts="${RUNTIME_DIR}/integration_cap_pr.json"
+	local rearm_marker=""
+	UNBLOCK_REARM_DECISION="skip"
+	UNBLOCK_REARM_REASON=""
+	UNBLOCK_REARM_SHA=""
+	UNBLOCK_REARM_MARKER="$(unblock_integration_rearm_previous_marker "${rearm_hold_id}")"
+	if ! unblock_integration_rearm_enabled; then
+		UNBLOCK_REARM_REASON="disabled"
+		return 0
+	fi
+	[ -s "${rearm_facts}" ] || echo '{}' > "${rearm_facts}"
+	rm -f "${rearm_out}" 2>/dev/null || true
+	if ! unblock_py "${SUPPORT_DIR}/scripts/unblock_actions.py" integration-rearm-decide \
+		--state-file "${RUNTIME_DIR}/project_state_trusted.json" --pr-facts-file "${rearm_facts}" \
+		--hold-body-file "${rearm_body_file}" --per-head "${INTEGRATION_CONFLICT_REARM_PER_HEAD:-2}" > "${rearm_out}" 2>/dev/null \
+		|| ! jq -e 'type == "object" and ((.decision // "") | IN("dispatch", "skip"))' "${rearm_out}" >/dev/null 2>&1; then
+		UNBLOCK_REARM_REASON="decide_failed"
+		return 0
+	fi
+	UNBLOCK_REARM_DECISION="$(jq -r '.decision' "${rearm_out}")"
+	UNBLOCK_REARM_REASON="$(jq -r '.reason // ""' "${rearm_out}" | tr -cd 'a-z_' | cut -c1-40)"
+	UNBLOCK_REARM_SHA="$(jq -r '.main_sha // ""' "${rearm_out}" | tr -cd '0-9a-f' | cut -c1-40)"
+	[[ "${UNBLOCK_REARM_SHA}" =~ ^[0-9a-f]{40}$ ]] || UNBLOCK_REARM_SHA=""
+	rearm_marker="$(jq -r '.marker // ""' "${rearm_out}")"
+	if [[ "${rearm_marker}" =~ ^\<\!--\ ai:integration-rearm:v1\ main_sha=[0-9a-f]{40}\ attempts=[0-9]{1,2}\ --\>$ ]]; then
+		UNBLOCK_REARM_MARKER="${rearm_marker}"
+	elif [ "${UNBLOCK_REARM_DECISION}" = "dispatch" ]; then
+		# A dispatch is claimed by its marker; without one it never runs.
+		UNBLOCK_REARM_DECISION="skip"
+		UNBLOCK_REARM_REASON="decide_failed"
+	fi
+	return 0
+}
+
+# Act on the decision once the refresh PATCH ran ($2 = true when it
+# succeeded) for PR $1: dispatch only after a successful claim, then log once.
+# Never changes the hold outcome.
+unblock_integration_rearm_act()
+{
+	local rearm_pr="$1" rearm_claimed="$2" rearm_ops="${RUNTIME_DIR}/integration_rearm_ops.json"
+	if [ "${UNBLOCK_REARM_DECISION}" != "dispatch" ]; then
+		unblock_integration_rearm_log "${rearm_pr}" "${UNBLOCK_REARM_SHA}" skipped "${UNBLOCK_REARM_REASON:-none}"
+		return 0
+	fi
+	if [ "${rearm_claimed}" != "true" ]; then
+		unblock_integration_rearm_log "${rearm_pr}" "${UNBLOCK_REARM_SHA}" failed claim_failed
+		return 0
+	fi
+	if ! [[ "${rearm_pr}" =~ ^[1-9][0-9]{0,8}$ ]] \
+		|| ! jq -n --argjson pr "${rearm_pr}" '{ops: [{op: "dispatch_review", pr: $pr}]}' > "${rearm_ops}" 2>/dev/null \
+		|| ! unblock_run_ops "${rearm_ops}"; then
+		# The attempt stays counted, so the per-head budget stays bounded.
+		unblock_integration_rearm_log "${rearm_pr}" "${UNBLOCK_REARM_SHA}" failed dispatch_failed
+		return 0
+	fi
+	unblock_integration_rearm_log "${rearm_pr}" "${UNBLOCK_REARM_SHA}" dispatched "${UNBLOCK_REARM_REASON:-new_head}"
+	return 0
+}
+
 # Issue #11273: the conflicting files and the exact merge for a pr_mergeable
 # hold refresh, from the trusted state and the PR facts the condition check
 # just wrote. No API call; prints nothing when they are unavailable.
@@ -4563,7 +4686,20 @@ ${step_escalation_marker}" >/dev/null 2>&1; then
 			fi
 			case "${hold_status}" in
 				met_decide_again)
-					if ! unblock_patch_comment "${hold_id}" "Waited for ${hold_desc}; the unblock judge decides this item again, so its resume opens a new round.
+					# Issue #11513: a hold the re-arm dispatched for logs the resolve;
+					# its marker line is kept above the hold marker.
+					local rearm_met_marker="" rearm_met_sha="" rearm_met_attempts=""
+					rearm_met_marker="$(unblock_integration_rearm_previous_marker "${hold_id}")"
+					if [[ "${rearm_met_marker}" =~ main_sha=([0-9a-f]{40})\ attempts=([0-9]{1,2}) ]]; then
+						rearm_met_sha="${BASH_REMATCH[1]}"
+						rearm_met_attempts="${BASH_REMATCH[2]}"
+						if [ "$((10#${rearm_met_attempts}))" -gt 0 ]; then
+							unblock_integration_rearm_log "${hold_ref}" "${rearm_met_sha}" resolved hold_met
+						fi
+					fi
+					if ! unblock_patch_comment "${hold_id}" "Waited for ${hold_desc}; the unblock judge decides this item again, so its resume opens a new round.${rearm_met_marker:+
+
+${rearm_met_marker}}
 
 <!-- ai:unblock-wait:v1 item=${ITEM} hold=${hold_kind} ref=${hold_ref} done -->"; then
 						# The hold must be closed before a retry_budget round is
@@ -4611,9 +4747,13 @@ ${step_escalation_marker}" >/dev/null 2>&1; then
 						# Refresh the open hold so the scan (keyed on the marker's
 						# updatedAt) waits UNBLOCK_JUDGE_RETRY_HOURS before re-dispatching.
 						# Issue #11273: a pr_mergeable hold keeps naming the files and the merge.
-						local hold_cap_unknown_text=""
+						local hold_cap_unknown_text="" rearm_unknown_marker=""
 						[ "${hold_kind}" = "pr_mergeable" ] && hold_cap_unknown_text="$(unblock_integration_cap_hold_text)"
-						unblock_patch_comment "${hold_id}" "Waiting for ${hold_desc}; the condition could not be read this time, so the unblock judge checks again later.${hold_cap_unknown_text:+ ${hold_cap_unknown_text}} This hold uses no round. Last checked ${now}.
+						# Issue #11513: keep the re-arm budget line across the refresh.
+						[ "${hold_kind}" = "pr_mergeable" ] && rearm_unknown_marker="$(unblock_integration_rearm_previous_marker "${hold_id}")"
+						unblock_patch_comment "${hold_id}" "Waiting for ${hold_desc}; the condition could not be read this time, so the unblock judge checks again later.${hold_cap_unknown_text:+ ${hold_cap_unknown_text}} This hold uses no round. Last checked ${now}.${rearm_unknown_marker:+
+
+${rearm_unknown_marker}}
 
 <!-- ai:unblock-wait:v1 item=${ITEM} hold=${hold_kind} ref=${hold_ref}${hold_delivers_token} -->" \
 							|| unblock_log "item=${ITEM} op=hold hold=${hold_kind} ref=${hold_ref} outcome=skip reason=hold_refresh_failed"
@@ -4625,12 +4765,29 @@ ${step_escalation_marker}" >/dev/null 2>&1; then
 				unmet)
 					if [ "$(unblock_hours_since "${hold_at}")" -lt "$(unblock_wait_max_hours)" ]; then
 						# Issue #11273: a pr_mergeable hold keeps naming the conflicting files and the merge.
-						local hold_cap_text=""
+						local hold_cap_text="" rearm_applies="false" rearm_claimed="false"
 						[ "${hold_kind}" = "pr_mergeable" ] && hold_cap_text="$(unblock_integration_cap_hold_text)"
-						unblock_patch_comment "${hold_id}" "Waiting for ${hold_desc}. $(unblock_hold_resume_hint "${hold_kind}" "${hold_ref}" "${hold_cap_text}") This hold uses no round. Last checked ${now}.
+						# Issue #11513: re-arm the integration conflict resolver for a
+						# lifetime-capped project. The decision's marker goes into this
+						# refresh (the claim); the dispatch follows only a successful one.
+						UNBLOCK_REARM_MARKER=""
+						if [ "${hold_kind}" = "pr_mergeable" ] && [ "${ITEM_KIND}" = "project" ] \
+							&& [ "${project_failed_substituted}" = "true" ] && unblock_integration_cap_state_matches; then
+							rearm_applies="true"
+							unblock_integration_rearm_decide "${hold_id}"
+						elif [ "${hold_kind}" = "pr_mergeable" ]; then
+							UNBLOCK_REARM_MARKER="$(unblock_integration_rearm_previous_marker "${hold_id}")"
+						fi
+						if unblock_patch_comment "${hold_id}" "Waiting for ${hold_desc}. $(unblock_hold_resume_hint "${hold_kind}" "${hold_ref}" "${hold_cap_text}") This hold uses no round. Last checked ${now}.${UNBLOCK_REARM_MARKER:+
 
-<!-- ai:unblock-wait:v1 item=${ITEM} hold=${hold_kind} ref=${hold_ref}${hold_delivers_token} -->" \
-							|| unblock_log "item=${ITEM} op=hold hold=${hold_kind} ref=${hold_ref} outcome=skip reason=hold_refresh_failed"
+${UNBLOCK_REARM_MARKER}}
+
+<!-- ai:unblock-wait:v1 item=${ITEM} hold=${hold_kind} ref=${hold_ref}${hold_delivers_token} -->"; then
+							rearm_claimed="true"
+						else
+							unblock_log "item=${ITEM} op=hold hold=${hold_kind} ref=${hold_ref} outcome=skip reason=hold_refresh_failed"
+						fi
+						[ "${rearm_applies}" = "true" ] && unblock_integration_rearm_act "${hold_ref}" "${rearm_claimed}"
 						unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} op=hold hold=${hold_kind} ref=${hold_ref} outcome=holding"
 						return 0
 					fi

@@ -2039,6 +2039,11 @@ if method == "PATCH":
 		for c in state["comments"]:
 			if str(c.get("id")) == endpoint.rsplit("/", 1)[1]:
 				c["body"] = f.get("body", "")
+	# #11513: fail the open pr_mergeable hold refresh (the re-arm claim).
+	if os.environ.get("FAKE_GH_FAIL_HOLD_REFRESH") and "/issues/comments/" in endpoint \
+		and "hold=pr_mergeable" in f.get("body", "") and " done -->" not in f.get("body", ""):
+		json.dump(state, open(state_path, "w"))
+		sys.exit(1)
 	state["patched"].append([endpoint, f])
 	done("{}")
 if method == "POST" and endpoint.endswith("/issues"):
@@ -10693,6 +10698,143 @@ def test_integration_cap_met_hold_posts_judge_resume(tmp_path: Path) -> None:
 	assert "op=hold hold=pr_mergeable ref=300 outcome=holding" in result.stdout, result.stdout[-3000:]
 	refreshed = json.dumps(state["patched"])
 	assert "merging without conflicts" in refreshed and "Conflicting files: validation-refresh.yml" in refreshed
+
+
+# ---------------------------------------------------------------------------
+# Issue #11513: while a lifetime-cap pr_mergeable hold is open, the judge
+# re-arms the integration conflict resolver (one review dispatch) once per new
+# default-branch head, bounded per head; the budget is a marker line inside the
+# trusted hold comment, written before the dispatch.
+# ---------------------------------------------------------------------------
+
+REARM_EPISODE_SHA = "c" * 40
+REARM_NEW_SHA = "b" * 40
+REARM_DIRTY = {"state": "open", "merged": False, "mergeable": False, "mergeable_state": "dirty"}
+REARM_HOLD_MARKER = "<!-- ai:unblock-wait:v1 item=7 hold=pr_mergeable ref=300 -->"
+
+
+def _rearm_hold(body: str | None = None) -> dict:
+	hold = _comment(body if body is not None else "Waiting.\n\n" + REARM_HOLD_MARKER, created_at="2026-10-04T11:00:00Z")
+	hold["id"] = 321
+	return hold
+
+
+def _rearm_run(case_dir: Path, base_sha: str, hold_body: str | None = None, facts: dict | None = None, **env):
+	case_dir.mkdir(parents=True, exist_ok=True)
+	merge_facts = dict(facts or REARM_DIRTY, base_sha=base_sha)
+	return _cap_judge(case_dir, merge_facts,
+		comments=[_cap_state_comment(integration_conflict_episode_base_sha=REARM_EPISODE_SHA), _rearm_hold(hold_body)], **env)
+
+
+def _rearm_patched_bodies(state: dict) -> list[str]:
+	return [fields.get("body", "") for endpoint, fields in state["patched"] if endpoint == "repos/o/r/issues/comments/321"]
+
+
+def _rearm_lines(stdout: str) -> list[str]:
+	return [line for line in stdout.splitlines() if line.startswith("INTEGRATION_CONFLICT_REARM ")]
+
+
+def test_integration_cap_pr_mergeable_rearm_dispatches_once_per_new_main_head(tmp_path: Path) -> None:
+	if not shutil.which("jq"):
+		pytest.skip("jq is required")
+	result, state = _rearm_run(tmp_path / "new", REARM_NEW_SHA)
+	assert result.returncode == 0, result.stderr
+	assert "op=hold hold=pr_mergeable ref=300 outcome=holding" in result.stdout, result.stdout[-3000:]
+	assert _rearm_lines(result.stdout) == [
+		f"INTEGRATION_CONFLICT_REARM project=7 pr=300 main_sha={REARM_NEW_SHA} outcome=dispatched reason=new_head"]
+	assert len(state["dispatched"]) == 1
+	assert "ai-review.yml" in state["dispatched"][0] and "pr_number=300" in state["dispatched"][0]
+	patched = _rearm_patched_bodies(state)
+	assert len(patched) == 1
+	lines = [line for line in patched[0].splitlines() if line.strip()]
+	# The budget line sits directly above the hold marker, which stays last.
+	assert lines[-1] == REARM_HOLD_MARKER
+	assert lines[-2] == f"<!-- ai:integration-rearm:v1 main_sha={REARM_NEW_SHA} attempts=1 -->"
+	assert "Conflicting files: validation-refresh.yml" in patched[0]
+	# The ledger still reads the hold with the extra marker line.
+	parsed = ledger.parse_holds([_comment(patched[0])], BOT, 7)
+	assert parsed and parsed[0]["kind"] == "pr_mergeable" and parsed[0]["ref"] == "300"
+
+	# Same head, budget 1: the head is spent, so no second dispatch.
+	again, again_state = _rearm_run(tmp_path / "again", REARM_NEW_SHA, hold_body=patched[0], INTEGRATION_CONFLICT_REARM_PER_HEAD="1")
+	assert again.returncode == 0, again.stderr
+	assert _rearm_lines(again.stdout) == [
+		f"INTEGRATION_CONFLICT_REARM project=7 pr=300 main_sha={REARM_NEW_SHA} outcome=skipped reason=budget_spent"]
+	assert not again_state["dispatched"]
+	assert f"main_sha={REARM_NEW_SHA} attempts=1 -->" in _rearm_patched_bodies(again_state)[0]
+
+	# Same head, default budget 2: one more dispatch, then spent.
+	second, second_state = _rearm_run(tmp_path / "second", REARM_NEW_SHA, hold_body=patched[0])
+	assert "outcome=dispatched reason=retry_head" in "\n".join(_rearm_lines(second.stdout)), second.stdout[-3000:]
+	assert len(second_state["dispatched"]) == 1
+	assert f"main_sha={REARM_NEW_SHA} attempts=2 -->" in _rearm_patched_bodies(second_state)[0]
+
+	# The head the resolver already failed on gets no attempt and is marked spent.
+	cap_head, cap_state = _rearm_run(tmp_path / "cap_head", REARM_EPISODE_SHA)
+	assert _rearm_lines(cap_head.stdout) == [
+		f"INTEGRATION_CONFLICT_REARM project=7 pr=300 main_sha={REARM_EPISODE_SHA} outcome=skipped reason=same_head"]
+	assert not cap_state["dispatched"]
+	assert f"main_sha={REARM_EPISODE_SHA} attempts=2 -->" in _rearm_patched_bodies(cap_state)[0]
+
+	# A newer head after a spent one gets a fresh budget.
+	newer_sha = "d" * 40
+	newer, newer_state = _rearm_run(tmp_path / "newer", newer_sha, hold_body=_rearm_patched_bodies(cap_state)[0])
+	assert f"main_sha={newer_sha} outcome=dispatched reason=new_head" in newer.stdout, newer.stdout[-3000:]
+	assert len(newer_state["dispatched"]) == 1
+
+
+def test_integration_cap_pr_mergeable_rearm_claim_failure_disabled_and_dispatch_failure(tmp_path: Path) -> None:
+	if not shutil.which("jq"):
+		pytest.skip("jq is required")
+	# A failed claim (the hold PATCH) never dispatches.
+	claim, claim_state = _rearm_run(tmp_path / "claim", REARM_NEW_SHA, FAKE_GH_FAIL_HOLD_REFRESH="1")
+	assert claim.returncode == 0, claim.stderr
+	assert _rearm_lines(claim.stdout) == [
+		f"INTEGRATION_CONFLICT_REARM project=7 pr=300 main_sha={REARM_NEW_SHA} outcome=failed reason=claim_failed"]
+	assert not claim_state["dispatched"]
+	assert "op=hold hold=pr_mergeable ref=300 outcome=holding" in claim.stdout
+	# The switch off: no dispatch, the hold still refreshes.
+	off, off_state = _rearm_run(tmp_path / "off", REARM_NEW_SHA, INTEGRATION_CONFLICT_REARM_ENABLED="false")
+	assert _rearm_lines(off.stdout) == ["INTEGRATION_CONFLICT_REARM project=7 pr=300 main_sha=none outcome=skipped reason=disabled"]
+	assert not off_state["dispatched"]
+	assert _rearm_patched_bodies(off_state)[0].rstrip().endswith(REARM_HOLD_MARKER)
+	# An unrecognised switch value is off with a warning.
+	odd, odd_state = _rearm_run(tmp_path / "odd", REARM_NEW_SHA, INTEGRATION_CONFLICT_REARM_ENABLED="maybe")
+	assert "::warning::INTEGRATION_CONFLICT_REARM_ENABLED" in odd.stdout and not odd_state["dispatched"]
+	# A failed dispatch keeps the attempt counted.
+	failed, failed_state = _rearm_run(tmp_path / "dispatch", REARM_NEW_SHA, FAKE_GH_FAIL_DISPATCH="1")
+	assert _rearm_lines(failed.stdout) == [
+		f"INTEGRATION_CONFLICT_REARM project=7 pr=300 main_sha={REARM_NEW_SHA} outcome=failed reason=dispatch_failed"]
+	assert f"main_sha={REARM_NEW_SHA} attempts=1 -->" in _rearm_patched_bodies(failed_state)[0]
+	# No base SHA in the PR read: skipped.
+	unknown, unknown_state = _rearm_run(tmp_path / "base_unknown", "")
+	assert "outcome=skipped reason=base_unknown" in unknown.stdout and not unknown_state["dispatched"]
+
+
+def test_integration_cap_pr_mergeable_rearm_met_logs_resolved(tmp_path: Path) -> None:
+	if not shutil.which("jq"):
+		pytest.skip("jq is required")
+	marker = f"<!-- ai:integration-rearm:v1 main_sha={REARM_NEW_SHA} attempts=1 -->"
+	body = "Waiting.\n\n" + marker + "\n\n" + REARM_HOLD_MARKER
+	clean = {"state": "open", "merged": False, "mergeable": True, "mergeable_state": "clean"}
+	result, state = _rearm_run(tmp_path, REARM_NEW_SHA, hold_body=body, facts=clean)
+	assert result.returncode == 0, result.stderr
+	assert _rearm_lines(result.stdout) == [
+		f"INTEGRATION_CONFLICT_REARM project=7 pr=300 main_sha={REARM_NEW_SHA} outcome=resolved reason=hold_met"]
+	# The existing decide-again flow is unchanged.
+	assert "op=hold hold=pr_mergeable ref=300 outcome=met reason=decide_again" in result.stdout, result.stdout[-3000:]
+	assert "op=integration_cap_route outcome=resume reason=pr_mergeable pr=300 verdict=retry_budget" in result.stdout
+	assert not state["dispatched"]
+	done_body = _rearm_patched_bodies(state)[0]
+	lines = [line for line in done_body.splitlines() if line.strip()]
+	assert lines[-1] == "<!-- ai:unblock-wait:v1 item=7 hold=pr_mergeable ref=300 done -->"
+	assert lines[-2] == marker
+	bodies = [c["body"] for c in state["comments"]]
+	assert "/judge_resume --reset-recovery" in bodies
+	# A met hold the re-arm never dispatched for logs nothing.
+	plain_dir = tmp_path / "plain"
+	plain, _ = _rearm_run(plain_dir, REARM_NEW_SHA, facts=clean)
+	assert not _rearm_lines(plain.stdout)
 
 
 def test_integration_cap_needs_human_parked_project_never_asks_the_model(tmp_path: Path) -> None:

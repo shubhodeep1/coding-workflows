@@ -1,0 +1,385 @@
+#!/usr/bin/env python3
+"""Deterministic additive pre-pass in the conflict-resolver prepare step (#11513).
+
+Background
+==========
+
+Integration conflicts where both sides only appended (a README paragraph or
+row, new tests at the end of a test file) spent the integration resolver's
+attempt budget, and the projects stayed stuck until a person merged by hand
+(project 11258, project 10453 / PR 10511). ``scripts/review_conflict_prepare.sh``
+now resolves those hunks on the trusted runner before the model: a strict
+prefix extension keeps the longer side, a hunk with an empty base keeps the
+default branch's lines then the PR's. Any other hunk leaves the whole file
+unmerged, so the model path is unchanged. When a test file was resolved and
+nothing else is left, the shared pre-push test gate runs; a PR-caused failure
+restores the test file to unmerged. These tests run the live shell regions of
+the prepare script against real conflicted ``git merge --no-commit`` scratch
+repositories, with a stubbed gate step.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import stat
+import subprocess
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+PREPARE = REPO_ROOT / "scripts" / "review_conflict_prepare.sh"
+
+PROJECT_BRANCH = "orchestrator/project-576"
+PR_BRANCH = "ai/issue-615"
+MARK = "<" * 41
+
+STUB_GATE = """#!/usr/bin/env bash
+case "$1" in
+  mode) echo "${STUB_GATE_MODE:-repair}" ;;
+  gate)
+    shift
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --worktree) printf '%s\\n' "$2" > "${STUB_GATE_LOG}" ;;
+      esac
+      shift
+    done
+    git diff --name-only HEAD >> "${STUB_GATE_LOG}" 2>/dev/null || true
+    echo "${STUB_GATE_STATUS:-pass 0 0}"
+    ;;
+esac
+"""
+
+
+def _prepare_text() -> str:
+	return PREPARE.read_text(encoding="utf-8")
+
+
+def _union_region(text: str) -> str:
+	start = text.index('MANIFEST_UNION_PATH=".ai/.workspace_source_manifest.txt"')
+	end = text.index("# When the allowlist is empty there is nothing for Codex to", start)
+	region = text[start:end]
+	assert "# >>> additive pre-pass (issue #11513)" in region and "# <<< additive pre-pass" in region
+	return region
+
+
+def _fallthrough_region(text: str) -> str:
+	start = text.index('_det_commit_label="${_det_commit_label:-Manifest union-merge}"\n')
+	end = text.index("# The stderr file is no longer needed past this point", start)
+	return text[start:end]
+
+
+def _fingerprint_and_deferred_block(text: str) -> str:
+	start = text.index("# Fingerprint-violation expansion of the resolver working set.")
+	end = text.index('CONFLICT_RESOLVER_SEMBLE_QUERY_FILE="${CONFLICT_RESOLVER_SEMBLE_QUERY_FILE:-', start)
+	return text[start:end]
+
+
+def _env() -> dict[str, str]:
+	env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") and k != "BASH_ENV"}
+	for name in ("CONFLICT_ADDITIVE_PREPASS_ENABLED", "CONFLICT_GITLEAKSIGNORE_UNION_ENABLED", "CONFLICT_MANIFEST_UNION_ENABLED",
+			"TARGET_BRANCH", "HEAD_REF", "PR_NUMBER", "STUB_GATE_STATUS", "STUB_GATE_MODE"):
+		env.pop(name, None)
+	env["PYTHONDONTWRITEBYTECODE"] = "1"
+	return env
+
+
+def _git(repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+	return subprocess.run(["git", *args], cwd=repo, env=_env(), check=check, text=True, capture_output=True)
+
+
+def _write(repo: Path, rel: str, text: str, executable: bool = False) -> None:
+	path = repo / rel
+	path.parent.mkdir(parents=True, exist_ok=True)
+	path.write_text(text, encoding="utf-8")
+	if executable:
+		path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+
+def _make_conflict(repo: Path, files: dict[str, tuple[str | None, str, str]], *, head: str = PR_BRANCH, executable: bool = False) -> None:
+	"""Leave ``repo`` on ``head`` mid-merge of ``main``; files maps path -> (base, ours, theirs)."""
+	_git(repo, "init", "-q", "-b", "main")
+	_git(repo, "config", "user.name", "t")
+	_git(repo, "config", "user.email", "t@t")
+	_git(repo, "config", "core.fileMode", "true")
+	_write(repo, "other.txt", "base\n")
+	for rel, (base, _ours, _theirs) in files.items():
+		if base is not None:
+			_write(repo, rel, base, executable)
+	_git(repo, "add", "-A")
+	_git(repo, "commit", "-qm", "base")
+	_git(repo, "checkout", "-q", "-b", head)
+	for rel, (_base, ours, _theirs) in files.items():
+		_write(repo, rel, ours, executable)
+	_git(repo, "add", "-A")
+	_git(repo, "commit", "-qm", "ours")
+	_git(repo, "checkout", "-q", "main")
+	for rel, (_base, _ours, theirs) in files.items():
+		_write(repo, rel, theirs, executable)
+	_git(repo, "add", "-A")
+	_git(repo, "commit", "-qm", "theirs")
+	_git(repo, "checkout", "-q", head)
+	merge = _git(repo, "merge", "--no-commit", "--no-ff", "main", check=False)
+	assert merge.returncode != 0, "fixture must produce a conflicted merge"
+	for rel in files:
+		assert _git(repo, "ls-files", "-u", "--", rel).stdout.strip(), f"{rel} must be unmerged"
+
+
+def _run(repo: Path, tmp: Path, *, head: str = PR_BRANCH, switch: str | None = None, gate_status: str = "pass 0 0",
+		gate_mode: str = "repair") -> tuple[subprocess.CompletedProcess[str], Path]:
+	runtime_dir = tmp / "runtime"
+	runtime_dir.mkdir()
+	github_env = tmp / "github.env"
+	stash = tmp / "stash"
+	stash.mkdir()
+	stub_dir = tmp / "support"
+	stub_dir.mkdir()
+	(stub_dir / "review_autofix_step_prepush_test_gate.sh").write_text(STUB_GATE, encoding="utf-8")
+	allowlist = runtime_dir / "resolver_unmerged_allowlist.txt"
+	fp_file = runtime_dir / "integration_fingerprints.json"
+	fp_file.write_text(json.dumps({
+		"1500": {"issue": 1500, "pr": 1501, "must_contain": [{"file": "other.txt", "regex": "^base$"}], "must_not_contain": []},
+	}), encoding="utf-8")
+	text = _prepare_text()
+	integration = head.startswith("orchestrator/project-")
+	script = f"""set -euo pipefail
+RUNTIME_DIR={runtime_dir!s}
+GITHUB_ENV={github_env!s}
+RESOLVE_STASH={stash!s}
+_merge_stderr_file="$(mktemp)"
+_merge_exit=1
+IS_WORKFLOW_SOURCE_REPO=true
+HEAD_REF={head}
+TARGET_BRANCH={head}
+BASE_BRANCH=main
+PR_NUMBER=585
+SUPPORT_SCRIPTS_DIR={stub_dir!s}
+RESOLVER_ALLOWLIST_FILE={allowlist!s}
+RESOLVER_FINGERPRINT_ONLY_PATHS_FILE={runtime_dir / "resolver_fingerprint_only_paths.txt"!s}
+git diff --name-only --diff-filter=U | sort -u > "${{RESOLVER_ALLOWLIST_FILE}}"
+_resolver_allowlist_count="$(wc -l < "${{RESOLVER_ALLOWLIST_FILE}}" | tr -d '[:space:]')"
+_ff_defer_commit=false
+_ghm_resolved=false
+_ghm_resolved_paths=""
+_ghm_defer_commit=false
+GUARD_HOOK_LIVE_PATH=.claude/hooks/session-start.sh
+_ai_resolved=false
+_ai_defer_commit=false
+{_union_region(text)}
+{_fallthrough_region(text)}
+CONFLICTED_FILES_RAW="$(git diff --name-only --diff-filter=U 2>/dev/null || true)"
+IS_INTEGRATION_SYNC={"true" if integration else "false"}
+INTEGRATION_FINGERPRINTS_FILE={fp_file!s}
+SUPPORT_SCRIPTS_DIR={REPO_ROOT / "scripts"!s}
+{_fingerprint_and_deferred_block(text)}
+echo "AP_RESOLVED=${{_ap_resolved}}"
+echo "REGION_FELL_THROUGH"
+"""
+	env = _env()
+	env["STUB_GATE_LOG"] = str(tmp / "gate.log")
+	env["STUB_GATE_STATUS"] = gate_status
+	env["STUB_GATE_MODE"] = gate_mode
+	if switch is not None:
+		env["CONFLICT_ADDITIVE_PREPASS_ENABLED"] = switch
+	result = subprocess.run(["bash", "-c", script], cwd=repo, env=env, text=True, capture_output=True)
+	return result, runtime_dir
+
+
+def _lines(out: str) -> list[str]:
+	return [line for line in out.splitlines() if line.startswith("CONFLICT_RESOLVER_ADDITIVE_PREPASS ")]
+
+
+def _unmerged(repo: Path, rel: str) -> bool:
+	return bool(_git(repo, "ls-files", "-u", "--", rel).stdout.strip())
+
+
+TEST_BASE = "def test_a():\n\tassert True\n"
+TEST_OURS = TEST_BASE + "\n\ndef test_ours():\n\tassert 1\n"
+TEST_THEIRS = TEST_BASE + "\n\ndef test_theirs():\n\tassert 2\n"
+README_BASE = "# Title\n\nIntro line.\n\nTail paragraph.\n"
+README_OURS = "# Title\n\nIntro line. More detail.\n\nTail paragraph.\n"
+README_THEIRS = "# Title\n\nIntro line. More detail. Even more.\n\nTail paragraph.\n"
+
+
+@pytest.fixture()
+def scratch(tmp_path: Path) -> tuple[Path, Path]:
+	repo = tmp_path / "repo"
+	repo.mkdir()
+	return repo, tmp_path
+
+
+def test_both_sides_append_to_a_test_file_keeps_both_base_branch_first(scratch) -> None:
+	repo, tmp = scratch
+	_make_conflict(repo, {"tests/test_feature.py": (TEST_BASE, TEST_OURS, TEST_THEIRS)})
+	result, _ = _run(repo, tmp)
+	out = result.stdout + result.stderr
+	assert result.returncode == 0, out
+	assert _lines(out) == ["CONFLICT_RESOLVER_ADDITIVE_PREPASS pr=585 outcome=merged reason=additive files=tests/test_feature.py remaining=0 tests=pass"]
+	assert "REGION_FELL_THROUGH" not in out
+	merged = _git(repo, "show", "HEAD:tests/test_feature.py").stdout
+	assert merged == TEST_BASE + "\n\ndef test_theirs():\n\tassert 2\n" + "\n\ndef test_ours():\n\tassert 1\n"
+	assert len(_git(repo, "log", "-1", "--format=%P").stdout.split()) == 2, "must be a two-parent merge commit"
+	assert "CONFLICT_RESOLVED=true" in (tmp / "github.env").read_text(encoding="utf-8")
+	# The gate saw the merged worktree.
+	gate_log = (tmp / "gate.log").read_text(encoding="utf-8").splitlines()
+	assert Path(gate_log[0]).resolve() == repo.resolve()
+	assert "tests/test_feature.py" in gate_log
+
+
+def test_readme_strict_prefix_keeps_the_longer_side(scratch) -> None:
+	repo, tmp = scratch
+	_make_conflict(repo, {"README.md": (README_BASE, README_OURS, README_THEIRS)})
+	result, _ = _run(repo, tmp)
+	out = result.stdout + result.stderr
+	assert result.returncode == 0, out
+	assert _lines(out) == ["CONFLICT_RESOLVER_ADDITIVE_PREPASS pr=585 outcome=merged reason=additive files=README.md remaining=0 tests=none"]
+	assert _git(repo, "show", "HEAD:README.md").stdout == README_THEIRS
+	assert not (tmp / "gate.log").exists(), "a document-only merge runs no test gate"
+
+
+def test_readme_rows_added_on_both_sides_are_both_kept(scratch) -> None:
+	repo, tmp = scratch
+	base = "| a | 1 |\n"
+	_make_conflict(repo, {"docs/table.md": (base, base + "| ours | 2 |\n", base + "| theirs | 3 |\n")})
+	result, _ = _run(repo, tmp)
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert _git(repo, "show", "HEAD:docs/table.md").stdout == base + "| theirs | 3 |\n| ours | 2 |\n"
+
+
+def test_prefix_shape_that_deletes_base_text_is_not_additive(scratch) -> None:
+	repo, tmp = scratch
+	base = "# T\n\nIntro line words.\n"
+	_make_conflict(repo, {"README.md": (base, "# T\n\nIntro\n", "# T\n\nIntro line words and more.\n")})
+	result, runtime_dir = _run(repo, tmp)
+	out = result.stdout + result.stderr
+	assert _lines(out) == ["CONFLICT_RESOLVER_ADDITIVE_PREPASS pr=585 outcome=skip reason=not_additive files=none remaining=1 tests=none"]
+	assert _unmerged(repo, "README.md")
+	assert "README.md" in (runtime_dir / "resolver_unmerged_allowlist.txt").read_text(encoding="utf-8").splitlines()
+
+
+def test_word_extension_without_boundary_is_not_additive(scratch) -> None:
+	repo, tmp = scratch
+	_make_conflict(repo, {"README.md": ("# T\n", "# T\nValue 1\n", "# T\nValue 10\n")})
+	result, _ = _run(repo, tmp)
+	out = result.stdout + result.stderr
+	# Base is empty in the hunk, so both lines are kept (never the longer one alone).
+	assert result.returncode == 0, out
+	assert _git(repo, "show", "HEAD:README.md").stdout == "# T\nValue 10\nValue 1\n"
+
+
+def test_non_additive_same_line_edit_goes_to_the_model_unchanged(scratch) -> None:
+	repo, tmp = scratch
+	_make_conflict(repo, {"README.md": ("Value one.\n", "Value two.\n", "Value three.\n")})
+	result, runtime_dir = _run(repo, tmp)
+	out = result.stdout + result.stderr
+	assert result.returncode == 0, out
+	assert _lines(out) == ["CONFLICT_RESOLVER_ADDITIVE_PREPASS pr=585 outcome=skip reason=not_additive files=none remaining=1 tests=none"]
+	assert "REGION_FELL_THROUGH" in out and "AP_RESOLVED=false" in out
+	assert _unmerged(repo, "README.md")
+	assert (runtime_dir / "resolver_unmerged_allowlist.txt").read_text(encoding="utf-8").splitlines() == ["README.md"]
+	# The worktree still holds the conflict for the model.
+	assert "<<<<<<<" in (repo / "README.md").read_text(encoding="utf-8")
+
+
+def test_mixed_set_is_partial_with_only_the_readme_staged(scratch) -> None:
+	repo, tmp = scratch
+	_make_conflict(repo, {
+		"README.md": (README_BASE, README_OURS, README_THEIRS),
+		"scripts/run.sh": ("echo base\n", "echo ours\n", "echo theirs\n"),
+	})
+	result, runtime_dir = _run(repo, tmp)
+	out = result.stdout + result.stderr
+	assert result.returncode == 0, out
+	assert _lines(out) == ["CONFLICT_RESOLVER_ADDITIVE_PREPASS pr=585 outcome=partial reason=additive files=README.md remaining=1 tests=none"]
+	assert not _unmerged(repo, "README.md") and _unmerged(repo, "scripts/run.sh")
+	assert _git(repo, "show", ":0:README.md").stdout == README_THEIRS
+	assert (runtime_dir / "resolver_unmerged_allowlist.txt").read_text(encoding="utf-8").splitlines() == ["scripts/run.sh"]
+	assert "REGION_FELL_THROUGH" in out and not (tmp / "gate.log").exists()
+
+
+@pytest.mark.parametrize(("status", "mode", "state"), [("fail 1 0", "repair", "fail"), ("unverified 0 0", "repair", "unverified"), ("pass 0 0", "off", "unverified")])
+def test_gate_refusal_restores_the_test_file_to_unmerged(scratch, status: str, mode: str, state: str) -> None:
+	repo, tmp = scratch
+	_make_conflict(repo, {
+		"README.md": (README_BASE, README_OURS, README_THEIRS),
+		"tests/test_feature.py": (TEST_BASE, TEST_OURS, TEST_THEIRS),
+	})
+	result, runtime_dir = _run(repo, tmp, gate_status=status, gate_mode=mode)
+	out = result.stdout + result.stderr
+	assert result.returncode == 0, out
+	assert _lines(out) == [f"CONFLICT_RESOLVER_ADDITIVE_PREPASS pr=585 outcome=reverted reason=tests_{state} files=README.md remaining=1 tests={state}"]
+	assert _unmerged(repo, "tests/test_feature.py") and not _unmerged(repo, "README.md")
+	assert (runtime_dir / "resolver_unmerged_allowlist.txt").read_text(encoding="utf-8").splitlines() == ["tests/test_feature.py"]
+	assert "<<<<<<<" in (repo / "tests/test_feature.py").read_text(encoding="utf-8")
+	assert "REGION_FELL_THROUGH" in out
+
+
+def test_gate_fail_with_only_inherited_failures_keeps_the_resolution(scratch) -> None:
+	repo, tmp = scratch
+	_make_conflict(repo, {"tests/test_feature.py": (TEST_BASE, TEST_OURS, TEST_THEIRS)})
+	result, _ = _run(repo, tmp, gate_status="fail 0 3")
+	out = result.stdout + result.stderr
+	assert result.returncode == 0, out
+	assert "outcome=merged" in _lines(out)[0] and "tests=pass" in _lines(out)[0]
+
+
+@pytest.mark.parametrize(("switch", "reason"), [("false", "disabled"), ("FALSE", "disabled"), ("maybe", "switch_invalid")])
+def test_switch_off_skips_the_pre_pass(scratch, switch: str, reason: str) -> None:
+	repo, tmp = scratch
+	_make_conflict(repo, {"README.md": (README_BASE, README_OURS, README_THEIRS)})
+	result, _ = _run(repo, tmp, switch=switch)
+	out = result.stdout + result.stderr
+	assert _lines(out) == [f"CONFLICT_RESOLVER_ADDITIVE_PREPASS pr=585 outcome=skip reason={reason} files=none remaining=1 tests=none"]
+	assert _unmerged(repo, "README.md")
+	assert ("::warning::Additive pre-pass" in out) is (reason == "switch_invalid")
+
+
+def test_marker_collision_is_skipped(scratch) -> None:
+	repo, tmp = scratch
+	base = f"# T\n{MARK} quoted\n"
+	_make_conflict(repo, {"README.md": (base, base + "ours\n", base + "theirs\n")})
+	result, _ = _run(repo, tmp)
+	assert "outcome=skip reason=marker_collision" in _lines(result.stdout + result.stderr)[0]
+	assert _unmerged(repo, "README.md")
+
+
+def test_non_regular_mode_is_skipped(scratch) -> None:
+	repo, tmp = scratch
+	_make_conflict(repo, {"README.md": (README_BASE, README_OURS, README_THEIRS)}, executable=True)
+	assert "100755" in _git(repo, "ls-files", "-u", "--", "README.md").stdout
+	result, _ = _run(repo, tmp)
+	assert "outcome=skip reason=not_regular" in _lines(result.stdout + result.stderr)[0]
+	assert _unmerged(repo, "README.md")
+
+
+@pytest.mark.parametrize("rel", [".github/workflows/notes.md", "agents.d/1-x.md", "changelog.d/1-x.md", "prompts/notes.txt", "agents.md", ".notes.md", "src/feature.py"])
+def test_ineligible_paths_are_left_to_the_model(scratch, rel: str) -> None:
+	repo, tmp = scratch
+	_make_conflict(repo, {rel: ("base\n", "base\nours\n", "base\ntheirs\n")})
+	result, _ = _run(repo, tmp)
+	assert _lines(result.stdout + result.stderr) == ["CONFLICT_RESOLVER_ADDITIVE_PREPASS pr=585 outcome=skip reason=no_eligible files=none remaining=1 tests=none"]
+	assert _unmerged(repo, rel)
+
+
+def test_integration_branch_defers_the_commit_to_the_fingerprint_check(scratch) -> None:
+	repo, tmp = scratch
+	_make_conflict(repo, {"README.md": (README_BASE, README_OURS, README_THEIRS)}, head=PROJECT_BRANCH)
+	result, _ = _run(repo, tmp, head=PROJECT_BRANCH)
+	out = result.stdout + result.stderr
+	assert result.returncode == 0, out
+	assert "Additive pre-pass: integration-sync branch; deferring the merge commit" in out
+	assert "Additive pre-pass: integration fingerprints verified on the merged tree" in out
+	assert "REGION_FELL_THROUGH" not in out
+	assert _git(repo, "log", "-1", "--format=%s").stdout.strip() == "[ai-merge-resolve] resolve merge conflicts"
+	assert _git(repo, "show", "HEAD:README.md").stdout == README_THEIRS
+
+
+def test_prepare_wires_the_switch_and_the_deferral() -> None:
+	text = _prepare_text()
+	assert '[ "${_ap_resolved:-false}" != "true" ]' in _fallthrough_region(text)
+	assert '_det_commit_scope="additive-prepass-only"' in text
+	assert '"${_det_commit_scope:-}" = "additive-prepass-only"' in _fingerprint_and_deferred_block(text)
+	workflow = (REPO_ROOT / ".github" / "workflows" / "review_autofix.yml").read_text(encoding="utf-8")
+	assert "CONFLICT_ADDITIVE_PREPASS_ENABLED: ${{ vars.CONFLICT_ADDITIVE_PREPASS_ENABLED || 'true' }}" in workflow

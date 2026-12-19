@@ -1315,6 +1315,416 @@ if [ "${_resolver_allowlist_count}" -gt 0 ] \
   fi
 fi
 # <<< .gitleaksignore union
+# >>> additive pre-pass (issue #11513)
+# Merges where both sides only appended (a README row or paragraph, new tests
+# at the end of a test file) spent the integration resolver's attempt budget
+# (projects 11258 and 10453 / PR 10511). Resolve those deterministically on the
+# trusted runner before the model: for each unmerged path in the allowlist that
+# is a document (*.md, *.txt, *.rst) or a recognised test file (test_*.py,
+# *_test.py, *.test.<js|jsx|ts|tsx|mjs|cjs>, *.spec.<same>), outside .github/,
+# .ai/, .claude/, prompts/, agents.d/ and changelog.d/, not a root dotfile and
+# not agents.md / AGENTS.md, run `git merge-file --diff3` on the index blobs and
+# look at every conflict hunk (O = stage 2, the PR / integration side; B = the
+# merge base; T = stage 3, the default branch):
+#   - prefix shape (checked first): one side's text is a strict prefix of the
+#     other's, B is a prefix of the shorter side, the extra text starts at a
+#     line or word boundary and holds no blank line (same paragraph): keep the
+#     longer side;
+#   - both-append shape: B is empty: T's lines, then O's lines (the default
+#     branch first, as in the .gitleaksignore union);
+#   - any other hunk leaves the whole file unmerged (all or nothing per file),
+#     so the model gets it unchanged.
+# A file qualifies only with index stages exactly "1 2 3" or "2 3", every stage
+# a regular 100644 blob, each blob at most 1 MiB, NUL-free UTF-8 text, and no
+# input line starting with a 41-character conflict marker. Blobs are read from
+# the index (git show :<n>:), never the worktree. The staged blob must carry no
+# marker line and every hunk's O and T text, and the path must no longer be
+# unmerged; otherwise the step exits 1 before any resolver run.
+# Resolved paths drop out of the resolver allowlist, prompt and snapshot; when
+# unmerged paths remain the resolver's own pre-push test gate covers the
+# pre-pass's test files. When nothing is left and a test file was resolved,
+# the shared pre-push test gate runs here (credential-free container); the test
+# resolutions are kept only on `pass` (or `fail` with no PR-caused failure),
+# otherwise they are restored to unmerged and go to the model. With nothing
+# left the merge is committed here, or on orchestrator/project-* after the
+# integration fingerprint check below.
+# Switch: CONFLICT_ADDITIVE_PREPASS_ENABLED (default true; unset, empty or true
+# in any case is on, false off, anything else off with a warning).
+# Log key: CONFLICT_RESOLVER_ADDITIVE_PREPASS pr=<n>
+#   outcome=merged|partial|reverted|skip reason=<token> files=<paths|none>
+#   remaining=<n> tests=pass|fail|unverified|none
+_ap_resolved=false
+_ap_defer_commit=false
+_ap_resolved_paths=""
+_ap_pr="${PR_NUMBER:-none}"
+_ap_switch="$(printf '%s' "${CONFLICT_ADDITIVE_PREPASS_ENABLED-}" | tr '[:upper:]' '[:lower:]')"
+_ap_enabled=false
+_ap_switch_reason="disabled"
+case "${_ap_switch}" in
+  ''|true) _ap_enabled=true ;;
+  false) ;;
+  *)
+    _ap_switch_reason="switch_invalid"
+    echo "::warning::Additive pre-pass: CONFLICT_ADDITIVE_PREPASS_ENABLED has an unrecognised value; the pre-pass is off."
+    ;;
+esac
+_ap_merge_py='
+import json, os, sys
+MARKS = ("<" * 41, "|" * 41, "=" * 41, ">" * 41)
+LIMIT = 1048576
+mode, d = sys.argv[1], sys.argv[2]
+def read(name):
+	with open(os.path.join(d, name), "rb") as fh:
+		return fh.read()
+def text_of(data):
+	if len(data) > LIMIT or b"\0" in data:
+		raise ValueError("not_text")
+	return data.decode("utf-8")
+def bare(line):
+	if line.endswith("\n"):
+		line = line[:-1]
+	if line.endswith("\r"):
+		line = line[:-1]
+	return line
+def blank(line):
+	return line.strip() == ""
+def collides(text):
+	return any(bare(l).startswith(MARKS) for l in text.splitlines(True))
+def joined(side):
+	return "\n".join(bare(l) for l in side)
+def done(text):
+	print(text)
+	sys.exit(0)
+if mode == "precheck":
+	try:
+		for name in ("1", "2", "3"):
+			if collides(text_of(read(name))):
+				done("result=skip reason=marker_collision")
+	except (OSError, ValueError):
+		done("result=skip reason=not_text")
+	done("result=ok")
+if mode == "verify":
+	try:
+		staged = text_of(read("0"))
+		need = json.loads(read("need.json").decode("utf-8"))
+	except (OSError, ValueError):
+		done("result=fail")
+	norm = "\n".join(bare(l) for l in staged.splitlines(True))
+	ok = isinstance(need, list) and not collides(staged) and all(isinstance(t, str) and t in norm for t in need)
+	done("result=ok" if ok else "result=fail")
+def resolve(o_side, b_side, t_side):
+	o, b, t = joined(o_side), joined(b_side), joined(t_side)
+	if o == t:
+		return list(o_side)
+	if len(o) < len(t):
+		shorter, longer, long_side = o, t, t_side
+	else:
+		shorter, longer, long_side = t, o, o_side
+	if longer.startswith(shorter) and shorter.startswith(b):
+		extra = longer[len(shorter):]
+		boundary = shorter == "" or extra[:1] in (" ", "\t", "\n") or shorter[-1:] in (" ", "\t")
+		segs = extra.split("\n")
+		if boundary and all(not blank(s) for s in (segs if shorter == "" else segs[1:])):
+			return list(long_side)
+	if not b_side:
+		first = list(t_side)
+		if first and not first[-1].endswith("\n"):
+			first[-1] += "\n"
+		return first + list(o_side)
+	return None
+try:
+	merged_in = text_of(read("m"))
+except (OSError, ValueError):
+	done("result=skip reason=not_text")
+out, need = [], []
+state = "plain"
+o_side, b_side, t_side = [], [], []
+hunks = 0
+def opens(line, mark):
+	return line == mark or line.startswith(mark + " ")
+for raw in merged_in.splitlines(True):
+	line = bare(raw)
+	if state == "plain":
+		if opens(line, MARKS[0]):
+			state, o_side, b_side, t_side = "ours", [], [], []
+		elif line.startswith(MARKS):
+			done("result=skip reason=malformed")
+		else:
+			out.append(raw)
+	elif state == "ours":
+		if opens(line, MARKS[1]):
+			state = "base"
+		elif line.startswith(MARKS):
+			done("result=skip reason=malformed")
+		else:
+			o_side.append(raw)
+	elif state == "base":
+		if line == MARKS[2]:
+			state = "theirs"
+		elif line.startswith(MARKS):
+			done("result=skip reason=malformed")
+		else:
+			b_side.append(raw)
+	else:
+		if opens(line, MARKS[3]):
+			kept = resolve(o_side, b_side, t_side)
+			if kept is None:
+				done("result=skip reason=not_additive")
+			out.extend(kept)
+			need.extend([joined(o_side), joined(t_side)])
+			hunks += 1
+			state = "plain"
+		elif line.startswith(MARKS):
+			done("result=skip reason=malformed")
+		else:
+			t_side.append(raw)
+if state != "plain":
+	done("result=skip reason=malformed")
+if hunks == 0:
+	done("result=skip reason=no_hunks")
+with open(os.path.join(d, "merged"), "wb") as fh:
+	fh.write("".join(out).encode("utf-8"))
+with open(os.path.join(d, "need.json"), "w", encoding="utf-8") as fh:
+	json.dump([t for t in need if t], fh)
+done("result=merged hunks=%d" % hunks)
+'
+# The pre-pass kind of a path: `doc`, `test`, or nothing when not eligible.
+_conflict_prepare_additive_kind()
+{
+  local ap_kind_path="$1" ap_kind_base="${1##*/}"
+  case "${ap_kind_path}" in
+    .github/*|.ai/*|.claude/*|prompts/*|agents.d/*|changelog.d/*|agents.md|AGENTS.md|*/../*|../*) return 0 ;;
+  esac
+  case "${ap_kind_path}" in
+    */*) ;;
+    .*) return 0 ;;
+  esac
+  case "${ap_kind_base}" in
+    *.md|*.txt|*.rst) echo doc ;;
+    test_*.py|*_test.py) echo test ;;
+    *.test.js|*.test.jsx|*.test.ts|*.test.tsx|*.test.mjs|*.test.cjs) echo test ;;
+    *.spec.js|*.spec.jsx|*.spec.ts|*.spec.tsx|*.spec.mjs|*.spec.cjs) echo test ;;
+  esac
+  return 0
+}
+# The shared pre-push test gate (credential-free container) on the merged
+# tree, as the resolver runs it. Sets _ap_gate_status to pass (also `fail`
+# with no PR-caused failure), fail or unverified. The support scripts come
+# only from an absolute, non-symlink SUPPORT_SCRIPTS_DIR.
+_ap_gate_status="unverified"
+_conflict_prepare_additive_test_gate()
+{
+  local ap_support="${SUPPORT_SCRIPTS_DIR:-}" ap_step="" ap_sandbox="" ap_gate_dir="${RUNTIME_DIR}/prepush_gate_additive"
+  local ap_root="" ap_image="" ap_mode="" ap_status="" ap_caused="" ap_inherited="" ap_prep_env="" ap_venv_args=()
+  _ap_gate_status="unverified"
+  case "${ap_support}" in /*) ;; *) return 0 ;; esac
+  [ -d "${ap_support}" ] && [ ! -L "${ap_support}" ] || return 0
+  ap_step="${ap_support}/review_autofix_step_prepush_test_gate.sh"
+  ap_sandbox="${ap_support}/review_untrusted_sandbox.sh"
+  if [ ! -f "${ap_step}" ] || [ -L "${ap_step}" ]; then
+    return 0
+  fi
+  ap_mode="$(bash "${ap_step}" mode 2>/dev/null || echo repair)"
+  [ "${ap_mode}" != off ] || return 0
+  mkdir -p "${ap_gate_dir}" 2>/dev/null || return 0
+  ap_prep_env="${ap_gate_dir}/prepare_github_env"
+  if [ -f "${ap_sandbox}" ] && [ ! -L "${ap_sandbox}" ] && : > "${ap_prep_env}" 2>/dev/null \
+    && GITHUB_ENV="${ap_prep_env}" REVIEW_BOUNDED_DEPENDENCY_INSTALL_ENABLED=true REVIEW_DEPENDENCY_INSTALL_BUDGET_SECS=300 \
+      DEPENDENCY_INSTALL_TIMEOUT_SECONDS=300 timeout --kill-after=30s 600 bash "${ap_sandbox}" prepare codex >/dev/null 2>&1; then
+    ap_root="$(sed -n 's/^REVIEW_SANDBOX_ROOT=//p' "${ap_prep_env}" | tail -n 1)"
+  fi
+  case "${ap_root}" in "${RUNNER_TEMP:-/tmp}"/review-isolated-*) ;; *) ap_root="" ;; esac
+  [ -z "${ap_root}" ] || [ -d "${ap_root}" ] || ap_root=""
+  if [ -z "${ap_root}" ] && [ -f "${ap_sandbox}" ] && [ ! -L "${ap_sandbox}" ]; then
+    ap_root="$(timeout --kill-after=30s 600 bash "${ap_sandbox}" prepare-ephemeral codex 2>/dev/null)" || ap_root=""
+    case "${ap_root}" in /*) ;; *) ap_root="" ;; esac
+    [ -z "${ap_root}" ] || [ -d "${ap_root}" ] || ap_root=""
+  fi
+  if [ -n "${ap_root}" ] && [ -f "${ap_root}/image" ] && [ ! -L "${ap_root}/image" ]; then
+    ap_image="$(head -n 1 "${ap_root}/image" 2>/dev/null | tr -d '[:space:]')"
+  fi
+  if [ -n "${ap_root}" ] && [ -d "${ap_root}/source/.review-venv/bin" ] && [ ! -L "${ap_root}/source/.review-venv" ]; then
+    ap_venv_args=(--venv "${ap_root}/source/.review-venv")
+  fi
+  if [ -n "${ap_root}" ] && [ -d "${ap_root}/source/node_modules" ] && [ ! -L "${ap_root}/source/node_modules" ]; then
+    ap_venv_args+=(--node-modules "${ap_root}/source/node_modules")
+  fi
+  # Bounded like the resolver's gate (PREPUSH_TEST_GATE_TIMEOUT_MINUTES, default
+  # 15), capped at 25 minutes so a reverted test file still leaves the resolver
+  # step its full budget inside the job timeout.
+  local ap_gate_minutes="${PREPUSH_TEST_GATE_TIMEOUT_MINUTES:-15}"
+  [[ "${ap_gate_minutes}" =~ ^[0-9]{1,3}$ ]] && [ "$((10#${ap_gate_minutes}))" -ge 1 ] || ap_gate_minutes=15
+  ap_gate_minutes=$((10#${ap_gate_minutes}))
+  [ "${ap_gate_minutes}" -le 25 ] || ap_gate_minutes=25
+  timeout --kill-after=30s "$(( ap_gate_minutes * 60 + 120 ))" bash "${ap_step}" gate --phase resolver --worktree "${PWD}" --base "$(git rev-parse HEAD 2>/dev/null || true)" \
+    --image "${ap_image}" --image-reason resolver_image_unavailable ${ap_venv_args[@]+"${ap_venv_args[@]}"} \
+    --out "${ap_gate_dir}/run1" > "${ap_gate_dir}/run1.status" 2>/dev/null || true
+  read -r ap_status ap_caused ap_inherited < "${ap_gate_dir}/run1.status" 2>/dev/null || true
+  if [ -n "${ap_root}" ] && [ -f "${ap_sandbox}" ] && [ ! -L "${ap_sandbox}" ]; then
+    REVIEW_SANDBOX_ROOT="${ap_root}" bash "${ap_sandbox}" cleanup >/dev/null 2>&1 || true
+  fi
+  case "${ap_status}" in
+    pass) _ap_gate_status="pass" ;;
+    fail)
+      _ap_gate_status="fail"
+      if [[ "${ap_caused:-}" =~ ^[0-9]{1,6}$ ]] && [ "$((10#${ap_caused}))" -eq 0 ]; then
+        _ap_gate_status="pass"
+      fi
+      ;;
+  esac
+  return 0
+}
+if [ "${_resolver_allowlist_count}" -gt 0 ]; then
+  _ap_reason=""
+  _ap_outcome="skip"
+  _ap_tests_state="none"
+  _ap_work=""
+  _ap_eligible=0
+  if [ "${_ap_enabled}" != "true" ]; then
+    _ap_reason="${_ap_switch_reason}"
+  elif ! git rev-parse -q --verify 'MERGE_HEAD^{commit}' >/dev/null 2>&1; then
+    _ap_reason="no_merge_head"
+  else
+    _ap_work="$(mktemp -d)"
+    : > "${_ap_work}/resolved.txt"
+    : > "${_ap_work}/tests.txt"
+    _ap_idx=0
+    while IFS= read -r -u 3 _ap_path || [ -n "${_ap_path}" ]; do
+      [ -n "${_ap_path}" ] || continue
+      _ap_kind="$(_conflict_prepare_additive_kind "${_ap_path}")"
+      [ -n "${_ap_kind}" ] || continue
+      _ap_eligible=$((_ap_eligible + 1))
+      _ap_idx=$((_ap_idx + 1))
+      _ap_d="${_ap_work}/f${_ap_idx}"
+      mkdir -p "${_ap_d}"
+      _ap_file_reason=""
+      _ap_stages="$(git ls-files -u -s -- "${_ap_path}" | awk '{print $3}' | sort -u | tr '\n' ' ')"
+      _ap_stages="${_ap_stages% }"
+      case "${_ap_stages}" in
+        '1 2 3'|'2 3') ;;
+        *) _ap_file_reason="stage_shape" ;;
+      esac
+      if [ -z "${_ap_file_reason}" ] \
+         && [ -n "$(git ls-files -u -s -- "${_ap_path}" | awk '$1 != "100644"')" ]; then
+        _ap_file_reason="not_regular"
+      fi
+      if [ -z "${_ap_file_reason}" ]; then
+        if ! { { [ "${_ap_stages}" = "1 2 3" ] && git show ":1:${_ap_path}" > "${_ap_d}/1"; } \
+               || { [ "${_ap_stages}" = "2 3" ] && : > "${_ap_d}/1"; }; } \
+           || ! git show ":2:${_ap_path}" > "${_ap_d}/2" \
+           || ! git show ":3:${_ap_path}" > "${_ap_d}/3"; then
+          _ap_file_reason="unreadable"
+        fi
+      fi
+      if [ -z "${_ap_file_reason}" ]; then
+        _ap_check="$(PYTHONDONTWRITEBYTECODE=1 python3 -I -B -c "${_ap_merge_py}" precheck "${_ap_d}" 2>/dev/null || true)"
+        case "${_ap_check}" in
+          'result=ok') ;;
+          'result=skip reason='*) _ap_file_reason="${_ap_check##*reason=}" ;;
+          *) _ap_file_reason="not_text" ;;
+        esac
+      fi
+      if [ -z "${_ap_file_reason}" ]; then
+        _ap_mf_rc=0
+        git merge-file -p --diff3 --marker-size=41 -L ours -L base -L theirs \
+          "${_ap_d}/2" "${_ap_d}/1" "${_ap_d}/3" > "${_ap_d}/m" 2>/dev/null || _ap_mf_rc=$?
+        if [ "${_ap_mf_rc}" -gt 127 ]; then
+          _ap_file_reason="merge_file_failed"
+        fi
+      fi
+      _ap_result=""
+      if [ -z "${_ap_file_reason}" ]; then
+        _ap_result="$(PYTHONDONTWRITEBYTECODE=1 python3 -I -B -c "${_ap_merge_py}" merge "${_ap_d}" 2>/dev/null || true)"
+        case "${_ap_result}" in
+          'result=merged hunks='*) ;;
+          'result=skip reason='*) _ap_file_reason="${_ap_result##*reason=}" ;;
+          *) _ap_file_reason="malformed" ;;
+        esac
+      fi
+      if [ -n "${_ap_file_reason}" ]; then
+        [ -n "${_ap_reason}" ] || _ap_reason="${_ap_file_reason}"
+        continue
+      fi
+      # Saved stage lines restore the path to unmerged if the test gate refuses it.
+      git ls-files -u -s -- "${_ap_path}" > "${_ap_d}/stages"
+      _ap_oid="$(git hash-object -w --no-filters -- "${_ap_d}/merged" 2>/dev/null || true)"
+      if [ -z "${_ap_oid}" ] \
+         || ! git update-index --force-remove -- "${_ap_path}" \
+         || ! git update-index --add --cacheinfo "100644,${_ap_oid},${_ap_path}" \
+         || ! git checkout-index -f -- "${_ap_path}"; then
+        echo "::error::Additive pre-pass: staging the merged blob of ${_ap_path} failed; refusing to dispatch resolver."
+        rm -rf -- "${_ap_work}"
+        exit 1
+      fi
+      _ap_verify=""
+      if [ -z "$(git ls-files -u -- "${_ap_path}" 2>/dev/null || echo error)" ] \
+         && git show ":0:${_ap_path}" > "${_ap_d}/0" 2>/dev/null; then
+        _ap_verify="$(PYTHONDONTWRITEBYTECODE=1 python3 -I -B -c "${_ap_merge_py}" verify "${_ap_d}" 2>/dev/null || true)"
+      fi
+      if [ "${_ap_verify}" != "result=ok" ]; then
+        echo "::error::Additive pre-pass: the staged blob of ${_ap_path} is unmerged, carries a conflict marker or lost a side's text; refusing to dispatch resolver."
+        rm -rf -- "${_ap_work}"
+        exit 1
+      fi
+      printf '%s\n' "${_ap_path}" >> "${_ap_work}/resolved.txt"
+      if [ "${_ap_kind}" = "test" ]; then
+        printf '%s\t%s\n' "${_ap_d}" "${_ap_path}" >> "${_ap_work}/tests.txt"
+      fi
+    done 3< "${RESOLVER_ALLOWLIST_FILE}"
+    [ "${_ap_eligible}" -gt 0 ] || _ap_reason="no_eligible"
+  fi
+  if [ -n "${_ap_work}" ] && [ -s "${_ap_work}/resolved.txt" ]; then
+    _ap_resolved=true
+    _ap_reason="additive"
+    git diff --name-only --diff-filter=U | sort -u > "${RESOLVER_ALLOWLIST_FILE}" || true
+    _resolver_allowlist_count="$(wc -l < "${RESOLVER_ALLOWLIST_FILE}" | tr -d '[:space:]')"
+    if [ "${_resolver_allowlist_count}" -gt 0 ]; then
+      # The resolver step's pre-push test gate covers the pre-pass's test files.
+      _ap_outcome="partial"
+    else
+      _ap_outcome="merged"
+      if [ -s "${_ap_work}/tests.txt" ]; then
+        _conflict_prepare_additive_test_gate
+        _ap_tests_state="${_ap_gate_status}"
+        if [ "${_ap_tests_state}" != "pass" ]; then
+          # Restore every test path to unmerged; the model gets them unchanged.
+          while IFS=$'\t' read -r -u 4 _ap_rd _ap_rpath; do
+            [ -n "${_ap_rpath}" ] || continue
+            if ! git update-index --force-remove -- "${_ap_rpath}" \
+               || ! git update-index --index-info < "${_ap_rd}/stages" \
+               || ! git checkout -m -- "${_ap_rpath}" 2>/dev/null; then
+              echo "::error::Additive pre-pass: restoring ${_ap_rpath} to unmerged failed; refusing to dispatch resolver."
+              rm -rf -- "${_ap_work}"
+              exit 1
+            fi
+            grep -Fxv -- "${_ap_rpath}" "${_ap_work}/resolved.txt" > "${_ap_work}/resolved.next" || true
+            mv -f -- "${_ap_work}/resolved.next" "${_ap_work}/resolved.txt"
+          done 4< "${_ap_work}/tests.txt"
+          git diff --name-only --diff-filter=U | sort -u > "${RESOLVER_ALLOWLIST_FILE}" || true
+          _resolver_allowlist_count="$(wc -l < "${RESOLVER_ALLOWLIST_FILE}" | tr -d '[:space:]')"
+          _ap_outcome="reverted"
+          _ap_reason="tests_${_ap_tests_state}"
+          [ -s "${_ap_work}/resolved.txt" ] || _ap_resolved=false
+        fi
+      fi
+    fi
+    _ap_resolved_paths="$(paste -sd ' ' "${_ap_work}/resolved.txt" 2>/dev/null || true)"
+  fi
+  echo "CONFLICT_RESOLVER_ADDITIVE_PREPASS pr=${_ap_pr} outcome=${_ap_outcome} reason=${_ap_reason:-not_additive} files=$(printf '%s' "${_ap_resolved_paths:-none}" | tr ' ' ',') remaining=${_resolver_allowlist_count} tests=${_ap_tests_state}"
+  [ -z "${_ap_work}" ] || rm -rf -- "${_ap_work}"
+  if [ "${_ap_outcome}" = "merged" ]; then
+    case "${TARGET_BRANCH:-${HEAD_REF:-}}" in
+      orchestrator/project-*)
+        _ap_defer_commit=true
+        echo "Additive pre-pass: integration-sync branch; deferring the merge commit until the integration fingerprint check has run on the merged tree."
+        ;;
+      *)
+        _conflict_prepare_commit_deterministic_merge "Additive pre-pass"
+        ;;
+    esac
+  fi
+fi
+# <<< additive pre-pass
 _mu_resolved=false
 _mu_defer_commit=false
 _mu_unhandled_reason=""
@@ -1471,6 +1881,7 @@ _det_commit_path="${_det_commit_path:-${MANIFEST_UNION_PATH}}"
 if [ "${_ghm_resolved:-false}" = "true" ] && [ "${_resolver_allowlist_count}" -eq 0 ] \
    && [ "${_mu_resolved}" != "true" ] && [ "${_ff_defer_commit}" != "true" ] \
    && [ "${_gl_resolved:-false}" != "true" ] \
+   && [ "${_ap_resolved:-false}" != "true" ] \
    && [ "${_mdd_resolved:-false}" != "true" ] \
    && [ "${_ai_resolved:-false}" != "true" ]; then
   # A .gitleaksignore union (issue #9659) that resolved the last path owns the
@@ -1536,6 +1947,17 @@ if [ "${_resolver_allowlist_count}" -eq 0 ] && [ "${_mu_defer_commit}" != "true"
   _det_commit_scope="gitleaksignore-only"
   _det_commit_path=".gitleaksignore${_ghm_resolved_paths:+ ${_ghm_resolved_paths}}"
   echo ".gitleaksignore union: deferring the merge commit until the integration fingerprint check has run on the merged tree."
+fi
+
+# Additive pre-pass (issue #11513) on an integration-sync branch, when it
+# resolved the last unmerged path: commit after the fingerprint check below.
+if [ "${_resolver_allowlist_count}" -eq 0 ] && [ "${_mu_defer_commit}" != "true" ] && [ "${_ff_defer_commit}" != "true" ] \
+   && [ "${_ap_defer_commit:-false}" = "true" ]; then
+  _mu_defer_commit=true
+  _det_commit_label="Additive pre-pass"
+  _det_commit_scope="additive-prepass-only"
+  _det_commit_path="${_ap_resolved_paths:-additive paths}${_ghm_resolved_paths:+ ${_ghm_resolved_paths}}"
+  echo "Additive pre-pass: deferring the merge commit until the integration fingerprint check has run on the merged tree."
 fi
 
 # Criss-cross clean merge (PR #8170): the detect step set
@@ -2203,6 +2625,16 @@ if [ "${_mu_defer_commit}" = "true" ] || [ "${_ff_defer_commit}" = "true" ]; the
      && [ "${_ff_defer_commit}" != "true" ] \
      && [ -n "${FP_VIOLATED_FILES_LIST}" ] && [ "${_mu_remaining_unmerged}" -eq 0 ]; then
     echo "::warning::.gitleaksignore union: the merged tree fails merged sub-issue fingerprints; handing the violating path(s) to the resolver instead of committing."
+    _mu_defer_commit=false
+  fi
+  # Same hand-off for a deferred additive pre-pass (issue #11513): its paths
+  # are not exempt from fingerprint re-expansion, so a violating path (already
+  # added to the resolver allowlist above) goes to the resolver, which records
+  # retry state, instead of failing the step.
+  if [ "${_det_commit_scope:-}" = "additive-prepass-only" ] && [ "${_mu_defer_commit}" = "true" ] \
+     && [ "${_ff_defer_commit}" != "true" ] \
+     && [ -n "${FP_VIOLATED_FILES_LIST}" ] && [ "${_mu_remaining_unmerged}" -eq 0 ]; then
+    echo "::warning::Additive pre-pass: the merged tree fails merged sub-issue fingerprints; handing the violating path(s) to the resolver instead of committing."
     _mu_defer_commit=false
   fi
 fi
