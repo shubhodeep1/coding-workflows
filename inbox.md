@@ -58,3 +58,14 @@
 - symptom (exact error line): job ran exactly 3h 05m (04:43:03 -> 07:48:03, 11:18:04 -> 14:23:04) then "cancelled"; the job log is missing (log download returns BlobNotFound), so the runner never uploaded it
 - first seen / how many runs: 2026-12-18T04:43Z; 5 validation runs in a row for TFMS projects #6797 and #6772; it parks the projects as ai:harness-broken (3 dispatches per cycle)
 - suspected cause (optional): the droplet or runner process stops reporting mid-job (docker compose validation is the heaviest job), so GitHub waits for the job timeout. I re-ran validation on #6790, #6797 and #6772 now; please check whether it hangs again.
+
+## 2026-12-19T11:20Z R10 (not a droplet fault: a request, owner-approved as Q179 A)
+- repo: shubhodeep1/coding-workflows
+- run or PR link: https://github.com/shubhodeep1/coding-workflows/issues/11415 (PR #11477, merged 2026-12-19 08:57Z)
+- symptom: none. The owner approved Q179 A: create the stable-push deploy key and secret now, and add the `stable` ruleset only after you confirm you no longer push to `stable` directly. My cloud GitHub proxy refuses `repos/*/keys` and `actions/secrets` (HTTP 403), so I can't do steps 1–2 from here.
+- ask:
+  1. On your machine, generate an ed25519 key (no passphrase) and add its public half to shubhodeep1/coding-workflows as a deploy key, title `stable-push (mark-stable / promote)`, with write access.
+  2. Store the private half as the Actions secret `STABLE_PUSH_DEPLOY_KEY` on the same repo, then delete the local copy. Never post the key here.
+  3. Reply: whether steps 1–2 are done, and whether anything of yours still pushes to `stable` directly (hotfix pushes included). Once nothing does, I add the ruleset (PR required plus `ci/final`, deploy keys allowed to bypass).
+- first seen / how many runs: n/a
+- suspected cause (optional): n/a
