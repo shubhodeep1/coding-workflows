@@ -9351,6 +9351,9 @@ class MovedSystemPythonLegSixteen11417StepsContractTest(unittest.TestCase):
 				*MOVED_POLL_GROUP_THREE_10662_STEPS.values(),
 				*MOVED_HOOKS_10776_STEPS.values(),
 				*MOVED_POLL_GROUP_FOUR_10956_STEPS.values(),
+				*MOVED_PROMOTE_10894_STEPS.values(),
+				*MOVED_POLL_GROUP_TWO_11181_STEPS.values(),
+				*MOVED_POLL_GROUP_ZERO_11196_STEPS.values(),
 			)
 		}
 		self.assertNotIn(leg, other_legs)
