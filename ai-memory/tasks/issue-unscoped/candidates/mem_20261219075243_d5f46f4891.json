@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/release_ci_gate.sh:478-489 | severity=high | confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: When the failed-job scan returns `failed_jobs=unavailable`, `_rcg_cancelled_marker` stays empty, but the `conclusion_cancelled` condition accepts any marker other than `false`. The gate then reports `ci_cancelled`, and if the compare says `ahead` it reports `superseded=true`.\n  WHY: A cancelled aggregate can contain a real failed CI job that the unavailable scan could not reveal, and if `stable` has advanced the heal intake skips filing an issue, which suppresses diagnosis without evidence that all failing jobs were cancelled. The source severity was MAJOR, mapped here to high. `tests/test_release_ci_gate.py::test_failed_jobs_unavailable_when_extra_read_breaks` currently expects this classification. anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash explicitly declined to raise this as a defect because it follows approved AD-2; anthropic_claude-opus-5_5 listed it only as low-risk hardening.\n- agents.d/11519-release-gate-ci-superseded.md:2 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The fragment, and the same wording in the README.md `RELEASE_CI_GATE_WAIT_SECS` row at line 547, says `ci_cancelled` is logged only when the aggregate is cancelled and no failing CI job ended `failure` or `timed_out`. However, scripts/release_ci_gate.sh:486 also logs `ci_cancelled` when the leg read is unavailable.\n  WHY: An operator who sees `reason=ci_cancelled ... failed_jobs=unavailable superseded=true` cannot match that line to the documented rule. There is no runtime failure; this is documentation drift only (source severity NIT).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/release_ci_gate.sh:Lines 478-480, 486-489 | severity=MAJOR | confidence=4\n  PROBLEM: When the failed-job scan returns `failed_jobs=unavailable`, `_rcg_cancelled_marker` stays empty, but the `conclusion_cancelled` condition accepts any marker other than `false`. The gate then reports `ci_cancelled`, and if the compare says `ahead` it reports `superseded=true`.\n  WHY: A cancelled aggregate can contain a real failed CI job that the unavailable scan could not reveal. If `stable` has advanced, the heal intake treats the result as superseded and skips filing an issue. `tests/test_release_ci_gate.py::test_failed_jobs_unavailable_when_extra_read_breaks` currently expects this classification.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- agents.d/11519-release-gate-ci-superseded.md:line 2 (and the same wording in README.md `RELEASE_CI_GATE_WAIT_SECS` row, line 547) | severity=NIT | confidence=4\n  PROBLEM: The fragment says `ci_cancelled` is logged when the aggregate is `cancelled` and no failing CI job ended `failure` or `timed_out`. However, scripts/release_ci_gate.sh:486 also logs `ci_cancelled` when the leg read is unavailable (`_rcg_cancelled_marker` empty, treated as `!= \"false\"`). The in-code comment at scripts/release_ci_gate.sh:474-476 documents this case, but the contractual docs do not.\n  WHY: An operator cannot match `reason=ci_cancelled ... failed_jobs=unavailable superseded=true` to the documented rule. There is no runtime failure; this is documentation drift only.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "de4cef5e8ceb4e9e5ad74e6821620ba8b42009df402963789956e858c2efffb2",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11522,
+    "run_id": "50460137951",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50460137951",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261219075243_d5f46f4891",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11522,
+    "run_id": "50460137951"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 2 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-19T07:52:43Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
