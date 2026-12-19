@@ -13,6 +13,8 @@ name: Promote candidate follower
 # #10753): the poller runs the frozen candidate's code, so only this job, which
 # runs from main, can release a pin whose cycle reached
 # PROMOTE_CYCLE_INFRA_CRASH_LIMIT while main is ahead of the candidate.
+# A freeze older than PROMOTE_CYCLE_FREEZE_MAX_SECS is kept while its owning
+# cycle still progresses (issue #11242), up to PROMOTE_CYCLE_FREEZE_HARD_MAX_SECS.
 
 on:
   push:
@@ -68,13 +70,19 @@ jobs:
           # The poller's trust rule for the cycle and escape markers.
           COMPREHENSIVE_CYCLE_MARKER_TRUSTED_ASSOCIATIONS: ${{ vars.COMPREHENSIVE_CYCLE_MARKER_TRUSTED_ASSOCIATIONS || 'OWNER,MEMBER,COLLABORATOR' }}
           PROMOTE_FOLLOW_CRASH_PROGRESS_FILE: ${{ runner.temp }}/promote-follow-crash/progress.json
+          # Issue #11242: freeze liveness past PROMOTE_CYCLE_FREEZE_MAX_SECS, and the
+          # record of extension alerts already sent (same cached directory).
+          PROMOTE_CYCLE_FREEZE_IDLE_SECS: ${{ vars.PROMOTE_CYCLE_FREEZE_IDLE_SECS || '21600' }}
+          PROMOTE_CYCLE_FREEZE_HARD_MAX_SECS: ${{ vars.PROMOTE_CYCLE_FREEZE_HARD_MAX_SECS || '345600' }}
+          PROMOTE_FOLLOW_FREEZE_ALERT_FILE: ${{ runner.temp }}/promote-follow-crash/freeze_alerts.json
           TG_BOT_SECRET: ${{ secrets.TG_BOT_SECRET }}
           TG_ADMIN_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID || '' }}
           TG_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID || '' }}
           ALERT_MSG_LEVEL: ${{ vars.ALERT_MSG_LEVEL || 'WARNING' }}
         run: bash scripts/promote_candidate_follow.sh
 
-      # Saved only when this run wrote progress (a fresh freeze was scanned).
+      # Saved only when this run wrote progress (a fresh freeze was scanned) or
+      # a freeze-extension alert record (issue #11242).
       - name: Save the crash-scan progress
         if: always() && steps.follow.outputs.crash_progress == 'saved'
         continue-on-error: true
