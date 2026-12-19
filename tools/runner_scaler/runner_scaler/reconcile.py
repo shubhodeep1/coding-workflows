@@ -266,6 +266,9 @@ class Scaler:
 				self.boot_reports.pop(next(iter(self.boot_reports)))
 			self.boot_reports[droplet] = report
 		self.log("boot_report", droplet=droplet, result=report["result"], reason=reason, exit_code=exit_code, diag=diag[-200:] or None)
+		if reason == "job_log_unuploaded":
+			# The only copy of a cancelled job's last output (runner-boot.sh): log all of it.
+			self.log("job_log_tail", droplet=droplet, tail=diag or None)
 		return 202, "recorded"
 
 	@staticmethod

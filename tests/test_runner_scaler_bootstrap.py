@@ -623,3 +623,10 @@ def test_verify_accepts_cloud_inits_empty_authorized_keys_and_is_readable() -> N
 	assert "[ ! -s /root/.ssh/authorized_keys ] || fail_boot bake_key_left" in verify
 	assert "[ ! -e /root/.ssh/authorized_keys ]" not in verify
 	assert verify.index('chage -d "$(date +%F)" root') < verify.index("fail_boot()")
+
+
+def test_a_cancelled_jobs_unuploaded_log_pages_are_reported_before_power_off() -> None:
+	main = TEXT[TEXT.index("main()"):]
+	report = main.index("boot_report runner_exited job_log_unuploaded")
+	assert main.index('boot_report runner_exited "runner_exit_${rc}"') < report < main.index("shutdown -h now")
+	assert '"${RUNNER_DIR}"/_diag/pages/*.log' in main and "oom-kill" in main

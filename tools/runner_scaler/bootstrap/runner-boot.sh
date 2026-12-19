@@ -503,6 +503,21 @@ main()
 	diag_log="$(ls -t "${RUNNER_DIR}"/_diag/Runner_*.log 2> /dev/null | head -n 1 || true)"
 	{ tail -n 40 "${RUN_LOG}" 2> /dev/null; [ -n "${diag_log}" ] && tail -n 60 "${diag_log}"; } > /tmp/runner-exit-diag.log 2>&1 || true
 	boot_report runner_exited "runner_exit_${rc}" "${rc}" /tmp/runner-exit-diag.log
+	# A job cancelled at its timeout never uploads its log (GitHub then serves
+	# BlobNotFound), but its pages stay in _diag/pages: report their tail with the
+	# kernel's OOM and hung-task lines and the memory and disk left, so the step
+	# a job hung in can be read from the scaler log.
+	local job_pages
+	job_pages="$(ls -t "${RUNNER_DIR}"/_diag/pages/*.log 2> /dev/null | head -n 1 || true)"
+	if [ -n "${job_pages}" ]; then
+		{
+			dmesg 2> /dev/null | grep -i -E 'out of memory|oom-kill|killed process|hung_task' | tail -n 5
+			free -m | sed -n 2p
+			df -h / | tail -n 1
+			tail -n 40 "${job_pages}"
+		} > /tmp/runner-job-tail.log 2>&1 || true
+		boot_report runner_exited job_log_unuploaded "${rc}" /tmp/runner-job-tail.log
+	fi
 	sync || true
 	shutdown -h now || poweroff -f
 }

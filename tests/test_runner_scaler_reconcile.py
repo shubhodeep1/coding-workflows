@@ -848,3 +848,15 @@ def test_idle_warm_spare_from_before_a_restart_is_replaced() -> None:
 	h.scaler.reconcile()
 	assert names[1] not in h.do.names() and len(h.do.droplets) == 1
 	assert any(f["reason"] == "warm_stale" for f in h.outcomes("destroyed"))
+
+
+def test_a_cancelled_jobs_unuploaded_log_tail_is_logged_whole() -> None:
+	h = Harness(public_url=PUBLIC_URL)
+	name = "do-runner-digital-pa-00000001"
+	tail = "Mem: 7900 7800 100\n" + "\n".join(f"step output line {index}" for index in range(60))
+	assert h.scaler.handle_boot_report(name, boot_report_token("s", name), {"result": "runner_exited", "reason": "job_log_unuploaded", "exit_code": 0, "diag": tail}) == (202, "recorded")
+	logged = h.outcomes("job_log_tail")[0]
+	assert logged["droplet"] == name and "step output line 59" in logged["tail"] and len(logged["tail"]) > 200
+	# An ordinary runner exit logs no tail line.
+	h.scaler.handle_boot_report(name, boot_report_token("s", name), {"result": "runner_exited", "reason": "runner_exit_0", "exit_code": 0, "diag": "done"})
+	assert len(h.outcomes("job_log_tail")) == 1
