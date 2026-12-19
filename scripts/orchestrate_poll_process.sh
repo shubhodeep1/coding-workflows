@@ -4660,10 +4660,14 @@ fi
 # logged as VALIDATION_RUN_LOST and does not count toward
 # MAX_VALIDATION_DISPATCHES_PER_CYCLE.
 VALIDATION_RUNNER_LOST_MIN_JOB_MINUTES="${VALIDATION_RUNNER_LOST_MIN_JOB_MINUTES:-180}"
-if ! [[ "${VALIDATION_RUNNER_LOST_MIN_JOB_MINUTES}" =~ ^[0-9]+$ ]] || [ "${VALIDATION_RUNNER_LOST_MIN_JOB_MINUTES}" -lt 1 ]; then
-  echo "::warning::VALIDATION_RUNNER_LOST_MIN_JOB_MINUTES must be a positive integer; defaulting to 180"
+# At most 6 digits, so the `* 60` in get_last_validation_run_info cannot
+# overflow into a negative threshold that would class every job as timed out.
+if ! [[ "${VALIDATION_RUNNER_LOST_MIN_JOB_MINUTES}" =~ ^[0-9]{1,6}$ ]] || [ "${VALIDATION_RUNNER_LOST_MIN_JOB_MINUTES}" -lt 1 ]; then
+  echo "::warning::VALIDATION_RUNNER_LOST_MIN_JOB_MINUTES must be a positive integer of at most 6 digits; defaulting to 180"
   VALIDATION_RUNNER_LOST_MIN_JOB_MINUTES="180"
 fi
+# Strip leading zeros so bash arithmetic does not read the value as octal.
+VALIDATION_RUNNER_LOST_MIN_JOB_MINUTES="$(( 10#${VALIDATION_RUNNER_LOST_MIN_JOB_MINUTES} ))"
 
 # Bounded retry budget for the post-validation final integration→default
 # squash merge inside mark_validation_complete. Each poll tick that runs
@@ -20160,10 +20164,15 @@ clear_validation_runner_lost_state() {
 # Return a JSON object describing the most recent *completed* validation
 # workflow run that was created on or after the last dispatch timestamp
 # recorded in state. Fields: run_id, run_attempt, conclusion, raw_status,
-# run_url, run_timestamp.
+# run_url, run_timestamp, head_branch, runner_lost, runner_lost_job_id,
+# runner_lost_job_minutes (issue #11510; read by
+# dispatch_validation_if_needed).
 #
-# `raw_status` is sourced from `gh run view --json jobs,conclusion,outputs`
-# when the selected run exposes an id. The workflow-run list endpoint is still
+# `conclusion` and the runner_lost fields come from
+# `gh run view --json jobs,conclusion` when the selected run exposes an id.
+# `gh run view --json` has no `outputs` field (asking for it fails the whole
+# call), so `raw_status` is read from an `outputs` object only when the
+# payload carries one and is otherwise empty. The workflow-run list endpoint is still
 # the source of truth for freshness filtering so the poller does not read a
 # stale validation result from an earlier cycle.
 get_last_validation_run_info() {
@@ -20253,7 +20262,7 @@ get_last_validation_run_info() {
   run_timestamp="$(printf '%s' "${selected_run}" | jq -r '.updated_at // .created_at // ""' 2>/dev/null || echo '')"
 
   if [[ "${run_id}" =~ ^[0-9]+$ ]] && [ "${conclusion}" != "success" ]; then
-    if run_view_json="$(gh_retry gh run view "${run_id}" --repo "${GITHUB_REPOSITORY}" --json jobs,conclusion,outputs 2>/dev/null)"; then
+    if run_view_json="$(gh_retry gh run view "${run_id}" --repo "${GITHUB_REPOSITORY}" --json jobs,conclusion 2>/dev/null)"; then
       if [ -n "${run_view_json}" ] && [ "${run_view_json}" != "null" ]; then
         conclusion="$(printf '%s' "${run_view_json}" | jq -r '.conclusion // empty' 2>/dev/null || echo "${conclusion}")"
         raw_status="$(printf '%s' "${run_view_json}" | jq -r '((.outputs // {}) | .raw_status // .["raw_status"] // "")' 2>/dev/null || echo '')"
@@ -20261,10 +20270,13 @@ get_last_validation_run_info() {
         # extra API call). The `validate` job (`validate / validate` through a
         # wrapper) is lost when it ended cancelled/failure, no step named
         # "Run validation..." completed (a skipped step counts as completed, so
-        # a preflight failure is never lost), and it either ran for at least
+        # a preflight failure is never lost; a step GitHub finalized as
+        # completed/cancelled when the job was cut off does not), and it either ran for at least
         # VALIDATION_RUNNER_LOST_MIN_JOB_MINUTES or reported no completed step
-        # at all (stands in for "has no log"). Anything unreadable is not lost
-        # and counts toward the dispatch cap as before.
+        # at all (stands in for "has no log"; a job cancelled before any step
+        # ran, by a user or a concurrency group, is therefore lost too).
+        # Anything unreadable is not lost and counts toward the dispatch cap
+        # as before.
         runner_lost_json="$(printf '%s' "${run_view_json}" | jq -c --argjson min_secs "$(( VALIDATION_RUNNER_LOST_MIN_JOB_MINUTES * 60 ))" '
           def vrl_ts: (((. // "") | tostring | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601?) // null);
           ([(if (.jobs | type) == "array" then .jobs else [] end)[]
@@ -20278,7 +20290,7 @@ get_last_validation_run_info() {
               | ($job.completedAt | vrl_ts) as $completed
               | (if $started != null and $completed != null and $completed >= $started then ($completed - $started) else null end) as $dur
               | ((($job.conclusion // "") == "cancelled") or (($job.conclusion // "") == "failure")) as $ended_bad
-              | ([$steps[] | select((.name // "") | tostring | startswith("Run validation")) | select((.status // "") == "completed")] | length == 0) as $no_run_step
+              | ([$steps[] | select((.name // "") | tostring | startswith("Run validation")) | select((.status // "") == "completed" and (.conclusion // "") != "cancelled")] | length == 0) as $no_run_step
               | ([$steps[] | select((.status // "") == "completed")] | length == 0) as $no_log
               | ($dur != null and $dur >= $min_secs) as $timed_out
               | {
@@ -20533,8 +20545,8 @@ dispatch_validation_if_needed() {
 - Lost runs this cycle: ${vrl_count} (last: ${vrl_run_id}, runner \`${vrl_runner_name}\`)
 - Reason: \`runner_lost\` (not a harness verdict; \`ai:validation-failed\` / \`ai:harness-broken\` are not added)
 
-The validation runs' runners stopped reporting before the \"Run validation\" step completed. The poller sends one probe run every hour and resumes on its own once a run reaches a verdict." || true
-            tg_notify "⏸️ Validation for project #${TRACKING_NUM:-?} held: ${vrl_count} run(s) in cycle ${validation_cycle} lost their runner (reason runner_lost). Probing hourly; resumes on its own." "WARNING" || true
+The validation runs' runners stopped reporting before the \"Run validation\" step completed. The poller keeps one probe run at a time: it sends the next one an hour after the previous lost run is recorded (a lost probe itself can take up to ${VALIDATION_RUNNER_LOST_MIN_JOB_MINUTES} minutes to end), and resumes on its own once a run reaches a verdict." || true
+            tg_notify "⏸️ Validation for project #${TRACKING_NUM:-?} held: ${vrl_count} run(s) in cycle ${validation_cycle} lost their runner (reason runner_lost). One probe run at a time, each an hour after the last lost run is recorded; resumes on its own." "WARNING" || true
           fi
           post_state_comment || true
           return 0

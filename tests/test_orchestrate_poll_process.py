@@ -2124,6 +2124,21 @@ if args[0] == 'run' and len(args) >= 2 and args[1] == 'list':
 if args[0] == 'run' and len(args) >= 3 and args[1] == 'view':
 	run_id = str(args[2])
 	payload = None
+	# Issue #11510: real `gh run view --json` rejects fields it does not
+	# know (it has no `outputs` field), failing the whole call.
+	if '--json' in args and args.index('--json') + 1 < len(args):
+		_run_view_fields = {
+			'attempt', 'conclusion', 'createdAt', 'databaseId', 'displayTitle', 'event',
+			'headBranch', 'headSha', 'jobs', 'name', 'number', 'startedAt', 'status',
+			'updatedAt', 'url', 'workflowDatabaseId', 'workflowName',
+		}
+		_unknown = [f for f in args[args.index('--json') + 1].split(',') if f and f not in _run_view_fields]
+		if _unknown:
+			print(f'Unknown JSON field: "{_unknown[0]}"', file=sys.stderr)
+			sys.exit(1)
+	if run_id in [str(x) for x in store.get('validation_run_view_fail_ids', [])]:
+		print(f'run view failed: {run_id}', file=sys.stderr)
+		sys.exit(1)
 	for run in store.get('validation_workflow_runs', []):
 		if str((run or {}).get('id', '')) == run_id:
 			payload = {
@@ -21927,20 +21942,38 @@ def test_validation_run_not_lost_when_run_validation_step_completed():
 		assert "ai:harness-broken" in result["tracking_labels"]
 
 
-def test_validation_run_not_lost_when_run_view_fails():
-	"""Issue #11510: when `gh run view` cannot be read the run is not lost and
-	counts toward the cap as before."""
-	runs = _lost_validation_run()
-	runs[0]["id"] = 8199  # listed, but run view below reports it missing
-	runs[0].pop("jobs")
+def test_lost_validation_run_with_cancelled_run_step_is_lost():
+	"""Issue #11510: a job cut off at its timeout whose "Run validation" step
+	GitHub finalized as completed/cancelled is still lost."""
 	result = _run_poller(
 		state=_stale_validation_state(3),
 		enable_validation="true",
 		max_validate_cycles="3",
 		tracking_labels=["ai:validating"],
-		validation_workflow_runs=runs,
+		validation_workflow_runs=_lost_validation_run(
+			run_step_status="completed", run_step_conclusion="cancelled",
+		),
 	)
 	output = result["stdout"] + result["stderr"]
+	assert "VALIDATION_RUN_LOST run=8101" in output, output
+	assert "VALIDATION_DISPATCH_CAP outcome=exhausted" not in output
+	assert result["latest_state"]["status"] == "validating"
+	_harness_labels_absent(result)
+
+
+def test_validation_run_not_lost_when_run_view_fails():
+	"""Issue #11510: when `gh run view` cannot be read the run is not lost and
+	counts toward the cap as before."""
+	result = _run_poller(
+		state=_stale_validation_state(3),
+		enable_validation="true",
+		max_validate_cycles="3",
+		tracking_labels=["ai:validating"],
+		validation_workflow_runs=_lost_validation_run(8199),
+		mock_store_extra={"validation_run_view_fail_ids": ["8199"]},
+	)
+	output = result["stdout"] + result["stderr"]
+	assert "reason=run_view_failed run_id=8199" in output, output
 	assert "VALIDATION_RUN_LOST" not in output, output
 	assert "VALIDATION_DISPATCH_CAP outcome=exhausted" in output
 	assert result["latest_state"]["status"] == "failed"
