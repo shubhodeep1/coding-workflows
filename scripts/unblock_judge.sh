@@ -1052,8 +1052,8 @@ unblock_hold_condition()
 			# (never hold_pr_facts.json, which the delivered close owns). Met on
 			# the conflict signal, not on `clean`: failing checks are not a merge
 			# conflict. A null `mergeable` (GitHub still computing) is unknown.
-			# Issue #11513: the same read carries base.sha (the default-branch
-			# head the re-arm budget is keyed on) and head.sha; no extra call.
+			# Issue #11513: the same read carries base.sha (the re-arm's fallback
+			# default-branch head when its one base-branch tip read fails) and head.sha.
 			[[ "${ref}" =~ ^[1-9][0-9]*$ ]] || { echo unknown; return 0; }
 			rm -f "${RUNTIME_DIR}/integration_cap_pr.json" 2>/dev/null || true
 			pr_json="$(gh api "repos/${REPOSITORY}/pulls/${ref}" --jq '{state, merged, mergeable, mergeable_state, base_ref: (.base.ref // ""), base_sha: (.base.sha // ""), head_sha: (.head.sha // "")}' 2>/dev/null)" || { echo unknown; return 0; }
@@ -4034,16 +4034,19 @@ Still parked for a person; last checked $(unblock_now).
 }
 
 # Issue #11513: re-arm the integration conflict resolver while a lifetime-cap
-# pr_mergeable hold is open. Once per new default-branch head (the PR's
-# base.sha from the condition read), at most INTEGRATION_CONFLICT_REARM_PER_HEAD
+# pr_mergeable hold is open. Once per new default-branch head (the base
+# branch's tip; the PR's base.sha from the condition read when that read
+# fails), at most INTEGRATION_CONFLICT_REARM_PER_HEAD
 # (default 2, clamped 1..5) review dispatches, at most one per judge run, and
 # never on the head the resolver already failed on
 # (integration_conflict_episode_base_sha). The budget is a
 # `<!-- ai:integration-rearm:v1 main_sha=<sha> attempts=<n> -->` line inside
 # the trusted hold comment, above the hold marker (which stays the last line),
 # written by the hold refresh PATCH before the dispatch (claim first, then act).
-# API budget (§14): no read beyond the hold's PR read; one workflow dispatch
-# through the existing dispatch_review op per re-arm.
+# API budget (§14): beyond the hold's PR read, one `git/ref/heads/<base_ref>`
+# read per judge run, made only for a lifetime-capped project with an unmet
+# pr_mergeable hold and the switch on; one workflow dispatch through the
+# existing dispatch_review op per re-arm.
 # Log: INTEGRATION_CONFLICT_REARM project=<n> pr=<n> main_sha=<sha|none>
 #   outcome=dispatched|resolved|failed|skipped reason=<token>
 UNBLOCK_REARM_DECISION=""
@@ -4124,6 +4127,13 @@ unblock_integration_rearm_decide()
 			jq --arg tip "${rearm_tip}" '. + {base_sha: $tip}' "${rearm_facts}" > "${rearm_decide_facts}" 2>/dev/null \
 				|| cp -f -- "${rearm_facts}" "${rearm_decide_facts}" 2>/dev/null || true
 		fi
+	fi
+	# The fallback base.sha can lag: when the tip read failed and the budget
+	# marker names another head, deciding on it would switch heads and reset the
+	# single-slot budget, so skip (base_unknown, marker kept) until a read works.
+	if ! [[ "${rearm_tip}" =~ ^[0-9a-f]{40}$ ]] && [[ "${UNBLOCK_REARM_MARKER}" =~ main_sha=([0-9a-f]{40}) ]] \
+		&& [ "${BASH_REMATCH[1]}" != "$(jq -r '.base_sha // "" | strings | ascii_downcase' "${rearm_facts}" 2>/dev/null)" ]; then
+		jq '. + {base_sha: ""}' "${rearm_facts}" > "${rearm_decide_facts}" 2>/dev/null || echo '{}' > "${rearm_decide_facts}"
 	fi
 	if ! unblock_py "${SUPPORT_DIR}/scripts/unblock_actions.py" integration-rearm-decide \
 		--state-file "${RUNTIME_DIR}/project_state_trusted.json" --pr-facts-file "${rearm_decide_facts}" \

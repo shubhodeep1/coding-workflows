@@ -283,6 +283,8 @@ def test_word_extension_without_boundary_over_a_non_empty_base_is_not_additive(s
 	("# T\n| shared |\n| ours |\n", "# T\n| shared |\n| theirs |\n"),
 	# A prefix extension refused only by the blank-line rule.
 	("# T\nA\n", "# T\nA\n\nB\n"),
+	# Different first lines, then a shared later line.
+	("# T\ny\ns\n", "# T\nx\ns\n"),
 ])
 def test_append_hunks_that_would_repeat_a_shared_line_go_to_the_model(scratch, ours: str, theirs: str) -> None:
 	repo, tmp = scratch

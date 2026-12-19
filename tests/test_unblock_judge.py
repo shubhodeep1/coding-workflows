@@ -10782,9 +10782,18 @@ def test_integration_cap_pr_mergeable_rearm_dispatches_once_per_new_main_head(tm
 
 	# A newer head after a spent one gets a fresh budget.
 	newer_sha = "d" * 40
-	newer, newer_state = _rearm_run(tmp_path / "newer", newer_sha, hold_body=_rearm_patched_bodies(cap_state)[0])
+	newer, newer_state = _rearm_run(tmp_path / "newer", newer_sha, hold_body=_rearm_patched_bodies(cap_state)[0],
+		FAKE_GH_BASE_TIP_SHA=newer_sha)
 	assert f"main_sha={newer_sha} outcome=dispatched reason=new_head" in newer.stdout, newer.stdout[-3000:]
 	assert len(newer_state["dispatched"]) == 1
+
+	# A failed tip read whose fallback base.sha differs from the marker's head
+	# waits (base_unknown, marker kept) rather than switching heads.
+	flap, flap_state = _rearm_run(tmp_path / "flap", REARM_EPISODE_SHA, hold_body=patched[0])
+	assert _rearm_lines(flap.stdout) == [
+		"INTEGRATION_CONFLICT_REARM project=7 pr=300 main_sha=none outcome=skipped reason=base_unknown"]
+	assert not flap_state["dispatched"]
+	assert f"main_sha={REARM_NEW_SHA} attempts=1 -->" in _rearm_patched_bodies(flap_state)[0]
 
 
 def test_integration_cap_pr_mergeable_rearm_keys_on_the_base_branch_tip(tmp_path: Path) -> None:

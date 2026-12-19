@@ -1330,8 +1330,8 @@ fi
 #     other's, B is a prefix of the shorter side, the extra text starts at a
 #     line or word boundary and holds no blank line (same paragraph): keep the
 #     longer side;
-#   - both-append shape: B is empty and the two sides do not open with the
-#     same line: T's lines, then O's lines (the default branch first, as in
+#   - both-append shape: B is empty and the two sides share no non-blank
+#     line: T's lines, then O's lines (the default branch first, as in
 #     the .gitleaksignore union); a prefix shape refused only by the
 #     blank-line rule is not additive;
 #   - any other hunk leaves the whole file unmerged (all or nothing per file),
@@ -1434,11 +1434,12 @@ def resolve(o_side, b_side, t_side):
 			# sides together would repeat the shorter one, so the model gets it.
 			return None
 	if not b_side:
-		# Pure append only: sides that open with the same line (a line both
-		# branches appended, or a shared header) would repeat it; the model gets it.
-		lead_o = [bare(l).strip() for l in o_side if not blank(l)][:1]
-		lead_t = [bare(l).strip() for l in t_side if not blank(l)][:1]
-		if lead_o and lead_o == lead_t:
+		# Pure append only: sides that share any non-blank line (a line both
+		# branches appended, a shared header, or a shared later line) would
+		# repeat it; the model gets it.
+		lines_o = {bare(l).strip() for l in o_side if not blank(l)}
+		lines_t = {bare(l).strip() for l in t_side if not blank(l)}
+		if lines_o & lines_t:
 			return None
 		first = list(t_side)
 		if first and not first[-1].endswith("\n"):
@@ -1576,14 +1577,18 @@ _conflict_prepare_additive_test_gate()
   [[ "${ap_gate_minutes}" =~ ^[0-9]{1,3}$ ]] && [ "$((10#${ap_gate_minutes}))" -ge 1 ] || ap_gate_minutes=15
   ap_gate_minutes=$((10#${ap_gate_minutes}))
   ap_left=$(( ap_deadline - SECONDS ))
-  [ "${ap_left}" -le $(( ap_gate_minutes * 60 )) ] || ap_left=$(( ap_gate_minutes * 60 ))
-  if [ "${ap_left}" -lt 60 ]; then
+  [ "${ap_left}" -le $(( ap_gate_minutes * 60 + 120 )) ] || ap_left=$(( ap_gate_minutes * 60 + 120 ))
+  # The gate's own wall bound is its timeout plus 120 s; give it only the whole
+  # minutes that fit inside ap_left, so it reports its own result instead of
+  # being killed with an empty status line.
+  local ap_fit_minutes=$(( (ap_left - 120) / 60 ))
+  if [ "${ap_fit_minutes}" -lt 1 ]; then
     if [ -n "${ap_root}" ] && [ -f "${ap_sandbox}" ] && [ ! -L "${ap_sandbox}" ]; then
       REVIEW_SANDBOX_ROOT="${ap_root}" bash "${ap_sandbox}" cleanup >/dev/null 2>&1 || true
     fi
     return 0
   fi
-  timeout --kill-after=15s "${ap_left}" bash "${ap_step}" gate --phase resolver --worktree "${PWD}" --base "$(git rev-parse HEAD 2>/dev/null || true)" \
+  PREPUSH_TEST_GATE_TIMEOUT_MINUTES="${ap_fit_minutes}" timeout --kill-after=15s "${ap_left}" bash "${ap_step}" gate --phase resolver --worktree "${PWD}" --base "$(git rev-parse HEAD 2>/dev/null || true)" \
     --image "${ap_image}" --image-reason resolver_image_unavailable ${ap_venv_args[@]+"${ap_venv_args[@]}"} \
     --out "${ap_gate_dir}/run1" > "${ap_gate_dir}/run1.status" 2>/dev/null || true
   read -r ap_status ap_caused ap_inherited < "${ap_gate_dir}/run1.status" 2>/dev/null || true
