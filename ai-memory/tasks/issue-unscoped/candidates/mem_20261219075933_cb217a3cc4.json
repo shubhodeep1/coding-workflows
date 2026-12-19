@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/unblock_judge.sh:732-757 | severity=high | confidence=4\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: unblock_workflow_run_branch_read() reads one page of 30 branch-filtered runs (check 1, `-F per_page=30`) and does not paginate, yet treats that page as proof the workflow never ran on the named branch; check 2 (`per_page=100`, line 732) reads a single page in the same way, and the ledger filters out fork and pull-request runs only on the client side (scripts/unblock_ledger.py:872-878).\n  WHY: If 30 or more fork pull-request runs with a matching `head_branch` fill the page, an older run of this repository on that branch is left out; if the owned non-PR runs check 2 sees are all on one other branch, the helper returns `correct` and moves a valid hold to the wrong branch (or rejects it), which brings back the #11512 symptom. Both reviewers rated it MAJOR, mapped here to high. anthropic_claude-opus-5_5 and anthropic_claude-sonnet-5_5 checked this case and chose not to report it as a contrived case.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING (not a finding): scripts/unblock_judge.sh record-time `wait` comment body, lines 5352-5358 (the `comment_body` jq expression)\n  ISSUE: When `wait_wb_corrected` is set, the posted comment's `Reason:` may still name the original branch while \"Waiting for ...\" names the corrected branch, and nothing explains the difference.\n  FIX: Build a one-sentence note and pass it with `--arg wbnote` after the \"Waiting for\" sentence (about 4 lines). HARDENING_RISK_SCORE: 1\n- NOTE: Checked the pass-1 `per_page=30` single-page finding (around line 742) and did not report it as a contrived three-condition case.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n- HARDENING (not a finding): scripts/unblock_judge.sh `wait` record path, where the comment body is built from the model's `.reason` after `wait_wb_corrected` is set\n  ISSUE: The posted comment shows the model's reason, which names the original branch, next to \"Waiting for\" with the corrected branch, and nothing explains the switch.\n  FIX: When `wait_wb_corrected` is non-empty, append a one-sentence note as `hold_wb_note` does (about 4 lines). HARDENING_RISK_SCORE: 1\n- NOTE: Checked `unblock_workflow_run_branch_read` at `scripts/unblock_judge.sh:740-757` and did not report it as a contrived case. Task completeness: all three deliverables are covered, and the extra read follows AD-1 in the PR description, so it was not counted as a gap.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/unblock_judge.sh:unblock_workflow_run_branch_read(), lines 740-757; scripts/unblock_ledger.py:872-878 | severity=MAJOR | confidence=4\n  PROBLEM: The branch-history check requests one page of 30 runs without pagination, then treats that page as complete evidence that the workflow never ran on the named branch; the ledger filters out fork and pull-request runs.\n  WHY: If 30 matching fork runs fill the page and an older run from this repository is left out, the helper can conclude the branch was never used; when recent owned runs are on one other branch, it returns \"correct\" and moves the hold to that branch.\n- HARDENING (not a finding): scripts/unblock_judge.sh lines 5273-5278 and 5353-5358\n  ISSUE: A record-time correction changes `hold_ref`, but the comment's `Reason:` still comes from the original verdict.\n  FIX: When `wait_wb_corrected` is set, append a short correction explanation (3-5 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/unblock_judge.sh:lines 740-742 and 754-757 (unblock_workflow_run_branch_read, check 1: `-f branch=... -F per_page=30`; single page consumed, no pagination) | severity=MAJOR | confidence=4\n  PROBLEM: Check 1 treats one page of 30 branch-filtered runs as proof the workflow never ran on the named branch; 30 or more fork pull-request runs with `head_branch` equal to the named branch can hide an older real run, and check 2 (`per_page=100`, lines 732 and 754-757, same single-page shape) can then return `correct` (or `reject`) on the wrong branch. The code comment at lines 740-741 names this threat, but `per_page=30` does not close it.\n  WHY: On a workflow with a `pull_request` trigger that gets frequent fork PRs from branches of the same name, the judge silently rewrites or rejects a valid hold, which reintroduces the original #11512 symptom.\n- HARDENING (not a finding): scripts/unblock_judge.sh line 742 (check 1 query) and line 732 (check 2 query)\n  ISSUE: Both reads can be flooded by fork pull-request runs that are filtered only on the client side.\n  FIX: Add `-f exclude_pull_requests=true` to both `wb_query` arrays (precedent: `scripts/promote_main_cycle.sh:2521`), keeping the client-side filters as a backstop (2 lines). HARDENING_RISK_SCORE: 3\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "7257a5485ba30dbf0002fbed506ae3e6a2e742115d8ed213a226f24ea9f90ca0",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11523,
+    "run_id": "50460201079",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50460201079",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261219075933_cb217a3cc4",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11523,
+    "run_id": "50460201079"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-19T07:59:33Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
