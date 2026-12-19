@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\nQ2: A\n\nRATIONALE:\nQ1: Intake skips are parsed by the regex `^WORKFLOW_HEAL skip reason=...` in `scripts/workflow_failure_heal_queue.sh` (lines 371 and 403). No `WORKFLOW_HEAL_INTAKE` prefix exists anywhere under `scripts/`. Reusing the existing `WORKFLOW_HEAL skip reason=<token> key=value...` shape keeps that parser and the recovery scan working without a new stable log prefix. That follows \u00a710 and the surgical default. The issue's `WORKFLOW_HEAL_INTAKE ... outcome=skipped` wording was illustrative, and its intent (`reason=superseded_by_merged_fix fix_pr=<n>`) is kept in full. The new reason token is not added to `rp_transient_skip_re`. A superseded skip is final, not transient, so the recovery scan must not retry it.\nQ2: The skip fires only on strong evidence: a closed heal issue for the same workflow and the same failing step or test, whose linked PR merged after the failing SHA's commit time. That logic works the same for any workflow on the default branch. The intake already treats `default_branch` as a first-class concept: `verify_run_provenance` accepts CI push and scheduled runs on it (lines 6032\u20136109), and `classify_heal_priority` uses it too (lines 4648\u20134676). Restricting the skip to `CI` only (B) would leave the same queued-then-stale false heal open for scheduled checks and consumer repos. Covering other branches (C) goes beyond the issue's default-branch scope. Any doubt (tip unknown, merged-at lookup failed, no same-failure match) fails open, and the heal is filed as before.\n\nEXECUTION PLAN (required for any non-letter decision):\n(none; both decisions are lettered choices.) Binding notes for the planner:\n- Q1: Emit exactly one line in the existing intake skip shape: `WORKFLOW_HEAL skip reason=superseded_by_merged_fix fix_pr=<n> fix_issue=<n> failed_sha=<sha12> tip=<sha12> source=<existing source field> fp=<existing fingerprint field>`. Add no new log prefix and no `agents.d/` prefix-registry entry. Do not add `superseded_by_merged_fix` to `rp_transient_skip_re` in `scripts/workflow_failure_heal_queue.sh`. Do add a `changelog.d/` fragment and an `agents.d/11559-heal-superseded-by-merged-fix.md` fragment under section \"Workflow architecture\" that describes the behaviour. Do not edit `agents.md` directly.\n- Q2: Apply the check to every failed run the intake accepts whose `head_branch` equals the repository's default branch. That covers this repository and registered consumers, and any workflow. The run must also have a head SHA that is behind the tip: compare status `behind`, or a tip SHA that differs. Reuse the tip and compare data the intake already fetches, for example the `compare/<failed_sha>...<branch>` result that `summarize_branch_progress` reduces, along with the run payload and the existing open/closed heal dedup search. Match candidates on the existing same-failure key: same workflow, and same failing step or test name. Add at most one REST call per candidate fix PR, to read `merged_at`. Compare `merged_at` with the failing SHA's commit time. Fail open and file the heal as before when any of these holds:\n  - the default branch is invalid or unknown;\n  - the tip or compare data is unavailable;\n  - the head SHA is the tip;\n  - no closed heal matches;\n  - the linked PR is not merged or merged before the SHA;\n  - any lookup errors.\n- Tests (focused, stubbed, no network), with fixtures modelled on the evidence: failing SHA `ed806744\u2026`, committed before a fix PR merged at 2026-12-19T18:33:28Z for the same step and test name:\n  1. Superseded case: the skip line is emitted and no heal is filed.\n  2. Fix PR merged before the SHA's commit time: filed as before.\n  3. Head SHA equals the tip: filed as before.\n  4. `merged_at` lookup fails: filed as before (fail open).\n  5. A non-default-branch run is unaffected.\n  Synthesize every SHA and issue/PR number in the fixtures; reuse none from production except those already public in the issue text.\n\nESCALATION (required for any ESCALATE decision):\n(none)",
+  "fingerprint": "6fab0cdcd6f61a8c682771bd0d6d47941cd6543f528cce056c6a5c73dcb94012",
+  "lineage": {
+    "issue_number": 11559,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "50550973919",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50550973919",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11559"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261219231636_322f9cc4f9",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11559,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "50550973919"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #11559",
+  "timestamps": {
+    "created_at": "2026-12-19T23:16:36Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
