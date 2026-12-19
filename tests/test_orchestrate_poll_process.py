@@ -39927,10 +39927,6 @@ def test_judge_skip_not_planned_disabled_keeps_prompt_and_findings():
 	assert {"redeliver-5a", "redeliver-5b", "fixup-unrelated"} <= filed, filed
 
 
-if __name__ == "__main__":
-	raise SystemExit(main())
-
-
 # ---------------------------------------------------------------------------
 # Issue #11457: a stall retrigger_review re-arms one review past the review
 # gate's terminal same-head skip, and the stall judge sees the real
@@ -39942,8 +39938,9 @@ _SRR_SHA = "ab" * 20
 
 
 def _srr_head_gate_status(state: str) -> dict:
+	# Posted by the harness's trusted pipeline login (the mock /user login).
 	return {"id": 7, "context": "ai-review/head-gate", "state": state, "created_at": _opr_iso(2),
-		"url": f"https://api.github.com/repos/o/r/statuses/{_OPR_SHA}", "creator": {"login": "pipeline-bot"}}
+		"url": f"https://api.github.com/repos/o/r/statuses/{_OPR_SHA}", "creator": {"login": "github-actions[bot]"}}
 
 
 def _srr_judge_run(statuses: list | None, **kwargs) -> dict:
@@ -39983,6 +39980,22 @@ def test_stall_judge_head_gate_status_absent_when_switch_off():
 	assert bodies, result["stdout"][-4000:]
 	assert '"head_gate_status"' not in bodies[-1]
 	assert "HEAD GATE RULE" not in result["stall_judge_prompts"]["10"]
+
+
+def test_stall_judge_head_gate_status_ignores_other_creators():
+	# A newer `success` from another creator must not hide the pipeline's
+	# pending head-gate status (only the trusted login counts).
+	foreign = _srr_head_gate_status("success") | {"id": 8, "created_at": _opr_iso(1), "creator": {"login": "mallory"}}
+	result = _srr_judge_run([_srr_head_gate_status("pending"), foreign])
+	bodies = _opr_judge_bodies(result)
+	assert bodies, result["stdout"][-4000:]
+	assert '"head_gate_status":"pending"' in bodies[-1]
+	assert "=== HEAD GATE RULE ===" in result["stall_judge_prompts"]["10"]
+	# Only foreign statuses: none of the pipeline's own, so absent.
+	result = _srr_judge_run([foreign])
+	bodies = _opr_judge_bodies(result)
+	assert bodies, result["stdout"][-4000:]
+	assert '"head_gate_status":"absent"' in bodies[-1]
 
 
 def test_stall_open_pr_progress_head_gate_status_contract():
@@ -40043,3 +40056,13 @@ def test_retrigger_review_rearm_marker_contract():
 	assert '<!-- ai:stall-retrigger-review:v1 pr=${_srrm_pr} head=${_srrm_head} -->"' in helper
 	assert 'post_issue_comment_json "${_srrm_pr}" "${_srrm_body}"' in helper
 	assert "outcome=post_failed reason=none" in helper
+	# The standalone retrigger_review arm posts the marker too, from the PR
+	# payload it already read, just before its dispatch.
+	std_call = '_stall_retrigger_review_rearm_marker "${issue_num}" "${pr_num}" "${head_sha}" "${_std_rtr_rearm_mergeable}"\n'
+	assert text.count(std_call) == 1
+	std_tail = text[text.index(std_call) + len(std_call):]
+	assert std_tail.lstrip().startswith('_dispatch_review_for_conflicts "${pr_num}" "${head_ref}" || _std_rtr_dispatch_rc=$?')
+
+
+if __name__ == "__main__":
+	raise SystemExit(main())

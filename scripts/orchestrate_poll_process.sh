@@ -26104,6 +26104,11 @@ _stall_retrigger_review_skip_log()
 # the dispatch helper's branch listings) are reads and cannot carry a write;
 # this adds one comment POST per stall retrigger_review dispatch. Fail open:
 # a failed post never blocks the dispatch. Always returns 0.
+# The marker is posted before the dispatch, so a dispatch that is skipped
+# (rc=2, a review already active) or fails can leave an unused marker, and
+# later ticks on the same head can add repeat marker comments. That is
+# harmless: an in-flight review consumes the re-arm, and an empty-commit
+# fallback moves the head so the old-head marker no longer matches.
 _stall_retrigger_review_rearm_marker()
 {
 	local _srrm_issue="${1:-}" _srrm_pr="${2:-}" _srrm_head="${3:-}" _srrm_mergeable="${4:-}"
@@ -26122,7 +26127,9 @@ _stall_retrigger_review_rearm_marker()
 	fi
 	# The marker must stay the last line: the gate matches it with -->\s*$.
 	_srrm_body="Stall recovery re-armed one review for this head (issue #${_srrm_issue})."$'\n'"<!-- ai:stall-retrigger-review:v1 pr=${_srrm_pr} head=${_srrm_head} -->"
-	if post_issue_comment_json "${_srrm_pr}" "${_srrm_body}" >/dev/null 2>&1; then
+	# stdout (the new comment's id/url) is dropped; stderr keeps the helper's
+	# warning so an outcome=post_failed line has its cause next to it.
+	if post_issue_comment_json "${_srrm_pr}" "${_srrm_body}" >/dev/null; then
 		echo "STALL_RETRIGGER_REVIEW_REARM issue=${_srrm_issue} pr=${_srrm_pr} head=${_srrm_head} outcome=posted reason=none"
 	else
 		echo "STALL_RETRIGGER_REVIEW_REARM issue=${_srrm_issue} pr=${_srrm_pr} head=${_srrm_head} outcome=post_failed reason=none"
@@ -29303,7 +29310,10 @@ invoke_stall_judge() {
     # Issue #11457: the `review / gate` check run succeeds even when the
     # review gate skips a terminal head, so gate_state can read green on a
     # head that was never reviewed. Only a whitelisted enum is interpolated;
-    # success, absent or no value leaves the prompt unchanged.
+    # success, absent or no value leaves the prompt unchanged. `absent` is
+    # left out on purpose: a repo or PR that never posts the head-gate status
+    # (gate off, or a PR older than the status) always reads absent, and the
+    # rule there would rule out attempt_merge for good.
     case "${_sj_head_gate_status}" in
       pending|failure|error)
         echo "=== HEAD GATE RULE ==="
@@ -38064,6 +38074,13 @@ STALL_EOF
               # (up to three branch listings plus the PR-named lookup) and one
               # workflow_dispatch replace the empty commit's full CI run.
               _std_rtr_dispatch_rc=0
+              # Issue #11457: re-arm one review past a terminal same-head
+              # skip, as the managed arm does. pr_json is the PR payload read
+              # above (no extra read); a payload without a boolean
+              # `mergeable` skips the marker (reason=not_mergeable).
+              local _std_rtr_rearm_mergeable=""
+              _std_rtr_rearm_mergeable="$(_jq_field "${pr_json}" '.mergeable' 'true|false')"
+              _stall_retrigger_review_rearm_marker "${issue_num}" "${pr_num}" "${head_sha}" "${_std_rtr_rearm_mergeable}"
               _dispatch_review_for_conflicts "${pr_num}" "${head_ref}" || _std_rtr_dispatch_rc=$?
               if [ "${_std_rtr_dispatch_rc}" -eq 0 ]; then
                 echo "  [standalone-stall] Issue #${issue_num} PR #${pr_num} dispatched the review workflow instead of pushing an empty commit."
@@ -39093,10 +39110,17 @@ _stall_open_pr_progress_state() {
           _sop_statuses=""
         fi
       fi
-      local _sop_head_gate=""
-      _sop_head_gate="$(printf '%s' "${_sop_statuses}" | jq -r '
+      # Trust only the pipeline's own head-gate statuses, like the #9212
+      # check above: another creator's `success` must not hide the judge's
+      # HEAD GATE RULE. When the login cannot be resolved the read stays
+      # unfiltered (fail open). The lookup is memoized per tick: at most one
+      # `user` read, which the #9212 check or state extraction usually made.
+      unblock_trusted_login >/dev/null 2>&1 || true
+      local _sop_head_gate="" _sop_head_gate_login="${UNBLOCK_TRUSTED_LOGIN:-}"
+      _sop_head_gate="$(printf '%s' "${_sop_statuses}" | jq -r --arg login "${_sop_head_gate_login}" '
         if type != "array" then ""
-        else [.[] | select(type == "object" and .context == "ai-review/head-gate")]
+        else [.[] | select(type == "object" and .context == "ai-review/head-gate"
+            and ($login == "" or (((.creator.login? // "") | tostring) == $login)))]
           | if length == 0 then "absent"
             else (max_by([(.created_at // ""), (.id // 0)]).state // "") | tostring end
         end' 2>/dev/null || echo "")"
