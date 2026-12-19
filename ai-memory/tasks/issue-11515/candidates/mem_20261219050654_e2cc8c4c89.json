@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1. How should the judge decide that a step only gates activation, so the item is closed as delivered (`outcome=closed_delivered`) rather than labelled `ai:needs-human` (`outcome=listed`)?\nChoices:\nA. Close whenever the fix-up merged (`fixup_done_text == \"merged\"`). A fix-up closed as already implemented (the success-no-op case at line 4273) is listed and labelled `ai:needs-human` instead. The template's \"Stays off behind\" line counts as enough evidence that the step only gates activation. (RECOMMENDED)\nB. Close only when the fix-up merged and the merged fix-up's pull request diff actually references the placeholder name `NAME`, which proves the delivered code is gated behind it. This costs one extra pull-request-files read per escalation. Otherwise list and label.\nC. Close only when the fix-up merged and the free-text \"Operator instructions:\" line matches activation wording (e.g. \"enable\", \"turn on\", \"stays off\"). Otherwise list and label. This is a keyword heuristic and can misjudge steps.\nD. Never close automatically. Always list and label `ai:needs-human`, and drop fix item 2 from this issue.\nQ2. When the item is closed as delivered, what should happen to the operator step?\nChoices:\nA. Still append the step, with the item link, to the repository's `ai:operator-step` issue so a person activates it. Do not add `ai:needs-human`, because the item is closed. (RECOMMENDED)\nB. Append the step to the `ai:operator-step` issue and also add `ai:needs-human` to the closed item.\nC. Do neither. The closing comment naming the step is the only record.",
+  "fingerprint": "ff28c66e7ed61c193a4850484ae54ffa73e64ca562038dc633d637aeefed6f86",
+  "lineage": {
+    "issue_number": 11515,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "50446243562",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50446243562",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261219050654_e2cc8c4c89",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11515,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "50446243562"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #11515 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-19T05:06:54Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
