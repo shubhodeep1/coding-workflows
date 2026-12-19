@@ -152,7 +152,8 @@ verdict, 2 unreadable input):
       Issue #11512: whether a workflow_run hold names a branch the workflow
       runs on. `{decision: keep|correct|reject, reason, to, observed,
       observed_count}`; `keep` with reason `needs_recent` asks the caller for
-      the unfiltered recent-runs read. Unreadable input files give `keep`.
+      the recent-runs read on any branch, bounded by the same `created>=`
+      window as the branch-filtered read. Unreadable input files give `keep`.
   cancel-plan-refs --tracking-file <path> --trusted-login <login>
       The `Path:` / `Branch:` plan pairs of a trusted tracking issue (#11082);
       `{refs: []}` for an untrusted or unreadable one.
