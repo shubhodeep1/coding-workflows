@@ -3464,6 +3464,10 @@ gh_api_retry()
 # argv, before the first attempt, with its output discarded and its status
 # ignored. It cannot change gh_retry's result. Default: empty (no hook).
 # GH_RETRY_AFTER_CALL_HOOK_SUPPORTED=1 tells callers this copy runs the hook.
+#
+# Final failure hint (issue #11453): when the last attempt's stderr has a
+# line that is exactly `unexpected end of JSON input`, one extra warning
+# says GitHub likely returned an HTTP error status with an empty body.
 # ---------------------------------------------------------------
 # shellcheck disable=SC2034  # read by scripts/orchestrate_poll_process.sh
 GH_RETRY_AFTER_CALL_HOOK_SUPPORTED=1
@@ -3573,6 +3577,10 @@ gh_retry()
 	echo "::error::gh command failed after ${max_attempts} attempts: $(_gh_cmd_log_summary "$@")" >&2
 	if [ -s "${stderr_file}" ]; then
 		echo "::warning::  stderr: $(_gh_actions_escape "$(_gh_final_stderr_excerpt "${stderr_file}")")" >&2
+	fi
+	# Issue #11453: name the empty-error-body case once per failed call.
+	if grep -qx 'unexpected end of JSON input' "${stderr_file}" 2>/dev/null; then
+		echo "::warning::  gh_retry: gh could not parse an empty error response (unexpected end of JSON input); GitHub likely returned an HTTP error status with no body" >&2
 	fi
 	rm -f "${stderr_file}" "${stdout_file}"
 	return 1

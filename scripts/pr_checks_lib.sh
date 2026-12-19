@@ -1607,8 +1607,14 @@ _pr_auto_merge_required_ci_check_name()
 # with a missing or malformed created_at, or an unreadable clock, stays live
 # (fail-open). Only the merge-lease activity decisions read it; every other
 # caller keeps PR_CHECKS_RUNS_PENDING. Same jq pass, no extra call.
+# Issue #11263: PR_CHECKS_RUNS_LAST_COMPLETED_EPOCH is the newest updated_at
+# (epoch seconds; a completed run's updated_at is its completion time) of a
+# completed run of the listed workflows on the head, self excluded. Runs that
+# concluded cancelled, skipped or startup_failure produced no CI result and
+# do not count. 0 when there is none, the read failed or updated_at is
+# malformed. Only the merge-lease idle test reads it. Same jq pass.
 # Input: head SHA. Output: PR_CHECKS_RUNS_PENDING, PR_CHECKS_RUNS_UNRUN,
-# PR_CHECKS_RUNS_PENDING_LIVE (integers), PR_CHECKS_RUNS_IDS (comma-separated run ids of the listed
+# PR_CHECKS_RUNS_PENDING_LIVE, PR_CHECKS_RUNS_LAST_COMPLETED_EPOCH (integers), PR_CHECKS_RUNS_IDS (comma-separated run ids of the listed
 # workflows on the head, self excluded) and PR_CHECKS_RUNS_READ
 # (true | false when the read failed or was skipped | disabled), return 0.
 # API calls: one REST `actions/runs?head_sha=` read (per_page=100); none
@@ -1633,6 +1639,7 @@ _pr_head_ci_runs_pending()
 	PR_CHECKS_RUNS_PENDING=0
 	PR_CHECKS_RUNS_UNRUN=0
 	PR_CHECKS_RUNS_PENDING_LIVE=0
+	PR_CHECKS_RUNS_LAST_COMPLETED_EPOCH=0
 	PR_CHECKS_RUNS_READ="false"
 	PR_CHECKS_RUNS_IDS=""
 	PR_CHECKS_RUNS_RAW_JSON=""
@@ -1662,6 +1669,12 @@ _pr_head_ci_runs_pending()
 					then ((sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) <= ($now - $wedged_s))
 					else false
 					end);
+		def _runs_done_epoch:
+			(.updated_at
+				| if type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$")
+					then (try (sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) catch 0)
+					else 0
+					end);
 		($names | split(",") | map(gsub("^\\s+|\\s+$"; "") | ascii_downcase) | map(select(length > 0))) as $wanted
 		| [(.workflow_runs // [])[]
 			| select((.id | tostring) != $self_run)
@@ -1671,13 +1684,17 @@ _pr_head_ci_runs_pending()
 		| ($runs | group_by(_wait_wf_key($wanted))
 			| map(select(all(.[]; .status == "completed" and (.conclusion == "cancelled" or .conclusion == "startup_failure"))))
 			| length) as $unrun
-		| "\($pending) \($unrun) \($live)"' 2>/dev/null | tail -n1)"
-	# Three fields since #9983: read them by position, so the live count never
-	# lands in PR_CHECKS_RUNS_UNRUN.
-	read -r PR_CHECKS_RUNS_PENDING PR_CHECKS_RUNS_UNRUN PR_CHECKS_RUNS_PENDING_LIVE _ <<< "${counts}" || true
+		| ([$runs[] | select(.status == "completed"
+				and ((.conclusion // "") as $c | ($c == "cancelled" or $c == "skipped" or $c == "startup_failure") | not))
+			| _runs_done_epoch] | max // 0 | floor) as $last_completed
+		| "\($pending) \($unrun) \($live) \($last_completed)"' 2>/dev/null | tail -n1)"
+	# Three fields since #9983 (four since #11263): read them by position, so
+	# the live count never lands in PR_CHECKS_RUNS_UNRUN.
+	read -r PR_CHECKS_RUNS_PENDING PR_CHECKS_RUNS_UNRUN PR_CHECKS_RUNS_PENDING_LIVE PR_CHECKS_RUNS_LAST_COMPLETED_EPOCH _ <<< "${counts}" || true
 	[[ "${PR_CHECKS_RUNS_PENDING}" =~ ^[0-9]+$ ]] || PR_CHECKS_RUNS_PENDING=0
 	[[ "${PR_CHECKS_RUNS_UNRUN}" =~ ^[0-9]+$ ]] || PR_CHECKS_RUNS_UNRUN=0
 	[[ "${PR_CHECKS_RUNS_PENDING_LIVE}" =~ ^[0-9]+$ ]] || PR_CHECKS_RUNS_PENDING_LIVE="${PR_CHECKS_RUNS_PENDING}"
+	[[ "${PR_CHECKS_RUNS_LAST_COMPLETED_EPOCH}" =~ ^[0-9]+$ ]] || PR_CHECKS_RUNS_LAST_COMPLETED_EPOCH=0
 	# Run ids of the listed workflows on this head (self excluded), for the
 	# named CI check binding (issue #6963). Same listing, no extra call.
 	local run_ids
@@ -3609,6 +3626,10 @@ _pr_base_fresh_for_merge()
 	PR_BASE_SYNC_CI_OUTCOME=""
 	PR_BASE_SYNC_MERGE_SHA=""
 	PR_BASE_SYNC_INLINE_HEAD=""
+	# Issue #11087: accepted|failed when the overlap branch below requested
+	# a branch update in this call (empty otherwise). Read only by
+	# _merge_lease_deadlock_kick, so it never asks for a second update.
+	PR_BASE_FRESH_UPDATE_OUTCOME=""
 	# Run in this shell (no command substitution) so the side-channel
 	# variables survive for the log line and the update call.
 	_pr_base_freshness "${pr_number}" "${head_sha}" "${base_ref}" >/dev/null
@@ -3665,7 +3686,9 @@ _pr_base_fresh_for_merge()
 				echo "::warning::MERGE_BASE_FRESHNESS pr=${pr_number} head_sha=${PR_BASE_FRESHNESS_HEAD_SHA:-unknown} outcome=overlap action=update reason=max_syncs_exceeded syncs=${sync_done} max=${sync_max}"
 			fi
 			echo "  [base-freshness] PR #${pr_number}: the base gained ${PR_BASE_FRESHNESS_BEHIND_BY:-?} commit(s) touching ${PR_BASE_FRESHNESS_OVERLAP:-shared paths}; updating the branch so CI runs on the combined tree before merging (update $(( ${sync_done:-0} + 1 )), warning threshold ${sync_max})."
+			PR_BASE_FRESH_UPDATE_OUTCOME="failed"
 			if _pr_base_sync_for_fresh_ci "${pr_number}" "${PR_BASE_FRESHNESS_HEAD_SHA}"; then
+				PR_BASE_FRESH_UPDATE_OUTCOME="accepted"
 				if _pr_base_sync_observe_update_commit "${pr_number}" "${PR_BASE_FRESHNESS_HEAD_SHA}" "${base_ref:-${PR_BASE_FRESHNESS_BASE_REF:-}}"; then
 					_pr_base_sync_marker_post "${pr_number}" "${PR_BASE_FRESHNESS_HEAD_SHA}" "$(( ${sync_done:-0} + 1 ))" "${sync_max}" "${PR_BASE_SYNC_BASE_SHA}" "${PR_BASE_SYNC_MERGE_SHA}"
 					_pr_base_sync_dispatch_final_ci "${pr_number}" "${PR_BASE_FRESHNESS_HEAD_SHA}" "${PR_BASE_SYNC_MERGE_SHA}"
@@ -4000,6 +4023,9 @@ _pr_final_ci_refused_base_update()
 	{
 		echo "REVIEW_FINAL_CI_BASE_UPDATE pr=${refused_pr:-?} head=${refused_head:-?} outcome=$1 reason=$2"
 	}
+	# Issue #11087: updated|requested when this call issued the update
+	# (empty otherwise). Read only by _merge_lease_deadlock_kick.
+	PR_FINAL_CI_REFUSED_UPDATE_OUTCOME=""
 	case "$(printf '%s' "${FINAL_CI_REFUSED_BASE_UPDATE_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" in
 		true|1|yes|on) ;;
 		*) refused_log skipped disabled; return 0 ;;
@@ -4052,9 +4078,11 @@ _pr_final_ci_refused_base_update()
 			_pr_base_sync_marker_post "${refused_pr}" "${refused_head}" "${refused_sync_number}" "${MERGE_BASE_FRESHNESS_MAX_SYNCS:-2}" \
 			"${PR_BASE_SYNC_BASE_SHA}" "${PR_BASE_SYNC_MERGE_SHA}"
 		_pr_base_sync_dispatch_final_ci "${refused_pr}" "${refused_head}" "${PR_BASE_SYNC_MERGE_SHA}"
+		PR_FINAL_CI_REFUSED_UPDATE_OUTCOME="updated"
 		refused_log updated workflow_predates_dispatch
 	else
 		echo "MERGE_BASE_SYNC_MARKER pr=${refused_pr} head_sha=${refused_head} outcome=skipped reason=${PR_BASE_SYNC_OBSERVE_REASON:-head_not_observed}"
+		PR_FINAL_CI_REFUSED_UPDATE_OUTCOME="requested"
 		refused_log requested "${PR_BASE_SYNC_OBSERVE_REASON:-head_not_observed}"
 	fi
 	return 0
@@ -6711,11 +6739,25 @@ _merge_lease_priority_head_prefixes()
 # linked issue the merge train verified as priority; each gets
 # _merge_lease_order_key's <linked_priority> 1. A value that is not a list of
 # positive numbers is ignored; empty gives exactly the order as before.
+# Optional <hold_skip> (6th, issue #11342): only the literal `1` turns it on.
+# Then every row other than the candidate whose labels match a configured
+# hold label (_merge_lease_hold_labels, read once per call) is passed over
+# before the skip, exclude and order-key logic, and does not count towards
+# MERGE_LEASE_QUEUE_LEN / MERGE_LEASE_QUEUE_PRS. Each such row logs
+# `MERGE_LEASE_QUEUE_HOLD_SKIP pr=<n> label=<configured label>` once per
+# call on stderr (stdout is the returned PR number). Only the update-mode
+# gates pass it (with revocation on): the tick passes hold-labelled waiters
+# over itself (_merge_lease_pr_eligible, reason=hold_label, which also
+# unlabels them), so the tick callers and _merge_lease_queue_order never do.
 _merge_lease_queue_first()
 {
 	local lease_pulls_json="$1" lease_candidate="${2:-}" lease_label="${MERGE_LEASE_WAIT_LABEL:-ai:merge-lease-wait}"
 	local lease_skips="${3:-}" lease_exclude="${4:-}" lease_row_head lease_row_rest lease_row_ref
 	local lease_linked_csv="${5:-}" lease_linked_flag
+	local lease_hold_list="" lease_hold_hit="" lease_hold_logged=","
+	if [ "${6:-}" = "1" ]; then
+		lease_hold_list="$(_merge_lease_hold_labels)"
+	fi
 	[[ "${lease_linked_csv}" =~ ^[1-9][0-9]*(,[1-9][0-9]*)*$ ]] || lease_linked_csv=""
 	local lease_row_repo
 	lease_row_repo="$(printf '%s' "${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}" | tr '[:upper:]' '[:lower:]')"
@@ -6732,6 +6774,16 @@ _merge_lease_queue_first()
 		lease_labels="${lease_row_rest#*$'\t'}"
 		[[ "${lease_num}" =~ ^[1-9][0-9]*$ ]] || continue
 		if [ "${lease_num}" != "${lease_candidate}" ] && ! printf ',%s,' "${lease_labels}" | grep -Fq ",${lease_label},"; then
+			continue
+		fi
+		# Issue #11342: a parked (hold-labelled) waiter never takes the lease,
+		# so it must not rank ahead of the others in update mode.
+		if [ -n "${lease_hold_list}" ] && [ "${lease_num}" != "${lease_candidate}" ] \
+			&& lease_hold_hit="$(_merge_lease_hold_label_match "$(printf '%s' "${lease_labels}" | tr ',' '\n')" "${lease_hold_list}")"; then
+			if [[ "${lease_hold_logged}" != *",${lease_num},"* ]]; then
+				echo "MERGE_LEASE_QUEUE_HOLD_SKIP pr=${lease_num} label=${lease_hold_hit}" >&2
+				lease_hold_logged+="${lease_num},"
+			fi
 			continue
 		fi
 		if [ -n "${lease_exclude}" ] && printf ',%s,' "${lease_exclude}" | grep -Fq ",${lease_num},"; then
@@ -7050,6 +7102,34 @@ _merge_lease_has_hold_label()
 	printf '%s\n' "${hold_have}" | grep -Fxiq -f <(printf '%s\n' "${hold_list}") 2>/dev/null
 }
 
+# _merge_lease_hold_label_match <labels_nl> [<hold_list>] (issue #11342)
+# As _merge_lease_has_hold_label, but prints the first configured hold label
+# (a _merge_lease_hold_labels entry, never the PR's own label text) that
+# matches a line of <labels_nl> (fixed-string, whole-line, case-insensitive),
+# with every character outside [A-Za-z0-9:._/-] printed as `_`. 0 on a match,
+# 1 otherwise or when the hold list is off. Optional <hold_list>: the list
+# already computed by the caller (an empty value means the list is off), so a
+# caller looping over rows reads it once. No API call.
+_merge_lease_hold_label_match()
+{
+	local hlm_have="${1:-}" hlm_list hlm_entry
+	[ -n "${hlm_have}" ] || return 1
+	if [ "$#" -ge 2 ]; then
+		hlm_list="${2:-}"
+	else
+		hlm_list="$(_merge_lease_hold_labels)"
+	fi
+	[ -n "${hlm_list}" ] || return 1
+	while IFS= read -r hlm_entry; do
+		[ -n "${hlm_entry}" ] || continue
+		if printf '%s\n' "${hlm_have}" | grep -Fxiq -- "${hlm_entry}" 2>/dev/null; then
+			printf '%s' "${hlm_entry}" | tr -c 'A-Za-z0-9:._/-' '_'
+			return 0
+		fi
+	done <<< "${hlm_list}"
+	return 1
+}
+
 # Issue #10963: release the merge lease as soon as a holder's final-CI run for
 # its current head already holds a failed job, instead of when the whole run
 # concludes (with a full runner queue the last shards can wait hours while the
@@ -7216,6 +7296,18 @@ _merge_lease_final_ci_job_failed()
 # response is kept in MERGE_LEASE_ELIGIBLE_STATUSES_JSON, with the head it
 # belongs to in MERGE_LEASE_ELIGIBLE_STATUSES_HEAD (both empty when it was not
 # read), so _merge_lease_pr_ready reads `ci/final` without another call.
+# Issue #11263 (idle holder whose final CI just passed): two more outputs,
+# both from reads made above (no extra API call).
+# MERGE_LEASE_REQUIRED_CHECKS_GREEN=true only for a holder (<hold_since_epoch>
+# given) with a confirmed pipeline head-gate success whose 0-minute
+# required-checks wait ended `ok` (not allow_all or timeout) with at least one
+# check-run, the runs on the head read with none live, and the named CI check
+# (when one is required, i.e. not `none`) at success; every unclear value
+# leaves it false. MERGE_LEASE_HEAD_LAST_RUN_COMPLETED_EPOCH copies
+# PR_CHECKS_RUNS_LAST_COMPLETED_EPOCH from the head-runs read this call made
+# (0 when none was made). The tick's idle test keeps a green holder
+# (reason=holder_final_ci_green) and counts a recently completed run as
+# activity (reason=holder_recent_run_completed).
 _merge_lease_pr_eligible()
 {
 	local elig_pr="$1" elig_head="$2" elig_title="$3" elig_draft="$4" elig_base="${5:-}" elig_login="${6:-}" elig_since="${7:-}"
@@ -7227,6 +7319,8 @@ _merge_lease_pr_eligible()
 	MERGE_LEASE_CI_ACTIVE="unknown"
 	MERGE_LEASE_HEAD_RUNS_READ="false"
 	MERGE_LEASE_GATE_CONFIRMED="false"
+	MERGE_LEASE_REQUIRED_CHECKS_GREEN="false"
+	MERGE_LEASE_HEAD_LAST_RUN_COMPLETED_EPOCH=0
 	MERGE_LEASE_ELIGIBLE_STATUSES_JSON=""
 	MERGE_LEASE_ELIGIBLE_STATUSES_HEAD=""
 	if [ "${elig_draft}" = "true" ]; then
@@ -7302,6 +7396,8 @@ _merge_lease_pr_eligible()
 						MERGE_LEASE_CI_ACTIVE="unknown"
 						return 0
 					fi
+					MERGE_LEASE_HEAD_LAST_RUN_COMPLETED_EPOCH="${PR_CHECKS_RUNS_LAST_COMPLETED_EPOCH:-0}"
+					[[ "${MERGE_LEASE_HEAD_LAST_RUN_COMPLETED_EPOCH}" =~ ^[0-9]+$ ]] || MERGE_LEASE_HEAD_LAST_RUN_COMPLETED_EPOCH=0
 					if [ "${PR_CHECKS_RUNS_PENDING_LIVE:-0}" -gt 0 ]; then
 						MERGE_LEASE_CI_ACTIVE="true"
 						return 0
@@ -7335,6 +7431,7 @@ _merge_lease_pr_eligible()
 	PR_CHECKS_RUNS_READ=""
 	PR_CHECKS_RUNS_PENDING=0
 	PR_CHECKS_RUNS_PENDING_LIVE=0
+	PR_CHECKS_RUNS_LAST_COMPLETED_EPOCH=0
 	PR_CHECKS_LAST_PENDING=0
 	PR_CHECKS_RUNS_UNRUN=0
 	PR_CHECKS_WAIT_OUTCOME=""
@@ -7351,6 +7448,10 @@ _merge_lease_pr_eligible()
 		if [ "${PR_CHECKS_RUNS_READ:-}" = "true" ]; then
 			MERGE_LEASE_CI_ACTIVE="false"
 			[ "${PR_CHECKS_RUNS_PENDING_LIVE:-0}" -eq 0 ] || MERGE_LEASE_CI_ACTIVE="true"
+			# Issue #11263: the tick does not re-read the runs on this path
+			# (CI_ACTIVE is known), so hand it the newest completed run too.
+			MERGE_LEASE_HEAD_LAST_RUN_COMPLETED_EPOCH="${PR_CHECKS_RUNS_LAST_COMPLETED_EPOCH:-0}"
+			[[ "${MERGE_LEASE_HEAD_LAST_RUN_COMPLETED_EPOCH}" =~ ^[0-9]+$ ]] || MERGE_LEASE_HEAD_LAST_RUN_COMPLETED_EPOCH=0
 		fi
 		return 0
 	fi
@@ -7394,6 +7495,22 @@ _merge_lease_pr_eligible()
 				MERGE_LEASE_CI_ACTIVE="true"
 			elif [ "${PR_CHECKS_RUNS_READ:-}" = "true" ]; then
 				MERGE_LEASE_CI_ACTIVE="false"
+			fi
+			# Issue #11263: outputs for the tick's idle test (no extra call).
+			if [ "${PR_CHECKS_RUNS_READ:-}" = "true" ]; then
+				MERGE_LEASE_HEAD_LAST_RUN_COMPLETED_EPOCH="${PR_CHECKS_RUNS_LAST_COMPLETED_EPOCH:-0}"
+				[[ "${MERGE_LEASE_HEAD_LAST_RUN_COMPLETED_EPOCH}" =~ ^[0-9]+$ ]] || MERGE_LEASE_HEAD_LAST_RUN_COMPLETED_EPOCH=0
+			fi
+			if [ -n "${elig_since}" ] && [ "${MERGE_LEASE_GATE_CONFIRMED}" = "true" ] \
+				&& [ "${PR_CHECKS_WAIT_OUTCOME}" = "ok" ] \
+				&& [[ "${PR_CHECKS_LAST_TOTAL:-}" =~ ^[0-9]+$ ]] && [ "${PR_CHECKS_LAST_TOTAL}" -gt 0 ] \
+				&& [ "${PR_CHECKS_RUNS_READ:-}" = "true" ] && [ "${PR_CHECKS_RUNS_PENDING_LIVE:-0}" -eq 0 ]; then
+				# shellcheck disable=SC2034  # output for the tick's idle test (documented above)
+				case "${PR_CHECKS_LAST_CI_NAME:-}" in
+					none) MERGE_LEASE_REQUIRED_CHECKS_GREEN="true" ;;
+					"") ;;
+					*) [ "${PR_CHECKS_LAST_CI_STATE:-}" != "success" ] || MERGE_LEASE_REQUIRED_CHECKS_GREEN="true" ;;
+				esac
 			fi
 			;;
 	esac
@@ -7621,6 +7738,272 @@ _merge_lease_direct_ready()
 	return 1
 }
 
+# Issue #11087 (unblock fix-up for #10944): the merge-lease / final-CI
+# deadlock. A PR under MERGE_LEASE_WAIT_LABEL whose head gate is green but
+# whose head has no `ci/final` status waits for that status
+# (_merge_lease_direct_ready), and only the overlap -> ready_first path ever
+# starts the missing run. The standalone stall attempt_merge arm calls this
+# only after _standalone_attempt_merge_required_checks refused the merge
+# (base_not_fresh or checks_incomplete) with no final CI in flight; every
+# path that runs today is left as it is.
+#
+#   _merge_lease_deadlock_has_wait_label <pr_json>
+#   Returns 0 when the REST PR payload's labels ([{name}] or [name]) carry
+#   MERGE_LEASE_WAIT_LABEL (default ai:merge-lease-wait). No API call.
+_merge_lease_deadlock_has_wait_label()
+{
+	# Some jq builds exit 0 on empty input under -e; an empty payload is no label.
+	[ -n "${1:-}" ] || return 1
+	printf '%s' "${1:-}" | jq -e --arg l "${MERGE_LEASE_WAIT_LABEL:-ai:merge-lease-wait}" \
+		'type == "object" and ([(.labels // [])[]? | if type == "object" then (.name // "") else . end] | index($l) != null)' >/dev/null 2>&1
+}
+
+# _merge_lease_deadlock_log <pr> <head>: one line from the side channels;
+# action and reason keep only [a-z0-9_] (no forged workflow command).
+_merge_lease_deadlock_log()
+{
+	local mldl_action mldl_reason
+	mldl_action="$(printf '%s' "${MERGE_LEASE_DEADLOCK_ACTION:-none}" | tr -cd 'a-z0-9_')"
+	mldl_reason="$(printf '%s' "${MERGE_LEASE_DEADLOCK_REASON:-unknown}" | tr -cd 'a-z0-9_')"
+	echo "STALL_LEASE_DEADLOCK pr=${1:-unknown} head=${2:-unknown} action=${mldl_action:-none} reason=${mldl_reason:-unknown}"
+}
+
+#   _merge_lease_deadlock_kick <pr> <head_sha> <base_ref> <head_ref> <refusal_reason> <pr_json>
+# Sets MERGE_LEASE_DEADLOCK_ACTION (base_sync|final_ci|none) and
+# MERGE_LEASE_DEADLOCK_REASON. Returns 0 when the case is handled (progress
+# made or under way: the caller does not count the refusal) and 1 otherwise
+# (the caller counts it as today, so the recovery ladder still escalates).
+# Prints one `STALL_LEASE_DEADLOCK pr= head= action= reason=` line once the
+# PR is a candidate (valid input, refusal base_not_fresh|checks_incomplete,
+# lease label present). Order:
+#   1. no REVIEW_FINAL_CI_WORKFLOW (or invalid)  none/final_ci_workflow_unset  1
+#   2. statuses: read failed / not an array      none/statuses_unavailable    1
+#      newest ai-review/head-gate not success    none/gate_not_success        1
+#      newest ci/final not absent                none/final_ci_status_<state> 1
+#   3. checks_incomplete only, the arm's wait already ran _pr_ensure_final_ci
+#      on this head (the arm resets PR_FINAL_CI_OUTCOME before that wait):
+#      first, a refused dispatch the wait answered with a base update
+#      (PR_FINAL_CI_REFUSED_UPDATE_OUTCOME updated|requested, whatever
+#      PR_FINAL_CI_OUTCOME the update head's own ensure left)
+#      base_sync/dispatch_refused_base_update 0;
+#      dispatched none/final_ci_in_flight 0 (never a second dispatch);
+#      deferred after a lease-gated CI-wiring update base_sync/ci_wiring_behind 0;
+#      any other deferral none/final_ci_deferred 1;
+#      any other dispatch_failed none/final_ci_dispatch_failed 1 (no second attempt)
+#   3b. base_not_fresh whose freshness update this call was accepted
+#      base_sync/freshness_update_accepted 0, before (and without) the runs read
+#   4. final-CI runs (PR_FINAL_CI_JQ_DECISION_DEF): read_failed none/runs_unavailable 1;
+#      in flight none/final_ci_in_flight 0; success none/final_ci_run_without_status 1;
+#      failure none/final_ci_failed 1 (the final-CI hand-back owns a red head)
+#   5. base_not_fresh: freshness's own lease-gated update this call accepted
+#      base_sync/freshness_update_accepted 0, failed none/base_sync_failed 1;
+#      no update (freshness failed closed, e.g. outcome unknown)
+#      none/freshness_<outcome> 1. The kick never issues an update-branch
+#      itself: a lease-waiting PR is updated only through _merge_lease_gate.
+#   6. checks_incomplete: an empty head ref (fork or unconfirmed head, which
+#      the arm blanks on purpose) none/head_ref_unavailable 1; otherwise
+#      _pr_ensure_final_ci with the arm's head and base refs, in the same
+#      update mode as the arm's wait (a CI-wiring-behind branch is updated
+#      only through the lease gate; an e2e-smoke-test PR stays check-only):
+#      dispatched final_ci/<reason> 0; deferred after a wiring update
+#      base_sync/ci_wiring_behind 0; any other outcome none/final_ci_<outcome> 1.
+# API (§14): one `GET commits/<head>/statuses` (the PR payload, the
+# check-runs read and the runs listing the arm already made carry no commit
+# statuses); one `GET actions/workflows/<wf>/runs?head_sha=` unless the
+# checks_incomplete wait already read this head's runs
+# (PR_CHECKS_RUNS_RAW_JSON); then _pr_ensure_final_ci's dispatch budget.
+# Fail-closed for the budget: any failed read or write returns 1.
+_merge_lease_deadlock_kick()
+{
+	local mldk_pr="${1:-}" mldk_head="${2:-}" mldk_base="${3:-}" mldk_ref="${4:-}" mldk_refusal="${5:-}" mldk_pr_json="${6:-}"
+	local mldk_repo="${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}" mldk_wf="${REVIEW_FINAL_CI_WORKFLOW:-}"
+	local mldk_statuses="" mldk_states="" mldk_gate="" mldk_final="" mldk_runs="" mldk_decision="" mldk_no_update=""
+	local mldk_wait_outcome="" mldk_wait_reason="" mldk_wait_wiring="" mldk_wait_refused_update=""
+	MERGE_LEASE_DEADLOCK_ACTION="none"
+	MERGE_LEASE_DEADLOCK_REASON=""
+	[[ "${mldk_pr}" =~ ^[1-9][0-9]*$ ]] || return 1
+	[[ "${mldk_head}" =~ ^[0-9a-f]{40}$ ]] || return 1
+	[[ "${mldk_repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] && [[ "${mldk_repo}" != *..* ]] || return 1
+	case "${mldk_refusal}" in
+		base_not_fresh|checks_incomplete) ;;
+		*) return 1 ;;
+	esac
+	_merge_lease_deadlock_has_wait_label "${mldk_pr_json}" || return 1
+	# Only a checks_incomplete refusal follows the arm's reset of these side
+	# channels and its wait; base_not_fresh returns before that reset, so
+	# their values could belong to another PR and are not read.
+	if [ "${mldk_refusal}" = "checks_incomplete" ]; then
+		mldk_wait_outcome="${PR_FINAL_CI_OUTCOME:-}"
+		mldk_wait_reason="${PR_FINAL_CI_REASON:-}"
+		mldk_wait_wiring="${PR_FINAL_CI_WIRING_OUTCOME:-}"
+		mldk_wait_refused_update="${PR_FINAL_CI_REFUSED_UPDATE_OUTCOME:-}"
+	fi
+	if [ -z "${mldk_wf}" ] || ! [[ "${mldk_wf}" =~ ^[A-Za-z0-9._-]+\.ya?ml$ ]]; then
+		MERGE_LEASE_DEADLOCK_REASON="final_ci_workflow_unset"
+		_merge_lease_deadlock_log "${mldk_pr}" "${mldk_head}"
+		return 1
+	fi
+	# Same newest-first selection as _merge_lease_direct_ready.
+	mldk_statuses="$(gh_retry _safe_gh_jq "repos/${mldk_repo}/commits/${mldk_head}/statuses?per_page=100" 2>/dev/null)" || mldk_statuses=""
+	mldk_states="$(jq -r 'def newest($c): ([ .[] | select(type == "object" and .context == $c) ][0] // {}) | ((.state // "absent") | tostring | gsub("[^a-z]"; "")) | if . == "" then "absent" else . end;
+		if type == "array" then "\(newest("ai-review/head-gate")) \(newest("ci/final"))" else empty end' <<< "${mldk_statuses}" 2>/dev/null | tail -n1)" || mldk_states=""
+	if [ -z "${mldk_states}" ]; then
+		MERGE_LEASE_DEADLOCK_REASON="statuses_unavailable"
+		_merge_lease_deadlock_log "${mldk_pr}" "${mldk_head}"
+		return 1
+	fi
+	read -r mldk_gate mldk_final <<< "${mldk_states}"
+	if [ "${mldk_gate}" != "success" ]; then
+		MERGE_LEASE_DEADLOCK_REASON="gate_not_success"
+		_merge_lease_deadlock_log "${mldk_pr}" "${mldk_head}"
+		return 1
+	fi
+	if [ "${mldk_final}" != "absent" ]; then
+		MERGE_LEASE_DEADLOCK_REASON="final_ci_status_${mldk_final}"
+		_merge_lease_deadlock_log "${mldk_pr}" "${mldk_head}"
+		return 1
+	fi
+	# The wait's refused dispatch was answered with a base update
+	# (_pr_final_ci_refused_base_update; read for checks_incomplete only, and
+	# reset by the arm and by that helper, so it belongs to this head). On
+	# `updated` that helper already ran _pr_ensure_final_ci on the update
+	# head, which overwrote PR_FINAL_CI_OUTCOME / _REASON, so this side
+	# channel alone decides: a base sync, never a second dispatch.
+	if [ "${mldk_wait_refused_update}" = "updated" ] || [ "${mldk_wait_refused_update}" = "requested" ]; then
+		MERGE_LEASE_DEADLOCK_ACTION="base_sync"
+		MERGE_LEASE_DEADLOCK_REASON="dispatch_refused_base_update"
+		_merge_lease_deadlock_log "${mldk_pr}" "${mldk_head}"
+		return 0
+	fi
+	# The 0-minute wait can dispatch final CI and still return failed (the
+	# arm marks in flight only for a timeout), and its runs listing predates
+	# that dispatch: never dispatch a second time from that listing.
+	case "${mldk_wait_outcome}" in
+		dispatched)
+			MERGE_LEASE_DEADLOCK_REASON="final_ci_in_flight"
+			_merge_lease_deadlock_log "${mldk_pr}" "${mldk_head}"
+			return 0
+			;;
+		deferred)
+			if [ "${mldk_wait_reason}" = "ci_wiring_behind" ] && { [ "${mldk_wait_wiring}" = "updated" ] || [ "${mldk_wait_wiring}" = "requested" ]; }; then
+				MERGE_LEASE_DEADLOCK_ACTION="base_sync"
+				MERGE_LEASE_DEADLOCK_REASON="ci_wiring_behind"
+				_merge_lease_deadlock_log "${mldk_pr}" "${mldk_head}"
+				return 0
+			fi
+			MERGE_LEASE_DEADLOCK_REASON="final_ci_deferred"
+			_merge_lease_deadlock_log "${mldk_pr}" "${mldk_head}"
+			return 1
+			;;
+		dispatch_failed)
+			# The wait already tried this head; a lost success response may
+			# have started a run, so never try again this pass ("One
+			# attempt" in _pr_ensure_final_ci). A refused dispatch answered
+			# with a base update returned above; any other failure is
+			# counted, as before.
+			MERGE_LEASE_DEADLOCK_REASON="final_ci_dispatch_failed"
+			_merge_lease_deadlock_log "${mldk_pr}" "${mldk_head}"
+			return 1
+			;;
+	esac
+	# base_not_fresh whose lease-gated freshness update this call accepted:
+	# the head moves, so the old head's runs cannot change the outcome and a
+	# failed runs read must not count a pass that made progress (§14: no read).
+	if [ "${mldk_refusal}" = "base_not_fresh" ] && [ "${PR_BASE_FRESH_UPDATE_OUTCOME:-}" = "accepted" ]; then
+		MERGE_LEASE_DEADLOCK_ACTION="base_sync"
+		MERGE_LEASE_DEADLOCK_REASON="freshness_update_accepted"
+		_merge_lease_deadlock_log "${mldk_pr}" "${mldk_head}"
+		return 0
+	fi
+	# A checks_incomplete refusal means the wait just read this head's runs.
+	if [ "${mldk_refusal}" = "checks_incomplete" ] && [ "${PR_CHECKS_RUNS_READ:-}" = "true" ] && [ -n "${PR_CHECKS_RUNS_RAW_JSON:-}" ]; then
+		mldk_runs="${PR_CHECKS_RUNS_RAW_JSON}"
+	else
+		mldk_runs="$(gh_retry _safe_gh_jq "repos/${mldk_repo}/actions/workflows/${mldk_wf}/runs?head_sha=${mldk_head}&per_page=20" 2>/dev/null)" || mldk_runs=""
+	fi
+	mldk_decision="$(printf '%s' "${mldk_runs}" | jq -r --arg path ".github/workflows/${mldk_wf}" --arg sha "${mldk_head}" "${PR_FINAL_CI_JQ_DECISION_DEF}"' _pr_final_ci_decision' 2>/dev/null | tail -n1)" || mldk_decision=""
+	case "${mldk_decision}" in
+		"exists in_flight")
+			MERGE_LEASE_DEADLOCK_REASON="final_ci_in_flight"
+			_merge_lease_deadlock_log "${mldk_pr}" "${mldk_head}"
+			return 0
+			;;
+		"exists success")
+			MERGE_LEASE_DEADLOCK_REASON="final_ci_run_without_status"
+			_merge_lease_deadlock_log "${mldk_pr}" "${mldk_head}"
+			return 1
+			;;
+		"exists failure")
+			MERGE_LEASE_DEADLOCK_REASON="final_ci_failed"
+			_merge_lease_deadlock_log "${mldk_pr}" "${mldk_head}"
+			return 1
+			;;
+		"dispatch "*) ;;
+		*)
+			MERGE_LEASE_DEADLOCK_REASON="runs_unavailable"
+			_merge_lease_deadlock_log "${mldk_pr}" "${mldk_head}"
+			return 1
+			;;
+	esac
+	if [ "${mldk_refusal}" = "base_not_fresh" ]; then
+		case "${PR_BASE_FRESH_UPDATE_OUTCOME:-}" in
+			accepted)
+				MERGE_LEASE_DEADLOCK_ACTION="base_sync"
+				MERGE_LEASE_DEADLOCK_REASON="freshness_update_accepted"
+				_merge_lease_deadlock_log "${mldk_pr}" "${mldk_head}"
+				return 0
+				;;
+			failed)
+				MERGE_LEASE_DEADLOCK_REASON="base_sync_failed"
+				_merge_lease_deadlock_log "${mldk_pr}" "${mldk_head}"
+				return 1
+				;;
+		esac
+		# No update this call: _pr_base_fresh_for_merge failed closed (it
+		# updates only an overlap branch, and only under the merge lease). A
+		# direct update-branch here would bypass the lease another PR may
+		# hold, so the refusal is counted as before.
+		MERGE_LEASE_DEADLOCK_REASON="freshness_${PR_BASE_FRESHNESS_OUTCOME:-unknown}"
+		_merge_lease_deadlock_log "${mldk_pr}" "${mldk_head}"
+		return 1
+	fi
+	# The arm blanks the head ref for a head it cannot confirm in this
+	# repository; _pr_ensure_final_ci would re-read it and let a null
+	# head.repo through, so nothing is dispatched (#9732 guard).
+	if [ -z "${mldk_ref}" ]; then
+		MERGE_LEASE_DEADLOCK_REASON="head_ref_unavailable"
+		_merge_lease_deadlock_log "${mldk_pr}" "${mldk_head}"
+		return 1
+	fi
+	# Both refs are passed, so _pr_ensure_final_ci makes no PR read and
+	# cannot see the e2e-smoke-test label itself (its contract: such a
+	# caller sets check-only mode). Otherwise the arm wait's mode.
+	if printf '%s' "${mldk_pr_json}" | jq -e 'type == "object" and ([(.labels // [])[]? | if type == "object" then (.name // "") else . end] | index("e2e-smoke-test") != null)' >/dev/null 2>&1; then
+		mldk_no_update="true"
+	fi
+	PR_FINAL_CI_OUTCOME=""
+	PR_FINAL_CI_REASON=""
+	PR_FINAL_CI_WIRING_OUTCOME=""
+	PR_FINAL_CI_RUNS_JSON="${mldk_runs}" PR_FINAL_CI_BASE_REF="${mldk_base}" PR_FINAL_CI_WIRING_NO_UPDATE="${mldk_no_update}" \
+		_pr_ensure_final_ci "${mldk_repo}" "${mldk_pr}" "${mldk_head}" "${mldk_ref}" || true
+	if [ "${PR_FINAL_CI_OUTCOME:-}" = "dispatched" ]; then
+		MERGE_LEASE_DEADLOCK_ACTION="final_ci"
+		MERGE_LEASE_DEADLOCK_REASON="${PR_FINAL_CI_REASON:-no_run}"
+		_merge_lease_deadlock_log "${mldk_pr}" "${mldk_head}"
+		return 0
+	fi
+	if [ "${PR_FINAL_CI_OUTCOME:-}" = "deferred" ] && [ "${PR_FINAL_CI_REASON:-}" = "ci_wiring_behind" ] \
+		&& { [ "${PR_FINAL_CI_WIRING_OUTCOME:-}" = "updated" ] || [ "${PR_FINAL_CI_WIRING_OUTCOME:-}" = "requested" ]; }; then
+		MERGE_LEASE_DEADLOCK_ACTION="base_sync"
+		MERGE_LEASE_DEADLOCK_REASON="ci_wiring_behind"
+		_merge_lease_deadlock_log "${mldk_pr}" "${mldk_head}"
+		return 0
+	fi
+	MERGE_LEASE_DEADLOCK_REASON="final_ci_${PR_FINAL_CI_OUTCOME:-unknown}"
+	_merge_lease_deadlock_log "${mldk_pr}" "${mldk_head}"
+	return 1
+}
+
 # _merge_lease_label_conflict_released <pr>: adds the conflict-released label
 # (ensure_label_exists first when label_helpers.sh is loaded). Returns the
 # label POST's exit code; a failure prints one ::warning:: line. The tick
@@ -7668,12 +8051,24 @@ _merge_lease_unlabel_conflict_released()
 # PR_CHECKS_GATE_SUP_SELF_LOGIN_CACHE) and at most 10 commit-statuses
 # reads per call (entries past the cap stay). Fail-closed for the skip: a
 # failed login or statuses read keeps the entry (today's rule). Returns 0.
+# Issue #11342: an entry of a PR other than <candidate> is dropped only when
+# the tick could grant that PR, so a parked PR never blocks the queue:
+# (a) a PR whose listing labels match a configured hold label
+# (_merge_lease_hold_labels) keeps its entry, decided before any read (a hold
+# label costs no API read), and so does a PR whose listing title carries
+# `[skip ai]` (the tick's skip_ai refusal); (b) with MERGE_LEASE_READY_GRANT_ENABLED on and
+# REVIEW_FINAL_CI_WORKFLOW non-empty, a PR whose newest `ci/final` status in
+# the same statuses response is not `success` (absent, pending, failure,
+# error, or a jq failure) keeps its entry, as _merge_lease_pr_ready decides.
+# No extra API call. The candidate keeps the rule above (its own final-CI
+# wait is _merge_lease_direct_ready's).
 _MERGE_LEASE_GATE_LOGIN=""
 _merge_lease_skips_effective()
 {
 	local eff_skips="${1:-}" eff_pulls="${2:-}" eff_cand="${3:-}" eff_label="${MERGE_LEASE_WAIT_LABEL:-ai:merge-lease-wait}"
 	local eff_repo="${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}" eff_rows eff_entry eff_pair eff_head eff_reads=0
 	local eff_statuses eff_gate eff_login="" eff_drop="" eff_token_fp=""
+	local eff_hold_list="" eff_held="" eff_hnum eff_hlabels eff_num eff_final eff_hskip
 	MERGE_LEASE_SKIPS_EFFECTIVE="${eff_skips}"
 	[ -n "${eff_skips}" ] || return 0
 	[[ "${eff_repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || return 0
@@ -7682,10 +8077,30 @@ _merge_lease_skips_effective()
 		| select(((.number // "") | tostring) == $c or ([ (.labels // [])[] | if type == "object" then .name else . end ] | index($l) != null))
 		| "\(.number):\($hs)" ] | .[]' <<< "${eff_pulls}" 2>/dev/null)" || eff_rows=""
 	[ -n "${eff_rows}" ] || return 0
+	# Issue #11342 (a): the open, wait-labelled, non-candidate PRs that carry
+	# a hold label, or a `[skip ai]` title (case-insensitive, as
+	# _merge_lease_pr_eligible's skip_ai refusal), from the listing already
+	# passed in (no call).
+	eff_hold_list="$(_merge_lease_hold_labels)"
+	while IFS=$'\t' read -r eff_hnum eff_hskip eff_hlabels; do
+		[[ "${eff_hnum}" =~ ^[1-9][0-9]*$ ]] || continue
+		if [ "${eff_hskip}" = "1" ] || { [ -n "${eff_hold_list}" ] \
+			&& _merge_lease_hold_label_match "$(printf '%s' "${eff_hlabels}" | tr ',' '\n')" "${eff_hold_list}" >/dev/null; }; then
+			eff_held+="${eff_hnum}"$'\n'
+		fi
+	done < <(jq -r --arg l "${eff_label}" --arg c "${eff_cand}" '[ .[]? | if type == "array" then .[] else . end | select(type == "object")
+		| [ (.labels // [])[] | if type == "object" then .name else . end | tostring | gsub("[\t\n\r,]"; "") ] as $ls
+		| select(((.number // "") | tostring) != $c and ($ls | index($l) != null))
+		| (if ((.title // "") | tostring | ascii_downcase | contains("[skip ai]")) then "1" else "0" end) as $sk
+		| "\(.number)\t\($sk)\t\($ls | join(","))" ] | .[]' <<< "${eff_pulls}" 2>/dev/null)
 	while IFS= read -r eff_entry; do
 		_merge_lease_skip_is_soft "${eff_entry}" || continue
 		eff_pair="${eff_entry%%:*}:$(printf '%s' "${eff_entry#*:}" | cut -d: -f1)"
 		printf '%s\n' "${eff_rows}" | grep -Fxq -- "${eff_pair}" || continue
+		eff_num="${eff_entry%%:*}"
+		if [ "${eff_num}" != "${eff_cand}" ] && [ -n "${eff_held}" ] && printf '%s' "${eff_held}" | grep -Fxq -- "${eff_num}"; then
+			continue
+		fi
 		[ "${eff_reads}" -lt 10 ] || break
 		if [ -z "${eff_login}" ]; then
 			# Once per call, from the token-keyed login cache of the head-gate
@@ -7711,11 +8126,39 @@ _merge_lease_skips_effective()
 		eff_statuses="$(gh_retry _safe_gh_jq "repos/${eff_repo}/commits/${eff_head}/statuses?per_page=100" 2>/dev/null)" || continue
 		eff_gate="$(jq -r '[ .[]? | select(type == "object" and .context == "ai-review/head-gate") ][0] | if . == null then "" else "\(.state) \((.creator.login // "") | ascii_downcase)" end' <<< "${eff_statuses}" 2>/dev/null)" || continue
 		[ "${eff_gate}" = "success ${_MERGE_LEASE_GATE_LOGIN}" ] || continue
+		# Issue #11342 (b): newest first, as _merge_lease_pr_ready's read.
+		if [ "${eff_num}" != "${eff_cand}" ] && _merge_lease_ready_grant_enabled && [ -n "${REVIEW_FINAL_CI_WORKFLOW:-}" ]; then
+			eff_final="$(jq -r '[ .[]? | select(type == "object" and .context == "ci/final") ][0] | if . == null then "absent" else ((.state // "") | tostring) end' <<< "${eff_statuses}" 2>/dev/null)" || continue
+			[ "${eff_final}" = "success" ] || continue
+		fi
 		eff_drop+="${eff_entry}"$'\n'
 	done < <(printf '%s\n' "${eff_skips}" | sed '/^$/d')
 	[ -n "${eff_drop}" ] || return 0
 	MERGE_LEASE_SKIPS_EFFECTIVE="$(printf '%s\n' "${eff_skips}" | sed '/^$/d' | grep -Fxv -f <(printf '%s' "${eff_drop}") || true)"
 	return 0
+}
+
+# _merge_lease_reported_holder [<pulls_json>] (issue #11342): the holder to
+# report for the record _merge_lease_read just read: MERGE_LEASE_PR only when
+# the lease is live (_merge_lease_is_held) and the PR is a number, and, when
+# <pulls_json> (an open-PR listing array) is given, only when that listing
+# shows it open; else `-`. A released or expired record keeps its last
+# holder in MERGE_LEASE_PR (the record write path and many log lines rely on
+# that), so callers that report a live holder use this instead. No API call.
+_merge_lease_reported_holder()
+{
+	local rph_pr="${MERGE_LEASE_PR:-}" rph_pulls="${1:-}"
+	if ! [[ "${rph_pr}" =~ ^[1-9][0-9]*$ ]] || ! _merge_lease_is_held 2>/dev/null; then
+		printf '%s' "-"
+		return 0
+	fi
+	if [ -n "${rph_pulls}" ] && jq -e 'type == "array"' >/dev/null 2>&1 <<< "${rph_pulls}" \
+		&& ! jq -e --argjson n "${rph_pr}" '[ .[]? | if type == "array" then .[] else . end
+			| select(type == "object" and .number == $n and (((.state // "open") | tostring | ascii_downcase) == "open")) ] | length > 0' >/dev/null 2>&1 <<< "${rph_pulls}"; then
+		printf '%s' "-"
+		return 0
+	fi
+	printf '%s' "${rph_pr}"
 }
 
 # Phase 5 (Refs #9781): ` holders=<n>` is appended only with 2+ live holders;
@@ -8229,6 +8672,9 @@ _merge_lease_gate_multi()
 				;;
 		esac
 	fi
+	# Issue #11342: the `held` and `holder_shares_paths` waits keep naming the
+	# live row's PR as holder (it is also the blocker=): no open-PR listing is
+	# loaded yet here, and checking it would add an update-path API call.
 	if [ "${gm_count}" -ge "${gm_max}" ]; then
 		MERGE_LEASE_BLOCKER="${MERGE_LEASE_PR}"
 		_merge_lease_gate_multi_wait "${gm_pr}" "${gm_base}" update held
@@ -8275,13 +8721,31 @@ _merge_lease_gate_multi()
 		fi
 		# Issue #10980: the security-fragment priority, as the single-holder gate.
 		gm_security_csv="$(_merge_lease_security_priority_csv "${gm_pr}" "${gm_pulls_json}")" || gm_security_csv=""
+		# Issue #11342: with revocation on (as the tick), a hold-labelled waiter
+		# is passed over in the ranking.
+		local gm_hold_skip=""
+		_merge_lease_revoke_enabled && gm_hold_skip=1
+		# Issue #11342 (plan step 3): the queued_behind waits below report the
+		# primary holder only while the listing shows it open, else `-` (no
+		# call). MERGE_LEASE_PR itself is kept (call-scoped prefix).
+		local gm_rep_holder
+		gm_rep_holder="$(_merge_lease_reported_holder "${gm_pulls_json}")"
+		# With 2+ live holders, a merged primary must not hide an open one:
+		# report the first live row the listing shows open (no call).
+		if [ "${gm_rep_holder}" = "-" ] && [ "${gm_count}" -gt 1 ]; then
+			for gm_line in ${gm_row_arr[@]+"${gm_row_arr[@]}"}; do
+				read -r gm_h _ <<< "${gm_line}"
+				gm_rep_holder="$(MERGE_LEASE_PR="${gm_h}" _merge_lease_reported_holder "${gm_pulls_json}")"
+				[ "${gm_rep_holder}" = "-" ] || break
+			done
+		fi
 		while :; do
-			gm_first="$(_merge_lease_queue_first "${gm_pulls_json}" "${gm_pr}" "${gm_skips}" "${gm_excluded}" "${gm_security_csv}")"
+			gm_first="$(_merge_lease_queue_first "${gm_pulls_json}" "${gm_pr}" "${gm_skips}" "${gm_excluded}" "${gm_security_csv}" "${gm_hold_skip}")"
 			[ -n "${gm_first}" ] && [ "${gm_first}" != "${gm_pr}" ] || break
 			gm_cand_n=$((gm_cand_n + 1))
 			if [ "${gm_cand_n}" -gt 10 ]; then
 				MERGE_LEASE_BLOCKER="${gm_first}"
-				_merge_lease_gate_multi_wait "${gm_pr}" "${gm_base}" update queued_behind "" "${gm_pulls_json}"
+				MERGE_LEASE_PR="${gm_rep_holder}" _merge_lease_gate_multi_wait "${gm_pr}" "${gm_base}" update queued_behind "${gm_rep_holder}" "${gm_pulls_json}"
 				return 1
 			fi
 			gm_cand_head="$(jq -r --argjson n "${gm_first}" '[ .[]? | if type == "array" then .[] else . end | select(type == "object" and .number == $n)
@@ -8303,7 +8767,7 @@ _merge_lease_gate_multi()
 				continue
 			fi
 			MERGE_LEASE_BLOCKER="${gm_first}"
-			_merge_lease_gate_multi_wait "${gm_pr}" "${gm_base}" update queued_behind "" "${gm_pulls_json}"
+			MERGE_LEASE_PR="${gm_rep_holder}" _merge_lease_gate_multi_wait "${gm_pr}" "${gm_base}" update queued_behind "${gm_rep_holder}" "${gm_pulls_json}"
 			return 1
 		done
 	fi
@@ -8500,7 +8964,9 @@ _merge_lease_gate()
 					# still acquires, and its write drops its own entry. Issue #9983
 					# G5: a soft entry whose head-gate passed no longer blocks.
 					_merge_lease_skips_effective "${MERGE_LEASE_SKIPS:-}" "${lease_pulls_json}" "${lease_pr}"
-					lease_first="$(_merge_lease_queue_first "${lease_pulls_json}" "${lease_pr}" "${MERGE_LEASE_SKIPS_EFFECTIVE:-}" "" "${lease_security_csv}")"
+					# Issue #11342: a hold-labelled waiter is passed over in the
+					# ranking (the tick never grants it either).
+					lease_first="$(_merge_lease_queue_first "${lease_pulls_json}" "${lease_pr}" "${MERGE_LEASE_SKIPS_EFFECTIVE:-}" "" "${lease_security_csv}" 1)"
 				else
 					lease_first="$(_merge_lease_queue_first "${lease_pulls_json}" "${lease_pr}" "" "" "${lease_security_csv}")"
 				fi
@@ -8525,8 +8991,12 @@ _merge_lease_gate()
 					MERGE_LEASE_BLOCKER="${lease_first}"
 					MERGE_LEASE_OUTCOME="wait"
 					MERGE_LEASE_REASON="queued_behind"
-					_merge_lease_log "${lease_pr}" "${lease_base}" update wait queued_behind
-					_merge_lease_metric wait "${lease_base}" "${lease_pr}" update queued_behind || true
+					# Issue #11342: report the live holder (`-` here), not the
+					# released record's last pr=; MERGE_LEASE_PR itself is kept.
+					local lease_reported_holder
+					lease_reported_holder="$(_merge_lease_reported_holder "${lease_pulls_json}")"
+					MERGE_LEASE_PR="${lease_reported_holder}" _merge_lease_log "${lease_pr}" "${lease_base}" update wait queued_behind
+					_merge_lease_metric wait "${lease_base}" "${lease_pr}" update queued_behind "" "" "${lease_reported_holder}" || true
 					_merge_lease_label_wait "${lease_pr}" "${lease_pulls_json}"
 					return 1
 				fi
@@ -8555,8 +9025,11 @@ _merge_lease_gate()
 			MERGE_LEASE_BLOCKER=""
 			MERGE_LEASE_OUTCOME="wait"
 			MERGE_LEASE_REASON="final_ci_pending"
-			_merge_lease_log "${lease_pr}" "${lease_base}" update wait final_ci_pending
-			_merge_lease_metric wait "${lease_base}" "${lease_pr}" update final_ci_pending || true
+			# Issue #11342: the live holder, not the record's last pr=.
+			local lease_fcp_holder
+			lease_fcp_holder="$(_merge_lease_reported_holder "${lease_pulls_json}")"
+			MERGE_LEASE_PR="${lease_fcp_holder}" _merge_lease_log "${lease_pr}" "${lease_base}" update wait final_ci_pending
+			_merge_lease_metric wait "${lease_base}" "${lease_pr}" update final_ci_pending "" "" "${lease_fcp_holder}" || true
 			_merge_lease_label_wait "${lease_pr}" "${lease_pulls_json}"
 			return 1
 		fi

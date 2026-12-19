@@ -340,7 +340,9 @@ def _run_step(tmp: Path, *, canonical: bool, helper: str | None, heal: bool = Fa
 	(tmp / "scripts" / "build_static_context.sh").write_text(
 		"#!/bin/bash\n"
 		'printf "MODE=%s\\nSANDBOX=%s\\nREASON=%s\\n" "${STATIC_CONTEXT_AGENTS_MODE:-}" '
-		'"${STATIC_CONTEXT_CANONICAL_SANDBOX_PATH:-}" "${STATIC_CONTEXT_CANONICAL_UNAVAILABLE_REASON:-}" > builder.env\n',
+		'"${STATIC_CONTEXT_CANONICAL_SANDBOX_PATH:-}" "${STATIC_CONTEXT_CANONICAL_UNAVAILABLE_REASON:-}" > builder.env\n'
+		# Issue #11177: the heal-route switches, kept apart from the exact dicts above.
+		'printf "HEAL=%s\\nBUDGET=%s\\n" "${STATIC_CONTEXT_HEAL_ROUTE:-}" "${STATIC_CONTEXT_HEAL_INLINE_MAX_BYTES:-}" > builder_heal.env\n',
 		encoding="utf-8",
 	)
 	runtime = tmp / "runtime"
@@ -397,16 +399,166 @@ def test_step_exports_nothing_in_the_self_repo() -> None:
 
 def test_step_forces_inline_on_the_heal_route() -> None:
 	with tempfile.TemporaryDirectory() as tmp_name:
-		recorded, github_env, stdout = _run_step(Path(tmp_name), canonical=True, helper=f"#!/bin/bash\n{MARKER}\n", heal=True)
+		tmp = Path(tmp_name)
+		recorded, github_env, stdout = _run_step(tmp, canonical=True, helper=f"#!/bin/bash\n{MARKER}\n", heal=True)
 		assert recorded == {"MODE": "inline", "SANDBOX": "", "REASON": ""}
 		assert github_env == ""
-		assert "STATIC_CONTEXT_AGENTS implement mode=inline reason=heal_route" in stdout
+		# Issue #11177: the builder measures the result and prints the line itself.
+		heal = dict(line.split("=", 1) for line in (tmp / "builder_heal.env").read_text(encoding="utf-8").splitlines())
+		assert heal["HEAL"] == "true"
+		assert "STATIC_CONTEXT_AGENTS" not in stdout
+
+
+def test_step_sets_no_heal_switch_off_the_heal_route() -> None:
+	with tempfile.TemporaryDirectory() as tmp_name:
+		tmp = Path(tmp_name)
+		_run_step(tmp, canonical=True, helper=f"#!/bin/bash\n{MARKER}\n")
+		heal = dict(line.split("=", 1) for line in (tmp / "builder_heal.env").read_text(encoding="utf-8").splitlines())
+		assert heal["HEAL"] == ""
+
+
+def test_step_passes_the_heal_budget() -> None:
+	step = _implement_step()
+	assert step["env"]["STATIC_CONTEXT_HEAL_INLINE_MAX_BYTES"] == "${{ vars.STATIC_CONTEXT_HEAL_INLINE_MAX_BYTES || '400000' }}"
+	assert "export STATIC_CONTEXT_HEAL_ROUTE=true" in step["run"]
 
 
 def test_isolation_helper_advertises_the_static_context_marker() -> None:
 	helper = REPO_ROOT / "scripts" / "codex_isolated_exec.sh"
 	assert MARKER in helper.read_text(encoding="utf-8").splitlines()
 	assert subprocess.run(["bash", "-n", str(helper)], check=False).returncode == 0
+
+
+# --- heal-route budget (issue #11177) -------------------------------------------------
+
+
+def _agents_lines(stdout: str) -> list[str]:
+	return [line for line in stdout.splitlines() if line.startswith("STATIC_CONTEXT_AGENTS ")]
+
+
+def _big_text(prefix: str, body: str, sections: int, size: int) -> str:
+	return f"# {prefix}\n\nintro {prefix}\n" + "".join(f"## {prefix} {i}\n{body}_{i} " + "x" * size + "\n\n" for i in range(sections))
+
+
+def _heal(root: Path, **env: str) -> subprocess.CompletedProcess[str]:
+	return _run(root, "inline", STATIC_CONTEXT_HEAL_ROUTE="true", **env)
+
+
+@pytest.mark.parametrize("canonical", [False, True])
+def test_heal_route_under_budget_stays_inline(canonical: bool) -> None:
+	with tempfile.TemporaryDirectory() as tmp:
+		root = _repo(tmp, canonical=canonical)
+		expected = _inline_bytes(root)
+		result = _heal(root)
+		assert result.returncode == 0, result.stderr
+		assert _out(root) == expected
+		assert _agents_lines(result.stdout) == [f"STATIC_CONTEXT_AGENTS implement mode=inline reason=heal_route bytes={len(expected)}"]
+		state = "inline" if canonical else "absent"
+		assert _size_lines(result.stderr) == [f"STATIC_CONTEXT_SIZE phase=implement mode=inline canonical={state} bytes={len(expected)}"]
+		assert "::warning::" not in result.stderr
+
+
+def test_without_the_heal_route_no_budget_applies() -> None:
+	with tempfile.TemporaryDirectory() as tmp:
+		root = _repo(tmp, canonical=True)
+		(root / "agents.md").write_text(_big_text("Local", "LOCAL_BIG", 40, 2000), encoding="utf-8")
+		expected = _inline_bytes(root)
+		result = _run(root, "inline", STATIC_CONTEXT_HEAL_INLINE_MAX_BYTES="1000")
+		assert result.returncode == 0, result.stderr
+		assert _out(root) == expected
+		assert _agents_lines(result.stdout) == []
+
+
+def test_heal_route_over_budget_self_repo_uses_the_local_index() -> None:
+	with tempfile.TemporaryDirectory() as tmp:
+		root = _repo(tmp)
+		(root / "agents.md").write_text(_big_text("Local", "LOCAL_BIG", 40, 2000), encoding="utf-8")
+		budget = 20000
+		result = _heal(root, STATIC_CONTEXT_HEAL_INLINE_MAX_BYTES=str(budget))
+		assert result.returncode == 0, result.stderr
+		data = _out(root)
+		text = data.decode("utf-8")
+		assert len(data) <= budget
+		assert "=== AGENTS.MD INDEX ===\n" in text and "- L4: Local 0\n" in text
+		assert "LOCAL_BIG" not in text
+		assert _agents_lines(result.stdout) == [f"STATIC_CONTEXT_AGENTS implement mode=index reason=heal_route_over_budget bytes={len(data)}"]
+		assert _size_lines(result.stderr) == [f"STATIC_CONTEXT_SIZE phase=implement mode=index canonical=absent bytes={len(data)}"]
+		assert "::warning::" not in result.stderr
+
+
+def test_heal_route_over_budget_trims_the_canonical_file() -> None:
+	with tempfile.TemporaryDirectory() as tmp:
+		root = _repo(tmp, canonical=True)
+		(root / "agents.md").write_text(_big_text("Local", "LOCAL_BIG", 40, 2000), encoding="utf-8")
+		(root / "runtime" / "agents_canonical.md").write_text(_big_text("Canon", "CANON_BIG", 40, 1000), encoding="utf-8")
+		budget = 20000
+		result = _heal(root, STATIC_CONTEXT_HEAL_INLINE_MAX_BYTES=str(budget))
+		assert result.returncode == 0, result.stderr
+		data = _out(root)
+		text = data.decode("utf-8")
+		assert len(data) <= budget
+		block_at = text.index("=== AGENTS.MD (canonical; trimmed for the heal route) ===\n")
+		marker_at = text.index("=== CANONICAL AGENTS.MD: REMAINING SECTIONS (not inlined; not readable in this sandbox) ===\n")
+		local_at = text.index("=== AGENTS.MD INDEX ===\n")
+		assert block_at < marker_at < local_at
+		inlined = text[block_at:marker_at]
+		remaining = text[marker_at:local_at]
+		# Raw text before the cut, the index of the rest after it, cut at a heading.
+		assert "intro Canon" in inlined and "CANON_BIG_0 " in inlined
+		assert "CANON_BIG_39" not in text
+		assert "- L" in remaining and ": Canon 39\n" in remaining
+		first_left = remaining.splitlines()[1]
+		cut_heading = first_left.split(": ", 1)[1]
+		assert f"## {cut_heading}\n" not in inlined
+		assert inlined.endswith("\n\n")
+		assert "LOCAL_BIG" not in text and "=== REPO-SPECIFIC AGENTS.MD ===" not in text
+		assert _agents_lines(result.stdout) == [f"STATIC_CONTEXT_AGENTS implement mode=index reason=heal_route_trimmed bytes={len(data)}"]
+		assert _size_lines(result.stderr) == [
+			f"STATIC_CONTEXT_SIZE phase=implement mode=index canonical=trimmed bytes={len(data)} canonical_reason=heal_route"
+		]
+		assert "::warning::" not in result.stderr
+
+
+def test_heal_route_tiny_budget_keeps_only_the_canonical_index() -> None:
+	with tempfile.TemporaryDirectory() as tmp:
+		root = _repo(tmp, canonical=True)
+		(root / "runtime" / "agents_canonical.md").write_text(_big_text("Canon", "CANON_BIG", 40, 1000), encoding="utf-8")
+		result = _heal(root, STATIC_CONTEXT_HEAL_INLINE_MAX_BYTES="1500")
+		assert result.returncode == 0, result.stderr
+		text = _out(root).decode("utf-8")
+		assert "CANON_BIG" not in text
+		assert "=== CANONICAL AGENTS.MD: REMAINING SECTIONS (not inlined; not readable in this sandbox) ===\n" in text
+		assert "reason=heal_route_trimmed" in result.stdout
+		assert "canonical=trimmed" in result.stderr
+
+
+def test_heal_route_trim_failure_inlines_the_canonical_file() -> None:
+	with tempfile.TemporaryDirectory() as tmp:
+		root = _repo(tmp, canonical=True)
+		canonical_text = _big_text("Canon", "CANON_BIG", 40, 1000)
+		(root / "runtime" / "agents_canonical.md").write_text(canonical_text, encoding="utf-8")
+		path = _python_shim(root, "--trimmed")
+		result = _heal(root, STATIC_CONTEXT_HEAL_INLINE_MAX_BYTES="20000", PATH=path)
+		assert result.returncode == 0, result.stderr
+		text = _out(root).decode("utf-8")
+		assert "=== AGENTS.MD ===\n" + canonical_text + "\n=== AGENTS.MD INDEX ===\n" in text
+		assert "reason=heal_route_over_budget" in result.stdout
+		assert "canonical=inline" in result.stderr
+		assert "::warning::Static context canonical agents trim unavailable" in result.stderr
+		assert "still over STATIC_CONTEXT_HEAL_INLINE_MAX_BYTES" in result.stderr
+
+
+@pytest.mark.parametrize("budget", ["0", "abc", "-5", "1e6", "9999999999"])
+def test_heal_route_invalid_budget_uses_the_default(budget: str) -> None:
+	with tempfile.TemporaryDirectory() as tmp:
+		root = _repo(tmp)
+		expected = _inline_bytes(root)
+		result = _heal(root, STATIC_CONTEXT_HEAL_INLINE_MAX_BYTES=budget)
+		assert result.returncode == 0, result.stderr
+		assert _out(root) == expected
+		assert "::warning::STATIC_CONTEXT_HEAL_INLINE_MAX_BYTES is not a positive integer; using 400000." in result.stderr
+		assert budget not in result.stderr.replace("400000", "")
+		assert _agents_lines(result.stdout) == [f"STATIC_CONTEXT_AGENTS implement mode=inline reason=heal_route bytes={len(expected)}"]
 
 
 # --- check-failure triage (plan D2) --------------------------------------------------

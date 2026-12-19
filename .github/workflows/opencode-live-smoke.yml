@@ -36,6 +36,7 @@ jobs:
         anthropic/claude-opus-5.5
         z-ai/glm-5.3-flash
         openai/gpt-6-luna
+        anthropic/claude-sonnet-5.5
       OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
       TG_BOT_SECRET: ${{ secrets.TG_BOT_SECRET }}
       TG_ADMIN_CHAT_ID: ${{ secrets.TG_ADMIN_CHAT_ID }}

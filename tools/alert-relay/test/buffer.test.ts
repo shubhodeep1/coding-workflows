@@ -9,9 +9,17 @@ import {
 	GITHUB_API,
 	MAX_BUFFER_BYTES,
 	MAX_RECORD_BYTES,
+	CAP_EXPIRY_PREFIX,
+	CAP_PREFIX,
+	DEFAULT_READER_CAPTURE_PER_BOT_PER_MIN,
+	DEFAULT_READER_DEDUP_RETENTION_HOURS,
 	RATE_PREFIX,
+	READER_CURSOR_PREFIX,
+	READER_RATE_PREFIX,
 	RECORD_PREFIX,
 	botQuotaBytes,
+	readerCapturePerBotPerMin,
+	readerDedupRetentionHours,
 	capturePerBotPerMin,
 	flushSeconds,
 	type AlertBufferEnv,
@@ -579,5 +587,223 @@ describe("log privacy", () => {
 			expect(line).not.toContain("inbox/");
 			expect(line).not.toContain("private");
 		}
+	});
+});
+
+describe("Telegram reader (#11431)", () => {
+	const BOT = "777";
+	const KEY = "e".repeat(64);
+	const OTHER_KEY = "f".repeat(64);
+	const HOUR_MS = 3600 * 1000;
+
+	function readerRecord(message = "reader text", botId = BOT)
+	{
+		counter += 1;
+		const id = `${counter.toString(16).padStart(8, "0")}${"1".repeat(24)}`;
+		const path = `inbox/2026/12/08/03/${NOW_MS}-reader-${botId}-${id.slice(0, 8)}.json`;
+		const record = { ...makeRecord(message, "acme/widgets", botId).record, id, source_repo: "", app: "telegram-reader", telegram_message_id: null, seen_by: "reader" };
+		return { path, record };
+	}
+
+	async function readerCapture(buffer: AlertBuffer, entry = readerRecord(), dedupKey = KEY): Promise<Response>
+	{
+		return buffer.fetch(new Request("https://alert-buffer/reader/capture", { method: "POST", body: JSON.stringify({ ...entry, dedup_key: dedupKey }) }));
+	}
+
+	async function relayAppend(buffer: AlertBuffer, dedupKey = KEY, message = "reader text")
+	{
+		const entry = makeRecord(message, "acme/widgets", BOT);
+		const relayEntry = { ...entry, record: { ...entry.record, seen_by: "relay" } };
+		const response = await buffer.fetch(new Request("https://alert-buffer/append", { method: "POST", body: JSON.stringify({ ...relayEntry, dedup_key: dedupKey }) }));
+		expect(response.status).toBe(202);
+		return relayEntry;
+	}
+
+	async function cursor(buffer: AlertBuffer, method: "GET" | "POST", messageId?: number, botId = BOT): Promise<Response>
+	{
+		if (method === "GET") {
+			return buffer.fetch(new Request(`https://alert-buffer/reader/cursor?bot=${botId}`));
+		}
+		return buffer.fetch(new Request("https://alert-buffer/reader/cursor", { method: "POST", body: JSON.stringify({ bot_id: botId, message_id: messageId }) }));
+	}
+
+	it("stores a dedup entry for a relay append with a dedup key", async () => {
+		const t = setup();
+		const entry = await relayAppend(t.buffer);
+		const cap = t.storage.data.get(`${CAP_PREFIX}${BOT}:${KEY}`) as Record<string, unknown>;
+		expect(cap.seen_by).toBe("relay");
+		expect(cap.path).toBe(entry.path);
+		expect(cap.rec_key).toBe(t.storage.recordKeys()[0]);
+		expect(cap.expires_at).toBe(NOW_MS + DEFAULT_READER_DEDUP_RETENTION_HOURS * HOUR_MS);
+		expect(t.storage.data.has(`${CAP_EXPIRY_PREFIX}${String(NOW_MS + 72 * HOUR_MS).padStart(15, "0")}:${BOT}:${KEY}`)).toBe(true);
+	});
+
+	it("rewrites a buffered relay record in place as relay+reader and adjusts buffered_bytes", async () => {
+		const t = setup();
+		await relayAppend(t.buffer);
+		const [recKey] = t.storage.recordKeys();
+		const before = t.storage.data.get(recKey) as { bytes: number };
+		const response = await readerCapture(t.buffer);
+		expect(response.status).toBe(200);
+		expect(await response.json()).toEqual({ outcome: "duplicate" });
+		expect(t.storage.recordKeys()).toEqual([recKey]);
+		const after = t.storage.data.get(recKey) as { content: string; bytes: number };
+		expect(JSON.parse(after.content).seen_by).toBe("relay+reader");
+		expect(t.storage.data.get(BUFFERED_BYTES_KEY)).toBe(after.bytes);
+		expect(after.bytes).toBeGreaterThan(before.bytes);
+		expect((t.storage.data.get(`${CAP_PREFIX}${BOT}:${KEY}`) as { seen_by: string }).seen_by).toBe("relay+reader");
+	});
+
+	it("re-buffers a flushed relay record at its stored path as relay+reader", async () => {
+		const t = setup();
+		const entry = await relayAppend(t.buffer);
+		await t.buffer.alarm();
+		expect(t.storage.recordKeys()).toHaveLength(0);
+		t.clock.now += 1000;
+		expect((await readerCapture(t.buffer)).status).toBe(200);
+		const keys = t.storage.recordKeys();
+		expect(keys).toHaveLength(1);
+		const stored = t.storage.data.get(keys[0]) as { path: string; content: string };
+		expect(stored.path).toBe(entry.path);
+		expect(JSON.parse(stored.content)).toEqual({ ...entry.record, seen_by: "relay+reader" });
+		// A second reader send of the same message writes nothing more.
+		expect((await readerCapture(t.buffer)).status).toBe(200);
+		expect(t.storage.recordKeys()).toHaveLength(1);
+	});
+
+	it("re-appends instead of rewriting in place while a flush runs", async () => {
+		const t = setup();
+		const entry = await relayAppend(t.buffer);
+		const [oldKey] = t.storage.recordKeys();
+		t.clock.now += 1;
+		(t.buffer as unknown as { flushing: boolean }).flushing = true;
+		expect((await readerCapture(t.buffer)).status).toBe(200);
+		(t.buffer as unknown as { flushing: boolean }).flushing = false;
+		const keys = t.storage.recordKeys();
+		expect(keys).toHaveLength(2);
+		const newKey = keys.find((key) => key !== oldKey) as string;
+		expect((t.storage.data.get(oldKey) as { path: string }).path).toBe(entry.path);
+		const fresh = t.storage.data.get(newKey) as { path: string; content: string };
+		expect(fresh.path).toBe(entry.path);
+		expect(JSON.parse(fresh.content).seen_by).toBe("relay+reader");
+		expect((t.storage.data.get(`${CAP_PREFIX}${BOT}:${KEY}`) as { rec_key: string }).rec_key).toBe(newKey);
+	});
+
+	it("stores a reader-only record once and answers duplicate for a repeated reader message", async () => {
+		const t = setup();
+		const first = await readerCapture(t.buffer);
+		expect(first.status).toBe(202);
+		expect(await first.json()).toEqual({ outcome: "reader_only" });
+		expect(t.storage.recordKeys()).toHaveLength(1);
+		const again = await readerCapture(t.buffer, readerRecord());
+		expect(again.status).toBe(200);
+		expect(await again.json()).toEqual({ outcome: "duplicate" });
+		expect(t.storage.recordKeys()).toHaveLength(1);
+		expect((t.storage.data.get(`${CAP_PREFIX}${BOT}:${KEY}`) as { seen_by: string }).seen_by).toBe("reader");
+	});
+
+	it("treats an expired dedup entry as absent", async () => {
+		const t = setup();
+		await relayAppend(t.buffer);
+		await t.buffer.alarm();
+		t.clock.now += DEFAULT_READER_DEDUP_RETENTION_HOURS * HOUR_MS;
+		const response = await readerCapture(t.buffer);
+		expect(response.status).toBe(202);
+		expect(await response.json()).toEqual({ outcome: "reader_only" });
+	});
+
+	it("rejects reader captures without a dedup key or a reader record", async () => {
+		const t = setup();
+		const entry = readerRecord();
+		const noKey = await t.buffer.fetch(new Request("https://alert-buffer/reader/capture", { method: "POST", body: JSON.stringify(entry) }));
+		expect(noKey.status).toBe(400);
+		const relayRecord = await readerCapture(t.buffer, { ...entry, record: { ...entry.record, seen_by: "relay" } });
+		expect(relayRecord.status).toBe(400);
+		expect(t.storage.recordKeys()).toHaveLength(0);
+	});
+
+	it("prunes expired dedup entries in chunks of at most 128 and keeps live ones", async () => {
+		const t = setup({ ...ENV, INBOX_GITHUB_TOKEN: undefined });
+		const expiresOld = NOW_MS - 1;
+		for (let i = 0; i < 300; i++) {
+			const key = i.toString(16).padStart(64, "0");
+			await t.storage.put(`${CAP_PREFIX}${BOT}:${key}`, { path: "p", content: "c", rec_key: "rec:x", seen_by: "relay", expires_at: expiresOld });
+			await t.storage.put(`${CAP_EXPIRY_PREFIX}${String(expiresOld).padStart(15, "0")}:${BOT}:${key}`, 1);
+		}
+		await relayAppend(t.buffer, OTHER_KEY);
+		// A key stored again after expiry survives its old index key.
+		await t.storage.put(`${CAP_EXPIRY_PREFIX}${String(expiresOld).padStart(15, "0")}:${BOT}:${OTHER_KEY}`, 1);
+		const pruned = await t.buffer.pruneCaps();
+		expect(pruned).toBe(300);
+		expect([...t.storage.data.keys()].filter((key) => key.startsWith(CAP_PREFIX))).toEqual([`${CAP_PREFIX}${BOT}:${OTHER_KEY}`]);
+		expect([...t.storage.data.keys()].filter((key) => key.startsWith(CAP_EXPIRY_PREFIX))).toHaveLength(1);
+		expect(t.logs).toContain("ALERT_RELAY dedup outcome=pruned entries=300");
+	});
+
+	it("prunes from alarm() and still flushes when pruning fails", async () => {
+		const t = setup();
+		await relayAppend(t.buffer);
+		t.clock.now += DEFAULT_READER_DEDUP_RETENTION_HOURS * HOUR_MS;
+		await append(t.buffer);
+		await t.buffer.alarm();
+		expect(t.storage.data.has(`${CAP_PREFIX}${BOT}:${KEY}`)).toBe(false);
+		expect(t.logs).toContain("ALERT_RELAY dedup outcome=pruned entries=1");
+		const failing = setup();
+		await append(failing.buffer);
+		const list = failing.storage.list.bind(failing.storage);
+		failing.storage.list = async (options) => {
+			if (options.prefix === CAP_EXPIRY_PREFIX) {
+				throw new Error("storage unavailable");
+			}
+			return list(options);
+		};
+		await failing.buffer.alarm();
+		expect(failing.logs).toEqual(["ALERT_RELAY dedup outcome=failed reason=error", "ALERT_RELAY flush outcome=written records=1"]);
+	});
+
+	it("moves the cursor only forward", async () => {
+		const t = setup();
+		expect(await (await cursor(t.buffer, "GET")).json()).toEqual({ cursor: 0 });
+		expect(await (await cursor(t.buffer, "POST", 50)).json()).toEqual({ cursor: 50 });
+		expect(await (await cursor(t.buffer, "POST", 20)).json()).toEqual({ cursor: 50 });
+		expect(await (await cursor(t.buffer, "GET")).json()).toEqual({ cursor: 50 });
+		expect(t.storage.data.get(`${READER_CURSOR_PREFIX}${BOT}`)).toBe(50);
+		expect((await cursor(t.buffer, "POST", 0)).status).toBe(400);
+		expect((await cursor(t.buffer, "GET", undefined, "x1")).status).toBe(400);
+	});
+
+	it("limits reader captures per bot per minute independently of the relay limit", async () => {
+		const t = setup({ ...ENV, CAPTURE_PER_BOT_PER_MIN: "1", READER_CAPTURE_PER_BOT_PER_MIN: "2" });
+		expect((await append(t.buffer, makeRecord("a", "acme/widgets", BOT))).status).toBe(202);
+		expect((await append(t.buffer, makeRecord("a", "acme/widgets", BOT))).status).toBe(429);
+		expect((await readerCapture(t.buffer, readerRecord(), "1".repeat(64))).status).toBe(202);
+		expect((await readerCapture(t.buffer, readerRecord(), "2".repeat(64))).status).toBe(202);
+		const refused = await readerCapture(t.buffer, readerRecord(), "3".repeat(64));
+		expect(refused.status).toBe(429);
+		expect(t.storage.data.get(`${READER_RATE_PREFIX}${BOT}`)).toEqual({ minute: Math.floor(NOW_MS / 60_000), count: 2 });
+		expect(t.storage.data.get(`${RATE_PREFIX}${BOT}`)).toEqual({ minute: Math.floor(NOW_MS / 60_000), count: 1 });
+	});
+
+	it("writes each path once when two buffered records share it", async () => {
+		const t = setup();
+		const entry = await relayAppend(t.buffer);
+		const [recKey] = t.storage.recordKeys();
+		const stored = t.storage.data.get(recKey) as Record<string, unknown>;
+		await t.storage.put(`${RECORD_PREFIX}${String(NOW_MS + 1).padStart(15, "0")}:${"9".repeat(32)}`, { ...stored, content: "later\n" });
+		await t.buffer.alarm();
+		const tree = t.calls[1].body as { tree: Array<{ path: string; content: string }> };
+		expect(tree.tree).toEqual([{ path: entry.path, mode: "100644", type: "blob", content: "later\n" }]);
+		expect(t.storage.recordKeys()).toHaveLength(0);
+	});
+
+	it("falls back to the defaults for invalid reader vars", () => {
+		expect(readerCapturePerBotPerMin("7")).toBe(7);
+		expect(readerCapturePerBotPerMin("0")).toBe(DEFAULT_READER_CAPTURE_PER_BOT_PER_MIN);
+		expect(readerCapturePerBotPerMin(undefined)).toBe(DEFAULT_READER_CAPTURE_PER_BOT_PER_MIN);
+		expect(readerDedupRetentionHours("96")).toBe(96);
+		expect(readerDedupRetentionHours("61")).toBe(61);
+		expect(readerDedupRetentionHours("60")).toBe(DEFAULT_READER_DEDUP_RETENTION_HOURS);
+		expect(readerDedupRetentionHours("x")).toBe(DEFAULT_READER_DEDUP_RETENTION_HOURS);
+		expect(readerDedupRetentionHours(undefined)).toBe(DEFAULT_READER_DEDUP_RETENTION_HOURS);
 	});
 });

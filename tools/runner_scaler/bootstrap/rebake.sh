@@ -53,6 +53,12 @@ RENDER_PY="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/rebake_render.py"
 
 WORK="$(mktemp -d)"
 CREATED_DROPLETS=()
+# A snapshot made this run but not yet verified; cleanup() deletes it so an
+# unverified runner-bake-* snapshot never makes later runs hold as a rollback.
+PENDING_SNAPSHOT=""
+# Its name, set before the snapshot is taken, so cleanup() can still find it
+# when the run fails before the id is known (snapshot action or list failed).
+PENDING_SNAPSHOT_NAME=""
 
 log()
 {
@@ -72,6 +78,14 @@ cleanup()
 	# this script's alone and the workflow's concurrency group runs one rebake
 	# at a time, so deleting by tag catches that droplet too. Best effort.
 	doctl compute droplet delete --tag-name runner-bake --force > /dev/null 2>&1 || true
+	if [ -z "${PENDING_SNAPSHOT}" ] && [ -n "${PENDING_SNAPSHOT_NAME}" ]; then
+		PENDING_SNAPSHOT="$(doctl compute snapshot list --resource droplet --format ID,Name --no-header 2> /dev/null \
+			| awk -v n="${PENDING_SNAPSHOT_NAME}" '$2 == n { print $1 }' || true)"
+		[[ "${PENDING_SNAPSHOT}" =~ ^[0-9]+$ ]] || PENDING_SNAPSHOT=""
+	fi
+	if [ -n "${PENDING_SNAPSHOT}" ]; then
+		doctl compute snapshot delete "${PENDING_SNAPSHOT}" --force > /dev/null 2>&1 || log "outcome=cleanup_failed snapshot=${PENDING_SNAPSHOT}"
+	fi
 	rm -rf "${WORK}"
 }
 trap cleanup EXIT
@@ -131,6 +145,12 @@ send_repos()
 		sleep 15
 	done
 	scp -q "${ssh_opts[@]}" "${WORK}"/repos/*.bundle "root@${ip}:/root/bake-repos/" || return 1
+	# Stream the rest of the bake's RUNNER_BOOT lines into this log (the session
+	# ends when the bake powers off), so a failed bake says why: in bake mode a
+	# failure also powers off and only the verify step notices, with no reason.
+	ssh "${ssh_opts[@]}" -o ServerAliveInterval=15 -o ServerAliveCountMax=4 "root@${ip}" \
+		"tail -n +1 -F /var/log/cloud-init-output.log 2> /dev/null | grep --line-buffered '^RUNNER_BOOT '" \
+		2> /dev/null | sed -u 's/^/REBAKE bake_log /' &
 	ssh "${ssh_opts[@]}" "root@${ip}" touch /root/bake-repos/.done || return 1
 	rm -rf "${WORK}/repos"
 	log "outcome=repos_sent count=${count}"
@@ -148,7 +168,15 @@ delete_droplet()
 
 main()
 {
+	# 0 or a non-number would make the prune select every runner-bake snapshot.
+	[[ "${KEEP_SNAPSHOTS}" =~ ^[1-9][0-9]*$ ]] || { log "outcome=failed reason=keep_snapshots value=${KEEP_SNAPSHOTS}"; exit 1; }
+	# A hard-killed earlier run skips the EXIT trap; the workflow's concurrency
+	# group means any runner-bake droplet left now is such an orphan.
+	doctl compute droplet delete --tag-name runner-bake --force > /dev/null 2>&1 || log "outcome=orphan_sweep_skipped"
 	doctl apps spec get "${APP_ID}" --format json > "${WORK}/spec.json"
+	# Fail before baking when the spec cannot take the new image (set-image
+	# needs exactly one RUNNER_SCALER_IMAGE), so no snapshot is left behind.
+	python3 "${RENDER_PY}" set-image "${WORK}/spec.json" 0 > /dev/null || { log "outcome=failed reason=spec_image_key"; exit 1; }
 	REGION="$(spec_field RUNNER_SCALER_REGION)"
 	SIZE="$(spec_field RUNNER_SCALER_DROPLET_SIZE)"
 	local current_image ref
@@ -222,21 +250,40 @@ main()
 		send_repos "${droplet}" || { log "outcome=failed reason=repos_not_sent"; exit 1; }
 	fi
 	wait_powered_off "${droplet}" "${BAKE_TIMEOUT_SECONDS}" || { log "outcome=failed reason=bake_timeout"; exit 1; }
+	PENDING_SNAPSHOT_NAME="${snapshot_name}"
 	doctl compute droplet-action snapshot "${droplet}" --snapshot-name "${snapshot_name}" --wait > /dev/null
-	delete_droplet "${droplet}"
+	# Record the id before deleting the bake droplet, so a failed delete still
+	# leaves cleanup() able to remove the unverified snapshot.
 	snapshot="$(doctl compute snapshot list --resource droplet --format ID,Name --no-header | awk -v n="${snapshot_name}" '$2 == n { print $1 }')"
 	[[ "${snapshot}" =~ ^[0-9]+$ ]] || { log "outcome=failed reason=snapshot_missing"; exit 1; }
 	log "outcome=snapshot id=${snapshot} name=${snapshot_name}"
+	PENDING_SNAPSHOT="${snapshot}"
+	delete_droplet "${droplet}"
 
 	create_droplet "runner-bake-verify-${fingerprint}" "${snapshot}" "${WORK}/verify.sh"
 	droplet="${DROPLET_ID}"
 	if ! wait_powered_off "${droplet}" "${VERIFY_TIMEOUT_SECONDS}"; then
+		# The verify droplet stays on after a failure and holds the bake key in
+		# authorized_keys2: print its RUNNER_BOOT lines, which name the check.
+		if [ -n "${REPOS}" ]; then
+			local vip
+			vip="$(doctl compute droplet get "${droplet}" --format PublicIPv4 --no-header 2> /dev/null || true)"
+			[ -z "${vip}" ] || ssh -i "${WORK}/bake_key" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=10 -o LogLevel=ERROR "root@${vip}" \
+				"grep '^RUNNER_BOOT ' /var/log/cloud-init-output.log | tail -n 15" 2> /dev/null | sed 's/^/REBAKE verify_log /' || true
+		fi
 		# A failed bake also powers off, so the snapshot is only trusted after this.
-		doctl compute snapshot delete "${snapshot}" --force > /dev/null || true
+		# Clear the pending state only once deleted, so cleanup() neither retries a
+		# gone snapshot (a false cleanup_failed) nor skips one still present.
+		if doctl compute snapshot delete "${snapshot}" --force > /dev/null; then
+			PENDING_SNAPSHOT=""
+			PENDING_SNAPSHOT_NAME=""
+		fi
 		log "outcome=failed reason=verify_failed snapshot=${snapshot} (deleted; scaler stays on ${current_image})"
 		exit 1
 	fi
 	delete_droplet "${droplet}"
+	PENDING_SNAPSHOT=""
+	PENDING_SNAPSHOT_NAME=""
 	log "outcome=verified snapshot=${snapshot}"
 
 	# Re-read the spec: the bake and verify took up to 40 minutes, and writing
@@ -258,13 +305,13 @@ main()
 	log "outcome=deployed image=${snapshot} previous=${current_image}"
 
 	doctl compute snapshot list --resource droplet --format ID,Name,CreatedAt --no-header \
-		| awk '$2 ~ /^runner-bake-/' | sort -k3 -r | tail -n +"$((KEEP_SNAPSHOTS + 1))" \
+		| awk '$2 ~ /^runner-bake-/' | sort -k3b,3r | tail -n +"$((KEEP_SNAPSHOTS + 1))" \
 		| while read -r id name _; do
-			# Keep the new image and the one it replaced (the rollback target).
-			[ "${id}" = "${snapshot}" ] || [ "${id}" = "${current_image}" ] && continue
-			# Best effort: the image is already deployed, so a failed delete must
-			# not fail the run (its alert would say the scaler did not move).
-			if doctl compute snapshot delete "${id}" --force > /dev/null 2>&1; then
+			# Never prune the new image or the one it replaced (the rollback
+			# target), even when orphaned newer snapshots fill the keep window.
+			{ [ "${id}" = "${snapshot}" ] || [ "${id}" = "${current_image}" ]; } && continue
+			# The new image is already deployed: a failed prune is logged, not fatal.
+			if doctl compute snapshot delete "${id}" --force > /dev/null; then
 				log "outcome=pruned snapshot=${name}"
 			else
 				log "outcome=prune_failed snapshot=${name}"

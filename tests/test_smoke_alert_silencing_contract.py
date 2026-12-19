@@ -65,7 +65,9 @@ EXPECTED_STEP_DECLARATIONS = {
 	# 6 = four notification steps + "Auto-approve clear plan", whose
 	# automation-path hold (#6838) sends one WARNING, + "Close superseded
 	# CI-repair issue (merged PR)" (#7216).
-	"plan.yml": ["${{ env.ALERT_MSG_LEVEL || vars.ALERT_MSG_LEVEL || 'WARNING' }}"] * 6,
+	# 7 adds "Close answered not-planned decision" (#11134), which sends one
+	# WARNING (close failed, or ai:closed/comment missing) or DEBUG alert.
+	"plan.yml": ["${{ env.ALERT_MSG_LEVEL || vars.ALERT_MSG_LEVEL || 'WARNING' }}"] * 7,
 	# 3 = two notification steps + "Hand off CI-triage issue whose PR is no
 	# longer open" (#7540), which sends one WARNING or DEBUG alert.
 	# 4 adds "Hand off issue whose PR base branch disappeared" (#10872), which
