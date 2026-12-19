@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- README.md:538 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The README row for `RELEASE_GATE_REUSE_SMOKE_ENABLED` says \"`false` (or any value other than `true`) always runs the full gate\". The script lowercases the value first (`case \"${rgr_enabled,,}\" in true)`, scripts/release_gate_reuse_check.sh:76-83), so `True`/`TRUE` turn reuse on, and `test_switch_is_case_insensitive` (tests/test_release_gate_reuse_check.py:235-240) pins that behaviour.\n  WHY: An operator who follows the README and sets a mixed-case \"True\" expecting the full gate instead gets cycle-gate reuse, and the eight release-gate test jobs are skipped. This is documentation only: the README sentence (and the script comment at scripts/release_gate_reuse_check.sh:74) needs fixing, with no behaviour change. Both reviewers rated it SEVERITY: NIT, mapped here to low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- README.md:line 538, the RELEASE_GATE_REUSE_SMOKE_ENABLED row, final sentence: \"`false` (or any value other than `true`) always runs the full gate\". Compare scripts/release_gate_reuse_check.sh lines 75-83 | severity=NIT | confidence=4\n  PROBLEM: The script lowercases the switch value before comparing it, so True and TRUE turn reuse on, but the README says any value other than the exact `true` runs the full gate. The last run edited this row and added test_switch_is_case_insensitive in tests/test_release_gate_reuse_check.py, which pins True/TRUE to outcome=reused. The documented contract and the tested behaviour now disagree.\n  WHY: The code does not fail. An operator who sets a mixed-case \"True\" expecting the full gate has the eight release-gate test jobs skipped when a matching cycle gate exists. The fix is one sentence in README.md.\n- HARDENING_SUGGESTION: README.md, line 538, RELEASE_GATE_REUSE_SMOKE_ENABLED row. Replace \"`false` (or any value other than `true`)\" with \"`false` (or any value that is not `true` in any letter case)\". Estimated 1 line changed. HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- README.md:538 (`RELEASE_GATE_REUSE_SMOKE_ENABLED` row, final sentence); corroborating comment at scripts/release_gate_reuse_check.sh:74 and the `case \"${rgr_enabled,,}\"` dispatch at scripts/release_gate_reuse_check.sh:76-83 | severity=NIT | confidence=4\n  PROBLEM: The README says \"`false` (or any value other than `true`) always runs the full gate\", and the script comment says \"unset/empty means on; any other value than true/false is off\". The script lowercases the value before matching, so `True`, `TRUE` and any mixed-case `true` turn reuse ON. `test_switch_is_case_insensitive` (tests/test_release_gate_reuse_check.py:235-240) pins this, and the last run edited this README row without fixing the contradicting sentence.\n  WHY: An operator who sets a mixed-case `true` gets the opposite of the documented behaviour: the cycle gate is reused and the eight release-gate test jobs are skipped. One sentence in the README row (and the comment at script line 74) fixes it, with no behaviour change.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "56328cc0e9de58a725ea58e2b45bdc77002f03619c08d6d240865564e0c85435",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11539,
+    "run_id": "50541866131",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50541866131",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261219215415_7c57b42283",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11539,
+    "run_id": "50541866131"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-19T21:54:15Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
