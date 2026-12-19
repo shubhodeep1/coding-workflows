@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- README.md:735 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The `PIPELINE_RUNS_ON` row of the README Variables table does not name the two `workflow-templates/ai-review.yml` jobs (`security-hold-sweep`, `provider-outage-resume`) that read the variable with an `ubuntu-26.04` fallback. It lists only the reusable-workflow fallbacks (`ubuntu-latest`, or `ubuntu-24.04` for `security-audit.yml`).\n  WHY: Nothing fails at runtime, but README now disagrees with the corrected agents.md line 2548, so operators get a wrong picture of which jobs follow the variable. Both reviewers rated it NIT; confidence 3 vs 4, with the highest used.\n- docs/plans/digitalocean-runners-for-consumer-pipelines-plan.md:371 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: Phase 1 step 1.3 still lists \"`workflow-templates/*.yml` contain no `PIPELINE_RUNS_ON`\" as a test invariant. The shipped `tests/test_pipeline_runs_on_switch.py` now excludes `ai-review.yml` (line 97) and asserts the opposite (lines 104-117).\n  WHY: Nothing fails at runtime, but the plan's test spec contradicts the test it names, so someone implementing from the plan could reintroduce the no-variable assertion and fail CI. Reviewer rated it NIT.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- README.md:735 | severity=NIT | confidence=3\n  PROBLEM: The `PIPELINE_RUNS_ON` row names only the reusable-workflow fallbacks (`ubuntu-latest`, `ubuntu-24.04` for `security-audit.yml`) and omits the two `workflow-templates/ai-review.yml` jobs, so it disagrees with agents.md line 2548.\n  WHY: Nothing fails at runtime. The README is the one stale source, so an operator setting `PIPELINE_RUNS_ON=do-runner` would not expect the two hourly wrapper jobs to move to the fleet.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- README.md:735 | severity=NIT | confidence=4\n  PROBLEM: The `PIPELINE_RUNS_ON` row does not say that the two `ai-review.yml` template jobs follow the variable with an `ubuntu-26.04` fallback. Its \"Used By\" and fallback text are incomplete for them.\n  WHY: Nothing fails at runtime. The row gives an incomplete and wrong fallback description for the two newly routed jobs.\n- docs/plans/digitalocean-runners-for-consumer-pipelines-plan.md:371 | severity=NIT | confidence=4\n  PROBLEM: Step 1.3 still specifies \"`workflow-templates/*.yml` contain no `PIPELINE_RUNS_ON`\", which the shipped `tests/test_pipeline_runs_on_switch.py` no longer asserts.\n  WHY: Nothing fails at runtime. The stale plan text contradicts the shipped contract test.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "10854e9a30ff0d1ab8875466e9ec8209dad4384fb88c5d6456b17b341df22eff",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11509,
+    "run_id": "50444481958",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50444481958",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261219045609_70c4092f10",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11509,
+    "run_id": "50444481958"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-19T04:56:09Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
