@@ -147,6 +147,12 @@ verdict, 2 unreadable input):
       The marker line to end the verdict comment with (never for `wait`).
   hold-marker --item <n> --kind <kind> --ref <ref> [--state done|expired] [--delivers]
       The hold marker line for a `wait` verdict or an operator-step hold.
+  workflow-run-branch-check --workflow <f> --branch <b> --repository <owner/repo>
+                            --ever-runs-file <path> [--recent-runs-file <path>]
+      Issue #11512: whether a workflow_run hold names a branch the workflow
+      runs on. `{decision: keep|correct|reject, reason, to, observed,
+      observed_count}`; `keep` with reason `needs_recent` asks the caller for
+      the unfiltered recent-runs read. Unreadable input files give `keep`.
   cancel-plan-refs --tracking-file <path> --trusted-login <login>
       The `Path:` / `Branch:` plan pairs of a trusted tracking issue (#11082);
       `{refs: []}` for an untrusted or unreadable one.
@@ -454,6 +460,11 @@ HOLD_BRANCH_RE = re.compile(r"^(?![-./])(?!.*\.\.)(?!.*//)(?!.*\.lock$)[A-Za-z0-
 # A workflow file a workflow_run hold may name (#11231): a bare file name under
 # .github/workflows/ (no `/`, `@` or `..`), ending in .yml or .yaml.
 HOLD_WORKFLOW_FILE_RE = re.compile(r"^[A-Za-z0-9_.-]{1,100}\.ya?ml$")
+# Issue #11512: the owner/repo a workflow-run-branch-check compares run head
+# repositories against.
+BRANCH_CHECK_REPOSITORY_RE = re.compile(r"^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$")
+# At most this many observed branch names are returned (and so shown in a comment).
+BRANCH_CHECK_OBSERVED_MAX = 20
 OPERATOR_HANDOFF_RE = re.compile(
 	r"^<!-- ai:unblock-wait:v1 item=(?P<item>[1-9][0-9]*) reason=operator_handoff run=(?P<run>[0-9]+) -->$"
 )
@@ -813,6 +824,83 @@ def hold_marker(item: int, kind: str, ref: str, state: str = "", delivers: bool 
 	if not match or match.group("kind") != kind:
 		raise UsageError(f"hold ref {ref!r} is not a valid {kind} reference")
 	return line
+
+
+
+def _branch_check_runs(payload: object) -> list | None:
+	"""The `runs` list of a projected runs read, or None when it is not one."""
+	if not isinstance(payload, dict):
+		return None
+	runs = payload.get("runs")
+	if not isinstance(runs, list):
+		return None
+	return [run for run in runs if isinstance(run, dict)]
+
+
+def _branch_check_str(run: dict, key: str) -> str:
+	value = run.get(key)
+	return value if isinstance(value, str) else ""
+
+
+def workflow_run_branch_check(workflow: str, branch: str, repository: str, ever: object, recent: object) -> dict:
+	"""Issue #11512: keep, correct or reject a workflow_run hold's branch.
+
+	`ever` is the projected branch-filtered read (check 1) and `recent` the
+	projected unfiltered newest-runs read (check 2), or None when check 2 has
+	not run. Both look like {"runs": [{"repo", "event", "branch"}, ...]}.
+	Only clear evidence that the workflow never ran on `branch` changes the
+	hold; anything unclear keeps it. Runs of another repository (a fork) and
+	pull request runs never steer a correction.
+	"""
+	repo_lc = repository.lower()
+
+	def result(decision: str, reason: str, to: str | None = None, observed: list | None = None) -> dict:
+		names = observed or []
+		return {
+			"decision": decision,
+			"reason": reason,
+			"to": to,
+			"observed": [name for name in names if HOLD_BRANCH_RE.match(name)][:BRANCH_CHECK_OBSERVED_MAX],
+			"observed_count": len(names),
+		}
+
+	ever_runs = _branch_check_runs(ever)
+	if ever_runs is None:
+		return result("keep", "ever_unreadable")
+	# Same rule as unblock_workflow_run_condition (scripts/unblock_judge.sh):
+	# this repository's run, or no head repository and not a pull request run.
+	for run in ever_runs:
+		run_repo = _branch_check_str(run, "repo").lower()
+		event = run.get("event")
+		if run_repo == repo_lc or (
+			run_repo == "" and (not isinstance(event, str) or not event.startswith("pull_request"))
+		):
+			return result("keep", "branch_has_runs")
+	if recent is None:
+		return result("keep", "needs_recent")
+	recent_runs = _branch_check_runs(recent)
+	if recent_runs is None:
+		return result("keep", "recent_unreadable")
+	observed = sorted({
+		_branch_check_str(run, "branch")
+		for run in recent_runs
+		if _branch_check_str(run, "repo").lower() == repo_lc
+		and isinstance(run.get("event"), str)
+		and not run["event"].startswith("pull_request")
+		and _branch_check_str(run, "branch")
+	})
+	if not observed:
+		return result("keep", "no_recent_runs")
+	if branch in observed:
+		return result("keep", "branch_seen_recent", observed=observed)
+	if len(observed) > 1:
+		return result("reject", "several_branches", observed=observed)
+	target = observed[0]
+	try:
+		hold_ref({"kind": "workflow_run", "workflow": workflow, "branch": target})
+	except UsageError:
+		return result("reject", "invalid_branch", observed=observed)
+	return result("correct", "single_branch", to=target, observed=observed)
 
 
 def parse_holds(comments: object, trusted_login: str, item: int) -> list[dict]:
@@ -2373,6 +2461,12 @@ def build_parser() -> argparse.ArgumentParser:
 	hold_cmd.add_argument("--ref", required=True)
 	hold_cmd.add_argument("--state", default="")
 	hold_cmd.add_argument("--delivers", action="store_true", help="the pull request delivers the item (pr_on_branch only, #10881)")
+	branch_check_cmd = sub.add_parser("workflow-run-branch-check")
+	branch_check_cmd.add_argument("--workflow", required=True)
+	branch_check_cmd.add_argument("--branch", required=True)
+	branch_check_cmd.add_argument("--repository", required=True)
+	branch_check_cmd.add_argument("--ever-runs-file", required=True)
+	branch_check_cmd.add_argument("--recent-runs-file", default="")
 	return parser
 
 
@@ -2483,6 +2577,28 @@ def run(argv: list[str] | None = None) -> dict:
 			_read_json(args.run_file, "--run-file"), _read_json(args.artifact_file, "--artifact-file"),
 			args.zip_file, _check_item(args.item), args.repo, approved,
 		)
+	if args.command == "workflow-run-branch-check":
+		if not HOLD_WORKFLOW_FILE_RE.match(args.workflow) or ".." in args.workflow:
+			raise UsageError("--workflow must be a bare workflow file name ending in .yml or .yaml")
+		if not HOLD_BRANCH_RE.match(args.branch):
+			raise UsageError("--branch must be a plain branch name")
+		if not BRANCH_CHECK_REPOSITORY_RE.match(args.repository) or ".." in args.repository:
+			raise UsageError("--repository must be owner/repo")
+		# Every unclear input means keep: an unreadable file is not evidence.
+		try:
+			ever = _read_json(args.ever_runs_file, "--ever-runs-file")
+		except InputError:
+			ever = "unreadable"
+		recent = None
+		if args.recent_runs_file:
+			try:
+				recent = _read_json(args.recent_runs_file, "--recent-runs-file")
+			except InputError:
+				recent = "unreadable"
+			if recent is None:
+				# A JSON `null` file is not the "check 2 has not run" signal.
+				recent = "unreadable"
+		return workflow_run_branch_check(args.workflow, args.branch, args.repository, ever, recent)
 	item = _check_item(args.item)
 	if args.command == "hold-marker":
 		return {"marker": hold_marker(item, args.kind, args.ref, args.state, args.delivers)}

@@ -1880,6 +1880,20 @@ if endpoint == "repos/o/r/actions/runs":
 # #9967: the placeholder_retired recurrence check's workflow runs page and open-PR listing.
 if "/actions/workflows/" in endpoint and endpoint.endswith("/runs"):
 	state.setdefault("workflow_run_reads", []).append(endpoint)
+	# #11512: the workflow_run branch check's reads. Check 1 (branch=, no
+	# created= or event=) and check 2 (no branch=) get their own pages when
+	# set; otherwise they fall back to FAKE_GH_WORKFLOW_RUNS as before.
+	wf_branch = any(a.startswith("branch=") for a in args)
+	wf_plain = not any(a.startswith(("created=", "event=")) for a in args)
+	for wf_name, wf_match in (("EVER", wf_branch and wf_plain), ("RECENT", not wf_branch)):
+		if not wf_match:
+			continue
+		if os.environ.get(f"FAKE_GH_FAIL_WORKFLOW_RUNS_{wf_name}"):
+			json.dump(state, open(state_path, "w"))
+			print("gh: Server Error (HTTP 500)", file=sys.stderr)
+			sys.exit(1)
+		if f"FAKE_GH_WORKFLOW_RUNS_{wf_name}" in os.environ:
+			done(os.environ[f"FAKE_GH_WORKFLOW_RUNS_{wf_name}"])
 	if "FAKE_GH_WORKFLOW_RUNS" not in os.environ:
 		json.dump(state, open(state_path, "w"))
 		sys.exit(1)
@@ -10319,7 +10333,10 @@ def test_workflow_run_hold_resolves_only_after_marker(tmp_path: Path) -> None:
 		assert state["comments"] == []
 		assert state["patched"][0][1]["body"].endswith(f"<!-- ai:unblock-wait:v1 item=7 hold=workflow_run ref={ref} -->")
 		assert "that started after this hold has completed" in state["patched"][0][1]["body"]
-		assert len(state["workflow_run_reads"]) == 1
+		# #11512: an empty window also runs the branch check (check 1, then
+		# check 2 on the same empty fallback page), which keeps the hold.
+		assert len(state["workflow_run_reads"]) == (3 if name == "none" else 1), name
+		assert "UNBLOCK_HOLD_BRANCH_" not in result.stdout
 
 
 def test_workflow_run_hold_failed_read_keeps_wait(tmp_path: Path) -> None:
@@ -10730,3 +10747,199 @@ def test_integration_cap_ends_a_placeholder_retired_hold(tmp_path: Path) -> None
 	assert "op=hold hold=placeholder_retired ref=ORCH_7_INTEGRATION_SYNC_UNSET_OPERATOR_STEP outcome=expired reason=integration_cap" in result.stdout, result.stdout[-3000:]
 	assert "op=integration_cap_route outcome=hold reason=pr_conflicting pr=300 verdict=wait" in result.stdout
 	assert not (tmp_path / "rt" / "prompt.txt").exists()
+
+
+# ---------------------------------------------------------------------------
+# Issue #11512: a workflow_run hold on a branch its workflow never runs on is
+# corrected (one other branch in its recent runs) or ended (several), at record
+# time and when an open hold is checked. Unclear evidence keeps the hold.
+# ---------------------------------------------------------------------------
+
+WRONG_BRANCH_REF = "test-and-mark-stable.yml@main"
+
+
+def _branch_runs(*runs: tuple) -> str:
+	"""A workflow runs page from (branch, event, head repository or None) triples."""
+	return json.dumps({"workflow_runs": [
+		{"id": 800 + n, "status": "completed", "conclusion": "success", "head_branch": branch, "event": event,
+			"head_repository": ({"full_name": repo} if repo is not None else None),
+			"run_started_at": "2026-10-03T09:00:00Z", "created_at": "2026-10-03T09:00:00Z"}
+		for n, (branch, event, repo) in enumerate(runs)
+	]})
+
+
+def test_workflow_run_branch_check_helper_decisions(tmp_path: Path) -> None:
+	check = ledger.workflow_run_branch_check
+	wf = "test-and-mark-stable.yml"
+	empty = {"runs": []}
+
+	def own(branch: str, event: str = "push") -> dict:
+		return {"repo": "o/r", "event": event, "branch": branch}
+
+	assert check(wf, "main", "o/r", "unreadable", None)["reason"] == "ever_unreadable"
+	assert check(wf, "main", "o/r", {"runs": "x"}, None)["decision"] == "keep"
+	# A run of this repository on the branch (any case; or no head repository
+	# and not a pull request run) keeps the hold without check 2.
+	for ever in ({"runs": [own("main")]}, {"runs": [{"repo": "O/R", "event": "push", "branch": "main"}]},
+			{"runs": [{"repo": "", "event": "push", "branch": "main"}]}):
+		result = check(wf, "main", "o/r", ever, None)
+		assert (result["decision"], result["reason"]) == ("keep", "branch_has_runs"), ever
+	# A fork run, or a pull request run with no head repository, is not one.
+	for ever in ({"runs": [{"repo": "someone/r", "event": "push", "branch": "main"}]},
+			{"runs": [{"repo": "", "event": "pull_request", "branch": "main"}]}):
+		assert check(wf, "main", "o/r", ever, None)["reason"] == "needs_recent", ever
+	assert check(wf, "main", "o/r", empty, None) == {
+		"decision": "keep", "reason": "needs_recent", "to": None, "observed": [], "observed_count": 0}
+	assert check(wf, "main", "o/r", empty, "unreadable")["reason"] == "recent_unreadable"
+	assert check(wf, "main", "o/r", empty, {"runs": None})["reason"] == "recent_unreadable"
+	assert check(wf, "main", "o/r", empty, empty)["reason"] == "no_recent_runs"
+	# Fork-only, pull-request-only or branchless recent runs never steer a correction.
+	for runs in ([{"repo": "someone/r", "event": "push", "branch": "stable"}], [own("feature", "pull_request")],
+			[own("feature", "pull_request_target")], [{"repo": "", "event": "push", "branch": "stable"}],
+			[own("")], [{"repo": "o/r", "event": None, "branch": "stable"}]):
+		result = check(wf, "main", "o/r", empty, {"runs": runs})
+		assert (result["decision"], result["reason"], result["to"]) == ("keep", "no_recent_runs", None), runs
+	result = check(wf, "main", "o/r", empty, {"runs": [own("main"), own("stable")]})
+	assert (result["decision"], result["reason"]) == ("keep", "branch_seen_recent")
+	assert check(wf, "main", "o/r", empty, {"runs": [own("stable"), own("stable", "schedule")]}) == {
+		"decision": "correct", "reason": "single_branch", "to": "stable", "observed": ["stable"], "observed_count": 1}
+	# The issue's own example: runs on stable and promote-candidate.
+	assert check(wf, "main", "o/r", empty, {"runs": [own("stable"), own("promote-candidate")]}) == {
+		"decision": "reject", "reason": "several_branches", "to": None,
+		"observed": ["promote-candidate", "stable"], "observed_count": 2}
+	# One branch a hold marker cannot name is rejected, never written.
+	for bad in ("-x", "a..b", "x" * 101, "release/.hidden", "a.lock/b", "a b`<"):
+		result = check(wf, "main", "o/r", empty, {"runs": [own(bad)]})
+		assert (result["decision"], result["reason"], result["to"]) == ("reject", "invalid_branch", None), bad
+	result = check("w" * 95 + ".yml", "main", "o/r", empty, {"runs": [own("b" * 30)]})
+	assert (result["decision"], result["reason"]) == ("reject", "invalid_branch")
+	# Only valid names are returned, so a raw branch string never reaches a comment.
+	result = check(wf, "main", "o/r", empty, {"runs": [own("stable"), own("a b`<")]})
+	assert result["observed"] == ["stable"] and result["observed_count"] == 2
+	# CLI: unclear files keep (exit 0); bad arguments exit 1.
+	ever_file = tmp_path / "ever.json"
+	ever_file.write_text(json.dumps(empty), encoding="utf-8")
+	recent_file = tmp_path / "recent.json"
+	recent_file.write_text(json.dumps({"runs": [own("stable")]}), encoding="utf-8")
+	null_file = tmp_path / "null.json"
+	null_file.write_text("null", encoding="utf-8")
+	base = ["workflow-run-branch-check", "--workflow", wf, "--branch", "main", "--repository", "o/r"]
+	assert ledger.run(base + ["--ever-runs-file", str(ever_file)])["reason"] == "needs_recent"
+	assert ledger.run(base + ["--ever-runs-file", str(ever_file), "--recent-runs-file", str(recent_file)])["to"] == "stable"
+	assert ledger.run(base + ["--ever-runs-file", str(tmp_path / "missing.json")])["reason"] == "ever_unreadable"
+	assert ledger.run(base + ["--ever-runs-file", str(ever_file), "--recent-runs-file", str(null_file)])["reason"] == "recent_unreadable"
+	assert ledger.main(base + ["--ever-runs-file", str(ever_file), "--recent-runs-file", str(recent_file)]) == 0
+	for flag, bad in (("--workflow", "../x.yml"), ("--workflow", "x.txt"), ("--branch", "-x"), ("--repository", "bad")):
+		argv = list(base)
+		argv[argv.index(flag) + 1] = bad
+		assert ledger.main(argv + ["--ever-runs-file", str(ever_file)]) == 1, (flag, bad)
+
+
+def test_workflow_run_hold_wrong_branch_corrected(tmp_path: Path) -> None:
+	hold = _hold_comment("workflow_run", WRONG_BRANCH_REF)
+	new_ref = "test-and-mark-stable.yml@stable"
+	result, state = _judge(tmp_path, ISSUE, comments=[hold], FAKE_GH_WORKFLOW_RUNS=_workflow_runs(),
+		FAKE_GH_WORKFLOW_RUNS_EVER=_branch_runs(),
+		FAKE_GH_WORKFLOW_RUNS_RECENT=_branch_runs(("stable", "push", "o/r"), ("stable", "schedule", "o/r")))
+	assert "UNBLOCK_HOLD_BRANCH_CORRECTED item=7 file=test-and-mark-stable.yml from=main to=stable" in result.stdout, \
+		result.stdout + result.stderr
+	assert "UNBLOCK_HOLD_BRANCH_REJECTED" not in result.stdout
+	# The same comment is patched, so its created_at stays the hold's time bound.
+	assert {p[0] for p in state["patched"]} == {"repos/o/r/issues/comments/321"}
+	first = state["patched"][0][1]["body"]
+	assert first.endswith(f"<!-- ai:unblock-wait:v1 item=7 hold=workflow_run ref={new_ref} -->")
+	assert "has never run on `main`" in first
+	# Filtered read on main, check 1, check 2, then the corrected ref is checked now.
+	reads = _workflow_run_reads(state)
+	assert len(reads) == 4, reads
+	assert "branch=main" in reads[1] and "per_page=5" in reads[1] and not any(a.startswith("created=") for a in reads[1])
+	assert not any(a.startswith("branch=") for a in reads[2]) and "per_page=100" in reads[2]
+	assert "branch=stable" in reads[3] and "status=completed" in reads[3]
+	assert f"op=hold hold=workflow_run ref={new_ref} outcome=holding" in result.stdout
+	assert state["patched"][-1][1]["body"].endswith(f"ref={new_ref} -->")
+	assert not any(p[1]["body"].rstrip().endswith(f"ref={WRONG_BRANCH_REF} -->") for p in state["patched"])
+	assert state["comments"] == []
+
+
+def test_workflow_run_hold_wrong_branch_rejected(tmp_path: Path) -> None:
+	hold = _hold_comment("workflow_run", WRONG_BRANCH_REF)
+	result, state = _judge(tmp_path, ISSUE, comments=[hold], FAKE_GH_WORKFLOW_RUNS=_workflow_runs(),
+		FAKE_GH_WORKFLOW_RUNS_EVER=_branch_runs(),
+		FAKE_GH_WORKFLOW_RUNS_RECENT=_branch_runs(("stable", "push", "o/r"), ("promote-candidate", "push", "o/r")))
+	assert "UNBLOCK_HOLD_BRANCH_REJECTED item=7 file=test-and-mark-stable.yml branch=main observed=2" in result.stdout, \
+		result.stdout + result.stderr
+	assert "UNBLOCK_HOLD_BRANCH_CORRECTED" not in result.stdout
+	assert f"op=hold hold=workflow_run ref={WRONG_BRANCH_REF} outcome=expired reason=cannot_be_met" in result.stdout
+	hold_patches = [p[1]["body"] for p in state["patched"] if p[0] == "repos/o/r/issues/comments/321"]
+	assert hold_patches and hold_patches[0].endswith(f"<!-- ai:unblock-wait:v1 item=7 hold=workflow_run ref={WRONG_BRANCH_REF} expired -->")
+	assert not any(body.endswith(f"ref={WRONG_BRANCH_REF} -->") for body in hold_patches)
+
+
+def test_workflow_run_hold_branch_check_fails_open(tmp_path: Path) -> None:
+	hold = _hold_comment("workflow_run", WRONG_BRANCH_REF)
+	empty = _branch_runs()
+	for name, env, reads in (
+			("ever-fail", {"FAKE_GH_FAIL_WORKFLOW_RUNS_EVER": "1"}, 2),
+			("recent-fail", {"FAKE_GH_WORKFLOW_RUNS_EVER": empty, "FAKE_GH_FAIL_WORKFLOW_RUNS_RECENT": "1"}, 3),
+			("recent-empty", {"FAKE_GH_WORKFLOW_RUNS_EVER": empty, "FAKE_GH_WORKFLOW_RUNS_RECENT": empty}, 3),
+			("recent-malformed", {"FAKE_GH_WORKFLOW_RUNS_EVER": empty, "FAKE_GH_WORKFLOW_RUNS_RECENT": '{"message": "x"}'}, 3),
+			("ever-has-runs", {"FAKE_GH_WORKFLOW_RUNS_EVER": _branch_runs(("main", "push", "o/r")),
+				"FAKE_GH_WORKFLOW_RUNS_RECENT": _branch_runs(("stable", "push", "o/r"))}, 2),
+			("recent-fork-only", {"FAKE_GH_WORKFLOW_RUNS_EVER": empty,
+				"FAKE_GH_WORKFLOW_RUNS_RECENT": _branch_runs(("stable", "push", "someone/r"))}, 3),
+			("recent-pr-only", {"FAKE_GH_WORKFLOW_RUNS_EVER": empty,
+				"FAKE_GH_WORKFLOW_RUNS_RECENT": _branch_runs(("stable", "pull_request", "o/r"), ("x", "pull_request", None))}, 3),
+			# A run of this repository in the filtered window: no extra read at all.
+			("window-has-run", {"FAKE_GH_WORKFLOW_RUNS_EVER": empty,
+				"FAKE_GH_WORKFLOW_RUNS_RECENT": _branch_runs(("stable", "push", "o/r"))}, 1)):
+		window = _workflow_runs("2026-10-04T10:00:00Z") if name == "window-has-run" else _workflow_runs()
+		result, state = _judge(_subdir(tmp_path, name), ISSUE, comments=[hold], FAKE_GH_WORKFLOW_RUNS=window, **env)
+		assert f"op=hold hold=workflow_run ref={WRONG_BRANCH_REF} outcome=holding" in result.stdout, (name, result.stdout + result.stderr)
+		assert "UNBLOCK_HOLD_BRANCH_" not in result.stdout, name
+		assert state["comments"] == [], name
+		assert state["patched"][0][1]["body"].endswith(f"<!-- ai:unblock-wait:v1 item=7 hold=workflow_run ref={WRONG_BRANCH_REF} -->"), name
+		assert len(_workflow_run_reads(state)) == reads, (name, _workflow_run_reads(state))
+		if name in ("ever-fail", "recent-fail"):
+			# A failed read is never cached.
+			cache = tmp_path / name / "rt" / "hold_workflow_branches.json"
+			cached = json.loads(cache.read_text(encoding="utf-8")) if cache.exists() else {}
+			assert not any(key.endswith("|*") for key in cached), name
+			assert name == "recent-fail" or not cached, name
+
+
+def test_workflow_run_wait_record_wrong_branch_never_posted_open(tmp_path: Path) -> None:
+	verdict = {"verdict": "wait", "reason": "the release gate has to run first",
+		"wait_for": {"kind": "workflow_run", "workflow": "test-and-mark-stable.yml", "branch": "main"}}
+	open_wrong = f"<!-- ai:unblock-wait:v1 item=7 hold=workflow_run ref={WRONG_BRANCH_REF} -->"
+	# One other branch: the hold is recorded on it.
+	result, state = _judge(_subdir(tmp_path, "correct"), ISSUE, verdict=verdict, FAKE_GH_WORKFLOW_RUNS_EVER=_branch_runs(),
+		FAKE_GH_WORKFLOW_RUNS_RECENT=_branch_runs(("stable", "push", "o/r")))
+	assert "UNBLOCK_HOLD_BRANCH_CORRECTED item=7 file=test-and-mark-stable.yml from=main to=stable" in result.stdout, \
+		result.stdout + result.stderr
+	assert "verdict=wait op=hold hold=workflow_run ref=test-and-mark-stable.yml@stable outcome=held" in result.stdout
+	assert len(state["comments"]) == 1
+	assert state["comments"][0]["body"].rstrip().splitlines()[-1] == \
+		"<!-- ai:unblock-wait:v1 item=7 hold=workflow_run ref=test-and-mark-stable.yml@stable -->"
+	# Several branches: only an already-expired marker is posted.
+	result, state = _judge(_subdir(tmp_path, "reject"), ISSUE, verdict=verdict, FAKE_GH_WORKFLOW_RUNS_EVER=_branch_runs(),
+		FAKE_GH_WORKFLOW_RUNS_RECENT=_branch_runs(("stable", "push", "o/r"), ("promote-candidate", "push", "o/r")))
+	assert "UNBLOCK_HOLD_BRANCH_REJECTED item=7 file=test-and-mark-stable.yml branch=main observed=2" in result.stdout, \
+		result.stdout + result.stderr
+	assert "verdict=wait outcome=skip reason=hold_branch_rejected" in result.stdout
+	assert "outcome=held" not in result.stdout
+	assert len(state["comments"]) == 1
+	body = state["comments"][0]["body"]
+	assert body.startswith("## Unblock judge: `wait` not recorded")
+	assert "`promote-candidate`, `stable`" in body
+	assert body.rstrip().splitlines()[-1] == f"<!-- ai:unblock-wait:v1 item=7 hold=workflow_run ref={WRONG_BRANCH_REF} expired -->"
+	assert not any(c["body"].rstrip().endswith(open_wrong) for c in state["comments"])
+	# The branch has runs: recorded unchanged, with check 1 only.
+	result, state = _judge(_subdir(tmp_path, "keep"), ISSUE, verdict=verdict,
+		FAKE_GH_WORKFLOW_RUNS_EVER=_branch_runs(("main", "push", "o/r")), FAKE_GH_WORKFLOW_RUNS_RECENT=_branch_runs(("stable", "push", "o/r")))
+	assert f"verdict=wait op=hold hold=workflow_run ref={WRONG_BRANCH_REF} outcome=held" in result.stdout, result.stdout + result.stderr
+	assert "UNBLOCK_HOLD_BRANCH_" not in result.stdout
+	reads = _workflow_run_reads(state)
+	assert len(reads) == 1 and "branch=main" in reads[0] and "per_page=5" in reads[0], reads
+	# A failed read keeps the verdict's branch (fail open).
+	result, state = _judge(_subdir(tmp_path, "fail"), ISSUE, verdict=verdict, FAKE_GH_FAIL_WORKFLOW_RUNS_EVER="1")
+	assert f"ref={WRONG_BRANCH_REF} outcome=held" in result.stdout and "UNBLOCK_HOLD_BRANCH_" not in result.stdout

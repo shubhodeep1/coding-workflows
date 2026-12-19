@@ -703,10 +703,109 @@ unblock_workflow_run_condition()
 		elif any($w[]; usable and .started > $since) then "met"
 		elif any($w[]; usable | not) then "unknown"
 		else "unmet" end' <<< "${wr_runs}" 2>/dev/null | head -n 1 || true)"
+	# Issue #11512: an unmet hold whose page has no run of this repository at
+	# all (any conclusion, same rule as above) may name a branch the workflow
+	# never runs on. Hand it to the branch check in the hold loop through a
+	# file: this function runs inside $(...), so a shell variable would not
+	# survive. The status printed below does not change.
+	if [ "${wr_started}" = "unmet" ] && jq -e --arg repo "${REPOSITORY}" '
+		[.runs[] | select(((.repo // "") | ascii_downcase) as $r | $r == ($repo | ascii_downcase)
+			or ($r == "" and (((.event // "") | type) != "string" or ((.event // "") | test("^pull_request") | not))))]
+		| length == 0' <<< "${wr_runs}" >/dev/null 2>&1; then
+		printf 'unseen\n' > "${RUNTIME_DIR}/hold_workflow_run_branch_unseen" 2>/dev/null || true
+	fi
 	case "${wr_started}" in
 		met|unmet) echo "${wr_started}" ;;
 		*) echo unknown ;;
 	esac
+}
+
+# Issue #11512: one projected runs read of workflow file $3 for the
+# workflow_run branch check, cached in cache file $1 under key $2. With branch
+# $4 it asks whether the workflow ever ran there (newest 5, no time or status
+# filter); without it, it lists the newest 100 runs on any branch. Prints
+# {runs: [{repo, event, branch}]}, or nothing for a failed or malformed read
+# (never cached).
+unblock_workflow_run_branch_read()
+{
+	local wb_cache="$1" wb_key="$2" wb_file="$3" wb_branch="${4:-}" wb_runs="" wb_tmp
+	local -a wb_query=(-F per_page=100)
+	if [ -s "${wb_cache}" ]; then
+		wb_runs="$(jq -c --arg k "${wb_key}" '.[$k] // empty | select((.runs | type) == "array")' "${wb_cache}" 2>/dev/null || true)"
+	fi
+	if [ -n "${wb_runs}" ]; then
+		printf '%s\n' "${wb_runs}"
+		return 0
+	fi
+	[ -n "${wb_branch}" ] && wb_query=(-f branch="${wb_branch}" -F per_page=5)
+	# API hygiene (CLAUDE.md §14): calls audited in this script:
+	# unblock_workflow_run_condition lists this workflow's runs too, but only
+	# on the hold's branch, with status=completed and created>=<hold time minus
+	# the queue allowance>, so it can show neither an older run on the branch
+	# nor a run on another branch. unblock_placeholder_recurrence_check lists
+	# actions/workflows/<file>/runs for the heal source repository with
+	# event=push (cache HEAL_STALE_RUNS_CACHE_JSON), so neither its query nor
+	# its cache fits. Cost: at most two calls per distinct (file, branch) per
+	# judge run (the second only when the first finds no run), made only when
+	# a workflow_run hold is recorded or for an unmet hold whose filtered page
+	# has no run of this repository; cached in hold_workflow_branches.json.
+	wb_runs="$(gh api -X GET "repos/${REPOSITORY}/actions/workflows/${wb_file}/runs" "${wb_query[@]}" 2>/dev/null \
+		| jq -c 'select(type == "object" and ((.workflow_runs | type) == "array"))
+			| {runs: [.workflow_runs[] | select(type == "object")
+				| {repo: (.head_repository.full_name // ""), event: (.event // ""), branch: (.head_branch // "")}]}' 2>/dev/null)" || wb_runs=""
+	[ -n "${wb_runs}" ] && [ "${wb_runs}" != "null" ] || return 0
+	wb_tmp="${wb_cache}.tmp.$$"
+	if { if [ -s "${wb_cache}" ] && jq -e 'type == "object"' "${wb_cache}" >/dev/null 2>&1; then cat "${wb_cache}"; else echo '{}'; fi; } \
+		| jq -c --arg k "${wb_key}" --argjson v "${wb_runs}" '.[$k] = $v' > "${wb_tmp}" 2>/dev/null; then
+		mv -f "${wb_tmp}" "${wb_cache}" 2>/dev/null || rm -f "${wb_tmp}"
+	else
+		rm -f "${wb_tmp}"
+	fi
+	printf '%s\n' "${wb_runs}"
+}
+
+# Issue #11512: does a workflow_run hold on file $1 and branch $2 name a branch
+# the workflow runs on? Prints the one-line JSON of `unblock_ledger.py
+# workflow-run-branch-check`: decision keep, correct (with `to`, the only
+# branch its recent runs of this repository are on) or reject. Check 1 asks
+# whether the workflow ever ran on the branch; only when it never did, check 2
+# reads the newest runs on any branch. A malformed ref, a failed read or a
+# failed helper prints `keep`, so the hold stays as it is.
+unblock_workflow_run_branch_check()
+{
+	local wb_file="$1" wb_branch="$2" wb_cache wb_prefix wb_ever="" wb_recent="" wb_json="" wb_ledger
+	local wb_ever_file="${RUNTIME_DIR}/hold_branch_check_ever.json" wb_recent_file="${RUNTIME_DIR}/hold_branch_check_recent.json"
+	# Same ref validation as unblock_workflow_run_condition.
+	if ! [[ "${wb_file}" =~ ^[A-Za-z0-9_.-]{1,100}\.ya?ml$ ]] || [[ "${wb_file}" == *..* ]] \
+		|| ! [[ "${wb_branch}" =~ ^[A-Za-z0-9._/-]{1,100}$ ]] || [[ "${wb_branch}" == *..* ]] \
+		|| [[ "${wb_branch}" == *//* ]] || [[ "${wb_branch}" == [-./]* ]] || [[ "${wb_branch}" == */.* ]] \
+		|| [[ "${wb_branch}" == *[./] ]] || [[ "${wb_branch}" == *.lock ]] || [[ "${wb_branch}" == *.lock/* ]]; then
+		echo '{"decision":"keep","reason":"invalid_ref"}'
+		return 0
+	fi
+	wb_cache="${RUNTIME_DIR}/hold_workflow_branches.json"
+	wb_prefix="${GITHUB_RUN_ID:-local}|${GITHUB_RUN_ATTEMPT:-1}|${wb_file}"
+	wb_ledger="${SUPPORT_DIR}/scripts/unblock_ledger.py"
+	wb_ever="$(unblock_workflow_run_branch_read "${wb_cache}" "${wb_prefix}|${wb_branch}" "${wb_file}" "${wb_branch}")"
+	if [ -z "${wb_ever}" ] || ! printf '%s\n' "${wb_ever}" > "${wb_ever_file}" 2>/dev/null; then
+		echo '{"decision":"keep","reason":"read_failed"}'
+		return 0
+	fi
+	wb_json="$(unblock_py "${wb_ledger}" workflow-run-branch-check --workflow "${wb_file}" --branch "${wb_branch}" \
+		--repository "${REPOSITORY}" --ever-runs-file "${wb_ever_file}" 2>/dev/null)" || wb_json=""
+	if [ "$(jq -r '.reason // ""' <<< "${wb_json}" 2>/dev/null || true)" = "needs_recent" ]; then
+		wb_recent="$(unblock_workflow_run_branch_read "${wb_cache}" "${wb_prefix}|*" "${wb_file}" "")"
+		if [ -z "${wb_recent}" ] || ! printf '%s\n' "${wb_recent}" > "${wb_recent_file}" 2>/dev/null; then
+			echo '{"decision":"keep","reason":"read_failed"}'
+			return 0
+		fi
+		wb_json="$(unblock_py "${wb_ledger}" workflow-run-branch-check --workflow "${wb_file}" --branch "${wb_branch}" \
+			--repository "${REPOSITORY}" --ever-runs-file "${wb_ever_file}" --recent-runs-file "${wb_recent_file}" 2>/dev/null)" || wb_json=""
+	fi
+	wb_json="$(jq -c 'select(type == "object" and (.decision == "keep" or .decision == "correct" or .decision == "reject"))' \
+		<<< "${wb_json}" 2>/dev/null | head -n 1 || true)"
+	[ -n "${wb_json}" ] || wb_json='{"decision":"keep","reason":"helper_failed"}'
+	printf '%s\n' "${wb_json}"
 }
 
 # Phase 6 (R4a, #9967) hold switches: on unless the value is `false`
@@ -4543,10 +4642,55 @@ ${step_escalation_marker}" >/dev/null 2>&1; then
 				hold_status="resumed"
 			elif unblock_wait_enabled; then
 				# #9967 handoff files; RUNTIME_DIR may hold a previous run's.
-				rm -f "${RUNTIME_DIR}/hold_met_reason" "${RUNTIME_DIR}/hold_recurrence.json" "${RUNTIME_DIR}/hold_pr_facts.json"
+				rm -f "${RUNTIME_DIR}/hold_met_reason" "${RUNTIME_DIR}/hold_recurrence.json" "${RUNTIME_DIR}/hold_pr_facts.json" \
+					"${RUNTIME_DIR}/hold_workflow_run_branch_unseen"
 				hold_status="$(unblock_hold_condition "${hold_kind}" "${hold_ref}" "${hold_at}")"
 			else
 				hold_status="disabled"
+			fi
+			# Issue #11512: an unmet workflow_run hold whose window shows no run of
+			# this repository on its branch may name a branch the workflow never
+			# runs on (11117 waited 4+ days on test-and-mark-stable.yml@main). When
+			# the workflow never ran there: one other branch in its recent runs
+			# moves the hold there (same comment, so created_at stays the bound)
+			# and checks it again now; several branches end it (cannot_be_met),
+			# so the judge decides again. Anything unclear keeps the hold.
+			if [ "${hold_kind}" = "workflow_run" ] && [ "${hold_status}" = "unmet" ] \
+				&& [ -f "${RUNTIME_DIR}/hold_workflow_run_branch_unseen" ]; then
+				local hold_wb_json hold_wb_decision hold_wb_file hold_wb_branch hold_wb_to="" hold_wb_line="" hold_wb_count
+				hold_wb_file="${hold_ref%%@*}"
+				hold_wb_branch="${hold_ref#*@}"
+				hold_wb_json="$(unblock_workflow_run_branch_check "${hold_wb_file}" "${hold_wb_branch}")"
+				hold_wb_decision="$(jq -r '.decision // "keep"' <<< "${hold_wb_json}" 2>/dev/null || true)"
+				case "${hold_wb_decision}" in
+					correct)
+						hold_wb_to="$(jq -r '.to // ""' <<< "${hold_wb_json}" 2>/dev/null || true)"
+						if [ -n "${hold_wb_to}" ]; then
+							# hold-marker validates the corrected ref as any workflow_run ref.
+							hold_wb_line="$(unblock_py "${SUPPORT_DIR}/scripts/unblock_ledger.py" hold-marker --item "${ITEM}" --kind workflow_run \
+								--ref "${hold_wb_file}@${hold_wb_to}" 2>/dev/null | jq -r '.marker // empty' 2>/dev/null || true)"
+						fi
+						if [ -n "${hold_wb_line}" ] && unblock_patch_comment "${hold_id}" "Waiting for $(unblock_hold_description workflow_run "${hold_wb_file}@${hold_wb_to}"). Workflow \`${hold_wb_file}\` has never run on \`${hold_wb_branch}\` and its recent runs are all on \`${hold_wb_to}\`, so the unblock judge moved this hold to that branch. This hold uses no round. Last checked ${now}.
+
+${hold_wb_line}"; then
+							echo "UNBLOCK_HOLD_BRANCH_CORRECTED item=${ITEM} file=${hold_wb_file} from=${hold_wb_branch} to=${hold_wb_to}"
+							hold_ref="${hold_wb_file}@${hold_wb_to}"
+							hold_desc="$(unblock_hold_description "${hold_kind}" "${hold_ref}")"
+							rm -f "${RUNTIME_DIR}/hold_met_reason" "${RUNTIME_DIR}/hold_recurrence.json" "${RUNTIME_DIR}/hold_pr_facts.json" \
+								"${RUNTIME_DIR}/hold_workflow_run_branch_unseen"
+							hold_status="$(unblock_hold_condition "${hold_kind}" "${hold_ref}" "${hold_at}")"
+						else
+							# The hold stays on its old branch; the next run tries again.
+							unblock_log "item=${ITEM} op=hold hold=${hold_kind} ref=${hold_ref} outcome=skip reason=hold_refresh_failed"
+						fi
+						;;
+					reject)
+						hold_wb_count="$(jq -r '.observed_count // 0' <<< "${hold_wb_json}" 2>/dev/null | tr -cd '0-9' | cut -c1-6)"
+						echo "UNBLOCK_HOLD_BRANCH_REJECTED item=${ITEM} file=${hold_wb_file} branch=${hold_wb_branch} observed=${hold_wb_count:-0}"
+						# The impossible arm below ends the hold (cannot_be_met).
+						hold_status="impossible"
+						;;
+				esac
 			fi
 			# Issue #11273: a lifetime-capped project (trusted state) is decided by
 			# the integration-cap route. An open placeholder_retired hold from an
@@ -5087,6 +5231,48 @@ ${invalid_marker}" >/dev/null 2>&1 || invalid_record_rc=$?
 		local hold_line
 		hold_kind="$(jq -r '.hold_kind // ""' "${RUNTIME_DIR}/verdict.json")"
 		hold_ref="$(jq -r '.hold_ref // ""' "${RUNTIME_DIR}/verdict.json")"
+		# Issue #11512: a workflow_run hold is checked against the workflow's run
+		# history before it is posted, so a branch it never runs on is never
+		# recorded as an open hold: one other branch in its recent runs replaces
+		# it; several end the wait at once (an already-expired marker keeps the
+		# scan throttle and MAX_HOLDS_PER_ITEM working). Unclear evidence keeps it.
+		if [ "${hold_kind}" = "workflow_run" ] && [[ "${hold_ref}" == *@* ]]; then
+			local wait_wb_json wait_wb_decision wait_wb_file wait_wb_branch wait_wb_to wait_wb_count wait_wb_names wait_wb_line
+			wait_wb_file="${hold_ref%%@*}"
+			wait_wb_branch="${hold_ref#*@}"
+			wait_wb_json="$(unblock_workflow_run_branch_check "${wait_wb_file}" "${wait_wb_branch}")"
+			wait_wb_decision="$(jq -r '.decision // "keep"' <<< "${wait_wb_json}" 2>/dev/null || true)"
+			case "${wait_wb_decision}" in
+				correct)
+					wait_wb_to="$(jq -r '.to // ""' <<< "${wait_wb_json}" 2>/dev/null || true)"
+					if [ -n "${wait_wb_to}" ]; then
+						# hold-marker below validates the corrected ref.
+						echo "UNBLOCK_HOLD_BRANCH_CORRECTED item=${ITEM} file=${wait_wb_file} from=${wait_wb_branch} to=${wait_wb_to}"
+						hold_ref="${wait_wb_file}@${wait_wb_to}"
+					fi
+					;;
+				reject)
+					wait_wb_count="$(jq -r '.observed_count // 0' <<< "${wait_wb_json}" 2>/dev/null | tr -cd '0-9' | cut -c1-6)"
+					wait_wb_names="$(jq -r '[.observed[]? | select(type == "string" and test("^[A-Za-z0-9._/-]{1,100}$")) | "`" + . + "`"] | join(", ")' \
+						<<< "${wait_wb_json}" 2>/dev/null || true)"
+					echo "UNBLOCK_HOLD_BRANCH_REJECTED item=${ITEM} file=${wait_wb_file} branch=${wait_wb_branch} observed=${wait_wb_count:-0}"
+					wait_wb_line="$(unblock_py "${SUPPORT_DIR}/scripts/unblock_ledger.py" hold-marker --item "${ITEM}" --kind workflow_run \
+						--ref "${hold_ref}" --state expired 2>/dev/null | jq -r '.marker // empty' 2>/dev/null || true)"
+					if [ -z "${wait_wb_line}" ] || ! gh api "repos/${REPOSITORY}/issues/${ITEM}/comments" -f body="## Unblock judge: \`wait\` not recorded
+
+The judge asked to wait for $(unblock_hold_description workflow_run "${hold_ref}"), but workflow \`${wait_wb_file}\` has never run on \`${wait_wb_branch}\`; its recent runs are on ${wait_wb_count:-0} other branches${wait_wb_names:+ (${wait_wb_names})}. Nothing is resumed; the unblock judge decides again later.
+
+${wait_wb_line}" >/dev/null 2>&1; then
+						unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fingerprint=${fp} verdict=wait outcome=skip reason=record_failed"
+						# No marker was written, so the scan throttle does not hold: say so.
+						unblock_tg WARNING "Unblock judge: #${ITEM} wait on ${hold_ref} names a branch the workflow never ran on and could not be recorded as ended; nothing was resumed, but the item may be judged again on every scan until a post succeeds (${REPOSITORY})."
+						return 0
+					fi
+					unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fingerprint=${fp} verdict=wait outcome=skip reason=hold_branch_rejected"
+					return 0
+					;;
+			esac
+		fi
 		# #10881: `delivers` stands only for a pull request on this issue's
 		# trusted cross-reference list (same repository, trusted author), so
 		# model text alone never picks the pull request that closes the issue.
