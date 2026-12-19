@@ -1652,6 +1652,246 @@ def test_scan_plan_phase_fix_wait_is_not_retired_by_clarification() -> None:
 
 
 # ---------------------------------------------------------------------------
+# Issue #11079: requeue a WAITING target that park found already resolved
+# ---------------------------------------------------------------------------
+
+
+def _requeue(gh: HealFakeGitHub, phase: str = "plan", kind: str = "pr", target_repo: str = REPO, number: int = 7) -> dict:
+	return dwr.requeue_resolved(gh, REPO, 10, kind, target_repo, number, phase, NOW)
+
+
+def _resolved_marker(target: str = "pr:owner/repo#7", phase: str = "plan", issue: int = 10) -> str:
+	return f"/answer [auto-answered-by-poller]\n<!-- {dwr.ALREADY_RESOLVED_MARKER} issue={issue} phase={phase} target={target} -->"
+
+
+def _requeue_log_lines(err: str) -> list[str]:
+	return [line for line in err.splitlines() if line.startswith("DEPENDENCY_WAIT_ALREADY_RESOLVED ")]
+
+
+def test_requeue_resolved_posts_one_answer_then_repeats(capsys: pytest.CaptureFixture) -> None:
+	gh = HealFakeGitHub()
+	gh.add_issue(10, {"ai:planning"})
+	gh.targets[(REPO, 7)] = _pr("MERGED", True, SHA)
+	result = _requeue(gh)
+	assert (result["status"], result["target"], result["command"]) == ("resumed", "pr:owner/repo#7", "answer")
+	# Stage label off first, then the poller's own resume: ai:blocked, comment, wait label.
+	assert gh.label_ops == [("remove", 10, "ai:planning"), ("add", 10, dwr.BLOCKED_LABEL), ("remove", 10, dwr.WAIT_LABEL)]
+	assert len(gh.posted) == 1
+	body = gh.posted[0][1]
+	assert body.startswith("/answer [auto-answered-by-poller]\n")
+	assert "<!-- AI_DEPENDENCY_WAIT_RESUMED_V1 issue=10 target=pr:owner/repo#7 since=2026-11-05T12:00:00Z outcome=answer -->" in body
+	assert body.endswith("\n<!-- AI_DEPENDENCY_WAIT_ALREADY_RESOLVED_V1 issue=10 phase=plan target=pr:owner/repo#7 -->")
+	err = capsys.readouterr().err
+	assert _requeue_log_lines(err) == [
+		"DEPENDENCY_WAIT_ALREADY_RESOLVED issue=10 phase=plan target=pr:owner/repo#7 outcome=resumed command=answer"
+	]
+	# Same (issue, phase, target) again: repeat, nothing written.
+	writes = (len(gh.posted), len(gh.label_ops))
+	result = _requeue(gh)
+	assert (result["status"], result["detail"]) == ("repeat", "same_target")
+	assert (len(gh.posted), len(gh.label_ops)) == writes
+	assert _requeue_log_lines(capsys.readouterr().err) == [
+		"DEPENDENCY_WAIT_ALREADY_RESOLVED issue=10 phase=plan target=pr:owner/repo#7 outcome=blocked reason=already_resolved_repeat detail=same_target"
+	]
+	# A clarify-phase marker, another issue's marker or an untrusted author does not count for plan.
+	gh = HealFakeGitHub()
+	gh.add_issue(10, {"ai:planning"}, [
+		_c(_resolved_marker(phase="clarify")),
+		_c(_resolved_marker(issue=11)),
+		_c(_resolved_marker(), author="someone-else"),
+	])
+	gh.targets[(REPO, 7)] = _pr("MERGED", True, SHA)
+	assert _requeue(gh)["status"] == "resumed"
+	# Per-phase cap: two other resolved targets still requeue, three do not.
+	for count, expected in ((2, "resumed"), (3, "repeat")):
+		gh = HealFakeGitHub()
+		gh.add_issue(10, {"ai:planning"}, [_c(_resolved_marker(target=f"pr:owner/repo#{n}")) for n in range(1, count + 1)])
+		gh.targets[(REPO, 7)] = _pr("MERGED", True, SHA)
+		result = _requeue(gh)
+		assert result["status"] == expected
+		if expected == "repeat":
+			assert result["detail"] == "cap" and gh.posted == [] and gh.label_ops == []
+
+
+def test_requeue_resolved_clarify_reclarify_and_failures_write_nothing(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture) -> None:
+	# Clarify waiting on a PR closed without merging: a /reclarify would cancel the running job.
+	gh = HealFakeGitHub()
+	gh.add_issue(10, {"ai:clarification"})
+	gh.targets[(REPO, 7)] = _pr("CLOSED")
+	assert _requeue(gh, phase="clarify")["status"] == "unsupported"
+	assert gh.posted == [] and gh.label_ops == [] and gh.target_queries == 1
+	assert _requeue_log_lines(capsys.readouterr().err) == [
+		"DEPENDENCY_WAIT_ALREADY_RESOLVED issue=10 phase=clarify target=pr:owner/repo#7 outcome=blocked reason=unsupported"
+	]
+	# Plan with the same target: the poller's /reclarify, no ai:blocked.
+	gh = HealFakeGitHub()
+	gh.add_issue(10, {"ai:planning"})
+	gh.targets[(REPO, 7)] = _pr("CLOSED")
+	result = _requeue(gh)
+	assert (result["status"], result["command"]) == ("reclarified", "reclarify")
+	assert gh.posted[0][1].startswith("/reclarify\n")
+	assert gh.label_ops == [("remove", 10, "ai:planning"), ("remove", 10, dwr.WAIT_LABEL)]
+	assert "outcome=resumed command=reclarify" in capsys.readouterr().err
+	# Open target (reopened since park), unreadable target, closed issue, failed label strip.
+	cases = []
+	gh = HealFakeGitHub()
+	gh.add_issue(10, {"ai:planning"})
+	gh.targets[(REPO, 7)] = _pr()
+	cases.append((gh, "not_resolved"))
+	gh = HealFakeGitHub()
+	gh.add_issue(10, {"ai:planning"})
+	gh.graphql_fail = True
+	cases.append((gh, "read_failed"))
+	gh = HealFakeGitHub()
+	gh.add_issue(10, {"ai:planning"})
+	gh.targets[(REPO, 7)] = _pr("MERGED", True, SHA)
+	gh.park_node_override = {"__typename": "Issue", "state": "CLOSED", "number": 10}
+	cases.append((gh, "not_issue"))
+	gh = HealFakeGitHub()
+	gh.add_issue(10, {"ai:planning"})
+	gh.targets[(REPO, 7)] = _pr("MERGED", True, SHA)
+	gh.remove_label = lambda number, label: False
+	cases.append((gh, "label_failed"))
+	for fake, expected in cases:
+		assert _requeue(fake)["status"] == expected
+		assert fake.posted == [] and not any(op[0] == "add" for op in fake.label_ops)
+		lines = _requeue_log_lines(capsys.readouterr().err)
+		assert len(lines) == 1 and f"outcome=blocked reason={expected}" in lines[0]
+	# Invalid arguments and the switch off make no API call.
+	gh = HealFakeGitHub()
+	gh.add_issue(10, {"ai:planning"})
+	assert dwr.requeue_resolved(gh, REPO, 10, "pr", "other/repo", 7, "plan", NOW)["status"] == "invalid_args"
+	assert dwr.requeue_resolved(gh, REPO, 10, "issue", REPO, 10, "plan", NOW)["status"] == "invalid_args"
+	assert dwr.requeue_resolved(gh, REPO, 10, "pr", REPO, 7, "implement", NOW)["status"] == "invalid_args"
+	monkeypatch.setenv("DEPENDENCY_WAIT_RESUME_ENABLED", "off")
+	assert _requeue(gh)["status"] == "disabled"
+	assert gh.calls == 0
+	assert len(_requeue_log_lines(capsys.readouterr().err)) == 4
+
+
+def test_cli_requeue_resolved_prints_one_json_line(capsys: pytest.CaptureFixture) -> None:
+	argv = ["requeue-resolved", "--repo", REPO, "--issue-number", "10", "--kind", "pr", "--target-repo", REPO, "--number", "7", "--phase", "plan"]
+	gh = HealFakeGitHub()
+	gh.add_issue(10, {"ai:planning"})
+	gh.targets[(REPO, 7)] = _pr("MERGED", True, SHA)
+	assert dwr.main(argv, github_factory=lambda _repo: gh) == 0
+	captured = capsys.readouterr()
+	assert json.loads(captured.out) == {"status": "resumed", "target": "pr:owner/repo#7", "command": "answer"}
+	assert len(captured.out.splitlines()) == 1 and "DEPENDENCY_WAIT_ALREADY_RESOLVED issue=10 phase=plan" in captured.err
+	# A timed-out comment POST logs through resume(): stdout still carries only the JSON line.
+	gh = HealFakeGitHub()
+	gh.add_issue(10, {"ai:planning"})
+	gh.targets[(REPO, 7)] = _pr("MERGED", True, SHA)
+
+	def _timeout(number: int, body: str) -> bool:
+		gh.last_timed_out = True
+		return False
+
+	gh.comment = _timeout
+	assert dwr.main(argv, github_factory=lambda _repo: gh) == 0
+	captured = capsys.readouterr()
+	assert json.loads(captured.out)["status"] == "read_failed" and len(captured.out.splitlines()) == 1
+	assert "detail=comment_timeout" in captured.err
+	bad_number = list(argv)
+	bad_number[argv.index("7")] = "x7"
+	assert dwr.main(bad_number) == 0
+	assert json.loads(capsys.readouterr().out)["status"] == "invalid_args"
+	assert dwr.main(["requeue-resolved", "--repo", REPO]) == 0
+	captured = capsys.readouterr()
+	assert json.loads(captured.out) == {"status": "error"} and "reason=error detail=bad_arguments" in captured.err
+
+	def _boom(_repo: str):
+		raise RuntimeError("kaboom")
+
+	assert dwr.main(argv, github_factory=_boom) == 0
+	captured = capsys.readouterr()
+	assert json.loads(captured.out) == {"status": "error"} and "detail=RuntimeError" in captured.err
+
+
+def test_requeue_resolved_timed_out_post_that_landed_is_resumed(capsys: pytest.CaptureFixture) -> None:
+	# The comment POST timed out but GitHub stored it: one re-read finds the trusted
+	# marker, so the workflow does not add ai:blocked or page a human.
+	for target_state, phase, expected in ((_pr("MERGED", True, SHA), "plan", ("resumed", "answer")), (_pr("CLOSED"), "plan", ("reclarified", "reclarify"))):
+		gh = HealFakeGitHub()
+		gh.add_issue(10, {"ai:planning"})
+		gh.targets[(REPO, 7)] = target_state
+
+		def _landed_then_timeout(number: int, body: str, fake: HealFakeGitHub = gh) -> bool:
+			fake.issues[number]["comments"].append(_c(body))
+			fake.last_timed_out = True
+			return False
+
+		gh.comment = _landed_then_timeout
+		result = _requeue(gh, phase=phase)
+		assert (result["status"], result["command"]) == expected
+		assert any(dwr.ALREADY_RESOLVED_MARKER in c["body"] for c in gh.issues[10]["comments"])
+		assert f"outcome=resumed command={expected[1]}" in capsys.readouterr().err
+	# Timed out and not stored: the re-read finds no marker, so the blocked path stays.
+	gh = HealFakeGitHub()
+	gh.add_issue(10, {"ai:planning"})
+	gh.targets[(REPO, 7)] = _pr("MERGED", True, SHA)
+
+	def _lost_timeout(number: int, body: str) -> bool:
+		gh.last_timed_out = True
+		return False
+
+	gh.comment = _lost_timeout
+	result = _requeue(gh)
+	assert (result["status"], result["detail"]) == ("read_failed", "comment_timeout")
+	assert "outcome=blocked reason=read_failed detail=comment_timeout" in capsys.readouterr().err
+
+
+def test_requeue_resolved_pr_merged_into_project_branch_keeps_waiting(capsys: pytest.CaptureFixture) -> None:
+	# Issue #11010 rule: a PR merged into a project branch that has not reached the
+	# default branch is not resolved for the requeue, so nothing is written.
+	for status in ("ahead", "diverged"):
+		gh = HealFakeGitHub()
+		gh.add_issue(10, {"ai:planning"})
+		gh.targets[(REPO, 7)] = _pr("MERGED", True, SHA, base=PROJECT)
+		gh.repo_compares[(REPO, "main", SHA)] = status
+		result = _requeue(gh)
+		assert result["status"] == "not_resolved"
+		assert gh.posted == [] and gh.label_ops == []
+		assert gh.repo_compare_calls == [(REPO, "main", SHA)]
+		assert "outcome=blocked reason=not_resolved" in capsys.readouterr().err
+	# Once the project branch is on the default branch, the requeue goes through.
+	gh = HealFakeGitHub()
+	gh.add_issue(10, {"ai:planning"})
+	gh.targets[(REPO, 7)] = _pr("MERGED", True, SHA, base=PROJECT)
+	gh.repo_compares[(REPO, "main", SHA)] = "behind"
+	assert _requeue(gh)["status"] == "resumed"
+
+
+def test_requeue_resolved_label_timeout_before_post_skips_the_reread(capsys: pytest.CaptureFixture) -> None:
+	# The ai:blocked add timed out before any comment POST: no re-read, detail=resume.
+	gh = HealFakeGitHub()
+	gh.add_issue(10, {"ai:planning"})
+	gh.targets[(REPO, 7)] = _pr("MERGED", True, SHA)
+	real_add = gh.add_labels
+
+	def _blocked_add_timeout(number: int, labels: list[str]) -> bool:
+		if labels == [dwr.BLOCKED_LABEL]:
+			gh.last_timed_out = True
+			return False
+		return real_add(number, labels)
+
+	gh.add_labels = _blocked_add_timeout
+	graphql_calls: list[str] = []
+	real_graphql = gh.graphql
+
+	def _counting_graphql(query: str, variables: dict):
+		graphql_calls.append(query)
+		return real_graphql(query, variables)
+
+	gh.graphql = _counting_graphql
+	result = _requeue(gh)
+	assert (result["status"], result["detail"]) == ("read_failed", "resume")
+	assert gh.posted == [] and len(graphql_calls) == 2
+	err = capsys.readouterr().err
+	assert "outcome=blocked reason=read_failed detail=resume" in err and "comment_timeout" not in err
+
+
+# ---------------------------------------------------------------------------
 # Issue #11514: review-unreachable follow-ups that keep their own PR blocked
 # ---------------------------------------------------------------------------
 
