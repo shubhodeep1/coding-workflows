@@ -191,6 +191,8 @@ main()
 	local bake_size
 	bake_size="$(spec_field RUNNER_SCALER_BAKE_SIZE)"
 	SIZE="${bake_size:-${SIZE}}"
+	# The same slug check the scaler applies (config.py SLUG_RE) before the droplet create.
+	[[ "${SIZE}" =~ ^[a-z0-9-]{1,63}$ ]] || { log "outcome=failed reason=bake_size"; exit 1; }
 	REPOS=""
 	if [ "${PRELOAD}" = "true" ]; then
 		REPOS="$(spec_field RUNNER_SCALER_REPOS | tr ',' ' ')"

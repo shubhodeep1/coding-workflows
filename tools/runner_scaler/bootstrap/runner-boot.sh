@@ -661,14 +661,15 @@ main()
 		# boot_report keeps the last 4000 bytes: the process snapshot goes first,
 		# capped at 1200, so the kernel (5 x 201), memory, disk and page-tail
 		# (8 x 201) lines always fit. The byte caps after each `cut` hold that
-		# budget even where `cut -c` counts multi-byte characters.
+		# budget even where `cut -c` counts multi-byte characters, and keep the
+		# newest bytes (`tail -c`), so the last lines the job printed survive.
 		{
 			cat /tmp/runner-ps.log 2> /dev/null | head -c 1200
 			echo
-			dmesg 2> /dev/null | grep -i -E 'out of memory|oom-kill|killed process|hung_task' | tail -n 5 | cut -c1-200 | head -c 1005
+			dmesg 2> /dev/null | grep -i -E 'out of memory|oom-kill|killed process|hung_task' | tail -n 5 | cut -c1-200 | tail -c 1005
 			free -m | sed -n 2p
 			df -h / | tail -n 1
-			tail -n 8 "${job_pages}" | cut -c1-200 | head -c 1608
+			tail -n 8 "${job_pages}" | cut -c1-200 | tail -c 1608
 		} > /tmp/runner-job-tail.log 2>&1 || true
 		boot_report runner_exited job_log_unuploaded "${rc}" /tmp/runner-job-tail.log
 	fi

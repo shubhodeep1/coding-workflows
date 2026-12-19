@@ -1003,7 +1003,8 @@ def test_the_job_tail_report_keeps_the_kernel_memory_and_page_lines_in_its_4000_
 	assert block.index("head -c 1200") < block.index("dmesg") < block.index("free -m") < block.index('tail -n 8 "${job_pages}"')
 	# The token mask runs before the 160-column cut.
 	assert main.index("s/[A-Za-z0-9+") < main.index("| cut -c1-160")
-	# Byte caps hold the budget whatever `cut -c` counts.
-	assert "| cut -c1-200 | head -c 1005" in block and 'tail -n 8 "${job_pages}" | cut -c1-200 | head -c 1608' in block
+	# Byte caps hold the budget whatever `cut -c` counts, and keep the newest bytes.
+	assert "| cut -c1-200 | tail -c 1005" in block and 'tail -n 8 "${job_pages}" | cut -c1-200 | tail -c 1608' in block
+	assert "head -c 1005" not in block and "head -c 1608" not in block
 	# The 1200-byte cap keeps the top CPU users and the youngest runner processes.
 	assert main.index("--sort=-pcpu | head -n 5") < main.index("--sort=etimes | head -n 18")
