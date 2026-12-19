@@ -17,6 +17,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -823,6 +824,69 @@ def test_sync_reports_git_stage_error(tmp_path: Path, monkeypatch, capsys) -> No
 	monkeypatch.setattr(sync_mod, "_git", fail_checkout)
 	assert sync_mod.sync(root, before, after, dry_run=False) == 1
 	assert "CLAUDE_LIVE_SYNC error reason=git_stage_failed" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_sync_detects_same_size_template_edit_with_pinned_mtime(tmp_path: Path, monkeypatch, capsys, dry_run: bool) -> None:
+	# Issue #11480: `shutil.copy2` carried the template's mtime onto the live
+	# copy, so a same-size edit (`v1` -> `v2`) left the file's stat equal to the
+	# index entry and git staged nothing. With ctime ignored and both mtimes
+	# pinned in the past, that miss is deterministic.
+	root, remote = _sync_repo(tmp_path, monkeypatch)
+	monkeypatch.setattr(sync_mod, "_gh_json", _authorized_api)
+	_git(root, "config", "core.trustctime", "false")
+	before, after = _commit(root, "workflow-templates/.claude/hooks/guard.py", "v2\n")
+	past = time.time() - 3600
+	for path in ("workflow-templates/.claude/hooks/guard.py", ".claude/hooks/guard.py"):
+		os.utime(root / path, (past, past))
+	_git(root, "update-index", "--refresh")
+	assert sync_mod.sync(root, before, after, dry_run=dry_run) == 0
+	assert "git_stage_failed" not in capsys.readouterr().err
+	if dry_run:
+		assert (root / ".claude/hooks/guard.py").read_text(encoding="utf-8") == "v2\n"
+		assert " M .claude/hooks/guard.py" in subprocess.run(
+			["git", "status", "--porcelain"], cwd=root, capture_output=True, text=True, check=True,
+		).stdout.splitlines()
+	else:
+		assert _git(remote, "show", "ai/sync-claude-live-copies:.claude/hooks/guard.py") == "v2"
+
+
+def test_git_stage_failure_detail_falls_back_to_stdout(tmp_path: Path, monkeypatch, capsys) -> None:
+	root, _remote = _sync_repo(tmp_path, monkeypatch)
+	monkeypatch.setattr(sync_mod, "_gh_json", _authorized_api)
+	before, after = _commit(root, "workflow-templates/.claude/hooks/guard.py", "v2\n")
+	git_sync_call = sync_mod._git
+	failed: list[bool] = []
+
+	def nothing_to_commit(*args, **kwargs):
+		if "commit" in args[1:] and not failed:
+			failed.append(True)
+			raise subprocess.CalledProcessError(
+				1, ["git", "commit"],
+				output="On branch ai/sync-claude-live-copies\nnothing to commit, working tree clean\n", stderr="",
+			)
+		return git_sync_call(*args, **kwargs)
+
+	monkeypatch.setattr(sync_mod, "_git", nothing_to_commit)
+	assert sync_mod.sync(root, before, after, dry_run=False) == 1
+	output = capsys.readouterr().err
+	assert "CLAUDE_LIVE_SYNC error reason=git_stage_failed detail=" in output
+	assert "nothing_to_commit" in output
+	assert "detail=none" not in output
+
+
+def test_copy_template_to_live_keeps_executable_bit(tmp_path: Path) -> None:
+	root = _scratch_repo(tmp_path)
+	template = root / "workflow-templates/.claude/hooks/guard.py"
+	live = root / ".claude/hooks/guard.py"
+	template.write_text("v2\n", encoding="utf-8")
+	template.chmod(0o755)
+	past = time.time() - 3600
+	os.utime(template, (past, past))
+	sync_mod._copy_template_to_live(root, "hooks/guard.py")
+	assert live.read_text(encoding="utf-8") == "v2\n"
+	assert live.stat().st_mode & 0o111 == 0o111
+	assert live.stat().st_mtime_ns != template.stat().st_mtime_ns
 
 
 def _sync_repo(tmp_path: Path, monkeypatch) -> tuple[Path, Path]:

@@ -1,0 +1,3 @@
+<!-- agents: section="Stable log prefixes (contractual)" -->
+- `RUNNER_SCALER_PROBE` (`scripts/runner_scaler_health_probe.sh`, run by `.github/workflows/runner-scaler-health-probe.yml`; Refs #9725): one line per run, `RUNNER_SCALER_PROBE outcome=<up|down> prev=<up|down> change=<none|down|recovered> http=<code|000> attempts=<n> alert=<none|sent|failed|suppressed|unconfigured>`, or `RUNNER_SCALER_PROBE outcome=config_invalid reason=<url|state_file|number>` (exit 2). On `alert=failed` the previous state is kept, so the next run retries the alert; `alert=suppressed` means `ALERT_MSG_LEVEL` filtered the message.
+LOG_PREFIX.name=RUNNER_SCALER_PROBE

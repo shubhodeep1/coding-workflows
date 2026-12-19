@@ -10,6 +10,7 @@ Every other fix-up keeps today's routing (#9938, #10383, #10877).
 from __future__ import annotations
 
 import importlib.util
+import json
 import sys
 from pathlib import Path
 
@@ -219,3 +220,154 @@ def test_other_slash_tokens_still_keep_project_wave(instructions: str) -> None:
 def test_prompts_path_counts_as_runtime() -> None:
 	verdict = _verdict("descope", "Tighten prompts/mode-plan.txt and scripts/a.py")
 	assert actions._self_hosted_runtime_fixup(verdict, _ctx()) is True
+
+
+def test_hold_description_workflow_run(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
+	# Issue #11231: a met workflow_run hold resumes the item; hold-followup must
+	# describe the kind instead of refusing it (reason=followup_failed).
+	text = actions.hold_description("workflow_run", "release-gate.yml@main")
+	assert text == "a run of workflow `release-gate.yml` on `main` that started after the hold"
+	raw = {"repo": CONSUMER_REPO, "kind": "issue", "item": 7, "stop": "blocked", "labels": ["ai:blocked"], "tracking": None,
+		"has_plan": False, "linked_issue": None, "title": "T"}
+	context_file = tmp_path / "context.json"
+	context_file.write_text(json.dumps(raw), encoding="utf-8")
+	code = actions.main(["hold-followup", "--context-file", str(context_file), "--kind", "workflow_run", "--ref", "release-gate.yml@main"])
+	out = json.loads(capsys.readouterr().out)
+	assert code == 0, out
+	assert out["ops"] and any(text in json.dumps(op) for op in out["ops"]), out
+	with pytest.raises(actions.UsageError):
+		actions.hold_description("no_such_kind", "x")
+
+
+# ---------------------------------------------------------------------------
+# Issue #11273 (re-issue of #11203): integration lifetime-cap route. A project
+# failed by the integration lifetime cap is resumed, held on its integration PR
+# (pr_mergeable) or parked; it never yields an operator_step.
+# ---------------------------------------------------------------------------
+
+def _cap_state(**extra) -> dict:
+	state = {
+		"status": "failed",
+		"integration_sync_status": "failed",
+		"integration_sync_last_error": "lifetime dispatch cap (10) reached",
+		"final_merge_pr": 10954,
+		"integration_branch": "orchestrator/project-10892",
+		"integration_sync_conflict_files": [
+			".github/workflows/validation-refresh.yml", "scripts/stage_support_for_phase.sh",
+			"tests/test_heal_isolated_editor.py", "/judge_resume", "bad`name", "two\nlines", "../escape",
+		],
+	}
+	state.update(extra)
+	return state
+
+
+def _cap_ctx(kind: str = "project", stop: str = "project-failed", digest: bool = True) -> dict:
+	return actions._context({"repo": CONSUMER_REPO, "kind": kind, "item": 10892, "stop": stop, "needs_human_digest": digest})
+
+
+CLEAN = {"state": "open", "merged": False, "mergeable": True, "mergeable_state": "blocked", "base_ref": "main"}
+DIRTY = {"state": "open", "merged": False, "mergeable": False, "mergeable_state": "dirty", "base_ref": "main"}
+UNKNOWN = {"state": "open", "merged": False, "mergeable": None, "mergeable_state": "unknown", "base_ref": "main"}
+MERGED = {"state": "closed", "merged": True, "mergeable": None, "mergeable_state": "unknown", "base_ref": "main"}
+CLOSED = {"state": "closed", "merged": False, "mergeable": None, "mergeable_state": "unknown", "base_ref": "main"}
+BOTH = {"allowed": ["retry_budget", "descope", "operator_step", "wait"]}
+
+
+@pytest.mark.parametrize(
+	"case,state,facts,decision,route,reason,verdict",
+	[
+		("clean", _cap_state(), CLEAN, BOTH, "resume", "pr_mergeable", "retry_budget"),
+		("merged", _cap_state(), MERGED, BOTH, "resume", "pr_mergeable", "retry_budget"),
+		# No retry_budget: a resume would carry no new round, so it parks.
+		("clean_no_retry", _cap_state(), CLEAN, {"allowed": ["wait", "operator_step"]}, "park", "integration_cap_no_verdict", None),
+		("dirty", _cap_state(), DIRTY, BOTH, "hold", "pr_conflicting", "wait"),
+		("null_mergeable", _cap_state(), UNKNOWN, BOTH, "hold", "pr_state_unknown", "wait"),
+		("unread", _cap_state(), {}, BOTH, "hold", "pr_state_unknown", "wait"),
+		("closed", _cap_state(), CLOSED, BOTH, "park", "integration_cap_no_open_pr", None),
+		("no_pr", _cap_state(final_merge_pr=None), CLEAN, BOTH, "park", "integration_cap_no_open_pr", None),
+		("dirty_no_wait", _cap_state(), DIRTY, {"allowed": ["retry_budget", "operator_step"]}, "park", "integration_cap_no_verdict", None),
+		("clean_nothing", _cap_state(), CLEAN, {"allowed": ["operator_step", "descope"]}, "park", "integration_cap_no_verdict", None),
+		("other_error", _cap_state(integration_sync_last_error="judge escalated"), DIRTY, BOTH, "none", "not_lifetime_cap", None),
+		("not_failed", _cap_state(status="in_progress"), DIRTY, BOTH, "none", "not_integration_failed", None),
+	],
+)
+def test_integration_cap_route_classifies_resume_hold_park(case, state, facts, decision, route, reason, verdict) -> None:
+	result = actions.integration_cap_route(_cap_ctx(), state, facts, decision)
+	assert result["route"] == route, case
+	assert result["reason"] == reason, case
+	assert (result["verdict"] or {}).get("verdict") == verdict, case
+	# Never an operator step, never a placeholder variable.
+	dumped = json.dumps(result)
+	assert "operator_step" not in dumped and "_UNSET_OPERATOR_STEP" not in dumped, case
+	if route in ("resume", "hold", "park"):
+		text = result["merge_text"]
+		assert text.startswith("Conflicting files: .github/workflows/validation-refresh.yml, scripts/stage_support_for_phase.sh,"), case
+		# An unread PR leaves the base unknown: never assume `main`; the
+		# remote's default branch (origin/HEAD) keeps the command runnable.
+		base = "origin/main" if facts.get("base_ref") else "origin/HEAD"
+		assert f"git merge {base}`" in text and "orchestrator/project-10892" in text
+		assert ("git remote set-head origin --auto && " in text) is (not facts.get("base_ref"))
+		assert "<default branch>" not in text
+		# Crafted file names are dropped, not echoed.
+		assert "/judge_resume" not in text and "bad`name" not in text and "../escape" not in text and "\n" not in text
+	if verdict == "wait":
+		assert result["verdict"]["wait_for"] == {"kind": "pr_mergeable", "pr": 10954}
+	if verdict == "retry_budget":
+		# No git command in the instructions: they must pass the sandbox check.
+		assert "git" not in result["verdict"]["instructions"]
+		assert result["verdict"]["target_repo"] == "consumer"
+	if route == "park":
+		ops = result["ops"]
+		# The park op runs first, so a failed park leaves no park comment behind.
+		assert ops[0] == {"op": "needs_human", "issue": 10892, "kind": "project", "stop": "project-failed", "reason": reason}
+		assert ops[1]["op"] == "comment" and ops[1]["body"].startswith("## Unblock judge: integration cap")
+		assert not any(line.startswith("/") for line in ops[1]["body"].splitlines())
+		# The scan-throttle marker is the last line, so a parked project is not
+		# re-dispatched on every tick (unblock_scan.py recent_verdict).
+		assert ops[1]["body"].splitlines()[-1] == "<!-- ai:unblock-wait:v1 item=10892 reason=integration_cap_parked -->"
+		assert ops[1]["body"].splitlines()[-1] == actions.integration_cap_park_marker(10892)
+
+
+def test_integration_cap_route_only_for_project_failed_and_digest_off_pages() -> None:
+	for ctx in (_cap_ctx(stop="needs-human"), _cap_ctx(kind="issue")):
+		assert actions.integration_cap_route(ctx, _cap_state(), DIRTY, BOTH)["route"] == "none"
+	parked = actions.integration_cap_route(_cap_ctx(digest=False), _cap_state(), CLOSED, BOTH)
+	assert [op["op"] for op in parked["ops"]] == ["telegram", "comment"]
+	# No recorded files: the text says to run the merge to see them.
+	bare = actions.integration_cap_route(_cap_ctx(), _cap_state(integration_sync_conflict_files=None), DIRTY, BOTH)
+	assert "not recorded; run the merge below" in bare["merge_text"]
+	# An unexpected branch name is never echoed.
+	odd = actions.integration_cap_route(_cap_ctx(), _cap_state(integration_branch="main; rm -rf /"), DIRTY, BOTH)
+	assert "rm -rf" not in odd["merge_text"] and "the project's integration branch" in odd["merge_text"]
+
+
+def test_integration_cap_route_verdicts_pass_ledger_validation() -> None:
+	lspec = importlib.util.spec_from_file_location("unblock_ledger_cap_11273", ROOT / "scripts" / "unblock_ledger.py")
+	ledger = importlib.util.module_from_spec(lspec)
+	lspec.loader.exec_module(ledger)
+	decision = {"item": 10892, "stop": "project-failed", "fingerprint": FP, "next_round": 1, "terminal": False,
+		"allowed": ["retry_budget", "descope", "operator_step", "wait"], "holds_met": ["pr_mergeable:10954"]}
+	for facts in (CLEAN, DIRTY):
+		verdict = actions.integration_cap_route(_cap_ctx(), _cap_state(), facts, decision)["verdict"]
+		normalised = ledger.validate(verdict, decision, CONSUMER_REPO, sandbox_check=True)
+		assert normalised["verdict"] == verdict["verdict"]
+	# A repeat pr_mergeable wait on a condition met before is allowed (#11273 D4).
+	assert normalised["hold_kind"] == "pr_mergeable" and normalised["hold_ref"] == "10954"
+
+
+def test_integration_cap_hold_followup_posts_judge_resume() -> None:
+	assert actions.hold_description("pr_mergeable", "10954") == "pull request #10954 merging without conflicts"
+	ops = actions.reset_ops(_cap_ctx(), f"waited for {actions.hold_description('pr_mergeable', '10954')}")
+	assert ops == [{"op": "comment", "issue": 10892, "body": "/judge_resume --reset-recovery"}]
+
+
+def test_integration_cap_hold_reason_keeps_the_merge_command_within_the_ledger_cut() -> None:
+	"""#11273 review: the lead sentence plus the merge text must fit the
+	ledger's 1200-character cut, so file names are dropped, not the command."""
+	long_files = [f"dir{i:02d}/" + "x" * 150 + ".py" for i in range(20)]
+	for facts in (DIRTY, UNKNOWN):
+		result = actions.integration_cap_route(_cap_ctx(), _cap_state(integration_sync_conflict_files=long_files), facts, BOTH)
+		reason = result["verdict"]["reason"]
+		assert len(reason) <= actions.INTEGRATION_CAP_TEXT_MAX
+		assert reason.endswith("then push `orchestrator/project-10892`.")
+		assert "git merge origin/main`" in reason and ", and more." in reason

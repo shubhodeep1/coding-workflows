@@ -22,6 +22,13 @@ Rules:
   be partial: a plan whose text could not be read has no section. Apply the
   absent-block rule to every path the description references that has no
   `--- plan: <path>` section, and name each such path in `project_summary`.
+- Superseded plan items: a plan item dropped on purpose carries the marker
+  `<!-- orchestrator-item: id=<item-id> status=superseded|do-not-implement -->`
+  (one per item id, outside code fences). A section whose heading or first
+  non-empty line starts with "Superseded" or "Do not implement" counts the
+  same for every item id it names, except the replacement ("Superseded by
+  <id>"). Do not emit an issue for such an item; the project judge skips it,
+  and any wave issue closed as not planned.
 - Each issue must be self-contained: its body must have enough context for
   the AI pipeline (clarify → plan → implement → review) to handle it
   without knowledge of sibling issues.

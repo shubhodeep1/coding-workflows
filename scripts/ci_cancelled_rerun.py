@@ -118,6 +118,22 @@ delta final CI run failed only on tests the pull request adds or changes, or
 head back to review instead of dispatching the full suite. At most one jobs
 GET, DELTA_OWN_MAX_FAILED_JOBS (4) log GETs and DELTA_OWN_MAX_FILE_PAGES (3)
 `pulls/<n>/files` pages (one when the PR has 100 files or fewer).
+`classify-delta-foreign --repo <o/r> --run-id <id> --pr <n> --changed-files <n>
+--base <ref> [--workflow <file>] [--attempt <n>]` (issue #10925) runs the same
+analysis and, on `foreign_test`, compares the failing tests with the base's
+newest finished push or scheduled run, which must be green: `rerun tests=<n>
+base_run=<id>` (attempt 1) or `handback tests=<n> base_run=<id>` (attempt 2 or
+later, every failing test also failed on attempt 1) when every failing test
+passed there, else `full_run reason=<token>`; the other classify-delta-own
+answers are printed unchanged. Extra reads: one base runs listing, one base
+jobs GET, at most DELTA_FOREIGN_MAX_BASE_LOGS (4) base log GETs (none for a
+full-suite base) and, on attempt 2 or later, one attempt-1 jobs GET and at
+most 4 attempt-1 log GETs.
+`delta-foreign-rerun --repo <o/r> --run-id <id> --pr <n>` (issue #10925,
+called by _pr_final_ci_delta_foreign_rerun in scripts/pr_checks_lib.sh) sends the one
+`rerun-failed-jobs` POST a deferred delta run's `final-ci-failed` notice asks
+for and prints `posted`, `in_flight` or `skip reason=<token>`: one attempt-1
+jobs GET, one annotations GET, the POST, and one run GET when it is refused.
 """
 
 from __future__ import annotations
@@ -754,7 +770,11 @@ def rerun_failed_jobs(repo: str, run_id: int) -> bool:
 		return False
 	# A refused startup_failure (often no failed job exists) is not a
 	# license to rerun the entire workflow. Never print the response body.
-	return result.returncode == 0 and bool(re.match(r"HTTP/\S+ 201\b", result.stdout))
+	sent = result.returncode == 0 and bool(re.match(r"HTTP/\S+ 201\b", result.stdout))
+	if sent:
+		# Issue #11421: the self-hosted backstop skips a run re-run this tick.
+		_RERUN_SENT_RUN_IDS.add(run_id)
+	return sent
 
 
 
@@ -865,6 +885,16 @@ def budget_deferral_noticed(repo: str, check_run_id: int, pr_number: int) -> boo
 	One annotations GET (issue #10440 review). Read and shape errors raise
 	ValueError like failure_annotations. Annotation text is never logged.
 	"""
+	return _final_ci_notice_present(repo, check_run_id, BUDGET_DEFERRAL_NOTICE.format(number=pr_number))
+
+
+def _final_ci_notice_present(repo: str, check_run_id: int, expected: str) -> bool:
+	"""True when the check run carries a `notice` annotation whose text is exactly <expected>.
+
+	One annotations GET (budget deferral, issue #10440; delta-foreign re-run,
+	issue #10925). Read and shape errors raise ValueError like
+	failure_annotations. Annotation text is never logged.
+	"""
 	result = subprocess.run(
 		["gh", "api", "-X", "GET", f"repos/{repo}/check-runs/{check_run_id}/annotations",
 			"-f", "per_page=100"],
@@ -880,7 +910,6 @@ def budget_deferral_noticed(repo: str, check_run_id: int, pr_number: int) -> boo
 			not isinstance(item, dict) or not isinstance(item.get("message"), str)
 			or not isinstance(item.get("annotation_level"), str) for item in payload):
 		raise ValueError("annotations_unreadable")
-	expected = BUDGET_DEFERRAL_NOTICE.format(number=pr_number)
 	return any(item["annotation_level"] == "notice" and item["message"].strip() == expected for item in payload)
 
 
@@ -1202,7 +1231,13 @@ def process(prs: list, repo: str, enabled: bool, dry_run: bool, head_filter: str
 			for run in list_runs(repo, status)
 			if not _is_wedged_queued(run, active_now_epoch, "ci_cancelled_rerun")
 		]
+		# Issue #11421: the self-hosted backstop reuses these listings (§14).
+		_CI_BACKSTOP_LISTINGS["completed"] = completed
+		_CI_BACKSTOP_LISTINGS["active"] = active
 		current_heads = {} if dry_run else current_pr_heads(repo)
+		if not dry_run:
+			# The backstop's completed arm re-runs only a current head (issue #11421).
+			_CI_BACKSTOP_LISTINGS["heads"] = current_heads
 	except (ValueError, OSError, subprocess.TimeoutExpired) as exc:
 		reason = str(exc) if isinstance(exc, ValueError) else "api_unavailable"
 		for pr in eligible:
@@ -1383,10 +1418,11 @@ def _heal_lib() -> object:
 	return module
 
 
-def red_base_run_id(repo: str, workflow: str, base: str) -> int | None:
-	"""Id of the red run that currently decides the base's CI state, else None.
+def _base_ci_runs(repo: str, workflow: str, base: str) -> list[dict]:
+	"""The base's finished push and scheduled runs of <workflow>, oldest first.
 
-	Raises ValueError when the listing cannot be read.
+	One runs listing (the newest 30 completed runs). Cancelled, skipped and
+	neutral runs are left out. Raises ValueError when the listing cannot be read.
 	"""
 	result = subprocess.run(
 		["gh", "api", "-X", "GET", f"repos/{repo}/actions/workflows/{workflow}/runs",
@@ -1405,6 +1441,26 @@ def red_base_run_id(repo: str, workflow: str, base: str) -> int | None:
 		and run.get("head_branch") == base
 		and run.get("conclusion") not in ("cancelled", "skipped", "neutral", "", None)]
 	done.sort(key=lambda run: (str(run.get("updated_at") or run.get("created_at") or ""), str(run.get("created_at") or "")))
+	return done
+
+
+def newest_base_run(repo: str, workflow: str, base: str) -> dict | None:
+	"""The base's newest finished push or scheduled run (the listing's run object), else None (issue #10925).
+
+	Raises ValueError when the listing cannot be read.
+	"""
+	done = _base_ci_runs(repo, workflow, base)
+	if not done or not positive_number(done[-1].get("id")):
+		return None
+	return done[-1]
+
+
+def red_base_run_id(repo: str, workflow: str, base: str) -> int | None:
+	"""Id of the red run that currently decides the base's CI state, else None.
+
+	Raises ValueError when the listing cannot be read.
+	"""
+	done = _base_ci_runs(repo, workflow, base)
 	red = next((run for run in reversed(done) if run.get("conclusion") != "success"), None)
 	if red is None or not positive_number(red.get("id")):
 		return None
@@ -1460,6 +1516,31 @@ def _failed_test_jobs(jobs: list[dict], strict: bool = True) -> dict[str, dict] 
 	return failed
 
 
+def _job_log_text(repo: str, job_id: int) -> str:
+	"""The job's raw log as text (one log GET). Raises ValueError("log_unreadable")."""
+	result = subprocess.run(
+		["gh", "api", f"repos/{repo}/actions/jobs/{job_id}/logs"],
+		capture_output=True, timeout=60, check=False,
+	)
+	if result.returncode != 0 or len(result.stdout) > INHERITED_MAX_LOG_BYTES:
+		raise ValueError("log_unreadable")
+	return result.stdout.decode("utf-8", errors="replace")
+
+
+def _job_failing_found(repo: str, job_id: int, heal: object) -> dict:
+	"""extract_failing_tests result for the job's log. Raises ValueError when unreadable."""
+	result = subprocess.run(
+		["gh", "api", f"repos/{repo}/actions/jobs/{job_id}/logs"],
+		capture_output=True, timeout=60, check=False,
+	)
+	if result.returncode != 0 or len(result.stdout) > INHERITED_MAX_LOG_BYTES:
+		raise ValueError("log_unreadable")
+	text = result.stdout.decode("utf-8", errors="replace")
+	kept = "\n".join(line for line in text.split("\n") if any(hint in line for hint in INHERITED_LOG_LINE_HINTS))
+	found = heal.extract_failing_tests(kept)
+	return found if isinstance(found, dict) else {}
+
+
 def job_failing_tests(repo: str, job_id: int, heal: object, unexplained: re.Pattern | None = None) \
 		-> tuple[set[str], bool]:
 	"""(failing test ids the job log names, list complete). Raises ValueError when unreadable.
@@ -1468,13 +1549,7 @@ def job_failing_tests(repo: str, job_id: int, heal: object, unexplained: re.Patt
 	log, a failure the parser cannot name is present and the list is reported
 	incomplete.
 	"""
-	result = subprocess.run(
-		["gh", "api", f"repos/{repo}/actions/jobs/{job_id}/logs"],
-		capture_output=True, timeout=60, check=False,
-	)
-	if result.returncode != 0 or len(result.stdout) > INHERITED_MAX_LOG_BYTES:
-		raise ValueError("log_unreadable")
-	text = result.stdout.decode("utf-8", errors="replace")
+	text = _job_log_text(repo, job_id)
 	kept = "\n".join(line for line in text.split("\n") if any(hint in line for hint in INHERITED_LOG_LINE_HINTS))
 	found = heal.extract_failing_tests(kept)
 	names, pairs = list(found.get("names") or []), list(found.get("pairs") or [])
@@ -1585,6 +1660,95 @@ def classify_inherited_cli(argv: list[str]) -> int:
 	return 0
 
 
+# failing-test-files (issue #11000): the review-blocked judge's base-sync try
+# names the test files that failed on a red head, so it can tell whether the
+# base branch changed one of them. Bounds: at most 3 job logs
+# (FAILING_TEST_FILES_MAX_JOBS) and at most 2 jobs listings, the latter only
+# when no job id is given. Log text is untrusted: only paths matching
+# FAILING_TEST_FILE_PATTERN (no `..`) are printed, and the caller compares
+# them for exact equality with GitHub's compare file list.
+FAILING_TEST_FILES_MAX_JOBS = 3
+FAILING_TEST_FILES_MAX_RUNS = 2
+FAILING_TEST_FILE_PATTERN = re.compile(r"tests/[A-Za-z0-9_./-]+\.py\Z")
+FAILING_TEST_FILES_ID_PATTERN = re.compile(r"[1-9][0-9]{0,19}\Z")
+
+
+def _failing_test_file(item: object) -> str:
+	"""The `tests/...py` file part of a failing-test entry, else ""."""
+	path = str(item or "").split("::", 1)[0].strip()
+	if FAILING_TEST_FILE_PATTERN.match(path) and ".." not in path:
+		return path
+	return ""
+
+
+def failing_test_files_cli(argv: list[str]) -> int:
+	"""`failing-test-files --repo <o/r> [--job-id <id>]... [--run-id <id>]...`.
+
+	Prints each distinct failing `tests/...py` file (sorted) on stdout and one
+	`FAILING_TEST_FILES jobs=<n> unreadable=<n> files=<n>` line on stderr.
+	With job ids, reads at most 3 of their logs; otherwise lists the latest
+	attempt of at most 2 runs and reads the logs of at most 3 failed,
+	non-aggregate jobs. Always returns 0; invalid input or a missing parser
+	prints nothing on stdout.
+	"""
+	repo = ""
+	job_ids: list[int] = []
+	run_ids: list[int] = []
+	args = list(argv)
+	while args:
+		flag = args.pop(0)
+		if flag not in ("--repo", "--job-id", "--run-id") or not args:
+			print("FAILING_TEST_FILES jobs=0 unreadable=0 files=0 reason=invalid_input", file=sys.stderr)
+			return 0
+		value = args.pop(0)
+		if flag == "--repo":
+			repo = value
+			continue
+		if not FAILING_TEST_FILES_ID_PATTERN.match(value):
+			print("FAILING_TEST_FILES jobs=0 unreadable=0 files=0 reason=invalid_input", file=sys.stderr)
+			return 0
+		target = job_ids if flag == "--job-id" else run_ids
+		if int(value) not in target:
+			target.append(int(value))
+	if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo) or ".." in repo:
+		print("FAILING_TEST_FILES jobs=0 unreadable=0 files=0 reason=invalid_input", file=sys.stderr)
+		return 0
+	heal = _heal_lib()
+	if heal is None:
+		print("FAILING_TEST_FILES jobs=0 unreadable=0 files=0 reason=parser_unavailable", file=sys.stderr)
+		return 0
+	selected = job_ids[:FAILING_TEST_FILES_MAX_JOBS]
+	unreadable = 0
+	if not selected:
+		for run_id in run_ids[:FAILING_TEST_FILES_MAX_RUNS]:
+			try:
+				failed = _failed_test_jobs(_latest_attempt_jobs(repo, run_id), strict=False) or {}
+			except (ValueError, OSError, subprocess.TimeoutExpired):
+				unreadable += 1
+				continue
+			for job in failed.values():
+				if len(selected) >= FAILING_TEST_FILES_MAX_JOBS:
+					break
+				if int(job["id"]) not in selected:
+					selected.append(int(job["id"]))
+	files: set[str] = set()
+	for job_id in selected:
+		try:
+			found = _job_failing_found(repo, job_id, heal)
+		except (ValueError, OSError, subprocess.TimeoutExpired):
+			unreadable += 1
+			continue
+		for key in ("files", "pairs"):
+			for item in found.get(key) or []:
+				path = _failing_test_file(item)
+				if path:
+					files.add(path)
+	for path in sorted(files):
+		print(path)
+	print(f"FAILING_TEST_FILES jobs={len(selected)} unreadable={unreadable} files={len(files)}", file=sys.stderr)
+	return 0
+
+
 # `classify-delta-own` answers one question for scripts/review_final_ci_failed.sh
 # (issue #10916): did this failed delta final CI run (`CI [pr:<n>] [delta]`)
 # fail only on tests the pull request itself adds or changes? Then the full
@@ -1688,47 +1852,58 @@ def pr_test_file_changes(repo: str, pr: int, changed_files: int) -> tuple[dict[s
 	return defined, added
 
 
-def classify_delta_own(repo: str, run_id: int, pr: int, changed_files: int, attempt: int = 1) -> str:
-	"""`own_tests tests=<n>` or `not_own reason=<token>` (see the block comment above)."""
+def _delta_own_detail(repo: str, run_id: int, pr: int, changed_files: int, attempt: int = 1) \
+		-> tuple[str, dict[str, dict], dict[str, set[str]]]:
+	"""(classify_delta_own verdict, failed jobs by name, failing tests by failed job name).
+
+	The two dicts are as far as the analysis got: complete for every failed
+	job whenever the verdict is `not_own reason=foreign_test ...` or
+	`own_tests ...` (classify-delta-foreign, issue #10925, reuses them so the
+	run's own jobs and logs are read once).
+	"""
 	started_at = time.monotonic()
+	failed: dict[str, dict] = {}
+	tests_by_name: dict[str, set[str]] = {}
 	try:
 		try:
-			failed = _failed_test_jobs(list_run_jobs(repo, run_id, ignore_job_names=("final-ci-failed",), attempt=attempt))
+			listed = _failed_test_jobs(list_run_jobs(repo, run_id, ignore_job_names=("final-ci-failed",), attempt=attempt))
 		except ValueError:
-			return "not_own reason=jobs_unreadable"
-		if failed is None:
-			return "not_own reason=non_test_failure"
+			return "not_own reason=jobs_unreadable", failed, tests_by_name
+		if listed is None:
+			return "not_own reason=non_test_failure", failed, tests_by_name
+		failed = listed
 		if not failed or len(failed) > DELTA_OWN_MAX_FAILED_JOBS:
-			return "not_own reason=failed_job_count"
+			return "not_own reason=failed_job_count", failed, tests_by_name
 		heal = _heal_lib()
 		if heal is None:
-			return "not_own reason=parser_unavailable"
+			return "not_own reason=parser_unavailable", failed, tests_by_name
 		tests_by_job: list[set[str]] = []
-		for job in failed.values():
+		for job_name, job in failed.items():
 			if time.monotonic() - started_at > DELTA_OWN_READ_START_LIMIT_SECONDS:
-				return "not_own reason=time_budget"
+				return "not_own reason=time_budget", failed, tests_by_name
 			try:
 				tests, complete = job_failing_tests(repo, int(job["id"]), heal, unexplained=DELTA_OWN_UNEXPLAINED)
 			except ValueError:
-				return "not_own reason=log_unreadable"
+				return "not_own reason=log_unreadable", failed, tests_by_name
 			if not tests:
 				# A job whose only failed step is not a test step is a non-test
 				# failure (lint, build, setup); a test step naming no test is `no_tests`.
 				# ci.yml's "Select the delta tests" step selects but runs no tests.
 				delta_own_failed_step = _single_failed_step(job).lower()
 				if "test" not in delta_own_failed_step or delta_own_failed_step.startswith("select "):
-					return "not_own reason=non_test_failure"
-				return "not_own reason=no_tests"
+					return "not_own reason=non_test_failure", failed, tests_by_name
+				return "not_own reason=no_tests", failed, tests_by_name
 			if not complete:
-				return "not_own reason=tests_incomplete"
+				return "not_own reason=tests_incomplete", failed, tests_by_name
 			tests_by_job.append(tests)
+			tests_by_name[job_name] = tests
 		try:
 			defined, added = pr_test_file_changes(repo, pr, changed_files)
 		except ValueError as exc:
 			reason = str(exc)
 			if reason not in ("too_many_files", "files_unreadable", "patch_unavailable"):
 				reason = "files_unreadable"
-			return f"not_own reason={reason}"
+			return f"not_own reason={reason}", failed, tests_by_name
 		defined_anywhere = set().union(*defined.values()) if defined else set()
 		total = 0
 		for tests in tests_by_job:
@@ -1746,12 +1921,17 @@ def classify_delta_own(repo: str, run_id: int, pr: int, changed_files: int, atte
 				elif bare and (bare in defined_anywhere or bare in own_pair_names):
 					continue
 				name = DELTA_OWN_NAME_UNSAFE.sub("", test)[:120]
-				return f"not_own reason=foreign_test name={name}"
+				return f"not_own reason=foreign_test name={name}", failed, tests_by_name
 			# A pytest line yields a name and a file::name pair for one test; count it once.
 			total += len({test for test in tests if "::" in test}) or len(tests)
 	except (OSError, subprocess.TimeoutExpired):
-		return "not_own reason=read_failed"
-	return f"own_tests tests={total}"
+		return "not_own reason=read_failed", failed, tests_by_name
+	return f"own_tests tests={total}", failed, tests_by_name
+
+
+def classify_delta_own(repo: str, run_id: int, pr: int, changed_files: int, attempt: int = 1) -> str:
+	"""`own_tests tests=<n>` or `not_own reason=<token>` (see the block comment above)."""
+	return _delta_own_detail(repo, run_id, pr, changed_files, attempt=attempt)[0]
 
 
 def classify_delta_own_cli(argv: list[str]) -> int:
@@ -1777,6 +1957,363 @@ def classify_delta_own_cli(argv: list[str]) -> int:
 		return 0
 	print(classify_delta_own(values["--repo"], int(values["--run-id"]), int(values["--pr"]),
 		int(values["--changed-files"]), attempt=int(values["--attempt"])))
+	return 0
+
+
+# `classify-delta-foreign` (issue #10925) extends classify-delta-own for
+# scripts/review_final_ci_failed.sh: a failed delta final CI run that failed
+# on a test the pull request does not add or change (`foreign_test`) gets one
+# re-run of its failed jobs instead of the full suite when the base branch's
+# own CI ran every failing test green, and goes back to review when that
+# re-run (attempt 2) fails again.
+#
+# It runs the classify-delta-own analysis in the same process (the run's jobs
+# and logs are read once) and prints exactly one line:
+#   - `own_tests tests=<n>` and every `not_own reason=<token>` other than
+#     `foreign_test` verbatim (the #10916 answers, unchanged);
+#   - `rerun tests=<n> base_run=<id>` on attempt 1 and
+#     `handback tests=<n> base_run=<id>` on attempt 2 or later, when every
+#     check below holds;
+#   - otherwise `full_run reason=<token>`, which keeps today's full run.
+# Checks, in order:
+#   1. The base is a branch with push CI (INHERITED_BASE_PATTERN) and has a
+#      finished push or scheduled run of <workflow> (`base_missing`); the
+#      newest one is used, and it must have concluded `success` (`base_red`:
+#      a red or missing base keeps the full run).
+#   2. Full-suite base: when that run is scheduled, or no job of the delta
+#      selection (DELTA_FOREIGN_DELTA_JOB_PREFIX) ran in it, or the delta job
+#      asked for the full suite (`full_required=true`: every job of
+#      DELTA_FOREIGN_FULL_SUITE_JOB_FAMILIES ran in the same run), it ran the
+#      full suite, which runs every test file (tests/test_ci_wires_every_test_file.py).
+#      Its CI pytest calls use `-q`, which names no passing test, so its green
+#      result is the evidence: every non-skipped job must have succeeded
+#      (`base_red_for_test`) and at least one must have run
+#      (`test_not_in_base`). A `foreign_test` is defined on a line the pull
+#      request does not change, so the base has it. No base log is read.
+#   3. Otherwise (a push run that ran only the delta selection), each failed
+#      job of the run has a non-skipped job of the same name in that base run,
+#      else the non-skipped jobs of its matrix family (`_job_family`); none
+#      answers `test_not_in_base`. A matched job that did not succeed answers
+#      `base_red_for_test`. More than DELTA_FOREIGN_MAX_BASE_LOGS matched jobs
+#      answer `test_not_in_base`.
+#   4. Each matched job's log reads (`log_unreadable`); no base log read
+#      starts after DELTA_FOREIGN_READ_START_LIMIT_SECONDS (`time_budget`).
+#   5. Every failing test is named as passed by those logs
+#      (DELTA_FOREIGN_PASS_PATTERNS: the script runner's `PASS <name>`, a JSON
+#      `"status": "pass"` record, pytest or unittest verbose) and never as
+#      failed (`base_red_for_test`); a test with no pass line answers
+#      `test_not_in_base`. A `file::name` id needs that exact pair, or its bare
+#      name passed with no pass line binding that name to another file.
+#   6. On attempt 2 or later, every failing test must also have failed on
+#      attempt 1 of the same run ("fails again on the same tests"); a new
+#      failing test answers `tests_changed`. Attempt 1's failed jobs and logs
+#      are read again for this (one jobs GET and at most
+#      DELTA_OWN_MAX_FAILED_JOBS log GETs, attempt 2 or later only).
+# Read errors answer `full_run reason=read_failed`.
+# API reads beyond classify-delta-own: one base runs listing, one base jobs
+# GET and at most DELTA_FOREIGN_MAX_BASE_LOGS base log GETs (none for a
+# full-suite base), plus the attempt-1 reads of check 6.
+#
+# The re-run itself cannot be requested from inside the run (GitHub refuses
+# to re-run a run that is still in progress, and `final-ci-failed` is part of
+# it). The in-run job writes DELTA_FOREIGN_RERUN_NOTICE as a `::notice::` on
+# the `final-ci-failed` job instead, and `delta-foreign-rerun` sends the
+# `rerun-failed-jobs` POST from _pr_ensure_final_ci (scripts/pr_checks_lib.sh)
+# once the run has finished, at the point that would otherwise dispatch the
+# full run, and from the merge-lease eligibility check, so a lease holder is
+# not revoked while its deferred re-run is still unsent. Keep the text in
+# sync with scripts/review_final_ci_failed.sh.
+DELTA_FOREIGN_MAX_BASE_LOGS = 4
+DELTA_FOREIGN_DELTA_JOB_PREFIX = "tests-main-delta"
+# The test jobs ci.yml gates on `needs.tests-main-delta.outputs.full_required
+# == 'true'` on a push to main (check 2): when every one of them ran, the delta
+# job asked for the full suite and the run is a full-suite run. A family
+# missing from a run (renamed or removed) keeps the log path (the safe side).
+DELTA_FOREIGN_FULL_SUITE_JOB_FAMILIES = ("tests-hooks-and-orchestrator", "tests-heal-plan-and-validation",
+	"tests-promote-stall-and-review", "tests-release-and-log-analysis", "orchestrate-poll",
+	"tests-system-python", "tests-sandbox-python")
+DELTA_FOREIGN_READ_START_LIMIT_SECONDS = 80
+DELTA_FOREIGN_RERUN_NOTICE = ("The delta final CI run for PR #{number} failed only on tests that pass on its "
+	"base branch; the next final-CI check re-runs its failed jobs once instead of dispatching the full suite.")
+DELTA_FOREIGN_LOG_TIMESTAMP = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z[ \t]?", re.MULTILINE)
+# Each pattern's groups are (file or None, test name); the name drops any
+# `[param]` suffix and class, like workflow_failure_heal.extract_failing_tests.
+DELTA_FOREIGN_PASS_PATTERNS = (
+	re.compile(r"^[ \t]*PASS[ \t]+()(test_[A-Za-z0-9_]{1,160})\b", re.MULTILINE),
+	re.compile(r'"test_name"\s*:\s*"()(test_[A-Za-z0-9_]{1,160})(?:\[[^"\]]{0,200}\])?"\s*,\s*"status"\s*:\s*"pass"'),
+	re.compile(r'"status"\s*:\s*"pass"\s*,\s*"test_name"\s*:\s*"()(test_[A-Za-z0-9_]{1,160})(?:\[[^"\]]{0,200}\])?"'),
+	re.compile(r"^[ \t]*(tests/[A-Za-z0-9_./-]{1,200}\.py)::(?:[A-Za-z_][A-Za-z0-9_]{0,160}::)?"
+		r"(test_[A-Za-z0-9_]{1,160})(?:\[[^\]\n]{0,200}\])?[ \t]+PASSED\b", re.MULTILINE),
+	re.compile(r"^[ \t]*()(test_[A-Za-z0-9_]{1,160}) \([A-Za-z0-9_.]{1,300}\)(?: \.\.\.)? ok[ \t]*$", re.MULTILINE),
+)
+
+
+def job_test_outcomes(repo: str, job_id: int, heal: object) -> tuple[set[str], set[str], set[str]]:
+	"""(passed bare names, passed `file::name` pairs, failing test ids) from one job log read.
+
+	Raises ValueError("log_unreadable"). The log is untrusted text: it is
+	only matched against the bounded patterns above and never printed.
+	"""
+	text = _job_log_text(repo, job_id)
+	cleaned = DELTA_FOREIGN_LOG_TIMESTAMP.sub("", text)
+	passed_bare: set[str] = set()
+	passed_pairs: set[str] = set()
+	for pattern in DELTA_FOREIGN_PASS_PATTERNS:
+		for match in pattern.finditer(cleaned):
+			test_file, name = match.group(1), match.group(2)
+			passed_bare.add(name)
+			if test_file:
+				passed_pairs.add(f"{test_file}::{name}")
+	kept = "\n".join(line for line in text.split("\n") if any(hint in line for hint in INHERITED_LOG_LINE_HINTS))
+	found = heal.extract_failing_tests(kept)
+	failed_ids = set(found.get("names") or []) | set(found.get("pairs") or [])
+	return passed_bare, passed_pairs, failed_ids
+
+
+def _delta_foreign_test_on_base(test: str, passed_bare: set[str], passed_pairs: set[str], failed_ids: set[str]) -> str:
+	""""passed", "red" or "absent" for one failing test id against the base logs."""
+	bare = _delta_own_bare_name(test)
+	if not bare:
+		return "absent"
+	if test in failed_ids or bare in failed_ids or any(item.rsplit("::", 1)[-1] == bare for item in failed_ids):
+		return "red"
+	if "::" in test:
+		pair = f"{test.split('::', 1)[0]}::{bare}"
+		if pair in passed_pairs:
+			return "passed"
+		if bare in passed_bare and not any(item.rsplit("::", 1)[-1] == bare for item in passed_pairs):
+			return "passed"
+		return "absent"
+	return "passed" if bare in passed_bare else "absent"
+
+
+def _delta_foreign_attempt_one_tests(repo: str, run_id: int, heal: object, started_at: float) -> set[str] | str:
+	"""Failing test ids of attempt 1 of the run (every failed job), else a `full_run` reason token.
+
+	One jobs GET and at most DELTA_OWN_MAX_FAILED_JOBS log GETs (issue #10925,
+	check 6). A failed job list the parser cannot name completely answers
+	`tests_changed`, so only a fully named attempt 1 can vouch for attempt 2.
+	"""
+	try:
+		listed = _failed_test_jobs(list_run_jobs(repo, run_id, ignore_job_names=(FINAL_CI_FAILED_JOB_NAME,), attempt=1))
+	except ValueError:
+		return "log_unreadable"
+	if not listed or len(listed) > DELTA_OWN_MAX_FAILED_JOBS:
+		return "tests_changed"
+	found: set[str] = set()
+	for job in listed.values():
+		if time.monotonic() - started_at > DELTA_FOREIGN_READ_START_LIMIT_SECONDS:
+			return "time_budget"
+		try:
+			tests, complete = job_failing_tests(repo, int(job["id"]), heal, unexplained=DELTA_OWN_UNEXPLAINED)
+		except ValueError:
+			return "log_unreadable"
+		if not tests or not complete:
+			return "tests_changed"
+		found |= tests
+	return found
+
+
+def classify_delta_foreign(repo: str, run_id: int, pr: int, changed_files: int, base: str,
+		workflow: str = "ci.yml", attempt: int = 1) -> str:
+	"""One verdict line (see the block comment above)."""
+	started_at = time.monotonic()
+	verdict, failed, tests_by_name = _delta_own_detail(repo, run_id, pr, changed_files, attempt=attempt)
+	if not verdict.startswith("not_own reason=foreign_test"):
+		return verdict
+	if not failed or set(failed) != set(tests_by_name):
+		return "full_run reason=tests_incomplete"
+	if not INHERITED_BASE_PATTERN.match(base) or ".." in base:
+		return "full_run reason=base_missing"
+	try:
+		try:
+			base_info = newest_base_run(repo, workflow, base)
+		except ValueError:
+			return "full_run reason=base_missing"
+		if base_info is None or int(base_info["id"]) == run_id:
+			return "full_run reason=base_missing"
+		base_run = int(base_info["id"])
+		# A red base keeps the full run (issue #10925: "main's run is red or missing").
+		if base_info.get("conclusion") != "success":
+			return "full_run reason=base_red"
+		try:
+			base_jobs = [job for job in _latest_attempt_jobs(repo, base_run)
+				if job["name"] not in INHERITED_AGGREGATE_JOBS]
+		except ValueError:
+			return "full_run reason=base_missing"
+		ran_jobs = [job for job in base_jobs if job["conclusion"] != "skipped"]
+		heal = _heal_lib()
+		if heal is None:
+			return "full_run reason=read_failed"
+		total = 0
+		ran_families = {_job_family(job["name"]) for job in ran_jobs}
+		full_suite = base_info.get("event") == "schedule" \
+			or not any(job["name"].startswith(DELTA_FOREIGN_DELTA_JOB_PREFIX) for job in ran_jobs) \
+			or all(family in ran_families for family in DELTA_FOREIGN_FULL_SUITE_JOB_FAMILIES)
+		if full_suite:
+			# Check 2: a green full-suite run vouches for every test it runs.
+			if not ran_jobs:
+				return "full_run reason=test_not_in_base"
+			if any(job["conclusion"] != "success" for job in ran_jobs):
+				return "full_run reason=base_red_for_test"
+			for tests in tests_by_name.values():
+				# A pytest line yields a name and a file::name pair for one test; count it once.
+				total += len({test for test in tests if "::" in test}) or len(tests)
+		else:
+			matches: dict[str, list[dict]] = {}
+			base_job_ids: list[int] = []
+			for name in failed:
+				# Skipped jobs are dropped first, so a skipped same-name job
+				# does not hide its matrix family.
+				matched = [job for job in ran_jobs if job["name"] == name] \
+					or [job for job in ran_jobs if _job_family(job["name"]) == _job_family(name)]
+				if not matched:
+					return "full_run reason=test_not_in_base"
+				if any(job["conclusion"] != "success" for job in matched):
+					return "full_run reason=base_red_for_test"
+				matches[name] = matched
+				for job in matched:
+					if int(job["id"]) not in base_job_ids:
+						base_job_ids.append(int(job["id"]))
+			if len(base_job_ids) > DELTA_FOREIGN_MAX_BASE_LOGS:
+				return "full_run reason=test_not_in_base"
+			outcomes: dict[int, tuple[set[str], set[str], set[str]]] = {}
+			for name, tests in tests_by_name.items():
+				passed_bare: set[str] = set()
+				passed_pairs: set[str] = set()
+				failed_ids: set[str] = set()
+				for job in matches[name]:
+					job_id = int(job["id"])
+					if job_id not in outcomes:
+						if time.monotonic() - started_at > DELTA_FOREIGN_READ_START_LIMIT_SECONDS:
+							return "full_run reason=time_budget"
+						try:
+							outcomes[job_id] = job_test_outcomes(repo, job_id, heal)
+						except ValueError:
+							return "full_run reason=log_unreadable"
+					passed_bare |= outcomes[job_id][0]
+					passed_pairs |= outcomes[job_id][1]
+					failed_ids |= outcomes[job_id][2]
+				states = {_delta_foreign_test_on_base(test, passed_bare, passed_pairs, failed_ids) for test in tests}
+				if "red" in states:
+					return "full_run reason=base_red_for_test"
+				if "absent" in states:
+					return "full_run reason=test_not_in_base"
+				# A pytest line yields a name and a file::name pair for one test; count it once.
+				total += len({test for test in tests if "::" in test}) or len(tests)
+		if attempt > 1:
+			# Check 6: hand back only when attempt 2 fails again on tests that
+			# already failed on attempt 1; anything new keeps the full run.
+			first = _delta_foreign_attempt_one_tests(repo, run_id, heal, started_at)
+			if isinstance(first, str):
+				return f"full_run reason={first}"
+			if not set().union(*tests_by_name.values()) <= first:
+				return "full_run reason=tests_changed"
+	except (OSError, subprocess.TimeoutExpired):
+		return "full_run reason=read_failed"
+	if attempt <= 1:
+		return f"rerun tests={total} base_run={base_run}"
+	return f"handback tests={total} base_run={base_run}"
+
+
+def classify_delta_foreign_cli(argv: list[str]) -> int:
+	"""`classify-delta-foreign --repo <o/r> --run-id <id> --pr <n> --changed-files <n> --base <ref>
+	[--workflow <file>] [--attempt <n>]`.
+
+	Prints one line, the classify_delta_foreign verdict, and returns 0. Bad
+	arguments print `full_run reason=invalid_input`. A base ref outside
+	INHERITED_BASE_PATTERN is accepted here and answers `base_missing` after
+	the delta-own analysis.
+	"""
+	values = {"--repo": "", "--run-id": "", "--pr": "", "--changed-files": "", "--base": "",
+		"--workflow": "ci.yml", "--attempt": "1"}
+	args = list(argv)
+	while args:
+		flag = args.pop(0)
+		if flag not in values or not args:
+			print("full_run reason=invalid_input")
+			return 0
+		values[flag] = args.pop(0)
+	if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", values["--repo"]) or ".." in values["--repo"] \
+			or not re.fullmatch(r"[1-9][0-9]*", values["--run-id"]) \
+			or not re.fullmatch(r"[1-9][0-9]*", values["--pr"]) \
+			or not re.fullmatch(r"[0-9]{1,5}", values["--changed-files"]) \
+			or not re.fullmatch(r"[1-9][0-9]{0,3}", values["--attempt"]) \
+			or not re.fullmatch(r"[A-Za-z0-9._/-]{1,200}", values["--base"]) or values["--base"].startswith("-") \
+			or not INHERITED_WORKFLOW_PATTERN.match(values["--workflow"]) or ".." in values["--workflow"]:
+		print("full_run reason=invalid_input")
+		return 0
+	print(classify_delta_foreign(values["--repo"], int(values["--run-id"]), int(values["--pr"]),
+		int(values["--changed-files"]), values["--base"], workflow=values["--workflow"],
+		attempt=int(values["--attempt"])))
+	return 0
+
+
+def delta_foreign_rerun(repo: str, run_id: int, pr: int) -> str:
+	"""`posted`, `in_flight` or `skip reason=<token>` (issue #10925).
+
+	Sends the one `rerun-failed-jobs` POST a failed delta final CI run was
+	deferred to: only when attempt 1's `final-ci-failed` job succeeded and
+	carries DELTA_FOREIGN_RERUN_NOTICE for <pr>. A refused POST answers
+	`in_flight` when one run GET shows the run running again or at attempt 2
+	or later (another caller re-ran it), else `skip reason=refused`.
+	API calls: one attempt-1 jobs GET, one annotations GET, one POST, and one
+	run GET only when the POST is refused.
+	"""
+	try:
+		try:
+			jobs = list_run_jobs(repo, run_id, attempt=1)
+		except ValueError:
+			return "skip reason=jobs_unreadable"
+		final_jobs = [job for job in jobs if job["name"] == FINAL_CI_FAILED_JOB_NAME and job["conclusion"] == "success"]
+		if len(final_jobs) != 1:
+			return "skip reason=no_final_ci_job"
+		check_run_id = int(CHECK_RUN_URL_PATTERN.search(final_jobs[0]["check_run_url"])[1])
+		try:
+			noticed = _final_ci_notice_present(repo, check_run_id, DELTA_FOREIGN_RERUN_NOTICE.format(number=pr))
+		except ValueError:
+			return "skip reason=annotations_unreadable"
+		if not noticed:
+			return "skip reason=no_notice"
+		if rerun_failed_jobs(repo, run_id):
+			return "posted"
+		result = subprocess.run(
+			["gh", "api", "-X", "GET", f"repos/{repo}/actions/runs/{run_id}"],
+			capture_output=True, text=True, timeout=30, check=False,
+		)
+		if result.returncode != 0:
+			return "skip reason=refused"
+		try:
+			run = json.loads(result.stdout)
+		except ValueError:
+			return "skip reason=refused"
+		if not isinstance(run, dict):
+			return "skip reason=refused"
+		attempt = run.get("run_attempt")
+		if (isinstance(run.get("status"), str) and run["status"] != "completed") \
+				or (type(attempt) is int and attempt >= 2):
+			return "in_flight"
+		return "skip reason=refused"
+	except (OSError, subprocess.TimeoutExpired):
+		return "skip reason=read_failed"
+
+
+def delta_foreign_rerun_cli(argv: list[str]) -> int:
+	"""`delta-foreign-rerun --repo <o/r> --run-id <id> --pr <n>`: prints the delta_foreign_rerun answer."""
+	values = {"--repo": "", "--run-id": "", "--pr": ""}
+	args = list(argv)
+	while args:
+		flag = args.pop(0)
+		if flag not in values or not args:
+			print("skip reason=invalid_input")
+			return 0
+		values[flag] = args.pop(0)
+	if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", values["--repo"]) or ".." in values["--repo"] \
+			or not re.fullmatch(r"[1-9][0-9]*", values["--run-id"]) \
+			or not re.fullmatch(r"[1-9][0-9]*", values["--pr"]):
+		print("skip reason=invalid_input")
+		return 0
+	print(delta_foreign_rerun(values["--repo"], int(values["--run-id"]), int(values["--pr"])))
 	return 0
 
 
@@ -3273,6 +3810,403 @@ def review_dead_pr_cli(argv: list[str]) -> int:
 	return 0
 
 
+
+# ---------------------------------------------------------------------------
+# Self-hosted final CI (issue #11421): queue timing and the backstop reroute.
+#
+# ci.yml routes a same-repository final CI's read-only test jobs to the
+# per-run runner-scaler label do-runner-ci-<run id> (attempt 1 only). The
+# scaler reroutes a run it cannot serve; this backstop covers a scaler that
+# is down: a final-CI run at attempt 1 with a job queued on its
+# do-runner-ci-<run id> label for more than CI_SELF_HOSTED_BACKSTOP_MINUTES
+# (default 20, range 5-600) is cancelled and, once completed, its failed
+# (cancelled) jobs are re-run. The re-run is attempt 2, which ci.yml always
+# sends to GitHub-hosted runners. A cancelled attempt-1 run whose re-run never
+# went out (a scaler restart, a re-run refused before the run completed) gets
+# that re-run here, read from the completed listing, but only while the run's
+# head is still the head of its open PR: final CI's concurrency group
+# (ci-final-pr-<n>, cancel-in-progress) also cancels a superseded head's
+# queued jobs, and an attempt 2 of that head would cancel the current head's
+# final CI. Without a fresh open-PR head map the completed arm sends nothing.
+# At most
+# CI_SELF_HOSTED_BACKSTOP_MAX_RUNS runs get a jobs read per tick. Only the
+# source repository runs it, and a dry run only logs.
+# Log: CI_SELF_HOSTED_BACKSTOP run=<id> outcome=rerouted|rerun_sent|skipped|failed reason=<token>
+CI_SELF_HOSTED_LABEL_PREFIX = "do-runner-ci-"
+CI_SELF_HOSTED_BACKSTOP_MAX_RUNS = 5
+CI_SELF_HOSTED_BACKSTOP_DEFAULT_MINUTES = 20
+CI_SELF_HOSTED_BACKSTOP_RECENT_SECONDS = 7200
+CI_SELF_HOSTED_BACKSTOP_POLLS = 6
+CI_SELF_HOSTED_BACKSTOP_POLL_SECONDS = 10
+CI_SELF_HOSTED_FINAL_TITLE = re.compile(r"CI \[pr:([1-9][0-9]*)\]( \[delta\]| \[sync-quick\])?\Z")
+_CI_BACKSTOP_LISTINGS: dict = {}
+_RERUN_SENT_RUN_IDS: set = set()
+
+
+def ci_self_hosted_backstop_minutes(raw: str | None) -> int:
+	value = (raw or "").strip()
+	if not value:
+		return CI_SELF_HOSTED_BACKSTOP_DEFAULT_MINUTES
+	if not re.fullmatch(r"[0-9]{1,4}", value) or not 5 <= int(value) <= 600:
+		print("::warning::CI_SELF_HOSTED_BACKSTOP_MINUTES must be a whole number from 5 to 600; "
+			f"using {CI_SELF_HOSTED_BACKSTOP_DEFAULT_MINUTES}.")
+		return CI_SELF_HOSTED_BACKSTOP_DEFAULT_MINUTES
+	return int(value)
+
+
+def _iso_epoch(value: object) -> int | None:
+	if not isinstance(value, str) or not value:
+		return None
+	try:
+		parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+	except ValueError:
+		return None
+	if parsed.tzinfo is None:
+		return None
+	return int(parsed.timestamp())
+
+
+def _ci_self_hosted_label(job: dict, run_id: int) -> bool:
+	labels = job.get("labels")
+	return isinstance(labels, list) and labels == [f"{CI_SELF_HOSTED_LABEL_PREFIX}{run_id}"]
+
+
+def _ci_latest_jobs_any_status(repo: str, run_id: int) -> list[dict]:
+	"""Jobs of the run's latest attempt, any status (one GET; `filter=latest`)."""
+	result = subprocess.run(
+		["gh", "api", "-X", "GET", f"repos/{repo}/actions/runs/{run_id}/jobs", "-f", "filter=latest", "-f", "per_page=100"],
+		capture_output=True, text=True, timeout=30, check=False,
+	)
+	if result.returncode != 0:
+		raise ValueError("jobs_unreadable")
+	try:
+		jobs = json.loads(result.stdout).get("jobs")
+	except (ValueError, AttributeError) as exc:
+		raise ValueError("jobs_unreadable") from exc
+	if not isinstance(jobs, list) or len(jobs) >= 100:
+		raise ValueError("jobs_unreadable")
+	for job in jobs:
+		if not isinstance(job, dict) or not positive_number(job.get("id")) or not isinstance(job.get("name"), str) \
+				or not isinstance(job.get("status"), str):
+			raise ValueError("jobs_unreadable")
+	return jobs
+
+
+def _ci_run_state(repo: str, run_id: int) -> dict | None:
+	result = subprocess.run(
+		["gh", "api", "-X", "GET", f"repos/{repo}/actions/runs/{run_id}"],
+		capture_output=True, text=True, timeout=30, check=False,
+	)
+	if result.returncode != 0:
+		return None
+	try:
+		payload = json.loads(result.stdout)
+	except ValueError:
+		return None
+	return payload if isinstance(payload, dict) else None
+
+
+def cancel_ci_run(repo: str, run_id: int) -> bool:
+	try:
+		result = subprocess.run(
+			["gh", "api", "-i", "-X", "POST", f"repos/{repo}/actions/runs/{run_id}/cancel"],
+			capture_output=True, text=True, timeout=30, check=False,
+		)
+	except (OSError, subprocess.TimeoutExpired):
+		return False
+	# Never print the response body.
+	return result.returncode == 0 and bool(re.match(r"HTTP/\S+ 202\b", result.stdout))
+
+
+def _ci_backstop_log(run_id: object, outcome: str, reason: str) -> None:
+	print(f"CI_SELF_HOSTED_BACKSTOP run={run_id} outcome={outcome} reason={reason}")
+
+
+def _ci_backstop_recent_seconds(threshold_minutes: int) -> int:
+	"""How far back the completed arm looks: at least the threshold plus one hour.
+
+	A run becomes an active candidate only once it is threshold old, so a
+	fixed 2-hour window would skip, silently and forever, a run the active arm
+	cancelled under a threshold of about two hours or more (5-600 allowed).
+	"""
+	return max(CI_SELF_HOSTED_BACKSTOP_RECENT_SECONDS, threshold_minutes * 60 + 3600)
+
+
+def _ci_backstop_final_run(run: object) -> bool:
+	return isinstance(run, dict) and positive_number(run.get("id")) and run.get("event") == "workflow_dispatch" \
+		and isinstance(run.get("path"), str) and run["path"].split("@", 1)[0] == ".github/workflows/ci.yml" \
+		and run.get("run_attempt") == 1 \
+		and isinstance(run.get("display_title"), str) and bool(CI_SELF_HOSTED_FINAL_TITLE.fullmatch(run["display_title"]))
+
+
+def _ci_backstop_newer_run_on_head(run: dict, active: list, completed: list) -> bool:
+	"""True when a newer final CI (any attempt) exists for the run's head.
+
+	Final CI's concurrency group (ci-final-pr-<n>, cancel-in-progress) would
+	let an attempt 2 of the older run cancel the newer one, which is what CI
+	reports for the head now; process() skips the same way (its `newest`).
+	"""
+	head_sha = run.get("head_sha")
+	if not isinstance(head_sha, str) or not head_sha:
+		return False
+	order = (_iso_epoch(run.get("created_at")) or 0, run["id"])
+	# The group is keyed by PR number: only a newer run of the same PR can be
+	# cancelled by this run's attempt 2. An unparsed own title keeps the
+	# conservative any-PR match.
+	own_title = CI_SELF_HOSTED_FINAL_TITLE.fullmatch(run.get("display_title") or "") \
+		if isinstance(run.get("display_title"), str) else None
+	for other in list(active) + list(completed):
+		if not isinstance(other, dict) or other.get("id") == run["id"] or other.get("head_sha") != head_sha \
+				or other.get("event") != "workflow_dispatch" or not isinstance(other.get("path"), str) \
+				or other["path"].split("@", 1)[0] != ".github/workflows/ci.yml" \
+				or not isinstance(other.get("display_title"), str) \
+				or not CI_SELF_HOSTED_FINAL_TITLE.fullmatch(other["display_title"]) \
+				or not positive_number(other.get("id")):
+			continue
+		if own_title is not None \
+				and CI_SELF_HOSTED_FINAL_TITLE.fullmatch(other["display_title"]).group(1) != own_title.group(1):
+			continue
+		other_created = _iso_epoch(other.get("created_at"))
+		if other_created is None:
+			# Fail closed: an unordered same-PR run might be the newer one.
+			return True
+		if (other_created, other["id"]) > order:
+			return True
+	return False
+
+
+def ci_self_hosted_backstop(repo: str, active: list, completed: list, now_epoch: int, dry_run: bool,
+		threshold_minutes: int, sleep=time.sleep, heads: dict | None = None) -> None:
+	if repo != SOURCE_REPO:
+		return
+	threshold = threshold_minutes * 60
+	reads = 0
+	active_candidates = [
+		run for run in active
+		if _ci_backstop_final_run(run) and run.get("status") in ("queued", "in_progress", "pending")
+		and (_iso_epoch(run.get("created_at")) or now_epoch) <= now_epoch - threshold
+	]
+	active_candidates.sort(key=lambda run: _iso_epoch(run.get("created_at")) or 0, reverse=True)
+	for run in active_candidates:
+		if reads >= CI_SELF_HOSTED_BACKSTOP_MAX_RUNS:
+			_ci_backstop_log(run["id"], "skipped", "tick_cap")
+			continue
+		reads += 1
+		run_id = run["id"]
+		try:
+			jobs = _ci_latest_jobs_any_status(repo, run_id)
+		except (ValueError, OSError, subprocess.TimeoutExpired):
+			_ci_backstop_log(run_id, "failed", "jobs_unreadable")
+			continue
+		stuck = [
+			job for job in jobs
+			if job.get("status") == "queued" and _ci_self_hosted_label(job, run_id) and job.get("run_attempt", 1) == 1
+			and (_iso_epoch(job.get("created_at")) or now_epoch) <= now_epoch - threshold
+		]
+		if not stuck:
+			continue
+		if dry_run:
+			_ci_backstop_log(run_id, "skipped", f"dry_run queued_jobs={len(stuck)}")
+			continue
+		if not cancel_ci_run(repo, run_id):
+			_ci_backstop_log(run_id, "failed", "cancel_refused")
+			continue
+		completed_now = False
+		for _ in range(CI_SELF_HOSTED_BACKSTOP_POLLS):
+			sleep(CI_SELF_HOSTED_BACKSTOP_POLL_SECONDS)
+			state = _ci_run_state(repo, run_id)
+			if isinstance(state, dict) and state.get("status") == "completed":
+				completed_now = True
+				break
+		# Same rule as the completed arm: re-run only the open PR's current
+		# head now; without a head map the completed arm decides on a later tick.
+		title = CI_SELF_HOSTED_FINAL_TITLE.fullmatch(run["display_title"])
+		current_head = heads is not None and title is not None and heads.get(int(title.group(1))) == run.get("head_sha") \
+			and not _ci_backstop_newer_run_on_head(run, active, completed)
+		if completed_now and current_head and rerun_failed_jobs(repo, run_id):
+			_ci_backstop_log(run_id, "rerouted", f"queue_timeout queued_jobs={len(stuck)}")
+		else:
+			# The completed arm below sends the re-run on a later tick.
+			_ci_backstop_log(run_id, "rerouted", f"rerun_pending queued_jobs={len(stuck)}")
+	for run in completed:
+		if not _ci_backstop_final_run(run) or run.get("conclusion") != "cancelled" or run["id"] in _RERUN_SENT_RUN_IDS:
+			continue
+		created = _iso_epoch(run.get("created_at"))
+		if created is None or created < now_epoch - _ci_backstop_recent_seconds(threshold_minutes):
+			continue
+		if heads is None:
+			_ci_backstop_log(run["id"], "skipped", "heads_unavailable")
+			continue
+		title = CI_SELF_HOSTED_FINAL_TITLE.fullmatch(run["display_title"])
+		if title is None or heads.get(int(title.group(1))) != run.get("head_sha"):
+			# A superseded head or a closed PR: its re-run would cancel the
+			# current head's final CI.
+			_ci_backstop_log(run["id"], "skipped", "superseded_head")
+			continue
+		if _ci_backstop_newer_run_on_head(run, active, completed):
+			# A newer final CI on the same head (dispatched after this run was
+			# cancelled): this run's attempt 2 would cancel it.
+			_ci_backstop_log(run["id"], "skipped", "newer_run_on_head")
+			continue
+		if reads >= CI_SELF_HOSTED_BACKSTOP_MAX_RUNS:
+			_ci_backstop_log(run["id"], "skipped", "tick_cap")
+			continue
+		reads += 1
+		run_id = run["id"]
+		try:
+			jobs = _ci_latest_jobs_any_status(repo, run_id)
+		except (ValueError, OSError, subprocess.TimeoutExpired):
+			_ci_backstop_log(run_id, "failed", "jobs_unreadable")
+			continue
+		# Only a job cancelled while still queued on the droplet label (it ran
+		# no step) proves a reroute that never got its re-run.
+		unserved = [
+			job for job in jobs
+			if _ci_self_hosted_label(job, run_id) and job.get("conclusion") == "cancelled"
+			and job.get("run_attempt", 1) == 1 and not job.get("steps")
+		]
+		if not unserved:
+			continue
+		if dry_run:
+			_ci_backstop_log(run_id, "skipped", "dry_run")
+			continue
+		if rerun_failed_jobs(repo, run_id):
+			_ci_backstop_log(run_id, "rerun_sent", "cancelled_unserved")
+		else:
+			_ci_backstop_log(run_id, "failed", "rerun_refused")
+
+
+def ci_self_hosted_backstop_main(repo: str, dry_run: bool) -> None:
+	"""Run the backstop with process()'s listings, or with its own listings.
+
+	§14: process() already listed the runs and the open-PR heads on a tick
+	with an eligible PR; they are reused. Otherwise this lists the active
+	statuses and the completed runs (4 GETs), plus the open-PR heads (1
+	paginated GET) only when a recent cancelled final CI could need its
+	re-run, or a final CI has been active for at least the threshold.
+	"""
+	if repo != SOURCE_REPO:
+		return
+	minutes = ci_self_hosted_backstop_minutes(os.environ.get("CI_SELF_HOSTED_BACKSTOP_MINUTES"))
+	try:
+		now_epoch = int(time.time())
+		heads = _CI_BACKSTOP_LISTINGS.get("heads")
+		if "active" in _CI_BACKSTOP_LISTINGS:
+			active = _CI_BACKSTOP_LISTINGS["active"]
+			completed = _CI_BACKSTOP_LISTINGS.get("completed") or []
+		else:
+			# process() listed nothing (no eligible PR, or its listing failed).
+			# A failed or truncated active status (more than 100 runs) skips only
+			# that status this tick, so the completed arm still runs.
+			active = []
+			for status in ACTIVE_STATUSES:
+				try:
+					# Wedged queued zombie runs are left out, as in process().
+					active.extend(run for run in list_runs(repo, status)
+						if not _is_wedged_queued(run, now_epoch, "ci_cancelled_rerun"))
+				except (ValueError, OSError, subprocess.TimeoutExpired) as exc:
+					reason = str(exc) if isinstance(exc, ValueError) else "api_unavailable"
+					_ci_backstop_log("-", "failed", f"listing_unavailable status={status} detail={reason}")
+			completed = list_runs(repo, "completed")
+			heads = None
+			# The heads are read when either arm can re-run: a recent cancelled
+			# final CI (completed arm), or a final CI active for at least the
+			# threshold (the active arm re-runs a current head in the same tick).
+			if not dry_run and (any(
+				_ci_backstop_final_run(run) and run.get("conclusion") == "cancelled"
+				and (_iso_epoch(run.get("created_at")) or 0) >= now_epoch - _ci_backstop_recent_seconds(minutes)
+				for run in completed
+			) or any(
+				_ci_backstop_final_run(run) and run.get("status") in ("queued", "in_progress", "pending")
+				and (_iso_epoch(run.get("created_at")) or now_epoch) <= now_epoch - minutes * 60
+				for run in active
+			)):
+				try:
+					heads = current_pr_heads(repo)
+				except (ValueError, OSError, subprocess.TimeoutExpired):
+					heads = None
+		ci_self_hosted_backstop(repo, active, completed, now_epoch, dry_run, minutes, heads=heads)
+	except (ValueError, OSError, subprocess.TimeoutExpired):
+		_ci_backstop_log("-", "failed", "listing_unavailable")
+
+
+def _percentile(values: list[int], fraction: float) -> int:
+	if not values:
+		return 0
+	ordered = sorted(values)
+	index = max(0, min(len(ordered) - 1, int(-(-fraction * len(ordered) // 1)) - 1))
+	return ordered[index]
+
+
+def ci_run_timing_line(run_id: int, attempt: int, event: str, requested: bool, jobs: list[dict],
+		run_created: int | None) -> str:
+	route = "hosted" if not requested else ("self_hosted" if attempt == 1 else "rerouted")
+	waits: list[int] = []
+	starts: list[int] = []
+	self_hosted_jobs = 0
+	lint_started: int | None = None
+	counted = 0
+	for job in jobs:
+		started = _iso_epoch(job.get("started_at"))
+		if job.get("name") == CI_AGGREGATE_JOB_NAME:
+			lint_started = started
+			continue
+		if started is None:
+			continue
+		counted += 1
+		labels = job.get("labels")
+		if isinstance(labels, list) and any(isinstance(label, str) and label.startswith(CI_SELF_HOSTED_LABEL_PREFIX) for label in labels):
+			self_hosted_jobs += 1
+		created = _iso_epoch(job.get("created_at"))
+		if created is not None:
+			waits.append(max(0, started - created))
+		starts.append(started)
+	first_start = (min(starts) - run_created) if starts and run_created is not None else 0
+	wall = (lint_started - run_created) if lint_started is not None and run_created is not None else 0
+	return (f"CI_RUN_TIMING run={run_id} attempt={attempt} event={event} route={route} jobs={counted} "
+		f"self_hosted_jobs={self_hosted_jobs} queue_wait_p50_s={_percentile(waits, 0.5)} "
+		f"queue_wait_p90_s={_percentile(waits, 0.9)} queue_wait_max_s={max(waits) if waits else 0} "
+		f"first_job_start_s={max(0, first_start)} wall_s={max(0, wall)}")
+
+
+def ci_run_timing_cli(argv: list[str]) -> int:
+	"""`ci-run-timing --repo R --run-id N --attempt N`: one CI_RUN_TIMING line, always exit 0.
+
+	§14: no step of `lint` reads the run's jobs on the success path
+	(`classify-cancelled-run` runs only for cancelled needs), so this makes one
+	jobs read plus one run read for the run's created_at.
+	"""
+	opts: dict[str, str] = {}
+	index = 0
+	while index + 1 < len(argv):
+		opts[argv[index]] = argv[index + 1]
+		index += 2
+	repo = opts.get("--repo", "")
+	run_raw = opts.get("--run-id", "")
+	attempt_raw = opts.get("--attempt", "")
+	if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo) or not re.fullmatch(r"[1-9][0-9]{0,19}", run_raw) \
+			or not re.fullmatch(r"[1-9][0-9]{0,3}", attempt_raw):
+		print(f"CI_RUN_TIMING run={run_raw if re.fullmatch(r'[0-9]{1,20}', run_raw) else '-'} outcome=unavailable reason=invalid_input")
+		return 0
+	run_id, attempt = int(run_raw), int(attempt_raw)
+	event = os.environ.get("CI_RUN_TIMING_EVENT", "")
+	if not re.fullmatch(r"[a-z_]{1,40}", event):
+		event = "unknown"
+	requested = os.environ.get("CI_RUN_TIMING_SELF_HOSTED_REQUESTED", "false").strip().lower() == "true"
+	try:
+		jobs = _ci_latest_jobs_any_status(repo, run_id)
+		state = _ci_run_state(repo, run_id)
+	except (ValueError, OSError, subprocess.TimeoutExpired):
+		print(f"CI_RUN_TIMING run={run_id} outcome=unavailable")
+		return 0
+	run_created = _iso_epoch(state.get("created_at")) if isinstance(state, dict) else None
+	if run_created is None:
+		print(f"CI_RUN_TIMING run={run_id} outcome=unavailable")
+		return 0
+	print(ci_run_timing_line(run_id, attempt, event, requested, jobs, run_created))
+	return 0
+
+
 def main() -> None:
 	if sys.argv[1:2] == ["classify-run"]:
 		raise SystemExit(classify_run_cli(sys.argv[2:]))
@@ -3286,10 +4220,18 @@ def main() -> None:
 		raise SystemExit(classify_review_runner_lost_cli(sys.argv[2:]))
 	if sys.argv[1:2] == ["classify-inherited"]:
 		raise SystemExit(classify_inherited_cli(sys.argv[2:]))
+	if sys.argv[1:2] == ["failing-test-files"]:
+		raise SystemExit(failing_test_files_cli(sys.argv[2:]))
 	if sys.argv[1:2] == ["classify-delta-own"]:
 		raise SystemExit(classify_delta_own_cli(sys.argv[2:]))
+	if sys.argv[1:2] == ["classify-delta-foreign"]:
+		raise SystemExit(classify_delta_foreign_cli(sys.argv[2:]))
+	if sys.argv[1:2] == ["delta-foreign-rerun"]:
+		raise SystemExit(delta_foreign_rerun_cli(sys.argv[2:]))
 	if sys.argv[1:2] == ["review-dead-pr"]:
 		raise SystemExit(review_dead_pr_cli(sys.argv[2:]))
+	if sys.argv[1:2] == ["ci-run-timing"]:
+		raise SystemExit(ci_run_timing_cli(sys.argv[2:]))
 	path = os.environ.get("CI_CANCELLED_PR_SNAPSHOT", "")
 	try:
 		prs = json.loads(Path(path).read_text(encoding="utf-8"))
@@ -3312,6 +4254,8 @@ def main() -> None:
 		budget_timeout_enabled=budget_timeout_rerun_enabled(
 			os.environ.get("CI_BUDGET_TIMEOUT_RERUN_ENABLED")),
 	)
+	# Self-hosted final-CI backstop (issue #11421); never fails the step.
+	ci_self_hosted_backstop_main(os.environ.get("REPOSITORY", ""), os.environ.get("DRY_RUN", "false").lower() == "true")
 
 
 if __name__ == "__main__":

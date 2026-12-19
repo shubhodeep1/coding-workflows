@@ -1,0 +1,4 @@
+<!-- changelog: changed -->
+- **The pipeline work-in-progress cap no longer holds issues labelled `ai:priority`.** The default of `PIPELINE_WIP_CAP_EXEMPT_LABELS` is now `ai:comprehensive-test-pending,ai:priority`, so a fix for the pipeline's own queue (the label the merge train already prioritises) is approved automatically even while the cap is reached, and logs `reason=priority_exempt`. A set `PIPELINE_WIP_CAP_EXEMPT_LABELS` variable still replaces the whole list. Refs #11390
+
+What this means for consumer repos: nothing changes unless `PIPELINE_WIP_CAP` is set, because the cap defaults to off outside the source repository. Where the cap is on and `PIPELINE_WIP_CAP_EXEMPT_LABELS` is unset, `ai:priority` issues skip it after the next `@stable` sync; set the variable to a list without `ai:priority` to keep holding them.

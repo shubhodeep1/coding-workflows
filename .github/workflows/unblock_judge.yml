@@ -36,6 +36,8 @@ env:
   # `core` install profile, which has no orchestrate-poll wrapper to resume
   # waiting work; repo variable CLAUDE_POOL_CAPACITY_WAIT_ENABLED=false rolls back.
   CLAUDE_POOL_CAPACITY_WAIT_ENABLED: ${{ vars.CLAUDE_POOL_CAPACITY_WAIT_ENABLED || (vars.WORKFLOW_PROFILE == 'core' && 'false') || 'true' }}
+  # Agent web fetch (Refs #10805, P2): WebFetch through the host web-broker for non-security Claude roles; false turns it off.
+  WEB_EGRESS_FETCH_ENABLED: ${{ vars.WEB_EGRESS_FETCH_ENABLED || 'true' }}
   # Attempt journal (issue #8428, P1): default off; see scripts/attempt_journal.py.
   PERSIST_JOURNAL_ENABLED: ${{ vars.PERSIST_JOURNAL_ENABLED || 'false' }}
   # Signed job-token comments (run-volume plan item 15, D16; see
@@ -222,6 +224,11 @@ jobs:
           UNBLOCK_JUDGE_TARGET_REPO_GUARD_ENABLED: ${{ vars.UNBLOCK_JUDGE_TARGET_REPO_GUARD_ENABLED || 'true' }}
           # #10642: an item with no accepted escalation label sends an `unblock_harness` heal report; `false` restores the skip.
           UNBLOCK_HARNESS_REPORT_UNLABELLED_ENABLED: ${{ vars.UNBLOCK_HARNESS_REPORT_UNLABELLED_ENABLED || 'true' }}
+          # #11201: the pipeline watchdog switches, so the judge's watchdog-stall
+          # marker check sees the repository's values, not only the script defaults.
+          PIPELINE_WATCHDOG_ENABLED: ${{ vars.PIPELINE_WATCHDOG_ENABLED || 'true' }}
+          PIPELINE_WATCHDOG_DRY_RUN: ${{ vars.PIPELINE_WATCHDOG_DRY_RUN || 'false' }}
+          PIPELINE_WATCHDOG_ROUTE_MARKER_MAX_HOURS: ${{ vars.PIPELINE_WATCHDOG_ROUTE_MARKER_MAX_HOURS || '24' }}
           WORKFLOW_HEAL_ENABLED: ${{ vars.WORKFLOW_HEAL_ENABLED || 'true' }}
           # The automation-path re-check runs the implement guard with the
           # same ALLOW_WORKFLOW_EDITS default implement.yml uses.
@@ -239,3 +246,8 @@ jobs:
           TARGET_DIR="${GITHUB_WORKSPACE}/target" \
           RUNTIME_DIR="${RUNNER_TEMP}/unblock-judge" \
             bash "${GITHUB_WORKSPACE}/.codex-workflow-src/scripts/unblock_judge.sh"
+
+      - name: Upload web egress records
+        if: always()
+        continue-on-error: true
+        uses: ./.codex-workflow-src/.github/actions/upload-web-egress-records

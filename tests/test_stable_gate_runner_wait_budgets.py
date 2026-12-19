@@ -403,3 +403,224 @@ def test_step_scripts_wire_the_probe() -> None:
 	assert cap.rstrip().endswith("exit 0")
 	clarify = _job(_workflow(), "e2e-smoke-test")
 	assert 'e2e_runner_wait_finish clarify "${CLARIFY_RW_RUN_ID}" runner_wait_cap' in clarify
+
+
+# --- Runner-aware completion clock in the dispatch watcher (issue #11042) ---
+#
+# Gate run 48441509263 (2026-12-10): the validate child got its runner 25m43s
+# after dispatch, the 1800 s watch (counted from dispatch) ran out while it was
+# still running, and the gate cancelled itself as a runner wait. The watcher
+# now counts the completion watch from the child's runner, bounded by
+# --max-runner-wait-secs. These tests drive the real watcher on a virtual clock.
+
+# Virtual clock: `date +%s` is STUB_CLOCK_BASE plus the offset in FAKE_GH_DIR/clock;
+# every other `date` call goes to the real one. `sleep` advances the offset.
+CLOCK_DATE = """#!/usr/bin/env bash
+if [ "$#" -eq 1 ] && [ "$1" = "+%s" ]; then
+	echo "$(( STUB_CLOCK_BASE + $(cat "${FAKE_GH_DIR}/clock") ))"
+	exit 0
+fi
+exec "${STUB_REAL_DATE}" "$@"
+"""
+CLOCK_SLEEP = """#!/usr/bin/env bash
+echo "$(( $(cat "${FAKE_GH_DIR}/clock") + ${1%.*} ))" > "${FAKE_GH_DIR}/clock"
+"""
+# Child run 4242: queued for CHILD_QUEUE_SECS after `gh workflow run` (-1 =
+# never gets a runner), then in_progress for CHILD_RUN_SECS, then success. The
+# gate run (owner/gate #9999) has no jobs, so the gate stop goes ahead.
+CLOCK_GH = r"""#!/usr/bin/env python3
+import json, os, subprocess, sys, time
+root = os.environ["FAKE_GH_DIR"]
+args = sys.argv[1:]
+with open(os.path.join(root, "calls.log"), "a") as fh:
+    fh.write(" ".join(args) + "\n")
+now = int(open(os.path.join(root, "clock")).read().strip() or 0)
+dispatched_file = os.path.join(root, "dispatched")
+if args[:2] == ["workflow", "run"]:
+    open(dispatched_file, "w").write(str(now))
+    sys.exit(0)
+jq = None
+path = ""
+i = 1
+while i < len(args):
+    if args[i] == "--jq":
+        jq = args[i + 1]; i += 2; continue
+    if args[i] in ("-X", "-f", "-F"):
+        i += 2; continue
+    if not args[i].startswith("-") and not path:
+        path = args[i]
+    i += 1
+base = int(os.environ["STUB_CLOCK_BASE"])
+queue = int(os.environ["CHILD_QUEUE_SECS"])
+run = int(os.environ["CHILD_RUN_SECS"])
+dispatched = int(open(dispatched_file).read()) if os.path.exists(dispatched_file) else None
+iso = lambda off: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(base + off))
+status, conclusion = "queued", None
+if dispatched is not None and queue >= 0 and now - dispatched >= queue:
+    status = "in_progress" if now - dispatched < queue + run else "completed"
+    conclusion = "success" if status == "completed" else None
+if status == "queued":
+    child_jobs = [{"id": 1, "status": "queued", "runner_name": None, "conclusion": None, "steps": []}]
+else:
+    child_jobs = [{"id": 1, "status": status, "runner_name": "GitHub Actions 7", "conclusion": conclusion,
+        "steps": [{"name": "Set up job", "started_at": iso(dispatched + queue), "conclusion": conclusion}]}]
+if path.endswith("/cancel"):
+    body = {}
+elif "/actions/runs/9999/jobs" in path:
+    body = {"total_count": 0, "jobs": []}
+elif path.endswith("runs?event=workflow_dispatch&per_page=1"):
+    body = {"workflow_runs": []}
+elif "runs?event=workflow_dispatch&" in path:
+    body = {"workflow_runs": [] if dispatched is None else [{"id": 4242, "created_at": iso(dispatched)}]}
+elif "/actions/runs/4242/jobs" in path:
+    body = {"total_count": len(child_jobs), "jobs": child_jobs}
+elif path.endswith("/actions/runs/4242"):
+    body = {"id": 4242, "status": status, "conclusion": conclusion}
+else:
+    sys.stderr.write("HTTP 404: Not Found\n"); sys.exit(1)
+text = json.dumps(body)
+if jq:
+    sys.stdout.write(subprocess.run(["jq", "-r", jq], input=text, capture_output=True, text=True, check=True).stdout)
+else:
+    sys.stdout.write(text + "\n")
+"""
+
+
+def _watch(queue: int, run: int, extra_args: list[str] | None = None, env: dict[str, str] | None = None,
+		poll: int = 20) -> tuple[int, str, str, list[str], int]:
+	"""Runs the validate dispatch's watcher call; returns rc, stdout+stderr, outputs, gh calls, virtual secs."""
+	real_date = subprocess.run(["bash", "-c", "command -v date"], capture_output=True, text=True, check=True).stdout.strip()
+	with tempfile.TemporaryDirectory() as temp:
+		root = Path(temp)
+		bin_dir = root / "bin"
+		bin_dir.mkdir()
+		for name, body in (("gh", CLOCK_GH), ("date", CLOCK_DATE), ("sleep", CLOCK_SLEEP)):
+			(bin_dir / name).write_text(body, encoding="utf-8")
+			(bin_dir / name).chmod(0o755)
+		(root / "clock").write_text("0", encoding="utf-8")
+		(root / "calls.log").write_text("", encoding="utf-8")
+		run_env = {key: value for key, value in os.environ.items() if not key.startswith(("GH_READ", "DISPATCH_", "GITHUB_"))}
+		run_env.update({"PATH": f"{bin_dir}:{run_env.get('PATH', '/usr/bin:/bin')}", "FAKE_GH_DIR": temp,
+			"STUB_CLOCK_BASE": str(NOW), "STUB_REAL_DATE": real_date, "CHILD_QUEUE_SECS": str(queue),
+			"CHILD_RUN_SECS": str(run), "GITHUB_OUTPUT": str(root / "output"), "GITHUB_REPOSITORY": "owner/gate",
+			"GITHUB_RUN_ID": "9999", "DISPATCH_WATCH_STOP_RELEASE_GATE": "true", "TZ": "UTC"})
+		run_env.update(env or {})
+		args = ["bash", str(WATCHER), "--repo", "owner/repo", "--workflow", "internal-validate.yml", "--display-name", "validate",
+			"--registration-timeout-secs", "1800", "--registration-poll-interval-secs", "5",
+			"--completion-timeout-secs", "1800", "--completion-poll-interval-secs", str(poll),
+			"--allowed-conclusions", "success,failure", *(extra_args if extra_args is not None else ["--max-runner-wait-secs", "3600"])]
+		result = subprocess.run(args, cwd=REPO_ROOT, env=run_env, capture_output=True, text=True, timeout=300, check=False)
+		output = (root / "output").read_text(encoding="utf-8") if (root / "output").exists() else ""
+		calls = (root / "calls.log").read_text(encoding="utf-8").splitlines()
+		elapsed = int((root / "clock").read_text(encoding="utf-8").strip())
+		return result.returncode, result.stdout + result.stderr, output, calls, elapsed
+
+
+def test_validate_child_late_runner_finishes_without_gate_stop() -> None:
+	# Queued 1543 s (the 25m43s of 2026-12-10), runs 300 s, finishes success.
+	rc, out, output, calls, _ = _watch(1543, 300)
+	assert rc == 0, out
+	assert "workflow_conclusion=success" in output.splitlines(), output
+	started = re.search(r"^DISPATCH_WATCH_RUNNER_CLOCK outcome=started run=4242 waited_secs=(\d+) credit_secs=(\d+) cap_secs=3600$", out, re.M)
+	assert started and started.group(1) == started.group(2) and 1543 <= int(started.group(1)) <= 1563, out
+	assert "RELEASE_GATE_RUNNER_WAIT" not in out and "DISPATCH_WATCH_RESULT" not in out, out
+	assert not [c for c in calls if "/cancel" in c], calls
+
+
+def test_validate_child_late_runner_with_clock_off_replays_the_incident() -> None:
+	rc, out, output, calls, _ = _watch(1543, 300, env={"DISPATCH_WATCH_RUNNER_CLOCK_ENABLED": "false"})
+	assert rc == 1, out
+	assert "DISPATCH_WATCH_RUNNER_CLOCK" not in out, out
+	assert "DISPATCH_WATCH_RESULT outcome=runner_wait run=4242 reason=late_assigned" in out, out
+	assert "RELEASE_GATE_RUNNER_WAIT outcome=cancel_requested gate_run=9999 watched_run=4242 reason=late_assigned display_name=validate" in out, out
+	assert "watch_result=runner_wait" in output.splitlines(), output
+
+
+def test_validate_child_never_assigned_still_stops_gate_as_runner_wait() -> None:
+	rc, out, output, calls, elapsed = _watch(-1, 0, poll=60)
+	assert rc == 1, out
+	assert re.search(r"^DISPATCH_WATCH_RUNNER_CLOCK outcome=cap_reached run=4242 waited_secs=\d+ cap_secs=3600$", out, re.M), out
+	assert "outcome=started" not in out, out
+	assert "DISPATCH_WATCH_RESULT outcome=runner_wait run=4242 reason=never_assigned" in out, out
+	assert "RELEASE_GATE_RUNNER_WAIT outcome=cancel_requested gate_run=9999 watched_run=4242 reason=never_assigned display_name=validate" in out, out
+	assert "watch_result=runner_wait" in output.splitlines(), output
+	assert out.rstrip().splitlines()[-1] == "::error::validate run #4242 timed out", out
+	assert elapsed >= 1800 + 3600, elapsed
+	assert "api -X POST repos/owner/repo/actions/runs/4242/cancel" in calls, calls
+
+
+def test_runner_after_the_cap_keeps_the_capped_credit() -> None:
+	# Runner at 4000 s (past the 3600 s cap), done at 4300 s: within 1800 + 3600.
+	rc, out, output, _, _ = _watch(4000, 300, poll=60)
+	assert rc == 0, out
+	assert re.search(r"^DISPATCH_WATCH_RUNNER_CLOCK outcome=started run=4242 waited_secs=\d+ credit_secs=3600 cap_secs=3600$", out, re.M), out
+	assert "workflow_conclusion=success" in output.splitlines(), output
+
+
+def test_runner_after_the_cap_that_overruns_is_still_a_runner_wait() -> None:
+	# Runner at 4000 s (past the 3600 s cap), still running at 1800 + 3600: the
+	# queue wait beyond the cap caused the overrun, so it is a runner wait, not ran_early.
+	rc, out, output, calls, _ = _watch(4000, 2000, poll=60)
+	assert rc == 1, out
+	assert "DISPATCH_WATCH_RESULT outcome=runner_wait run=4242 reason=late_assigned" in out, out
+	assert "reason=ran_early" not in out, out
+	assert "RELEASE_GATE_RUNNER_WAIT outcome=cancel_requested gate_run=9999 watched_run=4242 reason=late_assigned display_name=validate" in out, out
+	assert "watch_result=runner_wait" in output.splitlines(), output
+	assert "api -X POST repos/owner/repo/actions/runs/4242/cancel" in calls, calls
+
+
+def test_runner_clock_flag_validation() -> None:
+	rc, out, _, calls, _ = _watch(0, 60, extra_args=["--max-runner-wait-secs", "abc"])
+	assert rc == 2 and "max runner wait must be an integer" in out, out
+	assert calls == [], calls
+	rc, out, _, _, _ = _watch(0, 60, extra_args=["--max-runner-wait-secs", "99999"])
+	assert rc == 0 and "::warning::--max-runner-wait-secs is above 10800; using 10800" in out, out
+	assert "cap_secs=10800" in out, out
+	rc, out, _, _, _ = _watch(0, 60, env={"DISPATCH_WATCH_RUNNER_CLOCK_ENABLED": "maybe"})
+	assert rc == 0 and "::warning::DISPATCH_WATCH_RUNNER_CLOCK_ENABLED is neither true nor false; treating it as false" in out, out
+	assert "DISPATCH_WATCH_RUNNER_CLOCK " not in out and "maybe" not in out, out
+	# Without the flag the watcher behaves as before.
+	rc, out, _, _, _ = _watch(0, 60, extra_args=[])
+	assert rc == 0 and "DISPATCH_WATCH_RUNNER_CLOCK" not in out, out
+
+
+# (job, step name, step id, cap secs, step timeout minutes or None, job timeout minutes, marker)
+RUNNER_CLOCK_STEPS = (
+	("validate-standalone-test", "Dispatch internal-validate.yml standalone", "dispatch", 3600, 117, 139,
+		"RUNNER_WAIT_ONLY: validate run got no runner"),
+	("orchestrate-decompose-test", "Dispatch internal-orchestrate.yml with multi-issue project", "dispatch", 3600, None, 173,
+		"RUNNER_WAIT_ONLY: orchestrate decompose run got no runner"),
+	("orphan-workflows-test", "Dispatch & watch — validation-refresh", "dispatch_validation_refresh", 1800, 149, 353,
+		"RUNNER_WAIT_ONLY: validation-refresh run got no runner"),
+	("orphan-workflows-test", "Dispatch & watch — update_workflows (allow_workflow_edits=false)", "dispatch_update_workflows", 1800, 67, 353,
+		"RUNNER_WAIT_ONLY: update_workflows run got no runner"),
+	("orphan-workflows-test", "Dispatch & watch — internal-memory-maintenance", "dispatch_memory_maintenance", 1800, 97, 353,
+		"RUNNER_WAIT_ONLY: memory-maintenance run got no runner"),
+)
+
+
+def test_gate_dispatch_steps_wire_runner_clock_and_markers() -> None:
+	text = _workflow()
+	env_block = text[text.index("\nenv:\n"):text.index("\njobs:\n")]
+	assert "  DISPATCH_WATCH_RUNNER_CLOCK_ENABLED: ${{ vars.DISPATCH_WATCH_RUNNER_CLOCK_ENABLED || 'true' }}\n" in env_block
+	watcher = WATCHER.read_text(encoding="utf-8")
+	assert "\t\t--max-runner-wait-secs)\n" in watcher
+	guard = "if grep -q -- '--max-runner-wait-secs)' ./scripts/dispatch_and_watch_workflow_run.sh; then\n"
+	for job, name, step_id, cap, step_minutes, job_minutes, marker in RUNNER_CLOCK_STEPS:
+		body = _job(text, job)
+		assert int(re.search(r"^    timeout-minutes: (\d+)$", body, re.M).group(1)) == job_minutes <= 360, job
+		start = body.index(f"      - name: {name}\n")
+		end = body.index("\n      - name: ", start + 1)
+		step = body[start:end]
+		assert f"        id: {step_id}\n" in step, name
+		limit = re.search(r"^        timeout-minutes: (\d+)$", step, re.M)
+		assert (int(limit.group(1)) if limit else None) == step_minutes, name
+		assert guard in step and f"            DW_RUNNER_WAIT_ARGS=(--max-runner-wait-secs {cap})\n" in step, name
+		assert '            "${DW_RUNNER_WAIT_ARGS[@]}" \\\n' in step, name
+		after = body[end + 1:]
+		nxt = after[: after.index("\n      - name: ", 1)] if "\n      - name: " in after[1:] else after
+		assert nxt.startswith(f'      - name: "{marker}"\n'), (name, nxt[:120])
+		assert f"        if: steps.{step_id}.outputs.watch_result == 'runner_wait'\n" in nxt, name
+		assert "exit 1" in nxt, name
+	# The snapshot-only dispatch never waits for completion, so a runner wait cannot fail it.
+	assert "--max-runner-wait-secs" not in _job(text, "workflow-log-analysis-test")

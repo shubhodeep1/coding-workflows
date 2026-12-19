@@ -607,6 +607,8 @@ if path.endswith("/cancel"):
     sys.exit(0)
 if state.get("fail"):
     sys.exit(1)
+if path.endswith("/actions/runs") and fields.get("status", "") in state.get("fail_statuses", []):
+    sys.exit(1)
 if path.endswith("/actions/runs"):
     runs = state.get(fields.get("status", ""), [])
     print(json.dumps({"total_count": state.get(fields.get("status", "") + "_total", len(runs)), "workflow_runs": runs}))
@@ -732,6 +734,141 @@ def test_alt_model_hold_behind_an_early_runner_wait_is_still_a_runner_wait() -> 
 	assert "api -X POST repos/owner/repo/actions/runs/51/cancel" in calls, calls
 	assert "api -X POST repos/owner/repo/actions/runs/54/cancel" in calls, calls
 	assert GATE_CANCEL_CALL in calls, calls
+
+
+# --- Predecessor queue credit (issue #10975) ---
+
+PRED_SWITCH = "ALT_RUNNER_WAIT_PREDECESSOR_QUEUE_ENABLED"
+
+
+def _pred_run(run_id: int, name: str, created_delta: int, title: str = ALT_TITLE, conclusion: str = "success") -> dict:
+	return {"id": run_id, "name": name, "status": "completed", "conclusion": conclusion, "display_title": title, "created_at": _iso(created_delta)}
+
+
+def _pred_jobs(created_delta: int, queue_secs: int) -> dict:
+	return json.loads(_jobs({"id": 9, "status": "completed", "conclusion": "success", "runner_name": "GitHub Actions 3",
+		"steps": [{"name": "Set up job", "started_at": _iso(created_delta + queue_secs)}]}))
+
+
+def _pred_state(**extra: object) -> dict:
+	"""Clarify and plan runs that queued ~1,500 s and ~1,300 s, plus a late queued candidate."""
+	state = {
+		"queued": [_alt_run(51, "queued", -600)], "in_progress": [],
+		"completed": [_pred_run(41, "AI Clarify", -4400), _pred_run(42, "AI Plan", -2800)],
+		"jobs": {"51": json.loads(_jobs(QUEUED_JOB)), "41": _pred_jobs(-4400, 1500), "42": _pred_jobs(-2800, 1300)},
+	}
+	state.update(extra)
+	return state
+
+
+def _completed_listings(calls: list[str]) -> list[str]:
+	return [c for c in calls if "status=completed" in c]
+
+
+def test_alt_model_queued_completed_predecessors_count_toward_runner_wait() -> None:
+	state = _pred_state()
+	out, calls, github_output = _run_alt_check(state)
+	assert "ALT_MODEL_RUNNER_WAIT_PREDECESSORS outcome=credited queue_secs=2800 runs=41,42" in out, out
+	assert "ALT_MODEL_RUNNER_WAIT outcome=runner_wait reason=never_assigned runs=51" in out.splitlines(), out
+	assert out.index("ALT_MODEL_RUNNER_WAIT_PREDECESSORS ") < out.index("ALT_MODEL_RUNNER_WAIT outcome="), out
+	assert "runner_wait=true" in github_output.splitlines()
+	assert len(_completed_listings(calls)) == 1, calls
+	assert not [c for c in calls if "/cancel" in c], calls
+	# With the stop on, the candidate and then the gate are cancelled.
+	state["jobs"]["9999"] = json.loads(_jobs({"id": 7, "status": "in_progress", "conclusion": None, "steps": []}))
+	out, calls, _ = _run_alt_check(state, stop=True)
+	assert "api -X POST repos/owner/repo/actions/runs/51/cancel" in calls, calls
+	assert GATE_CANCEL_CALL in calls, calls
+	assert "RELEASE_GATE_RUNNER_WAIT outcome=cancel_requested gate_run=9999 watched_run=51 reason=never_assigned display_name=alt-model" in out, out
+	# A pending peer is held behind the credited runner wait.
+	out, _, github_output = _run_alt_check(_pred_state(pending=[_alt_run(54, "pending", -300)]))
+	assert "ALT_MODEL_RUNNER_WAIT outcome=runner_wait reason=never_assigned runs=51 held_behind_runner_wait=54" in out, out
+	assert "runner_wait=true" in github_output.splitlines()
+	# Skipped, other-title, non clarify/plan and unreadable-jobs runs add nothing.
+	noise = _pred_state(completed=[
+		_pred_run(43, "AI Clarify", -4400, conclusion="skipped"),
+		_pred_run(44, "AI Plan", -4400, title="other"),
+		_pred_run(45, "AI Implement", -4400),
+		_pred_run(46, "AI Plan", -4000),
+	])
+	noise["jobs"].update({"43": _pred_jobs(-4400, 1500), "44": _pred_jobs(-4400, 1500), "45": _pred_jobs(-4400, 1500)})
+	out, calls, github_output = _run_alt_check(noise)
+	assert "ALT_MODEL_RUNNER_WAIT_PREDECESSORS outcome=none queue_secs=0 runs=-" in out, out
+	assert "ALT_MODEL_RUNNER_WAIT outcome=timeout reason=queued_late runs=51" in out, out
+	assert "runner_wait=true" not in github_output
+	assert not [c for c in calls if "/runs/43/jobs" in c or "/runs/44/jobs" in c or "/runs/45/jobs" in c], calls
+	# An in_progress candidate whose jobs started early stays ran_early.
+	early = _pred_state(queued=[], in_progress=[_alt_run(61, "in_progress", -600)])
+	early["jobs"]["61"] = json.loads(_jobs(EARLY_JOB))
+	out, calls, _ = _run_alt_check(early, stop=True)
+	assert "ALT_MODEL_RUNNER_WAIT outcome=timeout reason=ran_early runs=61" in out, out
+	assert not _completed_listings(calls), calls
+	assert not [c for c in calls if "/cancel" in c], calls
+
+
+def test_alt_model_predecessor_queue_switch_off_or_unreadable_keeps_the_old_outcome() -> None:
+	for switch, warned in (("false", False), ("FALSE", False), ("maybe", True)):
+		out, calls, github_output = _run_alt_check(_pred_state(), extra_env={PRED_SWITCH: switch})
+		assert "ALT_MODEL_RUNNER_WAIT outcome=timeout reason=queued_late runs=51" in out, (switch, out)
+		assert "ALT_MODEL_RUNNER_WAIT_PREDECESSORS outcome=disabled queue_secs=0 runs=-" in out, (switch, out)
+		assert not _completed_listings(calls), calls
+		assert "runner_wait=true" not in github_output
+		warning = f"::warning::{PRED_SWITCH} is neither true nor false; treating it as false"
+		assert out.splitlines().count(warning) == (1 if warned else 0), (switch, out)
+		assert "maybe" not in out, out
+		out, calls, _ = _run_alt_check(_pred_state(pending=[_alt_run(54, "pending", -300)]), extra_env={PRED_SWITCH: switch})
+		assert "ALT_MODEL_RUNNER_WAIT outcome=timeout reason=held runs=54" in out, (switch, out)
+		assert not _completed_listings(calls), calls
+	# A failing completed listing gives no credit and the old reason.
+	out, calls, github_output = _run_alt_check(_pred_state(fail_statuses=["completed"]), stop=True)
+	assert "ALT_MODEL_RUNNER_WAIT_PREDECESSORS outcome=unreadable queue_secs=0 runs=-" in out, out
+	assert "ALT_MODEL_RUNNER_WAIT outcome=timeout reason=queued_late runs=51" in out, out
+	assert "runner_wait=true" not in github_output
+	assert not [c for c in calls if "/cancel" in c], calls
+	# A candidate early on its own never reads the completed listing.
+	out, calls, _ = _run_alt_check(_pred_state(queued=[_alt_run(51, "queued", -4000)]))
+	assert "ALT_MODEL_RUNNER_WAIT outcome=runner_wait reason=never_assigned runs=51" in out, out
+	assert "ALT_MODEL_RUNNER_WAIT_PREDECESSORS" not in out, out
+	assert not _completed_listings(calls), calls
+	# Queue time is clamped to the budget per run and in total.
+	big = _pred_state(completed=[_pred_run(41, "AI Clarify", -9500), _pred_run(42, "AI Plan", -4400)])
+	big["jobs"].update({"41": _pred_jobs(-9500, 5000), "42": _pred_jobs(-4400, 4000)})
+	out, _, _ = _run_alt_check(big)
+	assert "ALT_MODEL_RUNNER_WAIT_PREDECESSORS outcome=credited queue_secs=4500 runs=41,42" in out, out
+	# Overlapping queue intervals count the shared wall-clock time once.
+	overlap = _pred_state(completed=[_pred_run(41, "AI Clarify", -4400), _pred_run(42, "AI Plan", -4000)])
+	overlap["jobs"].update({"41": _pred_jobs(-4400, 1500), "42": _pred_jobs(-4000, 1500)})
+	out, _, _ = _run_alt_check(overlap)
+	assert "ALT_MODEL_RUNNER_WAIT_PREDECESSORS outcome=credited queue_secs=1900 runs=41,42" in out, out
+	# A run queued entirely inside an earlier counted interval adds nothing.
+	inside = _pred_state(completed=[_pred_run(41, "AI Clarify", -4400), _pred_run(42, "AI Plan", -4000)])
+	inside["jobs"].update({"41": _pred_jobs(-4400, 1500), "42": _pred_jobs(-4000, 500)})
+	out, _, _ = _run_alt_check(inside)
+	assert "ALT_MODEL_RUNNER_WAIT_PREDECESSORS outcome=credited queue_secs=1500 runs=41" in out, out
+	# A run created after the earliest candidate is not read or credited: its
+	# queue time lies inside the candidate's own wait.
+	later = _pred_state(completed=[_pred_run(41, "AI Clarify", -4400), _pred_run(47, "AI Plan", -500)])
+	later["jobs"]["47"] = _pred_jobs(-500, 400)
+	out, calls, _ = _run_alt_check(later)
+	assert "ALT_MODEL_RUNNER_WAIT_PREDECESSORS outcome=credited queue_secs=1500 runs=41" in out, out
+	assert not [c for c in calls if "/runs/47/jobs" in c], calls
+	# A run created before the candidate but started after it is credited
+	# only up to the candidate's creation (800 s, not 1300 s), so the
+	# candidate's own wait is not counted twice and the result stays late.
+	straddle = _pred_state(completed=[_pred_run(41, "AI Clarify", -1400)])
+	straddle["jobs"]["41"] = _pred_jobs(-1400, 1300)
+	out, _, github_output = _run_alt_check(straddle)
+	assert "ALT_MODEL_RUNNER_WAIT_PREDECESSORS outcome=credited queue_secs=800 runs=41" in out, out
+	assert "ALT_MODEL_RUNNER_WAIT outcome=timeout reason=queued_late runs=51" in out, out
+	assert "runner_wait=true" not in github_output
+	# A truncated completed listing still credits the visible runs (a lower
+	# bound); with none visible it reports unreadable, not none.
+	out, _, _ = _run_alt_check(_pred_state(completed_total=150))
+	assert "ALT_MODEL_RUNNER_WAIT_PREDECESSORS outcome=credited queue_secs=2800 runs=41,42" in out, out
+	out, _, github_output = _run_alt_check(_pred_state(completed=[], completed_total=150))
+	assert "ALT_MODEL_RUNNER_WAIT_PREDECESSORS outcome=unreadable queue_secs=0 runs=-" in out, out
+	assert "ALT_MODEL_RUNNER_WAIT outcome=timeout reason=queued_late runs=51" in out, out
+	assert "runner_wait=true" not in github_output
 
 
 def test_cancel_issue_runs_mode_cancels_only_the_issue_runs_in_flight() -> None:

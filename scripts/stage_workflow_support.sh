@@ -54,7 +54,7 @@ mkdir -p "${SUPPORT_SCRIPTS_DIR}" "${SUPPORT_PROMPTS_DIR}" "${SUPPORT_AI_MEMORY_
   echo "UNATTENDED_IDENTITY_REINJECT_ENABLED=${UNATTENDED_IDENTITY_REINJECT_ENABLED:-false}"
 } >> "$GITHUB_ENV"
 
-REQUIRED_BOOTSTRAP_SCRIPTS="gh_helpers.sh attempt_journal.py gh_api_retry.py review_head_gate.sh pr_checks_lib.sh git_ref_health_check.sh generate_symbol_diff_summary.py render_prompt.sh assemble_prompt.sh nag_reminder.sh load_workflow_overlay.py tg_helpers.sh label_helpers.sh memory_helpers.sh ai_memory.py ai_memory_lib.py memory_injection_patterns.py openrouter_prompt_cache.py cost_audit.py codex_helpers.sh codex_heartbeat.sh codex_stall_guard.sh watchdog_helpers.sh opencode_helpers.sh write_opencode_config.sh review_run_reviewers.sh review_apply_fixes.sh review_untrusted_sandbox.sh sandbox_image.sh review_untrusted_workspace.py clarify_openrouter_broker.py review_reject_verify.sh review_rb_judge.sh dependency_registry_proxy.py review_run_judge_interim.sh review_synthesise_smoke.sh review_commit_changes.sh write_guard.sh review_collect_pr_metadata.sh collect_pr_check_runs_context.py review_enable_auto_merge.sh review_conflict_prepare.sh review_conflict_resolve.sh review_merge_train.sh orchestrate_force_tick.sh check_workflow_script_refs.py check_resolver_diff.sh summarize_reviewer_consensus.sh check_external_branch_advance.sh post_review_comment.sh targeted_file_context.py write_codex_config.sh detect_editor_changes_lost.sh validate_editor_audit.sh review_resolve_review_threads.sh review_resolve_review_threads_plan.py workspace_init.sh workspace_safety_check.sh review_autofix_step_merge_topology_gate.sh review_autofix_step_editor_uncommitted_changes.sh review_autofix_step_detect_merge_conflicts.sh review_autofix_step_partial_finalize.sh review_autofix_step_iteration_summary.sh review_autofix_step_post_commit_retrigger.sh review_autofix_step_changes_lost_redispatch.sh review_single_issue_security_pass.sh security_pass_skip.py review_rb_judge_security_pass.sh review_autofix_step_count_iterations.sh review_autofix_step_assemble_failure_evidence.sh review_autofix_step_failure_comment.sh review_autofix_step_provider_outage_record.sh review_autofix_step_mark_review_blocked_workflow_failure.sh review_autofix_step_claude_pool_capacity.sh review_autofix_step_claude_capacity_wait.sh workflow_failure_heal.py review_autofix_step_apply_fixes_editor.sh review_autofix_step_restore_partial_resume.sh review_autofix_step_generate_diff_context.sh review_autofix_step_preflight_required_files.sh review_autofix_step_partial_finalize_safety.sh review_autofix_step_editor_noop_disposition.sh review_autofix_step_editor_noop_suspicious_warning.sh review_autofix_step_stage_codex_logs.sh review_autofix_step_init_runtime_workspace.sh files_touched_scope_guard.py unblock_judge.sh unblock_actions.py security_dependency.py review_autofix_step_post_editor_summary.sh review_autofix_step_post_review_blocked_comment.sh review_autofix_step_detect_smoke_test.sh review_autofix_step_evaluate_gate.sh review_autofix_step_deterministic_skip_security_pass.sh review_autofix_step_mark_ready_to_merge.sh review_autofix_step_prepush_test_gate.sh review_floor_rules.sh review_consolidate.sh review_parse_consolidator.sh review_issue_ledger.sh ledger_emit_substate.sh codex_thread_reuse.sh acceptance_check.py partial_delivery.py review_autofix_step_checkout_pr_head_branch.sh build_static_context.sh assemble_agents.py review_autofix_step_telegram_rb_judge_decision.sh review_autofix_step_push_pending_commits.sh review_autofix_step_static_context.sh review_autofix_step_mark_review_blocked_exhaustion.sh review_autofix_step_resolve_ai_engine.sh review_autofix_step_post_merge_validate_dispatch.sh review_autofix_step_fingerprint_cap_block.sh"
+REQUIRED_BOOTSTRAP_SCRIPTS="gh_helpers.sh attempt_journal.py gh_api_retry.py review_head_gate.sh pr_checks_lib.sh git_ref_health_check.sh generate_symbol_diff_summary.py render_prompt.sh assemble_prompt.sh nag_reminder.sh load_workflow_overlay.py tg_helpers.sh label_helpers.sh memory_helpers.sh ai_memory.py ai_memory_lib.py memory_injection_patterns.py openrouter_prompt_cache.py cost_audit.py codex_helpers.sh codex_heartbeat.sh codex_stall_guard.sh watchdog_helpers.sh opencode_helpers.sh write_opencode_config.sh review_run_reviewers.sh review_apply_fixes.sh review_untrusted_sandbox.sh sandbox_image.sh review_untrusted_workspace.py clarify_openrouter_broker.py review_reject_verify.sh review_rb_judge.sh dependency_registry_proxy.py review_run_judge_interim.sh review_synthesise_smoke.sh review_commit_changes.sh write_guard.sh review_collect_pr_metadata.sh collect_pr_check_runs_context.py review_enable_auto_merge.sh review_conflict_prepare.sh review_conflict_resolve.sh review_merge_train.sh orchestrate_force_tick.sh check_workflow_script_refs.py check_resolver_diff.sh summarize_reviewer_consensus.sh check_external_branch_advance.sh post_review_comment.sh targeted_file_context.py write_codex_config.sh detect_editor_changes_lost.sh validate_editor_audit.sh review_resolve_review_threads.sh review_resolve_review_threads_plan.py workspace_init.sh workspace_safety_check.sh review_autofix_step_merge_topology_gate.sh review_autofix_step_editor_uncommitted_changes.sh review_autofix_step_detect_merge_conflicts.sh review_autofix_step_partial_finalize.sh review_autofix_step_iteration_summary.sh review_autofix_step_post_commit_retrigger.sh review_autofix_step_changes_lost_redispatch.sh review_single_issue_security_pass.sh security_pass_skip.py review_rb_judge_security_pass.sh review_autofix_step_count_iterations.sh review_autofix_step_assemble_failure_evidence.sh review_autofix_step_failure_comment.sh review_autofix_step_provider_outage_record.sh review_autofix_step_mark_review_blocked_workflow_failure.sh review_autofix_step_claude_pool_capacity.sh review_autofix_step_claude_capacity_wait.sh workflow_failure_heal.py review_autofix_step_apply_fixes_editor.sh review_autofix_step_restore_partial_resume.sh review_autofix_step_generate_diff_context.sh review_autofix_step_preflight_required_files.sh review_autofix_step_partial_finalize_safety.sh review_autofix_step_editor_noop_disposition.sh review_autofix_step_editor_noop_suspicious_warning.sh review_autofix_step_stage_codex_logs.sh review_autofix_step_init_runtime_workspace.sh files_touched_scope_guard.py unblock_judge.sh unblock_actions.py security_dependency.py review_autofix_step_post_editor_summary.sh review_autofix_step_post_review_blocked_comment.sh review_autofix_step_detect_smoke_test.sh review_autofix_step_evaluate_gate.sh review_autofix_step_deterministic_skip_security_pass.sh review_autofix_step_mark_ready_to_merge.sh review_autofix_step_prepush_test_gate.sh review_floor_rules.sh review_consolidate.sh review_parse_consolidator.sh review_issue_ledger.sh ledger_emit_substate.sh codex_thread_reuse.sh acceptance_check.py partial_delivery.py review_autofix_step_checkout_pr_head_branch.sh build_static_context.sh assemble_agents.py review_autofix_step_telegram_rb_judge_decision.sh review_autofix_step_push_pending_commits.sh review_autofix_step_static_context.sh review_autofix_step_mark_review_blocked_exhaustion.sh review_autofix_step_resolve_ai_engine.sh review_autofix_step_post_merge_validate_dispatch.sh review_autofix_step_fingerprint_cap_block.sh lint_pr_body_auto_close.py"
 # Keep this registry for compatibility, but all runtime files now come from
 # the same verified workflow commit as the required bootstrap scripts.
 #
@@ -113,6 +113,20 @@ OPTIONAL_BOOTSTRAP_SCRIPTS="${OPTIONAL_BOOTSTRAP_SCRIPTS} review_freshness_ci_fa
 # sandbox cannot follow (#10386). Optional: without it the commit step logs
 # REVIEW_CLAUDE_TWIN_PARITY outcome=skipped reason=helper_absent and pushes as before.
 OPTIONAL_BOOTSTRAP_SCRIPTS="${OPTIONAL_BOOTSTRAP_SCRIPTS} sync_claude_live_copies.py"
+# ci_cancelled_rerun.py: review_rb_judge.sh runs its failing-test-files
+# subcommand to name the failing test files before a final-CI hand-over
+# (base sync, #11000). Optional: without it the judge finds no test files
+# (tests_found=0) and hands the PR over as before.
+OPTIONAL_BOOTSTRAP_SCRIPTS="${OPTIONAL_BOOTSTRAP_SCRIPTS} ci_cancelled_rerun.py"
+# web_egress_config.py: agent web egress list validator and broker config
+# builder (Refs #10805, plan P1). Optional: without it the launchers log
+# WEB_EGRESS outcome=skipped reason=config_missing and run without web fetch.
+OPTIONAL_BOOTSTRAP_SCRIPTS="${OPTIONAL_BOOTSTRAP_SCRIPTS} web_egress_config.py"
+# web_egress_launch.sh: the web-broker launch helper that review_untrusted_sandbox.sh,
+# clarify_isolated_run.sh and codex_isolated_exec.sh source from this directory
+# (Refs #10805, P2/P3; stage_support_for_phase.sh reuses this bundle). Optional:
+# without it they log reason=launcher_missing and run without web fetch.
+OPTIONAL_BOOTSTRAP_SCRIPTS="${OPTIONAL_BOOTSTRAP_SCRIPTS} web_egress_launch.sh"
 for f in ${REQUIRED_BOOTSTRAP_SCRIPTS}; do
   src=".codex-workflow-src/scripts/${f}"
   if [ ! -f "${src}" ]; then
@@ -240,6 +254,20 @@ if [ ! -f "${SUPPORT_SCRIPTS_DIR}/reviewer_failback_chains.json" ]; then
     rm -f "${SUPPORT_SCRIPTS_DIR}/reviewer_failback_chains.json"
   fi
 fi
+
+# Agent web egress list files (Refs #10805, plan P1): copied fail-open next to
+# the support scripts' .github/ai/ so web_egress_config.py --root
+# "${SUPPORT_ROOT_DIR}" finds them. Only a regular, non-symlink file is
+# copied; a miss logs a notice and skips (the launchers then log
+# reason=lists_invalid and run without web fetch).
+for web_egress_list_name in web_egress_allowlist.json web_egress_probation.json web_egress_denylist.json; do
+  web_egress_list_src=".codex-workflow-src/.github/ai/${web_egress_list_name}"
+  if [ -L "${web_egress_list_src}" ] || [ ! -f "${web_egress_list_src}" ]; then
+    echo "::notice::Optional web egress list ${web_egress_list_name} unavailable on ${SCRIPT_REF}; agent web egress stays off."
+    continue
+  fi
+  install -D -m 0644 "${web_egress_list_src}" "${SUPPORT_ROOT_DIR}/.github/ai/${web_egress_list_name}"
+done
 
 for f in unattended_system_instructions.md; do
   target_path="${SUPPORT_ROOT_DIR}/${f}"

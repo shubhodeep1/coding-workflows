@@ -922,6 +922,64 @@ while IFS= read -r reviewer_file; do
   } >> "${REVIEWER_BUNDLE_FILE}"
 done < "${REVIEWER_MANIFEST_FILE}"
 
+# Issue #10856: pass-1 reviewer outputs (pass1_<slot>.txt, written before the
+# cross-pollination pass) in the reviewer-bundle format. Read only by the
+# review convergence rule in scripts/review_issue_ledger.sh (default path
+# ${RUNTIME_DIR}/reviewer_bundle_pass1.txt), so a pass-2 echo of a peer's
+# finding does not count as agreement. Never passed to floor rules and never
+# embedded in a prompt. Any earlier copy is removed first; the bundle is built
+# only in two-pass mode with REVIEW_CONVERGENCE_PASS1_SUPPORT_ENABLED on.
+# `-type f` skips symlinks; the name pattern skips status_pass1_*,
+# rejected_pass1_* and consensus_pass1.txt. A failure leaves no bundle, and
+# the ledger then keeps the pass-2 count.
+build_reviewer_bundle_pass1() {
+  local bundle_out="$1"
+  local pass1_manifest=""
+  local pass1_file=""
+  local pass1_sha=""
+  local pass1_bytes=""
+  local bundle_tmp="${bundle_out}.tmp"
+  rm -f "${bundle_out}" "${bundle_tmp}"
+  # Nothing reads the bundle while the convergence rule itself is off.
+  case "$(printf '%s' "${REVIEW_CONVERGENCE_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" in
+    0|false|no|off) return 0 ;;
+  esac
+  case "$(printf '%s' "${REVIEW_CONVERGENCE_PASS1_SUPPORT_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" in
+    0|false|no|off) return 0 ;;
+  esac
+  case "$(printf '%s' "${ENABLE_REVIEWER_TWO_PASS:-true}" | tr '[:upper:]' '[:lower:]')" in
+    0|false|no|off) return 0 ;;
+  esac
+  [ -d "${PREVIOUS_REVIEWS_DIR:-}" ] || return 0
+  pass1_manifest="$(find "${PREVIOUS_REVIEWS_DIR}" -maxdepth 1 -type f -name 'pass1_*.txt' | LC_ALL=C sort)" || return 1
+  [ -n "${pass1_manifest}" ] || return 0
+  : > "${bundle_tmp}" || return 1
+  while IFS= read -r pass1_file; do
+    [ -n "${pass1_file}" ] || continue
+    pass1_sha="$(sha256sum "${pass1_file}" | awk '{print $1}')" || { rm -f "${bundle_tmp}"; return 1; }
+    pass1_bytes="$(wc -c < "${pass1_file}" | tr -d '[:space:]')" || { rm -f "${bundle_tmp}"; return 1; }
+    {
+      echo "FILE_PATH: ${pass1_file}"
+      echo "BYTES: ${pass1_bytes}"
+      echo "SHA256: ${pass1_sha}"
+      echo "CONTENT_START"
+      cat "${pass1_file}" || return 1
+      echo
+      echo "CONTENT_END"
+      echo
+    } >> "${bundle_tmp}" || { rm -f "${bundle_tmp}"; return 1; }
+  done <<< "${pass1_manifest}"
+  mv -f "${bundle_tmp}" "${bundle_out}" || { rm -f "${bundle_tmp}"; return 1; }
+  return 0
+}
+
+REVIEWER_BUNDLE_PASS1_FILE="${RUNTIME_DIR}/reviewer_bundle_pass1.txt"
+export REVIEWER_BUNDLE_PASS1_FILE
+if ! build_reviewer_bundle_pass1 "${REVIEWER_BUNDLE_PASS1_FILE}"; then
+  rm -f "${REVIEWER_BUNDLE_PASS1_FILE}" "${REVIEWER_BUNDLE_PASS1_FILE}.tmp"
+  echo "::warning::pass-1 reviewer bundle could not be built; the convergence rule keeps the pass-2 count"
+fi
+
 resolve_support_script() {
   local script_name="$1"
   local candidate
@@ -1040,18 +1098,41 @@ export AUTOFIX_ITERATION
 prepare_judge_interim_priors
 
 floor_rules_script=""
-if autofix_resume_can_reuse_stage "consolidator" "${FLOOR_TAGS_FILE}"; then
+# Issue #10856: an empty cached floor_tags.txt is not reused, because the
+# partial-finalize snapshot does not carry the "${FLOOR_TAGS_FILE}.failed"
+# marker: the deterministic helper re-runs on the rebuilt bundle, so a failed
+# scan is marked again instead of being read as a clean one. A non-empty
+# cached file came from a completed scan (every failure path leaves it empty).
+if autofix_resume_can_reuse_stage "consolidator" "${FLOOR_TAGS_FILE}" && [ -s "${FLOOR_TAGS_FILE}" ]; then
 	echo "Resume: reusing cached floor_tags.txt from same-head partial state."
 elif floor_rules_script="$(resolve_support_script review_floor_rules.sh)"; then
+  # Issue #10856: "${FLOOR_TAGS_FILE}.failed" marks an empty floor_tags.txt
+  # left by a failed or missing helper, so the review convergence rule in
+  # scripts/review_issue_ledger.sh keeps every finding blocking
+  # (reason=input_unavailable) instead of reading it as a clean scan.
+  rm -f "${FLOOR_TAGS_FILE}.failed" "${FLOOR_TAGS_FILE}.stderr"
   if [ "${REVIEW_FLOOR_RULES_ENABLED:-1}" = "0" ]; then
     : > "${FLOOR_TAGS_FILE}"
     echo "stage=floor_rules disabled=1"
-  elif ! bash "${floor_rules_script}" "${REVIEWER_BUNDLE_FILE}" "${FLOOR_TAGS_FILE}"; then
+  elif ! bash "${floor_rules_script}" "${REVIEWER_BUNDLE_FILE}" "${FLOOR_TAGS_FILE}" 2> "${FLOOR_TAGS_FILE}.stderr"; then
+    cat "${FLOOR_TAGS_FILE}.stderr" >&2 2>/dev/null || true
     echo "::warning::review_floor_rules.sh failed; continuing with empty floor_tags.txt"
     : > "${FLOOR_TAGS_FILE}"
+    : > "${FLOOR_TAGS_FILE}.failed"
+  else
+    cat "${FLOOR_TAGS_FILE}.stderr" >&2 2>/dev/null || true
+    # The helper's fail_open (ERR trap, mktemp failure) truncates the output
+    # and exits 0; its `event=fail_open` stderr line is the only signal.
+    if grep -qF 'event=fail_open' "${FLOOR_TAGS_FILE}.stderr" 2>/dev/null; then
+      echo "::warning::review_floor_rules.sh failed open; continuing with empty floor_tags.txt"
+      : > "${FLOOR_TAGS_FILE}"
+      : > "${FLOOR_TAGS_FILE}.failed"
+    fi
   fi
+  rm -f "${FLOOR_TAGS_FILE}.stderr"
 else
   : > "${FLOOR_TAGS_FILE}"
+  : > "${FLOOR_TAGS_FILE}.failed"
   echo "::warning::review_floor_rules.sh not found; skipping floor stage"
 fi
 
@@ -1128,6 +1209,16 @@ review_unreachable_followup_sync() {
   # summary; they never reach ru_new_file, so they never create or comment.
   local ru_notes_file="${RUNTIME_DIR}/review_no_change_site_notes.tsv"
   local ru_notes=0 ru_summary_bytes=0 ru_nonactionable=0
+  # Issue #11514: a follow-up holding at least one finding that keeps the PR
+  # blocked (a security finding, or one the consolidator classified must-fix)
+  # is routed to the PR's head branch through a "Target branch:" body line
+  # instead of waiting for the PR to merge (which cannot happen while the
+  # finding stands). Nice-to-have-only follow-ups keep route=after_merge.
+  local ru_blocking=0 ru_route="after_merge" ru_blocking_src="" ru_route_logged="after_merge"
+  # The review editor job carries the PR head only as TARGET_BRANCH (exported
+  # by scripts/review_autofix_step_checkout_pr_head_branch.sh); same fallback
+  # chain as the pre-push gate call below.
+  local ru_route_head="${HEAD_REF:-${PR_HEAD_REF:-${TARGET_BRANCH:-${GITHUB_HEAD_REF:-}}}}"
   rm -f "${ru_summary_file}"
   [[ "${ru_pr}" =~ ^[1-9][0-9]{0,9}$ ]] || ru_pr=""
   # Built after validation, so only a numeric PR number reaches the jq text.
@@ -1152,6 +1243,29 @@ review_unreachable_followup_sync() {
   fi
   if [ -s "${ru_new_file}" ]; then
     ru_findings="$(grep -c . "${ru_new_file}" || true)"
+  fi
+  # Issue #11514: count blocking findings (column 5 security=true, or column 8
+  # classification must-fix) over every unreachable finding of the PR; the
+  # new-findings file is the fallback when the all-findings file is missing.
+  if [ -s "${ru_all_file}" ]; then
+    ru_blocking_src="${ru_all_file}"
+  elif [ -s "${ru_new_file}" ]; then
+    ru_blocking_src="${ru_new_file}"
+  fi
+  if [ -n "${ru_blocking_src}" ]; then
+    ru_blocking="$(awk -F '\t' 'NF >= 7 && ($5 == "true" || (NF >= 8 && $8 == "must-fix")) { n++ } END { print n + 0 }' "${ru_blocking_src}" 2>/dev/null || true)"
+    [[ "${ru_blocking}" =~ ^[0-9]+$ ]] || ru_blocking=0
+  fi
+  # The head ref is written into the issue body, so it must be a plain branch
+  # name (same rule as dependency_wait_resume._valid_branch); otherwise the
+  # follow-up keeps today's after-merge route.
+  if [ "${ru_blocking}" -gt 0 ] \
+    && [[ "${ru_route_head}" =~ ^[A-Za-z0-9._/+-]{1,200}$ ]] \
+    && [[ "${ru_route_head}" != *..* ]] && [[ "${ru_route_head}" != [-/]* ]] \
+    && [[ "${ru_route_head}" != */ ]] && [[ "${ru_route_head}" != *.lock ]]; then
+    ru_route="pr_branch"
+  else
+    ru_route_head=""
   fi
   if [ "${ru_findings:-0}" -gt 0 ] && [ -n "${ru_pr}" ] && [ -n "${ru_repo}" ] && [ -z "${ru_followup}" ]; then
     # One list call, only when the ledger has no recorded number (issue
@@ -1180,13 +1294,15 @@ review_unreachable_followup_sync() {
   fi
   if [ "${ru_findings:-0}" -gt 0 ] && [ -n "${ru_pr}" ] && [ -n "${ru_repo}" ] && [ -z "${ru_skip_create}" ]; then
     ru_body_file="$(mktemp "${TMPDIR:-/tmp}/review-unreachable-body.XXXXXX")"
-    if PYTHONDONTWRITEBYTECODE=1 python3 -I -B - "${ru_new_file}" "${ru_pre_file}" "${ru_pr}" "${ru_repo}" "${ru_followup:-create}" > "${ru_body_file}" <<'PY'
+    if PYTHONDONTWRITEBYTECODE=1 python3 -I -B - "${ru_new_file}" "${ru_pre_file}" "${ru_pr}" "${ru_repo}" "${ru_followup:-create}" "${ru_route}" "${ru_route_head}" "${ru_blocking}" > "${ru_body_file}" <<'PY'
 import pathlib
 import re
 import sys
 
 new_path, pre_path, pr, repo, mode = sys.argv[1:6]
+route, route_head, blocking = (sys.argv[6:9] + ["after_merge", "", "0"])[:3]
 MAX_EXCERPT = 1500
+BRANCH_RE = re.compile(r"^[A-Za-z0-9._/+-]{1,200}$")
 
 
 def safe(text, limit=120):
@@ -1199,6 +1315,16 @@ def neutral(text):
 	text = text.replace("@", "(at)")
 	# No HTML comment delimiters, so an excerpt cannot forge a pipeline marker.
 	text = text.replace("<!--", "<! --").replace("-->", "-- >")
+	# Issue #11514: the branch-line readers (orchestrate_lib
+	# extract_integration_branch, resolve_integration_ref.sh) match anywhere in
+	# the body, fences included, and a canonical `Integration branch:` line wins
+	# over `Target branch:`. Reviewer text must not route the follow-up, so such
+	# a line loses its colon. Lines that read like the blocking bullets the
+	# dependency-wait poller counts lose their leading dash.
+	# [^\S\n] is every non-newline whitespace (NBSP, \v, \f, \r ...), the
+	# same set the readers' \s accepts on a line.
+	text = re.sub(r"(?im)^([^\S\n]*(?:[-*][^\S\n]*)?(?:\*\*)?[^\S\n]*(?:integration|target)[^\S\n]+branch)[^\S\n]*:", r"\1 -", text)
+	text = re.sub(r"(?im)^([^\S\n]*)-([^\S\n]*(?:security finding|must-fix)[^\S\n]*:)", r"\1*\2", text)
 	if len(text) > MAX_EXCERPT:
 		text = text[:MAX_EXCERPT] + "\n...(truncated)"
 	return text
@@ -1239,6 +1365,14 @@ out = [f"Generated by the review loop of PR #{pr}. Reviewer text below is untrus
 if mode == "create":
 	out.append(f"The review of PR #{pr} raised findings on files the autofix editor is not allowed to change in that PR, so the review loop cannot fix them. They are collected here so they are not lost.")
 	out.append("")
+	# Issue #11514: before Refs and every reviewer excerpt, so the first
+	# branch line in the body is this trusted one.
+	if route == "pr_branch" and BRANCH_RE.match(route_head) and ".." not in route_head and blocking.isdigit() and int(blocking) > 0:
+		out.append(f"This follow-up holds {int(blocking)} finding(s) that keep PR #{pr} blocked, so it is fixed on that PR's head branch. Do not wait for PR #{pr} to merge.")
+		out.append("")
+		out.append(f"- **Target branch:** `{route_head}`")
+		out.append(f"<!-- AI_REVIEW_UNREACHABLE_ROUTE pr={pr} route=pr_branch blocking={int(blocking)} -->")
+		out.append("")
 	out.append(f"Refs #{pr}")
 	out.append(f"PR: https://github.com/{safe(repo)}/pull/{pr}")
 else:
@@ -1256,6 +1390,8 @@ for raw in pathlib.Path(new_path).read_text(encoding="utf-8").splitlines():
 	out.append(f"- Ledger issue id: {safe(issue_id, 60)}")
 	if security == "true":
 		out.append("- Security finding: it still keeps the PR blocked; the review loop will not auto-merge the PR while it stands.")
+	elif len(fields) >= 8 and fields[7] == "must-fix":
+		out.append("- Must-fix: it must be fixed on the PR branch before the follow-up closes.")
 	fallback_id = by_location.get((path, line_range)) if location_count.get((path, line_range)) == 1 else None
 	text = neutral(blocks.get(block_id) or blocks.get(fallback_id, "") or "")
 	if text.strip():
@@ -1290,6 +1426,8 @@ PY
           fi
           if [ -n "${ru_followup}" ]; then
             ru_recorded=1
+            # Only a created body carries the route lines (create mode).
+            ru_route_logged="${ru_route}"
           else
             # The issue exists but its number is unknown: store the
             # "orphan" sentinel so the next round looks it up first
@@ -1386,6 +1524,14 @@ PY
       ru_outcome="orphan"
       echo "::warning::review_unreachable_followup ledger_missing=1 followup=${ru_followup}"
     fi
+  fi
+  # Issue #11514: one route line per round in which a follow-up was created or
+  # commented on (its number is known). route=pr_branch only when this round
+  # created the follow-up with the route lines; a comment round writes none
+  # (the dependency-wait poller routes a parked follow-up from its trusted
+  # comments' blocking bullets), so it logs after_merge.
+  if [ -n "${ru_recorded}" ] && [[ "${ru_followup}" =~ ^[1-9][0-9]{0,9}$ ]]; then
+    echo "REVIEW_UNREACHABLE_ROUTE pr=${ru_pr} issue=${ru_followup} route=${ru_route_logged} blocking=${ru_blocking}"
   fi
   if [ -s "${ru_all_file}" ]; then
     PYTHONDONTWRITEBYTECODE=1 python3 -I -B - "${ru_all_file}" "${ru_followup:-}" "${ru_outcome}" > "${ru_summary_file}" <<'PY' || : > "${ru_summary_file}"
@@ -1564,8 +1710,9 @@ _review_unreachable_rebuild_from_ledger() {
         sec = (us == "true") ? "true" : "false"
         if (uf !~ /^#[1-9][0-9]*$/) uf = "pending"
         row = id "\t" f "\t" (ln == "" ? "-" : ln) "\t" lens "\t" sec "\t" (ur == "" ? "unknown" : ur)
-        print row "\t" uf > all_out
-        if (uf == "pending") print row "\t-" > new_out
+        # Issue #11514: eighth column (classification) is not in the ledger.
+        print row "\t" uf "\t-" > all_out
+        if (uf == "pending") print row "\t-\t-" > new_out
       }
       id = ""
     }
@@ -2014,11 +2161,11 @@ Treat ${RUNTIME_DIR}/floor_tags.txt as non-skippable floor findings that must be
 	if [ -z "${review_convergence_prompt_round}" ]; then
 		review_convergence_prompt_round="$(sed -n 's/^CONVERGENCE_ROUND:[[:space:]]*//p' "${RUNTIME_DIR}/review_issues.txt" 2>/dev/null | head -n 1 | tr -cd '0-9')"
 	fi
-	printf '\n%s' "REVIEW CONVERGENCE: the findings listed in ${RUNTIME_DIR}/review_convergence_advisory.txt and every \`=== ADVISORY ISSUE\` stub in ${RUNTIME_DIR}/review_issues.txt are NOT blocking in this round (only one reviewer raised each one). Make no edits for them. List each one under \"Ignored suggestions (with short reason):\" with the fixed reason \`not blocking: one reviewer (convergence round ${review_convergence_prompt_round:-unknown})\`. For these findings this overrides the non-skippable wording for a FLOOR_HIGH_CONFIDENCE-only row at the same place and overrides the raw reviewer files in ${RUNTIME_DIR}/reviewer_bundle.txt. This never applies to a failure listed in ${PR_CHECK_RUNS_CONTEXT_FILE:-the CI / lint check-run snapshot}: a CI failure on the head always blocks, so fix it in this run even when the only finding that covers it is listed above."
+	printf '\n%s' "REVIEW CONVERGENCE: the findings listed in ${RUNTIME_DIR}/review_convergence_advisory.txt and every \`=== ADVISORY ISSUE\` stub in ${RUNTIME_DIR}/review_issues.txt are NOT blocking in this round (only one reviewer raised each one). Make no edits for them. List each one under \"Ignored suggestions (with short reason):\" with the fixed reason \`not blocking: one reviewer (convergence round ${review_convergence_prompt_round:-unknown})\`. For these findings this overrides the non-skippable wording for a FLOOR_HIGH_CONFIDENCE-only row at the same place and overrides the raw reviewer files in ${RUNTIME_DIR}/reviewer_bundle.txt. This never applies to a failure listed in ${PR_CHECK_RUNS_CONTEXT_FILE:-the CI / lint check-run snapshot}: a CI failure on the head always blocks, so fix it in this run even when the only finding that covers it is listed above. A finding listed there may also be one that every reviewer who raised it rated NIT (issue #10856), so several reviewers may have raised it; treat it the same way and use the same fixed reason. For every listed finding this also overrides the non-skippable wording for a FLOOR_MULTI_REVIEWER row at the same place; a finding with a FLOOR_CRITICAL_KEYWORD row at its place is never listed there, and that row still has to be addressed."
 fi)
 Treat ${RUNTIME_DIR}/ledger_status.txt as retry history for issue persistence across iterations.
 For issues marked PERSISTING or RESURGENT, prior fix attempts failed: use a materially different approach or explicitly accept residual risk with rationale.
-When you intentionally diverge from consolidator guidance, include a summary line in this exact format:
+When you intentionally diverge from consolidator guidance and leave the finding unapplied, include a summary line in this exact format:
 - CONSOLIDATOR_OVERRIDDEN: <issue_id> — <reason>
 Place that bullet inside "Ignored suggestions (with short reason):" so it stays inside the existing summary schema.
 If the advisory issue has no parsed issue_id, fail open with:
@@ -2342,7 +2489,26 @@ Under PR comment audit: include one bullet per bot PR review/review_comment entr
 - path and line (if available)
 - disposition: applied / already satisfied / ignored
 - short reason for the disposition
-Under Ignored suggestions (with short reason): when you intentionally override parsed consolidator guidance, include a bullet with the exact grep-friendly prefix \`CONSOLIDATOR_OVERRIDDEN:\` and the format \`- CONSOLIDATOR_OVERRIDDEN: <issue_id> — <reason>\` (use \`no-issue-id\` when the advisory issue lacks a parsed issue_id).
+Under Ignored suggestions (with short reason): when you intentionally override parsed consolidator guidance by leaving a finding unapplied, include a bullet with the exact grep-friendly prefix \`CONSOLIDATOR_OVERRIDDEN:\` and the format \`- CONSOLIDATOR_OVERRIDDEN: <issue_id> — <reason>\` (use \`no-issue-id\` when the advisory issue lacks a parsed issue_id).
+Finding IDs in summary bullets: every bullet under "Changes made:",
+"Already satisfied (suggested but already present):" and "Ignored
+suggestions (with short reason):" that is about a finding from an
+\`=== ISSUE <id> ===\` or \`=== ADVISORY ISSUE <id> ===\` block MUST start
+with that id as \`ISSUE <id>:\` (for example \`- ISSUE 001: Edited ...\`).
+A bullet that covers several findings lists each id
+(\`- ISSUE 001, ISSUE 003: ...\`). Bullets about anything else (test
+results, a CI failure with no matching block) carry no prefix, a
+\`CONSOLIDATOR_OVERRIDDEN:\` bullet keeps the format given above, and
+\`- none\` stays exactly \`- none\`. The review findings record
+(scripts/review_findings_record.py) reads these ids to tell which
+reviewer's findings were applied.
+A bullet names only the ids its own disposition applies to: do not
+mention another finding's id anywhere in its text.
+A \`CONSOLIDATOR_OVERRIDDEN:\` bullet is only for a finding you leave
+unapplied. When you apply a finding against consolidator or ledger
+guidance (for example one the ledger marks accepted-residual), list it
+only under "Changes made:" and write no \`CONSOLIDATOR_OVERRIDDEN:\`
+bullet for it: the findings record reads that bullet as ignored.
 Under Change status: emit exactly one bullet whose value is one of:
 - edited
 - not-edited

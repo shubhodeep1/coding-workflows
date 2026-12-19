@@ -479,6 +479,57 @@ def test_unblock_judge_prompt_and_template_require_dropped_scope() -> None:
 		schema_lines = [line for line in text.splitlines() if line.strip().startswith('"dropped_scope":')]
 		assert len(schema_lines) == 1, path
 
+
+def test_unblock_judge_prompt_and_template_offer_cancelled() -> None:
+	# Issue #11082: an owner-cancelled item gets `cancelled` with evidence the
+	# pipeline re-checks, never a no-code operator_step.
+	for path in (PROMPTS_DIR / "mode-judge-unblock.txt", PROMPTS_DIR / "_templates" / "mode-judge-unblock.txt"):
+		text = path.read_text(encoding="utf-8")
+		cancelled_lines = [line for line in text.splitlines() if line.startswith("- `cancelled`:")]
+		assert len(cancelled_lines) == 1, path
+		assert '{"kind": "plan", "path": "docs/...md"' in cancelled_lines[0], path
+		assert '{"kind": "comment", "comment_id": <n>}' in cancelled_lines[0], path
+		assert "Pipeline comments (for example a planning-blocked note) are never evidence." in cancelled_lines[0], path
+		assert "If the work was cancelled by its owner, use `cancelled`, never an `operator_step` with no code change." in text, path
+		schema_lines = [line for line in text.splitlines() if line.strip().startswith('"verdict":')]
+		assert len(schema_lines) == 1 and '"cancelled"' in schema_lines[0], path
+		evidence_lines = [line for line in text.splitlines() if line.strip().startswith('"evidence":')]
+		assert len(evidence_lines) == 1 and "required for cancelled" in evidence_lines[0], path
+
+
+def test_unblock_judge_prompt_and_template_describe_no_code_change() -> None:
+	# Issue #11213 (AUD-005): an operator step that needs no repository file
+	# change sets `no_code_change` so the pipeline files no fix-up issue.
+	sentence = (
+		" Set `no_code_change` to `true` only when the operator step needs no repository file change "
+		"(a person must act and no fix-up code is needed); then leave `placeholder` out, give the person's exact steps "
+		"in `operator_instructions`, and the pipeline records the operator step without filing a fix-up issue. "
+		"Otherwise leave it out or `false`."
+	)
+	for path in (PROMPTS_DIR / "mode-judge-unblock.txt", PROMPTS_DIR / "_templates" / "mode-judge-unblock.txt"):
+		text = path.read_text(encoding="utf-8")
+		operator_lines = [line for line in text.splitlines() if line.startswith("- `operator_step`:")]
+		assert len(operator_lines) == 1 and operator_lines[0].endswith(sentence), path
+		schema_lines = [line for line in text.splitlines() if line.strip().startswith('"no_code_change":')]
+		assert len(schema_lines) == 1, path
+
+
+def test_unblock_judge_prompt_and_template_offer_workflow_run() -> None:
+	# Issue #11231 (AUD-006): a wait for a future run of a workflow, offered
+	# when the missing input is a log or result only a later run can produce.
+	wait_for = '{"kind": "workflow_run", "workflow": "<file>.yml", "branch": "<branch>"}'
+	hard_rule = (
+		"- When the only missing input is a log or result that a future run of a workflow in this repository "
+		"will produce, choose `wait` with `workflow_run`, not `accept_with_followup` and not a follow-up that waits for a person."
+	)
+	for path in (PROMPTS_DIR / "mode-judge-unblock.txt", PROMPTS_DIR / "_templates" / "mode-judge-unblock.txt"):
+		text = path.read_text(encoding="utf-8")
+		assert wait_for in text, path
+		assert hard_rule in text.splitlines(), path
+		schema_lines = [line for line in text.splitlines() if line.strip().startswith('"wait_for":')]
+		assert len(schema_lines) == 1 and '"pr_check_green" | "workflow_run"' in schema_lines[0], path
+
+
 def main() -> int:
 	tests = [value for name, value in sorted(globals().items()) if name.startswith("test_") and callable(value)]
 	for test_fn in tests:

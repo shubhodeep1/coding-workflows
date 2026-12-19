@@ -1679,7 +1679,50 @@ _FALLBACK_PUSH_RE = re.compile(r"(?<![\w-])git\b[^;&|\n]*\bpush\b")
 _UNPARSED_PUSH_RE = re.compile(r"(?<![\w-])git(?:\s+-[cC]\s+\S+|\s+-\S+)*\s+push\b")
 # Quoted shell words (commit messages, PR bodies) are removed before the
 # unparsed-push check, so `git commit -m "explain git push"` does not match.
+# Heredoc bodies Bash passes on as data (`git commit -F - <<'EOF'`, `cat <<EOF`)
+# are removed first with the guard's _strip_data_heredoc_bodies, so a commit
+# message that mentions a push does not match either; bodies a shell reads
+# (`bash <<'EOF'`) stay in the text. The guard keeps a body only for readers
+# it names, so a body run by `$SHELL <<'EOF'`, `"$BASH" <<'EOF'` or
+# `python3 - <<'EOF'` would be dropped too: the stripped text is used only
+# when every heredoc feeds a reader on _DATA_HEREDOC_READERS, otherwise the
+# raw command is checked (over-match rather than miss a push).
+_DATA_HEREDOC_READERS = frozenset({"cat", "tee"})
+# Git subcommands that read a heredoc as a message, never as shell text.
+_DATA_HEREDOC_GIT_SUBCOMMANDS = frozenset({"commit", "tag", "notes"})
+_HEREDOC_LINE_OPERATOR_RE = re.compile(r"(?<!<)<<(?!<)")
+_HEREDOC_SEGMENT_SPLIT_RE = re.compile(r"&&|\|\||[;|(]")
+_ENV_ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 _QUOTED_WORD_RE = re.compile("'[^']*'|\"(?:\\\\.|[^\"\\\\])*\"")
+
+
+def _heredocs_feed_only_data_readers(command: str) -> bool:
+	"""Whether every `<<` operator in command feeds a known data reader.
+
+	The reader is the first word of the simple command before `<<` on its
+	line (after `&&`, `||`, `;`, `|` or `(` and any `NAME=value` words). It
+	must be `cat`, `tee`, or `git` with a commit, tag or notes subcommand
+	(global options such as `-C dir` allowed). Anything else, including a
+	reader named by a variable (`$SHELL`, `"$BASH"`), returns False.
+	"""
+	for line in command.split("\n"):
+		match = _HEREDOC_LINE_OPERATOR_RE.search(line)
+		if match is None:
+			continue
+		segment = _HEREDOC_SEGMENT_SPLIT_RE.split(line[:match.start()])[-1]
+		words = [w for w in segment.split() if not _ENV_ASSIGNMENT_RE.match(w)]
+		if not words:
+			return False
+		if words[0] in _DATA_HEREDOC_READERS:
+			continue
+		if words[0] != "git":
+			return False
+		rest = words[1:]
+		while rest and rest[0].startswith("-"):
+			rest = rest[2:] if rest[0] in ("-C", "-c") else rest[1:]
+		if not rest or rest[0] not in _DATA_HEREDOC_GIT_SUBCOMMANDS:
+			return False
+	return True
 
 
 def detect_pushes(command: str, cwd: str) -> tuple[list[tuple[str, str, str]], str]:
@@ -1736,8 +1779,15 @@ def detect_pushes(command: str, cwd: str) -> tuple[list[tuple[str, str, str]], s
 		)
 		if (not tips and not bulk and not deletes) or (tips and mixed_non_branch):
 			pushes.append((directory, "", "non_branch"))
-	if not pushes and not any(getattr(i, "subcommand", "") == "push" for i in invocations) and _UNPARSED_PUSH_RE.search(_QUOTED_WORD_RE.sub("''", command)):
-		return [(cwd, "HEAD", "")], ""
+	if not pushes and not any(getattr(i, "subcommand", "") == "push" for i in invocations):
+		try:
+			unparsed_push_text = guard._strip_data_heredoc_bodies(command)
+		except Exception:  # noqa: BLE001 - keep the raw text: over-match rather than miss a push
+			unparsed_push_text = command
+		if not isinstance(unparsed_push_text, str) or not _heredocs_feed_only_data_readers(command):
+			unparsed_push_text = command
+		if _UNPARSED_PUSH_RE.search(_QUOTED_WORD_RE.sub("''", unparsed_push_text)):
+			return [(cwd, "HEAD", "")], ""
 	return pushes, ""
 
 

@@ -30,6 +30,10 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 CI_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 JOB_ID = "static-checks"
 STEP_NAME = "Install actionlint"
+# #11186: the install body moved out of ci.yml into this script; the step runs
+# it with a one-line `run:`.
+INSTALL_SCRIPT = REPO_ROOT / "scripts" / "ci_install_actionlint.sh"
+INSTALL_STEP_RUN = "bash scripts/ci_install_actionlint.sh"
 
 
 def _step() -> dict:
@@ -73,7 +77,7 @@ def _curl_index_and_line(lines: list[str]) -> tuple[int, str]:
 class ActionlintInstallRetryContract(unittest.TestCase):
 	def setUp(self) -> None:
 		self.step = _step()
-		self.lines = _logical_lines(str(self.step.get("run") or ""))
+		self.lines = _logical_lines(INSTALL_SCRIPT.read_text(encoding="utf-8"))
 		self.curl_index, self.curl = _curl_index_and_line(self.lines)
 		self.tokens = self.curl.split()
 
@@ -82,6 +86,9 @@ class ActionlintInstallRetryContract(unittest.TestCase):
 		position = self.tokens.index(flag)
 		self.assertLess(position + 1, len(self.tokens), f"{flag} has no value")
 		return self.tokens[position + 1]
+
+	def test_step_runs_the_install_script(self) -> None:
+		self.assertEqual(str(self.step.get("run") or "").strip(), INSTALL_STEP_RUN)
 
 	def test_curl_retries_transient_errors(self) -> None:
 		self.assertIn("--retry-all-errors", self.tokens)

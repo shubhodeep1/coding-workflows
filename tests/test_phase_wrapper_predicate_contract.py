@@ -688,6 +688,12 @@ def _template_paths() -> list[Path]:
 	return sorted((REPO_ROOT / "workflow-templates").glob("*.yml"))
 
 
+# Optional secrets a reusable workflow declares for shubhodeep1/coding-workflows
+# only, which receives them through `secrets: inherit`; consumer templates must
+# not forward them (OPENROUTER_MGMT_KEY: #10829, dropped from the template in #11275).
+SOURCE_REPO_ONLY_OPTIONAL_SECRETS = {"orchestrate_poll.yml": {"OPENROUTER_MGMT_KEY"}}
+
+
 def test_consumer_templates_forward_only_declared_secrets() -> None:
 	"""A template never hands the shared workflow every repository secret: it
 	forwards exactly the secrets the called reusable workflow declares."""
@@ -705,9 +711,16 @@ def test_consumer_templates_forward_only_declared_secrets() -> None:
 				continue
 			reusable = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / match.group(1)).read_text(encoding="utf-8"))
 			on_block = reusable.get(True) or reusable.get("on")
-			declared = set((on_block.get("workflow_call") or {}).get("secrets") or {})
+			declared_secrets = (on_block.get("workflow_call") or {}).get("secrets") or {}
+			declared = set(declared_secrets)
 			forwarded = job.get("secrets") or {}
 			assert isinstance(forwarded, dict), (template.name, job_name)
+			source_only = SOURCE_REPO_ONLY_OPTIONAL_SECRETS.get(match.group(1), set())
+			for exempt_name in source_only:
+				# The exemption never hides a required secret or a forward of a source-only one.
+				assert (declared_secrets.get(exempt_name) or {}).get("required") is False, (match.group(1), exempt_name)
+				assert exempt_name not in forwarded, (template.name, job_name, exempt_name)
+			declared -= source_only
 			assert set(forwarded) == declared, (template.name, job_name, sorted(forwarded), sorted(declared))
 			for name, value in forwarded.items():
 				assert value == "${{ secrets.%s }}" % name, (template.name, name, value)

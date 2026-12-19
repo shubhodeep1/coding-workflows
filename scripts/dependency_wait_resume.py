@@ -26,6 +26,24 @@ Batching contract (§14):
 - **Call 2.** One aliased GraphQL query reads every distinct dependency target
   (``issueOrPullRequest``) for the tick. Release targets then make one REST
   ``compare/<sha>...stable`` per distinct merge SHA, cached for the tick.
+  A pull request node also carries ``mergedAt``, ``baseRefName``,
+  ``baseRef { name }`` and ``baseRepository { defaultBranchRef { name } }``
+  (#11010). A ``pr`` wait whose target merged into a branch other than its
+  repository's default branch (an orchestrator project branch) resumes only
+  once that code is on the default branch, where planning reads. That needs
+  one REST read per distinct merged project-branch target per tick, cached:
+  ``compare/<default>...<mergeCommit>`` (``identical`` / ``behind``) while
+  the base branch exists, or ``pulls?state=closed&head=<owner>:<base>&base=<default>``
+  (a landing PR merged at or after the target) once the branch is deleted,
+  because the orchestrator squash-merges and deletes the project branch, so
+  the sub-PR's merge commit never becomes reachable. §14 audit: call 2 is the
+  only read of the target and GraphQL cannot answer commit reachability or
+  list a deleted branch's landing PR, so no existing call can carry this.
+  Until then the item logs ``outcome=waiting detail=base_not_default`` and
+  ages into the usual escalation; a missing base or default branch name, or
+  an unreadable compare or pulls list, is ``read_failed``. A name present but
+  unsafe for a REST path makes no REST call and never resumes on its own: it
+  logs ``outcome=waiting detail=base_name_unsafe`` and ages into escalation.
 - **Conditional reads.** One paginated REST comments read (at most 10 pages)
   only when a write is due and the 30-comment window is incomplete, and one
   paginated ``issues/<n>/events`` read only when clearing this wait's own
@@ -39,8 +57,10 @@ Batching contract (§14):
 - **Park (stuck-states P8a-2).** ``parse-waiting`` reads one agent output
   file and makes no API call. ``park`` (clarify and plan, after a validated
   ``WAITING:`` line) makes one aliased GraphQL target read, at most one REST
-  ``compare`` (a merged release PR only), one marker comment and one label
-  write. Both print exactly one JSON line on stdout, log one
+  read (a ``compare`` for a merged release PR or, #11010, for a ``pr`` target
+  merged into a live non-default branch; or one closed-pulls listing for a
+  ``pr`` target merged into a deleted non-default branch), one marker comment
+  and one label write. Both print exactly one JSON line on stdout, log one
   ``DEPENDENCY_WAIT_PARK op=parse|park issue=<n> target=<t> phase=<p> outcome=<o>``
   line on stderr and always exit 0; ``{"status":"error"}`` on any failure.
 - **Heal fix waits (#10835).** A release wait that carries ``fix_sha`` (no
@@ -69,6 +89,24 @@ Batching contract (§14):
   latch), logged ``outcome=retired detail=reclarify|clarification``; a failed
   removal logs ``outcome=held`` with the same detail. No ``/approved`` is
   posted in that state.
+- **Unreachable-findings follow-ups (#11514).** Call 1 also reads each
+  issue's ``author { login }`` and call 2 each pull request's ``headRefName
+  isCrossRepository number``; no new read. A pending ``pr`` wait whose issue
+  body the pipeline login wrote with ``<!-- AI_REVIEW_UNREACHABLE_FOLLOWUP pr=N -->``,
+  that waits on that same open, same-repository PR N and holds at least one
+  finding that keeps the PR blocked (a security or must-fix bullet outside
+  code fences in the body or a trusted comment, or a trusted route marker)
+  is routed once to the PR's head branch instead of waiting for the merge:
+  +1 REST ``PATCH issues/<n>`` per newly routed follow-up (only when the body
+  lacks the ``AI_REVIEW_UNREACHABLE_ROUTE`` marker) that puts a
+  ``- **Target branch:** `<head>``` line at the top of the body, then the
+  usual ``/answer`` resume (label swap, one comment carrying the standard
+  resume marker plus ``AI_REVIEW_UNREACHABLE_ROUTED_V1``). A trusted routed
+  marker already on the issue stops any second route (``detail=already_routed``).
+  A body that already names a different integration or target branch fails
+  closed (``detail=branch_line_conflict``). Each such follow-up logs one
+  ``REVIEW_UNREACHABLE_ROUTE pr=<n> issue=<n> route=<pr_branch|after_merge> blocking=<k>``
+  line.
 - **Output.** One ``DEPENDENCY_WAIT_RESUME issue=<n> target=<t> outcome=<o>``
   line per issue acted on, plus one ``DEPENDENCY_WAIT_RESUME op=scan ...``
   summary line.
@@ -89,6 +127,7 @@ import os
 import re
 import subprocess
 import sys
+import urllib.parse
 from typing import Any, Callable
 
 WAIT_LABEL = "ai:waiting-on-dependency"
@@ -113,6 +152,12 @@ SEED_HUMAN_LATCH_LABELS: frozenset[str] = frozenset((
 	"ai:workflow-heal-escalated",
 ))
 MERGED_LABEL = "ai:merged"
+# A pipeline issue is closed by its PR's merge a few minutes before the
+# post-merge step adds ai:merged (#10924: closed 03:23:59, labelled 03:30:41,
+# resumed as "closed without merging" at 03:24:07). A target closed as
+# completed without ai:merged keeps waiting this long before it counts as
+# closed without merging.
+MERGED_LABEL_SETTLE_MINUTES = 60
 SECURITY_LABEL = "ai:security"
 ORCHESTRATOR_MANAGED_LABEL = "ai:orchestrator-managed"
 UPSTREAM_REPO = "shubhodeep1/coding-workflows"
@@ -130,10 +175,33 @@ DISABLED_MARKER_RE = re.compile(r"<!--\s*AI_DEPENDENCY_WAIT_DISABLED_V1 issue=([
 LATCH_MARKER_PREFIX = "<!-- ai:needs-human-latch "
 LATCH_MARKER_RE = re.compile(r"<!-- ai:needs-human-latch reason=dependency_wait target=(\S{1,200}) since=(\S{1,64}) -->")
 SECURITY_FINDING_MARKER = "<!-- ai:security-finding:"
+# Issue #11514: review-unreachable follow-ups (scripts/review_apply_fixes.sh,
+# review_unreachable_followup_sync) that keep their own PR blocked.
+UNREACHABLE_FOLLOWUP_MARKER_RE = re.compile(r"<!-- AI_REVIEW_UNREACHABLE_FOLLOWUP pr=([1-9][0-9]{0,9}) -->")
+UNREACHABLE_ROUTE_MARKER = "AI_REVIEW_UNREACHABLE_ROUTE"
+UNREACHABLE_ROUTE_MARKER_RE = re.compile(r"<!-- AI_REVIEW_UNREACHABLE_ROUTE pr=([1-9][0-9]{0,9}) route=pr_branch blocking=([0-9]{1,6}) -->")
+UNREACHABLE_ROUTED_MARKER = "AI_REVIEW_UNREACHABLE_ROUTED_V1"
+UNREACHABLE_ROUTED_MARKER_RE = re.compile(r"<!-- AI_REVIEW_UNREACHABLE_ROUTED_V1 issue=([0-9]{1,10}) pr=([0-9]{1,10}) -->")
+UNREACHABLE_BLOCKING_LINE_RE = re.compile(r"^- (?:Security finding: it still keeps the PR blocked|Must-fix:)")
+UNREACHABLE_ROUTE_LOG_PREFIX = "REVIEW_UNREACHABLE_ROUTE"
+# Copies of orchestrate_lib.INTEGRATION_BRANCH_LINE_RE / TARGET_BRANCH_LINE_RE
+# (not imported: ``python3 -I``); a test keeps the patterns equal.
+INTEGRATION_BRANCH_LINE_RE = re.compile(
+	r"^\s*(?:-\s*)?(?:\*\*Integration branch:\*\*|Integration branch:)\s*`?\s*([^`\n]+?)\s*`?\s*$",
+	re.MULTILINE,
+)
+TARGET_BRANCH_LINE_RE = re.compile(
+	r"^\s*(?:-\s*)?(?:\*\*Target branch:\*\*|Target branch:)\s*(?:`\s*([^`\n]+?)\s*`(?:\s.*)?|([^`\s]+))\s*$",
+	re.MULTILINE,
+)
 GENERIC_DEPENDS_RE = re.compile(r"(?mi)^\s*-?\s*Depends\s+on\s*:\s*#([1-9][0-9]{0,9})\s*$")
 GENERIC_DEPENDS_LINE_RE = re.compile(r"(?mi)^\s*-?\s*Depends\s+on\s*:")
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$")
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+# Branch names that may go into a REST path or query (#11010); see _valid_branch.
+# ``+`` is legal in Git branch names and both REST helpers URL-encode it.
+BRANCH_REF_RE = re.compile(r"^[A-Za-z0-9._/+-]{1,200}$")
+LANDING_PULLS_PAGE_SIZE = 20
 WAIT_KINDS = ("pr", "release", "issue")
 COMMENT_WINDOW = 30
 PAGE_SIZE = 50
@@ -243,7 +311,7 @@ PARK_ISSUE_QUERY_TEMPLATE = (
 )
 
 _ISSUE_FIELDS = (
-	"number body labels(first: 50) { nodes { name } } "
+	"number body author { login } labels(first: 50) { nodes { name } } "
 	"comments(last: %d) { totalCount nodes { author { login __typename } authorAssociation body createdAt } }" % COMMENT_WINDOW
 )
 CANDIDATES_QUERY = (
@@ -260,8 +328,9 @@ WAITING_PAGE_QUERY = (
 	"} }"
 ) % (WAIT_LABEL, PAGE_SIZE, _ISSUE_FIELDS)
 _TARGET_FIELDS = (
-	"__typename ... on PullRequest { state merged mergeCommit { oid } } "
-	"... on Issue { state labels(first: 50) { nodes { name } } }"
+	"__typename ... on PullRequest { number state merged mergedAt mergeCommit { oid } headRefName isCrossRepository "
+	"baseRefName baseRef { name } baseRepository { defaultBranchRef { name } } } "
+	"... on Issue { state stateReason closedAt labels(first: 50) { nodes { name } } }"
 )
 
 
@@ -396,6 +465,22 @@ class GitHub:
 		data = self._json(["api", f"repos/{UPSTREAM_REPO}/compare/{base}...{head}"])
 		return data if isinstance(data, dict) else None
 
+	def compare_repo_refs(self, repo: str, base: str, head: str) -> dict[str, Any] | None:
+		"""``compare/<base>...<head>`` in ``repo`` (#11010); the caller validates repo, base and head."""
+		data = self._json(["api", f"repos/{repo}/compare/{urllib.parse.quote(base, safe='/')}...{head}"])
+		return data if isinstance(data, dict) else None
+
+	def merged_pulls_from_head(self, repo: str, owner: str, branch: str, base: str) -> list[dict[str, Any]] | None:
+		"""Closed PRs from ``<owner>:<branch>`` into ``base`` in ``repo`` as ``{merged_at}`` rows (#11010), or None."""
+		head = urllib.parse.quote(f"{owner}:{branch}", safe="")
+		data = self._json([
+			"api",
+			f"repos/{repo}/pulls?state=closed&head={head}&base={urllib.parse.quote(base, safe='')}&per_page={LANDING_PULLS_PAGE_SIZE}",
+		])
+		if not isinstance(data, list):
+			return None
+		return [{"merged_at": row.get("merged_at")} for row in data if isinstance(row, dict)]
+
 	def wrapper_file(self, path: str) -> str | None:
 		"""Raw text of ``.github/workflows/<path>`` on the default branch, or None."""
 		if path not in {wrapper for wrapper, _reusable in PHASE_WRAPPER.values()}:
@@ -418,6 +503,10 @@ class GitHub:
 			return "error", ""
 		value = data.get("value") if isinstance(data, dict) else None
 		return ("set", value) if isinstance(value, str) else ("error", "")
+
+	def edit_body(self, number: int, body: str) -> bool:
+		"""One REST ``PATCH issues/<n>`` replacing the issue body (#11514)."""
+		return self._run(["api", "-X", "PATCH", f"repos/{self.repository}/issues/{number}", "-f", f"body={body}"]).returncode == 0
 
 	def label_events(self, number: int) -> list[dict[str, Any]] | None:
 		pages = self._json(["api", "--paginate", "--slurp", f"repos/{self.repository}/issues/{number}/events?per_page=100"])
@@ -453,6 +542,9 @@ class IssueSnapshot:
 	def __init__(self, node: dict[str, Any]):
 		self.number = node.get("number") if isinstance(node.get("number"), int) else 0
 		self.body = node.get("body") if isinstance(node.get("body"), str) else ""
+		author = node.get("author")
+		author_login = author.get("login") if isinstance(author, dict) else ""
+		self.author = author_login if isinstance(author_login, str) else ""
 		labels = ((node.get("labels") or {}).get("nodes")) or []
 		self.labels = {label.get("name") for label in labels if isinstance(label, dict) and isinstance(label.get("name"), str)}
 		comments = node.get("comments") or {}
@@ -701,6 +793,213 @@ def release_contains(gh: Any, sha: str, cache: dict[str, bool | None]) -> bool |
 	return cache[sha]
 
 
+def _valid_branch(name: Any) -> bool:
+	"""A branch name safe to put into a REST path or query (#11010)."""
+	return (
+		isinstance(name, str) and bool(BRANCH_REF_RE.match(name)) and ".." not in name
+		and not name.startswith(("-", "/")) and not name.endswith(("/", ".lock"))
+	)
+
+
+def _lines_outside_fences(text: str) -> list[str]:
+	"""Lines of *text* outside fenced code blocks (``` or ~~~, any length >= 3).
+
+	Split on ``\n`` only, the line starts the review loop's ``neutral()``
+	sanitizer sees: ``str.splitlines()`` would also break on ``\u2028``,
+	``\x0b``, ``\x85`` and similar, so a forged bullet after one of them
+	would count here although ``neutral()`` never disarmed it (#11514).
+	"""
+	kept: list[str] = []
+	fence = ""
+	for line in text.split("\n"):
+		stripped = line.strip()
+		match = re.match(r"^(`{3,}|~{3,})", stripped)
+		if fence:
+			if match and match.group(1)[0] == fence[0] and len(match.group(1)) >= len(fence) and stripped == match.group(1):
+				fence = ""
+			continue
+		if match:
+			fence = match.group(1)
+			continue
+		kept.append(line)
+	return kept
+
+
+def _branch_lines(body: str) -> set[str]:
+	"""Every branch named by an ``Integration branch:`` / ``Target branch:`` line."""
+	names = {match.group(1).strip() for match in INTEGRATION_BRANCH_LINE_RE.finditer(body)}
+	names.update((match.group(1) or match.group(2) or "").strip() for match in TARGET_BRANCH_LINE_RE.finditer(body))
+	return names
+
+
+def unreachable_followup_route(
+	issue: IssueSnapshot, login: str, wait: dict[str, Any], node: dict[str, Any] | None, repo: str,
+) -> tuple[str, int, str, str] | None:
+	"""(route, blocking, head, detail) for a review-unreachable follow-up, or None (#11514).
+
+	``route`` is ``pr_branch`` only when the pipeline login wrote the body with
+	the follow-up marker for PR N, the wait is on that same-repository PR N,
+	the PR is open, not from a fork and has a safe head branch name, at least
+	one finding keeps the PR blocked, and no other branch line in the body
+	names a different branch. Otherwise ``after_merge`` (today's wait).
+	"""
+	marker = UNREACHABLE_FOLLOWUP_MARKER_RE.search(issue.body)
+	if marker is None:
+		return None
+	pr_number = int(marker.group(1))
+	if not login or issue.author != login:
+		return "after_merge", 0, "", "untrusted_author"
+	blocking = sum(1 for line in _lines_outside_fences(issue.body) if UNREACHABLE_BLOCKING_LINE_RE.match(line))
+	for _index, comment in _trusted(issue.comments, login):
+		blocking += sum(1 for line in _lines_outside_fences(comment["body"]) if UNREACHABLE_BLOCKING_LINE_RE.match(line))
+	for route_marker in UNREACHABLE_ROUTE_MARKER_RE.finditer(issue.body):
+		if int(route_marker.group(1)) == pr_number:
+			blocking = max(blocking, int(route_marker.group(2)))
+	if wait.get("kind") != "pr" or wait.get("repo") != repo or wait.get("number") != pr_number:
+		return "after_merge", blocking, "", "wait_target"
+	if not isinstance(node, dict) or node.get("__typename") != "PullRequest" or node.get("state") != "OPEN" \
+		or node.get("merged") is True or node.get("isCrossRepository") is not False \
+		or (node.get("number") is not None and node.get("number") != pr_number):
+		return "after_merge", blocking, "", "pr_head"
+	head = node.get("headRefName")
+	if not _valid_branch(head):
+		return "after_merge", blocking, "", "pr_head"
+	if blocking <= 0:
+		return "after_merge", 0, head, ""
+	if _branch_lines(issue.body) - {head}:
+		return "after_merge", blocking, head, "branch_line_conflict"
+	return "pr_branch", blocking, head, ""
+
+
+def _already_routed(comments: list[dict[str, Any]], login: str, issue_number: int) -> bool:
+	for _index, comment in _trusted(comments, login):
+		for match in UNREACHABLE_ROUTED_MARKER_RE.finditer(comment["body"]):
+			if int(match.group(1)) == issue_number:
+				return True
+	return False
+
+
+def _route_log(pr_number: int, issue_number: int, route: str, blocking: int, detail: str = "") -> None:
+	line = f"{UNREACHABLE_ROUTE_LOG_PREFIX} pr={pr_number} issue={issue_number} route={route} blocking={blocking}"
+	if detail:
+		line += f" detail={_token(detail, 80)}"
+	print(line, flush=True)
+
+
+def _routed_body(body: str, pr_number: int, head: str, blocking: int) -> str:
+	"""Route lines first, so the trusted ``Target branch:`` line is the first branch line."""
+	return (
+		f"This follow-up holds {blocking} finding(s) that keep PR #{pr_number} blocked, so it is fixed on that PR's "
+		f"head branch. Do not wait for PR #{pr_number} to merge.\n\n"
+		f"- **Target branch:** `{head}`\n"
+		f"<!-- {UNREACHABLE_ROUTE_MARKER} pr={pr_number} route=pr_branch blocking={blocking} -->\n\n"
+		+ body
+	)
+
+
+def _pr_off_default(wait: dict[str, Any], node: dict[str, Any] | None) -> tuple[str, str] | None:
+	"""(base, default) when a ``pr`` target's base branch is not its repository's default branch.
+
+	None when the base is the default branch (or the wait is not a ``pr``
+	wait); ``("", "")`` when either name is missing or unsafe. ``decide()``
+	treats a missing name as unreadable (``read_failed``) and a name present
+	but unsafe as a permanent wait that ages into escalation, with no REST
+	call either way. Equal names need no REST call, so they are not held
+	to ``_valid_branch`` (an unusual default branch name keeps today's resume).
+	"""
+	if wait.get("kind") != "pr" or not isinstance(node, dict):
+		return None
+	base = node.get("baseRefName")
+	default = (((node.get("baseRepository") or {}).get("defaultBranchRef")) or {}).get("name") \
+		if isinstance(node.get("baseRepository"), dict) else None
+	if isinstance(base, str) and base and base == default:
+		return None
+	if not _valid_branch(base) or not _valid_branch(default):
+		return "", ""
+	return base, default
+
+
+def default_branch_contains(gh: Any, repo: str, default: str, oid: Any, cache: dict[tuple[str, str, str], bool | None]) -> bool | None:
+	"""True when ``default`` in ``repo`` contains ``oid``; None when unreadable. Cached per tick (#11010).
+
+	In ``<default>...<oid>``, ``behind`` or ``identical`` means the default
+	branch already has the commit.
+	"""
+	if not isinstance(oid, str) or not SHA_RE.match(oid) or not REPO_RE.match(repo) or not _valid_branch(default):
+		return None
+	key = (repo, default, oid)
+	if key not in cache:
+		data = gh.compare_repo_refs(repo, default, oid)
+		status = data.get("status") if isinstance(data, dict) else None
+		cache[key] = None if status not in ("ahead", "identical", "behind", "diverged") else status in ("identical", "behind")
+	return cache[key]
+
+
+def branch_landed(
+	gh: Any, repo: str, branch: str, default: str, merged_at: Any,
+	cache: dict[tuple[str, str, str], list[dict[str, Any]] | None],
+) -> bool | None:
+	"""True when a PR from ``branch`` into ``default`` merged at or after ``merged_at`` (#11010).
+
+	For a deleted project branch: the orchestrator squash-merges the branch's
+	final PR into the default branch and deletes it. False when no such PR;
+	None when the read fails or ``merged_at`` is unreadable. One read per
+	``(repo, branch, default)`` per tick.
+	"""
+	target_merged = _parse_ts(merged_at)
+	if target_merged is None or not REPO_RE.match(repo) or not _valid_branch(branch) or not _valid_branch(default):
+		return None
+	key = (repo, branch, default)
+	if key not in cache:
+		cache[key] = gh.merged_pulls_from_head(repo, repo.split("/", 1)[0], branch, default)
+	rows = cache[key]
+	if rows is None:
+		return None
+	for row in rows:
+		landed_at = _parse_ts(row.get("merged_at")) if isinstance(row, dict) else None
+		if landed_at is not None and landed_at >= target_merged:
+			return True
+	return False
+
+
+def project_branch_on_default(
+	gh: Any, wait: dict[str, Any], node: dict[str, Any], base: str, default: str,
+	contains_cache: dict[tuple[str, str, str], bool | None],
+	landed_cache: dict[tuple[str, str, str], list[dict[str, Any]] | None],
+) -> bool | None:
+	"""Whether a ``pr`` target merged into ``base`` has reached ``default`` (#11010).
+
+	A live base branch is checked with one compare of its merge commit; a
+	deleted one (``baseRef`` null) by its landing PR. A node without the
+	``baseRef`` field is unreadable (None).
+	"""
+	if "baseRef" not in node:
+		return None
+	if isinstance(node.get("baseRef"), dict):
+		oid = (node.get("mergeCommit") or {}).get("oid") if isinstance(node.get("mergeCommit"), dict) else None
+		return default_branch_contains(gh, wait["repo"], default, oid, contains_cache)
+	return branch_landed(gh, wait["repo"], base, default, node.get("mergedAt"), landed_cache)
+
+
+def _on_default_callback(gh: Any) -> Callable[[dict[str, Any], dict[str, Any], str, str], bool | None]:
+	"""The ``decide(on_default=...)`` callback, with its own per-tick caches."""
+	contains_cache: dict[tuple[str, str, str], bool | None] = {}
+	landed_cache: dict[tuple[str, str, str], list[dict[str, Any]] | None] = {}
+
+	def on_default(wait: dict[str, Any], node: dict[str, Any], base: str, default: str) -> bool | None:
+		return project_branch_on_default(gh, wait, node, base, default, contains_cache, landed_cache)
+
+	return on_default
+
+
+def _waits_for_default_branch(wait: dict[str, Any], node: dict[str, Any] | None) -> bool:
+	"""True for a merged ``pr`` target whose base is a valid non-default branch (log detail, #11010)."""
+	if not isinstance(node, dict) or not (node.get("merged") is True or node.get("state") == "MERGED"):
+		return False
+	off = _pr_off_default(wait, node)
+	return off is not None and bool(off[0])
+
+
 def consumer_wrapper_pin(gh: Any, phase: str, cache: dict[str, str | None]) -> str | None:
 	"""The single ref (40-hex SHA or ``stable``) the consumer's ``ai-<phase>.yml`` calls.
 
@@ -851,8 +1150,18 @@ def _resume_hint(wait: dict[str, Any] | None) -> tuple[str, str]:
 # ---------------------------------------------------------------------------
 
 
-def decide(wait: dict[str, Any], node: dict[str, Any] | None, released: Callable[[str], bool | None], now: dt.datetime, days: int) -> str:
-	"""resume_answer | resume_reclarify | waiting | escalate | invalid_marker | invalid_escalate | read_failed."""
+def decide(
+	wait: dict[str, Any], node: dict[str, Any] | None, released: Callable[[str], bool | None], now: dt.datetime, days: int,
+	on_default: Callable[[dict[str, Any], dict[str, Any], str, str], bool | None] | None = None,
+) -> str:
+	"""resume_answer | resume_reclarify | waiting | escalate | invalid_marker | invalid_escalate | read_failed.
+
+	``on_default(wait, node, base, default)`` (#11010) decides whether a ``pr``
+	target merged into a non-default base branch has reached the default
+	branch: True resumes, False keeps waiting (and ages into escalation),
+	None is ``read_failed``. Without it a merged ``pr`` target resumes
+	whatever its base, as before.
+	"""
 	overdue = now - wait["since_dt"] > dt.timedelta(days=days)
 	if node is None:
 		return "read_failed"
@@ -866,20 +1175,46 @@ def decide(wait: dict[str, Any], node: dict[str, Any] | None, released: Callable
 		labels = ((node.get("labels") or {}).get("nodes")) or []
 		names = {label.get("name") for label in labels if isinstance(label, dict)}
 		if state == "CLOSED":
-			return "resume_answer" if MERGED_LABEL in names else "resume_reclarify"
+			if MERGED_LABEL in names:
+				return "resume_answer"
+			closed_at = _parse_ts(node.get("closedAt"))
+			if (
+				node.get("stateReason") == "COMPLETED"
+				and closed_at is not None
+				and now - closed_at < dt.timedelta(minutes=MERGED_LABEL_SETTLE_MINUTES)
+			):
+				return "waiting"
+			return "resume_reclarify"
 		if state != "OPEN":
 			return "read_failed"
 	else:
 		merged = node.get("merged") is True or state == "MERGED"
 		if merged:
 			if wait["kind"] == "pr":
-				return "resume_answer"
-			oid = ((node.get("mergeCommit") or {}).get("oid")) or ""
-			contained = released(oid) if isinstance(oid, str) else None
-			if contained is None:
-				return "read_failed"
-			if contained:
-				return "resume_answer"
+				off_default = _pr_off_default(wait, node) if on_default is not None else None
+				if off_default is None:
+					return "resume_answer"
+				if not off_default[0]:
+					# Never treated as satisfied. A missing name is unreadable; a name
+					# present but unsafe for a REST path is permanent, so the wait
+					# ages into the usual escalation instead of stalling silently.
+					names = (node.get("baseRefName"), (((node.get("baseRepository") or {}).get("defaultBranchRef")) or {}).get("name")
+						if isinstance(node.get("baseRepository"), dict) else None)
+					if all(isinstance(name, str) and name for name in names):
+						return "escalate" if overdue else "waiting"
+					return "read_failed"
+				on_default_branch = on_default(wait, node, off_default[0], off_default[1])
+				if on_default_branch is None:
+					return "read_failed"
+				if on_default_branch:
+					return "resume_answer"
+			else:
+				oid = ((node.get("mergeCommit") or {}).get("oid")) or ""
+				contained = released(oid) if isinstance(oid, str) else None
+				if contained is None:
+					return "read_failed"
+				if contained:
+					return "resume_answer"
 		elif state == "CLOSED":
 			return "resume_reclarify"
 		elif state != "OPEN":
@@ -920,12 +1255,21 @@ def resume(gh: Any, issue: IssueSnapshot, wait: dict[str, Any], decision: str) -
 		command, outcome_token, reason = "/approved", "approved", "Dependency resolved"
 	elif decision == "resume_answer":
 		command, outcome_token, reason = "/answer [auto-answered-by-poller]", "answer", "Dependency resolved"
+	elif decision == "resume_pr_branch":
+		# Issue #11514: same /answer flow; the resume marker keeps outcome=answer
+		# (its pattern is shared with orchestrate_lib.HEAL_RELEASE_WAIT_RESUMED_RE)
+		# and a separate routed marker records the one-time route.
+		command, outcome_token = "/answer [auto-answered-by-poller]", "answer"
+		reason = f"Routed to the head branch of PR #{wait['number']}, which this follow-up keeps blocked"
 	else:
 		command, outcome_token, reason = "/reclarify", "reclarify", "Dependency closed without merging; re-checking the premise"
 	body = (
 		f"{command}\n\n_{reason}: {target}._\n"
 		f"<!-- {RESUME_MARKER} issue={issue.number} target={target} since={wait['since']} outcome={outcome_token} -->"
 	)
+	if decision == "resume_pr_branch":
+		body += f"\n<!-- {UNREACHABLE_ROUTED_MARKER} issue={issue.number} pr={wait['number']} -->"
+	answer_flow = decision in ("resume_answer", "resume_pr_branch")
 	added_awaiting = False
 	removed_stale: list[str] = []
 	if decision == "resume_approved":
@@ -949,7 +1293,7 @@ def resume(gh: Any, issue: IssueSnapshot, wait: dict[str, Any], decision: str) -
 			elif stale_label == IMPLEMENTING_LABEL:
 				_resume_rollback(gh, issue, target, added_awaiting, removed_stale)
 				return "read_failed"
-	if decision == "resume_answer":
+	if answer_flow:
 		# plan.yml's /answer gate accepts ai:blocked (-> ai:planning) but not the
 		# wait label, so add ai:blocked BEFORE posting: the comment starts plan.yml
 		# at once. The wait label stays until the comment has posted, so a failed
@@ -964,7 +1308,7 @@ def resume(gh: Any, issue: IssueSnapshot, wait: dict[str, Any], decision: str) -
 			# or retries this resume, which is idempotent on labels.
 			_log(issue.number, target, "read_failed", "comment_timeout")
 			return "read_failed"
-		if decision == "resume_answer" and not gh.remove_label(issue.number, BLOCKED_LABEL):
+		if answer_flow and not gh.remove_label(issue.number, BLOCKED_LABEL):
 			# Both labels remain: the issue stays in the waiting scan and retries.
 			_log(issue.number, target, "read_failed", "rollback_failed")
 		_resume_rollback(gh, issue, target, added_awaiting, removed_stale)
@@ -976,6 +1320,66 @@ def resume(gh: Any, issue: IssueSnapshot, wait: dict[str, Any], decision: str) -
 		# already_resumed branch of scan().
 		issue.labels.discard(WAIT_LABEL)
 	return "reclarified" if decision == "resume_reclarify" else "resumed"
+
+
+def route_unreachable_followup(
+	gh: Any, issue: IssueSnapshot, login: str, wait: dict[str, Any], node: dict[str, Any] | None, repo: str, now: dt.datetime,
+) -> str | None:
+	"""Route a parked review-unreachable follow-up to its PR's head branch once (#11514).
+
+	None when the item was handled here (routed, or a resume/dedupe outcome
+	was logged); otherwise the detail ("" or ``already_routed`` /
+	``route_body``) for the normal wait or escalation, which then runs as before.
+	"""
+	route = unreachable_followup_route(issue, login, wait, node, repo)
+	if route is None:
+		return ""
+	marker = UNREACHABLE_FOLLOWUP_MARKER_RE.search(issue.body)
+	pr_number = int(marker.group(1)) if marker else 0
+	target = target_label(wait)
+	if route[0] != "pr_branch":
+		_route_log(pr_number, issue.number, "after_merge", route[1], route[3])
+		return ""
+	# A write is due: the routed-marker and resume dedupe checks need the whole history.
+	if not issue.ensure_full_history(gh):
+		_log(issue.number, target, "read_failed", "comments")
+		_route_log(pr_number, issue.number, "after_merge", route[1], "history_unreadable")
+		return ""
+	found = newest_trusted_wait(issue.comments, login, repo, issue.number, now)
+	if found is None or found[1] is None or found[1]["since"] != wait["since"]:
+		_log(issue.number, target, "invalid_marker", "history_changed")
+		return None
+	if already_resumed(issue.comments, login, issue.number, wait["since"], found[0]):
+		_log(issue.number, target, "already_resumed")
+		return None
+	route = unreachable_followup_route(issue, login, wait, node, repo) or route
+	_kind, blocking, head, _detail = route
+	if _already_routed(issue.comments, login, issue.number):
+		# Routed once already: a re-park ages into the normal escalation, so
+		# the poller never loops between park and resume.
+		_route_log(pr_number, issue.number, "after_merge", blocking, "already_routed")
+		return "already_routed"
+	if route[0] != "pr_branch":
+		_route_log(pr_number, issue.number, "after_merge", blocking, route[3])
+		return ""
+	has_route_marker = any(int(match.group(1)) == pr_number for match in UNREACHABLE_ROUTE_MARKER_RE.finditer(issue.body))
+	if not has_route_marker:
+		routed_body = _routed_body(issue.body, pr_number, head, blocking)
+		if not gh.edit_body(issue.number, routed_body):
+			# Nothing else is written; the next tick retries the route and the
+			# wait keeps ageing toward the normal escalation meanwhile.
+			_log(issue.number, target, "read_failed", "route_body")
+			_route_log(pr_number, issue.number, "after_merge", blocking, "route_body")
+			return "route_body"
+		issue.body = routed_body
+	outcome = resume(gh, issue, wait, "resume_pr_branch")
+	_log(issue.number, target, outcome, "pr_branch")
+	_route_log(pr_number, issue.number, "pr_branch", blocking, "" if outcome == "resumed" else f"resume_{outcome}")
+	if outcome == "resumed":
+		latch = clear_latch(gh, issue, login, wait)
+		if latch:
+			_log(issue.number, target, latch)
+	return None
 
 
 def _resume_rollback(gh: Any, issue: IssueSnapshot, target: str, added_awaiting: bool, removed_stale: list[str]) -> None:
@@ -1223,7 +1627,10 @@ def park(gh: Any, repo: str, issue_number: int, kind: str, target_repo: str, num
 	nodes = fetch_targets(gh, [(wait["repo"], wait["number"])])
 	days = _escalate_days()
 	release_cache: dict[str, bool | None] = {}
-	decision = decide(wait, nodes.get((wait["repo"], wait["number"])), lambda sha: release_contains(gh, sha, release_cache), now, days)
+	decision = decide(
+		wait, nodes.get((wait["repo"], wait["number"])), lambda sha: release_contains(gh, sha, release_cache), now, days,
+		on_default=_on_default_callback(gh),
+	)
 	if decision in ("resume_answer", "resume_reclarify"):
 		return "already_resolved"
 	if decision in ("invalid_marker", "invalid_escalate"):
@@ -1668,6 +2075,7 @@ def scan(gh: Any, repo: str, now: dt.datetime | None = None) -> dict[str, int]:
 	release_cache: dict[str, bool | None] = {}
 	pin_cache: dict[str, str | None] = {}
 	contains_cache: dict[tuple[str, str], bool | None] = {}
+	on_default = _on_default_callback(gh)
 	for issue, wait, index in pending:
 		target = target_label(wait)
 		fix_detail = ""
@@ -1693,7 +2101,28 @@ def scan(gh: Any, repo: str, now: dt.datetime | None = None) -> dict[str, int]:
 				fix_detail = "pin_unreadable" if pin is None else "compare_unreadable"
 			decision = decide_fix(wait, contained, now, days, pin_readable=pin is not None)
 		else:
-			decision = decide(wait, nodes.get((wait["repo"], wait["number"])), lambda sha: release_contains(gh, sha, release_cache), now, days)
+			target_node = nodes.get((wait["repo"], wait["number"]))
+			decision = decide(wait, target_node, lambda sha: release_contains(gh, sha, release_cache), now, days, on_default=on_default)
+			if decision in ("waiting", "escalate") and _waits_for_default_branch(wait, target_node):
+				# Merged into a project branch whose code is not on the default branch yet (#11010).
+				fix_detail = "base_not_default"
+			elif decision in ("waiting", "escalate") and isinstance(target_node, dict) \
+				and (target_node.get("merged") is True or target_node.get("state") == "MERGED") \
+				and _pr_off_default(wait, target_node) == ("", ""):
+				# Merged, but a branch name is unsafe for a REST path: this wait cannot resume on its own.
+				fix_detail = "base_name_unsafe"
+			elif decision == "waiting" and isinstance(target_node, dict) and target_node.get("__typename") == "Issue" \
+				and target_node.get("state") == "CLOSED":
+				# Closed as completed, ai:merged not added yet: the settle window holds the wait (#10924).
+				fix_detail = "merged_label_settle"
+			if decision in ("waiting", "escalate"):
+				# Issue #11514: a review-unreachable follow-up that keeps its own
+				# PR blocked can never see that PR merge; route it to the PR's
+				# head branch once instead of waiting or escalating.
+				route_detail = route_unreachable_followup(gh, issue, login, wait, target_node, repo, now)
+				if route_detail is None:
+					continue
+				fix_detail = fix_detail or route_detail
 		if decision in ("waiting", "invalid_marker", "read_failed"):
 			_log(issue.number, target, decision, fix_detail)
 			continue
