@@ -5608,10 +5608,21 @@ def test_legacy_operator_step_verdict_without_kind_escalates(tmp_path: Path) -> 
 	escalations = _escalation_posts(state, marker)
 	assert len(escalations) == 1
 	assert "`ai:operator-step` entry `unblock-7`" in escalations[0]["body"]
-	# No instructions line: the verdict-time `unblock-7` entry holds the real
-	# steps, so generic text is never written over it.
-	assert _entry_posts(state) == []
-	assert "op=operator_step key=unblock-7 outcome=skip reason=no_recorded_instructions" in result.stdout
+	# No instructions line and no verdict-time entry on the tracker (its write
+	# failed): generic text naming the step is written, so the claim is true.
+	entries = _entry_posts(state)
+	assert len(entries) == 1 and "Complete operator step `DOC_SYNC_UNSET_OPERATOR_STEP`" in entries[0]["body"]
+	assert "Stays off until then: `DOC_SYNC_UNSET_OPERATOR_STEP`." in entries[0]["body"]
+	assert "reason=no_recorded_instructions" not in result.stdout
+	assert "UNBLOCK_OPERATOR_STEP_ESCALATED item=7 step=DOC_SYNC_UNSET_OPERATOR_STEP outcome=listed" in result.stdout
+	# The verdict-time `unblock-7` entry for this step is on the tracker: it holds
+	# the real steps, so generic text is never written over it.
+	verdict_entry = ("<!-- ai:operator-step:entry key=unblock-7 -->\n- [ ] Clear the block on #7\n"
+		"  Real steps.\n  Stays off until then: `DOC_SYNC_UNSET_OPERATOR_STEP`.")
+	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=NOOP_CLOSED_FIXUP, FAKE_GH_OPERATOR_TRACKER="1",
+		FAKE_GH_OPERATOR_TRACKER_COMMENTS=json.dumps([[{"id": 1000, "user": {"login": BOT}, "body": verdict_entry}]]), **NOOP_FIXUP_ENV)
+	assert "op=operator_step key=unblock-7 outcome=skip reason=no_recorded_instructions" in result.stdout, result.stdout + result.stderr
+	assert not [c for c in state["comments"] if c["endpoint"] == "repos/o/r/issues/950/comments"]
 	assert "UNBLOCK_OPERATOR_STEP_ESCALATED item=7 step=DOC_SYNC_UNSET_OPERATOR_STEP outcome=listed" in result.stdout
 	# A merged fix-up closes the item as delivered with the same reason.
 	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=MERGED_FIXUP)
@@ -5728,6 +5739,14 @@ def test_operator_step_escalation_rerun_does_not_duplicate_entry(tmp_path: Path)
 		FAKE_GH_OPERATOR_TRACKER="1", FAKE_GH_OPERATOR_TRACKER_COMMENTS=ticked, **NOOP_FIXUP_ENV)
 	assert "reason=entry_exists" in result.stdout, result.stdout + result.stderr
 	assert not [c for c in third["comments"] if c["endpoint"] == "repos/o/r/issues/950/comments"]
+	# An earlier round's entry under the same key for another step does not count.
+	stale = json.dumps([[{"id": 1000, "user": {"login": BOT},
+		"body": entries[0]["body"].replace(f"`{PIN_STEP}`", "`OTHER_UNSET_OPERATOR_STEP`")}]])
+	assert stale != tracker_comments
+	result, fourth = _judge(tmp_path, labelled, comments=comments + [posted], issues=NOOP_CLOSED_FIXUP,
+		FAKE_GH_OPERATOR_TRACKER="1", FAKE_GH_OPERATOR_TRACKER_COMMENTS=stale, **NOOP_FIXUP_ENV)
+	assert "reason=entry_exists" not in result.stdout, result.stdout + result.stderr
+	assert len([c for c in fourth["comments"] if c["endpoint"] == "repos/o/r/issues/950/comments"]) == 1
 
 
 def test_operator_escalation_ends_on_a_resume_command(tmp_path: Path) -> None:

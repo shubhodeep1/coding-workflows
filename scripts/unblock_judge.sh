@@ -1111,7 +1111,10 @@ unblock_operator_step_record()
 
 # Issue #11515 review: returns 0 when the oldest open, trusted `ai:operator-step`
 # tracker (the one operator_step_issue.py upsert writes to) already holds an
-# entry comment for key $1 posted by this login, ticked or not. Returns 1 when
+# entry comment for key $1 posted by this login, ticked or not, that names the
+# placeholder $2 on its "Stays off until then:" line (the key is reused across
+# rounds, so an earlier round's entry for another step does not count; an empty
+# $2 matches any entry for the key). Returns 1 when
 # it has none or any read fails (fail open: the caller upserts, which posts
 # nothing for an identical entry). upsert compares bodies only, so writing over
 # an entry a person has ticked would post a fresh pending entry that supersedes it.
@@ -1120,7 +1123,7 @@ unblock_operator_step_record()
 # writer exposes no create-only mode, so neither result can be reused.
 unblock_operator_step_entry_exists()
 {
-	local entry_key="$1" tracker_listing tracker_number tracker_pages
+	local entry_key="$1" entry_dormant_ref="${2:-}" tracker_listing tracker_number tracker_pages
 	tracker_listing="$(gh api "repos/${REPOSITORY}/issues?labels=ai:operator-step&state=open&per_page=30" 2>/dev/null)" || return 1
 	tracker_number="$(jq -r '[.[]? | select(type == "object" and (has("pull_request") | not) and ((.number | type) == "number")
 		and (((.user.login // "") == "github-actions[bot]") or ((.author_association // "") | IN("OWNER", "MEMBER", "COLLABORATOR")))
@@ -1128,9 +1131,10 @@ unblock_operator_step_entry_exists()
 		| sort_by(.number) | first | .number // empty' <<< "${tracker_listing}" 2>/dev/null)" || return 1
 	[[ "${tracker_number}" =~ ^[1-9][0-9]*$ ]] || return 1
 	tracker_pages="$(gh api --paginate --slurp "repos/${REPOSITORY}/issues/${tracker_number}/comments?per_page=100" 2>/dev/null)" || return 1
-	jq -e --arg login "${UNBLOCK_LOGIN}" --arg marker "<!-- ai:operator-step:entry key=${entry_key} -->" '
+	jq -e --arg login "${UNBLOCK_LOGIN}" --arg marker "<!-- ai:operator-step:entry key=${entry_key} -->" --arg ref "${entry_dormant_ref}" '
 		$login != "" and ([.[]? | arrays | .[]] | any(.[]; type == "object" and ((.user.login // "") == $login)
-			and (((.body // "") | split("\n") | first // "" | sub("^\\s+"; "") | sub("\\s+$"; "")) == $marker)))
+			and (((.body // "") | split("\n") | first // "" | sub("^\\s+"; "") | sub("\\s+$"; "")) == $marker)
+			and ($ref == "" or ((.body // "") | contains("Stays off until then: `" + $ref + "`.")))))
 	' <<< "${tracker_pages}" >/dev/null 2>&1
 }
 
@@ -4403,11 +4407,14 @@ unblock_main()
 						# as the verdict-time entry (unblock_actions.py; the ledger collapses
 						# operator_instructions to one line, so the recorded line is the whole
 						# text), so reruns never duplicate it. The write is skipped when the
-						# tracker already holds an entry for the key (a ticked entry is never
-						# reposted as pending), and for a legacy verdict comment without an
-						# "Operator instructions:" line: the verdict-time entry under that key
-						# holds the real steps, and generic text would supersede them. A failed
-						# write keeps the fix-up wait open (next run retries) and closes nothing.
+						# tracker already holds an entry for the key naming this placeholder (a
+						# ticked entry is never reposted as pending; the verdict-time entry of a
+						# legacy verdict comment without an "Operator instructions:" line holds
+						# the real steps, so generic text never supersedes it). When no such
+						# entry exists (for example the verdict-time write failed), a legacy
+						# verdict writes generic text naming the placeholder, so the step the
+						# comments below claim is listed is really there. A failed write keeps
+						# the fix-up wait open (next run retries) and closes nothing.
 						# A merged fix-up on an issue item delivered the code, and the verdict's
 						# "Stays off behind" line says it stays off until the step is done, so
 						# the item is closed as completed (`closed_delivered`). Every other case
@@ -4419,12 +4426,16 @@ unblock_main()
 						fi
 						step_escalation_delivered_marker="<!-- ai:unblock-operator-step-delivered:v1 item=${ITEM} fixup=${wait_fixup} ref=${step_placeholder} -->"
 						step_escalation_ops="${RUNTIME_DIR}/operator_step_escalation_ops.json"
-						if [ -z "${step_instructions}" ]; then
-							unblock_log "item=${ITEM} fixup=${wait_fixup} op=operator_step key=unblock-${ITEM} outcome=skip reason=no_recorded_instructions"
-						elif unblock_operator_step_entry_exists "unblock-${ITEM}"; then
-							unblock_log "item=${ITEM} fixup=${wait_fixup} op=operator_step key=unblock-${ITEM} outcome=skip reason=entry_exists"
+						local step_escalation_entry_text="${step_instructions}"
+						[ -n "${step_escalation_entry_text}" ] || step_escalation_entry_text="Complete operator step \`${step_placeholder}\`; the code delivered for #${ITEM} stays off until it is done."
+						if unblock_operator_step_entry_exists "unblock-${ITEM}" "${step_placeholder}"; then
+							if [ -z "${step_instructions}" ]; then
+								unblock_log "item=${ITEM} fixup=${wait_fixup} op=operator_step key=unblock-${ITEM} outcome=skip reason=no_recorded_instructions"
+							else
+								unblock_log "item=${ITEM} fixup=${wait_fixup} op=operator_step key=unblock-${ITEM} outcome=skip reason=entry_exists"
+							fi
 						elif ! jq -n --arg key "unblock-${ITEM}" --arg source "Unblock judge, #${ITEM}" --arg title "Clear the block on #${ITEM}" \
-							--arg instructions "${step_instructions}" --arg dormant "${step_placeholder}" \
+							--arg instructions "${step_escalation_entry_text}" --arg dormant "${step_placeholder}" \
 							'{ops: [{op: "operator_step", key: $key, source: $source, steps: [{title: $title, instructions: $instructions, dormant_until: $dormant}]}]}' \
 							> "${step_escalation_ops}" 2>/dev/null || ! unblock_run_ops "${step_escalation_ops}"; then
 							unblock_log "item=${ITEM} fixup=${wait_fixup} op=escalate escalated=operator_step ref=${step_placeholder} outcome=skip reason=operator_step_record_failed"
