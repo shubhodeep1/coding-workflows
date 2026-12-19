@@ -874,3 +874,73 @@ def test_job_resources_are_logged_as_fields_for_droplet_sizing() -> None:
 	logged = h.outcomes("job_resources")[0]
 	assert logged["droplet"] == name and logged["job"] == "poll" and logged["mem_peak_mb"] == "1430" and logged["cpu_p95_cores"] == "1.20"
 	assert "evil" not in logged
+
+
+SIZE_LABELS = (("do-runner-4gb", "s-2vcpu-4gb"), ("do-runner-16gb", "s-8vcpu-16gb"))
+
+
+def test_size_label_jobs_get_droplets_of_their_own_size_tagged_with_the_label() -> None:
+	h = Harness(size_labels=SIZE_LABELS)
+	assert h.queue(1, labels=["do-runner-4gb"]) == "queued"
+	assert h.queue(2, labels=["do-runner-16gb"]) == "queued"
+	assert h.queue(3) == "queued"
+	assert h.queue(4, labels=["do-runner-8gb"]) == "ignored_label"
+	assert h.scaler.reconcile()["created"] == 3
+	by_prefix = {name.rsplit("-", 1)[0]: name for name in h.do.names()}
+	assert set(by_prefix) == {"do-runner-4gb-digital-pa", "do-runner-16gb-digital-pa", "do-runner-digital-pa"}
+	small = h.do.by_name(by_prefix["do-runner-4gb-digital-pa"])
+	assert small["tags"] == ["gh-runner", "gh-runner-repo-digital-pa", "gh-runner-label-do-runner-4gb"]
+	assert h.do.by_name(by_prefix["do-runner-digital-pa"])["tags"] == ["gh-runner", "gh-runner-repo-digital-pa"]
+	sizes = {call[1].rsplit("-", 1)[0]: call[3] for call in h.do.calls if call[0] == "create"}
+	assert sizes == {"do-runner-4gb-digital-pa": "s-2vcpu-4gb", "do-runner-16gb-digital-pa": "s-8vcpu-16gb", "do-runner-digital-pa": "s-4vcpu-8gb"}
+	jit_labels = {call[2].rsplit("-", 1)[0]: call[3] for call in h.github.calls if call[0] == "jit"}
+	assert jit_labels == {"do-runner-4gb-digital-pa": "do-runner-4gb", "do-runner-16gb-digital-pa": "do-runner-16gb", "do-runner-digital-pa": "do-runner"}
+	# Each pool is its own supply: another pass creates nothing more.
+	assert h.scaler.reconcile()["created"] == 0
+
+
+def test_an_idle_droplet_of_one_size_is_no_supply_for_another_sizes_job() -> None:
+	h = Harness(size_labels=SIZE_LABELS)
+	h.queue(1)
+	h.scaler.reconcile()
+	base = h.do.names()[0]
+	h.github.register(REPO, base)  # online and idle
+	h.queue(2, labels=["do-runner-16gb"])
+	assert h.scaler.reconcile()["created"] == 1
+	assert any(name.startswith("do-runner-16gb-digital-pa-") for name in h.do.names())
+
+
+def test_full_scan_and_completion_handle_size_label_jobs() -> None:
+	h = Harness(size_labels=SIZE_LABELS)
+	h.github.runs[(REPO, "queued")] = [{"id": 30}]
+	h.github.jobs[30] = [{"id": 5, "status": "queued", "labels": ["do-runner-4gb"], "created_at": "2026-11-18T00:00:00Z"}]
+	h.scaler.reconcile()
+	assert h.do.names() == ["do-runner-4gb-digital-pa-00000001"]
+	assert list(h.scaler.queued[f"{REPO}#do-runner-4gb"]) == [5] and h.scaler.queued[REPO] == {}
+	name = h.do.names()[0]
+	h.github.register(REPO, name, busy=True)
+	h.scaler.handle_event("workflow_job", job_event("in_progress", 5, labels=["do-runner-4gb"], runner_name=name))
+	h.scaler.handle_event("workflow_job", job_event("completed", 5, labels=["do-runner-4gb"], runner_name=name, conclusion="success"))
+	assert h.scaler.reconcile()["destroyed"] == 1 and not h.do.droplets
+
+
+def test_size_label_jobs_do_not_feed_the_warm_pool() -> None:
+	h = Harness(size_labels=SIZE_LABELS, warm_pool=2)
+	for job_id in range(1, 5):
+		h.queue(job_id, labels=["do-runner-4gb"])
+	h.scaler.reconcile()
+	assert all(name.startswith("do-runner-4gb-") for name in h.do.names())
+	assert not any(fields.get("warm") for fields in h.outcomes("created"))
+
+
+def test_a_droplet_tagged_with_an_unconfigured_label_is_left_to_the_lifetime_rule() -> None:
+	h = Harness(size_labels=SIZE_LABELS)
+	h.queue(1, labels=["do-runner-4gb"])
+	h.scaler.reconcile()
+	name = h.do.names()[0]
+	dropped = Scaler(config=Harness(size_labels=()).config, github=h.github, do=h.do, breaker=h.breaker, alerter=h.alerter, user_data_template=h.scaler.user_data_template, clock=h.clock, log=h._log, new_suffix=h._suffix)
+	dropped.reconcile()
+	assert h.do.names() == [name]
+	h.clock.advance(h.config.max_lifetime_minutes * 60 + 1)
+	dropped.reconcile()
+	assert not h.do.droplets
