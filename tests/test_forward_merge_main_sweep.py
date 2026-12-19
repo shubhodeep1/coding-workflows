@@ -423,3 +423,26 @@ def test_carrier_beyond_the_scan_window_is_reported_as_none() -> None:
 		comment = _close_calls(calls)[0][4]
 		assert "is already on `main`. Merging" in comment
 		assert "#" not in comment
+
+
+def test_carrier_at_the_last_position_of_the_scan_window_is_named() -> None:
+	# The carrier is exactly the FMMS_CARRIER_SCAN_MAX-th (300th) first-parent
+	# commit: the one extra commit read confirms it, so it is still named.
+	with tempfile.TemporaryDirectory(prefix="fwd_main_sweep_") as td:
+		tmp = Path(td)
+		repo = Repo(tmp)
+		_resolved_pr_branch(repo)
+		_main_merges_stable(repo)
+		subprocess.run(
+			["bash", "-c", 'for i in $(seq 1 299); do git commit -q --allow-empty -m "later work $i"; done'],
+			cwd=repo.work,
+			env=_env(),
+			check=True,
+		)
+		checkout = repo.checkout(OLD_REF)
+		carrier = _git(checkout, "rev-parse", "origin/main~299")
+		proc, calls, _outputs = _run(checkout, tmp, "pre", pulls=[_open_pr(11393, OLD_REF)])
+		assert proc.returncode == 0, proc.stdout + proc.stderr
+		assert f"carrier={carrier[:12]} carrier_pr=11381 pass=pre" in proc.stdout
+		comment = _close_calls(calls)[0][4]
+		assert f"through #11381 (commit `{carrier[:12]}`)" in comment

@@ -147,10 +147,12 @@ find_main_carrier()
 			break
 		fi
 		prev="${commit}"
-	done < <(git rev-list --first-parent --max-count="${FMMS_CARRIER_SCAN_MAX}" refs/remotes/origin/main 2>/dev/null)
-	# A full window with no older non-containing commit means the carrier is
-	# beyond the scan; the last scanned commit is not it, so report none.
-	if [ "${stopped}" -eq 0 ] && [ "${scanned}" -ge "${FMMS_CARRIER_SCAN_MAX}" ]; then
+	done < <(git rev-list --first-parent --max-count="$((FMMS_CARRIER_SCAN_MAX + 1))" refs/remotes/origin/main 2>/dev/null)
+	# One extra commit is read so a carrier at position FMMS_CARRIER_SCAN_MAX
+	# is confirmed by the older commit that lacks the stable side. Scanning
+	# past the window without such a commit means the carrier is beyond it,
+	# so report none.
+	if [ "${stopped}" -eq 0 ] && [ "${scanned}" -gt "${FMMS_CARRIER_SCAN_MAX}" ]; then
 		prev=""
 	fi
 	printf '%s' "${prev}"
