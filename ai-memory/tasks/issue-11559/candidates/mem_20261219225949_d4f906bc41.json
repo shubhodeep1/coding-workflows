@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: What log line should the new skip write? The issue's `WORKFLOW_HEAL_INTAKE ... outcome=skipped` prefix doesn't exist. Every other intake skip writes `WORKFLOW_HEAL skip reason=<token>`.\nChoices:\nA) Use the existing prefix and shape: `WORKFLOW_HEAL skip reason=superseded_by_merged_fix fix_pr=<n> fix_issue=<n> failed_sha=<sha12> tip=<sha12> source=... fp=...`. No new prefix to register, and the recovery scan's `reason=` parsing sees it unchanged. (RECOMMENDED)\nB) Add a new prefix exactly as the issue words it: `WORKFLOW_HEAL_INTAKE outcome=skipped reason=superseded_by_merged_fix fix_pr=<n>`, registered as a new stable log prefix in an `agents.d/` fragment.\nC) Write both lines: A for the existing parsers, and B as an extra summary line.\nQ2: Which failures should the superseded-fix skip cover?\nChoices:\nA) Every failed workflow run (any workflow, this repository or a registered consumer) whose branch is the default branch and whose head SHA is behind the tip. The match stays per workflow and per failure through the existing same-failure key. (RECOMMENDED)\nB) Only this repository's `CI` workflow on `main`, the case in the evidence.\nC) Every failed run on any branch the intake already compares to its tip, not only the default branch.",
+  "fingerprint": "4c79a24f95301b9491de5043b3221fc1bba773f2a910dd885ad5c8ba24dff31f",
+  "lineage": {
+    "issue_number": 11559,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "50550280891",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50550280891",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261219225949_d4f906bc41",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11559,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "50550280891"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #11559 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-19T22:59:49Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
