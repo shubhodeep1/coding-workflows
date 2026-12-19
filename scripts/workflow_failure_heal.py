@@ -130,7 +130,9 @@ ENGINE_REPORTER_RUN_CLOCK_SKEW_SECONDS = 300
 # the harness part of a mixed one) is reported as a `validation_failure`
 # payload built from fixed vocabulary plus one neutralised, capped error
 # signature, so no other consumer-written text reaches the public heal issue.
-VALIDATION_STAGES: tuple[str, ...] = ("generate", "preflight", "sandbox", "canary", "run", "diagnose", "engine")
+# `deadline` (issue #11536): a run stopped at the validate step deadline, so
+# hangs are counted apart from run/diagnose code failures.
+VALIDATION_STAGES: tuple[str, ...] = ("generate", "preflight", "sandbox", "canary", "run", "diagnose", "engine", "deadline")
 VALIDATION_REASONS: tuple[str, ...] = (
 	"sandbox_unavailable",
 	"preflight_failed",
@@ -141,6 +143,7 @@ VALIDATION_REASONS: tuple[str, ...] = (
 	"owner_paths",
 	"mixed_harness_part",
 	"escalated_repeat",
+	"harness_deadline",
 )
 # Classifier output only (owner `none`): the harness fingerprint was already
 # bounced back to the consumer. Never valid in a payload.
@@ -157,6 +160,7 @@ VALIDATION_REASON_STAGES: dict[str, str] = {
 	"owner_paths": "diagnose",
 	"mixed_harness_part": "diagnose",
 	"escalated_repeat": "run",
+	"harness_deadline": "deadline",
 }
 # Layer 0: reasons the validate run decides without the diagnosis.
 VALIDATION_FIXED_REASONS: tuple[str, ...] = (
@@ -166,6 +170,7 @@ VALIDATION_FIXED_REASONS: tuple[str, ...] = (
 	"generate_failed",
 	"engine_unavailable",
 	"escalated_repeat",
+	"harness_deadline",
 )
 VALIDATION_OWNERS: tuple[str, ...] = ("harness", "project", "mixed", "none")
 VALIDATION_FAILURE_REASON = "validation_harness"
