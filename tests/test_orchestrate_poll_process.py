@@ -192,6 +192,15 @@ def _make_poller_sandbox(
 		src = REPO_ROOT / rel
 		if src.exists():
 			shutil.copytree(src, target / rel)
+	# Leave the project activation-verify leg out of the sandbox, so the
+	# poller's run_project_activation_verify logs outcome=skip
+	# reason=support_missing. Otherwise every completing project runs
+	# `git fetch origin <default>` against the fake https origin below, plus a
+	# 900s verify budget. With network access (CI) that ran past
+	# POLLER_SUBPROCESS_TIMEOUT_SEC right after "Project complete!", and the
+	# failing test changed from run to run. ACTIVATION_VERIFY_ENABLED stays
+	# unset, so tracking auto-close keeps its no_activation_verdict deferral.
+	(target / "scripts" / "activation_verify.sh").unlink(missing_ok=True)
 	for rel in _SANDBOX_FILES:
 		src = REPO_ROOT / rel
 		if src.exists():
