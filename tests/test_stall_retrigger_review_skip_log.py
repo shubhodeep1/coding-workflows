@@ -320,6 +320,10 @@ def _direct_inflight_run(branch: str) -> list[dict]:
 	return [{"branch": branch, "status": "in_progress", "name": "Review Autofix", "databaseId": 4242}]
 
 
+# Issue #11534: a PR whose head branch is literally `stable`.
+STABLE_HEAD = {"headRefName": "stable", "headRefFromApi": "stable"}
+
+
 # A completed failed review run on the head branch: the executor takes the
 # redispatch path and skips its own PR-named lookup.
 FAILED_REVIEW_RUN = [{
@@ -443,6 +447,11 @@ STANDALONE_CASES = {
 		lambda: _standalone_pr_ai_hold_run({"headPushedAt": _iso_minutes_ago(1)}),
 		"STALL_REVIEW_RETRIGGER_SKIP issue=504 pr=419 path=standalone reason=fresh_push detail=none phase=ai:done",
 	),
+	"fallback_push_failed_stable_refused": (
+		# Issue #11534: the empty-commit fallback never pushes onto `stable`.
+		lambda: _standalone_pr_ai_hold_run(STABLE_HEAD, review_dispatch_fail_for_prs=[419]),
+		"STALL_REVIEW_RETRIGGER_SKIP issue=504 pr=419 path=standalone reason=fallback_push_failed detail=stable_refused phase=ai:done",
+	),
 }
 
 
@@ -531,6 +540,12 @@ EXECUTOR_CASES = {
 		{"active_autofix_runs": FAILED_REVIEW_RUN, "mock_store_extra": {"pr_named_listing_fail": True}},
 		{},
 		"STALL_REVIEW_RETRIGGER_SKIP issue=10 pr=91 path=executor reason=dispatch_already_active detail=redispatch phase=ai:done",
+	),
+	"fallback_push_failed_stable_refused": (
+		# Issue #11534: the dispatch fails and the head is `stable`.
+		{"review_dispatch_fail_for_prs": [91]},
+		STABLE_HEAD,
+		"STALL_REVIEW_RETRIGGER_SKIP issue=10 pr=91 path=executor reason=fallback_push_failed detail=stable_refused phase=ai:done",
 	),
 	"pr_ai_hold": (
 		# The linked-PR cache lacks isDraft/title, so the managed owner-hold
@@ -648,3 +663,38 @@ def test_standalone_lapsed_lease_hold_dispatches_review():
 	assert any(str(d.get("pr_number")) == "419" for d in result.get("review_dispatches", [])), result["stdout"]
 	assert _skip_lines(result["stdout"]) == []
 
+
+
+# --- Issue #11534: stall-recovery empty-commit pushes refuse `stable` -------------------------
+
+
+def test_stall_recovery_stable_head_refuses_push():
+	runs = {
+		"executor": (
+			_managed_held_pr_run("ai:done", 0, dict(STABLE_HEAD), review_dispatch_fail_for_prs=[91]),
+			"STALL_REVIEW_RETRIGGER_SKIP issue=10 pr=91 path=executor reason=fallback_push_failed detail=stable_refused phase=ai:done",
+		),
+		"standalone": (
+			_standalone_pr_ai_hold_run(dict(STABLE_HEAD), review_dispatch_fail_for_prs=[419]),
+			"STALL_REVIEW_RETRIGGER_SKIP issue=504 pr=419 path=standalone reason=fallback_push_failed detail=stable_refused phase=ai:done",
+		),
+	}
+	for path, (result, expected) in runs.items():
+		stdout = result["stdout"]
+		assert "STABLE_DIRECT_PUSH_REFUSED source=stall_recovery ref=refs/heads/stable" in stdout, (path, stdout)
+		assert _skip_lines(stdout) == [expected], (path, stdout)
+		assert result.get("git_push_calls", []) == [], (path, result.get("git_push_calls"))
+		assert result.get("review_dispatches", []) == [], path
+
+
+def test_stall_recovery_issue_branch_still_pushes_empty_commit():
+	# The guard leaves the normal ai/issue-<n> fallback untouched.
+	runs = {
+		"executor": (_managed_held_pr_run("ai:done", 0, {}, review_dispatch_fail_for_prs=[91]), "HEAD:ai/issue-10"),
+		"standalone": (_standalone_dispatch_first_run(review_dispatch_fail_for_prs=[418]), "HEAD:ai/issue-503"),
+	}
+	for path, (result, ref) in runs.items():
+		stdout = result["stdout"]
+		assert "STABLE_DIRECT_PUSH_REFUSED" not in stdout, (path, stdout)
+		assert any(ref in " ".join(call) for call in result.get("git_push_calls", [])), (path, result.get("git_push_calls"), stdout)
+		assert _skip_lines(stdout) == [], (path, stdout)
