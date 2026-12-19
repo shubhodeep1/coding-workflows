@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_orchestrate_poll_process.py:3890-3924 | severity=low | confidence=5\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The fake-git network-remote matcher (`_mock_git_network_url_re` at line 3890) requires a dot in the host, so a dotless SCP-style remote such as `localhost:/repo.git` is not recognised. For `git clone localhost:/repo.git /tmp/clone`, the target-scan loop then picks the local destination as the target, and the guard lets the call through to real git/ssh, which runs with no timeout.\n  WHY: A test subprocess could still make an unbounded SSH/network call and hang until the 180s kill, which is the incident class this PR removes. The guard's own comment claims SCP-style remotes are covered. No current test uses this form. Both reviewers rated it SEVERITY: NIT, mapped here to low. anthropic_claude-opus-5_5 and anthropic_claude-sonnet-5_5 judged it a theoretical gap and listed it only under HARDENING_SUGGESTIONS, not as a defect.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tests/test_orchestrate_poll_process.py:3890, 3912-3924 | severity=NIT | confidence=5\n  PROBLEM: The network-remote matcher does not recognize SCP-style remotes with a hostname that lacks a dot, such as `localhost:/repo.git`.\n  WHY: For `git clone localhost:/repo.git /tmp/clone`, the source token is not matched as a network URL. The parser then selects the local destination as the target, and the guard permits the call through to real Git. That allows a test subprocess to perform an SSH/network operation despite the fake-git guard.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_orchestrate_poll_process.py:lines 3886-3934 (_MOCK_GIT_NETWORK_SUBCOMMANDS guard), specifically the regex at line 3890 and the target-scan loop at lines 3911-3924 | severity=NIT | confidence=4\n  PROBLEM: The bare SCP-style alternative `[^/\\s@:]+\\.[A-Za-z][A-Za-z0-9-]*:(?!//)` requires a dot in the host, so `localhost:/repo.git` is not recognised as a network target. For `git clone localhost:/repo.git /tmp/clone`, `/tmp/clone` is taken as the target (line 3922-3924), the guard is skipped, and real git spawns ssh with no timeout. The guard's comment claims this form is covered.\n  WHY: A future poller test that uses a dotless SCP-style remote reaches real git/ssh and can hang until the 180s kill, which brings back the incident class. No current test in the module uses this form, so severity is low.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "3939cf7a1721b87ffee9edcaa4eda149f1b6a946717df46d118622fa10092677",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11516,
+    "run_id": "50452540454",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50452540454",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261219062821_3d8ba23fa3",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11516,
+    "run_id": "50452540454"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-19T06:28:21Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
