@@ -1,0 +1,18 @@
+{
+  "discovered_at": "2026-12-19T10:28:41Z",
+  "issue_number": 11530,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 005 as out-of-scope; anchor=.github/workflows/orchestrate_poll.yml:2060; cited_path=.github/workflows/orchestrate_poll.yml; files_touched=agents.d/11530-stall-retrigger-review-final-ci-failed.md, changelog.d/11530-stall-retrigger-review-final-ci-failed.md, scripts/orchestrate_poll_process.sh, tests/test_orchestrate_poll_process.py, tests/test_review_dispatch_default_branch.py.",
+  "phase": "review_autofix",
+  "pr_number": 11535,
+  "record_id": "lesson_20261219102841_0756a365db",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    ".github/workflows/orchestrate_poll.yml",
+    "agents.d/11530-stall-retrigger-review-final-ci-failed.md",
+    "changelog.d/11530-stall-retrigger-review-final-ci-failed.md",
+    "scripts/orchestrate_poll_process.sh",
+    "tests/test_orchestrate_poll_process.py",
+    "tests/test_review_dispatch_default_branch.py"
+  ]
+}
