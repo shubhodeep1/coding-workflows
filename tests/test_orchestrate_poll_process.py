@@ -3909,11 +3909,20 @@ if args and args[0] in _MOCK_GIT_NETWORK_SUBCOMMANDS and '--get-url' not in args
 		return ''
 
 	_mock_git_target_url = None
+	_mock_git_scp_clone_source = False
 	for _mock_git_token in args[1:]:
 		if _mock_git_token.startswith('-'):
 			continue
 		if _mock_git_network_url_re.match(_mock_git_token) or _mock_git_token.startswith('file://'):
 			_mock_git_target_url = _mock_git_token
+			break
+		# A `clone` source with a dotless SCP host (`localhost:/repo.git`, an
+		# ssh alias `gh:owner/repo`) is a network remote too. Only `clone` takes
+		# this form, so fetch/pull/push refspecs (`main:main`) stay out; a
+		# one-letter prefix (a Windows drive) and `k=v` values are not matched.
+		if args[0] == 'clone' and _mock_git_re.match(r'^[^/\s:=]{2,}:', _mock_git_token):
+			_mock_git_target_url = _mock_git_token
+			_mock_git_scp_clone_source = True
 			break
 		_mock_git_named_url = _mock_git_configured_remote_url(_mock_git_token)
 		if _mock_git_named_url:
@@ -3925,7 +3934,7 @@ if args and args[0] in _MOCK_GIT_NETWORK_SUBCOMMANDS and '--get-url' not in args
 		# Otherwise an option value (`--depth 1`) or a refspec: keep looking.
 	if _mock_git_target_url is None:
 		_mock_git_target_url = _mock_git_configured_remote_url('origin')
-	if _mock_git_network_url_re.match(_mock_git_target_url or ''):
+	if _mock_git_scp_clone_source or _mock_git_network_url_re.match(_mock_git_target_url or ''):
 		store.setdefault('git_network_blocked_calls', []).append(list(raw_args))
 		_mock_store_write_atomic(store_path, json.dumps(store))
 		sys.stderr.write(
