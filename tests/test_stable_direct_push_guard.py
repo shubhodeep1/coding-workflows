@@ -23,6 +23,7 @@ GH_HELPERS = SCRIPTS / "gh_helpers.sh"
 PUSH_PENDING = SCRIPTS / "review_autofix_step_push_pending_commits.sh"
 RB_JUDGE = SCRIPTS / "review_rb_judge.sh"
 IMPLEMENT = REPO_ROOT / ".github" / "workflows" / "implement.yml"
+POLLER = SCRIPTS / "orchestrate_poll_process.sh"
 
 REFUSED = "STABLE_DIRECT_PUSH_REFUSED"
 CLOSING_KEYWORDS = ("close", "closes", "closed", "fix", "fixes", "fixed", "resolve", "resolves", "resolved")
@@ -58,7 +59,7 @@ class GuardFunctionTest(unittest.TestCase):
 		)
 
 	def test_refuses_stable_for_every_pipeline_source(self):
-		for source in ("rb_judge", "heal", "review_push", "implement"):
+		for source in ("rb_judge", "heal", "review_push", "implement", "stall_recovery"):
 			for ref in ("stable", "refs/heads/stable", "HEAD:refs/heads/stable", "+HEAD:stable", "HEAD:stable"):
 				proc = self._guard(source, ref)
 				self.assertEqual(proc.returncode, 1, (source, ref, proc.stdout, proc.stderr))
@@ -166,6 +167,70 @@ class ImplementPushPathTest(unittest.TestCase):
 		guard_at = text.index('stable_guard_source="implement"')
 		push_at = text.index('git push "${PUSH_ARGS[@]}"')
 		self.assertLess(guard_at, push_at)
+
+
+def _stall_recovery_wrapper() -> str:
+	text = POLLER.read_text()
+	start = text.index("\n_stall_recovery_stable_push_allowed()\n{\n") + 1
+	end = text.index("\n}\n", start) + 3
+	return text[start:end]
+
+
+class StallRecoveryPushPathTest(unittest.TestCase):
+	"""Issue #11534: both stall-recovery empty-commit pushes refuse `stable`."""
+
+	def _run(self, *, with_helpers: bool, ref: str):
+		prelude = (
+			f'source "{GH_HELPERS}" >/dev/null 2>&1 || true\n'
+			# Prove the helper leg really runs stable_direct_push_guard.
+			+ 'declare -F stable_direct_push_guard >/dev/null || { echo "HELPER_MISSING"; exit 3; }\n'
+		) if with_helpers else ""
+		script = (
+			"set -euo pipefail\n"
+			+ prelude
+			+ _stall_recovery_wrapper()
+			+ 'if _stall_recovery_stable_push_allowed "$1"; then echo "PUSH_WOULD_RUN"; fi\n'
+			+ 'echo "TICK_CONTINUES"\n'
+		)
+		return subprocess.run(
+			["bash", "-c", script, "wrapper", ref],
+			capture_output=True,
+			text=True,
+			timeout=60,
+			env=_clean_env(),
+		)
+
+	def test_stable_head_is_refused_with_and_without_helper(self):
+		for with_helpers in (True, False):
+			for ref in ("stable", "refs/heads/stable"):
+				proc = self._run(with_helpers=with_helpers, ref=ref)
+				self.assertEqual(proc.returncode, 0, (with_helpers, ref, proc.stdout, proc.stderr))
+				self.assertIn(f"{REFUSED} source=stall_recovery ref=refs/heads/stable", proc.stdout)
+				self.assertIn(f"::error::{REFUSED} source=stall_recovery", proc.stdout)
+				self.assertNotIn("PUSH_WOULD_RUN", proc.stdout)
+				# A refusal does not abort the poller tick under set -e.
+				self.assertIn("TICK_CONTINUES", proc.stdout)
+
+	def test_issue_branch_is_allowed(self):
+		for with_helpers in (True, False):
+			for ref in ("ai/issue-11534", "stable-work"):
+				proc = self._run(with_helpers=with_helpers, ref=ref)
+				self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+				self.assertIn("PUSH_WOULD_RUN", proc.stdout)
+				self.assertNotIn(REFUSED, proc.stdout)
+
+	def test_wrapper_guards_both_push_sites_before_the_push(self):
+		text = POLLER.read_text()
+		self.assertEqual(text.count("\n_stall_recovery_stable_push_allowed()\n{\n"), 1)
+		calls = [i for i in range(len(text)) if text.startswith('_stall_recovery_stable_push_allowed "${head_ref}"', i)]
+		self.assertEqual(len(calls), 2)
+		pushes = [i for i in range(len(text)) if text.startswith('git push origin "HEAD:${head_ref}"', i)]
+		self.assertEqual(len(pushes), 2)
+		for call_at, push_at in zip(sorted(calls), sorted(pushes)):
+			self.assertLess(call_at, push_at)
+			# The guard sits in the same fallback block as its push.
+			self.assertLess(push_at - call_at, 4000)
+		self.assertLess(text.index("\n_stall_recovery_stable_push_allowed()\n{\n"), text.index("\nexecute_stall_recovery_action() {\n"))
 
 
 def _judge_function() -> str:
