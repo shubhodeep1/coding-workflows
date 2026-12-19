@@ -2766,8 +2766,8 @@ jobs:
     # (action=cooldown). The issue, or a CI_BUDGET warning for leg 28 or 5,
     # is the trigger to move single modules between the promote-cycle parts, or
     # to move a part to another measured leg under the #10432, #10628,
-    # #10662, #10703 and #10956 per-leg caps. Leg 14 stays the validation
-    # self-test leg, and no part goes on leg 25.
+    # #10662, #10703 and #10956 per-leg caps. Leg 25 is the validation
+    # self-test leg (since #11233), and no part goes on leg 25.
     # Since #11155, legs 4, 10, 19 and 23 also run "Orchestrate poll process
     # offloaded unit tests" after their shard: 1/6 of
     # tests/test_orchestrate_poll_process.py (167 of 1004 post-fast-fail tests)
@@ -2796,9 +2796,8 @@ jobs:
     # run on leg 4 instead; only the three guards changed. Leg 4 took 27m27s
     # of its 30 minutes in run 49118218994 (shard 13m31s, self-test 6m43s,
     # offloaded poll tests 4m57s, fast-fail 2m00s); leg 25 took 11m36s. Leg
-    # 25 is now the validation self-test leg, superseding "Leg 14 stays the
-    # validation self-test leg" above; no promote-cycle part goes on leg 25
-    # still holds.
+    # 25 is now the validation self-test leg (leg 14 until #11156, then leg
+    # 4); no promote-cycle part goes on leg 25.
     # #10459: the repository owner raised this job's limit from 20 to 30
     # minutes, as #9916 did for orchestrate-poll and #10400 for
     # tests-heal-plan-and-validation. In final CI run 46597811875 leg 7 ran

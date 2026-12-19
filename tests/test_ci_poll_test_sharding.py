@@ -6844,7 +6844,7 @@ class ValidationSelftestConcurrencyContractTest(unittest.TestCase):
 	step ran in orchestrate-poll (0), not static-checks; from #10375 it ran
 	in tests-system-python leg 0, from #10413 in tests-system-python leg 7,
 	and since #10884 it runs in tests-system-python leg 14, and since #11156
-	on leg 4.
+	on leg 4, and since #11233 on leg 25.
 	"""
 
 	def setUp(self) -> None:
@@ -7240,8 +7240,8 @@ class MovedPollGroupZero10375StepsContractTest(unittest.TestCase):
 	"""The validation self-test step left orchestrate-poll (0) for tests-system-python (#10375).
 
 	It ran on leg 0 until #10413 moved it on to leg 7, and #10884 moved it
-	on to leg 14, and #11156 on to leg 4;
-	MovedSystemPythonLegFourteen11156StepsContractTest pins its live leg, so
+	on to leg 14, and #11156 on to leg 4, and #11233 on to leg 25;
+	MovedSystemPythonLegFour11233StepsContractTest pins its live leg, so
 	the guard check here is a history check.
 	"""
 
