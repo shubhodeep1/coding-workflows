@@ -15,6 +15,10 @@ set -euo pipefail
 #
 # Log line (contractual prefix):
 #   RELEASE_GATE_REUSE outcome=<reused|disabled|not_requested|no_match|too_old|jobs_not_green|read_failed> sha=<sha> run=<id|none>
+# The workflow runs this step only when reuse was requested in release mode,
+# so a run that did not ask for reuse logs no line at all (the skipped step
+# means not requested); `not_requested` appears only when the script runs
+# without REUSE_CYCLE_GATE=true or with GATE_ONLY=true.
 #
 # Trust: only run and job data read from the GitHub REST API with the job's
 # github.token. No PR or comment text is read, and no raw response body is
