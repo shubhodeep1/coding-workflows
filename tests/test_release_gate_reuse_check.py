@@ -93,13 +93,20 @@ def _run(run_id=RUN_ID, *, sha=SHA, repo=REPO, title="Test & Mark Stable Release
 	}
 
 
+# validate-scripts is a matrix job; the jobs API reports one job per leg.
+MATRIX_LEGS = {"validate-scripts": ("orchestrate-poll", "unit-tests")}
+
+
 def _jobs(overrides=None, drop=()):
 	overrides = overrides or {}
 	jobs = []
 	for name in REQUIRED_JOBS:
 		if name in drop:
 			continue
-		jobs.append({"name": name, "conclusion": overrides.get(name, "success")})
+		legs = MATRIX_LEGS.get(name)
+		names = [f"{name} ({leg})" for leg in legs] if legs else [name]
+		for job_name in names:
+			jobs.append({"name": job_name, "conclusion": overrides.get(job_name, overrides.get(name, "success"))})
 	jobs.append({"name": "release", "conclusion": "skipped"})
 	return {"total_count": len(jobs), "jobs": jobs}
 
@@ -295,8 +302,10 @@ def test_invalid_age_limit_falls_back_to_72(harness):
 		_jobs(drop=("e2e-alt-model-test",)),
 		_jobs({"e2e-alt-model-test": "skipped"}),
 		_jobs({"workflow-log-analysis-test": "failure"}),
+		_jobs({"validate-scripts (unit-tests)": "failure"}),
+		_jobs(drop=("validate-scripts",)),
 	],
-	ids=["failure", "missing", "skipped", "continue_on_error_failure"],
+	ids=["failure", "missing", "skipped", "continue_on_error_failure", "matrix_leg_failure", "matrix_missing"],
 )
 def test_jobs_not_green(harness, payload):
 	harness.runs([_run()])
@@ -361,7 +370,8 @@ def test_source_job_runs_the_reuse_check():
 	checkout = next(step for step in steps if step.get("name") == "Checkout release-gate reuse check")
 	assert check["id"] == "release_gate_reuse"
 	assert check["continue-on-error"] is True
-	assert check["if"] == "${{ !inputs.gate_only }}"
+	assert checkout["continue-on-error"] is True
+	assert check["if"] == "${{ !inputs.gate_only && inputs.reuse_cycle_gate }}"
 	assert check["run"].strip() == "bash scripts/release_gate_reuse_check.sh"
 	env = check["env"]
 	assert env["REUSE_CYCLE_GATE"] == "${{ inputs.reuse_cycle_gate }}"
@@ -372,7 +382,7 @@ def test_source_job_runs_the_reuse_check():
 	assert env["GH_TOKEN"] == "${{ github.token }}"
 	assert checkout["with"]["ref"] == "${{ github.sha }}"
 	assert checkout["with"]["persist-credentials"] is False
-	assert checkout["if"] == "${{ !inputs.gate_only }}"
+	assert checkout["if"] == "${{ !inputs.gate_only && inputs.reuse_cycle_gate }}"
 	assert "scripts/release_gate_reuse_check.sh" in checkout["with"]["sparse-checkout"]
 	assert "scripts/gh_helpers.sh" in checkout["with"]["sparse-checkout"]
 	verify_index = ids.index("verify_commit")
@@ -447,8 +457,8 @@ exit 0
 
 FAKE_GIT = """#!/usr/bin/env bash
 if [ "$1" = "show" ] && [ -f "${FAKE_DIR}/stable_workflow.yml" ]; then
-	cat "${FAKE_DIR}/stable_workflow.yml"
-	exit 0
+	# exec: pass on cat's exit status (SIGPIPE included), as real git show does.
+	exec cat "${FAKE_DIR}/stable_workflow.yml"
 fi
 exit 128
 """

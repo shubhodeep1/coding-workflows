@@ -157,11 +157,14 @@ fi
 if ! jq -e '(.jobs | type) == "array"' "${rgr_jobs_file}" >/dev/null 2>&1; then
 	_rgr_finish read_failed "${rgr_run_id}"
 fi
+# A matrix job (validate-scripts) is reported once per leg as
+# "<job> (<leg>)", so a job matches its name exactly or as "<name> (".
 rgr_required_jobs='["e2e-smoke-test","validate-scripts","workflow-log-analysis-test","orphan-workflows-test","orchestrate-decompose-test","validate-standalone-test","clarify-rejects-unsolvable-test","e2e-alt-model-test","validate"]'
 if ! jq -e --argjson req "${rgr_required_jobs}" '
 	.jobs as $jobs
 	| all($req[]; . as $name
-		| [ $jobs[] | select(type == "object" and (.name // "") == $name) ] as $matched
+		| [ $jobs[] | select(type == "object")
+			| select(((.name // "") == $name) or ((.name // "") | startswith($name + " ("))) ] as $matched
 		| ($matched | length) > 0 and all($matched[]; (.conclusion // "") == "success"))
 ' "${rgr_jobs_file}" >/dev/null 2>&1; then
 	_rgr_finish jobs_not_green "${rgr_run_id}"

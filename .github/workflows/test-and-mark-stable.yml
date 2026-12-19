@@ -361,9 +361,13 @@ jobs:
       # Release gate reuse (promote-cycle plan P3, Refs #11258). Release mode
       # only, so both steps run after "Verify dispatched commit is on stable"
       # passed: the checkout is pinned to that verified github.sha, sparse,
-      # and keeps no credentials.
+      # and keeps no credentials. Both steps run only when the dispatch asked
+      # for reuse, and both are continue-on-error: a failed checkout leaves
+      # the check step failing, gate_reused empty, and the full gate runs.
       - name: Checkout release-gate reuse check
-        if: ${{ !inputs.gate_only }}
+        if: ${{ !inputs.gate_only && inputs.reuse_cycle_gate }}
+        continue-on-error: true
+        timeout-minutes: 2
         uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
@@ -380,7 +384,7 @@ jobs:
       # script trusts only run and job data read with github.token.
       - name: Check for a reusable cycle gate
         id: release_gate_reuse
-        if: ${{ !inputs.gate_only }}
+        if: ${{ !inputs.gate_only && inputs.reuse_cycle_gate }}
         continue-on-error: true
         timeout-minutes: 4
         env:

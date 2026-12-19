@@ -752,8 +752,11 @@ jobs:
           # candidate older than P3 must still release (with the full gate).
           release_gate_reuse_args=()
           if [ -n "${TARGET_SHA_INPUT:-}" ]; then
-            if git show "${PROMOTED_SHA:-HEAD}:.github/workflows/test-and-mark-stable.yml" 2>/dev/null \
-                | grep -qE '^      reuse_cycle_gate:[[:space:]]*$'; then
+            # Read the file into a variable first: piping `git show` into an
+            # early-exiting `grep -q` under pipefail can SIGPIPE `git show`
+            # (exit 141) and misreport a declared input as undeclared.
+            stable_gate_workflow="$(git show "${PROMOTED_SHA:-HEAD}:.github/workflows/test-and-mark-stable.yml" 2>/dev/null || true)"
+            if grep -qE '^      reuse_cycle_gate:[[:space:]]*$' <<<"${stable_gate_workflow}"; then
               release_gate_reuse_args=(-f reuse_cycle_gate=true)
               echo "Poller-driven promotion: asking the release gate to reuse the cycle smoke gate."
             else
