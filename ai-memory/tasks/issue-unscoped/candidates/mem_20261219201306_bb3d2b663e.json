@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.7,
+  "details": "Handling a superseded or cancelled CI run, idle final-CI-green status, and self-hosted runner routing each touched several of these files at once. Plans for CI-status semantics should list every consumer of the status and test them together (test_merge_lease, test_release_ci_gate, test_workflow_failure_heal). This keeps one gate from diverging from the others.",
+  "fingerprint": "e07512961a3cf5409a8c8557e01c25a1ff73355f9a404b1bf13ea5ecabd6e03a",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "50532928498",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50532928498",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11264",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11485",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11514",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11519",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11526",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11271",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11486",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11521",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11522",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11533"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261219201306_bb3d2b663e",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "CI, release-gate and heal changes often have to be applied together across several surfaces. These include ci.yml, scripts/pr_checks_lib.sh, release_ci_gate.sh, workflow_failure_heal_intake.sh and the merge-train and merge-lease scripts, plus their tests.",
+  "timestamps": {
+    "created_at": "2026-12-19T20:13:06Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
