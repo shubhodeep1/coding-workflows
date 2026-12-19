@@ -568,7 +568,9 @@ def _phase_step_script(step_id: str) -> str:
 	for step in doc["jobs"]["e2e-smoke-test"]["steps"]:
 		if step.get("id") == step_id:
 			script = step["run"].replace(IMPL_CREATED_AFTER_EXPR, APPROVED_AT)
-			return script.replace("${{ steps.create-issue.outputs.created_after }}", CREATED_AFTER)
+			script = script.replace("${{ steps.create-issue.outputs.created_after }}", CREATED_AFTER)
+			# Issue #11167: the wait-clarify body reads this bound from its env.
+			return script.replace("${CLARIFY_WAIT_CREATED_AFTER:-}", CREATED_AFTER)
 	raise AssertionError(f"{step_id} step not found")
 
 
