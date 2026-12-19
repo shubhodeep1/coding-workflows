@@ -617,7 +617,7 @@ main()
 		{ { date -u +%FT%TZ; ps -u "${RUNNER_USER}" -o pid,etimes,pcpu,rss,args --sort=-etimes | head -n 18; ps -eo pid,pcpu,rss,args --sort=-pcpu | head -n 5; } | cut -c1-160 \
 			| sed -E 's/--jitconfig [^ ]+/--jitconfig <redacted>/; s/[A-Za-z0-9+\/=_-]{32,}/<redacted>/g'; } > /tmp/runner-ps.log.tmp 2>&1 \
 			&& mv -f /tmp/runner-ps.log.tmp /tmp/runner-ps.log
-	done ) &
+	done ) > /dev/null 2>&1 &
 	local ps_watch=$!
 	# Every 5 s: epoch, memory in use (MemTotal - MemAvailable, MiB) and CPU busy
 	# per mille of all cores, for the job_resources report (sizing droplets per job).
@@ -630,11 +630,14 @@ main()
 			echo "$(date +%s) ${used} $(((busy - prev_busy) * 1000 / (total - prev_total)))"
 		fi
 		prev_busy=${busy} prev_total=${total}
-	done >> /tmp/runner-usage.log ) &
+	done >> /tmp/runner-usage.log ) 2> /dev/null &
 	local usage_watch=$!
 	set +e
 	runuser -u "${RUNNER_USER}" -- bash -c 'cd "$1" && exec ./run.sh --jitconfig "$2"' runner-boot "${RUNNER_DIR}" "${JIT_CONFIG}" > "${RUN_LOG}" 2>&1
 	local rc=$?
+	# Stop both samplers and the sleep each is in.
+	pkill -P "${ps_watch}" 2> /dev/null
+	pkill -P "${usage_watch}" 2> /dev/null
 	kill "${ps_watch}" "${usage_watch}" 2> /dev/null
 	set -e
 	console "outcome=runner_exited exit_code=${rc}"
