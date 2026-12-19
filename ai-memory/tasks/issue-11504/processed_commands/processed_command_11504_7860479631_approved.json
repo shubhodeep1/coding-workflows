@@ -5,13 +5,23 @@
   "entry_id": "processed_command_11504_7860479631_approved",
   "issue_number": 11504,
   "metadata": {
+    "branch": "ai/issue-11504",
+    "changed_files": [
+      "changelog.d/11504-poller-test-network-git-guard.md",
+      "tests/test_orchestrate_poll_process.py"
+    ],
+    "issue_number": 11504,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/11504",
+    "pr_number": 11516,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/11516",
+    "run_attempt": "1",
+    "run_id": "50440798542",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/50440798542"
   },
   "run_attempt": 1,
   "run_id": "50440798542",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-19T04:10:36Z",
+  "status": "completed",
+  "timestamp": "2026-12-19T05:19:32Z",
   "workflow": "implement"
 }
