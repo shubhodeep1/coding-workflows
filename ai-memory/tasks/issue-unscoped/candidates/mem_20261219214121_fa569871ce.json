@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tools/runner_scaler/bootstrap/runner-boot.sh:668-671 | severity=high | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The byte caps `| head -c 1005` (dmesg, line 668) and `| head -c 1608` (page tail, line 671) keep the oldest bytes, so when a cap fires it drops the newest dmesg and page-tail lines.\n  WHY: The newest page-tail lines are the point of the `job_log_unuploaded` report, so `tail -c` is needed to keep them; the reviewers rated this MAJOR, and anthropic_claude-sonnet-5_5 explicitly did not report it, finding no trigger because GNU `cut -c` counts bytes and the input is ASCII (severity disagreement).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: The PR description says `rebake.sh` bakes on `RUNNER_SCALER_BAKE_SIZE` and adds the operator settings `RUNNER_SCALER_SIZE_LABELS`, `RUNNER_SCALER_BAKE_SIZE`, `PIPELINE_RUNS_ON_POLL` and `PIPELINE_RUNS_ON_REVIEW_AGENT`; the README's `RUNNER_SCALER_*` table documents every scaler setting and its default.\n  expected_change_site: README.md, the `RUNNER_SCALER_*` table after line 6072 (`RUNNER_SCALER_DROPLET_SIZE`), and the prebuilt-image paragraph at about lines 6096-6103\n  confidence=4\n  flagged_by: [anthropic_claude-opus-5_5]\n  EVIDENCE: README.md is not among the PR's changed files, it contains neither `RUNNER_SCALER_SIZE_LABELS` nor `PIPELINE_RUNS_ON_POLL`, and line 6102 still says the image is baked on a droplet \"of size `RUNNER_SCALER_DROPLET_SIZE`\" although `rebake.sh` main() now uses `SIZE=\"${bake_size:-${SIZE}}\"`. Rated NIT. Earlier rounds recorded this as not blocking.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tools/runner_scaler/bootstrap/runner-boot.sh:668,671 | severity=MAJOR | confidence=4\n  PROBLEM: The caps `... | tail -n 5 | cut -c1-200 | head -c 1005` and `tail -n 8 \"${job_pages}\" | cut -c1-200 | head -c 1608` keep the oldest bytes, so a cap that fires drops the newest dmesg (OOM or hung-task) and page-tail lines.\n  WHY: If `cut -c` counts characters, three wide-character lines fill the 1608-byte cap and the last line the job printed is dropped, which makes the report worse in the case the cap was added for. The fix is `tail -c 1608` and `tail -c 1005`, with matching updates to the assertion strings in tests/test_runner_scaler_bootstrap.py.\n- TASK_GAP:\n  Requirement: The PR description says `rebake.sh` bakes on `RUNNER_SCALER_BAKE_SIZE` and adds `RUNNER_SCALER_SIZE_LABELS`, `RUNNER_SCALER_BAKE_SIZE`, `PIPELINE_RUNS_ON_POLL` and `PIPELINE_RUNS_ON_REVIEW_AGENT`; the README's `RUNNER_SCALER_*` table documents every scaler setting.\n  Expected change site: README.md, the `RUNNER_SCALER_*` table after line 6072 and the prebuilt-image paragraph at about lines 6096-6103.\n  Evidence of absence: README.md is not among the PR's changed files, it has neither `RUNNER_SCALER_SIZE_LABELS` nor `PIPELINE_RUNS_ON_POLL`, and line 6102 still says the image is baked on a droplet \"of size `RUNNER_SCALER_DROPLET_SIZE`\". SEVERITY: NIT, ISSUE_CONFIDENCE: 4.\n- HARDENING: tools/runner_scaler/bootstrap/rebake.sh, main(), right after `SIZE=\"${bake_size:-${SIZE}}\"`: the app-spec `RUNNER_SCALER_BAKE_SIZE` goes into the droplet create size without the `SLUG_RE` check that config.py applies. Suggested fix: `[[ \"${SIZE}\" =~ ^[a-z0-9-]{1,64}$ ]] || { log \"outcome=failed reason=bake_size\"; exit 1; }` (about 1 line). HARDENING_RISK_SCORE: 2\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tools/runner_scaler/bootstrap/runner-boot.sh:668,671 | severity=MAJOR | confidence=4\n  PROBLEM: The byte caps (`cut -c1-200 | head -c ...`) retain the beginning of the cut output, not its end.\n  WHY: In a multibyte locale 200 characters can exceed 200 bytes. When the page-tail lines exceed the 1608-byte cap, `head` drops the newest lines, so the `job_log_unuploaded` report can omit the latest job output. The same truncation applies to the dmesg matches at line 668.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tools/runner_scaler/bootstrap/runner-boot.sh:668,671 | severity=MAJOR | confidence=3\n  PROBLEM: The byte caps added in the last run use `head -c`, which keeps the oldest bytes. When `cut -c1-200` outputs more than 200 bytes per line, the `head -c 1608` cap keeps only the oldest 2-3 of the 8 page-tail lines and discards the newest.\n  WHY: The newest page-tail lines show the step the job was hung in when its timeout cancelled it. Job logs with non-ASCII output get a report that drops the final, most diagnostic lines. The budget guarantee holds, but the content direction is inverted. Fix: use `tail -c 1005` and `tail -c 1608`, and update the assertions in tests/test_runner_scaler_bootstrap.py::test_the_job_tail_report_keeps_the_kernel_memory_and_page_lines_in_its_4000_bytes.\n- HARDENING: tools/runner_scaler/bootstrap/runner-boot.sh, lines 668 and 671: replace `head -c` with `tail -c` (about 2 lines, plus 2 test lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "c959a7799e6ff87f29f6848d8b48cf5cf7b9b8e780ec9a87f275103c874f8861",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11544,
+    "run_id": "50539113020",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50539113020",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261219214121_fa569871ce",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11544,
+    "run_id": "50539113020"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-19T21:41:21Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
