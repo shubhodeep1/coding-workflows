@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":11511,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/11511\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/11529\",\"pr_number\":11529,\"branch\":\"ai/issue-11511\",\"run_id\":\"50450937168\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/50450937168\",\"changed_files\":[\".github/workflows/review_autofix.yml\",\"README.md\",\"agents.d/11511-merge-open-guard-retry-marker.md\",\"changelog.d/11511-merge-open-guard-retry-marker.md\",\"scripts/pr_checks_lib.sh\",\"scripts/review_enable_auto_merge.sh\",\"scripts/review_merge_train.sh\",\"tests/test_merge_lease.py\",\"tests/test_pr_merge_state_guard.py\"]}",
+  "fingerprint": "681be2b43347d646caa50e3665112e6d11d508987c8519b8d933a94d5a5e9e03",
+  "lineage": {
+    "issue_number": 11511,
+    "parent_ids": [],
+    "pr_number": 11529,
+    "run_id": "50450937168",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50450937168",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/11529"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261219073722_6964233dbe",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11511,
+    "level": "run",
+    "pr_number": 11529,
+    "run_id": "50450937168"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #11511: https://github.com/shubhodeep1/coding-workflows/pull/11529",
+  "timestamps": {
+    "created_at": "2026-12-19T07:37:22Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
