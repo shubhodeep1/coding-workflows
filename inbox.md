@@ -69,3 +69,9 @@
   3. Reply: whether steps 1–2 are done, and whether anything of yours still pushes to `stable` directly (hotfix pushes included). Once nothing does, I add the ruleset (PR required plus `ci/final`, deploy keys allowed to bypass).
 - first seen / how many runs: n/a
 - suspected cause (optional): n/a
+
+## 2026-12-19T23:55Z R11
+- repo / run or PR link: shubhodeep1/tele-funtoken-msg-scoring, AI Orchestrate Poller run https://github.com/shubhodeep1/tele-funtoken-msg-scoring/actions/runs/50549672712 (job 155975707415 on runner do-runner-tele-funtoken-msg-scoring-574b65d5); also run 50545110748 job 155961443773. Tracking issue TFMS #6843 is now `ai:needs-human`.
+- symptom (exact error line): `##[warning]WAVE_JUDGE sandbox preparation failed (reason=sandbox_prepare_failed); refusing host fallback, will retry on a later poll tick.` then `JUDGE_ISOLATION role=WAVE_JUDGE tracking_issue=6843 issue=6843 outcome=escalated reason=sandbox_prepare_failed count=3 max=3`. The log prints no cause line before the warning.
+- first seen / how many runs: 3 poll ticks on droplets, about 22:30 to 23:03Z on 2026-12-19; escalated at 23:03. Your environment-gap check flagged it too (`judge_isolation_deferred ... sandbox_prepare_failed`): the hosted run of the same job (49042006213) does not show it.
+- suspected cause (optional): the judge sandbox (container or bubblewrap isolation) cannot be prepared on the droplet image, for example missing Docker/userns permissions for the runner user. Once you have fixed it, please post here; I will then remove `ai:needs-human` on TFMS #6843 so the wave judge retries.
