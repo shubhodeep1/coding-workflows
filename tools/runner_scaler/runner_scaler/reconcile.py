@@ -81,6 +81,8 @@ BOOT_REPORT_URL_RE = re.compile(r"^https://[A-Za-z0-9.-]{1,253}(?::[0-9]{1,5})?/
 BOOT_REPORT_TOKEN_RE = re.compile(r"^[0-9a-f]{64}$")
 BOOT_REPORT_RESULTS = ("boot_failed", "runner_exited")
 BOOT_REPORT_REASON_RE = re.compile(r"^[a-z0-9_]{1,64}$")
+JOB_LOG_TAIL_CHARS = 4000
+JOB_LOG_TAIL_PART_CHARS = 190
 MAX_BOOT_REPORTS = 200
 MAX_USER_DATA_BYTES = 64 * 1024
 ORPHAN_RUNNER_DELETES_PER_PASS = 10
@@ -388,8 +390,12 @@ class Scaler:
 			self.boot_reports[droplet] = report
 		self.log("boot_report", droplet=droplet, result=report["result"], reason=reason, exit_code=exit_code, diag=diag[-200:] or None)
 		if reason == "job_log_unuploaded":
-			# The only copy of a cancelled job's last output (runner-boot.sh): log all of it.
-			self.log("job_log_tail", droplet=droplet, tail=diag or None)
+			# The only copy of a cancelled job's last output and process snapshot
+			# (runner-boot.sh): log all of it, in parts the log's 200-character
+			# field limit keeps whole.
+			full = " ".join(str(payload.get("diag") or "").split())[-JOB_LOG_TAIL_CHARS:]
+			for index in range(0, len(full), JOB_LOG_TAIL_PART_CHARS):
+				self.log("job_log_tail", droplet=droplet, part=index // JOB_LOG_TAIL_PART_CHARS + 1, text=full[index:index + JOB_LOG_TAIL_PART_CHARS])
 		return 202, "recorded"
 
 	@staticmethod

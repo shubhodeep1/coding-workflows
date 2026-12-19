@@ -585,9 +585,19 @@ main()
 	console "outcome=self_check_passed"
 	prune_preloaded_repos || fail_boot preload_prune_failed
 	# One job, then exit: a JIT runner is ephemeral by construction.
+	# Every 5 min, snapshot the runner user's processes, oldest first, and the top
+	# CPU users (long tokens masked), so
+	# a job that hangs until its timeout shows what it was stuck in.
+	( while sleep 300; do
+		{ { date -u +%FT%TZ; ps -u "${RUNNER_USER}" -o pid,etimes,pcpu,rss,args --sort=-etimes | head -n 18; ps -eo pid,pcpu,rss,args --sort=-pcpu | head -n 5; } | cut -c1-160 \
+			| sed -E 's/--jitconfig [^ ]+/--jitconfig <redacted>/; s/[A-Za-z0-9+\/=_-]{32,}/<redacted>/g'; } > /tmp/runner-ps.log.tmp 2>&1 \
+			&& mv -f /tmp/runner-ps.log.tmp /tmp/runner-ps.log
+	done ) &
+	local ps_watch=$!
 	set +e
 	runuser -u "${RUNNER_USER}" -- bash -c 'cd "$1" && exec ./run.sh --jitconfig "$2"' runner-boot "${RUNNER_DIR}" "${JIT_CONFIG}" > "${RUN_LOG}" 2>&1
 	local rc=$?
+	kill "${ps_watch}" 2> /dev/null
 	set -e
 	console "outcome=runner_exited exit_code=${rc}"
 	# The runner's own diagnostic log says why it stopped; fall back to its stdout.
@@ -606,7 +616,8 @@ main()
 			dmesg 2> /dev/null | grep -i -E 'out of memory|oom-kill|killed process|hung_task' | tail -n 5
 			free -m | sed -n 2p
 			df -h / | tail -n 1
-			tail -n 40 "${job_pages}"
+			tail -n 8 "${job_pages}" | cut -c1-200
+			cat /tmp/runner-ps.log 2> /dev/null
 		} > /tmp/runner-job-tail.log 2>&1 || true
 		boot_report runner_exited job_log_unuploaded "${rc}" /tmp/runner-job-tail.log
 	fi
