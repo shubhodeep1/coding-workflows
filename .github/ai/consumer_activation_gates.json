@@ -61,6 +61,10 @@
       "reason": "rollout_flag: default-off staged rollout switch read by check_failure_triage.yml; an operator turns it on per repository when wanted, it is not a consumer opt-in a release expects"
     },
     {
+      "variable": "CI_SELF_HOSTED_ENABLED",
+      "reason": "source_repo_only: read only by ci.yml's own runs-on in shubhodeep1/coding-workflows (issue #11421); consumers never route to do-runner-ci"
+    },
+    {
       "variable": "CODEX_STALL_GUARD_ENABLED",
       "reason": "rollout_flag: default-off staged rollout switch read by implement.yml; an operator turns it on per repository when wanted, it is not a consumer opt-in a release expects"
     },
