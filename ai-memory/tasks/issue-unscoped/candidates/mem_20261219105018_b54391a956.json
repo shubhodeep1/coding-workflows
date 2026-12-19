@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- README.md:547 | severity=low | confidence=5\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The `RELEASE_CI_GATE_WAIT_SECS` row says a cancelled aggregate with no failed or timed-out CI job logs `reason=ci_cancelled ... superseded=true|false`. It leaves out that this depends on the failed-jobs read succeeding. The same wording appears in changelog.d/11519-release-gate-ci-superseded.md line 2.\n  WHY: Since the change at scripts/release_ci_gate.sh:480-491, a `cancelled` aggregate whose job list reads `failed_jobs=unavailable` keeps `reason=conclusion_cancelled`, emits no `superseded=` field and makes no compare call. agents.d/11519-release-gate-ci-superseded.md line 2 documents this, but the README row and the changelog fragment do not, so an operator who greps for `ci_cancelled` could wrongly conclude the fix did not fire. The source severity was NIT and has been mapped to low here. This is a documentation mismatch only; the gate still fails closed. anthropic_claude-opus-5_5 raised the same README point only as a hardening suggestion and chose not to report it as a finding.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING (not a finding): README.md line 547, the `RELEASE_CI_GATE_WAIT_SECS` row, the sentence starting \"A cancelled aggregate with no failed or timed-out CI job\"\n  issue: Since the last run, a `cancelled` aggregate whose CI job list cannot be read keeps `reason=conclusion_cancelled` (scripts/release_ci_gate.sh:480-491). The agents.d fragment and the script header say so; the README row does not. Pass 1 raised this point and round 3 ruled it not blocking.\n  suggested minimal fix: add \"(a cancelled aggregate whose job list cannot be read keeps `conclusion_cancelled`)\" after \"or a failed one whose failing CI jobs were all cancelled\". Estimated lines changed: 1. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- README.md:line 547 (the `RELEASE_CI_GATE_WAIT_SECS` row, final sentence); same wording in changelog.d/11519-release-gate-ci-superseded.md line 2 | severity=NIT | confidence=5\n  PROBLEM: The docs say a cancelled aggregate with no failed or timed-out CI job logs `reason=ci_cancelled ... superseded=true|false`, but leave out that this needs the failed-jobs read to succeed. Since scripts/release_ci_gate.sh:480-491, a `cancelled` aggregate with `failed_jobs=unavailable` keeps `reason=conclusion_cancelled`, emits no `superseded=` field and makes no compare call. agents.d/11519-release-gate-ci-superseded.md line 2 documents this; the README row and the changelog fragment were not updated.\n  WHY: An operator debugging a release failure during a job-list read outage would grep for `ci_cancelled` and find `conclusion_cancelled`, and could wrongly conclude the #11519 fix did not fire. This is a documentation mismatch only; the gate still fails closed. Prior rounds recorded it as \"not blocking (one reviewer)\"; the reviewer raised it again because the last run changed the unavailable-read behavior.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "1e373b6f740af91587c9ec51de92c028bdedc5f984479aabc1e4a64c52afd94d",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11522,
+    "run_id": "50475101010",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50475101010",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261219105018_b54391a956",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11522,
+    "run_id": "50475101010"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-19T10:50:18Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
