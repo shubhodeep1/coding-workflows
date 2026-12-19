@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/pr_checks_lib.sh:9160-9164 | severity=high | confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: If the status POST succeeds but the label POST fails, the helper returns with a pending status on the head but without the label used to find retry candidates (see also scripts/review_merge_train.sh line 4415).\n  WHY: The merge-train resume filters for PRs carrying the pending label before it reads their statuses, so later ticks skip this PR and the successful status alone does not re-arm the merge; the reviewer's stated severity was MAJOR, mapped here to high.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \u201cWhen the merge path ends with reason=pr_state_unavailable \u2026 record a retry marker on the PR.\u201d\n  expected_change_site: The marker write in scripts/pr_checks_lib.sh, called from the unreadable-state paths in review_autofix.yml and scripts/review_enable_auto_merge.sh.\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The marker write uses the same GH_PAT whose PR-state read failed, README.md now explicitly documents that the marker write also fails when that token's core budget is exhausted, so in the issue's motivating case no marker is recorded and the PR gets none of the scheduled retry this change is meant to provide.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/pr_checks_lib.sh:9160-9164; scripts/review_merge_train.sh line 4415 | severity=MAJOR | confidence=5\n  PROBLEM: If the status POST succeeds but the label POST fails, the helper returns with a pending status on the head but without the label used to find retry candidates.\n  WHY: The merge-train resume filters for PRs carrying the pending label before reading their statuses. Later ticks therefore skip this PR, so the successful status alone does not re-arm the merge.\n- TASK_GAP\n  Requirement: \u201cWhen the merge path ends with reason=pr_state_unavailable \u2026 record a retry marker on the PR.\u201d\n  Expected change site: The marker write in scripts/pr_checks_lib.sh, called from the unreadable-state paths in review_autofix.yml and scripts/review_enable_auto_merge.sh.\n  Evidence of absence: The marker write uses the same GH_PAT whose PR-state read failed. README.md now explicitly documents that when its core budget is exhausted, the marker write fails too. In the issue\u2019s motivating case, no marker is recorded, leaving the PR without the scheduled retry this change is meant to provide.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_pr_checks_lib_optional_failing_check.py:340-344 (test_no_other_script_opts_in; interacting with scripts/review_merge_train.sh:4336) | HARDENING_SUGGESTION (not a finding; HARDENING_RISK_SCORE: 1)\n  PROBLEM: The caller pin matches only the literal string `PR_CHECKS_OPTIONAL_FAILURE_GATE_CALLER=true`, so it cannot see the new dynamic opt-in `PR_CHECKS_OPTIONAL_FAILURE_GATE_CALLER=\"${resume_og_retry}\"`.\n  WHY: A future script could silently opt in with a variable assignment and the guard test would still pass. Suggested minimal fix: also reject `PR_CHECKS_OPTIONAL_FAILURE_GATE_CALLER=\"` outside an explicit allowlist naming `review_merge_train.sh` (about 3 lines).\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "f5f75e6459e91a777b00c68103d5495a21b7b1143f1bbc7cf2271d1876aef58e",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11529,
+    "run_id": "50466118422",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50466118422",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261219091214_ddcdcdf764",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11529,
+    "run_id": "50466118422"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 2 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-19T09:12:14Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
