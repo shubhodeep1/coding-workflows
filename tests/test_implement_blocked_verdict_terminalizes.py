@@ -303,3 +303,51 @@ def test_blocked_verdict_skips_live_label_read() -> None:
 	assert edits[0][edits[0].index("--add-label") + 1] == "ai:blocked"
 	assert "IMPLEMENT_BLOCKED_TERMINALIZED issue=4395 label=ai:blocked" in stdout
 	assert "::warning::" not in stdout
+
+
+SETUP_REQUIRED_PHRASES = (
+	"Run-time credentials: a credential, token, account or external resource the code needs only when it runs is not a `BLOCKED:` reason.",
+	"Name it as an UPPER_SNAKE_CASE secret or repository variable with no default value (never a real-looking value); while it is unset, the code skips the feature or fails closed with a logged reason (fail closed when skipping would weaken a security control).",
+	"List each one in a final `SETUP REQUIRED:` block, one line per item: `- NAME (secret | variable | account | resource): <what an operator provisions>; until set: <what the code does>`.",
+	"at the end of your final message",
+	"`BLOCKED:` stays for input needed to write the plan or the code itself (an auth-walled URL's content, an undecided branch name, a commit that does not exist yet).",
+)
+
+
+def test_implement_prompts_route_run_time_credentials_to_setup_required() -> None:
+	# Issue #10696 (Phase 5b): the runner heredoc is the live implement prompt.
+	for source in (
+		REPO_ROOT / "prompts" / "mode-implement.txt",
+		REPO_ROOT / "prompts" / "_templates" / "mode-implement.txt",
+		REPO_ROOT / "scripts" / "implement_step_run_codex_implementation.sh",
+	):
+		text = " ".join(source.read_text(encoding="utf-8").split())
+		for phrase in SETUP_REQUIRED_PHRASES:
+			assert phrase in text, (source, phrase)
+		assert text.index("</completeness_contract>") < text.index("Run-time credentials:")
+
+
+def test_implement_records_setup_operator_steps_after_the_pr() -> None:
+	wf = (REPO_ROOT / ".github" / "workflows" / "implement.yml").read_text(encoding="utf-8")
+	start = wf.index("      - name: Record setup operator steps (implement)\n")
+	end = wf.index("\n      - name:", start + 1)
+	block = wf[start:end]
+	assert wf.index("      - name: Create Pull Request\n") < start
+	# After the attempt journal step, which must directly follow Create Pull Request.
+	assert wf.index("      - name: Record attempt journal entry (implement)\n") < start
+	assert "if: env.SKIP_IMPLEMENT != 'true' && steps.create_pr.outcome == 'success'" in block
+	assert "continue-on-error: true" in block
+	assert "SETUP_OPERATOR_STEP_ENABLED: ${{ vars.SETUP_OPERATOR_STEP_ENABLED || 'true' }}" in block
+	assert "AI_COMMENT_SIGNING_SECRET" not in block
+	assert 'setup_op_dir="${IMPLEMENT_STAGED_SUPPORT_RUN_DIR:-scripts}"' in block
+	assert 'bash "${setup_op_dir}/setup_required_operator_step.sh"' in block
+
+
+def test_blocked_classifier_ignores_a_setup_required_block(tmp_path: Path) -> None:
+	# The implement runner's BLOCKED: grep must not match the SETUP REQUIRED: block.
+	output = tmp_path / "codex_output.txt"
+	output.write_text("Done.\n\nSETUP REQUIRED:\n- API_TOKEN (secret): add it; until set: the sync is skipped\n", encoding="utf-8")
+	runner = (REPO_ROOT / "scripts" / "implement_step_run_codex_implementation.sh").read_text(encoding="utf-8")
+	assert "grep -qE '^[[:space:]]*BLOCKED:' \"${CODEX_OUTPUT_FILE}\"" in runner
+	result = subprocess.run(["grep", "-qE", "^[[:space:]]*BLOCKED:", str(output)])
+	assert result.returncode == 1

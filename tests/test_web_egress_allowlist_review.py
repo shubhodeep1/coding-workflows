@@ -591,7 +591,7 @@ def _workflow() -> dict:
 def test_workflow_wires_the_review_into_collect_logs():
 	data = _workflow()
 	job = data["jobs"]["collect-logs"]
-	assert job["timeout-minutes"] == 105
+	assert job["timeout-minutes"] == 135
 	inputs = (data.get("on") or data.get(True))["workflow_dispatch"]["inputs"]
 	assert inputs["web_egress_review"]["default"] == "false"
 	names = [step.get("name") for step in job["steps"]]

@@ -109,9 +109,11 @@
 #   APPLY_ANALYSIS_LIST_ONLY                   true: print the unprocessed docs, no dispatch
 #   APPLY_ANALYSIS_IN_FLIGHT_DOCS              true: print the docs open projects use, no dispatch
 #   APPLY_ANALYSIS_DOC_GLOB                    default analysis/workflow-optimization-*.md
-#   APPLY_ANALYSIS_DOC_GLOB_EXTRA              default analysis/issue-pr-audit-*.md (#10153);
-#                                              a second doc stream scanned with the first
-#                                              one; `none` (or empty) turns it off
+#   APPLY_ANALYSIS_DOC_GLOB_EXTRA              default none (#10602: audit fix plans are filed
+#                                              directly as ai:audit-fix issues); a second doc
+#                                              stream scanned with the first one (#10153); the
+#                                              old value analysis/issue-pr-audit-*.md still
+#                                              works; `none` (or empty) turns it off
 #   APPLY_ANALYSIS_REPORT_PATH                 default analysis/recommendation-processing-report.md
 #   APPLY_ANALYSIS_ORCHESTRATE_WORKFLOW_FILE   default internal-orchestrate.yml
 #   APPLY_ANALYSIS_TRACKING_LABEL              default ai:comprehensive-test-pending
@@ -158,7 +160,7 @@ APPLY_ANALYSIS_PINNED="${APPLY_ANALYSIS_PINNED:-false}"
 APPLY_ANALYSIS_LIST_ONLY="${APPLY_ANALYSIS_LIST_ONLY:-false}"
 APPLY_ANALYSIS_IN_FLIGHT_DOCS="${APPLY_ANALYSIS_IN_FLIGHT_DOCS:-false}"
 APPLY_ANALYSIS_DOC_GLOB="${APPLY_ANALYSIS_DOC_GLOB:-analysis/workflow-optimization-*.md}"
-APPLY_ANALYSIS_DOC_GLOB_EXTRA="${APPLY_ANALYSIS_DOC_GLOB_EXTRA-analysis/issue-pr-audit-*.md}"
+APPLY_ANALYSIS_DOC_GLOB_EXTRA="${APPLY_ANALYSIS_DOC_GLOB_EXTRA-none}"
 case "${APPLY_ANALYSIS_DOC_GLOB_EXTRA}" in
 	none|NONE|None|"${APPLY_ANALYSIS_DOC_GLOB}") APPLY_ANALYSIS_DOC_GLOB_EXTRA="" ;;
 esac

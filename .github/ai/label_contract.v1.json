@@ -288,6 +288,10 @@
     "ai:stable-hotfix": {
       "color": "d93f0b",
       "description": "Alert self-fix cherry-pick of a merged main fix onto stable (fleet outage)"
+    },
+    "ai:audit-fix": {
+      "color": "0e8a16",
+      "description": "Fix issue filed by the daily issue/PR audit"
     }
   },
   "phase_groups": [

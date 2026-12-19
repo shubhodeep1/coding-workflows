@@ -24,7 +24,7 @@ Classify every item in "Flagged items" and every item in "New blocked items":
 - Incorrectly resolved: the item was needed but was closed, merged or fixed the wrong way. Say what went wrong and cite the evidence (follow-up fix, revert, reopen, failure label at close, review churn).
 - Blocked: the item is open with no path to completion. Give a one-line root cause.
 - Fine: the tier-1 signal was a false alarm. List it under `Reviewed — no issue` in `## Clean Items`.
-Every flagged URL and every new blocked URL (or `private:` label) must appear in one of the report sections, exactly as given. Known blocked items are listed under Blocked Items with their age; they need no new evidence. Check the clean sample too: when the tier-1 rules missed a problem in a sampled item, report the item and add a fix plan for the tier-1 rules in `scripts/issue_pr_audit.py`.
+Every flagged URL and every new blocked URL (or `private:` label) must appear in one of the report sections, exactly as given. Known blocked items are listed under Blocked Items with their age; they need no new evidence. Items under "Actionable blocked items" are known blocked items too: list them under Blocked Items with their evidence. Check the clean sample too: when the tier-1 rules missed a problem in a sampled item, report the item and add a fix plan for the tier-1 rules in `scripts/issue_pr_audit.py`.
 
 Dedupe rule:
 - One cause, one plan. When an open `ai:workflow-heal` issue or a fix plan of the previous audit report (both listed in the audit data) already covers a cause, cite its URL or `AUD-###` title on the item line instead of planning it again.
@@ -40,4 +40,22 @@ Output contract: these `## ` headings, in this order, and no other `## ` heading
 6. `## Fix Plans` — one `### AUD-###: <title>` per distinct cause (`AUD-001`, `AUD-002`, ...), each with **Root cause**, **Evidence** (item URLs or labels), **Change** (files and line ranges in this repository or `workflow-templates/`), **Tests**, **Expected saving**, **Risk** and **Existing tracking**.
 7. `## Observations` — causes outside the automation this repository ships.
 8. `## Clean Items` — counts per category from the audit data, the sample verdicts, and a `Reviewed — no issue` list.
-Write `none` under a heading with nothing to report. Every `AUD-###` you name on an item line must have its own `### AUD-###:` heading under Fix Plans. Fix plans are recommendations: the orchestrator re-validates each one against the current repository before implementing it, so state evidence, not certainty you do not have.
+9. `## Actions` — exactly one fenced `json` block holding one array and nothing else (see the action contract below). Write `[]` in the fence when no item is marked `act: actionable`. The calling script replaces this section with its own lines.
+Write `none` under a heading with nothing to report, except `## Actions`, which always holds the fenced array. Every `AUD-###` you name on an item line must have its own `### AUD-###:` heading under Fix Plans. Fix plans are recommendations: the orchestrator re-validates each one against the current repository before implementing it, so state evidence, not certainty you do not have.
+
+Action contract (`## Actions`):
+- Give exactly one object for every item marked `- act: actionable` in the audit data (new or actionable blocked items), and no object for any other item. Copy `item` exactly as given (URL or `private:<hash>#<n>` label).
+- Each object has these fields and no others:
+```json
+{"item": "<URL or private:<hash>#<n>, exactly as in the audit data>",
+ "kind": "fix_issue | operator_step | approval_step | report_only",
+ "category": "pipeline_defect | consumer_defect | operator_action | safety_gate | product_decision | in_progress | not_blocked | outside_pipeline",
+ "cause": "AUD-### | <issue URL listed in the audit data> | ''",
+ "reason": "<one line, at most 300 characters>",
+ "step": {"title": "<at most 120 characters>", "instructions": "<at most 1000 characters>", "placeholder": "<NAME_UNSET_OPERATOR_STEP or ''>"}}
+```
+- `fix_issue`: `category` is `pipeline_defect` or `consumer_defect`, and `cause` is an `AUD-###` with its own `### AUD-###:` heading under Fix Plans in this report, or the URL of an open `ai:workflow-heal` issue listed in the audit data.
+- `operator_step`: `category` is `operator_action`, and `step` has a `title` and `instructions` a person can follow. `placeholder`, when set, is an upper-case name ending in `_UNSET_OPERATOR_STEP`. `cause` is `''` or the `AUD-###` plan that would make the pipeline write the step itself. Before choosing `operator_step`, check whether a change to this repository's automation could remove the need for the person; if it could, plan it as an `AUD-###` fix and name it in `cause`.
+- `approval_step`: `category` is `safety_gate`. The calling script writes the step text, so leave every `step` field empty.
+- `report_only`: any other category (`product_decision`, `in_progress`, `not_blocked`, `outside_pipeline`, ...). Leave every `step` field empty.
+- Plain text only in every field: no HTML comments, no lines starting with `/`. An object that breaks these rules is dropped; the report stays valid.
