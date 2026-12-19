@@ -937,6 +937,7 @@ attempt_self_heal_and_reexec()
       phase="unknown"
       ;;
   esac
+  validation_phase_breadcrumb self_heal "${phase}"
 
   if [ "${MAX_SELF_HEAL_ATTEMPTS:-0}" -le 0 ]; then
     return 0
@@ -2218,8 +2219,8 @@ VALIDATION_OWNER_PROJECT_PATHS=""
 VALIDATION_OWNER_REPORT="false"
 VALIDATION_OWNER_SWITCH_WARNED="0"
 VALIDATION_OWNER_MANAGED_PATHS_FILE="${VALIDATION_OWNER_MANAGED_PATHS_FILE:-}"
-VALIDATION_OWNER_STAGES="generate preflight sandbox canary run diagnose engine"
-VALIDATION_OWNER_REASONS="sandbox_unavailable preflight_failed canary_failed generate_failed engine_unavailable diagnosis_harness owner_paths mixed_harness_part escalated_repeat bounced_repeat"
+VALIDATION_OWNER_STAGES="generate preflight sandbox canary run diagnose engine deadline"
+VALIDATION_OWNER_REASONS="sandbox_unavailable preflight_failed canary_failed generate_failed engine_unavailable diagnosis_harness owner_paths mixed_harness_part escalated_repeat bounced_repeat harness_deadline"
 
 validation_owner_enabled()
 {
@@ -2491,6 +2492,7 @@ validation_owner_fixed()
     generate_failed) stage="generate" ;;
     engine_unavailable) stage="engine"; raw_status="codex_failure" ;;
     escalated_repeat) stage="run" ;;
+    harness_deadline) stage="deadline"; raw_status="harness_deadline" ;;
     *)
       echo "::warning::VALIDATION_OWNER outcome=fail_open reason=unknown_fixed_reason." >&2
       return 0
@@ -2791,6 +2793,150 @@ ${failure_summary}"
     "recommended_resume_action=${recommended_resume_action}" \
     "timestamp=${timestamp}"
 }
+
+# BEGIN validation deadline (issue #11536)
+# A validation that hangs in any phase used to run until GitHub cancelled the
+# 180-minute job, leaving no log, artifact or verdict. validate.yml now runs
+# this script under `timeout` at VALIDATION_STEP_DEADLINE_MINUTES (default
+# 150). Each phase leaves a breadcrumb (validation_phase.json in the runtime
+# dir plus a VALIDATION_PHASE log line), the TERM that `timeout` sends runs
+# validation_deadline_report with the current phase, and Phase 3 stops itself
+# VALIDATION_DEADLINE_RESERVE_SECS before the deadline. The report writes
+# raw_status=harness_deadline; the phase goes in deadline_phase.
+VALIDATION_PHASE_ALLOWLIST="bootstrap discover generate render preflight canary self_heal provision harness diagnose fix_issues report"
+VALIDATION_PHASE_FILE="${VALIDATION_PHASE_FILE:-${RUNTIME_DIR}/validation_phase.json}"
+VALIDATION_CURRENT_PHASE="${VALIDATION_CURRENT_PHASE:-unknown}"
+VALIDATION_CURRENT_PHASE_DETAIL=""
+VALIDATION_DEADLINE_REPORTED="${VALIDATION_DEADLINE_REPORTED:-0}"
+VALIDATION_TOTAL_CAP_KILLED=0
+
+# Defaults live here (unattended_system_instructions.md §8): an older
+# validate.yml, or a test, does not export the epoch. A self-heal re-exec
+# inherits the exported epoch, so it never pushes the deadline back.
+if ! [[ "${VALIDATION_DEADLINE_EPOCH:-}" =~ ^[0-9]{1,12}$ ]]; then
+  validation_deadline_minutes="${VALIDATION_STEP_DEADLINE_MINUTES:-150}"
+  if ! [[ "${validation_deadline_minutes}" =~ ^[0-9]{1,3}$ ]] \
+    || [ "${validation_deadline_minutes}" -lt 30 ] || [ "${validation_deadline_minutes}" -gt 155 ]; then
+    validation_deadline_minutes=150
+  fi
+  VALIDATION_DEADLINE_EPOCH="$(( $(date +%s) + validation_deadline_minutes * 60 ))"
+fi
+export VALIDATION_DEADLINE_EPOCH
+VALIDATION_DEADLINE_RESERVE_SECS="${VALIDATION_DEADLINE_RESERVE_SECS:-120}"
+if ! [[ "${VALIDATION_DEADLINE_RESERVE_SECS}" =~ ^[0-9]{1,5}$ ]] || [ "${VALIDATION_DEADLINE_RESERVE_SECS}" -le 0 ]; then
+  VALIDATION_DEADLINE_RESERVE_SECS=120
+fi
+
+# Print <phase> when it is in the allowlist, else `unknown`.
+validation_phase_normalize()
+{
+  local candidate="${1:-}" allowed
+  for allowed in ${VALIDATION_PHASE_ALLOWLIST}; do
+    if [ "${candidate}" = "${allowed}" ]; then
+      printf '%s\n' "${candidate}"
+      return 0
+    fi
+  done
+  printf 'unknown\n'
+}
+
+# Repository-controlled text (a repo-check command) may reach the detail, so
+# it is reduced to a fixed character class and capped.
+validation_phase_sanitize_detail()
+{
+  printf '%s' "${1:-}" | tr '\n\r\t' '   ' | tr -c '[:alnum:] ._:/=+-' '_' | cut -c1-160
+}
+
+# Usage: validation_phase_breadcrumb <phase> [detail]. Never fails the run.
+validation_phase_breadcrumb()
+{
+  local phase detail ts tmp
+  phase="$(validation_phase_normalize "${1:-}")"
+  detail="$(validation_phase_sanitize_detail "${2:-}")"
+  ts="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo unknown)"
+  VALIDATION_CURRENT_PHASE="${phase}"
+  VALIDATION_CURRENT_PHASE_DETAIL="${detail}"
+  echo "VALIDATION_PHASE phase=${phase} detail=${detail:-none} ts=${ts} attempt=${SELF_HEAL_ATTEMPT:-0}"
+  {
+    tmp="$(mktemp "${VALIDATION_PHASE_FILE}.XXXXXX" 2>/dev/null)" || return 0
+    if jq -n \
+      --arg phase "${phase}" \
+      --arg detail "${detail}" \
+      --arg ts "${ts}" \
+      --arg attempt "${SELF_HEAL_ATTEMPT:-0}" \
+      '{phase: $phase, detail: $detail, ts: $ts, self_heal_attempt: ($attempt | tonumber? // 0)}' > "${tmp}" 2>/dev/null \
+      && mv -f -- "${tmp}" "${VALIDATION_PHASE_FILE}" 2>/dev/null; then
+      return 0
+    fi
+    rm -f -- "${tmp}" 2>/dev/null
+  } || true
+  return 0
+}
+
+# Usage: validation_deadline_report <phase> <step_deadline|phase3_total_cap>
+# Mirrors fail_closed_validation_sandbox: diagnosis file, harness owner,
+# tracking comment, verdict label, status files, alert, then exit 0 (the
+# Enforce validation outcome step fails the job on status=fail).
+validation_deadline_report()
+{
+  local phase cause detail summary failure_summary repo_check_count="0" repo_check_last="" status_tmp
+  [ "${VALIDATION_DEADLINE_REPORTED:-0}" = "1" ] && return 0
+  VALIDATION_DEADLINE_REPORTED=1
+  trap '' TERM
+  set +e
+  phase="$(validation_phase_normalize "${1:-}")"
+  cause="${2:-step_deadline}"
+  case "${cause}" in
+    step_deadline|phase3_total_cap) ;;
+    *) cause="step_deadline" ;;
+  esac
+  detail="${VALIDATION_CURRENT_PHASE_DETAIL:-}"
+  if [[ "${VALIDATION_PID:-}" =~ ^[0-9]+$ ]] && [ "${VALIDATION_TOTAL_CAP_KILLED:-0}" != "1" ]; then
+    kill "${VALIDATION_PID}" 2>/dev/null
+    # A signal to the helper's sudo does not reach the sandbox user's processes.
+    if [ -n "${VALIDATION_HARNESS_SANDBOX_SCRIPT:-}" ] && [ -f "${VALIDATION_HARNESS_SANDBOX_SCRIPT}" ]; then
+      bash "${VALIDATION_HARNESS_SANDBOX_SCRIPT}" cleanup >> "${VALIDATION_LOG_FILE:-/dev/null}" 2>&1
+    fi
+  fi
+  if [ "${phase}" = "harness" ] && [ -f "${VALIDATION_LOG_FILE:-}" ]; then
+    repo_check_count="$(grep -ac '# repo-check start:' "${VALIDATION_LOG_FILE}" 2>/dev/null)"
+    [[ "${repo_check_count}" =~ ^[0-9]+$ ]] || repo_check_count="0"
+    if [ "${repo_check_count}" -gt 0 ]; then
+      repo_check_last="$(grep -a '# repo-check start:' "${VALIDATION_LOG_FILE}" 2>/dev/null | tail -n 1 | sed 's/^.*# repo-check start:[[:space:]]*//')"
+      repo_check_last="$(validation_phase_sanitize_detail "${repo_check_last}")"
+      detail="repo_check ${repo_check_count}: ${repo_check_last}"
+    fi
+  fi
+  detail="$(validation_phase_sanitize_detail "${detail}")"
+  summary="Validation stopped at the step deadline (phase ${phase})"
+  failure_summary="Validation was still in phase ${phase}${detail:+ (${detail})} when the step deadline was reached (cause ${cause}); raw_status=harness_deadline."
+  echo "VALIDATION_DEADLINE outcome=report phase=${phase} cause=${cause} detail=${detail:-none}"
+  if [ -n "${DIAGNOSE_RESULT_FILE:-}" ]; then
+    jq -n \
+      --arg diagnosis "${failure_summary}" \
+      --arg harness_fixes "Validation hung in phase ${phase} until the step deadline. Find the hang from the VALIDATION_PHASE lines in the job log and validation_phase.json in the artifacts." \
+      '{status: "harness_error", diagnosis: $diagnosis, fix_issues: [], harness_fixes: $harness_fixes}' > "${DIAGNOSE_RESULT_FILE}" 2>/dev/null
+  fi
+  validation_owner_fixed harness_deadline "${phase}"
+  post_tracking_comment "## ❌ Runtime validation harness error: step deadline reached\n\n${failure_summary}\n\n- Phase: \`${phase}\`\n- Detail: \`${detail:-none}\`\n- Cause: \`${cause}\`\n- \`raw_status=harness_deadline\`$(validation_owner_comment_marker)"
+  set_tracking_phase_label "ai:validation-failed"
+  write_result_files "fail" "${summary}" "${failure_summary}" "harness_deadline"
+  if [ -n "${STATUS_FILE:-}" ] && [ -f "${STATUS_FILE}" ]; then
+    status_tmp="$(mktemp "${STATUS_FILE}.XXXXXX" 2>/dev/null)"
+    if [ -n "${status_tmp}" ] \
+      && jq --arg phase "${phase}" --arg cause "${cause}" '. + {deadline_phase: $phase, deadline_cause: $cause}' "${STATUS_FILE}" > "${status_tmp}" 2>/dev/null; then
+      mv -f -- "${status_tmp}" "${STATUS_FILE}"
+    else
+      rm -f -- "${status_tmp}" 2>/dev/null
+    fi
+  fi
+  tg_notify "Validation for ${GITHUB_REPOSITORY:-}#${TRACKING_ISSUE_RAW:-} stopped at the step deadline in phase ${phase} (${cause})." "ERROR"
+  exit 0
+}
+
+trap 'validation_deadline_report "${VALIDATION_CURRENT_PHASE:-unknown}" step_deadline' TERM
+validation_phase_breadcrumb bootstrap
+# END validation deadline
 
 # BEGIN validation cycle derivation (project #7913 p4)
 # Neither validate.yml nor the consumer ai-validate.yml wrapper passes
@@ -4223,6 +4369,7 @@ fi
 echo "${VALIDATE_STATIC_SIZE_LINE}" >&2
 
 
+validation_phase_breadcrumb discover
 # ---------------------------------------------------------------
 # Phase 0: Discover validation hints when repository hints are absent
 #
@@ -4543,6 +4690,7 @@ fi
 # ---------------------------------------------------------------
 # Phase 1: Generate validation harness
 # ---------------------------------------------------------------
+validation_phase_breadcrumb generate
 set_tracking_phase_label "ai:validating"
 
 if command -v git >/dev/null 2>&1 && [ -d .git ]; then
@@ -4657,6 +4805,7 @@ if [ "${VALIDATION_CYCLE}" -gt 1 ] && is_tracking_run; then
   fi
 fi
 
+validation_phase_breadcrumb render
 echo "Validation harness template render mode is enabled (VALIDATION_USE_TEMPLATES=${VALIDATION_USE_TEMPLATES}, enabled=${VALIDATION_USE_TEMPLATES_ENABLED})."
 if run_template_validation_harness_renderer; then
 	renderer_exit=0
@@ -4804,6 +4953,7 @@ fi
 # ---------------------------------------------------------------
 # Phase 2: Pre-flight checks for generated harness
 # ---------------------------------------------------------------
+validation_phase_breadcrumb preflight
 if ! run_preflight_checks; then
   render_recovery_exit=1
   if attempt_render_recovery_after_preflight_failure; then
@@ -4923,6 +5073,7 @@ fail_closed_validation_sandbox()
   exit 0
 }
 
+validation_phase_breadcrumb provision
 if [ ! -f "${VALIDATION_HARNESS_SANDBOX_SCRIPT}" ]; then
   fail_closed_validation_sandbox "sandbox_helper_missing"
 fi
@@ -5001,6 +5152,14 @@ else
   ensure_runtime_validation_driver
   GENERATED_VALIDATE_SCRIPT_PATH="${VALIDATION_RUNNER_FILE}"
 fi
+# Total cap (issue #11536): the idle watchdog below cannot stop a harness that
+# keeps printing, so Phase 3 also stops VALIDATION_DEADLINE_RESERVE_SECS
+# before the step deadline and reports harness_deadline itself.
+PHASE3_TOTAL_DEADLINE_EPOCH=$(( VALIDATION_DEADLINE_EPOCH - VALIDATION_DEADLINE_RESERVE_SECS ))
+validation_phase_breadcrumb harness
+if [ "$(date +%s)" -ge "${PHASE3_TOTAL_DEADLINE_EPOCH}" ]; then
+  validation_deadline_report harness phase3_total_cap
+fi
 : > "${VALIDATION_HARNESS_SANDBOX_STATUS_FILE}" 2>/dev/null || true
 "${VALIDATION_HARNESS_CREDENTIAL_SCRUB[@]}" bash "${VALIDATION_HARNESS_SANDBOX_SCRIPT}" run "${GENERATED_VALIDATE_SCRIPT_PATH}" > "${VALIDATION_LOG_FILE}" 2>&1 &
 VALIDATION_PID=$!
@@ -5036,6 +5195,18 @@ while kill -0 "${VALIDATION_PID}" 2>/dev/null; do
     break
   fi
 
+  if [ "$(date +%s)" -ge "${PHASE3_TOTAL_DEADLINE_EPOCH}" ]; then
+    echo "Validation reached the step deadline (Phase 3 total cap, ${VALIDATION_DEADLINE_RESERVE_SECS}s before the step deadline) — terminating." >> "${VALIDATION_LOG_FILE}"
+    kill "${VALIDATION_PID}" 2>/dev/null || true
+    sleep 30
+    if kill -0 "${VALIDATION_PID}" 2>/dev/null; then
+      kill -9 "${VALIDATION_PID}" 2>/dev/null || true
+    fi
+    VALIDATION_TOTAL_CAP_KILLED=1
+    bash "${VALIDATION_HARNESS_SANDBOX_SCRIPT}" cleanup >> "${VALIDATION_LOG_FILE}" 2>&1 || true
+    break
+  fi
+
   sleep "${POLL_INTERVAL}"
 done
 
@@ -5043,12 +5214,17 @@ wait "${VALIDATION_PID}" 2>/dev/null
 VALIDATION_EXIT=$?
 set -e
 
-if [ "${VALIDATION_IDLE_KILLED}" -eq 0 ] && [ "${VALIDATION_EXIT}" -eq 3 ] \
+if [ "${VALIDATION_IDLE_KILLED}" -eq 0 ] && [ "${VALIDATION_TOTAL_CAP_KILLED}" -eq 0 ] && [ "${VALIDATION_EXIT}" -eq 3 ] \
   && grep -q '^fail ' "${VALIDATION_HARNESS_SANDBOX_STATUS_FILE}" 2>/dev/null; then
   fail_closed_validation_sandbox "$(sed -n 's/^fail //p' "${VALIDATION_HARNESS_SANDBOX_STATUS_FILE}" 2>/dev/null | head -n 1)"
 fi
 
 tail -n 200 "${VALIDATION_LOG_FILE}" > "${VALIDATION_LOG_TAIL_FILE}" 2>/dev/null || true
+
+if [ "${VALIDATION_TOTAL_CAP_KILLED}" -eq 1 ]; then
+  # Exits: neither diagnose nor self-heal runs after a deadline stop.
+  validation_deadline_report harness phase3_total_cap
+fi
 
 if [ "${VALIDATION_IDLE_KILLED}" -eq 1 ] || [ "${VALIDATION_EXIT}" -eq 124 ] || [ "${VALIDATION_EXIT}" -eq 137 ]; then
   timeout_test="validation-idle-timeout"
@@ -5101,6 +5277,7 @@ else
 fi
 
 RESULT_KIND="$(jq -r '.result // "fail"' "${VALIDATION_RESULT_FILE}")"
+validation_phase_breadcrumb report "result=${RESULT_KIND}"
 TOTAL_TESTS="$(jq -r '.total_tests // 0' "${VALIDATION_RESULT_FILE}")"
 PASSED_TESTS="$(jq -r '.passed_tests // 0' "${VALIDATION_RESULT_FILE}")"
 FAILED_TESTS="$(jq -r '.failed_tests // 0' "${VALIDATION_RESULT_FILE}")"
@@ -5223,6 +5400,7 @@ if [ -d validation/logs ]; then
 fi
 
 
+validation_phase_breadcrumb canary
 # ---------------------------------------------------------------
 # Canary shortcut: classify infra-only canary failure as harness_error
 # ---------------------------------------------------------------
@@ -5288,6 +5466,7 @@ fi
 # ---------------------------------------------------------------
 # Phase 4: Diagnose failures
 # ---------------------------------------------------------------
+validation_phase_breadcrumb diagnose
 ensure_serena_bootstrap "diagnose"
 DIAGNOSE_SERENA_TOOL_HINTS="$(build_validate_serena_tool_hints "diagnose" || true)"
 diagnose_semble_query="$(build_validate_diagnose_semble_query || true)"
@@ -5478,6 +5657,7 @@ if [ "${DIAG_STATUS}" = "needs_fixes" ] \
 	fi
 fi
 
+validation_phase_breadcrumb fix_issues "status=${DIAG_STATUS:-}"
 validation_owner_route_diagnosis
 
 case "${DIAG_STATUS}" in
