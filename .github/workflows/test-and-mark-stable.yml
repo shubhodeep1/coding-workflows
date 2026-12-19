@@ -782,6 +782,7 @@ jobs:
             scripts/stable_e2e_step_create_issue.sh
             scripts/stable_e2e_step_wait_clarify.sh
             scripts/stable_e2e_step_orchestrator_scripts.sh
+            scripts/stable_e2e_step_review_timeout_inventory.sh
 
       - name: Verify release-gate step scripts
         id: stable_e2e_step_scripts
@@ -805,7 +806,7 @@ jobs:
             exit 1
           fi
           install -d -m 0700 "${DEST_DIR}"
-          for script in stable_e2e_step_wait_plan.sh stable_e2e_step_wait_review.sh stable_e2e_step_verify_bait_removed.sh stable_e2e_step_deep_verify.sh stable_e2e_step_verify_cancel_on_close.sh stable_e2e_step_wait_implement.sh stable_e2e_step_inject_bait.sh stable_e2e_step_review_blocked_sim.sh stable_e2e_step_validate_prerequisites.sh stable_e2e_step_hot_poller_guard.sh stable_e2e_step_create_issue.sh stable_e2e_step_wait_clarify.sh stable_e2e_step_orchestrator_scripts.sh; do
+          for script in stable_e2e_step_wait_plan.sh stable_e2e_step_wait_review.sh stable_e2e_step_verify_bait_removed.sh stable_e2e_step_deep_verify.sh stable_e2e_step_verify_cancel_on_close.sh stable_e2e_step_wait_implement.sh stable_e2e_step_inject_bait.sh stable_e2e_step_review_blocked_sim.sh stable_e2e_step_validate_prerequisites.sh stable_e2e_step_hot_poller_guard.sh stable_e2e_step_create_issue.sh stable_e2e_step_wait_clarify.sh stable_e2e_step_orchestrator_scripts.sh stable_e2e_step_review_timeout_inventory.sh; do
             src="${SRC_DIR}/scripts/${script}"
             if [ -L "${SRC_DIR}" ] || [ -L "${SRC_DIR}/scripts" ] || [ -L "${src}" ] || [ ! -f "${src}" ]; then
               echo "::error::Release gate step script ${script} is missing, not a regular file, or a symlink."
@@ -1152,8 +1153,10 @@ jobs:
       # writes status=timeout before exit 1; this step then lists the review
       # runs on the smoke branch and the jobs of each unfinished run: a job
       # queued with runner=none means no runner, a run with no jobs means a
-      # workflow-level concurrency hold. Inline because scripts/ is outside
-      # the #9418 heal scope. One runs call plus at most 5 jobs calls (§14);
+      # workflow-level concurrency hold. Body in
+      # scripts/stable_e2e_step_review_timeout_inventory.sh (#11167; it was
+      # inline only while scripts/ sat outside the #9418 heal scope). One
+      # runs call plus at most 5 jobs calls (§14);
       # read-only, fail-soft, prints ids, enums and timestamps only.
       # #10105: also prints wait-review's timeout_reason (#9619), allowlisted.
       - name: "Phase 4d: Review-timeout run inventory"
@@ -1168,60 +1171,12 @@ jobs:
           # #10105 / #9619: empty on the wall-clock deadline path -> unknown.
           TIMEOUT_INV_REASON: ${{ steps.wait-review.outputs.timeout_reason }}
         run: |
-          set -euo pipefail
-          source scripts/gh_helpers.sh 2>/dev/null || true
-          case "${TIMEOUT_INV_REASON:-}" in
-            review_run_never_started|inactivity) TIMEOUT_INV_REASON_VALUE="${TIMEOUT_INV_REASON}" ;;
-            *) TIMEOUT_INV_REASON_VALUE="unknown" ;;
-          esac
-          echo "  Review timeout reason: ${TIMEOUT_INV_REASON_VALUE}"
-          if [ "${TIMEOUT_INV_REASON_VALUE}" = "review_run_never_started" ]; then
-            echo "::warning::Phase 4 review run never started before the review timeout (runner queue or concurrency hold; cause unverified, may be environmental)"
+          STABLE_E2E_STEP_SCRIPT="${RUNNER_TEMP}/stable-e2e-step-scripts/stable_e2e_step_review_timeout_inventory.sh"
+          if [ "${STABLE_E2E_STEP_SCRIPTS_VERIFIED:-}" != "true" ] || [ -L "${STABLE_E2E_STEP_SCRIPT}" ] || [ ! -f "${STABLE_E2E_STEP_SCRIPT}" ]; then
+            echo "::error::Release gate step script stable_e2e_step_review_timeout_inventory.sh is missing or unverified."
+            exit 1
           fi
-          if ! [[ "${ISSUE_NUMBER:-}" =~ ^[0-9]+$ ]] \
-            || ! [[ "${REVIEW_WORKFLOW_FILE:-}" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*\.yml$ ]] \
-            || ! [[ "${TEST_REPO:-}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
-            echo "  Skipped review-timeout inventory (missing or invalid inputs)"
-            exit 0
-          fi
-          timeout_inv_tok() { if [[ "${1:-}" =~ ^[A-Za-z0-9_:.-]+$ ]]; then printf '%s' "$1"; else printf '?'; fi; }
-          TIMEOUT_INV_BRANCH="ai/issue-${ISSUE_NUMBER}"
-          TIMEOUT_INV_PR="unknown"
-          [[ "${PR_NUMBER:-}" =~ ^[0-9]+$ ]] && TIMEOUT_INV_PR="#${PR_NUMBER}"
-          TIMEOUT_INV_BAIT="none"
-          [[ "${BAIT_SHA:-}" =~ ^[0-9a-f]{7,40}$ ]] && TIMEOUT_INV_BAIT="${BAIT_SHA:0:7}"
-          echo "  Review runs on ${TIMEOUT_INV_BRANCH} (PR ${TIMEOUT_INV_PR}, bait=${TIMEOUT_INV_BAIT}):"
-          if ! TIMEOUT_INV_RUNS="$(_safe_gh_jq "repos/${TEST_REPO}/actions/workflows/${REVIEW_WORKFLOW_FILE}/runs?branch=${TIMEOUT_INV_BRANCH}&per_page=20" \
-            --jq '.workflow_runs[]? | "\(.id) \(.event) \(.status) \(.conclusion // "null") \((.head_sha // "")[0:7]) \(.created_at) \(.updated_at)"')"; then
-            echo "  (review run inventory fetch failed)"
-            exit 0
-          fi
-          [ -n "${TIMEOUT_INV_RUNS}" ] || echo "  (no review runs on ${TIMEOUT_INV_BRANCH})"
-          TIMEOUT_INV_JOB_FETCHES=0
-          while read -r TIMEOUT_INV_RUN_ID TIMEOUT_INV_RUN_EVENT TIMEOUT_INV_RUN_STATUS TIMEOUT_INV_RUN_CONCL TIMEOUT_INV_RUN_SHA TIMEOUT_INV_RUN_CREATED TIMEOUT_INV_RUN_UPDATED _; do
-            [[ "${TIMEOUT_INV_RUN_ID:-}" =~ ^[0-9]+$ ]] || continue
-            echo "  run ${TIMEOUT_INV_RUN_ID} event=$(timeout_inv_tok "${TIMEOUT_INV_RUN_EVENT:-}") status=$(timeout_inv_tok "${TIMEOUT_INV_RUN_STATUS:-}") conclusion=$(timeout_inv_tok "${TIMEOUT_INV_RUN_CONCL:-}") head_sha=$(timeout_inv_tok "${TIMEOUT_INV_RUN_SHA:-}") created=$(timeout_inv_tok "${TIMEOUT_INV_RUN_CREATED:-}") updated=$(timeout_inv_tok "${TIMEOUT_INV_RUN_UPDATED:-}")"
-            [ "${TIMEOUT_INV_RUN_STATUS:-}" != "completed" ] || continue
-            if [ "${TIMEOUT_INV_JOB_FETCHES}" -ge 5 ]; then
-              echo "    (job lookup skipped: cap of 5 reached)"
-              continue
-            fi
-            TIMEOUT_INV_JOB_FETCHES=$((TIMEOUT_INV_JOB_FETCHES + 1))
-            if ! TIMEOUT_INV_JOBS="$(_safe_gh_jq "repos/${TEST_REPO}/actions/runs/${TIMEOUT_INV_RUN_ID}/jobs?per_page=30" \
-              --jq '.jobs[]? | "\(.status) \(.conclusion // "null") \(.created_at // "null") \(.started_at // "null") \(.runner_name // "none" | gsub("[^A-Za-z0-9_.-]"; "_")) \(.name // "" | gsub("[^A-Za-z0-9_.-]"; "_") | .[0:80])"')"; then
-              echo "    (job fetch failed for run ${TIMEOUT_INV_RUN_ID})"
-              continue
-            fi
-            if [ -z "${TIMEOUT_INV_JOBS}" ]; then
-              echo "    (no jobs yet: run is held before job creation, e.g. a workflow-level concurrency group)"
-              continue
-            fi
-            while read -r TIMEOUT_INV_JOB_STATUS TIMEOUT_INV_JOB_CONCL TIMEOUT_INV_JOB_CREATED TIMEOUT_INV_JOB_STARTED TIMEOUT_INV_JOB_RUNNER TIMEOUT_INV_JOB_NAME _; do
-              [ -n "${TIMEOUT_INV_JOB_STATUS:-}" ] || continue
-              echo "    job $(timeout_inv_tok "${TIMEOUT_INV_JOB_NAME:-}") status=$(timeout_inv_tok "${TIMEOUT_INV_JOB_STATUS}") conclusion=$(timeout_inv_tok "${TIMEOUT_INV_JOB_CONCL:-}") created=$(timeout_inv_tok "${TIMEOUT_INV_JOB_CREATED:-}") started=$(timeout_inv_tok "${TIMEOUT_INV_JOB_STARTED:-}") runner=$(timeout_inv_tok "${TIMEOUT_INV_JOB_RUNNER:-}")"
-            done <<< "${TIMEOUT_INV_JOBS}"
-          done <<< "${TIMEOUT_INV_RUNS}"
-          echo "  hint: job status=queued with runner=none -> no runner (starvation); run with no jobs -> concurrency hold"
+          source "${STABLE_E2E_STEP_SCRIPT}"
 
       # Per-phase soft-error analysis: review_autofix.
       # Wait cap is bumped to 300s here because the previous single
@@ -1386,32 +1341,6 @@ jobs:
             exit 1
           fi
           source "${STABLE_E2E_STEP_SCRIPT}"
-          # Issue #11078: one ::error:: line per deep-verify failure, so a truncated log still names it. Builtins only.
-          dv_diag_field() { local s="${2//$'\r'/}"; s="${s//$'\n'/}"; s="${s//"%"/%25}"; s="${s//::/:%3A}"; s="${s:0:200}"; printf -v "$1" '%s' "${s:--}"; }
-          if [ "${DEEP_PASS:-true}" != "true" ]; then
-            # Entries are joined by a literal `\n  - ` and step names are jq @tsv-escaped (\\ \t \r \n).
-            # Split on the raw separator first, then decode each entry with `%b` (like the script's
-            # `echo -e`), so a line feed inside a step name stays in its entry and dv_diag_field strips it.
-            # `\\` is shielded as \x1e during the split so an escaped backslash is never read as a separator.
-            dv_diag_list="${FAILED_STEPS//'\\'/$'\x1e'}"
-            dv_diag_list="${dv_diag_list//'\n  - '/$'\x1f'}"$'\x1f'
-            while IFS= read -r -d $'\x1f' dv_diag_e; do
-              printf -v dv_diag_e '%b' "${dv_diag_e//$'\x1e'/'\\'}"
-              dv_diag_e="${dv_diag_e#  - }"
-              [ -n "${dv_diag_e}" ] || continue
-              dv_diag_step=-
-              case "${dv_diag_e}" in
-                *" → "*) dv_diag_r=step_failed; dv_diag_phase="${dv_diag_e%%" → "*}"; dv_diag_step="${dv_diag_e#*" → "}" ;;
-                *": run ID not found"*) dv_diag_r=run_id_missing; dv_diag_phase="${dv_diag_e%%": "*}" ;;
-                *": jobs listing unavailable"*) dv_diag_r=listing_unavailable; dv_diag_phase="${dv_diag_e%%": "*}" ;;
-                *": no steps found in run"*) dv_diag_r=no_steps; dv_diag_phase="${dv_diag_e%%": "*}" ;;
-                *) dv_diag_r=unclassified; dv_diag_phase=-; dv_diag_step="${dv_diag_e}" ;;
-              esac
-              dv_diag_field dv_diag_p "${dv_diag_phase}"
-              dv_diag_field dv_diag_s "${dv_diag_step}"
-              printf '::error::DEEP_VERIFY_FAILED phase=%s step=%s reason=%s\n' "${dv_diag_p}" "${dv_diag_s}" "${dv_diag_r}"
-            done <<< "${dv_diag_list}"
-          fi
 
       # Per-phase soft-error analysis: orchestrate-poll (RBSIM)
       - name: "Phase 6b: Soft-error analyser (orchestrate-poll)"

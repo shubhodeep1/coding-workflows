@@ -126,16 +126,17 @@ def test_wrapper_fails_closed_and_sources_the_script() -> None:
 		assert '[ ! -f "${STABLE_E2E_STEP_SCRIPT}" ]' in run
 		assert "exit 1" in run
 		source_line = 'source "${STABLE_E2E_STEP_SCRIPT}"'
+		assert run.rstrip().endswith(source_line)
 		if name == DEEP_VERIFY_STEP:
 			# Issue #11078: deep verify prints DEEP_VERIFY_FAILED lines after the
-			# script returns. That tail may only print: no exit and no outputs.
-			assert run.count(source_line) == 1
-			tail = run.split(source_line, 1)[1]
+			# script's summary. That tail (moved to the end of the script in
+			# #11167) may only print: no exit and no outputs.
+			text = (SCRIPTS_DIR / script).read_text(encoding="utf-8")
+			assert text.count("# Issue #11078:") == 1
+			tail = text.split("# Issue #11078:", 1)[1]
 			assert "DEEP_VERIFY_FAILED" in tail
 			for banned in ("${{", "exit", "GITHUB_OUTPUT", "deep_passed"):
 				assert banned not in tail, banned
-		else:
-			assert run.rstrip().endswith(source_line)
 		assert "${{" not in run
 		assert script in run
 
@@ -520,7 +521,9 @@ def test_review_timeout_inventory_step_is_gated_and_non_blocking() -> None:
 
 
 def test_review_timeout_inventory_body_lists_runs_and_jobs_fail_soft() -> None:
-	run = _step(_e2e_steps(_raw()), TIMEOUT_INV_STEP)["run"]
+	# Expanded: the Phase 4d body lives in
+	# scripts/stable_e2e_step_review_timeout_inventory.sh (#11167).
+	run = _step(_e2e_steps(expanded_test_and_mark_stable_text()), TIMEOUT_INV_STEP)["run"]
 	assert run.startswith("set -euo pipefail\n")
 	assert "${{" not in run
 	assert 'if ! TIMEOUT_INV_RUNS="$(_safe_gh_jq "repos/${TEST_REPO}/actions/workflows/${REVIEW_WORKFLOW_FILE}/runs?branch=' in run
@@ -537,7 +540,7 @@ def _run_timeout_inventory(tmp: Path, runs: list, jobs: dict, env_extra: dict | 
 
 	bash = shutil.which("bash")
 	assert bash is not None
-	body = _step(_e2e_steps(_raw()), TIMEOUT_INV_STEP)["run"]
+	body = _step(_e2e_steps(expanded_test_and_mark_stable_text()), TIMEOUT_INV_STEP)["run"]
 	fixdir = tmp / "fix"
 	fixdir.mkdir()
 	(fixdir / "runs.json").write_text(json.dumps({"workflow_runs": runs}), encoding="utf-8")
@@ -673,7 +676,7 @@ def test_review_timeout_inventory_body_parses_as_bash() -> None:
 	bash = shutil.which("bash")
 	if bash is None:
 		raise unittest.SkipTest("bash is not installed")
-	run = _step(_e2e_steps(_raw()), TIMEOUT_INV_STEP)["run"]
+	run = _step(_e2e_steps(expanded_test_and_mark_stable_text()), TIMEOUT_INV_STEP)["run"]
 	result = subprocess.run([bash, "-n"], input=run, capture_output=True, text=True, check=False)
 	assert result.returncode == 0, result.stderr
 
@@ -686,7 +689,7 @@ TIMEOUT_INV_REASON_WARNING = (
 
 def test_review_timeout_inventory_reads_timeout_reason() -> None:
 	"""Issue #10105: Phase 4d names wait-review's timeout_reason (#9619)."""
-	step = _step(_e2e_steps(_raw()), TIMEOUT_INV_STEP)
+	step = _step(_e2e_steps(expanded_test_and_mark_stable_text()), TIMEOUT_INV_STEP)
 	text = step["text"]
 	run = step["run"]
 	assert "\n          TIMEOUT_INV_REASON: ${{ steps.wait-review.outputs.timeout_reason }}\n" in text

@@ -17,5 +17,9 @@
   `expanded_test_and_mark_stable_text()`. The `always()` steps "Verify all
   phases passed" and "Cleanup test artifacts" stay inline: they also run after
   the step-script verify failed, and a wrapped body would then stop and leak
-  smoke issues and PRs. Phase 4d also stays inline, because it sits outside the
-  #9418 heal scope.
+  smoke issues and PRs. After the merges from `main` grew the file to 385,307
+  bytes, "Phase 4d: Review-timeout run inventory" moved to
+  `scripts/stable_e2e_step_review_timeout_inventory.sh` the same way, and the
+  deep-verify step's #11078 `DEEP_VERIFY_FAILED` tail moved to the end of
+  `scripts/stable_e2e_step_deep_verify.sh` (sourced in the same shell, so it
+  still runs after the summary and may only print), leaving 379,519 bytes.

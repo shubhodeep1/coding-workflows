@@ -54,6 +54,8 @@ STEP_SCRIPTS = (
 	"scripts/stable_e2e_step_create_issue.sh",
 	"scripts/stable_e2e_step_wait_clarify.sh",
 	"scripts/stable_e2e_step_orchestrator_scripts.sh",
+	# Phase 4d review-timeout inventory body moved out too (Refs #11167).
+	"scripts/stable_e2e_step_review_timeout_inventory.sh",
 )
 
 # Jobs that hold secrets.GH_PAT as GH_TOKEN. `validate` holds no PAT by
@@ -142,13 +144,14 @@ ALLOWLIST: tuple[tuple[str, str, str], ...] = (
 		"failure report by up to 20 min only to pick its header; a failed read keeps the FAILED header",
 	),
 	(
-		WORKFLOW_REL,
+		# Phase 4d body moved to this script (Refs #11167).
+		"scripts/stable_e2e_step_review_timeout_inventory.sh",
 		'TIMEOUT_INV_RUNS="$(_safe_gh_jq',
 		"Phase 4d review-timeout inventory: failure-path diagnostics with timeout-minutes 3 and continue-on-error; "
 		"a reset wait cannot fit and a failed read already prints '(review run inventory fetch failed)'",
 	),
 	(
-		WORKFLOW_REL,
+		"scripts/stable_e2e_step_review_timeout_inventory.sh",
 		'TIMEOUT_INV_JOBS="$(_safe_gh_jq',
 		"Phase 4d review-timeout inventory job lookup: same 3-minute diagnostic step, fail soft per run",
 	),

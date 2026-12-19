@@ -168,6 +168,8 @@ TEST_AND_MARK_STABLE_STEP_SCRIPTS: dict[str, str] = {
 	"Create E2E test issue": "stable_e2e_step_create_issue.sh",
 	"Phase 1: Wait for clarify to complete": "stable_e2e_step_wait_clarify.sh",
 	"Phase 5: Orchestrator script integration test": "stable_e2e_step_orchestrator_scripts.sh",
+	# #11167: the merges from main grew the workflow again, so Phase 4d moved too.
+	"Phase 4d: Review-timeout run inventory": "stable_e2e_step_review_timeout_inventory.sh",
 }
 
 # implement.yml step name -> script under scripts/ (#9678; the editor step
