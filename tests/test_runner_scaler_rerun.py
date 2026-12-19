@@ -102,3 +102,14 @@ def test_transient_annotations_failure_is_retried_and_the_job_rerun() -> None:
 	h.scaler.reconcile()
 	assert ("rerun", REPO, 1) in h.github.calls
 	assert not h.scaler.annotation_attempts
+
+
+def test_lost_ci_droplet_is_rerun_once_and_only_for_its_own_run() -> None:
+	"""Issue #11421: a final-CI job on its per-run label; the re-run (attempt 2) is hosted."""
+	lost = [{"message": "The self-hosted runner: do-runner-ci-900-0000abcd lost communication with the server."}]
+	job = {"labels": ["do-runner-ci-900"], "runner_name": "do-runner-ci-900-0000abcd", "conclusion": "failure", "run_attempt": 1}
+	assert rerun.decide(job, label="do-runner", annotations=lost) == rerun.RERUN
+	assert rerun.decide({**job, "run_attempt": 2}, label="do-runner", annotations=lost) == rerun.GIVEN_UP
+	other_run = {**job, "runner_name": "do-runner-ci-901-0000abcd"}
+	assert rerun.decide(other_run, label="do-runner", annotations=lost) == rerun.NOT_OURS
+	assert rerun.decide({**job, "labels": ["do-runner-ci-x"]}, label="do-runner", annotations=lost) == rerun.NOT_OURS
