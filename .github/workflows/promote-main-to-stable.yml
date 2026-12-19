@@ -401,6 +401,8 @@ jobs:
         env:
           TARGET_SHA_INPUT: ${{ inputs.target_sha }}
           PROMOTE_STABLE_PUSH_TRANSIENT_RETRY_ENABLED: ${{ vars.PROMOTE_STABLE_PUSH_TRANSIENT_RETRY_ENABLED || 'true' }}
+          STABLE_PUSH_DEPLOY_KEY: ${{ secrets.STABLE_PUSH_DEPLOY_KEY }}
+          STABLE_PUSH_REPOSITORY: ${{ github.repository }}
         run: |
           set -euo pipefail
           # Pre-check: `stable` MUST exist on origin as a branch. A naked
@@ -461,6 +463,42 @@ jobs:
           fi
 
           git merge --ff-only "${TARGET}"
+          stable_push_target_branch="stable"
+          # Deploy-key push path for refs/heads/stable (issue #11415). When the
+          # optional STABLE_PUSH_DEPLOY_KEY secret is set, only the push of the
+          # `stable` branch goes over SSH with that key, the one credential a
+          # `stable` ruleset lets bypass; unset keeps today's GH_PAT HTTPS push.
+          # Fetch, ls-remote and tag pushes keep origin. The key is never
+          # printed; a set but malformed key fails closed (outcome=invalid_key).
+          # Pinned host key: GitHub's published Ed25519 key
+          # (SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU); no keyscan.
+          # The "Remove stable push deploy key" step removes the files too.
+          stable_push_remote="origin"
+          stable_push_kind="pat"
+          stable_push_ssh=""
+          stable_push_key_file="${RUNNER_TEMP:-/tmp}/stable_push_deploy_key"
+          stable_push_known_hosts="${RUNNER_TEMP:-/tmp}/stable_push_known_hosts"
+          if [ -n "${STABLE_PUSH_DEPLOY_KEY:-}" ] && [ "${stable_push_target_branch}" = "stable" ]; then
+            stable_push_key_re='^-----BEGIN [A-Z ]*PRIVATE KEY-----$'
+            stable_push_first_line="${STABLE_PUSH_DEPLOY_KEY%%$'\n'*}"
+            stable_push_first_line="${stable_push_first_line%$'\r'}"
+            if ! [[ "${stable_push_first_line}" =~ ${stable_push_key_re} ]]; then
+              echo "::error::STABLE_PUSH_CREDENTIAL kind=deploy_key outcome=invalid_key"
+              exit 1
+            fi
+            unset stable_push_first_line
+            if ! [[ "${STABLE_PUSH_REPOSITORY:-}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+              echo "::error::STABLE_PUSH_CREDENTIAL kind=deploy_key outcome=invalid_repository"
+              exit 1
+            fi
+            trap 'rm -f "${stable_push_key_file}" "${stable_push_known_hosts}"' EXIT
+            ( umask 077 && printf '%s\n' "${STABLE_PUSH_DEPLOY_KEY}" | tr -d '\r' >"${stable_push_key_file}" )
+            chmod 600 "${stable_push_key_file}"
+            printf '%s\n' 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' >"${stable_push_known_hosts}"
+            printf -v stable_push_ssh 'ssh -i %q -o IdentitiesOnly=yes -o IdentityAgent=none -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=%q -o HostKeyAlgorithms=ssh-ed25519' "${stable_push_key_file}" "${stable_push_known_hosts}"
+            stable_push_remote="git@github.com:${STABLE_PUSH_REPOSITORY}.git"
+            stable_push_kind="deploy_key"
+          fi
           # Push HEAD explicitly to refs/heads/stable. Without the
           # explicit refspec, `git push origin stable` from a detached
           # HEAD resolves to the local `stable` tag (if present) and
@@ -483,16 +521,21 @@ jobs:
           promote_push_retry_max=2
           promote_push_retry=0
           promote_push_out="$(mktemp)"
-          trap 'rm -f "${promote_push_out}"' EXIT
+          trap 'rm -f "${promote_push_out}" "${stable_push_key_file}" "${stable_push_known_hosts}"' EXIT
           while true; do
             promote_push_exit=0
-            git push origin "HEAD:refs/heads/stable" >"${promote_push_out}" 2>&1 || promote_push_exit=$?
+            echo "STABLE_PUSH_CREDENTIAL kind=${stable_push_kind} workflow=promote_main_to_stable ref=refs/heads/stable"
+            if [ "${stable_push_kind}" = "deploy_key" ]; then
+              GIT_SSH_COMMAND="${stable_push_ssh}" git push "${stable_push_remote}" "HEAD:refs/heads/stable" >"${promote_push_out}" 2>&1 || promote_push_exit=$?
+            else
+              git push origin "HEAD:refs/heads/stable" >"${promote_push_out}" 2>&1 || promote_push_exit=$?
+            fi
             # Echo the push output with URL userinfo redacted.
             sed -E 's#(https?://)[^/@[:space:]]+@#\1***@#g' "${promote_push_out}" >&2 || true
             if [ "${promote_push_exit}" -eq 0 ]; then
               break
             fi
-            if grep -qiE 'GH006|GH013|protected branch|push declined|repository rule' "${promote_push_out}"; then
+            if grep -qiE 'GH006|GH013|protected branch|push declined|repository rule|Repository rule violations|must be made through a pull request|Required status check' "${promote_push_out}"; then
               echo "::error::git push to refs/heads/stable was rejected by a protected-branch or repository rule; not retrying."
               exit "${promote_push_exit}"
             fi
@@ -545,7 +588,7 @@ jobs:
             echo "::error::git push to refs/heads/stable failed with a transient error after ${promote_push_retry_max} retries; giving up."
             exit "${promote_push_exit}"
           done
-          rm -f "${promote_push_out}"
+          rm -f "${promote_push_out}" "${stable_push_key_file}" "${stable_push_known_hosts}"
           trap - EXIT
 
           # Post-verify: confirm origin's stable branch actually moved
@@ -588,6 +631,12 @@ jobs:
           echo "Fast-forwarded stable: ${BEFORE} → ${TARGET} (verified on origin)"
           echo "moved=true" >> "$GITHUB_OUTPUT"
           echo "sha=${TARGET}" >> "$GITHUB_OUTPUT"
+
+      # Issue #11415: remove the stable push deploy key files even when the
+      # push step failed or was cancelled (same job, no new runner).
+      - name: Remove stable push deploy key
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/stable_push_deploy_key" "${RUNNER_TEMP}/stable_push_known_hosts"
 
       - name: Resolve version (compute next minor if not provided)
         id: resolve_version

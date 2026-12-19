@@ -26,6 +26,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 POLLER_SCRIPT = REPO_ROOT / "scripts" / "orchestrate_poll_process.sh"
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from codex_isolation_fakes import enable_fake_isolation, short_temp_dir  # noqa: E402
+from codex_isolation_fakes import _shared_short_temp_dir  # noqa: E402
 from agents_doc import agents_text as _agents_text_with_fragments  # noqa: E402
 
 # Upper bound for a single poller invocation under test. The mocked poller
@@ -192,6 +193,15 @@ def _make_poller_sandbox(
 		src = REPO_ROOT / rel
 		if src.exists():
 			shutil.copytree(src, target / rel)
+	# Leave the project activation-verify leg out of the sandbox, so the
+	# poller's run_project_activation_verify logs outcome=skip
+	# reason=support_missing. Otherwise every completing project runs
+	# `git fetch origin <default>` against the fake https origin below, plus a
+	# 900s verify budget. With network access (CI) that ran past
+	# POLLER_SUBPROCESS_TIMEOUT_SEC right after "Project complete!", and the
+	# failing test changed from run to run. ACTIVATION_VERIFY_ENABLED stays
+	# unset, so tracking auto-close keeps its no_activation_verdict deferral.
+	(target / "scripts" / "activation_verify.sh").unlink(missing_ok=True)
 	for rel in _SANDBOX_FILES:
 		src = REPO_ROOT / rel
 		if src.exists():
@@ -4285,8 +4295,8 @@ sys.exit(proc.returncode)
 		# scan on odd 15-minute ticks (#11292). POLL_IDLE_TICK is only read on
 		# scheduled runs; drop it too so a pinned tick cannot leak in. Tests
 		# that need the scheduled path set both via env_overrides.
-		env.pop("GITHUB_EVENT_NAME", None)
-		env.pop("POLL_IDLE_TICK", None)
+		for poll_gate_var in ("GITHUB_EVENT_NAME", "POLL_IDLE_TICK", "POLL_IDLE_SWEEP_EVERY_N_TICKS"):
+			env.pop(poll_gate_var, None)
 		env.update(
 			{
 				"HOME": str(home_dir),
@@ -6358,40 +6368,63 @@ def test_unblock_scan_sweep_only_mode_runs_without_tracking_work() -> None:
 			},
 		)
 		combined_log = result["stdout"] + result["stderr"]
-		assert f"UNBLOCK_SCAN {expected}" in combined_log, combined_log[-2000:]
+		assert f"UNBLOCK_SCAN {expected}" in combined_log, combined_log[-4000:]
 		assert "Processing tracking issue" not in combined_log
 		assert "Standalone issue stall recovery" not in combined_log
 		assert "Staged-support needs-human latch release" not in combined_log
 		assert result["api_calls"].count("search/issues") == (enabled == "true")
 
 
-def test_run_poller_ignores_runner_schedule_event_for_idle_gate() -> None:
-	"""#11292: a scheduled CI run's GITHUB_EVENT_NAME=schedule (and a pinned
-	odd POLL_IDLE_TICK) must not leak from the test runner into the poller,
-	where the #11106 idle backoff would skip the unblock scan."""
-	leaked_runner_env = {"GITHUB_EVENT_NAME": "schedule", "POLL_IDLE_TICK": "1", "POLL_IDLE_SWEEP_EVERY_N_TICKS": "2"}
-	saved_runner_env = {name: os.environ.get(name) for name in leaked_runner_env}
+def test_run_poller_isolates_scheduled_runner_idle_tick() -> None:
+	"""Issue #11502 (after #11493): a scheduled CI run's own
+	GITHUB_EVENT_NAME=schedule, and an odd tick in the shared harness
+	RUNNER_TEMP, turned on the idle-tick backoff in gh_poll_optional_step_gate
+	and skipped the sweep-only unblock scan. _run_poller must not pass those
+	inputs to the poller; a test can still opt in through env_overrides."""
+	poll_gate_inputs = {"GITHUB_EVENT_NAME": "schedule", "POLL_IDLE_TICK": "1", "POLL_IDLE_SWEEP_EVERY_N_TICKS": "2"}
+	saved_gate_env = {name: os.environ.get(name) for name in poll_gate_inputs}
+	tick_file = _shared_short_temp_dir() / "poll_idle_tick"
+	saved_tick = tick_file.read_text() if tick_file.is_file() else None
+	sweep_only_overrides = {
+		"UNBLOCK_SCAN_SWEEP_ONLY": "true",
+		"UNBLOCK_JUDGE_ENABLED": "false",
+		"OPENROUTER_API_KEY": "",
+	}
 	try:
-		os.environ.update(leaked_runner_env)
+		os.environ.update(poll_gate_inputs)
+		tick_file.write_text("1\n")
 		result = _run_poller(
 			state=_base_state(status="in_progress"),
 			enable_validation="false",
 			max_validate_cycles="3",
-			env_overrides={
-				"UNBLOCK_SCAN_SWEEP_ONLY": "true",
-				"UNBLOCK_JUDGE_ENABLED": "false",
-				"OPENROUTER_API_KEY": "",
-			},
+			env_overrides=sweep_only_overrides,
 		)
+		combined_log = result["stdout"] + result["stderr"]
+		assert "UNBLOCK_SCAN outcome=skip reason=disabled" in combined_log, combined_log[-4000:]
+		assert "POLL_IDLE_SWEEP outcome=skip" not in combined_log, combined_log[-4000:]
+		assert tick_file.read_text() == "1\n", combined_log[-4000:]
+
+		# Opt-in leg: the gate is not weakened and overrides still reach the
+		# poller. POLL_IDLE_TICK wins, so the tick file is neither read nor written.
+		opted_in = _run_poller(
+			state=_base_state(status="in_progress"),
+			enable_validation="false",
+			max_validate_cycles="3",
+			env_overrides={**sweep_only_overrides, **poll_gate_inputs},
+		)
+		opted_in_log = opted_in["stdout"] + opted_in["stderr"]
+		assert "POLL_IDLE_SWEEP outcome=skip tick=1 every=2 step=unblock_scan" in opted_in_log, opted_in_log[-4000:]
+		assert "UNBLOCK_SCAN " not in opted_in_log, opted_in_log[-4000:]
 	finally:
-		for name, saved_value in saved_runner_env.items():
-			if saved_value is None:
+		for name, value in saved_gate_env.items():
+			if value is None:
 				os.environ.pop(name, None)
 			else:
-				os.environ[name] = saved_value
-	combined_log = result["stdout"] + result["stderr"]
-	assert "UNBLOCK_SCAN outcome=skip reason=disabled" in combined_log, combined_log[-2000:]
-	assert "POLL_IDLE_SWEEP outcome=skip" not in combined_log, combined_log[-2000:]
+				os.environ[name] = value
+		if saved_tick is None:
+			tick_file.unlink(missing_ok=True)
+		else:
+			tick_file.write_text(saved_tick)
 
 
 def test_full_poller_without_tracking_issues_runs_standalone_recovery() -> None:
