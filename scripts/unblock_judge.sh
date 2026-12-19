@@ -724,7 +724,7 @@ unblock_workflow_run_condition()
 # workflow_run branch check, cached in cache file $1 under key $2. With branch
 # $4 it asks whether the workflow ran there since $5 (newest 30, no status
 # filter; no time filter when $5 is empty); without it, it lists the newest 100
-# runs on any branch. Prints
+# runs on any branch created since $5 (no time filter when $5 is empty). Prints
 # {runs: [{repo, event, branch}]}, or nothing for a failed or malformed read
 # (never cached).
 unblock_workflow_run_branch_read()
@@ -745,6 +745,10 @@ unblock_workflow_run_branch_read()
 	# before the promote cycle pinned it to another branch) must not keep a
 	# hold on a branch the workflow no longer runs on.
 	[ -n "${wb_branch}" ] && [ -n "${wb_since}" ] && wb_query=(-f branch="${wb_branch}" -f created=">=${wb_since}" -F per_page=30)
+	# Check 2 uses the same window: a run older than it on the hold's branch
+	# (check 1 found none inside it) or on a dead branch is no evidence of
+	# where the workflow runs now, so it must neither keep nor steer the hold.
+	[ -z "${wb_branch}" ] && [ -n "${wb_since}" ] && wb_query=(-f created=">=${wb_since}" -F per_page=100)
 	# API hygiene (CLAUDE.md §14): calls audited in this script:
 	# unblock_workflow_run_condition lists this workflow's runs too, but only
 	# on the hold's branch, with status=completed and created>=<hold time minus
@@ -778,9 +782,9 @@ unblock_workflow_run_branch_read()
 # whether the workflow ran on the branch within the last
 # UNBLOCK_JUDGE_WAIT_MAX_DAYS (one hold lifetime: a branch with no run in that
 # time would let a hold there expire unmet anyway); only when it did not, check
-# 2 reads the newest runs on any branch. A malformed ref, a failed read or a
+# 2 reads the newest runs on any branch in the same window. A malformed ref, a failed read or a
 # failed helper prints `keep`, so the hold stays as it is. When the time bound
-# cannot be computed, check 1 has no time filter, which can only keep more.
+# cannot be computed, neither check has a time filter, which can only keep more.
 unblock_workflow_run_branch_check()
 {
 	local wb_file="$1" wb_branch="$2" wb_cache wb_prefix wb_ever="" wb_recent="" wb_json="" wb_ledger wb_now_s="" wb_since=""
@@ -809,7 +813,8 @@ unblock_workflow_run_branch_check()
 	wb_json="$(unblock_py "${wb_ledger}" workflow-run-branch-check --workflow "${wb_file}" --branch "${wb_branch}" \
 		--repository "${REPOSITORY}" --ever-runs-file "${wb_ever_file}" 2>/dev/null)" || wb_json=""
 	if [ "$(jq -r '.reason // ""' <<< "${wb_json}" 2>/dev/null || true)" = "needs_recent" ]; then
-		wb_recent="$(unblock_workflow_run_branch_read "${wb_cache}" "${wb_prefix}|*" "${wb_file}" "")"
+		# A bounded page is cached under its own key, never shared with an unbounded one.
+		wb_recent="$(unblock_workflow_run_branch_read "${wb_cache}" "${wb_prefix}|*${wb_since:+|bounded}" "${wb_file}" "" "${wb_since}")"
 		if [ -z "${wb_recent}" ] || ! printf '%s\n' "${wb_recent}" > "${wb_recent_file}" 2>/dev/null; then
 			echo '{"decision":"keep","reason":"read_failed"}'
 			return 0

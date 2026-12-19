@@ -11006,8 +11006,21 @@ def test_workflow_run_hold_old_branch_run_does_not_keep(tmp_path: Path) -> None:
 	# from the day before yesterday no longer keeps the hold either.
 	result, state = _judge(_subdir(tmp_path, "short"), ISSUE, verdict=verdict, UNBLOCK_JUDGE_WAIT_MAX_DAYS="1",
 		FAKE_GH_WORKFLOW_RUNS_EVER=_branch_runs(("main", "push", "o/r"), at="2026-10-02T09:00:00Z"),
-		FAKE_GH_WORKFLOW_RUNS_RECENT=recent)
+		FAKE_GH_WORKFLOW_RUNS_RECENT=_branch_runs(("stable", "push", "o/r"), at="2026-10-04T09:00:00Z"))
 	assert "UNBLOCK_HOLD_BRANCH_CORRECTED item=7 file=test-and-mark-stable.yml from=main to=stable" in result.stdout, \
 		result.stdout + result.stderr
 	assert "in the last 1 days" in state["comments"][0]["body"]
 	assert "created=>=2026-10-03T12:00:00Z" in _workflow_run_reads(state)[0]
+	# The incident shape: the old main run is still among the newest 100 runs
+	# next to the stable runs. Check 2 uses the same window, so it keeps nothing.
+	old_main_and_stable = _branch_runs(("main", "workflow_dispatch", "o/r"), at="2026-08-01T09:00:00Z")
+	mixed = json.loads(old_main_and_stable)
+	mixed["workflow_runs"] += json.loads(recent)["workflow_runs"]
+	for name, extra in (("open-mixed", {"comments": [hold], "FAKE_GH_WORKFLOW_RUNS": _workflow_runs()}),
+			("record-mixed", {"verdict": verdict})):
+		result, state = _judge(_subdir(tmp_path, name), ISSUE, FAKE_GH_WORKFLOW_RUNS_EVER=old_main,
+			FAKE_GH_WORKFLOW_RUNS_RECENT=json.dumps(mixed), **extra)
+		assert "UNBLOCK_HOLD_BRANCH_CORRECTED item=7 file=test-and-mark-stable.yml from=main to=stable" in result.stdout, \
+			(name, result.stdout + result.stderr)
+		recent_reads = [r for r in _workflow_run_reads(state) if not any(a.startswith(("branch=", "status=", "event=")) for a in r)]
+		assert recent_reads and "created=>=2026-09-20T12:00:00Z" in recent_reads[0], (name, recent_reads)

@@ -852,8 +852,8 @@ def workflow_run_branch_check(workflow: str, branch: str, repository: str, ever:
 	"""Issue #11512: keep, correct or reject a workflow_run hold's branch.
 
 	`ever` is the projected branch-filtered read (check 1) and `recent` the
-	projected unfiltered newest-runs read (check 2), or None when check 2 has
-	not run. Both look like {"runs": [{"repo", "event", "branch"}, ...]}.
+	projected newest-runs read on any branch (check 2, bounded by the same
+	time window as check 1), or None when check 2 has not run. Both look like {"runs": [{"repo", "event", "branch"}, ...]}.
 	Only clear evidence that the workflow did not run on `branch` within check
 	1's time window (the caller bounds it by one hold lifetime) changes the
 	hold; anything unclear keeps it. Runs of another repository (a fork) and
