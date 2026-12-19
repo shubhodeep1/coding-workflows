@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\nQ2: A\n\nRATIONALE:\nQ1: The bug happens in every final-CI outcome where the tested tree is not the head. In `outcome=fresh` and `outcome=refreshed` (scripts/ci_final_merge_ref_fresh.sh, header lines 37-47), GitHub's merge ref also carries the base's newer `.github/workflows/ci.yml` while the dispatched workflow is the head's. If only `merged_locally` were covered (B), the same PRs would still fail, depending on whether GitHub refreshed the merge ref in time. C keeps running the full suite on a stale definition and does not fail fast as the issue asks. So A is the correct choice, and the extra branch updates are the price of a final CI that tests the combination it claims to test. Keep the issue's narrowing: flag only a final-CI run (`FINAL_CI_PR_NUMBER` set) where the tested tree's `ci.yml` blob differs from the head's because the base side changed it (the base blob differs from the merge-base blob). Also put the check behind a new default-on switch so it can be rolled back.\n\nQ2: C does not reach these PRs. `scripts/pipeline_watchdog.py` skips every `ai:orchestrator-managed` item and every `ai:needs-human` item (docstring lines 41-47 and 66-67), and the affected issues #11417 and #11447 are orchestrator children (Refs #11324). B leaves a recoverable case to the model, and the model is the component that wrongly picked `escalate_human`. A fixed rule in the stall path that runs before the stall judge model, and never asks it, is deterministic and testable. It must:\n- reuse the existing helpers in scripts/pr_checks_lib.sh rather than add a new branch-update path: `_pr_base_sync_for_fresh_ci` (line 3024) for the head-bound update and `_pr_base_sync_count` (line 3094) for the shared `ai:final-ci-base-sync:v1` cap;\n- also fire on the issue's fallback signal (a failed final CI whose head `ci.yml` differs from the base's), because a PR branched before this change runs its own older copy of `ci_final_merge_ref_fresh.sh` and will never print `stale_workflow_definition`;\n- fall back to the existing ladder once the cap is used up.\n\nEXECUTION PLAN (required for any non-letter decision):\n(none: both decisions are lettered)\n\nESCALATION (required for any ESCALATE decision):\n(none)",
+  "fingerprint": "2dbcb31ea8cde3ac7b67afbbb5858c85f193d79e8ff142353e0a8ce3a6e66edc",
+  "lineage": {
+    "issue_number": 11554,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "50539901908",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50539901908",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11554"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261219211820_d47decf9fb",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11554,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "50539901908"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #11554",
+  "timestamps": {
+    "created_at": "2026-12-19T21:18:20Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
