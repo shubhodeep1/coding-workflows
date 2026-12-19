@@ -2,7 +2,7 @@
   "deferred": [],
   "running": [],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-17T21:39:18Z",
+  "tick_at": "2026-12-19T12:43:32Z",
   "totals": {
     "deferred": 0,
     "running": 0,
@@ -16,7 +16,7 @@
   "tracking_issues": [
     {
       "current_wave": 9,
-      "integration_ahead_by": "30",
+      "integration_ahead_by": "32",
       "issue_counts": {
         "closed": 0,
         "done": 0,
@@ -36,28 +36,8 @@
       "wave_complete": false
     },
     {
-      "current_wave": 0,
-      "issue_counts": {
-        "closed": 0,
-        "done": 0,
-        "implementation_failed": 0,
-        "in_progress": 0,
-        "merged": 0,
-        "not_created": 0,
-        "ready_to_merge": 0,
-        "review_blocked": 0,
-        "skipped": 0
-      },
-      "number": 11258,
-      "project_complete": false,
-      "status": "in-progress",
-      "title": "[Orchestrator] Shorten the main-to-stable promote cycle without weakening real-run proof",
-      "total_waves": 0,
-      "wave_complete": false
-    },
-    {
-      "current_wave": 2,
-      "integration_ahead_by": "7",
+      "current_wave": 3,
+      "integration_ahead_by": "5",
       "issue_counts": {
         "closed": 0,
         "done": 0,
@@ -69,12 +49,33 @@
         "review_blocked": 0,
         "skipped": 0
       },
-      "number": 11324,
+      "number": 11258,
       "project_complete": false,
       "status": "in-progress",
+      "title": "[Orchestrator] Shorten the main-to-stable promote cycle without weakening real-run proof",
+      "total_waves": 4,
+      "wave_complete": false
+    },
+    {
+      "current_wave": 3,
+      "integration_ahead_by": "11",
+      "issue_counts": {
+        "closed": 0,
+        "done": 0,
+        "implementation_failed": 0,
+        "in_progress": 0,
+        "merged": 1,
+        "not_created": 0,
+        "ready_to_merge": 0,
+        "review_blocked": 0,
+        "skipped": 0
+      },
+      "number": 11324,
+      "project_complete": false,
+      "status": "waiting",
       "title": "[Orchestrator] Apply analysis recommendations from workflow-optimization-2026-12-14.md",
       "total_waves": 7,
-      "wave_complete": false
+      "wave_complete": true
     }
   ]
 }
