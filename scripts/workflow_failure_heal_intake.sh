@@ -422,6 +422,10 @@ MAX_FAILED_JOBS="$(_positive_or_default "${WORKFLOW_HEAL_MAX_FAILED_JOBS:-}" 3)"
 # job whose raw log carries a RELEASE_GATE_RUNNER_WAIT cancel_requested /
 # stop_failed line on one of the gate's watch steps.
 HEAL_RUNNER_WAIT_MATCHED=""
+# Release CI gate superseded (issue #11519): "<run_id>:<job_id>" of every read
+# job whose raw log carries a RELEASE_CI_GATE outcome=fail reason=ci_cancelled
+# ... superseded=true line on one of the two CI gate steps.
+HEAL_CI_SUPERSEDED_MATCHED=""
 MAX_LOG_BYTES="$(_positive_or_default "${WORKFLOW_HEAL_MAX_RUN_LOG_BYTES:-}" 60000)"
 LOG_TAIL_LINES="$(_positive_or_default "${WORKFLOW_HEAL_LOG_TAIL_LINES:-}" 400)"
 # Linked runs (#8248): runs the failed-job logs link to. 0 turns it off.
@@ -2257,6 +2261,22 @@ while IFS=$'\t' read -r run_id run_url; do
 						;;
 				esac
 			fi
+			# Issue #11519: the CI gate failed only because the tested commit's
+			# CI run was cancelled and stable has since moved on. Same guards as
+			# #10037: the marker starts a line (after the runner timestamp), it is
+			# the log's only RELEASE_CI_GATE outcome=fail line, the failing step
+			# is one of the two CI gate steps (exact names) and is the job's only
+			# failed step. Anything else files as before.
+			if [ "${SOURCE_KIND}" = "workflow_run" ] \
+				&& grep -qE '^[^ ]+ RELEASE_CI_GATE repo=[^ ]+ sha=[^ ]+ outcome=fail reason=ci_cancelled .* superseded=true( |$)' "${RAW_LOG}" 2>/dev/null \
+				&& [ "$(grep -E '^[^ ]+ (::error::|##\[error\])?RELEASE_CI_GATE .* outcome=fail ' "${RAW_LOG}" 2>/dev/null | grep -cvE ' outcome=fail reason=ci_cancelled .* superseded=true( |$)' || true)" = "0" ] \
+				&& [ "$(jq -r --arg jid "${job_id}" --arg step "${failing_step}" '[.jobs[]? | select((.id | tostring) == $jid) | .steps[]? | select(.conclusion == "failure" or .conclusion == "timed_out") | (.name // "")] | if length == 1 and .[0] == $step then "only" else "other" end' "${JOBS_FILE}" 2>/dev/null || echo other)" = "only" ]; then
+				case "${failing_step}" in
+					"Verify CI passed on source branch"|"Require CI / lint success on the tested commit")
+						HEAL_CI_SUPERSEDED_MATCHED="${HEAL_CI_SUPERSEDED_MATCHED} ${run_id}:${job_id}"
+						;;
+				esac
+			fi
 			# Issue #10495: a job whose log names a lost runner carries the last
 			# RUNNER_RESOURCE_SNAPSHOT line (or none) into the heal issue. Read
 			# from RAW_LOG (the tail filter can cut it) before it is removed; no
@@ -2396,6 +2416,42 @@ if [ "${SOURCE_KIND}" = "workflow_run" ] && [ -n "${HEAL_RUNNER_WAIT_MATCHED}" ]
 				done
 				if [ "${HEAL_RUNNER_WAIT_ALL}" = true ] && [ "${HEAL_RUNNER_WAIT_COUNT}" -le "${MAX_FAILED_JOBS}" ]; then
 					log "skip reason=release_gate_runner_wait run=${HEAL_RUNNER_WAIT_RUN_ID} jobs=${HEAL_RUNNER_WAIT_COUNT}"
+					exit 0
+				fi
+			fi
+			;;
+	esac
+fi
+
+# A release gate run whose only failed jobs are CI gate steps that logged
+# reason=ci_cancelled superseded=true (issue #11519): the tested stable
+# commit's CI run was cancelled by a newer push and the next scheduled gate
+# tests the new tip, so there is no failing test to heal. Every failed job of
+# the current run must have been read and matched; any other mix files as
+# before. Mark Stable Release is not covered and still files.
+if [ "${SOURCE_KIND}" = "workflow_run" ] && [ -n "${HEAL_CI_SUPERSEDED_MATCHED}" ]; then
+	case "${PAYLOAD_WORKFLOW_NAME}" in
+		"Test & Mark Stable Release"|"Test & Mark Stable Release "*)
+			HEAL_CI_SUPERSEDED_RUN_ID="$(jq -r '.run_refs[0].run_id // "" | tostring' "${PAYLOAD_FILE}" 2>/dev/null || echo "")"
+			HEAL_CI_SUPERSEDED_JOBS_FILE="${LOG_DIR}/run-${HEAL_CI_SUPERSEDED_RUN_ID}-jobs.json"
+			HEAL_CI_SUPERSEDED_FAILED_IDS=""
+			if [[ "${HEAL_CI_SUPERSEDED_RUN_ID}" =~ ^[0-9]+$ ]] && [ -s "${HEAL_CI_SUPERSEDED_JOBS_FILE}" ]; then
+				HEAL_CI_SUPERSEDED_FAILED_IDS="$(jq -r '[.jobs[]? | select((.conclusion == "failure" or .conclusion == "timed_out")
+					and (.name | type == "string") and .name != "heal-report"
+					and (.name | endswith("/ heal-report") | not)) | (.id | tostring)] | join(" ")' "${HEAL_CI_SUPERSEDED_JOBS_FILE}" 2>/dev/null || echo "")"
+			fi
+			if [ -n "${HEAL_CI_SUPERSEDED_FAILED_IDS}" ]; then
+				HEAL_CI_SUPERSEDED_ALL=true
+				HEAL_CI_SUPERSEDED_COUNT=0
+				for heal_ci_superseded_job in ${HEAL_CI_SUPERSEDED_FAILED_IDS}; do
+					HEAL_CI_SUPERSEDED_COUNT=$((HEAL_CI_SUPERSEDED_COUNT + 1))
+					case " ${HEAL_CI_SUPERSEDED_MATCHED} " in
+						*" ${HEAL_CI_SUPERSEDED_RUN_ID}:${heal_ci_superseded_job} "*) ;;
+						*) HEAL_CI_SUPERSEDED_ALL=false ;;
+					esac
+				done
+				if [ "${HEAL_CI_SUPERSEDED_ALL}" = true ] && [ "${HEAL_CI_SUPERSEDED_COUNT}" -le "${MAX_FAILED_JOBS}" ]; then
+					log "skip reason=release_gate_ci_superseded run=${HEAL_CI_SUPERSEDED_RUN_ID} jobs=${HEAL_CI_SUPERSEDED_COUNT}"
 					exit 0
 				fi
 			fi

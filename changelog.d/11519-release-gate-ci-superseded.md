@@ -1,0 +1,4 @@
+<!-- changelog: changed -->
+- **A release CI gate blocked by a superseded CI run no longer files a heal issue.** Refs #11519. When the tested commit's `CI / lint` run was cancelled (its own conclusion is `cancelled`, or it failed and every failing job was cancelled), `scripts/release_ci_gate.sh` now logs `reason=ci_cancelled ... superseded=true|false` instead of `conclusion_cancelled` / `conclusion_failure`. It still fails the release (exit 1). `superseded=true` means `stable` has moved past the tested commit (one fail-open compare read). The workflow-failure-heal intake then skips a Test & Mark Stable run whose only failures are those gate steps and logs `WORKFLOW_HEAL skip reason=release_gate_ci_superseded`; the next scheduled gate tests the new tip. A real failure, `superseded=false`, or a Mark Stable run still files an issue.
+
+What this means for consumer repos: nothing to do.

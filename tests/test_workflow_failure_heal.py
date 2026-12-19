@@ -2994,6 +2994,62 @@ def test_intake_runner_wait_skip_is_limited_to_the_release_gate() -> None:
 	assert _composed_issues(state_after)
 
 
+# Issue #11519: a release CI gate that failed only because the tested stable
+# commit's CI run was cancelled (superseded by a newer push) is not a heal issue.
+_CI_GATE_STEP = "Require CI / lint success on the tested commit"
+_CI_VERIFY_STEP = "Verify CI passed on source branch"
+
+
+def _ci_gate_log(tail: str = "reason=ci_cancelled check_run_id=1 status=completed conclusion=failure waited_secs=0 failed_jobs=tests-system-python__22_ superseded=true") -> str:
+	line = f"RELEASE_CI_GATE repo=o/r sha={'a' * 40} outcome=fail {tail}"
+	return (
+		f"2026-12-18T00:00:00.0000000Z ##[error]{line}\n"
+		f"2026-12-18T00:00:00.0000001Z {line}\n"
+		"2026-12-18T00:00:00.0000002Z ##[error]Process completed with exit code 1.\n"
+	)
+
+
+def _ci_gate_job(job_id: int = 9001, step: str = _CI_GATE_STEP) -> dict:
+	return _runner_wait_job(job_id, "e2e-smoke-test", step)
+
+
+def test_intake_skips_a_release_gate_run_whose_ci_was_superseded() -> None:
+	for step in (_CI_GATE_STEP, _CI_VERIFY_STEP):
+		for name in ("Test & Mark Stable Release", "Test & Mark Stable Release [cycle:45296434662]"):
+			state = _intake_state(jobs={"500": [_ci_gate_job(step=step)]}, job_logs={"9001": _ci_gate_log()})
+			result, state_after, _ = _run_intake(_runner_wait_gate_payload(name), state, diagnosis=DIAG_WORKFLOW_DEFECT)
+			assert result.returncode == 0, result.stderr + result.stdout
+			assert "WORKFLOW_HEAL skip reason=release_gate_ci_superseded run=500 jobs=1" in result.stdout, (step, name, result.stdout)
+			assert "issues_created" not in state_after
+			assert not _composed_issues(state_after)
+
+
+def test_intake_files_a_release_gate_ci_failure_that_is_not_superseded() -> None:
+	second_step = _ci_gate_job()
+	second_step["steps"].append({"name": "Soft-error analyser", "conclusion": "failure"})
+	cases = {
+		"not_superseded": ([_ci_gate_job()], {"9001": _ci_gate_log("reason=ci_cancelled check_run_id=1 status=completed conclusion=cancelled waited_secs=0 failed_jobs=unavailable superseded=false")}, None),
+		"real_failure": ([_ci_gate_job()], {"9001": _ci_gate_log("reason=conclusion_failure check_run_id=1 status=completed conclusion=failure waited_secs=0 failed_jobs=tests")}, None),
+		"echoed_mid_line": ([_ci_gate_job()], {"9001": "2026-12-18T00:00:00.0000000Z issue body said " + _ci_gate_log().splitlines()[1].split(" ", 1)[1] + "\n"}, None),
+		"second_fail_line": ([_ci_gate_job()], {"9001": _ci_gate_log() + "2026-12-18T00:00:01.0000000Z RELEASE_CI_GATE repo=o/r sha=x outcome=fail reason=conclusion_failure check_run_id=2\n"}, None),
+		"other_step": ([_ci_gate_job(step="Run pytest")], {"9001": _ci_gate_log()}, None),
+		"second_failed_step": ([second_step], {"9001": _ci_gate_log()}, None),
+		"extra_failed_job": (
+			[_ci_gate_job(), _runner_wait_job(9003, "validate-scripts", "Run pytest")],
+			{"9001": _ci_gate_log(), "9003": "2026-12-18T00:00:00.0000000Z ##[error]Process completed with exit code 1.\n"},
+			None,
+		),
+		"mark_stable": ([_ci_gate_job()], {"9001": _ci_gate_log()}, "Mark Stable Release"),
+	}
+	for case, (jobs, logs, name) in cases.items():
+		state = _intake_state(jobs={"500": jobs}, job_logs=logs)
+		payload = _runner_wait_gate_payload(name) if name else _runner_wait_gate_payload()
+		result, state_after, _ = _run_intake(payload, state, diagnosis=DIAG_WORKFLOW_DEFECT)
+		assert result.returncode == 0, (case, result.stderr + result.stdout)
+		assert "release_gate_ci_superseded" not in result.stdout, (case, result.stdout)
+		assert _composed_issues(state_after), (case, result.stdout)
+
+
 def test_intake_workflow_run_preserves_slash_bearing_target_branch() -> None:
 	branch_name = "release/2026-09"
 	run_payload = heal.build_workflow_run_payload(
