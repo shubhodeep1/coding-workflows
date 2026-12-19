@@ -49,14 +49,46 @@ RUNNER_HOME="/home/${RUNNER_USER}"
 RUNNER_DIR="${RUNNER_HOME}/actions-runner"
 MIN_FREE_DISK_GB=10
 APT_PACKAGES=(
-	build-essential ca-certificates curl docker-buildx docker.io file gawk git gnupg jq
+	build-essential ca-certificates curl file gawk git gnupg jq
 	nodejs npm python3 python3-pip python3-venv ripgrep rsync shellcheck tree unzip
 	uuid-runtime xz-utils zip
 )
+# Docker from Docker's own apt repository, as on GitHub-hosted runners, not
+# Ubuntu's docker.io: the validation harness sandbox adds
+# docker-ce-rootless-extras, which only works beside docker-ce (2026-12-18:
+# rootless_dockerd_start_timeout on droplets).
+DOCKER_PACKAGES=(
+	containerd.io docker-buildx-plugin docker-ce docker-ce-cli docker-ce-rootless-extras
+	docker-compose-plugin slirp4netns uidmap
+)
+DOCKER_APT_KEY_FINGERPRINT="9DC858229FC7DD38854AE2D88D81803C0EBFCD88"
 SELF_CHECK_COMMANDS=(docker gh git jq shellcheck rg gawk node npm python3 curl make unzip zip)
 JIT_CONFIG="__RUNNER_JIT_CONFIG__"
 BOOT_REPORT_URL="__BOOT_REPORT_URL__"
 BOOT_REPORT_TOKEN="__BOOT_REPORT_TOKEN__"
+# Droplet profile (issue #11421): the scaler writes `ci` for a droplet that
+# serves coding-workflows' own final CI (label do-runner-ci-<run id>) and
+# `consumer` otherwise. Any value other than `ci` (also the unreplaced
+# placeholder a bake or verify render leaves) means consumer.
+RUNNER_PROFILE="__RUNNER_PROFILE__"
+# CI parity with GitHub's hosted ubuntu-26.04 runner, checked only under the
+# ci profile (ci_parity_check). Hosted ubuntu-26.04 ships Python 3.14 as
+# /usr/bin/python3 (#9200), 16 GB of memory on its 4 vCPU size and a soft
+# open-file limit of 65536; the floors are those values with headroom for the
+# kernel's reserve. Runtime checks only: they change no bake content, so they
+# are not part of bake_fingerprint (a fingerprint change would make every
+# droplet re-install until the next re-bake).
+CI_PARITY_PYTHON_SERIES="3.14"
+CI_PARITY_MIN_NOFILE=65536
+CI_PARITY_MIN_MEM_MB=15000
+# The routed ci.yml jobs run actions/setup-node with node-version "22", which
+# takes the newest 22.x in the tool cache before it downloads (BAKE_NODE_SERIES).
+CI_PARITY_NODE_SERIES="22"
+# Memory free for the job at boot (MemAvailable). A fresh hosted 16 GB runner
+# has roughly 14-15 GB available; the floor leaves headroom for the droplet's
+# Docker daemon and page cache. No per-run hosted baseline is recorded yet:
+# CI_RUN_TIMING's rollout comparison (R6) is where a drift shows up.
+CI_PARITY_MIN_AVAIL_MB=12000
 RUN_LOG="/var/log/runner-run.log"
 BAKE_MARKER="/etc/runner-boot-baked"
 # The tool cache GitHub-hosted runners use. actions/python-versions builds link
@@ -80,6 +112,15 @@ BAKE_DOCKER_IMAGES=(node:22.16.0-bookworm-slim)
 # Python runs under `env -i` before a snapshot ships.
 BAKE_PYTHON_SERIES=(3.12)
 PYTHON_VERSIONS_MANIFEST="https://raw.githubusercontent.com/actions/python-versions/main/versions-manifest.json"
+# Node majors the routed ci.yml jobs ask actions/setup-node for (issue #11421).
+# Baked into TOOL_CACHE_DIR/node/<version>/x64 plus its x64.complete marker,
+# the tool-cache layout setup-node finds before it downloads. The three
+# tests-sandbox-python image families (clarify, review, codex) are built on
+# BAKE_DOCKER_IMAGES' node:22.16.0-bookworm-slim, so their base layers are
+# baked already; the family images themselves are content-addressed GHCR
+# tags that change with their Dockerfiles, so they stay a per-job pull.
+BAKE_NODE_SERIES=(22)
+NODE_DIST_INDEX="https://nodejs.org/dist/index.json"
 # Consumer repositories cloned into the runner's work directory, where
 # actions/checkout finds an existing clone and fetches only what changed
 # (2026-12-16: the poller's full-history checkout of tele-funtoken, ~940 MB,
@@ -167,6 +208,25 @@ install_gh()
 	apt-get -o DPkg::Lock::Timeout=300 update -q && apt-get -o DPkg::Lock::Timeout=300 install -y -q --no-install-recommends gh
 }
 
+install_docker()
+{
+	# Docker's apt repository; the key is checked against the pinned fingerprint
+	# (the same one scripts/validation_harness_sandbox.sh pins).
+	local key_tmp="/tmp/docker-apt.gpg" fingerprint codename
+	install -d -m 0755 /etc/apt/keyrings || return 1
+	curl -fsSL --retry 3 https://download.docker.com/linux/ubuntu/gpg -o "${key_tmp}" || return 1
+	fingerprint="$(gpg --show-keys --with-colons "${key_tmp}" 2> /dev/null | awk -F: '$1 == "fpr" { print $10; exit }')"
+	if [ "${fingerprint}" != "${DOCKER_APT_KEY_FINGERPRINT}" ]; then
+		console "outcome=retry step=install_docker reason=key_fingerprint_mismatch"
+		return 1
+	fi
+	gpg --dearmor --yes -o /etc/apt/keyrings/docker.gpg "${key_tmp}" || return 1
+	chmod 0644 /etc/apt/keyrings/docker.gpg || return 1
+	codename="$(. /etc/os-release && printf '%s' "${VERSION_CODENAME}")"
+	printf 'deb [arch=%s signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/ubuntu %s stable\n' "$(dpkg --print-architecture)" "${codename}" > /etc/apt/sources.list.d/docker.list || return 1
+	apt-get -o DPkg::Lock::Timeout=300 update -q && apt-get -o DPkg::Lock::Timeout=300 install -y -q --no-install-recommends "${DOCKER_PACKAGES[@]}"
+}
+
 install_runner()
 {
 	local tarball="/tmp/actions-runner-${RUNNER_VERSION}.tar.gz"
@@ -180,6 +240,11 @@ install_runner()
 	tar -xzf "${tarball}" -C "${RUNNER_DIR}" || return 1
 	rm -f "${tarball}"
 	chown -R "${RUNNER_USER}:${RUNNER_USER}" "${RUNNER_DIR}" || return 1
+	# installdependencies.sh runs plain apt-get, which fails at once while
+	# cloud-init or unattended-upgrades holds the dpkg lock (2026-12-18:
+	# runner_install_failed "Could not get lock /var/lib/dpkg/lock-frontend").
+	# A system-wide timeout makes it, and job apt-get calls, wait instead.
+	printf 'DPkg::Lock::Timeout "300";\n' > /etc/apt/apt.conf.d/90-runner-lock-timeout || return 1
 	"${RUNNER_DIR}/bin/installdependencies.sh" > /dev/null || return 1
 }
 
@@ -197,6 +262,14 @@ create_runner_user()
 	mkdir -p /usr/local/lib/node_modules /usr/local/bin /usr/local/share/man || return 1
 	chown -R "${RUNNER_USER}:${RUNNER_USER}" /usr/local/lib/node_modules /usr/local/bin /usr/local/share/man || return 1
 	install -d -o "${RUNNER_USER}" -g "${RUNNER_USER}" "${TOOL_CACHE_DIR}" || return 1
+	# Here, not in configure_runner_env: the bake and its verify run
+	# self_check without configure_runner_env (2026-12-18 rebakes failed
+	# tool_cache_parent_unwritable). review_autofix's free-disk-space step runs `sudo rm -rf
+	# "$AGENT_TOOLSDIRECTORY"`; on GitHub-hosted runners the job can then
+	# recreate it, so let the runner user recreate it here too (setup-node
+	# failed EACCES on mkdir /opt/hostedtoolcache, so no Claude CLI). The sticky
+	# bit keeps the runner from removing anything else in the parent.
+	chgrp "${RUNNER_USER}" "${TOOL_CACHE_DIR%/*}" && chmod 1775 "${TOOL_CACHE_DIR%/*}" || return 1
 }
 
 configure_runner_env()
@@ -205,12 +278,6 @@ configure_runner_env()
 	# reads ${RUNNER_DIR}/.env at start, and setup-python/setup-node install
 	# into AGENT_TOOLSDIRECTORY / RUNNER_TOOL_CACHE.
 	local env_file="${RUNNER_DIR}/.env" kept=""
-	# review_autofix's free-disk-space step runs `sudo rm -rf
-	# "$AGENT_TOOLSDIRECTORY"`; on GitHub-hosted runners the job can then
-	# recreate it, so let the runner user recreate it here too (setup-node
-	# failed EACCES on mkdir /opt/hostedtoolcache, so no Claude CLI). The sticky
-	# bit keeps the runner from removing anything else in the parent.
-	chgrp "${RUNNER_USER}" "${TOOL_CACHE_DIR%/*}" && chmod 1775 "${TOOL_CACHE_DIR%/*}" || return 1
 	[ -f "${env_file}" ] && kept="$(grep -v -E '^(AGENT_TOOLSDIRECTORY|RUNNER_TOOL_CACHE)=' "${env_file}" || true)"
 	{
 		[ -n "${kept}" ] && printf '%s\n' "${kept}"
@@ -240,7 +307,7 @@ wait_for_docker()
 bake_fingerprint()
 {
 	# Changes whenever what the install steps put on the machine changes.
-	printf '%s|%s|%s|%s|%s|%s\n' "${RUNNER_VERSION}" "${APT_PACKAGES[*]}" "${BAKE_CODEX_VERSIONS[*]}" "${BAKE_DOCKER_IMAGES[*]}" "${BAKE_PYTHON_SERIES[*]}" "${TOOL_CACHE_DIR}" | sha256sum | cut -c1-16
+	printf '%s|%s|%s|%s|%s|%s|%s\n' "${RUNNER_VERSION}" "${APT_PACKAGES[*]} ${DOCKER_PACKAGES[*]}" "${BAKE_CODEX_VERSIONS[*]}" "${BAKE_DOCKER_IMAGES[*]}" "${BAKE_PYTHON_SERIES[*]}" "${TOOL_CACHE_DIR}" "${BAKE_NODE_SERIES[*]}" | sha256sum | cut -c1-16
 }
 
 is_baked()
@@ -276,6 +343,29 @@ sys.exit(1)
 	console "outcome=prewarmed python=${version}"
 }
 
+prewarm_node()
+{
+	# prewarm_node <major>: the newest release of that major from nodejs.org,
+	# unpacked into the tool-cache layout actions/setup-node looks up first.
+	local major="$1" version dest
+	version="$(curl -fsSL --retry 3 "${NODE_DIST_INDEX}" | python3 -c '
+import json, sys
+prefix = "v" + sys.argv[1] + "."
+for entry in json.load(sys.stdin):
+	if str(entry.get("version", "")).startswith(prefix):
+		print(entry["version"][1:])
+		sys.exit(0)
+sys.exit(1)
+' "${major}")" || return 1
+	[[ "${version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
+	dest="${TOOL_CACHE_DIR}/node/${version}/x64"
+	rm -rf "${dest}" "${dest}.complete" && mkdir -p "${dest}" || return 1
+	curl -fsSL --retry 3 "https://nodejs.org/dist/v${version}/node-v${version}-linux-x64.tar.xz" \
+		| tar -xJ --strip-components=1 -C "${dest}" || { rm -rf "${dest}"; return 1; }
+	touch "${dest}.complete" && chown -R "${RUNNER_USER}:${RUNNER_USER}" "${TOOL_CACHE_DIR}/node" || return 1
+	console "outcome=prewarmed node=${version}"
+}
+
 check_toolcache_python()
 {
 	# Every tool-cache Python must start with an empty environment, as the
@@ -303,6 +393,9 @@ prewarm()
 	local series
 	for series in "${BAKE_PYTHON_SERIES[@]}"; do
 		prewarm_python "${series}" || return 1
+	done
+	for series in "${BAKE_NODE_SERIES[@]}"; do
+		prewarm_node "${series}" || return 1
 	done
 }
 
@@ -374,6 +467,37 @@ bake()
 	exit 0
 }
 
+ci_parity_check()
+{
+	# Issue #11421: a ci-profile droplet must match the hosted image the routed
+	# ci.yml jobs were written for. A mismatch fails the boot, which the breaker
+	# counts, and the scaler then reroutes CI runs to GitHub-hosted runners.
+	local series nofile mem_mb avail_mb node_bin node_version
+	series="$(python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2> /dev/null || true)"
+	[ "${series}" = "${CI_PARITY_PYTHON_SERIES}" ] || fail_boot ci_parity_python
+	docker info > /dev/null 2>&1 || fail_boot ci_parity_docker
+	node --version > /dev/null 2>&1 || fail_boot ci_parity_node
+	# The Node actions/setup-node would pick from the tool cache (baked).
+	# `|| true`: no match must reach fail_boot below, not end the script (set -e).
+	node_bin="$(ls -d "${TOOL_CACHE_DIR}/node/${CI_PARITY_NODE_SERIES}."*/x64/bin/node 2> /dev/null | sort -V | tail -n 1 || true)"
+	node_version=""
+	if [ -n "${node_bin}" ] && [ -f "${node_bin%/bin/node}.complete" ]; then
+		node_version="$("${node_bin}" --version 2> /dev/null || true)"
+	fi
+	[[ "${node_version}" == "v${CI_PARITY_NODE_SERIES}."* ]] || fail_boot ci_parity_node_toolcache
+	locale -a 2> /dev/null | grep -qiE '^(c\.utf-?8|en_us\.utf-?8)$' || fail_boot ci_parity_locale
+	# The runner process inherits this shell's limits through runuser.
+	[ "$(ulimit -n)" = "unlimited" ] || [ "$(ulimit -n)" -ge "${CI_PARITY_MIN_NOFILE}" ] 2> /dev/null \
+		|| ulimit -n "${CI_PARITY_MIN_NOFILE}" 2> /dev/null || true
+	nofile="$(runuser -u "${RUNNER_USER}" -- bash -c 'ulimit -n' 2> /dev/null || true)"
+	[ "${nofile}" = "unlimited" ] || { [[ "${nofile}" =~ ^[0-9]+$ ]] && [ "${nofile}" -ge "${CI_PARITY_MIN_NOFILE}" ]; } || fail_boot ci_parity_nofile
+	mem_mb="$(awk '/^MemTotal:/ { print int($2 / 1024) }' /proc/meminfo 2> /dev/null || true)"
+	[[ "${mem_mb}" =~ ^[0-9]+$ ]] && [ "${mem_mb}" -ge "${CI_PARITY_MIN_MEM_MB}" ] || fail_boot ci_parity_memory
+	avail_mb="$(awk '/^MemAvailable:/ { print int($2 / 1024) }' /proc/meminfo 2> /dev/null || true)"
+	[[ "${avail_mb}" =~ ^[0-9]+$ ]] && [ "${avail_mb}" -ge "${CI_PARITY_MIN_AVAIL_MB}" ] || fail_boot ci_parity_memory_available
+	console "outcome=ci_parity_passed python=${series} node=${node_version} nofile=${nofile} mem_mb=${mem_mb} avail_mb=${avail_mb}"
+}
+
 self_check()
 {
 	local cmd free_gb
@@ -389,9 +513,16 @@ self_check()
 	runuser -u "${RUNNER_USER}" -- python3 -m venv /tmp/runner-boot-venv || fail_boot python_venv_failed
 	rm -rf /tmp/runner-boot-venv
 	gh --version > /dev/null || fail_boot gh_failed
+	# Validation pre-flight runs `docker compose config`; without the plugin
+	# docker reads `-f` as its own flag (TFMS run 50102802108).
+	docker compose version > /dev/null || fail_boot docker_compose_missing
+	command -v dockerd-rootless.sh > /dev/null || fail_boot docker_rootless_missing
 	free_gb="$(df --output=avail -BG / | tail -n 1 | tr -dc '0-9')"
 	[ "${free_gb:-0}" -ge "${MIN_FREE_DISK_GB}" ] || fail_boot "low_disk_${free_gb:-0}g"
 	[ "${JIT_CONFIG}" = "BAKE" ] || [[ "${JIT_CONFIG}" =~ ^[A-Za-z0-9+/=]{100,}$ ]] || fail_boot jit_config_invalid
+	if [ "${RUNNER_PROFILE}" = "ci" ]; then
+		ci_parity_check
+	fi
 }
 
 jit_repo()
@@ -440,6 +571,7 @@ main()
 	if [ "${baked}" = false ]; then
 		retry install_packages || fail_boot apt_install_failed
 		retry install_gh || fail_boot gh_install_failed
+		retry install_docker || fail_boot docker_install_failed
 	fi
 	systemctl enable --now docker > /dev/null 2>&1 || fail_boot docker_start_failed
 	create_runner_user || fail_boot runner_user_failed

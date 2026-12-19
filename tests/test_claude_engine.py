@@ -241,6 +241,17 @@ def test_engine_claude_label_beats_variables_and_forces_opus_high() -> None:
 	assert (resolved["model"], resolved["effort"]) == ("claude-opus-5-5", "high")
 
 
+def test_engine_claude_label_keeps_the_panel_reviewer_slot_model() -> None:
+	# Each review-panel Claude seat runs the model named by its slug (#11423),
+	# so the label must not turn the Sonnet seat into a second Opus seat.
+	labels = {"AI_ENGINE_LABELS": "ai:engine-claude"}
+	sonnet = _resolve("PANEL_REVIEWER", labels, model_hint="claude-sonnet-5-5", effort_hint="xhigh")
+	assert (sonnet["source"], sonnet["model"], sonnet["effort"]) == ("label:ai:engine-claude", "claude-sonnet-5-5", "high")
+	assert _resolve("PANEL_REVIEWER", labels, model_hint="claude-opus-5-5")["model"] == "claude-opus-5-5"
+	assert _resolve("PANEL_REVIEWER", labels, model_hint="z-ai/glm-5.3-flash")["model"] == "claude-opus-5-5"
+	assert _resolve("RETRO", labels, model_hint="claude-sonnet-5-5")["model"] == "claude-opus-5-5"
+
+
 def test_codex_label_wins_over_engine_claude_label() -> None:
 	resolved = _resolve("PLAN", {"AI_ENGINE_LABELS": '[{"name": "ai:engine-claude"}, {"name": "ai:codex"}]', "AI_ENGINE": "claude"})
 	assert (resolved["engine"], resolved["source"]) == ("codex", "label:ai:codex")
