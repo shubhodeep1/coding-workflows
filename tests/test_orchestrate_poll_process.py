@@ -17849,6 +17849,7 @@ def _standalone_final_ci_run_11530(
 	ci_conclusion: str = "failure",
 	env: dict[str, str] | None = None,
 	review_updated_minutes_ago: float = 5,
+	ci_created_minutes_ago: float = 3,
 ) -> dict:
 	"""Standalone ai:done issue #503, PR #418: green review, then final CI on the same head (issue #11530)."""
 	state = {
@@ -17893,8 +17894,8 @@ def _standalone_final_ci_run_11530(
 		"headBranch": "ai/issue-503",
 		"status": ci_status,
 		"conclusion": ci_conclusion,
-		"createdAt": _settling_iso_10503(3),
-		"startedAt": _settling_iso_10503(3),
+		"createdAt": _settling_iso_10503(ci_created_minutes_ago),
+		"startedAt": _settling_iso_10503(ci_created_minutes_ago),
 		"databaseId": _FINAL_CI_RUN_11530,
 	}
 	env_overrides = {"REVIEW_FINAL_CI_WORKFLOW": "ci.yml"}
@@ -17961,6 +17962,23 @@ def test_standalone_retrigger_review_dispatches_on_final_ci_failure_11530():
 	assert "STALL_RETRIGGER_REVIEW " not in baseline["stdout"]
 	assert len([d for d in baseline.get("review_dispatches", []) if d.get("pr_number") == 418]) == 1
 	assert len(result["api_calls"]) == len(baseline["api_calls"])
+
+
+def test_standalone_retrigger_review_dispatches_when_review_newer_than_failed_ci_11530():
+	# The incident shape: scripts/review_final_ci_failed.sh hands the head back
+	# to review after the final CI run failed, so the green review (created 40
+	# minutes ago) is newer than the failed CI run (created 45 minutes ago).
+	result = _standalone_final_ci_run_11530(ci_created_minutes_ago=45)
+	out = result["stdout"]
+	assert (
+		"STALL_RETRIGGER_REVIEW outcome=dispatched reason=final_ci_failed pr=418 "
+		f"head={_SETTLING_HEAD_10503} ci_run={_FINAL_CI_RUN_11530}"
+	) in out, out[-4000:] + result.get("stderr", "")[-4000:]
+	assert len([d for d in result.get("review_dispatches", []) if d.get("pr_number") == 418]) == 1
+	assert "reason=recent_review_success" not in out
+	standalone_state = _extract_latest_standalone_state(result["issues"]["503"]["comments"])
+	assert standalone_state is not None
+	assert standalone_state["final_ci_failed_redispatch_run_id"] == str(_FINAL_CI_RUN_11530)
 
 
 def test_standalone_retrigger_review_final_ci_failure_dispatches_once_11530():

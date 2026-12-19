@@ -26303,10 +26303,13 @@ _stall_retrigger_review_final_ci_enabled()
 #     bindings of _stall_review_settling_reason guard B (no grace window); it
 #     must be completed with conclusion=success. Wedged queued runs are
 #     ignored.
-# When both hold and the failed CI run was created at or after that review
-# run, prints the final-CI run id, unless that id equals
+# When both hold, prints the final-CI run id, in either creation order: the
+# review that scripts/review_final_ci_failed.sh dispatches after a failed
+# final CI run is newer than that run and is the incident's green review
+# (#11530), so no time order is required; the run-id marker below caps the
+# case at one dispatch per failed run. When that id equals
 # last_dispatched_run (the standalone state's
-# final_ci_failed_redispatch_run_id): then it prints nothing and logs
+# final_ci_failed_redispatch_run_id), it prints nothing and logs
 # `STALL_RETRIGGER_REVIEW outcome=skipped reason=already_dispatched ...` on
 # stderr (stdout is the return value).
 # Requires the final-CI workflow (_OPP_STALL_MERGE_FINAL_CI_WORKFLOW; empty in
@@ -26402,7 +26405,6 @@ _stall_final_ci_failed_review_redispatch_run()
 		| if $ci != null and $rv != null
 		     and $ci.status == "completed" and $ci.conclusion == "failure"
 		     and $rv.status == "completed" and $rv.conclusion == "success"
-		     and $ci.created >= $rv.created
 		  then ($ci.id | tostring)
 		  else empty end
 	' 2>/dev/null || true)"
