@@ -855,8 +855,12 @@ def test_a_cancelled_jobs_unuploaded_log_tail_is_logged_whole() -> None:
 	name = "do-runner-digital-pa-00000001"
 	tail = "Mem: 7900 7800 100\n" + "\n".join(f"step output line {index}" for index in range(60))
 	assert h.scaler.handle_boot_report(name, boot_report_token("s", name), {"result": "runner_exited", "reason": "job_log_unuploaded", "exit_code": 0, "diag": tail}) == (202, "recorded")
-	logged = h.outcomes("job_log_tail")[0]
-	assert logged["droplet"] == name and "step output line 59" in logged["tail"] and len(logged["tail"]) > 200
+	parts = h.outcomes("job_log_tail")
+	assert len(parts) > 1 and all(part["droplet"] == name for part in parts)
+	assert [part["part"] for part in parts] == list(range(1, len(parts) + 1))
+	assert all(len(part["text"]) <= 190 for part in parts)
+	joined = "".join(part["text"] for part in parts)
+	assert joined.endswith("step output line 59") and "Mem: 7900" in joined
 	# An ordinary runner exit logs no tail line.
 	h.scaler.handle_boot_report(name, boot_report_token("s", name), {"result": "runner_exited", "reason": "runner_exit_0", "exit_code": 0, "diag": "done"})
-	assert len(h.outcomes("job_log_tail")) == 1
+	assert len(h.outcomes("job_log_tail")) == len(parts)

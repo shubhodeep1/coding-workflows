@@ -629,4 +629,7 @@ def test_a_cancelled_jobs_unuploaded_log_pages_are_reported_before_power_off() -
 	main = TEXT[TEXT.index("main()"):]
 	report = main.index("boot_report runner_exited job_log_unuploaded")
 	assert main.index('boot_report runner_exited "runner_exit_${rc}"') < report < main.index("shutdown -h now")
-	assert '"${RUNNER_DIR}"/_diag/pages/*.log' in main and "oom-kill" in main
+	assert '"${RUNNER_DIR}"/_diag/pages/*.log' in main and "oom-kill" in main and "cat /tmp/runner-ps.log" in main
+	# The process snapshot runs beside the job, masks credentials and stops with it.
+	assert main.index('ps -u "${RUNNER_USER}" -o pid,etimes') < main.index("exec ./run.sh") < main.index('kill "${ps_watch}"')
+	assert "--jitconfig <redacted>" in main and "{32,}/<redacted>/g" in main
