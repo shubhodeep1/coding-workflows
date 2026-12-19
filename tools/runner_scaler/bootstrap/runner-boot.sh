@@ -612,10 +612,12 @@ main()
 	# One job, then exit: a JIT runner is ephemeral by construction.
 	# Every 5 min, snapshot the runner user's processes, oldest first, and the top
 	# CPU users (long tokens masked), so
-	# a job that hangs until its timeout shows what it was stuck in.
+	# a job that hangs until its timeout shows what it was stuck in. The mask runs
+	# before the cut, so a token crossing column 160 is masked whole, and `|| true`
+	# keeps a SIGPIPE from `head` (pipefail) from skipping the publish.
 	( while sleep 300; do
-		{ { date -u +%FT%TZ; ps -u "${RUNNER_USER}" -o pid,etimes,pcpu,rss,args --sort=-etimes | head -n 18; ps -eo pid,pcpu,rss,args --sort=-pcpu | head -n 5; } | cut -c1-160 \
-			| sed -E 's/--jitconfig [^ ]+/--jitconfig <redacted>/; s/[A-Za-z0-9+\/=_-]{32,}/<redacted>/g'; } > /tmp/runner-ps.log.tmp 2>&1 \
+		{ { date -u +%FT%TZ; ps -u "${RUNNER_USER}" -o pid,etimes,pcpu,rss,args --sort=-etimes | head -n 18 || true; ps -eo pid,pcpu,rss,args --sort=-pcpu | head -n 5 || true; } \
+			| sed -E 's/--jitconfig [^ ]+/--jitconfig <redacted>/; s/[A-Za-z0-9+\/=_-]{32,}/<redacted>/g' | cut -c1-160; } > /tmp/runner-ps.log.tmp 2>&1 \
 			&& mv -f /tmp/runner-ps.log.tmp /tmp/runner-ps.log
 	done ) > /dev/null 2>&1 &
 	local ps_watch=$!
@@ -654,12 +656,16 @@ main()
 	local job_pages
 	job_pages="$(ls -t "${RUNNER_DIR}"/_diag/pages/*.log 2> /dev/null | head -n 1 || true)"
 	if [ -n "${job_pages}" ]; then
+		# boot_report keeps the last 4000 bytes: the process snapshot goes first,
+		# capped at 1200, so the kernel (5 x 200), memory, disk and page-tail
+		# (8 x 200) lines always fit.
 		{
-			dmesg 2> /dev/null | grep -i -E 'out of memory|oom-kill|killed process|hung_task' | tail -n 5
+			cat /tmp/runner-ps.log 2> /dev/null | head -c 1200
+			echo
+			dmesg 2> /dev/null | grep -i -E 'out of memory|oom-kill|killed process|hung_task' | tail -n 5 | cut -c1-200
 			free -m | sed -n 2p
 			df -h / | tail -n 1
 			tail -n 8 "${job_pages}" | cut -c1-200
-			cat /tmp/runner-ps.log 2> /dev/null
 		} > /tmp/runner-job-tail.log 2>&1 || true
 		boot_report runner_exited job_log_unuploaded "${rc}" /tmp/runner-job-tail.log
 	fi

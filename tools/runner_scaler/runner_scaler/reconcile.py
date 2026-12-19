@@ -330,6 +330,12 @@ class Scaler:
 			return self._handle_ci_event(payload, job)
 		label = self._job_label(job)
 		if label is None or not isinstance(job.get("id"), int):
+			# A size-like label the scaler does not serve (not yet in
+			# RUNNER_SCALER_SIZE_LABELS, or its entry was rejected): its job waits in
+			# GitHub's queue with no droplet, so say so instead of dropping it silently.
+			asked = job.get("labels") if isinstance(job, dict) else None
+			if payload.get("action") == "queued" and isinstance(asked, list) and len(asked) == 1 and isinstance(asked[0], str) and asked[0].startswith(f"{self.config.label}-") and not asked[0].startswith(f"{self.config.label}-ci-"):
+				self.log("skipped", reason="label_not_served", repo=repo, label=asked[0][:60], job=job.get("id"))
 			return "ignored_label"
 		pool = self._pool(repo, label)
 		job_id = int(job["id"])
@@ -418,10 +424,13 @@ class Scaler:
 		exit_code = exit_code if isinstance(exit_code, int) and not isinstance(exit_code, bool) else None
 		diag = " ".join(str(payload.get("diag") or "").split())[-1500:]
 		report = {"result": str(payload["result"]), "reason": reason, "exit_code": exit_code, "diag": diag}
-		with self._lock:
-			if droplet not in self.boot_reports and len(self.boot_reports) >= MAX_BOOT_REPORTS:
-				self.boot_reports.pop(next(iter(self.boot_reports)))
-			self.boot_reports[droplet] = report
+		# job_resources and job_log_unuploaded follow the runner_exited report and
+		# are logged whole below: they must not replace the exit reason in the store.
+		if reason not in ("job_resources", "job_log_unuploaded"):
+			with self._lock:
+				if droplet not in self.boot_reports and len(self.boot_reports) >= MAX_BOOT_REPORTS:
+					self.boot_reports.pop(next(iter(self.boot_reports)))
+				self.boot_reports[droplet] = report
 		self.log("boot_report", droplet=droplet, result=report["result"], reason=reason, exit_code=exit_code, diag=diag[-200:] or None)
 		if reason == "job_resources":
 			# key=value usage of the job a droplet ran (runner-boot.sh
@@ -505,8 +514,9 @@ class Scaler:
 		# Busy runners show where the work is now, even right after a restart,
 		# when the job history is still empty. Size-label runners are not the
 		# warm pool's work.
-		sized_prefixes = tuple(f"{label}-" for label in self.size_by_label)
-		busy = {repo: sum(1 for name, item in (runners or {}).items() if item.get("busy") and not (sized_prefixes and name.startswith(sized_prefixes))) for repo, runners in runners_by_repo.items()}
+		# Matched on `<label>-<repo slug>-`, the full name prefix _create gives a
+		# size-label droplet, so a size label cannot swallow base runner names.
+		busy = {repo: sum(1 for name, item in (runners or {}).items() if item.get("busy") and not name.startswith(tuple(f"{label}-{repo_slug(repo)}-" for label in self.size_by_label))) for repo, runners in runners_by_repo.items()}
 		targets = self._warm_targets(now, busy)
 		warm_kept = {repo: 0 for repo in self.config.repos}
 		trial_in_flight = False

@@ -1276,3 +1276,37 @@ def test_a_droplet_tagged_with_an_unconfigured_label_is_left_to_the_lifetime_rul
 	h.clock.advance(h.config.max_lifetime_minutes * 60 + 1)
 	dropped.reconcile()
 	assert not h.do.droplets
+
+
+def test_a_job_on_an_unserved_size_label_is_logged_not_dropped_silently() -> None:
+	h = Harness(size_labels=SIZE_LABELS)
+	assert h.queue(1, labels=["do-runner-8gb"]) == "ignored_label"
+	assert [f["label"] for f in h.outcomes("skipped") if f.get("reason") == "label_not_served"] == ["do-runner-8gb"]
+	# Other labels, and the per-run CI labels, stay silent.
+	h.queue(2, labels=["ubuntu-latest"])
+	h.queue(3, labels=["do-runner-ci-7"])
+	assert len([f for f in h.outcomes("skipped") if f.get("reason") == "label_not_served"]) == 1
+
+
+def test_job_reports_do_not_replace_the_stored_runner_exit_report() -> None:
+	h = Harness(public_url=PUBLIC_URL)
+	name = "do-runner-digital-pa-00000001"
+	token = boot_report_token("s", name)
+	h.scaler.handle_boot_report(name, token, {"result": "runner_exited", "reason": "runner_exit_1", "exit_code": 1, "diag": "exit"})
+	h.scaler.handle_boot_report(name, token, {"result": "runner_exited", "reason": "job_resources", "exit_code": 0, "diag": "job=poll secs=5"})
+	h.scaler.handle_boot_report(name, token, {"result": "runner_exited", "reason": "job_log_unuploaded", "exit_code": 1, "diag": "tail"})
+	assert h.scaler.boot_reports[name]["reason"] == "runner_exit_1"
+
+
+def test_a_size_label_that_prefixes_a_repo_slug_keeps_base_runners_in_the_busy_count() -> None:
+	h = Harness(size_labels=(("do-runner-digital", "s-2vcpu-4gb"),))
+	h.queue(1)
+	h.scaler.reconcile()
+	base = h.do.names()[0]
+	assert base.startswith("do-runner-digital-pa-")
+	h.github.register(REPO, base, busy=True)
+	busy_seen: list[dict] = []
+	original = h.scaler._warm_targets
+	h.scaler._warm_targets = lambda now, busy: busy_seen.append(dict(busy)) or original(now, busy)
+	h.scaler.reconcile()
+	assert busy_seen and busy_seen[-1].get(REPO) == 1

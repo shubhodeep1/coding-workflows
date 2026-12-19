@@ -987,3 +987,19 @@ def test_rebake_bakes_on_the_bake_size_when_the_app_sets_one() -> None:
 	rebake = (Path(__file__).resolve().parents[1] / "tools/runner_scaler/bootstrap/rebake.sh").read_text(encoding="utf-8")
 	main = rebake[rebake.index("main()"):]
 	assert main.index("spec_field RUNNER_SCALER_BAKE_SIZE") < main.index('SIZE="${bake_size:-${SIZE}}"') < main.index('log "ref=${ref}')
+
+
+def test_env_gap_counts_size_label_jobs_as_droplet_jobs() -> None:
+	gap = _env_gap()
+	assert gap.is_droplet({"labels": ["do-runner"]}) and gap.is_droplet({"labels": ["do-runner-4gb"]}) and gap.is_droplet({"labels": ["do-runner-16gb"]})
+	assert not gap.is_droplet({"labels": ["do-runner-ci-123"]}) and not gap.is_droplet({"labels": ["ubuntu-latest"]}) and not gap.is_droplet({})
+
+
+def test_the_job_tail_report_keeps_the_kernel_memory_and_page_lines_in_its_4000_bytes() -> None:
+	main = TEXT[TEXT.index("main()"):]
+	block = main[main.index('if [ -n "${job_pages}" ]; then'):main.index("boot_report runner_exited job_log_unuploaded")]
+	# The capped snapshot comes first, so boot_report's last-4000-byte cut keeps the rest.
+	assert "cat /tmp/runner-ps.log 2> /dev/null | head -c 1200" in block
+	assert block.index("head -c 1200") < block.index("dmesg") < block.index("free -m") < block.index('tail -n 8 "${job_pages}"')
+	# The token mask runs before the 160-column cut.
+	assert main.index("s/[A-Za-z0-9+") < main.index("| cut -c1-160")

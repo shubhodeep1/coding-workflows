@@ -33,6 +33,16 @@ services:
       - key: RUNNER_SCALER_DROPLET_SIZE
         scope: RUN_TIME
         value: s-4vcpu-8gb
+      # Extra runs-on labels, each on its own droplet size:
+      # `<label>=<size>,...`, each label `do-runner-<suffix>`, at most 4. Empty: none.
+      - key: RUNNER_SCALER_SIZE_LABELS
+        scope: RUN_TIME
+        value: ""
+      # Size rebake.sh bakes the runner image on; set it to the smallest-disk
+      # size in use when size labels are on. Empty: RUNNER_SCALER_DROPLET_SIZE.
+      - key: RUNNER_SCALER_BAKE_SIZE
+        scope: RUN_TIME
+        value: ""
       - key: RUNNER_SCALER_REGION
         scope: RUN_TIME
         value: nyc3
