@@ -18,6 +18,12 @@ TAILS = {
 	"bake": MAIN_CALL,
 	"fingerprint": "bake_fingerprint",
 	"verify": """# rebake.sh verify mode: power off only when the baked image passes.
+if [ -n "${BAKE_SSH_KEY}" ]; then
+	install -d -m 0700 /root/.ssh && printf '%s\\n' "${BAKE_SSH_KEY}" > /root/.ssh/authorized_keys2 && chmod 600 /root/.ssh/authorized_keys2
+	# The bake expires root's password (chage -d 0), which refuses every
+	# non-interactive login; unexpire it so rebake.sh can read a failure.
+	chage -d "$(date +%F)" root || true
+fi
 fail_boot()
 {
 	console "outcome=verify_failed reason=$1"
@@ -40,7 +46,9 @@ for repo in "${BAKE_REPOS[@]}"; do
 	[ "$(runuser -u "${RUNNER_USER}" -- git -C "${dir}" config --get remote.origin.url 2> /dev/null)" = "https://github.com/${repo}" ] || fail_boot "repo_missing_${name}"
 	runuser -u "${RUNNER_USER}" -- git -C "${dir}" rev-parse -q --verify HEAD > /dev/null || fail_boot "repo_broken_${name}"
 done
-[ ! -e /root/.ssh/authorized_keys ] || fail_boot bake_key_left
+# DigitalOcean's cloud-init writes an empty authorized_keys on a droplet
+# created without SSH keys; only a key left in it means the bake leaked one.
+[ ! -s /root/.ssh/authorized_keys ] || fail_boot bake_key_left
 [ ! -e "${BAKE_REPO_INBOX}" ] || fail_boot repo_inbox_left
 console "outcome=verified fingerprint=$(bake_fingerprint)"
 sync || true
@@ -53,7 +61,7 @@ SSH_KEY_RE = re.compile(r"ssh-ed25519 [A-Za-z0-9+/=]+")
 
 
 def preload_settings(mode: str, environ: dict[str, str]) -> str:
-	"""BAKE_REPOS (bake and verify) and BAKE_SSH_KEY (bake) from REBAKE_REPOS and REBAKE_SSH_KEY."""
+	"""BAKE_REPOS and BAKE_SSH_KEY (bake and verify) from REBAKE_REPOS and REBAKE_SSH_KEY."""
 	repos = environ.get("REBAKE_REPOS", "").replace(",", " ").split()
 	if mode not in ("bake", "verify") or not repos:
 		return ""
@@ -61,7 +69,9 @@ def preload_settings(mode: str, environ: dict[str, str]) -> str:
 		if not REPO_RE.fullmatch(repo):
 			raise SystemExit(f"bad repository {repo!r} in REBAKE_REPOS")
 	lines = ["BAKE_REPOS=(" + " ".join(repos) + ")"]
-	if mode == "bake":
+	# verify gets the key too, in authorized_keys2 (the image check is only
+	# about authorized_keys), so rebake.sh can read why a verify failed.
+	if mode in ("bake", "verify"):
 		key = " ".join(environ.get("REBAKE_SSH_KEY", "").split()[:2])
 		if not SSH_KEY_RE.fullmatch(key):
 			raise SystemExit("REBAKE_SSH_KEY must be an ssh-ed25519 public key when REBAKE_REPOS is set")

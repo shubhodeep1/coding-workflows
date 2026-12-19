@@ -668,7 +668,8 @@ def resolve_role(
 	Model (D3): ``model_hint`` (the role's existing model variable) when it
 	starts with ``claude-``, else the role's Claude default. Effort (D3): the
 	role's existing reasoning value mapped by ``normalize_effort``. The
-	``ai:engine-claude`` label forces the default model at ``high``.
+	``ai:engine-claude`` label forces the default model at ``high``, except
+	that ``PANEL_REVIEWER`` keeps a ``claude-`` hint (its panel slot's model).
 	``AI_ENGINE_READ_ONLY=true`` narrows any role's profile to read; no other
 	value can widen a read-default role.
 	"""
@@ -697,12 +698,16 @@ def resolve_role(
 			warnings.append(f"invalid {name}={raw[:40]!r} ignored")
 	if not engine:
 		engine, source = defaults["engine"], "default"
+	hint = (model_hint or "").strip()
+	hint_is_claude_model = hint.startswith("claude-") and bool(MODEL_RE.match(hint))
 	if source == f"label:{LABEL_ENGINE_CLAUDE}":
-		model = config["default_model"]
+		# A review-panel slot takes its model from its slug (#11423: the Opus
+		# and Sonnet seats), so the label keeps a valid claude- hint there
+		# instead of running every Claude seat on the default model.
+		model = hint if role == "PANEL_REVIEWER" and hint_is_claude_model else config["default_model"]
 		effort = "high"
 	else:
-		hint = (model_hint or "").strip()
-		model = hint if hint.startswith("claude-") and MODEL_RE.match(hint) else defaults["claude_model"]
+		model = hint if hint_is_claude_model else defaults["claude_model"]
 		effort = normalize_effort(effort_hint, config["default_effort"])
 	return {
 		"role": role,

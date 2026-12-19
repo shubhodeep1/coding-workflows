@@ -46,6 +46,29 @@ ACTIONLINT_CONFIG = REPO_ROOT / ".github" / "actionlint.yaml"
 PINNED_RUNNER_LABEL = "ubuntu-26.04"
 FLOATING_RUNNER_LABEL = "ubuntu-latest"
 CI_RUNS_ON_EXPRESSION = "${{ inputs.runner_image || '" + PINNED_RUNNER_LABEL + "' }}"
+# Issue #11421 (owner decision Q152 A, Q154 B): the read-only test jobs of a
+# same-repository final CI ask for the per-run runner-scaler label while
+# CI_SELF_HOSTED_ENABLED is true; every re-run (attempt > 1), push, schedule
+# and canary run stays on the pin. Byte-identical on every routed job.
+CI_ROUTED_JOBS = (
+	"static-checks",
+	"tests-hooks-and-orchestrator",
+	"tests-heal-plan-and-validation",
+	"tests-promote-stall-and-review",
+	"tests-release-and-log-analysis",
+	"orchestrate-poll",
+	"tests-system-python",
+	"tests-sandbox-python",
+	"tests-sync-quick",
+	"tests-main-delta",
+	"tests-main-delta-shards",
+)
+CI_HOSTED_ONLY_JOBS = ("lint", "budget-watch", "final-ci-failed")
+CI_ROUTED_RUNS_ON_EXPRESSION = (
+	"${{ inputs.runner_image || (vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows'"
+	" && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && inputs.pr_number"
+	" && inputs.self_hosted == 'true' && format('do-runner-ci-{0}', github.run_id)) || '" + PINNED_RUNNER_LABEL + "' }}"
+)
 CANARY_JOB_ID = "runner-image-canary"
 CANARY_USES = "./.github/workflows/ci.yml"
 CANARY_SMOKE_STEP_NAME = "Runner-image canary system python smoke"
@@ -222,8 +245,43 @@ def test_ci_runs_on_defaults_to_the_pin() -> None:
 	assert runner_input.get("default") == ""
 	jobs = _jobs(doc)
 	assert jobs, "ci.yml has no jobs"
-	wrong = {job_id: job.get("runs-on") for job_id, job in jobs.items() if job.get("runs-on") != CI_RUNS_ON_EXPRESSION}
-	assert not wrong, f"every ci.yml job must use runs-on: {CI_RUNS_ON_EXPRESSION}; found {wrong}"
+	assert set(CI_ROUTED_JOBS) <= set(jobs) and set(CI_HOSTED_ONLY_JOBS) <= set(jobs)
+	wrong = {
+		job_id: job.get("runs-on") for job_id, job in jobs.items()
+		if job.get("runs-on") != (CI_ROUTED_RUNS_ON_EXPRESSION if job_id in CI_ROUTED_JOBS else CI_RUNS_ON_EXPRESSION)
+	}
+	assert not wrong, (
+		f"ci.yml jobs {CI_ROUTED_JOBS} must use runs-on: {CI_ROUTED_RUNS_ON_EXPRESSION}, every other job "
+		f"runs-on: {CI_RUNS_ON_EXPRESSION}; found {wrong}"
+	)
+	for job_id in CI_HOSTED_ONLY_JOBS:
+		assert jobs[job_id].get("runs-on") == CI_RUNS_ON_EXPRESSION, f"{job_id} must stay GitHub-hosted"
+
+
+def test_ci_droplet_routed_jobs_hold_no_secret_or_write_scope() -> None:
+	"""Issue #11421: a routed job runs untrusted test code on a droplet, so it reads no secret and writes nothing."""
+	doc = _load(CI_WORKFLOW)
+	jobs = _jobs(doc)
+	assert doc.get("permissions") is None or all(level != "write" for level in (doc.get("permissions") or {}).values())
+	for job_id in CI_ROUTED_JOBS:
+		job = jobs[job_id]
+		assert not SECRET_EXPRESSION_RE.search(json.dumps(job)), f"routed ci.yml job {job_id} must not reference secrets."
+		permissions = job.get("permissions")
+		assert isinstance(permissions, dict) and permissions, (
+			f"routed ci.yml job {job_id} needs an explicit read-only permissions block (the default token may write)"
+		)
+		assert all(level in ("read", "none") for level in permissions.values()), (
+			f"routed ci.yml job {job_id} must hold no write scope, got {permissions}"
+		)
+
+
+def test_ci_self_hosted_input_defaults_off() -> None:
+	dispatch = _on(_load(CI_WORKFLOW)).get("workflow_dispatch") or {}
+	self_hosted = (dispatch.get("inputs") or {}).get("self_hosted")
+	assert isinstance(self_hosted, dict), "ci.yml workflow_dispatch must declare the self_hosted input"
+	assert self_hosted.get("type") == "string"
+	assert self_hosted.get("required") in (False, None)
+	assert self_hosted.get("default") == "false"
 
 
 def test_canary_smoke_runs_system_python_before_setup_python() -> None:

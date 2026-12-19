@@ -1383,7 +1383,19 @@ jobs:
               --remove-label 'ai:planning' --remove-label 'ai:awaiting-approval' \
               --remove-label 'ai:implementing' --remove-label 'ai:done' >/dev/null 2>&1 || true
           else
-            GH_RETRY_IDEMPOTENT=true gh_retry gh api -X POST "repos/${{ github.repository }}/issues/${ISSUE_NUMBER}/labels" -f labels[]='ai:clarification' >/dev/null
+            # Issue #11453 (run 50094051533): the REST labels POST failed on all
+            # 5 attempts with `unexpected end of JSON input`. Fall back to one
+            # other path, gh issue edit (GraphQL), which gh_retry still retries
+            # with its normal attempt budget. The step still fails when both
+            # paths fail, because later steps rely on ai:clarification.
+            if ! GH_RETRY_IDEMPOTENT=true gh_retry gh api -X POST "repos/${{ github.repository }}/issues/${ISSUE_NUMBER}/labels" -f labels[]='ai:clarification' >/dev/null; then
+              echo "::warning::Adding ai:clarification to issue #${ISSUE_NUMBER} through the REST labels endpoint failed; retrying through gh issue edit."
+              if ! gh_retry gh issue edit "${ISSUE_NUMBER}" --repo "${{ github.repository }}" --add-label 'ai:clarification' >/dev/null; then
+                echo "::error::Could not add ai:clarification to issue #${ISSUE_NUMBER} through the REST labels endpoint or gh issue edit"
+                exit 1
+              fi
+              echo "::notice::ai:clarification added to issue #${ISSUE_NUMBER} through the gh issue edit fallback"
+            fi
           fi
 
       - name: Orchestrator-managed fast path
