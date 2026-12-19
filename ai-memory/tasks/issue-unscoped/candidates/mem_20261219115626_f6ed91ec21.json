@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_orchestrate_poll_process.py:413-430 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: Final CI on head fd920d8a345b is red because poller subprocess tests (test_security_hold_records_held_since_once_per_episode, test_ensure_label_exists_avoids_repo_label_get_probe_and_accepts_already_exists) hit the 180s timeout (raise near line 425) and delta shards 2 and 5 ran out of time.\n  WHY: The failures map to no hunk in this PR (the poller hangs after POLL_PROGRESS, in a path the parser-fallback hunks never execute), so the reviewers consider them runner-load timeouts that need a re-run. Severity is NIT in all sources. Confidence ranges from 3 to 4, and the highest is used.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/test_orchestrate_poll_process.py:425 | severity=low | confidence=3\n  PROBLEM: Final CI on head fd920d8a345b is red. Two system-python shards (14, 24) hit the 180s poller timeout, delta shards 2 and 5 ran out of time, and `lint` fails as a roll-up.\n  WHY: It maps to no hunk in the PR. The hang comes after POLL_PROGRESS, in record_poll_progress_if_advanced (scripts/orchestrate_poll_process.sh line 5145), which is unchanged. The failed jobs need a re-run, and there is no code edit to make. Source severity: NIT.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tests/test_orchestrate_poll_process.py:413-430 | severity=low | confidence=4\n  PROBLEM: The current PR head has failing CI checks. The two poller tests exceeded the subprocess timeout, and delta shards 2 and 5 also timed out.\n  WHY: The helper raises after the poller subprocess exceeds 180 seconds. The poller reached POLL_PROGRESS but did not exit. The failures are not mapped to a parser-fallback diff hunk, but they leave CI red. Source severity: NIT.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_orchestrate_poll_process.py:425 | severity=low | confidence=3\n  PROBLEM: Final CI on head fd920d8a345b is red, but the failures map to no hunk in this PR. The poller hangs after POLL_PROGRESS inside record_poll_progress_if_advanced (scripts/orchestrate_poll_process.sh, ~line 5145), and the delta shards time out.\n  WHY: These are runner-load-class timeouts, not a defect in the diff, and the editor can only clear them by re-running the failed jobs. Source severity: NIT.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "2a7b2744d973d0e6a5e9c62a04787da35a8725a23bed6d008c98b9c731f65cd8",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11337,
+    "run_id": "50479485475",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50479485475",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261219115626_f6ed91ec21",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11337,
+    "run_id": "50479485475"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-19T11:56:26Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
