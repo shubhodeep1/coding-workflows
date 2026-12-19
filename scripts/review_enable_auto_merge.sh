@@ -95,6 +95,20 @@ review_enable_auto_merge_open_guard()
 	if [ "${PR_MERGE_OPEN_GUARD_REASON:-}" = "pr_closed" ]; then
 		_pr_merge_open_guard_release_lease "${PR_NUMBER}" "${_orch_pr_base_ref:-${PR_MERGE_OPEN_GUARD_BASE_REF:-}}" || true
 	fi
+	# Issue #11511: an unreadable PR state (pr_state_unavailable, e.g. GH_PAT
+	# budget at 0) is a transient read failure; mark the head so the
+	# merge-train poll tick retries the merge (_mt_final_ci_merge_resume)
+	# instead of waiting for a review run that may never come. Closed, merged,
+	# draft and moved heads are final answers and are never marked. Without
+	# the library there is no mark function: fail closed, no mark.
+	if [ "${PR_MERGE_OPEN_GUARD_REASON:-}" = "pr_state_unavailable" ] \
+		&& type _pr_final_ci_merge_pending_mark >/dev/null 2>&1; then
+		PR_FINAL_CI_MERGE_PENDING_OUTCOME=""
+		_pr_final_ci_merge_pending_mark "${PR_NUMBER}" "${INITIAL_HEAD_SHA}" open_guard_unavailable || true
+		if [ "${PR_FINAL_CI_MERGE_PENDING_OUTCOME:-}" != "marked" ]; then
+			echo "::warning::PR #${PR_NUMBER}: the PR state was unreadable and the retry marker was not written (${PR_FINAL_CI_MERGE_PENDING_OUTCOME:-unknown}); only a new review run retries the merge."
+		fi
+	fi
 	echo "Auto-merge not enabled for PR #${PR_NUMBER}: ${PR_MERGE_OPEN_GUARD_REASON:-pr_state_unavailable} (phase $1). Nothing is merged."
 	exit 0
 }
