@@ -3870,25 +3870,43 @@ if args and args[0] == 'fetch':
 # heal probe's `git fetch --no-tags --quiet origin A B` fell through to real
 # git and fetched the sandbox's https://github.com/... origin with no timeout,
 # which hung poller tests until the 180s harness kill in CI. A pass-through
-# fetch/pull/push/ls-remote whose remote is a network URL now fails fast with
-# exit 128 (the outcome the fetch of the non-existent sandbox repo always had)
+# fetch/pull/push/ls-remote/clone whose remote is a network URL now fails fast
+# with exit 128 (the outcome the fetch of the non-existent sandbox repo had)
 # and is recorded under `git_network_blocked_calls`. Local-path and file://
 # remotes still reach real git, so tests passing a local origin_url keep
 # working. The multi-refspec parser is left as it is on purpose: emulating the
 # `--quiet` fetches would turn the heal probe's failing fetch into a clean
 # merge-tree result and change what the conflict tests exercise.
-_MOCK_GIT_NETWORK_SUBCOMMANDS = ('fetch', 'pull', 'push', 'ls-remote')
+# `clone` is guarded too: once the ai-memory `ls-remote` probe is refused,
+# ai_memory_lib falls back to a full `git clone <origin_url>`, which would
+# otherwise reach the network. Network URLs are scheme URLs and SCP-style
+# `[user@]host.tld:path` (a host ending in a letter TLD keeps refspecs such
+# as `main:main` or `v1.2:v1.2` out);
+# `push` reads `remote.<name>.pushurl` before `remote.<name>.url`.
+_MOCK_GIT_NETWORK_SUBCOMMANDS = ('fetch', 'pull', 'push', 'ls-remote', 'clone')
 if args and args[0] in _MOCK_GIT_NETWORK_SUBCOMMANDS and '--get-url' not in args[1:]:
 	import re as _mock_git_re
-	_mock_git_network_url_re = _mock_git_re.compile(r'^(?:(?:https?|ssh|git)://|[^/\s]+@[^:/\s]+:)')
+	_mock_git_network_url_re = _mock_git_re.compile(
+		r'^(?:(?:https?|ssh|git)://|[^/\s]+@[^:/\s]+:|[^/\s@:]+\.[A-Za-z][A-Za-z0-9-]*:(?!//))'
+	)
+	_mock_git_cwd = '.'
+	for _mock_git_opt_index in range(0, len(global_opts) - 1, 2):
+		if global_opts[_mock_git_opt_index] == '-C':
+			_mock_git_cwd = os.path.join(_mock_git_cwd, global_opts[_mock_git_opt_index + 1])
 
 	def _mock_git_configured_remote_url(remote_name):
-		looked_up = subprocess.run(
-			[real_git, *global_opts, 'config', '--get', f'remote.{remote_name}.url'],
-			capture_output=True,
-			text=True,
-		)
-		return looked_up.stdout.strip() if looked_up.returncode == 0 else ''
+		config_keys = [f'remote.{remote_name}.url']
+		if args[0] == 'push':
+			config_keys.insert(0, f'remote.{remote_name}.pushurl')
+		for config_key in config_keys:
+			looked_up = subprocess.run(
+				[real_git, *global_opts, 'config', '--get', config_key],
+				capture_output=True,
+				text=True,
+			)
+			if looked_up.returncode == 0 and looked_up.stdout.strip():
+				return looked_up.stdout.strip()
+		return ''
 
 	_mock_git_target_url = None
 	for _mock_git_token in args[1:]:
@@ -3901,7 +3919,7 @@ if args and args[0] in _MOCK_GIT_NETWORK_SUBCOMMANDS and '--get-url' not in args
 		if _mock_git_named_url:
 			_mock_git_target_url = _mock_git_named_url
 			break
-		if _mock_git_token.startswith(('/', './', '../')) or os.path.isdir(_mock_git_token):
+		if _mock_git_token.startswith(('/', './', '../')) or os.path.isdir(os.path.join(_mock_git_cwd, _mock_git_token)):
 			_mock_git_target_url = _mock_git_token
 			break
 		# Otherwise an option value (`--depth 1`) or a refspec: keep looking.
