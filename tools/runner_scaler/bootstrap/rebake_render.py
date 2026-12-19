@@ -20,6 +20,9 @@ TAILS = {
 	"verify": """# rebake.sh verify mode: power off only when the baked image passes.
 if [ -n "${BAKE_SSH_KEY}" ]; then
 	install -d -m 0700 /root/.ssh && printf '%s\\n' "${BAKE_SSH_KEY}" > /root/.ssh/authorized_keys2 && chmod 600 /root/.ssh/authorized_keys2
+	# The bake expires root's password (chage -d 0), which refuses every
+	# non-interactive login; unexpire it so rebake.sh can read a failure.
+	chage -d "$(date +%F)" root || true
 fi
 fail_boot()
 {
@@ -43,7 +46,9 @@ for repo in "${BAKE_REPOS[@]}"; do
 	[ "$(runuser -u "${RUNNER_USER}" -- git -C "${dir}" config --get remote.origin.url 2> /dev/null)" = "https://github.com/${repo}" ] || fail_boot "repo_missing_${name}"
 	runuser -u "${RUNNER_USER}" -- git -C "${dir}" rev-parse -q --verify HEAD > /dev/null || fail_boot "repo_broken_${name}"
 done
-[ ! -e /root/.ssh/authorized_keys ] || fail_boot bake_key_left
+# DigitalOcean's cloud-init writes an empty authorized_keys on a droplet
+# created without SSH keys; only a key left in it means the bake leaked one.
+[ ! -s /root/.ssh/authorized_keys ] || fail_boot bake_key_left
 [ ! -e "${BAKE_REPO_INBOX}" ] || fail_boot repo_inbox_left
 console "outcome=verified fingerprint=$(bake_fingerprint)"
 sync || true
