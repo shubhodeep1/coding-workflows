@@ -94,7 +94,10 @@ UNWIRED_KEYS = (
 # passed next to MERGE_LEASE_READY_GRANT_ENABLED by the merge-lease tick sites
 # (orchestrate_poll.yml, cancel_on_pr_close.yml, review_autofix.yml); its
 # default lives in scripts/review_merge_train.sh, so rule 5 checks that every
-# workflow site agrees.
+# workflow site agrees. MERGE_LEASE_WAITER_RECOVERY_ENABLED (issue #11227) is
+# passed next to STALL_MERGE_REQUIRED_CHECKS_ENABLED by the orchestrate_poll.yml
+# steps that run the standalone attempt_merge; it defaults in
+# scripts/pr_checks_lib.sh (_merge_lease_waiter_recovery_enabled).
 OPTIONAL_KEYS = (
 	"MERGE_LEASE_HOLD_LABELS",
 	"MERGE_LEASE_READY_GRANT_ENABLED",
@@ -103,6 +106,7 @@ OPTIONAL_KEYS = (
 	"MERGE_LEASE_INLINE_SYNC_ENABLED",
 	"MERGE_LEASE_SOURCE_ISSUE_GUARD_ENABLED",
 	"MERGE_LEASE_HOLDER_REDISPATCH_ENABLED",
+	"MERGE_LEASE_WAITER_RECOVERY_ENABLED",
 )
 
 # (workflow file name, step name, key) -> the only literal value accepted.
