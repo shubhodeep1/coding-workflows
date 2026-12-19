@@ -3,13 +3,13 @@
 
 - **Data gaps (read first).** Two repositories are **truncated**, so only part of their runs are listed: `shubhodeep1/tele-funtoken-msg-scoring` and `shubhodeep1/coding-workflows` (1,000 runs each, `page_limit_reached: true`). No repository failed. The run-logs folder `/home/runner/work/_temp/workflow-log-output` **does not exist in this sandbox** for the fourth window in a row, so no full log was readable. The collector also lost 6 tele-funtoken log archives to HTTP 404: 50522657643, 50516355188, 50510143077, 50503983784, 50497965818 and 50492175389. Every finding below comes from `analysis_context.json`, the `log_summary` fields and the current code. `insufficient_data` is false. Confidence: high.
 - **Most failures are still unreadable (Reliability 1 and 3).** 20 of the 33 failures were `not_selected`. That includes all 3 validate failures (50454053918, 50442591969, 50488998595) and the review checkout failure 50441947523, whose step already prints `REVIEW_HEAD_CHECKOUT`. Meanwhile 6 log slots went to archives that returned 404. On top of that, the Claude analysis call still gets no logs folder (`workflow-log-analysis.yml:2012-2013`). Impact: about 6 more failures get logs per window, and every selected log becomes readable. Confidence: high.
-- **CI failures already print a structured cause, but the collector ignores it (Reliability 4).** Four coding-workflows CI failures had parsed logs and still have no test identity:
+- **Most CI failures already print a structured cause, but the collector ignores it (Reliability 4).** Four coding-workflows CI failures had parsed logs and still have no test identity:
   - 50476706971: `main`, `orchestrate-poll (4)`
   - 50466309325 and 50466376222: `tests-main-delta-shards (2)` on two different PRs
   - 50498301762: `Release CI gate tests`
 
-  The steps already print `CI_SUBTEST_END … rc=` and `CI_MAIN_DELTA … outcome=fail reason=tests_failed|shard_timed_out`, and `scripts/collect_workflow_logs.py` parses neither. Fixing this is collector-only. Impact: all 4 become attributable. Confidence: high.
-- **Implement failures carry no failure class (Reliability 2).** Three implement runs failed at `Run Codex implementation`: 50490168426, 50497393667 and 50490328491. Their Claude telemetry shows 4–9 turns, $1.36 in total. The script picks one of six reasons (`implement_step_run_codex_implementation.sh:1502-1517`), but only prints it as free text in `::error::` (`:1638`). Impact: implement failures can be classified across windows. Confidence: high.
+  Three of the four steps already print a parseable line: the delta shards print `CI_MAIN_DELTA … outcome=fail reason=tests_failed|shard_timed_out`, and the orchestrate-poll step prints `::error::orchestrate-poll shard N failing tests: …` (`ci.yml:2578`). `scripts/collect_workflow_logs.py` parses none of them. The `Release CI gate tests` step prints no structured marker. Fixing the first three is collector-only. Impact: 3 of the 4 become attributable. Confidence: high.
+- **Implement failures carry no failure class (Reliability 2).** Three implement runs failed at `Run Codex implementation`: 50490168426, 50497393667 and 50490328491. Their Claude telemetry shows 4–9 turns, $1.36 in total. The script picks one of seven reasons (`implement_step_run_codex_implementation.sh:1502-1517`), but only prints it as free text in `::error::` (`:1638`). Impact: implement failures can be classified across windows. Confidence: high.
 - **Validate is still timing out on tele-funtoken (Reliability 5).** Six validate runs were cancelled at 11,103–11,104 s, which is the 180-minute job limit. They cover tracking issues 6790, 6797 and 6772, and all six are labelled `cancelled_before_first_step`. Inference: these timeouts are about 89% of the 74,897 sampled validate slot-seconds. Impact: each timeout names the step that was running. Confidence: medium.
 - **The multi-user-ai-agent poller hung for 5.2 h (Orchestrator 1).** Run 50418774555 ran 18,582 s and failed after `Configure git auth for memory helper clones`. The poll job has no job-level `timeout-minutes`, so the default is 360 minutes. That repo also had 19 poller cancellations this window, against 0 on 12-18. Inference: those are ticks superseded while the stuck run held the concurrency group. Impact: a hung tick would release the runner and the concurrency group after 2 h instead of up to 6 h. Confidence: medium-low, because the log archive was empty.
 
@@ -44,10 +44,10 @@ No speed recommendation passes the findings check this window. The critical path
   - CI re-sharding (processing report line 2004)
   - lane split (line 2301)
   - queue-time separation (line 2287)
-  - cadence retuning: line 800 records it as valid but risky and deferred. Dropped because this window adds no new evidence about cadence.
   - Semble index-cache restore (line 2329)
 
   This window brings no evidence that answers those reasons.
+- **Not re-raised (no evidence this window):** cadence retuning. Processing report line 800 records it as valid but risky and deferred, which is not a decision against it. This window adds no new evidence about cadence, so it is not re-raised and is not counted as dropped.
 
 ## Cost Optimizations
 
@@ -79,7 +79,7 @@ No cost recommendation passes the findings check. Assessment:
 |---|---|---|
 | copilot_pull_request_reviewer | 9 / 12 (75%) | Not an owned workflow; dropped (processing report lines 550, 2339) |
 | security_dependency_audit (fun-token) | 6 / 6 | Outside this repo; dropped (line 2335) |
-| ci (coding-workflows) | 5 failed + 14 cancelled / 136 | Attributable via R4 |
+| ci (all repos) | 8 failed + 14 cancelled / 136 | 5 failures are coding-workflows (R4 covers 3 of the 4 with logs); 3 are the fun-token Services CI failures in the next row |
 | validate | 3 failed + 6 cancelled / 14 | tele-funtoken 6790 / 6797 / 6772; binance 846 |
 | implement | 3 / 207 | All at `Run Codex implementation` (R2) |
 | orchestrate_poll | 3 / 840 | 50418774555 (5.2 h hang), 50378464011, 50377483775 (setup steps) |
@@ -105,14 +105,16 @@ No cost recommendation passes the findings check. Assessment:
 
   def _failure_log_priority(run: dict[str, Any]) -> int:
       conclusion = (run.get("conclusion") or "").lower()
-      short = _to_int(run.get("duration_seconds"), 0) <= LOG_SELECTION_SHORT_FAILURE_MAX_SECONDS
+      duration = _to_int(run.get("duration_seconds"), 0)
+      # 0 also means unknown timestamps (build_run_row :1588-1590); keep those at normal priority
+      short = 0 < duration <= LOG_SELECTION_SHORT_FAILURE_MAX_SECONDS
       return 1 if conclusion == "startup_failure" or short else 0
 
   failed_runs = sorted(_sort_runs_by_created_desc([...]), key=_failure_log_priority)
   # same wrap for error_runs (:1943)
   ```
 - **Impact.** About 6 more real failures get logs per window. Here that would be the 3 validate failures, whose `VALIDATE_ENFORCE` line feeds `validation_summary`, plus the review checkout failure. It also saves about 6 archive calls that return 404 (§14).
-- **Risk and fail-open.** Low. Short failures are still selected when slots remain, and no API calls are added.
+- **Risk and fail-open.** Low. Short failures are still selected when slots remain, and no API calls are added. A failure with missing timestamps (duration 0) keeps normal priority.
 - Finding check: recurring — processing report line 1541 recorded the zero-second item as `already-implemented — in part` (404 classification and `startup_failure`). This window still loses 6 slots to 404 archives, and the recency-only sort is unchanged at `collect_workflow_logs.py:1836-1842`.
 
 **R2: Emit a structured implement exit class and carry it into the run row** (new diagnostic logging)
@@ -125,11 +127,12 @@ No cost recommendation passes the findings check. Assessment:
   | 50490328491 | tele-funtoken, issue 6847 | 484 s | 4 | 15.6 s | memory `push_retries_max` 2 |
 
   None of the rows says why the run failed. Inference: 4 short turns fits a deliberate bail (`BLOCKED` or `request_user_input`) better than 5 exhausted attempts.
-- **Root cause.** The script computes six failure reasons at `scripts/implement_step_run_codex_implementation.sh:1502-1517`:
+- **Root cause.** The script computes seven failure reasons at `scripts/implement_step_run_codex_implementation.sh:1502-1517`:
   - attempts exhausted
   - `request_user_input`
   - `BLOCKED`
-  - prompt too long
+  - prompt too long, terminal (`:1509`: "retrying the same prompt cannot succeed")
+  - context overflow in a resumed session, retryable (`:1511`: "a fresh re-run may succeed")
   - stuck in exploration
   - all accounts crashed
 
@@ -138,7 +141,8 @@ No cost recommendation passes the findings check. Assessment:
   1. Set one fixed token in each `diag_reason` branch and print it just before `:1638`. The names `IMPLEMENT_EXIT` and `implement_exit_class` are unused in the repo; `IMPLEMENT_FAILURE_TG_LEVEL` is a different identifier.
      ```bash
      implement_exit_class=attempts_exhausted   # set alongside each diag_reason branch:
-     # request_user_input | blocked | prompt_too_long | stuck_exploration | all_accounts_crashed
+     # request_user_input | blocked | prompt_too_long | prompt_too_long_resumed | stuck_exploration | all_accounts_crashed
+     # prompt_too_long (:1509) is terminal; prompt_too_long_resumed (:1511) is retryable, so keep them apart
      echo "IMPLEMENT_EXIT class=${implement_exit_class} attempt=${attempt} max_attempts=${max_attempts} engine=$(printf '%s' "${implement_engine_name}" | tr 'A-Z' 'a-z')"
      ```
   2. Parse it in the collector, next to `_apply_validation_summary_from_full_logs` (`collect_workflow_logs.py:2447`), using an anchored allowlist regex that writes `run["implement_exit"] = {"class", "attempt", "max_attempts", "engine"}`.
@@ -153,7 +157,7 @@ No cost recommendation passes the findings check. Assessment:
 - **Root cause.**
   - The codex path builds `wla_run_logs_include_args` (`.github/workflows/workflow-log-analysis.yml:1904`) and passes it at `:1987`.
   - The Claude path at `:2012-2013` passes no `AI_ENGINE_INCLUDE_PATHS`, even though `scripts/ai_engine.sh:161` and `:492` honour it.
-  - The API-redundancy call at `:3895-3896` has the same gap.
+  - The API-redundancy call at `:3895-3896` is a separate step that never stages `RUN_LOGS_DIR` (only the main analysis step sets it, at `:1686` and `:1876-1917`), and its codex fallback passes no `--include` either. R3 does not cover it; the snippet below would pass an empty value there.
 - **Exact change.**
   ```bash
   AI_ENGINE_INCLUDE_PATHS="${RUN_LOGS_DIR:-}" \
@@ -176,18 +180,23 @@ No cost recommendation passes the findings check. Assessment:
 
   A red `main` and the same delta shard failing on two PRs a minute apart may share a cause. That is an inference that only test identity can settle.
 - **Root cause.**
-  - The steps already print structured results:
-    - `CI_SUBTEST_END subtest=<module> elapsed_ms=N rc=R`, pinned by `tests/test_ci_poll_test_sharding.py:6545`
-    - `CI_MAIN_DELTA mode=run_tests outcome=fail reason=tests_failed|shard_timed_out` (`scripts/ci_main_delta.sh:820` and `:825`)
-    - pytest `FAILED` / `ERROR` summary lines (`:802`)
+  - Three of the four failing steps already print structured results:
+    - the delta shards (50466309325, 50466376222): `CI_MAIN_DELTA mode=run_tests outcome=fail reason=tests_failed|shard_timed_out …` (`scripts/ci_main_delta.sh:820` and `:825`; `ci_main_delta_log` at `:274-278` appends ` base=… head=… changed=… tests=…` after `reason=`), plus pytest `FAILED` / `ERROR` summary lines (`:802`)
+    - `Orchestrate poll process unit tests` (50476706971, `ci.yml:2401`): a custom runner, not pytest. It prints `::error::orchestrate-poll shard N failing tests: <names>` (`ci.yml:2578`, same shape at `:3552`)
+  - `CI_SUBTEST_END` is echoed only at `ci.yml:3325` and `:4799`, outside all four failing steps, so it attributes none of them.
+  - `Release CI gate tests (stubbed gh; both release workflows)` (50498301762, `ci.yml:1120`) prints no structured marker.
   - `collect_workflow_logs.py`, `analyze_workflow_logs.py` and `cost_audit.py` contain no `CI_SUBTEST`, `CI_MAIN_DELTA` or `ci_test_failures` match.
 - **Exact change.** Collector-only, with no edit to `ci.yml`.
-  - Use anchored regexes for `CI_SUBTEST_END subtest=(\S{1,200}) elapsed_ms=(-?\d{1,10}) rc=([1-9]\d{0,2})` and for `CI_MAIN_DELTA mode=run_tests outcome=fail reason=(tests_failed|shard_timed_out)`, plus the pytest node-ID regex from the 12-18 report.
-  - Write `run["ci_test_failures"] = {"subtests": [...], "delta_reason": str, "failed": [...], "truncated": bool}`, capped at 20 entries.
+  - Use regexes anchored at the line start only (the real lines carry trailing `key=value` fields, so never use an end anchor or `fullmatch`):
+    - `^CI_MAIN_DELTA mode=run_tests outcome=fail reason=(tests_failed|shard_timed_out)(?: \S+)*$`
+    - `^::error::orchestrate-poll shard (\d{1,3}) failing tests: ([A-Za-z0-9_ ]{1,2000})$`
+    - `^CI_SUBTEST_END subtest=(\S{1,200}) elapsed_ms=(-?\d{1,10}) rc=([1-9]\d{0,2})(?: \S+)*$`, for the steps that do print it
+    - the pytest node-ID regex from the 12-18 report
+  - Write `run["ci_test_failures"] = {"subtests": [...], "delta_reason": str, "failed": [...], "truncated": bool}`, capped at 20 entries. Orchestrate-poll test names go into `failed`.
   - Pass it through `_normalized_run_view`.
-- **Impact.** All 4 CI failures here become attributable. It also tells a shard timeout apart from a test failure.
+- **Impact.** 3 of the 4 CI failures here become attributable: the two delta shards and the red `main` orchestrate-poll run. It also tells a shard timeout apart from a test failure. 50498301762 (`Release CI gate tests`) stays unattributed; covering it needs a new emission in `ci.yml`, which the line-2285 rejection still applies to, so it is not proposed.
 - **Risk.** Additive. The field is bounded and only accepts a fixed character set.
-- Finding check: reopened — "CI first-failing-test logging" was rejected at line 2285 because "the data gap was the absent log archive, not missing emission" and because it "would edit the hot `ci.yml`". The archives were present for all 4 failures, emission already exists, and this change touches only the collector.
+- Finding check: reopened — "CI first-failing-test logging" was rejected at line 2285 because "the data gap was the absent log archive, not missing emission" and because it "would edit the hot `ci.yml`". The archives were present for all 4 failures, emission already exists for 3 of them, and this change touches only the collector.
 
 **R5: Record the terminal step of cancelled jobs that ran steps** (validate timeouts)
 - **Evidence.** These tele-funtoken validate runs were cancelled at 11,103–11,104 s, which matches `timeout-minutes: 180` plus overhead:
@@ -202,17 +211,23 @@ No cost recommendation passes the findings check. Assessment:
   | 50442726171 | 6772 |
 
   All six are labelled `validate / validate › cancelled_before_first_step`. Validate runner wait was p50 1 s / p95 2 s, so these jobs almost certainly started (inference).
-- **Root cause.** `_extract_cancelled_point` (`collect_workflow_logs.py:1460-1465`) never calls `_job_never_ran_a_step` (`:1374`) or `_terminal_step_of_job` (`:1386`). The failure path already calls both (`:1429` and `:1437`).
-- **Exact change.** Additive only; `step_name` keeps its value (§10).
+- **Root cause.** `_extract_cancelled_point` (`collect_workflow_logs.py:1451-1470`) labels a job `cancelled_before_first_step` from its second loop (`:1460-1465`), which runs only when no step has a `cancelled` conclusion. So in these six jobs the hung step has no conclusion at all. The function never looks at the steps that did run. `_terminal_step_of_job` (`:1386`) cannot be reused as-is: it skips steps with an empty conclusion (`:1403-1405`) and returns the last concluded step, which is the step before the hung one.
+- **Exact change.** Additive only; `step_name` keeps its value (§10). Every new value is `str | None`, so the `dict[str, str | None]` return annotation (`:1451`) stays valid.
   ```python
-  point = {"job_name": job.get("name"), "step_name": "cancelled_before_first_step"}
+  point: dict[str, str | None] = {"job_name": job.get("name"), "step_name": "cancelled_before_first_step"}
   if not _job_never_ran_a_step(job):
-      terminal_step, terminal_conclusion = _terminal_step_of_job(job)
-      point.update({"steps_ran": True, "terminal_step": terminal_step,
-                    "terminal_step_conclusion": terminal_conclusion})
+      last_step, last_conclusion = _terminal_step_of_job(job)  # last concluded step
+      # The hung step is the first step with no conclusion yet.
+      running_step = next((st.get("name") for st in job.get("steps") or []
+                           if isinstance(st, dict) and not st.get("conclusion")
+                           and isinstance(st.get("name"), str)), None)
+      point.update({"last_concluded_step": last_step,
+                    "last_concluded_step_conclusion": last_conclusion,
+                    "running_step": running_step})
   return point
   ```
-- **Impact.** The 6 validate timeouts name the step that was running, which tells a validator stuck in a model call apart from a lost runner. Inference: those timeouts hold about 66,600 runner slot-seconds.
+  Also bump `WORKFLOW_LOG_CACHE_CANCELLED_FAILURE_POINT_VERSION` from 1 to 2 (`:96`). Without the bump, `_cached_row_needs_cancelled_failure_point_backfill` (`:1473-1493`) keeps every cached cancelled row that already has a failure point, so the six rows named here would never be re-extracted.
+- **Impact.** The 6 validate timeouts name the step that was running (`running_step`), which tells a validator stuck in a model call apart from a lost runner. Inference: those timeouts hold about 66,600 runner slot-seconds.
 - Finding check: new — terminal-step attribution was applied only to `extract_failure_point` (line 2334). The 12-18 R4 for the cancelled path has no verdict, and the cause is present at `:1460-1465`.
 
 **Not re-raised (no evidence this window):**
@@ -281,16 +296,16 @@ No HTTP 429 or secondary rate limit appears in any visible log, and the lowest `
   - Normal poll ticks take p50 381 s / p95 1,291 s.
   - The same repository had 19 cancelled poller runs out of 182 this window, against 0 out of 152 on 12-18. Inference: queued ticks were superseded while this run held `ai-orchestrate-poll-${{ github.repository }}` (`:133`, `cancel-in-progress: false`).
 - **Root cause.** The `poll` job (`:127-128`) sets no `timeout-minutes`. Only steps (`:475`, `:1759`) and the other jobs (`:3276`, `:3377`) have one, so a hung tick can hold the runner and the concurrency group for up to 360 minutes.
-- **Exact change.** The name `ORCHESTRATE_POLL_JOB_TIMEOUT_MINUTES` is checked unused across the repo. Defaulting in the expression follows §8.
+- **Exact change.** Use a literal value. A `fromJSON(vars.<NAME> || '120')` form was considered and rejected: `||` only covers an unset or empty variable, a non-numeric value makes `fromJSON` fail, and then the poll job would not start at all. No workflow here uses that form; every existing `timeout-minutes` is a literal.
   ```yaml
     poll:
       runs-on: ${{ vars.PIPELINE_RUNS_ON == 'do-runner' && 'do-runner' || 'ubuntu-latest' }}
       # A hung tick holds ai-orchestrate-poll-<repo> (cancel-in-progress: false) and its
       # runner; 50418774555 ran 18,582 s against a 1,291 s p95.
-      timeout-minutes: ${{ fromJSON(vars.ORCHESTRATE_POLL_JOB_TIMEOUT_MINUTES || '120') }}
+      timeout-minutes: 120
   ```
 - **Impact.** A hung tick frees the runner and the concurrency group after 2 h instead of up to 6 h, which stops about 3 h of superseded ticks per incident.
-- **Risk and rollback.** Set the variable to `360` to roll back. 120 minutes is about 5.6 times the poll p95. A timed-out job's running step also gets a `cancelled` conclusion, which makes the hang attributable. Confidence is medium-low because the empty archive hides the hung step.
+- **Risk and rollback.** Revert the one line to roll back. 120 minutes is about 5.6 times the poll p95. A timeout does not by itself name the hung step: the six validate timeouts in R5 show no step with a `cancelled` conclusion, so attributing the hang depends on R5's `running_step`. Confidence is medium-low because the empty archive hides the hung step.
 - Finding check: new — the processing report has no verdict on a poll job-level timeout. Line 1712 covers CI job timeouts only. The cause is present at `orchestrate_poll.yml:127-134`.
 
 Other indicators (observations only):
@@ -353,11 +368,13 @@ Merge and conflict overhead is negligible: no merge-lease waiters, and no `RESOL
 
 ### shubhodeep1/tele-funtoken-msg-scoring
 - **Runs.** 1,000 runs (truncated): 415 success, 12 failed (1.2%), 29 cancelled. p50 9 s, p95 1,507 s.
-- **Failures.**
-  - 6 validate timeouts and 2 validate failures.
+- **Failures (12).**
+  - 2 validate failures (50454053918, 50442591969).
   - 8 Copilot failures (not owned).
   - implement 50490328491.
-  - 6 log archives returned 404.
+  - review_autofix 50441947523 at `Checkout PR head branch`. Inference: this repository, because the other repositories' failures already account for their appendix totals.
+- **Cancelled, not failed.** 6 validate timeouts (R5), counted in the 29 cancelled runs.
+- **Data gaps.** 6 log archives returned 404.
 - **Actions:**
   1. R1: selection priority. Finding check: recurring — same as R1 (counted once).
   2. R5: terminal step for cancelled jobs. Finding check: new — same as R5 (counted once).
@@ -468,7 +485,7 @@ Other MCP servers observed: none.
 | dropped: already fixed on this ref | 3 | Semble contract-test/runtime split (line 2249); `REVIEW_HEAD_CHECKOUT` diagnostics (line 2264); `ci_shallow_fetch_base.sh` retries and per-cause errors |
 | dropped: previously decided | 6 | Copilot (lines 550, 2339); fun-token dependency audit (line 2335); prompt-cache tuning (lines 1213, 1263); CI re-shard, lane split and queue-time (lines 2004, 2301, 2287); Semble index cache (line 2329); poller `SEMBLE_AVAILABLE` under lazy mode (line 2403) |
 
-Not counted above: two 12-18 items were not re-raised because this window has no evidence for them (sweep step ids; Semble fallback reasons).
+Not counted above: three items were not re-raised because this window has no evidence for them: two 12-18 items (sweep step ids; Semble fallback reasons) and cadence retuning, whose prior verdict is deferred (line 800), not a decision against it.
 
 **Data gaps:**
 - The run-logs folder is absent.
