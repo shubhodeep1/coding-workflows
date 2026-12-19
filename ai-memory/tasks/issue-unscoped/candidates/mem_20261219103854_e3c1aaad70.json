@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \u201cFor each one whose stable side ... is already an ancestor of main, close it.\u201d The post-fallback pass must recheck open PRs after opening or reusing a PR.\n  expected_change_site: scripts/forward_merge_main_sweep.sh, sweep_one_pr(); .github/workflows/forward-merge-stable-to-main.yml, post-fallback sweep.\n  confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: In scripts/forward_merge_main_sweep.sh:179-182, the post pass unconditionally keeps the current run\u2019s PR and returns before fetching its head or checking ancestry, the workflow passes the fallback or reused PR number to that pass at .github/workflows/forward-merge-stable-to-main.yml:888-895, so if main gains that PR\u2019s stable content between the pre- and post-passes, a reused PR is skipped without checking whether it is now superseded and remains open (severity stated by source: MAJOR; anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5 and z-ai_glm-5_3-flash each considered this gap and declined to report it, citing the `ahead != 0` gate, the pre pass, and closure by the next run's pre pass)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding): scripts/forward_merge_main_sweep.sh, fmms_main, post-pass branch (`cache_file=\"${FORWARD_MERGE_OPEN_PRS_FILE:-}\"`)\n  PROBLEM: The post pass accepts any non-symlink regular file path, but the fallback step also requires the path to be under `RUNNER_TEMP` and to contain no `..`.\n  WHY: The value comes from the pre pass's own step output today, so nothing fails. The two readers of the same file just check it differently. Suggested fix: add the same `case \"${cache_file}\" in \"${RUNNER_TEMP:-/tmp}\"/*) ;; *) fmms_skip cache_missing; return 0;; esac` prefix check and the `*..*` rejection, about 5 lines. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \u201cFor each one whose stable side ... is already an ancestor of main, close it.\u201d The post-fallback pass must recheck open PRs after opening or reusing a PR.\n  Expected change site: scripts/forward_merge_main_sweep.sh, sweep_one_pr(); .github/workflows/forward-merge-stable-to-main.yml, post-fallback sweep.\n  Evidence of absence: In scripts/forward_merge_main_sweep.sh:179-182, the post pass unconditionally keeps the current run\u2019s PR and returns before fetching its head or checking ancestry. The workflow passes the fallback or reused PR number to that pass at .github/workflows/forward-merge-stable-to-main.yml:888-895. If main gains that PR\u2019s stable content between the pre- and post-passes, a reused PR is skipped without checking whether it is now superseded and remains open.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "68523e8f2c80a0f232bfbfe57144ddf29fda487756df69e811d63770588bf260",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11533,
+    "run_id": "50473216282",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50473216282",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261219103854_e3c1aaad70",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11533,
+    "run_id": "50473216282"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-19T10:38:54Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
