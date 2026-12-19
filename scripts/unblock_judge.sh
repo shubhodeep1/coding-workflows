@@ -4373,6 +4373,57 @@ unblock_main()
 						else
 							step_escalation_steps="The steps are in this repository's open \`ai:operator-step\` entry \`unblock-${ITEM}\`."
 						fi
+						# Issue #11515: record the step in this repository's `ai:operator-step`
+						# issue on both paths below, with the same key, source and step shape
+						# as the verdict-time entry (unblock_actions.py), so an identical entry
+						# is a no-op upsert and reruns never duplicate it. A failed write keeps
+						# the fix-up wait open (next run retries) and closes nothing.
+						# A merged fix-up on an issue item delivered the code, and the verdict's
+						# "Stays off behind" line says it stays off until the step is done, so
+						# the item is closed as completed (`closed_delivered`). Every other case
+						# (success-no-op fix-up, a PR or project item, a failed close) parks the
+						# item with `ai:needs-human` (`listed`).
+						local step_escalation_outcome="listed" step_escalation_ops step_escalation_text step_escalation_had_closed="false"
+						if [ "${fixup_done_text}" = "merged" ] && [ "${ITEM_KIND}" = "issue" ]; then
+							step_escalation_outcome="closed_delivered"
+						fi
+						step_escalation_text="${step_instructions}"
+						[ -n "${step_escalation_text}" ] || step_escalation_text="Complete operator step \`${step_placeholder}\`; the code delivered for #${ITEM} stays off until it is done."
+						step_escalation_ops="${RUNTIME_DIR}/operator_step_escalation_ops.json"
+						if ! jq -n --arg key "unblock-${ITEM}" --arg source "Unblock judge, #${ITEM}" --arg title "Clear the block on #${ITEM}" \
+							--arg instructions "${step_escalation_text}" --arg dormant "${step_placeholder}" \
+							'{ops: [{op: "operator_step", key: $key, source: $source, steps: [{title: $title, instructions: $instructions, dormant_until: $dormant}]}]}' \
+							> "${step_escalation_ops}" 2>/dev/null || ! unblock_run_ops "${step_escalation_ops}"; then
+							unblock_log "item=${ITEM} fixup=${wait_fixup} op=escalate escalated=operator_step ref=${step_placeholder} outcome=skip reason=operator_step_record_failed"
+							return 0
+						fi
+						if [ "${step_escalation_outcome}" = "closed_delivered" ]; then
+							if jq -e 'index("ai:closed") != null' "${RUNTIME_DIR}/labels.json" >/dev/null 2>&1; then
+								step_escalation_had_closed="true"
+							fi
+							UNBLOCK_NOTHING_TO_IMPLEMENT_RESULT=""
+							unblock_nothing_to_implement_write "${wait_fixup}" "Closing as completed: fix-up #${wait_fixup} merged and delivered this item's code. That code stays off behind \`${step_placeholder}\` until the operator step is done. The unblock judge cannot check that step (it is not a repository variable or secret), so it is listed as entry \`unblock-${ITEM}\` in this repository's open \`ai:operator-step\` issue for a person to do. Reopen this issue and reply \`/reclarify\` if work is still missing." \
+								"operator_step_delivered" "ref=${step_placeholder}" "<!-- ai:unblock-operator-step-delivered:v1 item=${ITEM} fixup=${wait_fixup} ref=${step_placeholder} -->"
+							if [ "${UNBLOCK_NOTHING_TO_IMPLEMENT_RESULT}" = "closed" ]; then
+								unblock_patch_comment "${wait_id}" "Fix-up #${wait_fixup} ${fixup_done_text}; the unblock judge closed this item as delivered and listed operator step \`${step_placeholder}\` in this repository's \`ai:operator-step\` issue.
+
+<!-- ai:unblock-wait:v1 item=${ITEM} fixup=${wait_fixup} done -->" || true
+								unblock_tg "WARNING" "Unblock judge closed #${ITEM} as delivered by fix-up #${wait_fixup}; operator step ${step_placeholder} is listed in the ai:operator-step issue (${REPOSITORY})."
+								unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fixup=${wait_fixup} op=escalate escalated=operator_step ref=${step_placeholder} outcome=closed_delivered reason=${step_escalation_reason}"
+								echo "UNBLOCK_OPERATOR_STEP_ESCALATED item=${ITEM} step=${step_placeholder} outcome=closed_delivered"
+								return 0
+							fi
+							# The helper logged which write failed. An open item must never carry
+							# the terminal `ai:closed` label, so a label this run added is removed
+							# (best effort; a 404 means it was never added), then the item is listed.
+							if [ "${step_escalation_had_closed}" != "true" ] \
+								&& ! gh api -X DELETE "repos/${REPOSITORY}/issues/${ITEM}/labels/$(jq -rn '"ai:closed" | @uri')" >/dev/null 2> "${RUNTIME_DIR}/operator_step_escalation_unlabel.txt" \
+								&& ! grep -q 'HTTP 404' "${RUNTIME_DIR}/operator_step_escalation_unlabel.txt"; then
+								unblock_log "item=${ITEM} fixup=${wait_fixup} op=remove_label label=ai:closed outcome=failed"
+							fi
+							unblock_log "item=${ITEM} fixup=${wait_fixup} op=close escalated=operator_step ref=${step_placeholder} outcome=failed fallback=listed"
+							step_escalation_outcome="listed"
+						fi
 						# Posted once per fix-up: an escalation already posted for it (the
 						# wait marker update failed afterwards) is not posted again.
 						if ! jq -e --arg login "${UNBLOCK_LOGIN}" --arg marker "${step_escalation_marker}" --arg at "${wait_at}" '
@@ -4391,10 +4442,21 @@ ${step_escalation_marker}" >/dev/null 2>&1; then
 								return 0
 							fi
 						fi
+						# Issue #11515: park the item (`ai:needs-human` plus the needs-human
+						# digest entry, one page) so the parked sweep shows it. A failed park
+						# keeps the fix-up wait open; park and upsert are both idempotent.
+						step_escalation_ops="${RUNTIME_DIR}/operator_step_escalation_park_ops.json"
+						if ! jq -n --argjson issue "${ITEM}" --arg kind "${ITEM_KIND}" --arg stop "${ITEM_STOP}" \
+							'{ops: [{op: "needs_human", issue: $issue, kind: $kind, stop: $stop, reason: "operator_step_escalated"}]}' \
+							> "${step_escalation_ops}" 2>/dev/null || ! unblock_run_ops "${step_escalation_ops}"; then
+							unblock_log "item=${ITEM} fixup=${wait_fixup} op=escalate escalated=operator_step ref=${step_placeholder} outcome=skip reason=needs_human_park_failed"
+							return 0
+						fi
 						unblock_patch_comment "${wait_id}" "Fix-up #${wait_fixup} ${fixup_done_text}; the unblock judge escalated operator step \`${step_placeholder}\` to a person instead of holding this item.
 
 <!-- ai:unblock-wait:v1 item=${ITEM} fixup=${wait_fixup} done -->" || true
 						unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fixup=${wait_fixup} op=escalate escalated=operator_step ref=${step_placeholder} outcome=escalated reason=${step_escalation_reason}"
+						echo "UNBLOCK_OPERATOR_STEP_ESCALATED item=${ITEM} step=${step_placeholder} outcome=listed"
 						return 0
 					fi
 				fi

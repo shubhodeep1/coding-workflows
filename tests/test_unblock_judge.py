@@ -1933,7 +1933,8 @@ if os.environ.get("FAKE_GH_OPERATOR_TRACKER") and endpoint.startswith("repos/o/r
 	done(json.dumps([{"number": 950, "author_association": "OWNER", "user": {"login": "pipeline-bot"},
 		"body": "<!-- ai:operator-step:v1 -->\nSteps", "html_url": "https://example.test/950"}]))
 if os.environ.get("FAKE_GH_OPERATOR_TRACKER") and endpoint == "repos/o/r/issues/950/comments?per_page=100":
-	done("[[]]")
+	# #11515: FAKE_GH_OPERATOR_TRACKER_COMMENTS feeds entries an earlier run posted.
+	done(os.environ.get("FAKE_GH_OPERATOR_TRACKER_COMMENTS", "[[]]"))
 if endpoint.startswith("repos/o/r/issues?labels=ai:operator-step"):
 	# Like GitHub, the label listing shows the trackers this fake created.
 	done(json.dumps(state.get("operator_trackers", [])))
@@ -5534,20 +5535,42 @@ def test_wait_refuses_placeholder_retired_for_a_non_variable_step(tmp_path: Path
 	assert rc == 0 and decided["variable_step_placeholders"] == [PIN_STEP]
 
 
+# #11515: a success-no-op fix-up shipped no code, so the escalation is listed
+# (comment, `ai:operator-step` entry, `ai:needs-human` park) instead of closed.
+NOOP_FIXUP_ENV = {"FAKE_GH_FIXUP_COMMENTS": json.dumps([_comment("Already implemented.\n\n" + NOOP_MARKER, BOT)])}
+DELIVERED_MARKER = f"<!-- ai:unblock-operator-step-delivered:v1 item=7 fixup=50 ref={PIN_STEP} -->"
+
+
+def _escalation_posts(state: dict, marker: str = PIN_ESCALATION_MARKER) -> list[dict]:
+	return [c for c in state["comments"] if c["endpoint"] == "repos/o/r/issues/7/comments"
+		and c["body"].rstrip().splitlines()[-1] == marker]
+
+
+def _entry_posts(state: dict, tracker: int = 902) -> list[dict]:
+	return [c for c in state["comments"] if c["endpoint"] == f"repos/o/r/issues/{tracker}/comments"
+		and c["body"].startswith("<!-- ai:operator-step:entry key=unblock-7 -->")]
+
+
+def _item_closed(state: dict) -> bool:
+	return any(endpoint == "repos/o/r/issues/7" and fields.get("state") == "closed" for endpoint, fields in state["patched"])
+
+
 def test_merged_non_variable_operator_step_fixup_escalates_once(tmp_path: Path) -> None:
 	comments = _operator_step_comments(PIN_STEP_LINES)
-	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=MERGED_FIXUP)
+	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=NOOP_CLOSED_FIXUP, **NOOP_FIXUP_ENV)
 	assert (f"fixup=50 op=escalate escalated=operator_step ref={PIN_STEP} outcome=escalated reason=not_a_variable_step"
-		in result.stdout), result.stdout
+		in result.stdout), result.stdout + result.stderr
 	assert "hold=placeholder_retired" not in result.stdout
-	assert len(state["comments"]) == 1
-	body = state["comments"][0]["body"]
-	assert body.rstrip().splitlines()[-1] == PIN_ESCALATION_MARKER
+	escalations = _escalation_posts(state)
+	assert len(escalations) == 1
+	body = escalations[0]["body"]
 	assert "hold=placeholder_retired" not in body
 	assert f"> pin the action SHA for {PIN_STEP} in the workflow" in body
 	assert "will not resume this item by itself" in body and "post this item's resume command" in body
 	assert state["patched"][-1][1]["body"].endswith("<!-- ai:unblock-wait:v1 item=7 fixup=50 done -->")
-	assert state["labels_added"] == [] and not [f for f in state["created"] if f.get("labels[]") == "ai:operator-step"]
+	# #11515: listed and labelled, never closed.
+	assert [label for _, label in state["labels_added"]] == ["ai:needs-human"]
+	assert len(_entry_posts(state)) == 1 and not _item_closed(state)
 	# Next run: the escalation parks the item and is refreshed; nothing is posted.
 	done_wait = _comment("Fix-up #50 merged.\n\n<!-- ai:unblock-wait:v1 item=7 fixup=50 done -->", BOT, "2026-10-04T10:00:01Z")
 	done_wait["id"] = 123
@@ -5561,14 +5584,15 @@ def test_merged_non_variable_operator_step_fixup_escalates_once(tmp_path: Path) 
 	assert "Still waiting for an operator; last checked " in refreshed and refreshed.endswith(PIN_ESCALATION_MARKER)
 	assert refreshed.count("ai:unblock-wait:v1") == 1
 	# Wait still open (its update failed) with the escalation already posted: no second post.
-	result, state = _judge(tmp_path, ISSUE, comments=comments + [_escalation_comment()], issues=MERGED_FIXUP)
+	result, state = _judge(tmp_path, ISSUE, comments=comments + [_escalation_comment()], issues=NOOP_CLOSED_FIXUP, **NOOP_FIXUP_ENV)
 	assert "outcome=escalated reason=not_a_variable_step" in result.stdout, result.stdout
-	assert state["comments"] == []
+	assert _escalation_posts(state) == []
 	assert state["patched"][-1][1]["body"].endswith("<!-- ai:unblock-wait:v1 item=7 fixup=50 done -->")
 	# A failed escalation record keeps the fix-up wait open.
-	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=MERGED_FIXUP, FAKE_GH_FAIL_ESCALATION="1")
+	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=NOOP_CLOSED_FIXUP, FAKE_GH_FAIL_ESCALATION="1", **NOOP_FIXUP_ENV)
 	assert "op=escalate escalated=operator_step" in result.stdout and "reason=escalation_record_failed" in result.stdout, result.stdout
-	assert state["comments"] == [] and state["patched"] == []
+	assert _escalation_posts(state) == [] and state["patched"] == [] and state["labels_added"] == []
+	assert "UNBLOCK_OPERATOR_STEP_ESCALATED" not in result.stdout
 	# Waits off: today's immediate resume.
 	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=MERGED_FIXUP, UNBLOCK_JUDGE_WAIT_ENABLED="false")
 	assert "fixup=50 outcome=followup" in result.stdout and "op=escalate" not in result.stdout, result.stdout
@@ -5576,14 +5600,111 @@ def test_merged_non_variable_operator_step_fixup_escalates_once(tmp_path: Path) 
 
 def test_legacy_operator_step_verdict_without_kind_escalates(tmp_path: Path) -> None:
 	comments = _operator_step_comments("Stays off behind `DOC_SYNC_UNSET_OPERATOR_STEP` until the operator step is done.")
-	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=MERGED_FIXUP)
+	marker = "<!-- ai:unblock-wait:v1 item=7 escalated=operator_step ref=DOC_SYNC_UNSET_OPERATOR_STEP -->"
+	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=NOOP_CLOSED_FIXUP, **NOOP_FIXUP_ENV)
 	assert ("fixup=50 op=escalate escalated=operator_step ref=DOC_SYNC_UNSET_OPERATOR_STEP outcome=escalated reason=no_step_kind"
-		in result.stdout), result.stdout
+		in result.stdout), result.stdout + result.stderr
 	assert "hold=placeholder_retired" not in result.stdout
-	assert len(state["comments"]) == 1
-	body = state["comments"][0]["body"]
-	assert "`ai:operator-step` entry `unblock-7`" in body
-	assert body.rstrip().endswith("<!-- ai:unblock-wait:v1 item=7 escalated=operator_step ref=DOC_SYNC_UNSET_OPERATOR_STEP -->")
+	escalations = _escalation_posts(state, marker)
+	assert len(escalations) == 1
+	assert "`ai:operator-step` entry `unblock-7`" in escalations[0]["body"]
+	# No instructions line: the entry carries the fallback text naming the step.
+	entries = _entry_posts(state)
+	assert len(entries) == 1 and "Complete operator step `DOC_SYNC_UNSET_OPERATOR_STEP`" in entries[0]["body"]
+	assert "UNBLOCK_OPERATOR_STEP_ESCALATED item=7 step=DOC_SYNC_UNSET_OPERATOR_STEP outcome=listed" in result.stdout
+	# A merged fix-up closes the item as delivered with the same reason.
+	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=MERGED_FIXUP)
+	assert ("op=escalate escalated=operator_step ref=DOC_SYNC_UNSET_OPERATOR_STEP outcome=closed_delivered reason=no_step_kind"
+		in result.stdout), result.stdout + result.stderr
+	assert _escalation_posts(state, marker) == [] and _item_closed(state)
+
+
+def test_operator_step_escalation_after_success_noop_lists_and_labels(tmp_path: Path) -> None:
+	comments = _operator_step_comments(PIN_STEP_LINES)
+	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=NOOP_CLOSED_FIXUP, **NOOP_FIXUP_ENV)
+	assert f"UNBLOCK_OPERATOR_STEP_ESCALATED item=7 step={PIN_STEP} outcome=listed" in result.stdout, result.stdout + result.stderr
+	assert result.stdout.count("UNBLOCK_OPERATOR_STEP_ESCALATED") == 1
+	assert "ai:needs-human" in [label for _, label in state["labels_added"]]
+	assert "ai:closed" not in [label for _, label in state["labels_added"]]
+	entries = _entry_posts(state)
+	assert len(entries) == 1 and f"Stays off until then: `{PIN_STEP}`" in entries[0]["body"]
+	assert "#7" in entries[0]["body"]
+	assert len(_escalation_posts(state)) == 1 and not _item_closed(state)
+	assert any(fields.get("body", "").startswith("<!-- ai:needs-human:v1 -->") for fields in state["created"])
+	# A failed park keeps the fix-up wait open, so the next run retries.
+	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=NOOP_CLOSED_FIXUP, FAKE_GH_FAIL_LABEL="1", **NOOP_FIXUP_ENV)
+	assert "outcome=skip reason=needs_human_park_failed" in result.stdout, result.stdout + result.stderr
+	assert "UNBLOCK_OPERATOR_STEP_ESCALATED" not in result.stdout
+	assert not any(fields.get("body", "").endswith(" done -->") for _, fields in state["patched"])
+	# A pull request item is listed too, even after a merged fix-up: only issues close.
+	pr = dict(ISSUE, pull_request={"url": "u"})
+	result, state = _judge(tmp_path, pr, comments=comments, issues=MERGED_FIXUP)
+	assert f"UNBLOCK_OPERATOR_STEP_ESCALATED item=7 step={PIN_STEP} outcome=listed" in result.stdout, result.stdout + result.stderr
+	assert "ai:needs-human" in [label for _, label in state["labels_added"]]
+	assert not _item_closed(state) and not any(endpoint.startswith("repos/o/r/pulls/7") for endpoint, _ in state["patched"])
+
+
+def test_merged_operator_step_fixup_closes_item_as_delivered(tmp_path: Path) -> None:
+	comments = _operator_step_comments(PIN_STEP_LINES)
+	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=MERGED_FIXUP)
+	assert f"UNBLOCK_OPERATOR_STEP_ESCALATED item=7 step={PIN_STEP} outcome=closed_delivered" in result.stdout, result.stdout + result.stderr
+	assert result.stdout.count("UNBLOCK_OPERATOR_STEP_ESCALATED") == 1
+	assert (f"fixup=50 op=escalate escalated=operator_step ref={PIN_STEP} outcome=closed_delivered reason=not_a_variable_step"
+		in result.stdout)
+	assert ["repos/o/r/issues/7", {"state": "closed", "state_reason": "completed"}] in state["patched"]
+	assert [label for _, label in state["labels_added"]] == ["ai:closed"]
+	entries = _entry_posts(state)
+	assert len(entries) == 1 and f"Stays off until then: `{PIN_STEP}`" in entries[0]["body"]
+	assert f"pin the action SHA for {PIN_STEP} in the workflow" in entries[0]["body"]
+	closes = _escalation_posts(state, DELIVERED_MARKER)
+	assert len(closes) == 1 and f"`{PIN_STEP}`" in closes[0]["body"] and "`unblock-7`" in closes[0]["body"]
+	assert _escalation_posts(state) == []
+	assert "closed this item as delivered" in state["patched"][-1][1]["body"]
+	assert state["patched"][-1][1]["body"].endswith("<!-- ai:unblock-wait:v1 item=7 fixup=50 done -->")
+	# The close comment already posted for this fix-up is not posted again.
+	result, state = _judge(tmp_path, ISSUE, comments=comments + [_comment("Closing.\n\n" + DELIVERED_MARKER, BOT, "2026-10-04T10:00:05Z")],
+		issues=MERGED_FIXUP)
+	assert "outcome=closed_delivered" in result.stdout, result.stdout
+	assert _escalation_posts(state, DELIVERED_MARKER) == [] and _item_closed(state)
+	# A failed operator-step write closes nothing and keeps the fix-up wait open.
+	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=MERGED_FIXUP, FAKE_GH_FAIL_OPERATOR="1")
+	assert "outcome=skip reason=operator_step_record_failed" in result.stdout, result.stdout + result.stderr
+	assert not _item_closed(state) and state["patched"] == [] and state["labels_added"] == []
+	assert "UNBLOCK_OPERATOR_STEP_ESCALATED" not in result.stdout
+	# A failed close removes the stray ai:closed and falls back to listed.
+	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=MERGED_FIXUP, FAKE_GH_FAIL_CLOSE="1")
+	assert "op=operator_step_delivered outcome=skip reason=close_failed" in result.stdout, result.stdout + result.stderr
+	assert "op=close escalated=operator_step" in result.stdout and "outcome=failed fallback=listed" in result.stdout
+	assert "repos/o/r/issues/7/labels/ai%3Aclosed" in state["labels_removed"]
+	assert f"UNBLOCK_OPERATOR_STEP_ESCALATED item=7 step={PIN_STEP} outcome=listed" in result.stdout
+	assert "ai:needs-human" in [label for _, label in state["labels_added"]]
+	assert len(_escalation_posts(state)) == 1
+	# An item that already carried ai:closed keeps it.
+	labelled = dict(ISSUE, labels=[{"name": "ai:blocked"}, {"name": "ai:closed"}])
+	result, state = _judge(tmp_path, labelled, comments=comments, issues=MERGED_FIXUP, FAKE_GH_FAIL_CLOSE="1")
+	assert "outcome=failed fallback=listed" in result.stdout, result.stdout + result.stderr
+	assert "repos/o/r/issues/7/labels/ai%3Aclosed" not in state["labels_removed"]
+
+
+def test_operator_step_escalation_rerun_does_not_duplicate_entry(tmp_path: Path) -> None:
+	comments = _operator_step_comments(PIN_STEP_LINES)
+	result, first = _judge(tmp_path, ISSUE, comments=comments, issues=NOOP_CLOSED_FIXUP, FAKE_GH_OPERATOR_TRACKER="1", **NOOP_FIXUP_ENV)
+	assert "outcome=listed" in result.stdout, result.stdout + result.stderr
+	entries = _entry_posts(first, 950)
+	escalations = _escalation_posts(first)
+	assert len(entries) == 1 and len(escalations) == 1
+	# Rerun with the wait still open (its done update failed): the entry, the
+	# escalation comment and the label are already there.
+	tracker_comments = json.dumps([[{"id": 1000, "user": {"login": BOT}, "body": entries[0]["body"]}]])
+	posted = _comment(escalations[0]["body"], BOT, "2026-10-04T10:00:05Z")
+	labelled = dict(ISSUE, labels=[{"name": "ai:blocked"}, {"name": "ai:needs-human"}])
+	result, second = _judge(tmp_path, labelled, comments=comments + [posted], issues=NOOP_CLOSED_FIXUP,
+		FAKE_GH_OPERATOR_TRACKER="1", FAKE_GH_OPERATOR_TRACKER_COMMENTS=tracker_comments, **NOOP_FIXUP_ENV)
+	assert f"UNBLOCK_OPERATOR_STEP_ESCALATED item=7 step={PIN_STEP} outcome=listed" in result.stdout, result.stdout + result.stderr
+	assert not [c for c in second["comments"] if c["endpoint"] == "repos/o/r/issues/950/comments"]
+	assert _escalation_posts(second) == []
+	assert "ai:needs-human" not in [label for _, label in second["labels_added"]]
+	assert second["patched"][-1][1]["body"].endswith("<!-- ai:unblock-wait:v1 item=7 fixup=50 done -->")
 
 
 def test_operator_escalation_ends_on_a_resume_command(tmp_path: Path) -> None:

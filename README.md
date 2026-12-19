@@ -5357,6 +5357,13 @@ and resolver chains, a failed project) now goes to the unblock judge
   off switch on code that ships on by default (`false` turns it off), and
   nobody is paged. Only a placeholder ending in `_UNSET_OPERATOR_STEP`, a
   value a person must supply, keeps the new code skipping until it is set.
+  A step the judge cannot check (not a repository variable or secret) is
+  written to the repository's `ai:operator-step` issue as entry
+  `unblock-<n>` once the fix-up ends (issue #11515). After a merged fix-up an
+  issue item is then closed as completed with `ai:closed`; otherwise (a
+  success-no-op fix-up, a pull request, or a failed close) the item is parked
+  with `ai:needs-human`. Each logs
+  `UNBLOCK_OPERATOR_STEP_ESCALATED item=<n> step=<NAME> outcome=listed|closed_delivered`.
   A fix-up for a standalone, trusted pull request is planned on that pull
   request's head branch: its body carries `- Integration branch: <head>`.
   With `UNBLOCK_FIXUP_HEAD_ROUTING_ENABLED` on (the default; issue #10383),
