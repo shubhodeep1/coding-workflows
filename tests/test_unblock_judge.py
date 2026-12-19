@@ -5608,9 +5608,10 @@ def test_legacy_operator_step_verdict_without_kind_escalates(tmp_path: Path) -> 
 	escalations = _escalation_posts(state, marker)
 	assert len(escalations) == 1
 	assert "`ai:operator-step` entry `unblock-7`" in escalations[0]["body"]
-	# No instructions line: the entry carries the fallback text naming the step.
-	entries = _entry_posts(state)
-	assert len(entries) == 1 and "Complete operator step `DOC_SYNC_UNSET_OPERATOR_STEP`" in entries[0]["body"]
+	# No instructions line: the verdict-time `unblock-7` entry holds the real
+	# steps, so generic text is never written over it.
+	assert _entry_posts(state) == []
+	assert "op=operator_step key=unblock-7 outcome=skip reason=no_recorded_instructions" in result.stdout
 	assert "UNBLOCK_OPERATOR_STEP_ESCALATED item=7 step=DOC_SYNC_UNSET_OPERATOR_STEP outcome=listed" in result.stdout
 	# A merged fix-up closes the item as delivered with the same reason.
 	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=MERGED_FIXUP)
@@ -5684,6 +5685,20 @@ def test_merged_operator_step_fixup_closes_item_as_delivered(tmp_path: Path) -> 
 	result, state = _judge(tmp_path, labelled, comments=comments, issues=MERGED_FIXUP, FAKE_GH_FAIL_CLOSE="1")
 	assert "outcome=failed fallback=listed" in result.stdout, result.stdout + result.stderr
 	assert "repos/o/r/issues/7/labels/ai%3Aclosed" not in state["labels_removed"]
+	# A stray ai:closed that cannot be removed keeps the wait open: no park, no done.
+	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=MERGED_FIXUP, FAKE_GH_FAIL_CLOSE="1", FAKE_GH_FAIL_DELETE="500")
+	assert "op=remove_label label=ai:closed outcome=failed" in result.stdout, result.stdout + result.stderr
+	assert "outcome=skip reason=closed_label_removal_failed" in result.stdout
+	assert "UNBLOCK_OPERATOR_STEP_ESCALATED" not in result.stdout and "fallback=listed" not in result.stdout
+	assert "ai:needs-human" not in [label for _, label in state["labels_added"]]
+	assert not any(fields.get("body", "").endswith(" done -->") for _, fields in state["patched"])
+	# Next run: the ai:closed that run left counts as ours (its delivered marker is
+	# posted), so another failed close still removes it before listing.
+	labelled = dict(ISSUE, labels=[{"name": "ai:blocked"}, {"name": "ai:closed"}])
+	result, state = _judge(tmp_path, labelled, comments=comments + [_comment("Closing.\n\n" + DELIVERED_MARKER, BOT, "2026-10-04T10:00:05Z")],
+		issues=MERGED_FIXUP, FAKE_GH_FAIL_CLOSE="1")
+	assert "outcome=failed fallback=listed" in result.stdout, result.stdout + result.stderr
+	assert "repos/o/r/issues/7/labels/ai%3Aclosed" in state["labels_removed"]
 
 
 def test_operator_step_escalation_rerun_does_not_duplicate_entry(tmp_path: Path) -> None:
@@ -5705,6 +5720,14 @@ def test_operator_step_escalation_rerun_does_not_duplicate_entry(tmp_path: Path)
 	assert _escalation_posts(second) == []
 	assert "ai:needs-human" not in [label for _, label in second["labels_added"]]
 	assert second["patched"][-1][1]["body"].endswith("<!-- ai:unblock-wait:v1 item=7 fixup=50 done -->")
+	assert "op=operator_step key=unblock-7 outcome=skip reason=entry_exists" in result.stdout
+	# An entry a person has ticked is not reposted as pending.
+	assert "- [ ]" in entries[0]["body"]
+	ticked = json.dumps([[{"id": 1000, "user": {"login": BOT}, "body": entries[0]["body"].replace("- [ ]", "- [x]")}]])
+	result, third = _judge(tmp_path, labelled, comments=comments + [posted], issues=NOOP_CLOSED_FIXUP,
+		FAKE_GH_OPERATOR_TRACKER="1", FAKE_GH_OPERATOR_TRACKER_COMMENTS=ticked, **NOOP_FIXUP_ENV)
+	assert "reason=entry_exists" in result.stdout, result.stdout + result.stderr
+	assert not [c for c in third["comments"] if c["endpoint"] == "repos/o/r/issues/950/comments"]
 
 
 def test_operator_escalation_ends_on_a_resume_command(tmp_path: Path) -> None:
