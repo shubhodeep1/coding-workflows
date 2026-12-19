@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- README.md:538 | severity=low | confidence=5\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The README row for `RELEASE_GATE_REUSE_SMOKE_ENABLED` says \"`false` (or any value other than `true`) always runs the full gate\", but `scripts/release_gate_reuse_check.sh:75-76` uses `case \"${rgr_enabled,,}\"`, so `TRUE` and `True` turn reuse ON.\n  WHY: An operator who sets the variable to `TRUE` expecting the full gate, as documented, gets gate reuse instead; the source severity was NIT, recorded here as low. anthropic_claude-opus-5_5 and anthropic_claude-sonnet-5_5 mentioned it as a carried-over, non-blocking documentation nit and did not re-flag it.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Follow the matching pattern\" for making the source-job script available, including verification of the pinned checkout and a fail-closed wrapper.\n  expected_change_site: `.github/workflows/test-and-mark-stable.yml`, `source` job, after \"Checkout release-gate reuse check\"; corresponding assertions in `tests/test_release_gate_reuse_check.py`\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The source job runs `bash scripts/release_gate_reuse_check.sh` directly after checkout, without verifying the checkout HEAD matches `github.sha`, checking the script is a regular non-symlink file, or gating execution on verification. The existing \"Verify release-gate step scripts\" loop is scoped to the `e2e-smoke-test` scripts. The new structure test checks the pinned ref and `persist-credentials: false` but not these safeguards. Source severity: NIT. anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5 and z-ai_glm-5_3-flash did not re-flag it because an earlier editor round declined it (ISSUE 006).\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \"Follow the matching pattern\" for making the source-job script available, including verification of the pinned checkout and a fail-closed wrapper.\n  Expected change site: `.github/workflows/test-and-mark-stable.yml`, `source` job, after \"Checkout release-gate reuse check\"; corresponding assertions in `tests/test_release_gate_reuse_check.py`.\n  Evidence of absence: The source job runs `bash scripts/release_gate_reuse_check.sh` directly after checkout, without verifying the checkout HEAD matches `github.sha`, checking the script is a regular non-symlink file, or gating execution on verification. The existing \"Verify release-gate step scripts\" loop is scoped to the `e2e-smoke-test` scripts. The new structure test checks the pinned ref and `persist-credentials: false`, but not these verification safeguards.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- README.md:line 538 (`RELEASE_GATE_REUSE_SMOKE_ENABLED` row), clause \"`false` (or any value other than `true`) always runs the full gate\" | severity=NIT | confidence=5\n  PROBLEM: The documented contract contradicts the script. `scripts/release_gate_reuse_check.sh:75-76` evaluates `case \"${rgr_enabled,,}\"`, so `TRUE` and `True` turn reuse ON. The last run edited this exact row but left the stale clause in place.\n  WHY: An operator who sets the variable to `TRUE` expecting the documented full-gate behaviour gets gate reuse instead. The test `test_disabled` parametrises `FALSE` \u2192 `disabled`, which confirms `TRUE` is the value that diverges.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "6e0d05446ccc58ee4bf667e3f9ba6b36430390b091afc5fc7431cc0a12f4d8f0",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11539,
+    "run_id": "50506166581",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50506166581",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261219164130_5b6fd47e2a",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11539,
+    "run_id": "50506166581"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 2 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-19T16:41:30Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
