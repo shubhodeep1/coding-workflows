@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.75,
+  "details": "Recent changes put their logic in scripts such as forward_merge_main_sweep.sh, release_ci_gate.sh, promote_candidate_follow.sh and review_autofix_step_*.sh, and changed the workflow YAML only lightly. When a plan touches a large workflow such as review_autofix.yml or ci.yml, it should put new behavior in a script and keep the step name, id and env contract in the YAML.",
+  "fingerprint": "15e73101b25d9b23f4ca206eb7a16f4f9d5e8a3172da3c458aae33927d8ca435",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "50532928498",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50532928498",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11264",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11485",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11514",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11519",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11526",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11271",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11486",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11521",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11522",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11533"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261219201156_29f0c11500",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Logic belongs in scripts/ helpers that workflows call. It does not belong inline in workflow YAML. Workflow files must stay under the 480,000-byte size guard.",
+  "timestamps": {
+    "created_at": "2026-12-19T20:11:56Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
