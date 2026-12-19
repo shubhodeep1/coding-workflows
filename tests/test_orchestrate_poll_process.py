@@ -6427,6 +6427,68 @@ def test_run_poller_isolates_scheduled_runner_idle_tick() -> None:
 			tick_file.write_text(saved_tick)
 
 
+def test_run_poller_ignores_runner_schedule_event_for_idle_gate() -> None:
+	"""#11292: the runner's scheduled event, an active rate-limit breaker in
+	the runner's breaker file and an odd tick cached in the process-shared
+	RUNNER_TEMP must not reach the poller under test. _run_poller drops the
+	event inputs, and gives each invocation its own breaker file and
+	RUNNER_TEMP, so the idle gate neither skips nor defers the unblock scan."""
+	leaked_breaker_dir = Path(tempfile.mkdtemp(prefix="cw-breaker-"))
+	leaked_breaker_file = leaked_breaker_dir / "gh_rate_limit_circuit_breaker"
+	leaked_breaker_file.write_text(f"core {int(time.time()) + 3600}\n")
+	leaked_runner_env = {
+		"GITHUB_EVENT_NAME": "schedule",
+		"POLL_IDLE_TICK": "1",
+		"POLL_IDLE_SWEEP_EVERY_N_TICKS": "2",
+		"GH_RATE_LIMIT_BREAKER_FILE": str(leaked_breaker_file),
+	}
+	saved_runner_env = {name: os.environ.get(name) for name in leaked_runner_env}
+	shared_tick_file = _shared_short_temp_dir() / "poll_idle_tick"
+	saved_shared_tick = shared_tick_file.read_text() if shared_tick_file.is_file() else None
+	sweep_only_overrides = {"UNBLOCK_SCAN_SWEEP_ONLY": "true", "UNBLOCK_JUDGE_ENABLED": "false", "OPENROUTER_API_KEY": ""}
+	try:
+		os.environ.update(leaked_runner_env)
+		shared_tick_file.write_text("1\n")
+		result = _run_poller(
+			state=_base_state(status="in_progress"),
+			enable_validation="false",
+			max_validate_cycles="3",
+			env_overrides=sweep_only_overrides,
+		)
+		combined_log = result["stdout"] + result["stderr"]
+		assert "UNBLOCK_SCAN outcome=skip reason=disabled" in combined_log, combined_log[-4000:]
+		assert "POLL_IDLE_SWEEP outcome=" not in combined_log, combined_log[-4000:]
+		assert "reason=breaker" not in combined_log, combined_log[-4000:]
+
+		# Scheduled path opted in without a pinned tick: the gate computes the
+		# tick from the clock and caches it in RUNNER_TEMP. A shared RUNNER_TEMP
+		# would hand it the seeded odd tick 1 instead.
+		tick_before = int(time.time()) // 900
+		opted_in = _run_poller(
+			state=_base_state(status="in_progress"),
+			enable_validation="false",
+			max_validate_cycles="3",
+			env_overrides={**sweep_only_overrides, "GITHUB_EVENT_NAME": "schedule", "POLL_IDLE_SWEEP_EVERY_N_TICKS": "2"},
+		)
+		tick_after = int(time.time()) // 900
+		opted_in_log = opted_in["stdout"] + opted_in["stderr"]
+		gate_ticks = re.findall(r"POLL_IDLE_SWEEP outcome=(?:run|skip) tick=(\S+) every=2", opted_in_log)
+		assert gate_ticks, opted_in_log[-4000:]
+		assert all(tick.isdigit() and tick_before <= int(tick) <= tick_after for tick in gate_ticks), (gate_ticks, opted_in_log[-4000:])
+		assert shared_tick_file.read_text() == "1\n"
+	finally:
+		for name, saved_value in saved_runner_env.items():
+			if saved_value is None:
+				os.environ.pop(name, None)
+			else:
+				os.environ[name] = saved_value
+		if saved_shared_tick is None:
+			shared_tick_file.unlink(missing_ok=True)
+		else:
+			shared_tick_file.write_text(saved_shared_tick)
+		shutil.rmtree(leaked_breaker_dir, ignore_errors=True)
+
+
 def test_full_poller_without_tracking_issues_runs_standalone_recovery() -> None:
 	"""Issue #7284: with no open tracking issue, orchestrate_poll.yml now runs
 	the full poller when its standalone probe finds candidates. The tracking
