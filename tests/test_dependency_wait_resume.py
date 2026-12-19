@@ -1806,3 +1806,57 @@ def test_cli_requeue_resolved_prints_one_json_line(capsys: pytest.CaptureFixture
 	assert dwr.main(argv, github_factory=_boom) == 0
 	captured = capsys.readouterr()
 	assert json.loads(captured.out) == {"status": "error"} and "detail=RuntimeError" in captured.err
+
+
+def test_requeue_resolved_timed_out_post_that_landed_is_resumed(capsys: pytest.CaptureFixture) -> None:
+	# The comment POST timed out but GitHub stored it: one re-read finds the trusted
+	# marker, so the workflow does not add ai:blocked or page a human.
+	for target_state, phase, expected in ((_pr("MERGED", True, SHA), "plan", ("resumed", "answer")), (_pr("CLOSED"), "plan", ("reclarified", "reclarify"))):
+		gh = HealFakeGitHub()
+		gh.add_issue(10, {"ai:planning"})
+		gh.targets[(REPO, 7)] = target_state
+
+		def _landed_then_timeout(number: int, body: str, fake: HealFakeGitHub = gh) -> bool:
+			fake.issues[number]["comments"].append(_c(body))
+			fake.last_timed_out = True
+			return False
+
+		gh.comment = _landed_then_timeout
+		result = _requeue(gh, phase=phase)
+		assert (result["status"], result["command"]) == expected
+		assert any(dwr.ALREADY_RESOLVED_MARKER in c["body"] for c in gh.issues[10]["comments"])
+		assert f"outcome=resumed command={expected[1]}" in capsys.readouterr().err
+	# Timed out and not stored: the re-read finds no marker, so the blocked path stays.
+	gh = HealFakeGitHub()
+	gh.add_issue(10, {"ai:planning"})
+	gh.targets[(REPO, 7)] = _pr("MERGED", True, SHA)
+
+	def _lost_timeout(number: int, body: str) -> bool:
+		gh.last_timed_out = True
+		return False
+
+	gh.comment = _lost_timeout
+	result = _requeue(gh)
+	assert (result["status"], result["detail"]) == ("read_failed", "comment_timeout")
+	assert "outcome=blocked reason=read_failed detail=comment_timeout" in capsys.readouterr().err
+
+
+def test_requeue_resolved_pr_merged_into_project_branch_keeps_waiting(capsys: pytest.CaptureFixture) -> None:
+	# Issue #11010 rule: a PR merged into a project branch that has not reached the
+	# default branch is not resolved for the requeue, so nothing is written.
+	for status in ("ahead", "diverged"):
+		gh = HealFakeGitHub()
+		gh.add_issue(10, {"ai:planning"})
+		gh.targets[(REPO, 7)] = _pr("MERGED", True, SHA, base=PROJECT)
+		gh.repo_compares[(REPO, "main", SHA)] = status
+		result = _requeue(gh)
+		assert result["status"] == "not_resolved"
+		assert gh.posted == [] and gh.label_ops == []
+		assert gh.repo_compare_calls == [(REPO, "main", SHA)]
+		assert "outcome=blocked reason=not_resolved" in capsys.readouterr().err
+	# Once the project branch is on the default branch, the requeue goes through.
+	gh = HealFakeGitHub()
+	gh.add_issue(10, {"ai:planning"})
+	gh.targets[(REPO, 7)] = _pr("MERGED", True, SHA, base=PROJECT)
+	gh.repo_compares[(REPO, "main", SHA)] = "behind"
+	assert _requeue(gh)["status"] == "resumed"

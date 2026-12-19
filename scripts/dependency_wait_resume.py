@@ -71,7 +71,9 @@ Batching contract (§14):
   merged into a project branch), one GraphQL viewer-and-issue read, at most
   one paginated comments read, at most 3 stage-label removals, one
   ``ai:blocked`` add for ``/answer`` only, one comment and one wait-label
-  removal (HTTP 404 tolerated) through ``resume()``. §14 audit: ``park``
+  removal (HTTP 404 tolerated) through ``resume()``; after a timed-out comment
+  POST only, one more GraphQL issue read (plus at most one paginated comments
+  read) checks whether the marker landed. §14 audit: ``park``
   reads no issue comments or labels and the poller's cache is not available
   inside clarify or plan, so no existing call can carry this. A trusted
   ``AI_DEPENDENCY_WAIT_ALREADY_RESOLVED_V1`` marker bounds it to one requeue
@@ -1610,6 +1612,23 @@ def _requeue_resolved_outcome(
 		return dict(result, status="resumed", command="answer")
 	if outcome == "reclarified":
 		return dict(result, status="reclarified", command="reclarify")
+	if getattr(gh, "last_timed_out", False):
+		# resume() keeps its label swap after a timed-out comment POST because the
+		# command may have landed. Re-read the issue once: the trusted marker means
+		# the requeue went through, so the workflow must not block and page. No
+		# marker, or an unreadable issue, keeps the ai:blocked path, so the item is
+		# never left silently without a stage label.
+		recheck = gh.graphql(PARK_ISSUE_QUERY_TEMPLATE % (int(issue_number), _ISSUE_FIELDS), {"owner": owner, "name": name})
+		recheck_node = None
+		if isinstance(recheck, dict) and not recheck.get("errors"):
+			recheck_node = ((recheck.get("data") or {}).get("repository") or {}).get("issueOrPullRequest")
+		if isinstance(recheck_node, dict):
+			fresh = IssueSnapshot(dict(recheck_node, number=issue_number))
+			if fresh.ensure_full_history(gh) and any(marker in comment["body"] for _index, comment in _trusted(fresh.comments, login)):
+				if decision == "resume_reclarify":
+					return dict(result, status="reclarified", command="reclarify")
+				return dict(result, status="resumed", command="answer")
+		return dict(result, status="read_failed", detail="comment_timeout")
 	return dict(result, status="read_failed", detail="resume")
 
 
