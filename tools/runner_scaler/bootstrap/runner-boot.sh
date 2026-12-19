@@ -468,6 +468,31 @@ prune_preloaded_repos()
 	console "outcome=preload_pruned repo=${repo:-unknown} kept=${keep:-none}"
 }
 
+job_resources_report()
+{
+	# One line of key=value usage for the job this droplet ran, from the 5 s
+	# samples taken after run.sh printed "Running job: <name>" (a warm spare's
+	# idle wait before it is left out).
+	local start_line job_name start_epoch
+	start_line="$(grep -m 1 -E 'Running job: ' "${RUN_LOG}" 2> /dev/null || true)"
+	[ -n "${start_line}" ] || return 0
+	job_name="$(printf '%s' "${start_line#*Running job: }" | tr -c 'A-Za-z0-9._/-' '_' | cut -c1-80)"
+	start_epoch="$(date -d "$(printf '%s' "${start_line}" | sed -E 's/^([0-9-]+ [0-9:]+)Z?:.*/\1Z/')" +%s 2> /dev/null || echo 0)"
+	# mawk on Ubuntu has no asort(): take the 95th percentile with sort.
+	local job_samples p95
+	job_samples="$(awk -v start="${start_epoch}" '$1 >= start' /tmp/runner-usage.log 2> /dev/null)"
+	[ -n "${job_samples}" ] || return 0
+	p95="$(printf '%s\n' "${job_samples}" | awk '{print $3}' | sort -n | awk '{v[NR] = $1} END {i = int(NR * 0.95); if (i < 1) i = 1; print v[i] + 0}')"
+	printf '%s\n' "${job_samples}" | awk -v job="${job_name}" -v cores="$(nproc)" -v p95="${p95}" \
+		-v disk="$(df -BG --output=used / | tail -n 1 | tr -dc 0-9)" '
+		{ n++; if (n == 1) { first = $1; mem0 = $2 } last = $1; if ($2 > peak) peak = $2; sum += $3 }
+		END {
+			printf "job=%s secs=%d samples=%d mem_start_mb=%d mem_peak_mb=%d cpu_avg_cores=%.2f cpu_p95_cores=%.2f nproc=%d disk_used_gb=%d\n", job, last - first + 5, n, mem0, peak, sum / n / 1000 * cores, p95 / 1000 * cores, cores, disk
+		}' > /tmp/runner-job-resources.log 2> /dev/null || return 0
+	[ -s /tmp/runner-job-resources.log ] || return 0
+	boot_report runner_exited job_resources 0 /tmp/runner-job-resources.log
+}
+
 main()
 {
 	console "outcome=started runner_version=${RUNNER_VERSION}"
@@ -502,10 +527,23 @@ main()
 			&& mv -f /tmp/runner-ps.log.tmp /tmp/runner-ps.log
 	done ) &
 	local ps_watch=$!
+	# Every 5 s: epoch, memory in use (MemTotal - MemAvailable, MiB) and CPU busy
+	# per mille of all cores, for the job_resources report (sizing droplets per job).
+	( prev_busy="" prev_total=""
+	while sleep 5; do
+		read -r _ cu cn cs ci cw cq csq cst _ < /proc/stat
+		busy=$((cu + cn + cs + cq + csq + cst)); total=$((busy + ci + cw))
+		used=$(awk '/^MemTotal:/ {t = $2} /^MemAvailable:/ {a = $2} END {print int((t - a) / 1024)}' /proc/meminfo)
+		if [ -n "${prev_total}" ] && [ "${total}" -gt "${prev_total}" ]; then
+			echo "$(date +%s) ${used} $(((busy - prev_busy) * 1000 / (total - prev_total)))"
+		fi
+		prev_busy=${busy} prev_total=${total}
+	done >> /tmp/runner-usage.log ) &
+	local usage_watch=$!
 	set +e
 	runuser -u "${RUNNER_USER}" -- bash -c 'cd "$1" && exec ./run.sh --jitconfig "$2"' runner-boot "${RUNNER_DIR}" "${JIT_CONFIG}" > "${RUN_LOG}" 2>&1
 	local rc=$?
-	kill "${ps_watch}" 2> /dev/null
+	kill "${ps_watch}" "${usage_watch}" 2> /dev/null
 	set -e
 	console "outcome=runner_exited exit_code=${rc}"
 	# The runner's own diagnostic log says why it stopped; fall back to its stdout.
@@ -513,6 +551,7 @@ main()
 	diag_log="$(ls -t "${RUNNER_DIR}"/_diag/Runner_*.log 2> /dev/null | head -n 1 || true)"
 	{ tail -n 40 "${RUN_LOG}" 2> /dev/null; [ -n "${diag_log}" ] && tail -n 60 "${diag_log}"; } > /tmp/runner-exit-diag.log 2>&1 || true
 	boot_report runner_exited "runner_exit_${rc}" "${rc}" /tmp/runner-exit-diag.log
+	job_resources_report || true
 	# A job cancelled at its timeout never uploads its log (GitHub then serves
 	# BlobNotFound), but its pages stay in _diag/pages: report their tail with the
 	# kernel's OOM and hung-task lines and the memory and disk left, so the step

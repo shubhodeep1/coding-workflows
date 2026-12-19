@@ -60,6 +60,7 @@ BOOT_REPORT_TOKEN_RE = re.compile(r"^[0-9a-f]{64}$")
 BOOT_REPORT_RESULTS = ("boot_failed", "runner_exited")
 BOOT_REPORT_REASON_RE = re.compile(r"^[a-z0-9_]{1,64}$")
 JOB_LOG_TAIL_CHARS = 4000
+JOB_RESOURCE_KEYS = ("job", "secs", "samples", "mem_start_mb", "mem_peak_mb", "cpu_avg_cores", "cpu_p95_cores", "nproc", "disk_used_gb")
 JOB_LOG_TAIL_PART_CHARS = 190
 MAX_BOOT_REPORTS = 200
 MAX_USER_DATA_BYTES = 64 * 1024
@@ -268,6 +269,11 @@ class Scaler:
 				self.boot_reports.pop(next(iter(self.boot_reports)))
 			self.boot_reports[droplet] = report
 		self.log("boot_report", droplet=droplet, result=report["result"], reason=reason, exit_code=exit_code, diag=diag[-200:] or None)
+		if reason == "job_resources":
+			# key=value usage of the job a droplet ran (runner-boot.sh
+			# job_resources_report), logged for per-job droplet sizing.
+			fields = {key: value for key, _, value in (item.partition("=") for item in diag.split()) if key in JOB_RESOURCE_KEYS}
+			self.log("job_resources", droplet=droplet, **fields)
 		if reason == "job_log_unuploaded":
 			# The only copy of a cancelled job's last output and process snapshot
 			# (runner-boot.sh): log all of it, in parts the log's 200-character

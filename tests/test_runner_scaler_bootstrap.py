@@ -633,3 +633,12 @@ def test_a_cancelled_jobs_unuploaded_log_pages_are_reported_before_power_off() -
 	# The process snapshot runs beside the job, masks credentials and stops with it.
 	assert main.index('ps -u "${RUNNER_USER}" -o pid,etimes') < main.index("exec ./run.sh") < main.index('kill "${ps_watch}"')
 	assert "--jitconfig <redacted>" in main and "{32,}/<redacted>/g" in main
+
+
+def test_each_job_reports_its_memory_and_cpu_for_droplet_sizing() -> None:
+	main = TEXT[TEXT.index("main()"):]
+	assert main.index("/tmp/runner-usage.log") < main.index("exec ./run.sh") < main.index('kill "${ps_watch}" "${usage_watch}"')
+	assert main.index('boot_report runner_exited "runner_exit_${rc}"') < main.index("job_resources_report ||") < main.index("shutdown -h now")
+	report = TEXT[TEXT.index("job_resources_report()"):TEXT.index("main()")]
+	assert "Running job: " in report and "boot_report runner_exited job_resources" in report
+	assert "asort(" not in report.replace("no asort()", "")  # Ubuntu's awk is mawk

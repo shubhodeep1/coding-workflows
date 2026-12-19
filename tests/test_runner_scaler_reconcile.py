@@ -864,3 +864,13 @@ def test_a_cancelled_jobs_unuploaded_log_tail_is_logged_whole() -> None:
 	# An ordinary runner exit logs no tail line.
 	h.scaler.handle_boot_report(name, boot_report_token("s", name), {"result": "runner_exited", "reason": "runner_exit_0", "exit_code": 0, "diag": "done"})
 	assert len(h.outcomes("job_log_tail")) == len(parts)
+
+
+def test_job_resources_are_logged_as_fields_for_droplet_sizing() -> None:
+	h = Harness(public_url=PUBLIC_URL)
+	name = "do-runner-digital-pa-00000001"
+	diag = "job=poll secs=455 samples=91 mem_start_mb=610 mem_peak_mb=1430 cpu_avg_cores=0.31 cpu_p95_cores=1.20 nproc=4 disk_used_gb=14 evil=1"
+	assert h.scaler.handle_boot_report(name, boot_report_token("s", name), {"result": "runner_exited", "reason": "job_resources", "exit_code": 0, "diag": diag}) == (202, "recorded")
+	logged = h.outcomes("job_resources")[0]
+	assert logged["droplet"] == name and logged["job"] == "poll" and logged["mem_peak_mb"] == "1430" and logged["cpu_p95_cores"] == "1.20"
+	assert "evil" not in logged
