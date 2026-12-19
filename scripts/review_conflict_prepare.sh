@@ -270,6 +270,7 @@ GUARD_HOOK_TEMPLATE_PAIRS=(
   ".claude/hooks/prepush_affected_tests.py:workflow-templates/.claude/hooks/prepush_affected_tests.py"
   ".claude/hooks/gh_api_write_guard.py:workflow-templates/.claude/hooks/gh_api_write_guard.py"
   ".claude/hooks/pr_watch_guard.py:workflow-templates/.claude/hooks/pr_watch_guard.py"
+  ".claude/hooks/pr_size_guard.py:workflow-templates/.claude/hooks/pr_size_guard.py"
   ".claude/hooks/session-start.sh:workflow-templates/.claude/hooks/session-start.sh"
 )
 # Writes one "live<TAB>template" line per pair to "$1".  Pairs come from

@@ -4,7 +4,7 @@
     {
       "variable": "PLAN_AUTOPILOT_ENABLED",
       "introduced_in": 10133,
-      "introduced_sha": null,
+      "introduced_sha": "2bad88eaef82f998bfe25a3f98aca96094f91534",
       "title": "Decide on plan autopilot (PLAN_AUTOPILOT_ENABLED)",
       "instructions": "Plan autopilot (issue #10091, PR #10133) ships in coding-workflows@stable and stays off in this repository until you decide.\nSet the repository variable PLAN_AUTOPILOT_ENABLED to true to let the orchestrator poll audit docs/plans/ once a day while no orchestrator project is open, and start the recommended plan as an orchestrator project.\nSet it to false to keep it off on purpose.\nAny explicit value closes this step on the next workflow sync, for example: gh variable set PLAN_AUTOPILOT_ENABLED --body false",
       "applies_if": {
@@ -23,6 +23,22 @@
     {
       "variable": "ALERT_TRIAGE_ENABLED",
       "reason": "source_repo_only: read only by alert-triage.yml, which is not a reusable workflow"
+    },
+    {
+      "variable": "ALLOW_BULK_DELETE",
+      "reason": "safety_control: per-run escape hatch for the destructive-commit guard read by implement.yml; an operator sets it for one approved bulk deletion and resets it, it is not a consumer opt-in a release expects"
+    },
+    {
+      "variable": "ALLOW_OUT_OF_SCOPE_FILES",
+      "reason": "safety_control: per-run escape hatch for the files_touched scope guard read by implement.yml, plan.yml and orchestrate_poll.yml; it is not a consumer opt-in a release expects"
+    },
+    {
+      "variable": "ALLOW_WORKFLOW_EDITS",
+      "reason": "safety_control: guard for AI edits under .github/workflows; the documented default is true and other workflows test != 'false', so orchestrate_poll.yml's 'false' fallback only narrows it; it is not a consumer opt-in a release expects"
+    },
+    {
+      "variable": "BATCH_API_DISABLED",
+      "reason": "tuning: deprecated compatibility variable; memory_maintenance.yml only echoes it in its batch_noop telemetry line"
     },
     {
       "variable": "BEHAVIOURAL_SMOKE_FROM_JUDGE_ENABLED",
@@ -45,6 +61,10 @@
       "reason": "rollout_flag: default-off staged rollout switch read by check_failure_triage.yml; an operator turns it on per repository when wanted, it is not a consumer opt-in a release expects"
     },
     {
+      "variable": "CI_SELF_HOSTED_ENABLED",
+      "reason": "source_repo_only: read only by ci.yml's own runs-on in shubhodeep1/coding-workflows (issue #11421); consumers never route to do-runner-ci"
+    },
+    {
       "variable": "CODEX_STALL_GUARD_ENABLED",
       "reason": "rollout_flag: default-off staged rollout switch read by implement.yml; an operator turns it on per repository when wanted, it is not a consumer opt-in a release expects"
     },
@@ -61,6 +81,10 @@
       "reason": "tuning: advisory plan-decisions lint in ci.yml; optional per repository"
     },
     {
+      "variable": "ENABLE_STALL_HUMAN_TERMINALIZATION",
+      "reason": "tuning: lets orchestrate_poll.yml stall actions end in escalate_human; off keeps the pipeline unattended, so no release expects consumers to decide on it"
+    },
+    {
       "variable": "EVENTS_JSONL_ENABLED",
       "reason": "rollout_flag: default-off staged rollout switch read by implement.yml; an operator turns it on per repository when wanted, it is not a consumer opt-in a release expects"
     },
@@ -69,12 +93,20 @@
       "reason": "rollout_flag: default-off staged rollout switch read by review_autofix.yml; an operator turns it on per repository when wanted, it is not a consumer opt-in a release expects"
     },
     {
+      "variable": "OPENROUTER_PROMPT_CACHE_DISABLED",
+      "reason": "emergency: kill switch for OpenRouter prompt-cache instrumentation; the default false keeps the feature on"
+    },
+    {
       "variable": "ORCH_TASK_FILES_ENABLED",
       "reason": "rollout_flag: default-off staged rollout switch read by orchestrate_poll.yml; an operator turns it on per repository when wanted, it is not a consumer opt-in a release expects"
     },
     {
       "variable": "ORCH_WORKTREE_REGISTRY_ENABLED",
       "reason": "rollout_flag: default-off staged rollout switch read by orchestrate_poll.yml; an operator turns it on per repository when wanted, it is not a consumer opt-in a release expects"
+    },
+    {
+      "variable": "ORPHAN_FIXUP_CLOSE_DRY_RUN",
+      "reason": "tuning: dry-run diagnostic mode of the orphan fix-up close in orchestrate_poll.yml; the default false keeps it acting"
     },
     {
       "variable": "PERSIST_ACCEPTANCE_ENABLED",
@@ -121,8 +153,16 @@
       "reason": "rollout_flag: persistent-unattended-workflows switch (project #8427); docs/deploy-activation/issue-8427.md records consumers as optional, so a release does not expect consumers to opt in"
     },
     {
+      "variable": "PIPELINE_WATCHDOG_DRY_RUN",
+      "reason": "tuning: dry-run diagnostic mode of the pipeline watchdog in orchestrate_poll.yml; the default false keeps it acting"
+    },
+    {
       "variable": "PROMPT_PRELUDE_REFACTOR_ENABLED",
       "reason": "rollout_flag: default-off staged rollout switch read by clarify.yml; an operator turns it on per repository when wanted, it is not a consumer opt-in a release expects"
+    },
+    {
+      "variable": "RECOVERY_COUNT_DISTINCT_FINDINGS",
+      "reason": "tuning: recovery-budget accounting mode read by orchestrate_poll.yml; it is not a consumer opt-in a release expects"
     },
     {
       "variable": "REVIEWER_FILTER_UNINTERESTING_ENABLED",
@@ -154,7 +194,7 @@
     },
     {
       "variable": "SINGLE_ISSUE_SECURITY_PASS_ENABLED",
-      "reason": "tuning: cost-driven opt-in (off by default since 2026-10-06 because per-PR audits drove most of the OpenRouter spend); consumers are not expected to turn it on"
+      "reason": "tuning: cost-driven opt-in, off by default since 2026-10-06 because per-PR audits drove most of the OpenRouter spend; the recorded scope decision (docs/deploy-activation/activation-batch-single-issue-security-pass.md, 2026-10-25, Q1: A) enabled it in coding-workflows only and keeps consumers at the false default, so no consumer decision step is opened"
     },
     {
       "variable": "TARGETED_FILE_CONTEXT_SEMBLE_OVERFLOW_ENABLED",

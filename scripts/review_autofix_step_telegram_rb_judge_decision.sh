@@ -74,6 +74,14 @@ if [ "${JUDGE_HANDLED}" = "true" ]; then
       esac
       HOLD_REASON="${JUDGE_SKIP_REASON#security_hold_}"
       MSG="$(printf 'Review-blocked judge approved a merge, but the single-issue security pass holds it and will not clear on its own (%s)\nNeeds a human: check the security-pass comments on the PR, then re-run the audit or decide the merge' "${HOLD_REASON:-unknown}")"
+      # Issue #11426: the gate could not read the PR comments (most likely
+      # the GitHub API rate limit). It posted a transient-hold marker that
+      # scripts/review_security_hold_sweep.py re-dispatches the review on,
+      # so this hold is retried without a person: WARNING, not CRITICAL.
+      if [ "${JUDGE_SKIP_REASON}" = "security_hold_markers_unverifiable_transient" ]; then
+        MSG="$(printf 'Review-blocked judge approved a merge, but the single-issue security pass could not read the PR comments (most likely the GitHub API rate limit) and holds it\nThe security hold sweep re-runs the review once the quota resets (after SECURITY_PASS_TRANSIENT_HOLD_RETRY_MINUTES, default 30)')"
+        JUDGE_ALERT_LEVEL="WARNING"
+      fi
       # Issue #9942: an unaudited exhausted head pages once per head.
       # A trusted comment ending with this marker (posted below after
       # the first page) drops later rounds on the same head to DEBUG.
@@ -141,6 +149,11 @@ if [ "${JUDGE_HANDLED}" = "true" ]; then
         # #10063: the red head goes to the final-CI repair run.
         MSG="$(printf 'Review-blocked judge approved PR as-is, but required check-runs failed\nThe final-CI repair was requested automatically')"
         JUDGE_ALERT_LEVEL="DEBUG"
+      elif [ "${JUDGE_MERGE_STATUS}" = "base_synced" ]; then
+        # #11000: the branch was behind a base that changed the failing
+        # tests; it was updated and the new head is re-validated.
+        MSG="$(printf 'Review-blocked judge approved PR as-is, but required check-runs failed on a head behind the base that changed the failing tests\nBranch updated; CI and review run again automatically')"
+        JUDGE_ALERT_LEVEL="DEBUG"
       elif [ "${JUDGE_MERGE_STATUS}" = "final_ci_handover_posted" ]; then
         MSG="Review-blocked judge: the final-CI hand-over for this head was already posted"
         JUDGE_ALERT_LEVEL="DEBUG"
@@ -197,6 +210,11 @@ else
     final_ci_repair_requested)
       # #10063: merge_with_followup on a red head goes to the final-CI repair.
       MSG="$(printf 'PR review blocked — merge_with_followup approved but required check-runs failed\nThe final-CI repair was requested automatically')"
+      JUDGE_ALERT_LEVEL="DEBUG" ;;
+    base_synced)
+      # #11000: merge_with_followup on a red head behind a base that changed
+      # the failing tests; the branch was updated instead of a hand-over.
+      MSG="$(printf 'PR review blocked — merge_with_followup approved but required check-runs failed on a head behind the base that changed the failing tests\nBranch updated; CI and review run again automatically')"
       JUDGE_ALERT_LEVEL="DEBUG" ;;
     final_ci_handover_posted)
       MSG="PR review blocked — the final-CI hand-over for this head was already posted"

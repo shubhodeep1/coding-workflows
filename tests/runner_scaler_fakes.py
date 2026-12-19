@@ -50,6 +50,9 @@ class FakeGitHub:
 		self.calls: list[tuple[Any, ...]] = []
 		self.fail: dict[str, ApiError] = {}
 		self.next_runner_id = 500
+		self.job_status: dict[int, str] = {}
+		self.run_docs: dict[int, dict[str, Any]] = {}
+		self.pulls: dict[int, dict[str, Any]] = {}
 
 	def _maybe_fail(self, name: str) -> None:
 		if name in self.fail:
@@ -73,14 +76,23 @@ class FakeGitHub:
 			if runner.get("id") == runner_id:
 				del self.runners[repo][name]
 
-	def list_runs(self, repo: str, *, status: str, per_page: int) -> list[dict[str, Any]]:
-		self.calls.append(("runs", repo, status))
+	def list_runs(self, repo: str, *, status: str, per_page: int, workflow: str = "") -> list[dict[str, Any]]:
+		self.calls.append(("runs", repo, status) if not workflow else ("runs", repo, status, workflow))
 		self._maybe_fail("runs")
 		return list(self.runs.get((repo, status), []))[:per_page]
 
 	def list_run_jobs(self, repo: str, run_id: int) -> list[dict[str, Any]]:
 		self.calls.append(("jobs", repo, run_id))
 		return list(self.jobs.get(run_id, []))
+
+	def get_job(self, repo: str, job_id: int) -> dict[str, Any]:
+		self.calls.append(("job", repo, job_id))
+		self._maybe_fail("job")
+		for jobs in self.jobs.values():
+			for job in jobs:
+				if job.get("id") == job_id:
+					return dict(job)
+		return {"id": job_id, "status": self.job_status.get(job_id, "queued")}
 
 	def job_annotations(self, repo: str, job_id: int) -> Any:
 		self.calls.append(("annotations", repo, job_id))
@@ -89,6 +101,25 @@ class FakeGitHub:
 
 	def rerun_job(self, repo: str, job_id: int) -> None:
 		self.calls.append(("rerun", repo, job_id))
+
+	# Self-hosted final CI (issue #11421).
+	def get_run(self, repo: str, run_id: int) -> dict[str, Any]:
+		self.calls.append(("get_run", repo, run_id))
+		self._maybe_fail("get_run")
+		return dict(self.run_docs.get(run_id, {}))
+
+	def get_pull(self, repo: str, number: int) -> dict[str, Any]:
+		self.calls.append(("get_pull", repo, number))
+		self._maybe_fail("get_pull")
+		return dict(self.pulls.get(number, {}))
+
+	def cancel_run(self, repo: str, run_id: int) -> None:
+		self.calls.append(("cancel_run", repo, run_id))
+		self._maybe_fail("cancel_run")
+
+	def rerun_failed_jobs(self, repo: str, run_id: int) -> None:
+		self.calls.append(("rerun_failed_jobs", repo, run_id))
+		self._maybe_fail("rerun_failed_jobs")
 
 	def register(self, repo: str, name: str, *, status: str = "online", busy: bool = False) -> None:
 		self.next_runner_id += 1
@@ -103,9 +134,11 @@ class FakeDO:
 		self.fail: dict[str, ApiError] = {}
 		self.next_id = 1000
 		self.user_data: dict[str, str] = {}
+		self.ssh_keys: dict[str, tuple[str, ...]] = {}
 
-	def create_droplet(self, *, name: str, region: str, size: str, image: str, tags: list[str], user_data: str, vpc_uuid: str) -> dict[str, Any]:
+	def create_droplet(self, *, name: str, region: str, size: str, image: str, tags: list[str], user_data: str, vpc_uuid: str, ssh_keys: tuple[str, ...] = ()) -> dict[str, Any]:
 		self.calls.append(("create", name, region, size, image, tuple(tags), vpc_uuid))
+		self.ssh_keys[name] = tuple(ssh_keys)
 		if "create" in self.fail:
 			raise self.fail["create"]
 		self.next_id += 1

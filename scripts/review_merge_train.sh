@@ -2197,6 +2197,130 @@ _mt_lease_pr_runs_active()
 	return 2
 }
 
+# Merge-train idle probe (issue #11106, GH_PAT budget). Decides, before the
+# lease tick, whether the tick has anything to do. Returns 0 to skip the tick,
+# 1 to run it. Any doubt runs the tick (fail open to today's behaviour).
+#   1. MERGE_TRAIN_IDLE_SKIP_ENABLED false|0|no|off: run, reason=disabled.
+#   2. Library missing or MERGE_LEASE_ENABLED off: run, reason=lease_off (the
+#      tick returns at once on its own; the probe makes no call).
+#   3. An open PR in $1 (the listing _mt_release already read) carries
+#      MERGE_LEASE_WAIT_LABEL, MT_LABEL or FINAL_CI_MERGE_PENDING_LABEL: run,
+#      reason=waiters (no API call).
+#   4. One `git/matching-refs` read (the tick's own first read; the listing is
+#      kept in _MT_LEASE_REFS_SEED so a tick that runs reuses it). Failure or a
+#      non-array: run, reason=probe_failed. No refs: skip, reason=no_refs.
+#   5. Every ref SHA must be 40 lowercase hex, else run, reason=probe_failed.
+#   6. The record commit messages are read with batched GraphQL (at most 50
+#      aliases per query; only validated SHAs are interpolated, owner and name
+#      are GraphQL variables). A missing alias or failed call: run,
+#      reason=probe_failed.
+#   7. A record is held when its first line is not `merge-lease v1`, when it
+#      has a `state=held` line and a `pr=<n>` line, or when it has any
+#      `holder=` line (conservative superset of _merge_lease_read in
+#      scripts/pr_checks_lib.sh). Any held record: run, reason=held.
+#   8. Otherwise skip, reason=all_released.
+# Why skipping is safe: a released record with no labelled waiter gives the
+# tick nothing to free or grant (_merge_lease_queue_first considers only
+# MERGE_LEASE_WAIT_LABEL waiters), so the tick would only read and log.
+# API calls (§14): at most 1 REST read plus ceil(refs / 50) GraphQL reads, in
+# place of the tick's 1 + 2 per lease ref REST reads on an idle pass.
+# Log: MERGE_TRAIN_IDLE_PROBE outcome=skip|run reason=<token> refs=<n|unknown>
+_mt_lease_idle_probe()
+{
+	local probe_prs_json="${1:-}" probe_switch="${MERGE_TRAIN_IDLE_SKIP_ENABLED:-true}" probe_prefix probe_refs_json=""
+	local probe_n=0 probe_sha probe_owner probe_name probe_query probe_resp probe_verdict probe_k
+	local -a probe_shas=()
+	local probe_i probe_start
+	_MT_LEASE_REFS_SEED=""
+	case "${probe_switch,,}" in
+		false|0|no|off)
+			_mt_log "MERGE_TRAIN_IDLE_PROBE outcome=run reason=disabled refs=unknown"
+			return 1
+			;;
+	esac
+	if [ "${MT_PR_CHECKS_LIB_LOADED}" != "true" ] || ! declare -F _merge_lease_enabled >/dev/null 2>&1 || ! _merge_lease_enabled; then
+		_mt_log "MERGE_TRAIN_IDLE_PROBE outcome=run reason=lease_off refs=unknown"
+		return 1
+	fi
+	if ! printf '%s\n' "${probe_prs_json}" | jq -se --arg w "${MERGE_LEASE_WAIT_LABEL:-ai:merge-lease-wait}" --arg q "${MT_LABEL}" \
+		--arg p "${FINAL_CI_MERGE_PENDING_LABEL:-ai:final-ci-merge-pending}" \
+		'[ .[] | select(type == "object") | (.labels // [])[] | if type == "object" then .name else . end
+		| select(. == $w or . == $q or . == $p) ] | length == 0' >/dev/null 2>&1; then
+		_mt_log "MERGE_TRAIN_IDLE_PROBE outcome=run reason=waiters refs=unknown"
+		return 1
+	fi
+	probe_prefix="$(_merge_lease_ref_name "")"
+	if ! probe_refs_json="$(gh_retry _safe_gh_jq "repos/${MT_REPO}/git/matching-refs/${probe_prefix%/}" 2>/dev/null)" \
+		|| ! jq -e 'type == "array"' >/dev/null 2>&1 <<< "${probe_refs_json}"; then
+		_mt_log "MERGE_TRAIN_IDLE_PROBE outcome=run reason=probe_failed refs=unknown"
+		return 1
+	fi
+	_MT_LEASE_REFS_SEED="${probe_refs_json}"
+	while IFS= read -r probe_sha; do
+		if ! [[ "${probe_sha}" =~ ^[0-9a-f]{40}$ ]]; then
+			_mt_log "MERGE_TRAIN_IDLE_PROBE outcome=run reason=probe_failed refs=unknown"
+			return 1
+		fi
+		probe_shas+=("${probe_sha}")
+	done < <(jq -r '.[] | if type == "object" then (.object.sha // "" | tostring) else "" end' <<< "${probe_refs_json}" 2>/dev/null)
+	probe_n="${#probe_shas[@]}"
+	if [ "$(jq -r 'length' <<< "${probe_refs_json}" 2>/dev/null)" != "${probe_n}" ]; then
+		_mt_log "MERGE_TRAIN_IDLE_PROBE outcome=run reason=probe_failed refs=unknown"
+		return 1
+	fi
+	if [ "${probe_n}" -eq 0 ]; then
+		_mt_log "MERGE_TRAIN_IDLE_PROBE outcome=skip reason=no_refs refs=0"
+		return 0
+	fi
+	probe_owner="${MT_REPO%%/*}"
+	probe_name="${MT_REPO#*/}"
+	if ! [[ "${probe_owner}" =~ ^[A-Za-z0-9_.-]+$ ]] || ! [[ "${probe_name}" =~ ^[A-Za-z0-9_.-]+$ ]]; then
+		_mt_log "MERGE_TRAIN_IDLE_PROBE outcome=run reason=probe_failed refs=${probe_n}"
+		return 1
+	fi
+	probe_start=0
+	while [ "${probe_start}" -lt "${probe_n}" ]; do
+		probe_query='query($o:String!,$n:String!){repository(owner:$o,name:$n){'
+		probe_k=0
+		probe_i="${probe_start}"
+		while [ "${probe_i}" -lt "${probe_n}" ] && [ "${probe_k}" -lt 50 ]; do
+			probe_query="${probe_query}r${probe_k}:object(oid:\"${probe_shas[${probe_i}]}\"){... on Commit{message}} "
+			probe_k=$((probe_k + 1))
+			probe_i=$((probe_i + 1))
+		done
+		probe_query="${probe_query}}}"
+		if ! probe_resp="$(gh_retry gh api graphql -f query="${probe_query}" -f o="${probe_owner}" -f n="${probe_name}" 2>/dev/null)"; then
+			_mt_log "MERGE_TRAIN_IDLE_PROBE outcome=run reason=probe_failed refs=${probe_n}"
+			return 1
+		fi
+		probe_verdict="$(jq -r --argjson k "${probe_k}" '
+			(.data.repository // null) as $r
+			| if ($r | type) != "object" then "fail"
+			else [ range(0; $k) | "r\(.)" as $a | $r[$a]
+				| if type == "object" and (.message | type) == "string" then .message else null end ] as $m
+			| if any($m[]; . == null) then "fail"
+			elif any($m[]; split("\n") as $l
+				| ($l[0] != "merge-lease v1")
+				or (any($l[]; startswith("state=held")) and any($l[]; test("^pr=[1-9][0-9]*$")))
+				or any($l[]; startswith("holder="))) then "held"
+			else "released" end end' <<< "${probe_resp}" 2>/dev/null)" || probe_verdict="fail"
+		case "${probe_verdict}" in
+			released) ;;
+			held)
+				_mt_log "MERGE_TRAIN_IDLE_PROBE outcome=run reason=held refs=${probe_n}"
+				return 1
+				;;
+			*)
+				_mt_log "MERGE_TRAIN_IDLE_PROBE outcome=run reason=probe_failed refs=${probe_n}"
+				return 1
+				;;
+		esac
+		probe_start="${probe_i}"
+	done
+	_mt_log "MERGE_TRAIN_IDLE_PROBE outcome=skip reason=all_released refs=${probe_n}"
+	return 0
+}
+
 # Merge-lease tick (scripts/pr_checks_lib.sh "Merge lease"). For each lease
 # ref (one `git/matching-refs` call), frees a held lease whose holder is no
 # longer open (from the open-PR list this pass already read) or whose expiry
@@ -2233,7 +2357,10 @@ _mt_lease_pr_runs_active()
 #   carries a MERGE_LEASE_HOLD_LABELS label, Refs #9969), or when MERGE_LEASE_IDLE_MINUTES (default 180)
 #   have passed since the record's updated=/acquired= and no CI run or
 #   required check is running on its head (reason=revoked_idle). A holder
-#   missing from $1 keeps today's closed-check only.
+#   missing from $1 keeps today's closed-check only. Issue #11263: a holder
+#   whose required checks are green on its head, or with a run that completed
+#   since updated=/acquired= or within the idle time of now, is never
+#   revoked_idle (see G2 below).
 # - Skip list: an expired or revoked holder is added to the record as
 #   `skip=<pr>:<head>` (the release write); entries whose PR is no longer open
 #   on the base with that head are pruned from $1 (no API call). A labelled
@@ -2274,6 +2401,17 @@ _mt_lease_pr_runs_active()
 #   one listing pass per tick, cached for every base and holder) has no live
 #   run on its head and no `<workflow> [pr:<n>]` dispatch run for it; an
 #   unreadable listing keeps it (fail-open).
+#   Issue #11263: before that, a holder whose required checks are green on
+#   its head (MERGE_LEASE_REQUIRED_CHECKS_GREEN: confirmed pipeline head-gate,
+#   wait outcome ok with at least one check-run, no live run, named CI check
+#   success) is kept with `outcome=held reason=holder_final_ci_green` and left
+#   to merge-resume; and a run on its head that completed after the record's
+#   updated=/acquired=, or within MERGE_LEASE_IDLE_MINUTES of now, counts as
+#   activity (`reason=holder_recent_run_completed`). Runs that concluded
+#   cancelled, skipped or startup_failure do not count. Both come from reads
+#   already made (the `actions/runs?head_sha=` listing and the required-checks
+#   reads); no API call is added. The TTL and the maximum hold still end every
+#   hold. An older staged library leaves both unset: today's behaviour.
 # - G3: a queued run at least ZOMBIE_RUN_MAX_QUEUED_HOURS old (default 24)
 #   is wedged and never counts.
 # - G4: a holder kept because a live run was found logs `outcome=held
@@ -2353,6 +2491,8 @@ _mt_merge_lease_tick()
 	# Issue #9983: the held reason, three-field skip entries (tick_skip3), and
 	# whether the candidate has a soft skip entry on its head.
 	local tick_held_why="holder_open" tick_skip3=0 tick_first_soft=0 tick_cand_head="" tick_runs_rc=0
+	# Issue #11263: newest completed run on the holder's head, and now, for the idle test.
+	local tick_last_done=0 tick_idle_now=0
 	# Issue #10241 (G4): waiters whose `ai/issue-<n>` source issue is closed as not planned.
 	local tick_not_planned=""
 	declare -F _merge_lease_skips_hard >/dev/null 2>&1 && declare -F _merge_lease_skips_soft >/dev/null 2>&1 && tick_skip3=1
@@ -2415,8 +2555,15 @@ _mt_merge_lease_tick()
 	_merge_lease_enabled || return 0
 	[ "${tick_p5_lib}" = 1 ] && tick_max_holders="$(_merge_lease_max_holders)"
 	tick_prefix="$(_merge_lease_ref_name "")"
-	if ! tick_refs_json="$(gh_retry _safe_gh_jq "repos/${MT_REPO}/git/matching-refs/${tick_prefix%/}" 2>/dev/null)" \
-		|| ! jq -e 'type == "array"' >/dev/null 2>&1 <<< "${tick_refs_json}"; then
+	tick_refs_json=""
+	if [ -n "${_MT_LEASE_REFS_SEED:-}" ]; then
+		# Issue #11106: this pass's idle probe already read the listing.
+		tick_refs_json="${_MT_LEASE_REFS_SEED}"
+		_MT_LEASE_REFS_SEED=""
+	elif ! tick_refs_json="$(gh_retry _safe_gh_jq "repos/${MT_REPO}/git/matching-refs/${tick_prefix%/}" 2>/dev/null)"; then
+		tick_refs_json=""
+	fi
+	if ! jq -e 'type == "array"' >/dev/null 2>&1 <<< "${tick_refs_json}"; then
 		_mt_warn "MERGE_LEASE mode=tick outcome=unavailable reason=refs_list_failed (no lease freed or granted this tick)"
 		[ "${tick_metric_ok}" = 1 ] && _merge_lease_metric unavailable "" "" tick refs_list_failed "" "" "" || true
 		return 0
@@ -2546,8 +2693,16 @@ _mt_merge_lease_tick()
 						tick_held_why="holder_runs_active"
 					fi
 					tick_idle_s="$(_merge_lease_idle_seconds)"
-					if [ "${tick_idle_s}" -gt 0 ] && [ "${tick_since}" -gt 0 ] && [ $(( $(date -u +%s) - tick_since )) -ge "${tick_idle_s}" ]; then
+					tick_idle_now="$(date -u +%s)"
+					if [ "${tick_idle_s}" -gt 0 ] && [ "${tick_since}" -gt 0 ] && [ $(( tick_idle_now - tick_since )) -ge "${tick_idle_s}" ]; then
+						if [ "${MERGE_LEASE_REQUIRED_CHECKS_GREEN:-false}" = "true" ]; then
+							# Issue #11263: the required checks are green on the
+							# holder's head; merge-resume merges it, so never
+							# revoke it as idle (TTL / max hold still apply).
+							tick_held_why="holder_final_ci_green"
+						else
 						tick_ci_active="${MERGE_LEASE_CI_ACTIVE:-unknown}"
+						tick_last_done="${MERGE_LEASE_HEAD_LAST_RUN_COMPLETED_EPOCH:-0}"
 						# Not when the eligibility check already read the head
 						# runs (#9983 budget: one head_sha read per holder).
 						if [ "${tick_ci_active}" = "unknown" ] && [ "${MERGE_LEASE_HEAD_RUNS_READ:-false}" != "true" ] \
@@ -2556,11 +2711,22 @@ _mt_merge_lease_tick()
 							if [ "${PR_CHECKS_RUNS_READ:-}" = "true" ]; then
 								tick_ci_active="false"
 								[ "${PR_CHECKS_RUNS_PENDING_LIVE:-${PR_CHECKS_RUNS_PENDING:-0}}" -eq 0 ] || tick_ci_active="true"
+								tick_last_done="${PR_CHECKS_RUNS_LAST_COMPLETED_EPOCH:-0}"
 							fi
 						fi
+						[[ "${tick_last_done}" =~ ^[0-9]+$ ]] || tick_last_done=0
 						case "${tick_ci_active}" in
 							true) tick_held_why="holder_runs_active" ;;
 							false)
+								# Issue #11263 (plan item 1): a run on the head that
+								# completed (not cancelled, skipped or startup_failure)
+								# after the record's updated=/acquired=, or within the
+								# idle time of now, is activity: keep the holder. The
+								# TTL and the maximum hold still end every hold.
+								if [ "$((10#${tick_last_done}))" -gt 0 ] \
+									&& { [ "$((10#${tick_last_done}))" -gt "${tick_since}" ] || [ $(( tick_idle_now - 10#${tick_last_done} )) -lt "${tick_idle_s}" ]; }; then
+									tick_held_why="holder_recent_run_completed"
+								else
 								# #9983 G2: a review dispatch (or any live run on the
 								# head) in the cached active-run listing keeps it.
 								tick_runs_rc=0
@@ -2569,8 +2735,10 @@ _mt_merge_lease_tick()
 									0) tick_held_why="holder_runs_active" ;;
 									1) tick_reason="revoked_idle" ;;
 								esac
+								fi
 								;;
 						esac
+						fi
 					fi
 					# Issue #10098 step 5: a holder that conflicts with its base
 					# (mergeable == false) is released once (label first, then
@@ -3239,6 +3407,9 @@ _mt_merge_lease_holder_redispatch()
 # waiter is reached as a candidate (still ineligible: label kept,
 # reason=skip_head_unchanged). Same budget: one head_sha read per holder and
 # the tick's one cached listing pass.
+# Issue #11263: as the single-holder tick's G2 note, kept holders log
+# reason=holder_final_ci_green or holder_recent_run_completed; neither counts
+# as CI-active for the kept-holder re-dispatch below.
 # Issue #10571: after the outcome=held lines (and before the grant pass, so
 # also with every slot taken) each kept live holder gets one
 # MERGE_LEASE_HOLDER_REDISPATCH line, and a holder that no earlier holder
@@ -3272,6 +3443,9 @@ _mt_merge_lease_tick_multi()
 	# Issue #9983: holders kept by a live run, three-field skip entries, and
 	# the candidate's soft-entry flag.
 	local tm_runs_active_prs=" " tm_runs_rc=0 tm_skip3=0 tm_first_soft=0 tm_held_why
+	# Issue #11263: holders kept by green required checks or a recently
+	# completed run (held reason only; not CI-active for the re-dispatch).
+	local tm_final_ci_green_prs=" " tm_recent_run_prs=" " tm_last_done=0 tm_idle_now=0
 	declare -F _merge_lease_skips_hard >/dev/null 2>&1 && declare -F _merge_lease_skips_soft >/dev/null 2>&1 && tm_skip3=1
 	# Issue #10044: as the single-holder tick's tick_unpark_lib.
 	local tm_unpark_lib=0 tm_unpark_why="" tm_rel_token=""
@@ -3376,27 +3550,43 @@ _mt_merge_lease_tick_multi()
 					tm_runs_active_prs="${tm_runs_active_prs}${tm_h} "
 				fi
 				tm_idle_s="$(_merge_lease_idle_seconds)"
-				if [ "${tm_idle_s}" -gt 0 ] && [ "${tm_since}" -gt 0 ] && [ $(( $(date -u +%s) - tm_since )) -ge "${tm_idle_s}" ]; then
+				tm_idle_now="$(date -u +%s)"
+				if [ "${tm_idle_s}" -gt 0 ] && [ "${tm_since}" -gt 0 ] && [ $(( tm_idle_now - tm_since )) -ge "${tm_idle_s}" ]; then
+					if [ "${MERGE_LEASE_REQUIRED_CHECKS_GREEN:-false}" = "true" ]; then
+						# Issue #11263: as the single-holder tick.
+						tm_final_ci_green_prs="${tm_final_ci_green_prs}${tm_h} "
+					else
 					tm_ci_active="${MERGE_LEASE_CI_ACTIVE:-unknown}"
+					tm_last_done="${MERGE_LEASE_HEAD_LAST_RUN_COMPLETED_EPOCH:-0}"
 					if [ "${tm_ci_active}" = "unknown" ] && [ "${MERGE_LEASE_HEAD_RUNS_READ:-false}" != "true" ] \
 						&& [[ "${tm_listed_head}" =~ ^[0-9a-f]{40}$ ]]; then
 						PR_CHECKS_REPOSITORY="${MT_REPO}" _pr_head_ci_runs_pending "${tm_listed_head}" || true
 						if [ "${PR_CHECKS_RUNS_READ:-}" = "true" ]; then
 							tm_ci_active="false"
 							[ "${PR_CHECKS_RUNS_PENDING_LIVE:-${PR_CHECKS_RUNS_PENDING:-0}}" -eq 0 ] || tm_ci_active="true"
+							tm_last_done="${PR_CHECKS_RUNS_LAST_COMPLETED_EPOCH:-0}"
 						fi
 					fi
+					[[ "${tm_last_done}" =~ ^[0-9]+$ ]] || tm_last_done=0
 					case "${tm_ci_active}" in
 						true) tm_runs_active_prs="${tm_runs_active_prs}${tm_h} " ;;
 						false)
+							# Issue #11263: as the single-holder tick (completed
+							# after updated=/acquired=, or within the idle time of now).
+							if [ "$((10#${tm_last_done}))" -gt 0 ] \
+								&& { [ "$((10#${tm_last_done}))" -gt "${tm_since}" ] || [ $(( tm_idle_now - 10#${tm_last_done} )) -lt "${tm_idle_s}" ]; }; then
+								tm_recent_run_prs="${tm_recent_run_prs}${tm_h} "
+							else
 							tm_runs_rc=0
 							_mt_lease_pr_runs_active "${tm_h}" "${tm_listed_head}" || tm_runs_rc=$?
 							case "${tm_runs_rc}" in
 								0) tm_runs_active_prs="${tm_runs_active_prs}${tm_h} " ;;
 								1) tm_reason="revoked_idle" ;;
 							esac
+							fi
 							;;
 					esac
+					fi
 				fi
 				# Issue #10098 step 5: as the single-holder tick; the waiter scan
 				# leaves out every holder.
@@ -3475,6 +3665,17 @@ _mt_merge_lease_tick_multi()
 		tm_held_why="holder_open"
 		case "${tm_runs_active_prs}" in
 			*" ${tm_h} "*) tm_held_why="holder_runs_active" ;;
+			*)
+				# Issue #11263: green required checks, then a recently completed run.
+				case "${tm_final_ci_green_prs}" in
+					*" ${tm_h} "*) tm_held_why="holder_final_ci_green" ;;
+					*)
+						case "${tm_recent_run_prs}" in
+							*" ${tm_h} "*) tm_held_why="holder_recent_run_completed" ;;
+						esac
+						;;
+				esac
+				;;
 		esac
 		_mt_log "MERGE_LEASE pr=${tm_h} base=${tm_base} mode=tick outcome=held reason=${tm_held_why} holders=${tm_count}"
 		[ "${tm_metric_ok}" = 1 ] && _merge_lease_metric held "${tm_base}" "${tm_h}" tick "${tm_held_why}" "$(_merge_lease_metric_hold_seconds "${tm_h_acq:-0}" 2>/dev/null)" "${tm_waiters}" "${tm_h}" || true
@@ -4340,9 +4541,18 @@ _mt_release() {
 	_MT_LEASE_DISPATCHED_PRS="${release_released_prs}"
 	# Issue #10612: the tick's eligibility check posts the visible `.claude`
 	# live-copy hold (latch comment, ai:needs-human, operator-step entry).
-	_CLAUDE_LIVE_COPY_HOLD_ELIGIBLE_MODE="apply"
-	_mt_merge_lease_tick "${prs_json}" "${base_filter}" || true
-	_CLAUDE_LIVE_COPY_HOLD_ELIGIBLE_MODE="check"
+	# Issue #11106: on a pass that released nothing, the idle probe skips the
+	# lease tick when no PR waits and every lease record is released
+	# (_mt_lease_idle_probe; any doubt runs the tick).
+	local release_lease_tick="ran"
+	if [ "${released}" -eq 0 ] && _mt_lease_idle_probe "${prs_json}"; then
+		release_lease_tick="skipped_idle"
+	else
+		_CLAUDE_LIVE_COPY_HOLD_ELIGIBLE_MODE="apply"
+		_mt_merge_lease_tick "${prs_json}" "${base_filter}" || true
+		_CLAUDE_LIVE_COPY_HOLD_ELIGIBLE_MODE="check"
+	fi
+	_MT_LEASE_REFS_SEED=""
 	_MT_LEASE_DISPATCHED_PRS=""
 	_mt_final_ci_merge_resume "${prs_json}" "${base_filter}" || true
 	if [ -n "${release_oldest_created_epoch}" ]; then
@@ -4354,10 +4564,11 @@ _mt_release() {
 	# fields (overlap= through oldest_queued_age_secs=) were appended after
 	# base_filter= so the prefix and first three fields stay byte-identical.
 	# The API-cost fields (file_list_fetches= through elapsed_ms=) are appended
-	# last, after oldest_queued_age_secs=; they add no calls.
+	# last, after oldest_queued_age_secs=; they add no calls. lease_tick=
+	# (issue #11106: ran|skipped_idle) is appended after elapsed_ms=.
 	release_elapsed_ms=$(( $(_mt_now_ms) - release_start_ms ))
 	[ "${release_elapsed_ms}" -ge 0 ] || release_elapsed_ms=0
-	_mt_log "MERGE_TRAIN_RELEASE_SUMMARY examined=${examined} released=${released} base_filter=${base_filter:-*} overlap=${release_count_overlap} active_review=${release_count_active_review} runs_incomplete=${release_count_runs_incomplete} files_unavailable=${release_count_files_unavailable} blockers_unavailable=${release_count_blockers_unavailable} marker_unavailable=${release_count_marker_unavailable} claim_skipped=${release_count_claim_skipped} dispatch_failed=${release_count_dispatch_failed} oldest_queued_age_secs=${release_oldest_age} file_list_fetches=${_MT_FILE_LIST_FETCHES} file_list_cache_hits=${_MT_FILE_LIST_CACHE_HITS} active_listing_calls=${release_active_listing_calls} elapsed_ms=${release_elapsed_ms}"
+	_mt_log "MERGE_TRAIN_RELEASE_SUMMARY examined=${examined} released=${released} base_filter=${base_filter:-*} overlap=${release_count_overlap} active_review=${release_count_active_review} runs_incomplete=${release_count_runs_incomplete} files_unavailable=${release_count_files_unavailable} blockers_unavailable=${release_count_blockers_unavailable} marker_unavailable=${release_count_marker_unavailable} claim_skipped=${release_count_claim_skipped} dispatch_failed=${release_count_dispatch_failed} oldest_queued_age_secs=${release_oldest_age} file_list_fetches=${_MT_FILE_LIST_FETCHES} file_list_cache_hits=${_MT_FILE_LIST_CACHE_HITS} active_listing_calls=${release_active_listing_calls} elapsed_ms=${release_elapsed_ms} lease_tick=${release_lease_tick}"
 	if [ -z "${base_filter}" ] && [ -n "${release_oldest_pr}" ] && [[ "${release_oldest_age}" =~ ^[0-9]+$ ]] \
 		&& [[ "${release_released_prs}" != *" ${release_oldest_pr} "* ]]; then
 		_mt_release_stall_alert "${release_oldest_pr}" "${release_oldest_age}" "$((examined - released))" \

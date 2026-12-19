@@ -8,8 +8,15 @@ configured are fatal (`config_error`), so a half-configured deployment fails
 visibly instead of queueing jobs forever, and no runner droplet can land in the
 region's default VPC next to the account's other droplets.
 
-coding-workflows itself is never served (decision Q24 C of the plan): its CI
-stays on GitHub-hosted runners, so RUNNER_SCALER_REPOS skips it.
+coding-workflows is never served through RUNNER_SCALER_REPOS (decision Q24 C
+of the plan): the consumer `do-runner` label skips it. Owner decision Q152 A
+(issue #11421) supersedes Q24 C for ci.yml's read-only test jobs only: with
+RUNNER_SCALER_CI_REPO set (the one allowed value is coding-workflows) the
+scaler also serves that repository's per-run `do-runner-ci-<run id>` labels,
+after validating each run, within RUNNER_SCALER_CI_MAX_DROPLETS (capped by
+RUNNER_SCALER_MAX_DROPLETS), on RUNNER_SCALER_CI_DROPLET_SIZE droplets, and
+reroutes a run to GitHub-hosted runners when it cannot serve it within
+RUNNER_SCALER_CI_QUEUE_FALLBACK_MINUTES. Empty (the default) changes nothing.
 """
 
 from __future__ import annotations
@@ -23,8 +30,13 @@ from .log import LogFn, log as default_log
 REPO_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9._-]{1,100}$")
 LABEL_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,40}$")
 SLUG_RE = re.compile(r"^[a-z0-9-]{1,63}$")
+PUBLIC_URL_RE = re.compile(r"^https://[A-Za-z0-9.-]{1,253}(?::[0-9]{1,5})?$")
 UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+# A DigitalOcean account SSH key: its numeric id or its MD5 fingerprint.
+SSH_KEY_RE = re.compile(r"^(?:[0-9]{1,12}|[0-9a-f]{2}(?::[0-9a-f]{2}){15})$")
 EXCLUDED_REPOS = ("shubhodeep1/coding-workflows",)
+# The only repository RUNNER_SCALER_CI_REPO may name (issue #11421).
+CI_ALLOWED_REPOS = ("shubhodeep1/coding-workflows",)
 
 
 @dataclass(frozen=True)
@@ -35,7 +47,30 @@ class Config:
 	region: str = "nyc3"
 	image: str = "ubuntu-26-04-x64"
 	vpc_uuid: str = ""
+	# The scaler's own https origin (App Platform's ${APP_URL}); droplets post
+	# boot reports to <public_url>/boot-report. Empty turns boot reports off.
+	public_url: str = ""
+	# Account SSH keys added to every droplet. DigitalOcean emails a root
+	# password for each droplet created without one, and marks it expired.
+	ssh_keys: tuple[str, ...] = ()
 	max_droplets: int = 60
+	# Per consumer repository; 0 means only max_droplets applies.
+	max_droplets_per_repo: int = 0
+	# Idle, booted droplets kept ready across all repositories, split by each
+	# repository's share of do-runner jobs over warm_window_minutes; 0 is off.
+	warm_pool: int = 0
+	# When above warm_pool, the pool follows load between warm_pool (the floor)
+	# and this ceiling: the do-runner jobs that arrive while a droplet boots,
+	# from the arrival rate over warm_rate_window_minutes, times
+	# warm_headroom_percent. 0 keeps the pool fixed at warm_pool.
+	warm_pool_max: int = 0
+	warm_rate_window_minutes: int = 10
+	warm_boot_minutes: int = 2
+	warm_headroom_percent: int = 150
+	warm_window_minutes: int = 180
+	# An idle warm droplet older than this is replaced, so the droplet a job
+	# lands on still has room for the longest job before max_lifetime_minutes.
+	warm_max_age_minutes: int = 60
 	reconcile_seconds: int = 120
 	full_scan_seconds: int = 600
 	scan_max_runs: int = 20
@@ -48,6 +83,11 @@ class Config:
 	breaker_min_boots: int = 4
 	breaker_cooldown_minutes: int = 15
 	alert_cooldown_minutes: int = 60
+	# Self-hosted final CI of coding-workflows (issue #11421); empty ci_repo is off.
+	ci_repo: str = ""
+	ci_max_droplets: int = 90
+	ci_droplet_size: str = "s-8vcpu-16gb"
+	ci_queue_fallback_minutes: int = 8
 	rerun_enabled: bool = True
 	dry_run: bool = False
 	port: int = 8080
@@ -60,7 +100,12 @@ class Config:
 
 	@property
 	def active(self) -> bool:
-		return bool(self.repos)
+		return bool(self.repos) or bool(self.ci_repo)
+
+	@property
+	def ci_cap(self) -> int:
+		"""CI droplets allowed at once: RUNNER_SCALER_CI_MAX_DROPLETS within the fleet cap."""
+		return min(self.ci_max_droplets, self.max_droplets) if self.ci_repo else 0
 
 	def missing_credentials(self) -> list[str]:
 		missing = []
@@ -163,6 +208,30 @@ def _repos(env: Mapping[str, str], log: LogFn) -> tuple[str, ...]:
 	return tuple(repos)
 
 
+def _ci_repo(env: Mapping[str, str], log: LogFn) -> str:
+	raw = env.get("RUNNER_SCALER_CI_REPO", "").strip()
+	if not raw:
+		return ""
+	for allowed in CI_ALLOWED_REPOS:
+		if raw.lower() == allowed.lower():
+			return allowed
+	log("config_invalid", key="RUNNER_SCALER_CI_REPO", entry=raw[:100], using="skipped")
+	return ""
+
+
+def _ssh_keys(env: Mapping[str, str], log: LogFn) -> tuple[str, ...]:
+	keys: list[str] = []
+	for item in re.split(r"[\s,]+", env.get("RUNNER_SCALER_SSH_KEYS", "").strip().lower()):
+		if not item:
+			continue
+		if not SSH_KEY_RE.match(item):
+			log("config_invalid", key="RUNNER_SCALER_SSH_KEYS", entry=item[:60], using="skipped")
+			continue
+		if item not in keys:
+			keys.append(item)
+	return tuple(keys)
+
+
 def from_env(env: Mapping[str, str], log: LogFn = default_log) -> Config:
 	defaults = Config()
 	return Config(
@@ -172,7 +241,17 @@ def from_env(env: Mapping[str, str], log: LogFn = default_log) -> Config:
 		region=_str(env, "RUNNER_SCALER_REGION", defaults.region, SLUG_RE, log),
 		image=_str(env, "RUNNER_SCALER_IMAGE", defaults.image, SLUG_RE, log),
 		vpc_uuid=_str(env, "RUNNER_SCALER_VPC_UUID", defaults.vpc_uuid, UUID_RE, log),
+		public_url=_str({"RUNNER_SCALER_PUBLIC_URL": (env.get("RUNNER_SCALER_PUBLIC_URL", "").strip() or env.get("APP_URL", "").strip()).rstrip("/")}, "RUNNER_SCALER_PUBLIC_URL", defaults.public_url, PUBLIC_URL_RE, log),
+		ssh_keys=_ssh_keys(env, log),
 		max_droplets=_int(env, "RUNNER_SCALER_MAX_DROPLETS", defaults.max_droplets, 0, 500, log),
+		max_droplets_per_repo=_int(env, "RUNNER_SCALER_MAX_DROPLETS_PER_REPO", defaults.max_droplets_per_repo, 0, 500, log),
+		warm_pool=_int(env, "RUNNER_SCALER_WARM_POOL", defaults.warm_pool, 0, 100, log),
+		warm_pool_max=_int(env, "RUNNER_SCALER_WARM_POOL_MAX", defaults.warm_pool_max, 0, 200, log),
+		warm_rate_window_minutes=_int(env, "RUNNER_SCALER_WARM_RATE_WINDOW_MINUTES", defaults.warm_rate_window_minutes, 1, 120, log),
+		warm_boot_minutes=_int(env, "RUNNER_SCALER_WARM_BOOT_MINUTES", defaults.warm_boot_minutes, 1, 30, log),
+		warm_headroom_percent=_int(env, "RUNNER_SCALER_WARM_HEADROOM_PERCENT", defaults.warm_headroom_percent, 50, 1000, log),
+		warm_window_minutes=_int(env, "RUNNER_SCALER_WARM_WINDOW_MINUTES", defaults.warm_window_minutes, 10, 1440, log),
+		warm_max_age_minutes=_int(env, "RUNNER_SCALER_WARM_MAX_AGE_MINUTES", defaults.warm_max_age_minutes, 10, 1440, log),
 		reconcile_seconds=_int(env, "RUNNER_SCALER_RECONCILE_SECONDS", defaults.reconcile_seconds, 30, 3600, log),
 		full_scan_seconds=_int(env, "RUNNER_SCALER_FULL_SCAN_SECONDS", defaults.full_scan_seconds, 60, 86400, log),
 		scan_max_runs=_int(env, "RUNNER_SCALER_SCAN_MAX_RUNS", defaults.scan_max_runs, 1, 100, log),
@@ -185,6 +264,10 @@ def from_env(env: Mapping[str, str], log: LogFn = default_log) -> Config:
 		breaker_min_boots=_int(env, "RUNNER_SCALER_BREAKER_MIN_BOOTS", defaults.breaker_min_boots, 1, 1000, log),
 		breaker_cooldown_minutes=_int(env, "RUNNER_SCALER_BREAKER_COOLDOWN_MINUTES", defaults.breaker_cooldown_minutes, 1, 1440, log),
 		alert_cooldown_minutes=_int(env, "RUNNER_SCALER_ALERT_COOLDOWN_MINUTES", defaults.alert_cooldown_minutes, 1, 1440, log),
+		ci_repo=_ci_repo(env, log),
+		ci_max_droplets=_int(env, "RUNNER_SCALER_CI_MAX_DROPLETS", defaults.ci_max_droplets, 0, 500, log),
+		ci_droplet_size=_str(env, "RUNNER_SCALER_CI_DROPLET_SIZE", defaults.ci_droplet_size, SLUG_RE, log),
+		ci_queue_fallback_minutes=_int(env, "RUNNER_SCALER_CI_QUEUE_FALLBACK_MINUTES", defaults.ci_queue_fallback_minutes, 1, 120, log),
 		rerun_enabled=_bool(env, "RUNNER_SCALER_RERUN_ENABLED", defaults.rerun_enabled, log),
 		dry_run=_bool(env, "RUNNER_SCALER_DRY_RUN", defaults.dry_run, log),
 		port=_int(env, "PORT", defaults.port, 1, 65535, log),

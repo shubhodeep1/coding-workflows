@@ -220,6 +220,10 @@ def _render_rb_judge_prompt(
 			"REVIEW_LEDGER_ENABLED": review_ledger_enabled,
 			"REVIEW_LEDGER_REREVIEW_ENABLED": review_ledger_rereview_enabled,
 			"REVIEW_LEDGER_PATH": str(ledger_path),
+			# PR #11476: CI runs this file as a plain script, where the
+			# tests/conftest.py fixture does not apply. The judge block appends
+			# to $GITHUB_OUTPUT under set -u, so give it a private file here.
+			"GITHUB_OUTPUT": str(runtime / "github_output.txt"),
 		})
 		result = subprocess.run(
 			["bash", "-c", block],
@@ -378,7 +382,7 @@ def test_consolidator_does_not_treat_all_overrides_as_wontfix() -> None:
 			LAST_SEEN_ITERATION: 2
 			PERSIST_COUNT: 1
 			EDITOR_OUTCOMES:
-			  iter2> CONSOLIDATOR_OVERRIDDEN: issue_override — already fixed in HEAD
+			\x20\x20iter2> CONSOLIDATOR_OVERRIDDEN: issue_override — already fixed in HEAD
 			=== END ENTRY ===
 			"""
 		),
@@ -466,7 +470,7 @@ def test_review_blocked_judge_does_not_treat_all_overrides_as_wontfix() -> None:
 			LAST_SEEN_ITERATION: 2
 			PERSIST_COUNT: 1
 			EDITOR_OUTCOMES:
-			  iter2> CONSOLIDATOR_OVERRIDDEN: issue_override — already fixed in HEAD
+			\x20\x20iter2> CONSOLIDATOR_OVERRIDDEN: issue_override — already fixed in HEAD
 			=== END ENTRY ===
 			"""
 		),
