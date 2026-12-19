@@ -416,3 +416,86 @@ def test_parser_final_ci_re_arm_stops_after_a_later_pipeline_failure_comment() -
 	for other in (dict(later_failure, created_at="2026-09-12T16:00:00Z"), dict(later_failure, author_login="mallory")):
 		decision = _run_parser(_terminal_comments(), HEAD, [final, other])
 		assert decision["terminal"] == "false" and decision["final_ci_failed"] == "true", other
+
+
+# ---------------------------------------------------------------------------
+# Stall-recovery retrigger re-arms one review (issue #11457)
+# ---------------------------------------------------------------------------
+
+
+def _stall_marker(created_at: str, *, author: str = MARKER_AUTHOR_LOGIN, author_type: str = "User", head: str = HEAD, pr: str = "4077", comment_id: int = 21) -> dict[str, object]:
+	return {"id": comment_id, "author_login": author, "author_type": author_type, "created_at": created_at,
+		"body": f"Stall recovery re-armed one review for this head (issue #4000).\n<!-- ai:stall-retrigger-review:v1 pr={pr} head={head} -->"}
+
+
+def test_parser_stall_retrigger_marker_after_terminal_marker_rearms() -> None:
+	for created_at in (TERMINAL_TIME, "2026-09-12T16:30:00Z"):
+		decision = _run_parser(_terminal_comments(), HEAD, [_stall_marker(created_at)])
+		assert decision["terminal"] == "false", created_at
+		assert decision["stall_retrigger"] == "true", created_at
+		assert decision["final_ci_failed"] == "false", created_at
+	# Author match is case-insensitive, like the partial-marker trust check.
+	decision = _run_parser(_terminal_comments(), HEAD, [_stall_marker("2026-09-12T16:30:00Z", author=MARKER_AUTHOR_LOGIN.upper())])
+	assert decision["terminal"] == "false" and decision["stall_retrigger"] == "true"
+
+
+def test_parser_stall_retrigger_marker_that_cannot_rearm() -> None:
+	assert _run_parser(_terminal_comments(), HEAD)["stall_retrigger"] == "false"
+	assert _run_parser(_terminal_comments(), HEAD, [])["terminal"] == "true"
+	for comment in (
+		_stall_marker("2026-09-12T15:00:00Z"),
+		_stall_marker("2026-09-12T16:30:00Z", author="mallory"),
+		# Only the pipeline login is trusted for the stall marker (plan D1).
+		_stall_marker("2026-09-12T16:30:00Z", author="github-actions[bot]", author_type="Bot"),
+		_stall_marker("2026-09-12T16:30:00Z", author=BOT_LOGIN),
+		_stall_marker("2026-09-12T16:30:00Z", head=OTHER_HEAD),
+		_stall_marker("2026-09-12T16:30:00Z", pr="1"),
+		dict(_stall_marker("2026-09-12T16:30:00Z"), body=_stall_marker("x")["body"] + "\ntrailing footer"),
+	):
+		decision = _run_parser(_terminal_comments(), HEAD, [comment])
+		assert decision["terminal"] == "true" and decision["stall_retrigger"] == "false", comment
+
+
+def test_parser_stall_retrigger_stops_after_pipeline_review_output() -> None:
+	marker = _stall_marker("2026-09-12T16:30:00Z")
+	for later in (
+		{"id": 31, "author_login": MARKER_AUTHOR_LOGIN, "author_type": "User", "created_at": "2026-09-12T17:00:00Z",
+			"body": "**AI review/autofix failed**\n<!-- review-autofix-failure:v1 head=x -->"},
+		{"id": 32, "author_login": MARKER_AUTHOR_LOGIN, "author_type": "User", "created_at": "2026-09-12T17:00:00Z",
+			"body": "Editor no-op suspicious for this head"},
+	):
+		decision = _run_parser(_terminal_comments(), HEAD, [marker, later])
+		assert decision["terminal"] == "true" and decision["stall_retrigger"] == "false", later
+		# The same comment before the marker, or from another author, does not stop it.
+		for other in (dict(later, created_at="2026-09-12T16:00:00Z"), dict(later, author_login="mallory")):
+			decision = _run_parser(_terminal_comments(), HEAD, [marker, other])
+			assert decision["terminal"] == "false" and decision["stall_retrigger"] == "true", other
+
+	# A newer terminal partial marker from the re-armed review skips again.
+	newer_terminal = _terminal_comments() + [
+		{"id": 40, "created_at": "2026-09-12T17:30:00Z", "body": _marker(HEAD, resume_state="no_progress", resume_round=3, should_continue=False)},
+	]
+	decision = _run_parser(newer_terminal, HEAD, [marker])
+	assert decision["terminal"] == "true" and decision["stall_retrigger"] == "false"
+
+
+def test_parser_stall_marker_does_not_disturb_final_ci_rearm() -> None:
+	# The stall marker from the pipeline login is not review output for the
+	# final-CI re-arm, and final_ci_failed wins when both apply.
+	decision = _run_parser(_terminal_comments(), HEAD, [_final_ci("2026-09-12T16:00:00Z"), _stall_marker("2026-09-12T16:30:00Z")])
+	assert decision["terminal"] == "false"
+	assert decision["final_ci_failed"] == "true"
+	assert decision["stall_retrigger"] == "false"
+
+
+def test_gate_wires_the_stall_retrigger_marker() -> None:
+	gate = _gate_block()
+	assert gate.count('contains("<!-- ai:stall-retrigger-review:v1 ")') == 2
+	assert 'or ($b | contains("<!-- ai:stall-retrigger-review:v1 ")) or ($b | contains("review-autofix-failure"))' in gate
+	assert 'select(((.body // "") | contains("<!-- ai:stall-retrigger-review:v1 ")) or ((.body // "") | contains("<!-- ai:final-ci-failed:v1 ")) or' in gate
+	assert '''terminal_stall_retrigger="$(printf '%s\\n' "${terminal_decision}" | awk -F= '$1 == "stall_retrigger" { print $2 }' | tail -n 1)"''' in gate
+	assert 'terminal_no_skip_reason=" reason=stall_retrigger"' in gate
+	final_ci_reason = gate.index('terminal_no_skip_reason=" reason=final_ci_failed"')
+	stall_reason = gate.index('terminal_no_skip_reason=" reason=stall_retrigger"')
+	assert final_ci_reason < stall_reason
+	assert 'elif [ "${terminal_stall_retrigger}" = "true" ]; then' in gate

@@ -26088,6 +26088,48 @@ _stall_retrigger_review_skip_log()
 	return 0
 }
 
+# Issue #11457: a stall-recovery retrigger_review is a one-off decision that a
+# new review round should run, but the review gate's terminal same-head skip
+# (scripts/review_autofix_step_evaluate_gate.sh) swallowed those dispatches on
+# a head whose last partial-finalize marker was terminal, so the PR sat with
+# ai-review/head-gate pending until it was escalated. Just before the executor
+# dispatches the review for an open, mergeable PR, this posts a PR comment
+# whose LAST line is
+#   <!-- ai:stall-retrigger-review:v1 pr=<n> head=<40-hex> -->
+# with the GH_PAT login (post_issue_comment_json). The gate trusts only that
+# login, and a marker for the head at or after the newest terminal marker,
+# with no pipeline review output after it, re-arms exactly one review.
+#   STALL_RETRIGGER_REVIEW_REARM issue=<n> pr=<n> head=<sha|none> outcome=posted|post_failed|skipped reason=<none|not_mergeable|head_sha_invalid>
+# §14 audit: the executor's existing calls (the PR payload, the runs listings,
+# the dispatch helper's branch listings) are reads and cannot carry a write;
+# this adds one comment POST per stall retrigger_review dispatch. Fail open:
+# a failed post never blocks the dispatch. Always returns 0.
+_stall_retrigger_review_rearm_marker()
+{
+	local _srrm_issue="${1:-}" _srrm_pr="${2:-}" _srrm_head="${3:-}" _srrm_mergeable="${4:-}"
+	local _srrm_body=""
+	[[ "${_srrm_issue}" =~ ^[0-9]{1,12}$ ]] || _srrm_issue="unknown"
+	if ! [[ "${_srrm_pr}" =~ ^[0-9]{1,12}$ ]]; then
+		return 0
+	fi
+	if ! [[ "${_srrm_head}" =~ ^[0-9a-f]{40}$ ]]; then
+		echo "STALL_RETRIGGER_REVIEW_REARM issue=${_srrm_issue} pr=${_srrm_pr} head=none outcome=skipped reason=head_sha_invalid"
+		return 0
+	fi
+	if [ "${_srrm_mergeable}" != "true" ]; then
+		echo "STALL_RETRIGGER_REVIEW_REARM issue=${_srrm_issue} pr=${_srrm_pr} head=${_srrm_head} outcome=skipped reason=not_mergeable"
+		return 0
+	fi
+	# The marker must stay the last line: the gate matches it with -->\s*$.
+	_srrm_body="Stall recovery re-armed one review for this head (issue #${_srrm_issue})."$'\n'"<!-- ai:stall-retrigger-review:v1 pr=${_srrm_pr} head=${_srrm_head} -->"
+	if post_issue_comment_json "${_srrm_pr}" "${_srrm_body}" >/dev/null 2>&1; then
+		echo "STALL_RETRIGGER_REVIEW_REARM issue=${_srrm_issue} pr=${_srrm_pr} head=${_srrm_head} outcome=posted reason=none"
+	else
+		echo "STALL_RETRIGGER_REVIEW_REARM issue=${_srrm_issue} pr=${_srrm_pr} head=${_srrm_head} outcome=post_failed reason=none"
+	fi
+	return 0
+}
+
 # Issue #10503: the settling guard of the standalone retrigger_review arm
 # (run_standalone_stall_recovery). The poller re-dispatched a review for PR
 # #10462 whose review had just passed and whose single-issue security audit was
@@ -26759,6 +26801,8 @@ STALL_EOF
             echo "  Issue #${issue_num} PR #${pr_num} last ${_rtr_failed_wf} run concluded '${_rtr_failed_conclusion}' — dispatching review workflow directly instead of pushing an empty commit."
             local _rtr_dispatch_rc=0
             _rtr_dispatch_attempted="true"
+            # Issue #11457: re-arm one review past a terminal same-head skip.
+            _stall_retrigger_review_rearm_marker "${issue_num}" "${pr_num}" "${_rtr_head_sha}" "${_rtr_mergeable}"
             _dispatch_review_for_conflicts "${pr_num}" "${head_ref}" || _rtr_dispatch_rc=$?
             if [ "${_rtr_dispatch_rc}" -eq 0 ]; then
               tg_notify "Stall recovery: re-dispatched review workflow for PR #${pr_num} (issue #${issue_num}, last run='${_rtr_failed_conclusion}', stuck ${stall_minutes}m, attempt $((recovery_count + 1)))."$'\n'"PR: $(_gh_url "pull/${pr_num}")"$'\n'"Issue: $(_gh_url "issues/${issue_num}")" "DEBUG"
@@ -26923,6 +26967,10 @@ STALL_EOF
           if [ "${_rtr_dispatch_attempted}" != "true" ]; then
             local _rtr_first_dispatch_rc=0
             _rtr_dispatch_attempted="true"
+            # Issue #11457: re-arm one review past a terminal same-head skip.
+            # Not posted on the empty-commit fallback below: a new head has no
+            # terminal marker.
+            _stall_retrigger_review_rearm_marker "${issue_num}" "${pr_num}" "${_rtr_head_sha}" "${_rtr_mergeable}"
             _dispatch_review_for_conflicts "${pr_num}" "${head_ref}" || _rtr_first_dispatch_rc=$?
             if [ "${_rtr_first_dispatch_rc}" -eq 0 ]; then
               echo "  Issue #${issue_num} PR #${pr_num} dispatched the review workflow instead of pushing an empty commit."
@@ -29176,6 +29224,10 @@ invoke_stall_judge() {
   # last_activity_at (one head check-runs read, plus a statuses read only
   # for a lone failed `review / gate`), so the judge sees a red or idle PR
   # instead of ruling "no PR diff". Switch off: unchanged.
+  # Issue #11457: it also carries head_gate_status, the newest
+  # `ai-review/head-gate` commit status state for the head (left out when the
+  # read failed); declared here so an earlier issue's value cannot leak in.
+  local _sj_head_gate_status=""
   if [ "${STALL_OPEN_PR_PROGRESS_CHECK_ENABLED:-true}" = "true" ] && [ "${pr_state}" = "open" ]; then
     local _sj_open_pr_cache='null'
     if [ -n "${STALL_MANAGED_LINKED_PR_CACHE:-}" ]; then
@@ -29183,17 +29235,19 @@ invoke_stall_judge() {
       # must not feed last_activity_at or the idle bit.
       _sj_open_pr_cache="$(printf '%s' "${STALL_MANAGED_LINKED_PR_CACHE}" | jq -c --arg n "${issue_num}" --arg pr "${target_pr}" '(.[$n] // null) | if type == "object" and ((.number // "") | tostring) == $pr then . else null end' 2>/dev/null || echo "null")"
     fi
-    _stall_open_pr_progress_state "${issue_num}" "${linked_pr_json}" "${_sj_open_pr_cache}"
+    _stall_open_pr_progress_state "${issue_num}" "${linked_pr_json}" "${_sj_open_pr_cache}" true
+    _sj_head_gate_status="${STALL_OPEN_PR_HEAD_GATE_STATUS:-}"
     local _sj_open_pr_diag
     if _sj_open_pr_diag="$(printf '%s' "${diagnostics}" | jq -c \
       --arg head_sha "${STALL_OPEN_PR_HEAD_SHA}" \
       --arg gate_state "${STALL_OPEN_PR_GATE}" \
       --arg last_activity_at "${STALL_OPEN_PR_LAST_ACTIVITY}" \
+      --arg head_gate_status "${_sj_head_gate_status}" \
       'if (.linked_pr | type) == "object" then .linked_pr += {
         head_sha: (if $head_sha == "" then null else $head_sha end),
         gate_state: $gate_state,
         last_activity_at: (if $last_activity_at == "" then null else $last_activity_at end)
-      } else . end' 2>/dev/null)" && [ -n "${_sj_open_pr_diag}" ]; then
+      } | (if $head_gate_status == "" then . else .linked_pr += {head_gate_status: $head_gate_status} end) else . end' 2>/dev/null)" && [ -n "${_sj_open_pr_diag}" ]; then
       diagnostics="${_sj_open_pr_diag}"
     fi
   fi
@@ -29246,6 +29300,18 @@ invoke_stall_judge() {
     echo
     SEMBLE_PREFETCH="${stall_judge_semble_prefetch}" bash scripts/render_prompt.sh prompts/mode-judge-stall-recovery.txt
     echo
+    # Issue #11457: the `review / gate` check run succeeds even when the
+    # review gate skips a terminal head, so gate_state can read green on a
+    # head that was never reviewed. Only a whitelisted enum is interpolated;
+    # success, absent or no value leaves the prompt unchanged.
+    case "${_sj_head_gate_status}" in
+      pending|failure|error)
+        echo "=== HEAD GATE RULE ==="
+        echo
+        echo "linked_pr.head_gate_status is ${_sj_head_gate_status}: the ai-review/head-gate commit status for this head is not success, so no review verdict exists for it. Do not choose attempt_merge and do not call the PR green or mergeable; choose retrigger_review."
+        echo
+        ;;
+    esac
     echo "=== STALL DIAGNOSTICS JSON ==="
     echo
     echo "${diagnostics}"
@@ -38880,7 +38946,7 @@ stall_recovery_clarify_answer() {
 # Stall recovery: phase-specific healing actions
 # ---------------------------------------------------------------
 
-# _stall_open_pr_progress_state <issue_num> <pr_json> <linked_cache_entry_json>
+# _stall_open_pr_progress_state <issue_num> <pr_json> <linked_cache_entry_json> [want_head_gate_status]
 # Issue #10641: classify an open linked PR for stall recovery sub-case 3 and
 # the judge contexts. Sets globals:
 #   STALL_OPEN_PR_STATE              progressing|failing|idle
@@ -38888,6 +38954,14 @@ stall_recovery_clarify_answer() {
 #   STALL_OPEN_PR_HEAD_SHA           40-hex head SHA or empty
 #   STALL_OPEN_PR_LAST_ACTIVITY      ISO-8601 time or empty
 #   STALL_OPEN_PR_IDLE_HOURS_OBSERVED whole hours since last activity or empty
+#   STALL_OPEN_PR_HEAD_GATE_STATUS   success|pending|failure|error|absent or
+#                                    empty (issue #11457; set only when the
+#                                    4th argument is `true`)
+# STALL_OPEN_PR_HEAD_GATE_STATUS is the state of the newest
+# `ai-review/head-gate` commit status on the head (absent = none). The
+# `review / gate` check run succeeds even when the gate skips a terminal
+# head, so STALL_OPEN_PR_GATE alone can read a never-reviewed head as green;
+# the stall judge reads this value too. A failed read leaves it empty.
 # STALL_OPEN_PR_GATE is the worst newest-run state of the required checks
 # on the head: the names in ORCH_FINAL_MERGE_REQUIRED_CHECKS (default
 # ORCH_FINAL_MERGE_REQUIRED_CHECKS_DEFAULT: CI, lint, ..., `review / gate`;
@@ -38909,7 +38983,9 @@ _stall_open_pr_progress_state() {
   local _sop_issue="${1:-}"
   local _sop_pr_json="${2:-}"
   local _sop_cache_entry="${3:-}"
+  local _sop_want_head_gate="${4:-false}"
   STALL_OPEN_PR_STATE="progressing"
+  STALL_OPEN_PR_HEAD_GATE_STATUS=""
   STALL_OPEN_PR_GATE="unknown"
   STALL_OPEN_PR_HEAD_SHA=""
   STALL_OPEN_PR_LAST_ACTIVITY=""
@@ -38968,6 +39044,9 @@ _stall_open_pr_progress_state() {
     # head, was created after the gate run completed, and was posted by the
     # pipeline's own login (unblock_trusted_login, memoized per tick). Any
     # read or match failure keeps the gate failing.
+    # The statuses body is kept for the head-gate status read below
+    # (issue #11457), so that read costs no second call.
+    local _sop_statuses="" _sop_statuses_read="false"
     if printf '%s' "${_sop_runs}" | jq -e 'type == "array"
       and any(.[]; .name == "review / gate" and (.state == "failure" or .state == "error"))
       and (any(.[]; .name != "review / gate" and (.state == "failure" or .state == "error")) | not)' >/dev/null 2>&1; then
@@ -38975,9 +39054,9 @@ _stall_open_pr_progress_state() {
       local _sop_login="${UNBLOCK_TRUSTED_LOGIN:-}"
       local _sop_gate_done=""
       _sop_gate_done="$(printf '%s' "${_sop_runs}" | jq -r '[.[] | select(.name == "review / gate")][0].completed_at // ""' 2>/dev/null || echo "")"
-      local _sop_statuses=""
       if [ -n "${_sop_login}" ] && [ -n "${_sop_gate_done}" ] \
         && _sop_statuses="$(gh_retry _safe_gh_jq "repos/${GITHUB_REPOSITORY}/commits/${_sop_sha}/statuses?per_page=100" 2>/dev/null)" \
+        && _sop_statuses_read="true" \
         && printf '%s' "${_sop_statuses}" | jq -e --arg sha "${_sop_sha}" --arg login "${_sop_login}" --arg failed_at "${_sop_gate_done}" '
           type == "array"
           and ([.[] | select(type == "object" and .context == "ai-review/head-gate")] as $s
@@ -39001,6 +39080,34 @@ _stall_open_pr_progress_state() {
           elif all($s[]; . == "success") then "success"
           else "unknown" end
       end' 2>/dev/null || echo "unknown")"
+    # Issue #11457: the real head-gate state, for the stall judge only (the
+    # sub-case 3 caller does not pass the 4th argument, so its cost is
+    # unchanged). §14 audit: _fetch_pr_json carries no status data, the
+    # _fetch_linked_pr_status_graphql cache carries only
+    # number/state/headPushedAt, and the check-runs read above has no commit
+    # statuses; the #9212 statuses read above is reused when it ran, so this
+    # adds at most one statuses GET per stall-judge call.
+    if [ "${_sop_want_head_gate}" = "true" ]; then
+      if [ "${_sop_statuses_read}" != "true" ]; then
+        if ! _sop_statuses="$(gh_retry _safe_gh_jq "repos/${GITHUB_REPOSITORY}/commits/${_sop_sha}/statuses?per_page=100" 2>/dev/null)"; then
+          _sop_statuses=""
+        fi
+      fi
+      local _sop_head_gate=""
+      _sop_head_gate="$(printf '%s' "${_sop_statuses}" | jq -r '
+        if type != "array" then ""
+        else [.[] | select(type == "object" and .context == "ai-review/head-gate")]
+          | if length == 0 then "absent"
+            else (max_by([(.created_at // ""), (.id // 0)]).state // "") | tostring end
+        end' 2>/dev/null || echo "")"
+      case "${_sop_head_gate}" in
+        success|pending|failure|error|absent) STALL_OPEN_PR_HEAD_GATE_STATUS="${_sop_head_gate}" ;;
+        *)
+          STALL_OPEN_PR_HEAD_GATE_STATUS=""
+          echo "STALL_OPEN_PR_PROGRESS issue=${_sop_issue} sha=${_sop_sha} op=head_gate_status_read outcome=read_failed" >&2
+          ;;
+      esac
+    fi
   fi
   case "${STALL_OPEN_PR_GATE}" in
     failure|error|pending|success|absent|unknown) ;;

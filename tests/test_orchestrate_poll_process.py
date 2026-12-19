@@ -4391,6 +4391,11 @@ sys.exit(proc.returncode)
 			path.stem.removeprefix("rb_judge_prompt_"): path.read_text(encoding="utf-8")
 			for path in runtime_dir.glob("rb_judge_prompt_*.txt")
 		}
+		# Issue #11457: the stall judge prompts, keyed by issue number.
+		result["stall_judge_prompts"] = {
+			path.stem.removeprefix("stall_judge_prompt_"): path.read_text(encoding="utf-8")
+			for path in runtime_dir.glob("stall_judge_prompt_*.txt")
+		}
 		result["security_audit_capture"] = (
 			json.loads(security_audit_capture.read_text(encoding="utf-8"))
 			if security_audit_capture.exists()
@@ -39924,3 +39929,117 @@ def test_judge_skip_not_planned_disabled_keeps_prompt_and_findings():
 
 if __name__ == "__main__":
 	raise SystemExit(main())
+
+
+# ---------------------------------------------------------------------------
+# Issue #11457: a stall retrigger_review re-arms one review past the review
+# gate's terminal same-head skip, and the stall judge sees the real
+# `ai-review/head-gate` commit status (the `review / gate` check run succeeds
+# even when the gate skips).
+# ---------------------------------------------------------------------------
+
+_SRR_SHA = "ab" * 20
+
+
+def _srr_head_gate_status(state: str) -> dict:
+	return {"id": 7, "context": "ai-review/head-gate", "state": state, "created_at": _opr_iso(2),
+		"url": f"https://api.github.com/repos/o/r/statuses/{_OPR_SHA}", "creator": {"login": "pipeline-bot"}}
+
+
+def _srr_judge_run(statuses: list | None, **kwargs) -> dict:
+	judge = {"action": "escalate_human", "justification": "dead PR", "target_pr": None, "head_ref": None}
+	return _opr_run(_opr_state(count=2), gate="success", updated_hours_ago=48, mock_stall_judge_json=judge,
+		statuses=statuses, **kwargs)
+
+
+def test_stall_judge_diagnostics_carry_pending_head_gate_status_and_rule():
+	result = _srr_judge_run([_srr_head_gate_status("success") | {"id": 6, "created_at": _opr_iso(5)}, _srr_head_gate_status("pending")])
+	bodies = _opr_judge_bodies(result)
+	assert bodies, result["stdout"][-4000:]
+	assert '"gate_state":"success"' in bodies[-1]
+	assert '"head_gate_status":"pending"' in bodies[-1]
+	prompt = result["stall_judge_prompts"]["10"]
+	assert "=== HEAD GATE RULE ===" in prompt
+	assert (
+		"linked_pr.head_gate_status is pending: the ai-review/head-gate commit status for this head is not success, "
+		"so no review verdict exists for it. Do not choose attempt_merge and do not call the PR green or mergeable; "
+		"choose retrigger_review."
+	) in prompt
+	assert prompt.index("=== HEAD GATE RULE ===") < prompt.index("=== STALL DIAGNOSTICS JSON ===")
+
+
+def test_stall_judge_prompt_unchanged_for_success_or_absent_head_gate_status():
+	for statuses, expected in (([_srr_head_gate_status("success")], "success"), ([], "absent")):
+		result = _srr_judge_run(statuses)
+		bodies = _opr_judge_bodies(result)
+		assert bodies, result["stdout"][-4000:]
+		assert f'"head_gate_status":"{expected}"' in bodies[-1]
+		assert "HEAD GATE RULE" not in result["stall_judge_prompts"]["10"]
+
+
+def test_stall_judge_head_gate_status_absent_when_switch_off():
+	result = _srr_judge_run([_srr_head_gate_status("pending")], env={"STALL_OPEN_PR_PROGRESS_CHECK_ENABLED": "false"})
+	bodies = _opr_judge_bodies(result)
+	assert bodies, result["stdout"][-4000:]
+	assert '"head_gate_status"' not in bodies[-1]
+	assert "HEAD GATE RULE" not in result["stall_judge_prompts"]["10"]
+
+
+def test_stall_open_pr_progress_head_gate_status_contract():
+	text = POLLER_SCRIPT.read_text(encoding="utf-8")
+	assert 'local _sop_want_head_gate="${4:-false}"' in text
+	assert '_stall_open_pr_progress_state "${issue_num}" "${linked_pr_json}" "${_sj_open_pr_cache}" true' in text
+	# The sub-case 3 caller does not ask for it, so its cost is unchanged.
+	assert '_stall_open_pr_progress_state "${issue_num}" "${_opr_json}" "${_lpr_cache_entry}"\n' in text
+	assert '&& _sop_statuses_read="true" \\' in text
+	assert "op=head_gate_status_read outcome=read_failed" in text
+
+
+def test_retrigger_review_posts_rearm_marker_before_dispatch():
+	state, prs = _retrigger_review_pr_state(97, "claude/retrigger-review-rearm")
+	prs[0]["headSha"] = _SRR_SHA
+	result = _run_poller(
+		state=state, enable_validation="false", max_validate_cycles="3",
+		issue_labels={10: ["ai:done"]}, issue_linked_prs={10: 97}, prs=prs,
+		mock_git_push_success=True,
+	)
+	assert any(d.get("pr_number") == 97 for d in result.get("review_dispatches", [])), result["stdout"][-4000:]
+	assert f"STALL_RETRIGGER_REVIEW_REARM issue=10 pr=97 head={_SRR_SHA} outcome=posted reason=none" in result["stdout"], result["stdout"][-4000:]
+	marker = f"<!-- ai:stall-retrigger-review:v1 pr=97 head={_SRR_SHA} -->"
+	pr_comments = [str(c.get("body", "")) for c in result["issues"].get("97", {}).get("comments", [])]
+	assert any(body.rstrip().endswith(marker) for body in pr_comments), pr_comments
+	assert result["stdout"].index("STALL_RETRIGGER_REVIEW_REARM") < result["stdout"].index(
+		"Issue #10 PR #97 dispatched the review workflow instead of pushing an empty commit.")
+
+
+def test_retrigger_review_rearm_marker_skips_invalid_head_and_unknown_mergeable():
+	state, prs = _retrigger_review_pr_state(98, "claude/retrigger-review-rearm-badsha")
+	result = _run_poller(
+		state=state, enable_validation="false", max_validate_cycles="3",
+		issue_labels={10: ["ai:done"]}, issue_linked_prs={10: 98}, prs=prs,
+		mock_git_push_success=True,
+	)
+	assert "STALL_RETRIGGER_REVIEW_REARM issue=10 pr=98 head=none outcome=skipped reason=head_sha_invalid" in result["stdout"], result["stdout"][-4000:]
+	assert "ai:stall-retrigger-review:v1" not in json.dumps(result["issues"].get("98", {}))
+
+	state, prs = _retrigger_review_pr_state(99, "claude/retrigger-review-rearm-unknown")
+	prs[0]["headSha"] = _SRR_SHA
+	prs[0]["mergeable"] = None
+	prs[0]["mergeable_state"] = "unknown"
+	result = _run_poller(
+		state=state, enable_validation="false", max_validate_cycles="3",
+		issue_labels={10: ["ai:done"]}, issue_linked_prs={10: 99}, prs=prs,
+		mock_git_push_success=True,
+	)
+	assert "outcome=posted" not in "\n".join(l for l in result["stdout"].splitlines() if "STALL_RETRIGGER_REVIEW_REARM" in l)
+	assert "ai:stall-retrigger-review:v1" not in json.dumps(result["issues"].get("99", {}))
+
+
+def test_retrigger_review_rearm_marker_contract():
+	text = POLLER_SCRIPT.read_text(encoding="utf-8")
+	assert text.count('_stall_retrigger_review_rearm_marker "${issue_num}" "${pr_num}" "${_rtr_head_sha}" "${_rtr_mergeable}"') == 2
+	helper = text[text.index("_stall_retrigger_review_rearm_marker()"):]
+	helper = helper[:helper.index("\n}\n")]
+	assert '<!-- ai:stall-retrigger-review:v1 pr=${_srrm_pr} head=${_srrm_head} -->"' in helper
+	assert 'post_issue_comment_json "${_srrm_pr}" "${_srrm_body}"' in helper
+	assert "outcome=post_failed reason=none" in helper

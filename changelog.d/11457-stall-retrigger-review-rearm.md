@@ -1,0 +1,7 @@
+<!-- changelog: fixed -->
+- **A stall-recovery review retrigger now runs a review on a head the review gate had marked terminal, and the stall judge sees the real head-gate state.** Refs #11457
+
+  - Before it dispatches the review for an open, mergeable PR, stall recovery's `retrigger_review` posts a PR comment ending in `<!-- ai:stall-retrigger-review:v1 pr=<n> head=<sha> -->` with the pipeline login, and logs `STALL_RETRIGGER_REVIEW_REARM`. The review gate's terminal same-head skip treats a trusted marker for the head, at or after the newest terminal partial-finalize marker and with no pipeline review output after it, as a one-review re-arm (`AUTOFIX_GATE_NO_SKIP_TERMINAL_SAME_HEAD ... reason=stall_retrigger`). The 30-minute sweep's own dispatches stay skipped, and the gate makes no extra API call.
+  - The stall judge's `linked_pr` diagnostics carry `head_gate_status` (`success|pending|failure|error|absent`), the newest `ai-review/head-gate` commit status on the head. `gate_state` is unchanged; it reads the `review / gate` check run, which succeeds even when the gate skips. When `head_gate_status` is `pending`, `failure` or `error`, the judge prompt carries a fixed rule: do not choose `attempt_merge`, do not call the PR green, choose `retrigger_review`.
+
+What this means for consumer repos: nothing to configure; it arrives with the next `@stable` sync. PRs that already sit with `ai-review/head-gate` pending on a terminal head are re-armed by the next stall `retrigger_review`.
