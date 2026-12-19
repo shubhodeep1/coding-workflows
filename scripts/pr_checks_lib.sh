@@ -1943,11 +1943,45 @@ _pr_final_ci_delta_foreign_rerun()
 	return 1
 }
 
+# Final-CI dispatch with the optional self_hosted input (issue #11421).
+# Called only from _pr_ensure_final_ci, whose locals it reads (bash dynamic
+# scope): final_ci_self_hosted ("true" adds `-f self_hosted=true`). A ref
+# whose workflow predates the input refuses the dispatch with
+# "Unexpected inputs provided"; that definite refusal (no run was created) is
+# retried once without the input, so the run goes to GitHub-hosted runners.
+# Any other failure is not retried (one attempt, as before). The refusal text
+# is matched only, never logged.
+_pr_final_ci_workflow_run()
+{
+	local pfwr_err="" pfwr_pr="" pfwr_sha="" pfwr_arg=""
+	if [ "${final_ci_self_hosted:-false}" != "true" ]; then
+		gh workflow run "$@" >/dev/null 2>&1
+		return $?
+	fi
+	if pfwr_err="$(gh workflow run "$@" -f self_hosted=true 2>&1 >/dev/null)"; then
+		return 0
+	fi
+	if printf '%s' "${pfwr_err}" | grep -qF "Unexpected inputs provided"; then
+		for pfwr_arg in "$@"; do
+			case "${pfwr_arg}" in
+				pr_number=*) pfwr_pr="${pfwr_arg#pr_number=}" ;;
+				head_sha=*) pfwr_sha="${pfwr_arg#head_sha=}" ;;
+			esac
+		done
+		final_ci_self_hosted="dropped"
+		echo "REVIEW_FINAL_CI pr=${pfwr_pr} head=${pfwr_sha} self_hosted=dropped reason=input_unknown"
+		gh workflow run "$@" >/dev/null 2>&1
+		return $?
+	fi
+	return 1
+}
+
 _pr_ensure_final_ci()
 {
 	local repo="$1" pr="$2" sha="$3" ref="${4:-}"
 	local wf="${REVIEW_FINAL_CI_WORKFLOW:-}" runs_json="" decision="" reason="" pr_json="" head_repo=""
 	local final_ci_docs_only="false" final_ci_docs_only_classifier="" final_ci_docs_only_files="" final_ci_docs_only_verdict=""
+	local final_ci_self_hosted="false" final_ci_self_hosted_head_repo=""
 	# Issue #11092: callers pass the run listings as `VAR=... _pr_ensure_final_ci`,
 	# and bash exports such a prefix to every program the function starts. A
 	# head with many runs makes the listing larger than Linux's per-string
@@ -2102,6 +2136,27 @@ _pr_ensure_final_ci()
 				;;
 		esac
 	fi
+	# Self-hosted final CI (issue #11421, owner decision Q152 A / Q154 B):
+	# ci.yml routes its read-only test jobs to the runner-scaler droplets only
+	# for a final-CI dispatch with self_hosted=true (and only while the repo
+	# variable CI_SELF_HOSTED_ENABLED is true). The input is passed only for
+	# this repository's ci.yml and only when the PR's head repository is known
+	# to be this repository, so fork code never reaches a droplet. Consumers
+	# and other workflows never get the input.
+	# §14: the no-ref path above already read pulls/<n> (reused here). Callers
+	# that pass PR_CHECKS_HEAD_REF carry no head repository, so this makes one
+	# pulls/<n> read in this repository only, once per dispatched head. A
+	# failed or empty read leaves self_hosted off (hosted runners).
+	if [ "${repo}" = "shubhodeep1/coding-workflows" ] && { [ "${wf}" = "ci.yml" ] || [ "${wf}" = ".github/workflows/ci.yml" ]; }; then
+		final_ci_self_hosted_head_repo="${head_repo}"
+		if [ -z "${final_ci_self_hosted_head_repo}" ]; then
+			[ -n "${pr_json}" ] || pr_json="$(gh_retry _safe_gh_jq "repos/${repo}/pulls/${pr}" 2>/dev/null || echo "")"
+			final_ci_self_hosted_head_repo="$(printf '%s' "${pr_json}" | jq -r 'if type == "object" then (.head.repo.full_name // "") else "" end' 2>/dev/null | tail -n1)"
+		fi
+		if [ -n "${final_ci_self_hosted_head_repo}" ] && [ "${final_ci_self_hosted_head_repo}" = "${repo}" ]; then
+			final_ci_self_hosted="true"
+		fi
+	fi
 	# Docs-only final CI (run-volume plan item 4): a PR whose changed files
 	# are all on the scripts/ci_docs_only_paths.sh list gets docs_only=true,
 	# so ci.yml skips its test jobs and `lint` re-checks the merged tree.
@@ -2136,10 +2191,10 @@ _pr_ensure_final_ci()
 	# re-checks the claim, so a wrong flag fails CI instead of skipping tests.
 	# A failed sync-quick run is never answered with another quick run.
 	if [ "${PR_FINAL_CI_SYNC_QUICK:-false}" = "true" ] && [ "${reason}" != "sync_quick_failed" ]; then
-		if gh workflow run "${wf}" --repo "${repo}" --ref "${ref}" -f pr_number="${pr}" -f head_sha="${sha}" -f sync_quick=true >/dev/null 2>&1; then
+		if _pr_final_ci_workflow_run "${wf}" --repo "${repo}" --ref "${ref}" -f pr_number="${pr}" -f head_sha="${sha}" -f sync_quick=true; then
 			PR_FINAL_CI_OUTCOME="dispatched"
 			echo "REVIEW_FINAL_CI_SYNC_QUICK pr=${pr} head=${sha} outcome=dispatched"
-			echo "REVIEW_FINAL_CI pr=${pr} head=${sha} outcome=dispatched reason=${reason} workflow=${wf}"
+			echo "REVIEW_FINAL_CI pr=${pr} head=${sha} outcome=dispatched reason=${reason} workflow=${wf} self_hosted=${final_ci_self_hosted}"
 			return 0
 		fi
 		echo "::warning::REVIEW_FINAL_CI_SYNC_QUICK pr=${pr} head=${sha} outcome=dispatch_refused (retrying once with the full suite)"
@@ -2151,10 +2206,10 @@ _pr_ensure_final_ci()
 	# (reason delta_failed, never another delta run). The full suite still
 	# runs on main's 6-hourly schedule.
 	if [ "${reason}" != "delta_failed" ] && [ "${reason}" != "sync_quick_failed" ] && _pr_final_ci_delta_enabled "${repo}"; then
-		if gh workflow run "${wf}" --repo "${repo}" --ref "${ref}" -f pr_number="${pr}" -f head_sha="${sha}" -f pr_delta=true >/dev/null 2>&1; then
+		if _pr_final_ci_workflow_run "${wf}" --repo "${repo}" --ref "${ref}" -f pr_number="${pr}" -f head_sha="${sha}" -f pr_delta=true; then
 			PR_FINAL_CI_OUTCOME="dispatched"
 			echo "REVIEW_FINAL_CI_DELTA pr=${pr} head=${sha} outcome=dispatched"
-			echo "REVIEW_FINAL_CI pr=${pr} head=${sha} outcome=dispatched reason=${reason} workflow=${wf}"
+			echo "REVIEW_FINAL_CI pr=${pr} head=${sha} outcome=dispatched reason=${reason} workflow=${wf} self_hosted=${final_ci_self_hosted}"
 			return 0
 		fi
 		# A branch whose ci.yml predates the pr_delta input refuses it.
@@ -2195,9 +2250,9 @@ _pr_ensure_final_ci()
 	fi
 	# One attempt: a retry after a lost success response would start a
 	# second run; the review sweep's safety net retries a failed dispatch.
-	if gh workflow run "${wf}" --repo "${repo}" --ref "${ref}" -f pr_number="${pr}" -f head_sha="${sha}" >/dev/null 2>&1; then
+	if _pr_final_ci_workflow_run "${wf}" --repo "${repo}" --ref "${ref}" -f pr_number="${pr}" -f head_sha="${sha}"; then
 		PR_FINAL_CI_OUTCOME="dispatched"
-		echo "REVIEW_FINAL_CI pr=${pr} head=${sha} outcome=dispatched reason=${reason} workflow=${wf}"
+		echo "REVIEW_FINAL_CI pr=${pr} head=${sha} outcome=dispatched reason=${reason} workflow=${wf} self_hosted=${final_ci_self_hosted}"
 		return 0
 	fi
 	PR_FINAL_CI_OUTCOME="dispatch_failed"
