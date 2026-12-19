@@ -2,7 +2,7 @@
 set -euo pipefail
 # Release gate reuse check (promote-cycle plan P3, Refs #11258; issue #11518).
 #
-# Called by the `source` job of .github/workflows/test-and-mark-stable.yml,
+# Called by the `resolve-version` job of .github/workflows/test-and-mark-stable.yml,
 # step "Check for a reusable cycle gate". It decides whether this release run
 # may skip its test jobs because the promote cycle's gate_only smoke gate
 # already passed on exactly this commit.
@@ -24,9 +24,10 @@ set -euo pipefail
 # github.token. No PR or comment text is read, and no raw response body is
 # echoed.
 #
-# GitHub API audit (§14): the `source` job's other calls (stable tip ref,
-# compare, allowlist contents) cannot return workflow run or job data, so
-# there is no existing call to extend. At most two reads: the runs read and,
+# GitHub API audit (§14): the release gate's earlier calls (the `source` job's
+# stable tip ref, compare and allowlist contents reads, and `resolve-version`'s
+# tag fetch and release tag preflight) cannot return workflow run or job data,
+# so there is no existing call to extend. At most two reads: the runs read and,
 # for a candidate inside the age limit, one jobs read.
 
 # shellcheck source=scripts/gh_helpers.sh
