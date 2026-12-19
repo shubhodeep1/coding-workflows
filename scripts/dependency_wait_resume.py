@@ -802,10 +802,16 @@ def _valid_branch(name: Any) -> bool:
 
 
 def _lines_outside_fences(text: str) -> list[str]:
-	"""Lines of *text* outside fenced code blocks (``` or ~~~, any length >= 3)."""
+	"""Lines of *text* outside fenced code blocks (``` or ~~~, any length >= 3).
+
+	Split on ``\n`` only, the line starts the review loop's ``neutral()``
+	sanitizer sees: ``str.splitlines()`` would also break on ``\u2028``,
+	``\x0b``, ``\x85`` and similar, so a forged bullet after one of them
+	would count here although ``neutral()`` never disarmed it (#11514).
+	"""
 	kept: list[str] = []
 	fence = ""
-	for line in text.splitlines():
+	for line in text.split("\n"):
 		stripped = line.strip()
 		match = re.match(r"^(`{3,}|~{3,})", stripped)
 		if fence:

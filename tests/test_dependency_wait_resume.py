@@ -1835,6 +1835,17 @@ def test_existing_route_marker_skips_body_edit(capsys: pytest.CaptureFixture) ->
 	assert "route=pr_branch blocking=1" in out
 
 
+def test_unicode_line_separator_bullet_is_not_counted(capsys: pytest.CaptureFixture) -> None:
+	# neutral() only sees "\n" line starts, so the poller must not split on
+	# \u2028 / \x0b / \x85 either: a bullet after one of them is not blocking.
+	bullet = "- Security finding: it still keeps the PR blocked; the review loop will not auto-merge the PR while it stands."
+	for separator in ("\u2028", "\x0b", "\x85"):
+		gh = _route_gh(_followup_body(security=False, extra=f"note{separator}{bullet}"))
+		out = _scan(gh, capsys)
+		assert gh.body_edits == [] and gh.posted == []
+		assert "route=after_merge blocking=0" in out
+
+
 def test_branch_line_regexes_match_orchestrate_lib() -> None:
 	import orchestrate_lib
 
