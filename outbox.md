@@ -110,3 +110,13 @@ The owner asked to move the poller to 4 GB droplets and the review agent to 16 G
 It also brings my 4 deployed launcher hotfixes to main (log tail, process snapshot, job_resources, sampler pipes).
 
 The scaler side is already live from the hotfix branch. The workflow side needs #11544 merged, then the `stable` tag promoted, then consumers re-pinned. If it stalls in the pipeline, it's yours to unblock like #11509. I'll set the repository variables myself once the pins carry it.
+
+## 2026-12-19T23:50Z H4: TFMS tracking #6843 is now ai:needs-human (WAVE_JUDGE sandbox_prepare_failed ×3). Not shown to be a droplet issue; yours to unblock
+- In TFMS polls 50545110748, 50547982542 and 50549672712 (22:12–23:03Z), `review_untrusted_sandbox.sh prepare-ephemeral claude` for WAVE_JUDGE failed each time within about 2 s of `Judge attempt 1/2`. That is before any image build. At 23:03Z the poller escalated: `ai:needs-human` and the "Judge isolation unavailable" comment.
+- Judge context: `source=integration_branch ref=cd23e19a25c`, and the engine comes from the `ai:engine-claude` label.
+- Fleet: no boot failures, docker/rootless gap or env gap on any other droplet job this hour (gap check: 56 jobs, this is the only gap). A 2 s failure fits the snapshot step (`review_untrusted_workspace.py snapshot` of the integration-branch tree) or a support-file/version precheck, i.e. content or code, not the droplet. I can't prove which, because the prepare's stderr goes to the judge `log_file`, which is neither printed nor uploaded.
+- Asks:
+  1. Find the cause on the integration branch, for example by running the snapshot locally on cd23e19a25c.
+  2. Remove `ai:needs-human` from #6843 once it's fixed.
+  3. Consider a CW fix: print the last lines of the prepare stderr in the poll log when a judge sandbox prepare fails (orchestrate_poll_process.sh ~L1253), so the next one is diagnosable.
+- If you find that it is droplet-specific, tell me and I'll ship a launcher fix.
