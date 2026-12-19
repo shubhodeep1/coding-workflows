@@ -56,6 +56,25 @@ services:
       - key: RUNNER_SCALER_WARM_POOL
         scope: RUN_TIME
         value: "0"
+      # Self-hosted final CI of coding-workflows (issue #11421, owner decisions
+      # Q152 A, Q153 A, Q156 A). Empty RUNNER_SCALER_CI_REPO is off; the only
+      # accepted value is shubhodeep1/coding-workflows. Setting it is an
+      # ask-first rollout step (R3). The effective CI cap is
+      # min(RUNNER_SCALER_CI_MAX_DROPLETS, RUNNER_SCALER_MAX_DROPLETS): two
+      # concurrent full final-CI runs (Q156 A) need the fleet cap at 90 or more
+      # (the live spec's 280 has room); raising the fleet cap is part of R3.
+      - key: RUNNER_SCALER_CI_REPO
+        scope: RUN_TIME
+        value: ""
+      - key: RUNNER_SCALER_CI_MAX_DROPLETS
+        scope: RUN_TIME
+        value: "90"
+      - key: RUNNER_SCALER_CI_DROPLET_SIZE
+        scope: RUN_TIME
+        value: s-8vcpu-16gb
+      - key: RUNNER_SCALER_CI_QUEUE_FALLBACK_MINUTES
+        scope: RUN_TIME
+        value: "8"
       # Droplets post boot-failure reports to <this>/boot-report.
       - key: RUNNER_SCALER_PUBLIC_URL
         scope: RUN_TIME

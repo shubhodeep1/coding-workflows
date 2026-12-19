@@ -23,7 +23,16 @@ NOT_OURS = "not_ours"
 def is_ours(job: dict[str, Any], *, label: str) -> bool:
 	labels = job.get("labels")
 	runner_name = str(job.get("runner_name") or "")
-	return isinstance(labels, list) and labels == [label] and runner_name.startswith(f"{label}-")
+	if isinstance(labels, list) and labels == [label] and runner_name.startswith(f"{label}-"):
+		return True
+	# A coding-workflows final-CI job (issue #11421): its per-run label
+	# `<label>-ci-<run id>` and a droplet named for the same run. Its re-run is
+	# attempt 2, which ci.yml always sends to GitHub-hosted runners.
+	if isinstance(labels, list) and len(labels) == 1 and isinstance(labels[0], str):
+		match = re.fullmatch(re.escape(label) + r"-ci-([1-9][0-9]{0,19})", labels[0])
+		if match and runner_name.startswith(f"{labels[0]}-"):
+			return True
+	return False
 
 
 def is_lost_runner(annotations: Any) -> bool:
