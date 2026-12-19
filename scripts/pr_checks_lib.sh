@@ -103,7 +103,10 @@
 #                            scripts/review_enable_auto_merge.sh on its
 #                            _pr_wait_for_required_checks call and on its
 #                            post-wait _pr_base_sync_inline_merge call (whose
-#                            Step 4 wait inherits it) (issue #11281).
+#                            Step 4 wait inherits it) (issue #11281), and by
+#                            scripts/review_merge_train.sh on its approved-
+#                            and-green head check before a merge-on-grant
+#                            (issue #11331).
 #   AUTO_MERGE_WAIT_WORKFLOWS — workflow names (comma-separated, default
 #                            "CI"; none/off disables) whose not-yet-completed
 #                            runs on the head keep _pr_wait_for_required_checks
@@ -1487,7 +1490,8 @@ _merge_lease_release_hold_holder()
 #       waited_s=<n> pending=<n> ci_check=<name> ci_state=<state>`.
 #       Opt-in outcome `blocked` (issue #11281, TFMS PR #6627): when the
 #       caller sets PR_CHECKS_OPTIONAL_FAILURE_GATE_CALLER=true on the call
-#       (only scripts/review_enable_auto_merge.sh does) and the required set
+#       (scripts/review_enable_auto_merge.sh and, for merge-on-grant,
+#       scripts/review_merge_train.sh do) and the required set
 #       came from the built-in default (no protection contexts,
 #       ORCH_FINAL_MERGE_REQUIRED_CHECKS unset), a wait that would return
 #       ok instead returns 1 with outcome=blocked when another check name on

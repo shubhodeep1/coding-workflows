@@ -339,7 +339,7 @@ class CallerOptsIn(unittest.TestCase):
 
 	def test_no_other_script_opts_in(self) -> None:
 		for path in (REPO_ROOT / "scripts").iterdir():
-			if path.is_file() and path.name not in ("review_enable_auto_merge.sh", "pr_checks_lib.sh"):
+			if path.is_file() and path.name not in ("review_enable_auto_merge.sh", "review_merge_train.sh", "pr_checks_lib.sh"):
 				with self.subTest(path=path.name):
 					self.assertNotIn("PR_CHECKS_OPTIONAL_FAILURE_GATE_CALLER=true", path.read_text(encoding="utf-8", errors="replace"))
 
