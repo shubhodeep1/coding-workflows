@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1) Which part of the repository should this issue change?\nChoices:\nA) One specific workflow phase (clarify, plan, implement, review/autofix, validate or orchestrate). Name the phase and its workflow file in your answer. (RECOMMENDED)\nB) A specific script or helper under `scripts/`. Name the file in your answer.\nC) Documentation only (README.md, docs/, or an agents.d/ fragment). Name the document in your answer.\nD) Something else. Describe it in your answer.\nQ2) What kind of improvement do you want?\nChoices:\nA) Fix a specific bug or failure. Include a run ID, log line or the steps that reproduce it. (RECOMMENDED)\nB) Reduce cost or runtime: fewer runner jobs, fewer GitHub API calls or fewer model tokens.\nC) Add a new capability or behavior. Describe the behavior you expect.\nD) Improve clarity, either in docs or in log output.\nQ3) How will we know the change worked?\nChoices:\nA) A failing run, test or log line you point to now passes or no longer appears. (RECOMMENDED)\nB) A metric you name moves past a threshold you give (for example queued runs, API calls per cycle or runtime).\nC) A reviewer confirms that the documented behavior matches what you describe.\nQ4) How large a change is acceptable?\nChoices:\nA) Surgical: the smallest change inside the existing mechanisms, plus contract tests. (RECOMMENDED)\nB) A moderate refactor of the one component you named in Q1.\nC) A broad redesign that would become a multi-issue orchestrator project.",
+  "fingerprint": "958af3f3cb909ecaa2991460bd23399679721eb0692db7f669813fdccf6813c4",
+  "lineage": {
+    "issue_number": 11547,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "50528085288",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50528085288",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261219191549_9171d7d714",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11547,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "50528085288"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #11547 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-19T19:15:49Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
