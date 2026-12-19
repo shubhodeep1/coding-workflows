@@ -401,9 +401,15 @@ def test_routed_jobs_keep_the_pipeline_runs_on_line() -> None:
 		and any(_is_routed_runs_on(label) for label in _runs_on_labels(job.get("runs-on")))
 	]
 	assert not unregistered, f"register these routed jobs in ROUTED_RUNS_ON_JOBS: {unregistered}"
+	# Template jobs keep their ubuntu-26.04 pin, except the hourly ai-review.yml
+	# sweeps, whose pin is the fallback of the PIPELINE_RUNS_ON switch.
+	allowed = {("ai-review.yml", "security-hold-sweep"), ("ai-review.yml", "provider-outage-resume")}
+	pinned_expression = _routed_runs_on_expression(PINNED_RUNNER_LABEL)
 	templated = [
-		_rel(path) for path in sorted(TEMPLATES_DIR.glob("*.y*ml"))
-		if PIPELINE_RUNS_ON_VARIABLE in path.read_text(encoding="utf-8")
+		f"{_rel(path)} job={job_id} runs-on={job.get('runs-on')!r}" for path in sorted(TEMPLATES_DIR.glob("*.y*ml"))
+		for job_id, job in _jobs(_load(path)).items()
+		if isinstance(job, dict) and PIPELINE_RUNS_ON_VARIABLE in str(job.get("runs-on"))
+		and ((path.name, job_id) not in allowed or job.get("runs-on") != pinned_expression)
 	]
 	assert not templated, f"workflow-templates/ must keep their runner pins, not {PIPELINE_RUNS_ON_VARIABLE}: {templated}"
 
