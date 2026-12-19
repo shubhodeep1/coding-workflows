@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_orchestrate_poll_process.py:425; tests/test_runner_scaler_bootstrap.py:749 | severity=low | confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: Final CI on head b039aeb75be6 failed on the poller 180s timeout and docker_rootless_missing; the failures are outside the changed files and not mapped to this diff.\n  WHY: Reported as a NIT (mapped to low); no cause was found in the modified cost telemetry code, so a CI re-run is the remedy.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tests/test_orchestrate_poll_process.py; tests/test_runner_scaler_bootstrap.py:425; 749 | severity=NIT | confidence=5\n  PROBLEM: Final CI on head b039aeb75be6 failed on poller timeout and runner bootstrap checks. The reported failures are outside the changed files and are not mapped to this diff.\n  WHY: The poller test timed out after 180 seconds, and the bootstrap test failed with docker_rootless_missing, leaving final CI red. No cause in the modified cost telemetry code was identified.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "10761861bfc0b4209cff90e61e447a32234f945dd35282f6c4f7853e8c1d6476",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11486,
+    "run_id": "50443124654",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50443124654",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261219043947_358a0964ce",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11486,
+    "run_id": "50443124654"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-19T04:39:47Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
