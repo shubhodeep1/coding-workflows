@@ -447,11 +447,6 @@ STANDALONE_CASES = {
 		lambda: _standalone_pr_ai_hold_run({"headPushedAt": _iso_minutes_ago(1)}),
 		"STALL_REVIEW_RETRIGGER_SKIP issue=504 pr=419 path=standalone reason=fresh_push detail=none phase=ai:done",
 	),
-	"fallback_push_failed_stable_refused": (
-		# Issue #11534: the empty-commit fallback never pushes onto `stable`.
-		lambda: _standalone_pr_ai_hold_run(STABLE_HEAD, review_dispatch_fail_for_prs=[419]),
-		"STALL_REVIEW_RETRIGGER_SKIP issue=504 pr=419 path=standalone reason=fallback_push_failed detail=stable_refused phase=ai:done",
-	),
 }
 
 
@@ -540,12 +535,6 @@ EXECUTOR_CASES = {
 		{"active_autofix_runs": FAILED_REVIEW_RUN, "mock_store_extra": {"pr_named_listing_fail": True}},
 		{},
 		"STALL_REVIEW_RETRIGGER_SKIP issue=10 pr=91 path=executor reason=dispatch_already_active detail=redispatch phase=ai:done",
-	),
-	"fallback_push_failed_stable_refused": (
-		# Issue #11534: the dispatch fails and the head is `stable`.
-		{"review_dispatch_fail_for_prs": [91]},
-		STABLE_HEAD,
-		"STALL_REVIEW_RETRIGGER_SKIP issue=10 pr=91 path=executor reason=fallback_push_failed detail=stable_refused phase=ai:done",
 	),
 	"pr_ai_hold": (
 		# The linked-PR cache lacks isDraft/title, so the managed owner-hold
@@ -669,13 +658,17 @@ def test_standalone_lapsed_lease_hold_dispatches_review():
 
 
 def test_stall_recovery_stable_head_refuses_push():
+	# The only poller runs for a `stable` head (both sites), so the shard pays
+	# for them once; this covers the skip line, no push and no dispatch.
 	runs = {
 		"executor": (
 			_managed_held_pr_run("ai:done", 0, dict(STABLE_HEAD), review_dispatch_fail_for_prs=[91]),
 			"STALL_REVIEW_RETRIGGER_SKIP issue=10 pr=91 path=executor reason=fallback_push_failed detail=stable_refused phase=ai:done",
 		),
 		"standalone": (
-			_standalone_pr_ai_hold_run(dict(STABLE_HEAD), review_dispatch_fail_for_prs=[419]),
+			# A non-40-hex headSha skips the head_advanced stop, so only the
+			# stable guard keeps this run from reaching the push.
+			_standalone_pr_ai_hold_run({**STABLE_HEAD, "headSha": "sha419"}, review_dispatch_fail_for_prs=[419]),
 			"STALL_REVIEW_RETRIGGER_SKIP issue=504 pr=419 path=standalone reason=fallback_push_failed detail=stable_refused phase=ai:done",
 		),
 	}

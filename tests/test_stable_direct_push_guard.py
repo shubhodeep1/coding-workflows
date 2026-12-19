@@ -180,7 +180,11 @@ class StallRecoveryPushPathTest(unittest.TestCase):
 	"""Issue #11534: both stall-recovery empty-commit pushes refuse `stable`."""
 
 	def _run(self, *, with_helpers: bool, ref: str):
-		prelude = f'source "{GH_HELPERS}" >/dev/null 2>&1 || true\n' if with_helpers else ""
+		prelude = (
+			f'source "{GH_HELPERS}" >/dev/null 2>&1 || true\n'
+			# Prove the helper leg really runs stable_direct_push_guard.
+			+ 'declare -F stable_direct_push_guard >/dev/null || { echo "HELPER_MISSING"; exit 3; }\n'
+		) if with_helpers else ""
 		script = (
 			"set -euo pipefail\n"
 			+ prelude
