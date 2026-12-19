@@ -280,7 +280,12 @@ fmms_main()
 		fi
 	else
 		cache_file="${FORWARD_MERGE_OPEN_PRS_FILE:-}"
-		if [ -z "${cache_file}" ] || [ -L "${cache_file}" ] || [ ! -f "${cache_file}" ]; then
+		# Same trust check as the fallback step: only a file under RUNNER_TEMP.
+		case "${cache_file}" in
+			"${RUNNER_TEMP:-/tmp}"/*) ;;
+			*) cache_file="" ;;
+		esac
+		if [ -z "${cache_file}" ] || [[ "${cache_file}" == *..* ]] || [ -L "${cache_file}" ] || [ ! -f "${cache_file}" ]; then
 			fmms_skip cache_missing
 			return 0
 		fi

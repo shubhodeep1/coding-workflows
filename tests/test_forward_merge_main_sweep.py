@@ -446,3 +446,19 @@ def test_carrier_at_the_last_position_of_the_scan_window_is_named() -> None:
 		assert f"carrier={carrier[:12]} carrier_pr=11381 pass=pre" in proc.stdout
 		comment = _close_calls(calls)[0][4]
 		assert f"through #11381 (commit `{carrier[:12]}`)" in comment
+
+
+def test_post_pass_cache_outside_runner_temp_is_not_trusted() -> None:
+	# The post pass applies the fallback step's trust check to the cache path.
+	with tempfile.TemporaryDirectory(prefix="fwd_main_sweep_") as td:
+		tmp = Path(td)
+		repo = Repo(tmp)
+		_resolved_pr_branch(repo)
+		_main_merges_stable(repo)
+		checkout = repo.checkout(OLD_REF)
+		cache = tmp / "elsewhere.txt"
+		cache.write_text(f"11393 {OLD_REF}\n", encoding="utf-8")
+		proc, calls, _outputs = _run(checkout, tmp, "post", extra={"FORWARD_MERGE_OPEN_PRS_FILE": str(cache)})
+		assert proc.returncode == 0, proc.stdout + proc.stderr
+		assert "outcome=main_sweep_skipped pass=post reason=cache_missing" in proc.stdout
+		assert calls == []
