@@ -28708,9 +28708,10 @@ _stall_judge_resolve_linked_pr()
 # prints outcome=stale_workflow_definition) are covered too.
 #
 #   _stall_final_ci_stale_workflow_sync <issue> <pr> <head sha> <base ref> <final ci run>
-#     The caller has checked: the switch, an open implementation PR, a failed
-#     final CI run on the head, no review run of the head waiting or in
-#     flight, and a configured final-CI workflow. Returns 0 when the branch
+#     The caller has checked: the switch, an open implementation PR without
+#     the e2e-smoke-test label, a failed final CI run on the head, no review
+#     run of the head waiting or in flight, and a configured final-CI
+#     workflow. Returns 0 when the branch
 #     was updated (outcome=synced) or the update requested (outcome=requested;
 #     STALL_RECOVERY_EFFECTIVE_ACTION=stale_workflow_base_sync), 1 when the
 #     merge lease holds the update (outcome=held;
@@ -28718,7 +28719,8 @@ _stall_judge_resolve_linked_pr()
 #     STALL_RECOVERY_EFFECTIVE_ACTION=stale_workflow_base_sync_held_merge_lease;
 #     the lease re-dispatches the PR), and 2 to fall through to the judge
 #     (outcome=skipped|failed: cap used up, untrusted or non-success gate,
-#     not behind, refused update, unreadable reads).
+#     not behind, refused update, a source issue closed as not planned,
+#     unreadable reads).
 #   Cap: PR_BASE_SYNC_FINAL_CI_COUNT (markers tagged ai:final-ci-base-sync:v1
 #   by the token's own login) against FINAL_CI_SWEEP_BASE_SYNC_MAX (default
 #   3, 0-20; anything else uses 3), shared with the review sweep's base sync
@@ -28788,11 +28790,15 @@ _stall_final_ci_stale_workflow_sync() {
       local swf_word="synced"
       [ "${swf_outcome}" = "requested" ] && swf_word="requested"
       _stall_final_ci_stale_workflow_sync_log "${swf_issue}" "${swf_pr}" "${swf_head}" "${swf_run}" "${swf_word}" "${swf_reason}"
+      # An update is a recovery attempt like every other successful action.
+      STALL_RECOVERY_SHOULD_INCREMENT="true"
       STALL_RECOVERY_EFFECTIVE_ACTION="stale_workflow_base_sync"
       return 0
       ;;
     held)
-      if [[ "${swf_reason}" == merge_lease_* ]]; then
+      # source_issue_not_planned is no lease wait (no grant will come,
+      # pr_checks_lib.sh): it falls through to the judge like a skip.
+      if [[ "${swf_reason}" == merge_lease_* ]] && [ "${swf_reason}" != "merge_lease_source_issue_not_planned" ]; then
         _stall_final_ci_stale_workflow_sync_log "${swf_issue}" "${swf_pr}" "${swf_head}" "${swf_run}" held "${swf_reason}"
         STALL_RECOVERY_SHOULD_INCREMENT="false"
         STALL_RECOVERY_EFFECTIVE_ACTION="stale_workflow_base_sync_held_merge_lease"
@@ -29130,7 +29136,11 @@ invoke_stall_judge() {
     && [ "${_sj_final_ci_present}" = "true" ] && [ "${_sj_final_ci_state}" = "failure" ] && [[ "${_sj_final_ci_run}" =~ ^[0-9]+$ ]] \
     && [ "${_sj_review_waiting_for_runner}" = "false" ] && [[ "${head_sha:-}" =~ ^[0-9a-f]{40}$ ]] && [[ "${target_pr}" =~ ^[1-9][0-9]*$ ]] \
     && [[ "${base_ref:-}" =~ ^[A-Za-z0-9._/-]+$ ]] && [[ "${base_ref}" != *..* ]] && [[ "${base_ref}" != -* ]] \
-    && [[ "${_OPP_STALL_MERGE_FINAL_CI_WORKFLOW:-}" =~ ^[A-Za-z0-9._-]+\.ya?ml$ ]]; then
+    && [[ "${_OPP_STALL_MERGE_FINAL_CI_WORKFLOW:-}" =~ ^[A-Za-z0-9._-]+\.ya?ml$ ]] \
+    && ! printf '%s' "${linked_pr_json:-null}" | jq -e 'type == "object" and ([(.labels // [])[]? | if type == "object" then (.name // "") else . end] | index("e2e-smoke-test") != null)' >/dev/null 2>&1; then
+    # An e2e-smoke-test PR is never updated mid-gate (pr_checks_lib.sh
+    # _pr_final_ci_wiring_behind_update check-only contract); the labels come
+    # from the linked PR JSON in hand, so this costs no call.
     # A review run of the head still queued or in flight decides first.
     _sj_swf_review_live="$(printf '%s' "${_sj_live_review_runs:-[]}" | jq -r --arg sha "${head_sha}" \
       '[.[]? | select(type == "object" and (.headSha // "") == $sha and (.status // "") != "completed")] | length' 2>/dev/null || echo "")"

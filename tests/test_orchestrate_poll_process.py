@@ -40028,12 +40028,13 @@ _OPP_STALL_MERGE_FINAL_CI_WORKFLOW="${SWF_WF-ci.yml}"
 sj_body() {
   local issue_num=10 target_pr=77 head_sha="${SWF_HEAD}" linked_pr_source="${SWF_SOURCE:-implementation}" pr_state=open base_ref=main
   local _sj_final_ci_present=true _sj_final_ci_state="${SWF_FINAL_CI_STATE:-failure}" _sj_final_ci_run=4242
-  local _sj_review_waiting_for_runner=false _sj_live_review_runs="${SWF_LIVE_RUNS:-[]}"
+  local _sj_review_waiting_for_runner=false _sj_live_review_runs="${SWF_LIVE_RUNS:-[]}" linked_pr_json="${SWF_PR_JSON:-}"
 __BLOCK__
   echo "JUDGE_REACHED"
   return 7
 }
-STALL_RECOVERY_SHOULD_INCREMENT=true
+# invoke_stall_judge resets the flag to false before this rule.
+STALL_RECOVERY_SHOULD_INCREMENT=false
 STALL_RECOVERY_EFFECTIVE_ACTION=""
 rc=0
 sj_body || rc=$?
@@ -40095,7 +40096,7 @@ def test_stall_judge_stale_workflow_sync_cap_reached_falls_back_to_judge():
 	res, calls = _swf_run({"SWF_SYNC_COUNT": "3"})
 	out = res.stdout
 	assert _swf_line("skipped", "max_syncs") in out, out
-	assert "JUDGE_REACHED" in out and "rc=7 action=none inc=true" in out
+	assert "JUDGE_REACHED" in out and "rc=7 action=none inc=false" in out
 	assert not any(c.startswith(("wiring", "statuses")) for c in calls), calls
 	# FINAL_CI_SWEEP_BASE_SYNC_MAX raises the shared cap; an invalid value uses 3.
 	res, _ = _swf_run({"SWF_SYNC_COUNT": "3", "FINAL_CI_SWEEP_BASE_SYNC_MAX": "4"})
@@ -40132,7 +40133,23 @@ def test_stall_judge_stale_workflow_not_behind_or_refused_falls_back_to_judge():
 	):
 		res, _ = _swf_run({"SWF_WIRING_OUTCOME": outcome, "SWF_WIRING_REASON": reason})
 		assert _swf_line(word, reason) in res.stdout, (outcome, res.stdout)
-		assert "JUDGE_REACHED" in res.stdout and "rc=7 action=none inc=true" in res.stdout
+		assert "JUDGE_REACHED" in res.stdout and "rc=7 action=none inc=false" in res.stdout
+
+
+def test_stall_judge_stale_workflow_source_issue_not_planned_falls_back_to_judge():
+	"""No lease grant comes for a not-planned source issue, so it is no hold."""
+	res, _ = _swf_run({"SWF_WIRING_OUTCOME": "held", "SWF_WIRING_REASON": "merge_lease_source_issue_not_planned"})
+	assert _swf_line("skipped", "merge_lease_source_issue_not_planned") in res.stdout, res.stdout
+	assert "JUDGE_REACHED" in res.stdout and "rc=7 action=none inc=false" in res.stdout
+
+
+def test_stall_judge_stale_workflow_e2e_smoke_pr_is_never_updated():
+	for labels in ([{"name": "e2e-smoke-test"}], ["e2e-smoke-test"]):
+		res, calls = _swf_run({"SWF_PR_JSON": json.dumps({"number": 77, "labels": labels})})
+		assert "STALL_FINAL_CI_STALE_WORKFLOW_SYNC" not in res.stdout, (labels, res.stdout)
+		assert "JUDGE_REACHED" in res.stdout and calls == [], (labels, calls)
+	res, _ = _swf_run({"SWF_PR_JSON": json.dumps({"number": 77, "labels": [{"name": "ai:in-review"}]})})
+	assert _swf_line("synced", "ci_wiring_behind") in res.stdout, res.stdout
 
 
 def test_stall_judge_stale_workflow_merge_lease_hold_returns_without_increment():

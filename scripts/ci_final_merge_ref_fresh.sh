@@ -99,7 +99,10 @@
 #     touch is not tested together with the PR) is recorded in D10; set the
 #     switch to false to roll back.
 #   - after every outcome that tests a tree other than the dispatched head
-#     (fresh, refreshed, merged_locally, stale_accepted),
+#     (fresh, refreshed, merged_locally, stale_accepted, and the fail-open
+#     skipped exits base_ref_unreadable, tip_unreadable and fetch_unavailable,
+#     which still test the checked-out merge ref; base=unknown when the base
+#     branch is unreadable),
 #     `ci_final_merge_ref_definition_check` (switch
 #     CI_FINAL_MERGE_REF_STALE_DEFINITION_ENABLED, default true; issue #11554)
 #     compares the blob of the dispatched workflow file (the path from
@@ -168,7 +171,7 @@
 # reads are at most 64 HTTP requests when every authenticated read is refused.
 # Log: `CI_FINAL_MERGE_REF pr=<n> head=<sha> outcome=fresh|refreshed|merged_locally|stale|stale_accepted|stale_workflow_definition|conflict|skipped reason=<token> [base=<ref>] [tested_base=<sha>] [tip=<sha>] [attempt=<n>] [merge=<sha>] [tree=<sha>] [commits=<k>] [files=<m>] [pin=<sha>|pin=none pin_reason=<token>] [detail=<token>]` (`stale_accepted` has reason `sync_only_no_overlap`;
 # `stale_workflow_definition` has reason `base_side_changed` and the keys
-# `base= tested_base= tested_outcome= workflow= head_blob= tested_blob=<sha|none>`
+# `base= tested_base= tested_outcome=fresh|refreshed|merged_locally|stale_accepted|skipped workflow= head_blob= tested_blob=<sha|none>`
 # plus the pin note, and follows the tested outcome's own line).
 
 set -uo pipefail
@@ -650,12 +653,14 @@ ci_final_merge_ref_main()
 	if ! [[ "${base_ref}" =~ ^[A-Za-z0-9._/-]+$ ]] || [[ "${base_ref}" == *..* ]] || [[ "${base_ref}" == -* ]]; then
 		echo "::warning::CI_FINAL_MERGE_REF: could not read the base branch of PR #${FINAL_CI_PR_NUMBER}; testing the checked-out merge ref unverified."
 		ci_final_merge_ref_log skipped base_ref_unreadable "tested_base=${first}"
+		ci_final_merge_ref_definition_check skipped unknown "${first}" "" || return 1
 		return 0
 	fi
 	tip="$(ci_final_merge_ref_tip "${base_ref}")"
 	if ! [[ "${tip}" =~ ^[0-9a-f]{40}$ ]]; then
 		echo "::warning::CI_FINAL_MERGE_REF: could not read the tip of ${base_ref}; testing the checked-out merge ref unverified."
 		ci_final_merge_ref_log skipped tip_unreadable "base=${base_ref} tested_base=${first}"
+		ci_final_merge_ref_definition_check skipped "${base_ref}" "${first}" "" || return 1
 		return 0
 	fi
 	ci_final_merge_ref_compute_pin "${base_ref}" "${tip}" "${merge_depth}"
@@ -748,6 +753,7 @@ ci_final_merge_ref_main()
 			# may pass.
 			echo "::warning::CI_FINAL_MERGE_REF: refs/pull/${FINAL_CI_PR_NUMBER}/merge merges into ${first}, not the tip ${tip:-unknown} of ${base_ref}, and could not be re-fetched; testing the checked-out merge ref."
 			ci_final_merge_ref_log skipped fetch_unavailable "base=${base_ref} tested_base=${first} tip=${tip:-none}"
+			ci_final_merge_ref_definition_check skipped "${base_ref}" "${first}" "" || return 1
 			return 0
 		fi
 		# Without a pin, merge into the newest tip read (the attempts re-read it).
@@ -775,6 +781,7 @@ ci_final_merge_ref_main()
 	if [ "${CI_FINAL_MERGE_REF_LOCAL_REASON}" = "merge_fetch_failed" ] && [ "${CI_FINAL_MERGE_REF_FETCHED}" != "true" ]; then
 		echo "::warning::CI_FINAL_MERGE_REF: refs/pull/${FINAL_CI_PR_NUMBER}/merge merges into ${first}, not ${merge_into}, and nothing could be fetched; testing the checked-out merge ref."
 		ci_final_merge_ref_log skipped fetch_unavailable "base=${base_ref} tested_base=${first} tip=${tip:-none}"
+		ci_final_merge_ref_definition_check skipped "${base_ref}" "${first}" "" || return 1
 		return 0
 	fi
 	sync_only_switch="$(printf '%s' "${CI_FINAL_MERGE_REF_SYNC_ONLY_ACCEPT_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')"

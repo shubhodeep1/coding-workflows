@@ -1826,12 +1826,33 @@ def test_wiring_behind_stall_entry_marks_final_ci_base_sync(fake_gh) -> None:
 	assert "count=1 final_ci=1" in result.stdout, result.stdout + result.stderr
 
 
-def test_wiring_behind_stall_entry_refusal_posts_no_note(fake_gh) -> None:
+def test_wiring_behind_stall_entry_refusal_is_recorded_once_per_head(fake_gh) -> None:
+	"""A refused stall-path update posts the retry note first, then the hold, so the lease is taken at most twice per head."""
 	result, calls = _wiring_stall(fake_gh, _wiring_fixtures(update_rc=1))
 	out = result.stdout + result.stderr
 	assert f"REVIEW_FINAL_CI_WIRING pr=7 head={SHA} entry=stall_final_ci_failed outcome=held reason=update_branch_refused" in out, out
 	assert len(_puts_of(calls)) == 1
-	assert _posts_of(calls) == [] and _dispatches(calls) == []
+	assert _dispatches(calls) == []
+	# No PR read on this entry: the stall judge decides the refused update.
+	assert not any(c[:2] == ["api", f"repos/{REPO}/pulls/7"] for c in calls), calls
+	posts = _posts_of(calls)
+	assert len(posts) == 1, calls
+	first = posts[0][-1]
+	assert first.startswith("body=**Branch update refused after a failed final CI**"), first
+	assert first.rstrip().endswith(f"<!-- ai:final-ci-wiring-behind:v1 pr=7 head={SHA} reason=update_branch_failed -->"), first
+	# Second refusal on the same head: the hold marker.
+	retry = [{"user": {"login": "bot"}, "body": first[len("body="):]}]
+	result, calls = _wiring_stall(fake_gh, _wiring_fixtures(update_rc=1, comments=retry))
+	assert "outcome=held reason=update_branch_refused" in result.stdout + result.stderr
+	posts = _posts_of(calls)
+	assert len(posts) == 1, calls
+	held = posts[0][-1]
+	assert held.rstrip().endswith(f"<!-- ai:final-ci-wiring-behind:v1 pr=7 head={SHA} reason=update_branch_refused -->"), held
+	# Third call: recorded, no lease, no update attempt, no note.
+	recorded = retry + [{"user": {"login": "bot"}, "body": held[len("body="):]}]
+	result, calls = _wiring_stall(fake_gh, _wiring_fixtures(update_rc=1, comments=recorded))
+	assert "entry=stall_final_ci_failed outcome=held reason=recorded" in result.stdout + result.stderr, result.stdout + result.stderr
+	assert _puts_of(calls) == [] and _posts_of(calls) == []
 
 
 def test_wiring_behind_stall_entry_not_behind_is_current(fake_gh) -> None:

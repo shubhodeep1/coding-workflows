@@ -956,3 +956,31 @@ def test_unreadable_head_commit_fails_open(world, wf_world, tmp_path: Path) -> N
 	assert "could not read the head's .github/workflows/ci.yml; workflow definition not compared." in result.stdout
 	assert "stale_workflow_definition" not in result.stdout
 	assert tested == st["new_merge"]
+
+
+# The fail-open skipped exits still test the merge ref, so the workflow
+# definition is compared there too (base=unknown when the base is unreadable).
+
+@pytest.mark.parametrize(
+	("env", "skip_reason", "base"),
+	[
+		({"FAKE_GH_FAIL": "1"}, "base_ref_unreadable", "unknown"),
+		({"FAKE_GH_BASE_REF": "no-such-branch"}, "tip_unreadable", "no-such-branch"),
+	],
+)
+def test_base_side_workflow_change_on_an_unverified_exit_fails(world, wf_world, env: dict, skip_reason: str, base: str) -> None:
+	st = wf_world()
+	result, tested, _ = _wf_run(world, st, env=env)
+	assert result.returncode == 1, result.stdout + result.stderr
+	assert f"outcome=skipped reason={skip_reason}" in result.stdout
+	line = next(ln for ln in result.stdout.splitlines() if "outcome=stale_workflow_definition" in ln)
+	assert f"reason=base_side_changed base={base} tested_base={st['b2']} tested_outcome=skipped workflow={WORKFLOW_FILE}" in line, line
+	assert tested == st["new_merge"]
+
+
+def test_unchanged_workflow_on_an_unverified_exit_passes(world, wf_world) -> None:
+	st = wf_world(base_edits_workflow=False)
+	result, _, _ = _wf_run(world, st, env={"FAKE_GH_FAIL": "1"})
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert "outcome=skipped reason=base_ref_unreadable" in result.stdout
+	assert "stale_workflow_definition" not in result.stdout
