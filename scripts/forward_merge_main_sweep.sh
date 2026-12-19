@@ -131,9 +131,10 @@ fmms_valid_lines()
 # i.e. the commit that brought the stable side onto main. Empty on failure.
 find_main_carrier()
 {
-	local commit prev="" mb contains
+	local commit prev="" mb contains stopped=0 scanned=0
 	while IFS= read -r commit; do
 		[ -n "${commit}" ] || continue
+		scanned=$((scanned + 1))
 		contains=1
 		for mb in "$@"; do
 			if ! git merge-base --is-ancestor "${mb}" "${commit}" 2>/dev/null; then
@@ -141,9 +142,17 @@ find_main_carrier()
 				break
 			fi
 		done
-		[ "${contains}" -eq 1 ] || break
+		if [ "${contains}" -ne 1 ]; then
+			stopped=1
+			break
+		fi
 		prev="${commit}"
 	done < <(git rev-list --first-parent --max-count="${FMMS_CARRIER_SCAN_MAX}" refs/remotes/origin/main 2>/dev/null)
+	# A full window with no older non-containing commit means the carrier is
+	# beyond the scan; the last scanned commit is not it, so report none.
+	if [ "${stopped}" -eq 0 ] && [ "${scanned}" -ge "${FMMS_CARRIER_SCAN_MAX}" ]; then
+		prev=""
+	fi
 	printf '%s' "${prev}"
 }
 
@@ -212,9 +221,9 @@ sweep_one_pr()
 	elif [ "${carrier12}" != "none" ]; then
 		via="through commit \`${carrier12}\`"
 	else
-		via="already"
+		via=""
 	fi
-	comment="Closing as superseded by \`main\`: the \`stable\` side of this forward-merge PR (\`${ss12}\`) is already on \`main\` ${via}. Merging it now would only apply this branch's own resolve/autofix commits and could roll files on \`main\` back. The branch is kept; reopen if this is wrong."
+	comment="Closing as superseded by \`main\`: the \`stable\` side of this forward-merge PR (\`${ss12}\`) is already on \`main\`${via:+ ${via}}. Merging it now would only apply this branch's own resolve/autofix commits and could roll files on \`main\` back. The branch is kept; reopen if this is wrong."
 	close_err=""
 	if close_err="$(gh pr close "${number}" --comment "${comment}" 2>&1 >/dev/null)"; then
 		fmms_closed=$((fmms_closed + 1))
