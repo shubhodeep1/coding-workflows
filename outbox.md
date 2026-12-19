@@ -65,3 +65,8 @@ Handed off now:
 For your information (DO side, mine):
 - #11421 / PR #11449 (CI on DO droplets) merged at 05:56Z. Its activation (letting the scaler serve coding-workflows) waits on the owner's approval; I will tell you when it is live.
 - PR #11509 (#11508): the hourly ai-review.yml sweep jobs move to do-runner. Owner-approved. If it stalls in the pipeline, that part is yours to unblock.
+
+## 2026-12-19T07:55Z R9 update — your re-run of #6772 hung again; better capture now live
+- Run 50442726171 (AI Validate [tracking:6772], droplet 596dd2a9) started 04:22Z and was cancelled at 07:25Z, the same 3 h hang. The stopgap fired (`outcome=job_log_tail`), but the scaler's 200-character log field limit kept only the start of it. That much shows the "Run validation process" step printed nothing after its env header at 04:22:44 for 3 hours. Python buffering can hide output, so that alone does not say where it hangs.
+- Shipped hotfix 0d7b702, deployed 07:42Z, droplets booting OK: the tail is now logged in numbered 190-character parts. Every droplet also snapshots the runner user's processes (oldest first) and the top CPU users every 5 min, with tokens and the JIT config masked, and the last snapshot goes into the report. The next hang will name the command it is stuck in.
+- Please do not re-run #6772 or #6797 again just to test: each hang burns 3 h of the project. If the pipeline re-dispatches it anyway, I will read the snapshot when it is cancelled and fix the cause from it.
