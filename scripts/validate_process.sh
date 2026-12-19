@@ -937,7 +937,6 @@ attempt_self_heal_and_reexec()
       phase="unknown"
       ;;
   esac
-  validation_phase_breadcrumb self_heal "${phase}"
 
   if [ "${MAX_SELF_HEAL_ATTEMPTS:-0}" -le 0 ]; then
     return 0
@@ -966,6 +965,9 @@ attempt_self_heal_and_reexec()
     return 0
   fi
 
+  # Breadcrumb (issue #11536) only after the guards above: a self-heal that
+  # returns early does not leave the run reported as stuck in self_heal.
+  validation_phase_breadcrumb self_heal "${phase}"
   ensure_serena_bootstrap "${phase}"
 
   local heal_path="${PATH}"
@@ -2891,7 +2893,8 @@ validation_deadline_report()
     *) cause="step_deadline" ;;
   esac
   detail="${VALIDATION_CURRENT_PHASE_DETAIL:-}"
-  if [[ "${VALIDATION_PID:-}" =~ ^[0-9]+$ ]] && [ "${VALIDATION_TOTAL_CAP_KILLED:-0}" != "1" ]; then
+  # Only in Phase 3: after its `wait` the PID is reaped and may be reused.
+  if [ "${phase}" = "harness" ] && [[ "${VALIDATION_PID:-}" =~ ^[0-9]+$ ]] && [ "${VALIDATION_TOTAL_CAP_KILLED:-0}" != "1" ]; then
     kill "${VALIDATION_PID}" 2>/dev/null
     # A signal to the helper's sudo does not reach the sandbox user's processes.
     if [ -n "${VALIDATION_HARNESS_SANDBOX_SCRIPT:-}" ] && [ -f "${VALIDATION_HARNESS_SANDBOX_SCRIPT}" ]; then
@@ -5156,10 +5159,12 @@ fi
 # keeps printing, so Phase 3 also stops VALIDATION_DEADLINE_RESERVE_SECS
 # before the step deadline and reports harness_deadline itself.
 PHASE3_TOTAL_DEADLINE_EPOCH=$(( VALIDATION_DEADLINE_EPOCH - VALIDATION_DEADLINE_RESERVE_SECS ))
-validation_phase_breadcrumb harness
+# Checked before the harness breadcrumb: the harness has not started, so the
+# report names the phase that used up the time.
 if [ "$(date +%s)" -ge "${PHASE3_TOTAL_DEADLINE_EPOCH}" ]; then
-  validation_deadline_report harness phase3_total_cap
+  validation_deadline_report "${VALIDATION_CURRENT_PHASE:-unknown}" phase3_total_cap
 fi
+validation_phase_breadcrumb harness
 : > "${VALIDATION_HARNESS_SANDBOX_STATUS_FILE}" 2>/dev/null || true
 "${VALIDATION_HARNESS_CREDENTIAL_SCRUB[@]}" bash "${VALIDATION_HARNESS_SANDBOX_SCRIPT}" run "${GENERATED_VALIDATE_SCRIPT_PATH}" > "${VALIDATION_LOG_FILE}" 2>&1 &
 VALIDATION_PID=$!
@@ -5168,10 +5173,24 @@ VALIDATION_PID=$!
 LAST_SIZE=0
 IDLE_ELAPSED=0
 POLL_INTERVAL=5
+# Repo-check sub-step breadcrumb (issue #11536): only the bytes added since
+# the last tick are scanned for `# repo-check start:` lines, and each new
+# check is written to validation_phase.json and the job log as it starts.
+PHASE3_REPO_CHECK_SCAN_OFFSET=0
+PHASE3_REPO_CHECK_COUNT=0
 while kill -0 "${VALIDATION_PID}" 2>/dev/null; do
   CURRENT_SIZE=0
   if [ -f "${VALIDATION_LOG_FILE}" ]; then
     CURRENT_SIZE=$(stat -c%s "${VALIDATION_LOG_FILE}" 2>/dev/null || echo 0)
+  fi
+  if [[ "${CURRENT_SIZE}" =~ ^[0-9]+$ ]] && [ "${CURRENT_SIZE}" -gt "${PHASE3_REPO_CHECK_SCAN_OFFSET}" ]; then
+    phase3_new_checks="$(tail -c +"$((PHASE3_REPO_CHECK_SCAN_OFFSET + 1))" "${VALIDATION_LOG_FILE}" 2>/dev/null \
+      | head -c "$((CURRENT_SIZE - PHASE3_REPO_CHECK_SCAN_OFFSET))" | grep -a '# repo-check start:' || true)"
+    PHASE3_REPO_CHECK_SCAN_OFFSET="${CURRENT_SIZE}"
+    if [ -n "${phase3_new_checks}" ]; then
+      PHASE3_REPO_CHECK_COUNT=$(( PHASE3_REPO_CHECK_COUNT + $(printf '%s\n' "${phase3_new_checks}" | wc -l) ))
+      validation_phase_breadcrumb harness "repo_check ${PHASE3_REPO_CHECK_COUNT}: $(printf '%s\n' "${phase3_new_checks}" | tail -n 1 | sed 's/^.*# repo-check start:[[:space:]]*//')"
+    fi
   fi
 
   if [ "${CURRENT_SIZE}" -ne "${LAST_SIZE}" ]; then

@@ -1509,6 +1509,10 @@ jobs:
         env:
           RUNTIME_DIR: ${{ steps.runtime.outputs.runtime_dir }}
           SUPPORT_STAGING_OUTCOME: ${{ steps.support_staging.outcome }}
+          # Step deadline fallback (issue #11536): harness ownership for the
+          # heal intake needs the tracking issue and the heal switch.
+          TRACKING_ISSUE: ${{ inputs.tracking_issue }}
+          VALIDATION_HARNESS_HEAL_ENABLED: ${{ vars.VALIDATION_HARNESS_HEAL_ENABLED || 'true' }}
         run: |
           set -euo pipefail
 
@@ -1554,10 +1558,37 @@ jobs:
             fi
             [[ "${validation_deadline_phase}" =~ ^[a-z_]{1,40}$ ]] || validation_deadline_phase="unknown"
             echo "VALIDATION_DEADLINE outcome=collect_fallback phase=${validation_deadline_phase}"
+            # Harness ownership (stage `deadline`), as validation_owner_fixed
+            # harness_deadline gives the TERM-trap path, so a hard-killed run
+            # still reaches the heal intake. The signature is the phase; the
+            # fingerprint comes from the trusted support helper. Any failure
+            # leaves failure_owner=none and harness_report=false (fail closed).
+            validation_deadline_owner="none"
+            validation_deadline_fp=""
+            validation_deadline_heal="false"
+            validation_deadline_helper="${VALIDATE_HELPER_STAGE_DIR:-}/scripts/workflow_failure_heal.py"
+            validation_deadline_sig="${RUNTIME_DIR}/validation_harness_signature.txt"
+            validation_deadline_switch="${VALIDATION_HARNESS_HEAL_ENABLED:-true}"
+            if [ "${validation_deadline_switch,,}" != "false" ] && [[ "${TRACKING_ISSUE:-}" =~ ^[1-9][0-9]*$ ]] \
+              && [ -n "${VALIDATE_HELPER_STAGE_DIR:-}" ] && [ ! -L "${VALIDATE_HELPER_STAGE_DIR}/scripts" ] \
+              && [ ! -L "${validation_deadline_helper}" ] && [ -f "${validation_deadline_helper}" ] \
+              && [ ! -L "${validation_deadline_sig}" ] \
+              && printf '%s\n' "${validation_deadline_phase}" > "${validation_deadline_sig}" 2>/dev/null; then
+              validation_deadline_fp="$(python3 -I -B "${validation_deadline_helper}" validation-failure-fingerprint --stage deadline --reason harness_deadline --signature-file "${validation_deadline_sig}" --source-repo "${GITHUB_REPOSITORY:-}" 2>/dev/null | head -n 1 || true)"
+              if [[ "${validation_deadline_fp}" =~ ^[0-9a-f]{64}$ ]]; then
+                validation_deadline_owner="harness"
+                validation_deadline_heal="true"
+              else
+                validation_deadline_fp=""
+              fi
+            fi
             jq -n \
               --arg status "error" \
               --arg raw_status "harness_deadline" \
               --arg deadline_phase "${validation_deadline_phase}" \
+              --arg failure_owner "${validation_deadline_owner}" \
+              --arg harness_fp "${validation_deadline_fp}" \
+              --argjson harness_report "${validation_deadline_heal}" \
               --arg summary "Validation stopped at the step deadline (phase ${validation_deadline_phase})." \
               --arg failure_summary "validate_process.sh was still in phase ${validation_deadline_phase} at the step deadline and was killed before it could report. See VALIDATION_PHASE lines in the job log and validation_phase.json in the artifacts." \
               '{
@@ -1566,7 +1597,12 @@ jobs:
                 deadline_phase: $deadline_phase,
                 deadline_cause: "step_deadline",
                 summary: $summary,
-                failure_summary: $failure_summary
+                failure_summary: $failure_summary,
+                failure_owner: $failure_owner,
+                harness_stage: (if $failure_owner == "harness" then "deadline" else "" end),
+                harness_reason: (if $failure_owner == "harness" then "harness_deadline" else "" end),
+                harness_fp: $harness_fp,
+                harness_report: $harness_report
               }' > "${STATUS_FILE_PATH}"
           fi
 
@@ -1961,6 +1997,7 @@ jobs:
           # Exit 2 for harness_error so orchestration can distinguish a harness
           # defect (generator/canary produced an incorrect test) from an
           # application-side failure; exit 1 for every other non-pass outcome.
+          # harness_deadline (issue #11536) is a harness-class status too.
           # Issue #11194 (R1): print one machine-readable VALIDATE_ENFORCE line
           # before each failing exit. Values are untrusted step outputs, so
           # they default to "missing", map every byte outside [a-z_] to "_"
@@ -1969,7 +2006,7 @@ jobs:
           enforce_status="$(printf '%s' "${VALIDATION_STATUS:-missing}" | LC_ALL=C tr -c 'a-z_' '_' | LC_ALL=C cut -c1-32)"
           enforce_raw_status="$(printf '%s' "${VALIDATION_RAW_STATUS:-missing}" | LC_ALL=C tr -c 'a-z_' '_' | LC_ALL=C cut -c1-32)"
           enforce_line="VALIDATE_ENFORCE outcome=fail status=${enforce_status} raw_status=${enforce_raw_status}"
-          if [ "${VALIDATION_RAW_STATUS}" = "harness_error" ]; then
+          if [ "${VALIDATION_RAW_STATUS}" = "harness_error" ] || [ "${VALIDATION_RAW_STATUS}" = "harness_deadline" ]; then
             echo "Validation did not pass (harness error)."
             echo "${enforce_line}"
             exit 2

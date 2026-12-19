@@ -186,9 +186,21 @@ def test_validate_process_wires_breadcrumbs_and_the_phase3_total_cap() -> None:
 	assert "PHASE3_TOTAL_DEADLINE_EPOCH=$(( VALIDATION_DEADLINE_EPOCH - VALIDATION_DEADLINE_RESERVE_SECS ))" in phase3
 	assert 'if [ "$(date +%s)" -ge "${PHASE3_TOTAL_DEADLINE_EPOCH}" ]; then' in phase3
 	assert "VALIDATION_TOTAL_CAP_KILLED=1" in phase3
-	assert phase3.count("validation_deadline_report harness phase3_total_cap") == 2
+	assert phase3.count("validation_deadline_report harness phase3_total_cap") == 1
 	assert phase3.index("VALIDATION_TOTAL_CAP_KILLED=1") < phase3.rindex("validation_deadline_report harness phase3_total_cap")
-	assert phase3.index("validation_phase_breadcrumb harness") < phase3.index('run "${GENERATED_VALIDATE_SCRIPT_PATH}"')
+	# The pre-start check runs before the harness breadcrumb and names the
+	# phase that used up the time.
+	pre_start = 'validation_deadline_report "${VALIDATION_CURRENT_PHASE:-unknown}" phase3_total_cap'
+	assert phase3.index(pre_start) < phase3.index("validation_phase_breadcrumb harness") < phase3.index('run "${GENERATED_VALIDATE_SCRIPT_PATH}"')
+	# Live repo-check sub-step breadcrumb in the watch loop.
+	loop = phase3.split('while kill -0 "${VALIDATION_PID}" 2>/dev/null; do', 1)[1]
+	assert "grep -a '# repo-check start:'" in loop
+	assert 'validation_phase_breadcrumb harness "repo_check ${PHASE3_REPO_CHECK_COUNT}: ' in loop
+	# The Phase 3 PID is only signalled while Phase 3 is current.
+	assert '  if [ "${phase}" = "harness" ] && [[ "${VALIDATION_PID:-}" =~ ^[0-9]+$ ]]' in text
+	# The self_heal breadcrumb comes after the early-return guards.
+	heal = text.split("attempt_self_heal_and_reexec()\n{", 1)[1]
+	assert heal.index("scripts/render_prompt.sh not found") < heal.index("validation_phase_breadcrumb self_heal")
 
 
 def _workflow_step_body(name: str) -> str:
@@ -212,7 +224,19 @@ def test_run_step_has_a_deadline_below_the_job_limit() -> None:
 	assert 'echo "CLAUDE_CAPACITY_WAIT=true" >> "${GITHUB_ENV}"' in step
 
 
-def _run_collect(tmp_path: Path, *, deadline: str | None, phase: str | None) -> dict:
+def test_enforce_gives_harness_deadline_the_harness_exit_code(tmp_path: Path) -> None:
+	step = _workflow_step_body("Enforce validation outcome")
+	body = step.split("        run: |\n", 1)[1]
+	body = "\n".join(line[10:] if line.startswith("          ") else line.strip() for line in body.splitlines())
+	result = subprocess.run(
+		["bash", "-c", body], capture_output=True, text=True, timeout=30,
+		env={"PATH": os.environ.get("PATH", ""), "VALIDATION_STATUS": "fail", "VALIDATION_RAW_STATUS": "harness_deadline"},
+	)
+	assert result.returncode == 2, result.stderr
+	assert "VALIDATE_ENFORCE outcome=fail status=fail raw_status=harness_deadline" in result.stdout
+
+
+def _run_collect(tmp_path: Path, *, deadline: str | None, phase: str | None, extra_env: dict[str, str] | None = None) -> dict:
 	step = _workflow_step_body("Collect validation status")
 	body = step.split("        run: |\n", 1)[1]
 	body = "\n".join(line[10:] if line.startswith("          ") else line.strip() for line in body.splitlines())
@@ -226,10 +250,12 @@ def _run_collect(tmp_path: Path, *, deadline: str | None, phase: str | None) -> 
 	result = subprocess.run(
 		["bash", "-c", body], capture_output=True, text=True, timeout=60,
 		env={"PATH": os.environ.get("PATH", ""), "HOME": str(tmp_path), "RUNTIME_DIR": str(runtime),
-			"GITHUB_OUTPUT": str(output), "SUPPORT_STAGING_OUTCOME": "success"},
+			"GITHUB_OUTPUT": str(output), "SUPPORT_STAGING_OUTCOME": "success", **(extra_env or {})},
 	)
 	assert result.returncode == 0, result.stderr
-	return json.loads((runtime / "validation_status.json").read_text(encoding="utf-8"))
+	status = json.loads((runtime / "validation_status.json").read_text(encoding="utf-8"))
+	status["_outputs"] = output.read_text(encoding="utf-8")
+	return status
 
 
 def test_collect_fallback_reports_harness_deadline_after_the_deadline(tmp_path: Path) -> None:
@@ -238,6 +264,27 @@ def test_collect_fallback_reports_harness_deadline_after_the_deadline(tmp_path: 
 	assert status["status"] == "error"
 	assert status["deadline_phase"] == "provision"
 	assert "provision" in status["summary"]
+
+
+def test_collect_fallback_without_helper_keeps_the_heal_report_off(tmp_path: Path) -> None:
+	status = _run_collect(tmp_path, deadline="1", phase="provision")
+	assert status["failure_owner"] == "none"
+	assert status["harness_report"] is False
+	assert "harness_report=false" in status["_outputs"]
+
+
+def test_collect_fallback_reports_harness_ownership_for_the_heal_intake(tmp_path: Path) -> None:
+	env = {"VALIDATE_HELPER_STAGE_DIR": str(REPO_ROOT), "TRACKING_ISSUE": "42", "GITHUB_REPOSITORY": "owner/consumer"}
+	status = _run_collect(tmp_path, deadline="1", phase="provision", extra_env=env)
+	assert (status["failure_owner"], status["harness_stage"], status["harness_reason"]) == ("harness", "deadline", "harness_deadline")
+	assert re.fullmatch(r"[0-9a-f]{64}", status["harness_fp"])
+	assert status["harness_report"] is True
+	outputs = status["_outputs"]
+	assert "harness_report=true" in outputs and "harness_stage=deadline" in outputs
+	assert re.search(r"^harness_signature_b64=[A-Za-z0-9+/=]{4,}$", outputs, re.M)
+	(tmp_path / "off").mkdir()
+	off = _run_collect(tmp_path / "off",deadline="1", phase="provision", extra_env={**env, "VALIDATION_HARNESS_HEAL_ENABLED": "false"})
+	assert off["failure_owner"] == "none" and off["harness_report"] is False
 
 
 def test_collect_fallback_rejects_an_unsafe_phase(tmp_path: Path) -> None:
@@ -261,7 +308,7 @@ def _poller_function(name: str) -> str:
 	return match.group(0)
 
 
-def _run_no_verdict(tmp_path: Path, *, run_info: dict, log_text: str | None, state: dict | None = None, calls_twice: bool = False) -> tuple[subprocess.CompletedProcess, list[str], dict]:
+def _run_no_verdict(tmp_path: Path, *, run_info: dict, log_text: str | None, state: dict | None = None, calls_twice: bool = False, post_ok: bool = True) -> tuple[subprocess.CompletedProcess, list[str], dict]:
 	text = POLLER.read_text(encoding="utf-8")
 	allowlist = re.search(r'^VALIDATION_NO_VERDICT_PHASE_ALLOWLIST="[^"]*"\n', text, re.M)
 	assert allowlist is not None
@@ -276,12 +323,18 @@ def _run_no_verdict(tmp_path: Path, *, run_info: dict, log_text: str | None, sta
 	else:
 		log_file = tmp_path / "job.log"
 		log_file.write_text(log_text, encoding="utf-8")
-		gh.write_text(f"#!/usr/bin/env bash\necho \"gh $*\" >> '{calls}'\ncat '{log_file}'\n", encoding="utf-8")
+		# Like the real gh, refuse a job log (ANSI codes) without --allow-escape-sequences.
+		gh.write_text(
+			f"#!/usr/bin/env bash\necho \"gh $*\" >> '{calls}'\n"
+			"case \" $* \" in *' --allow-escape-sequences '*) ;; *) echo 'escape sequences refused' >&2; exit 1 ;; esac\n"
+			f"cat '{log_file}'\n",
+			encoding="utf-8",
+		)
 	gh.chmod(0o755)
 	script = (
 		"set -euo pipefail\n"
 		f"STATE_FILE='{state_file}'\n"
-		f"post_tracking_comment() {{ printf 'comment %s\\n' \"$1\" | tr '\\n' ' ' >> '{calls}'; echo >> '{calls}'; }}\n"
+		f"post_tracking_comment() {{ printf 'comment %s\\n' \"$1\" | tr '\\n' ' ' >> '{calls}'; echo >> '{calls}'; POST_TRACKING_COMMENT_LAST_OK={'true' if post_ok else 'false'}; }}\n"
 		f"post_state_comment() {{ echo state >> '{calls}'; }}\n"
 		+ allowlist.group(0)
 		+ _poller_function("report_validation_no_verdict_run")
@@ -311,7 +364,7 @@ def test_cancelled_run_posts_one_comment_naming_the_logged_phase(tmp_path: Path)
 	log = "x VALIDATION_PHASE phase=generate detail=none\ny VALIDATION_PHASE phase=provision detail=none ts=t attempt=0\n"
 	result, recorded, state = _run_no_verdict(tmp_path, run_info=RUN_INFO, log_text=log, calls_twice=True)
 	assert result.returncode == 0, result.stderr
-	assert [line for line in recorded if line.startswith("gh ")] == ["gh api repos/owner/consumer/actions/jobs/777/logs"]
+	assert [line for line in recorded if line.startswith("gh ")] == ["gh api --allow-escape-sequences repos/owner/consumer/actions/jobs/777/logs"]
 	comments = [line for line in recorded if line.startswith("comment ")]
 	assert len(comments) == 1
 	assert "Runtime validation run ended without a verdict" in comments[0]
@@ -339,6 +392,48 @@ def test_a_phase_outside_the_allowlist_is_rejected(tmp_path: Path) -> None:
 	assert "source=none" in result.stdout
 
 
+def test_a_failed_post_is_not_marked_reported_and_is_retried(tmp_path: Path) -> None:
+	log = "VALIDATION_PHASE phase=harness detail=none ts=t attempt=0\n"
+	result, recorded, state = _run_no_verdict(tmp_path, run_info=RUN_INFO, log_text=log, calls_twice=True, post_ok=False)
+	assert result.returncode == 0, result.stderr
+	assert len([line for line in recorded if line.startswith("comment ")]) == 2
+	assert "validation_no_verdict_reported_run_id" not in state
+	assert state["validation_no_verdict_run_id"] == "50210133109"
+	assert state["validation_no_verdict_phase"] == "harness"
+	assert "outcome=comment_failed" in result.stdout
+
+
+def test_a_failure_killed_after_the_grace_is_reported_as_harness_deadline(tmp_path: Path) -> None:
+	info = dict(RUN_INFO, conclusion="failure", raw_status="", stopped_step="Enforce validation outcome")
+	log = (
+		'echo "VALIDATION_DEADLINE outcome=collect_fallback phase=${validation_deadline_phase}"\n'
+		"x VALIDATION_PHASE phase=provision detail=none ts=t attempt=0\n"
+		"y VALIDATION_DEADLINE outcome=collect_fallback phase=provision\n"
+	)
+	result, recorded, state = _run_no_verdict(tmp_path, run_info=info, log_text=log)
+	assert result.returncode == 0, result.stderr
+	comments = [line for line in recorded if line.startswith("comment ")]
+	assert len(comments) == 1
+	assert "conclusion `failure` (raw_status `harness_deadline`)" in comments[0]
+	assert "phase `provision`" in comments[0]
+	assert state["validation_no_verdict_raw_status"] == "harness_deadline"
+	assert state["validation_no_verdict_reported_run_id"] == "50210133109"
+
+
+def test_a_failure_without_a_deadline_line_is_read_once_and_not_reported(tmp_path: Path) -> None:
+	info = dict(RUN_INFO, conclusion="failure", raw_status="")
+	# The echoed step script alone (unexpanded values) is not a deadline stop.
+	log = 'echo "VALIDATION_DEADLINE outcome=step_timeout rc=${validate_process_rc} minutes=${m}"\nVALIDATION_PHASE phase=harness\n'
+	result, recorded, state = _run_no_verdict(tmp_path, run_info=info, log_text=log, calls_twice=True)
+	assert result.returncode == 0, result.stderr
+	assert [line for line in recorded if line.startswith("comment ")] == []
+	assert len([line for line in recorded if line.startswith("gh ")]) == 1
+	assert state["validation_no_verdict_run_id"] == "50210133109"
+	assert state["validation_no_verdict_raw_status"] == ""
+	assert "validation_no_verdict_reported_run_id" not in state
+	assert "outcome=not_deadline" in result.stdout
+
+
 def test_a_failed_run_with_a_verdict_is_not_reported(tmp_path: Path) -> None:
 	info = dict(RUN_INFO, conclusion="failure", raw_status="needs_fixes")
 	result, recorded, state = _run_no_verdict(tmp_path, run_info=info, log_text="VALIDATION_PHASE phase=harness\n")
@@ -357,8 +452,20 @@ def test_harness_deadline_routes_like_harness_error_in_the_poller() -> None:
 	dispatch = _poller_function("dispatch_validation_if_needed")
 	assert dispatch.index("report_validation_no_verdict_run || true") < dispatch.index('if [ "${validation_cycle_dispatches}" -ge "${MAX_VALIDATION_DISPATCHES_PER_CYCLE}" ]; then')
 	assert 'validation_cap_raw_status="harness_deadline"' in dispatch
+	# The cap uses the stored phase and raw_status only for the current run.
+	assert '= "${validation_cap_run_id}" ]; then' in dispatch
+	assert '[ "${validation_cap_state_raw_status}" = "harness_deadline" ]' in dispatch
 	run_info = _poller_function("get_last_validation_run_info")
 	assert '"validate_job_id":"","stopped_step":""' in run_info
+	# `gh run view` has no `outputs` JSON field; requesting it failed the view.
+	assert '--json jobs,conclusion 2>/dev/null)"' in run_info
+	assert "jobs,conclusion,outputs" not in run_info
+	# Every other harness-class gate also accepts harness_deadline.
+	assert '$r == "harness_error" or $r == "harness_deadline"' in text
+	assert '[ "${LAST_VALIDATION_RAW_STATUS_FOR_JUDGE}" = "harness_deadline" ]' in text
+	assert text.count('(raw_status_text != "harness_deadline")') == 2
+	post = _poller_function("post_tracking_comment")
+	assert 'POST_TRACKING_COMMENT_LAST_OK="true"' in post
 	assert "§14 audit" in text
 
 

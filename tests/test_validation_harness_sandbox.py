@@ -2401,10 +2401,13 @@ def test_stage_copy_lists_from_split_git_dir_and_work_tree(tmp_path: Path) -> No
 # prefixed tail is printed when the daemon does not answer in time.
 
 def _dockerd_timeout(tmp_path: Path, log_file: Path) -> subprocess.CompletedProcess:
+	done_marker = tmp_path / "dockerd_stub.done"
 	script = f'''
 source "{HELPER}"
-sudo() {{ printf 'starting daemon\\n'; printf '::error::spoofed workflow command\\n'; printf 'bad\\x01byte %s\\n' "$(printf 'x%.0s' $(seq 1 400))" >&2; }}
-rootless_docker_ready() {{ return 1; }}
+sudo() {{ printf 'starting daemon\\n'; printf '::error::spoofed workflow command\\n'; printf 'bad\\x01byte %s\\n' "$(printf 'x%.0s' $(seq 1 400))" >&2; : > "{done_marker}"; }}
+# The daemon stub runs in the background: wait (bounded) until it has written
+# the log, so the tail on timeout never races it.
+rootless_docker_ready() {{ local i; for i in $(seq 1 400); do [ -e "{done_marker}" ] && break; command sleep 0.05; done; return 1; }}
 sleep() {{ :; }}
 start_rootless_dockerd cgroupfs /home/ai-validation /run/user/1002
 rc=$?
