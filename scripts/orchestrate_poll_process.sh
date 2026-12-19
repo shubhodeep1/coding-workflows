@@ -20522,18 +20522,17 @@ dispatch_validation_if_needed() {
 
     if [ "${vrl_run_lost}" = "true" ] && [[ "${vrl_run_id}" =~ ^[0-9]+$ ]]; then
       if ! printf '%s' "${vrl_state_json}" | jq -e --arg id "${vrl_run_id}" 'any(.ids[]; . == $id)' >/dev/null 2>&1; then
-        # Bound the runner_lost hold: a harness that hangs until the job
-        # timeout looks the same as a lost runner, and each probe raises both
-        # counters, so the cap above would never be reached. Once a cycle has
-        # 2 x MAX_VALIDATION_DISPATCHES_PER_CYCLE lost runs, the next lost run
-        # ends the hold as a harness error (heal / unblock pick it up).
+        # Escalation point for a long runner_lost hold: a harness that hangs
+        # until the job timeout looks the same as a lost runner, and each probe
+        # raises both counters, so the cap below is never reached while the
+        # hold lasts. Issue #11510 (step 2, AD-2) requires the hold to resume on
+        # its own with no harness labels, so the ceiling does not fail
+        # validation: when the cycle's lost count reaches
+        # 2 x MAX_VALIDATION_DISPATCHES_PER_CYCLE the poller sends one CRITICAL
+        # alert and tracking comment (below) and keeps the hold and probing.
+        # The count rises by exactly 1 per newly recorded run id, so equality
+        # fires once per cycle.
         vrl_ceiling=$(( MAX_VALIDATION_DISPATCHES_PER_CYCLE * 2 ))
-        if [ "${vrl_count}" -ge "${vrl_ceiling}" ]; then
-          echo "VALIDATION_DISPATCH_CAP outcome=exhausted issue=${TRACKING_NUM:-?} cycle=${validation_cycle} run=${vrl_run_id} max=${MAX_VALIDATION_DISPATCHES_PER_CYCLE} last_conclusion=${LAST_VAL_CONCLUSION:-unknown} lost=${vrl_count} reason=runner_lost_ceiling"
-          validation_cap_run_url="$(printf '%s' "${LAST_VAL_RUN_INFO:-}" | jq -r '.run_url // ""' 2>/dev/null || true)"
-          LAST_VAL_RAW_STATUS="harness_error" mark_validation_failed "Runtime validation harness error: ${vrl_count} validation run(s) for cycle ${validation_cycle} were classed as runner_lost and the next run (${vrl_run_id}${validation_cap_run_url:+, ${validation_cap_run_url}}) also ended cancelled/failed before its \"Run validation\" step completed. The runner_lost hold ends after ${vrl_ceiling} lost runs (2 x MAX_VALIDATION_DISPATCHES_PER_CYCLE=${MAX_VALIDATION_DISPATCHES_PER_CYCLE}); a harness that hangs until the job timeout looks the same as a lost runner."
-          return 0
-        fi
         vrl_runner_name="$(validation_runner_lost_runner_name "${vrl_run_id}" "${vrl_job_id}")"
         echo "VALIDATION_RUN_LOST run=${vrl_run_id} runner=${vrl_runner_name} reason=runner_lost issue=${TRACKING_NUM:-?} cycle=${validation_cycle} job_minutes=${vrl_job_minutes}"
         if jq --argjson cycle "${validation_cycle}" --arg id "${vrl_run_id}" --argjson ts "${now_epoch}" --argjson max "${MAX_VALIDATION_DISPATCHES_PER_CYCLE}" '
@@ -20559,6 +20558,17 @@ dispatch_validation_if_needed() {
 
 The validation runs' runners stopped reporting before the \"Run validation\" step completed. The poller keeps one probe run at a time: it sends the next one an hour after the previous lost run is recorded (a lost probe itself can take up to ${VALIDATION_RUNNER_LOST_MIN_JOB_MINUTES} minutes to end), and resumes on its own once a run reaches a verdict." || true
             tg_notify "⏸️ Validation for project #${TRACKING_NUM:-?} held: ${vrl_count} run(s) in cycle ${validation_cycle} lost their runner (reason runner_lost). One probe run at a time, each an hour after the last lost run is recorded; resumes on its own." "WARNING" || true
+          fi
+          if [[ "${vrl_count}" =~ ^[0-9]+$ ]] && [ "${vrl_count}" -eq "${vrl_ceiling}" ]; then
+            echo "VALIDATION_RUNNER_LOST_HOLD outcome=ceiling_alert issue=${TRACKING_NUM:-?} cycle=${validation_cycle} lost=${vrl_count} ceiling=${vrl_ceiling}"
+            post_tracking_comment "## ⚠️ Runtime validation still held: runner lost
+
+- Cycle: ${validation_cycle}
+- Lost runs this cycle: ${vrl_count} (last: ${vrl_run_id}, runner \`${vrl_runner_name}\`)
+- Escalation point: 2 x \`MAX_VALIDATION_DISPATCHES_PER_CYCLE\` = ${vrl_ceiling}
+
+The \`runner_lost\` hold stays in place and the poller keeps sending one probe run per back-off; it resumes on its own once a run reaches a verdict. A harness that hangs until the \`validate\` job's timeout looks the same as a lost runner, so check the runner fleet and the latest validation run's job before waiting longer. \`/revalidate\` starts a new cycle." || true
+            tg_notify "⚠️ Validation for project #${TRACKING_NUM:-?} has lost ${vrl_count} run(s) in cycle ${validation_cycle} (escalation point ${vrl_ceiling}). The runner_lost hold continues and probing goes on; check the runner fleet, or a harness that hangs until the job timeout." "CRITICAL" || true
           fi
           post_state_comment || true
           return 0

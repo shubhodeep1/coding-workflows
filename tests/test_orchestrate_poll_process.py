@@ -21961,16 +21961,17 @@ def test_lost_validation_run_with_cancelled_run_step_is_lost():
 	_harness_labels_absent(result)
 
 
-def test_runner_lost_hold_ends_as_harness_error_at_ceiling():
+def test_runner_lost_hold_alerts_once_at_ceiling_and_keeps_probing():
 	"""Issue #11510: a harness that hangs until the job timeout looks like a
-	lost runner, and each probe raises both counters. Once a cycle has
-	2 x MAX_VALIDATION_DISPATCHES_PER_CYCLE lost runs, the next lost run ends
-	the runner_lost hold as a harness error instead of probing forever."""
-	state = _stale_validation_state(9)
+	lost runner, and each probe raises both counters. When a cycle's lost count
+	reaches 2 x MAX_VALIDATION_DISPATCHES_PER_CYCLE the poller escalates once
+	(CRITICAL alert + tracking comment) but keeps the runner_lost hold: no
+	harness_error, no harness labels, and probing continues (step 2, AD-2)."""
+	state = _stale_validation_state(8)
 	state.update({
 		"validation_runner_lost_cycle": 1,
-		"validation_runner_lost_count": 6,
-		"validation_runner_lost_run_ids": ["8001", "8002", "8003", "8004", "8005", "8006"],
+		"validation_runner_lost_count": 5,
+		"validation_runner_lost_run_ids": ["8001", "8002", "8003", "8004", "8005"],
 		"validation_runner_lost_last_ts": 1,
 		"validation_runner_lost_hold_reason": "runner_lost",
 		"validation_runner_lost_hold_since_ts": 1,
@@ -21980,19 +21981,40 @@ def test_runner_lost_hold_ends_as_harness_error_at_ceiling():
 		enable_validation="true",
 		max_validate_cycles="3",
 		tracking_labels=["ai:validating"],
-		validation_workflow_runs=_lost_validation_run(8107),
+		validation_workflow_runs=_lost_validation_run(8106),
 	)
 	output = result["stdout"] + result["stderr"]
 	ls = result["latest_state"]
 	assert result["validation_dispatches"] == [], output
-	assert "VALIDATION_DISPATCH_CAP outcome=exhausted" in output, output
-	assert "lost=6 reason=runner_lost_ceiling" in output
-	assert "VALIDATION_RUN_LOST" not in output
-	assert "VALIDATION_RUNNER_LOST_HOLD outcome=cleared" in output
-	assert ls["status"] == "failed"
-	assert ls["validation_last_raw_status"] == "harness_error"
-	assert not [k for k in ls if k.startswith("validation_runner_lost_")], ls
-	assert "ai:harness-broken" in result["tracking_labels"]
+	assert "VALIDATION_RUN_LOST run=8106" in output, output
+	assert "VALIDATION_RUNNER_LOST_HOLD outcome=ceiling_alert" in output, output
+	assert "lost=6 ceiling=6" in output
+	assert "VALIDATION_DISPATCH_CAP outcome=exhausted" not in output
+	assert "VALIDATION_RUNNER_LOST_HOLD outcome=cleared" not in output
+	assert ls["status"] == "validating"
+	assert ls["validation_runner_lost_count"] == 6
+	assert ls["validation_runner_lost_hold_reason"] == "runner_lost"
+	assert ls.get("validation_last_raw_status") != "harness_error"
+	_harness_labels_absent(result)
+
+	# The next lost run past the escalation point does not alert again and
+	# still does not fail validation.
+	state = dict(ls)
+	result = _run_poller(
+		state=state,
+		enable_validation="true",
+		max_validate_cycles="3",
+		tracking_labels=["ai:validating"],
+		validation_workflow_runs=_lost_validation_run(8107),
+	)
+	output = result["stdout"] + result["stderr"]
+	ls = result["latest_state"]
+	assert "VALIDATION_RUN_LOST run=8107" in output, output
+	assert "outcome=ceiling_alert" not in output
+	assert "VALIDATION_DISPATCH_CAP outcome=exhausted" not in output
+	assert ls["status"] == "validating"
+	assert ls["validation_runner_lost_count"] == 7
+	_harness_labels_absent(result)
 
 
 def test_validation_run_not_lost_when_run_view_fails():
