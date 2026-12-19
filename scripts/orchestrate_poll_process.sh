@@ -4653,6 +4653,18 @@ if ! [[ "${MAX_VALIDATION_DISPATCHES_PER_CYCLE}" =~ ^[0-9]+$ ]] || [ "${MAX_VALI
   MAX_VALIDATION_DISPATCHES_PER_CYCLE="3"
 fi
 
+# Issue #11510: a verdict-less validation run whose `validate` job ended
+# cancelled/failure before its "Run validation" step completed, and that ran
+# at least this many minutes (the validate job's timeout-minutes in
+# validate.yml) or reported no completed step at all, lost its runner. It is
+# logged as VALIDATION_RUN_LOST and does not count toward
+# MAX_VALIDATION_DISPATCHES_PER_CYCLE.
+VALIDATION_RUNNER_LOST_MIN_JOB_MINUTES="${VALIDATION_RUNNER_LOST_MIN_JOB_MINUTES:-180}"
+if ! [[ "${VALIDATION_RUNNER_LOST_MIN_JOB_MINUTES}" =~ ^[0-9]+$ ]] || [ "${VALIDATION_RUNNER_LOST_MIN_JOB_MINUTES}" -lt 1 ]; then
+  echo "::warning::VALIDATION_RUNNER_LOST_MIN_JOB_MINUTES must be a positive integer; defaulting to 180"
+  VALIDATION_RUNNER_LOST_MIN_JOB_MINUTES="180"
+fi
+
 # Bounded retry budget for the post-validation final integration→default
 # squash merge inside mark_validation_complete. Each poll tick that runs
 # mark_validation_complete increments .final_merge_attempt_count when
@@ -20093,6 +20105,58 @@ has_active_validation_run() {
   return 1
 }
 
+# Issue #11510: print the runner name of a lost validation run's validate job,
+# sanitised to [A-Za-z0-9._-] (at most 100 chars), or "unknown" on any failure.
+# The name is only logged; it never affects the lost-run classification.
+# §14 audit: get_last_validation_run_info's `gh run view --json jobs` does not
+# return runner names, and has_active_validation_run reads only the workflow
+# run list, so no existing call carries this field. The caller invokes this
+# once per newly recorded lost run (recording is de-duplicated by run id), so
+# it adds at most one REST read per lost run, never one per poll.
+validation_runner_lost_runner_name() {
+  local vrl_name_run_id="${1:-}"
+  local vrl_name_job_id="${2:-}"
+  local vrl_name_body=""
+  local vrl_name=""
+  if [[ "${vrl_name_run_id}" =~ ^[0-9]+$ ]]; then
+    vrl_name_body="$(_safe_gh_jq "repos/${GITHUB_REPOSITORY}/actions/runs/${vrl_name_run_id}/jobs?per_page=50" 2>/dev/null || echo '')"
+    vrl_name="$(printf '%s' "${vrl_name_body}" | jq -r --arg job "${vrl_name_job_id}" '
+      [(if (.jobs | type) == "array" then .jobs else [] end)[]
+        | select(type == "object")
+        | select(
+            ($job != "" and ((.id // "") | tostring) == $job)
+            or ($job == "" and (((.name // "") == "validate") or ((.name // "") | endswith(" / validate"))))
+          )
+      ] | last | (.runner_name // "")' 2>/dev/null || echo '')"
+  fi
+  vrl_name="$(printf '%s' "${vrl_name}" | tr -cd 'A-Za-z0-9._-' | cut -c1-100)"
+  [ -n "${vrl_name}" ] || vrl_name="unknown"
+  printf '%s' "${vrl_name}"
+}
+
+# Issue #11510: drop the per-cycle lost-runner state (validation_runner_lost_*)
+# once a validation run reaches a verdict, so a runner_lost hold ends on its
+# own when runners recover. No API calls; a state write failure leaves the
+# keys for the next verdict or new-cycle dispatch to clear.
+clear_validation_runner_lost_state() {
+  local vrl_clear_reason="${1:-verdict}"
+  local vrl_clear_hold=""
+  [ -n "${STATE_FILE:-}" ] && [ -f "${STATE_FILE}" ] || return 0
+  if ! jq -e '[keys[] | select(startswith("validation_runner_lost_"))] | length > 0' "${STATE_FILE}" >/dev/null 2>&1; then
+    return 0
+  fi
+  vrl_clear_hold="$(jq -r '.validation_runner_lost_hold_reason // ""' "${STATE_FILE}" 2>/dev/null || echo '')"
+  if jq 'with_entries(select(.key | startswith("validation_runner_lost_") | not))' \
+    "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"; then
+    if [ -n "${vrl_clear_hold}" ]; then
+      echo "VALIDATION_RUNNER_LOST_HOLD outcome=cleared issue=${TRACKING_NUM:-?} reason=${vrl_clear_reason}"
+    fi
+  else
+    rm -f "${STATE_FILE}.tmp"
+  fi
+  return 0
+}
+
 # Return a JSON object describing the most recent *completed* validation
 # workflow run that was created on or after the last dispatch timestamp
 # recorded in state. Fields: run_id, run_attempt, conclusion, raw_status,
@@ -20169,7 +20233,7 @@ get_last_validation_run_info() {
   [ -n "${attribution_summary}" ] || attribution_summary="tracking=${attribution_tracking} summary=unavailable"
   echo "VALIDATION_RUN_ATTRIBUTION ${attribution_summary}" >&2
   if [ -z "${selected_run}" ] || [ "${selected_run}" = "null" ] || [ "${selected_run}" = "{}" ]; then
-    echo '{"run_id":"","run_attempt":0,"conclusion":"","raw_status":"","run_url":"","run_timestamp":"","head_branch":""}'
+    echo '{"run_id":"","run_attempt":0,"conclusion":"","raw_status":"","run_url":"","run_timestamp":"","head_branch":"","runner_lost":false,"runner_lost_job_id":"","runner_lost_job_minutes":0}'
     return 0
   fi
 
@@ -20180,6 +20244,8 @@ get_last_validation_run_info() {
   local run_timestamp
   local raw_status=""
   local run_view_json='{}'
+  local runner_lost_default_json='{"runner_lost":false,"runner_lost_job_id":"","runner_lost_job_minutes":0}'
+  local runner_lost_json="${runner_lost_default_json}"
   run_id="$(printf '%s' "${selected_run}" | jq -r '(.id // .databaseId // "") | tostring' 2>/dev/null || echo '')"
   run_attempt="$(printf '%s' "${selected_run}" | jq -r '(.run_attempt // 0) | tonumber? // 0' 2>/dev/null || echo '0')"
   conclusion="$(printf '%s' "${selected_run}" | jq -r '.conclusion // ""' 2>/dev/null || echo '')"
@@ -20191,6 +20257,40 @@ get_last_validation_run_info() {
       if [ -n "${run_view_json}" ] && [ "${run_view_json}" != "null" ]; then
         conclusion="$(printf '%s' "${run_view_json}" | jq -r '.conclusion // empty' 2>/dev/null || echo "${conclusion}")"
         raw_status="$(printf '%s' "${run_view_json}" | jq -r '((.outputs // {}) | .raw_status // .["raw_status"] // "")' 2>/dev/null || echo '')"
+        # Issue #11510: classify a lost runner from the same `jobs` payload (no
+        # extra API call). The `validate` job (`validate / validate` through a
+        # wrapper) is lost when it ended cancelled/failure, no step named
+        # "Run validation..." completed (a skipped step counts as completed, so
+        # a preflight failure is never lost), and it either ran for at least
+        # VALIDATION_RUNNER_LOST_MIN_JOB_MINUTES or reported no completed step
+        # at all (stands in for "has no log"). Anything unreadable is not lost
+        # and counts toward the dispatch cap as before.
+        runner_lost_json="$(printf '%s' "${run_view_json}" | jq -c --argjson min_secs "$(( VALIDATION_RUNNER_LOST_MIN_JOB_MINUTES * 60 ))" '
+          def vrl_ts: (((. // "") | tostring | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601?) // null);
+          ([(if (.jobs | type) == "array" then .jobs else [] end)[]
+             | select(type == "object")
+             | select(((.name // "") == "validate") or ((.name // "") | tostring | endswith(" / validate")))
+           ] | last) as $job
+          | if $job == null then {runner_lost: false, runner_lost_job_id: "", runner_lost_job_minutes: 0}
+            else
+              ([(if ($job.steps | type) == "array" then $job.steps else [] end)[] | select(type == "object")]) as $steps
+              | ($job.startedAt | vrl_ts) as $started
+              | ($job.completedAt | vrl_ts) as $completed
+              | (if $started != null and $completed != null and $completed >= $started then ($completed - $started) else null end) as $dur
+              | ((($job.conclusion // "") == "cancelled") or (($job.conclusion // "") == "failure")) as $ended_bad
+              | ([$steps[] | select((.name // "") | tostring | startswith("Run validation")) | select((.status // "") == "completed")] | length == 0) as $no_run_step
+              | ([$steps[] | select((.status // "") == "completed")] | length == 0) as $no_log
+              | ($dur != null and $dur >= $min_secs) as $timed_out
+              | {
+                  runner_lost: ($ended_bad and $no_run_step and ($timed_out or $no_log)),
+                  runner_lost_job_id: (($job.databaseId // $job.id // "") | tostring),
+                  runner_lost_job_minutes: (if $dur == null then 0 else (($dur / 60) | floor) end)
+                }
+            end
+        ' 2>/dev/null || echo '')"
+        if ! printf '%s' "${runner_lost_json}" | jq -e 'type == "object" and (.runner_lost | type) == "boolean"' >/dev/null 2>&1; then
+          runner_lost_json="${runner_lost_default_json}"
+        fi
       fi
       if [ "${conclusion}" != "success" ] && [ -z "${raw_status}" ]; then
         echo "::warning::validation_raw_status_fallback helper=get_last_validation_run_info reason=missing_outputs run_id=${run_id} conclusion=${conclusion}" >&2
@@ -20206,7 +20306,8 @@ get_last_validation_run_info() {
     --arg conclusion "${conclusion}" \
     --arg raw_status "${raw_status}" \
     --arg run_url "${run_url}" \
-    --arg run_timestamp "${run_timestamp}" '
+    --arg run_timestamp "${run_timestamp}" \
+    --argjson runner_lost_info "${runner_lost_json}" '
       {
         run_id: $run_id,
         run_attempt: $run_attempt,
@@ -20215,8 +20316,8 @@ get_last_validation_run_info() {
         run_url: $run_url,
         run_timestamp: $run_timestamp,
         head_branch: (.head_branch // "")
-      }
-    ' 2>/dev/null || echo '{"run_id":"","run_attempt":0,"conclusion":"","raw_status":"","run_url":"","run_timestamp":"","head_branch":""}'
+      } + $runner_lost_info
+    ' 2>/dev/null || echo '{"run_id":"","run_attempt":0,"conclusion":"","raw_status":"","run_url":"","run_timestamp":"","head_branch":"","runner_lost":false,"runner_lost_job_id":"","runner_lost_job_minutes":0}'
 }
 
 # Return the conclusion of the most recent *completed* validation workflow run
@@ -20267,6 +20368,10 @@ dispatch_validation_if_needed() {
   local validation_cycle_dispatches
   local validation_cap_run_url
   local validation_cap_redispatch_fields=""
+  local validation_cap_redispatch_outcome="redispatch"
+  local validation_cap_counted
+  local vrl_run_lost vrl_run_id vrl_job_id vrl_job_minutes vrl_runner_name
+  local vrl_state_json vrl_count=0 vrl_last_ts=0 vrl_hold="" vrl_after_json
 
   # Claude capacity wait (issue #7370, plan D7): a validate run that waited
   # for Claude capacity ends without a verdict and labels the tracking issue
@@ -20371,6 +20476,77 @@ dispatch_validation_if_needed() {
       return 0
     fi
 
+    # Issue #11510: a run whose runner was lost (get_last_validation_run_info
+    # sets runner_lost) is not a harness verdict. Record it once per run id in
+    # a per-cycle lost counter that sits beside validation_cycle_dispatch_count
+    # (which keeps its meaning), back off stale_threshold_secs from the
+    # recording, then re-dispatch through the normal path below. Once
+    # MAX_VALIDATION_DISPATCHES_PER_CYCLE runs of one cycle were lost the
+    # project is held with reason runner_lost: it stays status=validating /
+    # ai:validating (no harness labels, no validation_recovery_count spend)
+    # and keeps sending one probe run per back-off until a run reaches a
+    # verdict (clear_validation_runner_lost_state) or a new cycle starts.
+    vrl_run_lost="$(printf '%s' "${LAST_VAL_RUN_INFO:-}" | jq -r 'if type == "object" and .runner_lost == true then "true" else "false" end' 2>/dev/null || echo false)"
+    vrl_run_id="$(printf '%s' "${LAST_VAL_RUN_INFO:-}" | jq -r 'if type == "object" then ((.run_id // "") | tostring) else "" end' 2>/dev/null || echo '')"
+    vrl_job_id="$(printf '%s' "${LAST_VAL_RUN_INFO:-}" | jq -r 'if type == "object" then ((.runner_lost_job_id // "") | tostring) else "" end' 2>/dev/null || echo '')"
+    vrl_job_minutes="$(printf '%s' "${LAST_VAL_RUN_INFO:-}" | jq -r 'if type == "object" then ((.runner_lost_job_minutes // 0) | tonumber? // 0) else 0 end' 2>/dev/null || echo 0)"
+    [[ "${vrl_job_id}" =~ ^[0-9]+$ ]] || vrl_job_id=""
+    [[ "${vrl_job_minutes}" =~ ^[0-9]+$ ]] || vrl_job_minutes=0
+    vrl_state_json="$(jq -c --argjson cycle "${validation_cycle}" '
+      if ((.validation_runner_lost_cycle // 0) | tonumber? // 0) == $cycle then
+        {
+          count: ((.validation_runner_lost_count // 0) | tonumber? // 0),
+          ids: ((.validation_runner_lost_run_ids // []) | if type == "array" then map(tostring) else [] end),
+          last_ts: ((.validation_runner_lost_last_ts // 0) | tonumber? // 0),
+          hold: ((.validation_runner_lost_hold_reason // "") | tostring)
+        }
+      else {count: 0, ids: [], last_ts: 0, hold: ""} end' "${STATE_FILE}" 2>/dev/null || echo '')"
+    [ -n "${vrl_state_json}" ] || vrl_state_json='{"count":0,"ids":[],"last_ts":0,"hold":""}'
+    vrl_count="$(printf '%s' "${vrl_state_json}" | jq -r '.count | floor' 2>/dev/null || echo 0)"
+    vrl_last_ts="$(printf '%s' "${vrl_state_json}" | jq -r '.last_ts | floor' 2>/dev/null || echo 0)"
+    vrl_hold="$(printf '%s' "${vrl_state_json}" | jq -r '.hold' 2>/dev/null || echo '')"
+    [[ "${vrl_count}" =~ ^[0-9]+$ ]] || vrl_count=0
+    [[ "${vrl_last_ts}" =~ ^[0-9]+$ ]] || vrl_last_ts=0
+
+    if [ "${vrl_run_lost}" = "true" ] && [[ "${vrl_run_id}" =~ ^[0-9]+$ ]]; then
+      if ! printf '%s' "${vrl_state_json}" | jq -e --arg id "${vrl_run_id}" 'any(.ids[]; . == $id)' >/dev/null 2>&1; then
+        vrl_runner_name="$(validation_runner_lost_runner_name "${vrl_run_id}" "${vrl_job_id}")"
+        echo "VALIDATION_RUN_LOST run=${vrl_run_id} runner=${vrl_runner_name} reason=runner_lost issue=${TRACKING_NUM:-?} cycle=${validation_cycle} job_minutes=${vrl_job_minutes}"
+        if jq --argjson cycle "${validation_cycle}" --arg id "${vrl_run_id}" --argjson ts "${now_epoch}" --argjson max "${MAX_VALIDATION_DISPATCHES_PER_CYCLE}" '
+          (if ((.validation_runner_lost_cycle // 0) | tonumber? // 0) == $cycle then .
+           else del(.validation_runner_lost_count, .validation_runner_lost_run_ids, .validation_runner_lost_last_ts, .validation_runner_lost_hold_reason, .validation_runner_lost_hold_since_ts) end)
+          | .validation_runner_lost_cycle = $cycle
+          | .validation_runner_lost_count = (((.validation_runner_lost_count // 0) | tonumber? // 0) + 1)
+          | .validation_runner_lost_run_ids = ((((.validation_runner_lost_run_ids // []) | if type == "array" then map(tostring) else [] end) + [$id]) | .[-20:])
+          | .validation_runner_lost_last_ts = $ts
+          | if .validation_runner_lost_count >= $max and ((.validation_runner_lost_hold_reason // "") == "")
+            then .validation_runner_lost_hold_reason = "runner_lost" | .validation_runner_lost_hold_since_ts = $ts
+            else . end' \
+          "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"; then
+          vrl_after_json="$(jq -c '{count: (.validation_runner_lost_count // 0), hold: (.validation_runner_lost_hold_reason // "")}' "${STATE_FILE}" 2>/dev/null || echo '{}')"
+          vrl_count="$(printf '%s' "${vrl_after_json}" | jq -r '.count // 0' 2>/dev/null || echo 0)"
+          if [ -z "${vrl_hold}" ] && [ "$(printf '%s' "${vrl_after_json}" | jq -r '.hold // ""' 2>/dev/null || echo '')" = "runner_lost" ]; then
+            echo "VALIDATION_RUNNER_LOST_HOLD outcome=entered issue=${TRACKING_NUM:-?} cycle=${validation_cycle} lost=${vrl_count}"
+            post_tracking_comment "## ⏸️ Runtime validation held: runner lost
+
+- Cycle: ${validation_cycle}
+- Lost runs this cycle: ${vrl_count} (last: ${vrl_run_id}, runner \`${vrl_runner_name}\`)
+- Reason: \`runner_lost\` (not a harness verdict; \`ai:validation-failed\` / \`ai:harness-broken\` are not added)
+
+The validation runs' runners stopped reporting before the \"Run validation\" step completed. The poller sends one probe run every hour and resumes on its own once a run reaches a verdict." || true
+            tg_notify "⏸️ Validation for project #${TRACKING_NUM:-?} held: ${vrl_count} run(s) in cycle ${validation_cycle} lost their runner (reason runner_lost). Probing hourly; resumes on its own." "WARNING" || true
+          fi
+          post_state_comment || true
+          return 0
+        fi
+        rm -f "${STATE_FILE}.tmp"
+        echo "::warning::[validation-dispatch] could not record lost validation run ${vrl_run_id} for issue #${TRACKING_NUM:-?}; counting it toward the dispatch cap this poll." >&2
+      elif [ "${vrl_last_ts}" -gt 0 ] && [ $(( now_epoch - vrl_last_ts )) -lt "${stale_threshold_secs}" ]; then
+        echo "VALIDATION_DISPATCH_CAP outcome=runner_lost_backoff issue=${TRACKING_NUM:-?} cycle=${validation_cycle} run=${vrl_run_id} lost=${vrl_count} wait_secs=$(( stale_threshold_secs - (now_epoch - vrl_last_ts) ))"
+        return 0
+      fi
+    fi
+
     # Every earlier run of this cycle finished without a verdict label (the
     # caller handles ai:validated / ai:validation-failed and a successful
     # run first). Re-dispatching the same ref every hour cannot change that:
@@ -20382,13 +20558,19 @@ dispatch_validation_if_needed() {
     if ! [[ "${validation_cycle_dispatches}" =~ ^[0-9]+$ ]]; then
       validation_cycle_dispatches=1
     fi
-    if [ "${validation_cycle_dispatches}" -ge "${MAX_VALIDATION_DISPATCHES_PER_CYCLE}" ]; then
-      echo "VALIDATION_DISPATCH_CAP outcome=exhausted issue=${TRACKING_NUM:-?} cycle=${validation_cycle} dispatches=${validation_cycle_dispatches} max=${MAX_VALIDATION_DISPATCHES_PER_CYCLE} last_conclusion=${LAST_VAL_CONCLUSION:-unknown}"
+    # Issue #11510: runs recorded as lost for this cycle do not count.
+    validation_cap_counted=$(( validation_cycle_dispatches - vrl_count ))
+    [ "${validation_cap_counted}" -ge 0 ] || validation_cap_counted=0
+    if [ "${validation_cap_counted}" -ge "${MAX_VALIDATION_DISPATCHES_PER_CYCLE}" ]; then
+      echo "VALIDATION_DISPATCH_CAP outcome=exhausted issue=${TRACKING_NUM:-?} cycle=${validation_cycle} dispatches=${validation_cycle_dispatches} max=${MAX_VALIDATION_DISPATCHES_PER_CYCLE} last_conclusion=${LAST_VAL_CONCLUSION:-unknown} lost=${vrl_count}"
       validation_cap_run_url="$(printf '%s' "${LAST_VAL_RUN_INFO:-}" | jq -r '.run_url // ""' 2>/dev/null || true)"
-      LAST_VAL_RAW_STATUS="harness_error" mark_validation_failed "Runtime validation harness error: ${validation_cycle_dispatches} validation run(s) dispatched for cycle ${validation_cycle} ended without a verdict label (last run conclusion: ${LAST_VAL_CONCLUSION:-unknown}${validation_cap_run_url:+, ${validation_cap_run_url}}). Re-dispatching the same ref will not change that (MAX_VALIDATION_DISPATCHES_PER_CYCLE=${MAX_VALIDATION_DISPATCHES_PER_CYCLE})."
+      LAST_VAL_RAW_STATUS="harness_error" mark_validation_failed "Runtime validation harness error: ${validation_cap_counted} validation run(s) dispatched for cycle ${validation_cycle} ended without a verdict label (last run conclusion: ${LAST_VAL_CONCLUSION:-unknown}${validation_cap_run_url:+, ${validation_cap_run_url}}). Re-dispatching the same ref will not change that (MAX_VALIDATION_DISPATCHES_PER_CYCLE=${MAX_VALIDATION_DISPATCHES_PER_CYCLE})."
       return 0
     fi
-    validation_cap_redispatch_fields="issue=${TRACKING_NUM:-?} cycle=${validation_cycle} dispatches=${validation_cycle_dispatches} max=${MAX_VALIDATION_DISPATCHES_PER_CYCLE}"
+    validation_cap_redispatch_fields="issue=${TRACKING_NUM:-?} cycle=${validation_cycle} dispatches=${validation_cycle_dispatches} max=${MAX_VALIDATION_DISPATCHES_PER_CYCLE} lost=${vrl_count}"
+    if [ "${vrl_hold}" = "runner_lost" ]; then
+      validation_cap_redispatch_outcome="runner_lost_probe"
+    fi
 
     echo "No active validation runs found. Redispatching..."
   fi
@@ -20402,7 +20584,7 @@ dispatch_validation_if_needed() {
     return 0
   fi
   if [ -n "${validation_cap_redispatch_fields}" ]; then
-    echo "VALIDATION_DISPATCH_CAP outcome=redispatch ${validation_cap_redispatch_fields}"
+    echo "VALIDATION_DISPATCH_CAP outcome=${validation_cap_redispatch_outcome} ${validation_cap_redispatch_fields}"
   fi
 
   # Dispatch the default branch's validation wrapper (no --ref, issue #7138).
@@ -20412,7 +20594,8 @@ dispatch_validation_if_needed() {
   if dispatch_validation_workflow "${validation_cycle}" ""; then
     phase_cap_note_dispatch "ai:validating"
     jq --argjson cycle "${validation_cycle}" --argjson ts "$(date +%s)" \
-      '.validation_cycle_dispatch_count = (if (.validation_last_dispatch_cycle // 0) == $cycle then (((.validation_cycle_dispatch_count // 1) | (tonumber? // 1)) + 1) else 1 end)
+      '(if (.validation_last_dispatch_cycle // 0) != $cycle then del(.validation_runner_lost_cycle, .validation_runner_lost_count, .validation_runner_lost_run_ids, .validation_runner_lost_last_ts, .validation_runner_lost_hold_reason, .validation_runner_lost_hold_since_ts) else . end)
+       | .validation_cycle_dispatch_count = (if (.validation_last_dispatch_cycle // 0) == $cycle then (((.validation_cycle_dispatch_count // 1) | (tonumber? // 1)) + 1) else 1 end)
        | .validation_last_dispatch_cycle = $cycle | .validation_last_dispatch_ts = $ts | .validation_last_dispatch_workflow_ref = "default"' \
       "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
     post_state_comment || true
@@ -21446,6 +21629,9 @@ mark_validation_failed() {
   local validation_history_reason=""
   local harness_reason_one_line
 
+  # Issue #11510: a verdict ends any runner_lost hold for this cycle.
+  clear_validation_runner_lost_state "verdict"
+
   # Check validation recovery budget before going terminal
   local val_recovery_count
   val_recovery_count="$(jq -r '.validation_recovery_count // 0' "${STATE_FILE}")"
@@ -21690,6 +21876,9 @@ mark_validation_complete() {
   local _final_err
   local validation_history_raw_status="${LAST_VAL_RAW_STATUS:-}"
   local validation_history_conclusion="${LAST_VAL_CONCLUSION:-}"
+
+  # Issue #11510: a verdict ends any runner_lost hold for this cycle.
+  clear_validation_runner_lost_state "verdict"
 
   integration_branch="$(jq -r '.integration_branch // ""' "${STATE_FILE}")"
   default_branch="$(_orch_poll_default_branch_or_live "main")"
