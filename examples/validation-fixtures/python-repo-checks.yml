@@ -6,4 +6,5 @@ slots:
     - bash
     - python3
     - jq
+    - node
   tap_plan: 3
