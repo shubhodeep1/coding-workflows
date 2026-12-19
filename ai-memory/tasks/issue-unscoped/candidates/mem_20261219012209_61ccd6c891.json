@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_orchestrate_poll_process.py:413-430 (also 4361-4378) | severity=high | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: In final CI run 50387770197 on head 3ccff887, `test_final_merge_conflict_sets_merge_conflict_status` (shard 6) and `test_managed_stall_recovery_reconciles_merged_pr_with_stale_merge_train_label` (shard 17) hit the 180s poller subprocess kill in `_run_poller_subprocess`, so `tests-system-python` and the aggregate lint gate fail.\n  WHY: The reviewers could not tie the timeouts to a line in the PR diff. Three of them (opus, sonnet, glm) point to runner contention or main's merged code. Severity disagreement: MAJOR for opus, luna and glm, NIT for sonnet. Highest used, MAJOR mapped to high. Confidence ranged from 2 to 4.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/test_orchestrate_poll_process.py:_run_poller_subprocess (communicate timeout, AssertionError at about line 425; `_run_poller` try/finally at about lines 4367-4378) | severity=MAJOR | confidence=2\n  PROBLEM: Final CI on head 3ccff8871855 (run 50387770197) is red because two poller invocations hit the 180s kill in the tests-system-python job: shard 6 `test_final_merge_conflict_sets_merge_conflict_status` and shard 17 `test_managed_stall_recovery_reconciles_merged_pr_with_stale_merge_train_label`.\n  WHY: Neither hang could be tied to a line this PR changed. The evidence points to runner contention or to main's merged code. Shard 10 failed with `merge_fetch_failed`, which is not a PR defect. The shard 24 failure in run 50343044984 is cut off. A re-run of tests-system-python is the suggested next step, and no edit in the PR's files is supported.\n- All other categories: NONE. The last autofix stub edit in tests/test_runner_scaler_bootstrap.py is superseded by main's #11481 fix, and the PR's own scaffold changes were judged correct.\n- Task completeness: NONE, with all deliverables of issue #11292 present.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tests/test_orchestrate_poll_process.py:_run_poller_subprocess (around line 425, 180s communicate timeout) | severity=NIT | confidence=2\n  PROBLEM: Final CI run 50387770197 failed on two poller tests that hit the 180s kill in tests-system-python shards 6 and 17, which turned lint red.\n  WHY: The timeouts could not be tied to a PR line. Neither wait depends on RUNNER_TEMP, the breaker file or the event name. Each shard ran about 19 minutes, which points at runner contention. The orchestrate-poll job passed. A re-run is the likely remedy.\n- All other categories: NONE. The PR's own edits were judged correct, and all three linked-issue deliverables are present.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tests/test_orchestrate_poll_process.py:413-430; the `_run_poller` call at 4371-4378 | severity=MAJOR | confidence=4\n  PROBLEM: On PR head 3ccff887, `test_final_merge_conflict_sets_merge_conflict_status` and `test_managed_stall_recovery_reconciles_merged_pr_with_stale_merge_train_label` exceeded the poller subprocess's 180-second timeout in CI shards 6 and 17.\n  WHY: `communicate()` times out and the helper raises AssertionError, failing tests-system-python and the aggregate lint check. The logs do not establish a root cause or tie it to the per-invocation temp-directory change.\n- All other categories: NONE.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_orchestrate_poll_process.py:425 (`POLLER_SUBPROCESS_TIMEOUT_SEC = 180.0` at line 37; `_run_poller` scaffold lines 4361-4378) | severity=MAJOR | confidence=2\n  PROBLEM: Both tests hit the hard 180s subprocess cap (\"poller did not exit within 180s; process group killed\"), turning tests-system-python and the aggregate lint check red.\n  WHY: The evidence points away from the PR diff. Its changed lines (4288-4289, 4297, 4367-4368, 4377-4378) are not on a wait path. The orchestrate-poll job passed on this head, and both tests passed on the prior head b6c440b5751f. Shard 17's stdout shows the poller finished its work before the kill, which fits a hung-descendant or runner-contention flake. Recommended action is to re-run final CI first, and to investigate the fresh per-invocation RUNNER_TEMP interaction only if the failure reproduces.\n- All other categories: NONE. The last-run stub edit is absorbed by main's #11481 fix, and all linked-issue deliverables are verified present.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "4e855049cd04a547839d1229873aad44cbe173c08fe09e7a4e4ea92f2bb07354",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11469,
+    "run_id": "50419993468",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "github-actions[bot]",
+    "run_attempt": 1,
+    "run_id": "50419993468",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261219012209_61ccd6c891",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11469,
+    "run_id": "50419993468"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-19T01:22:09Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
