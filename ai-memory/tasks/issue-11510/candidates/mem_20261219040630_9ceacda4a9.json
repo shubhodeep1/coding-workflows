@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: How often should runs lost in one cycle be re-dispatched before the `runner_lost` hold starts?\nChoices:\nA. Re-dispatch each lost run once, after a back-off, through the existing dispatch path. The third lost run in the same cycle starts the `runner_lost` hold. Lost runs never count toward `MAX_VALIDATION_DISPATCHES_PER_CYCLE`. (RECOMMENDED)\nB. Re-dispatch only once per cycle. The second lost run in that cycle starts the `runner_lost` hold.\nC. Keep re-dispatching lost runs after each back-off with no hold at all, and only log `VALIDATION_RUN_LOST`.\n**Note:** B and C don't match the \"3 lost runs \u2192 hold\" test in Plan step 3. Picking either one means rewriting that test.\nQ2: While a project is held with reason `runner_lost`, what should the issue show, and how does it resume?\nChoices:\nA. The project stays in `validating` with only `ai:validating`: no `ai:validation-failed` and no `ai:harness-broken`. Each poll checks whether the back-off has passed and, if so, dispatches one probe validation run. The hold clears and the cycle carries on as soon as a run reaches a verdict label. No heal filing and no `/revalidate` needed. (RECOMMENDED)\nB. Add `ai:validation-failed` without `ai:harness-broken`, record `validation_last_raw_status=runner_lost`, and let the poller remove both after a later probe run gets a verdict.\nC. Add a new dedicated label (for example `ai:runner-lost`) alongside `ai:validating`, using the same probe-and-resume behaviour as A.\nQ3: Should the change also recover projects that are already parked by runs the new rule would have called lost (for example #6797 / final PR #6804 in tele-funtoken-msg-scoring)?\nChoices:\nA. Going forward only. Projects already parked stay as they are and are resumed with `/revalidate`. This also covers #6790: it was parked after a preflight failure, which the new rule would not class as a lost runner anyway. (RECOMMENDED)\nB. Also add a poller check that re-reads the counted runs of a project parked by the dispatch cap. If every one of them meets the runner-lost rule, the project moves into the `runner_lost` hold and resumes on its own. Projects whose run jobs can no longer be read stay parked.\nC. Same as B, but also treat preflight failures that happened while the do-runner EACCES outage (#11412) was running as runner-lost, so #6790 is recovered too.",
+  "fingerprint": "07db6e36d9a725dfe2895338bfafcaf5f9304655ccb57fb2a5ac77886e817a71",
+  "lineage": {
+    "issue_number": 11510,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "50440927822",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50440927822",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261219040630_9ceacda4a9",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11510,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "50440927822"
+  },
+  "sensitive": true,
+  "status": "candidate",
+  "summary": "Issue #11510 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-19T04:06:30Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
