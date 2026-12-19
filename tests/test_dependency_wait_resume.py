@@ -1860,3 +1860,32 @@ def test_requeue_resolved_pr_merged_into_project_branch_keeps_waiting(capsys: py
 	gh.targets[(REPO, 7)] = _pr("MERGED", True, SHA, base=PROJECT)
 	gh.repo_compares[(REPO, "main", SHA)] = "behind"
 	assert _requeue(gh)["status"] == "resumed"
+
+
+def test_requeue_resolved_label_timeout_before_post_skips_the_reread(capsys: pytest.CaptureFixture) -> None:
+	# The ai:blocked add timed out before any comment POST: no re-read, detail=resume.
+	gh = HealFakeGitHub()
+	gh.add_issue(10, {"ai:planning"})
+	gh.targets[(REPO, 7)] = _pr("MERGED", True, SHA)
+	real_add = gh.add_labels
+
+	def _blocked_add_timeout(number: int, labels: list[str]) -> bool:
+		if labels == [dwr.BLOCKED_LABEL]:
+			gh.last_timed_out = True
+			return False
+		return real_add(number, labels)
+
+	gh.add_labels = _blocked_add_timeout
+	graphql_calls: list[str] = []
+	real_graphql = gh.graphql
+
+	def _counting_graphql(query: str, variables: dict):
+		graphql_calls.append(query)
+		return real_graphql(query, variables)
+
+	gh.graphql = _counting_graphql
+	result = _requeue(gh)
+	assert (result["status"], result["detail"]) == ("read_failed", "resume")
+	assert gh.posted == [] and len(graphql_calls) == 2
+	err = capsys.readouterr().err
+	assert "outcome=blocked reason=read_failed detail=resume" in err and "comment_timeout" not in err

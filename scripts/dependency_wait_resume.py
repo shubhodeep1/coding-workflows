@@ -394,6 +394,9 @@ class GitHub:
 		self.calls = 0
 		# True when the last call timed out: a write may still have landed.
 		self.last_timed_out = False
+		# #11079: set by resume() right before its comment POST, so a caller can
+		# tell a timed-out POST from an earlier label-write timeout.
+		self.resume_comment_attempted = False
 
 	def _run(self, arguments: list[str]) -> subprocess.CompletedProcess[str]:
 		self.calls += 1
@@ -1161,6 +1164,7 @@ def resume(gh: Any, issue: IssueSnapshot, wait: dict[str, Any], decision: str, e
 		body += "\n" + extra_marker
 	added_awaiting = False
 	removed_stale: list[str] = []
+	gh.resume_comment_attempted = False
 	if decision == "resume_approved":
 		# implement.yml's approval gate needs ai:awaiting-approval, and its
 		# precheck skips the run while ai:implementing is set (the same swap
@@ -1190,6 +1194,7 @@ def resume(gh: Any, issue: IssueSnapshot, wait: dict[str, Any], decision: str, e
 		if not gh.add_labels(issue.number, [BLOCKED_LABEL]):
 			return "read_failed"
 		issue.labels.add(BLOCKED_LABEL)
+	gh.resume_comment_attempted = True
 	if not gh.comment(issue.number, body):
 		if getattr(gh, "last_timed_out", False):
 			# The POST timed out, so the command may have landed: keep the label
@@ -1612,6 +1617,9 @@ def _requeue_resolved_outcome(
 		return dict(result, status="resumed", command="answer")
 	if outcome == "reclarified":
 		return dict(result, status="reclarified", command="reclarify")
+	if not getattr(gh, "resume_comment_attempted", False):
+		# A label write failed (or timed out) before the POST: no comment can have landed.
+		return dict(result, status="read_failed", detail="resume")
 	if getattr(gh, "last_timed_out", False):
 		# resume() keeps its label swap after a timed-out comment POST because the
 		# command may have landed. Re-read the issue once: the trusted marker means
