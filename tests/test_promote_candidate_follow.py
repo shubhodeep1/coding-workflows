@@ -168,6 +168,15 @@ def _message(text: str) -> list:
 	return [200, {"sha": TAG_OBJ, "message": text}]
 
 
+def _no_cycle(routes: dict) -> dict:
+	"""An old freeze whose tag names a candidate and no open tracking issue
+	(issue #11242): the liveness check finds no cycle, so the age limit deletes."""
+	routes[f"GET repos/{REPO}/git/tags/{TAG_OBJ}"][1]["object"] = {"sha": CANDIDATE, "type": "commit"}
+	routes["GET user"] = [200, {"login": LOGIN}]
+	routes[f"GET repos/{REPO}/issues?labels=ai:comprehensive-test-pending&state=open&per_page=20"] = [200, []]
+	return routes
+
+
 def _run(routes: dict, *, event: str = "push", hour: str = "12", **extra: str) -> tuple[subprocess.CompletedProcess, list[list[str]], str]:
 	run = _run_full(routes, event=event, hour=hour, **extra)
 	return run["result"], run["calls"], run["curl"]
@@ -327,17 +336,18 @@ def test_disabled_switch_ignores_the_tag() -> None:
 
 
 def test_stale_tag_is_deleted_with_a_critical_alert() -> None:
-	routes = _routes(tag=_annotated_tag(), tag_object=_message(f"frozen_at={NOW - 172_801}"))
+	routes = _no_cycle(_routes(tag=_annotated_tag(), tag_object=_message(f"frozen_at={NOW - 172_801}")))
 	result, calls, curl = _run(routes)
 	assert result.returncode == 0, result.stderr
 	assert _follow_lines(result) == [f"PROMOTE_CANDIDATE_FOLLOW outcome=stale_tag_deleted from={OLD_SHA} to={MAIN_SHA} protected=true"]
+	assert "PROMOTE_CYCLE_FREEZE_AGE outcome=deleted liveness=not_found reason=cycle_not_found age_secs=172801 tracking_issue=none" in result.stdout
 	assert [_method(c) for c in _writes(calls)] == ["DELETE", "PATCH"]
 	assert "CRITICAL" in curl and "promote-cycle-frozen" in curl
 	_assert_patches_never_force(calls)
 
 
 def test_freeze_max_secs_override_and_invalid_value() -> None:
-	routes = _routes(tag=_annotated_tag(), tag_object=_message(f"frozen_at={NOW - 120}"))
+	routes = _no_cycle(_routes(tag=_annotated_tag(), tag_object=_message(f"frozen_at={NOW - 120}")))
 	result, _, _ = _run(routes, PROMOTE_CYCLE_FREEZE_MAX_SECS="60")
 	assert "outcome=stale_tag_deleted" in _follow_lines(result)[0]
 	result, _, _ = _run(routes, PROMOTE_CYCLE_FREEZE_MAX_SECS="abc")
@@ -397,6 +407,10 @@ def test_script_is_executable_and_defaults_live_in_the_script() -> None:
 	text = SCRIPT.read_text(encoding="utf-8")
 	assert 'PROMOTE_CYCLE_PIN_ENABLED:-true' in text
 	assert "FOLLOW_DEFAULT_FREEZE_MAX_SECS=172800" in text
+	# Freeze liveness (issue #11242).
+	assert "FOLLOW_DEFAULT_FREEZE_IDLE_SECS=21600" in text
+	assert "FOLLOW_DEFAULT_FREEZE_HARD_MAX_SECS=345600" in text
+	assert 'PROMOTE_FOLLOW_FREEZE_ALERT_FILE:-}' in text
 	assert "force=true" not in text
 
 
@@ -451,6 +465,11 @@ def test_follower_workflow_contract() -> None:
 	assert env["PROMOTE_CYCLE_INFRA_CRASH_LIMIT"] == "${{ vars.PROMOTE_CYCLE_INFRA_CRASH_LIMIT || '3' }}"
 	assert env["COMPREHENSIVE_CYCLE_MARKER_TRUSTED_ASSOCIATIONS"] == "${{ vars.COMPREHENSIVE_CYCLE_MARKER_TRUSTED_ASSOCIATIONS || 'OWNER,MEMBER,COLLABORATOR' }}"
 	assert env["PROMOTE_FOLLOW_CRASH_PROGRESS_FILE"] == "${{ runner.temp }}/promote-follow-crash/progress.json"
+	# Freeze liveness (issue #11242): defaults match the script's, and the alert
+	# record shares the cached crash-progress directory.
+	assert env["PROMOTE_CYCLE_FREEZE_IDLE_SECS"] == "${{ vars.PROMOTE_CYCLE_FREEZE_IDLE_SECS || '21600' }}"
+	assert env["PROMOTE_CYCLE_FREEZE_HARD_MAX_SECS"] == "${{ vars.PROMOTE_CYCLE_FREEZE_HARD_MAX_SECS || '345600' }}"
+	assert env["PROMOTE_FOLLOW_FREEZE_ALERT_FILE"] == "${{ runner.temp }}/promote-follow-crash/freeze_alerts.json"
 	assert follow["run"].strip() == "bash scripts/promote_candidate_follow.sh"
 
 
@@ -506,6 +525,9 @@ def state_comments(state: dict, login: str = LOGIN) -> list[dict]:
 			for chunk in sorted((tmp / "out").glob("chunk-*.txt"))]
 
 
+PULLS_LISTING = f"GET repos/{REPO}/pulls?state=all&sort=updated&direction=desc&per_page=100"
+
+
 def crash_routes(*, state: dict, frozen_at: int = FROZEN_AT, candidate: str = CANDIDATE, main_sha: str = MAIN_SHA,
 		compare: str = "ahead", comments: list[dict] | None = None, issues: list | None = None, writes: dict | None = None) -> dict:
 	thread = [{"body": cycle_marker(candidate), "author_association": "OWNER", "user": {"login": LOGIN}}] + state_comments(state)
@@ -522,6 +544,8 @@ def crash_routes(*, state: dict, frozen_at: int = FROZEN_AT, candidate: str = CA
 		f"GET repos/{REPO}/issues/{TRACKING}/comments?per_page=100": [200, thread],
 		f"GET repos/{REPO}/compare/{candidate}...{main_sha}": [200, {"status": compare}],
 		f"POST repos/{REPO}/issues/{TRACKING}/comments": [201, {"id": 1}],
+		# Freeze liveness's second signal (issue #11242): no recent cycle PR.
+		PULLS_LISTING: [200, []],
 	})
 	routes.update(writes or {})
 	return routes
@@ -807,3 +831,274 @@ def test_more_than_five_labelled_issues_reports_truncation() -> None:
 	assert "PROMOTE_CYCLE_PIN_RELEASE_SKIPPED reason=issues_truncated source=follower" in run["result"].stdout
 	assert "labelled_issues=6" in run["result"].stdout
 	assert _writes(run["calls"]) == []
+
+
+# --- freeze liveness past PROMOTE_CYCLE_FREEZE_MAX_SECS (issue #11242) ---------
+
+OLD_FREEZE = NOW - 172_801
+STALE_FREEZE_LINE = f"PROMOTE_CANDIDATE_FOLLOW outcome=stale_tag_deleted from={OLD_SHA} to={MAIN_SHA} protected=true"
+
+
+def _progress_comment(epoch: int, login: str = LOGIN) -> dict:
+	"""A comment on the tracking issue at <epoch> (the poller's state chains)."""
+	return {"body": "state update", "author_association": "OWNER", "user": {"login": login},
+		"created_at": _iso(epoch), "updated_at": _iso(epoch)}
+
+
+def _freeze_age_line(run: dict) -> str:
+	lines = [line for line in run["result"].stdout.splitlines() if line.startswith("PROMOTE_CYCLE_FREEZE_AGE ")]
+	assert len(lines) == 1, run["result"].stdout
+	return lines[0]
+
+
+def _count_calls(run: dict, needle: str) -> int:
+	return sum(1 for call in run["calls"] if needle in call)
+
+
+def test_old_freeze_with_live_cycle_is_extended() -> None:
+	run = run_crash_cycle(crash_times=[], frozen_at=OLD_FREEZE, comments=[_progress_comment(NOW - 3600)])
+	assert run["result"].returncode == 0, run["result"].stderr
+	assert run["line"] == f"PROMOTE_CANDIDATE_FOLLOW outcome=frozen_extended age_secs=172801 tracking_issue={TRACKING} protected=true"
+	assert _freeze_age_line(run) == (f"PROMOTE_CYCLE_FREEZE_AGE outcome=extended liveness=alive reason=none age_secs=172801 "
+		f"tracking_issue={TRACKING} last_progress_age_secs=3600")
+	# The branch stays on the candidate: no DELETE, no PATCH.
+	assert run["writes"] == []
+	# The crash check still runs, on the same cycle lookup (each read made once).
+	assert len(run["scans"]) == 1
+	assert _count_calls(run, "user") == 1
+	assert _count_calls(run, f"repos/{REPO}/issues/{TRACKING}/comments?per_page=100") == 1
+	assert "still progressing" in run["curl"] and "CRITICAL" not in run["curl"]
+	# A cycle that also reached the crash limit is still released early.
+	run = run_crash_cycle(frozen_at=OLD_FREEZE, comments=[_progress_comment(NOW - 3600)])
+	assert run["line"].startswith("PROMOTE_CANDIDATE_FOLLOW outcome=crash_limit_released crashes=3 ")
+	assert run["writes"] == ["DELETE", "POST", "PATCH"]
+
+
+def test_old_freeze_without_open_cycle_is_deleted() -> None:
+	run = run_crash_cycle(crash_times=[], frozen_at=OLD_FREEZE, issues=[])
+	assert run["line"] == STALE_FREEZE_LINE
+	assert run["writes"] == ["DELETE", "PATCH"]
+	assert "outcome=deleted liveness=not_found reason=cycle_not_found age_secs=172801 tracking_issue=none" in _freeze_age_line(run)
+	assert "CRITICAL" in run["curl"] and "cycle_not_found" in run["curl"]
+	assert run["scans"] == []
+	# A thread whose pin was already released by the crash escape counts as gone.
+	escape_marker = {"body": "<!-- promote-cycle-infra-crash-escape -->\nreleased", "author_association": "OWNER",
+		"user": {"login": LOGIN}, "created_at": _iso(NOW - 60)}
+	run = run_crash_cycle(crash_times=[], frozen_at=OLD_FREEZE, comments=[escape_marker])
+	assert run["line"] == STALE_FREEZE_LINE
+	assert "reason=already_released" in _freeze_age_line(run)
+
+
+def test_old_freeze_with_idle_cycle_is_deleted() -> None:
+	run = run_crash_cycle(crash_times=[], frozen_at=OLD_FREEZE, comments=[_progress_comment(NOW - 21_601)])
+	assert run["line"] == STALE_FREEZE_LINE
+	assert run["writes"] == ["DELETE", "PATCH"]
+	assert _freeze_age_line(run) == (f"PROMOTE_CYCLE_FREEZE_AGE outcome=deleted liveness=idle reason=cycle_idle age_secs=172801 "
+		f"tracking_issue={TRACKING} last_progress_age_secs=21601")
+	assert f"tracking issue {TRACKING}" in run["curl"]
+	# A fresh comment by another login is not progress.
+	run = run_crash_cycle(crash_times=[], frozen_at=OLD_FREEZE, comments=[_progress_comment(NOW - 60, login="drive-by")])
+	assert run["line"] == STALE_FREEZE_LINE
+	assert "reason=cycle_idle" in _freeze_age_line(run)
+
+
+def test_hard_ceiling_deletes_a_live_cycle_freeze() -> None:
+	run = run_crash_cycle(crash_times=[], frozen_at=NOW - 345_601, comments=[_progress_comment(NOW - 60)])
+	assert run["line"] == STALE_FREEZE_LINE
+	assert run["writes"] == ["DELETE", "PATCH"]
+	assert _freeze_age_line(run) == ("PROMOTE_CYCLE_FREEZE_AGE outcome=deleted liveness=unchecked reason=hard_ceiling "
+		"age_secs=345601 tracking_issue=none last_progress_age_secs=unknown")
+	# No cycle reads past the ceiling: branch, tag ref, main ref, tag object, DELETE, PATCH.
+	assert _count_calls(run, "user") == 0 and len(run["calls"]) == 6
+	assert "CRITICAL" in run["curl"] and "hard_ceiling" in run["curl"]
+	_assert_patches_never_force(run["calls"])
+
+
+def test_old_freeze_liveness_read_failure_keeps_the_freeze() -> None:
+	failure = [500, {"message": "Server Error"}]
+	for key, reason in (
+		("GET user", "identity_unavailable"),
+		(f"GET repos/{REPO}/issues?labels=ai:comprehensive-test-pending&state=open&per_page=20", "issues_unavailable"),
+		(f"GET repos/{REPO}/issues/{TRACKING}/comments?per_page=100", "comments_unavailable"),
+	):
+		run = run_crash_cycle(crash_times=[], frozen_at=OLD_FREEZE, writes={key: failure})
+		assert run["result"].returncode == 0, reason
+		assert run["line"] == f"PROMOTE_CANDIDATE_FOLLOW outcome=frozen_extended age_secs=172801 tracking_issue=none reason={reason} protected=true", reason
+		assert f"outcome=extended liveness=unknown reason={reason} " in _freeze_age_line(run), reason
+		assert run["writes"] == [], reason
+		assert "could not be checked" in run["curl"], reason
+		# The crash check reports the same cached failure without reading again.
+		assert _skip_reason(run) == reason, reason
+		assert _count_calls(run, key.split(" ", 1)[1]) == 1, reason
+
+
+def test_freeze_extension_alerts_once_per_tag() -> None:
+	live = [_progress_comment(NOW - 600)]
+	with tempfile.TemporaryDirectory() as tmp_name:
+		alert_file = Path(tmp_name) / "cache" / "freeze_alerts.json"
+		alert_file.parent.mkdir()
+		output = Path(tmp_name) / "github_output"
+		output.write_text("", encoding="utf-8")
+		env = {"PROMOTE_FOLLOW_FREEZE_ALERT_FILE": str(alert_file), "GITHUB_OUTPUT": str(output)}
+		first = run_crash_cycle(crash_times=[], frozen_at=OLD_FREEZE, comments=live, env=env)
+		assert first["line"].startswith("PROMOTE_CANDIDATE_FOLLOW outcome=frozen_extended ")
+		assert first["curl"].count("still progressing") == 1 and "WARNING" in first["curl"]
+		saved = json.loads(alert_file.read_text(encoding="utf-8"))
+		assert saved == {"schema_version": "promote_follow_freeze_alerts.v1", "tag_object": TAG_OBJ, "extended": True, "ceiling": False}
+		assert "crash_progress=saved" in output.read_text(encoding="utf-8")
+		# The next hourly run sends nothing.
+		second = run_crash_cycle(crash_times=[], frozen_at=OLD_FREEZE - 3600, comments=live, env=env)
+		assert second["line"].startswith("PROMOTE_CANDIDATE_FOLLOW outcome=frozen_extended ")
+		assert second["curl"] == ""
+		# Within PROMOTE_CYCLE_FREEZE_IDLE_SECS of the hard ceiling: one CRITICAL alert naming the issue.
+		near = NOW - (345_600 - 21_600 + 100)
+		third = run_crash_cycle(crash_times=[], frozen_at=near, comments=live, env=env)
+		assert third["line"].startswith("PROMOTE_CANDIDATE_FOLLOW outcome=frozen_extended ")
+		assert third["curl"].count("CRITICAL") == 1 and f"#{TRACKING}" in third["curl"]
+		assert "still progressing" not in third["curl"]
+		assert json.loads(alert_file.read_text(encoding="utf-8"))["ceiling"] is True
+		fourth = run_crash_cycle(crash_times=[], frozen_at=near - 3600, comments=live, env=env)
+		assert fourth["curl"] == ""
+		# Another tag object starts over.
+		alert_file.write_text(json.dumps(dict(saved, tag_object="f" * 40)), encoding="utf-8")
+		fifth = run_crash_cycle(crash_times=[], frozen_at=OLD_FREEZE, comments=live, env=env)
+		assert fifth["curl"].count("still progressing") == 1
+	# Without an alert file the alert goes out only in the first hour past the limit.
+	run = run_crash_cycle(crash_times=[], frozen_at=OLD_FREEZE, comments=live)
+	assert run["curl"].count("still progressing") == 1
+	run = run_crash_cycle(crash_times=[], frozen_at=NOW - 172_800 - 3_700, comments=live)
+	assert run["line"].startswith("PROMOTE_CANDIDATE_FOLLOW outcome=frozen_extended ") and run["curl"] == ""
+
+
+def test_freeze_liveness_variables_fall_back_to_defaults() -> None:
+	live = [_progress_comment(NOW - 3600)]
+	# A zero or non-integer idle window uses 21600: a comment 1 h old is progress.
+	for raw in ("abc", "0"):
+		run = run_crash_cycle(crash_times=[], frozen_at=OLD_FREEZE, comments=live, env={"PROMOTE_CYCLE_FREEZE_IDLE_SECS": raw})
+		assert run["line"].startswith("PROMOTE_CANDIDATE_FOLLOW outcome=frozen_extended "), raw
+		assert "PROMOTE_CYCLE_FREEZE_IDLE_SECS is not a positive integer; using 21600" in run["result"].stderr, raw
+	# A zero or non-integer ceiling uses 345600.
+	for raw in ("abc", "0"):
+		run = run_crash_cycle(crash_times=[], frozen_at=NOW - 200_000, comments=live, env={"PROMOTE_CYCLE_FREEZE_HARD_MAX_SECS": raw})
+		assert run["line"].startswith("PROMOTE_CANDIDATE_FOLLOW outcome=frozen_extended "), raw
+		assert "PROMOTE_CYCLE_FREEZE_HARD_MAX_SECS is not a positive integer; using 345600" in run["result"].stderr, raw
+		run = run_crash_cycle(crash_times=[], frozen_at=NOW - 345_601, comments=live, env={"PROMOTE_CYCLE_FREEZE_HARD_MAX_SECS": raw})
+		assert run["line"] == STALE_FREEZE_LINE, raw
+	# A ceiling not above PROMOTE_CYCLE_FREEZE_MAX_SECS restores delete-at-MAX (rollback).
+	run = run_crash_cycle(crash_times=[], frozen_at=OLD_FREEZE, comments=live, env={"PROMOTE_CYCLE_FREEZE_HARD_MAX_SECS": "172800"})
+	assert "PROMOTE_CYCLE_FREEZE_HARD_MAX_SECS is not above PROMOTE_CYCLE_FREEZE_MAX_SECS" in run["result"].stderr
+	assert run["line"] == STALE_FREEZE_LINE
+	assert "reason=hard_ceiling" in _freeze_age_line(run) and _count_calls(run, "user") == 0
+
+
+def test_signed_progress_comment_keeps_the_freeze() -> None:
+	"""A poller state comment signed through the job token (AI_COMMENT_SIGNING_SECRET)
+	reads as github-actions[bot] in the follower, which has no secret: its
+	`as=<login>` signature line still counts as progress (issue #11242)."""
+	sig = f"\n<!-- ai-comment-sig:v1 repo={REPO} issue={TRACKING} as={LOGIN} type=User uid=1 sig={'a' * 64} -->"
+	signed = dict(_progress_comment(NOW - 600, login="github-actions[bot]"), body="state update" + sig)
+	run = run_crash_cycle(crash_times=[], frozen_at=OLD_FREEZE, comments=[signed])
+	assert run["line"] == f"PROMOTE_CANDIDATE_FOLLOW outcome=frozen_extended age_secs=172801 tracking_issue={TRACKING} protected=true"
+	assert "liveness=alive" in _freeze_age_line(run) and run["writes"] == []
+	# An unsigned bot comment, one signed for another login, issue or repo, or a
+	# signature line quoted above other text, is not progress.
+	for body in ("state update", "state update" + sig.replace(f"as={LOGIN} ", "as=someone-else "),
+			"state update" + sig.replace(f"issue={TRACKING} ", f"issue={TRACKING + 1} "),
+			"state update" + sig.replace(f"repo={REPO} ", "repo=other/repo "),
+			"quoted:" + sig + "\nreply text"):
+		other = dict(signed, body=body)
+		run = run_crash_cycle(crash_times=[], frozen_at=OLD_FREEZE, comments=[other])
+		assert run["line"] == STALE_FREEZE_LINE, body
+		assert "reason=cycle_idle" in _freeze_age_line(run), body
+
+
+def test_old_freeze_delete_rereads_the_tag() -> None:
+	tag_ref = f"GET repos/{REPO}/git/ref/tags/promote-cycle-frozen"
+	idle = [_progress_comment(NOW - 21_601)]
+	# Released by someone else during the liveness reads: no DELETE, no alert, follow main.
+	run = run_crash_cycle(crash_times=[], frozen_at=OLD_FREEZE, comments=idle,
+		writes={tag_ref: [_annotated_tag(), [404, {"message": "Not Found"}]]})
+	assert run["result"].returncode == 0, run["result"].stderr
+	assert run["line"] == f"PROMOTE_CANDIDATE_FOLLOW outcome=advanced from={OLD_SHA} to={MAIN_SHA} protected=true"
+	assert "outcome=skipped liveness=idle reason=tag_gone " in _freeze_age_line(run)
+	assert run["writes"] == ["PATCH"] and run["curl"] == ""
+	# Now another freeze, or an unreadable ref: never deleted, the branch stays.
+	other = [200, {"ref": "refs/tags/promote-cycle-frozen", "object": {"sha": "f" * 40, "type": "tag"}}]
+	for second, reason in ((other, "tag_changed"), ([500, {"message": "Server Error"}], "tag_unavailable")):
+		run = run_crash_cycle(crash_times=[], frozen_at=OLD_FREEZE, comments=idle, writes={tag_ref: [_annotated_tag(), second]})
+		assert run["result"].returncode == 0, reason
+		assert run["line"] == "PROMOTE_CANDIDATE_FOLLOW outcome=frozen protected=true", reason
+		assert f"outcome=skipped liveness=idle reason={reason} " in _freeze_age_line(run), reason
+		assert run["writes"] == [] and run["curl"] == "", reason
+
+
+def _cycle_pr(epoch: int, *, base: str = "orchestrator/project-192", head: str = "ai/issue-10", repo: str = REPO) -> dict:
+	"""A pulls-listing entry: a wave PR into the cycle's integration branch by default."""
+	return {"number": 10707, "updated_at": _iso(epoch), "base": {"ref": base},
+		"head": {"ref": head, "repo": {"full_name": repo}}}
+
+
+def test_quiet_tracking_issue_with_recent_cycle_pr_keeps_the_freeze() -> None:
+	"""The poller skips unchanged-state writes, so a cycle in a long review-fix
+	round can leave its tracking issue quiet: a recent wave or final PR update
+	still counts as progress (issue #11242)."""
+	idle = [_progress_comment(NOW - 21_601)]
+	for pr in (_cycle_pr(NOW - 600), _cycle_pr(NOW - 600, base="main", head="orchestrator/project-192")):
+		run = run_crash_cycle(crash_times=[], frozen_at=OLD_FREEZE, comments=idle, writes={PULLS_LISTING: [200, [pr]]})
+		assert run["result"].returncode == 0, run["result"].stderr
+		assert run["line"] == f"PROMOTE_CANDIDATE_FOLLOW outcome=frozen_extended age_secs=172801 tracking_issue={TRACKING} protected=true"
+		assert _freeze_age_line(run) == (f"PROMOTE_CYCLE_FREEZE_AGE outcome=extended liveness=alive reason=none age_secs=172801 "
+			f"tracking_issue={TRACKING} last_progress_age_secs=600")
+		assert run["writes"] == [] and _count_calls(run, PULLS_LISTING.split(" ", 1)[1]) == 1
+	# An old cycle PR, a PR into another branch, or one from a fork is not progress.
+	for pr in (_cycle_pr(NOW - 21_700), _cycle_pr(NOW - 600, base="main", head="ai/other"),
+			_cycle_pr(NOW - 600, repo="someone/fork")):
+		run = run_crash_cycle(crash_times=[], frozen_at=OLD_FREEZE, comments=idle, writes={PULLS_LISTING: [200, [pr]]})
+		assert run["line"] == STALE_FREEZE_LINE, pr
+		assert "liveness=idle reason=cycle_idle" in _freeze_age_line(run), pr
+	# A recent pipeline comment decides without the pulls listing.
+	run = run_crash_cycle(crash_times=[], frozen_at=OLD_FREEZE, comments=[_progress_comment(NOW - 60)])
+	assert _count_calls(run, PULLS_LISTING.split(" ", 1)[1]) == 0
+
+
+def test_quiet_tracking_issue_pull_read_failure_keeps_the_freeze() -> None:
+	idle = [_progress_comment(NOW - 21_601)]
+	others = [_cycle_pr(NOW - 60, base="main", head=f"ai/other-{i}") for i in range(100)]
+	for answer, reason in (([500, {"message": "Server Error"}], "pulls_unavailable"),
+			([200, {"message": "not a list"}], "pulls_unavailable"), ([200, others], "pulls_truncated")):
+		run = run_crash_cycle(crash_times=[], frozen_at=OLD_FREEZE, comments=idle, writes={PULLS_LISTING: answer})
+		assert run["result"].returncode == 0, reason
+		assert run["line"] == (f"PROMOTE_CANDIDATE_FOLLOW outcome=frozen_extended age_secs=172801 tracking_issue={TRACKING} "
+			f"reason={reason} protected=true"), reason
+		assert f"outcome=extended liveness=unknown reason={reason} " in _freeze_age_line(run), reason
+		assert run["writes"] == [], reason
+
+
+def test_unreadable_comment_keeps_the_freeze() -> None:
+	"""A comments file the progress filter cannot read fails closed, never idle."""
+	broken = {"body": "state update", "author_association": "OWNER", "user": "not-an-object", "created_at": _iso(NOW - 60)}
+	run = run_crash_cycle(crash_times=[], frozen_at=OLD_FREEZE, comments=[broken])
+	assert run["result"].returncode == 0, run["result"].stderr
+	assert f"outcome=extended liveness=unknown reason=comments_unavailable age_secs=172801 tracking_issue={TRACKING} " in _freeze_age_line(run)
+	assert run["line"].startswith("PROMOTE_CANDIDATE_FOLLOW outcome=frozen_extended ")
+	assert run["writes"] == []
+
+
+def test_quiet_cycle_without_usable_integration_branch_keeps_the_freeze() -> None:
+	"""A valid state whose integration_branch is missing, empty, invalid or
+	`main` cannot be checked for PR progress: the freeze is kept, never deleted
+	as idle (issue #11242)."""
+	idle = [_progress_comment(NOW - 21_601)]
+	for branch in (None, "", "bad branch!", "main", 123, True):
+		state = cycle_state([])
+		if branch is None:
+			del state["integration_branch"]
+		else:
+			state["integration_branch"] = branch
+		run = run_crash_cycle(state=state, frozen_at=OLD_FREEZE, comments=idle)
+		assert run["result"].returncode == 0, run["result"].stderr
+		assert run["line"] == (f"PROMOTE_CANDIDATE_FOLLOW outcome=frozen_extended age_secs=172801 tracking_issue={TRACKING} "
+			"reason=integration_branch_unavailable protected=true"), branch
+		assert (f"outcome=extended liveness=unknown reason=integration_branch_unavailable age_secs=172801 "
+			f"tracking_issue={TRACKING} ") in _freeze_age_line(run), branch
+		assert run["writes"] == [] and _count_calls(run, PULLS_LISTING.split(" ", 1)[1]) == 0, branch
