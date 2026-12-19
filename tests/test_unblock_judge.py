@@ -1881,10 +1881,11 @@ if endpoint == "repos/o/r/actions/runs":
 if "/actions/workflows/" in endpoint and endpoint.endswith("/runs"):
 	state.setdefault("workflow_run_reads", []).append(endpoint)
 	# #11512: the workflow_run branch check's reads. Check 1 (branch=, no
-	# created= or event=) and check 2 (no branch=) get their own pages when
-	# set; otherwise they fall back to FAKE_GH_WORKFLOW_RUNS as before.
+	# status= or event=) and check 2 (no branch=) get their own pages when
+	# set; otherwise they fall back to FAKE_GH_WORKFLOW_RUNS as before. Check
+	# 1's created>= bound is applied to its page, as GitHub does.
 	wf_branch = any(a.startswith("branch=") for a in args)
-	wf_plain = not any(a.startswith(("created=", "event=")) for a in args)
+	wf_plain = not any(a.startswith(("status=", "event=")) for a in args)
 	for wf_name, wf_match in (("EVER", wf_branch and wf_plain), ("RECENT", not wf_branch and wf_plain)):
 		if not wf_match:
 			continue
@@ -1893,7 +1894,14 @@ if "/actions/workflows/" in endpoint and endpoint.endswith("/runs"):
 			print("gh: Server Error (HTTP 500)", file=sys.stderr)
 			sys.exit(1)
 		if f"FAKE_GH_WORKFLOW_RUNS_{wf_name}" in os.environ:
-			done(os.environ[f"FAKE_GH_WORKFLOW_RUNS_{wf_name}"])
+			wf_page = os.environ[f"FAKE_GH_WORKFLOW_RUNS_{wf_name}"]
+			wf_since = [a[len("created=>="):] for a in args if a.startswith("created=>=")]
+			if wf_since:
+				wf_doc = json.loads(wf_page)
+				if isinstance(wf_doc, dict) and isinstance(wf_doc.get("workflow_runs"), list):
+					wf_doc["workflow_runs"] = [r for r in wf_doc["workflow_runs"] if r.get("created_at", "") >= wf_since[0]]
+					wf_page = json.dumps(wf_doc)
+			done(wf_page)
 	if "FAKE_GH_WORKFLOW_RUNS" not in os.environ:
 		json.dump(state, open(state_path, "w"))
 		sys.exit(1)
@@ -10758,12 +10766,12 @@ def test_integration_cap_ends_a_placeholder_retired_hold(tmp_path: Path) -> None
 WRONG_BRANCH_REF = "test-and-mark-stable.yml@main"
 
 
-def _branch_runs(*runs: tuple) -> str:
+def _branch_runs(*runs: tuple, at: str = "2026-10-03T09:00:00Z") -> str:
 	"""A workflow runs page from (branch, event, head repository or None) triples."""
 	return json.dumps({"workflow_runs": [
 		{"id": 800 + n, "status": "completed", "conclusion": "success", "head_branch": branch, "event": event,
 			"head_repository": ({"full_name": repo} if repo is not None else None),
-			"run_started_at": "2026-10-03T09:00:00Z", "created_at": "2026-10-03T09:00:00Z"}
+			"run_started_at": at, "created_at": at}
 		for n, (branch, event, repo) in enumerate(runs)
 	]})
 
@@ -10855,17 +10863,19 @@ def test_workflow_run_hold_wrong_branch_corrected(tmp_path: Path) -> None:
 	assert {p[0] for p in state["patched"]} == {"repos/o/r/issues/comments/321"}
 	first = state["patched"][0][1]["body"]
 	assert first.endswith(f"<!-- ai:unblock-wait:v1 item=7 hold=workflow_run ref={new_ref} -->")
-	assert "has never run on `main`" in first
+	assert "has not run on `main` in the last 14 days" in first
 	# Filtered read on main, check 1, check 2, then the corrected ref is checked now.
 	reads = _workflow_run_reads(state)
 	assert len(reads) == 4, reads
-	assert "branch=main" in reads[1] and "per_page=30" in reads[1] and not any(a.startswith("created=") for a in reads[1])
+	# Check 1 is bounded by one hold lifetime (UNBLOCK_JUDGE_WAIT_MAX_DAYS, 14 by default).
+	assert "branch=main" in reads[1] and "per_page=30" in reads[1] and "created=>=2026-09-20T12:00:00Z" in reads[1]
+	assert not any(a.startswith("status=") for a in reads[1])
 	assert not any(a.startswith("branch=") for a in reads[2]) and "per_page=100" in reads[2]
 	assert "branch=stable" in reads[3] and "status=completed" in reads[3]
 	assert f"op=hold hold=workflow_run ref={new_ref} outcome=holding" in result.stdout
 	assert state["patched"][-1][1]["body"].endswith(f"ref={new_ref} -->")
 	# The later patch of the same run keeps the reason for the move.
-	assert "has never run on `main`" in state["patched"][-1][1]["body"]
+	assert "has not run on `main` in the last 14 days" in state["patched"][-1][1]["body"]
 	assert not any(p[1]["body"].rstrip().endswith(f"ref={WRONG_BRANCH_REF} -->") for p in state["patched"])
 	assert state["comments"] == []
 
@@ -10935,7 +10945,7 @@ def test_workflow_run_wait_record_wrong_branch_never_posted_open(tmp_path: Path)
 	assert state["comments"][0]["body"].rstrip().splitlines()[-1] == \
 		"<!-- ai:unblock-wait:v1 item=7 hold=workflow_run ref=test-and-mark-stable.yml@stable -->"
 	# The comment says why it waits on another branch than the verdict named.
-	assert "has never run on `main`" in state["comments"][0]["body"]
+	assert "has not run on `main` in the last 14 days" in state["comments"][0]["body"]
 	assert "recorded this hold on that branch" in state["comments"][0]["body"]
 	# Several branches: only an already-expired marker is posted.
 	result, state = _judge(_subdir(tmp_path, "reject"), ISSUE, verdict=verdict, FAKE_GH_WORKFLOW_RUNS_EVER=_branch_runs(),
@@ -10972,3 +10982,32 @@ def test_workflow_run_wait_record_wrong_branch_never_posted_open(tmp_path: Path)
 	# A failed read keeps the verdict's branch (fail open).
 	result, state = _judge(_subdir(tmp_path, "fail"), ISSUE, verdict=verdict, FAKE_GH_FAIL_WORKFLOW_RUNS_EVER="1")
 	assert f"ref={WRONG_BRANCH_REF} outcome=held" in result.stdout and "UNBLOCK_HOLD_BRANCH_" not in result.stdout
+
+
+def test_workflow_run_hold_old_branch_run_does_not_keep(tmp_path: Path) -> None:
+	# The issue's own case: test-and-mark-stable.yml once ran on main (a gate
+	# dispatched there before the promote cycle pinned it), but its recent runs
+	# are only on stable. A run older than one hold lifetime keeps nothing.
+	hold = _hold_comment("workflow_run", WRONG_BRANCH_REF)
+	new_ref = "test-and-mark-stable.yml@stable"
+	old_main = _branch_runs(("main", "workflow_dispatch", "o/r"), at="2026-08-01T09:00:00Z")
+	recent = _branch_runs(("stable", "push", "o/r"))
+	result, state = _judge(_subdir(tmp_path, "open"), ISSUE, comments=[hold], FAKE_GH_WORKFLOW_RUNS=_workflow_runs(),
+		FAKE_GH_WORKFLOW_RUNS_EVER=old_main, FAKE_GH_WORKFLOW_RUNS_RECENT=recent)
+	assert "UNBLOCK_HOLD_BRANCH_CORRECTED item=7 file=test-and-mark-stable.yml from=main to=stable" in result.stdout, \
+		result.stdout + result.stderr
+	assert state["patched"][0][1]["body"].endswith(f"<!-- ai:unblock-wait:v1 item=7 hold=workflow_run ref={new_ref} -->")
+	verdict = {"verdict": "wait", "reason": "the release gate has to run first",
+		"wait_for": {"kind": "workflow_run", "workflow": "test-and-mark-stable.yml", "branch": "main"}}
+	result, state = _judge(_subdir(tmp_path, "record"), ISSUE, verdict=verdict,
+		FAKE_GH_WORKFLOW_RUNS_EVER=old_main, FAKE_GH_WORKFLOW_RUNS_RECENT=recent)
+	assert f"verdict=wait op=hold hold=workflow_run ref={new_ref} outcome=held" in result.stdout, result.stdout + result.stderr
+	# The window follows UNBLOCK_JUDGE_WAIT_MAX_DAYS: with 1 day, a main run
+	# from the day before yesterday no longer keeps the hold either.
+	result, state = _judge(_subdir(tmp_path, "short"), ISSUE, verdict=verdict, UNBLOCK_JUDGE_WAIT_MAX_DAYS="1",
+		FAKE_GH_WORKFLOW_RUNS_EVER=_branch_runs(("main", "push", "o/r"), at="2026-10-02T09:00:00Z"),
+		FAKE_GH_WORKFLOW_RUNS_RECENT=recent)
+	assert "UNBLOCK_HOLD_BRANCH_CORRECTED item=7 file=test-and-mark-stable.yml from=main to=stable" in result.stdout, \
+		result.stdout + result.stderr
+	assert "in the last 1 days" in state["comments"][0]["body"]
+	assert "created=>=2026-10-03T12:00:00Z" in _workflow_run_reads(state)[0]

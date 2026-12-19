@@ -468,7 +468,8 @@ BRANCH_CHECK_OBSERVED_MAX = 20
 # The page size of the branch-filtered check 1 read (`per_page` in
 # unblock_workflow_run_branch_read, scripts/unblock_judge.sh). A full page with
 # no qualifying run (all fork or pull request runs) may hide an older run of
-# this repository on the branch, so it is not evidence that it never ran there.
+# this repository on the branch, so it is not evidence that it did not run there
+# within check 1's time window (`created>=`, one hold lifetime).
 BRANCH_CHECK_EVER_PAGE = 30
 OPERATOR_HANDOFF_RE = re.compile(
 	r"^<!-- ai:unblock-wait:v1 item=(?P<item>[1-9][0-9]*) reason=operator_handoff run=(?P<run>[0-9]+) -->$"
@@ -853,7 +854,8 @@ def workflow_run_branch_check(workflow: str, branch: str, repository: str, ever:
 	`ever` is the projected branch-filtered read (check 1) and `recent` the
 	projected unfiltered newest-runs read (check 2), or None when check 2 has
 	not run. Both look like {"runs": [{"repo", "event", "branch"}, ...]}.
-	Only clear evidence that the workflow never ran on `branch` changes the
+	Only clear evidence that the workflow did not run on `branch` within check
+	1's time window (the caller bounds it by one hold lifetime) changes the
 	hold; anything unclear keeps it. Runs of another repository (a fork) and
 	pull request runs never steer a correction.
 	"""

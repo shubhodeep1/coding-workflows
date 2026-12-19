@@ -722,13 +722,14 @@ unblock_workflow_run_condition()
 
 # Issue #11512: one projected runs read of workflow file $3 for the
 # workflow_run branch check, cached in cache file $1 under key $2. With branch
-# $4 it asks whether the workflow ever ran there (newest 30, no time or status
-# filter); without it, it lists the newest 100 runs on any branch. Prints
+# $4 it asks whether the workflow ran there since $5 (newest 30, no status
+# filter; no time filter when $5 is empty); without it, it lists the newest 100
+# runs on any branch. Prints
 # {runs: [{repo, event, branch}]}, or nothing for a failed or malformed read
 # (never cached).
 unblock_workflow_run_branch_read()
 {
-	local wb_cache="$1" wb_key="$2" wb_file="$3" wb_branch="${4:-}" wb_runs="" wb_tmp
+	local wb_cache="$1" wb_key="$2" wb_file="$3" wb_branch="${4:-}" wb_since="${5:-}" wb_runs="" wb_tmp
 	local -a wb_query=(-F per_page=100)
 	if [ -s "${wb_cache}" ]; then
 		wb_runs="$(jq -c --arg k "${wb_key}" '.[$k] // empty | select((.runs | type) == "array")' "${wb_cache}" 2>/dev/null || true)"
@@ -738,8 +739,12 @@ unblock_workflow_run_branch_read()
 		return 0
 	fi
 	# 30, not 5: fork pull request runs on a branch of the same name are not
-	# evidence and must not fill the page that answers "did it ever run here".
+	# evidence and must not fill the page that answers "did it run here lately".
 	[ -n "${wb_branch}" ] && wb_query=(-f branch="${wb_branch}" -F per_page=30)
+	# The time bound: an old run on the branch (e.g. a gate dispatched on main
+	# before the promote cycle pinned it to another branch) must not keep a
+	# hold on a branch the workflow no longer runs on.
+	[ -n "${wb_branch}" ] && [ -n "${wb_since}" ] && wb_query=(-f branch="${wb_branch}" -f created=">=${wb_since}" -F per_page=30)
 	# API hygiene (CLAUDE.md §14): calls audited in this script:
 	# unblock_workflow_run_condition lists this workflow's runs too, but only
 	# on the hold's branch, with status=completed and created>=<hold time minus
@@ -770,12 +775,15 @@ unblock_workflow_run_branch_read()
 # the workflow runs on? Prints the one-line JSON of `unblock_ledger.py
 # workflow-run-branch-check`: decision keep, correct (with `to`, the only
 # branch its recent runs of this repository are on) or reject. Check 1 asks
-# whether the workflow ever ran on the branch; only when it never did, check 2
-# reads the newest runs on any branch. A malformed ref, a failed read or a
-# failed helper prints `keep`, so the hold stays as it is.
+# whether the workflow ran on the branch within the last
+# UNBLOCK_JUDGE_WAIT_MAX_DAYS (one hold lifetime: a branch with no run in that
+# time would let a hold there expire unmet anyway); only when it did not, check
+# 2 reads the newest runs on any branch. A malformed ref, a failed read or a
+# failed helper prints `keep`, so the hold stays as it is. When the time bound
+# cannot be computed, check 1 has no time filter, which can only keep more.
 unblock_workflow_run_branch_check()
 {
-	local wb_file="$1" wb_branch="$2" wb_cache wb_prefix wb_ever="" wb_recent="" wb_json="" wb_ledger
+	local wb_file="$1" wb_branch="$2" wb_cache wb_prefix wb_ever="" wb_recent="" wb_json="" wb_ledger wb_now_s="" wb_since=""
 	local wb_ever_file="${RUNTIME_DIR}/hold_branch_check_ever.json" wb_recent_file="${RUNTIME_DIR}/hold_branch_check_recent.json"
 	# Same ref validation as unblock_workflow_run_condition.
 	if ! [[ "${wb_file}" =~ ^[A-Za-z0-9_.-]{1,100}\.ya?ml$ ]] || [[ "${wb_file}" == *..* ]] \
@@ -788,7 +796,12 @@ unblock_workflow_run_branch_check()
 	wb_cache="${RUNTIME_DIR}/hold_workflow_branches.json"
 	wb_prefix="${GITHUB_RUN_ID:-local}|${GITHUB_RUN_ATTEMPT:-1}|${wb_file}"
 	wb_ledger="${SUPPORT_DIR}/scripts/unblock_ledger.py"
-	wb_ever="$(unblock_workflow_run_branch_read "${wb_cache}" "${wb_prefix}|${wb_branch}" "${wb_file}" "${wb_branch}")"
+	wb_now_s="$(date -u -d "$(unblock_now)" +%s 2>/dev/null || true)"
+	if [[ "${wb_now_s}" =~ ^[0-9]{1,12}$ ]]; then
+		wb_since="$(date -u -d "@$(( wb_now_s - $(unblock_wait_max_hours) * 3600 ))" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || true)"
+	fi
+	[[ "${wb_since}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || wb_since=""
+	wb_ever="$(unblock_workflow_run_branch_read "${wb_cache}" "${wb_prefix}|${wb_branch}" "${wb_file}" "${wb_branch}" "${wb_since}")"
 	if [ -z "${wb_ever}" ] || ! printf '%s\n' "${wb_ever}" > "${wb_ever_file}" 2>/dev/null; then
 		echo '{"decision":"keep","reason":"read_failed"}'
 		return 0
@@ -815,14 +828,15 @@ unblock_workflow_run_branch_check()
 # follows the helper's reason, and only names that pass the branch rule are shown.
 unblock_workflow_run_branch_reject_note()
 {
-	local rn_json="$1" rn_file="$2" rn_branch="$3" rn_count rn_names
+	local rn_json="$1" rn_file="$2" rn_branch="$3" rn_count rn_names rn_days
+	rn_days="$(( $(unblock_wait_max_hours) / 24 ))"
 	rn_count="$(jq -r '.observed_count // 0' <<< "${rn_json}" 2>/dev/null | tr -cd '0-9' | cut -c1-6)"
 	rn_names="$(jq -r '[.observed[]? | select(type == "string" and test("^[A-Za-z0-9._/-]{1,100}$")) | "`" + . + "`"] | join(", ")' \
 		<<< "${rn_json}" 2>/dev/null || true)"
 	if [ "$(jq -r '.reason // ""' <<< "${rn_json}" 2>/dev/null || true)" = "invalid_branch" ]; then
-		printf '%s\n' "Workflow \`${rn_file}\` has never run on \`${rn_branch}\`; its recent runs are all on one other branch${rn_names:+ (${rn_names})}, whose name a hold cannot use."
+		printf '%s\n' "Workflow \`${rn_file}\` has not run on \`${rn_branch}\` in the last ${rn_days} days; its recent runs are all on one other branch${rn_names:+ (${rn_names})}, whose name a hold cannot use."
 	else
-		printf '%s\n' "Workflow \`${rn_file}\` has never run on \`${rn_branch}\`; its recent runs are on ${rn_count:-0} other branches${rn_names:+ (${rn_names})}."
+		printf '%s\n' "Workflow \`${rn_file}\` has not run on \`${rn_branch}\` in the last ${rn_days} days; its recent runs are on ${rn_count:-0} other branches${rn_names:+ (${rn_names})}."
 	fi
 }
 
@@ -4669,7 +4683,7 @@ ${step_escalation_marker}" >/dev/null 2>&1; then
 			# Issue #11512: an unmet workflow_run hold whose window shows no run of
 			# this repository on its branch may name a branch the workflow never
 			# runs on (11117 waited 4+ days on test-and-mark-stable.yml@main). When
-			# the workflow never ran there: one other branch in its recent runs
+			# the workflow did not run there lately: one other branch in its recent runs
 			# moves the hold there (same comment, so created_at stays the bound)
 			# and checks it again now; several branches end it (cannot_be_met),
 			# so the judge decides again. Anything unclear keeps the hold.
@@ -4691,7 +4705,7 @@ ${step_escalation_marker}" >/dev/null 2>&1; then
 							hold_wb_line="$(unblock_py "${SUPPORT_DIR}/scripts/unblock_ledger.py" hold-marker --item "${ITEM}" --kind workflow_run \
 								--ref "${hold_wb_file}@${hold_wb_to}" 2>/dev/null | jq -r '.marker // empty' 2>/dev/null || true)"
 						fi
-						hold_wb_note="Workflow \`${hold_wb_file}\` has never run on \`${hold_wb_branch}\` and its recent runs are all on \`${hold_wb_to}\`, so the unblock judge moved this hold to that branch."
+						hold_wb_note="Workflow \`${hold_wb_file}\` has not run on \`${hold_wb_branch}\` in the last $(( $(unblock_wait_max_hours) / 24 )) days and its recent runs are all on \`${hold_wb_to}\`, so the unblock judge moved this hold to that branch."
 						if [ -n "${hold_wb_line}" ] && unblock_patch_comment "${hold_id}" "Waiting for $(unblock_hold_description workflow_run "${hold_wb_file}@${hold_wb_to}"). ${hold_wb_note} This hold uses no round. Last checked ${now}.
 
 ${hold_wb_line}"; then
@@ -5275,7 +5289,7 @@ ${invalid_marker}" >/dev/null 2>&1 || invalid_record_rc=$?
 					if [ -n "${wait_wb_to}" ]; then
 						# hold-marker below validates the corrected ref.
 						wait_wb_corrected="UNBLOCK_HOLD_BRANCH_CORRECTED item=${ITEM} file=${wait_wb_file} from=${wait_wb_branch} to=${wait_wb_to}"
-						wait_wb_corrected_note="Workflow \`${wait_wb_file}\` has never run on \`${wait_wb_branch}\` and its recent runs are all on \`${wait_wb_to}\`, so the unblock judge recorded this hold on that branch."
+						wait_wb_corrected_note="Workflow \`${wait_wb_file}\` has not run on \`${wait_wb_branch}\` in the last $(( $(unblock_wait_max_hours) / 24 )) days and its recent runs are all on \`${wait_wb_to}\`, so the unblock judge recorded this hold on that branch."
 						hold_ref="${wait_wb_file}@${wait_wb_to}"
 					fi
 					;;
@@ -5292,7 +5306,7 @@ The judge asked to wait for $(unblock_hold_description workflow_run "${hold_ref}
 ${wait_wb_line}" >/dev/null 2>&1; then
 						unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fingerprint=${fp} verdict=wait outcome=skip reason=record_failed"
 						# No marker was written, so the scan throttle does not hold: say so.
-						unblock_tg WARNING "Unblock judge: #${ITEM} wait on ${hold_ref} names a branch the workflow never ran on and could not be recorded as ended; nothing was resumed, but the item may be judged again on every scan until a post succeeds (${REPOSITORY})."
+						unblock_tg WARNING "Unblock judge: #${ITEM} wait on ${hold_ref} names a branch the workflow has not run on lately and could not be recorded as ended; nothing was resumed, but the item may be judged again on every scan until a post succeeds (${REPOSITORY})."
 						return 0
 					fi
 					unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fingerprint=${fp} verdict=wait outcome=skip reason=hold_branch_rejected"
