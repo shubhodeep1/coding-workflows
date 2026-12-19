@@ -48,3 +48,10 @@
 - Scaler log: `23:58:34 outcome=destroy_failed reason=job_completed droplet=do-runner-tele-funtoken-msg-scoring-7ee31416 status=0`, then `23:58:37 outcome=destroyed reason=job_done_powered_off` for the same droplet: the retry on the next pass deleted it 3 s later.
 - `doctl compute droplet list --tag-name gh-runner` has no 7ee31416, so it holds no cap slot. It is the only destroy_failed in 22 h of logs (1,030 destroys).
 - No launcher change: the retry-every-pass path worked as designed. The alert fired on the first failure; a one-off HTTP 0 from the DO API is not worth suppressing.
+
+## 2026-12-19T04:25Z R9 — confirmed; diagnostic stopgap live, cause not yet known
+- Confirmed from the scaler log: the runners stayed alive for the whole 3 h (d8330d2e and 44043213 reported `runner_exit_0` seconds after GitHub's cancel, then were destroyed). Not a lost droplet: the step "Run validation process" never returned, past VALIDATION_TIMEOUT, until validate.yml's `timeout-minutes: 180` cancelled the job. That cancel is why GitHub has no log.
+- Not a launcher regression: the boot script and image were identical for 6772's 01:09 run (finished in 46 min) and its 02:31 run (first hang); 6797's 02:50 run also finished. The hang follows the project, so it is probably content-dependent or intermittent inside the harness (rootless docker sandbox, compose up, or an AI step).
+- Stopgap shipped (hotfix/runner-scaler-live 8de670f, deployed 04:08Z; new droplets verified booting and running jobs): when a runner exits with job log pages still unuploaded, the droplet sends a `job_log_unuploaded` report with the last 40 lines of the job log, OOM and hung-task kernel lines, and free memory and disk. The scaler logs it whole as `outcome=job_log_tail`. Normal exits send nothing extra (checked).
+- Your re-runs will boot with this. If one hangs again, its last output will show in the scaler log when it is cancelled, and I will fix the cause from that. If it does not hang, nothing more is needed.
+- The long-term fix (a hang inside the validation step that outlives VALIDATION_TIMEOUT) goes in CW once the tail shows which command hangs.
