@@ -53,6 +53,11 @@ MARKERS: dict[str, re.Pattern[str]] = {
 # Lines GitHub echoes from a step's own script (cyan) or env block: they
 # contain marker text without anything having happened.
 ECHO_LINE = re.compile(r"\x1b\[36;1m|^\S+\s{3}[A-Z_][A-Z0-9_]*: ")
+# Lines of the pre-push test gate's report (a PR body echoed into the log)
+# that quote a test failure seen on the merge-base: they name an error the
+# repository's tests hit, not one the runner's environment caused, and the
+# same text appears on any runner that reads the PR body.
+REPORTED_TEST_LINE = re.compile(r"\(merge-base: `")
 TIMESTAMP = re.compile(r"^\d{4}-\d\d-\d\dT[\d:.]+Z ")
 
 
@@ -69,8 +74,13 @@ class Client:
 	def _open(self, opener, request, timeout: int):
 		# GitHub's secondary rate limit answers 403/429 with Retry-After; wait
 		# and retry rather than report a gap-free scan.
+		# One retry per request for a transient 5xx or connection error, whichever
+		# attempt it lands on (also after a rate-limit wait).
+		retried = False
 		for attempt in range(4):
-			self.calls += 1
+			# api_calls counts GitHub API requests only, not signed blob-storage log downloads.
+			if request.full_url.startswith(API):
+				self.calls += 1
 			time.sleep(0.25)
 			try:
 				return opener.open(request, timeout=timeout)
@@ -91,6 +101,14 @@ class Client:
 					wait = 60 * (attempt + 1)
 				print(f"ENV_GAP_CHECK rate_limited wait={wait}s", file=sys.stderr)
 				time.sleep(min(wait, 300))
+			except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException):
+				# One retry for a connection error or timeout. urllib wraps only
+				# send-time errors in URLError; a timeout or reset while awaiting the
+				# response headers surfaces as a raw OSError/HTTPException subclass.
+				if retried or attempt == 3:
+					raise
+				retried = True
+				time.sleep(2)
 		raise AssertionError("unreachable")
 
 	def job_log(self, repo: str, job_id: int) -> str:
@@ -105,7 +123,8 @@ class Client:
 			location = error.headers.get("Location") if error.code in (301, 302, 303, 307, 308) else None
 			if not location:
 				raise
-		with urllib.request.urlopen(location, timeout=60) as response:
+		# Same retries as the API call; a plain Request carries no token.
+		with self._open(urllib.request.build_opener(), urllib.request.Request(location), 60) as response:
 			return response.read().decode("utf-8", "replace")
 
 	def _headers(self) -> dict[str, str]:
@@ -126,7 +145,7 @@ def markers_in(log: str) -> dict[str, str]:
 	"""Marker name -> first matching line (trimmed), skipping echoed script lines."""
 	found: dict[str, str] = {}
 	for raw in log.splitlines():
-		if ECHO_LINE.search(raw):
+		if ECHO_LINE.search(raw) or REPORTED_TEST_LINE.search(raw):
 			continue
 		line = TIMESTAMP.sub("", raw.lstrip("﻿")).strip()
 		for name, pattern in MARKERS.items():
@@ -253,8 +272,15 @@ def check(client: Client, repos: list[str], since: datetime, max_jobs: int) -> d
 	gaps: list[dict] = []
 	shared: list[dict] = []
 	errors: list[str] = []
+	# Count of repositories whose job listing failed (an int: main() and the
+	# tests read it as a count). Their names go to repos_failed_names.
+	repos_failed: int = 0
+	# Repositories whose job listing failed: their jobs were never looked at,
+	# so a run with any of these has incomplete coverage and is not clean.
+	repos_failed_names: list[str] = []
+	# Droplet jobs whose own log could not be read: also incomplete coverage.
+	logs_failed: list[str] = []
 	scanned = 0
-	repos_failed = 0
 	# (repo, workflow id, job name) -> (baseline job, baseline markers); a
 	# successful lookup (None included) is reused, a failed one is retried.
 	baseline_cache: dict[tuple[str, int, str], tuple[dict | None, dict | None]] = {}
@@ -270,6 +296,7 @@ def check(client: Client, repos: list[str], since: datetime, max_jobs: int) -> d
 		except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as error:
 			errors.append(f"{repo}: list failed: {error}")
 			repos_failed += 1
+			repos_failed_names.append(repo)
 			continue
 		repos_listed += 1
 		jobs_found += len(jobs)
@@ -282,9 +309,11 @@ def check(client: Client, repos: list[str], since: datetime, max_jobs: int) -> d
 					jobs_found -= 1
 					continue
 				errors.append(f"{repo} job {job['id']}: log failed: {error}")
+				logs_failed.append(f"{repo} job {job['id']}")
 				continue
 			except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as error:
 				errors.append(f"{repo} job {job['id']}: log failed: {error}")
+				logs_failed.append(f"{repo} job {job['id']}")
 				continue
 			scanned += 1
 			if not found:
@@ -324,6 +353,8 @@ def check(client: Client, repos: list[str], since: datetime, max_jobs: int) -> d
 		"shared": shared,
 		"errors": errors,
 		"repos_failed": repos_failed,
+		"repos_failed_names": repos_failed_names,
+		"logs_failed": logs_failed,
 	}
 
 
@@ -333,6 +364,15 @@ def telegram_text(summary: dict) -> str:
 		lines.append(f"- {gap['repo']} / {gap['workflow']} / {gap['job']}: {gap['marker']}: {gap['line'][:160]}")
 		lines.append(f"  droplet: {gap['droplet_job']}")
 		lines.append(f"  hosted: {gap['hosted_job'] or 'none found'}")
+	# repos_failed is an int count; the names live in repos_failed_names. Fall
+	# back to the count for a summary without names, and never join a non-list.
+	failed_names = summary.get("repos_failed_names")
+	if isinstance(failed_names, list) and failed_names:
+		lines.append("Not scanned (listing failed): " + ", ".join(str(name) for name in failed_names[:8]))
+	elif summary.get("repos_failed"):
+		lines.append(f"Not scanned (listing failed): {summary['repos_failed']} repository(ies)")
+	if summary.get("logs_failed"):
+		lines.append("Not scanned (log read failed): " + ", ".join(summary["logs_failed"][:8]))
 	lines.append("Likely fix: tools/runner_scaler/bootstrap/runner-boot.sh.")
 	return "\n".join(lines)
 

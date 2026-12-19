@@ -23,12 +23,62 @@ outputs:
 runs:
   using: composite
   steps:
+    # #11412: free-disk-space's tool-cache knob deleted /opt/hostedtoolcache on
+    # do-runner droplets, and setup-node (running as the unprivileged runner
+    # user) then failed with EACCES creating it under root-owned /opt. Repair a
+    # missing or unwritable RUNNER_TOOL_CACHE with non-interactive sudo, and
+    # only report when that is not possible. Fail-open: never fails the action.
+    - name: Prepare runner tool cache
+      id: tool_cache
+      shell: bash
+      run: |
+        # `shell: bash` runs with -eo pipefail; this step must never fail.
+        set +e +o pipefail
+        dir="${RUNNER_TOOL_CACHE:-}"
+        shown="$(printf '%s' "${dir}" | LC_ALL=C tr -cd 'A-Za-z0-9/._-' | cut -c1-200)"
+        [ -n "${shown}" ] || shown="unset"
+        if [ -z "${dir}" ]; then
+          state="unset"
+        elif [ ! -d "${dir}" ]; then
+          state=missing
+        elif [ ! -w "${dir}" ]; then
+          state=unwritable
+        else
+          state=writable
+        fi
+        repair=none
+        if [ "${state}" = missing ] || [ "${state}" = unwritable ]; then
+          # Only an absolute, plain path at least two levels deep, with no
+          # `.`/`..` segment and not a symlink: sudo must never re-own `/`,
+          # a top-level directory or a symlink target. `readlink -m` also
+          # refuses a path whose parent is a symlink (or that cannot resolve).
+          segments="$(printf '%s' "${dir}" | tr '/' '\n' | grep -c . || true)"
+          if [[ ! "${dir}" =~ ^/[A-Za-z0-9._/-]+$ ]] || [[ "/${dir}/" == *"/../"* ]] || [[ "/${dir}/" == *"/./"* ]] || [ "${dir}" = "/" ] || [ "${segments:-0}" -lt 2 ] || [ -L "${dir}" ] || [ "$(readlink -m -- "${dir}" 2> /dev/null)" != "${dir}" ]; then
+            repair=refused
+          elif ! command -v sudo > /dev/null 2>&1; then
+            repair=sudo_unavailable
+          elif sudo -n install -d -o "$(id -un)" -g "$(id -gn)" -- "${dir}" > /dev/null 2>&1 && [ -w "${dir}" ]; then
+            repair=repaired
+          else
+            repair=failed
+          fi
+          prefix="::warning::"
+          [ "${repair}" = repaired ] && prefix=""
+          printf '%sCLAUDE_CLI_INSTALL outcome=tool_cache_repair repair=%s tool_cache_state=%s tool_cache=%s\n' "${prefix}" "${repair}" "${state}" "${shown}"
+        fi
+        if [ -n "${GITHUB_OUTPUT:-}" ]; then
+          printf 'state=%s\nrepair=%s\n' "${state}" "${repair}" >> "${GITHUB_OUTPUT}" || true
+        fi
+        exit 0
+
     - name: Set up Node 22
+      id: setup_node
       uses: actions/setup-node@v7
       with:
         node-version: "22"
 
     - name: Cache npm downloads
+      id: npm_cache
       uses: actions/cache@v5
       with:
         path: ~/.npm
@@ -74,3 +124,43 @@ runs:
           exit 1
         fi
         echo "version=${installed}" >> "${GITHUB_OUTPUT}"
+
+    # One line naming the install failure (#11412), so CLAUDE_POOL
+    # reason=cli_missing / AI_ENGINE_FALLBACK reason=no_credential are not the
+    # only signal. Exits 0: the action still ends failed from the earlier step.
+    - name: Report Claude CLI install failure
+      if: failure() && (steps.setup_node.outcome == 'failure' || steps.npm_cache.outcome == 'failure' || steps.install.outcome == 'failure')
+      shell: bash
+      env:
+        SETUP_NODE_OUTCOME: ${{ steps.setup_node.outcome }}
+        NPM_CACHE_OUTCOME: ${{ steps.npm_cache.outcome }}
+        INSTALL_OUTCOME: ${{ steps.install.outcome }}
+        TOOL_CACHE_REPAIR: ${{ steps.tool_cache.outputs.repair || 'none' }}
+      run: |
+        set +e +o pipefail
+        failed_step=unknown
+        if [ "${SETUP_NODE_OUTCOME:-}" = failure ]; then
+          failed_step=setup_node
+        elif [ "${NPM_CACHE_OUTCOME:-}" = failure ]; then
+          failed_step=npm_cache
+        elif [ "${INSTALL_OUTCOME:-}" = failure ]; then
+          failed_step=install
+        fi
+        dir="${RUNNER_TOOL_CACHE:-}"
+        shown="$(printf '%s' "${dir}" | LC_ALL=C tr -cd 'A-Za-z0-9/._-' | cut -c1-200)"
+        [ -n "${shown}" ] || shown="unset"
+        if [ -z "${dir}" ]; then
+          state="unset"
+        elif [ ! -d "${dir}" ]; then
+          state=missing
+        elif [ ! -w "${dir}" ]; then
+          state=unwritable
+        else
+          state=writable
+        fi
+        case "${TOOL_CACHE_REPAIR:-none}" in
+          none|refused|sudo_unavailable|repaired|failed) repair="${TOOL_CACHE_REPAIR:-none}" ;;
+          *) repair=unknown ;;
+        esac
+        printf '::warning::CLAUDE_CLI_INSTALL outcome=failed failed_step=%s tool_cache_state=%s repair=%s tool_cache=%s\n' "${failed_step}" "${state}" "${repair}" "${shown}"
+        exit 0

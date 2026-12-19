@@ -13,8 +13,9 @@ name: Runner Image Rebake
 # leaves this job), so a job's actions/checkout fetches only a day of changes.
 #
 # Needs secrets.RUNNER_REBAKE_DO_TOKEN: a DigitalOcean token with app read and
-# update, droplet create/read/update/delete, image and snapshot read/delete,
-# tag create/read, regions and sizes read. Without it the run skips with a
+# update, droplet create/read/update/delete, image create/read/delete (create
+# for the snapshot), snapshot read/delete, tag create/read, regions and sizes
+# read. Without it the run skips with a
 # warning. Failures go to the Telegram admin chat.
 on:
   schedule:
