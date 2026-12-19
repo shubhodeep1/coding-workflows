@@ -726,6 +726,50 @@ def test_normalized_run_view_passes_through_validation_summary():
 	assert context["failing_runs"][0]["validation_summary"] == summary
 
 
+# ---------- engine_attempts passthrough (Refs #11324) ----------------------
+
+
+def test_normalized_run_view_passes_through_engine_attempts():
+	attempts = {
+		"claude": {"IMPLEMENT:crashed:relay_unavailable": 3},
+		"reviewer": {"exit_nonzero": 2},
+		"foo": {"x": 1},
+	}
+	view = analyzer._normalized_run_view({"repository": "o/r", "run_id": 1, "engine_attempts": attempts})
+	assert view["engine_attempts"] == {
+		"claude": {"IMPLEMENT:crashed:relay_unavailable": 3},
+		"reviewer": {"exit_nonzero": 2},
+	}
+	assert view["engine_attempts"]["claude"] is not attempts["claude"]
+	view["engine_attempts"]["claude"]["IMPLEMENT:crashed:relay_unavailable"] = 99
+	assert attempts["claude"]["IMPLEMENT:crashed:relay_unavailable"] == 3
+	for bad in ({}, [attempts], "x", None, 5, {"foo": {"x": 1}}, {"claude": {}, "reviewer": "x"}):
+		view = analyzer._normalized_run_view({"run_id": 1, "engine_attempts": bad})
+		assert "engine_attempts" not in view, bad
+	plain = analyzer._normalized_run_view({"repository": "o/r", "run_id": 1})
+	assert "engine_attempts" not in plain
+	cap = analyzer.ENGINE_ATTEMPTS_MAX_KEYS
+	many = {"reviewer": {f"class_{i}": 1 for i in range(cap + 4)}}
+	capped = analyzer._normalized_run_view({"run_id": 1, "engine_attempts": many})
+	assert list(capped["engine_attempts"]["reviewer"]) == [f"class_{i}" for i in range(cap)]
+	context = analyzer.prepare_analysis_context(
+		{"collector_report": {"runs": [{"repository": "o/r", "run_id": 7, "conclusion": "failure", "engine_attempts": attempts}]}}
+	)
+	assert context["failing_runs"][0]["engine_attempts"] == {
+		"claude": {"IMPLEMENT:crashed:relay_unavailable": 3},
+		"reviewer": {"exit_nonzero": 2},
+	}
+
+
+def test_engine_attempts_cap_matches_collector():
+	import re
+
+	collector_text = (REPO_ROOT / "scripts" / "collect_workflow_logs.py").read_text(encoding="utf-8")
+	match = re.search(r"^ENGINE_ATTEMPTS_MAX_KEYS = (\d+)$", collector_text, re.MULTILINE)
+	assert match is not None
+	assert int(match.group(1)) == analyzer.ENGINE_ATTEMPTS_MAX_KEYS
+
+
 # ---------- script-mode entry point ---------------------------------------
 # CI's "Workflow log analyzer coverage gate" invokes this file directly:
 #   python3 -m coverage run tests/test_analyze_workflow_logs.py
