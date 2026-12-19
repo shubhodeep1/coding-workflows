@@ -552,6 +552,29 @@ class ReleaseCiGateTest(unittest.TestCase):
 			r"waited_secs=\d+ failed_jobs=none superseded=true( |$)",
 		)
 
+	def test_cancelled_aggregate_with_a_real_failed_leg_keeps_conclusion_cancelled(self) -> None:
+		for conclusion in ("failure", "timed_out"):
+			with self.subTest(conclusion=conclusion):
+				case = f"agg_cancelled_red_{conclusion}"
+				all_checks = [
+					_check(conclusion="cancelled"),
+					_check(run_id=2, conclusion="cancelled", name="tests"),
+					_check(run_id=3, conclusion=conclusion, name="shellcheck"),
+				]
+				self._case(
+					case,
+					checks=[_check(conclusion="cancelled")],
+					extra={"all_checks.json": _pages("check_runs", all_checks), "compare.txt": "ahead"},
+				)
+				out = self._assert_gate(
+					case,
+					1,
+					r"outcome=fail reason=conclusion_cancelled .*conclusion=cancelled .*failed_jobs=shellcheck,tests( |$)",
+				)
+				self.assertNotIn("superseded=", out)
+				self.assertNotIn("ci_cancelled", out)
+				self.assertEqual(self._compare_calls(case), [])
+
 	def test_real_failed_leg_keeps_conclusion_failure(self) -> None:
 		legs = [
 			_check(run_id=2, conclusion="cancelled", name="tests"),

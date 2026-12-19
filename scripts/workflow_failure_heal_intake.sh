@@ -2271,6 +2271,10 @@ while IFS=$'\t' read -r run_id run_url; do
 				&& grep -qE '^[^ ]+ RELEASE_CI_GATE repo=[^ ]+ sha=[^ ]+ outcome=fail reason=ci_cancelled .* superseded=true( |$)' "${RAW_LOG}" 2>/dev/null \
 				&& [ "$(grep -E '^[^ ]+ (::error::|##\[error\])?RELEASE_CI_GATE .* outcome=fail ' "${RAW_LOG}" 2>/dev/null | grep -cvE ' outcome=fail reason=ci_cancelled .* superseded=true( |$)' || true)" = "0" ] \
 				&& [ "$(jq -r --arg jid "${job_id}" --arg step "${failing_step}" '[.jobs[]? | select((.id | tostring) == $jid) | .steps[]? | select(.conclusion == "failure" or .conclusion == "timed_out") | (.name // "")] | if length == 1 and .[0] == $step then "only" else "other" end' "${JOBS_FILE}" 2>/dev/null || echo other)" = "only" ]; then
+				# In the release job the earlier "Require successful CI lint check-run"
+				# step (STABLE_RELEASE_CI_GATE) fails first on a cancelled CI run, so in
+				# practice only the validate job's step matches; the release-job name
+				# is a defensive entry and release-job failures still file.
 				case "${failing_step}" in
 					"Verify CI passed on source branch"|"Require CI / lint success on the tested commit")
 						HEAL_CI_SUPERSEDED_MATCHED="${HEAL_CI_SUPERSEDED_MATCHED} ${run_id}:${job_id}"

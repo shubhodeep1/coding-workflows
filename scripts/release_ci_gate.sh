@@ -60,8 +60,9 @@
 #
 # Cancelled CI (issue #11519): the gate still fails (exit 1), but logs
 # reason=ci_cancelled instead of conclusion_* when the aggregate's own
-# conclusion is `cancelled`, or when it is `failure` and every failing CI job
-# in its run was `cancelled` (a newer push superseded the run). A `failure`
+# conclusion is `cancelled` and no failing CI job in its run ended `failure`
+# or `timed_out`, or when it is `failure` and every failing CI job in its run
+# was `cancelled` (a newer push superseded the run). A `failure`
 # aggregate whose failed-jobs read is unavailable, or that has no failing
 # job, keeps reason=conclusion_failure. The ci_cancelled line ends with
 # superseded=true|false after the failed_jobs= field; the heal intake skips
@@ -387,11 +388,19 @@ for job, check in newest_by_job.items():
 	failed_conclusions.add(check.get("conclusion"))
 
 # Issue #11519: "true" only when at least one job failed and every failing
-# job (all of them, not only the names kept under MAX_NAMES) was cancelled.
-# Written only on this path; a missing file reads as false.
+# job (all of them, not only the names kept under MAX_NAMES) was cancelled;
+# "none" when no job failed; "false" when any failing job was not cancelled
+# (failure or timed_out). Written only on this path; a missing file reads as
+# false.
+if not failed_conclusions:
+	cancelled_marker = "none"
+elif failed_conclusions == {"cancelled"}:
+	cancelled_marker = "true"
+else:
+	cancelled_marker = "false"
 try:
 	with open(os.environ["RCG_CANCELLED_ONLY_FILE"], "w", encoding="utf-8") as handle:
-		handle.write("true" if failed_conclusions == {"cancelled"} else "false")
+		handle.write(cancelled_marker)
 except (OSError, KeyError):
 	pass
 
@@ -459,14 +468,22 @@ while :; do
 					fi
 					# Issue #11519: a cancelled aggregate, or a failed one whose
 					# failing jobs were all cancelled, is a superseded CI run, not
-					# a red test. Still a gate failure (exit 1 below).
-					_rcg_cancelled_only="false"
+					# a red test. Still a gate failure (exit 1 below). A cancelled
+					# aggregate with a failing leg that was not cancelled (failure
+					# or timed_out) keeps conclusion_cancelled, so a real red leg
+					# still files a heal issue. A cancelled aggregate whose leg read
+					# is unavailable has no evidence of a red leg and stays
+					# ci_cancelled (the aggregate's own conclusion is the evidence).
+					_rcg_cancelled_marker=""
 					if [ "${_rcg_jobs_extra}" != "failed_jobs=unavailable" ] \
-						&& [ -f "${RCG_TMP}/failed_jobs_cancelled_only" ] \
-						&& [ "$(cat "${RCG_TMP}/failed_jobs_cancelled_only" 2>/dev/null || true)" = "true" ]; then
+						&& [ -f "${RCG_TMP}/failed_jobs_cancelled_only" ]; then
+						_rcg_cancelled_marker="$(cat "${RCG_TMP}/failed_jobs_cancelled_only" 2>/dev/null || true)"
+					fi
+					_rcg_cancelled_only="false"
+					if [ "${_rcg_cancelled_marker}" = "true" ]; then
 						_rcg_cancelled_only="true"
 					fi
-					if [ "${_rcg_reason}" = "conclusion_cancelled" ] \
+					if { [ "${_rcg_reason}" = "conclusion_cancelled" ] && [ "${_rcg_cancelled_marker}" != "false" ]; } \
 						|| { [ "${_rcg_reason}" = "conclusion_failure" ] && [ "${_rcg_cancelled_only}" = "true" ]; }; then
 						_rcg_reason="ci_cancelled"
 						_rcg_superseded_field="$(_rcg_superseded 2>/dev/null)" || _rcg_superseded_field="superseded=false"
