@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: Which branch should the fix go to? The issue says `stable`, but the watchdog and its unblock-judge handling only exist on the development tip.\nChoices:\nA) The development tip (`main`). The fix reaches `stable` through the normal promote cycle. (RECOMMENDED)\nB) `stable` directly, adding only what applies there, such as tests or changelog. The watchdog code itself stays unfixed until it is promoted.\nC) Both: fix on `main` and port the fix to `stable` in the same project.\nQ2: The cause is undetermined (logs unavailable). What should the plan deliver?\nChoices:\nA) Make the failure visible, with no change to behaviour. When the unblock judge gets a `watchdog-stall` routed item and gives no verdict (marker stale, changed, wrong head or untrusted, or the item was skipped), it logs one structured `UNBLOCK_JUDGE ... op=watchdog_marker outcome=<reason>` line and writes a ledger entry. The next heal report can then name the cause. Files: `scripts/unblock_judge.sh`, `scripts/unblock_ledger.py`, tests. (RECOMMENDED)\nB) Fix candidate 2: a routed kind-3 item that the judge rejects or skips doesn't count as a route attempt, or is forced to a verdict. This needs `scripts/unblock_scan.py`, which is outside the current heal scope.\nC) Fix candidate 3: in `scripts/pipeline_watchdog.py`, treat a kind-3 PR whose head carries a trusted `ai:final-ci-inherited:v1` or `ai:final-ci-handover:v1` marker as a wait (kind 6), not an `unblock_route`. This file is outside the current heal scope.\nD) No code change. Record the stall as specific to PR #11236 (a real red check whose repair caps are spent), and leave it to a person.\n**Note:** B and C each need Q3:B.\nQ3: Can the plan edit files outside the heal scope marker (`orchestrate_poll_process.sh`, `orchestrate_poll.yml`, `unblock_judge.sh`, `unblock_ledger.py`, `unblock_judge.yml`, `tests/**`, `changelog.d/*.md`)?\nChoices:\nA) No. Stay strictly inside the marker's paths. (RECOMMENDED)\nB) Yes. Also allow `scripts/pipeline_watchdog.py`, `scripts/unblock_scan.py` and `scripts/unblock_actions.py`, plus any `agents.d/` fragment the change needs.\n**Note:** A rules out Q2:B and Q2:C. Open PR #10511 already touches all of these unblock files, so a wider scope makes a merge conflict more likely.",
+  "fingerprint": "51eb5c886d72624ae10a8e80f41568966042f08573c27fce0b768f68de372d94",
+  "lineage": {
+    "issue_number": 11507,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "50435875777",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50435875777",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261219031353_71274f9865",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11507,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "50435875777"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #11507 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-19T03:13:53Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
