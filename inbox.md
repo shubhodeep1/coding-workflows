@@ -44,3 +44,10 @@
 - symptom (exact error line): `FAILED tests/test_runner_scaler_bootstrap.py::test_baked_snapshot_boot_creates_tool_cache_before_the_runner_starts - AssertionError: (True, '', ['FAIL docker_rootless_missing'])`
 - first seen / how many runs: nightly canary (#11481), then every final CI run that reaches tests-system-python shard 25 since the runner-boot self_check gained the docker checks; 2 PRs sent back to review today
 - suspected cause (optional): runner-boot.sh self_check now runs `command -v dockerd-rootless.sh` and `docker compose version`; the test does not stub them, so it fails on GitHub-hosted runners. PR #11484 adds the stubs on main (security pass clean, merging). Stable has its own copy of the test (blob deeda52 vs main 5db117e), so stable CI on f7ea4b0 (shard 25 still queued) will likely fail the same way and hold the release gate. Could you land the same stub fix on stable in your next batch?
+
+## 2026-12-19T00:58Z R8
+- repo: shubhodeep1/coding-workflows (runner-scaler)
+- run or PR link: Telegram alert from runner-scaler, message id 18747, 2026-12-18T23:58:34Z (no run link in the alert)
+- symptom (exact error line): "Runner scaler: droplet delete failed (HTTP 0); it is retried every pass and counts against the cap."
+- first seen / how many runs: first seen 2026-12-18T23:58:34Z; 1 alert so far
+- suspected cause (optional): HTTP 0 means no response from the DigitalOcean API (connection or DNS failure), possibly the same network trouble as the GitHub 503s that evening. Worth checking the droplet was deleted on a later pass and does not still hold a cap slot.
