@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/ci.yml:1232-1244 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: Final CI run 50519880558 fails the release-CI-gate cases `cancelled` and `newest_cancelled` in job tests-hooks-and-orchestrator, which also fails the aggregate `lint` job; main's merged scripts/release_ci_gate.sh emits `outcome=fail reason=ci_cancelled ... superseded=false`, but this branch's ci.yml lines 1232/1244 and tests/test_release_ci_gate.py lines 269/419 expect `reason=conclusion_cancelled`.\n  WHY: On the PR head, scripts/release_ci_gate.sh:245 still emits `\"conclusion_\" + clean(conclusion)`, so the mismatch exists only in the merge with main and this PR changes none of these files; the fix is a rebase or a change on main, not inside this PR's granted file set. Severity disagreement: anthropic_claude-opus-5_5 rated it NIT and z-ai_glm-5_3-flash rated it MAJOR; the highest (MAJOR\u2192high) is used.\n- tests/test_unblock_judge.py:run 50486123764, jobs tests-main-delta-shards (2) and (4) (context only) | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: Delta shards (2) and (4) ended with `CI_MAIN_DELTA ... reason=shard_timed_out` at the 600-second shard window with no assertion failure, so it is unknown whether the changed escalation tests passed on that run.\n  WHY: The window/sharding lives in `scripts/ci_main_delta.sh` (lines 773-793), outside this PR's scope; earlier editor summaries rated it \"not blocking\", and a re-run or re-shard fixes it, not a code change here.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- .github/workflows/ci.yml:line 1232, `run_case cancelled 1 'outcome=fail reason=conclusion_cancelled'`; line 1244, `run_case newest_cancelled 1 'outcome=fail reason=conclusion_cancelled check_run_id=11 '`; the same expectation is in tests/test_release_ci_gate.py lines 269 and 419. | severity=NIT | confidence=4\n  PROBLEM: Final CI check-run failed (job tests-hooks-and-orchestrator in run 50519880558, plus the dependent lint job); the merged tree's scripts/release_ci_gate.sh logs `outcome=fail reason=ci_cancelled ... superseded=false`, while on this PR's head scripts/release_ci_gate.sh line 245 still emits `\"conclusion_\" + clean(conclusion)` and ci.yml and tests/test_release_ci_gate.py expect `reason=conclusion_cancelled`; the mismatch is only between main's newer script and this branch's older expectations, and this PR changes none of these files.\n  WHY: Every final CI run of this head against current main fails the 'cancelled' and 'newest_cancelled' cases, so tests-hooks-and-orchestrator and lint stay red; a rebase onto main should fix it, otherwise the expectations need fixing on main, not inside this PR's scope.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/ci.yml:lines 1232 and 1244 (run_case cancelled / newest_cancelled), with scripts/release_ci_gate.sh:245 on this ref | severity=MAJOR | confidence=5\n  PROBLEM: Final CI run 50519880558 (job tests-hooks-and-orchestrator) fails the `cancelled` and `newest_cancelled` cases; the executed gate emitted `outcome=fail reason=ci_cancelled ... superseded=false`, while the assertions (and `tests/test_release_ci_gate.py:269` and `:419`) require `reason=conclusion_cancelled`; the head's `scripts/release_ci_gate.sh:245` builds `emit(\"fail\", \"conclusion_\" + clean(conclusion), ...)` with no `ci_cancelled` or `superseded=`, so main's merged script disagrees with the carried expectations; the PR changes neither file.\n  WHY: Every final CI run of a PR merged onto current main fails these two cases, which fails `tests-hooks-and-orchestrator` and the aggregate `lint` check; the fix is to align main's script and expectations or to rebase after that lands, it cannot be made inside this PR's granted file set, and the editor should not edit this PR's files for it.\n- tests/test_unblock_judge.py (context only):run 50486123764, jobs tests-main-delta-shards (2) and (4), plus the lint aggregate of that run | severity=NIT | confidence=4\n  PROBLEM: Delta shards (2) and (4) ended with `CI_MAIN_DELTA ... reason=shard_timed_out` at the 600-second window with no assertion failure; shards running only untouched files also timed out; round-4/5 editor summaries (entries 7 and 8) rated it \"not blocking\", and the window/sharding is in `scripts/ci_main_delta.sh` (lines 773-793), outside this PR's scope.\n  WHY: The timeout verdict hides whether the changed escalation tests pass on that run; the latest final CI run (50519880558) shows tests-main-delta and tests-main-delta-shards as skipped, so a re-run or re-shard resolves it, not a code change here.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "1c9524e50009095f8a66c17ae5ecd580de42a80d2d99a3e3b689be2c4f7dee41",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11527,
+    "run_id": "50539628487",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "github-actions[bot]",
+    "run_attempt": 1,
+    "run_id": "50539628487",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261219220613_d2b52ebfbf",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11527,
+    "run_id": "50539628487"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-19T22:06:13Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
