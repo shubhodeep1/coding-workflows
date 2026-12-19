@@ -192,6 +192,33 @@ def test_python_mongo_flask_compose_dockerfile_tracks_output_root_name() -> None
 		assert '"--compose-file", default="custom-output/docker-compose.test.yml"' in shutdown_py
 
 
+def _rendered_apt_packages(dockerfile_text: str) -> list[str]:
+	apt_lines = [line for line in dockerfile_text.splitlines() if "apt-get install -y --no-install-recommends" in line]
+	assert len(apt_lines) == 1, apt_lines
+	tail = apt_lines[0].split("--no-install-recommends", 1)[1].strip()
+	if tail.endswith("\\"):
+		tail = tail[:-1]
+	return tail.split()
+
+
+def test_python_mongo_flask_dockerfile_installs_nodejs() -> None:
+	# Node-based consumer tests skip silently without node (issue #11264), so
+	# the app image always installs Debian nodejs, without npm.
+	with tempfile.TemporaryDirectory(prefix="render-python-mongo-") as td:
+		temp_root = Path(td)
+		manifest_path = temp_root / "validate.yml"
+		output_root = temp_root / "out"
+		_write_yaml(manifest_path, _manifest_payload())
+
+		result = _run_renderer(manifest_path, output_root)
+		assert result.returncode == 0, result.stderr
+
+		dockerfile_text = (output_root / "Dockerfile.app").read_text(encoding="utf-8")
+		assert _rendered_apt_packages(dockerfile_text) == ["curl", "jq", "nodejs"]
+		assert "npm" not in dockerfile_text
+		assert "FROM python:3.12-slim" in dockerfile_text.splitlines()
+
+
 def main() -> int:
 	tests = [func for name, func in sorted(globals().items()) if name.startswith("test_")]
 	failures = 0
