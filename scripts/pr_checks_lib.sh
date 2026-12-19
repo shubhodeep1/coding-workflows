@@ -103,7 +103,10 @@
 #                            scripts/review_enable_auto_merge.sh on its
 #                            _pr_wait_for_required_checks call and on its
 #                            post-wait _pr_base_sync_inline_merge call (whose
-#                            Step 4 wait inherits it) (issue #11281).
+#                            Step 4 wait inherits it) (issue #11281), and by
+#                            scripts/review_merge_train.sh
+#                            _mt_final_ci_merge_resume for open-guard retry
+#                            markers only (issue #11511).
 #   AUTO_MERGE_WAIT_WORKFLOWS — workflow names (comma-separated, default
 #                            "CI"; none/off disables) whose not-yet-completed
 #                            runs on the head keep _pr_wait_for_required_checks

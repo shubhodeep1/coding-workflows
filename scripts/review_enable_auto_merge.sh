@@ -462,7 +462,8 @@ fi
 # pattern as PR_BASE_SYNC_INLINE_CALLER above) so that, on a base whose
 # required set is the built-in default, a failed check outside that set
 # also withholds auto-merge (outcome blocked). The post-wait inline merge
-# below opts in as well; no other caller opts in.
+# below opts in as well; the only other caller that opts in is the
+# merge-train tick for open-guard retry markers (issue #11511).
 if ! printf '%s\n' "${_orch_pr_head_ref}" | grep -Eq -- "${ORCH_INTEGRATION_BRANCH_PATTERN:-^orchestrator/project-}" \
 	&& ! PR_CHECKS_OPTIONAL_FAILURE_GATE_CALLER=true _pr_wait_for_required_checks "${PR_NUMBER}" "${INITIAL_HEAD_SHA}" "${_orch_pr_base_ref}"; then
 	echo "AUTOFIX_AUTO_MERGE_HEAD_BOUND pr=${PR_NUMBER} head_sha=${INITIAL_HEAD_SHA} action=refuse reason=required_checks_${PR_CHECKS_WAIT_OUTCOME:-unknown}"

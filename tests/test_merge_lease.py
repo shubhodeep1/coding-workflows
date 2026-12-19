@@ -461,7 +461,7 @@ class ReleaseTick(unittest.TestCase):
 		if fail:
 			st["fail"] = fail
 		h = _Harness(st)
-		stubs = (f"_pr_wait_for_required_checks() {{ PR_CHECKS_WAIT_OUTCOME={checks_outcome}; PR_CHECKS_LAST_CI_STATE={ci_state}; PR_CHECKS_LAST_TOTAL={total}; echo \"WAIT_ARGS=$*\"; return {checks_rc}; }}\n"
+		stubs = (f"_pr_wait_for_required_checks() {{ PR_CHECKS_WAIT_OUTCOME={checks_outcome}; PR_CHECKS_LAST_CI_STATE={ci_state}; PR_CHECKS_LAST_TOTAL={total}; echo \"WAIT_ARGS=$*\"; echo \"OPT_GATE=${{PR_CHECKS_OPTIONAL_FAILURE_GATE_CALLER:-unset}}\"; return {checks_rc}; }}\n"
 			f"_pr_base_fresh_for_merge() {{ PR_BASE_FRESHNESS_OUTCOME=lease_wait; return {fresh_rc}; }}\n")
 		res = h.train_fn(stubs + '_mt_final_ci_merge_resume "${PRS_JSONL}" ""', {"PRS_JSONL": self._prs_jsonl(pulls, labels), **(env or {})})
 		h.out = res.stdout + res.stderr  # type: ignore[attr-defined]
@@ -661,6 +661,21 @@ class ReleaseTick(unittest.TestCase):
 		self.assertIn("outcome=dropped reason=no_named_ci_configured", h.out)  # type: ignore[attr-defined]
 		self.assertNotIn("open_guard_retry", h.out)  # type: ignore[attr-defined]
 		self.assertNotIn("merged", h.state)
+
+	def test_open_guard_retry_opts_into_the_optional_failure_gate(self) -> None:
+		# Issue #11511 review: only an open-guard retry opts into the #11281
+		# gate; a checks-timeout mark keeps the old call.
+		h = self._resume([self._og_mark(), self.GATE], ci_state="disabled", total=2)
+		self.assertIn("OPT_GATE=true", h.out)  # type: ignore[attr-defined]
+		h2 = self._resume([self.MARK, self.GATE])
+		self.assertIn("OPT_GATE=false", h2.out)  # type: ignore[attr-defined]
+		self.assertNotIn("OPT_GATE=true", h2.out)  # type: ignore[attr-defined]
+
+	def test_open_guard_retry_blocked_by_a_failed_optional_check_waits(self) -> None:
+		h = self._resume([self._og_mark(), self.GATE], checks_rc=1, checks_outcome="blocked", ci_state="disabled", total=2)
+		self.assertIn("outcome=waiting reason=required_checks_blocked", h.out)  # type: ignore[attr-defined]
+		self.assertNotIn("merged", h.state)
+		self.assertIn("ai:final-ci-merge-pending", h.state["labels"]["7"])
 
 	def test_open_guard_token_from_another_login_authorizes_nothing(self) -> None:
 		forged = dict(self._og_mark(), creator={"login": "someone-else"})
