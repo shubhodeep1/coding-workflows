@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.8,
+  "details": "Nearly every merged implementation PR adds a changelog.d fragment, and most add an agents.d fragment. Plans should list both files in scope so the implement phase doesn't edit agents.md directly and trigger the direct-edit CI check (\u00a725). The rule is set by the repo's conventions.",
+  "fingerprint": "9cfeddf78209abdb17fb96413cabb6885472d77a076f960dbd9b9aa35d57fe15",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "50532928498",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50532928498",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11264",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11485",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11514",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11519",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11526",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11271",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11486",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11521",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11522",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11533"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261219200949_76cc311cd3",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Each change ships with a changelog.d/<issue>-<slug>.md entry. Repo documentation goes in an agents.d/<issue>-<slug>.md fragment, not directly into agents.md.",
+  "timestamps": {
+    "created_at": "2026-12-19T20:09:49Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
