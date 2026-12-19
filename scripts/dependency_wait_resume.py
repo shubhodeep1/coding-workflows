@@ -89,6 +89,24 @@ Batching contract (§14):
   latch), logged ``outcome=retired detail=reclarify|clarification``; a failed
   removal logs ``outcome=held`` with the same detail. No ``/approved`` is
   posted in that state.
+- **Unreachable-findings follow-ups (#11514).** Call 1 also reads each
+  issue's ``author { login }`` and call 2 each pull request's ``headRefName
+  isCrossRepository number``; no new read. A pending ``pr`` wait whose issue
+  body the pipeline login wrote with ``<!-- AI_REVIEW_UNREACHABLE_FOLLOWUP pr=N -->``,
+  that waits on that same open, same-repository PR N and holds at least one
+  finding that keeps the PR blocked (a security or must-fix bullet outside
+  code fences in the body or a trusted comment, or a trusted route marker)
+  is routed once to the PR's head branch instead of waiting for the merge:
+  +1 REST ``PATCH issues/<n>`` per newly routed follow-up (only when the body
+  lacks the ``AI_REVIEW_UNREACHABLE_ROUTE`` marker) that puts a
+  ``- **Target branch:** `<head>``` line at the top of the body, then the
+  usual ``/answer`` resume (label swap, one comment carrying the standard
+  resume marker plus ``AI_REVIEW_UNREACHABLE_ROUTED_V1``). A trusted routed
+  marker already on the issue stops any second route (``detail=already_routed``).
+  A body that already names a different integration or target branch fails
+  closed (``detail=branch_line_conflict``). Each such follow-up logs one
+  ``REVIEW_UNREACHABLE_ROUTE pr=<n> issue=<n> route=<pr_branch|after_merge> blocking=<k>``
+  line.
 - **Output.** One ``DEPENDENCY_WAIT_RESUME issue=<n> target=<t> outcome=<o>``
   line per issue acted on, plus one ``DEPENDENCY_WAIT_RESUME op=scan ...``
   summary line.
@@ -157,6 +175,25 @@ DISABLED_MARKER_RE = re.compile(r"<!--\s*AI_DEPENDENCY_WAIT_DISABLED_V1 issue=([
 LATCH_MARKER_PREFIX = "<!-- ai:needs-human-latch "
 LATCH_MARKER_RE = re.compile(r"<!-- ai:needs-human-latch reason=dependency_wait target=(\S{1,200}) since=(\S{1,64}) -->")
 SECURITY_FINDING_MARKER = "<!-- ai:security-finding:"
+# Issue #11514: review-unreachable follow-ups (scripts/review_apply_fixes.sh,
+# review_unreachable_followup_sync) that keep their own PR blocked.
+UNREACHABLE_FOLLOWUP_MARKER_RE = re.compile(r"<!-- AI_REVIEW_UNREACHABLE_FOLLOWUP pr=([1-9][0-9]{0,9}) -->")
+UNREACHABLE_ROUTE_MARKER = "AI_REVIEW_UNREACHABLE_ROUTE"
+UNREACHABLE_ROUTE_MARKER_RE = re.compile(r"<!-- AI_REVIEW_UNREACHABLE_ROUTE pr=([1-9][0-9]{0,9}) route=pr_branch blocking=([0-9]{1,6}) -->")
+UNREACHABLE_ROUTED_MARKER = "AI_REVIEW_UNREACHABLE_ROUTED_V1"
+UNREACHABLE_ROUTED_MARKER_RE = re.compile(r"<!-- AI_REVIEW_UNREACHABLE_ROUTED_V1 issue=([0-9]{1,10}) pr=([0-9]{1,10}) -->")
+UNREACHABLE_BLOCKING_LINE_RE = re.compile(r"^- (?:Security finding: it still keeps the PR blocked|Must-fix:)")
+UNREACHABLE_ROUTE_LOG_PREFIX = "REVIEW_UNREACHABLE_ROUTE"
+# Copies of orchestrate_lib.INTEGRATION_BRANCH_LINE_RE / TARGET_BRANCH_LINE_RE
+# (not imported: ``python3 -I``); a test keeps the patterns equal.
+INTEGRATION_BRANCH_LINE_RE = re.compile(
+	r"^\s*(?:-\s*)?(?:\*\*Integration branch:\*\*|Integration branch:)\s*`?\s*([^`\n]+?)\s*`?\s*$",
+	re.MULTILINE,
+)
+TARGET_BRANCH_LINE_RE = re.compile(
+	r"^\s*(?:-\s*)?(?:\*\*Target branch:\*\*|Target branch:)\s*(?:`\s*([^`\n]+?)\s*`(?:\s.*)?|([^`\s]+))\s*$",
+	re.MULTILINE,
+)
 GENERIC_DEPENDS_RE = re.compile(r"(?mi)^\s*-?\s*Depends\s+on\s*:\s*#([1-9][0-9]{0,9})\s*$")
 GENERIC_DEPENDS_LINE_RE = re.compile(r"(?mi)^\s*-?\s*Depends\s+on\s*:")
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$")
@@ -274,7 +311,7 @@ PARK_ISSUE_QUERY_TEMPLATE = (
 )
 
 _ISSUE_FIELDS = (
-	"number body labels(first: 50) { nodes { name } } "
+	"number body author { login } labels(first: 50) { nodes { name } } "
 	"comments(last: %d) { totalCount nodes { author { login __typename } authorAssociation body createdAt } }" % COMMENT_WINDOW
 )
 CANDIDATES_QUERY = (
@@ -291,7 +328,7 @@ WAITING_PAGE_QUERY = (
 	"} }"
 ) % (WAIT_LABEL, PAGE_SIZE, _ISSUE_FIELDS)
 _TARGET_FIELDS = (
-	"__typename ... on PullRequest { state merged mergedAt mergeCommit { oid } "
+	"__typename ... on PullRequest { number state merged mergedAt mergeCommit { oid } headRefName isCrossRepository "
 	"baseRefName baseRef { name } baseRepository { defaultBranchRef { name } } } "
 	"... on Issue { state stateReason closedAt labels(first: 50) { nodes { name } } }"
 )
@@ -467,6 +504,10 @@ class GitHub:
 		value = data.get("value") if isinstance(data, dict) else None
 		return ("set", value) if isinstance(value, str) else ("error", "")
 
+	def edit_body(self, number: int, body: str) -> bool:
+		"""One REST ``PATCH issues/<n>`` replacing the issue body (#11514)."""
+		return self._run(["api", "-X", "PATCH", f"repos/{self.repository}/issues/{number}", "-f", f"body={body}"]).returncode == 0
+
 	def label_events(self, number: int) -> list[dict[str, Any]] | None:
 		pages = self._json(["api", "--paginate", "--slurp", f"repos/{self.repository}/issues/{number}/events?per_page=100"])
 		if not isinstance(pages, list) or not all(isinstance(page, list) for page in pages) or len(pages) > MAX_EVENT_PAGES:
@@ -501,6 +542,9 @@ class IssueSnapshot:
 	def __init__(self, node: dict[str, Any]):
 		self.number = node.get("number") if isinstance(node.get("number"), int) else 0
 		self.body = node.get("body") if isinstance(node.get("body"), str) else ""
+		author = node.get("author")
+		author_login = author.get("login") if isinstance(author, dict) else ""
+		self.author = author_login if isinstance(author_login, str) else ""
 		labels = ((node.get("labels") or {}).get("nodes")) or []
 		self.labels = {label.get("name") for label in labels if isinstance(label, dict) and isinstance(label.get("name"), str)}
 		comments = node.get("comments") or {}
@@ -754,6 +798,96 @@ def _valid_branch(name: Any) -> bool:
 	return (
 		isinstance(name, str) and bool(BRANCH_REF_RE.match(name)) and ".." not in name
 		and not name.startswith(("-", "/")) and not name.endswith(("/", ".lock"))
+	)
+
+
+def _lines_outside_fences(text: str) -> list[str]:
+	"""Lines of *text* outside fenced code blocks (``` or ~~~, any length >= 3)."""
+	kept: list[str] = []
+	fence = ""
+	for line in text.splitlines():
+		stripped = line.strip()
+		match = re.match(r"^(`{3,}|~{3,})", stripped)
+		if fence:
+			if match and match.group(1)[0] == fence[0] and len(match.group(1)) >= len(fence) and stripped == match.group(1):
+				fence = ""
+			continue
+		if match:
+			fence = match.group(1)
+			continue
+		kept.append(line)
+	return kept
+
+
+def _branch_lines(body: str) -> set[str]:
+	"""Every branch named by an ``Integration branch:`` / ``Target branch:`` line."""
+	names = {match.group(1).strip() for match in INTEGRATION_BRANCH_LINE_RE.finditer(body)}
+	names.update((match.group(1) or match.group(2) or "").strip() for match in TARGET_BRANCH_LINE_RE.finditer(body))
+	return names
+
+
+def unreachable_followup_route(
+	issue: IssueSnapshot, login: str, wait: dict[str, Any], node: dict[str, Any] | None, repo: str,
+) -> tuple[str, int, str, str] | None:
+	"""(route, blocking, head, detail) for a review-unreachable follow-up, or None (#11514).
+
+	``route`` is ``pr_branch`` only when the pipeline login wrote the body with
+	the follow-up marker for PR N, the wait is on that same-repository PR N,
+	the PR is open, not from a fork and has a safe head branch name, at least
+	one finding keeps the PR blocked, and no other branch line in the body
+	names a different branch. Otherwise ``after_merge`` (today's wait).
+	"""
+	marker = UNREACHABLE_FOLLOWUP_MARKER_RE.search(issue.body)
+	if marker is None:
+		return None
+	pr_number = int(marker.group(1))
+	if not login or issue.author != login:
+		return "after_merge", 0, "", "untrusted_author"
+	blocking = sum(1 for line in _lines_outside_fences(issue.body) if UNREACHABLE_BLOCKING_LINE_RE.match(line))
+	for _index, comment in _trusted(issue.comments, login):
+		blocking += sum(1 for line in _lines_outside_fences(comment["body"]) if UNREACHABLE_BLOCKING_LINE_RE.match(line))
+	for route_marker in UNREACHABLE_ROUTE_MARKER_RE.finditer(issue.body):
+		if int(route_marker.group(1)) == pr_number:
+			blocking = max(blocking, int(route_marker.group(2)))
+	if wait.get("kind") != "pr" or wait.get("repo") != repo or wait.get("number") != pr_number:
+		return "after_merge", blocking, "", "wait_target"
+	if not isinstance(node, dict) or node.get("__typename") != "PullRequest" or node.get("state") != "OPEN" \
+		or node.get("merged") is True or node.get("isCrossRepository") is not False \
+		or (node.get("number") is not None and node.get("number") != pr_number):
+		return "after_merge", blocking, "", "pr_head"
+	head = node.get("headRefName")
+	if not _valid_branch(head):
+		return "after_merge", blocking, "", "pr_head"
+	if blocking <= 0:
+		return "after_merge", 0, head, ""
+	if _branch_lines(issue.body) - {head}:
+		return "after_merge", blocking, head, "branch_line_conflict"
+	return "pr_branch", blocking, head, ""
+
+
+def _already_routed(comments: list[dict[str, Any]], login: str, issue_number: int) -> bool:
+	for _index, comment in _trusted(comments, login):
+		for match in UNREACHABLE_ROUTED_MARKER_RE.finditer(comment["body"]):
+			if int(match.group(1)) == issue_number:
+				return True
+	return False
+
+
+def _route_log(pr_number: int, issue_number: int, route: str, blocking: int, detail: str = "") -> None:
+	line = f"{UNREACHABLE_ROUTE_LOG_PREFIX} pr={pr_number} issue={issue_number} route={route} blocking={blocking}"
+	if detail:
+		line += f" detail={_token(detail, 80)}"
+	print(line, flush=True)
+
+
+def _routed_body(body: str, pr_number: int, head: str, blocking: int) -> str:
+	"""Route lines first, so the trusted ``Target branch:`` line is the first branch line."""
+	return (
+		f"This follow-up holds {blocking} finding(s) that keep PR #{pr_number} blocked, so it is fixed on that PR's "
+		f"head branch. Do not wait for PR #{pr_number} to merge.\n\n"
+		f"- **Target branch:** `{head}`\n"
+		f"<!-- {UNREACHABLE_ROUTE_MARKER} pr={pr_number} route=pr_branch blocking={blocking} -->\n\n"
+		+ body
 	)
 
 
@@ -1115,12 +1249,21 @@ def resume(gh: Any, issue: IssueSnapshot, wait: dict[str, Any], decision: str) -
 		command, outcome_token, reason = "/approved", "approved", "Dependency resolved"
 	elif decision == "resume_answer":
 		command, outcome_token, reason = "/answer [auto-answered-by-poller]", "answer", "Dependency resolved"
+	elif decision == "resume_pr_branch":
+		# Issue #11514: same /answer flow; the resume marker keeps outcome=answer
+		# (its pattern is shared with orchestrate_lib.HEAL_RELEASE_WAIT_RESUMED_RE)
+		# and a separate routed marker records the one-time route.
+		command, outcome_token = "/answer [auto-answered-by-poller]", "answer"
+		reason = f"Routed to the head branch of PR #{wait['number']}, which this follow-up keeps blocked"
 	else:
 		command, outcome_token, reason = "/reclarify", "reclarify", "Dependency closed without merging; re-checking the premise"
 	body = (
 		f"{command}\n\n_{reason}: {target}._\n"
 		f"<!-- {RESUME_MARKER} issue={issue.number} target={target} since={wait['since']} outcome={outcome_token} -->"
 	)
+	if decision == "resume_pr_branch":
+		body += f"\n<!-- {UNREACHABLE_ROUTED_MARKER} issue={issue.number} pr={wait['number']} -->"
+	answer_flow = decision in ("resume_answer", "resume_pr_branch")
 	added_awaiting = False
 	removed_stale: list[str] = []
 	if decision == "resume_approved":
@@ -1144,7 +1287,7 @@ def resume(gh: Any, issue: IssueSnapshot, wait: dict[str, Any], decision: str) -
 			elif stale_label == IMPLEMENTING_LABEL:
 				_resume_rollback(gh, issue, target, added_awaiting, removed_stale)
 				return "read_failed"
-	if decision == "resume_answer":
+	if answer_flow:
 		# plan.yml's /answer gate accepts ai:blocked (-> ai:planning) but not the
 		# wait label, so add ai:blocked BEFORE posting: the comment starts plan.yml
 		# at once. The wait label stays until the comment has posted, so a failed
@@ -1159,7 +1302,7 @@ def resume(gh: Any, issue: IssueSnapshot, wait: dict[str, Any], decision: str) -
 			# or retries this resume, which is idempotent on labels.
 			_log(issue.number, target, "read_failed", "comment_timeout")
 			return "read_failed"
-		if decision == "resume_answer" and not gh.remove_label(issue.number, BLOCKED_LABEL):
+		if answer_flow and not gh.remove_label(issue.number, BLOCKED_LABEL):
 			# Both labels remain: the issue stays in the waiting scan and retries.
 			_log(issue.number, target, "read_failed", "rollback_failed")
 		_resume_rollback(gh, issue, target, added_awaiting, removed_stale)
@@ -1171,6 +1314,66 @@ def resume(gh: Any, issue: IssueSnapshot, wait: dict[str, Any], decision: str) -
 		# already_resumed branch of scan().
 		issue.labels.discard(WAIT_LABEL)
 	return "reclarified" if decision == "resume_reclarify" else "resumed"
+
+
+def route_unreachable_followup(
+	gh: Any, issue: IssueSnapshot, login: str, wait: dict[str, Any], node: dict[str, Any] | None, repo: str, now: dt.datetime,
+) -> str | None:
+	"""Route a parked review-unreachable follow-up to its PR's head branch once (#11514).
+
+	None when the item was handled here (routed, or a resume/dedupe outcome
+	was logged); otherwise the detail ("" or ``already_routed`` /
+	``route_body``) for the normal wait or escalation, which then runs as before.
+	"""
+	route = unreachable_followup_route(issue, login, wait, node, repo)
+	if route is None:
+		return ""
+	marker = UNREACHABLE_FOLLOWUP_MARKER_RE.search(issue.body)
+	pr_number = int(marker.group(1)) if marker else 0
+	target = target_label(wait)
+	if route[0] != "pr_branch":
+		_route_log(pr_number, issue.number, "after_merge", route[1], route[3])
+		return ""
+	# A write is due: the routed-marker and resume dedupe checks need the whole history.
+	if not issue.ensure_full_history(gh):
+		_log(issue.number, target, "read_failed", "comments")
+		_route_log(pr_number, issue.number, "after_merge", route[1], "history_unreadable")
+		return ""
+	found = newest_trusted_wait(issue.comments, login, repo, issue.number, now)
+	if found is None or found[1] is None or found[1]["since"] != wait["since"]:
+		_log(issue.number, target, "invalid_marker", "history_changed")
+		return None
+	if already_resumed(issue.comments, login, issue.number, wait["since"], found[0]):
+		_log(issue.number, target, "already_resumed")
+		return None
+	route = unreachable_followup_route(issue, login, wait, node, repo) or route
+	_kind, blocking, head, _detail = route
+	if _already_routed(issue.comments, login, issue.number):
+		# Routed once already: a re-park ages into the normal escalation, so
+		# the poller never loops between park and resume.
+		_route_log(pr_number, issue.number, "after_merge", blocking, "already_routed")
+		return "already_routed"
+	if route[0] != "pr_branch":
+		_route_log(pr_number, issue.number, "after_merge", blocking, route[3])
+		return ""
+	has_route_marker = any(int(match.group(1)) == pr_number for match in UNREACHABLE_ROUTE_MARKER_RE.finditer(issue.body))
+	if not has_route_marker:
+		routed_body = _routed_body(issue.body, pr_number, head, blocking)
+		if not gh.edit_body(issue.number, routed_body):
+			# Nothing else is written; the next tick retries the route and the
+			# wait keeps ageing toward the normal escalation meanwhile.
+			_log(issue.number, target, "read_failed", "route_body")
+			_route_log(pr_number, issue.number, "after_merge", blocking, "route_body")
+			return "route_body"
+		issue.body = routed_body
+	outcome = resume(gh, issue, wait, "resume_pr_branch")
+	_log(issue.number, target, outcome, "pr_branch")
+	_route_log(pr_number, issue.number, "pr_branch", blocking, "" if outcome == "resumed" else f"resume_{outcome}")
+	if outcome == "resumed":
+		latch = clear_latch(gh, issue, login, wait)
+		if latch:
+			_log(issue.number, target, latch)
+	return None
 
 
 def _resume_rollback(gh: Any, issue: IssueSnapshot, target: str, added_awaiting: bool, removed_stale: list[str]) -> None:
@@ -1906,6 +2109,14 @@ def scan(gh: Any, repo: str, now: dt.datetime | None = None) -> dict[str, int]:
 				and target_node.get("state") == "CLOSED":
 				# Closed as completed, ai:merged not added yet: the settle window holds the wait (#10924).
 				fix_detail = "merged_label_settle"
+			if decision in ("waiting", "escalate"):
+				# Issue #11514: a review-unreachable follow-up that keeps its own
+				# PR blocked can never see that PR merge; route it to the PR's
+				# head branch once instead of waiting or escalating.
+				route_detail = route_unreachable_followup(gh, issue, login, wait, target_node, repo, now)
+				if route_detail is None:
+					continue
+				fix_detail = fix_detail or route_detail
 		if decision in ("waiting", "invalid_marker", "read_failed"):
 			_log(issue.number, target, decision, fix_detail)
 			continue
