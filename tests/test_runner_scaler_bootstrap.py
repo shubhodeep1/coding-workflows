@@ -638,6 +638,9 @@ def test_a_cancelled_jobs_unuploaded_log_pages_are_reported_before_power_off() -
 def test_each_job_reports_its_memory_and_cpu_for_droplet_sizing() -> None:
 	main = TEXT[TEXT.index("main()"):]
 	assert main.index("/tmp/runner-usage.log") < main.index("exec ./run.sh") < main.index('kill "${ps_watch}" "${usage_watch}"')
+	# The samplers hold no stdout or stderr of the boot script, and their sleeps die with them.
+	assert "done ) > /dev/null 2>&1 &" in main and "done >> /tmp/runner-usage.log ) 2> /dev/null &" in main
+	assert main.index('pkill -P "${usage_watch}"') < main.index('kill "${ps_watch}" "${usage_watch}"')
 	assert main.index('boot_report runner_exited "runner_exit_${rc}"') < main.index("job_resources_report ||") < main.index("shutdown -h now")
 	report = TEXT[TEXT.index("job_resources_report()"):TEXT.index("main()")]
 	assert "Running job: " in report and "boot_report runner_exited job_resources" in report
