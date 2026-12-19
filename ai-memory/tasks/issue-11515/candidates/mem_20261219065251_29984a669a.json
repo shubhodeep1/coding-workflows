@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":11515,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/11515\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/11527\",\"pr_number\":11527,\"branch\":\"ai/issue-11515\",\"run_id\":\"50450941415\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/50450941415\",\"changed_files\":[\"README.md\",\"agents.d/11515-unblock-operator-step-escalation.md\",\"agents.md\",\"changelog.d/11515-unblock-operator-step-escalation.md\",\"scripts/unblock_judge.sh\",\"tests/test_unblock_judge.py\"]}",
+  "fingerprint": "c663f6890753cfb3f13e9f8f83118e3f4d989a5322357cdbea5713a507277f0d",
+  "lineage": {
+    "issue_number": 11515,
+    "parent_ids": [],
+    "pr_number": 11527,
+    "run_id": "50450941415",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50450941415",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/11527"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261219065251_29984a669a",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11515,
+    "level": "run",
+    "pr_number": 11527,
+    "run_id": "50450941415"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #11515: https://github.com/shubhodeep1/coding-workflows/pull/11527",
+  "timestamps": {
+    "created_at": "2026-12-19T06:52:51Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
