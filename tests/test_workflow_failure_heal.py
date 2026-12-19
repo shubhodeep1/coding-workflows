@@ -2591,6 +2591,15 @@ def test_runner_lost_candidates_need_every_failed_job_on_do_runner() -> None:
 	assert heal.runner_lost_candidate_job_ids({"jobs": with_url}) == []
 
 
+def test_runner_lost_candidates_include_runner_scaler_size_labels() -> None:
+	# The scaler re-runs a lost job on a size label (RUNNER_SCALER_SIZE_LABELS) too.
+	for label in ("do-runner-4gb", "do-runner-16gb"):
+		assert heal.runner_lost_candidate_job_ids({"jobs": _runner_lost_jobs(labels=[label])}) == [9001]
+	# Per-run final-CI labels and look-alikes stay out.
+	for labels in (["do-runner-ci-123"], ["do-runner-"], ["do-runner-4gb", "linux"], ["my-do-runner-4gb"]):
+		assert heal.runner_lost_candidate_job_ids({"jobs": _runner_lost_jobs(labels=labels)}) == []
+
+
 @pytest.mark.parametrize(
 	("annotations", "expected"),
 	(

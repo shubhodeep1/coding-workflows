@@ -125,7 +125,9 @@ env:
 
 jobs:
   poll:
-    runs-on: ${{ vars.PIPELINE_RUNS_ON == 'do-runner' && 'do-runner' || 'ubuntu-latest' }}
+    # Droplet size: PIPELINE_RUNS_ON_POLL=do-runner-4gb puts the poller on the
+    # scaler's 4 GB droplets (it peaks near 2 GB); unset keeps `do-runner`.
+    runs-on: ${{ vars.PIPELINE_RUNS_ON == 'do-runner' && (vars.PIPELINE_RUNS_ON_POLL == 'do-runner-4gb' && 'do-runner-4gb' || 'do-runner') || 'ubuntu-latest' }}
     concurrency:
       # Only one poller per repo at a time; newer runs queue instead of
       # killing the active run (which may be mid-way through conflict
