@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tools/runner_scaler/bootstrap/rebake.sh:195 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The new REBAKE failure reason `bake_size` (`log \"outcome=failed reason=bake_size\"`) is not listed in the contractual REBAKE log-prefix registry (agents.d/9725-runner-image-rebake-log.md line 2). The failure line also omits the rejected value.\n  WHY: An invalid RUNNER_SCALER_BAKE_SIZE (or a bad RUNNER_SCALER_DROPLET_SIZE fallback) makes the daily rebake exit 1 with a reason that no registry explains. All reviewers rated it NIT, mapped here to low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: The PR adds RUNNER_SCALER_SIZE_LABELS, RUNNER_SCALER_BAKE_SIZE, PIPELINE_RUNS_ON_POLL and PIPELINE_RUNS_ON_REVIEW_AGENT, and \"rebake.sh bakes on RUNNER_SCALER_BAKE_SIZE when the app sets it\". Operator-facing variables are documented in the README tables.\n  expected_change_site: README.md (RUNNER_SCALER_* variable table around lines 6072-6094, \"Prebuilt runner image\" paragraph at line 6102, and the repository variables table with the PIPELINE_RUNS_ON row)\n  confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: README.md is not in pr_changed_files.txt, README.md contains none of the new variable names, README.md:6102 still says the bake droplet is \"of size `RUNNER_SCALER_DROPLET_SIZE`\", which no longer matches rebake.sh:193. A snapshot baked that way cannot boot the smaller-disk (80 GB s-2vcpu-4gb) droplets.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tools/runner_scaler/bootstrap/rebake.sh:195 | severity=NIT | confidence=4\n  PROBLEM: The new REBAKE failure reason `bake_size` is not in the registry in agents.d/9725-runner-image-rebake-log.md (line 2). agents.d/runner-scaler-size-labels.md covers only RUNNER_SCALER outputs. The line also omits the rejected value, unlike the keep_snapshots check at line 173.\n  WHY: An invalid size makes the daily rebake exit 1 with a reason that no log registry explains.\n- TASK_GAP: Requirement: \"rebake.sh bakes on RUNNER_SCALER_BAKE_SIZE when the app sets it\", plus the new scaler and caller variables.\n  Expected change site: README.md (RUNNER_SCALER_* table at line 6072, \"Prebuilt runner image\" at line 6102, repository variable table).\n  Evidence of absence: README.md is not in pr_changed_files.txt and contains none of the new variables, and line 6102 still says RUNNER_SCALER_DROPLET_SIZE. | severity=NIT | ISSUE_CONFIDENCE: 3\n- HARDENING: log `outcome=failed reason=bake_size value=${SIZE:0:64}` and register `bake_size` through an agents.d fragment. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- agents.d/runner-scaler-size-labels.md (and agents.d/9725-runner-image-rebake-log.md, line 2) | severity=NIT | confidence=4\n  PROBLEM: The new REBAKE failure reason `bake_size` (from `log \"outcome=failed reason=bake_size\"` in rebake.sh main()) is not in the contractual REBAKE log-prefix registry.\n  WHY: An invalid RUNNER_SCALER_BAKE_SIZE makes the daily rebake exit 1 with a line that no registry entry explains.\n- TASK_GAP: Requirement: The PR adds RUNNER_SCALER_SIZE_LABELS, RUNNER_SCALER_BAKE_SIZE, PIPELINE_RUNS_ON_POLL and PIPELINE_RUNS_ON_REVIEW_AGENT. The repo convention is to document each variable in the README.\n  Expected change site: README.md (RUNNER_SCALER_* table, \"Prebuilt runner image\" paragraph, PIPELINE_RUNS_ON row).\n  Evidence of absence: README.md is not in the PR's changed files, has zero occurrences of the new variables, and still says \"of size `RUNNER_SCALER_DROPLET_SIZE`\". | severity=NIT | ISSUE_CONFIDENCE: 3\n- HARDENING: log `outcome=failed reason=bake_size value=${SIZE:0:64}`. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP: Requirement: The runner-size configuration and routing are documented for operators, including that rebake.sh uses RUNNER_SCALER_BAKE_SIZE when set and the new RUNNER_SCALER_SIZE_LABELS, RUNNER_SCALER_BAKE_SIZE, PIPELINE_RUNS_ON_POLL and PIPELINE_RUNS_ON_REVIEW_AGENT variables.\n  Expected change site: README.md runner-scaler variable table and \"Prebuilt runner image\" instructions (lines 6066\u20136103), plus the repository variables table.\n  Evidence of absence: README.md is not changed in the PR, has no entries for the new variables, and line 6102 still specifies RUNNER_SCALER_DROPLET_SIZE. | severity=NIT | ISSUE_CONFIDENCE: 5\n- HARDENING_SUGGESTIONS: NONE. HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tools/runner_scaler/bootstrap/rebake.sh:195 | severity=NIT | confidence=4\n  PROBLEM: The new failure reason `bake_size` is not registered in agents.d/9725-runner-image-rebake-log.md line 2, and agents.d/runner-scaler-size-labels.md covers only RUNNER_SCALER outputs.\n  WHY: The daily run exits 1 with `REBAKE outcome=failed reason=bake_size`, and a triager using the registry finds no meaning for that token.\n- TASK_GAP: Requirement: The PR names the new variables as operator-facing configuration (\"Set the two repository variables per consumer\", Rollout step 3) and says \"rebake.sh bakes on RUNNER_SCALER_BAKE_SIZE when the app sets it\". Repository convention documents every such variable in README.md.\n  Expected change site: README.md (RUNNER_SCALER_* table around lines 6072-6094, \"Prebuilt runner image\" around line 6102, repository-variables table around line 740).\n  Evidence of absence: README.md is not in pr_changed_files.txt, has none of the four variable names, and line 6102 still says \"of size `RUNNER_SCALER_DROPLET_SIZE`\", which no longer matches rebake.sh:193. | severity=NIT | ISSUE_CONFIDENCE: 3\n- HARDENING: log the sanitized value, e.g. `log \"outcome=failed reason=bake_size size=${SIZE:0:64}\"`. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "5dd5de1cfe22a85ca37be8c8f664f83844c66dbb07fa717a3066591b607ac1e1",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11544,
+    "run_id": "50543520481",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50543520481",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261219220139_3a28ddc262",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11544,
+    "run_id": "50543520481"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-19T22:01:39Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
