@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Test: run the three tests locally and confirm each finishes under 60s; the full `tests/test_orchestrate_poll_process.py` must pass.\"\n  expected_change_site: verification of tests/test_orchestrate_poll_process.py by CI (`.github/workflows/ci.yml`) and the PR acceptance table (PR body)\n  confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: the pre-push gate in the PR description reports `tests/test_orchestrate_poll_process.py: timeout`; every acceptance table row is still \"not run\", including those for `test_managed_stall_recovery_reconciles_merged_pr_with_stale_merge_train_label`, `test_final_merge_conflict_sets_merge_conflict_status` and `test_run_poller_subprocess_timeout_emits_stall_diagnostic`; no passing full-module run is recorded; the editor summaries show per-test passes (22.8s / 32.2s / 43.4s) only in the fixer sandbox; `test_managed_stall_recovery_reconciles_merged_pr_with_stale_merge_train_label` failed in that sandbox (7.8s) on a missing `.github/ai/label_contract.v1.json`, and that failure was not checked against unmodified HEAD; anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5 and z-ai_glm-5_3-flash say no code deliverable is missing and this is a verification gate for final CI to settle; anthropic_claude-opus-5_5 notes that a CI failure of the activation-verify test would be a real regression, because the new assertion at about line 26770 requires `ACTIVATION_VERIFY ... outcome=skip reason=worktree_failed`; the reviewers disagree on severity (opus and sonnet: NIT; luna and glm: MAJOR); openai_gpt-6-luna reported the 60s-per-test confirmation and the full-module pass as two separate gaps\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- TASK_GAP\n  Requirement: \"Test: run the three tests locally and confirm each finishes under 60s; the full `tests/test_orchestrate_poll_process.py` must pass.\"\n  Expected change site: verification of tests/test_orchestrate_poll_process.py by CI (`.github/workflows/ci.yml`) and the PR's Acceptance table\n  Evidence of absence: Nothing confirms a full-module pass. The pre-push gate lists `tests/test_orchestrate_poll_process.py: timeout`, and every Acceptance row is still \"not run\". `test_managed_stall_recovery_reconciles_merged_pr_with_stale_merge_train_label` failed in the editor sandbox (missing `.github/ai/label_contract.v1.json`), and that failure was not checked against unmodified HEAD. All code deliverables are in the diff, so this gap is about verification. If the activation-verify test fails on CI, that would be a real regression, because the new assertion at about line 26770 requires `ACTIVATION_VERIFY ... outcome=skip reason=worktree_failed` in stdout.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 2\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- TASK_GAP\n  Requirement: \"The full `tests/test_orchestrate_poll_process.py` must pass\", and each of the three named tests finishes under 60s.\n  Expected change site: verification of `tests/test_orchestrate_poll_process.py`. No code change is missing.\n  Evidence of absence: the pre-push gate reports `tests/test_orchestrate_poll_process.py` as a timeout, and the acceptance table shows \"not run\". The editor summaries record each named test finishing under 60s when run individually, except `test_managed_stall_recovery_reconciles_merged_pr_with_stale_merge_train_label`, which failed in that sandbox on a missing `.github/ai/label_contract.v1.json`. Confirming the full-module pass is left to final CI (`.github/workflows/ci.yml`). All code deliverables are present.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \"Run the three tests locally and confirm each finishes under 60s.\"\n  Expected change site: Verification of the three named tests in `tests/test_orchestrate_poll_process.py` and the PR acceptance results.\n  Evidence of absence: The acceptance table marks the three targeted tests \"not run.\" `test_managed_stall_recovery_reconciles_merged_pr_with_stale_merge_train_label` failed because `.github/ai/label_contract.v1.json` was missing, so that test was not confirmed passing.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n- TASK_GAP\n  Requirement: \"The full `tests/test_orchestrate_poll_process.py` must pass.\"\n  Expected change site: Verification of `tests/test_orchestrate_poll_process.py` and the PR acceptance results.\n  Evidence of absence: The pre-push test gate reports that `tests/test_orchestrate_poll_process.py` timed out, and the PR acceptance table does not record a passing full-module run.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- TASK_GAP\n  Requirement: \"Test: run the three tests locally and confirm each finishes under 60s; the full `tests/test_orchestrate_poll_process.py` must pass.\" (Issue #11504)\n  Expected change site: PR acceptance table (PR body) and a verified full-module run of tests/test_orchestrate_poll_process.py.\n  Evidence of absence: The pre-push test gate still reports `tests/test_orchestrate_poll_process.py: timeout`. The acceptance rows for `test_managed_stall_recovery_reconciles_merged_pr_with_stale_merge_train_label`, `test_final_merge_conflict_sets_merge_conflict_status` and `test_run_poller_subprocess_timeout_emits_stall_diagnostic` remain `not run`. The editor summaries show per-test results (22.8s / 32.2s / 43.4s / 7.8s-fail-on-missing-`.github/ai/label_contract.v1.json`) only in the fixer sandbox, and the 7.8s failure was never confirmed against unmodified HEAD. No code hunk is missing; the code-side deliverables (network-git guard incl. `clone` dotless-SCP coverage at tests/test_orchestrate_poll_process.py:3886-3943, the `POLLER_TEST_STALL` diagnostic at lines 344-577, and the security-pass test restructure) are present. Final CI, or a local full-module run with `.github/ai/label_contract.v1.json` present, must confirm the result.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 3\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "6234369ad5a583398470e5c1b2e4f8f83de14337f9a75b6463d5e0b192c4f6a3",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11516,
+    "run_id": "50456336278",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50456336278",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261219071544_39b8dc1b6b",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11516,
+    "run_id": "50456336278"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-19T07:15:44Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
