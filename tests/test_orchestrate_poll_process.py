@@ -39998,6 +39998,27 @@ def test_stall_judge_head_gate_status_ignores_other_creators():
 	assert '"head_gate_status":"absent"' in bodies[-1]
 
 
+def test_stall_judge_head_gate_status_unresolved_login_ignores_unverified_success():
+	# When the pipeline login cannot be resolved (the poller then skips stall
+	# recovery anyway, so this is a contract check), a foreign `success` must
+	# not hide the pipeline's own pending: only pending/failure/error from an
+	# unverified creator count.
+	text = POLLER_SCRIPT.read_text(encoding="utf-8")
+	block = text[text.index('local _sop_head_gate="" _sop_head_gate_login="${UNBLOCK_TRUSTED_LOGIN:-}"'):]
+	block = block[:block.index("esac")]
+	assert 'if $login == "" then (.state != "success")' in block
+	assert '$login == "" or' not in block
+
+
+def test_stall_judge_head_gate_status_creator_match_ignores_case():
+	# scripts/review_head_gate.sh compares the head-gate creator without case.
+	upper = _srr_head_gate_status("pending") | {"creator": {"login": "GitHub-Actions[bot]"}}
+	result = _srr_judge_run([upper])
+	bodies = _opr_judge_bodies(result)
+	assert bodies, result["stdout"][-4000:]
+	assert '"head_gate_status":"pending"' in bodies[-1]
+
+
 def test_stall_open_pr_progress_head_gate_status_contract():
 	text = POLLER_SCRIPT.read_text(encoding="utf-8")
 	assert 'local _sop_want_head_gate="${4:-false}"' in text

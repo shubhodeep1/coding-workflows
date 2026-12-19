@@ -39112,15 +39112,20 @@ _stall_open_pr_progress_state() {
       fi
       # Trust only the pipeline's own head-gate statuses, like the #9212
       # check above: another creator's `success` must not hide the judge's
-      # HEAD GATE RULE. When the login cannot be resolved the read stays
-      # unfiltered (fail open). The lookup is memoized per tick: at most one
-      # `user` read, which the #9212 check or state extraction usually made.
+      # HEAD GATE RULE. Logins compare case-insensitively, as in
+      # scripts/review_head_gate.sh. When the login cannot be resolved, any
+      # creator's pending/failure/error still counts (it can only add the
+      # stricter rule) but an unverified `success` never does, so a foreign
+      # success cannot hide the pipeline's own pending. The lookup is memoized
+      # per tick: at most one `user` read, which the #9212 check or state
+      # extraction usually made.
       unblock_trusted_login >/dev/null 2>&1 || true
       local _sop_head_gate="" _sop_head_gate_login="${UNBLOCK_TRUSTED_LOGIN:-}"
       _sop_head_gate="$(printf '%s' "${_sop_statuses}" | jq -r --arg login "${_sop_head_gate_login}" '
         if type != "array" then ""
         else [.[] | select(type == "object" and .context == "ai-review/head-gate"
-            and ($login == "" or (((.creator.login? // "") | tostring) == $login)))]
+            and (if $login == "" then (.state != "success")
+              else (((.creator.login? // "") | tostring | ascii_downcase) == ($login | ascii_downcase)) end))]
           | if length == 0 then "absent"
             else (max_by([(.created_at // ""), (.id // 0)]).state // "") | tostring end
         end' 2>/dev/null || echo "")"
