@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- README.md:6128-6131 (also agents.d/11568-ci-boot-failure-isolation.md:3) | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The docs say the rebake verify always runs the `ci` profile image checks (`ci_parity_check`). They omit the fallback in tools/runner_scaler/bootstrap/rebake_render.py render() lines 100-107. That fallback keeps the consumer profile when the deploy-ref `runner-boot.sh` lacks the `CI_PARITY_SKIP_MEMORY` branch.\n  WHY: Until `stable` carries the skip switch, a snapshot can be promoted without running `ci_parity_check`, and operators would assume it had. Severity is NIT in opus and glm and not stated in sonnet (shown as a hardening suggestion with risk score 1). glm also cites changelog.d/11568-ci-boot-failure-isolation.md:7.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"When a CI droplet reports `ci_parity_*`, reroute the run without creating replacement droplets for its other queued jobs.\" (item 3, marked optional in the issue)\n  expected_change_site: tools/runner_scaler/runner_scaler/reconcile.py, `Scaler._ci_boot_run` and `Scaler._ci_reroute_on_parity_reports`\n  confidence=5\n  flagged_by: [openai_gpt-6-luna, anthropic_claude-sonnet-5_5]\n  EVIDENCE: `_ci_boot_run` returns None unless the droplet is in `self.created` (lines 1149-1152), and `self.created` starts empty after a restart (line 290). `_ci_reroute_on_parity_reports` skips such reports (lines 1209-1212), and its docstring documents this (lines 1203-1205). A parity report after a restart therefore does not reroute the run. Severity differs: luna rates it MAJOR with confidence 5, and sonnet rates it NIT with confidence 3.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- agents.d/11568-ci-boot-failure-isolation.md:3; README.md:6130-6131 | severity=NIT | confidence=3\n  PROBLEM: The last run added a fallback in rebake_render.py render() (lines 100-107) that neither the agents fragment nor the README describes. When the deploy-ref `runner-boot.sh` lacks the `CI_PARITY_SKIP_MEMORY` branch, verify keeps the consumer profile, skips `ci_parity_check`, and still promotes the snapshot.\n  WHY: Until `stable` carries the new boot script, a promoted image may never have run the CI parity checks. That is the image-gap class behind #11568. The docs should say the CI checks apply once the deploy ref has the skip switch.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- TASK_GAP: restart limitation (item 3, optional)\n  Requirement: \"Optionally, when a CI droplet reports `ci_parity_*`, reroute the run without creating replacement droplets for its other queued jobs.\"\n  Expected change site: tools/runner_scaler/runner_scaler/reconcile.py, `_ci_boot_run` and `_ci_reroute_on_parity_reports`\n  Evidence of absence: After a scaler restart `self.created` is empty, so `_ci_boot_run` returns None for an inherited CI droplet and no early reroute happens. The run falls back to the queue-timeout reroute, as before this PR. This is documented and does not affect the breaker.\n  SEVERITY: NIT | ISSUE_CONFIDENCE: 3\n- agents.d/11568-ci-boot-failure-isolation.md:3 (the \"Rebake verify runs the ci profile\" bullet); README.md:6130-6131 | severity=(not stated; hardening suggestion, risk score 1) | confidence=(not stated)\n  PROBLEM: The docs omit the transitional consumer-only verify fallback in `rebake_render.render()`.\n  WHY: Suggested fix is one sentence saying a deploy-ref boot script without `CI_PARITY_SKIP_MEMORY` keeps the consumer profile until `stable` carries it. The reviewer does not raise this as a defect.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP: restart limitation for `ci_parity_*` reroute\n  Requirement: \"When a CI droplet reports `ci_parity_*`, reroute the run without creating replacement droplets for its other queued jobs.\"\n  Expected change site: tools/runner_scaler/runner_scaler/reconcile.py, `Scaler._ci_boot_run` and `Scaler._ci_reroute_on_parity_reports`\n  Evidence of absence: `_ci_boot_run` returns `None` unless the droplet is in `self.created` (lines 1149-1152), which starts empty after a restart (line 290). `_ci_reroute_on_parity_reports` skips reports when that lookup returns `None` (lines 1209-1212), and its docstring says so (lines 1203-1205). Queued jobs therefore stay eligible for replacement droplets.\n  SEVERITY: MAJOR | ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- README.md:6128-6131 (also agents.d/11568-ci-boot-failure-isolation.md:3 and changelog.d/11568-ci-boot-failure-isolation.md:7) | severity=NIT | confidence=4\n  PROBLEM: The docs and changelog state unconditionally that the rebake verify runs the `ci` profile's image checks (`ci_parity_check`) and that a failing snapshot is never promoted. `rebake_render.py` render() (lines 100-107) skips the `ci` profile substitution when the deploy-ref boot script lacks the `CI_PARITY_SKIP_MEMORY` guard. `rebake.sh:210` fetches that script from the deploy ref.\n  WHY: During the transition window a snapshot is promoted without `ci_parity_check`, so an operator would trust a promotion that was never CI-checked. This is not a code failure.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "78f8dd132cb103985e14f2da0d6107d09d32bc21b1c76c043dfe2230345fcfc2",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11577,
+    "run_id": "50596726550",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50596726550",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261220083215_9bb54ef8d7",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11577,
+    "run_id": "50596726550"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-20T08:32:15Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
