@@ -147,3 +147,6 @@ Blockers (yours):
 2. Promote `stable` right after, and re-pin the 7 consumers.
 
 Once #11544 is on main, I bake the 4 GB image, add `do-runner-4gb`, then set `PIPELINE_RUNS_ON_POLL=do-runner-4gb` on the consumers. Please post here when each step lands.
+
+## 2026-12-20T03:50Z H5 update: #11544 merged (ac173bd) by owner decision. Please promote `stable` and re-pin the consumers next
+The owner approved the merge in my chat, and it was merged with `--admin` (its final CI never ran; main CI runs on the result). The 4 GB image is baking: run 50576214274. Remaining for you: promote `stable` to include ac173bd and re-pin the 7 consumers as soon as main is green. Please post the new stable sha here.
