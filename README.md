@@ -317,6 +317,8 @@ To lift the hold, edit `Status:` (to `IN_PROGRESS`, or `BLOCKED`) and remove
 | `MAIN_PUSH_DELTA_SHARD_MAX_TEST_FILES` | No | `240` | `ci.yml` (`tests-main-delta`) | Upper bound of a sharded delta selection on a push to `main` (issue #10316; 1-10000, anything else logs `reason=shard_cap_invalid_default shard_cap=240` and uses `240`). A selection above it runs the full suite (`reason=over_cap`). A value at or below `MAIN_PUSH_DELTA_MAX_TEST_FILES` turns sharding off (rollback). |
 | `CI_SYSTEM_PYTHON_MAX_PARALLEL` | No | `16` | `ci.yml` (`tests-system-python`) | Most `tests-system-python` legs that run at once (`max-parallel`, a whole number from 1 to 32; issue #10580). The job still has 32 legs and the shard split is unchanged; the cap only spreads them over waves. The trade is per-run CI time (about 2 waves, roughly 20-27 minutes, at `16`) against runner-pool headroom: GitHub has no job priority, so an uncapped full run can take every runner and leave the orchestrate poll, review and merge jobs queued. `32` restores the uncapped behaviour. A value that is not a number (or is below 1) makes `fromJSON` or the strategy fail, the job does not start and `lint` goes red; delete or fix the variable to recover. |
 | `CI_SELF_HOSTED_ENABLED` | No | unset (off) | `ci.yml` (coding-workflows only) | `true` sends the read-only test jobs of a same-repository final CI (`workflow_dispatch` with `self_hosted=true`) to runner-scaler droplets on the per-run label `do-runner-ci-<run id>`, and lifts that run's `tests-system-python` `max-parallel` to 32 (issue #11421). Push, schedule and canary runs, `lint`, `budget-watch`, `final-ci-failed` and every re-run stay on `ubuntu-26.04`. Unset it to roll back: new runs go hosted at once. |
+| `CI_QUICK_SELF_HOSTED_ENABLED` | No | unset (off) | `ci.yml` (coding-workflows only) | `true`, together with `CI_SELF_HOSTED_ENABLED=true`, sends CI quick's `static-checks` (`mode: quick` `pull_request` run from `ci_pr_quick.yml`, same-repository PR, attempt 1) to the per-run label `do-runner-ci-<run id>`. Fork PRs and re-runs stay on `ubuntu-26.04`. The review sweep backstop does not cover these runs; see "coding-workflows' own final CI" below. Unset it to roll back. |
+| `REVIEW_AGENT_SELF_HOSTED_ENABLED` | No | unset (off) | `review_autofix.yml` job `codex-agent` (coding-workflows only) | `true` sends the review agent of an `internal-review.yml` run (a dispatch, or a same-repository PR's `pull_request` run other than its closing run; attempt 1) to the per-run label `do-runner-ci-<run id>`. Other callers (`review_rb_judge_dispatch.yml`, a direct dispatch) and re-runs stay on `ubuntu-latest`. This job holds secrets and write tokens. Unset it to roll back. |
 | `CI_SELF_HOSTED_BACKSTOP_MINUTES` | No | `20` | `review_autofix_sweep.yml` (coding-workflows only) | Minutes a final-CI job may wait on its `do-runner-ci-<run id>` label before the 30-minute sweep cancels the run and re-runs its failed jobs on GitHub-hosted runners (5-600; issue #11421). It covers a runner scaler that is down. At most 5 runs get a jobs read per tick. |
 | `MAIN_PUSH_DELTA_SHARD_TEST_FILES` | No | `30` | `ci.yml` (`tests-main-delta`) | Selected test files per delta shard (issue #10316; 1-10000, anything else logs `reason=shard_files_invalid_default shard_files=30` and uses `30`): `shard_count` = ceil(selected files / this), clamped to 2-8, so 90, 125 and 227 files run as 3, 5 and 8 shards. |
 | `MAIN_PUSH_DELTA_SHARDED_FILES_ENABLED` | No | `true` | `ci.yml` (`tests-main-delta`) | Issue #11094: a delta selection that holds a matrix-sharded test file (`tests/test_orchestrate_poll_process.py`, `tests/test_workflow_failure_heal.py`, `tests/test_review_merge_train.py`) no longer runs the full suite (`reason=sharded_test_selected`). `scripts/ci_main_delta.sh select` takes the file out of the delta list and writes `delta_owner_jobs=,<job>,` naming the gated job that already splits it (`orchestrate-poll`, `tests-heal-plan-and-validation`, `tests-system-python`), plus `worker_tests` / `worker_tools` for Worker vitest files; that job's `if:` runs it when `tests-main-delta` succeeded with `full_required=false` and the output contains `,<own id>,`. `lint` requires every listed owner job to succeed and fails closed on a missing, malformed or unknown value (`none` means no owner job). Only the literal `false` restores the `sharded_test_selected` full-suite fallback (rollback). The Worker-test and owner-job routing also needs `CI_MAIN_DELTA_ROUTING_SUPPORTED: "true"` in the env of the select step (step env, not a repository variable): PR-delta final CI runs the head branch's `ci.yml` with the merge ref's script, so a `ci.yml` without that marker keeps the `selection_invalid` and `sharded_test_selected` fallbacks instead of dropping tests it would run nowhere. The Worker step has `timeout-minutes: 8`. |
@@ -6063,8 +6065,25 @@ stay GitHub-hosted.
 - **Permissions.** The GitHub App needs "Pull requests: read" on
   coding-workflows. Without it, every CI run falls back to hosted runners.
 - **Rollback.** Unset `CI_SELF_HOSTED_ENABLED`, and new runs go hosted at once.
-  Runs already queued on `do-runner-ci-*` are rerouted by the scaler or the
-  backstop. Unset `RUNNER_SCALER_CI_REPO` to stop serving the label.
+  Final-CI runs already queued on `do-runner-ci-*` are rerouted by the scaler
+  or the backstop. Unset `RUNNER_SCALER_CI_REPO` to stop serving the label.
+- **CI quick and the review agent.** Two more variables widen the route
+  beyond final CI. `CI_QUICK_SELF_HOSTED_ENABLED=true` (with
+  `CI_SELF_HOSTED_ENABLED=true`) sends `static-checks` of a `mode: quick`
+  `pull_request` run of a same-repository PR to the label.
+  `REVIEW_AGENT_SELF_HOSTED_ENABLED=true` sends `review_autofix.yml`'s
+  `codex-agent` of an `internal-review.yml` run (a dispatch, or a
+  same-repository PR's `pull_request` run other than its closing run) to the
+  label. Both are attempt 1 only. Unlike the test jobs, `codex-agent` reads
+  model secrets and holds write-scoped and OIDC tokens on its droplet; the
+  droplets stay single-use and per-run. The scaler must admit
+  `ci_pr_quick.yml` and `internal-review.yml` runs before either variable is
+  turned on: that support is on `hotfix/runner-scaler-live` and not yet in
+  `tools/runner_scaler` on `main`, and a deploy of the in-tree scaler rejects
+  these runs (`wrong_path`/`wrong_event`) without rerouting. The review
+  sweep backstop (`CI_SELF_HOSTED_BACKSTOP`) covers final CI only: with the
+  scaler down, a quick or review run waits on the label until the variable is
+  unset and the run is cancelled and re-run (a new push replaces a quick run).
 
 | Variable | Default | Meaning |
 |---|---|---|

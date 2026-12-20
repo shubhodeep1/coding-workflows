@@ -1980,7 +1980,9 @@ jobs:
     # coding-workflows itself (never a consumer): with REVIEW_AGENT_SELF_HOSTED_ENABLED=true
     # the agent of a same-repository PR runs on a 16 GB runner-scaler CI droplet;
     # the scaler validates the run and PR and reroutes a fork PR's dispatch to hosted.
-    runs-on: ${{ vars.PIPELINE_RUNS_ON == 'do-runner' && (vars.PIPELINE_RUNS_ON_REVIEW_AGENT == 'do-runner-16gb' && 'do-runner-16gb' || 'do-runner') || (vars.REVIEW_AGENT_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository) && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-latest' }}
+    # Only internal-review.yml runs route (the scaler admits no other caller, e.g.
+    # review_rb_judge_dispatch.yml or a direct dispatch), and never a PR's closing run.
+    runs-on: ${{ vars.PIPELINE_RUNS_ON == 'do-runner' && (vars.PIPELINE_RUNS_ON_REVIEW_AGENT == 'do-runner-16gb' && 'do-runner-16gb' || 'do-runner') || (vars.REVIEW_AGENT_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && contains(github.workflow_ref, '/.github/workflows/internal-review.yml@') && (github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.action != 'closed' && github.event.pull_request.head.repo.full_name == github.repository)) && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-latest' }}
     # Sized to accommodate the resolver step's 170-min cap plus the
     # pre-resolver work (~24 min observed on run 25629086684: disk
     # cleanup, checkout, OpenCode install, runtime workspace setup,
