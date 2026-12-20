@@ -74,12 +74,15 @@ RUNNER_PROFILE="__RUNNER_PROFILE__"
 # CI parity with GitHub's hosted ubuntu-26.04 runner, checked only under the
 # ci profile (ci_parity_check). Hosted ubuntu-26.04 ships Python 3.14 as
 # /usr/bin/python3 (#9200), 16 GB of memory on its 4 vCPU size and a soft
-# open-file limit of 65536; the floors are those values with headroom for the
-# kernel's reserve. Runtime checks only: they change no bake content, so they
+# open-file limit of 65536; the floors are those values (the memory floors are
+# sized for the CI droplet instead, below). Runtime checks only: they change no bake content, so they
 # are not part of bake_fingerprint (a fingerprint change would make every
 # droplet re-install until the next re-bake).
 CI_PARITY_PYTHON_SERIES="3.14"
 CI_PARITY_MIN_NOFILE=65536
+# Where ci_parity_check writes the runner user's open-file floor (tests point it
+# at a temporary path).
+CI_PARITY_NOFILE_LIMITS_FILE="/etc/security/limits.d/90-runner-nofile.conf"
 # Memory floors sized for the s-4vcpu-8gb CI droplet (owner decision
 # 2026-12-20): coding-workflows' CI jobs measured on droplets peaked at
 # 3.6 GB (p95 2.0 GB), so 8 GB keeps over 2x headroom. A 16 GB size passes too.
@@ -87,9 +90,9 @@ CI_PARITY_MIN_MEM_MB=7500
 # The routed ci.yml jobs run actions/setup-node with node-version "22", which
 # takes the newest 22.x in the tool cache before it downloads (BAKE_NODE_SERIES).
 CI_PARITY_NODE_SERIES="22"
-# Memory free for the job at boot (MemAvailable). A fresh hosted 16 GB runner
-# has roughly 14-15 GB available; the floor leaves headroom for the droplet's
-# Docker daemon and page cache. No per-run hosted baseline is recorded yet:
+# Memory free for the job at boot (MemAvailable), sized for the s-4vcpu-8gb CI
+# droplet like CI_PARITY_MIN_MEM_MB (measured CI jobs peak at 3.6 GB); the floor
+# leaves headroom for the droplet's Docker daemon and page cache. No per-run hosted baseline is recorded yet:
 # CI_RUN_TIMING's rollout comparison (R6) is where a drift shows up.
 CI_PARITY_MIN_AVAIL_MB=6000
 RUN_LOG="/var/log/runner-run.log"
@@ -473,8 +476,9 @@ bake()
 ci_parity_check()
 {
 	# Issue #11421: a ci-profile droplet must match the hosted image the routed
-	# ci.yml jobs were written for. A mismatch fails the boot, which the breaker
-	# counts, and the scaler then reroutes CI runs to GitHub-hosted runners.
+	# ci.yml jobs were written for. A mismatch fails the boot. CI boot failures
+	# never feed the shared breaker: the scaler reroutes the run to GitHub-hosted
+	# runners, and pauses CI admission after CI_BOOT_FAILURE_LIMIT in a row.
 	local series nofile mem_mb avail_mb node_bin node_version
 	series="$(python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2> /dev/null || true)"
 	[ "${series}" = "${CI_PARITY_PYTHON_SERIES}" ] || fail_boot ci_parity_python
@@ -494,7 +498,7 @@ ci_parity_check()
 	# floor goes in limits.d too (hosted runners give 65536), and root raises
 	# its own hard limit first (cloud-init starts with a low soft and hard one).
 	printf '%s soft nofile %s\n%s hard nofile %s\n' "${RUNNER_USER}" "${CI_PARITY_MIN_NOFILE}" "${RUNNER_USER}" "${CI_PARITY_MIN_NOFILE}" \
-		2> /dev/null > /etc/security/limits.d/90-runner-nofile.conf || true
+		2> /dev/null > "${CI_PARITY_NOFILE_LIMITS_FILE}" || true
 	[ "$(ulimit -n)" = "unlimited" ] || [ "$(ulimit -n)" -ge "${CI_PARITY_MIN_NOFILE}" ] 2> /dev/null \
 		|| ulimit -HSn "${CI_PARITY_MIN_NOFILE}" 2> /dev/null || ulimit -n "${CI_PARITY_MIN_NOFILE}" 2> /dev/null || true
 	nofile="$(runuser -u "${RUNNER_USER}" -- bash -c 'ulimit -n' 2> /dev/null || true)"

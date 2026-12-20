@@ -917,6 +917,75 @@ def test_a_review_dispatch_for_a_fork_pr_is_rerouted_not_left_queued() -> None:
 	assert h.outcomes("ci_rerouted") == [{"run": CI_RUN, "reason": "rejected", "queued_jobs": 1}]
 
 
+# What a real review dispatch carries: the default branch's head, not the PR's.
+REVIEW_DISPATCH_ON_MAIN = {**REVIEW_RUN, "head_branch": "main", "head_sha": "f" * 40}
+
+
+def test_a_review_dispatch_from_the_default_branch_is_admitted() -> None:
+	h = _ci_harness(REVIEW_DISPATCH_ON_MAIN)
+	_ci_queue(h, 1)
+	h.scaler.reconcile()
+	assert h.do.names() == ["do-runner-ci-900-00000001"]
+	assert h.outcomes("ci_admitted") == [{"run": CI_RUN, "pr": 42, "queued_jobs": 1}]
+
+
+@pytest.mark.parametrize("pull_overrides", [
+	{"head": {"ref": "ai/issue-7", "sha": CI_SHA, "repo": {"full_name": "someone/coding-workflows"}}},
+	{"state": "closed"},
+])
+def test_a_rejected_review_dispatch_is_cancelled_then_rerun_on_hosted_runners(pull_overrides: dict) -> None:
+	h = _ci_harness(REVIEW_DISPATCH_ON_MAIN, pull_overrides)
+	_ci_queue(h, 1)
+	h.scaler.reconcile()
+	assert h.outcomes("ci_rerouted") == [{"run": CI_RUN, "reason": "rejected", "queued_jobs": 1}]
+	h.clock.advance(PENDING_RERUN_RETRY_SECONDS)
+	h.scaler.reconcile()
+	assert _calls(h, "rerun_failed_jobs") == [("rerun_failed_jobs", CI_REPO, CI_RUN)]
+
+
+def test_after_a_ci_boot_pause_only_one_trial_run_is_admitted() -> None:
+	from runner_scaler import reconcile as rc
+
+	h = _ci_harness()
+	other = dict(h.github.run_docs[CI_RUN], id=CI_RUN + 1, display_title="CI [pr:42] [delta]")
+	h.github.run_docs[CI_RUN + 1] = other
+	for n in range(rc.CI_BOOT_FAILURE_LIMIT):
+		h.scaler._boot_outcome(f"do-runner-ci-{CI_RUN}-dead{n:04d}", False, "boot_failed")
+	h.scaler.ci_runs.clear()
+	h.clock.advance(rc.CI_BOOT_PAUSE_SECONDS + 1)
+	_ci_queue(h, 1)
+	assert h.scaler.handle_event("workflow_job", _ci_event("queued", 2, CI_RUN + 1)) == "queued"
+	h.scaler.reconcile()
+	assert [fields["run"] for fields in h.outcomes("ci_admitted")] == [CI_RUN]
+	assert {"run": CI_RUN + 1, "reason": "ci_boot_failing", "queued_jobs": 1} in h.outcomes("ci_rerouted")
+
+
+def test_a_failed_trial_re_arms_the_pause_with_a_new_alert() -> None:
+	from runner_scaler import reconcile as rc
+
+	h = _ci_harness()
+	for n in range(rc.CI_BOOT_FAILURE_LIMIT):
+		h.scaler._boot_outcome(f"do-runner-ci-{CI_RUN}-dead{n:04d}", False, "boot_failed")
+	assert len(h.outcomes("ci_boot_paused")) == 1
+	h.clock.advance(rc.CI_BOOT_PAUSE_SECONDS + 1)
+	h.scaler._boot_outcome(f"do-runner-ci-{CI_RUN}-beef0001", False, "boot_failed")
+	assert len(h.outcomes("ci_boot_paused")) == 2
+
+
+def test_a_ci_boot_failure_does_not_reroute_a_run_already_running_on_droplets() -> None:
+	h = _ci_harness()
+	h.scaler.ci_runs[CI_RUN] = {"first_seen": 0.0, "boot_seconds": [60.0]}
+	h.scaler._boot_outcome(f"do-runner-ci-{CI_RUN}-dead0001", False, "boot_failed")
+	assert not h.outcomes("ci_rerouted")
+
+
+def test_ci_overflow_keeps_the_last_reading_when_a_scan_read_fails() -> None:
+	h = _ci_harness()
+	h.github.fail["runs"] = ApiError(502, "bad gateway")
+	h.scaler.reconcile()
+	assert h.scaler.ci_overflow_status()["age_seconds"] == -1
+
+
 def test_a_rejected_final_ci_run_is_still_only_logged() -> None:
 	h = _ci_harness(pull_overrides={"head": {"ref": "ai/issue-7", "sha": CI_SHA, "repo": {"full_name": "someone/coding-workflows"}}})
 	_ci_queue(h, 1)

@@ -858,6 +858,7 @@ def test_ci_parity_check_fails_the_boot_on_a_mismatch() -> None:
 	parity = TEXT[TEXT.index("ci_parity_check()\n{"):TEXT.index("self_check()\n{")]
 	script = "\n".join([
 		'CI_PARITY_PYTHON_SERIES="0.1"', "CI_PARITY_MIN_NOFILE=1", "CI_PARITY_MIN_MEM_MB=1", 'RUNNER_USER="nobody"',
+		'CI_PARITY_NOFILE_LIMITS_FILE="/dev/null"',
 		'fail_boot() { echo "FAIL $1"; exit 3; }', 'console() { echo "$*"; }',
 		parity, "ci_parity_check",
 	])
@@ -897,6 +898,8 @@ def _parity_run(tmp_path, *, node_version: str | None, min_avail_mb: int) -> "su
 		"set -euo pipefail",
 		'CI_PARITY_PYTHON_SERIES="3.14"', 'CI_PARITY_NODE_SERIES="22"', "CI_PARITY_MIN_NOFILE=1", "CI_PARITY_MIN_MEM_MB=1",
 		f"CI_PARITY_MIN_AVAIL_MB={min_avail_mb}", f'TOOL_CACHE_DIR="{cache}"', 'RUNNER_USER="nobody"',
+		# Never the host's limits.d, also when the suite runs as root.
+		f'CI_PARITY_NOFILE_LIMITS_FILE="{tmp_path}/90-runner-nofile.conf"',
 		'fail_boot() { echo "FAIL $1"; exit 3; }', 'console() { echo "$*"; }',
 		"python3() { echo 3.14; }", "docker() { return 0; }", "node() { return 0; }", "locale() { echo C.utf8; }",
 		"runuser() { echo 1048576; }",

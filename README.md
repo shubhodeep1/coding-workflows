@@ -6058,7 +6058,7 @@ stay GitHub-hosted.
 - **Droplet profile.** CI droplets run the `ci` boot profile. It checks parity
   with hosted `ubuntu-26.04` (Python 3.14, Docker, Node, the baked Node 22 in
   the tool cache, a UTF-8 locale, an open-file limit of at least 65536, at
-  least 15000 MB of memory and 12000 MB available) and fails the boot on a
+  least 7500 MB of memory and 6000 MB available) and fails the boot on a
   mismatch. A snapshot baked before Node 22 was added fails it until re-baked.
 - **Permissions.** The GitHub App needs "Pull requests: read" on
   coding-workflows. Without it, every CI run falls back to hosted runners.
