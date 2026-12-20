@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/plan_base_ci_gate.sh:600-615 | severity=low | confidence=3\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: `_pipeline_wip_cap_security_followup` scans the whole issue body for `- Pull request:` candidate lines, including the model-written finding prose after `## Findings`. A matching line in that prose makes the candidate count reach 2, or makes the strict regex fail, so the check returns 1.\n  WHY: Both reviewers rated this NIT, which is mapped to low. A valid security follow-up then gets the normal cap decision and can be held again, which is the `followups_stalled` state this PR fixes. No log line tells this case apart from \"not a security follow-up\". The trusted header ends at `## Findings` (scripts/security_audit.sh:3755), and the parser ignores that boundary. anthropic_claude-opus-5_5 raised the same point only as a hardening suggestion, not as a finding.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Plan step 1 of the linked issue says to treat as never held \"an issue that has the `ai:security` label and a trusted `<!-- ai:security-finding:` first body line\". The PR summary comment also says \"a trusted first-line finding marker\".\n  expected_change_site: scripts/plan_base_ci_gate.sh, `_pipeline_wip_cap_security_followup` (lines 593-619); the callers `.github/workflows/plan.yml` line 4918 and `scripts/orchestrate_poll_process.sh` `_plan_wip_cap_gate` line 5670\n  confidence=3\n  flagged_by: [anthropic_claude-opus-5_5]\n  EVIDENCE: `_pipeline_wip_cap_security_followup` checks only the first-line prefix (`[[ \"${wsf_line}\" == \"<!-- ai:security-finding:\"* ]]`, line 604) and never checks the body's author. `plan_security_link` in scripts/orchestrate_lib.py (lines 6220-6224) requires `user.login == trusted_login`. The agents.d fragment and changelog drop the word \"trusted\". Severity is NIT: adding the label needs triage access, and the cap only controls throughput.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- TASK_GAP\n  Requirement: Plan step 1 says to treat as never held \"an issue that has the `ai:security` label and a trusted `<!-- ai:security-finding:` first body line\". The PR summary says \"a trusted first-line finding marker\".\n  Expected change site: scripts/plan_base_ci_gate.sh, `_pipeline_wip_cap_security_followup` (lines 593-619). The fix needs the issue author's login from the callers: `.github/workflows/plan.yml` line 4918 (`CURRENT_ISSUE_JSON`) and `scripts/orchestrate_poll_process.sh` `_plan_wip_cap_gate` line 5670 (the batched details map, which fetches `author { login }` at orchestrate_poll_process.sh line 30294).\n  Evidence of absence: The function checks only the prefix (`[[ \"${wsf_line}\" == \"<!-- ai:security-finding:\"* ]]`, line 604) and never the author. `plan_security_link` in scripts/orchestrate_lib.py (lines 6220-6224) requires `user.login == trusted_login`. The `ai:security` label is the only trust anchor. The fragment and changelog dropped \"trusted\" without a note. Impact is limited (triage access needed; the cap only controls throughput).\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 3\n- HARDENING (no severity stated): scripts/plan_base_ci_gate.sh `_pipeline_wip_cap_security_followup`, the while-read loop (lines 602-616). The `- Pull request:` count runs over the whole body, including the prose that security_audit.sh lines 3766-3783 put after `## Findings`. A second match makes the function fail closed, so the exemption silently stops working. Fix: add `[[ \"${wsf_line}\" == \"## Findings\"* ]] && break` before the candidate match, plus a test. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/plan_base_ci_gate.sh:600-615, especially the candidate-line scan at 607-613 | severity=NIT | confidence=3\n  PROBLEM: The parser scans the entire issue body for more \"- Pull request:\" lines, including finding text after \"## Findings\". The generator inserts uncensored multiline exploit-scenario and recommendation text there (`scripts/security_audit.sh:3778, 3782`), and its normalizer does not reject newlines (`scripts/security_audit.sh:2325-2326`).\n  WHY: A matching line in the generated text is counted as a second candidate and the helper returns 1. The valid follow-up then gets the normal cap decision and can be held.\n- HARDENING (no severity stated): scripts/plan_base_ci_gate.sh `_pipeline_wip_cap_security_followup`, lines 600-615. Stop scanning for candidate lines at \"## Findings\" and add a test with a matching line in finding text. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/plan_base_ci_gate.sh: `_pipeline_wip_cap_security_followup`, lines 600-615 (the while-read candidate scan); producer context scripts/security_audit.sh:3755-3783 | severity=NIT | confidence=3\n  PROBLEM: The `- Pull request:` candidate count (line 607-609) scans the entire body, including the model-written prose after `## Findings`. A line starting with `- Pull request:` there, whether it names a second number or does not match `#N`, sets the count to 2 or fails the strict regex, and the check returns 1. The exemption then never fires, and the issue is cap-held again (`followups_stalled`), with no distinguishing log line.\n  WHY: Recommendation text is free prose. For example, `- Pull request: #11140 already fixes this` makes `wsf_candidates` reach 2 at line 609. The trusted header is delimited by `## Findings` (security_audit.sh:3755), which the parser ignores.\n- TASK COMPLETENESS: NONE. All four plan items are delivered. The literal \"N is in PIPELINE_WIP_IN_FLIGHT_CACHE\" was superseded by clarify decision AD-1 (option A).\n- HARDENING 1 (no severity stated): scripts/plan_base_ci_gate.sh `_pipeline_wip_cap_security_followup`, label/format trust at lines 598-599. The check trusts only the `ai:security` label plus a body header. `plan_security_link` (scripts/orchestrate_lib.py:6200-6226) also requires the trusted login as author and a high/critical `- Severity:` line. The reviewer calls this per-spec because the cap is not an authorization boundary. Fix deferred: it needs a new author argument on plan.yml:4918 and orchestrate_poll_process.sh:25670.\n- HARDENING 2 (no severity stated): same function, before line 607. Add `[[ \"${wsf_line}\" == \"## Findings\"* ]] && break`, plus a test with a `- Pull request:` line after `## Findings`. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "2049955164738f110a79590123456e0c5197b3c6220c31dc2cd87463582a1b0f",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11611,
+    "run_id": "50685504547",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50685504547",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261220221738_f6965c3c27",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11611,
+    "run_id": "50685504547"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-20T22:17:38Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
