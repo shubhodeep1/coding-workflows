@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.7,
+  "details": "Recent fixes added priority-always-exempt from the WIP cap, treating superseded CI runs as non-blocking in the release gate, timeboxing apply-analysis stalls, and requeueing already-resolved dependency waits. Plans touching orchestration gates should enumerate edge states (superseded, already resolved, exempt, stalled) and keep the change local to the gate script and its heal or intake counterpart.",
+  "fingerprint": "04ba7f87699aa8781df6d4644d78d098402017e0a7180a996dc802bb42c27295",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "50589063271",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50589063271",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11079",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11292",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11400",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11447",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11540",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11469",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11472",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11475",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11541",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11564"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261220062650_92780af7f0",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Pipeline gating and liveness logic (WIP cap, release CI gate, stall timeboxes, follower freeze, dependency-wait requeue) is implemented in scripts/ with explicit exemption and superseded-run handling, and each fix is a narrow carve-out.",
+  "timestamps": {
+    "created_at": "2026-12-20T06:26:50Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
