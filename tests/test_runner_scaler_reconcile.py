@@ -1185,6 +1185,24 @@ def test_ci_parity_report_from_an_inherited_droplet_reroutes_an_admitted_run() -
 	assert restarted.ci_boot_failures == 0 and h.breaker.state == CLOSED
 
 
+def test_ci_parity_report_stored_before_the_first_post_restart_admission_creates_no_droplet() -> None:
+	# Issue #11568 review: the report lands before the restarted process admits
+	# the run; the pass that admits it must reroute it before any create.
+	h = _ci_harness(breaker_consecutive=1)
+	_ci_queue(h, 1, 2)
+	h.scaler.reconcile()
+	first = h.do.names()[0]
+	restarted = _restarted(h)
+	report = {"result": "boot_failed", "reason": "ci_parity_node_toolcache"}
+	assert restarted.handle_boot_report(first, boot_report_token("s", first), report) == (202, "recorded")
+	for job_id in (1, 2, 3, 4):
+		assert restarted.handle_event("workflow_job", _ci_event("queued", job_id)) == "queued"
+	before = h.do.names()
+	assert restarted.reconcile()["created"] == 0 and h.do.names() == before
+	assert h.outcomes("ci_rerouted") == [{"run": CI_RUN, "reason": "ci_parity_failed", "queued_jobs": 4}]
+	assert restarted.ci_boot_failures == 0 and h.breaker.state == CLOSED
+
+
 def test_ci_parity_report_from_an_inherited_droplet_leaves_an_unadmitted_run_alone() -> None:
 	h = _ci_harness()
 	_ci_queue(h, 1, 2)
