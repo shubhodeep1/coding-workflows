@@ -771,7 +771,9 @@ class Scaler:
 				self.ci_boot_failures += 1
 				self.ci_boot_failed_at = now
 				# Reroute only while no droplet of the run has booted: a run already
-				# running on healthy droplets keeps its job queued for a replacement.
+				# running on healthy droplets keeps its job queued for a replacement,
+				# which _reconcile_ci holds back during an active CI boot pause (the
+				# run is then rerouted as queue_timeout once its job is overdue).
 				run_state = self.ci_runs.get(ci_run) or {}
 				if not run_state.get("boot_seconds") and not run_state.get("booted"):
 					self._ci_reroute(ci_run, "boot_failed", 0, now)
@@ -1640,6 +1642,11 @@ class Scaler:
 			# replacement during an active CI boot pause; queue_timeout below then
 			# reroutes it once overdue instead of churning droplets until max_lifetime.
 			if self.ci_boot_failures >= CI_BOOT_FAILURE_LIMIT and now - self.ci_boot_failed_at < CI_BOOT_PAUSE_SECONDS:
+				# Logged once per run and pause, so a later queue_timeout reroute
+				# can be traced back to the pause.
+				if want > 0 and state.get("pause_hold_logged_at") != self.ci_boot_failed_at:
+					state["pause_hold_logged_at"] = self.ci_boot_failed_at
+					self.log("skipped", reason="ci_boot_paused", repo=self.ci_repo, run=run_id, wanted=want)
 				want = 0
 			while want > 0 and capacity > 0 and ci_remaining > 0 and (allowed is None or allowed > 0):
 				tracked_before = len(self.created)

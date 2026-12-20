@@ -1016,10 +1016,14 @@ def test_an_admitted_run_creates_no_replacement_during_a_ci_boot_pause_then_time
 	h.scaler.reconcile()
 	assert h.scaler.ci_boot_failures == rc.CI_BOOT_FAILURE_LIMIT and h.outcomes("ci_boot_paused")
 	assert h.do.names() == [] and not h.outcomes("ci_rerouted")
+	held = [fields for fields in h.outcomes("skipped") if fields.get("reason") == "ci_boot_paused"]
+	assert held == [{"reason": "ci_boot_paused", "repo": CI_REPO, "run": CI_RUN, "wanted": 1}]
 	h.clock.advance(h.config.ci_queue_fallback_minutes * 60 + 1)
 	h.scaler.reconcile()
 	assert h.do.names() == []
 	assert h.outcomes("ci_rerouted") == [{"run": CI_RUN, "reason": "queue_timeout", "queued_jobs": 1}]
+	# The hold is logged once per run and pause, not on every pass.
+	assert len([fields for fields in h.outcomes("skipped") if fields.get("reason") == "ci_boot_paused"]) == 1
 
 
 def test_a_droplet_inherited_from_before_a_restart_keeps_its_run_from_a_boot_failure_reroute() -> None:
