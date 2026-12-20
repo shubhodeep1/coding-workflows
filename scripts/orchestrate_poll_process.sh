@@ -41790,9 +41790,31 @@ ${_orch_extfin_validation_line}"
       # "Runtime validation failed", "Runtime validation harness error",
       # "Runtime validation infeasible", "Runtime validation found fixable issues",
       # or "Validate workflow failure").
-      VALIDATION_FAIL_BODY="$(echo "${COMMENTS}" | jq -r '
-        [.[] | select((.body // "") | test("## [❌🧪⚠️]+ (Runtime validation|Validate workflow failure)"))] | max_by([(.created_at // ""), ((.id // 0) | tonumber? // 0)]) | .body // ""
-      ')"
+      # Security-pass finding validation-failure-comment-author-unfiltered
+      # (raised on PR #11565, Refs #11560): only the pipeline's own login may
+      # supply this body, because its text picks the failure class
+      # (deterministic_* / harness_error) and becomes
+      # validation_failure_reason. validate_process.sh posts these comments
+      # through the pipeline login (signed job-token comments are rewritten to
+      # that login by the gh shim), same pattern as #11278. Called without a
+      # subshell so the unblock_trusted_login per-tick cache holds. If the
+      # login is unknown or the filter fails, fail closed to the generic reason.
+      VALIDATION_FAIL_BODY=""
+      unblock_trusted_login >/dev/null
+      if [ -z "${UNBLOCK_TRUSTED_LOGIN}" ]; then
+        echo "::warning::VALIDATION_FAIL_COMMENT_AUTHOR_FILTER tracking_issue=${TRACKING_NUM:-?} outcome=identity_unavailable" >&2
+      else
+        VALIDATION_FAIL_BODY="$(echo "${COMMENTS}" | jq -r --arg login "${UNBLOCK_TRUSTED_LOGIN}" '
+          [.[] | select((.user.login // "") == $login and ((.body // "") | test("## [❌🧪⚠️]+ (Runtime validation|Validate workflow failure)")))] | max_by([(.created_at // ""), ((.id // 0) | tonumber? // 0)]) | .body // ""
+        ' 2>/dev/null)" || {
+          VALIDATION_FAIL_BODY=""
+          echo "::warning::VALIDATION_FAIL_COMMENT_AUTHOR_FILTER tracking_issue=${TRACKING_NUM:-?} outcome=identity_unavailable reason=filter_failed" >&2
+        }
+        VALIDATION_FAIL_UNTRUSTED_COUNT="$(echo "${COMMENTS}" | jq -r --arg login "${UNBLOCK_TRUSTED_LOGIN}" '[.[]? | select((.user.login // "") != $login and ((.body // "") | test("## [❌🧪⚠️]+ (Runtime validation|Validate workflow failure)")))] | length' 2>/dev/null)" || VALIDATION_FAIL_UNTRUSTED_COUNT=0
+        if [[ "${VALIDATION_FAIL_UNTRUSTED_COUNT}" =~ ^[0-9]+$ ]] && [ "${VALIDATION_FAIL_UNTRUSTED_COUNT}" -gt 0 ]; then
+          echo "::warning::VALIDATION_FAIL_COMMENT_AUTHOR_FILTER tracking_issue=${TRACKING_NUM:-?} outcome=filtered ignored=${VALIDATION_FAIL_UNTRUSTED_COUNT}" >&2
+        fi
+      fi
       if [ -n "${VALIDATION_FAIL_BODY}" ] && [ "${VALIDATION_FAIL_BODY}" != "" ]; then
         mark_validation_failed "${VALIDATION_FAIL_BODY}"
       else
