@@ -4162,7 +4162,18 @@ _pr_final_ci_refused_base_update()
 #       <entry> is `dispatch` (from _pr_ensure_final_ci, before a dispatch)
 #       or `blocked_status` (from _pr_sync_merge_blocked_guard, when the only
 #       blocker is `<FINAL_CI_WIRING_STATUS_CONTEXT> (missing)`; it then also
-#       requires a `success` final CI run on the head).
+#       requires a `success` final CI run on the head) or
+#       `stall_final_ci_failed` (issue #11554: from invoke_stall_judge in
+#       scripts/orchestrate_poll_process.sh, after the branch listing showed a
+#       failed final CI run on the head; no runs read). For that entry the
+#       update marker's lead says the final CI failed under the branch's older
+#       workflow and carries `<!-- ai:final-ci-base-sync:v1 pr=<n> -->`, so
+#       the update counts in PR_BASE_SYNC_FINAL_CI_COUNT (the cap shared with
+#       the review sweep), and a refused update on an unmoved head posts a
+#       stall-worded note (held update_branch_refused; held head_moved and no
+#       note when one PR read shows the head moved): the first refusal per head carries
+#       reason=update_branch_failed, the second reason=update_branch_refused,
+#       so later calls hold as `recorded` before the lease.
 #       "Behind" means the base has commits to `.github/workflows/<file>`
 #       that the head lacks: the file is in the base-side file list of
 #       `compare/<head>...<base>`. A PR that edits the file itself is not
@@ -4214,7 +4225,8 @@ _pr_final_ci_refused_base_update()
 # _BASE_PATHS / _OUTCOME) covers this head and base; otherwise one
 # `GET compare/<head>...<base>`, plus, only when that compare lists 300+
 # files, one `GET commits?sha=<base>&path=<file>&per_page=1` and one
-# `GET compare/<that commit>...<head>`. `blocked_status` adds one
+# `GET compare/<that commit>...<head>` (`stall_final_ci_failed`: the same as
+# `dispatch`). `blocked_status` adds one
 # `GET actions/workflows/<file>/runs?head_sha=<head>&per_page=20` first. Only
 # when behind: one `GET user` and one paginated issue-comments read, the
 # lease gate's own calls, then the freshness update path's PUT, observe
@@ -4228,7 +4240,7 @@ _pr_final_ci_refused_base_update()
 # stays a final-CI sweep candidate pays the compare, `GET user` and comments
 # read again on each sweep tick (at most FINAL_CI_SWEEP_MAX_PER_TICK heads).
 # Log (one line per decision): `REVIEW_FINAL_CI_WIRING pr=<n> head=<sha>
-# entry=dispatch|blocked_status outcome=<word> reason=<token>`; on invalid
+# entry=dispatch|blocked_status|stall_final_ci_failed outcome=<word> reason=<token>`; on invalid
 # input `pr=`, `head=` and `entry=` may read `invalid`
 # (outcome=unknown reason=invalid_input).
 _pr_final_ci_wiring_enabled()
@@ -4308,10 +4320,10 @@ _pr_final_ci_wiring_behind_update()
 		|| ! [[ "${wiring_wf}" =~ ^[A-Za-z0-9._-]+\.ya?ml$ ]] \
 		|| ! [[ "${repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || [[ "${repo}" == *..* ]] \
 		|| ! [[ "${wiring_base}" =~ ^[A-Za-z0-9._/-]+$ ]] || [[ "${wiring_base}" == *..* ]] || [[ "${wiring_base}" == -* ]] \
-		|| { [ "${wiring_entry}" != "dispatch" ] && [ "${wiring_entry}" != "blocked_status" ]; }; then
+		|| { [ "${wiring_entry}" != "dispatch" ] && [ "${wiring_entry}" != "blocked_status" ] && [ "${wiring_entry}" != "stall_final_ci_failed" ]; }; then
 		[[ "${wiring_head}" =~ ^[0-9a-f]{40}$ ]] || wiring_head="invalid"
 		[[ "${wiring_pr}" =~ ^[1-9][0-9]*$ ]] || wiring_pr="invalid"
-		[ "${wiring_entry}" = "dispatch" ] || [ "${wiring_entry}" = "blocked_status" ] || wiring_entry="invalid"
+		[ "${wiring_entry}" = "dispatch" ] || [ "${wiring_entry}" = "blocked_status" ] || [ "${wiring_entry}" = "stall_final_ci_failed" ] || wiring_entry="invalid"
 		_pr_final_ci_wiring_log unknown invalid_input
 		return 0
 	fi
@@ -4465,6 +4477,40 @@ _pr_final_ci_wiring_behind_update()
 	# workflow checked. A set-but-empty value (final CI off) stays empty.
 	local REVIEW_FINAL_CI_WORKFLOW="${REVIEW_FINAL_CI_WORKFLOW-${wiring_wf}}"
 	if ! _pr_base_sync_for_fresh_ci "${wiring_pr}" "${wiring_head}"; then
+		if [ "${wiring_entry}" = "stall_final_ci_failed" ]; then
+			# Issue #11554: the "Final CI held ... not started" notes do not fit a
+			# head whose final CI already ran and failed, so this entry posts its
+			# own wording, with the same once-per-head markers: the first
+			# refusal posts the retry note (update_branch_failed), the second
+			# the hold (update_branch_refused), so _pr_final_ci_wiring_note_seen
+			# stops later calls before the lease (at most two lease takes per
+			# head). The stall judge decides the refused update meanwhile.
+			local wiring_stall_reason="update_branch_failed" wiring_stall_after_head=""
+			[ "${wiring_seen_rc}" -eq 3 ] && wiring_stall_reason="update_branch_refused"
+			if [ "${wiring_seen_rc}" -eq 1 ] || [ "${wiring_seen_rc}" -eq 3 ]; then
+				# One PR read, only before a note would be posted, as the dispatch
+				# path: a head another caller already moved records nothing.
+				wiring_stall_after_head="$(gh_retry _safe_gh_jq "repos/${repo}/pulls/${wiring_pr}" 2>/dev/null \
+					| jq -r 'if type == "object" then (.head.sha // "") else "" end' 2>/dev/null | tail -n1)"
+				if [[ "${wiring_stall_after_head}" =~ ^[0-9a-f]{40}$ ]] && [ "${wiring_stall_after_head}" != "${wiring_head}" ]; then
+					_pr_final_ci_wiring_log held head_moved
+					return 0
+				fi
+				[[ "${wiring_stall_after_head}" =~ ^[0-9a-f]{40}$ ]] \
+					|| echo "::warning::REVIEW_FINAL_CI_WIRING pr=${wiring_pr} head=${wiring_head} headcheck=unreadable (the refusal note posts without a confirmed head check)"
+				# shellcheck disable=SC2016  # Markdown backticks, not expansions
+				wiring_body="$(printf '**Branch update refused after a failed final CI**\n\nThe final CI run on head `%s` failed under this branch'"'"'s older `%s`, and `%s` has commits to that file that this branch lacks. GitHub refused to update the branch from `%s` (for example because of a merge conflict). The stall check tries the update at most twice per head; update the branch from `%s` (resolving any conflict) so the final CI tests the current workflow.\n\n<!-- ai:final-ci-wiring-behind:v1 pr=%s head=%s reason=%s -->' \
+					"${wiring_head}" "${wiring_path}" "${wiring_base}" "${wiring_base}" "${wiring_base}" "${wiring_pr}" "${wiring_head}" "${wiring_stall_reason}")"
+				# One attempt only: a retried POST whose first response was lost
+				# would post a duplicate.
+				_safe_gh_jq -X POST "repos/${repo}/issues/${wiring_pr}/comments" -f "body=${wiring_body}" >/dev/null 2>&1 \
+					|| echo "::warning::REVIEW_FINAL_CI_WIRING pr=${wiring_pr} head=${wiring_head} comment=post_failed (the next call tries the update again)"
+			else
+				echo "::warning::REVIEW_FINAL_CI_WIRING pr=${wiring_pr} head=${wiring_head} comment=skipped reason=notes_unreadable (the branch update was refused; the next call tries again)"
+			fi
+			_pr_final_ci_wiring_log held update_branch_refused
+			return 0
+		fi
 		if [ "${wiring_seen_rc}" -eq 1 ] || [ "${wiring_seen_rc}" -eq 3 ]; then
 			# One PR read, only before a note would be posted: a head that
 			# moved (another caller updated the branch) records nothing. The
@@ -4517,8 +4563,18 @@ _pr_final_ci_wiring_behind_update()
 		if _pr_base_sync_count "${wiring_pr}"; then
 			wiring_sync_number=$(( PR_BASE_SYNC_COUNT + 1 ))
 		fi
+		local wiring_lead=""
 		# shellcheck disable=SC2016  # Markdown backticks, not expansions
-		PR_BASE_SYNC_MARKER_LEAD="$(printf 'This branch'"'"'s `%s` lacks commits that `%s` (%s commit(s) ahead) made to it. The final CI run that the merge requires runs the branch'"'"'s copy of that workflow with the scripts from `%s`, so on the old head it would fail or never report its result.' "${wiring_path}" "${wiring_base}" "${wiring_behind_by:-?}" "${wiring_base}")" \
+		wiring_lead="$(printf 'This branch'"'"'s `%s` lacks commits that `%s` (%s commit(s) ahead) made to it. The final CI run that the merge requires runs the branch'"'"'s copy of that workflow with the scripts from `%s`, so on the old head it would fail or never report its result.' "${wiring_path}" "${wiring_base}" "${wiring_behind_by:-?}" "${wiring_base}")"
+		if [ "${wiring_entry}" = "stall_final_ci_failed" ]; then
+			# Issue #11554: the stall path's update follows a failed final CI, so
+			# it carries the review sweep's final-ci-base-sync tag and counts
+			# against the shared FINAL_CI_SWEEP_BASE_SYNC_MAX cap
+			# (_pr_base_sync_count's PR_BASE_SYNC_FINAL_CI_COUNT).
+			# shellcheck disable=SC2016  # Markdown backticks, not expansions
+			wiring_lead="$(printf 'The final CI run on this head failed under the branch'"'"'s older `%s`; `%s` (%s commit(s) ahead) changed it since, so the run tested the base'"'"'s scripts against the old workflow steps. The branch now carries the current base and the final CI run tests that combination. <!-- ai:final-ci-base-sync:v1 pr=%s -->' "${wiring_path}" "${wiring_base}" "${wiring_behind_by:-?}" "${wiring_pr}")"
+		fi
+		PR_BASE_SYNC_MARKER_LEAD="${wiring_lead}" \
 			_pr_base_sync_marker_post "${wiring_pr}" "${wiring_head}" "${wiring_sync_number}" "${MERGE_BASE_FRESHNESS_MAX_SYNCS:-2}" \
 			"${PR_BASE_SYNC_BASE_SHA}" "${PR_BASE_SYNC_MERGE_SHA}"
 		_pr_base_sync_dispatch_final_ci "${wiring_pr}" "${wiring_head}" "${PR_BASE_SYNC_MERGE_SHA}"

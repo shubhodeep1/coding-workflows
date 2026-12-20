@@ -69,7 +69,9 @@ BOOT_REPORT_TOKEN="__BOOT_REPORT_TOKEN__"
 # Droplet profile (issue #11421): the scaler writes `ci` for a droplet that
 # serves coding-workflows' own final CI (label do-runner-ci-<run id>) and
 # `consumer` otherwise. Any value other than `ci` (also the unreplaced
-# placeholder a bake or verify render leaves) means consumer.
+# placeholder a bake or fingerprint render leaves) means consumer. The rebake
+# verify render writes `ci` (issue #11568), so a snapshot that cannot serve CI
+# is never promoted.
 RUNNER_PROFILE="__RUNNER_PROFILE__"
 # CI parity with GitHub's hosted ubuntu-26.04 runner, checked only under the
 # ci profile (ci_parity_check). Hosted ubuntu-26.04 ships Python 3.14 as
@@ -95,6 +97,10 @@ CI_PARITY_NODE_SERIES="22"
 # leaves headroom for the droplet's Docker daemon and page cache. No per-run hosted baseline is recorded yet:
 # CI_RUN_TIMING's rollout comparison (R6) is where a drift shows up.
 CI_PARITY_MIN_AVAIL_MB=6000
+# Issue #11568: only rebake_render.py's verify tail sets this to 1. The memory
+# floors measure the droplet size, not the image, and the verify droplet runs
+# on the bake size; every droplet the scaler boots keeps this 0 and checks them.
+CI_PARITY_SKIP_MEMORY=0
 RUN_LOG="/var/log/runner-run.log"
 BAKE_MARKER="/etc/runner-boot-baked"
 # The tool cache GitHub-hosted runners use. actions/python-versions builds link
@@ -476,9 +482,12 @@ bake()
 ci_parity_check()
 {
 	# Issue #11421: a ci-profile droplet must match the hosted image the routed
-	# ci.yml jobs were written for. A mismatch fails the boot. CI boot failures
-	# never feed the shared breaker: the scaler reroutes the run to GitHub-hosted
-	# runners, and pauses CI admission after CI_BOOT_FAILURE_LIMIT in a row.
+	# ci.yml jobs were written for. A mismatch fails the boot as a CI boot
+	# failure (issue #11568): the scaler reroutes the run to GitHub-hosted
+	# runners and, after RUNNER_SCALER_CI_BOOT_FAILURE_LIMIT in a row, pauses CI
+	# admission; it never feeds the consumer circuit breaker. The rebake verify
+	# runs the image checks here, with the memory floors skipped
+	# (CI_PARITY_SKIP_MEMORY).
 	local series nofile mem_mb avail_mb node_bin node_version
 	series="$(python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2> /dev/null || true)"
 	[ "${series}" = "${CI_PARITY_PYTHON_SERIES}" ] || fail_boot ci_parity_python
@@ -503,10 +512,15 @@ ci_parity_check()
 		|| ulimit -HSn "${CI_PARITY_MIN_NOFILE}" 2> /dev/null || ulimit -n "${CI_PARITY_MIN_NOFILE}" 2> /dev/null || true
 	nofile="$(runuser -u "${RUNNER_USER}" -- bash -c 'ulimit -n' 2> /dev/null || true)"
 	[ "${nofile}" = "unlimited" ] || { [[ "${nofile}" =~ ^[0-9]+$ ]] && [ "${nofile}" -ge "${CI_PARITY_MIN_NOFILE}" ]; } || { console "outcome=ci_parity_nofile runner=${nofile:-none} root=$(ulimit -n) root_hard=$(ulimit -Hn)"; fail_boot ci_parity_nofile; }
-	mem_mb="$(awk '/^MemTotal:/ { print int($2 / 1024) }' /proc/meminfo 2> /dev/null || true)"
-	[[ "${mem_mb}" =~ ^[0-9]+$ ]] && [ "${mem_mb}" -ge "${CI_PARITY_MIN_MEM_MB}" ] || fail_boot ci_parity_memory
-	avail_mb="$(awk '/^MemAvailable:/ { print int($2 / 1024) }' /proc/meminfo 2> /dev/null || true)"
-	[[ "${avail_mb}" =~ ^[0-9]+$ ]] && [ "${avail_mb}" -ge "${CI_PARITY_MIN_AVAIL_MB}" ] || fail_boot ci_parity_memory_available
+	if [ "${CI_PARITY_SKIP_MEMORY:-0}" != "1" ]; then
+		mem_mb="$(awk '/^MemTotal:/ { print int($2 / 1024) }' /proc/meminfo 2> /dev/null || true)"
+		[[ "${mem_mb}" =~ ^[0-9]+$ ]] && [ "${mem_mb}" -ge "${CI_PARITY_MIN_MEM_MB}" ] || fail_boot ci_parity_memory
+		avail_mb="$(awk '/^MemAvailable:/ { print int($2 / 1024) }' /proc/meminfo 2> /dev/null || true)"
+		[[ "${avail_mb}" =~ ^[0-9]+$ ]] && [ "${avail_mb}" -ge "${CI_PARITY_MIN_AVAIL_MB}" ] || fail_boot ci_parity_memory_available
+	else
+		mem_mb=skipped
+		avail_mb=skipped
+	fi
 	console "outcome=ci_parity_passed python=${series} node=${node_version} nofile=${nofile} mem_mb=${mem_mb} avail_mb=${avail_mb}"
 }
 
