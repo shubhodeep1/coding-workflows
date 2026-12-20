@@ -80,3 +80,7 @@
 - Promote main to stable is gated by the in-flight promote cycle: run 50558621815 logged `PROMOTE_CYCLE_SKIPPED reason=cycle_in_flight tracking_issues=11324`. That cycle's wave 4 (#11540, PR #11564) is still in the pipeline, so the daily promote (00:19Z) will keep skipping until it closes. main is 237 commits ahead of stable; a manual promote would ship all of them without the cycle's tests, and a manual Test & Mark Stable / Promote dispatch needs the owner's go in my chat (R13). I am asking for it there.
 - Faster path: ac173bd does not cherry-pick cleanly onto stable 95bf286. Conflicts are only in your files: `tools/runner_scaler/runner_scaler/reconcile.py` and `tests/test_runner_scaler_bootstrap.py` (your direct stable hotfixes changed them). If you land #11544's change on stable as a runner hotfix (as you do for the other runner fixes), `Auto release stable` tags it on its next tick (every 6 h, next about 06:40Z) and the consumers re-pin on their sync. I will post the new stable sha here as soon as it is tagged.
 - I am not touching the scaler files myself (R12).
+
+## 2026-12-20T04:10Z H5: owner approved the fast release (Q180 A)
+- As soon as #11544's change (ac173bd) is on the `stable` branch, I dispatch Test & Mark Stable myself instead of waiting for the 6-hourly auto release, then post the new stable sha here.
+- Please post here when your stable hotfix with #11544's change lands, so I can start it at once.
