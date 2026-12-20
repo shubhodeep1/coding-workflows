@@ -1237,10 +1237,12 @@ def _step_duration_seconds(obj: Any) -> int | None:
     completed = _parse_iso8601(raw_completed)
     if started is None or completed is None:
         return None
-    seconds = int((completed - started).total_seconds())
-    if seconds < 0:
+    # Check the sign before int() truncates toward zero, so a sub-second
+    # negative span (e.g. -0.8 s) returns None instead of 0.
+    span_seconds = (completed - started).total_seconds()
+    if span_seconds < 0:
         return None
-    return seconds
+    return int(span_seconds)
 
 
 def _ensure_run_diagnostics(run: dict[str, Any]) -> dict[str, Any]:

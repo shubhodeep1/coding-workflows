@@ -4953,6 +4953,7 @@ def test_step_duration_seconds_parses_and_rejects():
 	assert duration({"started_at": "", "completed_at": "2026-04-10T10:01:30Z"}) is None
 	assert duration({"started_at": "not-a-time", "completed_at": "2026-04-10T10:01:30Z"}) is None
 	assert duration({"started_at": "2026-04-10T10:01:30Z", "completed_at": "2026-04-10T10:00:00Z"}) is None
+	assert duration({"started_at": "2026-04-10T10:00:00.800Z", "completed_at": "2026-04-10T10:00:00Z"}) is None
 	assert duration(None) is None
 	assert duration("2026-04-10T10:00:00Z") is None
 	assert duration([]) is None
