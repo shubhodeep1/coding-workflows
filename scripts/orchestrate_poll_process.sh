@@ -26150,6 +26150,30 @@ _stall_retrigger_review_rearm_marker()
 	return 0
 }
 
+# Issue #11534 (follow-up to #11415): the stall-recovery empty-commit fallbacks
+# (managed execute_stall_recovery_action and run_standalone_stall_recovery)
+# push `HEAD:${head_ref}`; a PR whose head is `stable` would get a pipeline
+# commit straight onto `stable` with no pull request. Returns 0 when the push
+# may go ahead, 1 (after STABLE_DIRECT_PUSH_REFUSED source=stall_recovery) for
+# a `stable` destination. Uses stable_direct_push_guard (gh_helpers.sh) when it
+# is loaded, else the same inline refusal the other call sites use (fail
+# closed). Callers skip the push and continue the tick; no API calls.
+_stall_recovery_stable_push_allowed()
+{
+	if declare -F stable_direct_push_guard >/dev/null 2>&1; then
+		stable_direct_push_guard stall_recovery "${1:-}"
+		return $?
+	fi
+	case "${1:-}" in
+		stable|refs/heads/stable)
+			echo "STABLE_DIRECT_PUSH_REFUSED source=stall_recovery ref=refs/heads/stable"
+			echo "::error::STABLE_DIRECT_PUSH_REFUSED source=stall_recovery: pipeline phases never push to stable directly; open a PR into stable instead."
+			return 1
+			;;
+	esac
+	return 0
+}
+
 # Issue #10503: the settling guard of the standalone retrigger_review arm
 # (run_standalone_stall_recovery). The poller re-dispatched a review for PR
 # #10462 whose review had just passed and whose single-issue security audit was
@@ -27009,7 +27033,10 @@ STALL_EOF
           fi
           # Stage the empty-commit fallback stopped at, for the skip line.
           local _rtr_push_fail_stage="fetch"
-          if git fetch origin "+refs/heads/${head_ref}:refs/remotes/origin/${head_ref}" 2>/dev/null; then
+          # Issue #11534: never push the empty commit onto `stable`.
+          if ! _stall_recovery_stable_push_allowed "${head_ref}"; then
+            _rtr_push_fail_stage="stable_refused"
+          elif git fetch origin "+refs/heads/${head_ref}:refs/remotes/origin/${head_ref}" 2>/dev/null; then
             _rtr_origin_head_sha="$(git rev-parse --verify "refs/remotes/origin/${head_ref}" 2>/dev/null || echo "")"
             if [[ "${_rtr_head_sha}" =~ ^[0-9a-f]{40}$ ]] && [[ "${_rtr_origin_head_sha}" =~ ^[0-9a-f]{40}$ ]] && \
                [ "${_rtr_origin_head_sha}" != "${_rtr_head_sha}" ]; then
@@ -38282,7 +38309,11 @@ STALL_EOF
               else
                 echo "  [standalone-stall] Issue #${issue_num} PR #${pr_num} dispatch helper returned rc=${_std_rtr_dispatch_rc}; falling back to empty-commit push."
               fi
+              # Issue #11534: never push the empty commit onto `stable`.
               if [ "${_std_rtr_dispatch_rc}" -ne 0 ] && [ "${_std_rtr_dispatch_rc}" -ne 2 ] \
+                && ! _stall_recovery_stable_push_allowed "${head_ref}"; then
+                _std_rtr_push_fail_stage="stable_refused"
+              elif [ "${_std_rtr_dispatch_rc}" -ne 0 ] && [ "${_std_rtr_dispatch_rc}" -ne 2 ] \
                 && git fetch origin "+refs/heads/${head_ref}:refs/remotes/origin/${head_ref}" 2>/dev/null; then
                 _std_rtr_origin_head_sha="$(git rev-parse --verify "refs/remotes/origin/${head_ref}" 2>/dev/null || echo "")"
                 if [[ "${head_sha}" =~ ^[0-9a-f]{40}$ ]] && [[ "${_std_rtr_origin_head_sha}" =~ ^[0-9a-f]{40}$ ]] && \

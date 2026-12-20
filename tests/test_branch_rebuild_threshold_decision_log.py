@@ -96,8 +96,11 @@ def test_bait_injection_drops_blob_content() -> None:
     assert "BLOB_CONTENT" not in step_run
     assert "Fetching current canary blob" not in stable_text
     assert "BLOB_CONTENT" not in stable_text
-    # The separate, used WAVE_COUNT elsewhere in the file must survive.
-    assert "WAVE_COUNT" in stable_text
+    # The separate, used WAVE_COUNT elsewhere in the gate must survive; the
+    # step bodies moved to scripts/ (#11167) are inlined again to look for it.
+    from review_autofix_step_scripts import expanded_test_and_mark_stable_text
+
+    assert "WAVE_COUNT" in expanded_test_and_mark_stable_text()
 
 
 def test_agents_fragment_registers_log_prefix() -> None:

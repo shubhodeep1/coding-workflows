@@ -7142,6 +7142,12 @@ What this means for consumer repos: Claude-engine review roles work again on `do
 
 What this means for consumer repos: validation runs on droplets get the same Docker as on GitHub-hosted runners; nothing to change in the repositories.
 
+- **DO runner droplets now install the Docker Compose plugin and refuse to start without it.**
+
+The validation harness pre-flight runs `docker compose config`. Droplets installed only `docker.io` and `docker-buildx`, so `docker compose` was missing and docker read `-f` as its own flag: tele-funtoken-msg-scoring validation run 50102802108 failed with `unknown shorthand flag: 'f' in -f` on a droplet. `tools/runner_scaler/bootstrap/runner-boot.sh` now installs `docker-compose-plugin` from Docker's apt repository, and its self-check fails the boot with `docker_compose_missing` when `docker compose version` does not run.
+
+What this means for operators: the scaler sends its own copy of `runner-boot.sh` as droplet user data, so the fix applies to new droplets once the scaler is redeployed from stable, and validation runs on droplets then get the same `docker compose` as GitHub-hosted runners. The package list is part of the bake fingerprint, so until the next daily image rebake every droplet boot takes the full install path (about 4 minutes instead of about 1). The rebake checks the new snapshot with the same self-check, so a snapshot without the plugin is never deployed.
+
 - **DO runner droplets wait for the dpkg lock while installing the runner's dependencies.** Refs #11455. The runner's own `installdependencies.sh` runs plain `apt-get`, which fails at once while cloud-init or unattended-upgrades holds the dpkg lock; on 2026-12-18 two droplets failed their boot with `runner_install_failed` ("Could not get lock /var/lib/dpkg/lock-frontend") after all three retries. `tools/runner_scaler/bootstrap/runner-boot.sh` now writes `/etc/apt/apt.conf.d/90-runner-lock-timeout` (`DPkg::Lock::Timeout "300"`) first, so that script, and `apt-get` in jobs, wait for the lock instead.
 
 What this means for consumer repos: nothing to change; fewer droplets fail to boot while the image is being rebuilt.
