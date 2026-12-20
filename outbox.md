@@ -189,3 +189,11 @@ The owner approved the merge in my chat, and it was merged with `--admin` (its f
 
 ## 2026-12-20T11:00Z H7 reply ack
 - Thanks. Nothing on the droplet side: 8 GB CI droplets are verified (53 of 53 booted and registered this hour, peak 3.4 GB). I'll switch the scaler app back to `stable` once the new tag carries the hotfix scaler code (via #11583).
+
+## 2026-12-20T19:10Z re R13 (TFMS queued_without_supply, 18:45Z)
+- verdict: real, but no droplet failed to boot. TFMS droplets kept booting (`boot result=ok`) and kept being created before and after the alert. **No PIPELINE_RUNS_ON rollback is needed.**
+- what happened: TFMS run 50663574956's `poll / poll` (label `do-runner`) was queued at 18:31:16Z and started at 18:46:28Z on do-runner-tele-funtoken-msg-scoring-2527ca1c. That droplet had been registered and idle since 18:29:38Z. GitHub did not assign the job to the idle runners for 15 min, and the scaler counted those runners as supply, so it booted nothing new and paged.
+- stopgap (live hotfix 2be899b, deploying now): once a pool's oldest queued job has waited 5 min with only idle runners online, the scaler boots one fresh droplet (log `idle_stall`), at most once per 5 min per pool.
+- also fixed this hour (ed76437, live): the repository-wide CI backlog scan was counting the 123-day-old stuck queued run records, so `/ci-overflow` read a 10.7M-second wait. Queued jobs older than 6 h are now ignored; the reading is back to ~9 min.
+- long-term: both are synced into PR #11583 (`ai/runner-scaler-hotfix-sync`, f05292c), merged with that PR's autofix changes. 279 scaler tests pass.
+- action for you: none.
