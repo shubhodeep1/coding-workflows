@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding): tests/test_orchestrator_judges_claude_engine.py | test_poller_prepare_failure_prints_stderr_tail, failing_prepare stub | HARDENING_RISK_SCORE: 1\n  ISSUE: the stub's last stderr line ends with a newline, so no test covers a stderr whose last line has none (the case the last run targeted).\n  FIX: add one parametrised variant whose final printf leaves out the trailing \\n, and assert \"\\n::endgroup::\" is in proc.stderr (estimated 4 lines).\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding): tests/test_orchestrator_judges_claude_engine.py | `test_poller_prepare_failure_prints_stderr_tail`, the `failing_prepare` stub | HARDENING_RISK_SCORE: 1\n  ISSUE: its last `printf` ends with `\\n`, so the unterminated-last-line case that the `$a\\` fix handles is not exercised; removing `-e '$a\\'` later would not fail any test.\n  FIX: add one case whose final stderr line has no trailing newline, and assert that `\"\\n::endgroup::\"` is in `proc.stderr` (estimated 4 lines).\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding): tests/test_orchestrator_judges_claude_engine.py | lines 515-520 | HARDENING_RISK_SCORE: 1\n  ISSUE: The regression test's stderr fixture ends with a newline, so it does not exercise the no-final-newline case handled by the latest `sed` change.\n  FIX: Add a fixture variant whose final stderr line has no trailing newline, and assert `::endgroup::` starts on a new line (estimated 4 lines).\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- OBSERVATION (explicitly not a finding): the comment at scripts/orchestrate_poll_process.sh:1280-1281 says \"same sanitiser as security_pass_report_audit_stderr\", but that function (line 9189) does not have the new `-e '$a\\'`, so the two are no longer byte-identical; comment drift only.\n- HARDENING_SUGGESTION (not a finding): tests/test_orchestrator_judges_claude_engine.py | test_poller_prepare_failure_prints_stderr_tail, the failing_prepare stub (lines 515-521) | HARDENING_RISK_SCORE: 1\n  ISSUE: the stub's last printf ends with \"\\n\", so the stderr-tail-without-trailing-newline case is never exercised; removing `-e '$a\\'` later would not fail any test.\n  FIX: add a parametrised variant whose final printf omits the trailing \"\\n\", and assert `::endgroup::` still appears on its own line in proc.stderr (estimated 4 lines).\n- HARDENING_SUGGESTION (not a finding): scripts/orchestrate_poll_process.sh | security_pass_report_audit_stderr, line 9189 | HARDENING_RISK_SCORE: 1\n  ISSUE: the sibling sanitiser has the same unterminated-final-line behaviour the last run fixed at line 1283; if the security-audit stderr's last line lacks a newline, the `| ` tail runs into `::endgroup::`.\n  FIX: add `-e '$a\\'` to the sed at line 9189, mirroring line 1283 (optional; pre-existing and outside the last-run hunk; estimated 1 line).\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "5fdd8009484e66f21292416880471008a591a8620f60aef33eb163b7339468ba",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11565,
+    "run_id": "50592972739",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50592972739",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261220073555_cf3f51cd8c",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11565,
+    "run_id": "50592972739"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 0 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-20T07:35:55Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
