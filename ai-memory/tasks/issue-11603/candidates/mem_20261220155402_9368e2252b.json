@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\nQ2: A\n\nRATIONALE:\nQ1: The waiting step is the whole problem. In run 50619055491, \"Verify CI passed on source branch\" used 30m00s of validate's 34m29s, which is the full default `RELEASE_CI_GATE_WAIT_SECS` of 1800. That step is a bounded wait on `CI / lint`, not test work, so it can run alongside the test jobs that take hours. It can move with its exact name: `scripts/workflow_failure_heal_intake.sh:2278-2281` matches this gate by step name only, not by job. The release still fails closed because `validate` keeps a re-check that does not wait. B would hide a real 77%-of-timeout job, C would make releases fail early more often, and D leaves the recurring alert unfixed.\nQ2: Only `validate` was flagged. The release job's \"Require CI / lint success on the tested commit\" step is the last re-gate on the commit it tags, and `test-and-mark-stable.yml:5106-5109` says the release gates in both jobs. Removing its wait would weaken that fail-closed design.\n\nEXECUTION PLAN (required for any non-letter decision):\nQ1:\n  strategy: derive_from_repo\n  inputs:\n    - .github/workflows/test-and-mark-stable.yml. The `validate` job is at lines 5001-5157. Its comment on the 45-minute timeout is at 5014-5018 and its permissions are at 5021-5024. The gate step is at 5110-5145 and its comment block at 5099-5109. The `validate-scripts` job is at 1817-2250 (`strategy.matrix.leg: [orchestrate-poll, unit-tests]`, `timeout-minutes: 135`, needs `[source, resolve-version]`, no job-level `permissions:`, so it inherits the workflow-level block at 157-163, which has no `checks: read`).\n    - scripts/release_ci_gate.sh. Its behaviour is unchanged; `RELEASE_CI_GATE_WAIT_SECS=0` already means \"check once, do not wait\", as the gate_only path at 5125-5126 shows.\n    - scripts/workflow_failure_heal_intake.sh:2270-2283. It matches the step name exactly, so the name must not change.\n    - tests/test_release_validate_ci_gate.py (`VALIDATE_STEPS[TAMS] = \"Verify CI passed on source branch\"`) and tests/test_workflow_failure_heal.py. Both reference the step name.\n  steps:\n    - Copy the \"Verify CI passed on source branch\" step (lines 5110-5145) into `validate-scripts`. Keep its exact name, its `env:` block (`GH_TOKEN: github.token`, `GH_CALL_COUNTER_TOKEN_KIND`, `SOURCE_BRANCH: needs.source.outputs.branch`, `GATE_REPO`, `GATE_ONLY`, `RELEASE_CI_GATE_WAIT_SECS || '1800'`, `RELEASE_CI_GATE_POLL_SECS || '30'`) and its body. Add `if: matrix.leg == 'orchestrate-poll'` and make it the last step of the leg, after the leg's test steps. Then `CI / lint` usually finishes before the step runs and the wait is close to zero. The orchestrate-poll leg had the most headroom of the two in the measured run (78m40s). In the worst case the wait adds up to 30 minutes, about 100 of 135 minutes even on the slowest recorded leg (70.5 min).\n    - Give `validate-scripts` a job-level `permissions:` block. It must keep every scope the job inherits today and add `checks: read`. Audit the job's steps before narrowing anything; if unsure, copy the workflow-level scopes (`contents`, `actions: read`, `pull-requests: read`, `issues: read`) and add `checks: read`. Never widen a write scope.\n    - In `validate`, keep the step named \"Verify CI passed on source branch\" as a check that does not wait. Set `RELEASE_CI_GATE_WAIT_SECS: '0'` in its env instead of the repository variable, and leave the rest of the body unchanged, including the gate_only advisory branch and the fail-closed exit when the script is missing. If `CI / lint` is anything other than completed/success on the SHA by then, the job still fails closed.\n    - Leave `validate`'s `timeout-minutes: 45` as it is (do not raise it). Rewrite the comment at 5014-5017 and the step comment at 5099-5109. They should say the bounded wait now runs in the orchestrate-poll leg of `validate-scripts`, that `validate` re-checks without waiting, and that the release job still re-gates. Name this issue as the reason. Also update the 75%-headroom note in the `validate-scripts` comment block.\n    - Leave the release job's step \"Require CI / lint success on the tested commit\" (around line 5391) and its `timeout-minutes: 50` unchanged.\n    - Extend tests/test_release_validate_ci_gate.py for test-and-mark-stable. It should assert that the step name appears in `validate-scripts` with `if: matrix.leg == 'orchestrate-poll'` and the repo-variable wait default, that `validate-scripts` permissions include `checks: read`, that `validate`'s step pins `RELEASE_CI_GATE_WAIT_SECS` to `'0'`, and that the release job's gate is unchanged. Keep the mark-stable.yml assertions as they are, and check that tests/test_workflow_failure_heal.py still passes without edits.\n    - Add a changelog.d entry and an agents.d fragment (for example `agents.d/<issue>-release-validate-ci-gate-early-wait.md`, section \"Workflow architecture\") describing where the wait moved. Do not edit agents.md directly. Run `wc -c` on the workflow file to confirm it stays under 480,000 bytes; if it does not, move the duplicated step body into a `scripts/` helper with the same behaviour.\n  replaces_acceptance_criterion: none. The issue's own \"move them, unchanged, to the gate job with the most headroom\" option is applied. The target is `validate-scripts` and not `orphan-workflows-test`, because `validate` accepts a skipped result from that job and from every other job with more headroom, so a gate placed there could be skipped. `validate-scripts` must succeed.\n  equivalence_argument: The same script, wait bound and fail-closed outcomes still run on the same `github.sha` before anything is tagged. `validate` cannot start unless `validate-scripts` succeeded, which includes the gate. `validate` and `release` each re-check, so a CI result that changes later is still caught. Only the wait's position moves: it now sits inside a job that runs in parallel instead of inside `validate`'s 45-minute budget.\n  reversibility: Removing the copied step from `validate-scripts` and dropping the `'0'` override in `validate` restores today's behaviour exactly. The repository variables `RELEASE_CI_GATE_WAIT_SECS` and `RELEASE_CI_GATE_POLL_SECS` keep their names and defaults.",
+  "fingerprint": "c1902373f10d25743eda409c5acc040d4b0df4941e2e36521359163da45623c7",
+  "lineage": {
+    "issue_number": 11603,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "50645960199",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50645960199",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11603"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261220155402_9368e2252b",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11603,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "50645960199"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #11603",
+  "timestamps": {
+    "created_at": "2026-12-20T15:54:02Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
