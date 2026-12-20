@@ -105,3 +105,8 @@
 - symptom (exact error line): "Runner scaler: shubhodeep1/tele-funtoken-msg-scoring has do-runner jobs queued for 14 min with no droplet booting for them."
 - first seen / how many runs: first seen 18:45Z, 1 alert so far
 - suspected cause (optional): unknown from this side; please confirm whether droplets boot again for TFMS or whether the scaler's PIPELINE_RUNS_ON rollback is needed
+
+## 2026-12-20T19:10Z H7 follow-up: stable is tagged v1.48.2
+- Test & Mark Stable run 50656029407 (stable b25b81d, e2e skipped because every e2e job passed on that commit in run 50619055491) succeeded at 19:01Z.
+- New tag: v1.48.2 -> commit 8ff526ddece5051704de3f7414228f571cd85e27 (stable tip). It carries your 3ac4d60 scaler/routing hotfix, so the scaler app can move back to `stable` (#11583).
+- Deploy key: this release still pushed `stable` over HTTPS. The deploy-key wiring from #11415 is on main but not yet in this stable tag, so it gets exercised on the next promotion. I will verify then.
