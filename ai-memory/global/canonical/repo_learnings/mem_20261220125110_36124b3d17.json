@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.65,
+  "details": "The Node.js addition for the Python harness touched three Dockerfile.app.j2 templates, two fixture Dockerfiles and several family and render tests together. Changing only the template leaves the fixtures and tests out of sync. Plans should list all variants of a template family.",
+  "fingerprint": "51268c1921d6848c831640959230d229b04fc5d61eea0c729f60a308523f1306",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "50625843105",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50625843105",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11167",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11400",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11447",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11515",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11554",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11175",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11472",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11475",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11527",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11558"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261220125110_36124b3d17",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "active",
+  "summary": "Validation-harness and template changes must be applied consistently across the workflow-templates/validation-harness Jinja templates, the tests/fixtures/validation_harness copies and the family tests.",
+  "timestamps": {
+    "created_at": "2026-12-20T12:51:10Z",
+    "promoted_at": "2026-12-20T12:51:48Z",
+    "superseded_at": null
+  }
+}
