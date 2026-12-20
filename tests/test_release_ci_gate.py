@@ -504,9 +504,11 @@ class ReleaseCiGateTest(unittest.TestCase):
 		self._assert_gate(
 			"active_timeout",
 			1,
-			r"outcome=fail reason=wait_timeout .*last_state=missing ci_runs=1 ci_runs_active=1 .*wait_limit_secs=3( |$)",
+			r"outcome=fail reason=wait_timeout .*last_state=missing ci_runs=1 ci_runs_active=1 .*wait_limit_secs=4( |$)",
 			RELEASE_CI_GATE_WAIT_SECS="1",
-			RELEASE_CI_GATE_RUN_WAIT_SECS="3",
+			# 4, not 3: elapsed time is whole seconds (`date +%s`), so a 3 s
+			# limit could time out on the 3rd read on a slow runner.
+			RELEASE_CI_GATE_RUN_WAIT_SECS="4",
 		)
 		self.assertGreaterEqual(self._check_reads("active_timeout"), 3)
 
