@@ -1,0 +1,234 @@
+---
+# Telegram group pool analysis (issue #10889; Refs
+# shubhodeep1/tele-funtoken-msg-scoring#6092, docs/plans/telegram-group-ai-automation-plan.md
+# there, Phase 1 and the Phase 7 prompts). Runs the hourly, daily or weekly
+# analysis of the Telegram group on the TG_GROUP_POOL engine role (Claude pool,
+# codex fallback) with read-only repo access and database reads through the
+# agent DB bridge, and returns the validated `proposals` output.
+#
+# Caller: tele-funtoken-msg-scoring's repo-owned .github/workflows/ai-tg-group-pool.yml
+# (its schedule, gated off by its TG_POOL_ENABLED variable). Its separate
+# `deliver` job signs the array and POSTs it to ft.games, which validates and
+# executes each proposal. Not propagated: this workflow is in no workflow
+# template and no install profile.
+#
+# Trust model: no GitHub write token, no Telegram secret, no signing key. The
+# only credential is a GitHub OIDC token (audience agent-db-bridge), fetched on
+# the runner by scripts/cs_bridge_query.sh's cs_oidc_fetch, kept in a 0600 file
+# and never given to the agent. The agent runs read-only with no network; it
+# asks for bridge queries as JSON data and the runner checks the target and row
+# limit and sends them (scripts/tg_group_pool.sh, at most 3 rounds). Group
+# messages and bridge results enter the prompt only as UNTRUSTED data.
+#
+# Output contract: `proposals` is a compact JSON array of at most 50 items,
+# each exactly {"proposal_id","kind","data"} (scripts/tg_group_pool.py), or []
+# on any failure. Invalid inputs fail the job; every later failure emits [] and
+# the job stays green.
+name: AI Telegram Group Pool (Reusable)
+
+"on":
+  workflow_call:
+    inputs:
+      cadence:
+        description: hourly, daily or weekly
+        required: true
+        type: string
+      run_id:
+        description: Caller run ID (^[A-Za-z0-9._:-]{1,128}$); proposal IDs derive from it
+        required: true
+        type: string
+    outputs:
+      proposals:
+        description: Compact JSON array of at most 50 {"proposal_id","kind","data"} items, or []
+        value: ${{ jobs.analyze.outputs.proposals }}
+    secrets:
+      OPENROUTER_API_KEY:
+        required: false
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  # No capacity-resume pass re-runs these analyses (the next scheduled run
+  # does), so an exhausted Claude pool falls back to codex instead of waiting
+  # (exit 80).
+  CLAUDE_POOL_CAPACITY_WAIT_ENABLED: 'false'
+  # Keep the codex fallback whenever Claude is unavailable, not only on
+  # exhausted capacity (the cs_investigate.yml setting): no credential, a
+  # broker-refused token, isolation unavailable, or every account
+  # usage-limited or failed. A Claude timeout (124/137) or crash (other
+  # non-zero) is not retried on codex: scripts/tg_group_pool.sh emits []
+  # (engine_timeout / engine_failed), since a second round could overrun the
+  # run deadline.
+  # Fixed here, not read from vars.AI_ENGINE_FALLBACK_POLICY, so a caller-repo
+  # `capacity` value cannot turn the fallback off.
+  AI_ENGINE_FALLBACK_POLICY: 'always'
+  AI_ENGINE: ${{ vars.AI_ENGINE || '' }}
+  AI_ENGINE_TG_GROUP_POOL: ${{ vars.AI_ENGINE_TG_GROUP_POOL || '' }}
+
+jobs:
+  analyze:
+    runs-on: ${{ vars.PIPELINE_RUNS_ON == 'do-runner' && 'do-runner' || 'ubuntu-latest' }}
+    timeout-minutes: 30
+    outputs:
+      # A failure before the analyze step still yields [].
+      proposals: ${{ steps.analyze.outputs.proposals || '[]' }}
+    steps:
+      - name: Validate inputs
+        env:
+          TG_POOL_CADENCE: ${{ inputs.cadence }}
+          TG_POOL_RUN_ID: ${{ inputs.run_id }}
+        run: |
+          set -euo pipefail
+          case "${TG_POOL_CADENCE}" in hourly|daily|weekly) ;; *) echo "::error::tg_group_pool: cadence must be hourly, daily or weekly."; exit 1 ;; esac
+          if [[ ! "${TG_POOL_RUN_ID}" =~ ^[A-Za-z0-9._:-]{1,128}$ ]]; then
+            echo "::error::tg_group_pool: run_id is invalid."
+            exit 1
+          fi
+
+      # The support commit comes from the job context (no API call and no
+      # token): the workflow's own repository, ref and SHA. The broker hands
+      # out the Claude pool to refs/heads/main, and to refs/tags/stable or a
+      # 40-hex SHA pin whose signed SHA it verifies as an ancestor of main or
+      # stable; other approved refs (feature branches in this repo) get no
+      # pool token and run on codex (AI_ENGINE_FALLBACK_POLICY above).
+      - name: Resolve trusted Telegram group pool support commit
+        id: resolve_support
+        env:
+          WORKFLOW_JOB_JSON: ${{ toJSON(job) }}
+          CALLER_REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          support_workflow_repository="$(jq -r '.workflow_repository // ""' <<< "${WORKFLOW_JOB_JSON}")"
+          support_workflow_ref="$(jq -r '.workflow_ref // ""' <<< "${WORKFLOW_JOB_JSON}")"
+          support_sha="$(jq -r '.workflow_sha // ""' <<< "${WORKFLOW_JOB_JSON}")"
+          main_ref='^shubhodeep1/coding-workflows/\.github/workflows/tg_group_pool\.yml@refs/heads/main$'
+          branch_ref='^shubhodeep1/coding-workflows/\.github/workflows/tg_group_pool\.yml@refs/heads/[^[:space:]]+$'
+          stable_ref='^shubhodeep1/coding-workflows/\.github/workflows/tg_group_pool\.yml@refs/tags/stable$'
+          sha_pin='^shubhodeep1/coding-workflows/\.github/workflows/tg_group_pool\.yml@[0-9a-f]{40}$'
+          if [ "${support_workflow_repository}" != "shubhodeep1/coding-workflows" ] || [[ ! "${support_sha}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Telegram group pool support workflow identity is unapproved."
+            exit 1
+          fi
+          approved="false"
+          if [[ "${support_workflow_ref}" =~ ${main_ref} ]] || [[ "${support_workflow_ref}" =~ ${stable_ref} ]]; then
+            approved="true"
+          elif [[ "${support_workflow_ref}" =~ ${sha_pin} ]] && [ "${support_workflow_ref##*@}" = "${support_sha}" ]; then
+            approved="true"
+          elif [ "${CALLER_REPOSITORY}" = "shubhodeep1/coding-workflows" ] && [[ "${support_workflow_ref}" =~ ${branch_ref} ]]; then
+            approved="true"
+          fi
+          if [ "${approved}" != "true" ]; then
+            echo "::error::Telegram group pool support workflow identity is unapproved."
+            exit 1
+          fi
+          echo "support_sha=${support_sha}" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout trusted Telegram group pool support
+        uses: actions/checkout@v7
+        with:
+          repository: shubhodeep1/coding-workflows
+          ref: ${{ steps.resolve_support.outputs.support_sha }}
+          token: ${{ github.token }}
+          path: .codex-workflow-src
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Verify trusted Telegram group pool support
+        env:
+          SUPPORT_SHA: ${{ steps.resolve_support.outputs.support_sha }}
+        run: |
+          set -euo pipefail
+          if [[ ! "${SUPPORT_SHA}" =~ ^[0-9a-f]{40}$ ]] ||
+             [ "$(git -C .codex-workflow-src rev-parse HEAD 2>/dev/null)" != "${SUPPORT_SHA}" ] ||
+             [ ! -f .codex-workflow-src/scripts/tg_group_pool.sh ]; then
+            echo "::error::Telegram group pool support checkout is not the approved commit."
+            exit 1
+          fi
+
+      - name: Resolve caller default branch
+        id: target_ref
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          ref="${DEFAULT_BRANCH:-}"
+          if [ -n "${ref}" ] && ! git check-ref-format --branch "${ref}" >/dev/null 2>&1; then
+            echo "::error::Caller default branch name is invalid."
+            exit 1
+          fi
+          echo "ref=${ref}" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout default branch for the analysis to read
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ steps.target_ref.outputs.ref }}
+          token: ${{ github.token }}
+          path: target
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Install Codex CLI
+        uses: ./.codex-workflow-src/.github/actions/install-codex
+        with:
+          codex_version: ${{ vars.CODEX_VERSION || 'v0.171.0' }}
+
+      - name: Create Codex config
+        env:
+          TG_GROUP_POOL_MODEL: ${{ vars.TG_GROUP_POOL_MODEL || vars.WORKFLOW_EDITOR_MODEL || 'openai/gpt-6-sol' }}
+          TG_GROUP_POOL_REASONING: ${{ vars.THINKING_LEVEL_TG_GROUP_POOL || 'high' }}
+        run: |
+          set -euo pipefail
+          # The catalog path MUST be absolute (codex resolves a relative one
+          # against CODEX_HOME).
+          bash "${GITHUB_WORKSPACE}/.codex-workflow-src/scripts/write_codex_config.sh" \
+            --model "${TG_GROUP_POOL_MODEL}" \
+            --reasoning "${TG_GROUP_POOL_REASONING}" \
+            --catalog-path "${GITHUB_WORKSPACE}/.codex-workflow-src/scripts/codex_model_catalog.json"
+          echo "CODEX_HOME=$HOME/.codex" >> "$GITHUB_ENV"
+
+      # The TG_GROUP_POOL role runs on Claude unless the engine policy says
+      # codex (scripts/ai_engine.sh); when Claude is unavailable (for example
+      # no credential) claude_run selects fallback (75) under
+      # AI_ENGINE_FALLBACK_POLICY=always and claude_run_selected runs the
+      # isolated codex command, so these steps never fail the job.
+      - name: Install Claude Code CLI
+        continue-on-error: true
+        uses: ./.codex-workflow-src/.github/actions/install-claude
+        with:
+          config_path: .codex-workflow-src/.github/ai/claude_engine.json
+
+      - name: Resolve Claude credential
+        continue-on-error: true
+        uses: ./.codex-workflow-src/.github/actions/claude-pool-token
+        with:
+          config_path: .codex-workflow-src/.github/ai/claude_engine.json
+
+      - name: Stage Claude engine support
+        run: |
+          set -euo pipefail
+          claude_engine_support_dest="${RUNNER_TEMP}/claude-engine-support"
+          # shellcheck disable=SC1091
+          if source "${GITHUB_WORKSPACE}/.codex-workflow-src/scripts/ai_engine.sh" &&
+             ai_engine_stage_support "${GITHUB_WORKSPACE}/.codex-workflow-src" "${claude_engine_support_dest}"; then
+            echo "CLAUDE_ENGINE_SUPPORT_DIR=${claude_engine_support_dest}" >> "$GITHUB_ENV"
+          else
+            echo "::warning::Trusted Claude engine support is unavailable; the analysis emits []."
+          fi
+
+      - name: Analyze the Telegram group
+        id: analyze
+        env:
+          TG_POOL_CADENCE: ${{ inputs.cadence }}
+          TG_POOL_RUN_ID: ${{ inputs.run_id }}
+          CS_BRIDGE_URL: ${{ vars.CS_BRIDGE_URL || '' }}
+          TG_GROUP_POOL_MODEL: ${{ vars.TG_GROUP_POOL_MODEL || vars.WORKFLOW_EDITOR_MODEL || 'openai/gpt-6-sol' }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          PYTHONDONTWRITEBYTECODE: "1"
+          SUPPORT_INSTRUCTIONS_FILE: ${{ github.workspace }}/.codex-workflow-src/unattended_system_instructions.md
+        run: |
+          SUPPORT_DIR="${GITHUB_WORKSPACE}/.codex-workflow-src" \
+          TARGET_DIR="${GITHUB_WORKSPACE}/target" \
+          RUNTIME_DIR="${RUNNER_TEMP}/tg-group-pool" \
+            bash "${GITHUB_WORKSPACE}/.codex-workflow-src/scripts/tg_group_pool.sh"

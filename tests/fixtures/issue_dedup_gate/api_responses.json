@@ -1,0 +1,38 @@
+{
+  "search/issues?q=repo%3Ashubhodeep1%2Fcoding-workflows+is%3Aopen+engine+OR+fallback+OR+refused+OR+plan+OR+credential+OR+widget&per_page=30": {
+    "total_count": 1,
+    "items": [
+      {
+        "number": 9861,
+        "state": "open",
+        "title": "AI engine fallback refused for SECURITY_AUDIT (no_credential)"
+      }
+    ]
+  },
+  "repos/shubhodeep1/coding-workflows/commits?sha=main&since=2026-11-21T10:00:00Z&per_page=50": [
+    {
+      "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "commit": {
+        "message": "Restore the pool credential sync\n\nbody",
+        "committer": {
+          "date": "2026-11-21T11:00:00Z"
+        }
+      }
+    },
+    {
+      "sha": "cccccccccccccccccccccccccccccccccccccccc",
+      "commit": {
+        "message": "Unrelated docs change",
+        "committer": {
+          "date": "2026-11-21T10:30:00Z"
+        }
+      }
+    }
+  ],
+  "repos/shubhodeep1/coding-workflows/issues/9861": {
+    "number": 9861,
+    "state": "open",
+    "title": "AI engine fallback refused for SECURITY_AUDIT (no_credential)",
+    "body": "One missing credential."
+  }
+}

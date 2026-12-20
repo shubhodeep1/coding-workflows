@@ -1,0 +1,2 @@
+<!-- changelog: changed -->
+- **The daily workflow log analysis now sees each run's resolver exit data and AI memory telemetry.** The per-run view in `analysis_context.json` gains two optional keys when the collector supplied them: `resolver_terminal` (the sanitized resolver exit entries, capped at 16 per run, matching the collector's limit) and `ai_memory`. Both are left out when missing, empty or malformed. Existing keys are unchanged. Nothing to configure. Refs #11161.
