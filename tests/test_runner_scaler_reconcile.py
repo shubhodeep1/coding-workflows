@@ -909,6 +909,21 @@ def test_quick_and_review_runs_are_validated_like_final_ci(run_overrides: dict, 
 	assert {"reason": "ci_job_rejected", "run": CI_RUN, "detail": detail} in h.outcomes("skipped")
 
 
+def test_a_review_dispatch_for_a_fork_pr_is_rerouted_not_left_queued() -> None:
+	h = _ci_harness(REVIEW_RUN, {"head": {"ref": "ai/issue-7", "sha": CI_SHA, "repo": {"full_name": "someone/coding-workflows"}}})
+	_ci_queue(h, 1)
+	h.scaler.reconcile()
+	assert h.do.names() == []
+	assert h.outcomes("ci_rerouted") == [{"run": CI_RUN, "reason": "rejected", "queued_jobs": 1}]
+
+
+def test_a_rejected_final_ci_run_is_still_only_logged() -> None:
+	h = _ci_harness(pull_overrides={"head": {"ref": "ai/issue-7", "sha": CI_SHA, "repo": {"full_name": "someone/coding-workflows"}}})
+	_ci_queue(h, 1)
+	h.scaler.reconcile()
+	assert not h.outcomes("ci_rerouted")
+
+
 def test_a_quick_run_reserves_one_droplet_not_a_final_ci_wave() -> None:
 	# A CI cap of 2 has no room for a final CI's 44-droplet reservation, but
 	# fits a quick run's single job.

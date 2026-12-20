@@ -1241,6 +1241,7 @@ class Scaler:
 			return None
 		detail = self._ci_run_problem(run, run_id, self.ci_repo)
 		pr_number = None
+		kind = ""
 		if not detail:
 			kind = ci_run_kind(run)[0]
 			pr_number = ci_run_pr(run, kind)
@@ -1257,6 +1258,13 @@ class Scaler:
 		if detail:
 			state["verdict"] = "rejected"
 			self.log("skipped", reason="ci_job_rejected", run=run_id, detail=detail)
+			# A quick or review run of this repository whose PR does not qualify
+			# (a dispatch for a fork PR, a closed PR) goes to GitHub-hosted
+			# runners instead of waiting forever for a label nobody serves.
+			if pr_number is not None and kind in ("quick", "review") and detail in ("fork_head", "pr_not_open", "head_ref_mismatch"):
+				state["pr"] = pr_number
+				state["kind"] = kind
+				state["reroute_rejected"] = True
 			return "rejected"
 		state["verdict"] = "ok"
 		state["pr"] = pr_number
@@ -1485,6 +1493,8 @@ class Scaler:
 			overdue = now - oldest > fallback
 			verdict = self._ci_validate_run(run_id, now)
 			if verdict == "rejected":
+				if self.ci_runs.get(run_id, {}).get("reroute_rejected"):
+					self._ci_reroute(run_id, "rejected", len(jobs), now)
 				continue
 			if verdict is None:
 				if overdue:
