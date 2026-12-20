@@ -1187,9 +1187,12 @@ class Scaler:
 			trial_state = self.ci_runs.get(trial)
 			if trial_state is not None and not trial_state.get("rerouted"):
 				return True
-		if trial != run_id:
-			self.ci_boot_trial_run = run_id
-			self.log("ci_boot_trial", run=run_id, failures=self.ci_boot_failures)
+			# A trial rerouted early (a ci_parity_* report) still blocks until its
+			# droplets' boot verdicts are counted, so no second trial boots on an
+			# image that just failed. Destroyed droplets leave self.created.
+			if any(self._ci_boot_run(name) == trial and name not in self.counted for name in self.created):
+				return True
+		# The caller claims the trial slot (ci_boot_trial) only once the run is admitted.
 		return False
 
 	def _ci_reroute_on_parity_reports(self, now: float) -> None:
@@ -1197,6 +1200,9 @@ class Scaler:
 
 		The report is read, not consumed: _boot_outcome still takes it when the
 		droplet powers off, for the `boot` line and the failure count.
+		Only droplets this process created map to a run (_ci_boot_run): after a
+		restart an inherited droplet's report is not rerouted here, and its run
+		falls back to the queue timeout, as before this change.
 		"""
 		with self._lock:
 			names = [name for name, report in self.boot_reports.items() if str(report.get("reason") or "").startswith("ci_parity_")]
@@ -1529,6 +1535,10 @@ class Scaler:
 				if reason:
 					self._ci_reroute(run_id, reason, len(jobs), now)
 					continue
+				if self.ci_boot_failures >= self.config.ci_boot_failure_limit and self.ci_boot_trial_run != run_id:
+					# After a CI boot pause the first admitted run is the trial (issue #11568).
+					self.ci_boot_trial_run = run_id
+					self.log("ci_boot_trial", run=run_id, failures=self.ci_boot_failures)
 				state["admitted"] = True
 				self.log("ci_admitted", run=run_id, pr=state.get("pr"), queued_jobs=len(jobs))
 			want = len(jobs) - ci_booting.get(run_id, 0) - ci_idle.get(run_id, 0)

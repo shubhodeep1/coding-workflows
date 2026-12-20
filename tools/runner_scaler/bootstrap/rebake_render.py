@@ -15,6 +15,9 @@ MAIN_CALL = 'main "$@"'
 # an image that cannot serve CI is never promoted. bake and fingerprint keep
 # the placeholder, which means the consumer profile.
 MODE_PLACEHOLDERS = {"verify": {"__RUNNER_PROFILE__": "ci"}}
+# The ci_parity_check branch that honours the verify tail's skip switch; a
+# boot script without it gets no MODE_PLACEHOLDERS (see render()).
+CI_PARITY_SKIP_GUARD = '"${CI_PARITY_SKIP_MEMORY:-0}" != "1"'
 
 # Replaces the final `main "$@"` call. Verify mode reuses the script's own
 # checks on a droplet booted from the snapshot, but stays on and exits on any
@@ -94,7 +97,15 @@ def render(path: str, mode: str, environ: dict[str, str] | None = None) -> str:
 		if text.count(placeholder) != 1:
 			raise SystemExit(f"expected one {placeholder} in {path}")
 		text = text.replace(placeholder, value)
-	for placeholder, value in MODE_PLACEHOLDERS.get(mode, {}).items():
+	mode_placeholders = MODE_PLACEHOLDERS.get(mode, {})
+	if mode_placeholders and CI_PARITY_SKIP_GUARD not in text:
+		# rebake.sh renders the boot script of the app's deploy ref with this
+		# (default-branch) renderer. An older script ignores CI_PARITY_SKIP_MEMORY
+		# and would fail the memory floors on the bake-size droplet, so verify
+		# keeps the consumer-only self-check until the deploy ref catches up.
+		print(f"rebake_render: {path} predates CI_PARITY_SKIP_MEMORY; {mode} keeps the consumer profile", file=sys.stderr)
+		mode_placeholders = {}
+	for placeholder, value in mode_placeholders.items():
 		if text.count(placeholder) != 1:
 			raise SystemExit(f"expected one {placeholder} in {path}")
 		text = text.replace(placeholder, value)

@@ -1135,6 +1135,33 @@ def test_ci_parity_boot_report_reroutes_the_run_without_replacement_droplets() -
 	assert not [name for name in h.do.names() if name not in before]
 
 
+def test_a_trial_rerouted_by_a_parity_report_blocks_a_second_trial_until_its_failure_is_counted() -> None:
+	h = _ci_harness(max_droplets=120)
+	_ci_queue(h, 1, 2)
+	h.scaler.reconcile()
+	for name in h.do.names():
+		h.do.by_name(name)["status"] = "off"
+	h.scaler.reconcile()
+	h.clock.advance(31 * 60)
+	_ci_add_run(h, 902, 21)
+	h.scaler.reconcile()
+	assert h.outcomes("ci_boot_trial") == [{"run": 902, "failures": 2}]
+	trial = h.do.names()
+	assert len(trial) == 1
+	report = {"result": "boot_failed", "reason": "ci_parity_node_toolcache"}
+	assert h.scaler.handle_boot_report(trial[0], boot_report_token("s", trial[0]), report) == (202, "recorded")
+	_ci_add_run(h, 905, 51)
+	h.scaler.reconcile()
+	assert {"run": 902, "reason": "ci_parity_failed", "queued_jobs": 1} in h.outcomes("ci_rerouted")
+	assert {"run": 905, "reason": "ci_boot_failing", "queued_jobs": 1} in h.outcomes("ci_rerouted")
+	assert h.outcomes("ci_boot_trial") == [{"run": 902, "failures": 2}]
+	assert h.do.names() == trial
+	# The trial powers off: its failure is counted and the pause re-arms.
+	h.do.by_name(trial[0])["status"] = "off"
+	h.scaler.reconcile()
+	assert h.scaler.ci_boot_failures == 3 and h.scaler.ci_boot_paused_until > h.clock()
+
+
 def test_a_consumer_droplet_named_like_a_ci_droplet_still_feeds_the_breaker() -> None:
 	consumer = "shubhodeep1/ci-123"
 	h = Harness(repos=(consumer,), ci_repo=CI_REPO, breaker_consecutive=1)

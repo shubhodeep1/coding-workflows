@@ -961,6 +961,16 @@ def test_rebake_verify_runs_the_ci_profile_image_checks_without_memory_floors(tm
 	assert result.returncode == 3 and "FAIL ci_parity_memory_available" in result.stdout, result.stdout + result.stderr
 
 
+def test_rebake_verify_keeps_the_consumer_profile_for_a_boot_script_without_the_skip_switch(tmp_path) -> None:
+	"""Issue #11568 review: rebake.sh renders the deploy ref's boot script; an older one keeps the consumer verify."""
+	render = _rebake_render()
+	assert render.CI_PARITY_SKIP_GUARD in TEXT
+	stale = tmp_path / "runner-boot.sh"
+	stale.write_text(TEXT.replace(render.CI_PARITY_SKIP_GUARD, '"x" = "x"'), encoding="utf-8")
+	verify = render.render(str(stale), "verify")
+	assert 'RUNNER_PROFILE="__RUNNER_PROFILE__"' in verify and 'RUNNER_PROFILE="ci"' not in verify
+
+
 def test_rebake_verify_ci_parity_failure_is_not_promoted(tmp_path) -> None:
 	"""Issue #11568: a snapshot failing ci_parity_check stays on, so rebake.sh deletes it before any app update."""
 	render = _rebake_render()
