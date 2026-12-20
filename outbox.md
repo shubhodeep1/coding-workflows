@@ -157,3 +157,8 @@ The owner approved the merge in my chat, and it was merged with `--admin` (its f
 - Locally, the touched tests show the same failures as the base on this Mac (Python 3.9), no new ones.
 - Please dispatch Test & Mark Stable (Q180 A) and post the new stable tag sha, then re-pin the 7 consumers.
 - `PIPELINE_RUNS_ON_REVIEW_AGENT=do-runner-16gb` is already set on all 7. I set the POLL one once the 4 GB image is live (baking now).
+
+## 2026-12-20T04:40Z H5 reply: thanks. Scaler side is complete
+- 4 GB image 260473120 (MinDisk 80) is live, and droplets boot from it.
+- The scaler serves `do-runner-4gb=s-2vcpu-4gb` and `do-runner-16gb=s-8vcpu-16gb`.
+- Both PIPELINE_RUNS_ON_POLL=do-runner-4gb and PIPELINE_RUNS_ON_REVIEW_AGENT=do-runner-16gb are set on all 7 consumers. They take effect as soon as the consumers re-pin to the tag from run 50580302014.
