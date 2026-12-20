@@ -505,6 +505,29 @@ review_final_ci_failed_delta_own_verdict()
 	return 0
 }
 
+# The full-suite dispatch itself. In coding-workflows, a ci.yml full run of a
+# same-repository head (the only caller) may ask for runner-scaler droplets
+# like _pr_ensure_final_ci's dispatch (self_hosted=true, issue #11421), subject
+# to the same GitHub-hosted-first overflow check (scripts/final_ci_overflow.sh).
+# A ref whose ci.yml predates the input refuses it ("Unexpected inputs
+# provided", no run created); that refusal is retried once without it.
+# Sets final_ci_failed_self_hosted_note for the dispatched line.
+review_final_ci_failed_full_run_dispatch()
+{
+	local fcfd_wf="$1" fcfd_ref="$2" fcfd_err=""
+	final_ci_failed_self_hosted_note=""
+	if [ "${REPOSITORY}" = "shubhodeep1/coding-workflows" ] && { [ "${fcfd_wf}" = "ci.yml" ] || [ "${fcfd_wf}" = ".github/workflows/ci.yml" ]; } \
+		&& bash "${REVIEW_FINAL_CI_FAILED_SCRIPT_DIR}/final_ci_overflow.sh" "${PR_NUMBER}" "${PR_HEAD_SHA}" REVIEW_FINAL_CI_FAILED; then
+		if fcfd_err="$(gh workflow run "${fcfd_wf}" --repo "${REPOSITORY}" --ref "${fcfd_ref}" -f pr_number="${PR_NUMBER}" -f head_sha="${PR_HEAD_SHA}" -f self_hosted=true 2>&1 >/dev/null)"; then
+			final_ci_failed_self_hosted_note=" self_hosted=true"
+			return 0
+		fi
+		printf '%s' "${fcfd_err}" | grep -qF "Unexpected inputs provided" || return 1
+		final_ci_failed_self_hosted_note=" self_hosted=dropped"
+	fi
+	gh workflow run "${fcfd_wf}" --repo "${REPOSITORY}" --ref "${fcfd_ref}" -f pr_number="${PR_NUMBER}" -f head_sha="${PR_HEAD_SHA}" >/dev/null 2>&1
+}
+
 # `review_final_ci_failed_dispatch_full_run <head ref> <head repo>`: the
 # full-suite dispatch a failed sync-quick or delta run gets. Issue #10916: a
 # delta-own hand-back that cannot record its marker falls back to it too, so
@@ -516,8 +539,8 @@ review_final_ci_failed_dispatch_full_run()
 	if [[ "${final_ci_failed_wf}" =~ ^[A-Za-z0-9._-]+\.ya?ml$ ]] \
 		&& [ "${final_ci_failed_head_repo}" = "${REPOSITORY}" ] \
 		&& [[ "${final_ci_failed_head_ref}" =~ ^[A-Za-z0-9._/-]+$ ]] && [[ "${final_ci_failed_head_ref}" != *..* ]] && [[ "${final_ci_failed_head_ref}" != -* ]] \
-		&& gh workflow run "${final_ci_failed_wf}" --repo "${REPOSITORY}" --ref "${final_ci_failed_head_ref}" -f pr_number="${PR_NUMBER}" -f head_sha="${PR_HEAD_SHA}" >/dev/null 2>&1; then
-		review_final_ci_failed_log full_suite_dispatched "workflow=${final_ci_failed_wf}"
+		&& review_final_ci_failed_full_run_dispatch "${final_ci_failed_wf}" "${final_ci_failed_head_ref}"; then
+		review_final_ci_failed_log full_suite_dispatched "workflow=${final_ci_failed_wf}${final_ci_failed_self_hosted_note}"
 		return 0
 	fi
 	echo "::warning::Could not dispatch the full final CI run for PR #${PR_NUMBER} after its quick (sync-quick or delta) run failed; the next _pr_ensure_final_ci call dispatches it (a failed quick run does not count as the head's final result)."

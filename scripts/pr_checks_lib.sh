@@ -1976,38 +1976,13 @@ _pr_final_ci_workflow_run()
 	return 1
 }
 
-# GitHub-hosted first, droplets as overflow. Called only from
-# _pr_ensure_final_ci once a same-repository head has been cleared for
-# droplets (final_ci_self_hosted=true, bash dynamic scope). It keeps the
-# droplets only while the runner scaler reports that coding-workflows'
-# oldest GitHub-hosted CI job has waited at least CI_OVERFLOW_MINUTES
-# (default 15) at its last scan, read from GET <scaler>/ci-overflow.
-# CI_OVERFLOW_MINUTES=0 asks for droplets on every eligible run (the
-# behaviour before overflow). Anything unknown (the scaler unreachable,
-# malformed, or a reading older than 15 min) keeps the run on GitHub-hosted
-# runners, which need no scaler. Prints one REVIEW_FINAL_CI overflow line.
+# GitHub-hosted first, droplets as overflow (scripts/final_ci_overflow.sh).
+# Called only from _pr_ensure_final_ci once a same-repository head has been
+# cleared for droplets; clears final_ci_self_hosted (bash dynamic scope) when
+# the overflow check keeps the run on GitHub-hosted runners.
 _pr_final_ci_overflow()
 {
-	local pfco_pr="$1" pfco_sha="$2" pfco_min="${CI_OVERFLOW_MINUTES:-15}" pfco_body="" pfco_wait="" pfco_age=""
-	local pfco_url="${RUNNER_SCALER_CI_OVERFLOW_URL:-https://runner-scaler-wlmas.ondigitalocean.app/ci-overflow}"
-	case "${pfco_min}" in ''|*[!0-9]*) pfco_min=15 ;; esac
-	if [ "${pfco_min}" -eq 0 ]; then
-		return 0
-	fi
-	pfco_body="$(curl -fsS --max-time 5 "${pfco_url}" 2>/dev/null || true)"
-	pfco_wait="$(printf '%s' "${pfco_body}" | jq -r 'if type == "object" and (.hosted_oldest_queued_seconds | type) == "number" then (.hosted_oldest_queued_seconds | floor | tostring) else "" end' 2>/dev/null | tail -n1)"
-	pfco_age="$(printf '%s' "${pfco_body}" | jq -r 'if type == "object" and (.age_seconds | type) == "number" then (.age_seconds | floor | tostring) else "" end' 2>/dev/null | tail -n1)"
-	if [ -z "${pfco_wait}" ] || [ -z "${pfco_age}" ] || [ "${pfco_age}" -lt 0 ] || [ "${pfco_age}" -gt 900 ]; then
-		final_ci_self_hosted="false"
-		echo "REVIEW_FINAL_CI pr=${pfco_pr} head=${pfco_sha} overflow=hosted reason=signal_unknown"
-		return 0
-	fi
-	if [ "${pfco_wait}" -ge $((pfco_min * 60)) ]; then
-		echo "REVIEW_FINAL_CI pr=${pfco_pr} head=${pfco_sha} overflow=droplets hosted_wait_s=${pfco_wait} threshold_min=${pfco_min}"
-	else
-		final_ci_self_hosted="false"
-		echo "REVIEW_FINAL_CI pr=${pfco_pr} head=${pfco_sha} overflow=hosted hosted_wait_s=${pfco_wait} threshold_min=${pfco_min}"
-	fi
+	bash "$(dirname "${BASH_SOURCE[0]}")/final_ci_overflow.sh" "$1" "$2" || final_ci_self_hosted="false"
 	return 0
 }
 

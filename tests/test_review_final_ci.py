@@ -3671,3 +3671,36 @@ def test_other_self_hosted_dispatch_failure_is_not_retried(fake_gh) -> None:
 	result, calls = _ensure_source(fake_gh, SOURCE, env={"FAKE_GH_DISPATCH_RC": "1", "FINAL_CI_DELTA_ENABLED": "false"})
 	assert len(_dispatches(calls)) == 1
 	assert "rc=0 outcome=dispatch_failed" in result.stdout
+
+
+def _failed_sync_quick_source(fake_gh, tmp_path, body: str | None, minutes: str = "15", env: dict | None = None):
+	url = "file:///nonexistent/ci-overflow"
+	if body is not None:
+		status = tmp_path / "ci-overflow.json"
+		status.write_text(body, encoding="utf-8")
+		url = status.as_uri()
+	fixtures = {f"repos/{SOURCE}/pulls/7": {"body": {"state": "open", "head": {"sha": SHA, "ref": "ai/issue-7", "repo": {"full_name": SOURCE}}}}, f"repos/{SOURCE}/issues/7/comments": {"body": []}}
+	full_env = {"REPOSITORY": SOURCE, "PR_NUMBER": "7", "PR_HEAD_SHA": SHA, "FINAL_CI_FAILED_SYNC_QUICK": "true", "CI_OVERFLOW_MINUTES": minutes, "RUNNER_SCALER_CI_OVERFLOW_URL": url, **(env or {})}
+	return fake_gh(f'bash "{SCRIPTS}/review_final_ci_failed.sh"', fixtures, full_env)
+
+
+def test_failed_quick_run_full_suite_overflows_to_droplets_in_the_source_repository(fake_gh, tmp_path) -> None:
+	result, calls = _failed_sync_quick_source(fake_gh, tmp_path, '{"hosted_oldest_queued_seconds": 2400, "age_seconds": 60}')
+	assert _dispatches(calls) == [["workflow", "run", "ci.yml", "--repo", SOURCE, "--ref", "ai/issue-7", "-f", "pr_number=7", "-f", f"head_sha={SHA}", "-f", "self_hosted=true"]], result.stdout + result.stderr
+	assert "REVIEW_FINAL_CI_FAILED pr=7 head=" in result.stdout and "overflow=droplets hosted_wait_s=2400" in result.stdout
+	assert "outcome=full_suite_dispatched workflow=ci.yml self_hosted=true" in result.stdout
+
+
+@pytest.mark.parametrize(("body", "minutes"), [('{"hosted_oldest_queued_seconds": 60, "age_seconds": 60}', "15"), (None, "15")])
+def test_failed_quick_run_full_suite_stays_hosted_without_a_backlog(fake_gh, tmp_path, body, minutes) -> None:
+	result, calls = _failed_sync_quick_source(fake_gh, tmp_path, body, minutes)
+	assert _dispatches(calls) == [["workflow", "run", "ci.yml", "--repo", SOURCE, "--ref", "ai/issue-7", "-f", "pr_number=7", "-f", f"head_sha={SHA}"]], result.stdout + result.stderr
+	assert "overflow=hosted" in result.stdout
+	assert "outcome=full_suite_dispatched workflow=ci.yml" in result.stdout and "self_hosted=true" not in result.stdout
+
+
+def test_failed_quick_run_full_suite_retries_without_an_unknown_self_hosted_input(fake_gh, tmp_path) -> None:
+	result, calls = _failed_sync_quick_source(fake_gh, tmp_path, None, "0", {"FAKE_GH_SELF_HOSTED_UNKNOWN": "1"})
+	dispatches = _dispatches(calls)
+	assert len(dispatches) == 2 and "self_hosted=true" in dispatches[0] and "self_hosted=true" not in dispatches[1]
+	assert "outcome=full_suite_dispatched workflow=ci.yml self_hosted=dropped" in result.stdout
