@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.9,
+  "details": "Implementation Plan\n\n## Plan \u2014 Issue #11590: update `tests/e2e_smoke_canary.txt`\n\nPlanning ref: `a64ef32bf548ad274deb8ce4dd5648edb17e112b` (branch `main`). The integration branch mismatch flag reads `unknown`, not `true`, so planning goes ahead.\n\n## Files likely to change\n- `tests/e2e_smoke_canary.txt`\n\n## Acceptance\n\nACCEPTANCE: check lint\nACCEPTANCE: post-merge none: this is a data-only change to a canary file, so no workflow needs to run after the merge.\n\n## Functions or modules to implement\n- None. Replace the whole content of `tests/e2e_smoke_canary.txt` with exactly these bytes: `status: ok\\nrun_id: 50619055491\\nupdated-by: ai-pipeline\\n`. That is three lines with a trailing newline, and no header, comment or blank line.\n\n## Data structures affected\n- None.\n\n## API or interface changes\n- None.\n\n## Decisions\n### D1 \u2014 Overwrite the whole file\n- Chosen: replace the full file content, using the same bytes as the `printf` in the issue.\n- Alternatives considered: changing only the lines that differ.\n- Why: the issue asks for the file to contain exactly these three lines, and a full overwrite guarantees nothing else is left in it.\n\n## Security considerations\n- No trust boundary, endpoint, secret or external input is involved. The value `50619055491` is a public run ID, not a credential.\n\n## Potential risks or edge cases\n- A missing trailing newline, or an extra one, breaks the \"exactly\" requirement. Check that the file ends in a single `\\n`.\n- Only this one file may change. Do not add a changelog or agents fragment, because the issue says to touch no other file.\n\n## Testing considerations\n- Check that `tests/e2e_smoke_canary.txt` byte-matches the expected bytes, and that `git diff --stat` shows only that file changed.\n\nScope-mode: Hold Scope\nReuse-audit: extends tests/e2e_smoke_canary.txt\nScope-mode justification: The issue fully specifies one file and its exact content, and forbids touching any other file. There is no helper or pattern to reuse beyond overwriting the existing file, and nothing to widen, so the scope stays as requested.\n\nPLAN_SELF_CHECK: PASS\nSTATUS: CLEAR\nTo proceed reply:\n\n/approved\n\nTo restart clarification reply:\n\n/reclarify\n\n<!-- ai:plan-context-at:v1 at=2026-12-20T12:04:20Z newest=2026-12-20T12:03:30Z -->\n<!-- AI_ACCEPTANCE_V1 {\"checks\":[{\"name\":\"lint\"}],\"errors\":[],\"post_merge\":null,\"post_merge_none\":\"this is a data-only change to a canary file, so no workflow needs to run after the merge.\",\"schema\":\"acceptance.v1\",\"source\":\"plan\",\"state\":\"valid\",\"tests\":[]} -->\n<!-- ai:plan-proposal:v1 -->",
+  "fingerprint": "f3614f167d6b656dfd482f2e932f32a13bbd4428388b6d438cafcbed0b677b15",
+  "lineage": {
+    "issue_number": 11590,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "50622565362",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50622565362",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11590"
+    ],
+    "workflow": "plan"
+  },
+  "record_id": "mem_20261220121032_1bc4ae75f6",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11590,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "50622565362"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation plan posted for issue #11590",
+  "timestamps": {
+    "created_at": "2026-12-20T12:10:32Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
