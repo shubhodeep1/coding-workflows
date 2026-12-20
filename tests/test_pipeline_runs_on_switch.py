@@ -35,10 +35,20 @@ UNROUTED_REUSABLE = {"ci.yml", "workflow_failure_heal.yml", "check_failure_triag
 ROUTED_TEMPLATE_JOBS = {("ai-review.yml", "security-hold-sweep"): "ubuntu-26.04", ("ai-review.yml", "provider-outage-resume"): "ubuntu-26.04"}
 # A job's previous runner, kept as the fallback; every other routed job used ubuntu-latest.
 FALLBACK_RUNNER = {("security-audit.yml", "security-audit"): "ubuntu-24.04"}
+# Jobs that a second caller variable can move to a size label of the runner
+# scaler (RUNNER_SCALER_SIZE_LABELS): (variable, label). Any other value of
+# the variable, or none, keeps `do-runner`.
+SIZED_JOBS = {
+	("orchestrate_poll.yml", "poll"): ("PIPELINE_RUNS_ON_POLL", "do-runner-4gb"),
+	("review_autofix.yml", "codex-agent"): ("PIPELINE_RUNS_ON_REVIEW_AGENT", "do-runner-16gb"),
+}
 
 
-def _expression(fallback: str) -> str:
-	return f"${{{{ vars.{VARIABLE} == 'do-runner' && 'do-runner' || '{fallback}' }}}}"
+def _expression(fallback: str, sized: tuple[str, str] | None = None) -> str:
+	if sized is None:
+		return f"${{{{ vars.{VARIABLE} == 'do-runner' && 'do-runner' || '{fallback}' }}}}"
+	variable, label = sized
+	return f"${{{{ vars.{VARIABLE} == 'do-runner' && (vars.{variable} == '{label}' && '{label}' || 'do-runner') || '{fallback}' }}}}"
 
 
 def _load(path: Path) -> dict:
@@ -83,11 +93,12 @@ def test_every_routed_job_reads_the_caller_variable(path: Path) -> None:
 			# A job that calls another reusable workflow has no runner of its own.
 			continue
 		fallback = FALLBACK_RUNNER.get((path.name, job_id), "ubuntu-latest")
-		assert job.get("runs-on") == _expression(fallback), (path.name, job_id, job.get("runs-on"))
+		expected = _expression(fallback, SIZED_JOBS.get((path.name, job_id)))
+		assert job.get("runs-on") == expected, (path.name, job_id, job.get("runs-on"))
 
 
 def test_the_fallback_map_names_real_jobs() -> None:
-	for (name, job_id), _ in FALLBACK_RUNNER.items():
+	for (name, job_id), _ in [*FALLBACK_RUNNER.items(), *SIZED_JOBS.items()]:
 		assert job_id in (_load(WORKFLOWS_DIR / name).get("jobs") or {}), (name, job_id)
 
 
