@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/ai/consumer_activation_gates.json:64-66 | severity=critical | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna]\n  PROBLEM: The new CI_QUICK_SELF_HOSTED_ENABLED and REVIEW_AGENT_SELF_HOSTED_ENABLED switches (ci.yml line 212 and the ten other routed `runs-on` lines; review_autofix.yml line 1985) are not classified in `gates` or `not_consumer_opt_in` of .github/ai/consumer_activation_gates.json, which classifies only CI_SELF_HOSTED_ENABLED.\n  WHY: tests/test_consumer_activation_gates.py:182-196 (test_every_default_off_switch_is_classified) fails on both names, so full or final CI goes red. Severity is MAJOR in the source reviews, so I mapped it to critical. The reviewers also differ on confidence (4 vs 5). Follow-up #11586 tracks it, and it is unreachable for autofix because the file is in a dot-directory.\n- README.md:6032-6046 | severity=low | confidence=3\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5]\n  PROBLEM: The lead paragraph (Q154 B) and the Validation bullet still say that only final-CI `workflow_dispatch` runs are routed, but the new bullet at lines 6070-6086 also routes `pull_request` quick runs and review-agent runs.\n  WHY: The operator runbook contradicts itself and could mislead an operator debugging a stuck label. This is a NIT in the source reviews, so I mapped it to low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Every default-off `vars.<NAME> == 'true'` switch must be classified in `.github/ai/consumer_activation_gates.json`. The agents.d fragment says to classify both new switches in `not_consumer_opt_in` as `source_repo_only`.\n  expected_change_site: .github/ai/consumer_activation_gates.json, `not_consumer_opt_in`\n  confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5]\n  EVIDENCE: The file is not in the PR changed-files list, and the two new names appear only in ci.yml and review_autofix.yml. The reviewer could not open the file and relied on prior rounds. Follow-up #11586 tracks it.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- .github/workflows/ci.yml (line 212 and the ten other routed `runs-on` lines) and .github/workflows/review_autofix.yml (line 1985, `codex-agent` `runs-on`), checked by tests/test_consumer_activation_gates.py:182-196 | severity=MAJOR | confidence=4\n  PROBLEM: The PR does not change `.github/ai/consumer_activation_gates.json`, so CI_QUICK_SELF_HOSTED_ENABLED and REVIEW_AGENT_SELF_HOSTED_ENABLED are not classified, although the agents.d fragment says to classify both as source_repo_only.\n  WHY: test_every_default_off_switch_is_classified fails and turns `lint` and final CI red. The 22 green checks are quick-mode checks and say nothing about this test. It is tracked in #11586. The reviewer could not read the JSON, so confidence is 4.\n- README.md:6034-6037, 6046, compared with the bullet at 6070-6086 | severity=NIT | confidence=3\n  PROBLEM: The lead paragraph and the Validation bullet still say only final-CI `workflow_dispatch` runs are routed, while the new bullet routes `pull_request` quick runs and `internal-review.yml` review-agent runs.\n  WHY: No runtime failure, but the runbook contradicts itself. A qualifier at 6034 would fix it.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- README.md:6032-6037 | severity=NIT | confidence=3\n  PROBLEM: The Q154 B paragraph says only final-CI `workflow_dispatch` runs are routed, but the next bullet (6070-6086) and the new variable rows say quick `pull_request` runs and the review agent are routed too.\n  WHY: It doesn't fail at runtime, but the documentation contradicts itself and could mislead an operator.\n- TASK_GAP:\n  Requirement: Every default-off `vars.<NAME> == 'true'` switch must be classified in `.github/ai/consumer_activation_gates.json`. The agents.d fragment says to put `CI_QUICK_SELF_HOSTED_ENABLED` and `REVIEW_AGENT_SELF_HOSTED_ENABLED` in `not_consumer_opt_in` as `source_repo_only`.\n  Expected change site: `.github/ai/consumer_activation_gates.json`, `not_consumer_opt_in`.\n  Evidence of absence: The file is not in the PR changed-files list, and the new variable names appear in `ci.yml` and `review_autofix.yml`. The reviewer could not open the file and relied on prior rounds, which report that `test_every_default_off_switch_is_classified` fails until both names are added. Follow-up #11586 tracks it, and the pipeline lists the finding as unreachable because the file is in a dot-directory. Full CI will stay red until the entries are added.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/ai/consumer_activation_gates.json:64-66 (checked by tests/test_consumer_activation_gates.py:182-196) | severity=MAJOR | confidence=5\n  PROBLEM: The new CI_QUICK_SELF_HOSTED_ENABLED and REVIEW_AGENT_SELF_HOSTED_ENABLED switches are missing from both gates and not_consumer_opt_in; the registry currently classifies only CI_SELF_HOSTED_ENABLED.\n  WHY: test_every_default_off_switch_is_classified fails when default-off switches are absent from the registry, so full CI fails on these two switches.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "039bca0f99fcf8f2cfb5ae9b2c3daae5c63a1f78b5c3c1a2724c8c4545dd419c",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11582,
+    "run_id": "50607284305",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50607284305",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261220101207_44280364f2",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11582,
+    "run_id": "50607284305"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-20T10:12:07Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
