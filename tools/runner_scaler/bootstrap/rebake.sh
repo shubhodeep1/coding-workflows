@@ -4,7 +4,8 @@
 #
 # Run by .github/workflows/runner-image-rebake.yml (daily); runs anywhere with
 # doctl authenticated (DIGITALOCEAN_ACCESS_TOKEN) and python3. Steps:
-#   1. Read the scaler app's spec: the git ref it deploys, region, size and the
+#   1. Read the scaler app's spec: the git ref it deploys, region, size (its
+#      RUNNER_SCALER_BAKE_SIZE when set, else RUNNER_SCALER_DROPLET_SIZE) and the
 #      current RUNNER_SCALER_IMAGE.
 #   2. Take runner-boot.sh from that ref (the script the scaler renders) and
 #      compute its bake_fingerprint. Stop if the current image is a snapshot
@@ -184,6 +185,14 @@ main()
 	ref="$(spec_field git_ref)"
 	REGION="${REGION:-nyc3}"
 	SIZE="${SIZE:-s-4vcpu-8gb}"
+	# A snapshot only starts droplets with at least the disk it was baked on, so
+	# with size labels (RUNNER_SCALER_SIZE_LABELS) the app sets
+	# RUNNER_SCALER_BAKE_SIZE to its smallest-disk size.
+	local bake_size
+	bake_size="$(spec_field RUNNER_SCALER_BAKE_SIZE)"
+	SIZE="${bake_size:-${SIZE}}"
+	# The same slug check the scaler applies (config.py SLUG_RE) before the droplet create.
+	[[ "${SIZE}" =~ ^[a-z0-9-]{1,63}$ ]] || { log "outcome=failed reason=bake_size"; exit 1; }
 	REPOS=""
 	if [ "${PRELOAD}" = "true" ]; then
 		REPOS="$(spec_field RUNNER_SCALER_REPOS | tr ',' ' ')"
