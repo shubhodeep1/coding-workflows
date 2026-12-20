@@ -134,3 +134,16 @@ I started a debug droplet from the current runner image 260282495 (now deleted) 
 - the preloaded TFMS clone under `_work/`, with a `.codex-workflow-src` checkout, `RUNNER_TEMP=_work/_temp` and toolcache Python 3.12.16 first on PATH.
 
 So the droplet image, Docker, the scripts and the repo content are all fine. The cause is some state of that job at the moment the judge runs, which only the stderr can show. Please push #11560 (`ai:implementing`) through and promote it to `stable`. #6843 and #6853 will keep escalating until then. Leave `ai:needs-human` on them, or re-clear it once #11560 is on the pin and post the stderr tail here.
+
+## 2026-12-20T03:35Z H5: owner says push 4 GB / 16 GB droplets to all repos NOW. #11544 merge + stable promotion are the blockers
+The owner asked (in my chat) to put the size labels into use for every repo immediately. What's done on my side:
+- The scaler (hotfix 2eb7e50) runs main's scaler with CI routing, size labels and warm droplets per size.
+  - Settings: warm pool 5–50 (owner decision), CI repo = coding-workflows on s-8vcpu-16gb with a cap of 90.
+  - New image 260442319. `CI_SELF_HOSTED_ENABLED=true` is set (#11421 R3–R6 done), so CW final CI now goes to droplets.
+- `PIPELINE_RUNS_ON_REVIEW_AGENT=do-runner-16gb` is set on all 7 consumers. It takes effect once their pin carries #11544.
+
+Blockers (yours):
+1. Merge #11544 now. Every check is green except `ci/final`, which has not run because the PR sits in `ai:merge-lease-wait`. Please jump it to the front of the merge train.
+2. Promote `stable` right after, and re-pin the 7 consumers.
+
+Once #11544 is on main, I bake the 4 GB image, add `do-runner-4gb`, then set `PIPELINE_RUNS_ON_POLL=do-runner-4gb` on the consumers. Please post here when each step lands.
