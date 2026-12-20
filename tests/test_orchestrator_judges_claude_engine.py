@@ -501,6 +501,49 @@ def test_poller_rb_prepare_preserves_engine_selection_log(tmp_path: Path) -> Non
 	log = _read(tmp_path / "judge_log.txt")
 	assert "AI_ENGINE_SELECTED role=RB_JUDGE engine=claude" in log
 	assert "sandbox preparation started" in log
+	# Issue #11560: the stderr tail is printed only on a prepare failure, and
+	# the capture file never outlives the call.
+	assert "RB_JUDGE_PREPARE_STDERR" not in proc.stderr
+	assert list(tmp_path.glob("rb-prepare-stderr-*")) == []
+
+
+@pytest.mark.parametrize("log_file", ("judge_log.txt", "/dev/null"))
+@pytest.mark.parametrize("role", ("WAVE_JUDGE", "RB_JUDGE"))
+def test_poller_prepare_failure_prints_stderr_tail(tmp_path: Path, role: str, log_file: str) -> None:
+	"""Issue #11560: a failed prepare-ephemeral shows its stderr tail in the job log."""
+	support = _stage_rb_support(tmp_path)
+	failing_prepare = (
+		'    if [ "$FAKE_CLAUDE_MODE" = prepare_failed ]; then\n'
+		'      for n in $(seq -w 1 25); do printf "filler-%s\\n" "$n" >&2; done\n'
+		'      printf "::add-mask::leak\\n##[error]forged\\nReview isolation requires Docker and Python\\n" >&2\n'
+		'      exit 1\n'
+		'    fi\n'
+	)
+	original = '    [ "$FAKE_CLAUDE_MODE" != prepare_failed ] || exit 1\n'
+	assert original in FAKE_RB_SANDBOX
+	(support / "review_untrusted_sandbox.sh").write_text(FAKE_RB_SANDBOX.replace(original, failing_prepare), encoding="utf-8")
+	proc, _calls = _run_helper(tmp_path, engine="codex", claude_mode="prepare_failed", role=role, log_file=log_file)
+	assert "rc=77" in proc.stdout, proc.stderr
+	reason_file = "rb_judge_isolation_reason" if role == "RB_JUDGE" else "judge_isolation_reason"
+	assert _read(tmp_path / reason_file).strip() == "sandbox_prepare_failed"
+	assert f"RB_JUDGE_PREPARE_STDERR role={role} lines=28" in proc.stderr
+	assert f"::group::{role} sandbox preparation stderr (last 20 lines)" in proc.stderr
+	assert "::endgroup::" in proc.stderr
+	assert "| Review isolation requires Docker and Python" in proc.stderr
+	assert not any(line.startswith("::add-mask::") for line in proc.stderr.splitlines())
+	assert "| ::add-mask::leak" in proc.stderr
+	assert "| ##\\[error]forged" in proc.stderr
+	for filler in range(1, 9):
+		assert f"filler-{filler:02d}" not in proc.stderr
+	assert "| filler-09" in proc.stderr and "| filler-25" in proc.stderr
+	assert "reason=sandbox_prepare_failed" in proc.stderr
+	if log_file != "/dev/null":
+		log = _read(tmp_path / log_file)
+		assert "Review isolation requires Docker and Python" in log
+		assert "filler-01" in log
+		assert "reason=sandbox_prepare_failed" in log
+		assert "RB_JUDGE_PREPARE_STDERR" not in log
+	assert list(tmp_path.glob("rb-prepare-stderr-*")) == []
 
 
 @pytest.mark.parametrize("comment_reply, expected_comment_id", [('{"id":123}', 123), ('{}', None)])

@@ -1225,6 +1225,7 @@ _poller_rb_judge_sandbox_attempt()
     # credentials; use the verified support checkout's isolated review runner.
     local rb_sandbox_root=""
     local rb_untracked_before_file="" rb_untracked_after_file="" rb_untracked_hash_file="" rb_untracked_path="" rb_cleanup_rc=0
+    local rb_prepare_stderr_file="" rb_prepare_stderr_lines=0
     if [ "${judge_role}" = RB_JUDGE ]; then
       judge_reason_file="${RUNTIME_DIR}/rb_judge_isolation_reason"
       rb_access="read"
@@ -1250,7 +1251,14 @@ _poller_rb_judge_sandbox_attempt()
         exit 1
       fi
     fi
-    if ! rb_sandbox_root="$(WORKSPACE_PATH="" GITHUB_WORKSPACE="${judge_workspace_override}" SUPPORT_SCRIPTS_DIR="${rb_support_dir}" bash "${rb_support_dir}/review_untrusted_sandbox.sh" prepare-ephemeral "${rb_engine}" 2>>"${log_file}")" || [ -z "${rb_sandbox_root}" ]; then
+    # Issue #11560: capture this call's prepare-ephemeral stderr so a failure
+    # can show its tail in the job log (tele-funtoken-msg-scoring#6843 parked a
+    # project after three sandbox_prepare_failed deferrals with no visible
+    # cause). The bytes are still appended to ${log_file} on both branches. If
+    # mktemp fails, stderr goes straight to ${log_file} as before.
+    rb_prepare_stderr_file="$(mktemp "${RUNTIME_DIR}/rb-prepare-stderr-XXXXXXXX" 2>/dev/null)" || rb_prepare_stderr_file=""
+    if ! rb_sandbox_root="$(WORKSPACE_PATH="" GITHUB_WORKSPACE="${judge_workspace_override}" SUPPORT_SCRIPTS_DIR="${rb_support_dir}" bash "${rb_support_dir}/review_untrusted_sandbox.sh" prepare-ephemeral "${rb_engine}" 2>>"${rb_prepare_stderr_file:-${log_file}}")" || [ -z "${rb_sandbox_root}" ]; then
+      [ -z "${rb_prepare_stderr_file}" ] || cat -- "${rb_prepare_stderr_file}" >> "${log_file}" 2>/dev/null || true
       [ -z "${rb_untracked_before_file}" ] || rm -f -- "${rb_untracked_before_file}"
       [ -z "${rb_untracked_hash_file}" ] || rm -f -- "${rb_untracked_hash_file}"
       : > "${output_file}"
@@ -1261,8 +1269,27 @@ _poller_rb_judge_sandbox_attempt()
       else
         echo "::warning::${judge_role} sandbox preparation failed (reason=sandbox_prepare_failed); refusing host fallback, will retry on a later poll tick." | tee -a "${log_file}" >&2
       fi
+      if [ -n "${rb_prepare_stderr_file}" ] && [ -s "${rb_prepare_stderr_file}" ]; then
+        rb_prepare_stderr_lines="$(wc -l < "${rb_prepare_stderr_file}" 2>/dev/null | tr -d '[:space:]')" || rb_prepare_stderr_lines=0
+      fi
+      echo "RB_JUDGE_PREPARE_STDERR role=${judge_role} lines=${rb_prepare_stderr_lines:-0}" >&2
+      if [ -n "${rb_prepare_stderr_file}" ] && [ -s "${rb_prepare_stderr_file}" ]; then
+        # The helper's stderr can carry PR-shaped text (paths from the
+        # workspace snapshot). Cap and strip it, escape ##[ and prefix every
+        # line so none can act as a workflow command (::add-mask::,
+        # ::stop-commands::, ##[...]); same sanitiser as
+        # security_pass_report_audit_stderr.
+        echo "::group::${judge_role} sandbox preparation stderr (last 20 lines)" >&2
+        tail -n 20 "${rb_prepare_stderr_file}" | cut -c1-400 | LC_ALL=C tr -cd '[:print:]\n' | sed -e 's/##\[/##\\[/g' -e 's/^/| /' >&2 || true
+        echo "::endgroup::" >&2
+      fi
+      [ -z "${rb_prepare_stderr_file}" ] || rm -f -- "${rb_prepare_stderr_file}"
       printf '%s\n' sandbox_prepare_failed > "${judge_reason_file}"
       return 77
+    fi
+    if [ -n "${rb_prepare_stderr_file}" ]; then
+      cat -- "${rb_prepare_stderr_file}" >> "${log_file}" 2>/dev/null || true
+      rm -f -- "${rb_prepare_stderr_file}"
     fi
     if [ "${rb_engine}" = codex ]; then
       rb_config="${RUNTIME_DIR}/rb_judge_opencode.json"
