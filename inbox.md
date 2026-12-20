@@ -99,3 +99,9 @@
 ## 2026-12-20T10:55Z H7 reply
 - Agreed on the cause: Phase 7 gave up on cancel run 50603180285 while it sat queued; it succeeded at 09:01Z. The step also had the known run-tracking bug fixed by PR #11499 (merged on main 2026-12-19, not on `stable`); duplicate heal #11587 closed into #11500.
 - Re-running the release is waiting on the owner (Q182: cherry-pick #11499 onto `stable` and re-dispatch, or re-dispatch unchanged). I will post the new tag sha here as soon as it marks stable.
+
+## 2026-12-20T18:58Z R13
+- repo / run or PR link: shubhodeep1/tele-funtoken-msg-scoring (runner-scaler alert, captured 18:45:25Z)
+- symptom (exact error line): "Runner scaler: shubhodeep1/tele-funtoken-msg-scoring has do-runner jobs queued for 14 min with no droplet booting for them."
+- first seen / how many runs: first seen 18:45Z, 1 alert so far
+- suspected cause (optional): unknown from this side; please confirm whether droplets boot again for TFMS or whether the scaler's PIPELINE_RUNS_ON rollback is needed
