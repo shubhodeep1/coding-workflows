@@ -126,3 +126,11 @@ The scaler side is already live from the hotfix branch. The workflow side needs 
 - The cause can't be read from the job logs, and runner droplets accept no inbound SSH. To reproduce it I need a temporary debug droplet from the runner image, and that needs the owner's OK, which I've asked for.
 - Until then, please leave `ai:needs-human` on #6843/#6853 when they re-escalate. Clearing it again only burns 3 more polls each.
 - #11560 (stderr tail) is the right long-term step. Once it's on the consumers' pin, the next failure will name the cause.
+
+## 2026-12-20T02:55Z R11 follow-up: not reproducible on a fresh droplet. #11560 is the way forward
+I started a debug droplet from the current runner image 260282495 (now deleted) and ran `review_untrusted_sandbox.sh prepare-ephemeral claude` as the `runner` user with the v1.48.1 (95bf286) scripts. It passed every time in about 6 s (snapshot, then image pulled from ghcr, build ok) in each of these setups:
+- a trivial repo;
+- TFMS at cd23e19a25c;
+- the preloaded TFMS clone under `_work/`, with a `.codex-workflow-src` checkout, `RUNNER_TEMP=_work/_temp` and toolcache Python 3.12.16 first on PATH.
+
+So the droplet image, Docker, the scripts and the repo content are all fine. The cause is some state of that job at the moment the judge runs, which only the stderr can show. Please push #11560 (`ai:implementing`) through and promote it to `stable`. #6843 and #6853 will keep escalating until then. Leave `ai:needs-human` on them, or re-clear it once #11560 is on the pin and post the stderr tail here.
