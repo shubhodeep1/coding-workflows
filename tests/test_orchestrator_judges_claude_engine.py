@@ -509,13 +509,14 @@ def test_poller_rb_prepare_preserves_engine_selection_log(tmp_path: Path) -> Non
 
 @pytest.mark.parametrize("log_file", ("judge_log.txt", "/dev/null"))
 @pytest.mark.parametrize("role", ("WAVE_JUDGE", "RB_JUDGE"))
-def test_poller_prepare_failure_prints_stderr_tail(tmp_path: Path, role: str, log_file: str) -> None:
+@pytest.mark.parametrize("final_newline", ("\\n", ""))
+def test_poller_prepare_failure_prints_stderr_tail(tmp_path: Path, role: str, log_file: str, final_newline: str) -> None:
 	"""Issue #11560: a failed prepare-ephemeral shows its stderr tail in the job log."""
 	support = _stage_rb_support(tmp_path)
 	failing_prepare = (
 		'    if [ "$FAKE_CLAUDE_MODE" = prepare_failed ]; then\n'
 		'      for n in $(seq -w 1 25); do printf "filler-%s\\n" "$n" >&2; done\n'
-		'      printf "::add-mask::leak\\n##[error]forged\\nReview isolation requires Docker and Python\\n" >&2\n'
+		f'      printf "::add-mask::leak\\n##[error]forged\\nReview isolation requires Docker and Python{final_newline}" >&2\n'
 		'      exit 1\n'
 		'    fi\n'
 	)
@@ -528,8 +529,9 @@ def test_poller_prepare_failure_prints_stderr_tail(tmp_path: Path, role: str, lo
 	assert _read(tmp_path / reason_file).strip() == "sandbox_prepare_failed"
 	assert f"RB_JUDGE_PREPARE_STDERR role={role} lines=28" in proc.stderr
 	assert f"::group::{role} sandbox preparation stderr (last 20 lines)" in proc.stderr
-	assert "::endgroup::" in proc.stderr
-	assert "| Review isolation requires Docker and Python" in proc.stderr
+	# The group must close on its own line even when the last stderr line is unterminated.
+	assert "::endgroup::" in proc.stderr.splitlines()
+	assert "| Review isolation requires Docker and Python" in proc.stderr.splitlines()
 	assert not any(line.startswith("::add-mask::") for line in proc.stderr.splitlines())
 	assert "| ::add-mask::leak" in proc.stderr
 	assert "| ##\\[error]forged" in proc.stderr
