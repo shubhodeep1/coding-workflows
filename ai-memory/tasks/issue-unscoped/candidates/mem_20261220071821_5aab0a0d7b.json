@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tools/runner_scaler/bootstrap/rebake_render.py:101-107 | severity=high | confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: When the fetched boot script lacks CI_PARITY_SKIP_GUARD, render() clears the verify-mode placeholder, leaving RUNNER_PROFILE unresolved instead of selecting ci.\n  WHY: The verify script then runs self_check without ci_parity_check, so a snapshot that passes consumer checks but fails CI parity can be promoted to RUNNER_SCALER_IMAGE. Severity disagreement: openai_gpt-6-luna rated it MAJOR. anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5 and z-ai_glm-5_3-flash checked it and rejected it as a deliberate transitional fallback.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tools/runner_scaler/bootstrap/rebake_render.py:101-107 (related: tools/runner_scaler/bootstrap/runner-boot.sh:75, 538-539; tools/runner_scaler/bootstrap/rebake.sh:185-210) | severity=MAJOR | confidence=5\n  PROBLEM: When the fetched boot script lacks CI_PARITY_SKIP_GUARD, render() clears the verify-mode placeholder, leaving RUNNER_PROFILE unresolved instead of selecting ci.\n  WHY: The rebake workflow can run the default-branch renderer while the scaler app still points to an older stable ref. The verify script then runs self_check without ci_parity_check, so a snapshot that passes consumer checks but fails CI parity can be promoted to RUNNER_SCALER_IMAGE.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "989ca29996056fdbfb97e044c7122110fd30c8c6fbd3ef52036529cccfa44163",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11577,
+    "run_id": "50591634726",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50591634726",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261220071821_5aab0a0d7b",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11577,
+    "run_id": "50591634726"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-20T07:18:21Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
