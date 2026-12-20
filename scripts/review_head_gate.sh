@@ -714,6 +714,174 @@ review_head_gate_merge_resolve()
 	return 0
 }
 
+# forward-merge-clean <repo> <pr> <head sha> <head ref> <head repo> <base ref>
+#   <default branch> <pr author login> <pipeline login> <comments json file>
+# (#11599, docs/plans/shorten-promote-cycle-plan.md G6 / P4). Decides whether
+# a forward-merge PR from `stable` is a clean automatic merge that may skip
+# the reviewer panel: it then carries only code already reviewed on `stable`
+# and `main`. Every check must hold, otherwise the PR gets the full review
+# (fail closed):
+#   * the head ref matches ^auto/forward-merge-stable- and the head repo is
+#     <repo> (no fork can borrow the branch name);
+#   * the base ref is the default branch;
+#   * the PR author is the pipeline login (case-insensitive);
+#   * no trusted freshness-ci-failed / final-ci-failed /
+#     final-ci-repair-request marker names this head (the freshness_sync
+#     trust rule), so a head whose CI failed gets the AI review and autofix;
+#   * the head commit has exactly two parents; parent 1 is an ancestor of the
+#     base tip and parent 2 an ancestor of the `stable` tip;
+#   * `git merge-tree --write-tree <parent 1> <parent 2>` succeeds without
+#     conflicts and its tree is the head commit's tree (no extra change and
+#     no hand-made conflict resolution).
+# The gate job has no history checkout (its support checkouts are sparse and
+# depth 1), so the git checks run in a private bare repository under
+# RUNNER_TEMP filled by one commit-only partial fetch (--filter=tree:0) of the
+# head, the base and `stable`; merge-tree fetches the trees and blobs it
+# needs lazily. Auth is an env-only extraheader, as in pr_checks_lib.sh's
+# _pr_mt_git_fetch; the token never reaches argv, a file or a log.
+# API budget (§14): no REST call; the snapshot comes from the gate's PR read
+# and its shared marker-comments read. Exit 0 = eligible, 1 = not eligible.
+# Every outcome logs exactly one line:
+#   REVIEW_FORWARD_MERGE_FAST_PATH outcome=<token> pr=<n|?> head=<sha|?>[ <detail>]
+REVIEW_HEAD_GATE_FORWARD_MERGE_REF_RE='^auto/forward-merge-stable-'
+
+review_head_gate_forward_merge_clean()
+{
+	local fm_repo="${1:-}" fm_pr="${2:-}" fm_head="${3:-}" fm_head_ref="${4:-}" fm_head_repo="${5:-}" fm_base="${6:-}"
+	local fm_default="${7:-}" fm_author="${8:-}" fm_login="${9:-}" fm_comments="${10:-}"
+	local fm_ref_re='^[A-Za-z0-9._/-]{1,200}$' fm_pr_log="?" fm_head_log="?" fm_result="" fm_outcome="" fm_detail=""
+	[[ "${fm_pr}" =~ ^[1-9][0-9]*$ ]] && fm_pr_log="${fm_pr}"
+	[[ "${fm_head}" =~ ^[0-9a-f]{40}$ ]] && fm_head_log="${fm_head}"
+	fm_log()
+	{
+		echo "REVIEW_FORWARD_MERGE_FAST_PATH outcome=$1 pr=${fm_pr_log} head=${fm_head_log}${2:+ $2}"
+	}
+	if ! review_head_gate_valid_repo "${fm_repo}" || [ "${fm_pr_log}" = "?" ] || [ "${fm_head_log}" = "?" ] \
+		|| ! [[ "${fm_head_ref}" =~ ${fm_ref_re} ]] || [[ "${fm_head_ref}" == *..* ]] \
+		|| ! [[ "${fm_base}" =~ ${fm_ref_re} ]] || [[ "${fm_base}" == *..* ]] \
+		|| { [ -n "${fm_default}" ] && { ! [[ "${fm_default}" =~ ${fm_ref_re} ]] || [[ "${fm_default}" == *..* ]]; }; } \
+		|| [ -z "${fm_comments}" ] || [ ! -f "${fm_comments}" ] \
+		|| ! jq -e 'type == "array"' "${fm_comments}" >/dev/null 2>&1; then
+		fm_log invalid_input
+		return 1
+	fi
+	if ! [[ "${fm_head_ref}" =~ ${REVIEW_HEAD_GATE_FORWARD_MERGE_REF_RE} ]]; then
+		fm_log wrong_head_ref
+		return 1
+	fi
+	if [ "${fm_head_repo}" != "${fm_repo}" ]; then
+		fm_log head_repo_mismatch
+		return 1
+	fi
+	if [ -z "${fm_default}" ] || [ "${fm_base}" != "${fm_default}" ]; then
+		fm_log base_not_default
+		return 1
+	fi
+	if [ -z "${fm_login}" ]; then
+		fm_log pipeline_login_unavailable
+		return 1
+	fi
+	if [ -z "${fm_author}" ] || [ "${fm_author,,}" != "${fm_login,,}" ]; then
+		fm_log wrong_author
+		return 1
+	fi
+	# Same trust rule as review_head_gate_freshness_sync's final-CI check:
+	# the pipeline login, or github-actions[bot] typed Bot.
+	if jq -e --arg login "${fm_login}" --arg pr "${fm_pr}" --arg head "${fm_head}" '
+		[ .[]? | select(type == "object")
+		  | select(((.author_login // "") | ascii_downcase) == ($login | ascii_downcase)
+		    or ((.author_login // "") == "github-actions[bot]" and (.author_type // "") == "Bot"))
+		  | (.body // "") | select(type == "string")
+		  | test("<!-- ai:(freshness-ci-failed|final-ci-failed|final-ci-repair-request):v1 pr=" + $pr + " head=" + $head + " -->\\s*$") ] | any' \
+		"${fm_comments}" >/dev/null 2>&1; then
+		fm_log final_ci_failed_on_head
+		return 1
+	fi
+	# One subshell owns the temp repository, its EXIT trap and the auth env,
+	# so a sourcing caller's trap and environment stay untouched. It prints
+	# one "<outcome>[ <detail>]" line.
+	fm_result="$(
+		fm_server="${GITHUB_SERVER_URL:-https://github.com}"
+		fm_server="${fm_server%/}"
+		fm_token="${GH_TOKEN:-${GITHUB_TOKEN:-}}"
+		fm_tmp_root="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
+		unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_COMMON_DIR GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE
+		export GIT_TERMINAL_PROMPT=0
+		if ! fm_dir="$(mktemp -d "${fm_tmp_root%/}/forward-merge-clean.XXXXXX" 2>/dev/null)" || [ -z "${fm_dir}" ]; then
+			echo "fetch_failed stage=tempdir"
+			exit 0
+		fi
+		trap 'rm -rf -- "${fm_dir}"' EXIT
+		fm_git=(git --git-dir="${fm_dir}")
+		if ! git init -q --bare "${fm_dir}" >/dev/null 2>&1 \
+			|| ! "${fm_git[@]}" remote add origin "${fm_server}/${fm_repo}.git" >/dev/null 2>&1 \
+			|| ! "${fm_git[@]}" config remote.origin.promisor true >/dev/null 2>&1 \
+			|| ! "${fm_git[@]}" config remote.origin.partialclonefilter tree:0 >/dev/null 2>&1 \
+			|| ! "${fm_git[@]}" config gc.auto 0 >/dev/null 2>&1; then
+			echo "fetch_failed stage=init"
+			exit 0
+		fi
+		if [ -n "${fm_token}" ] && [[ "${fm_server}" =~ ^https:// ]]; then
+			fm_basic="$(printf 'x-access-token:%s' "${fm_token}" | base64 | tr -d '\n')"
+			export GIT_CONFIG_COUNT=1
+			export GIT_CONFIG_KEY_0="http.${fm_server}/.extraheader"
+			export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${fm_basic}"
+		fi
+		if ! timeout 120 "${fm_git[@]}" fetch --quiet --no-tags --no-write-fetch-head --filter=tree:0 origin \
+			"${fm_head}" "+refs/heads/${fm_base}:refs/fmc/base" "+refs/heads/stable:refs/fmc/stable" >/dev/null 2>&1; then
+			echo "fetch_failed stage=fetch"
+			exit 0
+		fi
+		if ! fm_parents="$("${fm_git[@]}" rev-list --parents -n1 "${fm_head}" 2>/dev/null)"; then
+			echo "fetch_failed stage=rev_list"
+			exit 0
+		fi
+		read -r -a fm_list <<< "${fm_parents}"
+		fm_count=$(( ${#fm_list[@]} - 1 ))
+		if [ "${fm_count}" -ne 2 ] || [ "${fm_list[0]:-}" != "${fm_head}" ]; then
+			echo "not_two_parents parents=${fm_count}"
+			exit 0
+		fi
+		fm_p1="${fm_list[1]}"
+		fm_p2="${fm_list[2]}"
+		if ! "${fm_git[@]}" merge-base --is-ancestor "${fm_p1}" refs/fmc/base >/dev/null 2>&1; then
+			echo "parent1_not_on_base parent1=${fm_p1}"
+			exit 0
+		fi
+		if ! "${fm_git[@]}" merge-base --is-ancestor "${fm_p2}" refs/fmc/stable >/dev/null 2>&1; then
+			echo "parent2_not_on_stable parent2=${fm_p2}"
+			exit 0
+		fi
+		fm_mt_rc=0
+		fm_mt_out="$(timeout 180 "${fm_git[@]}" merge-tree --write-tree --no-messages "${fm_p1}" "${fm_p2}" 2>/dev/null)" || fm_mt_rc=$?
+		if [ "${fm_mt_rc}" -eq 1 ]; then
+			echo "merge_conflict parent1=${fm_p1} parent2=${fm_p2}"
+			exit 0
+		fi
+		fm_tree="$(printf '%s\n' "${fm_mt_out}" | head -n1)"
+		if [ "${fm_mt_rc}" -ne 0 ] || ! [[ "${fm_tree}" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]]; then
+			echo "merge_tree_failed rc=${fm_mt_rc}"
+			exit 0
+		fi
+		if ! fm_head_tree="$("${fm_git[@]}" rev-parse --verify --quiet "${fm_head}^{tree}" 2>/dev/null)" || [ -z "${fm_head_tree}" ]; then
+			echo "head_tree_unavailable"
+			exit 0
+		fi
+		if [ "${fm_tree}" != "${fm_head_tree}" ]; then
+			echo "tree_mismatch merge_tree=${fm_tree} head_tree=${fm_head_tree}"
+			exit 0
+		fi
+		echo "eligible parent1=${fm_p1} parent2=${fm_p2} tree=${fm_tree}"
+	)" || true
+	read -r fm_outcome fm_detail <<< "${fm_result}"
+	if [ -z "${fm_outcome}" ]; then
+		fm_log fetch_failed "stage=unknown"
+		return 1
+	fi
+	fm_log "${fm_outcome}" "${fm_detail}"
+	[ "${fm_outcome}" = "eligible" ]
+}
+
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
 	set -euo pipefail
 	# shellcheck source=/dev/null
@@ -724,6 +892,7 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
 		final-ci-repair) shift; review_head_gate_final_ci_repair "$@" ;;
 		merge-resolve) shift; review_head_gate_merge_resolve "$@" ;;
 		freshness-sync-inline-run) shift; review_head_gate_freshness_inline_run "$@" ;;
-		*) echo "Usage: review_head_gate.sh gate | freshness-sync <repo> <pr> <head sha> <base ref> <author login> <comments json file> | freshness-sync-inline-run <pr> <head sha> <author login> <comments json file> | final-ci-repair <repo> <pr> <head sha> <author login> <comments json file> | merge-resolve <repo> <pr> <head sha> <base ref> <author login> <comments json file>" >&2; exit 2 ;;
+		forward-merge-clean) shift; review_head_gate_forward_merge_clean "$@" ;;
+		*) echo "Usage: review_head_gate.sh gate | freshness-sync <repo> <pr> <head sha> <base ref> <author login> <comments json file> | freshness-sync-inline-run <pr> <head sha> <author login> <comments json file> | final-ci-repair <repo> <pr> <head sha> <author login> <comments json file> | merge-resolve <repo> <pr> <head sha> <base ref> <author login> <comments json file> | forward-merge-clean <repo> <pr> <head sha> <head ref> <head repo> <base ref> <default branch> <pr author login> <pipeline login> <comments json file>" >&2; exit 2 ;;
 	esac
 fi

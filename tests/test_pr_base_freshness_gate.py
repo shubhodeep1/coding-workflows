@@ -1159,6 +1159,179 @@ class FreshnessSyncWiring(unittest.TestCase):
 		self.assertLess(block.index('if [ "${FORCE_REVIEW}" = "true" ]; then'), block.index("elif gate_freshness_sync_fast_path; then"))
 
 
+# --- Forward-merge fast path (#11599, promote-cycle plan P4) ------------------
+
+EVALUATE_GATE = REPO_ROOT / "scripts" / "review_autofix_step_evaluate_gate.sh"
+FM_HEAD_REF = "auto/forward-merge-stable-1-1"
+FM_HELPER_STUB = """#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "${FAKE_HELPER_LOG}"
+exit "${FAKE_HELPER_RC:-0}"
+"""
+
+
+def _forward_merge_fn() -> str:
+	text = EVALUATE_GATE.read_text(encoding="utf-8")
+	start = text.index("  gate_forward_merge_fast_path()\n")
+	end = text.index("\n  }\n", start) + len("\n  }\n")
+	return text[start:end]
+
+
+def _forward_merge_gate(**env_overrides: str) -> tuple[str, list[str]]:
+	"""Run the real gate_forward_merge_fast_path with a stub helper and stub
+	marker read; returns (stdout, helper argv lines)."""
+	with tempfile.TemporaryDirectory() as tmp:
+		root = Path(tmp)
+		helper = root / ".codex-head-gate-src" / "scripts" / "review_head_gate.sh"
+		helper.parent.mkdir(parents=True)
+		helper.write_text(FM_HELPER_STUB, encoding="utf-8")
+		helper.chmod(0o755)
+		helper_log = root / "helper.log"
+		script = (
+			"set -euo pipefail\n"
+			"gate_marker_fetch_state=pending\n"
+			"gate_marker_author_login=\"\"\n"
+			"gate_marker_comments_file=\"${RUNNER_TEMP}/comments.json\"\n"
+			"gate_fetch_marker_comments()\n{\n  gate_marker_fetch_state=\"${FAKE_MARKER_STATE:-ok}\"\n"
+			"  gate_marker_author_login=workflow-bot\n  echo MARKERS_READ\n}\n"
+			"DET_SKIP_SECURITY_PASS_REQUIRED=false\n"
+			+ _forward_merge_fn() +
+			"if gate_forward_merge_fast_path; then r=eligible; else r=not_eligible; fi\n"
+			"echo \"RESULT=${r} SECURITY_PASS=${DET_SKIP_SECURITY_PASS_REQUIRED}\"\n"
+		)
+		env = {k: v for k, v in os.environ.items() if not k.startswith(("REVIEW_", "FAKE_", "AUTOFIX_", "SINGLE_ISSUE_"))}
+		env.update({
+			"RUNNER_TEMP": tmp, "FAKE_HELPER_LOG": str(helper_log), "PR_NUMBER": "42", "REPOSITORY": "o/r",
+			"DEFAULT_BRANCH": "main", "HEAD_GATE_HELPER_VERIFIED": "true",
+			"pr_head_ref": FM_HEAD_REF, "pr_head_repo": "o/r", "pr_base_ref": "main", "pr_base_ref_gate": "main",
+			"pr_head_sha_gate": HEAD, "pr_author_login": "workflow-bot", "pr_labels": "",
+			"pr_mergeable": "true", "pr_mergeable_state": "clean",
+		})
+		env.update(env_overrides)
+		result = subprocess.run(["bash", "-c", script], cwd=tmp, env=env, capture_output=True, text=True, check=False)
+		assert result.returncode == 0, result.stdout + result.stderr
+		calls = helper_log.read_text(encoding="utf-8").splitlines() if helper_log.exists() else []
+		return result.stdout, calls
+
+
+class ForwardMergeFastPath(unittest.TestCase):
+	def test_eligible_forward_merge_calls_the_helper_with_the_snapshot(self) -> None:
+		out, calls = _forward_merge_gate()
+		self.assertIn("RESULT=eligible SECURITY_PASS=false", out)
+		self.assertEqual(len(calls), 1)
+		argv = calls[0].split(" ")
+		self.assertEqual(argv[:10], ["forward-merge-clean", "o/r", "42", HEAD, FM_HEAD_REF, "o/r", "main", "main",
+			"workflow-bot", "workflow-bot"])
+		self.assertTrue(argv[10].endswith("/comments.json"))
+		self.assertEqual(len(argv), 11)
+
+	def test_helper_not_eligible_is_not_eligible(self) -> None:
+		out, calls = _forward_merge_gate(FAKE_HELPER_RC="1", SINGLE_ISSUE_SECURITY_PASS_ENABLED="true",
+			AUTOFIX_SKIP_RUNS_SECURITY_PASS="true")
+		self.assertEqual(len(calls), 1)
+		# A failed candidate leaks no security-pass requirement.
+		self.assertIn("RESULT=not_eligible SECURITY_PASS=false", out)
+
+	def test_other_head_refs_return_silently(self) -> None:
+		for ref in ("ai/issue-1", "auto/update-workflows-0123456789ab", "x/auto/forward-merge-stable-1"):
+			out, calls = _forward_merge_gate(pr_head_ref=ref)
+			self.assertIn("RESULT=not_eligible", out)
+			self.assertNotIn("REVIEW_FORWARD_MERGE_FAST_PATH", out)
+			self.assertNotIn("MARKERS_READ", out)
+			self.assertEqual(calls, [])
+
+	def test_switch(self) -> None:
+		for value, on in (("true", True), ("TRUE", True), (" True ", True), ("", True), ("false", False), ("False", False),
+				("off", False), ("0", False), ("yes", False)):
+			out, calls = _forward_merge_gate(REVIEW_FORWARD_MERGE_FAST_PATH_ENABLED=value)
+			if on:
+				self.assertIn("RESULT=eligible", out, value)
+			else:
+				self.assertIn("RESULT=not_eligible", out, value)
+				self.assertIn(f"REVIEW_FORWARD_MERGE_FAST_PATH outcome=disabled pr=42 head={HEAD}", out, value)
+				self.assertNotIn("MARKERS_READ", out, value)
+				self.assertEqual(calls, [], value)
+		# Unset defaults to on inside the script (§8).
+		out, _calls = _forward_merge_gate()
+		self.assertIn("RESULT=eligible", out)
+
+	def test_suppressors(self) -> None:
+		sp_on = {"SINGLE_ISSUE_SECURITY_PASS_ENABLED": "true"}
+		cases = (
+			({"pr_mergeable": "false"}, "AUTOFIX_GATE_DET_SKIP_SUPPRESSED reason=merge_conflict pr=42 "),
+			({"pr_mergeable_state": "dirty"}, "AUTOFIX_GATE_DET_SKIP_SUPPRESSED reason=merge_conflict pr=42 "),
+			(sp_on, "AUTOFIX_GATE_DET_SKIP_SUPPRESSED reason=single_issue_security_pass pr=42 candidate=forward_merge_clean"),
+			({**sp_on, "AUTOFIX_SKIP_RUNS_SECURITY_PASS": "true", "pr_labels": "ai:security-pass-failed"},
+				"AUTOFIX_GATE_DET_SKIP_SUPPRESSED reason=security_pass_failed pr=42 candidate=forward_merge_clean"),
+			({"HEAD_GATE_HELPER_VERIFIED": "false"}, "REVIEW_FORWARD_MERGE_FAST_PATH outcome=helper_unavailable pr=42"),
+			({"pr_head_sha_gate": "abc"}, "REVIEW_FORWARD_MERGE_FAST_PATH outcome=head_unavailable pr=42"),
+			({"FAKE_MARKER_STATE": "api_error"}, "REVIEW_FORWARD_MERGE_FAST_PATH outcome=comments_unavailable pr=42"),
+		)
+		for overrides, line in cases:
+			out, calls = _forward_merge_gate(**overrides)
+			self.assertIn("RESULT=not_eligible", out, overrides)
+			self.assertIn(line, out, overrides)
+			self.assertEqual(calls, [], overrides)
+
+	def test_security_pass_runs_in_the_skip_job_when_it_applies(self) -> None:
+		out, calls = _forward_merge_gate(SINGLE_ISSUE_SECURITY_PASS_ENABLED="true", AUTOFIX_SKIP_RUNS_SECURITY_PASS="true")
+		self.assertEqual(len(calls), 1)
+		self.assertIn("RESULT=eligible SECURITY_PASS=true", out)
+
+	def test_force_review_and_chain_order(self) -> None:
+		text = expanded_review_autofix_text()
+		chain = text[text.index('echo "AUTOFIX_GATE_DET_SKIP_OVERRIDE pr=${PR_NUMBER} reason=force_review_marker"'):]
+		chain = chain[:chain.index("# Size check uses")]
+		self.assertLess(chain.index("elif gate_freshness_sync_fast_path; then"), chain.index("elif gate_forward_merge_fast_path; then"))
+		branch = re.split(r"\n\s*else\n", chain.split("elif gate_forward_merge_fast_path; then", 1)[1], maxsplit=1)[0]
+		# force-review wins: its branch precedes every fast path.
+		self.assertLess(text.index('if [ "${FORCE_REVIEW}" = "true" ]; then'), text.index("elif gate_forward_merge_fast_path; then"))
+		for line in ('DETERMINISTIC_SKIP="true"', 'DET_SKIP_REASON="forward_merge_clean"', 'SHOULD_RUN="false"',
+				'SKIP_REASON="deterministic_skip_forward_merge_clean"',
+				'echo "AUTOFIX_GATE_DET_SKIP_EVAL pr=${PR_NUMBER} skip=true reason=forward_merge_clean head=${pr_head_sha_gate}"'):
+			self.assertIn(line, branch)
+
+	def test_security_pass_rule_matches_the_freshness_fast_path(self) -> None:
+		fn = _forward_merge_fn()
+		for cond in ('[ "${SINGLE_ISSUE_SECURITY_PASS_ENABLED:-false}" != "false" ]',
+				'&& [ -n "${DEFAULT_BRANCH:-}" ] && [ "${pr_base_ref}" = "${DEFAULT_BRANCH}" ]',
+				'&& [ "${pr_head_repo}" = "${REPOSITORY}" ]',
+				'&& ! [[ "${pr_head_ref}" =~ ${ORCH_INTEGRATION_BRANCH_PATTERN:-^orchestrator/project-} ]]',
+				'&& [[ ",${pr_labels}," != *,e2e-smoke-test,* ]]'):
+			self.assertIn(cond, fn)
+		self.assertLess(fn.index("forward-merge-clean"), fn.index('DET_SKIP_SECURITY_PASS_REQUIRED="true"'))
+		self.assertIn('"${REVIEW_FORWARD_MERGE_FAST_PATH_ENABLED:-true}"', fn)
+
+	def test_workflow_passes_the_switch_to_the_gate_step_once(self) -> None:
+		text = WORKFLOW.read_text(encoding="utf-8")
+		line = "REVIEW_FORWARD_MERGE_FAST_PATH_ENABLED: ${{ vars.REVIEW_FORWARD_MERGE_FAST_PATH_ENABLED || 'true' }}"
+		self.assertEqual(text.count(line), 1)
+		step = text[text.index("        id: evaluate\n"):]
+		step = step[:step.index("        run: |")]
+		self.assertIn(line, step)
+
+	def test_forward_merge_clean_skip_merges_with_a_merge_commit_never_squash(self) -> None:
+		text = expanded_review_autofix_text()
+		job = text[text.index("\n  deterministic-skip-merge:\n"):]
+		chain = job[job.index('auto_merge_summary="disabled by ENABLE_AUTO_MERGE"'):]
+		fm_start = chain.index("grep -Eq '^auto/forward-merge-stable-'; then")
+		squash_start = chain.index('echo "Enabling auto-merge (squash) on PR #${PR_NUMBER}..."')
+		self.assertLess(fm_start, squash_start)
+		fm_branch = chain[fm_start:squash_start]
+		self.assertIn('gh pr merge "${PR_NUMBER}" --repo "${REPOSITORY}" --merge --auto --match-head-commit "${PR_HEAD_SHA}"', fm_branch)
+		self.assertIn('if [ "${FORWARD_MERGE_FALLBACK_AUTO_MERGE}" = "true" ]; then', fm_branch)
+		self.assertIn('_pr_wait_for_required_checks "${PR_NUMBER}" "${PR_HEAD_SHA}"', fm_branch)
+		merge_calls = [line for line in fm_branch.splitlines() if "gh pr merge" in line]
+		self.assertEqual(len(merge_calls), 1)
+		self.assertNotIn("--squash", merge_calls[0])
+		self.assertNotIn("--rebase", merge_calls[0])
+		# The route keys on the head ref only; no skip reason can bypass it.
+		self.assertNotIn("DET_SKIP_REASON", chain[:fm_start])
+		# The helper requires the same head-ref prefix the merge route keys on.
+		helper = (REPO_ROOT / "scripts" / "review_head_gate.sh").read_text(encoding="utf-8")
+		self.assertIn("REVIEW_HEAD_GATE_FORWARD_MERGE_REF_RE='^auto/forward-merge-stable-'", helper)
+		self.assertIn("[[ \"${pr_head_ref}\" =~ ^auto/forward-merge-stable- ]] || return 1", _forward_merge_fn())
+
+
 # --- Soft path class (merge-lease Phase 4, Refs #9781) -----------------------
 # Paths in MERGE_LEASE_SOFT_PATHS do not force an update-branch on their own:
 # when every shared path is soft, a real `git merge-tree` probe of the head
