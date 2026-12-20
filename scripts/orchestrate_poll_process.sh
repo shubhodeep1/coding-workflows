@@ -1280,7 +1280,7 @@ _poller_rb_judge_sandbox_attempt()
         # ::stop-commands::, ##[...]); same sanitiser as
         # security_pass_report_audit_stderr.
         echo "::group::${judge_role} sandbox preparation stderr (last 20 lines)" >&2
-        tail -n 20 "${rb_prepare_stderr_file}" | cut -c1-400 | LC_ALL=C tr -cd '[:print:]\n' | sed -e 's/##\[/##\\[/g' -e 's/^/| /' >&2 || true
+        tail -n 20 "${rb_prepare_stderr_file}" | cut -c1-400 | LC_ALL=C tr -cd '[:print:]\n' | sed -e 's/##\[/##\\[/g' -e 's/^/| /' -e '$a\' >&2 || true
         echo "::endgroup::" >&2
       fi
       [ -z "${rb_prepare_stderr_file}" ] || rm -f -- "${rb_prepare_stderr_file}"
