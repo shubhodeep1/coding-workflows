@@ -4941,6 +4941,9 @@ post_tracking_comment() {
   local payload_file
   local payload_err_file
   local body_bytes
+  # Opt-in success signal (issue #11536): "true" only once the comment was
+  # posted or a repeat was updated. The return code stays 0 for callers.
+  POST_TRACKING_COMMENT_LAST_OK="false"
   body_bytes="$(printf '%s' "${comment_body}" | wc -c | tr -d '[:space:]')"
   if ! [[ "${body_bytes}" =~ ^[0-9]+$ ]]; then
     echo "::warning::Failed to capture numeric body size for tracking issue #${TRACKING_NUM}; skipping post." >&2
@@ -4993,6 +4996,7 @@ post_tracking_comment() {
         jq --argjson id "${repeat_id}" --slurpfile p "${payload_file}" 'map(if .id == $id then .body = $p[0].body else . end)' \
           "${recent_file}" > "${recent_file}.tmp" 2>/dev/null && mv "${recent_file}.tmp" "${recent_file}"
         echo "TRACKING_COMMENT_REPEAT tracking_issue=${TRACKING_NUM} comment=${repeat_id} count=${repeat_count} outcome=updated"
+        POST_TRACKING_COMMENT_LAST_OK="true"
         rm -f "${payload_file}"
         return 0
       fi
@@ -5006,6 +5010,9 @@ post_tracking_comment() {
     --input "${payload_file}" > "${response_file}" \
     || echo "::warning::Could not post a tracking comment on issue #${TRACKING_NUM}; continuing." >&2
   posted_id="$(jq -r '.id // empty' "${response_file}" 2>/dev/null || true)"
+  if [[ "${posted_id}" =~ ^[1-9][0-9]*$ ]]; then
+    POST_TRACKING_COMMENT_LAST_OK="true"
+  fi
   if [ -n "${recent_file}" ] && [[ "${posted_id}" =~ ^[1-9][0-9]*$ ]]; then
     jq --argjson id "${posted_id}" --slurpfile p "${payload_file}" '(. + [{id: $id, body: $p[0].body}]) | .[-20:]' \
       "${recent_file}" > "${recent_file}.tmp" 2>/dev/null && mv "${recent_file}.tmp" "${recent_file}"
@@ -15571,7 +15578,7 @@ validation_history_gate_decision_for_sha() {
 			| ($outcome == "failed" or $outcome == "fail" or $outcome == "error" or $outcome == "errored" or $conclusion == "failure");
 		(.validation_history.entries // []) as $entries
 		| ($entries | to_entries | map(.value + {__idx: .key})) as $indexed
-		| ($indexed | map(select(is_pass and (raw_status_text != "harness_error")))) as $passes
+		| ($indexed | map(select(is_pass and (raw_status_text != "harness_error") and (raw_status_text != "harness_deadline")))) as $passes
 		| if ($passes | length) == 0 then
 			{
 				available: true,
@@ -15585,6 +15592,7 @@ validation_history_gate_decision_for_sha() {
 				| map(select(
 					is_fail
 					and (raw_status_text != "harness_error")
+					and (raw_status_text != "harness_deadline")
 					and (ordering_key > [($latest_pass.recorded_at // ""), $latest_pass.__idx])
 				))) as $later_failures
 			| if ($later_failures | length) > 0 then
@@ -20111,8 +20119,10 @@ has_active_validation_run() {
 # recorded in state. Fields: run_id, run_attempt, conclusion, raw_status,
 # run_url, run_timestamp.
 #
-# `raw_status` is sourced from `gh run view --json jobs,conclusion,outputs`
-# when the selected run exposes an id. The workflow-run list endpoint is still
+# The run view is `gh run view --json jobs,conclusion` when the selected run
+# exposes an id (`gh run view` has no `outputs` JSON field, and requesting
+# it failed the whole view; issue #11536). `raw_status` stays empty unless a
+# run view ever carries one, and callers fall back to the reason text. The workflow-run list endpoint is still
 # the source of truth for freshness filtering so the poller does not read a
 # stale validation result from an earlier cycle.
 get_last_validation_run_info() {
@@ -20182,7 +20192,7 @@ get_last_validation_run_info() {
   [ -n "${attribution_summary}" ] || attribution_summary="tracking=${attribution_tracking} summary=unavailable"
   echo "VALIDATION_RUN_ATTRIBUTION ${attribution_summary}" >&2
   if [ -z "${selected_run}" ] || [ "${selected_run}" = "null" ] || [ "${selected_run}" = "{}" ]; then
-    echo '{"run_id":"","run_attempt":0,"conclusion":"","raw_status":"","run_url":"","run_timestamp":"","head_branch":""}'
+    echo '{"run_id":"","run_attempt":0,"conclusion":"","raw_status":"","run_url":"","run_timestamp":"","head_branch":"","validate_job_id":"","stopped_step":""}'
     return 0
   fi
 
@@ -20193,6 +20203,11 @@ get_last_validation_run_info() {
   local run_timestamp
   local raw_status=""
   local run_view_json='{}'
+  # Issue #11536: read from the same run view (no extra call). The job that
+  # holds `Run validation process`, else the first job, and its first step
+  # that did not succeed or skip; report_validation_no_verdict_run uses both.
+  local validate_job_id=""
+  local stopped_step=""
   run_id="$(printf '%s' "${selected_run}" | jq -r '(.id // .databaseId // "") | tostring' 2>/dev/null || echo '')"
   run_attempt="$(printf '%s' "${selected_run}" | jq -r '(.run_attempt // 0) | tonumber? // 0' 2>/dev/null || echo '0')"
   conclusion="$(printf '%s' "${selected_run}" | jq -r '.conclusion // ""' 2>/dev/null || echo '')"
@@ -20200,13 +20215,26 @@ get_last_validation_run_info() {
   run_timestamp="$(printf '%s' "${selected_run}" | jq -r '.updated_at // .created_at // ""' 2>/dev/null || echo '')"
 
   if [[ "${run_id}" =~ ^[0-9]+$ ]] && [ "${conclusion}" != "success" ]; then
-    if run_view_json="$(gh_retry gh run view "${run_id}" --repo "${GITHUB_REPOSITORY}" --json jobs,conclusion,outputs 2>/dev/null)"; then
+    if run_view_json="$(gh_retry gh run view "${run_id}" --repo "${GITHUB_REPOSITORY}" --json jobs,conclusion 2>/dev/null)"; then
       if [ -n "${run_view_json}" ] && [ "${run_view_json}" != "null" ]; then
         conclusion="$(printf '%s' "${run_view_json}" | jq -r '.conclusion // empty' 2>/dev/null || echo "${conclusion}")"
         raw_status="$(printf '%s' "${run_view_json}" | jq -r '((.outputs // {}) | .raw_status // .["raw_status"] // "")' 2>/dev/null || echo '')"
+        validate_job_id="$(printf '%s' "${run_view_json}" | jq -r '
+          ((.jobs // []) | map(select(any((.steps // [])[]?; (.name // "") == "Run validation process"))) | first)
+            // ((.jobs // []) | first) // {}
+          | (.databaseId // .id // "") | tostring' 2>/dev/null || echo '')"
+        [[ "${validate_job_id}" =~ ^[0-9]{1,20}$ ]] || validate_job_id=""
+        stopped_step="$(printf '%s' "${run_view_json}" | jq -r '
+          ((.jobs // []) | map(select(any((.steps // [])[]?; (.name // "") == "Run validation process"))) | first)
+            // ((.jobs // []) | first) // {}
+          | [(.steps // [])[]? | select(((.conclusion // "") | ascii_downcase) as $c | ($c != "success" and $c != "skipped"))] | first
+          | (.name // "") | tostring' 2>/dev/null || echo '')"
+        stopped_step="$(printf '%s' "${stopped_step}" | tr -cd 'A-Za-z0-9 _-' | cut -c1-80)"
       fi
       if [ "${conclusion}" != "success" ] && [ -z "${raw_status}" ]; then
-        echo "::warning::validation_raw_status_fallback helper=get_last_validation_run_info reason=missing_outputs run_id=${run_id} conclusion=${conclusion}" >&2
+        # Plain log line, not a ::warning:: (issue #11536): the run view has no
+        # outputs field, so an empty raw_status is the steady state here.
+        echo "validation_raw_status_fallback helper=get_last_validation_run_info reason=missing_outputs run_id=${run_id} conclusion=${conclusion}" >&2
       fi
     else
       echo "::warning::validation_raw_status_fallback helper=get_last_validation_run_info reason=run_view_failed run_id=${run_id} conclusion=${conclusion}" >&2
@@ -20219,7 +20247,9 @@ get_last_validation_run_info() {
     --arg conclusion "${conclusion}" \
     --arg raw_status "${raw_status}" \
     --arg run_url "${run_url}" \
-    --arg run_timestamp "${run_timestamp}" '
+    --arg run_timestamp "${run_timestamp}" \
+    --arg validate_job_id "${validate_job_id}" \
+    --arg stopped_step "${stopped_step}" '
       {
         run_id: $run_id,
         run_attempt: $run_attempt,
@@ -20227,9 +20257,11 @@ get_last_validation_run_info() {
         raw_status: $raw_status,
         run_url: $run_url,
         run_timestamp: $run_timestamp,
-        head_branch: (.head_branch // "")
+        head_branch: (.head_branch // ""),
+        validate_job_id: $validate_job_id,
+        stopped_step: $stopped_step
       }
-    ' 2>/dev/null || echo '{"run_id":"","run_attempt":0,"conclusion":"","raw_status":"","run_url":"","run_timestamp":"","head_branch":""}'
+    ' 2>/dev/null || echo '{"run_id":"","run_attempt":0,"conclusion":"","raw_status":"","run_url":"","run_timestamp":"","head_branch":"","validate_job_id":"","stopped_step":""}'
 }
 
 # Return the conclusion of the most recent *completed* validation workflow run
@@ -20247,6 +20279,12 @@ infer_validation_raw_status() {
 
   if [ -n "${LAST_VAL_RAW_STATUS:-}" ] && [ "${LAST_VAL_RAW_STATUS}" != "null" ]; then
     echo "${LAST_VAL_RAW_STATUS}"
+    return 0
+  fi
+
+  # Issue #11536: a step-deadline stop names itself in the reason text.
+  if printf '%s' "${reason}" | grep -qE 'raw_status["=:[:space:]]*harness_deadline'; then
+    echo "harness_deadline"
     return 0
   fi
 
@@ -20268,6 +20306,127 @@ validation_reason_one_line() {
   printf '%s' "${reason}" | tr '\n' ' ' | sed 's/[[:space:]]\+/ /g' | cut -c1-200
 }
 
+# Issue #11536: a validation run that ended `cancelled` (the job limit) or
+# was stopped at the step deadline used to leave no trace on the tracking
+# issue before the blind re-dispatch. Post one comment per run that names
+# the phase it stopped in. A `failure` with no raw_status (the run view
+# carries none) may be a run killed after the deadline grace, whose Collect
+# fallback wrote harness_deadline; its job log decides. State keeps the
+# inspected run (validation_no_verdict_run_id / _phase / _raw_status) for
+# the dispatch cap, and validation_no_verdict_reported_run_id only once the
+# comment was posted. Fail-open: always returns 0, so the redispatch and
+# dispatch-cap logic that follows is never blocked.
+VALIDATION_NO_VERDICT_PHASE_ALLOWLIST="bootstrap discover generate render preflight canary self_heal provision harness diagnose fix_issues report"
+report_validation_no_verdict_run() {
+  local nv_run_id nv_run_url nv_job_id nv_stopped_step nv_conclusion nv_raw_status nv_reported
+  local nv_phase="" nv_source="none" nv_log_phase="" nv_allowed nv_outcome="commented" nv_where
+  local nv_inspected_run_id nv_inspected_raw_status nv_log_file="" nv_log_read_ok="false" nv_state_filter
+  nv_conclusion="${LAST_VAL_CONCLUSION:-}"
+  nv_raw_status="${LAST_VAL_RAW_STATUS:-}"
+  if [ "${nv_conclusion}" != "cancelled" ] && [ "${nv_raw_status}" != "harness_deadline" ] \
+    && { [ "${nv_conclusion}" != "failure" ] || [ -n "${nv_raw_status}" ]; }; then
+    return 0
+  fi
+  nv_run_id="$(printf '%s' "${LAST_VAL_RUN_INFO:-}" | jq -r '(.run_id // "") | tostring' 2>/dev/null || echo '')"
+  [[ "${nv_run_id}" =~ ^[0-9]{1,20}$ ]] || return 0
+  nv_reported="$(jq -r '(.validation_no_verdict_reported_run_id // "") | tostring' "${STATE_FILE}" 2>/dev/null || echo '')"
+  [ "${nv_reported}" != "${nv_run_id}" ] || return 0
+  # A failure run already read and found not to be a deadline stop.
+  nv_inspected_run_id="$(jq -r '(.validation_no_verdict_run_id // "") | tostring' "${STATE_FILE}" 2>/dev/null || echo '')"
+  nv_inspected_raw_status="$(jq -r '(.validation_no_verdict_raw_status // "") | tostring' "${STATE_FILE}" 2>/dev/null || echo '')"
+  if [ "${nv_conclusion}" = "failure" ] && [ "${nv_raw_status}" != "harness_deadline" ] \
+    && [ "${nv_inspected_run_id}" = "${nv_run_id}" ] && [ "${nv_inspected_raw_status}" != "harness_deadline" ]; then
+    return 0
+  fi
+  nv_run_url="$(printf '%s' "${LAST_VAL_RUN_INFO:-}" | jq -r '.run_url // ""' 2>/dev/null || echo '')"
+  [[ "${nv_run_url}" =~ ^https://github\.com/[A-Za-z0-9._/-]+/actions/runs/[0-9]+$ ]] || nv_run_url=""
+  nv_job_id="$(printf '%s' "${LAST_VAL_RUN_INFO:-}" | jq -r '(.validate_job_id // "") | tostring' 2>/dev/null || echo '')"
+  nv_stopped_step="$(printf '%s' "${LAST_VAL_RUN_INFO:-}" | jq -r '(.stopped_step // "") | tostring' 2>/dev/null || echo '')"
+  nv_stopped_step="$(printf '%s' "${nv_stopped_step}" | tr -cd 'A-Za-z0-9 _-' | cut -c1-80)"
+  [[ "${nv_conclusion}" =~ ^[a-z_]{1,40}$ ]] || nv_conclusion="unknown"
+
+  # §14 audit: get_last_validation_run_info already lists the runs and views
+  # the selected run (jobs, conclusion); neither carries step log text, and
+  # the VALIDATION_PHASE / VALIDATION_DEADLINE lines live only in the job
+  # log. This is one REST read per no-verdict run, deduplicated per run id
+  # in state. Job logs carry ANSI colour codes; gh rejects them without
+  # --allow-escape-sequences. The deadline patterns need expanded values, so
+  # the step script the job log echoes never matches them.
+  if [[ "${nv_job_id}" =~ ^[0-9]{1,20}$ ]] && [ -n "${GITHUB_REPOSITORY:-}" ]; then
+    nv_log_file="$(mktemp "${TMPDIR:-/tmp}/validation_no_verdict_log.XXXXXX" 2>/dev/null || true)"
+    if [ -n "${nv_log_file}" ] \
+      && timeout 60 gh api --allow-escape-sequences "repos/${GITHUB_REPOSITORY}/actions/jobs/${nv_job_id}/logs" > "${nv_log_file}" 2>/dev/null; then
+      nv_log_read_ok="true"
+      nv_log_phase="$(grep -aoE 'VALIDATION_PHASE phase=[a-z_]{1,40}' "${nv_log_file}" 2>/dev/null | tail -n 1 | sed 's/^VALIDATION_PHASE phase=//' || true)"
+      if grep -aqE 'VALIDATION_DEADLINE outcome=(step_timeout rc=[0-9]+|collect_fallback phase=[a-z_]+|report phase=[a-z_]+)' "${nv_log_file}" 2>/dev/null; then
+        nv_raw_status="harness_deadline"
+      fi
+    fi
+    [ -z "${nv_log_file}" ] || rm -f "${nv_log_file}" 2>/dev/null || true
+    for nv_allowed in ${VALIDATION_NO_VERDICT_PHASE_ALLOWLIST}; do
+      if [ "${nv_log_phase}" = "${nv_allowed}" ]; then
+        nv_phase="${nv_log_phase}"
+        nv_source="log"
+        break
+      fi
+    done
+  fi
+  if [ "${nv_conclusion}" != "cancelled" ] && [ "${nv_raw_status}" != "harness_deadline" ]; then
+    # A failure that was not a deadline stop: no comment. A successful read
+    # is remembered so later polls skip it; a failed read is retried.
+    if [ "${nv_log_read_ok}" = "true" ]; then
+      if ! { jq --arg run_id "${nv_run_id}" \
+        '.validation_no_verdict_run_id = $run_id | .validation_no_verdict_phase = "" | .validation_no_verdict_raw_status = ""' \
+        "${STATE_FILE}" > "${STATE_FILE}.tmp" 2>/dev/null && mv "${STATE_FILE}.tmp" "${STATE_FILE}"; }; then
+        rm -f "${STATE_FILE}.tmp" 2>/dev/null || true
+      fi
+    fi
+    echo "VALIDATION_NO_VERDICT run_id=${nv_run_id} conclusion=${nv_conclusion} phase=none source=${nv_source} outcome=not_deadline"
+    return 0
+  fi
+  if [ -z "${nv_phase}" ] && [ -n "${nv_stopped_step}" ]; then
+    nv_phase="${nv_stopped_step}"
+    nv_source="steps"
+  fi
+  [ -n "${nv_phase}" ] || nv_phase="unknown"
+  if [ "${nv_source}" = "log" ]; then
+    nv_where="phase \`${nv_phase}\`"
+  elif [ "${nv_source}" = "steps" ]; then
+    nv_where="step \`${nv_phase}\`"
+  else
+    nv_where="an unknown phase"
+  fi
+
+  POST_TRACKING_COMMENT_LAST_OK="false"
+  post_tracking_comment "## ⚠️ Runtime validation run ended without a verdict
+
+The latest validation run ended with conclusion \`${nv_conclusion}\`${nv_raw_status:+ (raw_status \`$(printf '%s' "${nv_raw_status}" | tr -cd 'a-z_' | cut -c1-40)\`)} and no verdict label. It stopped in ${nv_where}.${nv_run_url:+
+
+Run: ${nv_run_url}}
+
+The orchestrator counts this toward \`MAX_VALIDATION_DISPATCHES_PER_CYCLE\` and re-dispatches validation until that cap is reached." || true
+  # post_tracking_comment returns 0 even when the POST failed; only its
+  # success signal marks the run reported, so a failed post is retried on a
+  # later poll while this run is still the latest validation run (a
+  # re-dispatch in this poll moves the run selection past it).
+  if [ "${POST_TRACKING_COMMENT_LAST_OK:-false}" != "true" ]; then
+    nv_outcome="comment_failed"
+  fi
+  nv_state_filter='.validation_no_verdict_run_id = $run_id | .validation_no_verdict_phase = $phase | .validation_no_verdict_raw_status = $raw_status'
+  if [ "${nv_outcome}" = "commented" ]; then
+    nv_state_filter="${nv_state_filter}"' | .validation_no_verdict_reported_run_id = $run_id'
+  fi
+  if jq --arg run_id "${nv_run_id}" --arg phase "${nv_phase}" --arg raw_status "${nv_raw_status}" \
+    "${nv_state_filter}" \
+    "${STATE_FILE}" > "${STATE_FILE}.tmp" 2>/dev/null && mv "${STATE_FILE}.tmp" "${STATE_FILE}"; then
+    post_state_comment >/dev/null 2>&1 || true
+  else
+    rm -f "${STATE_FILE}.tmp" 2>/dev/null || true
+  fi
+  echo "VALIDATION_NO_VERDICT run_id=${nv_run_id} conclusion=${nv_conclusion} phase=$(printf '%s' "${nv_phase}" | tr ' ' '_') source=${nv_source} outcome=${nv_outcome}"
+  return 0
+}
+
 dispatch_validation_if_needed() {
   local validation_cycle="$1"
   local integration_branch
@@ -20280,6 +20439,10 @@ dispatch_validation_if_needed() {
   local validation_cycle_dispatches
   local validation_cap_run_url
   local validation_cap_redispatch_fields=""
+  local validation_cap_raw_status
+  local validation_cap_phase
+  local validation_cap_run_id
+  local validation_cap_state_raw_status
 
   # Claude capacity wait (issue #7370, plan D7): a validate run that waited
   # for Claude capacity ends without a verdict and labels the tracking issue
@@ -20384,6 +20547,11 @@ dispatch_validation_if_needed() {
       return 0
     fi
 
+    # Issue #11536: name the phase of a run that ended without a verdict
+    # (cancelled at the job limit, or stopped at the step deadline) once per
+    # run, before the dispatch cap below decides. Fail-open.
+    report_validation_no_verdict_run || true
+
     # Every earlier run of this cycle finished without a verdict label (the
     # caller handles ai:validated / ai:validation-failed and a successful
     # run first). Re-dispatching the same ref every hour cannot change that:
@@ -20398,7 +20566,24 @@ dispatch_validation_if_needed() {
     if [ "${validation_cycle_dispatches}" -ge "${MAX_VALIDATION_DISPATCHES_PER_CYCLE}" ]; then
       echo "VALIDATION_DISPATCH_CAP outcome=exhausted issue=${TRACKING_NUM:-?} cycle=${validation_cycle} dispatches=${validation_cycle_dispatches} max=${MAX_VALIDATION_DISPATCHES_PER_CYCLE} last_conclusion=${LAST_VAL_CONCLUSION:-unknown}"
       validation_cap_run_url="$(printf '%s' "${LAST_VAL_RUN_INFO:-}" | jq -r '.run_url // ""' 2>/dev/null || true)"
-      LAST_VAL_RAW_STATUS="harness_error" mark_validation_failed "Runtime validation harness error: ${validation_cycle_dispatches} validation run(s) dispatched for cycle ${validation_cycle} ended without a verdict label (last run conclusion: ${LAST_VAL_CONCLUSION:-unknown}${validation_cap_run_url:+, ${validation_cap_run_url}}). Re-dispatching the same ref will not change that (MAX_VALIDATION_DISPATCHES_PER_CYCLE=${MAX_VALIDATION_DISPATCHES_PER_CYCLE})."
+      # Issue #11536: a cancelled or step-deadline run is a hang, counted
+      # apart from code failures as harness_deadline (same harness routing).
+      # The job-log raw_status and phase count only when they belong to this
+      # run, so an earlier run's phase is never named.
+      validation_cap_raw_status="harness_error"
+      validation_cap_phase=""
+      validation_cap_state_raw_status=""
+      validation_cap_run_id="$(printf '%s' "${LAST_VAL_RUN_INFO:-}" | jq -r '(.run_id // "") | tostring' 2>/dev/null || true)"
+      if [[ "${validation_cap_run_id}" =~ ^[0-9]{1,20}$ ]] \
+        && [ "$(jq -r '(.validation_no_verdict_run_id // "") | tostring' "${STATE_FILE}" 2>/dev/null || true)" = "${validation_cap_run_id}" ]; then
+        validation_cap_phase="$(jq -r '(.validation_no_verdict_phase // "") | tostring' "${STATE_FILE}" 2>/dev/null | tr -cd 'A-Za-z0-9 _-' | cut -c1-80 || true)"
+        validation_cap_state_raw_status="$(jq -r '(.validation_no_verdict_raw_status // "") | tostring' "${STATE_FILE}" 2>/dev/null || true)"
+      fi
+      if [ "${LAST_VAL_CONCLUSION:-}" = "cancelled" ] || [ "${LAST_VAL_RAW_STATUS:-}" = "harness_deadline" ] \
+        || [ "${validation_cap_state_raw_status}" = "harness_deadline" ]; then
+        validation_cap_raw_status="harness_deadline"
+      fi
+      LAST_VAL_RAW_STATUS="${validation_cap_raw_status}" mark_validation_failed "Runtime validation harness error: ${validation_cycle_dispatches} validation run(s) dispatched for cycle ${validation_cycle} ended without a verdict label (last run conclusion: ${LAST_VAL_CONCLUSION:-unknown}${validation_cap_run_url:+, ${validation_cap_run_url}}). Re-dispatching the same ref will not change that (MAX_VALIDATION_DISPATCHES_PER_CYCLE=${MAX_VALIDATION_DISPATCHES_PER_CYCLE}). raw_status=${validation_cap_raw_status} phase=${validation_cap_phase:-unknown}."
       return 0
     fi
     validation_cap_redispatch_fields="issue=${TRACKING_NUM:-?} cycle=${validation_cycle} dispatches=${validation_cycle_dispatches} max=${MAX_VALIDATION_DISPATCHES_PER_CYCLE}"
@@ -20577,7 +20762,7 @@ validation_harness_local_fp() {
 validation_harness_hold_active() {
   [ "${VALIDATION_HARNESS_HEAL_ENABLED:-true}" != "false" ] || return 1
   [ -f "${STATE_FILE:-/dev/null}" ] || return 1
-  jq -e '(.status == "failed") and ((.validation_harness_hold | type) == "object") and ((.validation_last_raw_status == "harness_error") or (((.validation_harness_hold.fp // "") | tostring) | startswith("judge:")))' "${STATE_FILE}" >/dev/null 2>&1
+  jq -e '(.status == "failed") and ((.validation_harness_hold | type) == "object") and ((.validation_last_raw_status == "harness_error") or (.validation_last_raw_status == "harness_deadline") or (((.validation_harness_hold.fp // "") | tostring) | startswith("judge:")))' "${STATE_FILE}" >/dev/null 2>&1
 }
 
 # Completion-status line for an active hold.
@@ -20598,14 +20783,16 @@ validation_harness_hold_status_line() {
 # or, for source `judge`, by validation_harness_judge_hold_request.
 # Args: <reason> <fp> <support|unknown> [source: validation (default) | judge]
 _validation_harness_hold_finish() {
-  local vhf_reason="$1" vhf_fp="$2" vhf_support="$3" vhf_source="${4:-validation}" vhf_cause vhf_status_cause vhf_tg_cause
+  local vhf_reason="$1" vhf_fp="$2" vhf_support="$3" vhf_source="${4:-validation}" vhf_cause vhf_status_cause vhf_tg_cause vhf_raw_status
   if [ "${vhf_source}" = "judge" ]; then
     vhf_cause="The unblock judge found that this failure belongs to the validation harness coding-workflows ships and asked the poller to wait for a harness fix."
     vhf_status_cause="The unblock judge attributed the validation failure to the harness"
     vhf_tg_cause="validation failure was attributed to the harness by the unblock judge"
   else
-    vhf_cause="The latest validation run reported \`raw_status=harness_error\`."
-    vhf_status_cause="Runtime validation hit a harness defect (\`raw_status=harness_error\`)"
+    vhf_raw_status="$(jq -r '(.validation_last_raw_status // "harness_error") | tostring' "${STATE_FILE}" 2>/dev/null | tr -cd 'a-z_' | cut -c1-40 || true)"
+    [ -n "${vhf_raw_status}" ] || vhf_raw_status="harness_error"
+    vhf_cause="The latest validation run reported \`raw_status=${vhf_raw_status}\`."
+    vhf_status_cause="Runtime validation hit a harness defect (\`raw_status=${vhf_raw_status}\`)"
     vhf_tg_cause="validation hit a harness error"
   fi
   # Keep the project out of this tick's unblock scan too: the per-project
@@ -21476,7 +21663,8 @@ mark_validation_failed() {
 		"${validation_cycle}" \
 		"${validation_history_reason}" \
 		"orchestrate_poll.mark_validation_failed"
-	if [ "${validation_raw_status}" = "harness_error" ]; then
+	# harness_deadline (issue #11536) is a harness-class status too.
+	if [ "${validation_raw_status}" = "harness_error" ] || [ "${validation_raw_status}" = "harness_deadline" ]; then
 		harness_reason_one_line="$(validation_reason_one_line "${reason}")"
 		echo "HARNESS_ERROR_DETECTED reason=${harness_reason_one_line}"
 
@@ -21572,11 +21760,11 @@ mark_validation_failed() {
 
 ${reason}
 
-The latest validation run reported \`raw_status=harness_error\`, so the orchestrator is classifying this as a harness/infrastructure defect instead of consuming \`MAX_VALIDATION_RECOVERY_ATTEMPTS\`, \`MAX_VALIDATE_CYCLES\`, or judge repeat-fingerprint budget. Repair the harness, then run \`/revalidate\` to resume runtime validation."
+The latest validation run reported \`raw_status=${validation_raw_status}\`, so the orchestrator is classifying this as a harness/infrastructure defect instead of consuming \`MAX_VALIDATION_RECOVERY_ATTEMPTS\`, \`MAX_VALIDATE_CYCLES\`, or judge repeat-fingerprint budget. Repair the harness, then run \`/revalidate\` to resume runtime validation."
     gh_retry gh issue edit "${TRACKING_NUM}" --repo "${GITHUB_REPOSITORY}" --add-label "ai:harness-broken" >/dev/null 2>&1 || true
     COMPLETION_STATUS_STATE_CHANGED="false"
     update_completion_status_comment "failed" \
-      "## Completion status"$'\n\n'"**State:** \`failed\`"$'\n\n'"Runtime validation is blocked by a harness/infrastructure defect (\`raw_status=harness_error\`). Recovery counters were left unchanged. Repair the harness, then use \`/revalidate\` to resume validation. See the \"❌ Runtime validation harness error\" comment for the diagnostic detail." \
+      "## Completion status"$'\n\n'"**State:** \`failed\`"$'\n\n'"Runtime validation is blocked by a harness/infrastructure defect (\`raw_status=${validation_raw_status}\`). Recovery counters were left unchanged. Repair the harness, then use \`/revalidate\` to resume validation. See the \"❌ Runtime validation harness error\" comment for the diagnostic detail." \
       || true
     if [ "${COMPLETION_STATUS_STATE_CHANGED:-false}" = "true" ]; then
       post_state_comment || true
@@ -42580,7 +42768,8 @@ All validation counters cleared. Re-dispatching validation (cycle 1)."
     elif [ "${ENABLE_VALIDATION:-true}" != "true" ]; then
       # Automatic recovery never overrides the validation kill switch.
       VSP_SKIP_REASON="validation_disabled"
-    elif [ "$(jq -r '.validation_last_raw_status // ""' "${STATE_FILE}" 2>/dev/null || echo '')" != "harness_error" ]; then
+    elif ! jq -e '(.validation_last_raw_status // "") as $r | ($r == "harness_error" or $r == "harness_deadline")' "${STATE_FILE}" >/dev/null 2>&1; then
+      # harness_deadline (issue #11536) is a harness-class status too.
       VSP_SKIP_REASON="not_harness_error"
     elif [ -n "$(jq -r '.validation_stale_pin_recovered_ref // ""' "${STATE_FILE}" 2>/dev/null || echo '')" ]; then
       VSP_SKIP_REASON="already_recovered"
@@ -47345,7 +47534,7 @@ ${PR_DIFF}
     if [ -n "${JUDGE_VALIDATION_REASON_SUMMARY}" ]; then
       echo "Latest validation summary: ${JUDGE_VALIDATION_REASON_SUMMARY}"
     fi
-    if [ "${JUDGE_VALIDATION_RAW_STATUS}" = "harness_error" ] || [ "${JUDGE_HARNESS_BROKEN_PRESENT}" = "true" ]; then
+    if [ "${JUDGE_VALIDATION_RAW_STATUS}" = "harness_error" ] || [ "${JUDGE_VALIDATION_RAW_STATUS}" = "harness_deadline" ] || [ "${JUDGE_HARNESS_BROKEN_PRESENT}" = "true" ]; then
       echo "Judge note: the latest validation failure is classified as a harness/infrastructure defect unless repository evidence proves merged product code caused it."
     fi
     PENDING_DEFS_COUNT="$(jq '.pending_issue_defs | length' "${STATE_FILE}")"
@@ -47542,7 +47731,7 @@ ${PR_DIFF}
     PREV_JUDGE_FINGERPRINT_REPEAT_COUNT="0"
   fi
   LAST_VALIDATION_RAW_STATUS_FOR_JUDGE="$(jq -r '.validation_last_raw_status // ""' "${STATE_FILE}" 2>/dev/null || echo "")"
-  if [ "${LAST_VALIDATION_RAW_STATUS_FOR_JUDGE}" = "harness_error" ]; then
+  if [ "${LAST_VALIDATION_RAW_STATUS_FOR_JUDGE}" = "harness_error" ] || [ "${LAST_VALIDATION_RAW_STATUS_FOR_JUDGE}" = "harness_deadline" ]; then
     JUDGE_FINGERPRINT=""
     JUDGE_FINGERPRINT_REPEAT_COUNT=0
   elif [ -z "${JUDGE_FINGERPRINT}" ]; then

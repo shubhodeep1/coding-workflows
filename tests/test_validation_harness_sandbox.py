@@ -2394,3 +2394,70 @@ def test_stage_copy_lists_from_split_git_dir_and_work_tree(tmp_path: Path) -> No
 	)
 	assert members.get("package.json") == b"committed package.json\n", (sorted(members), stderr)
 	assert members.get("hardhat.config.ts") == b"committed hardhat.config.ts\n", sorted(members)
+
+
+# Issue #11536: the rootless dockerd output used to go to /dev/null, so a
+# start timeout threw its cause away. It now goes to a 0600 log file whose
+# prefixed tail is printed when the daemon does not answer in time.
+
+def _dockerd_timeout(tmp_path: Path, log_file: Path) -> subprocess.CompletedProcess:
+	done_marker = tmp_path / "dockerd_stub.done"
+	script = f'''
+source "{HELPER}"
+sudo() {{ printf 'starting daemon\\n'; printf '::error::spoofed workflow command\\n'; printf 'bad\\x01byte %s\\n' "$(printf 'x%.0s' $(seq 1 400))" >&2; : > "{done_marker}"; }}
+# The daemon stub runs in the background: wait (bounded) until it has written
+# the log, so the tail on timeout never races it.
+rootless_docker_ready() {{ local i; for i in $(seq 1 400); do [ -e "{done_marker}" ] && break; command sleep 0.05; done; return 1; }}
+sleep() {{ :; }}
+start_rootless_dockerd cgroupfs /home/ai-validation /run/user/1002
+rc=$?
+wait
+exit "$rc"
+'''
+	return subprocess.run(
+		["bash", "-c", script], capture_output=True, text=True, timeout=60,
+		env={
+			"PATH": os.environ.get("PATH", ""), "HOME": str(tmp_path),
+			"VALIDATION_HARNESS_SANDBOX_DOCKER_START_TIMEOUT": "2",
+			"VALIDATION_HARNESS_SANDBOX_DOCKERD_LOG_FILE": str(log_file),
+		},
+	)
+
+
+def test_dockerd_start_timeout_prints_the_prefixed_log_tail(tmp_path: Path) -> None:
+	log_file = tmp_path / "runtime" / "validation_harness_dockerd.log"
+	log_file.parent.mkdir()
+	result = _dockerd_timeout(tmp_path, log_file)
+	assert result.returncode == 1, result.stderr
+	assert log_file.is_file()
+	assert (log_file.stat().st_mode & 0o777) == 0o600
+	assert "starting daemon" in log_file.read_text(encoding="utf-8")
+	assert "VALIDATION_HARNESS_SANDBOX phase=provision dockerd_log_tail lines=" in result.stderr
+	tail_lines = [line for line in result.stderr.splitlines() if "dockerd_log: " in line]
+	assert any(line.endswith("dockerd_log: starting daemon") for line in tail_lines)
+	assert "VALIDATION_HARNESS_SANDBOX dockerd_log: ::error::spoofed workflow command" in result.stderr
+	for line in result.stderr.splitlines():
+		assert not line.startswith("::"), line
+	long_line = next(line for line in tail_lines if "bad" in line)
+	assert "\x01" not in long_line
+	assert len(long_line.split("dockerd_log: ", 1)[1]) <= 300
+
+
+def test_dockerd_log_refuses_a_symlink(tmp_path: Path) -> None:
+	target = tmp_path / "elsewhere"
+	target.write_text("keep\n", encoding="utf-8")
+	log_file = tmp_path / "validation_harness_dockerd.log"
+	log_file.symlink_to(target)
+	result = _dockerd_timeout(tmp_path, log_file)
+	assert result.returncode == 1, result.stderr
+	assert "reason=dockerd_log_refused" in result.stderr
+	assert target.read_text(encoding="utf-8") == "keep\n"
+	assert "dockerd_log: " not in result.stderr
+
+
+def test_dockerd_log_default_sits_in_the_runtime_dir() -> None:
+	text = HELPER.read_text(encoding="utf-8")
+	assert 'VALIDATION_HARNESS_SANDBOX_DOCKERD_LOG_FILE="${VALIDATION_HARNESS_SANDBOX_DOCKERD_LOG_FILE:-${RUNTIME_DIR:-${TMPDIR:-/tmp}}/validation_harness_dockerd.log}"' in text
+	body = _function_body("start_rootless_dockerd")
+	assert '>>"${dockerd_log}" 2>&1 &' in body
+	assert "</dev/null >/dev/null 2>&1 &" not in body
