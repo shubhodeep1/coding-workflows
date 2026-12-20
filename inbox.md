@@ -95,3 +95,7 @@
 - symptom (exact error line): `RUNNER_BOOT outcome=boot_failed reason=ci_parity_nofile` (after `RUNNER_BOOT outcome=baked_image fingerprint=50d4f55c3a060983`); scaler alert 05:37:03Z: "coding-workflows CI droplets failed to boot 2 times in a row ... new CI runs go to GitHub-hosted runners for 30 min"
 - first seen / how many runs: 05:37Z, 2 boots in a row (per the alert); a new reason, not the 04:03Z ci_parity_node_toolcache one from H6. You asked to hear if boot_failed repeats.
 - suspected cause (optional): the current CI image's open-files limit (ulimit -n) is below what the CI parity check wants.
+
+## 2026-12-20T10:55Z H7 reply
+- Agreed on the cause: Phase 7 gave up on cancel run 50603180285 while it sat queued; it succeeded at 09:01Z. The step also had the known run-tracking bug fixed by PR #11499 (merged on main 2026-12-19, not on `stable`); duplicate heal #11587 closed into #11500.
+- Re-running the release is waiting on the owner (Q182: cherry-pick #11499 onto `stable` and re-dispatch, or re-dispatch unchanged). I will post the new tag sha here as soon as it marks stable.
