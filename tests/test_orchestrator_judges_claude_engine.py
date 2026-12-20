@@ -823,12 +823,15 @@ def test_integration_guidance_is_head_and_base_bound_and_untrusted(tmp_path: Pat
 	selector = 'INTEGRATION_JUDGE_GUIDANCE="$(jq -sr ' + prepare.split('INTEGRATION_JUDGE_GUIDANCE="$(jq -sr ', 1)[1].split('      _state_json=""', 1)[0]
 	marker = f"<!-- ai:integration-judge-guidance:v1 pr=77 head={head_sha} base={head_sha} -->"
 	comment = "## Integration conflict diagnosis\n\nFinal PR #77: conflict\n\nResolver guidance: preserve both changes\n\n"
-	for suffix, expected in ((marker, True), (marker.replace("pr=77", "pr=78"), False),
-		(marker.replace(f"head={head_sha}", "head=" + "a" * 40), False),
-		(marker.replace(f"base={head_sha}", "base=" + "b" * 40), False)):
+	# Only comments by the pipeline login count as guidance (#11543).
+	for suffix, author, expected in ((marker, "pipeline-bot", True), (marker.replace("pr=77", "pr=78"), "pipeline-bot", False),
+		(marker.replace(f"head={head_sha}", "head=" + "a" * 40), "pipeline-bot", False),
+		(marker.replace(f"base={head_sha}", "base=" + "b" * 40), "pipeline-bot", False),
+		(marker, "mallory", False)):
 		comments_file = tmp_path / "comments.json"
-		comments_file.write_text(json.dumps([{"body": comment + suffix}]), encoding="utf-8")
-		env = {**git_env, "PR_NUMBER": "77", "BASE_BRANCH": "main", "_ti_comments_raw": str(comments_file)}
+		comments_file.write_text(json.dumps([{"user": {"login": author}, "body": comment + suffix}]), encoding="utf-8")
+		env = {**git_env, "PR_NUMBER": "77", "BASE_BRANCH": "main", "_ti_comments_raw": str(comments_file),
+			"_conflict_state_login": "pipeline-bot"}
 		result = subprocess.run(["bash", "-c", 'set -euo pipefail\n' + selector + 'printf "%s" "$INTEGRATION_JUDGE_GUIDANCE"'],
 			cwd=tmp_path, env=env, capture_output=True, text=True, check=False)
 		assert result.returncode == 0, result.stderr
