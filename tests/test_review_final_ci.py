@@ -447,7 +447,9 @@ def _infra_fixtures(static_message: str = SHUTDOWN_TEXT) -> dict:
 
 
 INFRA_REPO = "shubhodeep1/coding-workflows"
-INFRA_ENV = {"FINAL_CI_FAILED_RUN_ID": "555", "FINAL_CI_FAILED_RUN_ATTEMPT": "1", "REPOSITORY": INFRA_REPO}
+# The overflow check (scripts/final_ci_overflow.sh) never reads the live
+# scaler in these tests: an unreadable URL keeps the full suite on hosted runners.
+INFRA_ENV = {"FINAL_CI_FAILED_RUN_ID": "555", "FINAL_CI_FAILED_RUN_ATTEMPT": "1", "REPOSITORY": INFRA_REPO, "CI_OVERFLOW_MINUTES": "15", "RUNNER_SCALER_CI_OVERFLOW_URL": "file:///nonexistent/ci-overflow"}
 
 
 def _infra_failed(fake_gh, fixtures: dict, env: dict):
@@ -3623,7 +3625,24 @@ def test_overflow_signal_unknown_or_stale_stays_hosted(fake_gh, tmp_path, body) 
 def test_overflow_minutes_zero_always_uses_droplets(fake_gh, tmp_path) -> None:
 	result, calls = _overflow(fake_gh, tmp_path, None, minutes="0")
 	assert "self_hosted=true" in _dispatches(calls)[0]
-	assert "overflow=" not in result.stdout
+	assert "overflow=droplets reason=threshold_zero threshold_min=0" in result.stdout
+
+
+@pytest.mark.parametrize(("minutes", "threshold"), [("08", "8"), ("010", "10"), ("off", "15"), ("123456", "15")])
+def test_overflow_minutes_parsed_as_base_ten(fake_gh, tmp_path, minutes, threshold) -> None:
+	result, calls = _overflow(fake_gh, tmp_path, '{"hosted_oldest_queued_seconds": 1, "age_seconds": 30}', minutes=minutes)
+	assert len(_dispatches(calls)) == 1, result.stdout + result.stderr
+	assert f"overflow=hosted hosted_wait_s=1 threshold_min={threshold}" in result.stdout
+
+
+def test_overflow_helper_missing_stays_hosted_and_logs(fake_gh, tmp_path) -> None:
+	lib_dir = tmp_path / "lib"
+	lib_dir.mkdir()
+	(lib_dir / "pr_checks_lib.sh").write_text((Path(SCRIPTS) / "pr_checks_lib.sh").read_text(encoding="utf-8"), encoding="utf-8")
+	script = LIB_PRELUDE.replace(f"{SCRIPTS}/pr_checks_lib.sh", f"{lib_dir}/pr_checks_lib.sh") + f'final_ci_self_hosted=true; _pr_final_ci_overflow 7 "{SHA}"; echo "self_hosted=${{final_ci_self_hosted}}"'
+	result, _calls = fake_gh(script, {}, {"GITHUB_REPOSITORY": SOURCE})
+	assert f"REVIEW_FINAL_CI pr=7 head={SHA} overflow=hosted reason=helper_missing" in result.stdout, result.stdout + result.stderr
+	assert "self_hosted=false" in result.stdout
 
 
 def test_same_repository_head_dispatches_self_hosted(fake_gh) -> None:

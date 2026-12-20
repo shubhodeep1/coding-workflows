@@ -514,10 +514,17 @@ review_final_ci_failed_delta_own_verdict()
 # Sets final_ci_failed_self_hosted_note for the dispatched line.
 review_final_ci_failed_full_run_dispatch()
 {
-	local fcfd_wf="$1" fcfd_ref="$2" fcfd_err=""
+	local fcfd_wf="$1" fcfd_ref="$2" fcfd_err="" fcfd_helper="${REVIEW_FINAL_CI_FAILED_SCRIPT_DIR}/final_ci_overflow.sh" fcfd_overflow="false"
 	final_ci_failed_self_hosted_note=""
-	if [ "${REPOSITORY}" = "shubhodeep1/coding-workflows" ] && { [ "${fcfd_wf}" = "ci.yml" ] || [ "${fcfd_wf}" = ".github/workflows/ci.yml" ]; } \
-		&& bash "${REVIEW_FINAL_CI_FAILED_SCRIPT_DIR}/final_ci_overflow.sh" "${PR_NUMBER}" "${PR_HEAD_SHA}" REVIEW_FINAL_CI_FAILED; then
+	if [ "${REPOSITORY}" = "shubhodeep1/coding-workflows" ] && { [ "${fcfd_wf}" = "ci.yml" ] || [ "${fcfd_wf}" = ".github/workflows/ci.yml" ]; }; then
+		# A missing helper keeps the run hosted and says so, never silently.
+		if [ ! -f "${fcfd_helper}" ]; then
+			echo "REVIEW_FINAL_CI_FAILED pr=${PR_NUMBER} head=${PR_HEAD_SHA} overflow=hosted reason=helper_missing"
+		elif bash "${fcfd_helper}" "${PR_NUMBER}" "${PR_HEAD_SHA}" REVIEW_FINAL_CI_FAILED; then
+			fcfd_overflow="true"
+		fi
+	fi
+	if [ "${fcfd_overflow}" = "true" ]; then
 		if fcfd_err="$(gh workflow run "${fcfd_wf}" --repo "${REPOSITORY}" --ref "${fcfd_ref}" -f pr_number="${PR_NUMBER}" -f head_sha="${PR_HEAD_SHA}" -f self_hosted=true 2>&1 >/dev/null)"; then
 			final_ci_failed_self_hosted_note=" self_hosted=true"
 			return 0

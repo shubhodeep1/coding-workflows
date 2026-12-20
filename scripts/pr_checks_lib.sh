@@ -1979,10 +1979,19 @@ _pr_final_ci_workflow_run()
 # GitHub-hosted first, droplets as overflow (scripts/final_ci_overflow.sh).
 # Called only from _pr_ensure_final_ci once a same-repository head has been
 # cleared for droplets; clears final_ci_self_hosted (bash dynamic scope) when
-# the overflow check keeps the run on GitHub-hosted runners.
+# the overflow check keeps the run on GitHub-hosted runners. A support bundle
+# that did not stage the helper next to this file keeps the run hosted and
+# says so (reason=helper_missing) instead of failing silently.
 _pr_final_ci_overflow()
 {
-	bash "$(dirname "${BASH_SOURCE[0]}")/final_ci_overflow.sh" "$1" "$2" || final_ci_self_hosted="false"
+	local pfco_helper
+	pfco_helper="$(dirname "${BASH_SOURCE[0]}")/final_ci_overflow.sh"
+	if [ ! -f "${pfco_helper}" ]; then
+		echo "REVIEW_FINAL_CI pr=$1 head=$2 overflow=hosted reason=helper_missing"
+		final_ci_self_hosted="false"
+		return 0
+	fi
+	bash "${pfco_helper}" "$1" "$2" || final_ci_self_hosted="false"
 	return 0
 }
 
@@ -2165,7 +2174,6 @@ _pr_ensure_final_ci()
 		fi
 		if [ -n "${final_ci_self_hosted_head_repo}" ] && [ "${final_ci_self_hosted_head_repo}" = "${repo}" ]; then
 			final_ci_self_hosted="true"
-			_pr_final_ci_overflow "${pr}" "${sha}"
 		fi
 	fi
 	# Docs-only final CI (run-volume plan item 4): a PR whose changed files
@@ -2197,6 +2205,11 @@ _pr_ensure_final_ci()
 		# dispatch; the full-suite dispatch below still covers the head (a
 		# duplicate run after a lost success response is harmless).
 		echo "::warning::REVIEW_FINAL_CI_DOCS_ONLY pr=${pr} head=${sha} docs_only=dispatch_refused (retrying once without docs_only)"
+	fi
+	# The overflow read runs only for the dispatches below that pass
+	# self_hosted (sync-quick, delta, full), never for a docs-only run.
+	if [ "${final_ci_self_hosted}" = "true" ]; then
+		_pr_final_ci_overflow "${pr}" "${sha}"
 	fi
 	# Sync-quick final CI (merge-base sync churn): ci.yml's tests-sync-quick
 	# re-checks the claim, so a wrong flag fails CI instead of skipping tests.

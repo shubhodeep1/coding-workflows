@@ -99,6 +99,11 @@ OPTIONAL_BOOTSTRAP_SCRIPTS="${OPTIONAL_BOOTSTRAP_SCRIPTS} ci_docs_only_paths.sh"
 # ci_sync_quick.sh: the sync-quick CI helper (from the default branch),
 # appended the same way.
 OPTIONAL_BOOTSTRAP_SCRIPTS="${OPTIONAL_BOOTSTRAP_SCRIPTS} ci_sync_quick.sh"
+# final_ci_overflow.sh: the GitHub-hosted-first overflow check that
+# pr_checks_lib.sh runs from its own directory (issue #11421). Optional:
+# without it final CI stays on GitHub-hosted runners and logs
+# REVIEW_FINAL_CI overflow=hosted reason=helper_missing.
+OPTIONAL_BOOTSTRAP_SCRIPTS="${OPTIONAL_BOOTSTRAP_SCRIPTS} final_ci_overflow.sh"
 # alert_inbox_capture.sh + truncate_to_utf8_byte_cap.py: alert inbox capture,
 # sourced by tg_helpers.sh from its own directory (alert triage Phase 1).
 # Optional: without them tg_helpers.sh keeps every alert on Telegram.
