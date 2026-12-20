@@ -189,6 +189,9 @@ def ci_label_run(labels: Any) -> int | None:
 	return int(match.group(1)) if match else None
 
 
+MATRIX_JOB_NAME_RE = re.compile(r" \([^()]*\)$")
+
+
 def ci_run_kind(run: dict[str, Any]) -> tuple[str, tuple[str, ...]] | None:
 	"""(kind, allowed events) for a run of a workflow that may use do-runner-ci labels."""
 	return CI_RUN_KINDS.get(str(run.get("path") or "").split("@", 1)[0])
@@ -1465,7 +1468,10 @@ class Scaler:
 					complete = False
 				for job in jobs:
 					labels = job.get("labels")
-					if job.get("status") == "queued" and isinstance(labels, list) and labels and not any(str(label).startswith(self.config.label) for label in labels):
+					# A matrix job ("name (shard)") can sit queued behind its own
+					# max-parallel with runners free, so only non-matrix jobs
+					# measure the wait for a GitHub-hosted runner.
+					if job.get("status") == "queued" and isinstance(labels, list) and labels and not any(str(label).startswith(self.config.label) for label in labels) and not MATRIX_JOB_NAME_RE.search(str(job.get("name") or "")):
 						created = _epoch(job.get("created_at"))
 						if created is not None and (hosted_oldest is None or created < hosted_oldest):
 							hosted_oldest = created

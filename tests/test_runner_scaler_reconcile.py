@@ -1042,7 +1042,8 @@ def test_ci_overflow_reports_the_oldest_queued_hosted_job() -> None:
 	assert h.scaler.ci_overflow_status()["age_seconds"] == -1
 	h.github.runs[(CI_REPO, "in_progress")] = [{"id": 7, "path": ".github/workflows/ci.yml", "run_attempt": 2, "event": "workflow_dispatch"}]
 	h.github.jobs[7] = [
-		{"id": 70, "status": "queued", "labels": ["ubuntu-26.04"], "created_at": iso(T0 - 1200)},
+		{"id": 69, "name": "tests-system-python (31)", "status": "queued", "labels": ["ubuntu-26.04"], "created_at": iso(T0 - 9000)},
+		{"id": 70, "name": "tests-promote-stall-and-review", "status": "queued", "labels": ["ubuntu-26.04"], "created_at": iso(T0 - 1200)},
 		{"id": 71, "status": "queued", "labels": ["ubuntu-26.04"], "created_at": iso(T0 - 60)},
 		{"id": 72, "status": "in_progress", "labels": ["ubuntu-26.04"], "created_at": iso(T0 - 5000)},
 		{"id": 73, "status": "queued", "labels": ["do-runner-ci-7"], "created_at": iso(T0 - 9000)},
