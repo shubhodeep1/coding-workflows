@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.7,
+  "details": "The Node.js-in-Python-harness change touched three `Dockerfile.app.j2` templates, the rendered fixtures under tests/fixtures/validation_harness, and the family and render tests. Editing only the template or only the fixture leaves the render tests failing. Plans should list all template variants for the affected family.",
+  "fingerprint": "42a286bdf84849feeb7e1ab20c1256545fee92b30a541119b809a5759414d67e",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "50589063271",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50589063271",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11079",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11292",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11400",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11447",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11540",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11469",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11472",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11475",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11541",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11564"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261220062851_b5303a2f0c",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Validation-harness changes must be applied to both the workflow-templates Jinja sources and the tests/fixtures rendered copies, with family tests updated.",
+  "timestamps": {
+    "created_at": "2026-12-20T06:28:51Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
