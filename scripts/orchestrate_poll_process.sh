@@ -28717,7 +28717,10 @@ _stall_judge_resolve_linked_pr()
 #     merge lease holds the update (outcome=held;
 #     STALL_RECOVERY_SHOULD_INCREMENT=false,
 #     STALL_RECOVERY_EFFECTIVE_ACTION=stale_workflow_base_sync_held_merge_lease;
-#     the lease re-dispatches the PR), and 2 to fall through to the judge
+#     the lease re-dispatches the PR; held head_moved, when another caller
+#     already moved the head, returns 1 the same way with
+#     STALL_RECOVERY_EFFECTIVE_ACTION=stale_workflow_base_sync_held_head_moved),
+#     and 2 to fall through to the judge
 #     (outcome=skipped|failed: cap used up, untrusted or non-success gate,
 #     not behind, refused update, a source issue closed as not planned,
 #     unreadable reads).
@@ -28808,6 +28811,15 @@ _stall_final_ci_stale_workflow_sync() {
         _stall_final_ci_stale_workflow_sync_log "${swf_issue}" "${swf_pr}" "${swf_head}" "${swf_run}" held "${swf_reason}"
         STALL_RECOVERY_SHOULD_INCREMENT="false"
         STALL_RECOVERY_EFFECTIVE_ACTION="stale_workflow_base_sync_held_merge_lease"
+        return 1
+      fi
+      # head_moved: another caller already updated the branch, so this tick's
+      # head and final-CI evidence are superseded; hold without an attempt
+      # and let the next tick read the new head.
+      if [ "${swf_reason}" = "head_moved" ]; then
+        _stall_final_ci_stale_workflow_sync_log "${swf_issue}" "${swf_pr}" "${swf_head}" "${swf_run}" held "${swf_reason}"
+        STALL_RECOVERY_SHOULD_INCREMENT="false"
+        STALL_RECOVERY_EFFECTIVE_ACTION="stale_workflow_base_sync_held_head_moved"
         return 1
       fi
       _stall_final_ci_stale_workflow_sync_log "${swf_issue}" "${swf_pr}" "${swf_head}" "${swf_run}" skipped "${swf_reason}"

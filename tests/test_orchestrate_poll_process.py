@@ -40159,6 +40159,14 @@ def test_stall_judge_stale_workflow_merge_lease_hold_returns_without_increment()
 	assert "rc=1 action=stale_workflow_base_sync_held_merge_lease inc=false" in res.stdout
 
 
+def test_stall_judge_stale_workflow_head_moved_holds_without_judge():
+	"""Another caller moved the head: the judge must not decide on the superseded head's failed final CI."""
+	res, _ = _swf_run({"SWF_WIRING_OUTCOME": "held", "SWF_WIRING_REASON": "head_moved"})
+	assert _swf_line("held", "head_moved") in res.stdout, res.stdout
+	assert "JUDGE_REACHED" not in res.stdout
+	assert "rc=1 action=stale_workflow_base_sync_held_head_moved inc=false" in res.stdout
+
+
 def test_stall_judge_stale_workflow_ineligible_items_never_call():
 	live_review = json.dumps([{"headSha": _SWF_HEAD, "status": "in_progress", "name": "AI Review"}])
 	done_review = json.dumps([{"headSha": _SWF_HEAD, "status": "completed", "name": "AI Review"}])

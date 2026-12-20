@@ -4496,6 +4496,8 @@ _pr_final_ci_wiring_behind_update()
 					_pr_final_ci_wiring_log held head_moved
 					return 0
 				fi
+				[[ "${wiring_stall_after_head}" =~ ^[0-9a-f]{40}$ ]] \
+					|| echo "::warning::REVIEW_FINAL_CI_WIRING pr=${wiring_pr} head=${wiring_head} headcheck=unreadable (the refusal note posts without a confirmed head check)"
 				# shellcheck disable=SC2016  # Markdown backticks, not expansions
 				wiring_body="$(printf '**Branch update refused after a failed final CI**\n\nThe final CI run on head `%s` failed under this branch'"'"'s older `%s`, and `%s` has commits to that file that this branch lacks. GitHub refused to update the branch from `%s` (for example because of a merge conflict). The stall check tries the update at most twice per head; update the branch from `%s` (resolving any conflict) so the final CI tests the current workflow.\n\n<!-- ai:final-ci-wiring-behind:v1 pr=%s head=%s reason=%s -->' \
 					"${wiring_head}" "${wiring_path}" "${wiring_base}" "${wiring_base}" "${wiring_base}" "${wiring_pr}" "${wiring_head}" "${wiring_stall_reason}")"
