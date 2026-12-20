@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.9,
+  "details": "Implementation Plan\n\n## Files likely to change\n- `tests/e2e_smoke_canary.txt`\n\n## Acceptance\nACCEPTANCE: check CI\nACCEPTANCE: post-merge none: this only changes the content of a static canary file and nothing runs on it after merge\n\n## Functions or modules to implement\nNone. The only change is to overwrite the content of `tests/e2e_smoke_canary.txt`.\n\nIts content right now is `status: ok` followed by `decompose-run: 41445772297`, each line ending in a newline. The new content must be exactly these bytes:\n`status: ok\\nrun_id: 50580302014\\nupdated-by: ai-pipeline\\n`\nThat is three lines with a newline after the last one, and nothing else.\n\n## Data structures affected\nNone.\n\n## API or interface changes\nNone.\n\n## Decisions\n### D1 \u2014 Overwrite the whole file\n- Chosen: replace the entire file with the three lines the issue gives.\n- Alternatives considered: change only the second line and add a third.\n- Why: the issue asks for the file to be exactly these three lines, and a full overwrite is the simplest way to get that.\n\n## Security considerations\nThis change touches no trust boundary, endpoint, secret or money handling. The file holds static test text. Its run ID is a public number, not a credential.\n\n## Potential risks or edge cases\n- Open PR #11578 (for issue #11571) also edits this file, so whichever PR merges second may hit a merge conflict. That PR does not do this issue's work: it belongs to a different issue, and the run ID is specific to this issue.\n- The file must not end up with a missing final newline, an extra blank line, or CRLF line endings.\n\n## Testing considerations\n- After the edit, `printf 'status: ok\\nrun_id: 50580302014\\nupdated-by: ai-pipeline\\n' | cmp - tests/e2e_smoke_canary.txt` must exit with status 0.\n- `git diff --stat` must show only this one file.\n\nScope-mode: Hold Scope\nReuse-audit: extends tests/e2e_smoke_canary.txt\nScope-mode justification: The issue fully specifies one change to a static file that already exists, so the plan keeps exactly that scope: no new scripts, workflows, scheduler wiring or database work, and no entry in the removal registry is needed.\n\n## Pre-execution self-check\nPlanning ref is main at 130bb2136cc7be9db133fab316457f5593808a17. The integration branch mismatch line reads \"unknown\", not \"true\", so the integration-branch block does not apply. The target file exists and its current content has been read. The plan touches only the one file the issue allows.\n\nPLAN_SELF_CHECK: PASS\nSTATUS: CLEAR\nTo proceed reply:\n\n/approved\n\nTo restart clarification reply:\n\n/reclarify\n\n<!-- ai:plan-context-at:v1 at=2026-12-20T05:54:42Z newest=2026-12-20T05:54:10Z -->\n<!-- ai:plan-proposal:v1 -->",
+  "fingerprint": "df973c2b9dc6c943bc6ac63c1772c6da486bdbcf0d58f5f855071fe7d8953b49",
+  "lineage": {
+    "issue_number": 11575,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "50588255241",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50588255241",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11575"
+    ],
+    "workflow": "plan"
+  },
+  "record_id": "mem_20261220055946_295665a1d6",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11575,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "50588255241"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation plan posted for issue #11575",
+  "timestamps": {
+    "created_at": "2026-12-20T05:59:46Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
