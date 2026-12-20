@@ -80,7 +80,10 @@ RUNNER_PROFILE="__RUNNER_PROFILE__"
 # droplet re-install until the next re-bake).
 CI_PARITY_PYTHON_SERIES="3.14"
 CI_PARITY_MIN_NOFILE=65536
-CI_PARITY_MIN_MEM_MB=15000
+# Memory floors sized for the s-4vcpu-8gb CI droplet (owner decision
+# 2026-12-20): coding-workflows' CI jobs measured on droplets peaked at
+# 3.6 GB (p95 2.0 GB), so 8 GB keeps over 2x headroom. A 16 GB size passes too.
+CI_PARITY_MIN_MEM_MB=7500
 # The routed ci.yml jobs run actions/setup-node with node-version "22", which
 # takes the newest 22.x in the tool cache before it downloads (BAKE_NODE_SERIES).
 CI_PARITY_NODE_SERIES="22"
@@ -88,7 +91,7 @@ CI_PARITY_NODE_SERIES="22"
 # has roughly 14-15 GB available; the floor leaves headroom for the droplet's
 # Docker daemon and page cache. No per-run hosted baseline is recorded yet:
 # CI_RUN_TIMING's rollout comparison (R6) is where a drift shows up.
-CI_PARITY_MIN_AVAIL_MB=12000
+CI_PARITY_MIN_AVAIL_MB=6000
 RUN_LOG="/var/log/runner-run.log"
 BAKE_MARKER="/etc/runner-boot-baked"
 # The tool cache GitHub-hosted runners use. actions/python-versions builds link
