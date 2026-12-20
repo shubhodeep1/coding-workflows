@@ -34,6 +34,12 @@ def _default_jwt_encode(payload: dict[str, Any], private_key: str) -> str:
 	return jwt.encode(payload, private_key, algorithm="RS256")
 
 
+def _variable_name(name: str) -> str:
+	if not re.fullmatch(r"[A-Z][A-Z0-9_]{0,99}", name):
+		raise ValueError("variable name must be an upper-case Actions variable name")
+	return name
+
+
 def _owner(repo: str) -> str:
 	return repo.split("/", 1)[0].lower()
 
@@ -157,6 +163,21 @@ class GitHubApp:
 		"""1 call."""
 		doc = self.api("GET", repo, f"pulls/{int(number)}")
 		return doc if isinstance(doc, dict) else {}
+
+	def get_variable(self, repo: str, name: str) -> str:
+		"""1 call. Needs the App's "Variables: read"."""
+		doc = self.api("GET", repo, f"actions/variables/{_variable_name(name)}")
+		return str(doc.get("value") or "") if isinstance(doc, dict) else ""
+
+	def set_variable(self, repo: str, name: str, value: str) -> None:
+		"""1 call (2 when the variable does not exist yet). Needs "Variables: write"."""
+		name = _variable_name(name)
+		try:
+			self.api("PATCH", repo, f"actions/variables/{name}", body={"name": name, "value": value})
+		except ApiError as exc:
+			if exc.status != 404:
+				raise
+			self.api("POST", repo, "actions/variables", body={"name": name, "value": value})
 
 	def cancel_run(self, repo: str, run_id: int) -> None:
 		"""1 call (202 Accepted)."""

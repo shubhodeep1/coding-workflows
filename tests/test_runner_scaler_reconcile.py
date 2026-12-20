@@ -812,7 +812,7 @@ def test_ci_label_naming_another_run_is_rejected_at_the_webhook() -> None:
 		({}, {"head": {"ref": "ai/issue-7", "repo": None}}, "fork_head"),
 		({}, {"state": "closed"}, "pr_not_open"),
 		({}, {"head": {"ref": "other", "repo": {"full_name": CI_REPO}}}, "head_ref_mismatch"),
-		({"path": ".github/workflows/evil.yml"}, {}, "wrong_path"),
+		({"path": ".github/workflows/runner-image-rebake.yml"}, {}, "wrong_path"),
 		({"event": "push"}, {}, "wrong_event"),
 		({"event": "schedule"}, {}, "wrong_event"),
 		({"event": "pull_request"}, {}, "wrong_event"),
@@ -899,7 +899,7 @@ def test_quick_and_review_runs_of_a_same_repository_pr_are_admitted(run_override
 	(QUICK_RUN, {"head": {"ref": "ai/issue-7", "sha": CI_SHA, "repo": {"full_name": "someone/coding-workflows"}}}, "fork_head"),
 	({**QUICK_RUN, "event": "workflow_dispatch"}, None, "wrong_event"),
 	({**REVIEW_RUN, "display_title": "Internal: AI Review & Autofix"}, None, "no_pull"),
-	({**QUICK_RUN, "path": ".github/workflows/other.yml"}, None, "wrong_path"),
+	({**QUICK_RUN, "path": "elsewhere/other.yml"}, None, "wrong_path"),
 ])
 def test_quick_and_review_runs_are_validated_like_final_ci(run_overrides: dict, pull_overrides: dict | None, detail: str) -> None:
 	h = _ci_harness(run_overrides, pull_overrides)
@@ -1018,7 +1018,7 @@ def test_ci_run_summary_is_logged_once_after_the_last_droplet() -> None:
 	assert h.outcomes("ci_run_summary") == [{"run": CI_RUN, "droplets": 1, "droplet_seconds": 700, "boot_p50_s": 100, "rerouted": 0}]
 
 
-def test_ci_full_scan_reads_only_ci_yml_runs() -> None:
+def test_ci_full_scan_serves_only_labelled_runs_of_allowed_events() -> None:
 	from runner_scaler_fakes import T0, iso
 
 	h = _ci_harness()
@@ -1030,7 +1030,7 @@ def test_ci_full_scan_reads_only_ci_yml_runs() -> None:
 	h.github.jobs[CI_RUN] = [{"id": 1, "status": "queued", "labels": ["do-runner-ci-900"], "created_at": iso(T0)}, {"id": 2, "status": "queued", "labels": ["do-runner-ci-901"], "created_at": iso(T0)}]
 	h.scaler.reconcile()
 	assert ("runs", CI_REPO, "queued", "ci.yml") in h.github.calls
-	assert ("jobs", CI_REPO, 5) not in h.github.calls
+	assert ("jobs", CI_REPO, 5) in h.github.calls  # an internal run: read for the backlog and its labels
 	# A push run is read for the hosted backlog only; its labels are never served.
 	assert h.do.names() == ["do-runner-ci-900-00000001"]
 
@@ -1433,3 +1433,104 @@ def test_a_size_label_that_prefixes_a_repo_slug_keeps_base_runners_in_the_busy_c
 	h.scaler._warm_targets = lambda now, busy: busy_seen.append(dict(busy)) or original(now, busy)
 	h.scaler.reconcile()
 	assert busy_seen and busy_seen[-1].get(REPO) == 1
+
+
+INTERNAL_RUN = {"path": ".github/workflows/internal-cancel-on-pr-close.yml", "event": "pull_request", "display_title": "Close the thing", "head_branch": "ai/issue-7", "pull_requests": []}
+
+
+@pytest.mark.parametrize("run_overrides", [
+	INTERNAL_RUN,
+	{**INTERNAL_RUN, "path": ".github/workflows/test-and-mark-stable.yml", "event": "workflow_dispatch", "head_branch": "main"},
+	{**INTERNAL_RUN, "path": ".github/workflows/internal-orchestrate-poll.yml", "event": "schedule", "head_branch": "main"},
+])
+def test_internal_runs_of_this_repository_are_admitted_without_a_pr(run_overrides: dict) -> None:
+	h = _ci_harness(run_overrides)
+	_ci_queue(h, 1)
+	h.scaler.reconcile()
+	assert h.do.names() == ["do-runner-ci-900-00000001"]
+	assert h.outcomes("ci_admitted") == [{"run": CI_RUN, "pr": None, "queued_jobs": 1}]
+	assert not any(call[0] == "pull" for call in h.github.calls)
+
+
+@pytest.mark.parametrize(("run_overrides", "detail"), [
+	({**INTERNAL_RUN, "head_repository": {"full_name": "someone/coding-workflows"}}, "head_repository"),
+	({**INTERNAL_RUN, "run_attempt": 2}, "rerun_attempt"),
+])
+def test_an_internal_run_that_does_not_qualify_is_rerouted(run_overrides: dict, detail: str) -> None:
+	h = _ci_harness(run_overrides)
+	_ci_queue(h, 1)
+	h.scaler.reconcile()
+	assert h.do.names() == []
+	assert {"reason": "ci_job_rejected", "run": CI_RUN, "detail": detail} in h.outcomes("skipped")
+	assert h.outcomes("ci_rerouted") == [{"run": CI_RUN, "reason": "rejected", "queued_jobs": 1}]
+
+
+@pytest.mark.parametrize("workflow", ["runner-image-rebake.yml", "runner-scaler-health-probe.yml", "runner-env-gap-check.yml", "rollback-stable.yml"])
+def test_runner_and_rollback_workflows_never_get_a_droplet(workflow: str) -> None:
+	h = _ci_harness({**INTERNAL_RUN, "path": f".github/workflows/{workflow}"})
+	_ci_queue(h, 1)
+	h.scaler.reconcile()
+	assert h.do.names() == []
+	assert {"reason": "ci_job_rejected", "run": CI_RUN, "detail": "wrong_path"} in h.outcomes("skipped")
+
+
+def _backlog(h: Harness, wait: int) -> None:
+	from runner_scaler_fakes import iso
+
+	h.github.runs[(CI_REPO, "queued")] = [{"id": 77, "path": ".github/workflows/internal-cancel-on-pr-close.yml", "run_attempt": 1, "event": "pull_request"}]
+	h.github.jobs[77] = [{"id": 770, "name": "cancel / cancel-active-runs", "status": "queued", "labels": ["ubuntu-latest"], "created_at": iso(h.clock() - wait)}]
+
+
+def test_overflow_variable_follows_the_hosted_backlog_with_hysteresis() -> None:
+	h = _ci_harness()
+	_backlog(h, 1000)
+	h.scaler.reconcile()
+	assert h.github.variables == {"CW_DO_OVERFLOW": "true"}
+	assert h.outcomes("ci_overflow")[-1] == {"value": "true", "hosted_wait_s": 1000}
+	assert h.scaler.ci_overflow_status()["overflow"] is True
+	writes = [call for call in h.github.calls if call[0] == "set_variable"]
+	# Between the off and on thresholds the value stays; below off it turns off.
+	_backlog(h, 400)
+	h.scaler._full_scan_ci(h.clock())
+	assert [call for call in h.github.calls if call[0] == "set_variable"] == writes
+	_backlog(h, 100)
+	h.scaler._full_scan_ci(h.clock())
+	assert h.github.variables == {"CW_DO_OVERFLOW": "false"}
+	assert [call[0] for call in h.github.calls].count("get_variable") == 1
+
+
+def test_overflow_variable_write_failure_is_logged_and_retried() -> None:
+	from runner_scaler.api import ApiError
+
+	h = _ci_harness()
+	h.github.fail["set_variable"] = ApiError(403, "Resource not accessible by integration")
+	_backlog(h, 1000)
+	h.scaler.reconcile()
+	assert h.outcomes("ci_overflow_variable_failed") == [{"action": "write", "status": 403, "value": "true"}]
+	assert h.scaler.ci_overflow_status()["overflow"] is False
+	del h.github.fail["set_variable"]
+	h.scaler._full_scan_ci(h.clock())
+	assert h.github.variables == {"CW_DO_OVERFLOW": "true"}
+
+
+def test_overflow_variable_off_writes_nothing() -> None:
+	from runner_scaler.config import from_env
+
+	assert from_env({"RUNNER_SCALER_CI_OVERFLOW_VARIABLE": "off"}).ci_overflow_variable == ""
+	assert from_env({}).ci_overflow_variable == "CW_DO_OVERFLOW"
+	h = _ci_harness(ci_overflow_variable="")
+	_backlog(h, 5000)
+	h.scaler.reconcile()
+	assert not any(call[0] in ("get_variable", "set_variable") for call in h.github.calls)
+
+
+def test_a_rerouted_internal_run_is_re_run_without_a_pr() -> None:
+	h = _ci_harness(INTERNAL_RUN, ci_max_droplets=0)
+	_ci_queue(h, 1)
+	h.scaler.reconcile()
+	assert h.outcomes("ci_rerouted")
+	h.clock.advance(PENDING_RERUN_RETRY_SECONDS)
+	summary = h.scaler.reconcile()
+	assert summary["reruns"] == 1
+	assert _calls(h, "rerun_failed_jobs") == [("rerun_failed_jobs", CI_REPO, CI_RUN)]
+	assert not any(call[0] == "pull" for call in h.github.calls)

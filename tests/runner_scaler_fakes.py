@@ -46,6 +46,7 @@ class FakeGitHub:
 		self.runners: dict[str, dict[str, dict[str, Any]]] = {}
 		self.runs: dict[tuple[str, str], list[dict[str, Any]]] = {}
 		self.jobs: dict[int, list[dict[str, Any]]] = {}
+		self.variables: dict[str, str] = {}
 		self.annotations: dict[int, Any] = {}
 		self.calls: list[tuple[Any, ...]] = []
 		self.fail: dict[str, ApiError] = {}
@@ -80,6 +81,18 @@ class FakeGitHub:
 		self.calls.append(("runs", repo, status) if not workflow else ("runs", repo, status, workflow))
 		self._maybe_fail("runs")
 		return list(self.runs.get((repo, status), []))[:per_page]
+
+	def get_variable(self, repo: str, name: str) -> str:
+		self.calls.append(("get_variable", repo, name))
+		self._maybe_fail("get_variable")
+		if name not in self.variables:
+			raise ApiError(404, "not found")
+		return self.variables[name]
+
+	def set_variable(self, repo: str, name: str, value: str) -> None:
+		self.calls.append(("set_variable", repo, name, value))
+		self._maybe_fail("set_variable")
+		self.variables[name] = value
 
 	def list_run_jobs(self, repo: str, run_id: int) -> list[dict[str, Any]]:
 		self.calls.append(("jobs", repo, run_id))
