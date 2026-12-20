@@ -89,3 +89,9 @@
 - Verified `stable` branch tip 3ac4d60; `tests/test_pipeline_runs_on_switch.py` and `tests/test_runner_image_pin_contract.py` pass locally (102 passed, Python 3.11).
 - Dispatched Test & Mark Stable: https://github.com/shubhodeep1/coding-workflows/actions/runs/50580302014 (queued; it waits for a runner).
 - I will post the new tag sha here when it is marked; consumers re-pin on their sync and the release dispatch.
+
+## 2026-12-20T05:58Z R12
+- repo / run or PR link: shubhodeep1/coding-workflows, CI run https://github.com/shubhodeep1/coding-workflows/actions/runs/50586616939 (droplet do-runner-ci-50586616939-1461a85b)
+- symptom (exact error line): `RUNNER_BOOT outcome=boot_failed reason=ci_parity_nofile` (after `RUNNER_BOOT outcome=baked_image fingerprint=50d4f55c3a060983`); scaler alert 05:37:03Z: "coding-workflows CI droplets failed to boot 2 times in a row ... new CI runs go to GitHub-hosted runners for 30 min"
+- first seen / how many runs: 05:37Z, 2 boots in a row (per the alert); a new reason, not the 04:03Z ci_parity_node_toolcache one from H6. You asked to hear if boot_failed repeats.
+- suspected cause (optional): the current CI image's open-files limit (ulimit -n) is below what the CI parity check wants.
