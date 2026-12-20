@@ -487,10 +487,15 @@ ci_parity_check()
 	[[ "${node_version}" == "v${CI_PARITY_NODE_SERIES}."* ]] || fail_boot ci_parity_node_toolcache
 	locale -a 2> /dev/null | grep -qiE '^(c\.utf-?8|en_us\.utf-?8)$' || fail_boot ci_parity_locale
 	# The runner process inherits this shell's limits through runuser.
+	# runuser opens a PAM session whose pam_limits can reset the limit, so the
+	# floor goes in limits.d too (hosted runners give 65536), and root raises
+	# its own hard limit first (cloud-init starts with a low soft and hard one).
+	printf '%s soft nofile %s\n%s hard nofile %s\n' "${RUNNER_USER}" "${CI_PARITY_MIN_NOFILE}" "${RUNNER_USER}" "${CI_PARITY_MIN_NOFILE}" \
+		> /etc/security/limits.d/90-runner-nofile.conf 2> /dev/null || true
 	[ "$(ulimit -n)" = "unlimited" ] || [ "$(ulimit -n)" -ge "${CI_PARITY_MIN_NOFILE}" ] 2> /dev/null \
-		|| ulimit -n "${CI_PARITY_MIN_NOFILE}" 2> /dev/null || true
+		|| ulimit -HSn "${CI_PARITY_MIN_NOFILE}" 2> /dev/null || ulimit -n "${CI_PARITY_MIN_NOFILE}" 2> /dev/null || true
 	nofile="$(runuser -u "${RUNNER_USER}" -- bash -c 'ulimit -n' 2> /dev/null || true)"
-	[ "${nofile}" = "unlimited" ] || { [[ "${nofile}" =~ ^[0-9]+$ ]] && [ "${nofile}" -ge "${CI_PARITY_MIN_NOFILE}" ]; } || fail_boot ci_parity_nofile
+	[ "${nofile}" = "unlimited" ] || { [[ "${nofile}" =~ ^[0-9]+$ ]] && [ "${nofile}" -ge "${CI_PARITY_MIN_NOFILE}" ]; } || { console "outcome=ci_parity_nofile runner=${nofile:-none} root=$(ulimit -n) root_hard=$(ulimit -Hn)"; fail_boot ci_parity_nofile; }
 	mem_mb="$(awk '/^MemTotal:/ { print int($2 / 1024) }' /proc/meminfo 2> /dev/null || true)"
 	[[ "${mem_mb}" =~ ^[0-9]+$ ]] && [ "${mem_mb}" -ge "${CI_PARITY_MIN_MEM_MB}" ] || fail_boot ci_parity_memory
 	avail_mb="$(awk '/^MemAvailable:/ { print int($2 / 1024) }' /proc/meminfo 2> /dev/null || true)"
