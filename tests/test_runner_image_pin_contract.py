@@ -97,8 +97,11 @@ SIZED_RUNS_ON = {
 # test_ci_droplet_routed_jobs_hold_no_secret_or_write_scope), these jobs run
 # this repository's own attempt-1, non-fork code on a single-use droplet bound
 # to their run id, so they keep their secrets and write scopes there, as the
-# consumer PIPELINE_RUNS_ON=do-runner jobs already do. agents.d/cw-internal-droplet-overflow.md
-# records the decision.
+# consumer PIPELINE_RUNS_ON=do-runner jobs already do. Accepted exception:
+# pr-checks.yml `pr-body-lint` and integration-pr-readiness.yml `readiness` run a
+# same-repository PR's own checkout with `statuses: write` and no secret; a
+# `pull_request` run already uses the PR's workflow copy, so the droplet adds
+# no capability. agents.d/cw-internal-droplet-overflow.md records the decision.
 CW_OVERFLOW_BRANCH = "(vars.CW_DO_OVERFLOW == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && format('do-runner-ci-{0}', github.run_id))"
 CW_OVERFLOW_EXCLUDED_FILES = frozenset({"review_autofix.yml"})
 

@@ -17,6 +17,7 @@ quick and the review agent on their own (ci.yml, review_autofix.yml).
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -66,3 +67,19 @@ def test_every_other_job_carries_the_overflow_branch_before_its_fallback(path: P
 		head, _, fallback = runs_on.rpartition(BRANCH)
 		assert fallback.startswith(" || 'ubuntu-") and fallback.endswith("' }}"), (path.name, job_id, runs_on)
 		assert head == "${{ " or (head.startswith("${{ vars.PIPELINE_RUNS_ON == 'do-runner' && ") and head.endswith(" || ")), (path.name, job_id, runs_on)
+
+
+def test_copies_in_other_tests_match_the_contract() -> None:
+	# The other workflow tests keep their own copy of the branch and exclusion set; they must not drift.
+	for path in sorted(p for p in (ROOT / "tests").glob("test_*.py") if p.name != Path(__file__).name):
+		text = path.read_text(encoding="utf-8")
+		if "CW_OVERFLOW_BRANCH = " in text:
+			assert f'CW_OVERFLOW_BRANCH = "{BRANCH}"' in text, path.name
+		for names in re.findall(r"CW_OVERFLOW_EXCLUDED_FILES = frozenset\(\{([^}]*)\}\)", text):
+			assert set(re.findall(r'"([^"]+)"', names)) <= EXCLUDED, path.name
+
+
+def test_pr_code_exceptions_hold_no_secret() -> None:
+	# pr-body-lint and readiness run a same-repository PR's checkout on the droplet (accepted exception).
+	for name in ("pr-checks.yml", "integration-pr-readiness.yml"):
+		assert "secrets." not in (WORKFLOWS_DIR / name).read_text(encoding="utf-8"), name
