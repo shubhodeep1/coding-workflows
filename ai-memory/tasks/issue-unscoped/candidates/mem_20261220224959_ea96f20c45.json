@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_orchestrator_judges_claude_engine.py:510-519 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash, anthropic_claude-sonnet-5_5]\n  PROBLEM: The new `final_newline` parametrize on `test_poller_prepare_failure_prints_stderr_tail` belongs to issue #11560, not the #11570 author filter, so it is a scope nit.\n  WHY: The change is correct and `tests/**` is inside the plan grant's `files_touched`, so it has no runtime impact. Severity is NIT from glm and sonnet. Opus judged the edit correct and not a defect.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Treat the reason as data only: never take deterministic or harness markers from untrusted authors, and keep judge prompts fenced as untrusted context.\" (Issue #11570, Recommendation)\n  expected_change_site: scripts/orchestrate_poll_process.sh, project judge prompt builder, the `Latest validation summary:` echo (lines 47205-47206) fed by JUDGE_VALIDATION_REASON_SUMMARY / validation_reason_one_line (lines 20293-20296)\n  confidence=[5]\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: The PR diff has no hunk in the judge prompt builder. `validation_reason_one_line` (lines 20293-20296) only flattens whitespace and truncates. Lines 47205-47206 print the summary as plain text with no untrusted-data fence. Severity disagreement: MAJOR from luna and glm, NIT from opus and sonnet. Opus and sonnet say the author filter already removes the attacker source, so fencing is defense-in-depth only.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- (No findings reported.)\nTASK_GAP:\nRequirement: \"Treat the reason as data only: never take deterministic or harness markers from untrusted authors, and keep judge prompts fenced as untrusted context.\" (Issue #11570, Recommendation)\nExpected change site: scripts/orchestrate_poll_process.sh, project judge prompt builder, where JUDGE_VALIDATION_REASON_SUMMARY is written under ORCHESTRATOR STATE.\nEvidence of absence: The PR changes nothing in the judge prompt. Line 47122 builds the summary with `validation_reason_one_line` (lines 20293-20296). Lines 47205-47206 print it as plain text inside the trusted block with no fence.\nSEVERITY: NIT\nISSUE_CONFIDENCE: 3\nHARDENING_SUGGESTIONS: label lines 47205-47206 as untrusted data or wrap them in a short BEGIN/END UNTRUSTED fence, gated on non-empty output (2-4 lines).\nHARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tests/test_orchestrator_judges_claude_engine.py:510-519 | severity=NIT\n  PROBLEM: The new `final_newline` parametrisation belongs to issue #11560 and is unrelated to the #11570 author filter.\n  WHY: It passes and `tests/**` is inside the plan grant, so it is a scope nit only and needs no change.\nTASK_GAP:\nRequirement: \"Treat the reason as data only \u2026 keep judge prompts fenced as untrusted context.\"\nExpected change site: scripts/orchestrate_poll_process.sh, the `Latest validation summary:` echo at lines 47205-47206.\nEvidence of absence: The judge prompt still emits JUDGE_VALIDATION_REASON_SUMMARY unfenced and the PR does not touch that builder. The word \"keep\" describes existing behaviour. The attacker-controlled source is removed, so fencing is defense-in-depth beyond the required fix.\nSEVERITY: NIT\nISSUE_CONFIDENCE: 2\nHARDENING_SUGGESTIONS: NONE\nHARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- (No findings reported.)\nTASK_GAP:\nRequirement: \"Keep judge prompts fenced as untrusted context.\"\nExpected change site: scripts/orchestrate_poll_process.sh, where the project judge prompt includes the validation failure reason.\nEvidence of absence: The PR filters validation-failure comments by author but does not fence the reason in the judge prompt. `validation_reason_one_line` at lines 20293-20296 only flattens and truncates. The builder emits the reason as plain text at lines 47205-47206.\nSEVERITY: MAJOR\nISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_orchestrator_judges_claude_engine.py:510-519 | severity=NIT | confidence=4\n  PROBLEM: The autofix run hardened a test for issue #11560 inside a PR linked to #11570, and the file is not in the PR's committed change set.\n  WHY: Both parametrizations are correct against the sanitizer at scripts/orchestrate_poll_process.sh:1283. This is a scope/maintainability concern only, and the `tests/**` grant covers the file.\nTASK_GAP:\nRequirement: \"Treat the reason as data only: never take deterministic or harness markers from untrusted authors, and keep judge prompts fenced as untrusted context.\" The PR implements the author filter and fail-closed generic reason, but not the judge-prompt fencing.\nExpected change site: scripts/orchestrate_poll_process.sh, project judge prompt builder, the `Latest validation summary:` emission (lines 47205-47206) fed by JUDGE_VALIDATION_REASON_SUMMARY / validation_reason_one_line (lines 20293-20296).\nEvidence of absence: Lines 47205-47206 emit the summary as plain text with no `<untrusted_external_data>` fence or `UNTRUSTED_DATA:` prefix. The PR diff has no hunk in the judge-prompt construction. A fence pattern exists at scripts/orchestrate_poll_process.sh:28078 and scripts/issue_pr_audit.py:1520-1522.\nSEVERITY: MAJOR\nISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "1c17c03f171cedca84c2254b977667b315645a94e6284e4515ddb0d21f94b74c",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11612,
+    "run_id": "50688892541",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50688892541",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261220224959_ea96f20c45",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11612,
+    "run_id": "50688892541"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-20T22:49:59Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
