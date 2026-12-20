@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.72,
+  "details": "Changes to scripts such as release_ci_gate.sh, plan_base_ci_gate.sh, unblock_judge.sh, apply_analysis_on_main.sh and dependency_wait_resume.py each landed with a dedicated test file. Plans should name the test file to extend. Poller tests need isolation from the runner's environment variables, as issue #11292 showed.",
+  "fingerprint": "8ca2504fb9e4b4515f37b3c7b7ee45aa49f783e396d397133d1a9c41585a4522",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "50625843105",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50625843105",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11167",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11400",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11447",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11515",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11554",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11175",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11472",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11475",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11527",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11558"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261220124859_b3b9b71395",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Every behavior change to a shell helper in scripts/ comes with a matching test in tests/test_<script>.py, and orchestrator or poller logic is covered by tests/test_orchestrate_poll_process.py.",
+  "timestamps": {
+    "created_at": "2026-12-20T12:48:59Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
