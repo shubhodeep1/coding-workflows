@@ -1974,7 +1974,10 @@ jobs:
     # "codex-agent" so cross-references in internal-review.yml / status
     # checks / required-checks rules don't break.
     name: ${{ needs.gate.outputs.claude_branch_review == 'true' && 'codex-agent (claude-branch-review)' || 'codex-agent' }}
-    runs-on: ${{ vars.PIPELINE_RUNS_ON == 'do-runner' && 'do-runner' || 'ubuntu-latest' }}
+    # Droplet size: PIPELINE_RUNS_ON_REVIEW_AGENT=do-runner-16gb puts the
+    # review agent on the scaler's 16 GB droplets (it fills 8 GB); unset keeps
+    # `do-runner`.
+    runs-on: ${{ vars.PIPELINE_RUNS_ON == 'do-runner' && (vars.PIPELINE_RUNS_ON_REVIEW_AGENT == 'do-runner-16gb' && 'do-runner-16gb' || 'do-runner') || 'ubuntu-latest' }}
     # Sized to accommodate the resolver step's 170-min cap plus the
     # pre-resolver work (~24 min observed on run 25629086684: disk
     # cleanup, checkout, OpenCode install, runtime workspace setup,
