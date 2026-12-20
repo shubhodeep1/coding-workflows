@@ -761,6 +761,10 @@ jobs:
           DRY_RUN_INPUT: ${{ inputs.dry_run }}
           PHASE_TIMEOUT_INPUT: ${{ inputs.phase_timeout }}
           REVIEW_TIMEOUT_INPUT: ${{ inputs.review_timeout }}
+          # Release gate reuse (promote-cycle plan P3): only a poller-driven
+          # promotion (target_sha set) asks the gate to reuse the cycle gate.
+          TARGET_SHA_INPUT: ${{ inputs.target_sha }}
+          PROMOTED_SHA: ${{ steps.ff.outputs.sha }}
         run: |
           set -euo pipefail
           if [ -n "${TEST_REPO_INPUT}" ] && ! [[ "${TEST_REPO_INPUT}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
@@ -786,6 +790,28 @@ jobs:
           # Passing `version_tag` explicitly overrides
           # test-and-mark-stable.yml's auto-bump (which would patch-
           # bump) — promote runs are minor/major by definition.
+          #
+          # Release gate reuse (promote-cycle plan P3, Refs #11258): a
+          # poller-driven promotion (target_sha set) passes
+          # reuse_cycle_gate=true so the gate can skip its test jobs when the
+          # cycle's smoke gate already passed on this commit. Manual
+          # promotions never pass it and keep the full gate. The flag is only
+          # passed when stable's copy of the workflow declares the input:
+          # `gh workflow run` rejects an undeclared input (HTTP 422), and a
+          # candidate older than P3 must still release (with the full gate).
+          release_gate_reuse_args=()
+          if [ -n "${TARGET_SHA_INPUT:-}" ]; then
+            # Read the file into a variable first: piping `git show` into an
+            # early-exiting `grep -q` under pipefail can SIGPIPE `git show`
+            # (exit 141) and misreport a declared input as undeclared.
+            stable_gate_workflow="$(git show "${PROMOTED_SHA:-HEAD}:.github/workflows/test-and-mark-stable.yml" 2>/dev/null || true)"
+            if grep -qE '^      reuse_cycle_gate:[[:space:]]*$' <<<"${stable_gate_workflow}"; then
+              release_gate_reuse_args=(-f reuse_cycle_gate=true)
+              echo "Poller-driven promotion: asking the release gate to reuse the cycle smoke gate."
+            else
+              echo "::notice::stable's test-and-mark-stable.yml does not declare reuse_cycle_gate; dispatching the full release gate."
+            fi
+          fi
           gh workflow run test-and-mark-stable.yml \
             --ref refs/heads/stable \
             -f version_tag="${RESOLVED_VERSION}" \
@@ -793,7 +819,8 @@ jobs:
             -f skip_e2e="${SKIP_E2E_INPUT}" \
             -f dry_run="${DRY_RUN_INPUT}" \
             -f phase_timeout="${PHASE_TIMEOUT_INPUT}" \
-            -f review_timeout="${REVIEW_TIMEOUT_INPUT}"
+            -f review_timeout="${REVIEW_TIMEOUT_INPUT}" \
+            "${release_gate_reuse_args[@]}"
           echo "Dispatched test-and-mark-stable.yml on stable branch with version=${RESOLVED_VERSION}."
           echo "View runs: https://github.com/${GITHUB_REPOSITORY}/actions/workflows/test-and-mark-stable.yml"
 

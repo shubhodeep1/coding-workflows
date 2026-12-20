@@ -59,6 +59,16 @@ run-name: ${{ inputs.gate_cycle_id != '' && format('Test & Mark Stable Release [
         required: false
         type: boolean
         default: false
+      reuse_cycle_gate:
+        description: >
+          Set only by the `promote` job of promote-main-to-stable.yml for a
+          poller-driven (target_sha) promotion (promote-cycle plan P3). The
+          `resolve-version` job then checks for a passed cycle smoke gate on
+          this exact commit (scripts/release_gate_reuse_check.sh); only a full
+          match skips the test jobs, anything else runs the full gate.
+        required: false
+        type: boolean
+        default: false
       phase_timeout:
         description: >
           Max minutes of *inactivity* before a phase is considered stuck.
@@ -350,9 +360,16 @@ jobs:
     # The full-history checkout (fetch-depth: 0, for the tag list) took 87s
     # on 2026-10-15 02:21 and passed 2 minutes at 10:04, cancelling the
     # release after stable had already moved (run 38717659089).
-    timeout-minutes: 10
+    # 14, not 10 (promote-cycle plan P3): the release gate reuse check below
+    # may use its 4-minute step limit; a job timeout would fail the release,
+    # while a failed continue-on-error step only runs the full gate.
+    timeout-minutes: 14
     outputs:
       version: ${{ steps.resolve.outputs.version }}
+      # 'true' only when scripts/release_gate_reuse_check.sh found a passed
+      # cycle smoke gate on this commit; empty or 'false' runs the full gate.
+      gate_reused: ${{ steps.release_gate_reuse.outputs.gate_reused }}
+      reused_run: ${{ steps.release_gate_reuse.outputs.reused_run }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -523,6 +540,28 @@ jobs:
           RELEASE_TAG_PREFLIGHT_BASE_SHA="${base}" RELEASE_TAG_PREFLIGHT_HEAD_SHA="${head}" \
             bash scripts/release_tag_preflight.sh
 
+      # Release gate reuse (promote-cycle plan P3, Refs #11258). Release mode
+      # only, so it runs after the source job's "Verify dispatched commit is on
+      # stable" passed, from this job's checkout of that verified github.sha
+      # (the source job itself must not check out code). It runs only when the
+      # dispatch asked for reuse. Fail closed: the step is continue-on-error,
+      # so if it fails or times out gate_reused stays empty, empty is not
+      # 'true', and every test job runs (the full gate). The script trusts
+      # only run and job data read with github.token.
+      - name: Check for a reusable cycle gate
+        id: release_gate_reuse
+        if: ${{ !inputs.gate_only && inputs.reuse_cycle_gate }}
+        continue-on-error: true
+        timeout-minutes: 4
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REUSE_CYCLE_GATE: ${{ inputs.reuse_cycle_gate }}
+          RELEASE_GATE_REUSE_SMOKE_ENABLED: ${{ vars.RELEASE_GATE_REUSE_SMOKE_ENABLED || 'true' }}
+          RELEASE_GATE_REUSE_MAX_AGE_HOURS: ${{ vars.RELEASE_GATE_REUSE_MAX_AGE_HOURS || '72' }}
+          GATE_ONLY: ${{ inputs.gate_only }}
+          GITHUB_SHA: ${{ github.sha }}
+        run: bash scripts/release_gate_reuse_check.sh
+
       # Temporary: reveal which git invocation in checkout's post-step
       # produces `The process '/usr/bin/git' failed with exit code 128`.
       # This diagnostic runs after checkout's main step and before
@@ -596,7 +635,7 @@ jobs:
   # ──────────────────────────────────────────────────────────────────
   e2e-smoke-test:
     needs: [resolve-version]
-    if: ${{ !inputs.skip_e2e && !inputs.dry_run }}
+    if: ${{ !inputs.skip_e2e && !inputs.dry_run && needs.resolve-version.outputs.gate_reused != 'true' }}
     runs-on: ubuntu-26.04
     # The conservative serial-budget check in Validate prerequisites must stay
     # aligned with this hard runner limit. Defaults reserve 20 minutes for deep
@@ -2469,6 +2508,8 @@ jobs:
   # ──────────────────────────────────────────────────────────────────
   validate-scripts:
     needs: [source, resolve-version]
+    # Skipped only when the release reuses a passed cycle smoke gate (P3).
+    if: ${{ needs.resolve-version.outputs.gate_reused != 'true' }}
     runs-on: ubuntu-26.04
     # 45, not 30: the orchestrate-poll module is this job's critical path
     # even after sharding, and shards can be slower on a cold runner than
@@ -2905,7 +2946,7 @@ jobs:
   # ──────────────────────────────────────────────────────────────────
   workflow-log-analysis-test:
     needs: [resolve-version]
-    if: ${{ !inputs.skip_e2e && !inputs.dry_run }}
+    if: ${{ !inputs.skip_e2e && !inputs.dry_run && needs.resolve-version.outputs.gate_reused != 'true' }}
     runs-on: ubuntu-26.04
     continue-on-error: true
     outputs:
@@ -3154,7 +3195,7 @@ jobs:
   # ──────────────────────────────────────────────────────────────────
   orphan-workflows-test:
     needs: [resolve-version]
-    if: ${{ !inputs.skip_e2e && !inputs.dry_run }}
+    if: ${{ !inputs.skip_e2e && !inputs.dry_run && needs.resolve-version.outputs.gate_reused != 'true' }}
     runs-on: ubuntu-26.04
     # Sum of remaining in-step DEADLINEs (validation-refresh 5520s +
     # update_workflows 600s + memory-maintenance 2400s = 8520s = 142m),
@@ -3704,7 +3745,7 @@ jobs:
   # ──────────────────────────────────────────────────────────────────
   orchestrate-decompose-test:
     needs: [resolve-version]
-    if: ${{ !inputs.skip_e2e && !inputs.dry_run }}
+    if: ${{ !inputs.skip_e2e && !inputs.dry_run && needs.resolve-version.outputs.gate_reused != 'true' }}
     runs-on: ubuntu-26.04
     # The dispatch step has no step limit: its 3000s watch + 1500s
     # rate-limit cap (issue #10205) + 360s for the other steps = 4860s = 81m.
@@ -4238,7 +4279,7 @@ jobs:
   # ──────────────────────────────────────────────────────────────────
   validate-standalone-test:
     needs: [resolve-version]
-    if: ${{ !inputs.skip_e2e && !inputs.dry_run }}
+    if: ${{ !inputs.skip_e2e && !inputs.dry_run && needs.resolve-version.outputs.gate_reused != 'true' }}
     runs-on: ubuntu-26.04
     # The job cap must exceed the dispatch step's 57-minute cap (the
     # watcher's 1800s registration/completion waits plus poll and retry
@@ -4510,7 +4551,7 @@ jobs:
   # ──────────────────────────────────────────────────────────────────
   clarify-rejects-unsolvable-test:
     needs: [resolve-version]
-    if: ${{ !inputs.skip_e2e && !inputs.dry_run }}
+    if: ${{ !inputs.skip_e2e && !inputs.dry_run && needs.resolve-version.outputs.gate_reused != 'true' }}
     runs-on: ubuntu-26.04
     # Issue #10225: 30 + 20; in-step deadlines are 90 s + 1,500 s and one
     # read may wait out a rate-limit reset ((3 - 1) x 600 s).
@@ -5049,7 +5090,8 @@ jobs:
     if: >-
       ${{ !inputs.skip_e2e
           && !inputs.dry_run
-          && vars.E2E_ALT_MODEL_ENABLED != 'false' }}
+          && vars.E2E_ALT_MODEL_ENABLED != 'false'
+          && needs.resolve-version.outputs.gate_reused != 'true' }}
     runs-on: ubuntu-26.04
     # 110, not 90 (also raised on stable after release gate run 45567683554, Refs #10303).
     # Issue #10225: 90 + 20; the wait budget is 4,500 s and one read may
@@ -5656,7 +5698,7 @@ jobs:
     if: >-
       always() &&
       needs.resolve-version.result == 'success' &&
-      needs.validate-scripts.result == 'success' &&
+      (needs.validate-scripts.result == 'success' || (needs.validate-scripts.result == 'skipped' && needs.resolve-version.outputs.gate_reused == 'true')) &&
       (needs.e2e-smoke-test.result == 'success' || needs.e2e-smoke-test.result == 'skipped') &&
       (needs.orphan-workflows-test.result == 'success' || needs.orphan-workflows-test.result == 'skipped') &&
       (needs.orchestrate-decompose-test.result == 'success' || needs.orchestrate-decompose-test.result == 'skipped') &&
@@ -6965,6 +7007,9 @@ jobs:
           SKIP_E2E: ${{ inputs.skip_e2e }}
           DRY_RUN: ${{ inputs.dry_run }}
           RELEASE_ENABLED: ${{ needs.release.outputs.release_enabled }}
+          # Release gate reuse (P3): skipped test jobs are expected then.
+          GATE_REUSED: ${{ needs.resolve-version.outputs.gate_reused }}
+          GATE_REUSED_RUN: ${{ needs.resolve-version.outputs.reused_run }}
           TG_BOT_SECRET: ${{ secrets.TG_BOT_SECRET }}
           TG_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID }}
           ALERT_RELAY_URL: ${{ vars.ALERT_RELAY_URL }}
@@ -7035,8 +7080,20 @@ jobs:
           elif [ "$E2E" = "skipped" ] && [ "${SKIP_E2E:-}" = "true" ] && [ "${DRY_RUN:-}" != "true" ]; then
             e2e_ok=true
             E2E_ICON="⊘"
+          elif [ "$E2E" = "skipped" ] && [ "${GATE_REUSED:-}" = "true" ]; then
+            e2e_ok=true
+            E2E_ICON="⊘"
           fi
-          if [ "$e2e_ok" = "true" ] && [ "$SCRIPTS" = "success" ] && [ "$VALIDATE" = "success" ] && [ "$release_ok" = "true" ] && [ "$all_supplemental_ok" = "true" ]; then
+          # Release gate reuse (P3): validate-scripts is skipped on purpose.
+          scripts_ok=false
+          SCRIPTS_ICON="✓"
+          if [ "$SCRIPTS" = "success" ]; then
+            scripts_ok=true
+          elif [ "$SCRIPTS" = "skipped" ] && [ "${GATE_REUSED:-}" = "true" ]; then
+            scripts_ok=true
+            SCRIPTS_ICON="⊘"
+          fi
+          if [ "$e2e_ok" = "true" ] && [ "$scripts_ok" = "true" ] && [ "$VALIDATE" = "success" ] && [ "$release_ok" = "true" ] && [ "$all_supplemental_ok" = "true" ]; then
             if [ "$GATE_ONLY" = "true" ]; then
               MSG="Release gate ${{ needs.resolve-version.outputs.version }} SUCCEEDED"
               RELEASE_ICON="⊘"
@@ -7049,7 +7106,10 @@ jobs:
             fi
             # Supplemental jobs are skipped on skip_e2e runs; show ⊘, not ✓.
             _result_icon() { case "$1" in success) echo "✓" ;; skipped) echo "⊘" ;; "") echo "-" ;; *) echo "✗" ;; esac; }
-            MSG+=$'\n'"e2e ${E2E_ICON} scripts ✓ orphans $(_result_icon "$ORPHANS") orchestrate $(_result_icon "$ORCHESTRATE_DECOMPOSE") validate-fx $(_result_icon "$VALIDATE_STANDALONE") negative $(_result_icon "$CLARIFY_REJECTS") alt-model $(_result_icon "$ALT_MODEL") release ${RELEASE_ICON} log-analysis ${LOG_ANALYSIS_ICON}"
+            MSG+=$'\n'"e2e ${E2E_ICON} scripts ${SCRIPTS_ICON} orphans $(_result_icon "$ORPHANS") orchestrate $(_result_icon "$ORCHESTRATE_DECOMPOSE") validate-fx $(_result_icon "$VALIDATE_STANDALONE") negative $(_result_icon "$CLARIFY_REJECTS") alt-model $(_result_icon "$ALT_MODEL") release ${RELEASE_ICON} log-analysis ${LOG_ANALYSIS_ICON}"
+            if [ "${GATE_REUSED:-}" = "true" ]; then
+              MSG+=" gate-reused run ${GATE_REUSED_RUN:-unknown}"
+            fi
           else
             MSG="Release ${{ needs.resolve-version.outputs.version }} FAILED"
             # A newer release run cancels this run's e2e-smoke-test through the
