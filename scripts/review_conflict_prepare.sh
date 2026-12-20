@@ -2427,10 +2427,13 @@ if [ "${IS_INTEGRATION_SYNC}" = "true" ] && [[ "${INTEGRATION_TRACKING_NUM}" =~ 
       > "${_ti_comments_raw}" 2>/dev/null; then
       # Reuse the tracking comment snapshot: guidance applies only to this PR
       # head and default-branch tip. It remains untrusted advisory context, never scope.
-      INTEGRATION_JUDGE_GUIDANCE="$(jq -sr --arg pr "${PR_NUMBER:-}" \
+      # Security finding conflict-prepare-judge-guidance-no-author-filter: the
+      # marker values are public, so only the pipeline login's comments count,
+      # as in the V1/V2 state reads below.
+      INTEGRATION_JUDGE_GUIDANCE="$(jq -sr --arg pr "${PR_NUMBER:-}" --arg login "${_conflict_state_login}" \
         --arg head "$(git rev-parse HEAD)" --arg base "$(git rev-parse "origin/${BASE_BRANCH}")" '
         "<!-- ai:integration-judge-guidance:v1 pr=\($pr) head=\($head) base=\($base) -->" as $marker
-        | [.[][] | select((.body | type) == "string" and (.body | startswith("## Integration conflict diagnosis\n"))
+        | [.[][] | select(((.user.login // "") == $login) and (.body | type) == "string" and (.body | startswith("## Integration conflict diagnosis\n"))
           and (.body | endswith($marker)) and (.body | length <= 6000))] | last | .body // ""
       ' "${_ti_comments_raw}" 2>/dev/null || true)"
       # V2 first: the poller writes only chunked ORCHESTRATOR_STATE_V2 state,
