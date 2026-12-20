@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.85,
+  "details": "Nearly all merged implementation PRs add a `changelog.d/<issue>-<slug>.md` file, and many add `agents.d/<issue>-<slug>.md`. Plans should list these fragment files in the touched-file scope. Directly editing agents.md or changelog files causes merge conflicts and fails CI checks.",
+  "fingerprint": "ae5da9250d4ab6cb1b3e929b00193fa2967fab31e35efe930515f0dce765a0b5",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "50589063271",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50589063271",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11079",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11292",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11400",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11447",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11540",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11469",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11472",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11475",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11541",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11564"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261220062431_595588aae5",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "active",
+  "summary": "Every PR in this repo ships a changelog.d fragment, and docs for agents.md go in agents.d fragments rather than direct edits to agents.md.",
+  "timestamps": {
+    "created_at": "2026-12-20T06:24:31Z",
+    "promoted_at": "2026-12-20T06:25:08Z",
+    "superseded_at": null
+  }
+}
