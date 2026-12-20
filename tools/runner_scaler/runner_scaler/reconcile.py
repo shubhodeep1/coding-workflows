@@ -17,6 +17,12 @@ single events:
   completed, that powered off, that never came online, that stayed idle with
   no demand, or that outlived RUNNER_SCALER_MAX_LIFETIME_MINUTES.
 
+Size labels (RUNNER_SCALER_SIZE_LABELS): each extra label is its own pool per
+repository, keyed `<repo>#<label>` (the `label` pool keeps the plain repository
+key), with its own demand and supply and droplets of its own size, tagged
+`gh-runner-label-<label>`; the caps count every pool, and the warm pool serves
+only `label`.
+
 Because the pass compares state, a duplicate, replayed or reordered webhook,
 a restart, or an API error in one pass can only delay a droplet, never add an
 extra one. API calls per pass (CLAUDE.md §15): 1 DigitalOcean list, 1 runners
@@ -67,6 +73,8 @@ from .log import LogFn, log as default_log
 
 DROPLET_TAG = "gh-runner"
 REPO_TAG_PREFIX = "gh-runner-repo-"
+# A droplet for a RUNNER_SCALER_SIZE_LABELS label carries this tag plus the label.
+LABEL_TAG_PREFIX = "gh-runner-label-"
 JIT_PLACEHOLDER = "__RUNNER_JIT_CONFIG__"
 JIT_RE = re.compile(r"^[A-Za-z0-9+/=]{100,60000}$")
 # The droplet posts why it powered off (failed self-check, or the runner process
@@ -81,6 +89,9 @@ BOOT_REPORT_URL_RE = re.compile(r"^https://[A-Za-z0-9.-]{1,253}(?::[0-9]{1,5})?/
 BOOT_REPORT_TOKEN_RE = re.compile(r"^[0-9a-f]{64}$")
 BOOT_REPORT_RESULTS = ("boot_failed", "runner_exited")
 BOOT_REPORT_REASON_RE = re.compile(r"^[a-z0-9_]{1,64}$")
+JOB_LOG_TAIL_CHARS = 4000
+JOB_RESOURCE_KEYS = ("job", "secs", "samples", "mem_start_mb", "mem_peak_mb", "cpu_avg_cores", "cpu_p95_cores", "nproc", "disk_used_gb")
+JOB_LOG_TAIL_PART_CHARS = 190
 MAX_BOOT_REPORTS = 200
 MAX_USER_DATA_BYTES = 64 * 1024
 ORPHAN_RUNNER_DELETES_PER_PASS = 10
@@ -237,9 +248,14 @@ class Scaler:
 		self.served_repos = tuple(config.repos) + ((self.ci_repo,) if self.ci_repo else ())
 		self.repo_by_slug = {repo_slug(repo): repo for repo in self.served_repos}
 		self.repo_by_lower = {repo.lower(): repo for repo in self.served_repos}
+		self.size_by_label = dict(config.size_labels)
+		self.labels = (config.label, *self.size_by_label)
+		# Demand and supply are counted per pool: a served repository, or
+		# `<consumer repo>#<size label>` (RUNNER_SCALER_SIZE_LABELS).
+		self.pools = tuple(self.served_repos) + tuple(f"{repo}#{label}" for repo in config.repos for label in self.size_by_label)
 		self._lock = threading.Lock()
-		# Guarded by _lock (written by the webhook threads).
-		self.queued: dict[str, dict[int, float]] = {repo: {} for repo in config.repos}
+		# Guarded by _lock (written by the webhook threads), keyed by pool.
+		self.queued: dict[str, dict[int, float]] = {pool: {} for pool in self.pools}
 		self.completions: list[tuple[str, dict[str, Any]]] = []
 		self.webhook_seen: dict[int, float] = {}
 		self.started: dict[int, float] = {}
@@ -283,6 +299,23 @@ class Scaler:
 		name = repository.get("full_name") if isinstance(repository, dict) else None
 		return self.repo_by_lower.get(str(name or "").lower())
 
+	def _job_label(self, job: Any) -> str | None:
+		"""The served label a job asks for (exactly one label), else None."""
+		labels = job.get("labels") if isinstance(job, dict) else None
+		if isinstance(labels, list) and len(labels) == 1 and labels[0] in self.labels:
+			return str(labels[0])
+		return None
+
+	def _pool(self, repo: str, label: str) -> str:
+		return repo if label == self.config.label else f"{repo}#{label}"
+
+	@staticmethod
+	def _pool_repo(pool: str) -> str:
+		return pool.split("#", 1)[0]
+
+	def _pool_label(self, pool: str) -> str:
+		return pool.split("#", 1)[1] if "#" in pool else self.config.label
+
 	def handle_event(self, event: str, payload: Any) -> str:
 		"""Record one webhook delivery; the next reconcile pass acts on it."""
 		if event == "ping":
@@ -295,23 +328,32 @@ class Scaler:
 		job = payload.get("workflow_job")
 		if self.ci_repo and repo == self.ci_repo:
 			return self._handle_ci_event(payload, job)
-		if not isinstance(job, dict) or job.get("labels") != [self.config.label] or not isinstance(job.get("id"), int):
+		label = self._job_label(job)
+		if label is None or not isinstance(job.get("id"), int):
+			# A size-like label the scaler does not serve (not yet in
+			# RUNNER_SCALER_SIZE_LABELS, or its entry was rejected): its job waits in
+			# GitHub's queue with no droplet, so say so instead of dropping it silently.
+			asked = job.get("labels") if isinstance(job, dict) else None
+			if label is None and payload.get("action") == "queued" and isinstance(asked, list) and len(asked) == 1 and isinstance(asked[0], str) and asked[0].startswith(f"{self.config.label}-") and not asked[0].startswith(f"{self.config.label}-ci-"):
+				self.log("skipped", reason="label_not_served", repo=repo, label=asked[0][:60], job=job.get("id"))
 			return "ignored_label"
+		pool = self._pool(repo, label)
 		job_id = int(job["id"])
 		action = str(payload.get("action") or "")
 		now = self.clock()
 		with self._lock:
 			if action == "queued":
 				if job_id not in self.started:
-					self.queued[repo].setdefault(job_id, _epoch(job.get("created_at")) or now)
+					self.queued[pool].setdefault(job_id, _epoch(job.get("created_at")) or now)
 					self.webhook_seen[job_id] = now
-					self.demand_seen.setdefault(job_id, (repo, now))
+					if pool == repo:
+						self.demand_seen.setdefault(job_id, (repo, now))
 			elif action in ("in_progress", "waiting", "completed"):
 				# `waiting` is a job held by an environment protection rule (GitHub
 				# changelog 2022-11-22), not one waiting for a runner: it is not demand
 				# yet. It stays out of `started`, so the `queued` event GitHub sends once
 				# the rule clears adds it back.
-				self.queued[repo].pop(job_id, None)
+				self.queued[pool].pop(job_id, None)
 				self.webhook_seen.pop(job_id, None)
 				if action != "waiting":
 					self.started[job_id] = now
@@ -382,11 +424,26 @@ class Scaler:
 		exit_code = exit_code if isinstance(exit_code, int) and not isinstance(exit_code, bool) else None
 		diag = " ".join(str(payload.get("diag") or "").split())[-1500:]
 		report = {"result": str(payload["result"]), "reason": reason, "exit_code": exit_code, "diag": diag}
-		with self._lock:
-			if droplet not in self.boot_reports and len(self.boot_reports) >= MAX_BOOT_REPORTS:
-				self.boot_reports.pop(next(iter(self.boot_reports)))
-			self.boot_reports[droplet] = report
+		# job_resources and job_log_unuploaded follow the runner_exited report and
+		# are logged whole below: they must not replace the exit reason in the store.
+		if reason not in ("job_resources", "job_log_unuploaded"):
+			with self._lock:
+				if droplet not in self.boot_reports and len(self.boot_reports) >= MAX_BOOT_REPORTS:
+					self.boot_reports.pop(next(iter(self.boot_reports)))
+				self.boot_reports[droplet] = report
 		self.log("boot_report", droplet=droplet, result=report["result"], reason=reason, exit_code=exit_code, diag=diag[-200:] or None)
+		if reason == "job_resources":
+			# key=value usage of the job a droplet ran (runner-boot.sh
+			# job_resources_report), logged for per-job droplet sizing.
+			fields = {key: value for key, _, value in (item.partition("=") for item in diag.split()) if key in JOB_RESOURCE_KEYS}
+			self.log("job_resources", droplet=droplet, **fields)
+		if reason == "job_log_unuploaded":
+			# The only copy of a cancelled job's last output and process snapshot
+			# (runner-boot.sh): log all of it, in parts the log's 200-character
+			# field limit keeps whole.
+			full = " ".join(str(payload.get("diag") or "").split())[-JOB_LOG_TAIL_CHARS:]
+			for index in range(0, len(full), JOB_LOG_TAIL_PART_CHARS):
+				self.log("job_log_tail", droplet=droplet, part=index // JOB_LOG_TAIL_PART_CHARS + 1, text=full[index:index + JOB_LOG_TAIL_PART_CHARS])
 		return 202, "recorded"
 
 	@staticmethod
@@ -444,18 +501,22 @@ class Scaler:
 			except ApiError as exc:
 				runners_by_repo[repo] = None
 				self.log("skipped", reason="rate_limited" if isinstance(exc, RateLimited) else "runners_list_failed", repo=repo, status=exc.status)
-		booting = {repo: 0 for repo in self.served_repos}
-		idle = {repo: 0 for repo in self.served_repos}
+		booting = {pool: 0 for pool in self.pools}
+		idle = {pool: 0 for pool in self.pools}
 		alive_names: set[str] = set()
 		with self._lock:
-			queued = {repo: dict(jobs) for repo, jobs in self.queued.items()}
+			queued = {pool: dict(jobs) for pool, jobs in self.queued.items()}
 			runner_seen = set(self.runner_seen)
-			for repo, jobs in queued.items():
-				for job_id in jobs:
-					self.demand_seen.setdefault(job_id, (repo, now))
+			for pool, jobs in queued.items():
+				if "#" not in pool:
+					for job_id in jobs:
+						self.demand_seen.setdefault(job_id, (pool, now))
 		# Busy runners show where the work is now, even right after a restart,
-		# when the job history is still empty.
-		busy = {repo: sum(1 for item in (runners or {}).values() if item.get("busy")) for repo, runners in runners_by_repo.items()}
+		# when the job history is still empty. Size-label runners are not the
+		# warm pool's work.
+		# Matched on `<label>-<repo slug>-`, the full name prefix _create gives a
+		# size-label droplet, so a size label cannot swallow base runner names.
+		busy = {repo: sum(1 for name, item in (runners or {}).items() if item.get("busy") and not name.startswith(tuple(f"{label}-{repo_slug(repo)}-" for label in self.size_by_label))) for repo, runners in runners_by_repo.items()}
 		targets = self._warm_targets(now, busy)
 		warm_kept = {repo: 0 for repo in self.config.repos}
 		trial_in_flight = False
@@ -463,6 +524,7 @@ class Scaler:
 		for droplet in droplets:
 			name = str(droplet.get("name") or "")
 			repo = self._droplet_repo(droplet)
+			pool = self._droplet_pool(droplet, repo)
 			runners = runners_by_repo.get(repo) if repo else None
 			runner = (runners or {}).get(name)
 			if runner is not None and runner.get("status") == "online":
@@ -491,7 +553,7 @@ class Scaler:
 			if age > self.config.max_lifetime_minutes * 60:
 				self._destroy(droplet, "max_lifetime", summary, alive_names)
 				continue
-			if repo is None or runners is None:
+			if repo is None or pool is None or runners is None:
 				# Unknown repository or its runner list failed: only the lifetime
 				# rule applies this pass; the droplet still counts against the cap.
 				alive_names.add(name)
@@ -509,7 +571,7 @@ class Scaler:
 						self._boot_outcome(name, False, "register_timeout")
 					self._destroy(droplet, "register_timeout", summary, alive_names)
 					continue
-				booting[repo] += 1
+				booting[pool] += 1
 				alive_names.add(name)
 				if name in self.created and self.breaker.state == HALF_OPEN:
 					trial_in_flight = True
@@ -518,7 +580,7 @@ class Scaler:
 				self._boot_outcome(name, True, "registered")
 			alive_names.add(name)
 			if runner is not None and runner.get("status") == "online" and not runner.get("busy"):
-				if not queued.get(repo) and warm_kept.get(repo, 0) < targets.get(repo, 0):
+				if not queued.get(pool) and warm_kept.get(pool, 0) < targets.get(pool, 0):
 					if age > self.config.warm_max_age_minutes * 60:
 						# Replaced by a fresh one below, so a job never lands on a
 						# droplet near max_lifetime.
@@ -527,34 +589,34 @@ class Scaler:
 					if now - age < self.process_started:
 						self._destroy(droplet, "warm_stale", summary, alive_names)
 						continue
-					warm_kept[repo] = warm_kept.get(repo, 0) + 1
+					warm_kept[pool] = warm_kept.get(pool, 0) + 1
 					self.idle_since.pop(name, None)
-					idle[repo] += 1
+					idle[pool] += 1
 					continue
-				if not queued.get(repo):
+				if not queued.get(pool):
 					first_idle = self.idle_since.setdefault(name, now)
 					if now - first_idle > self.config.register_timeout_seconds:
 						self._destroy(droplet, "idle", summary, alive_names)
 						continue
 				else:
 					self.idle_since.pop(name, None)
-				idle[repo] += 1
+				idle[pool] += 1
 			else:
 				self.idle_since.pop(name, None)
 		# Droplets this process created that the tag listing does not show yet
 		# (DigitalOcean's list can lag a create): booting supply, and their JIT
 		# runners are not orphans.
-		for name, (created_at, repo) in list(self.created.items()):
+		for name, (created_at, pool) in list(self.created.items()):
 			if name in listed_names:
 				continue
 			if now - created_at < self.config.register_timeout_seconds:
 				alive_names.add(name)
-				booting[repo] = booting.get(repo, 0) + 1
+				booting[pool] = booting.get(pool, 0) + 1
 				if self.breaker.state == HALF_OPEN:
 					trial_in_flight = True
 			else:
 				self.created.pop(name, None)
-				self.log("create_lost", droplet=name, repo=repo)
+				self.log("create_lost", droplet=name, repo=self._pool_repo(pool))
 		self._delete_orphan_runners(runners_by_repo, alive_names)
 		live_by_repo: dict[str, int] = {}
 		for droplet in droplets:
@@ -562,15 +624,15 @@ class Scaler:
 			repo = self._droplet_repo(droplet)
 			if repo and name in alive_names:
 				live_by_repo[repo] = live_by_repo.get(repo, 0) + 1
-		for name, (_created_at, repo) in self.created.items():
+		for name, (_created_at, pool) in self.created.items():
 			if name in alive_names and name not in listed_names:
-				live_by_repo[repo] = live_by_repo.get(repo, 0) + 1
+				live_by_repo[self._pool_repo(pool)] = live_by_repo.get(self._pool_repo(pool), 0) + 1
 		created_before = summary["created"]
 		allowed_left = self._create_for_demand(queued, booting, idle, runners_by_repo, len(alive_names), trial_in_flight, now, summary, live_by_repo, targets)
 		if self.ci_repo:
 			name_repo = {str(droplet.get("name") or ""): self._droplet_repo(droplet) for droplet in droplets}
-			for name, (_created_at, repo) in self.created.items():
-				name_repo.setdefault(name, repo)
+			for name, (_created_at, pool) in self.created.items():
+				name_repo.setdefault(name, self._pool_repo(pool))
 			self._reconcile_ci(
 				now, summary, alive_names, name_repo, runner_seen, runners_by_repo.get(self.ci_repo),
 				allowed_left, len(alive_names) + summary["created"] - created_before,
@@ -583,6 +645,18 @@ class Scaler:
 			if isinstance(tag, str) and tag.startswith(REPO_TAG_PREFIX):
 				return self.repo_by_slug.get(tag[len(REPO_TAG_PREFIX):])
 		return None
+
+	def _droplet_pool(self, droplet: dict[str, Any], repo: str | None) -> str | None:
+		"""The pool a droplet serves: its repository, plus its size label if tagged with one."""
+		if repo is None:
+			return None
+		for tag in droplet.get("tags") or []:
+			if isinstance(tag, str) and tag.startswith(LABEL_TAG_PREFIX):
+				label = tag[len(LABEL_TAG_PREFIX):]
+				# A label no longer configured: no pool serves it, so only the
+				# lifetime rule applies (it counts against the cap until then).
+				return self._pool(repo, label) if label in self.size_by_label else None
+		return repo
 
 	def _boot_outcome(self, name: str, success: bool, reason: str) -> None:
 		if name in self.counted:
@@ -653,7 +727,8 @@ class Scaler:
 			runner_name = str(job.get("runner_name") or "")
 			if runner_name:
 				names.add(runner_name)
-			if not (self.config.rerun_enabled and rerun.needs_annotations(job, label=self.config.label)):
+			label = self._job_label(job) or self.config.label
+			if not (self.config.rerun_enabled and rerun.needs_annotations(job, label=label)):
 				continue
 			job_id = int(job["id"])
 			try:
@@ -670,7 +745,7 @@ class Scaler:
 				self.log("rerun_skipped", reason="annotations_failed", repo=repo, job=job_id, status=exc.status)
 				continue
 			self.annotation_attempts.pop(job_id, None)
-			decision = rerun.decide(job, label=self.config.label, annotations=annotations)
+			decision = rerun.decide(job, label=label, annotations=annotations)
 			if decision == rerun.GIVEN_UP:
 				self.log("rerun_skipped", reason="attempt_limit", repo=repo, job=job_id, attempt=job.get("run_attempt"))
 				self.alerter.alert(f"rerun_given_up:{repo}", f"{repo} job {job_id} lost its droplet again at attempt {job.get('run_attempt')}; not re-run.")
@@ -711,7 +786,7 @@ class Scaler:
 
 	def _full_scan(self, now: float) -> None:
 		for repo in self.config.repos:
-			found: dict[int, float] = {}
+			found_by_pool: dict[str, dict[int, float]] = {self._pool(repo, label): {} for label in self.labels}
 			complete = True
 			for status in ("queued", "in_progress"):
 				try:
@@ -734,22 +809,24 @@ class Scaler:
 					if len(jobs) >= RUN_JOBS_PAGE_SIZE:
 						complete = False
 					for job in jobs:
-						if job.get("status") == "queued" and job.get("labels") == [self.config.label] and isinstance(job.get("id"), int):
-							found[int(job["id"])] = _epoch(job.get("created_at")) or now
+						label = self._job_label(job)
+						if job.get("status") == "queued" and label is not None and isinstance(job.get("id"), int):
+							found_by_pool[self._pool(repo, label)][int(job["id"])] = _epoch(job.get("created_at")) or now
 			with self._lock:
-				# A job that started while the scan read it as queued stays out.
-				found = {job_id: first_seen for job_id, first_seen in found.items() if job_id not in self.started}
-				known = self.queued.get(repo, {})
-				if complete:
-					fresh = {job_id: first_seen for job_id, first_seen in known.items() if job_id not in found and self.webhook_seen.get(job_id, 0.0) >= now - SCAN_GRACE_SECONDS}
-					self.queued[repo] = {job_id: known.get(job_id, first_seen) for job_id, first_seen in found.items()} | fresh
-					for job_id in set(known) - set(self.queued[repo]):
-						self.webhook_seen.pop(job_id, None)
-				else:
-					# A partial scan may only add jobs, never drop them.
-					for job_id, first_seen in found.items():
-						known.setdefault(job_id, first_seen)
-					self.queued[repo] = known
+				for pool, found in found_by_pool.items():
+					# A job that started while the scan read it as queued stays out.
+					found = {job_id: first_seen for job_id, first_seen in found.items() if job_id not in self.started}
+					known = self.queued.get(pool, {})
+					if complete:
+						fresh = {job_id: first_seen for job_id, first_seen in known.items() if job_id not in found and self.webhook_seen.get(job_id, 0.0) >= now - SCAN_GRACE_SECONDS}
+						self.queued[pool] = {job_id: known.get(job_id, first_seen) for job_id, first_seen in found.items()} | fresh
+						for job_id in set(known) - set(self.queued[pool]):
+							self.webhook_seen.pop(job_id, None)
+					else:
+						# A partial scan may only add jobs, never drop them.
+						for job_id, first_seen in found.items():
+							known.setdefault(job_id, first_seen)
+						self.queued[pool] = known
 		if self.ci_repo:
 			self._full_scan_ci(now)
 		self.last_full_scan = now
@@ -779,15 +856,19 @@ class Scaler:
 		capacity = max(0, self.config.max_droplets - live)
 		made: dict[str, int] = {}
 		repo_left: dict[str, int | None] = {}
-		order = sorted(self.config.repos, key=lambda repo: min(queued.get(repo, {}).values(), default=now))
-		for repo in order:
-			demand = len(queued.get(repo, {}))
+		order = sorted(self.pools, key=lambda pool: min(queued.get(pool, {}).values(), default=now))
+		for pool in order:
+			demand = len(queued.get(pool, {}))
 			if demand == 0:
 				continue
-			want = demand - booting[repo] - idle[repo]
+			repo = self._pool_repo(pool)
+			want = demand - booting[pool] - idle[pool]
 			created_here = 0
 			per_repo = self.config.max_droplets_per_repo
-			repo_capacity = max(0, per_repo - (live_by_repo or {}).get(repo, 0)) if per_repo else None
+			if repo in repo_left:
+				repo_capacity = repo_left[repo]
+			else:
+				repo_capacity = max(0, per_repo - (live_by_repo or {}).get(repo, 0)) if per_repo else None
 			if want > 0 and runners_by_repo.get(repo) is None:
 				self.log("skipped", reason="runners_unknown", repo=repo, wanted=want)
 				want = 0
@@ -796,7 +877,7 @@ class Scaler:
 				want = 0
 			while want > 0 and capacity > 0 and (allowed is None or allowed > 0) and (repo_capacity is None or repo_capacity > 0):
 				tracked_before = len(self.created)
-				if not self._create(repo, now):
+				if not self._create(pool, now):
 					if len(self.created) > tracked_before:
 						# Ambiguous create (no response): the droplet may exist, so it
 						# holds a cap slot and the half-open trial for the rest of the pass.
@@ -807,7 +888,7 @@ class Scaler:
 							allowed -= 1
 						# It is booting supply (as the next pass counts it), so the
 						# queued_without_supply check below must not page for it.
-						booting[repo] += 1
+						booting[pool] += 1
 						# It covers one job, so the cap_reached check below only counts
 						# jobs the cap really leaves without a droplet.
 						want -= 1
@@ -820,7 +901,7 @@ class Scaler:
 				summary["created"] += 1
 				if allowed is not None:
 					allowed -= 1
-			made[repo] = created_here
+			made[pool] = created_here
 			repo_left[repo] = repo_capacity
 			if want > 0 and repo_capacity == 0 and capacity > 0:
 				self.log("skipped", reason="repo_cap_reached", repo=repo, wanted=want, cap=per_repo)
@@ -828,11 +909,11 @@ class Scaler:
 			if want > 0 and capacity == 0:
 				self.log("skipped", reason="cap_reached", repo=repo, wanted=want, cap=self.config.max_droplets)
 				self.alerter.alert("cap_reached", f"droplet cap of {self.config.max_droplets} reached; do-runner jobs wait in GitHub's queue.")
-			oldest = min(queued.get(repo, {}).values(), default=now)
-			if booting[repo] == 0 and created_here == 0 and repo_capacity != 0 and now - oldest > self.config.queue_alert_minutes * 60:
-				oldest = self._oldest_still_queued(repo, queued.get(repo, {}), now)
-			if booting[repo] == 0 and created_here == 0 and repo_capacity != 0 and now - oldest > self.config.queue_alert_minutes * 60:
-				self.alerter.alert(f"queued_without_supply:{repo}", f"{repo} has do-runner jobs queued for {int((now - oldest) // 60)} min with no droplet booting for them. Rollback: unset PIPELINE_RUNS_ON on {repo}.")
+			oldest = min(queued.get(pool, {}).values(), default=now)
+			if booting[pool] == 0 and created_here == 0 and repo_capacity != 0 and now - oldest > self.config.queue_alert_minutes * 60:
+				oldest = self._oldest_still_queued(pool, queued.get(pool, {}), now)
+			if booting[pool] == 0 and created_here == 0 and repo_capacity != 0 and now - oldest > self.config.queue_alert_minutes * 60:
+				self.alerter.alert(f"queued_without_supply:{pool}", f"{repo} has {self._pool_label(pool)} jobs queued for {int((now - oldest) // 60)} min with no droplet booting for them. Rollback: unset PIPELINE_RUNS_ON on {repo}.")
 
 		# Warm pool, after every queued job had its turn: top each repository up
 		# to its target of spare (booting or idle, not needed by a queued job)
@@ -921,7 +1002,7 @@ class Scaler:
 		size = -(-expected // (self.config.warm_rate_window_minutes * 100))
 		return max(floor, min(ceiling, size))
 
-	def _oldest_still_queued(self, repo: str, jobs: dict[int, float], now: float) -> float:
+	def _oldest_still_queued(self, pool: str, jobs: dict[int, float], now: float) -> float:
 		"""Re-read the overdue jobs before paging; drop the ones that already started.
 
 		A job's in_progress/completed webhook can miss this process (it went to the
@@ -929,6 +1010,7 @@ class Scaler:
 		moment late, still lists it as queued: a ghost the next full scan would
 		drop. A lookup that fails keeps the job, so a real outage still pages.
 		"""
+		repo = self._pool_repo(pool)
 		threshold = now - self.config.queue_alert_minutes * 60
 		oldest = now
 		checked = 0
@@ -956,7 +1038,7 @@ class Scaler:
 				status = "queued"
 			if status in ("in_progress", "completed"):
 				with self._lock:
-					self.queued.get(repo, {}).pop(job_id, None)
+					self.queued.get(pool, {}).pop(job_id, None)
 					self.webhook_seen.pop(job_id, None)
 					self.started[job_id] = now
 				self.log("stale_dropped", repo=repo, job=job_id, job_status=status)
@@ -964,15 +1046,17 @@ class Scaler:
 			oldest = min(oldest, first_seen)
 		return oldest
 
-	def _create(self, repo: str, now: float, warm: bool = False, *, ci_run: int | None = None) -> bool:
+	def _create(self, pool: str, now: float, warm: bool = False, *, ci_run: int | None = None) -> bool:
+		repo = self._pool_repo(pool)
 		slug = repo_slug(repo)
 		if ci_run is not None:
 			# A coding-workflows final-CI droplet (issue #11421): the run's own label.
 			name = f"{CI_DROPLET_PREFIX}{ci_run}-{self.new_suffix()}"
 			label, size, profile = f"{CI_LABEL_PREFIX}{ci_run}", self.config.ci_droplet_size, "ci"
 		else:
-			name = f"{self.config.label}-{slug}-{self.new_suffix()}"
-			label, size, profile = self.config.label, self.config.droplet_size, "consumer"
+			label = self._pool_label(pool)
+			size, profile = self.size_by_label.get(label, self.config.droplet_size), "consumer"
+			name = f"{label}-{slug}-{self.new_suffix()}"
 		if self.config.dry_run:
 			self.log("dry_run", action="create", repo=repo, droplet=name)
 			return True
@@ -995,7 +1079,7 @@ class Scaler:
 				region=self.config.region,
 				size=size,
 				image=self.config.image,
-				tags=[DROPLET_TAG, f"{REPO_TAG_PREFIX}{slug}"],
+				tags=[DROPLET_TAG, f"{REPO_TAG_PREFIX}{slug}"] + ([f"{LABEL_TAG_PREFIX}{label}"] if label in self.size_by_label else []),
 				user_data=user_data,
 				vpc_uuid=self.config.vpc_uuid,
 				ssh_keys=self.config.ssh_keys,
@@ -1007,7 +1091,7 @@ class Scaler:
 				# JIT runner and count the droplet as booting; if the tag listing never
 				# shows it, it is dropped as create_lost after the register timeout and
 				# its offline runner is then deleted as an orphan.
-				self.created[name] = (now, repo)
+				self.created[name] = (now, pool)
 				self.log("create_failed", reason="droplet_create_ambiguous", repo=repo, droplet=name, status=status)
 				self.alerter.alert("do_api_error", f"droplet create for {repo} got no response; counted as booting until it shows up or times out.")
 				return False
@@ -1018,11 +1102,11 @@ class Scaler:
 			except ApiError:
 				pass
 			return False
-		self.created[name] = (now, repo)
+		self.created[name] = (now, pool)
 		if warm:
 			self.log("created", repo=repo, droplet=name, size=size, warm=1)
 		else:
-			self.log("created", repo=repo, droplet=name, size=size)
+			self.log("created", repo=repo, droplet=name, size=size, label=label if label in self.size_by_label else None)
 		return True
 
 	# --- self-hosted final CI of coding-workflows (issue #11421) ---------------
