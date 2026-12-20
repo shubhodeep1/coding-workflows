@@ -1,0 +1,18 @@
+{
+  "discovered_at": "2026-12-20T06:40:15Z",
+  "issue_number": 11559,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 002 as out-of-scope; anchor=.github/workflows/ci.yml:6425; cited_path=.github/workflows/ci.yml; files_touched=agents.d/11559-heal-superseded-by-merged-fix.md, changelog.d/11559-heal-superseded-by-merged-fix.md, scripts/workflow_failure_heal.py, scripts/workflow_failure_heal_intake.sh, tests/test_workflow_failure_heal.py.",
+  "phase": "review_autofix",
+  "pr_number": 11561,
+  "record_id": "lesson_20261220064015_0e869c563c",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    ".github/workflows/ci.yml",
+    "agents.d/11559-heal-superseded-by-merged-fix.md",
+    "changelog.d/11559-heal-superseded-by-merged-fix.md",
+    "scripts/workflow_failure_heal.py",
+    "scripts/workflow_failure_heal_intake.sh",
+    "tests/test_workflow_failure_heal.py"
+  ]
+}
