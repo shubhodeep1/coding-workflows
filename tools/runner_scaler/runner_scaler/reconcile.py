@@ -176,6 +176,12 @@ CI_OVERFLOW_OFF_SECONDS = 300
 # (runs that stayed queued for months), not a wait for a runner: it must not
 # hold the overflow on forever.
 CI_HOSTED_STALE_SECONDS = 6 * 3600
+# GitHub sometimes leaves a queued job unassigned while idle runners of its
+# label sit online (TFMS poll, 2026-12-20: 15 min). Once the oldest queued job
+# of a pool has waited this long with only idle supply, one fresh droplet is
+# booted anyway (a new runner registering gets the job assigned), at most once
+# per IDLE_STALL_SECONDS per pool.
+IDLE_STALL_SECONDS = 300
 # A rerouted run's failed-jobs re-run is retried (every PENDING_RERUN_RETRY_SECONDS)
 # for at most this long; the review sweep backstop finishes a later one.
 CI_REROUTE_MAX_SECONDS = 1800
@@ -363,6 +369,7 @@ class Scaler:
 		# The overflow variable's value as last written or read (None: unknown,
 		# read once before the first write).
 		self.ci_overflow_on: bool | None = None
+		self.idle_stall_at: dict[str, float] = {}
 		self.pending_ci_reroutes: dict[tuple[str, int], float] = {}
 		self.ci_reroute_last_try: dict[tuple[str, int], float] = {}
 		self.ci_reroute_deferred_logged: set[tuple[str, int]] = set()
@@ -979,6 +986,11 @@ class Scaler:
 				continue
 			repo = self._pool_repo(pool)
 			want = demand - booting[pool] - idle[pool]
+			oldest_queued = min(queued[pool].values())
+			if want <= 0 and booting[pool] == 0 and idle[pool] > 0 and now - oldest_queued > IDLE_STALL_SECONDS and now - self.idle_stall_at.get(pool, float("-inf")) > IDLE_STALL_SECONDS:
+				self.idle_stall_at[pool] = now
+				self.log("idle_stall", repo=repo, pool=pool, queued_seconds=int(now - oldest_queued), idle=idle[pool])
+				want = 1
 			created_here = 0
 			per_repo = self.config.max_droplets_per_repo
 			if repo in repo_left:

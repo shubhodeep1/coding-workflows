@@ -1548,3 +1548,22 @@ def test_a_months_old_stuck_queued_job_is_not_a_hosted_wait() -> None:
 	h.scaler.reconcile()
 	assert h.scaler.ci_overflow_status()["hosted_oldest_queued_seconds"] == 600
 	assert h.github.variables.get("CW_DO_OVERFLOW") != "true"
+
+
+def test_a_job_left_unassigned_beside_an_idle_runner_gets_one_fresh_droplet() -> None:
+	from runner_scaler.reconcile import IDLE_STALL_SECONDS
+
+	h = Harness()
+	h.queue(1)
+	h.scaler.reconcile()
+	name = h.do.names()[0]
+	h.github.register(REPO, name)  # online and idle, but GitHub does not assign the job
+	h.scaler.reconcile()
+	assert h.do.names() == [name]
+	h.clock.advance(IDLE_STALL_SECONDS + 1)
+	h.scaler.reconcile()
+	assert len(h.do.droplets) == 2
+	assert h.outcomes("idle_stall")[0]["idle"] == 1
+	# At most one nudge per window: the new droplet is booting supply anyway.
+	h.scaler.reconcile()
+	assert len(h.do.droplets) == 2
