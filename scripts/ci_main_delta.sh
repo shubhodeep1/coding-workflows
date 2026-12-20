@@ -56,6 +56,11 @@
 #       `shard_tests` order is weight balanced (ci_main_delta_balance_shards):
 #       the round-robin slice of run-shard gives each leg a similar weight.
 #       The list file keeps the selection order.
+#       Known limit: each leg keeps the file count round robin gives it, so
+#       only the average leg weight is bounded by
+#       MAIN_PUSH_DELTA_SHARD_TEST_WEIGHT; a single file heavier than that
+#       limit (files are never split) still leaves its leg above it, and
+#       a parametrized test counts as one definition.
 #       The base is the run that finished last (`updated_at`, then
 #       `created_at`): push and scheduled runs overlap, so a later-created
 #       delta push that finished first cannot hide a red scheduled run. A red
@@ -225,6 +230,8 @@
 #   `mode=select outcome=note reason=shard_weight_over_cap weight=<n> shard_weight=<n> shards_needed=<n>`,
 #   `mode=select outcome=note reason=shard_weight weight=<n> shard_weight=<n> shard_weights=<n,n,...>`
 #   (issue #11601; the last one just before a `selected_sharded` line),
+#   `mode=select outcome=note reason=shard_balance_failed shards=<n> tests=<n>`
+#   (issue #11601; just before a `list_write_failed` full-suite line),
 #   `mode=select outcome=note reason=read_failed_category category=auth|not_found|other`,
 #   `mode=run_tests outcome=note reason=job_budget_invalid_default job_budget=840`,
 #   `mode=run_tests outcome=note reason=job_start_invalid`,
@@ -750,9 +757,15 @@ ci_main_delta_select()
 	if [ "${shard_count}" -gt 0 ]; then
 		# Issue #11601: shard_tests carries the weight-balanced order; the
 		# list file above keeps the selection order.
+		# A balancer failure keeps the existing list_write_failed terminal
+		# reason (no new terminal reason); the note before it names the cause.
 		if ! ci_main_delta_balance_shards "${shard_count}" "${selected[@]}" \
-			|| [ "${#CI_MAIN_DELTA_BALANCED_TESTS[@]}" -ne "${#selected[@]}" ] \
-			|| ! shard_tests="$(jq -nc '$ARGS.positional' --args "${CI_MAIN_DELTA_BALANCED_TESTS[@]}" 2>/dev/null)" \
+			|| [ "${#CI_MAIN_DELTA_BALANCED_TESTS[@]}" -ne "${#selected[@]}" ]; then
+			echo "CI_MAIN_DELTA mode=select outcome=note reason=shard_balance_failed shards=${shard_count} tests=${#selected[@]}"
+			ci_main_delta_full select list_write_failed
+			return 0
+		fi
+		if ! shard_tests="$(jq -nc '$ARGS.positional' --args "${CI_MAIN_DELTA_BALANCED_TESTS[@]}" 2>/dev/null)" \
 			|| ! shard_indexes="$(jq -nc --argjson n "${shard_count}" '[range(0; $n)]' 2>/dev/null)" \
 			|| [ -z "${shard_tests}" ] || [ -z "${shard_indexes}" ]; then
 			ci_main_delta_full select list_write_failed
