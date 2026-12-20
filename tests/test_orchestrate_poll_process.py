@@ -25,7 +25,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 POLLER_SCRIPT = REPO_ROOT / "scripts" / "orchestrate_poll_process.sh"
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from codex_isolation_fakes import enable_fake_isolation  # noqa: E402
+from codex_isolation_fakes import enable_fake_isolation, short_temp_dir  # noqa: E402
 from codex_isolation_fakes import _shared_short_temp_dir  # noqa: E402
 from agents_doc import agents_text as _agents_text_with_fragments  # noqa: E402
 
@@ -4490,18 +4490,22 @@ sys.exit(proc.returncode)
 		# release-blocker reporter (producer gate, OIDC) unless a test asks.
 		for actions_identity_var in ("GITHUB_WORKFLOW_REF", "ACTIONS_ID_TOKEN_REQUEST_URL", "ACTIONS_ID_TOKEN_REQUEST_TOKEN", "RELEASE_BLOCKER_HEAL_ENABLED", "RELEASE_BLOCKER_HEAL_PY"):
 			env.pop(actions_identity_var, None)
-		# A scheduled CI run's own GITHUB_EVENT_NAME=schedule turns on the
-		# idle-tick backoff in gh_poll_optional_step_gate (#10567/#11106); the
-		# sweep-only unblock-scan test then failed on odd 15-minute ticks
-		# (#11493, #11502). Run the dispatched/event-driven path by default;
-		# tests opt in to the scheduled path through env_overrides.
-		# RUNNER_TEMP is left alone: enable_fake_isolation always replaces it.
+		# A scheduled CI run's GITHUB_EVENT_NAME=schedule must not turn on the
+		# #11106 idle backoff (gh_poll_optional_step_gate in
+		# scripts/gh_helpers.sh): it would skip idle steps such as the unblock
+		# scan on odd 15-minute ticks (#11292). POLL_IDLE_TICK is only read on
+		# scheduled runs; drop it too so a pinned tick cannot leak in. Tests
+		# that need the scheduled path set both via env_overrides.
 		for poll_gate_var in ("GITHUB_EVENT_NAME", "POLL_IDLE_TICK", "POLL_IDLE_SWEEP_EVERY_N_TICKS"):
 			env.pop(poll_gate_var, None)
 		env.update(
 			{
 				"HOME": str(home_dir),
 				"RUNTIME_DIR": str(runtime_dir),
+				# The breaker file defaults to a shared /tmp path; a core
+				# breaker written by an earlier test would defer idle steps
+				# (POLL_BUDGET_DEFER reason=breaker). Keep it per-invocation.
+				"GH_RATE_LIMIT_BREAKER_FILE": str(tmp / "gh_rate_limit_circuit_breaker"),
 				"STATE_FILE": str(runtime_dir / "state.json"),
 				"JUDGE_PROMPT_FILE": str(runtime_dir / "judge_prompt.txt"),
 				"JUDGE_OUTPUT_FILE": str(runtime_dir / "judge_output.txt"),
@@ -4566,13 +4570,23 @@ sys.exit(proc.returncode)
 		# Judges launch Codex through scripts/codex_isolated_exec.sh; the
 		# recording fake docker runs the mock codex in the fake container.
 		env = enable_fake_isolation(bin_dir, sandbox / "scripts", env)
+		# enable_fake_isolation points RUNNER_TEMP at one short directory
+		# shared by the whole test process. Give each invocation its own so
+		# the poll_idle_tick and poll_release_gate_state caches cannot leak
+		# between tests (#11292). It must stay short (short_temp_dir): the
+		# fake broker's Unix socket path is limited to 108 bytes.
+		poller_runner_temp_dir = short_temp_dir()
+		env["RUNNER_TEMP"] = str(poller_runner_temp_dir)
 
-		proc = _run_poller_subprocess(
-			["bash", str(POLLER_SCRIPT)],
-			cwd=str(REPO_ROOT),
-			env=env,
-			sandbox=sandbox,
-		)
+		try:
+			proc = _run_poller_subprocess(
+				["bash", str(POLLER_SCRIPT)],
+				cwd=str(REPO_ROOT),
+				env=env,
+				sandbox=sandbox,
+			)
+		finally:
+			shutil.rmtree(poller_runner_temp_dir, ignore_errors=True)
 		if proc.returncode != 0:
 			raise AssertionError(
 				"poller exited non-zero\n"
@@ -6664,6 +6678,68 @@ def test_run_poller_isolates_scheduled_runner_idle_tick() -> None:
 			tick_file.unlink(missing_ok=True)
 		else:
 			tick_file.write_text(saved_tick)
+
+
+def test_run_poller_ignores_runner_schedule_event_for_idle_gate() -> None:
+	"""#11292: the runner's scheduled event, an active rate-limit breaker in
+	the runner's breaker file and an odd tick cached in the process-shared
+	RUNNER_TEMP must not reach the poller under test. _run_poller drops the
+	event inputs, and gives each invocation its own breaker file and
+	RUNNER_TEMP, so the idle gate neither skips nor defers the unblock scan."""
+	leaked_breaker_dir = Path(tempfile.mkdtemp(prefix="cw-breaker-"))
+	leaked_breaker_file = leaked_breaker_dir / "gh_rate_limit_circuit_breaker"
+	leaked_breaker_file.write_text(f"core {int(time.time()) + 3600}\n")
+	leaked_runner_env = {
+		"GITHUB_EVENT_NAME": "schedule",
+		"POLL_IDLE_TICK": "1",
+		"POLL_IDLE_SWEEP_EVERY_N_TICKS": "2",
+		"GH_RATE_LIMIT_BREAKER_FILE": str(leaked_breaker_file),
+	}
+	saved_runner_env = {name: os.environ.get(name) for name in leaked_runner_env}
+	shared_tick_file = _shared_short_temp_dir() / "poll_idle_tick"
+	saved_shared_tick = shared_tick_file.read_text() if shared_tick_file.is_file() else None
+	sweep_only_overrides = {"UNBLOCK_SCAN_SWEEP_ONLY": "true", "UNBLOCK_JUDGE_ENABLED": "false", "OPENROUTER_API_KEY": ""}
+	try:
+		os.environ.update(leaked_runner_env)
+		shared_tick_file.write_text("1\n")
+		result = _run_poller(
+			state=_base_state(status="in_progress"),
+			enable_validation="false",
+			max_validate_cycles="3",
+			env_overrides=sweep_only_overrides,
+		)
+		combined_log = result["stdout"] + result["stderr"]
+		assert "UNBLOCK_SCAN outcome=skip reason=disabled" in combined_log, combined_log[-4000:]
+		assert "POLL_IDLE_SWEEP outcome=" not in combined_log, combined_log[-4000:]
+		assert "reason=breaker" not in combined_log, combined_log[-4000:]
+
+		# Scheduled path opted in without a pinned tick: the gate computes the
+		# tick from the clock and caches it in RUNNER_TEMP. A shared RUNNER_TEMP
+		# would hand it the seeded odd tick 1 instead.
+		tick_before = int(time.time()) // 900
+		opted_in = _run_poller(
+			state=_base_state(status="in_progress"),
+			enable_validation="false",
+			max_validate_cycles="3",
+			env_overrides={**sweep_only_overrides, "GITHUB_EVENT_NAME": "schedule", "POLL_IDLE_SWEEP_EVERY_N_TICKS": "2"},
+		)
+		tick_after = int(time.time()) // 900
+		opted_in_log = opted_in["stdout"] + opted_in["stderr"]
+		gate_ticks = re.findall(r"POLL_IDLE_SWEEP outcome=(?:run|skip) tick=(\S+) every=2", opted_in_log)
+		assert gate_ticks, opted_in_log[-4000:]
+		assert all(tick.isdigit() and tick_before <= int(tick) <= tick_after for tick in gate_ticks), (gate_ticks, opted_in_log[-4000:])
+		assert shared_tick_file.read_text() == "1\n"
+	finally:
+		for name, saved_value in saved_runner_env.items():
+			if saved_value is None:
+				os.environ.pop(name, None)
+			else:
+				os.environ[name] = saved_value
+		if saved_shared_tick is None:
+			shared_tick_file.unlink(missing_ok=True)
+		else:
+			shared_tick_file.write_text(saved_shared_tick)
+		shutil.rmtree(leaked_breaker_dir, ignore_errors=True)
 
 
 def test_full_poller_without_tracking_issues_runs_standalone_recovery() -> None:
@@ -40258,6 +40334,222 @@ def test_judge_skip_not_planned_disabled_keeps_prompt_and_findings():
 	assert "=== SKIPPED PLAN ITEMS" not in result["judge_prompt"]
 	filed = _judge_skip_not_planned_filed_ids(result)
 	assert {"redeliver-5a", "redeliver-5b", "fixup-unrelated"} <= filed, filed
+
+
+
+# ---------------------------------------------------------------------------
+# Issue #11554: a failed final CI on a head behind its base's final-CI
+# workflow is updated from the base by a fixed rule before the stall-judge
+# model (_stall_final_ci_stale_workflow_sync, reusing the #9993 helper with
+# entry stall_final_ci_failed and the shared final-ci-base-sync cap).
+# The harness runs the rule's block from invoke_stall_judge inside a stub
+# function with the judge's locals set; `JUDGE_REACHED` stands for the
+# existing judge path after it.
+# ---------------------------------------------------------------------------
+
+_SWF_HEAD = "c" * 40
+_SWF_BLOCK_START = "  # Issue #11554: a failed final CI on a head behind its base's final-CI\n"
+_SWF_BLOCK_END = "      1) return 1 ;;\n    esac\n  fi\n"
+_SWF_HARNESS = r"""
+set -uo pipefail
+source "${SWF_WORK}/funcs.sh"
+gh_retry() { "$@"; }
+_safe_gh_jq() { echo "statuses $*" >> "${SWF_WORK}/calls"; cat "${SWF_WORK}/statuses.json"; }
+_pr_base_sync_count() {
+  echo "count $* repo=${PR_CHECKS_REPOSITORY:-}" >> "${SWF_WORK}/calls"
+  [ "${SWF_COUNT_FAIL:-}" = "1" ] && return 1
+  PR_BASE_SYNC_FINAL_CI_COUNT="${SWF_SYNC_COUNT:-0}"
+  PR_BASE_SYNC_LOGIN="github-actions[bot]"
+  return 0
+}
+_pr_final_ci_wiring_behind_update() {
+  echo "wiring $* wf=${REVIEW_FINAL_CI_WORKFLOW:-unset} repo=${PR_CHECKS_REPOSITORY:-}" >> "${SWF_WORK}/calls"
+  PR_FINAL_CI_WIRING_OUTCOME="${SWF_WIRING_OUTCOME:-updated}"
+  PR_FINAL_CI_WIRING_REASON="${SWF_WIRING_REASON:-ci_wiring_behind}"
+  return 0
+}
+_OPP_STALL_MERGE_FINAL_CI_WORKFLOW="${SWF_WF-ci.yml}"
+sj_body() {
+  local issue_num=10 target_pr=77 head_sha="${SWF_HEAD}" linked_pr_source="${SWF_SOURCE:-implementation}" pr_state=open base_ref=main
+  local _sj_final_ci_present=true _sj_final_ci_state="${SWF_FINAL_CI_STATE:-failure}" _sj_final_ci_run=4242
+  local _sj_review_waiting_for_runner=false _sj_live_review_runs="${SWF_LIVE_RUNS:-[]}" linked_pr_json="${SWF_PR_JSON:-}"
+__BLOCK__
+  echo "JUDGE_REACHED"
+  return 7
+}
+# invoke_stall_judge resets the flag to false before this rule.
+STALL_RECOVERY_SHOULD_INCREMENT=false
+STALL_RECOVERY_EFFECTIVE_ACTION=""
+rc=0
+sj_body || rc=$?
+echo "rc=${rc} action=${STALL_RECOVERY_EFFECTIVE_ACTION:-none} inc=${STALL_RECOVERY_SHOULD_INCREMENT}"
+"""
+
+
+def _swf_gate(state: str = "success", login: str = "github-actions[bot]") -> list[dict]:
+	return [
+		{"context": "ai-review/head-gate", "state": state, "creator": {"login": login}},
+		{"context": "ai-review/head-gate", "state": "failure", "creator": {"login": "github-actions[bot]"}},
+	]
+
+
+def _swf_run(env: dict | None = None, statuses: list | None = None) -> tuple[subprocess.CompletedProcess, list[str]]:
+	source = POLLER_SCRIPT.read_text(encoding="utf-8")
+	funcs = "".join(
+		_extract_bash_function(source, sig)
+		for sig in ("_stall_final_ci_stale_workflow_sync_log() {", "_stall_final_ci_stale_workflow_sync() {")
+	)
+	start = source.index(_SWF_BLOCK_START)
+	block = source[start:source.index(_SWF_BLOCK_END, start) + len(_SWF_BLOCK_END)]
+	with tempfile.TemporaryDirectory() as tmp:
+		work = Path(tmp)
+		(work / "funcs.sh").write_text(funcs, encoding="utf-8")
+		(work / "statuses.json").write_text(json.dumps(statuses if statuses is not None else _swf_gate()), encoding="utf-8")
+		(work / "calls").write_text("", encoding="utf-8")
+		full_env = {k: v for k, v in os.environ.items() if not k.startswith(("STALL_", "FINAL_CI_", "SWF_"))}
+		full_env.update({"SWF_WORK": str(work), "SWF_HEAD": _SWF_HEAD, "GITHUB_REPOSITORY": "o/r"})
+		full_env.update(env or {})
+		res = subprocess.run(["bash", "-c", _SWF_HARNESS.replace("__BLOCK__", block)], env=full_env, capture_output=True, text=True, check=False)
+		calls = (work / "calls").read_text(encoding="utf-8").splitlines()
+	return res, calls
+
+
+def _swf_line(outcome: str, reason: str) -> str:
+	return f"STALL_FINAL_CI_STALE_WORKFLOW_SYNC issue=10 pr=77 head={_SWF_HEAD} final_ci_run=4242 outcome={outcome} reason={reason}"
+
+
+def test_stall_judge_stale_workflow_failed_final_ci_syncs_before_judge():
+	res, calls = _swf_run()
+	out = res.stdout
+	assert res.returncode == 0, out + res.stderr
+	assert _swf_line("synced", "ci_wiring_behind") in out, out
+	assert "JUDGE_REACHED" not in out
+	assert "rc=0 action=stale_workflow_base_sync inc=true" in out
+	assert f"wiring 77 {_SWF_HEAD} main ci.yml stall_final_ci_failed wf=ci.yml repo=o/r" in calls, calls
+	assert f"count 77 {_SWF_HEAD} repo=o/r" in calls
+	assert any(f"repos/o/r/commits/{_SWF_HEAD}/statuses?per_page=100" in c for c in calls), calls
+
+
+def test_stall_judge_stale_workflow_requested_update_counts_as_action():
+	res, _ = _swf_run({"SWF_WIRING_OUTCOME": "requested", "SWF_WIRING_REASON": "head_not_observed"})
+	assert _swf_line("requested", "head_not_observed") in res.stdout, res.stdout
+	assert "rc=0 action=stale_workflow_base_sync" in res.stdout
+
+
+def test_stall_judge_stale_workflow_sync_cap_reached_falls_back_to_judge():
+	res, calls = _swf_run({"SWF_SYNC_COUNT": "3"})
+	out = res.stdout
+	assert _swf_line("skipped", "max_syncs") in out, out
+	assert "JUDGE_REACHED" in out and "rc=7 action=none inc=false" in out
+	assert not any(c.startswith(("wiring", "statuses")) for c in calls), calls
+	# FINAL_CI_SWEEP_BASE_SYNC_MAX raises the shared cap; an invalid value uses 3.
+	res, _ = _swf_run({"SWF_SYNC_COUNT": "3", "FINAL_CI_SWEEP_BASE_SYNC_MAX": "4"})
+	assert _swf_line("synced", "ci_wiring_behind") in res.stdout, res.stdout
+	res, _ = _swf_run({"SWF_SYNC_COUNT": "3", "FINAL_CI_SWEEP_BASE_SYNC_MAX": "99"})
+	assert _swf_line("skipped", "max_syncs") in res.stdout, res.stdout
+
+
+def test_stall_judge_stale_workflow_sync_count_unknown_falls_back_to_judge():
+	res, calls = _swf_run({"SWF_COUNT_FAIL": "1"})
+	assert _swf_line("skipped", "sync_count_unknown") in res.stdout, res.stdout
+	assert "JUDGE_REACHED" in res.stdout
+	assert not any(c.startswith("wiring") for c in calls)
+
+
+def test_stall_judge_stale_workflow_untrusted_or_red_gate_falls_back_to_judge():
+	for statuses, reason in (
+		(_swf_gate(login="mallory"), "gate_untrusted"),
+		(_swf_gate(state="failure"), "gate_failure"),
+		([], "gate_absent"),
+	):
+		res, calls = _swf_run(statuses=statuses)
+		assert _swf_line("skipped", reason) in res.stdout, (reason, res.stdout)
+		assert "JUDGE_REACHED" in res.stdout
+		assert not any(c.startswith("wiring") for c in calls), calls
+
+
+def test_stall_judge_stale_workflow_not_behind_or_refused_falls_back_to_judge():
+	for outcome, reason, word in (
+		("current", "not_behind", "skipped"),
+		("held", "update_branch_refused", "skipped"),
+		("held", "recorded", "skipped"),
+		("unknown", "compare_failed", "failed"),
+	):
+		res, _ = _swf_run({"SWF_WIRING_OUTCOME": outcome, "SWF_WIRING_REASON": reason})
+		assert _swf_line(word, reason) in res.stdout, (outcome, res.stdout)
+		assert "JUDGE_REACHED" in res.stdout and "rc=7 action=none inc=false" in res.stdout
+
+
+def test_stall_judge_stale_workflow_source_issue_not_planned_falls_back_to_judge():
+	"""No lease grant comes for a not-planned source issue, so it is no hold."""
+	res, _ = _swf_run({"SWF_WIRING_OUTCOME": "held", "SWF_WIRING_REASON": "merge_lease_source_issue_not_planned"})
+	assert _swf_line("skipped", "merge_lease_source_issue_not_planned") in res.stdout, res.stdout
+	assert "JUDGE_REACHED" in res.stdout and "rc=7 action=none inc=false" in res.stdout
+
+
+def test_stall_judge_stale_workflow_e2e_smoke_pr_is_never_updated():
+	for labels in ([{"name": "e2e-smoke-test"}], ["e2e-smoke-test"]):
+		res, calls = _swf_run({"SWF_PR_JSON": json.dumps({"number": 77, "labels": labels})})
+		assert "STALL_FINAL_CI_STALE_WORKFLOW_SYNC" not in res.stdout, (labels, res.stdout)
+		assert "JUDGE_REACHED" in res.stdout and calls == [], (labels, calls)
+	res, _ = _swf_run({"SWF_PR_JSON": json.dumps({"number": 77, "labels": [{"name": "ai:in-review"}]})})
+	assert _swf_line("synced", "ci_wiring_behind") in res.stdout, res.stdout
+
+
+def test_stall_judge_stale_workflow_merge_lease_hold_returns_without_increment():
+	res, _ = _swf_run({"SWF_WIRING_OUTCOME": "held", "SWF_WIRING_REASON": "merge_lease_held"})
+	assert _swf_line("held", "merge_lease_held") in res.stdout, res.stdout
+	assert "JUDGE_REACHED" not in res.stdout
+	assert "rc=1 action=stale_workflow_base_sync_held_merge_lease inc=false" in res.stdout
+
+
+def test_stall_judge_stale_workflow_head_moved_holds_without_judge():
+	"""Another caller moved the head: the judge must not decide on the superseded head's failed final CI."""
+	res, _ = _swf_run({"SWF_WIRING_OUTCOME": "held", "SWF_WIRING_REASON": "head_moved"})
+	assert _swf_line("held", "head_moved") in res.stdout, res.stdout
+	assert "JUDGE_REACHED" not in res.stdout
+	assert "rc=1 action=stale_workflow_base_sync_held_head_moved inc=false" in res.stdout
+
+
+def test_stall_judge_stale_workflow_ineligible_items_never_call():
+	live_review = json.dumps([{"headSha": _SWF_HEAD, "status": "in_progress", "name": "AI Review"}])
+	done_review = json.dumps([{"headSha": _SWF_HEAD, "status": "completed", "name": "AI Review"}])
+	for env in (
+		{"STALL_FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED": "false"},
+		{"STALL_FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED": "OFF"},
+		{"SWF_FINAL_CI_STATE": "success"},
+		{"SWF_FINAL_CI_STATE": "pending"},
+		{"SWF_FINAL_CI_STATE": "cancelled"},
+		{"SWF_SOURCE": "cross_ref"},
+		{"SWF_HEAD": "deadbeef"},
+		{"SWF_WF": ""},
+		{"SWF_LIVE_RUNS": live_review},
+	):
+		res, calls = _swf_run(env)
+		assert "STALL_FINAL_CI_STALE_WORKFLOW_SYNC" not in res.stdout, (env, res.stdout)
+		assert "JUDGE_REACHED" in res.stdout, (env, res.stdout + res.stderr)
+		assert calls == [], (env, calls)
+	res, _ = _swf_run({"SWF_LIVE_RUNS": done_review})
+	assert _swf_line("synced", "ci_wiring_behind") in res.stdout, res.stdout
+
+
+def test_stall_judge_stale_workflow_rule_runs_before_the_journal_and_cache():
+	source = POLLER_SCRIPT.read_text(encoding="utf-8")
+	judge = _extract_bash_function(source, "invoke_stall_judge() {")
+	live = judge.index('echo "STALL_JUDGE_LIVE_REVIEW_RUNS issue=')
+	rule = judge.index(_SWF_BLOCK_START)
+	assert live < rule < judge.index("# Attempt journal (issue #8428, P1)") < judge.index("# Judge decision cache (Q1d)")
+
+
+def test_orchestrate_poll_steps_carry_stall_stale_workflow_sync_env():
+	wf = (REPO_ROOT / ".github" / "workflows" / "orchestrate_poll.yml").read_text(encoding="utf-8")
+	live = "          STALL_JUDGE_LIVE_REVIEW_RUNS_ENABLED: ${{ vars.STALL_JUDGE_LIVE_REVIEW_RUNS_ENABLED || 'true' }}\n"
+	added = (
+		"          STALL_FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED: ${{ vars.STALL_FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED || 'true' }}\n"
+		"          FINAL_CI_SWEEP_BASE_SYNC_MAX: ${{ vars.FINAL_CI_SWEEP_BASE_SYNC_MAX || '3' }}\n"
+	)
+	assert wf.count(live) == 6
+	assert wf.count(live + added) == 6
 
 
 if __name__ == "__main__":
