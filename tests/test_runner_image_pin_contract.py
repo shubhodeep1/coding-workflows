@@ -81,9 +81,17 @@ SECRET_EXPRESSION_RE = re.compile(r"\$\{\{[^}]*\bsecrets\.")
 TAB_INDENT_RE = re.compile(r"^ *\t")
 PIPELINE_RUNS_ON_VARIABLE = "PIPELINE_RUNS_ON"
 ROUTED_RUNS_ON_FALLBACKS = ("ubuntu-latest", "ubuntu-24.04")
+# (workflow file, job id) -> (caller variable, runner scaler size label): the
+# job runs on that label when the variable names it, else on `do-runner`.
+SIZED_RUNS_ON = {
+	("orchestrate_poll.yml", "poll"): ("PIPELINE_RUNS_ON_POLL", "do-runner-4gb"),
+	("review_autofix.yml", "codex-agent"): ("PIPELINE_RUNS_ON_REVIEW_AGENT", "do-runner-16gb"),
+}
 ROUTED_RUNS_ON_RE = re.compile(
 	r"^(?:\s*runs-on: )?\$\{\{ vars\." + PIPELINE_RUNS_ON_VARIABLE
-	+ r" == 'do-runner' && 'do-runner' \|\| '(?:"
+	+ r" == 'do-runner' && (?:'do-runner'|"
+	+ "|".join(re.escape(f"(vars.{variable} == '{label}' && '{label}' || 'do-runner')") for variable, label in SIZED_RUNS_ON.values())
+	+ r") \|\| '(?:"
 	+ "|".join(re.escape(label) for label in ROUTED_RUNS_ON_FALLBACKS)
 	+ r")' \}\}$"
 )
@@ -130,8 +138,9 @@ def _is_routed_runs_on(text: str) -> bool:
 	return bool(ROUTED_RUNS_ON_RE.match(text))
 
 
-def _routed_runs_on_expression(fallback: str) -> str:
-	return "${{ vars." + PIPELINE_RUNS_ON_VARIABLE + " == 'do-runner' && 'do-runner' || '" + fallback + "' }}"
+def _routed_runs_on_expression(fallback: str, sized: tuple[str, str] | None = None) -> str:
+	target = "'do-runner'" if sized is None else f"(vars.{sized[0]} == '{sized[1]}' && '{sized[1]}' || 'do-runner')"
+	return "${{ vars." + PIPELINE_RUNS_ON_VARIABLE + " == 'do-runner' && " + target + " || '" + fallback + "' }}"
 
 
 def _workflow_files() -> list[Path]:
@@ -446,7 +455,7 @@ def test_routed_jobs_keep_the_pipeline_runs_on_line() -> None:
 		assert path.is_file(), f"{_rel(path)} is missing"
 		job = _jobs(_load(path)).get(job_id)
 		assert isinstance(job, dict), f"{_rel(path)} lost job {job_id}"
-		expected = _routed_runs_on_expression(fallback)
+		expected = _routed_runs_on_expression(fallback, SIZED_RUNS_ON.get((name, job_id)))
 		if job.get("runs-on") != expected or not _is_routed_runs_on(expected):
 			wrong.append(f"{_rel(path)} job={job_id} runs-on={job.get('runs-on')!r}")
 	assert not wrong, f"routed jobs must keep main's PIPELINE_RUNS_ON runs-on line: {wrong}"
@@ -459,9 +468,15 @@ def test_routed_jobs_keep_the_pipeline_runs_on_line() -> None:
 		and any(_is_routed_runs_on(label) for label in _runs_on_labels(job.get("runs-on")))
 	]
 	assert not unregistered, f"register these routed jobs in ROUTED_RUNS_ON_JOBS: {unregistered}"
+	# Template jobs keep their ubuntu-26.04 pin, except the hourly ai-review.yml
+	# sweeps, whose pin is the fallback of the PIPELINE_RUNS_ON switch.
+	allowed = {("ai-review.yml", "security-hold-sweep"), ("ai-review.yml", "provider-outage-resume")}
+	pinned_expression = _routed_runs_on_expression(PINNED_RUNNER_LABEL)
 	templated = [
-		_rel(path) for path in sorted(TEMPLATES_DIR.glob("*.y*ml"))
-		if PIPELINE_RUNS_ON_VARIABLE in path.read_text(encoding="utf-8")
+		f"{_rel(path)} job={job_id} runs-on={job.get('runs-on')!r}" for path in sorted(TEMPLATES_DIR.glob("*.y*ml"))
+		for job_id, job in _jobs(_load(path)).items()
+		if isinstance(job, dict) and PIPELINE_RUNS_ON_VARIABLE in str(job.get("runs-on"))
+		and ((path.name, job_id) not in allowed or job.get("runs-on") != pinned_expression)
 	]
 	assert not templated, f"workflow-templates/ must keep their runner pins, not {PIPELINE_RUNS_ON_VARIABLE}: {templated}"
 
