@@ -3908,6 +3908,21 @@ for i, ch in enumerate(cleaned):
             except json.JSONDecodeError:
                 start = None
 
+# Fallback: the brace counter above does not skip JSON strings, so an
+# unbalanced brace inside a string value (for example a shell variable
+# fragment quoted in the justification) hides a valid object that follows
+# a prose preamble. Decode from each opening brace with the JSON parser
+# itself and accept the first object that carries an action.
+rb_json_decoder = json.JSONDecoder()
+for rb_brace_match in re.finditer(r'[{]', cleaned):
+    try:
+        data, _rb_end = rb_json_decoder.raw_decode(cleaned, rb_brace_match.start())
+    except json.JSONDecodeError:
+        continue
+    if isinstance(data, dict) and isinstance(data.get('action'), str) and data.get('action'):
+        json.dump(data, sys.stdout)
+        sys.exit(0)
+
 print('Could not parse review-blocked judge JSON', file=sys.stderr)
 sys.exit(1)
 " 2>/dev/null || echo "")"
@@ -4249,6 +4264,146 @@ rb_judge_head_ref_is_orchestrator_integration()
     return 0
   fi
   return 1
+}
+
+# Judge fix for a pull request whose head branch is `stable` (issue #11415).
+# A [judge-fix] commit on such a head once landed straight on `stable` with no
+# pull request (7a2f3128). stable_direct_push_guard refuses that push; this
+# helper routes the fix through a pull request into `stable`, the same lane
+# as the alert stable-hotfix (alert_self_fix.sh):
+#   1. one `gh pr list --base stable` read; an open same-repository
+#      ai/judge-fix-stable-pr<N>-* pull request (never a fork PR) is updated:
+#      its head branch is fetched, this round's [judge-fix] commit is
+#      cherry-picked onto that tip in a temporary detached worktree (the
+#      job's checkout is not touched) and the result is pushed to the branch,
+#      never forced. HEAD alone (`stable` + this round's commit) never
+#      descends from the earlier round's fix commit on that branch, so a
+#      plain push could not fast-forward. An empty cherry-pick (the branch
+#      already holds this round's change, the usual case in later rounds,
+#      which rebuild the same fix on the unchanged `stable` head) pushes
+#      nothing and counts as existing. A failed fetch, a conflicting
+#      cherry-pick, or a refused push is push_failed: the function
+#      returns 1 into the existing review-blocked fallback (the local commit
+#      is still dropped below; a later judge round re-creates it);
+#   2. otherwise the body is linted with lint_pr_body_auto_close.py (§21; a
+#      non-zero exit or a missing linter blocks the pull request), HEAD is
+#      pushed to ai/judge-fix-stable-pr<N>-<run>-<attempt> (never `stable`,
+#      never forced) and `gh pr create --base stable` opens the pull request.
+# Logs one line:
+#   STABLE_JUDGE_FIX_PR outcome=<existing|opened|list_failed|lint_blocked|push_failed|create_failed|invalid_input> pr=<n> fix_pr=<n|none> branch=<b|none>
+# The local [judge-fix] commit is dropped afterwards in every case, so no
+# later push step publishes it on `stable`. Returns 0 (and writes
+# judge_handled=true, judge_action=fix and judge_fix_pr_url) when this run's
+# fix reached a fix pull request (outcome existing or opened), 1 otherwise.
+rb_judge_stable_fix_pr()
+{
+  local _rsf_pr="${PR_NUMBER:-}"
+  local _rsf_repo="${REPOSITORY:-${GITHUB_REPOSITORY:-}}"
+  local _rsf_run="${GITHUB_RUN_ID:-0}"
+  local _rsf_attempt="${GITHUB_RUN_ATTEMPT:-1}"
+  local _rsf_prefix="" _rsf_branch="none" _rsf_parent="" _rsf_list="" _rsf_existing=""
+  local _rsf_url="" _rsf_fix_pr="none" _rsf_body="" _rsf_linter="" _rsf_lint_rc=0
+  local _rsf_outcome="" _rsf_rc=1 _rsf_fix_sha="" _rsf_wt="" _rsf_base=""
+  _rsf_parent="$(git rev-parse --verify -q 'HEAD^' 2>/dev/null || true)"
+  [[ "${_rsf_run}" =~ ^[0-9]+$ ]] || _rsf_run=0
+  [[ "${_rsf_attempt}" =~ ^[0-9]+$ ]] || _rsf_attempt=1
+  if ! [[ "${_rsf_pr}" =~ ^[1-9][0-9]*$ ]] || ! [[ "${_rsf_repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+    _rsf_outcome="invalid_input"
+    _rsf_pr="${_rsf_pr:-unknown}"
+  else
+    _rsf_prefix="ai/judge-fix-stable-pr${_rsf_pr}-"
+    if ! _rsf_list="$(gh_retry gh pr list --repo "${_rsf_repo}" --base stable --state open --limit 100 --json number,headRefName,url,isCrossRepository 2>/dev/null)"; then
+      _rsf_outcome="list_failed"
+    else
+      _rsf_existing="$(printf '%s' "${_rsf_list}" | jq -r --arg p "${_rsf_prefix}" \
+        '[.[]? | select(((.headRefName // "") | startswith($p)) and ((.number | type) == "number") and (.isCrossRepository == false))] | first // empty | "\(.number)\t\(.headRefName)\t\(.url // "")"' 2>/dev/null || true)"
+      if [ -n "${_rsf_existing}" ]; then
+        _rsf_fix_pr="${_rsf_existing%%$'\t'*}"
+        _rsf_existing="${_rsf_existing#*$'\t'}"
+        _rsf_branch="${_rsf_existing%%$'\t'*}"
+        _rsf_url="${_rsf_existing#*$'\t'}"
+        # Update the open fix PR with this round's commit (never forced):
+        # rebuild it on the fetched branch tip so the push fast-forwards.
+        if ! [[ "${_rsf_branch}" =~ ^ai/judge-fix-stable-pr[0-9]+-[A-Za-z0-9._-]+$ ]]; then
+          _rsf_outcome="invalid_input"
+        else
+          _rsf_outcome="push_failed"
+          _rsf_fix_sha="$(git rev-parse --verify -q HEAD 2>/dev/null || true)"
+          _rsf_wt="$(mktemp -d "${RUNNER_TEMP:-/tmp}/rb-judge-stable-fix.XXXXXX" 2>/dev/null || true)"
+          if [ -n "${_rsf_fix_sha}" ] && [ -n "${_rsf_wt}" ] \
+            && git fetch -q --no-tags origin "refs/heads/${_rsf_branch}" \
+            && _rsf_base="$(git rev-parse --verify -q FETCH_HEAD 2>/dev/null)" \
+            && git worktree add -q --detach "${_rsf_wt}" "${_rsf_base}"; then
+            if ! git -C "${_rsf_wt}" cherry-pick "${_rsf_fix_sha}"; then
+              # An empty pick (git stops with CHERRY_PICK_HEAD set and the
+              # index and worktree equal to HEAD) means the open fix branch
+              # already holds this round's change: nothing to push, the fix
+              # PR is current. A conflict leaves a diff and stays push_failed.
+              if git -C "${_rsf_wt}" rev-parse -q --verify CHERRY_PICK_HEAD >/dev/null 2>&1 \
+                && git -C "${_rsf_wt}" diff --quiet HEAD \
+                && git -C "${_rsf_wt}" diff --cached --quiet HEAD; then
+                _rsf_outcome="existing"
+                _rsf_rc=0
+              fi
+              git -C "${_rsf_wt}" cherry-pick --abort >/dev/null 2>&1 \
+                || git -C "${_rsf_wt}" reset -q --hard "${_rsf_base}" >/dev/null 2>&1 || true
+            elif git -C "${_rsf_wt}" push origin "HEAD:refs/heads/${_rsf_branch}"; then
+              _rsf_outcome="existing"
+              _rsf_rc=0
+            fi
+          fi
+          if [ -n "${_rsf_wt}" ]; then
+            git worktree remove --force "${_rsf_wt}" >/dev/null 2>&1 || true
+            rm -rf -- "${_rsf_wt}"
+          fi
+        fi
+      else
+        _rsf_branch="${_rsf_prefix}${_rsf_run}-${_rsf_attempt}"
+        _rsf_body="$(mktemp)"
+        {
+          printf 'Review-blocked judge fix for pull request #%s, whose head branch is `stable`.\n\n' "${_rsf_pr}"
+          printf 'Pipeline phases never push to `stable` directly (issue #11415), so the judge opened this pull request into `stable` instead.\n\n'
+          printf '%s\n\n' "${RB_FIX_DESC:-}"
+          printf 'Refs #%s\n' "${_rsf_pr}"
+        } >"${_rsf_body}"
+        _rsf_linter="${SUPPORT_SCRIPTS_DIR:-scripts}/lint_pr_body_auto_close.py"
+        if [ ! -f "${_rsf_linter}" ]; then
+          _rsf_lint_rc=127
+        else
+          python3 -I -B "${_rsf_linter}" --pr-body-file "${_rsf_body}" --repo "${_rsf_repo}" >/dev/null 2>&1 || _rsf_lint_rc=$?
+        fi
+        if [ "${_rsf_lint_rc}" -ne 0 ]; then
+          _rsf_outcome="lint_blocked"
+        elif ! git push origin "HEAD:refs/heads/${_rsf_branch}"; then
+          _rsf_outcome="push_failed"
+        elif ! _rsf_url="$(gh pr create --repo "${_rsf_repo}" --base stable --head "${_rsf_branch}" \
+          --title "[judge-fix] address review-blocked issues on stable (PR #${_rsf_pr})" \
+          --body-file "${_rsf_body}" 2>/dev/null)"; then
+          _rsf_outcome="create_failed"
+        else
+          _rsf_url="$(printf '%s\n' "${_rsf_url}" | grep -E '^https://' | tail -n 1 || true)"
+          _rsf_fix_pr="${_rsf_url##*/}"
+          [[ "${_rsf_fix_pr}" =~ ^[0-9]+$ ]] || _rsf_fix_pr="unknown"
+          _rsf_outcome="opened"
+          _rsf_rc=0
+        fi
+        rm -f "${_rsf_body}"
+      fi
+    fi
+  fi
+  echo "STABLE_JUDGE_FIX_PR outcome=${_rsf_outcome} pr=${_rsf_pr} fix_pr=${_rsf_fix_pr} branch=${_rsf_branch}"
+  # Drop this run's own [judge-fix] commit (the fix lives on the fix branch).
+  if [ -n "${_rsf_parent}" ]; then
+    git reset -q --hard "${_rsf_parent}" || echo "::warning::Could not drop the local [judge-fix] commit after the stable fix route."
+  fi
+  if [ "${_rsf_rc}" -eq 0 ]; then
+    echo "judge_handled=true" >> "${GITHUB_OUTPUT:-/dev/null}"
+    echo "judge_action=fix" >> "${GITHUB_OUTPUT:-/dev/null}"
+    if [[ "${_rsf_url}" =~ ^https://[^[:space:]]+$ ]]; then
+      echo "judge_fix_pr_url=${_rsf_url}" >> "${GITHUB_OUTPUT:-/dev/null}"
+    fi
+  fi
+  return "${_rsf_rc}"
 }
 RB_ORCH_INTEGRATION_HOLD_ACTION="false"
 if [ "${RB_MERGE_ACTION}" = "true" ] || [ "${RB_ACTION}" = "close_and_reissue" ]; then
@@ -5496,7 +5651,27 @@ ${RB_FIX_DESC}"
             fi
           fi
           git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/${REPOSITORY}"
-          if git push origin "HEAD:${TARGET_BRANCH}"; then
+          # Issue #11415: a fix for a `stable` head goes through a PR into
+          # `stable`; the inline case refuses when gh_helpers.sh did not load.
+          rb_stable_push_allowed="true"
+          if declare -F stable_direct_push_guard >/dev/null 2>&1; then
+            stable_direct_push_guard rb_judge "${TARGET_BRANCH}" || rb_stable_push_allowed="false"
+          else
+            case "${TARGET_BRANCH}" in
+              stable|refs/heads/stable)
+                echo "STABLE_DIRECT_PUSH_REFUSED source=rb_judge ref=refs/heads/stable"
+                rb_stable_push_allowed="false"
+                ;;
+            esac
+          fi
+          if [ "${rb_stable_push_allowed}" != "true" ]; then
+            if rb_judge_stable_fix_pr; then
+              echo "Routed the [judge-fix] commit through a pull request into stable instead of pushing to ${TARGET_BRANCH}."
+            else
+              echo "::warning::Could not route the judge fix through a pull request into stable — falling back to manual intervention."
+              exit 1
+            fi
+          elif git push origin "HEAD:${TARGET_BRANCH}"; then
             echo "Pushed [judge-fix] commit to ${TARGET_BRANCH}."
             echo "judge_handled=true" >> "$GITHUB_OUTPUT"
             echo "judge_action=fix" >> "$GITHUB_OUTPUT"
