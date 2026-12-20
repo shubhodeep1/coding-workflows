@@ -1203,6 +1203,37 @@ def test_ci_parity_report_stored_before_the_first_post_restart_admission_creates
 	assert restarted.ci_boot_failures == 0 and h.breaker.state == CLOSED
 
 
+def test_ci_parity_report_stored_mid_pass_stops_creates_for_an_already_admitted_run() -> None:
+	# Issue #11568 review: the webhook thread stores the report while the pass
+	# is creating another run's droplets; the later, already-admitted run must
+	# be rerouted before its own creates.
+	h = _ci_harness(max_droplets=120)
+	_ci_queue(h, 1, 2)
+	h.scaler.reconcile()
+	h.clock.advance(60)
+	_ci_add_run(h, 901, 11)
+	h.scaler.reconcile()
+	assert {line["run"] for line in h.outcomes("ci_admitted")} == {CI_RUN, 901}
+	other = next(name for name in h.do.names() if name.startswith("do-runner-ci-901-"))
+	create = h.do.create_droplet
+	stored: list[str] = []
+
+	def create_then_report(**kwargs: object) -> dict:
+		if not stored and str(kwargs["name"]).startswith(f"do-runner-ci-{CI_RUN}-"):
+			report = {"result": "boot_failed", "reason": "ci_parity_node_toolcache"}
+			stored.append(str(h.scaler.handle_boot_report(other, boot_report_token("s", other), report)))
+		return create(**kwargs)
+
+	h.do.create_droplet = create_then_report
+	_ci_queue(h, 3)
+	assert h.scaler.handle_event("workflow_job", _ci_event("queued", 12, 901, created=h.clock())) == "queued"
+	before = h.do.names()
+	h.scaler.reconcile()
+	assert stored == [str((202, "recorded"))]
+	assert [name for name in h.do.names() if name not in before and name.startswith("do-runner-ci-901-")] == []
+	assert h.outcomes("ci_rerouted") == [{"run": 901, "reason": "ci_parity_failed", "queued_jobs": 2}]
+
+
 def test_ci_parity_report_from_an_inherited_droplet_leaves_an_unadmitted_run_alone() -> None:
 	h = _ci_harness()
 	_ci_queue(h, 1, 2)

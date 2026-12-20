@@ -1547,10 +1547,11 @@ class Scaler:
 					self.log("ci_boot_trial", run=run_id, failures=self.ci_boot_failures)
 				state["admitted"] = True
 				self.log("ci_admitted", run=run_id, pr=state.get("pr"), queued_jobs=len(jobs))
-				# An inherited droplet's parity report maps only to an admitted run
-				# (issue #11568): after a restart it may already be stored, so sweep
-				# again before any create for this run.
-				self._ci_reroute_on_parity_reports(now, name_repo)
+			# Sweep again before any create for this run (issue #11568): an
+			# inherited droplet's parity report maps only to an admitted run, and
+			# the webhook thread may have stored a report since the pass began
+			# (e.g. during an earlier run's creates). Rerouting is idempotent.
+			self._ci_reroute_on_parity_reports(now, name_repo)
 			if state.get("rerouted"):
 				continue
 			want = len(jobs) - ci_booting.get(run_id, 0) - ci_idle.get(run_id, 0)
