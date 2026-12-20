@@ -1196,7 +1196,7 @@ def _forward_merge_gate(**env_overrides: str) -> tuple[str, list[str]]:
 			"DET_SKIP_SECURITY_PASS_REQUIRED=false\n"
 			+ _forward_merge_fn() +
 			"if gate_forward_merge_fast_path; then r=eligible; else r=not_eligible; fi\n"
-			"echo \"RESULT=${r} SECURITY_PASS=${DET_SKIP_SECURITY_PASS_REQUIRED}\"\n"
+			"echo \"RESULT=${r} SECURITY_PASS=${DET_SKIP_SECURITY_PASS_REQUIRED} REJECTED=${gate_forward_merge_rejected:-unset}\"\n"
 		)
 		env = {k: v for k, v in os.environ.items() if not k.startswith(("REVIEW_", "FAKE_", "AUTOFIX_", "SINGLE_ISSUE_"))}
 		env.update({
@@ -1271,6 +1271,26 @@ class ForwardMergeFastPath(unittest.TestCase):
 			self.assertIn("RESULT=not_eligible", out, overrides)
 			self.assertIn(line, out, overrides)
 			self.assertEqual(calls, [], overrides)
+
+	def test_rejected_head_suppresses_the_size_skip_only_with_the_switch_on(self) -> None:
+		# Switch on, helper rejects (e.g. tree_mismatch): the docs-only /
+		# small-diff skip must not fire for this head.
+		out, _calls = _forward_merge_gate(FAKE_HELPER_RC="1")
+		self.assertIn("RESULT=not_eligible", out)
+		self.assertIn("REJECTED=true", out)
+		out, _calls = _forward_merge_gate(pr_mergeable="false")
+		self.assertIn("REJECTED=true", out)
+		# Eligible, switch off and other head refs leave today's path alone.
+		self.assertIn("REJECTED=false", _forward_merge_gate()[0])
+		self.assertIn("REJECTED=unset", _forward_merge_gate(REVIEW_FORWARD_MERGE_FAST_PATH_ENABLED="false")[0])
+		self.assertIn("REJECTED=unset", _forward_merge_gate(pr_head_ref="ai/issue-1")[0])
+		text = EVALUATE_GATE.read_text(encoding="utf-8")
+		self.assertIn('gate_forward_merge_rejected="false"\n  gate_forward_merge_fast_path()\n', text)
+		size = text[text.index("# Size check uses"):]
+		final = size[size.index('FORWARD_MERGE_SKIP_SUPPRESSED="false"'):size.index('DET_SKIP_REASON="${candidate_skip_reason}"')]
+		self.assertIn('[ "${gate_forward_merge_rejected:-false}" = "true" ]', final)
+		self.assertIn("AUTOFIX_GATE_DET_SKIP_SUPPRESSED reason=forward_merge_not_clean pr=${PR_NUMBER} candidate=${candidate_skip_reason}", final)
+		self.assertIn('&& [ "${FORWARD_MERGE_SKIP_SUPPRESSED}" != "true" ]', final)
 
 	def test_security_pass_runs_in_the_skip_job_when_it_applies(self) -> None:
 		out, calls = _forward_merge_gate(SINGLE_ISSUE_SECURITY_PASS_ENABLED="true", AUTOFIX_SKIP_RUNS_SECURITY_PASS="true")

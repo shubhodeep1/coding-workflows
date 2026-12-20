@@ -1533,6 +1533,12 @@ if [ "${SHOULD_RUN}" = "true" ] && [[ "${PR_NUMBER}" =~ ^[0-9]+$ ]]; then
   # here with no log line, API call or git work. Same suppressors as
   # gate_freshness_sync_fast_path; the security-pass flag is set only after
   # the helper says eligible, so a failed candidate leaks no state.
+  # gate_forward_merge_rejected records a forward-merge head the fast path
+  # evaluated with the switch on and did not find eligible: the docs-only /
+  # small-diff skip below is suppressed for it, so an extra change, a
+  # hand-resolved tree or a non-pipeline author gets the full review (plan
+  # P4 Done criterion). With the switch off it stays false (today's path).
+  gate_forward_merge_rejected="false"
   gate_forward_merge_fast_path()
   {
     local fm_switch="" fm_security_pass_required="false"
@@ -1553,6 +1559,7 @@ if [ "${SHOULD_RUN}" = "true" ] && [[ "${PR_NUMBER}" =~ ^[0-9]+$ ]]; then
         return 1
         ;;
     esac
+    gate_forward_merge_rejected="true"
     if [ "${HEAD_GATE_HELPER_VERIFIED:-false}" != "true" ]; then
       echo "REVIEW_FORWARD_MERGE_FAST_PATH outcome=helper_unavailable pr=${PR_NUMBER} head=${pr_head_sha_gate:-?}"
       return 1
@@ -1588,6 +1595,7 @@ if [ "${SHOULD_RUN}" = "true" ] && [[ "${PR_NUMBER}" =~ ^[0-9]+$ ]]; then
     bash .codex-head-gate-src/scripts/review_head_gate.sh forward-merge-clean "${REPOSITORY}" "${PR_NUMBER}" \
       "${pr_head_sha_gate}" "${pr_head_ref}" "${pr_head_repo}" "${pr_base_ref_gate:-${pr_base_ref:-}}" "${DEFAULT_BRANCH:-}" \
       "${pr_author_login}" "${gate_marker_author_login}" "${gate_marker_comments_file}" || return 1
+    gate_forward_merge_rejected="false"
     if [ "${fm_security_pass_required}" = "true" ]; then
       DET_SKIP_SECURITY_PASS_REQUIRED="true"
     fi
@@ -2168,8 +2176,18 @@ PY
       echo "AUTOFIX_GATE_DET_SKIP_SUPPRESSED reason=final_ci_failed pr=${PR_NUMBER} candidate=${candidate_skip_reason}"
     fi
 
+    # #11599: a forward-merge head the fast path rejected with its switch on
+    # (extra change, hand-resolved tree, wrong author, failed read) keeps the
+    # full review instead of the docs-only / small-diff skip.
+    FORWARD_MERGE_SKIP_SUPPRESSED="false"
+    if [ "${candidate_skip}" = "true" ] && [ "${gate_forward_merge_rejected:-false}" = "true" ]; then
+      FORWARD_MERGE_SKIP_SUPPRESSED="true"
+      echo "AUTOFIX_GATE_DET_SKIP_SUPPRESSED reason=forward_merge_not_clean pr=${PR_NUMBER} candidate=${candidate_skip_reason}"
+    fi
+
     if [ "${candidate_skip}" = "true" ] && [ "${MATERIALITY_SKIP_SUPPRESSED}" != "true" ] \
       && [ "${CONFLICT_SKIP_SUPPRESSED}" != "true" ] \
+      && [ "${FORWARD_MERGE_SKIP_SUPPRESSED}" != "true" ] \
       && [ "${SECURITY_PASS_SKIP_SUPPRESSED}" != "true" ] \
       && [ "${FRESHNESS_CI_FAILED_SKIP_SUPPRESSED}" != "true" ] \
       && [ "${FILES_SKIP_SUPPRESSED}" != "true" ] \

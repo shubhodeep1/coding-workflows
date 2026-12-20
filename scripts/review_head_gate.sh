@@ -749,7 +749,7 @@ review_head_gate_forward_merge_clean()
 {
 	local fm_repo="${1:-}" fm_pr="${2:-}" fm_head="${3:-}" fm_head_ref="${4:-}" fm_head_repo="${5:-}" fm_base="${6:-}"
 	local fm_default="${7:-}" fm_author="${8:-}" fm_login="${9:-}" fm_comments="${10:-}"
-	local fm_ref_re='^[A-Za-z0-9._/-]{1,200}$' fm_pr_log="?" fm_head_log="?" fm_result="" fm_outcome="" fm_detail=""
+	local fm_ref_re='^[A-Za-z0-9._/-]{1,200}$' fm_pr_log="?" fm_head_log="?" fm_result="" fm_outcome="" fm_detail="" fm_started=0
 	[[ "${fm_pr}" =~ ^[1-9][0-9]*$ ]] && fm_pr_log="${fm_pr}"
 	[[ "${fm_head}" =~ ^[0-9a-f]{40}$ ]] && fm_head_log="${fm_head}"
 	fm_log()
@@ -800,6 +800,7 @@ review_head_gate_forward_merge_clean()
 	# One subshell owns the temp repository, its EXIT trap and the auth env,
 	# so a sourcing caller's trap and environment stay untouched. It prints
 	# one "<outcome>[ <detail>]" line.
+	fm_started="${SECONDS}"
 	fm_result="$(
 		fm_server="${GITHUB_SERVER_URL:-https://github.com}"
 		fm_server="${fm_server%/}"
@@ -878,7 +879,9 @@ review_head_gate_forward_merge_clean()
 		fm_log fetch_failed "stage=unknown"
 		return 1
 	fi
-	fm_log "${fm_outcome}" "${fm_detail}"
+	# Elapsed seconds of the fetch and merge-tree work, to tune the 120 s /
+	# 180 s timeouts from real runs (partial-clone lazy fetches can be slow).
+	fm_log "${fm_outcome}" "${fm_detail:+${fm_detail} }secs=$(( SECONDS - fm_started ))"
 	[ "${fm_outcome}" = "eligible" ]
 }
 
