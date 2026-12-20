@@ -1179,6 +1179,36 @@ unblock_operator_step_record()
 	' "${RUNTIME_DIR}/item_comments.json" 2>/dev/null || true
 }
 
+# Issue #11515 review: returns 0 when the oldest open, trusted `ai:operator-step`
+# tracker (the one operator_step_issue.py upsert writes to) already holds an
+# entry comment for key $1 posted by this login, ticked or not, whose newest
+# (highest-id) entry for the key names the placeholder $2 on its "Stays off until
+# then:" line. Only that entry counts, as in upsert and _authoritative_entry_comments
+# (the key is reused across rounds, so an earlier round's entry, even one for the
+# same step, does not count; an empty $2 matches any entry for the key). Returns 1 when
+# it has none or any read fails (fail open: the caller upserts, which posts
+# nothing for an identical entry). upsert compares bodies only, so writing over
+# an entry a person has ticked would post a fresh pending entry that supersedes it.
+# API budget (§14): two reads, the same tracker listing and paginated comments
+# read upsert makes; no earlier call in unblock_main reads the tracker, and the
+# writer exposes no create-only mode, so neither result can be reused.
+unblock_operator_step_entry_exists()
+{
+	local entry_key="$1" entry_dormant_ref="${2:-}" tracker_listing tracker_number tracker_pages
+	tracker_listing="$(gh api "repos/${REPOSITORY}/issues?labels=ai:operator-step&state=open&per_page=30" 2>/dev/null)" || return 1
+	tracker_number="$(jq -r '[.[]? | select(type == "object" and (has("pull_request") | not) and ((.number | type) == "number")
+		and (((.user.login // "") == "github-actions[bot]") or ((.author_association // "") | IN("OWNER", "MEMBER", "COLLABORATOR")))
+		and (((.body // "") | split("\n") | first // "" | sub("^\\s+"; "") | sub("\\s+$"; "")) == "<!-- ai:operator-step:v1 -->"))]
+		| sort_by(.number) | first | .number // empty' <<< "${tracker_listing}" 2>/dev/null)" || return 1
+	[[ "${tracker_number}" =~ ^[1-9][0-9]*$ ]] || return 1
+	tracker_pages="$(gh api --paginate --slurp "repos/${REPOSITORY}/issues/${tracker_number}/comments?per_page=100" 2>/dev/null)" || return 1
+	jq -e --arg login "${UNBLOCK_LOGIN}" --arg marker "<!-- ai:operator-step:entry key=${entry_key} -->" --arg ref "${entry_dormant_ref}" '
+		$login != "" and ([.[]? | arrays | .[] | select(type == "object" and ((.user.login // "") == $login) and ((.id | type) == "number")
+			and (((.body // "") | split("\n") | first // "" | sub("^\\s+"; "") | sub("\\s+$"; "")) == $marker))]
+			| max_by(.id) | . != null and ($ref == "" or ((.body // "") | contains("Stays off until then: `" + $ref + "`."))))
+	' <<< "${tracker_pages}" >/dev/null 2>&1
+}
+
 # Issue #9484: the newest trusted operator-step escalation marker on the item:
 # "<id> <ref> <created_at>". Not a hold: it never counts toward MAX_HOLDS_PER_ITEM.
 unblock_latest_operator_escalation()
@@ -4457,6 +4487,83 @@ unblock_main()
 						else
 							step_escalation_steps="The steps are in this repository's open \`ai:operator-step\` entry \`unblock-${ITEM}\`."
 						fi
+						# Issue #11515: record the step in this repository's `ai:operator-step`
+						# issue on both paths below, with the same key, source and step shape
+						# as the verdict-time entry (unblock_actions.py; the ledger collapses
+						# operator_instructions to one line, so the recorded line is the whole
+						# text), so reruns never duplicate it. The write is skipped when the
+						# tracker already holds an entry for the key naming this placeholder (a
+						# ticked entry is never reposted as pending; the verdict-time entry of a
+						# legacy verdict comment without an "Operator instructions:" line holds
+						# the real steps, so generic text never supersedes it). When no such
+						# entry exists (for example the verdict-time write failed), a legacy
+						# verdict writes generic text naming the placeholder, so the step the
+						# comments below claim is listed is really there. A failed write keeps
+						# the fix-up wait open (next run retries) and closes nothing.
+						# A merged fix-up on an issue item delivered the code, and the verdict's
+						# "Stays off behind" line says it stays off until the step is done, so
+						# the item is closed as completed (`closed_delivered`). Every other case
+						# (success-no-op fix-up, a PR or project item, a failed close) parks the
+						# item with `ai:needs-human` (`listed`).
+						local step_escalation_outcome="listed" step_escalation_ops step_escalation_had_closed="false" step_escalation_delivered_marker
+						if [ "${fixup_done_text}" = "merged" ] && [ "${ITEM_KIND}" = "issue" ]; then
+							step_escalation_outcome="closed_delivered"
+						fi
+						step_escalation_delivered_marker="<!-- ai:unblock-operator-step-delivered:v1 item=${ITEM} fixup=${wait_fixup} ref=${step_placeholder} -->"
+						step_escalation_ops="${RUNTIME_DIR}/operator_step_escalation_ops.json"
+						local step_escalation_entry_text="${step_instructions}"
+						[ -n "${step_escalation_entry_text}" ] || step_escalation_entry_text="Complete operator step \`${step_placeholder}\`; the code delivered for #${ITEM} stays off until it is done."
+						if unblock_operator_step_entry_exists "unblock-${ITEM}" "${step_placeholder}"; then
+							if [ -z "${step_instructions}" ]; then
+								unblock_log "item=${ITEM} fixup=${wait_fixup} op=operator_step key=unblock-${ITEM} outcome=skip reason=no_recorded_instructions"
+							else
+								unblock_log "item=${ITEM} fixup=${wait_fixup} op=operator_step key=unblock-${ITEM} outcome=skip reason=entry_exists"
+							fi
+						elif ! jq -n --arg key "unblock-${ITEM}" --arg source "Unblock judge, #${ITEM}" --arg title "Clear the block on #${ITEM}" \
+							--arg instructions "${step_escalation_entry_text}" --arg dormant "${step_placeholder}" \
+							'{ops: [{op: "operator_step", key: $key, source: $source, steps: [{title: $title, instructions: $instructions, dormant_until: $dormant}]}]}' \
+							> "${step_escalation_ops}" 2>/dev/null || ! unblock_run_ops "${step_escalation_ops}"; then
+							unblock_log "item=${ITEM} fixup=${wait_fixup} op=escalate escalated=operator_step ref=${step_placeholder} outcome=skip reason=operator_step_record_failed"
+							return 0
+						fi
+						if [ "${step_escalation_outcome}" = "closed_delivered" ]; then
+							# `ai:closed` already on the item counts as pre-existing only when no
+							# earlier run of this judge posted the delivered marker (that run's
+							# own label, left by a failed close, is still ours to remove).
+							if jq -e 'index("ai:closed") != null' "${RUNTIME_DIR}/labels.json" >/dev/null 2>&1 \
+								&& ! jq -e --arg login "${UNBLOCK_LOGIN}" --arg marker "${step_escalation_delivered_marker}" \
+									'any(.[]; (.user.login // "") == $login and ((.body // "") | sub("\\s+$"; "") | endswith($marker)))' \
+									"${RUNTIME_DIR}/item_comments.json" >/dev/null 2>&1; then
+								step_escalation_had_closed="true"
+							fi
+							UNBLOCK_NOTHING_TO_IMPLEMENT_RESULT=""
+							unblock_nothing_to_implement_write "${wait_fixup}" "Closing as completed: fix-up #${wait_fixup} merged and delivered this item's code. That code stays off behind \`${step_placeholder}\` until the operator step is done. The unblock judge cannot check that step (it is not a repository variable or secret), so it is listed as entry \`unblock-${ITEM}\` in this repository's open \`ai:operator-step\` issue for a person to do. Reopen this issue and reply \`/reclarify\` if work is still missing." \
+								"operator_step_delivered" "ref=${step_placeholder}" "${step_escalation_delivered_marker}"
+							if [ "${UNBLOCK_NOTHING_TO_IMPLEMENT_RESULT}" = "closed" ]; then
+								unblock_patch_comment "${wait_id}" "Fix-up #${wait_fixup} ${fixup_done_text}; the unblock judge closed this item as delivered and listed operator step \`${step_placeholder}\` in this repository's \`ai:operator-step\` issue.
+
+<!-- ai:unblock-wait:v1 item=${ITEM} fixup=${wait_fixup} done -->" || true
+								unblock_tg "WARNING" "Unblock judge closed #${ITEM} as delivered by fix-up #${wait_fixup}; operator step ${step_placeholder} is listed in the ai:operator-step issue (${REPOSITORY})."
+								unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fixup=${wait_fixup} op=escalate escalated=operator_step ref=${step_placeholder} outcome=closed_delivered reason=${step_escalation_reason}"
+								echo "UNBLOCK_OPERATOR_STEP_ESCALATED item=${ITEM} step=${step_placeholder} outcome=closed_delivered"
+								return 0
+							fi
+							# The helper logged which write failed. An open item must never carry
+							# the terminal `ai:closed` label, so a label this run added is removed
+							# (a 404 means it was never added), then the item is listed. When that
+							# removal fails, the item is not parked: orchestrate_lib.py counts an
+							# `ai:closed` item as closed even while open. The fix-up wait stays
+							# open, so the next run retries the close (its comment is posted once).
+							if [ "${step_escalation_had_closed}" != "true" ] \
+								&& ! gh api -X DELETE "repos/${REPOSITORY}/issues/${ITEM}/labels/$(jq -rn '"ai:closed" | @uri')" >/dev/null 2> "${RUNTIME_DIR}/operator_step_escalation_unlabel.txt" \
+								&& ! grep -q 'HTTP 404' "${RUNTIME_DIR}/operator_step_escalation_unlabel.txt"; then
+								unblock_log "item=${ITEM} fixup=${wait_fixup} op=remove_label label=ai:closed outcome=failed"
+								unblock_log "item=${ITEM} fixup=${wait_fixup} op=escalate escalated=operator_step ref=${step_placeholder} outcome=skip reason=closed_label_removal_failed"
+								return 0
+							fi
+							unblock_log "item=${ITEM} fixup=${wait_fixup} op=close escalated=operator_step ref=${step_placeholder} outcome=failed fallback=listed"
+							step_escalation_outcome="listed"
+						fi
 						# Posted once per fix-up: an escalation already posted for it (the
 						# wait marker update failed afterwards) is not posted again.
 						if ! jq -e --arg login "${UNBLOCK_LOGIN}" --arg marker "${step_escalation_marker}" --arg at "${wait_at}" '
@@ -4475,10 +4582,21 @@ ${step_escalation_marker}" >/dev/null 2>&1; then
 								return 0
 							fi
 						fi
+						# Issue #11515: park the item (`ai:needs-human` plus the needs-human
+						# digest entry, one page) so the parked sweep shows it. A failed park
+						# keeps the fix-up wait open; park and upsert are both idempotent.
+						step_escalation_ops="${RUNTIME_DIR}/operator_step_escalation_park_ops.json"
+						if ! jq -n --argjson issue "${ITEM}" --arg kind "${ITEM_KIND}" --arg stop "${ITEM_STOP}" \
+							'{ops: [{op: "needs_human", issue: $issue, kind: $kind, stop: $stop, reason: "operator_step_escalated"}]}' \
+							> "${step_escalation_ops}" 2>/dev/null || ! unblock_run_ops "${step_escalation_ops}"; then
+							unblock_log "item=${ITEM} fixup=${wait_fixup} op=escalate escalated=operator_step ref=${step_placeholder} outcome=skip reason=needs_human_park_failed"
+							return 0
+						fi
 						unblock_patch_comment "${wait_id}" "Fix-up #${wait_fixup} ${fixup_done_text}; the unblock judge escalated operator step \`${step_placeholder}\` to a person instead of holding this item.
 
 <!-- ai:unblock-wait:v1 item=${ITEM} fixup=${wait_fixup} done -->" || true
 						unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fixup=${wait_fixup} op=escalate escalated=operator_step ref=${step_placeholder} outcome=escalated reason=${step_escalation_reason}"
+						echo "UNBLOCK_OPERATOR_STEP_ESCALATED item=${ITEM} step=${step_placeholder} outcome=listed"
 						return 0
 					fi
 				fi
