@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .claude/commands/seed-repo.md:26 | severity=low | confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: The part 4 gate treats any rejected entry starting with the requested label as proof the scaler does not serve that label, so a valid entry followed by a duplicate leaves the variable unset and reports it as not served. The twin copy is workflow-templates/.claude/commands/seed-repo.md.\n  WHY: In runner_scaler/config.py, _size_labels rejects duplicate labels but keeps the first valid entry (lines 249-255), so the scaler serves the label. Severity is NIT. The sonnet reviewer noted the same edge case but did not re-raise it.\n- .claude/commands/seed-repo.md:step 6(c) part 4 gate sentence | severity=low | confidence=2\n  flagged_by: [anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The text defines no outcome when the part 2 redeploy log cannot be read, so a session could treat \"no such line seen\" as \"gate passed\" and set a size variable unverified. The twin copy is workflow-templates/.claude/commands/seed-repo.md.\n  WHY: The failure leaves the job on `do-runner` or on a label the scaler does not serve. Part 2 already requires a readable `started` line before part 3. Severity is NIT.\n- CI check-run lint (run 50614396058, job 156201117303) | severity=low | confidence=2\n  flagged_by: [anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The `lint` aggregator failed because tests-hooks-and-orchestrator, tests-heal-plan-and-validation, orchestrate-poll and tests-system-python ended `cancelled`.\n  WHY: This is a superseded-run or queue event, not a defect in the docs-only diff, and the same jobs are re-queued in run 50622310800. Severity is NIT.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- .claude/commands/seed-repo.md and workflow-templates/.claude/commands/seed-repo.md:step 6(c) part 4 gate sentence | severity=NIT | confidence=2\n  PROBLEM: The text defines no outcome when the part 2 redeploy log cannot be read, so a session could set a size variable without having checked the log.\n  WHY: Only an instruction-following session is affected. The job stays on `do-runner` or queues without supply. Part 2 already requires a readable `started` line before part 3.\n- CI check-run lint (run 50614396058, job 156201117303) | severity=NIT | confidence=2\n  PROBLEM: The `lint` job failed because four needed jobs ended `cancelled`.\n  WHY: This is a superseded-run or queue event, and the diff touches only markdown.\n- HARDENING_SUGGESTIONS: add \"If the part 2 redeploy log cannot be read, set neither size variable and report `pending (see DigitalOcean runners)`.\" to both copies, 1 line per copy, HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .claude/commands/seed-repo.md:26 | severity=NIT | confidence=4\n  PROBLEM: The gate treats any rejected entry starting with the requested label as proof the scaler does not serve that label. The twin copy is workflow-templates/.claude/commands/seed-repo.md.\n  WHY: In runner_scaler/config.py, _size_labels rejects duplicate labels but keeps the first valid entry (lines 249-255), so the scaler serves the label while the instruction reports it as not served.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- CI check-run lint (run 50614396058, job 156201117303), failed[0].log_tail | severity=NIT | confidence=2\n  PROBLEM: The final-status aggregator failed because four jobs show `conclusion: cancelled` while `tests-main-delta` returned `full_required=true`.\n  WHY: This is a queue or supersede event, not a test failure from this docs-only diff, and the same jobs are re-queued on the identical head.\n- HARDENING_SUGGESTIONS: .claude/commands/seed-repo.md and its twin, step 6(c) part 4 gate sentence. No outcome is defined when the part 2 redeploy log cannot be read. Suggested fix: add \"If the part-2 redeploy log cannot be read, do not set either size variable and record the status as `pending scaler dry run`.\" About 2 lines. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "c88331b0bb18db96c8b6f770859ac3fa6d0c5e8c127320db29c62a52708f616d",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11567,
+    "run_id": "50619476954",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50619476954",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261220121127_2ef34e91cc",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11567,
+    "run_id": "50619476954"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-20T12:11:27Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
