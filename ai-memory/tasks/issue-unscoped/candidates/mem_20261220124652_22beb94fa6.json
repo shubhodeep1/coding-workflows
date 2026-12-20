@@ -38,11 +38,11 @@
     "run_id": null
   },
   "sensitive": false,
-  "status": "candidate",
+  "status": "promoted",
   "summary": "Move large workflow run: bodies into scripts/ step scripts (e.g. stable_e2e_step_*.sh) and keep step name/id/if/env in the workflow, with contract tests guarding the wiring.",
   "timestamps": {
     "created_at": "2026-12-20T12:46:52Z",
-    "promoted_at": null,
+    "promoted_at": "2026-12-20T12:47:30Z",
     "superseded_at": null
   }
 }
