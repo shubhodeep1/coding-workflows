@@ -291,11 +291,13 @@ Open high/critical/unrated security findings (${RB_SECURITY_BLOCKING_ISSUES:-unk
 # Returns 0 when a judge merge may proceed, 1 when the security gate holds it.
 # A hold sets RB_SECURITY_HOLD_REASON: the gate's hold_reason (audit_dispatched,
 # audit_pending, awaiting_followups and head_unpushed resolve without a human; a failed
-# pending-marker write must keep pending_marker_failed even on a nonzero exit), or
-# security_mode_unverified, gate_failed or unknown.
+# pending-marker write must keep pending_marker_failed even on a nonzero exit),
+# markers_unverifiable_transient (issue #11426: a markers_unverifiable hold whose
+# hold_detail is rate_limited or fresh_read_failed; the security hold sweep
+# re-runs the review), or security_mode_unverified, gate_failed or unknown.
 rb_security_merge_gate()
 {
-	local script gate_out gate_rc hold hold_reason exhausted state audited_head
+	local script gate_out gate_rc hold hold_reason hold_detail exhausted state audited_head
 	RB_SECURITY_HOLD_REASON=""
 	if [ "${RB_SECURITY_MODE:-false}" = "true" ]; then
 		script="$(rb_security_pass_script)"
@@ -338,6 +340,8 @@ rb_security_merge_gate()
 	GITHUB_OUTPUT="${gate_out}" bash "${script}" gate || gate_rc=$?
 	hold="$(sed -n 's/^hold=//p' "${gate_out}" | tail -n 1)"
 	hold_reason="$(sed -n 's/^hold_reason=//p' "${gate_out}" | tail -n 1)"
+	hold_detail="$(sed -n 's/^hold_detail=//p' "${gate_out}" | tail -n 1)"
+	[[ "${hold_detail}" =~ ^[a-z_]+$ ]] || hold_detail=""
 	exhausted="$(sed -n 's/^exhausted=//p' "${gate_out}" | tail -n 1)"
 	rm -f "${gate_out}"
 	if [ "${gate_rc}" -ne 0 ] || [ -z "${hold}" ]; then
@@ -358,7 +362,16 @@ rb_security_merge_gate()
 	# An unrecognised or missing reason (an older gate script) alerts as stuck.
 	[[ "${hold_reason}" =~ ^[a-z_]+$ ]] || hold_reason="unknown"
 	RB_SECURITY_HOLD_REASON="${hold_reason}"
-	rb_security_log "mode=merge_gate pr=${PR_NUMBER:-} outcome=hold reason=$([ "${exhausted}" = "true" ] && echo exhausted || echo audit_or_findings) hold_reason=${hold_reason}"
+	# Issue #11426: a comments read that failed (most likely on the API rate
+	# limit) is retried by review_security_hold_sweep.py, so the alert step
+	# must not page it as a hold that never clears. fresh_read_empty and a
+	# missing or invalid detail keep markers_unverifiable.
+	if [ "${hold_reason}" = "markers_unverifiable" ]; then
+		case "${hold_detail}" in
+			rate_limited|fresh_read_failed) RB_SECURITY_HOLD_REASON="markers_unverifiable_transient" ;;
+		esac
+	fi
+	rb_security_log "mode=merge_gate pr=${PR_NUMBER:-} outcome=hold reason=$([ "${exhausted}" = "true" ] && echo exhausted || echo audit_or_findings) hold_reason=${hold_reason} hold_detail=${hold_detail:-none}"
 	return 1
 }
 

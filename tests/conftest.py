@@ -70,6 +70,38 @@ locally but failed final CI on system-Python shards 18 and 31 because the
 runner's value leaked in. The session fixture strips it, so a test only sees
 a step id it sets itself.
 
+Runner command files
+--------------------
+``GITHUB_PATH`` and ``GITHUB_ENV`` name the runner's command files: a line a
+process appends there changes ``PATH`` or the environment of every later step
+of the job. ``gh_call_counter_install`` and the comment-signing shim append
+their shim directory to ``GITHUB_PATH``, so a test that ran them with the
+runner's value appended its private ``tmp_path`` directory to the CI job's
+``PATH``. In CI run 48923888257 (issue #11182)
+``test_pat_budget_snapshot_and_window_change`` did that in one step of
+system-Python shard 31, and five ``tests/test_comment_signature.py`` tests in
+the next step of the same job then found a fake ``gh`` first on their
+``PATH`` and failed; ``test_python_helpers_put_the_shim_on_path`` leaked the
+same way. That red main also held PR #10808's final CI. The session fixture
+strips both variables, so a test only writes to command files it sets itself,
+and drops any ``/gh_call_counter.`` entry already on ``PATH``, so a counter
+directory inherited from an earlier step cannot shadow a test's fake ``gh``.
+
+Step output file
+----------------
+``GITHUB_OUTPUT`` names the runner's step-output file. Review scripts append
+``key=value`` lines to it under ``set -u`` (``scripts/review_rb_judge.sh``
+writes ``judge_handled=`` / ``judge_skip_reason=`` there). A test that copies
+``os.environ`` into a subprocess then either wrote into the CI step's real
+outputs or, in a local run where the variable is unset, failed with
+``GITHUB_OUTPUT: unbound variable``: six review-blocked judge prompt tests
+(``tests/test_review_rereview_and_approval_rubric.py``,
+``tests/test_review_surface_prompt_hardening.py``) failed locally and in the
+pre-push test gate that way (PR #11423). The function-scoped fixture at the
+end of this file points the variable at a private per-test file, so every
+test has a writable step-output file of its own. A test that sets or deletes
+the variable itself still wins.
+
 Rate-limit breaker isolation
 ----------------------------
 ``scripts/gh_api_retry.py`` and ``scripts/gh_helpers.sh`` keep the GitHub
@@ -131,8 +163,15 @@ RUNNER_STEP_ENV_VARS = (
 	"GITHUB_ACTION",
 )
 
+# Runner command files: a line appended there changes PATH or the environment
+# of every later step of the CI job (see the module docstring, issue #11182).
+RUNNER_COMMAND_FILE_ENV_VARS = (
+	"GITHUB_PATH",
+	"GITHUB_ENV",
+)
+
 # Every workflow-runtime variable the session fixture strips.
-WORKFLOW_RUNTIME_ENV_VARS = REPO_PINNING_GIT_ENV_VARS + STAGED_SUPPORT_RUNTIME_ENV_VARS + COMMENT_SIGNING_ENV_VARS + RUNNER_STEP_ENV_VARS
+WORKFLOW_RUNTIME_ENV_VARS = REPO_PINNING_GIT_ENV_VARS + STAGED_SUPPORT_RUNTIME_ENV_VARS + COMMENT_SIGNING_ENV_VARS + RUNNER_STEP_ENV_VARS + RUNNER_COMMAND_FILE_ENV_VARS
 
 
 @pytest.fixture(autouse=True, scope="session")
@@ -140,7 +179,7 @@ def _isolate_repo_pinning_git_environment():
 	"""Strip workflow-runtime variables for the whole test session.
 
 	Covers the repo-pinning git variables, the staged-support ledger
-	paths, the runner's step id and the signed-comment shim (variables and its PATH entry). Runs once before the first test and restores the original values
+	paths, the runner's step id and command files, and the signed-comment shim (variables and its PATH entry). Runs once before the first test and restores the original values
 	after the last one, so a caller that launched pytest with the variables
 	set (the unattended workflows) gets its environment back unchanged.
 	"""
@@ -149,7 +188,13 @@ def _isolate_repo_pinning_git_environment():
 		if variable_name in os.environ:
 			saved_values[variable_name] = os.environ.pop(variable_name)
 	path_entries = os.environ.get("PATH", "").split(os.pathsep)
-	kept_entries = [entry for entry in path_entries if "/ai_comment_sig_shim." not in entry]
+	# Issue #11182: also drop a gh_call_counter dir an earlier CI step left on
+	# PATH; _gh_call_counter_refront would move it back in front of a fake gh.
+	kept_entries = [
+		entry
+		for entry in path_entries
+		if "/ai_comment_sig_shim." not in entry and "/gh_call_counter." not in entry
+	]
 	if kept_entries != path_entries:
 		saved_values["PATH"] = os.environ["PATH"]
 		os.environ["PATH"] = os.pathsep.join(kept_entries)
@@ -176,3 +221,22 @@ def _isolate_gh_rate_limit_breaker_file(monkeypatch, tmp_path_factory):
 	"""
 	breaker_dir = tmp_path_factory.mktemp("gh_breaker")
 	monkeypatch.setenv(GH_RATE_LIMIT_BREAKER_ENV_VAR, str(breaker_dir / ".gh_rate_limit_breaker"))
+
+
+# Runner step-output file (see "Step output file" in the module docstring).
+RUNNER_STEP_OUTPUT_ENV_VAR = "GITHUB_OUTPUT"
+
+
+@pytest.fixture(autouse=True)
+def _isolate_github_output_file(monkeypatch, tmp_path_factory):
+	"""Point GITHUB_OUTPUT at a per-test file (PR #11423).
+
+	The file lives in its own numbered directory, so the test's tmp_path is
+	untouched and the runner's real step-output file is never written. A test
+	that sets or deletes the variable itself overrides this value; monkeypatch
+	restores any inherited caller value after the test.
+	"""
+	output_dir = tmp_path_factory.mktemp("github_output")
+	output_file = output_dir / "github_output.txt"
+	output_file.write_text("", encoding="utf-8")
+	monkeypatch.setenv(RUNNER_STEP_OUTPUT_ENV_VAR, str(output_file))

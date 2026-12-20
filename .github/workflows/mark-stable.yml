@@ -1003,6 +1003,8 @@ jobs:
           DRY_RUN: ${{ (inputs.dry_run || steps.release_switch.outputs.enabled != 'true') && 'true' || 'false' }}
           VERSION: ${{ needs.resolve-version.outputs.version }}
           RELEASE_TAGGING: ${{ steps.release_tagging.outputs.enabled }}
+          STABLE_PUSH_DEPLOY_KEY: ${{ secrets.STABLE_PUSH_DEPLOY_KEY }}
+          STABLE_PUSH_REPOSITORY: ${{ github.repository }}
         run: |
           set -euo pipefail
 
@@ -1055,6 +1057,45 @@ jobs:
           git add -A -- CHANGELOG.md changelog.d agents.md agents.d
           git commit -m "chore: assemble changelog fragments for ${VERSION}"
 
+          stable_push_target_branch="${SOURCE_BRANCH}"
+          # Deploy-key push path for refs/heads/stable (issue #11415). When the
+          # optional STABLE_PUSH_DEPLOY_KEY secret is set, only the push of the
+          # `stable` branch goes over SSH with that key, the one credential a
+          # `stable` ruleset lets bypass; unset keeps today's GH_PAT HTTPS push.
+          # Fetch, ls-remote and tag pushes keep origin. The key is never
+          # printed; a set but malformed key fails closed (outcome=invalid_key).
+          # Pinned host key: GitHub's published Ed25519 key
+          # (SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU); no keyscan.
+          # The "Remove stable push deploy key" step removes the files too.
+          stable_push_remote="origin"
+          stable_push_kind="pat"
+          stable_push_ssh=""
+          stable_push_key_file="${RUNNER_TEMP:-/tmp}/stable_push_deploy_key"
+          stable_push_known_hosts="${RUNNER_TEMP:-/tmp}/stable_push_known_hosts"
+          if [ -n "${STABLE_PUSH_DEPLOY_KEY:-}" ] && [ "${stable_push_target_branch}" = "stable" ]; then
+            stable_push_key_re='^-----BEGIN [A-Z ]*PRIVATE KEY-----$'
+            stable_push_first_line="${STABLE_PUSH_DEPLOY_KEY%%$'\n'*}"
+            stable_push_first_line="${stable_push_first_line%$'\r'}"
+            if ! [[ "${stable_push_first_line}" =~ ${stable_push_key_re} ]]; then
+              echo "::error::STABLE_PUSH_CREDENTIAL kind=deploy_key outcome=invalid_key"
+              exit 1
+            fi
+            unset stable_push_first_line
+            if ! [[ "${STABLE_PUSH_REPOSITORY:-}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+              echo "::error::STABLE_PUSH_CREDENTIAL kind=deploy_key outcome=invalid_repository"
+              exit 1
+            fi
+            trap 'rm -f "${stable_push_key_file}" "${stable_push_known_hosts}"' EXIT
+            ( umask 077 && printf '%s\n' "${STABLE_PUSH_DEPLOY_KEY}" | tr -d '\r' >"${stable_push_key_file}" )
+            chmod 600 "${stable_push_key_file}"
+            printf '%s\n' 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' >"${stable_push_known_hosts}"
+            printf -v stable_push_ssh 'ssh -i %q -o IdentitiesOnly=yes -o IdentityAgent=none -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=%q -o HostKeyAlgorithms=ssh-ed25519' "${stable_push_key_file}" "${stable_push_known_hosts}"
+            stable_push_remote="git@github.com:${STABLE_PUSH_REPOSITORY}.git"
+            stable_push_kind="deploy_key"
+          fi
+          stable_push_out="$(mktemp)"
+          trap 'rm -f "${stable_push_out}" "${stable_push_key_file}" "${stable_push_known_hosts}"' EXIT
+
           pushed="false"
           delay=2
           for attempt in 1 2 3 4; do
@@ -1062,8 +1103,23 @@ jobs:
             # also a tag, so a bare `HEAD:stable` is rejected with "dst refspec
             # stable matches more than one" and `git fetch origin stable`
             # resolves to the tag, leaving origin/stable stale.
-            if git push origin "HEAD:refs/heads/${SOURCE_BRANCH}"; then
+            echo "STABLE_PUSH_CREDENTIAL kind=${stable_push_kind} workflow=mark_stable ref=refs/heads/${SOURCE_BRANCH}"
+            stable_push_exit=0
+            if [ "${stable_push_kind}" = "deploy_key" ]; then
+              GIT_SSH_COMMAND="${stable_push_ssh}" git push "${stable_push_remote}" "HEAD:refs/heads/${SOURCE_BRANCH}" >"${stable_push_out}" 2>&1 || stable_push_exit=$?
+            else
+              git push origin "HEAD:refs/heads/${SOURCE_BRANCH}" >"${stable_push_out}" 2>&1 || stable_push_exit=$?
+            fi
+            # Echo the push output with URL userinfo redacted.
+            sed -E 's#(https?://)[^/@[:space:]]+@#\1***@#g' "${stable_push_out}" >&2 || true
+            if [ "${stable_push_exit}" -eq 0 ]; then
               pushed="true"
+              break
+            fi
+            # A ruleset or protected-branch refusal will not change on a retry
+            # (issue #11415): stop and release without the changelog commit.
+            if grep -qiE 'GH006|GH013|protected branch|push declined|repository rule|Repository rule violations|must be made through a pull request|Required status check' "${stable_push_out}"; then
+              echo "::error::git push to refs/heads/${SOURCE_BRANCH} was rejected by a protected-branch or repository rule; not retrying."
               break
             fi
             echo "::warning::Push of assembled changelog failed (attempt ${attempt}); retrying in ${delay}s."
@@ -1084,6 +1140,12 @@ jobs:
             echo "::warning::Could not push the assembled changelog to ${SOURCE_BRANCH}; releasing without it. Fragments remain in changelog.d/ for the next release."
             git reset --hard "${RELEASE_TESTED_SHA}"
           fi
+
+      # Issue #11415: remove the stable push deploy key files even when the
+      # push step failed or was cancelled (same job, no new runner).
+      - name: Remove stable push deploy key
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/stable_push_deploy_key" "${RUNNER_TEMP}/stable_push_known_hosts"
 
       - name: Extract changelog for this version
         id: changelog

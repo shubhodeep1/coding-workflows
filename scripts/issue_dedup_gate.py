@@ -30,11 +30,16 @@ as data (``{"github_requests": [...]}``); the runner performs them with
 ``_gh_get``, which only sends GET requests to an allowlist of paths. A
 ``high`` verdict changes the decision only after code re-reads the cited
 object. The gate never runs codex and never writes a fallback report (G6): any
-engine failure is ``unavailable`` and the decision is ``hold``.
+engine failure is ``unavailable`` and the decision is ``hold``. One exception:
+when the engine call of the one schema retry (re-asking after an invalid
+reply) itself fails, the batch keeps the fail-open ``create`` of that invalid
+reply (``outcome=invalid``), the result before the retry existed.
 
 Log lines (stdout): one ``ISSUE_DEDUP_GATE creator= repo= key= verdict=
 confidence= target= decision= outcome=`` per candidate and one
-``ISSUE_DEDUP_GATE op=batch candidates= api_calls= outcome=`` per batch.
+``ISSUE_DEDUP_GATE op=batch candidates= api_calls= outcome=`` per batch; one
+``ISSUE_DEDUP_GATE op=invalid_reply`` per rejected reply and one
+``ISSUE_DEDUP_GATE op=schema_retry_engine_failed`` when the retry call fails.
 """
 
 from __future__ import annotations
@@ -1162,6 +1167,12 @@ def run_check(
 			+ "\n"
 		)
 		max_rounds = max_read_rounds(env)
+		schema_retried = False
+		# The rejection reason that triggered the schema retry, set only while the
+		# retry call is pending: when that call fails, the reason is restored so
+		# the batch still fails open to create. Cleared once the retry reply is
+		# accepted, so a later engine failure holds as usual (G6).
+		schema_retry_reason = ""
 		prompt_file = private_dir / "prompt.txt"
 		out_file = private_dir / "reply.txt"
 		for round_no in range(max_rounds + 1):
@@ -1169,10 +1180,22 @@ def run_check(
 			stats["rounds"] = round_no + 1
 			ok, reason = run_engine(prompt_file, out_file, model_dir, private_dir, int(deadline - time.monotonic()))
 			if not ok:
+				if schema_retry_reason:
+					# The schema retry call itself failed: keep the fail-open create
+					# of the first invalid reply (the outcome before the retry
+					# existed) instead of holding, and log the engine's own reason
+					# so an outage is not read as a second malformed reply.
+					log_line(op="schema_retry_engine_failed", creator=creator, round=round_no + 1, reason=reason)
+					invalid_reason = schema_retry_reason
+					break
 				unavailable, stats["reason"] = True, reason
 				break
 			reply = out_file.read_text(encoding="utf-8", errors="replace")
 			kind, payload = parse_reply(reply, mode, keys)
+			if kind != "invalid":
+				# The retry reply was accepted: later engine failures are not the
+				# retry's and take the documented unavailable/hold path.
+				schema_retry_reason = ""
 			if kind == "verdicts":
 				verdicts = payload
 				(context_dir / "final-reply.json").write_text(json.dumps({"verdicts": payload}) + "\n", encoding="utf-8")
@@ -1201,6 +1224,44 @@ def run_check(
 				)
 				continue
 			invalid_reason = str(payload)
+			# Diagnostics (issue: heal intake filed #10922/#10923 although
+			# #10910 covered the cause; both replies failed the schema check).
+			# The reply is model output that may quote candidate or GitHub-read
+			# text, so the job log gets only its size and a hash prefix; the
+			# reply itself stays in the private directory.
+			reply_bytes = reply.encode("utf-8", errors="replace")
+			try:
+				(private_dir / f"invalid-reply-{round_no + 1}.txt").write_bytes(reply_bytes)
+			except OSError:
+				pass
+			log_line(op="invalid_reply", creator=creator, round=round_no + 1, reason=invalid_reason,
+				reply_bytes=len(reply_bytes), reply_sha=hashlib.sha256(reply_bytes).hexdigest()[:12])
+			# One schema retry per batch: a reply that only broke the format is
+			# re-asked with the validation error, using a round the read budget
+			# still has and only when the deadline leaves time for an engine call.
+			# A second invalid reply keeps the fail-open create.
+			if (not schema_retried and round_no < max_rounds
+					and int(deadline - time.monotonic()) >= ENGINE_MIN_SECONDS):
+				schema_retried = True
+				schema_retry_reason = invalid_reason
+				reads_left = max_rounds - round_no - 1
+				if reads_left > 0:
+					shape = ('Either {"github_requests": [...]} or {"verdicts": [...]} (read rounds left: '
+						+ str(reads_left) + ")")
+				else:
+					# The retry is the last allowed call: a read request would end
+					# as rounds_exhausted, so ask for verdicts only.
+					shape = 'No GitHub read rounds remain, so reply with {"verdicts": [...]} only'
+				prompt += (
+					f"\n=== YOUR LAST REPLY WAS REJECTED (reason: {invalid_reason}) ===\n"
+					+ "Reply again with exactly one JSON object and nothing else. " + shape
+					+ ', where each verdict object has exactly the keys '
+					+ '"key", "verdict", "confidence", "target", "reason", "enrichment", and each non-null target has exactly '
+					+ '"kind", "repo", "number", "sha". Give one verdict for each candidate key: '
+					+ json.dumps(keys) + ".\n"
+				)
+				invalid_reason = ""
+				continue
 			break
 
 	by_key = {item["key"]: item for item in verdicts} if verdicts else {}

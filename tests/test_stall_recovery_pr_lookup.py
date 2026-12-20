@@ -211,6 +211,8 @@ def _bootstrap(tmp_dir: Path) -> Path:
 	extract_fn '_stall_pr_ai_hold_reason'      >> helpers.sh
 	echo                                       >> helpers.sh
 	extract_fn '_stall_merge_lease_label_age_minutes' >> helpers.sh
+	echo                                       >> helpers.sh
+	extract_fn '_stall_merge_lease_queue_progress_minutes' >> helpers.sh
 	""")
 	r = _run_bash(script, cwd=tmp_dir)
 	assert r.returncode == 0, f"extraction failed: {r.stderr}\n{r.stdout}"
@@ -731,6 +733,7 @@ def test_hold_reason_lease_wait_lapses_on_label_age_and_logs_once():
 		r = _invoke(
 			body=f"""
 			_stall_merge_lease_label_age_minutes() {{ [ -z "${{LABEL_RC:-}}" ] || return "${{LABEL_RC}}"; [ -n "${{LABEL_AGE:-}}" ] || return 1; printf '%s\\n' "${{LABEL_AGE}}"; }}
+			_stall_merge_lease_queue_progress_minutes() {{ return 2; }}
 			export STALL_MERGE_LEASE_WAIT_MAX_MINUTES=60
 			export _STALL_MERGE_LEASE_LAPSE_LOG_FILE="{tmp}/lapse.log"
 			a="$(LABEL_AGE=60 _stall_pr_ai_hold_reason {q} 5000)"
@@ -763,7 +766,9 @@ def test_hold_reason_lease_wait_lapses_on_label_age_and_logs_once():
 			in r.stdout
 		), (r.stdout, r.stderr)
 		lapse_lines = [ln for ln in r.stderr.splitlines() if ln.startswith("STALL_MERGE_LEASE_HOLD_LAPSED")]
-		assert lapse_lines == ["STALL_MERGE_LEASE_HOLD_LAPSED pr=9402 label_age_minutes=61 max_minutes=60"], r.stderr
+		assert lapse_lines == [
+			"STALL_MERGE_LEASE_HOLD_LAPSED pr=9402 label_age_minutes=61 max_minutes=60 queue_progress_minutes=unknown"
+		], r.stderr
 
 
 def test_label_age_reads_the_newest_labeled_event():
@@ -834,6 +839,211 @@ def test_hold_reason_backstop_lapse_logs_unknown_age():
 		assert "QUIET=[]" in r.stdout, (r.stdout, r.stderr)
 		assert "STALL_MERGE_LEASE_HOLD_LAPSED pr=9402 label_age_minutes=read_error max_minutes=60" in r.stderr, r.stderr
 		assert "STALL_MERGE_LEASE_HOLD_LAPSED pr=9402 label_age_minutes=unknown max_minutes=60" in r.stderr, r.stderr
+
+
+# ---------------------------------------------------------------------------
+# Issue #11057: a lease-labelled PR keeps the hold past
+# STALL_MERGE_LEASE_WAIT_MAX_MINUTES while the lease queue for its base is
+# moving (_stall_merge_lease_queue_progress_minutes), up to the hard cap.
+# ---------------------------------------------------------------------------
+
+
+def _lease_payload(number: int = 9402, **extra) -> str:
+	return _bash_single_quote(_pr_payload(number, "open", f"ai/issue-{number}", labels=["ai:merge-lease-wait"], **extra))
+
+
+def test_hold_reason_lease_wait_kept_while_queue_progresses():
+	with tempfile.TemporaryDirectory() as td:
+		tmp = Path(td)
+		_bootstrap(tmp)
+		q = _lease_payload()
+		r = _invoke(
+			body=f"""
+			_stall_merge_lease_label_age_minutes() {{ printf '61\\n'; }}
+			_stall_merge_lease_queue_progress_minutes() {{ printf '%s\\n' "$1" >> "{tmp}/progress.log"; printf '30\\n'; }}
+			export STALL_MERGE_LEASE_WAIT_MAX_MINUTES=60
+			export _STALL_MERGE_LEASE_KEPT_LOG_FILE="{tmp}/kept.log"
+			a="$(_stall_pr_ai_hold_reason {q} 5000)"
+			b="$(_stall_pr_ai_hold_reason {q} 0)"
+			c="$(STALL_MERGE_LEASE_QUEUE_STALL_MINUTES=0 _stall_pr_ai_hold_reason {q} 5000)"
+			d="$(STALL_MERGE_LEASE_QUEUE_STALL_MINUTES=30 _stall_pr_ai_hold_reason {q} 5000)"
+			echo "A=[$a] B=[$b] C=[$c] D=[$d]"
+			""",
+			cwd=tmp,
+		)
+		assert r.returncode == 0, r.stderr
+		assert "A=[merge_lease_wait] B=[merge_lease_wait] C=[] D=[merge_lease_wait]" in r.stdout, (r.stdout, r.stderr)
+		kept = [ln for ln in r.stderr.splitlines() if ln.startswith("STALL_MERGE_LEASE_HOLD_KEPT")]
+		assert kept == [
+			"STALL_MERGE_LEASE_HOLD_KEPT pr=9402 label_age_minutes=61 queue_progress_minutes=30 max_minutes=60"
+		], r.stderr
+		# `0` turns the extension off: today's lapse, with no progress read.
+		assert (
+			"STALL_MERGE_LEASE_HOLD_LAPSED pr=9402 label_age_minutes=61 max_minutes=60 queue_progress_minutes=unknown"
+			in r.stderr
+		), r.stderr
+		calls = (tmp / "progress.log").read_text(encoding="utf-8").splitlines()
+		assert calls == ["main", "main", "main"], calls
+
+
+def test_hold_reason_lease_wait_lapses_when_queue_stalled():
+	with tempfile.TemporaryDirectory() as td:
+		tmp = Path(td)
+		_bootstrap(tmp)
+		q = _lease_payload()
+		r = _invoke(
+			body=f"""
+			_stall_merge_lease_label_age_minutes() {{ printf '61\\n'; }}
+			_stall_merge_lease_queue_progress_minutes() {{ [ -z "${{PROG_RC:-}}" ] || return "${{PROG_RC}}"; printf '%s\\n' "${{PROG:-}}"; }}
+			export STALL_MERGE_LEASE_WAIT_MAX_MINUTES=60
+			a="$(PROG=361 _stall_pr_ai_hold_reason {q} 5000)"
+			b="$(PROG_RC=1 _stall_pr_ai_hold_reason {q} 5000)"
+			c="$(PROG_RC=2 _stall_pr_ai_hold_reason {q} 5000)"
+			d="$(PROG=360 _stall_pr_ai_hold_reason {q} 5000)"
+			echo "A=[$a] B=[$b] C=[$c] D=[$d]"
+			""",
+			cwd=tmp,
+		)
+		assert r.returncode == 0, r.stderr
+		assert "A=[] B=[] C=[] D=[merge_lease_wait]" in r.stdout, (r.stdout, r.stderr)
+		lapse = [ln for ln in r.stderr.splitlines() if ln.startswith("STALL_MERGE_LEASE_HOLD_LAPSED")]
+		prefix = "STALL_MERGE_LEASE_HOLD_LAPSED pr=9402 label_age_minutes=61 max_minutes=60 queue_progress_minutes="
+		assert lapse == [prefix + "361", prefix + "unknown", prefix + "unknown"], r.stderr
+
+
+def test_hold_reason_lease_wait_lapses_past_hard_cap():
+	with tempfile.TemporaryDirectory() as td:
+		tmp = Path(td)
+		_bootstrap(tmp)
+		q = _lease_payload()
+		r = _invoke(
+			body=f"""
+			_stall_merge_lease_label_age_minutes() {{ printf '%s\\n' "${{AGE}}"; }}
+			_stall_merge_lease_queue_progress_minutes() {{ printf '%s:%s\\n' "$1" "${{AGE}}" >> "{tmp}/progress.log"; printf '5\\n'; }}
+			export STALL_MERGE_LEASE_WAIT_MAX_MINUTES=60
+			: > "{tmp}/progress.log"
+			a="$(AGE=10081 _stall_pr_ai_hold_reason {q} 1)"
+			b="$(AGE=10080 _stall_pr_ai_hold_reason {q} 1)"
+			c="$(AGE=61 STALL_MERGE_LEASE_WAIT_HARD_MAX_MINUTES=60 _stall_pr_ai_hold_reason {q} 1)"
+			d="$(AGE=61 STALL_MERGE_LEASE_WAIT_HARD_MAX_MINUTES=0 _stall_pr_ai_hold_reason {q} 1)"
+			e="$(AGE=10081 STALL_MERGE_LEASE_WAIT_HARD_MAX_MINUTES=abc _stall_pr_ai_hold_reason {q} 1)"
+			f="$(AGE=100 STALL_MERGE_LEASE_WAIT_HARD_MAX_MINUTES=abc _stall_pr_ai_hold_reason {q} 1)"
+			echo "A=[$a] B=[$b] C=[$c] D=[$d] E=[$e] F=[$f]"
+			""",
+			cwd=tmp,
+		)
+		assert r.returncode == 0, r.stderr
+		assert "A=[] B=[merge_lease_wait] C=[] D=[] E=[] F=[merge_lease_wait]" in r.stdout, (r.stdout, r.stderr)
+		# Past the hard cap, or with the extension off, progress is never read.
+		calls = (tmp / "progress.log").read_text(encoding="utf-8").splitlines()
+		assert calls == ["main:10080", "main:100"], calls
+		assert (
+			"STALL_MERGE_LEASE_HOLD_LAPSED pr=9402 label_age_minutes=10081 max_minutes=60 queue_progress_minutes=unknown"
+			in r.stderr
+		), r.stderr
+		assert (
+			"::warning::STALL_MERGE_LEASE_WAIT_HARD_MAX_MINUTES is not a non-negative integer; using 10080."
+			in r.stderr
+		), r.stderr
+
+
+def test_hold_reason_reads_base_from_every_payload_shape():
+	"""REST (.base.ref), batched GraphQL (.base_ref) and raw GraphQL
+	(.baseRefName) payloads all hand the base to the progress helper; a
+	payload without a base lapses without a read."""
+	graphql_strings = json.dumps({"number": 11, "state": "OPEN", "labels": ["ai:merge-lease-wait"], "base_ref": "release/1.x"})
+	graphql_nodes = json.dumps({
+		"number": 12, "state": "open", "labels": {"nodes": [{"name": "ai:merge-lease-wait"}]}, "baseRefName": "dev",
+	})
+	no_base = json.dumps({"number": 13, "state": "open", "labels": ["ai:merge-lease-wait"]})
+	with tempfile.TemporaryDirectory() as td:
+		tmp = Path(td)
+		_bootstrap(tmp)
+		r = _invoke(
+			body=f"""
+			_stall_merge_lease_label_age_minutes() {{ printf '61\\n'; }}
+			_stall_merge_lease_queue_progress_minutes() {{ printf '%s\\n' "$1" >> "{tmp}/progress.log"; printf '5\\n'; }}
+			export STALL_MERGE_LEASE_WAIT_MAX_MINUTES=60
+			: > "{tmp}/progress.log"
+			a="$(_stall_pr_ai_hold_reason {_lease_payload()} 1)"
+			b="$(_stall_pr_ai_hold_reason {_bash_single_quote(graphql_strings)} 1)"
+			c="$(_stall_pr_ai_hold_reason {_bash_single_quote(graphql_nodes)} 1)"
+			d="$(_stall_pr_ai_hold_reason {_bash_single_quote(no_base)} 1)"
+			echo "A=[$a] B=[$b] C=[$c] D=[$d]"
+			""",
+			cwd=tmp,
+		)
+		assert r.returncode == 0, r.stderr
+		assert "A=[merge_lease_wait] B=[merge_lease_wait] C=[merge_lease_wait] D=[]" in r.stdout, (r.stdout, r.stderr)
+		calls = (tmp / "progress.log").read_text(encoding="utf-8").splitlines()
+		assert calls == ["main", "release/1.x", "dev"], calls
+
+
+def test_queue_progress_read_once_per_base_per_process():
+	"""The real helper reads the closed-PR list once per base per process,
+	caches errors too, and returns 1 for no merge and 2 for errors."""
+	import datetime
+
+	now = datetime.datetime.now(datetime.timezone.utc)
+	recent = (now - datetime.timedelta(minutes=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
+	resp = json.dumps([
+		{"number": 1, "merged_at": None},
+		{"number": 2, "merged_at": "2026-01-01T00:00:00Z"},
+		{"number": 3, "merged_at": recent},
+		"not-an-object",
+	])
+	with tempfile.TemporaryDirectory() as td:
+		tmp = Path(td)
+		_bootstrap(tmp)
+		calls = tmp / "calls.log"
+		calls.write_text("", encoding="utf-8")
+		r = _invoke(
+			body=f"""
+			gh() {{
+				# Apply the production --jq projection to the fixture, so a
+				# broken filter fails this test instead of only real reads.
+				local base="" a expr="" want_jq=0 body=""
+				for a in "$@"; do
+					if [ "$want_jq" = 1 ]; then expr="$a"; want_jq=0; continue; fi
+					case "$a" in base=*) base="${{a#base=}}";; --jq) want_jq=1;; esac
+				done
+				printf '%s\\n' "$base" >> "{calls}"
+				[ -n "$expr" ] || return 3
+				case "$base" in
+					broken) return 1 ;;
+					notarray) body='{{"message":"x"}}' ;;
+					nomerge) body='[{{"number":1,"merged_at":null}}]' ;;
+					*) body={_bash_single_quote(resp)} ;;
+				esac
+				printf '%s' "$body" | jq -c "$expr"
+			}}
+			export _STALL_MERGE_LEASE_QUEUE_PROGRESS_CACHE_FILE="{tmp}/queue.cache"
+			: > "$_STALL_MERGE_LEASE_QUEUE_PROGRESS_CACHE_FILE"
+			for b in main main release broken broken notarray nomerge nomerge 'bad..base' ''; do
+				rc=0; out="$(_stall_merge_lease_queue_progress_minutes "$b")" || rc=$?
+				echo "R base=[$b] out=[$out] rc=$rc"
+			done
+			""",
+			cwd=tmp,
+			extra_env={"GITHUB_REPOSITORY": "owner/repo"},
+		)
+		assert r.returncode == 0, r.stderr
+		results = [ln for ln in r.stdout.splitlines() if ln.startswith("R ")]
+		assert len(results) == 10, r.stdout
+		for line in results[:3]:
+			m = re.search(r"out=\[(\d+)\] rc=0", line)
+			assert m and 29 <= int(m.group(1)) <= 31, (line, r.stdout)
+		assert results[3:] == [
+			"R base=[broken] out=[] rc=2",
+			"R base=[broken] out=[] rc=2",
+			"R base=[notarray] out=[] rc=2",
+			"R base=[nomerge] out=[] rc=1",
+			"R base=[nomerge] out=[] rc=1",
+			"R base=[bad..base] out=[] rc=2",
+			"R base=[] out=[] rc=2",
+		], r.stdout
+		logged = calls.read_text(encoding="utf-8").splitlines()
+		assert logged == ["main", "release", "broken", "notarray", "nomerge"], logged
 
 
 def test_label_age_is_cached_per_process():

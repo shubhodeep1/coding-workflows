@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -690,19 +691,25 @@ _CONV_DEFAULT_REVIEWERS = {
 }
 
 
-def _write_bundle(runtime_dir: Path, reviewers: dict[str, str]) -> None:
+def _write_bundle(
+	runtime_dir: Path,
+	reviewers: dict[str, str],
+	*,
+	prefix: str = "review_",
+	out_name: str = "reviewer_bundle.txt",
+) -> None:
 	chunks: list[str] = []
 	for name, content in reviewers.items():
 		raw = content.encode("utf-8")
 		chunks.append(
-			f"FILE_PATH: /tmp/previous_reviews/review_{name}.txt\n"
+			f"FILE_PATH: /tmp/previous_reviews/{prefix}{name}.txt\n"
 			f"BYTES: {len(raw)}\n"
 			"SHA256: 0\n"
 			"CONTENT_START\n"
 			f"{content}\n"
 			"CONTENT_END\n\n"
 		)
-	(runtime_dir / "reviewer_bundle.txt").write_text("".join(chunks), encoding="utf-8")
+	(runtime_dir / out_name).write_text("".join(chunks), encoding="utf-8")
 
 
 def _run_convergence(
@@ -719,16 +726,26 @@ def _run_convergence(
 	ledger_path: str = ".ai/review_issue_ledger.txt",
 	iteration: int = 1,
 	docs_enabled: str | None = None,
+	nit_enabled: str | None = None,
+	pass1_enabled: str | None = None,
+	pass1_reviewers: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
 	_skip_unless_gawk()
 	runtime_dir = workspace / "runtime"
 	runtime_dir.mkdir(parents=True, exist_ok=True)
 	_write_bundle(runtime_dir, _CONV_DEFAULT_REVIEWERS if reviewers is None else reviewers)
+	if pass1_reviewers is not None:
+		_write_bundle(runtime_dir, pass1_reviewers, prefix="pass1_", out_name="reviewer_bundle_pass1.txt")
 	(runtime_dir / "floor_tags.txt").write_text(floor_text, encoding="utf-8")
 	(runtime_dir / "review_issues.txt").write_text(issues_text, encoding="utf-8")
 	env = os.environ.copy()
 	for key in list(env):
-		if key.startswith("REVIEW_CONVERGENCE_") or key in ("REVIEWER_BUNDLE_FILE", "AUTOFIX_ITERATION", "ITERATION"):
+		if key.startswith("REVIEW_CONVERGENCE_") or key in (
+			"REVIEWER_BUNDLE_FILE",
+			"REVIEWER_BUNDLE_PASS1_FILE",
+			"AUTOFIX_ITERATION",
+			"ITERATION",
+		):
 			env.pop(key)
 	env.update(
 		{
@@ -752,6 +769,10 @@ def _run_convergence(
 		env["REVIEW_CONVERGENCE_MIN_REVIEWERS"] = min_reviewers
 	if docs_enabled is not None:
 		env["REVIEW_CONVERGENCE_DOCS_ENABLED"] = docs_enabled
+	if nit_enabled is not None:
+		env["REVIEW_CONVERGENCE_NIT_ADVISORY_ENABLED"] = nit_enabled
+	if pass1_enabled is not None:
+		env["REVIEW_CONVERGENCE_PASS1_SUPPORT_ENABLED"] = pass1_enabled
 	return subprocess.run(
 		["bash", str(LEDGER_SCRIPT)],
 		cwd=workspace,
@@ -1232,6 +1253,357 @@ EDITOR_OUTCOMES:
   ignored: unreachable (tracked in follow-up)
 === END ENTRY ===
 """
+
+
+# ── Review convergence: NIT-only findings and pass-1 support (#10856) ──
+
+_CONV_LOG_RE = re.compile(
+	r"^REVIEW_CONVERGENCE pr=\d+ round=\d+ blocking=\d+ advisory_lone=\d+ outcome=(approve|continue) "
+	r"applied=[01] reason=[a-z_]+ advisory_nit=\d+ pass1_support=(on|off|unavailable)$"
+)
+
+
+def _nit_finding(path: str, line: int | str, severity: str | None = "NIT", problem: str = "the wording is unclear") -> str:
+	parts = [
+		"DOCS & COMMENTS",
+		f"File: {path}",
+		f"Line or code reference: line {line}",
+		f"Problem: {problem}",
+		"Why it fails at runtime: readers may misread it.",
+	]
+	if severity is not None:
+		parts.append(f"SEVERITY: {severity}")
+	parts += ["ISSUE_CONFIDENCE: high", "", ""]
+	return "\n".join(parts)
+
+
+def _nit_issue(block_id: str = "001", **kwargs: object) -> str:
+	return _conv_issue(block_id, evidence='alpha> "wrong total"', **kwargs)  # type: ignore[arg-type]
+
+
+def test_convergence_log_line_keeps_field_order_and_appends_new_fields() -> None:
+	with tempfile.TemporaryDirectory() as td:
+		workspace = _conv_workspace(td)
+		result = _run_convergence(workspace, _conv_issue("001"))
+		log = _conv_log(result)
+		assert _CONV_LOG_RE.match(log), log
+		assert log.endswith("reason=applied advisory_nit=0 pass1_support=unavailable"), log
+
+
+def test_convergence_nit_only_supporters_are_advisory() -> None:
+	reviewers = {
+		"alpha": _nit_finding("src/module.py", 2),
+		"beta": _nit_finding("src/module.py", 3, problem="same concern"),
+		"gamma": "No findings.\n",
+	}
+	with tempfile.TemporaryDirectory() as td:
+		workspace = _conv_workspace(td)
+		result = _run_convergence(workspace, _nit_issue(flagged_by="alpha, beta"), reviewers=reviewers)
+		assert result.returncode == 0, result.stderr
+		log = _conv_log(result)
+		assert _CONV_LOG_RE.match(log), log
+		assert "round=3 blocking=0 advisory_lone=1 outcome=approve applied=1 reason=applied advisory_nit=1 pass1_support=unavailable" in log
+		issues = (workspace / "runtime" / "review_issues.txt").read_text(encoding="utf-8")
+		assert "=== ADVISORY ISSUE 001 ===" in issues
+		assert "CONVERGENCE_REVIEWERS: alpha,beta" in issues
+		rows = _parse_status_rows(workspace / "runtime" / "review_convergence_advisory.txt")
+		assert rows[0][4] == "alpha,beta" and rows[0][5] == "3"
+		entries = _parse_ledger_entries(workspace / ".ai" / "review_issue_ledger.txt")
+		assert entries[_first_issue_id(entries)]["CONVERGENCE"] == "advisory-lone"
+	# Severity spelled with markdown or a trailing note still reads as NIT.
+	for severity in ("**NIT**", "nit - wording only", "`NIT`"):
+		variant = {**reviewers, "alpha": _nit_finding("src/module.py", 2, severity=severity)}
+		with tempfile.TemporaryDirectory() as td:
+			workspace = _conv_workspace(td)
+			result = _run_convergence(workspace, _nit_issue(), reviewers=variant)
+			assert "blocking=0 advisory_lone=1" in _conv_log(result) and "advisory_nit=1" in _conv_log(result), severity
+
+
+def test_convergence_nit_only_keeps_blocking_cases() -> None:
+	nit_a = _nit_finding("src/module.py", 2)
+	nit_b = _nit_finding("src/module.py", 3)
+	cases = [
+		("major plus nit", {"alpha": _nit_finding("src/module.py", 2, severity="MAJOR"), "beta": nit_b}, {}, {}),
+		("no severity", {"alpha": nit_a, "beta": _nit_finding("src/module.py", 3, severity=None)}, {}, {}),
+		("mixed nit/major", {"alpha": _nit_finding("src/module.py", 2, severity="NIT / MAJOR"), "beta": nit_b}, {}, {}),
+		("template copy", {"alpha": _nit_finding("src/module.py", 2, severity="BLOCKER | MAJOR | NIT"), "beta": nit_b}, {}, {}),
+		("security lens", {"alpha": nit_a, "beta": nit_b}, {"lens": "SECURITY & INPUT VALIDATION"}, {}),
+		("unknown lens", {"alpha": nit_a, "beta": nit_b}, {"lens": None}, {}),
+		(
+			"floor tag",
+			{"alpha": nit_a, "beta": nit_b},
+			{},
+			{"floor_text": "src/module.py:2\tFLOOR_CRITICAL_KEYWORD:RESOURCE\treview_alpha\tleak\n"},
+		),
+		(
+			# The NIT belongs to another finding block; the anchored block has none.
+			"nit in another block",
+			{
+				"alpha": _nit_finding("src/module.py", 2, severity=None) + _nit_finding("src/other.py", 9),
+				"beta": nit_b,
+			},
+			{},
+			{},
+		),
+		(
+			# A second severity line in the same block that is not NIT sticks.
+			"sticky other",
+			{"alpha": nit_a.replace("SEVERITY: NIT\n", "SEVERITY: NIT\nSeverity: HIGH\n"), "beta": nit_b},
+			{},
+			{},
+		),
+		("switch off", {"alpha": nit_a, "beta": nit_b}, {}, {"nit_enabled": "false"}),
+	]
+	for name, reviewers, issue_kwargs, run_kwargs in cases:
+		with tempfile.TemporaryDirectory() as td:
+			workspace = _conv_workspace(td)
+			full = {**reviewers, "gamma": "No findings.\n"}
+			result = _run_convergence(workspace, _nit_issue(**issue_kwargs), reviewers=full, **run_kwargs)
+			assert result.returncode == 0, result.stderr
+			log = _conv_log(result)
+			assert "blocking=1 advisory_lone=0 outcome=continue applied=1 reason=applied advisory_nit=0" in log, (name, log)
+			assert "=== ISSUE 001 ===" in (workspace / "runtime" / "review_issues.txt").read_text(encoding="utf-8")
+
+
+def test_convergence_nit_only_critical_tag_in_narrowed_range_keeps_blocking() -> None:
+	# The floor helper stores only the first line of a cited range (10 for
+	# "10-40"); the consolidator narrowed the finding to line 30. The NIT-only
+	# branch must still see the critical tag inside the reviewer range.
+	reviewers = {
+		"alpha": _nit_finding("src/module.py", "10-40"),
+		"beta": _nit_finding("src/module.py", "10-40"),
+		"gamma": "No findings.\n",
+	}
+	floor = "src/module.py:10\tFLOOR_CRITICAL_KEYWORD:RESOURCE\treview_alpha\tleak\n"
+	with tempfile.TemporaryDirectory() as td:
+		workspace = _conv_workspace(td)
+		result = _run_convergence(workspace, _nit_issue(lines="30"), reviewers=reviewers, floor_text=floor)
+		assert result.returncode == 0, result.stderr
+		log = _conv_log(result)
+		assert "blocking=1 advisory_lone=0 outcome=continue applied=1 reason=applied advisory_nit=0" in log, log
+		assert "=== ISSUE 001 ===" in (workspace / "runtime" / "review_issues.txt").read_text(encoding="utf-8")
+	# Control: the same finding with no critical tag is NIT-only advisory.
+	with tempfile.TemporaryDirectory() as td:
+		workspace = _conv_workspace(td)
+		result = _run_convergence(workspace, _nit_issue(lines="30"), reviewers=reviewers)
+		assert result.returncode == 0, result.stderr
+		assert "blocking=0 advisory_lone=1 outcome=approve applied=1 reason=applied advisory_nit=1" in _conv_log(result)
+	# Pass-1 filtering drops beta (silent in pass 1), so cnt falls below the
+	# quorum; the quorum branch must still honour the widened window, for a
+	# NIT-only finding and for a MAJOR one.
+	for severity in ("NIT", "MAJOR"):
+		p2 = {name: (_nit_finding("src/module.py", "10-40", severity=severity) if name != "gamma" else text) for name, text in reviewers.items()}
+		pass1 = {"alpha": p2["alpha"], "beta": "No findings.\n", "gamma": "No findings.\n"}
+		with tempfile.TemporaryDirectory() as td:
+			workspace = _conv_workspace(td)
+			result = _run_convergence(workspace, _nit_issue(lines="30"), reviewers=p2, pass1_reviewers=pass1, floor_text=floor)
+			assert result.returncode == 0, result.stderr
+			log = _conv_log(result)
+			assert "blocking=1 advisory_lone=0 outcome=continue applied=1 reason=applied advisory_nit=0 pass1_support=on" in log, (severity, log)
+			assert "=== ISSUE 001 ===" in (workspace / "runtime" / "review_issues.txt").read_text(encoding="utf-8")
+
+
+def test_convergence_quote_backed_supporter_widens_critical_tag_window() -> None:
+	# Alpha cites line 10 (critical tag there) and supports LINES: 30 only
+	# through the EVIDENCE quote; beta cites line 30. The same-file anchor of
+	# alpha's quoted block must widen the floor window, on the quorum branch
+	# (beta dropped by pass 1) and on the NIT-only branch (no pass 1).
+	quote = "the cleanup path leaks the open handle"
+	floor = "src/module.py:10\tFLOOR_CRITICAL_KEYWORD:RESOURCE\treview_alpha\tleak\n"
+	issue = _conv_issue("001", lines="30", flagged_by="alpha, beta", evidence=f'alpha> "{quote}"')
+	for severity, pass1_on in (("MAJOR", True), ("NIT", False)):
+		p2 = {
+			"alpha": _nit_finding("src/module.py", 10, severity=severity, problem=quote),
+			"beta": _nit_finding("src/module.py", 30, severity=severity, problem="same concern here"),
+			"gamma": "No findings.\n",
+		}
+		pass1 = {"alpha": p2["alpha"], "beta": "No findings.\n", "gamma": "No findings.\n"} if pass1_on else None
+		for floor_text, expected in ((floor, "blocking=1 advisory_lone=0"), ("", "blocking=0 advisory_lone=1")):
+			with tempfile.TemporaryDirectory() as td:
+				workspace = _conv_workspace(td)
+				result = _run_convergence(workspace, issue, reviewers=p2, pass1_reviewers=pass1, floor_text=floor_text)
+				assert result.returncode == 0, result.stderr
+				assert expected in _conv_log(result), (severity, floor_text, _conv_log(result))
+
+
+def test_convergence_nit_only_rounds_and_docs_paths() -> None:
+	# Code path in round 2: the rule is not active, the NIT finding blocks.
+	reviewers = {"alpha": _nit_finding("src/module.py", 2), "beta": _nit_finding("src/module.py", 3), "gamma": "No findings.\n"}
+	with tempfile.TemporaryDirectory() as td:
+		workspace = _conv_workspace(td)
+		result = _run_convergence(workspace, _nit_issue(), reviewers=reviewers, round_count="1")
+		assert "round=2 blocking=1 advisory_lone=0 outcome=continue applied=0 reason=disabled_round advisory_nit=0" in _conv_log(result)
+	# Documentation path in round 1: NIT-only from two reviewers is advisory.
+	path = "changelog.d/10459-timeout.md"
+	docs_reviewers = {"alpha": _nit_finding(path, 2), "beta": _nit_finding(path, 3), "gamma": "No findings.\n"}
+	with tempfile.TemporaryDirectory() as td:
+		workspace = _conv_workspace(td)
+		result = _run_convergence(
+			workspace, _nit_issue(file_path=path, lens="DOCS & COMMENTS"), reviewers=docs_reviewers, round_count="0"
+		)
+		assert "round=1 blocking=0 advisory_lone=1 outcome=approve applied=0 reason=docs_only advisory_nit=1" in _conv_log(result)
+		assert "=== ADVISORY ISSUE 001 ===" in (workspace / "runtime" / "review_issues.txt").read_text(encoding="utf-8")
+
+
+def test_convergence_pass1_echo_does_not_count() -> None:
+	reviewers = {
+		"alpha": _nit_finding("src/module.py", 2, severity="MAJOR"),
+		"beta": _nit_finding("src/module.py", 3, severity="MAJOR"),
+		"gamma": "No findings.\n",
+	}
+	pass1 = {"alpha": reviewers["alpha"], "beta": "No findings.\n", "gamma": "No findings.\n"}
+	with tempfile.TemporaryDirectory() as td:
+		workspace = _conv_workspace(td)
+		result = _run_convergence(workspace, _nit_issue(flagged_by="alpha, beta"), reviewers=reviewers, pass1_reviewers=pass1)
+		assert result.returncode == 0, result.stderr
+		log = _conv_log(result)
+		assert "blocking=0 advisory_lone=1 outcome=approve applied=1 reason=applied advisory_nit=0 pass1_support=on" in log, log
+		issues = (workspace / "runtime" / "review_issues.txt").read_text(encoding="utf-8")
+		# Every pass-2 supporter is still listed.
+		assert "CONVERGENCE_REVIEWERS: alpha,beta" in issues
+
+
+def test_convergence_pass1_support_cases() -> None:
+	reviewers = {
+		"alpha": _nit_finding("src/module.py", 2, severity="MAJOR"),
+		"beta": _nit_finding("src/module.py", 3, severity="MAJOR"),
+		"gamma": "No findings.\n",
+	}
+	echo = {"alpha": reviewers["alpha"], "beta": "No findings.\n", "gamma": "No findings.\n"}
+	cases = [
+		# Support in both passes counts (pass-1 line drift within tolerance).
+		("both passes", {"pass1_reviewers": {**echo, "beta": _nit_finding("src/module.py", 5, severity="MAJOR")}}, "on"),
+		("bundle missing", {}, "unavailable"),
+		("switch off", {"pass1_reviewers": echo, "pass1_enabled": "false"}, "off"),
+		# A failed pass-1 section is no evidence: beta keeps its pass-2 support.
+		("pass-1 failed", {"pass1_reviewers": {**echo, "beta": "Reviewer beta failed after 3 attempts.\n"}}, "on"),
+		("pass-1 section absent", {"pass1_reviewers": {"alpha": echo["alpha"], "gamma": "No findings.\n"}}, "on"),
+		(
+			"every pass-1 section failed",
+			{"pass1_reviewers": {"alpha": "Reviewer alpha failed after 3 attempts.\n", "beta": "Reviewer beta failed after 3 attempts.\n"}},
+			"unavailable",
+		),
+	]
+	for name, run_kwargs, state in cases:
+		with tempfile.TemporaryDirectory() as td:
+			workspace = _conv_workspace(td)
+			result = _run_convergence(workspace, _nit_issue(flagged_by="alpha, beta"), reviewers=reviewers, **run_kwargs)
+			assert result.returncode == 0, result.stderr
+			log = _conv_log(result)
+			assert f"blocking=1 advisory_lone=0 outcome=continue applied=1 reason=applied advisory_nit=0 pass1_support={state}" in log, (name, log)
+
+
+def test_convergence_pass1_non_nit_rating_keeps_blocking() -> None:
+	# Both reviewers rate it NIT in pass 2, but alpha rated it MAJOR in pass 1.
+	reviewers = {"alpha": _nit_finding("src/module.py", 2), "beta": _nit_finding("src/module.py", 3), "gamma": "No findings.\n"}
+	pass1 = {**reviewers, "alpha": _nit_finding("src/module.py", 2, severity="MAJOR")}
+	with tempfile.TemporaryDirectory() as td:
+		workspace = _conv_workspace(td)
+		result = _run_convergence(workspace, _nit_issue(), reviewers=reviewers, pass1_reviewers=pass1)
+		assert "blocking=1 advisory_lone=0 outcome=continue applied=1 reason=applied advisory_nit=0 pass1_support=on" in _conv_log(result)
+
+
+_AMBIGUOUS_QUOTE = "the wording overstates the cost saving"
+
+
+def test_convergence_nit_quote_also_in_non_nit_block_keeps_blocking() -> None:
+	# The same EVIDENCE quote sits in a NIT block and a MAJOR block of alpha:
+	# ambiguous, so it never makes alpha NIT (quote fallback and anchor path).
+	nit_q = _nit_finding("src/module.py", 2, problem=_AMBIGUOUS_QUOTE)
+	major_q = _nit_finding("src/module.py", 40, severity="MAJOR", problem=_AMBIGUOUS_QUOTE)
+	beta = _nit_finding("src/module.py", 3, problem=_AMBIGUOUS_QUOTE)
+	for lines in ("90", "2"):
+		for alpha, expected in ((nit_q, "blocking=0 advisory_lone=1"), (nit_q + major_q, "blocking=1 advisory_lone=0")):
+			reviewers = {"alpha": alpha, "beta": beta, "gamma": "No findings.\n"}
+			with tempfile.TemporaryDirectory() as td:
+				workspace = _conv_workspace(td)
+				issue = _conv_issue("001", lines=lines, flagged_by="alpha, beta", evidence=f'alpha> "{_AMBIGUOUS_QUOTE}"')
+				result = _run_convergence(workspace, issue, reviewers=reviewers)
+				assert result.returncode == 0, result.stderr
+				assert expected in _conv_log(result), (lines, _conv_log(result))
+
+
+def test_convergence_advisory_nit_counts_below_quorum_nit() -> None:
+	# One NIT supporter: demoted by the quorum branch, still counted NIT-only.
+	reviewers = {"alpha": _nit_finding("src/module.py", 2), "beta": "No findings.\n", "gamma": "No findings.\n"}
+	with tempfile.TemporaryDirectory() as td:
+		workspace = _conv_workspace(td)
+		result = _run_convergence(workspace, _nit_issue(), reviewers=reviewers)
+		assert "blocking=0 advisory_lone=1 outcome=approve applied=1 reason=applied advisory_nit=1" in _conv_log(result)
+	with tempfile.TemporaryDirectory() as td:
+		workspace = _conv_workspace(td)
+		result = _run_convergence(workspace, _nit_issue(), reviewers=reviewers, nit_enabled="false")
+		assert "blocking=0 advisory_lone=1 outcome=approve applied=1 reason=applied advisory_nit=0" in _conv_log(result)
+
+
+def test_convergence_floor_failure_marker_keeps_blocking() -> None:
+	reviewers = {"alpha": _nit_finding("src/module.py", 2), "beta": _nit_finding("src/module.py", 3), "gamma": "No findings.\n"}
+	with tempfile.TemporaryDirectory() as td:
+		workspace = _conv_workspace(td)
+		(workspace / "runtime").mkdir(parents=True, exist_ok=True)
+		(workspace / "runtime" / "floor_tags.txt.failed").write_text("", encoding="utf-8")
+		issues = _nit_issue()
+		result = _run_convergence(workspace, issues, reviewers=reviewers)
+		assert result.returncode == 0, result.stderr
+		assert "blocking=1 advisory_lone=0 outcome=continue applied=0 reason=input_unavailable advisory_nit=0" in _conv_log(result)
+		assert "=== ISSUE 001 ===" in (workspace / "runtime" / "review_issues.txt").read_text(encoding="utf-8")
+
+
+def _pr10815_fixture(round_shape: int) -> tuple[str, dict[str, str], dict[str, str]]:
+	path = "changelog.d/pr10815-sample-fixture.md"
+	two = _nit_finding(path, 13, problem="the sentence overstates the saving") + _nit_finding(
+		path, 13, problem="the sentence names the wrong model"
+	)
+	one = _nit_finding(path, 13, problem="the sentence overstates the saving")
+	pass2 = {"openai_gpt-6_2-astra": two, "anthropic_claude-opus-5_5": two, "z-ai_glm-5_3-flash": two}
+	if round_shape == 3:
+		pass1 = {"openai_gpt-6_2-astra": two, "anthropic_claude-opus-5_5": "No findings.\n", "z-ai_glm-5_3-flash": one}
+	else:
+		pass1 = {"openai_gpt-6_2-astra": two, "anthropic_claude-opus-5_5": one, "z-ai_glm-5_3-flash": "No findings.\n"}
+	issues = _conv_issue(
+		"001", file_path=path, lines="13", lens="DOCS COVERAGE (DIATAXIS)", flagged_by="astra, opus, glm",
+		evidence='astra> "the sentence overstates the saving"',
+	) + _conv_issue(
+		"002", file_path=path, lines="13", lens="DOCS COVERAGE (DIATAXIS)", flagged_by="astra, glm",
+		classification="nice-to-have", evidence='glm> "the sentence names the wrong model"',
+	)
+	return issues, pass2, pass1
+
+
+def test_convergence_nit_only_pr10815_rounds_approve() -> None:
+	for round_shape, round_count in ((3, "2"), (5, "4")):
+		issues, pass2, pass1 = _pr10815_fixture(round_shape)
+		with tempfile.TemporaryDirectory() as td:
+			workspace = _conv_workspace(td)
+			result = _run_convergence(workspace, issues, reviewers=pass2, pass1_reviewers=pass1, round_count=round_count)
+			assert result.returncode == 0, result.stderr
+			log = _conv_log(result)
+			assert _CONV_LOG_RE.match(log), log
+			match = re.search(r"advisory_nit=(\d+)", log)
+			assert match and int(match.group(1)) >= 1, log
+			assert f"round={round_shape} blocking=0 advisory_lone=2 outcome=approve applied=1 reason=applied" in log, log
+			assert log.endswith("pass1_support=on"), log
+			text = (workspace / "runtime" / "review_issues.txt").read_text(encoding="utf-8")
+			# Both findings share one ledger anchor (same file, line and lens),
+			# so the ledger keeps one entry; no blocking ISSUE block is left.
+			assert "=== ISSUE " not in text and "=== ADVISORY ISSUE 00" in text
+
+
+def test_convergence_nit_and_pass1_switches_off_restore_previous_result() -> None:
+	issues, pass2, pass1 = _pr10815_fixture(3)
+	expectations = (
+		({"nit_enabled": "false", "pass1_enabled": "false"}, "blocking=2 advisory_lone=0 outcome=continue applied=1 reason=applied advisory_nit=0 pass1_support=off"),
+		({"nit_enabled": "false"}, "blocking=2 advisory_lone=0 outcome=continue applied=1 reason=applied advisory_nit=0 pass1_support=on"),
+		({"pass1_enabled": "off"}, "blocking=0 advisory_lone=2 outcome=approve applied=1 reason=applied advisory_nit=2 pass1_support=off"),
+	)
+	for run_kwargs, expected in expectations:
+		with tempfile.TemporaryDirectory() as td:
+			workspace = _conv_workspace(td)
+			result = _run_convergence(workspace, issues, reviewers=pass2, pass1_reviewers=pass1, round_count="2", **run_kwargs)
+			assert result.returncode == 0, result.stderr
+			assert expected in _conv_log(result), (run_kwargs, _conv_log(result))
+			if "nit_enabled" in run_kwargs:
+				assert (workspace / "runtime" / "review_issues.txt").read_text(encoding="utf-8") == issues
 
 
 def test_unreachable_status_and_followup_header_round_trip() -> None:

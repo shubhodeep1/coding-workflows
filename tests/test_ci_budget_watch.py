@@ -278,6 +278,22 @@ def test_default_warn_threshold_is_under_the_test_ceiling() -> None:
 	assert cbw.WORKFLOW_TEST_CEILING_BYTES < cbw.HARD_WORKFLOW_GUARD_BYTES
 
 
+def test_ci_workflow_is_under_the_test_ceiling() -> None:
+	# #11186: the budget-watch issue tells the fixer that contract tests fail
+	# at WORKFLOW_TEST_CEILING_BYTES; this makes that true for ci.yml too.
+	# It lives here rather than in tests/test_workflow_file_size_limit.py,
+	# which must stay self-contained: workflow-failure-heal's scope tests copy
+	# that file into a fixture repo without ci.yml or ci_budget_watch.py and
+	# expect its size-guard test to be the failure it reports.
+	ci_workflow = REPO_ROOT / ".github" / "workflows" / "ci.yml"
+	size = ci_workflow.stat().st_size
+	assert size < cbw.WORKFLOW_TEST_CEILING_BYTES, (
+		f".github/workflows/ci.yml is {size:,} bytes, at or above the "
+		f"{cbw.WORKFLOW_TEST_CEILING_BYTES:,}-byte contract-test ceiling. Move the largest inline run: "
+		"bodies into scripts/ (agents.md, 'Workflow file size limit'); do not raise the ceiling."
+	)
+
+
 def test_refile_cooldown_never_holds_back_a_workflow_size_finding(tmp_path: Path) -> None:
 	# 0.9 of the 480,000-byte guard is above the 430,000-byte test ceiling, so
 	# a size finding held back by the cooldown would let CI fail first (#10166).
@@ -1088,6 +1104,21 @@ def test_refile_cooldown_files_when_another_matrix_leg_crosses(tmp_path: Path) -
 	# The one closed-issue listing is reused; no extra API call.
 	calls = [json.loads(line) for line in Path(env["LOG"]).read_text().splitlines()]
 	assert len([c for c in calls if "issues?state=closed" in c["args"][1]]) == 1
+
+
+def test_escape_log_quoted_value_unit() -> None:
+	# #11144: a `"` cannot end the `job="..."` field of the cooldown_bypass line.
+	assert cbw._escape_log_quoted_value('a"b') == "a%22b"
+	assert cbw._escape_log_quoted_value("%22") == "%2522"
+	assert cbw._escape_log_quoted_value("a\rb\nc") == "a%0Db%0Ac"
+	assert cbw._escape_log_quoted_value("tests-system-python (25)") == "tests-system-python (25)"
+
+
+def test_refile_cooldown_bypass_log_escapes_a_quote_in_the_job(tmp_path: Path) -> None:
+	result, env = _run_leg_cooldown(tmp_path, [_closed_leg_issue(11088, "tests-system-python (24)", 48)], job='tests-system-python (2"5) x="y')
+	assert 'action=cooldown_bypass reason=other_leg closed_issue=11088 job="tests-system-python (2%225) x=%22y"' in result.stdout
+	assert not [line for line in result.stdout.splitlines() if 'x="y' in line], result.stdout
+	assert len(_created(env)) == 1, result.stdout
 
 
 def test_refile_cooldown_reads_the_leg_from_a_legacy_issue_body(tmp_path: Path) -> None:

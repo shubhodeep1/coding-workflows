@@ -45,7 +45,19 @@ DELTA_JOB = "tests-main-delta"
 SHARDS_JOB = "tests-main-delta-shards"
 SHARDS_IF = "inputs.mode != 'quick' && needs.tests-main-delta.outputs.full_required == 'false' && needs.tests-main-delta.outputs.shard_count != '0' && needs.tests-main-delta.outputs.shard_count != ''"
 # What `select` writes when the selection runs in tests-main-delta itself.
-UNSHARDED = {"shard_count": "0", "shard_indexes": "[]", "shard_tests": "[]", "full_required": "false"}
+UNSHARDED = {"shard_count": "0", "shard_indexes": "[]", "shard_tests": "[]", "worker_tests": "false", "worker_tools": "none",
+	"delta_owner_jobs": "none", "full_required": "false"}
+# Issue #11094: the held select line ends with these counts.
+NO_EXTRAS = " worker_tests=0 owner_jobs=0"
+# Issue #11094: the gated job that runs each sharded test file in a held delta run.
+OWNER_JOBS = {
+	"tests/test_orchestrate_poll_process.py": "orchestrate-poll",
+	"tests/test_workflow_failure_heal.py": "tests-heal-plan-and-validation",
+	"tests/test_review_merge_train.py": "tests-system-python",
+}
+SWITCH_OFF = {"MAIN_PUSH_DELTA_SHARDED_FILES_ENABLED": "false"}
+BROKER_TEST = "tools/claude-pool-broker/test/broker.test.ts"
+RELAY_TEST = "tools/alert-relay/test/relay.test.ts"
 STRUCTURE_TEST = "tests/test_ci_job_split_contract.py"
 GATED_JOBS = (
 	"tests-hooks-and-orchestrator",
@@ -62,6 +74,15 @@ GATED_IF = (
 	" && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true'))"
 	" || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
 )
+OWNER_ARM = ("(needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'false'"
+	" && contains(needs.tests-main-delta.outputs.delta_owner_jobs, ',{job},'))")
+
+
+def _gated_if(job_id: str) -> str:
+	if job_id not in OWNER_JOBS.values():
+		return GATED_IF
+	return GATED_IF[:-1] + " || " + OWNER_ARM.format(job=job_id) + ")"
+
 # The delta job runs for a push to main and for a PR delta final CI (Q12 A).
 PR_DELTA_DISPATCH = ("(github.event_name == 'workflow_dispatch' && inputs.pr_delta == 'true'"
 	" && inputs.docs_only != 'true' && inputs.sync_quick != 'true')")
@@ -226,7 +247,8 @@ class Repo:
 
 	def run(self, mode: str, **env: str) -> tuple[subprocess.CompletedProcess[str], dict[str, str]]:
 		self.output.write_text("", encoding="utf-8")
-		full = {**self.env, "CI_MAIN_DELTA_HEAD_SHA": self.git("rev-parse", "HEAD"), **env}
+		# ci.yml's select step sets the issue #11094 capability marker.
+		full = {**self.env, "CI_MAIN_DELTA_HEAD_SHA": self.git("rev-parse", "HEAD"), "CI_MAIN_DELTA_ROUTING_SUPPORTED": "true", **env}
 		proc = subprocess.run(["bash", "scripts/ci_main_delta.sh", mode], cwd=self.root, env=full, capture_output=True, text=True, timeout=300)
 		outputs: dict[str, str] = {}
 		for line in self.output.read_text(encoding="utf-8").splitlines():
@@ -270,7 +292,7 @@ def test_green_base_selects_every_change_since_it(repo: Repo) -> None:
 	assert outputs == UNSHARDED
 	assert repo.listed() == ["tests/test_a.py", "tests/test_b.py", "tests/test_ci_job_split_contract.py"]
 	line = _terminal(proc)
-	assert line == f"CI_MAIN_DELTA mode=select outcome=ok reason=selected base={repo.base[:12]} head={head[:12]} changed=2 tests=2"
+	assert line == f"CI_MAIN_DELTA mode=select outcome=ok reason=selected base={repo.base[:12]} head={head[:12]} changed=2 tests=2{NO_EXTRAS}"
 	calls = repo.gh_log.read_text(encoding="utf-8").splitlines()
 	assert calls == [f"api repos/{REPO}/actions/workflows/ci.yml/runs?branch=main&status=completed&per_page=30"]
 
@@ -294,7 +316,7 @@ def test_integration_branch_push_reads_its_own_branch_runs(repo: Repo) -> None:
 	# Only src/b.sh changed since the integration branch's own green base.
 	assert repo.listed() == ["tests/test_b.py", "tests/test_ci_job_split_contract.py"]
 	assert _terminal(proc) == (
-		f"CI_MAIN_DELTA mode=select outcome=ok reason=selected base={integration_base[:12]} head={head[:12]} changed=1 tests=1"
+		f"CI_MAIN_DELTA mode=select outcome=ok reason=selected base={integration_base[:12]} head={head[:12]} changed=1 tests=1{NO_EXTRAS}"
 	)
 	calls = repo.gh_log.read_text(encoding="utf-8").splitlines()
 	assert calls == [f"api repos/{REPO}/actions/workflows/ci.yml/runs?branch=orchestrator%2Fproject-42&status=completed&per_page=30"]
@@ -593,9 +615,9 @@ def test_head_mismatch_and_invalid_input_run_the_full_suite(repo: Repo) -> None:
 		({"FAKE_SELECTOR_MODE": "null"}, "selection_invalid"),
 		({"FAKE_SELECTOR_EXTRA": "tests/../scripts/x.py"}, "selection_invalid"),
 		({"FAKE_SELECTOR_EXTRA": "scripts/ci_main_delta.sh"}, "selection_invalid"),
-		({"FAKE_SELECTOR_EXTRA": "tests/test_orchestrate_poll_process.py"}, "sharded_test_selected"),
-		({"FAKE_SELECTOR_EXTRA": "tests/test_workflow_failure_heal.py"}, "sharded_test_selected"),
-		({"FAKE_SELECTOR_EXTRA": "tests/test_review_merge_train.py"}, "sharded_test_selected"),
+		({"FAKE_SELECTOR_EXTRA": "tests/test_orchestrate_poll_process.py", **SWITCH_OFF}, "sharded_test_selected"),
+		({"FAKE_SELECTOR_EXTRA": "tests/test_workflow_failure_heal.py", **SWITCH_OFF}, "sharded_test_selected"),
+		({"FAKE_SELECTOR_EXTRA": "tests/test_review_merge_train.py", **SWITCH_OFF}, "sharded_test_selected"),
 		# Sharding off (upper bound at or below the cap): over_cap as before.
 		({"MAIN_PUSH_DELTA_MAX_TEST_FILES": "1", "MAIN_PUSH_DELTA_SHARD_MAX_TEST_FILES": "1"}, "over_cap"),
 	],
@@ -646,11 +668,11 @@ def test_over_cap_selection_runs_as_shards(repo: Repo, count: int, shards: int) 
 	assert json.loads(outputs["shard_tests"]) == [*paths, STRUCTURE_TEST]
 	assert repo.listed() == [*paths, STRUCTURE_TEST]
 	# full_required is written last, after every shard output.
-	assert list(outputs) == ["shard_count", "shard_indexes", "shard_tests", "full_required"]
+	assert list(outputs) == ["shard_count", "shard_indexes", "shard_tests", "worker_tests", "worker_tools", "delta_owner_jobs", "full_required"]
 	line = _terminal(proc)
 	assert line == (f"CI_MAIN_DELTA mode=select outcome=ok reason=selected_sharded base={repo.base[:12]} "
 		# The range adds the generated files and docs.md.
-		f"head={repo.git('rev-parse', 'HEAD')[:12]} changed={count + 1} tests={count} shards={shards}")
+		f"head={repo.git('rev-parse', 'HEAD')[:12]} changed={count + 1} tests={count} shards={shards}{NO_EXTRAS}")
 
 
 @pytest.mark.parametrize(
@@ -690,7 +712,7 @@ def test_per_shard_budget_sets_the_shard_count(repo: Repo) -> None:
 
 def test_sharded_test_in_a_sharded_selection_still_runs_the_full_suite(repo: Repo) -> None:
 	paths = _generated(repo, 90)
-	proc, outputs = repo.run("select", FAKE_SELECTOR_EXTRA=",".join([*paths, "tests/test_orchestrate_poll_process.py"]))
+	proc, outputs = repo.run("select", FAKE_SELECTOR_EXTRA=",".join([*paths, "tests/test_orchestrate_poll_process.py"]), **SWITCH_OFF)
 	assert outputs == {"full_required": "true"}, proc.stdout
 	assert "reason=sharded_test_selected " in _terminal(proc)
 
@@ -1006,7 +1028,7 @@ def test_gated_jobs_wait_for_the_delta_job() -> None:
 	jobs = _ci()["jobs"]
 	for job_id in GATED_JOBS:
 		assert jobs[job_id]["needs"] == DELTA_JOB, job_id
-		assert jobs[job_id]["if"] == GATED_IF, job_id
+		assert jobs[job_id]["if"] == _gated_if(job_id), job_id
 	assert DELTA_JOB in jobs["lint"]["needs"]
 	assert DELTA_JOB in jobs["budget-watch"]["needs"]
 
@@ -1036,7 +1058,10 @@ def test_lint_env_and_status_run_kind() -> None:
 
 def test_workflow_text_carries_the_switch_without_yaml() -> None:
 	text = CI_WORKFLOW.read_text(encoding="utf-8")
-	assert text.count("needs.tests-main-delta.outputs.full_required == 'true'))\"") == len(GATED_JOBS)
+	# Issue #11094: the three owner jobs end with their own owner arm.
+	assert text.count("needs.tests-main-delta.outputs.full_required == 'true'))\"") == len(GATED_JOBS) - len(OWNER_JOBS)
+	for job_id in OWNER_JOBS.values():
+		assert text.count(f"contains(needs.tests-main-delta.outputs.delta_owner_jobs, ',{job_id},')))\"") == 1, job_id
 	assert "bash scripts/ci_main_delta.sh select" in text
 	assert 'cron: "30 4,10,16,22 * * *"' in text
 	# Issue #10927: the integration-branch switch, read as "not false" (default on).
@@ -1063,15 +1088,18 @@ def _aggregate(needs: dict, *, delta_requested: str, sync_quick: str = "false", 
 	return subprocess.run(["bash", "-c", step["run"]], env=env, capture_output=True, text=True)
 
 
-def _needs(gated: str, delta: str, full_required: str | None = "false", *, shard_count: str | None = "0", shards: str = "skipped") -> dict:
+def _needs(gated: str, delta: str, full_required: str | None = "false", *, shard_count: str | None = "0", shards: str = "skipped",
+		owner_jobs: str | None = "none", results: dict[str, str] | None = None) -> dict:
 	needs = {"static-checks": {"result": "success", "outputs": {}}, "tests-sync-quick": {"result": "skipped", "outputs": {}}}
 	for job_id in GATED_JOBS:
-		needs[job_id] = {"result": gated, "outputs": {}}
+		needs[job_id] = {"result": (results or {}).get(job_id, gated), "outputs": {}}
 	outputs: dict[str, str] = {}
 	if full_required is not None:
 		outputs["full_required"] = full_required
 		if shard_count is not None:
 			outputs["shard_count"] = shard_count
+		if owner_jobs is not None:
+			outputs["delta_owner_jobs"] = owner_jobs
 	needs[DELTA_JOB] = {"result": delta, "outputs": outputs}
 	needs[SHARDS_JOB] = {"result": shards, "outputs": {}}
 	return needs
@@ -1148,3 +1176,287 @@ def test_aggregate_sharded_shard_job_missing_from_needs_fails() -> None:
 	proc = _aggregate(needs, delta_requested="true")
 	assert proc.returncode == 1
 	assert SHARDS_JOB in proc.stdout
+
+
+# --- Worker tests and owner jobs (issue #11094) ------------------------------
+
+
+NODE_STUB = '''#!/bin/sh
+echo "$(basename "$0") $* @ $(basename "$(pwd)")" >> "$FAKE_NODE_LOG"
+if [ "$(basename "$0")" = "npx" ] && [ "$(basename "$(pwd)")" = "${FAKE_NPX_FAIL_TOOL:-}" ]; then
+	exit 1
+fi
+exit 0
+'''
+
+
+def _worker_files(repo: Repo, *paths: str) -> None:
+	for rel in paths:
+		tool_dir = repo.root / "/".join(rel.split("/")[:2])
+		(tool_dir / "test").mkdir(parents=True, exist_ok=True)
+		(tool_dir / "package.json").write_text("{}\n", encoding="utf-8")
+		(repo.root / rel).write_text("// test\n", encoding="utf-8")
+
+
+def _node_stubs(repo: Repo) -> Path:
+	log = repo.tmp / "node.log"
+	log.write_text("", encoding="utf-8")
+	for name in ("npm", "npx"):
+		stub = repo.bin / name
+		stub.write_text(NODE_STUB, encoding="utf-8")
+		stub.chmod(0o755)
+	repo.env["FAKE_NODE_LOG"] = str(log)
+	return log
+
+
+def test_worker_test_selection_runs_in_the_delta_job(repo: Repo) -> None:
+	# Runs 48647827175 / 48454691082: the selector returned broker.test.ts for
+	# a README change and the whole selection became selection_invalid.
+	_worker_files(repo, BROKER_TEST, RELAY_TEST)
+	head = repo.commit("push", files={"src/a.sh": "echo 1\n"})
+	repo.runs(_run(repo.base))
+	proc, outputs = repo.run("select", FAKE_SELECTOR_EXTRA=f"{BROKER_TEST},{RELAY_TEST},{BROKER_TEST}")
+	assert proc.returncode == 0, proc.stdout + proc.stderr
+	assert outputs == {**UNSHARDED, "worker_tests": "true", "worker_tools": "claude-pool-broker,alert-relay"}
+	# The Worker files never reach the pytest list.
+	assert repo.listed() == ["tests/test_a.py", "tests/test_ci_job_split_contract.py"]
+	assert _terminal(proc) == (f"CI_MAIN_DELTA mode=select outcome=ok reason=selected base={repo.base[:12]} head={head[:12]}"
+		" changed=5 tests=1 worker_tests=2 owner_jobs=0")
+	assert "CI_MAIN_DELTA_SUMMARY outcome=delta reason=selected" in proc.stdout
+
+
+def test_deleted_worker_test_is_skipped(repo: Repo) -> None:
+	repo.commit("push", files={"src/a.sh": "echo 1\n"})
+	repo.runs(_run(repo.base))
+	proc, outputs = repo.run("select", FAKE_SELECTOR_EXTRA=BROKER_TEST)
+	assert outputs == UNSHARDED, proc.stdout
+	assert _terminal(proc).endswith(" worker_tests=0 owner_jobs=0")
+
+
+@pytest.mark.parametrize("path", [
+	"tools/unknown/test/x.test.ts",
+	"tools/claude-pool-broker/src/index.ts",
+	"tools/claude-pool-broker/test/../../../scripts/x.test.ts",
+	"tools/claude-pool-broker/test/x.test.js",
+	"scripts/x.sh",
+])
+def test_unknown_tool_test_path_is_still_selection_invalid(repo: Repo, path: str) -> None:
+	_worker_files(repo, BROKER_TEST)
+	target = repo.root / path
+	if ".." not in path:
+		target.parent.mkdir(parents=True, exist_ok=True)
+		target.write_text("x\n", encoding="utf-8")
+	repo.commit("push", files={"src/a.sh": "echo 1\n"})
+	repo.runs(_run(repo.base))
+	proc, outputs = repo.run("select", FAKE_SELECTOR_EXTRA=f"{BROKER_TEST},{path}")
+	assert outputs == {"full_required": "true"}, proc.stdout
+	assert "reason=selection_invalid " in _terminal(proc)
+	assert "CI_MAIN_DELTA_SUMMARY outcome=full reason=selection_invalid" in proc.stdout
+
+
+@pytest.mark.parametrize("sharded", sorted(OWNER_JOBS))
+def test_sharded_file_routes_to_its_owner_job(repo: Repo, sharded: str) -> None:
+	head = repo.commit("push", files={"src/a.sh": "echo 1\n"})
+	repo.runs(_run(repo.base))
+	proc, outputs = repo.run("select", FAKE_SELECTOR_EXTRA=sharded)
+	assert proc.returncode == 0, proc.stdout + proc.stderr
+	assert outputs == {**UNSHARDED, "delta_owner_jobs": f",{OWNER_JOBS[sharded]},"}
+	assert repo.listed() == ["tests/test_a.py", "tests/test_ci_job_split_contract.py"]
+	assert _terminal(proc) == (f"CI_MAIN_DELTA mode=select outcome=ok reason=selected base={repo.base[:12]} head={head[:12]}"
+		" changed=1 tests=1 worker_tests=0 owner_jobs=1")
+	# Switched off: the full suite, as before.
+	proc, outputs = repo.run("select", FAKE_SELECTOR_EXTRA=sharded, **SWITCH_OFF)
+	assert outputs == {"full_required": "true"}
+	assert "reason=sharded_test_selected " in _terminal(proc)
+	assert "CI_MAIN_DELTA_SUMMARY outcome=full reason=sharded_test_selected" in proc.stdout
+
+
+@pytest.mark.parametrize("marker", ["", "false", "1"])
+def test_without_the_routing_marker_the_fallbacks_stay(repo: Repo, marker: str) -> None:
+	# An older ci.yml (PR-delta final CI runs the head branch's copy) has no
+	# Worker step, owner `if:` arms or owner check in lint: full suite.
+	_worker_files(repo, BROKER_TEST)
+	repo.commit("push", files={"src/a.sh": "echo 1\n"})
+	repo.runs(_run(repo.base))
+	proc, outputs = repo.run("select", FAKE_SELECTOR_EXTRA=BROKER_TEST, CI_MAIN_DELTA_ROUTING_SUPPORTED=marker)
+	assert outputs == {"full_required": "true"}, proc.stdout
+	assert "reason=selection_invalid " in _terminal(proc)
+	proc, outputs = repo.run("select", FAKE_SELECTOR_EXTRA="tests/test_orchestrate_poll_process.py", CI_MAIN_DELTA_ROUTING_SUPPORTED=marker)
+	assert outputs == {"full_required": "true"}, proc.stdout
+	assert "reason=sharded_test_selected " in _terminal(proc)
+
+
+def test_every_sharded_file_routes_once_per_owner_job(repo: Repo) -> None:
+	repo.commit("push", files={"src/a.sh": "echo 1\n"})
+	repo.runs(_run(repo.base))
+	extra = ",".join([*OWNER_JOBS, "tests/test_review_merge_train.py"])
+	proc, outputs = repo.run("select", FAKE_SELECTOR_EXTRA=extra)
+	assert outputs["delta_owner_jobs"] == ",orchestrate-poll,tests-heal-plan-and-validation,tests-system-python,", proc.stdout
+	assert outputs["full_required"] == "false"
+	assert "owner_jobs=3" in _terminal(proc)
+
+
+def test_sharded_selection_also_routes_its_owner_job(repo: Repo) -> None:
+	paths = _generated(repo, 90)
+	proc, outputs = repo.run("select", FAKE_SELECTOR_EXTRA=",".join([*paths, "tests/test_orchestrate_poll_process.py"]))
+	assert proc.returncode == 0, proc.stdout + proc.stderr
+	assert outputs["shard_count"] == "3"
+	assert outputs["delta_owner_jobs"] == ",orchestrate-poll,"
+	assert "tests/test_orchestrate_poll_process.py" not in json.loads(outputs["shard_tests"])
+	assert outputs["full_required"] == "false"
+	assert _terminal(proc).endswith(" shards=3 worker_tests=0 owner_jobs=1")
+	assert "CI_MAIN_DELTA_SUMMARY outcome=delta reason=selected_sharded" in proc.stdout
+
+
+def test_summary_line_reaches_the_step_summary(repo: Repo) -> None:
+	summary = repo.tmp / "step_summary"
+	repo.runs(_run(repo.base))
+	_proc, _outputs = repo.run("select", GITHUB_STEP_SUMMARY=str(summary))
+	assert summary.read_text(encoding="utf-8") == "CI_MAIN_DELTA_SUMMARY outcome=delta reason=no_changes\n"
+	_proc, outputs = repo.run("select", GITHUB_STEP_SUMMARY=str(summary), CI_MAIN_DELTA_HEAD_SHA="f" * 40)
+	assert outputs == {"full_required": "true"}
+	assert summary.read_text(encoding="utf-8").splitlines()[-1] == "CI_MAIN_DELTA_SUMMARY outcome=full reason=head_mismatch"
+	# An unwritable summary never fails the step.
+	proc, outputs = repo.run("select", GITHUB_STEP_SUMMARY=str(repo.tmp))
+	assert proc.returncode == 0 and outputs["full_required"] == "false"
+
+
+def test_timeout_fallback_writes_a_full_summary_line(repo: Repo) -> None:
+	stub = repo.bin / "timeout"
+	stub.write_text("#!/bin/sh\nexit 124\n", encoding="utf-8")
+	stub.chmod(0o755)
+	repo.tests_file.write_text("tests/test_a.py\n", encoding="utf-8")
+	proc, _outputs = repo.run("run-tests")
+	assert "CI_MAIN_DELTA_SUMMARY outcome=full reason=tests_timed_out" in proc.stdout
+
+
+def test_run_worker_tests_runs_each_tool_folder(repo: Repo) -> None:
+	_worker_files(repo, BROKER_TEST, RELAY_TEST)
+	log = _node_stubs(repo)
+	proc, outputs = repo.run("run-worker-tests", CI_MAIN_DELTA_WORKER_TOOLS="claude-pool-broker,alert-relay,claude-pool-broker")
+	assert proc.returncode == 0, proc.stdout + proc.stderr
+	assert outputs == {}
+	assert log.read_text(encoding="utf-8").splitlines() == [
+		"npm ci --no-audit --no-fund @ claude-pool-broker",
+		"npx vitest run @ claude-pool-broker",
+		"npm ci --no-audit --no-fund @ alert-relay",
+		"npx vitest run @ alert-relay",
+	]
+	assert "CI_MAIN_DELTA mode=run_worker_tests outcome=ok reason=worker_tests_passed " in _terminal(proc)
+	assert _terminal(proc).endswith(" tests=2 tools=2")
+
+
+def test_run_worker_tests_failure_fails_the_step(repo: Repo) -> None:
+	_worker_files(repo, BROKER_TEST, RELAY_TEST)
+	log = _node_stubs(repo)
+	proc, _outputs = repo.run("run-worker-tests", CI_MAIN_DELTA_WORKER_TOOLS="claude-pool-broker,alert-relay", FAKE_NPX_FAIL_TOOL="claude-pool-broker")
+	assert proc.returncode == 1
+	assert "outcome=fail reason=worker_tests_failed" in _terminal(proc)
+	# The other tool still ran.
+	assert "npx vitest run @ alert-relay" in log.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("tools", ["", "none", "unknown", "claude-pool-broker,", "claude-pool-broker;true", "../claude-pool-broker", "alert-relay"])
+def test_run_worker_tests_rejects_bad_input(repo: Repo, tools: str) -> None:
+	# alert-relay has no package.json in this repo: rejected too.
+	_worker_files(repo, BROKER_TEST)
+	log = _node_stubs(repo)
+	proc, _outputs = repo.run("run-worker-tests", CI_MAIN_DELTA_WORKER_TOOLS=tools)
+	assert proc.returncode == 1, proc.stdout + proc.stderr
+	assert "CI_MAIN_DELTA mode=run_worker_tests outcome=fail reason=worker_input_invalid " in _terminal(proc)
+	assert log.read_text(encoding="utf-8") == ""
+
+
+def _script_array(name: str) -> list[str]:
+	import re
+	match = re.search(rf"^{name}=\(\n(.*?)\n\)$", SCRIPT.read_text(encoding="utf-8"), re.M | re.S)
+	assert match, name
+	return [line.strip().strip('"') for line in match.group(1).splitlines() if line.strip()]
+
+
+def test_owner_jobs_match_the_script_and_run_their_file() -> None:
+	text = CI_WORKFLOW.read_text(encoding="utf-8")
+	sharded = _script_array("CI_MAIN_DELTA_SHARDED_TESTS")
+	owners = _script_array("CI_MAIN_DELTA_SHARDED_TEST_JOBS")
+	assert dict(zip(sharded, owners)) == OWNER_JOBS
+	jobs = _ci()["jobs"]
+	for path, job_id in OWNER_JOBS.items():
+		assert path in json.dumps(jobs[job_id]), (job_id, path)
+		assert job_id in jobs["lint"]["needs"]
+	assert "MAIN_PUSH_DELTA_SHARDED_FILES_ENABLED" in text
+
+
+def test_worker_tools_have_a_vitest_step() -> None:
+	steps = _ci()["jobs"]["tests-release-and-log-analysis"]["steps"]
+	for tool in _script_array("CI_MAIN_DELTA_WORKER_TOOL_ALLOWLIST"):
+		step = next(s for s in steps if s.get("working-directory") == f"tools/{tool}")
+		assert "npm ci --no-audit --no-fund" in step["run"] and "npx vitest run" in step["run"], tool
+		assert (REPO_ROOT / "tools" / tool / "package.json").is_file(), tool
+
+
+def test_delta_job_worker_and_owner_wiring() -> None:
+	job = _ci()["jobs"][DELTA_JOB]
+	assert job["outputs"]["worker_tests"] == "${{ steps.main_delta_select.outputs.worker_tests }}"
+	assert job["outputs"]["delta_owner_jobs"] == "${{ steps.main_delta_select.outputs.delta_owner_jobs }}"
+	names = [step.get("name") for step in job["steps"]]
+	steps = {step.get("name"): step for step in job["steps"]}
+	select = steps["Select the delta tests"]
+	assert select["env"]["MAIN_PUSH_DELTA_SHARDED_FILES_ENABLED"] == "${{ vars.MAIN_PUSH_DELTA_SHARDED_FILES_ENABLED || 'true' }}"
+	assert select["env"]["CI_MAIN_DELTA_ROUTING_SUPPORTED"] == "true"
+	worker_if = "steps.main_delta_select.outputs.full_required == 'false' && steps.main_delta_select.outputs.worker_tests == 'true'"
+	node = steps["Set up Node 22 for the delta Worker tests"]
+	assert node["if"] == worker_if
+	assert node["uses"].startswith("actions/setup-node@") and node["with"]["node-version"] == "22"
+	worker = steps["Run the delta Worker tests (vitest)"]
+	assert worker["id"] == "main_delta_worker"
+	assert worker["timeout-minutes"] == 8
+	assert worker["if"] == worker_if
+	assert worker["run"] == "bash scripts/ci_main_delta.sh run-worker-tests"
+	assert worker["env"] == {
+		"CI_MAIN_DELTA_HEAD_SHA": "${{ github.sha }}",
+		"CI_MAIN_DELTA_WORKER_TOOLS": "${{ steps.main_delta_select.outputs.worker_tools }}",
+	}
+	# Select, then Node, then the Worker tests, then run-tests.
+	order = [names.index(n) for n in ("Select the delta tests", "Set up Node 22 for the delta Worker tests",
+		"Run the delta Worker tests (vitest)", "Run the delta tests")]
+	assert order == sorted(order)
+	# Only the select step gets a token.
+	for name in ("Set up Node 22 for the delta Worker tests", "Run the delta Worker tests (vitest)"):
+		assert "GH_TOKEN" not in steps[name].get("env", {}) and "secrets." not in json.dumps(steps[name])
+
+
+@pytest.mark.parametrize(
+	("owner_jobs", "results", "shard_count", "shards", "passes"),
+	[
+		# Today's behaviour: no owner job, every gated skip accepted.
+		("none", {}, "0", "skipped", True),
+		# A listed owner must succeed; the other six may skip.
+		(",orchestrate-poll,", {"orchestrate-poll": "success"}, "0", "skipped", True),
+		(",orchestrate-poll,", {}, "0", "skipped", False),
+		(",orchestrate-poll,", {"orchestrate-poll": "failure"}, "0", "skipped", False),
+		(",orchestrate-poll,tests-system-python,", {"orchestrate-poll": "success", "tests-system-python": "success"}, "0", "skipped", True),
+		(",orchestrate-poll,tests-system-python,", {"orchestrate-poll": "success"}, "0", "skipped", False),
+		# Owner jobs together with delta shards.
+		(",tests-heal-plan-and-validation,", {"tests-heal-plan-and-validation": "success"}, "3", "success", True),
+		(",tests-heal-plan-and-validation,", {"tests-heal-plan-and-validation": "success"}, "3", "skipped", False),
+		# Missing, empty, malformed or unknown values fail closed.
+		(None, {}, "0", "skipped", False),
+		("", {}, "0", "skipped", False),
+		("orchestrate-poll", {"orchestrate-poll": "success"}, "0", "skipped", False),
+		(",static-checks,", {}, "0", "skipped", False),
+		(",unknown-job,", {}, "0", "skipped", False),
+		(",orchestrate-poll,,", {"orchestrate-poll": "success"}, "0", "skipped", False),
+	],
+)
+def test_aggregate_owner_job_matrix(owner_jobs: str | None, results: dict, shard_count: str, shards: str, passes: bool) -> None:
+	needs = _needs("skipped", "success", "false", shard_count=shard_count, shards=shards, owner_jobs=owner_jobs, results=results)
+	proc = _aggregate(needs, delta_requested="true")
+	assert (proc.returncode == 0) is passes, proc.stdout + proc.stderr
+	if owner_jobs and owner_jobs.startswith(",orchestrate-poll,") and passes is False and owner_jobs.count(",") == 2:
+		assert "orchestrate-poll" in proc.stdout
+
+
+def test_aggregate_owner_jobs_are_ignored_when_the_full_suite_ran() -> None:
+	# full_required=true: every gated job must succeed anyway.
+	proc = _aggregate(_needs("success", "success", "true", owner_jobs=None), delta_requested="true")
+	assert proc.returncode == 0, proc.stdout + proc.stderr

@@ -81,6 +81,8 @@ env:
   # waiting.
   AI_ENGINE_FALLBACK_POLICY: 'always'
   CLAUDE_POOL_CAPACITY_WAIT_ENABLED: 'false'
+  # Agent web fetch (Refs #10805, P2): WebFetch through the host web-broker for non-security Claude roles; false turns it off.
+  WEB_EGRESS_FETCH_ENABLED: ${{ vars.WEB_EGRESS_FETCH_ENABLED || 'true' }}
   AI_ENGINE: ${{ vars.AI_ENGINE || '' }}
   AI_ENGINE_IMPLEMENT: ${{ vars.AI_ENGINE_IMPLEMENT || '' }}
   AI_ENGINE_ALERT_BREAK_GLASS_REVIEWER: ${{ vars.AI_ENGINE_ALERT_BREAK_GLASS_REVIEWER || '' }}
@@ -255,6 +257,11 @@ jobs:
           TG_ADMIN_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID }}
         run: bash scripts/alert_self_fix.sh escalate
 
+      - name: Upload web egress records
+        if: always()
+        continue-on-error: true
+        uses: ./.github/actions/upload-web-egress-records
+
   break-glass:
     if: github.event_name == 'schedule' && vars.ALERT_TRIAGE_BREAK_GLASS_ENABLED == 'true'
     runs-on: ubuntu-26.04
@@ -364,3 +371,8 @@ jobs:
           TG_BOT_SECRET: ${{ secrets.TG_BOT_SECRET }}
           TG_ADMIN_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID }}
         run: bash scripts/alert_self_fix_break_glass.sh post
+
+      - name: Upload web egress records
+        if: always()
+        continue-on-error: true
+        uses: ./.github/actions/upload-web-egress-records

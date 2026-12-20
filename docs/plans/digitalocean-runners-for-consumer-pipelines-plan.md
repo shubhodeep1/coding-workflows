@@ -51,7 +51,7 @@ Consumer repositories run the AI pipeline's reusable workflows on GitHub-hosted 
 ## Non-goals
 
 - Moving `coding-workflows`' own jobs, including `ci.yml` and the release workflows, off GitHub-hosted runners (D15, Q24 C: never).
-- Jobs defined directly in consumer wrapper templates (`workflow-templates/ai-implement.yml`, `ai-plan.yml`, `ai-review.yml`: 5 small gate and sweep jobs). These are not reusable-workflow jobs (Q3), and droplet boot time would outweigh their sub-minute run time.
+- Jobs defined directly in consumer wrapper templates (`workflow-templates/ai-implement.yml`, `ai-plan.yml`, `ai-review.yml`: 5 small gate and sweep jobs). These are not reusable-workflow jobs (Q3), and droplet boot time would outweigh their sub-minute run time. (Update, #11508: the two hourly `ai-review.yml` sweep jobs moved to the switch once the warm pool removed the boot wait; the other three stay hosted.)
 - Consumers' own CI workflows, which this repository does not manage.
 - Automatic fallback to GitHub-hosted runners when the fleet fails (Q14 B). This is recorded as future work. The rollback in this plan is unsetting the variable.
 - A prebuilt droplet snapshot (Q4). This becomes a later plan, only if boot overhead proves too high.
@@ -156,6 +156,8 @@ User answers, 2026-11-18.
 - **Why:** the account already runs other droplets. A compromised job on a runner in the default VPC could reach them over private IPs.
 
 ### D15 — coding-workflows itself (Q24 C)
+
+> **Superseded by Q152 A for ci.yml test jobs (Refs #11421).** A same-repository final CI's read-only test jobs may run on the per-run `do-runner-ci-<run id>` label while `CI_SELF_HOSTED_ENABLED` is true. The scaler serves the label only with `RUNNER_SCALER_CI_REPO` set. Everything else below still holds: the release workflows, the reusable workflows' own runs and the consumer `do-runner` label exclusion.
 
 - **Chosen:** coding-workflows never moves to the droplet fleet. Its `ci.yml`, release workflows and its own runs of the reusable workflows stay on GitHub-hosted runners. The `runs-on` expression excludes this repository by `github.repository` (so its jobs never request `do-runner`, whatever the variable says), and the scaler's `config.py` drops it from `RUNNER_SCALER_REPOS` at load with a `reason=self_repo_excluded` log line, even if it is listed.
 - **Alternatives considered:** moving it after 7 days of consumer use; moving it now in a Phase 3.

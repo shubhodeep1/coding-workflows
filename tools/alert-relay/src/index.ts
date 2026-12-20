@@ -36,6 +36,16 @@
  *    the Durable Object (rate_limited).
  * The INBOX_GITHUB_TOKEN secret must also be set (inbox_unconfigured).
  *
+ * Telegram reader routes (#11431): `POST /reader/capture`,
+ * `GET /reader/cursor?bot=<id>` and `POST /reader/cursor`, authenticated with
+ * `Authorization: Bearer <ALERT_READER_TOKEN>` (compared in constant time; an
+ * unset token refuses every request with 503). A capture builds an
+ * alert_inbox.v2 record with `seen_by: "reader"`; the AlertBuffer matches it
+ * on (telegram_bot_id, sha256("<date>\n<text>")) against the relay's own
+ * captures, whose dedup key comes from Telegram's answer (`result.date`,
+ * `result.text`). A miss logs `ALERT_RELAY outcome=reader_only bot=<id>`.
+ * Reader responses are JSON and never carry X-Alert-Relay.
+ *
  * Privacy: the bot token, URL path, chat id, request and message bodies are
  * never logged, and the record is built from an explicit allow-list of fields
  * (never the token or chat id). Log lines carry fixed tokens, the bot id and
@@ -71,6 +81,12 @@ export interface Env {
 	REGISTRY_URL?: string;
 	SELF_REPO?: string;
 	FLUSH_SECONDS?: string;
+	/** Shared secret of the /reader/* routes; unset means they refuse every request (503). Never logged. */
+	ALERT_READER_TOKEN?: string;
+	/** Read by the AlertBuffer Durable Object (reader captures per bot per minute, default 120). */
+	READER_CAPTURE_PER_BOT_PER_MIN?: string;
+	/** Read by the AlertBuffer Durable Object (dedup retention in hours, default 72, at least 61). */
+	READER_DEDUP_RETENTION_HOURS?: string;
 	ALERT_BUFFER?: AlertBufferNamespace;
 }
 
@@ -116,9 +132,24 @@ export const BOT_ID_RE = /^\d{1,20}$/;
 export const CHAT_ID_RE = /^(0|-?[1-9]\d{0,19})$/;
 /** The Durable Object answers 429 when the bot is over its per-minute capture limit. */
 export const BUFFER_RATE_LIMITED_STATUS = 429;
+/** The `app` of reader-only records; their `source_repo` is "" (the reader cannot know it). */
+export const READER_SOURCE_APP = "telegram-reader";
+export const READER_ROUTE_PREFIX = "/reader/";
+export const READER_CAPTURE_ROUTE = "/reader/capture";
+export const READER_CURSOR_ROUTE = "/reader/cursor";
+export const READER_MAX_BODY_BYTES = 64 * 1024;
+/** Telegram caps a message at 4,096 characters, at most 16 KiB of UTF-8. */
+export const READER_MAX_TEXT_BYTES = 16 * 1024;
+/** Oldest accepted message date (seconds before now) and largest clock skew ahead. */
+export const READER_MAX_AGE_SECONDS = 30 * 24 * 3600;
+export const READER_MAX_SKEW_SECONDS = 300;
+export const BUFFER_READER_CAPTURE_URL = "https://alert-buffer/reader/capture";
+export const BUFFER_READER_CURSOR_URL = "https://alert-buffer/reader/cursor";
 
 export type Level = (typeof LEVELS)[number];
 export type LevelSource = "header" | "text" | "default";
+/** Who saw the alert: the relay on send, the reader in the owner's chat, or both. A missing field (older records) means relay. */
+export type SeenBy = "relay" | "reader" | "relay+reader";
 
 const ROUTE_RE = /^\/bot([0-9]{1,20}):[A-Za-z0-9_-]{20,128}\/sendMessage$/;
 const SOURCE_RE = /^([A-Za-z0-9_.-]{1,100})\/([A-Za-z0-9_.-]{1,100})(?:\/([A-Za-z0-9_.-]{1,64}))?$/;
@@ -142,6 +173,7 @@ export interface AlertRecord {
 	message: string;
 	telegram_bot_id: string;
 	telegram_message_id: number | null;
+	seen_by: SeenBy;
 }
 
 export interface AlertSource {
@@ -384,6 +416,8 @@ export interface RecordInput {
 	text: string;
 	botId: string;
 	messageId: unknown;
+	/** Defaults to "relay". */
+	seenBy?: SeenBy;
 }
 
 /** Built from an explicit allow-list of fields; never the token, the chat id or any other request field. */
@@ -401,7 +435,49 @@ export function buildRecord(input: RecordInput): AlertRecord
 		message: truncateUtf8(input.text, MESSAGE_MAX_BYTES),
 		telegram_bot_id: input.botId,
 		telegram_message_id: Number.isSafeInteger(input.messageId) ? (input.messageId as number) : null,
+		seen_by: input.seenBy ?? "relay",
 	};
+}
+
+function toHex(buffer: ArrayBuffer): string
+{
+	return Array.from(new Uint8Array(buffer), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+/** Lower-case hex SHA-256 of "<dateUnix>\n<text>": the dedup key shared by the relay and reader paths. */
+export async function dedupKey(dateUnix: number, text: string): Promise<string>
+{
+	return toHex(await crypto.subtle.digest("SHA-256", encoder.encode(`${dateUnix}\n${text}`)));
+}
+
+/** `inbox/<YYYY>/<MM>/<DD>/<HH>/<epoch_ms>-reader-<bot_id>-<id8>.json` (UTC); matches the buffer's PATH_RE. */
+export function readerRecordPath(nowMs: number, botId: string, id: string): string
+{
+	return recordPath(nowMs, `reader/${botId}`, id);
+}
+
+/**
+ * Constant-time token check: the SHA-256 digests of both values are compared
+ * over all 32 bytes, so timing depends on neither the position of the first
+ * difference nor the token lengths. An unset or empty expected token never
+ * matches (fail closed).
+ */
+export async function readerTokenMatches(expected: string | null | undefined, presented: string | null | undefined): Promise<boolean>
+{
+	if (typeof expected !== "string" || expected === "" || typeof presented !== "string") {
+		return false;
+	}
+	const [left, right] = await Promise.all([
+		crypto.subtle.digest("SHA-256", encoder.encode(expected)),
+		crypto.subtle.digest("SHA-256", encoder.encode(presented)),
+	]);
+	const a = new Uint8Array(left);
+	const b = new Uint8Array(right);
+	let diff = 0;
+	for (let index = 0; index < 32; index++) {
+		diff |= a[index] ^ b[index];
+	}
+	return diff === 0;
 }
 
 /** `inbox/<YYYY>/<MM>/<DD>/<HH>/<epoch_ms>-<owner>-<repo>-<id8>.json` (UTC, owner/repo lower-cased). */
@@ -610,6 +686,13 @@ export function createHandler(deps: Deps): (request: Request, env: Env, ctx?: Re
 			messageId: result?.message_id,
 		});
 		const path = recordPath(nowMs, source.repo, id);
+		// Dedup key for the Telegram reader (#11431), from Telegram's answer so
+		// both paths hash the same rendered text; the request text only when
+		// the answer has none.
+		let captureDedupKey: string | undefined;
+		if (Number.isSafeInteger(result?.date)) {
+			captureDedupKey = await dedupKey(result?.date as number, typeof result?.text === "string" ? result.text : text);
+		}
 		let queued = false;
 		let rateLimited = false;
 		try {
@@ -617,7 +700,7 @@ export function createHandler(deps: Deps): (request: Request, env: Env, ctx?: Re
 			const response = await stub.fetch(BUFFER_APPEND_URL, {
 				method: "POST",
 				headers: { "content-type": "application/json" },
-				body: JSON.stringify({ path, record }),
+				body: JSON.stringify(captureDedupKey === undefined ? { path, record } : { path, record, dedup_key: captureDedupKey }),
 			});
 			queued = response.ok;
 			rateLimited = response.status === BUFFER_RATE_LIMITED_STATUS;
@@ -636,6 +719,168 @@ export function createHandler(deps: Deps): (request: Request, env: Env, ctx?: Re
 		deps.log(`ALERT_RELAY capture outcome=queued reason=none source=${repoKey} bot_id=${botId}`);
 	}
 
+	async function readBounded(request: Request): Promise<Uint8Array | null>
+	{
+		const declared = request.headers.get("content-length");
+		if (declared !== null && /^[0-9]+$/.test(declared.trim()) && Number(declared.trim()) > READER_MAX_BODY_BYTES) {
+			return null;
+		}
+		const bytes = new Uint8Array(await request.arrayBuffer());
+		return bytes.length > READER_MAX_BODY_BYTES ? null : bytes;
+	}
+
+	async function readJson(request: Request): Promise<{ status: number; body: Record<string, unknown> | null }>
+	{
+		let bytes: Uint8Array | null;
+		try {
+			bytes = await readBounded(request);
+		} catch {
+			return { status: 400, body: null };
+		}
+		if (bytes === null) {
+			return { status: 413, body: null };
+		}
+		try {
+			const parsed: unknown = JSON.parse(new TextDecoder().decode(bytes));
+			return isPlainObject(parsed) ? { status: 200, body: parsed } : { status: 400, body: null };
+		} catch {
+			return { status: 400, body: null };
+		}
+	}
+
+	/** The `/reader/*` routes of the Telegram reader (#11431). Never logs text, the token or the record. */
+	async function handleReader(request: Request, env: Env, url: URL): Promise<Response>
+	{
+		const reply = (status: number, body: unknown) => relayResponse(status, JSON.stringify(body), "application/json", false);
+		const refuse = (status: number, reason: string, botId?: string) => {
+			deps.log(`ALERT_RELAY reader outcome=refused reason=${reason}${botId === undefined ? "" : ` bot=${botId}`}`);
+			return reply(status, { ok: false, error: reason });
+		};
+		const isCapture = url.pathname === READER_CAPTURE_ROUTE && request.method === "POST";
+		const isCursor = url.pathname === READER_CURSOR_ROUTE && (request.method === "GET" || request.method === "POST");
+		if (!isCapture && !isCursor) {
+			return reply(404, { ok: false, error: "not_found" });
+		}
+		const expected = typeof env.ALERT_READER_TOKEN === "string" ? env.ALERT_READER_TOKEN.trim() : "";
+		if (expected === "") {
+			return refuse(503, "reader_unconfigured");
+		}
+		const authorization = request.headers.get("authorization") ?? "";
+		const bearer = /^Bearer[ ]+(\S+)\s*$/.exec(authorization);
+		if (!(await readerTokenMatches(expected, bearer ? bearer[1] : ""))) {
+			return refuse(401, "unauthorized");
+		}
+		const inboxToken = env.INBOX_GITHUB_TOKEN;
+		if (typeof inboxToken !== "string" || inboxToken.trim() === "") {
+			return refuse(503, "inbox_unconfigured");
+		}
+		const namespace = env.ALERT_BUFFER;
+		if (!namespace) {
+			return refuse(503, "buffer_unavailable");
+		}
+		const stub = namespace.get(namespace.idFromName(BUFFER_OBJECT));
+		const callBuffer = async (target: string, init: RequestInit): Promise<{ status: number; body: Record<string, unknown> | null } | null> => {
+			try {
+				const response = await stub.fetch(target, init);
+				let body: unknown = null;
+				try {
+					body = await response.json();
+				} catch {
+					body = null;
+				}
+				return { status: response.status, body: isPlainObject(body) ? body : null };
+			} catch {
+				return null;
+			}
+		};
+		if (isCursor) {
+			let answer: { status: number; body: Record<string, unknown> | null } | null;
+			if (request.method === "GET") {
+				const botId = url.searchParams.get("bot");
+				if (botId === null || !BOT_ID_RE.test(botId)) {
+					return refuse(400, "invalid_body");
+				}
+				answer = await callBuffer(`${BUFFER_READER_CURSOR_URL}?bot=${botId}`, { method: "GET" });
+			} else {
+				const { status, body } = await readJson(request);
+				if (body === null) {
+					return refuse(status, status === 413 ? "too_large" : "invalid_body");
+				}
+				const { bot_id: botId, message_id: messageId } = body;
+				if (typeof botId !== "string" || !BOT_ID_RE.test(botId) || typeof messageId !== "number" || !Number.isSafeInteger(messageId) || messageId <= 0) {
+					return refuse(400, "invalid_body");
+				}
+				answer = await callBuffer(BUFFER_READER_CURSOR_URL, {
+					method: "POST",
+					headers: { "content-type": "application/json" },
+					body: JSON.stringify({ bot_id: botId, message_id: messageId }),
+				});
+			}
+			if (answer === null || answer.status !== 200 || answer.body === null || !Number.isSafeInteger(answer.body.cursor)) {
+				return refuse(502, "buffer_error");
+			}
+			return reply(200, { ok: true, cursor: answer.body.cursor });
+		}
+		const { status, body } = await readJson(request);
+		if (body === null) {
+			return refuse(status, status === 413 ? "too_large" : "invalid_body");
+		}
+		const { bot_id: botId, message_id: messageId, date, text } = body;
+		const nowMs = deps.now();
+		const nowSeconds = Math.floor(nowMs / 1000);
+		if (
+			typeof botId !== "string" ||
+			!BOT_ID_RE.test(botId) ||
+			typeof messageId !== "number" ||
+			!Number.isSafeInteger(messageId) ||
+			messageId <= 0 ||
+			typeof date !== "number" ||
+			!Number.isSafeInteger(date) ||
+			date < nowSeconds - READER_MAX_AGE_SECONDS ||
+			date > nowSeconds + READER_MAX_SKEW_SECONDS ||
+			typeof text !== "string" ||
+			text === "" ||
+			encoder.encode(text).length > READER_MAX_TEXT_BYTES
+		) {
+			return refuse(400, "invalid_body");
+		}
+		const id = randomId();
+		const { level, level_source } = parseLevel(null, text);
+		// The reader's MTProto message id is not the bot-side id the watchdog's
+		// gap check reads, so telegram_message_id stays null.
+		const record = buildRecord({
+			id,
+			nowMs,
+			level,
+			levelSource: level_source,
+			source: { repo: "", app: READER_SOURCE_APP },
+			runUrl: "",
+			text,
+			botId,
+			messageId: null,
+			seenBy: "reader",
+		});
+		const answer = await callBuffer(BUFFER_READER_CAPTURE_URL, {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({ dedup_key: await dedupKey(date, text), path: readerRecordPath(nowMs, botId, id), record }),
+		});
+		if (answer !== null && answer.status === BUFFER_RATE_LIMITED_STATUS) {
+			return refuse(429, "rate_limited", botId);
+		}
+		const outcome = answer !== null && answer.body !== null ? answer.body.outcome : undefined;
+		if (answer !== null && answer.status === 202 && outcome === "reader_only") {
+			// The miss signal: only the reader saw this alert.
+			deps.log(`ALERT_RELAY outcome=reader_only bot=${botId}`);
+			return reply(202, { ok: true, outcome: "reader_only" });
+		}
+		if (answer !== null && answer.status === 200 && outcome === "duplicate") {
+			deps.log(`ALERT_RELAY reader outcome=duplicate bot=${botId}`);
+			return reply(200, { ok: true, outcome: "duplicate" });
+		}
+		return refuse(502, "buffer_error", botId);
+	}
+
 	return async function handle(request: Request, env: Env, ctx?: RelayContext): Promise<Response>
 	{
 		let url: URL;
@@ -643,6 +888,9 @@ export function createHandler(deps: Deps): (request: Request, env: Env, ctx?: Re
 			url = new URL(request.url);
 		} catch {
 			return relayError(404, "Not Found");
+		}
+		if (url.pathname.startsWith(READER_ROUTE_PREFIX)) {
+			return handleReader(request, env, url);
 		}
 		const route = request.method === "POST" ? ROUTE_RE.exec(url.pathname) : null;
 		if (!route) {

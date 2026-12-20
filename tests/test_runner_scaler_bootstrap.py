@@ -3,7 +3,10 @@
 
 from __future__ import annotations
 
+import os
 import re
+import subprocess
+import shutil
 
 import pytest
 from pathlib import Path
@@ -231,7 +234,8 @@ def test_boot_script_drops_privileges_with_runuser_not_sudo() -> None:
 	# Root's password is expired on droplets created without an SSH key, so
 	# sudo's PAM account check fails there; runuser does not run it.
 	assert "sudo -u" not in TEXT
-	assert TEXT.count('runuser -u "${RUNNER_USER}" --') == 12
+	# 13 since issue #11421 (ci_parity_check reads the runner user's open-file limit).
+	assert TEXT.count('runuser -u "${RUNNER_USER}" --') == 13
 
 
 def test_runner_user_can_install_global_npm_packages() -> None:
@@ -359,6 +363,8 @@ def test_rebake_workflow_pins_doctl_and_skips_without_a_token() -> None:
 	assert "secrets.RUNNER_REBAKE_DO_TOKEN" in workflow
 	assert "steps.token.outputs.present == 'true'" in workflow
 	assert "bash tools/runner_scaler/bootstrap/rebake.sh" in workflow
+	# Default-branch checkout: a dispatch on another branch must not run its scripts with secrets.
+	assert "ref: ${{ github.event.repository.default_branch || github.ref_name }}" in workflow
 
 
 def test_tool_cache_matches_github_hosted_runners_on_every_boot() -> None:
@@ -443,6 +449,18 @@ def test_env_gap_markers_skip_echoed_script_and_env_lines() -> None:
 	assert found["shared_library_missing"].startswith("python3: error while loading")
 
 
+def test_env_gap_markers_skip_pre_push_gate_report_lines() -> None:
+	gap = _env_gap()
+	log = "\n".join([
+		"2026-12-17T13:19:47.8250766Z - `tests/test_fantasy_helpers.py`: `tests/test_fantasy_helpers.py::test_x` (merge-base: `ModuleNotFoundError: No module named 'fantasy_position_reclass'`)",
+		"2026-12-17T13:20:00.0000000Z ModuleNotFoundError: No module named 'yaml'",
+	])
+	found = gap.markers_in(log)
+	assert set(found) == {"module_not_found"}
+	assert "yaml" in found["module_not_found"]
+	assert gap.markers_in(log.splitlines()[0]) == {}
+
+
 def test_env_gap_reports_only_droplet_only_markers() -> None:
 	from datetime import datetime, timedelta, timezone
 	gap = _env_gap()
@@ -494,11 +512,104 @@ def test_env_gap_reports_only_droplet_only_markers() -> None:
 	assert "Likely fix" in gap.telegram_text(summary)
 
 
+def test_env_gap_failure_classification(monkeypatch, capsys) -> None:
+	# Pins main()'s gate; merge resolution b33f48f once dropped the quiet-hour clause.
+	gap = _env_gap()
+	monkeypatch.setenv("GH_TOKEN", "t")
+	base = {"since": "x", "api_calls": 0, "gaps": [], "shared": [], "repos_failed": 0}
+	cases = [  # (jobs_scanned, repos_listed, jobs_found, errors, repos_failed) -> (rc, outcome)
+		((0, 1, 0, ["r run 1: jobs list failed"], 0), (0, "partial")),  # quiet hour
+		((3, 2, 3, ["r: list failed"], 1), (1, "error")),  # a repository not checked
+		((0, 0, 0, ["r: list failed"], 0), (1, "error")),  # nothing listed
+		((0, 1, 2, ["r job 1: log failed"], 0), (1, "error")),  # logs unreadable
+		((2, 1, 2, [], 0), (0, "clean")),
+	]
+	for (scanned, listed, found, errors, failed), (rc, outcome) in cases:
+		summary = dict(base, jobs_scanned=scanned, repos_listed=listed, jobs_found=found, errors=errors, repos_failed=failed)
+		monkeypatch.setattr(gap, "check", lambda *a, s=summary: s)
+		assert gap.main(["--repos", "o/r"]) == rc
+		assert f"outcome={outcome} " in capsys.readouterr().out
+
+
+def test_env_gap_repository_with_every_run_unread_fails() -> None:
+	from datetime import datetime, timedelta, timezone
+	gap = _env_gap()
+	now = datetime.now(timezone.utc)
+
+	class Fake:
+		calls = 0
+
+		def get_json(self, path):
+			if "/actions/runs?" in path:
+				return {"workflow_runs": [{"id": 1, "workflow_id": 9, "updated_at": now.strftime("%Y-%m-%dT%H:%M:%SZ")}]}
+			raise OSError("boom")
+
+	summary = gap.check(Fake(), ["o/r"], now - timedelta(minutes=70), 8)
+	assert summary["repos_failed"] == 1 and any("jobs list failed" in e for e in summary["errors"])
+	assert summary["repos_failed_names"] == ["o/r"] and summary["logs_failed"] == []
+
+
+def test_env_gap_gaps_with_failed_listing_alert_names_repo(monkeypatch, tmp_path) -> None:
+	# #11433: gaps plus a failed listing raised TypeError in telegram_text and exited 1.
+	import json
+	from datetime import datetime, timedelta, timezone
+	gap = _env_gap()
+	now = datetime.now(timezone.utc)
+	stamp = (now - timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+	class Fake:
+		calls = 0
+
+		def get_json(self, path):
+			if path.startswith("/repos/o/bad/"):
+				raise OSError("listing down")
+			if "/workflows/11/runs" in path:
+				return {"workflow_runs": []}
+			if path.endswith("/runs/100/jobs?per_page=100"):
+				return {"jobs": [{"id": 3, "name": "lint", "labels": ["do-runner"], "status": "completed", "conclusion": "failure",
+					"completed_at": stamp, "html_url": "https://x/3", "runner_name": "r"}]}
+			if "/actions/runs?" in path:
+				return {"workflow_runs": [{"id": 100, "workflow_id": 11, "name": "Lint", "updated_at": stamp}]}
+			raise AssertionError(path)
+
+		def job_log(self, repo, job_id):
+			return "2026-12-16T08:00:00Z bash: jq: command not found"
+
+	monkeypatch.setenv("GH_TOKEN", "t")
+	monkeypatch.setattr(gap, "Client", lambda token: Fake())
+	out, tg = tmp_path / "summary.json", tmp_path / "tg.txt"
+	assert gap.main(["--repos", "o/bad,o/r", "--output", str(out), "--telegram-output", str(tg)]) == 2
+	text = tg.read_text(encoding="utf-8")
+	assert "o/r / Lint / lint: command_not_found" in text
+	assert "Not scanned (listing failed): o/bad" in text.splitlines()
+	summary = json.loads(out.read_text(encoding="utf-8"))
+	assert summary["repos_failed"] == 1 and summary["repos_failed_names"] == ["o/bad"] and summary["logs_failed"] == []
+
+
+def test_env_gap_telegram_text_lists_failed_repos_and_logs() -> None:
+	gap = _env_gap()
+	entry = {"repo": "o/r", "workflow": "W", "job": "j", "marker": "eacces", "line": "EACCES", "droplet_job": "https://x/1", "hosted_job": None}
+	text = gap.telegram_text({"gaps": [entry], "repos_failed": 1, "repos_failed_names": ["o/bad"], "logs_failed": ["o/r job 7"]})
+	assert "Not scanned (listing failed): o/bad" in text
+	assert "Not scanned (log read failed): o/r job 7" in text
+	# A summary with only the count (no names) must not join an int.
+	assert "Not scanned (listing failed): 2 repository(ies)" in gap.telegram_text({"gaps": [entry], "repos_failed": 2})
+
+
+def test_env_gap_check_declares_each_accumulator_once() -> None:
+	import inspect
+	source = inspect.getsource(_env_gap().check)
+	assert len(re.findall(r"^\tbaseline_cache\b.*=", source, re.M)) == 1
+	assert len(re.findall(r"^\trepos_failed\b[^_].*=", source, re.M)) == 1
+
+
 def test_env_gap_workflow_runs_hourly_and_alerts() -> None:
 	workflow = (REPO_ROOT / ".github" / "workflows" / "runner-env-gap-check.yml").read_text(encoding="utf-8")
 	assert "cron: '41 * * * *'" in workflow
 	assert "python3 tools/runner_scaler/env_gap_check.py" in workflow
 	assert "secrets.GH_PAT" in workflow and "tg_send_msg" in workflow
+	# Default-branch checkout: a dispatch on another branch must not run its scan with GH_PAT.
+	assert "ref: ${{ github.event.repository.default_branch || github.ref_name }}" in workflow
 
 
 KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleKeyOnlyForTests0123456789abcdefABCD"
@@ -586,6 +697,133 @@ def test_droplet_keeps_only_its_own_repositorys_preloaded_clone(tmp_path) -> Non
 	assert prune("not-a-jit-config") == []
 
 
+def _boot_main_script(tmp_path: Path, baked: bool, create_cache: bool, rootless: bool = True) -> tuple[str, Path, Path]:
+	"""Run runner-boot.sh's real create_runner_user, configure_runner_env,
+	self_check and main under stubs (#11412): every boot path must leave a
+	runner-writable tool cache before run.sh, or fail the boot.
+
+	The docker compose and rootless checks are stubbed so the result does not
+	depend on the host image (#11481): `docker` is a shell function, and
+	`dockerd-rootless.sh` is an executable in a stub directory first on PATH
+	(left out when rootless is False, so the boot guard can be seen firing)."""
+	stub_bin = tmp_path / "stub-bin"
+	stub_bin.mkdir(parents=True, exist_ok=True)
+	if rootless:
+		rootless_stub = stub_bin / "dockerd-rootless.sh"
+		rootless_stub.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+		rootless_stub.chmod(0o755)
+	funcs = (
+		TEXT[TEXT.index("create_runner_user()\n{"):TEXT.index("wait_for_docker()\n{")]
+		+ TEXT[TEXT.index("self_check()\n{"):TEXT.index("jit_repo()\n{")]
+		+ TEXT[TEXT.index("main()\n{"):TEXT.rindex('main "$@"')]
+	)
+	root = tmp_path / "root"
+	for sub in ("etc/sudoers.d", "usr/local"):
+		(root / sub).mkdir(parents=True)
+	funcs = funcs.replace("/etc/sudoers.d/", f"{root}/etc/sudoers.d/").replace("/usr/local/", f"{root}/usr/local/")
+	funcs = funcs.replace("/tmp/runner-exit-diag.log", f"{tmp_path}/runner-exit-diag.log")
+	runner_dir = tmp_path / "runner"
+	runner_dir.mkdir()
+	cache = tmp_path / "hostedtoolcache"
+	log = tmp_path / "boot.log"
+	run_sh = runner_dir / "run.sh"
+	run_sh.write_text(f'#!/usr/bin/env bash\nif [ -d "{cache}" ] && [ -w "{cache}" ]; then echo "RUN cache_writable=1" >> "{log}"; else echo "RUN cache_writable=0" >> "{log}"; fi\n', encoding="utf-8")
+	run_sh.chmod(0o755)
+	stubs = "\n".join([
+		f'export PATH="{stub_bin}:$PATH"',
+		f'RUNNER_USER="$(id -un)"; RUNNER_DIR="{runner_dir}"; TOOL_CACHE_DIR="{cache}"',
+		f'SELF_CHECK_COMMANDS=(); MIN_FREE_DISK_GB=0; JIT_CONFIG="{"A" * 120}"; RUN_LOG="{tmp_path}/run.log"; BOOT_LOG="{log}"',
+		f'CREATE_CACHE={1 if create_cache else 0}; BAKED={1 if baked else 0}',
+		"for stub in console boot_report job_resources_report shutdown poweroff sync systemctl useradd usermod chown chgrp chmod prune_preloaded_repos check_toolcache_python wait_for_docker gh python3 bake_fingerprint id docker; do eval \"${stub}() { return 0; }\"; done",
+		"df() { printf 'Avail\\n50G\\n'; }",
+		'retry() { "$@"; }',
+		'install_packages() { echo "INSTALL packages" >> "${BOOT_LOG}"; }',
+		'install_gh() { echo "INSTALL gh" >> "${BOOT_LOG}"; }',
+		# main's fresh-boot path also runs `retry install_docker` (#11481).
+		'install_docker() { echo "INSTALL docker" >> "${BOOT_LOG}"; }',
+		'install_runner() { echo "INSTALL runner" >> "${BOOT_LOG}"; }',
+		'is_baked() { [ "${BAKED}" = 1 ]; }',
+		'fail_boot() { echo "FAIL $1" >> "${BOOT_LOG}"; exit 1; }',
+		# run.sh goes through bash so a noexec tmp_path (the offline pre-push
+		# container mounts /tmp noexec) still runs it.
+		r'runuser() { shift 3; [ "$1" = bash ] && [ "$2" = -c ] && set -- bash -c "${3/.\/run.sh/bash .\/run.sh}" "${@:4}"; "$@"; }',
+		'install() { [ "${CREATE_CACHE}" = 1 ] && command mkdir -p "${@: -1}"; return 0; }',
+	])
+	return f"{stubs}\n{funcs}\nmain\n", log, cache
+
+
+def _run_boot_main(tmp_path: Path, baked: bool, create_cache: bool, rootless: bool = True, path: str | None = None):
+	import subprocess
+	# Without an explicit PATH a host dockerd-rootless.sh would hide the guard (#11481).
+	assert rootless or path is not None, "rootless=False needs an explicit PATH"
+	script, log, cache = _boot_main_script(tmp_path, baked, create_cache, rootless=rootless)
+	if path is None:
+		result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=False)
+	else:
+		bash = shutil.which("bash")
+		assert bash is not None
+		result = subprocess.run([bash, "-c", script], capture_output=True, text=True, check=False, env={**os.environ, "PATH": path})
+	lines = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+	return result, lines, cache
+
+
+def test_baked_snapshot_boot_creates_tool_cache_before_the_runner_starts(tmp_path) -> None:
+	for baked in (True, False):
+		case = tmp_path / ("baked" if baked else "fresh")
+		case.mkdir()
+		result, lines, cache = _run_boot_main(case, baked=baked, create_cache=True)
+		assert result.returncode == 0, (baked, result.stderr, lines)
+		assert not [line for line in lines if line.startswith("FAIL")], lines
+		assert any(line.startswith("INSTALL") for line in lines) is (not baked), lines
+		assert cache.is_dir() and os.access(cache, os.W_OK)
+		env = (case / "runner" / ".env").read_text(encoding="utf-8").splitlines()
+		assert f"RUNNER_TOOL_CACHE={cache}" in env and f"AGENT_TOOLSDIRECTORY={cache}" in env
+		# run.sh saw the cache already in place and writable.
+		assert lines[-1] == "RUN cache_writable=1", lines
+
+
+def test_baked_snapshot_boot_fails_without_a_writable_tool_cache(tmp_path) -> None:
+	result, lines, cache = _run_boot_main(tmp_path, baked=True, create_cache=False)
+	assert result.returncode != 0
+	assert "FAIL tool_cache_unwritable" in lines, (lines, result.stderr)
+	assert not [line for line in lines if line.startswith("RUN")], lines
+	assert not cache.exists()
+	bake = TEXT[TEXT.index("bake()\n{"):TEXT.index("self_check()\n{")]
+	assert bake.index("\tself_check\n") < bake.index('bake_fingerprint > "${BAKE_MARKER}"')
+
+
+def _host_tool_path(tmp_path: Path) -> str:
+	"""A PATH holding only the host tools the boot harness runs, and no docker
+	binaries, so a test sees the harness ignore the host's docker install (#11481)."""
+	host_bin = tmp_path / "host-bin"
+	host_bin.mkdir()
+	for tool in ("bash", "id", "mkdir", "grep", "mv", "tail", "tr", "ls", "head", "rm"):
+		found = shutil.which(tool)
+		assert found is not None, tool
+		(host_bin / tool).symlink_to(found)
+	return str(host_bin)
+
+
+def test_boot_harness_does_not_read_the_host_docker_install(tmp_path) -> None:
+	# Nightly run 50208364522: ubuntu-latest 20261214.36.1 has no
+	# dockerd-rootless.sh, and the harness failed `docker_rootless_missing`.
+	for baked in (True, False):
+		case = tmp_path / ("baked" if baked else "fresh")
+		case.mkdir()
+		result, lines, _cache = _run_boot_main(case, baked=baked, create_cache=True, path=_host_tool_path(case))
+		assert "command not found" not in result.stderr, result.stderr
+		assert result.returncode == 0, (baked, result.stderr, lines)
+		assert not [line for line in lines if line.startswith("FAIL")], lines
+		assert lines[-1] == "RUN cache_writable=1", lines
+
+
+def test_boot_self_check_still_fails_without_rootless_docker(tmp_path) -> None:
+	result, lines, _cache = _run_boot_main(tmp_path, baked=True, create_cache=True, rootless=False, path=_host_tool_path(tmp_path))
+	assert result.returncode != 0
+	assert "FAIL docker_rootless_missing" in lines, (lines, result.stderr)
+	assert not [line for line in lines if line.startswith("RUN")], lines
+
+
 def test_runner_user_can_recreate_a_deleted_tool_cache() -> None:
 	# review_autofix's free-disk-space step deletes AGENT_TOOLSDIRECTORY with
 	# sudo; on droplets setup-node then failed `EACCES: mkdir /opt/hostedtoolcache`.
@@ -597,6 +835,92 @@ def test_runner_user_can_recreate_a_deleted_tool_cache() -> None:
 	assert "chmod 1775" not in env
 	check = TEXT[TEXT.index("self_check()\n{"):TEXT.index("main()\n{")]
 	assert 'test -w "${TOOL_CACHE_DIR%/*}" || fail_boot tool_cache_parent_unwritable' in check
+
+
+def test_ci_profile_placeholder_and_parity_check_only_under_the_ci_profile() -> None:
+	"""Issue #11421: a ci-profile droplet checks hosted ubuntu-26.04 parity before its runner starts."""
+	assert TEXT.count("__RUNNER_PROFILE__") == 1
+	assert 'RUNNER_PROFILE="__RUNNER_PROFILE__"' in TEXT
+	self_check = TEXT[TEXT.index("self_check()\n{"):TEXT.index("jit_repo()")]
+	assert 'if [ "${RUNNER_PROFILE}" = "ci" ]; then\n\t\tci_parity_check\n\tfi' in self_check
+	parity = TEXT[TEXT.index("ci_parity_check()\n{"):TEXT.index("self_check()\n{")]
+	for reason in ("ci_parity_python", "ci_parity_docker", "ci_parity_node", "ci_parity_node_toolcache", "ci_parity_locale", "ci_parity_nofile", "ci_parity_memory", "ci_parity_memory_available"):
+		assert f"fail_boot {reason}" in parity, reason
+	assert 'CI_PARITY_PYTHON_SERIES="3.14"' in TEXT
+	# Runtime checks change no bake content, so the snapshot fingerprint is unchanged.
+	fingerprint = TEXT[TEXT.index("bake_fingerprint()"):TEXT.index("is_baked()")]
+	assert "CI_PARITY" not in fingerprint and "RUNNER_PROFILE" not in fingerprint
+
+
+def test_ci_parity_check_fails_the_boot_on_a_mismatch() -> None:
+	import subprocess
+
+	parity = TEXT[TEXT.index("ci_parity_check()\n{"):TEXT.index("self_check()\n{")]
+	script = "\n".join([
+		'CI_PARITY_PYTHON_SERIES="0.1"', "CI_PARITY_MIN_NOFILE=1", "CI_PARITY_MIN_MEM_MB=1", 'RUNNER_USER="nobody"',
+		'fail_boot() { echo "FAIL $1"; exit 3; }', 'console() { echo "$*"; }',
+		parity, "ci_parity_check",
+	])
+	result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60)
+	assert result.returncode == 3 and "FAIL ci_parity_python" in result.stdout
+
+
+def test_baked_node_series_is_what_ci_yml_asks_setup_node_for() -> None:
+	"""Issue #11421: the routed ci.yml jobs find their Node in the tool cache, and the fingerprint covers it."""
+	workflow = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+	requested = set(re.findall(r'^\s+node-version:\s*"?([0-9]+)"?\s*$', workflow, re.M))
+	baked = set(re.search(r"^BAKE_NODE_SERIES=\(([^)]*)\)$", TEXT, re.M).group(1).split())
+	assert requested and requested == baked, (requested, baked)
+	prewarm = TEXT[TEXT.index("prewarm()\n{"):TEXT.index("bake()\n{")]
+	assert 'prewarm_node "${series}"' in prewarm
+	node = TEXT[TEXT.index("prewarm_node()\n{"):TEXT.index("check_toolcache_python()\n{")]
+	assert '"${TOOL_CACHE_DIR}/node/${version}/x64"' in node and 'touch "${dest}.complete"' in node
+	fingerprint = TEXT[TEXT.index("bake_fingerprint()"):TEXT.index("is_baked()")]
+	assert "BAKE_NODE_SERIES" in fingerprint and "BAKE_DOCKER_IMAGES" in fingerprint
+	assert 'CI_PARITY_NODE_SERIES="22"' in TEXT
+
+
+def _parity_run(tmp_path, *, node_version: str | None, min_avail_mb: int) -> "subprocess.CompletedProcess[str]":
+	import subprocess
+
+	cache = tmp_path / "toolcache"
+	if node_version is not None:
+		bin_dir = cache / "node" / node_version / "x64" / "bin"
+		bin_dir.mkdir(parents=True)
+		node = bin_dir / "node"
+		node.write_text(f"#!/bin/sh\necho v{node_version}\n", encoding="utf-8")
+		node.chmod(0o755)
+		(cache / "node" / node_version / "x64.complete").write_text("", encoding="utf-8")
+	parity = TEXT[TEXT.index("ci_parity_check()\n{"):TEXT.index("self_check()\n{")]
+	script = "\n".join([
+		# The boot script's own shell options: a pipeline that fails must not skip fail_boot.
+		"set -euo pipefail",
+		'CI_PARITY_PYTHON_SERIES="3.14"', 'CI_PARITY_NODE_SERIES="22"', "CI_PARITY_MIN_NOFILE=1", "CI_PARITY_MIN_MEM_MB=1",
+		f"CI_PARITY_MIN_AVAIL_MB={min_avail_mb}", f'TOOL_CACHE_DIR="{cache}"', 'RUNNER_USER="nobody"',
+		'fail_boot() { echo "FAIL $1"; exit 3; }', 'console() { echo "$*"; }',
+		"python3() { echo 3.14; }", "docker() { return 0; }", "node() { return 0; }", "locale() { echo C.utf8; }",
+		"runuser() { echo 1048576; }",
+		parity, "ci_parity_check",
+	])
+	return subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60)
+
+
+def test_ci_parity_check_requires_the_tool_cache_node_and_available_memory(tmp_path) -> None:
+	result = _parity_run(tmp_path / "missing", node_version=None, min_avail_mb=1)
+	assert result.returncode == 3 and "FAIL ci_parity_node_toolcache" in result.stdout, result.stdout + result.stderr
+	result = _parity_run(tmp_path / "wrong", node_version="20.1.0", min_avail_mb=1)
+	assert "FAIL ci_parity_node_toolcache" in result.stdout
+	import os
+
+	probe = tmp_path / "probe.sh"
+	probe.write_text("#!/bin/sh\n", encoding="utf-8")
+	probe.chmod(0o755)
+	if not os.access(probe, os.X_OK):
+		pytest.skip("tmp_path is mounted noexec: the fake tool-cache node cannot run")
+	result = _parity_run(tmp_path / "low", node_version="22.9.0", min_avail_mb=10**9)
+	assert result.returncode == 3 and "FAIL ci_parity_memory_available" in result.stdout, result.stdout + result.stderr
+	result = _parity_run(tmp_path / "ok", node_version="22.9.0", min_avail_mb=1)
+	assert result.returncode == 0 and "outcome=ci_parity_passed python=3.14 node=v22.9.0" in result.stdout, result.stdout + result.stderr
 
 
 def test_rebake_streams_the_bake_log_so_a_failed_bake_says_why() -> None:
@@ -623,3 +947,64 @@ def test_verify_accepts_cloud_inits_empty_authorized_keys_and_is_readable() -> N
 	assert "[ ! -s /root/.ssh/authorized_keys ] || fail_boot bake_key_left" in verify
 	assert "[ ! -e /root/.ssh/authorized_keys ]" not in verify
 	assert verify.index('chage -d "$(date +%F)" root') < verify.index("fail_boot()")
+
+
+def test_a_cancelled_jobs_unuploaded_log_pages_are_reported_before_power_off() -> None:
+	main = TEXT[TEXT.index("main()"):]
+	report = main.index("boot_report runner_exited job_log_unuploaded")
+	assert main.index('boot_report runner_exited "runner_exit_${rc}"') < report < main.index("shutdown -h now")
+	assert '"${RUNNER_DIR}"/_diag/pages/*.log' in main and "oom-kill" in main and "cat /tmp/runner-ps.log" in main
+	# The process snapshot runs beside the job, masks credentials and stops with it.
+	assert main.index('ps -u "${RUNNER_USER}" -o pid,etimes') < main.index("exec ./run.sh") < main.index('kill "${ps_watch}"')
+	assert "--jitconfig <redacted>" in main and "{32,}/<redacted>/g" in main
+
+
+def test_each_job_reports_its_memory_and_cpu_for_droplet_sizing() -> None:
+	main = TEXT[TEXT.index("main()"):]
+	assert main.index("/tmp/runner-usage.log") < main.index("exec ./run.sh") < main.index('kill "${ps_watch}" "${usage_watch}"')
+	# The samplers hold no stdout or stderr of the boot script, and their sleeps die with them.
+	assert "done ) > /dev/null 2>&1 &" in main and "done >> /tmp/runner-usage.log ) 2> /dev/null &" in main
+	assert main.index('pkill -P "${usage_watch}"') < main.index('kill "${ps_watch}" "${usage_watch}"')
+	assert main.index('boot_report runner_exited "runner_exit_${rc}"') < main.index("job_resources_report ||") < main.index("shutdown -h now")
+	report = TEXT[TEXT.index("job_resources_report()"):TEXT.index("main()")]
+	assert "Running job: " in report and "boot_report runner_exited job_resources" in report
+	assert "asort(" not in report.replace("no asort()", "")  # Ubuntu's awk is mawk
+
+
+def test_size_labels_parse_and_reject_bad_entries() -> None:
+	lines: list[tuple[str, dict]] = []
+	config = from_env(
+		{"RUNNER_SCALER_SIZE_LABELS": "do-runner-4gb=s-2vcpu-4gb, do-runner-16gb=s-8vcpu-16gb,other-4gb=s-2vcpu-4gb,do-runner-ci-1=s-1vcpu-1gb,do-runner-4gb=s-1vcpu-2gb,do-runner-x=Bad_Size"},
+		lambda outcome, **fields: lines.append((outcome, fields)),
+	)
+	assert config.size_labels == (("do-runner-4gb", "s-2vcpu-4gb"), ("do-runner-16gb", "s-8vcpu-16gb"))
+	skipped = [fields["entry"] for outcome, fields in lines if outcome == "config_invalid" and fields["key"] == "RUNNER_SCALER_SIZE_LABELS"]
+	assert skipped == ["other-4gb=s-2vcpu-4gb", "do-runner-ci-1=s-1vcpu-1gb", "do-runner-4gb=s-1vcpu-2gb", "do-runner-x=Bad_Size"]
+	assert from_env({}).size_labels == ()
+
+
+def test_rebake_bakes_on_the_bake_size_when_the_app_sets_one() -> None:
+	rebake = (Path(__file__).resolve().parents[1] / "tools/runner_scaler/bootstrap/rebake.sh").read_text(encoding="utf-8")
+	main = rebake[rebake.index("main()"):]
+	assert main.index("spec_field RUNNER_SCALER_BAKE_SIZE") < main.index('SIZE="${bake_size:-${SIZE}}"') < main.index('log "ref=${ref}')
+
+
+def test_env_gap_counts_size_label_jobs_as_droplet_jobs() -> None:
+	gap = _env_gap()
+	assert gap.is_droplet({"labels": ["do-runner"]}) and gap.is_droplet({"labels": ["do-runner-4gb"]}) and gap.is_droplet({"labels": ["do-runner-16gb"]})
+	assert not gap.is_droplet({"labels": ["do-runner-ci-123"]}) and not gap.is_droplet({"labels": ["ubuntu-latest"]}) and not gap.is_droplet({})
+
+
+def test_the_job_tail_report_keeps_the_kernel_memory_and_page_lines_in_its_4000_bytes() -> None:
+	main = TEXT[TEXT.index("main()"):]
+	block = main[main.index('if [ -n "${job_pages}" ]; then'):main.index("boot_report runner_exited job_log_unuploaded")]
+	# The capped snapshot comes first, so boot_report's last-4000-byte cut keeps the rest.
+	assert "cat /tmp/runner-ps.log 2> /dev/null | head -c 1200" in block
+	assert block.index("head -c 1200") < block.index("dmesg") < block.index("free -m") < block.index('tail -n 8 "${job_pages}"')
+	# The token mask runs before the 160-column cut.
+	assert main.index("s/[A-Za-z0-9+") < main.index("| cut -c1-160")
+	# Byte caps hold the budget whatever `cut -c` counts, and keep the newest bytes.
+	assert "| cut -c1-200 | tail -c 1005" in block and 'tail -n 8 "${job_pages}" | cut -c1-200 | tail -c 1608' in block
+	assert "head -c 1005" not in block and "head -c 1608" not in block
+	# The 1200-byte cap keeps the top CPU users and the youngest runner processes.
+	assert main.index("--sort=-pcpu | head -n 5") < main.index("--sort=etimes | head -n 18")

@@ -186,6 +186,37 @@ def test_plan_prompt_blocks_work_delivered_by_an_open_pr() -> None:
 	assert "emit `PLAN_SELF_CHECK: BLOCKER: work is already on the planning ref; nothing to implement` and end with `STATUS: NOT_CLEAR`" in runner
 
 
+def test_plan_prompt_answered_no_work_decision_marker() -> None:
+	# Issue #11134: an answered "build nothing, close as not planned" decision
+	# emits one PLAN_OUTCOME line that the plan workflow verifies and closes on.
+	expected = (
+		"`PLAN_OUTCOME: not_planned question=Q<n> option=<LETTER> reason=<one line>`",
+		"`PLAN_SELF_CHECK: BLOCKER: answered decision is to build nothing; close as not planned`",
+		"Emit `PLAN_OUTCOME:` only once, on one line, and never for any other reason.",
+	)
+	for prompt_path in (PROMPT_PLAN, REPO_ROOT / "prompts" / "_templates" / "mode-plan.txt"):
+		plan_prompt = _read(prompt_path)
+		assert "- Answered no-work decision: when a resolved clarification answer chose an option whose effect is to build nothing and close this issue as not planned" in plan_prompt
+		for text in expected:
+			assert text in plan_prompt, (prompt_path, text)
+	runner = " ".join(_read(PLAN_RUNNER).split())
+	assert "- Answered no-work decision: when a resolved clarification answer chose an option whose effect is to build nothing and close this issue as not planned" in runner
+	for text in expected:
+		assert text in runner, text
+
+
+def test_not_planned_marker_routes_to_blocked() -> None:
+	parsed_output = _sanitize_plan_output(
+		"PLAN_OUTCOME: not_planned question=Q1 option=A reason=owner decided\n"
+		"PLAN_SELF_CHECK: BLOCKER: answered decision is to build nothing; close as not planned\n"
+		"STATUS: NOT_CLEAR\n"
+	)
+	assert "PLAN_OUTCOME: not_planned question=Q1 option=A" in parsed_output
+	assert _needs_clarification(parsed_output, self_check_gate_enabled=True) is False
+	assert _self_check_blocker_routes_to_blocked(parsed_output, self_check_gate_enabled=True) is True
+	assert _first_self_check_blocker_reason(parsed_output) == "answered decision is to build nothing; close as not planned"
+
+
 def test_open_pr_blocker_routes_to_blocked() -> None:
 	parsed_output = _sanitize_plan_output(
 		"Implementation Plan\n"
@@ -1232,12 +1263,17 @@ def test_route_scope_block_step_sits_before_the_handler_with_the_same_if() -> No
 	# step and the handler; the handler skips when the verify closed the issue.
 	verify = _plan_step_block("Verify nothing-to-implement block")
 	assert wf[wf.index(route) + len(route):].startswith("\n      - name: Verify nothing-to-implement block\n")
-	assert wf[wf.index(verify) + len(verify):].startswith("\n      - name: Handle blocked planning output\n")
+	# Issue #11134: "Close answered not-planned decision" sits between the
+	# verify step and the handler; the handler skips when it closed the issue.
+	not_planned = _plan_step_block("Close answered not-planned decision")
+	assert wf[wf.index(verify) + len(verify):].startswith("\n      - name: Close answered not-planned decision\n")
+	assert wf[wf.index(not_planned) + len(not_planned):].startswith("\n      - name: Handle blocked planning output\n")
 	condition = "        if: env.SKIP_PLAN != 'true' && steps.parse_plan.outputs.blocked == 'true'\n"
 	assert condition in route and condition in verify
 	assert (
 		"        if: env.SKIP_PLAN != 'true' && steps.parse_plan.outputs.blocked == 'true'"
-		" && steps.nothing_to_implement_verify.outputs.outcome != 'closed'\n"
+		" && steps.nothing_to_implement_verify.outputs.outcome != 'closed'"
+		" && steps.not_planned_decision.outputs.outcome != 'closed'\n"
 	) in handler
 	assert "        id: route_scope_block\n" in route
 	assert "          PLAN_SCOPE_BLOCK_ROUTING_ENABLED: ${{ vars.PLAN_SCOPE_BLOCK_ROUTING_ENABLED || 'true' }}\n" in route
@@ -1497,14 +1533,18 @@ PARK_STUBS = {
 	"tg_helpers.sh": 'tg_send_tracked() { echo "tg $3 $2" | head -1 >> "${STUB_LOG}"; }\n',
 	"dependency_wait_resume.py": (
 		"import json, os, sys\n"
-		"open(os.environ['STUB_LOG'], 'a').write('park ' + ' '.join(sys.argv[1:]) + '\\n')\n"
-		"print(json.dumps({'status': os.environ['STUB_PARK_STATUS'], 'target': 'pr:owner/repo#7'}))\n"
+		"if sys.argv[1] == 'requeue-resolved':\n"
+		"\topen(os.environ['STUB_LOG'], 'a').write('requeue ' + ' '.join(sys.argv[1:]) + '\\n')\n"
+		"\tprint(json.dumps({'status': os.environ['STUB_REQUEUE_STATUS'], 'target': 'pr:owner/repo#7', 'command': 'answer'}))\n"
+		"else:\n"
+		"\topen(os.environ['STUB_LOG'], 'a').write('park ' + ' '.join(sys.argv[1:]) + '\\n')\n"
+		"\tprint(json.dumps({'status': os.environ['STUB_PARK_STATUS'], 'target': 'pr:owner/repo#7'}))\n"
 	),
 }
 HANDLER_STEPS = ((CLARIFY_WF, "Handle blocked clarification output", "clarify"), (PLAN_WF, "Handle blocked planning output", "plan"))
 
 
-def _run_handler(tmp: Path, workflow: Path, step: str, *, status: str, waiting: str = "true") -> list[str]:
+def _run_handler(tmp: Path, workflow: Path, step: str, *, status: str, waiting: str = "true", requeue: str = "error") -> list[str]:
 	bundle = tmp / "bundle"
 	bundle.mkdir()
 	for name, text in PARK_STUBS.items():
@@ -1512,7 +1552,7 @@ def _run_handler(tmp: Path, workflow: Path, step: str, *, status: str, waiting: 
 	(tmp / "rt").mkdir()
 	env = {
 		"PATH": "/usr/bin:/bin", "HOME": str(tmp), "SUPPORT_SCRIPTS_DIR": str(bundle), "RUNTIME_DIR": str(tmp / "rt"),
-		"STUB_LOG": str(tmp / "log"), "STUB_PARK_STATUS": status, "ISSUE_NUMBER": "5", "ISSUE_URL": "https://github.com/owner/repo/issues/5",
+		"STUB_LOG": str(tmp / "log"), "STUB_PARK_STATUS": status, "STUB_REQUEUE_STATUS": requeue, "ISSUE_NUMBER": "5", "ISSUE_URL": "https://github.com/owner/repo/issues/5",
 		"BLOCKED_REASON": "WAITING: pr:owner/repo#7", "WAITING_PARSED": waiting, "WAITING_KIND": "pr",
 		"WAITING_REPO": "owner/repo", "WAITING_NUMBER": "7", "PLAN_COMMENT_FILE": str(tmp / "rt" / "plan_comment.md"),
 	}
@@ -1540,10 +1580,50 @@ def test_blocked_handlers_park_a_wait_and_fall_back_to_blocked() -> None:
 			fallback = _run_handler(Path(td), workflow, step, status="already_resolved")
 		assert "ensure_label_exists ai:blocked owner/repo" in fallback
 		assert any("--add-label ai:blocked" in line for line in fallback)
-		assert any("(dependency wait not parked: already_resolved)" in line for line in fallback if line.startswith("tg "))
+		assert any("(dependency wait not parked: already_resolved, requeue=error)" in line for line in fallback if line.startswith("tg "))
+		with tempfile.TemporaryDirectory() as td:
+			other = _run_handler(Path(td), workflow, step, status="read_failed", requeue="resumed")
+		# Only already_resolved requeues; every other park status keeps today's path.
+		assert not any(line.startswith("requeue ") for line in other)
+		assert any("(dependency wait not parked: read_failed)" in line for line in other if line.startswith("tg "))
 		with tempfile.TemporaryDirectory() as td:
 			plain = _run_handler(Path(td), workflow, step, status="parked", waiting="false")
 		assert not any(line.startswith("park ") for line in plain) and "ensure_label_exists ai:blocked owner/repo" in plain
+
+
+def test_blocked_handlers_requeue_an_already_resolved_wait_once() -> None:
+	# Issue #11079: an already-resolved WAITING target goes on through the helper's
+	# requeue-resolved, and only a repeat or a failure reaches ai:blocked.
+	for workflow, step, phase in HANDLER_STEPS:
+		text = _step_text(workflow, step)
+		assert text.index('= "parked" ]') < text.index("requeue-resolved --repo") < text.index("dependency wait not parked:")
+		with tempfile.TemporaryDirectory() as td:
+			resumed = _run_handler(Path(td), workflow, step, status="already_resolved", requeue="resumed")
+		requeue_lines = [line for line in resumed if line.startswith("requeue ")]
+		assert len(requeue_lines) == 1, resumed
+		assert requeue_lines[0] == (
+			f"requeue requeue-resolved --repo owner/repo --issue-number 5 --kind pr --target-repo owner/repo --number 7 --phase {phase}"
+		)
+		assert not any("ai:blocked" in line for line in resumed), resumed
+		assert not any(line.startswith("tg ") for line in resumed), resumed
+		with tempfile.TemporaryDirectory() as td:
+			reclarified = _run_handler(Path(td), workflow, step, status="already_resolved", requeue="reclarified")
+		assert not any("ai:blocked" in line for line in reclarified) and not any(line.startswith("tg ") for line in reclarified)
+		with tempfile.TemporaryDirectory() as td:
+			repeat = _run_handler(Path(td), workflow, step, status="already_resolved", requeue="repeat")
+		assert "ensure_label_exists ai:blocked owner/repo" in repeat
+		assert any("--add-label ai:blocked" in line for line in repeat)
+		assert any(
+			"(dependency wait not parked: already_resolved, reason=already_resolved_repeat)" in line
+			for line in repeat if line.startswith("tg ")
+		), repeat
+		with tempfile.TemporaryDirectory() as td:
+			failed = _run_handler(Path(td), workflow, step, status="already_resolved", requeue="read_failed")
+		assert any("--add-label ai:blocked" in line for line in failed)
+		assert any("(dependency wait not parked: already_resolved, requeue=read_failed)" in line for line in failed if line.startswith("tg "))
+		with tempfile.TemporaryDirectory() as td:
+			parked = _run_handler(Path(td), workflow, step, status="parked", requeue="resumed")
+		assert not any(line.startswith("requeue ") for line in parked)
 
 
 def test_waiting_helper_is_optional_for_clarify_and_plan_staging() -> None:

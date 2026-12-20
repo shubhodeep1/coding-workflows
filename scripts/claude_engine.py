@@ -26,9 +26,12 @@ stdout, diagnostics to stderr):
   * ``tier-gates [--config F]`` — ``core=<g> standard=<g> utility=<g>``, the
     capacity tier gates the pool step applies.
   * ``settings --checkout DIR --out FILE [--profile P] [--allow-workflow-edits]
-    [--web-search]`` — render ``scripts/claude_settings.json.tmpl`` (the P5
-    permission policy) for one run; ``--web-search`` allows WebSearch in the
-    ``read`` profile.
+    [--web-search] [--web-fetch]`` — render ``scripts/claude_settings.json.tmpl``
+    (the P5 permission policy) for one run; ``--web-search`` allows WebSearch
+    and ``--web-fetch`` allows WebFetch in the ``read`` profile.
+  * ``web-fetch-allowed --role R`` — ``true`` when role R may use WebFetch
+    through the web-broker (Refs #10805, P2), else ``false`` (security roles,
+    unknown roles); always exit 0, fails closed.
   * ``trust --workdir DIR [--home H]`` — mark DIR trusted in ``~/.claude.json``
     (spike S10: until then the CLI ignores ``permissions.allow``).
   * ``support-file --name config|template|guard-hook`` — the path of a trusted
@@ -37,8 +40,8 @@ stdout, diagnostics to stderr):
     stream-json transcript to ``O`` and print the run's usage line (the
     ``result`` event without its text) for ``cost_audit.py``.
   * ``classify --transcript T [--exit-code N]`` — ``success``,
-    ``auth_failed``, ``usage_limit``, ``crashed`` or ``timeout``, with a
-    reason (spike evidence S7, S15).
+    ``auth_failed``, ``usage_limit``, ``crashed``, ``timeout`` or
+    ``prompt_too_long`` (issue #11177), with a reason (spike evidence S7, S15).
   * ``inspect --transcript T`` — the start-up input tokens and every tool call
     with its denial status, for the smoke run's context and P5 gates.
   * ``probe-parse --account A [--exit-code N] < transcript`` — one Haiku
@@ -75,7 +78,11 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 ENGINES: tuple[str, ...] = ("codex", "claude")
 PROFILES: tuple[str, ...] = ("write", "read")
 EFFORTS: tuple[str, ...] = ("low", "medium", "high", "xhigh", "max")
-OUTCOMES: tuple[str, ...] = ("success", "auth_failed", "usage_limit", "crashed", "timeout")
+OUTCOMES: tuple[str, ...] = ("success", "auth_failed", "usage_limit", "crashed", "timeout", "prompt_too_long")
+# A result text that starts with this (any case) is ``prompt_too_long``
+# (issue #11177): the same prompt can never succeed on another account.
+PROMPT_TOO_LONG_PREFIX = "prompt is too long"
+PROMPT_TOO_LONG_TOKENS_RE = re.compile(r"(\d[\d,]*)\s+tokens\s*\(\s*limit\s+(\d[\d,]*)\s*\)")
 
 ROLES: tuple[str, ...] = (
 	"CLARIFY",
@@ -243,6 +250,15 @@ PROFILE_TOOLS: dict[str, str] = {
 # which the host relay admits with --allow-web-search
 # (scripts/claude_anthropic_relay.py); the container itself keeps no network.
 CLAUDE_WEB_SEARCH_TOOL = "WebSearch"
+# Agent web fetch (Refs #10805, P2): WebFetch reaches the web only through the
+# host web-broker of dependency_registry_proxy.py (allowlisted hosts). The
+# security roles never get it, whatever the switch says.
+CLAUDE_WEB_FETCH_TOOL = "WebFetch"
+# TG_GROUP_POOL analyses untrusted Telegram group content and its workflow's
+# trust model (.github/workflows/tg_group_pool.yml) promises an agent with no
+# network; that workflow forwards no WEB_EGRESS_FETCH_ENABLED switch and
+# uploads no records, so it is denied here rather than left on by default.
+WEB_FETCH_DENIED_ROLES: tuple[str, ...] = ("SECURITY_JUDGE", "SECURITY_AUDIT", "ALERT_BREAK_GLASS_REVIEWER", "TG_GROUP_POOL")
 PROFILE_MODES: dict[str, str] = {
 	"write": "bypassPermissions",
 	"read": "dontAsk",
@@ -652,7 +668,8 @@ def resolve_role(
 	Model (D3): ``model_hint`` (the role's existing model variable) when it
 	starts with ``claude-``, else the role's Claude default. Effort (D3): the
 	role's existing reasoning value mapped by ``normalize_effort``. The
-	``ai:engine-claude`` label forces the default model at ``high``.
+	``ai:engine-claude`` label forces the default model at ``high``, except
+	that ``PANEL_REVIEWER`` keeps a ``claude-`` hint (its panel slot's model).
 	``AI_ENGINE_READ_ONLY=true`` narrows any role's profile to read; no other
 	value can widen a read-default role.
 	"""
@@ -681,12 +698,16 @@ def resolve_role(
 			warnings.append(f"invalid {name}={raw[:40]!r} ignored")
 	if not engine:
 		engine, source = defaults["engine"], "default"
+	hint = (model_hint or "").strip()
+	hint_is_claude_model = hint.startswith("claude-") and bool(MODEL_RE.match(hint))
 	if source == f"label:{LABEL_ENGINE_CLAUDE}":
-		model = config["default_model"]
+		# A review-panel slot takes its model from its slug (#11423: the Opus
+		# and Sonnet seats), so the label keeps a valid claude- hint there
+		# instead of running every Claude seat on the default model.
+		model = hint if role == "PANEL_REVIEWER" and hint_is_claude_model else config["default_model"]
 		effort = "high"
 	else:
-		hint = (model_hint or "").strip()
-		model = hint if hint.startswith("claude-") and MODEL_RE.match(hint) else defaults["claude_model"]
+		model = hint if hint_is_claude_model else defaults["claude_model"]
 		effort = normalize_effort(effort_hint, config["default_effort"])
 	return {
 		"role": role,
@@ -710,12 +731,15 @@ def render_settings(
 	profile: str = "write",
 	allow_workflow_edits: bool = False,
 	web_search: bool = False,
+	web_fetch: bool = False,
 ) -> dict[str, Any]:
 	"""Render the P5 permission policy for one run.
 
 	With ``web_search`` the ``read`` profile's allow list also names
 	CLAUDE_WEB_SEARCH_TOOL, since its ``dontAsk`` mode refuses any tool not
 	allowed; ``write`` runs in ``bypassPermissions`` and needs no rule.
+	``web_fetch`` does the same for CLAUDE_WEB_FETCH_TOOL (after the search
+	rule); the caller decides it with ``web_fetch_allowed``.
 
 	``checkout`` and ``guard_hook`` must be absolute paths. The template's
 	``__CHECKOUT__`` and ``__GUARD_HOOK__`` placeholders are replaced inside
@@ -756,6 +780,8 @@ def render_settings(
 	permissions["allow"] = list(READ_PROFILE_ALLOW) if profile == "read" else []
 	if web_search and profile == "read":
 		permissions["allow"].append(CLAUDE_WEB_SEARCH_TOOL)
+	if web_fetch and profile == "read":
+		permissions["allow"].append(CLAUDE_WEB_FETCH_TOOL)
 	env = settings.get("env")
 	if isinstance(env, dict):
 		for key in list(env):
@@ -856,8 +882,18 @@ def classify(text: str, exit_code: int | None = None) -> dict[str, Any]:
 	false, and exit code 0 (or unknown). ``timeout``: exit code 124 or 137
 	(``timeout`` and its kill). ``auth_failed``: the result text of a rejected
 	credential (S15). ``usage_limit``: a ``rejected`` or full rate-limit window
-	(S7), or a usage-limit result text. Anything else is ``crashed``.
-	Returns ``{outcome, reason, total_cost_usd, duration_ms}``.
+	(S7), or a usage-limit result text. ``prompt_too_long``: an ``is_error``
+	result whose text starts "Prompt is too long" (issue #11177); only then the verdict also has
+	``prompt_tokens`` and ``prompt_limit`` (int, or None when the text has no
+	``<n> tokens (limit <n>)``). Anything else is ``crashed``.
+	Returns ``{outcome, reason, total_cost_usd, duration_ms, account_crash}``.
+
+	``account_crash`` (issue #11138) is true only for a ``crashed`` verdict
+	whose ``result`` event says ``is_error`` true before any model call:
+	``num_turns`` missing or at most 1, every numeric ``usage`` value 0 (or no
+	``usage``), and ``modelUsage`` missing or empty. Such an API error belongs
+	to the pool account, so ``claude_run`` tries the next account. It never
+	changes ``outcome`` or ``reason``; every other verdict has it false.
 	"""
 	events = read_events(text)
 	info = last_rate_limit_info(events)
@@ -867,6 +903,7 @@ def classify(text: str, exit_code: int | None = None) -> dict[str, Any]:
 		"reason": "",
 		"total_cost_usd": _number(result.get("total_cost_usd")) if result else None,
 		"duration_ms": _int_or_none(result.get("duration_ms")) if result else None,
+		"account_crash": False,
 	}
 	if exit_code in TIMEOUT_EXIT_CODES:
 		verdict.update(outcome="timeout", reason=f"exit_{exit_code}")
@@ -874,6 +911,16 @@ def classify(text: str, exit_code: int | None = None) -> dict[str, Any]:
 	result_text = str(result.get("result", "")) if result else ""
 	if result and result.get("is_error") is False and result.get("subtype") == "success" and exit_code in (0, None):
 		verdict.update(outcome="success", reason="result_success")
+		return verdict
+	# Only an engine-reported error, never model-written text, is terminal.
+	if result and result.get("is_error") is True and result_text.lstrip().lower().startswith(PROMPT_TOO_LONG_PREFIX):
+		tokens_match = PROMPT_TOO_LONG_TOKENS_RE.search(result_text)
+		verdict.update(
+			outcome="prompt_too_long",
+			reason="result_prompt_too_long",
+			prompt_tokens=int(tokens_match.group(1).replace(",", "")) if tokens_match else None,
+			prompt_limit=int(tokens_match.group(2).replace(",", "")) if tokens_match else None,
+		)
 		return verdict
 	if is_auth_error(result_text):
 		verdict.update(outcome="auth_failed", reason="result_auth_error")
@@ -886,7 +933,34 @@ def classify(text: str, exit_code: int | None = None) -> dict[str, Any]:
 		verdict["reason"] = "no_result"
 	else:
 		verdict["reason"] = f"result_{result.get('subtype') or 'error'}"
+		verdict["account_crash"] = _is_account_crash(result)
 	return verdict
+
+
+def _is_account_crash(result: dict[str, Any]) -> bool:
+	"""True when a crashed run's ``result`` event shows no model usage (#11138).
+
+	``is_error`` true, ``num_turns`` missing or an int at most 1, every
+	int/float value of ``usage`` 0 (nested non-numeric values are ignored) or
+	no ``usage``, and ``modelUsage`` missing or empty.
+	"""
+	if result.get("is_error") is not True:
+		return False
+	turns = result.get("num_turns")
+	if turns is not None:
+		if not isinstance(turns, int) or isinstance(turns, bool) or turns > 1:
+			return False
+	usage = result.get("usage")
+	if usage is not None:
+		if not isinstance(usage, dict):
+			return False
+		for value in usage.values():
+			if isinstance(value, (int, float)) and not isinstance(value, bool) and value != 0:
+				return False
+	model_usage = result.get("modelUsage")
+	if model_usage not in (None, {}):
+		return False
+	return True
 
 
 def inspect_transcript(text: str) -> dict[str, Any]:
@@ -1599,11 +1673,25 @@ def cmd_settings(args: argparse.Namespace) -> int:
 		profile=args.profile,
 		allow_workflow_edits=args.allow_workflow_edits,
 		web_search=args.web_search,
+		web_fetch=args.web_fetch,
 	)
 	out = Path(args.out)
 	out.parent.mkdir(parents=True, exist_ok=True)
 	out.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
 	os.chmod(out, 0o600)
+	return 0
+
+
+def web_fetch_allowed(role: str) -> bool:
+	"""Whether ``role`` may use WebFetch: a known Claude role outside WEB_FETCH_DENIED_ROLES.
+
+	Fails closed: an unknown role (the ChatGPT slot role included) is ``False``.
+	"""
+	return role in ROLES and role not in WEB_FETCH_DENIED_ROLES
+
+
+def cmd_web_fetch_allowed(args: argparse.Namespace) -> int:
+	print("true" if web_fetch_allowed(args.role) else "false")
 	return 0
 
 
@@ -1788,9 +1876,14 @@ def build_parser() -> argparse.ArgumentParser:
 	p.add_argument("--profile", choices=PROFILES, default="write")
 	p.add_argument("--allow-workflow-edits", action="store_true")
 	p.add_argument("--web-search", action="store_true")
+	p.add_argument("--web-fetch", action="store_true")
 	p.add_argument("--template", default="")
 	p.add_argument("--guard-hook", default="")
 	p.set_defaults(func=cmd_settings)
+
+	p = sub.add_parser("web-fetch-allowed")
+	p.add_argument("--role", default="")
+	p.set_defaults(func=cmd_web_fetch_allowed)
 
 	p = sub.add_parser("trust")
 	p.add_argument("--workdir", required=True)

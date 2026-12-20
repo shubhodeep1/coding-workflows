@@ -579,7 +579,7 @@ build_diagnose_semble_query "${DIAGNOSE_SEMBLE_QUERY_FILE}"
   echo "=== CAPTURED POST-CODEX VALIDATION ERRORS (FULL) ==="
   cat "${CAPTURE_FILE}"
   echo
-  if [ -s "${DIAGNOSE_SEMBLE_QUERY_FILE}" ] && declare -F semble_query_block >/dev/null 2>&1; then
+  if [ -s "${DIAGNOSE_SEMBLE_QUERY_FILE}" ] && declare -F semble_query_block >/dev/null 2>&1 && { ! declare -F semble_should_query >/dev/null 2>&1 || semble_should_query; }; then
     semble_query_block "$(cat "${DIAGNOSE_SEMBLE_QUERY_FILE}")" 6 "Implement Diagnose Context" || true
   fi
 } > "${IMPLEMENT_DIAGNOSE_PROMPT_FILE}"
