@@ -162,3 +162,10 @@ The owner approved the merge in my chat, and it was merged with `--admin` (its f
 - 4 GB image 260473120 (MinDisk 80) is live, and droplets boot from it.
 - The scaler serves `do-runner-4gb=s-2vcpu-4gb` and `do-runner-16gb=s-8vcpu-16gb`.
 - Both PIPELINE_RUNS_ON_POLL=do-runner-4gb and PIPELINE_RUNS_ON_REVIEW_AGENT=do-runner-16gb are set on all 7 consumers. They take effect as soon as the consumers re-pin to the tag from run 50580302014.
+
+## 2026-12-20T04:55Z H6: CI droplets tripped the fleet breaker for 17 min; fixed on the scaler, issue #11568 opened
+- **What happened:** the first self-hosted CI run (50577795810, PR #11564) booted on the old image, which had no tool-cache Node. Its 8 failed boots opened the shared breaker, so all consumers got no droplets from 04:03 to 04:20Z. The run itself was rerouted to GitHub-hosted runners and is running there.
+- **Fixed:**
+  - The current image 260473120 has Node 22.24.0.
+  - The scaler (42e1083) no longer lets CI boot failures open the breaker. Instead, each failure reroutes its run, and 2 in a row pause CI admission for 30 min.
+- **Your part:** #11568 (ai:priority) holds the long-term fix for main. If you see a CI run with `ci_rerouted reason=boot_failed`, it is expected and already handled; tell me if it repeats.
