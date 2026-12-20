@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/ai/consumer_activation_gates.json:not_consumer_opt_in (triggered by .github/workflows/ci.yml:212 and review_autofix.yml:1985; test at tests/test_consumer_activation_gates.py:182-197) | severity=high | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The new default-off switches CI_QUICK_SELF_HOSTED_ENABLED (ci.yml) and REVIEW_AGENT_SELF_HOSTED_ENABLED (review_autofix.yml) are not classified in the activation-gate registry.\n  WHY: test_every_default_off_switch_is_classified fails, so lint goes red and the PR cannot merge. The reviewers rated this BLOCKER, which has no direct equivalent in the ledger's severity scale, so it is mapped to high. The fix is two not_consumer_opt_in entries with source_repo_only reasons.\n- docs/plans/digitalocean-runners-for-consumer-pipelines-plan.md:160-162 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The D15 supersession note at line 160 now lets the review agent and CI quick take the droplet, but the unchanged \"Chosen\" bullet at line 162 still says coding-workflows' own runs of the reusable workflows stay GitHub-hosted.\n  WHY: This is a documentation contradiction with no runtime impact, and a later plan could read the routing as forbidden. The reviewers rated it NIT, mapped to low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: agents.d/ci-quick-review-agent-droplets.md says \"Classify both in `.github/ai/consumer_activation_gates.json` `not_consumer_opt_in` as `source_repo_only`\", and the repo contract requires every default-off vars switch to be classified.\n  expected_change_site: .github/ai/consumer_activation_gates.json, not_consumer_opt_in array, next to the CI_SELF_HOSTED_ENABLED entry (lines 63-66)\n  confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: The file is absent from pr_changed_files.txt, no diff hunk adds CI_QUICK_SELF_HOSTED_ENABLED or REVIEW_AGENT_SELF_HOSTED_ENABLED to it, and the previous autofix run left it undone. Only the existing CI_SELF_HOSTED_ENABLED entry is present.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- .github/workflows/ci.yml and .github/workflows/review_autofix.yml (registry .github/ai/consumer_activation_gates.json; test tests/test_consumer_activation_gates.py:182-197) | severity=BLOCKER | confidence=4\n  PROBLEM: Neither CI_QUICK_SELF_HOSTED_ENABLED nor REVIEW_AGENT_SELF_HOSTED_ENABLED is classified in the activation-gate registry.\n  WHY: test_every_default_off_switch_is_classified fails in full CI, lint goes red, and the PR cannot merge.\n- docs/plans/digitalocean-runners-for-consumer-pipelines-plan.md:160 | severity=NIT | confidence=4\n  PROBLEM: The D15 note contradicts the unchanged \"Chosen\" bullet at line 162 about whether coding-workflows' own runs stay GitHub-hosted.\n  WHY: This is a documentation contradiction with no runtime failure.\n- TASK_GAP: Requirement: classify both new variables in .github/ai/consumer_activation_gates.json not_consumer_opt_in as source_repo_only. Expected change site: that file's not_consumer_opt_in array. Evidence of absence: the file is not in the PR diff. | severity=BLOCKER | confidence=5\n- HARDENING (advisory, risk score 1): .github/workflows/review_autofix.yml (about line 1985). The workflow_dispatch arm accepts a dispatch from any ref, so it could also require the default branch.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- .github/ai/consumer_activation_gates.json (triggered by .github/workflows/ci.yml:212 and .github/workflows/review_autofix.yml:1985; test at tests/test_consumer_activation_gates.py:182-197) | severity=BLOCKER | confidence=4\n  PROBLEM: Neither new default-off switch is classified in the registry's gates or not_consumer_opt_in.\n  WHY: test_every_default_off_switch_is_classified fails, full CI and lint go red, and the PR cannot cannot merge.\n- TASK_GAP: Requirement: classify both new variables in .github/ai/consumer_activation_gates.json not_consumer_opt_in as source_repo_only. Expected change site: the not_consumer_opt_in array next to the CI_SELF_HOSTED_ENABLED entry. Evidence of absence: the file is absent from pr_changed_files.txt and no hunk adds either variable. | severity=BLOCKER | confidence=4\n- HARDENING (optional, risk score 1): .github/workflows/review_autofix.yml:1985. The workflow_dispatch arm could require the default branch. This was not verified.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP: Requirement: classify CI_QUICK_SELF_HOSTED_ENABLED and REVIEW_AGENT_SELF_HOSTED_ENABLED in .github/ai/consumer_activation_gates.json under not_consumer_opt_in with source_repo_only reasons. Expected change site: .github/ai/consumer_activation_gates.json, not_consumer_opt_in. Evidence of absence: the PR does not modify the registry, which has only the CI_SELF_HOSTED_ENABLED entry at lines 64-66, and tests/test_consumer_activation_gates.py lines 182-197 requires classification. | severity=BLOCKER | confidence=5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/ai/consumer_activation_gates.json (not_consumer_opt_in lines 18-238; triggered by .github/workflows/ci.yml:212,579,1365,1674,1841,2343,2823,5849,5923,6011,6139 and .github/workflows/review_autofix.yml:1985; test at tests/test_consumer_activation_gates.py:33 and 182-197) | severity=BLOCKER | confidence=5\n  PROBLEM: CI_QUICK_SELF_HOSTED_ENABLED (11 occurrences in ci.yml) and REVIEW_AGENT_SELF_HOSTED_ENABLED (review_autofix.yml) appear nowhere in consumer_activation_gates.json.\n  WHY: TRUE_RE matches both, so test_every_default_off_switch_is_classified fails deterministically, lint goes red, and the PR cannot merge.\n- docs/plans/digitalocean-runners-for-consumer-pipelines-plan.md:160-162 | severity=NIT | confidence=4\n  PROBLEM: The D15 note at line 160 was updated, but the \"Chosen:\" bullet at line 162 and the heading still say coding-workflows' own runs stay on GitHub-hosted runners.\n  WHY: This is a documentation contradiction with no runtime failure.\n- TASK_GAP: Requirement: agents.d/ci-quick-review-agent-droplets.md bullet 1 says to classify both variables in not_consumer_opt_in as source_repo_only. Expected change site: .github/ai/consumer_activation_gates.json, not_consumer_opt_in, next to the entry at lines 63-66. Evidence of absence: no hunk touches the file, and a direct read shows neither variable name in it. | severity=BLOCKER | confidence=5\n- HARDENING: none. The reviewer checked the dispatch-arm default-branch suggestion and dropped it as defense-in-depth noise.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "909ad5bdb504504781116b9e6b141aa449810487a3f675eff933d86efb7d1f4a",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11582,
+    "run_id": "50602396470",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50602396470",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261220091532_772a0931dd",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11582,
+    "run_id": "50602396470"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 3 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-20T09:15:32Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
