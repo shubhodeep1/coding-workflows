@@ -5,13 +5,24 @@
   "entry_id": "processed_command_11601_7890629053_approved",
   "issue_number": 11601,
   "metadata": {
+    "branch": "ai/issue-11601",
+    "changed_files": [
+      "changelog.d/11601-delta-shard-weight-balance.md",
+      "scripts/ci_main_delta.sh",
+      "tests/test_ci_main_delta.py"
+    ],
+    "issue_number": 11601,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/11601",
+    "pr_number": 11606,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/11606",
+    "run_attempt": "1",
+    "run_id": "50652693418",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/50652693418"
   },
   "run_attempt": 1,
   "run_id": "50652693418",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-20T16:58:24Z",
+  "status": "completed",
+  "timestamp": "2026-12-20T17:08:44Z",
   "workflow": "implement"
 }
