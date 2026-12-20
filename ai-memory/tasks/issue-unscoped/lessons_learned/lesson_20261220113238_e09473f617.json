@@ -1,0 +1,17 @@
+{
+  "discovered_at": "2026-12-20T11:32:38Z",
+  "issue_number": null,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 001 as out-of-scope; anchor=.github/ai/web_egress_probation.json:1; cited_path=.github/workflows (CI check-run \"lint\", run 50609647773, job 156175858723); files_touched=.github/ai/web_egress_probation.json, analysis/web-egress-review-2026-12-20.md, tests/test_web_egress_allowlist_review.py, tests/test_web_egress_config.py.",
+  "phase": "review_autofix",
+  "pr_number": 11581,
+  "record_id": "lesson_20261220113238_e09473f617",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    ".github/workflows (CI check-run \"lint\", run 50609647773, job 156175858723)",
+    ".github/ai/web_egress_probation.json",
+    "analysis/web-egress-review-2026-12-20.md",
+    "tests/test_web_egress_allowlist_review.py",
+    "tests/test_web_egress_config.py"
+  ]
+}
