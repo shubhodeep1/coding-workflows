@@ -17,6 +17,9 @@ after validating each run, within RUNNER_SCALER_CI_MAX_DROPLETS (capped by
 RUNNER_SCALER_MAX_DROPLETS), on RUNNER_SCALER_CI_DROPLET_SIZE droplets, and
 reroutes a run to GitHub-hosted runners when it cannot serve it within
 RUNNER_SCALER_CI_QUEUE_FALLBACK_MINUTES. Empty (the default) changes nothing.
+A CI droplet's boot failure never feeds the consumer circuit breaker (issue
+#11568): it reroutes its run, and RUNNER_SCALER_CI_BOOT_FAILURE_LIMIT failures
+in a row pause CI admission for RUNNER_SCALER_CI_BOOT_PAUSE_MINUTES.
 """
 
 from __future__ import annotations
@@ -93,6 +96,9 @@ class Config:
 	ci_max_droplets: int = 90
 	ci_droplet_size: str = "s-8vcpu-16gb"
 	ci_queue_fallback_minutes: int = 8
+	# CI boot failures in a row that pause CI admission, and the pause (issue #11568).
+	ci_boot_failure_limit: int = 2
+	ci_boot_pause_minutes: int = 30
 	rerun_enabled: bool = True
 	dry_run: bool = False
 	port: int = 8080
@@ -294,6 +300,8 @@ def from_env(env: Mapping[str, str], log: LogFn = default_log) -> Config:
 		ci_max_droplets=_int(env, "RUNNER_SCALER_CI_MAX_DROPLETS", defaults.ci_max_droplets, 0, 500, log),
 		ci_droplet_size=_str(env, "RUNNER_SCALER_CI_DROPLET_SIZE", defaults.ci_droplet_size, SLUG_RE, log),
 		ci_queue_fallback_minutes=_int(env, "RUNNER_SCALER_CI_QUEUE_FALLBACK_MINUTES", defaults.ci_queue_fallback_minutes, 1, 120, log),
+		ci_boot_failure_limit=_int(env, "RUNNER_SCALER_CI_BOOT_FAILURE_LIMIT", defaults.ci_boot_failure_limit, 1, 100, log),
+		ci_boot_pause_minutes=_int(env, "RUNNER_SCALER_CI_BOOT_PAUSE_MINUTES", defaults.ci_boot_pause_minutes, 1, 1440, log),
 		rerun_enabled=_bool(env, "RUNNER_SCALER_RERUN_ENABLED", defaults.rerun_enabled, log),
 		dry_run=_bool(env, "RUNNER_SCALER_DRY_RUN", defaults.dry_run, log),
 		port=_int(env, "PORT", defaults.port, 1, 65535, log),
