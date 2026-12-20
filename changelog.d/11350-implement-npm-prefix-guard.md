@@ -1,0 +1,4 @@
+<!-- changelog: fixed -->
+- **The implement phase no longer fails installing Codex on self-hosted runners whose npm global prefix is read-only.** Refs #11350. On do-runner droplets the install-codex action's `npm install -g` failed with `EACCES` on `/usr/local/lib/node_modules` (exit 243). A new `Ensure writable npm global prefix` step in `.github/workflows/implement.yml` runs right before `Install dependencies`: when npm's global prefix is not writable by the runner user, it sets `NPM_CONFIG_PREFIX` to a job-local `${RUNNER_TEMP}/npm-global` and adds its `bin` to `PATH` for the rest of the job. It uses no `sudo` and changes nothing under `/usr/local`; when the prefix is writable, as on GitHub-hosted runners, or when npm cannot be queried, it only logs.
+
+What this means for consumer repos: nothing to do; implement runs on self-hosted runners with a root-owned npm prefix now install Codex instead of failing.

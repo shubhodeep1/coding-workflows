@@ -100,6 +100,8 @@ This file is the authoritative inventory for the Phase B drift-control surfaces.
 - `.github/workflows/review_autofix.yml` — GitHub Actions workflow: Codex PR Self-Healing Semantic Agent.
 - `.github/workflows/review_autofix_sweep.yml` — GitHub Actions workflow: Internal: AI Review Autofix Sweep.
 - `.github/workflows/review_rb_judge_dispatch.yml` — GitHub Actions workflow: Internal: Review-Blocked Judge Dispatch.
+- `.github/workflows/runner-env-gap-check.yml` — GitHub Actions workflow: Runner Env Gap Check (hourly; `tools/runner_scaler/env_gap_check.py` scans the last hour's do-runner job logs for environment-failure markers and alerts Telegram on any the GitHub-hosted run of the same job does not show; #11377).
+- `.github/workflows/runner-image-rebake.yml` — GitHub Actions workflow: Runner Image Rebake (daily; rebuilds, verifies and deploys the runner scaler's prebuilt droplet snapshot with `tools/runner_scaler/bootstrap/rebake.sh` when it is older than `REBAKE_MAX_AGE_HOURS` (default 20) or the boot script changed; Telegram alert on failure; #9725).
 - `.github/workflows/runner-scaler-health-probe.yml` — GitHub Actions workflow: Runner Scaler Health Probe (probes the runner scaler's `/healthz` every 10 minutes and sends a Telegram alert when it goes down or recovers; #9725).
 - `.github/workflows/security-audit.yml` — GitHub Actions workflow: Security Audit.
 - `.github/workflows/sync-claude-live-copies.yml` — GitHub Actions workflow: Sync live .claude copies.
@@ -122,7 +124,9 @@ This file is the authoritative inventory for the Phase B drift-control surfaces.
 ## Scripts
 
 - `scripts/acceptance_check.py` — Validate a plan's `ACCEPTANCE:` done-check against the repository, store it as the `AI_ACCEPTANCE_V1` plan-comment marker and render the PR body's `## Acceptance` section (issue #8427, default off).
+- `scripts/activation_cross_repo.py` — Build the activation verifier's `cross_repo_dependencies` context: called reusable workflows in other repositories, their interface checks, the callee repository's operator steps and external allowlist gates (issue #11183).
 - `scripts/activation_verify.sh` — Grade merged work LIVE or DORMANT, post the verdict, open one issue for code gaps and record operator steps (port P4).
+- `scripts/activation_external_gates.json` — Registry of external allowlists (agent DB bridge OIDC, Claude pool broker) a called workflow must be added to; read by `scripts/activation_cross_repo.py` (issue #11183).
 - `scripts/ai_context_utils.py` — Python helper for ai context utils.
 - `scripts/ai_engine.sh` — Sourceable helpers that choose a role's engine (codex or Claude), run `claude -p` in the isolated container (`claude_run` via `codex_isolated_exec.sh --engine claude`), and fall back to codex (D1).
 - `scripts/ai_engine_fallback_report.sh` — Report the Claude engine's codex fallbacks and refusals from a phase job's last step (plan item 3e).
@@ -226,6 +230,7 @@ This file is the authoritative inventory for the Phase B drift-control surfaces.
 - `scripts/issue_pr_audit_run.sh` — Step wrapper of the daily issue/PR audit in the `collect-logs` job of `workflow-log-analysis.yml` (#10153): collect, credential scrub, model pass with report check, report-PR delivery and the daily Telegram report.
 - `scripts/plan_superseded_merged_pr.py` — Plan-phase check that closes a CI-repair issue (or a re-issue of one) whose pull request already merged with the failing check passing on its final head (issue #7216; log prefix `PLAN_SUPERSEDED_MERGED_PR`).
 - `scripts/plan_scope_block_route.sh` — Plan-phase router run by the "Route planning scope block" step of `plan.yml`: validates the planner's `SCOPE_MISSING:` paths for a block caused only by missing `files_touched` scope and writes the trusted guard-rejection marker the unblock judge turns into an `override_guard` offer (issue #9534; log prefix `PLAN_SCOPE_BLOCK`).
+- `scripts/plan_ci_evidence.sh` — Plan-phase helper run by the "Fetch planning CI evidence" step of `plan.yml`: resolves the failing CI run or job the issue body names and writes a bounded, redacted, fenced evidence file (failed jobs, steps, log tails, artifact list, small JSON reports) that `run_plan_codex.sh` appends to the planner prompt (issue #11001; log prefix `PLAN_CI_EVIDENCE`).
 - `scripts/plan_split_dispatch.sh` — Plan-phase hand-off that starts an orchestrator project (Claude engine) for a pipeline-authored plan listing more than 50 files, instead of holding it for `/approved` (Q151; log prefix `PLAN_SPLIT`).
 - `scripts/partial_delivery.py` — Parse an approved plan's `## Deferred scope` section, embed it in the implement PR body and render the remaining-items comment that keeps a partially delivered issue open (issue #7657; log prefix `PARTIAL_DELIVERY`); its `heal-counterfactual` subcommand decides a workflow-heal plan's auto-approval from its `HEAL_COUNTERFACTUAL` line (issue #8249).
 - `scripts/persist_postmerge_verify.py` — Check after merge: arm an `AI_POSTMERGE_VERIFY_V1` pending marker and `ai:verify-pending` on a merged standalone issue whose plan names a post-merge workflow, then grade the first completed run that contains the merge on poller ticks (issue #8427 P5, default off; log prefix `PERSIST`).
@@ -245,6 +250,7 @@ This file is the authoritative inventory for the Phase B drift-control surfaces.
 - `scripts/fixtures/issue-timeline/rest_pr_with_comments_fixture.json` — Fixture asset for rest_pr_with_comments_fixture.json.
 - `scripts/fixtures/issue-timeline/rest_timeline_fixture.json` — Fixture asset for rest_timeline_fixture.json.
 - `scripts/forward_merge_lease_check.sh` — Sourced by forward-merge-stable-to-main.yml's "Check merge lease before direct push" step: reads the `main` merge lease and defers the stable->main direct push to the fallback PR when a live holder changes the same files (issue #11027, fail-open, `FORWARD_MERGE_LEASE_AWARE`).
+- `scripts/forward_merge_main_sweep.sh` — Run by forward-merge-stable-to-main.yml's two "Close forward-merge PRs already contained in main" steps (`pre` on every path, `post` after the fallback PR): closes open `auto/forward-merge-stable-*` PRs whose stable side (every merge base with `origin/stable`) is already on `origin/main`, and shares its one PR listing with the fallback step through a `RUNNER_TEMP` file (issue #11526, fail-closed, logs `FORWARD_MERGE_FALLBACK outcome=superseded_by_main`).
 - `scripts/generate_codex_model_reference.py` — Generate the Codex model reference markdown from the catalog and optional overrides.
 - `scripts/generate_resource_id.py` — Generate stable-format resource IDs via the ai-memory record-ID helper.
 - `scripts/generate_symbol_diff_summary.py` — Generate a symbol-level diff summary from a unified diff and changed files list.

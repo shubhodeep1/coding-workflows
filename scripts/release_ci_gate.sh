@@ -21,7 +21,8 @@
 # Exit codes:
 #   0  pass
 #   1  gate failure: a completed non-success conclusion
-#      (reason=conclusion_<value>), a CI check-run for a different SHA
+#      (reason=conclusion_<value>), a cancelled CI run (reason=ci_cancelled,
+#      see below), a CI check-run for a different SHA
 #      (sha_mismatch), unreadable or malformed API output (api_unreadable),
 #      or no passing check-run before the wait ran out (wait_timeout, with
 #      last_state=missing|pending|non_actions_app)
@@ -43,9 +44,39 @@
 # page and retried by gh_retry: the CI workflow's runs for <sha>, and the
 # commit's check-runs filtered to the check name. No existing release-job
 # call returns check-runs, so these cannot be merged with an earlier read.
+# Only when the gate fails on a completed non-success conclusion
+# (reason=conclusion_*), it reads the same commit check-runs endpoint once
+# more, without check_name and with filter=all, to name the CI jobs that
+# failed in the ci.yml run that owns the failing check-run (issue #11405).
+# That read is fail-open and never changes the outcome: a read or parse
+# failure, or an owning check suite that cannot be found, logs
+# failed_jobs=unavailable. The pass,
+# wait, wait_timeout, sha_mismatch and api_unreadable paths make no extra call.
+# Only on reason=ci_cancelled (issue #11519) it makes one more single-attempt,
+# fail-open read, GET repos/<repo>/compare/<sha>...stable, to tell whether
+# `stable` has moved past the tested commit (superseded=true only when the
+# compare status is exactly `ahead`; any other answer or an error logs
+# superseded=false).
+#
+# Cancelled CI (issue #11519): the gate still fails (exit 1), but logs
+# reason=ci_cancelled instead of conclusion_* when the aggregate's own
+# conclusion is `cancelled` and no failing CI job in its run ended `failure`
+# or `timed_out`, or when it is `failure` and every failing CI job in its run
+# was `cancelled` (a newer push superseded the run). A `cancelled` aggregate
+# whose failed-jobs read is unavailable keeps reason=conclusion_cancelled; a
+# `failure` aggregate whose failed-jobs read is unavailable, or that has no
+# failing job, keeps reason=conclusion_failure. The ci_cancelled line ends with
+# superseded=true|false after the failed_jobs= field; the heal intake skips
+# a Test & Mark Stable run only on superseded=true.
 #
 # Log prefix: RELEASE_CI_GATE. Only fixed tokens and sanitized API values
-# ([A-Za-z0-9_.-]) are logged; the token is never printed.
+# ([A-Za-z0-9_.-]) are logged; the token is never printed. On
+# reason=conclusion_* the line ends with failed_jobs=<name,...|none|unavailable>
+# (github-actions check-runs for the SHA in the check suite of the failing
+# check-run whose conclusion is failure, timed_out or cancelled, the aggregate
+# itself left out; at most 20 names)
+# and, when names were dropped, failed_jobs_truncated=<k>. On
+# reason=ci_cancelled the line then ends with superseded=true|false.
 
 set -euo pipefail
 
@@ -116,6 +147,9 @@ if ! [[ "${RCG_WORKFLOW_PATH}" =~ ^\.github/workflows/[A-Za-z0-9_.-]+\.ya?ml$ ]]
 	RCG_WORKFLOW_PATH=".github/workflows/ci.yml"
 fi
 RCG_WORKFLOW_FILE="${RCG_WORKFLOW_PATH##*/}"
+# Issue #11519: the branch a cancelled CI run is checked against. A fixed
+# constant (no env var): "superseded" means a newer commit landed on stable.
+RCG_SUPERSEDE_BRANCH="stable"
 
 RCG_TMP="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/release_ci_gate.XXXXXX")"
 trap 'rm -rf "${RCG_TMP}"' EXIT
@@ -233,6 +267,174 @@ emit("fail", "conclusion_" + clean(conclusion), run_id, clean(status), clean(con
 PY
 }
 
+# Prints one log field naming the CI jobs that failed for <sha> (issue
+# #11405). Called only after a poll failed with reason=conclusion_*, so the
+# runs.json and checks.json that poll read are still in ${RCG_TMP}. Only the
+# check suite (one ci.yml run) that owns the failing check-run $1 is listed,
+# so a second ci.yml run for the same SHA cannot add its jobs. Observability
+# only: every error prints failed_jobs=unavailable and the gate's outcome
+# stays. The read makes a single attempt: gh_retry never sleeps after its
+# last attempt, so a rate limit or error cannot delay the fail line. With
+# filter=all the newest check-run per job name inside that suite decides, so
+# a newer same-named job in another suite cannot hide a failed one.
+_rcg_failed_jobs()
+{
+	if ! GH_RETRY_MAX_ATTEMPTS=1 gh_retry gh api --paginate --slurp \
+		"repos/${_rcg_repo}/commits/${_rcg_sha}/check-runs?filter=all&per_page=100" \
+		>"${RCG_TMP}/all_checks.json" 2>"${RCG_TMP}/all_checks.err"; then
+		printf 'failed_jobs=unavailable\n'
+		return 0
+	fi
+	RCG_SHA="${_rcg_sha}" RCG_NAME="${RCG_CHECK_NAME}" RCG_PATH="${RCG_WORKFLOW_PATH}" \
+		RCG_RUNS_FILE="${RCG_TMP}/runs.json" RCG_ALL_CHECKS_FILE="${RCG_TMP}/all_checks.json" \
+		RCG_GATE_CHECKS_FILE="${RCG_TMP}/checks.json" RCG_FAILED_CHECK_ID="${1:-}" \
+		RCG_CANCELLED_ONLY_FILE="${RCG_TMP}/failed_jobs_cancelled_only" \
+		python3 -I -B - <<'PY' || printf 'failed_jobs=unavailable\n'
+import json
+import os
+import re
+
+MAX_NAMES = 20
+FAILED = {"failure", "timed_out", "cancelled"}
+
+sha = os.environ["RCG_SHA"]
+name = os.environ["RCG_NAME"]
+path = os.environ["RCG_PATH"]
+
+
+def clean(value):
+	text = "null" if value is None else str(value)
+	return re.sub(r"[^A-Za-z0-9_.-]", "_", text)[:64] or "none"
+
+
+def load_pages(file_name, key):
+	with open(file_name, encoding="utf-8") as handle:
+		pages = json.load(handle)
+	if not isinstance(pages, list):
+		raise ValueError("not a page array")
+	items = []
+	for page in pages:
+		if not isinstance(page, dict) or not isinstance(page.get(key), list):
+			raise ValueError("page without " + key)
+		for item in page[key]:
+			if not isinstance(item, dict):
+				raise ValueError("non-object item")
+			items.append(item)
+	return items
+
+
+try:
+	runs = load_pages(os.environ["RCG_RUNS_FILE"], "workflow_runs")
+	checks = load_pages(os.environ["RCG_ALL_CHECKS_FILE"], "check_runs")
+	gate_checks = load_pages(os.environ["RCG_GATE_CHECKS_FILE"], "check_runs")
+except (OSError, ValueError, json.JSONDecodeError):
+	print("failed_jobs=unavailable")
+	raise SystemExit(0)
+
+# Same CI-suite rule as _rcg_poll.
+ci_suites = set()
+for run in runs:
+	run_path = run.get("path")
+	suite = run.get("check_suite_id")
+	if (
+		run.get("head_sha") == sha
+		and isinstance(run_path, str)
+		and run_path.split("@", 1)[0] == path
+		and isinstance(suite, int)
+		and not isinstance(suite, bool)
+	):
+		ci_suites.add(suite)
+
+# The suite of the check-run the gate judged (check_run_id on the log line).
+failed_id = os.environ.get("RCG_FAILED_CHECK_ID", "")
+owner_suites = set()
+for gate_check in gate_checks:
+	gate_suite = gate_check.get("check_suite")
+	if (
+		isinstance(gate_check.get("id"), int)
+		and str(gate_check.get("id")) == failed_id
+		and isinstance(gate_suite, dict)
+		and gate_suite.get("id") in ci_suites
+	):
+		owner_suites.add(gate_suite.get("id"))
+if len(owner_suites) != 1:
+	print("failed_jobs=unavailable")
+	raise SystemExit(0)
+(owner_suite,) = owner_suites
+
+# Newest check-run (highest id) per job name in the owner suite, as in _rcg_poll.
+newest_by_job = {}
+for check in checks:
+	app = check.get("app")
+	suite = check.get("check_suite")
+	if not (isinstance(app, dict) and app.get("slug") == "github-actions"):
+		continue
+	if not (isinstance(suite, dict) and suite.get("id") == owner_suite):
+		continue
+	if check.get("head_sha") != sha or check.get("name") == name:
+		continue
+	job = check.get("name")
+	check_id = check.get("id")
+	if not isinstance(job, str) or not isinstance(check_id, int) or isinstance(check_id, bool):
+		continue
+	if job not in newest_by_job or check_id > newest_by_job[job]["id"]:
+		newest_by_job[job] = check
+
+names = set()
+failed_conclusions = set()
+for job, check in newest_by_job.items():
+	if check.get("conclusion") not in FAILED:
+		continue
+	names.add(clean(job))
+	failed_conclusions.add(check.get("conclusion"))
+
+# Issue #11519: "true" only when at least one job failed and every failing
+# job (all of them, not only the names kept under MAX_NAMES) was cancelled;
+# "none" when no job failed; "false" when any failing job was not cancelled
+# (failure or timed_out). Written only on this path; a missing file reads as
+# false.
+if not failed_conclusions:
+	cancelled_marker = "none"
+elif failed_conclusions == {"cancelled"}:
+	cancelled_marker = "true"
+else:
+	cancelled_marker = "false"
+try:
+	with open(os.environ["RCG_CANCELLED_ONLY_FILE"], "w", encoding="utf-8") as handle:
+		handle.write(cancelled_marker)
+except (OSError, KeyError):
+	pass
+
+ordered = sorted(names)
+if not ordered:
+	print("failed_jobs=none")
+else:
+	line = "failed_jobs=" + ",".join(ordered[:MAX_NAMES])
+	if len(ordered) > MAX_NAMES:
+		line += " failed_jobs_truncated=" + str(len(ordered) - MAX_NAMES)
+	print(line)
+PY
+}
+
+# Prints superseded=true when `stable` is strictly ahead of <sha> (the tested
+# commit is an ancestor of stable, which has newer commits), else
+# superseded=false (issue #11519). One single-attempt read; never fails and
+# never changes the gate's outcome. Only the fixed tokens true/false are
+# printed, never API text.
+_rcg_superseded()
+{
+	local compare_status=""
+	compare_status="$(GH_RETRY_MAX_ATTEMPTS=1 gh_retry gh api \
+		"repos/${_rcg_repo}/compare/${_rcg_sha}...${RCG_SUPERSEDE_BRANCH}?per_page=1" \
+		--jq '.status' 2>"${RCG_TMP}/compare.err")" || compare_status=""
+	compare_status="$(printf '%s' "${compare_status}" | tr -d '[:space:]')"
+	if [ "${compare_status}" = "ahead" ]; then
+		printf 'superseded=true\n'
+	else
+		printf 'superseded=false\n'
+	fi
+}
+
 _rcg_start="$(date +%s)"
 while :; do
 	_rcg_result="$(_rcg_poll)"
@@ -258,7 +460,45 @@ while :; do
 			sleep "${_rcg_sleep}"
 			;;
 		fail)
-			_rcg_log fail "${_rcg_reason}" "${_rcg_id}" "${_rcg_status}" "${_rcg_conclusion}"
+			_rcg_jobs_extra=""
+			case "${_rcg_reason}" in
+				conclusion_*)
+					_rcg_jobs_extra="$(_rcg_failed_jobs "${_rcg_id}" 2>/dev/null)" || _rcg_jobs_extra="failed_jobs=unavailable"
+					if ! [[ "${_rcg_jobs_extra}" =~ ^failed_jobs=[A-Za-z0-9_.,-]+(\ failed_jobs_truncated=[0-9]+)?$ ]]; then
+						_rcg_jobs_extra="failed_jobs=unavailable"
+					fi
+					# Issue #11519: a cancelled aggregate, or a failed one whose
+					# failing jobs were all cancelled, is a superseded CI run, not
+					# a red test. Still a gate failure (exit 1 below). A cancelled
+					# aggregate with a failing leg that was not cancelled (failure
+					# or timed_out) keeps conclusion_cancelled, so a real red leg
+					# still files a heal issue. A cancelled aggregate whose leg read
+					# is unavailable (empty marker) has no evidence about its legs,
+					# so it also keeps conclusion_cancelled (fail closed: the heal
+					# intake still files), as a failure aggregate keeps
+					# conclusion_failure in the same case.
+					_rcg_cancelled_marker=""
+					if [ "${_rcg_jobs_extra}" != "failed_jobs=unavailable" ] \
+						&& [ -f "${RCG_TMP}/failed_jobs_cancelled_only" ]; then
+						_rcg_cancelled_marker="$(cat "${RCG_TMP}/failed_jobs_cancelled_only" 2>/dev/null || true)"
+					fi
+					_rcg_cancelled_only="false"
+					if [ "${_rcg_cancelled_marker}" = "true" ]; then
+						_rcg_cancelled_only="true"
+					fi
+					if { [ "${_rcg_reason}" = "conclusion_cancelled" ] \
+						&& { [ "${_rcg_cancelled_marker}" = "none" ] || [ "${_rcg_cancelled_marker}" = "true" ]; }; } \
+						|| { [ "${_rcg_reason}" = "conclusion_failure" ] && [ "${_rcg_cancelled_only}" = "true" ]; }; then
+						_rcg_reason="ci_cancelled"
+						_rcg_superseded_field="$(_rcg_superseded 2>/dev/null)" || _rcg_superseded_field="superseded=false"
+						if [ "${_rcg_superseded_field}" != "superseded=true" ]; then
+							_rcg_superseded_field="superseded=false"
+						fi
+						_rcg_jobs_extra="${_rcg_jobs_extra} ${_rcg_superseded_field}"
+					fi
+					;;
+			esac
+			_rcg_log fail "${_rcg_reason}" "${_rcg_id}" "${_rcg_status}" "${_rcg_conclusion}" "${_rcg_jobs_extra}"
 			exit 1
 			;;
 		*)

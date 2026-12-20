@@ -493,6 +493,34 @@ jobs:
           fi
           echo "Verified: origin/main contains origin/stable — propagation complete"
 
+      # Issue #11526: #11381 put all of stable into main while forward-merge
+      # PR #11393 stayed open for 3 days; merging it would have rolled 6 files
+      # on main back to its own resolve/autofix versions.
+      # supersede_older_fallback_prs (below) only runs when a new fallback PR
+      # opens, and keeps every PR with resolution commits. This step runs on
+      # every path (its `if` does not read `ahead`): it closes each open
+      # auto/forward-merge-stable-* PR whose stable side (every merge base
+      # with origin/stable) is already on origin/main, and keeps the rest. On
+      # the fallback path it is the "before" pass; its one PR listing is
+      # written to a RUNNER_TEMP file that the fallback step and the post pass
+      # reuse (no extra listing). Fail closed: a failed read closes nothing.
+      # continue-on-error: a crash never stops the fallback PR.
+      - name: Close forward-merge PRs already contained in main
+        id: main_sweep
+        if: steps.check.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT || github.token }}
+        run: |
+          set -uo pipefail
+          if [ ! -f scripts/forward_merge_main_sweep.sh ]; then
+            echo "::warning::scripts/forward_merge_main_sweep.sh not found; skipping the main sweep"
+            echo "FORWARD_MERGE_FALLBACK outcome=main_sweep_skipped pass=pre reason=script_absent"
+            exit 0
+          fi
+          bash scripts/forward_merge_main_sweep.sh pre
+
       - name: Fallback — open PR for manual merge
         id: fallback
         if: >-
@@ -505,6 +533,8 @@ jobs:
           CONFLICT_FILES: ${{ steps.direct.outputs.conflict_files }}
           LEASE_DEFERRED: ${{ steps.direct.outputs.lease_deferred }}
           LEASE_OVERLAP_PRS: ${{ steps.lease_check.outputs.overlap_prs }}
+          # Issue #11526: the main sweep's listing, reused instead of a second call.
+          FORWARD_MERGE_OPEN_PRS_FILE: ${{ steps.main_sweep.outputs.open_prs_file }}
         run: |
           set -euo pipefail
           # Include GITHUB_RUN_ATTEMPT so a workflow re-run uses a fresh
@@ -619,7 +649,21 @@ jobs:
           # before, because a missing PR would strand the stable fix.
           STABLE_TIP="$(git rev-parse origin/stable)"
           EXISTING_FALLBACK_PRS=""
-          if ! EXISTING_FALLBACK_PRS="$(gh api "repos/${GITHUB_REPOSITORY}/pulls?state=open&base=main&per_page=100" --paginate \
+          # Issue #11526: reuse the main sweep's listing (the PRs it did not
+          # close) when it wrote one under RUNNER_TEMP; otherwise list as before.
+          _fm_open_prs_file="${FORWARD_MERGE_OPEN_PRS_FILE:-}"
+          _fm_open_prs_ok=false
+          case "${_fm_open_prs_file}" in
+            "${RUNNER_TEMP:-/tmp}"/*)
+              if [[ "${_fm_open_prs_file}" != *..* ]] && [ -f "${_fm_open_prs_file}" ] && [ ! -L "${_fm_open_prs_file}" ]; then
+                _fm_open_prs_ok=true
+              fi
+              ;;
+          esac
+          if [ "${_fm_open_prs_ok}" = "true" ]; then
+            EXISTING_FALLBACK_PRS="$(grep -E '^[1-9][0-9]* auto/forward-merge-stable-[A-Za-z0-9._/-]+$' "${_fm_open_prs_file}" || true)"
+            echo "FORWARD_MERGE_FALLBACK outcome=listing_reused source=main_sweep"
+          elif ! EXISTING_FALLBACK_PRS="$(gh api "repos/${GITHUB_REPOSITORY}/pulls?state=open&base=main&per_page=100" --paginate \
             --jq '.[] | select((.head.repo.full_name // "") == env.GITHUB_REPOSITORY and (.head.ref | startswith("auto/forward-merge-stable-"))) | "\(.number) \(.head.ref)"' 2>/dev/null)"; then
             EXISTING_FALLBACK_PRS=""
             echo "::warning::Could not list open forward-merge PRs; opening a new fallback PR without the duplicate check."
@@ -837,6 +881,26 @@ jobs:
           else
             echo "::warning::Failed to dispatch internal-review.yml for PR #${PR_NUMBER}; the orchestrator poller will pick the PR up on its next cycle."
           fi
+
+      # Issue #11526: the "after" pass of the main sweep on the fallback path.
+      # It re-checks the PRs the pre pass kept (no listing call) against a
+      # re-fetched main and never touches this run's own PR.
+      - name: Close forward-merge PRs already contained in main (after fallback)
+        if: steps.fallback.outcome == 'success' && steps.main_sweep.outputs.open_prs_file != ''
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT || github.token }}
+          FORWARD_MERGE_OPEN_PRS_FILE: ${{ steps.main_sweep.outputs.open_prs_file }}
+          FORWARD_MERGE_THIS_RUN_PR: ${{ steps.fallback.outputs.pr_number || steps.fallback.outputs.reused_pr_number }}
+        run: |
+          set -uo pipefail
+          if [ ! -f scripts/forward_merge_main_sweep.sh ]; then
+            echo "::warning::scripts/forward_merge_main_sweep.sh not found; skipping the main sweep"
+            echo "FORWARD_MERGE_FALLBACK outcome=main_sweep_skipped pass=post reason=script_absent"
+            exit 0
+          fi
+          bash scripts/forward_merge_main_sweep.sh post
 
       - name: Summary
         if: always()

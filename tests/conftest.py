@@ -87,6 +87,21 @@ strips both variables, so a test only writes to command files it sets itself,
 and drops any ``/gh_call_counter.`` entry already on ``PATH``, so a counter
 directory inherited from an earlier step cannot shadow a test's fake ``gh``.
 
+Step output file
+----------------
+``GITHUB_OUTPUT`` names the runner's step-output file. Review scripts append
+``key=value`` lines to it under ``set -u`` (``scripts/review_rb_judge.sh``
+writes ``judge_handled=`` / ``judge_skip_reason=`` there). A test that copies
+``os.environ`` into a subprocess then either wrote into the CI step's real
+outputs or, in a local run where the variable is unset, failed with
+``GITHUB_OUTPUT: unbound variable``: six review-blocked judge prompt tests
+(``tests/test_review_rereview_and_approval_rubric.py``,
+``tests/test_review_surface_prompt_hardening.py``) failed locally and in the
+pre-push test gate that way (PR #11423). The function-scoped fixture at the
+end of this file points the variable at a private per-test file, so every
+test has a writable step-output file of its own. A test that sets or deletes
+the variable itself still wins.
+
 Rate-limit breaker isolation
 ----------------------------
 ``scripts/gh_api_retry.py`` and ``scripts/gh_helpers.sh`` keep the GitHub
@@ -206,3 +221,22 @@ def _isolate_gh_rate_limit_breaker_file(monkeypatch, tmp_path_factory):
 	"""
 	breaker_dir = tmp_path_factory.mktemp("gh_breaker")
 	monkeypatch.setenv(GH_RATE_LIMIT_BREAKER_ENV_VAR, str(breaker_dir / ".gh_rate_limit_breaker"))
+
+
+# Runner step-output file (see "Step output file" in the module docstring).
+RUNNER_STEP_OUTPUT_ENV_VAR = "GITHUB_OUTPUT"
+
+
+@pytest.fixture(autouse=True)
+def _isolate_github_output_file(monkeypatch, tmp_path_factory):
+	"""Point GITHUB_OUTPUT at a per-test file (PR #11423).
+
+	The file lives in its own numbered directory, so the test's tmp_path is
+	untouched and the runner's real step-output file is never written. A test
+	that sets or deletes the variable itself overrides this value; monkeypatch
+	restores any inherited caller value after the test.
+	"""
+	output_dir = tmp_path_factory.mktemp("github_output")
+	output_file = output_dir / "github_output.txt"
+	output_file.write_text("", encoding="utf-8")
+	monkeypatch.setenv(RUNNER_STEP_OUTPUT_ENV_VAR, str(output_file))

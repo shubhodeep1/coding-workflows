@@ -1,0 +1,4 @@
+<!-- changelog: fixed -->
+- **Runner image rebake: verification accepts the empty `authorized_keys` that DigitalOcean's cloud-init writes.** Refs #9725. Every rebake since 2026-12-17 baked a good image and then failed `verify_failed`: the verify check `bake_key_left` refused any `/root/.ssh/authorized_keys`, and cloud-init creates an empty one on a droplet created without SSH keys (found by booting snapshot 260111432 by hand: `RUNNER_BOOT outcome=verify_failed reason=bake_key_left`, file size 0). The check now fails only on a non-empty file. The verify droplet also unexpires root's password, which the bake expires, so `rebake.sh` can read a failure's reason over SSH.
+
+What this means for consumer repos: nothing to change; droplets boot from the baked image again (about 1 minute instead of about 4).

@@ -83,6 +83,18 @@ MAIN_DELTA_GATED_IF = "!cancelled() && inputs.mode != 'quick' && inputs.docs_onl
 # tests-main-delta's selection, and run only when it sharded the list.
 MAIN_DELTA_SHARDS_JOB_ID = "tests-main-delta-shards"
 MAIN_DELTA_SHARDS_JOB_IF = "inputs.mode != 'quick' && needs.tests-main-delta.outputs.full_required == 'false' && needs.tests-main-delta.outputs.shard_count != '0' && needs.tests-main-delta.outputs.shard_count != ''"
+# Issue #11094: the gated jobs that also run a selected sharded test file in a
+# held delta run (delta_owner_jobs); their `if:` adds one arm naming their id.
+MAIN_DELTA_OWNER_JOBS = frozenset({"orchestrate-poll", "tests-heal-plan-and-validation", "tests-system-python"})
+
+
+def _main_delta_gated_if(job_id: str) -> str:
+	if job_id not in MAIN_DELTA_OWNER_JOBS:
+		return MAIN_DELTA_GATED_IF
+	return MAIN_DELTA_GATED_IF[:-1] + (" || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'false'"
+		f" && contains(needs.tests-main-delta.outputs.delta_owner_jobs, ',{job_id},')))")
+
+
 MAIN_DELTA_GATED_JOBS = frozenset({
 	"tests-hooks-and-orchestrator",
 	"tests-heal-plan-and-validation",
@@ -176,7 +188,7 @@ class AggregateJobWiringTest(unittest.TestCase):
 			with self.subTest(job=job_id):
 				if job_id in MAIN_DELTA_GATED_JOBS:
 					self.assertEqual(jobs[job_id]["needs"], MAIN_DELTA_JOB_ID)
-					self.assertEqual(jobs[job_id]["if"], MAIN_DELTA_GATED_IF)
+					self.assertEqual(jobs[job_id]["if"], _main_delta_gated_if(job_id))
 				elif job_id == MAIN_DELTA_SHARDS_JOB_ID:
 					self.assertEqual(jobs[job_id]["needs"], MAIN_DELTA_JOB_ID)
 					self.assertEqual(jobs[job_id]["if"], MAIN_DELTA_SHARDS_JOB_IF)
@@ -238,7 +250,7 @@ class FinalCiFailedJobTest(unittest.TestCase):
 					# Docs-only and sync-quick final CI also skip them;
 					# tests/test_ci_docs_only_final_ci.py and
 					# tests/test_ci_sync_quick.py pin those gates.
-					self.assertEqual(jobs[job_id]["if"], MAIN_DELTA_GATED_IF)
+					self.assertEqual(jobs[job_id]["if"], _main_delta_gated_if(job_id))
 
 
 class SystemPythonJobTest(unittest.TestCase):
@@ -269,7 +281,14 @@ class SystemPythonJobTest(unittest.TestCase):
 		self.assertIn('!= "/usr"', install)
 		# Pinned like every other ci.yml job; the nightly runner-image canary
 		# passes runner_image: ubuntu-latest (tests/test_runner_image_pin_contract.py).
-		self.assertEqual(jobs[self.SYSTEM_PYTHON_JOB_ID]["runs-on"], "${{ inputs.runner_image || 'ubuntu-26.04' }}")
+		# Issue #11421: the per-run droplet label for a routed final CI; the
+		# pinned hosted image everywhere else (tests/test_runner_image_pin_contract.py).
+		self.assertEqual(
+			jobs[self.SYSTEM_PYTHON_JOB_ID]["runs-on"],
+			"${{ inputs.runner_image || (vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows'"
+			" && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && inputs.pr_number"
+			" && inputs.self_hosted == 'true' && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-26.04' }}",
+		)
 
 	def test_system_python_shards_come_from_the_matrix(self) -> None:
 		job = _ci_jobs()[self.SYSTEM_PYTHON_JOB_ID]
@@ -293,10 +312,16 @@ class SystemPythonJobTest(unittest.TestCase):
 		"""
 		job = _ci_jobs()[self.SYSTEM_PYTHON_JOB_ID]
 		strategy = job["strategy"]
+		# Issue #11421: a final CI routed to the runner-scaler droplets runs
+		# all 32 legs at once (droplet arm); the hosted arm keeps the #10580 cap.
 		self.assertEqual(
 			strategy.get("max-parallel"),
-			"${{ fromJSON(vars.CI_SYSTEM_PYTHON_MAX_PARALLEL || '16') }}",
+			"${{ fromJSON((!inputs.runner_image && vars.CI_SELF_HOSTED_ENABLED == 'true'"
+			" && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1'"
+			" && github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true'"
+			" && '32') || vars.CI_SYSTEM_PYTHON_MAX_PARALLEL || '16') }}",
 		)
+		self.assertEqual(len(strategy["matrix"]["system-python-shard"]), 32)
 		self.assertIs(strategy["fail-fast"], False)
 		default_cap = 16
 		self.assertLess(default_cap, len(strategy["matrix"]["system-python-shard"]))

@@ -42,6 +42,27 @@ if [ -f "${fx}/fail" ]; then
 fi
 case "$*" in
   *actions/workflows/ci.yml/runs*) cat "${fx}/runs.json" ;;
+  *"/compare/"*)
+    # Superseded read (issue #11519): compare.txt stands in for `--jq .status`.
+    if [ -f "${fx}/compare.txt" ]; then
+      cat "${fx}/compare.txt"
+    else
+      echo "stub gh: no compare fixture" >&2
+      exit 1
+    fi
+    ;;
+  *"check-runs?filter=all"*)
+    # Failed-jobs read (issue #11405): no check_name, never bumps the poll counter.
+    if [ -f "${fx}/fail_all_checks" ]; then
+      echo "stub gh: forced all-check-runs failure" >&2
+      exit 1
+    fi
+    if [ -f "${fx}/all_checks.json" ]; then
+      cat "${fx}/all_checks.json"
+    else
+      cat "${fx}/checks.json"
+    fi
+    ;;
   *check-runs*)
     if [ -f "${fx}/fail_checks" ]; then
       echo "stub gh: forced check-runs failure" >&2
@@ -209,11 +230,13 @@ class ReleaseCiGateTest(unittest.TestCase):
 			with self.subTest(conclusion=conclusion):
 				case = f"concl_{conclusion}"
 				self._case(case, checks=[_check(conclusion=conclusion)])
+				# A cancelled aggregate is reported as ci_cancelled (issue #11519).
+				reason = "ci_cancelled" if conclusion == "cancelled" else f"conclusion_{conclusion}"
 				# A long wait budget proves a completed failure does not poll.
 				self._assert_gate(
 					case,
 					1,
-					rf"outcome=fail reason=conclusion_{conclusion} ",
+					rf"outcome=fail reason={reason} ",
 					RELEASE_CI_GATE_WAIT_SECS="30",
 				)
 				self.assertEqual(self._check_reads(case), 1)
@@ -254,7 +277,7 @@ class ReleaseCiGateTest(unittest.TestCase):
 
 	def test_newest_check_run_decides(self) -> None:
 		self._case("newest_cancelled", checks=[_check(run_id=10), _check(run_id=11, conclusion="cancelled")])
-		self._assert_gate("newest_cancelled", 1, r"outcome=fail reason=conclusion_cancelled check_run_id=11 ")
+		self._assert_gate("newest_cancelled", 1, r"outcome=fail reason=ci_cancelled check_run_id=11 ")
 		self._case("newest_success", checks=[_check(run_id=10, conclusion="failure"), _check(run_id=11)])
 		self._assert_gate("newest_success", 0, r"outcome=pass reason=success check_run_id=11 ")
 
@@ -311,6 +334,301 @@ class ReleaseCiGateTest(unittest.TestCase):
 		out = self._assert_gate("odd_conclusion", 1, r"outcome=fail reason=conclusion_bad_value__")
 		self.assertNotIn("$(id)", out)
 		self.assertIsNone(re.search(r"conclusion=[^ ]*[;$()]", out))
+
+	# Issue #11405: a conclusion_* failure names the failed CI jobs.
+
+	def test_conclusion_failure_names_failed_ci_jobs(self) -> None:
+		runs = [CI_RUN, {"head_sha": SHA, "path": ".github/workflows/lint.yml", "check_suite_id": 200}]
+		all_checks = [
+			_check(run_id=1, conclusion="failure"),
+			_check(run_id=2, conclusion="failure", name="tests (3)"),
+			_check(run_id=3, conclusion="timed_out", name="shellcheck"),
+			_check(run_id=4, conclusion="success", name="unit"),
+			_check(run_id=5, conclusion="failure", suite=200, name="docs"),
+			_check(run_id=6, conclusion="failure", app="evil-app", name="codeql"),
+			_check(run_id=7, conclusion="failure", head=OTHER_SHA, name="stale"),
+		]
+		self._case(
+			"named",
+			runs=runs,
+			checks=[_check(conclusion="failure")],
+			extra={"all_checks.json": _pages("check_runs", all_checks)},
+		)
+		out = self._assert_gate(
+			"named",
+			1,
+			rf"RELEASE_CI_GATE repo=owner/repo sha={SHA} outcome=fail reason=conclusion_failure "
+			r"check_run_id=1 status=completed conclusion=failure waited_secs=\d+ "
+			r"failed_jobs=shellcheck,tests__3_( |$)",
+		)
+		self.assertIn("::error::RELEASE_CI_GATE ", out)
+		for absent in ("unit", "docs", "codeql", "stale", "failed_jobs_truncated"):
+			self.assertNotIn(absent, out)
+		self.assertEqual(self._check_reads("named"), 1)
+
+	def test_failed_jobs_only_from_run_owning_failed_check(self) -> None:
+		# A second ci.yml run for the same SHA (e.g. pushes to main and stable)
+		# must not add its jobs to the line the gate's own run produced.
+		second_run = {"head_sha": SHA, "path": ".github/workflows/ci.yml", "check_suite_id": 300}
+		all_checks = [
+			_check(run_id=1, conclusion="failure"),
+			_check(run_id=2, conclusion="failure", name="tests"),
+			_check(run_id=3, conclusion="failure", suite=300, name="lint"),
+			_check(run_id=4, conclusion="failure", suite=300, name="other_run_job"),
+		]
+		self._case(
+			"two_runs",
+			runs=[CI_RUN, second_run],
+			checks=[_check(conclusion="failure")],
+			extra={"all_checks.json": _pages("check_runs", all_checks)},
+		)
+		out = self._assert_gate("two_runs", 1, r"check_run_id=1 .*failed_jobs=tests( |$)")
+		self.assertNotIn("other_run_job", out)
+
+	def test_failed_jobs_newest_check_run_per_job_decides(self) -> None:
+		# filter=all returns every attempt: inside the owner suite the newest
+		# check-run per job name decides, and a newer same-named job in another
+		# ci.yml suite never hides a failed owner-suite job.
+		second_run = {"head_sha": SHA, "path": ".github/workflows/ci.yml", "check_suite_id": 300}
+		all_checks = [
+			_check(run_id=1, conclusion="failure"),
+			_check(run_id=2, conclusion="failure", name="tests"),
+			_check(run_id=9, conclusion="success", suite=300, name="tests"),
+			_check(run_id=3, conclusion="failure", name="rerun_ok"),
+			_check(run_id=8, conclusion="success", name="rerun_ok"),
+			_check(run_id=4, conclusion="success", name="rerun_bad"),
+			_check(run_id=7, conclusion="cancelled", name="rerun_bad"),
+		]
+		self._case(
+			"newest_per_job",
+			runs=[CI_RUN, second_run],
+			checks=[_check(conclusion="failure")],
+			extra={"all_checks.json": _pages("check_runs", all_checks)},
+		)
+		out = self._assert_gate("newest_per_job", 1, r"check_run_id=1 .*failed_jobs=rerun_bad,tests( |$)")
+		self.assertNotIn("rerun_ok", out)
+
+	def test_failed_jobs_none_when_only_aggregate_failed(self) -> None:
+		self._case("only_lint", checks=[_check(conclusion="failure")])
+		self._assert_gate(
+			"only_lint", 1, r"outcome=fail reason=conclusion_failure .*waited_secs=\d+ failed_jobs=none( |$)"
+		)
+
+	def test_failed_jobs_unavailable_when_extra_read_breaks(self) -> None:
+		variants = {
+			"all_fail": {"fail_all_checks": ""},
+			"all_not_json": {"all_checks.json": "not json"},
+			"all_dict": {"all_checks.json": json.dumps({"check_runs": []})},
+		}
+		for case, extra in variants.items():
+			with self.subTest(case=case):
+				self._case(case, checks=[_check(conclusion="cancelled")], extra=extra)
+				# The decision and exit code are unchanged; only the extra field degrades.
+				# Without a readable leg list a cancelled aggregate keeps
+				# conclusion_cancelled and makes no compare call (issue #11519).
+				out = self._assert_gate(
+					case,
+					1,
+					r"outcome=fail reason=conclusion_cancelled check_run_id=1 status=completed "
+					r"conclusion=cancelled waited_secs=\d+ failed_jobs=unavailable( |$)",
+				)
+				self.assertNotIn("superseded=", out)
+				self.assertNotIn("ci_cancelled", out)
+				self.assertEqual(self._compare_calls(case), [])
+
+	def test_failed_jobs_list_is_capped(self) -> None:
+		jobs = [_check(run_id=100 + i, conclusion="failure", name=f"job{i:02d}") for i in range(25)]
+		self._case(
+			"capped",
+			checks=[_check(conclusion="failure")],
+			extra={"all_checks.json": _pages("check_runs", [_check(conclusion="failure")] + jobs)},
+		)
+		out = self._assert_gate("capped", 1, r"failed_jobs=[^ ]+ failed_jobs_truncated=5( |$)")
+		match = re.search(r"failed_jobs=([^ \n]+)", out)
+		names = match.group(1).split(",")
+		self.assertEqual(names, [f"job{i:02d}" for i in range(20)])
+
+	def test_non_conclusion_paths_skip_unfiltered_read(self) -> None:
+		variants = {
+			"skip_success": ({}, 0),
+			"skip_pending": ({"checks": [_check(status="in_progress", conclusion=None)]}, 1),
+			"skip_sha_mismatch": ({"checks": [_check(head=OTHER_SHA)]}, 1),
+			"skip_malformed": ({"checks": "not json"}, 1),
+			"skip_missing": ({"runs": [], "checks": []}, 1),
+		}
+		for case, (spec, want_rc) in variants.items():
+			with self.subTest(case=case):
+				self._case(case, runs=spec.get("runs"), checks=spec.get("checks"))
+				rc, out = self._run(case)
+				self.assertEqual(rc, want_rc, out)
+				self.assertNotIn("failed_jobs", out)
+				calls = (self.fx / case / "calls.log").read_text(encoding="utf-8")
+				self.assertNotIn("check-runs?filter=all", calls)
+
+	def test_failure_path_api_calls_are_pinned(self) -> None:
+		self._case("fail_calls", checks=[_check(conclusion="failure")])
+		rc, out = self._run("fail_calls")
+		self.assertEqual(rc, 1, out)
+		calls = (self.fx / "fail_calls" / "calls.log").read_text(encoding="utf-8").splitlines()
+		self.assertEqual(
+			calls,
+			[
+				f"api --paginate --slurp repos/owner/repo/actions/workflows/ci.yml/runs?head_sha={SHA}&per_page=100",
+				f"api --paginate --slurp repos/owner/repo/commits/{SHA}/check-runs?check_name=lint&filter=all&per_page=100",
+				f"api --paginate --slurp repos/owner/repo/commits/{SHA}/check-runs?filter=all&per_page=100",
+			],
+		)
+		self.assertNotIn(TOKEN_SENTINEL, out)
+
+	def test_failed_job_names_are_sanitized(self) -> None:
+		self._case(
+			"odd_job",
+			checks=[_check(conclusion="failure")],
+			extra={
+				"all_checks.json": _pages(
+					"check_runs", [_check(conclusion="failure"), _check(run_id=2, conclusion="failure", name="bad name;$(id)")]
+				)
+			},
+		)
+		out = self._assert_gate("odd_job", 1, r"failed_jobs=bad_name___id_( |$)")
+		self.assertNotIn("$(id)", out)
+
+
+	# Issue #11519: a CI run cancelled by a newer push is reported as ci_cancelled.
+
+	def _cancelled_legs_case(self, case, extra=None, legs=None):
+		all_checks = [_check(conclusion="failure")] + (
+			legs
+			if legs is not None
+			else [
+				_check(run_id=2, conclusion="cancelled", name="tests"),
+				_check(run_id=3, conclusion="cancelled", name="shellcheck"),
+				_check(run_id=4, conclusion="success", name="unit"),
+			]
+		)
+		body = dict(extra or {})
+		body["all_checks.json"] = _pages("check_runs", all_checks)
+		self._case(case, checks=[_check(conclusion="failure")], extra=body)
+
+	def _compare_calls(self, case):
+		calls = (self.fx / case / "calls.log").read_text(encoding="utf-8").splitlines()
+		return [c for c in calls if "/compare/" in c]
+
+	def test_failure_aggregate_with_only_cancelled_legs_is_ci_cancelled(self) -> None:
+		self._cancelled_legs_case("cancelled_legs", extra={"compare.txt": "ahead\n"})
+		out = self._assert_gate(
+			"cancelled_legs",
+			1,
+			rf"::error::RELEASE_CI_GATE repo=owner/repo sha={SHA} outcome=fail reason=ci_cancelled "
+			r"check_run_id=1 status=completed conclusion=failure waited_secs=\d+ "
+			r"failed_jobs=shellcheck,tests superseded=true( |$)",
+		)
+		self.assertNotIn("conclusion_failure", out)
+		self.assertEqual(
+			self._compare_calls("cancelled_legs"),
+			[f"api repos/owner/repo/compare/{SHA}...stable?per_page=1 --jq .status"],
+		)
+
+	def test_ci_cancelled_is_superseded_only_when_stable_is_ahead(self) -> None:
+		variants = {
+			"cmp_identical": {"compare.txt": "identical\n"},
+			"cmp_behind": {"compare.txt": "behind\n"},
+			"cmp_diverged": {"compare.txt": "diverged\n"},
+			"cmp_junk": {"compare.txt": "ahead; rm -rf /\n"},
+			"cmp_empty": {"compare.txt": ""},
+			"cmp_missing": {},
+		}
+		for case, extra in variants.items():
+			with self.subTest(case=case):
+				self._cancelled_legs_case(case, extra=extra)
+				out = self._assert_gate(
+					case, 1, r"outcome=fail reason=ci_cancelled .*failed_jobs=shellcheck,tests superseded=false( |$)"
+				)
+				self.assertNotIn("superseded=true", out)
+				self.assertNotIn("rm -rf", out)
+
+	def test_cancelled_aggregate_is_ci_cancelled_and_superseded(self) -> None:
+		self._case("agg_cancelled", checks=[_check(conclusion="cancelled")], extra={"compare.txt": "ahead"})
+		self._assert_gate(
+			"agg_cancelled",
+			1,
+			r"outcome=fail reason=ci_cancelled check_run_id=1 status=completed conclusion=cancelled "
+			r"waited_secs=\d+ failed_jobs=none superseded=true( |$)",
+		)
+
+	def test_cancelled_aggregate_with_a_real_failed_leg_keeps_conclusion_cancelled(self) -> None:
+		for conclusion in ("failure", "timed_out"):
+			with self.subTest(conclusion=conclusion):
+				case = f"agg_cancelled_red_{conclusion}"
+				all_checks = [
+					_check(conclusion="cancelled"),
+					_check(run_id=2, conclusion="cancelled", name="tests"),
+					_check(run_id=3, conclusion=conclusion, name="shellcheck"),
+				]
+				self._case(
+					case,
+					checks=[_check(conclusion="cancelled")],
+					extra={"all_checks.json": _pages("check_runs", all_checks), "compare.txt": "ahead"},
+				)
+				out = self._assert_gate(
+					case,
+					1,
+					r"outcome=fail reason=conclusion_cancelled .*conclusion=cancelled .*failed_jobs=shellcheck,tests( |$)",
+				)
+				self.assertNotIn("superseded=", out)
+				self.assertNotIn("ci_cancelled", out)
+				self.assertEqual(self._compare_calls(case), [])
+
+	def test_real_failed_leg_keeps_conclusion_failure(self) -> None:
+		legs = [
+			_check(run_id=2, conclusion="cancelled", name="tests"),
+			_check(run_id=3, conclusion="failure", name="shellcheck"),
+		]
+		self._cancelled_legs_case("mixed_legs", extra={"compare.txt": "ahead"}, legs=legs)
+		out = self._assert_gate(
+			"mixed_legs", 1, r"outcome=fail reason=conclusion_failure .*failed_jobs=shellcheck,tests( |$)"
+		)
+		self.assertNotIn("superseded=", out)
+		self.assertNotIn("ci_cancelled", out)
+		self.assertEqual(self._compare_calls("mixed_legs"), [])
+
+	def test_unavailable_failed_jobs_keeps_conclusion_failure(self) -> None:
+		self._case(
+			"fail_unavailable",
+			checks=[_check(conclusion="failure")],
+			extra={"fail_all_checks": "", "compare.txt": "ahead"},
+		)
+		out = self._assert_gate(
+			"fail_unavailable", 1, r"outcome=fail reason=conclusion_failure .*failed_jobs=unavailable( |$)"
+		)
+		self.assertNotIn("superseded=", out)
+		self.assertEqual(self._compare_calls("fail_unavailable"), [])
+
+	def test_cancelled_only_counts_legs_beyond_the_name_cap(self) -> None:
+		legs = [_check(run_id=100 + i, conclusion="cancelled", name=f"job{i:02d}") for i in range(25)]
+		self._cancelled_legs_case("cap_cancelled", extra={"compare.txt": "ahead"}, legs=legs)
+		self._assert_gate(
+			"cap_cancelled", 1, r"reason=ci_cancelled .*failed_jobs_truncated=5 superseded=true( |$)"
+		)
+		# One real failure past the 20 shown names still keeps conclusion_failure.
+		legs_bad = legs + [_check(run_id=200, conclusion="failure", name="job99")]
+		self._cancelled_legs_case("cap_mixed", extra={"compare.txt": "ahead"}, legs=legs_bad)
+		out = self._assert_gate("cap_mixed", 1, r"reason=conclusion_failure .*failed_jobs_truncated=6( |$)")
+		self.assertNotIn("superseded=", out)
+
+	def test_pass_and_conclusion_failure_paths_make_no_compare_call(self) -> None:
+		variants = {
+			"nocmp_success": ({}, 0),
+			"nocmp_failure": ({"checks": [_check(conclusion="failure")]}, 1),
+			"nocmp_timed_out": ({"checks": [_check(conclusion="timed_out")]}, 1),
+		}
+		for case, (spec, want_rc) in variants.items():
+			with self.subTest(case=case):
+				self._case(case, checks=spec.get("checks"), extra={"compare.txt": "ahead"})
+				rc, out = self._run(case)
+				self.assertEqual(rc, want_rc, out)
+				self.assertNotIn("superseded=", out)
+				self.assertEqual(self._compare_calls(case), [])
 
 
 if __name__ == "__main__":

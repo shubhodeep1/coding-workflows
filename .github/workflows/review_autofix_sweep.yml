@@ -1287,6 +1287,11 @@ jobs:
           DRY_RUN: ${{ inputs.dry_run }}
           CI_CANCELLED_PR_SNAPSHOT: ${{ runner.temp }}/ci-cancelled-pr-snapshot.json
           ZOMBIE_RUN_MAX_QUEUED_HOURS: ${{ vars.ZOMBIE_RUN_MAX_QUEUED_HOURS || '24' }}
+          # Self-hosted final-CI backstop (issue #11421): a final CI whose job
+          # waited this many minutes on its do-runner-ci-<run id> label is
+          # cancelled and re-run on GitHub-hosted runners (5-600; the script
+          # defaults to 20 too).
+          CI_SELF_HOSTED_BACKSTOP_MINUTES: ${{ vars.CI_SELF_HOSTED_BACKSTOP_MINUTES || '20' }}
         run: PYTHONDONTWRITEBYTECODE=1 python3 .ci-rerun-support/scripts/ci_cancelled_rerun.py
 
       # Final CI safety net (cut-ci-runner-time Phase 4): a non-draft PR head

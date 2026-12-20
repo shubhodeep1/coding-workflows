@@ -50,6 +50,18 @@ if args[:2] == ["workflow", "run"]:
 	if "reject_delta_inputs" in fail and any(arg.startswith(("audit_diff_since=", "prior_findings=")) for arg in args):
 		sys.exit(1)
 	sys.exit(1 if "dispatch" in fail else 0)
+if args[:2] == ["api", "rate_limit"]:
+	# Issue #11426: the quota probe after a failed fresh read.
+	if os.environ.get("FAKE_GH_RATE_LIMIT"):
+		print(os.environ["FAKE_GH_RATE_LIMIT"])
+		sys.exit(0)
+	sys.exit(1)
+if args[:2] == ["api", "graphql"] and any(arg.startswith("query=mutation") for arg in args):
+	# Issue #11426: the transient-hold marker's addComment fallback.
+	if "graphql_comment" in fail:
+		sys.exit(1)
+	print(json.dumps({"data": {"addComment": {"commentEdge": {"node": {"id": "IC_1"}}}}}))
+	sys.exit(0)
 if args[:2] == ["api", "user"]:
 	if "identity" in fail:
 		sys.exit(1)
@@ -90,6 +102,10 @@ if args[:2] == ["api", "repos/o/r/issues/42/comments"]:
 		# Issue #10176: what the signing shim writes on a fallback, plus an
 		# error body the gate must not echo.
 		sys.stderr.write("AI_COMMENT_SIG outcome=fallback reason=job_token_rate_limited issue=42 status=403\nHTTP 403: private error body\n")
+	if "comment_rate_limited" in fail:
+		# Issue #11426: the marker POST on the same spent REST core quota.
+		sys.stderr.write("gh: API rate limit exceeded for user ID 1. (HTTP 403)\n")
+		sys.exit(1)
 	if "comment_write" in fail and (fail != "comment_write_once" or sum(
 		json.loads(line)[:2] == args[:2] for line in open(os.environ["FAKE_GH_LOG"])
 	) == 1):
@@ -136,6 +152,13 @@ if args[0] == "api" and "--paginate" in args and "repos/o/r/issues/42/comments?p
 	# Issue #10176: the gate's fresh comments read.
 	if "fresh_comments" in fail:
 		sys.stderr.write("HTTP 502: Bad Gateway (https://api.github.com/repos/o/r/issues/42/comments)\n")
+		sys.exit(1)
+	if "fresh_rate_limited" in fail:
+		# Issue #11426: what gh printed on PR #11379 (2026-12-17).
+		sys.stderr.write("gh: API rate limit exceeded for user ID 1. If you reach out to GitHub Support for help, please include the request ID ABCD. (HTTP 403)\n")
+		sys.exit(1)
+	if "fresh_forbidden" in fail:
+		sys.stderr.write("gh: Resource not accessible (HTTP 403)\n")
 		sys.exit(1)
 	if "fresh_paren" in fail:
 		# gh's own HTTP error shape: the status sits in trailing parentheses.
@@ -398,6 +421,187 @@ def _audit_dispatches(calls: list) -> list:
 	return [call for call in calls if call[:2] == ["workflow", "run"]]
 
 
+def _transient_marker(head: str, detail: str) -> str:
+	return f"<!-- ai:security-pass-transient-hold:v1 head={head} detail={detail} -->"
+
+
+# Issue #11426: core quota spent; reset 2026-12-17T06:43:28Z.
+QUOTA_SPENT = json.dumps({"resources": {"core": {"limit": 5000, "used": 5000, "remaining": 0, "reset": 1797489808}}})
+QUOTA_LEFT = json.dumps({"resources": {"core": {"limit": 5000, "used": 12, "remaining": 4988, "reset": 1797489808}}})
+
+
+@pytest.mark.parametrize("site", ["pre_dispatch", "missing_snapshot"])
+def test_rate_limited_fresh_read_holds_with_rate_limited_detail_and_transient_marker(tmp_path: Path, site: str) -> None:
+	# PR #11379 (2026-12-17): a spent PAT quota held an approved merge for good
+	# and paged CRITICAL. The hold now names rate_limited, logs the quota and
+	# posts the transient-hold marker review_security_hold_sweep.py retries on.
+	env = {"FAKE_GH_FAIL": "fresh_rate_limited", "FAKE_GH_RATE_LIMIT": QUOTA_SPENT}
+	if site == "missing_snapshot":
+		env["PR_ISSUE_COMMENTS_FILE"] = str(tmp_path / "missing.json")
+	result, calls, output = _run(tmp_path, "gate", env=env)
+	assert result.returncode == 0, result.stderr
+	assert output == "hold=true\nhold_reason=markers_unverifiable\nhold_detail=rate_limited\n"
+	assert "outcome=hold reason=markers_unverifiable detail=rate_limited" in result.stdout
+	expected_reset = dt.datetime.fromtimestamp(1797489808, tz=dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+	assert f"outcome=fresh_read_quota resource=core limit=5000 used=5000 remaining=0 reset={expected_reset}" in result.stdout
+	assert sum(call[:2] == ["api", "rate_limit"] for call in calls) == 1
+	posts = _comment_posts(calls)
+	assert len(posts) == 1 and posts[0][-1].endswith(_transient_marker(HEAD, "rate_limited"))
+	assert "ai:single-issue-security-pass:v1" not in posts[0][-1]
+	assert f"outcome=transient_hold_marker head={HEAD} detail=rate_limited result=posted" in result.stdout
+	assert not _audit_dispatches(calls)
+
+
+@pytest.mark.parametrize("fail, quota, detail, logged", [
+	("fresh_forbidden", QUOTA_SPENT, "rate_limited", "remaining=0"),
+	("fresh_forbidden", QUOTA_LEFT, "fresh_read_failed", "remaining=4988"),
+	("fresh_comments", None, "fresh_read_failed", "limit=unknown used=unknown remaining=unknown reset=unknown"),
+	("fresh_rate_limited", None, "rate_limited", "limit=unknown used=unknown remaining=unknown reset=unknown"),
+])
+def test_fresh_read_failure_class_uses_stderr_and_quota_probe(tmp_path: Path, fail: str, quota: str | None, detail: str, logged: str) -> None:
+	result, calls, output = _run(tmp_path, "gate", env={"FAKE_GH_FAIL": fail, "FAKE_GH_RATE_LIMIT": quota})
+	assert result.returncode == 0, result.stderr
+	assert output == f"hold=true\nhold_reason=markers_unverifiable\nhold_detail={detail}\n"
+	assert f"detail={detail}" in result.stdout and logged in result.stdout
+	assert [post[-1].splitlines()[-1] for post in _comment_posts(calls)] == [_transient_marker(HEAD, detail)]
+
+
+def test_transient_hold_marker_post_failure_keeps_the_hold(tmp_path: Path) -> None:
+	result, calls, output = _run(tmp_path, "gate", env={"FAKE_GH_FAIL": "fresh_rate_limited,comment_write"})
+	assert result.returncode == 0, result.stderr
+	# No marker for the sweep to retry on: no hold_detail, so the judge keeps
+	# plain markers_unverifiable and its CRITICAL alert.
+	assert output == "hold=true\nhold_reason=markers_unverifiable\n"
+	assert "outcome=hold reason=markers_unverifiable detail=rate_limited" in result.stdout
+	assert f"outcome=transient_hold_marker head={HEAD} detail=rate_limited result=failed" in result.stdout
+	assert len(_comment_posts(calls)) == 1 and not _audit_dispatches(calls)
+
+
+def _graphql_comment_posts(calls: list) -> list:
+	return [call for call in calls if call[:2] == ["api", "graphql"] and any(arg.startswith("query=mutation") for arg in call)]
+
+
+@pytest.mark.parametrize("graphql_fail, pr_extra, expected_detail, result_word", [
+	("", {"number": 42, "node_id": "PR_kwDOAB42"}, "rate_limited", "posted_graphql"),
+	(",graphql_comment", {"number": 42, "node_id": "PR_kwDOAB42"}, None, "failed"),
+	("", {"number": 43, "node_id": "PR_kwDOAB42"}, None, "failed"),
+	("", {"number": 42}, None, "failed"),
+])
+def test_rate_limited_marker_post_falls_back_to_graphql_add_comment(tmp_path: Path, graphql_fail: str, pr_extra: dict, expected_detail: str | None, result_word: str) -> None:
+	# Review of #11426: the REST marker POST hits the same spent core quota as
+	# the fresh read; one GraphQL addComment (separate quota, same token) posts
+	# the marker so the sweep can retry. Without a usable PR node id, or when
+	# GraphQL fails too, no hold_detail is written (CRITICAL stays).
+	result, calls, output = _run(tmp_path, "gate", pr={**_pr(), **pr_extra}, env={"FAKE_GH_FAIL": f"fresh_rate_limited,comment_rate_limited{graphql_fail}"})
+	assert result.returncode == 0, result.stderr
+	expected = "hold=true\nhold_reason=markers_unverifiable\n" + (f"hold_detail={expected_detail}\n" if expected_detail else "")
+	assert output == expected
+	assert len(_comment_posts(calls)) == 1 and not _audit_dispatches(calls)
+	graphql_posts = _graphql_comment_posts(calls)
+	if "node_id" in pr_extra and pr_extra["number"] == 42:
+		assert len(graphql_posts) == 1
+		assert "subject=PR_kwDOAB42" in graphql_posts[0]
+		assert any(arg.startswith("body=") and arg.endswith(_transient_marker(HEAD, "rate_limited")) for arg in graphql_posts[0])
+	else:
+		assert not graphql_posts
+	assert f"outcome=transient_hold_marker head={HEAD} detail=rate_limited result={result_word}" in result.stdout
+
+
+def test_fresh_read_failed_marker_post_does_not_use_graphql(tmp_path: Path) -> None:
+	result, calls, output = _run(tmp_path, "gate", pr={**_pr(), "number": 42, "node_id": "PR_kwDOAB42"}, env={"FAKE_GH_FAIL": "fresh_comments,comment_write"})
+	assert result.returncode == 0, result.stderr
+	assert output == "hold=true\nhold_reason=markers_unverifiable\n"
+	assert not _graphql_comment_posts(calls)
+
+
+def test_status_mode_posts_no_transient_hold_marker(tmp_path: Path) -> None:
+	result, calls, output = _run(tmp_path, "status", env={"FAKE_GH_FAIL": "fresh_rate_limited", "PR_ISSUE_COMMENTS_FILE": str(tmp_path / "missing.json")})
+	assert result.returncode == 0, result.stderr
+	assert output == "" and not _comment_posts(calls) and not _audit_dispatches(calls)
+
+
+RB_JUDGE_HELPER = ROOT / "scripts" / "review_rb_judge_security_pass.sh"
+
+
+def _rb_judge_merge_gate(tmp_path: Path, gate_output: str, gate_rc: int = 0) -> subprocess.CompletedProcess:
+	"""Runs the real rb_security_merge_gate against a stub gate that writes
+	gate_output (printf %b) to its GITHUB_OUTPUT and exits gate_rc."""
+	support = tmp_path / "rb_support"
+	support.mkdir(exist_ok=True)
+	(support / "review_single_issue_security_pass.sh").write_text(
+		'#!/usr/bin/env bash\n[ "$1" = gate ] || exit 0\nprintf \'%b\' "${FAKE_PASS_GATE_OUTPUT:-}" >> "${GITHUB_OUTPUT}"\nexit "${FAKE_PASS_GATE_RC:-0}"\n',
+		encoding="utf-8",
+	)
+	return subprocess.run(
+		["bash", "-c", f'set -euo pipefail; gh_retry() {{ "$@"; }}; source "{RB_JUDGE_HELPER}"; if rb_security_merge_gate; then echo ALLOW; else echo HOLD; fi; echo "HOLD_REASON=${{RB_SECURITY_HOLD_REASON}}"'],
+		env={"PATH": os.environ["PATH"], "HOME": str(tmp_path), "SUPPORT_SCRIPTS_DIR": str(support), "REPOSITORY": "o/r", "PR_NUMBER": "42",
+			"GITHUB_OUTPUT": str(tmp_path / "judge_output"), "SINGLE_ISSUE_SECURITY_PASS_ENABLED": "true",
+			"FAKE_PASS_GATE_OUTPUT": gate_output, "FAKE_PASS_GATE_RC": str(gate_rc)},
+		capture_output=True, text=True, check=False,
+	)
+
+
+@pytest.mark.parametrize("gate_output, gate_rc, hold_reason, logged_detail", [
+	("hold=true\\nhold_reason=markers_unverifiable\\nhold_detail=rate_limited\\n", 0, "markers_unverifiable_transient", "rate_limited"),
+	("hold=true\\nhold_reason=markers_unverifiable\\nhold_detail=fresh_read_failed\\n", 0, "markers_unverifiable_transient", "fresh_read_failed"),
+	("hold=true\\nhold_reason=markers_unverifiable\\nhold_detail=fresh_read_empty\\n", 0, "markers_unverifiable", "fresh_read_empty"),
+	("hold=true\\nhold_reason=markers_unverifiable\\n", 0, "markers_unverifiable", "none"),
+	("hold=true\\nhold_reason=markers_unverifiable\\nhold_detail=$(id)\\n", 0, "markers_unverifiable", "none"),
+	("hold=true\\nhold_reason=audit_pending\\nhold_detail=rate_limited\\n", 0, "audit_pending", "rate_limited"),
+	("hold=true\\nhold_reason=markers_unverifiable\\nhold_detail=rate_limited\\n", 1, "gate_failed", None),
+])
+def test_rb_judge_maps_transient_markers_unverifiable_detail(tmp_path: Path, gate_output: str, gate_rc: int, hold_reason: str, logged_detail: str | None) -> None:
+	# Issue #11426 (AD-1, Q1=A): only a transient fresh-read detail turns the
+	# judge's skip reason into security_hold_markers_unverifiable_transient.
+	result = _rb_judge_merge_gate(tmp_path, gate_output, gate_rc)
+	assert result.returncode == 0, result.stderr
+	assert "HOLD" in result.stdout.splitlines()
+	assert f"HOLD_REASON={hold_reason}" in result.stdout.splitlines()
+	if logged_detail is not None:
+		raw_reason = "audit_pending" if hold_reason == "audit_pending" else "markers_unverifiable"
+		assert f"hold_reason={raw_reason} hold_detail={logged_detail}" in result.stdout
+
+
+TELEGRAM_STEP = ROOT / "scripts" / "review_autofix_step_telegram_rb_judge_decision.sh"
+
+
+def _run_rb_telegram_step(tmp_path: Path, judge_skip_reason: str) -> tuple[subprocess.CompletedProcess, str]:
+	support = tmp_path / "tg_support"
+	support.mkdir(exist_ok=True)
+	sent = tmp_path / "tg_sent.txt"
+	(support / "tg_helpers.sh").write_text(
+		'tg_send_tracked() { printf \'%s|%s\\n\' "$3" "${2//$\'\\n\'/ }" >> "${FAKE_TG_SENT}"; }\n'
+		'tg_send_msg() { printf \'%s|%s\\n\' "$2" "${1//$\'\\n\'/ }" >> "${FAKE_TG_SENT}"; echo 1; }\n'
+		'tg_store_msg_id() { :; }\n'
+		'tg_alert_configured() { return 0; }\n',
+		encoding="utf-8",
+	)
+	(support / "gh_helpers.sh").write_text("", encoding="utf-8")
+	result = subprocess.run(
+		["bash", str(TELEGRAM_STEP)],
+		env={"PATH": os.environ["PATH"], "SUPPORT_SCRIPTS_DIR": str(support), "FAKE_TG_SENT": str(sent),
+			"AUTOFIX_STEP_SERVER_URL": "https://github.com", "AUTOFIX_STEP_REPOSITORY": "o/r", "AUTOFIX_STEP_RUN_ID": "1",
+			"PR_NUMBER": "42", "LINKED_ISSUES_JSON": "[]", "JUDGE_HANDLED": "true",
+			"JUDGE_ACTION": "security_hold", "JUDGE_SKIP_REASON": judge_skip_reason, "MAX_AUTOFIX_ITERATIONS": "5"},
+		capture_output=True, text=True, check=False,
+	)
+	return result, sent.read_text(encoding="utf-8") if sent.exists() else ""
+
+
+def test_telegram_transient_markers_unverifiable_hold_sends_warning(tmp_path: Path) -> None:
+	result, sent = _run_rb_telegram_step(tmp_path, "security_hold_markers_unverifiable_transient")
+	assert result.returncode == 0, result.stderr
+	assert sent.count("\n") == 1 and sent.startswith("WARNING|"), sent
+	assert "could not read the PR comments" in sent and "SECURITY_PASS_TRANSIENT_HOLD_RETRY_MINUTES" in sent
+	assert "will not clear on its own" not in sent and "Needs a human" not in sent
+	# A plain markers_unverifiable hold still pages CRITICAL with today's text.
+	plain_dir = tmp_path / "plain"
+	plain_dir.mkdir()
+	result, sent = _run_rb_telegram_step(plain_dir, "security_hold_markers_unverifiable")
+	assert result.returncode == 0, result.stderr
+	assert sent.startswith("CRITICAL|") and "will not clear on its own (markers_unverifiable)" in sent, sent
+
+
 @pytest.mark.parametrize("snapshot", ["empty", "missing", "unreadable"])
 def test_empty_or_unreadable_snapshot_with_fresh_clean_marker_ends_clean(tmp_path: Path, snapshot: str) -> None:
 	# The 2026-11-26 20:22 case (PR #10175): the job-start snapshot predates the
@@ -436,14 +640,22 @@ def test_failed_or_empty_fresh_comments_read_holds_markers_unverifiable(tmp_path
 		env["PR_ISSUE_COMMENTS_FILE"] = str(tmp_path / "missing.json")
 	result, calls, output = _run(tmp_path, "gate", pr=pr, env=env)
 	assert result.returncode == 0, result.stderr
-	assert output == "hold=true\nhold_reason=markers_unverifiable\n"
+	# Issue #11426: the fresh-read holds name their detail for the judge.
+	assert output == f"hold=true\nhold_reason=markers_unverifiable\nhold_detail={detail}\n"
 	assert f"reason=markers_unverifiable detail={detail}" in result.stdout
 	# The hold still logs the view it rejects with the four fields.
 	assert re.search(r"outcome=markers_read comments=(unreadable|[0-9]+) markers=[0-9]+ author=owner source=[a-z_]+ ", result.stdout), result.stdout
 	if detail == "fresh_read_empty":
 		assert "outcome=markers_read comments=0 markers=0 author=owner source=fresh age_s=0 " in result.stdout
-	# No dispatch, no marker, so no cycle is counted.
-	assert not _audit_dispatches(calls) and not _comment_posts(calls)
+	# No dispatch and no result marker, so no cycle is counted. Issue #11426:
+	# a failed read posts only the transient-hold marker the sweep retries on.
+	assert not _audit_dispatches(calls)
+	posts = _comment_posts(calls)
+	if detail == "fresh_read_failed":
+		assert len(posts) == 1 and posts[0][-1].endswith(_transient_marker(HEAD, detail))
+		assert "ai:single-issue-security-pass:v1" not in posts[0][-1]
+	else:
+		assert not posts
 
 
 def test_fresh_comments_read_retries_a_transient_failure(tmp_path: Path) -> None:
@@ -467,19 +679,21 @@ def test_fresh_comments_read_retries_a_transient_failure(tmp_path: Path) -> None
 
 def test_fresh_comments_read_gives_up_after_three_attempts_and_logs_each(tmp_path: Path) -> None:
 	result, calls, output = _run(tmp_path, "gate", env={"FAKE_GH_FAIL": "fresh_comments"})
-	assert output == "hold=true\nhold_reason=markers_unverifiable\n"
+	assert output == "hold=true\nhold_reason=markers_unverifiable\nhold_detail=fresh_read_failed\n"
 	for attempt in (1, 2, 3):
 		assert f"outcome=fresh_read_retry attempt={attempt} of=3 error=" in result.stdout
 	# The URL is dropped from the logged error; the HTTP status stays.
 	assert "api.github.com" not in result.stdout and "HTTP 502" in result.stdout
 	assert sum("--paginate" in call and "repos/o/r/issues/42/comments?per_page=100" in call for call in calls) == 3
 	assert (tmp_path / "sleeps.log").read_text(encoding="utf-8").split() == ["3", "6"]
-	assert not _audit_dispatches(calls) and not _comment_posts(calls)
+	# Issue #11426: one transient-hold marker, no audit dispatch.
+	assert not _audit_dispatches(calls)
+	assert [post[-1].splitlines()[-1] for post in _comment_posts(calls)] == [_transient_marker(HEAD, "fresh_read_failed")]
 
 
 def test_fresh_read_retry_log_keeps_a_trailing_http_status_parenthesis(tmp_path: Path) -> None:
 	result, _calls, output = _run(tmp_path, "gate", env={"FAKE_GH_FAIL": "fresh_paren"})
-	assert output == "hold=true\nhold_reason=markers_unverifiable\n"
+	assert output == "hold=true\nhold_reason=markers_unverifiable\nhold_detail=fresh_read_failed\n"
 	assert 'outcome=fresh_read_retry attempt=3 of=3 error="gh: Server Error (HTTP 502)"' in result.stdout, result.stdout
 
 
@@ -1383,6 +1597,11 @@ def _run_skip_step(tmp_path: Path, comments: list | None = None, pr: dict | None
 	for name, body in (("gh", FAKE_GH), ("git", FAKE_GIT)):
 		(bin_dir / name).write_text(body, encoding="utf-8")
 		(bin_dir / name).chmod(0o755)
+	# Issue #11426: same sleep stub as _run, so a failing fresh comments read
+	# does not spend the gate's real 3s + 6s retry delays (CI shard window).
+	sleep_stub = bin_dir / "sleep"
+	sleep_stub.write_text('#!/bin/sh\necho "$1" >> "$(dirname "$0")/../sleeps.log"\n', encoding="utf-8")
+	sleep_stub.chmod(0o755)
 	support = tmp_path / "freshness-src" / "scripts"
 	support.mkdir(parents=True, exist_ok=True)
 	for src in (SCRIPT, FRESHNESS, HEAD_GATE, GH_HELPERS):

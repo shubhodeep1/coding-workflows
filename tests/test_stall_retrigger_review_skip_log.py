@@ -72,7 +72,21 @@ STANDALONE_ARM_REASONS = {
 	"fallback_push_failed",
 	"no_implementation_pr",
 }
-STANDALONE_GUARD_REASONS = {"active_workflow", "merge_train", "capacity_wait", "merge_conflict", "pr_ai_hold"}
+STANDALONE_GUARD_REASONS = {
+	"active_workflow",
+	"merge_train",
+	"capacity_wait",
+	"merge_conflict",
+	"pr_ai_hold",
+	# Issue #11087: the fresh-push, truncated-queue-page, phase-cap and queue
+	# backpressure guards also log a retrigger_review skip.
+	"fresh_push",
+	"queue_linkage_truncated",
+	"phase_capped",
+	"queue_backpressure",
+	# Issue #11087: the merged-linked-PR guard too.
+	"linked_pr_merged",
+}
 MANAGED_GUARD_REASONS = {"active_workflow", "merge_train", "capacity_wait", "pr_ai_hold"}
 
 
@@ -212,9 +226,11 @@ def test_standalone_pre_dispatch_guards_log():
 	pre = fn[:fn.index("\n      retrigger_review)\n")]
 	reasons = set(re.findall(r'_stall_retrigger_review_skip_log standalone "[^"]*" (?:"[^"]*"|"\$\(.*?\)") ([a-z_]+) ', pre))
 	assert reasons == STANDALONE_GUARD_REASONS
-	# The active-workflow, ai:done merge-train / capacity and owner-hold
-	# guards fire for any action; they log only for retrigger_review.
-	assert pre.count('if [ "${action}" = "retrigger_review" ]; then\n        _stall_retrigger_review_skip_log standalone') == 4
+	# The active-workflow, ai:done merge-train / capacity, owner-hold,
+	# fresh-push, merged-linked-PR, truncated-queue-page, phase-cap and
+	# queue-backpressure guards fire for any action; they log only for
+	# retrigger_review.
+	assert pre.count('if [ "${action}" = "retrigger_review" ]; then\n        _stall_retrigger_review_skip_log standalone') == 9
 
 
 def test_managed_pre_executor_guards_log_only_for_retrigger_review():
@@ -285,6 +301,12 @@ def _review_run_in_progress(branch: str) -> list[dict]:
 		"head_branch": branch,
 		"run_started_at": "2999-01-01T00:00:00Z",
 	}]
+
+
+def _iso_minutes_ago(minutes: int) -> str:
+	from datetime import datetime, timedelta, timezone
+
+	return (datetime.now(timezone.utc) - timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 # A head branch that is not the issue's ai/issue-<n> branch, so the
@@ -415,6 +437,11 @@ STANDALONE_CASES = {
 	"pr_lookup_failed_cross_ref": (
 		lambda: _standalone_no_pr_run(timeline_fail_for_issues=[505]),
 		"STALL_REVIEW_RETRIGGER_SKIP issue=505 pr=none path=standalone reason=pr_lookup_failed detail=cross_ref phase=ai:done",
+	),
+	"fresh_push": (
+		# Issue #11087: the head was pushed inside the fresh-push window.
+		lambda: _standalone_pr_ai_hold_run({"headPushedAt": _iso_minutes_ago(1)}),
+		"STALL_REVIEW_RETRIGGER_SKIP issue=504 pr=419 path=standalone reason=fresh_push detail=none phase=ai:done",
 	),
 }
 
@@ -596,3 +623,28 @@ def test_managed_owner_hold_guard_logs_for_retrigger_review():
 		"STALL_REVIEW_RETRIGGER_SKIP issue=10 pr=91 path=managed reason=pr_ai_hold detail=draft phase=ai:done",
 	], result["stdout"]
 	assert result.get("review_dispatches", []) == []
+
+
+# --- Issue #11087: a lapsed merge-lease hold does not skip the review ------------------------
+
+
+def test_standalone_lapsed_lease_hold_dispatches_review():
+	# PR #419 has carried ai:merge-lease-wait for longer than
+	# STALL_MERGE_LEASE_WAIT_MAX_MINUTES (default 1440), so the hold lapses:
+	# the retrigger_review dispatches a review and writes no pr_ai_hold skip
+	# line.
+	labeled = [{"createdAt": _iso_minutes_ago(1500), "label": {"name": "ai:merge-lease-wait"}}]
+	result = _standalone_pr_ai_hold_run(
+		{"labels": ["ai:merge-lease-wait"]},
+		mock_store_extra={"pr_labeled_events": {"419": labeled}},
+	)
+	output = result["stdout"] + result.get("stderr", "")
+	assert "STALL_MERGE_LEASE_HOLD_LAPSED pr=419" in output, output
+	# The age comes from the fixture's LABELED_EVENT (a number), not the
+	# unknown-age stall-clock backstop.
+	assert re.search(r"STALL_MERGE_LEASE_HOLD_LAPSED pr=419 label_age_minutes=\d+ ", output), output
+	assert not [line for line in _skip_lines(result["stdout"]) if "reason=pr_ai_hold" in line], result["stdout"]
+	assert "reason=pr_ai_hold pr=419" not in result["stdout"]
+	assert any(str(d.get("pr_number")) == "419" for d in result.get("review_dispatches", [])), result["stdout"]
+	assert _skip_lines(result["stdout"]) == []
+

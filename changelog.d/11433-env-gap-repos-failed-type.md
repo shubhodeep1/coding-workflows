@@ -1,0 +1,4 @@
+<!-- changelog: fixed -->
+- **Runner env gap check no longer crashes when gaps and a failed repository listing happen in one scan.** Refs #11410, Refs #11433. A merge left `check()` in `tools/runner_scaler/env_gap_check.py` declaring `repos_failed` both as a list and as an integer count, so `telegram_text()` called `join` on an integer, raised `TypeError`, and the hourly scan exited 1 with the generic failure alert instead of 2 with the gap details. `repos_failed` stays an integer count; the summary JSON gains `repos_failed_names` (the unscanned repositories) and `logs_failed` (droplet jobs whose log could not be read), and the alert lists both (at most 8 each). Exit codes and `ENV_GAP_CHECK` log lines are unchanged.
+
+What this means for consumer repos: nothing to configure; the scanner runs from coding-workflows only.

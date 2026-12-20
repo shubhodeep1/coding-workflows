@@ -1,0 +1,107 @@
+name: Runner Env Gap Check
+
+# Finds environment gaps on the runner scaler's do-runner droplets before they
+# go unnoticed: tools/runner_scaler/env_gap_check.py reads the logs of the
+# last hour's do-runner jobs in each consumer for failure markers (missing
+# shared library, exit 127, EACCES, relay_unavailable, judge isolation
+# deferred, ...) and compares each hit with the newest GitHub-hosted log of the
+# same job. A marker only the droplet shows is a gap in
+# tools/runner_scaler/bootstrap/runner-boot.sh (#11377 stayed green while every
+# isolated judge failed); it goes to the Telegram admin chat.
+on:
+  schedule:
+    - cron: '41 * * * *'
+  workflow_dispatch:
+    inputs:
+      since_minutes:
+        description: Look back this many minutes
+        default: '70'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: runner-env-gap-check-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  # Own job (§26): 0 -> 24 jobs a day. The other jobs on this cron are in
+  # workflow-failure-heal-intake.yml: recovery-candidates (5-minute timeout,
+  # the needs: gate of the up-to-190-minute recovery-scan) and heal-verify
+  # (10-minute timeout, off by default); this scan (up to 30 minutes) would
+  # outgrow either timeout and delay recovery-scan behind it, or run only when
+  # heal verification is on. runner-scaler-health-probe.yml runs every 10
+  # minutes with a 5-minute timeout and holds no GH_PAT, so folding the scan
+  # there would hand it GH_PAT and outgrow its timeout.
+  env-gap-check:
+    if: github.repository == 'shubhodeep1/coding-workflows'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          # Default branch only: a dispatch on another branch must not run that
+          # branch's scan script with GH_PAT and TG_BOT_SECRET (as in
+          # runner-scaler-health-probe.yml).
+          ref: ${{ github.event.repository.default_branch || github.ref_name }}
+          fetch-depth: 1
+          # No later step runs git; keep the job token out of .git/config.
+          persist-credentials: false
+
+      - name: Scan do-runner job logs
+        id: scan
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+          RUNNER_SCALER_REPOS: ${{ vars.RUNNER_SCALER_REPOS || 'shubhodeep1/tele-funtoken-msg-scoring,shubhodeep1/fun-token-multi-chain,shubhodeep1/binance-blessings,shubhodeep1/mongo-explorer,shubhodeep1/multi-user-ai-agent,shubhodeep1/fbc_shutdown,shubhodeep1/bitsafe.io' }}
+          SINCE_MINUTES: ${{ inputs.since_minutes || '70' }}
+        run: |
+          set -euo pipefail
+          if [ -z "${GH_TOKEN:-}" ]; then
+            echo "::error::secrets.GH_PAT is required to read consumer job logs."
+            exit 1
+          fi
+          # argparse exits 2 on a bad value, which would read as "gaps found".
+          # All-zero values are rejected too: since=now would scan nothing and
+          # report clean.
+          case "${SINCE_MINUTES}" in
+            ''|*[!0-9]*) echo "::error::since_minutes must be a positive integer, got '${SINCE_MINUTES}'."; exit 1 ;;
+            *[1-9]*) ;;
+            *) echo "::error::since_minutes must be a positive integer, got '${SINCE_MINUTES}'."; exit 1 ;;
+          esac
+          body="${RUNNER_TEMP}/env-gap-telegram.txt"
+          echo "telegram_body=${body}" >> "${GITHUB_OUTPUT}"
+          rc=0
+          python3 tools/runner_scaler/env_gap_check.py --repos "${RUNNER_SCALER_REPOS}" \
+            --since-minutes "${SINCE_MINUTES}" --output "${RUNNER_TEMP}/env-gap.json" \
+            --telegram-output "${body}" || rc=$?
+          echo "rc=${rc}" >> "${GITHUB_OUTPUT}"
+          # Anything but 0 (clean) or 2 (gaps), e.g. 137 after an OOM kill, is a
+          # failed scan and must raise the "failed to run" alert.
+          if [ "${rc}" -ne 0 ] && [ "${rc}" -ne 2 ]; then
+            exit 1
+          fi
+          if [ "${rc}" -eq 2 ]; then
+            echo "::warning::Droplet-only failure markers found; see the log above."
+          fi
+
+      - name: Telegram alert
+        # cancelled(): a scan killed by timeout-minutes never writes rc and is
+        # cancelled, not failed; it must still alert.
+        if: always() && (steps.scan.outputs.rc == '2' || failure() || cancelled())
+        env:
+          TG_BOT_SECRET: ${{ secrets.TG_BOT_SECRET }}
+          TG_ADMIN_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID }}
+          TG_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID }}
+          TELEGRAM_BODY_FILE: ${{ steps.scan.outputs.telegram_body }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          # shellcheck source=scripts/tg_helpers.sh
+          source scripts/tg_helpers.sh
+          if [ -n "${TELEGRAM_BODY_FILE:-}" ] && [ -s "${TELEGRAM_BODY_FILE}" ]; then
+            tg_send_msg "$(cat "${TELEGRAM_BODY_FILE}")
+          ${RUN_URL}" "WARNING" >/dev/null || true
+          else
+            tg_send_msg "Runner env gap check failed to run. ${RUN_URL}" "ERROR" >/dev/null || true
+          fi

@@ -603,6 +603,11 @@ FAILED_JOB_CONCLUSIONS = ("failure", "timed_out", "cancelled")
 # path is still gated on the do-runner label (_runner_lost_job_on_do_runner),
 # so this only keeps the wording consistent.
 RUNNER_LOST_LABEL = "do-runner"
+# A runner scaler size label (RUNNER_SCALER_SIZE_LABELS, for example
+# `do-runner-4gb` or `do-runner-16gb`): the scaler re-runs a lost job on it too,
+# so it is a candidate as well. The per-run final-CI labels `do-runner-ci-<run>`
+# stay excluded.
+RUNNER_LOST_SIZE_LABEL_RE = re.compile(r"^do-runner-(?!ci-)[a-z0-9][a-z0-9-]{0,40}$")
 RUNNER_LOST_ANNOTATION_RE = re.compile(
 	r"The self-hosted runner: .* lost communication with the server|The runner has received a shutdown signal"
 	r"|The hosted runner(?:: .*)? lost communication with the server"
@@ -4628,6 +4633,57 @@ def red_main_group_key(
 	stable_workflow_name = _CYCLE_RUN_NAME_SUFFIX_RE.sub("", single_line(workflow_name, 200))
 	material = "red-main|" + stable_workflow_name.lower() + "|" + single_line(failing_job, 200).lower() + "|" + branch
 	return hashlib.sha256(material.encode("utf-8")).hexdigest()
+
+
+# Issue #11428: a heal issue for a failed CI run on the default branch gets
+# this label next to ai:workflow-heal, so the pipeline WIP cap (which skips
+# ai:priority issues, #11390) does not hold the fix for a red main. The intake
+# (scripts/workflow_failure_heal_intake.sh) applies it at creation and on an
+# occurrence for an issue that lacks it.
+HEAL_PRIORITY_LABEL = "ai:priority"
+HEAL_PRIORITY_DEFAULT_BRANCH_CI = "default_branch_ci"
+HEAL_PRIORITY_NONE = "none"
+
+
+def heal_priority_decision(
+	*,
+	source_kind: Any,
+	workflow_name: Any,
+	head_branch: Any,
+	default_branch: Any,
+	source_repo: Any,
+	self_repo: Any,
+) -> dict[str, str]:
+	"""Whether a heal issue gets ai:priority (issue #11428).
+
+	Returns ``{"priority": "default_branch_ci", "reason": "ok"}`` only for a
+	``workflow_run`` report from this repository whose head branch is the
+	(valid) default branch and whose workflow, with the ``[cycle:<n>]``
+	run-name suffix stripped, is in MAIN_CI_WORKFLOW_NAMES. Otherwise
+	``{"priority": "none", "reason": <token>}``; the reasons are checked in
+	the order not_workflow_run, not_self_repo, default_branch_unknown,
+	not_default_branch, not_ci_workflow. Any doubt fails closed to ``none``.
+
+	Pure: no API call, no I/O.
+	"""
+	def _none(reason: str) -> dict[str, str]:
+		return {"priority": HEAL_PRIORITY_NONE, "reason": reason}
+
+	if source_kind != "workflow_run":
+		return _none("not_workflow_run")
+	src = source_repo.strip().lower() if isinstance(source_repo, str) else ""
+	own = self_repo.strip().lower() if isinstance(self_repo, str) else ""
+	if not src or not own or src != own:
+		return _none("not_self_repo")
+	if not is_valid_branch(default_branch):
+		return _none("default_branch_unknown")
+	if not isinstance(head_branch, str) or head_branch != default_branch:
+		return _none("not_default_branch")
+	name = workflow_name if isinstance(workflow_name, str) else ""
+	stable_workflow_name = _CYCLE_RUN_NAME_SUFFIX_RE.sub("", single_line(name, 200))
+	if stable_workflow_name not in MAIN_CI_WORKFLOW_NAMES:
+		return _none("not_ci_workflow")
+	return {"priority": HEAL_PRIORITY_DEFAULT_BRANCH_CI, "reason": "ok"}
 
 
 # ---------------------------------------------------------------------------
@@ -11269,7 +11325,11 @@ def _runner_lost_failed_jobs(jobs_doc: Any) -> list[dict[str, Any]]:
 
 def _runner_lost_job_on_do_runner(job: dict[str, Any]) -> bool:
 	labels = job.get("labels")
-	if not (isinstance(labels, list) and RUNNER_LOST_LABEL in labels and isinstance(job.get("id"), int)):
+	on_droplet = isinstance(labels, list) and (
+		RUNNER_LOST_LABEL in labels
+		or (len(labels) == 1 and isinstance(labels[0], str) and bool(RUNNER_LOST_SIZE_LABEL_RE.match(labels[0])))
+	)
+	if not (on_droplet and isinstance(job.get("id"), int)):
 		return False
 	# The intake reads check-runs/<job id>/annotations: that is only valid while
 	# the job's check-run id is its job id. A check_run_url that names another
@@ -13114,6 +13174,19 @@ def _cmd_red_main_group_key(args: argparse.Namespace) -> int:
 	return 0
 
 
+def _cmd_heal_priority(args: argparse.Namespace) -> int:
+	"""Print {"priority", "reason"} for a heal report (#11428). Pure, no API call; always exits 0."""
+	_write_json(heal_priority_decision(
+		source_kind=args.source_kind,
+		workflow_name=args.workflow_name,
+		head_branch=args.head_branch,
+		default_branch=args.default_branch,
+		source_repo=args.source_repo,
+		self_repo=args.self_repo,
+	))
+	return 0
+
+
 def _cmd_heal_already_fixed(args: argparse.Namespace) -> int:
 	item = _load_json_file(args.item_json)
 	heal_issues = _load_json_file(args.heal_issues_json)
@@ -14358,6 +14431,15 @@ def build_parser() -> argparse.ArgumentParser:
 	p.add_argument("--event", default="")
 	p.add_argument("--workflow-path", default="")
 	p.set_defaults(func=_cmd_red_main_group_key)
+
+	p = sub.add_parser("heal-priority", help="Whether a heal issue gets ai:priority (default-branch CI failure, #11428); pure, always exits 0")
+	p.add_argument("--source-kind", default="")
+	p.add_argument("--workflow-name", default="")
+	p.add_argument("--head-branch", default="")
+	p.add_argument("--default-branch", default="")
+	p.add_argument("--source-repo", default="")
+	p.add_argument("--self-repo", default="")
+	p.set_defaults(func=_cmd_heal_priority)
 
 	p = sub.add_parser("heal-already-fixed", help="Closed siblings whose fix merged, for a blocked heal issue (Q148)")
 	p.add_argument("--item-json", required=True)
