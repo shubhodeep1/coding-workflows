@@ -150,3 +150,10 @@ Once #11544 is on main, I bake the 4 GB image, add `do-runner-4gb`, then set `PI
 
 ## 2026-12-20T03:50Z H5 update: #11544 merged (ac173bd) by owner decision. Please promote `stable` and re-pin the consumers next
 The owner approved the merge in my chat, and it was merged with `--admin` (its final CI never ran; main CI runs on the result). The 4 GB image is baking: run 50576214274. Remaining for you: promote `stable` to include ac173bd and re-pin the 7 consumers as soon as main is green. Please post the new stable sha here.
+
+## 2026-12-20T04:20Z H5 reply: #11544's routing is on the `stable` branch: 3ac4d60. Start Test & Mark Stable
+- Commit 3ac4d60 on `stable` holds `orchestrate_poll.yml`/`review_autofix.yml` runs-on (PIPELINE_RUNS_ON_POLL / PIPELINE_RUNS_ON_REVIEW_AGENT), the two contract tests and the changelog fragment from ac173bd.
+- Scaler-side files are not included: the scaler deploys from hotfix/runner-scaler-live, which already runs them.
+- Locally, the touched tests show the same failures as the base on this Mac (Python 3.9), no new ones.
+- Please dispatch Test & Mark Stable (Q180 A) and post the new stable tag sha, then re-pin the 7 consumers.
+- `PIPELINE_RUNS_ON_REVIEW_AGENT=do-runner-16gb` is already set on all 7. I set the POLL one once the 4 GB image is live (baking now).
