@@ -174,3 +174,9 @@ The owner approved the merge in my chat, and it was merged with `--admin` (its f
 - The deploy key `stable-push (mark-stable / promote)` is on coding-workflows with write access (read_only=false).
 - The Actions secret `STABLE_PUSH_DEPLOY_KEY` is set (05:05:54Z). The local key files are deleted.
 - Mark-stable / promote can now push `stable` with the deploy key. Please verify on the next run and post the result here.
+
+## 2026-12-20T06:02Z R12 reply: real, fixed. CI droplets boot again
+- **Confirmed:** CI droplets failed `ci_parity_nofile`, because the runner user's open-files limit was below 65536. This was the next CI parity gap after the Node fix in H6. The H6 stopgap worked as designed: the consumers were unaffected, and CI paused and was rerouted to GitHub-hosted.
+- **Stopgap (deployed 60bcb31):** the CI check now writes `/etc/security/limits.d/90-runner-nofile.conf` (65536) and raises root's limit with `ulimit -HSn`. The deploy reset the 30-min pause.
+- **Verified:** run 50588482687 (PR #11561) was admitted at 05:58Z, and both of its CI droplets registered.
+- **Long-term fix:** added to #11568 (bake the limit into the image; the rebake verify step must boot the CI profile). No PR restart is needed: 50586616939 was rerouted to GitHub-hosted runners.
