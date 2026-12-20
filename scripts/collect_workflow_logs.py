@@ -1214,6 +1214,37 @@ def _runner_slot_seconds_from_jobs(jobs: list[dict[str, Any]]) -> dict[str, int]
     }
 
 
+def _step_duration_seconds(obj: Any) -> int | None:
+    """Seconds between ``started_at`` and ``completed_at`` of a job or step dict.
+
+    Additive (workflow-optimization-2026-12-14, R5): reads only the jobs
+    payload the collector already fetched, so no new GitHub API call. Both
+    timestamps are parsed as timezone-aware UTC via ``_parse_iso8601``.
+    Returns None when ``obj`` is not a dict, when either timestamp is missing,
+    empty, not a string or unparsable, or when the span is negative (unlike
+    the runner-wait and slot helpers, a negative span is not clamped to 0,
+    because 0 would falsely read as "failed fast").
+    """
+    if not isinstance(obj, dict):
+        return None
+    raw_started = obj.get("started_at")
+    raw_completed = obj.get("completed_at")
+    if not isinstance(raw_started, str) or not raw_started.strip():
+        return None
+    if not isinstance(raw_completed, str) or not raw_completed.strip():
+        return None
+    started = _parse_iso8601(raw_started)
+    completed = _parse_iso8601(raw_completed)
+    if started is None or completed is None:
+        return None
+    # Check the sign before int() truncates toward zero, so a sub-second
+    # negative span (e.g. -0.8 s) returns None instead of 0.
+    span_seconds = (completed - started).total_seconds()
+    if span_seconds < 0:
+        return None
+    return int(span_seconds)
+
+
 def _ensure_run_diagnostics(run: dict[str, Any]) -> dict[str, Any]:
     normalized_conclusion = str(run.get("conclusion") or "").lower()
     if run.get("jobs_fetch_status") not in {"success", "failure", "not_required", "cached"}:
@@ -1452,6 +1483,35 @@ def _job_never_ran_a_step(job: dict[str, Any]) -> bool:
     return True
 
 
+def _terminal_step_entry_of_job(job: dict[str, Any]) -> dict[str, Any] | None:
+    """Return the step dict that ended the job, or None.
+
+    Picks the last step whose conclusion is neither skipped nor success (for
+    example cancelled or timed_out). Falls back to the last step that ran (a
+    non-empty conclusion other than skipped). A null or empty conclusion means
+    the step never ran, so it is never picked. ``_terminal_step_of_job``
+    delegates here so the name and the duration always describe the same step,
+    even when step names repeat.
+    """
+    steps = job.get("steps")
+    if not isinstance(steps, list):
+        return None
+    terminal: dict[str, Any] | None = None
+    last_ran: dict[str, Any] | None = None
+    for step in steps:
+        if not isinstance(step, dict):
+            continue
+        conclusion = str(step.get("conclusion") or "").lower()
+        if not conclusion or conclusion == "skipped":
+            continue
+        last_ran = step
+        if conclusion != "success":
+            terminal = step
+    if terminal is not None:
+        return terminal
+    return last_ran
+
+
 def _terminal_step_of_job(job: dict[str, Any]) -> tuple[str | None, str | None]:
     """Return (name, lower-cased conclusion) of the step that ended the job.
 
@@ -1461,36 +1521,28 @@ def _terminal_step_of_job(job: dict[str, Any]) -> tuple[str | None, str | None]:
     the step never ran, so it is never picked. Returns (None, None) when no
     step matches.
     """
-    steps = job.get("steps")
-    if not isinstance(steps, list):
+    entry = _terminal_step_entry_of_job(job)
+    if entry is None:
         return None, None
-    terminal: tuple[str | None, str | None] | None = None
-    last_ran: tuple[str | None, str | None] | None = None
-    for step in steps:
-        if not isinstance(step, dict):
-            continue
-        conclusion = str(step.get("conclusion") or "").lower()
-        if not conclusion or conclusion == "skipped":
-            continue
-        name = step.get("name")
-        picked = (name if isinstance(name, str) else None, conclusion)
-        last_ran = picked
-        if conclusion != "success":
-            terminal = picked
-    if terminal is not None:
-        return terminal
-    if last_ran is not None:
-        return last_ran
-    return None, None
+    name = entry.get("name")
+    conclusion = str(entry.get("conclusion") or "").lower()
+    return (name if isinstance(name, str) else None, conclusion)
 
 
-def extract_failure_point(jobs: list[dict[str, Any]]) -> dict[str, str | None]:
+def extract_failure_point(jobs: list[dict[str, Any]]) -> dict[str, Any]:
+    # Additive (workflow-optimization-2026-12-14, R5): every return that has a
+    # job also carries job_duration_seconds and step_duration_seconds (int
+    # seconds, or None when a timestamp is missing, unparsable or the span is
+    # negative), computed from the jobs payload already fetched. Existing keys
+    # and values are unchanged; cached rows without the new keys are reused.
     for job in jobs:
         for step in job.get("steps") or []:
             if (step.get("conclusion") or "").lower() == "failure":
                 return {
                     "job_name": job.get("name"),
                     "step_name": step.get("name"),
+                    "job_duration_seconds": _step_duration_seconds(job),
+                    "step_duration_seconds": _step_duration_seconds(step),
                 }
 
     for job in jobs:
@@ -1499,16 +1551,21 @@ def extract_failure_point(jobs: list[dict[str, Any]]) -> dict[str, str | None]:
                 return {
                     "job_name": job.get("name"),
                     "step_name": PRE_RUNNER_FAILURE_STEP_NAME,
+                    "job_duration_seconds": _step_duration_seconds(job),
+                    "step_duration_seconds": None,
                 }
             # Additive: the job ran steps but none concluded failure (the last
             # one was cancelled or timed out, for example). step_name stays None
             # for existing readers; terminal_step names the step that ended it.
             terminal_step, terminal_step_conclusion = _terminal_step_of_job(job)
+            terminal_entry = _terminal_step_entry_of_job(job)
             return {
                 "job_name": job.get("name"),
                 "step_name": None,
                 "terminal_step": terminal_step,
                 "terminal_step_conclusion": terminal_step_conclusion,
+                "job_duration_seconds": _step_duration_seconds(job),
+                "step_duration_seconds": _step_duration_seconds(terminal_entry),
             }
 
     return {
