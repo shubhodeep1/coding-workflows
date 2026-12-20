@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.9,
+  "details": "Implementation Plan\n\n## Files likely to change\n- `tests/e2e_smoke_canary.txt`\n\n## Acceptance\nACCEPTANCE: test tests/test_e2e_editor_smoke_canary.py\nACCEPTANCE: post-merge none: the change is a data-only canary fixture with no post-merge workflow behaviour\n\n## Functions or modules to implement\nNone. The only change is to a data file.\n\n## Data structures affected\n`tests/e2e_smoke_canary.txt` currently holds:\n```\nstatus: ok\ndecompose-run: 41445772297\n```\nReplace its whole content with exactly:\n```\nstatus: ok\nrun_id: alt-50580302014\nupdated-by: ai-pipeline\n```\nUse LF line endings and one newline after the last line, as the current file does (`cat -A` shows a `$` at the end of each line). Add no blank lines and no trailing spaces.\n\n## API or interface changes\nNone.\n\n## Decisions\n### D1 \u2014 Keep one newline at the end of the file\n- Chosen: end the file with a single `\\n` after `updated-by: ai-pipeline`.\n- Alternatives considered: no final newline.\n- Why: the current file ends with a newline. Keeping it gives a POSIX-normal file without breaking the \"exactly three lines\" rule.\n\n## Security considerations\nNo trust boundary, endpoint, secret or external input is involved. The canary is a plain test fixture. `tests/test_e2e_editor_smoke_canary.py` reads `E2E_CANARY_FILE` (the canary fetched from the PR branch) and compares it with `tests/e2e_smoke_canary_spec.txt`. It does not read this repository file, so it is not affected.\n\n## Potential risks or edge cases\n- Several tests mention the file name, for example `test_review_apply_fixes_smoke_deterministic.py`. From what I read, they treat it as a path target, not a fixed content. Changing the content should not break them.\n- Conflict check: there is none. The file exists, as the issue says.\n\n## Testing considerations\n- Check the bytes with `cat -A tests/e2e_smoke_canary.txt`. Expect exactly three lines, each ending in `$`.\n- `git diff --stat` should show only this file.\n- Run `tests/test_e2e_editor_smoke_canary.py`. It skips locally unless Phase 4b's environment variables are set.\n\nScope-mode: Hold Scope\nReuse-audit: extends tests/e2e_smoke_canary.txt\nScope-mode justification: the issue fully specifies the exact content and limits the change to one file. No helper, script or workflow needs to change, so holding scope is the safest and complete choice (\u00a76: correctness before speed).\n\nPlanning ref: main @ 130bb2136cc7be9db133fab316457f5593808a17\n\nPre-execution self-check: the plan covers the whole issue, names only the allowed file, and leaves no question open.\n\nPLAN_SELF_CHECK: PASS\nSTATUS: CLEAR\nTo proceed reply:\n\n/approved\n\nTo restart clarification reply:\n\n/reclarify\n\n<!-- ai:plan-context-at:v1 at=2026-12-20T05:34:37Z newest=2026-12-20T05:32:39Z -->\n<!-- AI_ACCEPTANCE_V1 {\"checks\":[],\"errors\":[],\"post_merge\":null,\"post_merge_none\":\"the change is a data-only canary fixture with no post-merge workflow behaviour\",\"schema\":\"acceptance.v1\",\"source\":\"plan\",\"state\":\"valid\",\"tests\":[{\"name\":\"\",\"path\":\"tests/test_e2e_editor_smoke_canary.py\",\"red_on_base\":false}]} -->\n<!-- ai:plan-proposal:v1 -->",
+  "fingerprint": "e19a38c89c9aac959642d88044c8cc955b1edae06777c79b21b145f5cd8b8bba",
+  "lineage": {
+    "issue_number": 11571,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "50586450255",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50586450255",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11571"
+    ],
+    "workflow": "plan"
+  },
+  "record_id": "mem_20261220053921_3c7c3c3162",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11571,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "50586450255"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation plan posted for issue #11571",
+  "timestamps": {
+    "created_at": "2026-12-20T05:39:21Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
