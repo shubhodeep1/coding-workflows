@@ -2461,7 +2461,10 @@ jobs:
           # Stuck-states P8a-2 (Refs #8291): park a validated WAITING: answer in
           # ai:waiting-on-dependency with the trusted AI_DEPENDENCY_WAIT_V1
           # marker the poller's "Resume dependency waits" scan reads. Any park
-          # status but `parked` falls through to the unchanged ai:blocked path.
+          # status but `parked` falls through to the unchanged ai:blocked path,
+          # except `already_resolved` (#11079): the wait is already over, so the
+          # helper's requeue-resolved posts the poller's own resume command once
+          # per (issue, phase, target); a repeat or any failure stays blocked.
           if [ "${WAITING_PARSED:-false}" = "true" ]; then
             DEP_WAIT_PARK_STATUS="helper_missing"
             DEP_WAIT_PARK_TARGET="-"
@@ -2490,6 +2493,28 @@ jobs:
               # DEPENDENCY_WAIT_ESCALATE_DAYS, so a park needs no person (tg_helpers.sh convention).
               tg_send_tracked "${ISSUE_NUMBER}" "${DEP_WAIT_PARK_MSG}" "DEBUG"
               exit 0
+            fi
+            if [ "${DEP_WAIT_PARK_STATUS}" = "already_resolved" ]; then
+              DEP_WAIT_REQUEUE_STATUS="helper_missing"
+              if [ -n "${SUPPORT_SCRIPTS_DIR:-}" ] && [ -f "${DEP_WAIT_PARK_HELPER}" ] && [ ! -L "${DEP_WAIT_PARK_HELPER}" ]; then
+                DEP_WAIT_REQUEUE_JSON="$(PYTHONDONTWRITEBYTECODE=1 python3 -I -B "${DEP_WAIT_PARK_HELPER}" requeue-resolved --repo "${{ github.repository }}" \
+                  --issue-number "${ISSUE_NUMBER}" --kind "${WAITING_KIND:-}" --target-repo "${WAITING_REPO:-}" --number "${WAITING_NUMBER:-}" \
+                  --phase clarify)" || DEP_WAIT_REQUEUE_JSON='{"status":"error"}'
+                DEP_WAIT_REQUEUE_STATUS="$(printf '%s' "${DEP_WAIT_REQUEUE_JSON}" | jq -r '.status // "error"' 2>/dev/null | tr -cd 'a-z_')" || DEP_WAIT_REQUEUE_STATUS="error"
+              fi
+              case "${DEP_WAIT_REQUEUE_STATUS}" in
+                resumed|reclarified)
+                  # The posted /answer or /reclarify starts the next run; no ai:blocked, no alert.
+                  echo "::notice::Dependency ${DEP_WAIT_PARK_TARGET} already resolved; issue #${ISSUE_NUMBER} requeued (${DEP_WAIT_REQUEUE_STATUS})."
+                  exit 0
+                  ;;
+                repeat)
+                  DEP_WAIT_PARK_STATUS="already_resolved, reason=already_resolved_repeat"
+                  ;;
+                *)
+                  DEP_WAIT_PARK_STATUS="already_resolved, requeue=${DEP_WAIT_REQUEUE_STATUS:-error}"
+                  ;;
+              esac
             fi
             BLOCKED_REASON="${BLOCKED_REASON} (dependency wait not parked: ${DEP_WAIT_PARK_STATUS:-error})"
           fi

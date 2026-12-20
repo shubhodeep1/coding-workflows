@@ -123,7 +123,7 @@ def _setup(tmp: Path, *, existing_has_tip: bool, resolved_branch: bool = False, 
 	return checkout
 
 
-def _run(checkout: Path, tmp: Path, *, pulls: list[dict], api_fail: bool = False, close_fail: bool = False) -> tuple[subprocess.CompletedProcess[str], list[list[str]], dict[str, str]]:
+def _run(checkout: Path, tmp: Path, *, pulls: list[dict], api_fail: bool = False, close_fail: bool = False, extra_env: dict[str, str] | None = None) -> tuple[subprocess.CompletedProcess[str], list[list[str]], dict[str, str]]:
 	bin_dir = tmp / "bin"
 	bin_dir.mkdir()
 	gh = bin_dir / "gh"
@@ -150,6 +150,7 @@ def _run(checkout: Path, tmp: Path, *, pulls: list[dict], api_fail: bool = False
 			"CONFLICT_FILES": "f",
 		}
 	)
+	env.update(extra_env or {})
 	proc = subprocess.run(["bash", "-e", "-c", _step_body()], cwd=checkout, env=env, text=True, capture_output=True, timeout=120, check=False)
 	calls = [json.loads(line) for line in call_log.read_text(encoding="utf-8").splitlines() if line.strip()]
 	outputs = dict(line.split("=", 1) for line in output.read_text(encoding="utf-8").splitlines() if "=" in line)
@@ -303,3 +304,47 @@ def test_older_merge_head_pr_is_kept_with_its_own_reason() -> None:
 		assert "reason=not_ancestor" not in proc.stdout
 		assert _close_calls(calls) == [], calls
 		assert outputs.get("pr_number") == "9001"
+
+
+def test_main_sweep_listing_is_reused_without_a_second_call() -> None:
+	# Issue #11526: the main sweep step lists open forward-merge PRs once and
+	# writes the ones it kept to a RUNNER_TEMP file; the fallback reuses it.
+	with tempfile.TemporaryDirectory(prefix="fwd_merge_dedupe_") as td:
+		tmp = Path(td)
+		checkout = _setup(tmp, existing_has_tip=True)
+		runner_temp = tmp / "runner_temp"
+		runner_temp.mkdir()
+		cache = runner_temp / "forward-merge-open-prs.txt"
+		cache.write_text("8169 auto/forward-merge-stable-100-1\nnot a valid line\n", encoding="utf-8")
+		proc, calls, outputs = _run(
+			checkout,
+			tmp,
+			pulls=[],
+			api_fail=True,
+			extra_env={"RUNNER_TEMP": str(runner_temp), "FORWARD_MERGE_OPEN_PRS_FILE": str(cache)},
+		)
+		assert proc.returncode == 0, proc.stdout + proc.stderr
+		assert "FORWARD_MERGE_FALLBACK outcome=listing_reused source=main_sweep" in proc.stdout
+		assert [call for call in calls if call[:1] == ["api"]] == [], calls
+		assert "FORWARD_MERGE_FALLBACK outcome=reused pr=8169 head_ref=auto/forward-merge-stable-100-1" in proc.stdout
+		assert outputs.get("reused_pr_number") == "8169"
+
+
+def test_main_sweep_file_outside_runner_temp_is_not_trusted() -> None:
+	with tempfile.TemporaryDirectory(prefix="fwd_merge_dedupe_") as td:
+		tmp = Path(td)
+		checkout = _setup(tmp, existing_has_tip=True)
+		runner_temp = tmp / "runner_temp"
+		runner_temp.mkdir()
+		cache = tmp / "elsewhere.txt"
+		cache.write_text("8169 auto/forward-merge-stable-100-1\n", encoding="utf-8")
+		proc, calls, outputs = _run(
+			checkout,
+			tmp,
+			pulls=[_open_pr(8169, "auto/forward-merge-stable-100-1")],
+			extra_env={"RUNNER_TEMP": str(runner_temp), "FORWARD_MERGE_OPEN_PRS_FILE": str(cache)},
+		)
+		assert proc.returncode == 0, proc.stdout + proc.stderr
+		assert "outcome=listing_reused" not in proc.stdout
+		assert len([call for call in calls if call[:1] == ["api"]]) == 1
+		assert outputs.get("reused_pr_number") == "8169"
