@@ -1,0 +1,21 @@
+{
+  "discovered_at": "2026-12-20T23:13:07Z",
+  "issue_number": 11599,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 003 as out-of-scope; anchor=.github/workflows/ci.yml:6458; cited_path=.github/workflows/ci.yml; files_touched=.github/workflows/review_autofix.yml, README.md, agents.d/promote-cycle-p4-forward-merge-fast-path.md, changelog.d/promote-cycle-p4-forward-merge-fast-path.md, scripts/review_autofix_step_evaluate_gate.sh, scripts/review_head_gate.sh, tests/test_pr_base_freshness_gate.py, tests/test_review_head_gate.py.",
+  "phase": "review_autofix",
+  "pr_number": 11605,
+  "record_id": "lesson_20261220231307_99b6b87927",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    ".github/workflows/ci.yml",
+    ".github/workflows/review_autofix.yml",
+    "README.md",
+    "agents.d/promote-cycle-p4-forward-merge-fast-path.md",
+    "changelog.d/promote-cycle-p4-forward-merge-fast-path.md",
+    "scripts/review_autofix_step_evaluate_gate.sh",
+    "scripts/review_head_gate.sh",
+    "tests/test_pr_base_freshness_gate.py",
+    "tests/test_review_head_gate.py"
+  ]
+}
