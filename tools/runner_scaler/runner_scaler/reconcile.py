@@ -335,6 +335,9 @@ class Scaler:
 		# (None: nothing queued), and when that scan ran (0: never).
 		self.ci_hosted_oldest: float | None = None
 		self.ci_hosted_checked_at = 0.0
+		# Whether that scan read every run and job page (0: truncated, the oldest
+		# queued hosted job may sit in an unread run).
+		self.ci_hosted_complete = False
 		self.pending_ci_reroutes: dict[tuple[str, int], float] = {}
 		self.ci_reroute_last_try: dict[tuple[str, int], float] = {}
 		self.ci_reroute_deferred_logged: set[tuple[str, int]] = set()
@@ -655,6 +658,10 @@ class Scaler:
 				continue
 			if name in self.created:
 				self._boot_outcome(name, True, "registered")
+			elif self._ci_droplet_run(name) is not None:
+				# Inherited from before a restart: no boot verdict, but its run has a
+				# booted droplet, so a later CI boot failure must not reroute the run.
+				self._ci_state(self._ci_droplet_run(name), now)["booted"] = True
 			alive_names.add(name)
 			if runner is not None and runner.get("status") == "online" and not runner.get("busy"):
 				if not queued.get(pool) and warm_kept.get(pool, 0) < targets.get(pool, 0):
@@ -765,7 +772,8 @@ class Scaler:
 				self.ci_boot_failed_at = now
 				# Reroute only while no droplet of the run has booted: a run already
 				# running on healthy droplets keeps its job queued for a replacement.
-				if not (self.ci_runs.get(ci_run) or {}).get("boot_seconds"):
+				run_state = self.ci_runs.get(ci_run) or {}
+				if not run_state.get("boot_seconds") and not run_state.get("booted"):
 					self._ci_reroute(ci_run, "boot_failed", 0, now)
 				# The first pause, and a failure (a failed trial) after a pause ended.
 				if self.ci_boot_failures == CI_BOOT_FAILURE_LIMIT or (self.ci_boot_failures > CI_BOOT_FAILURE_LIMIT and now - previous_failed_at >= CI_BOOT_PAUSE_SECONDS):
@@ -1224,6 +1232,7 @@ class Scaler:
 			"hosted_oldest_queued_seconds": int(max(0.0, now - oldest)) if oldest is not None and checked else 0,
 			"age_seconds": int(now - checked) if checked else -1,
 			"ci_repo": self.ci_repo,
+			"complete": int(self.ci_hosted_complete) if checked else 0,
 		}
 
 	def _ci_droplet_run(self, name: str) -> int | None:
@@ -1534,6 +1543,7 @@ class Scaler:
 		if not hosted_read_failed:
 			self.ci_hosted_oldest = hosted_oldest
 			self.ci_hosted_checked_at = now
+			self.ci_hosted_complete = complete
 		self.log("ci_hosted_backlog", oldest_queued_seconds=int(now - hosted_oldest) if hosted_oldest is not None else 0, complete=int(complete))
 		with self._lock:
 			found = {run_id: {job_id: first for job_id, first in jobs.items() if job_id not in self.started} for run_id, jobs in found.items()}
@@ -1625,6 +1635,11 @@ class Scaler:
 			created_here = 0
 			if want > 0 and not runners_known:
 				self.log("skipped", reason="runners_unknown", repo=self.ci_repo, run=run_id, wanted=want)
+				want = 0
+			# An admitted run (CI boot failures never reach the breaker) creates no
+			# replacement during an active CI boot pause; queue_timeout below then
+			# reroutes it once overdue instead of churning droplets until max_lifetime.
+			if self.ci_boot_failures >= CI_BOOT_FAILURE_LIMIT and now - self.ci_boot_failed_at < CI_BOOT_PAUSE_SECONDS:
 				want = 0
 			while want > 0 and capacity > 0 and ci_remaining > 0 and (allowed is None or allowed > 0):
 				tracked_before = len(self.created)

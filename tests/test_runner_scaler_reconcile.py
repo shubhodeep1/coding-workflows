@@ -980,10 +980,61 @@ def test_a_ci_boot_failure_does_not_reroute_a_run_already_running_on_droplets() 
 
 
 def test_ci_overflow_keeps_the_last_reading_when_a_scan_read_fails() -> None:
+	from runner_scaler_fakes import T0, iso
+
 	h = _ci_harness()
 	h.github.fail["runs"] = ApiError(502, "bad gateway")
 	h.scaler.reconcile()
 	assert h.scaler.ci_overflow_status()["age_seconds"] == -1
+	# A successful scan records a reading; a later failed scan keeps it, older.
+	del h.github.fail["runs"]
+	h.github.runs[(CI_REPO, "in_progress")] = [{"id": 7, "path": ".github/workflows/ci.yml", "run_attempt": 2, "event": "workflow_dispatch"}]
+	h.github.jobs[7] = [{"id": 70, "name": "lint", "status": "queued", "labels": ["ubuntu-26.04"], "created_at": iso(T0 - 1200)}]
+	h.clock.advance(h.config.full_scan_seconds)
+	h.scaler.reconcile()
+	first = h.scaler.ci_overflow_status()
+	assert first["age_seconds"] == 0 and first["hosted_oldest_queued_seconds"] == 1200 + h.config.full_scan_seconds
+	h.github.fail["runs"] = ApiError(502, "bad gateway")
+	h.clock.advance(h.config.full_scan_seconds)
+	h.scaler.reconcile()
+	kept = h.scaler.ci_overflow_status()
+	assert kept["age_seconds"] == h.config.full_scan_seconds
+	assert kept["hosted_oldest_queued_seconds"] == first["hosted_oldest_queued_seconds"] + h.config.full_scan_seconds
+
+
+def test_an_admitted_run_creates_no_replacement_during_a_ci_boot_pause_then_times_out() -> None:
+	from runner_scaler import reconcile as rc
+
+	h = _ci_harness()
+	_ci_queue(h, 1)
+	h.scaler.reconcile()
+	name = h.do.names()[0]
+	# Another droplet of the run booted earlier, so boot failures do not reroute it.
+	h.scaler.ci_runs[CI_RUN]["boot_seconds"] = [60.0]
+	h.scaler._boot_outcome(f"do-runner-ci-{CI_RUN}-dead0001", False, "boot_failed")
+	h.do.by_name(name)["status"] = "off"
+	h.scaler.reconcile()
+	assert h.scaler.ci_boot_failures == rc.CI_BOOT_FAILURE_LIMIT and h.outcomes("ci_boot_paused")
+	assert h.do.names() == [] and not h.outcomes("ci_rerouted")
+	h.clock.advance(h.config.ci_queue_fallback_minutes * 60 + 1)
+	h.scaler.reconcile()
+	assert h.do.names() == []
+	assert h.outcomes("ci_rerouted") == [{"run": CI_RUN, "reason": "queue_timeout", "queued_jobs": 1}]
+
+
+def test_a_droplet_inherited_from_before_a_restart_keeps_its_run_from_a_boot_failure_reroute() -> None:
+	h = _ci_harness()
+	_ci_queue(h, 1)
+	h.scaler.reconcile()
+	name = h.do.names()[0]
+	h.github.register(CI_REPO, name, busy=True)
+	# A restart: the droplet is no longer tracked, and the run state is gone.
+	h.scaler.created.pop(name)
+	h.scaler.ci_runs.clear()
+	h.scaler.reconcile()
+	assert h.scaler.ci_runs[CI_RUN].get("booted")
+	h.scaler._boot_outcome(f"do-runner-ci-{CI_RUN}-dead0001", False, "boot_failed")
+	assert not h.outcomes("ci_rerouted")
 
 
 def test_a_rejected_final_ci_run_is_still_only_logged() -> None:
@@ -1119,7 +1170,7 @@ def test_ci_overflow_reports_the_oldest_queued_hosted_job() -> None:
 	]
 	h.scaler.reconcile()
 	status = h.scaler.ci_overflow_status()
-	assert status["hosted_oldest_queued_seconds"] == 1200 and status["age_seconds"] == 0
+	assert status["hosted_oldest_queued_seconds"] == 1200 and status["age_seconds"] == 0 and status["complete"] == 1
 	assert h.outcomes("ci_hosted_backlog")[-1]["oldest_queued_seconds"] == 1200
 
 
