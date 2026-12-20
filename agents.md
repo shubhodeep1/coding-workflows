@@ -2545,7 +2545,7 @@ runs-on: ${{ vars.PIPELINE_RUNS_ON == 'do-runner' && 'do-runner' || 'ubuntu-late
 
 `security-audit.yml` falls back to `ubuntu-24.04`. Only the exact value `do-runner` routes a job to the runner scaler's single-use DigitalOcean droplets; anything else keeps the GitHub-hosted runner. The rules:
 
-- `ci.yml`, `workflow_failure_heal.yml` and `check_failure_triage.yml` never read the variable, and neither do non-reusable workflows or `workflow-templates/` jobs.
+- `ci.yml`, `workflow_failure_heal.yml` and `check_failure_triage.yml` never read the variable, and neither do non-reusable workflows or `workflow-templates/` jobs, except the `security-hold-sweep` and `provider-outage-resume` jobs in `workflow-templates/ai-review.yml` (#11508), which use the same expression with an `ubuntu-26.04` fallback.
 - `tests/test_pipeline_runs_on_switch.py` pins all of this. A new job in a routed workflow must use the same expression, with its previous runner as the fallback.
 - coding-workflows never sets the variable, so its own runs of these workflows stay GitHub-hosted.
 - The `heal-report` jobs inside `clarify.yml`, `plan.yml`, `implement.yml` and `validate.yml` are routed too. Only the heal intake itself (`workflow_failure_heal.yml`) is independent of the fleet; while the fleet is down a failed phase's report waits with its run until the variable is unset.
