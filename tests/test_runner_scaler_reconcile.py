@@ -1589,6 +1589,17 @@ def test_an_internal_run_that_does_not_qualify_is_rerouted(run_overrides: dict, 
 	assert h.outcomes("ci_rerouted") == [{"run": CI_RUN, "reason": "rejected", "queued_jobs": 1}]
 
 
+def test_a_rejected_internal_re_run_attempt_is_re_run_on_hosted_runners() -> None:
+	h = _ci_harness({**INTERNAL_RUN, "run_attempt": 2})
+	_ci_queue(h, 1)
+	h.scaler.reconcile()
+	assert h.outcomes("ci_rerouted") == [{"run": CI_RUN, "reason": "rejected", "queued_jobs": 1}]
+	h.clock.advance(PENDING_RERUN_RETRY_SECONDS)
+	h.scaler.reconcile()
+	assert _calls(h, "rerun_failed_jobs") == [("rerun_failed_jobs", CI_REPO, CI_RUN)]
+	assert not any(fields.get("reason") == "already_rerun" for fields in h.outcomes("ci_reroute_skipped"))
+
+
 @pytest.mark.parametrize("workflow", ["runner-image-rebake.yml", "runner-scaler-health-probe.yml", "runner-env-gap-check.yml", "rollback-stable.yml"])
 def test_runner_and_rollback_workflows_never_get_a_droplet(workflow: str) -> None:
 	h = _ci_harness({**INTERNAL_RUN, "path": f".github/workflows/{workflow}"})

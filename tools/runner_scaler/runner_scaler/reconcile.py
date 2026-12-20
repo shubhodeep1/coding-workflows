@@ -1391,6 +1391,10 @@ class Scaler:
 			if run_kind is not None and run_kind[0] == CI_INTERNAL_KIND:
 				state["kind"] = CI_INTERNAL_KIND
 				state["reroute_rejected"] = True
+				# A re-run attempt is cancelled here too: the pending reroute must
+				# re-run that attempt, not drop it as already re-run.
+				if isinstance(run.get("run_attempt"), int):
+					state["reroute_attempt"] = run["run_attempt"]
 			return "rejected"
 		state["verdict"] = "ok"
 		state["pr"] = pr_number
@@ -1494,7 +1498,9 @@ class Scaler:
 			except ApiError as exc:
 				self._ci_reroute_defer(key, first, now, exc.status, "run_read_failed")
 				continue
-			if run.get("run_attempt") != 1:
+			# The attempt the scaler cancelled: 1, or the attempt of a rejected
+			# internal re-run (_ci_validate_run).
+			if run.get("run_attempt") != (self.ci_runs.get(run_id) or {}).get("reroute_attempt", 1):
 				# Someone else (the review sweep, a manual re-run) already re-ran it.
 				self._ci_reroute_drop(key)
 				self.log("ci_reroute_skipped", repo=repo, run=run_id, reason="already_rerun")

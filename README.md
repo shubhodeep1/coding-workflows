@@ -6062,6 +6062,9 @@ stay GitHub-hosted.
   mismatch. A snapshot baked before Node 22 was added fails it until re-baked.
 - **Permissions.** The GitHub App needs "Pull requests: read" on
   coding-workflows. Without it, every CI run falls back to hosted runners.
+  It also needs "Variables: read and write" there for the overflow variable
+  (`RUNNER_SCALER_CI_OVERFLOW_VARIABLE`); without it every full scan logs
+  `ci_overflow_variable_failed` and the variable is never switched.
 - **Rollback.** Unset `CI_SELF_HOSTED_ENABLED`, and new runs go hosted at once.
   Runs already queued on `do-runner-ci-*` are rerouted by the scaler or the
   backstop. Unset `RUNNER_SCALER_CI_REPO` to stop serving the label.
@@ -6093,6 +6096,7 @@ stay GitHub-hosted.
 | `RUNNER_SCALER_CI_MAX_DROPLETS` | `90` | CI droplets at once, inside `RUNNER_SCALER_MAX_DROPLETS` (0–500). 90 lets two full final-CI runs run together; a run that does not fit at admission is rerouted (`reason=ci_cap`). |
 | `RUNNER_SCALER_CI_DROPLET_SIZE` | `s-8vcpu-16gb` | Droplet size slug for CI droplets (owner decision Q153 A). |
 | `RUNNER_SCALER_CI_QUEUE_FALLBACK_MINUTES` | `8` | A job of an admitted CI run queued this long with no droplet booting for its run reroutes the run to GitHub-hosted runners (1–120). |
+| `RUNNER_SCALER_CI_OVERFLOW_VARIABLE` | `CW_DO_OVERFLOW` | With `RUNNER_SCALER_CI_REPO` set, the coding-workflows Actions variable the scaler sets to `true` once its oldest non-matrix GitHub-hosted job has waited 15 min, and back to `false` below 5 min (`outcome=ci_overflow`; created if missing). Needs the App's "Variables: read and write". `off` stops every read and write. |
 | `RUNNER_SCALER_PUBLIC_URL` | `APP_URL` (`${APP_URL}` in `app.yaml`) | The service's own `https://` origin; droplets post boot reports to `<this>/boot-report`. Only an `https://` origin is accepted: any other value logs `outcome=config_invalid` and, like an empty value or an unset webhook secret, turns boot reports off. |
 | `PORT` | `8080` | HTTP port (App Platform's `http_port`). |
 
