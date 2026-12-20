@@ -1234,6 +1234,27 @@ def test_ci_parity_report_stored_mid_pass_stops_creates_for_an_already_admitted_
 	assert h.outcomes("ci_rerouted") == [{"run": 901, "reason": "ci_parity_failed", "queued_jobs": 2}]
 
 
+def test_ci_parity_report_during_a_create_stops_more_creates_for_the_same_run() -> None:
+	h = _ci_harness()
+	_ci_queue(h, 1)
+	h.scaler.reconcile()
+	first = h.do.names()[0]
+	_ci_queue(h, 2, 3, 4)
+	create_droplet_for_ci = h.do.create_droplet
+
+	def create_then_report(**kwargs: object) -> dict:
+		created_droplet = create_droplet_for_ci(**kwargs)
+		assert h.scaler.handle_boot_report(first, boot_report_token("s", first), {"result": "boot_failed", "reason": "ci_parity_node_toolcache"}) == (202, "recorded")
+		return created_droplet
+
+	h.do.create_droplet = create_then_report
+	assert h.scaler.reconcile()["created"] == 1
+	assert len(h.do.names()) == 2  # the in-flight create completes, but no more start
+	assert h.outcomes("ci_rerouted") == [{"run": CI_RUN, "reason": "ci_parity_failed", "queued_jobs": 4}]
+	assert _calls(h, "cancel_run") == [("cancel_run", CI_REPO, CI_RUN)]
+	assert first in h.scaler.boot_reports and h.breaker.state == CLOSED
+
+
 def test_ci_parity_report_from_an_inherited_droplet_leaves_an_unadmitted_run_alone() -> None:
 	h = _ci_harness()
 	_ci_queue(h, 1, 2)

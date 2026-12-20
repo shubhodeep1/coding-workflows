@@ -1560,6 +1560,10 @@ class Scaler:
 				self.log("skipped", reason="runners_unknown", repo=self.ci_repo, run=run_id, wanted=want)
 				want = 0
 			while want > 0 and capacity > 0 and ci_remaining > 0 and (allowed is None or allowed > 0):
+				# A report can arrive while the previous _create waits on the APIs.
+				self._ci_reroute_on_parity_reports(now, name_repo)
+				if state.get("rerouted"):
+					break
 				tracked_before = len(self.created)
 				ok = self._create(self.ci_repo, now, ci_run=run_id)
 				if not ok and len(self.created) == tracked_before:
@@ -1578,6 +1582,8 @@ class Scaler:
 					summary["created"] += 1
 				else:
 					break
+			if state.get("rerouted"):
+				continue
 			outstanding += max(0, want)
 			if overdue and ci_booting.get(run_id, 0) == 0 and ci_idle.get(run_id, 0) == 0 and created_here == 0:
 				self._ci_reroute(run_id, "queue_timeout", len(jobs), now)
