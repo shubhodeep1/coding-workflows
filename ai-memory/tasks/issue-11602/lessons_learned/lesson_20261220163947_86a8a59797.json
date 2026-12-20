@@ -1,0 +1,18 @@
+{
+  "discovered_at": "2026-12-20T16:39:47Z",
+  "issue_number": 11602,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 003 as out-of-scope; anchor=.github/workflows/runner-env-gap-check.yml:41-43; cited_path=.github/workflows/runner-env-gap-check.yml; files_touched=.github/workflows/test-and-mark-stable.yml, changelog.d/11602-release-ci-gate-waits-for-active-ci-run.md, scripts/release_ci_gate.sh, tests/test_release_ci_gate.py, tests/test_release_validate_ci_gate.py.",
+  "phase": "review_autofix",
+  "pr_number": 11604,
+  "record_id": "lesson_20261220163947_86a8a59797",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    ".github/workflows/runner-env-gap-check.yml",
+    ".github/workflows/test-and-mark-stable.yml",
+    "changelog.d/11602-release-ci-gate-waits-for-active-ci-run.md",
+    "scripts/release_ci_gate.sh",
+    "tests/test_release_ci_gate.py",
+    "tests/test_release_validate_ci_gate.py"
+  ]
+}
