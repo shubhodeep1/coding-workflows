@@ -223,3 +223,74 @@ def test_resume_switch_reaches_every_gate_and_the_poller():
 	assert 'export DEPENDENCY_WAIT_RESUME_ENABLED="${_security_dependency_resume_enabled}"' in poller
 	assert "<!-- AI_SECURITY_DEPENDENCY_RELEASED_V1 reason=predecessor_unmerged issue=${issue_num} depends_on=${_security_dependency_depends_on} -->" in poller
 	assert "<!-- ai:needs-human-latch reason=security_dependency_wait depends_on=${depends_on} held_since=${_sdh_held} -->" in poller
+
+
+# Issue #11610: a prose "Depends on:" heading on an ordinary issue is not a
+# security-follow-up declaration, so it must not hold clarify or implement.
+_PROSE_BODIES = (
+	"## Plan\n\nDepends on:\n- Phase 1\n- Phase 2\n",
+	"Depends on: #12",
+	"Depends on (earlier phases):\n- #10",
+	"Intro\r\nDepends on:\r\n- Phase 1\r\n",
+	"- Depends on (earlier phases): #12",
+)
+
+
+def test_non_security_issue_with_depends_on_prose_is_none():
+	for body in _PROSE_BODIES:
+		issue = _issue(body=body)
+		assert dep.security_dependency_number(issue) is None, body
+		assert dep.security_dependency_verdict(issue, None) == {"status": "none", "reason": "no security dependency"}, body
+
+
+def test_exact_generated_declaration_without_marker_still_fails_closed():
+	for body in ("- Depends on: #12", "Intro\r\n- Depends on: #12\r\nmore", "Depends on:\n- Phase 1\n- Depends on: #12"):
+		issue = _issue(body=body)
+		try:
+			dep.security_dependency_number(issue)
+		except ValueError as exc:
+			assert str(exc) == "unverified security dependency", body
+		else:
+			raise AssertionError(f"exact form without marker must fail closed: {body!r}")
+		assert dep.security_dependency_verdict(issue, None) == {"status": "held", "reason": "unverified security dependency"}, body
+	# Claiming security with only one of label / marker stays strict, even for a prose heading.
+	for labels, body in ((["ai:security"], "Depends on:\n- Phase 1"), ((), "<!-- ai:security-finding:abc -->\nDepends on:\n- Phase 1")):
+		assert dep.security_dependency_verdict(_issue(labels, body), None) == {"status": "held", "reason": "unverified security dependency"}
+	# A genuine follow-up with a prose heading instead of the exact form stays held.
+	genuine = _issue(["ai:security"], "<!-- ai:security-finding:abc -->\nDepends on:\n- Phase 1")
+	assert dep.security_dependency_verdict(genuine, None) == {"status": "held", "reason": "invalid or repeated security dependency"}
+	self_ref = _issue(["ai:security"], "<!-- ai:security-finding:abc -->\n- Depends on: #9")
+	assert dep.security_dependency_verdict(self_ref, None) == {"status": "held", "reason": "self-referential security dependency"}
+
+
+def test_cli_reports_the_specific_hold_reason(tmp_path: Path):
+	prose = tmp_path / "prose.json"
+	prose.write_text(json.dumps(_issue(body="Depends on:\n- Phase 1\n- Phase 2")), encoding="utf-8")
+	out = _cli("security-dependency", "--issue-json", str(prose), "--repo", REPO, "--issue-number", "9")
+	assert out.returncode == 0
+	assert json.loads(out.stdout) == {"status": "none", "reason": "no security dependency"}
+
+	exact = tmp_path / "exact.json"
+	exact.write_text(json.dumps(_issue(body="- Depends on: #12")), encoding="utf-8")
+	out = _cli("security-dependency", "--issue-json", str(exact), "--repo", REPO, "--issue-number", "9")
+	assert json.loads(out.stdout) == {"status": "held", "reason": "unverified security dependency"}
+
+	out = _cli("security-dependency", "--issue-json", str(exact), "--repo", REPO, "--issue-number", "10")
+	assert json.loads(out.stdout) == {"status": "held", "reason": "invalid security dependency or issue metadata"}
+
+
+def test_held_skip_lines_carry_sanitized_detail():
+	clarify = (ROOT / ".github/workflows/clarify.yml").read_text(encoding="utf-8")
+	implement = (ROOT / ".github/workflows/implement.yml").read_text(encoding="utf-8")
+	for text, step, line, var in (
+		(clarify, "- name: Decide clarify route", "phase=clarify gate=security_dependency reason=held outcome=skip", "DEPENDENCY_VERDICT"),
+		(implement, "- name: Validate approval phase label", "phase=implement gate=security_dependency reason=held outcome=skip", "DEPENDENCY_VERDICT"),
+		(implement, "- name: Recheck security dependency before edits", "phase=implement gate=security_dependency reason=held_before_edits outcome=skip", "verdict"),
+	):
+		start = text.index(step)
+		body = text[start:text.index("\n      - name:", start + len(step))]
+		assert f'echo "AI_PHASE_GATE_V1 {line} issue=${{ISSUE_NUMBER}} detail=${{_security_dependency_detail}}"' in body, step
+		compute = body.index('_security_dependency_detail="$(printf')
+		assert compute < body.index(line), step
+		assert f'printf \'%s\' "${{{var}}}" | jq -r \'(.reason // "unknown") | tostring | gsub("[^A-Za-z0-9_.:-]"; "_") | .[0:80]\'' in body, step
+		assert '_security_dependency_detail="${_security_dependency_detail:-unknown}"' in body, step

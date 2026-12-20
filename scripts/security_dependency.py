@@ -65,12 +65,24 @@ def _label_names(issue: dict[str, Any]) -> list[str]:
 def security_dependency_number(issue: Any) -> int | None:
 	"""Only generated security follow-ups may declare one same-repo dependency.
 
-	Malformed or repeated declarations fail closed rather than being ignored.
+	Only an issue that claims to be a security follow-up (the finding marker
+	or the ``ai:security`` label) or that uses the exact generated form
+	``- Depends on: #N`` is checked and can be held (issue #11610). A prose
+	``Depends on:`` heading on an ordinary issue is not a declaration and
+	returns None. Malformed or repeated declarations inside a claimed
+	follow-up, and the exact form without the marker and label, still fail
+	closed rather than being ignored.
 	"""
 	if not isinstance(issue, dict):
 		return None
 	body = issue.get("body")
 	if not isinstance(body, str) or not SECURITY_DEPENDENCY_LINE_RE.search(body):
+		return None
+	claims_security = SECURITY_FINDING_MARKER in body or "ai:security" in _label_names(issue)
+	# CRLF bodies (browser-edited) would miss the `$` anchor; normalise so a
+	# hand-written exact bullet keeps failing closed instead of reading as prose.
+	exact_form = SECURITY_DEPENDENCY_RE.search(body.replace("\r\n", "\n"))
+	if not claims_security and not exact_form:
 		return None
 	if SECURITY_FINDING_MARKER not in body or "ai:security" not in _label_names(issue):
 		raise ValueError("unverified security dependency")
@@ -136,8 +148,17 @@ def _cmd_security_dependency(args: argparse.Namespace) -> int:
 		issue = _read_json(args.issue_json)
 		if not isinstance(issue, dict) or issue.get("number") != args.issue_number or issue.get("repository_url", "").lower() != f"https://api.github.com/repos/{args.repo}".lower() or "pull_request" in issue:
 			raise ValueError("target issue identity mismatch")
-		dependency_number = security_dependency_number(issue)
 	except (OSError, ValueError, AttributeError):
+		print(json.dumps({"status": "held", "reason": "invalid security dependency or issue metadata"}))
+		return 0
+	# Issue #11610: report the specific declaration reason (fixed helper
+	# strings, never issue text) so the workflows' skip lines can name it.
+	try:
+		dependency_number = security_dependency_number(issue)
+	except ValueError as exc:
+		print(json.dumps({"status": "held", "reason": str(exc)}))
+		return 0
+	except AttributeError:
 		print(json.dumps({"status": "held", "reason": "invalid security dependency or issue metadata"}))
 		return 0
 	if dependency_number is None:
