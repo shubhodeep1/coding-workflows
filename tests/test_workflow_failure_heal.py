@@ -2011,14 +2011,14 @@ if args[:1] == ["api"]:
 		issues_by_repo = state.get("heal_issues_by_repo", {})
 		items = issues_by_repo.get(repo_slug, state.get("heal_issues", []) if repo_slug == "shubhodeep1/coding-workflows" else [])
 		out("".join(json.dumps(item) + "\n" for item in items))
-	if path.endswith("/pulls"):
-		# Closed-PR list of a heal fix branch (#11559). The intake's --jq
-		# projection is not applied here; pull_list holds projected records.
-		if method != "GET":
-			fail("HTTP method must be GET for pulls list")
+	if rest[:1] == ["graphql"] and any(a.startswith("query=") and "pullRequests(headRefName:" in a for a in rest):
+		# Batched merged-PR read of the candidate heal fix branches (#11559).
+		# The intake's --jq projection is not applied here; pull_list holds
+		# projected records, filtered to the branches the query names.
 		if state.get("pull_list_fail"):
 			fail("HTTP 500")
-		out(json.dumps(state.get("pull_list", [])))
+		query = next(a for a in rest if a.startswith("query="))
+		out(json.dumps([pull for pull in state.get("pull_list", []) if f'headRefName: "{pull.get("head_ref")}"' in query]))
 	if "/pulls/" in path and path.split("/")[-1].isdigit():
 		if state.get("pull_fetch_fail"):
 			fail(state.get("pull_fetch_error", "HTTP 403"))
@@ -17212,13 +17212,16 @@ def test_superseded_fix_candidate_rules(overrides: dict, reason: str) -> None:
 
 def test_superseded_fix_candidate_matches_fingerprint_or_root_and_picks_newest() -> None:
 	verdict = heal.superseded_fix_candidate(**_sf_candidate_inputs())
-	assert verdict == {"ok": True, "reason": "candidate", "issue": SF_FIX_ISSUE, "failed_sha": SHA_A, "tip_sha": SF_TIP_SHA, "failed_committed_at": SF_FAILED_COMMITTED_AT}
+	assert verdict == {"ok": True, "reason": "candidate", "issue": SF_FIX_ISSUE, "issues": [SF_FIX_ISSUE], "failed_sha": SHA_A, "tip_sha": SF_TIP_SHA, "failed_committed_at": SF_FAILED_COMMITTED_AT}
 	# Lineage root match (different fingerprint, same root).
 	by_root = heal.superseded_fix_candidate(**_sf_candidate_inputs(issues=[_sf_closed_heal(fp="3" * 64, root=SF_ROOT)], root=SF_ROOT))
 	assert by_root["ok"] is True and by_root["issue"] == SF_FIX_ISSUE
 	# The newest closed issue wins; an empty trusted author skips the author rule.
 	newest = heal.superseded_fix_candidate(**_sf_candidate_inputs(issues=[_sf_closed_heal(), _sf_closed_heal(9950, closed_at="2026-12-19T19:00:00Z", author="x")], trusted_author=""))
-	assert newest["issue"] == 9950
+	assert newest["issue"] == 9950 and newest["issues"] == [9950, SF_FIX_ISSUE]
+	# At most SUPERSEDED_FIX_MAX_CANDIDATES issues, newest first.
+	many = heal.superseded_fix_candidate(**_sf_candidate_inputs(issues=[_sf_closed_heal(9000 + i, closed_at=f"2026-12-19T19:0{i}:00Z") for i in range(8)]))
+	assert many["issues"] == [9007, 9006, 9005, 9004, 9003]
 
 
 def test_superseded_fix_verdict_rules() -> None:
@@ -17228,7 +17231,7 @@ def test_superseded_fix_verdict_rules() -> None:
 	def verdict(pulls, use_progress=progress, use_candidate=candidate):
 		return heal.superseded_fix_verdict(use_candidate, pulls, repo=SELF_REPO, default_branch="main", progress=use_progress)
 
-	assert verdict([_sf_pull()]) == {"superseded": True, "reason": "superseded_by_merged_fix", "fix_pr": SF_FIX_PR, "merged_at": SF_FIX_MERGED_AT}
+	assert verdict([_sf_pull()]) == {"superseded": True, "reason": "superseded_by_merged_fix", "fix_pr": SF_FIX_PR, "fix_issue": SF_FIX_ISSUE, "merged_at": SF_FIX_MERGED_AT}
 	assert verdict([])["reason"] == "fix_not_merged"
 	assert verdict([_sf_pull(merged_at=None)])["reason"] == "fix_not_merged"
 	assert verdict([_sf_pull(base="stable")])["reason"] == "fix_not_merged"
@@ -17242,6 +17245,12 @@ def test_superseded_fix_verdict_rules() -> None:
 	assert verdict([_sf_pull(merge_sha=SHA_C)], use_progress=truncated)["superseded"] is True
 	assert verdict([_sf_pull()], use_candidate={"ok": False, "reason": "no_closed_heal"})["reason"] == "invalid_input"
 	assert verdict("not a list")["reason"] == "invalid_input"
+	# A newer heal closed without its own fix PR does not hide an older heal
+	# whose fix merged after the failing SHA (review of #11559).
+	both = heal.superseded_fix_candidate(**_sf_candidate_inputs(issues=[_sf_closed_heal(), _sf_closed_heal(9950, closed_at="2026-12-19T19:00:00Z")]))
+	assert both["issue"] == 9950 and both["issues"] == [9950, SF_FIX_ISSUE]
+	older_fix = verdict([_sf_pull()], use_candidate=both)
+	assert older_fix["superseded"] is True and older_fix["fix_issue"] == SF_FIX_ISSUE and older_fix["fix_pr"] == SF_FIX_PR
 
 
 def test_superseded_fix_cli_fails_open_on_unreadable_input(tmp_path) -> None:
@@ -17257,7 +17266,7 @@ def test_superseded_fix_cli_fails_open_on_unreadable_input(tmp_path) -> None:
 			"--repo", SELF_REPO, "--default-branch", "main", "--progress-json", missing],
 		capture_output=True, text=True, check=True,
 	)
-	assert json.loads(verdict.stdout) == {"superseded": False, "reason": "invalid_input", "fix_pr": None, "merged_at": ""}
+	assert json.loads(verdict.stdout) == {"superseded": False, "reason": "invalid_input", "fix_pr": None, "fix_issue": None, "merged_at": ""}
 
 
 SF_SKIP_LINE_RE = re.compile(r"^WORKFLOW_HEAL skip reason=superseded_by_merged_fix .*$", re.MULTILINE)
@@ -17285,7 +17294,11 @@ def _sf_intake_fp() -> str:
 
 
 def _sf_pull_list_calls(state: dict) -> list[list[str]]:
-	return [call for call in state["calls"] if call[:1] == ["api"] and any(part.endswith("/pulls") and part.startswith("repos/") for part in call)]
+	return [call for call in state["calls"] if call[:2] == ["api", "graphql"] and any(part.startswith("query=") and "pullRequests(headRefName:" in part for part in call)]
+
+
+def _sf_query(call: list[str]) -> str:
+	return next(part for part in call if part.startswith("query="))
 
 
 def test_intake_skips_default_branch_failure_superseded_by_merged_fix() -> None:
@@ -17300,9 +17313,55 @@ def test_intake_skips_default_branch_failure_superseded_by_merged_fix() -> None:
 	assert "composed_issue" not in state_after
 	calls = _sf_pull_list_calls(state_after)
 	assert len(calls) == 1
-	assert f"repos/{SELF_REPO}/pulls" in calls[0] and f"head=shubhodeep1:ai/issue-{SF_FIX_ISSUE}" in calls[0] and "state=closed" in calls[0] and "base=main" in calls[0]
-	assert calls[0][calls[0].index("--method") + 1] == "GET"
+	assert f'headRefName: "ai/issue-{SF_FIX_ISSUE}"' in _sf_query(calls[0]) and "states: [MERGED]" in _sf_query(calls[0])
+	assert "owner=shubhodeep1" in calls[0] and "name=coding-workflows" in calls[0] and "base=main" in calls[0]
 	assert not any("codex" in " ".join(call) for call in state_after["calls"])
+
+
+def test_intake_superseded_fix_checks_older_heal_behind_newer_prless_heal() -> None:
+	fp = _sf_intake_fp()
+	state = _sf_intake_state(heal_issues=[_sf_closed_heal(fp=fp), _sf_closed_heal(9950, fp=fp, closed_at="2026-12-19T19:00:00Z")])
+	result, state_after, _ = _run_intake(_ci_run_payload(), state, diagnosis=DIAG_WORKFLOW_DEFECT, extra_env={"WORKFLOW_HEAL_DEFAULT_BRANCH": "main"})
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert f"WORKFLOW_HEAL skip reason=superseded_by_merged_fix fix_pr={SF_FIX_PR} fix_issue={SF_FIX_ISSUE} " in result.stdout, result.stdout
+	assert _composed_issues(state_after) == []
+	calls = _sf_pull_list_calls(state_after)
+	# Both candidates in ONE batched read.
+	assert len(calls) == 1 and 'headRefName: "ai/issue-9950"' in _sf_query(calls[0]) and f'headRefName: "ai/issue-{SF_FIX_ISSUE}"' in _sf_query(calls[0])
+
+
+def test_intake_superseded_fix_requires_pipeline_author() -> None:
+	fp = _sf_intake_fp()
+	state = _sf_intake_state(heal_issues=[_sf_closed_heal(fp=fp, author="someone-else")])
+	result, state_after, _ = _run_intake(_ci_run_payload(), state, diagnosis=DIAG_WORKFLOW_DEFECT, extra_env={"WORKFLOW_HEAL_DEFAULT_BRANCH": "main"})
+	_sf_assert_filed(result, state_after, "no_closed_heal")
+	assert _sf_pull_list_calls(state_after) == []
+	# Without a resolvable pipeline login the check files the heal (fail closed).
+	state = _sf_intake_state(heal_issues=[_sf_closed_heal(fp=fp)])
+	state["user_fetch_fail"] = True
+	result, state_after, _ = _run_intake(_ci_run_payload(), state, diagnosis=DIAG_WORKFLOW_DEFECT, extra_env={"WORKFLOW_HEAL_DEFAULT_BRANCH": "main"})
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert "WORKFLOW_HEAL superseded_fix outcome=file reason=identity_unavailable" in result.stdout, result.stdout
+	assert not SF_SKIP_LINE_RE.search(result.stdout)
+	assert _sf_pull_list_calls(state_after) == []
+
+
+def test_intake_superseded_fix_runs_before_lineage_cap_escalation() -> None:
+	fp = _sf_intake_fp()
+	env = {"WORKFLOW_HEAL_DEFAULT_BRANCH": "main", "WORKFLOW_HEAL_MAX_LINEAGE_DEPTH": "1"}
+	state = _sf_intake_state(heal_issues=[_sf_closed_heal(fp=fp)])
+	result, state_after, _ = _run_intake(_ci_run_payload(), state, diagnosis=DIAG_WORKFLOW_DEFECT, extra_env=env)
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert len(SF_SKIP_LINE_RE.findall(result.stdout)) == 1, result.stdout
+	assert "WORKFLOW_HEAL escalate reason=lineage_cap" not in result.stdout
+	assert "issue_edits" not in state_after and _composed_issues(state_after) == []
+	# Not superseded (the fix merged before the failing SHA): escalation as before.
+	state = _sf_intake_state(heal_issues=[_sf_closed_heal(fp=fp)], pulls=[_sf_pull(merged_at="2026-12-19T15:00:00Z")])
+	result, state_after, _ = _run_intake(_ci_run_payload(), state, diagnosis=DIAG_WORKFLOW_DEFECT, extra_env=env)
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert "WORKFLOW_HEAL superseded_fix outcome=file reason=merged_before_sha" in result.stdout, result.stdout
+	assert "WORKFLOW_HEAL escalate reason=lineage_cap gen=2 max=1" in result.stdout
+	assert [str(SF_FIX_ISSUE), "--repo", SELF_REPO, "--add-label", heal.ESCALATED_LABEL] in state_after["issue_edits"]
 
 
 def _sf_assert_filed(result, state_after, reason: str) -> None:

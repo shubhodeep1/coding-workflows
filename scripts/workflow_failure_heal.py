@@ -10501,6 +10501,11 @@ def render_branch_progress(summary: dict[str, Any]) -> str:
 # the intake files the heal as before (fail open).
 
 
+# Closed heal issues the intake checks for a merged fix in its one batched
+# GraphQL read (one alias per issue).
+SUPERSEDED_FIX_MAX_CANDIDATES = 5
+
+
 def _superseded_fix_failed_commit_time(compare: Any) -> datetime | None:
 	"""The committer date of the compare's base commit (the failing SHA), or None."""
 	if not isinstance(compare, dict):
@@ -10528,10 +10533,14 @@ def superseded_fix_candidate(
 	``run`` is the provenance-verified run object (GitHub's data, not the
 	payload), ``progress`` the ``summarize_branch_progress`` summary of
 	``compare/<failed_sha>...<branch>`` and ``compare`` its raw body. Returns
-	``{ok, reason, issue, failed_sha, tip_sha, failed_committed_at}``; ``ok``
-	is true only with reason ``candidate``.
+	``{ok, reason, issue, issues, failed_sha, tip_sha, failed_committed_at}``;
+	``ok`` is true only with reason ``candidate``. ``issues`` lists every
+	matching closed heal (newest first, at most
+	``SUPERSEDED_FIX_MAX_CANDIDATES``) so a newer heal closed without its own
+	fix PR does not hide an older heal whose fix merged; ``issue`` is the
+	newest of them.
 	"""
-	result: dict[str, Any] = {"ok": False, "reason": "", "issue": None, "failed_sha": "", "tip_sha": "", "failed_committed_at": ""}
+	result: dict[str, Any] = {"ok": False, "reason": "", "issue": None, "issues": [], "failed_sha": "", "tip_sha": "", "failed_committed_at": ""}
 
 	def _no(reason: str) -> dict[str, Any]:
 		result["reason"] = reason
@@ -10568,7 +10577,7 @@ def superseded_fix_candidate(
 	if not is_valid_repo_slug(repo) or not (isinstance(fp, str) and _FP_HEX_RE.fullmatch(fp)):
 		return _no("invalid_input")
 	use_root = root if isinstance(root, str) and _FP_HEX_RE.fullmatch(root) else ""
-	best: tuple[datetime, int] | None = None
+	matches: list[tuple[datetime, int]] = []
 	for issue in issues if isinstance(issues, list) else []:
 		if not isinstance(issue, dict) or issue.get("pull_request"):
 			continue
@@ -10585,31 +10594,34 @@ def superseded_fix_candidate(
 		closed_at = _parse_iso(issue.get("closed_at"))
 		if closed_at is None or closed_at < failed_at:
 			continue
-		if best is None or (closed_at, number) > best:
-			best = (closed_at, number)
-	if best is None:
+		matches.append((closed_at, number))
+	if not matches:
 		return _no("no_closed_heal")
-	result.update({"ok": True, "reason": "candidate", "issue": best[1]})
+	numbers = list(dict.fromkeys(number for _, number in sorted(matches, reverse=True)))[:SUPERSEDED_FIX_MAX_CANDIDATES]
+	result.update({"ok": True, "reason": "candidate", "issue": numbers[0], "issues": numbers})
 	return result
 
 
 def superseded_fix_verdict(candidate: Any, pulls: Any, *, repo: str, default_branch: str, progress: Any) -> dict[str, Any]:
 	"""Decide whether the candidate heal's merged fix PR supersedes the failing SHA.
 
-	``pulls`` is the projected ``GET repos/<repo>/pulls?state=closed&head=
-	<owner>:ai/issue-<N>`` list (``number, merged_at, merge_commit_sha,
-	head_ref, head_repo, base_ref``). Returns ``{superseded, reason, fix_pr,
-	merged_at}``; ``superseded`` is true only with reason
+	``pulls`` is the projected list of merged ``ai/issue-<N>`` PRs of the
+	candidate issues (``number, merged_at, merge_commit_sha, head_ref,
+	head_repo, base_ref``). A PR counts only for an issue in the candidate's
+	``issues`` (or its ``issue``). Returns ``{superseded, reason, fix_pr,
+	fix_issue, merged_at}``; ``superseded`` is true only with reason
 	``superseded_by_merged_fix``.
 	"""
-	result: dict[str, Any] = {"superseded": False, "reason": "invalid_input", "fix_pr": None, "merged_at": ""}
+	result: dict[str, Any] = {"superseded": False, "reason": "invalid_input", "fix_pr": None, "fix_issue": None, "merged_at": ""}
 	if not isinstance(candidate, dict) or candidate.get("ok") is not True or not isinstance(pulls, list) or not isinstance(progress, dict):
 		return result
 	issue = _positive_int(candidate.get("issue"))
 	failed_at = _parse_iso(candidate.get("failed_committed_at"))
 	if issue is None or failed_at is None or not is_valid_repo_slug(repo) or not is_valid_branch(default_branch):
 		return result
-	best: tuple[datetime, int, str] | None = None
+	raw_issues = candidate.get("issues")
+	wanted = {n for n in (_positive_int(v) for v in (raw_issues if isinstance(raw_issues, list) else [])) if n is not None} or {issue}
+	best: tuple[datetime, int, str, int] | None = None
 	for pull in pulls:
 		if not isinstance(pull, dict):
 			continue
@@ -10617,16 +10629,17 @@ def superseded_fix_verdict(candidate: Any, pulls: Any, *, repo: str, default_bra
 		merged_at = _parse_iso(pull.get("merged_at"))
 		if number is None or merged_at is None:
 			continue
-		if heal_fix_branch_issue(pull.get("head_ref")) != issue or pull.get("head_repo") != repo or pull.get("base_ref") != default_branch:
+		pull_issue = heal_fix_branch_issue(pull.get("head_ref"))
+		if pull_issue not in wanted or pull.get("head_repo") != repo or pull.get("base_ref") != default_branch:
 			continue
 		merge_sha = str(pull.get("merge_commit_sha") or "").lower()
 		if best is None or (merged_at, number) > best[:2]:
-			best = (merged_at, number, merge_sha if is_valid_sha(merge_sha) else "")
+			best = (merged_at, number, merge_sha if is_valid_sha(merge_sha) else "", pull_issue)
 	if best is None:
 		result["reason"] = "fix_not_merged"
 		return result
-	merged_at, number, merge_sha = best
-	result.update({"fix_pr": number, "merged_at": _iso(merged_at)})
+	merged_at, number, merge_sha, fix_issue = best
+	result.update({"fix_pr": number, "fix_issue": fix_issue, "merged_at": _iso(merged_at)})
 	if merged_at <= failed_at:
 		result["reason"] = "merged_before_sha"
 		return result
@@ -13702,7 +13715,7 @@ def _cmd_superseded_fix_candidate(args: argparse.Namespace) -> int:
 		progress = _load_json_file(args.progress_json)
 		compare = _load_json_file(args.compare_json)
 	except (OSError, ValueError):
-		_write_json({"ok": False, "reason": "invalid_input", "issue": None, "failed_sha": "", "tip_sha": "", "failed_committed_at": ""})
+		_write_json({"ok": False, "reason": "invalid_input", "issue": None, "issues": [], "failed_sha": "", "tip_sha": "", "failed_committed_at": ""})
 		return 0
 	_write_json(superseded_fix_candidate(
 		issues, fp=args.fingerprint, root=args.root, repo=args.repo, default_branch=args.default_branch,
@@ -13717,7 +13730,7 @@ def _cmd_superseded_fix_verdict(args: argparse.Namespace) -> int:
 		pulls = _load_json_file(args.pulls_json)
 		progress = _load_json_file(args.progress_json)
 	except (OSError, ValueError):
-		_write_json({"superseded": False, "reason": "invalid_input", "fix_pr": None, "merged_at": ""})
+		_write_json({"superseded": False, "reason": "invalid_input", "fix_pr": None, "fix_issue": None, "merged_at": ""})
 		return 0
 	_write_json(superseded_fix_verdict(candidate, pulls, repo=args.repo, default_branch=args.default_branch, progress=progress))
 	return 0
