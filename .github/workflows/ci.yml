@@ -1229,7 +1229,7 @@ jobs:
           run_case success_ref_suffix 0 'outcome=pass reason=success'
           run_case missing 1 'outcome=fail reason=wait_timeout .*last_state=missing'
           run_case pending 1 'outcome=fail reason=wait_timeout .*status=in_progress .*last_state=pending'
-          run_case cancelled 1 'outcome=fail reason=conclusion_cancelled'
+          run_case cancelled 1 'outcome=fail reason=ci_cancelled .*superseded=false'
           run_case failure 1 'outcome=fail reason=conclusion_failure'
           run_case timed_out 1 'outcome=fail reason=conclusion_timed_out'
           run_case skipped 1 'outcome=fail reason=conclusion_skipped'
@@ -1241,7 +1241,7 @@ jobs:
           run_case ci_run_other_sha 1 'outcome=fail reason=wait_timeout .*last_state=non_actions_app'
           run_case other_workflow 1 'outcome=fail reason=wait_timeout .*last_state=non_actions_app'
           run_case sha_mismatch 1 'outcome=fail reason=sha_mismatch'
-          run_case newest_cancelled 1 'outcome=fail reason=conclusion_cancelled check_run_id=11 '
+          run_case newest_cancelled 1 'outcome=fail reason=ci_cancelled check_run_id=11 '
           run_case newest_success 0 'outcome=pass reason=success check_run_id=11 '
           run_case pending_then_success 0 'outcome=waiting reason=pending.*outcome=pass reason=success' \
             RELEASE_CI_GATE_WAIT_SECS=5

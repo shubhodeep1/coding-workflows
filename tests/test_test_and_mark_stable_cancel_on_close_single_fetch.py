@@ -114,9 +114,10 @@ def test_open_pr_wait_loop_fetches_workflow_list_once_and_fails_on_api_error() -
 	# The listing goes through phase7_list_cancel_runs, which retries a
 	# transient error up to 3 times (run 36389883126) and still fails the
 	# loop with lookup_failed after that.
-	fetch_fragment = "phase7_list_cancel_runs 10"
+	# 50 runs (#11499): the head_branch pin needs this PR's run on the page.
+	fetch_fragment = "phase7_list_cancel_runs 50"
 	assert loop.count(fetch_fragment) == 1
-	assert "if ! phase7_list_cancel_runs 10; then" in loop
+	assert "if ! phase7_list_cancel_runs 50; then" in loop
 	assert "|| echo" not in loop
 	assert 'echo "status=lookup_failed" >> "$GITHUB_OUTPUT"' in loop
 
