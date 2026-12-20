@@ -61,11 +61,17 @@ from codex_isolation_fakes import enable_fake_isolation  # noqa: E402
 # Issue #9534 added the one-line "Missing scope" `SCOPE_MISSING:` rule after
 # the sequencing-wait rule, matching prompts/mode-plan.txt (271 -> 272 lines,
 # 19_140 -> 19_726 bytes).
+# That pin was PRE_EXTRACTION_PROMPT_SHA256
+# "cbd4decb7d8d9b71c20b5893b14624b8ae99d14b19e90dde4b646aae34718ace" with
+# PRE_EXTRACTION_PROMPT_BYTES = 19_726.
+# Issue #11134 added the 9-line "Answered no-work decision" `PLAN_OUTCOME:`
+# rule after the implement-only rule, matching prompts/mode-plan.txt
+# (272 -> 281 lines, 19_726 -> 20_358 bytes).
 PRE_EXTRACTION_PROMPT_SHA256 = (
-	"cbd4decb7d8d9b71c20b5893b14624b8ae99d14b19e90dde4b646aae34718ace"
+	"1990c3410445dfbc19c382cf000da2c97809db510e8e541f6c76abd4a1617885"
 )
-PRE_EXTRACTION_PROMPT_BYTES = 19_726
-PRE_EXTRACTION_PROMPT_LINES = 272
+PRE_EXTRACTION_PROMPT_BYTES = 20_358
+PRE_EXTRACTION_PROMPT_LINES = 281
 
 
 # Issue #9266: the step runs the runner through a wrapper that prints one

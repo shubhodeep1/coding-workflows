@@ -16,6 +16,10 @@ import yaml
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CI_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 GUARD_STEP_NAME = "Shared shell-block anti-regression checks"
+# #11186: the guard body moved out of ci.yml into this script; the step runs
+# it with a one-line `run:`.
+GUARD_SCRIPT = REPO_ROOT / "scripts" / "ci_shared_shell_block_guard.sh"
+GUARD_STEP_RUN = "bash scripts/ci_shared_shell_block_guard.sh"
 # Since #4707 CI runs as parallel jobs; the guard runs first in the fast
 # `static-checks` job, so it fails before the test jobs finish.
 GUARD_JOB_ID = "static-checks"
@@ -78,7 +82,9 @@ def _guard_body() -> str:
 	matching_steps = [step for step in _guard_job_steps() if step.get("name") == GUARD_STEP_NAME]
 	if len(matching_steps) != 1:
 		raise AssertionError(f"Expected exactly one {GUARD_STEP_NAME!r} step")
-	return matching_steps[0]["run"]
+	if matching_steps[0]["run"].strip() != GUARD_STEP_RUN:
+		raise AssertionError(f"{GUARD_STEP_NAME!r} must run {GUARD_STEP_RUN!r}")
+	return GUARD_SCRIPT.read_text(encoding="utf-8")
 
 
 def _write_valid_fixture(fixture_root: Path) -> None:
@@ -125,8 +131,9 @@ def _append(fixture_root: Path, relative_path: str, content: str) -> None:
 def _run_guard(fixture_root: Path) -> subprocess.CompletedProcess[str]:
 	fixture_environment = os.environ.copy()
 	fixture_environment.pop("BASH_ENV", None)
+	_guard_body()  # pins the step's one-line run: to the script
 	return subprocess.run(
-		["bash", "-c", _guard_body()],
+		["bash", str(GUARD_SCRIPT)],
 		cwd=fixture_root,
 		env=fixture_environment,
 		text=True,

@@ -16,6 +16,7 @@ PATCH, so the lease's compare-and-swap is exercised for real.
 
 from __future__ import annotations
 
+import calendar
 import json
 import os
 import re
@@ -987,6 +988,86 @@ class LeaseRevocation(unittest.TestCase):
 		self.assertIn("outcome=held reason=holder_runs_active", out)
 		self.assertEqual(h.state["refs"][REF], "c" * 40)
 
+	# Issue #11263: the idle test keeps a holder whose final CI just passed,
+	# and counts a run completed since acquisition as activity.
+	_GREEN_ENV = {"ORCH_FINAL_MERGE_REQUIRED_CHECKS": "lint", "AUTO_MERGE_REQUIRED_CI_CHECK": "lint"}
+
+	@staticmethod
+	def _final_ci(*, age_s: int, conclusion: str = "success", lint: str | None = "success") -> dict:
+		runs = {_sha(4): [{"id": 13, "name": "CI", "display_title": "CI [pr:4] [delta]", "status": "completed",
+			"conclusion": conclusion, "event": "workflow_dispatch", "created_at": _iso(age_s + 3600), "updated_at": _iso(age_s)}]}
+		checks = {_sha(4): [] if lint is None else [{"id": 1, "name": "lint", "status": "completed", "conclusion": lint,
+			"details_url": "https://github.com/owner/repo/actions/runs/13/job/1"}]}
+		return {"runs": runs, "check_runs": checks}
+
+	def test_idle_holder_with_final_ci_green_one_minute_ago_is_held(self) -> None:
+		h, out = _p2_tick(self._holder(updated=OLD, extra=self._final_ci(age_s=60)), env=self._GREEN_ENV)
+		self.assertIn("MERGE_LEASE pr=4 base=main mode=tick outcome=held reason=holder_final_ci_green\n", out)
+		self.assertNotIn("revoked_idle", out)
+		self.assertEqual(h.state["refs"][REF], "c" * 40)
+		self.assertEqual(_skips(h.record()), [])
+		self.assertIn(("held", "holder_final_ci_green"), [(r["event"], r["reason"]) for r in _metrics(out)])
+		# No extra API call: one head-runs read, no active-run listing.
+		self.assertEqual(_calls_with(h, "actions/runs?head_sha="), 1, h.calls)
+		self.assertEqual(_calls_with(h, "actions/runs?status="), 0, h.calls)
+
+	def test_idle_holder_with_no_run_since_acquisition_is_revoked_idle(self) -> None:
+		h, out = _p2_tick(self._holder(updated=OLD), env=self._GREEN_ENV)
+		self._assert_revoked(h, out, "revoked_idle")
+
+	def test_idle_holder_whose_last_run_completed_before_acquired_is_revoked_idle(self) -> None:
+		# Completed an hour before acquired= (OLD), so outside the idle window
+		# too; no check-runs, so the head is not green.
+		extra = self._final_ci(age_s=int(time.time()) - (OLD - 3600), lint=None)
+		h, out = _p2_tick(self._holder(updated=OLD, extra=extra))
+		self._assert_revoked(h, out, "revoked_idle")
+		self.assertNotIn("holder_recent_run_completed", out)
+
+	def test_idle_holder_with_a_run_completed_since_acquisition_is_held(self) -> None:
+		h, out = _p2_tick(self._holder(updated=OLD, extra=self._final_ci(age_s=600, lint=None)))
+		self.assertIn("MERGE_LEASE pr=4 base=main mode=tick outcome=held reason=holder_recent_run_completed\n", out)
+		self.assertEqual(h.state["refs"][REF], "c" * 40)
+		self.assertIn(("held", "holder_recent_run_completed"), [(r["event"], r["reason"]) for r in _metrics(out)])
+
+	def test_idle_holder_whose_run_completed_after_acquired_but_outside_the_idle_time_is_held(self) -> None:
+		# Issue #11263 plan item 1: a run completed after updated=/acquired= is
+		# activity even outside the idle time of now (the TTL and maximum hold
+		# still end the hold). Acquired 3 h ago, run completed 2 h ago, no
+		# check-runs, so not green.
+		h, out = _p2_tick(self._holder(updated=OLD, extra=self._final_ci(age_s=2 * 3600, lint=None)))
+		self.assertIn("MERGE_LEASE pr=4 base=main mode=tick outcome=held reason=holder_recent_run_completed\n", out)
+		self.assertNotIn("revoked_idle", out)
+		self.assertEqual(h.state["refs"][REF], "c" * 40)
+
+	def test_idle_holder_with_a_cancelled_workflow_and_a_recent_run_is_held(self) -> None:
+		# Review of #11263: the ci_run_cancelled fail-open branch of the
+		# eligibility check hands the newest completed run to the idle test.
+		extra = self._final_ci(age_s=600, lint=None)
+		extra["runs"][_sha(4)].append({"id": 14, "name": "Other", "status": "completed", "conclusion": "cancelled",
+			"event": "pull_request", "created_at": _iso(900), "updated_at": _iso(800)})
+		h, out = _p2_tick(self._holder(updated=OLD, extra=extra), env={"AUTO_MERGE_WAIT_WORKFLOWS": "CI,Other"})
+		self.assertIn("MERGE_LEASE pr=4 base=main mode=tick outcome=held reason=holder_recent_run_completed\n", out)
+		self.assertEqual(h.state["refs"][REF], "c" * 40)
+
+	def test_idle_holder_with_only_a_cancelled_run_since_acquisition_is_revoked_idle(self) -> None:
+		h, out = _p2_tick(self._holder(updated=OLD, extra=self._final_ci(age_s=600, conclusion="cancelled", lint=None)))
+		self._assert_revoked(h, out, "revoked_idle")
+		self.assertNotIn("holder_recent_run_completed", out)
+		self.assertNotIn("holder_final_ci_green", out)
+
+	def test_idle_holder_with_a_red_final_ci_is_not_held_green(self) -> None:
+		h, out = _p2_tick(self._holder(updated=OLD, extra=self._final_ci(age_s=60, conclusion="failure", lint="failure")),
+			env=self._GREEN_ENV)
+		self._assert_revoked(h, out, "revoked_final_ci_failed")
+
+	def test_green_holder_past_its_expiry_is_still_released(self) -> None:
+		st = {"pulls": [dict(_pull(4), draft=False, title="")], **self._final_ci(age_s=60)}
+		_seed_lease(st, _record(4, expires=int(time.time()) - 60, updated=OLD, acquired=OLD))
+		_head_gate(st, _sha(4))
+		h, out = _p2_tick(st, env=self._GREEN_ENV)
+		self.assertRegex(out, r"MERGE_LEASE pr=4 base=main mode=tick outcome=released reason=expired ")
+		self.assertNotIn("holder_final_ci_green", out)
+
 	def test_idle_minutes_zero_turns_the_idle_test_off(self) -> None:
 		h, out = _p2_tick(self._holder(updated=OLD), env={"MERGE_LEASE_IDLE_MINUTES": "0"})
 		self.assertIn("outcome=held reason=holder_open", out)
@@ -1005,6 +1086,27 @@ class LeaseRevocation(unittest.TestCase):
 		self.assertNotIn("revoked_final_ci_failed", out)
 		self.assertIn("outcome=held reason=holder_open", out)
 		self.assertEqual(h.state["refs"][REF], "c" * 40)
+
+	def test_self_hosted_rerouted_final_ci_run_is_in_flight(self) -> None:
+		# Issue #11421: a final CI the droplet fallback rerouted is cancelled at
+		# attempt 1 and re-run (its cancelled jobs) as attempt 2 on hosted
+		# runners. Neither the cancelled attempt nor the queued or running
+		# attempt 2 is a final-CI failure, and the attempt-2 jobs that were
+		# cancelled at attempt 1 are not failed jobs.
+		cancelled = {_sha(4): [{"id": 31, "name": "CI", "display_title": "CI [pr:4]", "status": "completed",
+			"conclusion": "cancelled", "event": "workflow_dispatch", "run_attempt": 1}]}
+		h, out = _p2_tick(self._holder(extra={"runs": cancelled}))
+		self.assertNotIn("revoked_final_ci_failed", out)
+		self.assertIn("outcome=held reason=holder_open", out)
+		self.assertEqual(h.state["refs"][REF], "c" * 40)
+		for status in ("queued", "in_progress"):
+			run = self._final_run(31, title="CI [pr:4]", status=status)
+			run["run_attempt"] = 2
+			jobs = [self._job("static-checks", conclusion="success"), self._job("tests-system-python (3)", status=status, conclusion=None)]
+			h, out = self._early(jobs, runs=[run])
+			self.assertNotIn("revoked_final_ci_failed", out, status)
+			self.assertNotIn("final_ci_job_failed", out, status)
+			self.assertEqual(h.state["refs"][REF], "c" * 40, status)
 
 	def test_eligible_holder_keeps_the_lease_without_a_write(self) -> None:
 		h, out = _p2_tick(self._holder())
@@ -2987,6 +3089,30 @@ class HolderRunsActive(unittest.TestCase):
 		self.assertLessEqual(_calls_with(h, "actions/runs?status="), 10, h.calls)
 		self.assertEqual(_calls_with(h, "repos/owner/repo --jq"), 1, h.calls)
 
+	def test_multi_holder_idle_with_final_ci_green_is_held(self) -> None:
+		# Issue #11263: holder 4's final CI passed a minute ago, holder 6 has
+		# no run since acquisition: only 6 is revoked as idle.
+		now = int(time.time())
+		rows = [(4, _sha(4), now + 3600, OLD, OLD, ["a.py"]), (6, _sha(6), now + 3600, OLD, OLD, ["b.py"])]
+		st = {"pulls": [_pull(4), _pull(6)], **LeaseRevocation._final_ci(age_s=60)}
+		_seed_lease(st, _multi_record(rows))
+		_gates_ok(st, 4, 6)
+		h, out = _p2_tick(st, env={MAXH: "2", **LeaseRevocation._GREEN_ENV})
+		self.assertIn("MERGE_LEASE pr=4 base=main mode=tick outcome=held reason=holder_final_ci_green holders=1\n", out)
+		self.assertIn("MERGE_LEASE pr=6 base=main mode=tick outcome=released reason=revoked_idle", out)
+		self.assertEqual(_skips(h.record()), [f"6:{_sha(6)}:revoked_idle"])
+		self.assertIn(("held", "holder_final_ci_green"), [(r["event"], r["reason"]) for r in _metrics(out)])
+
+	def test_multi_holder_idle_with_a_run_completed_since_acquisition_is_held(self) -> None:
+		now = int(time.time())
+		rows = [(4, _sha(4), now + 3600, OLD, OLD, ["a.py"]), (6, _sha(6), now + 3600, OLD, OLD, ["b.py"])]
+		st = {"pulls": [_pull(4), _pull(6)], **LeaseRevocation._final_ci(age_s=600, lint=None)}
+		_seed_lease(st, _multi_record(rows))
+		_gates_ok(st, 4, 6)
+		h, out = _p2_tick(st, env={MAXH: "2"})
+		self.assertIn("MERGE_LEASE pr=4 base=main mode=tick outcome=held reason=holder_recent_run_completed holders=1\n", out)
+		self.assertEqual(_skips(h.record()), [f"6:{_sha(6)}:revoked_idle"])
+
 	def test_pending_head_gate_holder_with_a_queued_dispatch_review_is_held(self) -> None:
 		# The sweep's review dispatch runs on the default branch, so the head
 		# runs read cannot see it; the cached listing does (review of #9983).
@@ -3400,6 +3526,30 @@ class RunsHelpers(unittest.TestCase):
 		cancelled = [{"id": 4, "name": "CI", "status": "completed", "conclusion": "cancelled", "event": "pull_request"}]
 		res = _Harness({"runs": {HEAD: cancelled}}).lib(f'_pr_head_ci_runs_pending {HEAD}; echo "p=$PR_CHECKS_RUNS_PENDING u=$PR_CHECKS_RUNS_UNRUN l=$PR_CHECKS_RUNS_PENDING_LIVE"')
 		self.assertIn("p=0 u=1 l=0", res.stdout, res.stderr)
+
+	def test_last_completed_epoch(self) -> None:
+		# Issue #11263: newest completed run that produced a CI result; the
+		# caller's own run, cancelled / skipped / startup_failure runs and a
+		# malformed updated_at do not count.
+		body = f'PR_CHECKS_SELF_RUN_ID=9 _pr_head_ci_runs_pending {HEAD}; echo "e=$PR_CHECKS_RUNS_LAST_COMPLETED_EPOCH r=$PR_CHECKS_RUNS_READ"'
+		newest = "2026-12-14T05:31:18Z"
+		runs = [{"id": 1, "name": "CI", "status": "completed", "conclusion": "success", "event": "pull_request", "updated_at": "2026-12-14T04:00:00Z"},
+			{"id": 2, "name": "CI", "status": "completed", "conclusion": "failure", "event": "pull_request", "updated_at": newest},
+			{"id": 3, "name": "CI", "status": "completed", "conclusion": "cancelled", "event": "pull_request", "updated_at": "2026-12-14T06:00:00Z"},
+			{"id": 4, "name": "CI", "status": "completed", "conclusion": "skipped", "event": "pull_request", "updated_at": "2026-12-14T06:00:00Z"},
+			{"id": 5, "name": "CI", "status": "completed", "conclusion": "startup_failure", "event": "pull_request", "updated_at": "2026-12-14T06:00:00Z"},
+			{"id": 6, "name": "CI", "status": "completed", "conclusion": "success", "event": "pull_request", "updated_at": "2026-13-99T06:00:00Z"},
+			{"id": 7, "name": "CI", "status": "in_progress", "event": "pull_request", "updated_at": "2026-12-14T07:00:00Z"},
+			{"id": 8, "name": "Other", "status": "completed", "conclusion": "success", "event": "pull_request", "updated_at": "2026-12-14T07:00:00Z"},
+			{"id": 9, "name": "CI", "status": "completed", "conclusion": "success", "event": "pull_request", "updated_at": "2026-12-14T07:00:00Z"}]
+		want = int(calendar.timegm(time.strptime(newest, "%Y-%m-%dT%H:%M:%SZ")))
+		res = _Harness({"runs": {HEAD: runs}}).lib(body)
+		self.assertIn(f"e={want} r=true", res.stdout, res.stderr)
+		for case in ([], [runs[2]], [dict(runs[1], updated_at="garbage")]):
+			res = _Harness({"runs": {HEAD: case}}).lib(body)
+			self.assertIn("e=0 r=true", res.stdout, res.stderr)
+		res = _Harness({"runs": {HEAD: runs}, "fail": ["actions/runs?head_sha="]}).lib(body)
+		self.assertIn("e=0 ", res.stdout, res.stderr)
 
 	def test_listing_keeps_its_raw_runs_only_when_complete(self) -> None:
 		run = dict(_dispatch_run(4), head_sha="7" * 40)
@@ -4076,6 +4226,634 @@ class LeaseSecurityFragmentPriority(unittest.TestCase):
 		self.assertEqual(self._scan("{}"), "")
 		self.assertEqual(self._scan("not json"), "")
 
+
+
+# Lease scan rotation (AUD-001 of the 2026-12-12 issue/PR audit; Refs #11209).
+# The tick inspects at most 10 waiters per base and dispatches at most one
+# final CI per base per tick; with the cap hit and the budget unused, one
+# dispatch-only probe rotates over the waiters past the cap by
+# GITHUB_RUN_NUMBER, so a waiter past the cap gets the dispatch within |R|
+# ticks and grants are unchanged. MERGE_LEASE_QUEUE_STARVED names starved waiters.
+_ROT_FCI = {"REVIEW_FINAL_CI_WORKFLOW": "ci.yml"}
+_STARVED_RE = re.compile(r"^MERGE_LEASE_QUEUE_STARVED pr=\d+ base=main label_age_min=(\d+|unknown) "
+	r"final_ci=(none|pending|success|failure|unknown) skip=[a-z_]+$")
+
+
+def _rot_ci_final(st: dict, num: int, state: str) -> None:
+	st.setdefault("statuses", {}).setdefault(_sha(num), []).insert(0,
+		{"context": "ci/final", "state": state, "creator": {"login": "github-actions[bot]"}})
+
+
+def _rot_free(pulls: list[dict]) -> dict:
+	"""Free lease updated now (no idle ready_fallback); every PR waits and has a head gate."""
+	st = {"pulls": pulls, "labels": {str(p["number"]): [WAIT] for p in pulls},
+		"files": {str(p["number"]): [f"f{p['number']}.py"] for p in pulls}}
+	_seed_lease(st, _record(3, state="released", paths="", updated=int(time.time())))
+	_gates_ok(st, *[p["number"] for p in pulls])
+	return st
+
+
+def _rot_tick(st: dict, env: dict[str, str] | None = None, updated_at: dict[int, str] | None = None) -> tuple[_Harness, str]:
+	rows = []
+	for line in _p2_jsonl(st["pulls"], st["labels"]).splitlines():
+		row = json.loads(line)
+		if updated_at and row["number"] in updated_at:
+			row["updated_at"] = updated_at[row["number"]]
+		rows.append(json.dumps(row))
+	h = _Harness(st)
+	res = h.train_fn('_mt_merge_lease_tick "${PRS_JSONL}" ""', {"PRS_JSONL": "\n".join(rows), **_ROT_FCI, **(env or {})})
+	return h, res.stdout + res.stderr
+
+
+def _rot_dispatched_prs(h: _Harness) -> list[int]:
+	out = []
+	for d in h.state.get("dispatched", []):
+		if "ci.yml" not in d:
+			continue
+		m = re.search(r"pr_number=(\d+)", " ".join(d))
+		if m:
+			out.append(int(m.group(1)))
+	return out
+
+
+def _rot_skipped(out: str) -> list[int]:
+	return [int(m) for m in re.findall(r"^MERGE_LEASE pr=(\d+) base=main mode=tick outcome=skipped reason=final_ci_pending$", out, re.M)]
+
+
+def _rot_probed(out: str) -> list[int]:
+	return [int(m) for m in re.findall(r"^MERGE_LEASE pr=(\d+) base=main mode=tick outcome=skipped reason=\S+(?: blocker=\d+)? scan=rotation$", out, re.M)]
+
+
+def _rot_api_calls(h: _Harness) -> int:
+	return sum(1 for c in h.calls if c.split()[:2] == ["gh", "api"])
+
+
+def _rot_iso(age_s: int) -> str:
+	return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(int(time.time()) - age_s))
+
+
+class LeaseScanRotation(unittest.TestCase):
+	NUMS = list(range(101, 113))
+
+	def _tail_absent(self) -> dict:
+		st = _rot_free([_pull(n) for n in self.NUMS])
+		for n in self.NUMS[:-1]:
+			_rot_ci_final(st, n, "pending")
+		return st
+
+	def _waiter_past_cap(self, extra: dict[str, str]) -> None:
+		# R = [111, 112] past the 10-candidate cap: run 1 probes 112, run 2 probes 111.
+		hits = []
+		for run in ("1", "2"):
+			h, out = _rot_tick(self._tail_absent(), {**extra, "GITHUB_RUN_NUMBER": run})
+			self.assertLessEqual(len(_rot_dispatched_prs(h)), 1, out)
+			self.assertEqual(_rot_skipped(out), self.NUMS[:10], out)
+			self.assertEqual(len(_rot_probed(out)), 1, out)
+			hits += _rot_dispatched_prs(h)
+		self.assertEqual(hits, [112], "the 12th waiter gets a final-CI dispatch within |R| = 2 ticks")
+		h, out = _rot_tick(self._tail_absent(), {**extra, "GITHUB_RUN_NUMBER": "1", "MERGE_LEASE_SCAN_ROTATION_ENABLED": "false"})
+		self.assertEqual(_rot_dispatched_prs(h), [], out)
+		self.assertEqual(_rot_skipped(out), self.NUMS[:10], out)
+		self.assertEqual(_rot_probed(out), [], out)
+
+	def test_waiter_past_the_cap_gets_final_ci_dispatch_within_n_ticks(self) -> None:
+		self._waiter_past_cap({})
+
+	def test_multi_holder_waiter_past_the_cap_gets_final_ci_dispatch(self) -> None:
+		self._waiter_past_cap({"MERGE_LEASE_MAX_HOLDERS": "2"})
+
+	def test_probe_skip_of_ineligible_waiter_is_logged_and_dispatch_only(self) -> None:
+		# Run 1 probes 112 (R = [111, 112]); 112 has no head gate. The probe logs
+		# the skip with scan=rotation, dispatches nothing, keeps the wait label,
+		# and the starved log does not report the probed waiter as scan_cap.
+		for holders in ("1", "2"):
+			st = self._tail_absent()
+			st["statuses"].pop(_sha(112), None)
+			h, out = _rot_tick(st, {"MERGE_LEASE_MAX_HOLDERS": holders, "GITHUB_RUN_NUMBER": "1"})
+			self.assertEqual(_rot_skipped(out), self.NUMS[:10], (holders, out))
+			self.assertEqual(_rot_probed(out), [112], (holders, out))
+			self.assertIn("MERGE_LEASE pr=112 base=main mode=tick outcome=skipped reason=no_head_gate scan=rotation", out.splitlines(), (holders, out))
+			self.assertEqual(_rot_dispatched_prs(h), [], (holders, out))
+			self.assertIn(WAIT, h.state["labels"]["112"], (holders, out))
+			self.assertEqual([ln for ln in out.splitlines() if ln.startswith("MERGE_LEASE_QUEUE_STARVED")], [
+				"MERGE_LEASE_QUEUE_STARVED pr=111 base=main label_age_min=unknown final_ci=unknown skip=scan_cap",
+			], (holders, out))
+
+	def test_one_final_ci_dispatch_per_base_per_tick(self) -> None:
+		# The scan spends the budget on 101: no probe, and the same API calls as with the switch off.
+		for holders in ("1", "2"):
+			counts: dict[str, int] = {}
+			for switch in ("true", "false"):
+				st = _rot_free([_pull(n) for n in self.NUMS])
+				h, out = _rot_tick(st, {"MERGE_LEASE_MAX_HOLDERS": holders, "GITHUB_RUN_NUMBER": "1",
+					"MERGE_LEASE_SCAN_ROTATION_ENABLED": switch})
+				self.assertEqual(_rot_dispatched_prs(h), [101], out)
+				self.assertEqual(len(_rot_skipped(out)), 10, out)
+				self.assertEqual(_rot_probed(out), [], out)
+				counts[switch] = _rot_api_calls(h)
+			self.assertEqual(counts["true"], counts["false"], (holders, counts))
+
+	def test_first_ready_grant_and_priority_lane_unchanged(self) -> None:
+		ready = (110, 112)
+		for holders in ("1", "2"):
+			# 110 (position 10) and 112 (position 12) are ready; run 1 would probe
+			# 112, which is never granted ahead of 110.
+			pulls = [dict(_pull(n), mergeable=True, mergeable_state="clean") if n in ready else _pull(n) for n in self.NUMS]
+			st = _rot_free(pulls)
+			for n in self.NUMS:
+				_rot_ci_final(st, n, "success" if n in ready else "pending")
+			h, out = _rot_tick(st, {"MERGE_LEASE_MAX_HOLDERS": holders, "GITHUB_RUN_NUMBER": "1"})
+			granted = re.findall(r"^MERGE_LEASE pr=(\d+) base=main mode=tick outcome=granted reason=(\S+)", out, re.M)
+			self.assertEqual(granted, [("110", "first_in_queue")], (holders, out))
+			# Ten priority heads (forward-merge prefix) order before three plain
+			# waiters with lower numbers: the scan is unchanged, and the probe
+			# still reaches the plain tail (R = [101, 102, 103], run 2 -> 103).
+			prio = list(range(201, 211))
+			pulls = [_pull(n) for n in (101, 102, 103)] + [_pull(n, head_ref=f"auto/forward-merge-stable-{n}") for n in prio]
+			st = _rot_free(pulls)
+			for p in pulls:
+				if p["number"] != 103:
+					_rot_ci_final(st, p["number"], "pending")
+			h, out = _rot_tick(st, {"MERGE_LEASE_MAX_HOLDERS": holders, "GITHUB_RUN_NUMBER": "2"})
+			self.assertEqual(_rot_skipped(out), prio, (holders, out))
+			self.assertEqual(_rot_probed(out), [103], (holders, out))
+			self.assertEqual(_rot_dispatched_prs(h), [103], (holders, out))
+
+	def test_switch_false_restores_queue_order(self) -> None:
+		for holders in ("1", "2"):
+			outs = []
+			for switch in ("false", "true"):
+				st = _rot_free([_pull(n) for n in self.NUMS])
+				for n in self.NUMS:
+					_rot_ci_final(st, n, "pending")
+				h, out = _rot_tick(st, {"MERGE_LEASE_MAX_HOLDERS": holders, "GITHUB_RUN_NUMBER": "2",
+					"MERGE_LEASE_SCAN_ROTATION_ENABLED": switch})
+				self.assertEqual(_rot_skipped(out), self.NUMS[:10], out)
+				outs.append([ln for ln in out.splitlines() if ln.startswith("MERGE_LEASE pr=") and not ln.endswith(" scan=rotation")])
+				if switch == "false":
+					self.assertEqual(_rot_probed(out), [], out)
+				else:
+					# Rotation on, run 2: R = [111, 112], the probe visits 111; only 112 is starved.
+					self.assertEqual(_rot_probed(out), [111], out)
+					self.assertEqual([ln for ln in out.splitlines() if ln.startswith("MERGE_LEASE_QUEUE_STARVED")], [
+						"MERGE_LEASE_QUEUE_STARVED pr=112 base=main label_age_min=unknown final_ci=unknown skip=scan_cap",
+					], out)
+			self.assertEqual(outs[0], outs[1])
+
+	def test_queue_starved_line_format(self) -> None:
+		old = _rot_iso(13 * 3600)
+		for holders in ("1", "2"):
+			st = _rot_free([_pull(n) for n in self.NUMS])
+			for n in self.NUMS[1:]:
+				_rot_ci_final(st, n, "pending")
+			ages = {n: old for n in self.NUMS}
+			ages[105] = _rot_iso(60)
+			h, out = _rot_tick(st, {"MERGE_LEASE_MAX_HOLDERS": holders}, updated_at=ages)
+			lines = [ln for ln in out.splitlines() if ln.startswith("MERGE_LEASE_QUEUE_STARVED")]
+			for ln in lines:
+				self.assertRegex(ln, _STARVED_RE)
+			by_pr = {int(re.search(r"pr=(\d+)", ln).group(1)): ln for ln in lines}
+			self.assertRegex(by_pr[101], r"^MERGE_LEASE_QUEUE_STARVED pr=101 base=main label_age_min=7[78]\d final_ci=none skip=final_ci_pending$")
+			self.assertRegex(by_pr[102], r"^MERGE_LEASE_QUEUE_STARVED pr=102 base=main label_age_min=\d+ final_ci=pending skip=final_ci_pending$")
+			self.assertRegex(by_pr[111], r"^MERGE_LEASE_QUEUE_STARVED pr=111 base=main label_age_min=\d+ final_ci=unknown skip=scan_cap$")
+			self.assertRegex(by_pr[112], r" final_ci=unknown skip=scan_cap$")
+			self.assertNotIn(105, by_pr, "a fresh waiter is not starved")
+			self.assertEqual(sorted(by_pr), [n for n in self.NUMS if n != 105])
+			# Without updated_at: only waiters the cap passed over, with unknown age.
+			st = _rot_free([_pull(n) for n in self.NUMS])
+			for n in self.NUMS:
+				_rot_ci_final(st, n, "pending")
+			h, out = _rot_tick(st, {"MERGE_LEASE_MAX_HOLDERS": holders})
+			lines = [ln for ln in out.splitlines() if ln.startswith("MERGE_LEASE_QUEUE_STARVED")]
+			self.assertEqual(lines, [
+				"MERGE_LEASE_QUEUE_STARVED pr=111 base=main label_age_min=unknown final_ci=unknown skip=scan_cap",
+				"MERGE_LEASE_QUEUE_STARVED pr=112 base=main label_age_min=unknown final_ci=unknown skip=scan_cap",
+			], out)
+		# The granted PR and a waiter unlabelled this tick (103, no head gate)
+		# never get a line; waiters after the grant are not_scanned.
+		pulls = [_pull(102), _pull(103), dict(_pull(104), mergeable=True, mergeable_state="clean"), _pull(105)]
+		st = _rot_free(pulls)
+		st["statuses"].pop(_sha(103), None)
+		_rot_ci_final(st, 102, "pending")
+		_rot_ci_final(st, 104, "success")
+		_rot_ci_final(st, 105, "pending")
+		h, out = _rot_tick(st, {"MERGE_LEASE_MAX_HOLDERS": "1"}, updated_at={n: old for n in (102, 103, 104, 105)})
+		self.assertIn("pr=104 base=main mode=tick outcome=granted", out)
+		self.assertIn("pr=103 base=main mode=tick outcome=skipped reason=", out)
+		lines = [ln for ln in out.splitlines() if ln.startswith("MERGE_LEASE_QUEUE_STARVED")]
+		for ln in lines:
+			self.assertRegex(ln, _STARVED_RE)
+		self.assertEqual(sorted(int(re.search(r"pr=(\d+)", ln).group(1)) for ln in lines), [102, 105], out)
+		self.assertTrue(any(ln.endswith("pr=105 base=main label_age_min=" + ln.split("label_age_min=")[1].split()[0] + " final_ci=unknown skip=not_scanned") for ln in lines), out)
+
+
+# Issue #11224 (Refs #11209): a parked `_unparked` head with green statuses is
+# un-parked once after 2 x MERGE_LEASE_MAX_HOLD_MINUTES (default 720 minutes).
+CAP_OLD = int(time.time()) - 2 * 720 * 60 - 600
+
+
+def _ci_final(st: dict, sha: str, state: str = "success", login: str = "ci-bot") -> None:
+	st.setdefault("statuses", {}).setdefault(sha, []).insert(0,
+		{"context": "ci/final", "state": state, "creator": {"login": login}})
+
+
+def _with_parked(record: str, *lines: str) -> str:
+	return record.replace("\npaths:", "".join(f"\nparked_at={ln}" for ln in lines) + "\npaths:", 1)
+
+
+GREEN_LOG = "MERGE_LEASE pr=5 base=main mode=tick outcome=unparked reason=green_after_cap\n"
+HELD5 = "MERGE_LEASE pr=5 base=main mode=tick outcome=skipped reason=skip_head_unchanged\n"
+
+
+class GreenUnparkAfterCap(unittest.TestCase):
+	def _free(self, entry: str, *, parked_at: int | None = CAP_OLD, updated: int | None = None,
+			gate: str | None = "success", gate_login: str = "pipeline-bot", final: str | None = "success") -> dict:
+		st = {"pulls": [_pull(5), _pull(6)], "labels": {"5": [WAIT], "6": [WAIT]}, "files": {"5": ["a"], "6": ["b"]}}
+		rec = _record(3, state="released", paths="", skips=[entry], updated=updated)
+		if parked_at is not None:
+			rec = _with_parked(rec, f"5:{_sha(5)}:{parked_at}")
+		_seed_lease(st, rec)
+		_gates_ok(st, 6)
+		if final is not None:
+			_ci_final(st, _sha(5), final)
+		if gate is not None:
+			_head_gate(st, _sha(5), gate, gate_login)
+		return st
+
+	def test_a_green_parked_head_is_unparked_once_after_the_cap(self) -> None:
+		for why in ("expired_unparked", "revoked_idle_unparked"):
+			with self.subTest(why=why):
+				h, out = _p2_tick(self._free(f"5:{_sha(5)}:{why}"))
+				self.assertIn(GREEN_LOG, out)
+				self.assertIn("MERGE_LEASE pr=5 base=main mode=tick outcome=granted reason=first_in_queue", out)
+				self.assertLess(out.index(GREEN_LOG), out.index("pr=5 base=main mode=tick outcome=granted"))
+				self.assertNotIn(HELD5, out)
+				rec = h.record()
+				self.assertIn("pr=5", rec)
+				self.assertEqual(_skips(rec), [f"5:{_sha(5)}:unparked_green_spent"])
+				self.assertNotIn("parked_at=", rec, "a holder's own marker carries no park time")
+				self.assertNotIn(WAIT, h.state["labels"]["5"])
+
+	def test_the_updated_time_is_the_fallback_without_a_park_time(self) -> None:
+		h, out = _p2_tick(self._free(f"5:{_sha(5)}:expired_unparked", parked_at=None, updated=CAP_OLD))
+		self.assertIn(GREEN_LOG, out)
+		self.assertEqual(_skips(h.record()), [f"5:{_sha(5)}:unparked_green_spent"])
+
+	def test_a_spent_head_is_never_unparked_twice(self) -> None:
+		entry = f"5:{_sha(5)}:unparked_green_spent"
+		h, out = _p2_tick(self._free(entry, updated=CAP_OLD))
+		self.assertIn(HELD5, out)
+		self.assertIn("pr=6 base=main mode=tick outcome=granted", out)
+		self.assertNotIn("outcome=unparked", out)
+		self.assertIn(WAIT, h.state["labels"]["5"])
+		self.assertEqual(_skips(h.record()), [entry])
+		self.assertEqual(_calls_with(h, f"commits/{_sha(5)}/statuses"), 0, h.calls)
+
+	def test_a_spent_head_released_again_stays_spent(self) -> None:
+		h = _Harness({})
+		res = h.lib(f'MERGE_LEASE_SKIPS="4:{_sha(4)}:unparked_green_spent"; '
+			f'for a in "4 {_sha(4)} expired" "4 {_sha(4)} revoked_idle" "4 {_sha(4)} revoked_no_head_gate" '
+			f'"4 {_sha(4)} revoked_draft" "4 {_sha(4)} revoked_final_ci_failed" '
+			f'"4 {_sha(4)} revoked_claude_live_copy_unknown" "4 {_sha(4)} released_conflict" '
+			f'"4 {"e" * 40} expired" "4 {"e" * 40} revoked_draft"; '
+			'do set -- $a; echo "T $(_merge_lease_skip_release_token "$1" "$2" "$3")"; done; '
+			f'_merge_lease_skip_block "4:{_sha(4)}"')
+		# A hard reason keeps the spent marker (hard either way); the soft
+		# live-copy reason (#10612), released_conflict (read by exact name, D6)
+		# and another head keep their own token.
+		self.assertEqual([ln for ln in res.stdout.splitlines() if ln.startswith("T ")],
+			["T unparked_green_spent", "T unparked_green_spent", "T unparked_green_spent", "T unparked_green_spent",
+				"T unparked_green_spent", "T revoked_claude_live_copy_unknown", "T released_conflict", "T expired",
+				"T revoked_draft"],
+			res.stderr)
+		self.assertIn(f"skip=4:{_sha(4)}:unparked_green_spent", res.stdout, "a grant keeps the spent marker")
+		for why in ("expired", "revoked_idle"):
+			with self.subTest(why=why):
+				marker = f"4:{_sha(4)}:unparked_green_spent"
+				st = {"pulls": [_pull(4)]}
+				if why == "expired":
+					_seed_lease(st, _record(4, expires=int(time.time()) - 5, skips=[marker]))
+				else:
+					_seed_lease(st, _record(4, updated=OLD, acquired=OLD, skips=[marker]))
+				_head_gate(st, _sha(4))
+				h, out = _p2_tick(st)
+				self.assertIn(f"outcome=released reason={why}", out)
+				rec = h.record()
+				self.assertEqual(_skips(rec), [marker])
+				self.assertNotIn("parked_at=", rec)
+
+	def test_a_release_write_stamps_the_park_time(self) -> None:
+		st = {"pulls": [_pull(4)]}
+		_seed_lease(st, _record(4, expires=int(time.time()) - 5, skips=[f"4:{_sha(4)}:expired_unparked"]))
+		_head_gate(st, _sha(4))
+		before = int(time.time())
+		h, out = _p2_tick(st)
+		after = int(time.time())
+		self.assertIn("outcome=released reason=expired", out)
+		rec = h.record()
+		self.assertEqual(_skips(rec), [f"4:{_sha(4)}:expired_unparked"])
+		stamps = re.findall(rf"^parked_at=4:{_sha(4)}:(\d+)$", rec, re.M)
+		self.assertEqual(len(stamps), 1, rec)
+		self.assertTrue(before <= int(stamps[0]) <= after, rec)
+		self.assertLess(rec.index("skip="), rec.index("parked_at="))
+		self.assertLess(rec.index("parked_at="), rec.index("paths:"))
+
+	def test_a_head_without_both_green_statuses_stays_hard(self) -> None:
+		entry = f"5:{_sha(5)}:expired_unparked"
+		cases = {
+			"gate_pending": {"gate": "pending"},
+			"gate_failure": {"gate": "failure"},
+			"gate_other_login": {"gate_login": "someone-else"},
+			"gate_absent": {"gate": None},
+			"final_pending": {"final": "pending"},
+			"final_failure": {"final": "failure"},
+			"final_absent": {"final": None},
+			"statuses_read_fails": {},
+		}
+		for name, kw in cases.items():
+			with self.subTest(case=name):
+				st = self._free(entry, **kw)
+				if name == "statuses_read_fails":
+					st["fail"] = [f"commits/{_sha(5)}/statuses"]
+				h, out = _p2_tick(st)
+				self.assertIn(HELD5, out)
+				self.assertIn("pr=6 base=main mode=tick outcome=granted", out)
+				self.assertNotIn("outcome=unparked", out)
+				self.assertIn(WAIT, h.state["labels"]["5"])
+				rec = h.record()
+				self.assertEqual(_skips(rec), [entry])
+				self.assertIn(f"parked_at=5:{_sha(5)}:{CAP_OLD}\n", rec, "the park time is kept")
+
+	def test_a_head_inside_the_cap_stays_hard_with_no_statuses_read(self) -> None:
+		entry = f"5:{_sha(5)}:revoked_idle_unparked"
+		for name, kw in (("recent_park_time", {"parked_at": int(time.time()) - 3600, "updated": CAP_OLD}),
+				("recent_updated_fallback", {"parked_at": None}),
+				("future_park_time", {"parked_at": int(time.time()) + 3600, "updated": CAP_OLD})):
+			with self.subTest(case=name):
+				h, out = _p2_tick(self._free(entry, **kw))
+				self.assertIn(HELD5, out)
+				self.assertNotIn("outcome=unparked", out)
+				self.assertEqual(_skips(h.record()), [entry])
+				self.assertEqual(_calls_with(h, f"commits/{_sha(5)}/statuses"), 0, h.calls)
+
+	def test_other_hard_reasons_are_unchanged(self) -> None:
+		for why in ("revoked_draft", "revoked_skip_ai", "revoked_final_ci_failed", "revoked_final_ci_job_failed"):
+			with self.subTest(why=why):
+				entry = f"5:{_sha(5)}:{why}"
+				h, out = _p2_tick(self._free(entry, parked_at=None, updated=CAP_OLD))
+				self.assertIn(HELD5, out)
+				self.assertIn("pr=6 base=main mode=tick outcome=granted", out)
+				self.assertNotIn("outcome=unparked", out)
+				rec = h.record()
+				self.assertEqual(_skips(rec), [entry])
+				self.assertNotIn("parked_at=", rec)
+				self.assertEqual(_calls_with(h, f"commits/{_sha(5)}/statuses"), 0, h.calls)
+
+	def test_switch_false_restores_the_hard_rule(self) -> None:
+		off = {"MERGE_LEASE_GREEN_UNPARK_ENABLED": "false"}
+		entry = f"5:{_sha(5)}:expired_unparked"
+		h, out = _p2_tick(self._free(entry), env=off)
+		self.assertIn(HELD5, out)
+		self.assertNotIn("outcome=unparked", out)
+		rec = h.record()
+		self.assertEqual(_skips(rec), [entry])
+		self.assertNotIn("parked_at=", rec)
+		st = {"pulls": [_pull(4)]}
+		_seed_lease(st, _record(4, expires=int(time.time()) - 5, skips=[f"4:{_sha(4)}:expired_unparked"]))
+		h, out = _p2_tick(st, env=off)
+		self.assertIn("outcome=released reason=expired", out)
+		self.assertNotIn("parked_at=", h.record())
+
+	def test_park_time_normalize_and_due_helpers(self) -> None:
+		h = _Harness({})
+		a, b = _sha(5), _sha(6)
+		res = h.lib(f'_merge_lease_parked_at_normalize "5:{a}:100"$\'\\n\'"6:{b}:300"$\'\\n\'"bad"$\'\\n\'"5:{a}:x"$\'\\n\'"0:{a}:1"$\'\\n\'"5:{a}:200"')
+		self.assertEqual(res.stdout, f"6:{b}:300\n5:{a}:200\n", res.stderr)
+		many = "$'\\n'".join(f'"{n}:{_sha(n)}:{n}"' for n in range(1, 61))
+		res = h.lib(f'_merge_lease_parked_at_normalize {many} | wc -l')
+		self.assertEqual(res.stdout.strip(), "50", res.stderr)
+		now = int(time.time())
+		skips = "$'\\n'".join(f'"{e}"' for e in (f"5:{_sha(5)}:expired_unparked", f"6:{_sha(6)}:revoked_idle_unparked",
+			f"7:{_sha(7)}:expired_unparked", f"8:{_sha(8)}:expired_unparked", f"9:{_sha(9)}:revoked_draft",
+			f"10:{_sha(10)}:expired_unparked", f"10:{_sha(10)}:revoked_draft"))
+		parked = "$'\\n'".join(f'"{e}"' for e in (f"5:{_sha(5)}:{CAP_OLD}", f"6:{_sha(6)}:{now + 3600}",
+			f"8:{_sha(8)}:{CAP_OLD}", f"10:{_sha(10)}:{CAP_OLD}"))
+		body = (f'MERGE_LEASE_SKIPS={skips}; MERGE_LEASE_PARKED_AT={parked}; MERGE_LEASE_UPDATED={CAP_OLD}; '
+			'echo "D<$(_merge_lease_green_unpark_due "8,3")>"')
+		res = h.lib(body)
+		self.assertIn(f"D<5:{_sha(5)}\n7:{_sha(7)}>", res.stdout, res.stderr)
+		res = h.lib(body, {"MERGE_LEASE_GREEN_UNPARK_ENABLED": "false"})
+		self.assertIn("D<>", res.stdout, res.stderr)
+		res = h.lib(body, {"MERGE_LEASE_REVOKE_ENABLED": "false"})
+		self.assertIn("D<>", res.stdout, res.stderr)
+		# The parked block: only `_unparked` entries of non-holders, known
+		# times kept, a new entry stamped now.
+		res = h.lib(f'MERGE_LEASE_PARKED_AT="5:{_sha(5)}:{CAP_OLD}"; '
+			f'_merge_lease_parked_block "5:{_sha(5)}:expired_unparked"$\'\\n\'"6:{_sha(6)}:revoked_idle_unparked"$\'\\n\'"7:{_sha(7)}:revoked_draft"$\'\\n\'"8:{_sha(8)}:expired_unparked" "8:{_sha(8)}"')
+		lines = res.stdout.splitlines()
+		self.assertEqual(lines[0], f"parked_at=5:{_sha(5)}:{CAP_OLD}", res.stderr)
+		self.assertRegex(lines[1], rf"^parked_at=6:{_sha(6)}:\d+$")
+		self.assertEqual(len(lines), 2, res.stdout)
+
+	def test_multi_tick_unparks_a_green_waiter_and_never_a_holder(self) -> None:
+		def state(final: str) -> dict:
+			st = {"pulls": [_pull(4), _pull(5)], "labels": {"4": [WAIT], "5": [WAIT]}, "files": {"5": ["b.py"]}}
+			rec = _multi_record([_row(4, ["a.py"])], skips=[f"4:{_sha(4)}:expired_unparked", f"5:{_sha(5)}:expired_unparked"])
+			_seed_lease(st, _with_parked(rec, f"4:{_sha(4)}:{CAP_OLD}", f"5:{_sha(5)}:{CAP_OLD}"))
+			_gates_ok(st, 4, 5)
+			_ci_final(st, _sha(5), final)
+			return st
+		h, out = _p2_tick(state("success"), env={MAXH: "2"})
+		self.assertIn("MERGE_LEASE pr=4 base=main mode=tick outcome=held reason=holder_open holders=1\n", out)
+		self.assertNotIn("pr=4 base=main mode=tick outcome=unparked", out)
+		self.assertIn(GREEN_LOG, out)
+		self.assertIn("MERGE_LEASE pr=5 base=main mode=tick outcome=granted reason=first_in_queue", out)
+		self.assertLess(out.index(GREEN_LOG), out.index("pr=5 base=main mode=tick outcome=granted"))
+		rec = h.record()
+		self.assertEqual(_holders(rec), ["4", "5"])
+		self.assertEqual(_skips(rec), [f"4:{_sha(4)}:expired_unparked", f"5:{_sha(5)}:unparked_green_spent"])
+		self.assertNotIn("parked_at=", rec)
+		h, out = _p2_tick(state("pending"), env={MAXH: "2"})
+		self.assertIn(HELD5, out)
+		self.assertNotIn("outcome=unparked", out)
+		# PR 5 is the lone waiter, so D4 may hand it back to the sweep; its
+		# entry stays hard.
+		self.assertIn(f"5:{_sha(5)}:expired_unparked", _skips(h.record()))
+
+
+class LeaseUpdateQueueHoldSkip(unittest.TestCase):
+	"""Issue #11342: a parked (hold-labelled) PR at the front of the queue
+	never takes the lease, so in update mode it must not block every waiter
+	(poller run 49651520348: PR #10814 blocked 28 waiters for days), and a
+	released record's last pr= is not reported as the holder."""
+
+	def _state(self, *, hold: str | None = "ai:needs-human", soft: bool = True, final_ci: str | None = None) -> dict:
+		labels5 = [WAIT] + ([hold] if hold else [])
+		st = {"pulls": [_pull(5), _pull(6), _pull(7)], "labels": {"5": labels5, "6": [WAIT]},
+			"files": {"5": ["a"], "6": ["b"], "7": ["c"]}}
+		skips = [f"5:{_sha(5)}:revoked_no_head_gate"] if soft else []
+		_seed_lease(st, _record(3, state="released", paths="", skips=skips))
+		if final_ci is not None:
+			st.setdefault("statuses", {}).setdefault(_sha(5), []).insert(0,
+				{"context": "ci/final", "state": final_ci, "creator": {"login": "pipeline-bot"}})
+		_gates_ok(st, 5, 6)
+		return st
+
+	def test_hold_labelled_first_waiter_with_a_dropped_soft_entry_does_not_block(self) -> None:
+		h = _Harness(self._state())
+		rc, out = _gate(h, 7, "update")
+		self.assertEqual(rc, 1, out)
+		self.assertIn("MERGE_LEASE_QUEUE_HOLD_SKIP pr=5 label=ai:needs-human\n", out)
+		self.assertIn("MERGE_LEASE pr=7 base=main mode=update outcome=wait reason=queued_behind holder=- blocker=6\n", out)
+		self.assertIn("outcome=wait reason=queued_behind blocker=6", out)
+		rows = [r for r in _metrics(out) if r["reason"] == "queued_behind"]
+		self.assertEqual([(r["event"], r["holder"]) for r in rows], [("wait", "-")], out)
+		self.assertNotIn(f"commits/{_sha(5)}/statuses", " ".join(h.calls), "a hold label costs no statuses read")
+
+	def test_skip_ai_titled_waiter_keeps_its_soft_entry(self) -> None:
+		# The tick refuses a `[skip ai]` title (skip_ai), so G5 keeps its soft
+		# entry from the listing title alone, with no statuses read.
+		st = self._state(hold=None)
+		st["pulls"][0]["title"] = "Fix it [SKIP AI]"
+		h = _Harness(st)
+		rc, out = _gate(h, 7, "update")
+		self.assertEqual(rc, 1, out)
+		self.assertIn("reason=queued_behind blocker=6", out)
+		self.assertNotIn(f"commits/{_sha(5)}/statuses", " ".join(h.calls))
+
+	def test_hold_label_alone_skips_the_first_waiter(self) -> None:
+		h = _Harness(self._state(soft=False))
+		rc, out = _gate(h, 7, "update")
+		self.assertEqual(rc, 1, out)
+		self.assertIn("MERGE_LEASE_QUEUE_HOLD_SKIP pr=5 label=ai:needs-human\n", out)
+		self.assertIn("reason=queued_behind blocker=6", out)
+
+	def test_hold_label_is_matched_case_insensitively_and_logs_the_configured_name(self) -> None:
+		rc, out = _gate(_Harness(self._state(hold="AI:Needs-Human", soft=False)), 7, "update")
+		self.assertEqual(rc, 1, out)
+		self.assertIn("MERGE_LEASE_QUEUE_HOLD_SKIP pr=5 label=ai:needs-human\n", out)
+		self.assertNotIn("AI:Needs-Human", out)
+
+	def test_off_switches_keep_the_old_blocker(self) -> None:
+		for env in ({"MERGE_LEASE_HOLD_LABELS": "none"}, {"MERGE_LEASE_REVOKE_ENABLED": "false"}):
+			with self.subTest(env=env):
+				rc, out = _gate(_Harness(self._state()), 7, "update", env)
+				self.assertEqual(rc, 1, out)
+				self.assertIn("reason=queued_behind blocker=5", out)
+				self.assertNotIn("MERGE_LEASE_QUEUE_HOLD_SKIP", out)
+
+	def test_dropped_soft_entry_with_final_ci_not_green_keeps_blocking_nobody(self) -> None:
+		for final_ci in (None, "pending", "failure"):
+			with self.subTest(final_ci=final_ci):
+				h = _Harness(self._state(hold=None, final_ci=final_ci))
+				rc, out = _gate(h, 7, "update", {"REVIEW_FINAL_CI_WORKFLOW": "ci.yml"})
+				self.assertEqual(rc, 1, out)
+				self.assertIn("reason=queued_behind blocker=6", out)
+				self.assertEqual(_calls_with(h, f"commits/{_sha(5)}/statuses"), 1, h.calls)
+
+	def test_dropped_soft_entry_with_green_final_ci_blocks_as_before(self) -> None:
+		rc, out = _gate(_Harness(self._state(hold=None, final_ci="success")), 7, "update", {"REVIEW_FINAL_CI_WORKFLOW": "ci.yml"})
+		self.assertEqual(rc, 1, out)
+		self.assertIn("reason=queued_behind blocker=5", out)
+
+	def test_final_ci_rule_is_off_without_its_switches(self) -> None:
+		for env in ({"REVIEW_FINAL_CI_WORKFLOW": "ci.yml", "MERGE_LEASE_READY_GRANT_ENABLED": "false"}, {}):
+			with self.subTest(env=env):
+				rc, out = _gate(_Harness(self._state(hold=None, final_ci="pending")), 7, "update", env)
+				self.assertEqual(rc, 1, out)
+				self.assertIn("reason=queued_behind blocker=5", out)
+
+	def test_candidate_soft_entry_keeps_the_old_rule(self) -> None:
+		# The candidate's own entry is not subject to the final-CI keep rule.
+		st = LeaseSkipList()._gate_state(_sha(7), [9], [f"7:{_sha(7)}:revoked_no_head_gate"])
+		_head_gate(st, _sha(7))
+		st["statuses"][_sha(7)].insert(0, {"context": "ci/final", "state": "pending", "creator": {"login": "pipeline-bot"}})
+		rc, out = _gate(_Harness(st), 7, "update", {"REVIEW_FINAL_CI_WORKFLOW": "ci.yml"})
+		self.assertEqual(rc, 0, out)
+		self.assertIn("outcome=acquired", out)
+
+	def test_tick_still_passes_the_held_waiter_over_and_grants_the_next(self) -> None:
+		h, out = _p2_tick(self._state())
+		self.assertRegex(out, r"MERGE_LEASE pr=5 base=main mode=tick outcome=skipped reason=\w+\n")
+		self.assertIn("MERGE_LEASE pr=6 base=main mode=tick outcome=granted", out)
+		self.assertNotIn("MERGE_LEASE_QUEUE_HOLD_SKIP", out, "the tick never passes the ranker's hold skip")
+		self.assertIn("pr=6", h.record())
+
+	def test_queue_first_hold_skip_argument(self) -> None:
+		h = _Harness({})
+		pulls = json.dumps([dict(_pull(5), labels=[{"name": WAIT}, {"name": "ai:review-blocked"}]),
+			dict(_pull(6), labels=[{"name": WAIT}]), dict(_pull(7), labels=[{"name": "ai:needs-human"}])])
+		body = ('P="$(cat)"; a="$(_merge_lease_queue_first "$P" 7 "" "" "" 1)"; b="$(_merge_lease_queue_first "$P" 7)"; '
+			'c="$(_merge_lease_queue_first "$P" 7 "" "" "" yes 2>/dev/null)"; '
+			'_merge_lease_queue_first "$P" "" "" "" "" 1 >/dev/null 2>&1; printf "A<%s> B<%s> C<%s> Q<%s>\\n" "$a" "$b" "$c" "$MERGE_LEASE_QUEUE_PRS"')
+		res = subprocess.run(["bash", "-c", f"""
+set -uo pipefail
+source {str(LIB)!r}
+{body}"""], input=pulls, env=h.env, capture_output=True, text=True, timeout=120)
+		self.assertIn("A<6> B<5> C<5> Q<6>", res.stdout, res.stderr)
+		self.assertEqual(res.stderr.count("MERGE_LEASE_QUEUE_HOLD_SKIP pr=5 label=ai:review-blocked\n"), 1, res.stderr)
+		self.assertNotIn("pr=7", res.stderr, "the candidate is never hold-skipped")
+
+	def test_hold_label_match_prints_the_configured_label_only(self) -> None:
+		h = _Harness({})
+		res = h.lib('_merge_lease_hold_label_match "other"$\'\\n\'"AI:SCOPE-BLOCKED"; echo " rc=$?"; '
+			'_merge_lease_hold_label_match "other"; echo " rc=$?"; '
+			'_merge_lease_hold_label_match "x:y" "x:y"; echo " rc=$?"; '
+			'_merge_lease_hold_label_match "ai:needs-human" ""; echo " rc=$?"')
+		self.assertEqual(res.stdout.splitlines(), ["ai:scope-blocked rc=0", " rc=1", "x:y rc=0", " rc=1"], res.stderr)
+		res = h.lib('_merge_lease_hold_label_match "a b"; echo " rc=$?"', {"MERGE_LEASE_HOLD_LABELS": "a b"})
+		self.assertEqual(res.stdout, "a_b rc=0\n", res.stderr)
+
+	def test_stale_holder_is_not_reported_and_the_global_is_kept(self) -> None:
+		st = {"pulls": [_pull(5), _pull(7)], "labels": {"5": [WAIT]}}
+		_seed_lease(st, _record(3, state="released", paths=""))
+		h = _Harness(st)
+		res = h.lib(f'_merge_lease_gate 7 main {HEAD} update; echo "rc=$? pr_after=$MERGE_LEASE_PR"')
+		out = res.stdout + res.stderr
+		self.assertIn("MERGE_LEASE pr=7 base=main mode=update outcome=wait reason=queued_behind holder=- blocker=5\n", out)
+		self.assertIn("rc=1 pr_after=3", out)
+		self.assertNotIn("holder=3", out)
+
+	def test_multi_holder_queued_behind_does_not_report_a_closed_holder(self) -> None:
+		# A live record whose holder PR #8 merged (absent from the open listing)
+		# reports holder=-; an open holder is still named.
+		for pulls, want in (([_pull(5), _pull(7)], "-"), ([_pull(5), _pull(7), _pull(8)], "8")):
+			with self.subTest(want=want):
+				st = {"pulls": pulls, "labels": {"5": [WAIT]}, "files": {"5": ["d.py"], "7": ["c.py"]}}
+				_seed_lease(st, _record(8, paths="a.py"))
+				rc, out = _gate(_Harness(st), 7, "update", {"MERGE_LEASE_MAX_HOLDERS": "2"})
+				self.assertEqual(rc, 1, out)
+				self.assertIn(f"MERGE_LEASE pr=7 base=main mode=update outcome=wait reason=queued_behind holder={want} blocker=5\n", out)
+				rows = [r for r in _metrics(out) if r["reason"] == "queued_behind"]
+				self.assertEqual([r["holder"] for r in rows], [want], out)
+
+	def test_multi_holder_queued_behind_names_an_open_second_holder(self) -> None:
+		# The primary #8 merged but its row is live; the open second holder #9
+		# is reported instead of `-`.
+		st = {"pulls": [_pull(5), _pull(7), _pull(9)], "labels": {"5": [WAIT]},
+			"files": {"5": ["d.py"], "7": ["c.py"]}}
+		_seed_lease(st, _multi_record([_row(8, ["a.py"]), _row(9, ["b.py"])]))
+		rc, out = _gate(_Harness(st), 7, "update", {MAXH: "3"})
+		self.assertEqual(rc, 1, out)
+		self.assertIn("MERGE_LEASE pr=7 base=main mode=update outcome=wait reason=queued_behind holder=9 blocker=5 holders=2\n", out)
+		rows = [r for r in _metrics(out) if r["reason"] == "queued_behind"]
+		self.assertEqual([r["holder"] for r in rows], ["9"], out)
+
+	def test_reported_holder(self) -> None:
+		h = _Harness({})
+		future = int(time.time()) + 3600
+		listing = json.dumps([_pull(4)])
+		cases = (
+			(f"MERGE_LEASE_STATE=held MERGE_LEASE_EXPIRES={future} MERGE_LEASE_PR=4", "", "4"),
+			(f"MERGE_LEASE_STATE=held MERGE_LEASE_EXPIRES={future} MERGE_LEASE_PR=4", listing, "4"),
+			(f"MERGE_LEASE_STATE=held MERGE_LEASE_EXPIRES={future} MERGE_LEASE_PR=8", listing, "-"),
+			(f"MERGE_LEASE_STATE=released MERGE_LEASE_EXPIRES={future} MERGE_LEASE_PR=4", "", "-"),
+			("MERGE_LEASE_STATE=held MERGE_LEASE_EXPIRES=1 MERGE_LEASE_HOLDER_COUNT=0 MERGE_LEASE_PR=4", "", "-"),
+		)
+		for assigns, pulls, want in cases:
+			with self.subTest(assigns=assigns, pulls=bool(pulls)):
+				res = h.lib(f'{assigns}; printf "<%s>" "$(_merge_lease_reported_holder "$P")"', {"P": pulls})
+				self.assertEqual(res.stdout, f"<{want}>", res.stderr)
 
 if __name__ == "__main__":
 	unittest.main()

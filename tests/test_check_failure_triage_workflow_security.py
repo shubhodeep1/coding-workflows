@@ -1519,6 +1519,58 @@ esac
 	return proc, outputs, metadata
 
 
+class CheckFailureTriagePatBudgetTests(unittest.TestCase):
+	"""Issue #11106: GH_PAT budget lines in the triage job and the heal report job."""
+
+	TRUSTED_COPY = '"${RUNNER_TEMP}/gh_pat_budget_helpers.sh"'
+
+	def _steps(self, path: Path, job: str) -> list[dict]:
+		import yaml  # noqa: PLC0415 - optional at import time, as in _workflow()
+
+		return yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"][job]["steps"]
+
+	def _check_job(self, path: Path, job: str, workflow: str, start_name: str, end_name: str) -> None:
+		steps = self._steps(path, job)
+		names = [step.get("name") for step in steps]
+		self.assertEqual(names[0], start_name)
+		self.assertEqual(names[-1], end_name)
+		start = steps[0]
+		self.assertIn(f"GH_PAT_BUDGET phase=start workflow={workflow} job={job}", start["run"])
+		self.assertIsNone(re.search(r"(^|[\s;&|])(source|\.)\s", start["run"]), start["run"])
+		end = steps[-1]
+		self.assertEqual(end.get("if"), "always()")
+		self.assertEqual(end["env"]["GH_PAT_BUDGET_HELPERS"], "${{ runner.temp }}/gh_pat_budget_helpers.sh")
+		self.assertIn('source "${GH_PAT_BUDGET_HELPERS}"', end["run"])
+		self.assertIn('[ ! -L "${GH_PAT_BUDGET_HELPERS}" ]', end["run"])
+		self.assertIn(f'gh_pat_budget end {workflow} {job} "${{GH_PAT_BUDGET_FILE}}"', end["run"])
+		self.assertEqual(start["env"]["GH_PAT_BUDGET_FILE"], end["env"]["GH_PAT_BUDGET_FILE"])
+		counter = steps[names.index("Install gh call counter")]
+		self.assertIs(counter.get("continue-on-error"), True)
+		self.assertEqual(counter["env"], {"GH_CALL_COUNTER_HELPERS": "${{ runner.temp }}/gh_pat_budget_helpers.sh"})
+		stage = steps[names.index("Stage workflow support files")]
+		self.assertIn(
+			'install -m 0644 .codex-workflow-src/scripts/gh_helpers.sh ' + self.TRUSTED_COPY, stage["run"],
+		)
+		self.assertLess(names.index("Stage workflow support files"), names.index("Install gh call counter"))
+		# No budget step sources a workspace scripts/ file.
+		for step in (start, counter, end):
+			for line in step.get("run", "").splitlines():
+				self.assertIsNone(re.search(r"(source|\.)\s+\"?scripts/", line), line)
+
+	def test_triage_job_budget_steps_source_only_the_trusted_copy(self) -> None:
+		self._check_job(WORKFLOW_PATH, "triage", "check_failure_triage",
+			"Record GH_PAT budget at triage start", "Record GH_PAT budget at triage end")
+		end = self._steps(WORKFLOW_PATH, "triage")[-1]
+		self.assertEqual(end["env"]["GH_TOKEN"], "${{ secrets.GH_PAT }}")
+
+	def test_heal_report_job_budget_steps_source_only_the_trusted_copy(self) -> None:
+		heal_path = REPO_ROOT / ".github" / "workflows" / "workflow_failure_heal.yml"
+		self._check_job(heal_path, "report", "workflow_failure_heal",
+			"Record GH_PAT budget at report start", "Record GH_PAT budget at report end")
+		stage = self._steps(heal_path, "report")[[s.get("name") for s in self._steps(heal_path, "report")].index("Stage workflow support files")]
+		self.assertLess(stage["run"].index(self.TRUSTED_COPY), stage["run"].index("rm -rf .codex-workflow-src"))
+
+
 class CheckFailureTriageLineageTests(unittest.TestCase):
 	"""An ai/issue-<N> fix PR inherits its generation from a triage source issue;
 	any other ai/issue-<N> PR (clarify/plan/implement, activation gaps, an

@@ -1780,6 +1780,9 @@ def heal_release_wait_pending_marker(comments: Any, trusted_login: Any, now: dat
 
 
 HEAL_RELEASE_WAIT_LABEL = "ai:waiting-on-dependency"
+# Issue #11134: marker label the plan stage adds when it closes an issue as not
+# planned from an answered "build nothing" clarification decision.
+NOT_PLANNED_DECISION_LABEL = "ai:not-planned-decision"
 # Copy of scripts/dependency_wait_resume.py HEAL_PARK_STRIP_LABELS (parity
 # test): the stage labels a heal park takes off so a queued /approved cannot
 # run implement on the old wrapper pin.
@@ -4091,7 +4094,7 @@ def cmd_check_wave_status(args: argparse.Namespace) -> int:
 			source = "no_github_issue"
 			any_not_created = True
 			all_merged = False
-			statuses.append({"id": issue["id"], "github_issue": raw_gh_num, "status": status, "decision_source": source, "closed_as_delivered": False})
+			statuses.append({"id": issue["id"], "github_issue": raw_gh_num, "status": status, "decision_source": source, "closed_as_delivered": False, "closed_as_not_planned_decision": False})
 			continue
 
 		gh_num_str = str(raw_gh_num)
@@ -4134,9 +4137,21 @@ def cmd_check_wave_status(args: argparse.Namespace) -> int:
 			and "ai:closed" in labels
 			and not has_blocking_failure_label
 		)
+		# Issue #11134: the plan stage closed this item as not planned from an
+		# answered "build nothing" clarification decision and marked it with
+		# NOT_PLANNED_DECISION_LABEL. Like closed_as_delivered, it only clears
+		# any_failed_blocking; every other not_planned close stays blocking.
+		closed_as_not_planned_decision = (
+			status == "closed"
+			and issue_state_for_status == "closed"
+			and issue_state_reasons.get(gh_num_str) == "not_planned"
+			and "ai:closed" in labels
+			and NOT_PLANNED_DECISION_LABEL in labels
+			and not has_blocking_failure_label
+		)
 		if status in ("closed", "implementation-failed"):
 			any_failed = True
-			if not closed_as_delivered:
+			if not closed_as_delivered and not closed_as_not_planned_decision:
 				any_failed_blocking = True
 			failure_is_safe_for_validation_dispatch = (
 				status == "closed"
@@ -4156,6 +4171,7 @@ def cmd_check_wave_status(args: argparse.Namespace) -> int:
 			"status": status,
 			"decision_source": source,
 			"closed_as_delivered": closed_as_delivered,
+			"closed_as_not_planned_decision": closed_as_not_planned_decision,
 		})
 
 	# Gate project_complete on the default branch containing the integration
@@ -4664,9 +4680,12 @@ def cmd_retired_conflict_check(args: argparse.Namespace) -> int:
 # ---------------------------------------------------------------------------
 # The poller's sweep-only tick flags an open ai:blocked issue whose newest
 # trusted human comment never resumed the pipeline: a /reclarify the intake
-# skipped, or an answer posted without any command. Classification goes by
+# skipped, a resume command (/answer, /approved) whose run never moved the
+# issue on, or an answer posted without any command. Classification goes by
 # comment content, never by login: automation and the operator can share the
-# GH_PAT account.
+# GH_PAT account. Issue #11041: a resume command gets reason command_unrouted
+# and its `command` field names it, so the poller's advice names the command it
+# saw; the poller also skips an issue whose `[issue:<n>]` run is still queued.
 
 UNROUTED_TRUSTED_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
 UNROUTED_ROUTED_LABELS = frozenset({"ai:clarification", "ai:planning", "ai:awaiting-approval", "ai:implementing"})
@@ -4752,6 +4771,23 @@ def is_reclarify_command_body(body: Any) -> bool:
 	)
 
 
+# Resume commands the pipeline accepts on a blocked issue (issue #11041).
+# Lower-case; matched at the very start of the body like the wrappers'
+# startsWith(github.event.comment.body, '/answer') (case-insensitive there
+# too). The `/answer [auto-` and `/approved [auto-` automation openings are
+# excluded earlier as non-human, so they never reach this check.
+UNROUTED_RESUME_COMMANDS = ("/answer", "/approved")
+
+
+def _unrouted_resume_command(body: Any) -> str:
+	"""Return the resume command the body starts with, or ""."""
+	text = (body if isinstance(body, str) else "").lower()
+	for command in UNROUTED_RESUME_COMMANDS:
+		if text.startswith(command):
+			return command
+	return ""
+
+
 def _is_unrouted_automation_body(body: Any) -> bool:
 	text = body if isinstance(body, str) else ""
 	if _UNROUTED_AUTOMATION_MARKER_RE.search(text):
@@ -4759,7 +4795,10 @@ def _is_unrouted_automation_body(body: Any) -> bool:
 	return text.lstrip().lower().startswith(_UNROUTED_AUTOMATION_PREFIXES)
 
 
-def _is_unrouted_non_human_body(body: Any) -> bool:
+def _is_unrouted_non_human_body(body: Any, *, footer_is_status: bool = True) -> bool:
+	# footer_is_status=False (issue #11016, plan late-comment guard) counts a
+	# Claude Code footer comment as a human note; the default keeps the
+	# unrouted-reply behaviour (#8287) unchanged.
 	if _is_unrouted_automation_body(body):
 		return True
 	text = body if isinstance(body, str) else ""
@@ -4767,7 +4806,7 @@ def _is_unrouted_non_human_body(body: Any) -> bool:
 		return True
 	if text.lstrip().lower().startswith(_UNROUTED_PIPELINE_PREFIXES):
 		return True
-	if (_UNROUTED_CLAUDE_CODE_FOOTER_RE.search(text) and not text.lstrip().startswith("/")
+	if (footer_is_status and _UNROUTED_CLAUDE_CODE_FOOTER_RE.search(text) and not text.lstrip().startswith("/")
 			and not is_reclarify_command_body(text)):
 		return True
 	return not _UNROUTED_HTML_COMMENT_RE.sub("", text).strip()
@@ -4862,11 +4901,25 @@ def classify_unrouted_blocked_issues(
 			continue
 		if any(created > human_ts and name in UNROUTED_ROUTED_LABELS for created, name in label_events):
 			continue
+		human_body = human_comment.get("body")
+		# `command` is never empty ("none" without a command): the poller
+		# reads the fields as TSV, where an empty field would shift the next.
+		# A leading resume command wins over a later-line /reclarify, so the
+		# advice names the command the reply starts with.
+		command = _unrouted_resume_command(human_body)
+		if command:
+			reason = "command_unrouted"
+		elif is_reclarify_command_body(human_body):
+			reason, command = "command_unrouted", "/reclarify"
+		else:
+			reason, command = "no_command", "none"
 		flagged.append({
 			"issue": number,
 			"comment_id": comment_id,
-			"reason": "command_unrouted" if is_reclarify_command_body(human_comment.get("body")) else "no_command",
+			"reason": reason,
 			"age_minutes": int(age_seconds // 60),
+			"command": command,
+			"created_at": human_ts.strftime("%Y-%m-%dT%H:%M:%SZ"),
 		})
 	flagged.sort(key=lambda item: item["issue"])
 	return flagged
@@ -4878,6 +4931,149 @@ def cmd_unrouted_blocked_comments(args: argparse.Namespace) -> int:
 	if now is None:
 		raise ValueError(f"invalid --now timestamp: {args.now!r}")
 	print(json.dumps(classify_unrouted_blocked_issues(details, now, args.grace_minutes, args.max_age_hours)))
+	return 0
+
+
+# ---------------------------------------------------------------------------
+# Plan late-comment guard (issue #11016)
+# ---------------------------------------------------------------------------
+# A plan run reads the issue comments once ("Fetch issue comments" in
+# plan.yml). A trusted human comment posted after that read never reached the
+# plan, so plan.yml's auto-approval replans instead of approving, and
+# implement.yml shows such comments ahead of the plan. Classification reuses
+# the unrouted-reply rules above: pipeline comments share the owner's account
+# (GH_PAT), so only content tells them apart.
+
+PLAN_LATE_COMMENTS_SCHEMA = "plan_late_comments.v1"
+PLAN_LATE_COMMENT_REPLAN_MARKER = "<!-- ai:plan-late-comment-replan:v1 "
+# A pipeline command on the first non-whitespace text is never a late design
+# note. Only the slash commands the pipelines recognise count, so an owner note
+# that opens with a path ("/api/v2/scores ...") is still a design note.
+_PLAN_LATE_COMMAND_RE = re.compile(
+	r"\A\s*/(?:answer|approved|reclarify|clarify-now|re-security-pass|security-pass-waive)(?![A-Za-z0-9_-])",
+	re.IGNORECASE,
+)
+
+
+def _plan_late_comment_id(comment: dict) -> int | None:
+	comment_id = comment.get("id")
+	if isinstance(comment_id, bool) or not isinstance(comment_id, int) or comment_id <= 0:
+		return None
+	return comment_id
+
+
+def _plan_late_trusted_user(comment: dict) -> bool:
+	user = comment.get("user") if isinstance(comment.get("user"), dict) else {}
+	return user.get("type") == "User" and comment.get("author_association") in UNROUTED_TRUSTED_ASSOCIATIONS
+
+
+def plan_late_human_comments(
+	comments: Any,
+	*,
+	snapshot_ids: Any = None,
+	after: datetime | None = None,
+) -> list[dict[str, Any]]:
+	"""Return the trusted human comments a plan run did not see, oldest first.
+
+	`comments` is a REST issue-comment array (id, body, created_at,
+	author_association, user{login,type}). With `snapshot_ids` a comment is
+	late when its id is not in that set; otherwise when its created_at is
+	after `after`. Pure: no I/O.
+	"""
+	if snapshot_ids is None and after is None:
+		raise ValueError("plan_late_human_comments needs snapshot_ids or after")
+	if after is not None and after.tzinfo is None:
+		after = after.replace(tzinfo=timezone.utc)
+	known = None if snapshot_ids is None else set(snapshot_ids)
+	late: list[tuple[datetime, int, dict[str, Any]]] = []
+	floor = datetime.min.replace(tzinfo=timezone.utc)
+	for comment in comments if isinstance(comments, list) else []:
+		if not isinstance(comment, dict):
+			continue
+		comment_id = _plan_late_comment_id(comment)
+		if comment_id is None or not _plan_late_trusted_user(comment):
+			continue
+		body = comment.get("body") if isinstance(comment.get("body"), str) else ""
+		# A later-line /reclarify restarts clarification through clarify.yml
+		# (is_reclarify_command_body mirrors its trigger), so it never replans.
+		if (_PLAN_LATE_COMMAND_RE.match(body) or is_reclarify_command_body(body)
+				or _is_unrouted_non_human_body(body, footer_is_status=False)):
+			continue
+		created = _parse_github_ts(comment.get("created_at"))
+		if known is not None:
+			if comment_id in known:
+				continue
+		elif created is None or created <= after:
+			continue
+		late.append((created or floor, comment_id, comment))
+	late.sort(key=lambda item: (item[0], item[1]))
+	return [comment for _created, _id, comment in late]
+
+
+def count_late_comment_replans(comments: Any) -> int:
+	"""Count trusted comments carrying the late-comment replan marker."""
+	count = 0
+	for comment in comments if isinstance(comments, list) else []:
+		if not isinstance(comment, dict) or not _plan_late_trusted_user(comment):
+			continue
+		body = comment.get("body") if isinstance(comment.get("body"), str) else ""
+		if PLAN_LATE_COMMENT_REPLAN_MARKER in body:
+			count += 1
+	return count
+
+
+def _plan_late_load_comment_array(text: str, source: str) -> list:
+	try:
+		data = json.loads(text)
+	except json.JSONDecodeError as exc:
+		raise ValueError(f"{source} is not JSON: {exc}") from exc
+	if not isinstance(data, list):
+		raise ValueError(f"{source} is not a JSON array")
+	# A --paginate listing that was not joined is one array per page.
+	flat: list = []
+	for item in data:
+		if isinstance(item, list):
+			flat.extend(item)
+		else:
+			flat.append(item)
+	return flat
+
+
+def cmd_plan_late_comments(args: argparse.Namespace) -> int:
+	comments = _plan_late_load_comment_array(sys.stdin.read(), "stdin")
+	snapshot_ids = None
+	after = None
+	if args.snapshot_comments:
+		try:
+			snapshot_text = Path(args.snapshot_comments).read_text(encoding="utf-8")
+		except (OSError, UnicodeDecodeError) as exc:
+			raise ValueError(f"cannot read --snapshot-comments: {exc}") from exc
+		snapshot = _plan_late_load_comment_array(snapshot_text, "--snapshot-comments")
+		snapshot_ids = {
+			comment_id
+			for comment_id in (_plan_late_comment_id(item) for item in snapshot if isinstance(item, dict))
+			if comment_id is not None
+		}
+	else:
+		after = _parse_github_ts(args.after)
+		if after is None:
+			raise ValueError(f"invalid --after timestamp: {args.after!r}")
+	late = plan_late_human_comments(comments, snapshot_ids=snapshot_ids, after=after)
+	result = {
+		"schema": PLAN_LATE_COMMENTS_SCHEMA,
+		"late_count": len(late),
+		"prior_replans": count_late_comment_replans(comments),
+		"late": [
+			{
+				"id": comment.get("id"),
+				"login": (comment.get("user") or {}).get("login") if isinstance(comment.get("user"), dict) else None,
+				"created_at": comment.get("created_at"),
+				"body": comment.get("body") if isinstance(comment.get("body"), str) else "",
+			}
+			for comment in late
+		],
+	}
+	print(json.dumps(result))
 	return 0
 
 
@@ -5200,6 +5396,991 @@ def cmd_augment_files_touched(args: argparse.Namespace) -> int:
 	return 0
 
 
+# ---------------------------------------------------------------------------
+# Issue #11135: plan items closed as not planned or marked superseded.
+#
+# The project judge compares the plan's wave schedule with the integration
+# branch and re-filed items an owner had dropped on purpose (TFMS #6428 and
+# #6429). `judge-skip-items` builds the set of items the judge must not report;
+# `judge-filter-skipped` drops judge `new_issues` entries that name one of
+# them. Both are fail-open: on any error they skip / drop nothing.
+# ---------------------------------------------------------------------------
+# Plan item ids: every schema-legal id (.github/ai/orchestrate_schema.v1.json
+# allows 1-64 chars) is kept, so a short-id item closed as not planned is still
+# skipped by its wave issue number.
+JUDGE_SKIP_ITEM_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
+# Text matching (superseded fallback, finding filter) only for ids of 3+ chars
+# that contain a digit or a separator: plain words such as `tests`, `docs` or
+# `migration` would match ordinary prose. Such ids still match by marker / #N.
+JUDGE_SKIP_TEXT_ID_RE = re.compile(r"^(?=.{3,80}$)(?=.*[0-9._-])[A-Za-z0-9][A-Za-z0-9._-]*$")
+# An id that directly follows one of these on its line is named as the
+# replacement ("Superseded by p6-new-flow", "scope moves to p7-promo-v2",
+# "see p7-promo-v2"), not as the dropped item.
+JUDGE_SKIP_REPLACEMENT_CUE_RE = re.compile(
+	r"(?:\bby|\bin\s+favou?r\s+of|\breplaced\s+with|->|\u2192"
+	r"|\bmove[sd]?\s+(?:in)?to|\b(?:folded|merged|absorbed)\s+into|\bnow\s+(?:part\s+of|in)"
+	r"|\bcontinues?\s+(?:in|as)|\breplacement(?:\s+is)?:?"
+	# A negated "do not use <id>" / "never see <id>" names the dropped item.
+	r"|(?<!not\s)(?<!n't\s)(?<!n\u2019t\s)(?<!never\s)\b(?:see|use))[\s`*_\"'(\[]*$",
+	re.IGNORECASE,
+)
+# A nested subsection of a superseded section whose own heading or first
+# non-empty line says it is kept ("### Phase 5c (kept)") is left out of it.
+# A bare imperative "keep" is not a marker ("Keep the old table for audit").
+JUDGE_SKIP_KEPT_RE = re.compile(
+	r"\b(?:kept|retained|unaffected|not\s+superseded"
+	r"|still\s+(?:planned|live|in\s+scope)|remains?\s+(?:planned|live|in\s+scope))\b",
+	re.IGNORECASE,
+)
+# Negated forms ("(not kept)", "no longer retained", "won't be kept", "not
+# going to be kept") are removed before JUDGE_SKIP_KEPT_RE is applied, so they
+# stay superseded.
+JUDGE_SKIP_KEPT_NEGATED_RE = re.compile(
+	r"(?:\bnot|\bno\s+longer|\bnever|n't|n\u2019t)\s+(?:(?:going|planned|meant|expected)\s+to\s+)?"
+	r"(?:be(?:ing)?\s+|been\s+)?(?:kept|retained)\b",
+	re.IGNORECASE,
+)
+# A finding whose TITLE names a skipped item is a re-filing when the title asks
+# for the work ("Implement p5a-promo-bandit", "Add promo bandit (#11)"), unless
+# the title is about cleaning up the item's leftovers (JUDGE_SKIP_TITLE_CLEANUP_CUE_RE).
+JUDGE_SKIP_TITLE_DELIVERY_CUE_RE = re.compile(
+	r"\b(?:implement(?:s|ed|ing|ation)?|deliver(?:s|ed|y|ing)?|ship(?:s|ped|ping)?|build(?:s|ing)?"
+	r"|add(?:s|ed|ing)?|complete[sd]?|completing|finish(?:es|ed|ing)?|restore[sd]?|restoring)\b",
+	re.IGNORECASE,
+)
+JUDGE_SKIP_TITLE_CLEANUP_CUE_RE = re.compile(
+	r"\b(?:remove[sd]?|removing|removal|delete[sd]?|deleting|drop(?:s|ped|ping)?|clean(?:s|ed|ing|up)?"
+	r"|revert(?:s|ed|ing)?|dead|leftovers?|unused|regressions?|stale)\b",
+	re.IGNORECASE,
+)
+# A title that reports a defect ("CI build fails on <id> stub", "Add a guard
+# to keep <id> disabled", "Fix crash in handler shipped by #11") is not a
+# re-filing even when it carries a delivery verb: the filter keeps it.
+JUDGE_SKIP_TITLE_DEFECT_CUE_RE = re.compile(
+	r"\b(?:fix(?:es|ed|ing)?|fail(?:s|ed|ing|ures?)?|broken|break(?:s|ing|age)?|bugs?|buggy|errors?"
+	r"|crash(?:es|ed|ing)?|guard(?:s|ed|ing)?|disabl(?:e|es|ed|ing)|exceptions?|panics?)\b",
+	re.IGNORECASE,
+)
+# An id directly followed by "instead" ("use p7-promo-v2 instead") is the
+# replacement too.
+JUDGE_SKIP_REPLACEMENT_TRAIL_RE = re.compile(r"^[\s`*_\"')\]]*instead\b", re.IGNORECASE)
+# A judge finding whose body (not title) names a skipped item is dropped only
+# when it also reads as a re-delivery request; a finding that merely cites the
+# item for context (cleanup of its leftovers, an unrelated bug) is kept.
+JUDGE_SKIP_REDELIVERY_CUE_RE = re.compile(
+	r"re-?deliver|\bundelivered\b|\bnever\s+(?:been\s+)?(?:delivered|implemented|shipped)"
+	r"|\bnot\s+(?:been\s+|yet\s+)?(?:delivered|implemented|shipped)\b|\bnone\s+of\s+(?:its|the(?:ir)?)\s+code"
+	r"|(?:missing|absent)\s+from\s+the\s+integration\s+branch|\bnot\s+(?:present\s+)?on\s+the\s+integration\s+branch"
+	r"|\bscheduled\s+(?:as|in|for)\s+wave|\bre-?implement",
+	re.IGNORECASE,
+)
+JUDGE_SKIP_GIT_REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$")
+JUDGE_SKIP_FINDING_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,80}$")
+JUDGE_SKIP_MARKER_RE = re.compile(
+	r"<!--\s*orchestrator-item:\s*id=([A-Za-z0-9._-]+)\s+status=(superseded|do-not-implement)\s*-->",
+	re.IGNORECASE,
+)
+JUDGE_SKIP_HEADING_RE = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+(.*?))?[ \t]*$")
+JUDGE_SKIP_FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+JUDGE_SKIP_LEAD_STRIP_RE = re.compile(r"^[#>*_\s]+")
+JUDGE_SKIP_SUPERSEDED_RE = re.compile(r"^(?:superseded|do not implement)", re.IGNORECASE)
+JUDGE_SKIP_PATH_LINE_RE = re.compile(r"^\s*(?:[-*]\s+)?path\s*:\s*(.+?)\s*$", re.IGNORECASE)
+# Same plan-path rule as scripts/orchestrate_plan_reference.py (#10461).
+JUDGE_SKIP_PLAN_PATH_RE = re.compile(r"^docs/[A-Za-z0-9._/-]+\.md$")
+JUDGE_SKIP_MAX_PLAN_DOCS = 3
+JUDGE_SKIP_MAX_DOC_BYTES = 200 * 1024
+JUDGE_SKIP_REASON_NOT_PLANNED = "closed_not_planned"
+JUDGE_SKIP_REASON_SUPERSEDED = "superseded"
+
+
+def _judge_skip_log(message: str) -> None:
+	print(f"JUDGE_SKIP_NOT_PLANNED_LOOKUP {message}", file=sys.stderr)
+
+
+def _judge_skip_token_re(item_id: str) -> re.Pattern[str]:
+	return re.compile(r"(?<![A-Za-z0-9_-])" + re.escape(item_id) + r"(?![A-Za-z0-9_-])", re.IGNORECASE)
+
+
+def _judge_skip_issue_number(value: Any) -> int | None:
+	if isinstance(value, bool):
+		return None
+	if isinstance(value, int) and value > 0:
+		return value
+	if isinstance(value, str) and re.fullmatch(r"[1-9][0-9]{0,9}", value.strip()):
+		return int(value.strip())
+	return None
+
+
+def judge_skip_known_items(state: Any) -> dict[str, int | None]:
+	"""Map every valid plan item id to its wave issue number (or None)."""
+	known: dict[str, int | None] = {}
+	if not isinstance(state, dict):
+		return known
+	waves = state.get("waves")
+	for wave in waves if isinstance(waves, list) else []:
+		issues = wave.get("issues") if isinstance(wave, dict) else None
+		for issue in issues if isinstance(issues, list) else []:
+			if not isinstance(issue, dict):
+				continue
+			item_id = issue.get("id")
+			if not isinstance(item_id, str) or not JUDGE_SKIP_ITEM_ID_RE.match(item_id):
+				continue
+			number = _judge_skip_issue_number(issue.get("github_issue"))
+			if known.get(item_id) is None:
+				known[item_id] = number
+	pending = state.get("pending_issue_defs")
+	for item_id in pending.keys() if isinstance(pending, dict) else []:
+		if isinstance(item_id, str) and JUDGE_SKIP_ITEM_ID_RE.match(item_id) and item_id not in known:
+			known[item_id] = None
+	return known
+
+
+def _judge_skip_unfenced_lines(text: str) -> list[str]:
+	"""Drop fenced code blocks (``` / ~~~) so documented examples never count."""
+	lines: list[str] = []
+	fence: str | None = None
+	for line in text.splitlines():
+		match = JUDGE_SKIP_FENCE_RE.match(line)
+		if fence is not None:
+			if match and match.group(1)[0] == fence[0] and len(match.group(1)) >= len(fence):
+				fence = None
+			continue
+		if match:
+			fence = match.group(1)
+			continue
+		lines.append(line)
+	return lines
+
+
+def _judge_skip_named_as_dropped(item_id: str, section: str) -> bool:
+	"""True when the section names item_id other than as a replacement."""
+	for match in _judge_skip_token_re(item_id).finditer(section):
+		line_start = section.rfind("\n", 0, match.start()) + 1
+		if JUDGE_SKIP_REPLACEMENT_CUE_RE.search(section[line_start:match.start()]):
+			continue
+		if JUDGE_SKIP_REPLACEMENT_TRAIL_RE.match(section[match.end():]):
+			continue
+		return True
+	return False
+
+
+def _judge_skip_is_kept_text(text: str) -> bool:
+	return bool(JUDGE_SKIP_KEPT_RE.search(JUDGE_SKIP_KEPT_NEGATED_RE.sub(" ", text or "")))
+
+
+def _judge_skip_is_superseded_text(text: str) -> bool:
+	return bool(JUDGE_SKIP_SUPERSEDED_RE.match(JUDGE_SKIP_LEAD_STRIP_RE.sub("", text or "")))
+
+
+def judge_skip_superseded_ids(text: str, known_ids: list[str]) -> set[str]:
+	"""Return the known ids a plan doc marks superseded / do-not-implement.
+
+	A structured `<!-- orchestrator-item: id=<id> status=superseded|do-not-implement -->`
+	marker applies to its id. Fallback: a section (heading through the next
+	heading of the same or higher level, so its nested subsections count)
+	whose heading text or first non-empty line starts with "Superseded" /
+	"Do not implement" applies to every known id the section names as a whole
+	token, except an id named as the replacement ("by <id>", "in favour of
+	<id>", "moves to <id>", "<id> instead") and ids too generic for text
+	matching (JUDGE_SKIP_TEXT_ID_RE). A nested subsection whose own heading or
+	first non-empty line says it is kept (JUDGE_SKIP_KEPT_RE, for example
+	"### Phase 5c (kept)"; not when negated, "(not kept)") is left out of the
+	superseded section. In a document with a single level-1 heading (its
+	title), that heading's first-body-line cue covers only its own text up to
+	the next heading, not the whole document.
+	Fenced code is ignored.
+	"""
+	found: set[str] = set()
+	if not isinstance(text, str) or not text or not known_ids:
+		return found
+	lower_known = {item_id.lower(): item_id for item_id in known_ids}
+	lines = _judge_skip_unfenced_lines(text)
+	for match in JUDGE_SKIP_MARKER_RE.finditer("\n".join(lines)):
+		item_id = lower_known.get(match.group(1).lower())
+		if item_id is not None:
+			found.add(item_id)
+	headings: list[tuple[int, int, str]] = []
+	for index, line in enumerate(lines):
+		match = JUDGE_SKIP_HEADING_RE.match(line)
+		if match:
+			heading_text = re.sub(r"[ \t]+#+[ \t]*$", "", match.group(2) or "").strip()
+			headings.append((index, len(match.group(1)), heading_text))
+	def _section_end(pos: int) -> int:
+		# Next heading of the same or higher level (nested subsections included).
+		for next_start, next_level, _ in headings[pos + 1:]:
+			if next_level <= headings[pos][1]:
+				return next_start
+		return len(lines)
+
+	def _first_body_line(pos: int) -> str:
+		own_end = headings[pos + 1][0] if pos + 1 < len(headings) else len(lines)
+		for line in lines[headings[pos][0] + 1:own_end]:
+			if line.strip():
+				return line
+		return ""
+
+	single_h1 = sum(1 for _, level, _ in headings if level == 1) == 1
+	for pos, (start, _level, heading_text) in enumerate(headings):
+		heading_cue = _judge_skip_is_superseded_text(heading_text)
+		if not heading_cue and not _judge_skip_is_superseded_text(_first_body_line(pos)):
+			continue
+		end = _section_end(pos)
+		if not heading_cue and headings[pos][1] == 1 and single_h1:
+			# A document title's intro line ("Superseded sections are marked
+			# inline below.") reaches only up to the next heading, not the
+			# whole document; a "# Superseded: ..." title itself still does.
+			# A doc with several H1s uses them for phases: a phase's first-line
+			# cue still covers its nested "##" sub-phases.
+			end = headings[pos + 1][0] if pos + 1 < len(headings) else len(lines)
+		included = [True] * (end - start)
+		for sub_pos in range(pos + 1, len(headings)):
+			sub_start = headings[sub_pos][0]
+			if sub_start >= end:
+				break
+			sub_heading = headings[sub_pos][2]
+			if _judge_skip_is_kept_text(sub_heading) or _judge_skip_is_kept_text(_first_body_line(sub_pos)):
+				for index in range(sub_start, min(_section_end(sub_pos), end)):
+					included[index - start] = False
+		section = "\n".join(line for offset, line in enumerate(lines[start:end]) if included[offset])
+		for item_id in known_ids:
+			if JUDGE_SKIP_TEXT_ID_RE.match(item_id) and _judge_skip_named_as_dropped(item_id, section):
+				found.add(item_id)
+	return found
+
+
+def _judge_skip_read_plan_doc(checkout: str, path: str) -> tuple[str | None, str]:
+	"""Read <checkout>/<path>: regular, non-symlink file of at most 200 KiB."""
+	if (
+		not JUDGE_SKIP_PLAN_PATH_RE.match(path)
+		or "//" in path
+		or any(segment in ("", ".", "..") for segment in path.split("/"))
+	):
+		return None, "invalid_path"
+	try:
+		root = os.path.realpath(checkout)
+		target = os.path.join(root, path)
+		real = os.path.realpath(target)
+	except (OSError, ValueError):
+		return None, "missing"
+	if real != os.path.normpath(target) or not real.startswith(root + os.sep):
+		return None, "symlink"
+	if not os.path.isfile(real):
+		return None, "missing"
+	try:
+		if os.path.getsize(real) > JUDGE_SKIP_MAX_DOC_BYTES:
+			return None, "too_large"
+		with open(real, "rb") as handle:
+			data = handle.read(JUDGE_SKIP_MAX_DOC_BYTES + 1)
+	except OSError:
+		return None, "read_failed"
+	if len(data) > JUDGE_SKIP_MAX_DOC_BYTES:
+		return None, "too_large"
+	return data.decode("utf-8", errors="replace"), ""
+
+
+def _judge_skip_read_plan_doc_at_ref(checkout: str, ref: str, path: str) -> tuple[str | None, str]:
+	"""Read <path> at git <ref> in <checkout>: a regular blob of at most 200 KiB.
+
+	Used so superseded markers come from an owner-controlled ref (the default
+	branch), never from the integration-branch working tree agent PRs write to.
+	"""
+	if (
+		not JUDGE_SKIP_PLAN_PATH_RE.match(path)
+		or "//" in path
+		or any(segment in ("", ".", "..") for segment in path.split("/"))
+	):
+		return None, "invalid_path"
+	if not JUDGE_SKIP_GIT_REF_RE.match(ref) or ".." in ref:
+		return None, "invalid_ref"
+	git_base = ["git", "-C", checkout]
+	try:
+		listing = subprocess.run(
+			git_base + ["ls-tree", "-z", ref, "--", path],
+			capture_output=True, timeout=30, check=False,
+		)
+		if listing.returncode != 0:
+			return None, "read_failed"
+		entry = listing.stdout.split(b"\0", 1)[0]
+		if not entry:
+			return None, "missing"
+		meta, _, name = entry.partition(b"\t")
+		parts = meta.split()
+		if name.decode("utf-8", errors="replace") != path or len(parts) != 3:
+			return None, "missing"
+		mode, obj_type, oid = (part.decode("ascii", errors="replace") for part in parts)
+		if mode == "120000":
+			return None, "symlink"
+		if obj_type != "blob" or not re.fullmatch(r"[0-9a-f]{40,64}", oid):
+			return None, "missing"
+		size = subprocess.run(
+			git_base + ["cat-file", "-s", oid], capture_output=True, timeout=30, check=False,
+		)
+		size_text = size.stdout.decode("ascii", errors="replace").strip()
+		if size.returncode != 0 or not size_text.isdigit():
+			return None, "read_failed"
+		if int(size_text) > JUDGE_SKIP_MAX_DOC_BYTES:
+			return None, "too_large"
+		blob = subprocess.run(
+			git_base + ["cat-file", "blob", oid], capture_output=True, timeout=30, check=False,
+		)
+	except (OSError, subprocess.SubprocessError, ValueError):
+		return None, "read_failed"
+	if blob.returncode != 0:
+		return None, "read_failed"
+	if len(blob.stdout) > JUDGE_SKIP_MAX_DOC_BYTES:
+		return None, "too_large"
+	return blob.stdout.decode("utf-8", errors="replace"), ""
+
+
+def judge_skip_plan_paths(text: str) -> list[str]:
+	"""`Path:` lines naming plan docs, de-duplicated, at most 3 (#10461 rule)."""
+	paths: list[str] = []
+	for line in _judge_skip_unfenced_lines(text or ""):
+		match = JUDGE_SKIP_PATH_LINE_RE.match(line)
+		if not match:
+			continue
+		value = match.group(1).strip().strip("`'\"").strip()
+		if value and value not in paths:
+			paths.append(value)
+	return paths[:JUDGE_SKIP_MAX_PLAN_DOCS]
+
+
+def judge_skip_items(state: Any, state_reasons: Any, docs: list[str]) -> list[dict[str, Any]]:
+	known = judge_skip_known_items(state)
+	reasons: dict[str, str] = {}
+	if isinstance(state_reasons, dict):
+		for key, value in state_reasons.items():
+			if isinstance(key, str) and isinstance(value, str):
+				reasons[key.strip()] = value.strip().lower()
+	skipped: dict[str, str] = {}
+	for item_id, number in known.items():
+		if number is not None and reasons.get(str(number)) == "not_planned":
+			skipped[item_id] = JUDGE_SKIP_REASON_NOT_PLANNED
+	known_ids = sorted(known)
+	for text in docs:
+		for item_id in judge_skip_superseded_ids(text, known_ids):
+			skipped.setdefault(item_id, JUDGE_SKIP_REASON_SUPERSEDED)
+	return [
+		{"id": item_id, "wave_issue": known[item_id], "reason": skipped[item_id]}
+		for item_id in sorted(skipped)
+	]
+
+
+def cmd_judge_skip_items(args: argparse.Namespace) -> int:
+	"""Print the JSON skip set; never raises (prints [] on bad input)."""
+	try:
+		with open(args.state_file, "r", encoding="utf-8") as handle:
+			state = json.load(handle)
+		try:
+			state_reasons = json.loads(args.state_reasons_json or "{}")
+		except ValueError:
+			_judge_skip_log("outcome=partial reason=state_reasons_unparseable")
+			state_reasons = {}
+		docs: list[str] = []
+		for doc_file in args.doc_file or []:
+			try:
+				with open(doc_file, "r", encoding="utf-8", errors="replace") as handle:
+					docs.append(handle.read(JUDGE_SKIP_MAX_DOC_BYTES + 1)[:JUDGE_SKIP_MAX_DOC_BYTES])
+			except OSError:
+				_judge_skip_log("outcome=doc_skipped reason=doc_file_unreadable")
+		if args.plan_checkout:
+			plan_paths: list[str] = []
+			for text in list(docs):
+				for path in judge_skip_plan_paths(text):
+					if path not in plan_paths:
+						plan_paths.append(path)
+			for path in plan_paths[:JUDGE_SKIP_MAX_PLAN_DOCS]:
+				if args.plan_ref:
+					text, reason = _judge_skip_read_plan_doc_at_ref(args.plan_checkout, args.plan_ref, path)
+				else:
+					text, reason = _judge_skip_read_plan_doc(args.plan_checkout, path)
+				if text is None:
+					safe_path = path if JUDGE_SKIP_PLAN_PATH_RE.match(path) else "<invalid>"
+					_judge_skip_log(f"outcome=doc_skipped reason={reason} path={safe_path}")
+					continue
+				docs.append(text)
+		result = judge_skip_items(state, state_reasons, docs)
+	except Exception as exc:  # noqa: BLE001 - fail open: no skips
+		_judge_skip_log(f"outcome=failed reason={type(exc).__name__}")
+		result = []
+	print(json.dumps(result, ensure_ascii=True))
+	return 0
+
+
+def judge_filter_skipped(judge_json: Any, skip_items: Any) -> tuple[Any, list[dict[str, Any]]]:
+	"""Drop judge new_issues entries that re-file a skipped item.
+
+	A finding is dropped when its title or body names a skipped id or its wave
+	issue (`#N`) and the finding reads as a re-delivery request
+	(JUDGE_SKIP_REDELIVERY_CUE_RE), or when its title names one and asks for
+	the work with a plain delivery verb ("Implement <id>") without being a
+	cleanup or defect title (JUDGE_SKIP_TITLE_DELIVERY_CUE_RE /
+	JUDGE_SKIP_TITLE_CLEANUP_CUE_RE / JUDGE_SKIP_TITLE_DEFECT_CUE_RE). When every finding of a `failed` verdict
+	is dropped, nothing is to be reverted and `ci_status` is not `fail`, the
+	status becomes
+	`in_progress`, so the failure fingerprint / recovery budget are not charged
+	for findings the host discarded.
+	"""
+	dropped: list[dict[str, Any]] = []
+	if not isinstance(judge_json, dict) or not isinstance(skip_items, list):
+		return judge_json, dropped
+	new_issues = judge_json.get("new_issues")
+	if not isinstance(new_issues, list):
+		return judge_json, dropped
+	matchers: list[tuple[str, int | None, list[re.Pattern[str]]]] = []
+	for item in skip_items:
+		if not isinstance(item, dict):
+			continue
+		item_id = item.get("id")
+		if not isinstance(item_id, str) or not JUDGE_SKIP_ITEM_ID_RE.match(item_id):
+			continue
+		number = _judge_skip_issue_number(item.get("wave_issue"))
+		patterns = [_judge_skip_token_re(item_id)] if JUDGE_SKIP_TEXT_ID_RE.match(item_id) else []
+		if number is not None:
+			patterns.append(re.compile(r"(?<![A-Za-z0-9/])#" + str(number) + r"(?![0-9])"))
+		matchers.append((item_id, number, patterns))
+	if not matchers:
+		return judge_json, dropped
+	kept: list[Any] = []
+	for entry in new_issues:
+		if not isinstance(entry, dict):
+			kept.append(entry)
+			continue
+		title = entry.get("title") if isinstance(entry.get("title"), str) else ""
+		body = entry.get("body") if isinstance(entry.get("body"), str) else ""
+		# Only a re-delivery request is dropped: a cleanup / regression finding
+		# about a skipped item's leftovers ("Remove dead p5a-promo-bandit flag")
+		# is kept. A body match needs a re-delivery cue; a title match also
+		# accepts a plain delivery verb in a title that is not about cleanup
+		# ("Implement p5a-promo-bandit"), so the filter does not hinge on wording.
+		# A cleanup or defect title is kept even when its body explains the
+		# leftover with "never implemented" / "not implemented", unless the
+		# title itself asks for re-delivery ("Re-implement <id>: stub errors").
+		if (
+			JUDGE_SKIP_TITLE_CLEANUP_CUE_RE.search(title) or JUDGE_SKIP_TITLE_DEFECT_CUE_RE.search(title)
+		) and not JUDGE_SKIP_REDELIVERY_CUE_RE.search(title):
+			kept.append(entry)
+			continue
+		body_cue = bool(JUDGE_SKIP_REDELIVERY_CUE_RE.search(f"{title}\n{body}"))
+		title_cue = body_cue or bool(
+			JUDGE_SKIP_TITLE_DELIVERY_CUE_RE.search(title)
+			and not JUDGE_SKIP_TITLE_CLEANUP_CUE_RE.search(title)
+			and not JUDGE_SKIP_TITLE_DEFECT_CUE_RE.search(title)
+		)
+		if not title_cue:
+			kept.append(entry)
+			continue
+		hit = None
+		for item_id, number, patterns in matchers:
+			if any(pattern.search(title) or (body_cue and pattern.search(body)) for pattern in patterns):
+				hit = (item_id, number)
+				break
+		if hit is None:
+			kept.append(entry)
+			continue
+		finding_id = entry.get("id")
+		if not isinstance(finding_id, str) or not JUDGE_SKIP_FINDING_ID_RE.match(finding_id):
+			finding_id = "<invalid>"
+		dropped.append({"item": hit[0], "wave_issue": hit[1], "finding_id": finding_id})
+	if dropped:
+		judge_json = dict(judge_json)
+		judge_json["new_issues"] = kept
+		reverts = judge_json.get("issues_to_revert")
+		# A red CI result is an independent reason to fail: keep `failed`.
+		if (
+			not kept
+			and judge_json.get("status") == "failed"
+			and judge_json.get("ci_status") != "fail"
+			and (reverts is None or (isinstance(reverts, list) and not reverts))
+		):
+			judge_json["status"] = "in_progress"
+	return judge_json, dropped
+
+
+def cmd_judge_filter_skipped(args: argparse.Namespace) -> int:
+	"""Filter judge JSON from stdin; on any error return it unchanged."""
+	judge_json: Any = None
+	try:
+		judge_json = json.loads(sys.stdin.read())
+		skip_items = json.loads(args.skip_json or "[]")
+		filtered, dropped = judge_filter_skipped(judge_json, skip_items)
+	except Exception as exc:  # noqa: BLE001 - fail open: drop nothing
+		print(f"JUDGE_SKIP_NOT_PLANNED_LOOKUP outcome=filter_failed reason={type(exc).__name__}", file=sys.stderr)
+		filtered, dropped = judge_json, []
+	print(json.dumps({"judge_json": filtered, "dropped": dropped}, ensure_ascii=True))
+	return 0
+
+
+# ---------------------------------------------------------------------------
+# Plan drift watch and plan security gate (issue #10944).
+#
+# A plan can change on its plan branch after the orchestrator copied it into
+# wave issues (project #10895: the security fix #10913 landed after wave 1 was
+# filed). orchestrate.yml records the referenced plans' blob SHAs in
+# `state.plan_refs` (build_plan_refs); the poller re-reads the blob SHA once
+# per project per tick and, when it changed, uses the pure helpers below:
+#
+#   plan_section_diff       which `##`/`###` sections changed, and whether the
+#                           change affects implementation
+#   plan_drift_actions      what to do for each wave entry
+#   plan_drift_hold_status  whether a held issue was re-planned against the
+#                           new plan (trusted sync stamp) or released
+#   plan_security_link      which trusted high/critical security-audit
+#                           findings name a dispatched plan PR / branch
+#   plan_security_gate      whether the project-to-main merge must wait
+#
+# All helpers are pure (no GitHub call) and fail safe: unparsable plan text
+# counts as affecting implementation, and the gate holds on open findings.
+# ---------------------------------------------------------------------------
+
+PLAN_DRIFT_IMPL_HEADINGS: tuple[str, ...] = (
+	"approach",
+	"implementation steps",
+	"files & modules",
+	"tests",
+	"constraints",
+)
+PLAN_DRIFT_EXCERPT_CAP = 20000
+PLAN_DRIFT_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+PLAN_DRIFT_PRE_IMPL_LABELS: tuple[str, ...] = ("ai:clarification", "ai:planning", "ai:awaiting-approval", "ai:blocked")
+PLAN_DRIFT_POST_IMPL_LABELS: tuple[str, ...] = ("ai:implementing", "ai:done", "ai:ready-to-merge")
+PLAN_DRIFT_SKIP_STATUSES: frozenset[str] = frozenset({"closed", "skipped"})
+_PLAN_HEADING_RE = re.compile(r"^(#{2,3})[ \t]+(.+?)[ \t]*#*[ \t]*$")
+_PLAN_FENCE_RE = re.compile(r"^\s*(```|~~~)")
+_PLAN_HEADING_PREFIX_RE = re.compile(r"^[\s\d.)(:\-]+")
+_PLAN_PROPOSAL_LINE = "<!-- ai:plan-proposal:v1 -->"
+PLAN_SECURITY_SEVERITY_RANK: dict[str, int] = {"info": 0, "informational": 0, "low": 1, "medium": 2, "moderate": 2, "high": 3, "critical": 4}
+_PLAN_SECURITY_PR_LINE_RE = re.compile(r"^\s*-\s*Pull request:\s*#([0-9]+)\s*$", re.MULTILINE)
+_PLAN_SECURITY_BRANCH_LINE_RE = re.compile(r"^\s*-\s*Integration branch:\s*`([^`\n]+)`\s*$", re.MULTILINE)
+_PLAN_SECURITY_SEVERITY_RE = re.compile(r"^\s*-\s*Severity:\s*`([A-Za-z]+)`", re.MULTILINE)
+
+
+def _plan_sections(text: Any) -> list[tuple[str, str]] | None:
+	"""Split plan markdown on `##`/`###` headings (outside code fences).
+
+	Returns [(heading, raw_body)] in document order, duplicate headings
+	suffixed ` (2)`, ` (3)`...; None when the text has no heading at all.
+	"""
+	if not isinstance(text, str):
+		return None
+	sections: list[tuple[str, list[str]]] = []
+	in_fence = False
+	current: list[str] | None = None
+	for line in text.splitlines():
+		if _PLAN_FENCE_RE.match(line):
+			in_fence = not in_fence
+		match = None if in_fence else _PLAN_HEADING_RE.match(line)
+		if match:
+			current = []
+			sections.append((match.group(2).strip(), current))
+			continue
+		if current is not None:
+			current.append(line)
+	if not sections:
+		return None
+	seen: dict[str, int] = {}
+	result: list[tuple[str, str]] = []
+	for heading, body in sections:
+		count = seen.get(heading, 0) + 1
+		seen[heading] = count
+		key = heading if count == 1 else f"{heading} ({count})"
+		result.append((key, "\n".join(body).strip("\n")))
+	return result
+
+
+def _plan_heading_affects_impl(heading: str) -> bool:
+	cleaned = _PLAN_HEADING_PREFIX_RE.sub("", heading).strip().lower()
+	return any(cleaned.startswith(prefix) for prefix in PLAN_DRIFT_IMPL_HEADINGS)
+
+
+def _plan_normalise(body: str) -> str:
+	return " ".join(body.split())
+
+
+def plan_section_diff(old_text: Any, new_text: Any, *, open_security_finding: bool = False) -> dict[str, Any]:
+	"""Compare two plan texts section by section.
+
+	`affects_impl` is true when a changed, added or removed section heading
+	starts (case-insensitive, after numbering) with one of
+	PLAN_DRIFT_IMPL_HEADINGS (reason `sections`); when a linked high/critical
+	security finding is open (reason `security_finding_open`, issue #10944
+	Q2); or when either text has no heading (reason `unparsed`, fail safe).
+	Otherwise the change is `cosmetic`.
+	"""
+	old_sections = _plan_sections(old_text)
+	new_sections = _plan_sections(new_text)
+	if old_sections is None or new_sections is None:
+		excerpt = new_text if isinstance(new_text, str) else ""
+		return {
+			"changed_sections": [],
+			"affects_impl": True,
+			"reason": "unparsed",
+			"impl_excerpt": excerpt[:PLAN_DRIFT_EXCERPT_CAP],
+		}
+	old_map = dict(old_sections)
+	new_map = dict(new_sections)
+	changed: list[str] = []
+	for heading, body in new_sections:
+		if heading not in old_map or _plan_normalise(old_map[heading]) != _plan_normalise(body):
+			changed.append(heading)
+	for heading, _body in old_sections:
+		if heading not in new_map:
+			changed.append(heading)
+	impl = [heading for heading in changed if _plan_heading_affects_impl(heading)]
+	if impl:
+		reason = "sections"
+		excerpt_headings = impl
+	elif open_security_finding:
+		reason = "security_finding_open"
+		excerpt_headings = changed
+	else:
+		reason = "cosmetic"
+		excerpt_headings = []
+	parts: list[str] = []
+	for heading in excerpt_headings:
+		body = new_map.get(heading)
+		parts.append(f"### {heading}\n{body if body is not None else '(section removed)'}")
+	excerpt = "\n\n".join(parts)
+	return {
+		"changed_sections": changed,
+		"affects_impl": reason != "cosmetic",
+		"reason": reason,
+		"impl_excerpt": excerpt[:PLAN_DRIFT_EXCERPT_CAP],
+	}
+
+
+def _plan_issue_labels(phase_info: Any) -> list[str]:
+	if isinstance(phase_info, dict):
+		labels = phase_info.get("labels")
+		if isinstance(labels, list):
+			return [str(label) for label in labels if isinstance(label, str)]
+	return []
+
+
+def _plan_issue_open_pr(phase_info: Any) -> bool:
+	if not isinstance(phase_info, dict):
+		return False
+	open_pr = phase_info.get("open_pr")
+	return bool(open_pr) and open_pr != "unknown"
+
+
+def plan_drift_actions(
+	state: dict[str, Any],
+	plan_ref_idx: int,
+	new_sha: str,
+	diff_result: dict[str, Any],
+	issue_phases: dict[str, Any],
+) -> dict[str, Any]:
+	"""Return the per-wave-entry actions for one plan change (pure).
+
+	Action kinds: `patch_pending_body` (issue not created yet),
+	`comment_hold` / `comment_only` (unmerged issue), `replan` (issue at
+	ai:awaiting-approval with an implementation-affecting change),
+	`fixup_after_merge` (implementation already started or PR open),
+	`fixup_now` (wave merged). Entries whose `plan_drift_sha` already equals
+	`new_sha` are skipped, so the same change never acts twice.
+	"""
+	if not isinstance(new_sha, str) or not PLAN_DRIFT_SHA_RE.match(new_sha):
+		raise ValueError("new_sha must be a 40-hex blob SHA")
+	affects = bool((diff_result or {}).get("affects_impl"))
+	phases = issue_phases if isinstance(issue_phases, dict) else {}
+	actions: list[dict[str, Any]] = []
+	for wave_idx, wave in enumerate(state.get("waves") or []):
+		if not isinstance(wave, dict):
+			continue
+		for entry in wave.get("issues") or []:
+			if not isinstance(entry, dict):
+				continue
+			local_id = str(entry.get("id") or "")
+			if not local_id or entry.get("plan_drift_sha") == new_sha:
+				continue
+			status = str(entry.get("status") or "")
+			gh_num = entry.get("github_issue")
+			if status in PLAN_DRIFT_SKIP_STATUSES:
+				continue
+			base = {"wave": wave_idx, "id": local_id, "issue": gh_num if isinstance(gh_num, int) else None, "plan_ref_idx": plan_ref_idx}
+			if status == "not_created" or not isinstance(gh_num, int):
+				actions.append({**base, "kinds": ["patch_pending_body"], "hold": False})
+				continue
+			if status == "merged":
+				if affects:
+					actions.append({**base, "kinds": ["fixup_now"], "hold": False})
+				continue
+			info = phases.get(str(gh_num))
+			labels = _plan_issue_labels(info)
+			post_impl = _plan_issue_open_pr(info) or any(label in labels for label in PLAN_DRIFT_POST_IMPL_LABELS)
+			if post_impl:
+				kinds = ["comment_only"] + (["fixup_after_merge"] if affects else [])
+				actions.append({**base, "kinds": kinds, "hold": False, "post_impl": True})
+				continue
+			# An entry still held for an earlier change (plan_drift_sha set and
+			# not yet synced) stays held even when this change is cosmetic, so
+			# the hold moves to the new SHA instead of being dropped while the
+			# older hold marker still blocks auto-approval.
+			prior_drift = entry.get("plan_drift_sha")
+			still_held = bool(prior_drift) and prior_drift != entry.get("plan_synced_sha")
+			if affects or still_held:
+				kinds = ["comment_hold"]
+				if "ai:awaiting-approval" in labels:
+					kinds.append("replan")
+				actions.append({**base, "kinds": kinds, "hold": True})
+			else:
+				actions.append({**base, "kinds": ["comment_only"], "hold": False})
+	return {"new_sha": new_sha, "affects_impl": affects, "actions": actions}
+
+
+def _plan_comment_fields(comment: Any) -> tuple[str, str, int, str] | None:
+	if not isinstance(comment, dict):
+		return None
+	user = comment.get("user") if isinstance(comment.get("user"), dict) else {}
+	author = comment.get("author") if isinstance(comment.get("author"), dict) else {}
+	login = user.get("login") or author.get("login") or comment.get("author_login") or ""
+	created = comment.get("created_at") or comment.get("createdAt") or ""
+	raw_id = comment.get("id") if comment.get("id") is not None else comment.get("databaseId")
+	comment_id = raw_id if isinstance(raw_id, int) and not isinstance(raw_id, bool) else 0
+	body = comment.get("body") if isinstance(comment.get("body"), str) else ""
+	return str(login), str(created), comment_id, body
+
+
+def plan_drift_hold_status(comments: Any, trusted_login: str, sha: str = "") -> dict[str, Any]:
+	"""Decide whether a wave issue is held by a plan drift (pure).
+
+	Only comments by `trusted_login` count. The hold comes from the newest
+	trusted `ai:plan-drift:v1 ... plan_sha=<sha> hold=true` marker (with an
+	empty `sha`, the newest trusted hold marker of any SHA). It is lifted by a
+	trusted plan comment newer than that marker carrying both the plan-proposal
+	marker and `<!-- ai:plan-sync:v1 plan_sha=<sha> -->`, or by a trusted
+	`ai:plan-drift-release:v1` marker for the SHA. `stale_plan` flags a newer
+	trusted plan comment without the matching stamp (planning raced the drift).
+	"""
+	result = {"held": False, "synced": False, "release": False, "stale_plan": False, "sha": "", "reason": "no_marker"}
+	if not trusted_login or not isinstance(comments, list):
+		return result
+	if sha and not PLAN_DRIFT_SHA_RE.match(sha):
+		return result
+	trusted: list[tuple[str, int, str]] = []
+	for comment in comments:
+		fields = _plan_comment_fields(comment)
+		if fields is None or fields[0] != trusted_login:
+			continue
+		trusted.append((fields[1], fields[2], fields[3]))
+	trusted.sort(key=lambda item: (item[0], item[1]))
+	sha_pattern = re.escape(sha) if sha else "[0-9a-f]{40}"
+	marker_re = re.compile(r"<!-- ai:plan-drift:v1 tracking=[0-9]+ issue=[0-9]+ plan_sha=(" + sha_pattern + r") hold=true -->")
+	marker_pos = -1
+	marker_sha = ""
+	for pos, (_created, _cid, body) in enumerate(trusted):
+		match = marker_re.search(body)
+		if match:
+			marker_pos = pos
+			marker_sha = match.group(1)
+	if marker_pos < 0:
+		return result
+	result.update({"held": True, "sha": marker_sha, "reason": "held"})
+	release_line = f"plan_sha={marker_sha} -->"
+	sync_line = f"<!-- ai:plan-sync:v1 plan_sha={marker_sha} -->"
+	for _created, _cid, body in trusted[marker_pos + 1:]:
+		lines = [line.strip() for line in body.splitlines()]
+		if any(line.startswith("<!-- ai:plan-drift-release:v1 ") and line.endswith(release_line) for line in lines):
+			result.update({"held": False, "release": True, "reason": "released"})
+			return result
+		if _PLAN_PROPOSAL_LINE in lines:
+			if sync_line in lines:
+				result.update({"held": False, "synced": True, "stale_plan": False, "reason": "synced"})
+				return result
+			result.update({"stale_plan": True, "reason": "stale_plan"})
+	return result
+
+
+def _plan_ts(value: Any) -> int:
+	parsed = _parse_github_ts(value)
+	return int(parsed.timestamp()) if parsed is not None else 0
+
+
+def plan_security_link(findings: Any, plan_refs: Any, trusted_login: str) -> list[dict[str, Any]]:
+	"""Return the trusted high/critical findings that name a plan ref (pure).
+
+	A finding counts only when it is an issue (not a PR) authored by
+	`trusted_login`, its body starts with `<!-- ai:security-finding:`, it
+	names `- Pull request: #<plan pr>` or `- Integration branch: `<plan
+	branch>``, and its highest `- Severity:` is high or critical.
+	"""
+	if not trusted_login or not isinstance(findings, list) or not isinstance(plan_refs, list):
+		return []
+	prs = {ref.get("pr") for ref in plan_refs if isinstance(ref, dict) and isinstance(ref.get("pr"), int)}
+	branches = {ref.get("branch") for ref in plan_refs if isinstance(ref, dict) and isinstance(ref.get("branch"), str) and ref.get("branch") and ref.get("source") != "default"}
+	linked: list[dict[str, Any]] = []
+	seen: set[int] = set()
+	for item in findings:
+		if not isinstance(item, dict) or "pull_request" in item:
+			continue
+		number = item.get("number")
+		if not isinstance(number, int) or isinstance(number, bool) or number in seen:
+			continue
+		user = item.get("user") if isinstance(item.get("user"), dict) else {}
+		if user.get("login") != trusted_login:
+			continue
+		body = item.get("body") if isinstance(item.get("body"), str) else ""
+		if not body.startswith("<!-- ai:security-finding:"):
+			continue
+		pr_hit = any(int(match) in prs for match in _PLAN_SECURITY_PR_LINE_RE.findall(body))
+		branch_hit = any(match.strip() in branches for match in _PLAN_SECURITY_BRANCH_LINE_RE.findall(body))
+		if not (pr_hit or branch_hit):
+			continue
+		severities = [value.lower() for value in _PLAN_SECURITY_SEVERITY_RE.findall(body)]
+		ranked = [value for value in severities if value in PLAN_SECURITY_SEVERITY_RANK]
+		if not ranked:
+			continue
+		top = max(ranked, key=lambda value: PLAN_SECURITY_SEVERITY_RANK[value])
+		if PLAN_SECURITY_SEVERITY_RANK[top] < PLAN_SECURITY_SEVERITY_RANK["high"]:
+			continue
+		seen.add(number)
+		linked.append({
+			"issue": number,
+			"severity": top,
+			"created_ts": _plan_ts(item.get("created_at")),
+			"state": "closed" if str(item.get("state") or "").lower() == "closed" else "open",
+			"closed_ts": _plan_ts(item.get("closed_at")) if item.get("closed_at") else 0,
+		})
+	linked.sort(key=lambda entry: entry["issue"])
+	return linked
+
+
+def _plan_wave_status_by_issue(state: dict[str, Any]) -> dict[int, str]:
+	statuses: dict[int, str] = {}
+	for wave in state.get("waves") or []:
+		if not isinstance(wave, dict):
+			continue
+		for entry in wave.get("issues") or []:
+			if isinstance(entry, dict) and isinstance(entry.get("github_issue"), int):
+				statuses[entry["github_issue"]] = str(entry.get("status") or "")
+	return statuses
+
+
+def plan_security_gate(state: dict[str, Any]) -> dict[str, Any]:
+	"""Decide whether the project-to-main merge waits on a plan finding (pure).
+
+	Holds while a linked finding is open (`finding_open`), and while any
+	issue of a plan-drift event detected at or after a linked finding was
+	filed (re-plan, fix-up, or fix-up still waiting on its wave PR) has not
+	merged (`fix_not_merged`, issue #10944 Q2).
+	"""
+	# The poller's OPEN findings listing filled every page it reads, so a linked
+	# open finding may be missing from plan_security_findings: hold (fail closed).
+	if state.get("plan_security_findings_truncated") is True:
+		return {"hold": True, "reason": "findings_truncated", "blocking": ["findings_truncated"]}
+	findings = [f for f in (state.get("plan_security_findings") or []) if isinstance(f, dict) and isinstance(f.get("issue"), int)]
+	if not findings:
+		return {"hold": False, "reason": "no_findings", "blocking": []}
+	open_findings = sorted(f["issue"] for f in findings if f.get("state") != "closed")
+	if open_findings:
+		return {"hold": True, "reason": "finding_open", "blocking": [f"finding#{n}" for n in open_findings]}
+	earliest = min(int(f.get("created_ts") or 0) for f in findings)
+	statuses = _plan_wave_status_by_issue(state)
+	blocking: list[str] = []
+	for event in state.get("plan_drift_events") or []:
+		if not isinstance(event, dict) or int(event.get("detected_ts") or 0) < earliest:
+			continue
+		for key in ("replanned_issues", "fixup_issues"):
+			for number in event.get(key) or []:
+				# closed/skipped are terminal (as in PLAN_DRIFT_SKIP_STATUSES and
+				# the deferred fix-up sweep): an issue closed unmerged was a
+				# deliberate decision and must not hold the merge forever.
+				if isinstance(number, int) and statuses.get(number) not in ("merged", *PLAN_DRIFT_SKIP_STATUSES):
+					blocking.append(f"issue#{number}")
+		for pending in event.get("fixup_after_merge") or []:
+			if isinstance(pending, dict) and isinstance(pending.get("orig_issue"), int):
+				blocking.append(f"pending-fixup#{pending['orig_issue']}")
+	blocking = sorted(set(blocking))
+	if blocking:
+		return {"hold": True, "reason": "fix_not_merged", "blocking": blocking}
+	return {"hold": False, "reason": "clear", "blocking": []}
+
+
+def build_plan_refs(meta: Any, default_branch: str, now_ts: int | None = None) -> list[dict[str, Any]]:
+	"""Turn `orchestrate_plan_reference.py --meta-out` entries into `state.plan_refs`.
+
+	Invalid entries are dropped; a non-list input yields [] (project not watched).
+	"""
+	if not isinstance(meta, list):
+		return []
+	ts = int(time.time()) if now_ts is None else int(now_ts)
+	refs: list[dict[str, Any]] = []
+	for item in meta[:3]:
+		if not isinstance(item, dict):
+			continue
+		sha = item.get("blob_sha")
+		path = item.get("path")
+		if not isinstance(sha, str) or not PLAN_DRIFT_SHA_RE.match(sha) or not isinstance(path, str) or not path:
+			continue
+		pr = item.get("pr")
+		refs.append({
+			"path": path,
+			"branch": item.get("branch") if isinstance(item.get("branch"), str) else "",
+			"pr": pr if isinstance(pr, int) and not isinstance(pr, bool) else None,
+			"source": item.get("source") if item.get("source") in ("default", "branch", "pr_head") else "default",
+			"baseline_blob_sha": sha,
+			"last_seen_blob_sha": sha,
+			"last_seen_head_oid": "",
+			"default_branch": default_branch or "",
+			"recorded_ts": ts,
+		})
+	return refs
+
+
+def _plan_read_json_arg(value: str) -> Any:
+	if value == "-":
+		return json.loads(sys.stdin.read() or "null")
+	with open(value, encoding="utf-8") as handle:
+		return json.load(handle)
+
+
+def _plan_read_text_arg(value: str) -> str:
+	with open(value, encoding="utf-8", errors="replace") as handle:
+		return handle.read()
+
+
+def cmd_plan_section_diff(args: argparse.Namespace) -> int:
+	result = plan_section_diff(
+		_plan_read_text_arg(args.old_file),
+		_plan_read_text_arg(args.new_file),
+		open_security_finding=bool(args.open_security_finding),
+	)
+	print(json.dumps(result))
+	return 0
+
+
+def cmd_plan_drift_actions(args: argparse.Namespace) -> int:
+	state = _plan_read_json_arg(args.state)
+	diff_result = _plan_read_json_arg(args.diff_json)
+	phases = _plan_read_json_arg(args.phases_json) if args.phases_json else {}
+	if not isinstance(state, dict):
+		raise ValueError("state must be a JSON object")
+	print(json.dumps(plan_drift_actions(state, args.plan_ref_idx, args.new_sha, diff_result or {}, phases or {})))
+	return 0
+
+
+def cmd_plan_drift_hold_status(args: argparse.Namespace) -> int:
+	print(json.dumps(plan_drift_hold_status(_plan_read_json_arg(args.comments), args.trusted_login, args.sha)))
+	return 0
+
+
+def cmd_plan_security_link(args: argparse.Namespace) -> int:
+	findings = _plan_read_json_arg(args.findings)
+	state = _plan_read_json_arg(args.state)
+	refs = state.get("plan_refs") if isinstance(state, dict) else []
+	print(json.dumps(plan_security_link(findings, refs or [], args.trusted_login)))
+	return 0
+
+
+def cmd_plan_security_gate(args: argparse.Namespace) -> int:
+	state = _plan_read_json_arg(args.state)
+	if not isinstance(state, dict):
+		raise ValueError("state must be a JSON object")
+	print(json.dumps(plan_security_gate(state)))
+	return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
 	parser = argparse.ArgumentParser(description="Orchestrator helper utilities")
 	parser.add_argument(
@@ -5380,6 +6561,12 @@ def build_parser() -> argparse.ArgumentParser:
 	p_unrouted.add_argument("--now", default="")
 	p_unrouted.set_defaults(func=cmd_unrouted_blocked_comments)
 
+	p_late = subparsers.add_parser("plan-late-comments", help="List trusted human comments posted after a plan's comment read (REST comment array on stdin)")
+	p_late_source = p_late.add_mutually_exclusive_group(required=True)
+	p_late_source.add_argument("--snapshot-comments", default="", help="Comment array the plan run read; comments missing from it are late")
+	p_late_source.add_argument("--after", default="", help="ISO timestamp; comments created after it are late")
+	p_late.set_defaults(func=cmd_plan_late_comments)
+
 	p_augment = subparsers.add_parser("augment-files-touched", help="Append affected tests and companions from the pre-push gate module to each issue's files_touched (fail-open)")
 	p_augment.add_argument("--decomposition", required=True)
 	p_augment.add_argument("--repo-root", default=".")
@@ -5391,6 +6578,50 @@ def build_parser() -> argparse.ArgumentParser:
 	p_expected = subparsers.add_parser("render-expected-files", help="Render the advisory Expected files section for a JSON array of paths ('-' reads stdin)")
 	p_expected.add_argument("--paths-json-file", required=True)
 	p_expected.set_defaults(func=cmd_render_expected_files)
+
+	# Issue #11135: judge skip of plan items closed as not planned / superseded.
+	p_judge_skip = subparsers.add_parser("judge-skip-items", help="Print the plan items the project judge must not report (closed as not planned or superseded); fail-open")
+	p_judge_skip.add_argument("--state-file", required=True)
+	p_judge_skip.add_argument("--state-reasons-json", default="{}", help='{"<issue>": "<lowercased stateReason>"}')
+	p_judge_skip.add_argument("--doc-file", action="append", default=[], help="Project body / plan doc to scan (repeatable)")
+	p_judge_skip.add_argument("--plan-checkout", default="", help="Checkout root; `Path: docs/*.md` references in the doc files are read from it (max 3)")
+	p_judge_skip.add_argument("--plan-ref", default="", help="Read the referenced plan docs from this git ref in --plan-checkout (e.g. the default branch) instead of the working tree")
+	p_judge_skip.set_defaults(func=cmd_judge_skip_items)
+
+	p_judge_filter = subparsers.add_parser("judge-filter-skipped", help="Drop judge new_issues naming a skipped plan item (judge JSON on stdin); fail-open")
+	p_judge_filter.add_argument("--skip-json", default="[]")
+	p_judge_filter.set_defaults(func=cmd_judge_filter_skipped)
+
+	# Plan drift watch / plan security gate (issue #10944).
+	p_psd = subparsers.add_parser("plan-section-diff", help="Compare two plan texts by ##/### section (JSON on stdout)")
+	p_psd.add_argument("--old-file", required=True)
+	p_psd.add_argument("--new-file", required=True)
+	p_psd.add_argument("--open-security-finding", action="store_true")
+	p_psd.set_defaults(func=cmd_plan_section_diff)
+
+	p_pda = subparsers.add_parser("plan-drift-actions", help="Per-wave-entry actions for one plan change (JSON on stdout)")
+	p_pda.add_argument("--state", required=True, help="State JSON file ('-' reads stdin)")
+	p_pda.add_argument("--diff-json", required=True, help="plan-section-diff output file")
+	p_pda.add_argument("--phases-json", default="", help="{issue: {labels, open_pr}} file")
+	p_pda.add_argument("--plan-ref-idx", type=int, default=0)
+	p_pda.add_argument("--new-sha", required=True)
+	p_pda.set_defaults(func=cmd_plan_drift_actions)
+
+	p_pdh = subparsers.add_parser("plan-drift-hold-status", help="Plan drift hold status of one issue from its comments (JSON on stdout)")
+	p_pdh.add_argument("--comments", required=True, help="Comments JSON file ('-' reads stdin)")
+	p_pdh.add_argument("--trusted-login", required=True)
+	p_pdh.add_argument("--sha", default="")
+	p_pdh.set_defaults(func=cmd_plan_drift_hold_status)
+
+	p_psl = subparsers.add_parser("plan-security-link", help="Trusted high/critical findings naming a plan ref (JSON on stdout)")
+	p_psl.add_argument("--findings", required=True, help="REST issues JSON file ('-' reads stdin)")
+	p_psl.add_argument("--state", required=True)
+	p_psl.add_argument("--trusted-login", required=True)
+	p_psl.set_defaults(func=cmd_plan_security_link)
+
+	p_psg = subparsers.add_parser("plan-security-gate", help="Whether the final merge waits on a plan security finding (JSON on stdout)")
+	p_psg.add_argument("--state", required=True, help="State JSON file ('-' reads stdin)")
+	p_psg.set_defaults(func=cmd_plan_security_gate)
 
 	return parser
 

@@ -15,8 +15,10 @@ The step fetches a 200-commit window of HEAD and main plus the base (or push
 before) commit, unshallows those two refs when the merge-base is deeper, and
 fails the job with `::error::` when a needed commit cannot be fetched.
 
-The static tests pin the layout; the behaviour tests run the shipped shell
-against a local bare origin that mimics an actions/checkout depth-1 clone.
+The step body lives in scripts/ci_shallow_fetch_base.sh (#11186); each of the
+three steps runs it with a one-line `run:`. The static tests pin the layout;
+the behaviour tests run the shipped script against a local bare origin that
+mimics an actions/checkout depth-1 clone.
 """
 
 from __future__ import annotations
@@ -31,6 +33,9 @@ import yaml
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CI_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci.yml"
+# #11186: the fetch body moved out of ci.yml into this script.
+FETCH_SCRIPT = REPO_ROOT / "scripts" / "ci_shallow_fetch_base.sh"
+FETCH_STEP_RUN = "bash scripts/ci_shallow_fetch_base.sh"
 SHALLOW_JOBS = {
 	"tests-hooks-and-orchestrator": "Fetch base commits for the shallow checkout (hooks and orchestrator)",
 	"tests-release-and-log-analysis": "Fetch base commits for the shallow checkout (release and log analysis)",
@@ -51,9 +56,7 @@ def _jobs() -> dict:
 
 
 def _fetch_body() -> str:
-	jobs = _jobs()
-	job_id, step_name = next(iter(SHALLOW_JOBS.items()))
-	return next(step for step in jobs[job_id]["steps"] if step.get("name") == step_name)["run"]
+	return FETCH_SCRIPT.read_text(encoding="utf-8")
 
 MERGE_REF_CHECK_STEP = "Verify the final-CI merge ref is current"
 
@@ -82,7 +85,8 @@ def test_fetch_step_follows_checkout_before_any_base_reader(job_id: str) -> None
 	assert fetch["name"] == SHALLOW_JOBS[job_id]
 	assert "if" not in fetch
 	assert fetch["env"] == FETCH_STEP_ENV
-	assert "${{" not in fetch["run"]
+	assert fetch["run"].strip() == FETCH_STEP_RUN
+	assert "${{" not in _fetch_body()
 	for index, step in enumerate(steps):
 		reads_base = str(step.get("name", "")).startswith("Prepare template-only PR live copies") or "CLAUDE_PARITY_PR_BASE_SHA" in (step.get("env") or {})
 		if reads_base:
@@ -91,9 +95,9 @@ def test_fetch_step_follows_checkout_before_any_base_reader(job_id: str) -> None
 
 def test_fetch_bodies_are_identical_and_fetch_what_the_readers_need() -> None:
 	jobs = _jobs()
-	bodies = {next(step for step in jobs[job_id]["steps"] if step.get("name") == name)["run"] for job_id, name in SHALLOW_JOBS.items()}
-	assert len(bodies) == 1
-	body = bodies.pop()
+	runs = {next(step for step in jobs[job_id]["steps"] if step.get("name") == name)["run"].strip() for job_id, name in SHALLOW_JOBS.items()}
+	assert runs == {FETCH_STEP_RUN}
+	body = _fetch_body()
 	for fragment in (
 		"set -euo pipefail",
 		"--depth=200",
@@ -198,7 +202,7 @@ def _run(work: Path, origin: dict, *, event: str, ref: str, sha: str, pr_base: s
 		"SHALLOW_FETCH_RETRY_DELAY_SECONDS": "0",
 	})
 	env.update(extra_env or {})
-	return subprocess.run(["bash", "-c", _fetch_body()], cwd=work, env=env, capture_output=True, text=True, check=False)
+	return subprocess.run(["bash", str(FETCH_SCRIPT)], cwd=work, env=env, capture_output=True, text=True, check=False)
 
 
 def _final_ci_env(tmp_path: Path, base_ref_output: str, gh_exit: int = 0) -> dict:

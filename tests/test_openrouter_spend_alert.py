@@ -29,6 +29,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = REPO_ROOT / "scripts" / "openrouter_spend_alert.py"
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "orchestrate_poll.yml"
 TEMPLATE = REPO_ROOT / "workflow-templates" / "ai-orchestrate-poll.yml"
+INTERNAL_POLL = REPO_ROOT / ".github" / "workflows" / "internal-orchestrate-poll.yml"
 GATE = "github.repository == 'shubhodeep1/coding-workflows'"
 SECRET = "sk-or-mgmt-TESTSECRET-0123456789"
 LABEL = "sk-or-v1-abc...LABELXYZ"
@@ -829,9 +830,20 @@ def test_orchestrate_poll_wiring():
 
 
 @pytest.mark.skipif(yaml is None, reason="PyYAML unavailable")
-def test_template_forwards_optional_secret():
+def test_template_does_not_forward_mgmt_key():
+	# The key is used only in coding-workflows (#10829), which gets it via `secrets: inherit`;
+	# forwarding it from the consumer template broke consumer secret allow-list guards (Refs #11265).
 	template = yaml.safe_load(TEMPLATE.read_text(encoding="utf-8"))
-	assert template["jobs"]["poll"]["secrets"]["OPENROUTER_MGMT_KEY"] == "${{ secrets.OPENROUTER_MGMT_KEY }}"
+	secrets = template["jobs"]["poll"]["secrets"]
+	assert "OPENROUTER_MGMT_KEY" not in secrets
+	assert secrets == {
+		"GH_PAT": "${{ secrets.GH_PAT }}",
+		"OPENROUTER_API_KEY": "${{ secrets.OPENROUTER_API_KEY }}",
+		"TG_BOT_SECRET": "${{ secrets.TG_BOT_SECRET }}",
+		"AI_COMMENT_SIGNING_SECRET": "${{ secrets.AI_COMMENT_SIGNING_SECRET }}",
+	}
+	internal = yaml.safe_load(INTERNAL_POLL.read_text(encoding="utf-8"))
+	assert internal["jobs"]["poll"]["secrets"] == "inherit"
 
 
 def test_slot_date_matches_cache_key_format(env, monkeypatch):

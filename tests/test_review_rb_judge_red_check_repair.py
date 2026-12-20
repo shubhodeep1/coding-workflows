@@ -105,6 +105,14 @@ with open(os.environ["FAKE_GH_LOG"], "a") as log:
 if args[:2] == ["api", "user"]:
 	print(os.environ.get("FAKE_GH_LOGIN", "workflow-pat-user"))
 	sys.exit(0)
+if len(args) > 1 and args[0] == "api" and "/actions/jobs/" in args[1] and args[1].endswith("/logs"):
+	if os.environ.get("FAKE_GH_JOB_LOG_FAIL") == "1":
+		sys.exit(1)
+	sys.stdout.write(os.environ.get("FAKE_GH_JOB_LOG_" + args[1].split("/actions/jobs/")[1].split("/")[0], ""))
+	sys.exit(0)
+if args[:3] == ["api", "-X", "GET"] and len(args) > 3 and "/actions/runs/" in args[3] and args[3].endswith("/jobs"):
+	print(os.environ.get("FAKE_GH_RUN_JOBS", '{"jobs": []}'))
+	sys.exit(0)
 if len(args) > 1 and args[0] == "api" and "/actions/runs/" in args[1] and "/jobs" in args[1]:
 	if os.environ.get("FAKE_GH_JOBS_FAIL") == "1":
 		sys.exit(1)
@@ -180,6 +188,7 @@ def _run(tmp_path: Path, *, comments: list | None = None, tail: str = "", snapsh
 	(support / "review_freshness_ci_failed.sh").write_text(DISPATCH_STUB, encoding="utf-8")
 	if heal:
 		shutil.copy(REPO_ROOT / "scripts" / "workflow_failure_heal.py", support / "workflow_failure_heal.py")
+	shutil.copy(REPO_ROOT / "scripts" / "ci_cancelled_rerun.py", support / "ci_cancelled_rerun.py")
 	snapshot_file = run_dir / "pr_check_runs_context.txt"
 	if snapshot is not None:
 		snapshot_file.write_text(snapshot, encoding="utf-8")
@@ -191,7 +200,7 @@ def _run(tmp_path: Path, *, comments: list | None = None, tail: str = "", snapsh
 		RB_JUDGED_HEAD_SHA=JUDGED, PR_COMMENTS=json.dumps(comments or []), ISSUE_NUMBERS="9669", RB_JUDGE_COMMENTS_INCOMPLETE="false",
 		GITHUB_OUTPUT=str(paths["github_output"]), FAKE_GH_LOG=str(paths["gh_calls.log"]), FAKE_POSTS=str(paths["posts.txt"]),
 		FAKE_DISPATCH_LOG=str(paths["dispatch.log"]), FAKE_GH_JOBS=json.dumps(JOBS))
-	for key in ("RB_JUDGE_RED_CHECK_REPAIR_ENABLED", "FINAL_CI_REPAIR_ENABLED"):
+	for key in ("RB_JUDGE_RED_CHECK_REPAIR_ENABLED", "FINAL_CI_REPAIR_ENABLED", "RB_JUDGE_BASE_SYNC_ENABLED", "MERGE_BASE_FRESHNESS_ENABLED"):
 		env.pop(key, None)
 	env.update(env_overrides)
 	script = "set -euo pipefail\n" + STUBS + _block() + "\n" + tail
@@ -612,7 +621,7 @@ def test_exhaustion_comment_skips_the_red_check_outcomes() -> None:
 	raw = WORKFLOW.read_text(encoding="utf-8")
 	step = raw[raw.index("      - name: Post review-blocked comment on PR (autofix exhaustion)\n"):]
 	step = step[:step.index("        env:\n")]
-	assert "!contains(fromJSON('[\"final_ci_repair_requested\",\"final_ci_handover\",\"final_ci_handover_posted\"]'), steps.rb_judge.outputs.judge_skip_reason)" in step
+	assert "!contains(fromJSON('[\"final_ci_repair_requested\",\"final_ci_handover\",\"final_ci_handover_posted\",\"base_synced\"]'), steps.rb_judge.outputs.judge_skip_reason)" in step
 
 
 def test_merge_with_followup_logs_the_switch_off() -> None:
@@ -637,6 +646,261 @@ def test_ten_verbose_jobs_fit_the_prompt_embed_cap(tmp_path: Path) -> None:
 	assert len(section.encode("utf-8")) < 12000, len(section.encode("utf-8"))
 	assert "job[10]: job 9 (conclusion: failure)" in section and "job[10].failing_tests:" in section
 	assert section.count("##[error]Process completed") == 10
+
+
+# ---------------------------------------------------------------------------
+# Base sync before the hand-over (issue #11000; PR #10850)
+# ---------------------------------------------------------------------------
+
+
+BASE_SYNC_STUBS = r"""
+_pr_base_freshness()
+{
+  echo "freshness pr=$1 head=$2 base=$3 repo=${PR_CHECKS_REPOSITORY:-}" >> "${FAKE_FRESHNESS_LOG}"
+  PR_BASE_FRESHNESS_HEAD_SHA="$2"
+  PR_BASE_FRESHNESS_OUTCOME="${FAKE_FRESHNESS_OUTCOME:-clean}"
+  PR_BASE_FRESHNESS_LAST_REASON="${FAKE_FRESHNESS_REASON:-no_shared_paths}"
+  PR_BASE_FRESHNESS_BEHIND_BY="${FAKE_BEHIND_BY-14}"
+  PR_BASE_FRESHNESS_BASE_REF="main"
+  PR_BASE_FRESHNESS_BASE_PATHS="$(printf '%b' "${FAKE_BASE_PATHS:-}")"
+  echo "${PR_BASE_FRESHNESS_OUTCOME}"
+}
+_pr_base_sync_for_fresh_ci()
+{
+  echo "sync pr=$1 head=$2 repo=${PR_CHECKS_REPOSITORY:-}" >> "${FAKE_FRESHNESS_LOG}"
+  [ "${FAKE_SYNC_REFUSE:-0}" != "1" ]
+}
+"""
+
+REPLAY_LOG = (
+	"2026-12-09T06:30:00.1234567Z ============ short test summary info ============\n"
+	"2026-12-09T06:30:00.1234567Z FAILED tests/test_heal_isolated_editor.py::test_implement_workflow_maps_exit_43_to_repro_not_fixed"
+	" - AssertionError: assert 482042 < 480000\n"
+	"2026-12-09T06:30:00.1234567Z ##[error]Process completed with exit code 1.\n"
+)
+
+
+def _base_sync(tmp_path: Path, *, comments: list | None = None, blocking: str = "", stubs: bool = True,
+		snapshot: str | None = SNAPSHOT, **env: str) -> tuple[dict, list[str]]:
+	log = tmp_path / f"freshness{len(list(tmp_path.glob('freshness*')))}.log"
+	log.write_text("", encoding="utf-8")
+	tail = (BASE_SYNC_STUBS if stubs else "") + blocking + _route()
+	run = _run(tmp_path, comments=comments, snapshot=snapshot, tail=tail, FAKE_FRESHNESS_LOG=str(log), **env)
+	assert run["result"].returncode == 0, run["result"].stderr
+	return run, log.read_text(encoding="utf-8").splitlines()
+
+
+def _blocking(names: list[str], jobs: list[str], runs: list[str]) -> str:
+	def quote(lines: list[str]) -> str:
+		return "$'" + "\\n".join(lines) + "'"
+	return (f"PR_CHECKS_LAST_BLOCKING_NAMES={quote(names)}\nPR_CHECKS_LAST_BLOCKING_JOB_IDS={quote(jobs)}\n"
+		f"PR_CHECKS_LAST_BLOCKING_RUN_IDS={quote(runs)}\n")
+
+
+REPLAY_BLOCKING = _blocking(
+	["tests-system-python (29):failure", "tests-heal-plan-and-validation:failure", "lint:failure"],
+	["901:failure", "902:failure", "903:failure"],
+	["48232790613:failure", "48232790613:failure", "48232790613:failure"])
+
+
+def _log_reads(run: dict) -> list[str]:
+	return [call[1] for call in run["calls"] if call[0] == "api" and len(call) > 1 and call[1].endswith("/logs")]
+
+
+def _assert_synced(run: dict, sync: list[str], reason: str = "head_cap") -> str:
+	assert _status(run) == "base_synced", run["result"].stdout + run["result"].stderr
+	assert f"sync pr=42 head={JUDGED} repo=o/r" in sync
+	assert len(run["posts"]) == 1
+	post = run["posts"][0]
+	assert post.rstrip().endswith(f"<!-- ai:rb-judge-base-sync:v1 pr=42 head={JUDGED} -->")
+	assert "ai:final-ci-handover" not in post and "14 commit(s) behind `main`" in post
+	assert _label_calls(run) == [] and run["dispatches"] == []
+	assert f"outcome=base_synced mode=merge behind_by=14 reason={reason}" in run["result"].stdout
+	assert "marker=posted" in run["result"].stdout
+	return post
+
+
+def test_base_sync_updates_a_behind_branch_instead_of_handing_over(tmp_path: Path) -> None:
+	run, sync = _base_sync(tmp_path, comments=[_repair_comment(JUDGED)],
+		FAKE_BASE_PATHS="scripts/other.sh\\ntests/test_x.py")
+	post = _assert_synced(run, sync)
+	# Tier 0: the snapshot's failing test names it; no job log is read.
+	assert _log_reads(run) == []
+	assert "`tests/test_x.py`" in post and "AssertionError" not in post
+	assert "tests_found=1" in run["result"].stdout
+
+
+def test_base_sync_replays_pr_10850(tmp_path: Path) -> None:
+	run, sync = _base_sync(tmp_path, comments=[_repair_comment(JUDGED)], snapshot=None, blocking=REPLAY_BLOCKING,
+		FAKE_BASE_PATHS=".github/workflows/implement.yml\\ntests/test_heal_isolated_editor.py\\nscripts/x.sh",
+		FAKE_GH_JOB_LOG_901=REPLAY_LOG)
+	post = _assert_synced(run, sync)
+	assert "`tests/test_heal_isolated_editor.py`" in post and "482042" not in post
+	reads = _log_reads(run)
+	# The lint roll-up's log is never read; at most 3 logs.
+	assert reads == ["repos/o/r/actions/jobs/901/logs", "repos/o/r/actions/jobs/902/logs"], reads
+	assert "FAILING_TEST_FILES jobs=2 unreadable=0 files=1" in run["result"].stderr
+
+
+def test_base_sync_each_used_up_repair_reason(tmp_path: Path) -> None:
+	cases = {
+		"pr_cap": [_repair_comment(OTHER, REPAIRED), _repair_comment(REPAIRED, "d" * 40)],
+		"head_requested": [{"author": "github-actions[bot]", "body": f"x\n<!-- ai:final-ci-repair-request:v1 pr=42 head={JUDGED} -->"}],
+	}
+	for reason, comments in cases.items():
+		run, sync = _base_sync(tmp_path, comments=comments, FAKE_BASE_PATHS="tests/test_x.py")
+		_assert_synced(run, sync, reason)
+
+
+def test_base_sync_truncated_base_list_counts_as_overlap(tmp_path: Path) -> None:
+	run, sync = _base_sync(tmp_path, comments=[_repair_comment(JUDGED)], snapshot=None,
+		FAKE_FRESHNESS_OUTCOME="overlap", FAKE_FRESHNESS_REASON="base_diff_truncated", FAKE_BASE_PATHS="__truncated__")
+	post = _assert_synced(run, sync)
+	assert "300+ files" in post and _log_reads(run) == []
+
+
+def _assert_handed_over(run: dict, sync: list[str], skip: str) -> None:
+	assert _status(run) == "final_ci_handover", run["result"].stdout + run["result"].stderr
+	assert f"outcome=base_sync_skipped mode=merge reason={skip}" in run["result"].stdout, run["result"].stdout
+	assert not any(line.startswith("sync ") for line in sync) or skip == "sync_refused"
+	assert len(run["posts"]) == 1 and "ai:final-ci-handover:v1" in run["posts"][0]
+	assert all("ai:needs-human" in call for call in _label_calls(run)) and _label_calls(run)
+	assert "outcome=handover mode=merge reason=head_cap" in run["result"].stdout
+
+
+def test_base_sync_not_behind_hands_over(tmp_path: Path) -> None:
+	run, sync = _base_sync(tmp_path, comments=[_repair_comment(JUDGED)], FAKE_FRESHNESS_OUTCOME="fresh", FAKE_BEHIND_BY="0",
+		FAKE_BASE_PATHS="tests/test_x.py")
+	_assert_handed_over(run, sync, "not_behind")
+
+
+def test_base_sync_without_overlap_hands_over(tmp_path: Path) -> None:
+	# The base changed no test file: no log is read.
+	run, sync = _base_sync(tmp_path, comments=[_repair_comment(JUDGED)], FAKE_BASE_PATHS="scripts/x.sh\\nREADME.md",
+		blocking=REPLAY_BLOCKING, FAKE_GH_JOB_LOG_901=REPLAY_LOG)
+	_assert_handed_over(run, sync, "no_base_overlap")
+	assert "tests_found=0" in run["result"].stdout and _log_reads(run) == []
+	# The base changed other tests than the failing ones.
+	run, sync = _base_sync(tmp_path, comments=[_repair_comment(JUDGED)], FAKE_BASE_PATHS="tests/test_other.py",
+		blocking=REPLAY_BLOCKING, FAKE_GH_JOB_LOG_901=REPLAY_LOG)
+	_assert_handed_over(run, sync, "no_base_overlap")
+	assert "tests_found=2" in run["result"].stdout
+
+
+def test_base_sync_roll_up_only_failure_hands_over(tmp_path: Path) -> None:
+	blocking = _blocking(["lint:failure"], ["903:failure"], ["500:failure"])
+	run_jobs = json.dumps({"jobs": [
+		{"id": 903, "name": "lint", "conclusion": "failure"},
+		{"id": 904, "name": "tests (1)", "conclusion": "success"},
+	]})
+	run, sync = _base_sync(tmp_path, comments=[_repair_comment(JUDGED)], snapshot=None, blocking=blocking,
+		FAKE_BASE_PATHS="tests/test_heal_isolated_editor.py", FAKE_GH_RUN_JOBS=run_jobs, FAKE_GH_JOB_LOG_903=REPLAY_LOG)
+	_assert_handed_over(run, sync, "no_base_overlap")
+	assert "tests_found=0" in run["result"].stdout and _log_reads(run) == []
+	listings = [call for call in run["calls"] if call[:3] == ["api", "-X", "GET"]]
+	assert len(listings) == 1 and listings[0][3] == "repos/o/r/actions/runs/500/jobs"
+
+
+def test_base_sync_run_id_fallback_reads_failed_test_jobs(tmp_path: Path) -> None:
+	blocking = _blocking(["lint:failure"], ["none:failure"], ["500:failure"])
+	run_jobs = json.dumps({"jobs": [
+		{"id": 903, "name": "lint", "conclusion": "failure"},
+		{"id": 905, "name": "tests-system-python (29)", "conclusion": "failure"},
+	]})
+	run, sync = _base_sync(tmp_path, comments=[_repair_comment(JUDGED)], snapshot=None, blocking=blocking,
+		FAKE_BASE_PATHS="tests/test_heal_isolated_editor.py", FAKE_GH_RUN_JOBS=run_jobs, FAKE_GH_JOB_LOG_905=REPLAY_LOG)
+	_assert_synced(run, sync)
+	assert _log_reads(run) == ["repos/o/r/actions/jobs/905/logs"]
+
+
+def test_base_sync_caps_hand_over(tmp_path: Path) -> None:
+	def marker(head: str, author: str = "github-actions[bot]") -> dict:
+		return {"author": author, "body": f"x\n<!-- ai:rb-judge-base-sync:v1 pr=42 head={head} -->"}
+	for comments in ([marker(JUDGED)], [marker(OTHER), marker(REPAIRED)], [marker(JUDGED, "workflow-pat-user")]):
+		run, sync = _base_sync(tmp_path, comments=[_repair_comment(JUDGED)] + comments, FAKE_BASE_PATHS="tests/test_x.py")
+		_assert_handed_over(run, sync, "cap")
+		assert sync == []
+	# A marker by another author does not use up the caps.
+	run, sync = _base_sync(tmp_path, comments=[_repair_comment(JUDGED), marker(JUDGED, "mallory"), marker(OTHER, "mallory")],
+		FAKE_BASE_PATHS="tests/test_x.py")
+	_assert_synced(run, sync)
+	assert ["api", "user", "--jq", '.login // ""'] in run["calls"]
+	# One earlier sync on another head leaves room for one more.
+	run, sync = _base_sync(tmp_path, comments=[_repair_comment(JUDGED), marker(OTHER)], FAKE_BASE_PATHS="tests/test_x.py")
+	_assert_synced(run, sync)
+
+
+def test_base_sync_refused_update_hands_over(tmp_path: Path) -> None:
+	run, sync = _base_sync(tmp_path, comments=[_repair_comment(JUDGED)], FAKE_BASE_PATHS="tests/test_x.py", FAKE_SYNC_REFUSE="1")
+	_assert_handed_over(run, sync, "sync_refused")
+	assert f"sync pr=42 head={JUDGED} repo=o/r" in sync
+
+
+def test_base_sync_marker_post_failure_keeps_base_synced(tmp_path: Path) -> None:
+	# The branch is already updated: a failed marker post (after one retry)
+	# warns and logs marker=failed, but never hands the PR over.
+	run, sync = _base_sync(tmp_path, comments=[_repair_comment(JUDGED)], FAKE_BASE_PATHS="tests/test_x.py", FAKE_POST_FAIL="1")
+	assert _status(run) == "base_synced", run["result"].stdout + run["result"].stderr
+	assert f"sync pr=42 head={JUDGED} repo=o/r" in sync
+	assert run["posts"] == [] and _label_calls(run) == []
+	assert "marker=failed" in run["result"].stdout and "could not post the base-sync marker" in run["result"].stdout
+
+
+def test_base_sync_switches_and_unknown_freshness_hand_over(tmp_path: Path) -> None:
+	for env, skip in (({"RB_JUDGE_BASE_SYNC_ENABLED": "false"}, "disabled"),
+			({"RB_JUDGE_BASE_SYNC_ENABLED": "maybe"}, "disabled"),
+			({"MERGE_BASE_FRESHNESS_ENABLED": "false"}, "disabled"),
+			({"FAKE_FRESHNESS_OUTCOME": "unknown", "FAKE_FRESHNESS_REASON": "compare_failed"}, "freshness_unknown")):
+		run, sync = _base_sync(tmp_path, comments=[_repair_comment(JUDGED)], FAKE_BASE_PATHS="tests/test_x.py", **env)
+		_assert_handed_over(run, sync, skip)
+	# Without pr_checks_lib.sh loaded (the existing harness) the hand-over is unchanged.
+	run, sync = _base_sync(tmp_path, comments=[_repair_comment(JUDGED)], stubs=False)
+	_assert_handed_over(run, sync, "disabled")
+	assert "detail=library_unavailable" in run["result"].stdout
+	# repair_disabled never base-syncs.
+	run, sync = _base_sync(tmp_path, FINAL_CI_REPAIR_ENABLED="false", FAKE_BASE_PATHS="tests/test_x.py")
+	assert _status(run) == "final_ci_handover" and sync == [] and "base_sync" not in run["result"].stdout
+
+
+def test_base_sync_reuses_the_merge_gate_freshness_for_this_head(tmp_path: Path) -> None:
+	reuse = (f'PR_BASE_FRESHNESS_HEAD_SHA="{JUDGED}"; PR_BASE_FRESHNESS_OUTCOME="clean"; PR_BASE_FRESHNESS_BEHIND_BY=14; '
+		'PR_BASE_FRESHNESS_BASE_REF="main"; PR_BASE_FRESHNESS_BASE_PATHS="tests/test_x.py"\n')
+	run, sync = _base_sync(tmp_path, comments=[_repair_comment(JUDGED)], blocking=reuse)
+	_assert_synced(run, sync)
+	assert not any(line.startswith("freshness ") for line in sync)
+
+
+def test_base_sync_recomputes_freshness_after_a_checks_wait(tmp_path: Path) -> None:
+	# The merge gate's pre-wait result (not behind) is stale once the checks wait slept.
+	stale = (f'PR_BASE_FRESHNESS_HEAD_SHA="{JUDGED}"; PR_BASE_FRESHNESS_OUTCOME="fresh"; PR_BASE_FRESHNESS_BEHIND_BY=0; '
+		'PR_BASE_FRESHNESS_BASE_REF="main"; PR_BASE_FRESHNESS_BASE_PATHS=""; PR_CHECKS_WAIT_WAITED_S=120\n')
+	run, sync = _base_sync(tmp_path, comments=[_repair_comment(JUDGED)], blocking=stale, FAKE_BASE_PATHS="tests/test_x.py")
+	_assert_synced(run, sync)
+	assert any(line.startswith(f"freshness pr=42 head={JUDGED}") for line in sync), sync
+
+
+def test_base_sync_wiring_alert_and_aggregates() -> None:
+	raw = WORKFLOW.read_text(encoding="utf-8")
+	judge = raw[raw.index("      - name: Review-blocked judge decision\n"):]
+	judge = judge[:judge.index("        run: |\n")]
+	assert "RB_JUDGE_BASE_SYNC_ENABLED: ${{ vars.RB_JUDGE_BASE_SYNC_ENABLED || 'true' }}" in judge
+	assert len(WORKFLOW.read_bytes()) < 480_000
+	alert = _alert_text(raw)
+	synced = alert[alert.index('elif [ "${JUDGE_MERGE_STATUS}" = "base_synced" ]; then'):]
+	assert 'JUDGE_ALERT_LEVEL="DEBUG"' in synced[:500]
+	skipped = alert[alert.index("    base_synced)\n"):]
+	assert 'JUDGE_ALERT_LEVEL="DEBUG" ;;' in skipped[:500]
+	text = SCRIPT.read_text(encoding="utf-8")
+	assert "final_ci_repair_requested|final_ci_handover|final_ci_handover_posted|base_synced)" in text
+	import importlib.util
+
+	spec = importlib.util.spec_from_file_location("_rb_base_sync_ci_cancelled_rerun", REPO_ROOT / "scripts" / "ci_cancelled_rerun.py")
+	assert spec and spec.loader
+	ci_cancelled_rerun = importlib.util.module_from_spec(spec)
+	spec.loader.exec_module(ci_cancelled_rerun)
+	aggregates = re.search(r'^RB_JUDGE_BASE_SYNC_AGGREGATE_JOBS="([^"]*)"', text, re.MULTILINE)
+	assert aggregates and tuple(aggregates.group(1).split()) == ci_cancelled_rerun.INHERITED_AGGREGATE_JOBS
+	assert "| `RB_JUDGE_BASE_SYNC_ENABLED` | No | `true` |" in README.read_text(encoding="utf-8")
 
 
 # ---------------------------------------------------------------------------

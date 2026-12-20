@@ -46,6 +46,11 @@ if args[:1] == ["api"]:
 if args[:2] == ["pr", "create"]:
 	print("https://github.com/o/r/pull/9001")
 	sys.exit(0)
+if args[:2] == ["pr", "close"]:
+	if os.environ.get("GH_STUB_CLOSE_FAIL") == "1":
+		sys.stderr.write("HTTP 502\n")
+		sys.exit(1)
+	sys.exit(0)
 sys.exit(0)
 """
 
@@ -77,7 +82,7 @@ def _step_body() -> str:
 	raise AssertionError(f"step {STEP_NAME!r} not found")
 
 
-def _setup(tmp: Path, *, existing_has_tip: bool) -> Path:
+def _setup(tmp: Path, *, existing_has_tip: bool, resolved_branch: bool = False, merge_branch: bool = False) -> Path:
 	origin = tmp / "origin.git"
 	subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], env=_env(), check=True)
 	work = tmp / "work"
@@ -92,17 +97,33 @@ def _setup(tmp: Path, *, existing_has_tip: bool) -> Path:
 	_git(work, "commit", "-qm", "stable fix 1")
 	# The earlier run's fallback branch, cut from stable at that time.
 	_git(work, "branch", "auto/forward-merge-stable-100-1")
+	branches = ["main", "stable", "auto/forward-merge-stable-100-1"]
+	if resolved_branch:
+		# An older fallback branch where someone pushed a resolution commit,
+		# so its head is not an ancestor of the new stable tip.
+		_git(work, "checkout", "-qb", "auto/forward-merge-stable-150-1")
+		(work / "f").write_text("resolved\n", encoding="utf-8")
+		_git(work, "commit", "-qam", "resolve conflict")
+		_git(work, "checkout", "-q", "stable")
+		branches.append("auto/forward-merge-stable-150-1")
+	if merge_branch:
+		# An older branch-protection fallback branch: the step's own merge of
+		# main and the stable of that time, never an ancestor of a newer tip.
+		_git(work, "checkout", "-q", "-B", "auto/forward-merge-stable-160-1", "main")
+		_git(work, "merge", "-q", "--no-ff", "-m", "chore: forward-merge stable into main", "stable")
+		_git(work, "checkout", "-q", "stable")
+		branches.append("auto/forward-merge-stable-160-1")
 	if not existing_has_tip:
 		(work / "g").write_text("fix 2\n", encoding="utf-8")
 		_git(work, "commit", "-qam", "stable fix 2")
-	_git(work, "push", "-q", str(origin), "main", "stable", "auto/forward-merge-stable-100-1")
+	_git(work, "push", "-q", str(origin), *branches)
 	checkout = tmp / "checkout"
 	subprocess.run(["git", "clone", "-q", "-b", "main", str(origin), str(checkout)], env=_env(), check=True)
 	_git(checkout, "fetch", "-q", "origin", "stable", "main")
 	return checkout
 
 
-def _run(checkout: Path, tmp: Path, *, pulls: list[dict], api_fail: bool = False) -> tuple[subprocess.CompletedProcess[str], list[list[str]], dict[str, str]]:
+def _run(checkout: Path, tmp: Path, *, pulls: list[dict], api_fail: bool = False, close_fail: bool = False, extra_env: dict[str, str] | None = None) -> tuple[subprocess.CompletedProcess[str], list[list[str]], dict[str, str]]:
 	bin_dir = tmp / "bin"
 	bin_dir.mkdir()
 	gh = bin_dir / "gh"
@@ -119,6 +140,7 @@ def _run(checkout: Path, tmp: Path, *, pulls: list[dict], api_fail: bool = False
 			"GH_CALL_LOG": str(call_log),
 			"GH_STUB_PULLS": json.dumps(pulls),
 			"GH_STUB_API_FAIL": "1" if api_fail else "0",
+			"GH_STUB_CLOSE_FAIL": "1" if close_fail else "0",
 			"GITHUB_OUTPUT": str(output),
 			"GITHUB_REPOSITORY": "o/r",
 			"GITHUB_RUN_ID": "200",
@@ -128,6 +150,7 @@ def _run(checkout: Path, tmp: Path, *, pulls: list[dict], api_fail: bool = False
 			"CONFLICT_FILES": "f",
 		}
 	)
+	env.update(extra_env or {})
 	proc = subprocess.run(["bash", "-e", "-c", _step_body()], cwd=checkout, env=env, text=True, capture_output=True, timeout=120, check=False)
 	calls = [json.loads(line) for line in call_log.read_text(encoding="utf-8").splitlines() if line.strip()]
 	outputs = dict(line.split("=", 1) for line in output.read_text(encoding="utf-8").splitlines() if "=" in line)
@@ -136,6 +159,10 @@ def _run(checkout: Path, tmp: Path, *, pulls: list[dict], api_fail: bool = False
 
 def _open_pr(number: int, ref: str, repo: str = "o/r") -> dict:
 	return {"number": number, "head": {"ref": ref, "repo": {"full_name": repo}}}
+
+
+def _close_calls(calls: list[list[str]]) -> list[list[str]]:
+	return [call for call in calls if call[:2] == ["pr", "close"]]
 
 
 def _remote_branches(checkout: Path) -> list[str]:
@@ -153,6 +180,8 @@ def test_open_pr_carrying_the_stable_tip_is_reused() -> None:
 		assert outputs.get("reused_pr_number") == "8169"
 		assert "pr_number" not in outputs and "pr_url" not in outputs
 		assert not any(call[:2] == ["pr", "create"] for call in calls), calls
+		assert _close_calls(calls) == [], calls
+		assert "outcome=superseded" not in proc.stdout
 		assert "auto/forward-merge-stable-200-1" not in _remote_branches(checkout)
 		api_calls = [call for call in calls if call[:1] == ["api"]]
 		assert len(api_calls) == 1
@@ -171,6 +200,7 @@ def test_fork_pr_with_a_matching_ref_name_is_not_reused() -> None:
 		assert "reused_pr_number" not in outputs
 		assert any(call[:2] == ["pr", "create"] for call in calls), calls
 		assert outputs.get("pr_number") == "9001"
+		assert _close_calls(calls) == [], calls
 
 
 def test_open_pr_for_an_older_stable_tip_does_not_block_a_new_pr() -> None:
@@ -184,6 +214,8 @@ def test_open_pr_for_an_older_stable_tip_does_not_block_a_new_pr() -> None:
 		assert outputs.get("pr_number") == "9001"
 		assert "reused_pr_number" not in outputs
 		assert "auto/forward-merge-stable-200-1" in _remote_branches(checkout)
+		assert [call[:3] for call in _close_calls(calls)] == [["pr", "close", "8169"]], calls
+
 
 
 def test_listing_failure_fails_open_to_a_new_pr() -> None:
@@ -205,3 +237,114 @@ def test_no_open_fallback_pr_opens_a_new_one() -> None:
 		assert proc.returncode == 0, proc.stdout + proc.stderr
 		assert "FORWARD_MERGE_FALLBACK outcome=open_new" in proc.stdout
 		assert outputs.get("pr_number") == "9001"
+
+
+def test_ancestor_open_pr_is_closed_as_superseded() -> None:
+	with tempfile.TemporaryDirectory(prefix="fwd_merge_dedupe_") as td:
+		tmp = Path(td)
+		checkout = _setup(tmp, existing_has_tip=False)
+		tip12 = _git(checkout, "rev-parse", "origin/stable")[:12]
+		proc, calls, outputs = _run(checkout, tmp, pulls=[_open_pr(8169, "auto/forward-merge-stable-100-1"), _open_pr(7, "claude/unrelated")])
+		assert proc.returncode == 0, proc.stdout + proc.stderr
+		create_index = next(i for i, call in enumerate(calls) if call[:2] == ["pr", "create"])
+		close_index = next(i for i, call in enumerate(calls) if call[:2] == ["pr", "close"])
+		assert create_index < close_index
+		assert _close_calls(calls) == [["pr", "close", "8169", "--comment", f"Superseded by #9001, which carries stable {tip12}."]]
+		assert f"FORWARD_MERGE_FALLBACK outcome=superseded old_pr=8169 new_pr=9001 stable={tip12}" in proc.stdout
+		assert outputs.get("pr_number") == "9001"
+		assert len([call for call in calls if call[:1] == ["api"]]) == 1
+		# The old branch is kept so a wrongly closed PR can be reopened.
+		assert "auto/forward-merge-stable-100-1" in _remote_branches(checkout)
+
+
+def test_open_pr_with_resolution_commits_is_kept() -> None:
+	with tempfile.TemporaryDirectory(prefix="fwd_merge_dedupe_") as td:
+		tmp = Path(td)
+		checkout = _setup(tmp, existing_has_tip=False, resolved_branch=True)
+		pulls = [_open_pr(8170, "auto/forward-merge-stable-150-1"), _open_pr(8169, "auto/forward-merge-stable-100-1")]
+		proc, calls, outputs = _run(checkout, tmp, pulls=pulls)
+		assert proc.returncode == 0, proc.stdout + proc.stderr
+		assert "::warning::Open forward-merge PR #8170 has commits not on stable" in proc.stdout
+		assert "FORWARD_MERGE_FALLBACK outcome=supersede_skipped old_pr=8170 reason=not_ancestor" in proc.stdout
+		assert [call[2] for call in _close_calls(calls)] == ["8169"], calls
+		assert outputs.get("pr_number") == "9001"
+
+
+def test_close_failure_fails_open() -> None:
+	with tempfile.TemporaryDirectory(prefix="fwd_merge_dedupe_") as td:
+		tmp = Path(td)
+		checkout = _setup(tmp, existing_has_tip=False)
+		proc, calls, outputs = _run(checkout, tmp, pulls=[_open_pr(8169, "auto/forward-merge-stable-100-1")], close_fail=True)
+		assert proc.returncode == 0, proc.stdout + proc.stderr
+		assert "FORWARD_MERGE_FALLBACK outcome=supersede_skipped old_pr=8169 reason=close_failed" in proc.stdout
+		assert "::warning::Could not close superseded forward-merge PR #8169; leaving it open (HTTP 502)." in proc.stdout
+		assert "outcome=superseded" not in proc.stdout
+		assert len(_close_calls(calls)) == 1
+		assert outputs.get("pr_number") == "9001"
+
+
+def test_unreadable_old_head_fails_open() -> None:
+	with tempfile.TemporaryDirectory(prefix="fwd_merge_dedupe_") as td:
+		tmp = Path(td)
+		checkout = _setup(tmp, existing_has_tip=False)
+		proc, calls, outputs = _run(checkout, tmp, pulls=[_open_pr(8171, "auto/forward-merge-stable-missing-1")])
+		assert proc.returncode == 0, proc.stdout + proc.stderr
+		assert "FORWARD_MERGE_FALLBACK outcome=supersede_skipped old_pr=8171 reason=read_failed" in proc.stdout
+		assert _close_calls(calls) == [], calls
+		assert outputs.get("pr_number") == "9001"
+
+
+def test_older_merge_head_pr_is_kept_with_its_own_reason() -> None:
+	with tempfile.TemporaryDirectory(prefix="fwd_merge_dedupe_") as td:
+		tmp = Path(td)
+		checkout = _setup(tmp, existing_has_tip=False, merge_branch=True)
+		proc, calls, outputs = _run(checkout, tmp, pulls=[_open_pr(8172, "auto/forward-merge-stable-160-1")])
+		assert proc.returncode == 0, proc.stdout + proc.stderr
+		assert "FORWARD_MERGE_FALLBACK outcome=supersede_skipped old_pr=8172 reason=merge_head" in proc.stdout
+		assert "reason=not_ancestor" not in proc.stdout
+		assert _close_calls(calls) == [], calls
+		assert outputs.get("pr_number") == "9001"
+
+
+def test_main_sweep_listing_is_reused_without_a_second_call() -> None:
+	# Issue #11526: the main sweep step lists open forward-merge PRs once and
+	# writes the ones it kept to a RUNNER_TEMP file; the fallback reuses it.
+	with tempfile.TemporaryDirectory(prefix="fwd_merge_dedupe_") as td:
+		tmp = Path(td)
+		checkout = _setup(tmp, existing_has_tip=True)
+		runner_temp = tmp / "runner_temp"
+		runner_temp.mkdir()
+		cache = runner_temp / "forward-merge-open-prs.txt"
+		cache.write_text("8169 auto/forward-merge-stable-100-1\nnot a valid line\n", encoding="utf-8")
+		proc, calls, outputs = _run(
+			checkout,
+			tmp,
+			pulls=[],
+			api_fail=True,
+			extra_env={"RUNNER_TEMP": str(runner_temp), "FORWARD_MERGE_OPEN_PRS_FILE": str(cache)},
+		)
+		assert proc.returncode == 0, proc.stdout + proc.stderr
+		assert "FORWARD_MERGE_FALLBACK outcome=listing_reused source=main_sweep" in proc.stdout
+		assert [call for call in calls if call[:1] == ["api"]] == [], calls
+		assert "FORWARD_MERGE_FALLBACK outcome=reused pr=8169 head_ref=auto/forward-merge-stable-100-1" in proc.stdout
+		assert outputs.get("reused_pr_number") == "8169"
+
+
+def test_main_sweep_file_outside_runner_temp_is_not_trusted() -> None:
+	with tempfile.TemporaryDirectory(prefix="fwd_merge_dedupe_") as td:
+		tmp = Path(td)
+		checkout = _setup(tmp, existing_has_tip=True)
+		runner_temp = tmp / "runner_temp"
+		runner_temp.mkdir()
+		cache = tmp / "elsewhere.txt"
+		cache.write_text("8169 auto/forward-merge-stable-100-1\n", encoding="utf-8")
+		proc, calls, outputs = _run(
+			checkout,
+			tmp,
+			pulls=[_open_pr(8169, "auto/forward-merge-stable-100-1")],
+			extra_env={"RUNNER_TEMP": str(runner_temp), "FORWARD_MERGE_OPEN_PRS_FILE": str(cache)},
+		)
+		assert proc.returncode == 0, proc.stdout + proc.stderr
+		assert "outcome=listing_reused" not in proc.stdout
+		assert len([call for call in calls if call[:1] == ["api"]]) == 1
+		assert outputs.get("reused_pr_number") == "8169"

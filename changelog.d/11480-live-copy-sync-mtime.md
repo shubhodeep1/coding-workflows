@@ -1,0 +1,2 @@
+<!-- changelog: fixed -->
+- The `.claude/` live-copy sync (`scripts/sync_claude_live_copies.py`) could fail with `git_stage_failed` when a template edit kept the file size, because the copy kept the template's timestamp and git saw no change; the copy now keeps content and permission bits but gets a fresh timestamp. A stage failure whose stderr is empty now logs git's stdout reason instead of `detail=none`. Refs #11480

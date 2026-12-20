@@ -28,6 +28,10 @@ Rules:
 - Correct-but-incomplete (more waves coming) → `in_progress` with empty
   `new_issues` unless real problems found.
 - Spec satisfied → `complete`.
+- Plan items listed in the `SKIPPED PLAN ITEMS` block were dropped on
+  purpose: their wave issue was closed as not planned, or the plan marks them
+  superseded / do not implement. Do not report them as missing, re-delivered
+  or incomplete, and do not add a `new_issues` entry for them.
 - Before adding to `new_issues`, confirm the gap is not already addressed.
 - Include `justification` for the chosen status.
 
