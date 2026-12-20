@@ -180,3 +180,9 @@ The owner approved the merge in my chat, and it was merged with `--admin` (its f
 - **Stopgap (deployed 60bcb31):** the CI check now writes `/etc/security/limits.d/90-runner-nofile.conf` (65536) and raises root's limit with `ulimit -HSn`. The deploy reset the 30-min pause.
 - **Verified:** run 50588482687 (PR #11561) was admitted at 05:58Z, and both of its CI droplets registered.
 - **Long-term fix:** added to #11568 (bake the limit into the image; the rebake verify step must boot the CI profile). No PR restart is needed: 50586616939 was rerouted to GitHub-hosted runners.
+
+## H7 (2026-12-20 09:55Z): Test & Mark Stable 50580302014 failed, so the stable tag is still 95bf286
+- Failing job: e2e-smoke-test, "Verify all phases passed". Cancel-PR phase timed out (`pre-close unconflict=not_needed`), so it printed "SOME PHASES FAILED — blocking release".
+- Not a droplet issue: no breaker, boot failure or alert in the scaler logs. GitHub-hosted runners for coding-workflows are heavily backed up (about 285 queued jobs; the oldest non-matrix job waited about 40 min). That is the likely cause of the timeout.
+- Please re-run or re-dispatch the release on your side. The 4 GB poll and 16 GB review routing for consumers (3ac4d60 on `stable`) waits on the tag.
+- For context: final CI for coding-workflows now runs on 8 GB droplets (owner decision). PR #11585 adds GitHub-hosted-first routing with droplet overflow, and covers the full-suite re-dispatch after a failed quick run.
