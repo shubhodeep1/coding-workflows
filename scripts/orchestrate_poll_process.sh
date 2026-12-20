@@ -1270,7 +1270,7 @@ _poller_rb_judge_sandbox_attempt()
         echo "::warning::${judge_role} sandbox preparation failed (reason=sandbox_prepare_failed); refusing host fallback, will retry on a later poll tick." | tee -a "${log_file}" >&2
       fi
       if [ -n "${rb_prepare_stderr_file}" ] && [ -s "${rb_prepare_stderr_file}" ]; then
-        rb_prepare_stderr_lines="$(wc -l < "${rb_prepare_stderr_file}" 2>/dev/null | tr -d '[:space:]')" || rb_prepare_stderr_lines=0
+        rb_prepare_stderr_lines="$(awk 'END{print NR}' "${rb_prepare_stderr_file}" 2>/dev/null)" || rb_prepare_stderr_lines=0
       fi
       echo "RB_JUDGE_PREPARE_STDERR role=${judge_role} lines=${rb_prepare_stderr_lines:-0}" >&2
       if [ -n "${rb_prepare_stderr_file}" ] && [ -s "${rb_prepare_stderr_file}" ]; then
