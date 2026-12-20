@@ -31,7 +31,9 @@ fi
 fco_body="$(curl -fsS --max-time 5 "${fco_url}" 2>/dev/null || true)"
 fco_wait="$(printf '%s' "${fco_body}" | jq -r 'if type == "object" and (.hosted_oldest_queued_seconds | type) == "number" then (.hosted_oldest_queued_seconds | floor | tostring) else "" end' 2>/dev/null | tail -n1)"
 fco_age="$(printf '%s' "${fco_body}" | jq -r 'if type == "object" and (.age_seconds | type) == "number" then (.age_seconds | floor | tostring) else "" end' 2>/dev/null | tail -n1)"
-if ! [[ "${fco_wait}" =~ ^[0-9]+$ ]] || ! [[ "${fco_age}" =~ ^[0-9]+$ ]] || [ "${fco_age}" -gt 900 ]; then
+# At most 9 digits: a wider number would make the integer tests below error
+# out instead of comparing, so it counts as an unknown reading.
+if ! [[ "${fco_wait}" =~ ^[0-9]{1,9}$ ]] || ! [[ "${fco_age}" =~ ^[0-9]{1,9}$ ]] || [ "${fco_age}" -gt 900 ]; then
 	echo "${fco_prefix} pr=${fco_pr} head=${fco_sha} overflow=hosted reason=signal_unknown"
 	exit 1
 fi
