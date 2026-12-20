@@ -253,6 +253,9 @@ class Scaler:
 		# Demand and supply are counted per pool: a served repository, or
 		# `<consumer repo>#<size label>` (RUNNER_SCALER_SIZE_LABELS).
 		self.pools = tuple(self.served_repos) + tuple(f"{repo}#{label}" for repo in config.repos for label in self.size_by_label)
+		# Pools the warm pool serves: every consumer pool, base and size label
+		# (not CI, which has its own admission).
+		self.warm_pools = tuple(config.repos) + tuple(f"{repo}#{label}" for repo in config.repos for label in self.size_by_label)
 		self._lock = threading.Lock()
 		# Guarded by _lock (written by the webhook threads), keyed by pool.
 		self.queued: dict[str, dict[int, float]] = {pool: {} for pool in self.pools}
@@ -346,8 +349,9 @@ class Scaler:
 				if job_id not in self.started:
 					self.queued[pool].setdefault(job_id, _epoch(job.get("created_at")) or now)
 					self.webhook_seen[job_id] = now
-					if pool == repo:
-						self.demand_seen.setdefault(job_id, (repo, now))
+					# Every consumer pool (base and size label) feeds the warm pool,
+					# so each size keeps spares in proportion to its own demand.
+					self.demand_seen.setdefault(job_id, (pool, now))
 			elif action in ("in_progress", "waiting", "completed"):
 				# `waiting` is a job held by an environment protection rule (GitHub
 				# changelog 2022-11-22), not one waiting for a runner: it is not demand
@@ -508,7 +512,7 @@ class Scaler:
 			queued = {pool: dict(jobs) for pool, jobs in self.queued.items()}
 			runner_seen = set(self.runner_seen)
 			for pool, jobs in queued.items():
-				if "#" not in pool:
+				if pool in self.warm_pools:
 					for job_id in jobs:
 						self.demand_seen.setdefault(job_id, (pool, now))
 		# Busy runners show where the work is now, even right after a restart,
@@ -516,9 +520,16 @@ class Scaler:
 		# warm pool's work.
 		# Matched on `<label>-<repo slug>-`, the full name prefix _create gives a
 		# size-label droplet, so a size label cannot swallow base runner names.
-		busy = {repo: sum(1 for name, item in (runners or {}).items() if item.get("busy") and not name.startswith(tuple(f"{label}-{repo_slug(repo)}-" for label in self.size_by_label))) for repo, runners in runners_by_repo.items()}
+		busy: dict[str, int] = {}
+		for repo, runners in runners_by_repo.items():
+			for name, item in (runners or {}).items():
+				if not item.get("busy"):
+					continue
+				pool = next((f"{repo}#{label}" for label in self.size_by_label if name.startswith(f"{label}-{repo_slug(repo)}-")), repo)
+				if pool in self.warm_pools:
+					busy[pool] = busy.get(pool, 0) + 1
 		targets = self._warm_targets(now, busy)
-		warm_kept = {repo: 0 for repo in self.config.repos}
+		warm_kept = {pool: 0 for pool in self.warm_pools}
 		trial_in_flight = False
 		listed_names = {str(droplet.get("name") or "") for droplet in droplets}
 		for droplet in droplets:
@@ -919,11 +930,12 @@ class Scaler:
 		# to its target of spare (booting or idle, not needed by a queued job)
 		# droplets with what the caps and the breaker leave. No alerts: a short
 		# pool only means the next job waits for a boot.
-		for repo in self.config.repos:
-			target = (targets or {}).get(repo, 0)
+		for pool in self.warm_pools:
+			repo = self._pool_repo(pool)
+			target = (targets or {}).get(pool, 0)
 			if target <= 0 or runners_by_repo.get(repo) is None:
 				continue
-			spare = booting[repo] + idle[repo] + made.get(repo, 0) - len(queued.get(repo, {}))
+			spare = booting[pool] + idle[pool] + made.get(pool, 0) - len(queued.get(pool, {}))
 			want = target - max(0, spare)
 			per_repo = self.config.max_droplets_per_repo
 			if repo in repo_left:
@@ -932,7 +944,7 @@ class Scaler:
 				repo_capacity = max(0, per_repo - (live_by_repo or {}).get(repo, 0)) if per_repo else None
 			while want > 0 and capacity > 0 and (allowed is None or allowed > 0) and (repo_capacity is None or repo_capacity > 0):
 				tracked_before = len(self.created)
-				ok = self._create(repo, now, warm=True)
+				ok = self._create(pool, now, warm=True)
 				if ok or len(self.created) > tracked_before:
 					capacity -= 1
 					if repo_capacity is not None:
@@ -943,6 +955,8 @@ class Scaler:
 					break
 				want -= 1
 				summary["created"] += 1
+			# Size-label pools share their repository's cap.
+			repo_left[repo] = repo_capacity
 		return allowed
 
 	def _warm_targets(self, now: float, busy: dict[str, int] | None = None) -> dict[str, int]:
@@ -1104,7 +1118,7 @@ class Scaler:
 			return False
 		self.created[name] = (now, pool)
 		if warm:
-			self.log("created", repo=repo, droplet=name, size=size, warm=1)
+			self.log("created", repo=repo, droplet=name, size=size, warm=1, label=label if label in self.size_by_label else None)
 		else:
 			self.log("created", repo=repo, droplet=name, size=size, label=label if label in self.size_by_label else None)
 		return True
