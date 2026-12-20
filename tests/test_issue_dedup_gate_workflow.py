@@ -16,6 +16,8 @@ WORKFLOW = REPO_ROOT / ".github" / "workflows" / "issue_dedup_gate.yml"
 BROKER = REPO_ROOT / "tools" / "claude-pool-broker" / "src" / "index.ts"
 SMOKE = REPO_ROOT / ".github" / "workflows" / "claude-engine-smoke.yml"
 TEXT = WORKFLOW.read_text(encoding="utf-8")
+# coding-workflows' own overflow branch (CW_DO_OVERFLOW); tests/test_cw_do_overflow_contract.py pins it byte-for-byte on every job.
+CW_OVERFLOW_BRANCH = "(vars.CW_DO_OVERFLOW == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && format('do-runner-ci-{0}', github.run_id))"
 
 
 def _yaml():
@@ -60,7 +62,7 @@ def test_single_gate_job_with_30_minute_timeout() -> None:
 	assert list(data["jobs"]) == ["gate"]
 	job = data["jobs"]["gate"]
 	assert job["timeout-minutes"] == 30
-	assert job["runs-on"] == "${{ vars.PIPELINE_RUNS_ON == 'do-runner' && 'do-runner' || 'ubuntu-latest' }}"
+	assert job["runs-on"] == "${{ vars.PIPELINE_RUNS_ON == 'do-runner' && 'do-runner' || " + CW_OVERFLOW_BRANCH + " || 'ubuntu-latest' }}"
 	assert job["outputs"]["verdicts_json"] == "${{ steps.gate.outputs.verdicts_json }}"
 
 

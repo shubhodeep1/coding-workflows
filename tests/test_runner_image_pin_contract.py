@@ -93,6 +93,12 @@ SIZED_RUNS_ON = {
 # false. Inserted before every routed or pinned job's fallback, except in the
 # repair path, the runner checks and the workflows final CI, CI quick and the
 # review agent route on their own.
+# Trust boundary: unlike ci.yml's routed jobs (untrusted PR test code, hence
+# test_ci_droplet_routed_jobs_hold_no_secret_or_write_scope), these jobs run
+# this repository's own attempt-1, non-fork code on a single-use droplet bound
+# to their run id, so they keep their secrets and write scopes there, as the
+# consumer PIPELINE_RUNS_ON=do-runner jobs already do. agents.d/cw-internal-droplet-overflow.md
+# records the decision.
 CW_OVERFLOW_BRANCH = "(vars.CW_DO_OVERFLOW == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && format('do-runner-ci-{0}', github.run_id))"
 CW_OVERFLOW_EXCLUDED_FILES = frozenset({"review_autofix.yml"})
 

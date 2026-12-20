@@ -7,8 +7,13 @@ G1, G2 and G8). Every job of the reusable workflows that consumers call runs on
 repository's variable PIPELINE_RUNS_ON is exactly `do-runner`; any other value,
 or none, keeps the job's previous GitHub-hosted runner. The heal and triage
 workflows, `ci.yml` (called only by this repository) and every workflow that is
-not reusable never read the variable, so the repair path and coding-workflows'
-own jobs never depend on the droplet fleet. The one exception is the consumer
+not reusable never read the variable, so the repair path never depends on the
+droplet fleet through it. coding-workflows' own jobs may still land on a
+droplet through the separate CW_DO_OVERFLOW branch (CW_OVERFLOW_BRANCH below,
+pinned in tests/test_cw_do_overflow_contract.py) while GitHub-hosted runners
+are backed up; that branch is false in every other repository, and the heal,
+triage and alert workflows, the runner checks, rollback-stable, ci.yml and
+review_autofix.yml never read it. The one exception is the consumer
 wrapper template jobs in ROUTED_TEMPLATE_JOBS (the hourly `ai-review.yml`
 sweeps), whose `runs-on` reads the variable with their previous pin as fallback.
 """
