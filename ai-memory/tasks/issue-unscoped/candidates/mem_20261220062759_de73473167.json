@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.7,
+  "details": "The stable push deploy-key change touched several workflows plus gh_helpers.sh and stage_workflow_support.sh, with guard tests for direct stable pushes. Forward-merge stable\u2192main has a dedicated sweep script and dedupe tests. Plans that add a push to stable or main should reuse the shared helpers and extend the guard tests instead of adding ad-hoc `git push` calls.",
+  "fingerprint": "033cd0f46b6599e5d03b936159fafed4b7008a5ab6d1e71721993ef7a4dad600",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "50589063271",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50589063271",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11079",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11292",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11400",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11447",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11540",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11469",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11472",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11475",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11541",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11564"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261220062759_de73473167",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Workflows that depend on stable-branch pushes or forward merges use a deploy key and a guard test. Direct pushes to stable are checked by tests/test_stable_direct_push_guard.py.",
+  "timestamps": {
+    "created_at": "2026-12-20T06:27:59Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
