@@ -1031,8 +1031,39 @@ def test_ci_full_scan_reads_only_ci_yml_runs() -> None:
 	h.scaler.reconcile()
 	assert ("runs", CI_REPO, "queued", "ci.yml") in h.github.calls
 	assert ("jobs", CI_REPO, 5) not in h.github.calls
-	assert ("jobs", CI_REPO, 6) not in h.github.calls  # a push run never carries the label
+	# A push run is read for the hosted backlog only; its labels are never served.
 	assert h.do.names() == ["do-runner-ci-900-00000001"]
+
+
+def test_ci_overflow_reports_the_oldest_queued_hosted_job() -> None:
+	from runner_scaler_fakes import T0, iso
+
+	h = _ci_harness()
+	assert h.scaler.ci_overflow_status()["age_seconds"] == -1
+	h.github.runs[(CI_REPO, "in_progress")] = [{"id": 7, "path": ".github/workflows/ci.yml", "run_attempt": 2, "event": "workflow_dispatch"}]
+	h.github.jobs[7] = [
+		{"id": 69, "name": "tests-system-python (31)", "status": "queued", "labels": ["ubuntu-26.04"], "created_at": iso(T0 - 9000)},
+		{"id": 70, "name": "tests-promote-stall-and-review", "status": "queued", "labels": ["ubuntu-26.04"], "created_at": iso(T0 - 1200)},
+		{"id": 71, "status": "queued", "labels": ["ubuntu-26.04"], "created_at": iso(T0 - 60)},
+		{"id": 72, "status": "in_progress", "labels": ["ubuntu-26.04"], "created_at": iso(T0 - 5000)},
+		{"id": 73, "status": "queued", "labels": ["do-runner-ci-7"], "created_at": iso(T0 - 9000)},
+	]
+	h.scaler.reconcile()
+	status = h.scaler.ci_overflow_status()
+	assert status["hosted_oldest_queued_seconds"] == 1200 and status["age_seconds"] == 0
+	assert h.outcomes("ci_hosted_backlog")[-1]["oldest_queued_seconds"] == 1200
+
+
+def test_ci_overflow_endpoint_serves_the_status_as_json() -> None:
+	import json
+	import threading
+
+	from runner_scaler.server import App
+
+	app = App(secret="s", handle_event=lambda e, p: "", healthy=lambda: True, wake=threading.Event(), ci_overflow=lambda: {"hosted_oldest_queued_seconds": 5, "age_seconds": 1, "ci_repo": CI_REPO})
+	status, body = app.ci_overflow()
+	assert status == 200 and json.loads(body)["hosted_oldest_queued_seconds"] == 5
+	assert App(secret="s", handle_event=lambda e, p: "", healthy=lambda: True, wake=threading.Event()).ci_overflow()[0] == 404
 
 
 def test_ci_repo_accepts_only_coding_workflows() -> None:

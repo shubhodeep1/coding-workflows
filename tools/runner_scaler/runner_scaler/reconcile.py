@@ -189,6 +189,9 @@ def ci_label_run(labels: Any) -> int | None:
 	return int(match.group(1)) if match else None
 
 
+MATRIX_JOB_NAME_RE = re.compile(r" \([^()]*\)$")
+
+
 def ci_run_kind(run: dict[str, Any]) -> tuple[str, tuple[str, ...]] | None:
 	"""(kind, allowed events) for a run of a workflow that may use do-runner-ci labels."""
 	return CI_RUN_KINDS.get(str(run.get("path") or "").split("@", 1)[0])
@@ -311,6 +314,11 @@ class Scaler:
 		self.ci_runs: dict[int, dict[str, Any]] = {}
 		self.ci_boot_failures = 0
 		self.ci_boot_failed_at = 0.0
+		# GitHub-hosted backlog of the CI repository, for GET /ci-overflow: the
+		# created time of its oldest queued hosted job at the last CI scan
+		# (None: nothing queued), and when that scan ran (0: never).
+		self.ci_hosted_oldest: float | None = None
+		self.ci_hosted_checked_at = 0.0
 		self.pending_ci_reroutes: dict[tuple[str, int], float] = {}
 		self.ci_reroute_last_try: dict[tuple[str, int], float] = {}
 		self.ci_reroute_deferred_logged: set[tuple[str, int]] = set()
@@ -1178,6 +1186,23 @@ class Scaler:
 
 	# --- self-hosted final CI of coding-workflows (issue #11421) ---------------
 
+	def ci_overflow_status(self) -> dict[str, Any]:
+		"""GET /ci-overflow: how long the CI repository's oldest GitHub-hosted job has been queued.
+
+		The final-CI dispatcher asks for droplets only while this passes its
+		threshold (GitHub-hosted runners first, droplets as overflow).
+		age_seconds is how old the reading is (-1: no scan yet); a caller
+		treats a stale reading as unknown.
+		"""
+		now = self.clock()
+		oldest = self.ci_hosted_oldest
+		checked = self.ci_hosted_checked_at
+		return {
+			"hosted_oldest_queued_seconds": int(max(0.0, now - oldest)) if oldest is not None and checked else 0,
+			"age_seconds": int(now - checked) if checked else -1,
+			"ci_repo": self.ci_repo,
+		}
+
 	def _ci_droplet_run(self, name: str) -> int | None:
 		if not self.ci_repo:
 			return None
@@ -1411,6 +1436,7 @@ class Scaler:
 		"""Rebuild CI demand from ci.yml's queued and in-progress runs (scan_max_runs each)."""
 		found: dict[int, dict[int, float]] = {}
 		complete = True
+		hosted_oldest: float | None = None
 		for status, workflow in [(status, workflow) for workflow in CI_SCAN_WORKFLOW_FILES for status in ("queued", "in_progress")]:
 			try:
 				runs = self.github.list_runs(self.ci_repo, status=status, per_page=self.config.scan_max_runs, workflow=workflow)
@@ -1425,8 +1451,12 @@ class Scaler:
 				# Only an attempt-1 run of a CI_RUN_KINDS workflow, from one of
 				# its events, can ask for a do-runner-ci label (Q154 B).
 				kind = ci_run_kind(run)
-				if kind is None or run.get("run_attempt") != 1 or run.get("event") not in kind[1]:
+				if kind is None:
 					continue
+				# Every run of these workflows counts for the hosted backlog
+				# (GET /ci-overflow); only an attempt-1 run from one of its
+				# kind's events may carry a do-runner-ci label.
+				labelled = run.get("run_attempt") == 1 and run.get("event") in kind[1]
 				run_id = int(run.get("id") or 0)
 				try:
 					jobs = self.github.list_run_jobs(self.ci_repo, run_id)
@@ -1437,8 +1467,22 @@ class Scaler:
 				if len(jobs) >= RUN_JOBS_PAGE_SIZE:
 					complete = False
 				for job in jobs:
+					labels = job.get("labels")
+					# A matrix job ("name (shard)") can sit queued behind its own
+					# max-parallel with runners free, so only non-matrix jobs
+					# measure the wait for a GitHub-hosted runner.
+					if job.get("status") == "queued" and isinstance(labels, list) and labels and not any(str(label).startswith(self.config.label) for label in labels) and not MATRIX_JOB_NAME_RE.search(str(job.get("name") or "")):
+						created = _epoch(job.get("created_at"))
+						if created is not None and (hosted_oldest is None or created < hosted_oldest):
+							hosted_oldest = created
+				if not labelled:
+					continue
+				for job in jobs:
 					if job.get("status") == "queued" and isinstance(job.get("id"), int) and ci_label_run(job.get("labels")) == run_id:
 						found.setdefault(run_id, {})[int(job["id"])] = _epoch(job.get("created_at")) or now
+		self.ci_hosted_oldest = hosted_oldest
+		self.ci_hosted_checked_at = now
+		self.log("ci_hosted_backlog", oldest_queued_seconds=int(now - hosted_oldest) if hosted_oldest is not None else 0, complete=int(complete))
 		with self._lock:
 			found = {run_id: {job_id: first for job_id, first in jobs.items() if job_id not in self.started} for run_id, jobs in found.items()}
 			known = self.ci_queued
