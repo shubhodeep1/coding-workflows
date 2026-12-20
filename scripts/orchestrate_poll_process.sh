@@ -22009,10 +22009,14 @@ sync_implementation_fixup_blockers() {
 # and logged once; this helper guards sync_implementation_fixup_blockers.
 #
 # Contract:
-#   Inputs:  <reader> log label (fixup_blockers today)
+#   Inputs:  <reader> log label (fixup_blockers, or validation_failure for
+#                     the #11570 validation-failure reason reader)
 #            <issue> issue number (log only)
-#            <kind> heading (body matches ^## Post-Codex validation) or
-#                   marker (body contains IMPLEMENT_FIXUP_BLOCKERS_V1)
+#            <kind> heading (body matches ^## Post-Codex validation),
+#                   marker (body contains IMPLEMENT_FIXUP_BLOCKERS_V1) or
+#                   validation_failure (issue #11570: body matches the
+#                   "## [❌🧪⚠️]+ (Runtime validation|Validate workflow
+#                   failure)" headings posted by validate_process.sh)
 #            <comments_json> JSON array of issue comments with .user.login
 #   Output:  global POST_CODEX_TRUSTED_COMMENTS_JSON (comments by the trusted
 #            login only; '[]' on failure). Call as a plain statement, never
@@ -22037,6 +22041,7 @@ post_codex_trusted_comments_filter() {
   case "${pctf_kind}" in
     heading) pctf_relevant_expr='test("^## Post-Codex validation")' ;;
     marker) pctf_relevant_expr='contains("IMPLEMENT_FIXUP_BLOCKERS_V1")' ;;
+    validation_failure) pctf_relevant_expr='test("## [❌🧪⚠️]+ (Runtime validation|Validate workflow failure)")' ;;
     *)
       echo "::warning::POST_CODEX_COMMENT_AUTHOR_FILTER tracking_issue=${TRACKING_NUM:-?} reader=${pctf_reader} issue=${pctf_issue} outcome=identity_unavailable reason=filter_failed" >&2
       return 1
@@ -22064,6 +22069,39 @@ post_codex_trusted_comments_filter() {
   fi
 
   POST_CODEX_TRUSTED_COMMENTS_JSON="${pctf_filtered_json}"
+  return 0
+}
+
+# Issue #11570 (follows #11278 / #11338): when the tracking issue carries
+# ai:validation-failed or ai:validate-failed, the newest validation-failure
+# comment supplies the reason passed to mark_validation_failed. That body can
+# carry the AI_VALIDATION_FAILURE_CLASS: marker (skips the recovery budget),
+# harness_error text (harness hold / ai:harness-broken) and the free text
+# saved as validation_failure_reason and handed to the project judge. These
+# comments are posted only by scripts/validate_process.sh through the
+# pipeline login, so only that login's comments may be read.
+#
+# Contract:
+#   Inputs:  $1 JSON array of tracking-issue comments with .user.login
+#   Output:  global VALIDATION_FAIL_BODY (newest trusted matching body, or
+#            "" when none, the login is unknown or the filter fails; the
+#            caller then uses its generic reason). Fail closed: never falls
+#            back to the unfiltered list.
+#   API:     none beyond the memoized GET /user in unblock_trusted_login.
+#   Returns: always 0. Call as a plain statement, never inside $(...), so
+#            the memoized UNBLOCK_TRUSTED_LOGIN survives.
+#   Logs:    POST_CODEX_COMMENT_AUTHOR_FILTER reader=validation_failure.
+select_trusted_validation_failure_body() {
+  local stvfb_comments_json="${1:-[]}"
+
+  VALIDATION_FAIL_BODY=""
+  if ! post_codex_trusted_comments_filter validation_failure "${TRACKING_NUM:-0}" validation_failure "${stvfb_comments_json}"; then
+    VALIDATION_FAIL_BODY=""
+    return 0
+  fi
+  VALIDATION_FAIL_BODY="$(printf '%s' "${POST_CODEX_TRUSTED_COMMENTS_JSON}" | jq -r '
+    [.[] | select((.body // "") | test("## [❌🧪⚠️]+ (Runtime validation|Validate workflow failure)"))] | max_by([(.created_at // ""), ((.id // 0) | tonumber? // 0)]) | .body // ""
+  ' 2>/dev/null)" || VALIDATION_FAIL_BODY=""
   return 0
 }
 
@@ -41790,9 +41828,11 @@ ${_orch_extfin_validation_line}"
       # "Runtime validation failed", "Runtime validation harness error",
       # "Runtime validation infeasible", "Runtime validation found fixable issues",
       # or "Validate workflow failure").
-      VALIDATION_FAIL_BODY="$(echo "${COMMENTS}" | jq -r '
-        [.[] | select((.body // "") | test("## [❌🧪⚠️]+ (Runtime validation|Validate workflow failure)"))] | max_by([(.created_at // ""), ((.id // 0) | tonumber? // 0)]) | .body // ""
-      ')"
+      # Issue #11570: only pipeline-authored comments may supply the reason,
+      # the AI_VALIDATION_FAILURE_CLASS: marker or the harness_error text.
+      # A forged comment, an unknown login or a filter failure leaves
+      # VALIDATION_FAIL_BODY empty, so the generic reason below is used.
+      select_trusted_validation_failure_body "${COMMENTS}"
       if [ -n "${VALIDATION_FAIL_BODY}" ] && [ "${VALIDATION_FAIL_BODY}" != "" ]; then
         mark_validation_failed "${VALIDATION_FAIL_BODY}"
       else
