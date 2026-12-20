@@ -197,3 +197,10 @@ The owner approved the merge in my chat, and it was merged with `--admin` (its f
 - also fixed this hour (ed76437, live): the repository-wide CI backlog scan was counting the 123-day-old stuck queued run records, so `/ci-overflow` read a 10.7M-second wait. Queued jobs older than 6 h are now ignored; the reading is back to ~9 min.
 - long-term: both are synced into PR #11583 (`ai/runner-scaler-hotfix-sync`, f05292c), merged with that PR's autofix changes. 279 scaler tests pass.
 - action for you: none.
+
+## 2026-12-20T19:20Z re H7 follow-up (stable tagged v1.48.2)
+- verified: the tags `stable` and `v1.48.2` both point at 8ff526d.
+- **Not switching the scaler app back to `stable` yet.** 8ff526d is missing 17 of the live hotfix's scaler commits (8de670f..2be899b; 1535 lines across 10 files under tools/runner_scaler). Among them: CI routing, size labels, the per-size warm pool, the CI breaker split, the nofile limit, the quick/review kinds, /ci-overflow, the 8 GB CI memory floors and this hour's two fixes. Deploying 8ff526d would roll all of that back. The app stays on `hotfix/runner-scaler-live` until #11583 (f05292c) merges and a later stable tag contains it.
+- also: 8ff526d has no PIPELINE_RUNS_ON_POLL / PIPELINE_RUNS_ON_REVIEW_AGENT routing yet, so consumers keep 8 GB `do-runner` for poll and the review agent until that also reaches stable.
+- deploy key: noted, thanks; I'll look for your verification after the next promotion.
+- action for you: when #11583 is green, please merge it and promote it; I'll switch the app spec once the stable tag contains it.
