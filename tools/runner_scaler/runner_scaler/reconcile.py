@@ -55,12 +55,14 @@ ci_run_summary sums.
 
 CI boot isolation (issue #11568). A CI droplet's boot outcome never feeds the
 shared circuit breaker, in either direction, so a CI-only image gap cannot
-stop consumer droplets. A CI boot failure reroutes its run at once; a
+stop consumer droplets. A CI boot failure reroutes its run at once, unless
+another droplet of that run has booted; a
 `ci_parity_*` boot report reroutes it as soon as the report arrives, so no
 replacement droplet is created for its other queued jobs. After
 RUNNER_SCALER_CI_BOOT_FAILURE_LIMIT CI boot failures in a row, new CI runs are
 rerouted at admission (`ci_boot_failing`) for RUNNER_SCALER_CI_BOOT_PAUSE_MINUTES
-and `ci_boot_paused` is alerted once; after the pause one run is admitted as a
+and `ci_boot_paused` is alerted once; an admitted run creates no replacement
+droplet during the pause. After the pause one run is admitted as a
 trial, and any CI boot success resets the count. A restart resets it too.
 """
 
@@ -381,12 +383,6 @@ class Scaler:
 		# Reconcile-loop state.
 		# CI run id -> verdict, PR, admission, reroute and droplet statistics.
 		self.ci_runs: dict[int, dict[str, Any]] = {}
-		self.ci_boot_failures = 0
-		self.ci_boot_failed_at = 0.0
-		# The one run admitted as the trial once a CI boot pause expired, and
-		# when (None: no trial in flight). Cleared by the next CI boot result.
-		self.ci_boot_trial_run: int | None = None
-		self.ci_boot_trial_at = 0.0
 		# GitHub-hosted backlog of the CI repository, for GET /ci-overflow: the
 		# created time of its oldest queued hosted job at the last CI scan
 		# (None: nothing queued), and when that scan ran (0: never).
@@ -1325,9 +1321,16 @@ class Scaler:
 			return
 		self.ci_boot_failures += 1
 		reported = str(report["reason"]) if report else "none"
-		with self._lock:
-			queued_jobs = len(self.ci_queued.get(run_id, {}))
-		self._ci_reroute(run_id, "ci_parity_failed" if reported.startswith("ci_parity_") else "boot_failed", queued_jobs, now)
+		# A run with a booted droplet (one this process saw register, or one
+		# inherited from before a restart that registered) keeps running: one
+		# failed boot must not cancel jobs already running on healthy droplets.
+		# Its queued job waits for a replacement, which _reconcile_ci holds back
+		# during an active pause (queue_timeout reroutes it once overdue).
+		run_state = self.ci_runs.get(run_id) or {}
+		if not (run_state.get("boot_seconds") or run_state.get("booted")):
+			with self._lock:
+				queued_jobs = len(self.ci_queued.get(run_id, {}))
+			self._ci_reroute(run_id, "ci_parity_failed" if reported.startswith("ci_parity_") else "boot_failed", queued_jobs, now)
 		if self.ci_boot_failures < self.config.ci_boot_failure_limit or now < self.ci_boot_paused_until:
 			# Below the limit, or already paused: count only (one alert per pause).
 			return
@@ -1628,23 +1631,6 @@ class Scaler:
 			if not state.get("admitted") or now - min(jobs.values()) > fallback:
 				self._ci_reroute(run_id, "do_api_error", len(jobs), now)
 
-	def _ci_boot_blocks(self, run_id: int, now: float) -> bool:
-		"""Whether repeated CI boot failures hold this run back (reroute as ci_boot_failing).
-
-		During the pause every run is held back; after it, one run is admitted
-		as the trial and the others wait until it reports a CI boot result. A
-		trial that was rerouted, or reported nothing within CI_BOOT_PAUSE_SECONDS,
-		stops blocking so admission cannot stick.
-		"""
-		if self.ci_boot_failures < CI_BOOT_FAILURE_LIMIT:
-			return False
-		if now - self.ci_boot_failed_at < CI_BOOT_PAUSE_SECONDS:
-			return True
-		trial = self.ci_boot_trial_run
-		if trial is None or trial == run_id:
-			return False
-		return not (self.ci_runs.get(trial) or {}).get("rerouted") and now - self.ci_boot_trial_at < CI_BOOT_PAUSE_SECONDS
-
 	def _full_scan_ci(self, now: float) -> None:
 		"""Rebuild CI demand from ci.yml's queued and in-progress runs (scan_max_runs each)."""
 		found: dict[int, dict[int, float]] = {}
@@ -1652,6 +1638,10 @@ class Scaler:
 		# listing (one page per status, often full): added, never dropped.
 		found_extra: dict[int, dict[int, float]] = {}
 		complete = True
+		# Whether the repository-wide passes read every run: a full or failed
+		# page there leaves internal runs unread (their known jobs are kept, and
+		# the hosted reading is reported incomplete).
+		extra_complete = True
 		hosted_oldest: float | None = None
 		# A failed read leaves the hosted backlog unknown: the last reading is
 		# kept (its age_seconds grows) rather than served as a fresh zero.
@@ -1670,9 +1660,13 @@ class Scaler:
 				if workflow:
 					complete = False
 					break
+				extra_complete = False
 				continue
-			if workflow and len(runs) >= self.config.scan_max_runs:
-				complete = False
+			if len(runs) >= self.config.scan_max_runs:
+				if workflow:
+					complete = False
+				else:
+					extra_complete = False
 				self.log("scan_incomplete", repo=self.ci_repo, status_filter=status, workflow=workflow, reason="page_full")
 			for run in runs[: self.config.scan_max_runs]:
 				run_id = int(run.get("id") or 0)
@@ -1687,12 +1681,18 @@ class Scaler:
 				try:
 					jobs = self.github.list_run_jobs(self.ci_repo, run_id)
 				except ApiError as exc:
-					complete = False
+					if workflow:
+						complete = False
+					else:
+						extra_complete = False
 					hosted_read_failed = True
 					self.log("scan_incomplete", repo=self.ci_repo, run=run.get("id"), workflow=workflow, http=exc.status)
 					continue
 				if len(jobs) >= RUN_JOBS_PAGE_SIZE:
-					complete = False
+					if workflow:
+						complete = False
+					else:
+						extra_complete = False
 				for job in jobs:
 					labels = job.get("labels")
 					# A matrix job ("name (shard)") can sit queued behind its own
@@ -1710,21 +1710,28 @@ class Scaler:
 		if not hosted_read_failed:
 			self.ci_hosted_oldest = hosted_oldest
 			self.ci_hosted_checked_at = now
-			self.ci_hosted_complete = complete
+			self.ci_hosted_complete = complete and extra_complete
 		hosted_wait = int(now - hosted_oldest) if hosted_oldest is not None else 0
-		self.log("ci_hosted_backlog", oldest_queued_seconds=hosted_wait, complete=int(complete))
+		self.log("ci_hosted_backlog", oldest_queued_seconds=hosted_wait, complete=int(complete and extra_complete))
 		if not hosted_read_failed:
 			self._ci_update_overflow(hosted_wait)
 		with self._lock:
 			found = {run_id: {job_id: first for job_id, first in jobs.items() if job_id not in self.started} for run_id, jobs in found.items()}
+			found_extra = {run_id: {job_id: first for job_id, first in jobs.items() if job_id not in self.started} for run_id, jobs in found_extra.items()}
 			known = self.ci_queued
 			if complete:
 				rebuilt: dict[int, dict[int, float]] = {}
 				for run_id, jobs in found.items():
 					rebuilt[run_id] = {job_id: known.get(run_id, {}).get(job_id, first) for job_id, first in jobs.items()}
 				for run_id, jobs in known.items():
+					# Only the workflow-filtered passes cover final, quick and review
+					# runs; a run of any other (or not yet validated) kind is covered
+					# only by a complete repository-wide listing.
+					unscanned = not extra_complete and (self.ci_runs.get(run_id) or {}).get("kind") not in ("final", "quick", "review")
 					for job_id, first in jobs.items():
-						if job_id not in rebuilt.get(run_id, {}) and self.webhook_seen.get(job_id, 0.0) >= now - SCAN_GRACE_SECONDS:
+						if job_id in rebuilt.get(run_id, {}):
+							continue
+						if unscanned or job_id in found_extra.get(run_id, {}) or self.webhook_seen.get(job_id, 0.0) >= now - SCAN_GRACE_SECONDS:
 							rebuilt.setdefault(run_id, {})[job_id] = first
 						elif job_id not in rebuilt.get(run_id, {}):
 							self.webhook_seen.pop(job_id, None)
@@ -1735,8 +1742,7 @@ class Scaler:
 						known.setdefault(run_id, {}).setdefault(job_id, first)
 			for run_id, jobs in found_extra.items():
 				for job_id, first in jobs.items():
-					if job_id not in self.started:
-						self.ci_queued.setdefault(run_id, {}).setdefault(job_id, first)
+					self.ci_queued.setdefault(run_id, {}).setdefault(job_id, first)
 
 	def _ci_update_overflow(self, hosted_wait: int) -> None:
 		"""Keep the CI repository's overflow variable in step with the hosted backlog.
@@ -1844,10 +1850,6 @@ class Scaler:
 					self.ci_boot_trial_run = run_id
 					self.log("ci_boot_trial", run=run_id, failures=self.ci_boot_failures)
 				state["admitted"] = True
-				if self.ci_boot_failures >= CI_BOOT_FAILURE_LIMIT:
-					# Past an expired pause: this run is the one trial.
-					self.ci_boot_trial_run = run_id
-					self.ci_boot_trial_at = now
 				self.log("ci_admitted", run=run_id, pr=state.get("pr"), queued_jobs=len(jobs))
 			# Sweep again before any create for this run (issue #11568): an
 			# inherited droplet's parity report maps only to an admitted run, and
@@ -1864,11 +1866,11 @@ class Scaler:
 			# An admitted run (CI boot failures never reach the breaker) creates no
 			# replacement during an active CI boot pause; queue_timeout below then
 			# reroutes it once overdue instead of churning droplets until max_lifetime.
-			if self.ci_boot_failures >= CI_BOOT_FAILURE_LIMIT and now - self.ci_boot_failed_at < CI_BOOT_PAUSE_SECONDS:
+			if now < self.ci_boot_paused_until:
 				# Logged once per run and pause, so a later queue_timeout reroute
 				# can be traced back to the pause.
-				if want > 0 and state.get("pause_hold_logged_at") != self.ci_boot_failed_at:
-					state["pause_hold_logged_at"] = self.ci_boot_failed_at
+				if want > 0 and state.get("pause_hold_logged_at") != self.ci_boot_paused_until:
+					state["pause_hold_logged_at"] = self.ci_boot_paused_until
 					self.log("skipped", reason="ci_boot_paused", repo=self.ci_repo, run=run_id, wanted=want)
 				want = 0
 			while want > 0 and capacity > 0 and ci_remaining > 0 and (allowed is None or allowed > 0):
