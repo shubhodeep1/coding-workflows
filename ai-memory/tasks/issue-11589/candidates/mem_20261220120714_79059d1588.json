@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.9,
+  "details": "Implementation Plan\n\nI've written the plan below; this phase changes no files. The canary file currently reads `status: ok` / `decompose-run: 41445772297`.\n\n## Files likely to change\n- `tests/e2e_smoke_canary.txt`\n\n## Acceptance\nACCEPTANCE: check lint\nACCEPTANCE: post-merge none: data-only canary file change; no workflow runs on it after merge\n\n## Functions or modules to implement\n- None. This is a content-only edit. Replace the whole file so it is exactly these three lines, each ending in LF, with a newline after the last line (as the current file has):\n  - `status: ok`\n  - `run_id: alt-50619055491`\n  - `updated-by: ai-pipeline`\n\n## Data structures affected\n- None.\n\n## API or interface changes\n- None.\n\n## Decisions\n### D1 \u2014 Trailing newline\n- Chosen: end the file with a single newline after the last line, using LF line endings.\n- Alternatives considered: no newline at the end of the file.\n- Why: the current file ends with a newline and follows POSIX text-file convention. \"Exactly three lines\" reads most naturally as three lines each ending in a newline.\n\n## Security considerations\n- No trust boundary, endpoint or secret is touched.\n- The file is plain text. `tests/test_e2e_editor_smoke_canary.py` reads it only in the Phase 4b run, through environment variables, and skips otherwise. That run compares its own fetched copy against a spec file, not against this file in the repo.\n\n## Risks and edge cases\n- Other smoke tests mention this path. They use it as an editor target in their fixtures, so changing its content should not break them.\n- Do not add trailing spaces or CRLF line endings.\n\n## Testing considerations\n- After the edit, `cat -A tests/e2e_smoke_canary.txt` should print exactly three lines, each ending in `$`.\n- The normal CI test suite should stay green.\n\nScope-mode: Hold Scope\nReuse-audit: extends tests/e2e_smoke_canary.txt\nScope-mode justification: The issue fully specifies the new content of one existing file and forbids touching anything else. The plan therefore holds scope to rewriting that single file, with no new code, tests or docs.\n\nPlanning ref: a64ef32bf548ad274deb8ce4dd5648edb17e112b (main).\n\nPLAN_SELF_CHECK: PASS\nSTATUS: CLEAR\nTo proceed reply:\n\n/approved\n\nTo restart clarification reply:\n\n/reclarify\n\n<!-- ai:plan-context-at:v1 at=2026-12-20T12:01:42Z newest=2026-12-20T11:59:28Z -->\n<!-- AI_ACCEPTANCE_V1 {\"checks\":[{\"name\":\"lint\"}],\"errors\":[],\"post_merge\":null,\"post_merge_none\":\"data-only canary file change; no workflow runs on it after merge\",\"schema\":\"acceptance.v1\",\"source\":\"plan\",\"state\":\"valid\",\"tests\":[]} -->\n<!-- ai:plan-proposal:v1 -->",
+  "fingerprint": "d5f6c54058d12a3d3daa8997819990eac17f6b23f1fd719075bccd83b63a5321",
+  "lineage": {
+    "issue_number": 11589,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "50622167508",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50622167508",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11589"
+    ],
+    "workflow": "plan"
+  },
+  "record_id": "mem_20261220120714_79059d1588",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11589,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "50622167508"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation plan posted for issue #11589",
+  "timestamps": {
+    "created_at": "2026-12-20T12:07:14Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
