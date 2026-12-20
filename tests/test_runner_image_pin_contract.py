@@ -66,8 +66,10 @@ CI_ROUTED_JOBS = (
 CI_HOSTED_ONLY_JOBS = ("lint", "budget-watch", "final-ci-failed")
 CI_ROUTED_RUNS_ON_EXPRESSION = (
 	"${{ inputs.runner_image || (vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows'"
-	" && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && inputs.pr_number"
-	" && inputs.self_hosted == 'true' && format('do-runner-ci-{0}', github.run_id)) || '" + PINNED_RUNNER_LABEL + "' }}"
+	" && github.run_attempt == '1' && ((github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true')"
+	" || (vars.CI_QUICK_SELF_HOSTED_ENABLED == 'true' && github.event_name == 'pull_request' && inputs.mode == 'quick'"
+	" && github.event.pull_request.head.repo.full_name == github.repository))"
+	" && format('do-runner-ci-{0}', github.run_id)) || '" + PINNED_RUNNER_LABEL + "' }}"
 )
 CANARY_JOB_ID = "runner-image-canary"
 CANARY_USES = "./.github/workflows/ci.yml"
@@ -87,11 +89,15 @@ SIZED_RUNS_ON = {
 	("orchestrate_poll.yml", "poll"): ("PIPELINE_RUNS_ON_POLL", "do-runner-4gb"),
 	("review_autofix.yml", "codex-agent"): ("PIPELINE_RUNS_ON_REVIEW_AGENT", "do-runner-16gb"),
 }
+# coding-workflows' own review agent may also take a runner-scaler CI droplet.
+CW_SELF_HOSTED_RUNS_ON = {
+	("review_autofix.yml", "codex-agent"): "(vars.REVIEW_AGENT_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository) && format('do-runner-ci-{0}', github.run_id))",
+}
 ROUTED_RUNS_ON_RE = re.compile(
 	r"^(?:\s*runs-on: )?\$\{\{ vars\." + PIPELINE_RUNS_ON_VARIABLE
 	+ r" == 'do-runner' && (?:'do-runner'|"
 	+ "|".join(re.escape(f"(vars.{variable} == '{label}' && '{label}' || 'do-runner')") for variable, label in SIZED_RUNS_ON.values())
-	+ r") \|\| '(?:"
+	+ r")(?: \|\| (?:" + "|".join(re.escape(segment) for segment in CW_SELF_HOSTED_RUNS_ON.values()) + r"))? \|\| '(?:"
 	+ "|".join(re.escape(label) for label in ROUTED_RUNS_ON_FALLBACKS)
 	+ r")' \}\}$"
 )
@@ -138,9 +144,10 @@ def _is_routed_runs_on(text: str) -> bool:
 	return bool(ROUTED_RUNS_ON_RE.match(text))
 
 
-def _routed_runs_on_expression(fallback: str, sized: tuple[str, str] | None = None) -> str:
+def _routed_runs_on_expression(fallback: str, sized: tuple[str, str] | None = None, self_hosted: str | None = None) -> str:
 	target = "'do-runner'" if sized is None else f"(vars.{sized[0]} == '{sized[1]}' && '{sized[1]}' || 'do-runner')"
-	return "${{ vars." + PIPELINE_RUNS_ON_VARIABLE + " == 'do-runner' && " + target + " || '" + fallback + "' }}"
+	tail = (self_hosted + " || " if self_hosted else "") + "'" + fallback + "'"
+	return "${{ vars." + PIPELINE_RUNS_ON_VARIABLE + " == 'do-runner' && " + target + " || " + tail + " }}"
 
 
 def _workflow_files() -> list[Path]:
@@ -455,7 +462,7 @@ def test_routed_jobs_keep_the_pipeline_runs_on_line() -> None:
 		assert path.is_file(), f"{_rel(path)} is missing"
 		job = _jobs(_load(path)).get(job_id)
 		assert isinstance(job, dict), f"{_rel(path)} lost job {job_id}"
-		expected = _routed_runs_on_expression(fallback, SIZED_RUNS_ON.get((name, job_id)))
+		expected = _routed_runs_on_expression(fallback, SIZED_RUNS_ON.get((name, job_id)), CW_SELF_HOSTED_RUNS_ON.get((name, job_id)))
 		if job.get("runs-on") != expected or not _is_routed_runs_on(expected):
 			wrong.append(f"{_rel(path)} job={job_id} runs-on={job.get('runs-on')!r}")
 	assert not wrong, f"routed jobs must keep main's PIPELINE_RUNS_ON runs-on line: {wrong}"

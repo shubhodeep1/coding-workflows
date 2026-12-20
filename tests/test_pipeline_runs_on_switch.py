@@ -38,17 +38,23 @@ FALLBACK_RUNNER = {("security-audit.yml", "security-audit"): "ubuntu-24.04"}
 # Jobs that a second caller variable can move to a size label of the runner
 # scaler (RUNNER_SCALER_SIZE_LABELS): (variable, label). Any other value of
 # the variable, or none, keeps `do-runner`.
+# coding-workflows' own review agent can run on a runner-scaler CI droplet
+# (REVIEW_AGENT_SELF_HOSTED_ENABLED); consumers never match github.repository.
+CW_SELF_HOSTED_JOBS = {
+	("review_autofix.yml", "codex-agent"): "(vars.REVIEW_AGENT_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository) && format('do-runner-ci-{0}', github.run_id))",
+}
 SIZED_JOBS = {
 	("orchestrate_poll.yml", "poll"): ("PIPELINE_RUNS_ON_POLL", "do-runner-4gb"),
 	("review_autofix.yml", "codex-agent"): ("PIPELINE_RUNS_ON_REVIEW_AGENT", "do-runner-16gb"),
 }
 
 
-def _expression(fallback: str, sized: tuple[str, str] | None = None) -> str:
+def _expression(fallback: str, sized: tuple[str, str] | None = None, self_hosted: str | None = None) -> str:
+	tail = f"{self_hosted} || '{fallback}'" if self_hosted else f"'{fallback}'"
 	if sized is None:
-		return f"${{{{ vars.{VARIABLE} == 'do-runner' && 'do-runner' || '{fallback}' }}}}"
+		return f"${{{{ vars.{VARIABLE} == 'do-runner' && 'do-runner' || {tail} }}}}"
 	variable, label = sized
-	return f"${{{{ vars.{VARIABLE} == 'do-runner' && (vars.{variable} == '{label}' && '{label}' || 'do-runner') || '{fallback}' }}}}"
+	return f"${{{{ vars.{VARIABLE} == 'do-runner' && (vars.{variable} == '{label}' && '{label}' || 'do-runner') || {tail} }}}}"
 
 
 def _load(path: Path) -> dict:
@@ -93,7 +99,7 @@ def test_every_routed_job_reads_the_caller_variable(path: Path) -> None:
 			# A job that calls another reusable workflow has no runner of its own.
 			continue
 		fallback = FALLBACK_RUNNER.get((path.name, job_id), "ubuntu-latest")
-		expected = _expression(fallback, SIZED_JOBS.get((path.name, job_id)))
+		expected = _expression(fallback, SIZED_JOBS.get((path.name, job_id)), CW_SELF_HOSTED_JOBS.get((path.name, job_id)))
 		assert job.get("runs-on") == expected, (path.name, job_id, job.get("runs-on"))
 
 
