@@ -81,5 +81,11 @@ def test_copies_in_other_tests_match_the_contract() -> None:
 
 def test_pr_code_exceptions_hold_no_secret() -> None:
 	# pr-body-lint and readiness run a same-repository PR's checkout on the droplet (accepted exception).
+	# "secrets" also covers secrets[...], toJSON(secrets) and secrets: inherit; the only write scope is statuses.
 	for name in ("pr-checks.yml", "integration-pr-readiness.yml"):
-		assert "secrets." not in (WORKFLOWS_DIR / name).read_text(encoding="utf-8"), name
+		text = (WORKFLOWS_DIR / name).read_text(encoding="utf-8")
+		assert "secrets" not in text, name
+		doc = yaml.safe_load(text) or {}
+		assert {s for s, level in (doc.get("permissions") or {}).items() if level == "write"} <= {"statuses"}, name
+		for job_id, job in (doc.get("jobs") or {}).items():
+			assert "write" not in str(job.get("permissions") or ""), (name, job_id)
