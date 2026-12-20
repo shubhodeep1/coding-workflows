@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: The changelog fragment `changelog.d/11602-release-ci-gate-waits-for-active-ci-run.md` presents `RELEASE_CI_GATE_RUN_WAIT_SECS` as an operator-facing repository variable (default 7200 in Test & Mark Stable, maximum 14400); a new operator-facing variable gets a README Variables-table row (or an `agents.d/` fragment) next to its sibling variables.\n  expected_change_site: `README.md` `#### Variables` table, next to the `RELEASE_CI_GATE_WAIT_SECS` / `RELEASE_CI_GATE_POLL_SECS` rows (README.md lines 552-553; glm-5_3-flash cites 553-554), or an `agents.d/` fragment\n  confidence=[4]\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  EVIDENCE: `RELEASE_CI_GATE_RUN_WAIT_SECS` appears in no README.md text, no agents.md and no `agents.d/` fragment, the existing `RELEASE_CI_GATE_WAIT_SECS` row still says \"raise both to wait longer\" and does not mention the run-aware limit or the 250-minute job timeout, no runtime effect (documentation-only, NIT severity)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n\nTASK_GAP:\nRequirement: The changelog fragment `changelog.d/11602-release-ci-gate-waits-for-active-ci-run.md` calls `RELEASE_CI_GATE_RUN_WAIT_SECS` an operator-facing repository variable (default 7200 in Test & Mark Stable, maximum 14400). The repository convention is that a new operator-facing variable gets a README Variables-table row next to its sibling variables.\nExpected change site: the `#### Variables` table in `README.md`, next to the `RELEASE_CI_GATE_WAIT_SECS` / `RELEASE_CI_GATE_POLL_SECS` rows (README.md lines 552-553).\nEvidence of absence: no file in README.md, agents.md or agents.d/ mentions `RELEASE_CI_GATE_RUN_WAIT_SECS`; the existing row still says \"raise both to wait longer\" and does not mention the new run-aware limit or the 250-minute job timeout. No runtime effect.\nSEVERITY: NIT\nISSUE_CONFIDENCE: 3\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n\nTASK_GAP:\nRequirement: CLAUDE.md says to update README.md or agents.md when behavior changes and an env var is added. The changelog fragment `changelog.d/11602-release-ci-gate-waits-for-active-ci-run.md` presents `RELEASE_CI_GATE_RUN_WAIT_SECS` as an operator-facing repository variable.\nExpected change site: the README.md Variables table, next to the `RELEASE_CI_GATE_WAIT_SECS` and `RELEASE_CI_GATE_POLL_SECS` rows, or an `agents.d/` fragment.\nEvidence of absence: the variable is mentioned only in the changelog fragment, `test-and-mark-stable.yml`, and the script and tests; not in README or `agents.d/`. The README row for `RELEASE_CI_GATE_WAIT_SECS` no longer describes the full behavior. No runtime effect.\nSEVERITY: NIT\nISSUE_CONFIDENCE: 3\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n\nTASK_GAP:\nRequirement: The changelog fragment `changelog.d/11602-release-ci-gate-waits-for-active-ci-run.md` presents `RELEASE_CI_GATE_RUN_WAIT_SECS` as an operator-facing repository variable (\"the repository variable `RELEASE_CI_GATE_RUN_WAIT_SECS` sets the longer limit. It defaults to 7200 in Test & Mark Stable, may be at most 14400, and is off (0) for every other caller\"). A behavior change adding an operator-facing env var must update the README Variables table (or an `agents.d/` fragment).\nExpected change site: `README.md` Variables table, rows adjacent to `RELEASE_CI_GATE_WAIT_SECS` (line 553) and `RELEASE_CI_GATE_POLL_SECS` (line 554).\nEvidence of absence: `RELEASE_CI_GATE_RUN_WAIT_SECS` appears nowhere in `README.md`, no `agents.d/*11602*` fragment exists, and the `RELEASE_CI_GATE_WAIT_SECS` row still reads \"raise both to wait longer\". Documentation-only gap.\nSEVERITY: NIT\nISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "a897a444243bd5132ad850713f7393066d37a5c9e869a97fed597c4bc43b8b6d",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11609,
+    "run_id": "50674741085",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50674741085",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261220203047_7d5174204a",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11609,
+    "run_id": "50674741085"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-20T20:30:47Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
