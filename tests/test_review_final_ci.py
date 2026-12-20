@@ -1789,6 +1789,94 @@ def test_wiring_behind_waits_for_a_merge_lease_held_by_another_pr(fake_gh) -> No
 	assert _puts_of(calls) == [] and _dispatches(calls) == []
 
 
+
+# Issue #11554: the stall path's entry. invoke_stall_judge calls the helper
+# after a failed final CI on the head; no runs read, a stall-specific marker
+# lead tagged ai:final-ci-base-sync:v1 (the cap shared with the review sweep),
+# and no "Final CI held" note on a refusal.
+def _wiring_stall(fake_gh, fixtures: dict, entry: str = "stall_final_ci_failed"):
+	script = LIB_PRELUDE + (
+		f'_pr_final_ci_wiring_behind_update 7 "{SHA}" main ci.yml {entry}; '
+		'echo "wiring outcome=${PR_FINAL_CI_WIRING_OUTCOME} reason=${PR_FINAL_CI_WIRING_REASON}"'
+	)
+	return fake_gh(script, fixtures, {**WIRING_ENV, "REVIEW_FINAL_CI_WORKFLOW": "ci.yml"})
+
+
+def test_wiring_behind_stall_entry_marks_final_ci_base_sync(fake_gh) -> None:
+	result, calls = _wiring_stall(fake_gh, _wiring_fixtures())
+	out = result.stdout + result.stderr
+	assert f"REVIEW_FINAL_CI_WIRING pr=7 head={SHA} entry=stall_final_ci_failed outcome=updated reason=ci_wiring_behind" in out, out
+	assert "wiring outcome=updated reason=ci_wiring_behind" in out
+	assert not any(RUNS_KEY in " ".join(call) for call in calls), calls
+	puts = _puts_of(calls)
+	assert len(puts) == 1 and f"expected_head_sha={SHA}" in puts[0]
+	posts = _posts_of(calls)
+	assert len(posts) == 1
+	body = posts[0][-1]
+	assert body.startswith("body=**Branch updated from `main` before merging** (update 1;")
+	assert "The final CI run on this head failed under the branch's older `.github/workflows/ci.yml`" in body
+	assert "<!-- ai:final-ci-base-sync:v1 pr=7 -->" in body
+	assert body.rstrip().endswith(f"<!-- ai:merge-base-sync:v1 pr=7 from={SHA} sync=1 base={WIRING_BASE_TIP} merge={WIRING_UPDATE_SHA} -->")
+	assert [d for d in _dispatches(calls) if f"head_sha={WIRING_UPDATE_SHA}" in d], calls
+	# The marker counts against the shared FINAL_CI_SWEEP_BASE_SYNC_MAX cap.
+	posted = [{"user": {"login": "bot"}, "body": body[len("body="):]}]
+	fixtures = {"user": {"body": {"login": "bot"}}, f"repos/{REPO}/issues/7/comments": {"body": posted}}
+	script = LIB_PRELUDE + '_pr_base_sync_count 7; echo "count=${PR_BASE_SYNC_COUNT} final_ci=${PR_BASE_SYNC_FINAL_CI_COUNT}"'
+	result, _ = fake_gh(script, fixtures, {})
+	assert "count=1 final_ci=1" in result.stdout, result.stdout + result.stderr
+
+
+def test_wiring_behind_stall_entry_refusal_is_recorded_once_per_head(fake_gh) -> None:
+	"""A refused stall-path update posts the retry note first, then the hold, so the lease is taken at most twice per head."""
+	result, calls = _wiring_stall(fake_gh, _wiring_fixtures(update_rc=1))
+	out = result.stdout + result.stderr
+	assert f"REVIEW_FINAL_CI_WIRING pr=7 head={SHA} entry=stall_final_ci_failed outcome=held reason=update_branch_refused" in out, out
+	assert len(_puts_of(calls)) == 1
+	assert _dispatches(calls) == []
+	# One PR read before the note: the head did not move.
+	assert sum(1 for c in calls if c[:2] == ["api", f"repos/{REPO}/pulls/7"]) == 1, calls
+	posts = _posts_of(calls)
+	assert len(posts) == 1, calls
+	first = posts[0][-1]
+	assert first.startswith("body=**Branch update refused after a failed final CI**"), first
+	assert first.rstrip().endswith(f"<!-- ai:final-ci-wiring-behind:v1 pr=7 head={SHA} reason=update_branch_failed -->"), first
+	# Second refusal on the same head: the hold marker.
+	retry = [{"user": {"login": "bot"}, "body": first[len("body="):]}]
+	result, calls = _wiring_stall(fake_gh, _wiring_fixtures(update_rc=1, comments=retry))
+	assert "outcome=held reason=update_branch_refused" in result.stdout + result.stderr
+	posts = _posts_of(calls)
+	assert len(posts) == 1, calls
+	held = posts[0][-1]
+	assert held.rstrip().endswith(f"<!-- ai:final-ci-wiring-behind:v1 pr=7 head={SHA} reason=update_branch_refused -->"), held
+	# Third call: recorded, no lease, no update attempt, no note.
+	recorded = retry + [{"user": {"login": "bot"}, "body": held[len("body="):]}]
+	result, calls = _wiring_stall(fake_gh, _wiring_fixtures(update_rc=1, comments=recorded))
+	assert "entry=stall_final_ci_failed outcome=held reason=recorded" in result.stdout + result.stderr, result.stdout + result.stderr
+	assert _puts_of(calls) == [] and _posts_of(calls) == []
+
+
+def test_wiring_behind_stall_entry_refusal_after_the_head_moved_posts_no_note(fake_gh) -> None:
+	"""Another caller updated the branch first: the head-bound update is refused, but nothing is recorded."""
+	fixtures = _wiring_fixtures(update_rc=1)
+	fixtures[f"repos/{REPO}/pulls/7"]["body"]["head"]["sha"] = WIRING_UPDATE_SHA
+	result, calls = _wiring_stall(fake_gh, fixtures)
+	out = result.stdout + result.stderr
+	assert f"REVIEW_FINAL_CI_WIRING pr=7 head={SHA} entry=stall_final_ci_failed outcome=held reason=head_moved" in out, out
+	assert _posts_of(calls) == [] and _dispatches(calls) == []
+
+
+def test_wiring_behind_stall_entry_not_behind_is_current(fake_gh) -> None:
+	result, calls = _wiring_stall(fake_gh, _wiring_fixtures(base_files=[{"filename": "scripts/x.sh"}]))
+	assert "entry=stall_final_ci_failed outcome=current reason=not_behind" in result.stdout, result.stdout + result.stderr
+	assert _puts_of(calls) == [] and _posts_of(calls) == []
+
+
+def test_wiring_behind_unknown_entry_is_still_invalid(fake_gh) -> None:
+	result, calls = _wiring_stall(fake_gh, _wiring_fixtures(), entry="stall_bogus")
+	assert f"REVIEW_FINAL_CI_WIRING pr=7 head={SHA} entry=invalid outcome=unknown reason=invalid_input" in result.stdout, result.stdout + result.stderr
+	assert calls == []
+
+
 def _guard(fake_gh, fixtures: dict, blockers: str, env: dict | None = None):
 	pr_json = json.dumps({"number": 7, "head": {"sha": SHA}, "base": {"ref": "main"}, "mergeable_state": "blocked"})
 	script = LIB_PRELUDE + f"_pr_sync_merge_blocked_guard '{pr_json}' main '{blockers}'; echo \"guard_rc=$?\""
