@@ -172,6 +172,10 @@ CI_INTERNAL_PATH_RE = re.compile(r"^\.github/workflows/([A-Za-z0-9_.-]+\.ya?ml)$
 # only below CI_OVERFLOW_OFF_SECONDS, so it does not flap every scan.
 CI_OVERFLOW_ON_SECONDS = 900
 CI_OVERFLOW_OFF_SECONDS = 300
+# A queued job older than this is a stuck run record GitHub never cleared
+# (runs that stayed queued for months), not a wait for a runner: it must not
+# hold the overflow on forever.
+CI_HOSTED_STALE_SECONDS = 6 * 3600
 # A rerouted run's failed-jobs re-run is retried (every PENDING_RERUN_RETRY_SECONDS)
 # for at most this long; the review sweep backstop finishes a later one.
 CI_REROUTE_MAX_SECONDS = 1800
@@ -1536,7 +1540,7 @@ class Scaler:
 					# measure the wait for a GitHub-hosted runner.
 					if job.get("status") == "queued" and isinstance(labels, list) and labels and not any(str(label).startswith(self.config.label) for label in labels) and not MATRIX_JOB_NAME_RE.search(str(job.get("name") or "")):
 						created = _epoch(job.get("created_at"))
-						if created is not None and (hosted_oldest is None or created < hosted_oldest):
+						if created is not None and now - created < CI_HOSTED_STALE_SECONDS and (hosted_oldest is None or created < hosted_oldest):
 							hosted_oldest = created
 				if not labelled:
 					continue

@@ -1534,3 +1534,17 @@ def test_a_rerouted_internal_run_is_re_run_without_a_pr() -> None:
 	assert summary["reruns"] == 1
 	assert _calls(h, "rerun_failed_jobs") == [("rerun_failed_jobs", CI_REPO, CI_RUN)]
 	assert not any(call[0] == "pull" for call in h.github.calls)
+
+
+def test_a_months_old_stuck_queued_job_is_not_a_hosted_wait() -> None:
+	from runner_scaler_fakes import iso
+
+	h = _ci_harness()
+	h.github.runs[(CI_REPO, "queued")] = [{"id": 77, "path": ".github/workflows/internal-cancel-on-pr-close.yml", "run_attempt": 1, "event": "pull_request"}]
+	h.github.jobs[77] = [
+		{"id": 770, "name": "stuck", "status": "queued", "labels": ["ubuntu-latest"], "created_at": iso(h.clock() - 120 * 86400)},
+		{"id": 771, "name": "waiting", "status": "queued", "labels": ["ubuntu-latest"], "created_at": iso(h.clock() - 600)},
+	]
+	h.scaler.reconcile()
+	assert h.scaler.ci_overflow_status()["hosted_oldest_queued_seconds"] == 600
+	assert h.github.variables.get("CW_DO_OVERFLOW") != "true"
