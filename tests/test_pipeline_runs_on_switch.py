@@ -8,7 +8,9 @@ repository's variable PIPELINE_RUNS_ON is exactly `do-runner`; any other value,
 or none, keeps the job's previous GitHub-hosted runner. The heal and triage
 workflows, `ci.yml` (called only by this repository) and every workflow that is
 not reusable never read the variable, so the repair path and coding-workflows'
-own jobs never depend on the droplet fleet.
+own jobs never depend on the droplet fleet. The one exception is the consumer
+wrapper template jobs in ROUTED_TEMPLATE_JOBS (the hourly `ai-review.yml`
+sweeps), whose `runs-on` reads the variable with their previous pin as fallback.
 """
 
 from __future__ import annotations
@@ -27,6 +29,10 @@ VARIABLE = "PIPELINE_RUNS_ON"
 # ai-review.yml backfill job, which was pinned to ubuntu-26.04 (#9442) before
 # and still is: the called workflow's runs-on carries the pin now.
 UNROUTED_REUSABLE = {"ci.yml", "workflow_failure_heal.yml", "check_failure_triage.yml", "workflow_failure_heal_non_retryable_backfill.yml"}
+# Consumer wrapper template jobs routed by the caller's variable, with their
+# previous pin as the fallback: the hourly review sweeps, which queued behind
+# GitHub-hosted capacity while the warm droplet pool starts a job at once.
+ROUTED_TEMPLATE_JOBS = {("ai-review.yml", "security-hold-sweep"): "ubuntu-26.04", ("ai-review.yml", "provider-outage-resume"): "ubuntu-26.04"}
 # A job's previous runner, kept as the fallback; every other routed job used ubuntu-latest.
 FALLBACK_RUNNER = {("security-audit.yml", "security-audit"): "ubuntu-24.04"}
 
@@ -87,8 +93,25 @@ def test_the_fallback_map_names_real_jobs() -> None:
 
 @pytest.mark.parametrize(
 	"path",
-	[path for path in sorted(WORKFLOWS_DIR.glob("*.yml")) if path not in ROUTED] + sorted(TEMPLATES_DIR.glob("*.yml")),
+	[path for path in sorted(WORKFLOWS_DIR.glob("*.yml")) if path not in ROUTED]
+	+ [path for path in sorted(TEMPLATES_DIR.glob("*.yml")) if path.name not in {name for name, _ in ROUTED_TEMPLATE_JOBS}],
 	ids=lambda path: f"{path.parent.name}/{path.name}",
 )
 def test_unrouted_workflows_never_read_the_variable(path: Path) -> None:
 	assert VARIABLE not in path.read_text(encoding="utf-8"), path
+
+
+def test_routed_template_jobs_read_the_caller_variable_and_no_other_template_job_does() -> None:
+	for name in sorted({name for name, _ in ROUTED_TEMPLATE_JOBS}):
+		jobs = _load(TEMPLATES_DIR / name).get("jobs") or {}
+		routed = [job_id for template, job_id in ROUTED_TEMPLATE_JOBS if template == name]
+		# Every registered job exists, and the file reads the variable only in their runs-on.
+		assert all(job_id in jobs for job_id in routed), (name, routed, sorted(jobs))
+		text = (TEMPLATES_DIR / name).read_text(encoding="utf-8")
+		assert text.count(f"vars.{VARIABLE}") == len(routed), (name, text.count(f"vars.{VARIABLE}"))
+		for job_id, job in jobs.items():
+			runs_on = job.get("runs-on")
+			if (name, job_id) in ROUTED_TEMPLATE_JOBS:
+				assert runs_on == _expression(ROUTED_TEMPLATE_JOBS[(name, job_id)]), (name, job_id, runs_on)
+			else:
+				assert VARIABLE not in str(runs_on), (name, job_id, runs_on)
