@@ -1833,8 +1833,8 @@ def test_wiring_behind_stall_entry_refusal_is_recorded_once_per_head(fake_gh) ->
 	assert f"REVIEW_FINAL_CI_WIRING pr=7 head={SHA} entry=stall_final_ci_failed outcome=held reason=update_branch_refused" in out, out
 	assert len(_puts_of(calls)) == 1
 	assert _dispatches(calls) == []
-	# No PR read on this entry: the stall judge decides the refused update.
-	assert not any(c[:2] == ["api", f"repos/{REPO}/pulls/7"] for c in calls), calls
+	# One PR read before the note: the head did not move.
+	assert sum(1 for c in calls if c[:2] == ["api", f"repos/{REPO}/pulls/7"]) == 1, calls
 	posts = _posts_of(calls)
 	assert len(posts) == 1, calls
 	first = posts[0][-1]
@@ -1853,6 +1853,16 @@ def test_wiring_behind_stall_entry_refusal_is_recorded_once_per_head(fake_gh) ->
 	result, calls = _wiring_stall(fake_gh, _wiring_fixtures(update_rc=1, comments=recorded))
 	assert "entry=stall_final_ci_failed outcome=held reason=recorded" in result.stdout + result.stderr, result.stdout + result.stderr
 	assert _puts_of(calls) == [] and _posts_of(calls) == []
+
+
+def test_wiring_behind_stall_entry_refusal_after_the_head_moved_posts_no_note(fake_gh) -> None:
+	"""Another caller updated the branch first: the head-bound update is refused, but nothing is recorded."""
+	fixtures = _wiring_fixtures(update_rc=1)
+	fixtures[f"repos/{REPO}/pulls/7"]["body"]["head"]["sha"] = WIRING_UPDATE_SHA
+	result, calls = _wiring_stall(fake_gh, fixtures)
+	out = result.stdout + result.stderr
+	assert f"REVIEW_FINAL_CI_WIRING pr=7 head={SHA} entry=stall_final_ci_failed outcome=held reason=head_moved" in out, out
+	assert _posts_of(calls) == [] and _dispatches(calls) == []
 
 
 def test_wiring_behind_stall_entry_not_behind_is_current(fake_gh) -> None:

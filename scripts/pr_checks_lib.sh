@@ -4169,8 +4169,9 @@ _pr_final_ci_refused_base_update()
 #       update marker's lead says the final CI failed under the branch's older
 #       workflow and carries `<!-- ai:final-ci-base-sync:v1 pr=<n> -->`, so
 #       the update counts in PR_BASE_SYNC_FINAL_CI_COUNT (the cap shared with
-#       the review sweep), and a refused update posts a stall-worded note
-#       (held update_branch_refused): the first refusal per head carries
+#       the review sweep), and a refused update on an unmoved head posts a
+#       stall-worded note (held update_branch_refused; held head_moved and no
+#       note when one PR read shows the head moved): the first refusal per head carries
 #       reason=update_branch_failed, the second reason=update_branch_refused,
 #       so later calls hold as `recorded` before the lease.
 #       "Behind" means the base has commits to `.github/workflows/<file>`
@@ -4225,7 +4226,7 @@ _pr_final_ci_refused_base_update()
 # `GET compare/<head>...<base>`, plus, only when that compare lists 300+
 # files, one `GET commits?sha=<base>&path=<file>&per_page=1` and one
 # `GET compare/<that commit>...<head>` (`stall_final_ci_failed`: the same as
-# `dispatch`, minus the refusal's PR read). `blocked_status` adds one
+# `dispatch`). `blocked_status` adds one
 # `GET actions/workflows/<file>/runs?head_sha=<head>&per_page=20` first. Only
 # when behind: one `GET user` and one paginated issue-comments read, the
 # lease gate's own calls, then the freshness update path's PUT, observe
@@ -4479,14 +4480,22 @@ _pr_final_ci_wiring_behind_update()
 		if [ "${wiring_entry}" = "stall_final_ci_failed" ]; then
 			# Issue #11554: the "Final CI held ... not started" notes do not fit a
 			# head whose final CI already ran and failed, so this entry posts its
-			# own wording, with the same once-per-head markers (no PR read): the
-			# first refusal posts the retry note (update_branch_failed), the
-			# second the hold (update_branch_refused), so _pr_final_ci_wiring_note_seen
+			# own wording, with the same once-per-head markers: the first
+			# refusal posts the retry note (update_branch_failed), the second
+			# the hold (update_branch_refused), so _pr_final_ci_wiring_note_seen
 			# stops later calls before the lease (at most two lease takes per
 			# head). The stall judge decides the refused update meanwhile.
-			local wiring_stall_reason="update_branch_failed"
+			local wiring_stall_reason="update_branch_failed" wiring_stall_after_head=""
 			[ "${wiring_seen_rc}" -eq 3 ] && wiring_stall_reason="update_branch_refused"
 			if [ "${wiring_seen_rc}" -eq 1 ] || [ "${wiring_seen_rc}" -eq 3 ]; then
+				# One PR read, only before a note would be posted, as the dispatch
+				# path: a head another caller already moved records nothing.
+				wiring_stall_after_head="$(gh_retry _safe_gh_jq "repos/${repo}/pulls/${wiring_pr}" 2>/dev/null \
+					| jq -r 'if type == "object" then (.head.sha // "") else "" end' 2>/dev/null | tail -n1)"
+				if [[ "${wiring_stall_after_head}" =~ ^[0-9a-f]{40}$ ]] && [ "${wiring_stall_after_head}" != "${wiring_head}" ]; then
+					_pr_final_ci_wiring_log held head_moved
+					return 0
+				fi
 				# shellcheck disable=SC2016  # Markdown backticks, not expansions
 				wiring_body="$(printf '**Branch update refused after a failed final CI**\n\nThe final CI run on head `%s` failed under this branch'"'"'s older `%s`, and `%s` has commits to that file that this branch lacks. GitHub refused to update the branch from `%s` (for example because of a merge conflict). The stall check tries the update at most twice per head; update the branch from `%s` (resolving any conflict) so the final CI tests the current workflow.\n\n<!-- ai:final-ci-wiring-behind:v1 pr=%s head=%s reason=%s -->' \
 					"${wiring_head}" "${wiring_path}" "${wiring_base}" "${wiring_base}" "${wiring_base}" "${wiring_pr}" "${wiring_head}" "${wiring_stall_reason}")"

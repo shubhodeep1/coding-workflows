@@ -362,7 +362,9 @@ ci_final_merge_ref_merge_locally()
 ci_final_merge_ref_definition_check()
 {
 	local def_outcome="$1" def_base_ref="$2" def_tested_base="$3" def_pin_note="$4"
-	local def_switch="" def_path=".github/workflows/ci.yml" def_head_blob="" def_tested_blob=""
+	local def_switch="" def_path=".github/workflows/ci.yml" def_head_blob="" def_tested_blob="" def_base_hint="${def_base_ref}"
+	# The base_ref_unreadable exit passes `unknown`: name no such branch.
+	[ "${def_base_ref}" = "unknown" ] && def_base_hint="its base branch"
 	def_switch="$(printf '%s' "${CI_FINAL_MERGE_REF_STALE_DEFINITION_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')"
 	case "${def_switch}" in
 		true|1|yes|on) ;;
@@ -391,7 +393,7 @@ ci_final_merge_ref_definition_check()
 	if [ "${def_head_blob}" = "${def_tested_blob}" ]; then
 		return 0
 	fi
-	echo "::error::CI_FINAL_MERGE_REF: this final CI run uses the PR head's ${def_path} (${def_head_blob:-none}), but the tree it tests carries the base's newer copy (${def_tested_blob:-none}). The steps would test the base's scripts against old expectations, so the job stops here; this is not a defect in the PR. Updating the branch from ${def_base_ref} fixes it."
+	echo "::error::CI_FINAL_MERGE_REF: this final CI run uses the PR head's ${def_path} (${def_head_blob:-none}), but the tree it tests carries the base's newer copy (${def_tested_blob:-none}). The steps would test the base's scripts against old expectations, so the job stops here; this is not a defect in the PR. Updating the branch from ${def_base_hint} fixes it."
 	ci_final_merge_ref_log stale_workflow_definition base_side_changed "base=${def_base_ref} tested_base=${def_tested_base} tested_outcome=${def_outcome} workflow=${def_path} head_blob=${def_head_blob:-none} tested_blob=${def_tested_blob:-none} ${def_pin_note}"
 	return 1
 }

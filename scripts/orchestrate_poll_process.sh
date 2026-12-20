@@ -28729,11 +28729,17 @@ _stall_judge_resolve_linked_pr()
 #   because the marker lets the update head skip the reviewer panel (the
 #   sweep's rule).
 # GitHub API audit (CLAUDE.md §14): the branch listing (#10149) and the
-# linked PR JSON in hand carry no comments or statuses. _pr_base_sync_count
-# is the single `user` + paginated comments read; the
+# linked PR JSON in hand carry no comments or statuses. The cap check's
+# _pr_base_sync_count makes one `user` + paginated comments read; the
 # `commits/<head>/statuses?per_page=100` read is new and only runs on this
 # candidate path; the helper adds its documented budget (one compare, and,
-# when behind, the update chain). A failed read falls through to the judge,
+# when behind, the update chain, which repeats the `user` + comments pair in
+# _pr_final_ci_wiring_note_seen and, after a successful update, once more in
+# its own _pr_base_sync_count for the update number; a refused update adds
+# one `pulls/<n>` read before a note). So an eligible evaluation costs one
+# such pair when not behind, two when behind, three after an update. The
+# helpers are shared with the review paths and keep their own reads, so
+# this rule does not pass its comments in. A failed read falls through to the judge,
 # never to an unverified update.
 # Log (one line per evaluation): `STALL_FINAL_CI_STALE_WORKFLOW_SYNC
 # issue=<n> pr=<n> head=<sha> final_ci_run=<id>
