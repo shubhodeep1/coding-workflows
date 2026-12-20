@@ -354,12 +354,86 @@ def _rewrite_cmd_for_sandbox(cmd: list, sandbox: Path) -> list:
 	return rewritten
 
 
+# Issue #11504: how many trailing stderr lines the timeout diagnostic repeats
+# under `stderr tail:` so the poller's last step is visible at a glance.
+_POLLER_STALL_STDERR_TAIL_LINES = 20
+
+
+def _poller_process_tree_snapshot(pgid: int) -> tuple[list[str], str]:
+	"""Return ``(rows, step)`` for the processes in process group ``pgid``.
+
+	Issue #11504: when a poller test hits the harness timeout, the failure
+	message names what the poller was waiting on. ``rows`` are the raw
+	``ps`` rows (``pid ppid pgid etime args``, each capped at 300 chars) of
+	the group; ``step`` is the command line of the most recently started
+	process (smallest elapsed time), newlines stripped and capped at 200
+	chars. Fails open: if ``ps`` is missing, errors, or its ``etime`` column
+	cannot be parsed, ``step`` is ``"unavailable"``. Only command lines are
+	read, never environment variables.
+	"""
+	try:
+		ps_proc = subprocess.run(
+			["ps", "-eo", "pid=,ppid=,pgid=,etime=,args="],
+			capture_output=True,
+			text=True,
+			timeout=5,
+			check=False,
+		)
+	except (OSError, subprocess.SubprocessError):
+		return [], "unavailable"
+	if ps_proc.returncode != 0:
+		return [], "unavailable"
+	rows: list[str] = []
+	newest: tuple[int, int, str] | None = None
+	parse_failed = False
+	for ps_line in ps_proc.stdout.splitlines():
+		fields = ps_line.split(None, 4)
+		if len(fields) < 4:
+			continue
+		try:
+			row_pid = int(fields[0])
+			row_pgid = int(fields[2])
+		except ValueError:
+			continue
+		if row_pgid != pgid:
+			continue
+		row_args = fields[4] if len(fields) > 4 else ""
+		if row_args.startswith("ps -eo pid="):
+			continue
+		rows.append(ps_line.strip()[:300])
+		try:
+			etime_text = fields[3]
+			etime_days = 0
+			if "-" in etime_text:
+				day_text, etime_text = etime_text.split("-", 1)
+				etime_days = int(day_text)
+			etime_parts = [int(part) for part in etime_text.split(":")]
+			if not 1 <= len(etime_parts) <= 3:
+				raise ValueError(fields[3])
+			etime_seconds = 0
+			for part in etime_parts:
+				etime_seconds = etime_seconds * 60 + part
+			etime_seconds += etime_days * 86400
+		except ValueError:
+			parse_failed = True
+			continue
+		# Smallest elapsed time wins; on a tie the higher pid started later.
+		candidate = (etime_seconds, -row_pid, row_args)
+		if newest is None or candidate[:2] < newest[:2]:
+			newest = candidate
+	if parse_failed or newest is None:
+		return rows, "unavailable"
+	step = " ".join(newest[2].splitlines()).strip()[:200]
+	return rows, step or "unavailable"
+
+
 def _run_poller_subprocess(
 	cmd: list,
 	*,
 	cwd: str | None = None,
 	env: dict,
 	sandbox: Path | None = None,
+	timeout_sec: float | None = None,
 ) -> subprocess.CompletedProcess:
 	"""Run the poller under test in an isolated sandbox directory with a
 	bounded timeout, reaping the whole process group on timeout.
@@ -389,8 +463,16 @@ def _run_poller_subprocess(
 	sandbox state after the run may pre-stage and pass a ``sandbox``
 	path; otherwise one is auto-created per call and removed when the
 	call returns.
+
+	``timeout_sec`` defaults to ``POLLER_SUBPROCESS_TIMEOUT_SEC``. On a
+	timeout the ``AssertionError`` keeps its first line
+	(``poller did not exit within Ns; process group killed``) and adds a
+	``POLLER_TEST_STALL elapsed_sec=.. timeout_sec=.. step=.. procs=..``
+	line, the poller's process tree and its last stderr lines (issue
+	#11504), before the full stdout and stderr.
 	"""
 	del cwd  # explicit: sandbox always overrides caller cwd
+	effective_timeout_sec = POLLER_SUBPROCESS_TIMEOUT_SEC if timeout_sec is None else float(timeout_sec)
 	owns_sandbox = False
 	if sandbox is None:
 		sandbox = Path(tempfile.mkdtemp(prefix="poller-sandbox-"))
@@ -410,6 +492,7 @@ def _run_poller_subprocess(
 		env["PWD"] = str(sandbox)
 		env.pop("OLDPWD", None)
 		cmd = _rewrite_cmd_for_sandbox(cmd, sandbox)
+		poller_started_monotonic = time.monotonic()
 		proc = subprocess.Popen(
 			cmd,
 			cwd=str(sandbox),
@@ -420,8 +503,12 @@ def _run_poller_subprocess(
 			start_new_session=True,
 		)
 		try:
-			stdout, stderr = proc.communicate(timeout=POLLER_SUBPROCESS_TIMEOUT_SEC)
+			stdout, stderr = proc.communicate(timeout=effective_timeout_sec)
 		except subprocess.TimeoutExpired:
+			# Issue #11504: snapshot what the group is running before the kill,
+			# so the failure names the step the poller was stuck in.
+			stall_rows, stall_step = _poller_process_tree_snapshot(proc.pid)
+			stall_elapsed_sec = time.monotonic() - poller_started_monotonic
 			# Kill the entire process group, not just the direct child, so the
 			# bash -> bash -> sleep descendants observed in hung jobs get reaped.
 			try:
@@ -432,9 +519,18 @@ def _run_poller_subprocess(
 				stdout, stderr = proc.communicate(timeout=5)
 			except subprocess.TimeoutExpired:
 				stdout, stderr = "", ""
+			stdout = stdout or ""
+			stderr = stderr or ""
+			stall_stderr_tail = "\n".join(stderr.splitlines()[-_POLLER_STALL_STDERR_TAIL_LINES:])
+			stall_tree_text = "\n".join(stall_rows) if stall_rows else "(none)"
 			raise AssertionError(
 				"poller did not exit within "
-				f"{POLLER_SUBPROCESS_TIMEOUT_SEC:.0f}s; process group killed\n"
+				f"{effective_timeout_sec:.0f}s; process group killed\n"
+				f"POLLER_TEST_STALL elapsed_sec={int(stall_elapsed_sec)} "
+				f"timeout_sec={int(effective_timeout_sec)} step={stall_step} "
+				f"procs={len(stall_rows)}\n"
+				f"process tree:\n{stall_tree_text}\n"
+				f"stderr tail:\n{stall_stderr_tail}\n"
 				f"stdout:\n{stdout}\n"
 				f"stderr:\n{stderr}"
 			)
@@ -457,6 +553,33 @@ def _run_poller_subprocess(
 	finally:
 		if owns_sandbox:
 			shutil.rmtree(sandbox, ignore_errors=True)
+
+
+def test_run_poller_subprocess_timeout_emits_stall_diagnostic():
+	"""Issue #11504: a poller that outlives the harness timeout fails with the
+	unchanged first line plus a POLLER_TEST_STALL line naming the step it was
+	stuck in, its process tree and the tail of its stderr."""
+	with tempfile.TemporaryDirectory(prefix="poller-stall-diag-") as stall_tmp:
+		raised = None
+		try:
+			_run_poller_subprocess(
+				["bash", "-c", "echo started >&2; sleep 30"],
+				env=dict(os.environ),
+				sandbox=Path(stall_tmp),
+				timeout_sec=2,
+			)
+		except AssertionError as exc:
+			raised = str(exc)
+	assert raised is not None, "expected the 2s timeout to raise AssertionError"
+	assert raised.startswith("poller did not exit within 2s; process group killed\n"), raised[:500]
+	assert "POLLER_TEST_STALL elapsed_sec=" in raised, raised[:2000]
+	assert " timeout_sec=2 " in raised, raised[:2000]
+	stall_line = next(line for line in raised.splitlines() if line.startswith("POLLER_TEST_STALL "))
+	if "step=unavailable" not in stall_line:
+		assert "step=sleep 30" in stall_line, stall_line
+	assert "process tree:\n" in raised
+	tail_section = raised.split("stderr tail:\n", 1)[1].split("\nstdout:\n", 1)[0]
+	assert "started" in tail_section, raised[:2000]
 
 
 def test_judge_reasoning_effort_uses_configured_value_without_downgrade():
@@ -3751,6 +3874,84 @@ if args and args[0] == 'fetch':
 					sys.exit(update_ref.returncode)
 				sys.exit(1)
 
+# Issue #11504: the fake never lets a test reach a network remote. The
+# multi-refspec branch above counts option flags such as `--quiet` as
+# refspecs, so `git fetch --quiet origin main` (activation verify) and the
+# heal probe's `git fetch --no-tags --quiet origin A B` fell through to real
+# git and fetched the sandbox's https://github.com/... origin with no timeout,
+# which hung poller tests until the 180s harness kill in CI. A pass-through
+# fetch/pull/push/ls-remote/clone whose remote is a network URL now fails fast
+# with exit 128 (the outcome the fetch of the non-existent sandbox repo had)
+# and is recorded under `git_network_blocked_calls`. Local-path and file://
+# remotes still reach real git, so tests passing a local origin_url keep
+# working. The multi-refspec parser is left as it is on purpose: emulating the
+# `--quiet` fetches would turn the heal probe's failing fetch into a clean
+# merge-tree result and change what the conflict tests exercise.
+# `clone` is guarded too: once the ai-memory `ls-remote` probe is refused,
+# ai_memory_lib falls back to a full `git clone <origin_url>`, which would
+# otherwise reach the network. Network URLs are scheme URLs and SCP-style
+# `[user@]host.tld:path` (a host ending in a letter TLD keeps refspecs such
+# as `main:main` or `v1.2:v1.2` out);
+# `push` reads `remote.<name>.pushurl` before `remote.<name>.url`.
+_MOCK_GIT_NETWORK_SUBCOMMANDS = ('fetch', 'pull', 'push', 'ls-remote', 'clone')
+if args and args[0] in _MOCK_GIT_NETWORK_SUBCOMMANDS and '--get-url' not in args[1:]:
+	import re as _mock_git_re
+	_mock_git_network_url_re = _mock_git_re.compile(
+		r'^(?:(?:https?|ssh|git)://|[^/\s]+@[^:/\s]+:|[^/\s@:]+\.[A-Za-z][A-Za-z0-9-]*:(?!//))'
+	)
+	_mock_git_cwd = '.'
+	for _mock_git_opt_index in range(0, len(global_opts) - 1, 2):
+		if global_opts[_mock_git_opt_index] == '-C':
+			_mock_git_cwd = os.path.join(_mock_git_cwd, global_opts[_mock_git_opt_index + 1])
+
+	def _mock_git_configured_remote_url(remote_name):
+		config_keys = [f'remote.{remote_name}.url']
+		if args[0] == 'push':
+			config_keys.insert(0, f'remote.{remote_name}.pushurl')
+		for config_key in config_keys:
+			looked_up = subprocess.run(
+				[real_git, *global_opts, 'config', '--get', config_key],
+				capture_output=True,
+				text=True,
+			)
+			if looked_up.returncode == 0 and looked_up.stdout.strip():
+				return looked_up.stdout.strip()
+		return ''
+
+	_mock_git_target_url = None
+	_mock_git_scp_clone_source = False
+	for _mock_git_token in args[1:]:
+		if _mock_git_token.startswith('-'):
+			continue
+		if _mock_git_network_url_re.match(_mock_git_token) or _mock_git_token.startswith('file://'):
+			_mock_git_target_url = _mock_git_token
+			break
+		# A `clone` source with a dotless SCP host (`localhost:/repo.git`, an
+		# ssh alias `gh:owner/repo`) is a network remote too. Only `clone` takes
+		# this form, so fetch/pull/push refspecs (`main:main`) stay out; a
+		# one-letter prefix (a Windows drive) and `k=v` values are not matched.
+		if args[0] == 'clone' and _mock_git_re.match(r'^[^/\s:=]{2,}:', _mock_git_token):
+			_mock_git_target_url = _mock_git_token
+			_mock_git_scp_clone_source = True
+			break
+		_mock_git_named_url = _mock_git_configured_remote_url(_mock_git_token)
+		if _mock_git_named_url:
+			_mock_git_target_url = _mock_git_named_url
+			break
+		if _mock_git_token.startswith(('/', './', '../')) or os.path.isdir(os.path.join(_mock_git_cwd, _mock_git_token)):
+			_mock_git_target_url = _mock_git_token
+			break
+		# Otherwise an option value (`--depth 1`) or a refspec: keep looking.
+	if _mock_git_target_url is None:
+		_mock_git_target_url = _mock_git_configured_remote_url('origin')
+	if _mock_git_scp_clone_source or _mock_git_network_url_re.match(_mock_git_target_url or ''):
+		store.setdefault('git_network_blocked_calls', []).append(list(raw_args))
+		_mock_store_write_atomic(store_path, json.dumps(store))
+		sys.stderr.write(
+			'POLLER_TEST_NETWORK_GIT_BLOCKED args=' + ' '.join(raw_args)[:300] + '\n'
+		)
+		sys.exit(128)
+
 # The store is not touched past this point; let a concurrent fake (for
 # example a `done < <(git diff ...)` loop body) run while real git works.
 _mock_store_lock_release()
@@ -4408,6 +4609,7 @@ sys.exit(proc.returncode)
 		result["api_calls"] = result.get("api_calls", [])
 		result["release_dispatches"] = result.get("release_dispatches", [])
 		result["heal_dispatches"] = result.get("heal_dispatches", [])
+		result["git_network_blocked_calls"] = result.get("git_network_blocked_calls", [])
 		result["issue_body_edit_calls"] = result.get("issue_body_edit_calls", [])
 		result["commit_status_posts"] = result.get("commit_status_posts", [])
 		result["pr_ready_calls"] = result.get("pr_ready_calls", [])
@@ -4702,8 +4904,16 @@ def test_security_pass_audit_input_rejection_is_not_reported_as_engine_outage() 
 
 	CI runs this module through main(), which calls every test as func(), so
 	the phases loop here instead of using pytest.mark.parametrize (see
-	test_custom_runner_tests_need_no_pytest_arguments)."""
-	for input_phase in (
+	test_custom_runner_tests_need_no_pytest_arguments).
+
+	Issue #11504: seven full poller runs took about 143s. Every per-phase
+	assertion is still made, split three ways: the classification of all
+	seven phases through the `case` arm of run_security_pass_inline, the
+	comment's `last audit error:` text for all seven through
+	security_pass_report_audit_stderr, and the fail-closed state, labels and
+	comment end to end for one phase of each family (input check and
+	preflight)."""
+	input_phases = (
 		"oversized-scope",
 		"diff-scope",
 		"prior-findings",
@@ -4711,18 +4921,61 @@ def test_security_pass_audit_input_rejection_is_not_reported_as_engine_outage() 
 		"project-spec-preflight",
 		"prior-findings-preflight",
 		"waived-findings-preflight",
-	):
-		audit_stderr = (
+	)
+
+	def _input_phase_audit_stderr(input_phase: str) -> str:
+		return (
 			f"security-audit: phase={input_phase} cwd=/w path=/w "
 			"error=::error::CODEX_ISOLATION\\ export-oversized\\ rejected\n"
 		)
+
+	# Classification, all seven phases: they share the audit_input_rejected
+	# arm, and only the default arm reports engine_unavailable.
+	poller = POLLER_SCRIPT.read_text(encoding="utf-8")
+	security_runner = poller.split("run_security_pass_inline() {", 1)[1].split("\n}", 1)[0]
+	input_arm_lines = [
+		line for line in security_runner.splitlines()
+		if line.strip().endswith(")") and "oversized-scope|" in line
+	]
+	assert len(input_arm_lines) == 1, input_arm_lines
+	assert set(input_arm_lines[0].strip()[:-1].split("|")) == set(input_phases)
+	after_input_arm = security_runner.split(input_arm_lines[0], 1)[1]
+	default_arm_match = re.search(r"\n[ \t]*\*\)\n", after_input_arm)
+	assert default_arm_match is not None, after_input_arm[:2000]
+	input_arm_body = after_input_arm[:default_arm_match.start()]
+	default_arm_body = after_input_arm[default_arm_match.end():].split("esac", 1)[0]
+	input_fail_closed = input_arm_body[input_arm_body.index("security_pass_fail_closed "):].splitlines()[0]
+	assert input_fail_closed.startswith('security_pass_fail_closed "audit_input_rejected" '), input_fail_closed
+	assert "rejected its input before any model ran (exit status ${security_pass_audit_rc};" in input_fail_closed
+	assert "last audit error: \\`${security_pass_audit_failure_summary}\\`" in input_fail_closed
+	assert "This is not an engine outage" in input_fail_closed
+	assert 'security_pass_fail_closed "engine_unavailable"' not in input_arm_body
+	assert 'security_pass_fail_closed "engine_unavailable"' in default_arm_body
+
+	# Comment text, all seven phases: the summary that fills `last audit
+	# error:` names the phase.
+	report_function = _extract_bash_function(poller, "security_pass_report_audit_stderr() {")
+	with tempfile.TemporaryDirectory(prefix="security-pass-input-phase-") as phase_tmp:
+		for input_phase in input_phases:
+			phase_stderr_path = Path(phase_tmp) / f"{input_phase}.stderr"
+			phase_stderr_path.write_text(_input_phase_audit_stderr(input_phase), encoding="utf-8")
+			report = _run_bash_snippet(
+				report_function + '\nsecurity_pass_report_audit_stderr "${SECURITY_PASS_UNIT_STDERR_PATH}" 1\n',
+				{"TRACKING_NUM": "192", "SECURITY_PASS_UNIT_STDERR_PATH": str(phase_stderr_path)},
+			)
+			assert report.returncode == 0, (input_phase, report.stderr)
+			assert report.stdout.startswith(f"phase {input_phase}, error "), (input_phase, report.stdout)
+			assert "SECURITY_PASS_AUDIT_STDERR tracking_issue=192 rc=1 lines=1" in report.stderr, input_phase
+
+	# End to end, one phase of each family.
+	for input_phase in ("oversized-scope", "waived-findings-preflight"):
 		result = _run_poller(
 			state=_security_pass_audit_tree_state(),
 			enable_validation="false",
 			max_validate_cycles="3",
 			enable_security_pass="true",
 			security_audit_exit_code=1,
-			security_audit_stderr=audit_stderr,
+			security_audit_stderr=_input_phase_audit_stderr(input_phase),
 			issue_labels={10: ["ai:merged"]},
 			existing_branches=["main", "orchestrator/project-192"],
 		)
@@ -14088,6 +14341,12 @@ def test_final_merge_conflict_sets_merge_conflict_status():
 		f"expected a review workflow dispatch for final PR #351 "
 		f"(via heal_integration_branch_conflict), "
 		f"got: {result['review_dispatches']}"
+	)
+	# Issue #11504: the heal probe's `git fetch --no-tags --quiet origin ...`
+	# used to reach the sandbox's GitHub origin through the fake git and hang
+	# CI until the 180s kill. The fake now refuses it with exit 128.
+	assert any("fetch" in call for call in result["git_network_blocked_calls"]), (
+		result["git_network_blocked_calls"]
 	)
 
 
@@ -26648,6 +26907,15 @@ def test_managed_stall_recovery_reconciles_merged_pr_with_stale_merge_train_labe
 	assert "ai:done" not in result["issues"]["10"]["labels"]
 	assert result["latest_state"]["waves"][0]["issues"][0]["status"] == "merged"
 	assert "reason=merge_train_queued pr=88" not in result["stdout"]
+	# Issue #11504: activation verify's `git fetch --quiet origin main` used
+	# to reach the sandbox's GitHub origin and hang CI until the 180s kill.
+	# _make_poller_sandbox now leaves scripts/activation_verify.sh out, so the
+	# verify leg skips before any fetch. This fails if the fixture brings the
+	# script back; the fake git's network guard is covered by
+	# test_final_merge_conflict_sets_merge_conflict_status.
+	assert "ACTIVATION_VERIFY mode=project item=192 outcome=skip reason=support_missing" in result["stdout"], (
+		result["stdout"][-2000:]
+	)
 
 
 def test_linked_pr_graphql_queries_request_full_label_page():
@@ -40066,6 +40334,222 @@ def test_judge_skip_not_planned_disabled_keeps_prompt_and_findings():
 	assert "=== SKIPPED PLAN ITEMS" not in result["judge_prompt"]
 	filed = _judge_skip_not_planned_filed_ids(result)
 	assert {"redeliver-5a", "redeliver-5b", "fixup-unrelated"} <= filed, filed
+
+
+
+# ---------------------------------------------------------------------------
+# Issue #11554: a failed final CI on a head behind its base's final-CI
+# workflow is updated from the base by a fixed rule before the stall-judge
+# model (_stall_final_ci_stale_workflow_sync, reusing the #9993 helper with
+# entry stall_final_ci_failed and the shared final-ci-base-sync cap).
+# The harness runs the rule's block from invoke_stall_judge inside a stub
+# function with the judge's locals set; `JUDGE_REACHED` stands for the
+# existing judge path after it.
+# ---------------------------------------------------------------------------
+
+_SWF_HEAD = "c" * 40
+_SWF_BLOCK_START = "  # Issue #11554: a failed final CI on a head behind its base's final-CI\n"
+_SWF_BLOCK_END = "      1) return 1 ;;\n    esac\n  fi\n"
+_SWF_HARNESS = r"""
+set -uo pipefail
+source "${SWF_WORK}/funcs.sh"
+gh_retry() { "$@"; }
+_safe_gh_jq() { echo "statuses $*" >> "${SWF_WORK}/calls"; cat "${SWF_WORK}/statuses.json"; }
+_pr_base_sync_count() {
+  echo "count $* repo=${PR_CHECKS_REPOSITORY:-}" >> "${SWF_WORK}/calls"
+  [ "${SWF_COUNT_FAIL:-}" = "1" ] && return 1
+  PR_BASE_SYNC_FINAL_CI_COUNT="${SWF_SYNC_COUNT:-0}"
+  PR_BASE_SYNC_LOGIN="github-actions[bot]"
+  return 0
+}
+_pr_final_ci_wiring_behind_update() {
+  echo "wiring $* wf=${REVIEW_FINAL_CI_WORKFLOW:-unset} repo=${PR_CHECKS_REPOSITORY:-}" >> "${SWF_WORK}/calls"
+  PR_FINAL_CI_WIRING_OUTCOME="${SWF_WIRING_OUTCOME:-updated}"
+  PR_FINAL_CI_WIRING_REASON="${SWF_WIRING_REASON:-ci_wiring_behind}"
+  return 0
+}
+_OPP_STALL_MERGE_FINAL_CI_WORKFLOW="${SWF_WF-ci.yml}"
+sj_body() {
+  local issue_num=10 target_pr=77 head_sha="${SWF_HEAD}" linked_pr_source="${SWF_SOURCE:-implementation}" pr_state=open base_ref=main
+  local _sj_final_ci_present=true _sj_final_ci_state="${SWF_FINAL_CI_STATE:-failure}" _sj_final_ci_run=4242
+  local _sj_review_waiting_for_runner=false _sj_live_review_runs="${SWF_LIVE_RUNS:-[]}" linked_pr_json="${SWF_PR_JSON:-}"
+__BLOCK__
+  echo "JUDGE_REACHED"
+  return 7
+}
+# invoke_stall_judge resets the flag to false before this rule.
+STALL_RECOVERY_SHOULD_INCREMENT=false
+STALL_RECOVERY_EFFECTIVE_ACTION=""
+rc=0
+sj_body || rc=$?
+echo "rc=${rc} action=${STALL_RECOVERY_EFFECTIVE_ACTION:-none} inc=${STALL_RECOVERY_SHOULD_INCREMENT}"
+"""
+
+
+def _swf_gate(state: str = "success", login: str = "github-actions[bot]") -> list[dict]:
+	return [
+		{"context": "ai-review/head-gate", "state": state, "creator": {"login": login}},
+		{"context": "ai-review/head-gate", "state": "failure", "creator": {"login": "github-actions[bot]"}},
+	]
+
+
+def _swf_run(env: dict | None = None, statuses: list | None = None) -> tuple[subprocess.CompletedProcess, list[str]]:
+	source = POLLER_SCRIPT.read_text(encoding="utf-8")
+	funcs = "".join(
+		_extract_bash_function(source, sig)
+		for sig in ("_stall_final_ci_stale_workflow_sync_log() {", "_stall_final_ci_stale_workflow_sync() {")
+	)
+	start = source.index(_SWF_BLOCK_START)
+	block = source[start:source.index(_SWF_BLOCK_END, start) + len(_SWF_BLOCK_END)]
+	with tempfile.TemporaryDirectory() as tmp:
+		work = Path(tmp)
+		(work / "funcs.sh").write_text(funcs, encoding="utf-8")
+		(work / "statuses.json").write_text(json.dumps(statuses if statuses is not None else _swf_gate()), encoding="utf-8")
+		(work / "calls").write_text("", encoding="utf-8")
+		full_env = {k: v for k, v in os.environ.items() if not k.startswith(("STALL_", "FINAL_CI_", "SWF_"))}
+		full_env.update({"SWF_WORK": str(work), "SWF_HEAD": _SWF_HEAD, "GITHUB_REPOSITORY": "o/r"})
+		full_env.update(env or {})
+		res = subprocess.run(["bash", "-c", _SWF_HARNESS.replace("__BLOCK__", block)], env=full_env, capture_output=True, text=True, check=False)
+		calls = (work / "calls").read_text(encoding="utf-8").splitlines()
+	return res, calls
+
+
+def _swf_line(outcome: str, reason: str) -> str:
+	return f"STALL_FINAL_CI_STALE_WORKFLOW_SYNC issue=10 pr=77 head={_SWF_HEAD} final_ci_run=4242 outcome={outcome} reason={reason}"
+
+
+def test_stall_judge_stale_workflow_failed_final_ci_syncs_before_judge():
+	res, calls = _swf_run()
+	out = res.stdout
+	assert res.returncode == 0, out + res.stderr
+	assert _swf_line("synced", "ci_wiring_behind") in out, out
+	assert "JUDGE_REACHED" not in out
+	assert "rc=0 action=stale_workflow_base_sync inc=true" in out
+	assert f"wiring 77 {_SWF_HEAD} main ci.yml stall_final_ci_failed wf=ci.yml repo=o/r" in calls, calls
+	assert f"count 77 {_SWF_HEAD} repo=o/r" in calls
+	assert any(f"repos/o/r/commits/{_SWF_HEAD}/statuses?per_page=100" in c for c in calls), calls
+
+
+def test_stall_judge_stale_workflow_requested_update_counts_as_action():
+	res, _ = _swf_run({"SWF_WIRING_OUTCOME": "requested", "SWF_WIRING_REASON": "head_not_observed"})
+	assert _swf_line("requested", "head_not_observed") in res.stdout, res.stdout
+	assert "rc=0 action=stale_workflow_base_sync" in res.stdout
+
+
+def test_stall_judge_stale_workflow_sync_cap_reached_falls_back_to_judge():
+	res, calls = _swf_run({"SWF_SYNC_COUNT": "3"})
+	out = res.stdout
+	assert _swf_line("skipped", "max_syncs") in out, out
+	assert "JUDGE_REACHED" in out and "rc=7 action=none inc=false" in out
+	assert not any(c.startswith(("wiring", "statuses")) for c in calls), calls
+	# FINAL_CI_SWEEP_BASE_SYNC_MAX raises the shared cap; an invalid value uses 3.
+	res, _ = _swf_run({"SWF_SYNC_COUNT": "3", "FINAL_CI_SWEEP_BASE_SYNC_MAX": "4"})
+	assert _swf_line("synced", "ci_wiring_behind") in res.stdout, res.stdout
+	res, _ = _swf_run({"SWF_SYNC_COUNT": "3", "FINAL_CI_SWEEP_BASE_SYNC_MAX": "99"})
+	assert _swf_line("skipped", "max_syncs") in res.stdout, res.stdout
+
+
+def test_stall_judge_stale_workflow_sync_count_unknown_falls_back_to_judge():
+	res, calls = _swf_run({"SWF_COUNT_FAIL": "1"})
+	assert _swf_line("skipped", "sync_count_unknown") in res.stdout, res.stdout
+	assert "JUDGE_REACHED" in res.stdout
+	assert not any(c.startswith("wiring") for c in calls)
+
+
+def test_stall_judge_stale_workflow_untrusted_or_red_gate_falls_back_to_judge():
+	for statuses, reason in (
+		(_swf_gate(login="mallory"), "gate_untrusted"),
+		(_swf_gate(state="failure"), "gate_failure"),
+		([], "gate_absent"),
+	):
+		res, calls = _swf_run(statuses=statuses)
+		assert _swf_line("skipped", reason) in res.stdout, (reason, res.stdout)
+		assert "JUDGE_REACHED" in res.stdout
+		assert not any(c.startswith("wiring") for c in calls), calls
+
+
+def test_stall_judge_stale_workflow_not_behind_or_refused_falls_back_to_judge():
+	for outcome, reason, word in (
+		("current", "not_behind", "skipped"),
+		("held", "update_branch_refused", "skipped"),
+		("held", "recorded", "skipped"),
+		("unknown", "compare_failed", "failed"),
+	):
+		res, _ = _swf_run({"SWF_WIRING_OUTCOME": outcome, "SWF_WIRING_REASON": reason})
+		assert _swf_line(word, reason) in res.stdout, (outcome, res.stdout)
+		assert "JUDGE_REACHED" in res.stdout and "rc=7 action=none inc=false" in res.stdout
+
+
+def test_stall_judge_stale_workflow_source_issue_not_planned_falls_back_to_judge():
+	"""No lease grant comes for a not-planned source issue, so it is no hold."""
+	res, _ = _swf_run({"SWF_WIRING_OUTCOME": "held", "SWF_WIRING_REASON": "merge_lease_source_issue_not_planned"})
+	assert _swf_line("skipped", "merge_lease_source_issue_not_planned") in res.stdout, res.stdout
+	assert "JUDGE_REACHED" in res.stdout and "rc=7 action=none inc=false" in res.stdout
+
+
+def test_stall_judge_stale_workflow_e2e_smoke_pr_is_never_updated():
+	for labels in ([{"name": "e2e-smoke-test"}], ["e2e-smoke-test"]):
+		res, calls = _swf_run({"SWF_PR_JSON": json.dumps({"number": 77, "labels": labels})})
+		assert "STALL_FINAL_CI_STALE_WORKFLOW_SYNC" not in res.stdout, (labels, res.stdout)
+		assert "JUDGE_REACHED" in res.stdout and calls == [], (labels, calls)
+	res, _ = _swf_run({"SWF_PR_JSON": json.dumps({"number": 77, "labels": [{"name": "ai:in-review"}]})})
+	assert _swf_line("synced", "ci_wiring_behind") in res.stdout, res.stdout
+
+
+def test_stall_judge_stale_workflow_merge_lease_hold_returns_without_increment():
+	res, _ = _swf_run({"SWF_WIRING_OUTCOME": "held", "SWF_WIRING_REASON": "merge_lease_held"})
+	assert _swf_line("held", "merge_lease_held") in res.stdout, res.stdout
+	assert "JUDGE_REACHED" not in res.stdout
+	assert "rc=1 action=stale_workflow_base_sync_held_merge_lease inc=false" in res.stdout
+
+
+def test_stall_judge_stale_workflow_head_moved_holds_without_judge():
+	"""Another caller moved the head: the judge must not decide on the superseded head's failed final CI."""
+	res, _ = _swf_run({"SWF_WIRING_OUTCOME": "held", "SWF_WIRING_REASON": "head_moved"})
+	assert _swf_line("held", "head_moved") in res.stdout, res.stdout
+	assert "JUDGE_REACHED" not in res.stdout
+	assert "rc=1 action=stale_workflow_base_sync_held_head_moved inc=false" in res.stdout
+
+
+def test_stall_judge_stale_workflow_ineligible_items_never_call():
+	live_review = json.dumps([{"headSha": _SWF_HEAD, "status": "in_progress", "name": "AI Review"}])
+	done_review = json.dumps([{"headSha": _SWF_HEAD, "status": "completed", "name": "AI Review"}])
+	for env in (
+		{"STALL_FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED": "false"},
+		{"STALL_FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED": "OFF"},
+		{"SWF_FINAL_CI_STATE": "success"},
+		{"SWF_FINAL_CI_STATE": "pending"},
+		{"SWF_FINAL_CI_STATE": "cancelled"},
+		{"SWF_SOURCE": "cross_ref"},
+		{"SWF_HEAD": "deadbeef"},
+		{"SWF_WF": ""},
+		{"SWF_LIVE_RUNS": live_review},
+	):
+		res, calls = _swf_run(env)
+		assert "STALL_FINAL_CI_STALE_WORKFLOW_SYNC" not in res.stdout, (env, res.stdout)
+		assert "JUDGE_REACHED" in res.stdout, (env, res.stdout + res.stderr)
+		assert calls == [], (env, calls)
+	res, _ = _swf_run({"SWF_LIVE_RUNS": done_review})
+	assert _swf_line("synced", "ci_wiring_behind") in res.stdout, res.stdout
+
+
+def test_stall_judge_stale_workflow_rule_runs_before_the_journal_and_cache():
+	source = POLLER_SCRIPT.read_text(encoding="utf-8")
+	judge = _extract_bash_function(source, "invoke_stall_judge() {")
+	live = judge.index('echo "STALL_JUDGE_LIVE_REVIEW_RUNS issue=')
+	rule = judge.index(_SWF_BLOCK_START)
+	assert live < rule < judge.index("# Attempt journal (issue #8428, P1)") < judge.index("# Judge decision cache (Q1d)")
+
+
+def test_orchestrate_poll_steps_carry_stall_stale_workflow_sync_env():
+	wf = (REPO_ROOT / ".github" / "workflows" / "orchestrate_poll.yml").read_text(encoding="utf-8")
+	live = "          STALL_JUDGE_LIVE_REVIEW_RUNS_ENABLED: ${{ vars.STALL_JUDGE_LIVE_REVIEW_RUNS_ENABLED || 'true' }}\n"
+	added = (
+		"          STALL_FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED: ${{ vars.STALL_FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED || 'true' }}\n"
+		"          FINAL_CI_SWEEP_BASE_SYNC_MAX: ${{ vars.FINAL_CI_SWEEP_BASE_SYNC_MAX || '3' }}\n"
+	)
+	assert wf.count(live) == 6
+	assert wf.count(live + added) == 6
 
 
 if __name__ == "__main__":
