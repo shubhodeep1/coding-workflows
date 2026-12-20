@@ -10,6 +10,11 @@ from datetime import datetime, timezone
 
 PLACEHOLDERS = {"__RUNNER_JIT_CONFIG__": "BAKE", "__BOOT_REPORT_URL__": "", "__BOOT_REPORT_TOKEN__": ""}
 MAIN_CALL = 'main "$@"'
+# Placeholders a mode fills on top of PLACEHOLDERS (issue #11568): verify boots
+# the snapshot with the ci profile, so self_check also runs ci_parity_check and
+# an image that cannot serve CI is never promoted. bake and fingerprint keep
+# the placeholder, which means the consumer profile.
+MODE_PLACEHOLDERS = {"verify": {"__RUNNER_PROFILE__": "ci"}}
 
 # Replaces the final `main "$@"` call. Verify mode reuses the script's own
 # checks on a droplet booted from the snapshot, but stays on and exits on any
@@ -32,6 +37,10 @@ fail_boot()
 is_baked || fail_boot not_baked
 systemctl enable --now docker > /dev/null 2>&1 || fail_boot docker_start_failed
 create_runner_user || fail_boot runner_user_failed
+# Issue #11568 (Q1 A): the verify droplet runs on the bake size, so the
+# ci-profile memory floors (droplet size, not image content) are skipped here;
+# every other ci_parity_check check runs, after the consumer checks.
+CI_PARITY_SKIP_MEMORY=1
 self_check
 runuser -u "${RUNNER_USER}" -- codex --version | grep -qF "${BAKE_CODEX_VERSIONS[-1]}" || fail_boot codex_missing
 for image in "${BAKE_DOCKER_IMAGES[@]}"; do
@@ -82,6 +91,10 @@ def preload_settings(mode: str, environ: dict[str, str]) -> str:
 def render(path: str, mode: str, environ: dict[str, str] | None = None) -> str:
 	text = open(path, encoding="utf-8").read()
 	for placeholder, value in PLACEHOLDERS.items():
+		if text.count(placeholder) != 1:
+			raise SystemExit(f"expected one {placeholder} in {path}")
+		text = text.replace(placeholder, value)
+	for placeholder, value in MODE_PLACEHOLDERS.get(mode, {}).items():
 		if text.count(placeholder) != 1:
 			raise SystemExit(f"expected one {placeholder} in {path}")
 		text = text.replace(placeholder, value)

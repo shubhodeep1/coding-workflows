@@ -6058,6 +6058,16 @@ stay GitHub-hosted.
   the tool cache, a UTF-8 locale, an open-file limit of at least 65536, at
   least 15000 MB of memory and 12000 MB available) and fails the boot on a
   mismatch. A snapshot baked before Node 22 was added fails it until re-baked.
+- **Boot failures (issue #11568).** A CI droplet's boot outcome never feeds
+  the consumer circuit breaker, so a CI-only image gap cannot stop consumer
+  droplets. A failed CI boot reroutes its run at once (`reason=boot_failed`),
+  and a `ci_parity_*` boot report reroutes it as soon as it arrives
+  (`reason=ci_parity_failed`), with no replacement droplet for the run's
+  other jobs. After `RUNNER_SCALER_CI_BOOT_FAILURE_LIMIT` (2) failures in a
+  row, new runs are rerouted at admission (`reason=ci_boot_failing`) for
+  `RUNNER_SCALER_CI_BOOT_PAUSE_MINUTES` (30) and one `ci_boot_paused` alert is
+  sent. After the pause one run is admitted as a trial (`ci_boot_trial`); a
+  CI boot success resumes admission (`ci_boot_resumed`).
 - **Permissions.** The GitHub App needs "Pull requests: read" on
   coding-workflows. Without it, every CI run falls back to hosted runners.
 - **Rollback.** Unset `CI_SELF_HOSTED_ENABLED`, and new runs go hosted at once.
@@ -6091,6 +6101,8 @@ stay GitHub-hosted.
 | `RUNNER_SCALER_CI_MAX_DROPLETS` | `90` | CI droplets at once, inside `RUNNER_SCALER_MAX_DROPLETS` (0–500). 90 lets two full final-CI runs run together; a run that does not fit at admission is rerouted (`reason=ci_cap`). |
 | `RUNNER_SCALER_CI_DROPLET_SIZE` | `s-8vcpu-16gb` | Droplet size slug for CI droplets (owner decision Q153 A). |
 | `RUNNER_SCALER_CI_QUEUE_FALLBACK_MINUTES` | `8` | A job of an admitted CI run queued this long with no droplet booting for its run reroutes the run to GitHub-hosted runners (1–120). |
+| `RUNNER_SCALER_CI_BOOT_FAILURE_LIMIT` | `2` | CI droplet boot failures in a row that pause CI admission (1–100; issue #11568). CI boot failures never feed the consumer circuit breaker. |
+| `RUNNER_SCALER_CI_BOOT_PAUSE_MINUTES` | `30` | How long CI admission stays paused after the limit: new CI runs are rerouted to GitHub-hosted runners (`reason=ci_boot_failing`), then one run is admitted as a trial (1–1440; issue #11568). |
 | `RUNNER_SCALER_PUBLIC_URL` | `APP_URL` (`${APP_URL}` in `app.yaml`) | The service's own `https://` origin; droplets post boot reports to `<this>/boot-report`. Only an `https://` origin is accepted: any other value logs `outcome=config_invalid` and, like an empty value or an unset webhook secret, turns boot reports off. |
 | `PORT` | `8080` | HTTP port (App Platform's `http_port`). |
 
@@ -6115,7 +6127,9 @@ Bake again after changing any of those. The **Runner Image Rebake** workflow
 is older than `REBAKE_MAX_AGE_HOURS` (20) or its name lacks the fingerprint of the
 `runner-boot.sh` at the ref the app deploys, boots a test droplet from the new
 snapshot that powers off only if the baked image passes the script's
-self-check, then sets `RUNNER_SCALER_IMAGE` and keeps the previous snapshot for
+self-check, including the `ci` profile's image checks (`ci_parity_check`
+without the memory floors, which depend on the droplet size; issue #11568),
+then sets `RUNNER_SCALER_IMAGE` and keeps the previous snapshot for
 rollback (roll back by setting the image to it; while a newer `runner-bake-*`
 snapshot than the app's image exists, later runs hold with a warning,
 `outcome=held reason=rollback`, instead of redeploying, until a run with
