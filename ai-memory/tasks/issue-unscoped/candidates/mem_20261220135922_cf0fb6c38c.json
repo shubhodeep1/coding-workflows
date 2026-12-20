@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \u201cIn the stall judge prompt block, add a fixed rule, emitted only when head_gate_status is present and not success.\u201d\n  expected_change_site: scripts/orchestrate_poll_process.sh, invoke_stall_judge HEAD GATE RULE condition\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The status reader represents a successfully read missing status as head_gate_status=absent, but the prompt condition at lines 29506-29507 matches only pending, failure, and error. So a present `absent` value does not get the required rule, and the judge can still choose attempt_merge for that state (reviewer severity: MAJOR).\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \u201cIn the stall judge prompt block, add a fixed rule, emitted only when head_gate_status is present and not success.\u201d\n  Expected change site: scripts/orchestrate_poll_process.sh, invoke_stall_judge HEAD GATE RULE condition.\n  Evidence of absence: The status reader represents a successfully read missing status as head_gate_status=absent, but the prompt condition at lines 29506-29507 matches only pending, failure, and error. Consequently, a present absent value does not receive the required rule, and the judge can still choose attempt_merge for that state.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "6375c96a771d160e587ddc5bd5c09a45ed50740912ea4a94007b3b03db3ec75d",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11517,
+    "run_id": "50626225764",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50626225764",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261220135922_cf0fb6c38c",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11517,
+    "run_id": "50626225764"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-20T13:59:22Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
