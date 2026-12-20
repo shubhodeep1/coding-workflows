@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: How long may the gate keep waiting while a ci.yml run for the commit is still queued or in progress? It would need its own env var, separate from `RELEASE_CI_GATE_WAIT_SECS` (default 1800, max 2400). It would also mean raising `validate`'s `timeout-minutes: 45` so the gate can still log its `wait_timeout` line before the job is killed. The job holds a runner slot for the whole wait (\u00a726). In run 50619055491 the gate would have needed about 38 minutes, but the backlog that day was about 4 hours from push to `lint`.\nChoices:\nA) 3600 s (1 hour) default, job timeout about 65 minutes. Covers this incident with little margin.\nB) 7200 s (2 hours) default, job timeout about 130 minutes. Covers this incident with a wide margin and stays far under the 360-minute job limit. (RECOMMENDED)\nC) 14400 s (4 hours) default, job timeout about 250 minutes. Covers a full repeat of today's backlog, but holds a runner slot for hours during a queue jam.\nQ2: `mark-stable.yml` calls the same `scripts/release_ci_gate.sh` (lines 745 and 974) from jobs with 45- and 50-minute timeouts. That file is not in this fix's allowed file list (`test-and-mark-stable.yml`, `release_ci_gate.sh`, `tests/**`, `changelog.d/*.md`). How should the longer wait reach it?\nChoices:\nA) Make the longer wait opt-in. The script's default for the new env var keeps today's behaviour, and only `test-and-mark-stable.yml` turns it on, so `mark-stable.yml` stays unchanged and the fix stays within the allowed files. (RECOMMENDED)\nB) Turn the longer wait on by default in the script, and also raise the two `mark-stable.yml` job timeouts so they match. This needs `.github/workflows/mark-stable.yml` added to the allowed files.\nC) Turn the longer wait on by default and leave `mark-stable.yml` alone. Those jobs would then be killed at their 45/50-minute timeout instead of logging the gate's `wait_timeout` line. That still fails closed, but the diagnostic line is lost.",
+  "fingerprint": "34bfd7fa956bc24d0015a7225e90c8c6bee8f6cf9b8c58ba42281b0691ec8b5d",
+  "lineage": {
+    "issue_number": 11602,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "50646307984",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50646307984",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261220155525_53800071d5",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11602,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "50646307984"
+  },
+  "sensitive": true,
+  "status": "candidate",
+  "summary": "Issue #11602 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-20T15:55:25Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
