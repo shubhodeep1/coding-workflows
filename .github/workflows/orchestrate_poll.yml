@@ -127,7 +127,7 @@ jobs:
   poll:
     # Droplet size: PIPELINE_RUNS_ON_POLL=do-runner-4gb puts the poller on the
     # scaler's 4 GB droplets (it peaks near 2 GB); unset keeps `do-runner`.
-    runs-on: ${{ vars.PIPELINE_RUNS_ON == 'do-runner' && (vars.PIPELINE_RUNS_ON_POLL == 'do-runner-4gb' && 'do-runner-4gb' || 'do-runner') || 'ubuntu-latest' }}
+    runs-on: ${{ vars.PIPELINE_RUNS_ON == 'do-runner' && (vars.PIPELINE_RUNS_ON_POLL == 'do-runner-4gb' && 'do-runner-4gb' || 'do-runner') || (vars.CW_DO_OVERFLOW == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-latest' }}
     concurrency:
       # Only one poller per repo at a time; newer runs queue instead of
       # killing the active run (which may be mid-way through conflict
@@ -3286,7 +3286,7 @@ jobs:
   claude_pool_daily_usage:
     needs: poll
     if: ${{ !cancelled() && needs.poll.outputs.claude_pool_daily_due == 'true' }}
-    runs-on: ${{ vars.PIPELINE_RUNS_ON == 'do-runner' && 'do-runner' || 'ubuntu-latest' }}
+    runs-on: ${{ vars.PIPELINE_RUNS_ON == 'do-runner' && 'do-runner' || (vars.CW_DO_OVERFLOW == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-latest' }}
     timeout-minutes: 15
     concurrency:
       # A queued poll run can finish before this job saves the day's marker;
@@ -3387,7 +3387,7 @@ jobs:
   plan_autopilot:
     needs: poll
     if: ${{ !cancelled() && needs.poll.outputs.plan_autopilot_due == 'true' }}
-    runs-on: ${{ vars.PIPELINE_RUNS_ON == 'do-runner' && 'do-runner' || 'ubuntu-latest' }}
+    runs-on: ${{ vars.PIPELINE_RUNS_ON == 'do-runner' && 'do-runner' || (vars.CW_DO_OVERFLOW == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-latest' }}
     timeout-minutes: 90
     concurrency:
       # It writes state (status issue, maintenance PR, dispatch): one run at a

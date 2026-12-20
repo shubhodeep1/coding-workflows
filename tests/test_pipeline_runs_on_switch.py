@@ -44,11 +44,22 @@ SIZED_JOBS = {
 }
 
 
-def _expression(fallback: str, sized: tuple[str, str] | None = None) -> str:
+# coding-workflows' own runs ask for a per-run do-runner-ci label while the
+# runner scaler's CW_DO_OVERFLOW variable says GitHub-hosted runners are backed
+# up (attempt 1, never a fork's PR); in any other repository the branch is
+# false. Inserted before every routed or pinned job's fallback, except in the
+# repair path, the runner checks and the workflows final CI, CI quick and the
+# review agent route on their own.
+CW_OVERFLOW_BRANCH = "(vars.CW_DO_OVERFLOW == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && format('do-runner-ci-{0}', github.run_id))"
+CW_OVERFLOW_EXCLUDED_FILES = frozenset({"review_autofix.yml"})
+
+
+def _expression(fallback: str, sized: tuple[str, str] | None = None, overflow: bool = False) -> str:
+	branch = f" || {CW_OVERFLOW_BRANCH}" if overflow else ""
 	if sized is None:
-		return f"${{{{ vars.{VARIABLE} == 'do-runner' && 'do-runner' || '{fallback}' }}}}"
+		return f"${{{{ vars.{VARIABLE} == 'do-runner' && 'do-runner'{branch} || '{fallback}' }}}}"
 	variable, label = sized
-	return f"${{{{ vars.{VARIABLE} == 'do-runner' && (vars.{variable} == '{label}' && '{label}' || 'do-runner') || '{fallback}' }}}}"
+	return f"${{{{ vars.{VARIABLE} == 'do-runner' && (vars.{variable} == '{label}' && '{label}' || 'do-runner'){branch} || '{fallback}' }}}}"
 
 
 def _load(path: Path) -> dict:
@@ -93,7 +104,7 @@ def test_every_routed_job_reads_the_caller_variable(path: Path) -> None:
 			# A job that calls another reusable workflow has no runner of its own.
 			continue
 		fallback = FALLBACK_RUNNER.get((path.name, job_id), "ubuntu-latest")
-		expected = _expression(fallback, SIZED_JOBS.get((path.name, job_id)))
+		expected = _expression(fallback, SIZED_JOBS.get((path.name, job_id)), path.name not in CW_OVERFLOW_EXCLUDED_FILES)
 		assert job.get("runs-on") == expected, (path.name, job_id, job.get("runs-on"))
 
 

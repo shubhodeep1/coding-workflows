@@ -87,11 +87,25 @@ SIZED_RUNS_ON = {
 	("orchestrate_poll.yml", "poll"): ("PIPELINE_RUNS_ON_POLL", "do-runner-4gb"),
 	("review_autofix.yml", "codex-agent"): ("PIPELINE_RUNS_ON_REVIEW_AGENT", "do-runner-16gb"),
 }
+# coding-workflows' own runs ask for a per-run do-runner-ci label while the
+# runner scaler's CW_DO_OVERFLOW variable says GitHub-hosted runners are backed
+# up (attempt 1, never a fork's PR); in any other repository the branch is
+# false. Inserted before every routed or pinned job's fallback, except in the
+# repair path, the runner checks and the workflows final CI, CI quick and the
+# review agent route on their own.
+CW_OVERFLOW_BRANCH = "(vars.CW_DO_OVERFLOW == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && format('do-runner-ci-{0}', github.run_id))"
+CW_OVERFLOW_EXCLUDED_FILES = frozenset({"review_autofix.yml"})
+
+
+def _overflow_runs_on(fallback: str) -> str:
+	return "${{ " + CW_OVERFLOW_BRANCH + " || '" + fallback + "' }}"
+
+
 ROUTED_RUNS_ON_RE = re.compile(
 	r"^(?:\s*runs-on: )?\$\{\{ vars\." + PIPELINE_RUNS_ON_VARIABLE
 	+ r" == 'do-runner' && (?:'do-runner'|"
 	+ "|".join(re.escape(f"(vars.{variable} == '{label}' && '{label}' || 'do-runner')") for variable, label in SIZED_RUNS_ON.values())
-	+ r") \|\| '(?:"
+	+ r")(?: \|\| " + re.escape(CW_OVERFLOW_BRANCH) + r")? \|\| '(?:"
 	+ "|".join(re.escape(label) for label in ROUTED_RUNS_ON_FALLBACKS)
 	+ r")' \}\}$"
 )
@@ -138,9 +152,10 @@ def _is_routed_runs_on(text: str) -> bool:
 	return bool(ROUTED_RUNS_ON_RE.match(text))
 
 
-def _routed_runs_on_expression(fallback: str, sized: tuple[str, str] | None = None) -> str:
+def _routed_runs_on_expression(fallback: str, sized: tuple[str, str] | None = None, overflow: bool = True) -> str:
 	target = "'do-runner'" if sized is None else f"(vars.{sized[0]} == '{sized[1]}' && '{sized[1]}' || 'do-runner')"
-	return "${{ vars." + PIPELINE_RUNS_ON_VARIABLE + " == 'do-runner' && " + target + " || '" + fallback + "' }}"
+	branch = " || " + CW_OVERFLOW_BRANCH if overflow else ""
+	return "${{ vars." + PIPELINE_RUNS_ON_VARIABLE + " == 'do-runner' && " + target + branch + " || '" + fallback + "' }}"
 
 
 def _workflow_files() -> list[Path]:
@@ -443,7 +458,7 @@ def test_explicit_24_04_pins_untouched() -> None:
 		if name in routed_24_04_files:
 			assert routed_24_04 in text, f"{_rel(path)} lost its routed ubuntu-24.04 fallback"
 		else:
-			assert "runs-on: ubuntu-24.04" in text, f"{_rel(path)} lost its ubuntu-24.04 pin"
+			assert "runs-on: ubuntu-24.04" in text or "runs-on: " + _overflow_runs_on("ubuntu-24.04") in text, f"{_rel(path)} lost its ubuntu-24.04 pin"
 			assert PIPELINE_RUNS_ON_VARIABLE not in text, f"{_rel(path)} is not registered as routed"
 
 
@@ -455,7 +470,7 @@ def test_routed_jobs_keep_the_pipeline_runs_on_line() -> None:
 		assert path.is_file(), f"{_rel(path)} is missing"
 		job = _jobs(_load(path)).get(job_id)
 		assert isinstance(job, dict), f"{_rel(path)} lost job {job_id}"
-		expected = _routed_runs_on_expression(fallback, SIZED_RUNS_ON.get((name, job_id)))
+		expected = _routed_runs_on_expression(fallback, SIZED_RUNS_ON.get((name, job_id)), name not in CW_OVERFLOW_EXCLUDED_FILES)
 		if job.get("runs-on") != expected or not _is_routed_runs_on(expected):
 			wrong.append(f"{_rel(path)} job={job_id} runs-on={job.get('runs-on')!r}")
 	assert not wrong, f"routed jobs must keep main's PIPELINE_RUNS_ON runs-on line: {wrong}"
@@ -471,7 +486,7 @@ def test_routed_jobs_keep_the_pipeline_runs_on_line() -> None:
 	# Template jobs keep their ubuntu-26.04 pin, except the hourly ai-review.yml
 	# sweeps, whose pin is the fallback of the PIPELINE_RUNS_ON switch.
 	allowed = {("ai-review.yml", "security-hold-sweep"), ("ai-review.yml", "provider-outage-resume")}
-	pinned_expression = _routed_runs_on_expression(PINNED_RUNNER_LABEL)
+	pinned_expression = _routed_runs_on_expression(PINNED_RUNNER_LABEL, overflow=False)
 	templated = [
 		f"{_rel(path)} job={job_id} runs-on={job.get('runs-on')!r}" for path in sorted(TEMPLATES_DIR.glob("*.y*ml"))
 		for job_id, job in _jobs(_load(path)).items()

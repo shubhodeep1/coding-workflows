@@ -52,7 +52,7 @@ env:
 
 jobs:
   update-wrappers:
-    runs-on: ${{ vars.PIPELINE_RUNS_ON == 'do-runner' && 'do-runner' || 'ubuntu-latest' }}
+    runs-on: ${{ vars.PIPELINE_RUNS_ON == 'do-runner' && 'do-runner' || (vars.CW_DO_OVERFLOW == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-latest' }}
     # 5 min of work + up to 25 min manifest-fetch rate-limit wait (1500 s clamp) + headroom (#9937),
     # + 5 min for the "Track consumer activation gates" step's own timeout (#10806),
     # so a stalled gate read never eats the headroom the notification and summary steps need.
@@ -2523,7 +2523,7 @@ jobs:
   verify:
     needs: update-wrappers
     if: ${{ !cancelled() && needs.update-wrappers.outputs.delivery == 'pr' && (needs.update-wrappers.outputs.pr_action == 'created' || needs.update-wrappers.outputs.pr_action == 'refreshed') }}
-    runs-on: ${{ vars.PIPELINE_RUNS_ON == 'do-runner' && 'do-runner' || 'ubuntu-latest' }}
+    runs-on: ${{ vars.PIPELINE_RUNS_ON == 'do-runner' && 'do-runner' || (vars.CW_DO_OVERFLOW == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-latest' }}
     timeout-minutes: 15
     env:
       GIT_LFS_SKIP_SMUDGE: "1"

@@ -1,0 +1,68 @@
+#!/usr/bin/env python3
+"""coding-workflows' own jobs overflow to droplets while GitHub-hosted runners are backed up.
+
+The runner scaler keeps the repository variable CW_DO_OVERFLOW "true" once
+the oldest queued GitHub-hosted job of this repository has waited 15 minutes
+("false" again below 5). Every job of this repository's workflows then asks
+for its run's single-use `do-runner-ci-<run id>` label, which the scaler
+serves after checking the run against the API (head repository
+coding-workflows, attempt 1). The workflow-side guard repeats both checks and
+keeps a fork's pull request on GitHub-hosted runners; in any other repository
+(a consumer calling a reusable workflow) the branch is false.
+
+Never routed: the repair path (heal, triage, alert intake), the runner checks
+and image builds, rollback-stable, and the workflows that route final CI, CI
+quick and the review agent on their own (ci.yml, review_autofix.yml).
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+import yaml
+
+ROOT = Path(__file__).resolve().parent.parent
+WORKFLOWS_DIR = ROOT / ".github" / "workflows"
+BRANCH = (
+	"(vars.CW_DO_OVERFLOW == 'true' && github.repository == 'shubhodeep1/coding-workflows'"
+	" && github.run_attempt == '1'"
+	" && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository)"
+	" && format('do-runner-ci-{0}', github.run_id))"
+)
+EXCLUDED = {
+	# Route final CI, CI quick and the review agent themselves.
+	"ci.yml", "review_autofix.yml",
+	# The repair path must not depend on the droplet fleet.
+	"check_failure_triage.yml", "internal-check-failure-triage.yml", "workflow_failure_heal.yml",
+	"workflow-failure-heal-intake.yml", "workflow_failure_heal_non_retryable_backfill.yml",
+	"alert-self-fix.yml", "alert-triage.yml", "alert-inbox-intake.yml",
+	# The runner checks, image builds and the rollback must work when droplets do not.
+	"runner-env-gap-check.yml", "runner-image-rebake.yml", "runner-scaler-health-probe.yml",
+	"publish-sandbox-images.yml", "rollback-stable.yml",
+}
+
+
+def _jobs(path: Path) -> dict:
+	doc = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+	jobs = doc.get("jobs") or {}
+	return {job_id: job for job_id, job in jobs.items() if isinstance(job, dict) and "uses" not in job}
+
+
+def test_excluded_workflows_exist_and_never_read_the_variable() -> None:
+	for name in sorted(EXCLUDED):
+		path = WORKFLOWS_DIR / name
+		assert path.is_file(), name
+		assert "CW_DO_OVERFLOW" not in path.read_text(encoding="utf-8"), name
+
+
+@pytest.mark.parametrize("path", [p for p in sorted(WORKFLOWS_DIR.glob("*.yml")) if p.name not in EXCLUDED], ids=lambda p: p.name)
+def test_every_other_job_carries_the_overflow_branch_before_its_fallback(path: Path) -> None:
+	for job_id, job in _jobs(path).items():
+		runs_on = job.get("runs-on")
+		assert isinstance(runs_on, str), (path.name, job_id, runs_on)
+		assert runs_on.count(BRANCH) == 1, (path.name, job_id, runs_on)
+		# The branch comes last but one, so its fallback is the job's previous runner.
+		head, _, fallback = runs_on.rpartition(BRANCH)
+		assert fallback.startswith(" || 'ubuntu-") and fallback.endswith("' }}"), (path.name, job_id, runs_on)
+		assert head == "${{ " or (head.startswith("${{ vars.PIPELINE_RUNS_ON == 'do-runner' && ") and head.endswith(" || ")), (path.name, job_id, runs_on)

@@ -26,7 +26,7 @@ concurrency:
 jobs:
   audit-consumer-drift:
     if: github.repository == 'shubhodeep1/coding-workflows'
-    runs-on: ubuntu-26.04
+    runs-on: ${{ (vars.CW_DO_OVERFLOW == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-26.04' }}
     timeout-minutes: 30
     steps:
       - name: Checkout repository
