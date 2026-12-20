@@ -847,6 +847,92 @@ def test_ci_admission_reroutes_while_the_breaker_is_open() -> None:
 	assert _calls(h, "cancel_run") == [("cancel_run", CI_REPO, CI_RUN)]
 
 
+def test_ci_boot_failures_reroute_the_run_and_never_open_the_shared_breaker() -> None:
+	h = _ci_harness(breaker_consecutive=1)
+	_ci_queue(h, 1)
+	h.scaler.reconcile()
+	name = h.do.names()[0]
+	h.do.by_name(name)["status"] = "off"
+	h.scaler.reconcile()
+	assert h.breaker.state != "open" and not h.outcomes("breaker_open")
+	assert {"run": CI_RUN, "reason": "boot_failed", "queued_jobs": 0} in h.outcomes("ci_rerouted")
+	# Consumer droplets are still created.
+	h.queue(2)
+	h.scaler.reconcile()
+	assert any(n.startswith("do-runner-digital-pa-") for n in h.do.names())
+
+
+def test_repeated_ci_boot_failures_pause_ci_admission_then_allow_a_trial() -> None:
+	from runner_scaler import reconcile as rc
+
+	h = _ci_harness()
+	for _ in range(rc.CI_BOOT_FAILURE_LIMIT):
+		h.scaler._boot_outcome(f"do-runner-ci-{CI_RUN}-dead{_:04d}", False, "boot_failed")
+	assert h.outcomes("ci_boot_paused") and "ci_boot_paused" in dict(h.alerter.alerts)
+	h.scaler.ci_runs.clear()
+	_ci_queue(h, 1)
+	h.scaler.reconcile()
+	assert h.do.names() == []
+	assert h.outcomes("ci_rerouted")[-1]["reason"] == "ci_boot_failing"
+	h.clock.advance(rc.CI_BOOT_PAUSE_SECONDS + 1)
+	h.scaler.ci_runs.clear()
+	_ci_queue(h, 2)
+	h.scaler.reconcile()
+	assert h.outcomes("ci_admitted")
+
+
+QUICK_RUN = {"path": ".github/workflows/ci_pr_quick.yml", "event": "pull_request", "display_title": "Fix the thing", "pull_requests": [{"number": 42}]}
+REVIEW_RUN = {"path": ".github/workflows/internal-review.yml", "event": "workflow_dispatch", "display_title": "Internal: AI Review & Autofix [pr:42]"}
+
+
+@pytest.mark.parametrize("run_overrides", [QUICK_RUN, REVIEW_RUN, {**REVIEW_RUN, "event": "pull_request", "display_title": "Fix the thing", "pull_requests": [{"number": 42}]}])
+def test_quick_and_review_runs_of_a_same_repository_pr_are_admitted(run_overrides: dict) -> None:
+	h = _ci_harness(run_overrides)
+	_ci_queue(h, 1)
+	h.scaler.reconcile()
+	assert h.do.names() == ["do-runner-ci-900-00000001"]
+	assert h.outcomes("ci_admitted") == [{"run": CI_RUN, "pr": 42, "queued_jobs": 1}]
+
+
+@pytest.mark.parametrize(("run_overrides", "pull_overrides", "detail"), [
+	({**QUICK_RUN, "pull_requests": []}, None, "no_pull"),  # a fork PR's run lists no pull request
+	(QUICK_RUN, {"head": {"ref": "ai/issue-7", "sha": CI_SHA, "repo": {"full_name": "someone/coding-workflows"}}}, "fork_head"),
+	({**QUICK_RUN, "event": "workflow_dispatch"}, None, "wrong_event"),
+	({**REVIEW_RUN, "display_title": "Internal: AI Review & Autofix"}, None, "no_pull"),
+	({**QUICK_RUN, "path": ".github/workflows/other.yml"}, None, "wrong_path"),
+])
+def test_quick_and_review_runs_are_validated_like_final_ci(run_overrides: dict, pull_overrides: dict | None, detail: str) -> None:
+	h = _ci_harness(run_overrides, pull_overrides)
+	_ci_queue(h, 1)
+	h.scaler.reconcile()
+	assert h.do.names() == []
+	assert {"reason": "ci_job_rejected", "run": CI_RUN, "detail": detail} in h.outcomes("skipped")
+
+
+def test_a_review_dispatch_for_a_fork_pr_is_rerouted_not_left_queued() -> None:
+	h = _ci_harness(REVIEW_RUN, {"head": {"ref": "ai/issue-7", "sha": CI_SHA, "repo": {"full_name": "someone/coding-workflows"}}})
+	_ci_queue(h, 1)
+	h.scaler.reconcile()
+	assert h.do.names() == []
+	assert h.outcomes("ci_rerouted") == [{"run": CI_RUN, "reason": "rejected", "queued_jobs": 1}]
+
+
+def test_a_rejected_final_ci_run_is_still_only_logged() -> None:
+	h = _ci_harness(pull_overrides={"head": {"ref": "ai/issue-7", "sha": CI_SHA, "repo": {"full_name": "someone/coding-workflows"}}})
+	_ci_queue(h, 1)
+	h.scaler.reconcile()
+	assert not h.outcomes("ci_rerouted")
+
+
+def test_a_quick_run_reserves_one_droplet_not_a_final_ci_wave() -> None:
+	# A CI cap of 2 has no room for a final CI's 44-droplet reservation, but
+	# fits a quick run's single job.
+	h = _ci_harness(QUICK_RUN, ci_max_droplets=2)
+	_ci_queue(h, 1)
+	h.scaler.reconcile()
+	assert h.outcomes("ci_admitted") and h.do.names() == ["do-runner-ci-900-00000001"]
+
+
 def test_ci_admission_reroutes_when_the_ci_cap_has_no_room() -> None:
 	h = _ci_harness(ci_max_droplets=1)
 	_ci_queue(h, 1, 2)
@@ -1256,13 +1342,19 @@ def test_full_scan_and_completion_handle_size_label_jobs() -> None:
 	assert h.scaler.reconcile()["destroyed"] == 1 and not h.do.droplets
 
 
-def test_size_label_jobs_do_not_feed_the_warm_pool() -> None:
-	h = Harness(size_labels=SIZE_LABELS, warm_pool=2)
-	for job_id in range(1, 5):
+def test_size_label_jobs_get_warm_droplets_of_their_own_size() -> None:
+	h = Harness(size_labels=SIZE_LABELS, warm_pool=4)
+	for job_id in range(1, 4):
 		h.queue(job_id, labels=["do-runner-4gb"])
+	h.queue(4)
 	h.scaler.reconcile()
-	assert all(name.startswith("do-runner-4gb-") for name in h.do.names())
-	assert not any(fields.get("warm") for fields in h.outcomes("created"))
+	warm = [fields for fields in h.outcomes("created") if fields.get("warm")]
+	# The 4-job window is 3 do-runner-4gb jobs to 1 do-runner job: the warm pool
+	# of 4 splits 3 to 1, each on its own size and name.
+	assert sorted(str(fields.get("label")) for fields in warm) == ["None", "do-runner-4gb", "do-runner-4gb", "do-runner-4gb"]
+	warm_4gb = [fields["droplet"] for fields in warm if fields.get("label") == "do-runner-4gb"]
+	assert all(name.startswith("do-runner-4gb-") for name in warm_4gb)
+	assert all(h.do.droplets[name]["size"] == dict(SIZE_LABELS)["do-runner-4gb"] for name in warm_4gb if name in h.do.droplets)
 
 
 def test_a_droplet_tagged_with_an_unconfigured_label_is_left_to_the_lifetime_rule() -> None:
