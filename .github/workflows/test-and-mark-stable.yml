@@ -5518,11 +5518,15 @@ jobs:
       (needs.clarify-rejects-unsolvable-test.result == 'success' || needs.clarify-rejects-unsolvable-test.result == 'skipped') &&
       (needs.e2e-alt-model-test.result == 'success' || needs.e2e-alt-model-test.result == 'skipped')
     runs-on: ubuntu-26.04
-    # 45, not 5: the CI gate below waits up to RELEASE_CI_GATE_WAIT_SECS
-    # (default 30 minutes, maximum 40) for a pending `CI / lint` run; the
-    # extra 5 minutes cover checkout and the tag preflight so the gate can
-    # log its wait_timeout outcome. A job timeout fails closed.
-    timeout-minutes: 45
+    # 250, not 5: the CI gate below waits up to RELEASE_CI_GATE_WAIT_SECS
+    # (default 30 minutes, maximum 40) for a pending `CI / lint` run, and up
+    # to RELEASE_CI_GATE_RUN_WAIT_SECS (default 120 minutes, maximum 240)
+    # while a ci.yml run for the SHA is still queued or in progress (#11602:
+    # run 50619055491 failed at 30 minutes while the push run waited on the
+    # runner backlog; its `lint` went green 7 minutes later). The extra 10
+    # minutes cover checkout and the tag preflight so the gate can log its
+    # wait_timeout outcome. A job timeout fails closed.
+    timeout-minutes: 250
     # checks/actions read let the CI gate read check-runs and workflow runs
     # with github.token; this job writes nothing.
     permissions:
@@ -5624,6 +5628,8 @@ jobs:
           GATE_ONLY: ${{ inputs.gate_only }}
           RELEASE_CI_GATE_WAIT_SECS: ${{ vars.RELEASE_CI_GATE_WAIT_SECS || '1800' }}
           RELEASE_CI_GATE_POLL_SECS: ${{ vars.RELEASE_CI_GATE_POLL_SECS || '30' }}
+          # Issue #11602: longer wait while a ci.yml run for the SHA is active.
+          RELEASE_CI_GATE_RUN_WAIT_SECS: ${{ vars.RELEASE_CI_GATE_RUN_WAIT_SECS || '7200' }}
         run: |
           set -euo pipefail
           SHA="$(git rev-parse HEAD)"
@@ -5631,6 +5637,7 @@ jobs:
           echo "Checking CI / lint for ${SOURCE_BRANCH} @ ${SHA} (gate_only=${gate_only}) ..."
           if [ "${gate_only}" = "true" ]; then
             export RELEASE_CI_GATE_WAIT_SECS=0
+            export RELEASE_CI_GATE_RUN_WAIT_SECS=0
             if [ ! -f scripts/release_ci_gate.sh ]; then
               echo "::warning::gate_only: scripts/release_ci_gate.sh is missing on ${SOURCE_BRANCH}@${SHA}; CI check skipped (advisory only, no release in gate_only mode)."
               exit 0

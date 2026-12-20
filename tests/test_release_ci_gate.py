@@ -31,6 +31,7 @@ SHA = "a" * 40
 OTHER_SHA = "b" * 40
 TOKEN_SENTINEL = "ghp_TESTSENTINEL0000"
 CI_RUN = {"head_sha": SHA, "path": ".github/workflows/ci.yml", "check_suite_id": 100}
+ACTIVE_RUN = dict(CI_RUN, id=555, status="in_progress", conclusion=None)
 
 FAKE_GH = r"""#!/usr/bin/env bash
 set -euo pipefail
@@ -117,7 +118,7 @@ class ReleaseCiGateTest(unittest.TestCase):
 		self.fx = self.root / "fx"
 		self.fx.mkdir()
 		env = dict(os.environ)
-		for key in ("RELEASE_CI_GATE_CHECK_NAME", "RELEASE_CI_GATE_WORKFLOW_PATH"):
+		for key in ("RELEASE_CI_GATE_CHECK_NAME", "RELEASE_CI_GATE_WORKFLOW_PATH", "RELEASE_CI_GATE_RUN_WAIT_SECS"):
 			env.pop(key, None)
 		env.update(
 			{
@@ -476,6 +477,144 @@ class ReleaseCiGateTest(unittest.TestCase):
 		)
 		out = self._assert_gate("odd_job", 1, r"failed_jobs=bad_name___id_( |$)")
 		self.assertNotIn("$(id)", out)
+
+	# Issue #11602: keep waiting, up to a separate limit, while a ci.yml run
+	# for the SHA is still queued or in progress.
+
+	def test_active_ci_run_extends_wait_until_lint_passes(self) -> None:
+		empty = _pages("check_runs", [])
+		self._case(
+			"active_pass",
+			runs=[ACTIVE_RUN],
+			extra={"checks.0.json": empty, "checks.1.json": empty},
+		)
+		self._assert_gate(
+			"active_pass",
+			0,
+			r"outcome=waiting reason=missing .*ci_runs=1 ci_runs_active=1 ci_run_id=555 "
+			r"ci_run_status=in_progress ci_run_conclusion=none wait_limit_secs=10.*outcome=pass reason=success",
+			RELEASE_CI_GATE_WAIT_SECS="1",
+			RELEASE_CI_GATE_RUN_WAIT_SECS="10",
+			RELEASE_CI_GATE_POLL_SECS="1",
+		)
+		self.assertGreaterEqual(self._check_reads("active_pass"), 3)
+
+	def test_active_ci_run_times_out_at_run_wait_limit(self) -> None:
+		self._case("active_timeout", runs=[ACTIVE_RUN], checks=[])
+		self._assert_gate(
+			"active_timeout",
+			1,
+			r"outcome=fail reason=wait_timeout .*last_state=missing ci_runs=1 ci_runs_active=1 .*wait_limit_secs=4( |$)",
+			RELEASE_CI_GATE_WAIT_SECS="1",
+			# 4, not 3: elapsed time is whole seconds (`date +%s`), so a 3 s
+			# limit could time out on the 3rd read on a slow runner.
+			RELEASE_CI_GATE_RUN_WAIT_SECS="4",
+		)
+		self.assertGreaterEqual(self._check_reads("active_timeout"), 3)
+
+	def test_no_ci_run_keeps_base_wait(self) -> None:
+		self._case("no_run", runs=[], checks=[])
+		self._assert_gate(
+			"no_run",
+			1,
+			r"outcome=fail reason=wait_timeout .*last_state=missing ci_runs=0 ci_runs_active=0 ci_run_id=none "
+			r"ci_run_status=none ci_run_conclusion=none wait_limit_secs=1( |$)",
+			RELEASE_CI_GATE_WAIT_SECS="1",
+			RELEASE_CI_GATE_RUN_WAIT_SECS="30",
+		)
+		self.assertLessEqual(self._check_reads("no_run"), 3)
+
+	def test_completed_ci_run_without_lint_keeps_base_wait(self) -> None:
+		done = dict(CI_RUN, id=556, status="completed", conclusion="cancelled")
+		self._case("done_run", runs=[done], checks=[])
+		self._assert_gate(
+			"done_run",
+			1,
+			r"outcome=fail reason=wait_timeout .*ci_runs=1 ci_runs_active=0 ci_run_id=556 ci_run_status=completed "
+			r"ci_run_conclusion=cancelled wait_limit_secs=1( |$)",
+			RELEASE_CI_GATE_WAIT_SECS="1",
+			RELEASE_CI_GATE_RUN_WAIT_SECS="30",
+		)
+		self.assertLessEqual(self._check_reads("done_run"), 3)
+
+	def test_pending_lint_with_active_run_extends_wait(self) -> None:
+		queued = _pages("check_runs", [_check(status="queued", conclusion=None)])
+		self._case(
+			"active_pending",
+			runs=[ACTIVE_RUN],
+			extra={"checks.0.json": queued, "checks.1.json": queued},
+		)
+		self._assert_gate(
+			"active_pending",
+			0,
+			r"outcome=waiting reason=pending .*ci_runs_active=1 .*wait_limit_secs=10.*outcome=pass reason=success",
+			RELEASE_CI_GATE_WAIT_SECS="1",
+			RELEASE_CI_GATE_RUN_WAIT_SECS="10",
+		)
+
+	def test_wait_zero_disables_run_wait(self) -> None:
+		self._case("zero_wait", runs=[ACTIVE_RUN], checks=[])
+		self._assert_gate(
+			"zero_wait",
+			1,
+			r"outcome=fail reason=wait_timeout .*ci_runs_active=1 .*wait_limit_secs=0( |$)",
+			RELEASE_CI_GATE_WAIT_SECS="0",
+			RELEASE_CI_GATE_RUN_WAIT_SECS="60",
+		)
+		self.assertEqual(self._check_reads("zero_wait"), 1)
+
+	def test_run_wait_never_shortens_base_wait(self) -> None:
+		self._case("short_run_wait", runs=[ACTIVE_RUN], checks=[])
+		self._assert_gate(
+			"short_run_wait",
+			1,
+			r"outcome=fail reason=wait_timeout .*wait_limit_secs=2( |$)",
+			RELEASE_CI_GATE_WAIT_SECS="2",
+			RELEASE_CI_GATE_RUN_WAIT_SECS="1",
+		)
+
+	def test_run_status_is_sanitized_and_unknown_status_is_not_active(self) -> None:
+		odd = dict(CI_RUN, id=557, status="bad;$(id)", conclusion=None)
+		self._case("odd_run", runs=[odd], checks=[])
+		out = self._assert_gate(
+			"odd_run",
+			1,
+			r"outcome=fail reason=wait_timeout .*ci_runs=1 ci_runs_active=0 ci_run_id=557 "
+			r"ci_run_status=bad___id_ .*wait_limit_secs=1( |$)",
+			RELEASE_CI_GATE_WAIT_SECS="1",
+			RELEASE_CI_GATE_RUN_WAIT_SECS="30",
+		)
+		self.assertNotIn("$(id)", out)
+
+	def test_newest_ci_run_is_described_and_any_active_run_counts(self) -> None:
+		runs = [
+			dict(CI_RUN, id=7, status="queued", conclusion=None),
+			dict(CI_RUN, id=9, status="completed", conclusion="cancelled"),
+			dict(CI_RUN, id=11, head_sha=OTHER_SHA, status="in_progress", conclusion=None),
+			dict(CI_RUN, id=12, path=".github/workflows/lint.yml", status="in_progress", conclusion=None),
+		]
+		self._case("two_ci_runs", runs=runs, checks=[])
+		self._assert_gate(
+			"two_ci_runs",
+			1,
+			r"outcome=fail reason=wait_timeout .*ci_runs=2 ci_runs_active=1 ci_run_id=9 ci_run_status=completed "
+			r"ci_run_conclusion=cancelled wait_limit_secs=3( |$)",
+			RELEASE_CI_GATE_WAIT_SECS="1",
+			RELEASE_CI_GATE_RUN_WAIT_SECS="3",
+		)
+
+	def test_invalid_run_wait_falls_back_with_warning(self) -> None:
+		for value in ("abc", "99999"):
+			with self.subTest(value=value):
+				case = f"bad_run_wait_{value}"
+				self._case(case, runs=[ACTIVE_RUN], checks=[])
+				self._assert_gate(
+					case,
+					1,
+					r"::warning::RELEASE_CI_GATE RELEASE_CI_GATE_RUN_WAIT_SECS.*wait_limit_secs=1( |$)",
+					RELEASE_CI_GATE_WAIT_SECS="1",
+					RELEASE_CI_GATE_RUN_WAIT_SECS=value,
+				)
 
 
 if __name__ == "__main__":
