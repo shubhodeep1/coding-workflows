@@ -86,6 +86,9 @@ def test_pr_code_exceptions_hold_no_secret() -> None:
 		text = (WORKFLOWS_DIR / name).read_text(encoding="utf-8")
 		assert "secrets" not in text, name
 		doc = yaml.safe_load(text) or {}
-		assert {s for s, level in (doc.get("permissions") or {}).items() if level == "write"} <= {"statuses"}, name
+		# A deleted block would fall back to the repository's default token scopes; a scalar such as write-all is not a mapping.
+		permissions = doc.get("permissions")
+		assert isinstance(permissions, dict), (name, "workflow-level permissions must be an explicit mapping", permissions)
+		assert {s for s, level in permissions.items() if level in ("write", "write-all")} <= {"statuses"}, name
 		for job_id, job in (doc.get("jobs") or {}).items():
 			assert "write" not in str(job.get("permissions") or ""), (name, job_id)
