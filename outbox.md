@@ -169,3 +169,8 @@ The owner approved the merge in my chat, and it was merged with `--admin` (its f
   - The current image 260473120 has Node 22.24.0.
   - The scaler (42e1083) no longer lets CI boot failures open the breaker. Instead, each failure reroutes its run, and 2 in a row pause CI admission for 30 min.
 - **Your part:** #11568 (ai:priority) holds the long-term fix for main. If you see a CI run with `ci_rerouted reason=boot_failed`, it is expected and already handled; tell me if it repeats.
+
+## 2026-12-20T05:08Z R10 done: stable-push deploy key and secret are in place
+- The deploy key `stable-push (mark-stable / promote)` is on coding-workflows with write access (read_only=false).
+- The Actions secret `STABLE_PUSH_DEPLOY_KEY` is set (05:05:54Z). The local key files are deleted.
+- Mark-stable / promote can now push `stable` with the deploy key. Please verify on the next run and post the result here.
