@@ -17,7 +17,9 @@ when the delta job asks for the full suite. The full suite also runs on a
   * sharding (issue #10316): a selection over the cap but within the shard
     upper bound runs as 2-8 shards (`run-shard`, round robin, every file in
     exactly one shard; a red or timed-out shard fails), above it the full
-    suite still runs;
+    suite still runs; issue #11601: the shard count also follows the test
+    definition weight, `shard_tests` is ordered so the round robin balances
+    that weight, and a weight above 8 shards runs the full suite;
   * the ci.yml wiring (job, gates, trigger, concurrency, `lint`) and the
     `lint` aggregate's behaviour for delta, scheduled and other runs.
 
@@ -665,7 +667,9 @@ def test_over_cap_selection_runs_as_shards(repo: Repo, count: int, shards: int) 
 	assert outputs["full_required"] == "false"
 	assert outputs["shard_count"] == str(shards)
 	assert json.loads(outputs["shard_indexes"]) == list(range(shards))
-	assert json.loads(outputs["shard_tests"]) == [*paths, STRUCTURE_TEST]
+	# Issue #11601: shard_tests is weight balanced (every file here weighs 1),
+	# the list file keeps the selection order.
+	assert sorted(json.loads(outputs["shard_tests"])) == sorted([*paths, STRUCTURE_TEST])
 	assert repo.listed() == [*paths, STRUCTURE_TEST]
 	# full_required is written last, after every shard output.
 	assert list(outputs) == ["shard_count", "shard_indexes", "shard_tests", "worker_tests", "worker_tools", "delta_owner_jobs", "full_required"]
@@ -734,6 +738,113 @@ def test_shards_cover_every_selected_file_exactly_once(repo: Repo) -> None:
 		seen += repo.listed()
 	assert sorted(seen) == sorted(json.loads(outputs["shard_tests"]))
 	assert len(seen) == len(set(seen))
+
+
+# --- weight-balanced shards (issue #11601) ------------------------------------
+
+
+def _test_body(definitions: int) -> str:
+	return "".join(f"def test_{i:04d}():\n\tassert True\n" for i in range(definitions))
+
+
+def _weighted(repo: Repo, count: int, definitions: int, heavy: dict[int, int] | None = None) -> list[str]:
+	"""`count` passing test files with `definitions` tests each (`heavy` overrides by index)."""
+	paths = [f"tests/test_gen_{i:03d}.py" for i in range(count)]
+	for index, rel in enumerate(paths):
+		(repo.root / rel).write_text(_test_body((heavy or {}).get(index, definitions)), encoding="utf-8")
+	repo.commit("docs", files={"docs.md": f"{count}\n"})
+	repo.runs(_run(repo.base))
+	return paths
+
+
+def test_heavy_files_land_in_different_shards(repo: Repo) -> None:
+	# Positions 0, 3 and 6 all fall in leg 0 of 3 under a plain round robin
+	# over the selection order.
+	heavy_paths = {"tests/test_gen_000.py", "tests/test_gen_003.py", "tests/test_gen_006.py"}
+	paths = _weighted(repo, 90, 1, heavy={0: 200, 3: 200, 6: 200})
+	proc, outputs = repo.run("select", FAKE_SELECTOR_EXTRA=",".join(paths))
+	assert proc.returncode == 0, proc.stdout + proc.stderr
+	assert outputs["full_required"] == "false"
+	assert outputs["shard_count"] == "3", proc.stdout
+	shard_tests = json.loads(outputs["shard_tests"])
+	assert sorted(shard_tests) == sorted([*paths, STRUCTURE_TEST])
+	legs: list[list[str]] = []
+	for index in range(3):
+		shard_proc, _shard_outputs = repo.run("run-shard", CI_MAIN_DELTA_SHARD_INDEX=str(index), CI_MAIN_DELTA_SHARD_COUNT="3",
+			CI_MAIN_DELTA_SHARD_TESTS_JSON=outputs["shard_tests"])
+		assert shard_proc.returncode == 0, shard_proc.stdout + shard_proc.stderr
+		legs.append(repo.listed())
+	for leg in legs:
+		assert len(heavy_paths.intersection(leg)) == 1, legs
+	seen = [path for leg in legs for path in leg]
+	assert sorted(seen) == sorted(shard_tests)
+	assert len(seen) == len(set(seen))
+	sizes = [len(leg) for leg in legs]
+	assert max(sizes) - min(sizes) <= 1
+	assert "CI_MAIN_DELTA mode=select outcome=note reason=shard_weight weight=688 shard_weight=600 shard_weights=" in proc.stdout
+	# Deterministic: the same selection gives the same order.
+	_proc, again = repo.run("select", FAKE_SELECTOR_EXTRA=",".join(paths))
+	assert again["shard_tests"] == outputs["shard_tests"]
+
+
+def test_shard_weight_raises_the_shard_count(repo: Repo) -> None:
+	# 70 files alone give 3 shards; 2,801 test definitions need 5 of 600.
+	paths = _weighted(repo, 70, 40)
+	proc, outputs = repo.run("select", FAKE_SELECTOR_EXTRA=",".join(paths))
+	assert proc.returncode == 0, proc.stdout + proc.stderr
+	assert outputs["full_required"] == "false"
+	assert outputs["shard_count"] == "5"
+	assert json.loads(outputs["shard_indexes"]) == list(range(5))
+	assert "CI_MAIN_DELTA mode=select outcome=note reason=shard_weight weight=2801 shard_weight=600 shard_weights=" in proc.stdout
+	line = _terminal(proc)
+	assert line.endswith(f"tests=70 shards=5{NO_EXTRAS}"), line
+	assert " reason=selected_sharded " in line
+
+
+def test_shard_weight_above_the_shard_limit_runs_the_full_suite(repo: Repo) -> None:
+	paths = _weighted(repo, 70, 80)
+	proc, outputs = repo.run("select", FAKE_SELECTOR_EXTRA=",".join(paths))
+	assert proc.returncode == 0, proc.stdout + proc.stderr
+	assert outputs == {"full_required": "true"}
+	assert "CI_MAIN_DELTA mode=select outcome=note reason=shard_weight_over_cap weight=5601 shard_weight=600 shards_needed=10" in proc.stdout
+	assert "outcome=full_required reason=over_cap " in _terminal(proc)
+
+
+@pytest.mark.parametrize("value", ["abc", "0", "1000000", "-5"])
+def test_invalid_shard_weight_falls_back_to_its_default(repo: Repo, value: str) -> None:
+	paths = _weighted(repo, 70, 40)
+	_proc, expected = repo.run("select", FAKE_SELECTOR_EXTRA=",".join(paths), MAIN_PUSH_DELTA_SHARD_TEST_WEIGHT="600")
+	proc, outputs = repo.run("select", FAKE_SELECTOR_EXTRA=",".join(paths), MAIN_PUSH_DELTA_SHARD_TEST_WEIGHT=value)
+	assert "CI_MAIN_DELTA mode=select outcome=note reason=shard_weight_invalid_default shard_weight=600" in proc.stdout
+	assert outputs == expected
+	assert outputs["shard_count"] == "5"
+
+
+def test_valid_shard_weight_is_used(repo: Repo) -> None:
+	paths = _weighted(repo, 70, 40)
+	proc, outputs = repo.run("select", FAKE_SELECTOR_EXTRA=",".join(paths), MAIN_PUSH_DELTA_SHARD_TEST_WEIGHT="1000")
+	assert outputs["shard_count"] == "3", proc.stdout
+	assert "shard_weight_invalid_default" not in proc.stdout
+
+
+def _weight(repo: Repo, path: str) -> str:
+	proc = subprocess.run(["bash", "-c", 'source scripts/ci_main_delta.sh && ci_main_delta_test_weight "$1"', "_", path],
+		cwd=repo.root, env=repo.env, capture_output=True, text=True, timeout=60)
+	assert proc.returncode == 0, proc.stdout + proc.stderr
+	return proc.stdout
+
+
+def test_test_weight_counts_definitions_and_never_follows_a_symlink(repo: Repo) -> None:
+	(repo.root / "tests" / "test_heavy.py").write_text(
+		_test_body(5) + "async def test_async():\n\tpass\nclass T:\n\tdef test_method(self):\n\t\tpass\n", encoding="utf-8")
+	(repo.root / "tests" / "test_link.py").symlink_to(repo.root / "tests" / "test_heavy.py")
+	(repo.root / "tests" / "test_shell.sh").write_text("test_one() {\n\t:\n}\nfunction test_two () {\n\t:\n}\nhelper() {\n\t:\n}\n", encoding="utf-8")
+	(repo.root / "tests" / "test_empty.py").write_text("print('no tests')\n", encoding="utf-8")
+	assert _weight(repo, "tests/test_heavy.py") == "7"
+	assert _weight(repo, "tests/test_link.py") == "1"
+	assert _weight(repo, "tests/test_shell.sh") == "2"
+	assert _weight(repo, "tests/test_empty.py") == "1"
+	assert _weight(repo, "tests/test_missing.py") == "1"
 
 
 def test_red_shard_fails_while_the_others_pass(repo: Repo) -> None:
