@@ -157,6 +157,13 @@ CI_RUN_SUMMARY_QUIET_SECONDS = 900
 # (the gap between a run's waves).
 CI_RUN_RESERVED_JOBS = 44
 CI_RUN_RESERVE_GAP_SECONDS = 300
+# CI droplet boot failures never feed the shared breaker (a CI-only image gap
+# such as a missing tool-cache Node must not stop the consumers' droplets).
+# Each one reroutes its run to GitHub-hosted runners; after this many in a row
+# new CI runs are rerouted at admission for CI_BOOT_PAUSE_SECONDS, then one run
+# is admitted as a trial (a CI boot success resets the count).
+CI_BOOT_FAILURE_LIMIT = 2
+CI_BOOT_PAUSE_SECONDS = 1800
 
 
 def ci_label_run(labels: Any) -> int | None:
@@ -270,6 +277,8 @@ class Scaler:
 		# Reconcile-loop state.
 		# CI run id -> verdict, PR, admission, reroute and droplet statistics.
 		self.ci_runs: dict[int, dict[str, Any]] = {}
+		self.ci_boot_failures = 0
+		self.ci_boot_failed_at = 0.0
 		self.pending_ci_reroutes: dict[tuple[str, int], float] = {}
 		self.ci_reroute_last_try: dict[tuple[str, int], float] = {}
 		self.ci_reroute_deferred_logged: set[tuple[str, int]] = set()
@@ -688,6 +697,18 @@ class Scaler:
 		if success and ci_run is not None and name in self.created:
 			state = self.ci_runs.setdefault(ci_run, {"first_seen": self.clock()})
 			state.setdefault("boot_seconds", []).append(max(0.0, self.clock() - self.created[name][0]))
+		if ci_run is not None:
+			now = self.clock()
+			if success:
+				self.ci_boot_failures = 0
+			else:
+				self.ci_boot_failures += 1
+				self.ci_boot_failed_at = now
+				self._ci_reroute(ci_run, "boot_failed", 0, now)
+				if self.ci_boot_failures == CI_BOOT_FAILURE_LIMIT:
+					self.log("ci_boot_paused", reason=reason, failures=self.ci_boot_failures, seconds=CI_BOOT_PAUSE_SECONDS)
+					self.alerter.alert("ci_boot_paused", f"coding-workflows CI droplets failed to boot {self.ci_boot_failures} times in a row (last: {reason}; droplet {name} reported: {detail}); new CI runs go to GitHub-hosted runners for {CI_BOOT_PAUSE_SECONDS // 60} min, then one trial run. Consumer droplets are unaffected. Rollback: unset CI_SELF_HOSTED_ENABLED on coding-workflows.")
+			return
 		if self.breaker.record(success):
 			self.log("breaker_open", reason=reason)
 			self.alerter.alert("breaker_open", f"circuit breaker opened after droplet boot failures (last: {reason}; droplet {name} reported: {detail}); no droplet is created until a trial boot succeeds. Rollback: unset PIPELINE_RUNS_ON on the consumers.")
@@ -1444,6 +1465,8 @@ class Scaler:
 				)
 				if allowed is not None:
 					reason = "breaker_open"
+				elif self.ci_boot_failures >= CI_BOOT_FAILURE_LIMIT and now - self.ci_boot_failed_at < CI_BOOT_PAUSE_SECONDS:
+					reason = "ci_boot_failing"
 				elif ci_remaining - max(reserved, outstanding) < max(len(jobs), reserve):
 					reason = "ci_cap"
 				if reason:

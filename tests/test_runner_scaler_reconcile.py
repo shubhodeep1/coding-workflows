@@ -847,6 +847,40 @@ def test_ci_admission_reroutes_while_the_breaker_is_open() -> None:
 	assert _calls(h, "cancel_run") == [("cancel_run", CI_REPO, CI_RUN)]
 
 
+def test_ci_boot_failures_reroute_the_run_and_never_open_the_shared_breaker() -> None:
+	h = _ci_harness(breaker_consecutive=1)
+	_ci_queue(h, 1)
+	h.scaler.reconcile()
+	name = h.do.names()[0]
+	h.do.by_name(name)["status"] = "off"
+	h.scaler.reconcile()
+	assert h.breaker.state != "open" and not h.outcomes("breaker_open")
+	assert {"run": CI_RUN, "reason": "boot_failed", "queued_jobs": 0} in h.outcomes("ci_rerouted")
+	# Consumer droplets are still created.
+	h.queue(2)
+	h.scaler.reconcile()
+	assert any(n.startswith("do-runner-digital-pa-") for n in h.do.names())
+
+
+def test_repeated_ci_boot_failures_pause_ci_admission_then_allow_a_trial() -> None:
+	from runner_scaler import reconcile as rc
+
+	h = _ci_harness()
+	for _ in range(rc.CI_BOOT_FAILURE_LIMIT):
+		h.scaler._boot_outcome(f"do-runner-ci-{CI_RUN}-dead{_:04d}", False, "boot_failed")
+	assert h.outcomes("ci_boot_paused") and "ci_boot_paused" in dict(h.alerter.alerts)
+	h.scaler.ci_runs.clear()
+	_ci_queue(h, 1)
+	h.scaler.reconcile()
+	assert h.do.names() == []
+	assert h.outcomes("ci_rerouted")[-1]["reason"] == "ci_boot_failing"
+	h.clock.advance(rc.CI_BOOT_PAUSE_SECONDS + 1)
+	h.scaler.ci_runs.clear()
+	_ci_queue(h, 2)
+	h.scaler.reconcile()
+	assert h.outcomes("ci_admitted")
+
+
 def test_ci_admission_reroutes_when_the_ci_cap_has_no_room() -> None:
 	h = _ci_harness(ci_max_droplets=1)
 	_ci_queue(h, 1, 2)
