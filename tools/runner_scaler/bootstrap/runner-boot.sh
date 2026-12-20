@@ -66,6 +66,35 @@ SELF_CHECK_COMMANDS=(docker gh git jq shellcheck rg gawk node npm python3 curl m
 JIT_CONFIG="__RUNNER_JIT_CONFIG__"
 BOOT_REPORT_URL="__BOOT_REPORT_URL__"
 BOOT_REPORT_TOKEN="__BOOT_REPORT_TOKEN__"
+# Droplet profile (issue #11421): the scaler writes `ci` for a droplet that
+# serves coding-workflows' own final CI (label do-runner-ci-<run id>) and
+# `consumer` otherwise. Any value other than `ci` (also the unreplaced
+# placeholder a bake or fingerprint render leaves) means consumer. The rebake
+# verify render writes `ci` (issue #11568), so a snapshot that cannot serve CI
+# is never promoted.
+RUNNER_PROFILE="__RUNNER_PROFILE__"
+# CI parity with GitHub's hosted ubuntu-26.04 runner, checked only under the
+# ci profile (ci_parity_check). Hosted ubuntu-26.04 ships Python 3.14 as
+# /usr/bin/python3 (#9200), 16 GB of memory on its 4 vCPU size and a soft
+# open-file limit of 65536; the floors are those values with headroom for the
+# kernel's reserve. Runtime checks only: they change no bake content, so they
+# are not part of bake_fingerprint (a fingerprint change would make every
+# droplet re-install until the next re-bake).
+CI_PARITY_PYTHON_SERIES="3.14"
+CI_PARITY_MIN_NOFILE=65536
+CI_PARITY_MIN_MEM_MB=15000
+# The routed ci.yml jobs run actions/setup-node with node-version "22", which
+# takes the newest 22.x in the tool cache before it downloads (BAKE_NODE_SERIES).
+CI_PARITY_NODE_SERIES="22"
+# Memory free for the job at boot (MemAvailable). A fresh hosted 16 GB runner
+# has roughly 14-15 GB available; the floor leaves headroom for the droplet's
+# Docker daemon and page cache. No per-run hosted baseline is recorded yet:
+# CI_RUN_TIMING's rollout comparison (R6) is where a drift shows up.
+CI_PARITY_MIN_AVAIL_MB=12000
+# Issue #11568: only rebake_render.py's verify tail sets this to 1. The memory
+# floors measure the droplet size, not the image, and the verify droplet runs
+# on the bake size; every droplet the scaler boots keeps this 0 and checks them.
+CI_PARITY_SKIP_MEMORY=0
 RUN_LOG="/var/log/runner-run.log"
 BAKE_MARKER="/etc/runner-boot-baked"
 # The tool cache GitHub-hosted runners use. actions/python-versions builds link
@@ -89,6 +118,15 @@ BAKE_DOCKER_IMAGES=(node:22.16.0-bookworm-slim)
 # Python runs under `env -i` before a snapshot ships.
 BAKE_PYTHON_SERIES=(3.12)
 PYTHON_VERSIONS_MANIFEST="https://raw.githubusercontent.com/actions/python-versions/main/versions-manifest.json"
+# Node majors the routed ci.yml jobs ask actions/setup-node for (issue #11421).
+# Baked into TOOL_CACHE_DIR/node/<version>/x64 plus its x64.complete marker,
+# the tool-cache layout setup-node finds before it downloads. The three
+# tests-sandbox-python image families (clarify, review, codex) are built on
+# BAKE_DOCKER_IMAGES' node:22.16.0-bookworm-slim, so their base layers are
+# baked already; the family images themselves are content-addressed GHCR
+# tags that change with their Dockerfiles, so they stay a per-job pull.
+BAKE_NODE_SERIES=(22)
+NODE_DIST_INDEX="https://nodejs.org/dist/index.json"
 # Consumer repositories cloned into the runner's work directory, where
 # actions/checkout finds an existing clone and fetches only what changed
 # (2026-12-16: the poller's full-history checkout of tele-funtoken, ~940 MB,
@@ -275,7 +313,7 @@ wait_for_docker()
 bake_fingerprint()
 {
 	# Changes whenever what the install steps put on the machine changes.
-	printf '%s|%s|%s|%s|%s|%s\n' "${RUNNER_VERSION}" "${APT_PACKAGES[*]} ${DOCKER_PACKAGES[*]}" "${BAKE_CODEX_VERSIONS[*]}" "${BAKE_DOCKER_IMAGES[*]}" "${BAKE_PYTHON_SERIES[*]}" "${TOOL_CACHE_DIR}" | sha256sum | cut -c1-16
+	printf '%s|%s|%s|%s|%s|%s|%s\n' "${RUNNER_VERSION}" "${APT_PACKAGES[*]} ${DOCKER_PACKAGES[*]}" "${BAKE_CODEX_VERSIONS[*]}" "${BAKE_DOCKER_IMAGES[*]}" "${BAKE_PYTHON_SERIES[*]}" "${TOOL_CACHE_DIR}" "${BAKE_NODE_SERIES[*]}" | sha256sum | cut -c1-16
 }
 
 is_baked()
@@ -311,6 +349,29 @@ sys.exit(1)
 	console "outcome=prewarmed python=${version}"
 }
 
+prewarm_node()
+{
+	# prewarm_node <major>: the newest release of that major from nodejs.org,
+	# unpacked into the tool-cache layout actions/setup-node looks up first.
+	local major="$1" version dest
+	version="$(curl -fsSL --retry 3 "${NODE_DIST_INDEX}" | python3 -c '
+import json, sys
+prefix = "v" + sys.argv[1] + "."
+for entry in json.load(sys.stdin):
+	if str(entry.get("version", "")).startswith(prefix):
+		print(entry["version"][1:])
+		sys.exit(0)
+sys.exit(1)
+' "${major}")" || return 1
+	[[ "${version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
+	dest="${TOOL_CACHE_DIR}/node/${version}/x64"
+	rm -rf "${dest}" "${dest}.complete" && mkdir -p "${dest}" || return 1
+	curl -fsSL --retry 3 "https://nodejs.org/dist/v${version}/node-v${version}-linux-x64.tar.xz" \
+		| tar -xJ --strip-components=1 -C "${dest}" || { rm -rf "${dest}"; return 1; }
+	touch "${dest}.complete" && chown -R "${RUNNER_USER}:${RUNNER_USER}" "${TOOL_CACHE_DIR}/node" || return 1
+	console "outcome=prewarmed node=${version}"
+}
+
 check_toolcache_python()
 {
 	# Every tool-cache Python must start with an empty environment, as the
@@ -338,6 +399,9 @@ prewarm()
 	local series
 	for series in "${BAKE_PYTHON_SERIES[@]}"; do
 		prewarm_python "${series}" || return 1
+	done
+	for series in "${BAKE_NODE_SERIES[@]}"; do
+		prewarm_node "${series}" || return 1
 	done
 }
 
@@ -409,6 +473,46 @@ bake()
 	exit 0
 }
 
+ci_parity_check()
+{
+	# Issue #11421: a ci-profile droplet must match the hosted image the routed
+	# ci.yml jobs were written for. A mismatch fails the boot as a CI boot
+	# failure (issue #11568): the scaler reroutes the run to GitHub-hosted
+	# runners and, after RUNNER_SCALER_CI_BOOT_FAILURE_LIMIT in a row, pauses CI
+	# admission; it never feeds the consumer circuit breaker. The rebake verify
+	# runs the image checks here, with the memory floors skipped
+	# (CI_PARITY_SKIP_MEMORY).
+	local series nofile mem_mb avail_mb node_bin node_version
+	series="$(python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2> /dev/null || true)"
+	[ "${series}" = "${CI_PARITY_PYTHON_SERIES}" ] || fail_boot ci_parity_python
+	docker info > /dev/null 2>&1 || fail_boot ci_parity_docker
+	node --version > /dev/null 2>&1 || fail_boot ci_parity_node
+	# The Node actions/setup-node would pick from the tool cache (baked).
+	# `|| true`: no match must reach fail_boot below, not end the script (set -e).
+	node_bin="$(ls -d "${TOOL_CACHE_DIR}/node/${CI_PARITY_NODE_SERIES}."*/x64/bin/node 2> /dev/null | sort -V | tail -n 1 || true)"
+	node_version=""
+	if [ -n "${node_bin}" ] && [ -f "${node_bin%/bin/node}.complete" ]; then
+		node_version="$("${node_bin}" --version 2> /dev/null || true)"
+	fi
+	[[ "${node_version}" == "v${CI_PARITY_NODE_SERIES}."* ]] || fail_boot ci_parity_node_toolcache
+	locale -a 2> /dev/null | grep -qiE '^(c\.utf-?8|en_us\.utf-?8)$' || fail_boot ci_parity_locale
+	# The runner process inherits this shell's limits through runuser.
+	[ "$(ulimit -n)" = "unlimited" ] || [ "$(ulimit -n)" -ge "${CI_PARITY_MIN_NOFILE}" ] 2> /dev/null \
+		|| ulimit -n "${CI_PARITY_MIN_NOFILE}" 2> /dev/null || true
+	nofile="$(runuser -u "${RUNNER_USER}" -- bash -c 'ulimit -n' 2> /dev/null || true)"
+	[ "${nofile}" = "unlimited" ] || { [[ "${nofile}" =~ ^[0-9]+$ ]] && [ "${nofile}" -ge "${CI_PARITY_MIN_NOFILE}" ]; } || fail_boot ci_parity_nofile
+	if [ "${CI_PARITY_SKIP_MEMORY:-0}" != "1" ]; then
+		mem_mb="$(awk '/^MemTotal:/ { print int($2 / 1024) }' /proc/meminfo 2> /dev/null || true)"
+		[[ "${mem_mb}" =~ ^[0-9]+$ ]] && [ "${mem_mb}" -ge "${CI_PARITY_MIN_MEM_MB}" ] || fail_boot ci_parity_memory
+		avail_mb="$(awk '/^MemAvailable:/ { print int($2 / 1024) }' /proc/meminfo 2> /dev/null || true)"
+		[[ "${avail_mb}" =~ ^[0-9]+$ ]] && [ "${avail_mb}" -ge "${CI_PARITY_MIN_AVAIL_MB}" ] || fail_boot ci_parity_memory_available
+	else
+		mem_mb=skipped
+		avail_mb=skipped
+	fi
+	console "outcome=ci_parity_passed python=${series} node=${node_version} nofile=${nofile} mem_mb=${mem_mb} avail_mb=${avail_mb}"
+}
+
 self_check()
 {
 	local cmd free_gb
@@ -431,6 +535,9 @@ self_check()
 	free_gb="$(df --output=avail -BG / | tail -n 1 | tr -dc '0-9')"
 	[ "${free_gb:-0}" -ge "${MIN_FREE_DISK_GB}" ] || fail_boot "low_disk_${free_gb:-0}g"
 	[ "${JIT_CONFIG}" = "BAKE" ] || [[ "${JIT_CONFIG}" =~ ^[A-Za-z0-9+/=]{100,}$ ]] || fail_boot jit_config_invalid
+	if [ "${RUNNER_PROFILE}" = "ci" ]; then
+		ci_parity_check
+	fi
 }
 
 jit_repo()
@@ -468,6 +575,31 @@ prune_preloaded_repos()
 	console "outcome=preload_pruned repo=${repo:-unknown} kept=${keep:-none}"
 }
 
+job_resources_report()
+{
+	# One line of key=value usage for the job this droplet ran, from the 5 s
+	# samples taken after run.sh printed "Running job: <name>" (a warm spare's
+	# idle wait before it is left out).
+	local start_line job_name start_epoch
+	start_line="$(grep -m 1 -E 'Running job: ' "${RUN_LOG}" 2> /dev/null || true)"
+	[ -n "${start_line}" ] || return 0
+	job_name="$(printf '%s' "${start_line#*Running job: }" | tr -c 'A-Za-z0-9._/-' '_' | cut -c1-80)"
+	start_epoch="$(date -d "$(printf '%s' "${start_line}" | sed -E 's/^([0-9-]+ [0-9:]+)Z?:.*/\1Z/')" +%s 2> /dev/null || echo 0)"
+	# mawk on Ubuntu has no asort(): take the 95th percentile with sort.
+	local job_samples p95
+	job_samples="$(awk -v start="${start_epoch}" '$1 >= start' /tmp/runner-usage.log 2> /dev/null)"
+	[ -n "${job_samples}" ] || return 0
+	p95="$(printf '%s\n' "${job_samples}" | awk '{print $3}' | sort -n | awk '{v[NR] = $1} END {i = int(NR * 0.95); if (i < 1) i = 1; print v[i] + 0}')"
+	printf '%s\n' "${job_samples}" | awk -v job="${job_name}" -v cores="$(nproc)" -v p95="${p95}" \
+		-v disk="$(df -BG --output=used / | tail -n 1 | tr -dc 0-9)" '
+		{ n++; if (n == 1) { first = $1; mem0 = $2 } last = $1; if ($2 > peak) peak = $2; sum += $3 }
+		END {
+			printf "job=%s secs=%d samples=%d mem_start_mb=%d mem_peak_mb=%d cpu_avg_cores=%.2f cpu_p95_cores=%.2f nproc=%d disk_used_gb=%d\n", job, last - first + 5, n, mem0, peak, sum / n / 1000 * cores, p95 / 1000 * cores, cores, disk
+		}' > /tmp/runner-job-resources.log 2> /dev/null || return 0
+	[ -s /tmp/runner-job-resources.log ] || return 0
+	boot_report runner_exited job_resources 0 /tmp/runner-job-resources.log
+}
+
 main()
 {
 	console "outcome=started runner_version=${RUNNER_VERSION}"
@@ -493,9 +625,39 @@ main()
 	console "outcome=self_check_passed"
 	prune_preloaded_repos || fail_boot preload_prune_failed
 	# One job, then exit: a JIT runner is ephemeral by construction.
+	# Every 5 min, snapshot the top CPU users, then the runner user's processes,
+	# youngest first (long tokens masked), so a job that hangs until its timeout
+	# shows what it was stuck in: the job tail report keeps only the snapshot's
+	# first 1200 bytes, which then hold the hung step's processes, not the
+	# long-lived Runner.Listener and Runner.Worker rows. The mask runs
+	# before the cut, so a token crossing column 160 is masked whole, and `|| true`
+	# keeps a SIGPIPE from `head` (pipefail) from skipping the publish.
+	( while sleep 300; do
+		{ { date -u +%FT%TZ; ps -eo pid,pcpu,rss,args --sort=-pcpu | head -n 5 || true; ps -u "${RUNNER_USER}" -o pid,etimes,pcpu,rss,args --sort=etimes | head -n 18 || true; } \
+			| sed -E 's/--jitconfig [^ ]+/--jitconfig <redacted>/; s/[A-Za-z0-9+\/=_-]{32,}/<redacted>/g' | cut -c1-160; } > /tmp/runner-ps.log.tmp 2>&1 \
+			&& mv -f /tmp/runner-ps.log.tmp /tmp/runner-ps.log
+	done ) > /dev/null 2>&1 &
+	local ps_watch=$!
+	# Every 5 s: epoch, memory in use (MemTotal - MemAvailable, MiB) and CPU busy
+	# per mille of all cores, for the job_resources report (sizing droplets per job).
+	( prev_busy="" prev_total=""
+	while sleep 5; do
+		read -r _ cu cn cs ci cw cq csq cst _ < /proc/stat
+		busy=$((cu + cn + cs + cq + csq + cst)); total=$((busy + ci + cw))
+		used=$(awk '/^MemTotal:/ {t = $2} /^MemAvailable:/ {a = $2} END {print int((t - a) / 1024)}' /proc/meminfo)
+		if [ -n "${prev_total}" ] && [ "${total}" -gt "${prev_total}" ]; then
+			echo "$(date +%s) ${used} $(((busy - prev_busy) * 1000 / (total - prev_total)))"
+		fi
+		prev_busy=${busy} prev_total=${total}
+	done >> /tmp/runner-usage.log ) 2> /dev/null &
+	local usage_watch=$!
 	set +e
 	runuser -u "${RUNNER_USER}" -- bash -c 'cd "$1" && exec ./run.sh --jitconfig "$2"' runner-boot "${RUNNER_DIR}" "${JIT_CONFIG}" > "${RUN_LOG}" 2>&1
 	local rc=$?
+	# Stop both samplers and the sleep each is in.
+	pkill -P "${ps_watch}" 2> /dev/null
+	pkill -P "${usage_watch}" 2> /dev/null
+	kill "${ps_watch}" "${usage_watch}" 2> /dev/null
 	set -e
 	console "outcome=runner_exited exit_code=${rc}"
 	# The runner's own diagnostic log says why it stopped; fall back to its stdout.
@@ -503,6 +665,29 @@ main()
 	diag_log="$(ls -t "${RUNNER_DIR}"/_diag/Runner_*.log 2> /dev/null | head -n 1 || true)"
 	{ tail -n 40 "${RUN_LOG}" 2> /dev/null; [ -n "${diag_log}" ] && tail -n 60 "${diag_log}"; } > /tmp/runner-exit-diag.log 2>&1 || true
 	boot_report runner_exited "runner_exit_${rc}" "${rc}" /tmp/runner-exit-diag.log
+	job_resources_report || true
+	# A job cancelled at its timeout never uploads its log (GitHub then serves
+	# BlobNotFound), but its pages stay in _diag/pages: report their tail with the
+	# kernel's OOM and hung-task lines and the memory and disk left, so the step
+	# a job hung in can be read from the scaler log.
+	local job_pages
+	job_pages="$(ls -t "${RUNNER_DIR}"/_diag/pages/*.log 2> /dev/null | head -n 1 || true)"
+	if [ -n "${job_pages}" ]; then
+		# boot_report keeps the last 4000 bytes: the process snapshot goes first,
+		# capped at 1200, so the kernel (5 x 201), memory, disk and page-tail
+		# (8 x 201) lines always fit. The byte caps after each `cut` hold that
+		# budget even where `cut -c` counts multi-byte characters, and keep the
+		# newest bytes (`tail -c`), so the last lines the job printed survive.
+		{
+			cat /tmp/runner-ps.log 2> /dev/null | head -c 1200
+			echo
+			dmesg 2> /dev/null | grep -i -E 'out of memory|oom-kill|killed process|hung_task' | tail -n 5 | cut -c1-200 | tail -c 1005
+			free -m | sed -n 2p
+			df -h / | tail -n 1
+			tail -n 8 "${job_pages}" | cut -c1-200 | tail -c 1608
+		} > /tmp/runner-job-tail.log 2>&1 || true
+		boot_report runner_exited job_log_unuploaded "${rc}" /tmp/runner-job-tail.log
+	fi
 	sync || true
 	shutdown -h now || poweroff -f
 }

@@ -8,8 +8,18 @@ configured are fatal (`config_error`), so a half-configured deployment fails
 visibly instead of queueing jobs forever, and no runner droplet can land in the
 region's default VPC next to the account's other droplets.
 
-coding-workflows itself is never served (decision Q24 C of the plan): its CI
-stays on GitHub-hosted runners, so RUNNER_SCALER_REPOS skips it.
+coding-workflows is never served through RUNNER_SCALER_REPOS (decision Q24 C
+of the plan): the consumer `do-runner` label skips it. Owner decision Q152 A
+(issue #11421) supersedes Q24 C for ci.yml's read-only test jobs only: with
+RUNNER_SCALER_CI_REPO set (the one allowed value is coding-workflows) the
+scaler also serves that repository's per-run `do-runner-ci-<run id>` labels,
+after validating each run, within RUNNER_SCALER_CI_MAX_DROPLETS (capped by
+RUNNER_SCALER_MAX_DROPLETS), on RUNNER_SCALER_CI_DROPLET_SIZE droplets, and
+reroutes a run to GitHub-hosted runners when it cannot serve it within
+RUNNER_SCALER_CI_QUEUE_FALLBACK_MINUTES. Empty (the default) changes nothing.
+A CI droplet's boot failure never feeds the consumer circuit breaker (issue
+#11568): it reroutes its run, and RUNNER_SCALER_CI_BOOT_FAILURE_LIMIT failures
+in a row pause CI admission for RUNNER_SCALER_CI_BOOT_PAUSE_MINUTES.
 """
 
 from __future__ import annotations
@@ -28,6 +38,8 @@ UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]
 # A DigitalOcean account SSH key: its numeric id or its MD5 fingerprint.
 SSH_KEY_RE = re.compile(r"^(?:[0-9]{1,12}|[0-9a-f]{2}(?::[0-9a-f]{2}){15})$")
 EXCLUDED_REPOS = ("shubhodeep1/coding-workflows",)
+# The only repository RUNNER_SCALER_CI_REPO may name (issue #11421).
+CI_ALLOWED_REPOS = ("shubhodeep1/coding-workflows",)
 
 
 @dataclass(frozen=True)
@@ -35,6 +47,11 @@ class Config:
 	repos: tuple[str, ...] = ()
 	label: str = "do-runner"
 	droplet_size: str = "s-4vcpu-8gb"
+	# Extra labels, each served on its own droplet size (RUNNER_SCALER_SIZE_LABELS,
+	# `<label>=<size>,...`), so a light or heavy job can ask for a smaller or
+	# bigger droplet with `runs-on: <label>`. Each label is `<label>-<suffix>`;
+	# its jobs get droplets on demand only (the warm pool serves `label`).
+	size_labels: tuple[tuple[str, str], ...] = ()
 	region: str = "nyc3"
 	image: str = "ubuntu-26-04-x64"
 	vpc_uuid: str = ""
@@ -74,6 +91,14 @@ class Config:
 	breaker_min_boots: int = 4
 	breaker_cooldown_minutes: int = 15
 	alert_cooldown_minutes: int = 60
+	# Self-hosted final CI of coding-workflows (issue #11421); empty ci_repo is off.
+	ci_repo: str = ""
+	ci_max_droplets: int = 90
+	ci_droplet_size: str = "s-8vcpu-16gb"
+	ci_queue_fallback_minutes: int = 8
+	# CI boot failures in a row that pause CI admission, and the pause (issue #11568).
+	ci_boot_failure_limit: int = 2
+	ci_boot_pause_minutes: int = 30
 	rerun_enabled: bool = True
 	dry_run: bool = False
 	port: int = 8080
@@ -86,7 +111,12 @@ class Config:
 
 	@property
 	def active(self) -> bool:
-		return bool(self.repos)
+		return bool(self.repos) or bool(self.ci_repo)
+
+	@property
+	def ci_cap(self) -> int:
+		"""CI droplets allowed at once: RUNNER_SCALER_CI_MAX_DROPLETS within the fleet cap."""
+		return min(self.ci_max_droplets, self.max_droplets) if self.ci_repo else 0
 
 	def missing_credentials(self) -> list[str]:
 		missing = []
@@ -189,6 +219,17 @@ def _repos(env: Mapping[str, str], log: LogFn) -> tuple[str, ...]:
 	return tuple(repos)
 
 
+def _ci_repo(env: Mapping[str, str], log: LogFn) -> str:
+	raw = env.get("RUNNER_SCALER_CI_REPO", "").strip()
+	if not raw:
+		return ""
+	for allowed in CI_ALLOWED_REPOS:
+		if raw.lower() == allowed.lower():
+			return allowed
+	log("config_invalid", key="RUNNER_SCALER_CI_REPO", entry=raw[:100], using="skipped")
+	return ""
+
+
 def _ssh_keys(env: Mapping[str, str], log: LogFn) -> tuple[str, ...]:
 	keys: list[str] = []
 	for item in re.split(r"[\s,]+", env.get("RUNNER_SCALER_SSH_KEYS", "").strip().lower()):
@@ -202,11 +243,32 @@ def _ssh_keys(env: Mapping[str, str], log: LogFn) -> tuple[str, ...]:
 	return tuple(keys)
 
 
+MAX_SIZE_LABELS = 4
+
+
+def _size_labels(env: Mapping[str, str], label: str, log: LogFn) -> tuple[tuple[str, str], ...]:
+	pairs: list[tuple[str, str]] = []
+	for item in re.split(r"[\s,]+", env.get("RUNNER_SCALER_SIZE_LABELS", "").strip()):
+		if not item:
+			continue
+		extra, _, size = item.partition("=")
+		if not (LABEL_RE.match(extra) and extra.startswith(f"{label}-") and not extra.startswith(f"{label}-ci-") and SLUG_RE.match(size)) or extra in (name for name, _ in pairs):
+			log("config_invalid", key="RUNNER_SCALER_SIZE_LABELS", entry=item[:80], using="skipped")
+			continue
+		if len(pairs) >= MAX_SIZE_LABELS:
+			log("config_invalid", key="RUNNER_SCALER_SIZE_LABELS", entry=item[:80], reason="too_many", using="skipped")
+			continue
+		pairs.append((extra, size))
+	return tuple(pairs)
+
+
 def from_env(env: Mapping[str, str], log: LogFn = default_log) -> Config:
 	defaults = Config()
+	label = _str(env, "RUNNER_SCALER_LABEL", defaults.label, LABEL_RE, log)
 	return Config(
 		repos=_repos(env, log),
-		label=_str(env, "RUNNER_SCALER_LABEL", defaults.label, LABEL_RE, log),
+		label=label,
+		size_labels=_size_labels(env, label, log),
 		droplet_size=_str(env, "RUNNER_SCALER_DROPLET_SIZE", defaults.droplet_size, SLUG_RE, log),
 		region=_str(env, "RUNNER_SCALER_REGION", defaults.region, SLUG_RE, log),
 		image=_str(env, "RUNNER_SCALER_IMAGE", defaults.image, SLUG_RE, log),
@@ -234,6 +296,12 @@ def from_env(env: Mapping[str, str], log: LogFn = default_log) -> Config:
 		breaker_min_boots=_int(env, "RUNNER_SCALER_BREAKER_MIN_BOOTS", defaults.breaker_min_boots, 1, 1000, log),
 		breaker_cooldown_minutes=_int(env, "RUNNER_SCALER_BREAKER_COOLDOWN_MINUTES", defaults.breaker_cooldown_minutes, 1, 1440, log),
 		alert_cooldown_minutes=_int(env, "RUNNER_SCALER_ALERT_COOLDOWN_MINUTES", defaults.alert_cooldown_minutes, 1, 1440, log),
+		ci_repo=_ci_repo(env, log),
+		ci_max_droplets=_int(env, "RUNNER_SCALER_CI_MAX_DROPLETS", defaults.ci_max_droplets, 0, 500, log),
+		ci_droplet_size=_str(env, "RUNNER_SCALER_CI_DROPLET_SIZE", defaults.ci_droplet_size, SLUG_RE, log),
+		ci_queue_fallback_minutes=_int(env, "RUNNER_SCALER_CI_QUEUE_FALLBACK_MINUTES", defaults.ci_queue_fallback_minutes, 1, 120, log),
+		ci_boot_failure_limit=_int(env, "RUNNER_SCALER_CI_BOOT_FAILURE_LIMIT", defaults.ci_boot_failure_limit, 1, 100, log),
+		ci_boot_pause_minutes=_int(env, "RUNNER_SCALER_CI_BOOT_PAUSE_MINUTES", defaults.ci_boot_pause_minutes, 1, 1440, log),
 		rerun_enabled=_bool(env, "RUNNER_SCALER_RERUN_ENABLED", defaults.rerun_enabled, log),
 		dry_run=_bool(env, "RUNNER_SCALER_DRY_RUN", defaults.dry_run, log),
 		port=_int(env, "PORT", defaults.port, 1, 65535, log),

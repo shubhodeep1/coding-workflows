@@ -460,6 +460,7 @@ Copy this block when adding a new entry:
 - **Removal trigger:** when no repository has set `PIPELINE_RUNS_ON=do-runner` for 30 days; otherwise permanent — review annually.
 - **Removal preflight checks:**
   - For every repository in the app's `RUNNER_SCALER_REPOS`, `gh api repos/<repo>/actions/variables/PIPELINE_RUNS_ON` returns HTTP 404 (variable unset).
+  - `gh api repos/shubhodeep1/coding-workflows/actions/variables/CI_SELF_HOSTED_ENABLED` returns HTTP 404, or a value other than `true` (issue #11421: coding-workflows' final CI no longer routes to `do-runner-ci-*`), and the app's `RUNNER_SCALER_CI_REPO` is empty.
   - `curl -sS -H "Authorization: Bearer ${DIGITALOCEAN_ACCESS_TOKEN}" "https://api.digitalocean.com/v2/droplets?tag_name=gh-runner&per_page=1"` reports `meta.total` `0`.
   - The Actions jobs of those repositories over the last 30 days include no job with the label `do-runner` (jobs API, `labels` field).
   - The App Platform app and the Uptime check recorded in the agents file's `## DigitalOcean resources` table are deleted in the same change (ask-first, CLAUDE.md §22.B), and their rows are removed.

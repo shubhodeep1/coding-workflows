@@ -83,6 +83,23 @@ name: CI
         required: false
         default: "false"
         type: string
+      # Self-hosted final CI (issue #11421; owner decisions Q152 A, Q154 B;
+      # supersedes D15 / Q24 C of the consumer-runner plan for these jobs).
+      # `_pr_ensure_final_ci` passes "true" only for a same-repository PR head
+      # of this repository. With the repo variable CI_SELF_HOSTED_ENABLED=true
+      # the read-only test jobs (no secrets, no write scope) then ask for the
+      # per-run label do-runner-ci-<run id>, which the runner scaler serves
+      # with single-use droplets after validating the run and its PR. `lint`,
+      # `budget-watch` and `final-ci-failed` always stay GitHub-hosted. Any
+      # re-run (run_attempt > 1) is hosted, which is how the scaler and the
+      # review sweep backstop fall back when no droplet serves a job in time.
+      # Push, schedule and canary runs never route. Hosted-pool slots for a
+      # routed full run drop from about 46 to 2-3 (§26); no job is added.
+      self_hosted:
+        description: "true lets the read-only test jobs run on runner-scaler droplets (only while CI_SELF_HOSTED_ENABLED is true)"
+        required: false
+        default: "false"
+        type: string
   # Per-push quick checks (Phase 4): a caller workflow runs only
   # `static-checks` with mode `quick`; every other job is skipped by `if:`.
   # The caller's check-runs are named `<caller job> / <job>`, so a quick run
@@ -189,7 +206,8 @@ jobs:
     # #10413 in tests-system-python leg 7 (see that step); since #10884 in
     # tests-system-python leg 14, and since #11156 in tests-system-python
     # leg 4; since #11233 in tests-system-python leg 25.
-    runs-on: ${{ inputs.runner_image || 'ubuntu-26.04' }}
+    # Droplet route (issue #11421): byte-identical on every routed job; see the self_hosted input.
+    runs-on: ${{ inputs.runner_image || (vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true' && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-26.04' }}
     timeout-minutes: 15
     # Explicit since #9939: ci_pr_quick.yml grants `statuses: write` for
     # `lint` (the `ci/final` status), and without a block this job, which
@@ -230,6 +248,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CI_FINAL_MERGE_REF_FRESH_ENABLED: ${{ vars.CI_FINAL_MERGE_REF_FRESH_ENABLED || 'true' }}
           CI_FINAL_MERGE_REF_SYNC_ONLY_ACCEPT_ENABLED: ${{ vars.CI_FINAL_MERGE_REF_SYNC_ONLY_ACCEPT_ENABLED || 'true' }}
+          CI_FINAL_MERGE_REF_STALE_DEFINITION_ENABLED: ${{ vars.CI_FINAL_MERGE_REF_STALE_DEFINITION_ENABLED || 'true' }}
         run: bash scripts/ci_final_merge_ref_fresh.sh --depth 1
 
       - name: Shared shell-block anti-regression checks
@@ -555,7 +574,13 @@ jobs:
     # holds; runs when that job asks for the full suite (full_required).
     needs: tests-main-delta
     if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (((github.event_name != 'push' || ((github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false') && (!startsWith(github.ref, 'refs/heads/orchestrator/project-') || vars.INTEGRATION_PUSH_DELTA_CI_ENABLED == 'false'))) && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true')) || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
-    runs-on: ${{ inputs.runner_image || 'ubuntu-26.04' }}
+    # Droplet route (issue #11421): byte-identical on every routed job; see the self_hosted input.
+    runs-on: ${{ inputs.runner_image || (vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true' && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-26.04' }}
+    # Explicit read-only token (issue #11421): this job can run on a runner-scaler droplet.
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
     timeout-minutes: 20
     steps:
       - name: Checkout repository
@@ -582,6 +607,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CI_FINAL_MERGE_REF_FRESH_ENABLED: ${{ vars.CI_FINAL_MERGE_REF_FRESH_ENABLED || 'true' }}
           CI_FINAL_MERGE_REF_SYNC_ONLY_ACCEPT_ENABLED: ${{ vars.CI_FINAL_MERGE_REF_SYNC_ONLY_ACCEPT_ENABLED || 'true' }}
+          CI_FINAL_MERGE_REF_STALE_DEFINITION_ENABLED: ${{ vars.CI_FINAL_MERGE_REF_STALE_DEFINITION_ENABLED || 'true' }}
         run: bash scripts/ci_final_merge_ref_fresh.sh --depth 1
 
       - name: Fetch base commits for the shallow checkout (hooks and orchestrator)
@@ -1205,7 +1231,7 @@ jobs:
           run_case success_ref_suffix 0 'outcome=pass reason=success'
           run_case missing 1 'outcome=fail reason=wait_timeout .*last_state=missing'
           run_case pending 1 'outcome=fail reason=wait_timeout .*status=in_progress .*last_state=pending'
-          run_case cancelled 1 'outcome=fail reason=conclusion_cancelled'
+          run_case cancelled 1 'outcome=fail reason=ci_cancelled .*superseded=false'
           run_case failure 1 'outcome=fail reason=conclusion_failure'
           run_case timed_out 1 'outcome=fail reason=conclusion_timed_out'
           run_case skipped 1 'outcome=fail reason=conclusion_skipped'
@@ -1217,7 +1243,7 @@ jobs:
           run_case ci_run_other_sha 1 'outcome=fail reason=wait_timeout .*last_state=non_actions_app'
           run_case other_workflow 1 'outcome=fail reason=wait_timeout .*last_state=non_actions_app'
           run_case sha_mismatch 1 'outcome=fail reason=sha_mismatch'
-          run_case newest_cancelled 1 'outcome=fail reason=conclusion_cancelled check_run_id=11 '
+          run_case newest_cancelled 1 'outcome=fail reason=ci_cancelled check_run_id=11 '
           run_case newest_success 0 'outcome=pass reason=success check_run_id=11 '
           run_case pending_then_success 0 'outcome=waiting reason=pending.*outcome=pass reason=success' \
             RELEASE_CI_GATE_WAIT_SECS=5
@@ -1335,7 +1361,13 @@ jobs:
     # job in delta_owner_jobs (a sharded test file this job already splits).
     needs: tests-main-delta
     if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (((github.event_name != 'push' || ((github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false') && (!startsWith(github.ref, 'refs/heads/orchestrator/project-') || vars.INTEGRATION_PUSH_DELTA_CI_ENABLED == 'false'))) && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true')) || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true') || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'false' && contains(needs.tests-main-delta.outputs.delta_owner_jobs, ',tests-heal-plan-and-validation,')))"
-    runs-on: ${{ inputs.runner_image || 'ubuntu-26.04' }}
+    # Droplet route (issue #11421): byte-identical on every routed job; see the self_hosted input.
+    runs-on: ${{ inputs.runner_image || (vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true' && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-26.04' }}
+    # Explicit read-only token (issue #11421): this job can run on a runner-scaler droplet.
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
     timeout-minutes: 30
     steps:
       # Budget-watch issue #9697 (run 44214045174, 15m24s of 20 minutes) was
@@ -1363,6 +1395,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CI_FINAL_MERGE_REF_FRESH_ENABLED: ${{ vars.CI_FINAL_MERGE_REF_FRESH_ENABLED || 'true' }}
           CI_FINAL_MERGE_REF_SYNC_ONLY_ACCEPT_ENABLED: ${{ vars.CI_FINAL_MERGE_REF_SYNC_ONLY_ACCEPT_ENABLED || 'true' }}
+          CI_FINAL_MERGE_REF_STALE_DEFINITION_ENABLED: ${{ vars.CI_FINAL_MERGE_REF_STALE_DEFINITION_ENABLED || 'true' }}
         run: bash scripts/ci_final_merge_ref_fresh.sh --depth 1
 
       - name: Setup Python
@@ -1638,7 +1671,13 @@ jobs:
     # holds; runs when that job asks for the full suite (full_required).
     needs: tests-main-delta
     if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (((github.event_name != 'push' || ((github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false') && (!startsWith(github.ref, 'refs/heads/orchestrator/project-') || vars.INTEGRATION_PUSH_DELTA_CI_ENABLED == 'false'))) && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true')) || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
-    runs-on: ${{ inputs.runner_image || 'ubuntu-26.04' }}
+    # Droplet route (issue #11421): byte-identical on every routed job; see the self_hosted input.
+    runs-on: ${{ inputs.runner_image || (vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true' && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-26.04' }}
+    # Explicit read-only token (issue #11421): this job can run on a runner-scaler droplet.
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
     timeout-minutes: 20
     steps:
       - name: Checkout repository
@@ -1661,6 +1700,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CI_FINAL_MERGE_REF_FRESH_ENABLED: ${{ vars.CI_FINAL_MERGE_REF_FRESH_ENABLED || 'true' }}
           CI_FINAL_MERGE_REF_SYNC_ONLY_ACCEPT_ENABLED: ${{ vars.CI_FINAL_MERGE_REF_SYNC_ONLY_ACCEPT_ENABLED || 'true' }}
+          CI_FINAL_MERGE_REF_STALE_DEFINITION_ENABLED: ${{ vars.CI_FINAL_MERGE_REF_STALE_DEFINITION_ENABLED || 'true' }}
         run: bash scripts/ci_final_merge_ref_fresh.sh --depth 1
 
       - name: Setup Python
@@ -1799,7 +1839,13 @@ jobs:
     # holds; runs when that job asks for the full suite (full_required).
     needs: tests-main-delta
     if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (((github.event_name != 'push' || ((github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false') && (!startsWith(github.ref, 'refs/heads/orchestrator/project-') || vars.INTEGRATION_PUSH_DELTA_CI_ENABLED == 'false'))) && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true')) || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
-    runs-on: ${{ inputs.runner_image || 'ubuntu-26.04' }}
+    # Droplet route (issue #11421): byte-identical on every routed job; see the self_hosted input.
+    runs-on: ${{ inputs.runner_image || (vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true' && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-26.04' }}
+    # Explicit read-only token (issue #11421): this job can run on a runner-scaler droplet.
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
     timeout-minutes: 20
     steps:
       - name: Checkout repository
@@ -1826,6 +1872,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CI_FINAL_MERGE_REF_FRESH_ENABLED: ${{ vars.CI_FINAL_MERGE_REF_FRESH_ENABLED || 'true' }}
           CI_FINAL_MERGE_REF_SYNC_ONLY_ACCEPT_ENABLED: ${{ vars.CI_FINAL_MERGE_REF_SYNC_ONLY_ACCEPT_ENABLED || 'true' }}
+          CI_FINAL_MERGE_REF_STALE_DEFINITION_ENABLED: ${{ vars.CI_FINAL_MERGE_REF_STALE_DEFINITION_ENABLED || 'true' }}
         run: bash scripts/ci_final_merge_ref_fresh.sh --depth 1
 
       - name: Fetch base commits for the shallow checkout (release and log analysis)
@@ -2295,7 +2342,13 @@ jobs:
     # job in delta_owner_jobs (a sharded test file this job already splits).
     needs: tests-main-delta
     if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (((github.event_name != 'push' || ((github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false') && (!startsWith(github.ref, 'refs/heads/orchestrator/project-') || vars.INTEGRATION_PUSH_DELTA_CI_ENABLED == 'false'))) && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true')) || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true') || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'false' && contains(needs.tests-main-delta.outputs.delta_owner_jobs, ',orchestrate-poll,')))"
-    runs-on: ${{ inputs.runner_image || 'ubuntu-26.04' }}
+    # Droplet route (issue #11421): byte-identical on every routed job; see the self_hosted input.
+    runs-on: ${{ inputs.runner_image || (vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true' && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-26.04' }}
+    # Explicit read-only token (issue #11421): this job can run on a runner-scaler droplet.
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
     strategy:
       # Every group reports on its own; `lint` fails if any of them fails.
       fail-fast: false
@@ -2327,6 +2380,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CI_FINAL_MERGE_REF_FRESH_ENABLED: ${{ vars.CI_FINAL_MERGE_REF_FRESH_ENABLED || 'true' }}
           CI_FINAL_MERGE_REF_SYNC_ONLY_ACCEPT_ENABLED: ${{ vars.CI_FINAL_MERGE_REF_SYNC_ONLY_ACCEPT_ENABLED || 'true' }}
+          CI_FINAL_MERGE_REF_STALE_DEFINITION_ENABLED: ${{ vars.CI_FINAL_MERGE_REF_STALE_DEFINITION_ENABLED || 'true' }}
         run: bash scripts/ci_final_merge_ref_fresh.sh --depth 1
 
       - name: Setup Python
@@ -2686,9 +2740,10 @@ jobs:
     # verification and CI wiring guard part 2 steps after their shard (moved
     # from tests-release-and-log-analysis, 15m24s of 20 minutes, run
     # 47455364938), one step per leg.
-    # Since #10695, leg 16 also runs the review-pipeline plumbing step after
+    # From #10695, leg 16 also ran the review-pipeline plumbing step after
     # its shard (moved from orchestrate-poll (0), which took 27m47s of its 30
-    # minutes, run 47437794073).
+    # minutes, run 47437794073). Since #11417 that step runs on leg 7 instead
+    # (leg 16 was cancelled at 30m10s, run 49895206366).
     # Since #10776, legs 8 and 9 also run the issue dedup gate and Claude
     # Anthropic relay steps after their shard (moved from
     # tests-hooks-and-orchestrator, 16m24s of 20 minutes, run 47639015007),
@@ -2769,7 +2824,8 @@ jobs:
     # job in delta_owner_jobs (a sharded test file this job already splits).
     needs: tests-main-delta
     if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (((github.event_name != 'push' || ((github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false') && (!startsWith(github.ref, 'refs/heads/orchestrator/project-') || vars.INTEGRATION_PUSH_DELTA_CI_ENABLED == 'false'))) && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true')) || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true') || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'false' && contains(needs.tests-main-delta.outputs.delta_owner_jobs, ',tests-system-python,')))"
-    runs-on: ${{ inputs.runner_image || 'ubuntu-26.04' }}
+    # Droplet route (issue #11421): byte-identical on every routed job; see the self_hosted input.
+    runs-on: ${{ inputs.runner_image || (vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true' && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-26.04' }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -2788,7 +2844,11 @@ jobs:
       # so the NR % total == index sharding is unchanged. The variable must
       # be a whole number from 1 to 32; `32` restores the uncapped behaviour.
       # tests/test_ci_job_split_contract.py pins the expression.
-      max-parallel: ${{ fromJSON(vars.CI_SYSTEM_PYTHON_MAX_PARALLEL || '16') }}
+      # Droplet arm (issue #11421): a routed final CI runs on its own
+      # single-use droplets, not the shared hosted pool #10580 protects, so
+      # all 32 legs start at once (the scaler's CI cap bounds the fleet).
+      # The hosted arm keeps the #10580 cap unchanged.
+      max-parallel: ${{ fromJSON((!inputs.runner_image && vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true' && '32') || vars.CI_SYSTEM_PYTHON_MAX_PARALLEL || '16') }}
       matrix:
         # 12 shards ran ~970 functions each and hit the 20-minute timeout on
         # 3.14 (run 43053071771), so the count went to 24. At 24 shards,
@@ -2828,6 +2888,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CI_FINAL_MERGE_REF_FRESH_ENABLED: ${{ vars.CI_FINAL_MERGE_REF_FRESH_ENABLED || 'true' }}
           CI_FINAL_MERGE_REF_SYNC_ONLY_ACCEPT_ENABLED: ${{ vars.CI_FINAL_MERGE_REF_SYNC_ONLY_ACCEPT_ENABLED || 'true' }}
+          CI_FINAL_MERGE_REF_STALE_DEFINITION_ENABLED: ${{ vars.CI_FINAL_MERGE_REF_STALE_DEFINITION_ENABLED || 'true' }}
         run: bash scripts/ci_final_merge_ref_fresh.sh --depth 1
 
       - name: Fetch base commits for the shallow checkout (system Python)
@@ -5246,8 +5307,28 @@ jobs:
       # This step took 3m42s; leg 16 took 9m57s, the most headroom in that
       # run. Name and body unchanged; only the guard changed. This job builds
       # its venv from /usr/bin/python3 and installs the same pip set.
+      #
+      # Seventh move: from tests-system-python leg 16 to leg 7 in #11417. Leg
+      # 16 was cancelled at 30m10s of its 30 minutes in final CI for PR #11098
+      # (run 49895206366, job 153766498430): shard step 19m47s, offloaded poll
+      # tests 5m58s, this step 3m40s (cancelled). The same leg on main the same
+      # day took 20m14s, 24m15s and 25m56s (runs 49796895249, 49805339054,
+      # 49840506142). Leg 7 was picked from the contract caps: it runs no
+      # offloaded poll share, promote-cycle part or validation self-test and
+      # takes no #10587, #10628, #10662, #10703, #10776 or #10956 step. It does
+      # run the two #10432 steps swapped in by #10884 ("Actions-runs
+      # fetch-unconfirmed diagnostic unit tests" and "Consumer secrets
+      # propagation contract tests", one small module each), so this move
+      # brings it to the three-step cap. Per-leg durations from recent main
+      # runs could not be read, so the pick follows the caps and recorded step
+      # costs, not a measurement. Leg 7's only recorded shard is 19m09s (run
+      # 47921070076, the slowest seen), so a slow draw can bring it near 24
+      # minutes: if budget-watch flags tests-system-python (7), read its step
+      # timings and move this step to the leg with the most measured headroom.
+      # Leg 16 keeps its offloaded poll share. Name and body unchanged; only
+      # the guard changed.
       - name: Review autofix review-pipeline plumbing contract test
-        if: strategy.job-index == 16
+        if: strategy.job-index == 7
         run: |
           set -euo pipefail
           PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_autofix_review_pipeline_contract.py
@@ -5790,7 +5871,8 @@ jobs:
     # holds; runs when that job asks for the full suite (full_required).
     needs: tests-main-delta
     if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (((github.event_name != 'push' || ((github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false') && (!startsWith(github.ref, 'refs/heads/orchestrator/project-') || vars.INTEGRATION_PUSH_DELTA_CI_ENABLED == 'false'))) && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true')) || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
-    runs-on: ${{ inputs.runner_image || 'ubuntu-26.04' }}
+    # Droplet route (issue #11421): byte-identical on every routed job; see the self_hosted input.
+    runs-on: ${{ inputs.runner_image || (vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true' && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-26.04' }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -5824,6 +5906,7 @@ jobs:
           # so the script reads the PR from the public REST API instead.
           CI_FINAL_MERGE_REF_FRESH_ENABLED: ${{ vars.CI_FINAL_MERGE_REF_FRESH_ENABLED || 'true' }}
           CI_FINAL_MERGE_REF_SYNC_ONLY_ACCEPT_ENABLED: ${{ vars.CI_FINAL_MERGE_REF_SYNC_ONLY_ACCEPT_ENABLED || 'true' }}
+          CI_FINAL_MERGE_REF_STALE_DEFINITION_ENABLED: ${{ vars.CI_FINAL_MERGE_REF_STALE_DEFINITION_ENABLED || 'true' }}
         run: bash scripts/ci_final_merge_ref_fresh.sh --depth 1
 
       - name: Setup Python
@@ -5863,7 +5946,8 @@ jobs:
     # most MERGE_BASE_SYNC_DELTA_MAX_TEST_FILES tests for it; run-tests then
     # adds those tests. The full suite still runs on main after the merge.
     if: inputs.mode != 'quick' && github.event_name == 'workflow_dispatch' && inputs.sync_quick == 'true'
-    runs-on: ${{ inputs.runner_image || 'ubuntu-26.04' }}
+    # Droplet route (issue #11421): byte-identical on every routed job; see the self_hosted input.
+    runs-on: ${{ inputs.runner_image || (vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true' && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-26.04' }}
     timeout-minutes: 30
     permissions:
       contents: read
@@ -5892,6 +5976,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CI_FINAL_MERGE_REF_FRESH_ENABLED: ${{ vars.CI_FINAL_MERGE_REF_FRESH_ENABLED || 'true' }}
           CI_FINAL_MERGE_REF_SYNC_ONLY_ACCEPT_ENABLED: ${{ vars.CI_FINAL_MERGE_REF_SYNC_ONLY_ACCEPT_ENABLED || 'true' }}
+          CI_FINAL_MERGE_REF_STALE_DEFINITION_ENABLED: ${{ vars.CI_FINAL_MERGE_REF_STALE_DEFINITION_ENABLED || 'true' }}
         run: bash scripts/ci_final_merge_ref_fresh.sh --depth 3
 
       - name: Setup Python
@@ -5950,7 +6035,8 @@ jobs:
     # branch), unless INTEGRATION_PUSH_DELTA_CI_ENABLED=false. A first push, a
     # rebuilt branch (base_not_ancestor) or a red base runs the full suite.
     if: inputs.mode != 'quick' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.MAIN_PUSH_DELTA_CI_ENABLED != 'false') || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/orchestrator/project-') && vars.INTEGRATION_PUSH_DELTA_CI_ENABLED != 'false') || (github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.pr_delta == 'true' && inputs.docs_only != 'true' && inputs.sync_quick != 'true'))
-    runs-on: ${{ inputs.runner_image || 'ubuntu-26.04' }}
+    # Droplet route (issue #11421): byte-identical on every routed job; see the self_hosted input.
+    runs-on: ${{ inputs.runner_image || (vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true' && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-26.04' }}
     timeout-minutes: 20
     permissions:
       contents: read
@@ -5992,6 +6078,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CI_FINAL_MERGE_REF_FRESH_ENABLED: ${{ vars.CI_FINAL_MERGE_REF_FRESH_ENABLED || 'true' }}
           CI_FINAL_MERGE_REF_SYNC_ONLY_ACCEPT_ENABLED: ${{ vars.CI_FINAL_MERGE_REF_SYNC_ONLY_ACCEPT_ENABLED || 'true' }}
+          CI_FINAL_MERGE_REF_STALE_DEFINITION_ENABLED: ${{ vars.CI_FINAL_MERGE_REF_STALE_DEFINITION_ENABLED || 'true' }}
         run: bash scripts/ci_final_merge_ref_fresh.sh --depth 0
 
       - name: Setup Python
@@ -6077,7 +6164,8 @@ jobs:
     # accepts its skip otherwise. Skipped in every run tests-main-delta skips.
     needs: tests-main-delta
     if: "inputs.mode != 'quick' && needs.tests-main-delta.outputs.full_required == 'false' && needs.tests-main-delta.outputs.shard_count != '0' && needs.tests-main-delta.outputs.shard_count != ''"
-    runs-on: ${{ inputs.runner_image || 'ubuntu-26.04' }}
+    # Droplet route (issue #11421): byte-identical on every routed job; see the self_hosted input.
+    runs-on: ${{ inputs.runner_image || (vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true' && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-26.04' }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -6105,6 +6193,7 @@ jobs:
           FINAL_CI_PR_NUMBER: ${{ github.event_name == 'workflow_dispatch' && inputs.pr_number || '' }}
           CI_FINAL_MERGE_REF_FRESH_ENABLED: ${{ vars.CI_FINAL_MERGE_REF_FRESH_ENABLED || 'true' }}
           CI_FINAL_MERGE_REF_SYNC_ONLY_ACCEPT_ENABLED: ${{ vars.CI_FINAL_MERGE_REF_SYNC_ONLY_ACCEPT_ENABLED || 'true' }}
+          CI_FINAL_MERGE_REF_STALE_DEFINITION_ENABLED: ${{ vars.CI_FINAL_MERGE_REF_STALE_DEFINITION_ENABLED || 'true' }}
         run: bash scripts/ci_final_merge_ref_fresh.sh --depth 1
 
       - name: Setup Python
@@ -6243,6 +6332,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CI_FINAL_MERGE_REF_FRESH_ENABLED: ${{ vars.CI_FINAL_MERGE_REF_FRESH_ENABLED || 'true' }}
           CI_FINAL_MERGE_REF_SYNC_ONLY_ACCEPT_ENABLED: ${{ vars.CI_FINAL_MERGE_REF_SYNC_ONLY_ACCEPT_ENABLED || 'true' }}
+          CI_FINAL_MERGE_REF_STALE_DEFINITION_ENABLED: ${{ vars.CI_FINAL_MERGE_REF_STALE_DEFINITION_ENABLED || 'true' }}
         run: bash scripts/ci_final_merge_ref_fresh.sh --depth 2
 
       - name: Verify every changed file is docs-only
@@ -6417,6 +6507,19 @@ jobs:
           CI_FINAL_STATUS_NEEDS_JSON: ${{ toJSON(needs) }}
           CI_FINAL_STATUS_RUN_CANCELLED_SKIP_ENABLED: ${{ vars.CI_FINAL_STATUS_RUN_CANCELLED_SKIP_ENABLED || 'true' }}
         run: bash .ci-final-status/scripts/ci_final_status.sh
+
+      # Queue wait and wall time per run (issue #11421), logged with routing
+      # off too so hosted runs give the before baseline. One jobs read; the
+      # route token comes from the inputs, not from extra reads. Never fails.
+      - name: Log CI run timing
+        if: always() && !cancelled() && !inputs.runner_image
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_RUN_TIMING_SELF_HOSTED_REQUESTED: ${{ (vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true' && 'true') || 'false' }}
+          CI_RUN_TIMING_EVENT: ${{ github.event_name }}
+        run: PYTHONDONTWRITEBYTECODE=1 python3 .ci-final-status/scripts/ci_cancelled_rerun.py ci-run-timing --repo "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT"
 
   final-ci-failed:
     # Red final CI goes back to review (cut-ci-runner-time Phase 4). Runs only
