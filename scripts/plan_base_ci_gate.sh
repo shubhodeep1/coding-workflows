@@ -329,6 +329,16 @@ red_base_approval_hold_comment()
 # (PIPELINE_WIP_CAP_ALWAYS_EXEMPT_LABELS, #11447), and any issue carrying a
 # label listed in PIPELINE_WIP_CAP_EXEMPT_LABELS.
 #
+# Also never held (#11356): a security-audit follow-up of a pull request that
+# is already open, because it finishes work that is already in flight instead
+# of starting new work. It needs all of: the ai:security label, a first body
+# line starting with `<!-- ai:security-finding:`, exactly one
+# `- Pull request: #N` line, and N among the open same-repository pull
+# requests of the in-flight pulls read (PIPELINE_WIP_OPEN_PR_CACHE). Anything
+# else fails closed (the normal cap decision applies). The check runs after
+# the in-flight read, so a failed or truncated read still passes as
+# in_flight_lookup_failed. Reason token: security_followup_of_in_flight_pr.
+#
 # Environment (each with a default here, as well as in the workflow env):
 #   PIPELINE_WIP_CAP                non-negative integer; 0 turns the cap off.
 #                                   Unset or empty: 5 in
@@ -372,13 +382,16 @@ red_base_approval_hold_comment()
 # read). The poller reads the in-flight set and the queue once per process
 # (PIPELINE_WIP_IN_FLIGHT_CACHE, PIPELINE_WIP_QUEUE_CACHE) and adds each issue
 # it approves, so one tick cannot hand the same free slot to several issues.
+# The security follow-up check (#11356) reuses the open-pulls read and adds
+# no call.
 #
 # Log line (stable prefix PIPELINE_WIP_CAP):
 #   PIPELINE_WIP_CAP outcome=<held|pass|skipped> issue=<n> in_flight=<n|unknown>
 #     cap=<n> reason=<token>
 #   reasons: disabled, input_invalid, priority_exempt, in_flight_lookup_failed,
 #   already_in_flight, cap_reached, slot_free, queue_waiting (held),
-#   release_blocker_dependency (skipped).
+#   release_blocker_dependency (skipped), security_followup_of_in_flight_pr
+#   (pass).
 #
 # Log line (stable prefix PIPELINE_WIP_CAP_EXEMPT, #11447), printed once per
 # process by pipeline_wip_cap_hold_check after the disabled and input checks:
@@ -402,6 +415,9 @@ PIPELINE_WIP_CAP_EXEMPT_LOGGED=""
 PIPELINE_WIP_CAP_HOLD_MARKER="<!-- ai:pipeline-wip-cap-hold:v1 -->"
 # Sorted JSON array of in-flight issue numbers, or empty when not read yet.
 PIPELINE_WIP_IN_FLIGHT_CACHE=""
+# Sorted JSON array of open same-repository PR numbers from the in-flight
+# pulls read, or empty when not read yet (#11356).
+PIPELINE_WIP_OPEN_PR_CACHE=""
 # {"queue":[{"number":n,"held_at":"<iso>"}...],"queue_partial":null|[...],
 #  "rb_deps":[n...]} once read.
 PIPELINE_WIP_QUEUE_CACHE=""
@@ -565,23 +581,67 @@ _pipeline_wip_cap_exempt()
 	return 1
 }
 
+# _pipeline_wip_cap_security_followup <labels_json> <issue_body>: returns 0
+# when the issue is a security-audit follow-up of an open pull request
+# (#11356): label ai:security, first body line starting with
+# `<!-- ai:security-finding:`, exactly one `- Pull request: #N` line (the
+# _PLAN_SECURITY_PR_LINE_RE shape in scripts/orchestrate_lib.py, positive N
+# only), and N in PIPELINE_WIP_OPEN_PR_CACHE. Returns 1 otherwise, including
+# when the open-PR set was never read (fails closed). The body is untrusted:
+# it is only pattern-matched, and N reaches jq through --argjson after the
+# anchored regex.
+_pipeline_wip_cap_security_followup()
+{
+	local wsf_labels="${1-[]}" wsf_body="${2-}" wsf_line="" wsf_first="true" wsf_candidates=0 wsf_pr=""
+	local wsf_pr_re='^[[:space:]]*-[[:space:]]*Pull request:[[:space:]]*#([1-9][0-9]{0,9})[[:space:]]*$'
+	local wsf_candidate_re='^[[:space:]]*-[[:space:]]*Pull request:'
+	[ -n "${PIPELINE_WIP_OPEN_PR_CACHE}" ] || return 1
+	printf '%s' "${wsf_labels}" | jq -e 'type == "array" and any(.[]?; . == "ai:security")' >/dev/null 2>&1 || return 1
+	while IFS= read -r wsf_line || [ -n "${wsf_line}" ]; do
+		wsf_line="${wsf_line%$'\r'}"
+		if [ "${wsf_first}" = "true" ]; then
+			wsf_first="false"
+			[[ "${wsf_line}" == "<!-- ai:security-finding:"* ]] || return 1
+			continue
+		fi
+		[[ "${wsf_line}" =~ ${wsf_candidate_re} ]] || continue
+		wsf_candidates=$((wsf_candidates + 1))
+		[ "${wsf_candidates}" -eq 1 ] || return 1
+		if [[ "${wsf_line}" =~ ${wsf_pr_re} ]]; then
+			wsf_pr="${BASH_REMATCH[1]}"
+		else
+			return 1
+		fi
+	done <<< "${wsf_body}"
+	[ "${wsf_first}" = "false" ] || return 1
+	[[ "${wsf_pr}" =~ ^[1-9][0-9]{0,9}$ ]] || return 1
+	printf '%s' "${PIPELINE_WIP_OPEN_PR_CACHE}" | jq -e --argjson n "${wsf_pr}" 'type == "array" and index($n) != null' >/dev/null 2>&1
+}
+
 # _pipeline_wip_cap_load_in_flight <repo> <cap>: fills
 # PIPELINE_WIP_IN_FLIGHT_CACHE (unless already set) and returns 0, or returns 1
 # when a read failed or the pulls listing may be truncated.
 _pipeline_wip_cap_load_in_flight()
 {
 	local wip_load_repo="$1" wip_load_cap="$2" wip_load_pulls="" wip_load_issues="" wip_load_set=""
+	local wip_load_parsed="" wip_load_open_prs=""
 	[ -z "${PIPELINE_WIP_IN_FLIGHT_CACHE}" ] || return 0
 	if ! wip_load_pulls="$(_red_base_hold_gh_api "repos/${wip_load_repo}/pulls?state=open&per_page=100" 2>/dev/null)"; then
 		return 1
 	fi
-	wip_load_set="$(printf '%s' "${wip_load_pulls}" | jq -c --arg repo "${wip_load_repo}" '
+	# One jq pass: the in-flight issue numbers (unchanged) and, for the
+	# security follow-up exemption (#11356), the open same-repository PR numbers.
+	wip_load_parsed="$(printf '%s' "${wip_load_pulls}" | jq -c --arg repo "${wip_load_repo}" '
 		if type != "array" then error("bad_listing") else . end
 		| if length >= 100 then error("truncated") else . end
 		| [.[] | select(type == "object")
-			| select(((.head.repo.full_name // "") | ascii_downcase) == ($repo | ascii_downcase))
-			| (.head.ref // "") | select(test("^ai/issue-[1-9][0-9]{0,9}$")) | sub("^ai/issue-"; "") | tonumber]
-		| unique' 2>/dev/null | tail -n1)" || wip_load_set=""
+			| select(((.head.repo.full_name // "") | ascii_downcase) == ($repo | ascii_downcase))] as $same
+		| {in_flight: ([$same[] | (.head.ref // "") | select(test("^ai/issue-[1-9][0-9]{0,9}$")) | sub("^ai/issue-"; "") | tonumber]
+			| unique),
+			open_prs: ([$same[] | .number | numbers | select(. > 0 and . == floor)] | unique)}' 2>/dev/null | tail -n1)" || wip_load_parsed=""
+	[ -n "${wip_load_parsed}" ] || return 1
+	wip_load_set="$(printf '%s' "${wip_load_parsed}" | jq -c '.in_flight | if type == "array" then . else error("bad") end' 2>/dev/null)" || wip_load_set=""
+	wip_load_open_prs="$(printf '%s' "${wip_load_parsed}" | jq -c '.open_prs | if type == "array" then . else error("bad") end' 2>/dev/null)" || wip_load_open_prs=""
 	[ -n "${wip_load_set}" ] || return 1
 	if [ "$(printf '%s' "${wip_load_set}" | jq -r 'length' 2>/dev/null || echo 0)" -lt "${wip_load_cap}" ]; then
 		if ! wip_load_issues="$(_red_base_hold_gh_api -X GET "repos/${wip_load_repo}/issues" \
@@ -594,6 +654,7 @@ _pipeline_wip_cap_load_in_flight()
 		[ -n "${wip_load_set}" ] || return 1
 	fi
 	PIPELINE_WIP_IN_FLIGHT_CACHE="${wip_load_set}"
+	PIPELINE_WIP_OPEN_PR_CACHE="${wip_load_open_prs}"
 	return 0
 }
 
@@ -807,6 +868,13 @@ pipeline_wip_cap_hold_check()
 		return 1
 	fi
 	PIPELINE_WIP_HOLD_IN_FLIGHT="${wip_others}"
+	# #11356: a security follow-up of an open pull request finishes in-flight
+	# work; checked before the GraphQL read, so a pass costs no extra call.
+	if _pipeline_wip_cap_security_followup "${wip_labels}" "${wip_body}"; then
+		PIPELINE_WIP_HOLD_REASON="security_followup_of_in_flight_pr"
+		_pipeline_wip_cap_log pass "${wip_issue}"
+		return 1
+	fi
 	# #11006: one GraphQL read (cached) serves both the release-blocker
 	# dependency exemption and the FIFO queue; a failed read keeps the
 	# legacy decision (cap_reached or slot_free).
