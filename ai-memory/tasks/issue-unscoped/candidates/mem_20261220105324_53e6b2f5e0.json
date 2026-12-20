@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tools/runner_scaler/runner_scaler/reconcile.py:1553-1563 | severity=high | confidence=5\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The parity-report sweep and the later `state.get(\"rerouted\")` check are not synchronized with boot-report storage, and the in-loop sweep runs only for newly admitted runs. A `ci_parity_*` report stored by the HTTP thread after the start-of-pass sweep therefore goes unseen for an already-admitted run, and replacement CI droplets are created.\n  WHY: The next pass reroutes the run, but only after the replacements exist. Severity is MAJOR in both sources. Confidence is 5 from openai_gpt-6-luna and 4 from z-ai_glm-5_3-flash. anthropic_claude-opus-5_5 and anthropic_claude-sonnet-5_5 examined the same window and judged it a NIT at most, not a defect.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tools/runner_scaler/runner_scaler/reconcile.py:1553-1563 (also _ci_reroute_on_parity_reports at 1209-1221) | severity=MAJOR | confidence=5\n  PROBLEM: The parity-report sweep and the later `state.get(\"rerouted\")` check are not synchronized with boot-report storage. The added in-loop sweep runs only when a run is newly admitted; an already-admitted run skips it.\n  WHY: `ThreadingHTTPServer` handles boot reports concurrently. If a `ci_parity_*` report arrives after the initial sweep but before the create loop for an already-admitted run, `_create` can launch replacement CI droplets. A later pass reroutes the run, but only after the replacements have been created.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tools/runner_scaler/runner_scaler/reconcile.py:1487, 1527-1553, 1554, 1556-1582 (race source: handle_boot_report at 444-448; _ci_reroute_on_parity_reports at 1209-1210) | severity=MAJOR | confidence=4\n  PROBLEM: The last run's fix closes the race only for the newly-admitted path. For an already-admitted run, the only parity sweep this pass runs is at line 1487. A `ci_parity_*` report stored after that sweep, including during the pass's own DigitalOcean create calls at 1563, is never seen before the create block. `state.get(\"rerouted\")` at 1554 is still False, so the pass creates replacement CI droplets on the image that just failed parity. Even in the newly-admitted path, a report stored between the sweep at 1553 and the create loop at 1561 is missed.\n  WHY: Droplet `do-runner-ci-<run>-1` powers off after failing `ci_parity_check`. Its boot report can land while the 120-second reconcile pass is running, and the pass then boots replacement droplets from the same broken snapshot. This contradicts the README promise of no replacement droplet. The next pass reroutes, but the replacements were already created. The suggested fix is to call `self._ci_reroute_on_parity_reports(now, name_repo)` before `want = ...` at line 1556 for every run, or to re-check under the lock right before the create loop.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "20e7f9b197d15b4ba3f2752f2e0d1115f8d5adb185ec19740265284e8910c7c3",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11577,
+    "run_id": "50609531499",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50609531499",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261220105324_53e6b2f5e0",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11577,
+    "run_id": "50609531499"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-20T10:53:24Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
