@@ -3343,6 +3343,10 @@ _heal_superseded_fix_check()
 	# so this read of the candidates' merged fix PRs is new. It is ONE batched
 	# GraphQL call (one alias per candidate issue, at most 5, numbers validated
 	# above), one attempt, no retry loop; a failure files the heal as before.
+	# Full new cost of the check: this GraphQL read, plus at most one cached
+	# GET /user from _heal_occurrence_login above (PROVENANCE_LOGIN is empty
+	# on the workflow_run path), plus, on the escalate path only, the compare
+	# GET in _heal_superseded_fix_escalate_check.
 	# Output: the projected list {number, merged_at, merge_commit_sha,
 	# head_ref, head_repo, base_ref} that superseded-fix-verdict reads.
 	sf_query='query($owner: String!, $name: String!, $base: String!) { repository(owner: $owner, name: $name) {'
@@ -3383,14 +3387,16 @@ _heal_superseded_fix_check()
 # check must run before the escalation label and CRITICAL alert. The escalate
 # arm exits before the branch-progress block below, so this fetches the same
 # compare/<failed_sha>...<branch> the open path reads (the open path's compare
-# never runs on this path, so no report makes it twice). Cheap payload gates
-# first, so a report the check would refuse makes no API call; the check
-# itself re-validates everything against the verified run.
+# never runs on this path, so no report makes it twice). Cheap gates first
+# (payload, scope recovery, verified-run file), so a report the check would
+# refuse without an API call makes no compare call either; the check itself
+# re-validates everything against the verified run.
 _heal_superseded_fix_escalate_check()
 {
 	local sf_progress_reason=""
 	if [ "${SUPERSEDED_FIX_SKIP_ENABLED}" != "true" ] || [ "${SOURCE_KIND}" != "workflow_run" ] || [ "${SOURCE_REPO}" != "${SELF_REPO}" ] \
-		|| [ -z "${HEAD_SHA}" ] || [ -z "${PROVENANCE_DEFAULT_BRANCH:-}" ] || [ "${HEAD_BRANCH}" != "${PROVENANCE_DEFAULT_BRANCH}" ]; then
+		|| [ -z "${HEAD_SHA}" ] || [ -z "${PROVENANCE_DEFAULT_BRANCH:-}" ] || [ "${HEAD_BRANCH}" != "${PROVENANCE_DEFAULT_BRANCH}" ] \
+		|| [ "${HEAL_SCOPE_RECOVERY_ACTIVE:-false}" = "true" ] || [ -z "${PROVENANCE_RUNS:-}" ] || [ ! -s "${PROVENANCE_RUNS}" ]; then
 		return 0
 	fi
 	PROGRESS_COMPARE_FILE="${RUNTIME_DIR}/branch_compare.json"
