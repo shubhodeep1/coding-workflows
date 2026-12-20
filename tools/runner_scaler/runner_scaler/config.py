@@ -44,6 +44,11 @@ class Config:
 	repos: tuple[str, ...] = ()
 	label: str = "do-runner"
 	droplet_size: str = "s-4vcpu-8gb"
+	# Extra labels, each served on its own droplet size (RUNNER_SCALER_SIZE_LABELS,
+	# `<label>=<size>,...`), so a light or heavy job can ask for a smaller or
+	# bigger droplet with `runs-on: <label>`. Each label is `<label>-<suffix>`;
+	# its jobs get droplets on demand only (the warm pool serves `label`).
+	size_labels: tuple[tuple[str, str], ...] = ()
 	region: str = "nyc3"
 	image: str = "ubuntu-26-04-x64"
 	vpc_uuid: str = ""
@@ -232,11 +237,32 @@ def _ssh_keys(env: Mapping[str, str], log: LogFn) -> tuple[str, ...]:
 	return tuple(keys)
 
 
+MAX_SIZE_LABELS = 4
+
+
+def _size_labels(env: Mapping[str, str], label: str, log: LogFn) -> tuple[tuple[str, str], ...]:
+	pairs: list[tuple[str, str]] = []
+	for item in re.split(r"[\s,]+", env.get("RUNNER_SCALER_SIZE_LABELS", "").strip()):
+		if not item:
+			continue
+		extra, _, size = item.partition("=")
+		if not (LABEL_RE.match(extra) and extra.startswith(f"{label}-") and not extra.startswith(f"{label}-ci-") and SLUG_RE.match(size)) or extra in (name for name, _ in pairs):
+			log("config_invalid", key="RUNNER_SCALER_SIZE_LABELS", entry=item[:80], using="skipped")
+			continue
+		if len(pairs) >= MAX_SIZE_LABELS:
+			log("config_invalid", key="RUNNER_SCALER_SIZE_LABELS", entry=item[:80], reason="too_many", using="skipped")
+			continue
+		pairs.append((extra, size))
+	return tuple(pairs)
+
+
 def from_env(env: Mapping[str, str], log: LogFn = default_log) -> Config:
 	defaults = Config()
+	label = _str(env, "RUNNER_SCALER_LABEL", defaults.label, LABEL_RE, log)
 	return Config(
 		repos=_repos(env, log),
-		label=_str(env, "RUNNER_SCALER_LABEL", defaults.label, LABEL_RE, log),
+		label=label,
+		size_labels=_size_labels(env, label, log),
 		droplet_size=_str(env, "RUNNER_SCALER_DROPLET_SIZE", defaults.droplet_size, SLUG_RE, log),
 		region=_str(env, "RUNNER_SCALER_REGION", defaults.region, SLUG_RE, log),
 		image=_str(env, "RUNNER_SCALER_IMAGE", defaults.image, SLUG_RE, log),

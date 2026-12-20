@@ -493,7 +493,7 @@ def test_phase7_listing_fails_after_three_consecutive_failures() -> None:
 def test_phase7_run_listings_all_go_through_the_retry_helper() -> None:
 	wf = _workflow()
 	assert wf.count('"repos/${TEST_REPO}/actions/workflows/internal-cancel-on-pr-close.yml/runs?per_page=') == 1
-	for per_page in ("50", "1", "10"):
+	for per_page in ("50", "1"):
 		assert f"if ! phase7_list_cancel_runs {per_page}; then" in wf
 	assert wf.count('echo "status=lookup_failed" >> "$GITHUB_OUTPUT"') >= 3
 

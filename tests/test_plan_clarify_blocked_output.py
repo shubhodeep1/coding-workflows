@@ -1533,14 +1533,18 @@ PARK_STUBS = {
 	"tg_helpers.sh": 'tg_send_tracked() { echo "tg $3 $2" | head -1 >> "${STUB_LOG}"; }\n',
 	"dependency_wait_resume.py": (
 		"import json, os, sys\n"
-		"open(os.environ['STUB_LOG'], 'a').write('park ' + ' '.join(sys.argv[1:]) + '\\n')\n"
-		"print(json.dumps({'status': os.environ['STUB_PARK_STATUS'], 'target': 'pr:owner/repo#7'}))\n"
+		"if sys.argv[1] == 'requeue-resolved':\n"
+		"\topen(os.environ['STUB_LOG'], 'a').write('requeue ' + ' '.join(sys.argv[1:]) + '\\n')\n"
+		"\tprint(json.dumps({'status': os.environ['STUB_REQUEUE_STATUS'], 'target': 'pr:owner/repo#7', 'command': 'answer'}))\n"
+		"else:\n"
+		"\topen(os.environ['STUB_LOG'], 'a').write('park ' + ' '.join(sys.argv[1:]) + '\\n')\n"
+		"\tprint(json.dumps({'status': os.environ['STUB_PARK_STATUS'], 'target': 'pr:owner/repo#7'}))\n"
 	),
 }
 HANDLER_STEPS = ((CLARIFY_WF, "Handle blocked clarification output", "clarify"), (PLAN_WF, "Handle blocked planning output", "plan"))
 
 
-def _run_handler(tmp: Path, workflow: Path, step: str, *, status: str, waiting: str = "true") -> list[str]:
+def _run_handler(tmp: Path, workflow: Path, step: str, *, status: str, waiting: str = "true", requeue: str = "error") -> list[str]:
 	bundle = tmp / "bundle"
 	bundle.mkdir()
 	for name, text in PARK_STUBS.items():
@@ -1548,7 +1552,7 @@ def _run_handler(tmp: Path, workflow: Path, step: str, *, status: str, waiting: 
 	(tmp / "rt").mkdir()
 	env = {
 		"PATH": "/usr/bin:/bin", "HOME": str(tmp), "SUPPORT_SCRIPTS_DIR": str(bundle), "RUNTIME_DIR": str(tmp / "rt"),
-		"STUB_LOG": str(tmp / "log"), "STUB_PARK_STATUS": status, "ISSUE_NUMBER": "5", "ISSUE_URL": "https://github.com/owner/repo/issues/5",
+		"STUB_LOG": str(tmp / "log"), "STUB_PARK_STATUS": status, "STUB_REQUEUE_STATUS": requeue, "ISSUE_NUMBER": "5", "ISSUE_URL": "https://github.com/owner/repo/issues/5",
 		"BLOCKED_REASON": "WAITING: pr:owner/repo#7", "WAITING_PARSED": waiting, "WAITING_KIND": "pr",
 		"WAITING_REPO": "owner/repo", "WAITING_NUMBER": "7", "PLAN_COMMENT_FILE": str(tmp / "rt" / "plan_comment.md"),
 	}
@@ -1576,10 +1580,50 @@ def test_blocked_handlers_park_a_wait_and_fall_back_to_blocked() -> None:
 			fallback = _run_handler(Path(td), workflow, step, status="already_resolved")
 		assert "ensure_label_exists ai:blocked owner/repo" in fallback
 		assert any("--add-label ai:blocked" in line for line in fallback)
-		assert any("(dependency wait not parked: already_resolved)" in line for line in fallback if line.startswith("tg "))
+		assert any("(dependency wait not parked: already_resolved, requeue=error)" in line for line in fallback if line.startswith("tg "))
+		with tempfile.TemporaryDirectory() as td:
+			other = _run_handler(Path(td), workflow, step, status="read_failed", requeue="resumed")
+		# Only already_resolved requeues; every other park status keeps today's path.
+		assert not any(line.startswith("requeue ") for line in other)
+		assert any("(dependency wait not parked: read_failed)" in line for line in other if line.startswith("tg "))
 		with tempfile.TemporaryDirectory() as td:
 			plain = _run_handler(Path(td), workflow, step, status="parked", waiting="false")
 		assert not any(line.startswith("park ") for line in plain) and "ensure_label_exists ai:blocked owner/repo" in plain
+
+
+def test_blocked_handlers_requeue_an_already_resolved_wait_once() -> None:
+	# Issue #11079: an already-resolved WAITING target goes on through the helper's
+	# requeue-resolved, and only a repeat or a failure reaches ai:blocked.
+	for workflow, step, phase in HANDLER_STEPS:
+		text = _step_text(workflow, step)
+		assert text.index('= "parked" ]') < text.index("requeue-resolved --repo") < text.index("dependency wait not parked:")
+		with tempfile.TemporaryDirectory() as td:
+			resumed = _run_handler(Path(td), workflow, step, status="already_resolved", requeue="resumed")
+		requeue_lines = [line for line in resumed if line.startswith("requeue ")]
+		assert len(requeue_lines) == 1, resumed
+		assert requeue_lines[0] == (
+			f"requeue requeue-resolved --repo owner/repo --issue-number 5 --kind pr --target-repo owner/repo --number 7 --phase {phase}"
+		)
+		assert not any("ai:blocked" in line for line in resumed), resumed
+		assert not any(line.startswith("tg ") for line in resumed), resumed
+		with tempfile.TemporaryDirectory() as td:
+			reclarified = _run_handler(Path(td), workflow, step, status="already_resolved", requeue="reclarified")
+		assert not any("ai:blocked" in line for line in reclarified) and not any(line.startswith("tg ") for line in reclarified)
+		with tempfile.TemporaryDirectory() as td:
+			repeat = _run_handler(Path(td), workflow, step, status="already_resolved", requeue="repeat")
+		assert "ensure_label_exists ai:blocked owner/repo" in repeat
+		assert any("--add-label ai:blocked" in line for line in repeat)
+		assert any(
+			"(dependency wait not parked: already_resolved, reason=already_resolved_repeat)" in line
+			for line in repeat if line.startswith("tg ")
+		), repeat
+		with tempfile.TemporaryDirectory() as td:
+			failed = _run_handler(Path(td), workflow, step, status="already_resolved", requeue="read_failed")
+		assert any("--add-label ai:blocked" in line for line in failed)
+		assert any("(dependency wait not parked: already_resolved, requeue=read_failed)" in line for line in failed if line.startswith("tg "))
+		with tempfile.TemporaryDirectory() as td:
+			parked = _run_handler(Path(td), workflow, step, status="parked", requeue="resumed")
+		assert not any(line.startswith("requeue ") for line in parked)
 
 
 def test_waiting_helper_is_optional_for_clarify_and_plan_staging() -> None:
