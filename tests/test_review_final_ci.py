@@ -39,6 +39,9 @@ FAKE_GH = textwrap.dedent(
 	with open(os.environ["FAKE_GH_LOG"], "a", encoding="utf-8") as log:
 		log.write(json.dumps(args) + "\n")
 	if args[:2] == ["workflow", "run"]:
+		if os.environ.get("FAKE_GH_SELF_HOSTED_UNKNOWN") and "self_hosted=true" in args:
+			sys.stderr.write('could not create workflow dispatch event: HTTP 422: Unexpected inputs provided: ["self_hosted"]\n')
+			sys.exit(1)
 		sys.exit(int(os.environ.get("FAKE_GH_DISPATCH_RC", "0")))
 	if args and args[0] == "api":
 		rest = args[1:]
@@ -3571,3 +3574,66 @@ def test_sweep_retries_a_wiring_behind_hold_on_the_next_tick(fake_gh, tmp_path: 
 		assert f"WIRING_STUB pr=1 head={SHA}" in result.stdout, out
 		assert f"REVIEW_FINAL_CI pr=1 head={SHA} outcome=deferred reason=ci_wiring_behind" in result.stdout, out
 		assert _dispatches(calls) == []
+
+
+# --- Self-hosted final CI (issue #11421) ---------------------------------------
+
+SOURCE = "shubhodeep1/coding-workflows"
+SOURCE_RUNS_KEY = f"repos/{SOURCE}/actions/workflows/ci.yml/runs?head_sha={SHA}"
+
+
+def _ensure_source(fake_gh, head_repo: object, ref: str = "ai/issue-1", env: dict | None = None, pull_rc: int = 0, workflow: str = "ci.yml"):
+	pull: dict = {"body": {"head": {"ref": "ai/issue-1", "repo": {"full_name": head_repo} if head_repo else None}}}
+	if pull_rc:
+		pull = {"rc": pull_rc}
+	fixtures = {SOURCE_RUNS_KEY: {"body": {"workflow_runs": []}}, f"repos/{SOURCE}/pulls/7": pull}
+	script = LIB_PRELUDE + f'_pr_ensure_final_ci "{SOURCE}" 7 "{SHA}" "{ref}"; echo "rc=$? outcome=${{PR_FINAL_CI_OUTCOME}}"'
+	full_env = {"REVIEW_FINAL_CI_WORKFLOW": workflow, "GITHUB_REPOSITORY": SOURCE, "PR_FINAL_CI_WIRING_SKIP": "true", **(env or {})}
+	return fake_gh(script, fixtures, full_env)
+
+
+def test_same_repository_head_dispatches_self_hosted(fake_gh) -> None:
+	for ref in ("ai/issue-1", ""):
+		result, calls = _ensure_source(fake_gh, SOURCE, ref=ref)
+		dispatches = _dispatches(calls)
+		assert len(dispatches) == 1, result.stdout + result.stderr
+		assert "self_hosted=true" in dispatches[0]
+		assert "outcome=dispatched" in result.stdout and "self_hosted=true" in result.stdout
+
+
+def test_sync_quick_and_full_arms_carry_self_hosted(fake_gh) -> None:
+	result, calls = _ensure_source(fake_gh, SOURCE, env={"PR_FINAL_CI_SYNC_QUICK": "true"})
+	assert "sync_quick=true" in _dispatches(calls)[0] and "self_hosted=true" in _dispatches(calls)[0]
+	result, calls = _ensure_source(fake_gh, SOURCE, env={"FINAL_CI_DELTA_ENABLED": "false"})
+	dispatch = _dispatches(calls)[0]
+	assert "pr_delta=true" not in dispatch and "self_hosted=true" in dispatch, result.stdout
+
+
+@pytest.mark.parametrize(("head_repo", "pull_rc"), [("someone/fork", 0), (None, 0), (SOURCE, 1)])
+def test_fork_null_or_unread_head_stays_hosted(fake_gh, head_repo, pull_rc) -> None:
+	result, calls = _ensure_source(fake_gh, head_repo, pull_rc=pull_rc)
+	assert all("self_hosted=true" not in call for call in _dispatches(calls)), calls
+	assert "self_hosted=true" not in result.stdout
+
+
+def test_other_repository_or_workflow_never_passes_self_hosted(fake_gh) -> None:
+	result, calls = _ensure(fake_gh, {RUNS_KEY: {"body": {"workflow_runs": []}}})
+	assert all("self_hosted=true" not in call for call in _dispatches(calls))
+	result, calls = _ensure_source(fake_gh, SOURCE, workflow="other.yml")
+	assert all("self_hosted=true" not in call for call in _dispatches(calls))
+
+
+def test_unknown_self_hosted_input_is_retried_once_without_it(fake_gh) -> None:
+	result, calls = _ensure_source(fake_gh, SOURCE, env={"FAKE_GH_SELF_HOSTED_UNKNOWN": "1"})
+	dispatches = _dispatches(calls)
+	assert len(dispatches) == 2
+	assert "self_hosted=true" in dispatches[0] and "self_hosted=true" not in dispatches[1]
+	assert "self_hosted=dropped reason=input_unknown" in result.stdout
+	assert "rc=0 outcome=dispatched" in result.stdout
+	assert "Unexpected inputs provided" not in result.stdout
+
+
+def test_other_self_hosted_dispatch_failure_is_not_retried(fake_gh) -> None:
+	result, calls = _ensure_source(fake_gh, SOURCE, env={"FAKE_GH_DISPATCH_RC": "1", "FINAL_CI_DELTA_ENABLED": "false"})
+	assert len(_dispatches(calls)) == 1
+	assert "rc=0 outcome=dispatch_failed" in result.stdout

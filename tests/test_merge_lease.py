@@ -1087,6 +1087,27 @@ class LeaseRevocation(unittest.TestCase):
 		self.assertIn("outcome=held reason=holder_open", out)
 		self.assertEqual(h.state["refs"][REF], "c" * 40)
 
+	def test_self_hosted_rerouted_final_ci_run_is_in_flight(self) -> None:
+		# Issue #11421: a final CI the droplet fallback rerouted is cancelled at
+		# attempt 1 and re-run (its cancelled jobs) as attempt 2 on hosted
+		# runners. Neither the cancelled attempt nor the queued or running
+		# attempt 2 is a final-CI failure, and the attempt-2 jobs that were
+		# cancelled at attempt 1 are not failed jobs.
+		cancelled = {_sha(4): [{"id": 31, "name": "CI", "display_title": "CI [pr:4]", "status": "completed",
+			"conclusion": "cancelled", "event": "workflow_dispatch", "run_attempt": 1}]}
+		h, out = _p2_tick(self._holder(extra={"runs": cancelled}))
+		self.assertNotIn("revoked_final_ci_failed", out)
+		self.assertIn("outcome=held reason=holder_open", out)
+		self.assertEqual(h.state["refs"][REF], "c" * 40)
+		for status in ("queued", "in_progress"):
+			run = self._final_run(31, title="CI [pr:4]", status=status)
+			run["run_attempt"] = 2
+			jobs = [self._job("static-checks", conclusion="success"), self._job("tests-system-python (3)", status=status, conclusion=None)]
+			h, out = self._early(jobs, runs=[run])
+			self.assertNotIn("revoked_final_ci_failed", out, status)
+			self.assertNotIn("final_ci_job_failed", out, status)
+			self.assertEqual(h.state["refs"][REF], "c" * 40, status)
+
 	def test_eligible_holder_keeps_the_lease_without_a_write(self) -> None:
 		h, out = _p2_tick(self._holder())
 		self.assertIn("MERGE_LEASE pr=4 base=main mode=tick outcome=held reason=holder_open\n", out)

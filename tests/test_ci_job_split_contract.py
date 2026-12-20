@@ -281,7 +281,14 @@ class SystemPythonJobTest(unittest.TestCase):
 		self.assertIn('!= "/usr"', install)
 		# Pinned like every other ci.yml job; the nightly runner-image canary
 		# passes runner_image: ubuntu-latest (tests/test_runner_image_pin_contract.py).
-		self.assertEqual(jobs[self.SYSTEM_PYTHON_JOB_ID]["runs-on"], "${{ inputs.runner_image || 'ubuntu-26.04' }}")
+		# Issue #11421: the per-run droplet label for a routed final CI; the
+		# pinned hosted image everywhere else (tests/test_runner_image_pin_contract.py).
+		self.assertEqual(
+			jobs[self.SYSTEM_PYTHON_JOB_ID]["runs-on"],
+			"${{ inputs.runner_image || (vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows'"
+			" && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && inputs.pr_number"
+			" && inputs.self_hosted == 'true' && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-26.04' }}",
+		)
 
 	def test_system_python_shards_come_from_the_matrix(self) -> None:
 		job = _ci_jobs()[self.SYSTEM_PYTHON_JOB_ID]
@@ -305,10 +312,16 @@ class SystemPythonJobTest(unittest.TestCase):
 		"""
 		job = _ci_jobs()[self.SYSTEM_PYTHON_JOB_ID]
 		strategy = job["strategy"]
+		# Issue #11421: a final CI routed to the runner-scaler droplets runs
+		# all 32 legs at once (droplet arm); the hosted arm keeps the #10580 cap.
 		self.assertEqual(
 			strategy.get("max-parallel"),
-			"${{ fromJSON(vars.CI_SYSTEM_PYTHON_MAX_PARALLEL || '16') }}",
+			"${{ fromJSON((!inputs.runner_image && vars.CI_SELF_HOSTED_ENABLED == 'true'"
+			" && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1'"
+			" && github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true'"
+			" && '32') || vars.CI_SYSTEM_PYTHON_MAX_PARALLEL || '16') }}",
 		)
+		self.assertEqual(len(strategy["matrix"]["system-python-shard"]), 32)
 		self.assertIs(strategy["fail-fast"], False)
 		default_cap = 16
 		self.assertLess(default_cap, len(strategy["matrix"]["system-python-shard"]))

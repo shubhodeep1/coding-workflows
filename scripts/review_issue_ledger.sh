@@ -2689,9 +2689,15 @@ for issue_id in "${!CURRENT_PRESENT[@]}"; do
 	fi
 	SEEN_FINAL["${issue_id}"]=1
 	if [ "${status}" = "unreachable" ]; then
-		unreachable_all_rows+="${issue_id}"$'\t'"${CURRENT_FILE["${issue_id}"]}"$'\t'"${CURRENT_LINES["${issue_id}"]:--}"$'\t'"${CURRENT_LENS["${issue_id}"]}"$'\t'"${u_security}"$'\t'"${u_reason:-unknown}"$'\t'"${u_followup}"$'\n'
+		# Issue #11514: eighth column = this round's CLASSIFICATION (must-fix,
+		# nice-to-have, ...), so the follow-up step can tell findings that keep
+		# the PR blocked from the rest. Readers of the first seven columns are
+		# unaffected; any value outside [a-z-] becomes "-".
+		u_class="${CURRENT_CLASSIFICATION["${issue_id}"]:--}"
+		[[ "${u_class}" =~ ^[a-z][a-z-]{0,39}$ ]] || u_class="-"
+		unreachable_all_rows+="${issue_id}"$'\t'"${CURRENT_FILE["${issue_id}"]}"$'\t'"${CURRENT_LINES["${issue_id}"]:--}"$'\t'"${CURRENT_LENS["${issue_id}"]}"$'\t'"${u_security}"$'\t'"${u_reason:-unknown}"$'\t'"${u_followup}"$'\t'"${u_class}"$'\n'
 		if [ "${u_followup}" = "pending" ]; then
-			unreachable_new_rows+="${issue_id}"$'\t'"${CURRENT_FILE["${issue_id}"]}"$'\t'"${CURRENT_LINES["${issue_id}"]:--}"$'\t'"${CURRENT_LENS["${issue_id}"]}"$'\t'"${u_security}"$'\t'"${u_reason:-unknown}"$'\t'"${current_block:--}"$'\n'
+			unreachable_new_rows+="${issue_id}"$'\t'"${CURRENT_FILE["${issue_id}"]}"$'\t'"${CURRENT_LINES["${issue_id}"]:--}"$'\t'"${CURRENT_LENS["${issue_id}"]}"$'\t'"${u_security}"$'\t'"${u_reason:-unknown}"$'\t'"${current_block:--}"$'\t'"${u_class}"$'\n'
 		fi
 	fi
 	if [ "${status}" = "unreachable" ] && [ -n "${current_block}" ]; then
@@ -2754,9 +2760,11 @@ for issue_id in "${!PRIOR_STATUS[@]}"; do
 	FINAL_CONVERGENCE["${issue_id}"]="${PRIOR_CONVERGENCE["${issue_id}"]:--}"
 	SEEN_FINAL["${issue_id}"]=1
 	if [ "${status}" = "unreachable" ]; then
-		unreachable_all_rows+="${issue_id}"$'\t'"${PRIOR_FILE["${issue_id}"]}"$'\t'"${PRIOR_LINES["${issue_id}"]:--}"$'\t'"${PRIOR_LENS["${issue_id}"]}"$'\t'"${FINAL_U_SECURITY["${issue_id}"]}"$'\t'"${FINAL_U_REASON["${issue_id}"]:-unknown}"$'\t'"${FINAL_U_FOLLOWUP["${issue_id}"]}"$'\n'
+		# Issue #11514: the ledger keeps no classification, so a finding not
+		# raised this round carries "-" in the eighth column.
+		unreachable_all_rows+="${issue_id}"$'\t'"${PRIOR_FILE["${issue_id}"]}"$'\t'"${PRIOR_LINES["${issue_id}"]:--}"$'\t'"${PRIOR_LENS["${issue_id}"]}"$'\t'"${FINAL_U_SECURITY["${issue_id}"]}"$'\t'"${FINAL_U_REASON["${issue_id}"]:-unknown}"$'\t'"${FINAL_U_FOLLOWUP["${issue_id}"]}"$'\t-\n'
 		if [ "${FINAL_U_FOLLOWUP["${issue_id}"]}" = "pending" ]; then
-			unreachable_new_rows+="${issue_id}"$'\t'"${PRIOR_FILE["${issue_id}"]}"$'\t'"${PRIOR_LINES["${issue_id}"]:--}"$'\t'"${PRIOR_LENS["${issue_id}"]}"$'\t'"${FINAL_U_SECURITY["${issue_id}"]}"$'\t'"${FINAL_U_REASON["${issue_id}"]:-unknown}"$'\t-\n'
+			unreachable_new_rows+="${issue_id}"$'\t'"${PRIOR_FILE["${issue_id}"]}"$'\t'"${PRIOR_LINES["${issue_id}"]:--}"$'\t'"${PRIOR_LENS["${issue_id}"]}"$'\t'"${FINAL_U_SECURITY["${issue_id}"]}"$'\t'"${FINAL_U_REASON["${issue_id}"]:-unknown}"$'\t-\t-\n'
 		fi
 	fi
 	display_outcomes="$(format_editor_outcomes_for_status "${PRIOR_OUTCOMES["${issue_id}"]}")"

@@ -603,6 +603,11 @@ FAILED_JOB_CONCLUSIONS = ("failure", "timed_out", "cancelled")
 # path is still gated on the do-runner label (_runner_lost_job_on_do_runner),
 # so this only keeps the wording consistent.
 RUNNER_LOST_LABEL = "do-runner"
+# A runner scaler size label (RUNNER_SCALER_SIZE_LABELS, for example
+# `do-runner-4gb` or `do-runner-16gb`): the scaler re-runs a lost job on it too,
+# so it is a candidate as well. The per-run final-CI labels `do-runner-ci-<run>`
+# stay excluded.
+RUNNER_LOST_SIZE_LABEL_RE = re.compile(r"^do-runner-(?!ci-)[a-z0-9][a-z0-9-]{0,40}$")
 RUNNER_LOST_ANNOTATION_RE = re.compile(
 	r"The self-hosted runner: .* lost communication with the server|The runner has received a shutdown signal"
 	r"|The hosted runner(?:: .*)? lost communication with the server"
@@ -11320,7 +11325,11 @@ def _runner_lost_failed_jobs(jobs_doc: Any) -> list[dict[str, Any]]:
 
 def _runner_lost_job_on_do_runner(job: dict[str, Any]) -> bool:
 	labels = job.get("labels")
-	if not (isinstance(labels, list) and RUNNER_LOST_LABEL in labels and isinstance(job.get("id"), int)):
+	on_droplet = isinstance(labels, list) and (
+		RUNNER_LOST_LABEL in labels
+		or (len(labels) == 1 and isinstance(labels[0], str) and bool(RUNNER_LOST_SIZE_LABEL_RE.match(labels[0])))
+	)
+	if not (on_droplet and isinstance(job.get("id"), int)):
 		return False
 	# The intake reads check-runs/<job id>/annotations: that is only valid while
 	# the job's check-run id is its job id. A check_run_url that names another

@@ -63,6 +63,27 @@ Batching contract (§14):
   and one label write. Both print exactly one JSON line on stdout, log one
   ``DEPENDENCY_WAIT_PARK op=parse|park issue=<n> target=<t> phase=<p> outcome=<o>``
   line on stderr and always exit 0; ``{"status":"error"}`` on any failure.
+- **Requeue resolved (#11079).** ``requeue-resolved`` runs in clarify and
+  plan only after ``park`` returned ``already_resolved``: the dependency is
+  already done, so the item goes on instead of to ``ai:blocked``. It makes
+  one aliased GraphQL target read (plus at most one REST ``compare`` for a
+  release target, or the #11010 default-branch read for a ``pr`` target
+  merged into a project branch), one GraphQL viewer-and-issue read, at most
+  one paginated comments read, at most 3 stage-label removals, one
+  ``ai:blocked`` add for ``/answer`` only, one comment and one wait-label
+  removal (HTTP 404 tolerated) through ``resume()``; after a timed-out comment
+  POST only, one more GraphQL issue read (plus at most one paginated comments
+  read) checks whether the marker landed. §14 audit: ``park``
+  reads no issue comments or labels and the poller's cache is not available
+  inside clarify or plan, so no existing call can carry this. A trusted
+  ``AI_DEPENDENCY_WAIT_ALREADY_RESOLVED_V1`` marker bounds it to one requeue
+  per (issue, phase, target) and ``ALREADY_RESOLVED_REQUEUE_MAX_PER_PHASE``
+  per (issue, phase); past that it answers ``repeat`` and the workflow keeps
+  today's ``ai:blocked`` path. A clarify-phase target closed without merging
+  answers ``unsupported`` (a ``/reclarify`` would cancel the running clarify
+  job). It prints one JSON line, logs one
+  ``DEPENDENCY_WAIT_ALREADY_RESOLVED issue=<n> phase=<p> target=<t> outcome=<o>``
+  line on stderr and always exits 0.
 - **Heal fix waits (#10835).** A release wait that carries ``fix_sha`` (no
   ``number``) waits for the consumer's own wrapper pin, not for ``stable``.
   The scan makes one REST contents read of ``.github/workflows/ai-<phase>.yml``
@@ -89,6 +110,24 @@ Batching contract (§14):
   latch), logged ``outcome=retired detail=reclarify|clarification``; a failed
   removal logs ``outcome=held`` with the same detail. No ``/approved`` is
   posted in that state.
+- **Unreachable-findings follow-ups (#11514).** Call 1 also reads each
+  issue's ``author { login }`` and call 2 each pull request's ``headRefName
+  isCrossRepository number``; no new read. A pending ``pr`` wait whose issue
+  body the pipeline login wrote with ``<!-- AI_REVIEW_UNREACHABLE_FOLLOWUP pr=N -->``,
+  that waits on that same open, same-repository PR N and holds at least one
+  finding that keeps the PR blocked (a security or must-fix bullet outside
+  code fences in the body or a trusted comment, or a trusted route marker)
+  is routed once to the PR's head branch instead of waiting for the merge:
+  +1 REST ``PATCH issues/<n>`` per newly routed follow-up (only when the body
+  lacks the ``AI_REVIEW_UNREACHABLE_ROUTE`` marker) that puts a
+  ``- **Target branch:** `<head>``` line at the top of the body, then the
+  usual ``/answer`` resume (label swap, one comment carrying the standard
+  resume marker plus ``AI_REVIEW_UNREACHABLE_ROUTED_V1``). A trusted routed
+  marker already on the issue stops any second route (``detail=already_routed``).
+  A body that already names a different integration or target branch fails
+  closed (``detail=branch_line_conflict``). Each such follow-up logs one
+  ``REVIEW_UNREACHABLE_ROUTE pr=<n> issue=<n> route=<pr_branch|after_merge> blocking=<k>``
+  line.
 - **Output.** One ``DEPENDENCY_WAIT_RESUME issue=<n> target=<t> outcome=<o>``
   line per issue acted on, plus one ``DEPENDENCY_WAIT_RESUME op=scan ...``
   summary line.
@@ -103,6 +142,7 @@ comment author equals ``viewer.login`` of the token used for call 1.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as dt
 import json
 import os
@@ -157,6 +197,38 @@ DISABLED_MARKER_RE = re.compile(r"<!--\s*AI_DEPENDENCY_WAIT_DISABLED_V1 issue=([
 LATCH_MARKER_PREFIX = "<!-- ai:needs-human-latch "
 LATCH_MARKER_RE = re.compile(r"<!-- ai:needs-human-latch reason=dependency_wait target=(\S{1,200}) since=(\S{1,64}) -->")
 SECURITY_FINDING_MARKER = "<!-- ai:security-finding:"
+# Issue #11079: a WAITING: target already resolved at park time is requeued
+# once per (issue, phase, target) through resume(); the marker rides in the
+# same comment as the resume command and counts only from the pipeline login.
+ALREADY_RESOLVED_MARKER = "AI_DEPENDENCY_WAIT_ALREADY_RESOLVED_V1"
+ALREADY_RESOLVED_MARKER_RE = re.compile(
+	r"<!--\s*AI_DEPENDENCY_WAIT_ALREADY_RESOLVED_V1 issue=([0-9]{1,10}) phase=(clarify|plan) target=(\S{1,200})\s*-->"
+)
+ALREADY_RESOLVED_LOG_PREFIX = "DEPENDENCY_WAIT_ALREADY_RESOLVED"
+# Bounds an agent that names a different resolved target on every run.
+ALREADY_RESOLVED_REQUEUE_MAX_PER_PHASE = 3
+# The stage labels the workflows' `parked` branch removes, without ai:blocked
+# (resume() adds ai:blocked for /answer itself).
+REQUEUE_STRIP_LABELS = ("ai:clarification", "ai:planning", "ai:awaiting-approval")
+# Issue #11514: review-unreachable follow-ups (scripts/review_apply_fixes.sh,
+# review_unreachable_followup_sync) that keep their own PR blocked.
+UNREACHABLE_FOLLOWUP_MARKER_RE = re.compile(r"<!-- AI_REVIEW_UNREACHABLE_FOLLOWUP pr=([1-9][0-9]{0,9}) -->")
+UNREACHABLE_ROUTE_MARKER = "AI_REVIEW_UNREACHABLE_ROUTE"
+UNREACHABLE_ROUTE_MARKER_RE = re.compile(r"<!-- AI_REVIEW_UNREACHABLE_ROUTE pr=([1-9][0-9]{0,9}) route=pr_branch blocking=([0-9]{1,6}) -->")
+UNREACHABLE_ROUTED_MARKER = "AI_REVIEW_UNREACHABLE_ROUTED_V1"
+UNREACHABLE_ROUTED_MARKER_RE = re.compile(r"<!-- AI_REVIEW_UNREACHABLE_ROUTED_V1 issue=([0-9]{1,10}) pr=([0-9]{1,10}) -->")
+UNREACHABLE_BLOCKING_LINE_RE = re.compile(r"^- (?:Security finding: it still keeps the PR blocked|Must-fix:)")
+UNREACHABLE_ROUTE_LOG_PREFIX = "REVIEW_UNREACHABLE_ROUTE"
+# Copies of orchestrate_lib.INTEGRATION_BRANCH_LINE_RE / TARGET_BRANCH_LINE_RE
+# (not imported: ``python3 -I``); a test keeps the patterns equal.
+INTEGRATION_BRANCH_LINE_RE = re.compile(
+	r"^\s*(?:-\s*)?(?:\*\*Integration branch:\*\*|Integration branch:)\s*`?\s*([^`\n]+?)\s*`?\s*$",
+	re.MULTILINE,
+)
+TARGET_BRANCH_LINE_RE = re.compile(
+	r"^\s*(?:-\s*)?(?:\*\*Target branch:\*\*|Target branch:)\s*(?:`\s*([^`\n]+?)\s*`(?:\s.*)?|([^`\s]+))\s*$",
+	re.MULTILINE,
+)
 GENERIC_DEPENDS_RE = re.compile(r"(?mi)^\s*-?\s*Depends\s+on\s*:\s*#([1-9][0-9]{0,9})\s*$")
 GENERIC_DEPENDS_LINE_RE = re.compile(r"(?mi)^\s*-?\s*Depends\s+on\s*:")
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$")
@@ -274,7 +346,7 @@ PARK_ISSUE_QUERY_TEMPLATE = (
 )
 
 _ISSUE_FIELDS = (
-	"number body labels(first: 50) { nodes { name } } "
+	"number body author { login } labels(first: 50) { nodes { name } } "
 	"comments(last: %d) { totalCount nodes { author { login __typename } authorAssociation body createdAt } }" % COMMENT_WINDOW
 )
 CANDIDATES_QUERY = (
@@ -291,7 +363,7 @@ WAITING_PAGE_QUERY = (
 	"} }"
 ) % (WAIT_LABEL, PAGE_SIZE, _ISSUE_FIELDS)
 _TARGET_FIELDS = (
-	"__typename ... on PullRequest { state merged mergedAt mergeCommit { oid } "
+	"__typename ... on PullRequest { number state merged mergedAt mergeCommit { oid } headRefName isCrossRepository "
 	"baseRefName baseRef { name } baseRepository { defaultBranchRef { name } } } "
 	"... on Issue { state stateReason closedAt labels(first: 50) { nodes { name } } }"
 )
@@ -359,6 +431,9 @@ class GitHub:
 		self.calls = 0
 		# True when the last call timed out: a write may still have landed.
 		self.last_timed_out = False
+		# #11079: set by resume() right before its comment POST, so a caller can
+		# tell a timed-out POST from an earlier label-write timeout.
+		self.resume_comment_attempted = False
 
 	def _run(self, arguments: list[str]) -> subprocess.CompletedProcess[str]:
 		self.calls += 1
@@ -467,6 +542,10 @@ class GitHub:
 		value = data.get("value") if isinstance(data, dict) else None
 		return ("set", value) if isinstance(value, str) else ("error", "")
 
+	def edit_body(self, number: int, body: str) -> bool:
+		"""One REST ``PATCH issues/<n>`` replacing the issue body (#11514)."""
+		return self._run(["api", "-X", "PATCH", f"repos/{self.repository}/issues/{number}", "-f", f"body={body}"]).returncode == 0
+
 	def label_events(self, number: int) -> list[dict[str, Any]] | None:
 		pages = self._json(["api", "--paginate", "--slurp", f"repos/{self.repository}/issues/{number}/events?per_page=100"])
 		if not isinstance(pages, list) or not all(isinstance(page, list) for page in pages) or len(pages) > MAX_EVENT_PAGES:
@@ -501,6 +580,9 @@ class IssueSnapshot:
 	def __init__(self, node: dict[str, Any]):
 		self.number = node.get("number") if isinstance(node.get("number"), int) else 0
 		self.body = node.get("body") if isinstance(node.get("body"), str) else ""
+		author = node.get("author")
+		author_login = author.get("login") if isinstance(author, dict) else ""
+		self.author = author_login if isinstance(author_login, str) else ""
 		labels = ((node.get("labels") or {}).get("nodes")) or []
 		self.labels = {label.get("name") for label in labels if isinstance(label, dict) and isinstance(label.get("name"), str)}
 		comments = node.get("comments") or {}
@@ -754,6 +836,102 @@ def _valid_branch(name: Any) -> bool:
 	return (
 		isinstance(name, str) and bool(BRANCH_REF_RE.match(name)) and ".." not in name
 		and not name.startswith(("-", "/")) and not name.endswith(("/", ".lock"))
+	)
+
+
+def _lines_outside_fences(text: str) -> list[str]:
+	"""Lines of *text* outside fenced code blocks (``` or ~~~, any length >= 3).
+
+	Split on ``\n`` only, the line starts the review loop's ``neutral()``
+	sanitizer sees: ``str.splitlines()`` would also break on ``\u2028``,
+	``\x0b``, ``\x85`` and similar, so a forged bullet after one of them
+	would count here although ``neutral()`` never disarmed it (#11514).
+	"""
+	kept: list[str] = []
+	fence = ""
+	for line in text.split("\n"):
+		stripped = line.strip()
+		match = re.match(r"^(`{3,}|~{3,})", stripped)
+		if fence:
+			if match and match.group(1)[0] == fence[0] and len(match.group(1)) >= len(fence) and stripped == match.group(1):
+				fence = ""
+			continue
+		if match:
+			fence = match.group(1)
+			continue
+		kept.append(line)
+	return kept
+
+
+def _branch_lines(body: str) -> set[str]:
+	"""Every branch named by an ``Integration branch:`` / ``Target branch:`` line."""
+	names = {match.group(1).strip() for match in INTEGRATION_BRANCH_LINE_RE.finditer(body)}
+	names.update((match.group(1) or match.group(2) or "").strip() for match in TARGET_BRANCH_LINE_RE.finditer(body))
+	return names
+
+
+def unreachable_followup_route(
+	issue: IssueSnapshot, login: str, wait: dict[str, Any], node: dict[str, Any] | None, repo: str,
+) -> tuple[str, int, str, str] | None:
+	"""(route, blocking, head, detail) for a review-unreachable follow-up, or None (#11514).
+
+	``route`` is ``pr_branch`` only when the pipeline login wrote the body with
+	the follow-up marker for PR N, the wait is on that same-repository PR N,
+	the PR is open, not from a fork and has a safe head branch name, at least
+	one finding keeps the PR blocked, and no other branch line in the body
+	names a different branch. Otherwise ``after_merge`` (today's wait).
+	"""
+	marker = UNREACHABLE_FOLLOWUP_MARKER_RE.search(issue.body)
+	if marker is None:
+		return None
+	pr_number = int(marker.group(1))
+	if not login or issue.author != login:
+		return "after_merge", 0, "", "untrusted_author"
+	blocking = sum(1 for line in _lines_outside_fences(issue.body) if UNREACHABLE_BLOCKING_LINE_RE.match(line))
+	for _index, comment in _trusted(issue.comments, login):
+		blocking += sum(1 for line in _lines_outside_fences(comment["body"]) if UNREACHABLE_BLOCKING_LINE_RE.match(line))
+	for route_marker in UNREACHABLE_ROUTE_MARKER_RE.finditer(issue.body):
+		if int(route_marker.group(1)) == pr_number:
+			blocking = max(blocking, int(route_marker.group(2)))
+	if wait.get("kind") != "pr" or wait.get("repo") != repo or wait.get("number") != pr_number:
+		return "after_merge", blocking, "", "wait_target"
+	if not isinstance(node, dict) or node.get("__typename") != "PullRequest" or node.get("state") != "OPEN" \
+		or node.get("merged") is True or node.get("isCrossRepository") is not False \
+		or (node.get("number") is not None and node.get("number") != pr_number):
+		return "after_merge", blocking, "", "pr_head"
+	head = node.get("headRefName")
+	if not _valid_branch(head):
+		return "after_merge", blocking, "", "pr_head"
+	if blocking <= 0:
+		return "after_merge", 0, head, ""
+	if _branch_lines(issue.body) - {head}:
+		return "after_merge", blocking, head, "branch_line_conflict"
+	return "pr_branch", blocking, head, ""
+
+
+def _already_routed(comments: list[dict[str, Any]], login: str, issue_number: int) -> bool:
+	for _index, comment in _trusted(comments, login):
+		for match in UNREACHABLE_ROUTED_MARKER_RE.finditer(comment["body"]):
+			if int(match.group(1)) == issue_number:
+				return True
+	return False
+
+
+def _route_log(pr_number: int, issue_number: int, route: str, blocking: int, detail: str = "") -> None:
+	line = f"{UNREACHABLE_ROUTE_LOG_PREFIX} pr={pr_number} issue={issue_number} route={route} blocking={blocking}"
+	if detail:
+		line += f" detail={_token(detail, 80)}"
+	print(line, flush=True)
+
+
+def _routed_body(body: str, pr_number: int, head: str, blocking: int) -> str:
+	"""Route lines first, so the trusted ``Target branch:`` line is the first branch line."""
+	return (
+		f"This follow-up holds {blocking} finding(s) that keep PR #{pr_number} blocked, so it is fixed on that PR's "
+		f"head branch. Do not wait for PR #{pr_number} to merge.\n\n"
+		f"- **Target branch:** `{head}`\n"
+		f"<!-- {UNREACHABLE_ROUTE_MARKER} pr={pr_number} route=pr_branch blocking={blocking} -->\n\n"
+		+ body
 	)
 
 
@@ -1109,20 +1287,33 @@ def clear_latch(gh: Any, issue: IssueSnapshot, login: str, wait: dict[str, Any])
 	return "latch_kept"
 
 
-def resume(gh: Any, issue: IssueSnapshot, wait: dict[str, Any], decision: str) -> str:
+def resume(gh: Any, issue: IssueSnapshot, wait: dict[str, Any], decision: str, extra_marker: str = "") -> str:
+	"""Post the resume command; ``extra_marker`` (#11079) is appended as one more line when set."""
 	target = target_label(wait)
 	if decision == "resume_approved":
 		command, outcome_token, reason = "/approved", "approved", "Dependency resolved"
 	elif decision == "resume_answer":
 		command, outcome_token, reason = "/answer [auto-answered-by-poller]", "answer", "Dependency resolved"
+	elif decision == "resume_pr_branch":
+		# Issue #11514: same /answer flow; the resume marker keeps outcome=answer
+		# (its pattern is shared with orchestrate_lib.HEAL_RELEASE_WAIT_RESUMED_RE)
+		# and a separate routed marker records the one-time route.
+		command, outcome_token = "/answer [auto-answered-by-poller]", "answer"
+		reason = f"Routed to the head branch of PR #{wait['number']}, which this follow-up keeps blocked"
 	else:
 		command, outcome_token, reason = "/reclarify", "reclarify", "Dependency closed without merging; re-checking the premise"
 	body = (
 		f"{command}\n\n_{reason}: {target}._\n"
 		f"<!-- {RESUME_MARKER} issue={issue.number} target={target} since={wait['since']} outcome={outcome_token} -->"
 	)
+	if extra_marker:
+		body += "\n" + extra_marker
+	if decision == "resume_pr_branch":
+		body += f"\n<!-- {UNREACHABLE_ROUTED_MARKER} issue={issue.number} pr={wait['number']} -->"
+	answer_flow = decision in ("resume_answer", "resume_pr_branch")
 	added_awaiting = False
 	removed_stale: list[str] = []
+	gh.resume_comment_attempted = False
 	if decision == "resume_approved":
 		# implement.yml's approval gate needs ai:awaiting-approval, and its
 		# precheck skips the run while ai:implementing is set (the same swap
@@ -1144,7 +1335,7 @@ def resume(gh: Any, issue: IssueSnapshot, wait: dict[str, Any], decision: str) -
 			elif stale_label == IMPLEMENTING_LABEL:
 				_resume_rollback(gh, issue, target, added_awaiting, removed_stale)
 				return "read_failed"
-	if decision == "resume_answer":
+	if answer_flow:
 		# plan.yml's /answer gate accepts ai:blocked (-> ai:planning) but not the
 		# wait label, so add ai:blocked BEFORE posting: the comment starts plan.yml
 		# at once. The wait label stays until the comment has posted, so a failed
@@ -1152,6 +1343,7 @@ def resume(gh: Any, issue: IssueSnapshot, wait: dict[str, Any], decision: str) -
 		if not gh.add_labels(issue.number, [BLOCKED_LABEL]):
 			return "read_failed"
 		issue.labels.add(BLOCKED_LABEL)
+	gh.resume_comment_attempted = True
 	if not gh.comment(issue.number, body):
 		if getattr(gh, "last_timed_out", False):
 			# The POST timed out, so the command may have landed: keep the label
@@ -1159,7 +1351,7 @@ def resume(gh: Any, issue: IssueSnapshot, wait: dict[str, Any], decision: str) -
 			# or retries this resume, which is idempotent on labels.
 			_log(issue.number, target, "read_failed", "comment_timeout")
 			return "read_failed"
-		if decision == "resume_answer" and not gh.remove_label(issue.number, BLOCKED_LABEL):
+		if answer_flow and not gh.remove_label(issue.number, BLOCKED_LABEL):
 			# Both labels remain: the issue stays in the waiting scan and retries.
 			_log(issue.number, target, "read_failed", "rollback_failed")
 		_resume_rollback(gh, issue, target, added_awaiting, removed_stale)
@@ -1171,6 +1363,66 @@ def resume(gh: Any, issue: IssueSnapshot, wait: dict[str, Any], decision: str) -
 		# already_resumed branch of scan().
 		issue.labels.discard(WAIT_LABEL)
 	return "reclarified" if decision == "resume_reclarify" else "resumed"
+
+
+def route_unreachable_followup(
+	gh: Any, issue: IssueSnapshot, login: str, wait: dict[str, Any], node: dict[str, Any] | None, repo: str, now: dt.datetime,
+) -> str | None:
+	"""Route a parked review-unreachable follow-up to its PR's head branch once (#11514).
+
+	None when the item was handled here (routed, or a resume/dedupe outcome
+	was logged); otherwise the detail ("" or ``already_routed`` /
+	``route_body``) for the normal wait or escalation, which then runs as before.
+	"""
+	route = unreachable_followup_route(issue, login, wait, node, repo)
+	if route is None:
+		return ""
+	marker = UNREACHABLE_FOLLOWUP_MARKER_RE.search(issue.body)
+	pr_number = int(marker.group(1)) if marker else 0
+	target = target_label(wait)
+	if route[0] != "pr_branch":
+		_route_log(pr_number, issue.number, "after_merge", route[1], route[3])
+		return ""
+	# A write is due: the routed-marker and resume dedupe checks need the whole history.
+	if not issue.ensure_full_history(gh):
+		_log(issue.number, target, "read_failed", "comments")
+		_route_log(pr_number, issue.number, "after_merge", route[1], "history_unreadable")
+		return ""
+	found = newest_trusted_wait(issue.comments, login, repo, issue.number, now)
+	if found is None or found[1] is None or found[1]["since"] != wait["since"]:
+		_log(issue.number, target, "invalid_marker", "history_changed")
+		return None
+	if already_resumed(issue.comments, login, issue.number, wait["since"], found[0]):
+		_log(issue.number, target, "already_resumed")
+		return None
+	route = unreachable_followup_route(issue, login, wait, node, repo) or route
+	_kind, blocking, head, _detail = route
+	if _already_routed(issue.comments, login, issue.number):
+		# Routed once already: a re-park ages into the normal escalation, so
+		# the poller never loops between park and resume.
+		_route_log(pr_number, issue.number, "after_merge", blocking, "already_routed")
+		return "already_routed"
+	if route[0] != "pr_branch":
+		_route_log(pr_number, issue.number, "after_merge", blocking, route[3])
+		return ""
+	has_route_marker = any(int(match.group(1)) == pr_number for match in UNREACHABLE_ROUTE_MARKER_RE.finditer(issue.body))
+	if not has_route_marker:
+		routed_body = _routed_body(issue.body, pr_number, head, blocking)
+		if not gh.edit_body(issue.number, routed_body):
+			# Nothing else is written; the next tick retries the route and the
+			# wait keeps ageing toward the normal escalation meanwhile.
+			_log(issue.number, target, "read_failed", "route_body")
+			_route_log(pr_number, issue.number, "after_merge", blocking, "route_body")
+			return "route_body"
+		issue.body = routed_body
+	outcome = resume(gh, issue, wait, "resume_pr_branch")
+	_log(issue.number, target, outcome, "pr_branch")
+	_route_log(pr_number, issue.number, "pr_branch", blocking, "" if outcome == "resumed" else f"resume_{outcome}")
+	if outcome == "resumed":
+		latch = clear_latch(gh, issue, login, wait)
+		if latch:
+			_log(issue.number, target, latch)
+	return None
 
 
 def _resume_rollback(gh: Any, issue: IssueSnapshot, target: str, added_awaiting: bool, removed_stale: list[str]) -> None:
@@ -1479,6 +1731,157 @@ def _park_command(args: argparse.Namespace, github_factory: Callable[[str], Any]
 	# operator can spot a marker stranded on an issue that went to ai:blocked.
 	_park_log("park", args.issue_number, target, args.phase, status, "marker_posted" if status == "label_failed" else "")
 	return {"status": status, "target": target}
+
+
+# ---------------------------------------------------------------------------
+# Requeue a WAITING: target that park found already resolved (#11079)
+# ---------------------------------------------------------------------------
+
+
+def _already_resolved_log(issue: Any, phase: Any, target: Any, outcome: str, reason: str = "", detail: str = "", command: str = "") -> None:
+	"""stderr, so stdout carries only the one JSON result line."""
+	line = (
+		f"{ALREADY_RESOLVED_LOG_PREFIX} issue={_token(issue, 12)} phase={_token(phase, 16)} "
+		f"target={_token(target)} outcome={outcome}"
+	)
+	if command:
+		line += f" command={_token(command, 16)}"
+	if reason:
+		line += f" reason={_token(reason, 40)}"
+	if detail:
+		line += f" detail={_token(detail, 80)}"
+	print(line, file=sys.stderr, flush=True)
+
+
+def _requeue_resolved_outcome(
+	gh: Any, repo: str, issue_number: int, kind: str, target_repo: str, number: int, phase: str, now: dt.datetime,
+) -> dict[str, str]:
+	result = {"status": "", "target": "-", "command": "", "detail": ""}
+	if not _resume_enabled():
+		return dict(result, status="disabled")
+	if phase not in PARK_PHASES or not isinstance(repo, str) or not REPO_RE.match(repo) \
+		or isinstance(issue_number, bool) or not isinstance(issue_number, int) or not 0 < issue_number <= 9_999_999_999:
+		return dict(result, status="invalid_args")
+	if not isinstance(target_repo, str) or not isinstance(kind, str) or isinstance(number, bool) or not isinstance(number, int) \
+		or _is_self_target(kind, target_repo, number, repo, issue_number):
+		return dict(result, status="invalid_args")
+	wait = _validate_wait({"kind": kind, "repo": target_repo, "number": number, "since": _iso(now)}, repo, issue_number, now)
+	if wait is None:
+		return dict(result, status="invalid_args")
+	target = target_label(wait)
+	result["target"] = target
+	# Re-read the target: the model's claim is never trusted, and a target
+	# reopened since park is not requeued.
+	nodes = fetch_targets(gh, [(wait["repo"], wait["number"])])
+	release_cache: dict[str, bool | None] = {}
+	decision = decide(
+		wait, nodes.get((wait["repo"], wait["number"])), lambda sha: release_contains(gh, sha, release_cache), now, _escalate_days(),
+		on_default=_on_default_callback(gh),
+	)
+	if decision in ("waiting", "escalate"):
+		return dict(result, status="not_resolved")
+	if decision not in ("resume_answer", "resume_reclarify"):
+		return dict(result, status="read_failed", detail="target")
+	if phase == "clarify" and decision == "resume_reclarify":
+		# A /reclarify would cancel this running clarify job (cancel-in-progress
+		# concurrency group), so this case keeps today's ai:blocked path.
+		return dict(result, status="unsupported")
+	owner, name = repo.split("/", 1)
+	data = gh.graphql(PARK_ISSUE_QUERY_TEMPLATE % (int(issue_number), _ISSUE_FIELDS), {"owner": owner, "name": name})
+	if not isinstance(data, dict) or data.get("errors"):
+		return dict(result, status="read_failed", detail="issue")
+	payload = data.get("data") or {}
+	login = ((payload.get("viewer") or {}).get("login")) or ""
+	node = ((payload.get("repository") or {}).get("issueOrPullRequest"))
+	if not isinstance(login, str) or not login:
+		return dict(result, status="read_failed", detail="identity")
+	if not isinstance(node, dict) or node.get("__typename") != "Issue" or node.get("state") != "OPEN":
+		return dict(result, status="not_issue")
+	issue = IssueSnapshot(dict(node, number=issue_number))
+	if not issue.ensure_full_history(gh):
+		return dict(result, status="read_failed", detail="comments")
+	same_target = False
+	phase_count = 0
+	for _index, comment in _trusted(issue.comments, login):
+		for match in ALREADY_RESOLVED_MARKER_RE.finditer(comment["body"]):
+			if int(match.group(1)) != issue.number or match.group(2) != phase:
+				continue
+			phase_count += 1
+			if match.group(3).lower() == target.lower():
+				same_target = True
+	if same_target:
+		return dict(result, status="repeat", detail="same_target")
+	if phase_count >= ALREADY_RESOLVED_REQUEUE_MAX_PER_PHASE:
+		return dict(result, status="repeat", detail="cap")
+	# Strip the stage labels before the command posts, so the run it starts
+	# never sees ai:planning or ai:clarification beside ai:blocked.
+	for stage_label in REQUEUE_STRIP_LABELS:
+		if stage_label in issue.labels:
+			if not gh.remove_label(issue.number, stage_label):
+				return dict(result, status="label_failed", detail=stage_label)
+			issue.labels.discard(stage_label)
+	marker = f"<!-- {ALREADY_RESOLVED_MARKER} issue={issue.number} phase={phase} target={target} -->"
+	outcome = resume(gh, issue, wait, decision, extra_marker=marker)
+	if outcome == "resumed":
+		return dict(result, status="resumed", command="answer")
+	if outcome == "reclarified":
+		return dict(result, status="reclarified", command="reclarify")
+	if not getattr(gh, "resume_comment_attempted", False):
+		# A label write failed (or timed out) before the POST: no comment can have landed.
+		return dict(result, status="read_failed", detail="resume")
+	if getattr(gh, "last_timed_out", False):
+		# resume() keeps its label swap after a timed-out comment POST because the
+		# command may have landed. Re-read the issue once: the trusted marker means
+		# the requeue went through, so the workflow must not block and page. No
+		# marker, or an unreadable issue, keeps the ai:blocked path, so the item is
+		# never left silently without a stage label.
+		recheck = gh.graphql(PARK_ISSUE_QUERY_TEMPLATE % (int(issue_number), _ISSUE_FIELDS), {"owner": owner, "name": name})
+		recheck_node = None
+		if isinstance(recheck, dict) and not recheck.get("errors"):
+			recheck_node = ((recheck.get("data") or {}).get("repository") or {}).get("issueOrPullRequest")
+		if isinstance(recheck_node, dict):
+			fresh = IssueSnapshot(dict(recheck_node, number=issue_number))
+			if fresh.ensure_full_history(gh) and any(marker in comment["body"] for _index, comment in _trusted(fresh.comments, login)):
+				if decision == "resume_reclarify":
+					return dict(result, status="reclarified", command="reclarify")
+				return dict(result, status="resumed", command="answer")
+		return dict(result, status="read_failed", detail="comment_timeout")
+	return dict(result, status="read_failed", detail="resume")
+
+
+def requeue_resolved(
+	gh: Any, repo: str, issue_number: int, kind: str, target_repo: str, number: int, phase: str, now: dt.datetime | None = None,
+) -> dict[str, str]:
+	"""resumed | reclarified | repeat | unsupported | not_resolved | not_issue | disabled | invalid_args | read_failed | label_failed.
+
+	Only ``resumed`` / ``reclarified`` post a command (the poller's own
+	``resume()`` path); every other status leaves the workflow on today's
+	``ai:blocked`` path. Logs exactly one ``DEPENDENCY_WAIT_ALREADY_RESOLVED``
+	line on stderr.
+	"""
+	now = now or _now()
+	result = _requeue_resolved_outcome(gh, repo, issue_number, kind, target_repo, number, phase, now)
+	status = result["status"]
+	if status in ("resumed", "reclarified"):
+		_already_resolved_log(issue_number, phase, result["target"], "resumed", command=result["command"])
+	elif status == "repeat":
+		_already_resolved_log(issue_number, phase, result["target"], "blocked", "already_resolved_repeat", result["detail"])
+	else:
+		_already_resolved_log(issue_number, phase, result["target"], "blocked", status, result["detail"])
+	return result
+
+
+def _requeue_resolved_command(args: argparse.Namespace, github_factory: Callable[[str], Any]) -> dict[str, Any]:
+	if not REPO_RE.match(args.repo or "") or not re.fullmatch(r"[1-9][0-9]{0,9}", args.issue_number or "") \
+		or not re.fullmatch(r"[1-9][0-9]{0,9}", args.number or "") or not REPO_RE.match(args.target_repo or ""):
+		_already_resolved_log(args.issue_number or "-", args.phase, "-", "blocked", "invalid_args")
+		return {"status": "invalid_args", "target": "-", "command": ""}
+	# resume() logs failures with _log (stdout): keep stdout to the one JSON line.
+	with contextlib.redirect_stdout(sys.stderr):
+		outcome = requeue_resolved(
+			github_factory(args.repo), args.repo, int(args.issue_number), args.kind, args.target_repo, int(args.number), args.phase,
+		)
+	return {"status": outcome["status"], "target": outcome["target"], "command": outcome["command"]}
 
 
 # ---------------------------------------------------------------------------
@@ -1906,6 +2309,14 @@ def scan(gh: Any, repo: str, now: dt.datetime | None = None) -> dict[str, int]:
 				and target_node.get("state") == "CLOSED":
 				# Closed as completed, ai:merged not added yet: the settle window holds the wait (#10924).
 				fix_detail = "merged_label_settle"
+			if decision in ("waiting", "escalate"):
+				# Issue #11514: a review-unreachable follow-up that keeps its own
+				# PR blocked can never see that PR merge; route it to the PR's
+				# head branch once instead of waiting or escalating.
+				route_detail = route_unreachable_followup(gh, issue, login, wait, target_node, repo, now)
+				if route_detail is None:
+					continue
+				fix_detail = fix_detail or route_detail
 		if decision in ("waiting", "invalid_marker", "read_failed"):
 			_log(issue.number, target, decision, fix_detail)
 			continue
@@ -1965,6 +2376,13 @@ def main(argv: list[str] | None = None, github_factory: Callable[[str], Any] = G
 	park_parser.add_argument("--number", required=True)
 	park_parser.add_argument("--phase", required=True, choices=PARK_PHASES)
 	park_parser.add_argument("--run-url", default="")
+	requeue_parser = sub.add_parser("requeue-resolved")
+	requeue_parser.add_argument("--repo", required=True)
+	requeue_parser.add_argument("--issue-number", required=True)
+	requeue_parser.add_argument("--kind", required=True, choices=WAIT_KINDS)
+	requeue_parser.add_argument("--target-repo", required=True)
+	requeue_parser.add_argument("--number", required=True)
+	requeue_parser.add_argument("--phase", required=True, choices=PARK_PHASES)
 	park_fix_parser = sub.add_parser("park-release-fix")
 	park_fix_parser.add_argument("--repo", required=True)
 	park_fix_parser.add_argument("--issue-number", required=True)
@@ -1973,27 +2391,35 @@ def main(argv: list[str] | None = None, github_factory: Callable[[str], Any] = G
 	park_fix_parser.add_argument("--failed-phase", required=True, choices=HEAL_PARK_PHASES)
 	park_fix_parser.add_argument("--run-ids", default="")
 	argv_list = list(sys.argv[1:] if argv is None else argv)
-	json_command = bool(argv_list) and argv_list[0] in ("parse-waiting", "park", "park-release-fix")
+	json_command = bool(argv_list) and argv_list[0] in ("parse-waiting", "park", "park-release-fix", "requeue-resolved")
 	try:
 		args = parser.parse_args(argv_list)
 	except SystemExit:
 		if json_command:
 			# One JSON line on stdout is the contract the workflows parse.
 			print(json.dumps({"status": "error"}), flush=True)
-			_park_log("parse" if argv_list[0] == "parse-waiting" else "park", "-", "-", "-", "error", "bad_arguments")
+			if argv_list[0] == "requeue-resolved":
+				_already_resolved_log("-", "-", "-", "blocked", "error", "bad_arguments")
+			else:
+				_park_log("parse" if argv_list[0] == "parse-waiting" else "park", "-", "-", "-", "error", "bad_arguments")
 			return 0
 		print(f"{LOG_PREFIX} op=scan outcome=skip reason=bad_arguments", flush=True)
 		return 0
-	if args.command in ("parse-waiting", "park", "park-release-fix"):
+	if args.command in ("parse-waiting", "park", "park-release-fix", "requeue-resolved"):
 		try:
 			if args.command == "parse-waiting":
 				result = _parse_waiting_command(args)
+			elif args.command == "requeue-resolved":
+				result = _requeue_resolved_command(args, github_factory)
 			elif args.command == "park-release-fix":
 				result = _park_release_fix_command(args, github_factory)
 			else:
 				result = _park_command(args, github_factory)
 		except Exception as exc:  # noqa: BLE001 - fail-open: the caller takes the BLOCKED path
-			_park_log("parse" if args.command == "parse-waiting" else "park", "-", "-", "-", "error", type(exc).__name__)
+			if args.command == "requeue-resolved":
+				_already_resolved_log("-", "-", "-", "blocked", "error", type(exc).__name__)
+			else:
+				_park_log("parse" if args.command == "parse-waiting" else "park", "-", "-", "-", "error", type(exc).__name__)
 			result = {"status": "error"}
 		print(json.dumps(result, separators=(",", ":")), flush=True)
 		return 0
