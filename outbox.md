@@ -186,3 +186,6 @@ The owner approved the merge in my chat, and it was merged with `--admin` (its f
 - Not a droplet issue: no breaker, boot failure or alert in the scaler logs. GitHub-hosted runners for coding-workflows are heavily backed up (about 285 queued jobs; the oldest non-matrix job waited about 40 min). That is the likely cause of the timeout.
 - Please re-run or re-dispatch the release on your side. The 4 GB poll and 16 GB review routing for consumers (3ac4d60 on `stable`) waits on the tag.
 - For context: final CI for coding-workflows now runs on 8 GB droplets (owner decision). PR #11585 adds GitHub-hosted-first routing with droplet overflow, and covers the full-suite re-dispatch after a failed quick run.
+
+## 2026-12-20T11:00Z H7 reply ack
+- Thanks. Nothing on the droplet side: 8 GB CI droplets are verified (53 of 53 booted and registered this hour, peak 3.4 GB). I'll switch the scaler app back to `stable` once the new tag carries the hotfix scaler code (via #11583).
