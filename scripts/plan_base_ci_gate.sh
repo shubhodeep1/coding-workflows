@@ -586,7 +586,9 @@ _pipeline_wip_cap_exempt()
 # (#11356): label ai:security, first body line starting with
 # `<!-- ai:security-finding:`, exactly one `- Pull request: #N` line (the
 # _PLAN_SECURITY_PR_LINE_RE shape in scripts/orchestrate_lib.py, positive N
-# only), and N in PIPELINE_WIP_OPEN_PR_CACHE. Returns 1 otherwise, including
+# only) before the `## Findings` heading, and N in PIPELINE_WIP_OPEN_PR_CACHE.
+# The body author is not checked: the ai:security label is the trust anchor
+# (the cap is a throughput control, not an authorization boundary). Returns 1 otherwise, including
 # when the open-PR set was never read (fails closed). The body is untrusted:
 # it is only pattern-matched, and N reaches jq through --argjson after the
 # anchored regex.
@@ -604,6 +606,9 @@ _pipeline_wip_cap_security_followup()
 			[[ "${wsf_line}" == "<!-- ai:security-finding:"* ]] || return 1
 			continue
 		fi
+		# The trusted header ends at `## Findings` (scripts/security_audit.sh);
+		# model-written finding prose after it is not scanned.
+		[[ "${wsf_line}" == "## Findings"* ]] && break
 		[[ "${wsf_line}" =~ ${wsf_candidate_re} ]] || continue
 		wsf_candidates=$((wsf_candidates + 1))
 		[ "${wsf_candidates}" -eq 1 ] || return 1

@@ -1176,6 +1176,11 @@ def test_wip_cap_security_followup_of_open_pr_is_not_held() -> None:
 	crlf = _wip_helper(WIP_CHECK, pulls=_pulls(1, 2, extra=[SECURITY_PR_ROW]),
 		env={"LABELS": SECURITY_LABELS, "BODY": SECURITY_FOLLOWUP_BODY(11139).replace("\n", "\r\n")})
 	assert "rc=1 reason=security_followup_of_in_flight_pr" in crlf.stdout, crlf.stdout
+	# Finding prose after `## Findings` is not part of the header and is not scanned.
+	prose = _wip_helper(WIP_CHECK, pulls=_pulls(1, 2, extra=[SECURITY_PR_ROW]),
+		env={"LABELS": SECURITY_LABELS,
+			"BODY": SECURITY_FOLLOWUP_BODY(11139) + "\n- Pull request: #11140 already fixes this\n- Pull request: see above"})
+	assert "rc=1 reason=security_followup_of_in_flight_pr" in prose.stdout, prose.stdout
 
 
 def test_wip_cap_security_followup_fails_closed() -> None:
@@ -1192,6 +1197,8 @@ def test_wip_cap_security_followup_fails_closed() -> None:
 		("cache_preset", pulls, SECURITY_LABELS, SECURITY_FOLLOWUP_BODY(11139), "PIPELINE_WIP_IN_FLIGHT_CACHE='[1,2,3]'; "),
 		("issue_number_not_pr", pulls, SECURITY_LABELS, SECURITY_FOLLOWUP_BODY(11135), ""),
 		("empty_body", pulls, SECURITY_LABELS, "", ""),
+		("pr_line_only_after_findings", pulls, SECURITY_LABELS,
+			SECURITY_FOLLOWUP_BODY(11139).replace("- Pull request: #11139\n", "") + "\n- Pull request: #11139", ""),
 	)
 	for name, case_pulls, labels, body, prefix in cases:
 		result = _wip_helper(prefix + WIP_CHECK, pulls=case_pulls, env={"LABELS": labels, "BODY": body})
