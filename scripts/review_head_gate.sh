@@ -876,7 +876,7 @@ review_head_gate_forward_merge_clean()
 	)" || true
 	read -r fm_outcome fm_detail <<< "${fm_result}"
 	if [ -z "${fm_outcome}" ]; then
-		fm_log fetch_failed "stage=unknown"
+		fm_log fetch_failed "stage=unknown secs=$(( SECONDS - fm_started ))"
 		return 1
 	fi
 	# Elapsed seconds of the fetch and merge-tree work, to tune the 120 s /
