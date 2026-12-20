@@ -26832,12 +26832,12 @@ def test_managed_stall_recovery_reconciles_merged_pr_with_stale_merge_train_labe
 	assert result["latest_state"]["waves"][0]["issues"][0]["status"] == "merged"
 	assert "reason=merge_train_queued pr=88" not in result["stdout"]
 	# Issue #11504: activation verify's `git fetch --quiet origin main` used
-	# to reach the sandbox's GitHub origin through the fake git and hang CI
-	# until the 180s kill. The fake now refuses it, and the verify step skips.
-	assert any("fetch" in call for call in result["git_network_blocked_calls"]), (
-		result["git_network_blocked_calls"]
-	)
-	assert "ACTIVATION_VERIFY mode=project item=192 outcome=skip reason=worktree_failed" in result["stdout"], (
+	# to reach the sandbox's GitHub origin and hang CI until the 180s kill.
+	# _make_poller_sandbox now leaves scripts/activation_verify.sh out, so the
+	# verify leg skips before any fetch. This fails if the fixture brings the
+	# script back; the fake git's network guard is covered by
+	# test_final_merge_conflict_sets_merge_conflict_status.
+	assert "ACTIVATION_VERIFY mode=project item=192 outcome=skip reason=support_missing" in result["stdout"], (
 		result["stdout"][-2000:]
 	)
 
