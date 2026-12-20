@@ -1,0 +1,16 @@
+{
+  "discovered_at": "2026-12-20T08:35:50Z",
+  "issue_number": null,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 004 as out-of-scope; anchor=README.md:6005-6020; cited_path=README.md; files_touched=.claude/commands/seed-repo.md, changelog.d/seed-repo-do-size-labels.md, workflow-templates/.claude/commands/seed-repo.md.",
+  "phase": "review_autofix",
+  "pr_number": 11567,
+  "record_id": "lesson_20261220083550_554541d108",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "README.md",
+    ".claude/commands/seed-repo.md",
+    "changelog.d/seed-repo-do-size-labels.md",
+    "workflow-templates/.claude/commands/seed-repo.md"
+  ]
+}
