@@ -3388,7 +3388,7 @@ _heal_superseded_fix_check()
 # arm exits before the branch-progress block below, so this fetches the same
 # compare/<failed_sha>...<branch> the open path reads (the open path's compare
 # never runs on this path, so no report makes it twice). Cheap gates first
-# (payload, scope recovery, verified-run file), so a report the check would
+# (payload, scope recovery, the payload's run in the verified-run file), so a report the check would
 # refuse without an API call makes no compare call either; the check itself
 # re-validates everything against the verified run.
 _heal_superseded_fix_escalate_check()
@@ -3397,6 +3397,11 @@ _heal_superseded_fix_escalate_check()
 	if [ "${SUPERSEDED_FIX_SKIP_ENABLED}" != "true" ] || [ "${SOURCE_KIND}" != "workflow_run" ] || [ "${SOURCE_REPO}" != "${SELF_REPO}" ] \
 		|| [ -z "${HEAD_SHA}" ] || [ -z "${PROVENANCE_DEFAULT_BRANCH:-}" ] || [ "${HEAD_BRANCH}" != "${PROVENANCE_DEFAULT_BRANCH}" ] \
 		|| [ "${HEAL_SCOPE_RECOVERY_ACTIVE:-false}" = "true" ] || [ -z "${PROVENANCE_RUNS:-}" ] || [ ! -s "${PROVENANCE_RUNS}" ]; then
+		return 0
+	fi
+	# PROVENANCE_RUNS is seeded with {} (never empty), so also require the
+	# payload's run in it, as _heal_superseded_fix_check does (no_verified_run).
+	if ! jq -e --arg id "$(jq -r '.run_refs[0].run_id // "" | tostring' "${PAYLOAD_FILE}" 2>/dev/null || true)" '.[$id] | objects' "${PROVENANCE_RUNS}" >/dev/null 2>&1; then
 		return 0
 	fi
 	PROGRESS_COMPARE_FILE="${RUNTIME_DIR}/branch_compare.json"
