@@ -491,7 +491,7 @@ ci_parity_check()
 	# floor goes in limits.d too (hosted runners give 65536), and root raises
 	# its own hard limit first (cloud-init starts with a low soft and hard one).
 	printf '%s soft nofile %s\n%s hard nofile %s\n' "${RUNNER_USER}" "${CI_PARITY_MIN_NOFILE}" "${RUNNER_USER}" "${CI_PARITY_MIN_NOFILE}" \
-		> /etc/security/limits.d/90-runner-nofile.conf 2> /dev/null || true
+		2> /dev/null > /etc/security/limits.d/90-runner-nofile.conf || true
 	[ "$(ulimit -n)" = "unlimited" ] || [ "$(ulimit -n)" -ge "${CI_PARITY_MIN_NOFILE}" ] 2> /dev/null \
 		|| ulimit -HSn "${CI_PARITY_MIN_NOFILE}" 2> /dev/null || ulimit -n "${CI_PARITY_MIN_NOFILE}" 2> /dev/null || true
 	nofile="$(runuser -u "${RUNNER_USER}" -- bash -c 'ulimit -n' 2> /dev/null || true)"

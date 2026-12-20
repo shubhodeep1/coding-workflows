@@ -138,6 +138,19 @@ CI_DROPLET_RE = re.compile(r"^do-runner-ci-([1-9][0-9]{0,19})-[0-9a-f]{1,32}$")
 CI_WORKFLOW_PATH = ".github/workflows/ci.yml"
 CI_WORKFLOW_FILE = "ci.yml"
 CI_RUN_TITLE_RE = re.compile(r"^CI \[pr:([1-9][0-9]{0,9})\]( \[delta\]| \[sync-quick\])?$")
+REVIEW_RUN_TITLE_RE = re.compile(r"^Internal: AI Review & Autofix \[pr:([1-9][0-9]{0,9})\]$")
+# The coding-workflows workflows whose runs may ask for a do-runner-ci label,
+# with the events each may come from. Every run is still validated against the
+# API (head repository and PR head both coding-workflows, attempt 1).
+#   final:  ci.yml final-CI dispatch (issue #11421)
+#   quick:  ci_pr_quick.yml per-push static checks of a same-repository PR
+#   review: internal-review.yml's review agent (codex-agent) of a same-repository PR
+CI_RUN_KINDS: dict[str, tuple[str, tuple[str, ...]]] = {
+	CI_WORKFLOW_PATH: ("final", ("workflow_dispatch",)),
+	".github/workflows/ci_pr_quick.yml": ("quick", ("pull_request",)),
+	".github/workflows/internal-review.yml": ("review", ("pull_request", "workflow_dispatch")),
+}
+CI_SCAN_WORKFLOW_FILES = tuple(path.rsplit("/", 1)[1] for path in CI_RUN_KINDS)
 # A rerouted run's failed-jobs re-run is retried (every PENDING_RERUN_RETRY_SECONDS)
 # for at most this long; the review sweep backstop finishes a later one.
 CI_REROUTE_MAX_SECONDS = 1800
@@ -156,6 +169,8 @@ CI_RUN_SUMMARY_QUIET_SECONDS = 900
 # or live droplets, and for CI_RUN_RESERVE_GAP_SECONDS after its last activity
 # (the gap between a run's waves).
 CI_RUN_RESERVED_JOBS = 44
+# Quick and review runs route one job each.
+CI_RUN_KIND_RESERVE = {"final": CI_RUN_RESERVED_JOBS, "quick": 1, "review": 1}
 CI_RUN_RESERVE_GAP_SECONDS = 300
 # CI droplet boot failures never feed the shared breaker (a CI-only image gap
 # such as a missing tool-cache Node must not stop the consumers' droplets).
@@ -172,6 +187,23 @@ def ci_label_run(labels: Any) -> int | None:
 		return None
 	match = CI_LABEL_RE.match(labels[0])
 	return int(match.group(1)) if match else None
+
+
+def ci_run_kind(run: dict[str, Any]) -> tuple[str, tuple[str, ...]] | None:
+	"""(kind, allowed events) for a run of a workflow that may use do-runner-ci labels."""
+	return CI_RUN_KINDS.get(str(run.get("path") or "").split("@", 1)[0])
+
+
+def ci_run_pr(run: dict[str, Any], kind: str) -> int | None:
+	"""The PR a run belongs to: from the run title of a dispatch, else the run's pull_requests."""
+	if run.get("event") == "workflow_dispatch":
+		title_re = CI_RUN_TITLE_RE if kind == "final" else REVIEW_RUN_TITLE_RE
+		match = title_re.match(str(run.get("display_title") or ""))
+		return int(match.group(1)) if match else None
+	pulls = run.get("pull_requests")
+	if isinstance(pulls, list) and pulls and isinstance(pulls[0], dict) and isinstance(pulls[0].get("number"), int):
+		return int(pulls[0]["number"])
+	return None
 
 
 def _epoch(value: Any) -> float | None:
@@ -1159,9 +1191,10 @@ class Scaler:
 	def _ci_run_problem(run: dict[str, Any], run_id: int, ci_repo: str) -> str:
 		if run.get("id") != run_id:
 			return "run_id_mismatch"
-		if str(run.get("path") or "").split("@", 1)[0] != CI_WORKFLOW_PATH:
+		kind = ci_run_kind(run)
+		if kind is None:
 			return "wrong_path"
-		if run.get("event") != "workflow_dispatch":
+		if run.get("event") not in kind[1]:
 			return "wrong_event"
 		if run.get("run_attempt") != 1:
 			return "rerun_attempt"
@@ -1169,8 +1202,8 @@ class Scaler:
 		head_name = head_repository.get("full_name") if isinstance(head_repository, dict) else None
 		if not isinstance(head_name, str) or head_name.lower() != ci_repo.lower():
 			return "head_repository"
-		if not isinstance(run.get("display_title"), str) or not CI_RUN_TITLE_RE.match(run["display_title"]):
-			return "not_final_ci"
+		if ci_run_pr(run, kind[0]) is None:
+			return "not_final_ci" if kind[0] == "final" else "no_pull"
 		if not isinstance(run.get("head_branch"), str) or not run["head_branch"]:
 			return "head_branch_missing"
 		return ""
@@ -1209,7 +1242,8 @@ class Scaler:
 		detail = self._ci_run_problem(run, run_id, self.ci_repo)
 		pr_number = None
 		if not detail:
-			pr_number = int(CI_RUN_TITLE_RE.match(run["display_title"]).group(1))
+			kind = ci_run_kind(run)[0]
+			pr_number = ci_run_pr(run, kind)
 			try:
 				pull = self.github.get_pull(self.ci_repo, pr_number)
 			except ApiError as exc:
@@ -1226,6 +1260,7 @@ class Scaler:
 			return "rejected"
 		state["verdict"] = "ok"
 		state["pr"] = pr_number
+		state["kind"] = kind
 		return "ok"
 
 	def _ci_reroute(self, run_id: int, reason: str, queued_jobs: int, now: float) -> None:
@@ -1285,10 +1320,10 @@ class Scaler:
 		state = self.ci_runs.get(run_id) or {}
 		pr_number = state.get("pr")
 		if not isinstance(pr_number, int):
-			match = CI_RUN_TITLE_RE.match(str(run.get("display_title") or ""))
-			if not match:
+			kind = ci_run_kind(run)
+			pr_number = ci_run_pr(run, kind[0]) if kind else None
+			if pr_number is None:
 				return "not_final_ci"
-			pr_number = int(match.group(1))
 		try:
 			pull = self.github.get_pull(repo, pr_number)
 		except ApiError:
@@ -1368,9 +1403,9 @@ class Scaler:
 		"""Rebuild CI demand from ci.yml's queued and in-progress runs (scan_max_runs each)."""
 		found: dict[int, dict[int, float]] = {}
 		complete = True
-		for status in ("queued", "in_progress"):
+		for status, workflow in [(status, workflow) for workflow in CI_SCAN_WORKFLOW_FILES for status in ("queued", "in_progress")]:
 			try:
-				runs = self.github.list_runs(self.ci_repo, status=status, per_page=self.config.scan_max_runs, workflow=CI_WORKFLOW_FILE)
+				runs = self.github.list_runs(self.ci_repo, status=status, per_page=self.config.scan_max_runs, workflow=workflow)
 			except ApiError as exc:
 				complete = False
 				self.log("scan_incomplete", repo=self.ci_repo, status_filter=status, http=exc.status)
@@ -1379,9 +1414,10 @@ class Scaler:
 				complete = False
 				self.log("scan_incomplete", repo=self.ci_repo, status_filter=status, reason="page_full")
 			for run in runs[: self.config.scan_max_runs]:
-				# Only a final-CI dispatch can ask for a do-runner-ci label (Q154 B).
-				if str(run.get("path") or "").split("@", 1)[0] != CI_WORKFLOW_PATH or run.get("run_attempt") != 1 \
-						or run.get("event") != "workflow_dispatch":
+				# Only an attempt-1 run of a CI_RUN_KINDS workflow, from one of
+				# its events, can ask for a do-runner-ci label (Q154 B).
+				kind = ci_run_kind(run)
+				if kind is None or run.get("run_attempt") != 1 or run.get("event") not in kind[1]:
 					continue
 				run_id = int(run.get("id") or 0)
 				try:
@@ -1442,7 +1478,8 @@ class Scaler:
 		capacity = max(0, self.config.max_droplets - live_total)
 		fallback = self.config.ci_queue_fallback_minutes * 60
 		outstanding = 0
-		reserve = min(CI_RUN_RESERVED_JOBS, ci_cap)
+		def reserve_of(state: dict[str, Any]) -> int:
+			return min(CI_RUN_KIND_RESERVE.get(str(state.get("kind")), CI_RUN_RESERVED_JOBS), ci_cap)
 		for run_id, jobs in sorted(queued.items(), key=lambda item: min(item[1].values())):
 			oldest = min(jobs.values())
 			overdue = now - oldest > fallback
@@ -1459,7 +1496,7 @@ class Scaler:
 				reason = ""
 				# Cap room the other admitted runs still hold for their later waves.
 				reserved = sum(
-					max(0, reserve - ci_live.get(other, 0)) for other, other_state in self.ci_runs.items()
+					max(0, reserve_of(other_state) - ci_live.get(other, 0)) for other, other_state in self.ci_runs.items()
 					if other != run_id and other_state.get("admitted") and not other_state.get("rerouted")
 					and (queued.get(other) or ci_live.get(other) or now - other_state.get("last_activity", 0.0) < CI_RUN_RESERVE_GAP_SECONDS)
 				)
@@ -1467,7 +1504,7 @@ class Scaler:
 					reason = "breaker_open"
 				elif self.ci_boot_failures >= CI_BOOT_FAILURE_LIMIT and now - self.ci_boot_failed_at < CI_BOOT_PAUSE_SECONDS:
 					reason = "ci_boot_failing"
-				elif ci_remaining - max(reserved, outstanding) < max(len(jobs), reserve):
+				elif ci_remaining - max(reserved, outstanding) < max(len(jobs), reserve_of(state)):
 					reason = "ci_cap"
 				if reason:
 					self._ci_reroute(run_id, reason, len(jobs), now)

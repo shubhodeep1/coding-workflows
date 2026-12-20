@@ -881,6 +881,43 @@ def test_repeated_ci_boot_failures_pause_ci_admission_then_allow_a_trial() -> No
 	assert h.outcomes("ci_admitted")
 
 
+QUICK_RUN = {"path": ".github/workflows/ci_pr_quick.yml", "event": "pull_request", "display_title": "Fix the thing", "pull_requests": [{"number": 42}]}
+REVIEW_RUN = {"path": ".github/workflows/internal-review.yml", "event": "workflow_dispatch", "display_title": "Internal: AI Review & Autofix [pr:42]"}
+
+
+@pytest.mark.parametrize("run_overrides", [QUICK_RUN, REVIEW_RUN, {**REVIEW_RUN, "event": "pull_request", "display_title": "Fix the thing", "pull_requests": [{"number": 42}]}])
+def test_quick_and_review_runs_of_a_same_repository_pr_are_admitted(run_overrides: dict) -> None:
+	h = _ci_harness(run_overrides)
+	_ci_queue(h, 1)
+	h.scaler.reconcile()
+	assert h.do.names() == ["do-runner-ci-900-00000001"]
+	assert h.outcomes("ci_admitted") == [{"run": CI_RUN, "pr": 42, "queued_jobs": 1}]
+
+
+@pytest.mark.parametrize(("run_overrides", "pull_overrides", "detail"), [
+	({**QUICK_RUN, "pull_requests": []}, None, "no_pull"),  # a fork PR's run lists no pull request
+	(QUICK_RUN, {"head": {"ref": "ai/issue-7", "sha": CI_SHA, "repo": {"full_name": "someone/coding-workflows"}}}, "fork_head"),
+	({**QUICK_RUN, "event": "workflow_dispatch"}, None, "wrong_event"),
+	({**REVIEW_RUN, "display_title": "Internal: AI Review & Autofix"}, None, "no_pull"),
+	({**QUICK_RUN, "path": ".github/workflows/other.yml"}, None, "wrong_path"),
+])
+def test_quick_and_review_runs_are_validated_like_final_ci(run_overrides: dict, pull_overrides: dict | None, detail: str) -> None:
+	h = _ci_harness(run_overrides, pull_overrides)
+	_ci_queue(h, 1)
+	h.scaler.reconcile()
+	assert h.do.names() == []
+	assert {"reason": "ci_job_rejected", "run": CI_RUN, "detail": detail} in h.outcomes("skipped")
+
+
+def test_a_quick_run_reserves_one_droplet_not_a_final_ci_wave() -> None:
+	# A CI cap of 2 has no room for a final CI's 44-droplet reservation, but
+	# fits a quick run's single job.
+	h = _ci_harness(QUICK_RUN, ci_max_droplets=2)
+	_ci_queue(h, 1)
+	h.scaler.reconcile()
+	assert h.outcomes("ci_admitted") and h.do.names() == ["do-runner-ci-900-00000001"]
+
+
 def test_ci_admission_reroutes_when_the_ci_cap_has_no_room() -> None:
 	h = _ci_harness(ci_max_droplets=1)
 	_ci_queue(h, 1, 2)
