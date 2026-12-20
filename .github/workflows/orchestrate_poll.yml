@@ -1279,6 +1279,8 @@ jobs:
           # Issue #10149: the stall judge lists the linked PR's review runs once and
           # holds escalate_human/close_and_reissue while one waits for a runner.
           STALL_JUDGE_LIVE_REVIEW_RUNS_ENABLED: ${{ vars.STALL_JUDGE_LIVE_REVIEW_RUNS_ENABLED || 'true' }}
+          STALL_FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED: ${{ vars.STALL_FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED || 'true' }}
+          FINAL_CI_SWEEP_BASE_SYNC_MAX: ${{ vars.FINAL_CI_SWEEP_BASE_SYNC_MAX || '3' }}
           SECURITY_AUDIT_TRACKER_PIPELINE_EXCLUDE_ENABLED: ${{ vars.SECURITY_AUDIT_TRACKER_PIPELINE_EXCLUDE_ENABLED || 'true' }}
           AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
           AI_COMMENT_JOB_TOKEN: ${{ github.token }}
@@ -1838,6 +1840,8 @@ jobs:
           # Issue #10149: the stall judge lists the linked PR's review runs once and
           # holds escalate_human/close_and_reissue while one waits for a runner.
           STALL_JUDGE_LIVE_REVIEW_RUNS_ENABLED: ${{ vars.STALL_JUDGE_LIVE_REVIEW_RUNS_ENABLED || 'true' }}
+          STALL_FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED: ${{ vars.STALL_FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED || 'true' }}
+          FINAL_CI_SWEEP_BASE_SYNC_MAX: ${{ vars.FINAL_CI_SWEEP_BASE_SYNC_MAX || '3' }}
           SECURITY_AUDIT_TRACKER_PIPELINE_EXCLUDE_ENABLED: ${{ vars.SECURITY_AUDIT_TRACKER_PIPELINE_EXCLUDE_ENABLED || 'true' }}
           AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
           AI_COMMENT_JOB_TOKEN: ${{ github.token }}
@@ -2225,6 +2229,8 @@ jobs:
           # Issue #10149: the stall judge lists the linked PR's review runs once and
           # holds escalate_human/close_and_reissue while one waits for a runner.
           STALL_JUDGE_LIVE_REVIEW_RUNS_ENABLED: ${{ vars.STALL_JUDGE_LIVE_REVIEW_RUNS_ENABLED || 'true' }}
+          STALL_FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED: ${{ vars.STALL_FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED || 'true' }}
+          FINAL_CI_SWEEP_BASE_SYNC_MAX: ${{ vars.FINAL_CI_SWEEP_BASE_SYNC_MAX || '3' }}
           SECURITY_AUDIT_TRACKER_PIPELINE_EXCLUDE_ENABLED: ${{ vars.SECURITY_AUDIT_TRACKER_PIPELINE_EXCLUDE_ENABLED || 'true' }}
           AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
           AI_COMMENT_JOB_TOKEN: ${{ github.token }}
@@ -2524,6 +2530,8 @@ jobs:
           # Issue #10149: the stall judge lists the linked PR's review runs once and
           # holds escalate_human/close_and_reissue while one waits for a runner.
           STALL_JUDGE_LIVE_REVIEW_RUNS_ENABLED: ${{ vars.STALL_JUDGE_LIVE_REVIEW_RUNS_ENABLED || 'true' }}
+          STALL_FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED: ${{ vars.STALL_FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED || 'true' }}
+          FINAL_CI_SWEEP_BASE_SYNC_MAX: ${{ vars.FINAL_CI_SWEEP_BASE_SYNC_MAX || '3' }}
           AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
           AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           STATIC_CONTEXT_AGENTS_MODE: ${{ vars.STATIC_CONTEXT_AGENTS_MODE || 'index' }}
@@ -2563,6 +2571,8 @@ jobs:
           # Issue #10149: the stall judge lists the linked PR's review runs once and
           # holds escalate_human/close_and_reissue while one waits for a runner.
           STALL_JUDGE_LIVE_REVIEW_RUNS_ENABLED: ${{ vars.STALL_JUDGE_LIVE_REVIEW_RUNS_ENABLED || 'true' }}
+          STALL_FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED: ${{ vars.STALL_FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED || 'true' }}
+          FINAL_CI_SWEEP_BASE_SYNC_MAX: ${{ vars.FINAL_CI_SWEEP_BASE_SYNC_MAX || '3' }}
           SECURITY_AUDIT_TRACKER_PIPELINE_EXCLUDE_ENABLED: ${{ vars.SECURITY_AUDIT_TRACKER_PIPELINE_EXCLUDE_ENABLED || 'true' }}
           AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
           AI_COMMENT_JOB_TOKEN: ${{ github.token }}
@@ -2667,6 +2677,8 @@ jobs:
           # Issue #10149: the stall judge lists the linked PR's review runs once and
           # holds escalate_human/close_and_reissue while one waits for a runner.
           STALL_JUDGE_LIVE_REVIEW_RUNS_ENABLED: ${{ vars.STALL_JUDGE_LIVE_REVIEW_RUNS_ENABLED || 'true' }}
+          STALL_FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED: ${{ vars.STALL_FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED || 'true' }}
+          FINAL_CI_SWEEP_BASE_SYNC_MAX: ${{ vars.FINAL_CI_SWEEP_BASE_SYNC_MAX || '3' }}
           AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
           AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           STATIC_CONTEXT_AGENTS_MODE: ${{ vars.STATIC_CONTEXT_AGENTS_MODE || 'index' }}
