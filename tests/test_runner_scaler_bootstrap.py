@@ -734,7 +734,7 @@ def _boot_main_script(tmp_path: Path, baked: bool, create_cache: bool, rootless:
 		f'RUNNER_USER="$(id -un)"; RUNNER_DIR="{runner_dir}"; TOOL_CACHE_DIR="{cache}"',
 		f'SELF_CHECK_COMMANDS=(); MIN_FREE_DISK_GB=0; JIT_CONFIG="{"A" * 120}"; RUN_LOG="{tmp_path}/run.log"; BOOT_LOG="{log}"',
 		f'CREATE_CACHE={1 if create_cache else 0}; BAKED={1 if baked else 0}',
-		"for stub in console boot_report shutdown poweroff sync systemctl useradd usermod chown chgrp chmod prune_preloaded_repos check_toolcache_python wait_for_docker gh python3 bake_fingerprint id docker; do eval \"${stub}() { return 0; }\"; done",
+		"for stub in console boot_report job_resources_report shutdown poweroff sync systemctl useradd usermod chown chgrp chmod prune_preloaded_repos check_toolcache_python wait_for_docker gh python3 bake_fingerprint id docker; do eval \"${stub}() { return 0; }\"; done",
 		"df() { printf 'Avail\\n50G\\n'; }",
 		'retry() { "$@"; }',
 		'install_packages() { echo "INSTALL packages" >> "${BOOT_LOG}"; }',
@@ -947,3 +947,64 @@ def test_verify_accepts_cloud_inits_empty_authorized_keys_and_is_readable() -> N
 	assert "[ ! -s /root/.ssh/authorized_keys ] || fail_boot bake_key_left" in verify
 	assert "[ ! -e /root/.ssh/authorized_keys ]" not in verify
 	assert verify.index('chage -d "$(date +%F)" root') < verify.index("fail_boot()")
+
+
+def test_a_cancelled_jobs_unuploaded_log_pages_are_reported_before_power_off() -> None:
+	main = TEXT[TEXT.index("main()"):]
+	report = main.index("boot_report runner_exited job_log_unuploaded")
+	assert main.index('boot_report runner_exited "runner_exit_${rc}"') < report < main.index("shutdown -h now")
+	assert '"${RUNNER_DIR}"/_diag/pages/*.log' in main and "oom-kill" in main and "cat /tmp/runner-ps.log" in main
+	# The process snapshot runs beside the job, masks credentials and stops with it.
+	assert main.index('ps -u "${RUNNER_USER}" -o pid,etimes') < main.index("exec ./run.sh") < main.index('kill "${ps_watch}"')
+	assert "--jitconfig <redacted>" in main and "{32,}/<redacted>/g" in main
+
+
+def test_each_job_reports_its_memory_and_cpu_for_droplet_sizing() -> None:
+	main = TEXT[TEXT.index("main()"):]
+	assert main.index("/tmp/runner-usage.log") < main.index("exec ./run.sh") < main.index('kill "${ps_watch}" "${usage_watch}"')
+	# The samplers hold no stdout or stderr of the boot script, and their sleeps die with them.
+	assert "done ) > /dev/null 2>&1 &" in main and "done >> /tmp/runner-usage.log ) 2> /dev/null &" in main
+	assert main.index('pkill -P "${usage_watch}"') < main.index('kill "${ps_watch}" "${usage_watch}"')
+	assert main.index('boot_report runner_exited "runner_exit_${rc}"') < main.index("job_resources_report ||") < main.index("shutdown -h now")
+	report = TEXT[TEXT.index("job_resources_report()"):TEXT.index("main()")]
+	assert "Running job: " in report and "boot_report runner_exited job_resources" in report
+	assert "asort(" not in report.replace("no asort()", "")  # Ubuntu's awk is mawk
+
+
+def test_size_labels_parse_and_reject_bad_entries() -> None:
+	lines: list[tuple[str, dict]] = []
+	config = from_env(
+		{"RUNNER_SCALER_SIZE_LABELS": "do-runner-4gb=s-2vcpu-4gb, do-runner-16gb=s-8vcpu-16gb,other-4gb=s-2vcpu-4gb,do-runner-ci-1=s-1vcpu-1gb,do-runner-4gb=s-1vcpu-2gb,do-runner-x=Bad_Size"},
+		lambda outcome, **fields: lines.append((outcome, fields)),
+	)
+	assert config.size_labels == (("do-runner-4gb", "s-2vcpu-4gb"), ("do-runner-16gb", "s-8vcpu-16gb"))
+	skipped = [fields["entry"] for outcome, fields in lines if outcome == "config_invalid" and fields["key"] == "RUNNER_SCALER_SIZE_LABELS"]
+	assert skipped == ["other-4gb=s-2vcpu-4gb", "do-runner-ci-1=s-1vcpu-1gb", "do-runner-4gb=s-1vcpu-2gb", "do-runner-x=Bad_Size"]
+	assert from_env({}).size_labels == ()
+
+
+def test_rebake_bakes_on_the_bake_size_when_the_app_sets_one() -> None:
+	rebake = (Path(__file__).resolve().parents[1] / "tools/runner_scaler/bootstrap/rebake.sh").read_text(encoding="utf-8")
+	main = rebake[rebake.index("main()"):]
+	assert main.index("spec_field RUNNER_SCALER_BAKE_SIZE") < main.index('SIZE="${bake_size:-${SIZE}}"') < main.index('log "ref=${ref}')
+
+
+def test_env_gap_counts_size_label_jobs_as_droplet_jobs() -> None:
+	gap = _env_gap()
+	assert gap.is_droplet({"labels": ["do-runner"]}) and gap.is_droplet({"labels": ["do-runner-4gb"]}) and gap.is_droplet({"labels": ["do-runner-16gb"]})
+	assert not gap.is_droplet({"labels": ["do-runner-ci-123"]}) and not gap.is_droplet({"labels": ["ubuntu-latest"]}) and not gap.is_droplet({})
+
+
+def test_the_job_tail_report_keeps_the_kernel_memory_and_page_lines_in_its_4000_bytes() -> None:
+	main = TEXT[TEXT.index("main()"):]
+	block = main[main.index('if [ -n "${job_pages}" ]; then'):main.index("boot_report runner_exited job_log_unuploaded")]
+	# The capped snapshot comes first, so boot_report's last-4000-byte cut keeps the rest.
+	assert "cat /tmp/runner-ps.log 2> /dev/null | head -c 1200" in block
+	assert block.index("head -c 1200") < block.index("dmesg") < block.index("free -m") < block.index('tail -n 8 "${job_pages}"')
+	# The token mask runs before the 160-column cut.
+	assert main.index("s/[A-Za-z0-9+") < main.index("| cut -c1-160")
+	# Byte caps hold the budget whatever `cut -c` counts, and keep the newest bytes.
+	assert "| cut -c1-200 | tail -c 1005" in block and 'tail -n 8 "${job_pages}" | cut -c1-200 | tail -c 1608' in block
+	assert "head -c 1005" not in block and "head -c 1608" not in block
+	# The 1200-byte cap keeps the top CPU users and the youngest runner processes.
+	assert main.index("--sort=-pcpu | head -n 5") < main.index("--sort=etimes | head -n 18")

@@ -98,6 +98,29 @@
 #     residual risk (sync and resolver content in files the PR does not
 #     touch is not tested together with the PR) is recorded in D10; set the
 #     switch to false to roll back.
+#   - after every outcome that tests a tree other than the dispatched head
+#     (fresh, refreshed, merged_locally, stale_accepted, and the fail-open
+#     skipped exits base_ref_unreadable, tip_unreadable and fetch_unavailable,
+#     which still test the checked-out merge ref; base=unknown when the base
+#     branch is unreadable),
+#     `ci_final_merge_ref_definition_check` (switch
+#     CI_FINAL_MERGE_REF_STALE_DEFINITION_ENABLED, default true; issue #11554)
+#     compares the blob of the dispatched workflow file (the path from
+#     GITHUB_WORKFLOW_REF, validated; else .github/workflows/ci.yml) at the
+#     head with the blob in the tested tree. GitHub runs the head's copy of
+#     the workflow while the tree carries the base's scripts, so when the
+#     blobs differ (in a clean merge only a base-side change can make them
+#     differ; a file the tested tree lacks counts as different) the job logs
+#     `outcome=stale_workflow_definition reason=base_side_changed` with
+#     `tested_outcome=`, `workflow=`, `head_blob=`, `tested_blob=`, prints
+#     `::error::` and exits 1 before any test runs (PRs #11471 and #11472:
+#     inline cases in the head's ci.yml against main's release_ci_gate.sh).
+#     No API call; one depth-1 `git fetch` of GITHUB_SHA only when the head's
+#     commit is not local (a depth-1 merge-ref checkout). A head commit that
+#     stays unreadable fails open (one plain line, the outcome kept); equal
+#     blobs leave the outcome line unchanged. The poller's stall path
+#     (STALL_FINAL_CI_STALE_WORKFLOW_SYNC in scripts/orchestrate_poll_process.sh)
+#     updates such a branch from its base.
 # Fail-open: not a final-CI run, the switch off, an unreadable base branch,
 # tip or commit, a merge ref that could not be re-fetched at all and no other
 # fetch of this step worked (e.g. a private repository and a checkout without
@@ -124,6 +147,8 @@
 # CI_FINAL_MERGE_REF_FRESH_ENABLED (default true; true/1/yes/on), the refresh
 # knobs above, CI_FINAL_MERGE_REF_MERGE_DEPTH (default 200),
 # CI_FINAL_MERGE_REF_SYNC_ONLY_ACCEPT_ENABLED (default true; true/1/yes/on),
+# CI_FINAL_MERGE_REF_STALE_DEFINITION_ENABLED (default true; true/1/yes/on),
+# GITHUB_WORKFLOW_REF (optional; the workflow file compared),
 # GITHUB_STEP_SUMMARY (optional; one line on a stale_accepted exit).
 # API budget (§15): one `GET pulls/<n>` for the base branch name (the job's
 # shallow-checkout step reads the same PR later for its own exports; the
@@ -144,7 +169,10 @@
 # refused authenticated read is retried once without credentials over curl
 # (`ci_final_merge_ref_api`), so a refused read costs two requests: the 32
 # reads are at most 64 HTTP requests when every authenticated read is refused.
-# Log: `CI_FINAL_MERGE_REF pr=<n> head=<sha> outcome=fresh|refreshed|merged_locally|stale|stale_accepted|conflict|skipped reason=<token> [base=<ref>] [tested_base=<sha>] [tip=<sha>] [attempt=<n>] [merge=<sha>] [tree=<sha>] [commits=<k>] [files=<m>] [pin=<sha>|pin=none pin_reason=<token>] [detail=<token>]` (`stale_accepted` has reason `sync_only_no_overlap`).
+# Log: `CI_FINAL_MERGE_REF pr=<n> head=<sha> outcome=fresh|refreshed|merged_locally|stale|stale_accepted|stale_workflow_definition|conflict|skipped reason=<token> [base=<ref>] [tested_base=<sha>] [tip=<sha>] [attempt=<n>] [merge=<sha>] [tree=<sha>] [commits=<k>] [files=<m>] [pin=<sha>|pin=none pin_reason=<token>] [detail=<token>]` (`stale_accepted` has reason `sync_only_no_overlap`;
+# `stale_workflow_definition` has reason `base_side_changed` and the keys
+# `base= tested_base= tested_outcome=fresh|refreshed|merged_locally|stale_accepted|skipped workflow= head_blob= tested_blob=<sha|none>`
+# plus the pin note, and follows the tested outcome's own line).
 
 set -uo pipefail
 
@@ -323,6 +351,51 @@ ci_final_merge_ref_merge_locally()
 		echo "CI_FINAL_MERGE_REF_LOCAL_MERGE=${local_commit}" >> "${GITHUB_ENV}"
 	fi
 	return 0
+}
+
+# `ci_final_merge_ref_definition_check <outcome> <base ref> <tested base>
+# <pin note>` (issue #11554): run after a success line whose tree is not the
+# dispatched head. Returns 1 (after `::error::` and the
+# stale_workflow_definition line) when the tested tree's copy of the
+# dispatched workflow file differs from the head's; 0 otherwise, including
+# the switch off and an unreadable head commit (fail-open).
+ci_final_merge_ref_definition_check()
+{
+	local def_outcome="$1" def_base_ref="$2" def_tested_base="$3" def_pin_note="$4"
+	local def_switch="" def_path=".github/workflows/ci.yml" def_head_blob="" def_tested_blob="" def_base_hint="${def_base_ref}"
+	# The base_ref_unreadable exit passes `unknown`: name no such branch.
+	[ "${def_base_ref}" = "unknown" ] && def_base_hint="its base branch"
+	def_switch="$(printf '%s' "${CI_FINAL_MERGE_REF_STALE_DEFINITION_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')"
+	case "${def_switch}" in
+		true|1|yes|on) ;;
+		*) return 0 ;;
+	esac
+	# Only a validated path under .github/workflows/ is used in a rev-parse.
+	if [[ "${GITHUB_WORKFLOW_REF:-}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/(\.github/workflows/[A-Za-z0-9._-]+\.ya?ml)@ ]]; then
+		def_path="${BASH_REMATCH[1]}"
+	fi
+	# The fresh and refreshed paths test a depth-1 merge-ref checkout that
+	# may not hold the head commit itself: fetch it once (same origin, no
+	# hooks, objects only).
+	if ! git cat-file -e "${GITHUB_SHA}^{commit}" 2>/dev/null; then
+		git -c core.hooksPath=/dev/null fetch --no-tags --quiet --depth=1 origin "${GITHUB_SHA}" >/dev/null 2>&1 || true
+	fi
+	if ! git cat-file -e "${GITHUB_SHA}^{commit}" 2>/dev/null; then
+		echo "CI_FINAL_MERGE_REF: could not read the head's ${def_path}; workflow definition not compared."
+		return 0
+	fi
+	# An empty value is a file the tree lacks (none at the head means the
+	# dispatched workflow came from elsewhere; equal when both lack it).
+	def_head_blob="$(git rev-parse --verify --quiet "${GITHUB_SHA}:${def_path}" 2>/dev/null || true)"
+	def_tested_blob="$(git rev-parse --verify --quiet "HEAD:${def_path}" 2>/dev/null || true)"
+	[[ "${def_head_blob}" =~ ^[0-9a-f]{40}$ ]] || def_head_blob=""
+	[[ "${def_tested_blob}" =~ ^[0-9a-f]{40}$ ]] || def_tested_blob=""
+	if [ "${def_head_blob}" = "${def_tested_blob}" ]; then
+		return 0
+	fi
+	echo "::error::CI_FINAL_MERGE_REF: this final CI run uses the PR head's ${def_path} (${def_head_blob:-none}), but the tree it tests carries the base's newer copy (${def_tested_blob:-none}). The steps would test the base's scripts against old expectations, so the job stops here; this is not a defect in the PR. Updating the branch from ${def_base_hint} fixes it."
+	ci_final_merge_ref_log stale_workflow_definition base_side_changed "base=${def_base_ref} tested_base=${def_tested_base} tested_outcome=${def_outcome} workflow=${def_path} head_blob=${def_head_blob:-none} tested_blob=${def_tested_blob:-none} ${def_pin_note}"
+	return 1
 }
 
 # `ci_final_merge_ref_default_branch` prints the short name of origin's
@@ -582,12 +655,14 @@ ci_final_merge_ref_main()
 	if ! [[ "${base_ref}" =~ ^[A-Za-z0-9._/-]+$ ]] || [[ "${base_ref}" == *..* ]] || [[ "${base_ref}" == -* ]]; then
 		echo "::warning::CI_FINAL_MERGE_REF: could not read the base branch of PR #${FINAL_CI_PR_NUMBER}; testing the checked-out merge ref unverified."
 		ci_final_merge_ref_log skipped base_ref_unreadable "tested_base=${first}"
+		ci_final_merge_ref_definition_check skipped unknown "${first}" "" || return 1
 		return 0
 	fi
 	tip="$(ci_final_merge_ref_tip "${base_ref}")"
 	if ! [[ "${tip}" =~ ^[0-9a-f]{40}$ ]]; then
 		echo "::warning::CI_FINAL_MERGE_REF: could not read the tip of ${base_ref}; testing the checked-out merge ref unverified."
 		ci_final_merge_ref_log skipped tip_unreadable "base=${base_ref} tested_base=${first}"
+		ci_final_merge_ref_definition_check skipped "${base_ref}" "${first}" "" || return 1
 		return 0
 	fi
 	ci_final_merge_ref_compute_pin "${base_ref}" "${tip}" "${merge_depth}"
@@ -603,8 +678,10 @@ ci_final_merge_ref_main()
 		head_tree="$(git rev-parse 'HEAD^{tree}' 2>/dev/null || echo none)"
 		if [ "${first}" = "${tip}" ]; then
 			ci_final_merge_ref_log fresh base_tip "base=${base_ref} tested_base=${first} tree=${head_tree} ${pin_note}"
+			ci_final_merge_ref_definition_check fresh "${base_ref}" "${first}" "${pin_note}" || return 1
 		else
 			ci_final_merge_ref_log fresh pinned_base "base=${base_ref} tested_base=${first} tip=${tip} tree=${head_tree} ${pin_note}"
+			ci_final_merge_ref_definition_check fresh "${base_ref}" "${first}" "${pin_note}" || return 1
 		fi
 		return 0
 	fi
@@ -665,6 +742,7 @@ ci_final_merge_ref_main()
 				if git checkout --quiet --detach --force "refs/remotes/pull/${FINAL_CI_PR_NUMBER}/merge"; then
 					head_tree="$(git rev-parse 'HEAD^{tree}' 2>/dev/null || echo none)"
 					ci_final_merge_ref_log refreshed base_tip "base=${base_ref} tested_base=${first} attempt=${attempt} tree=${head_tree} ${pin_note}"
+					ci_final_merge_ref_definition_check refreshed "${base_ref}" "${first}" "${pin_note}" || return 1
 					return 0
 				fi
 				echo "::warning::CI_FINAL_MERGE_REF: could not check out the refreshed merge ref; retrying."
@@ -677,6 +755,7 @@ ci_final_merge_ref_main()
 			# may pass.
 			echo "::warning::CI_FINAL_MERGE_REF: refs/pull/${FINAL_CI_PR_NUMBER}/merge merges into ${first}, not the tip ${tip:-unknown} of ${base_ref}, and could not be re-fetched; testing the checked-out merge ref."
 			ci_final_merge_ref_log skipped fetch_unavailable "base=${base_ref} tested_base=${first} tip=${tip:-none}"
+			ci_final_merge_ref_definition_check skipped "${base_ref}" "${first}" "" || return 1
 			return 0
 		fi
 		# Without a pin, merge into the newest tip read (the attempts re-read it).
@@ -693,6 +772,7 @@ ci_final_merge_ref_main()
 	ci_final_merge_ref_merge_locally "${merge_into}" "${merge_depth}" || local_rc=$?
 	if [ "${local_rc}" -eq 0 ]; then
 		ci_final_merge_ref_log merged_locally "${merge_reason}" "base=${base_ref} tested_base=${merge_into} tip=${tip:-none} merge=${CI_FINAL_MERGE_REF_LOCAL_COMMIT} tree=${CI_FINAL_MERGE_REF_LOCAL_TREE} ${pin_note}"
+		ci_final_merge_ref_definition_check merged_locally "${base_ref}" "${merge_into}" "${pin_note}" || return 1
 		return 0
 	fi
 	if [ "${local_rc}" -eq 1 ]; then
@@ -703,6 +783,7 @@ ci_final_merge_ref_main()
 	if [ "${CI_FINAL_MERGE_REF_LOCAL_REASON}" = "merge_fetch_failed" ] && [ "${CI_FINAL_MERGE_REF_FETCHED}" != "true" ]; then
 		echo "::warning::CI_FINAL_MERGE_REF: refs/pull/${FINAL_CI_PR_NUMBER}/merge merges into ${first}, not ${merge_into}, and nothing could be fetched; testing the checked-out merge ref."
 		ci_final_merge_ref_log skipped fetch_unavailable "base=${base_ref} tested_base=${first} tip=${tip:-none}"
+		ci_final_merge_ref_definition_check skipped "${base_ref}" "${first}" "" || return 1
 		return 0
 	fi
 	sync_only_switch="$(printf '%s' "${CI_FINAL_MERGE_REF_SYNC_ONLY_ACCEPT_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')"
@@ -711,6 +792,7 @@ ci_final_merge_ref_main()
 			if ci_final_merge_ref_sync_only "${sync_only_tested_base}" "${tip:-}" "${base_ref}" "${sync_only_pr_changed_files}" "${sync_only_checked_out}"; then
 				echo "CI_FINAL_MERGE_REF: refs/pull/${FINAL_CI_PR_NUMBER}/merge is stale, but ${base_ref} moved from ${sync_only_tested_base} to ${CI_FINAL_MERGE_REF_SYNC_ONLY_TIP} only by syncs of the default branch and [ai-merge-resolve] commits that touch none of the PR's files; testing the checked-out merge."
 				ci_final_merge_ref_log stale_accepted sync_only_no_overlap "base=${base_ref} tested_base=${sync_only_tested_base} tip=${CI_FINAL_MERGE_REF_SYNC_ONLY_TIP} commits=${CI_FINAL_MERGE_REF_SYNC_ONLY_COMMITS} files=${CI_FINAL_MERGE_REF_SYNC_ONLY_FILES} ${pin_note}"
+				ci_final_merge_ref_definition_check stale_accepted "${base_ref}" "${sync_only_tested_base}" "${pin_note}" || return 1
 				if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
 					echo "Final CI tested base \`${sync_only_tested_base}\` of \`${base_ref}\`: the ${CI_FINAL_MERGE_REF_SYNC_ONLY_COMMITS} sync commit(s) up to \`${CI_FINAL_MERGE_REF_SYNC_ONLY_TIP}\` touch none of the PR's files (CI_FINAL_MERGE_REF outcome=stale_accepted)." >> "${GITHUB_STEP_SUMMARY}" 2>/dev/null || true
 				fi
