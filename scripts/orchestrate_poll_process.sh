@@ -20262,7 +20262,7 @@ get_last_validation_run_info() {
   [ -n "${attribution_summary}" ] || attribution_summary="tracking=${attribution_tracking} summary=unavailable"
   echo "VALIDATION_RUN_ATTRIBUTION ${attribution_summary}" >&2
   if [ -z "${selected_run}" ] || [ "${selected_run}" = "null" ] || [ "${selected_run}" = "{}" ]; then
-    echo '{"run_id":"","run_attempt":0,"conclusion":"","raw_status":"","run_url":"","run_timestamp":"","head_branch":"","runner_lost":false,"runner_lost_job_id":"","runner_lost_job_minutes":0}'
+    echo '{"run_id":"","run_attempt":0,"conclusion":"","raw_status":"","run_url":"","run_timestamp":"","head_branch":"","validate_job_id":"","stopped_step":"","runner_lost":false,"runner_lost_job_id":"","runner_lost_job_minutes":0}'
     return 0
   fi
 
@@ -20371,7 +20371,7 @@ get_last_validation_run_info() {
         validate_job_id: $validate_job_id,
         stopped_step: $stopped_step
       } + $runner_lost_info
-    ' 2>/dev/null || echo '{"run_id":"","run_attempt":0,"conclusion":"","raw_status":"","run_url":"","run_timestamp":"","head_branch":"","runner_lost":false,"runner_lost_job_id":"","runner_lost_job_minutes":0}'
+    ' 2>/dev/null || echo '{"run_id":"","run_attempt":0,"conclusion":"","raw_status":"","run_url":"","run_timestamp":"","head_branch":"","validate_job_id":"","stopped_step":"","runner_lost":false,"runner_lost_job_id":"","runner_lost_job_minutes":0}'
 }
 
 # Return the conclusion of the most recent *completed* validation workflow run
@@ -20756,7 +20756,15 @@ The \`runner_lost\` hold stays in place and the poller keeps sending one probe r
     # Issue #11536: name the phase of a run that ended without a verdict
     # (cancelled at the job limit, or stopped at the step deadline) once per
     # run, before the dispatch cap below decides. Fail-open.
-    report_validation_no_verdict_run || true
+    # Issue #11510: skip a run already recorded as lost for this cycle (its
+    # back-off has passed). The cap below leaves it out, and a lost runner
+    # left no job log to read, so the reporter's comment would be wrong.
+    if [ "${vrl_run_lost}" = "true" ] && [[ "${vrl_run_id}" =~ ^[0-9]+$ ]] \
+      && printf '%s' "${vrl_state_json}" | jq -e --arg id "${vrl_run_id}" 'any(.ids[]; . == $id)' >/dev/null 2>&1; then
+      :
+    else
+      report_validation_no_verdict_run || true
+    fi
 
     # Every earlier run of this cycle finished without a verdict label (the
     # caller handles ai:validated / ai:validation-failed and a successful
