@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .claude/commands/seed-repo.md:26 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The step 6(c) part 4 gate treats any rejected `RUNNER_SCALER_SIZE_LABELS` entry starting with `<label>=` as proof the label is not served, but tools/runner_scaler/runner_scaler/config.py:249 also rejects a repeated label while keeping its first mapping, so a duplicated served label is reported `not served` and its size variable stays unset. The same text is in workflow-templates/.claude/commands/seed-repo.md line 26.\n  WHY: It fails safe, because the job stays on base `do-runner` and only the reported status and size routing are wrong. All four reviewers rated it NIT, which is mapped here to low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- .claude/commands/seed-repo.md:26 (identical text in workflow-templates/.claude/commands/seed-repo.md) | severity=NIT | confidence=4\n  PROBLEM: The gate treats a rejected entry for a label as proof the label is not served, but config.py `_size_labels` line 249 rejects a repeated label while the first mapping stays in `pairs`. Line 250 logs a matching `entry=` line, so `PIPELINE_RUNS_ON_POLL` or `PIPELINE_RUNS_ON_REVIEW_AGENT` stays unset and the report says `not served`.\n  WHY: It fails safe, because the job stays on base `do-runner`. Only the onboarding status is wrong and the size routing is not applied.\n- HARDENING_SUGGESTIONS: after \"so a line for another entry does not block it\", add a clause saying a rejected repeat of a label the spec already maps earlier does not block it. This is 1 line per copy (2 total). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- .claude/commands/seed-repo.md (twin workflow-templates/.claude/commands/seed-repo.md has the same text), step 6(c) part 4 | severity=NIT | confidence=5\n  PROBLEM: config.py line 249 rejects a repeated label and keeps the first mapping, and the gate reads that `config_invalid` line as \"label not served\".\n  WHY: If the spec lists `do-runner-4gb` twice, the command leaves `PIPELINE_RUNS_ON_POLL` unset and reports `not served` although the scaler serves the label. It fails safe, and only the reported status is wrong.\n- HARDENING_SUGGESTIONS: add a clause saying a `config_invalid` line for a repeated label does not block it when the spec's first entry for that label is valid. This is 1 line per file. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .claude/commands/seed-repo.md:26 (also workflow-templates/.claude/commands/seed-repo.md) | severity=NIT | confidence=5\n  PROBLEM: The gate treats any rejected `RUNNER_SCALER_SIZE_LABELS` entry starting with a label as evidence the label is not served, but the scaler rejects a duplicate and retains its first valid mapping (`tools/runner_scaler/runner_scaler/config.py:249-255`).\n  WHY: With a valid mapping followed by a duplicate, the command leaves that label's size variable unset and reports `not served`, even though the scaler serves it.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .claude/commands/seed-repo.md:26 (same text in workflow-templates/.claude/commands/seed-repo.md line 26) | severity=NIT | confidence=5\n  PROBLEM: The gate blocks a size variable whenever the redeploy logged any `config_invalid` line whose `entry=` starts with `<label>=`. `tools/runner_scaler/runner_scaler/config.py:249` also rejects a repeated label, so a spec listing `do-runner-4gb` twice keeps the first mapping served but logs a `config_invalid` line for the second copy. The command then leaves `PIPELINE_RUNS_ON_POLL` unset and the step-8 report says `not served`.\n  WHY: The report understates supply and the size-variable optimization is silently skipped. The job stays on `do-runner`, so the failure is safe and status-only.\n- HARDENING_SUGGESTIONS: add one clause saying a rejected duplicate of a label the spec already serves (the first mapping wins) does not block it, or report such a label as `not served (rejected entry)`. This is 1 line per twin. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "2337ed2ffc9c8a1440e85b31be95c928abe8af6a49132f71ac422246964d3cc9",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11567,
+    "run_id": "50602904767",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50602904767",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261220092639_579285461a",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11567,
+    "run_id": "50602904767"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-20T09:26:39Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
