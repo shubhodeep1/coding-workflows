@@ -45,6 +45,17 @@
 #       unsharded selection writes shard_count=0, shard_indexes=[] and
 #       shard_tests=[]. Every full-suite reason above still applies first.
 #       An upper bound at or below the cap turns sharding off (over_cap).
+#       Issue #11601 (shard legs timed out on main): a sharded selection
+#       also has a weight, the sum of its files' test definition counts
+#       (ci_main_delta_test_weight, read with grep only, at least 1 per
+#       file; the CI-structure tests count too, because they join
+#       shard_tests). `shard_count` is then
+#       max(ceil(tests / MAIN_PUSH_DELTA_SHARD_TEST_FILES), ceil(weight /
+#       MAIN_PUSH_DELTA_SHARD_TEST_WEIGHT)); when the weighted count is above
+#       CI_MAIN_DELTA_MAX_SHARDS the full suite runs (over_cap). The
+#       `shard_tests` order is weight balanced (ci_main_delta_balance_shards):
+#       the round-robin slice of run-shard gives each leg a similar weight.
+#       The list file keeps the selection order.
 #       The base is the run that finished last (`updated_at`, then
 #       `created_at`): push and scheduled runs overlap, so a later-created
 #       delta push that finished first cannot hide a red scheduled run. A red
@@ -93,7 +104,9 @@
 #       non-empty JSON array of tests/ paths), re-checks every path, writes
 #       the entries at positions where position % count == index (round
 #       robin, so every file lands in exactly one shard) to the list file and
-#       runs them as `run-tests` does. Invalid input exits 1 (reason
+#       runs them as `run-tests` does. `select` orders the list so that this
+#       round robin balances the test weight across legs (issue #11601);
+#       every leg reads the same JSON, so every leg computes the same split. Invalid input exits 1 (reason
 #       shard_input_invalid). A shard cannot start the full suite: a timeout
 #       exits 1 (reason shard_timed_out) and writes no step output. A shard
 #       keeps the per-step deadline (CI_MAIN_DELTA_TEST_TIMEOUT_SECS from the
@@ -157,6 +170,14 @@
 #   MAIN_PUSH_DELTA_SHARD_TEST_FILES
 #                                   selected test files per shard (default
 #                                   30, 1-10000).
+#   MAIN_PUSH_DELTA_SHARD_TEST_WEIGHT
+#                                   test definitions per shard (issue
+#                                   #11601; default 600, 1-100000): `def
+#                                   test_` lines of a .py file, `test_*()`
+#                                   functions of a .sh file, at least 1 per
+#                                   file. A sharded selection needing more
+#                                   than CI_MAIN_DELTA_MAX_SHARDS shards of
+#                                   this weight runs the full suite.
 #   CI_MAIN_DELTA_SHARD_INDEX / CI_MAIN_DELTA_SHARD_COUNT /
 #   CI_MAIN_DELTA_SHARD_TESTS_JSON  run-shard inputs (no defaults needed:
 #                                   empty or invalid fails the leg).
@@ -200,6 +221,10 @@
 # Notes (not terminal): `mode=select outcome=note reason=cap_invalid_default cap=60`,
 #   `mode=select outcome=note reason=shard_cap_invalid_default shard_cap=240`,
 #   `mode=select outcome=note reason=shard_files_invalid_default shard_files=30`,
+#   `mode=select outcome=note reason=shard_weight_invalid_default shard_weight=600`,
+#   `mode=select outcome=note reason=shard_weight_over_cap weight=<n> shard_weight=<n> shards_needed=<n>`,
+#   `mode=select outcome=note reason=shard_weight weight=<n> shard_weight=<n> shard_weights=<n,n,...>`
+#   (issue #11601; the last one just before a `selected_sharded` line),
 #   `mode=select outcome=note reason=read_failed_category category=auth|not_found|other`,
 #   `mode=run_tests outcome=note reason=job_budget_invalid_default job_budget=840`,
 #   `mode=run_tests outcome=note reason=job_start_invalid`,
@@ -258,6 +283,9 @@ CI_MAIN_DELTA_BASE="none"
 CI_MAIN_DELTA_HEAD="none"
 CI_MAIN_DELTA_CHANGED=0
 CI_MAIN_DELTA_TESTS=0
+# Issue #11601: set by ci_main_delta_balance_shards.
+CI_MAIN_DELTA_BALANCED_TESTS=()
+CI_MAIN_DELTA_SHARD_WEIGHTS=""
 
 # A failed write exits the script with 1: the step fails, tests-main-delta
 # fails and `lint` rejects the run. Returning success instead would leave the
@@ -356,6 +384,84 @@ ci_main_delta_is_sharded()
 	return 1
 }
 
+# `ci_main_delta_test_weight <path>` (issue #11601): prints the test
+# definitions in a checked-out test file, at least 1. Counts lines with grep
+# only (nothing is imported or executed); a symlink or non-regular path
+# weighs 1, so it never follows a link or blocks on a FIFO.
+ci_main_delta_test_weight()
+{
+	local candidate="$1" weight_count=0
+	if [ -f "${candidate}" ] && [ ! -L "${candidate}" ]; then
+		case "${candidate}" in
+			*.py)
+				weight_count="$(grep -Ec '^[[:space:]]*(async[[:space:]]+)?def[[:space:]]+test_' -- "${candidate}" 2>/dev/null || true)"
+				;;
+			*.sh)
+				weight_count="$(grep -Ec '^[[:space:]]*(function[[:space:]]+)?test_[A-Za-z0-9_]*[[:space:]]*\(\)' -- "${candidate}" 2>/dev/null || true)"
+				;;
+		esac
+	fi
+	{ [[ "${weight_count}" =~ ^[0-9]{1,9}$ ]] && [ "$((10#${weight_count}))" -ge 1 ]; } || weight_count=1
+	printf '%s' "$((10#${weight_count}))"
+}
+
+# `ci_main_delta_balance_shards <count> <path>...` (issue #11601): sets
+# CI_MAIN_DELTA_BALANCED_TESTS to the paths reordered so that run-shard's
+# round robin (position % count == index) gives each leg a similar weight,
+# and CI_MAIN_DELTA_SHARD_WEIGHTS to the per-shard weights (comma list).
+# Deterministic: weight descending, then path ascending (LC_ALL=C); each
+# shard keeps the file count round robin gives it, and each file goes to
+# the least-loaded shard with a free slot (lowest index on a tie). Returns 1
+# on bad input; the caller then runs the full suite.
+ci_main_delta_balance_shards()
+{
+	local balance_count="$1" balance_total balance_path balance_weight balance_line
+	local balance_i balance_pick balance_max_slots balance_pos
+	local -a balance_sorted=() balance_quota=() balance_filled=() balance_load=() balance_slots=()
+	shift
+	CI_MAIN_DELTA_BALANCED_TESTS=()
+	CI_MAIN_DELTA_SHARD_WEIGHTS=""
+	balance_total="$#"
+	{ [[ "${balance_count}" =~ ^[0-9]$ ]] && [ "${balance_count}" -ge 1 ] && [ "${balance_total}" -ge 1 ]; } || return 1
+	mapfile -t balance_sorted < <(
+		for balance_path in "$@"; do
+			printf '%s\t%s\n' "$(ci_main_delta_test_weight "${balance_path}")" "${balance_path}"
+		done | LC_ALL=C sort -t "$(printf '\t')" -k1,1nr -k2,2
+	)
+	[ "${#balance_sorted[@]}" -eq "${balance_total}" ] || return 1
+	balance_max_slots=$(( (balance_total + balance_count - 1) / balance_count ))
+	for (( balance_i = 0; balance_i < balance_count; balance_i++ )); do
+		balance_quota[balance_i]=$(( balance_total / balance_count + (balance_i < balance_total % balance_count ? 1 : 0) ))
+		balance_filled[balance_i]=0
+		balance_load[balance_i]=0
+	done
+	for balance_line in "${balance_sorted[@]}"; do
+		balance_weight="${balance_line%%$'\t'*}"
+		balance_path="${balance_line#*$'\t'}"
+		[[ "${balance_weight}" =~ ^[0-9]+$ ]] && [ -n "${balance_path}" ] || return 1
+		balance_pick=-1
+		for (( balance_i = 0; balance_i < balance_count; balance_i++ )); do
+			[ "${balance_filled[balance_i]}" -lt "${balance_quota[balance_i]}" ] || continue
+			if [ "${balance_pick}" -lt 0 ] || [ "${balance_load[balance_i]}" -lt "${balance_load[balance_pick]}" ]; then
+				balance_pick="${balance_i}"
+			fi
+		done
+		[ "${balance_pick}" -ge 0 ] || return 1
+		balance_slots[balance_pick * balance_max_slots + balance_filled[balance_pick]]="${balance_path}"
+		balance_filled[balance_pick]=$(( balance_filled[balance_pick] + 1 ))
+		balance_load[balance_pick]=$(( balance_load[balance_pick] + balance_weight ))
+	done
+	# Position p of the output is slot (p % count, p / count): exactly the
+	# file run-shard's round robin hands to leg p % count.
+	for (( balance_pos = 0; balance_pos < balance_total; balance_pos++ )); do
+		balance_path="${balance_slots[(balance_pos % balance_count) * balance_max_slots + balance_pos / balance_count]:-}"
+		[ -n "${balance_path}" ] || return 1
+		CI_MAIN_DELTA_BALANCED_TESTS+=("${balance_path}")
+	done
+	CI_MAIN_DELTA_SHARD_WEIGHTS="$(IFS=','; printf '%s' "${balance_load[*]}")"
+	return 0
+}
+
 ci_main_delta_select()
 {
 	local repo="${CI_MAIN_DELTA_REPOSITORY:-${GITHUB_REPOSITORY:-}}"
@@ -365,6 +471,9 @@ ci_main_delta_select()
 	local shard_cap="${MAIN_PUSH_DELTA_SHARD_MAX_TEST_FILES:-240}"
 	local shard_files="${MAIN_PUSH_DELTA_SHARD_TEST_FILES:-30}"
 	local shard_count=0 shard_indexes="[]" shard_tests="[]"
+	# Issue #11601: test definitions per shard leg.
+	local shard_weight="${MAIN_PUSH_DELTA_SHARD_TEST_WEIGHT:-600}"
+	local total_weight=0 weight_shards=0 weighted_path
 	local runs="" verdict="" verdict_kind="" base_sha="" work_dir="" local_head="" merge_second="" merge_extra=""
 	local changed_file selection_file selected_file list_file selected_path
 	# Issue #11094: Worker tests and owner jobs of sharded files.
@@ -395,6 +504,11 @@ ci_main_delta_select()
 		shard_files=30
 	fi
 	shard_files=$((10#${shard_files}))
+	if ! [[ "${shard_weight}" =~ ^[0-9]{1,6}$ ]] || [ "$((10#${shard_weight}))" -lt 1 ] || [ "$((10#${shard_weight}))" -gt 100000 ]; then
+		echo "CI_MAIN_DELTA mode=select outcome=note reason=shard_weight_invalid_default shard_weight=600"
+		shard_weight=600
+	fi
+	shard_weight=$((10#${shard_weight}))
 	[[ "${head_sha}" =~ ^[0-9a-f]{40}$ ]] && CI_MAIN_DELTA_HEAD="${head_sha}"
 	if ! [[ "${repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || [[ "${repo}" == *..* ]] \
 		|| ! [[ "${head_sha}" =~ ^[0-9a-f]{40}$ ]] \
@@ -612,13 +726,33 @@ ci_main_delta_select()
 		seen["${selected_path}"]=1
 		selected+=("${selected_path}")
 	done
+	# Issue #11601: a shard leg's run time follows its test definitions, not
+	# its file count. The weighted count can only raise shard_count; above
+	# CI_MAIN_DELTA_MAX_SHARDS the full suite runs, because a shard cannot
+	# fall back to it after a timeout.
+	if [ "${shard_count}" -gt 0 ]; then
+		for weighted_path in "${selected[@]}"; do
+			total_weight=$(( total_weight + $(ci_main_delta_test_weight "${weighted_path}") ))
+		done
+		weight_shards=$(( (total_weight + shard_weight - 1) / shard_weight ))
+		if [ "${weight_shards}" -gt "${CI_MAIN_DELTA_MAX_SHARDS}" ]; then
+			echo "CI_MAIN_DELTA mode=select outcome=note reason=shard_weight_over_cap weight=${total_weight} shard_weight=${shard_weight} shards_needed=${weight_shards}"
+			ci_main_delta_full select over_cap
+			return 0
+		fi
+		[ "${weight_shards}" -le "${shard_count}" ] || shard_count="${weight_shards}"
+	fi
 	list_file="$(ci_main_delta_tests_file)"
 	if ! { [ "${#selected[@]}" -eq 0 ] || printf '%s\n' "${selected[@]}"; } > "${list_file}" 2>/dev/null; then
 		ci_main_delta_full select list_write_failed
 		return 0
 	fi
 	if [ "${shard_count}" -gt 0 ]; then
-		if ! shard_tests="$(jq -nc '$ARGS.positional' --args "${selected[@]}" 2>/dev/null)" \
+		# Issue #11601: shard_tests carries the weight-balanced order; the
+		# list file above keeps the selection order.
+		if ! ci_main_delta_balance_shards "${shard_count}" "${selected[@]}" \
+			|| [ "${#CI_MAIN_DELTA_BALANCED_TESTS[@]}" -ne "${#selected[@]}" ] \
+			|| ! shard_tests="$(jq -nc '$ARGS.positional' --args "${CI_MAIN_DELTA_BALANCED_TESTS[@]}" 2>/dev/null)" \
 			|| ! shard_indexes="$(jq -nc --argjson n "${shard_count}" '[range(0; $n)]' 2>/dev/null)" \
 			|| [ -z "${shard_tests}" ] || [ -z "${shard_indexes}" ]; then
 			ci_main_delta_full select list_write_failed
@@ -641,6 +775,7 @@ ci_main_delta_select()
 	local select_suffix="worker_tests=${worker_test_count} owner_jobs=${#owner_jobs[@]}" select_reason="selected"
 	if [ "${shard_count}" -gt 0 ]; then
 		select_reason="selected_sharded"
+		echo "CI_MAIN_DELTA mode=select outcome=note reason=shard_weight weight=${total_weight} shard_weight=${shard_weight} shard_weights=${CI_MAIN_DELTA_SHARD_WEIGHTS:-none}"
 		ci_main_delta_log select ok selected_sharded "shards=${shard_count} ${select_suffix}"
 		echo "::notice::Delta selection of ${CI_MAIN_DELTA_TESTS} test files runs as ${shard_count} shards."
 	elif [ "${CI_MAIN_DELTA_CHANGED}" -eq 0 ]; then
