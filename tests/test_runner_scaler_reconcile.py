@@ -1162,6 +1162,41 @@ def test_a_trial_rerouted_by_a_parity_report_blocks_a_second_trial_until_its_fai
 	assert h.scaler.ci_boot_failures == 3 and h.scaler.ci_boot_paused_until > h.clock()
 
 
+def test_ci_parity_report_from_an_inherited_droplet_reroutes_an_admitted_run() -> None:
+	# Issue #11568 review: after a restart the droplet maps to its run through
+	# its repository tag, once the new process has admitted that run.
+	h = _ci_harness(breaker_consecutive=1)
+	_ci_queue(h, 1, 2)
+	h.scaler.reconcile()
+	first = h.do.names()[0]
+	restarted = _restarted(h)
+	for job_id in (1, 2):
+		assert restarted.handle_event("workflow_job", _ci_event("queued", job_id)) == "queued"
+	restarted.reconcile()
+	assert any(line["run"] == CI_RUN for line in h.outcomes("ci_admitted")) and not h.outcomes("ci_rerouted")
+	report = {"result": "boot_failed", "reason": "ci_parity_node_toolcache"}
+	assert restarted.handle_boot_report(first, boot_report_token("s", first), report) == (202, "recorded")
+	for job_id in (3, 4):
+		assert restarted.handle_event("workflow_job", _ci_event("queued", job_id)) == "queued"
+	before = h.do.names()
+	assert restarted.reconcile()["created"] == 0 and h.do.names() == before
+	assert h.outcomes("ci_rerouted") == [{"run": CI_RUN, "reason": "ci_parity_failed", "queued_jobs": 4}]
+	# An inherited droplet's boot is never counted: no gate failure, breaker closed.
+	assert restarted.ci_boot_failures == 0 and h.breaker.state == CLOSED
+
+
+def test_ci_parity_report_from_an_inherited_droplet_leaves_an_unadmitted_run_alone() -> None:
+	h = _ci_harness()
+	_ci_queue(h, 1, 2)
+	h.scaler.reconcile()
+	first = h.do.names()[0]
+	restarted = _restarted(h)
+	report = {"result": "boot_failed", "reason": "ci_parity_node_toolcache"}
+	assert restarted.handle_boot_report(first, boot_report_token("s", first), report) == (202, "recorded")
+	restarted.reconcile()
+	assert not h.outcomes("ci_rerouted") and not _calls(h, "cancel_run")
+
+
 def test_a_consumer_droplet_named_like_a_ci_droplet_still_feeds_the_breaker() -> None:
 	consumer = "shubhodeep1/ci-123"
 	h = Harness(repos=(consumer,), ci_repo=CI_REPO, breaker_consecutive=1)

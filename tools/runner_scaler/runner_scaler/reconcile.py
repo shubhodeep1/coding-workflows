@@ -1195,19 +1195,25 @@ class Scaler:
 		# The caller claims the trial slot (ci_boot_trial) only once the run is admitted.
 		return False
 
-	def _ci_reroute_on_parity_reports(self, now: float) -> None:
+	def _ci_reroute_on_parity_reports(self, now: float, name_repo: dict[str, str | None] | None = None) -> None:
 		"""Reroute a run as soon as one of its droplets reports `ci_parity_*` (issue #11568).
 
 		The report is read, not consumed: _boot_outcome still takes it when the
 		droplet powers off, for the `boot` line and the failure count.
-		Only droplets this process created map to a run (_ci_boot_run): after a
-		restart an inherited droplet's report is not rerouted here, and its run
-		falls back to the queue timeout, as before this change.
+		A droplet this process created maps to its run through _ci_boot_run. One
+		inherited from before a restart maps through its repository tag
+		(name_repo), but only to a run this process has validated and admitted,
+		so a run already rerouted before the restart (attempt 2 on hosted
+		runners) is never cancelled. Its boot still never feeds any count.
 		"""
 		with self._lock:
 			names = [name for name, report in self.boot_reports.items() if str(report.get("reason") or "").startswith("ci_parity_")]
 		for name in names:
 			run_id = self._ci_boot_run(name)
+			if run_id is None and name not in self.created and (name_repo or {}).get(name) == self.ci_repo:
+				inherited_run = self._ci_droplet_run(name)
+				if inherited_run is not None and (self.ci_runs.get(inherited_run) or {}).get("admitted"):
+					run_id = inherited_run
 			if run_id is None or (self.ci_runs.get(run_id) or {}).get("rerouted"):
 				continue
 			with self._lock:
@@ -1478,7 +1484,7 @@ class Scaler:
 
 	def _reconcile_ci(self, now: float, summary: dict[str, int], alive_names: set[str], name_repo: dict[str, str | None], runner_seen: set[str], ci_runners: dict[str, dict[str, Any]] | None, allowed: int | None, live_total: int) -> None:
 		"""Validate, admit, supply and time out CI runs; consumer alerts never see CI demand."""
-		self._ci_reroute_on_parity_reports(now)
+		self._ci_reroute_on_parity_reports(now, name_repo)
 		runners_known = ci_runners is not None
 		ci_live: dict[int, int] = {}
 		ci_booting: dict[int, int] = {}
