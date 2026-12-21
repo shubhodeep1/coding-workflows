@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding; HARDENING_RISK_SCORE: 0): scripts/orchestrate_poll_process.sh line 42338 (trusted-body jq filter)\n  PROBLEM: the trusted-body filter uses `.[]` while the untrusted-count filter uses `.[]?`; a non-array COMMENTS value takes the fail-closed `filter_failed` path on the first but silently returns 0 on the second.\n  WHY: Behaviour is safe in both cases, so this is a consistency note only; suggested minimal fix: none required; if touched later, use `.[]?` in both or neither.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "9b2358b699a8ae036c7933e457ea4bce0ede6e7bf7a4017b343f64382e0cc3bd",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11565,
+    "run_id": "50767394656",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50767394656",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261221093131_e797588bab",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11565,
+    "run_id": "50767394656"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 0 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-21T09:31:31Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
