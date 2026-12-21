@@ -1,5 +1,6 @@
-"""Issue #11060: the trusted-support resolve steps of cs_investigate.yml and
-issue_dedup_gate.yml peel an annotated `stable` tag to its commit.
+"""Issue #11060: the trusted-support resolve steps of cs_investigate.yml,
+issue_dedup_gate.yml and (issue #11620) tg_group_pool.yml peel an annotated
+`stable` tag to its commit.
 
 For a reusable workflow called at @stable, job.workflow_sha is the tag object's
 SHA when `stable` is annotated, while actions/checkout lands on the peeled
@@ -9,6 +10,11 @@ API error. Calls at @main, at a SHA pin and on in-repo branches make no API
 call and keep the raw workflow_sha.
 
 Each case runs the step's own `run:` body with a stub `gh` first on PATH.
+
+Issue #11620 adds a discovery guard: every workflow step that reads
+`.workflow_sha` from `toJSON(job)` and accepts `refs/tags/stable` must peel the
+tag (an API read of git/ref/tags/stable followed by git/tags/), so a new
+reusable workflow that copies the resolve step without the peel fails CI.
 """
 
 from __future__ import annotations
@@ -16,6 +22,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 
@@ -34,6 +41,9 @@ TAG_PATH = f"repos/{REPO}/git/tags/{TAG_SHA}"
 WORKFLOWS = [
 	pytest.param("cs_investigate.yml", "investigate", "Resolve trusted CS support commit", "CS support", id="cs_investigate"),
 	pytest.param("issue_dedup_gate.yml", "gate", "Resolve trusted gate support commit", "Issue dedup gate support", id="issue_dedup_gate"),
+	pytest.param(
+		"tg_group_pool.yml", "analyze", "Resolve trusted Telegram group pool support commit", "Telegram group pool support", id="tg_group_pool"
+	),
 ]
 
 STUB_GH = r"""#!/usr/bin/env python3
@@ -258,3 +268,53 @@ def test_stable_ref_without_a_valid_sha_is_not_reported_as_moved(
 	assert "moved during this run" not in result.stdout
 	assert output == ""
 	assert calls == [f"api {REF_PATH}"]
+
+
+# Issue #11620: the read of refs/tags/stable (a plain `gh api` call, or the
+# gh_api_retry wrapper review_autofix.yml uses) must come before the
+# tag-object read of git/tags/<sha>.
+_STABLE_REF_READ = re.compile(r"\bgh(?:\s+api|_api_retry)\s+[\"']?repos/shubhodeep1/coding-workflows/git/ref/tags/stable\b")
+# The tag-object read itself (not just the text `git/tags/` in a comment or message).
+_TAG_OBJECT_READ = re.compile(r"\bgh(?:\s+api|_api_retry)\s+[\"']?repos/shubhodeep1/coding-workflows/git/tags/")
+
+
+def _stable_resolve_steps() -> dict[tuple[str, str, str], str]:
+	"""Every step that reads .workflow_sha from toJSON(job) and accepts refs/tags/stable."""
+	found: dict[tuple[str, str, str], str] = {}
+	workflows_dir = REPO_ROOT / ".github" / "workflows"
+	for path in sorted([*workflows_dir.glob("*.yml"), *workflows_dir.glob("*.yaml")]):
+		data = yaml.safe_load(path.read_text(encoding="utf-8"))
+		if not isinstance(data, dict):
+			continue
+		for job_id, job in (data.get("jobs") or {}).items():
+			if not isinstance(job, dict):
+				continue
+			for step in job.get("steps") or []:
+				if not isinstance(step, dict):
+					continue
+				run = step.get("run")
+				env = step.get("env")
+				if not isinstance(run, str) or not isinstance(env, dict):
+					continue
+				if not any("toJSON(job)" in str(value) for value in env.values()):
+					continue
+				if ".workflow_sha" in run and "refs/tags/stable" in run:
+					found[(path.name, str(job_id), str(step.get("name") or step.get("id") or ""))] = run
+	return found
+
+
+def test_every_stable_resolve_step_peels_the_tag() -> None:
+	steps = _stable_resolve_steps()
+	assert steps, "no stable resolve step found; the discovery scan is broken"
+	for (workflow, job, name), run in steps.items():
+		# Drop full-line shell comments so commented-out peel text is not counted
+		# as an API read; inline `#` (e.g. `${#var}`, quoted text) is left alone.
+		run = "\n".join(line for line in run.splitlines() if not line.lstrip().startswith("#"))
+		match = _STABLE_REF_READ.search(run)
+		assert match and _TAG_OBJECT_READ.search(run, match.end()), (
+			f"{workflow} job {job} step {name!r} accepts refs/tags/stable from job.workflow_sha but does not peel the "
+			"annotated tag (read git/ref/tags/stable, then git/tags/<sha>); port the #11060 peel and add it to WORKFLOWS"
+		)
+	for param in WORKFLOWS:
+		workflow, job, name, _ = param.values
+		assert (workflow, job, name) in steps, f"WORKFLOWS entry {workflow} job {job} step {name!r} is not a stable resolve step"

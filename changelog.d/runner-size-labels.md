@@ -1,0 +1,4 @@
+<!-- changelog: added -->
+- **Runner scaler: size labels give a job a smaller or bigger droplet.** `RUNNER_SCALER_SIZE_LABELS` (`<label>=<size>,...`, each label `do-runner-<suffix>`, at most 4) makes the scaler serve each label as its own pool per repository, on droplets of that size, tagged `gh-runner-label-<label>`. A job opts in with `runs-on: <label>`. Size-label jobs get droplets on demand only: the warm pool keeps serving `do-runner`, and its sizing counts only `do-runner` jobs. The droplet caps count every pool. A droplet whose label is no longer configured is left to the max-lifetime rule. `rebake.sh` bakes on `RUNNER_SCALER_BAKE_SIZE` when the app sets it, because a snapshot only starts droplets with at least the disk it was baked on.
+
+What this means for consumer repos: nothing until a workflow job asks for a size label.

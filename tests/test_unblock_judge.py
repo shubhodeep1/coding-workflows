@@ -1880,6 +1880,28 @@ if endpoint == "repos/o/r/actions/runs":
 # #9967: the placeholder_retired recurrence check's workflow runs page and open-PR listing.
 if "/actions/workflows/" in endpoint and endpoint.endswith("/runs"):
 	state.setdefault("workflow_run_reads", []).append(endpoint)
+	# #11512: the workflow_run branch check's reads. Check 1 (branch=, no
+	# status= or event=) and check 2 (no branch=) get their own pages when
+	# set; otherwise they fall back to FAKE_GH_WORKFLOW_RUNS as before. Check
+	# 1's created>= bound is applied to its page, as GitHub does.
+	wf_branch = any(a.startswith("branch=") for a in args)
+	wf_plain = not any(a.startswith(("status=", "event=")) for a in args)
+	for wf_name, wf_match in (("EVER", wf_branch and wf_plain), ("RECENT", not wf_branch and wf_plain)):
+		if not wf_match:
+			continue
+		if os.environ.get(f"FAKE_GH_FAIL_WORKFLOW_RUNS_{wf_name}"):
+			json.dump(state, open(state_path, "w"))
+			print("gh: Server Error (HTTP 500)", file=sys.stderr)
+			sys.exit(1)
+		if f"FAKE_GH_WORKFLOW_RUNS_{wf_name}" in os.environ:
+			wf_page = os.environ[f"FAKE_GH_WORKFLOW_RUNS_{wf_name}"]
+			wf_since = [a[len("created=>="):] for a in args if a.startswith("created=>=")]
+			if wf_since:
+				wf_doc = json.loads(wf_page)
+				if isinstance(wf_doc, dict) and isinstance(wf_doc.get("workflow_runs"), list):
+					wf_doc["workflow_runs"] = [r for r in wf_doc["workflow_runs"] if r.get("created_at", "") >= wf_since[0]]
+					wf_page = json.dumps(wf_doc)
+			done(wf_page)
 	if "FAKE_GH_WORKFLOW_RUNS" not in os.environ:
 		json.dump(state, open(state_path, "w"))
 		sys.exit(1)
@@ -1933,7 +1955,8 @@ if os.environ.get("FAKE_GH_OPERATOR_TRACKER") and endpoint.startswith("repos/o/r
 	done(json.dumps([{"number": 950, "author_association": "OWNER", "user": {"login": "pipeline-bot"},
 		"body": "<!-- ai:operator-step:v1 -->\nSteps", "html_url": "https://example.test/950"}]))
 if os.environ.get("FAKE_GH_OPERATOR_TRACKER") and endpoint == "repos/o/r/issues/950/comments?per_page=100":
-	done("[[]]")
+	# #11515: FAKE_GH_OPERATOR_TRACKER_COMMENTS feeds entries an earlier run posted.
+	done(os.environ.get("FAKE_GH_OPERATOR_TRACKER_COMMENTS", "[[]]"))
 if endpoint.startswith("repos/o/r/issues?labels=ai:operator-step"):
 	# Like GitHub, the label listing shows the trackers this fake created.
 	done(json.dumps(state.get("operator_trackers", [])))
@@ -5543,20 +5566,42 @@ def test_wait_refuses_placeholder_retired_for_a_non_variable_step(tmp_path: Path
 	assert rc == 0 and decided["variable_step_placeholders"] == [PIN_STEP]
 
 
+# #11515: a success-no-op fix-up shipped no code, so the escalation is listed
+# (comment, `ai:operator-step` entry, `ai:needs-human` park) instead of closed.
+NOOP_FIXUP_ENV = {"FAKE_GH_FIXUP_COMMENTS": json.dumps([_comment("Already implemented.\n\n" + NOOP_MARKER, BOT)])}
+DELIVERED_MARKER = f"<!-- ai:unblock-operator-step-delivered:v1 item=7 fixup=50 ref={PIN_STEP} -->"
+
+
+def _escalation_posts(state: dict, marker: str = PIN_ESCALATION_MARKER) -> list[dict]:
+	return [c for c in state["comments"] if c["endpoint"] == "repos/o/r/issues/7/comments"
+		and c["body"].rstrip().splitlines()[-1] == marker]
+
+
+def _entry_posts(state: dict, tracker: int = 902) -> list[dict]:
+	return [c for c in state["comments"] if c["endpoint"] == f"repos/o/r/issues/{tracker}/comments"
+		and c["body"].startswith("<!-- ai:operator-step:entry key=unblock-7 -->")]
+
+
+def _item_closed(state: dict) -> bool:
+	return any(endpoint == "repos/o/r/issues/7" and fields.get("state") == "closed" for endpoint, fields in state["patched"])
+
+
 def test_merged_non_variable_operator_step_fixup_escalates_once(tmp_path: Path) -> None:
 	comments = _operator_step_comments(PIN_STEP_LINES)
-	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=MERGED_FIXUP)
+	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=NOOP_CLOSED_FIXUP, **NOOP_FIXUP_ENV)
 	assert (f"fixup=50 op=escalate escalated=operator_step ref={PIN_STEP} outcome=escalated reason=not_a_variable_step"
-		in result.stdout), result.stdout
+		in result.stdout), result.stdout + result.stderr
 	assert "hold=placeholder_retired" not in result.stdout
-	assert len(state["comments"]) == 1
-	body = state["comments"][0]["body"]
-	assert body.rstrip().splitlines()[-1] == PIN_ESCALATION_MARKER
+	escalations = _escalation_posts(state)
+	assert len(escalations) == 1
+	body = escalations[0]["body"]
 	assert "hold=placeholder_retired" not in body
 	assert f"> pin the action SHA for {PIN_STEP} in the workflow" in body
 	assert "will not resume this item by itself" in body and "post this item's resume command" in body
 	assert state["patched"][-1][1]["body"].endswith("<!-- ai:unblock-wait:v1 item=7 fixup=50 done -->")
-	assert state["labels_added"] == [] and not [f for f in state["created"] if f.get("labels[]") == "ai:operator-step"]
+	# #11515: listed and labelled, never closed.
+	assert [label for _, label in state["labels_added"]] == ["ai:needs-human"]
+	assert len(_entry_posts(state)) == 1 and not _item_closed(state)
 	# Next run: the escalation parks the item and is refreshed; nothing is posted.
 	done_wait = _comment("Fix-up #50 merged.\n\n<!-- ai:unblock-wait:v1 item=7 fixup=50 done -->", BOT, "2026-10-04T10:00:01Z")
 	done_wait["id"] = 123
@@ -5570,14 +5615,15 @@ def test_merged_non_variable_operator_step_fixup_escalates_once(tmp_path: Path) 
 	assert "Still waiting for an operator; last checked " in refreshed and refreshed.endswith(PIN_ESCALATION_MARKER)
 	assert refreshed.count("ai:unblock-wait:v1") == 1
 	# Wait still open (its update failed) with the escalation already posted: no second post.
-	result, state = _judge(tmp_path, ISSUE, comments=comments + [_escalation_comment()], issues=MERGED_FIXUP)
+	result, state = _judge(tmp_path, ISSUE, comments=comments + [_escalation_comment()], issues=NOOP_CLOSED_FIXUP, **NOOP_FIXUP_ENV)
 	assert "outcome=escalated reason=not_a_variable_step" in result.stdout, result.stdout
-	assert state["comments"] == []
+	assert _escalation_posts(state) == []
 	assert state["patched"][-1][1]["body"].endswith("<!-- ai:unblock-wait:v1 item=7 fixup=50 done -->")
 	# A failed escalation record keeps the fix-up wait open.
-	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=MERGED_FIXUP, FAKE_GH_FAIL_ESCALATION="1")
+	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=NOOP_CLOSED_FIXUP, FAKE_GH_FAIL_ESCALATION="1", **NOOP_FIXUP_ENV)
 	assert "op=escalate escalated=operator_step" in result.stdout and "reason=escalation_record_failed" in result.stdout, result.stdout
-	assert state["comments"] == [] and state["patched"] == []
+	assert _escalation_posts(state) == [] and state["patched"] == [] and state["labels_added"] == []
+	assert "UNBLOCK_OPERATOR_STEP_ESCALATED" not in result.stdout
 	# Waits off: today's immediate resume.
 	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=MERGED_FIXUP, UNBLOCK_JUDGE_WAIT_ENABLED="false")
 	assert "fixup=50 outcome=followup" in result.stdout and "op=escalate" not in result.stdout, result.stdout
@@ -5585,14 +5631,162 @@ def test_merged_non_variable_operator_step_fixup_escalates_once(tmp_path: Path) 
 
 def test_legacy_operator_step_verdict_without_kind_escalates(tmp_path: Path) -> None:
 	comments = _operator_step_comments("Stays off behind `DOC_SYNC_UNSET_OPERATOR_STEP` until the operator step is done.")
-	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=MERGED_FIXUP)
+	marker = "<!-- ai:unblock-wait:v1 item=7 escalated=operator_step ref=DOC_SYNC_UNSET_OPERATOR_STEP -->"
+	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=NOOP_CLOSED_FIXUP, **NOOP_FIXUP_ENV)
 	assert ("fixup=50 op=escalate escalated=operator_step ref=DOC_SYNC_UNSET_OPERATOR_STEP outcome=escalated reason=no_step_kind"
-		in result.stdout), result.stdout
+		in result.stdout), result.stdout + result.stderr
 	assert "hold=placeholder_retired" not in result.stdout
-	assert len(state["comments"]) == 1
-	body = state["comments"][0]["body"]
-	assert "`ai:operator-step` entry `unblock-7`" in body
-	assert body.rstrip().endswith("<!-- ai:unblock-wait:v1 item=7 escalated=operator_step ref=DOC_SYNC_UNSET_OPERATOR_STEP -->")
+	escalations = _escalation_posts(state, marker)
+	assert len(escalations) == 1
+	assert "`ai:operator-step` entry `unblock-7`" in escalations[0]["body"]
+	# No instructions line and no verdict-time entry on the tracker (its write
+	# failed): generic text naming the step is written, so the claim is true.
+	entries = _entry_posts(state)
+	assert len(entries) == 1 and "Complete operator step `DOC_SYNC_UNSET_OPERATOR_STEP`" in entries[0]["body"]
+	assert "Stays off until then: `DOC_SYNC_UNSET_OPERATOR_STEP`." in entries[0]["body"]
+	assert "reason=no_recorded_instructions" not in result.stdout
+	assert "UNBLOCK_OPERATOR_STEP_ESCALATED item=7 step=DOC_SYNC_UNSET_OPERATOR_STEP outcome=listed" in result.stdout
+	# The verdict-time `unblock-7` entry for this step is on the tracker: it holds
+	# the real steps, so generic text is never written over it.
+	verdict_entry = ("<!-- ai:operator-step:entry key=unblock-7 -->\n- [ ] Clear the block on #7\n"
+		"  Real steps.\n  Stays off until then: `DOC_SYNC_UNSET_OPERATOR_STEP`.")
+	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=NOOP_CLOSED_FIXUP, FAKE_GH_OPERATOR_TRACKER="1",
+		FAKE_GH_OPERATOR_TRACKER_COMMENTS=json.dumps([[{"id": 1000, "user": {"login": BOT}, "body": verdict_entry}]]), **NOOP_FIXUP_ENV)
+	assert "op=operator_step key=unblock-7 outcome=skip reason=no_recorded_instructions" in result.stdout, result.stdout + result.stderr
+	assert not [c for c in state["comments"] if c["endpoint"] == "repos/o/r/issues/950/comments"]
+	assert "UNBLOCK_OPERATOR_STEP_ESCALATED item=7 step=DOC_SYNC_UNSET_OPERATOR_STEP outcome=listed" in result.stdout
+	# A merged fix-up closes the item as delivered with the same reason.
+	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=MERGED_FIXUP)
+	assert ("op=escalate escalated=operator_step ref=DOC_SYNC_UNSET_OPERATOR_STEP outcome=closed_delivered reason=no_step_kind"
+		in result.stdout), result.stdout + result.stderr
+	assert _escalation_posts(state, marker) == [] and _item_closed(state)
+
+
+def test_operator_step_escalation_after_success_noop_lists_and_labels(tmp_path: Path) -> None:
+	comments = _operator_step_comments(PIN_STEP_LINES)
+	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=NOOP_CLOSED_FIXUP, **NOOP_FIXUP_ENV)
+	assert f"UNBLOCK_OPERATOR_STEP_ESCALATED item=7 step={PIN_STEP} outcome=listed" in result.stdout, result.stdout + result.stderr
+	assert result.stdout.count("UNBLOCK_OPERATOR_STEP_ESCALATED") == 1
+	assert "ai:needs-human" in [label for _, label in state["labels_added"]]
+	assert "ai:closed" not in [label for _, label in state["labels_added"]]
+	entries = _entry_posts(state)
+	assert len(entries) == 1 and f"Stays off until then: `{PIN_STEP}`" in entries[0]["body"]
+	assert "#7" in entries[0]["body"]
+	assert len(_escalation_posts(state)) == 1 and not _item_closed(state)
+	assert any(fields.get("body", "").startswith("<!-- ai:needs-human:v1 -->") for fields in state["created"])
+	# A failed park keeps the fix-up wait open, so the next run retries.
+	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=NOOP_CLOSED_FIXUP, FAKE_GH_FAIL_LABEL="1", **NOOP_FIXUP_ENV)
+	assert "outcome=skip reason=needs_human_park_failed" in result.stdout, result.stdout + result.stderr
+	assert "UNBLOCK_OPERATOR_STEP_ESCALATED" not in result.stdout
+	assert not any(fields.get("body", "").endswith(" done -->") for _, fields in state["patched"])
+	# A pull request item is listed too, even after a merged fix-up: only issues close.
+	pr = dict(ISSUE, pull_request={"url": "u"})
+	result, state = _judge(tmp_path, pr, comments=comments, issues=MERGED_FIXUP)
+	assert f"UNBLOCK_OPERATOR_STEP_ESCALATED item=7 step={PIN_STEP} outcome=listed" in result.stdout, result.stdout + result.stderr
+	assert "ai:needs-human" in [label for _, label in state["labels_added"]]
+	assert not _item_closed(state) and not any(endpoint.startswith("repos/o/r/pulls/7") for endpoint, _ in state["patched"])
+
+
+def test_merged_operator_step_fixup_closes_item_as_delivered(tmp_path: Path) -> None:
+	comments = _operator_step_comments(PIN_STEP_LINES)
+	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=MERGED_FIXUP)
+	assert f"UNBLOCK_OPERATOR_STEP_ESCALATED item=7 step={PIN_STEP} outcome=closed_delivered" in result.stdout, result.stdout + result.stderr
+	assert result.stdout.count("UNBLOCK_OPERATOR_STEP_ESCALATED") == 1
+	assert (f"fixup=50 op=escalate escalated=operator_step ref={PIN_STEP} outcome=closed_delivered reason=not_a_variable_step"
+		in result.stdout)
+	assert ["repos/o/r/issues/7", {"state": "closed", "state_reason": "completed"}] in state["patched"]
+	assert [label for _, label in state["labels_added"]] == ["ai:closed"]
+	entries = _entry_posts(state)
+	assert len(entries) == 1 and f"Stays off until then: `{PIN_STEP}`" in entries[0]["body"]
+	assert f"pin the action SHA for {PIN_STEP} in the workflow" in entries[0]["body"]
+	closes = _escalation_posts(state, DELIVERED_MARKER)
+	assert len(closes) == 1 and f"`{PIN_STEP}`" in closes[0]["body"] and "`unblock-7`" in closes[0]["body"]
+	assert _escalation_posts(state) == []
+	assert "closed this item as delivered" in state["patched"][-1][1]["body"]
+	assert state["patched"][-1][1]["body"].endswith("<!-- ai:unblock-wait:v1 item=7 fixup=50 done -->")
+	# The close comment already posted for this fix-up is not posted again.
+	result, state = _judge(tmp_path, ISSUE, comments=comments + [_comment("Closing.\n\n" + DELIVERED_MARKER, BOT, "2026-10-04T10:00:05Z")],
+		issues=MERGED_FIXUP)
+	assert "outcome=closed_delivered" in result.stdout, result.stdout
+	assert _escalation_posts(state, DELIVERED_MARKER) == [] and _item_closed(state)
+	# A failed operator-step write closes nothing and keeps the fix-up wait open.
+	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=MERGED_FIXUP, FAKE_GH_FAIL_OPERATOR="1")
+	assert "outcome=skip reason=operator_step_record_failed" in result.stdout, result.stdout + result.stderr
+	assert not _item_closed(state) and state["patched"] == [] and state["labels_added"] == []
+	assert "UNBLOCK_OPERATOR_STEP_ESCALATED" not in result.stdout
+	# A failed close removes the stray ai:closed and falls back to listed.
+	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=MERGED_FIXUP, FAKE_GH_FAIL_CLOSE="1")
+	assert "op=operator_step_delivered outcome=skip reason=close_failed" in result.stdout, result.stdout + result.stderr
+	assert "op=close escalated=operator_step" in result.stdout and "outcome=failed fallback=listed" in result.stdout
+	assert "repos/o/r/issues/7/labels/ai%3Aclosed" in state["labels_removed"]
+	assert f"UNBLOCK_OPERATOR_STEP_ESCALATED item=7 step={PIN_STEP} outcome=listed" in result.stdout
+	assert "ai:needs-human" in [label for _, label in state["labels_added"]]
+	assert len(_escalation_posts(state)) == 1
+	# An item that already carried ai:closed keeps it.
+	labelled = dict(ISSUE, labels=[{"name": "ai:blocked"}, {"name": "ai:closed"}])
+	result, state = _judge(tmp_path, labelled, comments=comments, issues=MERGED_FIXUP, FAKE_GH_FAIL_CLOSE="1")
+	assert "outcome=failed fallback=listed" in result.stdout, result.stdout + result.stderr
+	assert "repos/o/r/issues/7/labels/ai%3Aclosed" not in state["labels_removed"]
+	# A stray ai:closed that cannot be removed keeps the wait open: no park, no done.
+	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=MERGED_FIXUP, FAKE_GH_FAIL_CLOSE="1", FAKE_GH_FAIL_DELETE="500")
+	assert "op=remove_label label=ai:closed outcome=failed" in result.stdout, result.stdout + result.stderr
+	assert "outcome=skip reason=closed_label_removal_failed" in result.stdout
+	assert "UNBLOCK_OPERATOR_STEP_ESCALATED" not in result.stdout and "fallback=listed" not in result.stdout
+	assert "ai:needs-human" not in [label for _, label in state["labels_added"]]
+	assert not any(fields.get("body", "").endswith(" done -->") for _, fields in state["patched"])
+	# Next run: the ai:closed that run left counts as ours (its delivered marker is
+	# posted), so another failed close still removes it before listing.
+	labelled = dict(ISSUE, labels=[{"name": "ai:blocked"}, {"name": "ai:closed"}])
+	result, state = _judge(tmp_path, labelled, comments=comments + [_comment("Closing.\n\n" + DELIVERED_MARKER, BOT, "2026-10-04T10:00:05Z")],
+		issues=MERGED_FIXUP, FAKE_GH_FAIL_CLOSE="1")
+	assert "outcome=failed fallback=listed" in result.stdout, result.stdout + result.stderr
+	assert "repos/o/r/issues/7/labels/ai%3Aclosed" in state["labels_removed"]
+
+
+def test_operator_step_escalation_rerun_does_not_duplicate_entry(tmp_path: Path) -> None:
+	comments = _operator_step_comments(PIN_STEP_LINES)
+	result, first = _judge(tmp_path, ISSUE, comments=comments, issues=NOOP_CLOSED_FIXUP, FAKE_GH_OPERATOR_TRACKER="1", **NOOP_FIXUP_ENV)
+	assert "outcome=listed" in result.stdout, result.stdout + result.stderr
+	entries = _entry_posts(first, 950)
+	escalations = _escalation_posts(first)
+	assert len(entries) == 1 and len(escalations) == 1
+	# Rerun with the wait still open (its done update failed): the entry, the
+	# escalation comment and the label are already there.
+	tracker_comments = json.dumps([[{"id": 1000, "user": {"login": BOT}, "body": entries[0]["body"]}]])
+	posted = _comment(escalations[0]["body"], BOT, "2026-10-04T10:00:05Z")
+	labelled = dict(ISSUE, labels=[{"name": "ai:blocked"}, {"name": "ai:needs-human"}])
+	result, second = _judge(tmp_path, labelled, comments=comments + [posted], issues=NOOP_CLOSED_FIXUP,
+		FAKE_GH_OPERATOR_TRACKER="1", FAKE_GH_OPERATOR_TRACKER_COMMENTS=tracker_comments, **NOOP_FIXUP_ENV)
+	assert f"UNBLOCK_OPERATOR_STEP_ESCALATED item=7 step={PIN_STEP} outcome=listed" in result.stdout, result.stdout + result.stderr
+	assert not [c for c in second["comments"] if c["endpoint"] == "repos/o/r/issues/950/comments"]
+	assert _escalation_posts(second) == []
+	assert "ai:needs-human" not in [label for _, label in second["labels_added"]]
+	assert second["patched"][-1][1]["body"].endswith("<!-- ai:unblock-wait:v1 item=7 fixup=50 done -->")
+	assert "op=operator_step key=unblock-7 outcome=skip reason=entry_exists" in result.stdout
+	# An entry a person has ticked is not reposted as pending.
+	assert "- [ ]" in entries[0]["body"]
+	ticked = json.dumps([[{"id": 1000, "user": {"login": BOT}, "body": entries[0]["body"].replace("- [ ]", "- [x]")}]])
+	result, third = _judge(tmp_path, labelled, comments=comments + [posted], issues=NOOP_CLOSED_FIXUP,
+		FAKE_GH_OPERATOR_TRACKER="1", FAKE_GH_OPERATOR_TRACKER_COMMENTS=ticked, **NOOP_FIXUP_ENV)
+	assert "reason=entry_exists" in result.stdout, result.stdout + result.stderr
+	assert not [c for c in third["comments"] if c["endpoint"] == "repos/o/r/issues/950/comments"]
+	# An earlier round's entry under the same key for another step does not count.
+	stale = json.dumps([[{"id": 1000, "user": {"login": BOT},
+		"body": entries[0]["body"].replace(f"`{PIN_STEP}`", "`OTHER_UNSET_OPERATOR_STEP`")}]])
+	assert stale != tracker_comments
+	result, fourth = _judge(tmp_path, labelled, comments=comments + [posted], issues=NOOP_CLOSED_FIXUP,
+		FAKE_GH_OPERATOR_TRACKER="1", FAKE_GH_OPERATOR_TRACKER_COMMENTS=stale, **NOOP_FIXUP_ENV)
+	assert "reason=entry_exists" not in result.stdout, result.stdout + result.stderr
+	assert len([c for c in fourth["comments"] if c["endpoint"] == "repos/o/r/issues/950/comments"]) == 1
+	# Only the newest entry for the key counts, as in upsert: an older entry for
+	# this step under a newer entry for another step does not skip the write.
+	other_body = entries[0]["body"].replace(f"`{PIN_STEP}`", "`OTHER_UNSET_OPERATOR_STEP`")
+	reverted = json.dumps([[{"id": 1000, "user": {"login": BOT}, "body": entries[0]["body"]},
+		{"id": 1001, "user": {"login": BOT}, "body": other_body}]])
+	result, fifth = _judge(tmp_path, labelled, comments=comments + [posted], issues=NOOP_CLOSED_FIXUP,
+		FAKE_GH_OPERATOR_TRACKER="1", FAKE_GH_OPERATOR_TRACKER_COMMENTS=reverted, **NOOP_FIXUP_ENV)
+	assert "reason=entry_exists" not in result.stdout, result.stdout + result.stderr
+	assert len([c for c in fifth["comments"] if c["endpoint"] == "repos/o/r/issues/950/comments"]) == 1
 
 
 def test_operator_escalation_ends_on_a_resume_command(tmp_path: Path) -> None:
@@ -10328,7 +10522,10 @@ def test_workflow_run_hold_resolves_only_after_marker(tmp_path: Path) -> None:
 		assert state["comments"] == []
 		assert state["patched"][0][1]["body"].endswith(f"<!-- ai:unblock-wait:v1 item=7 hold=workflow_run ref={ref} -->")
 		assert "that started after this hold has completed" in state["patched"][0][1]["body"]
-		assert len(state["workflow_run_reads"]) == 1
+		# #11512: an empty window also runs the branch check (check 1, then
+		# check 2 on the same empty fallback page), which keeps the hold.
+		assert len(state["workflow_run_reads"]) == (3 if name == "none" else 1), name
+		assert "UNBLOCK_HOLD_BRANCH_" not in result.stdout
 
 
 def test_workflow_run_hold_failed_read_keeps_wait(tmp_path: Path) -> None:
@@ -10904,3 +11101,272 @@ def test_integration_cap_ends_a_placeholder_retired_hold(tmp_path: Path) -> None
 	assert "op=hold hold=placeholder_retired ref=ORCH_7_INTEGRATION_SYNC_UNSET_OPERATOR_STEP outcome=expired reason=integration_cap" in result.stdout, result.stdout[-3000:]
 	assert "op=integration_cap_route outcome=hold reason=pr_conflicting pr=300 verdict=wait" in result.stdout
 	assert not (tmp_path / "rt" / "prompt.txt").exists()
+
+
+# ---------------------------------------------------------------------------
+# Issue #11512: a workflow_run hold on a branch its workflow never runs on is
+# corrected (one other branch in its recent runs) or ended (several), at record
+# time and when an open hold is checked. Unclear evidence keeps the hold.
+# ---------------------------------------------------------------------------
+
+WRONG_BRANCH_REF = "test-and-mark-stable.yml@main"
+
+
+def _branch_runs(*runs: tuple, at: str = "2026-10-03T09:00:00Z") -> str:
+	"""A workflow runs page from (branch, event, head repository or None) triples."""
+	return json.dumps({"workflow_runs": [
+		{"id": 800 + n, "status": "completed", "conclusion": "success", "head_branch": branch, "event": event,
+			"head_repository": ({"full_name": repo} if repo is not None else None),
+			"run_started_at": at, "created_at": at}
+		for n, (branch, event, repo) in enumerate(runs)
+	]})
+
+
+def test_workflow_run_branch_check_helper_decisions(tmp_path: Path) -> None:
+	check = ledger.workflow_run_branch_check
+	wf = "test-and-mark-stable.yml"
+	empty = {"runs": []}
+
+	def own(branch: str, event: str = "push") -> dict:
+		return {"repo": "o/r", "event": event, "branch": branch}
+
+	assert check(wf, "main", "o/r", "unreadable", None)["reason"] == "ever_unreadable"
+	assert check(wf, "main", "o/r", {"runs": "x"}, None)["decision"] == "keep"
+	# A run of this repository on the branch (any case; or no head repository
+	# and not a pull request run) keeps the hold without check 2.
+	for ever in ({"runs": [own("main")]}, {"runs": [{"repo": "O/R", "event": "push", "branch": "main"}]},
+			{"runs": [{"repo": "", "event": "push", "branch": "main"}]}):
+		result = check(wf, "main", "o/r", ever, None)
+		assert (result["decision"], result["reason"]) == ("keep", "branch_has_runs"), ever
+	# A fork run, or a pull request run with no head repository, is not one.
+	for ever in ({"runs": [{"repo": "someone/r", "event": "push", "branch": "main"}]},
+			{"runs": [{"repo": "", "event": "pull_request", "branch": "main"}]}):
+		assert check(wf, "main", "o/r", ever, None)["reason"] == "needs_recent", ever
+	assert check(wf, "main", "o/r", empty, None) == {
+		"decision": "keep", "reason": "needs_recent", "to": None, "observed": [], "observed_count": 0}
+	# A full check 1 page of fork or pull request runs may hide an older run of
+	# this repository on the branch: unclear, so keep without check 2.
+	full = {"runs": [{"repo": "someone/r", "event": "pull_request", "branch": "main"}] * ledger.BRANCH_CHECK_EVER_PAGE}
+	assert check(wf, "main", "o/r", full, None)["reason"] == "ever_inconclusive"
+	assert check(wf, "main", "o/r", full, {"runs": [own("stable")]})["decision"] == "keep"
+	short = {"runs": full["runs"][:-1]}
+	assert check(wf, "main", "o/r", short, None)["reason"] == "needs_recent"
+	assert check(wf, "main", "o/r", empty, "unreadable")["reason"] == "recent_unreadable"
+	assert check(wf, "main", "o/r", empty, {"runs": None})["reason"] == "recent_unreadable"
+	assert check(wf, "main", "o/r", empty, empty)["reason"] == "no_recent_runs"
+	# Fork-only, pull-request-only or branchless recent runs never steer a correction.
+	for runs in ([{"repo": "someone/r", "event": "push", "branch": "stable"}], [own("feature", "pull_request")],
+			[own("feature", "pull_request_target")], [{"repo": "", "event": "push", "branch": "stable"}],
+			[own("")], [{"repo": "o/r", "event": None, "branch": "stable"}]):
+		result = check(wf, "main", "o/r", empty, {"runs": runs})
+		assert (result["decision"], result["reason"], result["to"]) == ("keep", "no_recent_runs", None), runs
+	result = check(wf, "main", "o/r", empty, {"runs": [own("main"), own("stable")]})
+	assert (result["decision"], result["reason"]) == ("keep", "branch_seen_recent")
+	assert check(wf, "main", "o/r", empty, {"runs": [own("stable"), own("stable", "schedule")]}) == {
+		"decision": "correct", "reason": "single_branch", "to": "stable", "observed": ["stable"], "observed_count": 1}
+	# The issue's own example: runs on stable and promote-candidate.
+	assert check(wf, "main", "o/r", empty, {"runs": [own("stable"), own("promote-candidate")]}) == {
+		"decision": "reject", "reason": "several_branches", "to": None,
+		"observed": ["promote-candidate", "stable"], "observed_count": 2}
+	# One branch a hold marker cannot name is rejected, never written.
+	for bad in ("-x", "a..b", "x" * 101, "release/.hidden", "a.lock/b", "a b`<"):
+		result = check(wf, "main", "o/r", empty, {"runs": [own(bad)]})
+		assert (result["decision"], result["reason"], result["to"]) == ("reject", "invalid_branch", None), bad
+	result = check("w" * 95 + ".yml", "main", "o/r", empty, {"runs": [own("b" * 30)]})
+	assert (result["decision"], result["reason"]) == ("reject", "invalid_branch")
+	# Only valid names are returned, so a raw branch string never reaches a comment.
+	result = check(wf, "main", "o/r", empty, {"runs": [own("stable"), own("a b`<")]})
+	assert result["observed"] == ["stable"] and result["observed_count"] == 2
+	# CLI: unclear files keep (exit 0); bad arguments exit 1.
+	ever_file = tmp_path / "ever.json"
+	ever_file.write_text(json.dumps(empty), encoding="utf-8")
+	recent_file = tmp_path / "recent.json"
+	recent_file.write_text(json.dumps({"runs": [own("stable")]}), encoding="utf-8")
+	null_file = tmp_path / "null.json"
+	null_file.write_text("null", encoding="utf-8")
+	base = ["workflow-run-branch-check", "--workflow", wf, "--branch", "main", "--repository", "o/r"]
+	assert ledger.run(base + ["--ever-runs-file", str(ever_file)])["reason"] == "needs_recent"
+	assert ledger.run(base + ["--ever-runs-file", str(ever_file), "--recent-runs-file", str(recent_file)])["to"] == "stable"
+	assert ledger.run(base + ["--ever-runs-file", str(tmp_path / "missing.json")])["reason"] == "ever_unreadable"
+	assert ledger.run(base + ["--ever-runs-file", str(ever_file), "--recent-runs-file", str(null_file)])["reason"] == "recent_unreadable"
+	assert ledger.main(base + ["--ever-runs-file", str(ever_file), "--recent-runs-file", str(recent_file)]) == 0
+	for flag, bad in (("--workflow", "../x.yml"), ("--workflow", "x.txt"), ("--branch", "-x"), ("--repository", "bad")):
+		argv = list(base)
+		argv[argv.index(flag) + 1] = bad
+		assert ledger.main(argv + ["--ever-runs-file", str(ever_file)]) == 1, (flag, bad)
+
+
+def test_workflow_run_hold_wrong_branch_corrected(tmp_path: Path) -> None:
+	hold = _hold_comment("workflow_run", WRONG_BRANCH_REF)
+	new_ref = "test-and-mark-stable.yml@stable"
+	result, state = _judge(tmp_path, ISSUE, comments=[hold], FAKE_GH_WORKFLOW_RUNS=_workflow_runs(),
+		FAKE_GH_WORKFLOW_RUNS_EVER=_branch_runs(),
+		FAKE_GH_WORKFLOW_RUNS_RECENT=_branch_runs(("stable", "push", "o/r"), ("stable", "schedule", "o/r")))
+	assert "UNBLOCK_HOLD_BRANCH_CORRECTED item=7 file=test-and-mark-stable.yml from=main to=stable" in result.stdout, \
+		result.stdout + result.stderr
+	assert "UNBLOCK_HOLD_BRANCH_REJECTED" not in result.stdout
+	# The same comment is patched, so its created_at stays the hold's time bound.
+	assert {p[0] for p in state["patched"]} == {"repos/o/r/issues/comments/321"}
+	first = state["patched"][0][1]["body"]
+	assert first.endswith(f"<!-- ai:unblock-wait:v1 item=7 hold=workflow_run ref={new_ref} -->")
+	assert "has not run on `main` in the last 14 days" in first
+	# Filtered read on main, check 1, check 2, then the corrected ref is checked now.
+	reads = _workflow_run_reads(state)
+	assert len(reads) == 4, reads
+	# Check 1 is bounded by one hold lifetime (UNBLOCK_JUDGE_WAIT_MAX_DAYS, 14 by default).
+	assert "branch=main" in reads[1] and "per_page=30" in reads[1] and "created=>=2026-09-20T12:00:00Z" in reads[1]
+	assert not any(a.startswith("status=") for a in reads[1])
+	assert not any(a.startswith("branch=") for a in reads[2]) and "per_page=100" in reads[2]
+	assert "branch=stable" in reads[3] and "status=completed" in reads[3]
+	assert f"op=hold hold=workflow_run ref={new_ref} outcome=holding" in result.stdout
+	assert state["patched"][-1][1]["body"].endswith(f"ref={new_ref} -->")
+	# The later patch of the same run keeps the reason for the move.
+	assert "has not run on `main` in the last 14 days" in state["patched"][-1][1]["body"]
+	assert not any(p[1]["body"].rstrip().endswith(f"ref={WRONG_BRANCH_REF} -->") for p in state["patched"])
+	assert state["comments"] == []
+
+
+def test_workflow_run_hold_wrong_branch_rejected(tmp_path: Path) -> None:
+	hold = _hold_comment("workflow_run", WRONG_BRANCH_REF)
+	result, state = _judge(tmp_path, ISSUE, comments=[hold], FAKE_GH_WORKFLOW_RUNS=_workflow_runs(),
+		FAKE_GH_WORKFLOW_RUNS_EVER=_branch_runs(),
+		FAKE_GH_WORKFLOW_RUNS_RECENT=_branch_runs(("stable", "push", "o/r"), ("promote-candidate", "push", "o/r")))
+	assert "UNBLOCK_HOLD_BRANCH_REJECTED item=7 file=test-and-mark-stable.yml branch=main observed=2" in result.stdout, \
+		result.stdout + result.stderr
+	assert "UNBLOCK_HOLD_BRANCH_CORRECTED" not in result.stdout
+	assert f"op=hold hold=workflow_run ref={WRONG_BRANCH_REF} outcome=expired reason=cannot_be_met" in result.stdout
+	hold_patches = [p[1]["body"] for p in state["patched"] if p[0] == "repos/o/r/issues/comments/321"]
+	assert hold_patches and hold_patches[0].endswith(f"<!-- ai:unblock-wait:v1 item=7 hold=workflow_run ref={WRONG_BRANCH_REF} expired -->")
+	assert not any(body.endswith(f"ref={WRONG_BRANCH_REF} -->") for body in hold_patches)
+	# The expiry comment names the branches the workflow runs on.
+	assert "(`promote-candidate`, `stable`)" in hold_patches[0]
+
+
+def test_workflow_run_hold_branch_check_fails_open(tmp_path: Path) -> None:
+	hold = _hold_comment("workflow_run", WRONG_BRANCH_REF)
+	empty = _branch_runs()
+	for name, env, reads in (
+			("ever-fail", {"FAKE_GH_FAIL_WORKFLOW_RUNS_EVER": "1"}, 2),
+			("recent-fail", {"FAKE_GH_WORKFLOW_RUNS_EVER": empty, "FAKE_GH_FAIL_WORKFLOW_RUNS_RECENT": "1"}, 3),
+			("recent-empty", {"FAKE_GH_WORKFLOW_RUNS_EVER": empty, "FAKE_GH_WORKFLOW_RUNS_RECENT": empty}, 3),
+			("recent-malformed", {"FAKE_GH_WORKFLOW_RUNS_EVER": empty, "FAKE_GH_WORKFLOW_RUNS_RECENT": '{"message": "x"}'}, 3),
+			("ever-has-runs", {"FAKE_GH_WORKFLOW_RUNS_EVER": _branch_runs(("main", "push", "o/r")),
+				"FAKE_GH_WORKFLOW_RUNS_RECENT": _branch_runs(("stable", "push", "o/r"))}, 2),
+			("recent-fork-only", {"FAKE_GH_WORKFLOW_RUNS_EVER": empty,
+				"FAKE_GH_WORKFLOW_RUNS_RECENT": _branch_runs(("stable", "push", "someone/r"))}, 3),
+			("recent-pr-only", {"FAKE_GH_WORKFLOW_RUNS_EVER": empty,
+				"FAKE_GH_WORKFLOW_RUNS_RECENT": _branch_runs(("stable", "pull_request", "o/r"), ("x", "pull_request", None))}, 3),
+			# A full check 1 page of fork pull request runs is not evidence: no check 2.
+			("ever-saturated", {"FAKE_GH_WORKFLOW_RUNS_EVER": _branch_runs(*([("main", "pull_request", "someone/r")] * 30)),
+				"FAKE_GH_WORKFLOW_RUNS_RECENT": _branch_runs(("stable", "push", "o/r"))}, 2),
+			# A run of this repository in the filtered window: no extra read at all.
+			("window-has-run", {"FAKE_GH_WORKFLOW_RUNS_EVER": empty,
+				"FAKE_GH_WORKFLOW_RUNS_RECENT": _branch_runs(("stable", "push", "o/r"))}, 1)):
+		window = _workflow_runs("2026-10-04T10:00:00Z") if name == "window-has-run" else _workflow_runs()
+		result, state = _judge(_subdir(tmp_path, name), ISSUE, comments=[hold], FAKE_GH_WORKFLOW_RUNS=window, **env)
+		assert f"op=hold hold=workflow_run ref={WRONG_BRANCH_REF} outcome=holding" in result.stdout, (name, result.stdout + result.stderr)
+		assert "UNBLOCK_HOLD_BRANCH_" not in result.stdout, name
+		assert state["comments"] == [], name
+		assert state["patched"][0][1]["body"].endswith(f"<!-- ai:unblock-wait:v1 item=7 hold=workflow_run ref={WRONG_BRANCH_REF} -->"), name
+		assert len(_workflow_run_reads(state)) == reads, (name, _workflow_run_reads(state))
+		if name in ("ever-fail", "recent-fail"):
+			# A failed read is never cached.
+			cache = tmp_path / name / "rt" / "hold_workflow_branches.json"
+			cached = json.loads(cache.read_text(encoding="utf-8")) if cache.exists() else {}
+			assert not any(key.endswith("|*") for key in cached), name
+			assert name == "recent-fail" or not cached, name
+
+
+def test_workflow_run_wait_record_wrong_branch_never_posted_open(tmp_path: Path) -> None:
+	verdict = {"verdict": "wait", "reason": "the release gate has to run first",
+		"wait_for": {"kind": "workflow_run", "workflow": "test-and-mark-stable.yml", "branch": "main"}}
+	open_wrong = f"<!-- ai:unblock-wait:v1 item=7 hold=workflow_run ref={WRONG_BRANCH_REF} -->"
+	# One other branch: the hold is recorded on it.
+	result, state = _judge(_subdir(tmp_path, "correct"), ISSUE, verdict=verdict, FAKE_GH_WORKFLOW_RUNS_EVER=_branch_runs(),
+		FAKE_GH_WORKFLOW_RUNS_RECENT=_branch_runs(("stable", "push", "o/r")))
+	assert "UNBLOCK_HOLD_BRANCH_CORRECTED item=7 file=test-and-mark-stable.yml from=main to=stable" in result.stdout, \
+		result.stdout + result.stderr
+	assert "verdict=wait op=hold hold=workflow_run ref=test-and-mark-stable.yml@stable outcome=held" in result.stdout
+	assert len(state["comments"]) == 1
+	assert state["comments"][0]["body"].rstrip().splitlines()[-1] == \
+		"<!-- ai:unblock-wait:v1 item=7 hold=workflow_run ref=test-and-mark-stable.yml@stable -->"
+	# The comment says why it waits on another branch than the verdict named.
+	assert "has not run on `main` in the last 14 days" in state["comments"][0]["body"]
+	assert "recorded this hold on that branch" in state["comments"][0]["body"]
+	# Several branches: only an already-expired marker is posted.
+	result, state = _judge(_subdir(tmp_path, "reject"), ISSUE, verdict=verdict, FAKE_GH_WORKFLOW_RUNS_EVER=_branch_runs(),
+		FAKE_GH_WORKFLOW_RUNS_RECENT=_branch_runs(("stable", "push", "o/r"), ("promote-candidate", "push", "o/r")))
+	assert "UNBLOCK_HOLD_BRANCH_REJECTED item=7 file=test-and-mark-stable.yml branch=main observed=2" in result.stdout, \
+		result.stdout + result.stderr
+	assert "verdict=wait outcome=skip reason=hold_branch_rejected" in result.stdout
+	assert "outcome=held" not in result.stdout
+	assert len(state["comments"]) == 1
+	body = state["comments"][0]["body"]
+	assert body.startswith("## Unblock judge: `wait` not recorded")
+	assert "`promote-candidate`, `stable`" in body
+	assert body.rstrip().splitlines()[-1] == f"<!-- ai:unblock-wait:v1 item=7 hold=workflow_run ref={WRONG_BRANCH_REF} expired -->"
+	assert not any(c["body"].rstrip().endswith(open_wrong) for c in state["comments"])
+	# One branch a hold cannot name: the comment says so, not "1 other branches".
+	result, state = _judge(_subdir(tmp_path, "reject-invalid"), ISSUE, verdict=verdict, FAKE_GH_WORKFLOW_RUNS_EVER=_branch_runs(),
+		FAKE_GH_WORKFLOW_RUNS_RECENT=_branch_runs(("a..b", "push", "o/r")))
+	assert "UNBLOCK_HOLD_BRANCH_REJECTED item=7 file=test-and-mark-stable.yml branch=main observed=1" in result.stdout, \
+		result.stdout + result.stderr
+	body = state["comments"][0]["body"]
+	assert "all on one other branch, whose name a hold cannot use" in body and "other branches" not in body
+	# A failed post of the corrected hold logs no correction.
+	result, state = _judge(_subdir(tmp_path, "correct-post-fail"), ISSUE, verdict=verdict, FAKE_GH_WORKFLOW_RUNS_EVER=_branch_runs(),
+		FAKE_GH_WORKFLOW_RUNS_RECENT=_branch_runs(("stable", "push", "o/r")), FAKE_GH_FAIL_HOLD="1")
+	assert "UNBLOCK_HOLD_BRANCH_CORRECTED" not in result.stdout, result.stdout + result.stderr
+	assert "verdict=wait outcome=skip reason=record_failed" in result.stdout
+	# The branch has runs: recorded unchanged, with check 1 only.
+	result, state = _judge(_subdir(tmp_path, "keep"), ISSUE, verdict=verdict,
+		FAKE_GH_WORKFLOW_RUNS_EVER=_branch_runs(("main", "push", "o/r")), FAKE_GH_WORKFLOW_RUNS_RECENT=_branch_runs(("stable", "push", "o/r")))
+	assert f"verdict=wait op=hold hold=workflow_run ref={WRONG_BRANCH_REF} outcome=held" in result.stdout, result.stdout + result.stderr
+	assert "UNBLOCK_HOLD_BRANCH_" not in result.stdout
+	reads = _workflow_run_reads(state)
+	assert len(reads) == 1 and "branch=main" in reads[0] and "per_page=30" in reads[0], reads
+	# A failed read keeps the verdict's branch (fail open).
+	result, state = _judge(_subdir(tmp_path, "fail"), ISSUE, verdict=verdict, FAKE_GH_FAIL_WORKFLOW_RUNS_EVER="1")
+	assert f"ref={WRONG_BRANCH_REF} outcome=held" in result.stdout and "UNBLOCK_HOLD_BRANCH_" not in result.stdout
+
+
+def test_workflow_run_hold_old_branch_run_does_not_keep(tmp_path: Path) -> None:
+	# The issue's own case: test-and-mark-stable.yml once ran on main (a gate
+	# dispatched there before the promote cycle pinned it), but its recent runs
+	# are only on stable. A run older than one hold lifetime keeps nothing.
+	hold = _hold_comment("workflow_run", WRONG_BRANCH_REF)
+	new_ref = "test-and-mark-stable.yml@stable"
+	old_main = _branch_runs(("main", "workflow_dispatch", "o/r"), at="2026-08-01T09:00:00Z")
+	recent = _branch_runs(("stable", "push", "o/r"))
+	result, state = _judge(_subdir(tmp_path, "open"), ISSUE, comments=[hold], FAKE_GH_WORKFLOW_RUNS=_workflow_runs(),
+		FAKE_GH_WORKFLOW_RUNS_EVER=old_main, FAKE_GH_WORKFLOW_RUNS_RECENT=recent)
+	assert "UNBLOCK_HOLD_BRANCH_CORRECTED item=7 file=test-and-mark-stable.yml from=main to=stable" in result.stdout, \
+		result.stdout + result.stderr
+	assert state["patched"][0][1]["body"].endswith(f"<!-- ai:unblock-wait:v1 item=7 hold=workflow_run ref={new_ref} -->")
+	verdict = {"verdict": "wait", "reason": "the release gate has to run first",
+		"wait_for": {"kind": "workflow_run", "workflow": "test-and-mark-stable.yml", "branch": "main"}}
+	result, state = _judge(_subdir(tmp_path, "record"), ISSUE, verdict=verdict,
+		FAKE_GH_WORKFLOW_RUNS_EVER=old_main, FAKE_GH_WORKFLOW_RUNS_RECENT=recent)
+	assert f"verdict=wait op=hold hold=workflow_run ref={new_ref} outcome=held" in result.stdout, result.stdout + result.stderr
+	# The window follows UNBLOCK_JUDGE_WAIT_MAX_DAYS: with 1 day, a main run
+	# from the day before yesterday no longer keeps the hold either.
+	result, state = _judge(_subdir(tmp_path, "short"), ISSUE, verdict=verdict, UNBLOCK_JUDGE_WAIT_MAX_DAYS="1",
+		FAKE_GH_WORKFLOW_RUNS_EVER=_branch_runs(("main", "push", "o/r"), at="2026-10-02T09:00:00Z"),
+		FAKE_GH_WORKFLOW_RUNS_RECENT=_branch_runs(("stable", "push", "o/r"), at="2026-10-04T09:00:00Z"))
+	assert "UNBLOCK_HOLD_BRANCH_CORRECTED item=7 file=test-and-mark-stable.yml from=main to=stable" in result.stdout, \
+		result.stdout + result.stderr
+	assert "in the last 1 days" in state["comments"][0]["body"]
+	assert "created=>=2026-10-03T12:00:00Z" in _workflow_run_reads(state)[0]
+	# The incident shape: the old main run is still among the newest 100 runs
+	# next to the stable runs. Check 2 uses the same window, so it keeps nothing.
+	old_main_and_stable = _branch_runs(("main", "workflow_dispatch", "o/r"), at="2026-08-01T09:00:00Z")
+	mixed = json.loads(old_main_and_stable)
+	mixed["workflow_runs"] += json.loads(recent)["workflow_runs"]
+	for name, extra in (("open-mixed", {"comments": [hold], "FAKE_GH_WORKFLOW_RUNS": _workflow_runs()}),
+			("record-mixed", {"verdict": verdict})):
+		result, state = _judge(_subdir(tmp_path, name), ISSUE, FAKE_GH_WORKFLOW_RUNS_EVER=old_main,
+			FAKE_GH_WORKFLOW_RUNS_RECENT=json.dumps(mixed), **extra)
+		assert "UNBLOCK_HOLD_BRANCH_CORRECTED item=7 file=test-and-mark-stable.yml from=main to=stable" in result.stdout, \
+			(name, result.stdout + result.stderr)
+		recent_reads = [r for r in _workflow_run_reads(state) if not any(a.startswith(("branch=", "status=", "event=")) for a in r)]
+		assert recent_reads and "created=>=2026-09-20T12:00:00Z" in recent_reads[0], (name, recent_reads)

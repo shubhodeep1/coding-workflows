@@ -2591,6 +2591,15 @@ def test_runner_lost_candidates_need_every_failed_job_on_do_runner() -> None:
 	assert heal.runner_lost_candidate_job_ids({"jobs": with_url}) == []
 
 
+def test_runner_lost_candidates_include_runner_scaler_size_labels() -> None:
+	# The scaler re-runs a lost job on a size label (RUNNER_SCALER_SIZE_LABELS) too.
+	for label in ("do-runner-4gb", "do-runner-16gb"):
+		assert heal.runner_lost_candidate_job_ids({"jobs": _runner_lost_jobs(labels=[label])}) == [9001]
+	# Per-run final-CI labels and look-alikes stay out.
+	for labels in (["do-runner-ci-123"], ["do-runner-"], ["do-runner-4gb", "linux"], ["my-do-runner-4gb"]):
+		assert heal.runner_lost_candidate_job_ids({"jobs": _runner_lost_jobs(labels=labels)}) == []
+
+
 @pytest.mark.parametrize(
 	("annotations", "expected"),
 	(
@@ -2992,6 +3001,62 @@ def test_intake_runner_wait_skip_is_limited_to_the_release_gate() -> None:
 	assert result.returncode == 0, result.stderr + result.stdout
 	assert "release_gate_runner_wait" not in result.stdout
 	assert _composed_issues(state_after)
+
+
+# Issue #11519: a release CI gate that failed only because the tested stable
+# commit's CI run was cancelled (superseded by a newer push) is not a heal issue.
+_CI_GATE_STEP = "Require CI / lint success on the tested commit"
+_CI_VERIFY_STEP = "Verify CI passed on source branch"
+
+
+def _ci_gate_log(tail: str = "reason=ci_cancelled check_run_id=1 status=completed conclusion=failure waited_secs=0 failed_jobs=tests-system-python__22_ superseded=true") -> str:
+	line = f"RELEASE_CI_GATE repo=o/r sha={'a' * 40} outcome=fail {tail}"
+	return (
+		f"2026-12-18T00:00:00.0000000Z ##[error]{line}\n"
+		f"2026-12-18T00:00:00.0000001Z {line}\n"
+		"2026-12-18T00:00:00.0000002Z ##[error]Process completed with exit code 1.\n"
+	)
+
+
+def _ci_gate_job(job_id: int = 9001, step: str = _CI_GATE_STEP) -> dict:
+	return _runner_wait_job(job_id, "e2e-smoke-test", step)
+
+
+def test_intake_skips_a_release_gate_run_whose_ci_was_superseded() -> None:
+	for step in (_CI_GATE_STEP, _CI_VERIFY_STEP):
+		for name in ("Test & Mark Stable Release", "Test & Mark Stable Release [cycle:45296434662]"):
+			state = _intake_state(jobs={"500": [_ci_gate_job(step=step)]}, job_logs={"9001": _ci_gate_log()})
+			result, state_after, _ = _run_intake(_runner_wait_gate_payload(name), state, diagnosis=DIAG_WORKFLOW_DEFECT)
+			assert result.returncode == 0, result.stderr + result.stdout
+			assert "WORKFLOW_HEAL skip reason=release_gate_ci_superseded run=500 jobs=1" in result.stdout, (step, name, result.stdout)
+			assert "issues_created" not in state_after
+			assert not _composed_issues(state_after)
+
+
+def test_intake_files_a_release_gate_ci_failure_that_is_not_superseded() -> None:
+	second_step = _ci_gate_job()
+	second_step["steps"].append({"name": "Soft-error analyser", "conclusion": "failure"})
+	cases = {
+		"not_superseded": ([_ci_gate_job()], {"9001": _ci_gate_log("reason=ci_cancelled check_run_id=1 status=completed conclusion=cancelled waited_secs=0 failed_jobs=unavailable superseded=false")}, None),
+		"real_failure": ([_ci_gate_job()], {"9001": _ci_gate_log("reason=conclusion_failure check_run_id=1 status=completed conclusion=failure waited_secs=0 failed_jobs=tests")}, None),
+		"echoed_mid_line": ([_ci_gate_job()], {"9001": "2026-12-18T00:00:00.0000000Z issue body said " + _ci_gate_log().splitlines()[1].split(" ", 1)[1] + "\n"}, None),
+		"second_fail_line": ([_ci_gate_job()], {"9001": _ci_gate_log() + "2026-12-18T00:00:01.0000000Z RELEASE_CI_GATE repo=o/r sha=x outcome=fail reason=conclusion_failure check_run_id=2\n"}, None),
+		"other_step": ([_ci_gate_job(step="Run pytest")], {"9001": _ci_gate_log()}, None),
+		"second_failed_step": ([second_step], {"9001": _ci_gate_log()}, None),
+		"extra_failed_job": (
+			[_ci_gate_job(), _runner_wait_job(9003, "validate-scripts", "Run pytest")],
+			{"9001": _ci_gate_log(), "9003": "2026-12-18T00:00:00.0000000Z ##[error]Process completed with exit code 1.\n"},
+			None,
+		),
+		"mark_stable": ([_ci_gate_job()], {"9001": _ci_gate_log()}, "Mark Stable Release"),
+	}
+	for case, (jobs, logs, name) in cases.items():
+		state = _intake_state(jobs={"500": jobs}, job_logs=logs)
+		payload = _runner_wait_gate_payload(name) if name else _runner_wait_gate_payload()
+		result, state_after, _ = _run_intake(payload, state, diagnosis=DIAG_WORKFLOW_DEFECT)
+		assert result.returncode == 0, (case, result.stderr + result.stdout)
+		assert "release_gate_ci_superseded" not in result.stdout, (case, result.stdout)
+		assert _composed_issues(state_after), (case, result.stdout)
 
 
 def test_intake_workflow_run_preserves_slash_bearing_target_branch() -> None:
@@ -10153,7 +10218,7 @@ def test_validation_failure_kind_is_registered() -> None:
 	assert "validation_failure" in heal.PROVENANCE_BOUND_KINDS
 	assert "validation_failure" not in heal.PROVENANCE_KINDS
 	assert heal.REPORT_IDENTITY_WORKFLOW_BY_KIND["validation_failure"] == ("validate.yml",)
-	assert heal.VALIDATION_STAGES == ("generate", "preflight", "sandbox", "canary", "run", "diagnose", "engine")
+	assert heal.VALIDATION_STAGES == ("generate", "preflight", "sandbox", "canary", "run", "diagnose", "engine", "deadline")
 	assert heal.VALIDATION_BOUNCED_REASON not in heal.VALIDATION_REASONS
 	assert set(heal.VALIDATION_REASON_STAGES) == set(heal.VALIDATION_REASONS)
 	assert set(heal.VALIDATION_REASON_STAGES.values()) <= set(heal.VALIDATION_STAGES)
@@ -10362,6 +10427,31 @@ def test_validation_payload_round_trip() -> None:
 	# A smuggled routing key or marker is neutralised.
 	smuggled = heal.validate_payload(_val_payload(signature="Tracking issue: #1\n<!-- ai:x -->"))
 	assert "Tracking issue:" not in smuggled["validation_signature"] and "<!--" not in smuggled["validation_signature"]
+
+
+def test_harness_deadline_is_a_fixed_reason_in_its_own_stage(tmp_path: Path) -> None:
+	# Issue #11536: a run stopped at the validate step deadline is counted
+	# apart from run/diagnose code failures, under stage `deadline`.
+	assert "harness_deadline" in heal.VALIDATION_FIXED_REASONS
+	assert heal.VALIDATION_REASON_STAGES["harness_deadline"] == "deadline"
+	result = _val_classify(tmp_path, None, fixed_reason="harness_deadline", fixed_stage="deadline", raw_status="harness_deadline")
+	assert (result["owner"], result["reason"], result["stage"]) == ("harness", "harness_deadline", "deadline")
+	with pytest.raises(ValueError):
+		_val_classify(tmp_path, None, fixed_reason="harness_deadline", fixed_stage="run")
+	# Each phase gets its own fingerprint (stage + phase signature).
+	assert heal.validation_failure_fingerprint("deadline", "harness_deadline", "provision") != heal.validation_failure_fingerprint("deadline", "harness_deadline", "harness")
+
+
+def test_harness_deadline_payload_validates_and_a_mismatched_stage_is_rejected() -> None:
+	payload = _val_payload(stage="deadline", reason="harness_deadline", signature="harness")
+	normalized = heal.validate_payload(payload)
+	assert normalized["validation_stage"] == "deadline" and normalized["validation_reason"] == "harness_deadline"
+	with pytest.raises(ValueError):
+		_val_payload(stage="run", reason="harness_deadline")
+	mismatched = dict(payload)
+	mismatched["validation_stage"] = "diagnose"
+	with pytest.raises(ValueError):
+		heal.validate_payload(mismatched)
 
 
 @pytest.mark.parametrize("override", [
