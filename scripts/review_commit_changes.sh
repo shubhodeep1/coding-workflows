@@ -219,6 +219,15 @@ fi
 # its live twin and both are staged with identical bytes and exec bit; 1
 # otherwise (nothing mirrored; a live copy written before a failure is
 # restored to HEAD, and a failed restore counts in review_twin_restore_failed).
+# `review_twin_owner_x <file>`: prints `x` when the owner exec bit is set.
+review_twin_owner_x()
+{
+  if [ -n "$(find "$1" -prune -perm -u=x -print 2>/dev/null)" ]; then
+    printf 'x'
+  else
+    printf '-'
+  fi
+}
 review_twin_mirror_one()
 {
   local mirror_template="$1" mirror_rel mirror_live mirror_dir mirror_part mirror_tmp=""
@@ -241,13 +250,17 @@ review_twin_mirror_one()
     fi
     mirror_part="$(dirname -- "${mirror_part}")"
   done
+  # The exec bit is read from the mode (owner x, as git records it), not with
+  # `[ -x ]`, whose access() check is false on a noexec mount.
+  local mirror_template_x
+  mirror_template_x="$(review_twin_owner_x "${mirror_template}")"
   if mirror_tmp="$(mktemp "${mirror_dir}/.review-twin-mirror.XXXXXX" 2>/dev/null)" \
     && cat -- "${mirror_template}" > "${mirror_tmp}" \
-    && if [ -x "${mirror_template}" ]; then chmod 0755 -- "${mirror_tmp}"; else chmod 0644 -- "${mirror_tmp}"; fi \
+    && if [ "${mirror_template_x}" = "x" ]; then chmod 0755 -- "${mirror_tmp}"; else chmod 0644 -- "${mirror_tmp}"; fi \
     && mv -f -- "${mirror_tmp}" "${mirror_live}" \
     && GIT_LITERAL_PATHSPECS=1 git add -- "${mirror_template}" "${mirror_live}" >/dev/null 2>&1 \
     && cmp -s -- "${mirror_template}" "${mirror_live}" \
-    && { { [ -x "${mirror_template}" ] && [ -x "${mirror_live}" ]; } || { [ ! -x "${mirror_template}" ] && [ ! -x "${mirror_live}" ]; }; }; then
+    && [ "$(review_twin_owner_x "${mirror_live}")" = "${mirror_template_x}" ]; then
     return 0
   fi
   [ -z "${mirror_tmp}" ] || rm -f -- "${mirror_tmp}" 2>/dev/null || true

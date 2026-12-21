@@ -6607,7 +6607,7 @@ _claude_live_copy_premerge_hold()
 {
 	local ch_mode="${1:-check}" ch_pr="${2:-}" ch_head="${3:-}" ch_base="${4:-}"
 	local ch_repo="${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}" ch_key ch_paths ch_pull ch_rc=0 ch_count=0
-	local ch_head_ref="" ch_head_repo="" ch_auto_merge="false" ch_labels="" ch_cached
+	local ch_head_ref="" ch_head_repo="" ch_auto_merge="false" ch_labels="" ch_cached ch_checked_at
 	# Issue #11344: the comments read for a mirror release, reused by the
 	# apply path in this same call (dynamic scope) instead of a second read.
 	local ch_mirror_comments=""
@@ -6657,6 +6657,20 @@ _claude_live_copy_premerge_hold()
 		CLAUDE_LIVE_COPY_HOLD_MIRROR="$(jq -r '.mirror // "false"' <<< "${ch_cached}")"
 		ch_auto_merge="$(jq -r '.auto_merge' <<< "${ch_cached}")"
 		ch_labels="$(jq -r '.labels' <<< "${ch_cached}")"
+		# Issue #11344: the git verdict stays cached, but a person may release a
+		# held mirror head later in a long-lived process, so its release is
+		# read again (at most every 300 seconds per pr:head).
+		ch_checked_at="$(jq -r '.checked_at // "0"' <<< "${ch_cached}")"
+		[[ "${ch_checked_at}" =~ ^[0-9]+$ ]] || ch_checked_at=0
+		if [ "${CLAUDE_LIVE_COPY_HOLD_MIRROR}" = "true" ] && [ "${ch_rc}" != "0" ] && [ $(( $(date +%s) - ch_checked_at )) -ge 300 ]; then
+			CLAUDE_LIVE_COPY_HOLD_OUTCOME="held"
+			CLAUDE_LIVE_COPY_HOLD_REASON="review_mirror_commit"
+			ch_rc=0
+			_claude_live_copy_mirror_release "${ch_pr}" "${ch_head}" || ch_rc=$?
+			_CLAUDE_LIVE_COPY_HOLD_CACHE[${ch_key}]="$(jq -c --arg rc "${ch_rc}" --arg outcome "${CLAUDE_LIVE_COPY_HOLD_OUTCOME}" \
+				--arg reason "${CLAUDE_LIVE_COPY_HOLD_REASON}" --arg checked_at "$(date +%s)" \
+				'.rc = $rc | .outcome = $outcome | .reason = $reason | .checked_at = $checked_at' <<< "${ch_cached}")"
+		fi
 	else
 		if ! _claude_live_copy_hold_pr_paths "${ch_pr}" || [ "${_CLAUDE_LIVE_COPY_HOLD_PR_PATHS}" = "*" ]; then
 			# The file list is the lease's own read, which fails open
@@ -6671,8 +6685,10 @@ _claude_live_copy_premerge_hold()
 			[ "${_CLAUDE_LIVE_COPY_HOLD_PR_PATHS}" = "*" ] && CLAUDE_LIVE_COPY_HOLD_REASON="paths_unreadable"
 			_claude_live_copy_hold_log "${ch_pr}" "${ch_head}" "${ch_mode}" 0 0 skipped "${CLAUDE_LIVE_COPY_HOLD_REASON}"
 			return 0
-		elif ch_paths="${_CLAUDE_LIVE_COPY_HOLD_PR_PATHS}" && ! grep -q '^workflow-templates/\.claude/' <<< "${ch_paths}"; then
+		elif ch_paths="${_CLAUDE_LIVE_COPY_HOLD_PR_PATHS}" && ! grep -Eq '^(workflow-templates/)?\.claude/' <<< "${ch_paths}"; then
 			# Consumer repositories (no template tree) always stop here.
+			# Issue #11344: a PR that changes only live `.claude/` paths reaches
+			# the helper, which holds it on review-mirror trailers.
 			ch_rc=0
 			CLAUDE_LIVE_COPY_HOLD_OUTCOME="clear"
 			CLAUDE_LIVE_COPY_HOLD_REASON="no_template_change"
@@ -6712,8 +6728,13 @@ _claude_live_copy_premerge_hold()
 		_CLAUDE_LIVE_COPY_HOLD_CACHE[${ch_key}]="$(jq -cn --arg rc "${ch_rc}" --arg outcome "${CLAUDE_LIVE_COPY_HOLD_OUTCOME}" \
 			--arg reason "${CLAUDE_LIVE_COPY_HOLD_REASON}" --arg paths "${CLAUDE_LIVE_COPY_HOLD_PATHS}" \
 			--arg inherited "${CLAUDE_LIVE_COPY_HOLD_INHERITED}" --arg auto_merge "${ch_auto_merge}" --arg labels "${ch_labels}" \
-			--arg omitted "${CLAUDE_LIVE_COPY_HOLD_OMITTED}" --arg mirror "${CLAUDE_LIVE_COPY_HOLD_MIRROR}" \
-			'{rc: $rc, outcome: $outcome, reason: $reason, paths: $paths, inherited: $inherited, auto_merge: $auto_merge, labels: $labels, omitted: $omitted, mirror: $mirror}')"
+			--arg omitted "${CLAUDE_LIVE_COPY_HOLD_OMITTED}" --arg mirror "${CLAUDE_LIVE_COPY_HOLD_MIRROR}" --arg checked_at "$(date +%s)" \
+			'{rc: $rc, outcome: $outcome, reason: $reason, paths: $paths, inherited: $inherited, auto_merge: $auto_merge, labels: $labels, omitted: $omitted, mirror: $mirror, checked_at: $checked_at}')"
+	fi
+	# Issue #11344: an unreadable review-mirror trailer keeps the PR off the
+	# merge lease (unknown) without a latch, so say why where a person sees it.
+	if [ "${ch_rc}" = "2" ] && [[ "${CLAUDE_LIVE_COPY_HOLD_REASON}" =~ ^mirror_trailer(_invalid|s_truncated)$ ]]; then
+		echo "::warning::CLAUDE_LIVE_COPY_PREMERGE_HOLD pr=${ch_pr} head=${ch_head:0:12} reason=${CLAUDE_LIVE_COPY_HOLD_REASON}: a commit message line starting with AI-Claude-Live-Mirror: does not name a valid .claude/<path>; the PR stays off the merge lease until that commit is reworded or dropped" >&2
 	fi
 	[ -n "${CLAUDE_LIVE_COPY_HOLD_PATHS}" ] && ch_count="$(printf '%s\n' "${CLAUDE_LIVE_COPY_HOLD_PATHS}" | grep -c .)"
 	# paths= counts every held path, including those left out of the list.

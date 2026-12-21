@@ -523,3 +523,91 @@ def test_summary_lists_mirrored_paths_without_a_sandbox_marker() -> None:
 	assert "review_editor_sandbox_path_excluded" not in block
 	assert "REVIEW_CLAUDE_TWIN_PARITY phase=summary" in block
 	assert "${claude_twin_mirror_section}" in text
+
+
+# The real review-guard refuses symlinked twins itself, so these tests list the
+# crafted path through a stub helper to reach the mirror's own checks.
+def _stub_guard(tmp_path: Path, *paths: str) -> None:
+	support = tmp_path / "support"
+	support.mkdir(exist_ok=True)
+	(support / SYNC_SCRIPT.name).write_text(
+		"import sys\n" + "".join(f"print({path!r})\n" for path in paths) + "sys.exit(0)\n", encoding="utf-8"
+	)
+
+
+def _commit_pr(root: Path, message: str = "PR change") -> str:
+	_git(root, "add", "-A")
+	_git(root, "commit", "-q", "-m", message)
+	return _git(root, "rev-parse", "HEAD")
+
+
+def test_symlinked_live_twin_is_withheld_not_written_through(tmp_path: Path) -> None:
+	root, base = _repo(tmp_path)
+	_write(root, "outside.txt", "outside\n")
+	(root / LIVE).unlink()
+	(root / LIVE).symlink_to(os.path.relpath(root / "outside.txt", (root / LIVE).parent))
+	reviewed = _commit_pr(root)
+	_write(root, TEMPLATE, "v3 editor\n")
+	_stub_guard(tmp_path, TEMPLATE)
+	result, env, committed = _run_commit(tmp_path, root, base, helper=False, extra_env=MIRROR_ENV)
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert (root / LIVE).is_symlink()
+	assert (root / "outside.txt").read_text(encoding="utf-8") == "outside\n"
+	assert (root / TEMPLATE).read_text(encoding="utf-8") == "v2\n"
+	assert _git(root, "rev-parse", "HEAD") == reviewed
+	assert committed.strip() == WITHHELD_LINE
+	assert env["REVIEW_CLAUDE_TWIN_MIRRORED_COUNT"] == "0"
+	assert _commit_lines(result.stdout) == ["REVIEW_CLAUDE_TWIN_PARITY phase=commit pr=10252 outcome=withheld withheld=1 mirrored=0 reason=mirror_path_unsupported"]
+
+
+def test_symlinked_template_is_withheld_and_restored(tmp_path: Path) -> None:
+	root, base = _repo(tmp_path)
+	reviewed = _git(root, "rev-parse", "HEAD")
+	(root / TEMPLATE).unlink()
+	(root / TEMPLATE).symlink_to(os.path.relpath(root / "README.md", (root / TEMPLATE).parent))
+	_stub_guard(tmp_path, TEMPLATE)
+	result, env, committed = _run_commit(tmp_path, root, base, helper=False, extra_env=MIRROR_ENV)
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert not (root / TEMPLATE).is_symlink()
+	assert (root / TEMPLATE).read_text(encoding="utf-8") == "v2\n"
+	assert (root / LIVE).read_text(encoding="utf-8") == "v2\n"
+	assert _git(root, "rev-parse", "HEAD") == reviewed
+	assert committed.strip() == WITHHELD_LINE
+	assert _commit_lines(result.stdout)[-1].endswith("withheld=1 mirrored=0 reason=mirror_path_unsupported")
+
+
+def test_symlinked_live_parent_directory_is_withheld(tmp_path: Path) -> None:
+	root, base = _repo(tmp_path)
+	_write(root, "elsewhere/x.py", "x1\n")
+	_write(root, "workflow-templates/.claude/linked/x.py", "x1\n")
+	(root / ".claude" / "linked").symlink_to("../elsewhere")
+	reviewed = _commit_pr(root)
+	_write(root, "workflow-templates/.claude/linked/x.py", "x2 editor\n")
+	_stub_guard(tmp_path, "workflow-templates/.claude/linked/x.py")
+	result, env, committed = _run_commit(tmp_path, root, base, helper=False, extra_env=MIRROR_ENV)
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert (root / "elsewhere" / "x.py").read_text(encoding="utf-8") == "x1\n"
+	assert (root / "workflow-templates/.claude/linked/x.py").read_text(encoding="utf-8") == "x1\n"
+	assert _git(root, "rev-parse", "HEAD") == reviewed
+	assert env["REVIEW_CLAUDE_TWIN_MIRRORED_COUNT"] == "0"
+	assert _commit_lines(result.stdout)[-1].endswith("withheld=1 mirrored=0 reason=mirror_path_unsupported")
+
+
+@pytest.mark.parametrize(
+	"listed",
+	[
+		pytest.param("workflow-templates/.claude/../README.md", id="traversal"),
+		pytest.param("scripts/other.sh", id="outside_claude"),
+	],
+)
+def test_traversal_or_outside_claude_path_is_never_mirrored(tmp_path: Path, listed: str) -> None:
+	root, base = _repo(tmp_path)
+	_write(root, TEMPLATE, "v3 editor\n")
+	_stub_guard(tmp_path, listed)
+	result, env, _ = _run_commit(tmp_path, root, base, helper=False, extra_env=MIRROR_ENV)
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert "outcome=mirrored_path" not in result.stdout
+	assert env["REVIEW_CLAUDE_TWIN_MIRRORED_COUNT"] == "0"
+	assert (root / LIVE).read_text(encoding="utf-8") == "v2\n"
+	assert (root / "README.md").read_text(encoding="utf-8") == "readme\n"
+	assert _commit_lines(result.stdout)[-1].endswith("withheld=0 mirrored=0 reason=invalid_path")

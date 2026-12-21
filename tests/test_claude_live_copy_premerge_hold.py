@@ -1216,3 +1216,46 @@ def test_mirror_hold_clears_only_on_a_release_for_this_head(tmp_path: Path) -> N
 		assert expected in result["stdout"], (expected, result["stdout"], result["stderr"])
 		if not expected.startswith("rc=1"):
 			assert result["writes"] in ([], ["disable_auto"]) and "comment" not in result["writes"], result["writes"]
+
+
+def test_mirror_hold_survives_a_later_template_restore(tmp_path: Path) -> None:
+	# Inherited drift: the base template is ahead of its live copy. The PR's
+	# mirror leaves the live copy at the base template text after a later
+	# round restores the template, so the template diff is empty but the
+	# AI-written live change remains.
+	root = _repo(tmp_path)
+	_commit(root, {TEMPLATE: "t0\n"})
+	base = _git(root, "rev-parse", "HEAD")
+	_branch(root, "ai/issue-9")
+	_mirror_commit(root, "t1\n")
+	head = _mirror_commit(root, "t0\n")
+	assert _git(root, "diff", "--name-only", f"{base}...{head}", "--", "workflow-templates/.claude/") == ""
+	result = _hold(root, base, head)
+	assert (result["outcome"], result["reason"], result["paths"], result.get("mirror")) == ("held", "review_mirror_commit", ["hooks/guard.py"], True)
+
+
+def test_live_only_file_list_reaches_the_helper(tmp_path: Path) -> None:
+	server, head = _mirror_origin(tmp_path)
+	result = _run_lib(tmp_path, HOLD_CALL.format(mode="check", head=head), server=server, head=head, files=LIVE)
+	assert "rc=1 outcome=held reason=review_mirror_commit" in result["stdout"], (result["stdout"], result["stderr"])
+
+
+def test_cached_mirror_hold_rereads_the_release_in_a_long_lived_process(tmp_path: Path) -> None:
+	server, head = _mirror_origin(tmp_path)
+	check = HOLD_CALL.format(mode="check", head=head)
+	release = json.dumps([_review(commit=head)])
+	body = (
+		check
+		# Within the 300-second window the cached held verdict is reused.
+		+ check
+		+ f"printf '%s' {release!r} > \"${{FAKE_GH_DIR}}/reviews.json\"\n"
+		+ check
+		# Past the window the release is read again; the git verdict stays cached.
+		+ f"_CLAUDE_LIVE_COPY_HOLD_CACHE[7:{head}]=\"$(jq -c '.checked_at = \"0\"' <<< \"${{_CLAUDE_LIVE_COPY_HOLD_CACHE[7:{head}]}}\")\"\n"
+		+ check
+	)
+	result = _run_lib(tmp_path, body, server=server, head=head)
+	verdicts = [line.split(" paths=")[0] for line in result["stdout"].splitlines() if line.startswith("rc=")]
+	assert verdicts == ["rc=1 outcome=held reason=review_mirror_commit"] * 3 + ["rc=0 outcome=clear reason=mirror_released_review"], result["stdout"]
+	assert sum(1 for call in result["calls"] if any("/pulls/7/reviews" in arg for arg in call)) == 2
+	assert sum(1 for call in result["calls"] if any(arg.endswith("/pulls/7") for arg in call)) == 1

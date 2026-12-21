@@ -1644,23 +1644,37 @@ def premerge_hold(
 	if template_diff is None or template_diff.returncode != 0:
 		result["reason"] = "diff_failed"
 		return result
-	if not template_diff.stdout.strip():
-		result.update(outcome="clear", reason="no_template_change")
-		return result
-	# Read for every PR (issue #11344): the review-mirror trailers below hold
-	# pipeline and non-pipeline branches alike.
+	# Read for every PR (issue #11344), before the no_template_change return:
+	# the review-mirror trailers hold pipeline and non-pipeline branches alike,
+	# and a later round that restores the template still leaves the mirrored
+	# live copy changed.
 	try:
 		commit_log = _premerge_git(git_dir, "log", "--format=%x1e%B", f"{merge_base_sha}..{head}")
 	except (OSError, subprocess.TimeoutExpired):
 		commit_log = None
+	messages: list[str] = []
+	mirrored: list[str] | None = []
+	mirror_error = ""
 	if commit_log is None or commit_log.returncode != 0:
-		result["reason"] = "commits_unavailable"
+		mirror_error = "commits_unavailable"
+	else:
+		messages = commit_log.stdout.split("\x1e")[1:]
+		mirrored, mirror_error = _premerge_mirror_paths(git_dir, merge_base_sha, head, messages)
+	if not template_diff.stdout.strip():
+		if mirror_error:
+			result["reason"] = mirror_error
+			return result
+		if mirrored:
+			return _premerge_mirror_held(result, mirrored)
+		result.update(outcome="clear", reason="no_template_change")
 		return result
-	messages = commit_log.stdout.split("\x1e")[1:]
-	mirrored, mirror_error = _premerge_mirror_paths(git_dir, merge_base_sha, head, messages)
-	if mirrored is None:
+	if mirror_error and not refusal:
 		result["reason"] = mirror_error
 		return result
+	# An already refused PR keeps its drift hold (and latch) when the log or
+	# trailer read fails; with no drift to hold it, the error is returned
+	# below (fail closed: unreadable trailers can never clear it).
+	mirrored = mirrored or []
 	if not refusal:
 		if len(messages) >= PREMERGE_MAX_COMMITS:
 			refusal = "pr_commits_truncated"
@@ -1756,6 +1770,9 @@ def premerge_hold(
 			result.update(outcome="held", reason="template_ahead_of_live_copy", paths=ordered[:PREMERGE_MAX_PATHS])
 			if len(ordered) > PREMERGE_MAX_PATHS:
 				result["omitted"] = len(ordered) - PREMERGE_MAX_PATHS
+		elif mirror_error:
+			result["reason"] = mirror_error
+			return result
 		elif mirrored:
 			# Issue #11344: no drift, but the review loop wrote these live
 			# copies; a person releases the head (mirror-release).
