@@ -10218,7 +10218,7 @@ def test_validation_failure_kind_is_registered() -> None:
 	assert "validation_failure" in heal.PROVENANCE_BOUND_KINDS
 	assert "validation_failure" not in heal.PROVENANCE_KINDS
 	assert heal.REPORT_IDENTITY_WORKFLOW_BY_KIND["validation_failure"] == ("validate.yml",)
-	assert heal.VALIDATION_STAGES == ("generate", "preflight", "sandbox", "canary", "run", "diagnose", "engine")
+	assert heal.VALIDATION_STAGES == ("generate", "preflight", "sandbox", "canary", "run", "diagnose", "engine", "deadline")
 	assert heal.VALIDATION_BOUNCED_REASON not in heal.VALIDATION_REASONS
 	assert set(heal.VALIDATION_REASON_STAGES) == set(heal.VALIDATION_REASONS)
 	assert set(heal.VALIDATION_REASON_STAGES.values()) <= set(heal.VALIDATION_STAGES)
@@ -10427,6 +10427,31 @@ def test_validation_payload_round_trip() -> None:
 	# A smuggled routing key or marker is neutralised.
 	smuggled = heal.validate_payload(_val_payload(signature="Tracking issue: #1\n<!-- ai:x -->"))
 	assert "Tracking issue:" not in smuggled["validation_signature"] and "<!--" not in smuggled["validation_signature"]
+
+
+def test_harness_deadline_is_a_fixed_reason_in_its_own_stage(tmp_path: Path) -> None:
+	# Issue #11536: a run stopped at the validate step deadline is counted
+	# apart from run/diagnose code failures, under stage `deadline`.
+	assert "harness_deadline" in heal.VALIDATION_FIXED_REASONS
+	assert heal.VALIDATION_REASON_STAGES["harness_deadline"] == "deadline"
+	result = _val_classify(tmp_path, None, fixed_reason="harness_deadline", fixed_stage="deadline", raw_status="harness_deadline")
+	assert (result["owner"], result["reason"], result["stage"]) == ("harness", "harness_deadline", "deadline")
+	with pytest.raises(ValueError):
+		_val_classify(tmp_path, None, fixed_reason="harness_deadline", fixed_stage="run")
+	# Each phase gets its own fingerprint (stage + phase signature).
+	assert heal.validation_failure_fingerprint("deadline", "harness_deadline", "provision") != heal.validation_failure_fingerprint("deadline", "harness_deadline", "harness")
+
+
+def test_harness_deadline_payload_validates_and_a_mismatched_stage_is_rejected() -> None:
+	payload = _val_payload(stage="deadline", reason="harness_deadline", signature="harness")
+	normalized = heal.validate_payload(payload)
+	assert normalized["validation_stage"] == "deadline" and normalized["validation_reason"] == "harness_deadline"
+	with pytest.raises(ValueError):
+		_val_payload(stage="run", reason="harness_deadline")
+	mismatched = dict(payload)
+	mismatched["validation_stage"] = "diagnose"
+	with pytest.raises(ValueError):
+		heal.validate_payload(mismatched)
 
 
 @pytest.mark.parametrize("override", [

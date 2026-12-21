@@ -380,7 +380,10 @@ fi
 # ai:final-ci-failed:v1 hand-back comments (scripts/review_final_ci_failed.sh,
 # posted by github-actions[bot]; both same-head skips read them), and the
 # ai:final-ci-repair:v1 markers (the final-CI repair caps), and the
-# ai:merge-resolve markers (the resolution-only review). Every other non-Bot
+# ai:merge-resolve markers (the resolution-only review), and the
+# ai:stall-retrigger-review:v1 markers (posted by the orchestrator's stall
+# recovery retrigger_review with the GH_PAT login; the terminal same-head
+# skip reads them, issue #11457). Every other non-Bot
 # comment is kept as a slim activity record ({id, author_login,
 # author_type, author_association, created_at, body: "",
 # activity_only: true}, no body text) in the same call and in the
@@ -410,7 +413,7 @@ gate_fetch_marker_comments()
   # shellcheck disable=SC2016
   if gh api --paginate -X GET "repos/${REPOSITORY}/issues/${PR_NUMBER}/comments" \
     -f per_page=100 \
-    --jq '[.[] | (.body // "") as $b | ((select(($b | contains("<!-- REVIEW_AUTOFIX_PARTIAL_V1 -->")) or ($b | contains("review-autofix-failure")) or ($b | contains("AI review/autofix")) or ($b | contains("AI autofix editor summary")) or ($b | contains("Editor changes lost")) or ($b | contains("Editor no-op suspicious")) or ($b | contains("<!-- ai:claude-fixer-review-skipped:")) or ($b | contains("<!-- ai:merge-base-sync:v1 ")) or ($b | contains("<!-- ai:merge-resolve ")) or ($b | contains("<!-- review-autofix-clean:v1 ")) or ($b | contains("<!-- ai:single-issue-security-pass:v1 ")) or ($b | contains("<!-- ai:freshness-ci-failed:v1 ")) or ($b | contains("<!-- ai:final-ci-failed:v1 ")) or ($b | contains("<!-- ai:final-ci-repair:v1 ")) or ($b | contains("<!-- ai:final-ci-repair-request:v1 "))) | {id: .id, author_login: (.user.login // ""), author_type: (.user.type // ""), author_association: (.author_association // ""), created_at: (.created_at // ""), body: (if (($b | contains("<!-- REVIEW_AUTOFIX_PARTIAL_V1 -->")) or (($b | length) <= 4000)) then $b else ($b[0:2000] + "\n[... clipped ...]\n" + $b[-2000:]) end)}) // (select((.user.type // "") != "Bot") | {id: .id, author_login: (.user.login // ""), author_type: (.user.type // ""), author_association: (.author_association // ""), created_at: (.created_at // ""), body: "", activity_only: true}))]' \
+    --jq '[.[] | (.body // "") as $b | ((select(($b | contains("<!-- REVIEW_AUTOFIX_PARTIAL_V1 -->")) or ($b | contains("<!-- ai:stall-retrigger-review:v1 ")) or ($b | contains("review-autofix-failure")) or ($b | contains("AI review/autofix")) or ($b | contains("AI autofix editor summary")) or ($b | contains("Editor changes lost")) or ($b | contains("Editor no-op suspicious")) or ($b | contains("<!-- ai:claude-fixer-review-skipped:")) or ($b | contains("<!-- ai:merge-base-sync:v1 ")) or ($b | contains("<!-- ai:merge-resolve ")) or ($b | contains("<!-- review-autofix-clean:v1 ")) or ($b | contains("<!-- ai:single-issue-security-pass:v1 ")) or ($b | contains("<!-- ai:freshness-ci-failed:v1 ")) or ($b | contains("<!-- ai:final-ci-failed:v1 ")) or ($b | contains("<!-- ai:final-ci-repair:v1 ")) or ($b | contains("<!-- ai:final-ci-repair-request:v1 "))) | {id: .id, author_login: (.user.login // ""), author_type: (.user.type // ""), author_association: (.author_association // ""), created_at: (.created_at // ""), body: (if (($b | contains("<!-- REVIEW_AUTOFIX_PARTIAL_V1 -->")) or (($b | length) <= 4000)) then $b else ($b[0:2000] + "\n[... clipped ...]\n" + $b[-2000:]) end)}) // (select((.user.type // "") != "Bot") | {id: .id, author_login: (.user.login // ""), author_type: (.user.type // ""), author_association: (.author_association // ""), created_at: (.created_at // ""), body: "", activity_only: true}))]' \
     2>/dev/null | jq -c -s 'add // []' > "${gate_marker_comments_file}" 2>/dev/null \
     && [ -s "${gate_marker_comments_file}" ]; then
     gate_marker_fetch_state="ok"
@@ -456,6 +459,13 @@ gate_fetch_marker_comments()
 #     pipeline login or github-actions[bot]) for the head at or after the
 #     newest terminal marker re-arms one review
 #     (AUTOFIX_GATE_NO_SKIP_TERMINAL_SAME_HEAD ... reason=final_ci_failed).
+#   * A stall-recovery retrigger marker (`ai:stall-retrigger-review:v1`,
+#     posted by the orchestrator's retrigger_review with the pipeline login
+#     only, issue #11457) for the head at or after the newest terminal
+#     marker, with no pipeline review output after it, re-arms one review
+#     (AUTOFIX_GATE_NO_SKIP_TERMINAL_SAME_HEAD ... reason=stall_retrigger).
+#     It rides in the same comments read, so it costs no API call; the
+#     sweep's own dispatches stay skipped.
 # Cost (CLAUDE.md §15): head_sha rides on the existing /pulls fetch
 # above. The authenticated marker author cannot be derived from that
 # response or the comments response, so eligible dispatches issue one
@@ -499,7 +509,7 @@ if [ "${SHOULD_RUN}" = "true" ] \
       # Phase 1): one newer than the terminal marker re-arms the review.
       terminal_final_ci_comments_json="[]"
       if [ -n "${partial_marker_comments_json}" ]; then
-        if ! terminal_final_ci_comments_json="$(jq -c --arg login "${terminal_marker_author_login}" '[.[] | select(((.body // "") | contains("<!-- ai:final-ci-failed:v1 ")) or ((.body // "") | contains("<!-- ai:final-ci-repair-request:v1 ")) or ((((.author_login // "") | ascii_downcase) == ($login | ascii_downcase)) and ((.body // "") | test("review-autofix-failure:v1|AI review/autofix|Editor changes lost|Editor no-op suspicious"))))]' "${gate_marker_comments_file}" 2>/dev/null)"; then
+        if ! terminal_final_ci_comments_json="$(jq -c --arg login "${terminal_marker_author_login}" '[.[] | select(((.body // "") | contains("<!-- ai:stall-retrigger-review:v1 ")) or ((.body // "") | contains("<!-- ai:final-ci-failed:v1 ")) or ((.body // "") | contains("<!-- ai:final-ci-repair-request:v1 ")) or ((((.author_login // "") | ascii_downcase) == ($login | ascii_downcase)) and ((.body // "") | test("review-autofix-failure:v1|AI review/autofix|Editor changes lost|Editor no-op suspicious"))))]' "${gate_marker_comments_file}" 2>/dev/null)"; then
           partial_marker_comments_json=""
         fi
       fi
@@ -615,6 +625,10 @@ if terminal == "true" and latest_key is not None and re.fullmatch(r"[1-9][0-9]*"
             continue
         author_login = str(comment.get("author_login") or "").strip().lower()
         created_at = str(comment.get("created_at") or "")
+        if "<!-- ai:stall-retrigger-review:v1 " in comment["body"]:
+            # A stall-recovery retrigger marker (issue #11457) is neither a
+            # hand-back nor review output; the block below reads it.
+            continue
         if final_ci_re.search(comment["body"]):
             if (marker_author_login and author_login == marker_author_login) \
                     or (author_login == "github-actions[bot]" and str(comment.get("author_type") or "") == "Bot"):
@@ -625,8 +639,44 @@ if terminal == "true" and latest_key is not None and re.fullmatch(r"[1-9][0-9]*"
     if final_at and final_at >= latest_key[0] and not review_output_at > final_at:
         final_ci_failed = "true"
         terminal = "false"
+
+# A stall-recovery retrigger marker for this head (issue #11457, posted by
+# the orchestrator's retrigger_review with the GH_PAT login only) at or
+# after the terminal marker is a one-off decision that a new round should
+# run: run one review. Bounded to one: that review ends with a newer partial
+# marker or a GH_PAT-login review/failure comment after the marker, and
+# either stops the re-arm. Kept separate from the final-CI block above.
+stall_retrigger = "false"
+if terminal == "true" and latest_key is not None and re.fullmatch(r"[1-9][0-9]*", pr_number) \
+        and re.fullmatch(r"[0-9a-f]{40}", head_sha) and isinstance(final_ci_comments, list) \
+        and marker_author_login:
+    stall_re = re.compile(
+        "<!-- ai:stall-retrigger-review:v1 pr=" + re.escape(pr_number) + " head=" + re.escape(head_sha) + r" -->\s*$"
+    )
+    stall_at = ""
+    stall_review_output_at = ""
+    for comment in final_ci_comments:
+        if not isinstance(comment, dict) or not isinstance(comment.get("body"), str):
+            continue
+        author_login = str(comment.get("author_login") or "").strip().lower()
+        if author_login != marker_author_login:
+            continue
+        created_at = str(comment.get("created_at") or "")
+        body = comment["body"]
+        if stall_re.search(body):
+            stall_at = max(stall_at, created_at)
+        elif "<!-- ai:stall-retrigger-review:v1 " in body or "<!-- ai:final-ci-" in body:
+            # Other stall markers and final-CI hand-backs are not review output.
+            continue
+        else:
+            # A pipeline review / failure / no-op comment: a review ran.
+            stall_review_output_at = max(stall_review_output_at, created_at)
+    if stall_at and stall_at >= latest_key[0] and not stall_review_output_at > stall_at:
+        stall_retrigger = "true"
+        terminal = "false"
 print(f"terminal={terminal}")
 print(f"final_ci_failed={final_ci_failed}")
+print(f"stall_retrigger={stall_retrigger}")
 print(f"matching_markers={matching}")
 print(f"untrusted_markers={untrusted_markers}")
 print(f"commit_bot_markers={commit_bot_markers}")
@@ -650,9 +700,12 @@ PY
           terminal_resume_round_limit="$(printf '%s\n' "${terminal_decision}" | awk -F= '$1 == "resume_round_limit" { print $2 }' | tail -n 1)"
           terminal_marker_comment_id="$(printf '%s\n' "${terminal_decision}" | awk -F= '$1 == "marker_comment_id" { print $2 }' | tail -n 1)"
           terminal_final_ci_failed="$(printf '%s\n' "${terminal_decision}" | awk -F= '$1 == "final_ci_failed" { print $2 }' | tail -n 1)"
+          terminal_stall_retrigger="$(printf '%s\n' "${terminal_decision}" | awk -F= '$1 == "stall_retrigger" { print $2 }' | tail -n 1)"
           terminal_no_skip_reason=""
           if [ "${terminal_final_ci_failed}" = "true" ]; then
             terminal_no_skip_reason=" reason=final_ci_failed"
+          elif [ "${terminal_stall_retrigger}" = "true" ]; then
+            terminal_no_skip_reason=" reason=stall_retrigger"
           fi
           if [ "${terminal_same_head}" = "true" ]; then
             SHOULD_RUN="false"
