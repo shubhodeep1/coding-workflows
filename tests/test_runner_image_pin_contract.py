@@ -49,7 +49,8 @@ CI_RUNS_ON_EXPRESSION = "${{ inputs.runner_image || '" + PINNED_RUNNER_LABEL + "
 # Issue #11421 (owner decision Q152 A, Q154 B): the read-only test jobs of a
 # same-repository final CI ask for the per-run runner-scaler label while
 # CI_SELF_HOSTED_ENABLED is true; every re-run (attempt > 1), push, schedule
-# and canary run stays on the pin. Byte-identical on every routed job.
+# and canary run stays on the pin. One expression on every routed job, except
+# that the CI_4GB_JOBS below add the run's -4gb suffix.
 CI_ROUTED_JOBS = (
 	"static-checks",
 	"tests-hooks-and-orchestrator",
@@ -279,7 +280,9 @@ def test_ci_runs_on_defaults_to_the_pin() -> None:
 		if job.get("runs-on") != (ci_routed_4gb_runs_on_expression(job_id) if job_id in CI_4GB_JOBS else CI_ROUTED_RUNS_ON_EXPRESSION if job_id in CI_ROUTED_JOBS else CI_RUNS_ON_EXPRESSION)
 	}
 	assert not wrong, (
-		f"ci.yml jobs {CI_ROUTED_JOBS} must use runs-on: {CI_ROUTED_RUNS_ON_EXPRESSION}, every other job "
+		f"ci.yml jobs {sorted(set(CI_ROUTED_JOBS) - set(CI_4GB_JOBS))} must use runs-on: {CI_ROUTED_RUNS_ON_EXPRESSION}, "
+		f"jobs {CI_4GB_JOBS} must use ci_routed_4gb_runs_on_expression(<job id>) "
+		f"(for example {ci_routed_4gb_runs_on_expression(CI_4GB_JOBS[0])}), every other job "
 		f"runs-on: {CI_RUNS_ON_EXPRESSION}; found {wrong}"
 	)
 	for job_id in CI_HOSTED_ONLY_JOBS:
