@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_review_autofix_clean_same_head_gate.py:1245-1249 | severity=critical | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The contract test still asserts `comparisons == [\"freshness_sync\"]`, and its comment at lines 1245-1247 still says freshness_sync is the only reason-specific branch. But `.github/workflows/review_autofix.yml:1736` now also compares `DET_SKIP_REASON` to `\"forward_merge_clean\"`, so the regex at line 1248 returns `[\"freshness_sync\", \"forward_merge_clean\"]` and the assertion fails.\n  WHY: Final CI run 50793322198 on head c9b52a43120b fails this test in tests-system-python shard 7 (\"Left contains one more item: 'forward_merge_clean'\"). Shard 6 fails the same test through tests/test_review_autofix_terminal_same_head_gate.py, which loads this module. The `lint` aggregate then fails (\"CI jobs that did not succeed: tests-system-python\"), so the PR cannot merge. All reviewers say the fix is test-only: expect `[\"freshness_sync\", \"forward_merge_clean\"]`, update the comment, and keep the workflow change. All four reviewers labelled this BLOCKER, mapped here to critical; there was no severity disagreement.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/test_review_autofix_clean_same_head_gate.py:lines 1245-1249 | severity=BLOCKER | confidence=5\n  PROBLEM: The test asserts comparisons == [\"freshness_sync\"], and its comment says \"No DET_SKIP_REASON allowlist: the only reason-specific branch is the freshness_sync failed-CI redispatch\". The PR changed .github/workflows/review_autofix.yml line 1736 to also accept forward_merge_clean, so the regex returns [\"freshness_sync\", \"forward_merge_clean\"]. tests/test_review_freshness_ci_failed.py line 139 was updated for the new condition, but this test was not. Fix: expect both reasons and update the comment at lines 1245-1247.\n  WHY: Final CI run 50793322198 on head c9b52a43120b fails tests-system-python shard 7 (\"Left contains one more item: 'forward_merge_clean'\"). Shard 6 also fails, because tests/test_review_autofix_terminal_same_head_gate.py loads this module at lines 347-351. The lint aggregate then fails, so the PR cannot merge.\n- Note (not a finding): scripts/promote_main_cycle.sh start-run head lookup (PROMOTE_CYCLE_FINISH_TITLE_PREFIX line 550, PROMOTE_CYCLE_RETRY_TITLE line 520): both constants are defined, there is no extra API call, and the fallback is unchanged. No new defect found; the earlier non-blocking note about the title-only lookup still stands. scripts/review_freshness_ci_failed.sh changed comment wording only.\n- HARDENING_SUGGESTIONS: NONE; HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tests/test_review_autofix_clean_same_head_gate.py:lines 1245-1249, in test_deterministic_skip_merge_job_accepts_final_ci_now_green | severity=BLOCKER | confidence=5\n  PROBLEM: `assert comparisons == [\"freshness_sync\"]` and the comment at lines 1245-1247 were not updated after `.github/workflows/review_autofix.yml:1736` added the `forward_merge_clean` comparison. The regex on line 1248 now returns `[\"freshness_sync\", \"forward_merge_clean\"]`. Only tests/test_review_freshness_ci_failed.py was updated.\n  WHY: Final CI on head c9b52a43120b fails in tests-system-python shards 6 and 7 with \"Left contains one more item: 'forward_merge_clean'\". Shard 6 fails through tests/test_review_autofix_terminal_same_head_gate.py. The `lint` aggregate then fails, so the PR cannot merge. The fix is test-only: expect both reasons, update the comment, and keep the workflow change.\n- HARDENING_SUGGESTIONS: NONE; HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tests/test_review_autofix_clean_same_head_gate.py:1245-1249 | severity=BLOCKER | confidence=5\n  PROBLEM: The test expects `freshness_sync` to be the only failed-CI redispatch reason, but the workflow now also handles `forward_merge_clean`.\n  WHY: The regex matches both comparisons in `.github/workflows/review_autofix.yml:1736`, so this assertion fails. CI confirms the failure in system-Python shards 6 and 7, which makes the `lint` check fail.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_review_autofix_clean_same_head_gate.py:lines 1245-1249 (assertion at 1249) | severity=BLOCKER | confidence=5\n  PROBLEM: The contract test asserts `comparisons == [\"freshness_sync\"]`, but `.github/workflows/review_autofix.yml:1736` now also compares `DET_SKIP_REASON` to `\"forward_merge_clean\"`. The regex at line 1248 therefore returns `['freshness_sync', 'forward_merge_clean']` and the assertion fails. The comment at lines 1245-1247 is stale.\n  WHY: Final CI on head c9b52a43120b fails in `tests-system-python (7)` with `AssertionError: assert ['freshness_s..._merge_clean'] == ['freshness_sync']`. It fails again in `tests-system-python (6)` through the re-collection at `tests/test_review_autofix_terminal_same_head_gate.py:343-349`. `lint` then fails, so the PR cannot merge. The fix is test-only: expect both reasons, update the comment, and keep the workflow condition.\n- Note (not a finding): the last-run `promote_main_cycle.sh` finish-run-head selection and the `review_freshness_ci_failed.sh` wording change are clean. The earlier hardening note on the start-run lookup was ruled non-blocking, so it is not raised again.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "26b129787524aa12e866e8e32edc8c8a4593fe16b5ae399643d2bd67cd5996fb",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11261,
+    "run_id": "50853046269",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50853046269",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261221171957_57159825d7",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11261,
+    "run_id": "50853046269"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-21T17:19:57Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
