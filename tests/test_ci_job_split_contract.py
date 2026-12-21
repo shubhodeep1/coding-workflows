@@ -287,7 +287,8 @@ class SystemPythonJobTest(unittest.TestCase):
 			jobs[self.SYSTEM_PYTHON_JOB_ID]["runs-on"],
 			"${{ inputs.runner_image || (vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows'"
 			" && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && inputs.pr_number"
-			" && inputs.self_hosted == 'true' && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-26.04' }}",
+			# It fits a 4 GB droplet (peak 1.6-2.0 GB): the run's -4gb label.
+			" && inputs.self_hosted == 'true' && format('do-runner-ci-{0}-4gb', github.run_id)) || 'ubuntu-26.04' }}",
 		)
 
 	def test_system_python_shards_come_from_the_matrix(self) -> None:

@@ -69,6 +69,12 @@ CI_ROUTED_RUNS_ON_EXPRESSION = (
 	" && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && inputs.pr_number"
 	" && inputs.self_hosted == 'true' && format('do-runner-ci-{0}', github.run_id)) || '" + PINNED_RUNNER_LABEL + "' }}"
 )
+# Routed jobs measured to fit a 4 GB droplet (peaks 1.0-2.0 GB, about one core;
+# owner decision 2026-12-21) ask for the run's -4gb label: the runner scaler
+# serves it on its CI small size. static-checks (3.4 GB) and the CPU-heavy
+# jobs keep the full CI droplet size.
+CI_4GB_JOBS = ("tests-system-python", "tests-hooks-and-orchestrator", "tests-sync-quick", "tests-main-delta-shards")
+CI_ROUTED_4GB_RUNS_ON_EXPRESSION = CI_ROUTED_RUNS_ON_EXPRESSION.replace("format('do-runner-ci-{0}', github.run_id)", "format('do-runner-ci-{0}-4gb', github.run_id)")
 CANARY_JOB_ID = "runner-image-canary"
 CANARY_USES = "./.github/workflows/ci.yml"
 CANARY_SMOKE_STEP_NAME = "Runner-image canary system python smoke"
@@ -255,9 +261,10 @@ def test_ci_runs_on_defaults_to_the_pin() -> None:
 	jobs = _jobs(doc)
 	assert jobs, "ci.yml has no jobs"
 	assert set(CI_ROUTED_JOBS) <= set(jobs) and set(CI_HOSTED_ONLY_JOBS) <= set(jobs)
+	assert set(CI_4GB_JOBS) <= set(CI_ROUTED_JOBS)
 	wrong = {
 		job_id: job.get("runs-on") for job_id, job in jobs.items()
-		if job.get("runs-on") != (CI_ROUTED_RUNS_ON_EXPRESSION if job_id in CI_ROUTED_JOBS else CI_RUNS_ON_EXPRESSION)
+		if job.get("runs-on") != (CI_ROUTED_4GB_RUNS_ON_EXPRESSION if job_id in CI_4GB_JOBS else CI_ROUTED_RUNS_ON_EXPRESSION if job_id in CI_ROUTED_JOBS else CI_RUNS_ON_EXPRESSION)
 	}
 	assert not wrong, (
 		f"ci.yml jobs {CI_ROUTED_JOBS} must use runs-on: {CI_ROUTED_RUNS_ON_EXPRESSION}, every other job "
