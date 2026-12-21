@@ -91,10 +91,14 @@ def test_workflow_idle_comparisons_quote_their_operands() -> None:
 
 	Reads the raw workflow, not the expanded text: the moved Phase 4 body
 	(scripts/stable_e2e_step_wait_review.sh) is outside this check's scope.
+	The Phase 1 comparisons moved to scripts/stable_e2e_step_wait_clarify.sh
+	(#11167), so that script is checked too.
 	"""
 	text = _raw()
 	assert "[ $IDLE -ge" not in text
-	assert '[ "$IDLE" -ge' in text
+	clarify = (SCRIPTS_DIR / "stable_e2e_step_wait_clarify.sh").read_text(encoding="utf-8")
+	assert "[ $IDLE -ge" not in clarify
+	assert '[ "$IDLE" -ge' in clarify
 
 
 def test_registry_wrappers_and_files_match() -> None:
@@ -110,6 +114,7 @@ def test_registry_wrappers_and_files_match() -> None:
 
 
 DEEP_VERIFY_STEP = "Deep verify: inspect all workflow run steps"
+VALIDATE_PREREQUISITES_STEP = "Validate prerequisites"
 
 
 def test_wrapper_fails_closed_and_sources_the_script() -> None:
@@ -121,16 +126,17 @@ def test_wrapper_fails_closed_and_sources_the_script() -> None:
 		assert '[ ! -f "${STABLE_E2E_STEP_SCRIPT}" ]' in run
 		assert "exit 1" in run
 		source_line = 'source "${STABLE_E2E_STEP_SCRIPT}"'
+		assert run.rstrip().endswith(source_line)
 		if name == DEEP_VERIFY_STEP:
 			# Issue #11078: deep verify prints DEEP_VERIFY_FAILED lines after the
-			# script returns. That tail may only print: no exit and no outputs.
-			assert run.count(source_line) == 1
-			tail = run.split(source_line, 1)[1]
+			# script's summary. That tail (moved to the end of the script in
+			# #11167) may only print: no exit and no outputs.
+			text = (SCRIPTS_DIR / script).read_text(encoding="utf-8")
+			assert text.count("# Issue #11078:") == 1
+			tail = text.split("# Issue #11078:", 1)[1]
 			assert "DEEP_VERIFY_FAILED" in tail
 			for banned in ("${{", "exit", "GITHUB_OUTPUT", "deep_passed"):
 				assert banned not in tail, banned
-		else:
-			assert run.rstrip().endswith(source_line)
 		assert "${{" not in run
 		assert script in run
 
@@ -167,6 +173,19 @@ def test_moved_steps_keep_id_if_and_env() -> None:
 		assert "\n        if: steps.wait-implement.outputs.pr_number != ''\n" in text, name
 		for key in ("PR_NUMBER", "ISSUE_NUMBER"):
 			assert f"\n          {key}: ${{{{ " in text, (name, key)
+	# Issue #11167 moved the Validate prerequisites, Phase 0a, create-issue,
+	# Phase 1 and Phase 5 bodies to scripts/.
+	clarify = _step(steps, "Phase 1: Wait for clarify to complete")["text"]
+	assert "\n        id: wait-clarify\n" in clarify
+	for key in ("ISSUE_NUMBER", "ISSUE_TITLE", "CLARIFY_WAIT_CREATED_AFTER"):
+		assert f"\n          {key}: ${{{{ " in clarify, key
+	assert "\n          CLARIFY_WAIT_CREATED_AFTER: ${{ steps.create-issue.outputs.created_after }}\n" in clarify
+	for name, step_id in (
+		("Create E2E test issue", "create-issue"),
+		("Phase 0a: Hot orchestrate-poll regression guard", "hot-poller-guard"),
+		("Phase 5: Orchestrator script integration test", "orchestrator-scripts"),
+	):
+		assert f"\n        id: {step_id}\n" in _step(steps, name)["text"], name
 
 
 def test_scripts_have_header_mode_and_no_expressions() -> None:
@@ -228,7 +247,14 @@ def test_expanded_bodies_parse_as_bash() -> None:
 	for name in TEST_AND_MARK_STABLE_STEP_SCRIPTS:
 		run = _step(steps, name)["run"]
 		assert "STABLE_E2E_STEP_SCRIPT=" not in run
-		assert run.startswith("set -euo pipefail\n"), name
+		if name == VALIDATE_PREREQUISITES_STEP:
+			# Moved verbatim (#11167): its gh_helpers.sh source line still
+			# comes right before set -euo pipefail.
+			first, second = run.split("\n", 2)[:2]
+			assert first.startswith("declare -F gh_api_retry >/dev/null || source scripts/gh_helpers.sh"), first
+			assert second == "set -euo pipefail", name
+		else:
+			assert run.startswith("set -euo pipefail\n"), name
 		result = subprocess.run([bash, "-n"], input=run, capture_output=True, text=True, check=False)
 		assert result.returncode == 0, (name, result.stderr)
 	for script in TEST_AND_MARK_STABLE_STEP_SCRIPTS.values():
@@ -495,7 +521,9 @@ def test_review_timeout_inventory_step_is_gated_and_non_blocking() -> None:
 
 
 def test_review_timeout_inventory_body_lists_runs_and_jobs_fail_soft() -> None:
-	run = _step(_e2e_steps(_raw()), TIMEOUT_INV_STEP)["run"]
+	# Expanded: the Phase 4d body lives in
+	# scripts/stable_e2e_step_review_timeout_inventory.sh (#11167).
+	run = _step(_e2e_steps(expanded_test_and_mark_stable_text()), TIMEOUT_INV_STEP)["run"]
 	assert run.startswith("set -euo pipefail\n")
 	assert "${{" not in run
 	assert 'if ! TIMEOUT_INV_RUNS="$(_safe_gh_jq "repos/${TEST_REPO}/actions/workflows/${REVIEW_WORKFLOW_FILE}/runs?branch=' in run
@@ -512,7 +540,7 @@ def _run_timeout_inventory(tmp: Path, runs: list, jobs: dict, env_extra: dict | 
 
 	bash = shutil.which("bash")
 	assert bash is not None
-	body = _step(_e2e_steps(_raw()), TIMEOUT_INV_STEP)["run"]
+	body = _step(_e2e_steps(expanded_test_and_mark_stable_text()), TIMEOUT_INV_STEP)["run"]
 	fixdir = tmp / "fix"
 	fixdir.mkdir()
 	(fixdir / "runs.json").write_text(json.dumps({"workflow_runs": runs}), encoding="utf-8")
@@ -648,7 +676,7 @@ def test_review_timeout_inventory_body_parses_as_bash() -> None:
 	bash = shutil.which("bash")
 	if bash is None:
 		raise unittest.SkipTest("bash is not installed")
-	run = _step(_e2e_steps(_raw()), TIMEOUT_INV_STEP)["run"]
+	run = _step(_e2e_steps(expanded_test_and_mark_stable_text()), TIMEOUT_INV_STEP)["run"]
 	result = subprocess.run([bash, "-n"], input=run, capture_output=True, text=True, check=False)
 	assert result.returncode == 0, result.stderr
 
@@ -661,7 +689,7 @@ TIMEOUT_INV_REASON_WARNING = (
 
 def test_review_timeout_inventory_reads_timeout_reason() -> None:
 	"""Issue #10105: Phase 4d names wait-review's timeout_reason (#9619)."""
-	step = _step(_e2e_steps(_raw()), TIMEOUT_INV_STEP)
+	step = _step(_e2e_steps(expanded_test_and_mark_stable_text()), TIMEOUT_INV_STEP)
 	text = step["text"]
 	run = step["run"]
 	assert "\n          TIMEOUT_INV_REASON: ${{ steps.wait-review.outputs.timeout_reason }}\n" in text
@@ -768,8 +796,9 @@ def _run_clarify_wait(tmp: Path, comments: list, runs: list | None = None, runs_
 	assert bash is not None
 	# capture_run_id reads the created_after bound through a workflow
 	# expression; bash cannot expand it, so substitute it as GitHub would.
-	run = _step(_all_steps(_raw()), CLARIFY_STEP)["run"].replace(
-		"${{ steps.create-issue.outputs.created_after }}", "2026-11-13T00:00:00Z"
+	# The Phase 1 body lives in scripts/stable_e2e_step_wait_clarify.sh (#11167).
+	run = _step(_all_steps(expanded_test_and_mark_stable_text()), CLARIFY_STEP)["run"].replace(
+		"${CLARIFY_WAIT_CREATED_AFTER:-}", "2026-11-13T00:00:00Z"
 	)
 	(tmp / "comments.json").write_text(json.dumps(comments), encoding="utf-8")
 	(tmp / "runs.json").write_text(json.dumps({"workflow_runs": runs or []}), encoding="utf-8")
@@ -919,7 +948,8 @@ def test_clarify_wait_timeout_with_cancelled_comment_prints_one_run_url() -> Non
 
 def test_clarify_and_alt_model_timeouts_print_issue_url() -> None:
 	steps = _all_steps(_raw())
-	clarify = _step(steps, CLARIFY_STEP)["run"]
+	# Expanded: the Phase 1 body lives in scripts/stable_e2e_step_wait_clarify.sh (#11167).
+	clarify = _step(_all_steps(expanded_test_and_mark_stable_text()), CLARIFY_STEP)["run"]
 	_ordered(
 		clarify,
 		CAPACITY_STATUS,

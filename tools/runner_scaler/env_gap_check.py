@@ -29,6 +29,9 @@ from datetime import datetime, timedelta, timezone
 
 API = "https://api.github.com"
 DO_LABEL = "do-runner"
+# Runner scaler size labels (RUNNER_SCALER_SIZE_LABELS, e.g. `do-runner-4gb`) are
+# droplets too; the per-run final-CI labels `do-runner-ci-<run>` are not consumer jobs.
+DO_SIZE_LABEL_RE = re.compile(r"^do-runner-(?!ci-)[a-z0-9][a-z0-9-]{0,40}$")
 
 # name -> pattern. Each names a missing or broken piece of the machine, not a
 # failing test or a model answer.
@@ -155,7 +158,10 @@ def markers_in(log: str) -> dict[str, str]:
 
 
 def is_droplet(job: dict) -> bool:
-	return DO_LABEL in (job.get("labels") or [])
+	labels = job.get("labels") or []
+	if DO_LABEL in labels:
+		return True
+	return len(labels) == 1 and isinstance(labels[0], str) and bool(DO_SIZE_LABEL_RE.match(labels[0]))
 
 
 def recent_droplet_jobs(client: Client, repo: str, since: datetime, max_jobs: int, errors: list[str] | None = None) -> list[dict]:

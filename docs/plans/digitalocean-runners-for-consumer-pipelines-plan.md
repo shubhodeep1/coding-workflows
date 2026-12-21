@@ -51,7 +51,7 @@ Consumer repositories run the AI pipeline's reusable workflows on GitHub-hosted 
 ## Non-goals
 
 - Moving `coding-workflows`' own jobs, including `ci.yml` and the release workflows, off GitHub-hosted runners (D15, Q24 C: never).
-- Jobs defined directly in consumer wrapper templates (`workflow-templates/ai-implement.yml`, `ai-plan.yml`, `ai-review.yml`: 5 small gate and sweep jobs). These are not reusable-workflow jobs (Q3), and droplet boot time would outweigh their sub-minute run time.
+- Jobs defined directly in consumer wrapper templates (`workflow-templates/ai-implement.yml`, `ai-plan.yml`, `ai-review.yml`: 5 small gate and sweep jobs). These are not reusable-workflow jobs (Q3), and droplet boot time would outweigh their sub-minute run time. (Update, #11508: the two hourly `ai-review.yml` sweep jobs moved to the switch once the warm pool removed the boot wait; the other three stay hosted.)
 - Consumers' own CI workflows, which this repository does not manage.
 - Automatic fallback to GitHub-hosted runners when the fleet fails (Q14 B). This is recorded as future work. The rollback in this plan is unsetting the variable.
 - A prebuilt droplet snapshot (Q4). This becomes a later plan, only if boot overhead proves too high.
