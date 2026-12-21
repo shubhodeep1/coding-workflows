@@ -723,8 +723,18 @@ def test_workflow_is_a_credential_free_reusable_workflow() -> None:
 	assert "persist-credentials: false" in text and text.count("token: ${{ github.token }}") == 2
 	bodies = _run_bodies(text)
 	assert len(bodies) >= 6
+	# Issue #11620: the resolve step's annotated `stable` tag peel is the only
+	# allowed gh use (two read-only job-token reads); any other gh call fails.
+	peel_calls = (
+		"gh api repos/shubhodeep1/coding-workflows/git/ref/tags/stable",
+		'gh api "repos/shubhodeep1/coding-workflows/git/tags/${support_sha}"',
+	)
+	for call in peel_calls:
+		assert text.count(call) == 1, call
 	for body in bodies:
 		assert "${{" not in body, body
+		for call in peel_calls:
+			body = body.replace(call, "")
 		assert not re.search(r"(^|[\s;&|(])gh\s", body), body
 
 

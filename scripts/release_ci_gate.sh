@@ -21,10 +21,12 @@
 # Exit codes:
 #   0  pass
 #   1  gate failure: a completed non-success conclusion
-#      (reason=conclusion_<value>), a CI check-run for a different SHA
+#      (reason=conclusion_<value>), a cancelled CI run (reason=ci_cancelled,
+#      see below), a CI check-run for a different SHA
 #      (sha_mismatch), unreadable or malformed API output (api_unreadable),
 #      or no passing check-run before the wait ran out (wait_timeout, with
-#      last_state=missing|pending|non_actions_app)
+#      last_state=missing|pending|non_actions_app, then the ci_run* fields and
+#      wait_limit_secs described under "Log prefix" below)
 #   2  invalid input (reason=invalid_input)
 #
 # Waiting (bounded, fail closed): while the qualifying check-run is missing,
@@ -33,6 +35,18 @@
 # (default 30, 1..300) until RELEASE_CI_GATE_WAIT_SECS (default 1800,
 # 0..2400) have elapsed. 0 means a single check without waiting. A completed
 # non-success result fails at once.
+#
+# Run-aware wait (issue #11602): RELEASE_CI_GATE_RUN_WAIT_SECS (default 0 =
+# off, 0..14400) is a second, longer limit. It applies to a poll only while
+# a CI workflow run for <sha> is queued or in progress (status queued,
+# in_progress, waiting, requested or pending), only when it is larger than
+# RELEASE_CI_GATE_WAIT_SECS, and never when RELEASE_CI_GATE_WAIT_SECS is 0.
+# The clock always runs from the gate's start. When no CI run exists, or
+# every CI run has finished (or has an unknown status), the base wait
+# applies again, so a finished run without a green `lint` still fails closed
+# at the base limit. Test & Mark Stable run 50619055491 failed at 1800 s
+# while the ci.yml push run for the SHA was still waiting on runners; its
+# `lint` went green 7 minutes later.
 #
 # Other knobs (defaults live here, §8): RELEASE_CI_GATE_CHECK_NAME (default
 # `lint`, the aggregate job id in ci.yml) and RELEASE_CI_GATE_WORKFLOW_PATH
@@ -51,6 +65,24 @@
 # failure, or an owning check suite that cannot be found, logs
 # failed_jobs=unavailable. The pass,
 # wait, wait_timeout, sha_mismatch and api_unreadable paths make no extra call.
+# The ci_run* fields and the run-aware wait come from the CI workflow runs
+# read every poll already makes, so they add no call either.
+# Only on reason=ci_cancelled (issue #11519) it makes one more single-attempt,
+# fail-open read, GET repos/<repo>/compare/<sha>...stable, to tell whether
+# `stable` has moved past the tested commit (superseded=true only when the
+# compare status is exactly `ahead`; any other answer or an error logs
+# superseded=false).
+#
+# Cancelled CI (issue #11519): the gate still fails (exit 1), but logs
+# reason=ci_cancelled instead of conclusion_* when the aggregate's own
+# conclusion is `cancelled` and no failing CI job in its run ended `failure`
+# or `timed_out`, or when it is `failure` and every failing CI job in its run
+# was `cancelled` (a newer push superseded the run). A `cancelled` aggregate
+# whose failed-jobs read is unavailable keeps reason=conclusion_cancelled; a
+# `failure` aggregate whose failed-jobs read is unavailable, or that has no
+# failing job, keeps reason=conclusion_failure. The ci_cancelled line ends with
+# superseded=true|false after the failed_jobs= field; the heal intake skips
+# a Test & Mark Stable run only on superseded=true.
 #
 # Log prefix: RELEASE_CI_GATE. Only fixed tokens and sanitized API values
 # ([A-Za-z0-9_.-]) are logged; the token is never printed. On
@@ -58,7 +90,13 @@
 # (github-actions check-runs for the SHA in the check suite of the failing
 # check-run whose conclusion is failure, timed_out or cancelled, the aggregate
 # itself left out; at most 20 names)
-# and, when names were dropped, failed_jobs_truncated=<k>.
+# and, when names were dropped, failed_jobs_truncated=<k>. On
+# reason=ci_cancelled the line then ends with superseded=true|false.
+# Every `waiting` line, and the `wait_timeout` line after last_state=, carry
+# ci_runs=<n> ci_runs_active=<k> ci_run_id=<id|none> ci_run_status=<s|none>
+# ci_run_conclusion=<c|none> (CI workflow runs for the SHA; the newest by id
+# is described) and wait_limit_secs=<limit that applied to that poll>. The
+# ci_run* fields are dropped when they do not pass a strict format check.
 
 set -euo pipefail
 
@@ -117,6 +155,9 @@ _rcg_int_env()
 
 RCG_WAIT_SECS="$(_rcg_int_env RELEASE_CI_GATE_WAIT_SECS 1800 0 2400)"
 RCG_POLL_SECS="$(_rcg_int_env RELEASE_CI_GATE_POLL_SECS 30 1 300)"
+# Issue #11602: default 0 (off) keeps every caller that does not set it
+# (mark-stable.yml, the release job's gate, ci.yml's inline tests) as before.
+RCG_RUN_WAIT_SECS="$(_rcg_int_env RELEASE_CI_GATE_RUN_WAIT_SECS 0 0 14400)"
 
 RCG_CHECK_NAME="${RELEASE_CI_GATE_CHECK_NAME:-lint}"
 if ! [[ "${RCG_CHECK_NAME}" =~ ^[A-Za-z0-9_.-]{1,100}$ ]]; then
@@ -129,13 +170,18 @@ if ! [[ "${RCG_WORKFLOW_PATH}" =~ ^\.github/workflows/[A-Za-z0-9_.-]+\.ya?ml$ ]]
 	RCG_WORKFLOW_PATH=".github/workflows/ci.yml"
 fi
 RCG_WORKFLOW_FILE="${RCG_WORKFLOW_PATH##*/}"
+# Issue #11519: the branch a cancelled CI run is checked against. A fixed
+# constant (no env var): "superseded" means a newer commit landed on stable.
+RCG_SUPERSEDE_BRANCH="stable"
 
 RCG_TMP="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/release_ci_gate.XXXXXX")"
 trap 'rm -rf "${RCG_TMP}"' EXIT
 
 # Prints "<state>\t<reason>\t<check_run_id>\t<status>\t<conclusion>" for one
-# poll. state is pass|fail|wait. API data is untrusted: anything that is not
-# the documented shape is api_unreadable (fail closed).
+# poll. state is pass|fail|wait. A wait result adds a 6th column with the CI
+# run summary (ci_runs=... ci_run_conclusion=..., issue #11602). API data is
+# untrusted: anything that is not the documented shape is api_unreadable
+# (fail closed).
 _rcg_poll()
 {
 	if ! gh_retry gh api --paginate --slurp \
@@ -168,8 +214,15 @@ def clean(value):
 	return re.sub(r"[^A-Za-z0-9_.-]", "_", text)[:64] or "none"
 
 
-def emit(state, reason, run_id="none", status="none", conclusion="none"):
-	print("\t".join([state, reason, run_id, status, conclusion]))
+def diag_value(value):
+	return "none" if value is None else clean(value)
+
+
+def emit(state, reason, run_id="none", status="none", conclusion="none", extra=""):
+	fields = [state, reason, run_id, status, conclusion]
+	if extra:
+		fields.append(extra)
+	print("\t".join(fields))
 	sys.exit(0)
 
 
@@ -208,6 +261,40 @@ for run in runs:
 	):
 		ci_suites.add(suite)
 
+# Issue #11602: CI runs for the SHA (same path rule as ci_suites, without
+# needing a check suite id). Only these statuses count as active; anything
+# else (completed, null, unknown) is not active, so the shorter base wait
+# applies (fail closed).
+ACTIVE_RUN_STATUSES = {"queued", "in_progress", "waiting", "requested", "pending"}
+ci_run_rows = [
+	run
+	for run in runs
+	if run.get("head_sha") == sha
+	and isinstance(run.get("path"), str)
+	and run.get("path").split("@", 1)[0] == path
+]
+ci_runs_active = sum(
+	1 for run in ci_run_rows if isinstance(run.get("status"), str) and run.get("status") in ACTIVE_RUN_STATUSES
+)
+ci_run_newest = None
+for run in ci_run_rows:
+	run_row_id = run.get("id")
+	if not isinstance(run_row_id, int) or isinstance(run_row_id, bool):
+		continue
+	if ci_run_newest is None or run_row_id > ci_run_newest["id"]:
+		ci_run_newest = run
+if ci_run_newest is None:
+	ci_run_newest = {}
+ci_extra = " ".join(
+	[
+		"ci_runs=" + str(len(ci_run_rows)),
+		"ci_runs_active=" + str(ci_runs_active),
+		"ci_run_id=" + diag_value(ci_run_newest.get("id")),
+		"ci_run_status=" + diag_value(ci_run_newest.get("status")),
+		"ci_run_conclusion=" + diag_value(ci_run_newest.get("conclusion")),
+	]
+)
+
 
 def is_ci_actions(check):
 	app = check.get("app")
@@ -231,15 +318,15 @@ if not candidates:
 		# Same name from another app or a non-CI workflow: never counted.
 		# Keep waiting for the real CI check-run instead of failing a
 		# release because an unrelated check shares the name.
-		emit("wait", "non_actions_app")
-	emit("wait", "missing")
+		emit("wait", "non_actions_app", extra=ci_extra)
+	emit("wait", "missing", extra=ci_extra)
 
 newest = max(candidates, key=lambda c: c["id"])
 run_id = clean(newest["id"])
 status = newest.get("status")
 conclusion = newest.get("conclusion")
 if status != "completed":
-	emit("wait", "pending", run_id, clean(status), clean(conclusion))
+	emit("wait", "pending", run_id, clean(status), clean(conclusion), ci_extra)
 if conclusion == "success":
 	emit("pass", "success", run_id, clean(status), clean(conclusion))
 emit("fail", "conclusion_" + clean(conclusion), run_id, clean(status), clean(conclusion))
@@ -267,6 +354,7 @@ _rcg_failed_jobs()
 	RCG_SHA="${_rcg_sha}" RCG_NAME="${RCG_CHECK_NAME}" RCG_PATH="${RCG_WORKFLOW_PATH}" \
 		RCG_RUNS_FILE="${RCG_TMP}/runs.json" RCG_ALL_CHECKS_FILE="${RCG_TMP}/all_checks.json" \
 		RCG_GATE_CHECKS_FILE="${RCG_TMP}/checks.json" RCG_FAILED_CHECK_ID="${1:-}" \
+		RCG_CANCELLED_ONLY_FILE="${RCG_TMP}/failed_jobs_cancelled_only" \
 		python3 -I -B - <<'PY' || printf 'failed_jobs=unavailable\n'
 import json
 import os
@@ -359,10 +447,29 @@ for check in checks:
 		newest_by_job[job] = check
 
 names = set()
+failed_conclusions = set()
 for job, check in newest_by_job.items():
 	if check.get("conclusion") not in FAILED:
 		continue
 	names.add(clean(job))
+	failed_conclusions.add(check.get("conclusion"))
+
+# Issue #11519: "true" only when at least one job failed and every failing
+# job (all of them, not only the names kept under MAX_NAMES) was cancelled;
+# "none" when no job failed; "false" when any failing job was not cancelled
+# (failure or timed_out). Written only on this path; a missing file reads as
+# false.
+if not failed_conclusions:
+	cancelled_marker = "none"
+elif failed_conclusions == {"cancelled"}:
+	cancelled_marker = "true"
+else:
+	cancelled_marker = "false"
+try:
+	with open(os.environ["RCG_CANCELLED_ONLY_FILE"], "w", encoding="utf-8") as handle:
+		handle.write(cancelled_marker)
+except (OSError, KeyError):
+	pass
 
 ordered = sorted(names)
 if not ordered:
@@ -375,10 +482,35 @@ else:
 PY
 }
 
+# Prints superseded=true when `stable` is strictly ahead of <sha> (the tested
+# commit is an ancestor of stable, which has newer commits), else
+# superseded=false (issue #11519). One single-attempt read; never fails and
+# never changes the gate's outcome. Only the fixed tokens true/false are
+# printed, never API text.
+_rcg_superseded()
+{
+	local compare_status=""
+	compare_status="$(GH_RETRY_MAX_ATTEMPTS=1 gh_retry gh api \
+		"repos/${_rcg_repo}/compare/${_rcg_sha}...${RCG_SUPERSEDE_BRANCH}?per_page=1" \
+		--jq '.status' 2>"${RCG_TMP}/compare.err")" || compare_status=""
+	compare_status="$(printf '%s' "${compare_status}" | tr -d '[:space:]')"
+	if [ "${compare_status}" = "ahead" ]; then
+		printf 'superseded=true\n'
+	else
+		printf 'superseded=false\n'
+	fi
+}
+
 _rcg_start="$(date +%s)"
 while :; do
 	_rcg_result="$(_rcg_poll)"
-	IFS=$'\t' read -r _rcg_state _rcg_reason _rcg_id _rcg_status _rcg_conclusion <<<"${_rcg_result}" || true
+	_rcg_ci_extra=""
+	IFS=$'\t' read -r _rcg_state _rcg_reason _rcg_id _rcg_status _rcg_conclusion _rcg_ci_extra <<<"${_rcg_result}" || true
+	# Untrusted summary: drop it unless it has the exact shape (issue #11602).
+	# An empty summary means "no active CI run", so the base wait applies.
+	if ! [[ "${_rcg_ci_extra}" =~ ^ci_runs=[0-9]+\ ci_runs_active=([0-9]+)\ ci_run_id=[A-Za-z0-9_.-]+\ ci_run_status=[A-Za-z0-9_.-]+\ ci_run_conclusion=[A-Za-z0-9_.-]+$ ]]; then
+		_rcg_ci_extra=""
+	fi
 	_rcg_now="$(date +%s)"
 	_rcg_waited=$((_rcg_now - _rcg_start))
 	case "${_rcg_state:-}" in
@@ -387,12 +519,22 @@ while :; do
 			exit 0
 			;;
 		wait)
-			_rcg_remaining=$((RCG_WAIT_SECS - _rcg_waited))
+			# Issue #11602: the longer run wait applies only while a CI run for
+			# the SHA is active, never shortens the base wait, and never turns
+			# a single check (base wait 0) into a wait.
+			_rcg_limit="${RCG_WAIT_SECS}"
+			if [ "${RCG_WAIT_SECS}" -gt 0 ] \
+				&& [ "${RCG_RUN_WAIT_SECS}" -gt "${RCG_WAIT_SECS}" ] \
+				&& [[ "${_rcg_ci_extra}" =~ \ ci_runs_active=([0-9]{1,6})\  ]] \
+				&& [ "$((10#${BASH_REMATCH[1]}))" -gt 0 ]; then
+				_rcg_limit="${RCG_RUN_WAIT_SECS}"
+			fi
+			_rcg_remaining=$((_rcg_limit - _rcg_waited))
 			if [ "${_rcg_remaining}" -le 0 ]; then
-				_rcg_log fail wait_timeout "${_rcg_id}" "${_rcg_status}" "${_rcg_conclusion}" "last_state=${_rcg_reason}"
+				_rcg_log fail wait_timeout "${_rcg_id}" "${_rcg_status}" "${_rcg_conclusion}" "last_state=${_rcg_reason}${_rcg_ci_extra:+ ${_rcg_ci_extra}} wait_limit_secs=${_rcg_limit}"
 				exit 1
 			fi
-			_rcg_log waiting "${_rcg_reason}" "${_rcg_id}" "${_rcg_status}" "${_rcg_conclusion}"
+			_rcg_log waiting "${_rcg_reason}" "${_rcg_id}" "${_rcg_status}" "${_rcg_conclusion}" "${_rcg_ci_extra:+${_rcg_ci_extra} }wait_limit_secs=${_rcg_limit}"
 			_rcg_sleep="${RCG_POLL_SECS}"
 			if [ "${_rcg_sleep}" -gt "${_rcg_remaining}" ]; then
 				_rcg_sleep="${_rcg_remaining}"
@@ -406,6 +548,35 @@ while :; do
 					_rcg_jobs_extra="$(_rcg_failed_jobs "${_rcg_id}" 2>/dev/null)" || _rcg_jobs_extra="failed_jobs=unavailable"
 					if ! [[ "${_rcg_jobs_extra}" =~ ^failed_jobs=[A-Za-z0-9_.,-]+(\ failed_jobs_truncated=[0-9]+)?$ ]]; then
 						_rcg_jobs_extra="failed_jobs=unavailable"
+					fi
+					# Issue #11519: a cancelled aggregate, or a failed one whose
+					# failing jobs were all cancelled, is a superseded CI run, not
+					# a red test. Still a gate failure (exit 1 below). A cancelled
+					# aggregate with a failing leg that was not cancelled (failure
+					# or timed_out) keeps conclusion_cancelled, so a real red leg
+					# still files a heal issue. A cancelled aggregate whose leg read
+					# is unavailable (empty marker) has no evidence about its legs,
+					# so it also keeps conclusion_cancelled (fail closed: the heal
+					# intake still files), as a failure aggregate keeps
+					# conclusion_failure in the same case.
+					_rcg_cancelled_marker=""
+					if [ "${_rcg_jobs_extra}" != "failed_jobs=unavailable" ] \
+						&& [ -f "${RCG_TMP}/failed_jobs_cancelled_only" ]; then
+						_rcg_cancelled_marker="$(cat "${RCG_TMP}/failed_jobs_cancelled_only" 2>/dev/null || true)"
+					fi
+					_rcg_cancelled_only="false"
+					if [ "${_rcg_cancelled_marker}" = "true" ]; then
+						_rcg_cancelled_only="true"
+					fi
+					if { [ "${_rcg_reason}" = "conclusion_cancelled" ] \
+						&& { [ "${_rcg_cancelled_marker}" = "none" ] || [ "${_rcg_cancelled_marker}" = "true" ]; }; } \
+						|| { [ "${_rcg_reason}" = "conclusion_failure" ] && [ "${_rcg_cancelled_only}" = "true" ]; }; then
+						_rcg_reason="ci_cancelled"
+						_rcg_superseded_field="$(_rcg_superseded 2>/dev/null)" || _rcg_superseded_field="superseded=false"
+						if [ "${_rcg_superseded_field}" != "superseded=true" ]; then
+							_rcg_superseded_field="superseded=false"
+						fi
+						_rcg_jobs_extra="${_rcg_jobs_extra} ${_rcg_superseded_field}"
 					fi
 					;;
 			esac

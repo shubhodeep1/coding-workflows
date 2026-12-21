@@ -446,32 +446,54 @@ NEW_CONCLUSION=""
 PHASE7_POLL_COUNT=0
 PHASE7_SLOW_POLL_COUNT=0
 while [ "$(date +%s)" -lt "${DEADLINE}" ]; do
-  if ! phase7_list_cancel_runs 10; then
+  # 50 runs, as the already-closed lookup above: the head_branch pin
+  # below only accepts this PR's run, so a 10-run page lost it once 10
+  # other runs were created after it, and the wait then timed out on a
+  # stale status.
+  if ! phase7_list_cancel_runs 50; then
     echo "::error::Could not list internal-cancel-on-pr-close runs after closing PR #${PR_NUMBER}."
     echo "status=lookup_failed" >> "$GITHUB_OUTPUT"
     exit 1
   fi
   PHASE7_POLL_COUNT=$(( PHASE7_POLL_COUNT + 1 ))
   CANDIDATE_RUNS_JSON="${PHASE7_CANCEL_RUNS_JSON}"
+  # A pull_request run counts only when it is this PR's close: its
+  # head_branch is the PR branch. Every PR that closes in TEST_REPO
+  # starts this workflow, so on a busy day the newest pull_request run
+  # belongs to another PR. Test & Mark Stable run 50297419672 switched
+  # between four other PRs' runs and timed out 19 s after the one it
+  # was watching left the queue.
   CANDIDATE=$(printf '%s' "${CANDIDATE_RUNS_JSON}" | jq -c \
     --argjson pre_run_id "${PRE_RUN_ID}" \
     --arg closed_at "${PR_CLOSED_AT}" \
+    --arg pr_branch "${BRANCH:-}" \
     '[.workflow_runs[]
       | select(.id > $pre_run_id)
       | select(
-          .event == "pull_request" or
+          (.event == "pull_request" and ($pr_branch == "" or (.head_branch // "") == $pr_branch)) or
           (.event == "schedule" and .created_at >= $closed_at)
         )]
       | sort_by(.created_at)
       | last')
   if [ -n "${CANDIDATE}" ] && [ "${CANDIDATE}" != "null" ]; then
+    PHASE7_PREV_CANDIDATE_ID="${NEW_RUN_ID}"
     NEW_RUN_ID=$(echo "${CANDIDATE}" | jq -r '.id // ""')
+    if [ -n "${PHASE7_PREV_CANDIDATE_ID}" ] && [ "${PHASE7_PREV_CANDIDATE_ID}" != "${NEW_RUN_ID}" ]; then
+      # The budget clock belongs to the run that started it: a newer
+      # candidate starts its own (run 50297419672 kept the clock of
+      # run 50345939780 for run 50349571062).
+      echo "  cancel-on-close candidate changed: #${PHASE7_PREV_CANDIDATE_ID} -> #${NEW_RUN_ID}; budget clock reset"
+      PHASE7_RUN_STARTED_AT=""
+    fi
     STATUS=$(echo "${CANDIDATE}" | jq -r '.status // ""')
     NEW_CONCLUSION=$(echo "${CANDIDATE}" | jq -r '.conclusion // ""')
     echo "  cancel-on-close run #${NEW_RUN_ID}: status=${STATUS}, conclusion=${NEW_CONCLUSION}"
     if [ "${STATUS}" = "completed" ]; then
       break
     fi
+  elif [ -n "${NEW_RUN_ID}" ]; then
+    # Diagnostic only: a run missing from the listing reads apart from a slow one.
+    echo "  cancel-on-close run #${NEW_RUN_ID} not in the latest listing; keeping last status=${STATUS:-?}"
   fi
   # Queued time does not use the budget (deadline helpers above).
   phase7_wait_deadline "${POLL_START}" "${STATUS:-}"
