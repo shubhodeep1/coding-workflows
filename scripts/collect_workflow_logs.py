@@ -294,6 +294,19 @@ ENGINE_ATTEMPTS_MAX_LINE_BYTES = 1024
 ENGINE_ATTEMPTS_CLAUDE_KEY_RE = re.compile(r"[A-Z_]{1,64}:[a-z_]{1,32}:[a-z0-9_]{0,64}")
 ENGINE_ATTEMPTS_REVIEWER_KEY_RE = re.compile(r"[a-z_]{1,64}")
 ENGINE_ATTEMPTS_MAPS = ("claude", "reviewer")
+# IMPLEMENT_COMMIT_RESULT line printed by the EXIT trap of
+# scripts/implement_commit_changes.sh (workflow-optimization-2026-12-14 R4,
+# Refs #11324). Anchored at both ends: if the emitter later adds key=value
+# pairs, those lines stop matching and the run key is omitted (fail-open).
+IMPLEMENT_COMMIT_RESULT_PREFIX = "IMPLEMENT_COMMIT_RESULT "
+IMPLEMENT_COMMIT_RESULT_LINE = re.compile(
+    r"^(?:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z )?IMPLEMENT_COMMIT_RESULT "
+    r"outcome=(ok|refused) exit_code=([0-9]{1,3}) guard=([a-z0-9_]{1,64})$"
+)
+IMPLEMENT_COMMIT_GUARD_TOKEN_RE = re.compile(r"[a-z0-9_]{1,64}")
+IMPLEMENT_COMMIT_OUTCOMES = frozenset({"ok", "refused"})
+IMPLEMENT_COMMIT_EXIT_CODE_MAX = 255
+IMPLEMENT_COMMIT_KEYS = ("outcome", "guard", "exit_code")
 ROOT_FAILURE_CLASS_CONCLUSIONS = frozenset({"failure", "cancelled"})
 # Leading GitHub Actions log timestamp, stripped only from the parent/child
 # telemetry dedup key (never from emitted lines). In review run 36237495547
@@ -595,6 +608,40 @@ def _cached_engine_attempts(row: dict[str, Any] | None) -> dict[str, dict[str, i
     if not isinstance(row, dict):
         return None
     return _sanitized_engine_attempts(row.get("engine_attempts"))
+
+
+def _sanitized_implement_commit(value: Any) -> dict[str, Any] | None:
+    """Rebuild an implement_commit dict holding only outcome, guard and
+    exit_code (R4, Refs #11324). outcome must be in IMPLEMENT_COMMIT_OUTCOMES,
+    guard must fullmatch IMPLEMENT_COMMIT_GUARD_TOKEN_RE and exit_code must be
+    an int (not a bool) in 0..IMPLEMENT_COMMIT_EXIT_CODE_MAX. Combinations the
+    emitter cannot print are rejected: "ok" needs exit_code 0 and guard
+    "none"; "refused" needs a non-zero exit_code and a guard other than
+    "none". Extra keys are dropped. Returns None when any field fails. Shared
+    by the log parser and every cache path (cached data is untrusted)."""
+    if not isinstance(value, dict):
+        return None
+    outcome = value.get("outcome")
+    guard = value.get("guard")
+    exit_code = value.get("exit_code")
+    if not isinstance(outcome, str) or outcome not in IMPLEMENT_COMMIT_OUTCOMES:
+        return None
+    if not isinstance(guard, str) or IMPLEMENT_COMMIT_GUARD_TOKEN_RE.fullmatch(guard) is None:
+        return None
+    if type(exit_code) is not int or not 0 <= exit_code <= IMPLEMENT_COMMIT_EXIT_CODE_MAX:
+        return None
+    if outcome == "ok" and (exit_code != 0 or guard != "none"):
+        return None
+    if outcome == "refused" and (exit_code == 0 or guard == "none"):
+        return None
+    return {"outcome": outcome, "guard": guard, "exit_code": exit_code}
+
+
+def _cached_implement_commit(row: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Re-validate a cached row's implement_commit (fresh dict or None)."""
+    if not isinstance(row, dict):
+        return None
+    return _sanitized_implement_commit(row.get("implement_commit"))
 
 
 def _copy_ai_memory(summary: dict[str, Any]) -> dict[str, Any]:
@@ -1371,7 +1418,7 @@ def _apply_untrusted_origin_exclusion(row: dict[str, Any]) -> bool:
     if row.get("origin_trust", "trusted") == "trusted":
         return False
     row["log_download_status"] = "excluded_untrusted_origin"
-    for key in ("log_excerpts", "cost_telemetry", "log_summary", "log_summary_meta", "full_logs", "reviewer_findings", "resolver_terminal", "ai_memory", "validation_summary", "engine_attempts"):
+    for key in ("log_excerpts", "cost_telemetry", "log_summary", "log_summary_meta", "full_logs", "reviewer_findings", "resolver_terminal", "ai_memory", "validation_summary", "engine_attempts", "implement_commit"):
         row.pop(key, None)
     row["failure_point"] = {"job_name": None, "step_name": None}
     row["workflow_name"] = None
@@ -1709,6 +1756,9 @@ def _carry_cached_log_fields_into_backfill_row(row: dict[str, Any], cached_row: 
     carried_engine_attempts = _cached_engine_attempts(cached_row)
     if carried_engine_attempts is not None:
         row["engine_attempts"] = carried_engine_attempts
+    carried_implement_commit = _cached_implement_commit(cached_row)
+    if carried_implement_commit is not None:
+        row["implement_commit"] = carried_implement_commit
     row["root_failure_class"] = _root_failure_class_from_value(cached_row.get("root_failure_class"))
     if carried_excerpts is not None and carried_cost_telemetry is not None:
         row["log_download_status"] = "cached"
@@ -2927,6 +2977,60 @@ def _apply_engine_attempts_from_full_logs(run: dict[str, Any], full_logs: list[d
         run.pop("engine_attempts", None)
 
 
+def _implement_commit_from_full_logs(full_logs: Any) -> dict[str, Any] | None:
+    """Parse IMPLEMENT_COMMIT_RESULT lines (R4, Refs #11324).
+
+    Returns the last valid line's {outcome, guard, exit_code} as a fresh
+    dict, or None when no line is valid. Malformed lines, and lines whose
+    fields disagree with the emitter's invariants, are skipped. The same line
+    in the parent-job log and its step copy carries identical values, so no
+    dedup is needed. Fails open: any other error yields None.
+    """
+    try:
+        if not isinstance(full_logs, list):
+            return None
+        result: dict[str, Any] | None = None
+        for step in full_logs:
+            if not isinstance(step, dict):
+                continue
+            content = step.get("content")
+            if not isinstance(content, str) or IMPLEMENT_COMMIT_RESULT_PREFIX not in content:
+                continue
+            for line in content.splitlines():
+                match = IMPLEMENT_COMMIT_RESULT_LINE.fullmatch(line.rstrip())
+                if match is None:
+                    continue
+                try:
+                    candidate = _sanitized_implement_commit(
+                        {
+                            "outcome": match.group(1),
+                            "exit_code": int(match.group(2)),
+                            "guard": match.group(3),
+                        }
+                    )
+                except Exception:  # noqa: BLE001
+                    continue
+                if candidate is not None:
+                    result = candidate
+        return result
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _apply_implement_commit_from_full_logs(run: dict[str, Any], full_logs: list[dict[str, str]]) -> None:
+    """Set run["implement_commit"] for a trusted-origin run with a valid line; otherwise drop the key."""
+    commit_result: dict[str, Any] | None = None
+    if (
+        run.get("origin_trust", "trusted") == "trusted"
+        and run.get("log_download_status") != "excluded_untrusted_origin"
+    ):
+        commit_result = _implement_commit_from_full_logs(full_logs)
+    if commit_result is not None:
+        run["implement_commit"] = commit_result
+    else:
+        run.pop("implement_commit", None)
+
+
 def _sanitize_path_component(value: str, fallback: str) -> str:
     candidate = re.sub(r"[^a-zA-Z0-9._-]+", "_", value.strip())
     candidate = candidate.strip("._-")
@@ -3163,6 +3267,7 @@ def export_categorized_logs(
                 _apply_ai_memory_from_full_logs(run, full_logs)
                 _apply_validation_summary_from_full_logs(run, full_logs)
                 _apply_engine_attempts_from_full_logs(run, full_logs)
+                _apply_implement_commit_from_full_logs(run, full_logs)
         except Exception as exc:  # noqa: BLE001
             _apply_log_download_exception(run, exc)
             _append_log_error(errors, repository, run_id, exc)
@@ -3510,6 +3615,11 @@ def main(argv: list[str] | None = None) -> int:
                     row_copy["engine_attempts"] = reused_engine_attempts
                 else:
                     row_copy.pop("engine_attempts", None)
+                reused_implement_commit = _cached_implement_commit(row_copy)
+                if reused_implement_commit is not None:
+                    row_copy["implement_commit"] = reused_implement_commit
+                else:
+                    row_copy.pop("implement_commit", None)
                 # Re-stamp origin from the live run, never from the cached row,
                 # so a fork row cached before #6637 cannot re-emit its excerpts.
                 _stamp_run_origin(row_copy, run, repo)
@@ -3695,6 +3805,9 @@ def main(argv: list[str] | None = None) -> int:
                     cached_engine_attempts = _cached_engine_attempts(cached_row)
                     if cached_engine_attempts is not None:
                         run["engine_attempts"] = _sanitized_engine_attempts(cached_engine_attempts)
+                    cached_implement_commit = _cached_implement_commit(cached_row)
+                    if cached_implement_commit is not None:
+                        run["implement_commit"] = dict(cached_implement_commit)
                     run["log_download_status"] = "cached"
                     _set_diagnostic_failure_reason(run, "logs", None)
                     identity = (repository, run_id)
@@ -3713,6 +3826,8 @@ def main(argv: list[str] | None = None) -> int:
                             canonical["validation_summary"] = dict(cached_validation_summary)
                         if cached_engine_attempts is not None:
                             canonical["engine_attempts"] = _sanitized_engine_attempts(cached_engine_attempts)
+                        if cached_implement_commit is not None:
+                            canonical["implement_commit"] = dict(cached_implement_commit)
                         canonical["log_download_status"] = "cached"
                         _set_diagnostic_failure_reason(canonical, "logs", None)
                     continue
@@ -3729,6 +3844,7 @@ def main(argv: list[str] | None = None) -> int:
                 _apply_ai_memory_from_full_logs(run, full_logs)
                 _apply_validation_summary_from_full_logs(run, full_logs)
                 _apply_engine_attempts_from_full_logs(run, full_logs)
+                _apply_implement_commit_from_full_logs(run, full_logs)
                 run["log_excerpts"] = log_excerpts
             else:
                 run.pop("log_excerpts", None)
@@ -3738,6 +3854,7 @@ def main(argv: list[str] | None = None) -> int:
                 run.pop("ai_memory", None)
                 run.pop("validation_summary", None)
                 run.pop("engine_attempts", None)
+                run.pop("implement_commit", None)
             identity = (repository, run_id)
             canonical = run_rows_by_identity.get(identity)
             if canonical is not None:
@@ -3772,6 +3889,10 @@ def main(argv: list[str] | None = None) -> int:
                     canonical["engine_attempts"] = _sanitized_engine_attempts(run["engine_attempts"])
                 else:
                     canonical.pop("engine_attempts", None)
+                if "implement_commit" in run:
+                    canonical["implement_commit"] = dict(run["implement_commit"])
+                else:
+                    canonical.pop("implement_commit", None)
 
             if isinstance(repo_cache, dict) and run["log_download_status"] == "success":
                 logs_seen_set = _touch_seen_set(_normalize_seen_set(repo_cache.get("logs_seen_set")), run_id)
@@ -3807,6 +3928,10 @@ def main(argv: list[str] | None = None) -> int:
                             merged_row["engine_attempts"] = _sanitized_engine_attempts(run["engine_attempts"])
                         else:
                             merged_row.pop("engine_attempts", None)
+                        if "implement_commit" in run:
+                            merged_row["implement_commit"] = dict(run["implement_commit"])
+                        else:
+                            merged_row.pop("implement_commit", None)
                         updated_rows.append(merged_row)
                         replaced = True
                     else:

@@ -761,6 +761,32 @@ def test_normalized_run_view_passes_through_engine_attempts():
 	}
 
 
+# ---------- implement_commit passthrough (R4, Refs #11324) -----------------
+
+
+def test_normalized_run_view_passes_through_implement_commit():
+	commit_result = {"outcome": "refused", "guard": "files_touched_scope", "exit_code": 1, "extra": "dropped"}
+	expected = {"outcome": "refused", "guard": "files_touched_scope", "exit_code": 1}
+	view = analyzer._normalized_run_view({"repository": "o/r", "run_id": 1, "implement_commit": commit_result})
+	assert view["implement_commit"] == expected
+	assert view["implement_commit"] is not commit_result
+	view["implement_commit"]["outcome"] = "mutated"
+	assert commit_result["outcome"] == "refused"
+	partial = analyzer._normalized_run_view(
+		{"run_id": 1, "implement_commit": {"outcome": "ok", "guard": 5, "exit_code": True}}
+	)
+	assert partial["implement_commit"] == {"outcome": "ok"}
+	for bad in ({}, [expected], "ok", None, 5, {"outcome": 1, "guard": None, "exit_code": "0"}, {"extra": "x"}):
+		view = analyzer._normalized_run_view({"run_id": 1, "implement_commit": bad})
+		assert "implement_commit" not in view, bad
+	plain = analyzer._normalized_run_view({"repository": "o/r", "run_id": 1})
+	assert "implement_commit" not in plain
+	context = analyzer.prepare_analysis_context(
+		{"collector_report": {"runs": [{"repository": "o/r", "run_id": 7, "conclusion": "failure", "implement_commit": commit_result}]}}
+	)
+	assert context["failing_runs"][0]["implement_commit"] == expected
+
+
 def test_engine_attempts_cap_matches_collector():
 	import re
 

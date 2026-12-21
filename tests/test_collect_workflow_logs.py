@@ -4806,6 +4806,146 @@ def test_main_engine_attempts_on_trusted_run_only():
 	assert report["runs"][0]["engine_attempts"] == expected
 
 
+# ---------- implement_commit (workflow-optimization-2026-12-14 R4, Refs #11324) ----------
+
+_IC_OK = "IMPLEMENT_COMMIT_RESULT outcome=ok exit_code=0 guard=none"
+_IC_SCOPE = "IMPLEMENT_COMMIT_RESULT outcome=refused exit_code=1 guard=files_touched_scope"
+_IC_UNHANDLED = "IMPLEMENT_COMMIT_RESULT outcome=refused exit_code=2 guard=unhandled"
+
+
+def test_implement_commit_parsed_from_full_logs():
+	ok = {"outcome": "ok", "guard": "none", "exit_code": 0}
+	assert collector._implement_commit_from_full_logs([{"step_name": "s", "content": f"{_IC_OK}\n"}]) == ok
+	stamped = f"2026-04-10T12:00:00.0000000Z {_IC_OK}\r\n"
+	assert collector._implement_commit_from_full_logs([{"step_name": "s", "content": stamped}]) == ok
+	assert collector._implement_commit_from_full_logs([{"step_name": "s", "content": f"before\n{_IC_SCOPE}\nafter\n"}]) == {
+		"outcome": "refused", "guard": "files_touched_scope", "exit_code": 1,
+	}
+	assert collector._implement_commit_from_full_logs([{"step_name": "s", "content": _IC_UNHANDLED}]) == {
+		"outcome": "refused", "guard": "unhandled", "exit_code": 2,
+	}
+	assert collector._implement_commit_from_full_logs([{"step_name": "s", "content": "nothing\n"}]) is None
+
+
+def test_implement_commit_last_line_wins_and_skips_malformed():
+	full_logs = [
+		{"step_name": "job", "content": f"{_IC_SCOPE}\n"},
+		{"step_name": "job/commit", "content": f"{_IC_OK}\n"},
+	]
+	assert collector._implement_commit_from_full_logs(full_logs) == {"outcome": "ok", "guard": "none", "exit_code": 0}
+	malformed = [
+		"IMPLEMENT_COMMIT_RESULT outcome=refused exit_code=1 guard=Files_Scope",
+		"IMPLEMENT_COMMIT_RESULT outcome=refused exit_code=1 guard=" + "a" * 65,
+		"IMPLEMENT_COMMIT_RESULT outcome=refused exit_code=999 guard=unhandled",
+		"IMPLEMENT_COMMIT_RESULT outcome=refused exit_code=-1 guard=unhandled",
+		"IMPLEMENT_COMMIT_RESULT outcome=maybe exit_code=1 guard=unhandled",
+		"IMPLEMENT_COMMIT_RESULT outcome=ok exit_code=1 guard=none",
+		"IMPLEMENT_COMMIT_RESULT outcome=ok exit_code=0 guard=unhandled",
+		"IMPLEMENT_COMMIT_RESULT outcome=refused exit_code=1 guard=none",
+		"IMPLEMENT_COMMIT_RESULT outcome=refused exit_code=0 guard=unhandled",
+		"IMPLEMENT_COMMIT_RESULT outcome=refused exit_code=1 guard=unhandled extra=x",
+		"IMPLEMENT_COMMIT_RESULT outcome=refused guard=unhandled",
+		"echo IMPLEMENT_COMMIT_RESULT outcome=refused exit_code=1 guard=unhandled",
+	]
+	for bad in malformed:
+		assert collector._implement_commit_from_full_logs([{"step_name": "s", "content": bad + "\n"}]) is None, bad
+		mixed = [{"step_name": "s", "content": f"{_IC_SCOPE}\n{bad}\n"}]
+		assert collector._implement_commit_from_full_logs(mixed) == {
+			"outcome": "refused", "guard": "files_touched_scope", "exit_code": 1,
+		}, bad
+	assert collector._implement_commit_from_full_logs([{"step_name": "s", "content": "\n".join(malformed)}]) is None
+	assert collector._implement_commit_from_full_logs(None) is None
+	assert collector._implement_commit_from_full_logs("junk") is None
+	assert collector._implement_commit_from_full_logs(["junk", {"content": 5}]) is None
+
+
+def test_apply_implement_commit_trust_and_cache():
+	full_logs = [{"step_name": "job", "content": f"2026-04-10T12:00:00.0000000Z {_IC_SCOPE}\n"}]
+	expected = {"outcome": "refused", "guard": "files_touched_scope", "exit_code": 1}
+	trusted = {"origin_trust": "trusted"}
+	collector._apply_implement_commit_from_full_logs(trusted, full_logs)
+	assert trusted["implement_commit"] == expected
+	fork = {"origin_trust": "fork", "implement_commit": {"stale": True}}
+	collector._apply_implement_commit_from_full_logs(fork, full_logs)
+	assert "implement_commit" not in fork
+	excluded = {"origin_trust": "trusted", "log_download_status": "excluded_untrusted_origin"}
+	collector._apply_implement_commit_from_full_logs(excluded, full_logs)
+	assert "implement_commit" not in excluded
+	quiet = {"origin_trust": "trusted", "implement_commit": dict(expected)}
+	collector._apply_implement_commit_from_full_logs(quiet, [{"step_name": "s", "content": "nothing\n"}])
+	assert "implement_commit" not in quiet
+	row = {"origin_trust": "fork", "implement_commit": dict(expected)}
+	assert collector._apply_untrusted_origin_exclusion(row) is True
+	assert "implement_commit" not in row
+	cached_value = dict(expected, extra="dropped")
+	cached = collector._cached_implement_commit({"implement_commit": cached_value})
+	assert cached == expected
+	assert cached is not cached_value
+	for poisoned in (
+		dict(expected, exit_code=True),
+		dict(expected, exit_code="1"),
+		dict(expected, exit_code=256),
+		dict(expected, exit_code=-1),
+		dict(expected, guard="Bad-Guard"),
+		dict(expected, guard="a" * 65),
+		dict(expected, guard=5),
+		dict(expected, outcome="maybe"),
+		dict(expected, guard="none"),
+		dict(expected, exit_code=0),
+		{"outcome": "ok", "guard": "none", "exit_code": 3},
+		{"outcome": "ok", "guard": "unhandled", "exit_code": 0},
+		{"outcome": "refused", "guard": "unhandled"},
+		"x", [expected], None, 5, {},
+	):
+		assert collector._cached_implement_commit({"implement_commit": poisoned}) is None, poisoned
+	assert collector._cached_implement_commit(None) is None
+	backfill_row: dict = {}
+	collector._carry_cached_log_fields_into_backfill_row(backfill_row, {"implement_commit": cached_value})
+	assert backfill_row["implement_commit"] == expected
+	assert backfill_row["implement_commit"] is not cached_value
+
+
+def test_main_implement_commit_on_trusted_run_only():
+	log_text = f"2026-04-10T12:00:00.0000000Z {_IC_OK}\n2026-04-10T12:00:01.0000000Z {_IC_UNHANDLED}\n"
+	expected = {"outcome": "refused", "guard": "unhandled", "exit_code": 2}
+	rc, report, _fetched, _stderr = _run_main_with_runs(
+		[_api_run(3, "pull_request", "owner/repo")], log_text_by_run={3: log_text},
+	)
+	assert rc == 0
+	assert report["runs"][0]["implement_commit"] == expected
+	rc, report, fetched, _stderr = _run_main_with_runs(
+		[_api_run(1, "pull_request", "attacker/repo")], log_text_by_run={1: log_text},
+	)
+	assert rc == 0
+	assert fetched == []
+	assert "implement_commit" not in report["runs"][0]
+	rc, report, _fetched, _stderr = _run_main_with_runs([_api_run(3, "pull_request", "owner/repo")])
+	assert rc == 0
+	assert "implement_commit" not in report["runs"][0]
+	# Cache carry-forward: a cached trusted row keeps its (re-validated)
+	# implement_commit without a new log download; an injected key is dropped.
+	trusted_run = _api_run(9, "push", None)
+	cached_row = collector.compute_run_metrics("owner/repo", trusted_run, jobs=[])
+	cached_row["log_excerpts"] = [{"step_name": "build", "excerpt": "cached"}]
+	cached_row["cost_telemetry"] = {"openrouter_calls": 0}
+	cached_row["implement_commit"] = dict(expected, poison="x" * 200)
+	cache_payload = {
+		"schema_version": "v1",
+		"repositories": {
+			"owner/repo": {
+				"jobs_seen_set": [9],
+				"cancelled_failure_point_version": 1,
+				"logs_seen_set": [9],
+				"rows_snapshot": [cached_row],
+			}
+		},
+	}
+	rc, report, fetched, _stderr = _run_main_with_runs([trusted_run], cache_payload)
+	assert rc == 0
+	assert fetched == []
+	assert report["runs"][0]["implement_commit"] == expected
+
+
 def _runner_wait_run(family: str = "ci", conclusion: str = "failure") -> dict:
 	return {
 		"id": 4242,

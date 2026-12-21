@@ -310,6 +310,23 @@ def _normalized_run_view(run: dict[str, Any]) -> dict[str, Any]:
 					engine_attempts_view[map_name] = dict(typed_counts[:ENGINE_ATTEMPTS_MAX_KEYS])
 		if engine_attempts_view:
 			view["engine_attempts"] = engine_attempts_view
+	# R4 in analysis/workflow-optimization-2026-12-14.md (Refs #11324): the
+	# collector rebuilds implement_commit from allowlisted tokens
+	# (_sanitized_implement_commit); pass a fresh copy through holding only
+	# outcome/guard (str) and exit_code (real int, not bool), so a
+	# hand-edited collector_report cannot carry other values or keys.
+	implement_commit = run.get("implement_commit")
+	if isinstance(implement_commit, dict) and implement_commit:
+		implement_commit_view: dict[str, Any] = {}
+		for text_key in ("outcome", "guard"):
+			text_value = implement_commit.get(text_key)
+			if isinstance(text_value, str):
+				implement_commit_view[text_key] = text_value
+		commit_exit_code = implement_commit.get("exit_code")
+		if type(commit_exit_code) is int:
+			implement_commit_view["exit_code"] = commit_exit_code
+		if implement_commit_view:
+			view["implement_commit"] = implement_commit_view
 	# Additive diagnostic fields so the analysis can tell a missing/404 log
 	# archive or an unknown duration apart from a genuine 0s run.
 	for field_name in RUN_DIAGNOSTIC_STATUS_FIELDS:
