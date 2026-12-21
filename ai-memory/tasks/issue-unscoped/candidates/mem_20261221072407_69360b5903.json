@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/ai/web_egress_probation.json:27-49 | severity=critical | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The new probation entry for registry.npmjs.org admits a host that serves publisher-authored package metadata and tarballs to the agent web-egress broker, and the host is not on the denylist.\n  WHY: Attacker-published package text can reach an unattended agent's context (prompt injection), and the review gates (denylist, PSL, Tranco rank, RDAP age) cannot detect this class of host. The fix is to remove the entry and add registry.npmjs.org and registry.yarnpkg.com to .github/ai/web_egress_denylist.json in the same change. Severity is BLOCKER in all four reviewers, shown here as the highest tier.\n- .github/ai/web_egress_probation.json:28 | severity=critical | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The proxy environment variables apply to the whole agent container (scripts/web_egress_launch.sh:133-135, scripts/codex_isolated_exec.sh:1161-1176). With registry.npmjs.org admitted, npm and npx can install packages, and lifecycle scripts can run, because engine_env sets no npm_config_ignore_scripts.\n  WHY: An agent could download and run third-party code through the broker, bypassing the guarded dependency proxy. Severity disagreement: opus and glm-5_3-flash say BLOCKER at confidence 4, and sonnet says MAJOR at confidence 3. The highest is used.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- .github/ai/web_egress_probation.json:27-48 | severity=BLOCKER | confidence=4\n  PROBLEM: The daily review added registry.npmjs.org to the probation tier. That host serves publisher-written metadata and tarballs, and the gates (scripts/web_egress_allowlist_review.py:524-542) check no content type.\n  WHY: Attacker text can reach agent context through the broker (scripts/web_egress_config.py:315-321). The fix is to remove the entry and denylist registry.npmjs.org and registry.yarnpkg.com in the same change. Both edits are in .github/ai/, so a maintainer must make them.\n- .github/ai/web_egress_probation.json:28 | severity=BLOCKER | confidence=4\n  PROBLEM: The container-wide proxy variables (scripts/web_egress_launch.sh:133-135, scripts/codex_isolated_exec.sh:1174-1176) let npm and npx install through the broker, and no npm_config_ignore_scripts is set (scripts/codex_isolated_exec.sh:1161-1167, unlike line 1411).\n  WHY: An agent can run arbitrary package lifecycle scripts, bypassing the guarded dependency proxy.\n- TASK COMPLETENESS / INTENT GAPS: NONE. No linked issue exists.\n- HARDENING_SUGGESTIONS: (1) .github/ai/web_egress_denylist.json: add registry.npmjs.org and registry.yarnpkg.com, and optionally files.pythonhosted.org, as exact hosts. (2) scripts/codex_isolated_exec.sh:1161-1167: add --env npm_config_ignore_scripts=true.\n- HARDENING_RISK_SCORE: 4\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- .github/ai/web_egress_probation.json:27-48 | severity=BLOCKER | confidence=4\n  PROBLEM: registry.npmjs.org serves publisher-written content and passed the gates (denylist, PSL, Tranco rank 2769, domain age 2010). The plan curates only docs.npmjs.com and www.npmjs.com.\n  WHY: Attacker-published text can reach agent context, as with github.com, which was denied in #11268. The fix is to remove the entry and denylist registry.npmjs.org and registry.yarnpkg.com together. The reviewer could not read the denylist file in the workspace.\n- .github/ai/web_egress_probation.json (scope through scripts/web_egress_launch.sh:133) | severity=MAJOR | confidence=3\n  PROBLEM: The container-wide proxy variables make the registry reachable from npm, npx, yarn, curl and pip. The reviewer did not verify that no npm_config_ignore_scripts setting exists.\n  WHY: An agent could fetch and run publisher-controlled code. It has the same root cause and the same fix as the first finding.\n- TASK COMPLETENESS / INTENT GAPS: NONE.\n- HARDENING_SUGGESTIONS: (1) .github/ai/web_egress_denylist.json: add the two registry hosts and remove the probation entry. (2) scripts/codex_isolated_exec.sh:1161-1167: add --env npm_config_ignore_scripts=true, after checking the implement prompts.\n- HARDENING_RISK_SCORE: 4\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/ai/web_egress_probation.json:28 (also scripts/web_egress_config.py:315-321, scripts/web_egress_launch.sh:133-135) | severity=BLOCKER | confidence=4\n  PROBLEM: The new entry gives the web-egress proxy access to the npm registry, which serves publisher-controlled metadata and tarballs, and the host is not in .github/ai/web_egress_denylist.json.\n  WHY: Once deployed, an agent can fetch publisher-controlled content through the proxy. The proxy variables cover the whole container, so the access is not limited to WebFetch, and malicious package content can reach agent context or other proxy-aware processes.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/ai/web_egress_probation.json:27-49 (gate logic at scripts/web_egress_allowlist_review.py:524-542; denylist precedent at .github/ai/web_egress_denylist.json:68-74) | severity=BLOCKER | confidence=4\n  PROBLEM: The PR auto-admits registry.npmjs.org, which serves publisher-authored content. The same class of host, github.com, is already denylisted, and the gate checks only denylist, PSL, Tranco rank and RDAP age.\n  WHY: After merge, attacker-influenced package text can reach agent prompt context through the web-broker (scripts/dependency_registry_proxy.py:550-566), which forwards tunnels to probation hosts without inspecting content.\n- scripts/web_egress_launch.sh:133-134 (also scripts/codex_isolated_exec.sh:1161-1176, scripts/dependency_registry_proxy.py:550-566) | severity=BLOCKER | confidence=4\n  PROBLEM: The container-wide proxy variables let npm, npx and yarn install through the admitted tunnel, and no npm_config_ignore_scripts guard exists in engine_env.\n  WHY: An implement agent can run npm install against a malicious package, and its lifecycle script then executes inside the agent container.\n- TASK COMPLETENESS / INTENT GAPS: NONE.\n- HARDENING_SUGGESTIONS: (1) Remove the probation entry and add registry.npmjs.org and registry.yarnpkg.com to the denylist in the same change, because scripts/web_egress_config.py:337-339 raises denylisted_host when a host is on both lists. (2) scripts/codex_isolated_exec.sh:1161-1167: add --env npm_config_ignore_scripts=true.\n- HARDENING_RISK_SCORE: 5\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "d81a426735e68a79ec7697b2ee526d90c1c47956de5ba33f9398f7142e955084",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11626,
+    "run_id": "50748054233",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50748054233",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261221072407_69360b5903",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11626,
+    "run_id": "50748054233"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-21T07:24:07Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
