@@ -3741,7 +3741,10 @@ _pr_base_fresh_for_merge()
 					# Issue #10241 (G4): the gate unlabelled an orphan; no grant will come.
 					echo "  [merge-lease] PR #${pr_number}: its ai/issue-<n> source issue is closed as not planned, so the merge lease for ${base_ref:-${PR_BASE_FRESHNESS_BASE_REF:-the base}} is not granted to it; not updating the branch."
 				else
-					if [ "${MERGE_LEASE_REASON:-}" = "claude_live_copy_hold" ]; then
+					if [ "${MERGE_LEASE_REASON:-}" = "claude_live_copy_hold" ] && [ "${CLAUDE_LIVE_COPY_HOLD_REASON:-}" = "review_mirror_commit" ]; then
+						# Issue #11344: the copies already match; a person releases the head.
+						echo "  [merge-lease] PR #${pr_number}: the review loop mirrored .claude/ live copies on ${PR_BASE_FRESHNESS_HEAD_SHA:-this head}; not taking the merge lease. A maintainer must approve this head or comment /release-claude-live <sha12> (the poll tick posts the paths and sets ai:needs-human)."
+					elif [ "${MERGE_LEASE_REASON:-}" = "claude_live_copy_hold" ]; then
 						# Issue #10612.
 						echo "  [merge-lease] PR #${pr_number}: it changes workflow-templates/.claude/ files but leaves their .claude/ live copies different on ${PR_BASE_FRESHNESS_HEAD_SHA:-this head}; not taking the merge lease. Copy each template to its live copy on this branch (the poll tick posts the paths and sets ai:needs-human)."
 					elif [ "${MERGE_LEASE_REASON:-}" = "claude_live_copy_unknown" ]; then
@@ -3800,6 +3803,9 @@ _pr_base_fresh_for_merge()
 				if [ "${MERGE_LEASE_REASON:-}" = "holder_shares_paths" ] && declare -F _merge_lease_holder_row >/dev/null 2>&1 \
 					&& [ -n "$(_merge_lease_holder_row "${pr_number}")" ]; then
 					echo "  [merge-lease] PR #${pr_number}: this PR holds the merge lease but now changes a file that earlier holder PR #${MERGE_LEASE_BLOCKER:-?} changes; merging now would make its CI run stale. No wait label is added; the review sweep retries this PR."
+				elif [ "${MERGE_LEASE_REASON:-}" = "claude_live_copy_hold" ] && [ "${CLAUDE_LIVE_COPY_HOLD_REASON:-}" = "review_mirror_commit" ]; then
+					# Issue #11344: the copies already match; a person releases the head.
+					echo "  [merge-lease] PR #${pr_number}: the review loop mirrored .claude/ live copies on ${PR_BASE_FRESHNESS_HEAD_SHA:-${head_sha:-this head}}; not merging; a merge lease slot it held is given back unless the release is skipped (a MERGE_LEASE outcome=released line confirms it). A maintainer must approve this head or comment /release-claude-live <sha12> (the poll tick posts the paths and sets ai:needs-human)."
 				elif [ "${MERGE_LEASE_REASON:-}" = "claude_live_copy_hold" ]; then
 					# Issue #10888: no other PR holds the lease in this case.
 					echo "  [merge-lease] PR #${pr_number}: it changes workflow-templates/.claude/ files but leaves their .claude/ live copies different on ${PR_BASE_FRESHNESS_HEAD_SHA:-${head_sha:-this head}}; not merging; a merge lease slot it held is given back unless the release is skipped (a MERGE_LEASE outcome=released line confirms it). Copy each template to its live copy on this branch (the poll tick posts the paths and sets ai:needs-human)."
