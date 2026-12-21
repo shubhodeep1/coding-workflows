@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_consumer_activation_gates.py:182-197 (with .github/ai/consumer_activation_gates.json `not_consumer_opt_in`, .github/workflows/ci.yml:212, .github/workflows/review_autofix.yml:2001) | severity=critical | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The default-off switches CI_QUICK_SELF_HOSTED_ENABLED and REVIEW_AGENT_SELF_HOSTED_ENABLED are not classified in `gates` or `not_consumer_opt_in` of .github/ai/consumer_activation_gates.json, so test_every_default_off_switch_is_classified fails.\n  WHY: The test scans workflow `vars.X == 'true'` expressions and asserts every name is classified, so the system-python leg and lint go red and final CI fails; reviewers rated it BLOCKER (mapped to critical), tracked in #11586.\n- .github/workflows/review_autofix.yml:1999-2000 | severity=low | confidence=3\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The comment \"the scaler admits no other caller, e.g. review_rb_judge_dispatch.yml or a direct dispatch\" is inaccurate, because reconcile.py (ci_run_kind 254-266) gives other coding-workflows runs the `internal` kind.\n  WHY: Comment-only drift; it contradicts the corrected agents.d/ci-quick-review-agent-droplets.md line 4 and could mislead a maintainer (reviewers rated it NIT).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: agents.d fragment says \"Classify both in `.github/ai/consumer_activation_gates.json` `not_consumer_opt_in` as `source_repo_only`\" for CI_QUICK_SELF_HOSTED_ENABLED and REVIEW_AGENT_SELF_HOSTED_ENABLED\n  expected_change_site: `not_consumer_opt_in` array in .github/ai/consumer_activation_gates.json, next to the existing CI_SELF_HOSTED_ENABLED entry\n  confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  EVIDENCE: .github/ai/consumer_activation_gates.json is not in PR CHANGED FILES, no hunk adds either variable, tests/test_consumer_activation_gates.py:182-197 requires the classification, follow-up #11586 tracks it\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/test_consumer_activation_gates.py:182-197 | severity=BLOCKER | confidence=4\n  PROBLEM: Neither CI_QUICK_SELF_HOSTED_ENABLED nor REVIEW_AGENT_SELF_HOSTED_ENABLED is classified in .github/ai/consumer_activation_gates.json, so they land in `missing`.\n  WHY: The assertion at lines 194-197 fails, so the system-python leg and lint fail; earlier heads failed the same way and the current head 1028695 will too.\n- .github/workflows/review_autofix.yml:1999-2000 | severity=NIT | confidence=3\n  PROBLEM: The comment says the scaler admits no other caller, but reconcile.py ci_run_kind (254-266) and lines 1506-1511 admit them under the `internal` kind.\n  WHY: Comment only; it disagrees with agents.d/ci-quick-review-agent-droplets.md line 4 and could mislead a maintainer.\n- TASK_GAP: Requirement: agents.d fragment line 2 says \"Classify both in `.github/ai/consumer_activation_gates.json` `not_consumer_opt_in` as `source_repo_only`.\"\n  Expected change site: `not_consumer_opt_in` array in .github/ai/consumer_activation_gates.json\n  Evidence of absence: the file is not in PR CHANGED FILES and no hunk adds either variable; the test at lines 182-197 requires it; #11586 tracks it.\n  severity=BLOCKER | confidence=4\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- .github/ai/consumer_activation_gates.json (`not_consumer_opt_in`); ci.yml routed runs-on lines; review_autofix.yml:2001 | severity=BLOCKER | confidence=4\n  PROBLEM: Neither new default-off variable is classified in the gate list.\n  WHY: Final CI will fail until the entries are added; the reviewer could not open the gate file and relied on pass-1 consensus and earlier CI failures; tracked in #11586.\n- .github/workflows/review_autofix.yml:1999-2000 | severity=NIT | confidence=3\n  PROBLEM: The comment is inaccurate and now disagrees with the corrected fragment, which says other runs fall under the scaler's `internal` kind.\n  WHY: Comment only, with no effect on routing or tests.\n- TASK_GAP: Requirement: agents.d fragment says \"Classify both in `.github/ai/consumer_activation_gates.json` `not_consumer_opt_in` as `source_repo_only`\".\n  Expected change site: `not_consumer_opt_in` array of .github/ai/consumer_activation_gates.json, next to the CI_SELF_HOSTED_ENABLED entry\n  Evidence of absence: neither the gate file nor its test is among pr_changed_files.txt, and a search of `.github/ai` found nothing; tracked in #11586.\n  severity=BLOCKER | confidence=4\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/ai/consumer_activation_gates.json:64-69 (workflow expressions at .github/workflows/ci.yml:212 and .github/workflows/review_autofix.yml:2001) | severity=BLOCKER | confidence=5\n  PROBLEM: The two new default-off switches are unclassified; `not_consumer_opt_in` lists only CI_SELF_HOSTED_ENABLED and CODEX_STALL_GUARD_ENABLED.\n  WHY: tests/test_consumer_activation_gates.py:182-197 fails when a switch is absent from both `gates` and `not_consumer_opt_in`, which fails the test and full CI.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/review_autofix.yml:1999-2000 | severity=NIT | confidence=3\n  PROBLEM: The comment says the scaler admits no other caller, but reconcile.py (174-189, ci_run_kind at 254-266) classifies other coding-workflows workflows as `internal` and admits them under the overflow route.\n  WHY: Comment-only drift left behind by the last run's fix in agents.d/ci-quick-review-agent-droplets.md line 4.\n- TASK_GAP: Requirement: new default-off variables `vars.CI_QUICK_SELF_HOSTED_ENABLED == 'true'` (ci.yml, 11 routed runs-on lines) and `vars.REVIEW_AGENT_SELF_HOSTED_ENABLED == 'true'` (review_autofix.yml:2001) must be classified; the agents.d fragment says \"Classify both in `.github/ai/consumer_activation_gates.json` `not_consumer_opt_in` as `source_repo_only`.\"\n  Expected change site: `not_consumer_opt_in` array of .github/ai/consumer_activation_gates.json, next to CI_SELF_HOSTED_ENABLED (line 64)\n  Evidence of absence: the file is not among the PR changed files and has no entry for either variable; test_every_default_off_switch_is_classified (tests/test_consumer_activation_gates.py:182-197) fails deterministically; #11586 tracks it.\n  severity=BLOCKER | confidence=5\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "74ceeecde88785ce8eef719ade8cd6fa639d2687181f918b70034979120c2506",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11582,
+    "run_id": "50871806705",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50871806705",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261221190237_f03af9995d",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11582,
+    "run_id": "50871806705"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 3 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-21T19:02:37Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
