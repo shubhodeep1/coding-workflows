@@ -197,6 +197,10 @@ jobs:
           # resuming it; `false` restores the resume and today's judge context.
           UNBLOCK_HOLD_DELIVERED_CLOSE_ENABLED: ${{ vars.UNBLOCK_HOLD_DELIVERED_CLOSE_ENABLED || 'true' }}
           UNBLOCK_PLACEHOLDER_RECURRENCE_CHECK_ENABLED: ${{ vars.UNBLOCK_PLACEHOLDER_RECURRENCE_CHECK_ENABLED || 'true' }}
+          # #11513: re-arm the integration conflict resolver (one review dispatch) per new
+          # default-branch head while a lifetime-cap pr_mergeable hold is open; `false` turns it off.
+          INTEGRATION_CONFLICT_REARM_ENABLED: ${{ vars.INTEGRATION_CONFLICT_REARM_ENABLED || 'true' }}
+          INTEGRATION_CONFLICT_REARM_PER_HEAD: ${{ vars.INTEGRATION_CONFLICT_REARM_PER_HEAD || '2' }}
           HEAL_STALE_GREEN_RUNS: ${{ vars.HEAL_STALE_GREEN_RUNS || '5' }}
           HEAL_STALE_MIN_AGE_HOURS: ${{ vars.HEAL_STALE_MIN_AGE_HOURS || '24' }}
           # #9809: an issue reset (and stall recovery) with an open implementation PR
