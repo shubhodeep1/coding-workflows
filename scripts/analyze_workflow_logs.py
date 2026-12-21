@@ -58,6 +58,10 @@ RESOLVER_TERMINAL_MAX_PER_RUN = 16
 # reason as above; parity test in tests/test_analyze_workflow_logs.py,
 # Refs #11324).
 ENGINE_ATTEMPTS_MAX_KEYS = 16
+# Mirrors IMPLEMENT_COMMIT_EXIT_CODE_MAX in scripts/collect_workflow_logs.py
+# (same reason as above; parity test in tests/test_analyze_workflow_logs.py,
+# Refs #11324).
+IMPLEMENT_COMMIT_EXIT_CODE_MAX = 255
 RUN_DIAGNOSTIC_STATUS_FIELDS = (
 	"log_download_status",
 	"jobs_fetch_status",
@@ -326,7 +330,7 @@ def _normalized_run_view(run: dict[str, Any]) -> dict[str, Any]:
 		if isinstance(commit_guard, str) and re.fullmatch(r"[a-z0-9_]{1,64}", commit_guard):
 			implement_commit_view["guard"] = commit_guard
 		commit_exit_code = implement_commit.get("exit_code")
-		if type(commit_exit_code) is int:
+		if type(commit_exit_code) is int and 0 <= commit_exit_code <= IMPLEMENT_COMMIT_EXIT_CODE_MAX:
 			implement_commit_view["exit_code"] = commit_exit_code
 		if implement_commit_view:
 			view["implement_commit"] = implement_commit_view
