@@ -277,8 +277,24 @@ GATE_CANCEL_CALL = "api -X POST repos/owner/gate/actions/runs/9999/cancel"
 GATE_ENV = {"GITHUB_RUN_ID": "9999", "GITHUB_REPOSITORY": "owner/gate", "DISPATCH_WATCH_STOP_WAIT_SECS": "0"}
 
 
+# When set, _iso offsets from this one clock read instead of reading the clock
+# again, so two fixture timestamps of one test cannot straddle a second
+# boundary (final CI run 50715858715 printed queue_secs=1501 for 1500).
+_ISO_ANCHOR: list[datetime] = []
+
+
 def _iso(delta_seconds: int) -> str:
-	return (datetime.now(timezone.utc) + timedelta(seconds=delta_seconds)).strftime("%Y-%m-%dT%H:%M:%SZ")
+	base = _ISO_ANCHOR[0] if _ISO_ANCHOR else datetime.now(timezone.utc)
+	return (base + timedelta(seconds=delta_seconds)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+@pytest.fixture
+def pinned_iso_clock():
+	_ISO_ANCHOR[:] = [datetime.now(timezone.utc)]
+	try:
+		yield
+	finally:
+		_ISO_ANCHOR.clear()
 
 
 def _jobs(*jobs: dict) -> str:
@@ -765,6 +781,7 @@ def _completed_listings(calls: list[str]) -> list[str]:
 	return [c for c in calls if "status=completed" in c]
 
 
+@pytest.mark.usefixtures("pinned_iso_clock")
 def test_alt_model_queued_completed_predecessors_count_toward_runner_wait() -> None:
 	state = _pred_state()
 	out, calls, github_output = _run_alt_check(state)
@@ -806,6 +823,7 @@ def test_alt_model_queued_completed_predecessors_count_toward_runner_wait() -> N
 	assert not [c for c in calls if "/cancel" in c], calls
 
 
+@pytest.mark.usefixtures("pinned_iso_clock")
 def test_alt_model_predecessor_queue_switch_off_or_unreadable_keeps_the_old_outcome() -> None:
 	for switch, warned in (("false", False), ("FALSE", False), ("maybe", True)):
 		out, calls, github_output = _run_alt_check(_pred_state(), extra_env={PRED_SWITCH: switch})
