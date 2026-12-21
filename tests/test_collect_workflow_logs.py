@@ -4135,6 +4135,9 @@ def test_ai_memory_telemetry_parsed_from_full_logs():
 		"disabled": 2,
 		"keyword_method": {"llm": 1, "plain": 1, "none": 1},
 		"push_retries_max": 3,
+		# _AM_FAIL_OPEN carries no stderr_category or push_retry_reasons, so
+		# only fail_open_ops is added (workflow-optimization-2026-12-14 M1).
+		"fail_open_ops": {"record-run-event": 1},
 	}
 	assert collector._ai_memory_from_full_logs(None) is None
 	assert collector._ai_memory_from_full_logs([]) is None
@@ -4314,6 +4317,149 @@ def test_apply_ai_memory_telemetry_trust_and_cache():
 	copied = collector._copy_ai_memory(summary)
 	copied["keyword_method"]["llm"] = 99
 	assert summary["keyword_method"]["llm"] == 1
+
+
+# Fail-open breakdown maps (workflow-optimization-2026-12-14 M1, Refs #11324).
+_AM_SHELL_FAIL_OPEN_PUSH = (
+	'AI_MEMORY_TELEMETRY: {"op":"record-run-event","ok":false,"fail_open":true,"source":"shell",'
+	'"exit_code":1,"duration_ms":12,"stderr_category":"push_rejected"}'
+)
+_AM_SHELL_FAIL_OPEN_AUTH = (
+	'AI_MEMORY_TELEMETRY: {"op":"record-candidate","ok":false,"fail_open":true,"source":"shell",'
+	'"exit_code":1,"duration_ms":7,"stderr_category":"auth"}'
+)
+_AM_PUSH_RETRY = (
+	'AI_MEMORY_TELEMETRY: {"did_push": true, "ok": true, "op": "record-run-event", "push_attempts": 3, '
+	'"push_retry_reasons": ["non_fast_forward", "network"]}'
+)
+
+
+def test_ai_memory_fail_open_maps_built_from_full_logs():
+	lines = [
+		_AM_HIT,
+		_AM_SHELL_FAIL_OPEN_PUSH,
+		_AM_SHELL_FAIL_OPEN_PUSH,
+		_AM_SHELL_FAIL_OPEN_AUTH,
+		_AM_FAIL_OPEN,
+		_AM_PUSH_RETRY,
+	]
+	summary = collector._ai_memory_from_full_logs([{"step_name": "s", "content": "\n".join(lines) + "\n"}])
+	assert summary["fail_open_ops"] == {"record-run-event": 3, "record-candidate": 1}
+	assert summary["fail_open_stderr_categories"] == {"push_rejected": 2, "auth": 1}
+	assert summary["push_retry_reasons"] == {"non_fast_forward": 1, "network": 1}
+	assert summary["ops"] == 6
+	assert summary["retrieve"] == 1
+	assert summary["retrieve_hits"] == 1
+	assert summary["fail_open"] == 4
+	assert summary["push_retries_max"] == 2
+	assert summary["keyword_method"] == {"llm": 1, "plain": 0, "none": 0}
+	# Rows without the new telemetry keep exactly the existing keys.
+	plain = collector._ai_memory_from_full_logs([{"step_name": "s", "content": f"{_AM_HIT}\n{_AM_PUSH}\n"}])
+	for map_name in collector.AI_MEMORY_SUMMARY_MAP_KEYS:
+		assert map_name not in plain
+		assert map_name not in collector.AI_MEMORY_SUMMARY_INT_KEYS
+	# A fail-open line without stderr_category still counts its op only.
+	only_python = collector._ai_memory_from_full_logs([{"step_name": "s", "content": f"{_AM_FAIL_OPEN}\n"}])
+	assert only_python["fail_open_ops"] == {"record-run-event": 1}
+	assert "fail_open_stderr_categories" not in only_python
+	assert "push_retry_reasons" not in only_python
+
+
+def test_ai_memory_fail_open_maps_are_capped():
+	ops = [f"op-{index}" for index in range(10)]
+	lines = [
+		f'AI_MEMORY_TELEMETRY: {{"op":"{op}","fail_open":true,"stderr_category":"cat-{index}"}}'
+		for index, op in enumerate(ops)
+	]
+	# A known key keeps counting after the cap is reached; new keys are ignored.
+	lines.append('AI_MEMORY_TELEMETRY: {"op":"op-0","fail_open":true,"stderr_category":"cat-0"}')
+	reasons = ",".join(f'"r{index % 4}"' for index in range(20))
+	lines.append(f'AI_MEMORY_TELEMETRY: {{"op":"record-run-event","push_retry_reasons":[{reasons}]}}')
+	many = ",".join(f'"k{index}"' for index in range(12))
+	lines.append(f'AI_MEMORY_TELEMETRY: {{"op":"record-run-event","push_retry_reasons":[{many}]}}')
+	summary = collector._ai_memory_from_full_logs([{"step_name": "s", "content": "\n".join(lines) + "\n"}])
+	assert list(summary["fail_open_ops"]) == ops[:8]
+	assert summary["fail_open_ops"]["op-0"] == 2
+	assert sum(summary["fail_open_ops"].values()) == 9
+	assert list(summary["fail_open_stderr_categories"]) == [f"cat-{index}" for index in range(8)]
+	# Only the first 16 of 20 reasons are read, then the map holds at most 8 keys.
+	assert summary["push_retry_reasons"] == {
+		"r0": 4, "r1": 4, "r2": 4, "r3": 4, "k0": 1, "k1": 1, "k2": 1, "k3": 1,
+	}
+	payload = collector._ai_memory_telemetry_payload(lines[-2])
+	assert len(payload["push_retry_reasons"]) == collector.AI_MEMORY_PUSH_RETRY_REASONS_MAX_ENTRIES == 16
+	counts = {"a": collector.AI_MEMORY_SUMMARY_MAX_INT}
+	collector._ai_memory_bump_capped(counts, "a")
+	assert counts == {"a": collector.AI_MEMORY_SUMMARY_MAX_INT}
+
+
+def test_ai_memory_telemetry_payload_drops_malformed_tokens():
+	long_token = "a" * 65
+	for bad in ('"Auth!"', "5", f'"{long_token}"', '""', "null", '["auth"]'):
+		line = f'AI_MEMORY_TELEMETRY: {{"op":"record-run-event","fail_open":true,"stderr_category":{bad}}}'
+		assert collector._ai_memory_telemetry_payload(line) == {"op": "record-run-event", "fail_open": True}, bad
+	good = 'AI_MEMORY_TELEMETRY: {"op":"record-run-event","stderr_category":"' + "a" * 64 + '"}'
+	assert collector._ai_memory_telemetry_payload(good)["stderr_category"] == "a" * 64
+	mixed = (
+		'AI_MEMORY_TELEMETRY: {"op":"record-run-event","push_retry_reasons":'
+		'["network", 3, "Bad Reason", null, "rate_limited", "' + long_token + '", {"x":1}, "auth"]}'
+	)
+	assert collector._ai_memory_telemetry_payload(mixed)["push_retry_reasons"] == ["network", "rate_limited", "auth"]
+	for bad_list in ('"network"', "{}", "[]", '["BAD", 1]', "7"):
+		line = f'AI_MEMORY_TELEMETRY: {{"op":"record-run-event","push_retry_reasons":{bad_list}}}'
+		assert collector._ai_memory_telemetry_payload(line) == {"op": "record-run-event"}, bad_list
+	summary = collector._ai_memory_from_full_logs([{"step_name": "s", "content": "\n".join([
+		'AI_MEMORY_TELEMETRY: {"op":"record-run-event","fail_open":true,"stderr_category":"Auth!"}',
+		'AI_MEMORY_TELEMETRY: {"op":"record-run-event","push_retry_reasons":["BAD"]}',
+	]) + "\n"}])
+	assert summary["fail_open_ops"] == {"record-run-event": 1}
+	assert "fail_open_stderr_categories" not in summary
+	assert "push_retry_reasons" not in summary
+
+
+def test_cached_ai_memory_revalidates_fail_open_maps():
+	max_int = collector.AI_MEMORY_SUMMARY_MAX_INT
+	cached = {
+		"ops": 5,
+		"fail_open_ops": {
+			"record-run-event": 3, "Bad Op": 1, "9starts-with-digit": 1, "flag": True,
+			"neg": -1, "huge": max_int + 1, "edge": max_int, 7: 1,
+		},
+		"fail_open_stderr_categories": {f"c{index}": index for index in range(12)},
+		"push_retry_reasons": {"BAD": 1, "x y": 2, "ok": "3", "also": False},
+	}
+	cleaned = collector._cached_ai_memory({"ai_memory": cached})
+	assert cleaned["fail_open_ops"] == {"record-run-event": 3, "edge": max_int}
+	assert cleaned["fail_open_stderr_categories"] == {f"c{index}": index for index in range(8)}
+	assert "push_retry_reasons" not in cleaned
+	non_dict = collector._cached_ai_memory({"ai_memory": {
+		"ops": 1, "fail_open_ops": ["record-run-event"], "fail_open_stderr_categories": "auth",
+		"push_retry_reasons": None,
+	}})
+	for map_name in collector.AI_MEMORY_SUMMARY_MAP_KEYS:
+		assert map_name not in non_dict
+	# Valid maps round-trip unchanged; ops <= 0 still drops the whole row.
+	summary = collector._ai_memory_from_full_logs([{"step_name": "s", "content": "\n".join(
+		[_AM_SHELL_FAIL_OPEN_PUSH, _AM_PUSH_RETRY]
+	) + "\n"}])
+	assert collector._cached_ai_memory({"ai_memory": summary}) == summary
+	assert collector._cached_ai_memory({"ai_memory": {"ops": 0, "fail_open_ops": {"a": 1}}}) is None
+
+
+def test_copy_ai_memory_isolates_fail_open_maps():
+	summary = collector._ai_memory_from_full_logs([{"step_name": "s", "content": "\n".join(
+		[_AM_SHELL_FAIL_OPEN_PUSH, _AM_PUSH_RETRY]
+	) + "\n"}])
+	original = {name: dict(summary[name]) for name in collector.AI_MEMORY_SUMMARY_MAP_KEYS}
+	copied = collector._copy_ai_memory(summary)
+	for map_name in collector.AI_MEMORY_SUMMARY_MAP_KEYS:
+		assert copied[map_name] == summary[map_name]
+		assert copied[map_name] is not summary[map_name]
+		copied[map_name]["injected"] = 99
+		assert summary[map_name] == original[map_name]
+	bad = collector._copy_ai_memory({"ops": 1, "fail_open_ops": "x", "keyword_method": {}})
+	assert "fail_open_ops" not in bad
+	assert "push_retry_reasons" not in collector._copy_ai_memory({"ops": 1})
 
 
 def test_main_ai_memory_telemetry_on_trusted_run_only():

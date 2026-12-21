@@ -254,6 +254,17 @@ AI_MEMORY_SUMMARY_INT_KEYS = (
 # at most AI_MEMORY_TELEMETRY_MAX_LINES_PER_RUN per-line values, each capped
 # at AI_MEMORY_TELEMETRY_MAX_INT.
 AI_MEMORY_SUMMARY_MAX_INT = AI_MEMORY_TELEMETRY_MAX_INT * AI_MEMORY_TELEMETRY_MAX_LINES_PER_RUN
+# Fail-open breakdown maps (workflow-optimization-2026-12-14 M1, Refs #11324).
+# `stderr_category` comes from the shell fail-open record wrapper in
+# scripts/memory_helpers.sh; `push_retry_reasons` is the bounded list from
+# scripts/ai_memory_lib.py. Tokens are allowlisted by regex (not a fixed
+# enum) and each summary map keeps at most AI_MEMORY_SUMMARY_MAP_MAX_KEYS
+# keys (first seen wins), so the report stays bounded. These maps are not
+# integer keys and stay out of AI_MEMORY_SUMMARY_INT_KEYS.
+AI_MEMORY_TELEMETRY_TOKEN_RE = re.compile(r"[a-z0-9_-]{1,64}")
+AI_MEMORY_PUSH_RETRY_REASONS_MAX_ENTRIES = 16
+AI_MEMORY_SUMMARY_MAP_MAX_KEYS = 8
+AI_MEMORY_SUMMARY_MAP_KEYS = ("fail_open_ops", "fail_open_stderr_categories", "push_retry_reasons")
 # Engine attempt outcomes (workflow-optimization-2026-12-14 R2, Refs #11324).
 # `CLAUDE_POOL run` lines come from scripts/ai_engine.sh,
 # scripts/clarify_isolated_run.sh and scripts/review_untrusted_sandbox.sh;
@@ -587,10 +598,16 @@ def _cached_engine_attempts(row: dict[str, Any] | None) -> dict[str, dict[str, i
 
 
 def _copy_ai_memory(summary: dict[str, Any]) -> dict[str, Any]:
-    """Copy an ai_memory summary (top-level dict and keyword_method dict) so rows share no state."""
+    """Copy an ai_memory summary (top-level dict and nested count maps) so rows share no state."""
     copied = dict(summary)
     keyword_method = summary.get("keyword_method")
     copied["keyword_method"] = dict(keyword_method) if isinstance(keyword_method, dict) else {}
+    for map_name in AI_MEMORY_SUMMARY_MAP_KEYS:
+        map_value = summary.get(map_name)
+        if isinstance(map_value, dict):
+            copied[map_name] = dict(map_value)
+        else:
+            copied.pop(map_name, None)
     return copied
 
 
@@ -614,6 +631,24 @@ def _cached_ai_memory(row: dict[str, Any] | None) -> dict[str, Any] | None:
     cleaned["keyword_method"] = {
         method: _non_negative_int(keyword_method.get(method)) for method in AI_MEMORY_KEYWORD_METHODS
     }
+    # Optional fail-open breakdown maps: drop invalid pairs (not zero them),
+    # since the keys are open-ended labels that would otherwise reach the report.
+    for map_name in AI_MEMORY_SUMMARY_MAP_KEYS:
+        raw_map = summary.get(map_name)
+        if not isinstance(raw_map, dict):
+            continue
+        key_re = AI_MEMORY_TELEMETRY_OP_RE if map_name == "fail_open_ops" else AI_MEMORY_TELEMETRY_TOKEN_RE
+        cleaned_map: dict[str, int] = {}
+        for map_key, map_count in raw_map.items():
+            if len(cleaned_map) >= AI_MEMORY_SUMMARY_MAP_MAX_KEYS:
+                break
+            if not isinstance(map_key, str) or key_re.fullmatch(map_key) is None:
+                continue
+            if type(map_count) is not int or not 0 <= map_count <= AI_MEMORY_SUMMARY_MAX_INT:
+                continue
+            cleaned_map[map_key] = map_count
+        if cleaned_map:
+            cleaned[map_name] = cleaned_map
     if cleaned["ops"] <= 0:
         return None
     return cleaned
@@ -2649,9 +2684,29 @@ def _ai_memory_telemetry_payload(line: str) -> dict[str, Any] | None:
             warning in AI_MEMORY_UNAVAILABLE_MISS_REASONS or warning in AI_MEMORY_READ_FAILED_WARNINGS
         ):
             payload["warning"] = warning
+        stderr_category = raw.get("stderr_category")
+        if isinstance(stderr_category, str) and AI_MEMORY_TELEMETRY_TOKEN_RE.fullmatch(stderr_category) is not None:
+            payload["stderr_category"] = stderr_category
+        raw_retry_reasons = raw.get("push_retry_reasons")
+        if isinstance(raw_retry_reasons, list):
+            retry_reasons = [
+                reason
+                for reason in raw_retry_reasons[:AI_MEMORY_PUSH_RETRY_REASONS_MAX_ENTRIES]
+                if isinstance(reason, str) and AI_MEMORY_TELEMETRY_TOKEN_RE.fullmatch(reason) is not None
+            ]
+            if retry_reasons:
+                payload["push_retry_reasons"] = retry_reasons
         return payload
     except Exception:  # noqa: BLE001
         return None
+
+
+def _ai_memory_bump_capped(counts: dict[str, int], key: str) -> None:
+    """Increment counts[key], clamped; a new key is ignored once the map holds the cap (first seen wins)."""
+    if key in counts:
+        counts[key] = min(counts[key] + 1, AI_MEMORY_SUMMARY_MAX_INT)
+    elif len(counts) < AI_MEMORY_SUMMARY_MAP_MAX_KEYS:
+        counts[key] = 1
 
 
 def _ai_memory_from_full_logs(full_logs: Any) -> dict[str, Any] | None:
@@ -2688,6 +2743,9 @@ def _ai_memory_from_full_logs(full_logs: Any) -> dict[str, Any] | None:
 
         summary: dict[str, Any] = {key: 0 for key in AI_MEMORY_SUMMARY_INT_KEYS}
         keyword_counts = {method: 0 for method in AI_MEMORY_KEYWORD_METHODS}
+        fail_open_ops: dict[str, int] = {}
+        fail_open_stderr_categories: dict[str, int] = {}
+        push_retry_reason_counts: dict[str, int] = {}
         accepted = 0
         scanned = 0
         for step in steps:
@@ -2715,6 +2773,13 @@ def _ai_memory_from_full_logs(full_logs: Any) -> dict[str, Any] | None:
                     summary["retrieve_tokens_sum"] += payload.get("estimated_tokens", 0)
                 if payload.get("fail_open") is True:
                     summary["fail_open"] += 1
+                    _ai_memory_bump_capped(fail_open_ops, payload["op"])
+                    stderr_category = payload.get("stderr_category")
+                    if isinstance(stderr_category, str):
+                        _ai_memory_bump_capped(fail_open_stderr_categories, stderr_category)
+                for reason in payload.get("push_retry_reasons", []):
+                    # Counted on every payload: retries also precede pushes that succeed.
+                    _ai_memory_bump_capped(push_retry_reason_counts, reason)
                 if payload.get("enabled") is False:
                     # A read outage also reports enabled=false; keep it out of
                     # `disabled`. No miss_reason (older emitters) counts as disabled.
@@ -2745,6 +2810,14 @@ def _ai_memory_from_full_logs(full_logs: Any) -> dict[str, Any] | None:
         if accepted <= 0:
             return None
         summary["keyword_method"] = keyword_counts
+        # Omitted when empty so rows without this telemetry keep their existing keys.
+        for map_name, map_counts in (
+            ("fail_open_ops", fail_open_ops),
+            ("fail_open_stderr_categories", fail_open_stderr_categories),
+            ("push_retry_reasons", push_retry_reason_counts),
+        ):
+            if map_counts:
+                summary[map_name] = dict(map_counts)
         return summary
     except Exception:  # noqa: BLE001
         return None
