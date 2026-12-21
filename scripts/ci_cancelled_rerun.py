@@ -3867,8 +3867,11 @@ def _iso_epoch(value: object) -> int | None:
 
 
 def _ci_self_hosted_label(job: dict, run_id: int) -> bool:
+	# The full-size label or the run's 4 GB label (`-4gb`, requested by the
+	# ci.yml jobs not listed in CW_CI_8GB_JOBS): both are droplet routes.
 	labels = job.get("labels")
-	return isinstance(labels, list) and labels == [f"{CI_SELF_HOSTED_LABEL_PREFIX}{run_id}"]
+	base = f"{CI_SELF_HOSTED_LABEL_PREFIX}{run_id}"
+	return isinstance(labels, list) and labels in ([base], [f"{base}-4gb"])
 
 
 def _ci_latest_jobs_any_status(repo: str, run_id: int) -> list[dict]:

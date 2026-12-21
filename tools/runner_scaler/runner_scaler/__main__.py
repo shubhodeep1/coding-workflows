@@ -67,7 +67,7 @@ def main(env: Mapping[str, str] = os.environ) -> int:
 	wake = threading.Event()
 	stop = threading.Event()
 	server = make_server(
-		App(secret=config.webhook_secret, handle_event=scaler.handle_event, healthy=scaler.healthy, wake=wake, handle_boot_report=scaler.handle_boot_report),
+		App(secret=config.webhook_secret, handle_event=scaler.handle_event, healthy=scaler.healthy, wake=wake, handle_boot_report=scaler.handle_boot_report, ci_overflow=scaler.ci_overflow_status),
 		config.port,
 	)
 
