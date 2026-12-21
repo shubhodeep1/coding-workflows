@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/promote_main_cycle.sh:2568-2578 | severity=high | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna]\n  PROBLEM: In promote_cycle_retry_check, the rc_start_head jq selector for a failed `[cycle-finish]` retry picks the newest earlier schedule or `[cycle-retry]` run without checking that this run started the gate named by the finish run (the `[gate:G]`/`[cycle:X]` title chain), and without filtering on status or conclusion. A daily schedule run that skipped because a gate was in flight (gate_in_flight/gate_busy/cycle_in_flight) therefore qualifies.\n  WHY: If the async smoke gate is still running at the next daily schedule, the skip run's head_sha is used instead of the commit the gate tested. `code_changes_between` then misses a code change merged in between, logs `outcome=no_code_change ... reason=gate_failed_main_moved`, keys the per-tip cap on the wrong head and suppresses the intended same-day retry. Severity disagreement: anthropic_claude-opus-5_5=NIT (safe failure, no extra dispatch) and openai_gpt-6-luna=MAJOR; the highest is used.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/promote_main_cycle.sh:lines 2568-2578, promote_cycle_retry_check, the rc_start_head jq selector | severity=NIT | confidence=3\n  PROBLEM: The selector assumes the start run that dispatched the gate is the newest schedule or [cycle-retry] run created before the finish run. If gate G (bounded only by PROMOTE_CYCLE_GATE_MAX_HOURS) is still running at 00:00, the daily schedule run Y skips (gate_busy/cycle_in_flight) and lands between the real start run X and the finish run. The selector ignores status and conclusion, so it picks Y, whose head_sha is not the commit X's gate tested.\n  WHY: The compare runs from Y's head to main, so a fix merged between X's head and Y's head is missed. The check logs `PROMOTE_CYCLE_RETRY outcome=no_code_change ... reason=gate_failed_main_moved` and does not re-dispatch, and the per-tip cap is keyed on the wrong head. The failure is safe (no extra dispatch), but the event-driven restart that P2 exists to provide is lost. Suggested fix: require that the start run completed before the finish run's created_at and concluded success, or better, match the start run named by the [gate:G]/[cycle:X] title chain.\n- HARDENING: scripts/promote_main_cycle.sh:promote_cycle_retry_check, rc_start_head jq filter (lines 2571-2573)\n  PROBLEM: The start-run candidate set includes schedule and [cycle-retry] runs of any conclusion, including skipped or cancelled ones that never started a gate.\n  WHY: Suggested 1-line fix: add `| select((.conclusion // \"\") == \"success\")` so skipped or cancelled runs never become the compare base. This only narrows the error.\n- HARDENING: scripts/review_freshness_ci_failed.sh:freshness_ci_failed_main body printf (line 109)\n  PROBLEM: None at runtime. The reworded text keeps the bold lead-in and the head-bound marker suffix, and no test asserts the old wording.\n  WHY: No fix needed.\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/promote_main_cycle.sh:2568-2573 | severity=MAJOR | confidence=4\n  PROBLEM: The failed `[cycle-finish]` retry selects the newest earlier schedule or `[cycle-retry]` run without verifying that it started the gate named by the finish run. A scheduled run that exits at the `gate_in_flight` guard also qualifies.\n  WHY: If the smoke gate is still active at the next daily schedule, that run can skip at `gate_in_flight` (lines 2927 or 2959), and the selection uses the skip run's head instead of the head the gate tested. If that head already includes the code change, the compare with `main` finds no new code and suppresses the intended same-day retry.\n=== END FINDINGS FROM openai_gpt-6-luna ===",
+  "fingerprint": "6a339a7963ff9e46859565a6419f532fa81c9c03bddf76a6c3587884e8888704",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11261,
+    "run_id": "50793328374",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50793328374",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261221122935_266be914e7",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11261,
+    "run_id": "50793328374"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-21T12:29:35Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
