@@ -4276,6 +4276,26 @@ jobs:
           stale_branch_helper="${IMPLEMENT_STAGED_SUPPORT_RUN_DIR:-}/implement_stale_branch_check.sh"
           stale_branch_decision=""
 
+          # Stable direct-push guard (issue #11415): implement and heal never
+          # push to `stable` directly; a fix for `stable` goes through a PR.
+          # TARGET_BRANCH is ai/issue-<n> here, so this is defence in depth.
+          # The inline case refuses when gh_helpers.sh did not load.
+          stable_guard_source="implement"
+          if [ "${HEAL_ROUTE:-false}" = "true" ]; then
+            stable_guard_source="heal"
+          fi
+          if declare -F stable_direct_push_guard >/dev/null 2>&1; then
+            stable_direct_push_guard "${stable_guard_source}" "${TARGET_BRANCH}" || exit 1
+          else
+            case "${TARGET_BRANCH}" in
+              stable|refs/heads/stable)
+                echo "STABLE_DIRECT_PUSH_REFUSED source=${stable_guard_source} ref=refs/heads/stable"
+                echo "::error::STABLE_DIRECT_PUSH_REFUSED source=${stable_guard_source}: pipeline phases never push to stable directly; open a PR into stable instead."
+                exit 1
+                ;;
+            esac
+          fi
+
           for attempt in 1 2 3; do
             # Fetch latest remote state before pushing so local tracking refs
             # are up to date.
