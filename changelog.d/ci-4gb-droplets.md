@@ -3,4 +3,4 @@
 
 Measured on 8 GB CI droplets over 21-24 runs each, these jobs peaked at 1.0-2.0 GB and used about one core: 77% of CI job time. `static-checks` (3.4 GB) and the CPU-heavy jobs (`orchestrate-poll`, `tests-heal-plan-and-validation`, `tests-main-delta`, the sandbox, promote and release tests) keep the full CI droplet size. The estimated saving is about $20 a day.
 
-What this means for operators: the scaler change is already live on the hotfix branch. If a 4 GB job runs out of memory, move it back by deleting its `-4gb` in `ci.yml` and in `CI_4GB_JOBS` (`tests/test_runner_image_pin_contract.py`).
+What this means for operators: a job that runs out of memory on a 4 GB droplet moves back to the full size by itself. The droplet reports the kernel's OOM kill, and the runner scaler adds the job's id to the `CW_CI_8GB_JOBS` repository variable. Each 4 GB job asks for the full-size label while its id is listed, starting with the next CI run. To try a job on 4 GB again, remove its id from that variable. The scaler side is already live on the hotfix branch.
