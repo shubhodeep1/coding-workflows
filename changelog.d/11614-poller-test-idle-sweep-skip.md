@@ -1,0 +1,4 @@
+<!-- changelog: changed -->
+- **Slow poller tests skip the per-tick sweeps they do not test.** Refs #11614. The `_run_poller` test harness in `tests/test_orchestrate_poll_process.py` has a new `skip_idle_sweeps` keyword (off by default). When it is on, the harness turns off standalone stall recovery, the pipeline watchdog, orphan fix-up close, staged-support latch release, the unblock-scan judge and the PAT-floor `rate_limit` read, using switches the poller already has. The slowest security-pass, completion and pinned promote-cycle tests now turn it on, which cuts about a fifth to a quarter of their run time. `POLLER_SUBPROCESS_TIMEOUT_SEC` stays at 180 seconds, and new guard tests check that limit and the switch names with their production defaults. Nothing under `scripts/` or in the workflows changes.
+
+What this means for consumer repos: nothing; this is a test-harness change only.

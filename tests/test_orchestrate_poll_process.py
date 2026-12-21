@@ -37,6 +37,25 @@ from agents_doc import agents_text as _agents_text_with_fragments  # noqa: E402
 # until the workflow-level `timeout-minutes` kills it.
 POLLER_SUBPROCESS_TIMEOUT_SEC = 180.0
 
+# Issue #11614: `_run_poller(skip_idle_sweeps=True)` turns off the per-tick
+# sweeps that run outside the tracking project (standalone stall recovery,
+# pipeline watchdog, orphan fix-up close, staged-support latch release,
+# unblock-scan judge) and the PAT-floor `gh api rate_limit` read in
+# gh_poll_optional_step_gate. Each is an existing poller switch whose
+# production default is on (`true`, or `1500` for the floor); nothing in
+# scripts/ changes. The values are set before env_overrides is applied (and
+# replace any value inherited from the runner's environment), so a test's
+# env_overrides still wins. Opt in only from tests that assert project-level
+# results; a test that reads a sweep's own log lines must not use it.
+_RUN_POLLER_IDLE_SWEEP_SKIP_ENV: tuple[tuple[str, str], ...] = (
+	("ENABLE_STANDALONE_STALL_RECOVERY", "false"),
+	("PIPELINE_WATCHDOG_ENABLED", "false"),
+	("ORPHAN_FIXUP_CLOSE_ENABLED", "false"),
+	("STAGED_SUPPORT_LATCH_AUTO_RELEASE_ENABLED", "false"),
+	("UNBLOCK_JUDGE_ENABLED", "false"),
+	("POLL_OPTIONAL_PAT_FLOOR", "0"),
+)
+
 _TEST_RUNNER_EVENT_PREFIX = "TEST_CASE_EVENT: "
 _TEST_RUNNER_HEARTBEAT_INTERVAL_SEC = 60.0
 _TEST_RUNNER_HEARTBEAT_THREAD_PREFIX = "orchestrate-test-heartbeat:"
@@ -580,6 +599,42 @@ def test_run_poller_subprocess_timeout_emits_stall_diagnostic():
 	assert "process tree:\n" in raised
 	tail_section = raised.split("stderr tail:\n", 1)[1].split("\nstdout:\n", 1)[0]
 	assert "started" in tail_section, raised[:2000]
+
+
+def test_poller_subprocess_timeout_stays_at_180_seconds():
+	# Issue #11614: slow poller tests are made faster, never given more time.
+	assert POLLER_SUBPROCESS_TIMEOUT_SEC == 180.0
+
+
+def test_run_poller_skip_idle_sweeps_uses_existing_poller_switches():
+	"""Issue #11614: every switch skip_idle_sweeps sets is one the poller (or
+	scripts/gh_helpers.sh) already reads with its production default, so a
+	rename fails here instead of silently bringing the sweep back."""
+	import inspect
+
+	production_defaults = {
+		"ENABLE_STANDALONE_STALL_RECOVERY": "true",
+		"PIPELINE_WATCHDOG_ENABLED": "true",
+		"ORPHAN_FIXUP_CLOSE_ENABLED": "true",
+		"STAGED_SUPPORT_LATCH_AUTO_RELEASE_ENABLED": "true",
+		"UNBLOCK_JUDGE_ENABLED": "true",
+		"POLL_OPTIONAL_PAT_FLOOR": "1500",
+	}
+	skip_env = dict(_RUN_POLLER_IDLE_SWEEP_SKIP_ENV)
+	assert len(skip_env) == len(_RUN_POLLER_IDLE_SWEEP_SKIP_ENV), _RUN_POLLER_IDLE_SWEEP_SKIP_ENV
+	assert set(skip_env) == set(production_defaults), skip_env
+	script_text = POLLER_SCRIPT.read_text(encoding="utf-8") + (REPO_ROOT / "scripts" / "gh_helpers.sh").read_text(encoding="utf-8")
+	for var_name, skip_value in skip_env.items():
+		default_value = production_defaults[var_name]
+		assert "${" + var_name + ":-" + default_value + "}" in script_text, var_name
+		assert skip_value != default_value, var_name
+	# gh_poll_optional_step_gate returns early (no rate_limit read) on a 0 floor.
+	gate_body = (REPO_ROOT / "scripts" / "gh_helpers.sh").read_text(encoding="utf-8").split("gh_poll_optional_step_gate()\n{", 1)[1].split("\n}", 1)[0]
+	floor_zero_check = gate_body.index('if [ "${_gpg_floor}" -eq 0 ]; then\n\t\treturn 0')
+	assert floor_zero_check < gate_body.index("gh api rate_limit"), gate_body[:2000]
+	parameter = inspect.signature(_run_poller).parameters["skip_idle_sweeps"]
+	assert parameter.kind is inspect.Parameter.KEYWORD_ONLY
+	assert parameter.default is False
 
 
 def test_judge_reasoning_effort_uses_configured_value_without_downgrade():
@@ -1290,6 +1345,9 @@ def _run_poller(
 	# Extra sandbox files (repo-relative path -> text), written after the
 	# sandbox copy (#10064: docs/INVENTORY.md for the plan grant).
 	sandbox_extra_files: dict[str, str] | None = None,
+	# Issue #11614: skip the per-tick sweeps listed in
+	# _RUN_POLLER_IDLE_SWEEP_SKIP_ENV. Off by default.
+	skip_idle_sweeps: bool = False,
 ) -> dict:
 	tracking_num = 192
 	tracking_labels = tracking_labels or []
@@ -4565,6 +4623,11 @@ sys.exit(proc.returncode)
 			env["MOCK_CODEX_TOUCH_FILE"] = str(touch_path)
 		if mock_orch_state_v2_pack_mode:
 			env["MOCK_ORCH_STATE_V2_PACK_MODE"] = mock_orch_state_v2_pack_mode
+		if skip_idle_sweeps:
+			# Issue #11614: before env_overrides, so a test can still turn
+			# one of these sweeps back on.
+			for idle_sweep_var, idle_sweep_value in _RUN_POLLER_IDLE_SWEEP_SKIP_ENV:
+				env[idle_sweep_var] = idle_sweep_value
 		if env_overrides:
 			env.update({str(k): str(v) for k, v in env_overrides.items()})
 		# Judges launch Codex through scripts/codex_isolated_exec.sh; the
@@ -4978,6 +5041,7 @@ def test_security_pass_audit_input_rejection_is_not_reported_as_engine_outage() 
 			security_audit_stderr=_input_phase_audit_stderr(input_phase),
 			issue_labels={10: ["ai:merged"]},
 			existing_branches=["main", "orchestrator/project-192"],
+			skip_idle_sweeps=True,
 		)
 
 		combined_log = result["stdout"] + result["stderr"]
@@ -5807,6 +5871,7 @@ def test_security_pass_evil_sync_merge_after_clean_pass_reaudits() -> None:
 		issue_labels={10: ["ai:merged"]},
 		existing_branches=["main", "orchestrator/project-192"],
 		mock_security_pass_sync_merge="evil",
+		skip_idle_sweeps=True,
 	)
 
 	merge_head = result["sandbox_sha_aliases"]["__integration_head__"]
@@ -9219,6 +9284,7 @@ def test_security_pass_exhaustion_judge_kill_switch_and_round_cap_keep_terminal_
 		security_audit_payload=_security_audit_findings_payload([_security_pass_test_finding()]),
 		issue_labels={10: ["ai:merged"]},
 		existing_branches=["main", "orchestrator/project-192"],
+		skip_idle_sweeps=True,
 		env_overrides={
 			"MOCK_SECURITY_PASS_JUDGE_JSON": verdict,
 			"SECURITY_PASS_EXHAUSTION_JUDGE_ENABLED": "false",
@@ -9237,6 +9303,7 @@ def test_security_pass_exhaustion_judge_kill_switch_and_round_cap_keep_terminal_
 		security_audit_payload=_security_audit_findings_payload([_security_pass_test_finding()]),
 		issue_labels={10: ["ai:merged"]},
 		existing_branches=["main", "orchestrator/project-192"],
+		skip_idle_sweeps=True,
 		env_overrides={
 			"MOCK_SECURITY_PASS_JUDGE_JSON": verdict,
 			"MAX_SECURITY_PASS_JUDGE_ROUNDS": "2",
@@ -9254,6 +9321,7 @@ def test_security_pass_exhaustion_judge_kill_switch_and_round_cap_keep_terminal_
 		security_audit_payload=_security_audit_findings_payload([_security_pass_test_finding()]),
 		issue_labels={10: ["ai:merged"]},
 		existing_branches=["main", "orchestrator/project-192"],
+		skip_idle_sweeps=True,
 		env_overrides={"MOCK_SECURITY_PASS_JUDGE_JSON": verdict},
 	)
 	assert unbounded["latest_state"]["status"] == "complete"
@@ -12409,6 +12477,7 @@ def test_complete_verdict_keeps_open_when_validation_disabled():
 		issue_labels={10: ["ai:merged"]},
 		prs=prs,
 		existing_branches=["main", "orchestrator/project-192"],
+		skip_idle_sweeps=True,
 	)
 	assert result["latest_state"]["status"] == "complete"
 	assert result["tracking_closed"] is False
@@ -15618,6 +15687,7 @@ def test_mark_validation_complete_records_last_passed_sha():
 		existing_branches=["main", "orchestrator/project-192"],
 		compare_ahead_by=5,
 		branch_ref_shas={"orchestrator/project-192": validated_sha},
+		skip_idle_sweeps=True,
 	)
 	assert result.get("mock_validation_history_append_calls", 0) == 1
 	assert result["latest_state"]["validation_last_passed_sha"] == validated_sha

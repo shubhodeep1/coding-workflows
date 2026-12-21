@@ -566,6 +566,8 @@ def _pinned_verifying_run(
 		branch_ref_shas={"promote-candidate": branch_tip, "stable": stable_branch_sha},
 		mock_store_extra=extra,
 		env_overrides=env_overrides,
+		# Issue #11614: the pinned tests assert only promote-cycle results.
+		skip_idle_sweeps=True,
 	)
 
 
