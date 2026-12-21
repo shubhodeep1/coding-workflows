@@ -3249,18 +3249,21 @@ if is_truthy "${PROMOTE_CYCLE_FINISH_CHECK_ONLY}"; then
 	promote_cycle_finish_check || true
 	exit 0
 fi
-if [ -n "${PROMOTE_CYCLE_FINISH_GATE_RUN}" ]; then
-	promote_cycle_finish_phase
-	exit 0
-fi
-
 # Promote-cycle P2 (Refs #11258): the cycle job's P2 marker steps run only
 # when this output is true, so PROMOTE_CYCLE_EVENT_START_ENABLED=false keeps
-# the run graph as before. Stdout is unchanged.
+# the run graph as before. Stdout is unchanged. Emitted before the finish
+# branch: with the async smoke gate (the default) the [cycle-finish] run is
+# the one that ends `dispatched` or `failed:smoke_gate_failed`, so its marker
+# steps need this output too.
 if is_truthy "${PROMOTE_CYCLE_EVENT_START_ENABLED}"; then
 	emit_output event_start true
 else
 	emit_output event_start false
+fi
+
+if [ -n "${PROMOTE_CYCLE_FINISH_GATE_RUN}" ]; then
+	promote_cycle_finish_phase
+	exit 0
 fi
 
 if ! is_truthy "${PROMOTE_CYCLE_ENABLED}"; then

@@ -1729,7 +1729,11 @@ jobs:
           # A freshness-update head skipped the reviewers (#7084). When its CI
           # failed, nothing else re-runs review/autofix on it (PR #7153), so
           # mark the head and send the PR back to a normal review (Q103).
-          if [ "${DET_SKIP_REASON:-}" = "freshness_sync" ] && [ "${PR_CHECKS_WAIT_OUTCOME:-}" = "failed" ]; then
+          # #11599: a clean forward merge from stable (forward_merge_clean)
+          # skipped the reviewers the same way; the head-bound marker makes the
+          # re-dispatched gate reject it (final_ci_failed_on_head), so it gets
+          # the full review instead of skipping again.
+          if { [ "${DET_SKIP_REASON:-}" = "freshness_sync" ] || [ "${DET_SKIP_REASON:-}" = "forward_merge_clean" ]; } && [ "${PR_CHECKS_WAIT_OUTCOME:-}" = "failed" ]; then
             if [ "${freshness_helper_verified}" = "true" ] && [ -f .codex-freshness-src/scripts/review_freshness_ci_failed.sh ]; then
               bash .codex-freshness-src/scripts/review_freshness_ci_failed.sh || true
             else

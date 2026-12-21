@@ -3651,6 +3651,8 @@ def test_async_finish_phase_success_dispatches_proving_run() -> None:
 	assert "outcome=dispatched" in final["github_output"]
 	assert "smoke_run_id=500" in final["github_output"]
 	assert f"baseline_sha={TIP}" in final["github_output"]
+	# Promote-cycle P2: the finish run gates the dispatch marker step too.
+	assert "event_start=true\n" in final["github_output"]
 	# No second gate and no wait loop.
 	assert not final.get("dispatches")
 	assert not final.get("gate_tick")
@@ -3681,6 +3683,10 @@ def test_async_finish_phase_failed_gate_fails_the_cycle() -> None:
 	assert env_lines is None
 	assert "PROMOTE_CYCLE_FAILED reason=smoke_gate_failed run=500 conclusion=failure" in proc.stdout
 	assert "outcome=failed:smoke_gate_failed" in final["github_output"]
+	# Promote-cycle P2: the smoke-gate-failure marker step needs event_start.
+	assert "event_start=true\n" in final["github_output"]
+	_proc, off, _env = _finish_phase(_finish_phase_state(gate=_async_gate(conclusion="failure")), {"PROMOTE_CYCLE_EVENT_START_ENABLED": "false"})
+	assert "event_start=false\n" in off["github_output"]
 
 
 def test_async_finish_phase_existing_proving_dispatch_is_already_finished() -> None:
