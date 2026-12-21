@@ -23637,10 +23637,13 @@ _direct_inflight_review_run_on_branch()
 	# listing outcome on stderr (stdout is the return value) so the next
 	# miss is attributable; logging does not change either contract.
 	local _di_rc=0 _di_runs_total="invalid" _di_runs_live="invalid" _di_match=""
+	# Issue #11530: displayTitle (same call, no new request) lets the
+	# standalone arm's final-CI case (_stall_final_ci_failed_review_redispatch_run)
+	# tell the head's `CI [pr:<n>]` runs apart in the stashed listing.
 	_di_runs_json="$(gh_retry gh run list --repo "${GITHUB_REPOSITORY}" \
 		--branch "${_di_branch}" \
 		--limit 30 \
-		--json databaseId,status,name,workflowName,startedAt,createdAt,conclusion,headSha,headBranch,updatedAt,event \
+		--json databaseId,status,name,workflowName,startedAt,createdAt,conclusion,headSha,headBranch,updatedAt,event,displayTitle \
 		2>/dev/null)" || _di_rc=$?
 	if [ "${_di_rc}" -ne 0 ] || [ -z "${_di_runs_json}" ] \
 		|| ! printf '%s' "${_di_runs_json}" | jq -e 'type == "array"' >/dev/null 2>&1; then
@@ -24448,6 +24451,13 @@ _extract_standalone_state_json_from_comments() {
       | map(select(. as $k | $sdh_src | has($k)))
       | map({key: ., value: ($sdh_src[.] | (try (tonumber | floor) catch 0))})
       | from_entries)
+    # Issue #11530: the failed final-CI run the standalone retrigger_review
+    # arm already re-dispatched review for. Kept only when present as a digit
+    # string, so states without it keep their existing shape.
+    + (($sdh_src.final_ci_failed_redispatch_run_id // null) as $fci
+      | if ($fci | type) == "string" and ($fci | test("^[0-9]{1,20}$"))
+        then {final_ci_failed_redispatch_run_id: $fci}
+        else {} end)
   ' 2>/dev/null || echo '{"schema_version":1,"last_seen_phase":"","status_since_ts":0,"stall_recovery_count":0,"phase_attempts":{},"conflict_override_count":{},"judge_escalate_streak":{},"failure_fingerprints":[]}'
 }
 
@@ -26778,6 +26788,160 @@ _stall_review_settling_reason()
 	if [[ "${_srs_out}" =~ ^(security_pass_pending\ (audit_run|marker_fresh)|recent_review_success\ (cached|branch_run|pr_named_run))$ ]]; then
 		printf '%s\n' "${_srs_out}"
 	fi
+	return 0
+}
+
+# Issue #11530 (unblock of #11400): off switch for the final-CI case of the
+# standalone retrigger_review arm. STALL_RETRIGGER_REVIEW_ON_FINAL_CI_FAILURE_ENABLED
+# unset, empty or `true` (any case, surrounding blanks ignored) keeps the case
+# on; `false` turns it off; any other value turns it off and prints one
+# ::warning:: per poller process (_STALL_RRFCI_WARNED). Call it in the parent
+# shell so the once-per-process marker sticks. Returns 0 when on, 1 when off.
+_STALL_RRFCI_WARNED=""
+_stall_retrigger_review_final_ci_enabled()
+{
+	local _rrfe_raw="${STALL_RETRIGGER_REVIEW_ON_FINAL_CI_FAILURE_ENABLED:-}" _rrfe_val="" _rrfe_safe=""
+	_rrfe_val="${_rrfe_raw,,}"
+	_rrfe_val="${_rrfe_val#"${_rrfe_val%%[![:space:]]*}"}"
+	_rrfe_val="${_rrfe_val%"${_rrfe_val##*[![:space:]]}"}"
+	case "${_rrfe_val}" in
+		""|true) return 0 ;;
+		false) return 1 ;;
+	esac
+	if [ -z "${_STALL_RRFCI_WARNED:-}" ]; then
+		_rrfe_safe="$(printf '%s' "${_rrfe_raw}" | LC_ALL=C tr -cd 'A-Za-z0-9._-' 2>/dev/null | cut -c1-32 2>/dev/null || true)"
+		echo "::warning::STALL_RETRIGGER_REVIEW_ON_FINAL_CI_FAILURE_ENABLED=${_rrfe_safe} is not true/false; the final-CI review redispatch is off." >&2
+		_STALL_RRFCI_WARNED="true"
+	fi
+	return 1
+}
+
+# Issue #11530 (unblock of #11400): the final-CI case of the standalone
+# retrigger_review arm (run_standalone_stall_recovery). Final CI run
+# 50382790659 failed on PR #11475's head after its review passed; the arm only
+# re-dispatched review/autofix after a failed review run, so the PR could not
+# move. This helper finds that shape for the CURRENT head:
+#   - final CI: the newest workflow_dispatch run titled `CI [pr:<n>]` or
+#     `CI [pr:<n>] [delta]` (the stall judge's rule, issue #10594) whose head
+#     SHA is head_sha, read from the direct helper's stash `branch` listing
+#     (displayTitle is requested by that same call) and the cached blob; it
+#     must be completed with conclusion=failure (timed_out / cancelled do not
+#     count);
+#   - review: the newest review-family run bound to this head, with the
+#     bindings of _stall_review_settling_reason guard B (no grace window); it
+#     must be completed with conclusion=success. Wedged queued runs are
+#     ignored.
+# When both hold, prints the final-CI run id, in either creation order: the
+# review that scripts/review_final_ci_failed.sh dispatches after a failed
+# final CI run is newer than that run and is the incident's green review
+# (#11530), so no time order is required; the run-id marker below caps the
+# case at one dispatch per failed run. When that id equals
+# last_dispatched_run (the standalone state's
+# final_ci_failed_redispatch_run_id), it prints nothing and logs
+# `STALL_RETRIGGER_REVIEW outcome=skipped reason=already_dispatched ...` on
+# stderr (stdout is the return value).
+# Requires the final-CI workflow (_OPP_STALL_MERGE_FINAL_CI_WORKFLOW; empty in
+# consumer repos, so the case is inert there) and the off switch above.
+# Args: issue, pr, head_sha, head_ref, linked_pr_json, actions_blob,
+#       stash_file, default_branch, last_dispatched_run.
+# No API calls; any malformed input or jq failure prints nothing (fail open:
+# the arm acts as before). Always returns 0.
+_stall_final_ci_failed_review_redispatch_run()
+{
+	local _rfc_issue="${1:-}" _rfc_pr="${2:-}" _rfc_head_sha="${3:-}" _rfc_head_ref="${4:-}"
+	local _rfc_linked="${5:-}" _rfc_blob="${6:-}" _rfc_stash_file="${7:-}" _rfc_db="${8:-}" _rfc_last="${9:-}"
+	local _rfc_stash="" _rfc_out="" _rfc_zq_cutoff=0 _rfc_zq_def=""
+	_stall_retrigger_review_final_ci_enabled || return 0
+	[ -n "${_OPP_STALL_MERGE_FINAL_CI_WORKFLOW:-}" ] || return 0
+	[[ "${_rfc_issue}" =~ ^[0-9]+$ ]] || return 0
+	[[ "${_rfc_pr}" =~ ^[1-9][0-9]*$ ]] || return 0
+	[[ "${_rfc_head_sha}" =~ ^[0-9a-f]{40}$ ]] || return 0
+	[[ "${_rfc_last}" =~ ^[0-9]+$ ]] || _rfc_last=""
+	if [ -n "${_rfc_stash_file}" ] && [ -f "${_rfc_stash_file}" ] && [ -r "${_rfc_stash_file}" ]; then
+		_rfc_stash="$(cat "${_rfc_stash_file}" 2>/dev/null || true)"
+	fi
+	_rfc_linked="$(printf '%s' "${_rfc_linked}" | jq -cs 'if length == 1 and (.[0] | type) == "object" then .[0] else null end' 2>/dev/null || true)"
+	_rfc_blob="$(printf '%s' "${_rfc_blob}" | jq -cs 'if length == 1 and (.[0] | type) == "object" then .[0] else null end' 2>/dev/null || true)"
+	_rfc_stash="$(printf '%s' "${_rfc_stash}" | jq -cs 'if length == 1 and (.[0] | type) == "object" then .[0] else null end' 2>/dev/null || true)"
+	[ -n "${_rfc_linked}" ] || _rfc_linked="null"
+	[ -n "${_rfc_blob}" ] || _rfc_blob="null"
+	[ -n "${_rfc_stash}" ] || _rfc_stash="null"
+	_rfc_zq_cutoff="$(zombie_queued_cutoff_epoch 2>/dev/null || echo 0)"
+	[[ "${_rfc_zq_cutoff}" =~ ^[0-9]+$ ]] || _rfc_zq_cutoff=0
+	_rfc_zq_def="$(zombie_queued_jq_def 2>/dev/null || printf '%s' 'def is_wedged_queued($cutoff): false;')"
+	_rfc_out="$(printf '%s\n%s\n%s\n' "${_rfc_linked}" "${_rfc_blob}" "${_rfc_stash}" | jq -rs \
+		--arg pr "${_rfc_pr}" \
+		--arg sha "${_rfc_head_sha}" \
+		--arg br "${_rfc_head_ref}" \
+		--arg db "${_rfc_db}" \
+		--arg repo "${GITHUB_REPOSITORY:-}" \
+		--argjson zq_cutoff "${_rfc_zq_cutoff}" "${_rfc_zq_def}""$(_pr_named_review_trust_jq_def)"'
+		def rfci_epoch($v):
+		  if ($v | type) == "string" and $v != ""
+		  then (try ($v | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) catch null)
+		  else null end;
+		def rfci_objects: if type == "array" then [ .[] | select(type == "object") ] else [] end;
+		def rfci_review_named:
+		  [(.name // ""), (.workflowName // "")]
+		  | any(.[]; . == "AI Review" or . == "Internal Review" or . == "Review Autofix"
+		        or . == "Internal: AI Review & Autofix" or . == "Codex PR Self-Healing Semantic Agent");
+		def rfci_review_path:
+		  ((.path // "") | if type == "string" then . else "" end
+		   | test("(^|/)(ai-review|internal-review|review_autofix)\\.yml(@.*)?$"));
+		def rfci_str($v): ($v // "") | tostring;
+		def rfci_norm($id; $created; $title; $head):
+		  {id: $id,
+		   status: (rfci_str(.status) | ascii_downcase),
+		   conclusion: (rfci_str(.conclusion) | ascii_downcase),
+		   created: (rfci_epoch($created) // 0),
+		   event: rfci_str(.event),
+		   title: rfci_str($title),
+		   head_sha: rfci_str($head)};
+		.[0] as $lp0 | .[1] as $blob | .[2] as $stash
+		| ($lp0 | if type == "object" then . else null end) as $lp
+		| ($lp != null and (($lp.number // null) | type) == "number" and (($lp.number | tostring) == $pr)) as $lp_ok
+		| ($blob | if type == "object" then (.workflow_runs // []) else [] end | rfci_objects) as $runs
+		| ($stash | if type == "object" then (.branch // []) else [] end | rfci_objects) as $st_branch
+		| ($stash | if type == "object" then (.pr_named // []) else [] end | rfci_objects) as $st_pr_named
+		| (if $lp_ok and (($lp.head_sha // "") == $sha) then rfci_epoch($lp.headPushedAt) else null end) as $head_pushed
+		| ([ ($st_branch[] | rfci_norm(.databaseId; .createdAt; .displayTitle; .headSha)),
+		     ($runs[] | rfci_norm(.id; .created_at; .display_title; .head_sha)) ]
+		   | map(select((.id | type) == "number"))
+		   | unique_by(.id)
+		   | map(select(.event == "workflow_dispatch"
+		                and (.title | test("^CI \\[pr:" + $pr + "\\]( \\[delta\\])?$"))
+		                and .head_sha == $sha))
+		   | sort_by(.created) | (last // null)) as $ci
+		| ([ ($runs[]
+		       | select(is_wedged_queued($zq_cutoff) | not)
+		       | select(((rfci_review_named or rfci_review_path)
+		                 and $br != "" and ((.head_branch // "") == $br)
+		                 and ((.head_sha // "") == $sha))
+		                or ($head_pushed != null and trusted_pr_named($pr; $db; $repo)
+		                    and (rfci_epoch(.created_at // .createdAt) as $cr | $cr != null and $cr >= $head_pushed)))
+		       | rfci_norm(.id; .created_at // .createdAt; .display_title; .head_sha)),
+		     ($st_branch[]
+		       | select(is_wedged_queued($zq_cutoff) | not)
+		       | select(rfci_review_named and ((.headSha // "") == $sha))
+		       | rfci_norm(.databaseId; .createdAt; .displayTitle; .headSha)),
+		     ($st_pr_named[]
+		       | select(is_wedged_queued($zq_cutoff) | not)
+		       | select($head_pushed != null and trusted_pr_named($pr; $db; $repo)
+		                and (rfci_epoch(.createdAt // .created_at) as $cr | $cr != null and $cr >= $head_pushed))
+		       | rfci_norm(.databaseId // .id; .createdAt // .created_at; .displayTitle // .display_title; .headSha // .head_sha)) ]
+		   | sort_by(.created) | (last // null)) as $rv
+		| if $ci != null and $rv != null
+		     and $ci.status == "completed" and $ci.conclusion == "failure"
+		     and $rv.status == "completed" and $rv.conclusion == "success"
+		  then ($ci.id | tostring)
+		  else empty end
+	' 2>/dev/null || true)"
+	[[ "${_rfc_out}" =~ ^[0-9]+$ ]] || return 0
+	if [ -n "${_rfc_last}" ] && [ "${_rfc_out}" = "${_rfc_last}" ]; then
+		echo "STALL_RETRIGGER_REVIEW outcome=skipped reason=already_dispatched pr=${_rfc_pr} head=${_rfc_head_sha} ci_run=${_rfc_out}" >&2
+		return 0
+	fi
+	printf '%s\n' "${_rfc_out}"
 	return 0
 }
 
@@ -38664,6 +38828,10 @@ STALL_EOF
             local _std_rtr_runs_stash_file="" _std_rtr_settling=""
             _std_rtr_runs_stash_file=""
             _std_rtr_settling=""
+            # Issue #11530: the failed final-CI run id that lifts a
+            # recent_review_success settle (reset every pass).
+            local _std_rtr_fci_run=""
+            _std_rtr_fci_run=""
             if [ -z "${_std_rtr_inflight_id}" ] && [ -z "${_std_rtr_review_default_branch}" ]; then
               # Default branch unavailable (issue #6629): PR-named runs cannot
               # be verified, so treat the listing as incomplete (no push).
@@ -38685,6 +38853,22 @@ STALL_EOF
                 "$(printf '%s' "${_candidate_details_json:-}" | jq -c --arg n "${issue_num}" '.[$n].linked_pr // null' 2>/dev/null || echo null)" \
                 "${_std_rtr_inflight_blob}" "${_std_rtr_runs_stash_file}" "${_std_rtr_review_default_branch}" "${_std_rtr_now_epoch}")" \
                 || _std_rtr_settling=""
+              # Issue #11530: a red final CI on this head after a green review
+              # means the PR is not settling. Same data as the settling guard
+              # (no API call). Only a recent_review_success settle is lifted;
+              # security_pass_pending (#10503) still holds. The off switch is
+              # read here, in the parent shell, so its warning prints once.
+              if _stall_retrigger_review_final_ci_enabled; then
+                _std_rtr_fci_run="$(_stall_final_ci_failed_review_redispatch_run "${issue_num}" "${pr_num}" "${head_sha}" "${head_ref}" \
+                  "$(printf '%s' "${_candidate_details_json:-}" | jq -c --arg n "${issue_num}" '.[$n].linked_pr // null' 2>/dev/null || echo null)" \
+                  "${_std_rtr_inflight_blob}" "${_std_rtr_runs_stash_file}" "${_std_rtr_review_default_branch}" \
+                  "$(printf '%s' "${updated_state}" | jq -r '(.final_ci_failed_redispatch_run_id // "") | tostring' 2>/dev/null || true)")" \
+                  || _std_rtr_fci_run=""
+                [[ "${_std_rtr_fci_run}" =~ ^[0-9]+$ ]] || _std_rtr_fci_run=""
+              fi
+              if [ -n "${_std_rtr_fci_run}" ] && [[ "${_std_rtr_settling}" == recent_review_success* ]]; then
+                _std_rtr_settling=""
+              fi
             fi
             if [ -n "${_std_rtr_runs_stash_file}" ]; then
               rm -f "${_std_rtr_runs_stash_file}" 2>/dev/null || true
@@ -38743,6 +38927,20 @@ STALL_EOF
               if [ "${_std_rtr_dispatch_rc}" -eq 0 ]; then
                 echo "  [standalone-stall] Issue #${issue_num} PR #${pr_num} dispatched the review workflow instead of pushing an empty commit."
                 STALL_RECOVERY_EFFECTIVE_ACTION="redispatch_review_autofix"
+                # Issue #11530: record the failed final-CI run so it never
+                # triggers a second dispatch (written by the tail's state write).
+                if [[ "${_std_rtr_fci_run:-}" =~ ^[0-9]+$ ]] && [[ "${head_sha}" =~ ^[0-9a-f]{40}$ ]]; then
+                  echo "STALL_RETRIGGER_REVIEW outcome=dispatched reason=final_ci_failed pr=${pr_num} head=${head_sha} ci_run=${_std_rtr_fci_run}"
+                  local _std_rtr_fci_state=""
+                  _std_rtr_fci_state="$(printf '%s' "${updated_state}" | jq -c --arg run "${_std_rtr_fci_run}" '.final_ci_failed_redispatch_run_id = $run' 2>/dev/null || true)"
+                  if [ -n "${_std_rtr_fci_state}" ]; then
+                    updated_state="${_std_rtr_fci_state}"
+                  else
+                    # The dispatch already happened; make a lost marker visible
+                    # (a later poll may dispatch once more for this run).
+                    echo "::warning::Issue #${issue_num} PR #${pr_num}: could not record final_ci_failed_redispatch_run_id=${_std_rtr_fci_run} in the standalone stall state." >&2
+                  fi
+                fi
               elif [ "${_std_rtr_dispatch_rc}" -eq 2 ]; then
                 echo "  [standalone-stall] Issue #${issue_num} PR #${pr_num} dispatch helper skipped (already active or already dispatched this cycle); not incrementing stall recovery."
                 _std_rtr_skip_reason="dispatch_already_active"
