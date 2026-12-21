@@ -761,6 +761,59 @@ def test_normalized_run_view_passes_through_engine_attempts():
 	}
 
 
+# ---------- implement_commit passthrough (R4, Refs #11324) -----------------
+
+
+def test_normalized_run_view_passes_through_implement_commit():
+	commit_result = {"outcome": "refused", "guard": "files_touched_scope", "exit_code": 1, "extra": "dropped"}
+	expected = {"outcome": "refused", "guard": "files_touched_scope", "exit_code": 1}
+	view = analyzer._normalized_run_view({"repository": "o/r", "run_id": 1, "implement_commit": commit_result})
+	assert view["implement_commit"] == expected
+	assert view["implement_commit"] is not commit_result
+	view["implement_commit"]["outcome"] = "mutated"
+	assert commit_result["outcome"] == "refused"
+	partial = analyzer._normalized_run_view(
+		{"run_id": 1, "implement_commit": {"outcome": "ok", "guard": 5, "exit_code": True}}
+	)
+	assert partial["implement_commit"] == {"outcome": "ok"}
+	bounded = analyzer._normalized_run_view(
+		{"run_id": 1, "implement_commit": {"outcome": "maybe", "guard": "Bad-Guard", "exit_code": 1}}
+	)
+	assert bounded["implement_commit"] == {"exit_code": 1}
+	for bad in (
+		{}, [expected], "ok", None, 5, {"outcome": 1, "guard": None, "exit_code": "0"}, {"extra": "x"},
+		{"outcome": "maybe", "guard": "g" * 65},
+		{"outcome": "maybe", "exit_code": 256}, {"outcome": "maybe", "exit_code": -1},
+	):
+		view = analyzer._normalized_run_view({"run_id": 1, "implement_commit": bad})
+		assert "implement_commit" not in view, bad
+	plain = analyzer._normalized_run_view({"repository": "o/r", "run_id": 1})
+	assert "implement_commit" not in plain
+	context = analyzer.prepare_analysis_context(
+		{"collector_report": {"runs": [{"repository": "o/r", "run_id": 7, "conclusion": "failure", "implement_commit": commit_result}]}}
+	)
+	assert context["failing_runs"][0]["implement_commit"] == expected
+
+
+def test_implement_commit_allowlists_match_collector():
+	import ast
+	import re
+
+	collector_text = (REPO_ROOT / "scripts" / "collect_workflow_logs.py").read_text(encoding="utf-8")
+	analyzer_text = ANALYZER_PATH.read_text(encoding="utf-8")
+	exit_max = re.search(r"^IMPLEMENT_COMMIT_EXIT_CODE_MAX = (\d+)$", collector_text, re.MULTILINE)
+	assert exit_max is not None
+	assert int(exit_max.group(1)) == analyzer.IMPLEMENT_COMMIT_EXIT_CODE_MAX
+	guard = re.search(r'^IMPLEMENT_COMMIT_GUARD_TOKEN_RE = re\.compile\(r"([^"]+)"\)$', collector_text, re.MULTILINE)
+	assert guard is not None
+	assert f're.fullmatch(r"{guard.group(1)}", commit_guard)' in analyzer_text
+	outcomes = re.search(r"^IMPLEMENT_COMMIT_OUTCOMES = frozenset\((\{[^}]*\})\)$", collector_text, re.MULTILINE)
+	assert outcomes is not None
+	for outcome in ast.literal_eval(outcomes.group(1)):
+		view = analyzer._normalized_run_view({"run_id": 1, "implement_commit": {"outcome": outcome}})
+		assert view["implement_commit"] == {"outcome": outcome}, outcome
+
+
 def test_engine_attempts_cap_matches_collector():
 	import re
 
