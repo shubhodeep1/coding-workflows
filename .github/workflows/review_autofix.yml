@@ -730,6 +730,9 @@ jobs:
           # GitHub's merge of an already-approved head with the base skips the
           # reviewers and goes to deterministic-skip-merge (CI wait, then merge).
           MERGE_BASE_SYNC_FAST_PATH_ENABLED: ${{ vars.MERGE_BASE_SYNC_FAST_PATH_ENABLED || 'true' }}
+          # Forward-merge fast path (#11599): a clean automatic forward merge
+          # from stable skips the reviewers (merge commit after the CI wait).
+          REVIEW_FORWARD_MERGE_FAST_PATH_ENABLED: ${{ vars.REVIEW_FORWARD_MERGE_FAST_PATH_ENABLED || 'true' }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           PR_IS_DRAFT: ${{ inputs.pr_is_draft }}
           PR_SKIP_AI: ${{ inputs.pr_skip_ai }}
