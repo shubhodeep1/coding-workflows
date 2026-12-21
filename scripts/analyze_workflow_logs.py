@@ -313,15 +313,18 @@ def _normalized_run_view(run: dict[str, Any]) -> dict[str, Any]:
 	# R4 in analysis/workflow-optimization-2026-12-14.md (Refs #11324): the
 	# collector rebuilds implement_commit from allowlisted tokens
 	# (_sanitized_implement_commit); pass a fresh copy through holding only
-	# outcome/guard (str) and exit_code (real int, not bool), so a
-	# hand-edited collector_report cannot carry other values or keys.
+	# outcome ("ok"/"refused"), guard ([a-z0-9_]{1,64}, the collector's token
+	# allowlist) and exit_code (real int, not bool), so a hand-edited
+	# collector_report cannot carry other values or keys.
 	implement_commit = run.get("implement_commit")
 	if isinstance(implement_commit, dict) and implement_commit:
 		implement_commit_view: dict[str, Any] = {}
-		for text_key in ("outcome", "guard"):
-			text_value = implement_commit.get(text_key)
-			if isinstance(text_value, str):
-				implement_commit_view[text_key] = text_value
+		commit_outcome = implement_commit.get("outcome")
+		if isinstance(commit_outcome, str) and commit_outcome in ("ok", "refused"):
+			implement_commit_view["outcome"] = commit_outcome
+		commit_guard = implement_commit.get("guard")
+		if isinstance(commit_guard, str) and re.fullmatch(r"[a-z0-9_]{1,64}", commit_guard):
+			implement_commit_view["guard"] = commit_guard
 		commit_exit_code = implement_commit.get("exit_code")
 		if type(commit_exit_code) is int:
 			implement_commit_view["exit_code"] = commit_exit_code

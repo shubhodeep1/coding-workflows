@@ -306,7 +306,6 @@ IMPLEMENT_COMMIT_RESULT_LINE = re.compile(
 IMPLEMENT_COMMIT_GUARD_TOKEN_RE = re.compile(r"[a-z0-9_]{1,64}")
 IMPLEMENT_COMMIT_OUTCOMES = frozenset({"ok", "refused"})
 IMPLEMENT_COMMIT_EXIT_CODE_MAX = 255
-IMPLEMENT_COMMIT_KEYS = ("outcome", "guard", "exit_code")
 ROOT_FAILURE_CLASS_CONCLUSIONS = frozenset({"failure", "cancelled"})
 # Leading GitHub Actions log timestamp, stripped only from the parent/child
 # telemetry dedup key (never from emitted lines). In review run 36237495547

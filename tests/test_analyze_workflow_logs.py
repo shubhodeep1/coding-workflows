@@ -776,7 +776,14 @@ def test_normalized_run_view_passes_through_implement_commit():
 		{"run_id": 1, "implement_commit": {"outcome": "ok", "guard": 5, "exit_code": True}}
 	)
 	assert partial["implement_commit"] == {"outcome": "ok"}
-	for bad in ({}, [expected], "ok", None, 5, {"outcome": 1, "guard": None, "exit_code": "0"}, {"extra": "x"}):
+	bounded = analyzer._normalized_run_view(
+		{"run_id": 1, "implement_commit": {"outcome": "maybe", "guard": "Bad-Guard", "exit_code": 1}}
+	)
+	assert bounded["implement_commit"] == {"exit_code": 1}
+	for bad in (
+		{}, [expected], "ok", None, 5, {"outcome": 1, "guard": None, "exit_code": "0"}, {"extra": "x"},
+		{"outcome": "maybe", "guard": "g" * 65},
+	):
 		view = analyzer._normalized_run_view({"run_id": 1, "implement_commit": bad})
 		assert "implement_commit" not in view, bad
 	plain = analyzer._normalized_run_view({"repository": "o/r", "run_id": 1})
