@@ -2030,3 +2030,34 @@ def test_the_8gb_list_variable_can_be_turned_off() -> None:
 
 	assert from_env({}).ci_8gb_jobs_variable == "CW_CI_8GB_JOBS"
 	assert from_env({"RUNNER_SCALER_CI_8GB_JOBS_VARIABLE": "off"}).ci_8gb_jobs_variable == ""
+
+
+def test_an_oom_report_from_a_consumer_droplet_whose_name_looks_like_ci_changes_no_list() -> None:
+	# A consumer repository with slug `ci-900-4gb` makes `do-runner-ci-900-4gb-<hex>`.
+	h = _ci_harness(public_url=PUBLIC_URL, repos=("shubhodeep1/ci-900-4gb",))
+	_job_resources(h, "do-runner-ci-900-4gb-00000001", "job=tests-system-python oom_kills=1")
+	h.scaler.created["do-runner-ci-900-4gb-00000002"] = (h.clock(), "shubhodeep1/ci-900-4gb")
+	_job_resources(h, "do-runner-ci-900-4gb-00000002", "job=tests-system-python oom_kills=1")
+	h.scaler.reconcile()
+	assert "CW_CI_8GB_JOBS" not in h.github.variables and not h.outcomes("ci_4gb_oom")
+
+
+def test_a_non_ascii_oom_kill_count_is_ignored() -> None:
+	h = _ci_harness(public_url=PUBLIC_URL)
+	_job_resources(h, "do-runner-ci-900-4gb-00000001", "job=tests-system-python oom_kills=²")
+	assert not h.outcomes("ci_4gb_oom")
+
+
+def test_an_idle_4gb_runner_does_not_hold_a_full_size_jobs_queue_timeout() -> None:
+	h = _ci_harness()
+	_ci_queue_4gb(h, 1)
+	h.scaler.reconcile()
+	small = h.do.names()[0]
+	h.github.register(CI_REPO, small)  # online and idle: supply only for the -4gb job
+	h.do.fail["create"] = ApiError(422, "no capacity")
+	_ci_queue(h, 2)
+	h.scaler.reconcile()
+	assert not h.outcomes("ci_rerouted")
+	h.clock.advance(h.config.ci_queue_fallback_minutes * 60 + 1)
+	h.scaler.reconcile()
+	assert h.outcomes("ci_rerouted") == [{"run": CI_RUN, "reason": "queue_timeout", "queued_jobs": 2}]

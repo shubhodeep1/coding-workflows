@@ -1041,6 +1041,10 @@ def test_each_job_reports_its_memory_and_cpu_for_droplet_sizing() -> None:
 	report = TEXT[TEXT.index("job_resources_report()"):TEXT.index("main()")]
 	assert "Running job: " in report and "boot_report runner_exited job_resources" in report
 	assert "asort(" not in report.replace("no asort()", "")  # Ubuntu's awk is mawk
+	# The scaler's 8 GB fallback (reconcile._ci_note_oom) reads these two fields.
+	assert "mem_total_mb=%d oom_kills=%d" in report and "/proc/meminfo" in report
+	# Only system-wide OOM kills count: a memory cgroup (container cap) kill is filtered out.
+	assert "dmesg 2> /dev/null | grep -i 'out of memory: kill' | grep -c -v -i 'memory cgroup out of memory'" in report
 
 
 def test_size_labels_parse_and_reject_bad_entries() -> None:

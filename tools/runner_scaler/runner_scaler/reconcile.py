@@ -1783,8 +1783,18 @@ class Scaler:
 		"""A 4 GB CI droplet whose job the kernel OOM-killed in: queue the job id for 8 GB."""
 		if not self.config.ci_8gb_jobs_variable or self._ci_droplet_run(droplet) is None or self._ci_droplet_size(droplet) != CI_SMALL_SIZE_KEY:
 			return
+		# A consumer repository whose slug looks like `ci-<digits>-4gb` makes names
+		# CI_DROPLET_RE matches (see _ci_boot_run): only a CI-pool droplet counts.
+		# A droplet created before a restart is not in self.created, so its name
+		# must also not be one a served consumer repository's slug could make.
+		with self._lock:
+			created = self.created.get(droplet)
+		if created is not None and self._pool_repo(created[1]) != self.ci_repo:
+			return
+		if created is None and any(droplet.startswith(f"{self.config.label}-{repo_slug(repo)}-") for repo in self.config.repos):
+			return
 		kills = fields.get("oom_kills", "0")
-		if not kills.isdigit() or int(kills) == 0:
+		if not re.fullmatch(r"[0-9]{1,9}", kills) or int(kills) == 0:
 			return
 		match = CI_JOB_ID_RE.match(fields.get("job", ""))
 		if not match:
@@ -1996,7 +2006,13 @@ class Scaler:
 			if state.get("rerouted"):
 				continue
 			outstanding += max(0, want)
-			if overdue and ci_booting.get(run_id, 0) == 0 and ci_idle.get(run_id, 0) == 0 and created_here == 0:
+			# Per size key, as `wants` above: a booting or idle droplet of the other
+			# size can never take an overdue job, so it does not hold the fallback.
+			starved = any(
+				now - first > fallback and supply_by_size.get((run_id, size), 0) == 0
+				for first, size in zip(jobs.values(), job_sizes)
+			)
+			if overdue and starved and created_here == 0:
 				self._ci_reroute(run_id, "queue_timeout", len(jobs), now)
 		self._ci_summaries_and_prune(now, queued, ci_live)
 
