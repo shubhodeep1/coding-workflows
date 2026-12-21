@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/collect_workflow_logs.py:309 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The constant IMPLEMENT_COMMIT_KEYS = (\"outcome\", \"guard\", \"exit_code\") is defined but never read anywhere in the repo. _sanitized_implement_commit and _normalized_run_view hard-code the same keys.\n  WHY: Nothing fails today, but the constant looks like the single source of the allowed keys, so a later edit to the tuple would silently change nothing. Reviewers rated it NIT, which is mapped to low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/collect_workflow_logs.py:309 | severity=NIT | confidence=5\n  PROBLEM: The constant IMPLEMENT_COMMIT_KEYS is defined but never read. _sanitized_implement_commit and _normalized_run_view in scripts/analyze_workflow_logs.py hard-code the same three keys.\n  WHY: Nothing fails today, but a later edit to the tuple would silently change nothing. Either remove the constant or use it in the sanitizer's key set.\n- HARDENING_SUGGESTIONS: scripts/analyze_workflow_logs.py, _normalized_run_view implement_commit block. outcome and guard are accepted as any str with no length or token bound, so a hand-edited collector_report could carry arbitrary text. Suggested fix: keep outcome only when it is in (\"ok\", \"refused\") and guard only when it matches [a-z0-9_]{1,64}. Estimated lines changed: 3-4. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/collect_workflow_logs.py:309 | severity=NIT | confidence=5\n  PROBLEM: The constant IMPLEMENT_COMMIT_KEYS is defined but never read. _sanitized_implement_commit and _normalized_run_view hard-code the keys.\n  WHY: Nothing fails. It is dead code that looks like the single source of the allowed keys.\n- HARDENING_SUGGESTIONS: scripts/analyze_workflow_logs.py, _normalized_run_view implement_commit block. outcome and guard are accepted as any str with no bound. Suggested fix: truncate with text_value[:64]. Estimated lines changed: 1. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n- HARDENING_SUGGESTIONS: scripts/analyze_workflow_logs.py, _normalized_run_view lines 321-324. The projection accepts any string for outcome and guard. Suggested fix: validate outcome against ok/refused and require guard to match [a-z0-9_]{1,64}. Estimated lines changed: 3. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/collect_workflow_logs.py:309 | severity=NIT | confidence=5\n  PROBLEM: The constant IMPLEMENT_COMMIT_KEYS is defined but never read (grep finds only the definition). _sanitized_implement_commit (collect_workflow_logs.py:637-647) and _normalized_run_view (scripts/analyze_workflow_logs.py:321-327) hard-code the three keys separately.\n  WHY: Nothing fails today. It is dead code that would mislead a future edit into changing the tuple and expecting an effect.\n- HARDENING_SUGGESTIONS: scripts/analyze_workflow_logs.py, _normalized_run_view lines 321-327. outcome and guard pass through as unvalidated strings. Suggested fix: constrain outcome to IMPLEMENT_COMMIT_OUTCOMES and fullmatch guard against [a-z0-9_]{1,64}. Estimated lines changed: 3. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "6c428f11ddbb34123a83dff7d51f6b8c7fcfb32d5d34c1bcab38f0dcbf56c041",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11624,
+    "run_id": "50739663402",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50739663402",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261221062002_90a299504e",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11624,
+    "run_id": "50739663402"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-21T06:20:02Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
