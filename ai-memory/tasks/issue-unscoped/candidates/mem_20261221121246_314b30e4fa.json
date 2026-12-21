@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- README.md:6132 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The `RUNNER_SCALER_CI_QUEUE_FALLBACK_MINUTES` row still describes the old per-run rule (\"no droplet booting for its run\"), but `_reconcile_ci` (reconcile.py:2006-2014) now reroutes when an overdue job has no booting or idle droplet of its own size and none was created for that size in the pass.\n  WHY: The docs and behaviour disagree, so an operator may read a `ci_rerouted reason=queue_timeout` outcome as a bug when a droplet of the other size is booting. All four reviewers rated it NIT, mapped here to low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- README.md:6132 | severity=NIT | confidence=4\n  PROBLEM: The `RUNNER_SCALER_CI_QUEUE_FALLBACK_MINUTES` row still describes the old per-run rule. `_reconcile_ci` (reconcile.py lines 2009-2014) now reroutes when an overdue job has no booting or idle droplet of its own size and none was created for that size in the current pass.\n  WHY: The docs and behaviour disagree, so an operator may go looking for a bug that does not exist.\n- HARDENING_SUGGESTION: tests/test_runner_scaler_bootstrap.py, `test_each_job_reports_its_memory_and_cpu_for_droplet_sizing` (around lines 1041-1047). No test covers the OOM baseline (runner-boot.sh lines 618, 621 and 680). Suggested fix: assert the `oom_base` read and subtraction in the report, and assert the baseline write comes before `runuser` in `main`. About 3 lines. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- README.md:~6132 | severity=NIT | confidence=4\n  PROBLEM: The `RUNNER_SCALER_CI_QUEUE_FALLBACK_MINUTES` row still says a job \"queued this long with no droplet booting for its run reroutes the run\". `_reconcile_ci` (the `starved` block) now checks per size.\n  WHY: Nothing breaks at runtime, but an operator may read a `ci_rerouted reason=queue_timeout` line as a bug.\n- HARDENING_SUGGESTION: tests/test_runner_scaler_bootstrap.py, `test_each_job_reports_its_memory_and_cpu_for_droplet_sizing`. Nothing tests the OOM baseline. Suggested fix: assert `-v oom_base=` and `ooms -= oom_base` in the report, and assert `> /tmp/runner-oom-base` comes before `runuser -u` in `main`. About 3 lines. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- README.md:6132; tools/runner_scaler/runner_scaler/reconcile.py:2006-2014 | severity=NIT | confidence=4\n  PROBLEM: The queue-fallback row says rerouting happens when no droplet is booting for the run. The implementation instead checks for booting or idle supply of each queued job's size.\n  WHY: An operator may treat a `queue_timeout` reroute as unexpected when a droplet of the other size is booting, even though that droplet cannot serve the overdue job.\n- HARDENING_SUGGESTION: tests/test_runner_scaler_bootstrap.py, `test_each_job_reports_its_memory_and_cpu_for_droplet_sizing`. The test does not check that bootstrap OOM kills are excluded using the baseline. Suggested fix: assert the report reads `/tmp/runner-oom-base`, subtracts `oom_base`, and records the baseline before `run.sh` starts. About 3 lines. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- README.md:6132 | severity=NIT | confidence=4\n  PROBLEM: The `RUNNER_SCALER_CI_QUEUE_FALLBACK_MINUTES` row still documents the pre-PR per-run rule. `_reconcile_ci` (tools/runner_scaler/runner_scaler/reconcile.py:2006-2014) now reroutes when the overdue job's own size key has no booting or idle droplet (`supply_by_size`) and none was created for that size this pass (`created_sizes`).\n  WHY: The documented and observed behaviour diverge in the mixed-size case this PR introduces, so an operator may read a reroute as a malfunction.\n- HARDENING_SUGGESTION: tests/test_runner_scaler_bootstrap.py, `test_each_job_reports_its_memory_and_cpu_for_droplet_sizing` (around lines 1041-1050). The OOM baseline (runner-boot.sh:618, :621, :680) has no contract test. Suggested fix: assert `-v oom_base=` and `ooms -= oom_base` in the report, and assert `> /tmp/runner-oom-base` comes before `runuser -u` in `main`. About 3 lines. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "ea2c4efd26ccd5442b510969a4065991014cd88e332124077687642e13f7c456",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11631,
+    "run_id": "50791686014",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50791686014",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261221121246_314b30e4fa",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11631,
+    "run_id": "50791686014"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-21T12:12:46Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
