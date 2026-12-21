@@ -1791,7 +1791,7 @@ class Scaler:
 			created = self.created.get(droplet)
 		if created is not None and self._pool_repo(created[1]) != self.ci_repo:
 			return
-		if created is None and any(droplet.startswith(f"{self.config.label}-{repo_slug(repo)}-") for repo in self.config.repos):
+		if created is None and any(droplet.startswith(f"{label}-{repo_slug(repo)}-") for repo in self.config.repos for label in self.labels):
 			return
 		kills = fields.get("oom_kills", "0")
 		if not re.fullmatch(r"[0-9]{1,9}", kills) or int(kills) == 0:
@@ -1884,11 +1884,9 @@ class Scaler:
 		self._ci_reroute_on_parity_reports(now, name_repo)
 		runners_known = ci_runners is not None
 		ci_live: dict[int, int] = {}
-		ci_booting: dict[int, int] = {}
-		# Online runners not yet busy: supply for a queued job whose in_progress
-		# event has not arrived yet (the consumer path's idle term).
-		ci_idle: dict[int, int] = {}
-		# The same supply per (run, size key): a 4 GB runner only takes -4gb jobs.
+		# Supply per (run, size key): booting droplets, and online runners not yet
+		# busy (supply for a queued job whose in_progress event has not arrived
+		# yet, the consumer path's idle term). A 4 GB runner only takes -4gb jobs.
 		supply_by_size: dict[tuple[int, str], int] = {}
 		for name in alive_names:
 			run_id = self._ci_droplet_run(name)
@@ -1897,12 +1895,10 @@ class Scaler:
 			ci_live[run_id] = ci_live.get(run_id, 0) + 1
 			size_key = (run_id, self._ci_droplet_size(name))
 			if name not in self.online_seen and name not in runner_seen:
-				ci_booting[run_id] = ci_booting.get(run_id, 0) + 1
 				supply_by_size[size_key] = supply_by_size.get(size_key, 0) + 1
 				continue
 			runner = (ci_runners or {}).get(name)
 			if runner is not None and runner.get("status") == "online" and not runner.get("busy"):
-				ci_idle[run_id] = ci_idle.get(run_id, 0) + 1
 				supply_by_size[size_key] = supply_by_size.get(size_key, 0) + 1
 		with self._lock:
 			for run_id in [run_id for run_id, state in self.ci_runs.items() if state.get("rerouted")]:
@@ -1964,7 +1960,8 @@ class Scaler:
 				job_sizes = [self.ci_job_size.get(job_id, "") for job_id in jobs]
 			wants = {size: max(0, job_sizes.count(size) - supply_by_size.get((run_id, size), 0)) for size in sorted(set(job_sizes))}
 			want = sum(wants.values())
-			created_here = 0
+			# Size keys a droplet was created (or ambiguously created) for this pass.
+			created_sizes: set[str] = set()
 			if want > 0 and not runners_known:
 				self.log("skipped", reason="runners_unknown", repo=self.ci_repo, run=run_id, wanted=want)
 				want = 0
@@ -1993,7 +1990,7 @@ class Scaler:
 				want -= 1
 				capacity -= 1
 				ci_remaining -= 1
-				created_here += 1
+				created_sizes.add(ci_size)
 				if allowed is not None:
 					allowed -= 1
 				# An ambiguous create counts too: its droplet-seconds reach ci_run_summary.
@@ -2007,12 +2004,13 @@ class Scaler:
 				continue
 			outstanding += max(0, want)
 			# Per size key, as `wants` above: a booting or idle droplet of the other
-			# size can never take an overdue job, so it does not hold the fallback.
+			# size, or one created for it this pass, can never take an overdue job,
+			# so it does not hold the fallback.
 			starved = any(
-				now - first > fallback and supply_by_size.get((run_id, size), 0) == 0
+				now - first > fallback and supply_by_size.get((run_id, size), 0) == 0 and size not in created_sizes
 				for first, size in zip(jobs.values(), job_sizes)
 			)
-			if overdue and starved and created_here == 0:
+			if overdue and starved:
 				self._ci_reroute(run_id, "queue_timeout", len(jobs), now)
 		self._ci_summaries_and_prune(now, queued, ci_live)
 

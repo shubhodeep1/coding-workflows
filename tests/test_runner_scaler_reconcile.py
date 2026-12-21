@@ -2061,3 +2061,24 @@ def test_an_idle_4gb_runner_does_not_hold_a_full_size_jobs_queue_timeout() -> No
 	h.clock.advance(h.config.ci_queue_fallback_minutes * 60 + 1)
 	h.scaler.reconcile()
 	assert h.outcomes("ci_rerouted") == [{"run": CI_RUN, "reason": "queue_timeout", "queued_jobs": 2}]
+
+
+def test_a_full_size_create_does_not_hold_a_starved_4gb_jobs_queue_timeout() -> None:
+	h = _ci_harness()
+	real_create = h.scaler._create
+
+	def create(pool, now, warm=False, *, ci_run=None, ci_size=""):
+		if ci_size == "4gb":
+			return False  # no 4 GB capacity: the create leaves no droplet
+		return real_create(pool, now, warm, ci_run=ci_run, ci_size=ci_size)
+
+	h.scaler._create = create
+	_ci_queue_4gb(h, 1)
+	_ci_queue(h, 2)
+	h.scaler.reconcile()
+	assert len(h.do.names()) == 1
+	h.clock.advance(h.config.ci_queue_fallback_minutes * 60 + 1)
+	# A new full-size job gets a droplet this pass; the 4 GB job still has none.
+	_ci_queue(h, 3)
+	h.scaler.reconcile()
+	assert h.outcomes("ci_rerouted") == [{"run": CI_RUN, "reason": "queue_timeout", "queued_jobs": 3}]
