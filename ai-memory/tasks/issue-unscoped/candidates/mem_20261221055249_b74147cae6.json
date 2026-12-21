@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_dispatch_and_watch_cancel_on_timeout.py:280-853 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The fixture takes two separate clock reads truncated to whole seconds (`_iso` at lines 280-281 for run creation, `_pred_jobs` at lines 748-750 for job start), so the exact-string assertion `ALT_MODEL_RUNNER_WAIT_PREDECESSORS outcome=credited queue_secs=1500 runs=41` at line 853 (also line 847, per glm) fails with `queue_secs=1501` when the two reads fall on different sides of a second boundary.\n  WHY: Final CI run 50715858715 (job \"tests-system-python (14)\") hit this flake and the aggregate `lint` check failed; the file is outside the PR diff, so the fix belongs in the test (a single clock read or one second of tolerance) followed by a final-CI re-run, not in the forward-merge code; all three reviewers rated it NIT, mapped here to low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"With the switch `false`, behaviour is exactly today's: forward-merge PRs get full AI review.\"\n  expected_change_site: `scripts/review_autofix_step_evaluate_gate.sh`, switch-off handling in `gate_forward_merge_fast_path` and the docs-only / small-diff skip decision\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The switch-off branch returns at lines 1552-1555 before setting `gate_forward_merge_rejected=true`, and the later generic skip is suppressed only when that flag is true at lines 2183-2190, so a docs-only or small-diff forward-merge PR can still take the deterministic skip path with the switch off (source severity MAJOR); anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5 and z-ai_glm-5_3-flash each explicitly rejected this gap because today's behaviour already includes the generic docs-only / small-diff skip.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/test_dispatch_and_watch_cancel_on_timeout.py:280-281, 748-750, 853 | severity=NIT | confidence=4\n  PROBLEM: `_iso` at lines 280-281 and `_pred_jobs` at lines 748-750 each call `datetime.now(timezone.utc)` and drop the fractional seconds. The assertion at line 853 expects exactly `ALT_MODEL_RUNNER_WAIT_PREDECESSORS outcome=credited queue_secs=1500 runs=41`, so when the two reads straddle a second boundary the queue time is off by one. Final CI run 50715858715, job \"tests-system-python (14)\", printed `queue_secs=1501`. The `lint` aggregate then failed and an `ai:final-ci-failed` marker was posted for head 478cfe00.\n  WHY: The failure is intermittent and the file is outside the PR diff. The reviewer says not to edit the forward-merge code: re-run final CI, or fix the test with a single fixed \"now\" or one second of tolerance. While the marker stands, `final_ci_failed_on_head` correctly blocks the fast path, which is the intended fail-closed behaviour.\n- TASK COMPLETENESS: NONE. Every deliverable from issue #11599 is present. The reviewer re-checked the pass-1 switch-off gap and rejected it: `gate_forward_merge_fast_path` returns before setting `gate_forward_merge_rejected`, which matches \"exactly today's\" and the rollback contract.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tests/test_dispatch_and_watch_cancel_on_timeout.py:280-281, 748-750, 853 | severity=NIT | confidence=5\n  PROBLEM: The fixture reads the clock separately for run creation and job start and truncates both to whole seconds, while the assertion at line 853 assumes the duration is always exactly 1,500 seconds.\n  WHY: A second-boundary crossing gives 1,501 seconds. CI run 50715858715 reproduced this, failing `tests-system-python (14)` and the aggregate `lint` check. The file is outside the PR diff.\n- TASK_GAP\n  Requirement: \"With the switch `false`, behaviour is exactly today's: forward-merge PRs get full AI review.\"\n  Expected change site: `scripts/review_autofix_step_evaluate_gate.sh`, switch-off handling in `gate_forward_merge_fast_path` and the docs-only / small-diff skip decision.\n  Evidence of absence: The switch-off branch returns at lines 1552-1555 before setting `gate_forward_merge_rejected=true`. The later generic skip is suppressed only when that flag is true at lines 2183-2190, so a docs-only or small-diff forward-merge PR can still take the deterministic skip path with the switch off.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_dispatch_and_watch_cancel_on_timeout.py:853 (and line 847) | severity=NIT | confidence=4\n  PROBLEM: Final-CI run 50715858715 (job tests-system-python (14)) failed on `assert \"ALT_MODEL_RUNNER_WAIT_PREDECESSORS outcome=credited queue_secs=1500 runs=41\" in out, out` with `queue_secs=1501`. Two separate whole-second clock reads (`_iso`, `_pred_jobs`) shift the credited seconds by 1 across a second boundary. The test is outside the PR's changed files. The red `lint` runs 50695346825 and 50715858715 are cascades of this failure. The `ai:final-ci-failed` marker for head 478cfe00 makes `forward-merge-clean` return `final_ci_failed_on_head`, which fails closed correctly.\n  WHY: The intermittent exact-string failure keeps the required `lint` check red and blocks merge. The fix belongs in the test (one second of tolerance or a single clock read), followed by a final-CI re-run; no forward-merge code edit is warranted.\n- TASK COMPLETENESS: NONE. All #11599 deliverables are present. The switch-off gap is rejected as not a gap: it was correctly rejected in rounds 2-4 and was not re-raised. The prior-round residual in agents fragment line 3 (`secs=` vs `final_ci_failed_on_head` logged before `fm_started`) stays accepted and is not re-flagged.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "fd3e69d46b36014990982451415a64f11ab24182933932e635e198dcef1e8838",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11605,
+    "run_id": "50733633896",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "github-actions[bot]",
+    "run_attempt": 1,
+    "run_id": "50733633896",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261221055249_b74147cae6",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11605,
+    "run_id": "50733633896"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-21T05:52:49Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
