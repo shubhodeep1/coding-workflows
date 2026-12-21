@@ -2334,6 +2334,21 @@ def test_backstop_reroutes_a_run_stuck_on_its_droplet_label():
 	post.assert_called_once_with(HELPER.SOURCE_REPO, 500)
 
 
+def test_backstop_counts_the_runs_4gb_droplet_label():
+	"""Jobs routed to the run's -4gb label are rerouted and re-run like full-size ones."""
+	small = {**_droplet_job(), "labels": ["do-runner-ci-500-4gb"]}
+	lines, reads, cancel, post = _backstop(active=[_final_run()], jobs={500: [small]})
+	assert lines == ["CI_SELF_HOSTED_BACKSTOP run=500 outcome=rerouted reason=queue_timeout queued_jobs=1"]
+	run = _final_run(status="completed", conclusion="cancelled", age_minutes=40)
+	unserved = {**_droplet_job(status="completed", conclusion="cancelled"), "labels": ["do-runner-ci-500-4gb"]}
+	lines, reads, cancel, post = _backstop(completed=[run], jobs={500: [unserved]})
+	assert lines == ["CI_SELF_HOSTED_BACKSTOP run=500 outcome=rerun_sent reason=cancelled_unserved"]
+	# Another run's label or an unknown suffix is not this run's droplet route.
+	for label in ("do-runner-ci-501-4gb", "do-runner-ci-500-2gb"):
+		lines, reads, cancel, post = _backstop(active=[_final_run()], jobs={500: [{**_droplet_job(), "labels": [label]}]})
+		assert lines == [] and not cancel.called
+
+
 def test_backstop_skips_young_hosted_or_other_repo_runs():
 	lines, reads, cancel, post = _backstop(active=[_final_run(age_minutes=10)], jobs={500: [_droplet_job(age_minutes=10)]})
 	assert lines == [] and reads.call_count == 0 and not cancel.called
