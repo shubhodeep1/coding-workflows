@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"The fix must remove the cause and ship a regression test that reproduces the failing condition: it fails on the reported head and passes with the fix. Record in the PR that you ran it both ways.\" (linked issue #11632, Fix constraints)\n  expected_change_site: PR description Acceptance table (red-on-base and green-with-fix record for tests/test_review_conflict_resolve_provenance_park.py::test_combined_unverified_gate_logs_prior_reason_and_count and ::test_prior_line_is_logged_before_the_retry_or_park_branch, plus both suites)\n  confidence=[5]\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: All four Acceptance table rows read \"not run\", so the PR records no run on base and no run with the fix. The tests are red-on-base by construction, because base has no RESOLVER_PROVENANCE_COMBINED_PRIOR echo in scripts/review_conflict_resolve.sh. This is a record-keeping gap. The Dockerfile/jinja2 root-cause half is deferred explicitly and is not counted as a gap. Severity disagreement: opus-5_5 said NIT, luna and glm-5_3-flash said MAJOR; the highest is MAJOR.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\nTASK_GAP\nRequirement: \"The fix must remove the cause and ship a regression test that reproduces the failing condition: it fails on the reported head and passes with the fix. Record in the PR that you ran it both ways.\" (linked issue #11632, Fix constraints)\nExpected change site: The PR body's Acceptance table, which lists the red-on-base tests tests/test_review_conflict_resolve_provenance_park.py::test_combined_unverified_gate_logs_prior_reason_and_count and ::test_prior_line_is_logged_before_the_retry_or_park_branch.\nEvidence of absence: All four acceptance rows read \"not run\", so the PR does not yet record a run on base and a run with the fix. The tests are red-on-base by construction. The table says a pipeline gate fills in the status, so this is a record-keeping gap rather than a code gap. The root-cause half (python3-jinja2 in scripts/review_sandbox/Dockerfile and scripts/codex_isolated_exec.sh) is deferred explicitly and is not counted as a gap.\nSEVERITY: NIT\nISSUE_CONFIDENCE: 2\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\nTASK_GAP\nRequirement: \"Ship a regression test that reproduces the failing condition: it fails on the reported head and passes with the fix. Record in the PR that you ran it both ways.\"\nExpected change site: PR acceptance record and verification of `tests/test_review_conflict_resolve_provenance_park.py`.\nEvidence of absence: The PR description's acceptance table marks both targeted tests and both test suites \"not run,\" so it does not record the required verification.\nSEVERITY: MAJOR\nISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\nTASK_GAP\nRequirement: \"The fix must remove the cause and ship a regression test that reproduces the failing condition: it fails on the reported head and passes with the fix. Record in the PR that you ran it both ways.\" (linked issue #11632, Fix constraints)\nExpected change site: the PR description's Acceptance table (currently all four rows read \"not run\"), covering `tests/test_review_conflict_resolve_provenance_park.py::test_combined_unverified_gate_logs_prior_reason_and_count` and `::test_prior_line_is_logged_before_the_retry_or_park_branch`, plus both suites listed there.\nEvidence of absence: Every row of the acceptance table is \"not run\", so the PR nowhere records the required both-ways verification. The tests do have the red-on-base property, but the PR never states that it was observed. The Dockerfile/jinja2 scope deferral is honored and is not a gap.\nSEVERITY: MAJOR\nISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "ebcb7d37893f384feeb692b8840e6a34708959b62686628eb64a1cfc9550a972",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11634,
+    "run_id": "50782972919",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50782972919",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261221110018_1fbadbb79e",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11634,
+    "run_id": "50782972919"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-21T11:00:18Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
