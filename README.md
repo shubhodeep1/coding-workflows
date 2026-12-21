@@ -6041,10 +6041,13 @@ does not cancel them.
 
 **coding-workflows' own final CI (issue #11421).** Owner decision Q152 A
 supersedes D15 (Q24 C) of the plan for `ci.yml`'s read-only test jobs only.
-Owner decision Q154 B limits it to final CI: only a `workflow_dispatch` run
-whose `self_hosted` input is `true` is routed. `_pr_ensure_final_ci` passes
-that input only for a same-repository PR head. Push, schedule and canary runs
-stay GitHub-hosted.
+Owner decision Q154 B limits `CI_SELF_HOSTED_ENABLED` to final CI: only a
+`workflow_dispatch` run whose `self_hosted` input is `true` is routed.
+`_pr_ensure_final_ci` passes that input only for a same-repository PR head.
+Push, schedule and canary runs stay GitHub-hosted. The Routing, Validation
+and Admission bullets below describe final CI; two separate variables widen
+the route to CI quick and the review agent (see "CI quick and the review
+agent" below).
 
 - **Routing.** While the repository variable `CI_SELF_HOSTED_ENABLED` is
   `true`, the 11 read-only test jobs of such a run ask for the per-run label
@@ -6054,12 +6057,13 @@ stay GitHub-hosted.
 - **Validation.** With `RUNNER_SCALER_CI_REPO` set, the scaler checks each run
   before it creates a droplet: one run read and one PR read, cached. The run
   must be a `ci.yml` final-CI dispatch at attempt 1 whose label names the run
-  itself. Its PR must be open, with a head branch in this repository that
+  itself (quick and review runs: see "CI quick and the review agent"). Its PR must be open, with a head branch in this repository that
   matches the run's.
 - **Admission.** The scaler admits a run only while the breaker is closed, the
   droplet list succeeded and the CI cap has room for the run's later waves:
   each admitted run reserves 44 droplets (clamped to the CI cap), so at the
-  default cap of 90 two runs fit and a third is rerouted at admission.
+  default cap of 90 two runs fit and a third is rerouted at admission. The
+  scaler that admits quick and review runs reserves one droplet for each.
 - **Fallback.** A run that is not admitted, or whose job waits
   `RUNNER_SCALER_CI_QUEUE_FALLBACK_MINUTES` with no droplet booting for it, is
   cancelled. Once the run completes, its failed jobs are re-run on
