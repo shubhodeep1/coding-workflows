@@ -44,7 +44,9 @@ Subcommands
 
 Environment (each has a default here, §8): ``PREPUSH_TEST_GATE_TIMEOUT_MINUTES``
 (15), ``PREPUSH_TEST_GATE_SHARDS`` (4), ``PREPUSH_TEST_GATE_LARGE_FILE_TESTS``
-(50), ``CLAUDE_PREPUSH_TEST_GATE`` (unset = on, ``off`` disables the hook).
+(50), ``CLAUDE_PREPUSH_TEST_GATE`` (unset = on, ``off`` disables the hook),
+``PREPUSH_TEST_GATE_WALL_END_EPOCH`` (unset = the hard end is derived from the
+budget; the container wrapper sets its wall's epoch second, issue #11635).
 The module makes no GitHub API call and never writes into the repository or
 its ``.git``. Log prefix: ``PREPUSH_TEST_GATE``.
 """
@@ -88,6 +90,20 @@ DEFAULT_TIMEOUT_MINUTES = 15
 DEFAULT_SHARDS = 4
 DEFAULT_LARGE_FILE_TESTS = 50
 BASELINE_MIN_SECS = 90
+# Hard end (issue #11635): every deadline is capped so result.json is written
+# before the container wrapper's `timeout` fires. The wrapper
+# (scripts/prepush_test_gate_run.sh, which consumers do not receive) sets its
+# wall to `timeout_minutes * 60 + 120` and passes the wall's epoch second in
+# WALL_END_ENV; WRAPPER_GRACE_SECS mirrors that `+ 120` for runs without it.
+WALL_END_ENV = "PREPUSH_TEST_GATE_WALL_END_EPOCH"
+WRAPPER_GRACE_SECS = 120
+# Kept back from the wall to finish classification, assertion_diff, the JSON
+# and summary writes, interpreter exit and the `docker run --rm` teardown.
+RESULT_WRITE_MARGIN_SECS = 30
+# Bound on draining a killed unit's output: a descendant that left the
+# process group (setsid) can hold the pipe open forever.
+KILL_DRAIN_SECS = 5
+_WALL_END_RE = re.compile(r"^[0-9]{1,12}$")
 SKIP_DIRS = frozenset({".git", "node_modules", "__pycache__", ".venv", "venv", ".tox", ".mypy_cache", ".pytest_cache"})
 CI_WORKFLOW = ".github/workflows/ci.yml"
 # Inverse of scripts/workflow_failure_heal.py HEAL_SCOPE_GUARD_TEST_SUBJECTS for
@@ -771,7 +787,21 @@ def _run_one(argv: list[str], cwd: Path, deadline: float) -> dict:
 			os.killpg(proc.pid, signal.SIGKILL)
 		except OSError:
 			pass
-		output, _ = proc.communicate()
+		try:
+			output, _ = proc.communicate(timeout=KILL_DRAIN_SECS)
+		except subprocess.TimeoutExpired:
+			# A descendant outside the killed group still holds the pipe; stop
+			# draining so the gate can still write result.json (issue #11635).
+			try:
+				if proc.stdout is not None:
+					proc.stdout.close()
+			except OSError:
+				pass
+			try:
+				proc.wait(timeout=KILL_DRAIN_SECS)
+			except subprocess.TimeoutExpired:
+				pass
+			output = b""
 		return {"status": "timeout", "rc": None, "tail": output[-TAIL_BYTES:].decode("utf-8", "replace"),
 			"truncated": len(output) > TAIL_BYTES, "elapsed": round(time.monotonic() - start, 2),
 			"full_names": None, "full_unittest_names": None, "full_first_failure": None}
@@ -1128,6 +1158,10 @@ def classify_baseline(
 				continue
 			added = _new_static_findings(unit, repo, baseline, deadline)
 			if added is None:
+				if time.monotonic() >= deadline:
+					# The comparison was cut by the deadline (capped at the hard
+					# end, issue #11635): unverified, not caused by the change.
+					unit["baseline_status"] = "timeout"
 				continue
 			if not added:
 				inherited_ids.add(unit["id"])
@@ -1300,6 +1334,30 @@ def _baseline_target_statuses(
 	return out
 
 
+def _resolve_hard_end(timeout_minutes: int, budget_start: float) -> tuple[float, str]:
+	"""(monotonic hard end, source) every gate deadline is capped at (issue #11635).
+
+	The derived end is ``budget_start + timeout_minutes * 60 +
+	WRAPPER_GRACE_SECS - RESULT_WRITE_MARGIN_SECS``. When WALL_END_ENV holds an
+	epoch second (digits only, at most 12), the wall it names minus
+	RESULT_WRITE_MARGIN_SECS is used too and the earlier end wins (source
+	``wall_end``). Any other non-empty value is ignored with a warning; an
+	unset or empty value keeps the derived end (source ``budget``). A wall
+	that already passed is honoured: every unit then times out (unverified).
+	"""
+	derived = budget_start + timeout_minutes * 60 + WRAPPER_GRACE_SECS - RESULT_WRITE_MARGIN_SECS
+	raw = os.environ.get(WALL_END_ENV, "").strip()
+	if not raw:
+		return derived, "budget"
+	if not _WALL_END_RE.match(raw):
+		log(phase="deadline", outcome="warning", reason="wall_end_invalid")
+		return derived, "budget"
+	explicit = time.monotonic() + (int(raw) - time.time()) - RESULT_WRITE_MARGIN_SECS
+	if explicit < derived:
+		return explicit, "wall_end"
+	return derived, "budget"
+
+
 def run_gate(
 	repo: Path,
 	selection: dict,
@@ -1308,12 +1366,17 @@ def run_gate(
 	shards: int | None = None,
 	explicit_tests: list[str] | None = None,
 	expect_baseline_fail: list[str] | None = None,
+	*,
+	budget_start: float | None = None,
 ) -> dict:
 	repo = repo.resolve()
 	timeout_minutes = timeout_minutes or _int_env("PREPUSH_TEST_GATE_TIMEOUT_MINUTES", DEFAULT_TIMEOUT_MINUTES, 1, 360)
 	shards = shards or _int_env("PREPUSH_TEST_GATE_SHARDS", DEFAULT_SHARDS, 1, 64)
 	start = time.monotonic()
-	deadline = start + timeout_minutes * 60
+	# `budget_start` (main(): before selection) makes selection time count
+	# against the derived hard end; callers without it start the clock here.
+	hard_end, hard_end_source = _resolve_hard_end(timeout_minutes, budget_start if budget_start is not None else start)
+	deadline = min(start + timeout_minutes * 60, hard_end)
 	# Validated `run --tests-only` lines (tests_file_selection; absent otherwise).
 	listed_tests = selection.get("tests_file_targets")
 	acceptance_requested = explicit_tests is not None or expect_baseline_fail is not None or listed_tests is not None
@@ -1352,8 +1415,14 @@ def run_gate(
 	# run used the whole budget, so a late failure can still be confirmed as
 	# inherited (the container wrapper allows 120 s past the budget).
 	# One floored deadline shared with the done-check re-run below, so both
-	# baseline re-runs stay inside one BASELINE_MIN_SECS window.
-	baseline_deadline = max(deadline, time.monotonic() + BASELINE_MIN_SECS)
+	# baseline re-runs stay inside one BASELINE_MIN_SECS window. The floor is
+	# capped at the hard end (the wrapper's wall minus the result-write
+	# margin, issue #11635): a re-run cut there is baseline_timeout
+	# (unverified), and result.json is still written before the wall.
+	floored = max(deadline, time.monotonic() + BASELINE_MIN_SECS)
+	baseline_deadline = min(floored, hard_end)
+	log(phase="deadline", source=hard_end_source, budget_secs=timeout_minutes * 60,
+		hard_end_secs=round(hard_end - start, 1), baseline_capped="true" if floored > hard_end else "false")
 	pr_caused, inherited = classify_baseline(failed, baseline, baseline_deadline, shards, repo)
 	# A failure whose baseline re-run did not finish is unverified, not caused
 	# by the change: a slow test that fails on both trees would otherwise
@@ -2134,6 +2203,9 @@ def _add_inputs(parser: argparse.ArgumentParser) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
+	# Start of the run's budget (issue #11635): selection time counts against
+	# the hard end run_gate derives when the wrapper passes no wall end.
+	main_start = time.monotonic()
 	parser = argparse.ArgumentParser(prog="prepush_affected_tests.py", description=__doc__.splitlines()[0])
 	sub = parser.add_subparsers(dest="command", required=True)
 	select_parser = sub.add_parser("select")
@@ -2197,12 +2269,13 @@ def main(argv: list[str] | None = None) -> int:
 			target_lists[key] = lines or []
 	if target_lists:
 		result = run_gate(Path(args.repo_root), selection, baseline, timeout, shards,
-			explicit_tests=target_lists.get("tests_file", []), expect_baseline_fail=target_lists.get("expect_baseline_fail_file", []))
+			explicit_tests=target_lists.get("tests_file", []), expect_baseline_fail=target_lists.get("expect_baseline_fail_file", []),
+			budget_start=main_start)
 		result["unverified"] += [{"item": key, "reason": "tests_file_unreadable"} for key in unreadable]
 		if unreadable and result["status"] in ("pass", "skipped"):
 			result["status"] = "unverified"
 	else:
-		result = run_gate(Path(args.repo_root), selection, baseline, timeout, shards)
+		result = run_gate(Path(args.repo_root), selection, baseline, timeout, shards, budget_start=main_start)
 	text = json.dumps(result, indent=2)
 	if args.out:
 		Path(args.out).write_text(text + "\n", encoding="utf-8")
