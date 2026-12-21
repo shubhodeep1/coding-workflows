@@ -1379,6 +1379,9 @@ def test_origin_chain_walks_pull_request_sources() -> None:
 	assert guard.check_origin_chain(reissue, PIPELINE, fetch) == ("untrusted_origin", [80, 10])
 	fetch, _ = _fetcher(n80=_pr(PIPELINE, "NONE", "Fixes #10"), n10=("maintainer", "OWNER", "request"))
 	assert guard.check_origin_chain(reissue, PIPELINE, fetch) == ("ok", [80, 10])
+	# A colon with no space after it (`Fixes:#10`) is walked too, as the auto-close lint reads it.
+	fetch, _ = _fetcher(n80=_pr(PIPELINE, "NONE", "Fixes:#10"), n10=("outsider", "NONE", "request"))
+	assert guard.check_origin_chain(reissue, PIPELINE, fetch) == ("untrusted_origin", [80, 10])
 	# (e) Origin references and keyword references are unioned, not a fallback.
 	fetch, _ = _fetcher(n80=_pr(PIPELINE, "NONE", "Re-issued from #11\n\nCloses #10"),
 		n11=("maintainer", "OWNER", "trusted"), n10=("outsider", "NONE", "request"))

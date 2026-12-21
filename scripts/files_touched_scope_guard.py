@@ -232,7 +232,7 @@ ORIGIN_REASONS = ("untrusted_origin", "origin_unverified")
 # for every form that names one, so another repository fails closed and the
 # PR's own repository is walked instead of being skipped.
 ORIGIN_PR_REFERENCE_PATTERN = re.compile(
-	r"(?<![A-Za-z0-9_])(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|refs?)\s*:?\s+"
+	r"(?<![A-Za-z0-9_])(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|refs?)(?:\s*:\s*|\s+)"
 	r"(?:#|(?:https?://github\.com/)?([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)(?:/(?:issues|pull)/|#))"
 	r"([1-9][0-9]{0,9})\b",
 	re.IGNORECASE,
