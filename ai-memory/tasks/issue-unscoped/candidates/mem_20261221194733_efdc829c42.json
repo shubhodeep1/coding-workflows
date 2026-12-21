@@ -38,11 +38,11 @@
     "run_id": null
   },
   "sensitive": false,
-  "status": "candidate",
+  "status": "promoted",
   "summary": "Review and merge gating logic is split across review_autofix.yml and helper scripts (review_head_gate.sh, review_autofix_step_evaluate_gate.sh, pr_checks_lib.sh, review_enable_auto_merge.sh, review_merge_train.sh). Gating changes usually span several of them plus tests.",
   "timestamps": {
     "created_at": "2026-12-21T19:47:33Z",
-    "promoted_at": null,
+    "promoted_at": "2026-12-21T19:48:12Z",
     "superseded_at": null
   }
 }
