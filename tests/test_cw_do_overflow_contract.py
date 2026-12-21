@@ -42,6 +42,15 @@ EXCLUDED = {
 	"runner-env-gap-check.yml", "runner-image-rebake.yml", "runner-scaler-health-probe.yml",
 	"publish-sandbox-images.yml", "rollback-stable.yml",
 }
+# A routed job's timeout must leave room for boot inside the scaler's default 300-minute droplet lifetime.
+DROPLET_JOB_TIMEOUT_CAP = 285
+# Routed jobs whose cap (360 when unset) is longer; they need RUNNER_SCALER_MAX_LIFETIME_MINUTES >= 380
+# (agents.d/cw-internal-droplet-overflow.md). Do not add to this set without that scaler setting.
+LONG_ROUTED_JOBS = {
+	("test-and-mark-stable.yml", "e2e-smoke-test"), ("test-and-mark-stable.yml", "orphan-workflows-test"),
+	("promote-main-to-stable.yml", "cycle"), ("orchestrate_poll.yml", "poll"),
+	("review_autofix_sweep.yml", "sweep"), ("internal-cancel-on-pr-close.yml", "heal-pr-reconcile"),
+}
 
 
 def _jobs(path: Path) -> dict:
@@ -67,6 +76,9 @@ def test_every_other_job_carries_the_overflow_branch_before_its_fallback(path: P
 		head, _, fallback = runs_on.rpartition(BRANCH)
 		assert fallback.startswith(" || 'ubuntu-") and fallback.endswith("' }}"), (path.name, job_id, runs_on)
 		assert head == "${{ " or (head.startswith("${{ vars.PIPELINE_RUNS_ON == 'do-runner' && ") and head.endswith(" || ")), (path.name, job_id, runs_on)
+		# The scaler destroys a droplet older than RUNNER_SCALER_MAX_LIFETIME_MINUTES (300 by default, boot included).
+		if (path.name, job_id) not in LONG_ROUTED_JOBS:
+			assert int(job.get("timeout-minutes") or 360) <= DROPLET_JOB_TIMEOUT_CAP, (path.name, job_id, "timeout above the droplet lifetime")
 
 
 def test_copies_in_other_tests_match_the_contract() -> None:
