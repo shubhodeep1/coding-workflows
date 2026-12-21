@@ -37,6 +37,27 @@ from agents_doc import agents_text as _agents_text_with_fragments  # noqa: E402
 # until the workflow-level `timeout-minutes` kills it.
 POLLER_SUBPROCESS_TIMEOUT_SEC = 180.0
 
+# Issue #11614: `_run_poller(skip_idle_sweeps=True)` turns off the per-tick
+# sweeps that run outside the tracking project (standalone stall recovery,
+# pipeline watchdog, orphan fix-up close, staged-support latch release) and
+# the PAT-floor `gh api rate_limit` read in gh_poll_optional_step_gate. Each
+# is an existing poller switch whose production default is on (`true`, or
+# `1500` for the floor); nothing in scripts/ changes. UNBLOCK_JUDGE_ENABLED is
+# deliberately left out: needs_human_park_project also reads it on the
+# tracking-project terminal path, so turning it off would move terminal
+# failures off the production `unblock_judge_pending` handoff.
+# The values are set before env_overrides is applied (and replace any value
+# inherited from the runner's environment), so a test's
+# env_overrides still wins. Opt in only from tests that assert project-level
+# results; a test that reads a sweep's own log lines must not use it.
+_RUN_POLLER_IDLE_SWEEP_SKIP_ENV: tuple[tuple[str, str], ...] = (
+	("ENABLE_STANDALONE_STALL_RECOVERY", "false"),
+	("PIPELINE_WATCHDOG_ENABLED", "false"),
+	("ORPHAN_FIXUP_CLOSE_ENABLED", "false"),
+	("STAGED_SUPPORT_LATCH_AUTO_RELEASE_ENABLED", "false"),
+	("POLL_OPTIONAL_PAT_FLOOR", "0"),
+)
+
 _TEST_RUNNER_EVENT_PREFIX = "TEST_CASE_EVENT: "
 _TEST_RUNNER_HEARTBEAT_INTERVAL_SEC = 60.0
 _TEST_RUNNER_HEARTBEAT_THREAD_PREFIX = "orchestrate-test-heartbeat:"
@@ -580,6 +601,45 @@ def test_run_poller_subprocess_timeout_emits_stall_diagnostic():
 	assert "process tree:\n" in raised
 	tail_section = raised.split("stderr tail:\n", 1)[1].split("\nstdout:\n", 1)[0]
 	assert "started" in tail_section, raised[:2000]
+
+
+def test_poller_subprocess_timeout_stays_at_180_seconds():
+	# Issue #11614: slow poller tests are made faster, never given more time.
+	assert POLLER_SUBPROCESS_TIMEOUT_SEC == 180.0
+
+
+def test_run_poller_skip_idle_sweeps_uses_existing_poller_switches():
+	"""Issue #11614: every switch skip_idle_sweeps sets is one the poller (or
+	scripts/gh_helpers.sh) already reads with its production default, so a
+	rename fails here instead of silently bringing the sweep back."""
+	import inspect
+
+	production_defaults = {
+		"ENABLE_STANDALONE_STALL_RECOVERY": "true",
+		"PIPELINE_WATCHDOG_ENABLED": "true",
+		"ORPHAN_FIXUP_CLOSE_ENABLED": "true",
+		"STAGED_SUPPORT_LATCH_AUTO_RELEASE_ENABLED": "true",
+		"POLL_OPTIONAL_PAT_FLOOR": "1500",
+	}
+	skip_env = dict(_RUN_POLLER_IDLE_SWEEP_SKIP_ENV)
+	assert len(skip_env) == len(_RUN_POLLER_IDLE_SWEEP_SKIP_ENV), _RUN_POLLER_IDLE_SWEEP_SKIP_ENV
+	assert set(skip_env) == set(production_defaults), skip_env
+	script_text = POLLER_SCRIPT.read_text(encoding="utf-8") + (REPO_ROOT / "scripts" / "gh_helpers.sh").read_text(encoding="utf-8")
+	for var_name, skip_value in skip_env.items():
+		default_value = production_defaults[var_name]
+		assert "${" + var_name + ":-" + default_value + "}" in script_text, var_name
+		assert skip_value != default_value, var_name
+	# gh_poll_optional_step_gate returns early (no rate_limit read) on a 0 floor.
+	gate_body = (REPO_ROOT / "scripts" / "gh_helpers.sh").read_text(encoding="utf-8").split("gh_poll_optional_step_gate()\n{", 1)[1].split("\n}", 1)[0]
+	floor_zero_check = gate_body.index('if [ "${_gpg_floor}" -eq 0 ]; then\n\t\treturn 0')
+	assert floor_zero_check < gate_body.index("gh api rate_limit"), gate_body[:2000]
+	# No switch may also steer the tracking-project terminal handoff.
+	park_body = _extract_bash_function(POLLER_SCRIPT.read_text(encoding="utf-8"), "needs_human_park_project() {")
+	for var_name in skip_env:
+		assert var_name not in park_body, var_name
+	parameter = inspect.signature(_run_poller).parameters["skip_idle_sweeps"]
+	assert parameter.kind is inspect.Parameter.KEYWORD_ONLY
+	assert parameter.default is False
 
 
 def test_judge_reasoning_effort_uses_configured_value_without_downgrade():
@@ -1290,6 +1350,9 @@ def _run_poller(
 	# Extra sandbox files (repo-relative path -> text), written after the
 	# sandbox copy (#10064: docs/INVENTORY.md for the plan grant).
 	sandbox_extra_files: dict[str, str] | None = None,
+	# Issue #11614: skip the per-tick sweeps listed in
+	# _RUN_POLLER_IDLE_SWEEP_SKIP_ENV. Off by default.
+	skip_idle_sweeps: bool = False,
 ) -> dict:
 	tracking_num = 192
 	tracking_labels = tracking_labels or []
@@ -4598,6 +4661,11 @@ sys.exit(proc.returncode)
 			env["MOCK_CODEX_TOUCH_FILE"] = str(touch_path)
 		if mock_orch_state_v2_pack_mode:
 			env["MOCK_ORCH_STATE_V2_PACK_MODE"] = mock_orch_state_v2_pack_mode
+		if skip_idle_sweeps:
+			# Issue #11614: before env_overrides, so a test can still turn
+			# one of these sweeps back on.
+			for idle_sweep_var, idle_sweep_value in _RUN_POLLER_IDLE_SWEEP_SKIP_ENV:
+				env[idle_sweep_var] = idle_sweep_value
 		if env_overrides:
 			env.update({str(k): str(v) for k, v in env_overrides.items()})
 		# Judges launch Codex through scripts/codex_isolated_exec.sh; the
@@ -4657,6 +4725,11 @@ sys.exit(proc.returncode)
 		result["rb_judge_prompts"] = {
 			path.stem.removeprefix("rb_judge_prompt_"): path.read_text(encoding="utf-8")
 			for path in runtime_dir.glob("rb_judge_prompt_*.txt")
+		}
+		# Issue #11457: the stall judge prompts, keyed by issue number.
+		result["stall_judge_prompts"] = {
+			path.stem.removeprefix("stall_judge_prompt_"): path.read_text(encoding="utf-8")
+			for path in runtime_dir.glob("stall_judge_prompt_*.txt")
 		}
 		result["security_audit_capture"] = (
 			json.loads(security_audit_capture.read_text(encoding="utf-8"))
@@ -5011,6 +5084,7 @@ def test_security_pass_audit_input_rejection_is_not_reported_as_engine_outage() 
 			security_audit_stderr=_input_phase_audit_stderr(input_phase),
 			issue_labels={10: ["ai:merged"]},
 			existing_branches=["main", "orchestrator/project-192"],
+			skip_idle_sweeps=True,
 		)
 
 		combined_log = result["stdout"] + result["stderr"]
@@ -5840,6 +5914,7 @@ def test_security_pass_evil_sync_merge_after_clean_pass_reaudits() -> None:
 		issue_labels={10: ["ai:merged"]},
 		existing_branches=["main", "orchestrator/project-192"],
 		mock_security_pass_sync_merge="evil",
+		skip_idle_sweeps=True,
 	)
 
 	merge_head = result["sandbox_sha_aliases"]["__integration_head__"]
@@ -9252,6 +9327,7 @@ def test_security_pass_exhaustion_judge_kill_switch_and_round_cap_keep_terminal_
 		security_audit_payload=_security_audit_findings_payload([_security_pass_test_finding()]),
 		issue_labels={10: ["ai:merged"]},
 		existing_branches=["main", "orchestrator/project-192"],
+		skip_idle_sweeps=True,
 		env_overrides={
 			"MOCK_SECURITY_PASS_JUDGE_JSON": verdict,
 			"SECURITY_PASS_EXHAUSTION_JUDGE_ENABLED": "false",
@@ -9270,6 +9346,7 @@ def test_security_pass_exhaustion_judge_kill_switch_and_round_cap_keep_terminal_
 		security_audit_payload=_security_audit_findings_payload([_security_pass_test_finding()]),
 		issue_labels={10: ["ai:merged"]},
 		existing_branches=["main", "orchestrator/project-192"],
+		skip_idle_sweeps=True,
 		env_overrides={
 			"MOCK_SECURITY_PASS_JUDGE_JSON": verdict,
 			"MAX_SECURITY_PASS_JUDGE_ROUNDS": "2",
@@ -9287,6 +9364,7 @@ def test_security_pass_exhaustion_judge_kill_switch_and_round_cap_keep_terminal_
 		security_audit_payload=_security_audit_findings_payload([_security_pass_test_finding()]),
 		issue_labels={10: ["ai:merged"]},
 		existing_branches=["main", "orchestrator/project-192"],
+		skip_idle_sweeps=True,
 		env_overrides={"MOCK_SECURITY_PASS_JUDGE_JSON": verdict},
 	)
 	assert unbounded["latest_state"]["status"] == "complete"
@@ -12442,6 +12520,7 @@ def test_complete_verdict_keeps_open_when_validation_disabled():
 		issue_labels={10: ["ai:merged"]},
 		prs=prs,
 		existing_branches=["main", "orchestrator/project-192"],
+		skip_idle_sweeps=True,
 	)
 	assert result["latest_state"]["status"] == "complete"
 	assert result["tracking_closed"] is False
@@ -15651,6 +15730,7 @@ def test_mark_validation_complete_records_last_passed_sha():
 		existing_branches=["main", "orchestrator/project-192"],
 		compare_ahead_by=5,
 		branch_ref_shas={"orchestrator/project-192": validated_sha},
+		skip_idle_sweeps=True,
 	)
 	assert result.get("mock_validation_history_append_calls", 0) == 1
 	assert result["latest_state"]["validation_last_passed_sha"] == validated_sha
@@ -40734,6 +40814,163 @@ def test_judge_skip_not_planned_disabled_keeps_prompt_and_findings():
 	filed = _judge_skip_not_planned_filed_ids(result)
 	assert {"redeliver-5a", "redeliver-5b", "fixup-unrelated"} <= filed, filed
 
+
+# ---------------------------------------------------------------------------
+# Issue #11457: a stall retrigger_review re-arms one review past the review
+# gate's terminal same-head skip, and the stall judge sees the real
+# `ai-review/head-gate` commit status (the `review / gate` check run succeeds
+# even when the gate skips).
+# ---------------------------------------------------------------------------
+
+_SRR_SHA = "ab" * 20
+
+
+def _srr_head_gate_status(state: str) -> dict:
+	# Posted by the harness's trusted pipeline login (the mock /user login).
+	return {"id": 7, "context": "ai-review/head-gate", "state": state, "created_at": _opr_iso(2),
+		"url": f"https://api.github.com/repos/o/r/statuses/{_OPR_SHA}", "creator": {"login": "github-actions[bot]"}}
+
+
+def _srr_judge_run(statuses: list | None, **kwargs) -> dict:
+	judge = {"action": "escalate_human", "justification": "dead PR", "target_pr": None, "head_ref": None}
+	return _opr_run(_opr_state(count=2), gate="success", updated_hours_ago=48, mock_stall_judge_json=judge,
+		statuses=statuses, **kwargs)
+
+
+def test_stall_judge_diagnostics_carry_pending_head_gate_status_and_rule():
+	result = _srr_judge_run([_srr_head_gate_status("success") | {"id": 6, "created_at": _opr_iso(5)}, _srr_head_gate_status("pending")])
+	bodies = _opr_judge_bodies(result)
+	assert bodies, result["stdout"][-4000:]
+	assert '"gate_state":"success"' in bodies[-1]
+	assert '"head_gate_status":"pending"' in bodies[-1]
+	prompt = result["stall_judge_prompts"]["10"]
+	assert "=== HEAD GATE RULE ===" in prompt
+	assert (
+		"linked_pr.head_gate_status is pending: the ai-review/head-gate commit status for this head is not success, "
+		"so no review verdict exists for it. Do not choose attempt_merge and do not call the PR green or mergeable; "
+		"choose retrigger_review."
+	) in prompt
+	assert prompt.index("=== HEAD GATE RULE ===") < prompt.index("=== STALL DIAGNOSTICS JSON ===")
+
+
+def test_stall_judge_prompt_unchanged_for_success_or_absent_head_gate_status():
+	for statuses, expected in (([_srr_head_gate_status("success")], "success"), ([], "absent")):
+		result = _srr_judge_run(statuses)
+		bodies = _opr_judge_bodies(result)
+		assert bodies, result["stdout"][-4000:]
+		assert f'"head_gate_status":"{expected}"' in bodies[-1]
+		assert "HEAD GATE RULE" not in result["stall_judge_prompts"]["10"]
+
+
+def test_stall_judge_head_gate_status_absent_when_switch_off():
+	result = _srr_judge_run([_srr_head_gate_status("pending")], env={"STALL_OPEN_PR_PROGRESS_CHECK_ENABLED": "false"})
+	bodies = _opr_judge_bodies(result)
+	assert bodies, result["stdout"][-4000:]
+	assert '"head_gate_status"' not in bodies[-1]
+	assert "HEAD GATE RULE" not in result["stall_judge_prompts"]["10"]
+
+
+def test_stall_judge_head_gate_status_ignores_other_creators():
+	# A newer `success` from another creator must not hide the pipeline's
+	# pending head-gate status (only the trusted login counts).
+	foreign = _srr_head_gate_status("success") | {"id": 8, "created_at": _opr_iso(1), "creator": {"login": "mallory"}}
+	result = _srr_judge_run([_srr_head_gate_status("pending"), foreign])
+	bodies = _opr_judge_bodies(result)
+	assert bodies, result["stdout"][-4000:]
+	assert '"head_gate_status":"pending"' in bodies[-1]
+	assert "=== HEAD GATE RULE ===" in result["stall_judge_prompts"]["10"]
+	# Only foreign statuses: none of the pipeline's own, so absent.
+	result = _srr_judge_run([foreign])
+	bodies = _opr_judge_bodies(result)
+	assert bodies, result["stdout"][-4000:]
+	assert '"head_gate_status":"absent"' in bodies[-1]
+
+
+def test_stall_judge_head_gate_status_unresolved_login_ignores_unverified_success():
+	# When the pipeline login cannot be resolved (the poller then skips stall
+	# recovery anyway, so this is a contract check), a foreign `success` must
+	# not hide the pipeline's own pending: only pending/failure/error from an
+	# unverified creator count.
+	text = POLLER_SCRIPT.read_text(encoding="utf-8")
+	block = text[text.index('local _sop_head_gate="" _sop_head_gate_login="${UNBLOCK_TRUSTED_LOGIN:-}"'):]
+	block = block[:block.index("esac")]
+	assert 'if $login == "" then (.state != "success")' in block
+	assert '$login == "" or' not in block
+
+
+def test_stall_judge_head_gate_status_creator_match_ignores_case():
+	# scripts/review_head_gate.sh compares the head-gate creator without case.
+	upper = _srr_head_gate_status("pending") | {"creator": {"login": "GitHub-Actions[bot]"}}
+	result = _srr_judge_run([upper])
+	bodies = _opr_judge_bodies(result)
+	assert bodies, result["stdout"][-4000:]
+	assert '"head_gate_status":"pending"' in bodies[-1]
+
+
+def test_stall_open_pr_progress_head_gate_status_contract():
+	text = POLLER_SCRIPT.read_text(encoding="utf-8")
+	assert 'local _sop_want_head_gate="${4:-false}"' in text
+	assert '_stall_open_pr_progress_state "${issue_num}" "${linked_pr_json}" "${_sj_open_pr_cache}" true' in text
+	# The sub-case 3 caller does not ask for it, so its cost is unchanged.
+	assert '_stall_open_pr_progress_state "${issue_num}" "${_opr_json}" "${_lpr_cache_entry}"\n' in text
+	assert '&& _sop_statuses_read="true" \\' in text
+	assert "op=head_gate_status_read outcome=read_failed" in text
+
+
+def test_retrigger_review_posts_rearm_marker_before_dispatch():
+	state, prs = _retrigger_review_pr_state(97, "claude/retrigger-review-rearm")
+	prs[0]["headSha"] = _SRR_SHA
+	result = _run_poller(
+		state=state, enable_validation="false", max_validate_cycles="3",
+		issue_labels={10: ["ai:done"]}, issue_linked_prs={10: 97}, prs=prs,
+		mock_git_push_success=True,
+	)
+	assert any(d.get("pr_number") == 97 for d in result.get("review_dispatches", [])), result["stdout"][-4000:]
+	assert f"STALL_RETRIGGER_REVIEW_REARM issue=10 pr=97 head={_SRR_SHA} outcome=posted reason=none" in result["stdout"], result["stdout"][-4000:]
+	marker = f"<!-- ai:stall-retrigger-review:v1 pr=97 head={_SRR_SHA} -->"
+	pr_comments = [str(c.get("body", "")) for c in result["issues"].get("97", {}).get("comments", [])]
+	assert any(body.rstrip().endswith(marker) for body in pr_comments), pr_comments
+	assert result["stdout"].index("STALL_RETRIGGER_REVIEW_REARM") < result["stdout"].index(
+		"Issue #10 PR #97 dispatched the review workflow instead of pushing an empty commit.")
+
+
+def test_retrigger_review_rearm_marker_skips_invalid_head_and_unknown_mergeable():
+	state, prs = _retrigger_review_pr_state(98, "claude/retrigger-review-rearm-badsha")
+	result = _run_poller(
+		state=state, enable_validation="false", max_validate_cycles="3",
+		issue_labels={10: ["ai:done"]}, issue_linked_prs={10: 98}, prs=prs,
+		mock_git_push_success=True,
+	)
+	assert "STALL_RETRIGGER_REVIEW_REARM issue=10 pr=98 head=none outcome=skipped reason=head_sha_invalid" in result["stdout"], result["stdout"][-4000:]
+	assert "ai:stall-retrigger-review:v1" not in json.dumps(result["issues"].get("98", {}))
+
+	state, prs = _retrigger_review_pr_state(99, "claude/retrigger-review-rearm-unknown")
+	prs[0]["headSha"] = _SRR_SHA
+	prs[0]["mergeable"] = None
+	prs[0]["mergeable_state"] = "unknown"
+	result = _run_poller(
+		state=state, enable_validation="false", max_validate_cycles="3",
+		issue_labels={10: ["ai:done"]}, issue_linked_prs={10: 99}, prs=prs,
+		mock_git_push_success=True,
+	)
+	assert "outcome=posted" not in "\n".join(l for l in result["stdout"].splitlines() if "STALL_RETRIGGER_REVIEW_REARM" in l)
+	assert "ai:stall-retrigger-review:v1" not in json.dumps(result["issues"].get("99", {}))
+
+
+def test_retrigger_review_rearm_marker_contract():
+	text = POLLER_SCRIPT.read_text(encoding="utf-8")
+	assert text.count('_stall_retrigger_review_rearm_marker "${issue_num}" "${pr_num}" "${_rtr_head_sha}" "${_rtr_mergeable}"') == 2
+	helper = text[text.index("_stall_retrigger_review_rearm_marker()"):]
+	helper = helper[:helper.index("\n}\n")]
+	assert '<!-- ai:stall-retrigger-review:v1 pr=${_srrm_pr} head=${_srrm_head} -->"' in helper
+	assert 'post_issue_comment_json "${_srrm_pr}" "${_srrm_body}"' in helper
+	assert "outcome=post_failed reason=none" in helper
+	# The standalone retrigger_review arm posts the marker too, from the PR
+	# payload it already read, just before its dispatch.
+	std_call = '_stall_retrigger_review_rearm_marker "${issue_num}" "${pr_num}" "${head_sha}" "${_std_rtr_rearm_mergeable}"\n'
+	assert text.count(std_call) == 1
+	std_tail = text[text.index(std_call) + len(std_call):]
+	assert std_tail.lstrip().startswith('_dispatch_review_for_conflicts "${pr_num}" "${head_ref}" || _std_rtr_dispatch_rc=$?')
 
 
 # ---------------------------------------------------------------------------
