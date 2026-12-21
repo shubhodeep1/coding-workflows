@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: Where should the `/ci-overflow` handler from `hotfix/runner-scaler-live` (commits 9579bfe and fd3b652) be ported into `tools/runner_scaler/` on main?\nChoices:\nA) Leave it to the scaler sync PR #11583. This issue fixes only gap 1 (staging `final_ci_overflow.sh` on the three paths) and gap 3 (passing the `CI_OVERFLOW_MINUTES` repository variable to every step that reaches the helper, default `'15'`). The PR body notes that gap 2 is tracked by #11583. (RECOMMENDED)\nB) Port it in this PR as well. Cherry-pick the handler, its non-matrix queued-wait measurement and its tests from `hotfix/runner-scaler-live` into `tools/runner_scaler/` on main, with a response shape that matches what `scripts/final_ci_overflow.sh:32-36` parses (numeric `hosted_oldest_queued_seconds` and `age_seconds`), plus gaps 1 and 3. **Note:** this needs the hotfix branch to be fetchable at implement time, and it may conflict with #11583 if that PR is still open.\nC) Port it here only if #11583 is closed without merging; otherwise do A.",
+  "fingerprint": "2e6491c4257b7f726e588e95b002e57d91314d11bb234b4898a61762e0aaabe0",
+  "lineage": {
+    "issue_number": 11616,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "50706323266",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50706323266",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261221012407_41bbf0ef0a",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11616,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "50706323266"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #11616 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-21T01:24:07Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
