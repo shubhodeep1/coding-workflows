@@ -90,7 +90,11 @@ BOOT_REPORT_TOKEN_RE = re.compile(r"^[0-9a-f]{64}$")
 BOOT_REPORT_RESULTS = ("boot_failed", "runner_exited")
 BOOT_REPORT_REASON_RE = re.compile(r"^[a-z0-9_]{1,64}$")
 JOB_LOG_TAIL_CHARS = 4000
-JOB_RESOURCE_KEYS = ("job", "secs", "samples", "mem_start_mb", "mem_peak_mb", "cpu_avg_cores", "cpu_p95_cores", "nproc", "disk_used_gb")
+JOB_RESOURCE_KEYS = ("job", "secs", "samples", "mem_start_mb", "mem_peak_mb", "cpu_avg_cores", "cpu_p95_cores", "nproc", "disk_used_gb", "mem_total_mb", "oom_kills")
+# A ci.yml job id, as the job name runner-boot.sh reports starts (a matrix
+# job's " (N)" suffix becomes "__N_"); only such a name enters the 8 GB list.
+CI_JOB_ID_RE = re.compile(r"^([a-z0-9][a-z0-9-]{0,59})(?:__.*)?$")
+CI_8GB_LIST_MAX = 30
 JOB_LOG_TAIL_PART_CHARS = 190
 MAX_BOOT_REPORTS = 200
 MAX_USER_DATA_BYTES = 64 * 1024
@@ -381,6 +385,9 @@ class Scaler:
 		# The overflow variable's value as last written or read (None: unknown,
 		# read once before the first write).
 		self.ci_overflow_on: bool | None = None
+		# Job ids a 4 GB CI droplet ran out of memory on, waiting for the next
+		# pass to add them to the 8 GB list variable (config.ci_8gb_jobs_variable).
+		self.ci_8gb_pending: set[str] = set()
 		self.idle_stall_at: dict[str, float] = {}
 		# Size key ("4gb" or "") of each queued CI job's label.
 		self.ci_job_size: dict[int, str] = {}
@@ -557,6 +564,7 @@ class Scaler:
 			# job_resources_report), logged for per-job droplet sizing.
 			fields = {key: value for key, _, value in (item.partition("=") for item in diag.split()) if key in JOB_RESOURCE_KEYS}
 			self.log("job_resources", droplet=droplet, **fields)
+			self._ci_note_oom(droplet, fields)
 		if reason == "job_log_unuploaded":
 			# The only copy of a cancelled job's last output and process snapshot
 			# (runner-boot.sh): log all of it, in parts the log's 200-character
@@ -764,6 +772,7 @@ class Scaler:
 				now, summary, alive_names, name_repo, runner_seen, runners_by_repo.get(self.ci_repo),
 				allowed_left, len(alive_names) + summary["created"] - created_before,
 			)
+			self._ci_apply_8gb_escalations()
 		self.last_pass_completed = self.clock()
 		return summary
 
@@ -1612,6 +1621,57 @@ class Scaler:
 				for job_id, first in jobs.items():
 					if job_id not in self.started:
 						self.ci_queued.setdefault(run_id, {}).setdefault(job_id, first)
+
+	def _ci_note_oom(self, droplet: str, fields: dict[str, str]) -> None:
+		"""A 4 GB CI droplet whose job the kernel OOM-killed in: queue the job id for 8 GB."""
+		if not self.config.ci_8gb_jobs_variable or self._ci_droplet_run(droplet) is None or self._ci_droplet_size(droplet) != CI_SMALL_SIZE_KEY:
+			return
+		kills = fields.get("oom_kills", "0")
+		if not kills.isdigit() or int(kills) == 0:
+			return
+		match = CI_JOB_ID_RE.match(fields.get("job", ""))
+		if not match:
+			self.log("ci_4gb_oom", droplet=droplet, job=fields.get("job", "")[:80] or None, oom_kills=int(kills), escalated=0)
+			return
+		with self._lock:
+			self.ci_8gb_pending.add(match.group(1))
+		self.log("ci_4gb_oom", droplet=droplet, job=match.group(1), oom_kills=int(kills), mem_peak_mb=fields.get("mem_peak_mb"), escalated=1)
+
+	def _ci_apply_8gb_escalations(self) -> None:
+		"""Add the OOM-killed 4 GB job ids to the CI repository's 8 GB list variable.
+
+		ci.yml's 4 GB jobs ask for the full-size label while their id is in it.
+		One read and one write per pass with new ids; a failure keeps them for the next pass.
+		"""
+		name = self.config.ci_8gb_jobs_variable
+		with self._lock:
+			pending = set(self.ci_8gb_pending)
+		if not pending or not name or not self.ci_repo:
+			return
+		if self.config.dry_run:
+			self.log("dry_run", action="ci_8gb_jobs", jobs=",".join(sorted(pending)))
+			with self._lock:
+				self.ci_8gb_pending -= pending
+			return
+		try:
+			current = self.github.get_variable(self.ci_repo, name)
+		except ApiError as exc:
+			if exc.status != 404:
+				self.log("ci_8gb_jobs_variable_failed", action="read", status=exc.status)
+				return
+			current = ""
+		listed = [item for item in (part.strip() for part in current.split(",")) if item]
+		added = sorted(pending - set(listed))
+		if added:
+			value = ",".join((listed + added)[-CI_8GB_LIST_MAX:])
+			try:
+				self.github.set_variable(self.ci_repo, name, value)
+			except ApiError as exc:
+				self.log("ci_8gb_jobs_variable_failed", action="write", status=exc.status)
+				return
+			self.log("ci_8gb_jobs", added=",".join(added), value=value)
+		with self._lock:
+			self.ci_8gb_pending -= pending
 
 	def _ci_update_overflow(self, hosted_wait: int) -> None:
 		"""Keep the CI repository's overflow variable in step with the hosted backlog.

@@ -1615,3 +1615,50 @@ def test_the_ci_4gb_label_names_its_run_and_size() -> None:
 	from runner_scaler.config import from_env
 
 	assert from_env({}).ci_small_droplet_size == "s-2vcpu-4gb"
+
+
+def _job_resources(h: Harness, name: str, diag: str) -> None:
+	assert h.scaler.handle_boot_report(name, boot_report_token("s", name), {"result": "runner_exited", "reason": "job_resources", "exit_code": 1, "diag": diag}) == (202, "recorded")
+
+
+def test_an_oom_kill_on_a_4gb_ci_droplet_moves_that_job_to_the_8gb_list() -> None:
+	h = _ci_harness(public_url=PUBLIC_URL)
+	h.github.variables["CW_CI_8GB_JOBS"] = "tests-sync-quick"
+	small = "do-runner-ci-900-4gb-00000001"
+	_job_resources(h, small, "job=tests-system-python__3_ secs=600 mem_peak_mb=3790 mem_total_mb=3910 oom_kills=2")
+	assert h.outcomes("ci_4gb_oom")[0]["job"] == "tests-system-python"
+	h.scaler.reconcile()
+	assert h.github.variables["CW_CI_8GB_JOBS"] == "tests-sync-quick,tests-system-python"
+	assert h.outcomes("ci_8gb_jobs") == [{"added": "tests-system-python", "value": "tests-sync-quick,tests-system-python"}]
+	# Once listed, a second OOM report writes nothing more.
+	_job_resources(h, small, "job=tests-system-python__4_ oom_kills=1")
+	writes = len([call for call in h.github.calls if call[0] == "set_variable"])
+	h.scaler.reconcile()
+	assert len([call for call in h.github.calls if call[0] == "set_variable"]) == writes
+
+
+def test_no_oom_kill_or_a_full_size_droplet_changes_no_list() -> None:
+	h = _ci_harness(public_url=PUBLIC_URL)
+	_job_resources(h, "do-runner-ci-900-4gb-00000001", "job=tests-system-python__3_ mem_peak_mb=2000 oom_kills=0")
+	_job_resources(h, "do-runner-ci-900-00000002", "job=static-checks mem_peak_mb=7800 oom_kills=3")
+	_job_resources(h, "do-runner-digital-pa-00000003", "job=poll oom_kills=3")
+	h.scaler.reconcile()
+	assert "CW_CI_8GB_JOBS" not in h.github.variables and not h.outcomes("ci_4gb_oom")
+
+
+def test_a_failed_8gb_list_write_is_retried_next_pass() -> None:
+	h = _ci_harness(public_url=PUBLIC_URL)
+	_job_resources(h, "do-runner-ci-900-4gb-00000001", "job=tests-sync-quick oom_kills=1")
+	h.github.fail["set_variable"] = ApiError(403, "forbidden")
+	h.scaler.reconcile()
+	assert h.outcomes("ci_8gb_jobs_variable_failed")[-1] == {"action": "write", "status": 403}
+	del h.github.fail["set_variable"]
+	h.scaler.reconcile()
+	assert h.github.variables["CW_CI_8GB_JOBS"] == "tests-sync-quick"
+
+
+def test_the_8gb_list_variable_can_be_turned_off() -> None:
+	from runner_scaler.config import from_env
+
+	assert from_env({}).ci_8gb_jobs_variable == "CW_CI_8GB_JOBS"
+	assert from_env({"RUNNER_SCALER_CI_8GB_JOBS_VARIABLE": "off"}).ci_8gb_jobs_variable == ""
