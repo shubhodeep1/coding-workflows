@@ -1,0 +1,21 @@
+{
+  "discovered_at": "2026-12-21T05:54:26Z",
+  "issue_number": 11599,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 001 as out-of-scope; anchor=tests/test_dispatch_and_watch_cancel_on_timeout.py:846-853; cited_path=tests/test_dispatch_and_watch_cancel_on_timeout.py; files_touched=.github/workflows/review_autofix.yml, README.md, agents.d/promote-cycle-p4-forward-merge-fast-path.md, changelog.d/promote-cycle-p4-forward-merge-fast-path.md, scripts/review_autofix_step_evaluate_gate.sh, scripts/review_head_gate.sh, tests/test_pr_base_freshness_gate.py, tests/test_review_head_gate.py.",
+  "phase": "review_autofix",
+  "pr_number": 11605,
+  "record_id": "lesson_20261221055426_45d0557087",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "tests/test_dispatch_and_watch_cancel_on_timeout.py",
+    ".github/workflows/review_autofix.yml",
+    "README.md",
+    "agents.d/promote-cycle-p4-forward-merge-fast-path.md",
+    "changelog.d/promote-cycle-p4-forward-merge-fast-path.md",
+    "scripts/review_autofix_step_evaluate_gate.sh",
+    "scripts/review_head_gate.sh",
+    "tests/test_pr_base_freshness_gate.py",
+    "tests/test_review_head_gate.py"
+  ]
+}
