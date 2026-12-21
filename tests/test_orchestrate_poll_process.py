@@ -45,8 +45,9 @@ POLLER_SUBPROCESS_TIMEOUT_SEC = 180.0
 # `1500` for the floor); nothing in scripts/ changes. UNBLOCK_JUDGE_ENABLED is
 # deliberately left out: needs_human_park_project also reads it on the
 # tracking-project terminal path, so turning it off would move terminal
-# failures off the production `unblock_judge_pending` handoff. The values are set before env_overrides is applied (and
-# replace any value inherited from the runner's environment), so a test's
+# failures off the production `unblock_judge_pending` handoff.
+# The values are set before env_overrides is applied (and replace any value
+# inherited from the runner's environment), so a test's
 # env_overrides still wins. Opt in only from tests that assert project-level
 # results; a test that reads a sweep's own log lines must not use it.
 _RUN_POLLER_IDLE_SWEEP_SKIP_ENV: tuple[tuple[str, str], ...] = (
@@ -636,7 +637,7 @@ def test_run_poller_skip_idle_sweeps_uses_existing_poller_switches():
 	park_body = _extract_bash_function(POLLER_SCRIPT.read_text(encoding="utf-8"), "needs_human_park_project() {")
 	for var_name in skip_env:
 		assert var_name not in park_body, var_name
-	parameter =inspect.signature(_run_poller).parameters["skip_idle_sweeps"]
+	parameter = inspect.signature(_run_poller).parameters["skip_idle_sweeps"]
 	assert parameter.kind is inspect.Parameter.KEYWORD_ONLY
 	assert parameter.default is False
 
