@@ -274,6 +274,8 @@ def test_stable_ref_without_a_valid_sha_is_not_reported_as_moved(
 # gh_api_retry wrapper review_autofix.yml uses) must come before the
 # tag-object read of git/tags/<sha>.
 _STABLE_REF_READ = re.compile(r"\bgh(?:\s+api|_api_retry)\s+[\"']?repos/shubhodeep1/coding-workflows/git/ref/tags/stable\b")
+# The tag-object read itself (not just the text `git/tags/` in a comment or message).
+_TAG_OBJECT_READ = re.compile(r"\bgh(?:\s+api|_api_retry)\s+[\"']?repos/shubhodeep1/coding-workflows/git/tags/")
 
 
 def _stable_resolve_steps() -> dict[tuple[str, str, str], str]:
@@ -306,7 +308,7 @@ def test_every_stable_resolve_step_peels_the_tag() -> None:
 	assert steps, "no stable resolve step found; the discovery scan is broken"
 	for (workflow, job, name), run in steps.items():
 		match = _STABLE_REF_READ.search(run)
-		assert match and "git/tags/" in run[match.end():], (
+		assert match and _TAG_OBJECT_READ.search(run, match.end()), (
 			f"{workflow} job {job} step {name!r} accepts refs/tags/stable from job.workflow_sha but does not peel the "
 			"annotated tag (read git/ref/tags/stable, then git/tags/<sha>); port the #11060 peel and add it to WORKFLOWS"
 		)
