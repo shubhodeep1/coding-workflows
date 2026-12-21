@@ -750,11 +750,13 @@ class PrNamedReviewTrustRuleSites(unittest.TestCase):
 	def test_every_poller_matcher_uses_the_shared_rule(self) -> None:
 		text = POLLER_SCRIPT.read_text(encoding="utf-8")
 		# Four #6629 matchers plus the issue #10503 settling guard
-		# (_stall_review_settling_reason).
-		self.assertEqual(text.count('"$(_pr_named_review_trust_jq_def)"'), 5)
-		# Four #6629 call sites, the definition itself, and the settling
-		# guard's two uses (cached blob and stashed PR-named listing).
-		self.assertEqual(text.count("trusted_pr_named($pr; $db; $repo)"), 7)
+		# (_stall_review_settling_reason) and the issue #11530 final-CI
+		# redispatch helper (_stall_final_ci_failed_review_redispatch_run).
+		self.assertEqual(text.count('"$(_pr_named_review_trust_jq_def)"'), 6)
+		# Four #6629 call sites, the definition itself, the settling
+		# guard's two uses (cached blob and stashed PR-named listing), and
+		# the #11530 helper's two uses (same two sources).
+		self.assertEqual(text.count("trusted_pr_named($pr; $db; $repo)"), 9)
 		# The loose path regexes the rule replaced are gone.
 		self.assertNotIn('test("(^|/)internal-review\\\\.yml(@.*)?$")', text)
 		self.assertNotIn('test("(^|/)ai-review\\\\.yml(@.*)?$")', text)

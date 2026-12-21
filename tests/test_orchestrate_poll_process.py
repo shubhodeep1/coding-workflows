@@ -18365,6 +18365,188 @@ def test_standalone_retrigger_review_acts_after_marker_bound_without_audit_run_1
 	assert len(result["api_calls"]) == len(baseline["api_calls"])
 
 
+_FINAL_CI_RUN_11530 = 50382790659
+
+
+def _standalone_final_ci_run_11530(
+	state_extra: dict | None = None,
+	ci_status: str = "completed",
+	ci_conclusion: str = "failure",
+	env: dict[str, str] | None = None,
+	review_updated_minutes_ago: float = 5,
+	ci_created_minutes_ago: float = 3,
+) -> dict:
+	"""Standalone ai:done issue #503, PR #418: green review, then final CI on the same head (issue #11530)."""
+	state = {
+		"schema_version": 1,
+		"last_seen_phase": "ai:done",
+		"status_since_ts": 1,
+		"stall_recovery_count": 0,
+	}
+	state.update(state_extra or {})
+	standalone_state_comment = (
+		"<!-- AI_STANDALONE_STALL_STATE_V1\n"
+		+ json.dumps(state)
+		+ "\nAI_STANDALONE_STALL_STATE_V1 -->"
+	)
+	# A review that passed on this head 5 minutes ago: without the final-CI
+	# case the arm settles (recent_review_success) and dispatches nothing.
+	review_run = {
+		"id": 46728849757,
+		"name": "Review Autofix",
+		"path": ".github/workflows/review_autofix.yml",
+		"display_title": "AI implementation for issue #503",
+		"event": "pull_request",
+		"status": "completed",
+		"conclusion": "success",
+		"head_branch": "ai/issue-503",
+		"head_sha": _SETTLING_HEAD_10503,
+		"created_at": _settling_iso_10503(review_updated_minutes_ago + 35),
+		"updated_at": _settling_iso_10503(review_updated_minutes_ago),
+		"run_started_at": _settling_iso_10503(review_updated_minutes_ago + 35),
+	}
+	# The final CI run on the same head, seen only through the direct
+	# helper's branch listing (as in production, where the cached blob
+	# rarely still holds it).
+	final_ci_run = {
+		"workflow": "ci.yml",
+		"branch": "ai/issue-503",
+		"event": "workflow_dispatch",
+		"displayTitle": "CI [pr:418]",
+		"name": "CI",
+		"workflowName": "CI",
+		"headSha": _SETTLING_HEAD_10503,
+		"headBranch": "ai/issue-503",
+		"status": ci_status,
+		"conclusion": ci_conclusion,
+		"createdAt": _settling_iso_10503(ci_created_minutes_ago),
+		"startedAt": _settling_iso_10503(ci_created_minutes_ago),
+		"databaseId": _FINAL_CI_RUN_11530,
+	}
+	env_overrides = {"REVIEW_FINAL_CI_WORKFLOW": "ci.yml"}
+	env_overrides.update(env or {})
+	return _run_poller(
+		state=_base_state(status="complete"),
+		enable_validation="false",
+		max_validate_cycles="3",
+		issue_labels={10: ["ai:merged"], 503: ["ai:done"]},
+		issue_comments={503: [standalone_state_comment]},
+		issue_linked_prs={503: 418},
+		mock_gh_issue_list_label_filter=True,
+		mock_store_extra={"actions_runs_workflow_runs": [review_run]},
+		active_autofix_runs=[final_ci_run],
+		prs=[
+			{
+				"number": 418,
+				"body": "Automated implementation.",
+				"state": "open",
+				"baseRefName": "main",
+				"headRefName": "ai/issue-503",
+				"headRefFromApi": "ai/issue-503",
+				"headSha": _SETTLING_HEAD_10503,
+				"mergeable": True,
+				"mergeable_state": "clean",
+			},
+		],
+		mock_git_push_success=True,
+		env_overrides=env_overrides,
+	)
+
+
+def _assert_settled_without_dispatch_11530(result: dict) -> None:
+	out = result["stdout"]
+	assert (
+		f"STALL_SKIP issue=503 reason=recent_review_success pr=418 head={_SETTLING_HEAD_10503} "
+		"detail=cached phase=ai:done action=none requested_action=retrigger_review"
+	) in out, out[-4000:]
+	assert "STALL_RETRIGGER_REVIEW outcome=dispatched" not in out
+	assert [d for d in result.get("review_dispatches", []) if d.get("pr_number") == 418] == []
+	assert result.get("git_push_calls", []) == []
+
+
+def test_standalone_retrigger_review_dispatches_on_final_ci_failure_11530():
+	result = _standalone_final_ci_run_11530()
+	out = result["stdout"]
+	assert (
+		"STALL_RETRIGGER_REVIEW outcome=dispatched reason=final_ci_failed pr=418 "
+		f"head={_SETTLING_HEAD_10503} ci_run={_FINAL_CI_RUN_11530}"
+	) in out, out[-4000:] + result.get("stderr", "")[-4000:]
+	assert len([d for d in result.get("review_dispatches", []) if d.get("pr_number") == 418]) == 1
+	assert result.get("git_push_calls", []) == []
+	assert "reason=recent_review_success" not in out
+	standalone_state = _extract_latest_standalone_state(result["issues"]["503"]["comments"])
+	assert standalone_state is not None
+	assert standalone_state["stall_recovery_count"] == 1
+	assert standalone_state["final_ci_failed_redispatch_run_id"] == str(_FINAL_CI_RUN_11530)
+	# No new API request: the same calls as today's dispatch-first path (case
+	# off, review older than the 30-minute grace window, so it dispatches too).
+	baseline = _standalone_final_ci_run_11530(
+		env={"STALL_RETRIGGER_REVIEW_ON_FINAL_CI_FAILURE_ENABLED": "false"},
+		review_updated_minutes_ago=45,
+	)
+	assert "STALL_RETRIGGER_REVIEW " not in baseline["stdout"]
+	assert len([d for d in baseline.get("review_dispatches", []) if d.get("pr_number") == 418]) == 1
+	assert len(result["api_calls"]) == len(baseline["api_calls"])
+
+
+def test_standalone_retrigger_review_dispatches_when_review_newer_than_failed_ci_11530():
+	# The incident shape: scripts/review_final_ci_failed.sh hands the head back
+	# to review after the final CI run failed, so the green review (created 40
+	# minutes ago) is newer than the failed CI run (created 45 minutes ago).
+	result = _standalone_final_ci_run_11530(ci_created_minutes_ago=45)
+	out = result["stdout"]
+	assert (
+		"STALL_RETRIGGER_REVIEW outcome=dispatched reason=final_ci_failed pr=418 "
+		f"head={_SETTLING_HEAD_10503} ci_run={_FINAL_CI_RUN_11530}"
+	) in out, out[-4000:] + result.get("stderr", "")[-4000:]
+	assert len([d for d in result.get("review_dispatches", []) if d.get("pr_number") == 418]) == 1
+	assert "reason=recent_review_success" not in out
+	standalone_state = _extract_latest_standalone_state(result["issues"]["503"]["comments"])
+	assert standalone_state is not None
+	assert standalone_state["final_ci_failed_redispatch_run_id"] == str(_FINAL_CI_RUN_11530)
+
+
+def test_standalone_retrigger_review_final_ci_failure_dispatches_once_11530():
+	result = _standalone_final_ci_run_11530(
+		state_extra={"final_ci_failed_redispatch_run_id": str(_FINAL_CI_RUN_11530)}
+	)
+	combined = result["stdout"] + result.get("stderr", "")
+	assert (
+		"STALL_RETRIGGER_REVIEW outcome=skipped reason=already_dispatched pr=418 "
+		f"head={_SETTLING_HEAD_10503} ci_run={_FINAL_CI_RUN_11530}"
+	) in combined, combined[-4000:]
+	_assert_settled_without_dispatch_11530(result)
+
+
+def test_standalone_retrigger_review_final_ci_failure_flag_off_11530():
+	# The module's custom runner calls func() without arguments, so the values
+	# are looped here instead of using pytest.mark.parametrize.
+	warning = (
+		"::warning::STALL_RETRIGGER_REVIEW_ON_FINAL_CI_FAILURE_ENABLED=maybe is not true/false; "
+		"the final-CI review redispatch is off."
+	)
+	for flag in ("false", "FALSE", "maybe"):
+		result = _standalone_final_ci_run_11530(
+			env={"STALL_RETRIGGER_REVIEW_ON_FINAL_CI_FAILURE_ENABLED": flag}
+		)
+		combined = result["stdout"] + result.get("stderr", "")
+		assert "STALL_RETRIGGER_REVIEW " not in combined, flag
+		_assert_settled_without_dispatch_11530(result)
+		if flag == "maybe":
+			assert combined.count(warning) == 1, combined[-4000:]
+		else:
+			assert "STALL_RETRIGGER_REVIEW_ON_FINAL_CI_FAILURE_ENABLED=" not in combined, flag
+
+
+def test_standalone_retrigger_review_final_ci_pending_no_dispatch_11530():
+	result = _standalone_final_ci_run_11530(ci_status="in_progress", ci_conclusion="")
+	combined = result["stdout"] + result.get("stderr", "")
+	assert "STALL_RETRIGGER_REVIEW " not in combined
+	_assert_settled_without_dispatch_11530(result)
+	standalone_state = _extract_latest_standalone_state(result["issues"]["503"]["comments"])
+	assert standalone_state is None or "final_ci_failed_redispatch_run_id" not in standalone_state
+
+
 def _standalone_pr_ai_hold_run(pr_extra: dict, recovery_count: int = 0, **extra) -> dict:
 	"""Standalone ai:done issue #504 with implementation PR #419 (owner hold cases)."""
 	standalone_state_comment = (
