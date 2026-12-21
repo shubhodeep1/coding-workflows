@@ -1,0 +1,18 @@
+{
+  "discovered_at": "2026-12-21T09:17:31Z",
+  "issue_number": 11623,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 001 as out-of-scope; anchor=.github/workflows/ci.yml:6456-6459; cited_path=.github/workflows/ci.yml; files_touched=changelog.d/wfopt-2026-12-14-implement-commit-collector.md, scripts/analyze_workflow_logs.py, scripts/collect_workflow_logs.py, tests/test_analyze_workflow_logs.py, tests/test_collect_workflow_logs.py.",
+  "phase": "review_autofix",
+  "pr_number": 11624,
+  "record_id": "lesson_20261221091731_09b40d7609",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    ".github/workflows/ci.yml",
+    "changelog.d/wfopt-2026-12-14-implement-commit-collector.md",
+    "scripts/analyze_workflow_logs.py",
+    "scripts/collect_workflow_logs.py",
+    "tests/test_analyze_workflow_logs.py",
+    "tests/test_collect_workflow_logs.py"
+  ]
+}
