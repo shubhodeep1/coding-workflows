@@ -95,6 +95,20 @@ review_enable_auto_merge_open_guard()
 	if [ "${PR_MERGE_OPEN_GUARD_REASON:-}" = "pr_closed" ]; then
 		_pr_merge_open_guard_release_lease "${PR_NUMBER}" "${_orch_pr_base_ref:-${PR_MERGE_OPEN_GUARD_BASE_REF:-}}" || true
 	fi
+	# Issue #11511: an unreadable PR state (pr_state_unavailable, e.g. GH_PAT
+	# budget at 0) is a transient read failure; mark the head so the
+	# merge-train poll tick retries the merge (_mt_final_ci_merge_resume)
+	# instead of waiting for a review run that may never come. Closed, merged,
+	# draft and moved heads are final answers and are never marked. Without
+	# the library there is no mark function: fail closed, no mark.
+	if [ "${PR_MERGE_OPEN_GUARD_REASON:-}" = "pr_state_unavailable" ] \
+		&& type _pr_final_ci_merge_pending_mark >/dev/null 2>&1; then
+		PR_FINAL_CI_MERGE_PENDING_OUTCOME=""
+		_pr_final_ci_merge_pending_mark "${PR_NUMBER}" "${INITIAL_HEAD_SHA}" open_guard_unavailable || true
+		if [ "${PR_FINAL_CI_MERGE_PENDING_OUTCOME:-}" != "marked" ]; then
+			echo "::warning::PR #${PR_NUMBER}: the PR state was unreadable and the retry marker was not written (${PR_FINAL_CI_MERGE_PENDING_OUTCOME:-unknown}); only a new review run retries the merge."
+		fi
+	fi
 	echo "Auto-merge not enabled for PR #${PR_NUMBER}: ${PR_MERGE_OPEN_GUARD_REASON:-pr_state_unavailable} (phase $1). Nothing is merged."
 	exit 0
 }
@@ -448,7 +462,8 @@ fi
 # pattern as PR_BASE_SYNC_INLINE_CALLER above) so that, on a base whose
 # required set is the built-in default, a failed check outside that set
 # also withholds auto-merge (outcome blocked). The post-wait inline merge
-# below opts in as well; no other caller opts in.
+# below opts in as well; the only other caller that opts in is the
+# merge-train tick for open-guard retry markers (issue #11511).
 if ! printf '%s\n' "${_orch_pr_head_ref}" | grep -Eq -- "${ORCH_INTEGRATION_BRANCH_PATTERN:-^orchestrator/project-}" \
 	&& ! PR_CHECKS_OPTIONAL_FAILURE_GATE_CALLER=true _pr_wait_for_required_checks "${PR_NUMBER}" "${INITIAL_HEAD_SHA}" "${_orch_pr_base_ref}"; then
 	echo "AUTOFIX_AUTO_MERGE_HEAD_BOUND pr=${PR_NUMBER} head_sha=${INITIAL_HEAD_SHA} action=refuse reason=required_checks_${PR_CHECKS_WAIT_OUTCOME:-unknown}"
