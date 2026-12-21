@@ -294,3 +294,8 @@ def test_held_skip_lines_carry_sanitized_detail():
 		assert compute < body.index(line), step
 		assert f'printf \'%s\' "${{{var}}}" | jq -r \'(.reason // "unknown") | tostring | gsub("[^A-Za-z0-9_.:-]"; "_") | .[0:80]\'' in body, step
 		assert '_security_dependency_detail="${_security_dependency_detail:-unknown}"' in body, step
+
+
+def test_claimed_follow_up_with_crlf_exact_line_reads_its_dependency():
+	issue = _issue(["ai:security"], "<!-- ai:security-finding:abc -->\r\n- Depends on: #12\r\nmore")
+	assert dep.security_dependency_number(issue) == 12

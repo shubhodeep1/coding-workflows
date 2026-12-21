@@ -89,7 +89,9 @@ def security_dependency_number(issue: Any) -> int | None:
 	lines = SECURITY_DEPENDENCY_LINE_RE.findall(body)
 	if not lines:
 		return None
-	matches = SECURITY_DEPENDENCY_RE.findall(body)
+	# Same CRLF normalisation as the gate above, so a claimed follow-up edited
+	# in a browser is read the same way the gate read it.
+	matches = SECURITY_DEPENDENCY_RE.findall(body.replace("\r\n", "\n"))
 	if len(lines) != 1 or len(matches) != 1:
 		raise ValueError("invalid or repeated security dependency")
 	dependency_number = int(matches[0])
