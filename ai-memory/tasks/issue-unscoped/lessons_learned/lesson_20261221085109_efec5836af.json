@@ -1,0 +1,15 @@
+{
+  "discovered_at": "2026-12-21T08:51:09Z",
+  "issue_number": null,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 003 as out-of-scope; anchor=scripts/codex_isolated_exec.sh:1161-1167; cited_path=scripts/codex_isolated_exec.sh; files_touched=.github/ai/web_egress_probation.json, analysis/web-egress-review-2026-12-21.md.",
+  "phase": "review_autofix",
+  "pr_number": 11626,
+  "record_id": "lesson_20261221085109_efec5836af",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "scripts/codex_isolated_exec.sh",
+    ".github/ai/web_egress_probation.json",
+    "analysis/web-egress-review-2026-12-21.md"
+  ]
+}
