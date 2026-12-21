@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/files_touched_scope_guard.py:229-233 | severity=low | confidence=5\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The comment above ORIGIN_PR_REFERENCE_PATTERN (lines 234-239) says the `owner/repo#N` shorthand and a `/pull/N` URL are \"recognised too (the same forms scripts/lint_pr_body_auto_close.py reads)\". This is wrong for `/pull/N`, because AUTO_CLOSE_RE in scripts/lint_pr_body_auto_close.py (lines 79-86, form list at lines 70-73) has no `/pull/N` alternative.\n  WHY: There is no runtime failure, because the pattern is correct and fails closed. But the comment misleads readers into thinking the guard and the auto-close lint accept exactly the same forms, and it has survived review rounds 3 and 4 uncorrected. The source severity is NIT, mapped to low because the scale has no NIT.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \u201cWhen there is no source issue, write `- Replaces: #<PR number> ...`\u201d in both `review_rb_judge.sh` and its twin footer in `orchestrate_poll_process.sh`.\n  expected_change_site: The `close_and_reissue` footer in `scripts/orchestrate_poll_process.sh`.\n  confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The PR diff changes the footer in `scripts/review_rb_judge.sh` but has no hunk for the poller footer. That footer still writes only `- Replaces: #${rb_issue} ...` at line 46414, with no fallback to the PR number. The source severity is NIT. anthropic_claude-opus-5_5 and anthropic_claude-sonnet-5_5 state that the twin footer already always names `#${rb_issue}` and needs no change; sonnet says it did not re-read that file.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \u201cWhen there is no source issue, write `- Replaces: #<PR number> ...`\u201d in both `review_rb_judge.sh` and its twin footer in `orchestrate_poll_process.sh`.\n  Expected change site: The `close_and_reissue` footer in `scripts/orchestrate_poll_process.sh`.\n  Evidence of absence: The PR diff changes the footer in `scripts/review_rb_judge.sh` but has no hunk for the poller footer. That footer still writes only `- Replaces: #${rb_issue} ...` at line 46414, with no fallback to the PR number.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/files_touched_scope_guard.py:229-233 (comment above ORIGIN_PR_REFERENCE_PATTERN, lines 234-239) | severity=NIT | confidence=5\n  PROBLEM: The comment says the `owner/repo#N` shorthand and a `/pull/N` URL are \"recognised too (the same forms scripts/lint_pr_body_auto_close.py reads)\". That is false for `/pull/N`: AUTO_CLOSE_RE in scripts/lint_pr_body_auto_close.py (lines 79-86, form list at lines 70-73) reads only `#N`, `owner/repo#N` and `https://github.com/owner/repo/issues/N`. Only the separator claim is now true after the last-run change to line 235. The same inaccuracy was flagged in rounds 3 and 4 and was never corrected.\n  WHY: There is no runtime failure. The pattern is correct and fails closed: a `/pull/N` reference to another repository returns None from origin_pr_references, and tests/test_files_touched_scope_guard.py case (h) covers it. The defect is a misleading doc claim that a one-line comment fix removes.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "a26afa63cc71926820cf0573d1221d14b79d33570c0a1eb331ee2ee7d9a6aadd",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11638,
+    "run_id": "50853702102",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50853702102",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261221172142_573b879463",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11638,
+    "run_id": "50853702102"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 2 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-21T17:21:42Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
