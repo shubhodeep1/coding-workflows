@@ -1,0 +1,3 @@
+# Pinned (CLAUDE.md §3). Only the Telethon adapter and login.py import it;
+# tests/test_telegram_reader.py runs without it.
+Telethon==1.46.0

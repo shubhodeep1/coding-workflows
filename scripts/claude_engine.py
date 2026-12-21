@@ -40,8 +40,8 @@ stdout, diagnostics to stderr):
     stream-json transcript to ``O`` and print the run's usage line (the
     ``result`` event without its text) for ``cost_audit.py``.
   * ``classify --transcript T [--exit-code N]`` — ``success``,
-    ``auth_failed``, ``usage_limit``, ``crashed`` or ``timeout``, with a
-    reason (spike evidence S7, S15).
+    ``auth_failed``, ``usage_limit``, ``crashed``, ``timeout`` or
+    ``prompt_too_long`` (issue #11177), with a reason (spike evidence S7, S15).
   * ``inspect --transcript T`` — the start-up input tokens and every tool call
     with its denial status, for the smoke run's context and P5 gates.
   * ``probe-parse --account A [--exit-code N] < transcript`` — one Haiku
@@ -78,7 +78,11 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 ENGINES: tuple[str, ...] = ("codex", "claude")
 PROFILES: tuple[str, ...] = ("write", "read")
 EFFORTS: tuple[str, ...] = ("low", "medium", "high", "xhigh", "max")
-OUTCOMES: tuple[str, ...] = ("success", "auth_failed", "usage_limit", "crashed", "timeout")
+OUTCOMES: tuple[str, ...] = ("success", "auth_failed", "usage_limit", "crashed", "timeout", "prompt_too_long")
+# A result text that starts with this (any case) is ``prompt_too_long``
+# (issue #11177): the same prompt can never succeed on another account.
+PROMPT_TOO_LONG_PREFIX = "prompt is too long"
+PROMPT_TOO_LONG_TOKENS_RE = re.compile(r"(\d[\d,]*)\s+tokens\s*\(\s*limit\s+(\d[\d,]*)\s*\)")
 
 ROLES: tuple[str, ...] = (
 	"CLARIFY",
@@ -664,7 +668,8 @@ def resolve_role(
 	Model (D3): ``model_hint`` (the role's existing model variable) when it
 	starts with ``claude-``, else the role's Claude default. Effort (D3): the
 	role's existing reasoning value mapped by ``normalize_effort``. The
-	``ai:engine-claude`` label forces the default model at ``high``.
+	``ai:engine-claude`` label forces the default model at ``high``, except
+	that ``PANEL_REVIEWER`` keeps a ``claude-`` hint (its panel slot's model).
 	``AI_ENGINE_READ_ONLY=true`` narrows any role's profile to read; no other
 	value can widen a read-default role.
 	"""
@@ -693,12 +698,16 @@ def resolve_role(
 			warnings.append(f"invalid {name}={raw[:40]!r} ignored")
 	if not engine:
 		engine, source = defaults["engine"], "default"
+	hint = (model_hint or "").strip()
+	hint_is_claude_model = hint.startswith("claude-") and bool(MODEL_RE.match(hint))
 	if source == f"label:{LABEL_ENGINE_CLAUDE}":
-		model = config["default_model"]
+		# A review-panel slot takes its model from its slug (#11423: the Opus
+		# and Sonnet seats), so the label keeps a valid claude- hint there
+		# instead of running every Claude seat on the default model.
+		model = hint if role == "PANEL_REVIEWER" and hint_is_claude_model else config["default_model"]
 		effort = "high"
 	else:
-		hint = (model_hint or "").strip()
-		model = hint if hint.startswith("claude-") and MODEL_RE.match(hint) else defaults["claude_model"]
+		model = hint if hint_is_claude_model else defaults["claude_model"]
 		effort = normalize_effort(effort_hint, config["default_effort"])
 	return {
 		"role": role,
@@ -873,7 +882,10 @@ def classify(text: str, exit_code: int | None = None) -> dict[str, Any]:
 	false, and exit code 0 (or unknown). ``timeout``: exit code 124 or 137
 	(``timeout`` and its kill). ``auth_failed``: the result text of a rejected
 	credential (S15). ``usage_limit``: a ``rejected`` or full rate-limit window
-	(S7), or a usage-limit result text. Anything else is ``crashed``.
+	(S7), or a usage-limit result text. ``prompt_too_long``: an ``is_error``
+	result whose text starts "Prompt is too long" (issue #11177); only then the verdict also has
+	``prompt_tokens`` and ``prompt_limit`` (int, or None when the text has no
+	``<n> tokens (limit <n>)``). Anything else is ``crashed``.
 	Returns ``{outcome, reason, total_cost_usd, duration_ms, account_crash}``.
 
 	``account_crash`` (issue #11138) is true only for a ``crashed`` verdict
@@ -899,6 +911,16 @@ def classify(text: str, exit_code: int | None = None) -> dict[str, Any]:
 	result_text = str(result.get("result", "")) if result else ""
 	if result and result.get("is_error") is False and result.get("subtype") == "success" and exit_code in (0, None):
 		verdict.update(outcome="success", reason="result_success")
+		return verdict
+	# Only an engine-reported error, never model-written text, is terminal.
+	if result and result.get("is_error") is True and result_text.lstrip().lower().startswith(PROMPT_TOO_LONG_PREFIX):
+		tokens_match = PROMPT_TOO_LONG_TOKENS_RE.search(result_text)
+		verdict.update(
+			outcome="prompt_too_long",
+			reason="result_prompt_too_long",
+			prompt_tokens=int(tokens_match.group(1).replace(",", "")) if tokens_match else None,
+			prompt_limit=int(tokens_match.group(2).replace(",", "")) if tokens_match else None,
+		)
 		return verdict
 	if is_auth_error(result_text):
 		verdict.update(outcome="auth_failed", reason="result_auth_error")

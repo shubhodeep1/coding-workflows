@@ -16,7 +16,11 @@ import yaml
 # Moved review_autofix.yml step bodies live in scripts/review_autofix_step_*.sh
 # (#10166); read the workflow with them inlined again.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from review_autofix_step_scripts import expanded_implement_text, expanded_review_autofix_text  # noqa: E402
+from review_autofix_step_scripts import (  # noqa: E402
+	expanded_implement_text,
+	expanded_review_autofix_text,
+	expanded_test_and_mark_stable_text,
+)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 WORKFLOW_DIR = REPO_ROOT / ".github" / "workflows"
@@ -39,6 +43,9 @@ def _workflow(name: str) -> dict[str, object]:
 		text = expanded_review_autofix_text()
 	elif name == "implement.yml":
 		text = expanded_implement_text()
+	elif name == "test-and-mark-stable.yml":
+		# Its e2e-smoke-test step bodies moved to scripts/ (#7991, #10410, #11167).
+		text = expanded_test_and_mark_stable_text()
 	else:
 		text = (WORKFLOW_DIR / name).read_text(encoding="utf-8")
 	document = yaml.safe_load(text)
@@ -235,7 +242,7 @@ def test_validation_refresh_checks_path_containment_and_git_ref() -> None:
 
 def test_numeric_repository_sha_and_tag_validators_are_present() -> None:
 	workflow_log = (WORKFLOW_DIR / "workflow-log-analysis.yml").read_text(encoding="utf-8")
-	test_release = (WORKFLOW_DIR / "test-and-mark-stable.yml").read_text(encoding="utf-8")
+	test_release = expanded_test_and_mark_stable_text()
 	comprehensive = (WORKFLOW_DIR / "comprehensive-test-and-release.yml").read_text(encoding="utf-8")
 	assert "lookback_days must be a positive integer" in workflow_log
 	assert workflow_log.count("tracking_issue must be 0 or a positive integer") >= 3
@@ -262,7 +269,7 @@ def test_every_release_target_repo_job_validates_before_api_use() -> None:
 
 
 def test_release_dispatch_uses_quoted_fields_without_textual_json() -> None:
-	workflow = (WORKFLOW_DIR / "test-and-mark-stable.yml").read_text(encoding="utf-8")
+	workflow = expanded_test_and_mark_stable_text()
 	assert "INPUTS: '{" not in workflow
 	assert '--field "repos_override=${TEST_REPO}"' in workflow
 

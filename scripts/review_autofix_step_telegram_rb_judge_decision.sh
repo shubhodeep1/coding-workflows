@@ -74,6 +74,14 @@ if [ "${JUDGE_HANDLED}" = "true" ]; then
       esac
       HOLD_REASON="${JUDGE_SKIP_REASON#security_hold_}"
       MSG="$(printf 'Review-blocked judge approved a merge, but the single-issue security pass holds it and will not clear on its own (%s)\nNeeds a human: check the security-pass comments on the PR, then re-run the audit or decide the merge' "${HOLD_REASON:-unknown}")"
+      # Issue #11426: the gate could not read the PR comments (most likely
+      # the GitHub API rate limit). It posted a transient-hold marker that
+      # scripts/review_security_hold_sweep.py re-dispatches the review on,
+      # so this hold is retried without a person: WARNING, not CRITICAL.
+      if [ "${JUDGE_SKIP_REASON}" = "security_hold_markers_unverifiable_transient" ]; then
+        MSG="$(printf 'Review-blocked judge approved a merge, but the single-issue security pass could not read the PR comments (most likely the GitHub API rate limit) and holds it\nThe security hold sweep re-runs the review once the quota resets (after SECURITY_PASS_TRANSIENT_HOLD_RETRY_MINUTES, default 30)')"
+        JUDGE_ALERT_LEVEL="WARNING"
+      fi
       # Issue #9942: an unaudited exhausted head pages once per head.
       # A trusted comment ending with this marker (posted below after
       # the first page) drops later rounds on the same head to DEBUG.

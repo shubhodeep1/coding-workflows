@@ -2357,7 +2357,10 @@ _mt_lease_idle_probe()
 #   carries a MERGE_LEASE_HOLD_LABELS label, Refs #9969), or when MERGE_LEASE_IDLE_MINUTES (default 180)
 #   have passed since the record's updated=/acquired= and no CI run or
 #   required check is running on its head (reason=revoked_idle). A holder
-#   missing from $1 keeps today's closed-check only.
+#   missing from $1 keeps today's closed-check only. Issue #11263: a holder
+#   whose required checks are green on its head, or with a run that completed
+#   since updated=/acquired= or within the idle time of now, is never
+#   revoked_idle (see G2 below).
 # - Skip list: an expired or revoked holder is added to the record as
 #   `skip=<pr>:<head>` (the release write); entries whose PR is no longer open
 #   on the base with that head are pruned from $1 (no API call). A labelled
@@ -2398,6 +2401,17 @@ _mt_lease_idle_probe()
 #   one listing pass per tick, cached for every base and holder) has no live
 #   run on its head and no `<workflow> [pr:<n>]` dispatch run for it; an
 #   unreadable listing keeps it (fail-open).
+#   Issue #11263: before that, a holder whose required checks are green on
+#   its head (MERGE_LEASE_REQUIRED_CHECKS_GREEN: confirmed pipeline head-gate,
+#   wait outcome ok with at least one check-run, no live run, named CI check
+#   success) is kept with `outcome=held reason=holder_final_ci_green` and left
+#   to merge-resume; and a run on its head that completed after the record's
+#   updated=/acquired=, or within MERGE_LEASE_IDLE_MINUTES of now, counts as
+#   activity (`reason=holder_recent_run_completed`). Runs that concluded
+#   cancelled, skipped or startup_failure do not count. Both come from reads
+#   already made (the `actions/runs?head_sha=` listing and the required-checks
+#   reads); no API call is added. The TTL and the maximum hold still end every
+#   hold. An older staged library leaves both unset: today's behaviour.
 # - G3: a queued run at least ZOMBIE_RUN_MAX_QUEUED_HOURS old (default 24)
 #   is wedged and never counts.
 # - G4: a holder kept because a live run was found logs `outcome=held
@@ -2477,6 +2491,8 @@ _mt_merge_lease_tick()
 	# Issue #9983: the held reason, three-field skip entries (tick_skip3), and
 	# whether the candidate has a soft skip entry on its head.
 	local tick_held_why="holder_open" tick_skip3=0 tick_first_soft=0 tick_cand_head="" tick_runs_rc=0
+	# Issue #11263: newest completed run on the holder's head, and now, for the idle test.
+	local tick_last_done=0 tick_idle_now=0
 	# Issue #10241 (G4): waiters whose `ai/issue-<n>` source issue is closed as not planned.
 	local tick_not_planned=""
 	declare -F _merge_lease_skips_hard >/dev/null 2>&1 && declare -F _merge_lease_skips_soft >/dev/null 2>&1 && tick_skip3=1
@@ -2677,8 +2693,16 @@ _mt_merge_lease_tick()
 						tick_held_why="holder_runs_active"
 					fi
 					tick_idle_s="$(_merge_lease_idle_seconds)"
-					if [ "${tick_idle_s}" -gt 0 ] && [ "${tick_since}" -gt 0 ] && [ $(( $(date -u +%s) - tick_since )) -ge "${tick_idle_s}" ]; then
+					tick_idle_now="$(date -u +%s)"
+					if [ "${tick_idle_s}" -gt 0 ] && [ "${tick_since}" -gt 0 ] && [ $(( tick_idle_now - tick_since )) -ge "${tick_idle_s}" ]; then
+						if [ "${MERGE_LEASE_REQUIRED_CHECKS_GREEN:-false}" = "true" ]; then
+							# Issue #11263: the required checks are green on the
+							# holder's head; merge-resume merges it, so never
+							# revoke it as idle (TTL / max hold still apply).
+							tick_held_why="holder_final_ci_green"
+						else
 						tick_ci_active="${MERGE_LEASE_CI_ACTIVE:-unknown}"
+						tick_last_done="${MERGE_LEASE_HEAD_LAST_RUN_COMPLETED_EPOCH:-0}"
 						# Not when the eligibility check already read the head
 						# runs (#9983 budget: one head_sha read per holder).
 						if [ "${tick_ci_active}" = "unknown" ] && [ "${MERGE_LEASE_HEAD_RUNS_READ:-false}" != "true" ] \
@@ -2687,11 +2711,22 @@ _mt_merge_lease_tick()
 							if [ "${PR_CHECKS_RUNS_READ:-}" = "true" ]; then
 								tick_ci_active="false"
 								[ "${PR_CHECKS_RUNS_PENDING_LIVE:-${PR_CHECKS_RUNS_PENDING:-0}}" -eq 0 ] || tick_ci_active="true"
+								tick_last_done="${PR_CHECKS_RUNS_LAST_COMPLETED_EPOCH:-0}"
 							fi
 						fi
+						[[ "${tick_last_done}" =~ ^[0-9]+$ ]] || tick_last_done=0
 						case "${tick_ci_active}" in
 							true) tick_held_why="holder_runs_active" ;;
 							false)
+								# Issue #11263 (plan item 1): a run on the head that
+								# completed (not cancelled, skipped or startup_failure)
+								# after the record's updated=/acquired=, or within the
+								# idle time of now, is activity: keep the holder. The
+								# TTL and the maximum hold still end every hold.
+								if [ "$((10#${tick_last_done}))" -gt 0 ] \
+									&& { [ "$((10#${tick_last_done}))" -gt "${tick_since}" ] || [ $(( tick_idle_now - 10#${tick_last_done} )) -lt "${tick_idle_s}" ]; }; then
+									tick_held_why="holder_recent_run_completed"
+								else
 								# #9983 G2: a review dispatch (or any live run on the
 								# head) in the cached active-run listing keeps it.
 								tick_runs_rc=0
@@ -2700,8 +2735,10 @@ _mt_merge_lease_tick()
 									0) tick_held_why="holder_runs_active" ;;
 									1) tick_reason="revoked_idle" ;;
 								esac
+								fi
 								;;
 						esac
+						fi
 					fi
 					# Issue #10098 step 5: a holder that conflicts with its base
 					# (mergeable == false) is released once (label first, then
@@ -3370,6 +3407,9 @@ _mt_merge_lease_holder_redispatch()
 # waiter is reached as a candidate (still ineligible: label kept,
 # reason=skip_head_unchanged). Same budget: one head_sha read per holder and
 # the tick's one cached listing pass.
+# Issue #11263: as the single-holder tick's G2 note, kept holders log
+# reason=holder_final_ci_green or holder_recent_run_completed; neither counts
+# as CI-active for the kept-holder re-dispatch below.
 # Issue #10571: after the outcome=held lines (and before the grant pass, so
 # also with every slot taken) each kept live holder gets one
 # MERGE_LEASE_HOLDER_REDISPATCH line, and a holder that no earlier holder
@@ -3403,6 +3443,9 @@ _mt_merge_lease_tick_multi()
 	# Issue #9983: holders kept by a live run, three-field skip entries, and
 	# the candidate's soft-entry flag.
 	local tm_runs_active_prs=" " tm_runs_rc=0 tm_skip3=0 tm_first_soft=0 tm_held_why
+	# Issue #11263: holders kept by green required checks or a recently
+	# completed run (held reason only; not CI-active for the re-dispatch).
+	local tm_final_ci_green_prs=" " tm_recent_run_prs=" " tm_last_done=0 tm_idle_now=0
 	declare -F _merge_lease_skips_hard >/dev/null 2>&1 && declare -F _merge_lease_skips_soft >/dev/null 2>&1 && tm_skip3=1
 	# Issue #10044: as the single-holder tick's tick_unpark_lib.
 	local tm_unpark_lib=0 tm_unpark_why="" tm_rel_token=""
@@ -3507,27 +3550,43 @@ _mt_merge_lease_tick_multi()
 					tm_runs_active_prs="${tm_runs_active_prs}${tm_h} "
 				fi
 				tm_idle_s="$(_merge_lease_idle_seconds)"
-				if [ "${tm_idle_s}" -gt 0 ] && [ "${tm_since}" -gt 0 ] && [ $(( $(date -u +%s) - tm_since )) -ge "${tm_idle_s}" ]; then
+				tm_idle_now="$(date -u +%s)"
+				if [ "${tm_idle_s}" -gt 0 ] && [ "${tm_since}" -gt 0 ] && [ $(( tm_idle_now - tm_since )) -ge "${tm_idle_s}" ]; then
+					if [ "${MERGE_LEASE_REQUIRED_CHECKS_GREEN:-false}" = "true" ]; then
+						# Issue #11263: as the single-holder tick.
+						tm_final_ci_green_prs="${tm_final_ci_green_prs}${tm_h} "
+					else
 					tm_ci_active="${MERGE_LEASE_CI_ACTIVE:-unknown}"
+					tm_last_done="${MERGE_LEASE_HEAD_LAST_RUN_COMPLETED_EPOCH:-0}"
 					if [ "${tm_ci_active}" = "unknown" ] && [ "${MERGE_LEASE_HEAD_RUNS_READ:-false}" != "true" ] \
 						&& [[ "${tm_listed_head}" =~ ^[0-9a-f]{40}$ ]]; then
 						PR_CHECKS_REPOSITORY="${MT_REPO}" _pr_head_ci_runs_pending "${tm_listed_head}" || true
 						if [ "${PR_CHECKS_RUNS_READ:-}" = "true" ]; then
 							tm_ci_active="false"
 							[ "${PR_CHECKS_RUNS_PENDING_LIVE:-${PR_CHECKS_RUNS_PENDING:-0}}" -eq 0 ] || tm_ci_active="true"
+							tm_last_done="${PR_CHECKS_RUNS_LAST_COMPLETED_EPOCH:-0}"
 						fi
 					fi
+					[[ "${tm_last_done}" =~ ^[0-9]+$ ]] || tm_last_done=0
 					case "${tm_ci_active}" in
 						true) tm_runs_active_prs="${tm_runs_active_prs}${tm_h} " ;;
 						false)
+							# Issue #11263: as the single-holder tick (completed
+							# after updated=/acquired=, or within the idle time of now).
+							if [ "$((10#${tm_last_done}))" -gt 0 ] \
+								&& { [ "$((10#${tm_last_done}))" -gt "${tm_since}" ] || [ $(( tm_idle_now - 10#${tm_last_done} )) -lt "${tm_idle_s}" ]; }; then
+								tm_recent_run_prs="${tm_recent_run_prs}${tm_h} "
+							else
 							tm_runs_rc=0
 							_mt_lease_pr_runs_active "${tm_h}" "${tm_listed_head}" || tm_runs_rc=$?
 							case "${tm_runs_rc}" in
 								0) tm_runs_active_prs="${tm_runs_active_prs}${tm_h} " ;;
 								1) tm_reason="revoked_idle" ;;
 							esac
+							fi
 							;;
 					esac
+					fi
 				fi
 				# Issue #10098 step 5: as the single-holder tick; the waiter scan
 				# leaves out every holder.
@@ -3606,6 +3665,17 @@ _mt_merge_lease_tick_multi()
 		tm_held_why="holder_open"
 		case "${tm_runs_active_prs}" in
 			*" ${tm_h} "*) tm_held_why="holder_runs_active" ;;
+			*)
+				# Issue #11263: green required checks, then a recently completed run.
+				case "${tm_final_ci_green_prs}" in
+					*" ${tm_h} "*) tm_held_why="holder_final_ci_green" ;;
+					*)
+						case "${tm_recent_run_prs}" in
+							*" ${tm_h} "*) tm_held_why="holder_recent_run_completed" ;;
+						esac
+						;;
+				esac
+				;;
 		esac
 		_mt_log "MERGE_LEASE pr=${tm_h} base=${tm_base} mode=tick outcome=held reason=${tm_held_why} holders=${tm_count}"
 		[ "${tm_metric_ok}" = 1 ] && _merge_lease_metric held "${tm_base}" "${tm_h}" tick "${tm_held_why}" "$(_merge_lease_metric_hold_seconds "${tm_h_acq:-0}" 2>/dev/null)" "${tm_waiters}" "${tm_h}" || true

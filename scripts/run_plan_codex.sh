@@ -201,6 +201,15 @@ Rules:
   and end with `STATUS: NOT_CLEAR`. When that work is already on the
   planning ref, plan no edits: emit `PLAN_SELF_CHECK: BLOCKER: work is already on the planning ref; nothing to implement`
   and end with `STATUS: NOT_CLEAR`.
+- Answered no-work decision: when a resolved clarification answer chose an
+  option whose effect is to build nothing and close this issue as not
+  planned, plan no edits and emit exactly three lines outside any code fence:
+  `PLAN_OUTCOME: not_planned question=Q<n> option=<LETTER> reason=<one line>`
+  naming that question and its chosen option letter, then
+  `PLAN_SELF_CHECK: BLOCKER: answered decision is to build nothing; close as not planned`,
+  then `STATUS: NOT_CLEAR`. The plan workflow checks the answer and closes
+  the issue as not planned. Emit `PLAN_OUTCOME:` only once, on one line, and
+  never for any other reason.
 - Boil the Lake forcing question: if shipping the complete implementation
   costs ≤30 LOC more and ≤10 minutes more than the shortcut, and neither
   option adds a new dependency nor a new external interface, pick the

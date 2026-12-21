@@ -1,0 +1,52 @@
+# DigitalOcean App Platform spec for the Telegram reader (#11431). Creating
+# the app from this spec, and setting its secrets, are ask-first operations
+# (CLAUDE.md §22.B, §24.D). This app is separate from runner-scaler so the
+# Telegram user session shares an app with nothing else. Once created, every
+# push to `stable` that changes the repository redeploys it (deploy_on_push).
+# App Platform restarts the worker when it exits. Secrets are declared here
+# without values; they are set as encrypted env vars on the app, never in
+# GitHub Actions secrets or this public repository. TG_READER_CHAT_ALLOWLIST
+# (comma-separated bot user ids) is deploy-time config for the same reason.
+name: telegram-reader
+region: nyc
+workers:
+  - name: telegram-reader
+    github:
+      repo: shubhodeep1/coding-workflows
+      branch: stable
+      deploy_on_push: true
+    source_dir: tools/telegram-reader
+    dockerfile_path: tools/telegram-reader/Dockerfile
+    instance_count: 1
+    instance_size_slug: apps-s-1vcpu-0.5gb
+    envs:
+      - key: TG_READER_POLL_SECONDS
+        scope: RUN_TIME
+        value: "60"
+      - key: TG_READER_BACKFILL_HOURS
+        scope: RUN_TIME
+        value: "48"
+      - key: ALERT_RELAY_URL
+        scope: RUN_TIME
+        value: https://alert-relay.shubhodeep.workers.dev
+      - key: TG_READER_SESSION
+        scope: RUN_TIME
+        type: SECRET
+      - key: TG_READER_API_ID
+        scope: RUN_TIME
+        type: SECRET
+      - key: TG_READER_API_HASH
+        scope: RUN_TIME
+        type: SECRET
+      - key: TG_READER_CHAT_ALLOWLIST
+        scope: RUN_TIME
+        type: SECRET
+      - key: ALERT_READER_TOKEN
+        scope: RUN_TIME
+        type: SECRET
+      - key: TG_BOT_SECRET
+        scope: RUN_TIME
+        type: SECRET
+      - key: TG_ADMIN_CHAT_ID
+        scope: RUN_TIME
+        type: SECRET

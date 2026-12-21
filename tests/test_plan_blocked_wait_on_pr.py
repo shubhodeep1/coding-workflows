@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The "work is delivered by open PR #N" planning block pages WARNING, not CRITICAL.
+"""The "work is delivered by open PR #N" planning block alerts at DEBUG, not CRITICAL.
 
 Issues #9215, #9224, #9228, #9230 and #9231 all stopped planning with the
 planner's #8335 self-check "work is delivered by open PR #9246; resume once it
@@ -146,7 +146,7 @@ class PlanBlockedWaitOnPrTests(unittest.TestCase):
 				result.stdout,
 			)
 
-	def test_open_pr_wait_pages_warning_and_says_it_resumes(self) -> None:
+	def test_open_pr_wait_alerts_debug_and_says_it_resumes(self) -> None:
 		body, tg, stdout = self._run(WAIT_REASON)
 		first_line = body.splitlines()[0]
 		self.assertEqual(first_line, "Planning blocked: waiting on open PR #9246.")
@@ -154,9 +154,10 @@ class PlanBlockedWaitOnPrTests(unittest.TestCase):
 		self.assertIn("The unblock judge resumes this issue after PR #9246 merges.", body)
 		self.assertNotIn("human input required", body)
 		self.assertNotIn("/answer", body)
-		self.assertTrue(tg.startswith("level=WARNING\n"), tg)
+		# DEBUG: the pipeline resumes the issue, so no person has to act.
+		self.assertTrue(tg.startswith("level=DEBUG\n"), tg)
 		self.assertIn("waiting on open PR #9246", tg)
-		self.assertIn("PLAN_BLOCKED_WAIT issue=9215 pr=9246 level=WARNING", stdout)
+		self.assertIn("PLAN_BLOCKED_WAIT issue=9215 pr=9246 level=DEBUG", stdout)
 
 	def test_other_reasons_keep_the_human_input_comment_and_critical_page(self) -> None:
 		body, tg, stdout = self._run("missing API key")
@@ -204,7 +205,7 @@ class PlanBlockedWaitOnPrTests(unittest.TestCase):
 				self.assertNotIn("PLAN_BLOCKED_WAIT", stdout)
 		body, tg, _ = self._run(WAIT_REASON, unblock_judge_wait_enabled="")
 		self.assertEqual(body.splitlines()[0], "Planning blocked: waiting on open PR #9246.")
-		self.assertTrue(tg.startswith("level=WARNING\n"), tg)
+		self.assertTrue(tg.startswith("level=DEBUG\n"), tg)
 
 	def test_check_triage_issue_promises_closure_only_while_the_judge_and_gate_run(self) -> None:
 		# Issue #9812: scripts/unblock_judge.sh closes a blocked ai:check-triage

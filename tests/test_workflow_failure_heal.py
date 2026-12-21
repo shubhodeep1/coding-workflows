@@ -2129,6 +2129,9 @@ if args[:1] == ["api"]:
 	fail("unexpected api path " + path + " args=" + " ".join(rest))
 if args[:2] == ["label", "create"]:
 	state.setdefault("labels_created", []).append(args[2:])
+	# label_create_fail names labels whose create fails (#11428 label_unavailable path).
+	if len(args) > 2 and args[2] in state.get("label_create_fail", []):
+		fail("HTTP 403: Resource not accessible by integration")
 	out("")
 if args[:2] == ["issue", "create"]:
 	record = {}
@@ -2588,6 +2591,15 @@ def test_runner_lost_candidates_need_every_failed_job_on_do_runner() -> None:
 	assert heal.runner_lost_candidate_job_ids({"jobs": with_url}) == []
 
 
+def test_runner_lost_candidates_include_runner_scaler_size_labels() -> None:
+	# The scaler re-runs a lost job on a size label (RUNNER_SCALER_SIZE_LABELS) too.
+	for label in ("do-runner-4gb", "do-runner-16gb"):
+		assert heal.runner_lost_candidate_job_ids({"jobs": _runner_lost_jobs(labels=[label])}) == [9001]
+	# Per-run final-CI labels and look-alikes stay out.
+	for labels in (["do-runner-ci-123"], ["do-runner-"], ["do-runner-4gb", "linux"], ["my-do-runner-4gb"]):
+		assert heal.runner_lost_candidate_job_ids({"jobs": _runner_lost_jobs(labels=labels)}) == []
+
+
 @pytest.mark.parametrize(
 	("annotations", "expected"),
 	(
@@ -2989,6 +3001,62 @@ def test_intake_runner_wait_skip_is_limited_to_the_release_gate() -> None:
 	assert result.returncode == 0, result.stderr + result.stdout
 	assert "release_gate_runner_wait" not in result.stdout
 	assert _composed_issues(state_after)
+
+
+# Issue #11519: a release CI gate that failed only because the tested stable
+# commit's CI run was cancelled (superseded by a newer push) is not a heal issue.
+_CI_GATE_STEP = "Require CI / lint success on the tested commit"
+_CI_VERIFY_STEP = "Verify CI passed on source branch"
+
+
+def _ci_gate_log(tail: str = "reason=ci_cancelled check_run_id=1 status=completed conclusion=failure waited_secs=0 failed_jobs=tests-system-python__22_ superseded=true") -> str:
+	line = f"RELEASE_CI_GATE repo=o/r sha={'a' * 40} outcome=fail {tail}"
+	return (
+		f"2026-12-18T00:00:00.0000000Z ##[error]{line}\n"
+		f"2026-12-18T00:00:00.0000001Z {line}\n"
+		"2026-12-18T00:00:00.0000002Z ##[error]Process completed with exit code 1.\n"
+	)
+
+
+def _ci_gate_job(job_id: int = 9001, step: str = _CI_GATE_STEP) -> dict:
+	return _runner_wait_job(job_id, "e2e-smoke-test", step)
+
+
+def test_intake_skips_a_release_gate_run_whose_ci_was_superseded() -> None:
+	for step in (_CI_GATE_STEP, _CI_VERIFY_STEP):
+		for name in ("Test & Mark Stable Release", "Test & Mark Stable Release [cycle:45296434662]"):
+			state = _intake_state(jobs={"500": [_ci_gate_job(step=step)]}, job_logs={"9001": _ci_gate_log()})
+			result, state_after, _ = _run_intake(_runner_wait_gate_payload(name), state, diagnosis=DIAG_WORKFLOW_DEFECT)
+			assert result.returncode == 0, result.stderr + result.stdout
+			assert "WORKFLOW_HEAL skip reason=release_gate_ci_superseded run=500 jobs=1" in result.stdout, (step, name, result.stdout)
+			assert "issues_created" not in state_after
+			assert not _composed_issues(state_after)
+
+
+def test_intake_files_a_release_gate_ci_failure_that_is_not_superseded() -> None:
+	second_step = _ci_gate_job()
+	second_step["steps"].append({"name": "Soft-error analyser", "conclusion": "failure"})
+	cases = {
+		"not_superseded": ([_ci_gate_job()], {"9001": _ci_gate_log("reason=ci_cancelled check_run_id=1 status=completed conclusion=cancelled waited_secs=0 failed_jobs=unavailable superseded=false")}, None),
+		"real_failure": ([_ci_gate_job()], {"9001": _ci_gate_log("reason=conclusion_failure check_run_id=1 status=completed conclusion=failure waited_secs=0 failed_jobs=tests")}, None),
+		"echoed_mid_line": ([_ci_gate_job()], {"9001": "2026-12-18T00:00:00.0000000Z issue body said " + _ci_gate_log().splitlines()[1].split(" ", 1)[1] + "\n"}, None),
+		"second_fail_line": ([_ci_gate_job()], {"9001": _ci_gate_log() + "2026-12-18T00:00:01.0000000Z RELEASE_CI_GATE repo=o/r sha=x outcome=fail reason=conclusion_failure check_run_id=2\n"}, None),
+		"other_step": ([_ci_gate_job(step="Run pytest")], {"9001": _ci_gate_log()}, None),
+		"second_failed_step": ([second_step], {"9001": _ci_gate_log()}, None),
+		"extra_failed_job": (
+			[_ci_gate_job(), _runner_wait_job(9003, "validate-scripts", "Run pytest")],
+			{"9001": _ci_gate_log(), "9003": "2026-12-18T00:00:00.0000000Z ##[error]Process completed with exit code 1.\n"},
+			None,
+		),
+		"mark_stable": ([_ci_gate_job()], {"9001": _ci_gate_log()}, "Mark Stable Release"),
+	}
+	for case, (jobs, logs, name) in cases.items():
+		state = _intake_state(jobs={"500": jobs}, job_logs=logs)
+		payload = _runner_wait_gate_payload(name) if name else _runner_wait_gate_payload()
+		result, state_after, _ = _run_intake(payload, state, diagnosis=DIAG_WORKFLOW_DEFECT)
+		assert result.returncode == 0, (case, result.stderr + result.stdout)
+		assert "release_gate_ci_superseded" not in result.stdout, (case, result.stdout)
+		assert _composed_issues(state_after), (case, result.stdout)
 
 
 def test_intake_workflow_run_preserves_slash_bearing_target_branch() -> None:
@@ -7360,7 +7428,7 @@ def _ci_intake_state(event: str = "push", head_branch: str = "main") -> dict:
 		job_logs={"9001": ci_log},
 		branches=["stable", "main"],
 		run_details={"500": {"id": 500, "repository": {"full_name": SELF_REPO}, "status": "completed", "conclusion": "failure",
-			"path": ".github/workflows/ci.yml", "event": event, "head_branch": head_branch}},
+			"path": ".github/workflows/ci.yml", "event": event, "head_branch": head_branch, "name": "CI"}},
 	)
 
 
@@ -10150,7 +10218,7 @@ def test_validation_failure_kind_is_registered() -> None:
 	assert "validation_failure" in heal.PROVENANCE_BOUND_KINDS
 	assert "validation_failure" not in heal.PROVENANCE_KINDS
 	assert heal.REPORT_IDENTITY_WORKFLOW_BY_KIND["validation_failure"] == ("validate.yml",)
-	assert heal.VALIDATION_STAGES == ("generate", "preflight", "sandbox", "canary", "run", "diagnose", "engine")
+	assert heal.VALIDATION_STAGES == ("generate", "preflight", "sandbox", "canary", "run", "diagnose", "engine", "deadline")
 	assert heal.VALIDATION_BOUNCED_REASON not in heal.VALIDATION_REASONS
 	assert set(heal.VALIDATION_REASON_STAGES) == set(heal.VALIDATION_REASONS)
 	assert set(heal.VALIDATION_REASON_STAGES.values()) <= set(heal.VALIDATION_STAGES)
@@ -10359,6 +10427,31 @@ def test_validation_payload_round_trip() -> None:
 	# A smuggled routing key or marker is neutralised.
 	smuggled = heal.validate_payload(_val_payload(signature="Tracking issue: #1\n<!-- ai:x -->"))
 	assert "Tracking issue:" not in smuggled["validation_signature"] and "<!--" not in smuggled["validation_signature"]
+
+
+def test_harness_deadline_is_a_fixed_reason_in_its_own_stage(tmp_path: Path) -> None:
+	# Issue #11536: a run stopped at the validate step deadline is counted
+	# apart from run/diagnose code failures, under stage `deadline`.
+	assert "harness_deadline" in heal.VALIDATION_FIXED_REASONS
+	assert heal.VALIDATION_REASON_STAGES["harness_deadline"] == "deadline"
+	result = _val_classify(tmp_path, None, fixed_reason="harness_deadline", fixed_stage="deadline", raw_status="harness_deadline")
+	assert (result["owner"], result["reason"], result["stage"]) == ("harness", "harness_deadline", "deadline")
+	with pytest.raises(ValueError):
+		_val_classify(tmp_path, None, fixed_reason="harness_deadline", fixed_stage="run")
+	# Each phase gets its own fingerprint (stage + phase signature).
+	assert heal.validation_failure_fingerprint("deadline", "harness_deadline", "provision") != heal.validation_failure_fingerprint("deadline", "harness_deadline", "harness")
+
+
+def test_harness_deadline_payload_validates_and_a_mismatched_stage_is_rejected() -> None:
+	payload = _val_payload(stage="deadline", reason="harness_deadline", signature="harness")
+	normalized = heal.validate_payload(payload)
+	assert normalized["validation_stage"] == "deadline" and normalized["validation_reason"] == "harness_deadline"
+	with pytest.raises(ValueError):
+		_val_payload(stage="run", reason="harness_deadline")
+	mismatched = dict(payload)
+	mismatched["validation_stage"] = "diagnose"
+	with pytest.raises(ValueError):
+		heal.validate_payload(mismatched)
 
 
 @pytest.mark.parametrize("override", [
@@ -16842,3 +16935,220 @@ def test_heal_scope_step_scripts_wiring_contract() -> None:
 	assert "gh api" not in helper and "gh_api" not in helper
 	workflow = INTAKE_WORKFLOW.read_text(encoding="utf-8")
 	assert workflow.count("HEAL_SCOPE_STEP_SCRIPTS_ENABLED: ${{ vars.HEAL_SCOPE_STEP_SCRIPTS_ENABLED || 'true' }}") == 2
+
+
+# ---------------------------------------------------------------------------
+# Issue #11428: ai:priority for heal issues on a red default-branch CI
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+	("facts", "expected"),
+	[
+		({}, ("default_branch_ci", "ok")),
+		({"workflow_name": "CI [cycle:7]"}, ("default_branch_ci", "ok")),
+		({"source_repo": SELF_REPO.upper()}, ("default_branch_ci", "ok")),
+		({"head_branch": "feature/x"}, ("none", "not_default_branch")),
+		({"workflow_name": "Test & Mark Stable Release", "head_branch": "stable"}, ("none", "not_default_branch")),
+		({"workflow_name": "Nightly Validation Self-Test"}, ("none", "not_ci_workflow")),
+		({"workflow_name": "Test & Mark Stable Release [cycle:35939056453]"}, ("none", "not_ci_workflow")),
+		({"workflow_name": ""}, ("none", "not_ci_workflow")),
+		({"default_branch": ""}, ("none", "default_branch_unknown")),
+		({"default_branch": "bad..branch", "head_branch": "bad..branch"}, ("none", "default_branch_unknown")),
+		({"source_kind": "autofix_failure"}, ("none", "not_workflow_run")),
+		({"source_kind": "phase_failure"}, ("none", "not_workflow_run")),
+		({"source_repo": CONSUMER_REPO}, ("none", "not_self_repo")),
+		({"source_repo": ""}, ("none", "not_self_repo")),
+		({"self_repo": ""}, ("none", "not_self_repo")),
+	],
+)
+def test_heal_priority_decision_only_for_default_branch_ci(facts: dict, expected: tuple[str, str]) -> None:
+	base = {"source_kind": "workflow_run", "workflow_name": "CI", "head_branch": "main", "default_branch": "main", "source_repo": SELF_REPO, "self_repo": SELF_REPO}
+	decision = heal.heal_priority_decision(**{**base, **facts})
+	assert (decision["priority"], decision["reason"]) == expected
+	assert re.fullmatch(r"[a-z_]{1,40}", decision["reason"])
+	assert heal.HEAL_PRIORITY_LABEL == "ai:priority"
+	assert "no API call" in (heal.heal_priority_decision.__doc__ or "")
+	argv = [sys.executable, str(LIB_PATH), "heal-priority"]
+	for key, value in {**base, **facts}.items():
+		argv += ["--" + key.replace("_", "-"), value]
+	cli = subprocess.run(argv, capture_output=True, text=True, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
+	assert cli.returncode == 0, cli.stderr
+	assert json.loads(cli.stdout) == decision
+
+
+def test_heal_priority_cli_without_arguments_fails_closed() -> None:
+	empty = subprocess.run([sys.executable, str(LIB_PATH), "heal-priority"], capture_output=True, text=True, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
+	assert empty.returncode == 0 and json.loads(empty.stdout) == {"priority": "none", "reason": "not_workflow_run"}
+
+
+def _heal_priority_composed_labels(state_after: dict) -> list[str]:
+	composed = _composed_issues(state_after)
+	assert composed, "the intake composed no heal issue"
+	return composed[0]["labels"]
+
+
+def test_intake_default_branch_ci_heal_issue_gets_priority_label() -> None:
+	result, state_after, _ = _run_intake(_ci_run_payload(), _ci_intake_state(), diagnosis=DIAG_WORKFLOW_DEFECT, extra_env={"WORKFLOW_HEAL_DEFAULT_BRANCH": "main"})
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert "WORKFLOW_HEAL heal_priority priority=default_branch_ci reason=ok " in result.stdout
+	labels = _heal_priority_composed_labels(state_after)
+	assert heal.HEAL_LABEL in labels and heal.HEAL_PRIORITY_LABEL in labels
+
+
+def test_intake_priority_uses_verified_run_branch_not_payload() -> None:
+	# The payload says feature/x, GitHub's run data says main: the verified run decides.
+	result, state_after, _ = _run_intake(_ci_run_payload("feature/x"), _ci_intake_state(), diagnosis=DIAG_WORKFLOW_DEFECT, extra_env={"WORKFLOW_HEAL_DEFAULT_BRANCH": "main"})
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert "WORKFLOW_HEAL heal_priority priority=default_branch_ci reason=ok " in result.stdout
+	assert heal.HEAL_PRIORITY_LABEL in _heal_priority_composed_labels(state_after)
+
+
+def _heal_priority_ci_scope_setup(payload: dict, state: dict):
+	"""A real `main` commit holding the CI workflow and the failing test file.
+
+	A workflow_run scope is resolved at the run's head SHA, which the default
+	fixtures fake, so the scope marker never verifies and the intake stops
+	before `_open_issue`. This setup runs before the payload and state are
+	written, and points both at the real commit so the issue is created.
+	"""
+	def _setup(tmp: Path, work: Path) -> None:
+		remote = tmp / "remote.git"
+		subprocess.run(["git", "init", "--bare", "-q", str(remote)], check=True)
+		subprocess.run(["git", "init", "-q", "-b", "main"], cwd=work, check=True)
+		subprocess.run(["git", "config", "user.name", "test"], cwd=work, check=True)
+		subprocess.run(["git", "config", "user.email", "test@example.invalid"], cwd=work, check=True)
+		for rel in (".github/workflows/ci.yml", "tests/test_example.py"):
+			(work / rel).parent.mkdir(parents=True, exist_ok=True)
+			(work / rel).write_text("support\n", encoding="utf-8")
+		subprocess.run(["git", "add", "-f", ".github/workflows/ci.yml", "tests/test_example.py"], cwd=work, check=True)
+		subprocess.run(["git", "commit", "-qm", "ci"], cwd=work, check=True)
+		subprocess.run(["git", "remote", "add", "origin", str(remote)], cwd=work, check=True)
+		subprocess.run(["git", "push", "-q", "origin", "main"], cwd=work, check=True)
+		head_sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=work, check=True, capture_output=True, text=True).stdout.strip()
+		payload["head_sha"] = head_sha
+		state["run_details"]["500"]["head_sha"] = head_sha
+	return _setup
+
+
+def test_intake_default_branch_ci_heal_issue_created_with_priority_label() -> None:
+	# The real creation path: _open_issue ensures ai:priority and passes it to gh issue create.
+	extra_env = {**SCOPE_GUARD_ON, "WORKFLOW_HEAL_DEFAULT_BRANCH": "main"}
+	payload, state = _ci_run_payload(), _ci_intake_state()
+	result, state_after, _ = _run_intake(payload, state, diagnosis=DIAG_WORKFLOW_DEFECT, setup_git=_heal_priority_ci_scope_setup(payload, state), scope_marker_guard=True, extra_env=extra_env)
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert "WORKFLOW_HEAL scope_guard outcome=verified" in result.stdout
+	assert len(state_after.get("issues_created", [])) == 1, result.stdout
+	created = state_after["issues_created"][0]
+	assert created["repo"] == SELF_REPO and created["labels"][:1] == [heal.HEAL_LABEL]
+	assert heal.HEAL_PRIORITY_LABEL in created["labels"]
+	assert any(args[0] == heal.HEAL_PRIORITY_LABEL for args in state_after["labels_created"])
+	assert f"WORKFLOW_HEAL heal_priority_label outcome=applied_at_create priority=default_branch_ci repo={SELF_REPO} " in result.stdout
+	# The label cannot be ensured: the issue is still filed, without ai:priority.
+	payload, state = _ci_run_payload(), {**_ci_intake_state(), "label_create_fail": [heal.HEAL_PRIORITY_LABEL]}
+	result, state_after, _ = _run_intake(payload, state, diagnosis=DIAG_WORKFLOW_DEFECT, setup_git=_heal_priority_ci_scope_setup(payload, state), scope_marker_guard=True, extra_env=extra_env)
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert len(state_after.get("issues_created", [])) == 1, result.stdout
+	created = state_after["issues_created"][0]
+	assert heal.HEAL_LABEL in created["labels"] and heal.HEAL_PRIORITY_LABEL not in created["labels"]
+	assert f"WORKFLOW_HEAL warn heal_priority_label outcome=label_unavailable priority=default_branch_ci repo={SELF_REPO} " in result.stdout
+	assert "outcome=applied_at_create" not in result.stdout
+
+
+def _heal_priority_fp_from_body(body: str) -> str:
+	match = re.search(r"<!-- " + re.escape(heal.MARKER_PREFIX) + r"fp=([0-9a-f]{64}) -->", body)
+	assert match, body
+	return match.group(1)
+
+
+def test_intake_occurrence_adds_missing_priority_label() -> None:
+	extra_env = {"WORKFLOW_HEAL_DEFAULT_BRANCH": "main"}
+	result, state_after, _ = _run_intake(_ci_run_payload(), _ci_intake_state(), diagnosis=DIAG_WORKFLOW_DEFECT, extra_env=extra_env)
+	assert result.returncode == 0, result.stderr + result.stdout
+	fp = _heal_priority_fp_from_body(state_after["composed_issue"]["body"])
+	# An open heal issue for the same failure without ai:priority gets it.
+	state = _ci_intake_state()
+	state["heal_issues"] = [{**_heal_issue(77, state="open", fp=fp), "labels": [heal.HEAL_LABEL]}]
+	result, state_after, _ = _run_intake(_ci_run_payload(), state, diagnosis=DIAG_WORKFLOW_DEFECT, extra_env=extra_env)
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert "WORKFLOW_HEAL duplicate existing_issue=77" in result.stdout
+	assert ["77", "--repo", SELF_REPO, "--add-label", heal.HEAL_PRIORITY_LABEL] in state_after.get("issue_edits", [])
+	assert f"WORKFLOW_HEAL heal_priority_label outcome=added priority=default_branch_ci issue=77 repo={SELF_REPO}" in result.stdout
+	# Already labelled (either label shape): no write.
+	for present in ([heal.HEAL_LABEL, heal.HEAL_PRIORITY_LABEL], [{"name": heal.HEAL_LABEL}, {"name": heal.HEAL_PRIORITY_LABEL}]):
+		state = _ci_intake_state()
+		state["heal_issues"] = [{**_heal_issue(77, state="open", fp=fp), "labels": present}]
+		result, state_after, _ = _run_intake(_ci_run_payload(), state, diagnosis=DIAG_WORKFLOW_DEFECT, extra_env=extra_env)
+		assert result.returncode == 0, result.stderr + result.stdout
+		assert "WORKFLOW_HEAL duplicate existing_issue=77" in result.stdout
+		assert not any(heal.HEAL_PRIORITY_LABEL in edit for edit in state_after.get("issue_edits", []))
+		assert f"WORKFLOW_HEAL heal_priority_label outcome=already_present priority=default_branch_ci issue=77 repo={SELF_REPO}" in result.stdout
+
+
+def test_intake_non_default_branch_ci_heal_issues_get_no_priority() -> None:
+	nightly_payload = heal.build_workflow_run_payload(
+		repo=SELF_REPO,
+		workflow_run={"id": 500, "name": "Nightly Validation Self-Test", "conclusion": "failure", "head_sha": SHA_A, "head_branch": "main", "html_url": f"https://github.com/{SELF_REPO}/actions/runs/500", "display_title": "Nightly Validation Self-Test"},
+	)
+	nightly_state = _ci_intake_state(event="schedule")
+	nightly_state["run_details"]["500"]["path"] = ".github/workflows/nightly-validation-selftest.yml"
+	nightly_state["run_details"]["500"]["name"] = "Nightly Validation Self-Test"
+	nightly_state["jobs"]["500"][0]["workflow_name"] = "Nightly Validation Self-Test"
+	autofix_state = _intake_state(jobs={"500": [{"id": 9001, "name": "review / codex-agent", "workflow_name": "AI Review", "conclusion": "failure", "steps": [{"name": "Run editor", "conclusion": "failure"}]}]}, job_logs={"9001": "2026-09-21T01:49:26.000Z ##[error]Process completed with exit code 1.\n"})
+	# The release run is verified on main, so only its workflow keeps it out.
+	gate_run = {"id": 500, "repository": {"full_name": SELF_REPO}, "head_sha": SHA_A, "html_url": f"https://github.com/{SELF_REPO}/actions/runs/500",
+		"status": "completed", "conclusion": "failure", "path": ".github/workflows/test-and-mark-stable.yml", "head_branch": "main", "name": "Test & Mark Stable Release", "pull_requests": []}
+	for payload, state, expected_reason in (
+		(_gate_run_payload(), _gate_state(run_details={"500": gate_run}), "not_ci_workflow"),
+		(_autofix_payload(), autofix_state, "not_workflow_run"),
+		(nightly_payload, nightly_state, "not_ci_workflow"),
+	):
+		result, state_after, _ = _run_intake(payload, state, diagnosis=DIAG_WORKFLOW_DEFECT, extra_env={"WORKFLOW_HEAL_DEFAULT_BRANCH": "main"})
+		assert result.returncode == 0, result.stderr + result.stdout
+		assert f"WORKFLOW_HEAL heal_priority priority=none reason={expected_reason} " in result.stdout, result.stdout
+		for issue in state_after.get("issues_created", []) + state_after.get("issues_composed", []):
+			assert heal.HEAL_PRIORITY_LABEL not in issue.get("labels", [])
+		assert not any(heal.HEAL_PRIORITY_LABEL in edit for edit in state_after.get("issue_edits", []))
+		assert "heal_priority_label" not in result.stdout
+
+
+def test_intake_heal_priority_contract() -> None:
+	text = INTAKE_SCRIPT.read_text(encoding="utf-8")
+	assert 'HEAL_PRIORITY_LABEL="ai:priority"' in text and 'HEAL_PRIORITY="none"' in text
+	# The decision runs once, after the heal issue list is built and before the budget.
+	decide_call = text.index('\n_heal_priority_decide || {')
+	issues_at = text.index('ISSUES_FILE="${RUNTIME_DIR}/heal_issues.json"')
+	assert issues_at < decide_call < text.index('python3 "${HEAL_PY}" budget', issues_at)
+	assert text.count('\n_heal_priority_decide || {') == 1
+	helper = text[text.index("_heal_priority_decide()"):decide_call]
+	assert 'python3 "${HEAL_PY}" heal-priority' in helper
+	assert "gh api" not in helper and "gh_retry" not in helper
+	# Branch and workflow come from the provenance-verified run, not the payload.
+	assert "HEAD_BRANCH" not in helper and "PAYLOAD_WORKFLOW_NAME" not in helper
+	assert '"${PROVENANCE_RUNS}"' in helper and '--head-branch "${priority_branch}"' in helper
+	assert "log \"heal_priority priority=${HEAL_PRIORITY} reason=${HEAL_PRIORITY_REASON}" in helper
+	# The issue list carries labels from the same read (§14).
+	fetch = text[text.index("_heal_fetch_issue_list()"):text.index("_heal_occurrence_login()")]
+	assert "labels: [(.labels // [])[] | .name? // empty]" in fetch
+	# Creation path: the label is added only under default_branch_ci and ensured before create.
+	open_issue = text[text.index("\n_open_issue()"):]
+	open_issue = open_issue[:open_issue.index("\n}\n")]
+	add_at = open_issue.index('label_args+=(--label "${HEAL_PRIORITY_LABEL}")')
+	assert 'if [ "${HEAL_PRIORITY}" = "default_branch_ci" ]; then' in open_issue[:add_at]
+	ensure_at = open_issue.index('ensure_label_exists "${HEAL_PRIORITY_LABEL}" "${repo}"')
+	assert add_at < ensure_at < open_issue.index("gh issue create")
+	# Occurrence path: the duplicate branch adds the missing label.
+	duplicate = text[text.index('case "${ACTION}" in\n\tduplicate)'):]
+	duplicate = duplicate[:duplicate.index("\n\t\t;;")]
+	assert '_heal_priority_label_existing "${EXISTING_REPO}" "${EXISTING}" duplicate' in duplicate
+	assert duplicate.index("_heal_record_occurrence") < duplicate.index("_heal_priority_label_existing")
+	label_existing = text[text.index("_heal_priority_label_existing()"):]
+	label_existing = label_existing[:label_existing.index("\n}\n")]
+	assert '[ "${HEAL_PRIORITY}" = "default_branch_ci" ] || return 0' in label_existing
+	assert '--add-label "${HEAL_PRIORITY_LABEL}"' in label_existing and "pull_request != true" in label_existing
+	assert text.index("_heal_priority_label_existing()") < text.index('case "${ACTION}" in\n\tduplicate)')
+	# Duplicate-issue gate: the occurrence it records relabels a listed heal issue too.
+	gate_arm = text[text.index("\t\tcomment_existing)\n"):]
+	gate_arm = gate_arm[:gate_arm.index("\n\t\t\t;;")]
+	assert '_heal_priority_label_existing "${gate_repo}" "${gate_number}" dedup_gate' in gate_arm
+	assert gate_arm.index("_heal_dedup_gate_occurrence") < gate_arm.index("_heal_priority_label_existing") < gate_arm.index("exit 0")

@@ -222,6 +222,10 @@ def _render_rb_judge_prompt(tmp_p: Path, payload: str) -> str:
 		"REVIEW_RB_SEMBLE_HELPERS_AVAILABLE": "false",
 		"SEMBLE_AVAILABLE": "false",
 		"SEMBLE_INDEX_AVAILABLE": "false",
+		# PR #11476: CI runs this file as a plain script, where the
+		# tests/conftest.py fixture does not apply. The judge block appends
+		# to $GITHUB_OUTPUT under set -u, so give it a private file here.
+		"GITHUB_OUTPUT": str(runtime / "github_output.txt"),
 	})
 	result = subprocess.run(
 		["bash", "-c", block],

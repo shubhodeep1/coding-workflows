@@ -1476,6 +1476,20 @@ not change:
   `/investigate-issue`, `/analyze-log`);
 - questions, investigations and other work that changes no code.
 
+**Enforcement.** `.claude/hooks/pr_size_guard.py`, a `PreToolUse` hook wired
+in `.claude/settings.json` under the matchers `Bash` and
+`mcp__.*__create_pull_request` (both settings copies carry the entries; any
+change to them edits both copies by hand in one change, because the pipeline
+cannot write the live copy), measures the diff of every pull request the
+session opens. Over the limit
+above (more than 2 counted files, a workflow, a DB contract or a new env
+var), it sends the call to the permission prompt, or denies it where no
+person can answer one. Only the owner can allow an over-limit PR, by
+approving that prompt; nothing the session writes (a PR-body line, a commit
+message, an env var, a branch name) unlocks it, and the session must not
+route around the guard. Full text: `.claude/docs/s31-pr-size-guard.md`;
+`tests/test_pr_size_guard.py` covers it.
+
 ### B) Everything else: plan, approve, hand off
 
 1. **Clarify** per §2 until no question is open, after reading the context

@@ -13,6 +13,8 @@ API calls per use (CLAUDE.md §15) are listed on each method.
 
 from __future__ import annotations
 
+import re
+
 import time
 import urllib.parse
 from datetime import datetime, timezone
@@ -112,9 +114,12 @@ class GitHubApp:
 		"""1 call."""
 		self.api("DELETE", repo, f"actions/runners/{int(runner_id)}")
 
-	def list_runs(self, repo: str, *, status: str, per_page: int) -> list[dict[str, Any]]:
-		"""1 call."""
-		doc = self.api("GET", repo, "actions/runs", query={"status": status, "per_page": per_page})
+	def list_runs(self, repo: str, *, status: str, per_page: int, workflow: str = "") -> list[dict[str, Any]]:
+		"""1 call. `workflow` (a file name such as ci.yml) lists only that workflow's runs."""
+		if workflow and not re.fullmatch(r"[A-Za-z0-9_.-]+\.ya?ml", workflow):
+			raise ValueError("workflow must be a workflow file name")
+		path = f"actions/workflows/{workflow}/runs" if workflow else "actions/runs"
+		doc = self.api("GET", repo, path, query={"status": status, "per_page": per_page})
 		runs = doc.get("workflow_runs") if isinstance(doc, dict) else None
 		return [item for item in runs or [] if isinstance(item, dict)]
 
@@ -124,6 +129,11 @@ class GitHubApp:
 		jobs = doc.get("jobs") if isinstance(doc, dict) else None
 		return [item for item in jobs or [] if isinstance(item, dict)]
 
+	def get_job(self, repo: str, job_id: int) -> dict[str, Any]:
+		"""1 call."""
+		doc = self.api("GET", repo, f"actions/jobs/{int(job_id)}")
+		return doc if isinstance(doc, dict) else {}
+
 	def job_annotations(self, repo: str, job_id: int) -> list[dict[str, Any]]:
 		"""1 call. An Actions job id is also its check-run id."""
 		doc = self.api("GET", repo, f"check-runs/{int(job_id)}/annotations", query={"per_page": 100})
@@ -132,3 +142,26 @@ class GitHubApp:
 	def rerun_job(self, repo: str, job_id: int) -> None:
 		"""1 call. Re-runs one job (and the jobs that need it) as the run's next attempt."""
 		self.api("POST", repo, f"actions/jobs/{int(job_id)}/rerun", body={})
+
+	# Self-hosted final CI (issue #11421). get_run and get_pull validate a CI
+	# run once per run (the scaler caches the verdict); cancel_run and
+	# rerun_failed_jobs reroute a run to GitHub-hosted runners. get_pull needs
+	# the App's "Pull requests: read"; without it a CI run fails closed (hosted).
+
+	def get_run(self, repo: str, run_id: int) -> dict[str, Any]:
+		"""1 call."""
+		doc = self.api("GET", repo, f"actions/runs/{int(run_id)}")
+		return doc if isinstance(doc, dict) else {}
+
+	def get_pull(self, repo: str, number: int) -> dict[str, Any]:
+		"""1 call."""
+		doc = self.api("GET", repo, f"pulls/{int(number)}")
+		return doc if isinstance(doc, dict) else {}
+
+	def cancel_run(self, repo: str, run_id: int) -> None:
+		"""1 call (202 Accepted)."""
+		self.api("POST", repo, f"actions/runs/{int(run_id)}/cancel", body={})
+
+	def rerun_failed_jobs(self, repo: str, run_id: int) -> None:
+		"""1 call (201). GitHub refuses it until the run has completed."""
+		self.api("POST", repo, f"actions/runs/{int(run_id)}/rerun-failed-jobs", body={})

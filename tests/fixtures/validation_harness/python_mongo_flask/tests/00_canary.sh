@@ -16,7 +16,7 @@ test_id=1
 for tool in "${CANARY_TOOLS[@]}"; do
 	if ! command -v "${tool}" >/dev/null 2>&1; then
 		tap_not_ok "${test_id}" "canary tool available: ${tool}"
-		echo "# missing required canary tool in app container: ${tool}"
+		echo "# missing required canary tool on the validate host: ${tool}"
 		exit 1
 	fi
 	tap_ok "${test_id}" "canary tool available: ${tool}"
