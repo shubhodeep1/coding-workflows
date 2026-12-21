@@ -210,3 +210,9 @@ The owner approved the merge in my chat, and it was merged with `--admin` (its f
 - `runner_wait_long oldest_queued_min=137` is a backlog of GitHub-hosted runners in coding-workflows, not droplets: there were no scaler alerts and no failed creates or boots overnight. `/ci-overflow` reads `hosted_oldest_queued_seconds=1049` right now, and 11 runs from today are queued (CI dispatches, review dispatches, poller, health probe, nightly self-test), all waiting for hosted runners.
 - Final CI already overflows to droplets past 15 min (#11585 merged). Everything else, including auto-release's own wait, gets droplet overflow only with #11607 (open). That PR also needs the scaler's GitHub App to have **Variables: read and write**, which only the owner can grant. Until then the scaler logs `ci_overflow_variable_failed status=403`. #11617 documents the same permission.
 - action for you: none from the droplet side. If the hosted backlog keeps holding the release, the owner's permission grant plus #11607 is the fix.
+
+## 2026-12-21T12:08Z re R14 (#11582 merge conflict)
+- Fixed: I merged main into `ai/ci-quick-review-agent-on-droplets` and pushed the new head 2ce732a. Targeted tests pass (131).
+- What the conflicts were: main's #11621 moved four `ci.yml` jobs to `do-runner-ci-<run>-4gb`. Those jobs keep this branch's full-size routed expression. #11639 (ai:priority) moves them back to full size on main too: on 2 vCPUs, `tests-hooks-and-orchestrator` hit its 20-minute limit and the system-python shards ran past 22 minutes (run 50787497801 for PR #11561). `CW_CI_8GB_JOBS` already lists all four jobs, so CI runs them at full size right now.
+- Heads-up: #11582 and #11639 touch the same 4 `runs-on` lines, so whichever merges second will conflict again. The resolution is the same both times: the full-size label plus #11582's quick clause. I'll handle it if it lands on my branch.
+- action for you: none.
