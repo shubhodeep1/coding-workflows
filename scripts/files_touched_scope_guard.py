@@ -220,6 +220,19 @@ ORIGIN_FOOTER_RULE = re.compile(r"^---\s*$", re.MULTILINE)
 ORIGIN_MAX_DEPTH = 4
 ORIGIN_MAX_ISSUES = 8
 ORIGIN_REASONS = ("untrusted_origin", "origin_unverified")
+# A source may be a pull request (a review-blocked re-issue of a PR with no
+# linked issue names the PR in `- Replaces: #<PR>`; the issues endpoint serves
+# PRs too, #11465). A pipeline-authored PR is walked through its body's origin
+# references plus the issues its Closes/Fixes/Resolves/Refs lines name: the
+# `#N` form, or an issue URL in the PR's own repository (implement PR bodies
+# say `Closes https://github.com/<repo>/issues/N`). The two sets are unioned,
+# so copied text can only add checks.
+ORIGIN_PR_REFERENCE_PATTERN = re.compile(
+	r"(?<![A-Za-z0-9_])(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|refs?)\s*:?\s+"
+	r"(?:#|https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/issues/)([1-9][0-9]{0,9})\b",
+	re.IGNORECASE,
+)
+ORIGIN_PR_HTML_URL_PATTERN = re.compile(r"^https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/[1-9][0-9]{0,9}$")
 
 STATUS_IN_SCOPE = "in-scope"
 STATUS_SKIP_NO_ALLOWLIST = "skip-no-allowlist"
@@ -465,6 +478,30 @@ def origin_references(body: str) -> tuple[list[int], bool]:
 	return numbers, unnamed
 
 
+def origin_pr_references(meta: dict) -> list[int] | None:
+	"""Issue numbers a pull request's body links with Closes/Fixes/Resolves/
+	Refs, or None when the PR's own repository cannot be read from its
+	``html_url`` (fail closed). An issue URL counts only for that repository.
+	No API calls."""
+	if not isinstance(meta, dict):
+		return None
+	html_url = meta.get("html_url")
+	url_match = ORIGIN_PR_HTML_URL_PATTERN.fullmatch(html_url) if isinstance(html_url, str) else None
+	if url_match is None:
+		return None
+	own_repo = url_match.group(1).lower()
+	body = meta.get("body") if isinstance(meta.get("body"), str) else ""
+	numbers: list[int] = []
+	for match in ORIGIN_PR_REFERENCE_PATTERN.finditer(body):
+		url_repo = match.group(1)
+		if url_repo is not None and url_repo.lower() != own_repo:
+			continue
+		number = int(match.group(2))
+		if number not in numbers:
+			numbers.append(number)
+	return numbers
+
+
 def fetch_issue_with_gh(repo: str, number: int) -> dict | None:
 	"""One `gh api` read of a source issue; two attempts, None on failure."""
 	for attempt in range(2):
@@ -506,9 +543,13 @@ def check_origin_chain(body: str, pipeline_login: str, fetch) -> tuple[str, list
 
 	Returns ("ok" | "untrusted_origin" | "origin_unverified", issues read).
 	A source written by a trusted person ends its branch; one written by the
-	pipeline is walked in turn. At most ORIGIN_MAX_DEPTH hops and
-	ORIGIN_MAX_ISSUES issue reads (one `gh api` call each, §15); anything
-	that cannot be read or exceeds the bounds fails closed.
+	pipeline is walked in turn. A source may be a pull request read through
+	the issues endpoint (#11465): it is judged by the same author rule, and a
+	pipeline-authored PR is walked through its origin references plus the
+	issues its Closes/Fixes/Resolves/Refs lines name (origin_pr_references).
+	At most ORIGIN_MAX_DEPTH hops and ORIGIN_MAX_ISSUES issue reads (one
+	`gh api` call each, §15); anything that cannot be read or exceeds the
+	bounds fails closed.
 	"""
 	pending, unnamed = origin_references(body)
 	if unnamed:
@@ -533,6 +574,11 @@ def check_origin_chain(body: str, pipeline_login: str, fetch) -> tuple[str, list
 			numbers, source_unnamed = origin_references(source_body)
 			if source_unnamed:
 				return "origin_unverified", seen
+			if isinstance(meta.get("pull_request"), dict):
+				pr_numbers = origin_pr_references(meta)
+				if pr_numbers is None:
+					return "origin_unverified", seen
+				numbers.extend(source for source in pr_numbers if source not in numbers)
 			frontier.extend((source, depth + 1) for source in numbers)
 	return "ok", seen
 
