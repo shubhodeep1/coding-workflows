@@ -789,9 +789,11 @@ def _run_one(argv: list[str], cwd: Path, deadline: float) -> dict:
 			pass
 		try:
 			output, _ = proc.communicate(timeout=KILL_DRAIN_SECS)
-		except subprocess.TimeoutExpired:
+		except subprocess.TimeoutExpired as drain_exc:
 			# A descendant outside the killed group still holds the pipe; stop
 			# draining so the gate can still write result.json (issue #11635).
+			# Keep what was read so far for the tail.
+			output = drain_exc.output or b""
 			try:
 				if proc.stdout is not None:
 					proc.stdout.close()
@@ -801,7 +803,6 @@ def _run_one(argv: list[str], cwd: Path, deadline: float) -> dict:
 				proc.wait(timeout=KILL_DRAIN_SECS)
 			except subprocess.TimeoutExpired:
 				pass
-			output = b""
 		return {"status": "timeout", "rc": None, "tail": output[-TAIL_BYTES:].decode("utf-8", "replace"),
 			"truncated": len(output) > TAIL_BYTES, "elapsed": round(time.monotonic() - start, 2),
 			"full_names": None, "full_unittest_names": None, "full_first_failure": None}
@@ -981,11 +982,18 @@ def baseline_first_failure(tail: str) -> str:
 	return ""
 
 
-def _static_findings(tool: str, files: list[str], cwd: Path, deadline: float) -> list[tuple[str, str, str]] | None:
+# Returned by _static_findings / _new_static_findings when the deadline (capped
+# at the hard end, issue #11635) cut the comparison; classify_baseline then
+# reports the unit as baseline_timeout. None keeps meaning "could not compare".
+_STATIC_DEADLINE_CUT = object()
+
+
+def _static_findings(tool: str, files: list[str], cwd: Path, deadline: float) -> list[tuple[str, str, str]] | object | None:
 	"""(file, code, message) per finding of one static tool on `files` in `cwd`.
 
 	None when the tool could not be run or its JSON output could not be read;
 	the caller then keeps the failure as caused by the change.
+	_STATIC_DEADLINE_CUT when the deadline passed before or during the run.
 	"""
 	if not files:
 		return []
@@ -997,10 +1005,12 @@ def _static_findings(tool: str, files: list[str], cwd: Path, deadline: float) ->
 		return None
 	remaining = deadline - time.monotonic()
 	if remaining <= 0:
-		return None
+		return _STATIC_DEADLINE_CUT
 	try:
 		proc = subprocess.run(argv, cwd=cwd, env=_child_env(), capture_output=True, stdin=subprocess.DEVNULL, timeout=remaining)
-	except (OSError, subprocess.TimeoutExpired):
+	except subprocess.TimeoutExpired:
+		return _STATIC_DEADLINE_CUT
+	except OSError:
 		return None
 	if proc.returncode not in (0, 1) or len(proc.stdout) > MAX_SCAN_BYTES:
 		return None
@@ -1027,7 +1037,7 @@ def _static_findings(tool: str, files: list[str], cwd: Path, deadline: float) ->
 	return findings
 
 
-def _new_static_findings(unit: dict, repo: Path, baseline: Path, deadline: float) -> list[tuple[str, str, str]] | None:
+def _new_static_findings(unit: dict, repo: Path, baseline: Path, deadline: float) -> list[tuple[str, str, str]] | object | None:
 	"""Findings in `repo` that the merge-base copies of the same files did not have.
 
 	Line numbers are left out of the comparison, so findings that only moved
@@ -1035,11 +1045,11 @@ def _new_static_findings(unit: dict, repo: Path, baseline: Path, deadline: float
 	"""
 	files = [f for f in unit.get("files") or [] if isinstance(f, str)]
 	head = _static_findings(str(unit.get("id")), files, repo, deadline)
-	if head is None:
-		return None
+	if head is None or head is _STATIC_DEADLINE_CUT:
+		return head
 	old = _static_findings(str(unit.get("id")), [f for f in files if (baseline / f).is_file()], baseline, deadline)
-	if old is None:
-		return None
+	if old is None or old is _STATIC_DEADLINE_CUT:
+		return old
 	remaining: dict[tuple[str, str, str], int] = {}
 	for key in old:
 		remaining[key] = remaining.get(key, 0) + 1
@@ -1157,11 +1167,12 @@ def classify_baseline(
 			if unit.get("kind") != "static":
 				continue
 			added = _new_static_findings(unit, repo, baseline, deadline)
+			if added is _STATIC_DEADLINE_CUT:
+				# The comparison was cut by the deadline (capped at the hard
+				# end, issue #11635): unverified, not caused by the change.
+				unit["baseline_status"] = "timeout"
+				continue
 			if added is None:
-				if time.monotonic() >= deadline:
-					# The comparison was cut by the deadline (capped at the hard
-					# end, issue #11635): unverified, not caused by the change.
-					unit["baseline_status"] = "timeout"
 				continue
 			if not added:
 				inherited_ids.add(unit["id"])

@@ -430,7 +430,14 @@ gate_input()
 wall=$(( timeout_minutes * 60 + 120 ))
 # The module caps every deadline at this wall minus a result-write margin, so
 # a run that uses its whole budget still writes result.json (issue #11635).
-extra_env+=(--env "PREPUSH_TEST_GATE_WALL_END_EPOCH=$(( $(date +%s) + wall ))")
+# Without a readable clock the variable is left out and the module derives
+# the same end from its budget, instead of getting a wall in 1970.
+wall_now_epoch="$(date +%s 2>/dev/null || true)"
+if [[ "${wall_now_epoch}" =~ ^[0-9]+$ ]]; then
+	extra_env+=(--env "PREPUSH_TEST_GATE_WALL_END_EPOCH=$(( wall_now_epoch + wall ))")
+else
+	gate_log "outcome=warning reason=wall_end_unavailable"
+fi
 rc=0
 # /tmp is mounted `exec`: Docker's --tmpfs defaults to noexec, and many shell
 # tests write a stub script to a temp dir and run it. Under noexec those tests
