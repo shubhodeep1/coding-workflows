@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.65,
+  "details": "Fixes in this area add narrow guards that avoid acting on stale or superseded state, and each has a regression test in tests/test_workflow_failure_heal.py or tests/test_unblock_judge.py. Plans in this area should state the fail-open or fail-closed behavior and which state source is authoritative.",
+  "fingerprint": "71160a5e31b4f0c8d1e5df516d69b4ce8dfb57efb04bb307ef75ac1f769e68b7",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "50882428519",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50882428519",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11511",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11530",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11559",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11560",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11629",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11529",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11535",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11561",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11565",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11631"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261221194939_77f3f0f49f",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Failure-heal and unblock automation (scripts/workflow_failure_heal.py, workflow_failure_heal_intake.sh, unblock_judge.sh, unblock_ledger.py) is changed with a guard or supersession check plus a unit test. Examples are skipping heals already fixed by a merged PR and checking the hold branch.",
+  "timestamps": {
+    "created_at": "2026-12-21T19:49:39Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
