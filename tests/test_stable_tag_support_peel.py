@@ -307,6 +307,9 @@ def test_every_stable_resolve_step_peels_the_tag() -> None:
 	steps = _stable_resolve_steps()
 	assert steps, "no stable resolve step found; the discovery scan is broken"
 	for (workflow, job, name), run in steps.items():
+		# Drop full-line shell comments so commented-out peel text is not counted
+		# as an API read; inline `#` (e.g. `${#var}`, quoted text) is left alone.
+		run = "\n".join(line for line in run.splitlines() if not line.lstrip().startswith("#"))
 		match = _STABLE_REF_READ.search(run)
 		assert match and _TAG_OBJECT_READ.search(run, match.end()), (
 			f"{workflow} job {job} step {name!r} accepts refs/tags/stable from job.workflow_sha but does not peel the "
