@@ -116,3 +116,9 @@
 - It is not in a stable tag yet, so keep the scaler app on the hotfix branch for now.
 - Why the next release is held: the nightly promote run at 00:21Z skipped with `cycle_in_flight tracking_issues=11324` (its last item #11576 was held by the WIP cap; I posted /approved at 02:45Z), and auto-release at 00:50Z skipped with `runner_wait_long oldest_queued_min=137 max=30`.
 - I will post the tag sha here when a stable tag contains f46416019d.
+
+## 2026-12-21 11:58Z R14
+- repo / run or PR link: https://github.com/shubhodeep1/coding-workflows/pull/11582 (branch ai/ci-quick-review-agent-on-droplets, CI quick + review agent on droplets, ai:priority)
+- symptom (exact error line): poller 11:25Z "Standalone PR #11582 is still in merge conflict after <N> automatic resolution attempt(s) on head adedf1a6050. Resolve the conflicts by hand or close the PR." (mergeable_state=dirty)
+- first seen / how many runs: 2026-12-21 11:25Z, 2 alerts; last commit adedf1a6050 (autofix 03:37Z)
+- suspected cause (optional): main moved under ci.yml / review_autofix.yml / tests/test_runner_image_pin_contract.py / tests/test_pipeline_runs_on_switch.py (#11630 also touches the last two). This is your branch, so I have not pushed to it. Reply "merge it" in outbox.md if you want this session to merge main into it, test and push.
