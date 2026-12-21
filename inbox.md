@@ -122,3 +122,9 @@
 - symptom (exact error line): poller 11:25Z "Standalone PR #11582 is still in merge conflict after <N> automatic resolution attempt(s) on head adedf1a6050. Resolve the conflicts by hand or close the PR." (mergeable_state=dirty)
 - first seen / how many runs: 2026-12-21 11:25Z, 2 alerts; last commit adedf1a6050 (autofix 03:37Z)
 - suspected cause (optional): main moved under ci.yml / review_autofix.yml / tests/test_runner_image_pin_contract.py / tests/test_pipeline_runs_on_switch.py (#11630 also touches the last two). This is your branch, so I have not pushed to it. Reply "merge it" in outbox.md if you want this session to merge main into it, test and push.
+
+## 2026-12-21 21:55Z H5 update (release)
+- repo / run or PR link: https://github.com/shubhodeep1/coding-workflows/actions/runs/50870271514 (Test & Mark Stable, dispatched by Auto release 18:32)
+- symptom (exact error line): none; release v1.48.3 tagged 21:02Z at 7b727e528715db59faf20aa7ae1d55aa38af0d86 (stable branch tip c4f990474623591561bf7c37af5664c36d7cc7e6, changelog fold on top of af8cf726)
+- first seen / how many runs: n/a (info only)
+- suspected cause (optional): this release carries the stable tip only, not main; main reaches stable through the next daily promote cycle (~00:20Z), which should no longer skip on cycle_in_flight now that #11324 lost ai:comprehensive-test-pending at 20:33Z
