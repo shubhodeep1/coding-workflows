@@ -1383,10 +1383,12 @@ def test_origin_chain_walks_pull_request_sources() -> None:
 	fetch, _ = _fetcher(n80=_pr(PIPELINE, "NONE", "Re-issued from #11\n\nCloses #10"),
 		n11=("maintainer", "OWNER", "trusted"), n10=("outsider", "NONE", "request"))
 	assert guard.check_origin_chain(reissue, PIPELINE, fetch) == ("untrusted_origin", [80, 11, 10])
-	# (f) An issue URL in another repository is not read.
+	# (f) An issue URL in another repository cannot be checked: it is not read
+	# and the chain fails closed.
 	fetch, reads = _fetcher(n80=_pr(PIPELINE, "NONE", "Closes https://github.com/x/y/issues/10"),
 		n10=("outsider", "NONE", "request"))
-	assert guard.check_origin_chain(reissue, PIPELINE, fetch) == ("ok", [80]) and reads == [80]
+	assert guard.check_origin_chain(reissue, PIPELINE, fetch) == ("origin_unverified", [80]) and reads == [80]
+	assert guard.origin_pr_references(_pr(PIPELINE, "NONE", "Closes https://github.com/x/y/issues/10")) is None
 	assert guard.origin_pr_references(_pr(PIPELINE, "NONE", "Closes https://github.com/O/R/issues/10")) == [10]
 	# (g) A pipeline PR whose own repository is unknown fails closed.
 	for html_url in (None, "", "https://github.com/o/r/issues/80", "https://example.com/o/r/pull/80"):

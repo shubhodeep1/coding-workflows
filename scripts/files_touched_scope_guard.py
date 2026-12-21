@@ -481,8 +481,9 @@ def origin_references(body: str) -> tuple[list[int], bool]:
 def origin_pr_references(meta: dict) -> list[int] | None:
 	"""Issue numbers a pull request's body links with Closes/Fixes/Resolves/
 	Refs, or None when the PR's own repository cannot be read from its
-	``html_url`` (fail closed). An issue URL counts only for that repository.
-	No API calls."""
+	``html_url`` or a reference names an issue URL in another repository
+	(the guard reads only its own repository, so that source cannot be
+	checked; fail closed). No API calls."""
 	if not isinstance(meta, dict):
 		return None
 	html_url = meta.get("html_url")
@@ -495,7 +496,7 @@ def origin_pr_references(meta: dict) -> list[int] | None:
 	for match in ORIGIN_PR_REFERENCE_PATTERN.finditer(body):
 		url_repo = match.group(1)
 		if url_repo is not None and url_repo.lower() != own_repo:
-			continue
+			return None
 		number = int(match.group(2))
 		if number not in numbers:
 			numbers.append(number)
