@@ -2406,7 +2406,7 @@ promote_cycle_retry_check()
 	local rc_fm_marker="0" rc_compare_json="" rc_compare_status="" rc_compare_raw="" rc_stable_sha=""
 	local rc_cutoff="0" rc_def="" rc_wait="" rc_wait_outcome="" rc_wait_min=""
 	local rc_event_start="false" rc_gate_failed_run="false" rc_event_marker="0" rc_min_age="60"
-	local rc_issues_json="" rc_open="" rc_cmp_rc="0" rc_dispatch_marker="0" rc_orch_json="" rc_orch_active="" rc_created=""
+	local rc_issues_json="" rc_open="" rc_cmp_rc="0" rc_dispatch_marker="0" rc_orch_json="" rc_orch_active="" rc_created="" rc_start_head=""
 	if is_truthy "${PROMOTE_CYCLE_EVENT_START_ENABLED}"; then
 		# P2: no floor before the jobs read; only a dispatched cycle waits
 		# 10 minutes, and the legacy reasons 60, once the marker is known.
@@ -2558,6 +2558,25 @@ promote_cycle_retry_check()
 		# is added. An unusable head skips only the per-tip count.
 		rc_head_full=""
 		[[ "${rc_head:-}" =~ ^[0-9a-f]{40}$ ]] && rc_head_full="${rc_head}"
+		if [ "${rc_reason}" = "gate_failed_main_moved" ]; then
+			# P2: a failed [cycle-finish] run is dispatched on main as it is
+			# at finish time, so its head is not the commit the smoke gate
+			# tested. Key the compare (and the per-tip cap) on the newest
+			# schedule or [cycle-retry] start run created before it, from the
+			# same runs listing (no API call). None listed: its own head, as
+			# the failed-attempt guard falls back.
+			rc_start_head="$(printf '%s' "${rc_runs}" | jq -r --arg id "${rc_id}" --arg retry_title "${PROMOTE_CYCLE_RETRY_TITLE}" --arg finish_prefix "${PROMOTE_CYCLE_FINISH_TITLE_PREFIX}" '
+				([.workflow_runs[]? | select(((.id // "") | tostring) == $id)] | first // {}) as $newest
+				| if ((($newest.display_title // "") | tostring) | startswith($finish_prefix)) then
+					([.workflow_runs[]? | select(.event == "schedule" or (.event == "workflow_dispatch" and (.display_title // "") == $retry_title))
+						| select(((.created_at // "") | tostring) < (($newest.created_at // "") | tostring))]
+						| sort_by(.created_at) | last // {} | ((.head_sha // "") | tostring))
+				else "" end' 2>/dev/null || true)"
+			if [[ "${rc_start_head}" =~ ^[0-9a-f]{40}$ ]]; then
+				rc_head_full="${rc_start_head}"
+				rc_head="${rc_start_head}"
+			fi
+		fi
 		rc_head="$(printf '%s' "${rc_head:-}" | tr -cd '0-9a-f' | cut -c1-12)"
 		rc_tip_retries="$(printf '%s' "${rc_runs}" | jq -r --arg retry_title "${PROMOTE_CYCLE_RETRY_TITLE}" '[.workflow_runs[]? | select(.event == "workflow_dispatch" and (.display_title // "") == $retry_title) | select((((.created_at // "") | tostring | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601?) // 0) > (now - 86400))] | length' 2>/dev/null || true)"
 		if ! [[ "${rc_tip_retries}" =~ ^[0-9]+$ ]]; then

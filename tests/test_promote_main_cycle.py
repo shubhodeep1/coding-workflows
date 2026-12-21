@@ -3236,6 +3236,23 @@ def test_retry_check_gate_failed_main_moved_dispatches_once() -> None:
 	assert not _compare_calls(final)
 
 
+def test_retry_check_gate_failed_finish_run_compares_from_the_start_run_head() -> None:
+	# Async gate: the failed [cycle-finish] run is dispatched on main as it is
+	# at finish time (FINISH_HEAD). A fix that landed while the gate ran is
+	# between the start run's head (the tested TIP) and FINISH_HEAD, so the
+	# compare must start at TIP, not at the finish run's head.
+	finish_head = "2" * 40
+	start = _retry_run(id=870, created_at=_rw_minutes_ago(300), updated_at=_rw_minutes_ago(290))
+	finish = _failed_run(id=880, event="workflow_dispatch", head_sha=finish_head,
+		display_title="Promote main to stable [cycle-finish] [gate:500]")
+	proc, final = _retry_check({"self_runs": [start, finish], "self_run_jobs": {"880": _event_marker_jobs(GATE_FAILED_MARKER_STEP)},
+		"compares": {TIP: _compare(["scripts/x.sh"]), finish_head: _compare(["docs/a.md"])}})
+	assert "PROMOTE_CYCLE_RETRY outcome=dispatched after_run=880 " in proc.stdout, proc.stdout
+	assert " reason=gate_failed_main_moved\n" in proc.stdout
+	compares = _compare_calls(final)
+	assert len(compares) == 1 and compares[0][1] == f"repos/owner/repo/compare/{TIP}...main", compares
+
+
 def test_retry_check_gate_failed_non_code_change_does_not_dispatch() -> None:
 	jobs = {"880": _event_marker_jobs(GATE_FAILED_MARKER_STEP)}
 	for entry in (_compare(["docs/a.md", "analysis/b.md"]), {"status": "identical", "total_commits": 0, "files": []}):
