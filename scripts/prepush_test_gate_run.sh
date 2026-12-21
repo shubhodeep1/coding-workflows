@@ -18,7 +18,9 @@
 #   5. runs the module in `docker run --network none --read-only --cap-drop ALL
 #      --security-opt no-new-privileges` with no environment from the runner,
 #      the PR tree read-write and the module, baseline and dependency roots
-#      read-only, under `timeout --kill-after=30s`;
+#      read-only, under `timeout --kill-after=30s`; the wall's epoch second
+#      goes in as PREPUSH_TEST_GATE_WALL_END_EPOCH so the module writes
+#      result.json before `timeout` fires (issue #11635);
 #   6. copies back only result.json and summary.md (regular files, 1 MiB cap).
 #
 # Usage:
@@ -426,6 +428,16 @@ gate_input()
 [ "${inputs_used}" != true ] || mounts+=(--mount "type=bind,src=${root}/inputs,dst=/inputs,readonly")
 
 wall=$(( timeout_minutes * 60 + 120 ))
+# The module caps every deadline at this wall minus a result-write margin, so
+# a run that uses its whole budget still writes result.json (issue #11635).
+# Without a readable clock the variable is left out and the module derives
+# the same end from its budget, instead of getting a wall in 1970.
+wall_now_epoch="$(date +%s 2>/dev/null || true)"
+if [[ "${wall_now_epoch}" =~ ^[0-9]+$ ]]; then
+	extra_env+=(--env "PREPUSH_TEST_GATE_WALL_END_EPOCH=$(( wall_now_epoch + wall ))")
+else
+	gate_log "outcome=warning reason=wall_end_unavailable"
+fi
 rc=0
 # /tmp is mounted `exec`: Docker's --tmpfs defaults to noexec, and many shell
 # tests write a stub script to a temp dir and run it. Under noexec those tests
