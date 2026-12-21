@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/ci.yml:6456-6459 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The `lint` aggregation check on run 50788116834 (head aa15c4bd) failed because `tests-system-python` ended `cancelled`, and a rerun (50822072458) is still queued or in progress.\n  WHY: The reviewers rated it NIT and said it is not caused by the diff. It leaves the head without a green CI result until the rerun finishes. Confidence ranged from 2 to 5, and the most specific line range, 6456-6459, was used.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- .github/workflows/ci.yml:6456-6458 | severity=low | confidence=3\n  PROBLEM: The `lint` job of run 50788116834 on head aa15c4bd failed because `tests-system-python` was `cancelled`, and a rerun (50822072458) is still queued or in progress.\n  WHY: The head has no green CI result until the rerun finishes. The diff does not cause it, and the editor should confirm the rerun goes green. Reported as NIT.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/ci.yml:6456-6459 | severity=low | confidence=5\n  PROBLEM: The `lint` check failed because `tests-system-python` was cancelled, and the rerun's shards were queued or in progress when results were collected.\n  WHY: The aggregate `lint` status stays failed until `tests-system-python` completes successfully. This is a CI verification issue, not a defect shown in the PR diff. Reported as NIT.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/ci.yml:6456-6459 | severity=low | confidence=2\n  PROBLEM: The only failed check is the `lint` aggregation (run 50788116834, head aa15c4bd), because `tests-system-python` was `cancelled`. Rerun 50822072458 is in progress.\n  WHY: It is a cancelled-shard aggregation failure, not a code failure. The diff's files are not exercised by the cancelled shards, and `tests-promote-stall-and-review` succeeded. The editor should confirm the rerun goes green. Reported as NIT.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "9bb06efdc8055c4f20b159e14b010e1843c6f75aa65a44953a327638fc51576b",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11634,
+    "run_id": "50832178328",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50832178328",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261221160310_7e62cdbd82",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11634,
+    "run_id": "50832178328"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-21T16:03:10Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
