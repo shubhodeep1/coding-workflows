@@ -22090,14 +22090,30 @@ post_codex_trusted_comments_filter() {
 #   API:     none beyond the memoized GET /user in unblock_trusted_login.
 #   Returns: always 0. Call as a plain statement, never inside $(...), so
 #            the memoized UNBLOCK_TRUSTED_LOGIN survives.
-#   Logs:    POST_CODEX_COMMENT_AUTHOR_FILTER reader=validation_failure.
+#   Logs:    POST_CODEX_COMMENT_AUTHOR_FILTER reader=validation_failure, and
+#            (Refs #11560) VALIDATION_FAIL_COMMENT_AUTHOR_FILTER with the
+#            same outcome; counts only, never comment bodies or logins.
 select_trusted_validation_failure_body() {
   local stvfb_comments_json="${1:-[]}"
+  local stvfb_ignored_count
 
   VALIDATION_FAIL_BODY=""
   if ! post_codex_trusted_comments_filter validation_failure "${TRACKING_NUM:-0}" validation_failure "${stvfb_comments_json}"; then
+    if [ -n "${UNBLOCK_TRUSTED_LOGIN:-}" ]; then
+      echo "::warning::VALIDATION_FAIL_COMMENT_AUTHOR_FILTER tracking_issue=${TRACKING_NUM:-?} outcome=identity_unavailable reason=filter_failed" >&2
+    else
+      echo "::warning::VALIDATION_FAIL_COMMENT_AUTHOR_FILTER tracking_issue=${TRACKING_NUM:-?} outcome=identity_unavailable" >&2
+    fi
     VALIDATION_FAIL_BODY=""
     return 0
+  fi
+  # Uses the login already resolved by the filter above; no second lookup.
+  stvfb_ignored_count="$(printf '%s' "${stvfb_comments_json}" | jq -r --arg login "${UNBLOCK_TRUSTED_LOGIN:-}" '[.[]? | select((.user.login // "") != $login and ((.body // "") | test("## [❌🧪⚠️]+ (Runtime validation|Validate workflow failure)")))] | length' 2>/dev/null)" || stvfb_ignored_count=0
+  if ! [[ "${stvfb_ignored_count}" =~ ^[0-9]+$ ]]; then
+    stvfb_ignored_count=0
+  fi
+  if [ "${stvfb_ignored_count}" -gt 0 ]; then
+    echo "::warning::VALIDATION_FAIL_COMMENT_AUTHOR_FILTER tracking_issue=${TRACKING_NUM:-?} outcome=filtered ignored=${stvfb_ignored_count}" >&2
   fi
   VALIDATION_FAIL_BODY="$(printf '%s' "${POST_CODEX_TRUSTED_COMMENTS_JSON}" | jq -r '
     [.[] | select((.body // "") | test("## [❌🧪⚠️]+ (Runtime validation|Validate workflow failure)"))] | max_by([(.created_at // ""), ((.id // 0) | tonumber? // 0)]) | .body // ""
