@@ -17,6 +17,9 @@ after validating each run, within RUNNER_SCALER_CI_MAX_DROPLETS (capped by
 RUNNER_SCALER_MAX_DROPLETS), on RUNNER_SCALER_CI_DROPLET_SIZE droplets, and
 reroutes a run to GitHub-hosted runners when it cannot serve it within
 RUNNER_SCALER_CI_QUEUE_FALLBACK_MINUTES. Empty (the default) changes nothing.
+A CI droplet's boot failure never feeds the consumer circuit breaker (issue
+#11568): it reroutes its run, and RUNNER_SCALER_CI_BOOT_FAILURE_LIMIT failures
+in a row pause CI admission for RUNNER_SCALER_CI_BOOT_PAUSE_MINUTES.
 """
 
 from __future__ import annotations
@@ -44,6 +47,11 @@ class Config:
 	repos: tuple[str, ...] = ()
 	label: str = "do-runner"
 	droplet_size: str = "s-4vcpu-8gb"
+	# Extra labels, each served on its own droplet size (RUNNER_SCALER_SIZE_LABELS,
+	# `<label>=<size>,...`), so a light or heavy job can ask for a smaller or
+	# bigger droplet with `runs-on: <label>`. Each label is `<label>-<suffix>`;
+	# its jobs get droplets on demand only (the warm pool serves `label`).
+	size_labels: tuple[tuple[str, str], ...] = ()
 	region: str = "nyc3"
 	image: str = "ubuntu-26-04-x64"
 	vpc_uuid: str = ""
@@ -87,7 +95,19 @@ class Config:
 	ci_repo: str = ""
 	ci_max_droplets: int = 90
 	ci_droplet_size: str = "s-8vcpu-16gb"
+	# The size of a CI job's `do-runner-ci-<run id>-4gb` droplet.
+	ci_small_droplet_size: str = "s-2vcpu-4gb"
 	ci_queue_fallback_minutes: int = 8
+	# The CI repository's Actions variable the scaler keeps "true" while its
+	# GitHub-hosted runners are backed up (internal workflows' overflow to
+	# droplets); RUNNER_SCALER_CI_OVERFLOW_VARIABLE=off stops the writes.
+	ci_overflow_variable: str = "CW_DO_OVERFLOW"
+	# CI boot failures in a row that pause CI admission, and the pause (issue #11568).
+	ci_boot_failure_limit: int = 2
+	ci_boot_pause_minutes: int = 30
+	# The CI repository variable listing ci.yml job ids moved off 4 GB after an
+	# OOM kill on a 4 GB CI droplet ("off" disables).
+	ci_8gb_jobs_variable: str = "CW_CI_8GB_JOBS"
 	rerun_enabled: bool = True
 	dry_run: bool = False
 	port: int = 8080
@@ -232,11 +252,32 @@ def _ssh_keys(env: Mapping[str, str], log: LogFn) -> tuple[str, ...]:
 	return tuple(keys)
 
 
+MAX_SIZE_LABELS = 4
+
+
+def _size_labels(env: Mapping[str, str], label: str, log: LogFn) -> tuple[tuple[str, str], ...]:
+	pairs: list[tuple[str, str]] = []
+	for item in re.split(r"[\s,]+", env.get("RUNNER_SCALER_SIZE_LABELS", "").strip()):
+		if not item:
+			continue
+		extra, _, size = item.partition("=")
+		if not (LABEL_RE.match(extra) and extra.startswith(f"{label}-") and not extra.startswith(f"{label}-ci-") and SLUG_RE.match(size)) or extra in (name for name, _ in pairs):
+			log("config_invalid", key="RUNNER_SCALER_SIZE_LABELS", entry=item[:80], using="skipped")
+			continue
+		if len(pairs) >= MAX_SIZE_LABELS:
+			log("config_invalid", key="RUNNER_SCALER_SIZE_LABELS", entry=item[:80], reason="too_many", using="skipped")
+			continue
+		pairs.append((extra, size))
+	return tuple(pairs)
+
+
 def from_env(env: Mapping[str, str], log: LogFn = default_log) -> Config:
 	defaults = Config()
+	label = _str(env, "RUNNER_SCALER_LABEL", defaults.label, LABEL_RE, log)
 	return Config(
 		repos=_repos(env, log),
-		label=_str(env, "RUNNER_SCALER_LABEL", defaults.label, LABEL_RE, log),
+		label=label,
+		size_labels=_size_labels(env, label, log),
 		droplet_size=_str(env, "RUNNER_SCALER_DROPLET_SIZE", defaults.droplet_size, SLUG_RE, log),
 		region=_str(env, "RUNNER_SCALER_REGION", defaults.region, SLUG_RE, log),
 		image=_str(env, "RUNNER_SCALER_IMAGE", defaults.image, SLUG_RE, log),
@@ -267,7 +308,12 @@ def from_env(env: Mapping[str, str], log: LogFn = default_log) -> Config:
 		ci_repo=_ci_repo(env, log),
 		ci_max_droplets=_int(env, "RUNNER_SCALER_CI_MAX_DROPLETS", defaults.ci_max_droplets, 0, 500, log),
 		ci_droplet_size=_str(env, "RUNNER_SCALER_CI_DROPLET_SIZE", defaults.ci_droplet_size, SLUG_RE, log),
+		ci_small_droplet_size=_str(env, "RUNNER_SCALER_CI_SMALL_DROPLET_SIZE", defaults.ci_small_droplet_size, SLUG_RE, log),
+		ci_8gb_jobs_variable=("" if env.get("RUNNER_SCALER_CI_8GB_JOBS_VARIABLE", "").strip().lower() == "off" else _str(env, "RUNNER_SCALER_CI_8GB_JOBS_VARIABLE", defaults.ci_8gb_jobs_variable, re.compile(r"^[A-Z][A-Z0-9_]{0,99}$"), log)),
+		ci_overflow_variable=("" if env.get("RUNNER_SCALER_CI_OVERFLOW_VARIABLE", "").strip().lower() == "off" else _str(env, "RUNNER_SCALER_CI_OVERFLOW_VARIABLE", defaults.ci_overflow_variable, re.compile(r"^[A-Z][A-Z0-9_]{0,99}$"), log)),
 		ci_queue_fallback_minutes=_int(env, "RUNNER_SCALER_CI_QUEUE_FALLBACK_MINUTES", defaults.ci_queue_fallback_minutes, 1, 120, log),
+		ci_boot_failure_limit=_int(env, "RUNNER_SCALER_CI_BOOT_FAILURE_LIMIT", defaults.ci_boot_failure_limit, 1, 100, log),
+		ci_boot_pause_minutes=_int(env, "RUNNER_SCALER_CI_BOOT_PAUSE_MINUTES", defaults.ci_boot_pause_minutes, 1, 1440, log),
 		rerun_enabled=_bool(env, "RUNNER_SCALER_RERUN_ENABLED", defaults.rerun_enabled, log),
 		dry_run=_bool(env, "RUNNER_SCALER_DRY_RUN", defaults.dry_run, log),
 		port=_int(env, "PORT", defaults.port, 1, 65535, log),

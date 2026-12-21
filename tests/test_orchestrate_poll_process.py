@@ -25,7 +25,8 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 POLLER_SCRIPT = REPO_ROOT / "scripts" / "orchestrate_poll_process.sh"
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from codex_isolation_fakes import enable_fake_isolation  # noqa: E402
+from codex_isolation_fakes import enable_fake_isolation, short_temp_dir  # noqa: E402
+from codex_isolation_fakes import _shared_short_temp_dir  # noqa: E402
 from agents_doc import agents_text as _agents_text_with_fragments  # noqa: E402
 
 # Upper bound for a single poller invocation under test. The mocked poller
@@ -35,6 +36,27 @@ from agents_doc import agents_text as _agents_text_with_fragments  # noqa: E402
 # captured output in a few minutes, instead of silently stalling the CI job
 # until the workflow-level `timeout-minutes` kills it.
 POLLER_SUBPROCESS_TIMEOUT_SEC = 180.0
+
+# Issue #11614: `_run_poller(skip_idle_sweeps=True)` turns off the per-tick
+# sweeps that run outside the tracking project (standalone stall recovery,
+# pipeline watchdog, orphan fix-up close, staged-support latch release) and
+# the PAT-floor `gh api rate_limit` read in gh_poll_optional_step_gate. Each
+# is an existing poller switch whose production default is on (`true`, or
+# `1500` for the floor); nothing in scripts/ changes. UNBLOCK_JUDGE_ENABLED is
+# deliberately left out: needs_human_park_project also reads it on the
+# tracking-project terminal path, so turning it off would move terminal
+# failures off the production `unblock_judge_pending` handoff.
+# The values are set before env_overrides is applied (and replace any value
+# inherited from the runner's environment), so a test's
+# env_overrides still wins. Opt in only from tests that assert project-level
+# results; a test that reads a sweep's own log lines must not use it.
+_RUN_POLLER_IDLE_SWEEP_SKIP_ENV: tuple[tuple[str, str], ...] = (
+	("ENABLE_STANDALONE_STALL_RECOVERY", "false"),
+	("PIPELINE_WATCHDOG_ENABLED", "false"),
+	("ORPHAN_FIXUP_CLOSE_ENABLED", "false"),
+	("STAGED_SUPPORT_LATCH_AUTO_RELEASE_ENABLED", "false"),
+	("POLL_OPTIONAL_PAT_FLOOR", "0"),
+)
 
 _TEST_RUNNER_EVENT_PREFIX = "TEST_CASE_EVENT: "
 _TEST_RUNNER_HEARTBEAT_INTERVAL_SEC = 60.0
@@ -192,6 +214,15 @@ def _make_poller_sandbox(
 		src = REPO_ROOT / rel
 		if src.exists():
 			shutil.copytree(src, target / rel)
+	# Leave the project activation-verify leg out of the sandbox, so the
+	# poller's run_project_activation_verify logs outcome=skip
+	# reason=support_missing. Otherwise every completing project runs
+	# `git fetch origin <default>` against the fake https origin below, plus a
+	# 900s verify budget. With network access (CI) that ran past
+	# POLLER_SUBPROCESS_TIMEOUT_SEC right after "Project complete!", and the
+	# failing test changed from run to run. ACTIVATION_VERIFY_ENABLED stays
+	# unset, so tracking auto-close keeps its no_activation_verdict deferral.
+	(target / "scripts" / "activation_verify.sh").unlink(missing_ok=True)
 	for rel in _SANDBOX_FILES:
 		src = REPO_ROOT / rel
 		if src.exists():
@@ -344,12 +375,86 @@ def _rewrite_cmd_for_sandbox(cmd: list, sandbox: Path) -> list:
 	return rewritten
 
 
+# Issue #11504: how many trailing stderr lines the timeout diagnostic repeats
+# under `stderr tail:` so the poller's last step is visible at a glance.
+_POLLER_STALL_STDERR_TAIL_LINES = 20
+
+
+def _poller_process_tree_snapshot(pgid: int) -> tuple[list[str], str]:
+	"""Return ``(rows, step)`` for the processes in process group ``pgid``.
+
+	Issue #11504: when a poller test hits the harness timeout, the failure
+	message names what the poller was waiting on. ``rows`` are the raw
+	``ps`` rows (``pid ppid pgid etime args``, each capped at 300 chars) of
+	the group; ``step`` is the command line of the most recently started
+	process (smallest elapsed time), newlines stripped and capped at 200
+	chars. Fails open: if ``ps`` is missing, errors, or its ``etime`` column
+	cannot be parsed, ``step`` is ``"unavailable"``. Only command lines are
+	read, never environment variables.
+	"""
+	try:
+		ps_proc = subprocess.run(
+			["ps", "-eo", "pid=,ppid=,pgid=,etime=,args="],
+			capture_output=True,
+			text=True,
+			timeout=5,
+			check=False,
+		)
+	except (OSError, subprocess.SubprocessError):
+		return [], "unavailable"
+	if ps_proc.returncode != 0:
+		return [], "unavailable"
+	rows: list[str] = []
+	newest: tuple[int, int, str] | None = None
+	parse_failed = False
+	for ps_line in ps_proc.stdout.splitlines():
+		fields = ps_line.split(None, 4)
+		if len(fields) < 4:
+			continue
+		try:
+			row_pid = int(fields[0])
+			row_pgid = int(fields[2])
+		except ValueError:
+			continue
+		if row_pgid != pgid:
+			continue
+		row_args = fields[4] if len(fields) > 4 else ""
+		if row_args.startswith("ps -eo pid="):
+			continue
+		rows.append(ps_line.strip()[:300])
+		try:
+			etime_text = fields[3]
+			etime_days = 0
+			if "-" in etime_text:
+				day_text, etime_text = etime_text.split("-", 1)
+				etime_days = int(day_text)
+			etime_parts = [int(part) for part in etime_text.split(":")]
+			if not 1 <= len(etime_parts) <= 3:
+				raise ValueError(fields[3])
+			etime_seconds = 0
+			for part in etime_parts:
+				etime_seconds = etime_seconds * 60 + part
+			etime_seconds += etime_days * 86400
+		except ValueError:
+			parse_failed = True
+			continue
+		# Smallest elapsed time wins; on a tie the higher pid started later.
+		candidate = (etime_seconds, -row_pid, row_args)
+		if newest is None or candidate[:2] < newest[:2]:
+			newest = candidate
+	if parse_failed or newest is None:
+		return rows, "unavailable"
+	step = " ".join(newest[2].splitlines()).strip()[:200]
+	return rows, step or "unavailable"
+
+
 def _run_poller_subprocess(
 	cmd: list,
 	*,
 	cwd: str | None = None,
 	env: dict,
 	sandbox: Path | None = None,
+	timeout_sec: float | None = None,
 ) -> subprocess.CompletedProcess:
 	"""Run the poller under test in an isolated sandbox directory with a
 	bounded timeout, reaping the whole process group on timeout.
@@ -379,8 +484,16 @@ def _run_poller_subprocess(
 	sandbox state after the run may pre-stage and pass a ``sandbox``
 	path; otherwise one is auto-created per call and removed when the
 	call returns.
+
+	``timeout_sec`` defaults to ``POLLER_SUBPROCESS_TIMEOUT_SEC``. On a
+	timeout the ``AssertionError`` keeps its first line
+	(``poller did not exit within Ns; process group killed``) and adds a
+	``POLLER_TEST_STALL elapsed_sec=.. timeout_sec=.. step=.. procs=..``
+	line, the poller's process tree and its last stderr lines (issue
+	#11504), before the full stdout and stderr.
 	"""
 	del cwd  # explicit: sandbox always overrides caller cwd
+	effective_timeout_sec = POLLER_SUBPROCESS_TIMEOUT_SEC if timeout_sec is None else float(timeout_sec)
 	owns_sandbox = False
 	if sandbox is None:
 		sandbox = Path(tempfile.mkdtemp(prefix="poller-sandbox-"))
@@ -400,6 +513,7 @@ def _run_poller_subprocess(
 		env["PWD"] = str(sandbox)
 		env.pop("OLDPWD", None)
 		cmd = _rewrite_cmd_for_sandbox(cmd, sandbox)
+		poller_started_monotonic = time.monotonic()
 		proc = subprocess.Popen(
 			cmd,
 			cwd=str(sandbox),
@@ -410,8 +524,12 @@ def _run_poller_subprocess(
 			start_new_session=True,
 		)
 		try:
-			stdout, stderr = proc.communicate(timeout=POLLER_SUBPROCESS_TIMEOUT_SEC)
+			stdout, stderr = proc.communicate(timeout=effective_timeout_sec)
 		except subprocess.TimeoutExpired:
+			# Issue #11504: snapshot what the group is running before the kill,
+			# so the failure names the step the poller was stuck in.
+			stall_rows, stall_step = _poller_process_tree_snapshot(proc.pid)
+			stall_elapsed_sec = time.monotonic() - poller_started_monotonic
 			# Kill the entire process group, not just the direct child, so the
 			# bash -> bash -> sleep descendants observed in hung jobs get reaped.
 			try:
@@ -422,9 +540,18 @@ def _run_poller_subprocess(
 				stdout, stderr = proc.communicate(timeout=5)
 			except subprocess.TimeoutExpired:
 				stdout, stderr = "", ""
+			stdout = stdout or ""
+			stderr = stderr or ""
+			stall_stderr_tail = "\n".join(stderr.splitlines()[-_POLLER_STALL_STDERR_TAIL_LINES:])
+			stall_tree_text = "\n".join(stall_rows) if stall_rows else "(none)"
 			raise AssertionError(
 				"poller did not exit within "
-				f"{POLLER_SUBPROCESS_TIMEOUT_SEC:.0f}s; process group killed\n"
+				f"{effective_timeout_sec:.0f}s; process group killed\n"
+				f"POLLER_TEST_STALL elapsed_sec={int(stall_elapsed_sec)} "
+				f"timeout_sec={int(effective_timeout_sec)} step={stall_step} "
+				f"procs={len(stall_rows)}\n"
+				f"process tree:\n{stall_tree_text}\n"
+				f"stderr tail:\n{stall_stderr_tail}\n"
 				f"stdout:\n{stdout}\n"
 				f"stderr:\n{stderr}"
 			)
@@ -447,6 +574,72 @@ def _run_poller_subprocess(
 	finally:
 		if owns_sandbox:
 			shutil.rmtree(sandbox, ignore_errors=True)
+
+
+def test_run_poller_subprocess_timeout_emits_stall_diagnostic():
+	"""Issue #11504: a poller that outlives the harness timeout fails with the
+	unchanged first line plus a POLLER_TEST_STALL line naming the step it was
+	stuck in, its process tree and the tail of its stderr."""
+	with tempfile.TemporaryDirectory(prefix="poller-stall-diag-") as stall_tmp:
+		raised = None
+		try:
+			_run_poller_subprocess(
+				["bash", "-c", "echo started >&2; sleep 30"],
+				env=dict(os.environ),
+				sandbox=Path(stall_tmp),
+				timeout_sec=2,
+			)
+		except AssertionError as exc:
+			raised = str(exc)
+	assert raised is not None, "expected the 2s timeout to raise AssertionError"
+	assert raised.startswith("poller did not exit within 2s; process group killed\n"), raised[:500]
+	assert "POLLER_TEST_STALL elapsed_sec=" in raised, raised[:2000]
+	assert " timeout_sec=2 " in raised, raised[:2000]
+	stall_line = next(line for line in raised.splitlines() if line.startswith("POLLER_TEST_STALL "))
+	if "step=unavailable" not in stall_line:
+		assert "step=sleep 30" in stall_line, stall_line
+	assert "process tree:\n" in raised
+	tail_section = raised.split("stderr tail:\n", 1)[1].split("\nstdout:\n", 1)[0]
+	assert "started" in tail_section, raised[:2000]
+
+
+def test_poller_subprocess_timeout_stays_at_180_seconds():
+	# Issue #11614: slow poller tests are made faster, never given more time.
+	assert POLLER_SUBPROCESS_TIMEOUT_SEC == 180.0
+
+
+def test_run_poller_skip_idle_sweeps_uses_existing_poller_switches():
+	"""Issue #11614: every switch skip_idle_sweeps sets is one the poller (or
+	scripts/gh_helpers.sh) already reads with its production default, so a
+	rename fails here instead of silently bringing the sweep back."""
+	import inspect
+
+	production_defaults = {
+		"ENABLE_STANDALONE_STALL_RECOVERY": "true",
+		"PIPELINE_WATCHDOG_ENABLED": "true",
+		"ORPHAN_FIXUP_CLOSE_ENABLED": "true",
+		"STAGED_SUPPORT_LATCH_AUTO_RELEASE_ENABLED": "true",
+		"POLL_OPTIONAL_PAT_FLOOR": "1500",
+	}
+	skip_env = dict(_RUN_POLLER_IDLE_SWEEP_SKIP_ENV)
+	assert len(skip_env) == len(_RUN_POLLER_IDLE_SWEEP_SKIP_ENV), _RUN_POLLER_IDLE_SWEEP_SKIP_ENV
+	assert set(skip_env) == set(production_defaults), skip_env
+	script_text = POLLER_SCRIPT.read_text(encoding="utf-8") + (REPO_ROOT / "scripts" / "gh_helpers.sh").read_text(encoding="utf-8")
+	for var_name, skip_value in skip_env.items():
+		default_value = production_defaults[var_name]
+		assert "${" + var_name + ":-" + default_value + "}" in script_text, var_name
+		assert skip_value != default_value, var_name
+	# gh_poll_optional_step_gate returns early (no rate_limit read) on a 0 floor.
+	gate_body = (REPO_ROOT / "scripts" / "gh_helpers.sh").read_text(encoding="utf-8").split("gh_poll_optional_step_gate()\n{", 1)[1].split("\n}", 1)[0]
+	floor_zero_check = gate_body.index('if [ "${_gpg_floor}" -eq 0 ]; then\n\t\treturn 0')
+	assert floor_zero_check < gate_body.index("gh api rate_limit"), gate_body[:2000]
+	# No switch may also steer the tracking-project terminal handoff.
+	park_body = _extract_bash_function(POLLER_SCRIPT.read_text(encoding="utf-8"), "needs_human_park_project() {")
+	for var_name in skip_env:
+		assert var_name not in park_body, var_name
+	parameter = inspect.signature(_run_poller).parameters["skip_idle_sweeps"]
+	assert parameter.kind is inspect.Parameter.KEYWORD_ONLY
+	assert parameter.default is False
 
 
 def test_judge_reasoning_effort_uses_configured_value_without_downgrade():
@@ -1157,6 +1350,9 @@ def _run_poller(
 	# Extra sandbox files (repo-relative path -> text), written after the
 	# sandbox copy (#10064: docs/INVENTORY.md for the plan grant).
 	sandbox_extra_files: dict[str, str] | None = None,
+	# Issue #11614: skip the per-tick sweeps listed in
+	# _RUN_POLLER_IDLE_SWEEP_SKIP_ENV. Off by default.
+	skip_idle_sweeps: bool = False,
 ) -> dict:
 	tracking_num = 192
 	tracking_labels = tracking_labels or []
@@ -1583,6 +1779,10 @@ esac
 				"AI_STANDALONE_STALL_STATE_V1" in str(entry.get("body", ""))
 				or str(entry.get("body", "")).startswith("## Post-Codex validation")
 				or "IMPLEMENT_FIXUP_BLOCKERS_V1" in str(entry.get("body", ""))
+				or re.search(
+					r"## [❌🧪⚠️]+ (Runtime validation|Validate workflow failure)",
+					str(entry.get("body", "")),
+				)
 			):
 				# Security #9718: the poller trusts a standalone state comment
 				# only from its own login, so a seeded state comment without an
@@ -1591,6 +1791,9 @@ esac
 				# comments (heading or IMPLEMENT_FIXUP_BLOCKERS_V1 marker).
 				# Issue #11315: the same holds for Post-Codex validation
 				# comments, which production posts through the pipeline login.
+				# Issue #11560: the same holds for validation-failure comments
+				# ("## ❌ Validate workflow failure", "## ⚠️ Runtime validation
+				# ..."), which the poller now reads only from its own login.
 				user_entry = {"login": str(
 					(mock_store_extra or {}).get("authenticated_login")
 					or (env_overrides or {}).get("MOCK_GH_USER_LOGIN")
@@ -2124,6 +2327,21 @@ if args[0] == 'run' and len(args) >= 2 and args[1] == 'list':
 if args[0] == 'run' and len(args) >= 3 and args[1] == 'view':
 	run_id = str(args[2])
 	payload = None
+	# Issue #11510: real `gh run view --json` rejects fields it does not
+	# know (it has no `outputs` field), failing the whole call.
+	if '--json' in args and args.index('--json') + 1 < len(args):
+		_run_view_fields = {
+			'attempt', 'conclusion', 'createdAt', 'databaseId', 'displayTitle', 'event',
+			'headBranch', 'headSha', 'jobs', 'name', 'number', 'startedAt', 'status',
+			'updatedAt', 'url', 'workflowDatabaseId', 'workflowName',
+		}
+		_unknown = [f for f in args[args.index('--json') + 1].split(',') if f and f not in _run_view_fields]
+		if _unknown:
+			print(f'Unknown JSON field: "{_unknown[0]}"', file=sys.stderr)
+			sys.exit(1)
+	if run_id in [str(x) for x in store.get('validation_run_view_fail_ids', [])]:
+		print(f'run view failed: {run_id}', file=sys.stderr)
+		sys.exit(1)
 	for run in store.get('validation_workflow_runs', []):
 		if str((run or {}).get('id', '')) == run_id:
 			payload = {
@@ -3535,6 +3753,24 @@ if args[0] == 'api':
 		sys.stdout.write(output)
 		sys.exit(0)
 
+	# Issue #11510: the poller reads a lost validation run's runner name from
+	# the REST jobs listing. Serve the run's `jobs` entries in REST shape.
+	m_vrl_jobs = re.search(r'/actions/runs/(\d+)/jobs', path)
+	if m_vrl_jobs:
+		store.setdefault('validation_run_jobs_reads', []).append(m_vrl_jobs.group(1))
+		save()
+		rest_jobs = []
+		for run in store.get('validation_workflow_runs', []):
+			if str((run or {}).get('id', '')) == m_vrl_jobs.group(1):
+				for job in (run or {}).get('jobs', []):
+					rest_jobs.append({
+						'id': job.get('databaseId', job.get('id')),
+						'name': job.get('name', ''),
+						'runner_name': job.get('runner_name', ''),
+					})
+		print(json.dumps({'total_count': len(rest_jobs), 'jobs': rest_jobs}))
+		sys.exit(0)
+
 	m = re.search(r'/actions/workflows/([^/?]+)/runs', path)
 	if m:
 		runs = store.get('validation_workflow_runs', [])
@@ -3740,6 +3976,84 @@ if args and args[0] == 'fetch':
 					update_ref = subprocess.run([real_git, 'update-ref', dst_ref, sha])
 					sys.exit(update_ref.returncode)
 				sys.exit(1)
+
+# Issue #11504: the fake never lets a test reach a network remote. The
+# multi-refspec branch above counts option flags such as `--quiet` as
+# refspecs, so `git fetch --quiet origin main` (activation verify) and the
+# heal probe's `git fetch --no-tags --quiet origin A B` fell through to real
+# git and fetched the sandbox's https://github.com/... origin with no timeout,
+# which hung poller tests until the 180s harness kill in CI. A pass-through
+# fetch/pull/push/ls-remote/clone whose remote is a network URL now fails fast
+# with exit 128 (the outcome the fetch of the non-existent sandbox repo had)
+# and is recorded under `git_network_blocked_calls`. Local-path and file://
+# remotes still reach real git, so tests passing a local origin_url keep
+# working. The multi-refspec parser is left as it is on purpose: emulating the
+# `--quiet` fetches would turn the heal probe's failing fetch into a clean
+# merge-tree result and change what the conflict tests exercise.
+# `clone` is guarded too: once the ai-memory `ls-remote` probe is refused,
+# ai_memory_lib falls back to a full `git clone <origin_url>`, which would
+# otherwise reach the network. Network URLs are scheme URLs and SCP-style
+# `[user@]host.tld:path` (a host ending in a letter TLD keeps refspecs such
+# as `main:main` or `v1.2:v1.2` out);
+# `push` reads `remote.<name>.pushurl` before `remote.<name>.url`.
+_MOCK_GIT_NETWORK_SUBCOMMANDS = ('fetch', 'pull', 'push', 'ls-remote', 'clone')
+if args and args[0] in _MOCK_GIT_NETWORK_SUBCOMMANDS and '--get-url' not in args[1:]:
+	import re as _mock_git_re
+	_mock_git_network_url_re = _mock_git_re.compile(
+		r'^(?:(?:https?|ssh|git)://|[^/\s]+@[^:/\s]+:|[^/\s@:]+\.[A-Za-z][A-Za-z0-9-]*:(?!//))'
+	)
+	_mock_git_cwd = '.'
+	for _mock_git_opt_index in range(0, len(global_opts) - 1, 2):
+		if global_opts[_mock_git_opt_index] == '-C':
+			_mock_git_cwd = os.path.join(_mock_git_cwd, global_opts[_mock_git_opt_index + 1])
+
+	def _mock_git_configured_remote_url(remote_name):
+		config_keys = [f'remote.{remote_name}.url']
+		if args[0] == 'push':
+			config_keys.insert(0, f'remote.{remote_name}.pushurl')
+		for config_key in config_keys:
+			looked_up = subprocess.run(
+				[real_git, *global_opts, 'config', '--get', config_key],
+				capture_output=True,
+				text=True,
+			)
+			if looked_up.returncode == 0 and looked_up.stdout.strip():
+				return looked_up.stdout.strip()
+		return ''
+
+	_mock_git_target_url = None
+	_mock_git_scp_clone_source = False
+	for _mock_git_token in args[1:]:
+		if _mock_git_token.startswith('-'):
+			continue
+		if _mock_git_network_url_re.match(_mock_git_token) or _mock_git_token.startswith('file://'):
+			_mock_git_target_url = _mock_git_token
+			break
+		# A `clone` source with a dotless SCP host (`localhost:/repo.git`, an
+		# ssh alias `gh:owner/repo`) is a network remote too. Only `clone` takes
+		# this form, so fetch/pull/push refspecs (`main:main`) stay out; a
+		# one-letter prefix (a Windows drive) and `k=v` values are not matched.
+		if args[0] == 'clone' and _mock_git_re.match(r'^[^/\s:=]{2,}:', _mock_git_token):
+			_mock_git_target_url = _mock_git_token
+			_mock_git_scp_clone_source = True
+			break
+		_mock_git_named_url = _mock_git_configured_remote_url(_mock_git_token)
+		if _mock_git_named_url:
+			_mock_git_target_url = _mock_git_named_url
+			break
+		if _mock_git_token.startswith(('/', './', '../')) or os.path.isdir(os.path.join(_mock_git_cwd, _mock_git_token)):
+			_mock_git_target_url = _mock_git_token
+			break
+		# Otherwise an option value (`--depth 1`) or a refspec: keep looking.
+	if _mock_git_target_url is None:
+		_mock_git_target_url = _mock_git_configured_remote_url('origin')
+	if _mock_git_scp_clone_source or _mock_git_network_url_re.match(_mock_git_target_url or ''):
+		store.setdefault('git_network_blocked_calls', []).append(list(raw_args))
+		_mock_store_write_atomic(store_path, json.dumps(store))
+		sys.stderr.write(
+			'POLLER_TEST_NETWORK_GIT_BLOCKED args=' + ' '.join(raw_args)[:300] + '\n'
+		)
+		sys.exit(128)
 
 # The store is not touched past this point; let a concurrent fake (for
 # example a `done < <(git diff ...)` loop body) run while real git works.
@@ -4279,10 +4593,22 @@ sys.exit(proc.returncode)
 		# release-blocker reporter (producer gate, OIDC) unless a test asks.
 		for actions_identity_var in ("GITHUB_WORKFLOW_REF", "ACTIONS_ID_TOKEN_REQUEST_URL", "ACTIONS_ID_TOKEN_REQUEST_TOKEN", "RELEASE_BLOCKER_HEAL_ENABLED", "RELEASE_BLOCKER_HEAL_PY"):
 			env.pop(actions_identity_var, None)
+		# A scheduled CI run's GITHUB_EVENT_NAME=schedule must not turn on the
+		# #11106 idle backoff (gh_poll_optional_step_gate in
+		# scripts/gh_helpers.sh): it would skip idle steps such as the unblock
+		# scan on odd 15-minute ticks (#11292). POLL_IDLE_TICK is only read on
+		# scheduled runs; drop it too so a pinned tick cannot leak in. Tests
+		# that need the scheduled path set both via env_overrides.
+		for poll_gate_var in ("GITHUB_EVENT_NAME", "POLL_IDLE_TICK", "POLL_IDLE_SWEEP_EVERY_N_TICKS"):
+			env.pop(poll_gate_var, None)
 		env.update(
 			{
 				"HOME": str(home_dir),
 				"RUNTIME_DIR": str(runtime_dir),
+				# The breaker file defaults to a shared /tmp path; a core
+				# breaker written by an earlier test would defer idle steps
+				# (POLL_BUDGET_DEFER reason=breaker). Keep it per-invocation.
+				"GH_RATE_LIMIT_BREAKER_FILE": str(tmp / "gh_rate_limit_circuit_breaker"),
 				"STATE_FILE": str(runtime_dir / "state.json"),
 				"JUDGE_PROMPT_FILE": str(runtime_dir / "judge_prompt.txt"),
 				"JUDGE_OUTPUT_FILE": str(runtime_dir / "judge_output.txt"),
@@ -4342,18 +4668,33 @@ sys.exit(proc.returncode)
 			env["MOCK_CODEX_TOUCH_FILE"] = str(touch_path)
 		if mock_orch_state_v2_pack_mode:
 			env["MOCK_ORCH_STATE_V2_PACK_MODE"] = mock_orch_state_v2_pack_mode
+		if skip_idle_sweeps:
+			# Issue #11614: before env_overrides, so a test can still turn
+			# one of these sweeps back on.
+			for idle_sweep_var, idle_sweep_value in _RUN_POLLER_IDLE_SWEEP_SKIP_ENV:
+				env[idle_sweep_var] = idle_sweep_value
 		if env_overrides:
 			env.update({str(k): str(v) for k, v in env_overrides.items()})
 		# Judges launch Codex through scripts/codex_isolated_exec.sh; the
 		# recording fake docker runs the mock codex in the fake container.
 		env = enable_fake_isolation(bin_dir, sandbox / "scripts", env)
+		# enable_fake_isolation points RUNNER_TEMP at one short directory
+		# shared by the whole test process. Give each invocation its own so
+		# the poll_idle_tick and poll_release_gate_state caches cannot leak
+		# between tests (#11292). It must stay short (short_temp_dir): the
+		# fake broker's Unix socket path is limited to 108 bytes.
+		poller_runner_temp_dir = short_temp_dir()
+		env["RUNNER_TEMP"] = str(poller_runner_temp_dir)
 
-		proc = _run_poller_subprocess(
-			["bash", str(POLLER_SCRIPT)],
-			cwd=str(REPO_ROOT),
-			env=env,
-			sandbox=sandbox,
-		)
+		try:
+			proc = _run_poller_subprocess(
+				["bash", str(POLLER_SCRIPT)],
+				cwd=str(REPO_ROOT),
+				env=env,
+				sandbox=sandbox,
+			)
+		finally:
+			shutil.rmtree(poller_runner_temp_dir, ignore_errors=True)
 		if proc.returncode != 0:
 			raise AssertionError(
 				"poller exited non-zero\n"
@@ -4376,6 +4717,7 @@ sys.exit(proc.returncode)
 		result["api_calls"] = result.get("api_calls", [])
 		result["release_dispatches"] = result.get("release_dispatches", [])
 		result["heal_dispatches"] = result.get("heal_dispatches", [])
+		result["git_network_blocked_calls"] = result.get("git_network_blocked_calls", [])
 		result["issue_body_edit_calls"] = result.get("issue_body_edit_calls", [])
 		result["commit_status_posts"] = result.get("commit_status_posts", [])
 		result["pr_ready_calls"] = result.get("pr_ready_calls", [])
@@ -4390,6 +4732,11 @@ sys.exit(proc.returncode)
 		result["rb_judge_prompts"] = {
 			path.stem.removeprefix("rb_judge_prompt_"): path.read_text(encoding="utf-8")
 			for path in runtime_dir.glob("rb_judge_prompt_*.txt")
+		}
+		# Issue #11457: the stall judge prompts, keyed by issue number.
+		result["stall_judge_prompts"] = {
+			path.stem.removeprefix("stall_judge_prompt_"): path.read_text(encoding="utf-8")
+			for path in runtime_dir.glob("stall_judge_prompt_*.txt")
 		}
 		result["security_audit_capture"] = (
 			json.loads(security_audit_capture.read_text(encoding="utf-8"))
@@ -4670,8 +5017,16 @@ def test_security_pass_audit_input_rejection_is_not_reported_as_engine_outage() 
 
 	CI runs this module through main(), which calls every test as func(), so
 	the phases loop here instead of using pytest.mark.parametrize (see
-	test_custom_runner_tests_need_no_pytest_arguments)."""
-	for input_phase in (
+	test_custom_runner_tests_need_no_pytest_arguments).
+
+	Issue #11504: seven full poller runs took about 143s. Every per-phase
+	assertion is still made, split three ways: the classification of all
+	seven phases through the `case` arm of run_security_pass_inline, the
+	comment's `last audit error:` text for all seven through
+	security_pass_report_audit_stderr, and the fail-closed state, labels and
+	comment end to end for one phase of each family (input check and
+	preflight)."""
+	input_phases = (
 		"oversized-scope",
 		"diff-scope",
 		"prior-findings",
@@ -4679,20 +5034,64 @@ def test_security_pass_audit_input_rejection_is_not_reported_as_engine_outage() 
 		"project-spec-preflight",
 		"prior-findings-preflight",
 		"waived-findings-preflight",
-	):
-		audit_stderr = (
+	)
+
+	def _input_phase_audit_stderr(input_phase: str) -> str:
+		return (
 			f"security-audit: phase={input_phase} cwd=/w path=/w "
 			"error=::error::CODEX_ISOLATION\\ export-oversized\\ rejected\n"
 		)
+
+	# Classification, all seven phases: they share the audit_input_rejected
+	# arm, and only the default arm reports engine_unavailable.
+	poller = POLLER_SCRIPT.read_text(encoding="utf-8")
+	security_runner = poller.split("run_security_pass_inline() {", 1)[1].split("\n}", 1)[0]
+	input_arm_lines = [
+		line for line in security_runner.splitlines()
+		if line.strip().endswith(")") and "oversized-scope|" in line
+	]
+	assert len(input_arm_lines) == 1, input_arm_lines
+	assert set(input_arm_lines[0].strip()[:-1].split("|")) == set(input_phases)
+	after_input_arm = security_runner.split(input_arm_lines[0], 1)[1]
+	default_arm_match = re.search(r"\n[ \t]*\*\)\n", after_input_arm)
+	assert default_arm_match is not None, after_input_arm[:2000]
+	input_arm_body = after_input_arm[:default_arm_match.start()]
+	default_arm_body = after_input_arm[default_arm_match.end():].split("esac", 1)[0]
+	input_fail_closed = input_arm_body[input_arm_body.index("security_pass_fail_closed "):].splitlines()[0]
+	assert input_fail_closed.startswith('security_pass_fail_closed "audit_input_rejected" '), input_fail_closed
+	assert "rejected its input before any model ran (exit status ${security_pass_audit_rc};" in input_fail_closed
+	assert "last audit error: \\`${security_pass_audit_failure_summary}\\`" in input_fail_closed
+	assert "This is not an engine outage" in input_fail_closed
+	assert 'security_pass_fail_closed "engine_unavailable"' not in input_arm_body
+	assert 'security_pass_fail_closed "engine_unavailable"' in default_arm_body
+
+	# Comment text, all seven phases: the summary that fills `last audit
+	# error:` names the phase.
+	report_function = _extract_bash_function(poller, "security_pass_report_audit_stderr() {")
+	with tempfile.TemporaryDirectory(prefix="security-pass-input-phase-") as phase_tmp:
+		for input_phase in input_phases:
+			phase_stderr_path = Path(phase_tmp) / f"{input_phase}.stderr"
+			phase_stderr_path.write_text(_input_phase_audit_stderr(input_phase), encoding="utf-8")
+			report = _run_bash_snippet(
+				report_function + '\nsecurity_pass_report_audit_stderr "${SECURITY_PASS_UNIT_STDERR_PATH}" 1\n',
+				{"TRACKING_NUM": "192", "SECURITY_PASS_UNIT_STDERR_PATH": str(phase_stderr_path)},
+			)
+			assert report.returncode == 0, (input_phase, report.stderr)
+			assert report.stdout.startswith(f"phase {input_phase}, error "), (input_phase, report.stdout)
+			assert "SECURITY_PASS_AUDIT_STDERR tracking_issue=192 rc=1 lines=1" in report.stderr, input_phase
+
+	# End to end, one phase of each family.
+	for input_phase in ("oversized-scope", "waived-findings-preflight"):
 		result = _run_poller(
 			state=_security_pass_audit_tree_state(),
 			enable_validation="false",
 			max_validate_cycles="3",
 			enable_security_pass="true",
 			security_audit_exit_code=1,
-			security_audit_stderr=audit_stderr,
+			security_audit_stderr=_input_phase_audit_stderr(input_phase),
 			issue_labels={10: ["ai:merged"]},
 			existing_branches=["main", "orchestrator/project-192"],
+			skip_idle_sweeps=True,
 		)
 
 		combined_log = result["stdout"] + result["stderr"]
@@ -5522,6 +5921,7 @@ def test_security_pass_evil_sync_merge_after_clean_pass_reaudits() -> None:
 		issue_labels={10: ["ai:merged"]},
 		existing_branches=["main", "orchestrator/project-192"],
 		mock_security_pass_sync_merge="evil",
+		skip_idle_sweeps=True,
 	)
 
 	merge_head = result["sandbox_sha_aliases"]["__integration_head__"]
@@ -6336,11 +6736,125 @@ def test_unblock_scan_sweep_only_mode_runs_without_tracking_work() -> None:
 			},
 		)
 		combined_log = result["stdout"] + result["stderr"]
-		assert f"UNBLOCK_SCAN {expected}" in combined_log
+		assert f"UNBLOCK_SCAN {expected}" in combined_log, combined_log[-4000:]
 		assert "Processing tracking issue" not in combined_log
 		assert "Standalone issue stall recovery" not in combined_log
 		assert "Staged-support needs-human latch release" not in combined_log
 		assert result["api_calls"].count("search/issues") == (enabled == "true")
+
+
+def test_run_poller_isolates_scheduled_runner_idle_tick() -> None:
+	"""Issue #11502 (after #11493): a scheduled CI run's own
+	GITHUB_EVENT_NAME=schedule, and an odd tick in the shared harness
+	RUNNER_TEMP, turned on the idle-tick backoff in gh_poll_optional_step_gate
+	and skipped the sweep-only unblock scan. _run_poller must not pass those
+	inputs to the poller; a test can still opt in through env_overrides."""
+	poll_gate_inputs = {"GITHUB_EVENT_NAME": "schedule", "POLL_IDLE_TICK": "1", "POLL_IDLE_SWEEP_EVERY_N_TICKS": "2"}
+	saved_gate_env = {name: os.environ.get(name) for name in poll_gate_inputs}
+	tick_file = _shared_short_temp_dir() / "poll_idle_tick"
+	saved_tick = tick_file.read_text() if tick_file.is_file() else None
+	sweep_only_overrides = {
+		"UNBLOCK_SCAN_SWEEP_ONLY": "true",
+		"UNBLOCK_JUDGE_ENABLED": "false",
+		"OPENROUTER_API_KEY": "",
+	}
+	try:
+		os.environ.update(poll_gate_inputs)
+		tick_file.write_text("1\n")
+		result = _run_poller(
+			state=_base_state(status="in_progress"),
+			enable_validation="false",
+			max_validate_cycles="3",
+			env_overrides=sweep_only_overrides,
+		)
+		combined_log = result["stdout"] + result["stderr"]
+		assert "UNBLOCK_SCAN outcome=skip reason=disabled" in combined_log, combined_log[-4000:]
+		assert "POLL_IDLE_SWEEP outcome=skip" not in combined_log, combined_log[-4000:]
+		assert tick_file.read_text() == "1\n", combined_log[-4000:]
+
+		# Opt-in leg: the gate is not weakened and overrides still reach the
+		# poller. POLL_IDLE_TICK wins, so the tick file is neither read nor written.
+		opted_in = _run_poller(
+			state=_base_state(status="in_progress"),
+			enable_validation="false",
+			max_validate_cycles="3",
+			env_overrides={**sweep_only_overrides, **poll_gate_inputs},
+		)
+		opted_in_log = opted_in["stdout"] + opted_in["stderr"]
+		assert "POLL_IDLE_SWEEP outcome=skip tick=1 every=2 step=unblock_scan" in opted_in_log, opted_in_log[-4000:]
+		assert "UNBLOCK_SCAN " not in opted_in_log, opted_in_log[-4000:]
+	finally:
+		for name, value in saved_gate_env.items():
+			if value is None:
+				os.environ.pop(name, None)
+			else:
+				os.environ[name] = value
+		if saved_tick is None:
+			tick_file.unlink(missing_ok=True)
+		else:
+			tick_file.write_text(saved_tick)
+
+
+def test_run_poller_ignores_runner_schedule_event_for_idle_gate() -> None:
+	"""#11292: the runner's scheduled event, an active rate-limit breaker in
+	the runner's breaker file and an odd tick cached in the process-shared
+	RUNNER_TEMP must not reach the poller under test. _run_poller drops the
+	event inputs, and gives each invocation its own breaker file and
+	RUNNER_TEMP, so the idle gate neither skips nor defers the unblock scan."""
+	leaked_breaker_dir = Path(tempfile.mkdtemp(prefix="cw-breaker-"))
+	leaked_breaker_file = leaked_breaker_dir / "gh_rate_limit_circuit_breaker"
+	leaked_breaker_file.write_text(f"core {int(time.time()) + 3600}\n")
+	leaked_runner_env = {
+		"GITHUB_EVENT_NAME": "schedule",
+		"POLL_IDLE_TICK": "1",
+		"POLL_IDLE_SWEEP_EVERY_N_TICKS": "2",
+		"GH_RATE_LIMIT_BREAKER_FILE": str(leaked_breaker_file),
+	}
+	saved_runner_env = {name: os.environ.get(name) for name in leaked_runner_env}
+	shared_tick_file = _shared_short_temp_dir() / "poll_idle_tick"
+	saved_shared_tick = shared_tick_file.read_text() if shared_tick_file.is_file() else None
+	sweep_only_overrides = {"UNBLOCK_SCAN_SWEEP_ONLY": "true", "UNBLOCK_JUDGE_ENABLED": "false", "OPENROUTER_API_KEY": ""}
+	try:
+		os.environ.update(leaked_runner_env)
+		shared_tick_file.write_text("1\n")
+		result = _run_poller(
+			state=_base_state(status="in_progress"),
+			enable_validation="false",
+			max_validate_cycles="3",
+			env_overrides=sweep_only_overrides,
+		)
+		combined_log = result["stdout"] + result["stderr"]
+		assert "UNBLOCK_SCAN outcome=skip reason=disabled" in combined_log, combined_log[-4000:]
+		assert "POLL_IDLE_SWEEP outcome=" not in combined_log, combined_log[-4000:]
+		assert "reason=breaker" not in combined_log, combined_log[-4000:]
+
+		# Scheduled path opted in without a pinned tick: the gate computes the
+		# tick from the clock and caches it in RUNNER_TEMP. A shared RUNNER_TEMP
+		# would hand it the seeded odd tick 1 instead.
+		tick_before = int(time.time()) // 900
+		opted_in = _run_poller(
+			state=_base_state(status="in_progress"),
+			enable_validation="false",
+			max_validate_cycles="3",
+			env_overrides={**sweep_only_overrides, "GITHUB_EVENT_NAME": "schedule", "POLL_IDLE_SWEEP_EVERY_N_TICKS": "2"},
+		)
+		tick_after = int(time.time()) // 900
+		opted_in_log = opted_in["stdout"] + opted_in["stderr"]
+		gate_ticks = re.findall(r"POLL_IDLE_SWEEP outcome=(?:run|skip) tick=(\S+) every=2", opted_in_log)
+		assert gate_ticks, opted_in_log[-4000:]
+		assert all(tick.isdigit() and tick_before <= int(tick) <= tick_after for tick in gate_ticks), (gate_ticks, opted_in_log[-4000:])
+		assert shared_tick_file.read_text() == "1\n"
+	finally:
+		for name, saved_value in saved_runner_env.items():
+			if saved_value is None:
+				os.environ.pop(name, None)
+			else:
+				os.environ[name] = saved_value
+		if saved_shared_tick is None:
+			shared_tick_file.unlink(missing_ok=True)
+		else:
+			shared_tick_file.write_text(saved_shared_tick)
+		shutil.rmtree(leaked_breaker_dir, ignore_errors=True)
 
 
 def test_full_poller_without_tracking_issues_runs_standalone_recovery() -> None:
@@ -8820,6 +9334,7 @@ def test_security_pass_exhaustion_judge_kill_switch_and_round_cap_keep_terminal_
 		security_audit_payload=_security_audit_findings_payload([_security_pass_test_finding()]),
 		issue_labels={10: ["ai:merged"]},
 		existing_branches=["main", "orchestrator/project-192"],
+		skip_idle_sweeps=True,
 		env_overrides={
 			"MOCK_SECURITY_PASS_JUDGE_JSON": verdict,
 			"SECURITY_PASS_EXHAUSTION_JUDGE_ENABLED": "false",
@@ -8838,6 +9353,7 @@ def test_security_pass_exhaustion_judge_kill_switch_and_round_cap_keep_terminal_
 		security_audit_payload=_security_audit_findings_payload([_security_pass_test_finding()]),
 		issue_labels={10: ["ai:merged"]},
 		existing_branches=["main", "orchestrator/project-192"],
+		skip_idle_sweeps=True,
 		env_overrides={
 			"MOCK_SECURITY_PASS_JUDGE_JSON": verdict,
 			"MAX_SECURITY_PASS_JUDGE_ROUNDS": "2",
@@ -8855,6 +9371,7 @@ def test_security_pass_exhaustion_judge_kill_switch_and_round_cap_keep_terminal_
 		security_audit_payload=_security_audit_findings_payload([_security_pass_test_finding()]),
 		issue_labels={10: ["ai:merged"]},
 		existing_branches=["main", "orchestrator/project-192"],
+		skip_idle_sweeps=True,
 		env_overrides={"MOCK_SECURITY_PASS_JUDGE_JSON": verdict},
 	)
 	assert unbounded["latest_state"]["status"] == "complete"
@@ -12010,6 +12527,7 @@ def test_complete_verdict_keeps_open_when_validation_disabled():
 		issue_labels={10: ["ai:merged"]},
 		prs=prs,
 		existing_branches=["main", "orchestrator/project-192"],
+		skip_idle_sweeps=True,
 	)
 	assert result["latest_state"]["status"] == "complete"
 	assert result["tracking_closed"] is False
@@ -13943,6 +14461,12 @@ def test_final_merge_conflict_sets_merge_conflict_status():
 		f"(via heal_integration_branch_conflict), "
 		f"got: {result['review_dispatches']}"
 	)
+	# Issue #11504: the heal probe's `git fetch --no-tags --quiet origin ...`
+	# used to reach the sandbox's GitHub origin through the fake git and hang
+	# CI until the 180s kill. The fake now refuses it with exit 128.
+	assert any("fetch" in call for call in result["git_network_blocked_calls"]), (
+		result["git_network_blocked_calls"]
+	)
 
 
 def test_final_merge_waits_for_required_checks_before_merging():
@@ -15213,6 +15737,7 @@ def test_mark_validation_complete_records_last_passed_sha():
 		existing_branches=["main", "orchestrator/project-192"],
 		compare_ahead_by=5,
 		branch_ref_shas={"orchestrator/project-192": validated_sha},
+		skip_idle_sweeps=True,
 	)
 	assert result.get("mock_validation_history_append_calls", 0) == 1
 	assert result["latest_state"]["validation_last_passed_sha"] == validated_sha
@@ -21825,6 +22350,372 @@ def test_validation_dispatch_count_resets_on_new_cycle():
 	assert "VALIDATION_DISPATCH_CAP outcome=exhausted" not in output
 
 
+def test_validation_runner_lost_state_resets_on_new_cycle():
+	"""Issue #11510: a dispatch for a new validation cycle drops the previous
+	cycle's lost-run counter and runner_lost hold."""
+	state = _stale_validation_state(3)
+	state["validation_cycle"] = 2
+	state.update({
+		"validation_runner_lost_cycle": 1,
+		"validation_runner_lost_count": 3,
+		"validation_runner_lost_run_ids": ["8001", "8002", "8003"],
+		"validation_runner_lost_last_ts": 1,
+		"validation_runner_lost_hold_reason": "runner_lost",
+		"validation_runner_lost_hold_since_ts": 1,
+	})
+	result = _run_poller(
+		state=state,
+		enable_validation="true",
+		max_validate_cycles="3",
+		tracking_labels=["ai:validating"],
+		validation_workflow_runs=_VERDICTLESS_FAILED_RUN,
+	)
+	output = result["stdout"] + result["stderr"]
+	assert len(result["validation_dispatches"]) == 1, output
+	ls = result["latest_state"]
+	assert ls["validation_cycle_dispatch_count"] == 1
+	assert not [k for k in ls if k.startswith("validation_runner_lost_")], ls
+
+
+def _lost_validation_run(
+	run_id: int = 8101,
+	*,
+	run_step_status: str = "in_progress",
+	run_step_conclusion: str | None = None,
+	job_conclusion: str = "cancelled",
+	completed_at: str = "2026-01-01T03:05:00Z",
+	setup_status: str = "completed",
+) -> list[dict]:
+	"""Issue #11510: a verdict-less run whose `validate / validate` job lost
+	its runner (by default: cancelled after 3h05m, "Run validation process"
+	still in progress)."""
+	return [{
+		"id": run_id,
+		"status": "completed",
+		"conclusion": "cancelled" if job_conclusion == "cancelled" else "failure",
+		"created_at": "2026-01-01T00:00:00Z",
+		"html_url": f"https://github.com/o/r/actions/runs/{run_id}",
+		"jobs": [{
+			"databaseId": run_id * 10,
+			"name": "validate / validate",
+			"status": "completed",
+			"conclusion": job_conclusion,
+			"startedAt": "2026-01-01T00:00:00Z",
+			"completedAt": completed_at,
+			"runner_name": "do-runner-x",
+			"steps": [
+				{"name": "Set up job", "status": setup_status, "conclusion": "success" if setup_status == "completed" else None, "number": 1},
+				{"name": "Run validation process", "status": run_step_status, "conclusion": run_step_conclusion, "number": 7},
+			],
+		}],
+	}]
+
+
+def _harness_labels_absent(result: dict) -> None:
+	assert "ai:validation-failed" not in result["tracking_labels"]
+	assert "ai:harness-broken" not in result["tracking_labels"]
+
+
+def test_lost_validation_run_is_not_counted_toward_dispatch_cap():
+	"""Issue #11510: a run that lost its runner at the dispatch cap is logged
+	as VALIDATION_RUN_LOST, does not count, backs off, then re-dispatches."""
+	result = _run_poller(
+		state=_stale_validation_state(3),
+		enable_validation="true",
+		max_validate_cycles="3",
+		tracking_labels=["ai:validating"],
+		validation_workflow_runs=_lost_validation_run(),
+	)
+	output = result["stdout"] + result["stderr"]
+	ls = result["latest_state"]
+	assert "VALIDATION_DISPATCH_CAP outcome=exhausted" not in output, output
+	assert "VALIDATION_RUN_LOST run=8101 runner=do-runner-x reason=runner_lost" in output, output
+	assert "job_minutes=185" in output
+	assert result["validation_dispatches"] == [], output
+	assert ls["status"] == "validating"
+	assert ls["validation_runner_lost_count"] == 1
+	assert ls["validation_runner_lost_run_ids"] == ["8101"]
+	assert ls["validation_runner_lost_cycle"] == 1
+	assert ls["validation_cycle_dispatch_count"] == 3
+	assert "validation_runner_lost_hold_reason" not in ls
+	_harness_labels_absent(result)
+
+	# Within the back-off the recorded run is not re-dispatched or re-counted.
+	state = _stale_validation_state(3)
+	state.update({
+		"validation_runner_lost_cycle": 1,
+		"validation_runner_lost_count": 1,
+		"validation_runner_lost_run_ids": ["8101"],
+		"validation_runner_lost_last_ts": int(time.time()),
+	})
+	result = _run_poller(
+		state=state,
+		enable_validation="true",
+		max_validate_cycles="3",
+		tracking_labels=["ai:validating"],
+		validation_workflow_runs=_lost_validation_run(),
+	)
+	output = result["stdout"] + result["stderr"]
+	assert result["validation_dispatches"] == [], output
+	assert "VALIDATION_DISPATCH_CAP outcome=runner_lost_backoff" in output
+	assert "VALIDATION_RUN_LOST" not in output
+
+	# After the back-off the run is re-dispatched; the lost run does not count.
+	state["validation_runner_lost_last_ts"] = 1
+	result = _run_poller(
+		state=state,
+		enable_validation="true",
+		max_validate_cycles="3",
+		tracking_labels=["ai:validating"],
+		validation_workflow_runs=_lost_validation_run(),
+	)
+	output = result["stdout"] + result["stderr"]
+	ls = result["latest_state"]
+	assert len(result["validation_dispatches"]) == 1, output
+	assert "VALIDATION_DISPATCH_CAP outcome=redispatch" in output
+	assert "dispatches=3 max=3 lost=1" in output
+	assert ls["validation_cycle_dispatch_count"] == 4
+	assert ls["validation_runner_lost_count"] == 1
+	assert ls["status"] == "validating"
+	_harness_labels_absent(result)
+
+
+def test_lost_validation_run_with_no_completed_step_is_lost():
+	"""Issue #11510: a cancelled job that reported no completed step (no log)
+	is lost even when it ended well before the timeout."""
+	result = _run_poller(
+		state=_stale_validation_state(3),
+		enable_validation="true",
+		max_validate_cycles="3",
+		tracking_labels=["ai:validating"],
+		validation_workflow_runs=_lost_validation_run(
+			completed_at="2026-01-01T00:10:00Z", setup_status="in_progress",
+		),
+	)
+	output = result["stdout"] + result["stderr"]
+	assert "VALIDATION_RUN_LOST run=8101" in output, output
+	assert result["latest_state"]["status"] == "validating"
+	_harness_labels_absent(result)
+
+
+def test_three_lost_validation_runs_hold_with_runner_lost_reason():
+	"""Issue #11510: the third lost run of a cycle holds the project with
+	reason runner_lost (status validating, no harness labels, no recovery
+	spend), and the next poll after the back-off sends one probe run."""
+	state = _stale_validation_state(5)
+	state.update({
+		"validation_runner_lost_cycle": 1,
+		"validation_runner_lost_count": 2,
+		"validation_runner_lost_run_ids": ["8001", "8002"],
+		"validation_runner_lost_last_ts": 1,
+	})
+	result = _run_poller(
+		state=state,
+		enable_validation="true",
+		max_validate_cycles="3",
+		tracking_labels=["ai:validating"],
+		validation_workflow_runs=_lost_validation_run(8103),
+	)
+	output = result["stdout"] + result["stderr"]
+	ls = result["latest_state"]
+	assert result["validation_dispatches"] == [], output
+	assert "VALIDATION_RUN_LOST run=8103 runner=do-runner-x reason=runner_lost" in output
+	assert "VALIDATION_RUNNER_LOST_HOLD outcome=entered" in output
+	assert "lost=3" in output
+	assert ls["validation_runner_lost_hold_reason"] == "runner_lost"
+	assert ls["validation_runner_lost_count"] == 3
+	assert ls["status"] == "validating"
+	assert ls.get("validation_recovery_count", 0) == 0
+	assert ls.get("validation_last_raw_status") != "harness_error"
+	assert "ai:validating" in result["tracking_labels"]
+	_harness_labels_absent(result)
+	assert "VALIDATION_DISPATCH_CAP outcome=exhausted" not in output
+
+	# Next poll after the back-off: one probe run through the dispatch path.
+	probe_state = dict(ls)
+	probe_state["validation_runner_lost_last_ts"] = 1
+	probe_state["validation_last_dispatch_ts"] = 1
+	result = _run_poller(
+		state=probe_state,
+		enable_validation="true",
+		max_validate_cycles="3",
+		tracking_labels=["ai:validating"],
+		validation_workflow_runs=_lost_validation_run(8103),
+	)
+	output = result["stdout"] + result["stderr"]
+	assert len(result["validation_dispatches"]) == 1, output
+	assert "VALIDATION_DISPATCH_CAP outcome=runner_lost_probe" in output
+	assert result["latest_state"]["status"] == "validating"
+	assert result["latest_state"]["validation_runner_lost_hold_reason"] == "runner_lost"
+	_harness_labels_absent(result)
+
+
+def test_runner_lost_hold_clears_when_run_reaches_verdict():
+	"""Issue #11510: once any run reaches a verdict the runner_lost hold and
+	the lost counter are cleared."""
+	state = _base_state(status="validating")
+	state["validation_cycle"] = 1
+	state["validation_last_dispatch_cycle"] = 1
+	state.update({
+		"validation_runner_lost_cycle": 1,
+		"validation_runner_lost_count": 3,
+		"validation_runner_lost_run_ids": ["8001", "8002", "8003"],
+		"validation_runner_lost_last_ts": 1,
+		"validation_runner_lost_hold_reason": "runner_lost",
+		"validation_runner_lost_hold_since_ts": 1,
+	})
+	result = _run_poller(
+		state=state,
+		enable_validation="true",
+		max_validate_cycles="3",
+		tracking_labels=["ai:validating"],
+		# A later probe run on a healthy runner succeeded: the success fallback
+		# reaches mark_validation_complete, like an ai:validated label.
+		validation_workflow_runs=[{
+			"id": 7002,
+			"run_attempt": 1,
+			"status": "completed",
+			"conclusion": "success",
+			"display_title": "AI Validate [tracking:192]",
+			"created_at": "2026-01-01T00:00:00Z",
+			"head_branch": "orchestrator/project-192",
+		}],
+	)
+	output = result["stdout"] + result["stderr"]
+	ls = result["latest_state"]
+	assert "VALIDATION_DISPATCH_CAP outcome=runner_lost_probe" not in output, output
+	assert result["validation_dispatches"] == [], output
+	assert "VALIDATION_RUNNER_LOST_HOLD outcome=cleared issue=192 reason=verdict" in output, output
+	assert not [k for k in ls if k.startswith("validation_runner_lost_")], ls
+
+
+def test_validation_run_not_lost_when_run_validation_step_completed():
+	"""Issue #11510: a verdict-less run whose "Run validation" step completed
+	(a real harness error), or whose step was skipped by a short preflight
+	failure, still counts toward the cap and ends as harness_error."""
+	for runs in (
+		_lost_validation_run(run_step_status="completed", run_step_conclusion="failure", job_conclusion="failure"),
+		_lost_validation_run(
+			run_step_status="completed", run_step_conclusion="skipped",
+			job_conclusion="failure", completed_at="2026-01-01T00:02:00Z",
+		),
+	):
+		result = _run_poller(
+			state=_stale_validation_state(3),
+			enable_validation="true",
+			max_validate_cycles="3",
+			tracking_labels=["ai:validating"],
+			validation_workflow_runs=runs,
+		)
+		output = result["stdout"] + result["stderr"]
+		ls = result["latest_state"]
+		assert "VALIDATION_RUN_LOST" not in output, output
+		assert "VALIDATION_DISPATCH_CAP outcome=exhausted" in output
+		assert ls["status"] == "failed"
+		assert ls["validation_last_raw_status"] == "harness_error"
+		assert "ai:harness-broken" in result["tracking_labels"]
+
+
+def test_lost_validation_run_with_cancelled_run_step_is_lost():
+	"""Issue #11510: a job cut off at its timeout whose "Run validation" step
+	GitHub finalized as completed/cancelled is still lost."""
+	result = _run_poller(
+		state=_stale_validation_state(3),
+		enable_validation="true",
+		max_validate_cycles="3",
+		tracking_labels=["ai:validating"],
+		validation_workflow_runs=_lost_validation_run(
+			run_step_status="completed", run_step_conclusion="cancelled",
+		),
+	)
+	output = result["stdout"] + result["stderr"]
+	assert "VALIDATION_RUN_LOST run=8101" in output, output
+	assert "VALIDATION_DISPATCH_CAP outcome=exhausted" not in output
+	assert result["latest_state"]["status"] == "validating"
+	_harness_labels_absent(result)
+
+
+def test_runner_lost_hold_alerts_once_at_ceiling_and_keeps_probing():
+	"""Issue #11510: a harness that hangs until the job timeout looks like a
+	lost runner, and each probe raises both counters. When a cycle's lost count
+	reaches 2 x MAX_VALIDATION_DISPATCHES_PER_CYCLE the poller escalates once
+	(CRITICAL alert + tracking comment) but keeps the runner_lost hold: no
+	harness_error, no harness labels, and probing continues (step 2, AD-2)."""
+	state = _stale_validation_state(8)
+	state.update({
+		"validation_runner_lost_cycle": 1,
+		"validation_runner_lost_count": 5,
+		"validation_runner_lost_run_ids": ["8001", "8002", "8003", "8004", "8005"],
+		"validation_runner_lost_last_ts": 1,
+		"validation_runner_lost_hold_reason": "runner_lost",
+		"validation_runner_lost_hold_since_ts": 1,
+	})
+	result = _run_poller(
+		state=state,
+		enable_validation="true",
+		max_validate_cycles="3",
+		tracking_labels=["ai:validating"],
+		validation_workflow_runs=_lost_validation_run(8106),
+	)
+	output = result["stdout"] + result["stderr"]
+	ls = result["latest_state"]
+	assert result["validation_dispatches"] == [], output
+	assert "VALIDATION_RUN_LOST run=8106" in output, output
+	assert "VALIDATION_RUNNER_LOST_HOLD outcome=ceiling_alert" in output, output
+	assert "lost=6 ceiling=6" in output
+	assert "VALIDATION_DISPATCH_CAP outcome=exhausted" not in output
+	assert "VALIDATION_RUNNER_LOST_HOLD outcome=cleared" not in output
+	assert ls["status"] == "validating"
+	assert ls["validation_runner_lost_count"] == 6
+	assert ls["validation_runner_lost_hold_reason"] == "runner_lost"
+	assert ls.get("validation_last_raw_status") != "harness_error"
+	_harness_labels_absent(result)
+
+	# The next lost run past the escalation point does not alert again and
+	# still does not fail validation.
+	state = dict(ls)
+	result = _run_poller(
+		state=state,
+		enable_validation="true",
+		max_validate_cycles="3",
+		tracking_labels=["ai:validating"],
+		validation_workflow_runs=_lost_validation_run(8107),
+	)
+	output = result["stdout"] + result["stderr"]
+	ls = result["latest_state"]
+	assert "VALIDATION_RUN_LOST run=8107" in output, output
+	assert "outcome=ceiling_alert" not in output
+	assert "VALIDATION_DISPATCH_CAP outcome=exhausted" not in output
+	assert ls["status"] == "validating"
+	assert ls["validation_runner_lost_count"] == 7
+	_harness_labels_absent(result)
+
+
+def test_validation_run_not_lost_when_run_view_fails():
+	"""Issue #11510: when `gh run view` cannot be read the run is not lost and
+	counts toward the cap as before."""
+	result = _run_poller(
+		state=_stale_validation_state(3),
+		enable_validation="true",
+		max_validate_cycles="3",
+		tracking_labels=["ai:validating"],
+		validation_workflow_runs=_lost_validation_run(8199),
+		mock_store_extra={"validation_run_view_fail_ids": ["8199"]},
+	)
+	output = result["stdout"] + result["stderr"]
+	assert "reason=run_view_failed run_id=8199" in output, output
+	assert "VALIDATION_RUN_LOST" not in output, output
+	assert "VALIDATION_DISPATCH_CAP outcome=exhausted" in output
+	assert result["latest_state"]["status"] == "failed"
+
+
+def test_validation_runner_lost_log_prefixes_are_registered():
+	"""Issue #11510: the new log prefixes are in the stable-prefix registry."""
+	agents_text = _agents_text_with_fragments()
+	assert "LOG_PREFIX.name=VALIDATION_RUN_LOST" in agents_text
+	assert "LOG_PREFIX.name=VALIDATION_RUNNER_LOST_HOLD" in agents_text
+
+
 def test_stale_validation_redispatch_cap_is_configurable():
 	result = _run_poller(
 		state=_stale_validation_state(1),
@@ -26684,6 +27575,15 @@ def test_managed_stall_recovery_reconciles_merged_pr_with_stale_merge_train_labe
 	assert "ai:done" not in result["issues"]["10"]["labels"]
 	assert result["latest_state"]["waves"][0]["issues"][0]["status"] == "merged"
 	assert "reason=merge_train_queued pr=88" not in result["stdout"]
+	# Issue #11504: activation verify's `git fetch --quiet origin main` used
+	# to reach the sandbox's GitHub origin and hang CI until the 180s kill.
+	# _make_poller_sandbox now leaves scripts/activation_verify.sh out, so the
+	# verify leg skips before any fetch. This fails if the fixture brings the
+	# script back; the fake git's network guard is covered by
+	# test_final_merge_conflict_sets_merge_conflict_status.
+	assert "ACTIVATION_VERIFY mode=project item=192 outcome=skip reason=support_missing" in result["stdout"], (
+		result["stdout"][-2000:]
+	)
 
 
 def test_linked_pr_graphql_queries_request_full_label_page():
@@ -40102,6 +41002,379 @@ def test_judge_skip_not_planned_disabled_keeps_prompt_and_findings():
 	assert "=== SKIPPED PLAN ITEMS" not in result["judge_prompt"]
 	filed = _judge_skip_not_planned_filed_ids(result)
 	assert {"redeliver-5a", "redeliver-5b", "fixup-unrelated"} <= filed, filed
+
+
+# ---------------------------------------------------------------------------
+# Issue #11457: a stall retrigger_review re-arms one review past the review
+# gate's terminal same-head skip, and the stall judge sees the real
+# `ai-review/head-gate` commit status (the `review / gate` check run succeeds
+# even when the gate skips).
+# ---------------------------------------------------------------------------
+
+_SRR_SHA = "ab" * 20
+
+
+def _srr_head_gate_status(state: str) -> dict:
+	# Posted by the harness's trusted pipeline login (the mock /user login).
+	return {"id": 7, "context": "ai-review/head-gate", "state": state, "created_at": _opr_iso(2),
+		"url": f"https://api.github.com/repos/o/r/statuses/{_OPR_SHA}", "creator": {"login": "github-actions[bot]"}}
+
+
+def _srr_judge_run(statuses: list | None, **kwargs) -> dict:
+	judge = {"action": "escalate_human", "justification": "dead PR", "target_pr": None, "head_ref": None}
+	return _opr_run(_opr_state(count=2), gate="success", updated_hours_ago=48, mock_stall_judge_json=judge,
+		statuses=statuses, **kwargs)
+
+
+def test_stall_judge_diagnostics_carry_pending_head_gate_status_and_rule():
+	result = _srr_judge_run([_srr_head_gate_status("success") | {"id": 6, "created_at": _opr_iso(5)}, _srr_head_gate_status("pending")])
+	bodies = _opr_judge_bodies(result)
+	assert bodies, result["stdout"][-4000:]
+	assert '"gate_state":"success"' in bodies[-1]
+	assert '"head_gate_status":"pending"' in bodies[-1]
+	prompt = result["stall_judge_prompts"]["10"]
+	assert "=== HEAD GATE RULE ===" in prompt
+	assert (
+		"linked_pr.head_gate_status is pending: the ai-review/head-gate commit status for this head is not success, "
+		"so no review verdict exists for it. Do not choose attempt_merge and do not call the PR green or mergeable; "
+		"choose retrigger_review."
+	) in prompt
+	assert prompt.index("=== HEAD GATE RULE ===") < prompt.index("=== STALL DIAGNOSTICS JSON ===")
+
+
+def test_stall_judge_prompt_unchanged_for_success_or_absent_head_gate_status():
+	for statuses, expected in (([_srr_head_gate_status("success")], "success"), ([], "absent")):
+		result = _srr_judge_run(statuses)
+		bodies = _opr_judge_bodies(result)
+		assert bodies, result["stdout"][-4000:]
+		assert f'"head_gate_status":"{expected}"' in bodies[-1]
+		assert "HEAD GATE RULE" not in result["stall_judge_prompts"]["10"]
+
+
+def test_stall_judge_head_gate_status_absent_when_switch_off():
+	result = _srr_judge_run([_srr_head_gate_status("pending")], env={"STALL_OPEN_PR_PROGRESS_CHECK_ENABLED": "false"})
+	bodies = _opr_judge_bodies(result)
+	assert bodies, result["stdout"][-4000:]
+	assert '"head_gate_status"' not in bodies[-1]
+	assert "HEAD GATE RULE" not in result["stall_judge_prompts"]["10"]
+
+
+def test_stall_judge_head_gate_status_ignores_other_creators():
+	# A newer `success` from another creator must not hide the pipeline's
+	# pending head-gate status (only the trusted login counts).
+	foreign = _srr_head_gate_status("success") | {"id": 8, "created_at": _opr_iso(1), "creator": {"login": "mallory"}}
+	result = _srr_judge_run([_srr_head_gate_status("pending"), foreign])
+	bodies = _opr_judge_bodies(result)
+	assert bodies, result["stdout"][-4000:]
+	assert '"head_gate_status":"pending"' in bodies[-1]
+	assert "=== HEAD GATE RULE ===" in result["stall_judge_prompts"]["10"]
+	# Only foreign statuses: none of the pipeline's own, so absent.
+	result = _srr_judge_run([foreign])
+	bodies = _opr_judge_bodies(result)
+	assert bodies, result["stdout"][-4000:]
+	assert '"head_gate_status":"absent"' in bodies[-1]
+
+
+def test_stall_judge_head_gate_status_unresolved_login_ignores_unverified_success():
+	# When the pipeline login cannot be resolved (the poller then skips stall
+	# recovery anyway, so this is a contract check), a foreign `success` must
+	# not hide the pipeline's own pending: only pending/failure/error from an
+	# unverified creator count.
+	text = POLLER_SCRIPT.read_text(encoding="utf-8")
+	block = text[text.index('local _sop_head_gate="" _sop_head_gate_login="${UNBLOCK_TRUSTED_LOGIN:-}"'):]
+	block = block[:block.index("esac")]
+	assert 'if $login == "" then (.state != "success")' in block
+	assert '$login == "" or' not in block
+
+
+def test_stall_judge_head_gate_status_creator_match_ignores_case():
+	# scripts/review_head_gate.sh compares the head-gate creator without case.
+	upper = _srr_head_gate_status("pending") | {"creator": {"login": "GitHub-Actions[bot]"}}
+	result = _srr_judge_run([upper])
+	bodies = _opr_judge_bodies(result)
+	assert bodies, result["stdout"][-4000:]
+	assert '"head_gate_status":"pending"' in bodies[-1]
+
+
+def test_stall_open_pr_progress_head_gate_status_contract():
+	text = POLLER_SCRIPT.read_text(encoding="utf-8")
+	assert 'local _sop_want_head_gate="${4:-false}"' in text
+	assert '_stall_open_pr_progress_state "${issue_num}" "${linked_pr_json}" "${_sj_open_pr_cache}" true' in text
+	# The sub-case 3 caller does not ask for it, so its cost is unchanged.
+	assert '_stall_open_pr_progress_state "${issue_num}" "${_opr_json}" "${_lpr_cache_entry}"\n' in text
+	assert '&& _sop_statuses_read="true" \\' in text
+	assert "op=head_gate_status_read outcome=read_failed" in text
+
+
+def test_retrigger_review_posts_rearm_marker_before_dispatch():
+	state, prs = _retrigger_review_pr_state(97, "claude/retrigger-review-rearm")
+	prs[0]["headSha"] = _SRR_SHA
+	result = _run_poller(
+		state=state, enable_validation="false", max_validate_cycles="3",
+		issue_labels={10: ["ai:done"]}, issue_linked_prs={10: 97}, prs=prs,
+		mock_git_push_success=True,
+	)
+	assert any(d.get("pr_number") == 97 for d in result.get("review_dispatches", [])), result["stdout"][-4000:]
+	assert f"STALL_RETRIGGER_REVIEW_REARM issue=10 pr=97 head={_SRR_SHA} outcome=posted reason=none" in result["stdout"], result["stdout"][-4000:]
+	marker = f"<!-- ai:stall-retrigger-review:v1 pr=97 head={_SRR_SHA} -->"
+	pr_comments = [str(c.get("body", "")) for c in result["issues"].get("97", {}).get("comments", [])]
+	assert any(body.rstrip().endswith(marker) for body in pr_comments), pr_comments
+	assert result["stdout"].index("STALL_RETRIGGER_REVIEW_REARM") < result["stdout"].index(
+		"Issue #10 PR #97 dispatched the review workflow instead of pushing an empty commit.")
+
+
+def test_retrigger_review_rearm_marker_skips_invalid_head_and_unknown_mergeable():
+	state, prs = _retrigger_review_pr_state(98, "claude/retrigger-review-rearm-badsha")
+	result = _run_poller(
+		state=state, enable_validation="false", max_validate_cycles="3",
+		issue_labels={10: ["ai:done"]}, issue_linked_prs={10: 98}, prs=prs,
+		mock_git_push_success=True,
+	)
+	assert "STALL_RETRIGGER_REVIEW_REARM issue=10 pr=98 head=none outcome=skipped reason=head_sha_invalid" in result["stdout"], result["stdout"][-4000:]
+	assert "ai:stall-retrigger-review:v1" not in json.dumps(result["issues"].get("98", {}))
+
+	state, prs = _retrigger_review_pr_state(99, "claude/retrigger-review-rearm-unknown")
+	prs[0]["headSha"] = _SRR_SHA
+	prs[0]["mergeable"] = None
+	prs[0]["mergeable_state"] = "unknown"
+	result = _run_poller(
+		state=state, enable_validation="false", max_validate_cycles="3",
+		issue_labels={10: ["ai:done"]}, issue_linked_prs={10: 99}, prs=prs,
+		mock_git_push_success=True,
+	)
+	assert "outcome=posted" not in "\n".join(l for l in result["stdout"].splitlines() if "STALL_RETRIGGER_REVIEW_REARM" in l)
+	assert "ai:stall-retrigger-review:v1" not in json.dumps(result["issues"].get("99", {}))
+
+
+def test_retrigger_review_rearm_marker_contract():
+	text = POLLER_SCRIPT.read_text(encoding="utf-8")
+	assert text.count('_stall_retrigger_review_rearm_marker "${issue_num}" "${pr_num}" "${_rtr_head_sha}" "${_rtr_mergeable}"') == 2
+	helper = text[text.index("_stall_retrigger_review_rearm_marker()"):]
+	helper = helper[:helper.index("\n}\n")]
+	assert '<!-- ai:stall-retrigger-review:v1 pr=${_srrm_pr} head=${_srrm_head} -->"' in helper
+	assert 'post_issue_comment_json "${_srrm_pr}" "${_srrm_body}"' in helper
+	assert "outcome=post_failed reason=none" in helper
+	# The standalone retrigger_review arm posts the marker too, from the PR
+	# payload it already read, just before its dispatch.
+	std_call = '_stall_retrigger_review_rearm_marker "${issue_num}" "${pr_num}" "${head_sha}" "${_std_rtr_rearm_mergeable}"\n'
+	assert text.count(std_call) == 1
+	std_tail = text[text.index(std_call) + len(std_call):]
+	assert std_tail.lstrip().startswith('_dispatch_review_for_conflicts "${pr_num}" "${head_ref}" || _std_rtr_dispatch_rc=$?')
+
+
+# ---------------------------------------------------------------------------
+# Issue #11554: a failed final CI on a head behind its base's final-CI
+# workflow is updated from the base by a fixed rule before the stall-judge
+# model (_stall_final_ci_stale_workflow_sync, reusing the #9993 helper with
+# entry stall_final_ci_failed and the shared final-ci-base-sync cap).
+# The harness runs the rule's block from invoke_stall_judge inside a stub
+# function with the judge's locals set; `JUDGE_REACHED` stands for the
+# existing judge path after it.
+# ---------------------------------------------------------------------------
+
+_SWF_HEAD = "c" * 40
+_SWF_BLOCK_START = "  # Issue #11554: a failed final CI on a head behind its base's final-CI\n"
+_SWF_BLOCK_END = "      1) return 1 ;;\n    esac\n  fi\n"
+_SWF_HARNESS = r"""
+set -uo pipefail
+source "${SWF_WORK}/funcs.sh"
+gh_retry() { "$@"; }
+_safe_gh_jq() { echo "statuses $*" >> "${SWF_WORK}/calls"; cat "${SWF_WORK}/statuses.json"; }
+_pr_base_sync_count() {
+  echo "count $* repo=${PR_CHECKS_REPOSITORY:-}" >> "${SWF_WORK}/calls"
+  [ "${SWF_COUNT_FAIL:-}" = "1" ] && return 1
+  PR_BASE_SYNC_FINAL_CI_COUNT="${SWF_SYNC_COUNT:-0}"
+  PR_BASE_SYNC_LOGIN="github-actions[bot]"
+  return 0
+}
+_pr_final_ci_wiring_behind_update() {
+  echo "wiring $* wf=${REVIEW_FINAL_CI_WORKFLOW:-unset} repo=${PR_CHECKS_REPOSITORY:-}" >> "${SWF_WORK}/calls"
+  PR_FINAL_CI_WIRING_OUTCOME="${SWF_WIRING_OUTCOME:-updated}"
+  PR_FINAL_CI_WIRING_REASON="${SWF_WIRING_REASON:-ci_wiring_behind}"
+  return 0
+}
+_OPP_STALL_MERGE_FINAL_CI_WORKFLOW="${SWF_WF-ci.yml}"
+sj_body() {
+  local issue_num=10 target_pr=77 head_sha="${SWF_HEAD}" linked_pr_source="${SWF_SOURCE:-implementation}" pr_state=open base_ref=main
+  local _sj_final_ci_present=true _sj_final_ci_state="${SWF_FINAL_CI_STATE:-failure}" _sj_final_ci_run=4242
+  local _sj_review_waiting_for_runner=false _sj_live_review_runs="${SWF_LIVE_RUNS:-[]}" linked_pr_json="${SWF_PR_JSON:-}"
+__BLOCK__
+  echo "JUDGE_REACHED"
+  return 7
+}
+# invoke_stall_judge resets the flag to false before this rule.
+STALL_RECOVERY_SHOULD_INCREMENT=false
+STALL_RECOVERY_EFFECTIVE_ACTION=""
+rc=0
+sj_body || rc=$?
+echo "rc=${rc} action=${STALL_RECOVERY_EFFECTIVE_ACTION:-none} inc=${STALL_RECOVERY_SHOULD_INCREMENT}"
+"""
+
+
+def _swf_gate(state: str = "success", login: str = "github-actions[bot]") -> list[dict]:
+	return [
+		{"context": "ai-review/head-gate", "state": state, "creator": {"login": login}},
+		{"context": "ai-review/head-gate", "state": "failure", "creator": {"login": "github-actions[bot]"}},
+	]
+
+
+def _swf_run(env: dict | None = None, statuses: list | None = None) -> tuple[subprocess.CompletedProcess, list[str]]:
+	source = POLLER_SCRIPT.read_text(encoding="utf-8")
+	funcs = "".join(
+		_extract_bash_function(source, sig)
+		for sig in ("_stall_final_ci_stale_workflow_sync_log() {", "_stall_final_ci_stale_workflow_sync() {")
+	)
+	start = source.index(_SWF_BLOCK_START)
+	block = source[start:source.index(_SWF_BLOCK_END, start) + len(_SWF_BLOCK_END)]
+	with tempfile.TemporaryDirectory() as tmp:
+		work = Path(tmp)
+		(work / "funcs.sh").write_text(funcs, encoding="utf-8")
+		(work / "statuses.json").write_text(json.dumps(statuses if statuses is not None else _swf_gate()), encoding="utf-8")
+		(work / "calls").write_text("", encoding="utf-8")
+		full_env = {k: v for k, v in os.environ.items() if not k.startswith(("STALL_", "FINAL_CI_", "SWF_"))}
+		full_env.update({"SWF_WORK": str(work), "SWF_HEAD": _SWF_HEAD, "GITHUB_REPOSITORY": "o/r"})
+		full_env.update(env or {})
+		res = subprocess.run(["bash", "-c", _SWF_HARNESS.replace("__BLOCK__", block)], env=full_env, capture_output=True, text=True, check=False)
+		calls = (work / "calls").read_text(encoding="utf-8").splitlines()
+	return res, calls
+
+
+def _swf_line(outcome: str, reason: str) -> str:
+	return f"STALL_FINAL_CI_STALE_WORKFLOW_SYNC issue=10 pr=77 head={_SWF_HEAD} final_ci_run=4242 outcome={outcome} reason={reason}"
+
+
+def test_stall_judge_stale_workflow_failed_final_ci_syncs_before_judge():
+	res, calls = _swf_run()
+	out = res.stdout
+	assert res.returncode == 0, out + res.stderr
+	assert _swf_line("synced", "ci_wiring_behind") in out, out
+	assert "JUDGE_REACHED" not in out
+	assert "rc=0 action=stale_workflow_base_sync inc=true" in out
+	assert f"wiring 77 {_SWF_HEAD} main ci.yml stall_final_ci_failed wf=ci.yml repo=o/r" in calls, calls
+	assert f"count 77 {_SWF_HEAD} repo=o/r" in calls
+	assert any(f"repos/o/r/commits/{_SWF_HEAD}/statuses?per_page=100" in c for c in calls), calls
+
+
+def test_stall_judge_stale_workflow_requested_update_counts_as_action():
+	res, _ = _swf_run({"SWF_WIRING_OUTCOME": "requested", "SWF_WIRING_REASON": "head_not_observed"})
+	assert _swf_line("requested", "head_not_observed") in res.stdout, res.stdout
+	assert "rc=0 action=stale_workflow_base_sync" in res.stdout
+
+
+def test_stall_judge_stale_workflow_sync_cap_reached_falls_back_to_judge():
+	res, calls = _swf_run({"SWF_SYNC_COUNT": "3"})
+	out = res.stdout
+	assert _swf_line("skipped", "max_syncs") in out, out
+	assert "JUDGE_REACHED" in out and "rc=7 action=none inc=false" in out
+	assert not any(c.startswith(("wiring", "statuses")) for c in calls), calls
+	# FINAL_CI_SWEEP_BASE_SYNC_MAX raises the shared cap; an invalid value uses 3.
+	res, _ = _swf_run({"SWF_SYNC_COUNT": "3", "FINAL_CI_SWEEP_BASE_SYNC_MAX": "4"})
+	assert _swf_line("synced", "ci_wiring_behind") in res.stdout, res.stdout
+	res, _ = _swf_run({"SWF_SYNC_COUNT": "3", "FINAL_CI_SWEEP_BASE_SYNC_MAX": "99"})
+	assert _swf_line("skipped", "max_syncs") in res.stdout, res.stdout
+
+
+def test_stall_judge_stale_workflow_sync_count_unknown_falls_back_to_judge():
+	res, calls = _swf_run({"SWF_COUNT_FAIL": "1"})
+	assert _swf_line("skipped", "sync_count_unknown") in res.stdout, res.stdout
+	assert "JUDGE_REACHED" in res.stdout
+	assert not any(c.startswith("wiring") for c in calls)
+
+
+def test_stall_judge_stale_workflow_untrusted_or_red_gate_falls_back_to_judge():
+	for statuses, reason in (
+		(_swf_gate(login="mallory"), "gate_untrusted"),
+		(_swf_gate(state="failure"), "gate_failure"),
+		([], "gate_absent"),
+	):
+		res, calls = _swf_run(statuses=statuses)
+		assert _swf_line("skipped", reason) in res.stdout, (reason, res.stdout)
+		assert "JUDGE_REACHED" in res.stdout
+		assert not any(c.startswith("wiring") for c in calls), calls
+
+
+def test_stall_judge_stale_workflow_not_behind_or_refused_falls_back_to_judge():
+	for outcome, reason, word in (
+		("current", "not_behind", "skipped"),
+		("held", "update_branch_refused", "skipped"),
+		("held", "recorded", "skipped"),
+		("unknown", "compare_failed", "failed"),
+	):
+		res, _ = _swf_run({"SWF_WIRING_OUTCOME": outcome, "SWF_WIRING_REASON": reason})
+		assert _swf_line(word, reason) in res.stdout, (outcome, res.stdout)
+		assert "JUDGE_REACHED" in res.stdout and "rc=7 action=none inc=false" in res.stdout
+
+
+def test_stall_judge_stale_workflow_source_issue_not_planned_falls_back_to_judge():
+	"""No lease grant comes for a not-planned source issue, so it is no hold."""
+	res, _ = _swf_run({"SWF_WIRING_OUTCOME": "held", "SWF_WIRING_REASON": "merge_lease_source_issue_not_planned"})
+	assert _swf_line("skipped", "merge_lease_source_issue_not_planned") in res.stdout, res.stdout
+	assert "JUDGE_REACHED" in res.stdout and "rc=7 action=none inc=false" in res.stdout
+
+
+def test_stall_judge_stale_workflow_e2e_smoke_pr_is_never_updated():
+	for labels in ([{"name": "e2e-smoke-test"}], ["e2e-smoke-test"]):
+		res, calls = _swf_run({"SWF_PR_JSON": json.dumps({"number": 77, "labels": labels})})
+		assert "STALL_FINAL_CI_STALE_WORKFLOW_SYNC" not in res.stdout, (labels, res.stdout)
+		assert "JUDGE_REACHED" in res.stdout and calls == [], (labels, calls)
+	res, _ = _swf_run({"SWF_PR_JSON": json.dumps({"number": 77, "labels": [{"name": "ai:in-review"}]})})
+	assert _swf_line("synced", "ci_wiring_behind") in res.stdout, res.stdout
+
+
+def test_stall_judge_stale_workflow_merge_lease_hold_returns_without_increment():
+	res, _ = _swf_run({"SWF_WIRING_OUTCOME": "held", "SWF_WIRING_REASON": "merge_lease_held"})
+	assert _swf_line("held", "merge_lease_held") in res.stdout, res.stdout
+	assert "JUDGE_REACHED" not in res.stdout
+	assert "rc=1 action=stale_workflow_base_sync_held_merge_lease inc=false" in res.stdout
+
+
+def test_stall_judge_stale_workflow_head_moved_holds_without_judge():
+	"""Another caller moved the head: the judge must not decide on the superseded head's failed final CI."""
+	res, _ = _swf_run({"SWF_WIRING_OUTCOME": "held", "SWF_WIRING_REASON": "head_moved"})
+	assert _swf_line("held", "head_moved") in res.stdout, res.stdout
+	assert "JUDGE_REACHED" not in res.stdout
+	assert "rc=1 action=stale_workflow_base_sync_held_head_moved inc=false" in res.stdout
+
+
+def test_stall_judge_stale_workflow_ineligible_items_never_call():
+	live_review = json.dumps([{"headSha": _SWF_HEAD, "status": "in_progress", "name": "AI Review"}])
+	done_review = json.dumps([{"headSha": _SWF_HEAD, "status": "completed", "name": "AI Review"}])
+	for env in (
+		{"STALL_FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED": "false"},
+		{"STALL_FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED": "OFF"},
+		{"SWF_FINAL_CI_STATE": "success"},
+		{"SWF_FINAL_CI_STATE": "pending"},
+		{"SWF_FINAL_CI_STATE": "cancelled"},
+		{"SWF_SOURCE": "cross_ref"},
+		{"SWF_HEAD": "deadbeef"},
+		{"SWF_WF": ""},
+		{"SWF_LIVE_RUNS": live_review},
+	):
+		res, calls = _swf_run(env)
+		assert "STALL_FINAL_CI_STALE_WORKFLOW_SYNC" not in res.stdout, (env, res.stdout)
+		assert "JUDGE_REACHED" in res.stdout, (env, res.stdout + res.stderr)
+		assert calls == [], (env, calls)
+	res, _ = _swf_run({"SWF_LIVE_RUNS": done_review})
+	assert _swf_line("synced", "ci_wiring_behind") in res.stdout, res.stdout
+
+
+def test_stall_judge_stale_workflow_rule_runs_before_the_journal_and_cache():
+	source = POLLER_SCRIPT.read_text(encoding="utf-8")
+	judge = _extract_bash_function(source, "invoke_stall_judge() {")
+	live = judge.index('echo "STALL_JUDGE_LIVE_REVIEW_RUNS issue=')
+	rule = judge.index(_SWF_BLOCK_START)
+	assert live < rule < judge.index("# Attempt journal (issue #8428, P1)") < judge.index("# Judge decision cache (Q1d)")
+
+
+def test_orchestrate_poll_steps_carry_stall_stale_workflow_sync_env():
+	wf = (REPO_ROOT / ".github" / "workflows" / "orchestrate_poll.yml").read_text(encoding="utf-8")
+	live = "          STALL_JUDGE_LIVE_REVIEW_RUNS_ENABLED: ${{ vars.STALL_JUDGE_LIVE_REVIEW_RUNS_ENABLED || 'true' }}\n"
+	added = (
+		"          STALL_FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED: ${{ vars.STALL_FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED || 'true' }}\n"
+		"          FINAL_CI_SWEEP_BASE_SYNC_MAX: ${{ vars.FINAL_CI_SWEEP_BASE_SYNC_MAX || '3' }}\n"
+	)
+	assert wf.count(live) == 6
+	assert wf.count(live + added) == 6
 
 
 if __name__ == "__main__":
