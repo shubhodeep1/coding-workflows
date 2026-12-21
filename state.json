@@ -2,7 +2,7 @@
   "deferred": [],
   "running": [],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-21T19:16:28Z",
+  "tick_at": "2026-12-21T19:32:39Z",
   "totals": {
     "deferred": 0,
     "running": 0,
@@ -11,7 +11,7 @@
       "output": 0,
       "total": 0
     },
-    "tracking_issues": 4
+    "tracking_issues": 3
   },
   "tracking_issues": [
     {
@@ -74,26 +74,6 @@
       "status": "in-progress",
       "title": "[Orchestrator] Apply analysis recommendations from workflow-optimization-2026-12-14.md",
       "total_waves": 7,
-      "wave_complete": false
-    },
-    {
-      "current_wave": 0,
-      "issue_counts": {
-        "closed": 0,
-        "done": 0,
-        "implementation_failed": 0,
-        "in_progress": 0,
-        "merged": 0,
-        "not_created": 0,
-        "ready_to_merge": 0,
-        "review_blocked": 0,
-        "skipped": 0
-      },
-      "number": 11649,
-      "project_complete": false,
-      "status": "in-progress",
-      "title": "[Orchestrator] [E2E Orchestrate Smoke 50870271514] Update two independent canary files",
-      "total_waves": 0,
       "wave_complete": false
     }
   ]
