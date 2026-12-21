@@ -526,11 +526,20 @@ def test_release_gate_smoke_runs_keep_the_default_run_name(rel_path: str, name: 
 	assert re.search(GATE_NAME_FILTERS[stem], name, re.IGNORECASE), (rel_path, name)
 
 
+def _expanded_release_gate_text() -> str:
+	"""test-and-mark-stable.yml with its moved step bodies inlined again."""
+	sys.path.insert(0, str(Path(__file__).resolve().parent))
+	from review_autofix_step_scripts import expanded_test_and_mark_stable_text
+
+	return expanded_test_and_mark_stable_text()
+
+
 def test_release_gate_name_filters_are_the_ones_pinned_here() -> None:
 	helper = (REPO_ROOT / "scripts" / "comprehensive_test_and_release_gh_api.sh").read_text(encoding="utf-8")
 	assert 'select(.name | test($name_re; "i"))' in helper
 	assert 'select($title == "" or .display_title == $title)' in helper
-	gate = (REPO_ROOT / ".github" / "workflows" / "test-and-mark-stable.yml").read_text(encoding="utf-8")
+	# Expanded: the Phase 1 body lives in scripts/stable_e2e_step_wait_clarify.sh (#11167).
+	gate = _expanded_release_gate_text()
 	assert 'capture_run_id "Clarif"' in gate
 	plan_wait = (REPO_ROOT / "scripts" / "stable_e2e_step_wait_plan.sh").read_text(encoding="utf-8")
 	assert 'capture_run_id "Plan"' in plan_wait
@@ -544,8 +553,9 @@ def test_release_gate_smoke_titles_keep_legacy_run_title() -> None:
 	# The stable gate finds smoke clarify/plan/implement runs by workflow
 	# name and display_title == issue title, so the wrappers give "[E2E "
 	# issues an empty run-name. Every smoke issue title the gate creates must
-	# carry that prefix.
-	gate = (REPO_ROOT / ".github" / "workflows" / "test-and-mark-stable.yml").read_text(encoding="utf-8")
+	# carry that prefix. Expanded: the create-issue body lives in
+	# scripts/stable_e2e_step_create_issue.sh (#11167).
+	gate = _expanded_release_gate_text()
 	titles = re.findall(r'(?m)^\s*TITLE="([^"]*)"', gate)
 	assert titles
 	assert all(title.startswith("[E2E ") for title in titles), titles

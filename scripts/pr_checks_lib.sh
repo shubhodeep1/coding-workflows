@@ -1611,8 +1611,14 @@ _pr_auto_merge_required_ci_check_name()
 # with a missing or malformed created_at, or an unreadable clock, stays live
 # (fail-open). Only the merge-lease activity decisions read it; every other
 # caller keeps PR_CHECKS_RUNS_PENDING. Same jq pass, no extra call.
+# Issue #11263: PR_CHECKS_RUNS_LAST_COMPLETED_EPOCH is the newest updated_at
+# (epoch seconds; a completed run's updated_at is its completion time) of a
+# completed run of the listed workflows on the head, self excluded. Runs that
+# concluded cancelled, skipped or startup_failure produced no CI result and
+# do not count. 0 when there is none, the read failed or updated_at is
+# malformed. Only the merge-lease idle test reads it. Same jq pass.
 # Input: head SHA. Output: PR_CHECKS_RUNS_PENDING, PR_CHECKS_RUNS_UNRUN,
-# PR_CHECKS_RUNS_PENDING_LIVE (integers), PR_CHECKS_RUNS_IDS (comma-separated run ids of the listed
+# PR_CHECKS_RUNS_PENDING_LIVE, PR_CHECKS_RUNS_LAST_COMPLETED_EPOCH (integers), PR_CHECKS_RUNS_IDS (comma-separated run ids of the listed
 # workflows on the head, self excluded) and PR_CHECKS_RUNS_READ
 # (true | false when the read failed or was skipped | disabled), return 0.
 # API calls: one REST `actions/runs?head_sha=` read (per_page=100); none
@@ -1637,6 +1643,7 @@ _pr_head_ci_runs_pending()
 	PR_CHECKS_RUNS_PENDING=0
 	PR_CHECKS_RUNS_UNRUN=0
 	PR_CHECKS_RUNS_PENDING_LIVE=0
+	PR_CHECKS_RUNS_LAST_COMPLETED_EPOCH=0
 	PR_CHECKS_RUNS_READ="false"
 	PR_CHECKS_RUNS_IDS=""
 	PR_CHECKS_RUNS_RAW_JSON=""
@@ -1666,6 +1673,12 @@ _pr_head_ci_runs_pending()
 					then ((sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) <= ($now - $wedged_s))
 					else false
 					end);
+		def _runs_done_epoch:
+			(.updated_at
+				| if type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$")
+					then (try (sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) catch 0)
+					else 0
+					end);
 		($names | split(",") | map(gsub("^\\s+|\\s+$"; "") | ascii_downcase) | map(select(length > 0))) as $wanted
 		| [(.workflow_runs // [])[]
 			| select((.id | tostring) != $self_run)
@@ -1675,13 +1688,17 @@ _pr_head_ci_runs_pending()
 		| ($runs | group_by(_wait_wf_key($wanted))
 			| map(select(all(.[]; .status == "completed" and (.conclusion == "cancelled" or .conclusion == "startup_failure"))))
 			| length) as $unrun
-		| "\($pending) \($unrun) \($live)"' 2>/dev/null | tail -n1)"
-	# Three fields since #9983: read them by position, so the live count never
-	# lands in PR_CHECKS_RUNS_UNRUN.
-	read -r PR_CHECKS_RUNS_PENDING PR_CHECKS_RUNS_UNRUN PR_CHECKS_RUNS_PENDING_LIVE _ <<< "${counts}" || true
+		| ([$runs[] | select(.status == "completed"
+				and ((.conclusion // "") as $c | ($c == "cancelled" or $c == "skipped" or $c == "startup_failure") | not))
+			| _runs_done_epoch] | max // 0 | floor) as $last_completed
+		| "\($pending) \($unrun) \($live) \($last_completed)"' 2>/dev/null | tail -n1)"
+	# Three fields since #9983 (four since #11263): read them by position, so
+	# the live count never lands in PR_CHECKS_RUNS_UNRUN.
+	read -r PR_CHECKS_RUNS_PENDING PR_CHECKS_RUNS_UNRUN PR_CHECKS_RUNS_PENDING_LIVE PR_CHECKS_RUNS_LAST_COMPLETED_EPOCH _ <<< "${counts}" || true
 	[[ "${PR_CHECKS_RUNS_PENDING}" =~ ^[0-9]+$ ]] || PR_CHECKS_RUNS_PENDING=0
 	[[ "${PR_CHECKS_RUNS_UNRUN}" =~ ^[0-9]+$ ]] || PR_CHECKS_RUNS_UNRUN=0
 	[[ "${PR_CHECKS_RUNS_PENDING_LIVE}" =~ ^[0-9]+$ ]] || PR_CHECKS_RUNS_PENDING_LIVE="${PR_CHECKS_RUNS_PENDING}"
+	[[ "${PR_CHECKS_RUNS_LAST_COMPLETED_EPOCH}" =~ ^[0-9]+$ ]] || PR_CHECKS_RUNS_LAST_COMPLETED_EPOCH=0
 	# Run ids of the listed workflows on this head (self excluded), for the
 	# named CI check binding (issue #6963). Same listing, no extra call.
 	local run_ids
@@ -1930,11 +1947,64 @@ _pr_final_ci_delta_foreign_rerun()
 	return 1
 }
 
+# Final-CI dispatch with the optional self_hosted input (issue #11421).
+# Called only from _pr_ensure_final_ci, whose locals it reads (bash dynamic
+# scope): final_ci_self_hosted ("true" adds `-f self_hosted=true`). A ref
+# whose workflow predates the input refuses the dispatch with
+# "Unexpected inputs provided"; that definite refusal (no run was created) is
+# retried once without the input, so the run goes to GitHub-hosted runners.
+# Any other failure is not retried (one attempt, as before). The refusal text
+# is matched only, never logged.
+_pr_final_ci_workflow_run()
+{
+	local pfwr_err="" pfwr_pr="" pfwr_sha="" pfwr_arg=""
+	if [ "${final_ci_self_hosted:-false}" != "true" ]; then
+		gh workflow run "$@" >/dev/null 2>&1
+		return $?
+	fi
+	if pfwr_err="$(gh workflow run "$@" -f self_hosted=true 2>&1 >/dev/null)"; then
+		return 0
+	fi
+	if printf '%s' "${pfwr_err}" | grep -qF "Unexpected inputs provided"; then
+		for pfwr_arg in "$@"; do
+			case "${pfwr_arg}" in
+				pr_number=*) pfwr_pr="${pfwr_arg#pr_number=}" ;;
+				head_sha=*) pfwr_sha="${pfwr_arg#head_sha=}" ;;
+			esac
+		done
+		final_ci_self_hosted="dropped"
+		echo "REVIEW_FINAL_CI pr=${pfwr_pr} head=${pfwr_sha} self_hosted=dropped reason=input_unknown"
+		gh workflow run "$@" >/dev/null 2>&1
+		return $?
+	fi
+	return 1
+}
+
+# GitHub-hosted first, droplets as overflow (scripts/final_ci_overflow.sh).
+# Called only from _pr_ensure_final_ci once a same-repository head has been
+# cleared for droplets; clears final_ci_self_hosted (bash dynamic scope) when
+# the overflow check keeps the run on GitHub-hosted runners. A support bundle
+# that did not stage the helper next to this file keeps the run hosted and
+# says so (reason=helper_missing) instead of failing silently.
+_pr_final_ci_overflow()
+{
+	local pfco_helper
+	pfco_helper="$(dirname "${BASH_SOURCE[0]}")/final_ci_overflow.sh"
+	if [ ! -f "${pfco_helper}" ]; then
+		echo "REVIEW_FINAL_CI pr=$1 head=$2 overflow=hosted reason=helper_missing"
+		final_ci_self_hosted="false"
+		return 0
+	fi
+	bash "${pfco_helper}" "$1" "$2" || final_ci_self_hosted="false"
+	return 0
+}
+
 _pr_ensure_final_ci()
 {
 	local repo="$1" pr="$2" sha="$3" ref="${4:-}"
 	local wf="${REVIEW_FINAL_CI_WORKFLOW:-}" runs_json="" decision="" reason="" pr_json="" head_repo=""
 	local final_ci_docs_only="false" final_ci_docs_only_classifier="" final_ci_docs_only_files="" final_ci_docs_only_verdict=""
+	local final_ci_self_hosted="false" final_ci_self_hosted_head_repo=""
 	# Issue #11092: callers pass the run listings as `VAR=... _pr_ensure_final_ci`,
 	# and bash exports such a prefix to every program the function starts. A
 	# head with many runs makes the listing larger than Linux's per-string
@@ -2089,6 +2159,27 @@ _pr_ensure_final_ci()
 				;;
 		esac
 	fi
+	# Self-hosted final CI (issue #11421, owner decision Q152 A / Q154 B):
+	# ci.yml routes its read-only test jobs to the runner-scaler droplets only
+	# for a final-CI dispatch with self_hosted=true (and only while the repo
+	# variable CI_SELF_HOSTED_ENABLED is true). The input is passed only for
+	# this repository's ci.yml and only when the PR's head repository is known
+	# to be this repository, so fork code never reaches a droplet. Consumers
+	# and other workflows never get the input.
+	# §14: the no-ref path above already read pulls/<n> (reused here). Callers
+	# that pass PR_CHECKS_HEAD_REF carry no head repository, so this makes one
+	# pulls/<n> read in this repository only, once per dispatched head. A
+	# failed or empty read leaves self_hosted off (hosted runners).
+	if [ "${repo}" = "shubhodeep1/coding-workflows" ] && { [ "${wf}" = "ci.yml" ] || [ "${wf}" = ".github/workflows/ci.yml" ]; }; then
+		final_ci_self_hosted_head_repo="${head_repo}"
+		if [ -z "${final_ci_self_hosted_head_repo}" ]; then
+			[ -n "${pr_json}" ] || pr_json="$(gh_retry _safe_gh_jq "repos/${repo}/pulls/${pr}" 2>/dev/null || echo "")"
+			final_ci_self_hosted_head_repo="$(printf '%s' "${pr_json}" | jq -r 'if type == "object" then (.head.repo.full_name // "") else "" end' 2>/dev/null | tail -n1)"
+		fi
+		if [ -n "${final_ci_self_hosted_head_repo}" ] && [ "${final_ci_self_hosted_head_repo}" = "${repo}" ]; then
+			final_ci_self_hosted="true"
+		fi
+	fi
 	# Docs-only final CI (run-volume plan item 4): a PR whose changed files
 	# are all on the scripts/ci_docs_only_paths.sh list gets docs_only=true,
 	# so ci.yml skips its test jobs and `lint` re-checks the merged tree.
@@ -2119,14 +2210,19 @@ _pr_ensure_final_ci()
 		# duplicate run after a lost success response is harmless).
 		echo "::warning::REVIEW_FINAL_CI_DOCS_ONLY pr=${pr} head=${sha} docs_only=dispatch_refused (retrying once without docs_only)"
 	fi
+	# The overflow read runs only for the dispatches below that pass
+	# self_hosted (sync-quick, delta, full), never for a docs-only run.
+	if [ "${final_ci_self_hosted}" = "true" ]; then
+		_pr_final_ci_overflow "${pr}" "${sha}"
+	fi
 	# Sync-quick final CI (merge-base sync churn): ci.yml's tests-sync-quick
 	# re-checks the claim, so a wrong flag fails CI instead of skipping tests.
 	# A failed sync-quick run is never answered with another quick run.
 	if [ "${PR_FINAL_CI_SYNC_QUICK:-false}" = "true" ] && [ "${reason}" != "sync_quick_failed" ]; then
-		if gh workflow run "${wf}" --repo "${repo}" --ref "${ref}" -f pr_number="${pr}" -f head_sha="${sha}" -f sync_quick=true >/dev/null 2>&1; then
+		if _pr_final_ci_workflow_run "${wf}" --repo "${repo}" --ref "${ref}" -f pr_number="${pr}" -f head_sha="${sha}" -f sync_quick=true; then
 			PR_FINAL_CI_OUTCOME="dispatched"
 			echo "REVIEW_FINAL_CI_SYNC_QUICK pr=${pr} head=${sha} outcome=dispatched"
-			echo "REVIEW_FINAL_CI pr=${pr} head=${sha} outcome=dispatched reason=${reason} workflow=${wf}"
+			echo "REVIEW_FINAL_CI pr=${pr} head=${sha} outcome=dispatched reason=${reason} workflow=${wf} self_hosted=${final_ci_self_hosted}"
 			return 0
 		fi
 		echo "::warning::REVIEW_FINAL_CI_SYNC_QUICK pr=${pr} head=${sha} outcome=dispatch_refused (retrying once with the full suite)"
@@ -2138,10 +2234,10 @@ _pr_ensure_final_ci()
 	# (reason delta_failed, never another delta run). The full suite still
 	# runs on main's 6-hourly schedule.
 	if [ "${reason}" != "delta_failed" ] && [ "${reason}" != "sync_quick_failed" ] && _pr_final_ci_delta_enabled "${repo}"; then
-		if gh workflow run "${wf}" --repo "${repo}" --ref "${ref}" -f pr_number="${pr}" -f head_sha="${sha}" -f pr_delta=true >/dev/null 2>&1; then
+		if _pr_final_ci_workflow_run "${wf}" --repo "${repo}" --ref "${ref}" -f pr_number="${pr}" -f head_sha="${sha}" -f pr_delta=true; then
 			PR_FINAL_CI_OUTCOME="dispatched"
 			echo "REVIEW_FINAL_CI_DELTA pr=${pr} head=${sha} outcome=dispatched"
-			echo "REVIEW_FINAL_CI pr=${pr} head=${sha} outcome=dispatched reason=${reason} workflow=${wf}"
+			echo "REVIEW_FINAL_CI pr=${pr} head=${sha} outcome=dispatched reason=${reason} workflow=${wf} self_hosted=${final_ci_self_hosted}"
 			return 0
 		fi
 		# A branch whose ci.yml predates the pr_delta input refuses it.
@@ -2182,9 +2278,9 @@ _pr_ensure_final_ci()
 	fi
 	# One attempt: a retry after a lost success response would start a
 	# second run; the review sweep's safety net retries a failed dispatch.
-	if gh workflow run "${wf}" --repo "${repo}" --ref "${ref}" -f pr_number="${pr}" -f head_sha="${sha}" >/dev/null 2>&1; then
+	if _pr_final_ci_workflow_run "${wf}" --repo "${repo}" --ref "${ref}" -f pr_number="${pr}" -f head_sha="${sha}"; then
 		PR_FINAL_CI_OUTCOME="dispatched"
-		echo "REVIEW_FINAL_CI pr=${pr} head=${sha} outcome=dispatched reason=${reason} workflow=${wf}"
+		echo "REVIEW_FINAL_CI pr=${pr} head=${sha} outcome=dispatched reason=${reason} workflow=${wf} self_hosted=${final_ci_self_hosted}"
 		return 0
 	fi
 	PR_FINAL_CI_OUTCOME="dispatch_failed"
@@ -4094,7 +4190,18 @@ _pr_final_ci_refused_base_update()
 #       <entry> is `dispatch` (from _pr_ensure_final_ci, before a dispatch)
 #       or `blocked_status` (from _pr_sync_merge_blocked_guard, when the only
 #       blocker is `<FINAL_CI_WIRING_STATUS_CONTEXT> (missing)`; it then also
-#       requires a `success` final CI run on the head).
+#       requires a `success` final CI run on the head) or
+#       `stall_final_ci_failed` (issue #11554: from invoke_stall_judge in
+#       scripts/orchestrate_poll_process.sh, after the branch listing showed a
+#       failed final CI run on the head; no runs read). For that entry the
+#       update marker's lead says the final CI failed under the branch's older
+#       workflow and carries `<!-- ai:final-ci-base-sync:v1 pr=<n> -->`, so
+#       the update counts in PR_BASE_SYNC_FINAL_CI_COUNT (the cap shared with
+#       the review sweep), and a refused update on an unmoved head posts a
+#       stall-worded note (held update_branch_refused; held head_moved and no
+#       note when one PR read shows the head moved): the first refusal per head carries
+#       reason=update_branch_failed, the second reason=update_branch_refused,
+#       so later calls hold as `recorded` before the lease.
 #       "Behind" means the base has commits to `.github/workflows/<file>`
 #       that the head lacks: the file is in the base-side file list of
 #       `compare/<head>...<base>`. A PR that edits the file itself is not
@@ -4146,7 +4253,8 @@ _pr_final_ci_refused_base_update()
 # _BASE_PATHS / _OUTCOME) covers this head and base; otherwise one
 # `GET compare/<head>...<base>`, plus, only when that compare lists 300+
 # files, one `GET commits?sha=<base>&path=<file>&per_page=1` and one
-# `GET compare/<that commit>...<head>`. `blocked_status` adds one
+# `GET compare/<that commit>...<head>` (`stall_final_ci_failed`: the same as
+# `dispatch`). `blocked_status` adds one
 # `GET actions/workflows/<file>/runs?head_sha=<head>&per_page=20` first. Only
 # when behind: one `GET user` and one paginated issue-comments read, the
 # lease gate's own calls, then the freshness update path's PUT, observe
@@ -4160,7 +4268,7 @@ _pr_final_ci_refused_base_update()
 # stays a final-CI sweep candidate pays the compare, `GET user` and comments
 # read again on each sweep tick (at most FINAL_CI_SWEEP_MAX_PER_TICK heads).
 # Log (one line per decision): `REVIEW_FINAL_CI_WIRING pr=<n> head=<sha>
-# entry=dispatch|blocked_status outcome=<word> reason=<token>`; on invalid
+# entry=dispatch|blocked_status|stall_final_ci_failed outcome=<word> reason=<token>`; on invalid
 # input `pr=`, `head=` and `entry=` may read `invalid`
 # (outcome=unknown reason=invalid_input).
 _pr_final_ci_wiring_enabled()
@@ -4240,10 +4348,10 @@ _pr_final_ci_wiring_behind_update()
 		|| ! [[ "${wiring_wf}" =~ ^[A-Za-z0-9._-]+\.ya?ml$ ]] \
 		|| ! [[ "${repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || [[ "${repo}" == *..* ]] \
 		|| ! [[ "${wiring_base}" =~ ^[A-Za-z0-9._/-]+$ ]] || [[ "${wiring_base}" == *..* ]] || [[ "${wiring_base}" == -* ]] \
-		|| { [ "${wiring_entry}" != "dispatch" ] && [ "${wiring_entry}" != "blocked_status" ]; }; then
+		|| { [ "${wiring_entry}" != "dispatch" ] && [ "${wiring_entry}" != "blocked_status" ] && [ "${wiring_entry}" != "stall_final_ci_failed" ]; }; then
 		[[ "${wiring_head}" =~ ^[0-9a-f]{40}$ ]] || wiring_head="invalid"
 		[[ "${wiring_pr}" =~ ^[1-9][0-9]*$ ]] || wiring_pr="invalid"
-		[ "${wiring_entry}" = "dispatch" ] || [ "${wiring_entry}" = "blocked_status" ] || wiring_entry="invalid"
+		[ "${wiring_entry}" = "dispatch" ] || [ "${wiring_entry}" = "blocked_status" ] || [ "${wiring_entry}" = "stall_final_ci_failed" ] || wiring_entry="invalid"
 		_pr_final_ci_wiring_log unknown invalid_input
 		return 0
 	fi
@@ -4397,6 +4505,40 @@ _pr_final_ci_wiring_behind_update()
 	# workflow checked. A set-but-empty value (final CI off) stays empty.
 	local REVIEW_FINAL_CI_WORKFLOW="${REVIEW_FINAL_CI_WORKFLOW-${wiring_wf}}"
 	if ! _pr_base_sync_for_fresh_ci "${wiring_pr}" "${wiring_head}"; then
+		if [ "${wiring_entry}" = "stall_final_ci_failed" ]; then
+			# Issue #11554: the "Final CI held ... not started" notes do not fit a
+			# head whose final CI already ran and failed, so this entry posts its
+			# own wording, with the same once-per-head markers: the first
+			# refusal posts the retry note (update_branch_failed), the second
+			# the hold (update_branch_refused), so _pr_final_ci_wiring_note_seen
+			# stops later calls before the lease (at most two lease takes per
+			# head). The stall judge decides the refused update meanwhile.
+			local wiring_stall_reason="update_branch_failed" wiring_stall_after_head=""
+			[ "${wiring_seen_rc}" -eq 3 ] && wiring_stall_reason="update_branch_refused"
+			if [ "${wiring_seen_rc}" -eq 1 ] || [ "${wiring_seen_rc}" -eq 3 ]; then
+				# One PR read, only before a note would be posted, as the dispatch
+				# path: a head another caller already moved records nothing.
+				wiring_stall_after_head="$(gh_retry _safe_gh_jq "repos/${repo}/pulls/${wiring_pr}" 2>/dev/null \
+					| jq -r 'if type == "object" then (.head.sha // "") else "" end' 2>/dev/null | tail -n1)"
+				if [[ "${wiring_stall_after_head}" =~ ^[0-9a-f]{40}$ ]] && [ "${wiring_stall_after_head}" != "${wiring_head}" ]; then
+					_pr_final_ci_wiring_log held head_moved
+					return 0
+				fi
+				[[ "${wiring_stall_after_head}" =~ ^[0-9a-f]{40}$ ]] \
+					|| echo "::warning::REVIEW_FINAL_CI_WIRING pr=${wiring_pr} head=${wiring_head} headcheck=unreadable (the refusal note posts without a confirmed head check)"
+				# shellcheck disable=SC2016  # Markdown backticks, not expansions
+				wiring_body="$(printf '**Branch update refused after a failed final CI**\n\nThe final CI run on head `%s` failed under this branch'"'"'s older `%s`, and `%s` has commits to that file that this branch lacks. GitHub refused to update the branch from `%s` (for example because of a merge conflict). The stall check tries the update at most twice per head; update the branch from `%s` (resolving any conflict) so the final CI tests the current workflow.\n\n<!-- ai:final-ci-wiring-behind:v1 pr=%s head=%s reason=%s -->' \
+					"${wiring_head}" "${wiring_path}" "${wiring_base}" "${wiring_base}" "${wiring_base}" "${wiring_pr}" "${wiring_head}" "${wiring_stall_reason}")"
+				# One attempt only: a retried POST whose first response was lost
+				# would post a duplicate.
+				_safe_gh_jq -X POST "repos/${repo}/issues/${wiring_pr}/comments" -f "body=${wiring_body}" >/dev/null 2>&1 \
+					|| echo "::warning::REVIEW_FINAL_CI_WIRING pr=${wiring_pr} head=${wiring_head} comment=post_failed (the next call tries the update again)"
+			else
+				echo "::warning::REVIEW_FINAL_CI_WIRING pr=${wiring_pr} head=${wiring_head} comment=skipped reason=notes_unreadable (the branch update was refused; the next call tries again)"
+			fi
+			_pr_final_ci_wiring_log held update_branch_refused
+			return 0
+		fi
 		if [ "${wiring_seen_rc}" -eq 1 ] || [ "${wiring_seen_rc}" -eq 3 ]; then
 			# One PR read, only before a note would be posted: a head that
 			# moved (another caller updated the branch) records nothing. The
@@ -4449,8 +4591,18 @@ _pr_final_ci_wiring_behind_update()
 		if _pr_base_sync_count "${wiring_pr}"; then
 			wiring_sync_number=$(( PR_BASE_SYNC_COUNT + 1 ))
 		fi
+		local wiring_lead=""
 		# shellcheck disable=SC2016  # Markdown backticks, not expansions
-		PR_BASE_SYNC_MARKER_LEAD="$(printf 'This branch'"'"'s `%s` lacks commits that `%s` (%s commit(s) ahead) made to it. The final CI run that the merge requires runs the branch'"'"'s copy of that workflow with the scripts from `%s`, so on the old head it would fail or never report its result.' "${wiring_path}" "${wiring_base}" "${wiring_behind_by:-?}" "${wiring_base}")" \
+		wiring_lead="$(printf 'This branch'"'"'s `%s` lacks commits that `%s` (%s commit(s) ahead) made to it. The final CI run that the merge requires runs the branch'"'"'s copy of that workflow with the scripts from `%s`, so on the old head it would fail or never report its result.' "${wiring_path}" "${wiring_base}" "${wiring_behind_by:-?}" "${wiring_base}")"
+		if [ "${wiring_entry}" = "stall_final_ci_failed" ]; then
+			# Issue #11554: the stall path's update follows a failed final CI, so
+			# it carries the review sweep's final-ci-base-sync tag and counts
+			# against the shared FINAL_CI_SWEEP_BASE_SYNC_MAX cap
+			# (_pr_base_sync_count's PR_BASE_SYNC_FINAL_CI_COUNT).
+			# shellcheck disable=SC2016  # Markdown backticks, not expansions
+			wiring_lead="$(printf 'The final CI run on this head failed under the branch'"'"'s older `%s`; `%s` (%s commit(s) ahead) changed it since, so the run tested the base'"'"'s scripts against the old workflow steps. The branch now carries the current base and the final CI run tests that combination. <!-- ai:final-ci-base-sync:v1 pr=%s -->' "${wiring_path}" "${wiring_base}" "${wiring_behind_by:-?}" "${wiring_pr}")"
+		fi
+		PR_BASE_SYNC_MARKER_LEAD="${wiring_lead}" \
 			_pr_base_sync_marker_post "${wiring_pr}" "${wiring_head}" "${wiring_sync_number}" "${MERGE_BASE_FRESHNESS_MAX_SYNCS:-2}" \
 			"${PR_BASE_SYNC_BASE_SHA}" "${PR_BASE_SYNC_MERGE_SHA}"
 		_pr_base_sync_dispatch_final_ci "${wiring_pr}" "${wiring_head}" "${PR_BASE_SYNC_MERGE_SHA}"
@@ -7283,6 +7435,18 @@ _merge_lease_final_ci_job_failed()
 # response is kept in MERGE_LEASE_ELIGIBLE_STATUSES_JSON, with the head it
 # belongs to in MERGE_LEASE_ELIGIBLE_STATUSES_HEAD (both empty when it was not
 # read), so _merge_lease_pr_ready reads `ci/final` without another call.
+# Issue #11263 (idle holder whose final CI just passed): two more outputs,
+# both from reads made above (no extra API call).
+# MERGE_LEASE_REQUIRED_CHECKS_GREEN=true only for a holder (<hold_since_epoch>
+# given) with a confirmed pipeline head-gate success whose 0-minute
+# required-checks wait ended `ok` (not allow_all or timeout) with at least one
+# check-run, the runs on the head read with none live, and the named CI check
+# (when one is required, i.e. not `none`) at success; every unclear value
+# leaves it false. MERGE_LEASE_HEAD_LAST_RUN_COMPLETED_EPOCH copies
+# PR_CHECKS_RUNS_LAST_COMPLETED_EPOCH from the head-runs read this call made
+# (0 when none was made). The tick's idle test keeps a green holder
+# (reason=holder_final_ci_green) and counts a recently completed run as
+# activity (reason=holder_recent_run_completed).
 _merge_lease_pr_eligible()
 {
 	local elig_pr="$1" elig_head="$2" elig_title="$3" elig_draft="$4" elig_base="${5:-}" elig_login="${6:-}" elig_since="${7:-}"
@@ -7294,6 +7458,8 @@ _merge_lease_pr_eligible()
 	MERGE_LEASE_CI_ACTIVE="unknown"
 	MERGE_LEASE_HEAD_RUNS_READ="false"
 	MERGE_LEASE_GATE_CONFIRMED="false"
+	MERGE_LEASE_REQUIRED_CHECKS_GREEN="false"
+	MERGE_LEASE_HEAD_LAST_RUN_COMPLETED_EPOCH=0
 	MERGE_LEASE_ELIGIBLE_STATUSES_JSON=""
 	MERGE_LEASE_ELIGIBLE_STATUSES_HEAD=""
 	if [ "${elig_draft}" = "true" ]; then
@@ -7369,6 +7535,8 @@ _merge_lease_pr_eligible()
 						MERGE_LEASE_CI_ACTIVE="unknown"
 						return 0
 					fi
+					MERGE_LEASE_HEAD_LAST_RUN_COMPLETED_EPOCH="${PR_CHECKS_RUNS_LAST_COMPLETED_EPOCH:-0}"
+					[[ "${MERGE_LEASE_HEAD_LAST_RUN_COMPLETED_EPOCH}" =~ ^[0-9]+$ ]] || MERGE_LEASE_HEAD_LAST_RUN_COMPLETED_EPOCH=0
 					if [ "${PR_CHECKS_RUNS_PENDING_LIVE:-0}" -gt 0 ]; then
 						MERGE_LEASE_CI_ACTIVE="true"
 						return 0
@@ -7402,6 +7570,7 @@ _merge_lease_pr_eligible()
 	PR_CHECKS_RUNS_READ=""
 	PR_CHECKS_RUNS_PENDING=0
 	PR_CHECKS_RUNS_PENDING_LIVE=0
+	PR_CHECKS_RUNS_LAST_COMPLETED_EPOCH=0
 	PR_CHECKS_LAST_PENDING=0
 	PR_CHECKS_RUNS_UNRUN=0
 	PR_CHECKS_WAIT_OUTCOME=""
@@ -7418,6 +7587,10 @@ _merge_lease_pr_eligible()
 		if [ "${PR_CHECKS_RUNS_READ:-}" = "true" ]; then
 			MERGE_LEASE_CI_ACTIVE="false"
 			[ "${PR_CHECKS_RUNS_PENDING_LIVE:-0}" -eq 0 ] || MERGE_LEASE_CI_ACTIVE="true"
+			# Issue #11263: the tick does not re-read the runs on this path
+			# (CI_ACTIVE is known), so hand it the newest completed run too.
+			MERGE_LEASE_HEAD_LAST_RUN_COMPLETED_EPOCH="${PR_CHECKS_RUNS_LAST_COMPLETED_EPOCH:-0}"
+			[[ "${MERGE_LEASE_HEAD_LAST_RUN_COMPLETED_EPOCH}" =~ ^[0-9]+$ ]] || MERGE_LEASE_HEAD_LAST_RUN_COMPLETED_EPOCH=0
 		fi
 		return 0
 	fi
@@ -7461,6 +7634,22 @@ _merge_lease_pr_eligible()
 				MERGE_LEASE_CI_ACTIVE="true"
 			elif [ "${PR_CHECKS_RUNS_READ:-}" = "true" ]; then
 				MERGE_LEASE_CI_ACTIVE="false"
+			fi
+			# Issue #11263: outputs for the tick's idle test (no extra call).
+			if [ "${PR_CHECKS_RUNS_READ:-}" = "true" ]; then
+				MERGE_LEASE_HEAD_LAST_RUN_COMPLETED_EPOCH="${PR_CHECKS_RUNS_LAST_COMPLETED_EPOCH:-0}"
+				[[ "${MERGE_LEASE_HEAD_LAST_RUN_COMPLETED_EPOCH}" =~ ^[0-9]+$ ]] || MERGE_LEASE_HEAD_LAST_RUN_COMPLETED_EPOCH=0
+			fi
+			if [ -n "${elig_since}" ] && [ "${MERGE_LEASE_GATE_CONFIRMED}" = "true" ] \
+				&& [ "${PR_CHECKS_WAIT_OUTCOME}" = "ok" ] \
+				&& [[ "${PR_CHECKS_LAST_TOTAL:-}" =~ ^[0-9]+$ ]] && [ "${PR_CHECKS_LAST_TOTAL}" -gt 0 ] \
+				&& [ "${PR_CHECKS_RUNS_READ:-}" = "true" ] && [ "${PR_CHECKS_RUNS_PENDING_LIVE:-0}" -eq 0 ]; then
+				# shellcheck disable=SC2034  # output for the tick's idle test (documented above)
+				case "${PR_CHECKS_LAST_CI_NAME:-}" in
+					none) MERGE_LEASE_REQUIRED_CHECKS_GREEN="true" ;;
+					"") ;;
+					*) [ "${PR_CHECKS_LAST_CI_STATE:-}" != "success" ] || MERGE_LEASE_REQUIRED_CHECKS_GREEN="true" ;;
+				esac
 			fi
 			;;
 	esac

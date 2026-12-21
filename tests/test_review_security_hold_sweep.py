@@ -355,3 +355,137 @@ def test_consumer_sweep_job_uses_github_token_for_operations() -> None:
 	env = job["steps"][1]["env"]
 	assert env["GH_TOKEN"] == "${{ github.token }}"
 	assert env["SECURITY_HOLD_SWEEP_TOKEN_MODE"] == "actions_token"
+
+
+# --- Issue #11426: retry a transient (rate-limited) security-pass hold ---
+
+OTHER_HEAD = "b" * 40
+
+
+def _transient_hold(minutes_old: int, *, head: str = HEAD, detail: str = "rate_limited", login: str = "bot") -> dict:
+	return {
+		"author": {"login": login},
+		"body": f"could not read\n\n<!-- ai:security-pass-transient-hold:v1 head={head} detail={detail} -->",
+		"createdAt": (NOW - dt.timedelta(minutes=minutes_old)).isoformat(),
+	}
+
+
+def _hold_key(comment: dict) -> str:
+	return dt.datetime.fromisoformat(comment["createdAt"]).astimezone(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+
+
+def _transient_dispatch(hold: dict, *, login: str = "bot") -> dict:
+	return {
+		"author": {"login": login},
+		"body": f"sent\n\n<!-- ai:security-followup-stale-dispatch:v1 head={HEAD} transient_hold={_hold_key(hold)} -->",
+		"createdAt": NOW.isoformat(),
+	}
+
+
+def test_transient_hold_marker_on_current_head_dispatches_once(monkeypatch, capsys) -> None:
+	hold = _transient_hold(45)
+	assert SWEEP.transient_hold_candidate(_pr(hold), "bot", 30, NOW) == (42, HEAD, "rate_limited", _hold_key(hold))
+	calls, _, _, _ = _run_main(monkeypatch, _graphql(hold), mode="legacy", pat=None)
+	dispatches = [call for call in calls if call[:3] == ["workflow", "run", "ai-review.yml"]]
+	assert len(dispatches) == 1 and "force_rb_judge=true" in dispatches[0] and "allow_workflow_edits=false" in dispatches[0]
+	posts = [call for call in calls if call[:2] == ["api", "repos/o/r/issues/42/comments"]]
+	assert len(posts) == 1
+	assert posts[0][-1].endswith(f"<!-- ai:security-followup-stale-dispatch:v1 head={HEAD} transient_hold={_hold_key(hold)} -->")
+	assert f"pr=42 head={HEAD} kind=transient_hold detail=rate_limited outcome=dispatched marker=posted" in capsys.readouterr().out
+	# The dispatch marker deduplicates the next tick.
+	calls, _, _, _ = _run_main(monkeypatch, _graphql(hold, _transient_dispatch(hold)), mode="legacy", pat=None)
+	assert not _dispatched(calls)
+	# A newer transient hold on the same head (the re-run was still limited) retries again.
+	newer = _transient_hold(31, detail="fresh_read_failed")
+	assert SWEEP.transient_hold_candidate(_pr(hold, _transient_dispatch(hold), newer), "bot", 30, NOW) == (42, HEAD, "fresh_read_failed", _hold_key(newer))
+
+
+def test_transient_hold_marker_superseded_or_other_head_does_not_dispatch(monkeypatch, capsys) -> None:
+	hold = _transient_hold(45)
+	# A newer trusted result marker for the head supersedes the hold.
+	newer_result = {**_comment("clean", 0), "createdAt": (NOW - dt.timedelta(minutes=5)).isoformat()}
+	assert SWEEP.transient_hold_candidate(_pr(hold, newer_result), "bot", 30, NOW) is None
+	# An older result marker does not.
+	assert SWEEP.transient_hold_candidate(_pr(_comment("findings", 2), hold), "bot", 30, NOW) is not None
+	# Another head, a marker younger than the window, an untrusted author, a draft PR.
+	assert SWEEP.transient_hold_candidate(_pr(_transient_hold(45, head=OTHER_HEAD)), "bot", 30, NOW) is None
+	assert SWEEP.transient_hold_candidate(_pr(_transient_hold(10)), "bot", 30, NOW) is None
+	assert SWEEP.transient_hold_candidate(_pr(_transient_hold(45, login="mallory")), "bot", 30, NOW) is None
+	assert SWEEP.transient_hold_candidate({**_pr(hold), "isDraft": True}, "bot", 30, NOW) is None
+	# fresh_read_empty never posts the marker; a forged detail is ignored.
+	assert SWEEP.transient_hold_candidate(_pr(_transient_hold(45, detail="fresh_read_empty")), "bot", 30, NOW) is None
+	# An untrusted dispatch marker does not deduplicate.
+	assert SWEEP.transient_hold_candidate(_pr(hold, _transient_dispatch(hold, login="mallory")), "bot", 30, NOW) is not None
+	# Per-head cap: three earlier transient dispatches stop the retries.
+	earlier = [_transient_hold(minutes) for minutes in (200, 150, 100)]
+	capped = _pr(*earlier, *[_transient_dispatch(item) for item in earlier], hold)
+	capsys.readouterr()
+	assert SWEEP.transient_hold_candidate(capped, "bot", 30, NOW) is None
+	assert f"pr=42 head={HEAD} kind=transient_hold outcome=skip reason=retry_cap" in capsys.readouterr().out
+	calls, _, _, _ = _run_main(monkeypatch, _graphql(hold, newer_result), mode="legacy", pat=None)
+	assert not _dispatched(calls)
+
+
+def test_transient_dispatch_marker_does_not_dedupe_a_findings_dispatch() -> None:
+	hold = _transient_hold(45)
+	assert SWEEP.stale_candidate(_pr(_comment("findings", 25), _transient_dispatch(hold)), "bot", 24, NOW) == (42, HEAD, 2)
+	assert SWEEP.SWEEP_MARKER_RE.fullmatch(_transient_dispatch(hold)["body"].splitlines()[-1]) is None
+
+
+@pytest.mark.parametrize("value, expected", [(None, 30), ("45", 45), ("0", 30), ("-5", 30), ("soon", 30)])
+def test_transient_retry_minutes_env_falls_back_to_30(monkeypatch, value: str | None, expected: int) -> None:
+	if value is None:
+		monkeypatch.delenv("SECURITY_PASS_TRANSIENT_HOLD_RETRY_MINUTES", raising=False)
+	else:
+		monkeypatch.setenv("SECURITY_PASS_TRANSIENT_HOLD_RETRY_MINUTES", value)
+	assert SWEEP._transient_retry_minutes() == expected
+
+
+def _rest_comment(node: dict) -> dict:
+	return {"user": {"login": node["author"]["login"]}, "body": node["body"], "created_at": node["createdAt"]}
+
+
+@pytest.mark.parametrize("capped", [False, True])
+def test_transient_hold_beyond_comment_window_uses_full_history(monkeypatch, capsys, capped: bool) -> None:
+	# Review of #11426: when the sweep already read the full history (the page
+	# has a previous page and no current-head result), the transient check uses
+	# it too, so an older hold marker is retried and older transient dispatch
+	# markers still count toward the per-head cap.
+	filler = [{"author": {"login": "bot"}, "body": "noise", "createdAt": NOW.isoformat()}]
+	pr_payload = {**_pr(*filler), "comments": {"nodes": filler, "pageInfo": {"hasPreviousPage": True}}}
+	graphql_payload = {"data": {"repository": {
+		"defaultBranchRef": {"name": "main"},
+		"pullRequests": {"nodes": [pr_payload], "pageInfo": {"hasNextPage": False}},
+	}}}
+	hold = _transient_hold(45)
+	history = [hold]
+	if capped:
+		earlier = [_transient_hold(minutes) for minutes in (200, 150, 100)]
+		history = [*earlier, *[_transient_dispatch(item) for item in earlier], hold]
+	rest_pages = [[_rest_comment(node) for node in history + filler]]
+	calls: list[list[str]] = []
+
+	def fake_run(arguments: list[str]) -> subprocess.CompletedProcess[str]:
+		calls.append(arguments)
+		stdout = "bot\n" if arguments[:2] == ["api", "user"] else "{}"
+		return subprocess.CompletedProcess(arguments, 0, stdout, "")
+
+	monkeypatch.setattr(SWEEP, "_run_gh", fake_run)
+	monkeypatch.setattr(SWEEP, "_gh_json", lambda arguments: rest_pages if "--paginate" in arguments else graphql_payload)
+	monkeypatch.setattr(SWEEP.dt, "datetime", type("FixedDateTime", (dt.datetime,), {
+		"now": classmethod(lambda cls, tz=None: NOW),
+	}))
+	monkeypatch.setenv("SINGLE_ISSUE_SECURITY_PASS_ENABLED", "true")
+	monkeypatch.setenv("REPOSITORY", "o/r")
+	monkeypatch.setenv("SECURITY_HOLD_REVIEW_WORKFLOW", "ai-review.yml")
+	monkeypatch.delenv("SECURITY_HOLD_SWEEP_TOKEN_MODE", raising=False)
+	monkeypatch.delenv("SECURITY_HOLD_FINDING_AUTHOR_TOKEN", raising=False)
+	monkeypatch.delenv("SECURITY_PASS_TRANSIENT_HOLD_RETRY_MINUTES", raising=False)
+	assert SWEEP.main() == 0
+	out = capsys.readouterr().out
+	if capped:
+		assert not _dispatched(calls)
+		assert "kind=transient_hold outcome=skip reason=retry_cap" in out
+	else:
+		assert _dispatched(calls)
+		assert f"<!-- ai:security-followup-stale-dispatch:v1 head={HEAD} transient_hold={_hold_key(hold)} -->" in "\n".join(call[-1] for call in calls if call[:2] == ["api", "repos/o/r/issues/42/comments"])

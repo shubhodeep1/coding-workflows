@@ -1044,7 +1044,9 @@ activation_main()
 	# The merge commit: release-pending gaps name it in `dormant_until`, and
 	# the operator-step entry records it so the nightly promote cycle can tick
 	# the entry once the `stable` tag includes it (operator_step_issue.py tick,
-	# plan item 4d). PR mode: the merge commit; project mode: the checked-out
+	# plan item 4d), but only when every unticked step waits for a release: an
+	# entry with a human step stays open (`human_steps`, Refs #9725). PR mode:
+	# the merge commit; project mode: the checked-out
 	# default branch. Without a valid commit the entry is recorded but never
 	# auto-ticked.
 	if [ "${mode}" = "pr" ]; then

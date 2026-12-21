@@ -13,6 +13,8 @@ API calls per use (CLAUDE.md §15) are listed on each method.
 
 from __future__ import annotations
 
+import re
+
 import time
 import urllib.parse
 from datetime import datetime, timezone
@@ -30,6 +32,12 @@ def _default_jwt_encode(payload: dict[str, Any], private_key: str) -> str:
 	import jwt  # PyJWT, with the cryptography backend for RS256
 
 	return jwt.encode(payload, private_key, algorithm="RS256")
+
+
+def _variable_name(name: str) -> str:
+	if not re.fullmatch(r"[A-Z][A-Z0-9_]{0,99}", name):
+		raise ValueError("variable name must be an upper-case Actions variable name")
+	return name
 
 
 def _owner(repo: str) -> str:
@@ -112,9 +120,12 @@ class GitHubApp:
 		"""1 call."""
 		self.api("DELETE", repo, f"actions/runners/{int(runner_id)}")
 
-	def list_runs(self, repo: str, *, status: str, per_page: int) -> list[dict[str, Any]]:
-		"""1 call."""
-		doc = self.api("GET", repo, "actions/runs", query={"status": status, "per_page": per_page})
+	def list_runs(self, repo: str, *, status: str, per_page: int, workflow: str = "") -> list[dict[str, Any]]:
+		"""1 call. `workflow` (a file name such as ci.yml) lists only that workflow's runs."""
+		if workflow and not re.fullmatch(r"[A-Za-z0-9_.-]+\.ya?ml", workflow):
+			raise ValueError("workflow must be a workflow file name")
+		path = f"actions/workflows/{workflow}/runs" if workflow else "actions/runs"
+		doc = self.api("GET", repo, path, query={"status": status, "per_page": per_page})
 		runs = doc.get("workflow_runs") if isinstance(doc, dict) else None
 		return [item for item in runs or [] if isinstance(item, dict)]
 
@@ -137,3 +148,41 @@ class GitHubApp:
 	def rerun_job(self, repo: str, job_id: int) -> None:
 		"""1 call. Re-runs one job (and the jobs that need it) as the run's next attempt."""
 		self.api("POST", repo, f"actions/jobs/{int(job_id)}/rerun", body={})
+
+	# Self-hosted final CI (issue #11421). get_run and get_pull validate a CI
+	# run once per run (the scaler caches the verdict); cancel_run and
+	# rerun_failed_jobs reroute a run to GitHub-hosted runners. get_pull needs
+	# the App's "Pull requests: read"; without it a CI run fails closed (hosted).
+
+	def get_run(self, repo: str, run_id: int) -> dict[str, Any]:
+		"""1 call."""
+		doc = self.api("GET", repo, f"actions/runs/{int(run_id)}")
+		return doc if isinstance(doc, dict) else {}
+
+	def get_pull(self, repo: str, number: int) -> dict[str, Any]:
+		"""1 call."""
+		doc = self.api("GET", repo, f"pulls/{int(number)}")
+		return doc if isinstance(doc, dict) else {}
+
+	def get_variable(self, repo: str, name: str) -> str:
+		"""1 call. Needs the App's "Variables: read"."""
+		doc = self.api("GET", repo, f"actions/variables/{_variable_name(name)}")
+		return str(doc.get("value") or "") if isinstance(doc, dict) else ""
+
+	def set_variable(self, repo: str, name: str, value: str) -> None:
+		"""1 call (2 when the variable does not exist yet). Needs "Variables: write"."""
+		name = _variable_name(name)
+		try:
+			self.api("PATCH", repo, f"actions/variables/{name}", body={"name": name, "value": value})
+		except ApiError as exc:
+			if exc.status != 404:
+				raise
+			self.api("POST", repo, "actions/variables", body={"name": name, "value": value})
+
+	def cancel_run(self, repo: str, run_id: int) -> None:
+		"""1 call (202 Accepted)."""
+		self.api("POST", repo, f"actions/runs/{int(run_id)}/cancel", body={})
+
+	def rerun_failed_jobs(self, repo: str, run_id: int) -> None:
+		"""1 call (201). GitHub refuses it until the run has completed."""
+		self.api("POST", repo, f"actions/runs/{int(run_id)}/rerun-failed-jobs", body={})
