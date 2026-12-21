@@ -69,26 +69,38 @@ BOOT_REPORT_TOKEN="__BOOT_REPORT_TOKEN__"
 # Droplet profile (issue #11421): the scaler writes `ci` for a droplet that
 # serves coding-workflows' own final CI (label do-runner-ci-<run id>) and
 # `consumer` otherwise. Any value other than `ci` (also the unreplaced
-# placeholder a bake or verify render leaves) means consumer.
+# placeholder a bake or fingerprint render leaves) means consumer. The rebake
+# verify render writes `ci` (issue #11568), so a snapshot that cannot serve CI
+# is never promoted.
 RUNNER_PROFILE="__RUNNER_PROFILE__"
 # CI parity with GitHub's hosted ubuntu-26.04 runner, checked only under the
 # ci profile (ci_parity_check). Hosted ubuntu-26.04 ships Python 3.14 as
 # /usr/bin/python3 (#9200), 16 GB of memory on its 4 vCPU size and a soft
-# open-file limit of 65536; the floors are those values with headroom for the
-# kernel's reserve. Runtime checks only: they change no bake content, so they
+# open-file limit of 65536; the floors are those values (the memory floors are
+# sized for the CI droplet instead, below). Runtime checks only: they change no bake content, so they
 # are not part of bake_fingerprint (a fingerprint change would make every
 # droplet re-install until the next re-bake).
 CI_PARITY_PYTHON_SERIES="3.14"
 CI_PARITY_MIN_NOFILE=65536
-CI_PARITY_MIN_MEM_MB=15000
+# Where ci_parity_check writes the runner user's open-file floor (tests point it
+# at a temporary path).
+CI_PARITY_NOFILE_LIMITS_FILE="/etc/security/limits.d/90-runner-nofile.conf"
+# Memory floors sized for the s-4vcpu-8gb CI droplet (owner decision
+# 2026-12-20): coding-workflows' CI jobs measured on droplets peaked at
+# 3.6 GB (p95 2.0 GB), so 8 GB keeps over 2x headroom. A 16 GB size passes too.
+CI_PARITY_MIN_MEM_MB=7500
 # The routed ci.yml jobs run actions/setup-node with node-version "22", which
 # takes the newest 22.x in the tool cache before it downloads (BAKE_NODE_SERIES).
 CI_PARITY_NODE_SERIES="22"
-# Memory free for the job at boot (MemAvailable). A fresh hosted 16 GB runner
-# has roughly 14-15 GB available; the floor leaves headroom for the droplet's
-# Docker daemon and page cache. No per-run hosted baseline is recorded yet:
+# Memory free for the job at boot (MemAvailable), sized for the s-4vcpu-8gb CI
+# droplet like CI_PARITY_MIN_MEM_MB (measured CI jobs peak at 3.6 GB); the floor
+# leaves headroom for the droplet's Docker daemon and page cache. No per-run hosted baseline is recorded yet:
 # CI_RUN_TIMING's rollout comparison (R6) is where a drift shows up.
-CI_PARITY_MIN_AVAIL_MB=12000
+CI_PARITY_MIN_AVAIL_MB=6000
+# Issue #11568: only rebake_render.py's verify tail sets this to 1. The memory
+# floors measure the droplet size, not the image, and the verify droplet runs
+# on the bake size; every droplet the scaler boots keeps this 0 and checks them.
+CI_PARITY_SKIP_MEMORY=0
 RUN_LOG="/var/log/runner-run.log"
 BAKE_MARKER="/etc/runner-boot-baked"
 # The tool cache GitHub-hosted runners use. actions/python-versions builds link
@@ -470,8 +482,12 @@ bake()
 ci_parity_check()
 {
 	# Issue #11421: a ci-profile droplet must match the hosted image the routed
-	# ci.yml jobs were written for. A mismatch fails the boot, which the breaker
-	# counts, and the scaler then reroutes CI runs to GitHub-hosted runners.
+	# ci.yml jobs were written for. A mismatch fails the boot as a CI boot
+	# failure (issue #11568): the scaler reroutes the run to GitHub-hosted
+	# runners and, after RUNNER_SCALER_CI_BOOT_FAILURE_LIMIT in a row, pauses CI
+	# admission; it never feeds the consumer circuit breaker. The rebake verify
+	# runs the image checks here, with the memory floors skipped
+	# (CI_PARITY_SKIP_MEMORY).
 	local series nofile mem_mb avail_mb node_bin node_version
 	series="$(python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2> /dev/null || true)"
 	[ "${series}" = "${CI_PARITY_PYTHON_SERIES}" ] || fail_boot ci_parity_python
@@ -487,14 +503,24 @@ ci_parity_check()
 	[[ "${node_version}" == "v${CI_PARITY_NODE_SERIES}."* ]] || fail_boot ci_parity_node_toolcache
 	locale -a 2> /dev/null | grep -qiE '^(c\.utf-?8|en_us\.utf-?8)$' || fail_boot ci_parity_locale
 	# The runner process inherits this shell's limits through runuser.
+	# runuser opens a PAM session whose pam_limits can reset the limit, so the
+	# floor goes in limits.d too (hosted runners give 65536), and root raises
+	# its own hard limit first (cloud-init starts with a low soft and hard one).
+	printf '%s soft nofile %s\n%s hard nofile %s\n' "${RUNNER_USER}" "${CI_PARITY_MIN_NOFILE}" "${RUNNER_USER}" "${CI_PARITY_MIN_NOFILE}" \
+		2> /dev/null > "${CI_PARITY_NOFILE_LIMITS_FILE}" || true
 	[ "$(ulimit -n)" = "unlimited" ] || [ "$(ulimit -n)" -ge "${CI_PARITY_MIN_NOFILE}" ] 2> /dev/null \
-		|| ulimit -n "${CI_PARITY_MIN_NOFILE}" 2> /dev/null || true
+		|| ulimit -HSn "${CI_PARITY_MIN_NOFILE}" 2> /dev/null || ulimit -n "${CI_PARITY_MIN_NOFILE}" 2> /dev/null || true
 	nofile="$(runuser -u "${RUNNER_USER}" -- bash -c 'ulimit -n' 2> /dev/null || true)"
-	[ "${nofile}" = "unlimited" ] || { [[ "${nofile}" =~ ^[0-9]+$ ]] && [ "${nofile}" -ge "${CI_PARITY_MIN_NOFILE}" ]; } || fail_boot ci_parity_nofile
-	mem_mb="$(awk '/^MemTotal:/ { print int($2 / 1024) }' /proc/meminfo 2> /dev/null || true)"
-	[[ "${mem_mb}" =~ ^[0-9]+$ ]] && [ "${mem_mb}" -ge "${CI_PARITY_MIN_MEM_MB}" ] || fail_boot ci_parity_memory
-	avail_mb="$(awk '/^MemAvailable:/ { print int($2 / 1024) }' /proc/meminfo 2> /dev/null || true)"
-	[[ "${avail_mb}" =~ ^[0-9]+$ ]] && [ "${avail_mb}" -ge "${CI_PARITY_MIN_AVAIL_MB}" ] || fail_boot ci_parity_memory_available
+	[ "${nofile}" = "unlimited" ] || { [[ "${nofile}" =~ ^[0-9]+$ ]] && [ "${nofile}" -ge "${CI_PARITY_MIN_NOFILE}" ]; } || { console "outcome=ci_parity_nofile runner=${nofile:-none} root=$(ulimit -n) root_hard=$(ulimit -Hn)"; fail_boot ci_parity_nofile; }
+	if [ "${CI_PARITY_SKIP_MEMORY:-0}" != "1" ]; then
+		mem_mb="$(awk '/^MemTotal:/ { print int($2 / 1024) }' /proc/meminfo 2> /dev/null || true)"
+		[[ "${mem_mb}" =~ ^[0-9]+$ ]] && [ "${mem_mb}" -ge "${CI_PARITY_MIN_MEM_MB}" ] || fail_boot ci_parity_memory
+		avail_mb="$(awk '/^MemAvailable:/ { print int($2 / 1024) }' /proc/meminfo 2> /dev/null || true)"
+		[[ "${avail_mb}" =~ ^[0-9]+$ ]] && [ "${avail_mb}" -ge "${CI_PARITY_MIN_AVAIL_MB}" ] || fail_boot ci_parity_memory_available
+	else
+		mem_mb=skipped
+		avail_mb=skipped
+	fi
 	console "outcome=ci_parity_passed python=${series} node=${node_version} nofile=${nofile} mem_mb=${mem_mb} avail_mb=${avail_mb}"
 }
 

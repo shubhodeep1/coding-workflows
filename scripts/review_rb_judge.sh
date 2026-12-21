@@ -4355,6 +4355,8 @@ rb_judge_stable_fix_pr()
           if [ -n "${_rsf_wt}" ]; then
             git worktree remove --force "${_rsf_wt}" >/dev/null 2>&1 || true
             rm -rf -- "${_rsf_wt}"
+            # Issue #11534: drop the stale worktree record if remove failed.
+            git worktree prune >/dev/null 2>&1 || true
           fi
         fi
       else
