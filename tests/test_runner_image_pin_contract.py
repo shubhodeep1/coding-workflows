@@ -50,7 +50,7 @@ CI_RUNS_ON_EXPRESSION = "${{ inputs.runner_image || '" + PINNED_RUNNER_LABEL + "
 # same-repository final CI ask for the per-run runner-scaler label while
 # CI_SELF_HOSTED_ENABLED is true; every re-run (attempt > 1), push, schedule
 # and canary run stays on the pin. One expression on every routed job, except
-# that the CI_4GB_JOBS below add the run's -4gb suffix.
+# that any job listed in CI_4GB_JOBS below adds the run's -4gb suffix.
 CI_ROUTED_JOBS = (
 	"static-checks",
 	"tests-hooks-and-orchestrator",
@@ -72,11 +72,12 @@ CI_ROUTED_RUNS_ON_EXPRESSION = (
 	" && github.event.pull_request.head.repo.full_name == github.repository))"
 	" && format('do-runner-ci-{0}', github.run_id)) || '" + PINNED_RUNNER_LABEL + "' }}"
 )
-# Routed jobs measured to fit a 4 GB droplet (peaks 1.0-2.0 GB, about one core;
-# owner decision 2026-12-21) ask for the run's -4gb label: the runner scaler
-# serves it on its CI small size. static-checks (3.4 GB) and the CPU-heavy
-# jobs keep the full CI droplet size.
-# Empty since 2026-12-21 (#11639): on 2 vCPUs these jobs ran past their limits.
+# Routed jobs listed here ask for the run's -4gb label, which the runner scaler
+# serves on its CI small size (#11621 listed four jobs whose memory peaks of
+# 1.0-2.0 GB fit). Empty since 2026-12-21: on a 2-vCPU 4 GB droplet tests-hooks-and-orchestrator
+# ran past its 20-minute limit and the system-python shards past 22 minutes
+# (15 and 17-25 minutes on the 4-vCPU CI size), so every routed job keeps the
+# full CI size. The scaler still serves the -4gb label for a job listed here.
 CI_4GB_JOBS: tuple[str, ...] = ()
 # A job id the runner scaler lists in CW_CI_8GB_JOBS (after an OOM kill on a
 # 4 GB droplet) asks for the full-size label instead.
@@ -290,7 +291,7 @@ def test_ci_runs_on_defaults_to_the_pin() -> None:
 	assert not wrong, (
 		f"ci.yml jobs {sorted(set(CI_ROUTED_JOBS) - set(CI_4GB_JOBS))} must use runs-on: {CI_ROUTED_RUNS_ON_EXPRESSION}, "
 		f"jobs {CI_4GB_JOBS} must use ci_routed_4gb_runs_on_expression(<job id>) "
-		f"(for example {ci_routed_4gb_runs_on_expression(CI_4GB_JOBS[0])}), every other job "
+		f"(for example {ci_routed_4gb_runs_on_expression(CI_4GB_JOBS[0] if CI_4GB_JOBS else '<job id>')}), every other job "
 		f"runs-on: {CI_RUNS_ON_EXPRESSION}; found {wrong}"
 	)
 	for job_id in CI_HOSTED_ONLY_JOBS:
