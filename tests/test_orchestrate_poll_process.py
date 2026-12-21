@@ -39,11 +39,13 @@ POLLER_SUBPROCESS_TIMEOUT_SEC = 180.0
 
 # Issue #11614: `_run_poller(skip_idle_sweeps=True)` turns off the per-tick
 # sweeps that run outside the tracking project (standalone stall recovery,
-# pipeline watchdog, orphan fix-up close, staged-support latch release,
-# unblock-scan judge) and the PAT-floor `gh api rate_limit` read in
-# gh_poll_optional_step_gate. Each is an existing poller switch whose
-# production default is on (`true`, or `1500` for the floor); nothing in
-# scripts/ changes. The values are set before env_overrides is applied (and
+# pipeline watchdog, orphan fix-up close, staged-support latch release) and
+# the PAT-floor `gh api rate_limit` read in gh_poll_optional_step_gate. Each
+# is an existing poller switch whose production default is on (`true`, or
+# `1500` for the floor); nothing in scripts/ changes. UNBLOCK_JUDGE_ENABLED is
+# deliberately left out: needs_human_park_project also reads it on the
+# tracking-project terminal path, so turning it off would move terminal
+# failures off the production `unblock_judge_pending` handoff. The values are set before env_overrides is applied (and
 # replace any value inherited from the runner's environment), so a test's
 # env_overrides still wins. Opt in only from tests that assert project-level
 # results; a test that reads a sweep's own log lines must not use it.
@@ -52,7 +54,6 @@ _RUN_POLLER_IDLE_SWEEP_SKIP_ENV: tuple[tuple[str, str], ...] = (
 	("PIPELINE_WATCHDOG_ENABLED", "false"),
 	("ORPHAN_FIXUP_CLOSE_ENABLED", "false"),
 	("STAGED_SUPPORT_LATCH_AUTO_RELEASE_ENABLED", "false"),
-	("UNBLOCK_JUDGE_ENABLED", "false"),
 	("POLL_OPTIONAL_PAT_FLOOR", "0"),
 )
 
@@ -617,7 +618,6 @@ def test_run_poller_skip_idle_sweeps_uses_existing_poller_switches():
 		"PIPELINE_WATCHDOG_ENABLED": "true",
 		"ORPHAN_FIXUP_CLOSE_ENABLED": "true",
 		"STAGED_SUPPORT_LATCH_AUTO_RELEASE_ENABLED": "true",
-		"UNBLOCK_JUDGE_ENABLED": "true",
 		"POLL_OPTIONAL_PAT_FLOOR": "1500",
 	}
 	skip_env = dict(_RUN_POLLER_IDLE_SWEEP_SKIP_ENV)
@@ -632,7 +632,11 @@ def test_run_poller_skip_idle_sweeps_uses_existing_poller_switches():
 	gate_body = (REPO_ROOT / "scripts" / "gh_helpers.sh").read_text(encoding="utf-8").split("gh_poll_optional_step_gate()\n{", 1)[1].split("\n}", 1)[0]
 	floor_zero_check = gate_body.index('if [ "${_gpg_floor}" -eq 0 ]; then\n\t\treturn 0')
 	assert floor_zero_check < gate_body.index("gh api rate_limit"), gate_body[:2000]
-	parameter = inspect.signature(_run_poller).parameters["skip_idle_sweeps"]
+	# No switch may also steer the tracking-project terminal handoff.
+	park_body = _extract_bash_function(POLLER_SCRIPT.read_text(encoding="utf-8"), "needs_human_park_project() {")
+	for var_name in skip_env:
+		assert var_name not in park_body, var_name
+	parameter =inspect.signature(_run_poller).parameters["skip_idle_sweeps"]
 	assert parameter.kind is inspect.Parameter.KEYWORD_ONLY
 	assert parameter.default is False
 
