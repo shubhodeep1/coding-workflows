@@ -6091,6 +6091,10 @@ agent" below).
 - **Rollback.** Unset `CI_SELF_HOSTED_ENABLED`, and new runs go hosted at once.
   Final-CI runs already queued on `do-runner-ci-*` are rerouted by the scaler
   or the backstop. Unset `RUNNER_SCALER_CI_REPO` to stop serving the label.
+  Unsetting `CI_SELF_HOSTED_ENABLED` also rolls back CI quick, whose route
+  requires it. The review agent's route does not depend on it: also unset
+  `REVIEW_AGENT_SELF_HOSTED_ENABLED` to move `codex-agent` back to
+  `ubuntu-latest`.
 - **CI quick and the review agent.** Two more variables widen the route
   beyond final CI. `CI_QUICK_SELF_HOSTED_ENABLED=true` (with
   `CI_SELF_HOSTED_ENABLED=true`) sends `static-checks` of a `mode: quick`
