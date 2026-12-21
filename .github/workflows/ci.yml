@@ -574,7 +574,7 @@ jobs:
     # holds; runs when that job asks for the full suite (full_required).
     needs: tests-main-delta
     if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (((github.event_name != 'push' || ((github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false') && (!startsWith(github.ref, 'refs/heads/orchestrator/project-') || vars.INTEGRATION_PUSH_DELTA_CI_ENABLED == 'false'))) && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true')) || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
-    # Droplet route (issue #11421): the routed expression plus the run's -4gb suffix unless CW_CI_8GB_JOBS lists this job; see the self_hosted input.
+    # Droplet route (issue #11421): byte-identical on every routed job; see the self_hosted input.
     runs-on: ${{ inputs.runner_image || (vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true' && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-26.04' }}
     # Explicit read-only token (issue #11421): this job can run on a runner-scaler droplet.
     permissions:
@@ -2824,7 +2824,7 @@ jobs:
     # job in delta_owner_jobs (a sharded test file this job already splits).
     needs: tests-main-delta
     if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (((github.event_name != 'push' || ((github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false') && (!startsWith(github.ref, 'refs/heads/orchestrator/project-') || vars.INTEGRATION_PUSH_DELTA_CI_ENABLED == 'false'))) && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true')) || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true') || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'false' && contains(needs.tests-main-delta.outputs.delta_owner_jobs, ',tests-system-python,')))"
-    # Droplet route (issue #11421): the routed expression plus the run's -4gb suffix unless CW_CI_8GB_JOBS lists this job; see the self_hosted input.
+    # Droplet route (issue #11421): byte-identical on every routed job; see the self_hosted input.
     runs-on: ${{ inputs.runner_image || (vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true' && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-26.04' }}
     timeout-minutes: 30
     strategy:
@@ -5946,7 +5946,7 @@ jobs:
     # most MERGE_BASE_SYNC_DELTA_MAX_TEST_FILES tests for it; run-tests then
     # adds those tests. The full suite still runs on main after the merge.
     if: inputs.mode != 'quick' && github.event_name == 'workflow_dispatch' && inputs.sync_quick == 'true'
-    # Droplet route (issue #11421): the routed expression plus the run's -4gb suffix unless CW_CI_8GB_JOBS lists this job; see the self_hosted input.
+    # Droplet route (issue #11421): byte-identical on every routed job; see the self_hosted input.
     runs-on: ${{ inputs.runner_image || (vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true' && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-26.04' }}
     timeout-minutes: 30
     permissions:
@@ -6164,7 +6164,7 @@ jobs:
     # accepts its skip otherwise. Skipped in every run tests-main-delta skips.
     needs: tests-main-delta
     if: "inputs.mode != 'quick' && needs.tests-main-delta.outputs.full_required == 'false' && needs.tests-main-delta.outputs.shard_count != '0' && needs.tests-main-delta.outputs.shard_count != ''"
-    # Droplet route (issue #11421): the routed expression plus the run's -4gb suffix unless CW_CI_8GB_JOBS lists this job; see the self_hosted input.
+    # Droplet route (issue #11421): byte-identical on every routed job; see the self_hosted input.
     runs-on: ${{ inputs.runner_image || (vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true' && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-26.04' }}
     timeout-minutes: 20
     strategy:
