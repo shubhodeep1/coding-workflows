@@ -2699,7 +2699,10 @@ jobs:
           fi
           DEPENDENCY_VERDICT="$(PYTHONDONTWRITEBYTECODE=1 python3 -I -B "${IMPLEMENT_STAGED_SUPPORT_RUN_DIR}/security_dependency.py" security-dependency --issue-json "${ISSUE_META_FILE}" --repo "${{ github.repository }}" --issue-number "${ISSUE_NUMBER}" 2>/dev/null || echo '{"status":"held"}')"
           if [ "$(printf '%s' "${DEPENDENCY_VERDICT}" | jq -r '.status // "held"' 2>/dev/null)" = "held" ]; then
-            echo "AI_PHASE_GATE_V1 phase=implement gate=security_dependency reason=held outcome=skip issue=${ISSUE_NUMBER}"
+            # Issue #11610: name the hold cause, cleaned to one log token.
+            _security_dependency_detail="$(printf '%s' "${DEPENDENCY_VERDICT}" | jq -r '(.reason // "unknown") | tostring | gsub("[^A-Za-z0-9_.:-]"; "_") | .[0:80]' 2>/dev/null || true)"
+            _security_dependency_detail="${_security_dependency_detail:-unknown}"
+            echo "AI_PHASE_GATE_V1 phase=implement gate=security_dependency reason=held outcome=skip issue=${ISSUE_NUMBER} detail=${_security_dependency_detail}"
             echo "SKIP_IMPLEMENT=true" >> "$GITHUB_ENV"
             exit 0
           fi
@@ -3277,7 +3280,10 @@ jobs:
           fi
           verdict="$(PYTHONDONTWRITEBYTECODE=1 python3 -I -B "${IMPLEMENT_STAGED_SUPPORT_RUN_DIR}/security_dependency.py" security-dependency --issue-json "${ISSUE_META_FILE}" --repo "${{ github.repository }}" --issue-number "${ISSUE_NUMBER}" 2>/dev/null || echo '{"status":"held"}')"
           if [ "$(printf '%s' "${verdict}" | jq -r '.status // "held"' 2>/dev/null)" = "held" ]; then
-            echo "AI_PHASE_GATE_V1 phase=implement gate=security_dependency reason=held_before_edits outcome=skip issue=${ISSUE_NUMBER}"
+            # Issue #11610: name the hold cause, cleaned to one log token.
+            _security_dependency_detail="$(printf '%s' "${verdict}" | jq -r '(.reason // "unknown") | tostring | gsub("[^A-Za-z0-9_.:-]"; "_") | .[0:80]' 2>/dev/null || true)"
+            _security_dependency_detail="${_security_dependency_detail:-unknown}"
+            echo "AI_PHASE_GATE_V1 phase=implement gate=security_dependency reason=held_before_edits outcome=skip issue=${ISSUE_NUMBER} detail=${_security_dependency_detail}"
             echo "SKIP_IMPLEMENT=true" >> "$GITHUB_ENV"
             exit 0
           fi
