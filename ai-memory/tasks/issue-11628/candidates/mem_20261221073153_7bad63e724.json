@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: What should the `validate` job `timeout-minutes` be raised to? With about a 30-minute reserve for the reporting steps, plus the setup steps that run before \"Run validation process\", the step deadline comes out at roughly the job limit minus 35 to 45 minutes. A run that needs 180 minutes, like 50688777613, needs a job limit of at least about 225 minutes.\nChoices:\nA) 240 minutes. Step deadline about 200-210 minutes: covers today's 180-minute run with about 15% headroom.\nB) 270 minutes. Step deadline about 230-240 minutes: covers 180 minutes with about 30% headroom for the suite to keep growing. (RECOMMENDED)\nC) 300 minutes. Step deadline about 260-270 minutes: the most headroom, but a real hang holds a runner for up to 5 hours before it ends with a named phase.\nD) Let each consumer choose: a `workflow_call` input that defaults to B, limited to the 360-minute GitHub-hosted maximum, with the deadline derived from it.\nQ2: How much of proposed change item 3 (cut runtime: run repo checks in parallel, or shard them, and remove fixed costs from the slowest phase) goes into this issue? The acceptance criteria cover only the derived deadline, the raised job limit, duration records and the 80% warning. Which phases are slow is not known until the new duration records exist.\nChoices:\nA) Items 1, 2 and 4 only: derive the deadline, raise the job limit, record durations and add the 80% warning. Open a follow-up issue for runtime cuts once the duration records name the slow phases. This keeps the change small enough to land with or before the #11538 `stable` release. (RECOMMENDED)\nB) Also run the repo checks in parallel inside the existing job (no new jobs), keeping each check's 600 s cap and its own result.\nC) Also shard the repo checks into separate matrix jobs with `max-parallel`. This adds jobs per validation, and the PR body must state the before/after job count (\u00a733).\n**Note:** B and C are not compatible with the \"land in the same `stable` release as #11538\" priority if the parallel work needs more review rounds. If you pick B or C, confirm that the deadline and job-limit fix may ship first if needed.",
+  "fingerprint": "ed4374e1c9a97510695887bd7ef48070671e8d83f0425f7f7aa51c6db7d97773",
+  "lineage": {
+    "issue_number": 11628,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "50751395940",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50751395940",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261221073153_7bad63e724",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11628,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "50751395940"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #11628 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-21T07:31:53Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
