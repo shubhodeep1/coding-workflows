@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_consumer_activation_gates.py:182-197 (gate list .github/ai/consumer_activation_gates.json) | severity=critical | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: CI_QUICK_SELF_HOSTED_ENABLED (.github/workflows/ci.yml:212) and REVIEW_AGENT_SELF_HOSTED_ENABLED (.github/workflows/review_autofix.yml:1985) are not classified in .github/ai/consumer_activation_gates.json, in `gates` or in `not_consumer_opt_in`.\n  WHY: test_every_default_off_switch_is_classified asserts every `vars.<NAME> == 'true'` switch is classified, so final CI (tests-system-python, then lint) fails and the PR cannot merge. All four reviewers rated it BLOCKER; the source scale has no \"critical\", so this is the closest mapping.\n- README.md:6091-6093 | severity=low | confidence=3\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The Rollback bullet names only CI_SELF_HOSTED_ENABLED and omits the independent REVIEW_AGENT_SELF_HOSTED_ENABLED switch.\n  WHY: An operator following only this bullet leaves the review agent routed to unserved `do-runner-ci-*` labels. This is a documentation gap and no code path fails. Both reviewers rated it NIT.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: The agents.d fragment says \"Classify both in `.github/ai/consumer_activation_gates.json` `not_consumer_opt_in` as `source_repo_only`\". The PR description says each part is off until its repository variable is set.\n  expected_change_site: .github/ai/consumer_activation_gates.json, `not_consumer_opt_in` (two entries for CI_QUICK_SELF_HOSTED_ENABLED and REVIEW_AGENT_SELF_HOSTED_ENABLED, modeled on the CI_SELF_HOSTED_ENABLED entry)\n  confidence=[5]\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  EVIDENCE: The file is not among pr_changed_files.txt, no hunk in the PR diff or the last-run diff adds either entry, follow-up #11586 tracks it\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/test_consumer_activation_gates.py:182-197 | severity=BLOCKER | confidence=4\n  PROBLEM: CI_QUICK_SELF_HOSTED_ENABLED (ci.yml, static-checks at about line 212 and 10 other routed jobs) and REVIEW_AGENT_SELF_HOSTED_ENABLED (review_autofix.yml about line 1985) are unclassified in .github/ai/consumer_activation_gates.json. The file is not in the PR and is missing from this checkout.\n  WHY: The test asserts every `vars.<NAME> == 'true'` name is classified, so final CI fails (earlier runs 50694924765 and 50679539179 on head cb10d38 failed this way) and the PR cannot merge.\n- README.md:6091-6093 | severity=NIT | confidence=3\n  PROBLEM: The Rollback bullet names only CI_SELF_HOSTED_ENABLED. The review agent depends only on REVIEW_AGENT_SELF_HOSTED_ENABLED. The \"CI quick and the review agent\" bullet (6094-6110) also gives no rollback step.\n  WHY: Following the bullet during a scaler incident leaves the review agent routed to an unserved label. This is a documentation gap only.\n- TASK_GAP: requirement: The PR says each part is off until its repository variable is set, and the agents.d fragment requires classifying both in `not_consumer_opt_in` as `source_repo_only`.\n  expected_change_site: .github/ai/consumer_activation_gates.json, `not_consumer_opt_in`\n  EVIDENCE: The file is not in pr_changed_files.txt and no hunk touches it, so tests/test_consumer_activation_gates.py:182-197 fails.\n  SEVERITY: BLOCKER\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tests/test_consumer_activation_gates.py:182-197 (TRUE_RE at line 33; gate list .github/ai/consumer_activation_gates.json) | severity=BLOCKER | confidence=5\n  PROBLEM: Neither CI_QUICK_SELF_HOSTED_ENABLED (ci.yml line 212 and 10 other routed jobs) nor REVIEW_AGENT_SELF_HOSTED_ENABLED (review_autofix.yml line 1985) is classified in the gate list.\n  WHY: The test fails and names both variables, so the tests-system-python legs and then lint fail and the PR cannot pass final CI.\n- TASK_GAP: requirement: The agents.d fragment says \"Classify both in `.github/ai/consumer_activation_gates.json` `not_consumer_opt_in` as `source_repo_only`\".\n  expected_change_site: .github/ai/consumer_activation_gates.json, `not_consumer_opt_in`\n  EVIDENCE: The file is not among the PR's changed files and no hunk classifies either variable.\n  SEVERITY: BLOCKER\n  ISSUE_CONFIDENCE: 5\n- (HARDENING_SUGGESTION) README.md Rollback bullet, \"coding-workflows' own final CI\" section: add one sentence, \"Unset `REVIEW_AGENT_SELF_HOSTED_ENABLED` to move the review agent back to `ubuntu-latest`.\" HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/ai/consumer_activation_gates.json:64-68 | severity=BLOCKER | confidence=5\n  PROBLEM: CI_SELF_HOSTED_ENABLED is classified, but CI_QUICK_SELF_HOSTED_ENABLED (ci.yml:212) and REVIEW_AGENT_SELF_HOSTED_ENABLED (review_autofix.yml:1985) are absent from both `gates` and `not_consumer_opt_in`.\n  WHY: tests/test_consumer_activation_gates.py:182-197 fails its assertion, and CI runs it from ci.yml:5031-5036.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/ai/consumer_activation_gates.json (not_consumer_opt_in array) | severity=BLOCKER | confidence=4\n  PROBLEM: Neither CI_QUICK_SELF_HOSTED_ENABLED nor REVIEW_AGENT_SELF_HOSTED_ENABLED is classified, so test_every_default_off_switch_is_classified fails.\n  WHY: The failure takes down the tests-system-python legs and then lint in final CI. It was seen on heads 8f9f3e5 and cb10d38 and is unverified on b39b7e3.\n- README.md:6091-6093 | severity=NIT | confidence=3\n  PROBLEM: The Rollback bullet names only CI_SELF_HOSTED_ENABLED and omits the review agent's independent REVIEW_AGENT_SELF_HOSTED_ENABLED switch.\n  WHY: An operator following only this bullet leaves the codex-agent job, which holds model secrets and write/OIDC tokens, requesting `do-runner-ci-*` labels.\n- TASK_GAP: requirement: The agents.d fragment (agents.d/ci-quick-review-agent-droplets.md, first bullet) says \"Classify both in `.github/ai/consumer_activation_gates.json` `not_consumer_opt_in` as `source_repo_only`\", and the PR description says each part is off until its variable is set.\n  expected_change_site: .github/ai/consumer_activation_gates.json, not_consumer_opt_in (two entries modeled on CI_SELF_HOSTED_ENABLED)\n  EVIDENCE: The file is not in pr_changed_files.txt, no hunk in the PR or last-run diff adds either entry, and follow-up #11586 tracks it.\n  SEVERITY: BLOCKER\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "5772437e5c092a8777bb63e47a05849a8db3a773d00aca5ddb8461c108c60e1e",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11582,
+    "run_id": "50716996396",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50716996396",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261221031924_fd6c258ef8",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11582,
+    "run_id": "50716996396"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 3 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-21T03:19:24Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
