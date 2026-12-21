@@ -101,9 +101,14 @@ SIZED_RUNS_ON = {
 # pr-checks.yml `pr-body-lint` and integration-pr-readiness.yml `readiness` run a
 # same-repository PR's own checkout with `statuses: write` and no secret; a
 # `pull_request` run already uses the PR's workflow copy, so the droplet adds
-# no capability. agents.d/cw-internal-droplet-overflow.md records the decision.
+# no capability. The CW_DO_OVERFLOW entry under 'Workflow architecture' in the
+# agents doc records the decision.
 CW_OVERFLOW_BRANCH = "(vars.CW_DO_OVERFLOW == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && format('do-runner-ci-{0}', github.run_id))"
 CW_OVERFLOW_EXCLUDED_FILES = frozenset({"review_autofix.yml"})
+# Repair-path and runner-check jobs inside routed workflows that keep their
+# previous runner; a copy of OVERFLOW_EXCLUDED_JOBS in
+# tests/test_cw_do_overflow_contract.py, which holds the two equal.
+CW_OVERFLOW_EXCLUDED_JOBS = frozenset({("clarify.yml", "heal-report"), ("plan.yml", "heal-report"), ("implement.yml", "heal-report"), ("validate.yml", "heal-report"), ("nightly-validation-selftest.yml", "harness-sandbox-check")})
 
 
 def _overflow_runs_on(fallback: str) -> str:
@@ -479,7 +484,7 @@ def test_routed_jobs_keep_the_pipeline_runs_on_line() -> None:
 		assert path.is_file(), f"{_rel(path)} is missing"
 		job = _jobs(_load(path)).get(job_id)
 		assert isinstance(job, dict), f"{_rel(path)} lost job {job_id}"
-		expected = _routed_runs_on_expression(fallback, SIZED_RUNS_ON.get((name, job_id)), name not in CW_OVERFLOW_EXCLUDED_FILES)
+		expected = _routed_runs_on_expression(fallback, SIZED_RUNS_ON.get((name, job_id)), name not in CW_OVERFLOW_EXCLUDED_FILES and (name, job_id) not in CW_OVERFLOW_EXCLUDED_JOBS)
 		if job.get("runs-on") != expected or not _is_routed_runs_on(expected):
 			wrong.append(f"{_rel(path)} job={job_id} runs-on={job.get('runs-on')!r}")
 	assert not wrong, f"routed jobs must keep main's PIPELINE_RUNS_ON runs-on line: {wrong}"

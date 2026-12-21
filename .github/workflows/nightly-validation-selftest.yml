@@ -141,7 +141,7 @@ jobs:
   # fresh runner each night; a failure reaches the workflow failure heal
   # intake like a red main CI run. It runs only trusted checkout code.
   harness-sandbox-check:
-    runs-on: ${{ (vars.CW_DO_OVERFLOW == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-26.04' }}
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
     permissions:
       contents: read

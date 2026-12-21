@@ -10,9 +10,11 @@ coding-workflows, attempt 1). The workflow-side guard repeats both checks and
 keeps a fork's pull request on GitHub-hosted runners; in any other repository
 (a consumer calling a reusable workflow) the branch is false.
 
-Never routed: the repair path (heal, triage, alert intake), the runner checks
-and image builds, rollback-stable, and the workflows that route final CI, CI
-quick and the review agent on their own (ci.yml, review_autofix.yml).
+Never routed: the repair path (heal, triage, alert intake, and the heal-report
+jobs of clarify, plan, implement and validate), the runner checks and image
+builds (including the nightly harness-sandbox-check), rollback-stable, and the
+workflows that route final CI, CI quick and the review agent on their own
+(ci.yml, review_autofix.yml).
 """
 
 from __future__ import annotations
@@ -42,10 +44,19 @@ EXCLUDED = {
 	"runner-env-gap-check.yml", "runner-image-rebake.yml", "runner-scaler-health-probe.yml",
 	"publish-sandbox-images.yml", "rollback-stable.yml",
 }
+# Single jobs kept off the overflow branch inside otherwise routed workflows, as (workflow file, job id):
+# the heal-report repair-path jobs and the nightly runner-image sandbox check keep their previous runner.
+# tests/test_pipeline_runs_on_switch.py and tests/test_runner_image_pin_contract.py keep copies of this set
+# as CW_OVERFLOW_EXCLUDED_JOBS; test_copies_in_other_tests_match_the_contract holds them equal.
+OVERFLOW_EXCLUDED_JOBS = frozenset({
+	("clarify.yml", "heal-report"), ("plan.yml", "heal-report"), ("implement.yml", "heal-report"),
+	("validate.yml", "heal-report"), ("nightly-validation-selftest.yml", "harness-sandbox-check"),
+})
 # A routed job's timeout must leave room for boot inside the scaler's default 300-minute droplet lifetime.
 DROPLET_JOB_TIMEOUT_CAP = 285
 # Routed jobs whose cap (360 when unset) is longer; they need RUNNER_SCALER_MAX_LIFETIME_MINUTES >= 380
-# (agents.d/cw-internal-droplet-overflow.md). Do not add to this set without that scaler setting.
+# (the CW_DO_OVERFLOW entry under 'Workflow architecture' in the agents doc records this decision).
+# Do not add to this set without that scaler setting.
 LONG_ROUTED_JOBS = {
 	("test-and-mark-stable.yml", "e2e-smoke-test"), ("test-and-mark-stable.yml", "orphan-workflows-test"),
 	("promote-main-to-stable.yml", "cycle"), ("orchestrate_poll.yml", "poll"),
@@ -69,6 +80,8 @@ def test_excluded_workflows_exist_and_never_read_the_variable() -> None:
 @pytest.mark.parametrize("path", [p for p in sorted(WORKFLOWS_DIR.glob("*.yml")) if p.name not in EXCLUDED], ids=lambda p: p.name)
 def test_every_other_job_carries_the_overflow_branch_before_its_fallback(path: Path) -> None:
 	for job_id, job in _jobs(path).items():
+		if (path.name, job_id) in OVERFLOW_EXCLUDED_JOBS:
+			continue
 		runs_on = job.get("runs-on")
 		assert isinstance(runs_on, str), (path.name, job_id, runs_on)
 		assert runs_on.count(BRANCH) == 1, (path.name, job_id, runs_on)
@@ -81,6 +94,15 @@ def test_every_other_job_carries_the_overflow_branch_before_its_fallback(path: P
 			assert int(job.get("timeout-minutes") or 360) <= DROPLET_JOB_TIMEOUT_CAP, (path.name, job_id, "timeout above the droplet lifetime")
 
 
+def test_excluded_jobs_exist_and_never_read_the_variable() -> None:
+	# A job in OVERFLOW_EXCLUDED_JOBS must stay real and must not pick the overflow branch up again.
+	for name, job_id in sorted(OVERFLOW_EXCLUDED_JOBS):
+		assert name not in EXCLUDED, (name, job_id)
+		jobs = _jobs(WORKFLOWS_DIR / name)
+		assert job_id in jobs, (name, job_id)
+		assert "CW_DO_OVERFLOW" not in str(jobs[job_id].get("runs-on")), (name, job_id)
+
+
 def test_copies_in_other_tests_match_the_contract() -> None:
 	# The other workflow tests keep their own copy of the branch and exclusion set; they must not drift.
 	for path in sorted(p for p in (ROOT / "tests").glob("test_*.py") if p.name != Path(__file__).name):
@@ -89,6 +111,10 @@ def test_copies_in_other_tests_match_the_contract() -> None:
 			assert f'CW_OVERFLOW_BRANCH = "{BRANCH}"' in text, path.name
 		for names in re.findall(r"CW_OVERFLOW_EXCLUDED_FILES = frozenset\(\{([^}]*)\}\)", text):
 			assert set(re.findall(r'"([^"]+)"', names)) <= EXCLUDED, path.name
+		if "CW_OVERFLOW_EXCLUDED_JOBS = " in text:
+			copies = re.findall(r"CW_OVERFLOW_EXCLUDED_JOBS = frozenset\(\{([^}]*)\}\)", text)
+			assert len(copies) == 1, path.name
+			assert set(re.findall(r'\("([^"]+)", "([^"]+)"\)', copies[0])) == OVERFLOW_EXCLUDED_JOBS, path.name
 
 
 def test_pr_code_exceptions_hold_no_secret() -> None:
