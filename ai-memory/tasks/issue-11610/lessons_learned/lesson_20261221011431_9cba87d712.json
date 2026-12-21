@@ -1,0 +1,19 @@
+{
+  "discovered_at": "2026-12-21T01:14:31Z",
+  "issue_number": 11610,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 001 as out-of-scope; anchor=.github/workflows/ci.yml:6458-6458; cited_path=.github/workflows/ci.yml; files_touched=.github/workflows/clarify.yml, .github/workflows/implement.yml, agents.d/11610-security-dependency-prose-heading.md, changelog.d/11610-security-dependency-prose-heading.md, scripts/security_dependency.py, tests/test_security_dependency.py.",
+  "phase": "review_autofix",
+  "pr_number": 11613,
+  "record_id": "lesson_20261221011431_9cba87d712",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    ".github/workflows/ci.yml",
+    ".github/workflows/clarify.yml",
+    ".github/workflows/implement.yml",
+    "agents.d/11610-security-dependency-prose-heading.md",
+    "changelog.d/11610-security-dependency-prose-heading.md",
+    "scripts/security_dependency.py",
+    "tests/test_security_dependency.py"
+  ]
+}
