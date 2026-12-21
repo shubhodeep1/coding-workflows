@@ -103,7 +103,10 @@
 #                            scripts/review_enable_auto_merge.sh on its
 #                            _pr_wait_for_required_checks call and on its
 #                            post-wait _pr_base_sync_inline_merge call (whose
-#                            Step 4 wait inherits it) (issue #11281).
+#                            Step 4 wait inherits it) (issue #11281), and by
+#                            scripts/review_merge_train.sh
+#                            _mt_final_ci_merge_resume for open-guard retry
+#                            markers only (issue #11511).
 #   AUTO_MERGE_WAIT_WORKFLOWS — workflow names (comma-separated, default
 #                            "CI"; none/off disables) whose not-yet-completed
 #                            runs on the head keep _pr_wait_for_required_checks
@@ -1294,7 +1297,7 @@ _pr_merge_open_guard()
 	[ -n "${open_guard_reason}" ] || return 0
 	PR_MERGE_OPEN_GUARD_REASON="${open_guard_reason}"
 	if [ "${open_guard_reason}" = "pr_state_unavailable" ]; then
-		echo "::warning::Could not read the live state of PR #${open_guard_pr:-unknown} (phase ${open_guard_phase}); failing closed: nothing is merged. The next review run retries."
+		echo "::warning::Could not read the live state of PR #${open_guard_pr:-unknown} (phase ${open_guard_phase}); failing closed: nothing is merged. A review merge path that marks this head (FINAL_CI_MERGE_PENDING reason=open_guard_unavailable) is retried by the merge-train poll tick; otherwise only a new review run retries."
 	fi
 	if [ "${PR_MERGE_OPEN_GUARD_LOGGED:-}" != "true" ]; then
 		PR_MERGE_OPEN_GUARD_LOGGED="true"
@@ -9237,36 +9240,66 @@ _merge_lease_gate()
 # head-bound auto-merge once the final CI run is green (see
 # scripts/review_merge_train.sh _mt_final_ci_merge_resume).
 #
+# Issue #11511: an optional third argument names why the head is marked.
+# `checks_wait_timeout` (the default; any unknown value maps to it) is the
+# timed-out wait above, byte-for-byte as before. `open_guard_unavailable` is a
+# review merge path whose live PR read (_pr_merge_open_guard) failed with
+# reason=pr_state_unavailable (e.g. GH_PAT budget at remaining=0): the status
+# description then carries the `(open_guard_unavailable)` token, and the tick
+# retries that head with a time bound (MERGE_OPEN_GUARD_RETRY_MAX_HOURS,
+# default 24) and also on a base without a named CI check. Incident:
+# fun-token-multi-chain PR 1086 sat green and approved for 9 days because no
+# new review run came after the read failed.
+#
 # Env: FINAL_CI_MERGE_RESUME_ENABLED (default true). API: one status POST and
-# one label POST per timed-out wait. Log: `FINAL_CI_MERGE_PENDING pr=<n>
-# head=<sha> outcome=marked|failed|disabled|skipped reason=<token>`.
+# one label POST per timed-out wait or refused merge path. Log:
+# `FINAL_CI_MERGE_PENDING pr=<n> head=<sha>
+# outcome=marked|failed|disabled|skipped reason=<token>`.
+# Output: PR_FINAL_CI_MERGE_PENDING_OUTCOME=marked|failed|disabled|skipped
+# (callers word their own warning from it). Always returns 0.
 # ---------------------------------------------------------------------------
+# shellcheck disable=SC2034  # PR_FINAL_CI_MERGE_PENDING_OUTCOME is read by callers
 _pr_final_ci_merge_pending_mark()
 {
-	local pending_pr="$1" pending_head="$2" pending_repo="${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}"
+	local pending_pr="$1" pending_head="$2" pending_reason="${3:-checks_wait_timeout}" pending_repo="${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}"
+	local pending_description="Approved; merges when this head's final CI run passes"
+	PR_FINAL_CI_MERGE_PENDING_OUTCOME=""
+	case "${pending_reason}" in
+		open_guard_unavailable)
+			pending_description="Merge open-guard read failed (open_guard_unavailable); the merge-train poll tick retries the merge"
+			;;
+		*)
+			pending_reason="checks_wait_timeout"
+			;;
+	esac
 	case "$(printf '%s' "${FINAL_CI_MERGE_RESUME_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" in
 		true|1|yes|on) ;;
 		*)
+			PR_FINAL_CI_MERGE_PENDING_OUTCOME="disabled"
 			echo "FINAL_CI_MERGE_PENDING pr=${pending_pr:-?} head=${pending_head:-?} outcome=disabled reason=switch_off"
 			return 0
 			;;
 	esac
 	if ! [[ "${pending_pr}" =~ ^[1-9][0-9]*$ ]] || ! [[ "${pending_head}" =~ ^[0-9a-f]{40}$ ]]; then
+		PR_FINAL_CI_MERGE_PENDING_OUTCOME="skipped"
 		echo "FINAL_CI_MERGE_PENDING pr=${pending_pr:-?} head=${pending_head:-?} outcome=skipped reason=invalid_input"
 		return 0
 	fi
 	if ! gh_retry _safe_gh_jq -X POST "repos/${pending_repo}/statuses/${pending_head}" \
 		-f state=pending -f "context=${FINAL_CI_MERGE_PENDING_CONTEXT:-ai-review/final-ci-merge-pending}" \
-		-f "description=Approved; merges when this head's final CI run passes" >/dev/null 2>&1; then
+		-f "description=${pending_description}" >/dev/null 2>&1; then
+		PR_FINAL_CI_MERGE_PENDING_OUTCOME="failed"
 		echo "::warning::FINAL_CI_MERGE_PENDING pr=${pending_pr} head=${pending_head} outcome=failed reason=status_post_failed (the review sweep still retries)"
 		return 0
 	fi
 	if ! GH_RETRY_IDEMPOTENT=true gh_retry _safe_gh_jq -X POST "repos/${pending_repo}/issues/${pending_pr}/labels" \
 		-f "labels[]=${FINAL_CI_MERGE_PENDING_LABEL:-ai:final-ci-merge-pending}" >/dev/null 2>&1; then
+		PR_FINAL_CI_MERGE_PENDING_OUTCOME="failed"
 		echo "::warning::FINAL_CI_MERGE_PENDING pr=${pending_pr} head=${pending_head} outcome=failed reason=label_post_failed (the review sweep still retries)"
 		return 0
 	fi
-	echo "FINAL_CI_MERGE_PENDING pr=${pending_pr} head=${pending_head} outcome=marked reason=checks_wait_timeout"
+	PR_FINAL_CI_MERGE_PENDING_OUTCOME="marked"
+	echo "FINAL_CI_MERGE_PENDING pr=${pending_pr} head=${pending_head} outcome=marked reason=${pending_reason}"
 	return 0
 }
 

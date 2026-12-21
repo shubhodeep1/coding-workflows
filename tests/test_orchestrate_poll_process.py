@@ -1779,6 +1779,10 @@ esac
 				"AI_STANDALONE_STALL_STATE_V1" in str(entry.get("body", ""))
 				or str(entry.get("body", "")).startswith("## Post-Codex validation")
 				or "IMPLEMENT_FIXUP_BLOCKERS_V1" in str(entry.get("body", ""))
+				or re.search(
+					r"## [❌🧪⚠️]+ (Runtime validation|Validate workflow failure)",
+					str(entry.get("body", "")),
+				)
 			):
 				# Security #9718: the poller trusts a standalone state comment
 				# only from its own login, so a seeded state comment without an
@@ -1787,6 +1791,9 @@ esac
 				# comments (heading or IMPLEMENT_FIXUP_BLOCKERS_V1 marker).
 				# Issue #11315: the same holds for Post-Codex validation
 				# comments, which production posts through the pipeline login.
+				# Issue #11560: the same holds for validation-failure comments
+				# ("## ❌ Validate workflow failure", "## ⚠️ Runtime validation
+				# ..."), which the poller now reads only from its own login.
 				user_entry = {"login": str(
 					(mock_store_extra or {}).get("authenticated_login")
 					or (env_overrides or {}).get("MOCK_GH_USER_LOGIN")
@@ -2320,6 +2327,21 @@ if args[0] == 'run' and len(args) >= 2 and args[1] == 'list':
 if args[0] == 'run' and len(args) >= 3 and args[1] == 'view':
 	run_id = str(args[2])
 	payload = None
+	# Issue #11510: real `gh run view --json` rejects fields it does not
+	# know (it has no `outputs` field), failing the whole call.
+	if '--json' in args and args.index('--json') + 1 < len(args):
+		_run_view_fields = {
+			'attempt', 'conclusion', 'createdAt', 'databaseId', 'displayTitle', 'event',
+			'headBranch', 'headSha', 'jobs', 'name', 'number', 'startedAt', 'status',
+			'updatedAt', 'url', 'workflowDatabaseId', 'workflowName',
+		}
+		_unknown = [f for f in args[args.index('--json') + 1].split(',') if f and f not in _run_view_fields]
+		if _unknown:
+			print(f'Unknown JSON field: "{_unknown[0]}"', file=sys.stderr)
+			sys.exit(1)
+	if run_id in [str(x) for x in store.get('validation_run_view_fail_ids', [])]:
+		print(f'run view failed: {run_id}', file=sys.stderr)
+		sys.exit(1)
 	for run in store.get('validation_workflow_runs', []):
 		if str((run or {}).get('id', '')) == run_id:
 			payload = {
@@ -3729,6 +3751,24 @@ if args[0] == 'api':
 			output += body + '\n'
 		save()
 		sys.stdout.write(output)
+		sys.exit(0)
+
+	# Issue #11510: the poller reads a lost validation run's runner name from
+	# the REST jobs listing. Serve the run's `jobs` entries in REST shape.
+	m_vrl_jobs = re.search(r'/actions/runs/(\d+)/jobs', path)
+	if m_vrl_jobs:
+		store.setdefault('validation_run_jobs_reads', []).append(m_vrl_jobs.group(1))
+		save()
+		rest_jobs = []
+		for run in store.get('validation_workflow_runs', []):
+			if str((run or {}).get('id', '')) == m_vrl_jobs.group(1):
+				for job in (run or {}).get('jobs', []):
+					rest_jobs.append({
+						'id': job.get('databaseId', job.get('id')),
+						'name': job.get('name', ''),
+						'runner_name': job.get('runner_name', ''),
+					})
+		print(json.dumps({'total_count': len(rest_jobs), 'jobs': rest_jobs}))
 		sys.exit(0)
 
 	m = re.search(r'/actions/workflows/([^/?]+)/runs', path)
@@ -22126,6 +22166,372 @@ def test_validation_dispatch_count_resets_on_new_cycle():
 	assert ls["validation_cycle_dispatch_count"] == 1
 	assert ls["status"] == "validating"
 	assert "VALIDATION_DISPATCH_CAP outcome=exhausted" not in output
+
+
+def test_validation_runner_lost_state_resets_on_new_cycle():
+	"""Issue #11510: a dispatch for a new validation cycle drops the previous
+	cycle's lost-run counter and runner_lost hold."""
+	state = _stale_validation_state(3)
+	state["validation_cycle"] = 2
+	state.update({
+		"validation_runner_lost_cycle": 1,
+		"validation_runner_lost_count": 3,
+		"validation_runner_lost_run_ids": ["8001", "8002", "8003"],
+		"validation_runner_lost_last_ts": 1,
+		"validation_runner_lost_hold_reason": "runner_lost",
+		"validation_runner_lost_hold_since_ts": 1,
+	})
+	result = _run_poller(
+		state=state,
+		enable_validation="true",
+		max_validate_cycles="3",
+		tracking_labels=["ai:validating"],
+		validation_workflow_runs=_VERDICTLESS_FAILED_RUN,
+	)
+	output = result["stdout"] + result["stderr"]
+	assert len(result["validation_dispatches"]) == 1, output
+	ls = result["latest_state"]
+	assert ls["validation_cycle_dispatch_count"] == 1
+	assert not [k for k in ls if k.startswith("validation_runner_lost_")], ls
+
+
+def _lost_validation_run(
+	run_id: int = 8101,
+	*,
+	run_step_status: str = "in_progress",
+	run_step_conclusion: str | None = None,
+	job_conclusion: str = "cancelled",
+	completed_at: str = "2026-01-01T03:05:00Z",
+	setup_status: str = "completed",
+) -> list[dict]:
+	"""Issue #11510: a verdict-less run whose `validate / validate` job lost
+	its runner (by default: cancelled after 3h05m, "Run validation process"
+	still in progress)."""
+	return [{
+		"id": run_id,
+		"status": "completed",
+		"conclusion": "cancelled" if job_conclusion == "cancelled" else "failure",
+		"created_at": "2026-01-01T00:00:00Z",
+		"html_url": f"https://github.com/o/r/actions/runs/{run_id}",
+		"jobs": [{
+			"databaseId": run_id * 10,
+			"name": "validate / validate",
+			"status": "completed",
+			"conclusion": job_conclusion,
+			"startedAt": "2026-01-01T00:00:00Z",
+			"completedAt": completed_at,
+			"runner_name": "do-runner-x",
+			"steps": [
+				{"name": "Set up job", "status": setup_status, "conclusion": "success" if setup_status == "completed" else None, "number": 1},
+				{"name": "Run validation process", "status": run_step_status, "conclusion": run_step_conclusion, "number": 7},
+			],
+		}],
+	}]
+
+
+def _harness_labels_absent(result: dict) -> None:
+	assert "ai:validation-failed" not in result["tracking_labels"]
+	assert "ai:harness-broken" not in result["tracking_labels"]
+
+
+def test_lost_validation_run_is_not_counted_toward_dispatch_cap():
+	"""Issue #11510: a run that lost its runner at the dispatch cap is logged
+	as VALIDATION_RUN_LOST, does not count, backs off, then re-dispatches."""
+	result = _run_poller(
+		state=_stale_validation_state(3),
+		enable_validation="true",
+		max_validate_cycles="3",
+		tracking_labels=["ai:validating"],
+		validation_workflow_runs=_lost_validation_run(),
+	)
+	output = result["stdout"] + result["stderr"]
+	ls = result["latest_state"]
+	assert "VALIDATION_DISPATCH_CAP outcome=exhausted" not in output, output
+	assert "VALIDATION_RUN_LOST run=8101 runner=do-runner-x reason=runner_lost" in output, output
+	assert "job_minutes=185" in output
+	assert result["validation_dispatches"] == [], output
+	assert ls["status"] == "validating"
+	assert ls["validation_runner_lost_count"] == 1
+	assert ls["validation_runner_lost_run_ids"] == ["8101"]
+	assert ls["validation_runner_lost_cycle"] == 1
+	assert ls["validation_cycle_dispatch_count"] == 3
+	assert "validation_runner_lost_hold_reason" not in ls
+	_harness_labels_absent(result)
+
+	# Within the back-off the recorded run is not re-dispatched or re-counted.
+	state = _stale_validation_state(3)
+	state.update({
+		"validation_runner_lost_cycle": 1,
+		"validation_runner_lost_count": 1,
+		"validation_runner_lost_run_ids": ["8101"],
+		"validation_runner_lost_last_ts": int(time.time()),
+	})
+	result = _run_poller(
+		state=state,
+		enable_validation="true",
+		max_validate_cycles="3",
+		tracking_labels=["ai:validating"],
+		validation_workflow_runs=_lost_validation_run(),
+	)
+	output = result["stdout"] + result["stderr"]
+	assert result["validation_dispatches"] == [], output
+	assert "VALIDATION_DISPATCH_CAP outcome=runner_lost_backoff" in output
+	assert "VALIDATION_RUN_LOST" not in output
+
+	# After the back-off the run is re-dispatched; the lost run does not count.
+	state["validation_runner_lost_last_ts"] = 1
+	result = _run_poller(
+		state=state,
+		enable_validation="true",
+		max_validate_cycles="3",
+		tracking_labels=["ai:validating"],
+		validation_workflow_runs=_lost_validation_run(),
+	)
+	output = result["stdout"] + result["stderr"]
+	ls = result["latest_state"]
+	assert len(result["validation_dispatches"]) == 1, output
+	assert "VALIDATION_DISPATCH_CAP outcome=redispatch" in output
+	assert "dispatches=3 max=3 lost=1" in output
+	assert ls["validation_cycle_dispatch_count"] == 4
+	assert ls["validation_runner_lost_count"] == 1
+	assert ls["status"] == "validating"
+	_harness_labels_absent(result)
+
+
+def test_lost_validation_run_with_no_completed_step_is_lost():
+	"""Issue #11510: a cancelled job that reported no completed step (no log)
+	is lost even when it ended well before the timeout."""
+	result = _run_poller(
+		state=_stale_validation_state(3),
+		enable_validation="true",
+		max_validate_cycles="3",
+		tracking_labels=["ai:validating"],
+		validation_workflow_runs=_lost_validation_run(
+			completed_at="2026-01-01T00:10:00Z", setup_status="in_progress",
+		),
+	)
+	output = result["stdout"] + result["stderr"]
+	assert "VALIDATION_RUN_LOST run=8101" in output, output
+	assert result["latest_state"]["status"] == "validating"
+	_harness_labels_absent(result)
+
+
+def test_three_lost_validation_runs_hold_with_runner_lost_reason():
+	"""Issue #11510: the third lost run of a cycle holds the project with
+	reason runner_lost (status validating, no harness labels, no recovery
+	spend), and the next poll after the back-off sends one probe run."""
+	state = _stale_validation_state(5)
+	state.update({
+		"validation_runner_lost_cycle": 1,
+		"validation_runner_lost_count": 2,
+		"validation_runner_lost_run_ids": ["8001", "8002"],
+		"validation_runner_lost_last_ts": 1,
+	})
+	result = _run_poller(
+		state=state,
+		enable_validation="true",
+		max_validate_cycles="3",
+		tracking_labels=["ai:validating"],
+		validation_workflow_runs=_lost_validation_run(8103),
+	)
+	output = result["stdout"] + result["stderr"]
+	ls = result["latest_state"]
+	assert result["validation_dispatches"] == [], output
+	assert "VALIDATION_RUN_LOST run=8103 runner=do-runner-x reason=runner_lost" in output
+	assert "VALIDATION_RUNNER_LOST_HOLD outcome=entered" in output
+	assert "lost=3" in output
+	assert ls["validation_runner_lost_hold_reason"] == "runner_lost"
+	assert ls["validation_runner_lost_count"] == 3
+	assert ls["status"] == "validating"
+	assert ls.get("validation_recovery_count", 0) == 0
+	assert ls.get("validation_last_raw_status") != "harness_error"
+	assert "ai:validating" in result["tracking_labels"]
+	_harness_labels_absent(result)
+	assert "VALIDATION_DISPATCH_CAP outcome=exhausted" not in output
+
+	# Next poll after the back-off: one probe run through the dispatch path.
+	probe_state = dict(ls)
+	probe_state["validation_runner_lost_last_ts"] = 1
+	probe_state["validation_last_dispatch_ts"] = 1
+	result = _run_poller(
+		state=probe_state,
+		enable_validation="true",
+		max_validate_cycles="3",
+		tracking_labels=["ai:validating"],
+		validation_workflow_runs=_lost_validation_run(8103),
+	)
+	output = result["stdout"] + result["stderr"]
+	assert len(result["validation_dispatches"]) == 1, output
+	assert "VALIDATION_DISPATCH_CAP outcome=runner_lost_probe" in output
+	assert result["latest_state"]["status"] == "validating"
+	assert result["latest_state"]["validation_runner_lost_hold_reason"] == "runner_lost"
+	_harness_labels_absent(result)
+
+
+def test_runner_lost_hold_clears_when_run_reaches_verdict():
+	"""Issue #11510: once any run reaches a verdict the runner_lost hold and
+	the lost counter are cleared."""
+	state = _base_state(status="validating")
+	state["validation_cycle"] = 1
+	state["validation_last_dispatch_cycle"] = 1
+	state.update({
+		"validation_runner_lost_cycle": 1,
+		"validation_runner_lost_count": 3,
+		"validation_runner_lost_run_ids": ["8001", "8002", "8003"],
+		"validation_runner_lost_last_ts": 1,
+		"validation_runner_lost_hold_reason": "runner_lost",
+		"validation_runner_lost_hold_since_ts": 1,
+	})
+	result = _run_poller(
+		state=state,
+		enable_validation="true",
+		max_validate_cycles="3",
+		tracking_labels=["ai:validating"],
+		# A later probe run on a healthy runner succeeded: the success fallback
+		# reaches mark_validation_complete, like an ai:validated label.
+		validation_workflow_runs=[{
+			"id": 7002,
+			"run_attempt": 1,
+			"status": "completed",
+			"conclusion": "success",
+			"display_title": "AI Validate [tracking:192]",
+			"created_at": "2026-01-01T00:00:00Z",
+			"head_branch": "orchestrator/project-192",
+		}],
+	)
+	output = result["stdout"] + result["stderr"]
+	ls = result["latest_state"]
+	assert "VALIDATION_DISPATCH_CAP outcome=runner_lost_probe" not in output, output
+	assert result["validation_dispatches"] == [], output
+	assert "VALIDATION_RUNNER_LOST_HOLD outcome=cleared issue=192 reason=verdict" in output, output
+	assert not [k for k in ls if k.startswith("validation_runner_lost_")], ls
+
+
+def test_validation_run_not_lost_when_run_validation_step_completed():
+	"""Issue #11510: a verdict-less run whose "Run validation" step completed
+	(a real harness error), or whose step was skipped by a short preflight
+	failure, still counts toward the cap and ends as harness_error."""
+	for runs in (
+		_lost_validation_run(run_step_status="completed", run_step_conclusion="failure", job_conclusion="failure"),
+		_lost_validation_run(
+			run_step_status="completed", run_step_conclusion="skipped",
+			job_conclusion="failure", completed_at="2026-01-01T00:02:00Z",
+		),
+	):
+		result = _run_poller(
+			state=_stale_validation_state(3),
+			enable_validation="true",
+			max_validate_cycles="3",
+			tracking_labels=["ai:validating"],
+			validation_workflow_runs=runs,
+		)
+		output = result["stdout"] + result["stderr"]
+		ls = result["latest_state"]
+		assert "VALIDATION_RUN_LOST" not in output, output
+		assert "VALIDATION_DISPATCH_CAP outcome=exhausted" in output
+		assert ls["status"] == "failed"
+		assert ls["validation_last_raw_status"] == "harness_error"
+		assert "ai:harness-broken" in result["tracking_labels"]
+
+
+def test_lost_validation_run_with_cancelled_run_step_is_lost():
+	"""Issue #11510: a job cut off at its timeout whose "Run validation" step
+	GitHub finalized as completed/cancelled is still lost."""
+	result = _run_poller(
+		state=_stale_validation_state(3),
+		enable_validation="true",
+		max_validate_cycles="3",
+		tracking_labels=["ai:validating"],
+		validation_workflow_runs=_lost_validation_run(
+			run_step_status="completed", run_step_conclusion="cancelled",
+		),
+	)
+	output = result["stdout"] + result["stderr"]
+	assert "VALIDATION_RUN_LOST run=8101" in output, output
+	assert "VALIDATION_DISPATCH_CAP outcome=exhausted" not in output
+	assert result["latest_state"]["status"] == "validating"
+	_harness_labels_absent(result)
+
+
+def test_runner_lost_hold_alerts_once_at_ceiling_and_keeps_probing():
+	"""Issue #11510: a harness that hangs until the job timeout looks like a
+	lost runner, and each probe raises both counters. When a cycle's lost count
+	reaches 2 x MAX_VALIDATION_DISPATCHES_PER_CYCLE the poller escalates once
+	(CRITICAL alert + tracking comment) but keeps the runner_lost hold: no
+	harness_error, no harness labels, and probing continues (step 2, AD-2)."""
+	state = _stale_validation_state(8)
+	state.update({
+		"validation_runner_lost_cycle": 1,
+		"validation_runner_lost_count": 5,
+		"validation_runner_lost_run_ids": ["8001", "8002", "8003", "8004", "8005"],
+		"validation_runner_lost_last_ts": 1,
+		"validation_runner_lost_hold_reason": "runner_lost",
+		"validation_runner_lost_hold_since_ts": 1,
+	})
+	result = _run_poller(
+		state=state,
+		enable_validation="true",
+		max_validate_cycles="3",
+		tracking_labels=["ai:validating"],
+		validation_workflow_runs=_lost_validation_run(8106),
+	)
+	output = result["stdout"] + result["stderr"]
+	ls = result["latest_state"]
+	assert result["validation_dispatches"] == [], output
+	assert "VALIDATION_RUN_LOST run=8106" in output, output
+	assert "VALIDATION_RUNNER_LOST_HOLD outcome=ceiling_alert" in output, output
+	assert "lost=6 ceiling=6" in output
+	assert "VALIDATION_DISPATCH_CAP outcome=exhausted" not in output
+	assert "VALIDATION_RUNNER_LOST_HOLD outcome=cleared" not in output
+	assert ls["status"] == "validating"
+	assert ls["validation_runner_lost_count"] == 6
+	assert ls["validation_runner_lost_hold_reason"] == "runner_lost"
+	assert ls.get("validation_last_raw_status") != "harness_error"
+	_harness_labels_absent(result)
+
+	# The next lost run past the escalation point does not alert again and
+	# still does not fail validation.
+	state = dict(ls)
+	result = _run_poller(
+		state=state,
+		enable_validation="true",
+		max_validate_cycles="3",
+		tracking_labels=["ai:validating"],
+		validation_workflow_runs=_lost_validation_run(8107),
+	)
+	output = result["stdout"] + result["stderr"]
+	ls = result["latest_state"]
+	assert "VALIDATION_RUN_LOST run=8107" in output, output
+	assert "outcome=ceiling_alert" not in output
+	assert "VALIDATION_DISPATCH_CAP outcome=exhausted" not in output
+	assert ls["status"] == "validating"
+	assert ls["validation_runner_lost_count"] == 7
+	_harness_labels_absent(result)
+
+
+def test_validation_run_not_lost_when_run_view_fails():
+	"""Issue #11510: when `gh run view` cannot be read the run is not lost and
+	counts toward the cap as before."""
+	result = _run_poller(
+		state=_stale_validation_state(3),
+		enable_validation="true",
+		max_validate_cycles="3",
+		tracking_labels=["ai:validating"],
+		validation_workflow_runs=_lost_validation_run(8199),
+		mock_store_extra={"validation_run_view_fail_ids": ["8199"]},
+	)
+	output = result["stdout"] + result["stderr"]
+	assert "reason=run_view_failed run_id=8199" in output, output
+	assert "VALIDATION_RUN_LOST" not in output, output
+	assert "VALIDATION_DISPATCH_CAP outcome=exhausted" in output
+	assert result["latest_state"]["status"] == "failed"
+
+
+def test_validation_runner_lost_log_prefixes_are_registered():
+	"""Issue #11510: the new log prefixes are in the stable-prefix registry."""
+	agents_text = _agents_text_with_fragments()
+	assert "LOG_PREFIX.name=VALIDATION_RUN_LOST" in agents_text
+	assert "LOG_PREFIX.name=VALIDATION_RUNNER_LOST_HOLD" in agents_text
 
 
 def test_stale_validation_redispatch_cap_is_configurable():
