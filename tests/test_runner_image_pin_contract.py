@@ -74,7 +74,11 @@ CI_ROUTED_RUNS_ON_EXPRESSION = (
 # owner decision 2026-12-21) ask for the run's -4gb label: the runner scaler
 # serves it on its CI small size. static-checks (3.4 GB) and the CPU-heavy
 # jobs keep the full CI droplet size.
-CI_4GB_JOBS = ("tests-system-python", "tests-hooks-and-orchestrator", "tests-sync-quick", "tests-main-delta-shards")
+# Empty since 2026-12-21: on a 2-vCPU 4 GB droplet tests-hooks-and-orchestrator
+# ran past its 20-minute limit and the system-python shards past 22 minutes
+# (15 and 17-25 minutes on the 4-vCPU CI size), so every routed job keeps the
+# full CI size. The scaler still serves the -4gb label for a job listed here.
+CI_4GB_JOBS: tuple[str, ...] = ()
 # A job id the runner scaler lists in CW_CI_8GB_JOBS (after an OOM kill on a
 # 4 GB droplet) asks for the full-size label instead.
 
