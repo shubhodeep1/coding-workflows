@@ -661,7 +661,9 @@ def _run_alt_check(state: dict, stop: bool = False, mode: str = "--alt-model-run
 			"HOME": str(tmp), "GITHUB_OUTPUT": str(tmp / "output"), "STUB_GH_LOG": str(tmp / "gh.log"),
 			"STUB_ALT_STATE": str(tmp / "state.json"), "TEST_REPO": "owner/repo", **GATE_ENV,
 			"ALT_ISSUE_TITLE": ALT_TITLE, "ALT_CREATED_AFTER": _iso(-4600),
-			"ALT_WAIT_STARTED_AT": str(int(datetime.now(timezone.utc).timestamp()) - 4500), "ALT_WAIT_BUDGET_SECS": "4500",
+			# Same clock as _iso, so a pinned test uses one clock read throughout.
+			"ALT_WAIT_STARTED_AT": str(int((_ISO_ANCHOR[0] if _ISO_ANCHOR else datetime.now(timezone.utc)).timestamp()) - 4500),
+			"ALT_WAIT_BUDGET_SECS": "4500",
 		}
 		if stop:
 			env["DISPATCH_WATCH_STOP_RELEASE_GATE"] = "true"
