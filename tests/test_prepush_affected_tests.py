@@ -2449,3 +2449,23 @@ def test_hard_end_ignores_an_invalid_wall_end(monkeypatch, capsys):
 	assert source == "wall_end" and end < derived
 	monkeypatch.setenv(gate.WALL_END_ENV, str(int(time.time()) + 100000))
 	assert gate._resolve_hard_end(2, start) == (derived, "budget")
+
+
+def test_only_a_deadline_cut_static_comparison_is_baseline_timeout(tmp_path, monkeypatch):
+	(tmp_path / "baseline").mkdir()
+	for found, status in ((gate._STATIC_DEADLINE_CUT, "timeout"), (None, None)):
+		monkeypatch.setattr(gate, "_static_findings", lambda tool, files, cwd, deadline, found=found: found)
+		unit = {"id": "ruff", "file": None, "kind": "static", "files": ["a.py"], "status": "fail", "tail": "raw"}
+		pr_caused, inherited = gate.classify_baseline([unit], tmp_path / "baseline", time.monotonic() - 1, 1, tmp_path)
+		assert pr_caused == [unit] and inherited == [] and unit.get("baseline_status") == status
+
+
+def test_wrapper_leaves_the_wall_end_out_without_a_readable_clock(tmp_path):
+	worktree = _worktree(tmp_path)
+	env, log = _wrapper_env(tmp_path)
+	(tmp_path / "bin" / "date").unlink()
+	(tmp_path / "bin" / "date").write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+	(tmp_path / "bin" / "date").chmod(0o755)
+	proc, _out = _run_wrapper(tmp_path, worktree, MODULE_PATH, env)
+	assert "reason=wall_end_unavailable" in proc.stderr, proc.stderr
+	assert "PREPUSH_TEST_GATE_WALL_END_EPOCH" not in log.read_text(encoding="utf-8")
