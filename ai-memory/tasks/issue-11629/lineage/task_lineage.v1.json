@@ -1,0 +1,26 @@
+{
+  "created_at": "2026-12-21T16:12:13Z",
+  "issue_number": 11629,
+  "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/11629",
+  "lineage_id": "issue-11629",
+  "memory_record_ids": [],
+  "prs": [
+    {
+      "pr_number": 11631,
+      "state": "merged",
+      "url": "https://github.com/shubhodeep1/coding-workflows/pull/11631"
+    }
+  ],
+  "runs": [
+    {
+      "run_attempt": 1,
+      "run_id": "50842274875",
+      "status": "merged",
+      "timestamp": "2026-12-21T16:12:13Z",
+      "workflow": "Internal: Issue-PR Status Sync"
+    }
+  ],
+  "schema_version": "task_lineage.v1",
+  "state": "merged",
+  "updated_at": "2026-12-21T16:12:13Z"
+}
