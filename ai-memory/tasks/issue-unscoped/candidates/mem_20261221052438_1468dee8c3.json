@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_stable_tag_support_peel.py:310-314 | severity=low | confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: The filter removes only full-line shell comments, and the API-call regexes that run afterwards also match text inside trailing inline comments.\n  WHY: A future resolve step could read `.workflow_sha` and accept `refs/tags/stable` without making either API call, but put both API command strings in an inline comment; the discovery test would then pass and let the stable-tag regression reach consumers (source severity was NIT, mapped to low; anthropic_claude-sonnet-5_5 and z-ai_glm-5_3-flash checked this filter and reported no defect).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tests/test_stable_tag_support_peel.py:310-314 | severity=NIT | confidence=4\n  PROBLEM: The filter removes only full-line shell comments. The subsequent API-call regexes also match text inside trailing inline comments.\n  WHY: A future resolve step can read `.workflow_sha` and accept `refs/tags/stable` without making either API call, yet include both API command strings in an inline comment. The discovery test would then pass, allowing the stable-tag regression to reach consumers.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "2acec63f64b1afcef60713fc6fdcce385a1ced944a5dcbe5ff18f2fac0a80f1c",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11622,
+    "run_id": "50732462902",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50732462902",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261221052438_1468dee8c3",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11622,
+    "run_id": "50732462902"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-21T05:24:38Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
