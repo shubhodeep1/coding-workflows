@@ -1716,6 +1716,10 @@ esac
 				"AI_STANDALONE_STALL_STATE_V1" in str(entry.get("body", ""))
 				or str(entry.get("body", "")).startswith("## Post-Codex validation")
 				or "IMPLEMENT_FIXUP_BLOCKERS_V1" in str(entry.get("body", ""))
+				or re.search(
+					r"## [❌🧪⚠️]+ (Runtime validation|Validate workflow failure)",
+					str(entry.get("body", "")),
+				)
 			):
 				# Security #9718: the poller trusts a standalone state comment
 				# only from its own login, so a seeded state comment without an
@@ -1724,6 +1728,9 @@ esac
 				# comments (heading or IMPLEMENT_FIXUP_BLOCKERS_V1 marker).
 				# Issue #11315: the same holds for Post-Codex validation
 				# comments, which production posts through the pipeline login.
+				# Issue #11560: the same holds for validation-failure comments
+				# ("## ❌ Validate workflow failure", "## ⚠️ Runtime validation
+				# ..."), which the poller now reads only from its own login.
 				user_entry = {"login": str(
 					(mock_store_extra or {}).get("authenticated_login")
 					or (env_overrides or {}).get("MOCK_GH_USER_LOGIN")
