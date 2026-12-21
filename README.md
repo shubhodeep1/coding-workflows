@@ -6122,11 +6122,12 @@ agent" below).
   same-repository PR's `pull_request` run other than its closing run) to the
   label. Both are attempt 1 only. Unlike the test jobs, `codex-agent` reads
   model secrets and holds write-scoped and OIDC tokens on its droplet; the
-  droplets stay single-use and per-run. The scaler must admit
-  `ci_pr_quick.yml` and `internal-review.yml` runs before either variable is
-  turned on: that support is on `hotfix/runner-scaler-live` and not yet in
-  `tools/runner_scaler` on `main`, and a deploy of the in-tree scaler rejects
-  these runs (`wrong_path`/`wrong_event`) without rerouting. The review
+  droplets stay single-use and per-run. The in-tree scaler admits
+  `ci_pr_quick.yml` and `internal-review.yml` runs (`CI_RUN_KINDS` in
+  `tools/runner_scaler/runner_scaler/reconcile.py`) and reroutes a quick or
+  review run whose PR does not qualify (a fork PR's dispatch, a closed PR, a
+  head branch mismatch) to GitHub-hosted runners; keep both variables off
+  until that scaler is deployed with `RUNNER_SCALER_CI_REPO` set. The review
   sweep backstop (`CI_SELF_HOSTED_BACKSTOP`) covers final CI only: with the
   scaler down, a quick or review run waits on the label until the variable is
   unset and the run is cancelled and re-run (a new push replaces a quick run).
