@@ -1045,6 +1045,9 @@ def test_each_job_reports_its_memory_and_cpu_for_droplet_sizing() -> None:
 	assert "mem_total_mb=%d oom_kills=%d" in report and "/proc/meminfo" in report
 	# Only system-wide OOM kills count: a memory cgroup (container cap) kill is filtered out.
 	assert "dmesg 2> /dev/null | grep -i 'out of memory: kill' | grep -c -v -i 'memory cgroup out of memory'" in report
+	# Kills logged during bootstrap are not the job's: the baseline is taken before run.sh and subtracted.
+	assert '-v oom_base="$(cat /tmp/runner-oom-base' in report and "ooms -= oom_base; if (ooms < 0) ooms = 0" in report
+	assert main.index("> /tmp/runner-oom-base") < main.index("exec ./run.sh")
 
 
 def test_size_labels_parse_and_reject_bad_entries() -> None:
