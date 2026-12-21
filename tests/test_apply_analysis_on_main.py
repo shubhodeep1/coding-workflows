@@ -474,7 +474,10 @@ def test_release_gate_only_mode_contract() -> None:
 	)
 	assert notify_step["env"]["SKIP_E2E"] == "${{ inputs.skip_e2e }}"
 	assert '[ "$E2E" = "skipped" ] && [ "${SKIP_E2E:-}" = "true" ] && [ "${DRY_RUN:-}" != "true" ]' in notify_step["run"]
-	assert 'if [ "$e2e_ok" = "true" ] && [ "$SCRIPTS" = "success" ]' in notify_step["run"]
+	# Release gate reuse (P3) routes the validate-scripts result through
+	# scripts_ok, which still requires success unless the gate was reused.
+	assert 'if [ "$e2e_ok" = "true" ] && [ "$scripts_ok" = "true" ]' in notify_step["run"]
+	assert 'if [ "$SCRIPTS" = "success" ]; then\n  scripts_ok=true' in notify_step["run"]
 	# Skipped supplemental jobs must show their own result, not a fixed check mark.
 	assert 'skipped) echo "⊘"' in notify_step["run"]
 	for result_var in ("ORPHANS", "ORCHESTRATE_DECOMPOSE", "VALIDATE_STANDALONE", "CLARIFY_REJECTS", "ALT_MODEL"):
@@ -1058,6 +1061,79 @@ def test_audit_reports_are_not_listed_by_default() -> None:
 def test_doc_glob_extra_default_is_none_in_the_helper() -> None:
 	text = (REPO_ROOT / "scripts" / "apply_analysis_on_main.sh").read_text(encoding="utf-8")
 	assert 'APPLY_ANALYSIS_DOC_GLOB_EXTRA="${APPLY_ANALYSIS_DOC_GLOB_EXTRA-none}"' in text
+
+
+# --- concurrent verifying run (promote-cycle plan P1, Refs #11254) ------------
+
+_SEQUENTIAL_PINNED_VERIFYING_PROSE = "This is the VERIFYING run of a pinned promote cycle. When it reaches ready-to-merge"
+_SEQUENTIAL_PINNED_PROVING_PROSE = "This is the PROVING run of a pinned promote cycle: once it merges, the orchestrator poller dispatches the verifying run"
+_CONCURRENT_SENTENCE = "the proving and verifying projects run at the same time on the pinned candidate"
+_SECOND_PROMOTES = "the second of the two to reach ready-to-merge promotes it to `stable`"
+
+
+def _marker_for(env: dict[str, str]) -> tuple[subprocess.CompletedProcess[str], str]:
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final = _run(Path(tmp), {"open_tracking": []}, docs=["analysis/workflow-optimization-2026-09-01.md"], env=env)
+	assert proc.returncode == 0, proc.stderr + proc.stdout
+	assert len(final["dispatches"]) == 1, proc.stdout
+	dispatch = final["dispatches"][0]
+	fields = {a.split("=", 1)[0]: a.split("=", 1)[1] for a in dispatch if "=" in a and not a.startswith("--")}
+	return proc, fields["tracking_comment"]
+
+
+def test_concurrent_marker_line_and_pinned_prose() -> None:
+	for role in ("proving", "verifying"):
+		base = {"APPLY_ANALYSIS_ROLE": role, "APPLY_ANALYSIS_PINNED": "true", "APPLY_ANALYSIS_SMOKE_SHA": "b" * 40}
+		if role == "verifying":
+			base["APPLY_ANALYSIS_PROMOTE_SHA"] = "b" * 40
+		_, concurrent = _marker_for({**base, "APPLY_ANALYSIS_CONCURRENT": "true"})
+		lines = concurrent.splitlines()
+		assert "apply-analysis-concurrent: true" in lines, role
+		assert lines.index("apply-analysis-concurrent: true") == lines.index("apply-analysis-pinned: true") + 1, role
+		assert _CONCURRENT_SENTENCE in concurrent, role
+		assert _SECOND_PROMOTES in concurrent, role
+		assert "once it merges" not in concurrent, role
+		# Without the flag the marker and prose are today's, byte for byte.
+		_, sequential = _marker_for(base)
+		assert "apply-analysis-concurrent" not in sequential, role
+		assert _CONCURRENT_SENTENCE not in sequential, role
+		expected = _SEQUENTIAL_PINNED_PROVING_PROSE if role == "proving" else _SEQUENTIAL_PINNED_VERIFYING_PROSE
+		assert expected in sequential, role
+
+
+def test_concurrent_flag_needs_a_pinned_cycle() -> None:
+	proc, marker = _marker_for({"APPLY_ANALYSIS_ROLE": "verifying", "APPLY_ANALYSIS_CONCURRENT": "true"})
+	assert "APPLY_ANALYSIS_CONCURRENT=true needs a pinned cycle" in proc.stderr
+	assert "apply-analysis-concurrent" not in marker
+	assert _CONCURRENT_SENTENCE not in marker
+
+
+def test_invalid_concurrent_value_warns_and_is_false() -> None:
+	proc, marker = _marker_for({"APPLY_ANALYSIS_ROLE": "verifying", "APPLY_ANALYSIS_PINNED": "true", "APPLY_ANALYSIS_CONCURRENT": "maybe"})
+	assert "APPLY_ANALYSIS_CONCURRENT must be true or false" in proc.stderr
+	assert "apply-analysis-concurrent" not in marker
+	assert _SEQUENTIAL_PINNED_VERIFYING_PROSE in marker
+
+
+def test_two_open_issues_hold_project_in_flight() -> None:
+	# A concurrent cycle has two open labelled issues; both hold the dispatcher.
+	state = {"open_tracking": [_tracking(7, "ai:comprehensive-test-pending"), _tracking(8, "ai:comprehensive-test-pending")]}
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final = _run(Path(tmp), state, docs=["analysis/workflow-optimization-2026-09-01.md"])
+	assert proc.returncode == 0, proc.stderr
+	assert "APPLY_ANALYSIS_SKIPPED reason=project_in_flight tracking_issues=7,8" in proc.stdout
+	assert not final.get("dispatches")
+
+
+def test_two_open_cycle_issues_hold_cycle_in_flight() -> None:
+	# The daily promote cycle treats any open labelled issue as in flight, so
+	# the proving and the concurrent verifying issue both hold the next cycle.
+	from tests.test_promote_main_cycle import _run as _run_promote_cycle
+
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final, _ = _run_promote_cycle(Path(tmp), {"in_flight": [42, 43]})
+	assert "PROMOTE_CYCLE_SKIPPED reason=cycle_in_flight tracking_issues=42,43" in proc.stdout, proc.stdout + proc.stderr
+	assert not final.get("dispatches")
 
 
 # --- Stall time-box (#11400) --------------------------------------------------

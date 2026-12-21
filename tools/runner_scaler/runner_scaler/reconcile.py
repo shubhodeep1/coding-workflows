@@ -102,7 +102,11 @@ BOOT_REPORT_TOKEN_RE = re.compile(r"^[0-9a-f]{64}$")
 BOOT_REPORT_RESULTS = ("boot_failed", "runner_exited")
 BOOT_REPORT_REASON_RE = re.compile(r"^[a-z0-9_]{1,64}$")
 JOB_LOG_TAIL_CHARS = 4000
-JOB_RESOURCE_KEYS = ("job", "secs", "samples", "mem_start_mb", "mem_peak_mb", "cpu_avg_cores", "cpu_p95_cores", "nproc", "disk_used_gb")
+JOB_RESOURCE_KEYS = ("job", "secs", "samples", "mem_start_mb", "mem_peak_mb", "cpu_avg_cores", "cpu_p95_cores", "nproc", "disk_used_gb", "mem_total_mb", "oom_kills")
+# A ci.yml job id, as the job name runner-boot.sh reports starts (a matrix
+# job's " (N)" suffix becomes "__N_"); only such a name enters the 8 GB list.
+CI_JOB_ID_RE = re.compile(r"^([a-z0-9][a-z0-9-]{0,59})(?:__.*)?$")
+CI_8GB_LIST_MAX = 30
 JOB_LOG_TAIL_PART_CHARS = 190
 MAX_BOOT_REPORTS = 200
 MAX_USER_DATA_BYTES = 64 * 1024
@@ -142,11 +146,15 @@ RUN_JOBS_PAGE_SIZE = 100
 MIN_HEALTH_WINDOW_SECONDS = 900
 # Self-hosted final CI of coding-workflows (issue #11421).
 PROFILE_PLACEHOLDER = "__RUNNER_PROFILE__"
-PROFILES = ("consumer", "ci")
+PROFILES = ("consumer", "ci", "ci-4gb")
 CI_LABEL_PREFIX = "do-runner-ci-"
-CI_LABEL_RE = re.compile(r"^do-runner-ci-([1-9][0-9]{0,19})$")
+# A CI job asks for `do-runner-ci-<run id>`, or `do-runner-ci-<run id>-4gb`
+# for a job measured to fit a 4 GB droplet (RUNNER_SCALER_CI_SMALL_DROPLET_SIZE,
+# boot profile ci-4gb). The droplet name carries the size key the same way.
+CI_SMALL_SIZE_KEY = "4gb"
+CI_LABEL_RE = re.compile(r"^do-runner-ci-([1-9][0-9]{0,19})(?:-(4gb))?$")
 CI_DROPLET_PREFIX = "do-runner-ci-"
-CI_DROPLET_RE = re.compile(r"^do-runner-ci-([1-9][0-9]{0,19})-[0-9a-f]{1,32}$")
+CI_DROPLET_RE = re.compile(r"^do-runner-ci-([1-9][0-9]{0,19})-(?:(4gb)-)?[0-9a-f]{1,32}$")
 CI_WORKFLOW_PATH = ".github/workflows/ci.yml"
 CI_WORKFLOW_FILE = "ci.yml"
 CI_RUN_TITLE_RE = re.compile(r"^CI \[pr:([1-9][0-9]{0,9})\]( \[delta\]| \[sync-quick\])?$")
@@ -232,6 +240,14 @@ def ci_label_run(labels: Any) -> int | None:
 	return int(match.group(1)) if match else None
 
 
+def ci_label_size(labels: Any) -> str:
+	"""The size key of a job's do-runner-ci label: "4gb", or "" for the CI droplet size."""
+	if not isinstance(labels, list) or len(labels) != 1 or not isinstance(labels[0], str):
+		return ""
+	match = CI_LABEL_RE.match(labels[0])
+	return (match.group(2) or "") if match else ""
+
+
 MATRIX_JOB_NAME_RE = re.compile(r" \([^()]*\)$")
 
 
@@ -306,7 +322,7 @@ def boot_report_token(secret: str, droplet: str) -> str:
 def render_user_data(template: str, jit_config: str, *, report_url: str = "", report_token: str = "", profile: str = "consumer") -> str:
 	"""Fill the boot script's placeholders; an empty report URL or token turns boot reports off."""
 	if profile not in PROFILES:
-		raise ValueError("boot profile must be consumer or ci")
+		raise ValueError("boot profile must be consumer, ci or ci-4gb")
 	if not JIT_RE.match(jit_config):
 		raise ValueError("JIT config is not base64")
 	if report_url and not BOOT_REPORT_URL_RE.match(report_url):
@@ -394,7 +410,12 @@ class Scaler:
 		# The overflow variable's value as last written or read (None: unknown,
 		# read once before the first write).
 		self.ci_overflow_on: bool | None = None
+		# Job ids a 4 GB CI droplet ran out of memory on, waiting for the next
+		# pass to add them to the 8 GB list variable (config.ci_8gb_jobs_variable).
+		self.ci_8gb_pending: set[str] = set()
 		self.idle_stall_at: dict[str, float] = {}
+		# Size key ("4gb" or "") of each queued CI job's label.
+		self.ci_job_size: dict[int, str] = {}
 		self.pending_ci_reroutes: dict[tuple[str, int], float] = {}
 		self.ci_reroute_last_try: dict[tuple[str, int], float] = {}
 		self.ci_reroute_deferred_logged: set[tuple[str, int]] = set()
@@ -519,6 +540,7 @@ class Scaler:
 				if job_id not in self.started:
 					self.ci_queued.setdefault(run_id, {}).setdefault(job_id, _epoch(job.get("created_at")) or now)
 					self.webhook_seen[job_id] = now
+					self.ci_job_size[job_id] = ci_label_size(job.get("labels"))
 			elif action in ("in_progress", "waiting", "completed"):
 				jobs = self.ci_queued.get(run_id)
 				if jobs is not None:
@@ -526,6 +548,7 @@ class Scaler:
 					if not jobs:
 						self.ci_queued.pop(run_id, None)
 				self.webhook_seen.pop(job_id, None)
+				self.ci_job_size.pop(job_id, None)
 				if action != "waiting":
 					self.started[job_id] = now
 				if action == "in_progress" and job.get("runner_name"):
@@ -571,6 +594,7 @@ class Scaler:
 			# job_resources_report), logged for per-job droplet sizing.
 			fields = {key: value for key, _, value in (item.partition("=") for item in diag.split()) if key in JOB_RESOURCE_KEYS}
 			self.log("job_resources", droplet=droplet, **fields)
+			self._ci_note_oom(droplet, fields)
 		if reason == "job_log_unuploaded":
 			# The only copy of a cancelled job's last output and process snapshot
 			# (runner-boot.sh): log all of it, in parts the log's 200-character
@@ -783,6 +807,7 @@ class Scaler:
 				now, summary, alive_names, name_repo, runner_seen, runners_by_repo.get(self.ci_repo),
 				allowed_left, len(alive_names) + summary["created"] - created_before,
 			)
+			self._ci_apply_8gb_escalations()
 		self.last_pass_completed = self.clock()
 		return summary
 
@@ -1206,10 +1231,14 @@ class Scaler:
 			oldest = min(oldest, first_seen)
 		return oldest
 
-	def _create(self, pool: str, now: float, warm: bool = False, *, ci_run: int | None = None) -> bool:
+	def _create(self, pool: str, now: float, warm: bool = False, *, ci_run: int | None = None, ci_size: str = "") -> bool:
 		repo = self._pool_repo(pool)
 		slug = repo_slug(repo)
-		if ci_run is not None:
+		if ci_run is not None and ci_size == CI_SMALL_SIZE_KEY:
+			# A CI job measured to fit 4 GB: the run's own -4gb label.
+			name = f"{CI_DROPLET_PREFIX}{ci_run}-{CI_SMALL_SIZE_KEY}-{self.new_suffix()}"
+			label, size, profile = f"{CI_LABEL_PREFIX}{ci_run}-{CI_SMALL_SIZE_KEY}", self.config.ci_small_droplet_size, "ci-4gb"
+		elif ci_run is not None:
 			# A coding-workflows final-CI droplet (issue #11421): the run's own label.
 			name = f"{CI_DROPLET_PREFIX}{ci_run}-{self.new_suffix()}"
 			label, size, profile = f"{CI_LABEL_PREFIX}{ci_run}", self.config.ci_droplet_size, "ci"
@@ -1383,6 +1412,11 @@ class Scaler:
 			with self._lock:
 				queued_jobs = len(self.ci_queued.get(run_id, {}))
 			self._ci_reroute(run_id, "ci_parity_failed", queued_jobs, now)
+
+	@staticmethod
+	def _ci_droplet_size(name: str) -> str:
+		match = CI_DROPLET_RE.match(name)
+		return (match.group(2) or "") if match else ""
 
 	def _ci_state(self, run_id: int, now: float) -> dict[str, Any]:
 		return self.ci_runs.setdefault(run_id, {"first_seen": now, "last_activity": now})
@@ -1707,6 +1741,7 @@ class Scaler:
 				for job in jobs:
 					if job.get("status") == "queued" and isinstance(job.get("id"), int) and ci_label_run(job.get("labels")) == run_id:
 						(found if workflow else found_extra).setdefault(run_id, {})[int(job["id"])] = _epoch(job.get("created_at")) or now
+						self.ci_job_size[int(job["id"])] = ci_label_size(job.get("labels"))
 		if not hosted_read_failed:
 			self.ci_hosted_oldest = hosted_oldest
 			self.ci_hosted_checked_at = now
@@ -1743,6 +1778,67 @@ class Scaler:
 			for run_id, jobs in found_extra.items():
 				for job_id, first in jobs.items():
 					self.ci_queued.setdefault(run_id, {}).setdefault(job_id, first)
+
+	def _ci_note_oom(self, droplet: str, fields: dict[str, str]) -> None:
+		"""A 4 GB CI droplet whose job the kernel OOM-killed in: queue the job id for 8 GB."""
+		if not self.config.ci_8gb_jobs_variable or self._ci_droplet_run(droplet) is None or self._ci_droplet_size(droplet) != CI_SMALL_SIZE_KEY:
+			return
+		# A consumer repository whose slug looks like `ci-<digits>-4gb` makes names
+		# CI_DROPLET_RE matches (see _ci_boot_run): only a CI-pool droplet counts.
+		# A droplet created before a restart is not in self.created, so its name
+		# must also not be one a served consumer repository's slug could make.
+		with self._lock:
+			created = self.created.get(droplet)
+		if created is not None and self._pool_repo(created[1]) != self.ci_repo:
+			return
+		if created is None and any(droplet.startswith(f"{label}-{repo_slug(repo)}-") for repo in self.config.repos for label in self.labels):
+			return
+		kills = fields.get("oom_kills", "0")
+		if not re.fullmatch(r"[0-9]{1,9}", kills) or int(kills) == 0:
+			return
+		match = CI_JOB_ID_RE.match(fields.get("job", ""))
+		if not match:
+			self.log("ci_4gb_oom", droplet=droplet, job=fields.get("job", "")[:80] or None, oom_kills=int(kills), escalated=0)
+			return
+		with self._lock:
+			self.ci_8gb_pending.add(match.group(1))
+		self.log("ci_4gb_oom", droplet=droplet, job=match.group(1), oom_kills=int(kills), mem_peak_mb=fields.get("mem_peak_mb"), escalated=1)
+
+	def _ci_apply_8gb_escalations(self) -> None:
+		"""Add the OOM-killed 4 GB job ids to the CI repository's 8 GB list variable.
+
+		ci.yml's 4 GB jobs ask for the full-size label while their id is in it.
+		One read and one write per pass with new ids; a failure keeps them for the next pass.
+		"""
+		name = self.config.ci_8gb_jobs_variable
+		with self._lock:
+			pending = set(self.ci_8gb_pending)
+		if not pending or not name or not self.ci_repo:
+			return
+		if self.config.dry_run:
+			self.log("dry_run", action="ci_8gb_jobs", jobs=",".join(sorted(pending)))
+			with self._lock:
+				self.ci_8gb_pending -= pending
+			return
+		try:
+			current = self.github.get_variable(self.ci_repo, name)
+		except ApiError as exc:
+			if exc.status != 404:
+				self.log("ci_8gb_jobs_variable_failed", action="read", status=exc.status)
+				return
+			current = ""
+		listed = [item for item in (part.strip() for part in current.split(",")) if item]
+		added = sorted(pending - set(listed))
+		if added:
+			value = ",".join((listed + added)[-CI_8GB_LIST_MAX:])
+			try:
+				self.github.set_variable(self.ci_repo, name, value)
+			except ApiError as exc:
+				self.log("ci_8gb_jobs_variable_failed", action="write", status=exc.status)
+				return
+			self.log("ci_8gb_jobs", added=",".join(added), value=value)
+		with self._lock:
+			self.ci_8gb_pending -= pending
 
 	def _ci_update_overflow(self, hosted_wait: int) -> None:
 		"""Keep the CI repository's overflow variable in step with the hosted backlog.
@@ -1788,21 +1884,22 @@ class Scaler:
 		self._ci_reroute_on_parity_reports(now, name_repo)
 		runners_known = ci_runners is not None
 		ci_live: dict[int, int] = {}
-		ci_booting: dict[int, int] = {}
-		# Online runners not yet busy: supply for a queued job whose in_progress
-		# event has not arrived yet (the consumer path's idle term).
-		ci_idle: dict[int, int] = {}
+		# Supply per (run, size key): booting droplets, and online runners not yet
+		# busy (supply for a queued job whose in_progress event has not arrived
+		# yet, the consumer path's idle term). A 4 GB runner only takes -4gb jobs.
+		supply_by_size: dict[tuple[int, str], int] = {}
 		for name in alive_names:
 			run_id = self._ci_droplet_run(name)
 			if run_id is None or name_repo.get(name) != self.ci_repo:
 				continue
 			ci_live[run_id] = ci_live.get(run_id, 0) + 1
+			size_key = (run_id, self._ci_droplet_size(name))
 			if name not in self.online_seen and name not in runner_seen:
-				ci_booting[run_id] = ci_booting.get(run_id, 0) + 1
+				supply_by_size[size_key] = supply_by_size.get(size_key, 0) + 1
 				continue
 			runner = (ci_runners or {}).get(name)
 			if runner is not None and runner.get("status") == "online" and not runner.get("busy"):
-				ci_idle[run_id] = ci_idle.get(run_id, 0) + 1
+				supply_by_size[size_key] = supply_by_size.get(size_key, 0) + 1
 		with self._lock:
 			for run_id in [run_id for run_id, state in self.ci_runs.items() if state.get("rerouted")]:
 				self.ci_queued.pop(run_id, None)
@@ -1858,8 +1955,13 @@ class Scaler:
 			self._ci_reroute_on_parity_reports(now, name_repo)
 			if state.get("rerouted"):
 				continue
-			want = len(jobs) - ci_booting.get(run_id, 0) - ci_idle.get(run_id, 0)
-			created_here = 0
+			# Wanted droplets per size key: each size's queued jobs less its own supply.
+			with self._lock:
+				job_sizes = [self.ci_job_size.get(job_id, "") for job_id in jobs]
+			wants = {size: max(0, job_sizes.count(size) - supply_by_size.get((run_id, size), 0)) for size in sorted(set(job_sizes))}
+			want = sum(wants.values())
+			# Size keys a droplet was created (or ambiguously created) for this pass.
+			created_sizes: set[str] = set()
 			if want > 0 and not runners_known:
 				self.log("skipped", reason="runners_unknown", repo=self.ci_repo, run=run_id, wanted=want)
 				want = 0
@@ -1879,14 +1981,16 @@ class Scaler:
 				if state.get("rerouted"):
 					break
 				tracked_before = len(self.created)
-				ok = self._create(self.ci_repo, now, ci_run=run_id)
+				ci_size = next((size for size, count in wants.items() if count > 0), "")
+				wants[ci_size] = wants.get(ci_size, 0) - 1
+				ok = self._create(self.ci_repo, now, ci_run=run_id, ci_size=ci_size)
 				if not ok and len(self.created) == tracked_before:
 					break
 				# Created, or an ambiguous create that holds a slot (as for consumers).
 				want -= 1
 				capacity -= 1
 				ci_remaining -= 1
-				created_here += 1
+				created_sizes.add(ci_size)
 				if allowed is not None:
 					allowed -= 1
 				# An ambiguous create counts too: its droplet-seconds reach ci_run_summary.
@@ -1899,7 +2003,14 @@ class Scaler:
 			if state.get("rerouted"):
 				continue
 			outstanding += max(0, want)
-			if overdue and ci_booting.get(run_id, 0) == 0 and ci_idle.get(run_id, 0) == 0 and created_here == 0:
+			# Per size key, as `wants` above: a booting or idle droplet of the other
+			# size, or one created for it this pass, can never take an overdue job,
+			# so it does not hold the fallback.
+			starved = any(
+				now - first > fallback and supply_by_size.get((run_id, size), 0) == 0 and size not in created_sizes
+				for first, size in zip(jobs.values(), job_sizes)
+			)
+			if overdue and starved:
 				self._ci_reroute(run_id, "queue_timeout", len(jobs), now)
 		self._ci_summaries_and_prune(now, queued, ci_live)
 
@@ -1914,6 +2025,9 @@ class Scaler:
 					self.ci_queued[run_id] = jobs
 				else:
 					del self.ci_queued[run_id]
+			queued_ids = {job_id for jobs in self.ci_queued.values() for job_id in jobs}
+			for job_id in [job_id for job_id in self.ci_job_size if job_id not in queued_ids]:
+				del self.ci_job_size[job_id]
 		for run_id, state in list(self.ci_runs.items()):
 			if queued.get(run_id) or ci_live.get(run_id):
 				state["last_activity"] = now

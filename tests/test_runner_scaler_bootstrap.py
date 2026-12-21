@@ -849,7 +849,9 @@ def test_ci_profile_placeholder_and_parity_check_only_under_the_ci_profile() -> 
 	assert TEXT.count("__RUNNER_PROFILE__") == 1
 	assert 'RUNNER_PROFILE="__RUNNER_PROFILE__"' in TEXT
 	self_check = TEXT[TEXT.index("self_check()\n{"):TEXT.index("jit_repo()")]
-	assert 'if [ "${RUNNER_PROFILE}" = "ci" ]; then\n\t\tci_parity_check\n\tfi' in self_check
+	assert 'if [ "${RUNNER_PROFILE}" = "ci" ]; then\n\t\tci_parity_check\n\telif [ "${RUNNER_PROFILE}" = "ci-4gb" ]; then\n\t\tCI_PARITY_MIN_MEM_MB="${CI_SMALL_PARITY_MIN_MEM_MB}" CI_PARITY_MIN_AVAIL_MB="${CI_SMALL_PARITY_MIN_AVAIL_MB}" ci_parity_check\n\tfi' in self_check
+	# The ci-4gb floors fit an s-2vcpu-4gb droplet (about 3.9 GB total).
+	assert "CI_SMALL_PARITY_MIN_MEM_MB=3500" in TEXT and "CI_SMALL_PARITY_MIN_AVAIL_MB=2500" in TEXT
 	parity = TEXT[TEXT.index("ci_parity_check()\n{"):TEXT.index("self_check()\n{")]
 	for reason in ("ci_parity_python", "ci_parity_docker", "ci_parity_node", "ci_parity_node_toolcache", "ci_parity_locale", "ci_parity_nofile", "ci_parity_memory", "ci_parity_memory_available"):
 		assert f"fail_boot {reason}" in parity, reason
@@ -1039,6 +1041,13 @@ def test_each_job_reports_its_memory_and_cpu_for_droplet_sizing() -> None:
 	report = TEXT[TEXT.index("job_resources_report()"):TEXT.index("main()")]
 	assert "Running job: " in report and "boot_report runner_exited job_resources" in report
 	assert "asort(" not in report.replace("no asort()", "")  # Ubuntu's awk is mawk
+	# The scaler's 8 GB fallback (reconcile._ci_note_oom) reads these two fields.
+	assert "mem_total_mb=%d oom_kills=%d" in report and "/proc/meminfo" in report
+	# Only system-wide OOM kills count: a memory cgroup (container cap) kill is filtered out.
+	assert "dmesg 2> /dev/null | grep -i 'out of memory: kill' | grep -c -v -i 'memory cgroup out of memory'" in report
+	# Kills logged during bootstrap are not the job's: the baseline is taken before run.sh and subtracted.
+	assert '-v oom_base="$(cat /tmp/runner-oom-base' in report and "ooms -= oom_base; if (ooms < 0) ooms = 0" in report
+	assert main.index("> /tmp/runner-oom-base") < main.index("exec ./run.sh")
 
 
 def test_size_labels_parse_and_reject_bad_entries() -> None:
