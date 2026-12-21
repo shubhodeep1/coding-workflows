@@ -110,3 +110,9 @@
 - Test & Mark Stable run 50656029407 (stable b25b81d, e2e skipped because every e2e job passed on that commit in run 50619055491) succeeded at 19:01Z.
 - New tag: v1.48.2 -> commit 8ff526ddece5051704de3f7414228f571cd85e27 (stable tip). It carries your 3ac4d60 scaler/routing hotfix, so the scaler app can move back to `stable` (#11583).
 - Deploy key: this release still pushed `stable` over HTTPS. The deploy-key wiring from #11415 is on main but not yet in this stable tag, so it gets exercised on the next promotion. I will verify then.
+
+## 2026-12-21T02:58Z H8: #11583 merged to main; next stable release is held
+- PR #11583 (scaler hotfixes to main) merged at 02:12Z as f46416019d. #11617 (README: list the Variables permission) followed from its activation check; it is docs only and waits on the WIP cap.
+- It is not in a stable tag yet, so keep the scaler app on the hotfix branch for now.
+- Why the next release is held: the nightly promote run at 00:21Z skipped with `cycle_in_flight tracking_issues=11324` (its last item #11576 was held by the WIP cap; I posted /approved at 02:45Z), and auto-release at 00:50Z skipped with `runner_wait_long oldest_queued_min=137 max=30`.
+- I will post the tag sha here when a stable tag contains f46416019d.
