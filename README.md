@@ -6095,7 +6095,11 @@ stay GitHub-hosted.
   coding-workflows. Without it, every CI run falls back to hosted runners.
   It also needs "Variables: read and write" there for the overflow variable
   (`RUNNER_SCALER_CI_OVERFLOW_VARIABLE`); without it every full scan logs
-  `ci_overflow_variable_failed` and the variable is never switched.
+  `ci_overflow_variable_failed` and the variable is never switched. The same
+  "Variables: read and write" is needed for the 8 GB list variable
+  (`CW_CI_8GB_JOBS`, `RUNNER_SCALER_CI_8GB_JOBS_VARIABLE`); without it each pass
+  with an out-of-memory job to add logs `ci_8gb_jobs_variable_failed` and the
+  list is never updated.
 - **Rollback.** Unset `CI_SELF_HOSTED_ENABLED`, and new runs go hosted at once.
   Runs already queued on `do-runner-ci-*` are rerouted by the scaler or the
   backstop. Unset `RUNNER_SCALER_CI_REPO` to stop serving the label.
@@ -6126,6 +6130,8 @@ stay GitHub-hosted.
 | `RUNNER_SCALER_CI_REPO` | empty (off) | Serve coding-workflows' own final CI on the `do-runner-ci-<run id>` labels (issue #11421). The only accepted value is `shubhodeep1/coding-workflows`; anything else is logged (`config_invalid`) and ignored. |
 | `RUNNER_SCALER_CI_MAX_DROPLETS` | `90` | CI droplets at once, inside `RUNNER_SCALER_MAX_DROPLETS` (0–500). 90 lets two full final-CI runs run together; a run that does not fit at admission is rerouted (`reason=ci_cap`). |
 | `RUNNER_SCALER_CI_DROPLET_SIZE` | `s-8vcpu-16gb` | Droplet size slug for CI droplets (owner decision Q153 A). |
+| `RUNNER_SCALER_CI_SMALL_DROPLET_SIZE` | `s-2vcpu-4gb` | Droplet size slug for a CI job that asks for `do-runner-ci-<run id>-4gb`. The droplet is named `do-runner-ci-<run id>-4gb-<hex>` and boots with the `ci-4gb` profile (CI parity check with memory floors of 3500 MB total and 2500 MB available). Supply is counted per run and per size, so a 4 GB runner never counts toward a full-size job. |
+| `RUNNER_SCALER_CI_8GB_JOBS_VARIABLE` | `CW_CI_8GB_JOBS` | With `RUNNER_SCALER_CI_REPO` set, the coding-workflows Actions variable listing `ci.yml` job ids moved off 4 GB: after a system-wide out-of-memory kill on a 4 GB CI droplet (`oom_kills` in the `job_resources` boot report), the scaler adds the job's id (`outcome=ci_4gb_oom`, then `outcome=ci_8gb_jobs`; created if missing; at most 30 ids). Each 4 GB job in `ci.yml` asks for the full-size label while its id is listed. Needs the App's "Variables: read and write". `off` stops every read and write. |
 | `RUNNER_SCALER_CI_QUEUE_FALLBACK_MINUTES` | `8` | A job of an admitted CI run queued this long with no droplet booting for its run reroutes the run to GitHub-hosted runners (1–120). |
 | `RUNNER_SCALER_CI_OVERFLOW_VARIABLE` | `CW_DO_OVERFLOW` | With `RUNNER_SCALER_CI_REPO` set, the coding-workflows Actions variable the scaler sets to `true` once its oldest non-matrix GitHub-hosted job has waited 15 min, and back to `false` below 5 min (`outcome=ci_overflow`; created if missing). Needs the App's "Variables: read and write". `off` stops every read and write. |
 | `RUNNER_SCALER_CI_BOOT_FAILURE_LIMIT` | `2` | CI droplet boot failures in a row that pause CI admission (1–100; issue #11568). CI boot failures never feed the consumer circuit breaker. |
