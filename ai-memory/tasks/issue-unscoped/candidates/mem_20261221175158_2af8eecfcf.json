@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- changelog.d/11626-deny-npm-registry-web-egress.md:6 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The changelog says a fetch to the npm registry is refused with `WEB_EGRESS outcome=dropped reason=denylist`. The broker actually logs `WEB_EGRESS outcome=refused host=registry.npmjs.org tier=none reason=host_not_allowed` (scripts/dependency_registry_proxy.py:580-583).\n  WHY: The `outcome=dropped reason=denylist` line comes only from `_log_dropped` (scripts/web_egress_config.py:289-292) at config build, and only for a denylisted host found in a tier list. An operator grepping for it will find nothing. All four reviewers rated this NIT, which is mapped to low here, so there is no severity disagreement.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- changelog.d/11626-deny-npm-registry-web-egress.md:6 | severity=NIT | confidence=5\n  PROBLEM: The changelog names the wrong log line for a refused fetch. The real line is `outcome=refused ... reason=host_not_allowed` from `WebBrokerHandler.handle_tunnel`/`refuse()` (scripts/dependency_registry_proxy.py:559, 580-583). The `outcome=dropped reason=denylist` line comes only from `_log_dropped` (scripts/web_egress_config.py:289-292) at config build time.\n  WHY: Enforcement works, but an operator who greps for `outcome=dropped reason=denylist` finds nothing and may think the deny is not working. The suggested fix is to cite the `refused` line and to say that the daily review rejects the host with `reason=denylist`.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- changelog.d/11626-deny-npm-registry-web-egress.md:last line | severity=NIT | confidence=4\n  PROBLEM: The changelog log line is wrong. `scripts/web_egress_config.py` line 292 prints `outcome=dropped ... reason=denylist` only when a denylisted host is in a tier list. A fetch to `registry.npmjs.org` is refused in `handle_tunnel` (scripts/dependency_registry_proxy.py:582) with `reason=host_not_allowed`.\n  WHY: Nothing breaks at runtime, but an operator grepping for `reason=denylist` finds nothing. The denylist entry produces `reason=denylist` only in the daily review (`WEB_EGRESS_REVIEW`).\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- changelog.d/11626-deny-npm-registry-web-egress.md:6 | severity=NIT | confidence=5\n  PROBLEM: The changelog's stated log line is not the one emitted when an agent fetches `registry.npmjs.org`.\n  WHY: The broker rejects hosts absent from its tier map with `WEB_EGRESS outcome=refused host=registry.npmjs.org tier=none reason=host_not_allowed` (`scripts/dependency_registry_proxy.py:580-583`), so operators will not find the line the changelog states.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- changelog.d/11626-deny-npm-registry-web-egress.md:6 | severity=NIT | confidence=5\n  PROBLEM: The stated log line is wrong. `registry.npmjs.org` sits on no tier, so `handle_tunnel` takes the `tier is None` branch and refuses with `host_not_allowed` (scripts/dependency_registry_proxy.py:580-582). The `outcome=dropped reason=denylist` line exists only in `scripts/web_egress_config.py:289-292` (`_log_dropped`, call sites at lines 302, 311, 317).\n  WHY: An operator grepping for `outcome=dropped reason=denylist` finds nothing. The daily review uses a different prefix (`WEB_EGRESS_REVIEW`, in scripts/web_egress_allowlist_review.py). The issue is documentation-only.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "ff64620059464881c459284f299550eda36fd84cf0925ded7630dda4145bfdd8",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11644,
+    "run_id": "50859535450",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50859535450",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261221175158_2af8eecfcf",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11644,
+    "run_id": "50859535450"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-21T17:51:58Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
