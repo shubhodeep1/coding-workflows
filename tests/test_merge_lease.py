@@ -2119,8 +2119,10 @@ class Wiring(unittest.TestCase):
 	def test_merge_paths_get_the_lease_switches(self) -> None:
 		# Issue #10017: the fourth and fifth are the single-issue security pass
 		# gates (codex-agent and deterministic skip), which read the lease to
-		# exempt the holder from the audit throttle.
-		self.assertEqual(REVIEW.read_text().count("MERGE_LEASE_ENABLED: ${{ vars.MERGE_LEASE_ENABLED || 'true' }}"), 5)
+		# exempt the holder from the audit throttle. Issue #11344: the sixth is
+		# "Commit changes", which mirrors a `.claude/` template edit to its live
+		# twin only while the lease (the path to the live-copy hold) is on.
+		self.assertEqual(REVIEW.read_text().count("MERGE_LEASE_ENABLED: ${{ vars.MERGE_LEASE_ENABLED || 'true' }}"), 6)
 
 	def test_release_steps_get_the_review_paths_switches(self) -> None:
 		for wf in (POLL, CLOSE):

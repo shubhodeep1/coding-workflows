@@ -35955,7 +35955,18 @@ _Orchestrator: released the \`ai:needs-human\` latch that the staged-support res
 #     `claude_live_copy_drift_unavailable`; library function missing:
 #     `claude_live_copy_check_unavailable`); the release then marks the
 #     operator-step entry `claude-live-copy-pr-<n>` done
-#     (`operator_step_issue.py done`, best-effort).
+#     (`operator_step_issue.py done`, best-effort). Issue #11344: a latch
+#     whose comment also carries
+#     `<!-- ai:claude-live-copy-mirror-hold:v1 pr=<n> head=<sha> -->` (the
+#     review loop mirrored template edits to their live copies on that head)
+#     is the one latch released on its own head: instead of `head_unchanged`
+#     it asks the hold check, and releases once that reads clear as
+#     mirror_released_review|mirror_released_command (a person approved the
+#     head or commented `/release-claude-live <sha>`); otherwise it logs
+#     `claude_live_copy_mirror_unreleased`. Each tick on such a parked head
+#     costs the hold check's `pulls/<n>` read, a git fetch, one paginated
+#     reviews read and one paginated comments read (cached per head per
+#     process), until a person releases it.
 # A latch is released only when all of these hold: the newest trusted latch
 # comment (a `[bot]` login or OWNER/MEMBER/COLLABORATOR) is one of the four
 # above and names (or, for a legacy autofix-cap comment, resolves) a 40-hex head; the newest ai:needs-human label event is a
@@ -36018,7 +36029,7 @@ release_head_bound_needs_human_latches() {
   local hl_latch_at hl_latch_login hl_latch_head hl_reason hl_events hl_event
   local hl_pull hl_head hl_release_marker hl_body hl_refreshed_comments hl_refreshed_events hl_refreshed_event hl_refreshed_pull
   local hl_post_delete_comments hl_latch_run hl_latch_legacy hl_run_info hl_run_branch hl_run_repo hl_latch_candidates hl_bound_idx hl_bound_head hl_bound_reason
-  local hl_drift_reason hl_drift_rc hl_step_script hl_stall_login
+  local hl_drift_reason hl_drift_rc hl_step_script hl_stall_login hl_latch_mirror hl_mirror_release
   # Per-tick cache of legacy autofix-cap run reads (issue #9917): run id ->
   # projected run JSON, or "unavailable" when the read failed.
   local -A hl_run_head_cache=()
@@ -36061,9 +36072,11 @@ release_head_bound_needs_human_latches() {
         | select($c | trusted)
         | ($c.body // "") as $b
         | if ($b | contains("<!-- ai:claude-live-copy-premerge-hold:v1 ")) then
-            {idx: .key, created_at: ($c.created_at // ""), login: ($c.user.login // ""), reason: "claude_live_copy_premerge_cleared",
-             head: (($b | capture("<!-- ai:claude-live-copy-premerge-hold:v1 pr=(?<p>[0-9]+) head=(?<h>[0-9a-f]{40}) -->") // {p: "", h: ""})
-               | if .p == $pr then .h else "" end)}
+            ((($b | capture("<!-- ai:claude-live-copy-premerge-hold:v1 pr=(?<p>[0-9]+) head=(?<h>[0-9a-f]{40}) -->") // {p: "", h: ""})
+               | if .p == $pr then .h else "" end) as $h
+             | {idx: .key, created_at: ($c.created_at // ""), login: ($c.user.login // ""), reason: "claude_live_copy_premerge_cleared",
+               head: $h,
+               mirror: ($h != "" and ($b | contains("<!-- ai:claude-live-copy-mirror-hold:v1 pr=" + $pr + " head=" + $h + " -->")))})
           elif ($b | contains("<!-- ai:workflow-heal-non-retryable:v1 ")) then
             {idx: .key, created_at: ($c.created_at // ""), login: ($c.user.login // ""), reason: "non_retryable_head_moved",
              head: (($b | capture("<!-- ai:workflow-heal-non-retryable:v1 [^>]*head=(?<h>[0-9a-f]{40})") // {h: ""}).h)}
@@ -36095,6 +36108,10 @@ release_head_bound_needs_human_latches() {
     hl_latch_head="$(printf '%s' "${hl_latch}" | jq -r '.head')"
     hl_reason="$(printf '%s' "${hl_latch}" | jq -r '.reason')"
     hl_latch_run="$(printf '%s' "${hl_latch}" | jq -r '.run // ""')"
+    # Issue #11344: a `.claude` live-copy latch posted for a review mirror
+    # commit (its comment carries the mirror-hold marker for its own head).
+    hl_latch_mirror="$(printf '%s' "${hl_latch}" | jq -r 'if .mirror == true then "true" else "false" end' 2>/dev/null || echo false)"
+    hl_mirror_release=false
     hl_latch_legacy=false
     hl_run_branch=""
     hl_run_repo=""
@@ -36161,8 +36178,22 @@ release_head_bound_needs_human_latches() {
       continue
     fi
     if [ "${hl_head}" = "${hl_latch_head}" ]; then
-      echo "NEEDS_HUMAN_HEAD_LATCH pr=${hl_pr} outcome=skip reason=head_unchanged latch=${hl_reason} head=${hl_head:0:12}"
-      continue
+      # Issue #11344: a review-mirror latch is released on its own head once
+      # a person released that head (the hold reads clear as
+      # mirror_released_review|mirror_released_command). Every other latch,
+      # and an unreleased mirror latch, stays parked on its head.
+      if [ "${hl_reason}" = "claude_live_copy_premerge_cleared" ] && [ "${hl_latch_mirror}" = "true" ]; then
+        if _hl_claude_live_copy_clear "${hl_pr}" "${hl_head}" \
+          && [[ "${CLAUDE_LIVE_COPY_HOLD_REASON:-}" =~ ^mirror_released_(review|command)$ ]]; then
+          hl_mirror_release=true
+        else
+          echo "NEEDS_HUMAN_HEAD_LATCH pr=${hl_pr} outcome=skip reason=claude_live_copy_mirror_unreleased latch=${hl_reason} head=${hl_head:0:12}"
+          continue
+        fi
+      else
+        echo "NEEDS_HUMAN_HEAD_LATCH pr=${hl_pr} outcome=skip reason=head_unchanged latch=${hl_reason} head=${hl_head:0:12}"
+        continue
+      fi
     fi
     hl_release_marker="<!-- ai:needs-human-auto-release reason=${hl_reason} pr=${hl_pr} head=${hl_head} -->"
     if printf '%s' "${hl_comments}" | jq -e --arg m "${hl_release_marker}" '
@@ -36174,7 +36205,7 @@ release_head_bound_needs_human_latches() {
     fi
     # Issue #10612: a `.claude` live-copy latch also needs the current head
     # clear of drift this PR causes (git only, plus one pulls/<n> read).
-    if [ "${hl_reason}" = "claude_live_copy_premerge_cleared" ] && ! _hl_claude_live_copy_clear "${hl_pr}" "${hl_head}"; then
+    if [ "${hl_reason}" = "claude_live_copy_premerge_cleared" ] && [ "${hl_mirror_release}" != "true" ] && ! _hl_claude_live_copy_clear "${hl_pr}" "${hl_head}"; then
       echo "NEEDS_HUMAN_HEAD_LATCH pr=${hl_pr} outcome=skip reason=${hl_drift_reason} latch=${hl_reason} head=${hl_head:0:12}"
       continue
     fi
@@ -36341,6 +36372,12 @@ release_head_bound_needs_human_latches() {
       esac
     elif [ "${hl_reason}" = "automerge_stall_head_moved" ]; then
       hl_body="_Orchestrator: removed \`ai:needs-human\`. The stuck auto-merge pass set it because required checks kept failing on head \`${hl_latch_head:0:12}\` with auto-merge armed. The PR is now on head \`${hl_head:0:12}\`, so the checks run again on the new head. If they keep failing on this head, the pass flags it again._"
+    elif [ "${hl_reason}" = "claude_live_copy_premerge_cleared" ] && [ "${hl_mirror_release}" = "true" ]; then
+      if [ "${CLAUDE_LIVE_COPY_HOLD_REASON:-}" = "mirror_released_command" ]; then
+        hl_body="_Orchestrator: removed \`ai:needs-human\`. A person released the review-mirror \`.claude\` hold on head \`${hl_head:0:12}\` (\`/release-claude-live\`), so the merge path resumes as usual. A new push needs a new release._"
+      else
+        hl_body="_Orchestrator: removed \`ai:needs-human\`. A person released the review-mirror \`.claude\` hold on head \`${hl_head:0:12}\` (approving review), so the merge path resumes as usual. A new push needs a new release._"
+      fi
     elif [ "${hl_reason}" = "claude_live_copy_premerge_cleared" ]; then
       hl_body="_Orchestrator: removed \`ai:needs-human\`. It was set because head \`${hl_latch_head:0:12}\` changed \`workflow-templates/.claude/\` files and left their \`.claude/\` live copies different. On head \`${hl_head:0:12}\` the live copies match, so the merge path resumes as usual._"
     else

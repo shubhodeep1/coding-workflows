@@ -6165,6 +6165,17 @@ _merge_lease_pr_paths()
 # process. Log: one
 # `CLAUDE_LIVE_COPY_PREMERGE_HOLD pr= head= mode= paths= inherited= outcome= reason=`
 # line on stderr per evaluation.
+# Issue #11344: a PR whose commits carry `AI-Claude-Live-Mirror: .claude/<p>`
+# trailers (review_commit_changes.sh mirrored a template edit to its live
+# copy) is held as reason review_mirror_commit even with no drift and on any
+# branch (CLAUDE_LIVE_COPY_HOLD_MIRROR=true); drift holds keep precedence. A
+# person releases it per head (_claude_live_copy_mirror_release: an approving
+# review on the head, or `/release-claude-live <sha>`), which reads clear as
+# mirror_released_review|mirror_released_command; unreadable release evidence
+# is unknown (mirror_release_unavailable). Such a held head adds one paginated
+# reviews read and one paginated comments read (reused by apply mode) per
+# head per process; apply mode posts the mirror latch
+# (_claude_live_copy_premerge_hold_apply_mirror).
 declare -gA _CLAUDE_LIVE_COPY_HOLD_CACHE=()
 declare -gA _CLAUDE_LIVE_COPY_HOLD_APPLIED=()
 declare -gA _CLAUDE_LIVE_COPY_HOLD_PATHS_CACHE=()
@@ -6353,12 +6364,71 @@ _claude_live_copy_hold_eval()
 			# Held paths the helper left out of its capped list (named only as a count).
 			CLAUDE_LIVE_COPY_HOLD_OMITTED="$(jq -r 'if type == "object" and (.omitted | type) == "number" then .omitted else 0 end' <<< "${ce_json}" 2>/dev/null || echo 0)"
 			[[ "${CLAUDE_LIVE_COPY_HOLD_OMITTED}" =~ ^[0-9]+$ ]] || CLAUDE_LIVE_COPY_HOLD_OMITTED=0
+			# Issue #11344: a review mirror commit (reason review_mirror_commit).
+			CLAUDE_LIVE_COPY_HOLD_MIRROR="false"
+			if [ "${ce_reason}" = "review_mirror_commit" ] && jq -e 'type == "object" and .mirror == true' >/dev/null 2>&1 <<< "${ce_json}"; then
+				CLAUDE_LIVE_COPY_HOLD_MIRROR="true"
+			fi
 			CLAUDE_LIVE_COPY_HOLD_OUTCOME="held"
 			CLAUDE_LIVE_COPY_HOLD_REASON="${ce_reason}"
 			return 1
 			;;
 	esac
 	CLAUDE_LIVE_COPY_HOLD_REASON="helper_unparsed"
+	return 2
+}
+
+# `_claude_live_copy_mirror_release <pr> <head>` (issue #11344): for a head
+# held as review_mirror_commit, decide whether a person released it. One
+# paginated `pulls/<n>/reviews` read (no existing read carries review state)
+# and one paginated `issues/<n>/comments` read (kept in the caller's
+# ch_mirror_comments, so apply mode in the same call does not read it again),
+# then `sync_claude_live_copies.py mirror-release` decides: an APPROVED
+# review on exactly <head>, or a `/release-claude-live <sha>` comment naming
+# <head> (or its 12-character prefix), from a non-bot OWNER/MEMBER/COLLABORATOR
+# `User`; signed, marker-carrying or app-posted comments never count.
+# Released: returns 0, outcome clear, reason mirror_released_review|
+# mirror_released_command. Not released: returns 1 (still held). A failed read
+# or helper: returns 2, outcome unknown, reason mirror_release_unavailable
+# (fail closed). A new head needs a new release.
+_claude_live_copy_mirror_release()
+{
+	local mr_pr="$1" mr_head="$2" mr_repo="${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}"
+	local mr_script mr_reviews="" mr_comments="" mr_dir="" mr_out="" mr_released="" mr_via=""
+	mr_script="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)/sync_claude_live_copies.py"
+	# The two reads are captured before jq (as the apply path does): piped
+	# straight into `jq -s`, a failed read would look like an empty list.
+	if [ -f "${mr_script}" ] && [ ! -L "${mr_script}" ] && grep -q 'mirror-release' "${mr_script}" 2>/dev/null \
+		&& mr_reviews="$(gh_retry gh api --paginate "repos/${mr_repo}/pulls/${mr_pr}/reviews?per_page=100" 2>/dev/null)" \
+		&& mr_reviews="$(jq -s 'add // []' <<< "${mr_reviews}" 2>/dev/null)" \
+		&& jq -e 'type == "array"' >/dev/null 2>&1 <<< "${mr_reviews}" \
+		&& mr_comments="$(gh_retry gh api --paginate "repos/${mr_repo}/issues/${mr_pr}/comments?per_page=100" 2>/dev/null)" \
+		&& mr_comments="$(jq -s 'add // []' <<< "${mr_comments}" 2>/dev/null)" \
+		&& jq -e 'type == "array"' >/dev/null 2>&1 <<< "${mr_comments}" \
+		&& mr_dir="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/claude-live-copy-mirror.XXXXXX" 2>/dev/null)" \
+		&& printf '%s' "${mr_reviews}" > "${mr_dir}/reviews.json" \
+		&& printf '%s' "${mr_comments}" > "${mr_dir}/comments.json" \
+		&& mr_out="$(PYTHONDONTWRITEBYTECODE=1 PYTHONSAFEPATH=1 timeout 120 python3 -I -B "${mr_script}" mirror-release --head "${mr_head}" \
+			--reviews-file "${mr_dir}/reviews.json" --comments-file "${mr_dir}/comments.json" 2>/dev/null)" \
+		&& mr_released="$(jq -r 'if type == "object" and (.released | type) == "boolean" then (.released | tostring) else "" end' <<< "${mr_out}" 2>/dev/null)" \
+		&& [ -n "${mr_released}" ]; then
+		[ -z "${mr_dir}" ] || rm -rf -- "${mr_dir}"
+		ch_mirror_comments="${mr_comments}"
+		if [ "${mr_released}" = "true" ]; then
+			mr_via="$(jq -r '.via // ""' <<< "${mr_out}" 2>/dev/null || true)"
+			case "${mr_via}" in
+				review|command) ;;
+				*) mr_via="review" ;;
+			esac
+			CLAUDE_LIVE_COPY_HOLD_OUTCOME="clear"
+			CLAUDE_LIVE_COPY_HOLD_REASON="mirror_released_${mr_via}"
+			return 0
+		fi
+		return 1
+	fi
+	[ -z "${mr_dir}" ] || rm -rf -- "${mr_dir}"
+	CLAUDE_LIVE_COPY_HOLD_OUTCOME="unknown"
+	CLAUDE_LIVE_COPY_HOLD_REASON="mirror_release_unavailable"
 	return 2
 }
 
@@ -6384,7 +6454,10 @@ _claude_live_copy_premerge_hold_apply()
 	# The read is captured before jq: piped straight into `jq -s`, a failed
 	# read (without pipefail) would look like an empty list and post the
 	# latch comment again.
-	if ! ca_comments="$(gh_retry gh api --paginate "repos/${ca_repo}/issues/${ca_pr}/comments?per_page=100" 2>/dev/null)" \
+	if [ -n "${ch_mirror_comments:-}" ]; then
+		# Issue #11344: read moments ago by the mirror release check.
+		ca_comments="${ch_mirror_comments}"
+	elif ! ca_comments="$(gh_retry gh api --paginate "repos/${ca_repo}/issues/${ca_pr}/comments?per_page=100" 2>/dev/null)" \
 		|| ! ca_comments="$(jq -s 'add // []' <<< "${ca_comments}" 2>/dev/null)" \
 		|| ! jq -e 'type == "array"' >/dev/null 2>&1 <<< "${ca_comments}"; then
 		echo "CLAUDE_LIVE_COPY_PREMERGE_HOLD pr=${ca_pr} head=${ca_head:0:12} mode=apply outcome=apply_skipped reason=comments_unavailable" >&2
@@ -6402,6 +6475,10 @@ _claude_live_copy_premerge_hold_apply()
 		# without the label.
 		ca_outcome="already_applied"
 		ca_reason="latch_present"
+	fi
+	if [ "${CLAUDE_LIVE_COPY_HOLD_MIRROR:-false}" = "true" ]; then
+		_claude_live_copy_premerge_hold_apply_mirror "${ca_pr}" "${ca_head}" "${ca_labels}" "${ca_outcome}" "${ca_reason}"
+		return $?
 	fi
 	while IFS= read -r ca_path; do
 		[ -n "${ca_path}" ] || continue
@@ -6462,11 +6539,79 @@ ${ca_marker}"
 	return 0
 }
 
+# `_claude_live_copy_premerge_hold_apply_mirror <pr> <head> <labels_csv>
+# <outcome> <reason>` (issue #11344): the latch for a head held as
+# review_mirror_commit. Called by _claude_live_copy_premerge_hold_apply after
+# its auto-merge withdrawal and latch-presence check (<outcome> applied or
+# already_applied); same order (comment first, then ai:needs-human, then the
+# keyed operator step `claude-live-copy-pr-<n>`). The comment names the
+# mirrored live copies and how a person releases this head; it carries
+# `<!-- ai:claude-live-copy-mirror-hold:v1 pr=<n> head=<sha> -->` just above
+# the unchanged latch marker (still the last line), which lets the poller's
+# release_head_bound_needs_human_latches release the label on this same head
+# once the hold reads clear (mirror_released_*).
+_claude_live_copy_premerge_hold_apply_mirror()
+{
+	local cm_pr="$1" cm_head="$2" cm_labels="$3" cm_outcome="$4" cm_reason="$5"
+	local cm_repo="${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}" cm_path cm_lines="" cm_count=0 cm_body
+	local cm_lib_dir cm_step_script cm_steps_file cm_release
+	cm_release="an approving review on head \`${cm_head:0:12}\` from a maintainer, or a comment whose first line is \`/release-claude-live ${cm_head:0:12}\`"
+	while IFS= read -r cm_path; do
+		[ -n "${cm_path}" ] || continue
+		cm_lines+="- \`.claude/${cm_path}\` (mirrored from \`workflow-templates/.claude/${cm_path}\`)"$'\n'
+		cm_count=$((cm_count + 1))
+	done <<< "${CLAUDE_LIVE_COPY_HOLD_PATHS}"
+	if [[ "${CLAUDE_LIVE_COPY_HOLD_OMITTED:-0}" =~ ^[1-9][0-9]*$ ]]; then
+		cm_lines+="- and ${CLAUDE_LIVE_COPY_HOLD_OMITTED} more mirrored live copies not listed here (see the \`AI-Claude-Live-Mirror:\` lines in this PR's commit messages)"$'\n'
+	fi
+	if [ "${cm_outcome}" = "applied" ]; then
+	cm_body="**\`.claude\` live copies written by the review loop: merge held for a person**
+
+The review loop mirrored these template edits to their \`.claude/\` live copies on head \`${cm_head:0:12}\` (a byte-for-byte copy of the reviewed template; no model wrote the live file). Live \`.claude/\` hooks and settings run in every session, so a person must approve or release this head before it merges. The merge lease is not granted and \`ai:needs-human\` is set until then:
+
+${cm_lines}
+To release this head: ${cm_release}. A new push needs a new release. Once released, the poller removes \`ai:needs-human\` and the merge path resumes on its own. Repo variable \`REVIEW_CLAUDE_TWIN_MIRROR_ENABLED=false\` stops the review loop from mirroring.
+
+<!-- ai:claude-live-copy-mirror-hold:v1 pr=${cm_pr} head=${cm_head} -->
+<!-- ai:claude-live-copy-premerge-hold:v1 pr=${cm_pr} head=${cm_head} -->"
+	if ! gh_retry gh api "repos/${cm_repo}/issues/${cm_pr}/comments" -f body="${cm_body}" >/dev/null 2>&1; then
+		echo "::warning::CLAUDE_LIVE_COPY_PREMERGE_HOLD pr=${cm_pr} head=${cm_head:0:12} mode=apply outcome=apply_failed reason=comment_failed (the PR stays off the merge lease; the next tick retries)"
+		return 1
+	fi
+	if ! printf ',%s,' "${cm_labels}" | grep -Fq ',ai:needs-human,'; then
+		declare -F ensure_label_exists >/dev/null 2>&1 && { ensure_label_exists "ai:needs-human" "${cm_repo}" >/dev/null 2>&1 || true; }
+		gh_retry gh issue edit "${cm_pr}" --repo "${cm_repo}" --add-label "ai:needs-human" >/dev/null 2>&1 \
+			|| echo "::warning::CLAUDE_LIVE_COPY_PREMERGE_HOLD pr=${cm_pr} outcome=label_failed (the PR stays off the merge lease)"
+	fi
+	fi
+	cm_lib_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)"
+	cm_step_script="${cm_lib_dir}/operator_step_issue.py"
+	if [ -f "${cm_step_script}" ] && [ ! -L "${cm_step_script}" ] && cm_steps_file="$(mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/claude-live-copy-steps.XXXXXX" 2>/dev/null)"; then
+		jq -n --arg pr "${cm_pr}" --arg release "${cm_release}" \
+			'[{title: ("Release the .claude live-copy mirror on PR #" + $pr),
+				instructions: ("Review the `.claude/` live copies the review loop mirrored on PR #" + $pr + ", then release this head: " + $release + ".")}]' \
+			> "${cm_steps_file}" 2>/dev/null
+		if ! PYTHONDONTWRITEBYTECODE=1 timeout 120 python3 "${cm_step_script}" upsert --repo "${cm_repo}" --key "claude-live-copy-pr-${cm_pr}" \
+			--source "PR #${cm_pr}: .claude live copies mirrored by the review loop" --steps-file "${cm_steps_file}" >/dev/null 2>&1; then
+			echo "::warning::CLAUDE_LIVE_COPY_PREMERGE_HOLD pr=${cm_pr} outcome=operator_step_failed (the hold comment on the PR carries the same steps)"
+		fi
+		rm -f -- "${cm_steps_file}"
+	else
+		echo "::warning::CLAUDE_LIVE_COPY_PREMERGE_HOLD pr=${cm_pr} outcome=operator_step_failed reason=steps_unavailable (the hold comment on the PR carries the same steps)"
+	fi
+	echo "CLAUDE_LIVE_COPY_PREMERGE_HOLD pr=${cm_pr} head=${cm_head:0:12} mode=apply paths=${cm_count} outcome=${cm_outcome} reason=${cm_reason} mirror=true" >&2
+	return 0
+}
+
 _claude_live_copy_premerge_hold()
 {
 	local ch_mode="${1:-check}" ch_pr="${2:-}" ch_head="${3:-}" ch_base="${4:-}"
 	local ch_repo="${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}" ch_key ch_paths ch_pull ch_rc=0 ch_count=0
 	local ch_head_ref="" ch_head_repo="" ch_auto_merge="false" ch_labels="" ch_cached
+	# Issue #11344: the comments read for a mirror release, reused by the
+	# apply path in this same call (dynamic scope) instead of a second read.
+	local ch_mirror_comments=""
+	CLAUDE_LIVE_COPY_HOLD_MIRROR="false"
 	CLAUDE_LIVE_COPY_HOLD_OUTCOME=""
 	CLAUDE_LIVE_COPY_HOLD_REASON=""
 	CLAUDE_LIVE_COPY_HOLD_PATHS=""
@@ -6509,6 +6654,7 @@ _claude_live_copy_premerge_hold()
 		CLAUDE_LIVE_COPY_HOLD_PATHS="$(jq -r '.paths' <<< "${ch_cached}")"
 		CLAUDE_LIVE_COPY_HOLD_INHERITED="$(jq -r '.inherited' <<< "${ch_cached}")"
 		CLAUDE_LIVE_COPY_HOLD_OMITTED="$(jq -r '.omitted // "0"' <<< "${ch_cached}")"
+		CLAUDE_LIVE_COPY_HOLD_MIRROR="$(jq -r '.mirror // "false"' <<< "${ch_cached}")"
 		ch_auto_merge="$(jq -r '.auto_merge' <<< "${ch_cached}")"
 		ch_labels="$(jq -r '.labels' <<< "${ch_cached}")"
 	else
@@ -6558,12 +6704,16 @@ _claude_live_copy_premerge_hold()
 				"$(jq -r '.user_login' <<< "${ch_pull}")" "$(jq -r '.user_type' <<< "${ch_pull}")" "$(jq -r '.author_association' <<< "${ch_pull}")" \
 				"$(jq -r '.title' <<< "${ch_pull}")" || ch_rc=$?
 			[ "${ch_rc}" -eq 2 ] && CLAUDE_LIVE_COPY_HOLD_OUTCOME="unknown"
+			if [ "${ch_rc}" -eq 1 ] && [ "${CLAUDE_LIVE_COPY_HOLD_MIRROR}" = "true" ]; then
+				ch_rc=0
+				_claude_live_copy_mirror_release "${ch_pr}" "${ch_head}" || ch_rc=$?
+			fi
 		fi
 		_CLAUDE_LIVE_COPY_HOLD_CACHE[${ch_key}]="$(jq -cn --arg rc "${ch_rc}" --arg outcome "${CLAUDE_LIVE_COPY_HOLD_OUTCOME}" \
 			--arg reason "${CLAUDE_LIVE_COPY_HOLD_REASON}" --arg paths "${CLAUDE_LIVE_COPY_HOLD_PATHS}" \
 			--arg inherited "${CLAUDE_LIVE_COPY_HOLD_INHERITED}" --arg auto_merge "${ch_auto_merge}" --arg labels "${ch_labels}" \
-			--arg omitted "${CLAUDE_LIVE_COPY_HOLD_OMITTED}" \
-			'{rc: $rc, outcome: $outcome, reason: $reason, paths: $paths, inherited: $inherited, auto_merge: $auto_merge, labels: $labels, omitted: $omitted}')"
+			--arg omitted "${CLAUDE_LIVE_COPY_HOLD_OMITTED}" --arg mirror "${CLAUDE_LIVE_COPY_HOLD_MIRROR}" \
+			'{rc: $rc, outcome: $outcome, reason: $reason, paths: $paths, inherited: $inherited, auto_merge: $auto_merge, labels: $labels, omitted: $omitted, mirror: $mirror}')"
 	fi
 	[ -n "${CLAUDE_LIVE_COPY_HOLD_PATHS}" ] && ch_count="$(printf '%s\n' "${CLAUDE_LIVE_COPY_HOLD_PATHS}" | grep -c .)"
 	# paths= counts every held path, including those left out of the list.

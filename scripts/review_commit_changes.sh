@@ -166,14 +166,98 @@ rm -f "${COMMITTED_FILES_FILE}"
 # review_editor_sandbox_path_excluded marker. A missing helper, base or any
 # helper error pushes as before. REVIEW_CLAUDE_TWIN_PARITY_GUARD_ENABLED=false
 # (default true) restores today's behaviour.
+#
+# Issue #11344: with REVIEW_CLAUDE_TWIN_MIRROR_ENABLED (default true) the
+# guard mirrors each listed template edit byte-for-byte (exec bit included)
+# to its live twin `.claude/<rel>` and stages both, instead of withholding
+# it. A deterministic copy, not the model, writes the live file. It mirrors
+# only where the `.claude` live-copy pre-merge hold covers this repository
+# (CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED on, GITHUB_REPOSITORY matching
+# CLAUDE_LIVE_COPY_PREMERGE_HOLD_REPOSITORY, MERGE_LEASE_ENABLED on), so a
+# person still releases every mirrored live change: the commit carries one
+# `AI-Claude-Live-Mirror: .claude/<rel>` trailer per mirrored path and the
+# hold (sync_claude_live_copies.py premerge-hold) holds the PR on it.
+# Otherwise (reason mirror_hold_unavailable), for a path outside
+# ^[A-Za-z0-9._/-]{1,200}$ or with `..` (mirror_path_unsupported), a
+# deleted, symlinked or non-regular template or live copy, a symlinked
+# parent, or any copy/stage/verify error (mirror_failed, live copy restored)
+# the edit is withheld as before. Mirrored live paths are listed in
+# ${RUNTIME_DIR}/review_claude_twin_mirrored.txt; while mirroring is active
+# the staged write-guard check admits exactly those `.claude/` paths
+# (WRITE_GUARD_REVIEW_CLAUDE_LIVE_ALLOW_FILE).
 REVIEW_CLAUDE_TWIN_WITHHELD_COUNT=0
+REVIEW_CLAUDE_TWIN_MIRRORED_COUNT=0
 review_twin_withheld_file="${RUNTIME_DIR:-${TMPDIR:-/tmp}}/review_claude_twin_withheld.txt"
+review_twin_mirrored_file="${RUNTIME_DIR:-${TMPDIR:-/tmp}}/review_claude_twin_mirrored.txt"
+review_twin_live_allow_file=""
 review_twin_pr="${PR_NUMBER:-}"
 [[ "${review_twin_pr}" =~ ^[0-9]+$ ]] || review_twin_pr="unknown"
 review_twin_outcome="skipped"
 review_twin_reason="none"
-rm -f -- "${review_twin_withheld_file}" 2>/dev/null || true
+rm -f -- "${review_twin_withheld_file}" "${review_twin_mirrored_file}" 2>/dev/null || true
 review_twin_switch="${REVIEW_CLAUDE_TWIN_PARITY_GUARD_ENABLED:-true}"
+review_twin_flag_off()
+{
+  case "$(printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')" in
+    false|0|no|off) return 0 ;;
+  esac
+  return 1
+}
+review_twin_mirror_switch="${REVIEW_CLAUDE_TWIN_MIRROR_ENABLED:-true}"
+review_twin_mirror_active="false"
+if ! review_twin_flag_off "${review_twin_mirror_switch}"; then
+  review_twin_mirror_active="unavailable"
+  review_twin_hold_repo="${CLAUDE_LIVE_COPY_PREMERGE_HOLD_REPOSITORY:-shubhodeep1/coding-workflows}"
+  if ! review_twin_flag_off "${CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED:-true}" \
+    && ! review_twin_flag_off "${MERGE_LEASE_ENABLED:-true}" \
+    && [ -n "${GITHUB_REPOSITORY:-}" ] \
+    && { [ "${review_twin_hold_repo}" = "*" ] || [ "${review_twin_hold_repo,,}" = "${GITHUB_REPOSITORY,,}" ]; }; then
+    review_twin_mirror_active="true"
+  fi
+fi
+# `review_twin_mirror_one <template path>`: 0 when the template was copied to
+# its live twin and both are staged with identical bytes and exec bit; 1
+# otherwise (nothing mirrored; a live copy written before a failure is
+# restored to HEAD, and a failed restore counts in review_twin_restore_failed).
+review_twin_mirror_one()
+{
+  local mirror_template="$1" mirror_rel mirror_live mirror_dir mirror_part mirror_tmp=""
+  mirror_rel="${mirror_template#workflow-templates/.claude/}"
+  mirror_live=".claude/${mirror_rel}"
+  if ! [[ "${mirror_rel}" =~ ^[A-Za-z0-9._/-]{1,200}$ ]] || [[ "${mirror_rel}" == *..* ]]; then
+    review_twin_reason="mirror_path_unsupported"
+    return 1
+  fi
+  if [ ! -f "${mirror_template}" ] || [ -L "${mirror_template}" ] || [ ! -f "${mirror_live}" ] || [ -L "${mirror_live}" ]; then
+    review_twin_reason="mirror_path_unsupported"
+    return 1
+  fi
+  mirror_dir="$(dirname -- "${mirror_live}")"
+  mirror_part="${mirror_dir}"
+  while [ -n "${mirror_part}" ] && [ "${mirror_part}" != "." ] && [ "${mirror_part}" != "/" ]; do
+    if [ -L "${mirror_part}" ] || [ ! -d "${mirror_part}" ]; then
+      review_twin_reason="mirror_path_unsupported"
+      return 1
+    fi
+    mirror_part="$(dirname -- "${mirror_part}")"
+  done
+  if mirror_tmp="$(mktemp "${mirror_dir}/.review-twin-mirror.XXXXXX" 2>/dev/null)" \
+    && cat -- "${mirror_template}" > "${mirror_tmp}" \
+    && if [ -x "${mirror_template}" ]; then chmod 0755 -- "${mirror_tmp}"; else chmod 0644 -- "${mirror_tmp}"; fi \
+    && mv -f -- "${mirror_tmp}" "${mirror_live}" \
+    && GIT_LITERAL_PATHSPECS=1 git add -- "${mirror_template}" "${mirror_live}" >/dev/null 2>&1 \
+    && cmp -s -- "${mirror_template}" "${mirror_live}" \
+    && { { [ -x "${mirror_template}" ] && [ -x "${mirror_live}" ]; } || { [ ! -x "${mirror_template}" ] && [ ! -x "${mirror_live}" ]; }; }; then
+    return 0
+  fi
+  [ -z "${mirror_tmp}" ] || rm -f -- "${mirror_tmp}" 2>/dev/null || true
+  review_twin_reason="mirror_failed"
+  if ! GIT_LITERAL_PATHSPECS=1 git restore --source=HEAD --staged --worktree -- "${mirror_live}" >/dev/null 2>&1; then
+    review_twin_restore_failed=$((${review_twin_restore_failed:-0} + 1))
+    echo "REVIEW_CLAUDE_TWIN_PARITY phase=commit pr=${review_twin_pr} outcome=restore_failed path=${mirror_live}"
+  fi
+  return 1
+}
 if [ "${review_twin_switch,,}" = "false" ]; then
   review_twin_reason="switch_off"
 else
@@ -233,6 +317,16 @@ else
           echo "REVIEW_CLAUDE_TWIN_PARITY phase=commit pr=${review_twin_pr} outcome=invalid_path path=$(printf '%q' "${review_twin_path}")"
           continue
         fi
+        if [ "${review_twin_mirror_active}" = "true" ]; then
+          if review_twin_mirror_one "${review_twin_path}"; then
+            printf '%s\n' ".claude/${review_twin_path#workflow-templates/.claude/}" >> "${review_twin_mirrored_file}"
+            REVIEW_CLAUDE_TWIN_MIRRORED_COUNT=$((REVIEW_CLAUDE_TWIN_MIRRORED_COUNT + 1))
+            echo "REVIEW_CLAUDE_TWIN_PARITY phase=commit pr=${review_twin_pr} outcome=mirrored_path path=.claude/${review_twin_path#workflow-templates/.claude/}"
+            continue
+          fi
+        elif [ "${review_twin_mirror_active}" = "unavailable" ]; then
+          review_twin_reason="mirror_hold_unavailable"
+        fi
         if GIT_LITERAL_PATHSPECS=1 git restore --source=HEAD --staged --worktree -- "${review_twin_path}" >/dev/null 2>&1; then
           printf '%s\n' "${review_twin_path}" >> "${review_twin_withheld_file}"
           REVIEW_CLAUDE_TWIN_WITHHELD_COUNT=$((REVIEW_CLAUDE_TWIN_WITHHELD_COUNT + 1))
@@ -247,6 +341,8 @@ else
         review_twin_outcome="withheld"
       elif [ "${review_twin_reason}" != "none" ]; then
         review_twin_outcome="error"
+      elif [ "${REVIEW_CLAUDE_TWIN_MIRRORED_COUNT}" -gt 0 ]; then
+        review_twin_outcome="mirrored"
       fi
     else
       review_twin_outcome="error"
@@ -255,8 +351,21 @@ else
     [ -z "${review_twin_out_file}" ] || rm -f "${review_twin_out_file}"
   fi
 fi
-echo "REVIEW_CLAUDE_TWIN_PARITY phase=commit pr=${review_twin_pr} outcome=${review_twin_outcome} withheld=${REVIEW_CLAUDE_TWIN_WITHHELD_COUNT} reason=${review_twin_reason}"
+echo "REVIEW_CLAUDE_TWIN_PARITY phase=commit pr=${review_twin_pr} outcome=${review_twin_outcome} withheld=${REVIEW_CLAUDE_TWIN_WITHHELD_COUNT} mirrored=${REVIEW_CLAUDE_TWIN_MIRRORED_COUNT} reason=${review_twin_reason}"
 echo "REVIEW_CLAUDE_TWIN_WITHHELD_COUNT=${REVIEW_CLAUDE_TWIN_WITHHELD_COUNT}" >> "$GITHUB_ENV"
+echo "REVIEW_CLAUDE_TWIN_MIRRORED_COUNT=${REVIEW_CLAUDE_TWIN_MIRRORED_COUNT}" >> "$GITHUB_ENV"
+# Issue #11344: only where mirroring is active, the staged write-guard check
+# below admits no `.claude/` path but the mirrored ones (an empty list admits
+# none). Elsewhere the write guard behaves as before.
+if [ "${review_twin_mirror_active}" = "true" ]; then
+  if [ -f "${review_twin_mirrored_file}" ] || : > "${review_twin_mirrored_file}" 2>/dev/null; then
+    review_twin_live_allow_file="${review_twin_mirrored_file}"
+  else
+    # Unwritable runtime dir: a path the guard cannot read blocks every
+    # `.claude/` path (fail closed).
+    review_twin_live_allow_file="${review_twin_mirrored_file}.unavailable"
+  fi
+fi
 # The helper decided these edits must not be pushed, but they could not be
 # restored: fail closed rather than stage and push the drift (git restore of a
 # path present at HEAD should never fail, so this is not a fail-open case).
@@ -590,6 +699,14 @@ if [ "${IS_WORKFLOW_SOURCE_REPO:-false}" = "true" ]; then
     git diff --name-only HEAD >> "${CODEX_TOUCHED_FILE}" || true
     git ls-files --others --exclude-standard >> "${CODEX_TOUCHED_FILE}" || true
   fi
+  # Issue #11344: the mirror wrote these live copies (and their templates),
+  # so they are editor output even when the snapshot diff missed them.
+  if [ "${REVIEW_CLAUDE_TWIN_MIRRORED_COUNT:-0}" -gt 0 ] && [ -f "${review_twin_mirrored_file}" ]; then
+    while IFS= read -r review_twin_touched_live; do
+      [ -n "${review_twin_touched_live}" ] || continue
+      printf '%s\n' "${review_twin_touched_live}" "workflow-templates/${review_twin_touched_live}" >> "${CODEX_TOUCHED_FILE}"
+    done < "${review_twin_mirrored_file}"
+  fi
   sort -u -o "${CODEX_TOUCHED_FILE}" "${CODEX_TOUCHED_FILE}"
   touched_count="$(wc -l < "${CODEX_TOUCHED_FILE}" | tr -d '[:space:]')"
   echo "Editor-touched files (${touched_count}):"
@@ -675,10 +792,14 @@ fi
 
 REVIEW_WRITE_GUARD_STAGED_FILE="$(mktemp "${TMPDIR:-/tmp}/review-write-guard-staged.XXXXXX")"
 printf '%s\n' "${STAGED_FILES}" | sed '/^$/d' > "${REVIEW_WRITE_GUARD_STAGED_FILE}"
+# Issue #11344: write_guard_check reads this shell variable (empty = no
+# `.claude/` restriction, today's behaviour).
+WRITE_GUARD_REVIEW_CLAUDE_LIVE_ALLOW_FILE="${review_twin_live_allow_file}"
 if ! write_guard_check review_editor "${REVIEW_WRITE_GUARD_STAGED_FILE}"; then
   rm -f "${REVIEW_WRITE_GUARD_STAGED_FILE}"
   exit 1
 fi
+WRITE_GUARD_REVIEW_CLAUDE_LIVE_ALLOW_FILE=""
 rm -f "${REVIEW_WRITE_GUARD_STAGED_FILE}"
 
 if git diff --cached --quiet; then
@@ -823,8 +944,25 @@ PY
   fi
   rm -f "${OVERLAP_REPORT_FILE}" "${OVERLAP_VALIDATION_STDERR_FILE}"
 
-  git commit -m "[ai-autofix] apply PR fixes"
-  if [ "${REVIEW_CLAUDE_TWIN_WITHHELD_COUNT:-0}" -gt 0 ]; then
+  # Issue #11344: one `AI-Claude-Live-Mirror: .claude/<rel>` trailer per
+  # mirrored live copy staged in this commit; the `.claude` live-copy
+  # pre-merge hold reads them and waits for a person to release the head.
+  review_twin_trailers=""
+  if [ "${REVIEW_CLAUDE_TWIN_MIRRORED_COUNT:-0}" -gt 0 ] && [ -f "${review_twin_mirrored_file}" ]; then
+    review_twin_staged_now="$(git diff --cached --name-only 2>/dev/null || true)"
+    while IFS= read -r review_twin_trailer_path; do
+      [ -n "${review_twin_trailer_path}" ] || continue
+      if grep -Fxq -- "${review_twin_trailer_path}" <<< "${review_twin_staged_now}"; then
+        review_twin_trailers+="AI-Claude-Live-Mirror: ${review_twin_trailer_path}"$'\n'
+      fi
+    done < "${review_twin_mirrored_file}"
+  fi
+  if [ -n "${review_twin_trailers}" ]; then
+    git commit -m "[ai-autofix] apply PR fixes" -m "${review_twin_trailers%$'\n'}"
+  else
+    git commit -m "[ai-autofix] apply PR fixes"
+  fi
+  if [ "${REVIEW_CLAUDE_TWIN_WITHHELD_COUNT:-0}" -gt 0 ] || [ "${REVIEW_CLAUDE_TWIN_MIRRORED_COUNT:-0}" -gt 0 ]; then
     # Issue #10386: the post-summary marker names the head this push lands.
     echo "REVIEW_CLAUDE_TWIN_COMMITTED_HEAD=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
   fi
