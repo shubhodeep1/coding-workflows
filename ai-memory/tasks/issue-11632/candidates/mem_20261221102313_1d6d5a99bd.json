@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: C\n\nRATIONALE:\nQ1: This issue can't change `scripts/review_sandbox/Dockerfile`. Its scope marker (`<!-- ai:workflow-heal-scope:v1 paths=... -->`) allows only `.github/workflows/internal-review.yml`, `.github/workflows/review_autofix.yml`, `scripts/label_helpers.sh`, `scripts/review_conflict_resolve.sh`, `tests/**` and `changelog.d/*.md`. The scope can't be widened: `scripts/implement_heal_preflight.sh` refuses with `out_of_heal_scope` or `edited`, and `workflow_failure_heal.py` refuses with `marker_changed` when the marker is edited. The heal plan gate (`run_heal_plan_scope_gate` in `scripts/files_touched_scope_guard.py`, around line 2182) approves only paths inside the marker. Options A and B both end in \"close and refile\", and the pipeline can't refile: it doesn't file issues, and the not-planned helper only closes. Picking A or B would drop the jinja2 fix entirely. Option C delivers the part that is in scope. Its \"file a separate issue\" step is replaced with the pipeline's own `## Deferred scope` mechanism (`scripts/partial_delivery.py`, issue #7657). With that, the PR opens with `Refs` instead of `Closes`, the issue stays open after merge, the Dockerfile item is posted back to the issue, and clarify restarts. The Dockerfile change is therefore recorded by the pipeline and not lost.\n\nEXECUTION PLAN (required for any non-letter decision):\nQ1:\n  strategy: reframe\n  inputs:\n    - scripts/review_conflict_resolve.sh lines 4165-4176 (the reject branch; retry-vs-park test at 4167-4168; `_cg_prior_count` is already cleaned to an integer at line 4112)\n    - tests/test_review_conflict_resolve_provenance_park.py (existing cases `test_combined_head_with_unverified_gate_fails_retryably_without_park` at line 209 and `test_second_unverified_gate_on_the_same_head_parks` at line 224)\n    - scripts/partial_delivery.py (the `## Deferred scope` contract and the `HEAL_COUNTERFACTUAL: PARTIAL` rule: each job that would still fail must appear in a Deferred-scope bullet)\n    - scripts/review_sandbox/Dockerfile line 8 and tests/test_prepush_affected_tests.py lines 2247-2258 (referenced only in Deferred scope, not edited)\n  steps:\n    - In scripts/review_conflict_resolve.sh, right after the `::error::Conflict resolver combined resolution was not accepted` line (4166) and before the branch at 4167, print one line only when `_cg_reason` is `prepush_unverified`: `RESOLVER_PROVENANCE_COMBINED_PRIOR reason=<value> count=<value>`.\n    - The `reason` value is `GATE_FINGERPRINT_CAP_REASON` if it matches `^[a-z][a-z0-9_]{0,80}$`, otherwise `none`. The `count` value is `_cg_prior_count`, which is already an integer. Don't change any decision, exit class or env write.\n    - Add parametrized cases to tests/test_review_conflict_resolve_provenance_park.py, reusing the harness of the existing cases at lines 209 and 224:\n      - the line appears with `reason=none count=0` on the retryable path;\n      - the line appears with `reason=conflict_resolver_combined_unverified count=1` on the park path;\n      - a malformed `GATE_FINGERPRINT_CAP_REASON` (for example containing a space or `;`) is logged as `reason=none`.\n    - Record in the PR that these tests fail on the reported workflow source and pass with the change. Name them as the plan's `REPRODUCIBLE:` / regression test ids.\n    - Register the new log prefix in a fragment `agents.d/<this issue number>-resolver-combined-prior-log.md` under `<!-- agents: section=\"Stable log prefixes (contractual)\" -->`, with the bullet plus the `LOG_PREFIX.name=RESOLVER_PROVENANCE_COMBINED_PRIOR` line. Add a `changelog.d/*.md` entry.\n    - The plan must have a `## Deferred scope` section with one bullet for the main-cause fix: add `python3-jinja2` to the apt-get line in `scripts/review_sandbox/Dockerfile`, optionally also to the implement-gate package list in `scripts/codex_isolated_exec.sh` (around lines 295-299), and change the `scripts/review_sandbox/Dockerfile` entry of `test_gate_images_install_python_test_deps` (tests/test_prepush_affected_tests.py:2247-2251) to `(\"python3-yaml\", \"python3-jsonschema\", \"python3-jinja2\")`. The bullet states that these files are outside this issue's heal scope and that the `review / codex-agent` job on PR #11582 stays `unverified` until they land.\n    - End the plan with a `## Counterfactual check` that has `HEAL_COUNTERFACTUAL: PARTIAL` naming `review / codex-agent`, which is covered by the Deferred-scope bullet.\n    - Add no steps that post comments, file issues, close issues, or act on PR #11582.\n    - Don't edit tests/test_prepush_affected_tests.py in this PR. Pinning `python3-jinja2` there without the Dockerfile change would fail CI.\n  replaces_acceptance_criterion: The fix must remove the cause, with a regression test that fails on the reported head and passes with the fix (here, for the jinja2 `names_unreadable` \u2192 `unverified` cause).\n  equivalence_argument: This doesn't fully satisfy that criterion. It meets it as far as this issue's immutable scope allows. The in-scope part (logging which input chose retry over park) gets a regression test that really does fail before the change and pass after it. The out-of-scope cause is carried through `## Deferred scope`, so the issue stays open after merge, the jinja2 item is posted back, and clarify restarts. If the gate fails again before that lands, the heal lineage (generation 2 of 3) records it and escalates to a human at the cap. The `pass` requirement for combined resolutions and the park logic stay exactly as they are, so no check is weakened.\n  reversibility: The new line is log-only and touches no decision path, so it can be reverted in one small commit. If a human prefers a single regular issue for the jinja2 fix (option A), they can file it and drop the Deferred-scope bullet. Nothing in this PR has to be undone.",
+  "fingerprint": "26608fbbdbe9010df28dc162b8887af9e2fc722e141247d66d38a2ce1a98586c",
+  "lineage": {
+    "issue_number": 11632,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "50777900643",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50777900643",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11632"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261221102313_1d6d5a99bd",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11632,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "50777900643"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #11632",
+  "timestamps": {
+    "created_at": "2026-12-21T10:23:13Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
