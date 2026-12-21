@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- (CI check-run \"lint\", runs 50693890982/job/156440983252 and 50703862634/job/156473182832; not mapped to a repository file):N/A | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: Both lint check-runs failed with \"##[error]CI jobs that did not succeed: tests-hooks-and-orchestrator, tests-heal-plan-and-validation, orchestrate-poll, tests-system-python\" because those four jobs ended `cancelled`: a newer CI run on the same head SHA f1747a0e replaced them.\n  WHY: No code defect causes this, and .github/workflows/ci.yml is not in the PR. Merge stays blocked until replacement run 50708633323 finishes with those four jobs passing, so the editor should check that run and not edit code. Both reviewers rated it SEVERITY: NIT, which has no matching level in this format, so it is mapped to low. anthropic_claude-sonnet-5_5 described the same cancellation in an unstructured \"CI note\" without a severity.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- (CI check-run \"lint\", runs 50693890982/job/156440983252 and 50703862634/job/156473182832; not mapped to a repository file) | log_tail \"##[error]CI jobs that did not succeed: tests-hooks-and-orchestrator, tests-heal-plan-and-validation, orchestrate-poll, tests-system-python\" | severity=NIT | confidence=4\n  PROBLEM: Both lint failures come from the final gate step. The four jobs it waits on ended \"cancelled\" because a newer CI run on the same head SHA f1747a0e took over. Neither log tail shows a failing test or file:line, .github/workflows/ci.yml is not in the PR, and the lint job of replacement run 50708633323 was still queued.\n  WHY: No code defect causes this. Merge is blocked until a CI run on this head passes those four jobs, so the editor should check run 50708633323 and not edit code.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- CI note (not a structured finding, no severity or confidence): lint check-runs 50703862634 and 50693890982 report that tests-hooks-and-orchestrator, tests-heal-plan-and-validation, orchestrate-poll and tests-system-python ended `cancelled`, superseded by a newer CI run on the same head. `ci.yml` is not in the PR's changed files, so the failure maps to no diff hunk. Run 50708633323 is still queued.\n  All other categories and TASK COMPLETENESS / INTENT GAPS: NONE. HARDENING_RISK_SCORE: 0.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- (CI check-runs, not a diff hunk \u2014 failed[0]/failed[1] `lint`, runs 50693890982/job/156440983252 and 50703862634/job/156473182832) | none in the diff; `.github/workflows/ci.yml` is not among pr_changed_files.txt | severity=NIT | confidence=4\n  PROBLEM: Both lint runs failed with \"CI jobs that did not succeed: tests-hooks-and-orchestrator, tests-heal-plan-and-validation, orchestrate-poll, tests-system-python\". All four prerequisites were `cancelled`, superseded by a newer CI run on head SHA f1747a0e63c8f8b48e6029846599444befb5f674; successor run 50708633323 was still in flight.\n  WHY: The cancellation came from run supersession, not from the PR. Every prerequisite job that actually ran succeeded, so this needs CI confirmation only, with no code edit.\n- HARDENING_SUGGESTION (not a defect): scripts/security_dependency.py | line 84 vs line 92 | CRLF is normalised only for the gate decision. `SECURITY_DEPENDENCY_RE.findall(body)` uses the raw body, so in a claimed follow-up an exact line ending in CRLF reports \"invalid or repeated security dependency\". Behaviour matches the base branch. Suggested fix: reuse the normalised body for `findall` at line 92 (estimated 1 line changed). HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "e3e5f714e7035bef83ca0f95aa2f32d688be9389f0ffd8e4828288e8ab5f4b5c",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11613,
+    "run_id": "50715097643",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50715097643",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261221031210_696d9b8972",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11613,
+    "run_id": "50715097643"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-21T03:12:10Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
