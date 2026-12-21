@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.85,
+  "details": "Merged PRs consistently add a changelog.d entry, and an agents.d fragment for behavior or log-prefix changes. This matches the \u00a725 rule that avoids concurrent-PR conflicts on agents.md. Plans should list these fragment paths in the files likely to change.",
+  "fingerprint": "52e3587a39eb401b7487710bbfda67dde57f90104b00731f979bf9861fb712a4",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "50882428519",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50882428519",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11511",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11530",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11559",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11560",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11629",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11529",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11535",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11561",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11565",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11631"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261221194521_039e69b2d3",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Every change in coding-workflows ships with a fragment: changelog.d/<issue>-<slug>.md, plus agents.d/<issue>-<slug>.md when it adds contractual behavior. Never edit agents.md directly.",
+  "timestamps": {
+    "created_at": "2026-12-21T19:45:21Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
