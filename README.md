@@ -6071,7 +6071,7 @@ stay GitHub-hosted.
 - **Droplet profile.** CI droplets run the `ci` boot profile. It checks parity
   with hosted `ubuntu-26.04` (Python 3.14, Docker, Node, the baked Node 22 in
   the tool cache, a UTF-8 locale, an open-file limit of at least 65536, at
-  least 15000 MB of memory and 12000 MB available) and fails the boot on a
+  least 7500 MB of memory and 6000 MB available) and fails the boot on a
   mismatch. A snapshot baked before Node 22 was added fails it until re-baked.
 - **Boot failures (issue #11568).** A CI droplet's boot outcome never feeds
   the consumer circuit breaker, so a CI-only image gap cannot stop consumer
@@ -6085,6 +6085,9 @@ stay GitHub-hosted.
   CI boot success resumes admission (`ci_boot_resumed`).
 - **Permissions.** The GitHub App needs "Pull requests: read" on
   coding-workflows. Without it, every CI run falls back to hosted runners.
+  It also needs "Variables: read and write" there for the overflow variable
+  (`RUNNER_SCALER_CI_OVERFLOW_VARIABLE`); without it every full scan logs
+  `ci_overflow_variable_failed` and the variable is never switched.
 - **Rollback.** Unset `CI_SELF_HOSTED_ENABLED`, and new runs go hosted at once.
   Runs already queued on `do-runner-ci-*` are rerouted by the scaler or the
   backstop. Unset `RUNNER_SCALER_CI_REPO` to stop serving the label.
@@ -6116,6 +6119,7 @@ stay GitHub-hosted.
 | `RUNNER_SCALER_CI_MAX_DROPLETS` | `90` | CI droplets at once, inside `RUNNER_SCALER_MAX_DROPLETS` (0–500). 90 lets two full final-CI runs run together; a run that does not fit at admission is rerouted (`reason=ci_cap`). |
 | `RUNNER_SCALER_CI_DROPLET_SIZE` | `s-8vcpu-16gb` | Droplet size slug for CI droplets (owner decision Q153 A). |
 | `RUNNER_SCALER_CI_QUEUE_FALLBACK_MINUTES` | `8` | A job of an admitted CI run queued this long with no droplet booting for its run reroutes the run to GitHub-hosted runners (1–120). |
+| `RUNNER_SCALER_CI_OVERFLOW_VARIABLE` | `CW_DO_OVERFLOW` | With `RUNNER_SCALER_CI_REPO` set, the coding-workflows Actions variable the scaler sets to `true` once its oldest non-matrix GitHub-hosted job has waited 15 min, and back to `false` below 5 min (`outcome=ci_overflow`; created if missing). Needs the App's "Variables: read and write". `off` stops every read and write. |
 | `RUNNER_SCALER_CI_BOOT_FAILURE_LIMIT` | `2` | CI droplet boot failures in a row that pause CI admission (1–100; issue #11568). CI boot failures never feed the consumer circuit breaker. |
 | `RUNNER_SCALER_CI_BOOT_PAUSE_MINUTES` | `30` | How long CI admission stays paused after the limit: new CI runs are rerouted to GitHub-hosted runners (`reason=ci_boot_failing`), then one run is admitted as a trial (1–1440; issue #11568). |
 | `RUNNER_SCALER_PUBLIC_URL` | `APP_URL` (`${APP_URL}` in `app.yaml`) | The service's own `https://` origin; droplets post boot reports to `<this>/boot-report`. Only an `https://` origin is accepted: any other value logs `outcome=config_invalid` and, like an empty value or an unset webhook secret, turns boot reports off. |
