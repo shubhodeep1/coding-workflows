@@ -92,6 +92,8 @@ class Config:
 	ci_repo: str = ""
 	ci_max_droplets: int = 90
 	ci_droplet_size: str = "s-8vcpu-16gb"
+	# The size of a CI job's `do-runner-ci-<run id>-4gb` droplet.
+	ci_small_droplet_size: str = "s-2vcpu-4gb"
 	ci_queue_fallback_minutes: int = 8
 	# The CI repository's Actions variable the scaler keeps "true" while its
 	# GitHub-hosted runners are backed up (internal workflows' overflow to
@@ -297,6 +299,7 @@ def from_env(env: Mapping[str, str], log: LogFn = default_log) -> Config:
 		ci_repo=_ci_repo(env, log),
 		ci_max_droplets=_int(env, "RUNNER_SCALER_CI_MAX_DROPLETS", defaults.ci_max_droplets, 0, 500, log),
 		ci_droplet_size=_str(env, "RUNNER_SCALER_CI_DROPLET_SIZE", defaults.ci_droplet_size, SLUG_RE, log),
+		ci_small_droplet_size=_str(env, "RUNNER_SCALER_CI_SMALL_DROPLET_SIZE", defaults.ci_small_droplet_size, SLUG_RE, log),
 		ci_overflow_variable=("" if env.get("RUNNER_SCALER_CI_OVERFLOW_VARIABLE", "").strip().lower() == "off" else _str(env, "RUNNER_SCALER_CI_OVERFLOW_VARIABLE", defaults.ci_overflow_variable, re.compile(r"^[A-Z][A-Z0-9_]{0,99}$"), log)),
 		ci_queue_fallback_minutes=_int(env, "RUNNER_SCALER_CI_QUEUE_FALLBACK_MINUTES", defaults.ci_queue_fallback_minutes, 1, 120, log),
 		rerun_enabled=_bool(env, "RUNNER_SCALER_RERUN_ENABLED", defaults.rerun_enabled, log),

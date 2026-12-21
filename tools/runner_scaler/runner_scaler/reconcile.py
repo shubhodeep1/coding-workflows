@@ -130,11 +130,15 @@ RUN_JOBS_PAGE_SIZE = 100
 MIN_HEALTH_WINDOW_SECONDS = 900
 # Self-hosted final CI of coding-workflows (issue #11421).
 PROFILE_PLACEHOLDER = "__RUNNER_PROFILE__"
-PROFILES = ("consumer", "ci")
+PROFILES = ("consumer", "ci", "ci-4gb")
 CI_LABEL_PREFIX = "do-runner-ci-"
-CI_LABEL_RE = re.compile(r"^do-runner-ci-([1-9][0-9]{0,19})$")
+# A CI job asks for `do-runner-ci-<run id>`, or `do-runner-ci-<run id>-4gb`
+# for a job measured to fit a 4 GB droplet (RUNNER_SCALER_CI_SMALL_DROPLET_SIZE,
+# boot profile ci-4gb). The droplet name carries the size key the same way.
+CI_SMALL_SIZE_KEY = "4gb"
+CI_LABEL_RE = re.compile(r"^do-runner-ci-([1-9][0-9]{0,19})(?:-(4gb))?$")
 CI_DROPLET_PREFIX = "do-runner-ci-"
-CI_DROPLET_RE = re.compile(r"^do-runner-ci-([1-9][0-9]{0,19})-[0-9a-f]{1,32}$")
+CI_DROPLET_RE = re.compile(r"^do-runner-ci-([1-9][0-9]{0,19})-(?:(4gb)-)?[0-9a-f]{1,32}$")
 CI_WORKFLOW_PATH = ".github/workflows/ci.yml"
 CI_WORKFLOW_FILE = "ci.yml"
 CI_RUN_TITLE_RE = re.compile(r"^CI \[pr:([1-9][0-9]{0,9})\]( \[delta\]| \[sync-quick\])?$")
@@ -220,6 +224,14 @@ def ci_label_run(labels: Any) -> int | None:
 	return int(match.group(1)) if match else None
 
 
+def ci_label_size(labels: Any) -> str:
+	"""The size key of a job's do-runner-ci label: "4gb", or "" for the CI droplet size."""
+	if not isinstance(labels, list) or len(labels) != 1 or not isinstance(labels[0], str):
+		return ""
+	match = CI_LABEL_RE.match(labels[0])
+	return (match.group(2) or "") if match else ""
+
+
 MATRIX_JOB_NAME_RE = re.compile(r" \([^()]*\)$")
 
 
@@ -282,7 +294,7 @@ def boot_report_token(secret: str, droplet: str) -> str:
 def render_user_data(template: str, jit_config: str, *, report_url: str = "", report_token: str = "", profile: str = "consumer") -> str:
 	"""Fill the boot script's placeholders; an empty report URL or token turns boot reports off."""
 	if profile not in PROFILES:
-		raise ValueError("boot profile must be consumer or ci")
+		raise ValueError("boot profile must be consumer, ci or ci-4gb")
 	if not JIT_RE.match(jit_config):
 		raise ValueError("JIT config is not base64")
 	if report_url and not BOOT_REPORT_URL_RE.match(report_url):
@@ -370,6 +382,8 @@ class Scaler:
 		# read once before the first write).
 		self.ci_overflow_on: bool | None = None
 		self.idle_stall_at: dict[str, float] = {}
+		# Size key ("4gb" or "") of each queued CI job's label.
+		self.ci_job_size: dict[int, str] = {}
 		self.pending_ci_reroutes: dict[tuple[str, int], float] = {}
 		self.ci_reroute_last_try: dict[tuple[str, int], float] = {}
 		self.ci_reroute_deferred_logged: set[tuple[str, int]] = set()
@@ -489,6 +503,7 @@ class Scaler:
 				if job_id not in self.started:
 					self.ci_queued.setdefault(run_id, {}).setdefault(job_id, _epoch(job.get("created_at")) or now)
 					self.webhook_seen[job_id] = now
+					self.ci_job_size[job_id] = ci_label_size(job.get("labels"))
 			elif action in ("in_progress", "waiting", "completed"):
 				jobs = self.ci_queued.get(run_id)
 				if jobs is not None:
@@ -496,6 +511,7 @@ class Scaler:
 					if not jobs:
 						self.ci_queued.pop(run_id, None)
 				self.webhook_seen.pop(job_id, None)
+				self.ci_job_size.pop(job_id, None)
 				if action != "waiting":
 					self.started[job_id] = now
 				if action == "in_progress" and job.get("runner_name"):
@@ -1177,10 +1193,14 @@ class Scaler:
 			oldest = min(oldest, first_seen)
 		return oldest
 
-	def _create(self, pool: str, now: float, warm: bool = False, *, ci_run: int | None = None) -> bool:
+	def _create(self, pool: str, now: float, warm: bool = False, *, ci_run: int | None = None, ci_size: str = "") -> bool:
 		repo = self._pool_repo(pool)
 		slug = repo_slug(repo)
-		if ci_run is not None:
+		if ci_run is not None and ci_size == CI_SMALL_SIZE_KEY:
+			# A CI job measured to fit 4 GB: the run's own -4gb label.
+			name = f"{CI_DROPLET_PREFIX}{ci_run}-{CI_SMALL_SIZE_KEY}-{self.new_suffix()}"
+			label, size, profile = f"{CI_LABEL_PREFIX}{ci_run}-{CI_SMALL_SIZE_KEY}", self.config.ci_small_droplet_size, "ci-4gb"
+		elif ci_run is not None:
 			# A coding-workflows final-CI droplet (issue #11421): the run's own label.
 			name = f"{CI_DROPLET_PREFIX}{ci_run}-{self.new_suffix()}"
 			label, size, profile = f"{CI_LABEL_PREFIX}{ci_run}", self.config.ci_droplet_size, "ci"
@@ -1265,6 +1285,11 @@ class Scaler:
 			return None
 		match = CI_DROPLET_RE.match(name)
 		return int(match.group(1)) if match else None
+
+	@staticmethod
+	def _ci_droplet_size(name: str) -> str:
+		match = CI_DROPLET_RE.match(name)
+		return (match.group(2) or "") if match else ""
 
 	def _ci_state(self, run_id: int, now: float) -> dict[str, Any]:
 		return self.ci_runs.setdefault(run_id, {"first_seen": now, "last_activity": now})
@@ -1559,6 +1584,7 @@ class Scaler:
 				for job in jobs:
 					if job.get("status") == "queued" and isinstance(job.get("id"), int) and ci_label_run(job.get("labels")) == run_id:
 						(found if workflow else found_extra).setdefault(run_id, {})[int(job["id"])] = _epoch(job.get("created_at")) or now
+						self.ci_job_size[int(job["id"])] = ci_label_size(job.get("labels"))
 		self.ci_hosted_oldest = hosted_oldest
 		self.ci_hosted_checked_at = now
 		hosted_wait = int(now - hosted_oldest) if hosted_oldest is not None else 0
@@ -1634,17 +1660,22 @@ class Scaler:
 		# Online runners not yet busy: supply for a queued job whose in_progress
 		# event has not arrived yet (the consumer path's idle term).
 		ci_idle: dict[int, int] = {}
+		# The same supply per (run, size key): a 4 GB runner only takes -4gb jobs.
+		supply_by_size: dict[tuple[int, str], int] = {}
 		for name in alive_names:
 			run_id = self._ci_droplet_run(name)
 			if run_id is None or name_repo.get(name) != self.ci_repo:
 				continue
 			ci_live[run_id] = ci_live.get(run_id, 0) + 1
+			size_key = (run_id, self._ci_droplet_size(name))
 			if name not in self.online_seen and name not in runner_seen:
 				ci_booting[run_id] = ci_booting.get(run_id, 0) + 1
+				supply_by_size[size_key] = supply_by_size.get(size_key, 0) + 1
 				continue
 			runner = (ci_runners or {}).get(name)
 			if runner is not None and runner.get("status") == "online" and not runner.get("busy"):
 				ci_idle[run_id] = ci_idle.get(run_id, 0) + 1
+				supply_by_size[size_key] = supply_by_size.get(size_key, 0) + 1
 		with self._lock:
 			for run_id in [run_id for run_id, state in self.ci_runs.items() if state.get("rerouted")]:
 				self.ci_queued.pop(run_id, None)
@@ -1689,14 +1720,20 @@ class Scaler:
 					continue
 				state["admitted"] = True
 				self.log("ci_admitted", run=run_id, pr=state.get("pr"), queued_jobs=len(jobs))
-			want = len(jobs) - ci_booting.get(run_id, 0) - ci_idle.get(run_id, 0)
+			# Wanted droplets per size key: each size's queued jobs less its own supply.
+			with self._lock:
+				job_sizes = [self.ci_job_size.get(job_id, "") for job_id in jobs]
+			wants = {size: max(0, job_sizes.count(size) - supply_by_size.get((run_id, size), 0)) for size in sorted(set(job_sizes))}
+			want = sum(wants.values())
 			created_here = 0
 			if want > 0 and not runners_known:
 				self.log("skipped", reason="runners_unknown", repo=self.ci_repo, run=run_id, wanted=want)
 				want = 0
 			while want > 0 and capacity > 0 and ci_remaining > 0 and (allowed is None or allowed > 0):
 				tracked_before = len(self.created)
-				ok = self._create(self.ci_repo, now, ci_run=run_id)
+				ci_size = next((size for size, count in wants.items() if count > 0), "")
+				wants[ci_size] = wants.get(ci_size, 0) - 1
+				ok = self._create(self.ci_repo, now, ci_run=run_id, ci_size=ci_size)
 				if not ok and len(self.created) == tracked_before:
 					break
 				# Created, or an ambiguous create that holds a slot (as for consumers).
@@ -1729,6 +1766,9 @@ class Scaler:
 					self.ci_queued[run_id] = jobs
 				else:
 					del self.ci_queued[run_id]
+			queued_ids = {job_id for jobs in self.ci_queued.values() for job_id in jobs}
+			for job_id in [job_id for job_id in self.ci_job_size if job_id not in queued_ids]:
+				del self.ci_job_size[job_id]
 		for run_id, state in list(self.ci_runs.items()):
 			if queued.get(run_id) or ci_live.get(run_id):
 				state["last_activity"] = now

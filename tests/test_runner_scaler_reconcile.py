@@ -1567,3 +1567,51 @@ def test_a_job_left_unassigned_beside_an_idle_runner_gets_one_fresh_droplet() ->
 	# At most one nudge per window: the new droplet is booting supply anyway.
 	h.scaler.reconcile()
 	assert len(h.do.droplets) == 2
+
+
+def _ci_queue_4gb(h: Harness, *job_ids: int) -> None:
+	for job_id in job_ids:
+		event = _ci_event("queued", job_id)
+		event["workflow_job"]["labels"] = [f"do-runner-ci-{CI_RUN}-4gb"]
+		assert h.scaler.handle_event("workflow_job", event) == "queued"
+
+
+def test_a_4gb_ci_job_gets_a_4gb_droplet_with_the_ci_4gb_profile() -> None:
+	h = _ci_harness(ci_droplet_size="s-4vcpu-8gb")
+	_ci_queue(h, 1)
+	_ci_queue_4gb(h, 2, 3)
+	h.scaler.reconcile()
+	creates = {call[1]: call[3] for call in h.do.calls if call[0] == "create"}
+	assert creates == {
+		"do-runner-ci-900-00000001": "s-4vcpu-8gb",
+		"do-runner-ci-900-4gb-00000002": "s-2vcpu-4gb",
+		"do-runner-ci-900-4gb-00000003": "s-2vcpu-4gb",
+	}
+	assert ("jit", CI_REPO, "do-runner-ci-900-4gb-00000002", "do-runner-ci-900-4gb") in _calls(h, "jit")
+	assert 'RUNNER_PROFILE="ci-4gb"' in h.do.user_data["do-runner-ci-900-4gb-00000002"]
+	assert 'RUNNER_PROFILE="ci"' in h.do.user_data["do-runner-ci-900-00000001"]
+	# Booting supply of each size covers its own jobs: nothing more is created.
+	h.scaler.reconcile()
+	assert len(h.do.names()) == 3
+
+
+def test_an_idle_4gb_ci_runner_is_no_supply_for_a_full_size_job() -> None:
+	h = _ci_harness()
+	_ci_queue_4gb(h, 1)
+	h.scaler.reconcile()
+	small = h.do.names()[0]
+	h.github.register(CI_REPO, small)  # online and idle
+	_ci_queue(h, 2)
+	h.scaler.reconcile()
+	assert sorted(h.do.names()) == ["do-runner-ci-900-00000002", small]
+
+
+def test_the_ci_4gb_label_names_its_run_and_size() -> None:
+	from runner_scaler.reconcile import ci_label_run, ci_label_size
+
+	assert ci_label_run(["do-runner-ci-900-4gb"]) == 900 and ci_label_size(["do-runner-ci-900-4gb"]) == "4gb"
+	assert ci_label_size(["do-runner-ci-900"]) == ""
+	assert ci_label_run(["do-runner-ci-900-16gb"]) is None
+	from runner_scaler.config import from_env
+
+	assert from_env({}).ci_small_droplet_size == "s-2vcpu-4gb"
