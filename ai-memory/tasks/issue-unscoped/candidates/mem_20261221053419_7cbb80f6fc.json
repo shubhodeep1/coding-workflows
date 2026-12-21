@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Issue #11614 steps 1-2: run tests/test_orchestrate_poll_process.py and tests/test_orchestrate_poll_promote_cycle.py with pytest --durations=40, list every poller test over 60s, and read each slow test's POLLER_TEST_STALL line to find the stall cause.\n  expected_change_site: The PR description, or a comment next to _RUN_POLLER_IDLE_SWEEP_SKIP_ENV in tests/test_orchestrate_poll_process.py (lines 40-59)\n  confidence=[2]\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5]\n  EVIDENCE: No hunk in the PR diff or last-run diff, and nothing in the PR description, records a duration list or a POLLER_TEST_STALL diagnosis, Earlier rounds deferred this item and the ledger marks it accepted-residual, CI on head 464f7c35 shows 76 check runs with 0 failed and 0 incomplete (severity NIT, not a blocker)\n- requirement: Issue step 3: remove the stall cause for the other listed slow poller tests.\n  expected_change_site: The other _run_poller callers in tests/test_orchestrate_poll_promote_cycle.py, such as _verifying_run and the direct calls\n  confidence=[2]\n  flagged_by: [anthropic_claude-sonnet-5_5]\n  EVIDENCE: The six named tests are opted in, either directly or through _pinned_verifying_run, The other callers are not opted in, and no measurement shows they are over 60s, Already deferred and not blocking (severity NIT)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n\nTASK_GAP:\n- Requirement: Issue #11614 steps 1-2: run tests/test_orchestrate_poll_process.py and tests/test_orchestrate_poll_promote_cycle.py with pytest --durations=40, list every poller test over 60s, and read each slow test's POLLER_TEST_STALL line to find what the poller waits on.\n  Expected change site: The PR description, or a comment next to _RUN_POLLER_IDLE_SWEEP_SKIP_ENV in tests/test_orchestrate_poll_process.py (lines 40-59).\n  Evidence of absence: No hunk in the PR diff or last-run diff, and nothing in the PR description, records a duration list or a POLLER_TEST_STALL diagnosis. Earlier rounds deferred it and the ledger marks it accepted-residual. Repeated for completeness, not as a blocker.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 2\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n\nTASK_GAP:\n- Requirement: Issue #11614 steps 1-2 ask for a pytest --durations=40 run of the two poller test files, a list of every poller test over 60s, and a POLLER_TEST_STALL diagnosis for each slow test.\n  Expected change site: the PR description, or a note beside _RUN_POLLER_IDLE_SWEEP_SKIP_ENV in tests/test_orchestrate_poll_process.py.\n  Evidence of absence: No hunk or PR text records durations or a stall diagnosis. Earlier rounds deferred this because the sandbox cannot produce real timings; ledger marks it accepted-residual. Head 464f7c35 has 76 check runs with 0 failed and 0 incomplete.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 2\n- Requirement: Issue step 3 asks to remove the stall cause for the other listed slow poller tests.\n  Expected change site: the other _run_poller callers in tests/test_orchestrate_poll_promote_cycle.py, such as _verifying_run and the direct calls.\n  Evidence of absence: The six named tests are opted in, directly or through _pinned_verifying_run. The other callers are not opted in, and no measurement shows they are over 60s. Already deferred, not blocking.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 2\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "0245204d02d2ad54cb782bab14283fe2f0f0a333d1254f91f2703af8f996f938",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11615,
+    "run_id": "50733996311",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50733996311",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261221053419_7cbb80f6fc",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11615,
+    "run_id": "50733996311"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-21T05:34:19Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
