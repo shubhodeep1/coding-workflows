@@ -38,11 +38,11 @@
     "run_id": null
   },
   "sensitive": false,
-  "status": "candidate",
+  "status": "promoted",
   "summary": "Failure-heal and unblock automation (scripts/workflow_failure_heal.py, workflow_failure_heal_intake.sh, unblock_judge.sh, unblock_ledger.py) is changed with a guard or supersession check plus a unit test. Examples are skipping heals already fixed by a merged PR and checking the hold branch.",
   "timestamps": {
     "created_at": "2026-12-21T19:49:39Z",
-    "promoted_at": null,
+    "promoted_at": "2026-12-21T19:50:22Z",
     "superseded_at": null
   }
 }
