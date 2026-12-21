@@ -1225,6 +1225,7 @@ _poller_rb_judge_sandbox_attempt()
     # credentials; use the verified support checkout's isolated review runner.
     local rb_sandbox_root=""
     local rb_untracked_before_file="" rb_untracked_after_file="" rb_untracked_hash_file="" rb_untracked_path="" rb_cleanup_rc=0
+    local rb_prepare_stderr_file="" rb_prepare_stderr_lines=0
     if [ "${judge_role}" = RB_JUDGE ]; then
       judge_reason_file="${RUNTIME_DIR}/rb_judge_isolation_reason"
       rb_access="read"
@@ -1250,7 +1251,14 @@ _poller_rb_judge_sandbox_attempt()
         exit 1
       fi
     fi
-    if ! rb_sandbox_root="$(WORKSPACE_PATH="" GITHUB_WORKSPACE="${judge_workspace_override}" SUPPORT_SCRIPTS_DIR="${rb_support_dir}" bash "${rb_support_dir}/review_untrusted_sandbox.sh" prepare-ephemeral "${rb_engine}" 2>>"${log_file}")" || [ -z "${rb_sandbox_root}" ]; then
+    # Issue #11560: capture this call's prepare-ephemeral stderr so a failure
+    # can show its tail in the job log (tele-funtoken-msg-scoring#6843 parked a
+    # project after three sandbox_prepare_failed deferrals with no visible
+    # cause). The bytes are still appended to ${log_file} on both branches. If
+    # mktemp fails, stderr goes straight to ${log_file} as before.
+    rb_prepare_stderr_file="$(mktemp "${RUNTIME_DIR}/rb-prepare-stderr-XXXXXXXX" 2>/dev/null)" || rb_prepare_stderr_file=""
+    if ! rb_sandbox_root="$(WORKSPACE_PATH="" GITHUB_WORKSPACE="${judge_workspace_override}" SUPPORT_SCRIPTS_DIR="${rb_support_dir}" bash "${rb_support_dir}/review_untrusted_sandbox.sh" prepare-ephemeral "${rb_engine}" 2>>"${rb_prepare_stderr_file:-${log_file}}")" || [ -z "${rb_sandbox_root}" ]; then
+      [ -z "${rb_prepare_stderr_file}" ] || cat -- "${rb_prepare_stderr_file}" >> "${log_file}" 2>/dev/null || true
       [ -z "${rb_untracked_before_file}" ] || rm -f -- "${rb_untracked_before_file}"
       [ -z "${rb_untracked_hash_file}" ] || rm -f -- "${rb_untracked_hash_file}"
       : > "${output_file}"
@@ -1261,8 +1269,27 @@ _poller_rb_judge_sandbox_attempt()
       else
         echo "::warning::${judge_role} sandbox preparation failed (reason=sandbox_prepare_failed); refusing host fallback, will retry on a later poll tick." | tee -a "${log_file}" >&2
       fi
+      if [ -n "${rb_prepare_stderr_file}" ] && [ -s "${rb_prepare_stderr_file}" ]; then
+        rb_prepare_stderr_lines="$(awk 'END{print NR}' "${rb_prepare_stderr_file}" 2>/dev/null)" || rb_prepare_stderr_lines=0
+      fi
+      echo "RB_JUDGE_PREPARE_STDERR role=${judge_role} lines=${rb_prepare_stderr_lines:-0}" >&2
+      if [ -n "${rb_prepare_stderr_file}" ] && [ -s "${rb_prepare_stderr_file}" ]; then
+        # The helper's stderr can carry PR-shaped text (paths from the
+        # workspace snapshot). Cap and strip it, escape ##[ and prefix every
+        # line so none can act as a workflow command (::add-mask::,
+        # ::stop-commands::, ##[...]); same sanitiser as
+        # security_pass_report_audit_stderr.
+        echo "::group::${judge_role} sandbox preparation stderr (last 20 lines)" >&2
+        tail -n 20 "${rb_prepare_stderr_file}" | cut -c1-400 | LC_ALL=C tr -cd '[:print:]\n' | sed -e 's/##\[/##\\[/g' -e 's/^/| /' -e '$a\' >&2 || true
+        echo "::endgroup::" >&2
+      fi
+      [ -z "${rb_prepare_stderr_file}" ] || rm -f -- "${rb_prepare_stderr_file}"
       printf '%s\n' sandbox_prepare_failed > "${judge_reason_file}"
       return 77
+    fi
+    if [ -n "${rb_prepare_stderr_file}" ]; then
+      cat -- "${rb_prepare_stderr_file}" >> "${log_file}" 2>/dev/null || true
+      rm -f -- "${rb_prepare_stderr_file}"
     fi
     if [ "${rb_engine}" = codex ]; then
       rb_config="${RUNTIME_DIR}/rb_judge_opencode.json"
@@ -4665,6 +4692,22 @@ if ! [[ "${MAX_VALIDATION_DISPATCHES_PER_CYCLE}" =~ ^[0-9]+$ ]] || [ "${MAX_VALI
   echo "::warning::MAX_VALIDATION_DISPATCHES_PER_CYCLE must be a positive integer; defaulting to 3"
   MAX_VALIDATION_DISPATCHES_PER_CYCLE="3"
 fi
+
+# Issue #11510: a verdict-less validation run whose `validate` job ended
+# cancelled/failure before its "Run validation" step completed, and that ran
+# at least this many minutes (the validate job's timeout-minutes in
+# validate.yml) or reported no completed step at all, lost its runner. It is
+# logged as VALIDATION_RUN_LOST and does not count toward
+# MAX_VALIDATION_DISPATCHES_PER_CYCLE.
+VALIDATION_RUNNER_LOST_MIN_JOB_MINUTES="${VALIDATION_RUNNER_LOST_MIN_JOB_MINUTES:-180}"
+# At most 6 digits, so the `* 60` in get_last_validation_run_info cannot
+# overflow into a negative threshold that would class every job as timed out.
+if ! [[ "${VALIDATION_RUNNER_LOST_MIN_JOB_MINUTES}" =~ ^[0-9]{1,6}$ ]] || [ "${VALIDATION_RUNNER_LOST_MIN_JOB_MINUTES}" -lt 1 ]; then
+  echo "::warning::VALIDATION_RUNNER_LOST_MIN_JOB_MINUTES must be a positive integer of at most 6 digits; defaulting to 180"
+  VALIDATION_RUNNER_LOST_MIN_JOB_MINUTES="180"
+fi
+# Strip leading zeros so bash arithmetic does not read the value as octal.
+VALIDATION_RUNNER_LOST_MIN_JOB_MINUTES="$(( 10#${VALIDATION_RUNNER_LOST_MIN_JOB_MINUTES} ))"
 
 # Bounded retry budget for the post-validation final integration→default
 # squash merge inside mark_validation_complete. Each poll tick that runs
@@ -20114,10 +20157,64 @@ has_active_validation_run() {
   return 1
 }
 
+# Issue #11510: print the runner name of a lost validation run's validate job,
+# sanitised to [A-Za-z0-9._-] (at most 100 chars), or "unknown" on any failure.
+# The name is only logged; it never affects the lost-run classification.
+# §14 audit: get_last_validation_run_info's `gh run view --json jobs` does not
+# return runner names, and has_active_validation_run reads only the workflow
+# run list, so no existing call carries this field. The caller invokes this
+# once per newly recorded lost run (recording is de-duplicated by run id), so
+# it adds at most one REST read per lost run, never one per poll.
+validation_runner_lost_runner_name() {
+  local vrl_name_run_id="${1:-}"
+  local vrl_name_job_id="${2:-}"
+  local vrl_name_body=""
+  local vrl_name=""
+  if [[ "${vrl_name_run_id}" =~ ^[0-9]+$ ]]; then
+    vrl_name_body="$(_safe_gh_jq "repos/${GITHUB_REPOSITORY}/actions/runs/${vrl_name_run_id}/jobs?per_page=50" 2>/dev/null || echo '')"
+    vrl_name="$(printf '%s' "${vrl_name_body}" | jq -r --arg job "${vrl_name_job_id}" '
+      [(if (.jobs | type) == "array" then .jobs else [] end)[]
+        | select(type == "object")
+        | select(
+            ($job != "" and ((.id // "") | tostring) == $job)
+            or ($job == "" and (((.name // "") == "validate") or ((.name // "") | endswith(" / validate"))))
+          )
+      ] | last | (.runner_name // "")' 2>/dev/null || echo '')"
+  fi
+  vrl_name="$(printf '%s' "${vrl_name}" | tr -cd 'A-Za-z0-9._-' | cut -c1-100)"
+  [ -n "${vrl_name}" ] || vrl_name="unknown"
+  printf '%s' "${vrl_name}"
+}
+
+# Issue #11510: drop the per-cycle lost-runner state (validation_runner_lost_*)
+# once a validation run reaches a verdict, so a runner_lost hold ends on its
+# own when runners recover. No API calls; a state write failure leaves the
+# keys for the next verdict or new-cycle dispatch to clear.
+clear_validation_runner_lost_state() {
+  local vrl_clear_reason="${1:-verdict}"
+  local vrl_clear_hold=""
+  [ -n "${STATE_FILE:-}" ] && [ -f "${STATE_FILE}" ] || return 0
+  if ! jq -e '[keys[] | select(startswith("validation_runner_lost_"))] | length > 0' "${STATE_FILE}" >/dev/null 2>&1; then
+    return 0
+  fi
+  vrl_clear_hold="$(jq -r '.validation_runner_lost_hold_reason // ""' "${STATE_FILE}" 2>/dev/null || echo '')"
+  if jq 'with_entries(select(.key | startswith("validation_runner_lost_") | not))' \
+    "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"; then
+    if [ -n "${vrl_clear_hold}" ]; then
+      echo "VALIDATION_RUNNER_LOST_HOLD outcome=cleared issue=${TRACKING_NUM:-?} reason=${vrl_clear_reason}"
+    fi
+  else
+    rm -f "${STATE_FILE}.tmp"
+  fi
+  return 0
+}
+
 # Return a JSON object describing the most recent *completed* validation
 # workflow run that was created on or after the last dispatch timestamp
 # recorded in state. Fields: run_id, run_attempt, conclusion, raw_status,
-# run_url, run_timestamp.
+# run_url, run_timestamp, head_branch, runner_lost, runner_lost_job_id,
+# runner_lost_job_minutes (issue #11510; read by
+# dispatch_validation_if_needed).
 #
 # The run view is `gh run view --json jobs,conclusion` when the selected run
 # exposes an id (`gh run view` has no `outputs` JSON field, and requesting
@@ -20192,7 +20289,7 @@ get_last_validation_run_info() {
   [ -n "${attribution_summary}" ] || attribution_summary="tracking=${attribution_tracking} summary=unavailable"
   echo "VALIDATION_RUN_ATTRIBUTION ${attribution_summary}" >&2
   if [ -z "${selected_run}" ] || [ "${selected_run}" = "null" ] || [ "${selected_run}" = "{}" ]; then
-    echo '{"run_id":"","run_attempt":0,"conclusion":"","raw_status":"","run_url":"","run_timestamp":"","head_branch":"","validate_job_id":"","stopped_step":""}'
+    echo '{"run_id":"","run_attempt":0,"conclusion":"","raw_status":"","run_url":"","run_timestamp":"","head_branch":"","validate_job_id":"","stopped_step":"","runner_lost":false,"runner_lost_job_id":"","runner_lost_job_minutes":0}'
     return 0
   fi
 
@@ -20203,6 +20300,8 @@ get_last_validation_run_info() {
   local run_timestamp
   local raw_status=""
   local run_view_json='{}'
+  local runner_lost_default_json='{"runner_lost":false,"runner_lost_job_id":"","runner_lost_job_minutes":0}'
+  local runner_lost_json="${runner_lost_default_json}"
   # Issue #11536: read from the same run view (no extra call). The job that
   # holds `Run validation process`, else the first job, and its first step
   # that did not succeed or skip; report_validation_no_verdict_run uses both.
@@ -20219,6 +20318,43 @@ get_last_validation_run_info() {
       if [ -n "${run_view_json}" ] && [ "${run_view_json}" != "null" ]; then
         conclusion="$(printf '%s' "${run_view_json}" | jq -r '.conclusion // empty' 2>/dev/null || echo "${conclusion}")"
         raw_status="$(printf '%s' "${run_view_json}" | jq -r '((.outputs // {}) | .raw_status // .["raw_status"] // "")' 2>/dev/null || echo '')"
+        # Issue #11510: classify a lost runner from the same `jobs` payload (no
+        # extra API call). The `validate` job (`validate / validate` through a
+        # wrapper) is lost when it ended cancelled/failure, no step named
+        # "Run validation..." completed (a skipped step counts as completed, so
+        # a preflight failure is never lost; a step GitHub finalized as
+        # completed/cancelled when the job was cut off does not), and it either ran for at least
+        # VALIDATION_RUNNER_LOST_MIN_JOB_MINUTES or reported no completed step
+        # at all (stands in for "has no log"; a job cancelled before any step
+        # ran, by a user or a concurrency group, is therefore lost too).
+        # Anything unreadable is not lost and counts toward the dispatch cap
+        # as before.
+        runner_lost_json="$(printf '%s' "${run_view_json}" | jq -c --argjson min_secs "$(( VALIDATION_RUNNER_LOST_MIN_JOB_MINUTES * 60 ))" '
+          def vrl_ts: (((. // "") | tostring | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601?) // null);
+          ([(if (.jobs | type) == "array" then .jobs else [] end)[]
+             | select(type == "object")
+             | select(((.name // "") == "validate") or ((.name // "") | tostring | endswith(" / validate")))
+           ] | last) as $job
+          | if $job == null then {runner_lost: false, runner_lost_job_id: "", runner_lost_job_minutes: 0}
+            else
+              ([(if ($job.steps | type) == "array" then $job.steps else [] end)[] | select(type == "object")]) as $steps
+              | ($job.startedAt | vrl_ts) as $started
+              | ($job.completedAt | vrl_ts) as $completed
+              | (if $started != null and $completed != null and $completed >= $started then ($completed - $started) else null end) as $dur
+              | ((($job.conclusion // "") == "cancelled") or (($job.conclusion // "") == "failure")) as $ended_bad
+              | ([$steps[] | select((.name // "") | tostring | startswith("Run validation")) | select((.status // "") == "completed" and (.conclusion // "") != "cancelled")] | length == 0) as $no_run_step
+              | ([$steps[] | select((.status // "") == "completed")] | length == 0) as $no_log
+              | ($dur != null and $dur >= $min_secs) as $timed_out
+              | {
+                  runner_lost: ($ended_bad and $no_run_step and ($timed_out or $no_log)),
+                  runner_lost_job_id: (($job.databaseId // $job.id // "") | tostring),
+                  runner_lost_job_minutes: (if $dur == null then 0 else (($dur / 60) | floor) end)
+                }
+            end
+        ' 2>/dev/null || echo '')"
+        if ! printf '%s' "${runner_lost_json}" | jq -e 'type == "object" and (.runner_lost | type) == "boolean"' >/dev/null 2>&1; then
+          runner_lost_json="${runner_lost_default_json}"
+        fi
         validate_job_id="$(printf '%s' "${run_view_json}" | jq -r '
           ((.jobs // []) | map(select(any((.steps // [])[]?; (.name // "") == "Run validation process"))) | first)
             // ((.jobs // []) | first) // {}
@@ -20249,7 +20385,8 @@ get_last_validation_run_info() {
     --arg run_url "${run_url}" \
     --arg run_timestamp "${run_timestamp}" \
     --arg validate_job_id "${validate_job_id}" \
-    --arg stopped_step "${stopped_step}" '
+    --arg stopped_step "${stopped_step}" \
+    --argjson runner_lost_info "${runner_lost_json}" '
       {
         run_id: $run_id,
         run_attempt: $run_attempt,
@@ -20260,8 +20397,8 @@ get_last_validation_run_info() {
         head_branch: (.head_branch // ""),
         validate_job_id: $validate_job_id,
         stopped_step: $stopped_step
-      }
-    ' 2>/dev/null || echo '{"run_id":"","run_attempt":0,"conclusion":"","raw_status":"","run_url":"","run_timestamp":"","head_branch":"","validate_job_id":"","stopped_step":""}'
+      } + $runner_lost_info
+    ' 2>/dev/null || echo '{"run_id":"","run_attempt":0,"conclusion":"","raw_status":"","run_url":"","run_timestamp":"","head_branch":"","validate_job_id":"","stopped_step":"","runner_lost":false,"runner_lost_job_id":"","runner_lost_job_minutes":0}'
 }
 
 # Return the conclusion of the most recent *completed* validation workflow run
@@ -20439,6 +20576,10 @@ dispatch_validation_if_needed() {
   local validation_cycle_dispatches
   local validation_cap_run_url
   local validation_cap_redispatch_fields=""
+  local validation_cap_redispatch_outcome="redispatch"
+  local validation_cap_counted
+  local vrl_run_lost vrl_run_id vrl_job_id vrl_job_minutes vrl_runner_name
+  local vrl_state_json vrl_count=0 vrl_last_ts=0 vrl_hold="" vrl_after_json vrl_ceiling=0
   local validation_cap_raw_status
   local validation_cap_phase
   local validation_cap_run_id
@@ -20547,10 +20688,110 @@ dispatch_validation_if_needed() {
       return 0
     fi
 
+    # Issue #11510: a run whose runner was lost (get_last_validation_run_info
+    # sets runner_lost) is not a harness verdict. Record it once per run id in
+    # a per-cycle lost counter that sits beside validation_cycle_dispatch_count
+    # (which keeps its meaning), back off stale_threshold_secs from the
+    # recording, then re-dispatch through the normal path below. Once
+    # MAX_VALIDATION_DISPATCHES_PER_CYCLE runs of one cycle were lost the
+    # project is held with reason runner_lost: it stays status=validating /
+    # ai:validating (no harness labels, no validation_recovery_count spend)
+    # and keeps sending one probe run per back-off until a run reaches a
+    # verdict (clear_validation_runner_lost_state) or a new cycle starts.
+    vrl_run_lost="$(printf '%s' "${LAST_VAL_RUN_INFO:-}" | jq -r 'if type == "object" and .runner_lost == true then "true" else "false" end' 2>/dev/null || echo false)"
+    vrl_run_id="$(printf '%s' "${LAST_VAL_RUN_INFO:-}" | jq -r 'if type == "object" then ((.run_id // "") | tostring) else "" end' 2>/dev/null || echo '')"
+    vrl_job_id="$(printf '%s' "${LAST_VAL_RUN_INFO:-}" | jq -r 'if type == "object" then ((.runner_lost_job_id // "") | tostring) else "" end' 2>/dev/null || echo '')"
+    vrl_job_minutes="$(printf '%s' "${LAST_VAL_RUN_INFO:-}" | jq -r 'if type == "object" then ((.runner_lost_job_minutes // 0) | tonumber? // 0) else 0 end' 2>/dev/null || echo 0)"
+    [[ "${vrl_job_id}" =~ ^[0-9]+$ ]] || vrl_job_id=""
+    [[ "${vrl_job_minutes}" =~ ^[0-9]+$ ]] || vrl_job_minutes=0
+    vrl_state_json="$(jq -c --argjson cycle "${validation_cycle}" '
+      if ((.validation_runner_lost_cycle // 0) | tonumber? // 0) == $cycle then
+        {
+          count: ((.validation_runner_lost_count // 0) | tonumber? // 0),
+          ids: ((.validation_runner_lost_run_ids // []) | if type == "array" then map(tostring) else [] end),
+          last_ts: ((.validation_runner_lost_last_ts // 0) | tonumber? // 0),
+          hold: ((.validation_runner_lost_hold_reason // "") | tostring)
+        }
+      else {count: 0, ids: [], last_ts: 0, hold: ""} end' "${STATE_FILE}" 2>/dev/null || echo '')"
+    [ -n "${vrl_state_json}" ] || vrl_state_json='{"count":0,"ids":[],"last_ts":0,"hold":""}'
+    vrl_count="$(printf '%s' "${vrl_state_json}" | jq -r '.count | floor' 2>/dev/null || echo 0)"
+    vrl_last_ts="$(printf '%s' "${vrl_state_json}" | jq -r '.last_ts | floor' 2>/dev/null || echo 0)"
+    vrl_hold="$(printf '%s' "${vrl_state_json}" | jq -r '.hold' 2>/dev/null || echo '')"
+    [[ "${vrl_count}" =~ ^[0-9]+$ ]] || vrl_count=0
+    [[ "${vrl_last_ts}" =~ ^[0-9]+$ ]] || vrl_last_ts=0
+
+    if [ "${vrl_run_lost}" = "true" ] && [[ "${vrl_run_id}" =~ ^[0-9]+$ ]]; then
+      if ! printf '%s' "${vrl_state_json}" | jq -e --arg id "${vrl_run_id}" 'any(.ids[]; . == $id)' >/dev/null 2>&1; then
+        # Escalation point for a long runner_lost hold: a harness that hangs
+        # until the job timeout looks the same as a lost runner, and each probe
+        # raises both counters, so the cap below is never reached while the
+        # hold lasts. Issue #11510 (step 2, AD-2) requires the hold to resume on
+        # its own with no harness labels, so the ceiling does not fail
+        # validation: when the cycle's lost count reaches
+        # 2 x MAX_VALIDATION_DISPATCHES_PER_CYCLE the poller sends one CRITICAL
+        # alert and tracking comment (below) and keeps the hold and probing.
+        # The count rises by exactly 1 per newly recorded run id, so equality
+        # fires once per cycle.
+        vrl_ceiling=$(( MAX_VALIDATION_DISPATCHES_PER_CYCLE * 2 ))
+        vrl_runner_name="$(validation_runner_lost_runner_name "${vrl_run_id}" "${vrl_job_id}")"
+        echo "VALIDATION_RUN_LOST run=${vrl_run_id} runner=${vrl_runner_name} reason=runner_lost issue=${TRACKING_NUM:-?} cycle=${validation_cycle} job_minutes=${vrl_job_minutes}"
+        if jq --argjson cycle "${validation_cycle}" --arg id "${vrl_run_id}" --argjson ts "${now_epoch}" --argjson max "${MAX_VALIDATION_DISPATCHES_PER_CYCLE}" '
+          (if ((.validation_runner_lost_cycle // 0) | tonumber? // 0) == $cycle then .
+           else del(.validation_runner_lost_count, .validation_runner_lost_run_ids, .validation_runner_lost_last_ts, .validation_runner_lost_hold_reason, .validation_runner_lost_hold_since_ts) end)
+          | .validation_runner_lost_cycle = $cycle
+          | .validation_runner_lost_count = (((.validation_runner_lost_count // 0) | tonumber? // 0) + 1)
+          | .validation_runner_lost_run_ids = ((((.validation_runner_lost_run_ids // []) | if type == "array" then map(tostring) else [] end) + [$id]) | .[-20:])
+          | .validation_runner_lost_last_ts = $ts
+          | if .validation_runner_lost_count >= $max and ((.validation_runner_lost_hold_reason // "") == "")
+            then .validation_runner_lost_hold_reason = "runner_lost" | .validation_runner_lost_hold_since_ts = $ts
+            else . end' \
+          "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"; then
+          vrl_after_json="$(jq -c '{count: (.validation_runner_lost_count // 0), hold: (.validation_runner_lost_hold_reason // "")}' "${STATE_FILE}" 2>/dev/null || echo '{}')"
+          vrl_count="$(printf '%s' "${vrl_after_json}" | jq -r '.count // 0' 2>/dev/null || echo 0)"
+          if [ -z "${vrl_hold}" ] && [ "$(printf '%s' "${vrl_after_json}" | jq -r '.hold // ""' 2>/dev/null || echo '')" = "runner_lost" ]; then
+            echo "VALIDATION_RUNNER_LOST_HOLD outcome=entered issue=${TRACKING_NUM:-?} cycle=${validation_cycle} lost=${vrl_count}"
+            post_tracking_comment "## ⏸️ Runtime validation held: runner lost
+
+- Cycle: ${validation_cycle}
+- Lost runs this cycle: ${vrl_count} (last: ${vrl_run_id}, runner \`${vrl_runner_name}\`)
+- Reason: \`runner_lost\` (not a harness verdict; \`ai:validation-failed\` / \`ai:harness-broken\` are not added)
+
+The validation runs' runners stopped reporting before the \"Run validation\" step completed. The poller keeps one probe run at a time: it sends the next one an hour after the previous lost run is recorded (a lost probe itself can take up to ${VALIDATION_RUNNER_LOST_MIN_JOB_MINUTES} minutes to end), and resumes on its own once a run reaches a verdict." || true
+            tg_notify "⏸️ Validation for project #${TRACKING_NUM:-?} held: ${vrl_count} run(s) in cycle ${validation_cycle} lost their runner (reason runner_lost). One probe run at a time, each an hour after the last lost run is recorded; resumes on its own." "WARNING" || true
+          fi
+          if [[ "${vrl_count}" =~ ^[0-9]+$ ]] && [ "${vrl_count}" -eq "${vrl_ceiling}" ]; then
+            echo "VALIDATION_RUNNER_LOST_HOLD outcome=ceiling_alert issue=${TRACKING_NUM:-?} cycle=${validation_cycle} lost=${vrl_count} ceiling=${vrl_ceiling}"
+            post_tracking_comment "## ⚠️ Runtime validation still held: runner lost
+
+- Cycle: ${validation_cycle}
+- Lost runs this cycle: ${vrl_count} (last: ${vrl_run_id}, runner \`${vrl_runner_name}\`)
+- Escalation point: 2 x \`MAX_VALIDATION_DISPATCHES_PER_CYCLE\` = ${vrl_ceiling}
+
+The \`runner_lost\` hold stays in place and the poller keeps sending one probe run per back-off; it resumes on its own once a run reaches a verdict. A harness that hangs until the \`validate\` job's timeout looks the same as a lost runner, so check the runner fleet and the latest validation run's job before waiting longer. \`/revalidate\` starts a new cycle." || true
+            tg_notify "⚠️ Validation for project #${TRACKING_NUM:-?} has lost ${vrl_count} run(s) in cycle ${validation_cycle} (escalation point ${vrl_ceiling}). The runner_lost hold continues and probing goes on; check the runner fleet, or a harness that hangs until the job timeout." "CRITICAL" || true
+          fi
+          post_state_comment || true
+          return 0
+        fi
+        rm -f "${STATE_FILE}.tmp"
+        echo "::warning::[validation-dispatch] could not record lost validation run ${vrl_run_id} for issue #${TRACKING_NUM:-?}; counting it toward the dispatch cap this poll." >&2
+      elif [ "${vrl_last_ts}" -gt 0 ] && [ $(( now_epoch - vrl_last_ts )) -lt "${stale_threshold_secs}" ]; then
+        echo "VALIDATION_DISPATCH_CAP outcome=runner_lost_backoff issue=${TRACKING_NUM:-?} cycle=${validation_cycle} run=${vrl_run_id} lost=${vrl_count} wait_secs=$(( stale_threshold_secs - (now_epoch - vrl_last_ts) ))"
+        return 0
+      fi
+    fi
     # Issue #11536: name the phase of a run that ended without a verdict
     # (cancelled at the job limit, or stopped at the step deadline) once per
     # run, before the dispatch cap below decides. Fail-open.
-    report_validation_no_verdict_run || true
+    # Issue #11510: skip a run already recorded as lost for this cycle (its
+    # back-off has passed). The cap below leaves it out, and a lost runner
+    # left no job log to read, so the reporter's comment would be wrong.
+    if [ "${vrl_run_lost}" = "true" ] && [[ "${vrl_run_id}" =~ ^[0-9]+$ ]] \
+      && printf '%s' "${vrl_state_json}" | jq -e --arg id "${vrl_run_id}" 'any(.ids[]; . == $id)' >/dev/null 2>&1; then
+      :
+    else
+      report_validation_no_verdict_run || true
+    fi
 
     # Every earlier run of this cycle finished without a verdict label (the
     # caller handles ai:validated / ai:validation-failed and a successful
@@ -20563,8 +20804,11 @@ dispatch_validation_if_needed() {
     if ! [[ "${validation_cycle_dispatches}" =~ ^[0-9]+$ ]]; then
       validation_cycle_dispatches=1
     fi
-    if [ "${validation_cycle_dispatches}" -ge "${MAX_VALIDATION_DISPATCHES_PER_CYCLE}" ]; then
-      echo "VALIDATION_DISPATCH_CAP outcome=exhausted issue=${TRACKING_NUM:-?} cycle=${validation_cycle} dispatches=${validation_cycle_dispatches} max=${MAX_VALIDATION_DISPATCHES_PER_CYCLE} last_conclusion=${LAST_VAL_CONCLUSION:-unknown}"
+    # Issue #11510: runs recorded as lost for this cycle do not count.
+    validation_cap_counted=$(( validation_cycle_dispatches - vrl_count ))
+    [ "${validation_cap_counted}" -ge 0 ] || validation_cap_counted=0
+    if [ "${validation_cap_counted}" -ge "${MAX_VALIDATION_DISPATCHES_PER_CYCLE}" ]; then
+      echo "VALIDATION_DISPATCH_CAP outcome=exhausted issue=${TRACKING_NUM:-?} cycle=${validation_cycle} dispatches=${validation_cycle_dispatches} max=${MAX_VALIDATION_DISPATCHES_PER_CYCLE} last_conclusion=${LAST_VAL_CONCLUSION:-unknown} lost=${vrl_count}"
       validation_cap_run_url="$(printf '%s' "${LAST_VAL_RUN_INFO:-}" | jq -r '.run_url // ""' 2>/dev/null || true)"
       # Issue #11536: a cancelled or step-deadline run is a hang, counted
       # apart from code failures as harness_deadline (same harness routing).
@@ -20586,7 +20830,10 @@ dispatch_validation_if_needed() {
       LAST_VAL_RAW_STATUS="${validation_cap_raw_status}" mark_validation_failed "Runtime validation harness error: ${validation_cycle_dispatches} validation run(s) dispatched for cycle ${validation_cycle} ended without a verdict label (last run conclusion: ${LAST_VAL_CONCLUSION:-unknown}${validation_cap_run_url:+, ${validation_cap_run_url}}). Re-dispatching the same ref will not change that (MAX_VALIDATION_DISPATCHES_PER_CYCLE=${MAX_VALIDATION_DISPATCHES_PER_CYCLE}). raw_status=${validation_cap_raw_status} phase=${validation_cap_phase:-unknown}."
       return 0
     fi
-    validation_cap_redispatch_fields="issue=${TRACKING_NUM:-?} cycle=${validation_cycle} dispatches=${validation_cycle_dispatches} max=${MAX_VALIDATION_DISPATCHES_PER_CYCLE}"
+    validation_cap_redispatch_fields="issue=${TRACKING_NUM:-?} cycle=${validation_cycle} dispatches=${validation_cycle_dispatches} max=${MAX_VALIDATION_DISPATCHES_PER_CYCLE} lost=${vrl_count}"
+    if [ "${vrl_hold}" = "runner_lost" ]; then
+      validation_cap_redispatch_outcome="runner_lost_probe"
+    fi
 
     echo "No active validation runs found. Redispatching..."
   fi
@@ -20600,7 +20847,7 @@ dispatch_validation_if_needed() {
     return 0
   fi
   if [ -n "${validation_cap_redispatch_fields}" ]; then
-    echo "VALIDATION_DISPATCH_CAP outcome=redispatch ${validation_cap_redispatch_fields}"
+    echo "VALIDATION_DISPATCH_CAP outcome=${validation_cap_redispatch_outcome} ${validation_cap_redispatch_fields}"
   fi
 
   # Dispatch the default branch's validation wrapper (no --ref, issue #7138).
@@ -20610,7 +20857,8 @@ dispatch_validation_if_needed() {
   if dispatch_validation_workflow "${validation_cycle}" ""; then
     phase_cap_note_dispatch "ai:validating"
     jq --argjson cycle "${validation_cycle}" --argjson ts "$(date +%s)" \
-      '.validation_cycle_dispatch_count = (if (.validation_last_dispatch_cycle // 0) == $cycle then (((.validation_cycle_dispatch_count // 1) | (tonumber? // 1)) + 1) else 1 end)
+      '(if (.validation_last_dispatch_cycle // 0) != $cycle then del(.validation_runner_lost_cycle, .validation_runner_lost_count, .validation_runner_lost_run_ids, .validation_runner_lost_last_ts, .validation_runner_lost_hold_reason, .validation_runner_lost_hold_since_ts) else . end)
+       | .validation_cycle_dispatch_count = (if (.validation_last_dispatch_cycle // 0) == $cycle then (((.validation_cycle_dispatch_count // 1) | (tonumber? // 1)) + 1) else 1 end)
        | .validation_last_dispatch_cycle = $cycle | .validation_last_dispatch_ts = $ts | .validation_last_dispatch_workflow_ref = "default"' \
       "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
     post_state_comment || true
@@ -21646,6 +21894,9 @@ mark_validation_failed() {
   local validation_history_reason=""
   local harness_reason_one_line
 
+  # Issue #11510: a verdict ends any runner_lost hold for this cycle.
+  clear_validation_runner_lost_state "verdict"
+
   # Check validation recovery budget before going terminal
   local val_recovery_count
   val_recovery_count="$(jq -r '.validation_recovery_count // 0' "${STATE_FILE}")"
@@ -21891,6 +22142,9 @@ mark_validation_complete() {
   local _final_err
   local validation_history_raw_status="${LAST_VAL_RAW_STATUS:-}"
   local validation_history_conclusion="${LAST_VAL_CONCLUSION:-}"
+
+  # Issue #11510: a verdict ends any runner_lost hold for this cycle.
+  clear_validation_runner_lost_state "verdict"
 
   integration_branch="$(jq -r '.integration_branch // ""' "${STATE_FILE}")"
   default_branch="$(_orch_poll_default_branch_or_live "main")"
@@ -26289,6 +26543,55 @@ _stall_retrigger_review_skip_log()
 	return 0
 }
 
+# Issue #11457: a stall-recovery retrigger_review is a one-off decision that a
+# new review round should run, but the review gate's terminal same-head skip
+# (scripts/review_autofix_step_evaluate_gate.sh) swallowed those dispatches on
+# a head whose last partial-finalize marker was terminal, so the PR sat with
+# ai-review/head-gate pending until it was escalated. Just before the executor
+# dispatches the review for an open, mergeable PR, this posts a PR comment
+# whose LAST line is
+#   <!-- ai:stall-retrigger-review:v1 pr=<n> head=<40-hex> -->
+# with the GH_PAT login (post_issue_comment_json). The gate trusts only that
+# login, and a marker for the head at or after the newest terminal marker,
+# with no pipeline review output after it, re-arms exactly one review.
+#   STALL_RETRIGGER_REVIEW_REARM issue=<n> pr=<n> head=<sha|none> outcome=posted|post_failed|skipped reason=<none|not_mergeable|head_sha_invalid>
+# §14 audit: the executor's existing calls (the PR payload, the runs listings,
+# the dispatch helper's branch listings) are reads and cannot carry a write;
+# this adds one comment POST per stall retrigger_review dispatch. Fail open:
+# a failed post never blocks the dispatch. Always returns 0.
+# The marker is posted before the dispatch, so a dispatch that is skipped
+# (rc=2, a review already active) or fails can leave an unused marker, and
+# later ticks on the same head can add repeat marker comments. That is
+# harmless: an in-flight review consumes the re-arm, and an empty-commit
+# fallback moves the head so the old-head marker no longer matches.
+_stall_retrigger_review_rearm_marker()
+{
+	local _srrm_issue="${1:-}" _srrm_pr="${2:-}" _srrm_head="${3:-}" _srrm_mergeable="${4:-}"
+	local _srrm_body=""
+	[[ "${_srrm_issue}" =~ ^[0-9]{1,12}$ ]] || _srrm_issue="unknown"
+	if ! [[ "${_srrm_pr}" =~ ^[0-9]{1,12}$ ]]; then
+		return 0
+	fi
+	if ! [[ "${_srrm_head}" =~ ^[0-9a-f]{40}$ ]]; then
+		echo "STALL_RETRIGGER_REVIEW_REARM issue=${_srrm_issue} pr=${_srrm_pr} head=none outcome=skipped reason=head_sha_invalid"
+		return 0
+	fi
+	if [ "${_srrm_mergeable}" != "true" ]; then
+		echo "STALL_RETRIGGER_REVIEW_REARM issue=${_srrm_issue} pr=${_srrm_pr} head=${_srrm_head} outcome=skipped reason=not_mergeable"
+		return 0
+	fi
+	# The marker must stay the last line: the gate matches it with -->\s*$.
+	_srrm_body="Stall recovery re-armed one review for this head (issue #${_srrm_issue})."$'\n'"<!-- ai:stall-retrigger-review:v1 pr=${_srrm_pr} head=${_srrm_head} -->"
+	# stdout (the new comment's id/url) is dropped; stderr keeps the helper's
+	# warning so an outcome=post_failed line has its cause next to it.
+	if post_issue_comment_json "${_srrm_pr}" "${_srrm_body}" >/dev/null; then
+		echo "STALL_RETRIGGER_REVIEW_REARM issue=${_srrm_issue} pr=${_srrm_pr} head=${_srrm_head} outcome=posted reason=none"
+	else
+		echo "STALL_RETRIGGER_REVIEW_REARM issue=${_srrm_issue} pr=${_srrm_pr} head=${_srrm_head} outcome=post_failed reason=none"
+	fi
+	return 0
+}
+
 # Issue #11534 (follow-up to #11415): the stall-recovery empty-commit fallbacks
 # (managed execute_stall_recovery_action and run_standalone_stall_recovery)
 # push `HEAD:${head_ref}`; a PR whose head is `stable` would get a pipeline
@@ -26984,6 +27287,8 @@ STALL_EOF
             echo "  Issue #${issue_num} PR #${pr_num} last ${_rtr_failed_wf} run concluded '${_rtr_failed_conclusion}' — dispatching review workflow directly instead of pushing an empty commit."
             local _rtr_dispatch_rc=0
             _rtr_dispatch_attempted="true"
+            # Issue #11457: re-arm one review past a terminal same-head skip.
+            _stall_retrigger_review_rearm_marker "${issue_num}" "${pr_num}" "${_rtr_head_sha}" "${_rtr_mergeable}"
             _dispatch_review_for_conflicts "${pr_num}" "${head_ref}" || _rtr_dispatch_rc=$?
             if [ "${_rtr_dispatch_rc}" -eq 0 ]; then
               tg_notify "Stall recovery: re-dispatched review workflow for PR #${pr_num} (issue #${issue_num}, last run='${_rtr_failed_conclusion}', stuck ${stall_minutes}m, attempt $((recovery_count + 1)))."$'\n'"PR: $(_gh_url "pull/${pr_num}")"$'\n'"Issue: $(_gh_url "issues/${issue_num}")" "DEBUG"
@@ -27148,6 +27453,10 @@ STALL_EOF
           if [ "${_rtr_dispatch_attempted}" != "true" ]; then
             local _rtr_first_dispatch_rc=0
             _rtr_dispatch_attempted="true"
+            # Issue #11457: re-arm one review past a terminal same-head skip.
+            # Not posted on the empty-commit fallback below: a new head has no
+            # terminal marker.
+            _stall_retrigger_review_rearm_marker "${issue_num}" "${pr_num}" "${_rtr_head_sha}" "${_rtr_mergeable}"
             _dispatch_review_for_conflicts "${pr_num}" "${head_ref}" || _rtr_first_dispatch_rc=$?
             if [ "${_rtr_first_dispatch_rc}" -eq 0 ]; then
               echo "  Issue #${issue_num} PR #${pr_num} dispatched the review workflow instead of pushing an empty commit."
@@ -29580,6 +29889,10 @@ invoke_stall_judge() {
   # last_activity_at (one head check-runs read, plus a statuses read only
   # for a lone failed `review / gate`), so the judge sees a red or idle PR
   # instead of ruling "no PR diff". Switch off: unchanged.
+  # Issue #11457: it also carries head_gate_status, the newest
+  # `ai-review/head-gate` commit status state for the head (left out when the
+  # read failed); declared here so an earlier issue's value cannot leak in.
+  local _sj_head_gate_status=""
   if [ "${STALL_OPEN_PR_PROGRESS_CHECK_ENABLED:-true}" = "true" ] && [ "${pr_state}" = "open" ]; then
     local _sj_open_pr_cache='null'
     if [ -n "${STALL_MANAGED_LINKED_PR_CACHE:-}" ]; then
@@ -29587,17 +29900,19 @@ invoke_stall_judge() {
       # must not feed last_activity_at or the idle bit.
       _sj_open_pr_cache="$(printf '%s' "${STALL_MANAGED_LINKED_PR_CACHE}" | jq -c --arg n "${issue_num}" --arg pr "${target_pr}" '(.[$n] // null) | if type == "object" and ((.number // "") | tostring) == $pr then . else null end' 2>/dev/null || echo "null")"
     fi
-    _stall_open_pr_progress_state "${issue_num}" "${linked_pr_json}" "${_sj_open_pr_cache}"
+    _stall_open_pr_progress_state "${issue_num}" "${linked_pr_json}" "${_sj_open_pr_cache}" true
+    _sj_head_gate_status="${STALL_OPEN_PR_HEAD_GATE_STATUS:-}"
     local _sj_open_pr_diag
     if _sj_open_pr_diag="$(printf '%s' "${diagnostics}" | jq -c \
       --arg head_sha "${STALL_OPEN_PR_HEAD_SHA}" \
       --arg gate_state "${STALL_OPEN_PR_GATE}" \
       --arg last_activity_at "${STALL_OPEN_PR_LAST_ACTIVITY}" \
+      --arg head_gate_status "${_sj_head_gate_status}" \
       'if (.linked_pr | type) == "object" then .linked_pr += {
         head_sha: (if $head_sha == "" then null else $head_sha end),
         gate_state: $gate_state,
         last_activity_at: (if $last_activity_at == "" then null else $last_activity_at end)
-      } else . end' 2>/dev/null)" && [ -n "${_sj_open_pr_diag}" ]; then
+      } | (if $head_gate_status == "" then . else .linked_pr += {head_gate_status: $head_gate_status} end) else . end' 2>/dev/null)" && [ -n "${_sj_open_pr_diag}" ]; then
       diagnostics="${_sj_open_pr_diag}"
     fi
   fi
@@ -29650,6 +29965,21 @@ invoke_stall_judge() {
     echo
     SEMBLE_PREFETCH="${stall_judge_semble_prefetch}" bash scripts/render_prompt.sh prompts/mode-judge-stall-recovery.txt
     echo
+    # Issue #11457: the `review / gate` check run succeeds even when the
+    # review gate skips a terminal head, so gate_state can read green on a
+    # head that was never reviewed. Only a whitelisted enum is interpolated;
+    # success, absent or no value leaves the prompt unchanged. `absent` is
+    # left out on purpose: a repo or PR that never posts the head-gate status
+    # (gate off, or a PR older than the status) always reads absent, and the
+    # rule there would rule out attempt_merge for good.
+    case "${_sj_head_gate_status}" in
+      pending|failure|error)
+        echo "=== HEAD GATE RULE ==="
+        echo
+        echo "linked_pr.head_gate_status is ${_sj_head_gate_status}: the ai-review/head-gate commit status for this head is not success, so no review verdict exists for it. Do not choose attempt_merge and do not call the PR green or mergeable; choose retrigger_review."
+        echo
+        ;;
+    esac
     echo "=== STALL DIAGNOSTICS JSON ==="
     echo
     echo "${diagnostics}"
@@ -38402,6 +38732,13 @@ STALL_EOF
               # (up to three branch listings plus the PR-named lookup) and one
               # workflow_dispatch replace the empty commit's full CI run.
               _std_rtr_dispatch_rc=0
+              # Issue #11457: re-arm one review past a terminal same-head
+              # skip, as the managed arm does. pr_json is the PR payload read
+              # above (no extra read); a payload without a boolean
+              # `mergeable` skips the marker (reason=not_mergeable).
+              local _std_rtr_rearm_mergeable=""
+              _std_rtr_rearm_mergeable="$(_jq_field "${pr_json}" '.mergeable' 'true|false')"
+              _stall_retrigger_review_rearm_marker "${issue_num}" "${pr_num}" "${head_sha}" "${_std_rtr_rearm_mergeable}"
               _dispatch_review_for_conflicts "${pr_num}" "${head_ref}" || _std_rtr_dispatch_rc=$?
               if [ "${_std_rtr_dispatch_rc}" -eq 0 ]; then
                 echo "  [standalone-stall] Issue #${issue_num} PR #${pr_num} dispatched the review workflow instead of pushing an empty commit."
@@ -39288,7 +39625,7 @@ stall_recovery_clarify_answer() {
 # Stall recovery: phase-specific healing actions
 # ---------------------------------------------------------------
 
-# _stall_open_pr_progress_state <issue_num> <pr_json> <linked_cache_entry_json>
+# _stall_open_pr_progress_state <issue_num> <pr_json> <linked_cache_entry_json> [want_head_gate_status]
 # Issue #10641: classify an open linked PR for stall recovery sub-case 3 and
 # the judge contexts. Sets globals:
 #   STALL_OPEN_PR_STATE              progressing|failing|idle
@@ -39296,6 +39633,14 @@ stall_recovery_clarify_answer() {
 #   STALL_OPEN_PR_HEAD_SHA           40-hex head SHA or empty
 #   STALL_OPEN_PR_LAST_ACTIVITY      ISO-8601 time or empty
 #   STALL_OPEN_PR_IDLE_HOURS_OBSERVED whole hours since last activity or empty
+#   STALL_OPEN_PR_HEAD_GATE_STATUS   success|pending|failure|error|absent or
+#                                    empty (issue #11457; set only when the
+#                                    4th argument is `true`)
+# STALL_OPEN_PR_HEAD_GATE_STATUS is the state of the newest
+# `ai-review/head-gate` commit status on the head (absent = none). The
+# `review / gate` check run succeeds even when the gate skips a terminal
+# head, so STALL_OPEN_PR_GATE alone can read a never-reviewed head as green;
+# the stall judge reads this value too. A failed read leaves it empty.
 # STALL_OPEN_PR_GATE is the worst newest-run state of the required checks
 # on the head: the names in ORCH_FINAL_MERGE_REQUIRED_CHECKS (default
 # ORCH_FINAL_MERGE_REQUIRED_CHECKS_DEFAULT: CI, lint, ..., `review / gate`;
@@ -39317,7 +39662,9 @@ _stall_open_pr_progress_state() {
   local _sop_issue="${1:-}"
   local _sop_pr_json="${2:-}"
   local _sop_cache_entry="${3:-}"
+  local _sop_want_head_gate="${4:-false}"
   STALL_OPEN_PR_STATE="progressing"
+  STALL_OPEN_PR_HEAD_GATE_STATUS=""
   STALL_OPEN_PR_GATE="unknown"
   STALL_OPEN_PR_HEAD_SHA=""
   STALL_OPEN_PR_LAST_ACTIVITY=""
@@ -39376,6 +39723,9 @@ _stall_open_pr_progress_state() {
     # head, was created after the gate run completed, and was posted by the
     # pipeline's own login (unblock_trusted_login, memoized per tick). Any
     # read or match failure keeps the gate failing.
+    # The statuses body is kept for the head-gate status read below
+    # (issue #11457), so that read costs no second call.
+    local _sop_statuses="" _sop_statuses_read="false"
     if printf '%s' "${_sop_runs}" | jq -e 'type == "array"
       and any(.[]; .name == "review / gate" and (.state == "failure" or .state == "error"))
       and (any(.[]; .name != "review / gate" and (.state == "failure" or .state == "error")) | not)' >/dev/null 2>&1; then
@@ -39383,9 +39733,9 @@ _stall_open_pr_progress_state() {
       local _sop_login="${UNBLOCK_TRUSTED_LOGIN:-}"
       local _sop_gate_done=""
       _sop_gate_done="$(printf '%s' "${_sop_runs}" | jq -r '[.[] | select(.name == "review / gate")][0].completed_at // ""' 2>/dev/null || echo "")"
-      local _sop_statuses=""
       if [ -n "${_sop_login}" ] && [ -n "${_sop_gate_done}" ] \
         && _sop_statuses="$(gh_retry _safe_gh_jq "repos/${GITHUB_REPOSITORY}/commits/${_sop_sha}/statuses?per_page=100" 2>/dev/null)" \
+        && _sop_statuses_read="true" \
         && printf '%s' "${_sop_statuses}" | jq -e --arg sha "${_sop_sha}" --arg login "${_sop_login}" --arg failed_at "${_sop_gate_done}" '
           type == "array"
           and ([.[] | select(type == "object" and .context == "ai-review/head-gate")] as $s
@@ -39409,6 +39759,46 @@ _stall_open_pr_progress_state() {
           elif all($s[]; . == "success") then "success"
           else "unknown" end
       end' 2>/dev/null || echo "unknown")"
+    # Issue #11457: the real head-gate state, for the stall judge only (the
+    # sub-case 3 caller does not pass the 4th argument, so its cost is
+    # unchanged). §14 audit: _fetch_pr_json carries no status data, the
+    # _fetch_linked_pr_status_graphql cache carries only
+    # number/state/headPushedAt, and the check-runs read above has no commit
+    # statuses; the #9212 statuses read above is reused when it ran, so this
+    # adds at most one statuses GET per stall-judge call.
+    if [ "${_sop_want_head_gate}" = "true" ]; then
+      if [ "${_sop_statuses_read}" != "true" ]; then
+        if ! _sop_statuses="$(gh_retry _safe_gh_jq "repos/${GITHUB_REPOSITORY}/commits/${_sop_sha}/statuses?per_page=100" 2>/dev/null)"; then
+          _sop_statuses=""
+        fi
+      fi
+      # Trust only the pipeline's own head-gate statuses, like the #9212
+      # check above: another creator's `success` must not hide the judge's
+      # HEAD GATE RULE. Logins compare case-insensitively, as in
+      # scripts/review_head_gate.sh. When the login cannot be resolved, any
+      # creator's pending/failure/error still counts (it can only add the
+      # stricter rule) but an unverified `success` never does, so a foreign
+      # success cannot hide the pipeline's own pending. The lookup is memoized
+      # per tick: at most one `user` read, which the #9212 check or state
+      # extraction usually made.
+      unblock_trusted_login >/dev/null 2>&1 || true
+      local _sop_head_gate="" _sop_head_gate_login="${UNBLOCK_TRUSTED_LOGIN:-}"
+      _sop_head_gate="$(printf '%s' "${_sop_statuses}" | jq -r --arg login "${_sop_head_gate_login}" '
+        if type != "array" then ""
+        else [.[] | select(type == "object" and .context == "ai-review/head-gate"
+            and (if $login == "" then (.state != "success")
+              else (((.creator.login? // "") | tostring | ascii_downcase) == ($login | ascii_downcase)) end))]
+          | if length == 0 then "absent"
+            else (max_by([(.created_at // ""), (.id // 0)]).state // "") | tostring end
+        end' 2>/dev/null || echo "")"
+      case "${_sop_head_gate}" in
+        success|pending|failure|error|absent) STALL_OPEN_PR_HEAD_GATE_STATUS="${_sop_head_gate}" ;;
+        *)
+          STALL_OPEN_PR_HEAD_GATE_STATUS=""
+          echo "STALL_OPEN_PR_PROGRESS issue=${_sop_issue} sha=${_sop_sha} op=head_gate_status_read outcome=read_failed" >&2
+          ;;
+      esac
+    fi
   fi
   case "${STALL_OPEN_PR_GATE}" in
     failure|error|pending|success|absent|unknown) ;;
@@ -42158,9 +42548,31 @@ ${_orch_extfin_validation_line}"
       # "Runtime validation failed", "Runtime validation harness error",
       # "Runtime validation infeasible", "Runtime validation found fixable issues",
       # or "Validate workflow failure").
-      VALIDATION_FAIL_BODY="$(echo "${COMMENTS}" | jq -r '
-        [.[] | select((.body // "") | test("## [❌🧪⚠️]+ (Runtime validation|Validate workflow failure)"))] | max_by([(.created_at // ""), ((.id // 0) | tonumber? // 0)]) | .body // ""
-      ')"
+      # Security-pass finding validation-failure-comment-author-unfiltered
+      # (raised on PR #11565, Refs #11560): only the pipeline's own login may
+      # supply this body, because its text picks the failure class
+      # (deterministic_* / harness_error) and becomes
+      # validation_failure_reason. validate_process.sh posts these comments
+      # through the pipeline login (signed job-token comments are rewritten to
+      # that login by the gh shim), same pattern as #11278. Called without a
+      # subshell so the unblock_trusted_login per-tick cache holds. If the
+      # login is unknown or the filter fails, fail closed to the generic reason.
+      VALIDATION_FAIL_BODY=""
+      unblock_trusted_login >/dev/null
+      if [ -z "${UNBLOCK_TRUSTED_LOGIN}" ]; then
+        echo "::warning::VALIDATION_FAIL_COMMENT_AUTHOR_FILTER tracking_issue=${TRACKING_NUM:-?} outcome=identity_unavailable" >&2
+      else
+        VALIDATION_FAIL_BODY="$(echo "${COMMENTS}" | jq -r --arg login "${UNBLOCK_TRUSTED_LOGIN}" '
+          [.[] | select((.user.login // "") == $login and ((.body // "") | test("## [❌🧪⚠️]+ (Runtime validation|Validate workflow failure)")))] | max_by([(.created_at // ""), ((.id // 0) | tonumber? // 0)]) | .body // ""
+        ' 2>/dev/null)" || {
+          VALIDATION_FAIL_BODY=""
+          echo "::warning::VALIDATION_FAIL_COMMENT_AUTHOR_FILTER tracking_issue=${TRACKING_NUM:-?} outcome=identity_unavailable reason=filter_failed" >&2
+        }
+        VALIDATION_FAIL_UNTRUSTED_COUNT="$(echo "${COMMENTS}" | jq -r --arg login "${UNBLOCK_TRUSTED_LOGIN}" '[.[]? | select((.user.login // "") != $login and ((.body // "") | test("## [❌🧪⚠️]+ (Runtime validation|Validate workflow failure)")))] | length' 2>/dev/null)" || VALIDATION_FAIL_UNTRUSTED_COUNT=0
+        if [[ "${VALIDATION_FAIL_UNTRUSTED_COUNT}" =~ ^[0-9]+$ ]] && [ "${VALIDATION_FAIL_UNTRUSTED_COUNT}" -gt 0 ]; then
+          echo "::warning::VALIDATION_FAIL_COMMENT_AUTHOR_FILTER tracking_issue=${TRACKING_NUM:-?} outcome=filtered ignored=${VALIDATION_FAIL_UNTRUSTED_COUNT}" >&2
+        fi
+      fi
       if [ -n "${VALIDATION_FAIL_BODY}" ] && [ "${VALIDATION_FAIL_BODY}" != "" ]; then
         mark_validation_failed "${VALIDATION_FAIL_BODY}"
       else
