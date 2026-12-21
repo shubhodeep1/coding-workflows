@@ -4107,6 +4107,7 @@ _resolver_combined_resolution_gate()
   local _cg_path _cg_start _cg_end _cg_rest _cg_skipped="${_provenance_verify_skipped_paths:-0}"
   local _cg_prior_count="${GATE_FINGERPRINT_CAP_COUNT:-0}"
   local _cg_skipped_digests="${_provenance_verify_skipped_digests:-}" _cg_digest _cg_newly_skipped=false
+  local _cg_prior_reason="none"
   _resolver_combined_commit_msg_ready=false
   [[ "${_cg_skipped}" =~ ^[0-9]+$ ]] || _cg_skipped=0
   [[ "${_cg_prior_count}" =~ ^[0-9]+$ ]] || _cg_prior_count=0
@@ -4164,6 +4165,18 @@ _resolver_combined_resolution_gate()
   fi
   echo "RESOLVER_PROVENANCE_COMBINED outcome=rejected regions=${_cg_regions} new_lines=${_cg_new} reason=${_cg_reason}"
   echo "::error::Conflict resolver combined resolution was not accepted (reason=${_cg_reason}); aborting [ai-merge-resolve] commit."
+  # Diagnosis only (Refs #11632): log the same-head prior-failure inputs the
+  # retry-vs-park branch below reads, so a run log shows why it retried or
+  # parked. The condition itself is deliberately not copied here, so the
+  # logged values cannot drift from the decision. The reason comes from the
+  # gate job's outputs and is allow-listed before logging (no `::` workflow
+  # commands or newlines); the count is already integer-only above.
+  if [ "${_cg_reason}" = "prepush_unverified" ]; then
+    if [[ "${GATE_FINGERPRINT_CAP_REASON:-}" =~ ^[a-z][a-z0-9_]{0,80}$ ]]; then
+      _cg_prior_reason="${GATE_FINGERPRINT_CAP_REASON}"
+    fi
+    echo "RESOLVER_PROVENANCE_COMBINED_PRIOR reason=${_cg_prior_reason} count=${_cg_prior_count}"
+  fi
   if [ "${_cg_reason}" = "prepush_unverified" ] \
     && { [ "${GATE_FINGERPRINT_CAP_REASON:-}" != "conflict_resolver_combined_unverified" ] || [ "${_cg_prior_count}" -lt 1 ]; }; then
     # Transient gate outcome, first time on this head: a retryable reason and
