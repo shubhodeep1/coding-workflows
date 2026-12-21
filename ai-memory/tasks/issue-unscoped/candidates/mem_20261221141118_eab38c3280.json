@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/files_touched_scope_guard.py:229-233 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The comment above ORIGIN_PR_REFERENCE_PATTERN says the `owner/repo#N` shorthand and the `/pull/N` URL are \"the same forms scripts/lint_pr_body_auto_close.py reads\". That is wrong for `/pull/N`: `AUTO_CLOSE_RE` (scripts/lint_pr_body_auto_close.py:79-86, URL branch at line 84) accepts only `#N`, `owner/repo#N` and `https://github.com/o/r/issues/N`. z-ai_glm-5_3-flash also notes that the `origin_pr_references` docstring (lines 487-491) still names only \"an issue URL in another repository\" as the cross-repository trigger.\n  WHY: Nothing fails at runtime, and the `/pull/N` branch fails closed. The risk is that a maintainer later \"re-syncs\" the pattern with the lint because of this comment and drops the `/pull/` branch, so a same-repository `Refs https://github.com/<repo>/pull/N` would be skipped and the walk would end with `ok`. Both reviewers rated it NIT, which maps to low; there is no severity disagreement.\n- README.md:~4413 (section 10g automation-paths paragraph); agents.d/11465-origin-chain-pr-source.md:2 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5]\n  PROBLEM: The contract text still describes only `#N` and issue URLs. The changed ORIGIN_PR_REFERENCE_PATTERN (scripts/files_touched_scope_guard.py lines 234-239) now also denies `owner/repo#N` and `/pull/N` references to another repository with `origin_unverified`, and walks those forms when they point at the same repository.\n  WHY: Nothing fails at runtime; this is documentation drift. An operator checking why `Closes other/repo#5` gives `origin_unverified` finds no explanation. The source rated it NIT, mapped here to low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/files_touched_scope_guard.py:lines 229-233, the comment above ORIGIN_PR_REFERENCE_PATTERN: \"The `owner/repo#N` shorthand and a `/pull/N` URL are recognised too (the same forms scripts/lint_pr_body_auto_close.py reads)\" | severity=NIT | confidence=4\n  PROBLEM: The `/pull/N` form is not one the lint reads. The URL branch of AUTO_CLOSE_RE in scripts/lint_pr_body_auto_close.py (line 84) accepts only `/issues/<n>`, and its header comment (line 72) names only the `/issues/N` URL. Only the `#N`, `owner/repo#N` and `/issues/N` forms are shared.\n  WHY: Nothing fails at runtime, and the extra form fails closed. A future \"re-sync\" with the lint could drop the `/pull/` branch, so a same-repository `/pull/N` reference would be skipped and the walk would end with `ok`. Suggested fix: reword the comment, about 2 lines.\n- README.md:section 10g automation-paths paragraph (around line 4413); agents.d/11465-origin-chain-pr-source.md line 2 | severity=NIT | confidence=4\n  PROBLEM: The contract text was not updated after ORIGIN_PR_REFERENCE_PATTERN changed (scripts/files_touched_scope_guard.py lines 234-239). It still describes only `#N` and issue URLs, although cross-repository `owner/repo#N` and `/pull/N` references now deny with `origin_unverified`.\n  WHY: Nothing fails at runtime; this is documentation drift against the README 10g behaviour contract. Suggested fix: change \"an issue URL in another repository\" to \"an issue URL, `owner/repo#N` or `/pull/N` reference to another repository\".\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/files_touched_scope_guard.py:lines 229-233 (comment above ORIGIN_PR_REFERENCE_PATTERN), compared with scripts/lint_pr_body_auto_close.py:79-86 | severity=NIT | confidence=4\n  PROBLEM: The comment claims `owner/repo#N` and `/pull/N` are \"the same forms scripts/lint_pr_body_auto_close.py reads\", but `AUTO_CLOSE_RE` has no `/pull/N` branch. The `origin_pr_references` docstring (lines 487-491) also still describes only \"an issue URL in another repository\" as the cross-repository trigger.\n  WHY: Nothing fails at runtime; behaviour is correct and fails closed (verified against test cases (f), (g), (h)). The concern is comment and docstring accuracy: a future maintainer could wrongly delete or \"fix\" the `/pull/` branch.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "f289c2e759788d73bb80a7b0108f1f87502247b5d9916280594d00adcbac6b1e",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11638,
+    "run_id": "50814639063",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50814639063",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261221141118_eab38c3280",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11638,
+    "run_id": "50814639063"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-21T14:11:18Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
