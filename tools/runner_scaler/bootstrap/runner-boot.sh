@@ -101,6 +101,11 @@ CI_PARITY_MIN_AVAIL_MB=6000
 # floors measure the droplet size, not the image, and the verify droplet runs
 # on the bake size; every droplet the scaler boots keeps this 0 and checks them.
 CI_PARITY_SKIP_MEMORY=0
+# The ci-4gb profile (a `do-runner-ci-<run id>-4gb` job on an s-2vcpu-4gb
+# droplet): the CI jobs routed there measured 1.0-2.0 GB at peak (owner
+# decision 2026-12-21), so these floors only catch a droplet of the wrong size.
+CI_SMALL_PARITY_MIN_MEM_MB=3500
+CI_SMALL_PARITY_MIN_AVAIL_MB=2500
 RUN_LOG="/var/log/runner-run.log"
 BAKE_MARKER="/etc/runner-boot-baked"
 # The tool cache GitHub-hosted runners use. actions/python-versions builds link
@@ -548,6 +553,8 @@ self_check()
 	[ "${JIT_CONFIG}" = "BAKE" ] || [[ "${JIT_CONFIG}" =~ ^[A-Za-z0-9+/=]{100,}$ ]] || fail_boot jit_config_invalid
 	if [ "${RUNNER_PROFILE}" = "ci" ]; then
 		ci_parity_check
+	elif [ "${RUNNER_PROFILE}" = "ci-4gb" ]; then
+		CI_PARITY_MIN_MEM_MB="${CI_SMALL_PARITY_MIN_MEM_MB}" CI_PARITY_MIN_AVAIL_MB="${CI_SMALL_PARITY_MIN_AVAIL_MB}" ci_parity_check
 	fi
 }
 
