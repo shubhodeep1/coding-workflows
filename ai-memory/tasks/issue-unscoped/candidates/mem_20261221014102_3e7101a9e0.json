@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/test-and-mark-stable.yml:600-607, 2505-2534 | severity=high | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The e2e-smoke-test (timeout 360) and orphan-workflows-test (timeout 353) jobs overflow to a `do-runner-ci-<run id>` droplet, but the scaler destroys droplets older than the 300-minute default `max_lifetime_minutes` (tools/runner_scaler/runner_scaler/config.py:86, reconcile.py:568-570).\n  WHY: The runner is lost mid-job, and the retry falls back to the backed-up hosted fleet, which stalls the release gate. Severity is MAJOR in all four reviews. Confidence ranges from 3 to 4, because the deployed scaler may set a higher lifetime.\n- .github/workflows/promote-main-to-stable.yml:165-173 | severity=high | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The promote cycle/smoke-gate job carries the overflow branch with `timeout-minutes: 360` and a gate wait of about 345 minutes, which exceeds the scaler's 300-minute droplet lifetime.\n  WHY: The droplet is destroyed mid-gate, and the retry lands on hosted runners, so the promote cycle stalls.\n- .github/workflows/orchestrate_poll.yml:130 | severity=high | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The `poll` job carries the overflow branch but sets no job-level `timeout-minutes`, so the 360-minute default applies, above the 300-minute droplet lifetime.\n  WHY: A long poll cycle loses its runner mid-run, and the cycle must restart on a hosted runner.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- .github/workflows/test-and-mark-stable.yml:600,607,2505,2534 and .github/workflows/promote-main-to-stable.yml:165-173 | severity=MAJOR | confidence=3\n  PROBLEM: Three jobs with 353-360 minute timeouts are routed to droplets that the scaler deletes at 300 minutes (config.py:86, reconcile.py:568-569). Droplet age includes boot time. workflow-log-analysis-test (timeout 280, test-and-mark-stable.yml:2284) is also close to the limit.\n  WHY: The runner is lost mid-job, the retry runs on hosted runners, and the release gate and promote cycle are delayed. The deployed scaler may set a higher limit, so confidence is 3.\n- Hardening: tests/test_cw_do_overflow_contract.py `test_every_other_job_carries_the_overflow_branch_before_its_fallback` should assert that routed jobs' timeout-minutes is at most 285 (`DROPLET_JOB_TIMEOUT_CAP`), with a per-job exclusion set for jobs kept hosted. HARDENING_RISK_SCORE: 3\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- .github/workflows/test-and-mark-stable.yml:600,607,2534 and .github/workflows/promote-main-to-stable.yml:165,173 | severity=MAJOR | confidence=3\n  PROBLEM: The e2e-smoke-test, orphan-workflows-test and promote cycle-gate jobs are sized for the 360-minute hosted limit, but they overflow to droplets destroyed at 300 minutes.\n  WHY: A job running past about 285-300 minutes loses its runner mid-job. The deployed scaler may set a higher limit.\n- Hardening: tests/test_cw_do_overflow_contract.py should assert that routed jobs' timeout-minutes is at most 285. Jobs over the cap should stay hosted, or `RUNNER_SCALER_MAX_LIFETIME_MINUTES` should be raised. HARDENING_RISK_SCORE: 3\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/test-and-mark-stable.yml:600-607, 2505-2534 | severity=MAJOR | confidence=4\n  PROBLEM: e2e-smoke-test (360) and orphan-workflows-test (353) can overflow to a droplet. The scaler's default droplet lifetime is 300 minutes (config.py:86, reconcile.py:568-570).\n  WHY: The scaler destroys the runner before the job timeout, which interrupts the release-test work.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/test-and-mark-stable.yml:600,607,2505,2534 | severity=MAJOR | confidence=4\n  PROBLEM: e2e-smoke-test (360) and orphan-workflows-test (353) carry the overflow branch while their timeouts exceed the scaler's 300-minute droplet lifetime (config.py:86, reconcile.py:568-570).\n  WHY: The droplet is deleted at about 300 minutes, and the retry runs on attempt 2 on the backed-up hosted fleet, so the release gate stalls or fails.\n- .github/workflows/promote-main-to-stable.yml:165,173 | severity=MAJOR | confidence=4\n  PROBLEM: The smoke-gate job routes to a droplet with `timeout-minutes: 360`, which is the same mismatch against the 300-minute lifetime.\n  WHY: A smoke gate running past about 300 minutes loses its droplet, and the promote cycle stalls.\n- .github/workflows/orchestrate_poll.yml:130 | severity=MAJOR | confidence=4\n  PROBLEM: The `poll` job carries the overflow branch but sets no `timeout-minutes`, so the 360-minute default applies.\n  WHY: A poll run longer than about 300 minutes loses its droplet mid-cycle.\n- Hardening: tests/test_cw_do_overflow_contract.py `test_every_other_job_carries_the_overflow_branch_before_its_fallback` should assert `int(job.get(\"timeout-minutes\") or 360) <= DROPLET_JOB_TIMEOUT_CAP` (285). HARDENING_RISK_SCORE: 3\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "41d95c7abd84286f229a147ed30e1f2183330d146135f95ff70266a127386549",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11607,
+    "run_id": "50707042664",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50707042664",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261221014102_3e7101a9e0",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11607,
+    "run_id": "50707042664"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-21T01:41:02Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
