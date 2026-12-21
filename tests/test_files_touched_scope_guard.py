@@ -1394,6 +1394,14 @@ def test_origin_chain_walks_pull_request_sources() -> None:
 	for html_url in (None, "", "https://github.com/o/r/issues/80", "https://example.com/o/r/pull/80"):
 		fetch, _ = _fetcher(n80=_pr(PIPELINE, "NONE", "Closes #10", html_url=html_url))
 		assert guard.check_origin_chain(reissue, PIPELINE, fetch) == ("origin_unverified", [80])
+	# (h) The `owner/repo#N` shorthand and a `/pull/` URL are not skipped: another
+	# repository fails closed with no read, the PR's own repository is walked.
+	for body in ("Closes x/y#10", "Fixes https://github.com/x/y/pull/10"):
+		fetch, reads = _fetcher(n80=_pr(PIPELINE, "NONE", body), n10=("maintainer", "OWNER", "request"))
+		assert guard.check_origin_chain(reissue, PIPELINE, fetch) == ("origin_unverified", [80]) and reads == [80]
+	for body in ("Closes O/R#10", "Refs https://github.com/o/r/pull/10"):
+		fetch, _ = _fetcher(n80=_pr(PIPELINE, "NONE", body), n10=("outsider", "NONE", "request"))
+		assert guard.check_origin_chain(reissue, PIPELINE, fetch) == ("untrusted_origin", [80, 10])
 	# The old footer that names no number still cannot be checked, with no read.
 	fetch, reads = _fetcher(n80=_pr("maintainer", "OWNER", "x"))
 	old_footer = "spec\n---\n**Review-blocked reissue metadata**\n- Replaces: (PR #80 closed — approach rework)\n- Type: review-blocked-reissue\n"

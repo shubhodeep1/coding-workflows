@@ -226,10 +226,15 @@ ORIGIN_REASONS = ("untrusted_origin", "origin_unverified")
 # references plus the issues its Closes/Fixes/Resolves/Refs lines name: the
 # `#N` form, or an issue URL in the PR's own repository (implement PR bodies
 # say `Closes https://github.com/<repo>/issues/N`). The two sets are unioned,
-# so copied text can only add checks.
+# so copied text can only add checks. The `owner/repo#N` shorthand and a
+# `/pull/N` URL are recognised too (the same forms
+# scripts/lint_pr_body_auto_close.py reads): group 1 is the named repository
+# for every form that names one, so another repository fails closed and the
+# PR's own repository is walked instead of being skipped.
 ORIGIN_PR_REFERENCE_PATTERN = re.compile(
 	r"(?<![A-Za-z0-9_])(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|refs?)\s*:?\s+"
-	r"(?:#|https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/issues/)([1-9][0-9]{0,9})\b",
+	r"(?:#|(?:https?://github\.com/)?([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)(?:/(?:issues|pull)/|#))"
+	r"([1-9][0-9]{0,9})\b",
 	re.IGNORECASE,
 )
 ORIGIN_PR_HTML_URL_PATTERN = re.compile(r"^https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/[1-9][0-9]{0,9}$")
