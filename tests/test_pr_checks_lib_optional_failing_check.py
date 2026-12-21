@@ -342,6 +342,15 @@ class CallerOptsIn(unittest.TestCase):
 			if path.is_file() and path.name not in ("review_enable_auto_merge.sh", "review_merge_train.sh", "pr_checks_lib.sh"):
 				with self.subTest(path=path.name):
 					self.assertNotIn("PR_CHECKS_OPTIONAL_FAILURE_GATE_CALLER=true", path.read_text(encoding="utf-8", errors="replace"))
+		# Issue #11511: the dynamic assignment form is pinned too; only the
+		# merge-train tick opts in that way, for open-guard retry markers.
+		for path in (REPO_ROOT / "scripts").iterdir():
+			if path.is_file() and path.name != "review_merge_train.sh":
+				with self.subTest(path=path.name, form="dynamic"):
+					self.assertNotIn('PR_CHECKS_OPTIONAL_FAILURE_GATE_CALLER="$', path.read_text(encoding="utf-8", errors="replace"))
+		train = (REPO_ROOT / "scripts" / "review_merge_train.sh").read_text(encoding="utf-8")
+		self.assertEqual(train.count('PR_CHECKS_OPTIONAL_FAILURE_GATE_CALLER="$'), 1)
+		self.assertIn('PR_CHECKS_OPTIONAL_FAILURE_GATE_CALLER="${resume_og_retry}" PR_CHECKS_REPOSITORY="${MT_REPO}"', train)
 
 
 if __name__ == "__main__":

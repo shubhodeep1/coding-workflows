@@ -4232,6 +4232,20 @@ _mt_merge_lease_pr_ready_cached()
 # reason=no_named_ci_configured hands a base without a named CI check back to
 # the review path); the auto_merge_enabled line
 # and the auto_merge_refused warning end with method=squash|merge.
+#
+# Open-guard retries (issue #11511): a marker whose description carries
+# `(open_guard_unavailable)` was written by a review merge path whose live PR
+# read failed (_pr_final_ci_merge_pending_mark ... open_guard_unavailable).
+# The description is trusted only after the creator check below. For those
+# heads: a marker older than MERGE_OPEN_GUARD_RETRY_MAX_HOURS (default 24;
+# invalid values fall back to 24) is dropped with a warning
+# (reason=open_guard_retry_expired, nothing merges; an unparseable
+# created_at counts as not expired), and a base with no named CI check
+# (ci_state=disabled) resumes when the required-checks read is ok with at
+# least one check-run (the MERGE_LEASE_REQUIRED_CHECKS_GREEN `none` rule),
+# otherwise it waits (reason=no_check_runs). The auto_merge_enabled line then
+# carries reason=open_guard_retry. The poll cadence is the backoff; no extra
+# API call (the statuses read is reused).
 _mt_final_ci_merge_resume()
 {
 	local resume_prs_json="$1" resume_base_filter="$2"
@@ -4241,7 +4255,9 @@ _mt_final_ci_merge_resume()
 	local resume_marker resume_gate resume_issue resume_issues resume_block_candidate
 	local resume_owner="${MT_REPO%%/*}" resume_name="${MT_REPO#*/}"
 	local resume_auto_merge_on="true" resume_labels resume_block_label resume_merge_method resume_hold_rc
+	local resume_og_retry resume_og_created resume_og_max_hours="${MERGE_OPEN_GUARD_RETRY_MAX_HOURS:-24}" resume_og_now
 	[ "${MT_PR_CHECKS_LIB_LOADED}" = "true" ] || return 0
+	[[ "${resume_og_max_hours}" =~ ^[1-9][0-9]{0,5}$ ]] || resume_og_max_hours=24
 	case "$(printf '%s' "${FINAL_CI_MERGE_RESUME_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" in
 		true|1|yes|on) ;;
 		*) return 0 ;;
@@ -4329,11 +4345,30 @@ _mt_final_ci_merge_resume()
 			_mt_log "FINAL_CI_MERGE_RESUME pr=${resume_num} head=${resume_sha} outcome=dropped reason=no_marker_on_head"
 			continue
 		fi
+		# Issue #11511: the newest marker (already creator-checked above) tells
+		# an open-guard retry apart by its description token; bounded by age.
+		resume_og_retry="$(jq -r --arg c "${resume_context}" '[ .[] | select(.context == $c) ][0] | if ((.description // "") | type) == "string" and ((.description // "") | contains("(open_guard_unavailable)")) then "true" else "false" end' <<< "${resume_statuses}" 2>/dev/null)" || resume_og_retry="false"
+		if [ "${resume_og_retry}" = "true" ]; then
+			resume_og_created="$(jq -r --arg c "${resume_context}" '[ .[] | select(.context == $c) ][0] | (.created_at // "") | try (fromdateiso8601 | floor | tostring) catch ""' <<< "${resume_statuses}" 2>/dev/null)" || resume_og_created=""
+			resume_og_now="$(date -u +%s 2>/dev/null)" || resume_og_now=""
+			if [[ "${resume_og_created}" =~ ^[0-9]+$ ]] && [[ "${resume_og_now}" =~ ^[0-9]+$ ]] \
+				&& [ $(( resume_og_now - resume_og_created )) -gt $(( resume_og_max_hours * 3600 )) ]; then
+				_mt_final_ci_pending_unlabel "${resume_num}" "${resume_label}"
+				_mt_warn "FINAL_CI_MERGE_RESUME pr=${resume_num} head=${resume_sha} outcome=dropped reason=open_guard_retry_expired (marker older than ${resume_og_max_hours}h; nothing merged, a new review run or a maintainer merges it)"
+				continue
+			fi
+		else
+			resume_og_retry="false"
+		fi
 		if [ "${resume_gate}" != "success ${MT_AUTOMATION_LOGIN}" ]; then
 			_mt_log "FINAL_CI_MERGE_RESUME pr=${resume_num} head=${resume_sha} outcome=waiting reason=head_gate_not_success"
 			continue
 		fi
-		if ! PR_CHECKS_REPOSITORY="${MT_REPO}" REVIEW_FINAL_CI_WORKFLOW="" _pr_wait_for_required_checks "${resume_num}" "${resume_sha}" "${resume_base}" 0; then
+		# Issue #11511: an open-guard retry can merge on a base with no named CI
+		# check (below), so it opts into the #11281 optional-failure gate the
+		# review path uses; a failed non-required check then waits
+		# (reason=required_checks_blocked). Checks-timeout marks are unchanged.
+		if ! PR_CHECKS_OPTIONAL_FAILURE_GATE_CALLER="${resume_og_retry}" PR_CHECKS_REPOSITORY="${MT_REPO}" REVIEW_FINAL_CI_WORKFLOW="" _pr_wait_for_required_checks "${resume_num}" "${resume_sha}" "${resume_base}" 0; then
 			if [ "${PR_CHECKS_WAIT_OUTCOME:-}" = "failed" ]; then
 				_mt_final_ci_pending_unlabel "${resume_num}" "${resume_label}"
 				_mt_log "FINAL_CI_MERGE_RESUME pr=${resume_num} head=${resume_sha} outcome=dropped reason=required_checks_failed"
@@ -4349,12 +4384,20 @@ _mt_final_ci_merge_resume()
 		# never reach "success" here, so hand the PR back to the review path
 		# now instead of waiting forever (incident: fun-token-multi-chain
 		# PR #1029 sat labelled from 02:51 to 08:48 on 2026-12-08).
-		if [ "${PR_CHECKS_LAST_CI_STATE:-}" = "disabled" ]; then
+		# Issue #11511: an open-guard retry has no review run to hand back to,
+		# so on such a base it resumes when the read is ok with at least one
+		# check-run (the MERGE_LEASE_REQUIRED_CHECKS_GREEN `none` rule).
+		if [ "${PR_CHECKS_LAST_CI_STATE:-}" = "disabled" ] && [ "${resume_og_retry}" = "true" ]; then
+			if [ "${PR_CHECKS_WAIT_OUTCOME:-}" != "ok" ] || ! [[ "${PR_CHECKS_LAST_TOTAL:-}" =~ ^[0-9]+$ ]] \
+				|| [ "${PR_CHECKS_LAST_TOTAL}" -le 0 ]; then
+				_mt_log "FINAL_CI_MERGE_RESUME pr=${resume_num} head=${resume_sha} outcome=waiting reason=no_check_runs"
+				continue
+			fi
+		elif [ "${PR_CHECKS_LAST_CI_STATE:-}" = "disabled" ]; then
 			_mt_final_ci_pending_unlabel "${resume_num}" "${resume_label}"
 			_mt_log "FINAL_CI_MERGE_RESUME pr=${resume_num} head=${resume_sha} outcome=dropped reason=no_named_ci_configured"
 			continue
-		fi
-		if [ "${PR_CHECKS_LAST_CI_STATE:-}" != "success" ]; then
+		elif [ "${PR_CHECKS_LAST_CI_STATE:-}" != "success" ]; then
 			_mt_log "FINAL_CI_MERGE_RESUME pr=${resume_num} head=${resume_sha} outcome=waiting reason=no_named_ci_success ci_check=${PR_CHECKS_LAST_CI_NAME:-none}"
 			continue
 		fi
@@ -4388,8 +4431,13 @@ _mt_final_ci_merge_resume()
 			_mt_warn "FINAL_CI_MERGE_RESUME pr=${resume_num} head=${resume_sha} outcome=failed reason=auto_merge_refused method=${resume_merge_method}"
 			continue
 		fi
-		gh_retry _safe_gh_jq -X POST "repos/${MT_REPO}/statuses/${resume_sha}" -f state=success -f "context=${resume_context}" \
-			-f "description=Final CI passed; head-bound auto-merge enabled by the poll tick" >/dev/null 2>&1 || true
+		if [ "${resume_og_retry}" = "true" ]; then
+			gh_retry _safe_gh_jq -X POST "repos/${MT_REPO}/statuses/${resume_sha}" -f state=success -f "context=${resume_context}" \
+				-f "description=PR state read again; head-bound auto-merge enabled by the poll tick" >/dev/null 2>&1 || true
+		else
+			gh_retry _safe_gh_jq -X POST "repos/${MT_REPO}/statuses/${resume_sha}" -f state=success -f "context=${resume_context}" \
+				-f "description=Final CI passed; head-bound auto-merge enabled by the poll tick" >/dev/null 2>&1 || true
+		fi
 		_mt_final_ci_pending_unlabel "${resume_num}" "${resume_label}"
 		resume_issues="$(gh_retry gh api graphql -f query='query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n){closingIssuesReferences(first:10){nodes{number}}}}}' \
 			-f "o=${resume_owner}" -f "r=${resume_name}" -F "n=${resume_num}" --jq '.data.repository.pullRequest.closingIssuesReferences.nodes[].number' 2>/dev/null || true)"
@@ -4398,7 +4446,7 @@ _mt_final_ci_merge_resume()
 			GH_RETRY_IDEMPOTENT=true gh_retry _safe_gh_jq -X POST "repos/${MT_REPO}/issues/${resume_issue}/labels" -f "labels[]=ai:ready-to-merge" >/dev/null 2>&1 \
 				|| _mt_warn "FINAL_CI_MERGE_RESUME pr=${resume_num} issue=${resume_issue} outcome=label_failed"
 		done <<< "${resume_issues}"
-		_mt_log "FINAL_CI_MERGE_RESUME pr=${resume_num} head=${resume_sha} outcome=auto_merge_enabled reason=final_ci_green method=${resume_merge_method}"
+		_mt_log "FINAL_CI_MERGE_RESUME pr=${resume_num} head=${resume_sha} outcome=auto_merge_enabled reason=$([ "${resume_og_retry}" = "true" ] && echo open_guard_retry || echo final_ci_green) method=${resume_merge_method}"
 	done < <(printf '%s\n' "${resume_prs_json}" | jq -c --arg l "${resume_label}" 'select(type == "object" and ((.labels // []) | index($l)) != null)' 2>/dev/null)
 	return 0
 }
