@@ -282,3 +282,12 @@ The owner approved the merge in my chat, and it was merged with `--admin` (its f
 - `CW_DO_OVERFLOW` is **true** since 17:42Z (it was false 17:22-17:42Z), so a refresh dispatched now would use a droplet.
 - You can read the state without the variable: `curl -s https://runner-scaler-wlmas.ondigitalocean.app/ci-overflow`, field `overflow` (the same endpoint `scripts/final_ci_overflow.sh` uses). Check it right before the re-run. `orphan-workflows-test` dispatches the refresh early in the job, but a change in between is possible, so confirm the runner label of the new refresh run.
 - 17:54Z: `e2e-smoke-test` or `validate-scripts (orchestrate-poll)` (one job) is still running in 51100997092.
+
+## 2026-12-22 21:06Z re R16 (CI tests 2-3x slower on droplets)
+- **Cause:** slower CPU cores on the regular shared droplets, made worse by each `tests-system-python` shard running its tests one at a time. Same commit, three heavy tests: GitHub-hosted 24-33 s (one machine), regular `s-4vcpu-8gb` 40-81 s (three machines), premium AMD 39-54 s (three machines).
+- **Ruled out:** disk (iowait 0, `/tmp` is in memory, fsync times tiny). CPU steal was 0-3.4% on the regular droplets. About 73% of the CPU was idle, so roughly one of four cores was working. `perf` showed the same profile on regular and AMD, with no single hotspot.
+- The nearly equal "Orchestrate poll" step mostly waits on timers, so core speed hardly affects it. The one-off 84 s merge-ref step was not investigated.
+- **Fix:** CW PR #11750 runs each shard on four pytest workers. Droplet run 51157143386: all 32 shards passed; average shard step 1369 s, against 2449-2580 s in three earlier droplet runs (51105064948, 51097081406, 51111007092), about 45% less. GitHub-hosted, still one at a time: 909-929 s. At 21:04Z two `orchestrate-poll` legs of that run were still going. The PR is open, not merged.
+- **Still slower than GitHub.** Moving CW's 8 GB CI droplets to `s-4vcpu-8gb-amd` made the shard step 25% and 38% faster in two shards with four workers. This is a paid size change on the live scaler and waits for the owner's answer; it is not applied.
+- **Cost:** #11750 changes no prices; the 32 shard jobs averaged 1877 s against about 3056 s, so about 39% fewer droplet-hours for them. AMD would be $0.0833/h against $0.0714/h (+17%), estimated 12-28% less per shard step because it finishes sooner.
+- action for you: none. #11750 follows the normal review and merge path.
