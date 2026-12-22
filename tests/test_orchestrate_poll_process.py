@@ -1472,8 +1472,10 @@ def _run_poller(
 			poller_copy = sandbox / "scripts/orchestrate_poll_process.sh"
 			has_label_jq = "jq -e --arg label \"${label}\" 'index($label) != null'"
 			poller_text = poller_copy.read_text(encoding="utf-8")
-			assert poller_text.count(has_label_jq) == 1
-			poller_copy.write_text(poller_text.replace(has_label_jq, "jq -e --arg wanted \"${label}\" 'index($wanted) != null'"), encoding="utf-8")
+			# has_label now binds $lblx (jq 1.6 safe); the rename is then a no-op.
+			if "jq -e --arg lblx \"${label}\" 'index($lblx) != null'" not in poller_text:
+				assert poller_text.count(has_label_jq) == 1
+				poller_copy.write_text(poller_text.replace(has_label_jq, "jq -e --arg wanted \"${label}\" 'index($wanted) != null'"), encoding="utf-8")
 		# The poller's RB_JUDGE no longer invokes the host codex mock. Give
 		# review-blocked scenarios a credential-free sandbox stand-in that
 		# preserves the old verdict/combined-fix fixture semantics.

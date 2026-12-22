@@ -987,6 +987,14 @@ def _wrapper_env(tmp_path: Path, with_docker: bool = True) -> tuple[dict[str, st
 	return env, log
 
 
+_WALL_END_FLAG_RE = gate.re.compile(r"\s*--env PREPUSH_TEST_GATE_WALL_END_EPOCH=[0-9]+")
+
+
+def _without_wall_end(run_line: str) -> str:
+	"""The docker run line without the wall-end epoch the wrapper always passes (issue #11635)."""
+	return _WALL_END_FLAG_RE.sub("", run_line)
+
+
 def _run_wrapper(tmp_path: Path, worktree: Path, module: Path, env: dict[str, str]) -> tuple[subprocess.CompletedProcess, Path]:
 	out = tmp_path / "out"
 	base = _git(worktree, "rev-parse", "HEAD~1")
@@ -1012,7 +1020,7 @@ def test_wrapper_runs_an_isolated_container_and_copies_back_only_results(tmp_pat
 	# Docker's --tmpfs defaults to noexec; tests that run a stub script from
 	# a temp dir need exec (PR #8371 loop).
 	assert "--tmpfs /tmp:rw,exec,nosuid,nodev,size=512m" in run_line
-	assert "--env" not in run_line and " -e " not in run_line
+	assert "--env" not in _without_wall_end(run_line) and " -e " not in run_line
 	assert f"src={MODULE_PATH.resolve()},dst=/gate/prepush_affected_tests.py,readonly" in run_line
 	assert "dst=/baseline,readonly" in run_line
 	assert sorted(p.name for p in out.iterdir()) == ["result.json", "summary.md"]
@@ -1356,7 +1364,7 @@ def test_wrapper_drops_invalid_shards_and_large_file_values(tmp_path):
 	assert "name=PREPUSH_TEST_GATE_SHARDS" in proc.stderr and "name=PREPUSH_TEST_GATE_LARGE_FILE_TESTS" in proc.stderr
 	assert "reason=venv_missing" in proc.stderr
 	run_line = next(line for line in log.read_text(encoding="utf-8").splitlines() if line.startswith("run "))
-	assert "--env" not in run_line and "--shards" not in run_line and "/opt/codex-venv" not in run_line
+	assert "--env" not in _without_wall_end(run_line) and "--shards" not in run_line and "/opt/codex-venv" not in run_line
 
 
 def test_wrapper_mounts_node_modules_read_only_on_both_trees(tmp_path):
@@ -1687,7 +1695,7 @@ def test_wrapper_passes_tests_file_read_only(tmp_path):
 	assert "comma" not in run_line
 	for flag in ("--network none", "--read-only", "--cap-drop ALL", "--security-opt no-new-privileges"):
 		assert flag in run_line
-	assert "--env" not in run_line
+	assert "--env" not in _without_wall_end(run_line)
 	assert capture.read_text(encoding="utf-8") == "tests/test_a.py::test_x\n"
 	assert (tmp_path / "capture.tests.mode").read_text(encoding="utf-8").strip() == "444"
 	assert json.loads((out / "result.json").read_text(encoding="utf-8"))["status"] == "pass"
@@ -2343,3 +2351,122 @@ def test_first_failure_is_read_from_the_whole_baseline_output(tmp_path):
 	result = gate.run_gate(root, _whole("tests/test_a.py"), baseline, timeout_minutes=2, shards=1)
 	assert [i["test"] for i in result["inherited"]] == ["tests/test_a.py"]
 	assert result["inherited"][0]["first_failure"] == "KeyError: first"
+
+
+# ---------------------------------------------------------------------------
+# Issue #11635: every deadline is capped at a hard end inside the wrapper's
+# wall, so result.json is always written.
+# ---------------------------------------------------------------------------
+
+def test_run_gate_caps_every_deadline_at_the_hard_end(tmp_path, monkeypatch):
+	head = _plain_tree(tmp_path / "head", {
+		"tests/red_case.py": "import sys\nsys.exit(0)\n", "tests/broken_case.py": "import sys\nsys.exit(1)\n"})
+	base = _plain_tree(tmp_path / "base", {
+		"tests/red_case.py": "import sys\nsys.exit(1)\n", "tests/broken_case.py": "import sys\nsys.exit(1)\n"})
+	monkeypatch.setattr(gate, "RESULT_WRITE_MARGIN_SECS", 1)
+	monkeypatch.setenv(gate.WALL_END_ENV, str(int(time.time()) + 6))
+	seen = []
+
+	def fake_run_units(units, cwd, deadline, shards):
+		seen.append((Path(cwd).resolve(), deadline))
+		out = []
+		for unit in units:
+			passing = Path(cwd).resolve() == head.resolve() and unit["id"] == "tests/red_case.py"
+			out.append({**unit, "status": "pass" if passing else "fail", "rc": 0 if passing else 1, "tail": ""})
+		return out
+
+	monkeypatch.setattr(gate, "run_units", fake_run_units)
+	t0 = time.monotonic()
+	result = gate.run_gate(head, {"affected_tests": [{"path": "tests/broken_case.py", "reasons": ["changed_test"]}], "changed_files": []},
+		base, 15, 2, explicit_tests=["tests/red_case.py"], expect_baseline_fail=["tests/red_case.py"])
+	# Wall about 6 s ahead minus the 1 s margin (plus rounding of the epoch).
+	limit = t0 + 6 + 1
+	base_calls = [d for cwd, d in seen if cwd == base.resolve()]
+	assert len(base_calls) == 2, seen
+	assert seen and all(d <= limit for _cwd, d in seen), (seen, limit)
+	assert result["acceptance"]["tests/red_case.py"]["head"] == "pass"
+
+
+def test_main_writes_result_before_the_wall_when_the_main_run_uses_the_whole_budget(tmp_path, monkeypatch):
+	repo = _plain_tree(tmp_path / "repo", {"tests/test_slow.sh": "sleep 120\n"})
+	baseline = _plain_tree(tmp_path / "base", {"tests/test_slow.sh": "sleep 120\n"})
+	changed = tmp_path / "changed.txt"
+	changed.write_text("M\ttests/test_slow.sh\n", encoding="utf-8")
+	out = tmp_path / "result.json"
+	monkeypatch.setattr(gate, "RESULT_WRITE_MARGIN_SECS", 1)
+	monkeypatch.setattr(gate, "KILL_DRAIN_SECS", 1)
+	wall = time.time() + 6
+	monkeypatch.setenv(gate.WALL_END_ENV, str(int(wall)))
+	rc = gate.main(["run", "--repo-root", str(repo), "--changed-files-file", str(changed), "--baseline-tree", str(baseline),
+		"--timeout-minutes", "1", "--out", str(out)])
+	assert rc == 0
+	assert time.time() < wall + 1
+	result = json.loads(out.read_text(encoding="utf-8"))
+	assert result["status"] == "unverified"
+	assert {"item": "tests/test_slow.sh", "reason": "timeout"} in result["unverified"]
+	assert result["failures"] == []
+
+
+def test_run_one_bounds_the_drain_after_killing_a_unit(tmp_path, monkeypatch):
+	if not gate.shutil.which("setsid"):
+		pytest.skip("setsid unavailable")
+	monkeypatch.setattr(gate, "KILL_DRAIN_SECS", 2)
+	start = time.monotonic()
+	result = gate._run_one(["bash", "-c", "setsid sleep 20 & sleep 60"], tmp_path, start + 1)
+	elapsed = time.monotonic() - start
+	assert result["status"] == "timeout"
+	assert elapsed < 1 + 2 * gate.KILL_DRAIN_SECS + 3, elapsed
+
+
+def test_wrapper_passes_the_wall_end_to_the_module(tmp_path):
+	worktree = _worktree(tmp_path)
+	env, log = _wrapper_env(tmp_path)
+	before = time.time()
+	proc, _out = _run_wrapper(tmp_path, worktree, MODULE_PATH, env)
+	after = time.time()
+	assert proc.returncode == 0, proc.stderr
+	run_line = next(line for line in log.read_text(encoding="utf-8").splitlines() if line.startswith("run "))
+	match = gate.re.search(r"--env PREPUSH_TEST_GATE_WALL_END_EPOCH=([0-9]+)(?:\s|$)", run_line)
+	assert match, run_line
+	# --timeout-minutes 2 in _run_wrapper: wall = 2 * 60 + 120.
+	assert before + 2 * 60 + 120 - 5 <= int(match.group(1)) <= after + 2 * 60 + 120 + 5
+
+
+def test_hard_end_ignores_an_invalid_wall_end(monkeypatch, capsys):
+	start = time.monotonic()
+	derived = start + 2 * 60 + gate.WRAPPER_GRACE_SECS - gate.RESULT_WRITE_MARGIN_SECS
+	monkeypatch.setenv(gate.WALL_END_ENV, "abc")
+	assert gate._resolve_hard_end(2, start) == (derived, "budget")
+	assert "reason=wall_end_invalid" in capsys.readouterr().err
+	monkeypatch.setenv(gate.WALL_END_ENV, "1" * 13)
+	assert gate._resolve_hard_end(2, start) == (derived, "budget")
+	assert "reason=wall_end_invalid" in capsys.readouterr().err
+	monkeypatch.delenv(gate.WALL_END_ENV, raising=False)
+	assert gate._resolve_hard_end(2, start) == (derived, "budget")
+	assert "wall_end_invalid" not in capsys.readouterr().err
+	# A valid, earlier wall wins; a later one keeps the derived end.
+	monkeypatch.setenv(gate.WALL_END_ENV, str(int(time.time()) + 10))
+	end, source = gate._resolve_hard_end(2, start)
+	assert source == "wall_end" and end < derived
+	monkeypatch.setenv(gate.WALL_END_ENV, str(int(time.time()) + 100000))
+	assert gate._resolve_hard_end(2, start) == (derived, "budget")
+
+
+def test_only_a_deadline_cut_static_comparison_is_baseline_timeout(tmp_path, monkeypatch):
+	(tmp_path / "baseline").mkdir()
+	for found, status in ((gate._STATIC_DEADLINE_CUT, "timeout"), (None, None)):
+		monkeypatch.setattr(gate, "_static_findings", lambda tool, files, cwd, deadline, found=found: found)
+		unit = {"id": "ruff", "file": None, "kind": "static", "files": ["a.py"], "status": "fail", "tail": "raw"}
+		pr_caused, inherited = gate.classify_baseline([unit], tmp_path / "baseline", time.monotonic() - 1, 1, tmp_path)
+		assert pr_caused == [unit] and inherited == [] and unit.get("baseline_status") == status
+
+
+def test_wrapper_leaves_the_wall_end_out_without_a_readable_clock(tmp_path):
+	worktree = _worktree(tmp_path)
+	env, log = _wrapper_env(tmp_path)
+	(tmp_path / "bin" / "date").unlink()
+	(tmp_path / "bin" / "date").write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+	(tmp_path / "bin" / "date").chmod(0o755)
+	proc, _out = _run_wrapper(tmp_path, worktree, MODULE_PATH, env)
+	assert "reason=wall_end_unavailable" in proc.stderr, proc.stderr
+	assert "PREPUSH_TEST_GATE_WALL_END_EPOCH" not in log.read_text(encoding="utf-8")
