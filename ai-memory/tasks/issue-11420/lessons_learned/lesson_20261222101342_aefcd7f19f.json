@@ -1,0 +1,19 @@
+{
+  "discovered_at": "2026-12-22T10:13:42Z",
+  "issue_number": 11420,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 003 as out-of-scope; anchor=scripts/ci_final_merge_ref_fresh.sh:1-1; cited_path=scripts/ci_final_merge_ref_fresh.sh; files_touched=agents.d/11420-merge-lease-not-ready-handback.md, changelog.d/11420-merge-lease-not-ready-handback.md, scripts/pr_checks_lib.sh, scripts/review_merge_train.sh, tests/test_merge_lease_ready_grant.py, tests/test_review_merge_train.py.",
+  "phase": "review_autofix",
+  "pr_number": 11672,
+  "record_id": "lesson_20261222101342_aefcd7f19f",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "scripts/ci_final_merge_ref_fresh.sh",
+    "agents.d/11420-merge-lease-not-ready-handback.md",
+    "changelog.d/11420-merge-lease-not-ready-handback.md",
+    "scripts/pr_checks_lib.sh",
+    "scripts/review_merge_train.sh",
+    "tests/test_merge_lease_ready_grant.py",
+    "tests/test_review_merge_train.py"
+  ]
+}
