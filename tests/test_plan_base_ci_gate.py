@@ -1780,7 +1780,11 @@ _RELEASE_SIGNATURES = ("_plan_auto_approval_gate()\n{", "_staged_support_latch_r
 	"_staged_support_comments_for_guard()\n{",
 	"_wip_cap_exempt_release_try()\n{", "_wip_cap_exempt_release_managed_pass()\n{")
 _RELEASE_STUBS = ('unblock_trusted_login() { UNBLOCK_TRUSTED_LOGIN=pipeline-bot; }\n'
-	'_stall_route_open_impl_pr() { return "${ROUTE_RC:-1}"; }\n'
+	'_existing_pr_routing_enabled() { [ "${ROUTING:-true}" = "true" ]; }\n'
+	'_resolve_issue_implementation_pr() { STALL_IMPL_PR_NUM="${IMPL_PR:-}"; STALL_IMPL_PR_JSON="${IMPL_PR_JSON:-}"; '
+	'[ -n "${IMPL_PR:-}" ]; }\n'
+	'_stall_route_open_impl_pr() { echo "route_called"; return 0; }\n'
+	'_dispatch_review_for_conflicts() { echo "dispatch_called"; return 0; }\n'
 	'_plan_heal_counterfactual_check() { return 0; }\n')
 _RELEASE_TRY = ('if _wip_cap_exempt_release_try 602 "${DETAILS}" "${COMMENTS}" ai:awaiting-approval; then echo "try=0"; '
 	'else echo "try=1"; fi')
@@ -1825,12 +1829,20 @@ def test_poller_wip_cap_exempt_release_posts_approved_once() -> None:
 		pulls=_pulls(1, 2), details=_release_details("ai:priority"), env=env,
 		extra_signatures=_RELEASE_SIGNATURES, guard_output=_RELEASE_APPROVE)
 	assert "try=1" in planning["stdout"] and _release_posts(planning) == [], planning
-	# #9809: an open implementation PR is routed to review (or held); no /approved.
-	for route_rc in ("0", "2", "3"):
+	# #9809: an open implementation PR is held with no /approved and no review
+	# dispatch (this path runs every tick); a closed PR or routing off posts.
+	for impl_env, posts in (({"IMPL_PR": "77", "IMPL_PR_JSON": '{"state":"open"}'}, 0),
+			({"IMPL_PR": "77", "IMPL_PR_JSON": '{"state":"closed"}'}, 1),
+			({"IMPL_PR": "77", "IMPL_PR_JSON": '{"state":"open"}', "ROUTING": "false"}, 1)):
 		routed = _run_poller_wip_gate(_RELEASE_STUBS + '_plan_red_base_gate() { return 0; }\n' + _RELEASE_TRY,
-			pulls=_pulls(1, 2), details=_release_details("ai:priority"), env=dict(env, ROUTE_RC=route_rc),
+			pulls=_pulls(1, 2), details=_release_details("ai:priority"), env=dict(env, **impl_env),
 			extra_signatures=_RELEASE_SIGNATURES, guard_output=_RELEASE_APPROVE)
-		assert "try=1" in routed["stdout"] and _release_posts(routed) == [], (route_rc, routed)
+		assert len(_release_posts(routed)) == posts, (impl_env, routed)
+		assert ("try=0" if posts else "try=1") in routed["stdout"], (impl_env, routed)
+		assert "route_called" not in routed["stdout"] and "dispatch_called" not in routed["stdout"], routed
+		if not posts:
+			assert ("STALL_SKIP issue=602 reason=open_impl_pr pr=77 phase=ai:awaiting-approval "
+				"action=wip_cap_exempt_release") in routed["stdout"], routed
 	# A truncated label page could hide a pause label: no release.
 	truncated = _release_details("ai:priority")
 	truncated["602"]["labels_complete"] = False
@@ -1855,6 +1867,17 @@ def test_poller_wip_cap_exempt_release_managed_pass_skips_stalled_issues() -> No
 	unread = _run_poller_wip_gate(snippet, pulls=_pulls(1, 2), details=no_comments,
 		env={"STALLS_JSON": json.dumps({"stalls": []})}, extra_signatures=_RELEASE_SIGNATURES, guard_output=_RELEASE_APPROVE)
 	assert "pass=done" in unread["stdout"] and _release_posts(unread) == [], unread
+	# §14: a full 100-comment window is re-read only for a cap-exempt issue.
+	full_window = [_RELEASE_PLAN, *[dict(_RELEASE_PLAN, id=10 + i, body="chatter") for i in range(98)], _RELEASE_MARKER]
+	for extra_labels, reads in (((), 0), (("ai:priority",), 1)):
+		window_details = _release_details(*extra_labels)
+		window_details["602"]["comments"] = full_window
+		windowed = _run_poller_wip_gate(snippet, pulls=_pulls(1, 2), details=window_details,
+			env={"STALLS_JSON": json.dumps({"stalls": []}), "COMMENTS_RESPONSE": json.dumps(full_window)},
+			extra_signatures=_RELEASE_SIGNATURES, guard_output=_RELEASE_APPROVE)
+		assert "pass=done" in windowed["stdout"], windowed
+		assert len([call for call in windowed["calls"] if "--paginate" in call and "issues/602/comments" in call]) == reads, (
+			extra_labels, windowed["calls"])
 	for field, value in (("labels_complete", False), ("state", "closed")):
 		skipped_details = _release_details("ai:priority")
 		skipped_details["602"][field] = value

@@ -26600,11 +26600,14 @@ _plan_wip_cap_gate()
 # cap and the full _plan_auto_approval_gate (red base, cap, plan drift, heal
 # counterfactual, automation-path guard) run again, so the cap is the only
 # hold this bypasses. On approve it posts the poller's plain `/approved`.
-# _stall_route_open_impl_pr (#9809) then sends an issue with an open
-# implementation PR to review instead of a no-op `/approved`.
-# §14: no read of its own (the route makes its documented reads, only when
-# UNBLOCK_EXISTING_PR_ROUTING_ENABLED is on and every gate passed); one
-# comment POST per released issue. Not a stall-recovery
+# An issue with an open implementation PR (#9809, where `/approved` is a
+# no-op) is held without dispatching anything: this path runs every tick and
+# nothing would stop it re-dispatching a review of the same head, so stall
+# recovery's auto_approve arm routes that review once its threshold passes
+# (bounded by the recovery count).
+# §14: no read of its own except _resolve_issue_implementation_pr's
+# documented reads, only when UNBLOCK_EXISTING_PR_ROUTING_ENABLED is on and
+# every gate passed; one comment POST per released issue. Not a stall-recovery
 # attempt (the recovery count is not touched). An unusable helper keeps the
 # legacy behaviour (no release). Returns 0 only when `/approved` was posted.
 _wip_cap_exempt_release_try()
@@ -26618,7 +26621,6 @@ _wip_cap_exempt_release_try()
   local wcr_body=""
   local wcr_latch_rc=0
   local wcr_post_rc=0
-  local wcr_route_rc=0
 
   [[ "${wcr_issue}" =~ ^[1-9][0-9]{0,9}$ ]] || return 1
   [ "${wcr_phase}" = "ai:awaiting-approval" ] || return 1
@@ -26649,10 +26651,15 @@ _wip_cap_exempt_release_try()
   if ! _plan_auto_approval_gate "${wcr_issue}" "${wcr_details}" "${wcr_comments}" "${wcr_phase}" "${wcr_integration_branch}"; then
     return 1
   fi
-  # #9809: an open implementation PR makes /approved a no-op; the route
-  # dispatches its review instead (rc 0) or holds (rc 2/3). Post only on rc 1.
-  _stall_route_open_impl_pr "${wcr_issue}" "${wcr_phase}" wip_cap_exempt_release || wcr_route_rc=$?
-  [ "${wcr_route_rc}" -eq 1 ] || return 1
+  # #9809: an open implementation PR makes /approved a no-op; hold without a
+  # review dispatch (see above). Same fail-open rules as
+  # _stall_route_open_impl_pr: routing off or an inconclusive lookup posts.
+  if _existing_pr_routing_enabled && _resolve_issue_implementation_pr "${wcr_issue}" \
+    && [[ "${STALL_IMPL_PR_NUM:-}" =~ ^[1-9][0-9]*$ ]] \
+    && printf '%s' "${STALL_IMPL_PR_JSON:-}" | jq -e '.state == "open"' >/dev/null 2>&1; then
+    echo "STALL_SKIP issue=${wcr_issue} reason=open_impl_pr pr=${STALL_IMPL_PR_NUM} phase=${wcr_phase} action=wip_cap_exempt_release"
+    return 1
+  fi
   gh_retry gh api "repos/${GITHUB_REPOSITORY}/issues/${wcr_issue}/comments" \
     -f body="$(cat <<'WIP_RELEASE_EOF'
 /approved
@@ -26688,7 +26695,9 @@ WIP_RELEASE_EOF
 # already decided them, so one tick never posts two approvals. Closed issues
 # and issues with a truncated label page are skipped. §14: no read, except
 # _staged_support_comments_for_guard's paginated comments read for a
-# candidate whose cached 100-comment window is full. Always returns 0.
+# candidate whose cached 100-comment window is full; that read runs only for
+# an issue whose own labels or body already make it cap-exempt (a cheap,
+# comment-free _pipeline_wip_cap_exempt pre-check). Always returns 0.
 _wip_cap_exempt_release_managed_pass()
 {
   local wcm_details="${_current_wave_details_json:-}"
@@ -26696,6 +26705,8 @@ _wip_cap_exempt_release_managed_pass()
   local wcm_integration_branch=""
   local wcm_issue=""
   local wcm_comments=""
+  local wcm_labels="[]"
+  local wcm_body=""
   local -a wcm_candidates=()
 
   [ -n "${wcm_details}" ] || return 0
@@ -26713,12 +26724,20 @@ _wip_cap_exempt_release_managed_pass()
       | select([(.value.labels // [])[]? | if type == "object" then (.name // "") else . end] | index("ai:awaiting-approval") != null)
       | .key' 2>/dev/null || true)
   [ "${#wcm_candidates[@]}" -gt 0 ] || return 0
+  # Without the gate helper _wip_cap_exempt_release_try never releases.
+  _red_base_gate_load_helper || return 0
+  declare -F _pipeline_wip_cap_exempt >/dev/null 2>&1 || return 0
   wcm_integration_branch="$(jq -r '.integration_branch // ""' "${STATE_FILE:-}" 2>/dev/null || echo "")"
   [ "${wcm_integration_branch}" = "null" ] && wcm_integration_branch=""
   for wcm_issue in "${wcm_candidates[@]}"; do
     [[ "${wcm_issue}" =~ ^[1-9][0-9]{0,9}$ ]] || continue
     wcm_comments="$(printf '%s' "${wcm_details}" | jq -c --arg n "${wcm_issue}" '.[$n].comments' 2>/dev/null)" || continue
     [ -n "${wcm_comments}" ] || continue
+    # Not exempt by its own labels or body: nothing to release, so no read.
+    wcm_labels="$(printf '%s' "${wcm_details}" | jq -c --arg n "${wcm_issue}" '
+        [(.[$n] // {}) | .labels[]? | if type == "object" then (.name // "") else . end | strings]' 2>/dev/null)" || continue
+    wcm_body="$(printf '%s' "${wcm_details}" | jq -r --arg n "${wcm_issue}" '(.[$n].body // "") | strings' 2>/dev/null)" || wcm_body=""
+    _pipeline_wip_cap_exempt "${wcm_labels:-[]}" "${wcm_body}" false || continue
     # The cache holds comments(last: 100); like the auto_approve arm, read the
     # whole history when the window is full, and skip the issue on failure.
     wcm_comments="$(_staged_support_comments_for_guard "${wcm_issue}" "${wcm_comments}" true)" || continue
