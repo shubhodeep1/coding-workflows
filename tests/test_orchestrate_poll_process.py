@@ -36561,12 +36561,13 @@ def _icr_run(tmp: str, work: str, state: dict, runs: dict | None, env_extra: dic
 		'gh_retry() { printf "%s\\n" "$*" >> "${ICR_LOG}.gh"; [ "${ICR_RUNS_RC:-0}" = 0 ] || return 1; cat "${ICR_RUNS_FILE}"; }\n'
 		'_dispatch_integration_test_repair() {\n'
 		'  printf "%s\\n" "$*" >> "${ICR_LOG}.dispatch"\n'
+		'  [ "${ICR_DISPATCH_PRINTS:-0}" = 0 ] || echo "PREPUSH_TEST_GATE phase=integration tracking_issue=$1 outcome=dispatched pr=$3 sha=x workflow=w"\n'
 		'  if [ "${ICR_DISPATCH_BUMPS:-1}" = 1 ]; then\n'
 		'    jq \'.integration_test_repair_dispatches = ((.integration_test_repair_dispatches // 0) + 1)\' "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"\n'
 		'  fi\n'
 		'}\n'
-		'post_state_comment() { echo posted >> "${ICR_LOG}.state"; }\n'
-		'post_tracking_comment() { printf "%s\\n<<END>>\\n" "$1" >> "${ICR_LOG}.comment"; }\n'
+		'post_state_comment() { echo posted >> "${ICR_LOG}.state"; return "${ICR_STATE_POST_RC:-0}"; }\n'
+		'post_tracking_comment() { printf "%s\\n<<END>>\\n" "$1" >> "${ICR_LOG}.comment"; POST_TRACKING_COMMENT_LAST_OK="${ICR_COMMENT_OK:-true}"; }\n'
 		'tg_notify() { printf "%s|%s\\n" "$1" "$2" >> "${ICR_LOG}.alert"; }\n'
 		'_gh_url() { printf "https://github.com/o/r/%s" "$1"; }\n'
 	)
@@ -36715,6 +36716,48 @@ def test_integration_ci_red_retries_a_skipped_repair_without_a_second_comment():
 		out, state, files = _icr_run(tmp, work, state, _icr_runs(head))
 		assert "action=already_dispatched reason=marker_present run=4951 hold=active" in out, out
 		assert len(files["dispatch"].splitlines()) == 2
+
+
+def test_integration_ci_red_counts_a_logged_dispatch_whose_state_write_failed():
+	with tempfile.TemporaryDirectory() as tmp:
+		work = _itr_fixture(tmp, _ITR_WRAPPER_WITH_INPUT)
+		head = _icr_head(work)
+		# The helper sent the repair but could not save its counter.
+		out, state, files = _icr_run(tmp, work, {"final_merge_pr": 42}, _icr_runs(head),
+			{"ICR_DISPATCH_BUMPS": "0", "ICR_DISPATCH_PRINTS": "1"})
+		assert f"INTEGRATION_CI_RED project=7 head={head} action=repair_dispatched run=4951 hold=active" in out, out
+		assert "outcome=dispatched pr=42" in out
+		assert state["integration_ci_red_action"] == "repair_dispatched"
+		assert f"FLAGS head={head} project=7" in out
+
+
+def test_integration_ci_red_retries_a_failed_marker_comment_without_a_second_alert():
+	with tempfile.TemporaryDirectory() as tmp:
+		work = _itr_fixture(tmp, _ITR_WRAPPER_WITH_INPUT)
+		head = _icr_head(work)
+		out, state, files = _icr_run(tmp, work, {"final_merge_pr": 42}, _icr_runs(head), {"ICR_COMMENT_OK": "false"})
+		assert f"marker comment not posted head={head}" in out, out
+		assert state["integration_ci_red_comment_pending"] is True
+		assert len(files["alert"].splitlines()) == 1
+		out, state, files = _icr_run(tmp, work, state, _icr_runs(head))
+		assert "action=already_dispatched reason=marker_present run=4951 hold=active" in out, out
+		assert files["comment"].count(f"<!-- ai:integration-ci-red:v1 project=7 head={head} -->") == 2
+		assert len(files["alert"].splitlines()) == 1
+		assert state["integration_ci_red_comment_pending"] is False
+		assert len(files["dispatch"].splitlines()) == 1
+		out, state, files = _icr_run(tmp, work, state, _icr_runs(head))
+		assert files["comment"].count("ai:integration-ci-red:v1") == 2
+
+
+def test_integration_ci_red_unsaved_retry_window_holds_nothing():
+	with tempfile.TemporaryDirectory() as tmp:
+		work = _itr_fixture(tmp, _ITR_WRAPPER_WITH_INPUT)
+		head = _icr_head(work)
+		old = {"final_merge_pr": 42, "integration_ci_red_head": head, "integration_ci_red_action": "skipped",
+			"integration_ci_red_run_id": 4951, "integration_ci_red_since": int(time.time()) - 13 * 3600}
+		out, state, files = _icr_run(tmp, work, old, _icr_runs(head), {"ICR_STATE_POST_RC": "1"})
+		assert "action=repair_dispatched run=4951 hold=none" in out, out
+		assert "FLAGS head= project=" in out
 
 
 def test_integration_ci_red_late_retry_restarts_the_hold_window():

@@ -15789,7 +15789,12 @@ check_integration_branch_staleness() {
 # reason=integration_base_red` for escalate_human, close_and_reissue and
 # retrigger_review of PR phases). A newer head, a green/cancelled run, a
 # repair the helper did not send or an expired hold ends the skip. The marker comment is
-# write-only: the dedupe reads the trusted state.
+# write-only: the dedupe reads the trusted state. A marker comment whose POST
+# failed (POST_TRACKING_COMMENT_LAST_OK) is retried on later ticks on that head
+# (state field integration_ci_red_comment_pending) without a second alert. A
+# repair counts as sent when the helper's counter moved or it logged
+# `outcome=dispatched`; a retried repair whose new hold window could not be
+# saved holds nothing that tick.
 # Log (one line per red head per tick, or per lookup failure):
 #   INTEGRATION_CI_RED project=<N> head=<sha|none> action=<repair_dispatched|already_dispatched|lookup_failed|skipped> [reason=<token>] [run=<id> hold=<active|expired|none>]
 # Reasons: disabled, default_branch_unknown, fetch_failed, head_unavailable,
@@ -15805,6 +15810,7 @@ _check_integration_ci_red()
 	local icr_log icr_switch icr_head icr_runs icr_fields icr_run_id="" icr_run_sha="" icr_conclusion="" icr_kind=""
 	local icr_marker_head icr_final_pr icr_repair_sha icr_before icr_after icr_action icr_reason="" icr_run_url icr_body
 	local icr_prev_action icr_since icr_now icr_new_head icr_hold_hours icr_hold icr_hold_text
+	local icr_dispatch_out icr_comment_pending="false" icr_persisted
 	INTEGRATION_CI_RED_ACTIVE_HEAD=""
 	INTEGRATION_CI_RED_ACTIVE_PROJECT=""
 	[[ "${icr_tracking}" =~ ^[1-9][0-9]*$ ]] || return 0
@@ -15890,6 +15896,7 @@ _check_integration_ci_red()
 	if [ "${icr_marker_head}" = "${icr_head}" ]; then
 		icr_prev_action="$(jq -r '.integration_ci_red_action // ""' "${STATE_FILE}" 2>/dev/null || true)"
 		icr_since="$(jq -r '.integration_ci_red_since // ""' "${STATE_FILE}" 2>/dev/null || true)"
+		icr_comment_pending="$(jq -r '.integration_ci_red_comment_pending // false' "${STATE_FILE}" 2>/dev/null || true)"
 	fi
 	# Only the comment and the alert are once per head. A head whose repair
 	# was skipped (no integration PR yet, or the helper did not dispatch:
@@ -15907,15 +15914,26 @@ _check_integration_ci_red()
 		icr_action="already_dispatched"
 	else
 		icr_before="$(jq -r '.integration_test_repair_dispatches // 0' "${STATE_FILE}" 2>/dev/null || true)"
-		_dispatch_integration_test_repair "${icr_tracking}" "${icr_branch}" "${icr_final_pr}" "${icr_default}" || true
+		# The helper's output goes to a file (not $(...)) so it runs in this
+		# shell; its `outcome=dispatched` line counts even when its own state
+		# write failed after `gh workflow run` and the counter did not move.
+		icr_dispatch_out="$(mktemp "${TMPDIR:-/tmp}/icr_dispatch.XXXXXX" 2>/dev/null || true)"
+		if [ -n "${icr_dispatch_out}" ]; then
+			_dispatch_integration_test_repair "${icr_tracking}" "${icr_branch}" "${icr_final_pr}" "${icr_default}" > "${icr_dispatch_out}" || true
+			cat "${icr_dispatch_out}"
+		else
+			_dispatch_integration_test_repair "${icr_tracking}" "${icr_branch}" "${icr_final_pr}" "${icr_default}" || true
+		fi
 		icr_after="$(jq -r '.integration_test_repair_dispatches // 0' "${STATE_FILE}" 2>/dev/null || true)"
-		if [[ "${icr_before}" =~ ^[0-9]+$ ]] && [[ "${icr_after}" =~ ^[0-9]+$ ]] && [ "${icr_after}" -gt "${icr_before}" ]; then
+		if { [[ "${icr_before}" =~ ^[0-9]+$ ]] && [[ "${icr_after}" =~ ^[0-9]+$ ]] && [ "${icr_after}" -gt "${icr_before}" ]; } \
+			|| { [ -n "${icr_dispatch_out}" ] && grep -Eq '^PREPUSH_TEST_GATE phase=integration [^ ]+ outcome=dispatched pr=' "${icr_dispatch_out}"; }; then
 			icr_action="repair_dispatched"
 		else
 			# The helper's own PREPUSH_TEST_GATE line says why.
 			icr_action="skipped"
 			icr_reason="repair_not_dispatched"
 		fi
+		[ -z "${icr_dispatch_out}" ] || rm -f "${icr_dispatch_out}"
 	fi
 	icr_now="$(date -u +%s)"
 	icr_new_head="false"
@@ -15952,26 +15970,39 @@ _check_integration_ci_red()
 		# A retried repair that now went out (or found the head repaired)
 		# updates the recorded action; no second comment or alert.
 		if [ "${icr_prev_action}" = "skipped" ] && [ "${icr_action}" != "skipped" ]; then
+			icr_persisted="false"
 			if jq --arg action "${icr_action}" --argjson since "${icr_now}" '.integration_ci_red_action = $action | .integration_ci_red_since = $since' \
 				"${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"; then
+				icr_persisted="true"
 				if declare -F post_state_comment >/dev/null 2>&1; then
-					post_state_comment >/dev/null 2>&1 || echo "::warning::${icr_log} state write failed head=${icr_head}."
+					post_state_comment >/dev/null 2>&1 || { echo "::warning::${icr_log} state write failed head=${icr_head}."; icr_persisted="false"; }
 				fi
 			else
 				echo "::warning::${icr_log} state update failed head=${icr_head}."
 			fi
+			# An unsaved new window would restart on every tick and never
+			# expire, so this tick holds nothing.
+			if [ "${icr_persisted}" != "true" ] && [ "${icr_hold}" = "active" ]; then
+				icr_hold="none"
+				INTEGRATION_CI_RED_ACTIVE_HEAD=""
+				INTEGRATION_CI_RED_ACTIVE_PROJECT=""
+			fi
 		fi
-		echo "${icr_log} head=${icr_head} action=${icr_action}${icr_reason:+ reason=${icr_reason}} run=${icr_run_id} hold=${icr_hold}"
-		return 0
+		# A marker comment whose POST failed on an earlier tick is retried
+		# below (no second alert); otherwise this head is done.
+		if [ "${icr_comment_pending}" != "true" ]; then
+			echo "${icr_log} head=${icr_head} action=${icr_action}${icr_reason:+ reason=${icr_reason}} run=${icr_run_id} hold=${icr_hold}"
+			return 0
+		fi
 	fi
 	# Persist before the comment and alert so a later failure in this tick
 	# cannot repeat them.
-	if ! { jq --arg head "${icr_head}" --argjson run "${icr_run_id}" --arg action "${icr_action}" --argjson since "${icr_since}" \
-		'.integration_ci_red_head = $head | .integration_ci_red_run_id = $run | .integration_ci_red_action = $action | .integration_ci_red_since = $since' \
+	if [ "${icr_new_head}" = "true" ] && ! { jq --arg head "${icr_head}" --argjson run "${icr_run_id}" --arg action "${icr_action}" --argjson since "${icr_since}" \
+		'.integration_ci_red_head = $head | .integration_ci_red_run_id = $run | .integration_ci_red_action = $action | .integration_ci_red_since = $since | .integration_ci_red_comment_pending = false' \
 		"${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"; }; then
 		echo "::warning::${icr_log} state update failed head=${icr_head}; the next tick may repeat the comment and alert."
 	fi
-	if declare -F post_state_comment >/dev/null 2>&1; then
+	if [ "${icr_new_head}" = "true" ] && declare -F post_state_comment >/dev/null 2>&1; then
 		post_state_comment >/dev/null 2>&1 || echo "::warning::${icr_log} state write failed head=${icr_head}; the next tick may repeat the comment and alert."
 	fi
 	icr_run_url="$(_gh_url "actions/runs/${icr_run_id}")"
@@ -15988,6 +16019,20 @@ _check_integration_ci_red()
 	icr_body="$(printf '### Integration branch CI is red after a sync\n\nPush CI on `%s` failed on head `%s` (%s), a `%s` commit. Repair: `%s%s`. %s\n\n<!-- ai:integration-ci-red:v1 project=%s head=%s -->' \
 		"${icr_branch}" "${icr_head}" "${icr_run_url}" "${icr_kind}" "${icr_action}" "${icr_reason:+ reason=${icr_reason}}" "${icr_hold_text}" "${icr_tracking}" "${icr_head}")"
 	post_tracking_comment "${icr_body}" || true
+	# post_tracking_comment returns 0 even when its POST failed; the flag is
+	# saved (one extra state write, only on a change) so a later tick on this
+	# head posts the marker comment again.
+	if [ "${POST_TRACKING_COMMENT_LAST_OK:-false}" = "true" ] && [ "${icr_comment_pending}" = "true" ]; then
+		jq '.integration_ci_red_comment_pending = false' "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}" \
+			&& { ! declare -F post_state_comment >/dev/null 2>&1 || post_state_comment >/dev/null 2>&1 || true; }
+	elif [ "${POST_TRACKING_COMMENT_LAST_OK:-false}" != "true" ]; then
+		echo "::warning::${icr_log} marker comment not posted head=${icr_head}; a later tick on this head retries it."
+		if [ "${icr_comment_pending}" != "true" ]; then
+			jq '.integration_ci_red_comment_pending = true' "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}" \
+				&& { ! declare -F post_state_comment >/dev/null 2>&1 || post_state_comment >/dev/null 2>&1 || true; }
+		fi
+	fi
+	[ "${icr_new_head}" = "true" ] || { echo "${icr_log} head=${icr_head} action=${icr_action}${icr_reason:+ reason=${icr_reason}} run=${icr_run_id} hold=${icr_hold}"; return 0; }
 	tg_notify "Project #${icr_tracking}: push CI on ${icr_branch} is red on head ${icr_head:0:12} after a ${icr_kind} commit (${icr_run_url}). Repair: ${icr_action}${icr_reason:+ (${icr_reason})}. ${icr_hold_text}" "WARNING" || true
 	echo "${icr_log} head=${icr_head} action=${icr_action}${icr_reason:+ reason=${icr_reason}} run=${icr_run_id} hold=${icr_hold}"
 	return 0
