@@ -4984,5 +4984,212 @@ source {str(LIB)!r}
 				res = h.lib(f'{assigns}; printf "<%s>" "$(_merge_lease_reported_holder "$P")"', {"P": pulls})
 				self.assertEqual(res.stdout, f"<{want}>", res.stderr)
 
+# --- Issue #11419: the lease holds a holder through one infra re-run -------
+
+_IR_REPO = "shubhodeep1/coding-workflows"
+_IR_RUN = 41
+_IR_ENV = {"ORCH_FINAL_MERGE_REQUIRED_CHECKS": "lint", "AUTO_MERGE_REQUIRED_CI_CHECK": "lint",
+	"PR_CHECKS_REPOSITORY": _IR_REPO, "GITHUB_REPOSITORY": _IR_REPO}
+_IR_STUB = """import os, sys
+with open(os.environ["STUB_CLASSIFY_LOG"], "a", encoding="utf-8") as fh:
+	fh.write(" ".join(sys.argv[1:]) + " budget_env=" + os.environ.get("CI_BUDGET_TIMEOUT_RERUN_ENABLED", "<unset>") + "\\n")
+print("CI_BUDGET_TIMEOUT_RERUN noise line")
+print(os.environ.get("STUB_VERDICT", ""))
+"""
+
+
+def _ir_support(*, stub: bool = True) -> tuple[Path, Path]:
+	"""A support dir of symlinks to scripts/, with a stub classifier (or none)."""
+	root = Path(tempfile.mkdtemp(prefix="merge_lease_ir_"))
+	support = root / "scripts"
+	support.mkdir()
+	for src in (REPO_ROOT / "scripts").iterdir():
+		if src.name != "ci_cancelled_rerun.py" and src.is_file():
+			(support / src.name).symlink_to(src)
+	if stub:
+		(support / "ci_cancelled_rerun.py").write_text(_IR_STUB, encoding="utf-8")
+	log = root / "classify.log"
+	log.write_text("", encoding="utf-8")
+	return support, log
+
+
+def _ir_state(*, attempt: int = 1, age_s: int = 600, status: str = "completed", conclusion: str | None = "failure",
+		title: str = "CI [pr:4]", lint_status: str = "completed", lint: str | None = "failure", holder: bool = True) -> dict:
+	st: dict = {"pulls": [dict(_pull(4), draft=False, title="")]}
+	if holder:
+		_seed_lease(st, _record(4))
+	_head_gate(st, _sha(4))
+	st["runs"] = {_sha(4): [{"id": _IR_RUN, "name": "CI", "display_title": title, "status": status,
+		"conclusion": conclusion, "event": "workflow_dispatch", "path": ".github/workflows/ci.yml@refs/heads/ai/issue-4",
+		"head_sha": _sha(4), "run_attempt": attempt, "created_at": _iso(age_s + 1800), "updated_at": _iso(age_s)}]}
+	st["check_runs"] = {_sha(4): [{"id": 1, "name": "lint", "status": lint_status, "conclusion": lint,
+		"details_url": f"https://github.com/{_IR_REPO}/actions/runs/{_IR_RUN}/job/1"}]}
+	return st
+
+
+def _ir_tick(st: dict, verdict: str = "shutdown", env: dict[str, str] | None = None, *,
+		stub: bool = True) -> tuple[_Harness, str, list[str]]:
+	support, log = _ir_support(stub=stub)
+	h, out = _p2_tick(st, env={**_IR_ENV, "SUPPORT_SCRIPTS_DIR": str(support), "STUB_VERDICT": verdict,
+		"STUB_CLASSIFY_LOG": str(log), **(env or {})})
+	return h, out, log.read_text(encoding="utf-8").splitlines()
+
+
+def _ir_assert_held(h: _Harness, out: str, holders: str = "") -> None:
+	assert f"MERGE_LEASE pr=4 base=main mode=tick outcome=held reason=final_ci_infra_rerun{holders}\n" in out, out
+	assert "revoked_final_ci_failed" not in out, out
+	assert h.state["refs"][REF] == "c" * 40
+	assert ("held", "final_ci_infra_rerun") in [(r["event"], r["reason"]) for r in _metrics(out)], out
+
+
+def _ir_assert_revoked(h: _Harness, out: str) -> None:
+	assert re.search(r"MERGE_LEASE pr=4 base=main mode=tick outcome=released reason=revoked_final_ci_failed ", out), out
+	assert "reason=final_ci_infra_rerun" not in out, out
+	assert "state=released" in h.record()
+
+
+def test_infra_failure_at_attempt_one_keeps_the_holder() -> None:
+	for verdict in ("shutdown", "action_resolution", "checkout_fetch", "abandoned", "budget_timeout"):
+		h, out, calls = _ir_tick(_ir_state(), verdict)
+		_ir_assert_held(h, out)
+		assert f"MERGE_LEASE_INFRA_RERUN_HOLD pr=4 head={_sha(4)} run={_IR_RUN} outcome=hold reason={verdict}" in out, out
+		# Exactly one classify-run call; the budget class (base known, switch
+		# on) adds the stale-workflow arguments, as the in-run deferral does.
+		assert calls == [f"classify-run --repo {_IR_REPO} --run-id {_IR_RUN} --ignore-job final-ci-failed "
+			f"--stale-workflow-head {_sha(4)} --stale-workflow-base main budget_env=true"], calls
+		# The lease asks for no re-run itself (the sweep owns the one re-run).
+		assert not any("rerun-failed-jobs" in c for c in h.calls), h.calls
+
+
+def test_infra_failure_hold_budget_class_off_drops_the_budget_verdict() -> None:
+	h, out, calls = _ir_tick(_ir_state(), "shutdown", {"CI_BUDGET_TIMEOUT_RERUN_ENABLED": "false"})
+	_ir_assert_held(h, out)
+	assert calls == [f"classify-run --repo {_IR_REPO} --run-id {_IR_RUN} --ignore-job final-ci-failed budget_env=false"], calls
+	h, out, calls = _ir_tick(_ir_state(), "budget_timeout", {"CI_BUDGET_TIMEOUT_RERUN_ENABLED": "false"})
+	_ir_assert_revoked(h, out)
+	assert "outcome=skip reason=verdict_budget_timeout" in out, out
+
+
+def test_infra_rerun_attempt_two_failure_revokes() -> None:
+	h, out, calls = _ir_tick(_ir_state(attempt=2))
+	_ir_assert_revoked(h, out)
+	assert "outcome=skip reason=not_attempt_one" in out, out
+	assert calls == []
+
+
+def test_infra_rerun_attempt_two_in_flight_is_held_without_a_classify_call() -> None:
+	st = _ir_state(attempt=2, status="in_progress", conclusion=None, lint_status="in_progress", lint=None)
+	h, out, calls = _ir_tick(st)
+	assert "revoked_final_ci_failed" not in out, out
+	assert "MERGE_LEASE pr=4 base=main mode=tick outcome=held" in out, out
+	assert "MERGE_LEASE_INFRA_RERUN_HOLD pr=" not in out, out
+	assert h.state["refs"][REF] == "c" * 40
+	assert calls == []
+
+
+def test_genuine_final_ci_failure_still_revokes() -> None:
+	for verdict, reason in (("genuine", "verdict_genuine"), ("unverified", "verdict_unverified"),
+			("stale_workflow_timeout", "verdict_stale_workflow_timeout"), ("", "classifier_failed"),
+			("$(touch /tmp/x)", "classifier_failed")):
+		h, out, calls = _ir_tick(_ir_state(), verdict)
+		_ir_assert_revoked(h, out)
+		assert f"MERGE_LEASE_INFRA_RERUN_HOLD pr=4 head={_sha(4)} run={_IR_RUN} outcome=skip reason={reason}\n" in out, (verdict, out)
+		assert len(calls) == 1, calls
+
+
+def test_infra_rerun_hold_switch_off_revokes_as_today() -> None:
+	for env in ({"MERGE_LEASE_INFRA_RERUN_HOLD_ENABLED": "false"}, {"MERGE_LEASE_INFRA_RERUN_HOLD_ENABLED": "FALSE"},
+			{"MERGE_LEASE_INFRA_RERUN_HOLD_ENABLED": "sometimes"}, {"CI_CANCELLED_AUTO_RERUN_ENABLED": "false"},
+			{"CI_CANCELLED_AUTO_RERUN_ENABLED": ""}, {"FINAL_CI_FAILED_INFRA_RERUN_ENABLED": "false"}):
+		h, out, calls = _ir_tick(_ir_state(), "shutdown", env)
+		_ir_assert_revoked(h, out)
+		# Today's log: no infra re-run line at all.
+		assert "MERGE_LEASE_INFRA_RERUN_HOLD pr=" not in out, (env, out)
+		assert calls == [], env
+		if env.get("MERGE_LEASE_INFRA_RERUN_HOLD_ENABLED") == "sometimes":
+			assert "::warning::MERGE_LEASE_INFRA_RERUN_HOLD_ENABLED has an unrecognised value" in out
+			assert "sometimes" not in out
+
+
+def test_infra_rerun_hold_ends_after_the_idle_window() -> None:
+	# The harness pins MERGE_LEASE_IDLE_MINUTES=60: a run updated 2 h ago is
+	# past the window, so the sweep's re-run is taken as never coming.
+	h, out, calls = _ir_tick(_ir_state(age_s=2 * 3600))
+	_ir_assert_revoked(h, out)
+	assert "outcome=skip reason=rerun_window_passed" in out, out
+	assert calls == []
+	# MERGE_LEASE_IDLE_MINUTES=0 falls back to 180 minutes.
+	h, out, calls = _ir_tick(_ir_state(age_s=2 * 3600), env={"MERGE_LEASE_IDLE_MINUTES": "0"})
+	_ir_assert_held(h, out)
+	h, out, calls = _ir_tick(_ir_state(age_s=4 * 3600), env={"MERGE_LEASE_IDLE_MINUTES": "0"})
+	_ir_assert_revoked(h, out)
+
+
+def test_infra_rerun_hold_other_repository_and_missing_helper_revoke() -> None:
+	h, out, calls = _ir_tick(_ir_state(), env={"PR_CHECKS_REPOSITORY": "owner/repo", "GITHUB_REPOSITORY": "owner/repo"})
+	_ir_assert_revoked(h, out)
+	assert "MERGE_LEASE_INFRA_RERUN_HOLD pr=" not in out
+	assert calls == []
+	h, out, calls = _ir_tick(_ir_state(), stub=False)
+	_ir_assert_revoked(h, out)
+	assert f"MERGE_LEASE_INFRA_RERUN_HOLD pr=4 head={_sha(4)} run={_IR_RUN} outcome=skip reason=helper_missing" in out, out
+
+
+def test_infra_rerun_hold_needs_a_failed_full_run() -> None:
+	# A delta run's failure goes through the #10925 path, never this hold.
+	h, out, calls = _ir_tick(_ir_state(title="CI [pr:4] [delta]"),
+		env={"FINAL_CI_DELTA_FOREIGN_RERUN_ENABLED": "false"})
+	_ir_assert_revoked(h, out)
+	assert "MERGE_LEASE_INFRA_RERUN_HOLD pr=" not in out, out
+	assert calls == []
+
+
+def test_infra_failure_waiter_is_still_skipped_as_final_ci_failed() -> None:
+	support, log = _ir_support()
+	h = _Harness(_ir_state(holder=False))
+	res = h.lib(f'source {str(support / "pr_checks_lib.sh")!r}; _merge_lease_pr_eligible 4 {_sha(4)} "" false main pipeline-bot "" ""; '
+		'echo "rc=$? reason=$MERGE_LEASE_INELIGIBLE_REASON held=$MERGE_LEASE_INFRA_RERUN_HELD"',
+		{**_IR_ENV, "STUB_VERDICT": "shutdown", "STUB_CLASSIFY_LOG": str(log)})
+	assert "rc=1 reason=final_ci_failed held=false" in res.stdout, res.stdout + res.stderr
+	assert log.read_text(encoding="utf-8") == ""
+
+
+def test_infra_rerun_hold_multi_holder_tick() -> None:
+	h, out, calls = _ir_tick(_ir_state(), env={"MERGE_LEASE_MAX_HOLDERS": "2"})
+	_ir_assert_held(h, out, " holders=1")
+	assert len(calls) == 1, calls
+	h, out, calls = _ir_tick(_ir_state(), "genuine", {"MERGE_LEASE_MAX_HOLDERS": "2"})
+	assert re.search(r"MERGE_LEASE pr=4 base=main mode=tick outcome=released reason=revoked_final_ci_failed ", out), out
+
+
+def _ir_case_words(body: str, marker: str) -> set[str]:
+	words: set[str] = set()
+	start = body.index(marker)
+	for line in body[start:body.index("\tesac", start)].splitlines()[1:]:
+		m = re.match(r"^\s*([a-z_|]+)\)", line)
+		if m:
+			words.update(m.group(1).split("|"))
+	return words
+
+
+def test_infra_rerun_verdict_list_matches_the_sweep_and_final_ci_failed() -> None:
+	import importlib.util
+	import sys as _sys
+	spec = importlib.util.spec_from_file_location("ci_cancelled_rerun_11419", REPO_ROOT / "scripts" / "ci_cancelled_rerun.py")
+	assert spec is not None and spec.loader is not None
+	mod = importlib.util.module_from_spec(spec)
+	_sys.modules[spec.name] = mod
+	spec.loader.exec_module(mod)
+	infra = set(mod.INFRA_VERDICTS)
+	lib = LIB.read_text(encoding="utf-8")
+	body = lib[lib.index("_merge_lease_final_ci_infra_rerun_hold()\n{"):]
+	body = body[:body.index("\n}\n")]
+	lease = _ir_case_words(body, 'case "${irh_verdict}" in')
+	rfcf = (REPO_ROOT / "scripts" / "review_final_ci_failed.sh").read_text(encoding="utf-8")
+	in_run = _ir_case_words(rfcf, 'case "${final_ci_infra_verdict}" in')
+	assert in_run - {"stale_workflow_timeout"} == infra, (in_run, infra)
+	assert lease == infra, (lease, infra)
+
+
 if __name__ == "__main__":
 	unittest.main()

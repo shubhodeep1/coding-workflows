@@ -7386,6 +7386,152 @@ _merge_lease_final_ci_job_failed()
 	return 1
 }
 
+# _merge_lease_final_ci_infra_rerun_hold <repo> <pr> <head> <base> <runs listing json> <workflow file>
+# (issue #11419; closes the "issue #10440 item 3" gap). Returns 0 when a lease
+# holder whose final CI failed should keep the lease because the failure is
+# infrastructure the review sweep re-runs once ("Re-run cancelled CI failed
+# jobs once", review_autofix_sweep.yml), 1 to revoke it as before
+# (final_ci_failed). It never sends the re-run itself (the sweep owns the one
+# re-run per head) and never calls `gh`.
+# Checks, in order (the first three return 1 with no log line, so the
+# ordinary revoke logs as before):
+#   1. MERGE_LEASE_INFRA_RERUN_HOLD_ENABLED: unset, empty or `true` (any case)
+#      = on; `false` = off; anything else = off with a ::warning:: (the value
+#      is never echoed).
+#   2. The gates of review_final_ci_failed_infra_verdict
+#      (scripts/review_final_ci_failed.sh): <repo> is
+#      shubhodeep1/coding-workflows (the only place the sweep re-runs),
+#      FINAL_CI_FAILED_INFRA_RERUN_ENABLED is ''/true and
+#      CI_CANCELLED_AUTO_RERUN_ENABLED is unset or `true`.
+#   3. PR_FINAL_CI_JQ_DECISION_DEF over <runs listing json> answers
+#      `exists failure` (no run in flight, none succeeded, a full run failed).
+#   4. The newest full run of <workflow file> on <head> (by created_at, id)
+#      concluded `failure` at run_attempt 1 and no run of that workflow on the
+#      head is at run_attempt > 1 (one re-run per head, like the sweep's
+#      already_retried cap).
+#   5. Its updated_at is less than _merge_lease_idle_seconds old (0 falls
+#      back to 10800, as the head-gate grace does), so a re-run the sweep
+#      never sends ends the hold.
+#   6. ci_cancelled_rerun.py sits next to this library.
+#   7. One `classify-run` call (90 s timeout), with the stale-workflow
+#      arguments only when the budget class is usable (valid base ref and
+#      CI_BUDGET_TIMEOUT_RERUN_ENABLED ''/true), as the in-run deferral does.
+#   8. Hold verdicts: shutdown|action_resolution|checkout_fetch|abandoned, and
+#      budget_timeout only with the budget class on. Keep this list equal to
+#      the `case` lists of review_final_ci_failed_infra_verdict
+#      (tests/test_merge_lease.py pins the parity with INFRA_VERDICTS).
+# Steps 4-8 log one line to stderr:
+#   MERGE_LEASE_INFRA_RERUN_HOLD pr=<n> head=<sha> run=<id|none> outcome=hold|skip reason=<verdict|token>
+# and on hold set MERGE_LEASE_INFRA_RERUN_RUN / MERGE_LEASE_INFRA_RERUN_VERDICT.
+# Every unclear input (unparsable attempt or timestamp, missing helper,
+# classifier error or timeout) revokes as before (fail toward today).
+# API budget (§14): no call for steps 1-6 (the listing is the one
+# _pr_head_ci_runs_pending already read); the classifier reads one jobs page
+# plus at most 10 annotation GETs (one issues GET and two contents GETs more
+# on the budget-timeout path). Audit: _merge_lease_final_ci_job_failed reads
+# only a running run's latest jobs, and _pr_final_ci_delta_foreign_rerun only
+# `[delta]` runs; neither answers the infra question.
+_merge_lease_final_ci_infra_rerun_hold()
+{
+	local irh_repo="$1" irh_pr="$2" irh_head="$3" irh_base="$4" irh_runs_json="$5" irh_wf="$6"
+	local irh_switch irh_decision irh_run irh_id="" irh_attempt="" irh_conclusion="" irh_retried="" irh_updated=""
+	local irh_now irh_window irh_helper irh_budget_switch irh_budget_ok=false irh_budget_env=false irh_verdict="" irh_skip=""
+	local -a irh_stale_args=()
+	MERGE_LEASE_INFRA_RERUN_RUN=""
+	MERGE_LEASE_INFRA_RERUN_VERDICT=""
+	irh_switch="$(printf '%s' "${MERGE_LEASE_INFRA_RERUN_HOLD_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')"
+	case "${irh_switch}" in
+		''|true) ;;
+		false) return 1 ;;
+		*)
+			echo "::warning::MERGE_LEASE_INFRA_RERUN_HOLD_ENABLED has an unrecognised value; a lease holder whose final CI failed on infrastructure is revoked as before. Use true or false." >&2
+			return 1
+			;;
+	esac
+	[ "${irh_repo}" = "shubhodeep1/coding-workflows" ] || return 1
+	case "$(printf '%s' "${FINAL_CI_FAILED_INFRA_RERUN_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" in
+		''|true) ;;
+		*) return 1 ;;
+	esac
+	[ "$(printf '%s' "${CI_CANCELLED_AUTO_RERUN_ENABLED-true}" | tr '[:upper:]' '[:lower:]')" = "true" ] || return 1
+	[[ "${irh_pr}" =~ ^[1-9][0-9]*$ ]] && [[ "${irh_head}" =~ ^[0-9a-f]{40}$ ]] || return 1
+	[[ "${irh_wf}" =~ ^[A-Za-z0-9._-]+\.ya?ml$ ]] || return 1
+	irh_decision="$(printf '%s' "${irh_runs_json}" | jq -r --arg path ".github/workflows/${irh_wf}" --arg sha "${irh_head}" "${PR_FINAL_CI_JQ_DECISION_DEF}"' _pr_final_ci_decision' 2>/dev/null | tail -n1)"
+	[ "${irh_decision}" = "exists failure" ] || return 1
+	# The newest full run of the head, from the listing (no API call).
+	irh_run="$(printf '%s' "${irh_runs_json}" | jq -r --arg path ".github/workflows/${irh_wf}" --arg sha "${irh_head}" '
+		[.workflow_runs[]? | select(type == "object")
+			| select(((.path // "") | split("@") | .[0]) == $path and (.head_sha // "") == $sha)] as $runs
+		| ([$runs[] | select((.display_title // "") as $irh_title
+				| ($irh_title | endswith(" [sync-quick]")) or ($irh_title | endswith(" [delta]")) | not)]
+			| sort_by((.created_at // "" | tostring), (.id // 0 | tonumber? // 0)) | last) as $run
+		| ([$runs[] | select(((.run_attempt // 1) | tonumber? // 1) > 1)] | length) as $retried
+		| if ($run | type) == "object" then
+			"\($run.id // "-") \($run.run_attempt // "-") \($run.conclusion // "-") \($retried) \(
+				$run.updated_at
+				| if type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$")
+					then (try (sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601 | floor | tostring) catch "-")
+					else "-" end)"
+		else "" end' 2>/dev/null | tail -n1)"
+	read -r irh_id irh_attempt irh_conclusion irh_retried irh_updated <<<"${irh_run}"
+	if ! [[ "${irh_id:-}" =~ ^[1-9][0-9]*$ ]] || ! [[ "${irh_attempt:-}" =~ ^[1-9][0-9]*$ ]] || ! [[ "${irh_retried:-}" =~ ^[0-9]+$ ]]; then
+		irh_skip="attempt_unknown"
+		[[ "${irh_id:-}" =~ ^[1-9][0-9]*$ ]] || irh_id=""
+	elif [ "${irh_conclusion}" != "failure" ]; then
+		irh_skip="newest_not_failed"
+	elif [ "${irh_attempt}" != "1" ] || [ "${irh_retried}" != "0" ]; then
+		irh_skip="not_attempt_one"
+	elif ! [[ "${irh_updated:-}" =~ ^[0-9]+$ ]]; then
+		irh_skip="attempt_unknown"
+	fi
+	if [ -z "${irh_skip}" ]; then
+		irh_window="$(_merge_lease_idle_seconds)"
+		[[ "${irh_window}" =~ ^[0-9]+$ ]] && [ "${irh_window}" -gt 0 ] || irh_window=10800
+		irh_now="$(date -u +%s)"
+		if [ $((irh_now - irh_updated)) -ge "${irh_window}" ]; then
+			irh_skip="rerun_window_passed"
+		fi
+	fi
+	# dirname also covers a library sourced by a bare file name.
+	irh_helper="$(dirname -- "${BASH_SOURCE[0]}")/ci_cancelled_rerun.py"
+	if [ -z "${irh_skip}" ] && [ ! -f "${irh_helper}" ]; then
+		irh_skip="helper_missing"
+	fi
+	if [ -z "${irh_skip}" ]; then
+		irh_budget_switch="$(printf '%s' "${CI_BUDGET_TIMEOUT_RERUN_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')"
+		if [[ "${irh_base}" =~ ^[A-Za-z0-9._/-]+$ ]] && [[ "${irh_base}" != *..* ]] && [[ "${irh_base}" != -* ]] \
+			&& { [ -z "${irh_budget_switch}" ] || [ "${irh_budget_switch}" = "true" ]; }; then
+			irh_budget_ok=true
+			irh_budget_env="${CI_BUDGET_TIMEOUT_RERUN_ENABLED:-true}"
+			irh_stale_args=(--stale-workflow-head "${irh_head}" --stale-workflow-base "${irh_base}")
+		fi
+		irh_verdict="$(CI_BUDGET_TIMEOUT_RERUN_ENABLED="${irh_budget_env}" PYTHONDONTWRITEBYTECODE=1 timeout 90 python3 "${irh_helper}" classify-run \
+			--repo "${irh_repo}" --run-id "${irh_id}" --ignore-job final-ci-failed \
+			${irh_stale_args[@]+"${irh_stale_args[@]}"} 2>/dev/null | tail -n1)"
+		case "${irh_verdict}" in
+			shutdown|action_resolution|checkout_fetch|abandoned) ;;
+			budget_timeout)
+				[ "${irh_budget_ok}" = "true" ] || irh_skip="verdict_budget_timeout"
+				;;
+			*)
+				if [[ "${irh_verdict}" =~ ^[a-z_]{1,40}$ ]]; then
+					irh_skip="verdict_${irh_verdict}"
+				else
+					irh_skip="classifier_failed"
+				fi
+				;;
+		esac
+	fi
+	if [ -n "${irh_skip}" ]; then
+		echo "MERGE_LEASE_INFRA_RERUN_HOLD pr=${irh_pr} head=${irh_head} run=${irh_id:-none} outcome=skip reason=${irh_skip}" >&2
+		return 1
+	fi
+	MERGE_LEASE_INFRA_RERUN_RUN="${irh_id}"
+	MERGE_LEASE_INFRA_RERUN_VERDICT="${irh_verdict}"
+	echo "MERGE_LEASE_INFRA_RERUN_HOLD pr=${irh_pr} head=${irh_head} run=${irh_id} outcome=hold reason=${irh_verdict}" >&2
+	return 0
+}
+
 # _merge_lease_pr_eligible <pr> <head_sha> <title> <draft> [<base>] [<trusted_login>] [<hold_since_epoch>] [<labels_nl>]
 # Phase 2 (Refs #9781): 0 when the PR can still merge or eligibility cannot
 # be read (fail-open), 1 when it cannot (MERGE_LEASE_INELIGIBLE_REASON =
@@ -7450,6 +7596,16 @@ _merge_lease_final_ci_job_failed()
 # (0 when none was made). The tick's idle test keeps a green holder
 # (reason=holder_final_ci_green) and counts a recently completed run as
 # activity (reason=holder_recent_run_completed).
+# Issue #11419 (infra re-run hold): a holder (<hold_since_epoch> given)
+# whose wait ended `failed` is kept (return 0, MERGE_LEASE_CI_ACTIVE=true,
+# MERGE_LEASE_INFRA_RERUN_HELD=true; MERGE_LEASE_INFRA_RERUN_RUN and
+# MERGE_LEASE_INFRA_RERUN_VERDICT name the run and verdict) when
+# _merge_lease_final_ci_infra_rerun_hold says its full final-CI run failed at
+# attempt 1 on an infrastructure verdict the sweep re-runs once. The tick logs
+# `outcome=held reason=final_ci_infra_rerun`. Switch
+# MERGE_LEASE_INFRA_RERUN_HOLD_ENABLED (default true; false = revoke as
+# before). API: +1 classify-run call (see that helper) only on that path;
+# the runs listing is the one the wait already read. Waiters are unchanged.
 _merge_lease_pr_eligible()
 {
 	local elig_pr="$1" elig_head="$2" elig_title="$3" elig_draft="$4" elig_base="${5:-}" elig_login="${6:-}" elig_since="${7:-}"
@@ -7465,6 +7621,9 @@ _merge_lease_pr_eligible()
 	MERGE_LEASE_HEAD_LAST_RUN_COMPLETED_EPOCH=0
 	MERGE_LEASE_ELIGIBLE_STATUSES_JSON=""
 	MERGE_LEASE_ELIGIBLE_STATUSES_HEAD=""
+	MERGE_LEASE_INFRA_RERUN_HELD="false"
+	MERGE_LEASE_INFRA_RERUN_RUN=""
+	MERGE_LEASE_INFRA_RERUN_VERDICT=""
 	if [ "${elig_draft}" = "true" ]; then
 		MERGE_LEASE_INELIGIBLE_REASON="draft"
 		return 1
@@ -7608,6 +7767,19 @@ _merge_lease_pr_eligible()
 		if [ "${PR_CHECKS_RUNS_READ:-}" = "true" ] && [ -n "${PR_CHECKS_RUNS_RAW_JSON:-}" ] \
 			&& elig_final_ci_wf="$(_pr_final_ci_wiring_workflow 2>/dev/null)" \
 			&& _pr_final_ci_delta_foreign_rerun "${elig_repo}" "${elig_pr}" "${elig_head}" "${PR_CHECKS_RUNS_RAW_JSON}" "${elig_final_ci_wf}"; then
+			MERGE_LEASE_CI_ACTIVE="true"
+			return 0
+		fi
+		# Issue #11419: a holder whose full final-CI run failed at attempt 1
+		# on an infrastructure verdict keeps the lease while the review
+		# sweep's one re-run of its failed jobs is pending or running (CI
+		# counts as active, so the idle test and the kept-holder re-dispatch
+		# leave it alone). Waiters are still skipped as final_ci_failed.
+		elig_final_ci_wf=""
+		if [ -n "${elig_since}" ] && [ "${PR_CHECKS_RUNS_READ:-}" = "true" ] && [ -n "${PR_CHECKS_RUNS_RAW_JSON:-}" ] \
+			&& elig_final_ci_wf="$(_pr_final_ci_wiring_workflow 2>/dev/null)" && [ -n "${elig_final_ci_wf}" ] \
+			&& _merge_lease_final_ci_infra_rerun_hold "${elig_repo}" "${elig_pr}" "${elig_head}" "${elig_base}" "${PR_CHECKS_RUNS_RAW_JSON}" "${elig_final_ci_wf}"; then
+			MERGE_LEASE_INFRA_RERUN_HELD="true"
 			MERGE_LEASE_CI_ACTIVE="true"
 			return 0
 		fi
