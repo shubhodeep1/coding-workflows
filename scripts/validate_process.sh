@@ -2799,9 +2799,10 @@ ${failure_summary}"
 
 # BEGIN validation deadline (issue #11536)
 # A validation that hangs in any phase used to run until GitHub cancelled the
-# 180-minute job, leaving no log, artifact or verdict. validate.yml now runs
-# this script under `timeout` at VALIDATION_STEP_DEADLINE_MINUTES (default
-# 150). Each phase leaves a breadcrumb (validation_phase.json in the runtime
+# job (then 180 minutes), leaving no log, artifact or verdict. validate.yml now
+# runs this script under `timeout` at VALIDATION_STEP_DEADLINE_MINUTES (default
+# and maximum derived from the job limit less the job reserve, 270 - 35 = 235,
+# issue #11628). Each phase leaves a breadcrumb (validation_phase.json in the runtime
 # dir plus a VALIDATION_PHASE log line), the TERM that `timeout` sends runs
 # validation_deadline_report with the current phase, and Phase 3 stops itself
 # VALIDATION_DEADLINE_RESERVE_SECS before the deadline. The report writes
@@ -3119,6 +3120,9 @@ validation_durations_repo_check_lines()
 validation_durations_merge_fields()
 {
   local now elapsed=0 deadline_secs=0 pct=0 tmp
+  # A run that crossed the warning threshold after its last breadcrumb or
+  # Phase 3 tick still warns once, and deadline_warned matches used_pct.
+  validation_deadline_usage_check || true
   {
     now="$(validation_durations_now)"
     [ -n "${now}" ] || return 0
@@ -5485,11 +5489,14 @@ while kill -0 "${VALIDATION_PID}" 2>/dev/null; do
     phase3_new_lines="$(tail -c +"$((PHASE3_REPO_CHECK_SCAN_OFFSET + 1))" "${VALIDATION_LOG_FILE}" 2>/dev/null \
       | head -c "${phase3_scan_len}" | grep -a -E '# repo-check (start:|duration: )' || true)"
     phase3_new_checks="$(printf '%s\n' "${phase3_new_lines}" | grep -a '# repo-check start:' || true)"
+    # At most 200 marker lines get duration records per tick, so test output
+    # that prints the marker cannot hold up the idle watchdog and total cap.
+    phase3_new_lines="$(printf '%s\n' "${phase3_new_lines}" | tail -n 200)"
     PHASE3_REPO_CHECK_SCAN_OFFSET=$((PHASE3_REPO_CHECK_SCAN_OFFSET + phase3_scan_len))
     validation_durations_repo_check_lines "${phase3_new_lines}" || true
     if [ -n "${phase3_new_checks}" ]; then
       PHASE3_REPO_CHECK_COUNT=$(( PHASE3_REPO_CHECK_COUNT + $(printf '%s\n' "${phase3_new_checks}" | wc -l) ))
-      validation_phase_breadcrumb harness "repo_check ${PHASE3_REPO_CHECK_COUNT}: $(printf '%s\n' "${phase3_new_checks}" | tail -n 1 | sed 's/^.*# repo-check start:[[:space:]]*//')"
+      validation_phase_breadcrumb harness "repo_check ${PHASE3_REPO_CHECK_COUNT}: $(validation_durations_redact_assignments "$(printf '%s\n' "${phase3_new_checks}" | tail -n 1 | sed 's/^.*# repo-check start:[[:space:]]*//')")"
     fi
   fi
 
@@ -5540,7 +5547,7 @@ set -e
 # close a repo check still open as observed.
 if [ -f "${VALIDATION_LOG_FILE}" ]; then
   phase3_final_lines="$(tail -c +"$((PHASE3_REPO_CHECK_SCAN_OFFSET + 1))" "${VALIDATION_LOG_FILE}" 2>/dev/null \
-    | grep -a -E '# repo-check (start:|duration: )' || true)"
+    | grep -a -E '# repo-check (start:|duration: )' | tail -n 200 || true)"
   validation_durations_repo_check_lines "${phase3_final_lines}" || true
 fi
 validation_durations_close_repo_check observed || true

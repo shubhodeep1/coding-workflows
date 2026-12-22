@@ -1642,11 +1642,22 @@ jobs:
             if [ -f "${validation_durations_path}" ] && [ ! -L "${validation_durations_path}" ] \
               && [ "$(stat -c%s "${validation_durations_path}" 2>/dev/null || echo 999999999)" -le 262144 ]; then
               validation_durations_tmp="$(mktemp "${STATUS_FILE_PATH}.XXXXXX" 2>/dev/null || true)"
-              if [ -n "${validation_durations_tmp}" ] && jq --slurpfile vd "${validation_durations_path}" \
-                '($vd[0] // null) as $d
+              # Same shape as validation_durations_merge_fields: the open phase
+              # and repo check get their `secs`, plus the deadline totals.
+              validation_durations_now="$(date +%s 2>/dev/null || true)"
+              [[ "${validation_durations_now}" =~ ^[0-9]{1,12}$ ]] || validation_durations_now=""
+              if [ -n "${validation_durations_tmp}" ] && [ -n "${validation_durations_now}" ] \
+                && jq --slurpfile vd "${validation_durations_path}" --argjson now "${validation_durations_now}" \
+                'def open_secs: if type == "object" and (.started_epoch | type) == "number" then . + {secs: ([($now - .started_epoch), 0] | max)} else null end;
+                 ($vd[0] // null) as $d
                  | if ($d | type) == "object" and $d.schema == "validation_durations.v1" then
-                     . + {durations: {phases: ($d.phases // []), repo_checks: ($d.repo_checks // []),
-                       open_phase: ($d.open_phase // null), open_repo_check: ($d.open_repo_check // null),
+                     (if ($d.step_start_epoch | type) == "number" then ([($now - $d.step_start_epoch), 0] | max) else 0 end) as $el
+                     | (if ($d.step_start_epoch | type) == "number" and ($d.deadline_epoch | type) == "number"
+                        then ([($d.deadline_epoch - $d.step_start_epoch), 0] | max) else 0 end) as $dl
+                     | . + {durations: {phases: ($d.phases // []), repo_checks: ($d.repo_checks // []),
+                       open_phase: ($d.open_phase | open_secs), open_repo_check: ($d.open_repo_check | open_secs),
+                       elapsed_secs: $el, deadline_secs: $dl,
+                       deadline_used_pct: (if $dl > 0 then ($el * 100 / $dl | floor) else 0 end),
                        deadline_minutes: ($d.deadline_minutes // null), threshold_pct: ($d.threshold_pct // null),
                        deadline_warned: ($d.deadline_warned // false)}}
                    else error("validation_durations schema") end' \
@@ -1896,16 +1907,25 @@ jobs:
           if [ -n "${SUMMARY_RUNTIME_DIR:-}" ] && [ -f "${summary_durations_file}" ] && [ ! -L "${summary_durations_file}" ] \
             && [ "$(stat -c%s "${summary_durations_file}" 2>/dev/null || echo 999999999)" -le 262144 ]; then
             summary_now="$(date +%s)"
-            summary_deadline_rows="$(jq -r --argjson now "${summary_now}" '
+            # Prefer the elapsed time recorded in validation_status.json when
+            # validation ended, so the reporting steps are not counted; -1
+            # (missing or invalid) falls back to the time now.
+            summary_recorded_elapsed="-1"
+            summary_status_file="${SUMMARY_RUNTIME_DIR}/validation_status.json"
+            if [ -f "${summary_status_file}" ] && [ ! -L "${summary_status_file}" ]; then
+              summary_recorded_value="$(jq -r 'if (.durations.elapsed_secs | type) == "number" then (.durations.elapsed_secs | floor) else empty end' "${summary_status_file}" 2>/dev/null || true)"
+              [[ "${summary_recorded_value}" =~ ^[0-9]{1,12}$ ]] && summary_recorded_elapsed="${summary_recorded_value}"
+            fi
+            summary_deadline_rows="$(jq -r --argjson now "${summary_now}" --argjson recorded "${summary_recorded_elapsed}" '
               def num: if type == "number" then floor else 0 end;
               if type == "object" and .schema == "validation_durations.v1" then
                 ((.deadline_epoch | num) - (.step_start_epoch | num)) as $dl
-                | ([($now - (.step_start_epoch | num)), 0] | max) as $el
+                | (if $recorded >= 0 then $recorded else ([($now - (.step_start_epoch | num)), 0] | max) end) as $el
                 | (.threshold_pct | num) as $thr
                 | (if $dl > 0 then ($el * 100 / $dl | floor) else 0 end) as $pct
                 | "| Step deadline (minutes) | `\(.deadline_minutes | num)` |",
                   "| Elapsed (minutes) | `\($el / 60 | floor)` |",
-                  "| Deadline used | \(if $thr > 0 and $pct >= $thr then "⚠️ " else "" end)`\($pct)%` (warn at \($thr)%) |"
+                  "| Deadline used | \(if .deadline_warned == true or ($thr > 0 and $pct >= $thr) then "⚠️ " else "" end)`\($pct)%` (warn at \($thr)%) |"
               else error("schema") end' "${summary_durations_file}" 2>/dev/null || true)"
             summary_durations_table="$(jq -r --argjson now "${summary_now}" '
               def num: if type == "number" then floor else 0 end;

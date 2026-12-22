@@ -207,6 +207,21 @@ def test_merge_fields_add_durations_to_the_status_file(tmp_path: Path) -> None:
 	assert "VALIDATION_DURATION kind=total elapsed_secs=500 deadline_secs=1000 used_pct=50" in result.stdout
 
 
+def test_merge_fields_warn_when_the_run_ends_past_the_threshold(tmp_path: Path) -> None:
+	"""A run that crosses the threshold after its last breadcrumb still warns."""
+	body = (
+		"validation_phase_breadcrumb report\n"
+		'echo 1850 > "${NOW_FILE}"\n'
+		"jq -n '{status: \"pass\"}' > \"${STATUS_FILE}\"\n"
+		"validation_durations_merge_fields\n"
+	)
+	result, runtime = _run_block(tmp_path, body)
+	assert result.returncode == 0, result.stderr
+	assert result.stdout.count("VALIDATION_DEADLINE_WARN pct=85 ") == 1
+	durations = json.loads((runtime / "validation_status.json").read_text(encoding="utf-8"))["durations"]
+	assert durations["deadline_used_pct"] == 85 and durations["deadline_warned"] is True
+
+
 def test_merge_fields_skip_an_invalid_durations_file(tmp_path: Path) -> None:
 	body = (
 		"echo '{\"schema\": \"other\"}' > \"${VALIDATION_DURATIONS_FILE}\"\n"
@@ -350,6 +365,19 @@ def test_run_summary_renders_deadline_rows_and_the_durations_table(tmp_path: Pat
 	assert "durations unavailable" not in text
 
 
+def test_run_summary_uses_the_recorded_elapsed_time(tmp_path: Path) -> None:
+	now = int(subprocess.run(["date", "+%s"], capture_output=True, text=True).stdout)
+	doc = dict(_durations_doc(now), deadline_warned=False)
+
+	def setup(runtime: Path) -> None:
+		(runtime / "validation_durations.json").write_text(json.dumps(doc), encoding="utf-8")
+		(runtime / "validation_status.json").write_text(json.dumps({"status": "pass", "durations": {"elapsed_secs": 600}}), encoding="utf-8")
+
+	text = _run_summary(tmp_path, setup)
+	assert "| Elapsed (minutes) | `10` |" in text
+	assert "| Deadline used | `50%` (warn at 80%) |" in text
+
+
 @pytest.mark.parametrize("kind", ["missing", "symlink", "oversized", "schema"])
 def test_run_summary_reports_unavailable_durations(tmp_path: Path, kind: str) -> None:
 	now = int(subprocess.run(["date", "+%s"], capture_output=True, text=True).stdout)
@@ -396,6 +424,11 @@ def test_collect_fallback_merges_durations(tmp_path: Path) -> None:
 	assert status["durations"]["phases"] == doc["phases"]
 	assert status["durations"]["repo_checks"] == doc["repo_checks"]
 	assert status["durations"]["open_phase"]["phase"] == "harness"
+	assert status["durations"]["open_phase"]["secs"] >= 0
+	assert status["durations"]["open_repo_check"] is None
+	assert status["durations"]["deadline_secs"] == 1200
+	assert status["durations"]["elapsed_secs"] >= 1000
+	assert status["durations"]["deadline_used_pct"] == status["durations"]["elapsed_secs"] * 100 // 1200
 	assert status["durations"]["deadline_warned"] is True
 
 
