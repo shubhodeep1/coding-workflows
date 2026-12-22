@@ -24,9 +24,9 @@ from pathlib import Path
 from typing import Any
 
 try:
-	from cost_audit import aggregate_run_cost_telemetry
+	from cost_audit import aggregate_run_cost_telemetry, sanitize_semble_fallback_reasons
 except ModuleNotFoundError:
-	from scripts.cost_audit import aggregate_run_cost_telemetry
+	from scripts.cost_audit import aggregate_run_cost_telemetry, sanitize_semble_fallback_reasons
 
 DEFAULT_OUTPUT_DIR = "analysis"
 DEFAULT_INPUT_FILE = "workflow_log_report.json"
@@ -252,7 +252,19 @@ def _normalized_run_view(run: dict[str, Any]) -> dict[str, Any]:
 		view["log_summary"] = log_summary
 	cost_telemetry = run.get("cost_telemetry")
 	if isinstance(cost_telemetry, dict) and cost_telemetry:
-		view["cost_telemetry"] = dict(cost_telemetry)
+		cost_telemetry_view = dict(cost_telemetry)
+		# Cached collector rows are untrusted (_cached_cost_telemetry in
+		# scripts/collect_workflow_logs.py copies them as they are), so the
+		# per-reason fallback counts are re-sanitized; an empty result is dropped.
+		if "semble_fallback_reasons" in cost_telemetry_view:
+			sanitized_semble_reasons = sanitize_semble_fallback_reasons(
+				cost_telemetry_view["semble_fallback_reasons"]
+			)
+			if sanitized_semble_reasons:
+				cost_telemetry_view["semble_fallback_reasons"] = sanitized_semble_reasons
+			else:
+				cost_telemetry_view.pop("semble_fallback_reasons", None)
+		view["cost_telemetry"] = cost_telemetry_view
 	reviewer_findings = run.get("reviewer_findings")
 	if isinstance(reviewer_findings, list) and reviewer_findings:
 		view["reviewer_findings"] = [
