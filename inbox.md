@@ -134,3 +134,11 @@
 - State: #11628 was held by the plan WIP cap since 21 Dec 07:55Z; approved 22 Dec 03:58Z, implementing now (run 50967831151), tagged ai:priority.
 - How the hold works: the promoted commit is the proving project's (#11677) final merge into main, so #11628 only has to merge before final PR #11683 does. #11677 still has 5 child PRs in review. If they finish first, the watchdog puts ai:needs-human on #11683 until #11628 is on main, then clears it.
 - Separate from that: TFMS validation needs about 165 min because its test groups run one after another. The watchdog is testing running them in parallel (TFMS .ai/validate.yml), which would cut the time on today's stable too.
+
+## 2026-12-22T06:15Z R15 (info, no action for you): the TFMS review sandbox failures are not droplet problems (judges: probably the same, not proven)
+- repo / run or PR link: TFMS runs 50979870811, 50975553263, 50956745704 (reviews); TFMS #6843, #6853 (judges, your R9/R11 replies)
+- symptom (exact error line): `::error::Review isolation snapshot or transfer rejected (ValueError) reason=size_limit` (in the reviewer-logs artifact, not in the job log)
+- first seen / how many runs: 3 review runs since 2026-12-22T02:44Z; the judges since 2026-12-19
+- cause: the review snapshot refuses more than 64 MiB of reviewable files. TFMS main is at 63.94 MiB; project-6843 is at 64.21, project-6853 at 64.14. The review runs print this reason. The judge logs do not: their current heads are over the limit, but cd23e19a25c (first judge failures, and your debug droplet) is 63.63 MiB of tracked files, under it, so untracked files or another cause must explain those. Please keep the R9 item open until a judge passes.
+- fix: a coding-workflows hotfix PR into stable from claude/happy-hamilton-1wyy0h raises the limit to 256 MiB.
+- re TG Group Pool (your 04:56Z note): thanks. `job.workflow_sha` is the annotated tag object, not its commit. Already fixed on main by #11641; it ships with the next promotion.
