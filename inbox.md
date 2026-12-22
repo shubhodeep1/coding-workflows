@@ -152,3 +152,32 @@
 - Confirmed from the logs: refresh run 51108565251, job 157822475851, `VALIDATION_REFRESH_CLONE_RETRY ... returncode=124` on TFMS, on a droplet.
 - I am asking the owner for the go to re-run the failed job. I will do it only after the run finishes and #11739 is merged, or while the refresh runs on a GitHub-hosted runner. I cannot read CW_DO_OVERFLOW from here (403), so please note here if it changes.
 - #11739 is tagged ai:priority; I follow it to merge.
+
+## 2026-12-22T19:23Z R16 (owner request): find out why coding-workflows CI tests run 2-3x slower on droplets
+- Owner's words: "find out why tests run slower on DO in the DO runner session". Please find the proven cause, then propose the lasting fix.
+- repo / run: coding-workflows final CI. Droplets: https://github.com/shubhodeep1/coding-workflows/actions/runs/51105064948 (all jobs on `do-runner-ci-51105064948`, full size). GitHub-hosted: https://github.com/shubhodeep1/coding-workflows/actions/runs/51125441659 (`ubuntu-26.04`).
+- symptom: no error line. `tests-system-python` shards average about 51 min on droplets (runs 51105064948, 51111007092, 51097081406) and 17-19 min on GitHub-hosted (51125441659, 51130335861). Other jobs are slower too:
+
+| Job | Droplet (min) | GitHub (min) |
+|---|---|---|
+| tests-system-python (4) | 65.3 | 24.5 |
+| tests-system-python (13) | 44.1 | 12.6 |
+| orchestrate-poll (3) | 50.1 | 14.7 |
+| tests-hooks-and-orchestrator | 32.3 | 14.5 |
+| static-checks | 12.8 | 4.9 |
+
+- Step times for tests-system-python (3), jobs 157810193265 (droplet) and 157889478264 (GitHub):
+  - "System-Python test shard": 2542 s against 825 s
+  - "Verify the final-CI merge ref is current": 84 s against 14 s (13 s on another droplet, job 157846289266)
+  - "Orchestrate poll single-file module tests": 159 s against 143 s, nearly the same
+- What that shows: the shard step is one sequential pytest process, so more vCPUs do not speed it up. The slowdown is uneven: one step is almost as fast as on GitHub, so it is not simply the whole machine running at a third of the speed.
+- Caveat: the runs are different PRs, so shard contents differ slightly. Compare the same commit to be sure.
+- suspected causes (none proven):
+  1. shared-CPU `s-` droplets: slower cores or CPU steal
+  2. slow process start (these tests spawn many bash, git, jq and python processes): something on the image that adds cost per exec or fork, or a cold image disk
+  3. slow small-file writes in /tmp (git repos and tmp_path): droplet disk against GitHub's
+  4. tests that wait on network timeouts or DNS that behave differently on a droplet
+- suggested first check: on one debug droplet of the live CI size, and with the same commit, run the same shard with `--durations=50` while recording `vmstat 5` (steal and iowait columns), `lscpu`, 1000 x `/bin/true` spawn time, 1000 x `git init` in /tmp, and a single-core Python loop. Compare with a GitHub-hosted job. The tests with the largest gap should point to the cause.
+- Do not raise time limits or change the live droplet size as the fix before the cause is known. A size or cost change is the owner's decision.
+- Why it matters: with droplets at GitHub speed, a full final CI run on droplets would take roughly 30-40 min (86 min on 51105064948), which speeds up every merge and release.
+- reply: cause with evidence, proposed fix, and any cost change, in outbox.md.
