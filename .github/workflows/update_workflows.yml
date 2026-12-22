@@ -158,8 +158,10 @@ jobs:
           # In cone mode, repo-root files remain present alongside these
           # directory patterns, which keeps workflow-templates/CLAUDE.md
           # (a symlink to ../CLAUDE.md) readable without passing a bare
-          # root-file argument here; modern git rejects that form.
-          upstream_git sparse-checkout set "${TEMPLATES_DIR}" "${SCRIPTS_DIR}"
+          # root-file argument here; modern git rejects that form. It
+          # downloads blobs (--filter=blob:none), so a failure reports as
+          # the checkout stage; like checkout it runs once (#11686).
+          if ! upstream_git sparse-checkout set "${TEMPLATES_DIR}" "${SCRIPTS_DIR}"; then upstream_fetch_fail checkout 1; fi
           if [[ ! "${UPSTREAM_SHA}" =~ ^[0-9a-fA-F]{40}$ ]]; then
             echo "::error::Resolved upstream stable ref is not a 40-character commit SHA."
             exit 1

@@ -120,7 +120,9 @@ case "$sub" in
   checkout)
     if [ "${GIT_STUB_CHECKOUT_FAIL:-0}" = "1" ]; then leak; exit 1; fi
     ;;
-  sparse-checkout) ;;
+  sparse-checkout)
+    if [ "${GIT_STUB_SPARSE_FAIL:-0}" = "1" ]; then leak; exit 1; fi
+    ;;
   *) echo "unexpected git $sub" >&2; exit 2 ;;
 esac
 exit 0
@@ -180,6 +182,7 @@ FAIL_CASES = {
 	"clone_exhausted": ({"GIT_STUB_CLONE_FAILS": "9"}, "clone", 4, ["2", "4", "8"]),
 	"fetch_exhausted": ({"GIT_STUB_FETCH_FAILS": "9"}, "fetch", 4, ["2", "4", "8"]),
 	"checkout_fails": ({"GIT_STUB_CHECKOUT_FAIL": "1"}, "checkout", 1, []),
+	"sparse_checkout_fails": ({"GIT_STUB_SPARSE_FAIL": "1"}, "checkout", 1, []),
 }
 
 
