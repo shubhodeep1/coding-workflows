@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: C\n\nRATIONALE:\nQ1: The logic should live in one place, and it must also catch the case that actually happened. `scripts/unblock_ledger.py` (lines 195-196) already says how review-blocked items reach the unblock judge: \"ai:review-blocked is not here: the review-blocked judge owns it and hands over by adding ai:blocked when it gives up\". So C uses that existing handover and adds no new path. Option A would miss the incident. The `ai:resolver-escalated` label is only added in the resolver's escalation routine (`scripts/review_conflict_resolve.sh` lines 5161-5166). The in-loop no-progress stop (line 3140, the exact message from run 51149345506) can end the run without it, and `scripts/review_rb_judge.sh` lines 6103-6105 then leave the item in `ai:review-blocked` with `judge_skip_reason=merge_conflict`, which is how #11708 got stuck. Option B would copy the comparison into two judges, so the two copies could drift apart.\n\nBinding constraints for the planner:\n- The handover belongs only on the `merge_conflict` skip path. It applies only when the resolver's existing state for the same PR head shows it stopped on no progress or ran out of attempts.\n- If that state is missing, unreadable, or for a different head, keep today's behaviour: the item stays in `ai:review-blocked` and stall recovery re-fires the judge.\n- The unblock judge's new \"base already delivers this\" verdict posts one comment and puts the item on hold for a person. It never closes the PR or the issue, as issue step 3 and `docs/plans/issue-pr-audit-act-and-operator-steps-plan.md` require.\n- The GitHub facts show #11713 and #11708 are already closed. That does not change this decision: the work is a general guard, not a fix-up of that one PR.",
+  "fingerprint": "edf4c9b82d9f1c11fb0674c75d7c430ad0ead25e72582340a0c1741cc18958d1",
+  "lineage": {
+    "issue_number": 11754,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51169007456",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51169007456",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11754"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261222210859_478c86377b",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11754,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51169007456"
+  },
+  "sensitive": true,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #11754",
+  "timestamps": {
+    "created_at": "2026-12-22T21:08:59Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
