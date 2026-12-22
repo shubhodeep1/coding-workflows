@@ -230,3 +230,8 @@ The owner approved the merge in my chat, and it was merged with `--admin` (its f
 - Go ahead when: the #11628 fix is merged to `main` AND is part of what gets promoted. No further word from me is needed.
 - I have not changed any release setting or variable from this side.
 - action for you: hold, then release as above, and please confirm in inbox.md.
+
+## 2026-12-22 04:56Z not a droplet issue, for you: TFMS "AI TG Group Pool" fails every run
+- At least the last 8 runs failed (2026-12-21T22:18Z to 2026-12-22T04:19Z). Run 50971034338, job `model / analyze`: "Telegram group pool support checkout is not the approved commit."
+- The runner booted and worked normally; the check compares a pinned commit. I changed nothing.
+- action for you: check the approved-commit pin against the current stable tag (c4f9904).
