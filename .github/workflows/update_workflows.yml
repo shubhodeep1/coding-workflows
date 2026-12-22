@@ -155,7 +155,6 @@ jobs:
           done
           UPSTREAM_SHA="$(git rev-parse 'FETCH_HEAD^{commit}')"
           if ! upstream_git checkout --detach "${UPSTREAM_SHA}"; then upstream_fetch_fail checkout 1; fi
-          echo "UPDATE_WORKFLOWS_FETCH outcome=ok clone_attempts=${upstream_clone_attempts} fetch_attempts=${upstream_fetch_attempts}"
           # In cone mode, repo-root files remain present alongside these
           # directory patterns, which keeps workflow-templates/CLAUDE.md
           # (a symlink to ../CLAUDE.md) readable without passing a bare
@@ -165,6 +164,9 @@ jobs:
             echo "::error::Resolved upstream stable ref is not a 40-character commit SHA."
             exit 1
           fi
+          # Printed only after every fallible fetch-step operation (sparse-checkout
+          # downloads blobs from the remote), so a failed step never logs outcome=ok.
+          echo "UPDATE_WORKFLOWS_FETCH outcome=ok clone_attempts=${upstream_clone_attempts} fetch_attempts=${upstream_fetch_attempts}"
           UPSTREAM_SHA="${UPSTREAM_SHA,,}"
 
           # repository_dispatch payloads are untrusted hints only. Validate
@@ -2356,6 +2358,7 @@ jobs:
           FETCH_OUTCOME="${{ steps.fetch.outcome }}"
           # VERIFY_OUTCOME (env) stays the flag-gated release-manifest step;
           # the signed sync manifest step (#7128) has its own names.
+          FETCH_STAGE_REASON_CODE="${{ steps.fetch.outputs.failure_reason_code }}"
           SYNC_VERIFY_OUTCOME="${{ steps.verify_manifest.outcome }}"
           SYNC_VERIFY_REASON_CODE="${{ steps.verify_manifest.outputs.failure_reason_code }}"
           SYNC_PR_STATE="${{ steps.commit_push.outputs.sync_pr_state }}"
@@ -2398,6 +2401,9 @@ jobs:
           if [ "${FETCH_OUTCOME}" = "failure" ]; then
             echo "- **Status:** failed" >> "$GITHUB_STEP_SUMMARY"
             echo "- **Failure reason code:** \\`ERR_TEMPLATE_FETCH_FAILED\\`" >> "$GITHUB_STEP_SUMMARY"
+            if [ -n "${FETCH_STAGE_REASON_CODE}" ]; then
+              echo "- **Failure stage:** \`${FETCH_STAGE_REASON_CODE}\`" >> "$GITHUB_STEP_SUMMARY"
+            fi
             echo "- **Failure reason detail:** Fetch step failed before pre-mutation validation could run." >> "$GITHUB_STEP_SUMMARY"
             if [ -f "${FAILURE_REASON_FILE}" ]; then
               echo "- **Failure reason artifact:** \\`${FAILURE_REASON_FILE}\\`" >> "$GITHUB_STEP_SUMMARY"

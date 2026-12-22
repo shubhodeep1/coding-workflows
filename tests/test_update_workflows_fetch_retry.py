@@ -70,6 +70,10 @@ def test_outcome_lines_and_reason_code() -> None:
 	for stage in ("clone", "fetch"):
 		assert f'upstream_fetch_fail {stage} "${{upstream_{stage}_attempts}}"' in body
 	assert "${GH_TOKEN}" not in FAILED_LINE and "https://" not in FAILED_LINE
+	# The ok line follows every fallible operation of the step.
+	ok_at = body.index('echo "UPDATE_WORKFLOWS_FETCH outcome=ok')
+	assert ok_at > body.index("sparse-checkout set")
+	assert ok_at > body.index("not a 40-character commit SHA")
 
 
 def test_credential_helper_and_ref_unchanged() -> None:
