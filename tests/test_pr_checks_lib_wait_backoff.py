@@ -401,7 +401,17 @@ LINT_BLOCKING = _check_runs((2, "lint", "completed", "failure"), (3, "static-che
 
 
 def _jobs(*entries: tuple, total: int | None = None) -> str:
-	jobs = [{"id": i + 1, "name": e[0], "status": e[1], "conclusion": e[2]} for i, e in enumerate(entries)]
+	"""entry = (name, status, conclusion[, overrides]). A cancelled job defaults
+	to never started (no runner, no steps); any other job ran on runner 7."""
+	jobs = []
+	for i, e in enumerate(entries):
+		started = e[2] != "cancelled"
+		job = {"id": i + 1, "name": e[0], "status": e[1], "conclusion": e[2],
+			"runner_id": 7 if started else None,
+			"steps": [{"name": "run", "status": "completed", "conclusion": e[2]}] if started and e[2] else []}
+		if len(e) > 3:
+			job.update(e[3])
+		jobs.append(job)
 	return json.dumps({"total_count": len(jobs) if total is None else total, "jobs": jobs})
 
 
@@ -455,6 +465,47 @@ class CancelledAttemptMark(unittest.TestCase):
 		self.assertEqual(results, [(1, "failed")], out)
 		self.assertIn("ci_attempt=failed", out)
 		self.assertEqual(_marks(calls), [])
+
+	def test_a_shard_cut_off_at_its_timeout_is_a_real_failure(self) -> None:
+		# A started job stopped at its own timeout-minutes reports `cancelled`.
+		timed_out = _jobs(("lint", "completed", "failure"), ("tests (a)", "completed", "cancelled",
+			{"runner_id": 42, "steps": [{"conclusion": "success"}, {"conclusion": "cancelled"}]}),
+			("tests (b)", "completed", "success"))
+		no_steps_field = _jobs(("lint", "completed", "failure"), ("tests (a)", "completed", "cancelled", {"steps": None}))
+		for jobs in (timed_out, no_steps_field):
+			with self.subTest(jobs=jobs[:60]):
+				results, calls, out = self._failure_arm([jobs])
+				self.assertEqual(results, [(1, "failed")], out)
+				self.assertIn("ci_attempt=failed\n", out)
+				self.assertEqual(_marks(calls), [])
+				self.assertEqual(_label_posts(calls), [])
+
+	def test_a_timed_out_aggregate_job_is_a_real_failure(self) -> None:
+		jobs = _jobs(("lint", "completed", "timed_out"), ("static-checks", "completed", "cancelled"))
+		results, calls, out = self._failure_arm([jobs])
+		self.assertEqual(results, [(1, "failed")], out)
+		self.assertIn("ci_attempt=failed\n", out)
+		self.assertEqual(_marks(calls), [])
+
+	def test_an_earlier_cancelled_run_picks_the_failed_redispatch(self) -> None:
+		runs = _ci_runs(("CI", "completed", 998, "cancelled", 1), ("CI", "completed", 999, "failure", 1))
+		results, calls, out = _wait(check_runs=[LINT_FAILED], ci_runs=[runs], protection=PROTECTION,
+			jobs=[JOBS_CANCELLED], env=self.ENV)
+		self.assertEqual(results, [(1, "failed")], out)
+		self.assertIn("ci_attempt=cancelled\n", out)
+		self.assertEqual(_count(calls, "/actions/runs/999/attempts/1/jobs?per_page=100"), 1, calls)
+		self.assertEqual(_count(calls, "/actions/runs/998/"), 0, calls)
+		self.assertEqual(len(_marks(calls)), 1, calls)
+
+	def test_startup_failure_runs_are_not_marked(self) -> None:
+		results, calls, out = _wait(check_runs=[GREEN], ci_runs=[_ci_runs(("CI", "completed", 101, "startup_failure"))],
+			max_minutes="5", jobs=[JOBS_CANCELLED])
+		self.assertEqual(results, [(1, "failed")], out)
+		self.assertIn("reason=ci_run_cancelled", out)
+		self.assertIn("ci_attempt=failed\n", out)
+		self.assertEqual(_count(calls, "/jobs"), 0, calls)
+		self.assertEqual(_marks(calls), [])
+		self.assertEqual(_label_posts(calls), [])
 
 	def test_unreadable_or_truncated_jobs_behave_as_today(self) -> None:
 		truncated = _jobs(("lint", "completed", "failure"), ("x", "completed", "cancelled"), total=150)

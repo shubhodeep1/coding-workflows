@@ -743,7 +743,7 @@ class CancelledAttemptResume(unittest.TestCase):
 		self.assertEqual(h.state["statuses"][HEAD][0]["state"], "success")
 
 	def test_real_failure_on_the_rerun_drops_the_mark(self) -> None:
-		for value in ("false", "unknown", ""):
+		for value in ("false", ""):
 			with self.subTest(cancelled=value):
 				h = self._resume([self._mark(), self.GATE], checks_rc=1, checks_outcome="failed", ci_state="failure",
 					ci_cancelled=value)
@@ -751,6 +751,21 @@ class CancelledAttemptResume(unittest.TestCase):
 				self.assertNotIn("ci_attempt_cancelled", h.out.replace("(ci_attempt_cancelled)", ""))  # type: ignore[attr-defined]
 				self.assertNotIn("merged", h.state)
 				self.assertNotIn("ai:final-ci-merge-pending", h.state["labels"]["7"])
+
+	def test_unknown_probe_waits_only_on_a_cancelled_attempt_marker(self) -> None:
+		h = self._resume([self._mark(), self.GATE], checks_rc=1, checks_outcome="failed", ci_state="failure",
+			ci_cancelled="unknown")
+		self.assertIn(f"FINAL_CI_MERGE_RESUME pr=7 head={HEAD} outcome=waiting reason=ci_attempt_cancelled ci_attempt=unknown", h.out)  # type: ignore[attr-defined]
+		self.assertNotIn("merged", h.state)
+		self.assertIn("ai:final-ci-merge-pending", h.state["labels"]["7"])
+		expired = self._resume([self._mark(7 * 3600), self.GATE], checks_rc=1, checks_outcome="failed", ci_state="failure",
+			ci_cancelled="unknown")
+		self.assertIn("reason=ci_cancelled_rerun_expired", expired.out)  # type: ignore[attr-defined]
+		self.assertNotIn("ai:final-ci-merge-pending", expired.state["labels"]["7"])
+		timeout_mark = self._resume([dict(ReleaseTick.MARK, created_at=_iso(600)), self.GATE], checks_rc=1,
+			checks_outcome="failed", ci_state="failure", ci_cancelled="unknown")
+		self.assertIn("outcome=dropped reason=required_checks_failed", timeout_mark.out)  # type: ignore[attr-defined]
+		self.assertNotIn("ai:final-ci-merge-pending", timeout_mark.state["labels"]["7"])
 
 	def test_expired_marker_is_dropped_with_a_warning(self) -> None:
 		h = self._cancelled(self._mark(7 * 3600))

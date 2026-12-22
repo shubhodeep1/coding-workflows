@@ -2660,14 +2660,28 @@ _pr_wait_for_required_checks()
 						# Issue #11721: every run of a listed workflow was
 						# cancelled (or hit startup_failure), so no job read is
 						# needed. A marking caller records the head so the poll
-						# tick merges it once a rerun passes.
+						# tick merges it once a rerun passes. A bound run that
+						# ended startup_failure is never rerun automatically, so
+						# that head reads `false` and is refused without a mark.
 						ci_attempt_field=""
 						if [ "${ci_cancel_probe}" = "1" ]; then
-							PR_CHECKS_WAIT_CI_CANCELLED="true"
-							ci_attempt_field=" ci_attempt=cancelled"
+							PR_CHECKS_WAIT_CI_CANCELLED="$(printf '%s' "${PR_CHECKS_RUNS_RAW_JSON:-}" | jq -r --arg ids "${PR_CHECKS_RUNS_IDS:-}" '
+								($ids | split(",") | map(select(length > 0))) as $bound
+								| [(.workflow_runs // [])[]? | select(type == "object")
+									| select(((.id // "") | tostring) as $rid | ($bound | index($rid)) != null)]
+								| if length == 0 then "unknown"
+									elif any(.[]; .conclusion == "startup_failure") then "false"
+									else "true" end' 2>/dev/null | tail -n1)" || PR_CHECKS_WAIT_CI_CANCELLED=""
+							case "${PR_CHECKS_WAIT_CI_CANCELLED}" in
+								true|false) ;;
+								*) PR_CHECKS_WAIT_CI_CANCELLED="unknown" ;;
+							esac
+							ci_attempt_field=" ci_attempt=$(_pr_wait_ci_attempt_token)"
 						fi
 						echo "AUTOFIX_AUTO_MERGE_CHECKS pr=${pr_number} head_sha=${head_sha:-unknown} outcome=failed waited_s=${waited} pending=0 reason=ci_run_cancelled ci_check=${PR_CHECKS_LAST_CI_NAME:-none} ci_state=${PR_CHECKS_LAST_CI_STATE:-unknown}${ci_attempt_field}"
-						if [ "${max_minutes}" -gt 0 ]; then _pr_final_ci_merge_pending_mark "${pr_number}" "${head_sha}" ci_attempt_cancelled; fi
+						if [ "${max_minutes}" -gt 0 ] && [ "${PR_CHECKS_WAIT_CI_CANCELLED}" = "true" ]; then
+							_pr_final_ci_merge_pending_mark "${pr_number}" "${head_sha}" ci_attempt_cancelled
+						fi
 						return 1
 					fi
 				fi
@@ -9556,16 +9570,23 @@ _pr_final_ci_merge_pending_mark()
 # required check failed for real (`false`); an empty list there is `unknown`.
 # Reads only state _pr_head_ci_runs_pending filled in this poll
 # (PR_CHECKS_RUNS_RAW_JSON, PR_CHECKS_RUNS_IDS, PR_CHECKS_RUNS_READ; §14).
-# Candidate: exactly one bound CI run that is completed with conclusion
-# `failure` (or `cancelled`; the jobs still decide) and carries an integer id
+# Candidate: the single bound CI run that is completed with conclusion
+# `failure`; when no bound run failed, the single one completed `cancelled`
+# (the jobs still decide). An earlier cancelled run next to a redispatched
+# run that failed therefore picks the failed run. It must carry an integer id
 # and run_attempt >= 1. The listing shows each run's latest attempt, so a
 # started rerun is not completed and never reaches this probe.
 # Classification of that attempt's jobs: `true` when every job completed, a
 # job named <ci_name> is among them, every job that did not succeed, skip or
-# stay neutral is either <ci_name> or `cancelled`, and at least one job was
-# cancelled; `false` otherwise (a real failure, timed_out, action_required,
-# a fail-fast matrix whose failed leg cancelled the others, a null
-# conclusion); `unknown` when the state cannot be read.
+# stay neutral is either <ci_name> with conclusion `failure` or a `cancelled`
+# job that never started (no positive runner_id and a steps array with no
+# step concluded success/failure: the scripts/ci_cancelled_rerun.py
+# classify_cancelled_run rule, since a job cut off at its own timeout-minutes
+# also reports `cancelled`), and at least one job was cancelled; `false`
+# otherwise (a real failure, timed_out, action_required, a started job that
+# was cancelled, a fail-fast matrix whose failed leg cancelled the others, a
+# null conclusion, a cancelled job without a steps array); `unknown` when the
+# state cannot be read.
 # Output: PR_CHECKS_WAIT_CI_CANCELLED=true|false|unknown and
 # PR_CHECKS_WAIT_CI_CANCELLED_RUN=<run_id>/<attempt> (empty without a
 # candidate). Always returns 0.
@@ -9596,6 +9617,8 @@ _pr_final_ci_attempt_cancelled()
 		| [(.workflow_runs // [])[]? | select(type == "object")
 			| select(((.id // "") | tostring) as $rid | ($bound | index($rid)) != null)
 			| select(.status == "completed" and (.conclusion == "failure" or .conclusion == "cancelled"))]
+		| (map(select(.conclusion == "failure"))) as $failed
+		| (if ($failed | length) > 0 then $failed else . end)
 		| if length == 1 and ((.[0].id | type) == "number") and ((.[0].run_attempt | type) == "number") and (.[0].run_attempt >= 1)
 			then "\(.[0].id | floor) \(.[0].run_attempt | floor)"
 			else "" end' 2>/dev/null | tail -n1)" || cancel_candidate=""
@@ -9614,6 +9637,10 @@ _pr_final_ci_attempt_cancelled()
 	fi
 	cancel_jobs="$(_pr_checks_wait_read "repos/${cancel_repo}/actions/runs/${cancel_run_id}/attempts/${cancel_attempt}/jobs?per_page=100" 2>/dev/null)" || return 0
 	cancel_verdict="$(printf '%s' "${cancel_jobs}" | jq -r --arg ci "${cancel_ci_name}" '
+		def _never_started:
+			((.runner_id | type) != "number" or .runner_id <= 0)
+			and ((.steps | type) == "array")
+			and all(.steps[]; (type == "object") and (((.conclusion // "") as $s | ($s == "success" or $s == "failure")) | not));
 		if (type != "object") or ((.jobs | type) != "array") then "unknown"
 		elif ((.total_count // 0) | type) != "number" then "unknown"
 		elif (.total_count // 0) > (.jobs | length) then "unknown"
@@ -9621,7 +9648,7 @@ _pr_final_ci_attempt_cancelled()
 		elif (any(.jobs[]; .name == $ci) | not) then "unknown"
 		else
 			[.jobs[] | select((.conclusion // "") as $c | ($c == "success" or $c == "skipped" or $c == "neutral") | not)] as $bad
-			| if ($bad | all(.[]; .name == $ci or .conclusion == "cancelled"))
+			| if ($bad | all(.[]; (.name == $ci and .conclusion == "failure") or (.conclusion == "cancelled" and _never_started)))
 				and any(.jobs[]; .conclusion == "cancelled")
 			then "true" else "false" end
 		end' 2>/dev/null | tail -n1)" || cancel_verdict=""

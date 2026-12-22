@@ -4258,8 +4258,10 @@ _mt_merge_lease_pr_ready_cached()
 # (reason=ci_cancelled_rerun_expired, nothing merges; an unparseable
 # created_at counts as not expired). A started rerun reads as pending
 # (waiting reason=required_checks_timeout), a green rerun merges through the
-# gates below, and a real failure (cancelled false or unknown) drops the
-# label as before (reason=required_checks_failed). API: at most one extra
+# gates below, and a real failure (cancelled false, or unknown on a marker
+# without the `(ci_attempt_cancelled)` token) drops the label as before
+# (reason=required_checks_failed); `unknown` on a `(ci_attempt_cancelled)`
+# marker waits under the same age bound (`... ci_attempt=unknown`). API: at most one extra
 # attempt-jobs read per labelled PR per tick, only while the head's latest
 # CI attempt sits failed; the created_at comes from the statuses read above.
 _mt_final_ci_merge_resume()
@@ -4272,7 +4274,7 @@ _mt_final_ci_merge_resume()
 	local resume_owner="${MT_REPO%%/*}" resume_name="${MT_REPO#*/}"
 	local resume_auto_merge_on="true" resume_labels resume_block_label resume_merge_method resume_hold_rc
 	local resume_og_retry resume_og_created resume_og_max_hours="${MERGE_OPEN_GUARD_RETRY_MAX_HOURS:-24}" resume_og_now
-	local resume_cancel_max_hours="${FINAL_CI_CANCELLED_RERUN_MAX_HOURS:-6}" resume_cancel_created resume_cancel_now
+	local resume_cancel_max_hours="${FINAL_CI_CANCELLED_RERUN_MAX_HOURS:-6}" resume_cancel_created resume_cancel_now resume_cancel_mark
 	[ "${MT_PR_CHECKS_LIB_LOADED}" = "true" ] || return 0
 	[[ "${resume_og_max_hours}" =~ ^[1-9][0-9]{0,5}$ ]] || resume_og_max_hours=24
 	[[ "${resume_cancel_max_hours}" =~ ^[1-9][0-9]{0,5}$ ]] || resume_cancel_max_hours=6
@@ -4387,7 +4389,12 @@ _mt_final_ci_merge_resume()
 		# review path uses; a failed non-required check then waits
 		# (reason=required_checks_blocked). Checks-timeout marks are unchanged.
 		if ! PR_CHECKS_CI_CANCELLED_PROBE=true PR_CHECKS_OPTIONAL_FAILURE_GATE_CALLER="${resume_og_retry}" PR_CHECKS_REPOSITORY="${MT_REPO}" REVIEW_FINAL_CI_WORKFLOW="" _pr_wait_for_required_checks "${resume_num}" "${resume_sha}" "${resume_base}" 0; then
-			if [ "${PR_CHECKS_WAIT_OUTCOME:-}" = "failed" ] && [ "${PR_CHECKS_WAIT_CI_CANCELLED:-}" = "true" ]; then
+			# Issue #11721: a `(ci_attempt_cancelled)` marker whose probe read
+			# `unknown` (jobs read failed, truncated or ambiguous) also waits
+			# under the same age bound; only a definite `false` drops it.
+			resume_cancel_mark="$(jq -r --arg c "${resume_context}" '[ .[] | select(.context == $c) ][0] | if ((.description // "") | type) == "string" and ((.description // "") | contains("(ci_attempt_cancelled)")) then "true" else "false" end' <<< "${resume_statuses}" 2>/dev/null)" || resume_cancel_mark="false"
+			if [ "${PR_CHECKS_WAIT_OUTCOME:-}" = "failed" ] && { [ "${PR_CHECKS_WAIT_CI_CANCELLED:-}" = "true" ] \
+				|| { [ "${PR_CHECKS_WAIT_CI_CANCELLED:-}" = "unknown" ] && [ "${resume_cancel_mark}" = "true" ]; }; }; then
 				# Issue #11721: the latest CI attempt was cancelled and its
 				# rerun has not started; wait, bounded by the marker's age.
 				resume_cancel_created="$(jq -r --arg c "${resume_context}" '[ .[] | select(.context == $c) ][0] | (.created_at // "") | try (fromdateiso8601 | floor | tostring) catch ""' <<< "${resume_statuses}" 2>/dev/null)" || resume_cancel_created=""
@@ -4397,7 +4404,7 @@ _mt_final_ci_merge_resume()
 					_mt_final_ci_pending_unlabel "${resume_num}" "${resume_label}"
 					_mt_warn "FINAL_CI_MERGE_RESUME pr=${resume_num} head=${resume_sha} outcome=dropped reason=ci_cancelled_rerun_expired (marker older than ${resume_cancel_max_hours}h and the cancelled CI attempt was not rerun; nothing merged, a new review run or a maintainer merges it)"
 				else
-					_mt_log "FINAL_CI_MERGE_RESUME pr=${resume_num} head=${resume_sha} outcome=waiting reason=ci_attempt_cancelled"
+					_mt_log "FINAL_CI_MERGE_RESUME pr=${resume_num} head=${resume_sha} outcome=waiting reason=ci_attempt_cancelled$([ "${PR_CHECKS_WAIT_CI_CANCELLED:-}" = "unknown" ] && echo " ci_attempt=unknown")"
 				fi
 			elif [ "${PR_CHECKS_WAIT_OUTCOME:-}" = "failed" ]; then
 				_mt_final_ci_pending_unlabel "${resume_num}" "${resume_label}"
