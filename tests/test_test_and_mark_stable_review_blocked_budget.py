@@ -21,6 +21,9 @@ from agents_doc import agents_text  # noqa: E402
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+# A hang guard, not a speed check: the longest cases start hundreds of processes
+# and take over 30 seconds on a busy droplet runner.
+SCRIPT_TIMEOUT_SECONDS = 180
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "test-and-mark-stable.yml"
 MARK_STABLE_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "mark-stable.yml"
 extract_refs = run_path(str(REPO_ROOT / "scripts" / "check_workflow_script_refs.py"))["extract_refs"]
@@ -227,7 +230,7 @@ def _run_prerequisites_budget(**overrides: str) -> subprocess.CompletedProcess[s
 	body = "set -euo pipefail\n" + _prerequisites_budget_block(workflow)
 	with tempfile.TemporaryDirectory() as tmp:
 		env["GITHUB_ENV"] = str(Path(tmp) / "github_env")
-		return subprocess.run(["bash", "-c", body], cwd=REPO_ROOT, env=env, capture_output=True, text=True, timeout=30)
+		return subprocess.run(["bash", "-c", body], cwd=REPO_ROOT, env=env, capture_output=True, text=True, timeout=SCRIPT_TIMEOUT_SECONDS)
 
 
 def test_prepush_gate_stall_minutes_is_validated_and_budgeted() -> None:
@@ -437,7 +440,7 @@ gh() {
 			"ADOPT": "1" if adopt else "0"})
 		env.pop("E2E_JOB_STARTED_EPOCH", None)
 		env.update(extra_env or {})
-		result = subprocess.run(["bash", "-c", body], cwd=REPO_ROOT, env=env, capture_output=True, text=True, timeout=30)
+		result = subprocess.run(["bash", "-c", body], cwd=REPO_ROOT, env=env, capture_output=True, text=True, timeout=SCRIPT_TIMEOUT_SECONDS)
 		return result, (root / "output").read_text(encoding="utf-8"), (root / "requests").read_text(encoding="utf-8") if (root / "requests").exists() else ""
 
 
@@ -842,7 +845,7 @@ gh_api_safe_quiet_print() {
 			"REVIEW_TIMEOUT": "60", "REVIEW_STEP_TIMEOUT": "75", "REVIEW_PHASE_HANDOFF_BUDGET_MINUTES": "15",
 			"POLL_INTERVAL": "10", "COMPARE_STATUS": compare_status, "FAIL_FIRST_LOG": "1" if fail_first_log else "0",
 			"FAIL_ALL_LOGS": "1" if fail_all_logs else "0"})
-		result = subprocess.run(["bash", "-c", body], cwd=REPO_ROOT, env=env, capture_output=True, text=True, timeout=30)
+		result = subprocess.run(["bash", "-c", body], cwd=REPO_ROOT, env=env, capture_output=True, text=True, timeout=SCRIPT_TIMEOUT_SECONDS)
 		return result, (root / "output").read_text(encoding="utf-8") if (root / "output").exists() else "", len((root / "log_reads").read_text(encoding="utf-8").splitlines())
 
 
@@ -946,7 +949,7 @@ def _run_phase4_deadline_logic(**env: str) -> dict[str, str]:
 		"STEP_INACTIVITY_LIMIT": "4500"}
 	full_env.update(env)
 	full_env = {key: value for key, value in full_env.items() if value is not None}
-	result = subprocess.run(["bash", "-c", script], env=full_env, capture_output=True, text=True, timeout=30)
+	result = subprocess.run(["bash", "-c", script], env=full_env, capture_output=True, text=True, timeout=SCRIPT_TIMEOUT_SECONDS)
 	assert result.returncode == 0, result.stderr + result.stdout
 	values = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
 	return values
@@ -1181,7 +1184,7 @@ def _run_phase4_runner_wait(timeline: list[dict], extra_env: dict[str, str] | No
 		stop_stub.write_text('#!/usr/bin/env bash\nprintf "%s\\n" "$@" > "${RUNNER_TEMP}/stop_args"\nexit 1\n', encoding="utf-8")
 		env["E2E_RUNNER_WAIT_STOP_HELPER"] = str(stop_stub)
 		env.update(extra_env or {})
-		result = subprocess.run(["bash", "-c", body], cwd=REPO_ROOT, env=env, capture_output=True, text=True, timeout=60, check=False)
+		result = subprocess.run(["bash", "-c", body], cwd=REPO_ROOT, env=env, capture_output=True, text=True, timeout=SCRIPT_TIMEOUT_SECONDS, check=False)
 		output = (root / "output").read_text(encoding="utf-8") if (root / "output").exists() else ""
 		if captured is not None and (root / "stop_args").exists():
 			captured["stop_args"] = (root / "stop_args").read_text(encoding="utf-8").splitlines()
@@ -1597,7 +1600,7 @@ def _phase4_ext_after(after: dict[str, str], **env: str) -> str:
 		"E2E_JOB_STARTED_EPOCH": str(_PHASE4_JOB_START), "NOW": str(_PHASE4_BASE + 600), "RUN_ID": "20",
 		"RUN_STATUS": "in_progress", "IDLE": "30", "BAIT_UNCOVERED_RUN_IDS": "", "CURRENT_STEP_STARTED_AT": ""}
 	full_env.update(env)
-	result = subprocess.run(["bash", "-c", script], env=full_env, capture_output=True, text=True, timeout=30)
+	result = subprocess.run(["bash", "-c", script], env=full_env, capture_output=True, text=True, timeout=SCRIPT_TIMEOUT_SECONDS)
 	assert result.returncode == 0, result.stderr + result.stdout
 	return result.stdout.strip().splitlines()[-1].split("=", 1)[1]
 
