@@ -3914,6 +3914,18 @@ fi
 # literal `false` (any case) turns it off; then a pinned cycle's promotion is
 # abandoned on its next tick and the freeze tag released.
 PROMOTE_CYCLE_PIN_ENABLED="${PROMOTE_CYCLE_PIN_ENABLED:-true}"
+# Concurrent verifying run (promote-cycle plan P1, Refs #11254): while a
+# PINNED proving project is still active, its verifying run is dispatched
+# right away instead of after the proving merge; the second of the two
+# projects to reach ready-to-merge promotes the candidate. Only `true` (any
+# case) turns it on; anything else keeps today's sequential path. A cycle that
+# already runs concurrently finishes under P1 rules whatever this says (its
+# verifying marker carries `apply-analysis-concurrent: true`).
+PROMOTE_CYCLE_CONCURRENT_VERIFYING_ENABLED="${PROMOTE_CYCLE_CONCURRENT_VERIFYING_ENABLED:-true}"
+case "$(printf '%s' "${PROMOTE_CYCLE_CONCURRENT_VERIFYING_ENABLED}" | tr '[:upper:]' '[:lower:]')" in
+  true|false) ;;
+  *) echo "::warning::PROMOTE_CYCLE_CONCURRENT_VERIFYING_ENABLED must be true or false; treating it as false (sequential verifying dispatch)." ;;
+esac
 # Crash-count escape for a pinned promote cycle (issue #10711,
 # promote_cycle_infra_crash_escape): after this many review / final-CI runs of
 # the cycle's own PRs died from runner infrastructure loss since the freeze,
@@ -3922,6 +3934,24 @@ PROMOTE_CYCLE_PIN_ENABLED="${PROMOTE_CYCLE_PIN_ENABLED:-true}"
 # that is not a whole number uses 3.
 PROMOTE_CYCLE_INFRA_CRASH_LIMIT="${PROMOTE_CYCLE_INFRA_CRASH_LIMIT:-3}"
 PROMOTE_CYCLE_INFRA_CRASH_MARKER="<!-- promote-cycle-infra-crash-escape -->"
+# Promote-cycle P2 (Refs #11258, promote_cycle_pin_released_early): early end
+# of a pinned cycle whose promote-cycle-frozen tag was released. The marker
+# keeps the comment to one; the tag result is read at most once per process
+# ("" = unread, ok, failed) and shared by every labelled issue and by
+# promote_cycle_infra_crash_escape (promote_cycle_frozen_tag_info_once; the
+# raw "<commit> <frozen_at>" line, "" when the tag is absent).
+PROMOTE_CYCLE_EVENT_START_ENABLED="${PROMOTE_CYCLE_EVENT_START_ENABLED:-true}"
+PROMOTE_CYCLE_PIN_RELEASED_EARLY_MARKER="<!-- promote-cycle-pin-released-early -->"
+_PROMOTE_CYCLE_EVENT_START_TAG_STATE=""
+_PROMOTE_CYCLE_EVENT_START_TAG_COMMIT=""
+_PROMOTE_CYCLE_FROZEN_TAG_INFO=""
+# Promote-cycle P2: file the "Process each tracking issue" step appends to when
+# it dispatches a verifying run, read by the later "Retry a promote cycle
+# skipped for a long runner wait" step of the same job (runner temp, one tick).
+# The new run may not be listed by the runs API yet, and the proving label is
+# already gone, so this holds the cycle_ended retry. Empty (default, tests,
+# consumers): nothing is written.
+PROMOTE_CYCLE_VERIFYING_DISPATCH_MARKER_FILE="${PROMOTE_CYCLE_VERIFYING_DISPATCH_MARKER_FILE:-}"
 # Bot logins whose non-code commits may land on main during a cycle without
 # deferring the promotion (comma-separated). Since #7662 this no longer affects
 # the decision: comprehensive_untested_commits_json exempts every single-parent
@@ -7218,7 +7248,9 @@ _purge_stale_fingerprint_entries_on_integration_branch()
 has_label() {
   local labels_json="$1"
   local label="$2"
-  echo "${labels_json}" | jq -e --arg label "${label}" 'index($label) != null' >/dev/null 2>&1
+  # `lblx`, not `label`: jq 1.6 rejects the keyword `label` as a $-binding
+  # name (compile error, so has_label was always false under jq 1.6).
+  echo "${labels_json}" | jq -e --arg lblx "${label}" 'index($lblx) != null' >/dev/null 2>&1
 }
 
 validation_fix_issue_has_merged_pr_evidence() {
@@ -18505,9 +18537,12 @@ extract_comprehensive_release_metadata() {
 #
 # Reads the apply-analysis marker comment (posted by orchestrate.yml from the
 # dispatcher's tracking_comment input) and prints
-#   {role, doc, baseline_sha, smoke_sha, promote_sha, proving_merge_sha, pinned}
+#   {role, doc, baseline_sha, smoke_sha, promote_sha, proving_merge_sha, pinned,
+#    concurrent}
 # with "" for anything absent; pinned is true only for the literal marker line
-# `apply-analysis-pinned: true` (missing means false, the unpinned path).
+# `apply-analysis-pinned: true` (missing means false, the unpinned path), and
+# concurrent only for `apply-analysis-concurrent: true` (promote-cycle P1: the
+# verifying run was dispatched while the proving run was still active).
 # role is "" for a tracking issue that carries
 # ai:comprehensive-test-pending without a marker (legacy callback path).
 comprehensive_cycle_metadata_json() {
@@ -18528,9 +18563,10 @@ comprehensive_cycle_metadata_json() {
         promote_sha: line($body; "apply-analysis-promote-sha"),
         proving_merge_sha: line($body; "apply-analysis-proving-merge-sha"),
         pinned: (line($body; "apply-analysis-pinned") == "true"),
+        concurrent: (line($body; "apply-analysis-concurrent") == "true"),
         untrusted_marker: $untrusted,
         untrusted_author: $untrusted_author
-      }' 2>/dev/null || echo '{"role":"","doc":"","baseline_sha":"","smoke_sha":"","promote_sha":"","proving_merge_sha":"","pinned":false,"untrusted_marker":false,"untrusted_author":""}'
+      }' 2>/dev/null || echo '{"role":"","doc":"","baseline_sha":"","smoke_sha":"","promote_sha":"","proving_merge_sha":"","pinned":false,"concurrent":false,"untrusted_marker":false,"untrusted_author":""}'
 }
 
 # comprehensive_stable_tag_commit
@@ -18603,6 +18639,52 @@ promote_cycle_frozen_tag_info() {
   fi
   [[ "${pcft_commit}" =~ ^[0-9a-f]{40}$ ]] || return 2
   printf '%s %s\n' "${pcft_commit}" "${pcft_frozen_at:--}"
+}
+
+# promote_cycle_frozen_tag_info_once (promote-cycle P2, Refs #11258)
+# Cycle-local cache around promote_cycle_frozen_tag_info, shared by
+# promote_cycle_infra_crash_escape and promote_cycle_pin_released_early, so a
+# tick reads the tag (ref + tag object) at most once for all labelled issues.
+# Call it directly, never in $(...), so the globals survive. Sets
+# _PROMOTE_CYCLE_EVENT_START_TAG_STATE (ok|failed), _PROMOTE_CYCLE_FROZEN_TAG_INFO
+# (the raw line, "" when the tag is absent) and _PROMOTE_CYCLE_EVENT_START_TAG_COMMIT.
+# Returns 0 when the read succeeded, 2 when it failed (also cached: a failed
+# read does nothing for the rest of the tick). comprehensive_release_cycle_freeze
+# updates the cache after its DELETE.
+promote_cycle_frozen_tag_info_once() {
+  if [ -z "${_PROMOTE_CYCLE_EVENT_START_TAG_STATE}" ]; then
+    local pcfo_info="" pcfo_rc=0
+    pcfo_info="$(promote_cycle_frozen_tag_info)" || pcfo_rc=$?
+    if [ "${pcfo_rc}" -ne 0 ]; then
+      _PROMOTE_CYCLE_EVENT_START_TAG_STATE="failed"
+      _PROMOTE_CYCLE_FROZEN_TAG_INFO=""
+    else
+      _PROMOTE_CYCLE_EVENT_START_TAG_STATE="ok"
+      _PROMOTE_CYCLE_FROZEN_TAG_INFO="${pcfo_info}"
+    fi
+    _PROMOTE_CYCLE_EVENT_START_TAG_COMMIT="${_PROMOTE_CYCLE_FROZEN_TAG_INFO%% *}"
+    [[ "${_PROMOTE_CYCLE_EVENT_START_TAG_COMMIT}" =~ ^[0-9a-f]{40}$ ]] || _PROMOTE_CYCLE_EVENT_START_TAG_COMMIT=""
+  fi
+  [ "${_PROMOTE_CYCLE_EVENT_START_TAG_STATE}" = "ok" ] || return 2
+  return 0
+}
+
+# promote_cycle_frozen_tag_cache_after_delete <deleted|absent|delete_failed>
+# (promote-cycle P2) After a DELETE of the tag the cache says absent; after a
+# failed DELETE it is cleared so the next caller reads the tag again.
+promote_cycle_frozen_tag_cache_after_delete() {
+  case "${1:-}" in
+    deleted|absent)
+      _PROMOTE_CYCLE_EVENT_START_TAG_STATE="ok"
+      _PROMOTE_CYCLE_FROZEN_TAG_INFO=""
+      _PROMOTE_CYCLE_EVENT_START_TAG_COMMIT=""
+      ;;
+    *)
+      _PROMOTE_CYCLE_EVENT_START_TAG_STATE=""
+      _PROMOTE_CYCLE_FROZEN_TAG_INFO=""
+      _PROMOTE_CYCLE_EVENT_START_TAG_COMMIT=""
+      ;;
+  esac
 }
 
 # poller_release_blocker_safe <text>
@@ -18755,7 +18837,8 @@ comprehensive_promotion_hold_or_fail() {
   local gate_started
   gate_started="$(jq -r '.comprehensive_promotion.gate_started_at // empty' "${STATE_FILE}" 2>/dev/null || echo "")"
   if ! [[ "${gate_started}" =~ ^[0-9]+$ ]]; then
-    jq --argjson t "${now}" '.comprehensive_promotion = {status: "pending", gate_started_at: $t}' "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
+    # Promote-cycle P1: keep a cached concurrent sibling across the hold.
+    jq --argjson t "${now}" '.comprehensive_promotion = ({status: "pending", gate_started_at: $t} + (if (.comprehensive_promotion | type) == "object" and (.comprehensive_promotion.sibling_issue | type) == "number" then {sibling_issue: .comprehensive_promotion.sibling_issue} else {} end))' "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
     post_state_comment || true
     echo "COMPREHENSIVE_PROMOTION_HOLD tracking_issue=${TRACKING_NUM} reason=${reason}"
     return 1
@@ -18954,6 +19037,10 @@ comprehensive_stable_branch_compare_status() {
 # default branch tip right now. Prints DISPATCHED or SKIPPED reason.
 dispatch_comprehensive_verification_run() {
   local metadata_json="$1"
+  # Optional <concurrent> (promote-cycle P1): `true` dispatches the verifying
+  # run alongside a still-active pinned proving run (APPLY_ANALYSIS_CONCURRENT).
+  local verifying_concurrent="${2:-false}"
+  [ "${verifying_concurrent}" = "true" ] || verifying_concurrent="false"
   local default_branch main_tip final_pr proving_merge_sha dispatch_output outcome
   default_branch="${DEFAULT_BRANCH_TRACKING:-main}"
   main_tip="$(gh_retry _safe_gh_jq "repos/${GITHUB_REPOSITORY}/git/ref/heads/${default_branch}" --jq '.object.sha // empty' || echo "")"
@@ -18963,7 +19050,9 @@ dispatch_comprehensive_verification_run() {
   fi
   final_pr="$(jq -r '.final_merge_pr // empty' "${STATE_FILE}" 2>/dev/null || echo "")"
   proving_merge_sha=""
-  if [[ "${final_pr}" =~ ^[0-9]+$ ]]; then
+  # P1: a concurrent dispatch runs before the proving merge; its open final
+  # PR's merge_commit_sha is only GitHub's test merge, so record none.
+  if [ "${verifying_concurrent}" != "true" ] && [[ "${final_pr}" =~ ^[0-9]+$ ]]; then
     proving_merge_sha="$(gh_retry _safe_gh_jq "repos/${GITHUB_REPOSITORY}/pulls/${final_pr}" --jq '.merge_commit_sha // empty' || echo "")"
   fi
   if [ ! -f "${APPLY_ANALYSIS_DISPATCHER}" ]; then
@@ -18982,8 +19071,11 @@ dispatch_comprehensive_verification_run() {
       echo "::warning::Pinned proving marker on #${TRACKING_NUM} lacks a valid smoke SHA; dispatching the verifying run unpinned." >&2
     fi
   fi
+  # An unpinned run is never marked concurrent (Q10 A: pinned cycles only).
+  [ "${verifying_pinned}" = "true" ] || verifying_concurrent="false"
   dispatch_output="$(APPLY_ANALYSIS_ROLE=verifying \
     APPLY_ANALYSIS_PINNED="${verifying_pinned}" \
+    APPLY_ANALYSIS_CONCURRENT="${verifying_concurrent}" \
     APPLY_ANALYSIS_CYCLE_BASELINE_SHA="$(printf '%s' "${metadata_json}" | jq -r '.baseline_sha')" \
     APPLY_ANALYSIS_SMOKE_SHA="$(printf '%s' "${metadata_json}" | jq -r '.smoke_sha')" \
     APPLY_ANALYSIS_PROMOTE_SHA="${verifying_promote_sha}" \
@@ -19072,7 +19164,190 @@ comprehensive_release_cycle_freeze() {
     fi
   fi
   rm -f "${err_file}"
+  # Promote-cycle P2: keep the shared tag cache true for later issues of this
+  # tick (a caller that runs this in $(...) updates it from the outcome itself).
+  promote_cycle_frozen_tag_cache_after_delete "${outcome}"
   echo "COMPREHENSIVE_PROMOTION_PIN_RELEASED tracking_issue=${TRACKING_NUM} tag=${outcome}"
+  return 0
+}
+
+# promote_cycle_verifying_dispatch_marker_write (promote-cycle P2)
+# Records a verifying dispatch of this tick for the same job's retry step (no
+# API call). A failed write warns only; the orchestrator-runs read remains.
+promote_cycle_verifying_dispatch_marker_write() {
+  [ -n "${PROMOTE_CYCLE_VERIFYING_DISPATCH_MARKER_FILE:-}" ] || return 0
+  _is_truthy "${PROMOTE_CYCLE_EVENT_START_ENABLED:-true}" || return 0
+  printf 'tracking_issue=%s\n' "${TRACKING_NUM:-}" >> "${PROMOTE_CYCLE_VERIFYING_DISPATCH_MARKER_FILE}" 2>/dev/null \
+    || echo "::warning::Could not record the verifying dispatch of tracking issue #${TRACKING_NUM:-} for the promote cycle retry."
+  return 0
+}
+
+# promote_cycle_pin_released_early_marker_present <comments_json>
+# (promote-cycle P2) True when a trusted comment (same author rule as
+# promote_cycle_infra_crash_marker_present) carries the early-end marker.
+promote_cycle_pin_released_early_marker_present() {
+  printf '%s' "${1:-[]}" | jq -e --arg trusted "${COMPREHENSIVE_CYCLE_MARKER_TRUSTED_ASSOCIATIONS}" --arg marker "${PROMOTE_CYCLE_PIN_RELEASED_EARLY_MARKER}" '
+    def trusted: (((.author_association // "") as $a | ($trusted | split(",") | map(gsub("^\\s+|\\s+$"; "")) | index($a)) != null)
+                  or ((.user.login // "") == "github-actions[bot]"));
+    any(.[]?; type == "object" and ((.body // "") | type == "string" and contains($marker)) and trusted)' >/dev/null 2>&1
+}
+
+# promote_cycle_pin_released_early_remove_label (promote-cycle P2)
+# Removes ai:comprehensive-test-pending from the tracking issue (one write) and
+# drops it from the in-memory TRACKING_LABELS (no API read) so later stages of
+# this tick see it unlabelled. A failed removal warns; the next tick retries
+# the removal only.
+promote_cycle_pin_released_early_remove_label() {
+  local pcpe_labels_left=""
+  if gh_retry gh issue edit "${TRACKING_NUM}" --repo "${GITHUB_REPOSITORY}" --remove-label "ai:comprehensive-test-pending" >/dev/null 2>&1; then
+    if pcpe_labels_left="$(printf '%s' "${TRACKING_LABELS:-[]}" | jq -c '[.[]? | select(. != "ai:comprehensive-test-pending")]' 2>/dev/null)"; then
+      TRACKING_LABELS="${pcpe_labels_left}"
+    fi
+    return 0
+  fi
+  echo "::warning::Failed to remove ai:comprehensive-test-pending from tracking issue #${TRACKING_NUM} after its pin was released; the next tick retries."
+  return 1
+}
+
+# promote_cycle_pin_released_early_post_comment <candidate_sha> (promote-cycle P2)
+# Posts the one "Promotion abandoned" comment unless a trusted early-end marker
+# exists already. post_tracking_comment reports no failure, so a later tick
+# that still finds no marker posts it again (the comment is never lost).
+promote_cycle_pin_released_early_post_comment() {
+  local pcpe_candidate="${1:-}"
+  # Unread comments (COMMENTS="[]" after a failed fetch) cannot prove the
+  # marker is missing; a later tick with a good read posts it.
+  [ "${COMMENTS_FETCH_OK:-false}" = "true" ] && [ "${COMMENTS_FOR_TRACKING_NUM:-}" = "${TRACKING_NUM:-}" ] || return 0
+  promote_cycle_pin_released_early_marker_present "${COMMENTS:-[]}" && return 0
+  post_tracking_comment "${PROMOTE_CYCLE_PIN_RELEASED_EARLY_MARKER}
+## ⏸️ Promotion abandoned
+
+The \`promote-cycle-frozen\` tag no longer holds the pinned candidate \`${pcpe_candidate:0:7}\` (reason \`pin_released\`). Nothing is promoted. This project's final merge proceeds; the next daily promote cycle starts over. This project continues as a normal project." || true
+}
+
+# promote_cycle_pin_released_early (promote-cycle P2, Refs #11258; Q12 A)
+#
+# Called once per tracking issue per tick, after the crash-count escape. A
+# pinned ai:comprehensive-test-pending cycle whose promote-cycle-frozen tag is
+# gone, or now holds another commit than this cycle's candidate (marker
+# smoke_sha or promote_sha), can never be promoted. Instead of keeping the
+# label (and with it the cycle_in_flight hold) until ready-to-merge, the cycle
+# ends now: state .comprehensive_promotion = deferred/pin_released with
+# detail=ended_early is written first, one "Promotion abandoned" comment with a
+# trusted hidden marker follows, then the label is removed. The project keeps
+# running as a normal project; the next cycle can start (reason=cycle_ended).
+#
+# Only for an active project (not failed or validation-failed; complete only
+# for a proving project whose verifying dispatch is still pending) whose
+# callback is not terminal and whose promotion is still `pending` (a decided
+# or in-flight promotion is never touched; a P1 `ready_first` project's own
+# merge already proceeds, and its sibling's successful promotion also deletes
+# the tag, so it is left alone), with a trusted pinned marker, and
+# not released by the crash-count escape (that path keeps its own outcome).
+# Reads: the tag at most once per process, shared with the crash-count escape
+# (promote_cycle_frozen_tag_info_once: ref + tag object for an annotated tag),
+# and only when an issue qualifies. A
+# failed read does nothing this tick. Idempotent across ticks: the state (or
+# the trusted marker) means only the label removal is retried. The tag is
+# never deleted here. PROMOTE_CYCLE_EVENT_START_ENABLED=false turns it off.
+# Logs: COMPREHENSIVE_PROMOTION_PIN_RELEASED tracking_issue=<n>
+# outcome=ended_early freeze=<absent|moved> and
+# PROMOTE_CYCLE_PIN_RELEASE_EARLY_SKIPPED reason=<disabled|tag_unavailable>.
+_PROMOTE_CYCLE_PIN_RELEASE_EARLY_DISABLED_LOGGED="false"
+promote_cycle_pin_released_early() {
+  if ! has_label "${TRACKING_LABELS:-[]}" "ai:comprehensive-test-pending"; then
+    # An earlier tick ended this cycle and removed the label; its comment
+    # post may have failed unnoticed. Post it while no trusted marker exists
+    # (state and comment reads only; one write when the comment is missing).
+    if _is_truthy "${PROMOTE_CYCLE_EVENT_START_ENABLED:-true}" && [ -n "${STATE_FILE:-}" ] && [ -f "${STATE_FILE}" ] \
+      && jq -e '(.comprehensive_promotion.status // "") == "deferred" and (.comprehensive_promotion.detail // "") == "ended_early"' "${STATE_FILE}" >/dev/null 2>&1; then
+      promote_cycle_pin_released_early_post_comment "$(comprehensive_cycle_metadata_json "${COMMENTS:-[]}" | jq -r '.smoke_sha // ""' 2>/dev/null || true)"
+    fi
+    return 0
+  fi
+  if ! _is_truthy "${PROMOTE_CYCLE_EVENT_START_ENABLED:-true}"; then
+    if [ "${_PROMOTE_CYCLE_PIN_RELEASE_EARLY_DISABLED_LOGGED}" != "true" ]; then
+      _PROMOTE_CYCLE_PIN_RELEASE_EARLY_DISABLED_LOGGED="true"
+      echo "PROMOTE_CYCLE_PIN_RELEASE_EARLY_SKIPPED reason=disabled"
+    fi
+    return 0
+  fi
+  # A complete proving project whose verifying dispatch is still pending (the
+  # callback is unhandled, e.g. a RETRY outcome) is still checked, so a pin
+  # released meanwhile never gets a verifying run; checked below once the
+  # marker role is known. A failed project's callback releases the freeze.
+  local pcpe_complete="false"
+  case "${PROJECT_STATUS:-}" in
+    ""|null|failed|validation-failed) return 0 ;;
+    complete) pcpe_complete="true" ;;
+  esac
+  [ -n "${STATE_FILE:-}" ] && [ -f "${STATE_FILE}" ] || return 0
+  # Terminal callback: handled, except the P1 concurrent proving state whose
+  # failure freeze has not been released yet.
+  if jq -e '(.comprehensive_release_callback | type) == "object"
+      and (.comprehensive_release_callback.handled // false) == true
+      and (((.comprehensive_release_callback.mode // "") != "concurrent")
+           or ((.comprehensive_release_callback.failure_freeze_released // false) == true))' "${STATE_FILE}" >/dev/null 2>&1; then
+    return 0
+  fi
+  local pcpe_meta pcpe_smoke pcpe_promote pcpe_status pcpe_detail
+  pcpe_meta="$(comprehensive_cycle_metadata_json "${COMMENTS:-[]}")"
+  [ "$(printf '%s' "${pcpe_meta}" | jq -r 'if .pinned == true and .untrusted_marker != true then "yes" else "no" end' 2>/dev/null || echo no)" = "yes" ] || return 0
+  if [ "${pcpe_complete}" = "true" ] \
+    && [ "$(printf '%s' "${pcpe_meta}" | jq -r '.role // ""' 2>/dev/null || true)" != "proving" ]; then
+    return 0
+  fi
+  pcpe_smoke="$(printf '%s' "${pcpe_meta}" | jq -r '.smoke_sha // ""' 2>/dev/null || true)"
+  [[ "${pcpe_smoke}" =~ ^[0-9a-f]{40}$ ]] || return 0
+  pcpe_promote="$(printf '%s' "${pcpe_meta}" | jq -r '.promote_sha // ""' 2>/dev/null || true)"
+  [[ "${pcpe_promote}" =~ ^[0-9a-f]{40}$ ]] || pcpe_promote=""
+  pcpe_status="$(jq -r '.comprehensive_promotion.status // "pending" | tostring' "${STATE_FILE}" 2>/dev/null || echo pending)"
+  pcpe_detail="$(jq -r '.comprehensive_promotion.detail // "" | tostring' "${STATE_FILE}" 2>/dev/null || true)"
+  if [ "${pcpe_status}" = "deferred" ] && [ "${pcpe_detail}" = "ended_early" ]; then
+    # An earlier tick ended this cycle; only the comment (when its marker is
+    # missing) and the label removal are left.
+    promote_cycle_pin_released_early_post_comment "${pcpe_smoke}"
+    promote_cycle_pin_released_early_remove_label || true
+    return 0
+  fi
+  [ "${pcpe_status}" = "pending" ] || return 0
+  # A pin the crash-count escape released (issue #10711) keeps its own
+  # outcome: the verifying gate defers it with detail=infra_crash_escape.
+  if [ "$(jq -r '.promote_cycle_infra_crash.tripped // false' "${STATE_FILE}" 2>/dev/null || echo false)" = "true" ] \
+    || promote_cycle_infra_crash_marker_present "${COMMENTS:-[]}"; then
+    return 0
+  fi
+
+  # Shared with the crash-count escape: one tag read per tick in total.
+  if ! promote_cycle_frozen_tag_info_once; then
+    echo "PROMOTE_CYCLE_PIN_RELEASE_EARLY_SKIPPED reason=tag_unavailable tracking_issue=${TRACKING_NUM}"
+    return 0
+  fi
+  local pcpe_freeze="absent"
+  if [ -n "${_PROMOTE_CYCLE_EVENT_START_TAG_COMMIT}" ]; then
+    # Pin intact: the tag still holds this cycle's candidate. The pin gate
+    # compares promote_sha and the crash-count escape accepts either SHA, so
+    # both count here (never end a cycle whose tag the gate would accept).
+    if [ "${_PROMOTE_CYCLE_EVENT_START_TAG_COMMIT}" = "${pcpe_smoke}" ] \
+      || { [ -n "${pcpe_promote}" ] && [ "${_PROMOTE_CYCLE_EVENT_START_TAG_COMMIT}" = "${pcpe_promote}" ]; }; then
+      return 0
+    fi
+    pcpe_freeze="moved"
+  fi
+
+  # State first, so a failed comment or label write never repeats the comment.
+  if ! jq --arg promote "${pcpe_promote:-${pcpe_smoke}}" \
+    '.comprehensive_promotion = {status: "deferred", reason: "pin_released", promote_sha: $promote, branch_tip: "", detail: "ended_early"}' \
+    "${STATE_FILE}" > "${STATE_FILE}.tmp" 2>/dev/null || ! mv "${STATE_FILE}.tmp" "${STATE_FILE}"; then
+    rm -f "${STATE_FILE}.tmp"
+    echo "::warning::Could not record the early end of pinned cycle #${TRACKING_NUM}; the next tick retries."
+    return 0
+  fi
+  post_state_comment || true
+  # One comment: skipped when a trusted early-end marker exists already.
+  promote_cycle_pin_released_early_post_comment "${pcpe_smoke}"
+  promote_cycle_pin_released_early_remove_label || true
+  echo "COMPREHENSIVE_PROMOTION_PIN_RELEASED tracking_issue=${TRACKING_NUM} outcome=ended_early freeze=${pcpe_freeze}"
   return 0
 }
 
@@ -19157,7 +19432,10 @@ promote_cycle_infra_crash_escape() {
   fi
 
   local pcic_tag_info="" pcic_tag_rc=0 pcic_candidate="" pcic_frozen_at="" pcic_since=""
-  pcic_tag_info="$(promote_cycle_frozen_tag_info)" || pcic_tag_rc=$?
+  # Promote-cycle P2: the tag read is cached per tick and shared with
+  # promote_cycle_pin_released_early (one read for all labelled issues).
+  promote_cycle_frozen_tag_info_once || pcic_tag_rc=$?
+  pcic_tag_info="${_PROMOTE_CYCLE_FROZEN_TAG_INFO}"
   if [ "${pcic_tag_rc}" -ne 0 ]; then
     echo "PROMOTE_CYCLE_PIN_RELEASE_SKIPPED reason=tag_unavailable tracking_issue=${TRACKING_NUM}"
     return 0
@@ -19313,6 +19591,8 @@ promote_cycle_infra_crash_escape() {
   pcic_freeze_out="$(comprehensive_release_cycle_freeze true)" || true
   [ -z "${pcic_freeze_out}" ] || printf '%s\n' "${pcic_freeze_out}"
   pcic_freeze_outcome="$(printf '%s\n' "${pcic_freeze_out}" | sed -n 's/^COMPREHENSIVE_PROMOTION_PIN_RELEASED .* tag=\([a-z_]*\)$/\1/p' | tail -n 1)"
+  # The DELETE ran in a subshell: update the shared tag cache here.
+  promote_cycle_frozen_tag_cache_after_delete "${pcic_freeze_outcome}"
   case "${pcic_freeze_outcome}" in
     deleted|absent) ;;
     *)
@@ -19388,6 +19668,243 @@ promote_cycle_infra_crash_fold_final_ci() {
   return 0
 }
 
+# comprehensive_concurrent_verifying_due <project_status> <tracking_labels> <comments_json>
+#
+# Promote-cycle P1 (Refs #11254): 0 when an ACTIVE pinned proving project
+# should get its verifying run dispatched now (concurrent mode): the switch
+# PROMOTE_CYCLE_CONCURRENT_VERIFYING_ENABLED is true, the issue carries
+# ai:comprehensive-test-pending, the trusted marker says role=proving,
+# pinned=true with a 40-hex smoke SHA and no untrusted marker exists, the
+# status is not complete/failed/validation-failed, and the callback is not
+# handled yet. State and comment reads only, no API call.
+comprehensive_concurrent_verifying_due() {
+  local ccvd_status="$1"
+  local ccvd_labels="$2"
+  local ccvd_comments="$3"
+  local ccvd_meta
+  [ "$(printf '%s' "${PROMOTE_CYCLE_CONCURRENT_VERIFYING_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" = "true" ] || return 1
+  has_label "${ccvd_labels:-[]}" "ai:comprehensive-test-pending" || return 1
+  case "${ccvd_status}" in
+    complete|failed|validation-failed|"") return 1 ;;
+  esac
+  [ -n "${STATE_FILE:-}" ] && [ -f "${STATE_FILE}" ] || return 1
+  [ "$(jq -r '.comprehensive_release_callback.handled // false' "${STATE_FILE}" 2>/dev/null || echo false)" != "true" ] || return 1
+  # Promote-cycle P2: a cycle ended early (released pin) is never verified,
+  # even while its label removal keeps failing.
+  [ "$(jq -r '.comprehensive_promotion.detail // ""' "${STATE_FILE}" 2>/dev/null || true)" != "ended_early" ] || return 1
+  ccvd_meta="$(comprehensive_cycle_metadata_json "${ccvd_comments:-[]}")"
+  printf '%s' "${ccvd_meta}" | jq -e '.role == "proving" and .pinned == true and .untrusted_marker != true and ((.smoke_sha // "") | test("^[0-9a-f]{40}$"))' >/dev/null 2>&1
+}
+
+# comprehensive_promotion_find_sibling <smoke_sha> <other_role>
+#
+# Promote-cycle P1: prints the tracking issue number of this cycle's sibling
+# project (the other role, same smoke_sha, pinned), or returns 2 when it cannot
+# be found this tick (read failure, search lag, or no trusted match; a miss is
+# never cached).
+# Batching contract (§14):
+#   input   smoke_sha (40-hex, validated) and the sibling's role;
+#   output  one issue number on stdout; on a match it is cached in state as
+#           .comprehensive_promotion.sibling_issue (merged, never replaced);
+#   calls   0 when cached (or, for a proving project, seeded from a numeric
+#           .comprehensive_release_callback.verifying_issue); otherwise 1
+#           search/issues call plus at most 5 issue-comments reads (one page
+#           of 100; the marker is the dispatch-time comment), once per cycle
+#           issue. No existing read covers this: the tracking-issue loop only
+#           lists issues that still carry their labels, and a completed
+#           sibling has lost ai:comprehensive-test-pending.
+#   fail    closed: the caller holds the promotion (bounded).
+# Search hits are untrusted: only their numbers are used, and each candidate
+# is re-checked through comprehensive_cycle_metadata_json (trusted authors
+# only, COMPREHENSIVE_CYCLE_MARKER_TRUSTED_ASSOCIATIONS / github-actions[bot]).
+comprehensive_promotion_find_sibling() {
+  local cpfs_smoke="$1"
+  local cpfs_other="$2"
+  local cpfs_cached cpfs_search cpfs_candidates cpfs_n cpfs_state cpfs_comments cpfs_meta
+  local cpfs_best="" cpfs_best_open=""
+  [[ "${cpfs_smoke}" =~ ^[0-9a-f]{40}$ ]] || return 2
+  case "${cpfs_other}" in
+    proving|verifying) ;;
+    *) return 2 ;;
+  esac
+  cpfs_cached="$(jq -r '(.comprehensive_promotion.sibling_issue // empty) | tostring' "${STATE_FILE}" 2>/dev/null || true)"
+  if ! [[ "${cpfs_cached}" =~ ^[1-9][0-9]{0,9}$ ]] && [ "${cpfs_other}" = "verifying" ]; then
+    cpfs_cached="$(jq -r '(.comprehensive_release_callback.verifying_issue // empty) | tostring' "${STATE_FILE}" 2>/dev/null || true)"
+  fi
+  if [[ "${cpfs_cached}" =~ ^[1-9][0-9]{0,9}$ ]] && [ "${cpfs_cached}" != "${TRACKING_NUM}" ]; then
+    printf '%s\n' "${cpfs_cached}"
+    return 0
+  fi
+  if ! cpfs_search="$(gh_retry _safe_gh_jq "search/issues" -X GET -f "q=repo:${GITHUB_REPOSITORY} is:issue in:comments \"apply-analysis-smoke-sha: ${cpfs_smoke}\"" -f per_page=20 2>/dev/null)"; then
+    return 2
+  fi
+  if ! cpfs_candidates="$(printf '%s' "${cpfs_search}" | jq -r --arg self "${TRACKING_NUM}" '
+      [ .items[]? | select(type == "object" and (has("pull_request") | not))
+        | select((.number | type) == "number" and .number > 0 and ((.number | tostring) != $self))
+        | {n: .number, s: (if (.state // "") == "open" then "open" else "closed" end)} ]
+      | unique_by(.n) | sort_by(.n) | reverse | .[0:5] | .[] | "\(.n) \(.s)"' 2>/dev/null)"; then
+    return 2
+  fi
+  while read -r cpfs_n cpfs_state; do
+    [[ "${cpfs_n}" =~ ^[1-9][0-9]{0,9}$ ]] || continue
+    if ! cpfs_comments="$(gh_retry _safe_gh_jq "repos/${GITHUB_REPOSITORY}/issues/${cpfs_n}/comments?per_page=100" 2>/dev/null)"; then
+      return 2
+    fi
+    printf '%s' "${cpfs_comments}" | jq -e 'type == "array"' >/dev/null 2>&1 || return 2
+    cpfs_meta="$(comprehensive_cycle_metadata_json "${cpfs_comments}")"
+    if printf '%s' "${cpfs_meta}" | jq -e --arg role "${cpfs_other}" --arg smoke "${cpfs_smoke}" '.role == $role and .smoke_sha == $smoke and .pinned == true' >/dev/null 2>&1; then
+      # Candidates come highest number first: the first open match wins,
+      # otherwise the first (highest) match.
+      [ -n "${cpfs_best}" ] || cpfs_best="${cpfs_n}"
+      if [ "${cpfs_state}" = "open" ] && [ -z "${cpfs_best_open}" ]; then
+        cpfs_best_open="${cpfs_n}"
+      fi
+    fi
+  done <<< "${cpfs_candidates}"
+  [ -n "${cpfs_best_open}" ] && cpfs_best="${cpfs_best_open}"
+  [[ "${cpfs_best}" =~ ^[1-9][0-9]{0,9}$ ]] || return 2
+  jq --argjson n "${cpfs_best}" '.comprehensive_promotion = ((if (.comprehensive_promotion | type) == "object" then .comprehensive_promotion else {} end) + {sibling_issue: $n})' \
+    "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
+  printf '%s\n' "${cpfs_best}"
+  return 0
+}
+
+# comprehensive_promotion_sibling_status <sibling_issue>
+#
+# Promote-cycle P1: prints merged | open | failed | unavailable for the
+# sibling project. merged = a same-repo PR from orchestrator/project-<n> was
+# merged into the default branch (1 PR list call; the merged PR is the ground
+# truth whether the sibling issue is open or closed). Otherwise 1 issue read:
+# closed = failed; open without ai:needs-human = open; open with
+# ai:needs-human = failed once its newest `labeled` event (1 events read) is
+# at least COMPREHENSIVE_PROMOTION_HOLD_MAX_SECS old, else open. Any read
+# failure or unparseable answer prints unavailable (the caller fails closed).
+comprehensive_promotion_sibling_status() {
+  local cpss_n="$1"
+  local cpss_branch cpss_prs cpss_issue cpss_state cpss_nh cpss_events cpss_labeled_at cpss_now
+  if ! [[ "${cpss_n}" =~ ^[1-9][0-9]{0,9}$ ]]; then
+    echo "unavailable"
+    return 0
+  fi
+  cpss_branch="orchestrator/project-${cpss_n}"
+  if ! cpss_prs="$(gh_retry gh pr list --repo "${GITHUB_REPOSITORY}" --state merged --base "${DEFAULT_BRANCH_TRACKING:-main}" --head "${cpss_branch}" --json number,mergedAt,headRefName,baseRefName,isCrossRepository --limit 5 2>/dev/null)" \
+    || ! printf '%s' "${cpss_prs}" | jq -e 'type == "array"' >/dev/null 2>&1; then
+    echo "unavailable"
+    return 0
+  fi
+  if printf '%s' "${cpss_prs}" | jq -e --arg b "${cpss_branch}" 'any(.[]; type == "object" and (.headRefName // "") == $b and ((.isCrossRepository // false) == false))' >/dev/null 2>&1; then
+    echo "merged"
+    return 0
+  fi
+  if ! cpss_issue="$(gh_retry _safe_gh_jq "repos/${GITHUB_REPOSITORY}/issues/${cpss_n}" --jq '{state: (.state // ""), needs_human: ([.labels[]? | if type == "object" then (.name // "") else . end] | index("ai:needs-human") != null)}' 2>/dev/null)"; then
+    echo "unavailable"
+    return 0
+  fi
+  cpss_state="$(printf '%s' "${cpss_issue}" | jq -r '.state // ""' 2>/dev/null || true)"
+  cpss_nh="$(printf '%s' "${cpss_issue}" | jq -r 'if .needs_human == true then "true" else "false" end' 2>/dev/null || echo false)"
+  case "${cpss_state}" in
+    closed)
+      echo "failed"
+      return 0
+      ;;
+    open) ;;
+    *)
+      echo "unavailable"
+      return 0
+      ;;
+  esac
+  if [ "${cpss_nh}" != "true" ]; then
+    echo "open"
+    return 0
+  fi
+  # Events come oldest first: read every page so the newest `labeled` event
+  # is seen (same paginated pattern as the other events reads in this file).
+  if ! cpss_events="$(gh_retry gh api --paginate "repos/${GITHUB_REPOSITORY}/issues/${cpss_n}/events?per_page=100" 2>/dev/null | jq -s 'add // []' 2>/dev/null)" \
+    || ! printf '%s' "${cpss_events}" | jq -e 'type == "array"' >/dev/null 2>&1; then
+    echo "unavailable"
+    return 0
+  fi
+  cpss_labeled_at="$(printf '%s' "${cpss_events}" | jq -r '[.[]? | select(type == "object" and .event == "labeled" and ((.label.name // "") == "ai:needs-human")) | (.created_at // "") | (try fromdateiso8601 catch empty)] | max // empty' 2>/dev/null || true)"
+  if ! [[ "${cpss_labeled_at}" =~ ^[0-9]+$ ]]; then
+    echo "unavailable"
+    return 0
+  fi
+  cpss_now="$(date +%s)"
+  if [ $((cpss_now - cpss_labeled_at)) -ge "${COMPREHENSIVE_PROMOTION_HOLD_MAX_SECS}" ]; then
+    echo "failed"
+  else
+    echo "open"
+  fi
+  return 0
+}
+
+# comprehensive_promotion_concurrent_sibling_gate <role> <metadata_json> <status> <now>
+#
+# Promote-cycle P1, the first check of comprehensive_promotion_gate_before_final_merge
+# for a concurrent pinned cycle (Q9 A: the second project to reach
+# ready-to-merge promotes). Returns
+#   0  sibling merged: the caller continues with the existing pending path
+#      (pinned checks, promotion dispatch, merge held);
+#   1  hold this merge (sibling not readable, inside the hold cap);
+#   3  let this merge proceed without promoting: ready_first (sibling still
+#      open; the freeze stays), deferred sibling_failed (freeze released), or
+#      the sibling_check_unavailable hold cap (freeze released).
+comprehensive_promotion_concurrent_sibling_gate() {
+  local cpcg_role="$1"
+  local cpcg_meta="$2"
+  local cpcg_status="$3"
+  local cpcg_now="$4"
+  local cpcg_other="verifying" cpcg_smoke cpcg_sibling="" cpcg_find_rc=0 cpcg_sibling_status="unavailable"
+  # promote_sha is read by comprehensive_promotion_hold_or_fail (dynamic scope).
+  local promote_sha
+  [ "${cpcg_role}" = "verifying" ] && cpcg_other="proving"
+  cpcg_smoke="$(printf '%s' "${cpcg_meta}" | jq -r '.smoke_sha // ""' 2>/dev/null || true)"
+  promote_sha="$(printf '%s' "${cpcg_meta}" | jq -r '.promote_sha // ""' 2>/dev/null || true)"
+  [[ "${promote_sha}" =~ ^[0-9a-f]{40}$ ]] || promote_sha="${cpcg_smoke}"
+  cpcg_sibling="$(comprehensive_promotion_find_sibling "${cpcg_smoke}" "${cpcg_other}")" || cpcg_find_rc=$?
+  if [ "${cpcg_find_rc}" -eq 0 ] && [[ "${cpcg_sibling}" =~ ^[1-9][0-9]{0,9}$ ]]; then
+    cpcg_sibling_status="$(comprehensive_promotion_sibling_status "${cpcg_sibling}")"
+  else
+    cpcg_sibling=""
+  fi
+  case "${cpcg_sibling_status}" in
+    merged)
+      echo "Concurrent promote cycle: sibling #${cpcg_sibling} (${cpcg_other}) merged; project #${TRACKING_NUM} is the second at ready-to-merge and promotes."
+      return 0
+      ;;
+    open)
+      if [ "${cpcg_status}" != "ready_first" ]; then
+        jq --argjson t "${cpcg_now}" --argjson n "${cpcg_sibling}" '.comprehensive_promotion = {status: "ready_first", at: $t, sibling_issue: $n}' \
+          "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
+        post_state_comment || true
+        post_tracking_comment "## ⏳ Ready first; the sibling run promotes when it is ready
+
+This ${cpcg_role} project reached ready-to-merge before its sibling #${cpcg_sibling} (${cpcg_other}). Both run the pinned candidate \`${promote_sha:0:7}\` at the same time; the sibling promotes it at its own ready-to-merge point. This final merge proceeds and the \`promote-cycle-frozen\` freeze stays in place."
+      fi
+      echo "COMPREHENSIVE_PROMOTION_READY_FIRST tracking_issue=${TRACKING_NUM} sibling=${cpcg_sibling}"
+      return 3
+      ;;
+    failed)
+      jq --argjson n "${cpcg_sibling}" --arg promote "${promote_sha}" '.comprehensive_promotion = {status: "deferred", reason: "sibling_failed", sibling_issue: $n, promote_sha: $promote}' \
+        "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
+      post_state_comment || true
+      echo "COMPREHENSIVE_PROMOTION_DEFERRED tracking_issue=${TRACKING_NUM} reason=sibling_failed sibling=${cpcg_sibling}"
+      post_tracking_comment "## ⏸️ Promotion abandoned
+
+The sibling project #${cpcg_sibling} (${cpcg_other}) ended without merging its integration branch, so the pinned candidate \`${promote_sha:0:7}\` was not proven twice. Nothing is promoted. This project's final merge proceeds; the next daily promote cycle starts over."
+      tg_notify "Project #${TRACKING_NUM}: pinned promotion of ${promote_sha:0:7} abandoned, sibling #${cpcg_sibling} failed; merge proceeds." "DEBUG"
+      comprehensive_release_cycle_freeze true
+      return 3
+      ;;
+  esac
+  if ! comprehensive_promotion_hold_or_fail sibling_check_unavailable "${cpcg_now}" \
+    "Project #${TRACKING_NUM}: could not find or read the concurrent sibling project within the hold cap; promotion abandoned, merge proceeds."; then
+    return 1
+  fi
+  comprehensive_release_cycle_freeze true
+  return 3
+}
+
 # comprehensive_promotion_gate_before_final_merge <final_pr>
 #
 # The VERIFYING run's ready-to-merge point is where the promote cycle
@@ -19403,6 +19920,12 @@ promote_cycle_infra_crash_fold_final_ci() {
 #   dispatched -> promoted / failed (merge proceeds) or still pending (hold),
 #                 bounded by COMPREHENSIVE_PROMOTION_HOLD_MAX_SECS
 # Anything else (deferred, promoted, failed, skipped) merges.
+# Promote-cycle P1: in a concurrent pinned cycle (verifying marker carries
+# `apply-analysis-concurrent: true`; a proving project's state records the
+# concurrent dispatch) the PROVING run's ready point runs this gate too, and
+# comprehensive_promotion_concurrent_sibling_gate runs first: only the second
+# project to reach ready-to-merge reaches the pending path below (ready_first,
+# sibling_failed and the sibling hold cap let the merge proceed).
 comprehensive_promotion_gate_before_final_merge() {
   local final_pr="$1"
   if ! has_label "${TRACKING_LABELS:-[]}" "ai:comprehensive-test-pending"; then
@@ -19411,15 +19934,39 @@ comprehensive_promotion_gate_before_final_merge() {
   local metadata_json role promote_sha smoke_sha proving_merge_sha status now pinned stable_known_ancestor=""
   metadata_json="$(comprehensive_cycle_metadata_json "${COMMENTS:-[]}")"
   role="$(printf '%s' "${metadata_json}" | jq -r '.role')"
-  if [ "${role}" != "verifying" ]; then
+  # Effective concurrency (P1): pinned only (Q10 A); the marker line for the
+  # verifying run, the recorded concurrent dispatch for the proving run.
+  local concurrent_mode="false"
+  if [ "$(printf '%s' "${metadata_json}" | jq -r 'if .pinned == true then "true" else "false" end' 2>/dev/null || echo false)" = "true" ]; then
+    if [ "$(printf '%s' "${metadata_json}" | jq -r 'if .concurrent == true then "true" else "false" end' 2>/dev/null || echo false)" = "true" ]; then
+      concurrent_mode="true"
+    elif [ "${role}" = "proving" ] && [ "$(jq -r 'if (.comprehensive_release_callback | type) == "object" and .comprehensive_release_callback.mode == "concurrent" and ((.comprehensive_release_callback.verification // "") | tostring | startswith("DISPATCHED")) then "true" else "false" end' "${STATE_FILE}" 2>/dev/null || echo false)" = "true" ]; then
+      concurrent_mode="true"
+    fi
+  fi
+  if [ "${role}" != "verifying" ] && { [ "${role}" != "proving" ] || [ "${concurrent_mode}" != "true" ]; }; then
     return 0
   fi
   pinned="$(printf '%s' "${metadata_json}" | jq -r 'if .pinned == true then "true" else "false" end' 2>/dev/null || echo false)"
   status="$(jq -r '.comprehensive_promotion.status // "pending"' "${STATE_FILE}" 2>/dev/null || echo "pending")"
   now="$(date +%s)"
+  if [ "${concurrent_mode}" = "true" ] && { [ "${status}" = "pending" ] || [ "${status}" = "ready_first" ]; }; then
+    local concurrent_gate_rc=0
+    comprehensive_promotion_concurrent_sibling_gate "${role}" "${metadata_json}" "${status}" "${now}" || concurrent_gate_rc=$?
+    case "${concurrent_gate_rc}" in
+      0) status="pending" ;;
+      1) return 1 ;;
+      *) return 0 ;;
+    esac
+  fi
   case "${status}" in
     pending)
       promote_sha="$(printf '%s' "${metadata_json}" | jq -r '.promote_sha')"
+      if [ "${role}" = "proving" ] && [ "${pinned}" = "true" ] && ! [[ "${promote_sha}" =~ ^[0-9a-f]{40}$ ]]; then
+        # P1: the proving marker carries no promote SHA; in a pinned cycle the
+        # promoted commit is the frozen, smoke-tested candidate.
+        promote_sha="$(printf '%s' "${metadata_json}" | jq -r '.smoke_sha')"
+      fi
       smoke_sha="$(printf '%s' "${metadata_json}" | jq -r '.smoke_sha')"
       proving_merge_sha="$(printf '%s' "${metadata_json}" | jq -r '.proving_merge_sha')"
       if [ "${COMPREHENSIVE_RELEASE_WORKFLOW_FILE}" != "promote-main-to-stable.yml" ]; then
@@ -19935,7 +20482,82 @@ handle_comprehensive_release_callback_if_needed() {
 
   callback_handled="$(jq -r '.comprehensive_release_callback.handled // false' "${STATE_FILE}" 2>/dev/null || echo "false")"
   if [ "${callback_handled}" = "true" ]; then
+    # Promote-cycle P1: a proving run whose verifying run was dispatched
+    # concurrently and that then failed ends the cycle; release the freeze
+    # once (its sibling then defers as pin_released or sibling_failed).
+    if [ "$(jq -r '.comprehensive_release_callback.mode // ""' "${STATE_FILE}" 2>/dev/null || echo "")" = "concurrent" ] \
+      && { [ "${project_status}" = "failed" ] || [ "${project_status}" = "validation-failed" ]; } \
+      && [ "$(jq -r '.comprehensive_release_callback.failure_freeze_released // false' "${STATE_FILE}" 2>/dev/null || echo false)" != "true" ]; then
+      comprehensive_release_cycle_freeze "$(comprehensive_cycle_metadata_json "${comments_json}" | jq -r 'if .pinned == true then "true" else "false" end' 2>/dev/null || echo false)"
+      jq --arg status "${project_status}" '.comprehensive_release_callback = ((.comprehensive_release_callback // {}) + {failure_freeze_released: true, failed_status: $status})' \
+        "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
+      post_state_comment || true
+      echo "COMPREHENSIVE_VERIFICATION_CONCURRENT_PROVING_FAILED tracking_issue=${TRACKING_NUM} status=${project_status}"
+    fi
     echo "Comprehensive release callback already handled for project #${TRACKING_NUM}; skipping dispatch."
+  elif comprehensive_concurrent_verifying_due "${project_status}" "${tracking_labels}" "${comments_json}"; then
+    # Promote-cycle P1 (Refs #11254): the pinned proving run is still active;
+    # dispatch the verifying run now so both prove the candidate at the same
+    # time. The second to reach ready-to-merge promotes. The label stays on
+    # (the project is active), so this branch returns before its removal.
+    local concurrent_metadata_json concurrent_outcome
+    concurrent_metadata_json="$(comprehensive_cycle_metadata_json "${comments_json}")"
+    concurrent_outcome="$(dispatch_comprehensive_verification_run "${concurrent_metadata_json}" true)"
+    if [[ "${concurrent_outcome}" == RETRY* ]]; then
+      local concurrent_retries
+      concurrent_retries="$(jq -r '.comprehensive_release_callback.verification_retries // 0' "${STATE_FILE}" 2>/dev/null || echo 0)"
+      [[ "${concurrent_retries}" =~ ^[0-9]+$ ]] || concurrent_retries=0
+      concurrent_retries=$((concurrent_retries + 1))
+      if [ "${concurrent_retries}" -le "${COMPREHENSIVE_VERIFICATION_RETRY_MAX}" ]; then
+        jq --argjson n "${concurrent_retries}" '.comprehensive_release_callback = ((.comprehensive_release_callback // {}) + {verification_retries: $n})' \
+          "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
+        post_state_comment || true
+        echo "COMPREHENSIVE_VERIFICATION_NOT_DISPATCHED tracking_issue=${TRACKING_NUM} ${concurrent_outcome} retry=${concurrent_retries}/${COMPREHENSIVE_VERIFICATION_RETRY_MAX} mode=concurrent"
+        return 0
+      fi
+      concurrent_outcome="SKIPPED ${concurrent_outcome#RETRY } retries_exhausted=${COMPREHENSIVE_VERIFICATION_RETRY_MAX}"
+    fi
+    jq --arg status "${project_status}" --arg handled_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg outcome "${concurrent_outcome}" \
+      '.comprehensive_release_callback = {handled: true, status: $status, handled_at: $handled_at, role: "proving", mode: "concurrent", verification: $outcome, verifying_issue: null}' \
+      "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
+    if [[ "${concurrent_outcome}" == *"retries_exhausted="* ]]; then
+      poller_release_blocker_report comprehensive_release_callback "verification_not_dispatched" "" \
+        "$(printf '%s' "${concurrent_metadata_json}" | jq -r '.smoke_sha // ""' 2>/dev/null || true)" \
+        "dispatcher_outcome=$(printf '%s' "${concurrent_outcome}" | tr ' ' '_')" "retries=${COMPREHENSIVE_VERIFICATION_RETRY_MAX}" "mode=concurrent" || true
+    fi
+    post_state_comment || true
+    case "${concurrent_outcome}" in
+      DISPATCHED*)
+        echo "COMPREHENSIVE_VERIFICATION_DISPATCHED tracking_issue=${TRACKING_NUM} ${concurrent_outcome#DISPATCHED } mode=concurrent"
+        promote_cycle_verifying_dispatch_marker_write
+        post_tracking_comment "## 🔁 Verifying run dispatched alongside the proving run
+
+This pinned proving run is still active. The next analysis doc (${concurrent_outcome#DISPATCHED doc=}) was handed to the orchestrator as the verifying run now, so both projects run the pinned candidate (the smoke-tested commit the \`promote-candidate\` branch is frozen on) at the same time. The second of the two to reach ready-to-merge promotes it to \`stable\`."
+        tg_notify "Project #${TRACKING_NUM} (proving, pinned): verifying run dispatched alongside it (${concurrent_outcome#DISPATCHED }). The second to reach ready-to-merge promotes." "DEBUG"
+        ;;
+      *)
+        echo "COMPREHENSIVE_VERIFICATION_NOT_DISPATCHED tracking_issue=${TRACKING_NUM} ${concurrent_outcome} mode=concurrent"
+        post_tracking_comment "## ⚠️ Verifying run not dispatched
+
+The verifying run could not be dispatched alongside this active proving run (${concurrent_outcome}). Nothing is promoted this cycle and the \`promote-cycle-frozen\` freeze is released; this project continues as a normal project. The next daily promote cycle starts over once \`${DEFAULT_BRANCH_TRACKING:-main}\` carries a new code change and enough analysis docs exist."
+        tg_notify "Project #${TRACKING_NUM} (proving, pinned): verifying run not dispatched alongside it (${concurrent_outcome}); no promotion this cycle." "DEBUG"
+        comprehensive_release_cycle_freeze true
+        ;;
+    esac
+    return 0
+  elif [ "${project_status}" = "complete" ] \
+    && jq -e '(.comprehensive_promotion.status // "") == "deferred" and (.comprehensive_promotion.detail // "") == "ended_early"' "${STATE_FILE}" >/dev/null 2>&1 \
+    && [ "$(comprehensive_cycle_metadata_json "${comments_json}" | jq -r '.role')" = "proving" ]; then
+    # Promote-cycle P2 (Refs #11258): promote_cycle_pin_released_early ended
+    # this pinned cycle (its freeze tag was released) but the label stayed,
+    # e.g. a failed label removal. Never dispatch a verifying run for the
+    # abandoned candidate and never delete the tag here (it may hold another
+    # cycle's candidate); mark the callback handled and remove the label below.
+    jq --arg status "${project_status}" --arg handled_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+      '.comprehensive_release_callback = {handled: true, status: $status, handled_at: $handled_at, role: "proving", verification: "SKIPPED reason=ended_early"}' \
+      "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
+    post_state_comment || true
+    echo "COMPREHENSIVE_VERIFICATION_NOT_DISPATCHED tracking_issue=${TRACKING_NUM} SKIPPED reason=ended_early"
   elif [ "${project_status}" = "complete" ] && [ "$(comprehensive_cycle_metadata_json "${comments_json}" | jq -r '.role')" = "proving" ]; then
     # Promote cycle, proving run merged: dispatch the verifying run. The
     # promotion itself happens at the verifying run's ready-to-merge point.
@@ -19973,6 +20595,7 @@ handle_comprehensive_release_callback_if_needed() {
     case "${verification_outcome}" in
       DISPATCHED*)
         echo "COMPREHENSIVE_VERIFICATION_DISPATCHED tracking_issue=${TRACKING_NUM} ${verification_outcome#DISPATCHED }"
+        promote_cycle_verifying_dispatch_marker_write
         local verifying_promotes="\`${DEFAULT_BRANCH_TRACKING:-main}\` as of this merge"
         if [ "$(printf '%s' "${cycle_metadata_json}" | jq -r 'if .pinned == true then "true" else "false" end' 2>/dev/null || echo false)" = "true" ]; then
           verifying_promotes="the pinned candidate (the smoke-tested commit the \`promote-candidate\` branch is frozen on; this merge rides the next cycle)"
@@ -23637,10 +24260,13 @@ _direct_inflight_review_run_on_branch()
 	# listing outcome on stderr (stdout is the return value) so the next
 	# miss is attributable; logging does not change either contract.
 	local _di_rc=0 _di_runs_total="invalid" _di_runs_live="invalid" _di_match=""
+	# Issue #11530: displayTitle (same call, no new request) lets the
+	# standalone arm's final-CI case (_stall_final_ci_failed_review_redispatch_run)
+	# tell the head's `CI [pr:<n>]` runs apart in the stashed listing.
 	_di_runs_json="$(gh_retry gh run list --repo "${GITHUB_REPOSITORY}" \
 		--branch "${_di_branch}" \
 		--limit 30 \
-		--json databaseId,status,name,workflowName,startedAt,createdAt,conclusion,headSha,headBranch,updatedAt,event \
+		--json databaseId,status,name,workflowName,startedAt,createdAt,conclusion,headSha,headBranch,updatedAt,event,displayTitle \
 		2>/dev/null)" || _di_rc=$?
 	if [ "${_di_rc}" -ne 0 ] || [ -z "${_di_runs_json}" ] \
 		|| ! printf '%s' "${_di_runs_json}" | jq -e 'type == "array"' >/dev/null 2>&1; then
@@ -24448,6 +25074,13 @@ _extract_standalone_state_json_from_comments() {
       | map(select(. as $k | $sdh_src | has($k)))
       | map({key: ., value: ($sdh_src[.] | (try (tonumber | floor) catch 0))})
       | from_entries)
+    # Issue #11530: the failed final-CI run the standalone retrigger_review
+    # arm already re-dispatched review for. Kept only when present as a digit
+    # string, so states without it keep their existing shape.
+    + (($sdh_src.final_ci_failed_redispatch_run_id // null) as $fci
+      | if ($fci | type) == "string" and ($fci | test("^[0-9]{1,20}$"))
+        then {final_ci_failed_redispatch_run_id: $fci}
+        else {} end)
   ' 2>/dev/null || echo '{"schema_version":1,"last_seen_phase":"","status_since_ts":0,"stall_recovery_count":0,"phase_attempts":{},"conflict_override_count":{},"judge_escalate_streak":{},"failure_fingerprints":[]}'
 }
 
@@ -26781,6 +27414,160 @@ _stall_review_settling_reason()
 	return 0
 }
 
+# Issue #11530 (unblock of #11400): off switch for the final-CI case of the
+# standalone retrigger_review arm. STALL_RETRIGGER_REVIEW_ON_FINAL_CI_FAILURE_ENABLED
+# unset, empty or `true` (any case, surrounding blanks ignored) keeps the case
+# on; `false` turns it off; any other value turns it off and prints one
+# ::warning:: per poller process (_STALL_RRFCI_WARNED). Call it in the parent
+# shell so the once-per-process marker sticks. Returns 0 when on, 1 when off.
+_STALL_RRFCI_WARNED=""
+_stall_retrigger_review_final_ci_enabled()
+{
+	local _rrfe_raw="${STALL_RETRIGGER_REVIEW_ON_FINAL_CI_FAILURE_ENABLED:-}" _rrfe_val="" _rrfe_safe=""
+	_rrfe_val="${_rrfe_raw,,}"
+	_rrfe_val="${_rrfe_val#"${_rrfe_val%%[![:space:]]*}"}"
+	_rrfe_val="${_rrfe_val%"${_rrfe_val##*[![:space:]]}"}"
+	case "${_rrfe_val}" in
+		""|true) return 0 ;;
+		false) return 1 ;;
+	esac
+	if [ -z "${_STALL_RRFCI_WARNED:-}" ]; then
+		_rrfe_safe="$(printf '%s' "${_rrfe_raw}" | LC_ALL=C tr -cd 'A-Za-z0-9._-' 2>/dev/null | cut -c1-32 2>/dev/null || true)"
+		echo "::warning::STALL_RETRIGGER_REVIEW_ON_FINAL_CI_FAILURE_ENABLED=${_rrfe_safe} is not true/false; the final-CI review redispatch is off." >&2
+		_STALL_RRFCI_WARNED="true"
+	fi
+	return 1
+}
+
+# Issue #11530 (unblock of #11400): the final-CI case of the standalone
+# retrigger_review arm (run_standalone_stall_recovery). Final CI run
+# 50382790659 failed on PR #11475's head after its review passed; the arm only
+# re-dispatched review/autofix after a failed review run, so the PR could not
+# move. This helper finds that shape for the CURRENT head:
+#   - final CI: the newest workflow_dispatch run titled `CI [pr:<n>]` or
+#     `CI [pr:<n>] [delta]` (the stall judge's rule, issue #10594) whose head
+#     SHA is head_sha, read from the direct helper's stash `branch` listing
+#     (displayTitle is requested by that same call) and the cached blob; it
+#     must be completed with conclusion=failure (timed_out / cancelled do not
+#     count);
+#   - review: the newest review-family run bound to this head, with the
+#     bindings of _stall_review_settling_reason guard B (no grace window); it
+#     must be completed with conclusion=success. Wedged queued runs are
+#     ignored.
+# When both hold, prints the final-CI run id, in either creation order: the
+# review that scripts/review_final_ci_failed.sh dispatches after a failed
+# final CI run is newer than that run and is the incident's green review
+# (#11530), so no time order is required; the run-id marker below caps the
+# case at one dispatch per failed run. When that id equals
+# last_dispatched_run (the standalone state's
+# final_ci_failed_redispatch_run_id), it prints nothing and logs
+# `STALL_RETRIGGER_REVIEW outcome=skipped reason=already_dispatched ...` on
+# stderr (stdout is the return value).
+# Requires the final-CI workflow (_OPP_STALL_MERGE_FINAL_CI_WORKFLOW; empty in
+# consumer repos, so the case is inert there) and the off switch above.
+# Args: issue, pr, head_sha, head_ref, linked_pr_json, actions_blob,
+#       stash_file, default_branch, last_dispatched_run.
+# No API calls; any malformed input or jq failure prints nothing (fail open:
+# the arm acts as before). Always returns 0.
+_stall_final_ci_failed_review_redispatch_run()
+{
+	local _rfc_issue="${1:-}" _rfc_pr="${2:-}" _rfc_head_sha="${3:-}" _rfc_head_ref="${4:-}"
+	local _rfc_linked="${5:-}" _rfc_blob="${6:-}" _rfc_stash_file="${7:-}" _rfc_db="${8:-}" _rfc_last="${9:-}"
+	local _rfc_stash="" _rfc_out="" _rfc_zq_cutoff=0 _rfc_zq_def=""
+	_stall_retrigger_review_final_ci_enabled || return 0
+	[ -n "${_OPP_STALL_MERGE_FINAL_CI_WORKFLOW:-}" ] || return 0
+	[[ "${_rfc_issue}" =~ ^[0-9]+$ ]] || return 0
+	[[ "${_rfc_pr}" =~ ^[1-9][0-9]*$ ]] || return 0
+	[[ "${_rfc_head_sha}" =~ ^[0-9a-f]{40}$ ]] || return 0
+	[[ "${_rfc_last}" =~ ^[0-9]+$ ]] || _rfc_last=""
+	if [ -n "${_rfc_stash_file}" ] && [ -f "${_rfc_stash_file}" ] && [ -r "${_rfc_stash_file}" ]; then
+		_rfc_stash="$(cat "${_rfc_stash_file}" 2>/dev/null || true)"
+	fi
+	_rfc_linked="$(printf '%s' "${_rfc_linked}" | jq -cs 'if length == 1 and (.[0] | type) == "object" then .[0] else null end' 2>/dev/null || true)"
+	_rfc_blob="$(printf '%s' "${_rfc_blob}" | jq -cs 'if length == 1 and (.[0] | type) == "object" then .[0] else null end' 2>/dev/null || true)"
+	_rfc_stash="$(printf '%s' "${_rfc_stash}" | jq -cs 'if length == 1 and (.[0] | type) == "object" then .[0] else null end' 2>/dev/null || true)"
+	[ -n "${_rfc_linked}" ] || _rfc_linked="null"
+	[ -n "${_rfc_blob}" ] || _rfc_blob="null"
+	[ -n "${_rfc_stash}" ] || _rfc_stash="null"
+	_rfc_zq_cutoff="$(zombie_queued_cutoff_epoch 2>/dev/null || echo 0)"
+	[[ "${_rfc_zq_cutoff}" =~ ^[0-9]+$ ]] || _rfc_zq_cutoff=0
+	_rfc_zq_def="$(zombie_queued_jq_def 2>/dev/null || printf '%s' 'def is_wedged_queued($cutoff): false;')"
+	_rfc_out="$(printf '%s\n%s\n%s\n' "${_rfc_linked}" "${_rfc_blob}" "${_rfc_stash}" | jq -rs \
+		--arg pr "${_rfc_pr}" \
+		--arg sha "${_rfc_head_sha}" \
+		--arg br "${_rfc_head_ref}" \
+		--arg db "${_rfc_db}" \
+		--arg repo "${GITHUB_REPOSITORY:-}" \
+		--argjson zq_cutoff "${_rfc_zq_cutoff}" "${_rfc_zq_def}""$(_pr_named_review_trust_jq_def)"'
+		def rfci_epoch($v):
+		  if ($v | type) == "string" and $v != ""
+		  then (try ($v | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) catch null)
+		  else null end;
+		def rfci_objects: if type == "array" then [ .[] | select(type == "object") ] else [] end;
+		def rfci_review_named:
+		  [(.name // ""), (.workflowName // "")]
+		  | any(.[]; . == "AI Review" or . == "Internal Review" or . == "Review Autofix"
+		        or . == "Internal: AI Review & Autofix" or . == "Codex PR Self-Healing Semantic Agent");
+		def rfci_review_path:
+		  ((.path // "") | if type == "string" then . else "" end
+		   | test("(^|/)(ai-review|internal-review|review_autofix)\\.yml(@.*)?$"));
+		def rfci_str($v): ($v // "") | tostring;
+		def rfci_norm($id; $created; $title; $head):
+		  {id: $id,
+		   status: (rfci_str(.status) | ascii_downcase),
+		   conclusion: (rfci_str(.conclusion) | ascii_downcase),
+		   created: (rfci_epoch($created) // 0),
+		   event: rfci_str(.event),
+		   title: rfci_str($title),
+		   head_sha: rfci_str($head)};
+		.[0] as $lp0 | .[1] as $blob | .[2] as $stash
+		| ($lp0 | if type == "object" then . else null end) as $lp
+		| ($lp != null and (($lp.number // null) | type) == "number" and (($lp.number | tostring) == $pr)) as $lp_ok
+		| ($blob | if type == "object" then (.workflow_runs // []) else [] end | rfci_objects) as $runs
+		| ($stash | if type == "object" then (.branch // []) else [] end | rfci_objects) as $st_branch
+		| ($stash | if type == "object" then (.pr_named // []) else [] end | rfci_objects) as $st_pr_named
+		| (if $lp_ok and (($lp.head_sha // "") == $sha) then rfci_epoch($lp.headPushedAt) else null end) as $head_pushed
+		| ([ ($st_branch[] | rfci_norm(.databaseId; .createdAt; .displayTitle; .headSha)),
+		     ($runs[] | rfci_norm(.id; .created_at; .display_title; .head_sha)) ]
+		   | map(select((.id | type) == "number"))
+		   | unique_by(.id)
+		   | map(select(.event == "workflow_dispatch"
+		                and (.title | test("^CI \\[pr:" + $pr + "\\]( \\[delta\\])?$"))
+		                and .head_sha == $sha))
+		   | sort_by(.created) | (last // null)) as $ci
+		| ([ ($runs[]
+		       | select(is_wedged_queued($zq_cutoff) | not)
+		       | select(((rfci_review_named or rfci_review_path)
+		                 and $br != "" and ((.head_branch // "") == $br)
+		                 and ((.head_sha // "") == $sha))
+		                or ($head_pushed != null and trusted_pr_named($pr; $db; $repo)
+		                    and (rfci_epoch(.created_at // .createdAt) as $cr | $cr != null and $cr >= $head_pushed)))
+		       | rfci_norm(.id; .created_at // .createdAt; .display_title; .head_sha)),
+		     ($st_branch[]
+		       | select(is_wedged_queued($zq_cutoff) | not)
+		       | select(rfci_review_named and ((.headSha // "") == $sha))
+		       | rfci_norm(.databaseId; .createdAt; .displayTitle; .headSha)),
+		     ($st_pr_named[]
+		       | select(is_wedged_queued($zq_cutoff) | not)
+		       | select($head_pushed != null and trusted_pr_named($pr; $db; $repo)
+		                and (rfci_epoch(.createdAt // .created_at) as $cr | $cr != null and $cr >= $head_pushed))
+		       | rfci_norm(.databaseId // .id; .createdAt // .created_at; .displayTitle // .display_title; .headSha // .head_sha)) ]
+		   | sort_by(.created) | (last // null)) as $rv
+		| if $ci != null and $rv != null
+		     and $ci.status == "completed" and $ci.conclusion == "failure"
+		     and $rv.status == "completed" and $rv.conclusion == "success"
+		  then ($ci.id | tostring)
+		  else empty end
+	' 2>/dev/null || true)"
+	[[ "${_rfc_out}" =~ ^[0-9]+$ ]] || return 0
+	if [ -n "${_rfc_last}" ] && [ "${_rfc_out}" = "${_rfc_last}" ]; then
+		echo "STALL_RETRIGGER_REVIEW outcome=skipped reason=already_dispatched pr=${_rfc_pr} head=${_rfc_head_sha} ci_run=${_rfc_out}" >&2
+		return 0
+	fi
+	printf '%s\n' "${_rfc_out}"
+	return 0
+}
+
 execute_stall_recovery_action() {
   local issue_num="$1"
   local phase="$2"
@@ -27531,9 +28318,208 @@ STALL_EOF
       ;;
 
     attempt_merge)
-      echo "  Issue #${issue_num} stuck at ready-to-merge. Main merge loop will retry."
-      tg_notify "Stall recovery: issue #${issue_num} stuck at ready-to-merge for ${stall_minutes}m (attempt $((recovery_count + 1))). Merge loop will retry."$'\n'"Issue: $(_gh_url "issues/${issue_num}")" "DEBUG"
-      STALL_RECOVERY_SHOULD_INCREMENT="true"
+      # Issue #11331: this arm used to only log, so an approved, green PR
+      # with no merge-queue label (its merge-lease grant dispatched a review
+      # that took the clean_same_head skip, then revoked_idle dropped it)
+      # never merged and the ladder escalated it to a human. With
+      # STALL_MERGE_REQUIRED_CHECKS_ENABLED on (default) it resolves the
+      # implementation PR, requires an ai-review/head-gate success posted by
+      # the pipeline login on the head, and runs the standalone merge chain
+      # (_standalone_attempt_merge_required_checks: open, mergeable, base
+      # freshness through the merge lease, green required checks, head-bound
+      # merge). A busy lease leaves the PR waiting under the lease gate's own
+      # label decision (requeued). Switch off, ENABLE_AUTO_MERGE not true, or
+      # a PR whose base is an orchestrator integration branch (the main
+      # ready-to-merge loop owns those merges: backpressure, sibling-conflict
+      # probe, pre-merge rebase): the legacy log-only body.
+      # Log: ORCH_STALL_MERGE issue=<n> pr=<n|-> head=<sha|invalid>
+      # outcome=merge_requested|requeued|refused|skipped|legacy reason=<token>
+      # ENABLE_AUTO_MERGE is honoured only when the step env carries it;
+      # orchestrate_poll.yml does not forward it to stall recovery (nor does
+      # the main ready-to-merge loop read it), so in the poller the switch is
+      # STALL_MERGE_REQUIRED_CHECKS_ENABLED=false.
+      # API calls: the resolver's reads, 1 statuses read, one memoized
+      # trusted-login read, 1 labels read (approved candidates only), and the
+      # merge chain's reads.
+      local _osm_pr="" _osm_pr_json="" _osm_state="" _osm_mergeable="" _osm_head="" _osm_base="" _osm_head_ref=""
+      local _osm_head_repo="" _osm_log_head="invalid" _osm_outcome="" _osm_reason="" _osm_statuses="" _osm_login="" _osm_gate=""
+      local _osm_legacy_reason="" _osm_integration="false" _osm_this_repo="" _osm_integ_rc=0
+      local _osm_labels="" _osm_block="" _osm_candidate=""
+      if ! _stall_merge_required_checks_enabled; then
+        _osm_legacy_reason="required_checks_chain_disabled"
+      elif [ "${ENABLE_AUTO_MERGE:-true}" != "true" ]; then
+        # The repository-wide auto-merge kill switch also stops this merge.
+        _osm_legacy_reason="auto_merge_disabled"
+      fi
+      if [ -n "${_osm_legacy_reason}" ]; then
+        echo "  Issue #${issue_num} stuck at ready-to-merge. Main merge loop will retry."
+        tg_notify "Stall recovery: issue #${issue_num} stuck at ready-to-merge for ${stall_minutes}m (attempt $((recovery_count + 1))). Merge loop will retry."$'\n'"Issue: $(_gh_url "issues/${issue_num}")" "DEBUG"
+        echo "ORCH_STALL_MERGE issue=${issue_num} pr=- head=invalid outcome=legacy reason=${_osm_legacy_reason}"
+        STALL_RECOVERY_SHOULD_INCREMENT="true"
+      else
+        STALL_IMPL_PR_FAILURE_REASON=""
+        STALL_MERGE_REFUSAL_REASON=""
+        STALL_MERGE_CHECKS_IN_FLIGHT="false"
+        PR_BASE_FRESHNESS_OUTCOME=""
+        # Never resolve the merge candidate from a bare cross-reference
+        # (issue #3816 / PR #3828 incident).
+        if _resolve_issue_implementation_pr "${issue_num}"; then
+          _osm_pr="${STALL_IMPL_PR_NUM:-}"
+          _osm_pr_json="${STALL_IMPL_PR_JSON:-}"
+        fi
+        if ! [[ "${_osm_pr}" =~ ^[0-9]+$ ]]; then
+          _osm_pr=""
+          _osm_outcome="skipped"
+          if [ "${STALL_IMPL_PR_FAILURE_REASON:-}" = "pr_fetch_failed" ]; then
+            # Inconclusive lookup: retry next poll without spending budget.
+            _osm_reason="pr_lookup_failed"
+            STALL_RECOVERY_EFFECTIVE_ACTION="attempt_merge_skipped_pr_lookup_failed"
+          else
+            _osm_reason="no_implementation_pr"
+            STALL_RECOVERY_EFFECTIVE_ACTION="attempt_merge_skipped_no_implementation_pr"
+            STALL_RECOVERY_SHOULD_INCREMENT="true"
+          fi
+        else
+          [ -n "${_osm_pr_json}" ] || _osm_pr_json="$(gh_retry gh api "repos/${GITHUB_REPOSITORY}/pulls/${_osm_pr}" 2>/dev/null || echo "")"
+          _osm_state="$(printf '%s' "${_osm_pr_json}" | jq -r 'if (type == "object" and .state?) then .state else empty end' 2>/dev/null | tail -n1)"
+          _osm_mergeable="$(printf '%s' "${_osm_pr_json}" | jq -r 'if (type == "object" and (.mergeable == true or .mergeable == false)) then .mergeable else empty end' 2>/dev/null | tail -n1)"
+          _osm_head="$(printf '%s' "${_osm_pr_json}" | jq -r 'if (type == "object" and .head.sha?) then .head.sha else empty end' 2>/dev/null | tail -n1)"
+          _osm_base="$(printf '%s' "${_osm_pr_json}" | jq -r 'if (type == "object" and .base.ref?) then .base.ref else empty end' 2>/dev/null | tail -n1)"
+          _osm_head_ref="$(printf '%s' "${_osm_pr_json}" | jq -r 'if (type == "object" and .head.ref?) then .head.ref else empty end' 2>/dev/null | tail -n1)"
+          _osm_head_repo="$(printf '%s' "${_osm_pr_json}" | jq -r 'if type == "object" then (.head.repo.full_name? // "") else "" end' 2>/dev/null | tail -n1)"
+          # A fork (or deleted-fork) head gets no final-CI dispatch. GitHub
+          # owner/repo names are case-insensitive.
+          _osm_this_repo="${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}"
+          if [ -z "${_osm_head_repo}" ] || [ "${_osm_head_repo,,}" != "${_osm_this_repo,,}" ]; then
+            _osm_head_ref=""
+          fi
+          if [[ "${_osm_head}" =~ ^[0-9a-f]{40}$ ]]; then
+            _osm_log_head="${_osm_head}"
+          fi
+          # A sub-issue PR into an orchestrator integration branch merges only
+          # through the main ready-to-merge loop, whose integration gates
+          # (INTEGRATION_BACKPRESSURE_BLOCK_MERGES, probe_sibling_merge_conflicts
+          # / MAX_MERGE_DEFERRALS, _sync_integration_and_rebase_subissue) are
+          # usually why it stalled here; the standalone chain has none of them.
+          if [ -n "${_osm_base}" ]; then
+            # grep exit >1 (an invalid pattern) fails closed to the main loop.
+            _osm_integ_rc=0
+            printf '%s\n' "${_osm_base}" | grep -Eq -- "${ORCH_INTEGRATION_BRANCH_PATTERN:-^orchestrator/project-}" || _osm_integ_rc=$?
+            if [ "${_osm_integ_rc}" -ne 1 ]; then
+              _osm_integration="true"
+            fi
+          fi
+          # Approved: the newest ai-review/head-gate status on this head is a
+          # success posted by the pipeline's own login (unblock_trusted_login),
+          # so a PR author cannot forge it. Any read failure refuses.
+          _osm_gate="unavailable"
+          if [ "${_osm_integration}" != "true" ] && [ "${_osm_log_head}" != "invalid" ]; then
+            unblock_trusted_login >/dev/null 2>&1 || true
+            _osm_login="${UNBLOCK_TRUSTED_LOGIN:-}"
+            if [ -n "${_osm_login}" ] \
+              && _osm_statuses="$(gh_retry _safe_gh_jq "repos/${GITHUB_REPOSITORY}/commits/${_osm_head}/statuses?per_page=100" 2>/dev/null)"; then
+              _osm_gate="$(printf '%s' "${_osm_statuses}" | jq -r --arg login "${_osm_login}" '
+                if type == "array" then
+                  ([.[] | select(type == "object" and .context == "ai-review/head-gate")]
+                  | if length == 0 then "absent"
+                  else (max_by([(.created_at // ""), (.id // 0)])
+                    | if ((.state // "") == "success") and (((.creator.login? // "") | tostring | ascii_downcase) == ($login | ascii_downcase))
+                      then "success" else "not_success" end) end)
+                else "unavailable" end
+              ' 2>/dev/null || echo "unavailable")"
+            fi
+          fi
+          # Block labels, the list merge on grant refuses
+          # (_mt_merge_lease_block_label in scripts/review_merge_train.sh):
+          # a PR parked by a human, the e2e gate (review_enable_auto_merge.sh
+          # posts the head-gate success but never auto-merges an
+          # e2e-smoke-test PR), the merge train or an operator hold label is
+          # never merged here. The labels are re-read live (1 issues/<n>/labels
+          # read, approved candidates only): the pulls/<n> body may come from
+          # the per-cycle PR JSON cache (_fetch_pr_json), and merge on grant
+          # re-reads them before merging for the same reason. A failed or
+          # malformed read refuses (labels_unavailable). Hold labels use this
+          # step's MERGE_LEASE_HOLD_LABELS, which orchestrate_poll.yml does not
+          # forward here, so the library's built-in default list applies.
+          if [ "${_osm_integration}" != "true" ] && [ "${_osm_gate}" = "success" ]; then
+            if ! _osm_labels="$(gh_retry _safe_gh_jq "repos/${GITHUB_REPOSITORY}/issues/${_osm_pr}/labels?per_page=100" 2>/dev/null)" \
+              || [ -z "${_osm_labels}" ] \
+              || ! _osm_labels="$(jq -r 'if type == "array" then ([.[] | if type == "object" then (.name // "") else tostring end] | join("\n")) else error("labels unavailable") end' <<< "${_osm_labels}" 2>/dev/null)"; then
+              _osm_block="labels_unavailable"
+            else
+              for _osm_candidate in ai:needs-human ai:review-blocked ai:merge-queued ai:security-pass-failed e2e-smoke-test "${MERGE_TRAIN_LABEL:-ai:merge-queued}"; do
+                if grep -Fxiq -- "${_osm_candidate}" <<< "${_osm_labels}"; then
+                  _osm_block="blocked_by_${_osm_candidate}"
+                  break
+                fi
+              done
+              if [ -z "${_osm_block}" ] && declare -F _merge_lease_has_hold_label >/dev/null 2>&1 \
+                && _merge_lease_has_hold_label "${_osm_labels}"; then
+                # Hold label names are never logged.
+                _osm_block="blocked_by_hold_label"
+              fi
+            fi
+          fi
+          if [ "${_osm_integration}" = "true" ]; then
+            echo "  Issue #${issue_num} stuck at ready-to-merge. Main merge loop will retry."
+            _osm_outcome="legacy"
+            _osm_reason="integration_main_loop"
+            STALL_RECOVERY_SHOULD_INCREMENT="true"
+          elif [ "${_osm_gate}" != "success" ]; then
+            _osm_outcome="refused"
+            _osm_reason="not_approved"
+            STALL_RECOVERY_EFFECTIVE_ACTION="attempt_merge_refused_not_approved"
+            STALL_RECOVERY_SHOULD_INCREMENT="true"
+          elif [ -n "${_osm_block}" ]; then
+            _osm_outcome="refused"
+            _osm_reason="${_osm_block}"
+            if [ "${_osm_block}" = "labels_unavailable" ]; then
+              STALL_RECOVERY_EFFECTIVE_ACTION="attempt_merge_refused_labels_unavailable"
+            else
+              STALL_RECOVERY_EFFECTIVE_ACTION="attempt_merge_refused_blocked"
+            fi
+            STALL_RECOVERY_SHOULD_INCREMENT="true"
+          elif _standalone_attempt_merge_required_checks "${issue_num}" "${_osm_pr}" "${_osm_state}" "${_osm_mergeable}" \
+            "${_osm_head}" "${_osm_base}" "${_osm_head_ref}"; then
+            _osm_outcome="merge_requested"
+            _osm_reason="approved_green"
+            STALL_RECOVERY_EFFECTIVE_ACTION="attempt_merge_merge_requested"
+            STALL_RECOVERY_SHOULD_INCREMENT="true"
+          elif [ "${PR_BASE_FRESHNESS_OUTCOME:-}" = "lease_wait" ] && [ "${MERGE_LEASE_REASON:-}" = "source_issue_not_planned" ]; then
+            # The lease gate unlabelled an orphan whose source issue is closed
+            # as not planned: no grant will come, so the attempt counts and
+            # the ladder escalates.
+            _osm_outcome="refused"
+            _osm_reason="source_issue_not_planned"
+            STALL_RECOVERY_EFFECTIVE_ACTION="attempt_merge_refused_source_issue_not_planned"
+            STALL_RECOVERY_SHOULD_INCREMENT="true"
+          elif [ "${PR_BASE_FRESHNESS_OUTCOME:-}" = "lease_wait" ]; then
+            # The lease gate already made the label decision: it labels a
+            # waiter ai:merge-lease-wait, and leaves a live holder waiting on
+            # an earlier holder (holder_shares_paths) unlabelled for the
+            # review sweep. Waiting in the queue is not a failed attempt.
+            _osm_outcome="requeued"
+            _osm_reason="merge_lease_wait"
+            STALL_RECOVERY_EFFECTIVE_ACTION="attempt_merge_requeued_merge_lease_wait"
+          elif [ "${PR_BASE_FRESHNESS_OUTCOME:-}" = "release_gate_hold" ]; then
+            _osm_outcome="skipped"
+            _osm_reason="release_gate_hold"
+            STALL_RECOVERY_EFFECTIVE_ACTION="attempt_merge_skipped_release_gate_hold"
+          elif [ "${STALL_MERGE_CHECKS_IN_FLIGHT:-false}" = "true" ]; then
+            _osm_outcome="skipped"
+            _osm_reason="checks_in_flight"
+            STALL_RECOVERY_EFFECTIVE_ACTION="attempt_merge_skipped_checks_in_flight"
+          else
+            _osm_outcome="refused"
+            _osm_reason="$(printf '%s' "${STALL_MERGE_REFUSAL_REASON:-unknown}" | tr -c 'a-z0-9_' '_')"
+            [ -n "${_osm_reason}" ] || _osm_reason="unknown"
+            STALL_RECOVERY_EFFECTIVE_ACTION="attempt_merge_refused_${_osm_reason}"
+            STALL_RECOVERY_SHOULD_INCREMENT="true"
+          fi
+        fi
+        echo "ORCH_STALL_MERGE issue=${issue_num} pr=${_osm_pr:--} head=${_osm_log_head} outcome=${_osm_outcome} reason=${_osm_reason}"
+        tg_notify "Stall recovery: issue #${issue_num} stuck at ready-to-merge for ${stall_minutes}m (attempt $((recovery_count + 1))). Merge attempt: ${_osm_outcome} (${_osm_reason})."$'\n'"Issue: $(_gh_url "issues/${issue_num}")" "DEBUG"
+      fi
       ;;
 
     close_and_reissue)
@@ -38664,6 +39650,10 @@ STALL_EOF
             local _std_rtr_runs_stash_file="" _std_rtr_settling=""
             _std_rtr_runs_stash_file=""
             _std_rtr_settling=""
+            # Issue #11530: the failed final-CI run id that lifts a
+            # recent_review_success settle (reset every pass).
+            local _std_rtr_fci_run=""
+            _std_rtr_fci_run=""
             if [ -z "${_std_rtr_inflight_id}" ] && [ -z "${_std_rtr_review_default_branch}" ]; then
               # Default branch unavailable (issue #6629): PR-named runs cannot
               # be verified, so treat the listing as incomplete (no push).
@@ -38685,6 +39675,22 @@ STALL_EOF
                 "$(printf '%s' "${_candidate_details_json:-}" | jq -c --arg n "${issue_num}" '.[$n].linked_pr // null' 2>/dev/null || echo null)" \
                 "${_std_rtr_inflight_blob}" "${_std_rtr_runs_stash_file}" "${_std_rtr_review_default_branch}" "${_std_rtr_now_epoch}")" \
                 || _std_rtr_settling=""
+              # Issue #11530: a red final CI on this head after a green review
+              # means the PR is not settling. Same data as the settling guard
+              # (no API call). Only a recent_review_success settle is lifted;
+              # security_pass_pending (#10503) still holds. The off switch is
+              # read here, in the parent shell, so its warning prints once.
+              if _stall_retrigger_review_final_ci_enabled; then
+                _std_rtr_fci_run="$(_stall_final_ci_failed_review_redispatch_run "${issue_num}" "${pr_num}" "${head_sha}" "${head_ref}" \
+                  "$(printf '%s' "${_candidate_details_json:-}" | jq -c --arg n "${issue_num}" '.[$n].linked_pr // null' 2>/dev/null || echo null)" \
+                  "${_std_rtr_inflight_blob}" "${_std_rtr_runs_stash_file}" "${_std_rtr_review_default_branch}" \
+                  "$(printf '%s' "${updated_state}" | jq -r '(.final_ci_failed_redispatch_run_id // "") | tostring' 2>/dev/null || true)")" \
+                  || _std_rtr_fci_run=""
+                [[ "${_std_rtr_fci_run}" =~ ^[0-9]+$ ]] || _std_rtr_fci_run=""
+              fi
+              if [ -n "${_std_rtr_fci_run}" ] && [[ "${_std_rtr_settling}" == recent_review_success* ]]; then
+                _std_rtr_settling=""
+              fi
             fi
             if [ -n "${_std_rtr_runs_stash_file}" ]; then
               rm -f "${_std_rtr_runs_stash_file}" 2>/dev/null || true
@@ -38743,6 +39749,20 @@ STALL_EOF
               if [ "${_std_rtr_dispatch_rc}" -eq 0 ]; then
                 echo "  [standalone-stall] Issue #${issue_num} PR #${pr_num} dispatched the review workflow instead of pushing an empty commit."
                 STALL_RECOVERY_EFFECTIVE_ACTION="redispatch_review_autofix"
+                # Issue #11530: record the failed final-CI run so it never
+                # triggers a second dispatch (written by the tail's state write).
+                if [[ "${_std_rtr_fci_run:-}" =~ ^[0-9]+$ ]] && [[ "${head_sha}" =~ ^[0-9a-f]{40}$ ]]; then
+                  echo "STALL_RETRIGGER_REVIEW outcome=dispatched reason=final_ci_failed pr=${pr_num} head=${head_sha} ci_run=${_std_rtr_fci_run}"
+                  local _std_rtr_fci_state=""
+                  _std_rtr_fci_state="$(printf '%s' "${updated_state}" | jq -c --arg run "${_std_rtr_fci_run}" '.final_ci_failed_redispatch_run_id = $run' 2>/dev/null || true)"
+                  if [ -n "${_std_rtr_fci_state}" ]; then
+                    updated_state="${_std_rtr_fci_state}"
+                  else
+                    # The dispatch already happened; make a lost marker visible
+                    # (a later poll may dispatch once more for this run).
+                    echo "::warning::Issue #${issue_num} PR #${pr_num}: could not record final_ci_failed_redispatch_run_id=${_std_rtr_fci_run} in the standalone stall state." >&2
+                  fi
+                fi
               elif [ "${_std_rtr_dispatch_rc}" -eq 2 ]; then
                 echo "  [standalone-stall] Issue #${issue_num} PR #${pr_num} dispatch helper skipped (already active or already dispatched this cycle); not incrementing stall recovery."
                 _std_rtr_skip_reason="dispatch_already_active"
@@ -41721,6 +42741,17 @@ for ((tidx=0; tidx<COUNT; tidx++)); do
   # this tracking issue is a pinned ai:comprehensive-test-pending cycle). Runs
   # before any status branch, since several of them end the iteration early.
   promote_cycle_infra_crash_escape || true
+  # Promote-cycle P2 (Refs #11258): end a pinned cycle whose freeze tag was
+  # released (no API call unless a labelled pinned cycle qualifies).
+  promote_cycle_pin_released_early || true
+  # Promote-cycle P1 (Refs #11254): an active pinned proving project gets its
+  # verifying run dispatched on the next tick (no API call unless due).
+  if comprehensive_concurrent_verifying_due "${PROJECT_STATUS}" "${TRACKING_LABELS}" "${COMMENTS:-[]}"; then
+    # DEFAULT_BRANCH_TRACKING was reset above; the dispatcher must read the
+    # repository's real default branch (memoized, at most one GET).
+    [ -n "${DEFAULT_BRANCH_TRACKING}" ] || DEFAULT_BRANCH_TRACKING="$(_orch_poll_default_branch_or_live "main")"
+    handle_comprehensive_release_callback_if_needed "${PROJECT_STATUS}" "${TRACKING_LABELS}" "${COMMENTS:-[]}" || true
+  fi
   if [ "${PROJECT_STATUS}" = "failed" ]; then
     integration_failure_recovery_rc=0
     recover_failed_integration_if_mergeable || integration_failure_recovery_rc=$?

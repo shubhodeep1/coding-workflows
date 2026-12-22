@@ -7,8 +7,14 @@ G1, G2 and G8). Every job of the reusable workflows that consumers call runs on
 repository's variable PIPELINE_RUNS_ON is exactly `do-runner`; any other value,
 or none, keeps the job's previous GitHub-hosted runner. The heal and triage
 workflows, `ci.yml` (called only by this repository) and every workflow that is
-not reusable never read the variable, so the repair path and coding-workflows'
-own jobs never depend on the droplet fleet. The one exception is the consumer
+not reusable never read the variable, so the repair path never depends on the
+droplet fleet through it. coding-workflows' own jobs may still land on a
+droplet through the separate CW_DO_OVERFLOW branch (CW_OVERFLOW_BRANCH below,
+pinned in tests/test_cw_do_overflow_contract.py) while GitHub-hosted runners
+are backed up; that branch is false in every other repository, and the heal,
+triage and alert workflows, the heal-report jobs of clarify, plan, implement
+and validate, the runner checks, rollback-stable, ci.yml and review_autofix.yml
+never read it. The one exception is the consumer
 wrapper template jobs in ROUTED_TEMPLATE_JOBS (the hourly `ai-review.yml`
 sweeps), whose `runs-on` reads the variable with their previous pin as fallback.
 """
@@ -49,12 +55,28 @@ SIZED_JOBS = {
 }
 
 
-def _expression(fallback: str, sized: tuple[str, str] | None = None, self_hosted: str | None = None) -> str:
-	tail = f"{self_hosted} || '{fallback}'" if self_hosted else f"'{fallback}'"
+# coding-workflows' own runs ask for a per-run do-runner-ci label while the
+# runner scaler's CW_DO_OVERFLOW variable says GitHub-hosted runners are backed
+# up (attempt 1, never a fork's PR); in any other repository the branch is
+# false. Inserted before every routed or pinned job's fallback, except in the
+# repair path, the runner checks and the workflows final CI, CI quick and the
+# review agent route on their own.
+CW_OVERFLOW_BRANCH = "(vars.CW_DO_OVERFLOW == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && format('do-runner-ci-{0}', github.run_id))"
+CW_OVERFLOW_EXCLUDED_FILES = frozenset({"review_autofix.yml"})
+# Repair-path jobs inside routed workflows that keep their previous runner; a
+# copy of OVERFLOW_EXCLUDED_JOBS in tests/test_cw_do_overflow_contract.py,
+# which holds the two equal.
+CW_OVERFLOW_EXCLUDED_JOBS = frozenset({("clarify.yml", "heal-report"), ("plan.yml", "heal-report"), ("implement.yml", "heal-report"), ("validate.yml", "heal-report"), ("nightly-validation-selftest.yml", "harness-sandbox-check")})
+
+
+def _expression(fallback: str, sized: tuple[str, str] | None = None, overflow: bool = False, self_hosted: str | None = None) -> str:
+	branch = f" || {CW_OVERFLOW_BRANCH}" if overflow else ""
+	if self_hosted:
+		branch += f" || {self_hosted}"
 	if sized is None:
-		return f"${{{{ vars.{VARIABLE} == 'do-runner' && 'do-runner' || {tail} }}}}"
+		return f"${{{{ vars.{VARIABLE} == 'do-runner' && 'do-runner'{branch} || '{fallback}' }}}}"
 	variable, label = sized
-	return f"${{{{ vars.{VARIABLE} == 'do-runner' && (vars.{variable} == '{label}' && '{label}' || 'do-runner') || {tail} }}}}"
+	return f"${{{{ vars.{VARIABLE} == 'do-runner' && (vars.{variable} == '{label}' && '{label}' || 'do-runner'){branch} || '{fallback}' }}}}"
 
 
 def _load(path: Path) -> dict:
@@ -99,7 +121,7 @@ def test_every_routed_job_reads_the_caller_variable(path: Path) -> None:
 			# A job that calls another reusable workflow has no runner of its own.
 			continue
 		fallback = FALLBACK_RUNNER.get((path.name, job_id), "ubuntu-latest")
-		expected = _expression(fallback, SIZED_JOBS.get((path.name, job_id)), CW_SELF_HOSTED_JOBS.get((path.name, job_id)))
+		expected = _expression(fallback, SIZED_JOBS.get((path.name, job_id)), path.name not in CW_OVERFLOW_EXCLUDED_FILES and (path.name, job_id) not in CW_OVERFLOW_EXCLUDED_JOBS, CW_SELF_HOSTED_JOBS.get((path.name, job_id)))
 		assert job.get("runs-on") == expected, (path.name, job_id, job.get("runs-on"))
 
 
