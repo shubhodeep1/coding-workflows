@@ -5,13 +5,28 @@
   "entry_id": "processed_command_11418_7931977589_approved",
   "issue_number": 11418,
   "metadata": {
+    "branch": "ai/issue-11418",
+    "changed_files": [
+      ".github/workflows/review_autofix_sweep.yml",
+      "agents.d/11418-priority-lane-lease-holders.md",
+      "changelog.d/11418-priority-lane-lease-holders.md",
+      "scripts/pr_checks_lib.sh",
+      "scripts/review_final_ci_sweep.sh",
+      "scripts/review_sweep_head_gate.sh",
+      "tests/test_review_priority_lane.py"
+    ],
+    "issue_number": 11418,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/11418",
+    "pr_number": 11670,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/11670",
+    "run_attempt": "1",
+    "run_id": "50937446833",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/50937446833"
   },
   "run_attempt": 1,
   "run_id": "50937446833",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-22T00:44:54Z",
+  "status": "completed",
+  "timestamp": "2026-12-22T01:23:35Z",
   "workflow": "implement"
 }
