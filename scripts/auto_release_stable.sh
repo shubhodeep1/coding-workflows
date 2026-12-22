@@ -74,9 +74,10 @@
 # list keeps the 20 lowest numbers, so newer fixes may be missing from refs
 # and changelog.d/ must be checked for them. A fragment with a non-numeric
 # name counts but adds no ref. The match is byte-exact on the first line: a
-# marker that differs in case or spacing, or that follows leading blank lines
-# (which the assembler still releases as Fixed), is not counted; a marker
-# after body text is not a marker to the assembler either (it releases such a
+# marker whose category word differs in case, or that differs in spacing or
+# follows leading blank lines (which the assembler still releases as Fixed),
+# is not counted; a marker after body text, or whose `changelog:` word differs
+# in case, is not a marker to the assembler either (it releases such a
 # fragment under its default category). A missing or unreadable directory
 # prints count=unknown refs=none. Right after a release the default branch may
 # still hold released fragments until the forward-merge lands. The line makes
