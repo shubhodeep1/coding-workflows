@@ -214,6 +214,44 @@ def test_build_failure_marker_is_a_cause(tmp_path: Path):
 	assert FALLBACK_TEXT not in result.stdout
 
 
+def test_non_sandbox_failure_gets_neutral_group_title(tmp_path: Path):
+	runtime_dir, reviews_dir = _seed_dirs(tmp_path)
+	(reviews_dir / "pass1_openai_gpt-6-luna.log").write_text(
+		"::warning::reviewer model returned an empty response\n"
+		"AI_ENGINE_FALLBACK role=PANEL_REVIEWER reason=capacity action=fallback\n",
+		encoding="utf-8",
+	)
+	result = _run_step(
+		tmp_path,
+		{"RUNTIME_DIR": str(runtime_dir), "PREVIOUS_REVIEWS_DIR": str(reviews_dir)},
+	)
+	assert result.returncode == 0, result.stderr
+	lines, stop_idx, _, evidence = _evidence_window(result.stdout)
+	assert len(evidence) == 2
+	group_lines = [line for line in lines if line.startswith("::group::")]
+	assert len(group_lines) == 1 and lines.index(group_lines[0]) < stop_idx
+	assert "Review sandbox prepare-failure evidence" not in result.stdout
+	assert "no review sandbox prepare failure recorded" in group_lines[0]
+	assert HINT_TEXT not in result.stdout
+
+
+def test_capitalised_disk_full_is_a_cause(tmp_path: Path):
+	runtime_dir, reviews_dir = _seed_dirs(tmp_path)
+	(reviews_dir / "pass1_anthropic_claude-opus-5_5.log").write_text(
+		"OSError: [Errno 28] No space left on device\n" + POOL_SKIP_LINE,
+		encoding="utf-8",
+	)
+	result = _run_step(
+		tmp_path,
+		{"RUNTIME_DIR": str(runtime_dir), "PREVIOUS_REVIEWS_DIR": str(reviews_dir)},
+	)
+	assert result.returncode == 0, result.stderr
+	lines, _, _, evidence = _evidence_window(result.stdout)
+	assert any("No space left on device" in line for line in evidence)
+	assert "::group::Review sandbox prepare-failure evidence" in lines
+	assert HINT_TEXT not in result.stdout
+
+
 def test_status_lines_only_print_silent_cause_hint(tmp_path: Path):
 	runtime_dir, reviews_dir = _seed_dirs(tmp_path)
 	(runtime_dir / "summariser_pass1.log").write_text(

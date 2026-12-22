@@ -3473,7 +3473,7 @@ jobs:
           # failure, so the silent-cause hint is only printed for those runs.
           sbx_diag_cause=0
           sbx_diag_sandbox=0
-          sbx_diag_docker_re='Cannot connect to the Docker daemon|permission denied while trying to connect to the Docker daemon|no space left on device'
+          sbx_diag_docker_re='Cannot connect to the Docker daemon|permission denied while trying to connect to the Docker daemon|[Nn]o space left on device'
           for sbx_diag_file in ${sbx_diag_files[@]+"${sbx_diag_files[@]}"}; do
             { [ -f "${sbx_diag_file}" ] && [ -s "${sbx_diag_file}" ]; } || continue
             sbx_diag_seen=$((sbx_diag_seen + 1))
@@ -3486,14 +3486,18 @@ jobs:
             if grep -qaE "::error::(Review |Invalid review)|REVIEW_SANDBOX_BUILD .*outcome=fail|${sbx_diag_docker_re}" <<< "${sbx_diag_match}"; then sbx_diag_cause=1; fi
           done
           sbx_diag_hint="likely silent causes: a prepare timeout (the caller's timeout kills prepare-ephemeral before it logs a cause), a workspace snapshot failure, or Docker build/pull output without an error annotation (see the full per-reviewer logs artifact)."
+          # Sandbox attribution only when a scanned log records a sandbox prepare
+          # failure; otherwise the matched lines get a neutral group title.
+          sbx_diag_title="Reviewer side-log evidence (no review sandbox prepare failure recorded)"
+          [ "${sbx_diag_sandbox}" -eq 0 ] || sbx_diag_title="Review sandbox prepare-failure evidence"
           if [ -n "${sbx_diag_lines}" ] && [ -n "${sbx_diag_token}" ]; then
-            echo "::group::Review sandbox prepare-failure evidence"
+            echo "::group::${sbx_diag_title}"
             echo "::stop-commands::${sbx_diag_token}"
             printf '%s' "${sbx_diag_lines}"
             echo "::${sbx_diag_token}::"
             echo "::endgroup::"
           elif [ -n "${sbx_diag_lines}" ]; then
-            echo "Review sandbox prepare-failure evidence lines were found but are not printed: no stop-commands token could be generated to neutralise them."
+            echo "Reviewer side-log evidence lines were found but are not printed: no stop-commands token could be generated to neutralise them."
           else
             echo "No review sandbox prepare-failure cause was found in the reviewer or summariser logs."
           fi
