@@ -10145,6 +10145,13 @@ class PromotePart3Split11708ContractTest(unittest.TestCase):
 				self.assertEqual(rest, [test_id for test_id in test_ids if test_id not in split_ids] if leg == 29 else [])
 		self.assertFalse(set(shares[24]) & set(shares[29]))
 		self.assertCountEqual(shares[24] + shares[29], test_ids)
+		# The 275s test must stay on leg 24 (the leg with the most headroom);
+		# a parity flip would put it on leg 29 and push that leg near 30 minutes.
+		self.assertIn(
+			f"{PROMOTE_11708_SPLIT_MODULE}::test_pipeline_instruction_files_count_as_code",
+			shares[24],
+			"swap the residues in the #11708 split block in ci.yml",
+		)
 		for leg in ("5", "", "24 ", "abc"):
 			with self.subTest(fake_leg=leg):
 				result, _kept = self.run_split(leg, test_ids)

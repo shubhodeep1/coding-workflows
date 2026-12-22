@@ -1753,8 +1753,8 @@ jobs:
       # test_promote_cycle_infra_crash_escape.py on leg 28, and "Promote cycle
       # unit tests (moved part 3)" runs test_orchestrate_poll_promote_cycle.py
       # and test_promote_candidate_follow.py on leg 5 (legs 24 and 29 since
-      # #11708). If budget-watch flags leg 28, 15 or 5, read that run's step timings and move single modules
-      # between the groups. Name, sharding and failure handling unchanged.
+      # #11708). If budget-watch flags leg 28, 15, 24 or 29, read that run's
+      # step timings and move single modules between the groups. Name, sharding and failure handling unchanged.
       - name: Promote cycle and blocked-verdict unit tests
         run: |
           set -euo pipefail
@@ -5421,8 +5421,8 @@ jobs:
       # (88) on leg 5 (legs 24 and 29 since #11708). Each half is projected
       # at about 4.5-5.6 minutes, so leg 28 at about 16.5-17.5 minutes and leg 25 at about 11-14 minutes.
       # #11144: these projections are not yet measured on main. Leg 5
-      # carries only two light #10432 steps. budget-watch times legs 28 and 5
-      # on the main runs where this job is not skipped and warns at 22m30s;
+      # carries only two light #10432 steps (and no promote-cycle part since
+      # #11708). budget-watch times legs 28, 24 and 29 on the main runs where this job is not skipped and warns at 22m30s;
       # that warning or its ai:ci-budget issue is the trigger to rebalance.
       # The job header comment lists when the job is skipped and when the
       # issue is held back (an open issue for any leg, same-leg cooldown).
