@@ -208,6 +208,14 @@ if [ "${FAILURE_REASON}" = "claude_capacity" ]; then
 	log "skip reason=claude_capacity pr=${PR}"
 	exit 0
 fi
+# The conflict resolver answered BLOCKED (issue #11003): a semantic conflict
+# the run handed to the unblock judge (PR labelled ai:review-autofix-failed),
+# not a workflow defect, so no heal report. The intake's skip_reason() drops
+# it too, including identical-failure-cap reports that repeat it.
+if [ "${FAILURE_REASON}" = "semantic_conflict" ]; then
+	log "skip reason=semantic_conflict pr=${PR}"
+	exit 0
+fi
 # Lost editor changes that the run already retried (a fresh review was
 # dispatched, or one was already in flight) are being recovered: the run posts
 # no failure comment and ends green, so the intake would only reject the
