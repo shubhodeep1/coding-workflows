@@ -7144,11 +7144,18 @@ _pr_priority_lane_lease_holders_enabled()
 # Prints nothing and makes no call when the switch or the merge lease is off,
 # or <owner/repo> / <base> is not valid. _merge_lease_read runs in a subshell,
 # so the caller's MERGE_LEASE_* globals are not touched.
+# [<snapshot file>] (optional): after a successful read (a record or no lease
+# ref) the subshell writes `tick=<$$>`, `rc=<0|2>`, `pr=<n|->`,
+# `held=<true|false>` and `rows=<live holder csv in record order|->` there,
+# so a later reader in the same shell (the sweep's verdict-wait alert) can
+# reuse this read instead of reading the lease again. The file is removed
+# first; a failed read or write leaves no file.
 # API: one `GET git/matching-refs/<lease ref>`, plus one `GET git/commits/<sha>`
 # when the ref exists; never one per PR.
 _pr_priority_lane_lease_holders()
 {
-	local plh_lh_repo="${1:-}" plh_lh_base="${2:-}" plh_lh_out plh_lh_rc=0
+	local plh_lh_repo="${1:-}" plh_lh_base="${2:-}" plh_lh_snap="${3:-}" plh_lh_out plh_lh_rc=0
+	[ -z "${plh_lh_snap}" ] || rm -f -- "${plh_lh_snap}" 2>/dev/null || true
 	_pr_priority_lane_lease_holders_enabled || return 0
 	declare -F _merge_lease_read >/dev/null 2>&1 || return 0
 	_merge_lease_enabled || return 0
@@ -7161,12 +7168,20 @@ _pr_priority_lane_lease_holders()
 		plh_lh_read_rc=0
 		_merge_lease_read "${plh_lh_base}" >/dev/null 2>&1 || plh_lh_read_rc=$?
 		case "${plh_lh_read_rc}" in
-			0) ;;
-			2) exit 0 ;;
+			0|2) ;;
 			*) exit 1 ;;
 		esac
-		_merge_lease_is_held || exit 0
-		printf '%s\n' "${MERGE_LEASE_HOLDER_ROWS:-}" | awk '$1 ~ /^[1-9][0-9]*$/ { print $1 }'
+		plh_lh_held=false plh_lh_rows=""
+		if [ "${plh_lh_read_rc}" -eq 0 ] && _merge_lease_is_held; then
+			plh_lh_held=true
+			plh_lh_rows="$(printf '%s\n' "${MERGE_LEASE_HOLDER_ROWS:-}" | awk '$1 ~ /^[1-9][0-9]*$/ { print $1 }')"
+		fi
+		if [ -n "${plh_lh_snap}" ]; then
+			plh_lh_rows_csv="$(printf '%s\n' "${plh_lh_rows}" | grep -E '^[1-9][0-9]{0,9}$' | awk '!seen[$1]++' | paste -sd, -)"
+			printf 'tick=%s\nrc=%s\npr=%s\nheld=%s\nrows=%s\n' "$$" "${plh_lh_read_rc}" "${MERGE_LEASE_PR:--}" "${plh_lh_held}" \
+				"${plh_lh_rows_csv:--}" > "${plh_lh_snap}" 2>/dev/null || rm -f -- "${plh_lh_snap}" 2>/dev/null || true
+		fi
+		[ -z "${plh_lh_rows}" ] || printf '%s\n' "${plh_lh_rows}"
 	)" || plh_lh_rc=$?
 	[ "${plh_lh_rc}" -eq 0 ] || return 1
 	printf '%s\n' "${plh_lh_out}" | grep -E '^[1-9][0-9]{0,9}$' | sort -un | paste -sd, -

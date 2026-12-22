@@ -229,11 +229,15 @@
 #   (default true) and PRIORITY_LANE_MAX_DEFER_MINUTES > 0, the live
 #   merge-lease holders of <default branch> count as priority PRs for the
 #   pressure check (_pr_priority_lane_lease_holders in scripts/pr_checks_lib.sh).
-#   API (§14): the sweep's existing reads (open-PR list, head-gate GraphQL
-#   query, active review-run snapshot, queued-runs listing) carry no lease
-#   record, so this reads it once per tick: one `GET git/matching-refs/` plus
-#   one `GET git/commits/<sha>` when the ref exists, never one per PR. With
-#   holders but no label-priority PR, the queued-runs read above runs too.
+#   API (§14): the open-PR list, head-gate GraphQL query, active review-run
+#   snapshot and queued-runs listing carry no lease record. The only other
+#   lease read in the sweep step is review_sweep_verdict_wait_alert's, which
+#   runs later in the tick; this read therefore leaves a snapshot
+#   (review_sweep_lease_snapshot_path, under RUNNER_TEMP) that the alert
+#   reuses for the default branch, so the lease is still read once per base
+#   per tick: one `GET git/matching-refs/` plus one `GET git/commits/<sha>`
+#   when the ref exists, never one per PR. With holders but no
+#   label-priority PR, the queued-runs read above runs too.
 #   A hold started by a holder's run adds ` holder=<pr>` to the active line;
 #   a failed lease read adds ` holders=read_failed` to the hold line and
 #   gives no holder pressure (fail-open). With live holders, stdout gains a
@@ -276,6 +280,42 @@ if ! declare -F _pr_verdict_wait_alert_hours >/dev/null 2>&1; then
 fi
 # Lease holder per base, read once per tick (review_sweep_verdict_wait_alert).
 declare -gA REVIEW_SWEEP_VERDICT_WAIT_LEASE_HOLDER=()
+
+# review_sweep_lease_snapshot_path <base> (issue #11418): the per-tick lease
+# snapshot file of <base> under RUNNER_TEMP (`/` in the base becomes `%`,
+# which a valid base never contains). Returns 1 without RUNNER_TEMP or for an
+# invalid base.
+review_sweep_lease_snapshot_path()
+{
+	local rsl_base="${1:-}"
+	[ -n "${RUNNER_TEMP:-}" ] && [ -d "${RUNNER_TEMP}" ] || return 1
+	declare -F _merge_lease_valid_base >/dev/null 2>&1 && _merge_lease_valid_base "${rsl_base}" || return 1
+	printf '%s/review-sweep-lease-%s.txt' "${RUNNER_TEMP}" "${rsl_base//\//%}"
+}
+
+# review_sweep_lease_snapshot_read <base> (issue #11418): prints
+# `<rc> <pr|-> <held> <rows csv|->` from the snapshot the priority-lane hold's
+# lease read wrote this tick (_pr_priority_lane_lease_holders), so the
+# verdict-wait alert reuses that read instead of a second one. Returns 1
+# (the caller reads the lease itself) when there is no snapshot, it is a
+# symlink, any line is malformed, or it was written by another shell
+# (tick=<$$> differs). No API call.
+review_sweep_lease_snapshot_read()
+{
+	local rsr_path rsr_tick rsr_rc rsr_pr rsr_held rsr_rows
+	rsr_path="$(review_sweep_lease_snapshot_path "${1:-}")" || return 1
+	[ -f "${rsr_path}" ] && [ ! -L "${rsr_path}" ] || return 1
+	[ "$(grep -c . "${rsr_path}" 2>/dev/null)" = "5" ] || return 1
+	! grep -Evqx 'tick=[0-9]{1,10}|rc=[02]|pr=([1-9][0-9]{0,9}|-)|held=(true|false)|rows=([1-9][0-9]{0,9}(,[1-9][0-9]{0,9})*|-)' "${rsr_path}" 2>/dev/null || return 1
+	rsr_tick="$(sed -n 's/^tick=//p' "${rsr_path}" | head -n1)"
+	[ "${rsr_tick}" = "$$" ] || return 1
+	rsr_rc="$(sed -n 's/^rc=//p' "${rsr_path}" | head -n1)"
+	rsr_pr="$(sed -n 's/^pr=//p' "${rsr_path}" | head -n1)"
+	rsr_held="$(sed -n 's/^held=//p' "${rsr_path}" | head -n1)"
+	rsr_rows="$(sed -n 's/^rows=//p' "${rsr_path}" | head -n1)"
+	[ -n "${rsr_rc}" ] && [ -n "${rsr_pr}" ] && [ -n "${rsr_held}" ] && [ -n "${rsr_rows}" ] || return 1
+	echo "${rsr_rc} ${rsr_pr} ${rsr_held} ${rsr_rows}"
+}
 
 REVIEW_SWEEP_HEAD_GATE_QUERY='query($owner: String!, $name: String!, $endCursor: String) {
   repository(owner: $owner, name: $name) {
@@ -579,7 +619,10 @@ review_sweep_priority_lane_hold()
 	local plh_repo="${1:-}" plh_db="${2:-}" plh_snapshot="${3:-}" plh_file="${4:-}"
 	local plh_csv="" plh_now plh_cutoff=0 plh_upper plh_lower plh_runs plh_hit plh_hold=false plh_since=""
 	# Lease holders (issue #11418): live holders csv, pressure csv, log note.
-	local plh_holders="" plh_pressure_csv="" plh_lease_note="" plh_holder_note=""
+	local plh_holders="" plh_pressure_csv="" plh_lease_note="" plh_holder_note="" plh_lease_snap=""
+	# A snapshot left by an earlier tick is never reused.
+	plh_lease_snap="$(review_sweep_lease_snapshot_path "${plh_db}" 2>/dev/null)" || plh_lease_snap=""
+	[ -z "${plh_lease_snap}" ] || rm -f -- "${plh_lease_snap}" 2>/dev/null || true
 	if [ -z "${PR_PRIORITY_LANE_JQ_DEF:-}" ] || ! declare -F _pr_priority_lane_enabled >/dev/null 2>&1 || ! _pr_priority_lane_enabled; then
 		echo "PRIORITY_LANE_HOLD outcome=disabled reason=lane_off" >&2
 		review_sweep_priority_lane_hold_out false "" "${plh_file}"
@@ -596,7 +639,7 @@ review_sweep_priority_lane_hold()
 		&& declare -F _pr_priority_lane_lease_holders_enabled >/dev/null 2>&1 \
 		&& declare -F _pr_priority_lane_lease_holders >/dev/null 2>&1 \
 		&& _pr_priority_lane_lease_holders_enabled; then
-		if ! plh_holders="$(_pr_priority_lane_lease_holders "${plh_repo}" "${plh_db}")"; then
+		if ! plh_holders="$(_pr_priority_lane_lease_holders "${plh_repo}" "${plh_db}" "${plh_lease_snap}")"; then
 			plh_holders=""
 			plh_lease_note=" holders=read_failed"
 		fi
@@ -736,6 +779,7 @@ review_sweep_verdict_wait_alert()
 	local vwa_repo="${1:-}" vwa_row="${2:-}" vwa_dry="${3:-false}" vwa_reason="${4:-}"
 	local vwa_threshold vwa_fields vwa_pr vwa_sha vwa_base vwa_since vwa_alerted vwa_label vwa_now vwa_waited
 	local vwa_blocker vwa_rc vwa_msg vwa_msg_id vwa_outcome
+	local vwa_lease_snap="" vwa_lease_pr="" vwa_lease_held=true vwa_lease_rows=""
 	vwa_threshold="$(_pr_verdict_wait_alert_hours)"
 	[ "${vwa_threshold}" -gt 0 ] 2>/dev/null || return 0
 	[[ "${vwa_repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] && [[ "${vwa_repo}" != *..* ]] || return 0
@@ -783,14 +827,30 @@ review_sweep_verdict_wait_alert()
 			vwa_blocker="merge lease (holder unknown)"
 			if [ -n "${vwa_base}" ] && [ -n "${REVIEW_SWEEP_VERDICT_WAIT_LEASE_HOLDER[${vwa_base}]+set}" ]; then
 				vwa_blocker="${REVIEW_SWEEP_VERDICT_WAIT_LEASE_HOLDER[${vwa_base}]}"
-			elif [ -n "${vwa_base}" ] && declare -F _merge_lease_read >/dev/null 2>&1; then
+			elif [ -n "${vwa_base}" ] && { vwa_lease_snap="$(review_sweep_lease_snapshot_read "${vwa_base}" 2>/dev/null)" \
+				|| declare -F _merge_lease_read >/dev/null 2>&1; }; then
 				vwa_rc=0
-				PR_CHECKS_REPOSITORY="${vwa_repo}" _merge_lease_read "${vwa_base}" >/dev/null 2>&1 || vwa_rc=$?
-				if [ "${vwa_rc}" -eq 0 ] && [[ "${MERGE_LEASE_PR:-}" =~ ^[1-9][0-9]*$ ]]; then
-					vwa_blocker="merge lease held by PR #${MERGE_LEASE_PR}"
+				# Issue #11418: reuse the priority-lane hold's read of this base
+				# this tick (one lease read per base per tick); else read it.
+				if [ -n "${vwa_lease_snap}" ]; then
+					read -r vwa_rc vwa_lease_pr vwa_lease_held vwa_lease_rows <<< "${vwa_lease_snap}"
+					[ "${vwa_lease_pr}" != "-" ] || vwa_lease_pr=""
+					[ "${vwa_lease_rows}" != "-" ] || vwa_lease_rows=""
+				else
+					PR_CHECKS_REPOSITORY="${vwa_repo}" _merge_lease_read "${vwa_base}" >/dev/null 2>&1 || vwa_rc=$?
+					if [ "${vwa_rc}" -eq 0 ]; then
+						vwa_lease_pr="${MERGE_LEASE_PR:-}"
+						if declare -F _merge_lease_is_held >/dev/null 2>&1 && ! _merge_lease_is_held 2>/dev/null; then
+							vwa_lease_held=false
+						fi
+						vwa_lease_rows="$(printf '%s\n' "${MERGE_LEASE_HOLDER_ROWS:-}" | awk 'NF && $1 ~ /^[1-9][0-9]*$/ { print $1 }' | paste -sd, -)"
+					fi
+				fi
+				if [ "${vwa_rc}" -eq 0 ] && [[ "${vwa_lease_pr}" =~ ^[1-9][0-9]*$ ]]; then
+					vwa_blocker="merge lease held by PR #${vwa_lease_pr}"
 					# Issue #11342: a released or expired record keeps its last
 					# pr=, so name a holder only for a live lease.
-					if declare -F _merge_lease_is_held >/dev/null 2>&1 && ! _merge_lease_is_held 2>/dev/null; then
+					if [ "${vwa_lease_held}" != "true" ]; then
 						vwa_blocker="merge lease queue (no holder)"
 					else
 						# §14: the calls checked first are the lease ref and commit
@@ -805,7 +865,7 @@ review_sweep_verdict_wait_alert()
 							vwa_get=(_safe_gh_jq)
 							declare -F gh_retry >/dev/null 2>&1 && vwa_get=(gh_retry _safe_gh_jq)
 						fi
-						vwa_holder_state="$("${vwa_get[@]}" "repos/${vwa_repo}/pulls/${MERGE_LEASE_PR}" 2>/dev/null \
+						vwa_holder_state="$("${vwa_get[@]}" "repos/${vwa_repo}/pulls/${vwa_lease_pr}" 2>/dev/null \
 							| jq -r 'if type == "object" then ((.state // "") | tostring | ascii_downcase) else "" end' 2>/dev/null | tail -n1)" || vwa_holder_state=""
 						if [ -n "${vwa_holder_state}" ] && [ "${vwa_holder_state}" != "open" ]; then
 							vwa_blocker="merge lease queue (no holder)"
@@ -814,8 +874,8 @@ review_sweep_verdict_wait_alert()
 							# row only, so at most one more GET per base per run.
 							# Fail-open: a failed read names that live row.
 							local vwa_next_pr=""
-							if [ "${MERGE_LEASE_HOLDER_COUNT:-0}" -gt 1 ] 2>/dev/null; then
-								vwa_next_pr="$(printf '%s\n' "${MERGE_LEASE_HOLDER_ROWS:-}" | awk -v p="${MERGE_LEASE_PR}" 'NF && $1 != p { print $1; exit }')"
+							if [[ "${vwa_lease_rows}" == *,* ]]; then
+								vwa_next_pr="$(printf '%s\n' "${vwa_lease_rows}" | tr ',' '\n' | awk -v p="${vwa_lease_pr}" 'NF && $1 != p { print $1; exit }')"
 							fi
 							if [[ "${vwa_next_pr}" =~ ^[1-9][0-9]*$ ]]; then
 								vwa_holder_state="$("${vwa_get[@]}" "repos/${vwa_repo}/pulls/${vwa_next_pr}" 2>/dev/null \
