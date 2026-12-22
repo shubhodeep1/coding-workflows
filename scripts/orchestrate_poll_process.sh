@@ -26600,7 +26600,11 @@ _plan_wip_cap_gate()
 # cap and the full _plan_auto_approval_gate (red base, cap, plan drift, heal
 # counterfactual, automation-path guard) run again, so the cap is the only
 # hold this bypasses. On approve it posts the poller's plain `/approved`.
-# §14: no read; one comment POST per released issue. Not a stall-recovery
+# _stall_route_open_impl_pr (#9809) then sends an issue with an open
+# implementation PR to review instead of a no-op `/approved`.
+# §14: no read of its own (the route makes its documented reads, only when
+# UNBLOCK_EXISTING_PR_ROUTING_ENABLED is on and every gate passed); one
+# comment POST per released issue. Not a stall-recovery
 # attempt (the recovery count is not touched). An unusable helper keeps the
 # legacy behaviour (no release). Returns 0 only when `/approved` was posted.
 _wip_cap_exempt_release_try()
@@ -26614,12 +26618,15 @@ _wip_cap_exempt_release_try()
   local wcr_body=""
   local wcr_latch_rc=0
   local wcr_post_rc=0
+  local wcr_route_rc=0
 
   [[ "${wcr_issue}" =~ ^[1-9][0-9]{0,9}$ ]] || return 1
   [ "${wcr_phase}" = "ai:awaiting-approval" ] || return 1
   _red_base_gate_load_helper || return 1
   declare -F pipeline_wip_cap_exempt_release_check >/dev/null 2>&1 || return 1
   printf '%s' "${wcr_comments}" | jq -e 'type == "array"' >/dev/null 2>&1 || return 1
+  # A truncated label page could hide a pause label: no release (legacy).
+  printf '%s' "${wcr_details:-{\}}" | jq -e --arg n "${wcr_issue}" '.[$n].labels_complete == true' >/dev/null 2>&1 || return 1
   wcr_labels="$(printf '%s' "${wcr_details:-{\}}" | jq -c --arg n "${wcr_issue}" '
       [(.[$n] // {}) | .labels[]? | if type == "object" then (.name // "") else . end | strings]
     ' 2>/dev/null)" || wcr_labels="[]"
@@ -26642,6 +26649,10 @@ _wip_cap_exempt_release_try()
   if ! _plan_auto_approval_gate "${wcr_issue}" "${wcr_details}" "${wcr_comments}" "${wcr_phase}" "${wcr_integration_branch}"; then
     return 1
   fi
+  # #9809: an open implementation PR makes /approved a no-op; the route
+  # dispatches its review instead (rc 0) or holds (rc 2/3). Post only on rc 1.
+  _stall_route_open_impl_pr "${wcr_issue}" "${wcr_phase}" wip_cap_exempt_release || wcr_route_rc=$?
+  [ "${wcr_route_rc}" -eq 1 ] || return 1
   gh_retry gh api "repos/${GITHUB_REPOSITORY}/issues/${wcr_issue}/comments" \
     -f body="$(cat <<'WIP_RELEASE_EOF'
 /approved
@@ -26674,8 +26685,10 @@ WIP_RELEASE_EOF
 # current-wave issue in ai:awaiting-approval whose comments the batched
 # details map (_current_wave_details_json, _fetch_candidate_issue_details_graphql)
 # carries. Issues in this tick's STALLS_JSON are skipped: stall recovery has
-# already decided them, so one tick never posts two approvals. No read
-# (§14). Always returns 0.
+# already decided them, so one tick never posts two approvals. Closed issues
+# and issues with a truncated label page are skipped. §14: no read, except
+# _staged_support_comments_for_guard's paginated comments read for a
+# candidate whose cached 100-comment window is full. Always returns 0.
 _wip_cap_exempt_release_managed_pass()
 {
   local wcm_details="${_current_wave_details_json:-}"
@@ -26694,6 +26707,8 @@ _wip_cap_exempt_release_managed_pass()
       | select(.key | test("^[1-9][0-9]{0,9}$"))
       | select((.key | tonumber) as $k | ($stalled | index($k)) == null)
       | select((.value | type) == "object")
+      | select((.value.state // "open") == "open")
+      | select(.value.labels_complete == true)
       | select(.value.comments_available == true and ((.value.comments | type) == "array"))
       | select([(.value.labels // [])[]? | if type == "object" then (.name // "") else . end] | index("ai:awaiting-approval") != null)
       | .key' 2>/dev/null || true)
@@ -26704,6 +26719,9 @@ _wip_cap_exempt_release_managed_pass()
     [[ "${wcm_issue}" =~ ^[1-9][0-9]{0,9}$ ]] || continue
     wcm_comments="$(printf '%s' "${wcm_details}" | jq -c --arg n "${wcm_issue}" '.[$n].comments' 2>/dev/null)" || continue
     [ -n "${wcm_comments}" ] || continue
+    # The cache holds comments(last: 100); like the auto_approve arm, read the
+    # whole history when the window is full, and skip the issue on failure.
+    wcm_comments="$(_staged_support_comments_for_guard "${wcm_issue}" "${wcm_comments}" true)" || continue
     _wip_cap_exempt_release_try "${wcm_issue}" "${wcm_details}" "${wcm_comments}" "ai:awaiting-approval" "${wcm_integration_branch}" || true
   done
   return 0
@@ -28806,7 +28824,14 @@ REISSUE_EOF
         ensure_label_exists 'ai:check-triage'
         _check_triage_reissue_label_args=(--label 'ai:check-triage')
       fi
-      mapfile -t _engine_label_args < <(engine_label_create_args; release_priority_label_create_args)
+      # Issue #11690: only a wave item (local_id set, so TRACKING_LABELS is this
+      # project's) inherits ai:priority; standalone recovery runs after the
+      # project loop, where TRACKING_LABELS still holds the last project's.
+      local _reissue_release_priority_labels='[]'
+      if [ -n "${local_id}" ] && [ "${local_id}" != "null" ]; then
+        _reissue_release_priority_labels="${TRACKING_LABELS:-[]}"
+      fi
+      mapfile -t _engine_label_args < <(engine_label_create_args; release_priority_label_create_args "${_reissue_release_priority_labels}")
       new_url="$(gh_retry gh issue create "${_engine_label_args[@]}" ${_heal_reissue_label_args[@]+"${_heal_reissue_label_args[@]}"} ${_reissue_lineage_label_args[@]+"${_reissue_lineage_label_args[@]}"} ${_check_triage_reissue_label_args[@]+"${_check_triage_reissue_label_args[@]}"} --repo "${GITHUB_REPOSITORY}" \
         --title "${orig_title}" \
         --body "${new_body}" \
@@ -38861,7 +38886,8 @@ PY
       # issue carries an exempt label. At or over the threshold the
       # auto_approve arm decides, so one tick posts at most one approval.
       # comments_json is the complete history in this phase (see auto_approve).
-      if [ "${phase}" = "ai:awaiting-approval" ]; then
+      # #10337: never for an issue written by an untrusted author.
+      if [ "${phase}" = "ai:awaiting-approval" ] && [ "${_std_issue_author_trusted}" = "true" ]; then
         _wip_cap_exempt_release_try "${issue_num}" "${_candidate_details_json:-}" "${comments_json:-[]}" "${phase}" || true
       fi
       continue

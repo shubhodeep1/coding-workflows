@@ -222,10 +222,19 @@ def test_every_project_creation_inherits_release_priority() -> None:
 	project_lines = [line for line in call_lines if "engine_label_create_args '[]'" not in line]
 	# Only the check-triage create (no project) keeps the bare engine label.
 	assert len(call_lines) - len(project_lines) == 1
+	reissue_arm = ' "${_reissue_release_priority_labels}"'
 	for line in project_lines:
 		match = RELEASE_PRIORITY_CALL_RE.fullmatch(line)
 		assert match, line
+		if match.group(2) == reissue_arm:
+			continue
 		assert match.group(1) == match.group(2), line
+	# The close_and_reissue arm (reached by standalone recovery after the project
+	# loop) gives the helper TRACKING_LABELS only for a wave item.
+	assert sum(1 for line in project_lines if line.endswith(reissue_arm + ")")) == 1
+	text = POLLER.read_text(encoding="utf-8")
+	guard = text.index("local _reissue_release_priority_labels='[]'")
+	assert 'if [ -n "${local_id}" ] && [ "${local_id}" != "null" ]; then\n        _reissue_release_priority_labels="${TRACKING_LABELS:-[]}"' in text[guard:guard + 400]
 
 
 def test_release_priority_label_is_ensured_per_project() -> None:

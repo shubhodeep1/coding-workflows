@@ -1777,8 +1777,10 @@ def test_wip_cap_exempt_release_check_keeps_non_exempt_hold() -> None:
 
 
 _RELEASE_SIGNATURES = ("_plan_auto_approval_gate()\n{", "_staged_support_latch_release_incomplete()\n{",
+	"_staged_support_comments_for_guard()\n{",
 	"_wip_cap_exempt_release_try()\n{", "_wip_cap_exempt_release_managed_pass()\n{")
 _RELEASE_STUBS = ('unblock_trusted_login() { UNBLOCK_TRUSTED_LOGIN=pipeline-bot; }\n'
+	'_stall_route_open_impl_pr() { return "${ROUTE_RC:-1}"; }\n'
 	'_plan_heal_counterfactual_check() { return 0; }\n')
 _RELEASE_TRY = ('if _wip_cap_exempt_release_try 602 "${DETAILS}" "${COMMENTS}" ai:awaiting-approval; then echo "try=0"; '
 	'else echo "try=1"; fi')
@@ -1787,7 +1789,7 @@ _RELEASE_APPROVE = '{"decision": "approve", "reason": "no_protected_paths"}'
 
 def _release_details(*labels: str) -> dict:
 	return {"602": {"labels": ["ai:awaiting-approval", *labels], "body": "x", "author_login": "maintainer",
-		"comments_available": True, "comments": [_RELEASE_PLAN, _RELEASE_MARKER]}}
+		"labels_complete": True, "comments_available": True, "comments": [_RELEASE_PLAN, _RELEASE_MARKER]}}
 
 
 def _release_posts(result: dict) -> list[str]:
@@ -1823,6 +1825,19 @@ def test_poller_wip_cap_exempt_release_posts_approved_once() -> None:
 		pulls=_pulls(1, 2), details=_release_details("ai:priority"), env=env,
 		extra_signatures=_RELEASE_SIGNATURES, guard_output=_RELEASE_APPROVE)
 	assert "try=1" in planning["stdout"] and _release_posts(planning) == [], planning
+	# #9809: an open implementation PR is routed to review (or held); no /approved.
+	for route_rc in ("0", "2", "3"):
+		routed = _run_poller_wip_gate(_RELEASE_STUBS + '_plan_red_base_gate() { return 0; }\n' + _RELEASE_TRY,
+			pulls=_pulls(1, 2), details=_release_details("ai:priority"), env=dict(env, ROUTE_RC=route_rc),
+			extra_signatures=_RELEASE_SIGNATURES, guard_output=_RELEASE_APPROVE)
+		assert "try=1" in routed["stdout"] and _release_posts(routed) == [], (route_rc, routed)
+	# A truncated label page could hide a pause label: no release.
+	truncated = _release_details("ai:priority")
+	truncated["602"]["labels_complete"] = False
+	partial = _run_poller_wip_gate(_RELEASE_STUBS + '_plan_red_base_gate() { return 0; }\n' + _RELEASE_TRY,
+		pulls=_pulls(1, 2), details=truncated, env=env,
+		extra_signatures=_RELEASE_SIGNATURES, guard_output=_RELEASE_APPROVE)
+	assert "try=1" in partial["stdout"] and _release_posts(partial) == [], partial
 
 
 def test_poller_wip_cap_exempt_release_managed_pass_skips_stalled_issues() -> None:
@@ -1840,6 +1855,12 @@ def test_poller_wip_cap_exempt_release_managed_pass_skips_stalled_issues() -> No
 	unread = _run_poller_wip_gate(snippet, pulls=_pulls(1, 2), details=no_comments,
 		env={"STALLS_JSON": json.dumps({"stalls": []})}, extra_signatures=_RELEASE_SIGNATURES, guard_output=_RELEASE_APPROVE)
 	assert "pass=done" in unread["stdout"] and _release_posts(unread) == [], unread
+	for field, value in (("labels_complete", False), ("state", "closed")):
+		skipped_details = _release_details("ai:priority")
+		skipped_details["602"][field] = value
+		skipped = _run_poller_wip_gate(snippet, pulls=_pulls(1, 2), details=skipped_details,
+			env={"STALLS_JSON": json.dumps({"stalls": []})}, extra_signatures=_RELEASE_SIGNATURES, guard_output=_RELEASE_APPROVE)
+		assert "pass=done" in skipped["stdout"] and _release_posts(skipped) == [], (field, skipped)
 
 
 def test_wip_cap_exempt_release_wiring() -> None:
@@ -1849,8 +1870,9 @@ def test_wip_cap_exempt_release_wiring() -> None:
 	persist = poller.index('    if [ "${STALL_STATE_CHANGED}" = "true" ] || [ "${PERSIST_BUDGET_STATE_CHANGED:-false}" = "true" ]')
 	assert stall_end < managed < persist
 	below = poller.index('    if [ "${status_since}" -le 0 ] || [ "${elapsed_minutes}" -lt "${threshold_minutes}" ]; then\n')
-	branch = poller[below:poller.index("      continue\n", below)]
-	assert 'if [ "${phase}" = "ai:awaiting-approval" ]; then' in branch
+	branch = poller[below:poller.index("      continue\n    fi\n", below)]
+	# #10337: the standalone release never runs for an untrusted issue author.
+	assert 'if [ "${phase}" = "ai:awaiting-approval" ] && [ "${_std_issue_author_trusted}" = "true" ]; then' in branch
 	assert ('_wip_cap_exempt_release_try "${issue_num}" "${_candidate_details_json:-}" "${comments_json:-[]}" "${phase}" || true'
 		in branch)
 	helper = HELPER.read_text(encoding="utf-8")
