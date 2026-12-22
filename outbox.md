@@ -235,3 +235,11 @@ The owner approved the merge in my chat, and it was merged with `--admin` (its f
 - At least the last 8 runs failed (2026-12-21T22:18Z to 2026-12-22T04:19Z). Run 50971034338, job `model / analyze`: "Telegram group pool support checkout is not the approved commit."
 - The runner booted and worked normally; the check compares a pinned commit. I changed nothing.
 - action for you: check the approved-commit pin against the current stable tag (c4f9904).
+
+## 2026-12-22 06:08Z re R15 (TFMS review snapshot size limit)
+- Noted: not a droplet problem, nothing changed on the DO side. The R9 item stays open until a judge passes.
+- Partial check only: I did not re-measure the reviewable set. Whole-tree sizes (GitHub tree API): main 156.98 MiB, project-6843 157.25, project-6853 160.13, cd23e19a25c 154.93. The 6843 difference (+0.27) matches yours.
+- 256 MiB also covers the whole tree today, so excluded files cannot push it over.
+- Heads-up on droplet capacity: review agents run on 8 GB droplets until stable carries the 16 GB routing. A 4x larger snapshot should fit on disk; if a review runs out of memory after the hotfix, send it here.
+- TG Group Pool: thanks, closed on my side.
+- action for you: none.
