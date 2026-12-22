@@ -730,6 +730,9 @@ jobs:
           # GitHub's merge of an already-approved head with the base skips the
           # reviewers and goes to deterministic-skip-merge (CI wait, then merge).
           MERGE_BASE_SYNC_FAST_PATH_ENABLED: ${{ vars.MERGE_BASE_SYNC_FAST_PATH_ENABLED || 'true' }}
+          # Forward-merge fast path (#11599): a clean automatic forward merge
+          # from stable skips the reviewers (merge commit after the CI wait).
+          REVIEW_FORWARD_MERGE_FAST_PATH_ENABLED: ${{ vars.REVIEW_FORWARD_MERGE_FAST_PATH_ENABLED || 'true' }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           PR_IS_DRAFT: ${{ inputs.pr_is_draft }}
           PR_SKIP_AI: ${{ inputs.pr_skip_ai }}
@@ -1471,6 +1474,22 @@ jobs:
             if [ "${PR_MERGE_OPEN_GUARD_REASON:-}" = "pr_closed" ]; then
               _pr_merge_open_guard_release_lease "${PR_NUMBER}" "${PR_BASE_REF:-${PR_MERGE_OPEN_GUARD_BASE_REF:-}}" || true
             fi
+            # Issue #11511: an unreadable PR state is a transient read failure
+            # (e.g. GH_PAT budget at 0), and a det-skip PR may never get another
+            # review run. Mark the head so the merge-train poll tick retries the
+            # merge (_mt_final_ci_merge_resume). Closed, merged, draft and moved
+            # heads are final answers and are never marked. The stub library
+            # path has no mark function and stays fail-closed with no mark.
+            if [ "${PR_MERGE_OPEN_GUARD_REASON:-}" = "pr_state_unavailable" ] \
+              && type _pr_final_ci_merge_pending_mark >/dev/null 2>&1; then
+              PR_FINAL_CI_MERGE_PENDING_OUTCOME=""
+              _pr_final_ci_merge_pending_mark "${PR_NUMBER}" "${PR_HEAD_SHA}" open_guard_unavailable || true
+              if [ "${PR_FINAL_CI_MERGE_PENDING_OUTCOME:-}" = "marked" ]; then
+                auto_merge_summary="DEFERRED (PR state unreadable; head marked for the merge-train poll tick retry)"
+              else
+                echo "::warning::PR #${PR_NUMBER}: the PR state was unreadable and the retry marker was not written (${PR_FINAL_CI_MERGE_PENDING_OUTCOME:-unknown}); only a new review run retries the merge."
+              fi
+            fi
             return 1
           }
           freshness_helper_verified=false
@@ -1726,7 +1745,11 @@ jobs:
           # A freshness-update head skipped the reviewers (#7084). When its CI
           # failed, nothing else re-runs review/autofix on it (PR #7153), so
           # mark the head and send the PR back to a normal review (Q103).
-          if [ "${DET_SKIP_REASON:-}" = "freshness_sync" ] && [ "${PR_CHECKS_WAIT_OUTCOME:-}" = "failed" ]; then
+          # #11599: a clean forward merge from stable (forward_merge_clean)
+          # skipped the reviewers the same way; the head-bound marker makes the
+          # re-dispatched gate reject it (final_ci_failed_on_head), so it gets
+          # the full review instead of skipping again.
+          if { [ "${DET_SKIP_REASON:-}" = "freshness_sync" ] || [ "${DET_SKIP_REASON:-}" = "forward_merge_clean" ]; } && [ "${PR_CHECKS_WAIT_OUTCOME:-}" = "failed" ]; then
             if [ "${freshness_helper_verified}" = "true" ] && [ -f .codex-freshness-src/scripts/review_freshness_ci_failed.sh ]; then
               bash .codex-freshness-src/scripts/review_freshness_ci_failed.sh || true
             else
@@ -4275,6 +4298,9 @@ jobs:
           # Keep the PR's copy of a changelog.d / agents.d fragment that the
           # base branch folded and deleted (modify/delete, #7130).
           CONFLICT_FOLDED_FRAGMENT_KEEP_ENABLED: ${{ vars.CONFLICT_FOLDED_FRAGMENT_KEEP_ENABLED || 'true' }}
+          # #11513: resolve append-only doc / test-file conflict hunks before the
+          # model (additive pre-pass); 'false' sends every conflict to the model.
+          CONFLICT_ADDITIVE_PREPASS_ENABLED: ${{ vars.CONFLICT_ADDITIVE_PREPASS_ENABLED || 'true' }}
           # Take the default branch's .ai/validate.yml on an orchestrator/project-*
           # integration-sync conflict (the sandbox excludes .ai/).
           CONFLICT_AI_ASSET_TAKE_BASE_ENABLED: ${{ vars.CONFLICT_AI_ASSET_TAKE_BASE_ENABLED || 'true' }}

@@ -59,6 +59,9 @@ PLAN_DENYLIST = (
 # GitHub user writes, so it and its user-content companion hosts are denied by
 # exact name. A suffix would also deny the curated docs.github.com.
 PLAN_DENYLIST_HOSTS = ("api.github.com", "codeload.github.com", "github.com", "raw.github.com", "www.github.com")
+# Q192 (2026-12-21): anyone can publish content there, and the review gates
+# cannot tell; package installs use dependency_registry_proxy.py, not this list.
+PLAN_DENYLIST_HOSTS += ("registry.npmjs.org",)
 
 
 def _repo_json(rel: str) -> dict:

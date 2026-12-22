@@ -491,7 +491,7 @@ def test_harness_deadline_routes_like_harness_error_in_the_poller() -> None:
 	hold = _poller_function("validation_harness_hold_active")
 	assert '(.validation_last_raw_status == "harness_deadline")' in hold
 	dispatch = _poller_function("dispatch_validation_if_needed")
-	assert dispatch.index("report_validation_no_verdict_run || true") < dispatch.index('if [ "${validation_cycle_dispatches}" -ge "${MAX_VALIDATION_DISPATCHES_PER_CYCLE}" ]; then')
+	assert dispatch.index("report_validation_no_verdict_run || true") < dispatch.index('if [ "${validation_cap_counted}" -ge "${MAX_VALIDATION_DISPATCHES_PER_CYCLE}" ]; then')
 	assert 'validation_cap_raw_status="harness_deadline"' in dispatch
 	# The cap uses the stored phase and raw_status only for the current run.
 	assert '= "${validation_cap_run_id}" ]; then' in dispatch

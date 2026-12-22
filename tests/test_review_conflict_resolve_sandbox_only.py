@@ -1435,6 +1435,8 @@ def _loop_env(**extra: str) -> dict:
 def _normalised_docker_argv(tmp_path: Path, work: Path) -> list[str]:
 	lines = _docker_run_lines(work)
 	lines = [re.sub(r"prepush-gate-[A-Za-z0-9_]+-[0-9]+", "prepush-gate-<RUN>-<PID>", line.replace(str(tmp_path), "<TMP>")) for line in lines]
+	# The wrapper's wall-end epoch second differs per run (issue #11635).
+	lines = [re.sub(r"PREPUSH_TEST_GATE_WALL_END_EPOCH=[0-9]+", "PREPUSH_TEST_GATE_WALL_END_EPOCH=<EPOCH>", line) for line in lines]
 	return [re.sub(r"[0-9a-f]{40}", "<SHA>", re.sub(r"\.[A-Za-z0-9]{6,}(?=[/,\s]|$)", ".<RND>", line)) for line in lines]
 
 
