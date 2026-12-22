@@ -5,13 +5,30 @@
   "entry_id": "processed_command_11628_7936403297_approved",
   "issue_number": 11628,
   "metadata": {
+    "branch": "ai/issue-11628",
+    "changed_files": [
+      ".github/workflows/validate.yml",
+      "README.md",
+      "agents.d/11536-validation-step-deadline.md",
+      "agents.d/11628-validation-deadline-from-job-limit.md",
+      "changelog.d/11628-validation-deadline-from-job-limit.md",
+      "scripts/run_validation_repo_checks.sh",
+      "scripts/validate_process.sh",
+      "tests/test_validate_step_deadline.py",
+      "tests/test_validation_durations.py"
+    ],
+    "issue_number": 11628,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/11628",
+    "pr_number": 11699,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/11699",
+    "run_attempt": "1",
+    "run_id": "50967831151",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/50967831151"
   },
   "run_attempt": 1,
   "run_id": "50967831151",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-22T04:08:17Z",
+  "status": "completed",
+  "timestamp": "2026-12-22T05:17:37Z",
   "workflow": "implement"
 }
