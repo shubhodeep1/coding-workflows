@@ -1861,6 +1861,15 @@ def test_budget_timeout_stale_workflow_still_wins():
 	assert gh.count("/issues") == 0
 
 
+def test_flat_limit_branch_is_stale_against_a_base_with_a_droplet_limit():
+	routed = BUDGET_CI.replace("timeout-minutes: 20", "timeout-minutes: ${{ (vars.X == 'true' && 60) || 20 }}")
+	assert routed != BUDGET_CI
+	verdict, _, _ = classify_budget(BudgetGh(files={SHA: (BUDGET_BLOB, BUDGET_CI), "main": (BUDGET_OTHER_BLOB, routed)}))
+	assert verdict == "stale_workflow_timeout"
+	verdict, _, _ = classify_budget(BudgetGh(files={SHA: (BUDGET_BLOB, routed), "main": (BUDGET_OTHER_BLOB, routed + "\n")}))
+	assert verdict == "budget_timeout"
+
+
 @pytest.mark.parametrize("stale", [True, False])
 def test_budget_timeout_limits_that_differ_or_do_not_parse_are_genuine(stale):
 	raised = {SHA: (BUDGET_BLOB, BUDGET_CI.replace("timeout-minutes: 20", "timeout-minutes: 30")),
