@@ -90,6 +90,34 @@ def test_jit_config_rerun_annotations_and_jobs_requests() -> None:
 	assert "status=queued" in runs_call[1] and "per_page=20" in runs_call[1]
 
 
+def test_ci_run_read_pull_read_cancel_and_failed_jobs_rerun_requests() -> None:
+	"""Issue #11421: one request each."""
+	clock = Clock()
+	recorder = Recorder({
+		("GET", "/installation"): {"id": 1},
+		("POST", "/access_tokens"): {"token": "t"},
+		("GET", "/actions/runs/77"): {"id": 77},
+		("GET", "/pulls/12"): {"number": 12},
+		("POST", "/actions/runs/77/cancel"): None,
+		("POST", "/actions/runs/77/rerun-failed-jobs"): None,
+		("GET", "/actions/workflows/ci.yml/runs?"): {"workflow_runs": [{"id": 77}]},
+	})
+	app = _app(recorder, clock)
+	before = len(recorder.calls)
+	assert app.get_run("o/r", 77) == {"id": 77}
+	assert app.get_pull("o/r", 12) == {"number": 12}
+	app.cancel_run("o/r", 77)
+	app.rerun_failed_jobs("o/r", 77)
+	assert app.list_runs("o/r", status="queued", per_page=20, workflow="ci.yml") == [{"id": 77}]
+	calls = [(call[0], call[1].split("?", 1)[0].rsplit("/repos/o/r/", 1)[-1]) for call in recorder.calls[before:] if "/repos/o/r/" in call[1] and not call[1].endswith("/installation")]
+	assert calls == [
+		("GET", "actions/runs/77"), ("GET", "pulls/12"), ("POST", "actions/runs/77/cancel"),
+		("POST", "actions/runs/77/rerun-failed-jobs"), ("GET", "actions/workflows/ci.yml/runs"),
+	]
+	with pytest.raises(ValueError):
+		app.list_runs("o/r", status="queued", per_page=20, workflow="../x")
+
+
 def test_unauthorized_response_drops_the_cached_token() -> None:
 	clock = Clock()
 	recorder = Recorder({("GET", "/installation"): {"id": 1}, ("POST", "/access_tokens"): {"token": "t"}, ("GET", "/actions/runners"): ApiError(401, "bad credentials")})
@@ -123,6 +151,14 @@ def test_digitalocean_requests() -> None:
 	assert do.create_droplet(name="n", region="nyc3", size="s", image="i", tags=["gh-runner"], user_data="#!", vpc_uuid="v-1")["id"] == 3
 	body = recorder.calls[0][3]
 	assert body["user_data"] == "#!" and body["tags"] == ["gh-runner"] and body["monitoring"] is False and body["vpc_uuid"] == "v-1"
+	assert "ssh_keys" not in body
+	assert body["image"] == "i"
+	do.create_droplet(name="n", region="nyc3", size="s", image="187654321", tags=["gh-runner"], user_data="#!", vpc_uuid="v-1")
+	assert recorder.calls[-1][3]["image"] == 187654321  # a snapshot id goes as a number
+	recorder.calls.pop()
+	do.create_droplet(name="n", region="nyc3", size="s", image="i", tags=["gh-runner"], user_data="#!", vpc_uuid="v-1", ssh_keys=("123", "3b:16:bf:e4:8b:00:8b:b8:59:8c:a9:d3:f0:19:45:fa"))
+	assert recorder.calls[-1][3]["ssh_keys"] == [123, "3b:16:bf:e4:8b:00:8b:b8:59:8c:a9:d3:f0:19:45:fa"]
+	recorder.calls.pop()
 	with pytest.raises(ValueError):
 		do.create_droplet(name="n", region="nyc3", size="s", image="i", tags=["gh-runner"], user_data="#!", vpc_uuid="")
 	assert recorder.calls[0][2] == {"Authorization": "Bearer do-token"}

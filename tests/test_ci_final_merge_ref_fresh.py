@@ -466,6 +466,9 @@ def test_every_final_ci_checkout_is_followed_by_the_check() -> None:
 			assert check["env"]["CI_FINAL_MERGE_REF_SYNC_ONLY_ACCEPT_ENABLED"] == (
 				"${{ vars.CI_FINAL_MERGE_REF_SYNC_ONLY_ACCEPT_ENABLED || 'true' }}"
 			), name
+			assert check["env"]["CI_FINAL_MERGE_REF_STALE_DEFINITION_ENABLED"] == (
+				"${{ vars.CI_FINAL_MERGE_REF_STALE_DEFINITION_ENABLED || 'true' }}"
+			), name
 	# Issue #10156 added tests-main-delta and #10316 tests-main-delta-shards
 	# (push-only; their checks never run).
 	assert seen == 12
@@ -474,11 +477,19 @@ def test_every_final_ci_checkout_is_followed_by_the_check() -> None:
 def test_steps_that_fetch_the_merge_commit_fetch_a_local_merges_parents() -> None:
 	"""origin does not have a locally built merge commit, so a fetch of HEAD would fail."""
 	ci = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
-	bodies = [
-		step["run"]
+	# #11186: the three shallow-fetch steps run scripts/ci_shallow_fetch_base.sh
+	# with a one-line `run:`; read the script body for those steps.
+	shallow_fetch_run = "bash scripts/ci_shallow_fetch_base.sh"
+	shallow_fetch_body = (REPO_ROOT / "scripts" / "ci_shallow_fetch_base.sh").read_text(encoding="utf-8")
+	runs = [
+		shallow_fetch_body if str(step.get("run", "")).strip() == shallow_fetch_run else str(step.get("run", ""))
 		for job in ci["jobs"].values()
 		for step in job.get("steps") or []
-		if 'origin "${head_commit}"' in str(step.get("run", "")) or '"${head_fetch[@]}"' in str(step.get("run", ""))
+	]
+	bodies = [
+		run
+		for run in runs
+		if 'origin "${head_commit}"' in run or '"${head_fetch[@]}"' in run
 	]
 	assert len(bodies) == 4
 	for body in bodies:
@@ -791,3 +802,185 @@ def test_fresh_path_makes_no_sync_only_calls(world) -> None:
 	assert result.returncode == 0
 	assert len(calls) == 2
 	assert not any("/compare/" in c[1] or "/files" in c[1] for c in calls)
+
+
+# --- Stale workflow definition (issue #11554) ---
+#
+# GitHub runs the dispatched head's copy of the workflow file while the tested
+# tree is the head merged with the base. On top of `world`: B1 (02:05) adds
+# .github/workflows/ci.yml at v1, the PR head H (02:10) adds h.txt from B1 (or,
+# with head_edits_workflow, rewrites ci.yml itself), and the base tip B2
+# (02:15) changes ci.yml to v2 (or, with base_edits_workflow=False, another
+# file). `refs/pull/7/merge` is merge(B2, H) (fresh) unless stale=True, which
+# leaves it at merge(B1, H) so the job merges locally.
+
+WORKFLOW_FILE = ".github/workflows/ci.yml"
+
+
+@pytest.fixture()
+def wf_world(world):
+	def build(*, base_edits_workflow: bool = True, head_edits_workflow: bool = False, stale: bool = False) -> dict:
+		work, origin = world["work"], world["origin"]
+		_git(work, "checkout", "-q", "--detach", world["new_base"])
+		(work / ".github" / "workflows").mkdir(parents=True, exist_ok=True)
+		(work / WORKFLOW_FILE).write_text("v1\n", encoding="utf-8")
+		_git(work, "add", WORKFLOW_FILE)
+		_git(work, "commit", "-q", "-m", "workflow v1", date="02:05:00")
+		b1 = _git(work, "rev-parse", "HEAD")
+		if head_edits_workflow:
+			(work / WORKFLOW_FILE).write_text("head\n", encoding="utf-8")
+			_git(work, "commit", "-q", "-am", "head edits the workflow", date="02:10:00")
+		else:
+			(work / "h.txt").write_text("h\n", encoding="utf-8")
+			_git(work, "add", "h.txt")
+			_git(work, "commit", "-q", "-m", "wf pr", date="02:10:00")
+		pr_head = _git(work, "rev-parse", "HEAD")
+		_git(work, "checkout", "-q", "--detach", b1)
+		_git(work, "merge", "-q", "--no-ff", "-m", "wf old merge", pr_head, date="02:11:00")
+		old_merge = _git(work, "rev-parse", "HEAD")
+		_git(work, "checkout", "-q", "--detach", b1)
+		if base_edits_workflow:
+			(work / WORKFLOW_FILE).write_text("v2\n", encoding="utf-8")
+			_git(work, "commit", "-q", "-am", "workflow v2", date="02:15:00")
+		else:
+			(work / "z.txt").write_text("z\n", encoding="utf-8")
+			_git(work, "add", "z.txt")
+			_git(work, "commit", "-q", "-m", "base other file", date="02:15:00")
+		b2 = _git(work, "rev-parse", "HEAD")
+		_git(work, "merge", "-q", "--no-ff", "-m", "wf new merge", pr_head, date="02:16:00")
+		new_merge = _git(work, "rev-parse", "HEAD")
+		_git(work, "checkout", "-q", "main")
+		_git(
+			work, "push", "-q", "--force", str(origin),
+			f"{b2}:refs/heads/main",
+			f"{pr_head}:refs/heads/wf-head",
+			f"{new_merge}:refs/heads/keep-wf-new-merge",
+			f"+{old_merge if stale else new_merge}:refs/pull/7/merge",
+		)
+		return {"b1": b1, "b2": b2, "pr_head": pr_head, "old_merge": old_merge, "new_merge": new_merge}
+
+	return build
+
+
+def _wf_run(world, state: dict, env: dict | None = None, **kwargs):
+	full = {"GITHUB_SHA": state["pr_head"], "GITHUB_WORKFLOW_REF": f"o/r/{WORKFLOW_FILE}@refs/heads/wf-head"}
+	full.update(env or {})
+	return world["run"](env=full, **kwargs)
+
+
+def _blob(repo: Path, rev: str) -> str:
+	return _git(repo, "rev-parse", f"{rev}:{WORKFLOW_FILE}")
+
+
+def test_base_side_workflow_change_fails_as_stale_definition(world, wf_world) -> None:
+	st = wf_world()
+	result, tested, _ = _wf_run(world, st)
+	assert result.returncode == 1, result.stdout + result.stderr
+	assert f"outcome=fresh reason=base_tip base=main tested_base={st['b2']}" in result.stdout
+	assert "::error::CI_FINAL_MERGE_REF: this final CI run uses the PR head's .github/workflows/ci.yml" in result.stdout
+	line = next(ln for ln in result.stdout.splitlines() if "outcome=stale_workflow_definition" in ln)
+	assert line.startswith(f"CI_FINAL_MERGE_REF pr=7 head={st['pr_head']} outcome=stale_workflow_definition reason=base_side_changed ")
+	assert (
+		f"base=main tested_base={st['b2']} tested_outcome=fresh workflow={WORKFLOW_FILE} "
+		f"head_blob={_blob(world['work'], st['pr_head'])} tested_blob={_blob(world['work'], st['b2'])} pin={st['b2']}"
+	) in line
+	assert tested == st["new_merge"]
+
+
+def test_base_side_workflow_change_after_a_local_merge_fails(world, wf_world) -> None:
+	st = wf_world(stale=True)
+	result, tested, _ = _wf_run(world, st)
+	assert result.returncode == 1, result.stdout + result.stderr
+	assert "outcome=merged_locally reason=not_refreshed" in result.stdout
+	assert "outcome=stale_workflow_definition reason=base_side_changed" in result.stdout
+	assert "tested_outcome=merged_locally" in result.stdout
+
+
+def test_base_side_workflow_change_after_a_refresh_fails(world, wf_world) -> None:
+	st = wf_world(stale=True)
+	result, tested, _ = _wf_run(world, st, env={"FAKE_GH_REFRESH_TO": st["new_merge"]})
+	assert result.returncode == 1, result.stdout + result.stderr
+	assert "outcome=refreshed reason=base_tip" in result.stdout
+	assert "tested_outcome=refreshed" in result.stdout
+	assert tested == st["new_merge"]
+
+
+def test_head_only_workflow_change_passes(world, wf_world) -> None:
+	st = wf_world(base_edits_workflow=False, head_edits_workflow=True)
+	result, tested, _ = _wf_run(world, st)
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert f"outcome=fresh reason=base_tip base=main tested_base={st['b2']}" in result.stdout
+	assert "stale_workflow_definition" not in result.stdout and "::error::" not in result.stdout
+	assert tested == st["new_merge"]
+
+
+def test_unchanged_workflow_passes(world, wf_world) -> None:
+	st = wf_world(base_edits_workflow=False)
+	result, _, _ = _wf_run(world, st)
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert "stale_workflow_definition" not in result.stdout
+
+
+def test_stale_definition_switch_off_keeps_the_checkout(world, wf_world) -> None:
+	st = wf_world()
+	result, tested, _ = _wf_run(world, st, env={"CI_FINAL_MERGE_REF_STALE_DEFINITION_ENABLED": "false"})
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert "outcome=fresh reason=base_tip" in result.stdout
+	assert "stale_workflow_definition" not in result.stdout and "::error::" not in result.stdout
+	assert tested == st["new_merge"]
+
+
+def test_invalid_workflow_ref_falls_back_to_ci_yml(world, wf_world) -> None:
+	st = wf_world()
+	result, _, _ = _wf_run(world, st, env={"GITHUB_WORKFLOW_REF": "o/r/../../etc/passwd@refs/heads/x"})
+	assert result.returncode == 1, result.stdout + result.stderr
+	assert f"workflow={WORKFLOW_FILE}" in result.stdout
+
+
+def test_workflow_ref_names_the_compared_file(world, wf_world) -> None:
+	"""A dispatched workflow other than ci.yml is compared by its own path (absent on both sides here)."""
+	st = wf_world()
+	result, _, _ = _wf_run(world, st, env={"GITHUB_WORKFLOW_REF": "o/r/.github/workflows/other.yml@refs/heads/wf-head"})
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert "stale_workflow_definition" not in result.stdout
+
+
+def test_unreadable_head_commit_fails_open(world, wf_world, tmp_path: Path) -> None:
+	st = wf_world()
+	hooks = tmp_path / "no-fetch-wf"
+	hooks.mkdir()
+	(hooks / "git").write_text('#!/bin/sh\nif [ "$1" = fetch ] || [ "$3" = fetch ]; then exit 128; fi\nexec /usr/bin/git "$@"\n', encoding="utf-8")
+	(hooks / "git").chmod(0o755)
+	result, tested, _ = _wf_run(world, st, env={"PATH": f"{hooks}:{tmp_path / 'bin'}:{os.environ.get('PATH', '')}"})
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert "could not read the head's .github/workflows/ci.yml; workflow definition not compared." in result.stdout
+	assert "stale_workflow_definition" not in result.stdout
+	assert tested == st["new_merge"]
+
+
+# The fail-open skipped exits still test the merge ref, so the workflow
+# definition is compared there too (base=unknown when the base is unreadable).
+
+@pytest.mark.parametrize(
+	("env", "skip_reason", "base"),
+	[
+		({"FAKE_GH_FAIL": "1"}, "base_ref_unreadable", "unknown"),
+		({"FAKE_GH_BASE_REF": "no-such-branch"}, "tip_unreadable", "no-such-branch"),
+	],
+)
+def test_base_side_workflow_change_on_an_unverified_exit_fails(world, wf_world, env: dict, skip_reason: str, base: str) -> None:
+	st = wf_world()
+	result, tested, _ = _wf_run(world, st, env=env)
+	assert result.returncode == 1, result.stdout + result.stderr
+	assert f"outcome=skipped reason={skip_reason}" in result.stdout
+	line = next(ln for ln in result.stdout.splitlines() if "outcome=stale_workflow_definition" in ln)
+	assert f"reason=base_side_changed base={base} tested_base={st['b2']} tested_outcome=skipped workflow={WORKFLOW_FILE}" in line, line
+	assert tested == st["new_merge"]
+
+
+def test_unchanged_workflow_on_an_unverified_exit_passes(world, wf_world) -> None:
+	st = wf_world(base_edits_workflow=False)
+	result, _, _ = _wf_run(world, st, env={"FAKE_GH_FAIL": "1"})
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert "outcome=skipped reason=base_ref_unreadable" in result.stdout
+	assert "stale_workflow_definition" not in result.stdout

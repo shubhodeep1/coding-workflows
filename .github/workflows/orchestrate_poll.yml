@@ -128,7 +128,9 @@ env:
 
 jobs:
   poll:
-    runs-on: ${{ vars.PIPELINE_RUNS_ON == 'do-runner' && 'do-runner' || 'ubuntu-latest' }}
+    # Droplet size: PIPELINE_RUNS_ON_POLL=do-runner-4gb puts the poller on the
+    # scaler's 4 GB droplets (it peaks near 2 GB); unset keeps `do-runner`.
+    runs-on: ${{ vars.PIPELINE_RUNS_ON == 'do-runner' && (vars.PIPELINE_RUNS_ON_POLL == 'do-runner-4gb' && 'do-runner-4gb' || 'do-runner') || (vars.CW_DO_OVERFLOW == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-latest' }}
     concurrency:
       # Only one poller per repo at a time; newer runs queue instead of
       # killing the active run (which may be mid-way through conflict
@@ -1169,7 +1171,7 @@ jobs:
           # Activation verification at project completion (port P4,
           # replace-claude-sessions plan Phase 8c). Optional: a missing file
           # only skips the verification, never the poll.
-          for activation_asset in scripts/activation_verify.sh scripts/operator_step_issue.py prompts/mode-activation-verify.txt prompts/_templates/mode-activation-verify.txt; do
+          for activation_asset in scripts/activation_verify.sh scripts/operator_step_issue.py scripts/activation_cross_repo.py scripts/activation_external_gates.json prompts/mode-activation-verify.txt prompts/_templates/mode-activation-verify.txt; do
             asset_src=".codex-workflow-src/${activation_asset}"
             if [ ! -f "${asset_src}" ] && [ -f ".codex-workflow-src-main/${activation_asset}" ]; then
               asset_src=".codex-workflow-src-main/${activation_asset}"
@@ -1280,6 +1282,8 @@ jobs:
           # Issue #10149: the stall judge lists the linked PR's review runs once and
           # holds escalate_human/close_and_reissue while one waits for a runner.
           STALL_JUDGE_LIVE_REVIEW_RUNS_ENABLED: ${{ vars.STALL_JUDGE_LIVE_REVIEW_RUNS_ENABLED || 'true' }}
+          STALL_FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED: ${{ vars.STALL_FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED || 'true' }}
+          FINAL_CI_SWEEP_BASE_SYNC_MAX: ${{ vars.FINAL_CI_SWEEP_BASE_SYNC_MAX || '3' }}
           SECURITY_AUDIT_TRACKER_PIPELINE_EXCLUDE_ENABLED: ${{ vars.SECURITY_AUDIT_TRACKER_PIPELINE_EXCLUDE_ENABLED || 'true' }}
           AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
           AI_COMMENT_JOB_TOKEN: ${{ github.token }}
@@ -1297,7 +1301,7 @@ jobs:
           AUTOMATION_PATH_PLAN_AUTO_APPROVAL_ENABLED: ${{ vars.AUTOMATION_PATH_PLAN_AUTO_APPROVAL_ENABLED || 'true' }}
           RED_BASE_APPROVAL_HOLD_ENABLED: ${{ vars.RED_BASE_APPROVAL_HOLD_ENABLED || 'true' }}
           PIPELINE_WIP_CAP: ${{ vars.PIPELINE_WIP_CAP || '' }}
-          PIPELINE_WIP_CAP_EXEMPT_LABELS: ${{ vars.PIPELINE_WIP_CAP_EXEMPT_LABELS || 'ai:comprehensive-test-pending' }}
+          PIPELINE_WIP_CAP_EXEMPT_LABELS: ${{ vars.PIPELINE_WIP_CAP_EXEMPT_LABELS || 'ai:comprehensive-test-pending,ai:priority' }}
           RED_BASE_HOLD_WORKFLOWS: ${{ vars.RED_BASE_HOLD_WORKFLOWS || '.github/workflows/ci.yml' }}
           HEAL_COUNTERFACTUAL_GATE_ENABLED: ${{ vars.HEAL_COUNTERFACTUAL_GATE_ENABLED || 'true' }}
           HEAL_COUNTERFACTUAL_HOLD_EXPIRY_ENABLED: ${{ vars.HEAL_COUNTERFACTUAL_HOLD_EXPIRY_ENABLED || 'true' }}
@@ -1839,6 +1843,8 @@ jobs:
           # Issue #10149: the stall judge lists the linked PR's review runs once and
           # holds escalate_human/close_and_reissue while one waits for a runner.
           STALL_JUDGE_LIVE_REVIEW_RUNS_ENABLED: ${{ vars.STALL_JUDGE_LIVE_REVIEW_RUNS_ENABLED || 'true' }}
+          STALL_FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED: ${{ vars.STALL_FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED || 'true' }}
+          FINAL_CI_SWEEP_BASE_SYNC_MAX: ${{ vars.FINAL_CI_SWEEP_BASE_SYNC_MAX || '3' }}
           SECURITY_AUDIT_TRACKER_PIPELINE_EXCLUDE_ENABLED: ${{ vars.SECURITY_AUDIT_TRACKER_PIPELINE_EXCLUDE_ENABLED || 'true' }}
           AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
           AI_COMMENT_JOB_TOKEN: ${{ github.token }}
@@ -1879,6 +1885,7 @@ jobs:
           CLAUDE_FIXER_ENABLED: ${{ vars.CLAUDE_FIXER_ENABLED || 'true' }}
           ACTIVATION_VERIFY_ENABLED: ${{ vars.ACTIVATION_VERIFY_ENABLED || 'true' }}
           ACTIVATION_GAP_DEDUP_ENABLED: ${{ vars.ACTIVATION_GAP_DEDUP_ENABLED || 'true' }}
+          ACTIVATION_CROSS_REPO_ENABLED: ${{ vars.ACTIVATION_CROSS_REPO_ENABLED || 'true' }}
           ACTIVATION_VERIFY_MODEL: ${{ vars.ACTIVATION_VERIFY_MODEL || vars.WORKFLOW_EDITOR_MODEL || 'openai/gpt-6-sol' }}
           ACTIVATION_VERIFY_REASONING: ${{ vars.THINKING_LEVEL_ACTIVATION_VERIFY || 'high' }}
           UNBLOCK_JUDGE_ENABLED: ${{ vars.UNBLOCK_JUDGE_ENABLED || 'true' }}
@@ -1945,7 +1952,7 @@ jobs:
           AUTOMATION_PATH_PLAN_AUTO_APPROVAL_ENABLED: ${{ vars.AUTOMATION_PATH_PLAN_AUTO_APPROVAL_ENABLED || 'true' }}
           RED_BASE_APPROVAL_HOLD_ENABLED: ${{ vars.RED_BASE_APPROVAL_HOLD_ENABLED || 'true' }}
           PIPELINE_WIP_CAP: ${{ vars.PIPELINE_WIP_CAP || '' }}
-          PIPELINE_WIP_CAP_EXEMPT_LABELS: ${{ vars.PIPELINE_WIP_CAP_EXEMPT_LABELS || 'ai:comprehensive-test-pending' }}
+          PIPELINE_WIP_CAP_EXEMPT_LABELS: ${{ vars.PIPELINE_WIP_CAP_EXEMPT_LABELS || 'ai:comprehensive-test-pending,ai:priority' }}
           RED_BASE_HOLD_WORKFLOWS: ${{ vars.RED_BASE_HOLD_WORKFLOWS || '.github/workflows/ci.yml' }}
           HEAL_COUNTERFACTUAL_GATE_ENABLED: ${{ vars.HEAL_COUNTERFACTUAL_GATE_ENABLED || 'true' }}
           HEAL_COUNTERFACTUAL_HOLD_EXPIRY_ENABLED: ${{ vars.HEAL_COUNTERFACTUAL_HOLD_EXPIRY_ENABLED || 'true' }}
@@ -1983,6 +1990,13 @@ jobs:
           COMPREHENSIVE_CYCLE_BOT_LOGINS: ${{ vars.COMPREHENSIVE_CYCLE_BOT_LOGINS || 'github-actions[bot]' }}
           COMPREHENSIVE_CYCLE_MARKER_TRUSTED_ASSOCIATIONS: ${{ vars.COMPREHENSIVE_CYCLE_MARKER_TRUSTED_ASSOCIATIONS || 'OWNER,MEMBER,COLLABORATOR' }}
           COMPREHENSIVE_VERIFICATION_RETRY_MAX: ${{ vars.COMPREHENSIVE_VERIFICATION_RETRY_MAX || '24' }}
+          PROMOTE_CYCLE_CONCURRENT_VERIFYING_ENABLED: ${{ vars.PROMOTE_CYCLE_CONCURRENT_VERIFYING_ENABLED || 'true' }}
+          # Promote-cycle P2 (Refs #11258): early end of a pinned cycle whose
+          # promote-cycle-frozen tag was released.
+          PROMOTE_CYCLE_EVENT_START_ENABLED: ${{ vars.PROMOTE_CYCLE_EVENT_START_ENABLED || 'true' }}
+          # Sentinel the retry step below reads: a verifying run dispatched this
+          # tick holds the cycle_ended retry until it is listed.
+          PROMOTE_CYCLE_VERIFYING_DISPATCH_MARKER_FILE: ${{ runner.temp }}/promote-cycle-verifying-dispatched
           # Release-blocker heal reports from the promote cycle (Refs #8291).
           RELEASE_BLOCKER_HEAL_ENABLED: ${{ vars.RELEASE_BLOCKER_HEAL_ENABLED || 'true' }}
           RELEASE_BLOCKER_HEAL_PY: scripts/workflow_failure_heal.py
@@ -2218,6 +2232,8 @@ jobs:
           # Issue #10149: the stall judge lists the linked PR's review runs once and
           # holds escalate_human/close_and_reissue while one waits for a runner.
           STALL_JUDGE_LIVE_REVIEW_RUNS_ENABLED: ${{ vars.STALL_JUDGE_LIVE_REVIEW_RUNS_ENABLED || 'true' }}
+          STALL_FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED: ${{ vars.STALL_FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED || 'true' }}
+          FINAL_CI_SWEEP_BASE_SYNC_MAX: ${{ vars.FINAL_CI_SWEEP_BASE_SYNC_MAX || '3' }}
           SECURITY_AUDIT_TRACKER_PIPELINE_EXCLUDE_ENABLED: ${{ vars.SECURITY_AUDIT_TRACKER_PIPELINE_EXCLUDE_ENABLED || 'true' }}
           AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
           AI_COMMENT_JOB_TOKEN: ${{ github.token }}
@@ -2252,6 +2268,7 @@ jobs:
           CLAUDE_FIXER_ENABLED: ${{ vars.CLAUDE_FIXER_ENABLED || 'true' }}
           ACTIVATION_VERIFY_ENABLED: ${{ vars.ACTIVATION_VERIFY_ENABLED || 'true' }}
           ACTIVATION_GAP_DEDUP_ENABLED: ${{ vars.ACTIVATION_GAP_DEDUP_ENABLED || 'true' }}
+          ACTIVATION_CROSS_REPO_ENABLED: ${{ vars.ACTIVATION_CROSS_REPO_ENABLED || 'true' }}
           ACTIVATION_VERIFY_MODEL: ${{ vars.ACTIVATION_VERIFY_MODEL || vars.WORKFLOW_EDITOR_MODEL || 'openai/gpt-6-sol' }}
           ACTIVATION_VERIFY_REASONING: ${{ vars.THINKING_LEVEL_ACTIVATION_VERIFY || 'high' }}
           UNBLOCK_JUDGE_ENABLED: ${{ vars.UNBLOCK_JUDGE_ENABLED || 'true' }}
@@ -2316,7 +2333,7 @@ jobs:
           AUTOMATION_PATH_PLAN_AUTO_APPROVAL_ENABLED: ${{ vars.AUTOMATION_PATH_PLAN_AUTO_APPROVAL_ENABLED || 'true' }}
           RED_BASE_APPROVAL_HOLD_ENABLED: ${{ vars.RED_BASE_APPROVAL_HOLD_ENABLED || 'true' }}
           PIPELINE_WIP_CAP: ${{ vars.PIPELINE_WIP_CAP || '' }}
-          PIPELINE_WIP_CAP_EXEMPT_LABELS: ${{ vars.PIPELINE_WIP_CAP_EXEMPT_LABELS || 'ai:comprehensive-test-pending' }}
+          PIPELINE_WIP_CAP_EXEMPT_LABELS: ${{ vars.PIPELINE_WIP_CAP_EXEMPT_LABELS || 'ai:comprehensive-test-pending,ai:priority' }}
           RED_BASE_HOLD_WORKFLOWS: ${{ vars.RED_BASE_HOLD_WORKFLOWS || '.github/workflows/ci.yml' }}
           HEAL_COUNTERFACTUAL_GATE_ENABLED: ${{ vars.HEAL_COUNTERFACTUAL_GATE_ENABLED || 'true' }}
           HEAL_COUNTERFACTUAL_HOLD_EXPIRY_ENABLED: ${{ vars.HEAL_COUNTERFACTUAL_HOLD_EXPIRY_ENABLED || 'true' }}
@@ -2354,6 +2371,12 @@ jobs:
           COMPREHENSIVE_CYCLE_BOT_LOGINS: ${{ vars.COMPREHENSIVE_CYCLE_BOT_LOGINS || 'github-actions[bot]' }}
           COMPREHENSIVE_CYCLE_MARKER_TRUSTED_ASSOCIATIONS: ${{ vars.COMPREHENSIVE_CYCLE_MARKER_TRUSTED_ASSOCIATIONS || 'OWNER,MEMBER,COLLABORATOR' }}
           COMPREHENSIVE_VERIFICATION_RETRY_MAX: ${{ vars.COMPREHENSIVE_VERIFICATION_RETRY_MAX || '24' }}
+          PROMOTE_CYCLE_CONCURRENT_VERIFYING_ENABLED: ${{ vars.PROMOTE_CYCLE_CONCURRENT_VERIFYING_ENABLED || 'true' }}
+          # Promote-cycle P2 (Refs #11258): early end of a pinned cycle whose
+          # promote-cycle-frozen tag was released.
+          PROMOTE_CYCLE_EVENT_START_ENABLED: ${{ vars.PROMOTE_CYCLE_EVENT_START_ENABLED || 'true' }}
+          # Env parity with "Process each tracking issue" (same job-local sentinel).
+          PROMOTE_CYCLE_VERIFYING_DISPATCH_MARKER_FILE: ${{ runner.temp }}/promote-cycle-verifying-dispatched
           # Release-blocker heal reports from the promote cycle (Refs #8291).
           RELEASE_BLOCKER_HEAL_ENABLED: ${{ vars.RELEASE_BLOCKER_HEAL_ENABLED || 'true' }}
           RELEASE_BLOCKER_HEAL_PY: scripts/workflow_failure_heal.py
@@ -2510,6 +2533,8 @@ jobs:
           # Issue #10149: the stall judge lists the linked PR's review runs once and
           # holds escalate_human/close_and_reissue while one waits for a runner.
           STALL_JUDGE_LIVE_REVIEW_RUNS_ENABLED: ${{ vars.STALL_JUDGE_LIVE_REVIEW_RUNS_ENABLED || 'true' }}
+          STALL_FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED: ${{ vars.STALL_FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED || 'true' }}
+          FINAL_CI_SWEEP_BASE_SYNC_MAX: ${{ vars.FINAL_CI_SWEEP_BASE_SYNC_MAX || '3' }}
           AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
           AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           STATIC_CONTEXT_AGENTS_MODE: ${{ vars.STATIC_CONTEXT_AGENTS_MODE || 'index' }}
@@ -2523,7 +2548,7 @@ jobs:
           AUTOMATION_PATH_PLAN_AUTO_APPROVAL_ENABLED: ${{ vars.AUTOMATION_PATH_PLAN_AUTO_APPROVAL_ENABLED || 'true' }}
           RED_BASE_APPROVAL_HOLD_ENABLED: ${{ vars.RED_BASE_APPROVAL_HOLD_ENABLED || 'true' }}
           PIPELINE_WIP_CAP: ${{ vars.PIPELINE_WIP_CAP || '' }}
-          PIPELINE_WIP_CAP_EXEMPT_LABELS: ${{ vars.PIPELINE_WIP_CAP_EXEMPT_LABELS || 'ai:comprehensive-test-pending' }}
+          PIPELINE_WIP_CAP_EXEMPT_LABELS: ${{ vars.PIPELINE_WIP_CAP_EXEMPT_LABELS || 'ai:comprehensive-test-pending,ai:priority' }}
           RED_BASE_HOLD_WORKFLOWS: ${{ vars.RED_BASE_HOLD_WORKFLOWS || '.github/workflows/ci.yml' }}
           HEAL_COUNTERFACTUAL_GATE_ENABLED: ${{ vars.HEAL_COUNTERFACTUAL_GATE_ENABLED || 'true' }}
           HEAL_COUNTERFACTUAL_HOLD_EXPIRY_ENABLED: ${{ vars.HEAL_COUNTERFACTUAL_HOLD_EXPIRY_ENABLED || 'true' }}
@@ -2549,6 +2574,8 @@ jobs:
           # Issue #10149: the stall judge lists the linked PR's review runs once and
           # holds escalate_human/close_and_reissue while one waits for a runner.
           STALL_JUDGE_LIVE_REVIEW_RUNS_ENABLED: ${{ vars.STALL_JUDGE_LIVE_REVIEW_RUNS_ENABLED || 'true' }}
+          STALL_FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED: ${{ vars.STALL_FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED || 'true' }}
+          FINAL_CI_SWEEP_BASE_SYNC_MAX: ${{ vars.FINAL_CI_SWEEP_BASE_SYNC_MAX || '3' }}
           SECURITY_AUDIT_TRACKER_PIPELINE_EXCLUDE_ENABLED: ${{ vars.SECURITY_AUDIT_TRACKER_PIPELINE_EXCLUDE_ENABLED || 'true' }}
           AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
           AI_COMMENT_JOB_TOKEN: ${{ github.token }}
@@ -2607,7 +2634,7 @@ jobs:
           AUTOMATION_PATH_PLAN_AUTO_APPROVAL_ENABLED: ${{ vars.AUTOMATION_PATH_PLAN_AUTO_APPROVAL_ENABLED || 'true' }}
           RED_BASE_APPROVAL_HOLD_ENABLED: ${{ vars.RED_BASE_APPROVAL_HOLD_ENABLED || 'true' }}
           PIPELINE_WIP_CAP: ${{ vars.PIPELINE_WIP_CAP || '' }}
-          PIPELINE_WIP_CAP_EXEMPT_LABELS: ${{ vars.PIPELINE_WIP_CAP_EXEMPT_LABELS || 'ai:comprehensive-test-pending' }}
+          PIPELINE_WIP_CAP_EXEMPT_LABELS: ${{ vars.PIPELINE_WIP_CAP_EXEMPT_LABELS || 'ai:comprehensive-test-pending,ai:priority' }}
           RED_BASE_HOLD_WORKFLOWS: ${{ vars.RED_BASE_HOLD_WORKFLOWS || '.github/workflows/ci.yml' }}
           HEAL_COUNTERFACTUAL_GATE_ENABLED: ${{ vars.HEAL_COUNTERFACTUAL_GATE_ENABLED || 'true' }}
           HEAL_COUNTERFACTUAL_HOLD_EXPIRY_ENABLED: ${{ vars.HEAL_COUNTERFACTUAL_HOLD_EXPIRY_ENABLED || 'true' }}
@@ -2653,6 +2680,8 @@ jobs:
           # Issue #10149: the stall judge lists the linked PR's review runs once and
           # holds escalate_human/close_and_reissue while one waits for a runner.
           STALL_JUDGE_LIVE_REVIEW_RUNS_ENABLED: ${{ vars.STALL_JUDGE_LIVE_REVIEW_RUNS_ENABLED || 'true' }}
+          STALL_FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED: ${{ vars.STALL_FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED || 'true' }}
+          FINAL_CI_SWEEP_BASE_SYNC_MAX: ${{ vars.FINAL_CI_SWEEP_BASE_SYNC_MAX || '3' }}
           AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
           AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           STATIC_CONTEXT_AGENTS_MODE: ${{ vars.STATIC_CONTEXT_AGENTS_MODE || 'index' }}
@@ -2772,6 +2801,18 @@ jobs:
       # Issue #10886: it also retries a cycle skipped base_not_ancestor on
       # heads/<stable> once stable is an ancestor of main again (reason=
       # forward_merge_landed, same cap; +1 compare read for that candidate).
+      # Promote-cycle P2 (Refs #11258, PROMOTE_CYCLE_EVENT_START_ENABLED): it
+      # also starts the next cycle once its blocker clears: reason=cycle_ended
+      # after a cycle_in_flight skip or a dispatched cycle (10+ minutes old)
+      # when no ai:comprehensive-test-pending issue is open (+1 issues read;
+      # then also +1 internal-orchestrate.yml runs read, and a queued or
+      # running run created since that cycle run started holds the retry:
+      # outcome=cycle_open detail=orchestrate_in_flight),
+      # and reason=gate_failed_main_moved after a failed smoke gate once main
+      # has a code change (+1 compare read); same cap and runner-wait check.
+      # A verifying run the "Process each tracking issue" step dispatched in
+      # this job (PROMOTE_CYCLE_VERIFYING_DISPATCH_MARKER_FILE) also holds
+      # reason=cycle_ended: outcome=cycle_open detail=verifying_dispatched.
       - name: Retry a promote cycle skipped for a long runner wait
         if: ${{ !cancelled() && github.repository == 'shubhodeep1/coding-workflows' }}
         continue-on-error: true
@@ -2782,6 +2823,8 @@ jobs:
           RELEASE_GATE_MAX_RUNNER_WAIT_MINUTES: ${{ vars.RELEASE_GATE_MAX_RUNNER_WAIT_MINUTES || '30' }}
           PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX: ${{ vars.PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX || '3' }}
           PROMOTE_CYCLE_FORWARD_MERGE_RETRY_ENABLED: ${{ vars.PROMOTE_CYCLE_FORWARD_MERGE_RETRY_ENABLED || 'true' }}
+          PROMOTE_CYCLE_EVENT_START_ENABLED: ${{ vars.PROMOTE_CYCLE_EVENT_START_ENABLED || 'true' }}
+          PROMOTE_CYCLE_VERIFYING_DISPATCH_MARKER_FILE: ${{ runner.temp }}/promote-cycle-verifying-dispatched
           ZOMBIE_RUN_MAX_QUEUED_HOURS: ${{ vars.ZOMBIE_RUN_MAX_QUEUED_HOURS || '24' }}
           PYTHONDONTWRITEBYTECODE: "1"
         run: |
@@ -3273,7 +3316,7 @@ jobs:
   claude_pool_daily_usage:
     needs: poll
     if: ${{ !cancelled() && needs.poll.outputs.claude_pool_daily_due == 'true' }}
-    runs-on: ${{ vars.PIPELINE_RUNS_ON == 'do-runner' && 'do-runner' || 'ubuntu-latest' }}
+    runs-on: ${{ vars.PIPELINE_RUNS_ON == 'do-runner' && 'do-runner' || (vars.CW_DO_OVERFLOW == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-latest' }}
     timeout-minutes: 15
     concurrency:
       # A queued poll run can finish before this job saves the day's marker;
@@ -3374,7 +3417,7 @@ jobs:
   plan_autopilot:
     needs: poll
     if: ${{ !cancelled() && needs.poll.outputs.plan_autopilot_due == 'true' }}
-    runs-on: ${{ vars.PIPELINE_RUNS_ON == 'do-runner' && 'do-runner' || 'ubuntu-latest' }}
+    runs-on: ${{ vars.PIPELINE_RUNS_ON == 'do-runner' && 'do-runner' || (vars.CW_DO_OVERFLOW == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-latest' }}
     timeout-minutes: 90
     concurrency:
       # It writes state (status issue, maintenance PR, dispatch): one run at a

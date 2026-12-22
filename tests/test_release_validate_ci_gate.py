@@ -109,6 +109,25 @@ def test_release_jobs_carry_default_on_tagging_switch() -> None:
 		assert 0 <= guard < commit, f"{wf}: {ASSEMBLE} must check RELEASE_TAGGING before committing"
 
 
+def test_tams_validate_waits_for_active_ci_run() -> None:
+	# Issue #11602: only Test & Mark Stable turns on the run-aware wait; the
+	# job timeout covers the gate's largest run wait (14400 s) plus preflight.
+	job = _load(TAMS)["jobs"]["validate"]
+	step = _step(job, VALIDATE_STEPS[TAMS])
+	env = step.get("env") or {}
+	want = EXPR_OPEN + " vars.RELEASE_CI_GATE_RUN_WAIT_SECS || '7200' }}"
+	assert env.get("RELEASE_CI_GATE_RUN_WAIT_SECS") == want, env
+	assert int(job.get("timeout-minutes", 0)) >= 250, job.get("timeout-minutes")
+	run = step.get("run") or ""
+	branch_start = run.find('if [ "${gate_only}" = "true" ]; then')
+	assert branch_start >= 0, "gate_only branch not found"
+	branch = run[branch_start:].split("\nfi\n", 1)[0]
+	assert "export RELEASE_CI_GATE_WAIT_SECS=0" in branch
+	assert "export RELEASE_CI_GATE_RUN_WAIT_SECS=0" in branch, "gate_only must turn the run wait off"
+	mark_env = _step(_load(MARK)["jobs"]["validate"], VALIDATE_STEPS[MARK]).get("env") or {}
+	assert "RELEASE_CI_GATE_RUN_WAIT_SECS" not in mark_env
+
+
 def _run_body(body: str, env_extra: dict, *, gate_rc: int | None) -> subprocess.CompletedProcess:
 	with tempfile.TemporaryDirectory() as tmp:
 		root = Path(tmp)

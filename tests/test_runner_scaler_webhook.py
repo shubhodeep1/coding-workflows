@@ -36,7 +36,12 @@ def test_signature_valid_only_for_the_exact_body_and_secret() -> None:
 class _Recorder:
 	def __init__(self) -> None:
 		self.events: list[tuple[str, object]] = []
+		self.reports: list[tuple[str, str, object]] = []
 		self.healthy = True
+
+	def boot_report(self, droplet: str, token: str, payload: object) -> tuple[int, str]:
+		self.reports.append((droplet, token, payload))
+		return (202, "recorded") if token == "good" else (401, "rejected")
 
 	def handle(self, event: str, payload: object) -> str:
 		self.events.append((event, payload))
@@ -47,7 +52,7 @@ class _Recorder:
 def server():
 	recorder = _Recorder()
 	wake = threading.Event()
-	app = App(secret=SECRET, handle_event=recorder.handle, healthy=lambda: recorder.healthy, wake=wake, log=lambda *a, **k: None)
+	app = App(secret=SECRET, handle_event=recorder.handle, healthy=lambda: recorder.healthy, wake=wake, log=lambda *a, **k: None, handle_boot_report=recorder.boot_report)
 	httpd = make_server(app, 0)
 	thread = threading.Thread(target=httpd.serve_forever, daemon=True)
 	thread.start()
@@ -111,3 +116,20 @@ def test_unknown_paths_are_not_found(server) -> None:
 		urllib.request.urlopen(f"{base}/", timeout=5)
 	assert excinfo.value.code == 404
 	assert _post(f"{base}/other", b"{}", {}) == 404
+
+
+def test_boot_report_route_passes_headers_and_body_to_the_scaler(server) -> None:
+	url, recorder, wake = server
+	body = json.dumps({"result": "boot_failed", "reason": "apt_install_failed"}).encode()
+	assert _post(url + "/boot-report", body, {"X-Boot-Droplet": "do-runner-x-1", "X-Boot-Token": "good"}) == 202
+	assert _post(url + "/boot-report", body, {"X-Boot-Droplet": "do-runner-x-1", "X-Boot-Token": "bad"}) == 401
+	assert _post(url + "/boot-report", b"not json", {"X-Boot-Token": "good"}) == 400
+	assert _post(url + "/boot-report", b"x" * (16 * 1024 + 1), {"X-Boot-Token": "good"}) == 413
+	assert _post(url + "/boot-report", b"[" * 16000, {"X-Boot-Token": "good"}) == 400  # RecursionError, before any token check
+	assert recorder.reports[0] == ("do-runner-x-1", "good", {"result": "boot_failed", "reason": "apt_install_failed"})
+	assert not wake.is_set()  # a report never triggers a reconcile pass
+
+
+def test_boot_report_route_is_absent_without_a_handler() -> None:
+	app = App(secret=SECRET, handle_event=lambda e, p: "ping", healthy=lambda: True, wake=threading.Event(), log=lambda *a, **k: None)
+	assert app.boot_report({}, b"{}") == (404, "not found")

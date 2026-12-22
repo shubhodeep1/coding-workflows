@@ -121,8 +121,10 @@ env:
 
 jobs:
   validate:
-    runs-on: ${{ vars.PIPELINE_RUNS_ON == 'do-runner' && 'do-runner' || 'ubuntu-latest' }}
-    timeout-minutes: 180
+    runs-on: ${{ vars.PIPELINE_RUNS_ON == 'do-runner' && 'do-runner' || (vars.CW_DO_OVERFLOW == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-latest' }}
+    # Raised from 180 for slow full validations (issue #11628). Keep equal to
+    # VALIDATION_JOB_TIMEOUT_MINUTES on the Run validation process step.
+    timeout-minutes: 270
     outputs:
       status: ${{ steps.collect_status.outputs.status }}
       raw_status: ${{ steps.collect_status.outputs.raw_status }}
@@ -1380,6 +1382,13 @@ jobs:
         id: validate_run
         if: always() && steps.workspace_after_create_hook.outcome != 'failure' && steps.workspace_before_run_hook.outcome != 'failure' && steps.authorized_target.outcome == 'success' && steps.runtime.outcome == 'success' && steps.support_staging.outcome == 'success'
         continue-on-error: true
+        # Backstop only (issue #11536): the body stops validate_process.sh at
+        # VALIDATION_STEP_DEADLINE_MINUTES plus a 240 s grace, so the always()
+        # steps below still run inside the job. Derived (issue #11628): the
+        # deadline defaults to, and is capped at, VALIDATION_JOB_TIMEOUT_MINUTES
+        # (270) less VALIDATION_DEADLINE_JOB_RESERVE_MINUTES (35) = 235; the
+        # backstop is 235 + 4 (grace) + 6 margin = 245, below the job limit.
+        timeout-minutes: 245
         env:
           RUNTIME_DIR: ${{ steps.runtime.outputs.runtime_dir }}
           GH_TOKEN: ${{ secrets.GH_PAT }}
@@ -1390,6 +1399,15 @@ jobs:
           GITHUB_REPOSITORY: ${{ github.repository }}
           TRACKING_ISSUE: ${{ inputs.tracking_issue }}
           VALIDATION_TIMEOUT: ${{ inputs.validation_timeout }}
+          # Wall-clock deadline for validate_process.sh (issue #11536): an
+          # integer from 30 to the derived maximum (job limit less reserve,
+          # issue #11628); unset or anything else uses that maximum.
+          VALIDATION_STEP_DEADLINE_MINUTES: ${{ vars.VALIDATION_STEP_DEADLINE_MINUTES || '' }}
+          # Must equal the validate job's timeout-minutes (a test checks it).
+          VALIDATION_JOB_TIMEOUT_MINUTES: '270'
+          # The one reserve for the setup steps before this step, the 240 s
+          # TERM grace and the always() reporting steps after it.
+          VALIDATION_DEADLINE_JOB_RESERVE_MINUTES: '35'
           VALIDATION_COMPOSE_FILE: ${{ inputs.compose_file }}
           TOOL_CALL_BUDGET_VALIDATE: ${{ vars.TOOL_CALL_BUDGET_VALIDATE || '60' }}
           MAX_CODEX_ATTEMPTS: ${{ vars.MAX_CODEX_ATTEMPTS || '3' }}
@@ -1415,8 +1433,45 @@ jobs:
           ALERT_MSG_LEVEL: ${{ env.VALIDATE_SCHEDULED_MODE == 'true' && 'SILENT' || inputs.alert_msg_level || vars.ALERT_MSG_LEVEL || 'WARNING' }}
         run: |
           set -euo pipefail
+          # Step deadline (issue #11536): a run that hangs in any phase is
+          # stopped here, before the job limit, so Collect validation status,
+          # the artifact upload and the run summary still run. timeout sends
+          # TERM to the whole process group (validate_process.sh reports the
+          # breadcrumb phase from its TERM trap), then KILL after the grace.
+          # Derived deadline (issue #11628): job limit less the job reserve.
+          validation_job_timeout_minutes="${VALIDATION_JOB_TIMEOUT_MINUTES:-270}"
+          [[ "${validation_job_timeout_minutes}" =~ ^[1-9][0-9]{0,2}$ ]] || validation_job_timeout_minutes=270
+          validation_job_reserve_minutes="${VALIDATION_DEADLINE_JOB_RESERVE_MINUTES:-35}"
+          [[ "${validation_job_reserve_minutes}" =~ ^[1-9][0-9]{0,2}$ ]] || validation_job_reserve_minutes=35
+          validation_deadline_max=$(( validation_job_timeout_minutes - validation_job_reserve_minutes ))
+          if [ "${validation_deadline_max}" -lt 30 ]; then
+            validation_deadline_max=$(( 270 - 35 ))
+          fi
+          validation_step_deadline_minutes="${VALIDATION_STEP_DEADLINE_MINUTES:-}"
+          if [ -z "${validation_step_deadline_minutes}" ]; then
+            validation_step_deadline_minutes="${validation_deadline_max}"
+          elif ! [[ "${validation_step_deadline_minutes}" =~ ^[0-9]{1,3}$ ]] \
+            || [ "$((10#${validation_step_deadline_minutes}))" -lt 30 ] || [ "$((10#${validation_step_deadline_minutes}))" -gt "${validation_deadline_max}" ]; then
+            echo "::warning::VALIDATION_STEP_DEADLINE_MINUTES must be an integer from 30 to ${validation_deadline_max}; using ${validation_deadline_max}."
+            validation_step_deadline_minutes="${validation_deadline_max}"
+          fi
+          validation_step_deadline_minutes=$((10#${validation_step_deadline_minutes}))
+          validation_deadline_grace_secs="${VALIDATION_DEADLINE_GRACE_SECS:-240}"
+          if ! [[ "${validation_deadline_grace_secs}" =~ ^[0-9]{1,4}$ ]] || [ "${validation_deadline_grace_secs}" -lt 1 ]; then
+            validation_deadline_grace_secs=240
+          fi
+          VALIDATION_STEP_DEADLINE_MINUTES="${validation_step_deadline_minutes}"
+          VALIDATION_STEP_START_EPOCH="$(date +%s)"
+          VALIDATION_DEADLINE_EPOCH="$(( VALIDATION_STEP_START_EPOCH + validation_step_deadline_minutes * 60 ))"
+          export VALIDATION_STEP_DEADLINE_MINUTES VALIDATION_DEADLINE_EPOCH VALIDATION_STEP_START_EPOCH
+          printf '%s\n' "${VALIDATION_DEADLINE_EPOCH}" > "${RUNTIME_DIR}/validation_deadline_epoch" 2>/dev/null || true
           validate_process_rc=0
-          bash scripts/validate_process.sh || validate_process_rc=$?
+          timeout --signal=TERM --kill-after="${validation_deadline_grace_secs}" "$((validation_step_deadline_minutes * 60))" bash scripts/validate_process.sh || validate_process_rc=$?
+          if [ "${validate_process_rc}" -eq 124 ] || [ "${validate_process_rc}" -eq 137 ]; then
+            validation_deadline_phase="$(jq -r '(.phase // "") | tostring' "${RUNTIME_DIR}/validation_phase.json" 2>/dev/null || true)"
+            [[ "${validation_deadline_phase}" =~ ^[a-z_]{1,40}$ ]] || validation_deadline_phase="unknown"
+            echo "VALIDATION_DEADLINE outcome=step_timeout rc=${validate_process_rc} minutes=${validation_step_deadline_minutes} phase=${validation_deadline_phase}"
+          fi
           if [ "${validate_process_rc}" -eq 80 ]; then
             # Claude capacity wait (issue #7370): no verdict label. The report
             # step labels the tracking issue; the capacity-resume pass removes
@@ -1469,12 +1524,19 @@ jobs:
       # scripts/ai_memory_lib.py only normalises the text, and nothing in
       # scripts/, .github/workflows/ or workflow-templates/ reads
       # codex_failure. Enforce validation outcome still exits 1.
+      # When the step deadline passed and no status file was written (issue
+      # #11536), the fallback below reports raw_status=harness_deadline with
+      # the breadcrumb phase; the poller routes it like harness_error.
       - name: Collect validation status
         id: collect_status
         if: env.CLAUDE_CAPACITY_WAIT != 'true' && (always())
         env:
           RUNTIME_DIR: ${{ steps.runtime.outputs.runtime_dir }}
           SUPPORT_STAGING_OUTCOME: ${{ steps.support_staging.outcome }}
+          # Step deadline fallback (issue #11536): harness ownership for the
+          # heal intake needs the tracking issue and the heal switch.
+          TRACKING_ISSUE: ${{ inputs.tracking_issue }}
+          VALIDATION_HARNESS_HEAL_ENABLED: ${{ vars.VALIDATION_HARNESS_HEAL_ENABLED || 'true' }}
         run: |
           set -euo pipefail
 
@@ -1501,6 +1563,111 @@ jobs:
 
           STATUS_FILE_PATH="${RUNTIME_DIR}/validation_status.json"
           METADATA_FILE_PATH="${RUNTIME_DIR}/validation_metadata.json"
+
+          # Step deadline fallback (issue #11536): when the deadline passed and
+          # validate_process.sh was killed before it could report (KILL after
+          # the grace, or the step timeout), report harness_deadline with the
+          # last breadcrumb phase instead of codex_failure. Both inputs come
+          # from the trusted runtime dir and are checked before use.
+          validation_deadline_file="${RUNTIME_DIR}/validation_deadline_epoch"
+          validation_deadline_value=""
+          if [ ! -f "${STATUS_FILE_PATH}" ] && [ -f "${validation_deadline_file}" ] && [ ! -L "${validation_deadline_file}" ]; then
+            validation_deadline_value="$(head -c 32 "${validation_deadline_file}" 2>/dev/null | tr -d '[:space:]' || true)"
+            [[ "${validation_deadline_value}" =~ ^[0-9]{1,12}$ ]] || validation_deadline_value=""
+          fi
+          if [ ! -f "${STATUS_FILE_PATH}" ] && [ -n "${validation_deadline_value}" ] && [ "$(date +%s)" -ge "${validation_deadline_value}" ]; then
+            validation_deadline_phase=""
+            if [ -f "${RUNTIME_DIR}/validation_phase.json" ] && [ ! -L "${RUNTIME_DIR}/validation_phase.json" ]; then
+              validation_deadline_phase="$(jq -r '(.phase // "") | tostring' "${RUNTIME_DIR}/validation_phase.json" 2>/dev/null || true)"
+            fi
+            [[ "${validation_deadline_phase}" =~ ^[a-z_]{1,40}$ ]] || validation_deadline_phase="unknown"
+            echo "VALIDATION_DEADLINE outcome=collect_fallback phase=${validation_deadline_phase}"
+            # Harness ownership (stage `deadline`), as validation_owner_fixed
+            # harness_deadline gives the TERM-trap path, so a hard-killed run
+            # still reaches the heal intake. The signature is the phase; the
+            # fingerprint comes from the trusted support helper. Any failure
+            # leaves failure_owner=none and harness_report=false (fail closed).
+            validation_deadline_owner="none"
+            validation_deadline_fp=""
+            validation_deadline_heal="false"
+            validation_deadline_helper="${VALIDATE_HELPER_STAGE_DIR:-}/scripts/workflow_failure_heal.py"
+            validation_deadline_sig="${RUNTIME_DIR}/validation_harness_signature.txt"
+            validation_deadline_switch="${VALIDATION_HARNESS_HEAL_ENABLED:-true}"
+            if [ "${validation_deadline_switch,,}" != "false" ] && [[ "${TRACKING_ISSUE:-}" =~ ^[1-9][0-9]*$ ]] \
+              && [ -n "${VALIDATE_HELPER_STAGE_DIR:-}" ] && [ ! -L "${VALIDATE_HELPER_STAGE_DIR}/scripts" ] \
+              && [ ! -L "${validation_deadline_helper}" ] && [ -f "${validation_deadline_helper}" ] \
+              && [ ! -L "${validation_deadline_sig}" ] \
+              && printf '%s\n' "${validation_deadline_phase}" > "${validation_deadline_sig}" 2>/dev/null; then
+              validation_deadline_fp="$(python3 -I -B "${validation_deadline_helper}" validation-failure-fingerprint --stage deadline --reason harness_deadline --signature-file "${validation_deadline_sig}" --source-repo "${GITHUB_REPOSITORY:-}" 2>/dev/null | head -n 1 || true)"
+              validation_deadline_bounced="${RUNTIME_DIR}/validation_harness_bounced_fps.txt"
+              # A fingerprint already bounced to the consumer stays unreported,
+              # as validation_owner_classify does on the TERM-trap path.
+              if [[ "${validation_deadline_fp}" =~ ^[0-9a-f]{64}$ ]] && [ -f "${validation_deadline_bounced}" ] \
+                && [ ! -L "${validation_deadline_bounced}" ] && grep -qxF -- "${validation_deadline_fp}" "${validation_deadline_bounced}" 2>/dev/null; then
+                echo "Step deadline fallback: harness fingerprint was already bounced to the consumer; no heal report."
+                validation_deadline_fp=""
+              elif [[ "${validation_deadline_fp}" =~ ^[0-9a-f]{64}$ ]]; then
+                validation_deadline_owner="harness"
+                validation_deadline_heal="true"
+              else
+                validation_deadline_fp=""
+              fi
+            fi
+            jq -n \
+              --arg status "error" \
+              --arg raw_status "harness_deadline" \
+              --arg deadline_phase "${validation_deadline_phase}" \
+              --arg failure_owner "${validation_deadline_owner}" \
+              --arg harness_fp "${validation_deadline_fp}" \
+              --argjson harness_report "${validation_deadline_heal}" \
+              --arg summary "Validation stopped at the step deadline (phase ${validation_deadline_phase})." \
+              --arg failure_summary "validate_process.sh was still in phase ${validation_deadline_phase} at the step deadline and was killed before it could report. See VALIDATION_PHASE lines in the job log and validation_phase.json in the artifacts." \
+              '{
+                status: $status,
+                raw_status: $raw_status,
+                deadline_phase: $deadline_phase,
+                deadline_cause: "step_deadline",
+                summary: $summary,
+                failure_summary: $failure_summary,
+                failure_owner: $failure_owner,
+                harness_stage: (if $failure_owner == "harness" then "deadline" else "" end),
+                harness_reason: (if $failure_owner == "harness" then "harness_deadline" else "" end),
+                harness_fp: $harness_fp,
+                harness_report: $harness_report
+              }' > "${STATUS_FILE_PATH}"
+            # Durations (issue #11628): a hard-killed run still reports the
+            # phase and repo-check records validate_process.sh left. Only a
+            # regular file of at most 256 KiB with the v1 schema is merged.
+            validation_durations_path="${RUNTIME_DIR}/validation_durations.json"
+            if [ -f "${validation_durations_path}" ] && [ ! -L "${validation_durations_path}" ] \
+              && [ "$(stat -c%s "${validation_durations_path}" 2>/dev/null || echo 999999999)" -le 262144 ]; then
+              validation_durations_tmp="$(mktemp "${STATUS_FILE_PATH}.XXXXXX" 2>/dev/null || true)"
+              # Same shape as validation_durations_merge_fields: the open phase
+              # and repo check get their `secs`, plus the deadline totals.
+              validation_durations_now="$(date +%s 2>/dev/null || true)"
+              [[ "${validation_durations_now}" =~ ^[0-9]{1,12}$ ]] || validation_durations_now=""
+              if [ -n "${validation_durations_tmp}" ] && [ -n "${validation_durations_now}" ] \
+                && jq --slurpfile vd "${validation_durations_path}" --argjson now "${validation_durations_now}" \
+                'def open_secs: if type == "object" and (.started_epoch | type) == "number" then . + {secs: ([($now - .started_epoch), 0] | max)} else null end;
+                 ($vd[0] // null) as $d
+                 | if ($d | type) == "object" and $d.schema == "validation_durations.v1" then
+                     (if ($d.step_start_epoch | type) == "number" then ([($now - $d.step_start_epoch), 0] | max) else 0 end) as $el
+                     | (if ($d.step_start_epoch | type) == "number" and ($d.deadline_epoch | type) == "number"
+                        then ([($d.deadline_epoch - $d.step_start_epoch), 0] | max) else 0 end) as $dl
+                     | . + {durations: {phases: ($d.phases // []), repo_checks: ($d.repo_checks // []),
+                       open_phase: ($d.open_phase | open_secs), open_repo_check: ($d.open_repo_check | open_secs),
+                       elapsed_secs: $el, deadline_secs: $dl,
+                       deadline_used_pct: (if $dl > 0 then ($el * 100 / $dl | floor) else 0 end),
+                       deadline_minutes: ($d.deadline_minutes // null), threshold_pct: ($d.threshold_pct // null),
+                       deadline_warned: ($d.deadline_warned // false)}}
+                   else error("validation_durations schema") end' \
+                "${STATUS_FILE_PATH}" > "${validation_durations_tmp}" 2>/dev/null; then
+                mv -f -- "${validation_durations_tmp}" "${STATUS_FILE_PATH}"
+              elif [ -n "${validation_durations_tmp}" ]; then
+                rm -f -- "${validation_durations_tmp}"
+              fi
+            fi
+          fi
 
           if [ ! -f "${STATUS_FILE_PATH}" ]; then
             jq -n \
@@ -1722,11 +1889,59 @@ jobs:
           SUMMARY_STATUS: ${{ steps.collect_status.outputs.status }}
           SUMMARY_TEXT: ${{ steps.collect_status.outputs.summary }}
           SUMMARY_FAILURE_TEXT: ${{ steps.collect_status.outputs.failure_summary }}
+          SUMMARY_RUNTIME_DIR: ${{ steps.runtime.outputs.runtime_dir }}
         run: |
           set -euo pipefail
 
           summary_text_escaped="${SUMMARY_TEXT//|/\\|}"
           failure_text_escaped="${SUMMARY_FAILURE_TEXT//|/\\|}"
+
+          # Durations (issue #11628): deadline use and the phase and repo-check
+          # durations from validation_durations.json (a regular file of at most
+          # 256 KiB with the v1 schema). Repository-controlled command text is
+          # stripped of backticks, `|`-escaped and capped; any error leaves a
+          # "durations unavailable" row and never fails this step.
+          summary_durations_file="${SUMMARY_RUNTIME_DIR:-}/validation_durations.json"
+          summary_deadline_rows=""
+          summary_durations_table=""
+          if [ -n "${SUMMARY_RUNTIME_DIR:-}" ] && [ -f "${summary_durations_file}" ] && [ ! -L "${summary_durations_file}" ] \
+            && [ "$(stat -c%s "${summary_durations_file}" 2>/dev/null || echo 999999999)" -le 262144 ]; then
+            summary_now="$(date +%s)"
+            # Prefer the elapsed time recorded in validation_status.json when
+            # validation ended, so the reporting steps are not counted; -1
+            # (missing or invalid) falls back to the time now.
+            summary_recorded_elapsed="-1"
+            summary_status_file="${SUMMARY_RUNTIME_DIR}/validation_status.json"
+            if [ -f "${summary_status_file}" ] && [ ! -L "${summary_status_file}" ] \
+              && [ "$(stat -c%s "${summary_status_file}" 2>/dev/null || echo 999999999)" -le 1048576 ]; then
+              summary_recorded_value="$(jq -r 'if (.durations.elapsed_secs | type) == "number" then (.durations.elapsed_secs | floor) else empty end' "${summary_status_file}" 2>/dev/null || true)"
+              [[ "${summary_recorded_value}" =~ ^[0-9]{1,12}$ ]] && summary_recorded_elapsed="${summary_recorded_value}"
+            fi
+            summary_deadline_rows="$(jq -r --argjson now "${summary_now}" --argjson recorded "${summary_recorded_elapsed}" '
+              def num: if type == "number" then floor else 0 end;
+              if type == "object" and .schema == "validation_durations.v1" then
+                ((.deadline_epoch | num) - (.step_start_epoch | num)) as $dl
+                | (if $recorded >= 0 then $recorded else ([($now - (.step_start_epoch | num)), 0] | max) end) as $el
+                | (.threshold_pct | num) as $thr
+                | (if $dl > 0 then ($el * 100 / $dl | floor) else 0 end) as $pct
+                | "| Step deadline (minutes) | `\(.deadline_minutes | num)` |",
+                  "| Elapsed (minutes) | `\($el / 60 | floor)` |",
+                  "| Deadline used | \(if .deadline_warned == true or ($thr > 0 and $pct >= $thr) then "⚠️ " else "" end)`\($pct)%` (warn at \($thr)%) |"
+              else error("schema") end' "${summary_durations_file}" 2>/dev/null || true)"
+            summary_durations_table="$(jq -r --argjson now "${summary_now}" '
+              def num: if type == "number" then floor else 0 end;
+              def cell: tostring | gsub("[\r\n\t]"; " ") | gsub("`"; "") | .[0:160] | gsub("\\|"; "\\|");
+              def open_secs: [($now - (.started_epoch | num)), 0] | max;
+              if type == "object" and .schema == "validation_durations.v1" then
+                "### Validation durations", "",
+                "| Kind | Name | Seconds | Detail |", "|------|------|---------|--------|",
+                (([(.phases // [])[] | "| phase | `\(.phase | cell)` | \(.secs | num) | attempt \(.attempt | num) |"]
+                  + (if (.open_phase | type) == "object" then ["| phase (open) | `\(.open_phase.phase | cell)` | \(.open_phase | open_secs) | attempt \(.open_phase.attempt | num) |"] else [] end)
+                  + [(.repo_checks // [])[] | "| repo check \(.index | num) | `\(.command | cell)` | \(.secs | num) | \(.source | cell)\(if .rc == null then "" else " rc=\(.rc | num)" end) |"]
+                  + (if (.open_repo_check | type) == "object" then ["| repo check \(.open_repo_check.index | num) (open) | `\(.open_repo_check.command | cell)` | \(.open_repo_check | open_secs) | observed |"] else [] end)
+                 )[0:60][])
+              else error("schema") end' "${summary_durations_file}" 2>/dev/null || true)"
+          fi
 
           {
             echo "## AI Validate Summary"
@@ -1741,6 +1956,15 @@ jobs:
             printf '| Summary | %s |\n' "${summary_text_escaped}"
             if [ -n "${SUMMARY_FAILURE_TEXT}" ]; then
               printf '| Failure summary | %s |\n' "${failure_text_escaped}"
+            fi
+            if [ -n "${summary_deadline_rows}" ]; then
+              printf '%s\n' "${summary_deadline_rows}"
+            else
+              echo "| Validation durations | durations unavailable |"
+            fi
+            if [ -n "${summary_durations_table}" ]; then
+              echo ""
+              printf '%s\n' "${summary_durations_table}"
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -1893,6 +2117,7 @@ jobs:
           # Exit 2 for harness_error so orchestration can distinguish a harness
           # defect (generator/canary produced an incorrect test) from an
           # application-side failure; exit 1 for every other non-pass outcome.
+          # harness_deadline (issue #11536) is a harness-class status too.
           # Issue #11194 (R1): print one machine-readable VALIDATE_ENFORCE line
           # before each failing exit. Values are untrusted step outputs, so
           # they default to "missing", map every byte outside [a-z_] to "_"
@@ -1901,7 +2126,7 @@ jobs:
           enforce_status="$(printf '%s' "${VALIDATION_STATUS:-missing}" | LC_ALL=C tr -c 'a-z_' '_' | LC_ALL=C cut -c1-32)"
           enforce_raw_status="$(printf '%s' "${VALIDATION_RAW_STATUS:-missing}" | LC_ALL=C tr -c 'a-z_' '_' | LC_ALL=C cut -c1-32)"
           enforce_line="VALIDATE_ENFORCE outcome=fail status=${enforce_status} raw_status=${enforce_raw_status}"
-          if [ "${VALIDATION_RAW_STATUS}" = "harness_error" ]; then
+          if [ "${VALIDATION_RAW_STATUS}" = "harness_error" ] || [ "${VALIDATION_RAW_STATUS}" = "harness_deadline" ]; then
             echo "Validation did not pass (harness error)."
             echo "${enforce_line}"
             exit 2

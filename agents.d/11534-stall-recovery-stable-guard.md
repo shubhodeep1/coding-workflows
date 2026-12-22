@@ -1,0 +1,5 @@
+<!-- agents: section="Workflow architecture" -->
+- **Stall-recovery empty-commit pushes never land on `stable` (issue #11534, follow-up to #11415).** Both retrigger_review empty-commit fallbacks in `scripts/orchestrate_poll_process.sh` (managed `execute_stall_recovery_action` and `run_standalone_stall_recovery`) call `_stall_recovery_stable_push_allowed "${head_ref}"` before the fetch, checkout, empty commit and `git push origin "HEAD:${head_ref}"`. The wrapper runs `stable_direct_push_guard stall_recovery` when `gh_helpers.sh` is loaded and otherwise refuses `stable` / `refs/heads/stable` inline. A refusal skips the push and logs `STALL_REVIEW_RETRIGGER_SKIP ... reason=fallback_push_failed detail=stable_refused`; the tick continues with the next item and no recovery budget is spent.
+
+<!-- agents: section="Stable log prefixes (contractual)" -->
+- `STABLE_DIRECT_PUSH_REFUSED` — also `source=stall_recovery` from `scripts/orchestrate_poll_process.sh` (`_stall_recovery_stable_push_allowed`, issue #11534): `STABLE_DIRECT_PUSH_REFUSED source=stall_recovery ref=refs/heads/stable`, followed by an `::error::` annotation. The prefix is registered by the #11415 fragment.

@@ -21,6 +21,7 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from review_autofix_step_scripts import expanded_test_and_mark_stable_text  # noqa: E402
 from test_test_and_mark_stable_plan_polling_guard import _run, _run_phase_step  # noqa: E402
 
 
@@ -48,7 +49,8 @@ NUMERIC_BUDGETS = (
 
 
 def _e2e_job() -> dict:
-	return yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["e2e-smoke-test"]
+	# Expanded: Validate prerequisites lives in scripts/stable_e2e_step_validate_prerequisites.sh (#11167).
+	return yaml.safe_load(expanded_test_and_mark_stable_text())["jobs"]["e2e-smoke-test"]
 
 
 def _validate_body() -> str:
@@ -131,8 +133,8 @@ def test_tightest_passing_budget_keeps_every_deadline_positive() -> None:
 
 
 def test_wait_steps_read_their_deadline_from_github_env() -> None:
-	text = WORKFLOW.read_text(encoding="utf-8")
-	assert 'if [[ "${E2E_CLARIFY_DEADLINE_EPOCH:-}" =~ ^[1-9][0-9]*$ ]]; then' in text
+	clarify = (REPO_ROOT / "scripts" / "stable_e2e_step_wait_clarify.sh").read_text(encoding="utf-8")
+	assert 'if [[ "${E2E_CLARIFY_DEADLINE_EPOCH:-}" =~ ^[1-9][0-9]*$ ]]; then' in clarify
 	plan = (REPO_ROOT / "scripts" / "stable_e2e_step_wait_plan.sh").read_text(encoding="utf-8")
 	assert 'if [[ "${E2E_PLAN_DEADLINE_EPOCH:-}" =~ ^[1-9][0-9]*$ ]]; then' in plan
 	implement = (REPO_ROOT / "scripts" / "stable_e2e_step_wait_implement.sh").read_text(encoding="utf-8")

@@ -1,7 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	BUFFER_APPEND_URL,
+	BUFFER_READER_CAPTURE_URL,
+	BUFFER_READER_CURSOR_URL,
 	DEFAULT_REGISTRY_URL,
+	READER_MAX_BODY_BYTES,
+	dedupKey,
+	readerRecordPath,
+	readerTokenMatches,
 	FORWARD_TIMEOUT_MS,
 	REGISTRY_TTL_MS,
 	TELEGRAM_API,
@@ -274,6 +280,7 @@ describe("capture", () => {
 			"message",
 			"telegram_bot_id",
 			"telegram_message_id",
+			"seen_by",
 		]);
 		expect(record.schema).toBe("alert_inbox.v2");
 		expect(record.id).toMatch(/^[0-9a-f]{32}$/);
@@ -286,6 +293,7 @@ describe("capture", () => {
 		expect(record.message).toBe(TEXT);
 		expect(record.telegram_bot_id).toBe(BOT_ID);
 		expect(record.telegram_message_id).toBe(42);
+		expect(record.seen_by).toBe("relay");
 		expect(body.path).toBe(`inbox/2026/12/08/03/${NOW_MS}-shubhodeep1-coding-workflows-${String(record.id).slice(0, 8)}.json`);
 		const serialized = JSON.stringify(body);
 		expect(serialized).not.toContain(CHAT_ID);
@@ -844,5 +852,241 @@ describe("helpers", () => {
 		expect(new TextEncoder().encode(record.message).length).toBe(4000);
 		expect(record.telegram_message_id).toBeNull();
 		expect(recordPath(NOW_MS, "Acme/Widgets", record.id)).toBe(`inbox/2026/12/08/03/${NOW_MS}-acme-widgets-01234567.json`);
+	});
+});
+
+describe("Telegram reader routes (#11431)", () => {
+	const READER_TOKEN = "reader-shared-secret-value-0123456789";
+	const READER_BOT = "777000111";
+	const READER_TEXT = "❌ ERROR price-keeper stalled: very private detail";
+	const DATE = Math.floor(NOW_MS / 1000) - 120;
+
+	interface BufferCall {
+		url: string;
+		method: string;
+		body: Record<string, unknown> | null;
+	}
+
+	function readerNamespace(answer: (call: BufferCall) => Response = () => Response.json({ outcome: "reader_only" }, { status: 202 }))
+	{
+		const calls: BufferCall[] = [];
+		const namespace: AlertBufferNamespace = {
+			idFromName: (name: string) => ({ name }),
+			get: () => ({
+				fetch: async (input: string, init?: RequestInit) => {
+					const call = { url: input, method: init?.method ?? "GET", body: init?.body ? JSON.parse(String(init.body)) : null };
+					calls.push(call);
+					return answer(call);
+				},
+			}),
+		};
+		return { namespace, calls };
+	}
+
+	function readerRequest(path: string, body: unknown, token: string | null = READER_TOKEN, method = "POST"): Request
+	{
+		const headers: Record<string, string> = { "content-type": "application/json" };
+		if (token !== null) {
+			headers.authorization = `Bearer ${token}`;
+		}
+		return new Request(`${RELAY}${path}`, { method, headers, body: method === "GET" ? undefined : typeof body === "string" ? body : JSON.stringify(body) });
+	}
+
+	const captureBody = (overrides: Record<string, unknown> = {}) => ({ bot_id: READER_BOT, message_id: 9001, date: DATE, text: READER_TEXT, ...overrides });
+
+	it("refuses every route with 503 when ALERT_READER_TOKEN is unset, and never calls the buffer", async () => {
+		const h = harness();
+		const { namespace, calls } = readerNamespace();
+		for (const [path, method] of [["/reader/capture", "POST"], ["/reader/cursor?bot=1", "GET"], ["/reader/cursor", "POST"]]) {
+			const response = await h.handler(readerRequest(path, captureBody(), READER_TOKEN, method), env(namespace));
+			expect(response.status).toBe(503);
+			expect(response.headers.get("X-Alert-Relay")).toBeNull();
+		}
+		expect(calls).toHaveLength(0);
+		expect(h.calls).toHaveLength(0);
+		expect(h.logs).toContain("ALERT_RELAY reader outcome=refused reason=reader_unconfigured");
+	});
+
+	it.each([
+		["a wrong token", "not-the-token"],
+		["a prefix of the token", READER_TOKEN.slice(0, 10)],
+		["no header", null],
+	])("answers 401 for %s", async (_label, token) => {
+		const h = harness();
+		const { namespace, calls } = readerNamespace();
+		const response = await h.handler(readerRequest("/reader/capture", captureBody(), token), env(namespace, { ALERT_READER_TOKEN: READER_TOKEN }));
+		expect(response.status).toBe(401);
+		expect(calls).toHaveLength(0);
+		expect(h.logs).toEqual(["ALERT_RELAY reader outcome=refused reason=unauthorized"]);
+	});
+
+	it("refuses with 503 when the inbox token or the buffer binding is missing", async () => {
+		const h = harness();
+		const missingInbox = await h.handler(readerRequest("/reader/capture", captureBody()), env(readerNamespace().namespace, { ALERT_READER_TOKEN: READER_TOKEN, INBOX_GITHUB_TOKEN: undefined }));
+		expect(missingInbox.status).toBe(503);
+		const missingBuffer = await h.handler(readerRequest("/reader/capture", captureBody()), env(undefined, { ALERT_READER_TOKEN: READER_TOKEN }));
+		expect(missingBuffer.status).toBe(503);
+		expect(h.logs).toEqual(["ALERT_RELAY reader outcome=refused reason=inbox_unconfigured", "ALERT_RELAY reader outcome=refused reason=buffer_unavailable"]);
+	});
+
+	it("answers 404 for unknown reader paths and methods", async () => {
+		const h = harness();
+		const { namespace } = readerNamespace();
+		const unknown = await h.handler(readerRequest("/reader/other", {}), env(namespace, { ALERT_READER_TOKEN: READER_TOKEN }));
+		expect(unknown.status).toBe(404);
+		const wrongMethod = await h.handler(readerRequest("/reader/capture", {}, READER_TOKEN, "GET"), env(namespace, { ALERT_READER_TOKEN: READER_TOKEN }));
+		expect(wrongMethod.status).toBe(404);
+	});
+
+	it.each([
+		["a non-digit bot id", { bot_id: "bot" }],
+		["a zero message id", { message_id: 0 }],
+		["a string message id", { message_id: "5" }],
+		["a date older than 30 days", { date: DATE - 31 * 24 * 3600 }],
+		["a date in the future", { date: Math.floor(NOW_MS / 1000) + 600 }],
+		["an empty text", { text: "" }],
+		["a text over 16 KiB", { text: "a".repeat(16 * 1024 + 1) }],
+	])("answers 400 for %s", async (_label, overrides) => {
+		const h = harness();
+		const { namespace, calls } = readerNamespace();
+		const response = await h.handler(readerRequest("/reader/capture", captureBody(overrides)), env(namespace, { ALERT_READER_TOKEN: READER_TOKEN }));
+		expect(response.status).toBe(400);
+		expect(calls).toHaveLength(0);
+		expect(h.logs).toEqual(["ALERT_RELAY reader outcome=refused reason=invalid_body"]);
+	});
+
+	it("answers 400 for invalid JSON and 413 for an oversize body", async () => {
+		const h = harness();
+		const { namespace } = readerNamespace();
+		const bad = await h.handler(readerRequest("/reader/capture", "{nope"), env(namespace, { ALERT_READER_TOKEN: READER_TOKEN }));
+		expect(bad.status).toBe(400);
+		const big = await h.handler(readerRequest("/reader/capture", JSON.stringify({ pad: "x".repeat(READER_MAX_BODY_BYTES) })), env(namespace, { ALERT_READER_TOKEN: READER_TOKEN }));
+		expect(big.status).toBe(413);
+	});
+
+	it("stores a reader_only record and logs the miss signal", async () => {
+		const h = harness();
+		const { namespace, calls } = readerNamespace();
+		const response = await h.handler(readerRequest("/reader/capture", captureBody()), env(namespace, { ALERT_READER_TOKEN: READER_TOKEN }));
+		expect(response.status).toBe(202);
+		expect(await response.json()).toEqual({ ok: true, outcome: "reader_only" });
+		expect(response.headers.get("X-Alert-Relay")).toBeNull();
+		expect(h.logs).toEqual([`ALERT_RELAY outcome=reader_only bot=${READER_BOT}`]);
+		expect(calls).toHaveLength(1);
+		expect(calls[0].url).toBe(BUFFER_READER_CAPTURE_URL);
+		const body = calls[0].body as { dedup_key: string; path: string; record: Record<string, unknown> };
+		expect(body.dedup_key).toBe(await dedupKey(DATE, READER_TEXT));
+		const record = body.record;
+		expect(record.seen_by).toBe("reader");
+		expect(record.telegram_message_id).toBeNull();
+		expect(record.telegram_bot_id).toBe(READER_BOT);
+		expect(record.source_repo).toBe("");
+		expect(record.app).toBe("telegram-reader");
+		expect(record.level).toBe("ERROR");
+		expect(record.level_source).toBe("text");
+		expect(record.message).toBe(READER_TEXT);
+		expect(body.path).toBe(`inbox/2026/12/08/03/${NOW_MS}-reader-${READER_BOT}-${String(record.id).slice(0, 8)}.json`);
+		expect(h.calls).toHaveLength(0);
+	});
+
+	it("maps the buffer's duplicate, 429 and error answers", async () => {
+		const cases: Array<[() => Response, number, string]> = [
+			[() => Response.json({ outcome: "duplicate" }, { status: 200 }), 200, `ALERT_RELAY reader outcome=duplicate bot=${READER_BOT}`],
+			[() => Response.json({ error: "rate_limited" }, { status: 429 }), 429, `ALERT_RELAY reader outcome=refused reason=rate_limited bot=${READER_BOT}`],
+			[() => Response.json({ error: "x" }, { status: 500 }), 502, `ALERT_RELAY reader outcome=refused reason=buffer_error bot=${READER_BOT}`],
+			[() => {
+				throw new TypeError("boom");
+			}, 502, `ALERT_RELAY reader outcome=refused reason=buffer_error bot=${READER_BOT}`],
+		];
+		for (const [answer, status, line] of cases) {
+			const h = harness();
+			const { namespace } = readerNamespace(answer);
+			const response = await h.handler(readerRequest("/reader/capture", captureBody()), env(namespace, { ALERT_READER_TOKEN: READER_TOKEN }));
+			expect(response.status).toBe(status);
+			expect(h.logs).toEqual([line]);
+		}
+	});
+
+	it("passes the cursor GET and POST through to the buffer", async () => {
+		const h = harness();
+		const { namespace, calls } = readerNamespace((call) => Response.json({ cursor: call.method === "GET" ? 41 : 42 }));
+		const get = await h.handler(readerRequest(`/reader/cursor?bot=${READER_BOT}`, null, READER_TOKEN, "GET"), env(namespace, { ALERT_READER_TOKEN: READER_TOKEN }));
+		expect(get.status).toBe(200);
+		expect(await get.json()).toEqual({ ok: true, cursor: 41 });
+		expect(calls[0].url).toBe(`${BUFFER_READER_CURSOR_URL}?bot=${READER_BOT}`);
+		const post = await h.handler(readerRequest("/reader/cursor", { bot_id: READER_BOT, message_id: 42 }), env(namespace, { ALERT_READER_TOKEN: READER_TOKEN }));
+		expect(post.status).toBe(200);
+		expect(await post.json()).toEqual({ ok: true, cursor: 42 });
+		expect(calls[1]).toEqual({ url: BUFFER_READER_CURSOR_URL, method: "POST", body: { bot_id: READER_BOT, message_id: 42 } });
+		const bad = await h.handler(readerRequest("/reader/cursor?bot=abc", null, READER_TOKEN, "GET"), env(namespace, { ALERT_READER_TOKEN: READER_TOKEN }));
+		expect(bad.status).toBe(400);
+		const lower = await h.handler(readerRequest("/reader/cursor", { bot_id: READER_BOT, message_id: -1 }), env(namespace, { ALERT_READER_TOKEN: READER_TOKEN }));
+		expect(lower.status).toBe(400);
+		expect(calls).toHaveLength(2);
+	});
+
+	it("sends a dedup key from Telegram's date and text on the relay send path", async () => {
+		const h = harness();
+		h.setTelegram(() => new Response(telegramAnswer({ date: DATE, text: "rendered text" }), { status: 200, headers: { "content-type": "application/json" } }));
+		const namespace = fakeNamespace();
+		await h.handler(sendRequest({ "X-Alert-Source": SELF }), env(namespace));
+		expect(namespace.appended[0].body).toHaveProperty("dedup_key", await dedupKey(DATE, "rendered text"));
+	});
+
+	it("falls back to the request text for the dedup key when the answer has none, and omits it without a date", async () => {
+		const h = harness();
+		h.setTelegram(() => new Response(telegramAnswer({ date: DATE, text: undefined }), { status: 200, headers: { "content-type": "application/json" } }));
+		const namespace = fakeNamespace();
+		await h.handler(sendRequest({ "X-Alert-Source": SELF }), env(namespace));
+		expect(namespace.appended[0].body).toHaveProperty("dedup_key", await dedupKey(DATE, TEXT));
+		const h2 = harness();
+		const plain = fakeNamespace();
+		await h2.handler(sendRequest({ "X-Alert-Source": SELF }), env(plain));
+		expect(plain.appended[0].body).not.toHaveProperty("dedup_key");
+	});
+
+	it("computes the dedup key and reader path helpers", async () => {
+		const known = await dedupKey(1700000000, "hello");
+		expect(known).toMatch(/^[0-9a-f]{64}$/);
+		const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode("1700000000\nhello")));
+		expect(known).toBe(Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join(""));
+		expect(await dedupKey(1700000000, "hello!")).not.toBe(known);
+		expect(await dedupKey(1700000001, "hello")).not.toBe(known);
+		expect(readerRecordPath(NOW_MS, "42", "abcdef0123456789abcdef0123456789")).toBe(`inbox/2026/12/08/03/${NOW_MS}-reader-42-abcdef01.json`);
+	});
+
+	it("compares reader tokens in constant time and fails closed", async () => {
+		expect(await readerTokenMatches(READER_TOKEN, READER_TOKEN)).toBe(true);
+		expect(await readerTokenMatches(READER_TOKEN, `${READER_TOKEN}x`)).toBe(false);
+		expect(await readerTokenMatches(READER_TOKEN, "short")).toBe(false);
+		expect(await readerTokenMatches(READER_TOKEN, "")).toBe(false);
+		expect(await readerTokenMatches("", "")).toBe(false);
+		expect(await readerTokenMatches(undefined, READER_TOKEN)).toBe(false);
+		expect(await readerTokenMatches(READER_TOKEN, null)).toBe(false);
+	});
+
+	it("never logs the reader token, the text or the record", async () => {
+		const lines: string[] = [];
+		for (const answer of [
+			() => Response.json({ outcome: "reader_only" }, { status: 202 }),
+			() => Response.json({ outcome: "duplicate" }, { status: 200 }),
+			() => Response.json({}, { status: 429 }),
+		]) {
+			const h = harness();
+			const { namespace } = readerNamespace(answer);
+			await h.handler(readerRequest("/reader/capture", captureBody()), env(namespace, { ALERT_READER_TOKEN: READER_TOKEN }));
+			await h.handler(readerRequest("/reader/capture", captureBody(), "wrong-token"), env(namespace, { ALERT_READER_TOKEN: READER_TOKEN }));
+			await h.handler(readerRequest("/reader/capture", captureBody({ text: "" })), env(namespace, { ALERT_READER_TOKEN: READER_TOKEN }));
+			lines.push(...h.logs);
+		}
+		expect(lines.length).toBeGreaterThan(0);
+		for (const line of lines) {
+			expect(line.startsWith("ALERT_RELAY ")).toBe(true);
+			expect(line).not.toContain(READER_TOKEN);
+			expect(line).not.toContain("wrong-token");
+			expect(line).not.toContain("private detail");
+			expect(line).not.toContain("inbox/");
+			expect(line).not.toContain(INBOX_TOKEN);
+		}
 	});
 });

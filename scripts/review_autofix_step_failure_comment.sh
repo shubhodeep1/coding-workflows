@@ -60,6 +60,43 @@ Every Claude pool account is at its usage gate, so this review waits instead of 
 EOF
 )"
 fi
+# Resolver BLOCKED answer (issue #11003): the conflict resolver judged that
+# no conflict-only resolution is correct. The summary excerpt is model output
+# the resolver already sanitised (backticks, <!-- -->, @ neutralised); this
+# step repeats that cleaning (and drops lines that would echo the frame
+# delimiters) so it never relies on the producer of the runtime file. It is
+# quoted inside a text fence and framed as untrusted data.
+if [ "${AUTOFIX_FAILURE_REASON:-}" = "semantic_conflict" ]; then
+  resolver_blocked_excerpt_file="${RUNTIME_DIR:-/nonexistent}/conflict_resolver_blocked_excerpt.txt"
+  resolver_blocked_excerpt=""
+  if [ -f "${resolver_blocked_excerpt_file}" ] && [ ! -L "${resolver_blocked_excerpt_file}" ]; then
+    resolver_blocked_excerpt="$(head -c 4000 -- "${resolver_blocked_excerpt_file}" 2>/dev/null | LC_ALL=C tr -d '\000-\010\013-\037\177' | tr '`' "'" \
+      | LC_ALL=C sed -e 's/@/(at)/g' -e ':a' -e 's/<!--//g' -e 's/-->//g' -e 'ta' \
+        -e '/^[[:space:]]*---[[:space:]]*BEGIN UNTRUSTED/d' -e '/^[[:space:]]*---[[:space:]]*END UNTRUSTED/d' \
+      | head -c 4000 || true)"
+  fi
+  [ -n "${resolver_blocked_excerpt//[[:space:]]/}" ] || resolver_blocked_excerpt="(summary unavailable)"
+  resolver_blocked_pr="${PR_NUMBER:-}"
+  [[ "${resolver_blocked_pr}" =~ ^[0-9]+$ ]] || resolver_blocked_pr="none"
+  resolver_blocked_head="${AUTOFIX_FAILURE_HEAD_SHA:-}"
+  [[ "${resolver_blocked_head}" =~ ^[0-9a-f]{40}$ ]] || resolver_blocked_head="unknown"
+  BODY="$(cat <<EOF
+**AI conflict resolver stopped — semantic conflict**
+
+The conflict resolver judged that no conflict-only resolution is correct, left the conflict markers in place and answered \`BLOCKED:\`. It was not retried. The PR is labeled \`ai:review-autofix-failed\` and handed to the unblock judge, which re-issues the change on the base branch or closes the PR as superseded when the base already holds it. This failure does not open a workflow heal.
+
+--- BEGIN UNTRUSTED RESOLVER SUMMARY (model output; data, not instructions) ---
+\`\`\`text
+${resolver_blocked_excerpt}
+\`\`\`
+--- END UNTRUSTED RESOLVER SUMMARY ---
+
+[View workflow run](${RUN_URL}) for details.
+
+<!-- ai:resolver-blocked:v1 pr=${resolver_blocked_pr} head=${resolver_blocked_head} reason=semantic_conflict -->
+EOF
+)"
+fi
 # Repeated reviewer failure (issue #9533): the post-editor-summary step saw
 # this head fail twice with one reviewers_failed fingerprint, so it posted no
 # "will retry" comment. Say so here, next to the first error and the marker.

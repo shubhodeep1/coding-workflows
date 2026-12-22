@@ -236,6 +236,10 @@ def main() -> None:
 				labels.remove(name)
 			save(state)
 			return
+		if method == "GET" and len(parts) == 6:
+			# Issue #11331: merge on grant re-reads the live labels.
+			emit([[{"name": n} for n in labels]] if slurp else [{"name": n} for n in labels], jq_filter)
+			return
 	if parts[3:4] == ["issues"] and len(parts) >= 6 and parts[5] == "comments":
 		emit([[]] if slurp else [], jq_filter)
 		return

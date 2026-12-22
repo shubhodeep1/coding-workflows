@@ -29,6 +29,7 @@ QUICK_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci_pr_quick.yml"
 SHA = "0123456789abcdef0123456789abcdef01234567"
 CHECKOUT_STEP = "Checkout the final CI status script"
 STATUS_STEP = "Report the final CI result as a commit status"
+TIMING_STEP = "Log CI run timing"
 AGGREGATE_STEP = "Require every CI job to succeed"
 
 
@@ -255,12 +256,20 @@ def test_lint_job_keeps_its_id_and_name() -> None:
 def test_status_steps_are_the_last_steps_of_lint() -> None:
 	steps = _lint_job()["steps"]
 	names = [step.get("name") for step in steps]
-	assert names[-2:] == [CHECKOUT_STEP, STATUS_STEP]
+	# Issue #11421: the CI_RUN_TIMING log step follows the status step and
+	# reuses its sparse checkout; it posts nothing.
+	assert names[-3:] == [CHECKOUT_STEP, STATUS_STEP, TIMING_STEP]
 	assert names.index(AGGREGATE_STEP) < names.index(CHECKOUT_STEP)
 	aggregate = steps[names.index(AGGREGATE_STEP)]
 	assert aggregate["id"] == "ci_require_all_jobs"
 
-	checkout, status = steps[-2], steps[-1]
+	checkout, status, timing = steps[-3], steps[-2], steps[-1]
+	assert timing["if"] == "always() && !cancelled() && !inputs.runner_image"
+	assert timing["continue-on-error"] is True
+	assert timing["timeout-minutes"] == 2
+	assert timing["env"]["GH_TOKEN"] == "${{ github.token }}"
+	assert "ci_cancelled_rerun.py ci-run-timing" in timing["run"]
+	assert "secrets." not in str(timing)
 	# `!inputs.runner_image`: the nightly runner-image canary never posts a status (Refs #9421).
 	assert checkout["if"] == "always() && !cancelled() && !inputs.runner_image"
 	assert checkout["continue-on-error"] is True

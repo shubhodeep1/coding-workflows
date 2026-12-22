@@ -965,6 +965,9 @@ attempt_self_heal_and_reexec()
     return 0
   fi
 
+  # Breadcrumb (issue #11536) only after the guards above: a self-heal that
+  # returns early does not leave the run reported as stuck in self_heal.
+  validation_phase_breadcrumb self_heal "${phase}"
   ensure_serena_bootstrap "${phase}"
 
   local heal_path="${PATH}"
@@ -2189,6 +2192,7 @@ write_result_files()
   write_status_file "${status}" "${summary}" "${failure_summary}" "${raw_status}"
   write_metadata_file "${status}" "${summary}" "${failure_summary}" "${raw_status}"
   validation_owner_merge_fields
+  validation_durations_merge_fields || true
   emit_validation_failure_summary "${status}" "${summary}" "${failure_summary}" "${raw_status}"
 }
 
@@ -2218,8 +2222,8 @@ VALIDATION_OWNER_PROJECT_PATHS=""
 VALIDATION_OWNER_REPORT="false"
 VALIDATION_OWNER_SWITCH_WARNED="0"
 VALIDATION_OWNER_MANAGED_PATHS_FILE="${VALIDATION_OWNER_MANAGED_PATHS_FILE:-}"
-VALIDATION_OWNER_STAGES="generate preflight sandbox canary run diagnose engine"
-VALIDATION_OWNER_REASONS="sandbox_unavailable preflight_failed canary_failed generate_failed engine_unavailable diagnosis_harness owner_paths mixed_harness_part escalated_repeat bounced_repeat"
+VALIDATION_OWNER_STAGES="generate preflight sandbox canary run diagnose engine deadline"
+VALIDATION_OWNER_REASONS="sandbox_unavailable preflight_failed canary_failed generate_failed engine_unavailable diagnosis_harness owner_paths mixed_harness_part escalated_repeat bounced_repeat harness_deadline"
 
 validation_owner_enabled()
 {
@@ -2491,6 +2495,7 @@ validation_owner_fixed()
     generate_failed) stage="generate" ;;
     engine_unavailable) stage="engine"; raw_status="codex_failure" ;;
     escalated_repeat) stage="run" ;;
+    harness_deadline) stage="deadline"; raw_status="harness_deadline" ;;
     *)
       echo "::warning::VALIDATION_OWNER outcome=fail_open reason=unknown_fixed_reason." >&2
       return 0
@@ -2791,6 +2796,440 @@ ${failure_summary}"
     "recommended_resume_action=${recommended_resume_action}" \
     "timestamp=${timestamp}"
 }
+
+# BEGIN validation deadline (issue #11536)
+# A validation that hangs in any phase used to run until GitHub cancelled the
+# job (then 180 minutes), leaving no log, artifact or verdict. validate.yml now
+# runs this script under `timeout` at VALIDATION_STEP_DEADLINE_MINUTES (default
+# and maximum derived from the job limit less the job reserve, 270 - 35 = 235,
+# issue #11628). Each phase leaves a breadcrumb (validation_phase.json in the runtime
+# dir plus a VALIDATION_PHASE log line), the TERM that `timeout` sends runs
+# validation_deadline_report with the current phase, and Phase 3 stops itself
+# VALIDATION_DEADLINE_RESERVE_SECS before the deadline. The report writes
+# raw_status=harness_deadline; the phase goes in deadline_phase.
+VALIDATION_PHASE_ALLOWLIST="bootstrap discover generate render preflight canary self_heal provision harness diagnose fix_issues report"
+VALIDATION_PHASE_FILE="${VALIDATION_PHASE_FILE:-${RUNTIME_DIR}/validation_phase.json}"
+VALIDATION_CURRENT_PHASE="${VALIDATION_CURRENT_PHASE:-unknown}"
+VALIDATION_CURRENT_PHASE_DETAIL=""
+VALIDATION_DEADLINE_REPORTED="${VALIDATION_DEADLINE_REPORTED:-0}"
+VALIDATION_TOTAL_CAP_KILLED=0
+
+# Defaults live here (unattended_system_instructions.md §8): an older
+# validate.yml, or a test, does not export the epoch. A self-heal re-exec
+# inherits the exported epoch, so it never pushes the deadline back.
+# Derived deadline (issue #11628): the default and the maximum are the job
+# limit (VALIDATION_JOB_TIMEOUT_MINUTES, 270) less the job reserve
+# (VALIDATION_DEADLINE_JOB_RESERVE_MINUTES, 35), the same numbers validate.yml
+# uses; an invalid VALIDATION_STEP_DEADLINE_MINUTES falls back to that value.
+validation_job_timeout_minutes="${VALIDATION_JOB_TIMEOUT_MINUTES:-270}"
+[[ "${validation_job_timeout_minutes}" =~ ^[1-9][0-9]{0,2}$ ]] || validation_job_timeout_minutes=270
+validation_job_reserve_minutes="${VALIDATION_DEADLINE_JOB_RESERVE_MINUTES:-35}"
+[[ "${validation_job_reserve_minutes}" =~ ^[1-9][0-9]{0,2}$ ]] || validation_job_reserve_minutes=35
+validation_deadline_max_minutes=$(( validation_job_timeout_minutes - validation_job_reserve_minutes ))
+if [ "${validation_deadline_max_minutes}" -lt 30 ]; then
+  validation_deadline_max_minutes=$(( 270 - 35 ))
+fi
+validation_deadline_minutes="${VALIDATION_STEP_DEADLINE_MINUTES:-${validation_deadline_max_minutes}}"
+if ! [[ "${validation_deadline_minutes}" =~ ^[0-9]{1,3}$ ]] \
+  || [ "$((10#${validation_deadline_minutes}))" -lt 30 ] || [ "$((10#${validation_deadline_minutes}))" -gt "${validation_deadline_max_minutes}" ]; then
+  validation_deadline_minutes="${validation_deadline_max_minutes}"
+fi
+validation_deadline_minutes=$((10#${validation_deadline_minutes}))
+if ! [[ "${VALIDATION_DEADLINE_EPOCH:-}" =~ ^[0-9]{1,12}$ ]]; then
+  VALIDATION_DEADLINE_EPOCH="$(( $(date +%s) + validation_deadline_minutes * 60 ))"
+fi
+export VALIDATION_DEADLINE_EPOCH
+# The step start (issue #11628) feeds the elapsed time and the 80% warning; a
+# caller that does not export it gets the start implied by the deadline.
+if ! [[ "${VALIDATION_STEP_START_EPOCH:-}" =~ ^[0-9]{1,12}$ ]]; then
+  VALIDATION_STEP_START_EPOCH="$(( 10#${VALIDATION_DEADLINE_EPOCH} - validation_deadline_minutes * 60 ))"
+fi
+VALIDATION_STEP_DEADLINE_MINUTES="${validation_deadline_minutes}"
+export VALIDATION_STEP_START_EPOCH VALIDATION_STEP_DEADLINE_MINUTES
+VALIDATION_DEADLINE_RESERVE_SECS="${VALIDATION_DEADLINE_RESERVE_SECS:-120}"
+if ! [[ "${VALIDATION_DEADLINE_RESERVE_SECS}" =~ ^[0-9]{1,5}$ ]] || [ "${VALIDATION_DEADLINE_RESERVE_SECS}" -le 0 ]; then
+  VALIDATION_DEADLINE_RESERVE_SECS=120
+fi
+
+# Print <phase> when it is in the allowlist, else `unknown`.
+validation_phase_normalize()
+{
+  local candidate="${1:-}" allowed
+  for allowed in ${VALIDATION_PHASE_ALLOWLIST}; do
+    if [ "${candidate}" = "${allowed}" ]; then
+      printf '%s\n' "${candidate}"
+      return 0
+    fi
+  done
+  printf 'unknown\n'
+}
+
+# Repository-controlled text (a repo-check command) may reach the detail, so
+# it is reduced to a fixed character class and capped.
+validation_phase_sanitize_detail()
+{
+  printf '%s' "${1:-}" | tr '\n\r\t' '   ' | tr -c '[:alnum:] ._:/=+-' '_' | cut -c1-160
+}
+
+# Usage: validation_phase_breadcrumb <phase> [detail]. Never fails the run.
+validation_phase_breadcrumb()
+{
+  local phase detail ts tmp
+  phase="$(validation_phase_normalize "${1:-}")"
+  detail="$(validation_phase_sanitize_detail "${2:-}")"
+  ts="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo unknown)"
+  VALIDATION_CURRENT_PHASE="${phase}"
+  VALIDATION_CURRENT_PHASE_DETAIL="${detail}"
+  echo "VALIDATION_PHASE phase=${phase} detail=${detail:-none} ts=${ts} attempt=${SELF_HEAL_ATTEMPT:-0}"
+  {
+    tmp="$(mktemp "${VALIDATION_PHASE_FILE}.XXXXXX" 2>/dev/null)" || return 0
+    if jq -n \
+      --arg phase "${phase}" \
+      --arg detail "${detail}" \
+      --arg ts "${ts}" \
+      --arg attempt "${SELF_HEAL_ATTEMPT:-0}" \
+      '{phase: $phase, detail: $detail, ts: $ts, self_heal_attempt: ($attempt | tonumber? // 0)}' > "${tmp}" 2>/dev/null \
+      && mv -f -- "${tmp}" "${VALIDATION_PHASE_FILE}" 2>/dev/null; then
+      :
+    else
+      rm -f -- "${tmp}" 2>/dev/null
+    fi
+  } || true
+  # Durations (issue #11628): a new phase closes the open one; a sub-step
+  # breadcrumb in the same phase does not.
+  validation_durations_phase_transition "${phase}" || true
+  validation_deadline_usage_check || true
+  return 0
+}
+
+# Durations (issue #11628). validation_durations.json in the runtime dir holds
+# each closed phase and repo check with its seconds, plus the open ones, so a
+# self-heal re-exec (which starts at `bootstrap` again) closes the phase it
+# left, and a run killed after the grace still leaves its records for the
+# Collect validation status fallback and the run summary. write_result_files
+# merges them into validation_status.json as `durations`. Every helper below
+# fails open: a write error never changes the verdict.
+VALIDATION_DURATIONS_FILE="${VALIDATION_DURATIONS_FILE:-${RUNTIME_DIR}/validation_durations.json}"
+VALIDATION_DURATIONS_MAX_ENTRIES=100
+VALIDATION_DEADLINE_WARN_PCT="${VALIDATION_DEADLINE_WARN_PCT:-80}"
+if ! [[ "${VALIDATION_DEADLINE_WARN_PCT}" =~ ^[1-9][0-9]$ ]] \
+  || [ "${VALIDATION_DEADLINE_WARN_PCT}" -lt 50 ] || [ "${VALIDATION_DEADLINE_WARN_PCT}" -gt 99 ]; then
+  VALIDATION_DEADLINE_WARN_PCT=80
+fi
+VALIDATION_DEADLINE_WARNED="${VALIDATION_DEADLINE_WARNED:-0}"
+
+# Print the current epoch, or nothing when `date` fails.
+validation_durations_now()
+{
+  local now
+  now="$(date +%s 2>/dev/null || true)"
+  [[ "${now}" =~ ^[0-9]{1,12}$ ]] || return 0
+  printf '%s\n' "${now}"
+}
+
+# Usage: validation_durations_update <jq filter> [jq args...]. Seeds the v1
+# skeleton when the file is missing or not v1, then writes atomically.
+validation_durations_update()
+{
+  local filter="${1:-.}" tmp skeleton
+  shift || true
+  [ -n "${VALIDATION_DURATIONS_FILE:-}" ] || return 0
+  [ -L "${VALIDATION_DURATIONS_FILE}" ] && return 0
+  skeleton='{schema: "validation_durations.v1",
+    step_start_epoch: ($vd_start | tonumber? // 0),
+    deadline_epoch: ($vd_deadline | tonumber? // 0),
+    deadline_minutes: ($vd_minutes | tonumber? // 0),
+    threshold_pct: ($vd_threshold | tonumber? // 80),
+    deadline_warned: false, repo_check_starts: 0,
+    open_phase: null, phases: [], open_repo_check: null, repo_checks: []}'
+  {
+    tmp="$(mktemp "${VALIDATION_DURATIONS_FILE}.XXXXXX" 2>/dev/null)" || return 0
+    if [ -f "${VALIDATION_DURATIONS_FILE}" ] \
+      && jq -e 'type == "object" and .schema == "validation_durations.v1"' "${VALIDATION_DURATIONS_FILE}" >/dev/null 2>&1; then
+      jq "$@" "${filter}" "${VALIDATION_DURATIONS_FILE}" > "${tmp}" 2>/dev/null
+    else
+      jq -n \
+        --arg vd_start "${VALIDATION_STEP_START_EPOCH:-0}" \
+        --arg vd_deadline "${VALIDATION_DEADLINE_EPOCH:-0}" \
+        --arg vd_minutes "${VALIDATION_STEP_DEADLINE_MINUTES:-0}" \
+        --arg vd_threshold "${VALIDATION_DEADLINE_WARN_PCT:-80}" \
+        "$@" "${skeleton} | ${filter}" > "${tmp}" 2>/dev/null
+    fi
+    if [ "$?" -eq 0 ] && [ -s "${tmp}" ] && mv -f -- "${tmp}" "${VALIDATION_DURATIONS_FILE}" 2>/dev/null; then
+      :
+    else
+      rm -f -- "${tmp}" 2>/dev/null
+    fi
+  } || true
+  return 0
+}
+
+# Usage: validation_durations_phase_transition <normalised phase>
+validation_durations_phase_transition()
+{
+  local phase="${1:-unknown}" now open_phase="" open_started="" open_attempt="" secs attempt
+  now="$(validation_durations_now)"
+  [ -n "${now}" ] || return 0
+  attempt="${SELF_HEAL_ATTEMPT:-0}"
+  [[ "${attempt}" =~ ^[0-9]{1,3}$ ]] || attempt=0
+  if [ -f "${VALIDATION_DURATIONS_FILE:-}" ] && [ ! -L "${VALIDATION_DURATIONS_FILE}" ]; then
+    IFS='|' read -r open_phase open_started open_attempt < <(jq -r \
+      '[(.open_phase.phase // ""), (.open_phase.started_epoch // ""), (.open_phase.attempt // 0)] | map(tostring | gsub("[|\\n]"; "_")) | join("|")' \
+      "${VALIDATION_DURATIONS_FILE}" 2>/dev/null) || true
+  fi
+  [ -n "${open_phase}" ] && [ "${open_phase}" = "${phase}" ] && return 0
+  if [ -n "${open_phase}" ] && [[ "${open_started}" =~ ^[0-9]{1,12}$ ]]; then
+    secs=$(( now - 10#${open_started} ))
+    [ "${secs}" -lt 0 ] && secs=0
+    [[ "${open_phase}" =~ ^[a-z_]{1,40}$ ]] || open_phase="unknown"
+    [[ "${open_attempt}" =~ ^[0-9]{1,3}$ ]] || open_attempt=0
+    echo "VALIDATION_DURATION kind=phase name=${open_phase} secs=${secs} attempt=${open_attempt}"
+  fi
+  validation_durations_update \
+    '(if (.open_phase | type) == "object" and (.open_phase.started_epoch | type) == "number" then
+        .phases = (((.phases // []) + [{phase: (.open_phase.phase // "unknown"), secs: ([($now - .open_phase.started_epoch), 0] | max), attempt: (.open_phase.attempt // 0)}])[-$max:])
+      else . end)
+     | .open_phase = {phase: $phase, started_epoch: $now, attempt: $attempt}' \
+    --argjson now "${now}" --arg phase "${phase}" --argjson attempt "$((10#${attempt}))" \
+    --argjson max "${VALIDATION_DURATIONS_MAX_ENTRIES}"
+  return 0
+}
+
+# Warn once per job (a self-heal re-exec inherits VALIDATION_DEADLINE_WARNED)
+# when the run has used VALIDATION_DEADLINE_WARN_PCT (default 80, 50 to 99)
+# percent of its step deadline. VALIDATION_DEADLINE_WARN is its own prefix so
+# the poller's VALIDATION_DEADLINE regex never reads a warning as a stop.
+validation_deadline_usage_check()
+{
+  local now elapsed deadline_secs pct minutes
+  [ "${VALIDATION_DEADLINE_WARNED:-0}" = "1" ] && return 0
+  [[ "${VALIDATION_STEP_START_EPOCH:-}" =~ ^[0-9]{1,12}$ ]] || return 0
+  [[ "${VALIDATION_DEADLINE_EPOCH:-}" =~ ^[0-9]{1,12}$ ]] || return 0
+  now="$(validation_durations_now)"
+  [ -n "${now}" ] || return 0
+  deadline_secs=$(( 10#${VALIDATION_DEADLINE_EPOCH} - 10#${VALIDATION_STEP_START_EPOCH} ))
+  [ "${deadline_secs}" -gt 0 ] || return 0
+  elapsed=$(( now - 10#${VALIDATION_STEP_START_EPOCH} ))
+  [ "${elapsed}" -lt 0 ] && elapsed=0
+  pct=$(( elapsed * 100 / deadline_secs ))
+  [ "${pct}" -ge "${VALIDATION_DEADLINE_WARN_PCT}" ] || return 0
+  minutes=$(( deadline_secs / 60 ))
+  echo "::warning::Validation has used ${pct}% of its ${minutes}-minute step deadline (phase ${VALIDATION_CURRENT_PHASE:-unknown})."
+  echo "VALIDATION_DEADLINE_WARN pct=${pct} threshold_pct=${VALIDATION_DEADLINE_WARN_PCT} elapsed_secs=${elapsed} deadline_secs=${deadline_secs} phase=${VALIDATION_CURRENT_PHASE:-unknown}"
+  VALIDATION_DEADLINE_WARNED=1
+  export VALIDATION_DEADLINE_WARNED
+  validation_durations_update '.deadline_warned = true'
+  return 0
+}
+
+# Leading NAME=value assignments of an override command may carry values, so
+# each is shown as NAME=_ before the command reaches any record.
+validation_durations_redact_assignments()
+{
+  local rest="${1:-}" out="" assignment_re
+  assignment_re="^([A-Za-z_][A-Za-z0-9_]*)=(\"[^\"]*\"|'[^']*'|[^[:space:]]*)([[:space:]]+(.*))?$"
+  rest="${rest#"${rest%%[![:space:]]*}"}"
+  while [[ "${rest}" =~ ${assignment_re} ]]; do
+    out+="${BASH_REMATCH[1]}=_ "
+    rest="${BASH_REMATCH[4]:-}"
+  done
+  printf '%s' "${out}${rest}"
+}
+
+# Usage: validation_durations_close_repo_check <observed|reported> [secs] [rc]
+validation_durations_close_repo_check()
+{
+  local source="${1:-observed}" secs="${2:-}" rc="${3:-}" now open_index="" open_started=""
+  case "${source}" in observed|reported) ;; *) source="observed" ;; esac
+  [ -f "${VALIDATION_DURATIONS_FILE:-}" ] && [ ! -L "${VALIDATION_DURATIONS_FILE}" ] || return 0
+  IFS='|' read -r open_index open_started < <(jq -r \
+    '[(.open_repo_check.index // ""), (.open_repo_check.started_epoch // "")] | map(tostring | gsub("[|\\n]"; "_")) | join("|")' \
+    "${VALIDATION_DURATIONS_FILE}" 2>/dev/null) || true
+  [[ "${open_index}" =~ ^[0-9]{1,6}$ ]] && [[ "${open_started}" =~ ^[0-9]{1,12}$ ]] || return 0
+  if [ -z "${secs}" ]; then
+    now="$(validation_durations_now)"
+    [ -n "${now}" ] || return 0
+    secs=$(( now - 10#${open_started} ))
+    [ "${secs}" -lt 0 ] && secs=0
+  fi
+  secs=$((10#${secs}))
+  echo "VALIDATION_DURATION kind=repo_check index=${open_index} secs=${secs} source=${source}"
+  validation_durations_update \
+    '.repo_checks = (((.repo_checks // []) + [{index: .open_repo_check.index, command: (.open_repo_check.command // ""), secs: $secs, source: $source, rc: (if $rc == "" then null else ($rc | tonumber) end)}])[-$max:])
+     | .open_repo_check = null' \
+    --argjson secs "${secs}" --arg source "${source}" --arg rc "${rc:+$((10#${rc}))}" \
+    --argjson max "${VALIDATION_DURATIONS_MAX_ENTRIES}"
+  return 0
+}
+
+# Usage: validation_durations_repo_check_event start <command>
+#        validation_durations_repo_check_event duration <secs> <rc>
+# `start` closes the open check as observed (the watch loop's 5 s tick) and
+# opens the next one; `duration` (an exact `# repo-check duration:` line from
+# scripts/run_validation_repo_checks.sh) closes it as reported.
+validation_durations_repo_check_event()
+{
+  local kind="${1:-}" now command
+  case "${kind}" in
+    start)
+      now="$(validation_durations_now)"
+      [ -n "${now}" ] || return 0
+      command="$(validation_durations_redact_assignments "${2:-}")"
+      command="$(validation_phase_sanitize_detail "${command}")"
+      validation_durations_close_repo_check observed
+      validation_durations_update \
+        '.repo_check_starts = ((.repo_check_starts // 0) + 1)
+         | .open_repo_check = {index: .repo_check_starts, command: $command, started_epoch: $now}' \
+        --arg command "${command}" --argjson now "${now}"
+      ;;
+    duration)
+      [[ "${2:-}" =~ ^[0-9]{1,6}$ ]] && [[ "${3:-}" =~ ^[0-9]{1,3}$ ]] || return 0
+      validation_durations_close_repo_check reported "$2" "$3"
+      ;;
+  esac
+  return 0
+}
+
+# Usage: validation_durations_repo_check_lines <log lines>. Dispatches each
+# `# repo-check start:` / `# repo-check duration:` line in log order.
+validation_durations_repo_check_lines()
+{
+  local line rest secs rc
+  [ -n "${1:-}" ] || return 0
+  while IFS= read -r line; do
+    case "${line}" in
+      *'# repo-check start:'*)
+        rest="${line#*# repo-check start:}"
+        rest="${rest#"${rest%%[![:space:]]*}"}"
+        validation_durations_repo_check_event start "${rest}"
+        ;;
+      *'# repo-check duration: '*)
+        rest="${line#*# repo-check duration: }"
+        secs="${rest%%s rc=*}"
+        rc="${rest#*s rc=}"
+        rc="${rc%%[!0-9]*}"
+        validation_durations_repo_check_event duration "${secs}" "${rc}"
+        ;;
+    esac
+  done <<< "${1}"
+  return 0
+}
+
+# Merges `durations` into STATUS_FILE (called by write_result_files) and logs
+# the run's total use of its deadline.
+validation_durations_merge_fields()
+{
+  local now elapsed=0 deadline_secs=0 pct=0 tmp
+  # A run that crossed the warning threshold after its last breadcrumb or
+  # Phase 3 tick still warns once, and deadline_warned matches used_pct.
+  validation_deadline_usage_check || true
+  {
+    now="$(validation_durations_now)"
+    [ -n "${now}" ] || return 0
+    if [[ "${VALIDATION_STEP_START_EPOCH:-}" =~ ^[0-9]{1,12}$ ]] && [[ "${VALIDATION_DEADLINE_EPOCH:-}" =~ ^[0-9]{1,12}$ ]]; then
+      deadline_secs=$(( 10#${VALIDATION_DEADLINE_EPOCH} - 10#${VALIDATION_STEP_START_EPOCH} ))
+      elapsed=$(( now - 10#${VALIDATION_STEP_START_EPOCH} ))
+      [ "${elapsed}" -lt 0 ] && elapsed=0
+      if [ "${deadline_secs}" -gt 0 ]; then
+        pct=$(( elapsed * 100 / deadline_secs ))
+      else
+        deadline_secs=0
+      fi
+    fi
+    echo "VALIDATION_DURATION kind=total elapsed_secs=${elapsed} deadline_secs=${deadline_secs} used_pct=${pct}"
+    [ -n "${STATUS_FILE:-}" ] && [ -f "${STATUS_FILE}" ] && [ ! -L "${STATUS_FILE}" ] || return 0
+    [ -f "${VALIDATION_DURATIONS_FILE:-}" ] && [ ! -L "${VALIDATION_DURATIONS_FILE}" ] || return 0
+    tmp="$(mktemp "${STATUS_FILE}.XXXXXX" 2>/dev/null)" || return 0
+    if jq \
+      --slurpfile vd "${VALIDATION_DURATIONS_FILE}" \
+      --argjson now "${now}" --argjson elapsed "${elapsed}" --argjson deadline_secs "${deadline_secs}" \
+      --argjson pct "${pct}" --argjson threshold "${VALIDATION_DEADLINE_WARN_PCT}" \
+      'def open_secs: if type == "object" and (.started_epoch | type) == "number" then . + {secs: ([($now - .started_epoch), 0] | max)} else null end;
+       ($vd[0] // null) as $d
+       | if ($d | type) == "object" and $d.schema == "validation_durations.v1" then
+           . + {durations: {
+             phases: ($d.phases // []),
+             repo_checks: ($d.repo_checks // []),
+             open_phase: ($d.open_phase | open_secs),
+             open_repo_check: ($d.open_repo_check | open_secs),
+             elapsed_secs: $elapsed, deadline_secs: $deadline_secs, deadline_used_pct: $pct,
+             threshold_pct: $threshold, deadline_warned: ($d.deadline_warned // false)}}
+         else error("validation_durations schema") end' \
+      "${STATUS_FILE}" > "${tmp}" 2>/dev/null \
+      && mv -f -- "${tmp}" "${STATUS_FILE}" 2>/dev/null; then
+      :
+    else
+      rm -f -- "${tmp}" 2>/dev/null
+    fi
+  } || true
+  return 0
+}
+
+# Usage: validation_deadline_report <phase> <step_deadline|phase3_total_cap>
+# Mirrors fail_closed_validation_sandbox: diagnosis file, harness owner,
+# tracking comment, verdict label, status files, alert, then exit 0 (the
+# Enforce validation outcome step fails the job on status=fail).
+validation_deadline_report()
+{
+  local phase cause detail summary failure_summary repo_check_count="0" repo_check_last="" status_tmp
+  [ "${VALIDATION_DEADLINE_REPORTED:-0}" = "1" ] && return 0
+  VALIDATION_DEADLINE_REPORTED=1
+  trap '' TERM
+  set +e
+  phase="$(validation_phase_normalize "${1:-}")"
+  cause="${2:-step_deadline}"
+  case "${cause}" in
+    step_deadline|phase3_total_cap) ;;
+    *) cause="step_deadline" ;;
+  esac
+  detail="${VALIDATION_CURRENT_PHASE_DETAIL:-}"
+  # Only in Phase 3: after its `wait` the PID is reaped and may be reused.
+  if [ "${phase}" = "harness" ] && [[ "${VALIDATION_PID:-}" =~ ^[0-9]+$ ]] && [ "${VALIDATION_TOTAL_CAP_KILLED:-0}" != "1" ]; then
+    kill "${VALIDATION_PID}" 2>/dev/null
+    # A signal to the helper's sudo does not reach the sandbox user's processes.
+    if [ -n "${VALIDATION_HARNESS_SANDBOX_SCRIPT:-}" ] && [ -f "${VALIDATION_HARNESS_SANDBOX_SCRIPT}" ]; then
+      bash "${VALIDATION_HARNESS_SANDBOX_SCRIPT}" cleanup >> "${VALIDATION_LOG_FILE:-/dev/null}" 2>&1
+    fi
+  fi
+  if [ "${phase}" = "harness" ] && [ -f "${VALIDATION_LOG_FILE:-}" ]; then
+    repo_check_count="$(grep -ac '# repo-check start:' "${VALIDATION_LOG_FILE}" 2>/dev/null)"
+    [[ "${repo_check_count}" =~ ^[0-9]+$ ]] || repo_check_count="0"
+    if [ "${repo_check_count}" -gt 0 ]; then
+      repo_check_last="$(grep -a '# repo-check start:' "${VALIDATION_LOG_FILE}" 2>/dev/null | tail -n 1 | sed 's/^.*# repo-check start:[[:space:]]*//')"
+      repo_check_last="$(validation_phase_sanitize_detail "${repo_check_last}")"
+      detail="repo_check ${repo_check_count}: ${repo_check_last}"
+    fi
+  fi
+  detail="$(validation_phase_sanitize_detail "${detail}")"
+  summary="Validation stopped at the step deadline (phase ${phase})"
+  failure_summary="Validation was still in phase ${phase}${detail:+ (${detail})} when the step deadline was reached (cause ${cause}); raw_status=harness_deadline."
+  echo "VALIDATION_DEADLINE outcome=report phase=${phase} cause=${cause} detail=${detail:-none}"
+  if [ -n "${DIAGNOSE_RESULT_FILE:-}" ]; then
+    jq -n \
+      --arg diagnosis "${failure_summary}" \
+      --arg harness_fixes "Validation hung in phase ${phase} until the step deadline. Find the hang from the VALIDATION_PHASE lines in the job log and validation_phase.json in the artifacts." \
+      '{status: "harness_error", diagnosis: $diagnosis, fix_issues: [], harness_fixes: $harness_fixes}' > "${DIAGNOSE_RESULT_FILE}" 2>/dev/null
+  fi
+  validation_owner_fixed harness_deadline "${phase}"
+  post_tracking_comment "## ❌ Runtime validation harness error: step deadline reached\n\n${failure_summary}\n\n- Phase: \`${phase}\`\n- Detail: \`${detail:-none}\`\n- Cause: \`${cause}\`\n- \`raw_status=harness_deadline\`$(validation_owner_comment_marker)"
+  set_tracking_phase_label "ai:validation-failed"
+  write_result_files "fail" "${summary}" "${failure_summary}" "harness_deadline"
+  if [ -n "${STATUS_FILE:-}" ] && [ -f "${STATUS_FILE}" ]; then
+    status_tmp="$(mktemp "${STATUS_FILE}.XXXXXX" 2>/dev/null)"
+    if [ -n "${status_tmp}" ] \
+      && jq --arg phase "${phase}" --arg cause "${cause}" '. + {deadline_phase: $phase, deadline_cause: $cause}' "${STATUS_FILE}" > "${status_tmp}" 2>/dev/null; then
+      mv -f -- "${status_tmp}" "${STATUS_FILE}"
+    else
+      rm -f -- "${status_tmp}" 2>/dev/null
+    fi
+  fi
+  tg_notify "Validation for ${GITHUB_REPOSITORY:-}#${TRACKING_ISSUE_RAW:-} stopped at the step deadline in phase ${phase} (${cause})." "ERROR"
+  exit 0
+}
+
+trap 'validation_deadline_report "${VALIDATION_CURRENT_PHASE:-unknown}" step_deadline' TERM
+validation_phase_breadcrumb bootstrap
+# END validation deadline
 
 # BEGIN validation cycle derivation (project #7913 p4)
 # Neither validate.yml nor the consumer ai-validate.yml wrapper passes
@@ -4093,6 +4532,10 @@ run_validate_engine_attempt() {
   local engine_root="${CLAUDE_ENGINE_SUPPORT_DIR:-${RUNNER_TEMP:-/tmp}/claude-engine-support}"
   local engine_script="${engine_root}/scripts/ai_engine.sh"
 
+  # Editor sub-step breadcrumb (issue #11536): the phase stays the current
+  # one (discover, diagnose, ...); the detail names the editor attempt.
+  validation_phase_breadcrumb "${VALIDATION_CURRENT_PHASE:-unknown}" "editor ${phase_name}"
+
   if [ ! -f "${engine_script}" ] || [ -L "${engine_script}" ]; then
     echo "AI_ENGINE_FALLBACK role=${role} reason=engine_support_missing" >&2
     run_validate_codex_attempt "${phase_name}" "${prompt_file}" "${output_file}" "${log_file}" "${status_file}"
@@ -4223,6 +4666,7 @@ fi
 echo "${VALIDATE_STATIC_SIZE_LINE}" >&2
 
 
+validation_phase_breadcrumb discover
 # ---------------------------------------------------------------
 # Phase 0: Discover validation hints when repository hints are absent
 #
@@ -4543,6 +4987,7 @@ fi
 # ---------------------------------------------------------------
 # Phase 1: Generate validation harness
 # ---------------------------------------------------------------
+validation_phase_breadcrumb generate
 set_tracking_phase_label "ai:validating"
 
 if command -v git >/dev/null 2>&1 && [ -d .git ]; then
@@ -4657,6 +5102,7 @@ if [ "${VALIDATION_CYCLE}" -gt 1 ] && is_tracking_run; then
   fi
 fi
 
+validation_phase_breadcrumb render
 echo "Validation harness template render mode is enabled (VALIDATION_USE_TEMPLATES=${VALIDATION_USE_TEMPLATES}, enabled=${VALIDATION_USE_TEMPLATES_ENABLED})."
 if run_template_validation_harness_renderer; then
 	renderer_exit=0
@@ -4804,6 +5250,7 @@ fi
 # ---------------------------------------------------------------
 # Phase 2: Pre-flight checks for generated harness
 # ---------------------------------------------------------------
+validation_phase_breadcrumb preflight
 if ! run_preflight_checks; then
   render_recovery_exit=1
   if attempt_render_recovery_after_preflight_failure; then
@@ -4923,6 +5370,7 @@ fail_closed_validation_sandbox()
   exit 0
 }
 
+validation_phase_breadcrumb provision
 if [ ! -f "${VALIDATION_HARNESS_SANDBOX_SCRIPT}" ]; then
   fail_closed_validation_sandbox "sandbox_helper_missing"
 fi
@@ -5001,6 +5449,16 @@ else
   ensure_runtime_validation_driver
   GENERATED_VALIDATE_SCRIPT_PATH="${VALIDATION_RUNNER_FILE}"
 fi
+# Total cap (issue #11536): the idle watchdog below cannot stop a harness that
+# keeps printing, so Phase 3 also stops VALIDATION_DEADLINE_RESERVE_SECS
+# before the step deadline and reports harness_deadline itself.
+PHASE3_TOTAL_DEADLINE_EPOCH=$(( VALIDATION_DEADLINE_EPOCH - VALIDATION_DEADLINE_RESERVE_SECS ))
+# Checked before the harness breadcrumb: the harness has not started, so the
+# report names the phase that used up the time.
+if [ "$(date +%s)" -ge "${PHASE3_TOTAL_DEADLINE_EPOCH}" ]; then
+  validation_deadline_report "${VALIDATION_CURRENT_PHASE:-unknown}" phase3_total_cap
+fi
+validation_phase_breadcrumb harness
 : > "${VALIDATION_HARNESS_SANDBOX_STATUS_FILE}" 2>/dev/null || true
 "${VALIDATION_HARNESS_CREDENTIAL_SCRUB[@]}" bash "${VALIDATION_HARNESS_SANDBOX_SCRIPT}" run "${GENERATED_VALIDATE_SCRIPT_PATH}" > "${VALIDATION_LOG_FILE}" 2>&1 &
 VALIDATION_PID=$!
@@ -5009,11 +5467,44 @@ VALIDATION_PID=$!
 LAST_SIZE=0
 IDLE_ELAPSED=0
 POLL_INTERVAL=5
+# Repo-check sub-step breadcrumb (issue #11536): only the bytes added since
+# the last tick are scanned for `# repo-check start:` lines, and each new
+# check is written to validation_phase.json and the job log as it starts.
+PHASE3_REPO_CHECK_SCAN_OFFSET=0
+PHASE3_REPO_CHECK_COUNT=0
 while kill -0 "${VALIDATION_PID}" 2>/dev/null; do
   CURRENT_SIZE=0
   if [ -f "${VALIDATION_LOG_FILE}" ]; then
     CURRENT_SIZE=$(stat -c%s "${VALIDATION_LOG_FILE}" 2>/dev/null || echo 0)
   fi
+  if [[ "${CURRENT_SIZE}" =~ ^[0-9]+$ ]] && [ "${CURRENT_SIZE}" -gt "${PHASE3_REPO_CHECK_SCAN_OFFSET}" ]; then
+    phase3_scan_len=$((CURRENT_SIZE - PHASE3_REPO_CHECK_SCAN_OFFSET))
+    # Stop at the last newline, so a line still being written is read whole on
+    # a later tick (a partial line over 64 KiB is scanned as it is).
+    if [ "$(tail -c +"${CURRENT_SIZE}" "${VALIDATION_LOG_FILE}" 2>/dev/null | head -c 1 | wc -l)" -eq 0 ]; then
+      phase3_scan_partial="$(tail -c +"$((PHASE3_REPO_CHECK_SCAN_OFFSET + 1))" "${VALIDATION_LOG_FILE}" 2>/dev/null | head -c "${phase3_scan_len}" | tail -n 1 | wc -c)"
+      [[ "${phase3_scan_partial// /}" =~ ^[0-9]+$ ]] && [ "${phase3_scan_partial// /}" -le 65536 ] && phase3_scan_len=$((phase3_scan_len - ${phase3_scan_partial// /}))
+    fi
+    # Durations (issue #11628): `duration:` lines are read in the same scan.
+    phase3_new_lines="$(tail -c +"$((PHASE3_REPO_CHECK_SCAN_OFFSET + 1))" "${VALIDATION_LOG_FILE}" 2>/dev/null \
+      | head -c "${phase3_scan_len}" | grep -a -E '# repo-check (start:|duration: )' || true)"
+    phase3_new_checks="$(printf '%s\n' "${phase3_new_lines}" | grep -a '# repo-check start:' || true)"
+    # At most 200 marker lines get duration records per tick, so test output
+    # that prints the marker cannot hold up the idle watchdog and total cap.
+    # A cut window starts at its first `start:` line, so a kept `duration:`
+    # line whose `start:` was cut never closes an unrelated open check.
+    if [ "$(printf '%s\n' "${phase3_new_lines}" | wc -l)" -gt 200 ]; then
+      phase3_new_lines="$(printf '%s\n' "${phase3_new_lines}" | tail -n 200 | sed -n '/# repo-check start:/,$p')"
+    fi
+    PHASE3_REPO_CHECK_SCAN_OFFSET=$((PHASE3_REPO_CHECK_SCAN_OFFSET + phase3_scan_len))
+    validation_durations_repo_check_lines "${phase3_new_lines}" || true
+    if [ -n "${phase3_new_checks}" ]; then
+      PHASE3_REPO_CHECK_COUNT=$(( PHASE3_REPO_CHECK_COUNT + $(printf '%s\n' "${phase3_new_checks}" | wc -l) ))
+      validation_phase_breadcrumb harness "repo_check ${PHASE3_REPO_CHECK_COUNT}: $(validation_durations_redact_assignments "$(printf '%s\n' "${phase3_new_checks}" | tail -n 1 | sed 's/^.*# repo-check start:[[:space:]]*//')")"
+    fi
+  fi
+
+  validation_deadline_usage_check || true
 
   if [ "${CURRENT_SIZE}" -ne "${LAST_SIZE}" ]; then
     LAST_SIZE="${CURRENT_SIZE}"
@@ -5036,19 +5527,50 @@ while kill -0 "${VALIDATION_PID}" 2>/dev/null; do
     break
   fi
 
+  if [ "$(date +%s)" -ge "${PHASE3_TOTAL_DEADLINE_EPOCH}" ]; then
+    echo "Validation reached the step deadline (Phase 3 total cap, ${VALIDATION_DEADLINE_RESERVE_SECS}s before the step deadline) — terminating." >> "${VALIDATION_LOG_FILE}"
+    kill "${VALIDATION_PID}" 2>/dev/null || true
+    sleep 30
+    if kill -0 "${VALIDATION_PID}" 2>/dev/null; then
+      kill -9 "${VALIDATION_PID}" 2>/dev/null || true
+    fi
+    VALIDATION_TOTAL_CAP_KILLED=1
+    bash "${VALIDATION_HARNESS_SANDBOX_SCRIPT}" cleanup >> "${VALIDATION_LOG_FILE}" 2>&1 || true
+    break
+  fi
+
   sleep "${POLL_INTERVAL}"
 done
 
 wait "${VALIDATION_PID}" 2>/dev/null
 VALIDATION_EXIT=$?
+# Reaped (issue #11536): a TERM from here on must not signal a reused PID.
+VALIDATION_PID=""
 set -e
+# Durations (issue #11628): read the lines written after the last tick, then
+# close a repo check still open as observed.
+if [ -f "${VALIDATION_LOG_FILE}" ]; then
+  phase3_final_lines="$(tail -c +"$((PHASE3_REPO_CHECK_SCAN_OFFSET + 1))" "${VALIDATION_LOG_FILE}" 2>/dev/null \
+    | grep -a -E '# repo-check (start:|duration: )' || true)"
+  # Same 200-line cap as the watch loop, cut at a `start:` line.
+  if [ "$(printf '%s\n' "${phase3_final_lines}" | wc -l)" -gt 200 ]; then
+    phase3_final_lines="$(printf '%s\n' "${phase3_final_lines}" | tail -n 200 | sed -n '/# repo-check start:/,$p')"
+  fi
+  validation_durations_repo_check_lines "${phase3_final_lines}" || true
+fi
+validation_durations_close_repo_check observed || true
 
-if [ "${VALIDATION_IDLE_KILLED}" -eq 0 ] && [ "${VALIDATION_EXIT}" -eq 3 ] \
+if [ "${VALIDATION_IDLE_KILLED}" -eq 0 ] && [ "${VALIDATION_TOTAL_CAP_KILLED}" -eq 0 ] && [ "${VALIDATION_EXIT}" -eq 3 ] \
   && grep -q '^fail ' "${VALIDATION_HARNESS_SANDBOX_STATUS_FILE}" 2>/dev/null; then
   fail_closed_validation_sandbox "$(sed -n 's/^fail //p' "${VALIDATION_HARNESS_SANDBOX_STATUS_FILE}" 2>/dev/null | head -n 1)"
 fi
 
 tail -n 200 "${VALIDATION_LOG_FILE}" > "${VALIDATION_LOG_TAIL_FILE}" 2>/dev/null || true
+
+if [ "${VALIDATION_TOTAL_CAP_KILLED}" -eq 1 ]; then
+  # Exits: neither diagnose nor self-heal runs after a deadline stop.
+  validation_deadline_report harness phase3_total_cap
+fi
 
 if [ "${VALIDATION_IDLE_KILLED}" -eq 1 ] || [ "${VALIDATION_EXIT}" -eq 124 ] || [ "${VALIDATION_EXIT}" -eq 137 ]; then
   timeout_test="validation-idle-timeout"
@@ -5101,6 +5623,7 @@ else
 fi
 
 RESULT_KIND="$(jq -r '.result // "fail"' "${VALIDATION_RESULT_FILE}")"
+validation_phase_breadcrumb report "result=${RESULT_KIND}"
 TOTAL_TESTS="$(jq -r '.total_tests // 0' "${VALIDATION_RESULT_FILE}")"
 PASSED_TESTS="$(jq -r '.passed_tests // 0' "${VALIDATION_RESULT_FILE}")"
 FAILED_TESTS="$(jq -r '.failed_tests // 0' "${VALIDATION_RESULT_FILE}")"
@@ -5223,6 +5746,7 @@ if [ -d validation/logs ]; then
 fi
 
 
+validation_phase_breadcrumb canary
 # ---------------------------------------------------------------
 # Canary shortcut: classify infra-only canary failure as harness_error
 # ---------------------------------------------------------------
@@ -5288,6 +5812,7 @@ fi
 # ---------------------------------------------------------------
 # Phase 4: Diagnose failures
 # ---------------------------------------------------------------
+validation_phase_breadcrumb diagnose
 ensure_serena_bootstrap "diagnose"
 DIAGNOSE_SERENA_TOOL_HINTS="$(build_validate_serena_tool_hints "diagnose" || true)"
 diagnose_semble_query="$(build_validate_diagnose_semble_query || true)"
@@ -5478,6 +6003,7 @@ if [ "${DIAG_STATUS}" = "needs_fixes" ] \
 	fi
 fi
 
+validation_phase_breadcrumb fix_issues "status=${DIAG_STATUS:-}"
 validation_owner_route_diagnosis
 
 case "${DIAG_STATUS}" in

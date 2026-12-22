@@ -25,11 +25,14 @@ class DigitalOcean:
 	def _headers(self) -> dict[str, str]:
 		return {"Authorization": f"Bearer {self.token}"}
 
-	def create_droplet(self, *, name: str, region: str, size: str, image: str, tags: list[str], user_data: str, vpc_uuid: str) -> dict[str, Any]:
+	def create_droplet(self, *, name: str, region: str, size: str, image: str, tags: list[str], user_data: str, vpc_uuid: str, ssh_keys: tuple[str, ...] = ()) -> dict[str, Any]:
 		"""Create in the dedicated runner VPC, never the region's default VPC."""
 		if not vpc_uuid:
 			raise ValueError("vpc_uuid is required")
-		body = {"name": name, "region": region, "size": size, "image": image, "tags": tags, "user_data": user_data, "vpc_uuid": vpc_uuid, "ipv6": False, "monitoring": False, "backups": False}
+		# A snapshot is addressed by its numeric id, a public image by its slug.
+		body = {"name": name, "region": region, "size": size, "image": int(image) if image.isdigit() else image, "tags": tags, "user_data": user_data, "vpc_uuid": vpc_uuid, "ipv6": False, "monitoring": False, "backups": False}
+		if ssh_keys:
+			body["ssh_keys"] = [int(key) if key.isdigit() else key for key in ssh_keys]
 		doc = self.request("POST", f"{self.api_url}/droplets", headers=self._headers(), body=body)
 		return doc.get("droplet", {}) if isinstance(doc, dict) else {}
 

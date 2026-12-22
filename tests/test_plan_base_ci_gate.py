@@ -122,9 +122,10 @@ def _run_step(*, runs: dict | None = None, runs_fail: bool = False, heal: list |
 	extra_env: dict | None = None, support_dir_helper: str | None = None, verify: str = "exact") -> dict:
 	"""Run the shipped auto_approve step against a fake gh.
 
-	support_dir_helper (#11006): None leaves SUPPORT_SCRIPTS_DIR unset; "copy",
-	"symlink", "broken" or "none" builds a support bundle directory with the
-	helper in that state and SUPPORT_SCRIPTS_VERIFY=<verify>.
+	support_dir_helper (#11294): None leaves SUPPORT_SCRIPTS_DIR unset (legacy
+	path); "copy", "symlink", "broken" or "none" builds a support bundle
+	directory (the unified path) with the helper in that state and
+	SUPPORT_SCRIPTS_VERIFY=<verify>.
 	"""
 	with tempfile.TemporaryDirectory() as workdir:
 		tmp = Path(workdir)
@@ -168,6 +169,7 @@ def _run_step(*, runs: dict | None = None, runs_fail: bool = False, heal: list |
 			env.pop(name, None)
 		if staged:
 			env["PLAN_BASE_CI_GATE_STAGED"] = "true"
+		env.update(support_env)
 		env.update({
 			"GITHUB_OUTPUT": str(output),
 			"GITHUB_STEP_SUMMARY": str(summary),
@@ -376,8 +378,21 @@ def test_auto_approve_step_wiring() -> None:
 	assert "${{" not in run
 	hold = run.index("red_base_approval_hold_check \"${PLAN_STEP_REPO}\"")
 	assert run.index("if [ -n \"${heal_to_marker}\" ]; then") < hold < run.index("sleep 3")
-	assert "[ ! -L scripts/plan_base_ci_gate.sh ]" in run
+	# Hold helper resolution (#11294): the verified bundle when SUPPORT_SCRIPTS_DIR
+	# is set, the legacy staged scripts/ copy otherwise; never a symlink.
+	assert 'plan_hold_helper_candidate="${SUPPORT_SCRIPTS_DIR}/plan_base_ci_gate.sh"' in run
+	assert 'plan_hold_helper_candidate="scripts/plan_base_ci_gate.sh"' in run
+	assert '[ -L "${plan_hold_helper_candidate}" ]' in run
+	assert '[ ! -L "${plan_hold_helper_candidate}" ]' in run
+	assert "exact|ref) plan_hold_helper_path=" in run
 	assert 'if [ "${PLAN_BASE_CI_GATE_STAGED:-false}" = "true" ]' in run
+	assert ("AI_PHASE_GATE_V1 phase=plan gate=auto_approve reason=hold_helper_unavailable outcome=skipped "
+		"staged=${plan_hold_staged_flag} helper=${plan_hold_helper_state}") in run
+	assert ('if [ "${plan_hold_helper_state}" = "present" ] \\\n'
+		'      && type red_base_approval_hold_check >/dev/null 2>&1; then') in run
+	assert 'if [ "${plan_hold_helper_state}" = "present" ] && type pipeline_wip_cap_hold_check >/dev/null 2>&1; then' in run
+	assert "source scripts/plan_base_ci_gate.sh" not in run
+	assert run.index("plan_hold_helper_state=\"absent\"") < hold
 	assert 'echo "auto_approve_hold_reason=base_ci_red" >> "$GITHUB_OUTPUT"' in run
 	# The hold tracks the refctx-resolved base, default branch otherwise (Refs #10445).
 	assert env["PLAN_RED_BASE_BRANCH"] == "${{ steps.refctx.outputs.ref || github.event.repository.default_branch }}"
@@ -447,7 +462,122 @@ def test_helper_is_staged_from_the_workflow_source() -> None:
 	assert 'rm -f "scripts/${f}"' in loop
 	assert 'install -m 0755 "${src}" "scripts/${f}"' in loop
 	assert '_fetched_scripts+=("${f}")' in loop
-	assert run.index("for f in plan_base_ci_gate.sh; do") < run.index('if [ "${{ github.repository }}" != "${wf_source}" ]; then')
+	assert run.index("for f in plan_base_ci_gate.sh; do") < run.index('if [ "${GITHUB_REPOSITORY:-}" != "${wf_source}" ]; then')
+
+
+HELPER_UNAVAILABLE = "AI_PHASE_GATE_V1 phase=plan gate=auto_approve reason=hold_helper_unavailable outcome=skipped"
+UNIFIED_BLOCK_START = "# Red-base approval hold helper on the unified path (#11294)"
+
+
+def test_stager_lists_plan_base_ci_gate_for_plan() -> None:
+	stager = REPO_ROOT / "scripts" / "stage_support_for_phase.sh"
+	result = subprocess.run(["bash", str(stager), "plan", "--list"], text=True, capture_output=True, check=True)
+	assert "plan_base_ci_gate.sh" in result.stdout.splitlines()
+
+
+def _unified_block() -> str:
+	run = _step("Stage workflow support files")["run"]
+	start = run.index(UNIFIED_BLOCK_START)
+	end = run.index("\n  fi\n", start) + len("\n  fi\n")
+	return run[start:end]
+
+
+def test_unified_staging_sets_the_staged_flag_from_the_bundle() -> None:
+	run = _step("Stage workflow support files")["run"]
+	block_at = run.index(UNIFIED_BLOCK_START)
+	assert run.index("bash .codex-workflow-src/scripts/stage_support_for_phase.sh plan") < block_at
+	assert block_at < run.index("# support-scripts-legacy:begin")
+	block = _unified_block()
+	assert "scripts/plan_base_ci_gate.sh" not in block.replace("${support_bundle_dir}/plan_base_ci_gate.sh", "")
+	assert "rm " not in block and "install " not in block
+	for case in ("file", "symlink", "absent", "empty"):
+		with tempfile.TemporaryDirectory() as workdir:
+			tmp = Path(workdir)
+			bundle = tmp / "bundle"
+			bundle.mkdir()
+			if case == "file":
+				shutil.copy(HELPER, bundle / "plan_base_ci_gate.sh")
+			elif case == "symlink":
+				(bundle / "plan_base_ci_gate.sh").symlink_to(HELPER)
+			github_env = tmp / "github_env"
+			env = dict(os.environ, GITHUB_ENV=str(github_env), SCRIPT_REF="stable",
+				BUNDLE_DIR="" if case == "empty" else str(bundle))
+			env.pop("BASH_ENV", None)
+			result = subprocess.run(["bash", "-c", 'set -euo pipefail\nsupport_bundle_dir="${BUNDLE_DIR}"\n' + block],
+				cwd=tmp, env=env, text=True, capture_output=True, check=True)
+			written = github_env.read_text(encoding="utf-8")
+			if case == "file":
+				assert written == "PLAN_BASE_CI_GATE_STAGED=true\n", case
+				assert "::notice::" not in result.stdout
+			else:
+				assert written == "PLAN_BASE_CI_GATE_STAGED=false\n", case
+				assert "::notice::Optional red-base approval hold helper plan_base_ci_gate.sh is not in the support bundle on stable" in result.stdout, case
+
+
+def test_red_base_hold_active_on_unified_support_path() -> None:
+	# SUPPORT_SCRIPTS_UNIFIED_ENABLED=true: no checkout copy, the bundle copy is sourced.
+	for verify in ("exact", "ref"):
+		result = _run_step(runs=RED_RUNS, heal=[_heal_issue()], staged=True, copy_helper=False,
+			support_dir_helper="copy", verify=verify)
+		assert result["approvals"] == [], (verify, result)
+		assert "auto_approve_hold_reason=base_ci_red" in result["output"], verify
+		assert len(result["posts"]) == 1 and result["posts"][0].rstrip().endswith(HOLD_MARKER), verify
+		assert "hold_helper_unavailable" not in result["stdout"], verify
+		assert "::warning::Red-base approval hold" not in result["stdout"]
+	wip = _run_step(runs=GREEN_RUNS, heal=[_heal_issue()], staged=True, copy_helper=False, support_dir_helper="copy",
+		extra_env={"PIPELINE_WIP_CAP": "2", "PULLS_RESPONSE": json.dumps(_pulls(1, 2))})
+	assert wip["approvals"] == [], wip
+	assert "auto_approve_hold_reason=pipeline_wip_cap" in wip["output"]
+
+
+def test_unified_path_never_sources_a_checkout_copy() -> None:
+	cases = (
+		({"support_dir_helper": "none", "copy_helper": True}, "staged=true helper=absent"),
+		({"support_dir_helper": "copy", "copy_helper": True, "verify": "head_only"}, "staged=true helper=unverified"),
+		({"support_dir_helper": "symlink", "copy_helper": True}, "staged=true helper=symlink"),
+		({"support_dir_helper": "broken", "copy_helper": True}, "staged=true helper=source_failed"),
+		# Staged flag unset (#11006): only the bundle counts, so a checkout copy alone is never sourced.
+		({"support_dir_helper": "none", "copy_helper": True, "staged": False}, "staged=unset helper=absent"),
+	)
+	for kwargs, state in cases:
+		result = _run_step(runs=RED_RUNS, heal=[_heal_issue()], **kwargs)
+		assert result["approvals"] == [APPROVAL_POST], (kwargs, result)
+		assert f"{HELPER_UNAVAILABLE} {state}" in result["stdout"], (kwargs, result["stdout"])
+		assert "::warning::Red-base approval hold and work-in-progress cap skipped" in result["stdout"], kwargs
+		assert _runs_calls(result) == [], kwargs
+	# The kill switch (every off value the helper accepts) keeps the diagnostic line but drops the warning.
+	for off_value in ("false", " OFF ", "0", "no"):
+		off = _run_step(runs=RED_RUNS, heal=[_heal_issue()], support_dir_helper="none",
+			extra_env={"RED_BASE_APPROVAL_HOLD_ENABLED": off_value})
+		assert f"{HELPER_UNAVAILABLE} staged=true helper=absent" in off["stdout"], off_value
+		assert "::warning::Red-base approval hold and work-in-progress cap skipped" not in off["stdout"], off_value
+		assert "::warning::Work-in-progress cap skipped" not in off["stdout"], off_value
+	# With the red-base hold off, a skipped WIP cap that may still be on keeps a warning.
+	wip_off = _run_step(runs=RED_RUNS, heal=[_heal_issue()], support_dir_helper="none",
+		extra_env={"RED_BASE_APPROVAL_HOLD_ENABLED": "0", "PIPELINE_WIP_CAP": " 2 "})
+	assert "::warning::Work-in-progress cap skipped: plan_base_ci_gate.sh unavailable" in wip_off["stdout"]
+	assert "::warning::Red-base approval hold and work-in-progress cap skipped" not in wip_off["stdout"]
+	# Unset PIPELINE_WIP_CAP means cap 5 only in the source repo (pipeline_wip_cap_value).
+	run = _step("Auto-approve clear plan")["run"]
+	warn_start = run.index("# Off values match _red_base_hold_flag_on")
+	warn_block = run[warn_start:run.index("esac", warn_start) + len("esac")]
+	for repo, expected in (("shubhodeep1/coding-workflows", True), ("owner/repo", False)):
+		env = {k: v for k, v in os.environ.items() if k not in ("BASH_ENV", "ENV", "PIPELINE_WIP_CAP")}
+		env.update({"RED_BASE_APPROVAL_HOLD_ENABLED": "off", "PLAN_STEP_REPO": repo})
+		block = subprocess.run(["bash", "-c", warn_block], env=env, text=True, capture_output=True, check=True)
+		assert ("::warning::Work-in-progress cap skipped" in block.stdout) is expected, repo
+	# The step literal must match the helper's PIPELINE_WIP_CAP_SOURCE_REPO.
+	assert 'PIPELINE_WIP_CAP_SOURCE_REPO="shubhodeep1/coding-workflows"' in HELPER.read_text(encoding="utf-8")
+	# Internal whitespace ("1 0") is invalid in the helper (cap off), so no warning.
+	for wip_env in ({"PIPELINE_WIP_CAP": "0"}, {"PIPELINE_WIP_CAP": "many"}, {"PIPELINE_WIP_CAP": "1 0"}):
+		wip_quiet = _run_step(runs=RED_RUNS, heal=[_heal_issue()], support_dir_helper="none",
+			extra_env={"RED_BASE_APPROVAL_HOLD_ENABLED": "off", **wip_env})
+		assert "::warning::Work-in-progress cap skipped" not in wip_quiet["stdout"], wip_env
+	# An invalid staged flag is reported as such and never sources anything.
+	invalid = _run_step(runs=RED_RUNS, heal=[_heal_issue()], staged=False, support_dir_helper="copy",
+		extra_env={"PLAN_BASE_CI_GATE_STAGED": "yes"})
+	assert f"{HELPER_UNAVAILABLE} staged=invalid helper=absent" in invalid["stdout"]
+	assert invalid["approvals"] == [APPROVAL_POST]
 
 
 def _run_staging_loop(*, src: str | None, main: str | None, checkout: str | None) -> dict:
@@ -778,7 +908,8 @@ def test_poller_red_base_gate_wiring() -> None:
 	assert gate.index(red_check) < gate.index("unblock_trusted_login")
 	assert '"${_managed_staged_support_comments}" "${phase}" "${_managed_gate_integration_branch}"; then' in poller
 	assert '"${_managed_rti_gate_comments}" "${phase}" "${_managed_rti_gate_integration_branch}"; then' in poller
-	assert poller.count("jq -r '.integration_branch // \"\"' \"${STATE_FILE:-}\"") == 2
+	# Two stall-recovery arms plus the #11690 per-tick cap release (managed pass).
+	assert poller.count("jq -r '.integration_branch // \"\"' \"${STATE_FILE:-}\"") == 3
 	assert poller.count('_plan_auto_approval_gate "${issue_num}"') == 4
 	for default in ('RED_BASE_APPROVAL_HOLD_ENABLED="${RED_BASE_APPROVAL_HOLD_ENABLED-true}"',
 		'RED_BASE_HOLD_WORKFLOWS="${RED_BASE_HOLD_WORKFLOWS:-.github/workflows/ci.yml}"',
@@ -1006,6 +1137,8 @@ def test_poller_wip_gate_holds_releases_in_order_and_reads_once() -> None:
 	assert "STALL_SKIP issue=602 reason=pipeline_wip_cap_hold phase=ai:awaiting-approval action=none" in out
 	assert len([call for call in result["calls"] if "/pulls?" in call]) == 1
 	assert len([call for call in result["calls"] if "labels=ai:implementing" in call]) == 1
+	# #11447: the effective exempt list is logged once per poller process.
+	assert out.count("PIPELINE_WIP_CAP_EXEMPT ") == 1, out
 
 
 def test_poller_wip_gate_fails_open_without_a_usable_helper() -> None:
@@ -1014,6 +1147,145 @@ def test_poller_wip_gate_fails_open_without_a_usable_helper() -> None:
 		result = _run_poller_wip_gate("gate 601", pulls=_pulls(1, 2, 3), details=details, helper_mode=mode)
 		assert "rc[601]=0" in result["stdout"], mode
 		assert result["calls"] == []
+
+
+def SECURITY_FOLLOWUP_BODY(pr: object, *, extra_lines: tuple = (), first: str | None = None) -> str:
+	"""The consolidated security-audit follow-up header (scripts/security_audit.sh), #11356."""
+	lines = [first] if first is not None else []
+	lines += ["<!-- ai:security-finding:abc123 -->", "<!-- ai:security-finding:def456 -->", "Refs #1", "",
+		"Generated by `.github/workflows/security-audit.yml`.", "", f"- Pull request: #{pr}",
+		"- Audited head: `" + "a" * 40 + "`", "- Integration branch: `ai/issue-11135`", *extra_lines, "", "## Findings",
+		"", "Finding text."]
+	return "\n".join(lines)
+
+
+# PR #11139 has head ai/issue-11135: the PR number and the issue number differ.
+SECURITY_PR_ROW = {"number": 11139, "head": {"ref": "ai/issue-11135", "repo": {"full_name": "owner/repo"}}}
+SECURITY_LABELS = '["ai:security","ai:awaiting-approval"]'
+
+
+def test_wip_cap_security_followup_of_open_pr_is_not_held() -> None:
+	"""#11356: a security follow-up of an open pull request finishes in-flight work and is never held."""
+	result = _wip_helper(WIP_CHECK, pulls=_pulls(1, 2, extra=[SECURITY_PR_ROW]),
+		env={"LABELS": SECURITY_LABELS, "BODY": SECURITY_FOLLOWUP_BODY(11139)})
+	assert "rc=1 reason=security_followup_of_in_flight_pr in_flight=3 cap=2" in result.stdout, result.stdout
+	assert ("PIPELINE_WIP_CAP outcome=pass issue=123 in_flight=3 cap=2 reason=security_followup_of_in_flight_pr"
+		in result.stdout)
+	# No GraphQL queue read and no ai:implementing read (the pulls alone reach the cap).
+	assert _wip_calls(result) == ["api repos/owner/repo/pulls?state=open&per_page=100"]
+	# CRLF bodies parse the same way.
+	crlf = _wip_helper(WIP_CHECK, pulls=_pulls(1, 2, extra=[SECURITY_PR_ROW]),
+		env={"LABELS": SECURITY_LABELS, "BODY": SECURITY_FOLLOWUP_BODY(11139).replace("\n", "\r\n")})
+	assert "rc=1 reason=security_followup_of_in_flight_pr" in crlf.stdout, crlf.stdout
+	# Finding prose after `## Findings` is not part of the header and is not scanned.
+	prose = _wip_helper(WIP_CHECK, pulls=_pulls(1, 2, extra=[SECURITY_PR_ROW]),
+		env={"LABELS": SECURITY_LABELS,
+			"BODY": SECURITY_FOLLOWUP_BODY(11139) + "\n- Pull request: #11140 already fixes this\n- Pull request: see above"})
+	assert "rc=1 reason=security_followup_of_in_flight_pr" in prose.stdout, prose.stdout
+
+
+def test_wip_cap_security_followup_fails_closed() -> None:
+	pulls = _pulls(1, 2, extra=[SECURITY_PR_ROW])
+	fork_row = {"number": 11139, "head": {"ref": "ai/issue-11135", "repo": {"full_name": "fork/repo"}}}
+	cases = (
+		("pr_not_open", pulls, SECURITY_LABELS, SECURITY_FOLLOWUP_BODY(11140), ""),
+		("no_label", pulls, '["ai:awaiting-approval"]', SECURITY_FOLLOWUP_BODY(11139), ""),
+		("marker_not_first", pulls, SECURITY_LABELS, SECURITY_FOLLOWUP_BODY(11139, first="intro"), ""),
+		("no_pr_line", pulls, SECURITY_LABELS, SECURITY_FOLLOWUP_BODY(11139).replace("- Pull request: #11139\n", ""), ""),
+		("pr_not_a_number", pulls, SECURITY_LABELS, SECURITY_FOLLOWUP_BODY("abc"), ""),
+		("two_pr_lines", pulls, SECURITY_LABELS, SECURITY_FOLLOWUP_BODY(11139, extra_lines=("- Pull request: #11140",)), ""),
+		("fork_pr", _pulls(1, 2, extra=[fork_row]), SECURITY_LABELS, SECURITY_FOLLOWUP_BODY(11139), ""),
+		("cache_preset", pulls, SECURITY_LABELS, SECURITY_FOLLOWUP_BODY(11139), "PIPELINE_WIP_IN_FLIGHT_CACHE='[1,2,3]'; "),
+		("issue_number_not_pr", pulls, SECURITY_LABELS, SECURITY_FOLLOWUP_BODY(11135), ""),
+		("empty_body", pulls, SECURITY_LABELS, "", ""),
+		("pr_line_only_after_findings", pulls, SECURITY_LABELS,
+			SECURITY_FOLLOWUP_BODY(11139).replace("- Pull request: #11139\n", "") + "\n- Pull request: #11139", ""),
+	)
+	for name, case_pulls, labels, body, prefix in cases:
+		result = _wip_helper(prefix + WIP_CHECK, pulls=case_pulls, env={"LABELS": labels, "BODY": body})
+		assert "rc=0 reason=cap_reached" in result.stdout, (name, result.stdout)
+		assert "security_followup_of_in_flight_pr" not in result.stdout, name
+
+
+def test_wip_cap_security_followup_needs_a_successful_listing() -> None:
+	"""A failed or truncated pulls read keeps the existing fail-open reason; the exemption never fires."""
+	env = {"LABELS": SECURITY_LABELS, "BODY": SECURITY_FOLLOWUP_BODY(11139)}
+	for extra_env, pulls in (({"PULLS_FAIL": "true"}, _pulls(1, 2, extra=[SECURITY_PR_ROW])),
+		({}, _pulls(*range(1, 100), extra=[SECURITY_PR_ROW]))):
+		result = _wip_helper(WIP_CHECK, pulls=pulls, env={**env, **extra_env})
+		assert "rc=1 reason=in_flight_lookup_failed" in result.stdout, (extra_env, result.stdout)
+		assert "security_followup_of_in_flight_pr" not in result.stdout
+
+
+def test_poller_wip_gate_passes_security_followup_of_open_pr() -> None:
+	details = {"611": {"labels": [{"name": "ai:security"}, "ai:awaiting-approval"], "body": SECURITY_FOLLOWUP_BODY(11139)},
+		"612": {"labels": ["ai:awaiting-approval"], "body": SECURITY_FOLLOWUP_BODY(11139)}}
+	result = _run_poller_wip_gate("gate 611\ngate 612", pulls=_pulls(1, 2, extra=[SECURITY_PR_ROW]), details=details)
+	out = result["stdout"]
+	assert "rc[611]=0" in out, out
+	assert "reason=security_followup_of_in_flight_pr" in out
+	assert "STALL_SKIP issue=611" not in out
+	# Without the ai:security label the same body is held.
+	assert "rc[612]=1" in out and "STALL_SKIP issue=612" in out
+
+
+def test_wip_cap_priority_label_is_exempt_by_default() -> None:
+	# #11390: ai:priority (the merge-train priority label, #10048) is in the
+	# default exempt list, so a pipeline-queue fix is never held by the cap.
+	full = _pulls(1, 2, 3)
+	exempt = _wip_helper(WIP_CHECK, pulls=full, env={"LABELS": '["ai:priority"]'})
+	assert "rc=1 reason=priority_exempt" in exempt.stdout
+	assert "PIPELINE_WIP_CAP outcome=skipped issue=123 in_flight=unknown cap=2 reason=priority_exempt" in exempt.stdout
+	assert _wip_calls(exempt) == []
+	# Whitespace or commas only still mean the default.
+	blank = _wip_helper(WIP_CHECK, pulls=full, env={"LABELS": '["ai:priority"]', "PIPELINE_WIP_CAP_EXEMPT_LABELS": " , "})
+	assert "rc=1 reason=priority_exempt" in blank.stdout
+	assert "PIPELINE_WIP_CAP_EXEMPT effective=ai:comprehensive-test-pending,ai:priority source=default" in blank.stdout
+
+
+def test_wip_cap_priority_label_is_always_exempt() -> None:
+	# #11447: a set PIPELINE_WIP_CAP_EXEMPT_LABELS replaces only the default
+	# list; ai:priority is always exempt and PIPELINE_WIP_CAP=0 is the only
+	# off switch.
+	full = _pulls(1, 2, 3)
+	override = _wip_helper(WIP_CHECK, pulls=full,
+		env={"LABELS": '["ai:priority"]', "PIPELINE_WIP_CAP_EXEMPT_LABELS": "ai:comprehensive-test-pending"})
+	assert "rc=1 reason=priority_exempt" in override.stdout, override.stdout
+	assert _wip_calls(override) == []
+	assert "PIPELINE_WIP_CAP_EXEMPT effective=ai:comprehensive-test-pending,ai:priority source=var" in override.stdout
+	# The variable still lists its own labels.
+	release = _wip_helper(WIP_CHECK, pulls=full,
+		env={"LABELS": '["ai:comprehensive-test-pending"]', "PIPELINE_WIP_CAP_EXEMPT_LABELS": "ai:comprehensive-test-pending"})
+	assert "rc=1 reason=priority_exempt" in release.stdout
+	# Empty variable: the default applies, without a duplicate ai:priority.
+	empty = _wip_helper(WIP_CHECK, pulls=full,
+		env={"LABELS": '["ai:comprehensive-test-pending"]', "PIPELINE_WIP_CAP_EXEMPT_LABELS": ""})
+	assert "rc=1 reason=priority_exempt" in empty.stdout
+	assert "PIPELINE_WIP_CAP_EXEMPT effective=ai:comprehensive-test-pending,ai:priority source=default\n" in empty.stdout
+	# The variable set to the default text (the workflows pass it when unset).
+	same = _wip_helper(WIP_CHECK, pulls=full, env={"LABELS": '["ai:priority"]',
+		"PIPELINE_WIP_CAP_EXEMPT_LABELS": " ai:priority , ai:comprehensive-test-pending "})
+	assert "rc=1 reason=priority_exempt" in same.stdout
+	assert "PIPELINE_WIP_CAP_EXEMPT effective=ai:priority,ai:comprehensive-test-pending source=default" in same.stdout
+	# An unrelated label is still held.
+	unrelated = _wip_helper(WIP_CHECK, pulls=full,
+		env={"LABELS": '["hotfix"]', "PIPELINE_WIP_CAP_EXEMPT_LABELS": "ai:comprehensive-test-pending"})
+	assert "rc=0 reason=cap_reached" in unrelated.stdout
+	# PIPELINE_WIP_CAP=0 still disables the cap, before any exempt-list log.
+	off = _wip_helper(WIP_CHECK, pulls=full, env={"LABELS": '["ai:priority"]', "PIPELINE_WIP_CAP": "0",
+		"PIPELINE_WIP_CAP_EXEMPT_LABELS": "ai:comprehensive-test-pending"})
+	assert "rc=1 reason=disabled" in off.stdout and _wip_calls(off) == []
+	assert "PIPELINE_WIP_CAP_EXEMPT" not in off.stdout
+	# Control characters in the variable never reach the log line.
+	forged = _wip_helper(WIP_CHECK, pulls=full,
+		env={"LABELS": '["ai:priority"]', "PIPELINE_WIP_CAP_EXEMPT_LABELS": "x\n::error::forged"})
+	assert "\n::error::forged" not in forged.stdout
+	assert "PIPELINE_WIP_CAP_EXEMPT effective=x::error::forged,ai:priority source=var" in forged.stdout
+	# The list is logged once per process.
+	twice = _wip_helper(WIP_CHECK + "; " + WIP_CHECK, pulls=full,
+		env={"LABELS": '["ai:priority"]', "PIPELINE_WIP_CAP_EXEMPT_LABELS": "ai:comprehensive-test-pending"})
+	assert twice.stdout.count("PIPELINE_WIP_CAP_EXEMPT ") == 1
+	assert twice.stdout.count("reason=priority_exempt in_flight") == 2
 
 
 def test_wip_cap_wiring() -> None:
@@ -1035,14 +1307,14 @@ def test_wip_cap_wiring() -> None:
 	note = ('pipeline_wip_cap_note_start "${issue_num}"\n  fi\n  if [ "${gate_decision}" = "approve" ]; then\n    return 0')
 	assert gate.count(note) == 1 and gate.count("\n    return 0\n") == 1
 	assert 'PIPELINE_WIP_CAP="${PIPELINE_WIP_CAP-}"' in poller
-	assert 'PIPELINE_WIP_CAP_EXEMPT_LABELS="${PIPELINE_WIP_CAP_EXEMPT_LABELS:-ai:comprehensive-test-pending}"' in poller
+	assert 'PIPELINE_WIP_CAP_EXEMPT_LABELS="${PIPELINE_WIP_CAP_EXEMPT_LABELS:-ai:comprehensive-test-pending,ai:priority}"' in poller
 	cap_env = "PIPELINE_WIP_CAP: ${{ vars.PIPELINE_WIP_CAP || '' }}"
-	labels_env = "PIPELINE_WIP_CAP_EXEMPT_LABELS: ${{ vars.PIPELINE_WIP_CAP_EXEMPT_LABELS || 'ai:comprehensive-test-pending' }}"
+	labels_env = "PIPELINE_WIP_CAP_EXEMPT_LABELS: ${{ vars.PIPELINE_WIP_CAP_EXEMPT_LABELS || 'ai:comprehensive-test-pending,ai:priority' }}"
 	poll_workflow = POLL_WF.read_text(encoding="utf-8")
 	assert poll_workflow.count(cap_env) == 5 and poll_workflow.count(labels_env) == 5
 	env = _step("Auto-approve clear plan")["env"]
 	assert env["PIPELINE_WIP_CAP"] == "${{ vars.PIPELINE_WIP_CAP || '' }}"
-	assert env["PIPELINE_WIP_CAP_EXEMPT_LABELS"] == "${{ vars.PIPELINE_WIP_CAP_EXEMPT_LABELS || 'ai:comprehensive-test-pending' }}"
+	assert env["PIPELINE_WIP_CAP_EXEMPT_LABELS"] == "${{ vars.PIPELINE_WIP_CAP_EXEMPT_LABELS || 'ai:comprehensive-test-pending,ai:priority' }}"
 	run = _step("Auto-approve clear plan")["run"]
 	# The resolution block (#11006) names the function earlier; pin the call itself.
 	assert (run.index("red_base_approval_hold_comment") < run.index('pipeline_wip_cap_hold_check "${PLAN_STEP_REPO}"')
@@ -1448,3 +1720,183 @@ if __name__ == "__main__":
 	import pytest
 
 	raise SystemExit(pytest.main([__file__, "-q"]))
+
+
+# Issue #11690: a cap-held issue that later gains an exempt label is released
+# on the next poll tick.
+_RELEASE_PLAN = {"id": 1, "created_at": "2026-12-09T01:00:00Z", "author_association": "OWNER",
+	"user": {"login": "pipeline-bot"}, "body": "Implementation Plan\n\n<!-- ai:plan-proposal:v1 -->\n\nstuff"}
+_RELEASE_MARKER = {"id": 2, "created_at": "2026-12-09T02:00:00Z", "author_association": "OWNER",
+	"user": {"login": "pipeline-bot"}, "body": "held\n\n" + WIP_MARKER}
+_RELEASE_APPROVED = {"id": 3, "created_at": "2026-12-09T03:00:00Z", "author_association": "OWNER",
+	"user": {"login": "maintainer"}, "body": "/approved"}
+_RELEASE_CHECK = ('pipeline_wip_cap_exempt_release_check "${ISSUE:-123}" "${LABELS:-[]}" "${BODY:-}" "${COMMENTS:-[]}"; '
+	'echo "rc=$?"')
+
+
+def _release_check(labels: list, comments: list, *, body: str = "", issue: str = "123", env: dict | None = None):
+	run_env = {"LABELS": json.dumps(labels), "COMMENTS": json.dumps(comments), "BODY": body, "ISSUE": issue}
+	run_env.update(env or {})
+	return _wip_helper(_RELEASE_CHECK, env=run_env)
+
+
+def test_wip_cap_exempt_release_check_releases_marked_exempt_issue() -> None:
+	marked = [_RELEASE_PLAN, _RELEASE_MARKER]
+	for labels, body, env in (
+		(["ai:awaiting-approval", "ai:priority"], "", None),
+		(["ai:awaiting-approval", "team:release"], "", {"PIPELINE_WIP_CAP_EXEMPT_LABELS": "team:release"}),
+		(["ai:awaiting-approval", "ai:comprehensive-test-pending"], "", None),
+		(["ai:awaiting-approval", "ai:workflow-heal"], RED_MAIN_HEAL_BODY, None),
+	):
+		result = _release_check(labels, marked, body=body, env=env)
+		out = result.stdout
+		assert "rc=0" in out, (labels, out, result.stderr)
+		assert "PIPELINE_WIP_CAP_EXEMPT_RELEASE outcome=release issue=123 reason=exempt" in out, out
+		assert out.count("PIPELINE_WIP_CAP_EXEMPT ") == 1, out
+		assert _wip_calls(result) == [], labels
+
+
+def test_wip_cap_exempt_release_check_keeps_non_exempt_hold() -> None:
+	marked = [_RELEASE_PLAN, _RELEASE_MARKER]
+	result = _release_check(["ai:awaiting-approval"], marked)
+	assert "rc=1" in result.stdout
+	assert "PIPELINE_WIP_CAP_EXEMPT_RELEASE outcome=stay issue=123 reason=not_exempt" in result.stdout
+	assert _wip_calls(result) == []
+	paused = _release_check(["ai:awaiting-approval", "ai:priority", "ai:needs-human"], marked)
+	assert "rc=1" in paused.stdout
+	assert "PIPELINE_WIP_CAP_EXEMPT_RELEASE outcome=stay issue=123 reason=paused" in paused.stdout
+	untrusted_marker = dict(_RELEASE_MARKER, author_association="NONE", user={"login": "someone"})
+	for comments in ([_RELEASE_PLAN], [_RELEASE_PLAN, _RELEASE_MARKER, _RELEASE_APPROVED],
+			[_RELEASE_PLAN, untrusted_marker], "not json"):
+		silent = _release_check(["ai:awaiting-approval", "ai:priority"], comments if isinstance(comments, list) else [],
+			env={"COMMENTS": comments} if isinstance(comments, str) else None)
+		assert "rc=1" in silent.stdout, comments
+		assert "PIPELINE_WIP_CAP_EXEMPT_RELEASE" not in silent.stdout, comments
+	invalid = _release_check(["ai:priority"], marked, issue="0")
+	assert "rc=1" in invalid.stdout and "PIPELINE_WIP_CAP_EXEMPT_RELEASE" not in invalid.stdout
+
+
+_RELEASE_SIGNATURES = ("_plan_auto_approval_gate()\n{", "_staged_support_latch_release_incomplete()\n{",
+	"_staged_support_comments_for_guard()\n{",
+	"_wip_cap_exempt_release_try()\n{", "_wip_cap_exempt_release_managed_pass()\n{")
+_RELEASE_STUBS = ('unblock_trusted_login() { UNBLOCK_TRUSTED_LOGIN=pipeline-bot; }\n'
+	'_existing_pr_routing_enabled() { [ "${ROUTING:-true}" = "true" ]; }\n'
+	'_resolve_issue_implementation_pr() { STALL_IMPL_PR_NUM="${IMPL_PR:-}"; STALL_IMPL_PR_JSON="${IMPL_PR_JSON:-}"; '
+	'[ -n "${IMPL_PR:-}" ]; }\n'
+	'_stall_route_open_impl_pr() { echo "route_called"; return 0; }\n'
+	'_dispatch_review_for_conflicts() { echo "dispatch_called"; return 0; }\n'
+	'_plan_heal_counterfactual_check() { return 0; }\n')
+_RELEASE_TRY = ('if _wip_cap_exempt_release_try 602 "${DETAILS}" "${COMMENTS}" ai:awaiting-approval; then echo "try=0"; '
+	'else echo "try=1"; fi')
+_RELEASE_APPROVE = '{"decision": "approve", "reason": "no_protected_paths"}'
+
+
+def _release_details(*labels: str) -> dict:
+	return {"602": {"labels": ["ai:awaiting-approval", *labels], "body": "x", "author_login": "maintainer",
+		"labels_complete": True, "comments_available": True, "comments": [_RELEASE_PLAN, _RELEASE_MARKER]}}
+
+
+def _release_posts(result: dict) -> list[str]:
+	return [call for call in result["calls"] if "issues/602/comments -f body=/approved" in call]
+
+
+def test_poller_wip_cap_exempt_release_posts_approved_once() -> None:
+	env = {"COMMENTS": json.dumps([_RELEASE_PLAN, _RELEASE_MARKER])}
+	exempt = _run_poller_wip_gate(_RELEASE_STUBS + '_plan_red_base_gate() { return 0; }\n' + _RELEASE_TRY,
+		pulls=_pulls(1, 2), details=_release_details("ai:priority"), env=env,
+		extra_signatures=_RELEASE_SIGNATURES, guard_output=_RELEASE_APPROVE)
+	out = exempt["stdout"]
+	assert "try=0" in out, out
+	assert "PIPELINE_WIP_CAP_EXEMPT_RELEASE outcome=approved issue=602" in out
+	assert len(_release_posts(exempt)) == 1, exempt["calls"]
+	# The cap is exempt, so no in-flight read is needed.
+	assert [call for call in exempt["calls"] if "/pulls?" in call] == []
+	held = _run_poller_wip_gate(_RELEASE_STUBS + '_plan_red_base_gate() { return 0; }\n' + _RELEASE_TRY,
+		pulls=_pulls(1, 2), details=_release_details(), env=env,
+		extra_signatures=_RELEASE_SIGNATURES, guard_output=_RELEASE_APPROVE)
+	assert "try=1" in held["stdout"] and _release_posts(held) == [], held
+	assert "outcome=stay issue=602 reason=not_exempt" in held["stdout"]
+	red = _run_poller_wip_gate(_RELEASE_STUBS + '_plan_red_base_gate() { return 1; }\n' + _RELEASE_TRY,
+		pulls=_pulls(1, 2), details=_release_details("ai:priority"), env=env,
+		extra_signatures=_RELEASE_SIGNATURES, guard_output=_RELEASE_APPROVE)
+	assert "try=1" in red["stdout"] and _release_posts(red) == [], red
+	human = _run_poller_wip_gate(_RELEASE_STUBS + '_plan_red_base_gate() { return 0; }\n' + _RELEASE_TRY,
+		pulls=_pulls(1, 2), details=_release_details("ai:priority"), env=env,
+		extra_signatures=_RELEASE_SIGNATURES, guard_output='{"decision": "hold", "reason": "path_not_granted"}')
+	assert "try=1" in human["stdout"] and _release_posts(human) == [], human
+	planning = _run_poller_wip_gate(_RELEASE_STUBS + '_plan_red_base_gate() { return 0; }\n'
+		+ _RELEASE_TRY.replace("ai:awaiting-approval;", "ai:planning;"),
+		pulls=_pulls(1, 2), details=_release_details("ai:priority"), env=env,
+		extra_signatures=_RELEASE_SIGNATURES, guard_output=_RELEASE_APPROVE)
+	assert "try=1" in planning["stdout"] and _release_posts(planning) == [], planning
+	# #9809: an open implementation PR is held with no /approved and no review
+	# dispatch (this path runs every tick); a closed PR or routing off posts.
+	for impl_env, posts in (({"IMPL_PR": "77", "IMPL_PR_JSON": '{"state":"open"}'}, 0),
+			({"IMPL_PR": "77", "IMPL_PR_JSON": '{"state":"closed"}'}, 1),
+			({"IMPL_PR": "77", "IMPL_PR_JSON": '{"state":"open"}', "ROUTING": "false"}, 1)):
+		routed = _run_poller_wip_gate(_RELEASE_STUBS + '_plan_red_base_gate() { return 0; }\n' + _RELEASE_TRY,
+			pulls=_pulls(1, 2), details=_release_details("ai:priority"), env=dict(env, **impl_env),
+			extra_signatures=_RELEASE_SIGNATURES, guard_output=_RELEASE_APPROVE)
+		assert len(_release_posts(routed)) == posts, (impl_env, routed)
+		assert ("try=0" if posts else "try=1") in routed["stdout"], (impl_env, routed)
+		assert "route_called" not in routed["stdout"] and "dispatch_called" not in routed["stdout"], routed
+		if not posts:
+			assert ("STALL_SKIP issue=602 reason=open_impl_pr pr=77 phase=ai:awaiting-approval "
+				"action=wip_cap_exempt_release") in routed["stdout"], routed
+	# A truncated label page could hide a pause label: no release.
+	truncated = _release_details("ai:priority")
+	truncated["602"]["labels_complete"] = False
+	partial = _run_poller_wip_gate(_RELEASE_STUBS + '_plan_red_base_gate() { return 0; }\n' + _RELEASE_TRY,
+		pulls=_pulls(1, 2), details=truncated, env=env,
+		extra_signatures=_RELEASE_SIGNATURES, guard_output=_RELEASE_APPROVE)
+	assert "try=1" in partial["stdout"] and _release_posts(partial) == [], partial
+
+
+def test_poller_wip_cap_exempt_release_managed_pass_skips_stalled_issues() -> None:
+	snippet = (_RELEASE_STUBS + '_plan_red_base_gate() { return 0; }\n'
+		'_current_wave_details_json="${DETAILS}"\n_wip_cap_exempt_release_managed_pass\necho "pass=done"')
+	released = _run_poller_wip_gate(snippet, pulls=_pulls(1, 2), details=_release_details("ai:priority"),
+		env={"STALLS_JSON": json.dumps({"stalls": []})}, extra_signatures=_RELEASE_SIGNATURES, guard_output=_RELEASE_APPROVE)
+	assert "pass=done" in released["stdout"] and len(_release_posts(released)) == 1, released
+	stalled = _run_poller_wip_gate(snippet, pulls=_pulls(1, 2), details=_release_details("ai:priority"),
+		env={"STALLS_JSON": json.dumps({"stalls": [{"github_issue": 602}]})}, extra_signatures=_RELEASE_SIGNATURES,
+		guard_output=_RELEASE_APPROVE)
+	assert "pass=done" in stalled["stdout"] and _release_posts(stalled) == [], stalled
+	no_comments = _release_details("ai:priority")
+	no_comments["602"]["comments_available"] = False
+	unread = _run_poller_wip_gate(snippet, pulls=_pulls(1, 2), details=no_comments,
+		env={"STALLS_JSON": json.dumps({"stalls": []})}, extra_signatures=_RELEASE_SIGNATURES, guard_output=_RELEASE_APPROVE)
+	assert "pass=done" in unread["stdout"] and _release_posts(unread) == [], unread
+	# §14: a full 100-comment window is re-read only for a cap-exempt issue.
+	full_window = [_RELEASE_PLAN, *[dict(_RELEASE_PLAN, id=10 + i, body="chatter") for i in range(98)], _RELEASE_MARKER]
+	for extra_labels, reads in (((), 0), (("ai:priority",), 1)):
+		window_details = _release_details(*extra_labels)
+		window_details["602"]["comments"] = full_window
+		windowed = _run_poller_wip_gate(snippet, pulls=_pulls(1, 2), details=window_details,
+			env={"STALLS_JSON": json.dumps({"stalls": []}), "COMMENTS_RESPONSE": json.dumps(full_window)},
+			extra_signatures=_RELEASE_SIGNATURES, guard_output=_RELEASE_APPROVE)
+		assert "pass=done" in windowed["stdout"], windowed
+		assert len([call for call in windowed["calls"] if "--paginate" in call and "issues/602/comments" in call]) == reads, (
+			extra_labels, windowed["calls"])
+	for field, value in (("labels_complete", False), ("state", "closed")):
+		skipped_details = _release_details("ai:priority")
+		skipped_details["602"][field] = value
+		skipped = _run_poller_wip_gate(snippet, pulls=_pulls(1, 2), details=skipped_details,
+			env={"STALLS_JSON": json.dumps({"stalls": []})}, extra_signatures=_RELEASE_SIGNATURES, guard_output=_RELEASE_APPROVE)
+		assert "pass=done" in skipped["stdout"] and _release_posts(skipped) == [], (field, skipped)
+
+
+def test_wip_cap_exempt_release_wiring() -> None:
+	poller = POLLER.read_text(encoding="utf-8")
+	stall_end = poller.index('        echo "No stalled issues detected (threshold: ${STALL_THRESHOLD_MINUTES}m)."\n      fi\n    fi\n')
+	managed = poller.index("    _wip_cap_exempt_release_managed_pass || true\n")
+	persist = poller.index('    if [ "${STALL_STATE_CHANGED}" = "true" ] || [ "${PERSIST_BUDGET_STATE_CHANGED:-false}" = "true" ]')
+	assert stall_end < managed < persist
+	below = poller.index('    if [ "${status_since}" -le 0 ] || [ "${elapsed_minutes}" -lt "${threshold_minutes}" ]; then\n')
+	branch = poller[below:poller.index("      continue\n    fi\n", below)]
+	# #10337: the standalone release never runs for an untrusted issue author.
+	assert 'if [ "${phase}" = "ai:awaiting-approval" ] && [ "${_std_issue_author_trusted}" = "true" ]; then' in branch
+	assert ('_wip_cap_exempt_release_try "${issue_num}" "${_candidate_details_json:-}" "${comments_json:-[]}" "${phase}" || true'
+		in branch)
+	helper = HELPER.read_text(encoding="utf-8")
+	assert "pipeline_wip_cap_exempt_release_check <issue_number> <labels_json> <issue_body> <comments_json>\" >&2" in helper

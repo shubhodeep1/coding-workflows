@@ -54,6 +54,8 @@ if args and args[0] == "api" and "graphql" in args:
 	sys.exit(0)
 if args and args[0] == "api" and "/labels" in joined:
 	sys.exit(0)
+if args and args[0] == "api" and "/statuses/" in joined:
+	sys.exit(int(os.environ.get("FAKE_STATUS_RC", "0")))
 pulls = [a for a in args if a.startswith("repos/") and "/pulls/" in a]
 if args and args[0] == "api" and pulls:
 	seq = os.environ["FAKE_PULLS_DIR"]
@@ -308,7 +310,8 @@ def _support_checkout(tmp_path: Path) -> str:
 		text=True).stdout.strip()
 
 
-def _det_skip(tmp_path: Path, pulls: list[str], head_ref: str = "ai/issue-5797") -> subprocess.CompletedProcess[str]:
+def _det_skip(tmp_path: Path, pulls: list[str], head_ref: str = "ai/issue-5797",
+		**extra: str) -> subprocess.CompletedProcess[str]:
 	support_sha = _support_checkout(tmp_path)
 	fake = _fake_gh(tmp_path, pulls)
 	work = tmp_path / "work"
@@ -328,6 +331,7 @@ def _det_skip(tmp_path: Path, pulls: list[str], head_ref: str = "ai/issue-5797")
 		GITHUB_OUTPUT=str(tmp_path / "output"),
 		GITHUB_ENV=str(tmp_path / "env"),
 		MERGE_LEASE_ENABLED="true",
+		**extra,
 	)
 	return subprocess.run(["bash", "-c", _step_run_body(DET_SKIP_STEP)], cwd=work, env=env, capture_output=True,
 		text=True, check=False)
@@ -387,7 +391,8 @@ def test_det_skip_rate_limited_pre_merge_read_does_not_merge(tmp_path: Path) -> 
 	res = _det_skip(tmp_path, [_pull(), "FAIL"])
 	assert res.returncode == 0, res.stdout + res.stderr
 	assert _merge_calls(tmp_path) == []
-	assert _label_calls(tmp_path) == []
+	# Issue #11511: only the retry-marker index label; no merge-authorization label.
+	assert _label_calls(tmp_path) == [_marker_label_call()]
 	assert f"AUTOFIX_MERGE_SKIPPED pr={PR} head_sha={SHA} reason=pr_state_unavailable" in res.stdout
 	assert not any(c.startswith("LEASE_WRITE") for c in _calls(tmp_path))
 
@@ -583,3 +588,88 @@ def test_det_skip_head_check_reports_closed_at_and_merged() -> None:
 	assert '\\(.closed_at // "-") \\(.merged_at // "-")' in fn
 	assert "reason=pr_closed closed_at=${ready_label_closed_at}" in fn
 	assert "reason=pr_merged" in fn
+
+
+# ---------------------------------------------------------------------------
+# Issue #11511: an unreadable PR state marks the head for the merge-train
+# poll tick retry (fun-token-multi-chain PR 1086 sat green for 9 days).
+# ---------------------------------------------------------------------------
+
+OPEN_GUARD_TOKEN = "(open_guard_unavailable)"
+
+
+def _marker_label_call() -> str:
+	return f"api -X POST repos/o/r/issues/{PR}/labels -f labels[]=ai:final-ci-merge-pending"
+
+
+def _marker_status_calls(tmp_path: Path) -> list[str]:
+	return [c for c in _calls(tmp_path) if f"statuses/{SHA}" in c and "-X POST" in c]
+
+
+def test_det_skip_unreadable_pr_marks_head_for_tick_retry(tmp_path: Path) -> None:
+	res = _det_skip(tmp_path, ["FAIL"])
+	assert res.returncode == 0, res.stdout + res.stderr
+	assert _merge_calls(tmp_path) == []
+	statuses = _marker_status_calls(tmp_path)
+	assert len(statuses) == 1, _calls(tmp_path)
+	assert "state=pending" in statuses[0]
+	assert "context=ai-review/final-ci-merge-pending" in statuses[0]
+	assert OPEN_GUARD_TOKEN in statuses[0]
+	assert _label_calls(tmp_path) == [_marker_label_call()]
+	joined = "\n".join(_calls(tmp_path))
+	assert "ai:review-skipped" not in joined and "ai:ready-to-merge" not in joined
+	assert f"FINAL_CI_MERGE_PENDING pr={PR} head={SHA} outcome=marked reason=open_guard_unavailable" in res.stdout
+	assert f"AUTOFIX_MERGE_SKIPPED pr={PR} head_sha={SHA} reason=pr_state_unavailable" in res.stdout
+	summary = (tmp_path / "summary").read_text(encoding="utf-8")
+	assert "DEFERRED (PR state unreadable; head marked for the merge-train poll tick retry)" in summary
+	# Unreadable at the start: no lease request, no branch update, no wait.
+	assert not any(c.startswith(("FRESH_CALL", "WAIT_CALL", "LEASE_WRITE")) for c in _calls(tmp_path))
+
+
+def test_det_skip_marker_post_failure_warns_and_keeps_skipped(tmp_path: Path) -> None:
+	res = _det_skip(tmp_path, ["FAIL"], FAKE_STATUS_RC="1")
+	assert res.returncode == 0, res.stdout + res.stderr
+	assert _merge_calls(tmp_path) == []
+	assert "outcome=failed reason=status_post_failed" in res.stdout
+	assert "retry marker was not written (failed); only a new review run retries the merge." in res.stdout
+	assert _label_calls(tmp_path) == []
+	assert "SKIPPED (pr_state_unavailable)" in (tmp_path / "summary").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("body", [CLOSED_5800, _pull(draft=True), _pull(head=OTHER_SHA),
+	_pull("closed", closed_at="2026-11-24T12:04:00Z", merged_at="2026-11-24T12:04:00Z")])
+def test_det_skip_final_refusals_post_no_marker(tmp_path: Path, body: str) -> None:
+	res = _det_skip(tmp_path, [body])
+	assert res.returncode == 0, res.stdout + res.stderr
+	assert _merge_calls(tmp_path) == []
+	assert _marker_status_calls(tmp_path) == []
+	assert "FINAL_CI_MERGE_PENDING" not in res.stdout
+
+
+def test_auto_merge_script_unreadable_pr_marks_head_for_tick_retry(tmp_path: Path) -> None:
+	res = _auto_merge(tmp_path, [_pull(), "FAIL"])
+	assert res.returncode == 0, res.stdout + res.stderr
+	assert _merge_calls(tmp_path) == []
+	statuses = [c for c in _marker_status_calls(tmp_path) if "final-ci-merge-pending" in c]
+	assert len(statuses) == 1, _calls(tmp_path)
+	assert OPEN_GUARD_TOKEN in statuses[0] and "state=pending" in statuses[0]
+	assert any("labels[]=ai:final-ci-merge-pending" in c for c in _calls(tmp_path))
+	assert f"FINAL_CI_MERGE_PENDING pr={PR} head={SHA} outcome=marked reason=open_guard_unavailable" in res.stdout
+	assert "reason=pr_state_unavailable" in res.stdout
+	assert "AUTO_MERGE_READY_LABELS_ALLOWED=true" not in (tmp_path / "env").read_text(encoding="utf-8")
+
+
+def test_auto_merge_script_closed_pr_posts_no_marker(tmp_path: Path) -> None:
+	res = _auto_merge(tmp_path, [_pull(), CLOSED_5800])
+	assert res.returncode == 0, res.stdout + res.stderr
+	assert not any("final-ci-merge-pending" in c for c in _calls(tmp_path))
+	assert "FINAL_CI_MERGE_PENDING" not in res.stdout
+
+
+def test_unreadable_guard_warning_names_the_real_retry_path(tmp_path: Path) -> None:
+	res = _guard_once(tmp_path, pulls=["FAIL"])
+	assert "The next review run retries." not in res.stdout
+	assert "retried by the merge-train poll tick" in res.stdout
+	assert "FINAL_CI_MERGE_PENDING reason=open_guard_unavailable" in res.stdout
+	# The guard itself never marks (the tick and the judge call it too).
+	assert not any("statuses" in c or "/labels" in c for c in _calls(tmp_path))

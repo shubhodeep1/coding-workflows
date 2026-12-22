@@ -117,6 +117,14 @@ Inputs:
                           Workflow-heal plans (#7444): approve only when every
                           path the plan lists is inside the verified heal
                           scope (one path per line). Never writes a grant.
+  --lint-grant --issue-body-file PATH
+                          #10996: print one `SCOPE_GRANT_GLOB path=<entry>
+                          prefix=<prefix>` line per files_touched entry that is
+                          a glob over an automation prefix, so clarify can warn
+                          the author before the plan gate holds with
+                          path_not_granted. Advisory only: it never widens what
+                          a glob grants (automation paths still need exact
+                          grants), makes no API calls and always exits 0.
 
 Output:
   stdout — the out-of-scope staged paths, one per line (empty when none).
@@ -212,6 +220,24 @@ ORIGIN_FOOTER_RULE = re.compile(r"^---\s*$", re.MULTILINE)
 ORIGIN_MAX_DEPTH = 4
 ORIGIN_MAX_ISSUES = 8
 ORIGIN_REASONS = ("untrusted_origin", "origin_unverified")
+# A source may be a pull request (a review-blocked re-issue of a PR with no
+# linked issue names the PR in `- Replaces: #<PR>`; the issues endpoint serves
+# PRs too, #11465). A pipeline-authored PR is walked through its body's origin
+# references plus the issues its Closes/Fixes/Resolves/Refs lines name: the
+# `#N` form, or an issue URL in the PR's own repository (implement PR bodies
+# say `Closes https://github.com/<repo>/issues/N`). The two sets are unioned,
+# so copied text can only add checks. The `owner/repo#N` shorthand and a
+# `/pull/N` URL are recognised too (the same forms
+# scripts/lint_pr_body_auto_close.py reads): group 1 is the named repository
+# for every form that names one, so another repository fails closed and the
+# PR's own repository is walked instead of being skipped.
+ORIGIN_PR_REFERENCE_PATTERN = re.compile(
+	r"(?<![A-Za-z0-9_])(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|refs?)(?:\s*:\s*|\s+)"
+	r"(?:#|(?:https?://github\.com/)?([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)(?:/(?:issues|pull)/|#))"
+	r"([1-9][0-9]{0,9})\b",
+	re.IGNORECASE,
+)
+ORIGIN_PR_HTML_URL_PATTERN = re.compile(r"^https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/[1-9][0-9]{0,9}$")
 
 STATUS_IN_SCOPE = "in-scope"
 STATUS_SKIP_NO_ALLOWLIST = "skip-no-allowlist"
@@ -238,6 +264,13 @@ LOCKFILE_BASENAMES = frozenset(
 )
 
 _GLOB_CHARS = ("*", "?", "[")
+
+# #10996 files_touched glob-grant lint (--lint-grant). Entries are reduced to
+# the same character set the plan hold comment's jq gsub keeps, and capped,
+# because they come from the untrusted issue body and end up in a comment.
+FILES_TOUCHED_GLOB_LINT_MAX_ENTRIES = 50
+FILES_TOUCHED_GLOB_LINT_ENTRY_MAX_CHARS = 200
+_GLOB_LINT_UNSAFE_RE = re.compile(r"[^A-Za-z0-9._/*?\[\]-]")
 
 # Data paths auto-allowed alongside lockfiles (stuck-states P7a, Refs #8291):
 # a changelog fragment or a test fixture the files_touched list forgot should
@@ -375,6 +408,43 @@ def is_automation_path(path: str) -> bool:
 	return normalize_path(path).split("/", 1)[0].lower() in AUTOMATION_PATH_PREFIXES
 
 
+def files_touched_glob_grant_findings(issue_body: str) -> list[tuple[str, str]]:
+	"""Return (entry, prefix) for each files_touched glob over an automation prefix.
+
+	#10996: a glob never counts as a trusted exact grant for an automation
+	path, so a plan touching files under it is held with path_not_granted.
+	This lint only reports such entries; it never widens what a glob grants.
+	An entry is flagged when it contains a glob character and either its first
+	segment is an automation prefix (`scripts/**`), or its first segment is
+	itself a wildcard matching one or more prefixes (`**`, `.git*/**`); the
+	prefix is then those matches, comma-joined in AUTOMATION_PATH_PREFIXES
+	order. No API calls, no file writes.
+	"""
+	entries = normalize_allowlist(extract_files_touched(issue_body or "") or [])
+	findings: list[tuple[str, str]] = []
+	for entry in entries:
+		if len(findings) >= FILES_TOUCHED_GLOB_LINT_MAX_ENTRIES:
+			break
+		if not any(ch in entry for ch in _GLOB_CHARS):
+			continue
+		first_segment = entry.split("/", 1)[0].lower()
+		if is_automation_path(entry):
+			prefix = first_segment
+		elif any(ch in first_segment for ch in _GLOB_CHARS):
+			matched = [name for name in AUTOMATION_PATH_PREFIXES if fnmatch.fnmatchcase(name, first_segment)]
+			if not matched:
+				continue
+			prefix = ",".join(matched)
+		else:
+			continue
+		# The prefix comes from AUTOMATION_PATH_PREFIXES, never from the body.
+		safe_entry = _GLOB_LINT_UNSAFE_RE.sub("", entry)[:FILES_TOUCHED_GLOB_LINT_ENTRY_MAX_CHARS]
+		if not safe_entry:
+			continue
+		findings.append((safe_entry, prefix))
+	return findings
+
+
 def files_touched_block_state(text: str) -> tuple[str, list[str]]:
 	entries = extract_files_touched(text)
 	if entries is not None:
@@ -411,6 +481,31 @@ def origin_references(body: str) -> tuple[list[int], bool]:
 		if not named_pattern.search(body[block_start:block_end]):
 			unnamed = True
 	return numbers, unnamed
+
+
+def origin_pr_references(meta: dict) -> list[int] | None:
+	"""Issue numbers a pull request's body links with Closes/Fixes/Resolves/
+	Refs, or None when the PR's own repository cannot be read from its
+	``html_url`` or a reference names an issue URL in another repository
+	(the guard reads only its own repository, so that source cannot be
+	checked; fail closed). No API calls."""
+	if not isinstance(meta, dict):
+		return None
+	html_url = meta.get("html_url")
+	url_match = ORIGIN_PR_HTML_URL_PATTERN.fullmatch(html_url) if isinstance(html_url, str) else None
+	if url_match is None:
+		return None
+	own_repo = url_match.group(1).lower()
+	body = meta.get("body") if isinstance(meta.get("body"), str) else ""
+	numbers: list[int] = []
+	for match in ORIGIN_PR_REFERENCE_PATTERN.finditer(body):
+		url_repo = match.group(1)
+		if url_repo is not None and url_repo.lower() != own_repo:
+			return None
+		number = int(match.group(2))
+		if number not in numbers:
+			numbers.append(number)
+	return numbers
 
 
 def fetch_issue_with_gh(repo: str, number: int) -> dict | None:
@@ -454,9 +549,13 @@ def check_origin_chain(body: str, pipeline_login: str, fetch) -> tuple[str, list
 
 	Returns ("ok" | "untrusted_origin" | "origin_unverified", issues read).
 	A source written by a trusted person ends its branch; one written by the
-	pipeline is walked in turn. At most ORIGIN_MAX_DEPTH hops and
-	ORIGIN_MAX_ISSUES issue reads (one `gh api` call each, §15); anything
-	that cannot be read or exceeds the bounds fails closed.
+	pipeline is walked in turn. A source may be a pull request read through
+	the issues endpoint (#11465): it is judged by the same author rule, and a
+	pipeline-authored PR is walked through its origin references plus the
+	issues its Closes/Fixes/Resolves/Refs lines name (origin_pr_references).
+	At most ORIGIN_MAX_DEPTH hops and ORIGIN_MAX_ISSUES issue reads (one
+	`gh api` call each, §15); anything that cannot be read or exceeds the
+	bounds fails closed.
 	"""
 	pending, unnamed = origin_references(body)
 	if unnamed:
@@ -481,6 +580,11 @@ def check_origin_chain(body: str, pipeline_login: str, fetch) -> tuple[str, list
 			numbers, source_unnamed = origin_references(source_body)
 			if source_unnamed:
 				return "origin_unverified", seen
+			if isinstance(meta.get("pull_request"), dict):
+				pr_numbers = origin_pr_references(meta)
+				if pr_numbers is None:
+					return "origin_unverified", seen
+				numbers.extend(source for source in pr_numbers if source not in numbers)
 			frontier.extend((source, depth + 1) for source in numbers)
 	return "ok", seen
 
@@ -2761,7 +2865,15 @@ def main(argv: list[str] | None = None) -> int:
 		help="#10735: print decision scope grant markers for --decisions-file (and --render-file); always exit 0")
 	parser.add_argument("--decisions-file", default="")
 	parser.add_argument("--render-file", default="")
+	parser.add_argument("--lint-grant", action="store_true",
+		help="#10996: print SCOPE_GRANT_GLOB lines for files_touched globs over automation prefixes; always exit 0")
 	args = parser.parse_args(argv)
+	if args.lint_grant:
+		# Advisory and fail open: a missing or unreadable body prints nothing.
+		body = _read_text_file(args.issue_body_file) if args.issue_body_file else ""
+		for entry, prefix in files_touched_glob_grant_findings(body):
+			sys.stdout.write(f"SCOPE_GRANT_GLOB path={entry} prefix={prefix}\n")
+		return EXIT_IN_SCOPE
 	if args.decision_scope_grant_markers:
 		try:
 			decisions = json.loads(_read_text_file(args.decisions_file))

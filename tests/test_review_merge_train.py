@@ -3388,8 +3388,9 @@ def test_merge_lease_tick_metrics_are_additive_and_guarded():
 	# 9 Phase 1 calls plus Phase 2's skipped (skip_head_unchanged, ineligible)
 	# and no_waiter reason=no_eligible_waiter, plus #9983's skipped
 	# skip_head_unchanged for a candidate still held by a soft skip entry,
-	# plus #10098's skipped final_ci_pending|not_mergeable (ready-first grant).
-	assert len(calls) == 14, calls
+	# plus #10098's skipped final_ci_pending|not_mergeable (ready-first grant),
+	# plus #11331's granted metric on the merge-on-grant path.
+	assert len(calls) == 15, calls
 	for call in calls:
 		assert call.startswith('[ "${tick_metric_ok}" = 1 ] && _merge_lease_metric '), call
 		assert call.endswith("|| true"), call
@@ -3811,3 +3812,44 @@ def test_tick_reaches_a_waiter_released_by_the_live_copy_hold_end_to_end() -> No
 	_lch_assert_reached(out)
 	assert not _lch_grant_line(out).endswith(" gate=judge_decision")
 	assert "state=held" in h.record() and "\npr=7\n" in h.record(), h.record()
+
+
+# Issue #11420: MERGE_LEASE_QUEUE ` not_ready=<n>` field and the hand-back
+# classifier (_merge_lease_not_ready_class), through the same harness.
+def test_merge_lease_queue_line_not_ready_field() -> None:
+	h = _ml._Harness({})
+	rows = _ml._p2_jsonl([_ml._pull(5), _ml._pull(6)], {"5": [_ml.WAIT], "6": [_ml.WAIT]})
+	base_line = None
+	for extra, suffix in (("", ""), (' "0"', ""), (' ""', ""), (' "x"', ""), (' "-1"', ""), (' "2"', " not_ready=2"), (' "13"', " not_ready=13")):
+		res = h.train_fn(f'_mt_merge_lease_queue_log main "${{PRS_JSONL}}" - 0 ""{extra}', {"PRS_JSONL": rows})
+		lines = [ln for ln in (res.stdout + res.stderr).splitlines() if ln.startswith("MERGE_LEASE_QUEUE ")]
+		assert len(lines) == 1, (extra, res.stdout + res.stderr)
+		if base_line is None:
+			base_line = lines[0]
+			assert base_line == "MERGE_LEASE_QUEUE base=main holder=- held_s=- waiters=2 order=5,6", base_line
+		assert lines[0] == base_line + suffix, (extra, lines[0])
+
+
+def test_merge_lease_not_ready_class_table() -> None:
+	h = _ml._Harness({})
+	acc = "ai:acceptance-unmet"
+	cases = (
+		# labels, reason, state, head_repo, repo -> class
+		((f"{_ml.WAIT}\n{acc}", "final_ci_pending", "absent", "owner/repo", "owner/repo"), "acceptance_unmet"),
+		((f"{_ml.WAIT}\nAI:Acceptance-Unmet", "not_mergeable", "", "owner/repo", "owner/repo"), "acceptance_unmet"),
+		((f"{acc}-x", "final_ci_pending", "pending", "owner/repo", "owner/repo"), ""),
+		((_ml.WAIT, "not_mergeable", "success", "owner/repo", "owner/repo"), "conflict"),
+		((_ml.WAIT, "final_ci_pending", "failure", "owner/repo", "owner/repo"), "final_ci_failed"),
+		((_ml.WAIT, "final_ci_pending", "error", "someone/fork", "owner/repo"), "final_ci_failed"),
+		((_ml.WAIT, "final_ci_pending", "absent", "owner/repo", "owner/repo"), "final_ci_missing"),
+		((_ml.WAIT, "final_ci_pending", "absent", "Owner/Repo", "owner/repo"), "final_ci_missing"),
+		((_ml.WAIT, "final_ci_pending", "absent", "someone/fork", "owner/repo"), ""),
+		((_ml.WAIT, "final_ci_pending", "absent", "", ""), ""),
+		((_ml.WAIT, "final_ci_pending", "pending", "owner/repo", "owner/repo"), ""),
+		((_ml.WAIT, "", "", "owner/repo", "owner/repo"), ""),
+		(("", "", "", "", ""), ""),
+	)
+	for args, want in cases:
+		env = {f"A{i}": v for i, v in enumerate(args)}
+		res = h.lib('_merge_lease_not_ready_class "$A0" "$A1" "$A2" "$A3" "$A4"; echo "rc=$?"', env)
+		assert res.stdout == (f"{want}\n" if want else "") + "rc=0\n", (args, res.stdout, res.stderr)

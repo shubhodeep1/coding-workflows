@@ -140,7 +140,11 @@ def test_production_review_path_uses_opencode_for_read_and_write_sides() -> None
 
 def test_focused_tests_are_wired_into_ci() -> None:
 	ci = CI.read_text(encoding="utf-8")
-	assert "if grep -q 'codex_config_assemble' .github/workflows/review_autofix.yml; then" in ci
+	# #11186: the shared shell-block guard body moved into
+	# scripts/ci_shared_shell_block_guard.sh, which ci.yml runs.
+	guard = (REPO_ROOT / "scripts" / "ci_shared_shell_block_guard.sh").read_text(encoding="utf-8")
+	assert "run: bash scripts/ci_shared_shell_block_guard.sh" in ci
+	assert "if grep -q 'codex_config_assemble' .github/workflows/review_autofix.yml; then" in guard
 	for test_file in (
 		"tests/test_write_opencode_config.py",
 		"tests/test_opencode_helpers.py",

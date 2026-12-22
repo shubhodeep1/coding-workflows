@@ -479,6 +479,24 @@ def test_unblock_judge_prompt_and_template_require_dropped_scope() -> None:
 		schema_lines = [line for line in text.splitlines() if line.strip().startswith('"dropped_scope":')]
 		assert len(schema_lines) == 1, path
 
+
+def test_unblock_judge_prompt_and_template_offer_cancelled() -> None:
+	# Issue #11082: an owner-cancelled item gets `cancelled` with evidence the
+	# pipeline re-checks, never a no-code operator_step.
+	for path in (PROMPTS_DIR / "mode-judge-unblock.txt", PROMPTS_DIR / "_templates" / "mode-judge-unblock.txt"):
+		text = path.read_text(encoding="utf-8")
+		cancelled_lines = [line for line in text.splitlines() if line.startswith("- `cancelled`:")]
+		assert len(cancelled_lines) == 1, path
+		assert '{"kind": "plan", "path": "docs/...md"' in cancelled_lines[0], path
+		assert '{"kind": "comment", "comment_id": <n>}' in cancelled_lines[0], path
+		assert "Pipeline comments (for example a planning-blocked note) are never evidence." in cancelled_lines[0], path
+		assert "If the work was cancelled by its owner, use `cancelled`, never an `operator_step` with no code change." in text, path
+		schema_lines = [line for line in text.splitlines() if line.strip().startswith('"verdict":')]
+		assert len(schema_lines) == 1 and '"cancelled"' in schema_lines[0], path
+		evidence_lines = [line for line in text.splitlines() if line.strip().startswith('"evidence":')]
+		assert len(evidence_lines) == 1 and "required for cancelled" in evidence_lines[0], path
+
+
 def test_unblock_judge_prompt_and_template_describe_no_code_change() -> None:
 	# Issue #11213 (AUD-005): an operator step that needs no repository file
 	# change sets `no_code_change` so the pipeline files no fix-up issue.
