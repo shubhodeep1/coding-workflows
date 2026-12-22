@@ -15763,6 +15763,162 @@ check_integration_branch_staleness() {
 	tg_notify "Integration branch '${integration_branch}' for project #${TRACKING_NUM} has been ahead of '${default_branch}' for at least $(( stale_age_secs / 3600 )) hour(s) (ahead_by=${ahead_by})." "DEBUG"
 }
 
+# _check_integration_ci_red <tracking_num> <integration_branch> <default_branch>
+# (issue #11340; Refs #10453, #11296)
+#
+# Why: a main sync or merge-resolve commit left orchestrator/project-10453's
+# push CI red, nothing watched that result, and every phase PR into the branch
+# inherited the failures until the stall judge escalated one of them.
+#
+# Each tick, for the project's integration branch, this reads the newest
+# completed push run of ci.yml. When it failed on the branch's current head and
+# that head's subject starts with `chore: sync <default> into ` or
+# `[ai-merge-resolve]`, it sets INTEGRATION_CI_RED_ACTIVE_HEAD /
+# INTEGRATION_CI_RED_ACTIVE_PROJECT (read by execute_stall_recovery_action:
+# `STALL_SKIP reason=integration_base_red` for escalate_human,
+# close_and_reissue and retrigger_review), and, once per head (state field
+# integration_ci_red_head), dispatches the existing post-sync repair
+# (_dispatch_integration_test_repair), records the state, posts a tracking
+# comment ending in
+#   <!-- ai:integration-ci-red:v1 project=<N> head=<sha> -->
+# and sends one WARNING alert. A newer head or a green/cancelled run ends the
+# skip. The marker comment is write-only: the dedupe reads the trusted state.
+# Log (one line per red head per tick, or per lookup failure):
+#   INTEGRATION_CI_RED project=<N> head=<sha|none> action=<repair_dispatched|already_dispatched|lookup_failed|skipped> [reason=<token>] [run=<id>]
+# Reasons: disabled, fetch_failed, head_unavailable, runs_unreadable,
+# run_invalid, marker_present, no_integration_pr, repair_not_dispatched.
+# A failed lookup takes no action (no skip, no dispatch, no comment, no alert).
+# Switch: INTEGRATION_CI_RED_REPAIR_ENABLED (unset, empty or `true` = on;
+# `false` = off; anything else = off with a warning). PREPUSH_TEST_GATE_MODE=off
+# still stops only the dispatch. Always returns 0.
+_check_integration_ci_red()
+{
+	local icr_tracking="${1:-}" icr_branch="${2:-}" icr_default="${3:-}"
+	local icr_log icr_switch icr_head icr_runs icr_fields icr_run_id="" icr_run_sha="" icr_conclusion="" icr_kind=""
+	local icr_marker_head icr_final_pr icr_repair_sha icr_before icr_after icr_action icr_reason="" icr_run_url icr_body
+	INTEGRATION_CI_RED_ACTIVE_HEAD=""
+	INTEGRATION_CI_RED_ACTIVE_PROJECT=""
+	[[ "${icr_tracking}" =~ ^[1-9][0-9]*$ ]] || return 0
+	icr_log="INTEGRATION_CI_RED project=${icr_tracking}"
+	icr_switch="$(printf '%s' "${INTEGRATION_CI_RED_REPAIR_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')"
+	case "${icr_switch}" in
+		''|true) ;;
+		false)
+			echo "${icr_log} head=none action=skipped reason=disabled"
+			return 0
+			;;
+		*)
+			echo "::warning::INTEGRATION_CI_RED_REPAIR_ENABLED has an unrecognised value; the red integration CI watch is off. Use true or false." >&2
+			echo "${icr_log} head=none action=skipped reason=disabled"
+			return 0
+			;;
+	esac
+	[[ "${icr_branch}" =~ ^orchestrator/project-[1-9][0-9]*$ ]] || return 0
+	{ [ -n "${STATE_FILE:-}" ] && [ -r "${STATE_FILE}" ]; } || return 0
+	{ [[ "${icr_default}" =~ ^[A-Za-z0-9._/-]+$ ]] && [[ "${icr_default}" != *..* ]] && [[ "${icr_default}" != -* ]]; } || return 0
+	# The current head from a local fetch (no API read), as in
+	# _dispatch_integration_test_repair.
+	if ! git fetch --no-tags --quiet origin "+refs/heads/${icr_branch}:refs/remotes/origin/${icr_branch}" 2>/dev/null; then
+		echo "${icr_log} head=none action=lookup_failed reason=fetch_failed"
+		return 0
+	fi
+	icr_head="$(git rev-parse --verify --quiet "refs/remotes/origin/${icr_branch}^{commit}" 2>/dev/null || true)"
+	if ! [[ "${icr_head}" =~ ^[0-9a-f]{40}$ ]]; then
+		echo "${icr_log} head=none action=lookup_failed reason=head_unavailable"
+		return 0
+	fi
+	# §14 audit: red_base_approval_hold_check (scripts/plan_base_ci_gate.sh)
+	# and its RED_BASE_HEALTH_CACHE run only when staged, behind
+	# RED_BASE_APPROVAL_HOLD_ENABLED, report red only with an open heal issue,
+	# and cache no head SHA or commit subject; CWS_* is a compare result, not
+	# a CI result. So this adds one runs listing per project with an
+	# integration branch per tick (per_page=1). Fail open: a failed read takes
+	# no action.
+	if ! icr_runs="$(gh_retry gh api -X GET "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs" \
+		-f branch="${icr_branch}" -f event=push -f status=completed -f per_page=1 2>/dev/null)"; then
+		echo "${icr_log} head=${icr_head} action=lookup_failed reason=runs_unreadable"
+		return 0
+	fi
+	# The subject is matched inside jq and never reaches the shell, a log, a
+	# comment or an alert.
+	if ! icr_fields="$(printf '%s' "${icr_runs}" | jq -er --arg sync "chore: sync ${icr_default} into " '
+		if (.workflow_runs | type) != "array" then error("runs")
+		elif (.workflow_runs | length) == 0 then "none|||"
+		else .workflow_runs[0]
+			| ((.head_commit.message // "") | tostring | split("\n")[0]) as $subject
+			| [(.id // "" | tostring), (.head_sha // "" | tostring), (.conclusion // "" | tostring),
+				(if ($subject | startswith($sync)) then "sync"
+				 elif ($subject | startswith("[ai-merge-resolve]")) then "merge_resolve"
+				 else "other" end)]
+			| map(gsub("[|\n\r]"; "")) | join("|")
+		end' 2>/dev/null)"; then
+		echo "${icr_log} head=${icr_head} action=lookup_failed reason=runs_unreadable"
+		return 0
+	fi
+	IFS='|' read -r icr_run_id icr_run_sha icr_conclusion icr_kind <<<"${icr_fields}"
+	# No completed push run yet: nothing to watch.
+	[ "${icr_run_id}" != "none" ] || return 0
+	if ! [[ "${icr_run_id}" =~ ^[1-9][0-9]*$ ]] || ! [[ "${icr_run_sha}" =~ ^[0-9a-f]{40}$ ]]; then
+		echo "${icr_log} head=${icr_head} action=lookup_failed reason=run_invalid"
+		return 0
+	fi
+	# A newer push is pending, the run is green or cancelled, or the head is
+	# not a sync/merge-resolve commit: no skip, no action.
+	[ "${icr_run_sha}" = "${icr_head}" ] || return 0
+	[ "${icr_conclusion}" = "failure" ] || return 0
+	case "${icr_kind}" in
+		sync|merge_resolve) ;;
+		*) return 0 ;;
+	esac
+	INTEGRATION_CI_RED_ACTIVE_HEAD="${icr_head}"
+	INTEGRATION_CI_RED_ACTIVE_PROJECT="${icr_tracking}"
+	icr_marker_head="$(jq -r '.integration_ci_red_head // ""' "${STATE_FILE}" 2>/dev/null || true)"
+	if [ "${icr_marker_head}" = "${icr_head}" ]; then
+		echo "${icr_log} head=${icr_head} action=already_dispatched reason=marker_present run=${icr_run_id}"
+		return 0
+	fi
+	icr_final_pr="$(jq -r '.final_merge_pr // empty' "${STATE_FILE}" 2>/dev/null || true)"
+	icr_repair_sha="$(jq -r '.integration_test_repair_sha // ""' "${STATE_FILE}" 2>/dev/null || true)"
+	if ! [[ "${icr_final_pr}" =~ ^[1-9][0-9]*$ ]]; then
+		icr_action="skipped"
+		icr_reason="no_integration_pr"
+	elif [ "${icr_repair_sha}" = "${icr_head}" ]; then
+		# A post-sync repair already ran on this head and CI is still red.
+		icr_action="already_dispatched"
+	else
+		icr_before="$(jq -r '.integration_test_repair_dispatches // 0' "${STATE_FILE}" 2>/dev/null || true)"
+		_dispatch_integration_test_repair "${icr_tracking}" "${icr_branch}" "${icr_final_pr}" "${icr_default}" || true
+		icr_after="$(jq -r '.integration_test_repair_dispatches // 0' "${STATE_FILE}" 2>/dev/null || true)"
+		if [[ "${icr_before}" =~ ^[0-9]+$ ]] && [[ "${icr_after}" =~ ^[0-9]+$ ]] && [ "${icr_after}" -gt "${icr_before}" ]; then
+			icr_action="repair_dispatched"
+		else
+			# The helper's own PREPUSH_TEST_GATE line says why.
+			icr_action="skipped"
+			icr_reason="repair_not_dispatched"
+		fi
+	fi
+	# Persist before the comment and alert so a later failure in this tick
+	# cannot repeat them.
+	if ! { jq --arg head "${icr_head}" --argjson run "${icr_run_id}" --arg action "${icr_action}" \
+		'.integration_ci_red_head = $head | .integration_ci_red_run_id = $run | .integration_ci_red_action = $action' \
+		"${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"; }; then
+		echo "::warning::${icr_log} state update failed head=${icr_head}; the next tick may repeat the comment and alert."
+	fi
+	if declare -F post_state_comment >/dev/null 2>&1; then
+		post_state_comment >/dev/null 2>&1 || echo "::warning::${icr_log} state write failed head=${icr_head}; the next tick may repeat the comment and alert."
+	fi
+	icr_run_url="$(_gh_url "actions/runs/${icr_run_id}")"
+	[ -n "${icr_run_url}" ] || icr_run_url="run ${icr_run_id}"
+	# The backticks are Markdown code spans, not command substitution.
+	# shellcheck disable=SC2016
+	icr_body="$(printf '### Integration branch CI is red after a sync\n\nPush CI on `%s` failed on head `%s` (%s), a `%s` commit. Repair: `%s%s`. Stall escalations, reissues and review retriggers of this project'"'"'s phases are held while this head stays red.\n\n<!-- ai:integration-ci-red:v1 project=%s head=%s -->' \
+		"${icr_branch}" "${icr_head}" "${icr_run_url}" "${icr_kind}" "${icr_action}" "${icr_reason:+ reason=${icr_reason}}" "${icr_tracking}" "${icr_head}")"
+	post_tracking_comment "${icr_body}" || true
+	tg_notify "Project #${icr_tracking}: push CI on ${icr_branch} is red on head ${icr_head:0:12} after a ${icr_kind} commit (${icr_run_url}). Repair: ${icr_action}${icr_reason:+ (${icr_reason})}. Phase escalations are held while this head stays red." "WARNING" || true
+	echo "${icr_log} head=${icr_head} action=${icr_action}${icr_reason:+ reason=${icr_reason}} run=${icr_run_id}"
+	return 0
+}
+
 _build_branch_rebuild_audit_json() {
   local integration_branch="$1"
   local default_branch="$2"
@@ -27588,6 +27744,23 @@ execute_stall_recovery_action() {
   if [ -z "${phase_cap_state}" ] && queue_backpressure_holds_uncapped_stall_action "${action}" "${issue_num}"; then
     echo "STALL_SKIP issue=${issue_num} reason=queue_backpressure phase=${phase} action=${action}"
     return 1
+  fi
+  # Issue #11340: while this project's integration branch head is a red
+  # sync/merge-resolve head (_check_integration_ci_red), its phases' failures
+  # are inherited, so escalation, reissue and review retriggers are held and
+  # no attempt is counted. A newer head or a green run ends the hold.
+  if [ -n "${INTEGRATION_CI_RED_ACTIVE_HEAD:-}" ] && [[ "${INTEGRATION_CI_RED_ACTIVE_PROJECT:-}" =~ ^[1-9][0-9]*$ ]] \
+    && [ "${INTEGRATION_CI_RED_ACTIVE_PROJECT}" = "${TRACKING_NUM:-}" ]; then
+    case "${action}" in
+      escalate_human|close_and_reissue|retrigger_review)
+        echo "STALL_SKIP issue=${issue_num} reason=integration_base_red phase=${phase} action=${action} head=${INTEGRATION_CI_RED_ACTIVE_HEAD}"
+        if [ "${action}" = "retrigger_review" ]; then
+          _stall_retrigger_review_skip_log executor "${issue_num}" "" integration_base_red none "${phase}"
+        fi
+        STALL_RECOVERY_SHOULD_INCREMENT="false"
+        return 1
+        ;;
+    esac
   fi
 
   # Security (#10337): the standalone stall loop sets
@@ -45349,6 +45522,9 @@ These issues will enter the AI pipeline (clarify → plan → implement → revi
   # CWS_* was computed before the merge paths ran so this wave-status block,
   # backpressure, and the staleness alert all reuse the same compare result.
   check_integration_branch_staleness "${CWS_INTEGRATION_BRANCH}" "${CWS_DEFAULT_BRANCH:-}" "${CWS_AHEAD_BY}" || true
+  # Issue #11340: a red push CI on a sync/merge-resolve head gets one repair,
+  # one marker comment and one alert, and holds this tick's stall escalations.
+  _check_integration_ci_red "${TRACKING_NUM}" "${CWS_INTEGRATION_BRANCH}" "${CWS_DEFAULT_BRANCH:-}" || true
 
   WAVE_STATUS="$(python3 scripts/orchestrate_lib.py check-wave-status \
     --state-file "${STATE_FILE}" \
