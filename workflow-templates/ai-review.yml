@@ -102,7 +102,8 @@ jobs:
     if: ${{ !cancelled() && github.event_name == 'schedule' && vars.SINGLE_ISSUE_SECURITY_PASS_ENABLED == 'true' && needs.provider-outage-resume.outputs.paused != 'true' }}
     # Droplet when PIPELINE_RUNS_ON=do-runner: the warm pool starts it at once,
     # where the hourly burst on GitHub-hosted runners waited up to 20 min.
-    runs-on: ${{ vars.PIPELINE_RUNS_ON == 'do-runner' && 'do-runner' || 'ubuntu-26.04' }}
+    # PIPELINE_RUNS_ON_POLL=do-runner-4gb puts it on a 4 GB droplet instead.
+    runs-on: ${{ vars.PIPELINE_RUNS_ON == 'do-runner' && (vars.PIPELINE_RUNS_ON_POLL == 'do-runner-4gb' && 'do-runner-4gb' || 'do-runner') || 'ubuntu-26.04' }}
     # Least privilege: github.token does every sweep operation (list PRs and
     # comments, post the dedup marker, dispatch the judge) within these grants.
     # GH_PAT only names the account that posts findings markers (issue #7209).
@@ -142,7 +143,8 @@ jobs:
     if: ${{ github.event_name == 'schedule' && vars.PROVIDER_OUTAGE_RESUME_ENABLED != 'false' }}
     # Droplet when PIPELINE_RUNS_ON=do-runner: the warm pool starts it at once,
     # where the hourly burst on GitHub-hosted runners waited up to 20 min.
-    runs-on: ${{ vars.PIPELINE_RUNS_ON == 'do-runner' && 'do-runner' || 'ubuntu-26.04' }}
+    # PIPELINE_RUNS_ON_POLL=do-runner-4gb puts it on a 4 GB droplet instead.
+    runs-on: ${{ vars.PIPELINE_RUNS_ON == 'do-runner' && (vars.PIPELINE_RUNS_ON_POLL == 'do-runner-4gb' && 'do-runner-4gb' || 'do-runner') || 'ubuntu-26.04' }}
     outputs:
       paused: ${{ steps.provider_outage.outputs.paused }}
     concurrency:
