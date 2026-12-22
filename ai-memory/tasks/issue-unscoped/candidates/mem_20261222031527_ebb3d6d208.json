@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .claude/commands/seed-repo.md:30 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The sentence \"A job on a size label starts on a warm droplet when its pool had recent jobs, and otherwise waits for its droplet to boot.\" misstates the scaler's warm-pool behaviour. The same text sits at line 30 of workflow-templates/.claude/commands/seed-repo.md.\n  WHY: Warm capacity is split across pools and bounded by the droplet caps and the breaker (reconcile.py `_warm_targets`, `_split`). A pool with recent jobs can still wait for a boot. A pool with no recent jobs can still hold warm spares through busy runners or the retained last split. This is a documentation-wording nit with no runtime effect. Reviewers rated it NIT, so low is the closest severity, and confidence ranged from 2 to 4.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- .claude/commands/seed-repo.md:30 | severity=NIT | confidence=2\n  PROBLEM: The sentence \"A job on a size label starts on a warm droplet when its pool had recent jobs, and otherwise waits for its droplet to boot.\" slightly overstates the rule. The copy at workflow-templates/.claude/commands/seed-repo.md has the same text.\n  WHY: Size-label pools are warm (reconcile.py line 387), but whether a warm droplet exists also depends on `_warm_targets` (line 1133) and the droplet caps. It does not fail at runtime. The operator instruction is still correct.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .claude/commands/seed-repo.md:30 | severity=NIT | confidence=4\n  PROBLEM: The statement that a size-label job starts on a warm droplet when its pool had recent jobs is not guaranteed by the scaler. The same text is at line 30 of workflow-templates/.claude/commands/seed-repo.md.\n  WHY: The scaler splits finite warm capacity across pools, and `_split` drops pools assigned zero warm droplets (`tools/runner_scaler/runner_scaler/reconcile.py:1156, 1163-1173`). Droplet caps and the breaker can also prevent warm capacity from being created (`reconcile.py:1116`). A job can therefore wait for a droplet to boot despite recent jobs in its pool.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .claude/commands/seed-repo.md:30 | confidence=4 (reported under HARDENING_SUGGESTIONS; HARDENING_RISK_SCORE: 1)\n  PROBLEM: The sentence \"A job on a size label starts on a warm droplet when its pool had recent jobs, and otherwise waits for its droplet to boot.\" overstates the warm-pool behaviour in both directions. A byte-identical copy is at workflow-templates/.claude/commands/seed-repo.md.\n  WHY: tools/runner_scaler/runner_scaler/reconcile.py:1134-1137 splits targets by recent queued jobs plus busy runners. An empty window keeps the last split (reconcile.py:1149-1155). A pool with no recent jobs can therefore still hold warm spares. A pool with recent jobs can still wait for a boot when the droplet caps or breaker leave its target unmet. The suggested fix is to reword the sentence and apply it to both copies.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "235aae05201c444d4676024d973235c8bdb094ceece52a72889ed77be0d61e20",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11675,
+    "run_id": "50958788002",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50958788002",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261222031527_ebb3d6d208",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11675,
+    "run_id": "50958788002"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-22T03:15:27Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
