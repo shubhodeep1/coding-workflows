@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- agents.md:3051 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The tg_group_pool paragraph in agents.md drops every `promo_copy` reference (hourly kinds, per-kind caps, kinds kept with no bridge evidence), but the code still implements it in `scripts/tg_group_pool.py:85`, `:91`, `scripts/templates/tg_group_pool_hourly.md:14`, and the hourly no-evidence path keeps `promo_copy`.\n  WHY: The contract text now says hourly runs never emit or cap `promo_copy`, so operators and doc-driven changes act on false behavior. No code path fails at runtime. Severity disagreement: opus-5_5 and luna rated NIT, while sonnet-5_5 and glm-5_3-flash rated MAJOR, so the highest is used, mapped to high. opus-5_5 also notes this hunk is base-branch drift that the PR did not write and should be fixed in a separate change.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- agents.md:3051 | severity=NIT | confidence=4\n  PROBLEM: The tg_group_pool paragraph lists hourly kinds as `moderation_audit`/`trivia_fact`/`activity_nudge`, gives caps \"trivia 5, nudge 1, prize 10, ...\", and says the no-bridge-evidence case \"keeps `activity_nudge`\". The code still has `promo_copy` in `scripts/tg_group_pool.py:76`, `:85` and `:91`, and in `scripts/templates/tg_group_pool_hourly.md:14`. `promo_copy` is not in `BRIDGE_EVIDENCE_KINDS` (`:106-108`).\n  WHY: This is documentation drift, and no code path fails. The PR's own diff never touches agents.md, so the hunk is base-branch drift. The fix belongs in a separate change against main, not in this stable hotfix (\u00a79).\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- agents.md:3051 | severity=MAJOR | confidence=5\n  PROBLEM: The last autofix run rewrote the Telegram group pool paragraph and removed `promo_copy` from the hourly kinds list, the per-kind caps (`promo 3`) and the no-bridge-evidence kept kinds. `scripts/tg_group_pool.py` and `scripts/templates/tg_group_pool_hourly.md` still have `promo_copy`, and neither file is changed by this PR.\n  WHY: Nothing breaks at runtime, but the contract text now says hourly runs never produce or cap `promo_copy`. The rewrite is outside the minimal change set. Revert the paragraph and keep only the two added active-workflow-list entries, `runner-env-gap-check.yml` and `runner-image-rebake.yml`.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- agents.md:3051 | severity=NIT | confidence=5\n  PROBLEM: The edited Telegram group pool contract omits `promo_copy` from the hourly kinds, its cap, and the kinds kept when there is no bridge evidence. The implementation has it in `CADENCE_KINDS` with a cap of 3 (`scripts/tg_group_pool.py:85, 91`), and the no-evidence path keeps `promo_copy` and `activity_nudge` (`scripts/tg_group_pool.sh:270-272`).\n  WHY: The code still behaves correctly, but the contract misleads maintainers about which proposals hourly runs can emit and keep.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- agents.md:3051 | severity=MAJOR | confidence=4\n  PROBLEM: The rewritten paragraph drops every `promo_copy` reference for the hourly cadence. The code still implements it in `scripts/tg_group_pool.py:85` and `:91`, `scripts/templates/tg_group_pool_hourly.md:14`, `docs/INVENTORY.md:434`, and `tests/test_tg_group_pool.py:123`. agents.md now has zero occurrences of `promo_copy` or `promo 3`. The edit is also unrelated to the PR's review-sandbox size-cap scope.\n  WHY: No code path fails, but the agents file is the repo's contractual behavior documentation. It now says an hourly run can never emit or cap `promo_copy`, while a real hourly run emits up to 3, so doc-driven materiality checks, log parsing and operators act on false behavior.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "94bbc367e0cd2bbde08856928179327da26e74142e9f06084048e97f3340bb4d",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11700,
+    "run_id": "50986036442",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50986036442",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261222065050_61eb47c5f8",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11700,
+    "run_id": "50986036442"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-22T06:50:50Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
