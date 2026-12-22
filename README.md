@@ -6098,7 +6098,11 @@ stay GitHub-hosted.
 - **Admission.** The scaler admits a run only while the breaker is closed, the
   droplet list succeeded and the CI cap has room for the run's later waves:
   each admitted run reserves 44 droplets (clamped to the CI cap), so at the
-  default cap of 90 two runs fit and a third is rerouted at admission.
+  default cap of 90 two runs fit and a third is rerouted at admission. Droplets
+  are single-use, so each droplet created for a run uses up one slot of its
+  reservation (a droplet that fails to boot for a run that keeps running gives
+  its slot back). A third run is admitted once earlier runs have used up enough
+  of their reservations.
 - **Fallback.** A run that is not admitted, or whose job waits
   `RUNNER_SCALER_CI_QUEUE_FALLBACK_MINUTES` with no droplet booting for it, is
   cancelled. Once the run completes, its failed jobs are re-run on
