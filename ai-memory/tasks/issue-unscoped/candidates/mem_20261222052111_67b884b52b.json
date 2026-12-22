@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/update_workflows.yml:158-167 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The `UPDATE_WORKFLOWS_FETCH outcome=ok` line at line 158 is printed before `upstream_git sparse-checkout set` at line 163 and the 40-character SHA check at lines 164-167, which can still fail. A failed step therefore logs `outcome=ok` with no `outcome=failed` line and no `failure_reason_code`.\n  WHY: Log analysis keyed on the contractual `UPDATE_WORKFLOWS_FETCH` prefix counts a failed fetch as a success. All four reviewers rated it NIT, with confidence 3 to 4, and no severity disagreement was noted. The step still fails closed.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- .github/workflows/update_workflows.yml:158 (relative to lines 163-167) | severity=NIT | confidence=3\n  PROBLEM: The `outcome=ok` echo is printed before `sparse-checkout set`, which downloads blobs from the remote, and before the SHA check. If either fails, the log already holds `outcome=ok` and has no `outcome=failed` or `failure_reason_code=fetch_*` output.\n  WHY: Anything that reads the `UPDATE_WORKFLOWS_FETCH` prefix counts the failed run as a successful fetch. Fix: move the echo below line 167 and update the \"right after the checkout\" wording in agents.d/wfopt-2026-12-22-update-workflows-fetch-retry.md.\n- HARDENING_SUGGESTIONS: move the outcome=ok echo below the SHA check at line 167 (about 2 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- .github/workflows/update_workflows.yml:158 vs 163-167 | severity=NIT | confidence=3\n  PROBLEM: The ok line is printed before the sparse-checkout, which touches the network, and before the SHA check. A failure there ends the step with `outcome=ok` logged and no `outcome=failed` line or `failure_reason_code`.\n  WHY: A log parser keyed on the prefix would count the run as fetched-ok. The step still fails closed, so this is only a log-clarity issue.\n- HARDENING_SUGGESTIONS: (1) move the echo to just after the SHA validation, around line 168, and update the agents fragment wording (about 2 lines). (2) Optional: the Summary step's FETCH_OUTCOME failure branch does not read `steps.fetch.outputs.failure_reason_code`. The reviewer did not verify this against the file. Add a \"Reason\" line (about 3 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/update_workflows.yml:158 (relative to line 163) | severity=NIT | confidence=3\n  PROBLEM: The success log is emitted before the fetch step has finished materializing the template and script directories.\n  WHY: If `sparse-checkout set` fails, `set -euo pipefail` fails the step after `outcome=ok` is logged, with no matching `outcome=failed` record.\n- HARDENING_SUGGESTIONS: NONE. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/update_workflows.yml:158 (relative to 163 and 164-167) | severity=NIT | confidence=4\n  PROBLEM: `outcome=ok` is printed before `sparse-checkout set` and the SHA validation. In a `--filter=blob:none` clone, `sparse-checkout set` fetches blobs from the promisor remote. A failure there exits nonzero with no `outcome=failed` line and no `failure_reason_code`.\n  WHY: Log analysis keyed on the `UPDATE_WORKFLOWS_FETCH` prefix reads a failed sync as fetched-ok, and the Summary step contradicts the prefix line. The step still fails closed, so this is an operational-clarity issue.\n- HARDENING_SUGGESTIONS: (1) The Summary step's fetch-failure branch (env block around line 2360, branch at lines 2398-2406) hardcodes `ERR_TEMPLATE_FETCH_FAILED` and never reads `steps.fetch.outputs.failure_reason_code`. Fix: add `FETCH_REASON_CODE` to the env and print a \"Failure reason\" line (about 4 lines). (2) Move the echo below the `sparse-checkout set` line and update the agents fragment and the test assertion (about 3 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "2abc3c44664c02c935457d31e5e0db674a930fa3f468fca2d2d110df64139bc3",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11696,
+    "run_id": "50969476030",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 2,
+    "run_id": "50969476030",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261222052111_67b884b52b",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11696,
+    "run_id": "50969476030"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-22T05:21:11Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
