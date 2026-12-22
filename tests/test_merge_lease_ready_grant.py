@@ -370,6 +370,12 @@ def test_healthy_holder_tick_gate_hold_without_tick_listing() -> None:
 MULTI = {"MERGE_LEASE_MAX_HOLDERS": "2"}
 
 
+def _wf_run(num: int, status: str, conclusion: str | None = None) -> dict:
+	"""A ci.yml run on PR <num>'s head (served by the workflow runs listing)."""
+	return {"id": 900 + num, "name": "CI", "display_title": f"CI [pr:{num}]", "status": status, "conclusion": conclusion,
+		"event": "workflow_dispatch", "path": f".github/workflows/ci.yml@refs/heads/ai/issue-{num}", "head_sha": _sha(num), "run_attempt": 1}
+
+
 def _queue_line(out: str) -> str:
 	lines = [ln for ln in out.splitlines() if ln.startswith("MERGE_LEASE_QUEUE ")]
 	assert len(lines) == 1, out
@@ -425,6 +431,10 @@ class NotReadyHandBack(unittest.TestCase):
 			self.assertTrue(_queue_line(out).endswith(" not_ready=1"), (env, out))
 
 	def test_missing_final_ci_waiters_past_the_dispatch_are_handed_back(self) -> None:
+		# A waiter with an absent ci/final is handed back only when its own runs
+		# listing shows the lease will not start its final CI. ci/final stays
+		# absent while a run is in flight, so an in-flight run or a listing the
+		# tick did not read keeps the label.
 		for env in ({}, MULTI):
 			st = _free([_pull(5), _pull(6)], [5, 6])
 			_gates_ok(st, 5, 6)
@@ -434,10 +444,47 @@ class NotReadyHandBack(unittest.TestCase):
 			self.assertIn("pr_number=5", dispatches[0], env)
 			# The dispatched waiter now has a final-CI run: a real wait.
 			self.assertIn(WAIT, h.state["labels"]["5"], env)
+			# The later waiter's runs were not read (one dispatch per tick).
+			self.assertIn(WAIT, h.state["labels"]["6"], (env, out))
+			self.assertNotIn("handed_back", out, env)
+			self.assertNotIn("not_ready=", out, env)
+			# Next tick: the run dispatched for 5 is in flight (ci/final still
+			# absent), so 5 keeps its label and 6 gets the dispatch.
+			st = _free([_pull(5), _pull(6)], [5, 6])
+			_gates_ok(st, 5, 6)
+			st["wf_runs"] = {_sha(5): [_wf_run(5, "in_progress")]}
+			h, out = _tick(st, {**FCI, **env})
+			self.assertIn(WAIT, h.state["labels"]["5"], (env, out))
+			self.assertNotIn("handed_back", out, env)
+			dispatches = _ci_dispatches(h)
+			self.assertEqual(len(dispatches), 1, (env, dispatches))
+			self.assertIn("pr_number=6", dispatches[0], env)
+			# A failed runs read keeps the label too.
+			st = _free([_pull(5), _pull(6)], [5, 6])
+			_gates_ok(st, 5, 6)
+			st["fail"] = [f"head_sha={_sha(5)}"]
+			h, out = _tick(st, {**FCI, **env})
+			self.assertIn(WAIT, h.state["labels"]["5"], (env, out))
 			self.assertNotIn("pr=5 base=main mode=tick outcome=handed_back", out, env)
-			self.assertIn("MERGE_LEASE pr=6 base=main mode=tick outcome=handed_back reason=final_ci_missing route=final_ci_sweep\n", out, env)
-			self.assertNotIn(WAIT, h.state["labels"]["6"], env)
+			# Only cancelled runs (`dispatch only_unfinished`): the final-CI sweep
+			# dispatches those, so 5 is handed back and 6 still gets the dispatch.
+			st = _free([_pull(5), _pull(6)], [5, 6])
+			_gates_ok(st, 5, 6)
+			st["wf_runs"] = {_sha(5): [_wf_run(5, "completed", "cancelled")]}
+			h, out = _tick(st, {**FCI, **env})
+			self.assertIn("MERGE_LEASE pr=5 base=main mode=tick outcome=handed_back reason=final_ci_missing route=final_ci_sweep\n", out, env)
+			self.assertNotIn(WAIT, h.state["labels"]["5"], env)
 			self.assertTrue(_queue_line(out).endswith(" not_ready=1"), (env, out))
+			dispatches = _ci_dispatches(h)
+			self.assertEqual(len(dispatches), 1, (env, dispatches))
+			self.assertIn("pr_number=6", dispatches[0], env)
+			# A failed label DELETE is not reported as a hand-back.
+			st["fail"] = ["issues/5/labels/ai%3Amerge-lease-wait"]
+			h, out = _tick(st, {**FCI, **env})
+			self.assertIn("MERGE_LEASE pr=5 base=main mode=tick outcome=handback_failed reason=final_ci_missing route=final_ci_sweep\n", out, env)
+			self.assertNotIn("outcome=handed_back", out, env)
+			self.assertNotIn("not_ready=", out, env)
+			self.assertIn(WAIT, h.state["labels"]["5"], env)
 			# A fork head with absent ci/final keeps its only route (the idle fallback).
 			fork = _pull(5)
 			fork["head"] = dict(fork["head"], repo={"full_name": "someone/fork"})

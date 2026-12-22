@@ -1923,9 +1923,31 @@ _mt_merge_lease_not_ready_handback()
 		conflict) nrh_route="conflict_resolve" ;;
 		*) return 1 ;;
 	esac
-	_merge_lease_unlabel_wait "${nrh_pr}"
+	# The DELETE result is checked here (_merge_lease_unlabel_wait swallows
+	# it): a waiter that keeps its label is not reported as handed back.
+	if ! gh_retry _safe_gh_jq -X DELETE "repos/${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}/issues/${nrh_pr}/labels/$(printf '%s' "${MERGE_LEASE_WAIT_LABEL:-ai:merge-lease-wait}" | jq -sRr @uri)" >/dev/null 2>&1; then
+		_mt_log "MERGE_LEASE pr=${nrh_pr} base=${nrh_base} mode=tick outcome=handback_failed reason=${nrh_class} route=${nrh_route}"
+		return 1
+	fi
 	_mt_log "MERGE_LEASE pr=${nrh_pr} base=${nrh_base} mode=tick outcome=handed_back reason=${nrh_class} route=${nrh_route}"
 	return 0
+}
+
+# _mt_merge_lease_final_ci_handback_due (issue #11420): 0 when a
+# final_ci_missing waiter's own runs listing was read this tick
+# (MT_LEASE_FINAL_CI_DECISION) and shows the lease will not start its final CI:
+# a `dispatch <reason>` other than no_run (the final-CI sweep dispatches those),
+# or `dispatch no_run` whose dispatch failed. 1 (keep the label) for a run in
+# flight or finished (`exists ...`; ci/final stays absent until the run posts
+# it), a listing not read (after this tick's one dispatch, or a failed read),
+# and any other dispatch outcome (deferred, exists).
+_mt_merge_lease_final_ci_handback_due()
+{
+	case "${MT_LEASE_FINAL_CI_DECISION:-}" in
+		"dispatch no_run") [ "${PR_FINAL_CI_OUTCOME:-}" = "dispatch_failed" ] ;;
+		"dispatch "?*) return 0 ;;
+		*) return 1 ;;
+	esac
 }
 
 # _mt_merge_lease_scan_note <pr> <skip_reason> <final_ci_state|->: records a
@@ -3020,6 +3042,7 @@ _mt_merge_lease_tick()
 							"$(jq -r '.head_repo // ""' <<< "${tick_first_row}" 2>/dev/null)" "${MT_REPO:-}")" || tick_nr_class=""
 					fi
 					tick_nr_keep=1
+					MT_LEASE_FINAL_CI_DECISION=""
 					case "${tick_nr_class}" in
 						""|final_ci_missing)
 							# Step 3: at most one final-CI dispatch per base per tick, only
@@ -3032,9 +3055,10 @@ _mt_merge_lease_tick()
 								# Issue #10266: a release gate holds every full run this
 								# tick; trying later waiters would only add reads.
 								tick_fci_dispatched=1
-							elif [ -n "${tick_nr_class}" ]; then
-								# Issue #11420 (D2): no final-CI run on this head and none
-								# dispatched for it this tick: the final-CI sweep owns it.
+							elif [ -n "${tick_nr_class}" ] && _mt_merge_lease_final_ci_handback_due; then
+								# Issue #11420 (D2): this head's own runs listing shows the
+								# lease will not start its final CI: the final-CI sweep owns
+								# it. A run in flight or an unread listing keeps the label.
 								tick_nr_keep=0
 							fi
 							;;
@@ -3988,6 +4012,7 @@ _mt_merge_lease_tick_multi()
 					"$(jq -r '.head_repo // ""' <<< "${tm_first_row}" 2>/dev/null)" "${MT_REPO:-}")" || tm_nr_class=""
 			fi
 			tm_nr_keep=1
+			MT_LEASE_FINAL_CI_DECISION=""
 			case "${tm_nr_class}" in
 				""|final_ci_missing)
 					if [ "${tm_skip_why}" = "final_ci_pending" ] && [ "${tm_fci_dispatched}" = 0 ] \
@@ -3997,8 +4022,9 @@ _mt_merge_lease_tick_multi()
 					elif [ "${MT_LEASE_FINAL_CI_GATE_HELD:-0}" = 1 ]; then
 						# Issue #10266: a release gate holds every full run this tick.
 						tm_fci_dispatched=1
-					elif [ -n "${tm_nr_class}" ]; then
-						# Issue #11420 (D2): the final-CI sweep owns this head.
+					elif [ -n "${tm_nr_class}" ] && _mt_merge_lease_final_ci_handback_due; then
+						# Issue #11420 (D2): the final-CI sweep owns this head (its
+						# runs listing was read; no run in flight).
 						tm_nr_keep=0
 					fi
 					;;
@@ -4161,12 +4187,19 @@ _mt_merge_lease_tick_multi()
 # MT_LEASE_FINAL_CI_GATE_HELD=1 (0 otherwise, reset on every call) when the
 # gate held the dispatch, so both callers stop trying later waiters of that
 # base in this tick, as after a dispatch (no further reads).
+# Issue #11420: sets MT_LEASE_FINAL_CI_DECISION (empty otherwise, reset on
+# every call) to the runs-listing decision once the head's runs were read
+# (`exists in_flight`, `dispatch no_run`, ...), so the not-ready hand-back can
+# tell an in-flight run (ci/final stays absent until the run ends) from a head
+# the lease will not dispatch (_mt_merge_lease_final_ci_handback_due).
 MT_LEASE_FINAL_CI_GATE_HELD=0
+MT_LEASE_FINAL_CI_DECISION=""
 _mt_merge_lease_ready_final_ci()
 {
 	local rfc_pr="${1:-}" rfc_sha="${2:-}" rfc_ref="${3:-}" rfc_repo="${4:-}" rfc_wf="${REVIEW_FINAL_CI_WORKFLOW:-}" rfc_runs="" rfc_decision=""
 	local rfc_gate_runs="" rfc_gate_unread=""
 	MT_LEASE_FINAL_CI_GATE_HELD=0
+	MT_LEASE_FINAL_CI_DECISION=""
 	[ -n "${rfc_wf}" ] || return 1
 	[ "${MERGE_LEASE_FINAL_CI_STATE:-}" = "absent" ] || return 1
 	[ -n "${MT_REPO:-}" ] && [ "${rfc_repo}" = "${MT_REPO}" ] || return 1
@@ -4177,6 +4210,7 @@ _mt_merge_lease_ready_final_ci()
 	[[ "${rfc_ref}" =~ ^[A-Za-z0-9._/-]+$ ]] && [[ "${rfc_ref}" != *..* ]] && [[ "${rfc_ref}" != -* ]] || return 1
 	rfc_runs="$(gh_retry _safe_gh_jq "repos/${MT_REPO}/actions/workflows/${rfc_wf}/runs?head_sha=${rfc_sha}&per_page=20" 2>/dev/null)" || return 1
 	rfc_decision="$(printf '%s' "${rfc_runs}" | jq -r --arg path ".github/workflows/${rfc_wf}" --arg sha "${rfc_sha}" "${PR_FINAL_CI_JQ_DECISION_DEF}"' _pr_final_ci_decision' 2>/dev/null | tail -n1)" || return 1
+	MT_LEASE_FINAL_CI_DECISION="${rfc_decision}"
 	[ "${rfc_decision}" = "dispatch no_run" ] || return 1
 	# Issue #10266: only a cache this tick already filled is read (see the
 	# header); no listing is made for the hold.
