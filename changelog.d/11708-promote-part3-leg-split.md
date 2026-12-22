@@ -1,0 +1,4 @@
+<!-- changelog: changed -->
+- **CI: promote-cycle part 3 no longer runs on `tests-system-python` leg 5.** Refs #11708, #11677. Leg 5 hit its 30-minute limit in 8 of 33 hosted runs, cancelled inside `Promote cycle unit tests (moved part 3)` with no failed test, and blocked final CI on three promote-cycle PRs. The step now runs on legs 24 and 29. A block in its body splits `tests/test_orchestrate_poll_promote_cycle.py` by collection index: leg 24 runs the odd-index tests and leg 29 runs the even-index tests plus `tests/test_promote_candidate_follow.py`. Any other leg fails the step. Each test still runs exactly once, and the step name, matrix, timeout and jobs per event are unchanged. `tests/test_ci_poll_test_sharding.py` checks the split against the real test IDs.
+
+What this means for consumer repos: nothing. This changes only coding-workflows' own CI.

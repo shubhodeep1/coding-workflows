@@ -1660,7 +1660,7 @@ jobs:
     # 47 test steps moved to tests-system-python legs 0-6 and 8-31 (leg 7
     # runs the validation self-test step, #10413, and takes none).
     # Since #10894 the step runs 3 of its 9 modules; the rest run on
-    # tests-system-python legs 28, 15 and 5 (#11121).
+    # tests-system-python legs 28, 15 and 5 (#11121; 24 and 29 since #11708).
     # Since #10884 the self-test step runs on leg 14 and leg 7 runs leg 14's
     # two moved steps, so the moved steps run on legs 0-13 and 15-31.
     # Since #11156 the self-test step runs on leg 4 and leg 14 runs leg 4's
@@ -1752,8 +1752,8 @@ jobs:
       # test_apply_analysis_on_main.py and
       # test_promote_cycle_infra_crash_escape.py on leg 28, and "Promote cycle
       # unit tests (moved part 3)" runs test_orchestrate_poll_promote_cycle.py
-      # and test_promote_candidate_follow.py on leg 5. If budget-watch flags
-      # leg 28, 15 or 5, read that run's step timings and move single modules
+      # and test_promote_candidate_follow.py on leg 5 (legs 24 and 29 since
+      # #11708). If budget-watch flags leg 28, 15 or 5, read that run's step timings and move single modules
       # between the groups. Name, sharding and failure handling unchanged.
       - name: Promote cycle and blocked-verdict unit tests
         run: |
@@ -2755,7 +2755,8 @@ jobs:
     # 16m34s of 20 minutes, run 47935199474); since #11088 part 1 runs on
     # leg 25 instead of leg 24.
     # Since #11121 part 1 is split in two and leaves leg 25: part 1 runs two of
-    # its modules on leg 28, and a new part 3 runs the other two on leg 5.
+    # its modules on leg 28, and a new part 3 runs the other two on leg 5
+    # (split over legs 24 and 29 since #11708).
     # Leg 25 took 22m07s (48736637967), 20m33s (48714765102), 25m01s
     # (48710358399) and 21m01s (48696137490) on main, 9-11 minutes of it in
     # part 1; PR #10808's final CI run 48740129328 ran its shard for 906s and
@@ -5417,8 +5418,8 @@ jobs:
       # test_apply_analysis_on_main.py and
       # test_promote_cycle_infra_crash_escape.py (92 test functions) on leg
       # 28; "Promote cycle unit tests (moved part 3)" below runs the other two
-      # (88) on leg 5. Each half is projected at about 4.5-5.6 minutes, so
-      # leg 28 at about 16.5-17.5 minutes and leg 25 at about 11-14 minutes.
+      # (88) on leg 5 (legs 24 and 29 since #11708). Each half is projected
+      # at about 4.5-5.6 minutes, so leg 28 at about 16.5-17.5 minutes and leg 25 at about 11-14 minutes.
       # #11144: these projections are not yet measured on main. Leg 5
       # carries only two light #10432 steps. budget-watch times legs 28 and 5
       # on the main runs where this job is not skipped and warns at 22m30s;
@@ -5579,20 +5580,27 @@ jobs:
             exit 1
           fi
 
-      # #11121: the other half of "Promote cycle unit tests (moved part 1)",
-      # which ran on leg 25 (see the comment above that step). This step runs
-      # test_orchestrate_poll_promote_cycle.py and
-      # test_promote_candidate_follow.py (88 test functions) once, after leg
-      # 5's shard. Leg 5 carries two #10432 steps, so this makes three guarded
-      # steps, the #10662 cap; leg 25 is the validation self-test leg (leg 14
-      # until #11156, leg 4 until #11233). The body
-      # is part 2's body with its own module list, /tmp stem and "part 3" label.
-      # #11144: leg 5 with this step has not yet been measured on main;
-      # budget-watch warns at 22m30s for leg 5 when this job runs, and that
-      # warning or its ai:ci-budget issue (held back in the cases the job
-      # header comment lists) is the trigger to move a module or this part.
+      # #11121: the other half of "Promote cycle unit tests (moved part 1)"
+      # (see that step): test_orchestrate_poll_promote_cycle.py and
+      # test_promote_candidate_follow.py, after the leg's shard. The body is
+      # part 2's with its own modules, /tmp stem, "part 3" label and the
+      # #11708 split block. On leg 5 until #11708: that leg hit 30 minutes in
+      # 8 of 33 hosted runs, and this step was cut off after 713-782s in jobs
+      # 157367454417, 157379825775 and 157388923194 with no failed test
+      # (6.8-11.9 minutes when it finishes). The first module is ~96% of the
+      # step (864s of 901s locally; test_pipeline_instruction_files_count_as_code
+      # 275s), so the block splits it by collection index: leg 24 (max 19.9
+      # minutes) runs the odd ones with that test (~6.7), leg 29 (max 20.7)
+      # the even ones and the second module (~5.7). If that test's index turns
+      # even, swap the residues. One step, not a ~5 KB second copy.
+      # #11144: local times scaled by 0.79, not hosted; budget-watch warns at
+      # 22m30s for legs 24 and 29 when this job runs, and that warning or its
+      # ai:ci-budget issue (held back in the cases the job header comment
+      # lists) is the trigger to move a module or this part.
       - name: Promote cycle unit tests (moved part 3)
-        if: strategy.job-index == 5
+        if: strategy.job-index == 24 || strategy.job-index == 29
+        env:
+          PROMOTE_CYCLE_PART3_LEG: ${{ strategy.job-index }}
         run: |
           set -euo pipefail
           pcm_shards=4
@@ -5600,7 +5608,7 @@ jobs:
             tests/test_orchestrate_poll_promote_cycle.py
             tests/test_promote_candidate_follow.py
           )
-          rm -f /tmp/promote_cycle_part3_collect.log /tmp/promote_cycle_part3_tests.txt \
+          rm -f /tmp/promote_cycle_part3_collect.log /tmp/promote_cycle_part3_tests.txt /tmp/promote_cycle_part3_leg_tests.txt \
             /tmp/promote_cycle_part3_shard_*.txt /tmp/promote_cycle_part3_shard_*.log /tmp/promote_cycle_part3_shard_*.rc
           # Keep the raw collect output so a collection error prints its traceback.
           PYTHONDONTWRITEBYTECODE=1 python3 -m pytest --collect-only -q -p no:cacheprovider "${pcm_modules[@]}" \
@@ -5616,6 +5624,17 @@ jobs:
               exit 1
             fi
           done
+          # promote-cycle part 3 leg split (#11708) begin
+          case "${PROMOTE_CYCLE_PART3_LEG:-}" in
+            29) pcm_residue=0 pcm_rest=1 ;;
+            24) pcm_residue=1 pcm_rest=0 ;;
+            *) echo "::error::No promote-cycle part 3 share for leg '${PROMOTE_CYCLE_PART3_LEG:-}'."; exit 1 ;;
+          esac
+          awk -v r="${pcm_residue}" -v rest="${pcm_rest}" -v m="tests/test_orchestrate_poll_promote_cycle.py::" \
+            'index($0, m) == 1 { if (k++ % 2 == r) print; next } rest == 1' \
+            /tmp/promote_cycle_part3_tests.txt > /tmp/promote_cycle_part3_leg_tests.txt
+          mv /tmp/promote_cycle_part3_leg_tests.txt /tmp/promote_cycle_part3_tests.txt
+          # promote-cycle part 3 leg split (#11708) end
           pcm_test_count="$(wc -l < /tmp/promote_cycle_part3_tests.txt | tr -d '[:space:]')"
           if ! [ "${pcm_test_count}" -ge 1 ] 2>/dev/null; then
             echo "::error::No tests collected from the promote-cycle part 3 modules."
