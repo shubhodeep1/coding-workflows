@@ -77,6 +77,10 @@
       "reason": "rollout_flag: default-off staged rollout switch read by review_autofix.yml; an operator turns it on per repository when wanted, it is not a consumer opt-in a release expects"
     },
     {
+      "variable": "CW_DO_OVERFLOW",
+      "reason": "source_repo_only: internal switch the runner scaler keeps for coding-workflows itself; every runs-on branch that reads it is false in any other repository through github.repository == 'shubhodeep1/coding-workflows', so it is never a consumer opt-in"
+    },
+    {
       "variable": "DOCS_DECISION_LINT_ENABLED",
       "reason": "tuning: advisory plan-decisions lint in ci.yml; optional per repository"
     },

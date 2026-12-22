@@ -491,6 +491,11 @@ def test_promote_dispatch_behaviour(tmp_path, target_sha, declared, expect_flag)
 	env = {
 		"PATH": f"{bindir}{os.pathsep}{os.environ.get('PATH', '')}",
 		"FAKE_DIR": str(tmp_path),
+		# The step greps a ~390 KB here-string; bash writes one that large to
+		# a temp file, so give it a writable TMPDIR (as Harness.run does) in
+		# containers whose /tmp is read-only.
+		"TMPDIR": str(tmp_path),
+		"HOME": str(tmp_path),
 		"GITHUB_REPOSITORY": REPO,
 		"RESOLVED_VERSION": "v1.2.0",
 		"TEST_REPO_INPUT": "",
