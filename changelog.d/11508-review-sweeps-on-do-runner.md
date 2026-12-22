@@ -1,0 +1,4 @@
+<!-- changelog: changed -->
+- **The hourly `ai-review.yml` sweep jobs run on DigitalOcean droplets when `PIPELINE_RUNS_ON` is `do-runner`.** Refs #11508. The consumer wrapper's `security-hold-sweep` and `provider-outage-resume` jobs were pinned to GitHub-hosted `ubuntu-26.04`. Each hour that burst queued behind hosted capacity, on 2026-12-18 for 15–22 minutes, while jobs on the warm droplet pool started in a median of 1 second. Both jobs now read the repository's `PIPELINE_RUNS_ON` like the reusable-workflow jobs do, falling back to `ubuntu-26.04`. The heal and triage workflows, including the hourly `non-retryable-backfill`, stay on GitHub-hosted runners so the repair path never depends on the fleet.
+
+What this means for consumer repos: after the next `@stable` wrapper sync, repositories with `PIPELINE_RUNS_ON=do-runner` run these two jobs on the droplet fleet. Others see no change. To move them back, unset the variable.

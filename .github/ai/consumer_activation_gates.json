@@ -61,6 +61,10 @@
       "reason": "rollout_flag: default-off staged rollout switch read by check_failure_triage.yml; an operator turns it on per repository when wanted, it is not a consumer opt-in a release expects"
     },
     {
+      "variable": "CI_SELF_HOSTED_ENABLED",
+      "reason": "source_repo_only: read only by ci.yml's own runs-on in shubhodeep1/coding-workflows (issue #11421); consumers never route to do-runner-ci"
+    },
+    {
       "variable": "CODEX_STALL_GUARD_ENABLED",
       "reason": "rollout_flag: default-off staged rollout switch read by implement.yml; an operator turns it on per repository when wanted, it is not a consumer opt-in a release expects"
     },
@@ -71,6 +75,10 @@
     {
       "variable": "CONSOLIDATOR_REJECT_SCHEMA_ENABLED",
       "reason": "rollout_flag: default-off staged rollout switch read by review_autofix.yml; an operator turns it on per repository when wanted, it is not a consumer opt-in a release expects"
+    },
+    {
+      "variable": "CW_DO_OVERFLOW",
+      "reason": "source_repo_only: internal switch the runner scaler keeps for coding-workflows itself; every runs-on branch that reads it is false in any other repository through github.repository == 'shubhodeep1/coding-workflows', so it is never a consumer opt-in"
     },
     {
       "variable": "DOCS_DECISION_LINT_ENABLED",

@@ -1023,3 +1023,237 @@ def test_evaluate_gate_writes_the_fast_path_input_without_an_api_call() -> None:
 	block = text[start:text.index('echo "post_merge_dispatch=', start)]
 	assert "gh " not in block and "gate_fetch_pr_files" not in block
 	assert 'echo "activation_log_input_file=${activation_log_input_path}" >> "${GITHUB_OUTPUT}"' in block
+
+
+# --- forward-merge-clean: a clean forward merge from stable skips review (#11599) ---
+
+FM_REF = "auto/forward-merge-stable-1-1"
+FM_RECORDING_GH = '''#!/usr/bin/env python3
+import json, os, sys
+with open(os.environ["FAKE_GH_LOG"], "a") as out:
+    out.write(json.dumps(sys.argv[1:]) + "\\n")
+sys.exit(1)
+'''
+
+
+def _fm_git_supported() -> bool:
+	if shutil.which("git") is None or shutil.which("jq") is None or shutil.which("timeout") is None:
+		return False
+	out = subprocess.run(["git", "version"], capture_output=True, text=True, check=False).stdout
+	parts = out.split()[2].split(".") if len(out.split()) > 2 else []
+	try:
+		return (int(parts[0]), int(parts[1])) >= (2, 38)
+	except (IndexError, ValueError):
+		return False
+
+
+def _fm_env(tmp_path: Path) -> dict[str, str]:
+	home = tmp_path / "home"
+	home.mkdir(exist_ok=True)
+	env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "GH_", "GITHUB_", "FAKE_"))}
+	env.update({
+		"HOME": str(home), "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+		"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
+		"GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid",
+	})
+	return env
+
+
+def _fm_git(env: dict[str, str], cwd: Path, *args: str) -> str:
+	return subprocess.run(["git", *args], cwd=cwd, env=env, capture_output=True, text=True, check=True).stdout.strip()
+
+
+def _fm_write(path: Path, text: str) -> None:
+	path.write_text(text, encoding="utf-8")
+
+
+def _fm_origin(tmp_path: Path, scenario: str = "clean") -> dict[str, str]:
+	"""Build <tmp>/srv/o/r.git with main, stable and the forward-merge branch.
+
+	Returns the head SHA pushed as FM_REF for the scenario."""
+	env = _fm_env(tmp_path)
+	srv = tmp_path / "srv" / "o"
+	srv.mkdir(parents=True)
+	origin = srv / "r.git"
+	_fm_git(env, tmp_path, "init", "-q", "--bare", "-b", "main", str(origin))
+	_fm_git(env, origin, "config", "uploadpack.allowFilter", "true")
+	_fm_git(env, origin, "config", "uploadpack.allowAnySHA1InWant", "true")
+	work = tmp_path / "work"
+	_fm_git(env, tmp_path, "init", "-q", "-b", "main", str(work))
+	_fm_write(work / "a.txt", "a\n")
+	_fm_write(work / "b.txt", "b\n")
+	(work / "dir").mkdir()
+	_fm_write(work / "dir" / "c.txt", "c\n")
+	_fm_git(env, work, "add", ".")
+	_fm_git(env, work, "commit", "-qm", "base")
+	_fm_git(env, work, "branch", "stable")
+	_fm_write(work / "a.txt", "a main\n")
+	_fm_git(env, work, "commit", "-qam", "main change")
+	_fm_git(env, work, "checkout", "-q", "stable")
+	_fm_write(work / "dir" / "c.txt", "c stable\n")
+	if scenario == "conflict":
+		_fm_write(work / "a.txt", "a stable\n")
+	_fm_git(env, work, "commit", "-qam", "stable change")
+	_fm_git(env, work, "push", "-q", str(origin), "main", "stable")
+	if scenario == "parent2_off_stable":
+		_fm_write(work / "b.txt", "b side\n")
+		_fm_git(env, work, "commit", "-qam", "unreleased side commit")
+	side_ref = _fm_git(env, work, "rev-parse", "HEAD")
+	_fm_git(env, work, "checkout", "-q", "main")
+	_fm_git(env, work, "checkout", "-q", "-b", "fm")
+	if scenario == "parent1_off_base":
+		_fm_write(work / "b.txt", "b unmerged main\n")
+		_fm_git(env, work, "commit", "-qam", "not on main")
+	if scenario == "single_parent":
+		_fm_write(work / "dir" / "c.txt", "c stable\n")
+		_fm_git(env, work, "commit", "-qam", "squashed forward merge")
+	elif scenario == "conflict":
+		subprocess.run(["git", "merge", "-q", "--no-ff", side_ref, "-m", "forward merge"], cwd=work, env=env,
+			capture_output=True, text=True, check=False)
+		_fm_write(work / "a.txt", "a resolved by hand\n")
+		_fm_git(env, work, "add", "a.txt")
+		_fm_git(env, work, "commit", "-qm", "forward merge (resolved)", "--no-edit")
+	else:
+		_fm_git(env, work, "merge", "-q", "--no-ff", side_ref, "-m", "forward merge")
+	if scenario == "extra_file":
+		_fm_write(work / "extra.txt", "smuggled\n")
+		_fm_git(env, work, "add", "extra.txt")
+		_fm_git(env, work, "commit", "-q", "--amend", "--no-edit")
+	_fm_git(env, work, "push", "-q", "-f", str(origin), f"HEAD:refs/heads/{FM_REF}")
+	return {"head": _fm_git(env, work, "rev-parse", "HEAD"), "server": f"file://{tmp_path / 'srv'}"}
+
+
+def _fm_run(tmp_path: Path, origin: dict[str, str] | None, *, args: dict[str, str] | None = None,
+	comments: list[dict] | None = None, server: str | None = None) -> tuple[subprocess.CompletedProcess[str], list[list[str]]]:
+	bin_dir = tmp_path / "fmbin"
+	bin_dir.mkdir(exist_ok=True)
+	gh_path = bin_dir / "gh"
+	gh_path.write_text(FM_RECORDING_GH, encoding="utf-8")
+	gh_path.chmod(0o755)
+	log_path = tmp_path / "fm_gh.log"
+	runner_temp = tmp_path / "runner_temp"
+	runner_temp.mkdir(exist_ok=True)
+	comments_file = tmp_path / "fm_comments.json"
+	comments_file.write_text(json.dumps(comments or []), encoding="utf-8")
+	values = {"repo": "o/r", "pr": "42", "head": (origin or {}).get("head", HEAD), "head_ref": FM_REF, "head_repo": "o/r",
+		"base": "main", "default": "main", "author": "Workflow-Bot", "login": "workflow-bot", "comments": str(comments_file)}
+	values.update(args or {})
+	env = _fm_env(tmp_path)
+	env.update({"PATH": f"{bin_dir}:{os.environ['PATH']}", "FAKE_GH_LOG": str(log_path), "RUNNER_TEMP": str(runner_temp),
+		"GITHUB_SERVER_URL": server or (origin or {}).get("server", "file:///nonexistent-fm-server")})
+	order = ("repo", "pr", "head", "head_ref", "head_repo", "base", "default", "author", "login", "comments")
+	result = subprocess.run(["bash", str(HELPER), "forward-merge-clean", *(values[k] for k in order)],
+		env=env, capture_output=True, text=True, check=False)
+	calls = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()] if log_path.exists() else []
+	assert list(runner_temp.glob("forward-merge-clean.*")) == [], "temp repository left behind"
+	return result, calls
+
+
+def _fm_line(result: subprocess.CompletedProcess[str]) -> str:
+	lines = [line for line in result.stdout.splitlines() if line.startswith("REVIEW_FORWARD_MERGE_FAST_PATH ")]
+	assert len(lines) == 1, result.stdout + result.stderr
+	return lines[0]
+
+
+fm_git_required = pytest.mark.skipif(not _fm_git_supported(), reason="git >= 2.38 (merge-tree --write-tree), jq and timeout are required")
+
+
+@fm_git_required
+def test_forward_merge_clean_merge_is_eligible(tmp_path: Path) -> None:
+	origin = _fm_origin(tmp_path)
+	result, calls = _fm_run(tmp_path, origin)
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert _fm_line(result).startswith(f"REVIEW_FORWARD_MERGE_FAST_PATH outcome=eligible pr=42 head={origin['head']} parent1=")
+	# No REST call: the snapshot comes from the gate's PR and comments reads.
+	assert calls == []
+
+
+@fm_git_required
+@pytest.mark.parametrize(("scenario", "outcome"), [
+	("extra_file", "tree_mismatch"),
+	("conflict", "merge_conflict"),
+	("single_parent", "not_two_parents"),
+	("parent2_off_stable", "parent2_not_on_stable"),
+	("parent1_off_base", "parent1_not_on_base"),
+])
+def test_forward_merge_that_is_not_the_automatic_merge_is_reviewed(tmp_path: Path, scenario: str, outcome: str) -> None:
+	origin = _fm_origin(tmp_path, scenario)
+	result, calls = _fm_run(tmp_path, origin)
+	assert result.returncode == 1
+	assert f"outcome={outcome} pr=42 head={origin['head']}" in _fm_line(result)
+	assert calls == []
+
+
+@fm_git_required
+@pytest.mark.parametrize(("args", "outcome"), [
+	({"head_ref": "ai/issue-11599"}, "wrong_head_ref"),
+	({"head_ref": "feature/auto/forward-merge-stable-1"}, "wrong_head_ref"),
+	({"author": "someone-else"}, "wrong_author"),
+	({"author": ""}, "wrong_author"),
+	({"head_repo": "fork/r"}, "head_repo_mismatch"),
+	({"head_repo": ""}, "head_repo_mismatch"),
+	({"base": "release"}, "base_not_default"),
+	({"default": ""}, "base_not_default"),
+	({"login": ""}, "pipeline_login_unavailable"),
+	({"pr": "0"}, "invalid_input"),
+	({"head": "abc"}, "invalid_input"),
+	({"repo": "bad repo"}, "invalid_input"),
+	({"base": "a..b"}, "invalid_input"),
+	({"head_ref": "auto/forward-merge-stable-$(id)"}, "invalid_input"),
+	({"comments": "/nonexistent/comments.json"}, "invalid_input"),
+])
+def test_forward_merge_snapshot_checks_fail_closed_before_any_fetch(tmp_path: Path, args: dict[str, str], outcome: str) -> None:
+	# An unreachable server proves the snapshot checks run before the fetch.
+	result, calls = _fm_run(tmp_path, None, args=args)
+	assert result.returncode == 1
+	assert f"REVIEW_FORWARD_MERGE_FAST_PATH outcome={outcome} " in _fm_line(result) + " "
+	assert calls == []
+
+
+@fm_git_required
+def test_forward_merge_fetch_failure_is_not_eligible(tmp_path: Path) -> None:
+	result, calls = _fm_run(tmp_path, None)
+	assert result.returncode == 1
+	assert "outcome=fetch_failed" in _fm_line(result)
+	assert calls == []
+
+
+def _fm_ci_marker(origin_head: str, *, author: str, author_type: str, kind: str = "final-ci-failed") -> dict:
+	return {"author_login": author, "author_type": author_type,
+		"body": f"**The final CI run failed.**\n\n<!-- ai:{kind}:v1 pr=42 head={origin_head} -->"}
+
+
+@fm_git_required
+@pytest.mark.parametrize(("author", "author_type", "kind"), [
+	("github-actions[bot]", "Bot", "final-ci-failed"),
+	("workflow-bot", "User", "final-ci-repair-request"),
+	("WORKFLOW-BOT", "User", "freshness-ci-failed"),
+])
+def test_forward_merge_with_a_trusted_ci_failed_marker_is_reviewed(tmp_path: Path, author: str, author_type: str, kind: str) -> None:
+	origin = _fm_origin(tmp_path)
+	result, _calls = _fm_run(tmp_path, origin, comments=[_fm_ci_marker(origin["head"], author=author, author_type=author_type, kind=kind)])
+	assert result.returncode == 1
+	assert "outcome=final_ci_failed_on_head" in _fm_line(result)
+
+
+@fm_git_required
+def test_forward_merge_ignores_an_untrusted_ci_failed_marker(tmp_path: Path) -> None:
+	origin = _fm_origin(tmp_path)
+	comments = [_fm_ci_marker(origin["head"], author="intruder", author_type="User"),
+		_fm_ci_marker(origin["head"], author="github-actions[bot]", author_type="User"),
+		_fm_ci_marker("f" * 40, author="workflow-bot", author_type="User")]
+	result, _calls = _fm_run(tmp_path, origin, comments=comments)
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert "outcome=eligible" in _fm_line(result)
+
+
+def test_forward_merge_clean_is_a_cli_subcommand() -> None:
+	text = HELPER.read_text(encoding="utf-8")
+	assert 'forward-merge-clean) shift; review_head_gate_forward_merge_clean "$@" ;;' in text
+	assert "REVIEW_HEAD_GATE_FORWARD_MERGE_REF_RE='^auto/forward-merge-stable-'" in text
+	# The token only travels in the env extraheader, never in argv.
+	body = text[text.index("review_head_gate_forward_merge_clean()\n"):]
+	body = body[:body.index("\n}\n")]
+	assert 'export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${fm_basic}"' in body
+	assert "x-access-token:%s" in body
+	assert "gh api" not in body and "gh_retry" not in body

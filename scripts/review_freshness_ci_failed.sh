@@ -106,7 +106,7 @@ freshness_ci_failed_main()
 
 	# The backticks are Markdown code spans, not command substitution.
 	# shellcheck disable=SC2016
-	body="$(printf '**CI failed on the updated head `%s`.** This head was an update from the base branch, so it skipped the reviewers and only waited for CI. CI failed on the combined tree, so the PR goes back to a normal review and autofix run, which sees the failing checks.\n\n%s pr=%s head=%s -->' \
+	body="$(printf '**CI failed on the updated head `%s`.** This head skipped the reviewers (an update from the base branch, or a clean forward merge from stable) and only waited for CI. CI failed on it, so the PR goes back to a normal review and autofix run, which sees the failing checks.\n\n%s pr=%s head=%s -->' \
 		"${PR_HEAD_SHA:0:12}" "${FRESHNESS_CI_FAILED_MARKER_PREFIX}" "${PR_NUMBER}" "${PR_HEAD_SHA}")"
 	# Up to 3 attempts: a transient API error must not strand the PR, and a
 	# duplicate marker (a lost success response) is harmless.

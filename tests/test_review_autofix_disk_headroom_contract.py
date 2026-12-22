@@ -14,7 +14,10 @@ This test pins, in the `codex-agent` job of .github/workflows/review_autofix.yml
 2. Both log `df -B1 --output=avail,size / || true`; the pre step can never
    fail the job, and neither step interpolates `${{ }}` expressions.
 3. The free-disk-space action's SHA pin and `with:` knobs are unchanged
-   (this change is logging only; a skip threshold is out of scope).
+   (this change is logging only; a skip threshold is out of scope), except
+   that `tool-cache` is off on self-hosted / do-runner droplets (#11412):
+   there it is the runner's own /opt/hostedtoolcache, and deleting it made
+   install-claude fail with EACCES.
 """
 
 from __future__ import annotations
@@ -31,8 +34,11 @@ POST_STEP = "Show disk usage (post free-disk-space)"
 FREE_STEP = "Free disk space"
 BYTES_CMD = "df -B1 --output=avail,size / || true"
 PINNED_USES = "jlumbroso/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6"
+TOOL_CACHE_EXPR = (
+	"${{ runner.environment != 'self-hosted' && vars.PIPELINE_RUNS_ON != 'do-runner' }}"
+)
 EXPECTED_WITH = {
-	"tool-cache": True,
+	"tool-cache": TOOL_CACHE_EXPR,
 	"android": True,
 	"dotnet": True,
 	"haskell": True,
@@ -249,12 +255,38 @@ def test_pre_step_only_in_codex_agent() -> None:
 	assert not offenders, f"{PRE_STEP!r} must only appear in codex-agent; also in: {offenders}"
 
 
+def test_free_disk_space_keeps_tool_cache_on_self_hosted_runners() -> None:
+	# #11412: on do-runner droplets free-disk-space's `sudo rm -rf
+	# "$AGENT_TOOLSDIRECTORY"` deleted /opt/hostedtoolcache, and setup-node in
+	# install-claude then failed with EACCES under root-owned /opt.
+	step = _step_named(FREE_STEP)
+	value = step.get("with", {}).get("tool-cache")
+	assert value is not True and value != "true", (
+		f"{FREE_STEP!r} must not delete the tool cache unconditionally; found {value!r}"
+	)
+	assert isinstance(value, str), f"{FREE_STEP!r} tool-cache must be an expression; found {value!r}"
+	assert "runner.environment != 'self-hosted'" in value, value
+	assert "vars.PIPELINE_RUNS_ON != 'do-runner'" in value, value
+	uses = []
+	for folder in (REPO_ROOT / ".github" / "workflows", REPO_ROOT / "workflow-templates"):
+		if not folder.is_dir():
+			continue
+		for path in sorted(folder.glob("*.yml")):
+			for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+				if "uses:" in line and "free-disk-space@" in line:
+					uses.append(f"{path.relative_to(REPO_ROOT)}:{number}")
+	assert uses and all(use.startswith(".github/workflows/review_autofix.yml:") for use in uses) and len(uses) == 1, (
+		f"a new free-disk-space use must keep the tool cache on self-hosted runners; found {uses}"
+	)
+
+
 def main() -> int:
 	test_pre_and_post_steps_bracket_free_disk_space()
 	test_pre_step_logs_bytes_and_never_fails()
 	test_post_step_keeps_df_h_and_adds_bytes()
 	test_free_disk_space_pin_and_knobs_unchanged()
 	test_pre_step_only_in_codex_agent()
+	test_free_disk_space_keeps_tool_cache_on_self_hosted_runners()
 	print("OK: review_autofix codex-agent disk headroom logging contract holds")
 	return 0
 

@@ -49,14 +49,63 @@ RUNNER_HOME="/home/${RUNNER_USER}"
 RUNNER_DIR="${RUNNER_HOME}/actions-runner"
 MIN_FREE_DISK_GB=10
 APT_PACKAGES=(
-	build-essential ca-certificates curl docker-buildx docker.io file gawk git gnupg jq
+	build-essential ca-certificates curl file gawk git gnupg jq
 	nodejs npm python3 python3-pip python3-venv ripgrep rsync shellcheck tree unzip
 	uuid-runtime xz-utils zip
 )
+# Docker from Docker's own apt repository, as on GitHub-hosted runners, not
+# Ubuntu's docker.io: the validation harness sandbox adds
+# docker-ce-rootless-extras, which only works beside docker-ce (2026-12-18:
+# rootless_dockerd_start_timeout on droplets).
+DOCKER_PACKAGES=(
+	containerd.io docker-buildx-plugin docker-ce docker-ce-cli docker-ce-rootless-extras
+	docker-compose-plugin slirp4netns uidmap
+)
+DOCKER_APT_KEY_FINGERPRINT="9DC858229FC7DD38854AE2D88D81803C0EBFCD88"
 SELF_CHECK_COMMANDS=(docker gh git jq shellcheck rg gawk node npm python3 curl make unzip zip)
 JIT_CONFIG="__RUNNER_JIT_CONFIG__"
 BOOT_REPORT_URL="__BOOT_REPORT_URL__"
 BOOT_REPORT_TOKEN="__BOOT_REPORT_TOKEN__"
+# Droplet profile (issue #11421): the scaler writes `ci` for a droplet that
+# serves coding-workflows' own final CI (label do-runner-ci-<run id>) and
+# `consumer` otherwise. Any value other than `ci` (also the unreplaced
+# placeholder a bake or fingerprint render leaves) means consumer. The rebake
+# verify render writes `ci` (issue #11568), so a snapshot that cannot serve CI
+# is never promoted.
+RUNNER_PROFILE="__RUNNER_PROFILE__"
+# CI parity with GitHub's hosted ubuntu-26.04 runner, checked only under the
+# ci profile (ci_parity_check). Hosted ubuntu-26.04 ships Python 3.14 as
+# /usr/bin/python3 (#9200), 16 GB of memory on its 4 vCPU size and a soft
+# open-file limit of 65536; the floors are those values (the memory floors are
+# sized for the CI droplet instead, below). Runtime checks only: they change no bake content, so they
+# are not part of bake_fingerprint (a fingerprint change would make every
+# droplet re-install until the next re-bake).
+CI_PARITY_PYTHON_SERIES="3.14"
+CI_PARITY_MIN_NOFILE=65536
+# Where ci_parity_check writes the runner user's open-file floor (tests point it
+# at a temporary path).
+CI_PARITY_NOFILE_LIMITS_FILE="/etc/security/limits.d/90-runner-nofile.conf"
+# Memory floors sized for the s-4vcpu-8gb CI droplet (owner decision
+# 2026-12-20): coding-workflows' CI jobs measured on droplets peaked at
+# 3.6 GB (p95 2.0 GB), so 8 GB keeps over 2x headroom. A 16 GB size passes too.
+CI_PARITY_MIN_MEM_MB=7500
+# The routed ci.yml jobs run actions/setup-node with node-version "22", which
+# takes the newest 22.x in the tool cache before it downloads (BAKE_NODE_SERIES).
+CI_PARITY_NODE_SERIES="22"
+# Memory free for the job at boot (MemAvailable), sized for the s-4vcpu-8gb CI
+# droplet like CI_PARITY_MIN_MEM_MB (measured CI jobs peak at 3.6 GB); the floor
+# leaves headroom for the droplet's Docker daemon and page cache. No per-run hosted baseline is recorded yet:
+# CI_RUN_TIMING's rollout comparison (R6) is where a drift shows up.
+CI_PARITY_MIN_AVAIL_MB=6000
+# Issue #11568: only rebake_render.py's verify tail sets this to 1. The memory
+# floors measure the droplet size, not the image, and the verify droplet runs
+# on the bake size; every droplet the scaler boots keeps this 0 and checks them.
+CI_PARITY_SKIP_MEMORY=0
+# The ci-4gb profile (a `do-runner-ci-<run id>-4gb` job on an s-2vcpu-4gb
+# droplet): the CI jobs routed there measured 1.0-2.0 GB at peak (owner
+# decision 2026-12-21), so these floors only catch a droplet of the wrong size.
+CI_SMALL_PARITY_MIN_MEM_MB=3500
+CI_SMALL_PARITY_MIN_AVAIL_MB=2500
 RUN_LOG="/var/log/runner-run.log"
 BAKE_MARKER="/etc/runner-boot-baked"
 # The tool cache GitHub-hosted runners use. actions/python-versions builds link
@@ -80,6 +129,15 @@ BAKE_DOCKER_IMAGES=(node:22.16.0-bookworm-slim)
 # Python runs under `env -i` before a snapshot ships.
 BAKE_PYTHON_SERIES=(3.12)
 PYTHON_VERSIONS_MANIFEST="https://raw.githubusercontent.com/actions/python-versions/main/versions-manifest.json"
+# Node majors the routed ci.yml jobs ask actions/setup-node for (issue #11421).
+# Baked into TOOL_CACHE_DIR/node/<version>/x64 plus its x64.complete marker,
+# the tool-cache layout setup-node finds before it downloads. The three
+# tests-sandbox-python image families (clarify, review, codex) are built on
+# BAKE_DOCKER_IMAGES' node:22.16.0-bookworm-slim, so their base layers are
+# baked already; the family images themselves are content-addressed GHCR
+# tags that change with their Dockerfiles, so they stay a per-job pull.
+BAKE_NODE_SERIES=(22)
+NODE_DIST_INDEX="https://nodejs.org/dist/index.json"
 # Consumer repositories cloned into the runner's work directory, where
 # actions/checkout finds an existing clone and fetches only what changed
 # (2026-12-16: the poller's full-history checkout of tele-funtoken, ~940 MB,
@@ -167,6 +225,25 @@ install_gh()
 	apt-get -o DPkg::Lock::Timeout=300 update -q && apt-get -o DPkg::Lock::Timeout=300 install -y -q --no-install-recommends gh
 }
 
+install_docker()
+{
+	# Docker's apt repository; the key is checked against the pinned fingerprint
+	# (the same one scripts/validation_harness_sandbox.sh pins).
+	local key_tmp="/tmp/docker-apt.gpg" fingerprint codename
+	install -d -m 0755 /etc/apt/keyrings || return 1
+	curl -fsSL --retry 3 https://download.docker.com/linux/ubuntu/gpg -o "${key_tmp}" || return 1
+	fingerprint="$(gpg --show-keys --with-colons "${key_tmp}" 2> /dev/null | awk -F: '$1 == "fpr" { print $10; exit }')"
+	if [ "${fingerprint}" != "${DOCKER_APT_KEY_FINGERPRINT}" ]; then
+		console "outcome=retry step=install_docker reason=key_fingerprint_mismatch"
+		return 1
+	fi
+	gpg --dearmor --yes -o /etc/apt/keyrings/docker.gpg "${key_tmp}" || return 1
+	chmod 0644 /etc/apt/keyrings/docker.gpg || return 1
+	codename="$(. /etc/os-release && printf '%s' "${VERSION_CODENAME}")"
+	printf 'deb [arch=%s signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/ubuntu %s stable\n' "$(dpkg --print-architecture)" "${codename}" > /etc/apt/sources.list.d/docker.list || return 1
+	apt-get -o DPkg::Lock::Timeout=300 update -q && apt-get -o DPkg::Lock::Timeout=300 install -y -q --no-install-recommends "${DOCKER_PACKAGES[@]}"
+}
+
 install_runner()
 {
 	local tarball="/tmp/actions-runner-${RUNNER_VERSION}.tar.gz"
@@ -180,6 +257,11 @@ install_runner()
 	tar -xzf "${tarball}" -C "${RUNNER_DIR}" || return 1
 	rm -f "${tarball}"
 	chown -R "${RUNNER_USER}:${RUNNER_USER}" "${RUNNER_DIR}" || return 1
+	# installdependencies.sh runs plain apt-get, which fails at once while
+	# cloud-init or unattended-upgrades holds the dpkg lock (2026-12-18:
+	# runner_install_failed "Could not get lock /var/lib/dpkg/lock-frontend").
+	# A system-wide timeout makes it, and job apt-get calls, wait instead.
+	printf 'DPkg::Lock::Timeout "300";\n' > /etc/apt/apt.conf.d/90-runner-lock-timeout || return 1
 	"${RUNNER_DIR}/bin/installdependencies.sh" > /dev/null || return 1
 }
 
@@ -197,6 +279,14 @@ create_runner_user()
 	mkdir -p /usr/local/lib/node_modules /usr/local/bin /usr/local/share/man || return 1
 	chown -R "${RUNNER_USER}:${RUNNER_USER}" /usr/local/lib/node_modules /usr/local/bin /usr/local/share/man || return 1
 	install -d -o "${RUNNER_USER}" -g "${RUNNER_USER}" "${TOOL_CACHE_DIR}" || return 1
+	# Here, not in configure_runner_env: the bake and its verify run
+	# self_check without configure_runner_env (2026-12-18 rebakes failed
+	# tool_cache_parent_unwritable). review_autofix's free-disk-space step runs `sudo rm -rf
+	# "$AGENT_TOOLSDIRECTORY"`; on GitHub-hosted runners the job can then
+	# recreate it, so let the runner user recreate it here too (setup-node
+	# failed EACCES on mkdir /opt/hostedtoolcache, so no Claude CLI). The sticky
+	# bit keeps the runner from removing anything else in the parent.
+	chgrp "${RUNNER_USER}" "${TOOL_CACHE_DIR%/*}" && chmod 1775 "${TOOL_CACHE_DIR%/*}" || return 1
 }
 
 configure_runner_env()
@@ -234,7 +324,7 @@ wait_for_docker()
 bake_fingerprint()
 {
 	# Changes whenever what the install steps put on the machine changes.
-	printf '%s|%s|%s|%s|%s|%s\n' "${RUNNER_VERSION}" "${APT_PACKAGES[*]}" "${BAKE_CODEX_VERSIONS[*]}" "${BAKE_DOCKER_IMAGES[*]}" "${BAKE_PYTHON_SERIES[*]}" "${TOOL_CACHE_DIR}" | sha256sum | cut -c1-16
+	printf '%s|%s|%s|%s|%s|%s|%s\n' "${RUNNER_VERSION}" "${APT_PACKAGES[*]} ${DOCKER_PACKAGES[*]}" "${BAKE_CODEX_VERSIONS[*]}" "${BAKE_DOCKER_IMAGES[*]}" "${BAKE_PYTHON_SERIES[*]}" "${TOOL_CACHE_DIR}" "${BAKE_NODE_SERIES[*]}" | sha256sum | cut -c1-16
 }
 
 is_baked()
@@ -270,6 +360,29 @@ sys.exit(1)
 	console "outcome=prewarmed python=${version}"
 }
 
+prewarm_node()
+{
+	# prewarm_node <major>: the newest release of that major from nodejs.org,
+	# unpacked into the tool-cache layout actions/setup-node looks up first.
+	local major="$1" version dest
+	version="$(curl -fsSL --retry 3 "${NODE_DIST_INDEX}" | python3 -c '
+import json, sys
+prefix = "v" + sys.argv[1] + "."
+for entry in json.load(sys.stdin):
+	if str(entry.get("version", "")).startswith(prefix):
+		print(entry["version"][1:])
+		sys.exit(0)
+sys.exit(1)
+' "${major}")" || return 1
+	[[ "${version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
+	dest="${TOOL_CACHE_DIR}/node/${version}/x64"
+	rm -rf "${dest}" "${dest}.complete" && mkdir -p "${dest}" || return 1
+	curl -fsSL --retry 3 "https://nodejs.org/dist/v${version}/node-v${version}-linux-x64.tar.xz" \
+		| tar -xJ --strip-components=1 -C "${dest}" || { rm -rf "${dest}"; return 1; }
+	touch "${dest}.complete" && chown -R "${RUNNER_USER}:${RUNNER_USER}" "${TOOL_CACHE_DIR}/node" || return 1
+	console "outcome=prewarmed node=${version}"
+}
+
 check_toolcache_python()
 {
 	# Every tool-cache Python must start with an empty environment, as the
@@ -297,6 +410,9 @@ prewarm()
 	local series
 	for series in "${BAKE_PYTHON_SERIES[@]}"; do
 		prewarm_python "${series}" || return 1
+	done
+	for series in "${BAKE_NODE_SERIES[@]}"; do
+		prewarm_node "${series}" || return 1
 	done
 }
 
@@ -368,6 +484,51 @@ bake()
 	exit 0
 }
 
+ci_parity_check()
+{
+	# Issue #11421: a ci-profile droplet must match the hosted image the routed
+	# ci.yml jobs were written for. A mismatch fails the boot as a CI boot
+	# failure (issue #11568): the scaler reroutes the run to GitHub-hosted
+	# runners and, after RUNNER_SCALER_CI_BOOT_FAILURE_LIMIT in a row, pauses CI
+	# admission; it never feeds the consumer circuit breaker. The rebake verify
+	# runs the image checks here, with the memory floors skipped
+	# (CI_PARITY_SKIP_MEMORY).
+	local series nofile mem_mb avail_mb node_bin node_version
+	series="$(python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2> /dev/null || true)"
+	[ "${series}" = "${CI_PARITY_PYTHON_SERIES}" ] || fail_boot ci_parity_python
+	docker info > /dev/null 2>&1 || fail_boot ci_parity_docker
+	node --version > /dev/null 2>&1 || fail_boot ci_parity_node
+	# The Node actions/setup-node would pick from the tool cache (baked).
+	# `|| true`: no match must reach fail_boot below, not end the script (set -e).
+	node_bin="$(ls -d "${TOOL_CACHE_DIR}/node/${CI_PARITY_NODE_SERIES}."*/x64/bin/node 2> /dev/null | sort -V | tail -n 1 || true)"
+	node_version=""
+	if [ -n "${node_bin}" ] && [ -f "${node_bin%/bin/node}.complete" ]; then
+		node_version="$("${node_bin}" --version 2> /dev/null || true)"
+	fi
+	[[ "${node_version}" == "v${CI_PARITY_NODE_SERIES}."* ]] || fail_boot ci_parity_node_toolcache
+	locale -a 2> /dev/null | grep -qiE '^(c\.utf-?8|en_us\.utf-?8)$' || fail_boot ci_parity_locale
+	# The runner process inherits this shell's limits through runuser.
+	# runuser opens a PAM session whose pam_limits can reset the limit, so the
+	# floor goes in limits.d too (hosted runners give 65536), and root raises
+	# its own hard limit first (cloud-init starts with a low soft and hard one).
+	printf '%s soft nofile %s\n%s hard nofile %s\n' "${RUNNER_USER}" "${CI_PARITY_MIN_NOFILE}" "${RUNNER_USER}" "${CI_PARITY_MIN_NOFILE}" \
+		2> /dev/null > "${CI_PARITY_NOFILE_LIMITS_FILE}" || true
+	[ "$(ulimit -n)" = "unlimited" ] || [ "$(ulimit -n)" -ge "${CI_PARITY_MIN_NOFILE}" ] 2> /dev/null \
+		|| ulimit -HSn "${CI_PARITY_MIN_NOFILE}" 2> /dev/null || ulimit -n "${CI_PARITY_MIN_NOFILE}" 2> /dev/null || true
+	nofile="$(runuser -u "${RUNNER_USER}" -- bash -c 'ulimit -n' 2> /dev/null || true)"
+	[ "${nofile}" = "unlimited" ] || { [[ "${nofile}" =~ ^[0-9]+$ ]] && [ "${nofile}" -ge "${CI_PARITY_MIN_NOFILE}" ]; } || { console "outcome=ci_parity_nofile runner=${nofile:-none} root=$(ulimit -n) root_hard=$(ulimit -Hn)"; fail_boot ci_parity_nofile; }
+	if [ "${CI_PARITY_SKIP_MEMORY:-0}" != "1" ]; then
+		mem_mb="$(awk '/^MemTotal:/ { print int($2 / 1024) }' /proc/meminfo 2> /dev/null || true)"
+		[[ "${mem_mb}" =~ ^[0-9]+$ ]] && [ "${mem_mb}" -ge "${CI_PARITY_MIN_MEM_MB}" ] || fail_boot ci_parity_memory
+		avail_mb="$(awk '/^MemAvailable:/ { print int($2 / 1024) }' /proc/meminfo 2> /dev/null || true)"
+		[[ "${avail_mb}" =~ ^[0-9]+$ ]] && [ "${avail_mb}" -ge "${CI_PARITY_MIN_AVAIL_MB}" ] || fail_boot ci_parity_memory_available
+	else
+		mem_mb=skipped
+		avail_mb=skipped
+	fi
+	console "outcome=ci_parity_passed python=${series} node=${node_version} nofile=${nofile} mem_mb=${mem_mb} avail_mb=${avail_mb}"
+}
+
 self_check()
 {
 	local cmd free_gb
@@ -378,13 +539,23 @@ self_check()
 	wait_for_docker || fail_boot docker_unreachable
 	runuser -u "${RUNNER_USER}" -- test -w /usr/local/lib/node_modules || fail_boot npm_global_not_writable
 	runuser -u "${RUNNER_USER}" -- test -w "${TOOL_CACHE_DIR}" || fail_boot tool_cache_unwritable
+	runuser -u "${RUNNER_USER}" -- test -w "${TOOL_CACHE_DIR%/*}" || fail_boot tool_cache_parent_unwritable
 	check_toolcache_python
 	runuser -u "${RUNNER_USER}" -- python3 -m venv /tmp/runner-boot-venv || fail_boot python_venv_failed
 	rm -rf /tmp/runner-boot-venv
 	gh --version > /dev/null || fail_boot gh_failed
+	# Validation pre-flight runs `docker compose config`; without the plugin
+	# docker reads `-f` as its own flag (TFMS run 50102802108).
+	docker compose version > /dev/null || fail_boot docker_compose_missing
+	command -v dockerd-rootless.sh > /dev/null || fail_boot docker_rootless_missing
 	free_gb="$(df --output=avail -BG / | tail -n 1 | tr -dc '0-9')"
 	[ "${free_gb:-0}" -ge "${MIN_FREE_DISK_GB}" ] || fail_boot "low_disk_${free_gb:-0}g"
 	[ "${JIT_CONFIG}" = "BAKE" ] || [[ "${JIT_CONFIG}" =~ ^[A-Za-z0-9+/=]{100,}$ ]] || fail_boot jit_config_invalid
+	if [ "${RUNNER_PROFILE}" = "ci" ]; then
+		ci_parity_check
+	elif [ "${RUNNER_PROFILE}" = "ci-4gb" ]; then
+		CI_PARITY_MIN_MEM_MB="${CI_SMALL_PARITY_MIN_MEM_MB}" CI_PARITY_MIN_AVAIL_MB="${CI_SMALL_PARITY_MIN_AVAIL_MB}" ci_parity_check
+	fi
 }
 
 jit_repo()
@@ -422,6 +593,38 @@ prune_preloaded_repos()
 	console "outcome=preload_pruned repo=${repo:-unknown} kept=${keep:-none}"
 }
 
+job_resources_report()
+{
+	# One line of key=value usage for the job this droplet ran, from the 5 s
+	# samples taken after run.sh printed "Running job: <name>" (a warm spare's
+	# idle wait before it is left out).
+	local start_line job_name start_epoch
+	start_line="$(grep -m 1 -E 'Running job: ' "${RUN_LOG}" 2> /dev/null || true)"
+	[ -n "${start_line}" ] || return 0
+	job_name="$(printf '%s' "${start_line#*Running job: }" | tr -c 'A-Za-z0-9._/-' '_' | cut -c1-80)"
+	start_epoch="$(date -d "$(printf '%s' "${start_line}" | sed -E 's/^([0-9-]+ [0-9:]+)Z?:.*/\1Z/')" +%s 2> /dev/null || echo 0)"
+	# mawk on Ubuntu has no asort(): take the 95th percentile with sort.
+	local job_samples p95
+	job_samples="$(awk -v start="${start_epoch}" '$1 >= start' /tmp/runner-usage.log 2> /dev/null)"
+	[ -n "${job_samples}" ] || return 0
+	p95="$(printf '%s\n' "${job_samples}" | awk '{print $3}' | sort -n | awk '{v[NR] = $1} END {i = int(NR * 0.95); if (i < 1) i = 1; print v[i] + 0}')"
+	# oom_kills counts system-wide OOM kills only: a container killed at its own
+	# memory cgroup cap would hit that cap on a bigger droplet too. Kills logged
+	# before the runner started (main's /tmp/runner-oom-base) are not the job's.
+	printf '%s\n' "${job_samples}" | awk -v job="${job_name}" -v cores="$(nproc)" -v p95="${p95}" \
+		-v disk="$(df -BG --output=used / | tail -n 1 | tr -dc 0-9)" \
+		-v total="$(awk '/^MemTotal:/ { print int($2 / 1024) }' /proc/meminfo 2> /dev/null || echo 0)" \
+		-v ooms="$(dmesg 2> /dev/null | grep -i 'out of memory: kill' | grep -c -v -i 'memory cgroup out of memory' || true)" \
+		-v oom_base="$(cat /tmp/runner-oom-base 2> /dev/null || echo 0)" '
+		{ n++; if (n == 1) { first = $1; mem0 = $2 } last = $1; if ($2 > peak) peak = $2; sum += $3 }
+		END {
+			ooms -= oom_base; if (ooms < 0) ooms = 0
+			printf "job=%s secs=%d samples=%d mem_start_mb=%d mem_peak_mb=%d cpu_avg_cores=%.2f cpu_p95_cores=%.2f nproc=%d disk_used_gb=%d mem_total_mb=%d oom_kills=%d\n", job, last - first + 5, n, mem0, peak, sum / n / 1000 * cores, p95 / 1000 * cores, cores, disk, total, ooms
+		}' > /tmp/runner-job-resources.log 2> /dev/null || return 0
+	[ -s /tmp/runner-job-resources.log ] || return 0
+	boot_report runner_exited job_resources 0 /tmp/runner-job-resources.log
+}
+
 main()
 {
 	console "outcome=started runner_version=${RUNNER_VERSION}"
@@ -433,6 +636,7 @@ main()
 	if [ "${baked}" = false ]; then
 		retry install_packages || fail_boot apt_install_failed
 		retry install_gh || fail_boot gh_install_failed
+		retry install_docker || fail_boot docker_install_failed
 	fi
 	systemctl enable --now docker > /dev/null 2>&1 || fail_boot docker_start_failed
 	create_runner_user || fail_boot runner_user_failed
@@ -446,9 +650,41 @@ main()
 	console "outcome=self_check_passed"
 	prune_preloaded_repos || fail_boot preload_prune_failed
 	# One job, then exit: a JIT runner is ephemeral by construction.
+	# Every 5 min, snapshot the top CPU users, then the runner user's processes,
+	# youngest first (long tokens masked), so a job that hangs until its timeout
+	# shows what it was stuck in: the job tail report keeps only the snapshot's
+	# first 1200 bytes, which then hold the hung step's processes, not the
+	# long-lived Runner.Listener and Runner.Worker rows. The mask runs
+	# before the cut, so a token crossing column 160 is masked whole, and `|| true`
+	# keeps a SIGPIPE from `head` (pipefail) from skipping the publish.
+	( while sleep 300; do
+		{ { date -u +%FT%TZ; ps -eo pid,pcpu,rss,args --sort=-pcpu | head -n 5 || true; ps -u "${RUNNER_USER}" -o pid,etimes,pcpu,rss,args --sort=etimes | head -n 18 || true; } \
+			| sed -E 's/--jitconfig [^ ]+/--jitconfig <redacted>/; s/[A-Za-z0-9+\/=_-]{32,}/<redacted>/g' | cut -c1-160; } > /tmp/runner-ps.log.tmp 2>&1 \
+			&& mv -f /tmp/runner-ps.log.tmp /tmp/runner-ps.log
+	done ) > /dev/null 2>&1 &
+	local ps_watch=$!
+	# Every 5 s: epoch, memory in use (MemTotal - MemAvailable, MiB) and CPU busy
+	# per mille of all cores, for the job_resources report (sizing droplets per job).
+	( prev_busy="" prev_total=""
+	while sleep 5; do
+		read -r _ cu cn cs ci cw cq csq cst _ < /proc/stat
+		busy=$((cu + cn + cs + cq + csq + cst)); total=$((busy + ci + cw))
+		used=$(awk '/^MemTotal:/ {t = $2} /^MemAvailable:/ {a = $2} END {print int((t - a) / 1024)}' /proc/meminfo)
+		if [ -n "${prev_total}" ] && [ "${total}" -gt "${prev_total}" ]; then
+			echo "$(date +%s) ${used} $(((busy - prev_busy) * 1000 / (total - prev_total)))"
+		fi
+		prev_busy=${busy} prev_total=${total}
+	done >> /tmp/runner-usage.log ) 2> /dev/null &
+	local usage_watch=$!
+	# System-wide OOM kills so far (bootstrap), left out of the job's oom_kills.
+	dmesg 2> /dev/null | grep -i 'out of memory: kill' | grep -c -v -i 'memory cgroup out of memory' > /tmp/runner-oom-base 2> /dev/null || true
 	set +e
 	runuser -u "${RUNNER_USER}" -- bash -c 'cd "$1" && exec ./run.sh --jitconfig "$2"' runner-boot "${RUNNER_DIR}" "${JIT_CONFIG}" > "${RUN_LOG}" 2>&1
 	local rc=$?
+	# Stop both samplers and the sleep each is in.
+	pkill -P "${ps_watch}" 2> /dev/null
+	pkill -P "${usage_watch}" 2> /dev/null
+	kill "${ps_watch}" "${usage_watch}" 2> /dev/null
 	set -e
 	console "outcome=runner_exited exit_code=${rc}"
 	# The runner's own diagnostic log says why it stopped; fall back to its stdout.
@@ -456,6 +692,29 @@ main()
 	diag_log="$(ls -t "${RUNNER_DIR}"/_diag/Runner_*.log 2> /dev/null | head -n 1 || true)"
 	{ tail -n 40 "${RUN_LOG}" 2> /dev/null; [ -n "${diag_log}" ] && tail -n 60 "${diag_log}"; } > /tmp/runner-exit-diag.log 2>&1 || true
 	boot_report runner_exited "runner_exit_${rc}" "${rc}" /tmp/runner-exit-diag.log
+	job_resources_report || true
+	# A job cancelled at its timeout never uploads its log (GitHub then serves
+	# BlobNotFound), but its pages stay in _diag/pages: report their tail with the
+	# kernel's OOM and hung-task lines and the memory and disk left, so the step
+	# a job hung in can be read from the scaler log.
+	local job_pages
+	job_pages="$(ls -t "${RUNNER_DIR}"/_diag/pages/*.log 2> /dev/null | head -n 1 || true)"
+	if [ -n "${job_pages}" ]; then
+		# boot_report keeps the last 4000 bytes: the process snapshot goes first,
+		# capped at 1200, so the kernel (5 x 201), memory, disk and page-tail
+		# (8 x 201) lines always fit. The byte caps after each `cut` hold that
+		# budget even where `cut -c` counts multi-byte characters, and keep the
+		# newest bytes (`tail -c`), so the last lines the job printed survive.
+		{
+			cat /tmp/runner-ps.log 2> /dev/null | head -c 1200
+			echo
+			dmesg 2> /dev/null | grep -i -E 'out of memory|oom-kill|killed process|hung_task' | tail -n 5 | cut -c1-200 | tail -c 1005
+			free -m | sed -n 2p
+			df -h / | tail -n 1
+			tail -n 8 "${job_pages}" | cut -c1-200 | tail -c 1608
+		} > /tmp/runner-job-tail.log 2>&1 || true
+		boot_report runner_exited job_log_unuploaded "${rc}" /tmp/runner-job-tail.log
+	fi
 	sync || true
 	shutdown -h now || poweroff -f
 }

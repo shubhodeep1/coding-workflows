@@ -1780,6 +1780,9 @@ def heal_release_wait_pending_marker(comments: Any, trusted_login: Any, now: dat
 
 
 HEAL_RELEASE_WAIT_LABEL = "ai:waiting-on-dependency"
+# Issue #11134: marker label the plan stage adds when it closes an issue as not
+# planned from an answered "build nothing" clarification decision.
+NOT_PLANNED_DECISION_LABEL = "ai:not-planned-decision"
 # Copy of scripts/dependency_wait_resume.py HEAL_PARK_STRIP_LABELS (parity
 # test): the stage labels a heal park takes off so a queued /approved cannot
 # run implement on the old wrapper pin.
@@ -4091,7 +4094,7 @@ def cmd_check_wave_status(args: argparse.Namespace) -> int:
 			source = "no_github_issue"
 			any_not_created = True
 			all_merged = False
-			statuses.append({"id": issue["id"], "github_issue": raw_gh_num, "status": status, "decision_source": source, "closed_as_delivered": False})
+			statuses.append({"id": issue["id"], "github_issue": raw_gh_num, "status": status, "decision_source": source, "closed_as_delivered": False, "closed_as_not_planned_decision": False})
 			continue
 
 		gh_num_str = str(raw_gh_num)
@@ -4134,9 +4137,21 @@ def cmd_check_wave_status(args: argparse.Namespace) -> int:
 			and "ai:closed" in labels
 			and not has_blocking_failure_label
 		)
+		# Issue #11134: the plan stage closed this item as not planned from an
+		# answered "build nothing" clarification decision and marked it with
+		# NOT_PLANNED_DECISION_LABEL. Like closed_as_delivered, it only clears
+		# any_failed_blocking; every other not_planned close stays blocking.
+		closed_as_not_planned_decision = (
+			status == "closed"
+			and issue_state_for_status == "closed"
+			and issue_state_reasons.get(gh_num_str) == "not_planned"
+			and "ai:closed" in labels
+			and NOT_PLANNED_DECISION_LABEL in labels
+			and not has_blocking_failure_label
+		)
 		if status in ("closed", "implementation-failed"):
 			any_failed = True
-			if not closed_as_delivered:
+			if not closed_as_delivered and not closed_as_not_planned_decision:
 				any_failed_blocking = True
 			failure_is_safe_for_validation_dispatch = (
 				status == "closed"
@@ -4156,6 +4171,7 @@ def cmd_check_wave_status(args: argparse.Namespace) -> int:
 			"status": status,
 			"decision_source": source,
 			"closed_as_delivered": closed_as_delivered,
+			"closed_as_not_planned_decision": closed_as_not_planned_decision,
 		})
 
 	# Gate project_complete on the default branch containing the integration

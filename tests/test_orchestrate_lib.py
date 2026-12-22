@@ -574,6 +574,79 @@ def test_check_wave_status_mixed_closed_kinds_stays_blocking():
 	assert result["any_failed_blocking"] is True
 
 
+def test_check_wave_status_not_planned_decision_is_not_blocking():
+	"""Issue #11134: closed as not_planned + ai:closed + ai:not-planned-decision
+	(the plan stage's answered no-work close) clears only any_failed_blocking."""
+	state = _make_state()
+	labels = {"10": ["ai:closed", "ai:not-planned-decision"], "11": ["ai:merged"]}
+	baseline = _run_check_wave_status(state, labels, issue_states={"10": "closed", "11": "closed"})
+	result = _run_check_wave_status(
+		state,
+		labels,
+		issue_states={"10": "closed", "11": "closed"},
+		issue_state_reasons={"10": "NOT_PLANNED", "11": "completed"},
+	)
+	assert result["any_failed"] is True
+	assert result["any_failed_blocking"] is False
+	issues_by_gh = {i["github_issue"]: i for i in result["issues"]}
+	assert issues_by_gh[10]["status"] == "closed"
+	assert issues_by_gh[10]["closed_as_not_planned_decision"] is True
+	assert issues_by_gh[10]["closed_as_delivered"] is False
+	assert issues_by_gh[11]["closed_as_not_planned_decision"] is False
+	for key in ("wave_complete", "any_failed", "validation_dispatch_safe_despite_failures", "project_complete"):
+		assert result[key] == baseline[key], key
+	assert baseline["any_failed_blocking"] is True
+
+
+def test_check_wave_status_not_planned_decision_guards_stay_blocking():
+	# Plain loop rather than pytest.mark.parametrize (see above).
+	cases: list[tuple[list[str], dict[str, object] | None]] = [
+		(["ai:closed"], {"10": "not_planned"}),
+		(["ai:not-planned-decision"], {"10": "not_planned"}),
+		(["ai:closed", "ai:not-planned-decision"], None),
+		(["ai:closed", "ai:not-planned-decision", "ai:plan-failed"], {"10": "not_planned"}),
+	]
+	for labels_10, reasons in cases:
+		state = _make_state()
+		result = _run_check_wave_status(
+			state,
+			{"10": labels_10, "11": ["ai:merged"]},
+			issue_states={"10": "closed", "11": "closed"},
+			issue_state_reasons=reasons,
+		)
+		issues_by_gh = {i["github_issue"]: i for i in result["issues"]}
+		case = (labels_10, reasons)
+		assert result["any_failed"] is True, case
+		assert result["any_failed_blocking"] is True, case
+		assert issues_by_gh[10]["closed_as_not_planned_decision"] is False, case
+	# A "completed" close with the decision label is "closed as delivered", not
+	# a decision close.
+	state = _make_state()
+	result = _run_check_wave_status(
+		state,
+		{"10": ["ai:closed", "ai:not-planned-decision"], "11": ["ai:merged"]},
+		issue_states={"10": "closed", "11": "closed"},
+		issue_state_reasons={"10": "completed"},
+	)
+	issues_by_gh = {i["github_issue"]: i for i in result["issues"]}
+	assert issues_by_gh[10]["closed_as_not_planned_decision"] is False
+
+
+def test_check_wave_status_decision_mixed_with_plain_not_planned_stays_blocking():
+	state = _make_state()
+	labels = {"10": ["ai:closed", "ai:not-planned-decision"], "11": ["ai:closed"]}
+	result = _run_check_wave_status(
+		state,
+		labels,
+		issue_states={"10": "closed", "11": "closed"},
+		issue_state_reasons={"10": "not_planned", "11": "not_planned"},
+	)
+	issues_by_gh = {i["github_issue"]: i for i in result["issues"]}
+	assert issues_by_gh[10]["closed_as_not_planned_decision"] is True
+	assert issues_by_gh[11]["closed_as_not_planned_decision"] is False
+	assert result["any_failed_blocking"] is True
+
+
 def test_check_wave_status_issue_state_reasons_must_be_object():
 	state = _make_state()
 	result = _run_check_wave_status(state, {"10": ["ai:closed"]}, issue_state_reasons=["completed"])  # type: ignore[arg-type]

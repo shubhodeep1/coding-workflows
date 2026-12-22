@@ -3388,8 +3388,9 @@ def test_merge_lease_tick_metrics_are_additive_and_guarded():
 	# 9 Phase 1 calls plus Phase 2's skipped (skip_head_unchanged, ineligible)
 	# and no_waiter reason=no_eligible_waiter, plus #9983's skipped
 	# skip_head_unchanged for a candidate still held by a soft skip entry,
-	# plus #10098's skipped final_ci_pending|not_mergeable (ready-first grant).
-	assert len(calls) == 14, calls
+	# plus #10098's skipped final_ci_pending|not_mergeable (ready-first grant),
+	# plus #11331's granted metric on the merge-on-grant path.
+	assert len(calls) == 15, calls
 	for call in calls:
 		assert call.startswith('[ "${tick_metric_ok}" = 1 ] && _merge_lease_metric '), call
 		assert call.endswith("|| true"), call
@@ -3811,3 +3812,111 @@ def test_tick_reaches_a_waiter_released_by_the_live_copy_hold_end_to_end() -> No
 	_lch_assert_reached(out)
 	assert not _lch_grant_line(out).endswith(" gate=judge_decision")
 	assert "state=held" in h.record() and "\npr=7\n" in h.record(), h.record()
+
+
+def test_merge_train_release_step_forwards_infra_rerun_hold_switches() -> None:
+	"""Issue #11419: the lease tick's infra re-run hold reads the same CI
+	switches as the sweep step that sends the one re-run, and the classifier
+	is staged next to pr_checks_lib.sh."""
+	workflows = REPO_ROOT / ".github" / "workflows"
+	poll = yaml.safe_load((workflows / "orchestrate_poll.yml").read_text(encoding="utf-8"))
+	steps = [step for job in poll["jobs"].values() for step in job.get("steps", [])
+		if step.get("id") == "merge_train_release"]
+	assert len(steps) == 1
+	env = steps[0]["env"]
+	sweep = yaml.safe_load((workflows / "review_autofix_sweep.yml").read_text(encoding="utf-8"))
+	sweep_steps = [step for job in sweep["jobs"].values() for step in job.get("steps", [])
+		if step.get("name") == "Re-run cancelled CI failed jobs once"]
+	assert len(sweep_steps) == 1
+	sweep_env = sweep_steps[0]["env"]
+	for key in ("CI_CANCELLED_AUTO_RERUN_ENABLED", "CI_ACTION_RESOLUTION_RERUN_ENABLED", "CI_CHECKOUT_FETCH_RERUN_ENABLED",
+			"CI_ABANDONED_JOB_RERUN_ENABLED", "CI_BUDGET_TIMEOUT_RERUN_ENABLED"):
+		assert env[key] == f"${{{{ vars.{key} || 'true' }}}}", key
+		assert env[key] == sweep_env[key], key
+	key = "FINAL_CI_FAILED_INFRA_RERUN_ENABLED"
+	assert env[key] == f"${{{{ vars.{key} || 'true' }}}}"
+	assert f"{key}: {env[key]}" in (workflows / "ci.yml").read_text(encoding="utf-8")
+	# The classifier pr_checks_lib.sh runs next to itself is staged
+	# best-effort in the poll job (its own loop; the earlier loops keep
+	# their pinned text).
+	staging = [step for job in poll["jobs"].values() for step in job.get("steps", [])
+		if "for helper in ci_cancelled_rerun.py; do" in str(step.get("run", ""))]
+	assert len(staging) == 1
+	assert 'install -m 0755 "${src}" "scripts/${helper}"' in staging[0]["run"]
+	# The other release-tick site (cancel_on_pr_close.yml) stages the same
+	# classifier and forwards the same switches, so a close or hourly tick
+	# does not revoke a holder the poll would keep.
+	close = yaml.safe_load((workflows / "cancel_on_pr_close.yml").read_text(encoding="utf-8"))
+	close_steps = [step for job in close["jobs"].values() for step in job.get("steps", [])
+		if step.get("name") == "Release merge-queued PRs (merge train)"]
+	assert len(close_steps) == 1
+	for key in ("MERGE_LEASE_INFRA_RERUN_HOLD_ENABLED", "FINAL_CI_FAILED_INFRA_RERUN_ENABLED", "CI_CANCELLED_AUTO_RERUN_ENABLED",
+			"CI_ACTION_RESOLUTION_RERUN_ENABLED", "CI_CHECKOUT_FETCH_RERUN_ENABLED", "CI_ABANDONED_JOB_RERUN_ENABLED",
+			"CI_BUDGET_TIMEOUT_RERUN_ENABLED"):
+		assert env[key] == f"${{{{ vars.{key} || 'true' }}}}", key
+		assert close_steps[0]["env"][key] == env[key], key
+	close_staging = [step for job in close["jobs"].values() for step in job.get("steps", [])
+		if "for helper in ci_cancelled_rerun.py; do" in str(step.get("run", ""))]
+	assert len(close_staging) == 1
+	# The switch carries its default in the library (section 8): unset = on.
+	lib = (REPO_ROOT / "scripts" / "pr_checks_lib.sh").read_text(encoding="utf-8")
+	assert '"${MERGE_LEASE_INFRA_RERUN_HOLD_ENABLED:-true}"' in lib
+
+
+def test_merge_lease_ticks_name_the_infra_rerun_hold() -> None:
+	"""Issue #11419: both tick sites map MERGE_LEASE_INFRA_RERUN_HELD to the
+	held reason final_ci_infra_rerun, and an older library (flag unset) keeps
+	today's reasons."""
+	text = SCRIPT.read_text(encoding="utf-8")
+	single = text[text.index("_mt_merge_lease_tick()\n{"):]
+	single = single[:single.index("\n}\n")]
+	assert 'if [ "${MERGE_LEASE_INFRA_RERUN_HELD:-false}" = "true" ]; then\n\t\t\t\t\t\ttick_held_why="final_ci_infra_rerun"' in single
+	multi = text[text.index("_mt_merge_lease_tick_multi()\n{"):]
+	multi = multi[:multi.index("\n}\n")]
+	assert 'tm_infra_rerun_prs="${tm_infra_rerun_prs}${tm_h} "' in multi
+	assert '*" ${tm_h} "*) tm_held_why="final_ci_infra_rerun" ;;' in multi
+	# Checked after the other reasons, right before the held line, so it wins.
+	assert multi.index('tm_held_why="final_ci_infra_rerun"') < multi.index(
+		'outcome=held reason=${tm_held_why} holders=${tm_count}"')
+	assert multi.index('tm_held_why="holder_recent_run_completed"') < multi.index('tm_held_why="final_ci_infra_rerun"')
+
+
+# Issue #11420: MERGE_LEASE_QUEUE ` not_ready=<n>` field and the hand-back
+# classifier (_merge_lease_not_ready_class), through the same harness.
+def test_merge_lease_queue_line_not_ready_field() -> None:
+	h = _ml._Harness({})
+	rows = _ml._p2_jsonl([_ml._pull(5), _ml._pull(6)], {"5": [_ml.WAIT], "6": [_ml.WAIT]})
+	base_line = None
+	for extra, suffix in (("", ""), (' "0"', ""), (' ""', ""), (' "x"', ""), (' "-1"', ""), (' "2"', " not_ready=2"), (' "13"', " not_ready=13")):
+		res = h.train_fn(f'_mt_merge_lease_queue_log main "${{PRS_JSONL}}" - 0 ""{extra}', {"PRS_JSONL": rows})
+		lines = [ln for ln in (res.stdout + res.stderr).splitlines() if ln.startswith("MERGE_LEASE_QUEUE ")]
+		assert len(lines) == 1, (extra, res.stdout + res.stderr)
+		if base_line is None:
+			base_line = lines[0]
+			assert base_line == "MERGE_LEASE_QUEUE base=main holder=- held_s=- waiters=2 order=5,6", base_line
+		assert lines[0] == base_line + suffix, (extra, lines[0])
+
+
+def test_merge_lease_not_ready_class_table() -> None:
+	h = _ml._Harness({})
+	acc = "ai:acceptance-unmet"
+	cases = (
+		# labels, reason, state, head_repo, repo -> class
+		((f"{_ml.WAIT}\n{acc}", "final_ci_pending", "absent", "owner/repo", "owner/repo"), "acceptance_unmet"),
+		((f"{_ml.WAIT}\nAI:Acceptance-Unmet", "not_mergeable", "", "owner/repo", "owner/repo"), "acceptance_unmet"),
+		((f"{acc}-x", "final_ci_pending", "pending", "owner/repo", "owner/repo"), ""),
+		((_ml.WAIT, "not_mergeable", "success", "owner/repo", "owner/repo"), "conflict"),
+		((_ml.WAIT, "final_ci_pending", "failure", "owner/repo", "owner/repo"), "final_ci_failed"),
+		((_ml.WAIT, "final_ci_pending", "error", "someone/fork", "owner/repo"), "final_ci_failed"),
+		((_ml.WAIT, "final_ci_pending", "absent", "owner/repo", "owner/repo"), "final_ci_missing"),
+		((_ml.WAIT, "final_ci_pending", "absent", "Owner/Repo", "owner/repo"), "final_ci_missing"),
+		((_ml.WAIT, "final_ci_pending", "absent", "someone/fork", "owner/repo"), ""),
+		((_ml.WAIT, "final_ci_pending", "absent", "", ""), ""),
+		((_ml.WAIT, "final_ci_pending", "pending", "owner/repo", "owner/repo"), ""),
+		((_ml.WAIT, "", "", "owner/repo", "owner/repo"), ""),
+		(("", "", "", "", ""), ""),
+	)
+	for args, want in cases:
+		env = {f"A{i}": v for i, v in enumerate(args)}
+		res = h.lib('_merge_lease_not_ready_class "$A0" "$A1" "$A2" "$A3" "$A4"; echo "rc=$?"', env)
+		assert res.stdout == (f"{want}\n" if want else "") + "rc=0\n", (args, res.stdout, res.stderr)

@@ -169,6 +169,33 @@ def test_fallback_model_is_configurable(tmp_path: Path) -> None:
 	assert result["runs"] == ["claude-opus-5-5", "claude-haiku-6"]
 
 
+def test_sonnet_slot_reviews_on_sonnet_in_the_pool(tmp_path: Path) -> None:
+	# The panel's second Claude seat (anthropic/claude-sonnet-5.5) takes its
+	# model from the slug, on the same read-only pool path as the Opus seat.
+	result = _run(tmp_path, SLOT="anthropic/claude-sonnet-5.5", FAKE_FALLBACK_OUT=FINDINGS)
+	assert result["status"] == "success"
+	assert result["runs"] == ["claude-sonnet-5-5"]
+	assert result["run_lines"][0].endswith("claude-sonnet-5-5 xhigh /dev/null claude PANEL_REVIEWER read")
+	assert "REVIEWER_POOL: slot=anthropic/claude-sonnet-5.5 pass=review status=success model=claude-sonnet-5-5 attempts=1" in result["log"]
+
+
+def test_failed_sonnet_slot_is_not_retried_on_itself(tmp_path: Path) -> None:
+	# Its slot model equals REVIEWER_POOL_FALLBACK_MODEL, so there is no retry.
+	result = _run(tmp_path, SLOT="anthropic/claude-sonnet-5.5", FAKE_FALLBACK_RC="1")
+	assert result["status"] == "failed"
+	assert result["runs"] == ["claude-sonnet-5-5"]
+	assert len(result["prepares"]) == 1
+
+
+def test_panel_lists_both_claude_pool_seats() -> None:
+	# Sonnet joins Opus as a second Claude pool seat (four-seat panel trial).
+	smoke = (REPO_ROOT / ".github" / "workflows" / "opencode-live-smoke.yml").read_text(encoding="utf-8")
+	# Sonnet is last so the positional risk-tier lite pair stays Opus + GLM and
+	# a pool outage cannot skip both of its seats.
+	assert "  REVIEWER_MODELS: |\n    anthropic/claude-opus-5.5\n    z-ai/glm-5.3-flash\n    openai/gpt-6-luna\n    anthropic/claude-sonnet-5.5\n" in WORKFLOW.read_text(encoding="utf-8")
+	assert "      REVIEWER_MODELS: |\n        anthropic/claude-opus-5.5\n        z-ai/glm-5.3-flash\n        openai/gpt-6-luna\n        anthropic/claude-sonnet-5.5\n" in smoke
+
+
 @pytest.mark.parametrize("rc", ["75", "76"])
 @pytest.mark.parametrize("reason", ["no_credential", "sandbox_not_prepared", "policy_unavailable", "support_missing", "isolation_unavailable"])
 def test_pool_wide_outage_skips_the_slot_without_the_fallback_model(tmp_path: Path, reason: str, rc: str) -> None:
@@ -357,7 +384,7 @@ def test_sole_pool_slot_skipped_is_rescued_by_gpt(tmp_path: Path) -> None:
 	assert result["calls"] == [f"pool {SLOT}", "openrouter openai/gpt-6-luna"]
 	assert "RESULT=1" in result["stdout"]
 	assert "ACTIVE=openai/gpt-6-luna" in result["stdout"]
-	assert f"Sole reviewer {SLOT} was skipped or exceeded its context window" in result["stderr"]
+	assert f"Sole reviewer {SLOT} was skipped, failed on the Claude account pool, or exceeded its context window" in result["stderr"]
 
 
 @pytest.mark.parametrize("sole_model", ["z-ai/glm-5.3-flash", "mistralai/mistral-small-2603"])
@@ -365,6 +392,23 @@ def test_any_skipped_sole_openrouter_slot_is_rescued(tmp_path: Path, sole_model:
 	result = _run_sole_reviewer_pass(tmp_path, sole_model, "skipped_unmapped", ROSTER)
 	assert result["calls"] == [f"openrouter {sole_model}", "openrouter openai/gpt-6-luna"]
 	assert "RESULT=1" in result["stdout"]
+
+
+@pytest.mark.parametrize("sole_model", [SLOT, "anthropic/claude-sonnet-5.5"])
+def test_failed_sole_pool_slot_is_rescued_by_gpt(tmp_path: Path, sole_model: str) -> None:
+	# The Sonnet seat has no in-pool retry (its model is the pool fallback), so
+	# one failed attempt as the sole lite reviewer must not end the review.
+	result = _run_sole_reviewer_pass(tmp_path, sole_model, "failed", ROSTER)
+	assert result["calls"] == [f"pool {sole_model}", "openrouter openai/gpt-6-luna"]
+	assert "RESULT=1" in result["stdout"]
+	assert "ACTIVE=openai/gpt-6-luna" in result["stdout"]
+	assert "(status=failed)" in result["stderr"]
+
+
+def test_failed_sole_openrouter_slot_without_overflow_is_not_rescued(tmp_path: Path) -> None:
+	result = _run_sole_reviewer_pass(tmp_path, "z-ai/glm-5.3-flash", "failed", ROSTER)
+	assert result["calls"] == ["openrouter z-ai/glm-5.3-flash"]
+	assert "RESULT=0" in result["stdout"]
 
 
 def test_sole_gpt_slot_is_not_rescued_by_itself(tmp_path: Path) -> None:

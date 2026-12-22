@@ -83,6 +83,25 @@ name: CI
         required: false
         default: "false"
         type: string
+      # Self-hosted final CI (issue #11421; owner decisions Q152 A, Q154 B;
+      # supersedes D15 / Q24 C of the consumer-runner plan for these jobs).
+      # `_pr_ensure_final_ci` passes "true" only for a same-repository PR head
+      # of this repository. With the repo variable CI_SELF_HOSTED_ENABLED=true
+      # the read-only test jobs (no secrets, no write scope) then ask for the
+      # per-run label do-runner-ci-<run id>, which the runner scaler serves
+      # with single-use droplets after validating the run and its PR. `lint`,
+      # `budget-watch` and `final-ci-failed` always stay GitHub-hosted. Any
+      # re-run (run_attempt > 1) is hosted, which is how the scaler and the
+      # review sweep backstop fall back when no droplet serves a job in time.
+      # Droplet CPUs are slower: a routed job gets three times its hosted
+      # `timeout-minutes`, tests-system-python four times (the last number in the expression is the hosted limit).
+      # Push, schedule and canary runs never route. Hosted-pool slots for a
+      # routed full run drop from about 46 to 2-3 (§26); no job is added.
+      self_hosted:
+        description: "true lets the read-only test jobs run on runner-scaler droplets (only while CI_SELF_HOSTED_ENABLED is true)"
+        required: false
+        default: "false"
+        type: string
   # Per-push quick checks (Phase 4): a caller workflow runs only
   # `static-checks` with mode `quick`; every other job is skipped by `if:`.
   # The caller's check-runs are named `<caller job> / <job>`, so a quick run
@@ -189,8 +208,9 @@ jobs:
     # #10413 in tests-system-python leg 7 (see that step); since #10884 in
     # tests-system-python leg 14, and since #11156 in tests-system-python
     # leg 4; since #11233 in tests-system-python leg 25.
-    runs-on: ${{ inputs.runner_image || 'ubuntu-26.04' }}
-    timeout-minutes: 15
+    # Droplet route (issue #11421): byte-identical on every routed job; see the self_hosted input.
+    runs-on: ${{ inputs.runner_image || (vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true' && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-26.04' }}
+    timeout-minutes: ${{ (!inputs.runner_image && vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true' && 45) || 15 }}
     # Explicit since #9939: ci_pr_quick.yml grants `statuses: write` for
     # `lint` (the `ci/final` status), and without a block this job, which
     # runs PR code in quick mode, would inherit it. Its steps only read:
@@ -230,6 +250,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CI_FINAL_MERGE_REF_FRESH_ENABLED: ${{ vars.CI_FINAL_MERGE_REF_FRESH_ENABLED || 'true' }}
           CI_FINAL_MERGE_REF_SYNC_ONLY_ACCEPT_ENABLED: ${{ vars.CI_FINAL_MERGE_REF_SYNC_ONLY_ACCEPT_ENABLED || 'true' }}
+          CI_FINAL_MERGE_REF_STALE_DEFINITION_ENABLED: ${{ vars.CI_FINAL_MERGE_REF_STALE_DEFINITION_ENABLED || 'true' }}
         run: bash scripts/ci_final_merge_ref_fresh.sh --depth 1
 
       - name: Shared shell-block anti-regression checks
@@ -555,8 +576,14 @@ jobs:
     # holds; runs when that job asks for the full suite (full_required).
     needs: tests-main-delta
     if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (((github.event_name != 'push' || ((github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false') && (!startsWith(github.ref, 'refs/heads/orchestrator/project-') || vars.INTEGRATION_PUSH_DELTA_CI_ENABLED == 'false'))) && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true')) || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
-    runs-on: ${{ inputs.runner_image || 'ubuntu-26.04' }}
-    timeout-minutes: 20
+    # Droplet route (issue #11421): byte-identical on every routed job; see the self_hosted input.
+    runs-on: ${{ inputs.runner_image || (vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true' && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-26.04' }}
+    # Explicit read-only token (issue #11421): this job can run on a runner-scaler droplet.
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
+    timeout-minutes: ${{ (!inputs.runner_image && vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true' && 60) || 20 }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -582,6 +609,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CI_FINAL_MERGE_REF_FRESH_ENABLED: ${{ vars.CI_FINAL_MERGE_REF_FRESH_ENABLED || 'true' }}
           CI_FINAL_MERGE_REF_SYNC_ONLY_ACCEPT_ENABLED: ${{ vars.CI_FINAL_MERGE_REF_SYNC_ONLY_ACCEPT_ENABLED || 'true' }}
+          CI_FINAL_MERGE_REF_STALE_DEFINITION_ENABLED: ${{ vars.CI_FINAL_MERGE_REF_STALE_DEFINITION_ENABLED || 'true' }}
         run: bash scripts/ci_final_merge_ref_fresh.sh --depth 1
 
       - name: Fetch base commits for the shallow checkout (hooks and orchestrator)
@@ -1205,7 +1233,7 @@ jobs:
           run_case success_ref_suffix 0 'outcome=pass reason=success'
           run_case missing 1 'outcome=fail reason=wait_timeout .*last_state=missing'
           run_case pending 1 'outcome=fail reason=wait_timeout .*status=in_progress .*last_state=pending'
-          run_case cancelled 1 'outcome=fail reason=conclusion_cancelled'
+          run_case cancelled 1 'outcome=fail reason=ci_cancelled .*superseded=false'
           run_case failure 1 'outcome=fail reason=conclusion_failure'
           run_case timed_out 1 'outcome=fail reason=conclusion_timed_out'
           run_case skipped 1 'outcome=fail reason=conclusion_skipped'
@@ -1217,7 +1245,7 @@ jobs:
           run_case ci_run_other_sha 1 'outcome=fail reason=wait_timeout .*last_state=non_actions_app'
           run_case other_workflow 1 'outcome=fail reason=wait_timeout .*last_state=non_actions_app'
           run_case sha_mismatch 1 'outcome=fail reason=sha_mismatch'
-          run_case newest_cancelled 1 'outcome=fail reason=conclusion_cancelled check_run_id=11 '
+          run_case newest_cancelled 1 'outcome=fail reason=ci_cancelled check_run_id=11 '
           run_case newest_success 0 'outcome=pass reason=success check_run_id=11 '
           run_case pending_then_success 0 'outcome=waiting reason=pending.*outcome=pass reason=success' \
             RELEASE_CI_GATE_WAIT_SECS=5
@@ -1335,8 +1363,14 @@ jobs:
     # job in delta_owner_jobs (a sharded test file this job already splits).
     needs: tests-main-delta
     if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (((github.event_name != 'push' || ((github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false') && (!startsWith(github.ref, 'refs/heads/orchestrator/project-') || vars.INTEGRATION_PUSH_DELTA_CI_ENABLED == 'false'))) && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true')) || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true') || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'false' && contains(needs.tests-main-delta.outputs.delta_owner_jobs, ',tests-heal-plan-and-validation,')))"
-    runs-on: ${{ inputs.runner_image || 'ubuntu-26.04' }}
-    timeout-minutes: 30
+    # Droplet route (issue #11421): byte-identical on every routed job; see the self_hosted input.
+    runs-on: ${{ inputs.runner_image || (vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true' && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-26.04' }}
+    # Explicit read-only token (issue #11421): this job can run on a runner-scaler droplet.
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
+    timeout-minutes: ${{ (!inputs.runner_image && vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true' && 90) || 30 }}
     steps:
       # Budget-watch issue #9697 (run 44214045174, 15m24s of 20 minutes) was
       # measured before #9702 moved six steps from this job to the job that
@@ -1363,6 +1397,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CI_FINAL_MERGE_REF_FRESH_ENABLED: ${{ vars.CI_FINAL_MERGE_REF_FRESH_ENABLED || 'true' }}
           CI_FINAL_MERGE_REF_SYNC_ONLY_ACCEPT_ENABLED: ${{ vars.CI_FINAL_MERGE_REF_SYNC_ONLY_ACCEPT_ENABLED || 'true' }}
+          CI_FINAL_MERGE_REF_STALE_DEFINITION_ENABLED: ${{ vars.CI_FINAL_MERGE_REF_STALE_DEFINITION_ENABLED || 'true' }}
         run: bash scripts/ci_final_merge_ref_fresh.sh --depth 1
 
       - name: Setup Python
@@ -1633,13 +1668,23 @@ jobs:
     # so the moved steps run on legs 0-3 and 5-31.
     # Since #11233 the self-test step runs on leg 25 and leg 4 runs leg 25's
     # #10432 step (k=24), so the moved steps run on legs 0-24 and 26-31.
+    # Since #11716 "Promote cycle unit tests (moved part 3)" runs here again,
+    # after the kept promote-cycle step, not on tests-system-python leg 5
+    # (leg 5 was cancelled at 30 minutes inside it twice); parts 1 and 2 stay
+    # on legs 28 and 15.
     # Skipped in quick mode (Phase 4): only static-checks runs there.
     # Push to main (issue #10156): skipped while tests-main-delta's selection
     # holds; runs when that job asks for the full suite (full_required).
     needs: tests-main-delta
     if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (((github.event_name != 'push' || ((github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false') && (!startsWith(github.ref, 'refs/heads/orchestrator/project-') || vars.INTEGRATION_PUSH_DELTA_CI_ENABLED == 'false'))) && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true')) || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
-    runs-on: ${{ inputs.runner_image || 'ubuntu-26.04' }}
-    timeout-minutes: 20
+    # Droplet route (issue #11421): byte-identical on every routed job; see the self_hosted input.
+    runs-on: ${{ inputs.runner_image || (vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true' && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-26.04' }}
+    # Explicit read-only token (issue #11421): this job can run on a runner-scaler droplet.
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
+    timeout-minutes: ${{ (!inputs.runner_image && vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true' && 60) || 20 }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -1661,6 +1706,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CI_FINAL_MERGE_REF_FRESH_ENABLED: ${{ vars.CI_FINAL_MERGE_REF_FRESH_ENABLED || 'true' }}
           CI_FINAL_MERGE_REF_SYNC_ONLY_ACCEPT_ENABLED: ${{ vars.CI_FINAL_MERGE_REF_SYNC_ONLY_ACCEPT_ENABLED || 'true' }}
+          CI_FINAL_MERGE_REF_STALE_DEFINITION_ENABLED: ${{ vars.CI_FINAL_MERGE_REF_STALE_DEFINITION_ENABLED || 'true' }}
         run: bash scripts/ci_final_merge_ref_fresh.sh --depth 1
 
       - name: Setup Python
@@ -1713,6 +1759,8 @@ jobs:
       # and test_promote_candidate_follow.py on leg 5. If budget-watch flags
       # leg 28, 15 or 5, read that run's step timings and move single modules
       # between the groups. Name, sharding and failure handling unchanged.
+      # Since #11716 part 3 runs in this job again, right after this step
+      # (see its comment); only parts 1 and 2 stay on legs 28 and 15.
       - name: Promote cycle and blocked-verdict unit tests
         run: |
           set -euo pipefail
@@ -1790,6 +1838,111 @@ jobs:
             exit 1
           fi
 
+      # #11121: the other half of "Promote cycle unit tests (moved part 1)",
+      # which ran on leg 25 (see the comment above that step). This step runs
+      # test_orchestrate_poll_promote_cycle.py and
+      # test_promote_candidate_follow.py (88 test functions) once. From
+      # #11121 to #11716 it ran after tests-system-python leg 5's shard,
+      # guarded to that leg; leg 5 carried two #10432 steps, so this made
+      # three guarded steps, the #10662 cap. The body
+      # is part 2's body with its own module list, /tmp stem and "part 3" label.
+      # #11144: budget-watch times this job on the main runs where it is not
+      # skipped and warns at 15 minutes (0.75 of 20); that warning or its
+      # ai:ci-budget issue is the trigger to move a module or this part.
+      # #11716 (budget-watch; leg 5 was added by the issue's /reclarify):
+      # tests-system-python (5) was cancelled at its 30-minute limit inside
+      # this step in run
+      # 51019842909 (PR #11699) and run 51024282491 (head of PR #11706), with
+      # every finished test passing; its green runs took 22 minutes
+      # (51031256620) and 24 minutes (51024719675). No tests-system-python
+      # leg could take it: every leg already runs three single-leg steps
+      # (the #10894 cap) except legs 17 and 20 (#10703, cap 2), 21, 30 and 31
+      # (#10587, cap 2), 26, 27 and 29 (#10628, cap 2), 25 (the validation
+      # self-test leg, the #11121 full leg) and 28 (part 1). So the step came
+      # back to this job, where its modules ran until #10894, unguarded (the
+      # job has no matrix, so strategy.job-index is 0 here) and on the pinned
+      # Python 3.12 from this job's `Setup Python`. Name and body unchanged.
+      # This job took 3m52s of its 20 minutes in run 50964249757; with part 3
+      # (projected at 4.5-5.6 minutes by #11121, not yet measured) it should
+      # take about 9-10 minutes, under the 15-minute warning line. Moving the
+      # step back to tests-system-python after part 2 with
+      # `if: strategy.job-index == 5` reverts it.
+      - name: Promote cycle unit tests (moved part 3)
+        run: |
+          set -euo pipefail
+          pcm_shards=4
+          pcm_modules=(
+            tests/test_orchestrate_poll_promote_cycle.py
+            tests/test_promote_candidate_follow.py
+          )
+          rm -f /tmp/promote_cycle_part3_collect.log /tmp/promote_cycle_part3_tests.txt \
+            /tmp/promote_cycle_part3_shard_*.txt /tmp/promote_cycle_part3_shard_*.log /tmp/promote_cycle_part3_shard_*.rc
+          # Keep the raw collect output so a collection error prints its traceback.
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest --collect-only -q -p no:cacheprovider "${pcm_modules[@]}" \
+            > /tmp/promote_cycle_part3_collect.log 2>&1 \
+            || { sed 's/^/| /' /tmp/promote_cycle_part3_collect.log; echo "::error::Test collection failed for the promote-cycle part 3 modules."; exit 1; }
+          : > /tmp/promote_cycle_part3_tests.txt
+          for pcm_module in "${pcm_modules[@]}"; do
+            pcm_module_count="$({ grep -F "${pcm_module}::" /tmp/promote_cycle_part3_collect.log || true; } \
+              | sed 's/\[.*$//' | awk '!seen[$0]++' | tee -a /tmp/promote_cycle_part3_tests.txt | wc -l | tr -d '[:space:]')"
+            # A module that drops out of collection must not pass silently.
+            if ! [ "${pcm_module_count}" -ge 1 ] 2>/dev/null; then
+              echo "::error::No tests collected from ${pcm_module}."
+              exit 1
+            fi
+          done
+          pcm_test_count="$(wc -l < /tmp/promote_cycle_part3_tests.txt | tr -d '[:space:]')"
+          if ! [ "${pcm_test_count}" -ge 1 ] 2>/dev/null; then
+            echo "::error::No tests collected from the promote-cycle part 3 modules."
+            exit 1
+          fi
+          echo "promote-cycle part 3 modules: ${pcm_test_count} test functions across ${pcm_shards} shards"
+          pcm_pids=()
+          for pcm_shard in $(seq 0 "$((pcm_shards - 1))"); do
+            awk -v n="${pcm_shard}" -v total="${pcm_shards}" 'NR % total == n' \
+              /tmp/promote_cycle_part3_tests.txt > "/tmp/promote_cycle_part3_shard_${pcm_shard}.txt"
+            [ -s "/tmp/promote_cycle_part3_shard_${pcm_shard}.txt" ] || continue
+            (
+              mapfile -t pcm_shard_tests < "/tmp/promote_cycle_part3_shard_${pcm_shard}.txt"
+              set +e
+              PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider \
+                "${pcm_shard_tests[@]}" > "/tmp/promote_cycle_part3_shard_${pcm_shard}.log" 2>&1
+              echo "$?" > "/tmp/promote_cycle_part3_shard_${pcm_shard}.rc"
+            ) &
+            pcm_pids+=("$!")
+          done
+          # Reap every process before judging any, so none is left orphaned.
+          for pcm_pid in "${pcm_pids[@]}"; do
+            wait "${pcm_pid}" || true
+          done
+          pcm_failed=()
+          for pcm_shard in $(seq 0 "$((pcm_shards - 1))"); do
+            [ -s "/tmp/promote_cycle_part3_shard_${pcm_shard}.txt" ] || continue
+            pcm_stem="/tmp/promote_cycle_part3_shard_${pcm_shard}"
+            echo "::group::promote-cycle part 3 step shard ${pcm_shard}"
+            # Prefix every line so log text cannot act as a workflow command.
+            { cat "${pcm_stem}.log" 2>/dev/null || true; } | sed 's/^/| /'
+            echo "::endgroup::"
+            # A missing or non-numeric exit code counts as a failure.
+            pcm_rc="$(cat "${pcm_stem}.rc" 2>/dev/null || echo 1)"
+            case "${pcm_rc}" in
+              ''|*[!0-9]*) pcm_rc=1 ;;
+            esac
+            if [ "${pcm_rc}" != "0" ]; then
+              pcm_failed+=("${pcm_shard}")
+            fi
+          done
+          # Repeat failing shards' tails outside the collapsed groups. Each line
+          # gets a "| " prefix so log text cannot act as a workflow command.
+          for pcm_shard in "${pcm_failed[@]}"; do
+            echo "--- promote-cycle part 3 step shard ${pcm_shard} failed; last 40 log lines:"
+            { tail -n 40 "/tmp/promote_cycle_part3_shard_${pcm_shard}.log" 2>/dev/null || true; } | sed 's/^/| /'
+          done
+          if [ "${#pcm_failed[@]}" -gt 0 ]; then
+            echo "::error::promote-cycle part 3 step shards failed: ${pcm_failed[*]}"
+            exit 1
+          fi
+
   tests-release-and-log-analysis:
     # Unit and contract tests, a contiguous slice of the old `lint` job's
     # step order. Each test job measured 2-8 minutes (#4707); 20 leaves
@@ -1799,8 +1952,14 @@ jobs:
     # holds; runs when that job asks for the full suite (full_required).
     needs: tests-main-delta
     if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (((github.event_name != 'push' || ((github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false') && (!startsWith(github.ref, 'refs/heads/orchestrator/project-') || vars.INTEGRATION_PUSH_DELTA_CI_ENABLED == 'false'))) && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true')) || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
-    runs-on: ${{ inputs.runner_image || 'ubuntu-26.04' }}
-    timeout-minutes: 20
+    # Droplet route (issue #11421): byte-identical on every routed job; see the self_hosted input.
+    runs-on: ${{ inputs.runner_image || (vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true' && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-26.04' }}
+    # Explicit read-only token (issue #11421): this job can run on a runner-scaler droplet.
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
+    timeout-minutes: ${{ (!inputs.runner_image && vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true' && 60) || 20 }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -1826,6 +1985,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CI_FINAL_MERGE_REF_FRESH_ENABLED: ${{ vars.CI_FINAL_MERGE_REF_FRESH_ENABLED || 'true' }}
           CI_FINAL_MERGE_REF_SYNC_ONLY_ACCEPT_ENABLED: ${{ vars.CI_FINAL_MERGE_REF_SYNC_ONLY_ACCEPT_ENABLED || 'true' }}
+          CI_FINAL_MERGE_REF_STALE_DEFINITION_ENABLED: ${{ vars.CI_FINAL_MERGE_REF_STALE_DEFINITION_ENABLED || 'true' }}
         run: bash scripts/ci_final_merge_ref_fresh.sh --depth 1
 
       - name: Fetch base commits for the shallow checkout (release and log analysis)
@@ -2295,7 +2455,13 @@ jobs:
     # job in delta_owner_jobs (a sharded test file this job already splits).
     needs: tests-main-delta
     if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (((github.event_name != 'push' || ((github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false') && (!startsWith(github.ref, 'refs/heads/orchestrator/project-') || vars.INTEGRATION_PUSH_DELTA_CI_ENABLED == 'false'))) && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true')) || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true') || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'false' && contains(needs.tests-main-delta.outputs.delta_owner_jobs, ',orchestrate-poll,')))"
-    runs-on: ${{ inputs.runner_image || 'ubuntu-26.04' }}
+    # Droplet route (issue #11421): byte-identical on every routed job; see the self_hosted input.
+    runs-on: ${{ inputs.runner_image || (vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true' && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-26.04' }}
+    # Explicit read-only token (issue #11421): this job can run on a runner-scaler droplet.
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
     strategy:
       # Every group reports on its own; `lint` fails if any of them fails.
       fail-fast: false
@@ -2305,7 +2471,7 @@ jobs:
       max-parallel: 3
       matrix:
         poll-group: [0, 1, 2, 3, 4]
-    timeout-minutes: 30
+    timeout-minutes: ${{ (!inputs.runner_image && vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true' && 90) || 30 }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -2327,6 +2493,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CI_FINAL_MERGE_REF_FRESH_ENABLED: ${{ vars.CI_FINAL_MERGE_REF_FRESH_ENABLED || 'true' }}
           CI_FINAL_MERGE_REF_SYNC_ONLY_ACCEPT_ENABLED: ${{ vars.CI_FINAL_MERGE_REF_SYNC_ONLY_ACCEPT_ENABLED || 'true' }}
+          CI_FINAL_MERGE_REF_STALE_DEFINITION_ENABLED: ${{ vars.CI_FINAL_MERGE_REF_STALE_DEFINITION_ENABLED || 'true' }}
         run: bash scripts/ci_final_merge_ref_fresh.sh --depth 1
 
       - name: Setup Python
@@ -2686,9 +2853,10 @@ jobs:
     # verification and CI wiring guard part 2 steps after their shard (moved
     # from tests-release-and-log-analysis, 15m24s of 20 minutes, run
     # 47455364938), one step per leg.
-    # Since #10695, leg 16 also runs the review-pipeline plumbing step after
+    # From #10695, leg 16 also ran the review-pipeline plumbing step after
     # its shard (moved from orchestrate-poll (0), which took 27m47s of its 30
-    # minutes, run 47437794073).
+    # minutes, run 47437794073). Since #11417 that step runs on leg 7 instead
+    # (leg 16 was cancelled at 30m10s, run 49895206366).
     # Since #10776, legs 8 and 9 also run the issue dedup gate and Claude
     # Anthropic relay steps after their shard (moved from
     # tests-hooks-and-orchestrator, 16m24s of 20 minutes, run 47639015007),
@@ -2699,6 +2867,9 @@ jobs:
     # leg 25 instead of leg 24.
     # Since #11121 part 1 is split in two and leaves leg 25: part 1 runs two of
     # its modules on leg 28, and a new part 3 runs the other two on leg 5.
+    # Since #11716 part 3 runs in tests-promote-stall-and-review instead of on
+    # leg 5 (leg 5 was cancelled at its 30-minute limit inside it in runs
+    # 51019842909 and 51024282491); the leg 5 mentions below are history.
     # Leg 25 took 22m07s (48736637967), 20m33s (48714765102), 25m01s
     # (48710358399) and 21m01s (48696137490) on main, 9-11 minutes of it in
     # part 1; PR #10808's final CI run 48740129328 ran its shard for 906s and
@@ -2718,8 +2889,8 @@ jobs:
     # (action=cooldown). The issue, or a CI_BUDGET warning for leg 28 or 5,
     # is the trigger to move single modules between the promote-cycle parts, or
     # to move a part to another measured leg under the #10432, #10628,
-    # #10662, #10703 and #10956 per-leg caps. Leg 14 stays the validation
-    # self-test leg, and no part goes on leg 25.
+    # #10662, #10703 and #10956 per-leg caps. Leg 25 is the validation
+    # self-test leg (since #11233), and no part goes on leg 25.
     # Since #11155, legs 4, 10, 19 and 23 also run "Orchestrate poll process
     # offloaded unit tests" after their shard: 1/6 of
     # tests/test_orchestrate_poll_process.py (167 of 1004 post-fast-fail tests)
@@ -2731,6 +2902,9 @@ jobs:
     # Since #11291 the offload is 1/3 of the post-fast-fail tests and legs 9,
     # 16, 18 and 22 run it too (eight legs, still about 42 tests each), after
     # orchestrate-poll (1)'s slice took 22m26s in run 49336800990.
+    # Since #11716 leg 13 runs the offload instead of leg 10 (legs 4, 9, 13,
+    # 16, 18, 19, 22 and 23): leg 10 took 25m02s of its 30 minutes in run
+    # 50964249757 and 28 minutes in run 51024719675 (see the step comment).
     # Since #11181, legs 12, 0 and 24 also run "Prebuilt sandbox image tests",
     # "Review sandbox image build retry tests" and "Tracking issue comment cap
     # tests", one step per leg, moved from orchestrate-poll group 2 (23m53s of
@@ -2748,9 +2922,8 @@ jobs:
     # run on leg 4 instead; only the three guards changed. Leg 4 took 27m27s
     # of its 30 minutes in run 49118218994 (shard 13m31s, self-test 6m43s,
     # offloaded poll tests 4m57s, fast-fail 2m00s); leg 25 took 11m36s. Leg
-    # 25 is now the validation self-test leg, superseding "Leg 14 stays the
-    # validation self-test leg" above; no promote-cycle part goes on leg 25
-    # still holds.
+    # 25 is now the validation self-test leg (leg 14 until #11156, then leg
+    # 4); no promote-cycle part goes on leg 25.
     # #10459: the repository owner raised this job's limit from 20 to 30
     # minutes, as #9916 did for orchestrate-poll and #10400 for
     # tests-heal-plan-and-validation. In final CI run 46597811875 leg 7 ran
@@ -2769,8 +2942,9 @@ jobs:
     # job in delta_owner_jobs (a sharded test file this job already splits).
     needs: tests-main-delta
     if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (((github.event_name != 'push' || ((github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false') && (!startsWith(github.ref, 'refs/heads/orchestrator/project-') || vars.INTEGRATION_PUSH_DELTA_CI_ENABLED == 'false'))) && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true')) || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true') || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'false' && contains(needs.tests-main-delta.outputs.delta_owner_jobs, ',tests-system-python,')))"
-    runs-on: ${{ inputs.runner_image || 'ubuntu-26.04' }}
-    timeout-minutes: 30
+    # Droplet route (issue #11421): byte-identical on every routed job; see the self_hosted input.
+    runs-on: ${{ inputs.runner_image || (vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true' && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-26.04' }}
+    timeout-minutes: ${{ (!inputs.runner_image && vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true' && 120) || 30 }}
     strategy:
       fail-fast: false
       # #10580 (§26 "Bound fan-out"; CLAUDE.md §33): GitHub has no job
@@ -2788,7 +2962,11 @@ jobs:
       # so the NR % total == index sharding is unchanged. The variable must
       # be a whole number from 1 to 32; `32` restores the uncapped behaviour.
       # tests/test_ci_job_split_contract.py pins the expression.
-      max-parallel: ${{ fromJSON(vars.CI_SYSTEM_PYTHON_MAX_PARALLEL || '16') }}
+      # Droplet arm (issue #11421): a routed final CI runs on its own
+      # single-use droplets, not the shared hosted pool #10580 protects, so
+      # all 32 legs start at once (the scaler's CI cap bounds the fleet).
+      # The hosted arm keeps the #10580 cap unchanged.
+      max-parallel: ${{ fromJSON((!inputs.runner_image && vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true' && '32') || vars.CI_SYSTEM_PYTHON_MAX_PARALLEL || '16') }}
       matrix:
         # 12 shards ran ~970 functions each and hit the 20-minute timeout on
         # 3.14 (run 43053071771), so the count went to 24. At 24 shards,
@@ -2828,6 +3006,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CI_FINAL_MERGE_REF_FRESH_ENABLED: ${{ vars.CI_FINAL_MERGE_REF_FRESH_ENABLED || 'true' }}
           CI_FINAL_MERGE_REF_SYNC_ONLY_ACCEPT_ENABLED: ${{ vars.CI_FINAL_MERGE_REF_SYNC_ONLY_ACCEPT_ENABLED || 'true' }}
+          CI_FINAL_MERGE_REF_STALE_DEFINITION_ENABLED: ${{ vars.CI_FINAL_MERGE_REF_STALE_DEFINITION_ENABLED || 'true' }}
         run: bash scripts/ci_final_merge_ref_fresh.sh --depth 1
 
       - name: Fetch base commits for the shallow checkout (system Python)
@@ -3322,20 +3501,31 @@ jobs:
       # validation self-test. Each leg still takes about 42 tests.
       # Estimates from that one run, not measurements: about 4m45s plus about
       # 1m setup per leg, and about 18m per orchestrate-poll group slice.
+      # Since #11716 (budget-watch, run 50964249757): leg 10 took 25m02s of
+      # its 30 minutes (shard 17m37s, these offloaded poll tests 5m15s,
+      # isolated agent container tests 1m48s), and 28 minutes in run
+      # 51024719675. Leg 13 (14m00s, 16m00s of headroom) runs the offload
+      # instead; it takes list position 2, the one leg 10 held, so every
+      # leg keeps the same share. Skipped: leg 24 runs a #11181 move, leg 15
+      # runs promote-cycle part 2 (#10894), and orchestrate-poll (4) is the
+      # job these tests were offloaded from; legs 26 and 30 would re-sort the
+      # list and change the other legs' shares. Estimates from that one run,
+      # not measurements: leg 10 about 19m40s, leg 13 about 19m30s. Putting
+      # 10 back in both guards and in CI_POLL_OFFLOAD_LEGS reverts it.
       # Restoring 6/5 in the script and the four-leg list here reverts it.
       - name: Setup Python 3.12 for offloaded orchestrate poll tests
         id: poll_offload_python
-        if: strategy.job-index == 4 || strategy.job-index == 9 || strategy.job-index == 10 || strategy.job-index == 16 || strategy.job-index == 18 || strategy.job-index == 19 || strategy.job-index == 22 || strategy.job-index == 23
+        if: strategy.job-index == 4 || strategy.job-index == 9 || strategy.job-index == 13 || strategy.job-index == 16 || strategy.job-index == 18 || strategy.job-index == 19 || strategy.job-index == 22 || strategy.job-index == 23
         uses: actions/setup-python@v7
         with:
           python-version: "3.12"
           update-environment: false
 
       - name: Orchestrate poll process offloaded unit tests
-        if: strategy.job-index == 4 || strategy.job-index == 9 || strategy.job-index == 10 || strategy.job-index == 16 || strategy.job-index == 18 || strategy.job-index == 19 || strategy.job-index == 22 || strategy.job-index == 23
+        if: strategy.job-index == 4 || strategy.job-index == 9 || strategy.job-index == 13 || strategy.job-index == 16 || strategy.job-index == 18 || strategy.job-index == 19 || strategy.job-index == 22 || strategy.job-index == 23
         env:
           CI_POLL_TEST_SHARDS: ${{ vars.CI_POLL_TEST_SHARDS || '4' }}
-          CI_POLL_OFFLOAD_LEGS: "4 9 10 16 18 19 22 23"
+          CI_POLL_OFFLOAD_LEGS: "4 9 13 16 18 19 22 23"
           CI_POLL_OFFLOAD_SHARD_INDEX: ${{ strategy.job-index }}
           CI_POLL_OFFLOAD_PYTHON: ${{ steps.poll_offload_python.outputs.python-path }}
         run: |
@@ -5246,8 +5436,28 @@ jobs:
       # This step took 3m42s; leg 16 took 9m57s, the most headroom in that
       # run. Name and body unchanged; only the guard changed. This job builds
       # its venv from /usr/bin/python3 and installs the same pip set.
+      #
+      # Seventh move: from tests-system-python leg 16 to leg 7 in #11417. Leg
+      # 16 was cancelled at 30m10s of its 30 minutes in final CI for PR #11098
+      # (run 49895206366, job 153766498430): shard step 19m47s, offloaded poll
+      # tests 5m58s, this step 3m40s (cancelled). The same leg on main the same
+      # day took 20m14s, 24m15s and 25m56s (runs 49796895249, 49805339054,
+      # 49840506142). Leg 7 was picked from the contract caps: it runs no
+      # offloaded poll share, promote-cycle part or validation self-test and
+      # takes no #10587, #10628, #10662, #10703, #10776 or #10956 step. It does
+      # run the two #10432 steps swapped in by #10884 ("Actions-runs
+      # fetch-unconfirmed diagnostic unit tests" and "Consumer secrets
+      # propagation contract tests", one small module each), so this move
+      # brings it to the three-step cap. Per-leg durations from recent main
+      # runs could not be read, so the pick follows the caps and recorded step
+      # costs, not a measurement. Leg 7's only recorded shard is 19m09s (run
+      # 47921070076, the slowest seen), so a slow draw can bring it near 24
+      # minutes: if budget-watch flags tests-system-python (7), read its step
+      # timings and move this step to the leg with the most measured headroom.
+      # Leg 16 keeps its offloaded poll share. Name and body unchanged; only
+      # the guard changed.
       - name: Review autofix review-pipeline plumbing contract test
-        if: strategy.job-index == 16
+        if: strategy.job-index == 7
         run: |
           set -euo pipefail
           PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_autofix_review_pipeline_contract.py
@@ -5336,6 +5546,8 @@ jobs:
       # 28; "Promote cycle unit tests (moved part 3)" below runs the other two
       # (88) on leg 5. Each half is projected at about 4.5-5.6 minutes, so
       # leg 28 at about 16.5-17.5 minutes and leg 25 at about 11-14 minutes.
+      # Since #11716 part 3 runs in tests-promote-stall-and-review, not on
+      # leg 5 (see its comment there).
       # #11144: these projections are not yet measured on main. Leg 5
       # carries only two light #10432 steps. budget-watch times legs 28 and 5
       # on the main runs where this job is not skipped and warns at 22m30s;
@@ -5493,95 +5705,6 @@ jobs:
           done
           if [ "${#pcm_failed[@]}" -gt 0 ]; then
             echo "::error::promote-cycle part 2 step shards failed: ${pcm_failed[*]}"
-            exit 1
-          fi
-
-      # #11121: the other half of "Promote cycle unit tests (moved part 1)",
-      # which ran on leg 25 (see the comment above that step). This step runs
-      # test_orchestrate_poll_promote_cycle.py and
-      # test_promote_candidate_follow.py (88 test functions) once, after leg
-      # 5's shard. Leg 5 carries two #10432 steps, so this makes three guarded
-      # steps, the #10662 cap; leg 25 is the validation self-test leg (leg 14
-      # until #11156, leg 4 until #11233). The body
-      # is part 2's body with its own module list, /tmp stem and "part 3" label.
-      # #11144: leg 5 with this step has not yet been measured on main;
-      # budget-watch warns at 22m30s for leg 5 when this job runs, and that
-      # warning or its ai:ci-budget issue (held back in the cases the job
-      # header comment lists) is the trigger to move a module or this part.
-      - name: Promote cycle unit tests (moved part 3)
-        if: strategy.job-index == 5
-        run: |
-          set -euo pipefail
-          pcm_shards=4
-          pcm_modules=(
-            tests/test_orchestrate_poll_promote_cycle.py
-            tests/test_promote_candidate_follow.py
-          )
-          rm -f /tmp/promote_cycle_part3_collect.log /tmp/promote_cycle_part3_tests.txt \
-            /tmp/promote_cycle_part3_shard_*.txt /tmp/promote_cycle_part3_shard_*.log /tmp/promote_cycle_part3_shard_*.rc
-          # Keep the raw collect output so a collection error prints its traceback.
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest --collect-only -q -p no:cacheprovider "${pcm_modules[@]}" \
-            > /tmp/promote_cycle_part3_collect.log 2>&1 \
-            || { sed 's/^/| /' /tmp/promote_cycle_part3_collect.log; echo "::error::Test collection failed for the promote-cycle part 3 modules."; exit 1; }
-          : > /tmp/promote_cycle_part3_tests.txt
-          for pcm_module in "${pcm_modules[@]}"; do
-            pcm_module_count="$({ grep -F "${pcm_module}::" /tmp/promote_cycle_part3_collect.log || true; } \
-              | sed 's/\[.*$//' | awk '!seen[$0]++' | tee -a /tmp/promote_cycle_part3_tests.txt | wc -l | tr -d '[:space:]')"
-            # A module that drops out of collection must not pass silently.
-            if ! [ "${pcm_module_count}" -ge 1 ] 2>/dev/null; then
-              echo "::error::No tests collected from ${pcm_module}."
-              exit 1
-            fi
-          done
-          pcm_test_count="$(wc -l < /tmp/promote_cycle_part3_tests.txt | tr -d '[:space:]')"
-          if ! [ "${pcm_test_count}" -ge 1 ] 2>/dev/null; then
-            echo "::error::No tests collected from the promote-cycle part 3 modules."
-            exit 1
-          fi
-          echo "promote-cycle part 3 modules: ${pcm_test_count} test functions across ${pcm_shards} shards"
-          pcm_pids=()
-          for pcm_shard in $(seq 0 "$((pcm_shards - 1))"); do
-            awk -v n="${pcm_shard}" -v total="${pcm_shards}" 'NR % total == n' \
-              /tmp/promote_cycle_part3_tests.txt > "/tmp/promote_cycle_part3_shard_${pcm_shard}.txt"
-            [ -s "/tmp/promote_cycle_part3_shard_${pcm_shard}.txt" ] || continue
-            (
-              mapfile -t pcm_shard_tests < "/tmp/promote_cycle_part3_shard_${pcm_shard}.txt"
-              set +e
-              PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider \
-                "${pcm_shard_tests[@]}" > "/tmp/promote_cycle_part3_shard_${pcm_shard}.log" 2>&1
-              echo "$?" > "/tmp/promote_cycle_part3_shard_${pcm_shard}.rc"
-            ) &
-            pcm_pids+=("$!")
-          done
-          # Reap every process before judging any, so none is left orphaned.
-          for pcm_pid in "${pcm_pids[@]}"; do
-            wait "${pcm_pid}" || true
-          done
-          pcm_failed=()
-          for pcm_shard in $(seq 0 "$((pcm_shards - 1))"); do
-            [ -s "/tmp/promote_cycle_part3_shard_${pcm_shard}.txt" ] || continue
-            pcm_stem="/tmp/promote_cycle_part3_shard_${pcm_shard}"
-            echo "::group::promote-cycle part 3 step shard ${pcm_shard}"
-            # Prefix every line so log text cannot act as a workflow command.
-            { cat "${pcm_stem}.log" 2>/dev/null || true; } | sed 's/^/| /'
-            echo "::endgroup::"
-            # A missing or non-numeric exit code counts as a failure.
-            pcm_rc="$(cat "${pcm_stem}.rc" 2>/dev/null || echo 1)"
-            case "${pcm_rc}" in
-              ''|*[!0-9]*) pcm_rc=1 ;;
-            esac
-            if [ "${pcm_rc}" != "0" ]; then
-              pcm_failed+=("${pcm_shard}")
-            fi
-          done
-          # Repeat failing shards' tails outside the collapsed groups. Each line
-          # gets a "| " prefix so log text cannot act as a workflow command.
-          for pcm_shard in "${pcm_failed[@]}"; do
-            echo "--- promote-cycle part 3 step shard ${pcm_shard} failed; last 40 log lines:"
-            { tail -n 40 "/tmp/promote_cycle_part3_shard_${pcm_shard}.log" 2>/dev/null || true; } | sed 's/^/| /'
-          done
-          if [ "${#pcm_failed[@]}" -gt 0 ]; then
-            echo "::error::promote-cycle part 3 step shards failed: ${pcm_failed[*]}"
             exit 1
           fi
 
@@ -5790,8 +5913,9 @@ jobs:
     # holds; runs when that job asks for the full suite (full_required).
     needs: tests-main-delta
     if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (((github.event_name != 'push' || ((github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false') && (!startsWith(github.ref, 'refs/heads/orchestrator/project-') || vars.INTEGRATION_PUSH_DELTA_CI_ENABLED == 'false'))) && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true')) || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
-    runs-on: ${{ inputs.runner_image || 'ubuntu-26.04' }}
-    timeout-minutes: 20
+    # Droplet route (issue #11421): byte-identical on every routed job; see the self_hosted input.
+    runs-on: ${{ inputs.runner_image || (vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true' && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-26.04' }}
+    timeout-minutes: ${{ (!inputs.runner_image && vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true' && 60) || 20 }}
     strategy:
       fail-fast: false
       # Issue #10927 (§26 "Bound fan-out"): at most 2 of the 3 legs at once.
@@ -5824,6 +5948,7 @@ jobs:
           # so the script reads the PR from the public REST API instead.
           CI_FINAL_MERGE_REF_FRESH_ENABLED: ${{ vars.CI_FINAL_MERGE_REF_FRESH_ENABLED || 'true' }}
           CI_FINAL_MERGE_REF_SYNC_ONLY_ACCEPT_ENABLED: ${{ vars.CI_FINAL_MERGE_REF_SYNC_ONLY_ACCEPT_ENABLED || 'true' }}
+          CI_FINAL_MERGE_REF_STALE_DEFINITION_ENABLED: ${{ vars.CI_FINAL_MERGE_REF_STALE_DEFINITION_ENABLED || 'true' }}
         run: bash scripts/ci_final_merge_ref_fresh.sh --depth 1
 
       - name: Setup Python
@@ -5863,8 +5988,9 @@ jobs:
     # most MERGE_BASE_SYNC_DELTA_MAX_TEST_FILES tests for it; run-tests then
     # adds those tests. The full suite still runs on main after the merge.
     if: inputs.mode != 'quick' && github.event_name == 'workflow_dispatch' && inputs.sync_quick == 'true'
-    runs-on: ${{ inputs.runner_image || 'ubuntu-26.04' }}
-    timeout-minutes: 30
+    # Droplet route (issue #11421): byte-identical on every routed job; see the self_hosted input.
+    runs-on: ${{ inputs.runner_image || (vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true' && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-26.04' }}
+    timeout-minutes: ${{ (!inputs.runner_image && vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true' && 90) || 30 }}
     permissions:
       contents: read
       # full-ci-green reads the approved head's ci.yml runs.
@@ -5892,6 +6018,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CI_FINAL_MERGE_REF_FRESH_ENABLED: ${{ vars.CI_FINAL_MERGE_REF_FRESH_ENABLED || 'true' }}
           CI_FINAL_MERGE_REF_SYNC_ONLY_ACCEPT_ENABLED: ${{ vars.CI_FINAL_MERGE_REF_SYNC_ONLY_ACCEPT_ENABLED || 'true' }}
+          CI_FINAL_MERGE_REF_STALE_DEFINITION_ENABLED: ${{ vars.CI_FINAL_MERGE_REF_STALE_DEFINITION_ENABLED || 'true' }}
         run: bash scripts/ci_final_merge_ref_fresh.sh --depth 3
 
       - name: Setup Python
@@ -5950,8 +6077,9 @@ jobs:
     # branch), unless INTEGRATION_PUSH_DELTA_CI_ENABLED=false. A first push, a
     # rebuilt branch (base_not_ancestor) or a red base runs the full suite.
     if: inputs.mode != 'quick' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.MAIN_PUSH_DELTA_CI_ENABLED != 'false') || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/orchestrator/project-') && vars.INTEGRATION_PUSH_DELTA_CI_ENABLED != 'false') || (github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.pr_delta == 'true' && inputs.docs_only != 'true' && inputs.sync_quick != 'true'))
-    runs-on: ${{ inputs.runner_image || 'ubuntu-26.04' }}
-    timeout-minutes: 20
+    # Droplet route (issue #11421): byte-identical on every routed job; see the self_hosted input.
+    runs-on: ${{ inputs.runner_image || (vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true' && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-26.04' }}
+    timeout-minutes: ${{ (!inputs.runner_image && vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true' && 60) || 20 }}
     permissions:
       contents: read
       # select reads main's ci.yml runs to find the last green base.
@@ -5992,6 +6120,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CI_FINAL_MERGE_REF_FRESH_ENABLED: ${{ vars.CI_FINAL_MERGE_REF_FRESH_ENABLED || 'true' }}
           CI_FINAL_MERGE_REF_SYNC_ONLY_ACCEPT_ENABLED: ${{ vars.CI_FINAL_MERGE_REF_SYNC_ONLY_ACCEPT_ENABLED || 'true' }}
+          CI_FINAL_MERGE_REF_STALE_DEFINITION_ENABLED: ${{ vars.CI_FINAL_MERGE_REF_STALE_DEFINITION_ENABLED || 'true' }}
         run: bash scripts/ci_final_merge_ref_fresh.sh --depth 0
 
       - name: Setup Python
@@ -6077,8 +6206,9 @@ jobs:
     # accepts its skip otherwise. Skipped in every run tests-main-delta skips.
     needs: tests-main-delta
     if: "inputs.mode != 'quick' && needs.tests-main-delta.outputs.full_required == 'false' && needs.tests-main-delta.outputs.shard_count != '0' && needs.tests-main-delta.outputs.shard_count != ''"
-    runs-on: ${{ inputs.runner_image || 'ubuntu-26.04' }}
-    timeout-minutes: 20
+    # Droplet route (issue #11421): byte-identical on every routed job; see the self_hosted input.
+    runs-on: ${{ inputs.runner_image || (vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true' && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-26.04' }}
+    timeout-minutes: ${{ (!inputs.runner_image && vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true' && 60) || 20 }}
     strategy:
       fail-fast: false
       # Equal to CI_MAIN_DELTA_MAX_SHARDS in scripts/ci_main_delta.sh.
@@ -6105,6 +6235,7 @@ jobs:
           FINAL_CI_PR_NUMBER: ${{ github.event_name == 'workflow_dispatch' && inputs.pr_number || '' }}
           CI_FINAL_MERGE_REF_FRESH_ENABLED: ${{ vars.CI_FINAL_MERGE_REF_FRESH_ENABLED || 'true' }}
           CI_FINAL_MERGE_REF_SYNC_ONLY_ACCEPT_ENABLED: ${{ vars.CI_FINAL_MERGE_REF_SYNC_ONLY_ACCEPT_ENABLED || 'true' }}
+          CI_FINAL_MERGE_REF_STALE_DEFINITION_ENABLED: ${{ vars.CI_FINAL_MERGE_REF_STALE_DEFINITION_ENABLED || 'true' }}
         run: bash scripts/ci_final_merge_ref_fresh.sh --depth 1
 
       - name: Setup Python
@@ -6243,6 +6374,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CI_FINAL_MERGE_REF_FRESH_ENABLED: ${{ vars.CI_FINAL_MERGE_REF_FRESH_ENABLED || 'true' }}
           CI_FINAL_MERGE_REF_SYNC_ONLY_ACCEPT_ENABLED: ${{ vars.CI_FINAL_MERGE_REF_SYNC_ONLY_ACCEPT_ENABLED || 'true' }}
+          CI_FINAL_MERGE_REF_STALE_DEFINITION_ENABLED: ${{ vars.CI_FINAL_MERGE_REF_STALE_DEFINITION_ENABLED || 'true' }}
         run: bash scripts/ci_final_merge_ref_fresh.sh --depth 2
 
       - name: Verify every changed file is docs-only
@@ -6417,6 +6549,19 @@ jobs:
           CI_FINAL_STATUS_NEEDS_JSON: ${{ toJSON(needs) }}
           CI_FINAL_STATUS_RUN_CANCELLED_SKIP_ENABLED: ${{ vars.CI_FINAL_STATUS_RUN_CANCELLED_SKIP_ENABLED || 'true' }}
         run: bash .ci-final-status/scripts/ci_final_status.sh
+
+      # Queue wait and wall time per run (issue #11421), logged with routing
+      # off too so hosted runs give the before baseline. One jobs read; the
+      # route token comes from the inputs, not from extra reads. Never fails.
+      - name: Log CI run timing
+        if: always() && !cancelled() && !inputs.runner_image
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_RUN_TIMING_SELF_HOSTED_REQUESTED: ${{ (vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true' && 'true') || 'false' }}
+          CI_RUN_TIMING_EVENT: ${{ github.event_name }}
+        run: PYTHONDONTWRITEBYTECODE=1 python3 .ci-final-status/scripts/ci_cancelled_rerun.py ci-run-timing --repo "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT"
 
   final-ci-failed:
     # Red final CI goes back to review (cut-ci-runner-time Phase 4). Runs only

@@ -54,6 +54,11 @@ VALIDATION_HARNESS_SANDBOX_MAX_COPYBACK_BYTES="${VALIDATION_HARNESS_SANDBOX_MAX_
 VALIDATION_HARNESS_SANDBOX_MAX_FILES="${VALIDATION_HARNESS_SANDBOX_MAX_FILES:-50000}"
 VALIDATION_HARNESS_SANDBOX_DOCKER_START_TIMEOUT="${VALIDATION_HARNESS_SANDBOX_DOCKER_START_TIMEOUT:-90}"
 VALIDATION_HARNESS_SANDBOX_STATUS_FILE="${VALIDATION_HARNESS_SANDBOX_STATUS_FILE:-${RUNTIME_DIR:-${TMPDIR:-/tmp}}/validation_harness_sandbox.status}"
+# Output of dockerd-rootless.sh (issue #11536). Kept so a start timeout can
+# print its tail instead of throwing the cause away. Created 0600 by the
+# runner user; a symlink or non-regular file is refused (output then goes to
+# /dev/null as before).
+VALIDATION_HARNESS_SANDBOX_DOCKERD_LOG_FILE="${VALIDATION_HARNESS_SANDBOX_DOCKERD_LOG_FILE:-${RUNTIME_DIR:-${TMPDIR:-/tmp}}/validation_harness_dockerd.log}"
 # Optional absolute destination for the copied-back validation/logs tree.
 # Empty (the default) keeps <workspace>/validation/logs. validation-refresh
 # sets it so logs stay outside the consumer clone it diffs for drift.
@@ -440,11 +445,47 @@ user_manager_route_open()
 	return 2
 }
 
+# Print the path the daemon's output goes to: the dockerd log file, created
+# 0600 when missing, or /dev/null when it is a symlink, not a regular file,
+# or cannot be created (one log line says so).
+sandbox_dockerd_log_path()
+{
+	local log="${VALIDATION_HARNESS_SANDBOX_DOCKERD_LOG_FILE}"
+	if [ -z "${log}" ] || [ -L "${log}" ] || { [ -e "${log}" ] && [ ! -f "${log}" ]; }; then
+		sandbox_log provision ok dockerd_log_refused
+		printf '/dev/null\n'
+		return 0
+	fi
+	if ! ( umask 077 && : >> "${log}" ) 2>/dev/null || [ -L "${log}" ] || [ ! -f "${log}" ]; then
+		sandbox_log provision ok dockerd_log_unavailable
+		printf '/dev/null\n'
+		return 0
+	fi
+	chmod 0600 -- "${log}" 2>/dev/null || true
+	printf '%s\n' "${log}"
+}
+
+# Print the last 40 lines of the dockerd log to stderr, each stripped to
+# printable characters, capped at 300 and prefixed, so no line can start a
+# workflow command (`::`).
+sandbox_dockerd_log_tail()
+{
+	local log="$1" lines=0 line
+	[ "${log}" != /dev/null ] && [ -f "${log}" ] && [ ! -L "${log}" ] || return 0
+	lines="$(tail -n 40 -- "${log}" 2>/dev/null | wc -l | tr -d '[:space:]')"
+	[[ "${lines}" =~ ^[0-9]+$ ]] || lines=0
+	printf 'VALIDATION_HARNESS_SANDBOX phase=provision dockerd_log_tail lines=%s\n' "${lines}" >&2
+	while IFS= read -r line || [ -n "${line}" ]; do
+		printf 'VALIDATION_HARNESS_SANDBOX dockerd_log: %s\n' "$(printf '%s' "${line}" | tr -c '[:print:]' ' ' | cut -c1-300)" >&2
+	done < <(tail -n 40 -- "${log}" 2>/dev/null)
+	return 0
+}
+
 # Start the sandbox user's rootless dockerd and wait until it answers.
 # <mode> is `systemd` (inside the user session) or `cgroupfs`.
 start_rootless_dockerd()
 {
-	local mode="$1" home="$2" runtime_dir="$3" waited=0
+	local mode="$1" home="$2" runtime_dir="$3" waited=0 dockerd_log
 	# --pidns: rootlesskit gives the daemon (and every container it starts,
 	# `--pid=host` ones included) its own PID namespace, so the harness cannot
 	# reach runner processes through Docker (#7349). selfcheck verifies it.
@@ -454,10 +495,14 @@ start_rootless_dockerd()
 	else
 		daemon_args+=(--exec-opt native.cgroupdriver=cgroupfs)
 	fi
+	dockerd_log="$(sandbox_dockerd_log_path)"
 	sudo -n -u "${VALIDATION_HARNESS_SANDBOX_USER}" -- env -i "${daemon_env[@]}" \
-		setsid dockerd-rootless.sh "${daemon_args[@]}" </dev/null >/dev/null 2>&1 &
+		setsid dockerd-rootless.sh "${daemon_args[@]}" </dev/null >>"${dockerd_log}" 2>&1 &
 	until rootless_docker_ready; do
-		[ "${waited}" -ge "${VALIDATION_HARNESS_SANDBOX_DOCKER_START_TIMEOUT}" ] && return 1
+		if [ "${waited}" -ge "${VALIDATION_HARNESS_SANDBOX_DOCKER_START_TIMEOUT}" ]; then
+			sandbox_dockerd_log_tail "${dockerd_log}"
+			return 1
+		fi
 		sleep 2
 		waited=$((waited + 2))
 	done
