@@ -170,7 +170,17 @@ def test_deadline_epoch_defaults_and_is_inherited(tmp_path: Path) -> None:
 	epoch = int(re.search(r"epoch=(\d+)", result.stdout).group(1))
 	assert "reserve=120" in result.stdout
 	now = int(subprocess.run(["date", "+%s"], capture_output=True, text=True).stdout)
-	assert abs(epoch - (now + 150 * 60)) < 60
+	# Issue #11628: the fallback is the derived deadline (270 - 35 = 235).
+	assert abs(epoch - (now + 235 * 60)) < 60
+	# The exported step start is inherited by a re-exec; without it the start
+	# implied by the deadline is exported.
+	start_body = 'echo "start=${VALIDATION_STEP_START_EPOCH} minutes=${VALIDATION_STEP_DEADLINE_MINUTES}"\nbash -c \'echo "child_start=${VALIDATION_STEP_START_EPOCH}"\'\n'
+	result, _, _ = _run_block(tmp_path, start_body, env={"VALIDATION_DEADLINE_EPOCH": "1234567890", "VALIDATION_STEP_START_EPOCH": "1234500000", "VALIDATION_STEP_DEADLINE_MINUTES": "200"})
+	assert "start=1234500000 minutes=200" in result.stdout
+	assert "child_start=1234500000" in result.stdout
+	result, _, _ = _run_block(tmp_path, start_body, env={"VALIDATION_DEADLINE_EPOCH": "1234567890"})
+	assert f"start={1234567890 - 235 * 60} minutes=235" in result.stdout
+	assert f"child_start={1234567890 - 235 * 60}" in result.stdout
 
 
 def test_validate_process_wires_breadcrumbs_and_the_phase3_total_cap() -> None:
@@ -210,18 +220,83 @@ def _workflow_step_body(name: str) -> str:
 	return text[start:end]
 
 
-def test_run_step_has_a_deadline_below_the_job_limit() -> None:
+def _validate_job_timeout_minutes(text: str) -> int:
+	job = text.split("\n  validate:\n", 1)[1]
+	match = re.search(r"^    timeout-minutes: (\d+)$", job, re.M)
+	assert match is not None
+	return int(match.group(1))
+
+
+def test_run_step_deadline_is_derived_from_the_job_limit() -> None:
+	"""Issue #11628: the step deadline and the job limit cannot drift apart."""
 	text = WORKFLOW.read_text(encoding="utf-8")
-	assert "    timeout-minutes: 180\n" in text
+	job_limit = _validate_job_timeout_minutes(text)
+	assert job_limit == 270
+	assert job_limit <= 360
 	step = _workflow_step_body("Run validation process")
-	assert "        timeout-minutes: 165\n" in step
-	assert "VALIDATION_STEP_DEADLINE_MINUTES: ${{ vars.VALIDATION_STEP_DEADLINE_MINUTES || '150' }}" in step
+	backstop = int(re.search(r"^        timeout-minutes: (\d+)$", step, re.M).group(1))
+	env_job = int(re.search(r"^          VALIDATION_JOB_TIMEOUT_MINUTES: '(\d+)'$", step, re.M).group(1))
+	reserve = int(re.search(r"^          VALIDATION_DEADLINE_JOB_RESERVE_MINUTES: '(\d+)'$", step, re.M).group(1))
+	grace_secs = int(re.search(r'validation_deadline_grace_secs="\$\{VALIDATION_DEADLINE_GRACE_SECS:-(\d+)\}"', step).group(1))
+	deadline_max = env_job - reserve
+	assert env_job == job_limit
+	assert deadline_max >= 30
+	assert deadline_max + reserve <= job_limit
+	assert backstop <= job_limit
+	assert backstop >= deadline_max + -(-grace_secs // 60)
+	# The helper's defaults are the same numbers (§8).
+	process = PROCESS.read_text(encoding="utf-8")
+	assert f'validation_job_timeout_minutes="${{VALIDATION_JOB_TIMEOUT_MINUTES:-{job_limit}}}"' in process
+	assert f'validation_job_reserve_minutes="${{VALIDATION_DEADLINE_JOB_RESERVE_MINUTES:-{reserve}}}"' in process
+	assert f'validation_job_timeout_minutes="${{VALIDATION_JOB_TIMEOUT_MINUTES:-{job_limit}}}"' in step
+	assert f'validation_job_reserve_minutes="${{VALIDATION_DEADLINE_JOB_RESERVE_MINUTES:-{reserve}}}"' in step
+	assert "VALIDATION_STEP_DEADLINE_MINUTES: ${{ vars.VALIDATION_STEP_DEADLINE_MINUTES || '' }}" in step
+	assert "export VALIDATION_STEP_DEADLINE_MINUTES VALIDATION_DEADLINE_EPOCH VALIDATION_STEP_START_EPOCH" in step
 	assert 'timeout --signal=TERM --kill-after="${validation_deadline_grace_secs}" "$((validation_step_deadline_minutes * 60))" bash scripts/validate_process.sh || validate_process_rc=$?' in step
 	assert '> "${RUNTIME_DIR}/validation_deadline_epoch"' in step
 	assert "VALIDATION_DEADLINE outcome=step_timeout rc=${validate_process_rc}" in step
 	# The Claude capacity-wait exit (80) is unchanged.
 	assert 'if [ "${validate_process_rc}" -eq 80 ]; then' in step
 	assert 'echo "CLAUDE_CAPACITY_WAIT=true" >> "${GITHUB_ENV}"' in step
+
+
+def _run_step_resolution(tmp_path: Path, value: str | None) -> subprocess.CompletedProcess:
+	step = _workflow_step_body("Run validation process")
+	body = step.split("        run: |\n", 1)[1]
+	body = "\n".join(line[10:] if line.startswith("          ") else line.strip() for line in body.splitlines())
+	work = tmp_path / "work"
+	(work / "scripts").mkdir(parents=True)
+	(work / "scripts" / "validate_process.sh").write_text(
+		'echo "minutes=${VALIDATION_STEP_DEADLINE_MINUTES} start=${VALIDATION_STEP_START_EPOCH} epoch=${VALIDATION_DEADLINE_EPOCH}"\n',
+		encoding="utf-8",
+	)
+	runtime = tmp_path / "runtime"
+	runtime.mkdir()
+	env = {"PATH": os.environ.get("PATH", ""), "HOME": str(tmp_path), "RUNTIME_DIR": str(runtime),
+		"GITHUB_ENV": str(tmp_path / "github_env"),
+		"VALIDATION_JOB_TIMEOUT_MINUTES": "270", "VALIDATION_DEADLINE_JOB_RESERVE_MINUTES": "35"}
+	if value is not None:
+		env["VALIDATION_STEP_DEADLINE_MINUTES"] = value
+	return subprocess.run(["bash", "-c", body], cwd=work, capture_output=True, text=True, timeout=60, env=env)
+
+
+@pytest.mark.parametrize(("value", "expected", "warned"), [
+	(None, 235, False), ("", 235, False), ("200", 200, False), ("30", 30, False), ("235", 235, False),
+	("236", 235, True), ("abc", 235, True), ("29", 235, True), ("150", 150, False),
+])
+def test_run_step_resolves_the_derived_deadline(tmp_path: Path, value: str | None, expected: int, warned: bool) -> None:
+	if shutil.which("timeout") is None:
+		pytest.skip("timeout unavailable")
+	result = _run_step_resolution(tmp_path, value)
+	assert result.returncode == 0, result.stderr
+	match = re.search(r"^minutes=(\d+) start=(\d+) epoch=(\d+)$", result.stdout, re.M)
+	assert match is not None, result.stdout
+	minutes, start, epoch = (int(group) for group in match.groups())
+	assert minutes == expected
+	assert epoch - start == expected * 60
+	assert (tmp_path / "runtime" / "validation_deadline_epoch").read_text(encoding="utf-8").strip() == str(epoch)
+	warning = "::warning::VALIDATION_STEP_DEADLINE_MINUTES must be an integer from 30 to 235; using 235."
+	assert (warning in result.stdout) is warned
 
 
 def test_enforce_gives_harness_deadline_the_harness_exit_code(tmp_path: Path) -> None:
