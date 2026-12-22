@@ -2487,7 +2487,8 @@ def test_inherited_classifier_keeps_the_log_read_bound(fake_gh) -> None:
 	script = (SCRIPTS / "ci_cancelled_rerun.py").read_text(encoding="utf-8")
 	assert "\nINHERITED_MAX_FAILED_JOBS = 10\n" in script and "\nINHERITED_MAX_LOG_READS = 20\n" in script
 	shell = (SCRIPTS / "review_final_ci_failed.sh").read_text(encoding="utf-8")
-	assert "timeout 160 python3" in shell and "classify-inherited" in shell
+	# 120 s classify-run plus 100 s classify-inherited fit the 5-minute job.
+	assert "timeout 100 python3" in shell and "classify-inherited" in shell
 
 
 def _inherited_marker_comment(head: str = SHA) -> dict:

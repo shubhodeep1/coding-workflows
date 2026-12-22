@@ -58,17 +58,20 @@
 # base with push CI (main, stable, orchestrator/project-*), with
 # FINAL_CI_SWEEP_BASE_SYNC_ENABLED on and FINAL_CI_SWEEP_BASE_SYNC_MAX not 0.
 # Any doubt (unreadable run, job or log; a cancelled job; a failing test the
-# base run does not name; a classifier timeout of 160 s) keeps the hand-back.
+# base run does not name; a classifier timeout of 100 s) keeps the hand-back.
 # Issue #11340: the classifier compares up to 10 failed jobs within 20 log
 # reads (INHERITED_MAX_FAILED_JOBS, INHERITED_MAX_LOG_READS in
-# ci_cancelled_rerun.py). When it answers `own reason=<token> inherited=<k>`,
+# ci_cancelled_rerun.py). The 100 s limit is kept so classify-run (120 s) plus
+# classify-inherited leave room in the job's 5-minute limit for the marker
+# POST and the review dispatch; a slow read times out into the hand-back. When
+# it answers `own reason=<token> inherited=<k>`,
 # the hand-back comment carries one extra line before the unchanged marker,
 #   Tests in this run that are also failing on `<base ref>`: inherited=<k>.
 # and when the count is unknown no line is added (fail open).
 # Switch: FINAL_CI_INHERITED_FAILURE_ENABLED (unset, empty or `true` = on;
 # `false` = off; anything else = off with a warning). Extra API budget, only
 # on a run that reached the hand-back: one base runs listing, two jobs GETs
-# and one log GET per failed job on each side (at most 8).
+# and one log GET per failed job and per matching base job (at most 20).
 
 # Infra failures (docs/plans/final-ci-failure-ci-fix-plan.md Phase 1): before
 # the marker POST, attempt 1 of the run (FINAL_CI_FAILED_RUN_ID,
@@ -389,7 +392,7 @@ review_final_ci_failed_inherited_verdict()
 	[ "$((10#${final_ci_inherited_sweep_max}))" -gt 0 ] || return 0
 	final_ci_inherited_wf="${FINAL_CI_FAILED_CI_WORKFLOW:-ci.yml}"
 	[[ "${final_ci_inherited_wf}" =~ ^[A-Za-z0-9._-]+\.ya?ml$ ]] || return 0
-	final_ci_inherited_out="$(PYTHONDONTWRITEBYTECODE=1 timeout 160 python3 "${REVIEW_FINAL_CI_FAILED_SCRIPT_DIR}/ci_cancelled_rerun.py" classify-inherited \
+	final_ci_inherited_out="$(PYTHONDONTWRITEBYTECODE=1 timeout 100 python3 "${REVIEW_FINAL_CI_FAILED_SCRIPT_DIR}/ci_cancelled_rerun.py" classify-inherited \
 		--repo "${REPOSITORY}" --run-id "${FINAL_CI_FAILED_RUN_ID}" --attempt "${FINAL_CI_FAILED_RUN_ATTEMPT}" \
 		--base "${final_ci_inherited_base}" --workflow "${final_ci_inherited_wf}" 2>/dev/null | tail -n 1)"
 	if [[ "${final_ci_inherited_out}" =~ ^inherited\ (base_run=[1-9][0-9]*\ tests=[1-9][0-9]*)$ ]]; then

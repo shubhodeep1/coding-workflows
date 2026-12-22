@@ -1405,8 +1405,8 @@ def process(prs: list, repo: str, enabled: bool, dry_run: bool, head_filter: str
 # `inherited=0`; `job_green_on_base` and `test_green_on_base` keep comparing
 # the remaining failed jobs that have base matches, within the same bound,
 # and keep the first such token. When the count cannot be made complete (a
-# later doubt rule, an unreadable log or an incomplete test list) the token is
-# printed without the field. Every other `own` token has no field.
+# later doubt rule, an unreadable log or an incomplete test list on either
+# side) the token is printed without the field. Every other `own` token has no field.
 INHERITED_MAX_FAILED_JOBS = 10
 INHERITED_MAX_LOG_READS = 20
 INHERITED_MAX_LOG_BYTES = 64 * 1024 * 1024
@@ -1618,9 +1618,12 @@ def classify_inherited(repo: str, run_id: int, base: str, workflow: str, attempt
 		heal = _heal_lib()
 		if heal is None:
 			return f"own reason={first_own_reason or 'parser_unavailable'}"
-		base_tests_by_job: dict[int, set[str]] = {}
+		base_tests_by_job: dict[int, tuple[set[str], bool]] = {}
 		total = 0
 		inherited_overlap = 0
+		# A base list cut at FAILING_TEST_LIMIT can only undercount the overlap,
+		# so the ` inherited=<k>` field is left out (the verdict stays as is).
+		overlap_complete = True
 		for name, job in failed.items():
 			if not matches[name]:
 				continue
@@ -1631,8 +1634,9 @@ def classify_inherited(repo: str, run_id: int, base: str, workflow: str, attempt
 			for base_job in matches[name]:
 				base_id = int(base_job["id"])
 				if base_id not in base_tests_by_job:
-					base_tests_by_job[base_id] = job_failing_tests(repo, base_id, heal)[0]
-				base_tests |= base_tests_by_job[base_id]
+					base_tests_by_job[base_id] = job_failing_tests(repo, base_id, heal)
+				base_tests |= base_tests_by_job[base_id][0]
+				overlap_complete = overlap_complete and base_tests_by_job[base_id][1]
 			if not tests <= base_tests:
 				first_own_reason = first_own_reason or "test_green_on_base"
 			# A pytest line yields a name and a file::name pair for one test; count it once.
@@ -1642,6 +1646,8 @@ def classify_inherited(repo: str, run_id: int, base: str, workflow: str, attempt
 	except (ValueError, OSError, subprocess.TimeoutExpired):
 		return f"own reason={first_own_reason or 'read_failed'}"
 	if first_own_reason:
+		if not overlap_complete:
+			return f"own reason={first_own_reason}"
 		return f"own reason={first_own_reason} inherited={inherited_overlap}"
 	return f"inherited base_run={base_run} tests={total}"
 

@@ -36676,8 +36676,13 @@ def test_integration_ci_red_records_without_a_repair_when_none_can_run():
 					os.remove(path)
 			out, state, files = _icr_run(tmp, work, state_in, _icr_runs(head), env)
 			assert f"INTEGRATION_CI_RED project=7 head={head} {expect}" in out, f"{case}: {out}"
-			assert f"FLAGS head={head} project=7" in out, case
+			# The stall hold runs only while a repair is in flight for the head.
+			if case == "repair already ran here":
+				assert f"FLAGS head={head} project=7" in out and "hold=active" in out, case
+			else:
+				assert "FLAGS head= project=" in out and "hold=none" in out, case
 			assert state["integration_ci_red_head"] == head, case
+			assert isinstance(state["integration_ci_red_since"], int), case
 			assert f"<!-- ai:integration-ci-red:v1 project=7 head={head} -->" in files["comment"], case
 			assert len(files["alert"].splitlines()) == 1, case
 			if case != "repair helper skipped":
@@ -36685,6 +36690,45 @@ def test_integration_ci_red_records_without_a_repair_when_none_can_run():
 		out, state, files = _icr_run(tmp, work, {"final_merge_pr": 42}, _icr_runs(head), {"INTEGRATION_CI_RED_REPAIR_ENABLED": "false"})
 		assert "INTEGRATION_CI_RED project=7 head=none action=skipped reason=disabled" in out
 		assert "FLAGS head= project=" in out
+
+
+def test_integration_ci_red_retries_a_skipped_repair_without_a_second_comment():
+	with tempfile.TemporaryDirectory() as tmp:
+		work = _itr_fixture(tmp, _ITR_WRAPPER_WITH_INPUT)
+		head = _icr_head(work)
+		# Tick 1: the helper does not dispatch (e.g. a failed `gh workflow run`).
+		out, state, files = _icr_run(tmp, work, {"final_merge_pr": 42}, _icr_runs(head), {"ICR_DISPATCH_BUMPS": "0"})
+		assert "action=skipped reason=repair_not_dispatched run=4951 hold=none" in out, out
+		assert state["integration_ci_red_action"] == "skipped"
+		# Tick 2, same head: the repair is retried and goes out; no new comment or alert.
+		out, state, files = _icr_run(tmp, work, state, _icr_runs(head))
+		assert f"INTEGRATION_CI_RED project=7 head={head} action=repair_dispatched run=4951 hold=active" in out, out
+		assert f"FLAGS head={head} project=7" in out
+		assert state["integration_ci_red_action"] == "repair_dispatched"
+		assert len(files["dispatch"].splitlines()) == 2, files["dispatch"]
+		assert files["comment"].count("ai:integration-ci-red:v1") == 1
+		assert len(files["alert"].splitlines()) == 1
+		# Tick 3: the repair is in flight; nothing is dispatched again.
+		out, state, files = _icr_run(tmp, work, state, _icr_runs(head))
+		assert "action=already_dispatched reason=marker_present run=4951 hold=active" in out, out
+		assert len(files["dispatch"].splitlines()) == 2
+
+
+def test_integration_ci_red_hold_expires():
+	with tempfile.TemporaryDirectory() as tmp:
+		work = _itr_fixture(tmp, _ITR_WRAPPER_WITH_INPUT)
+		head = _icr_head(work)
+		old = {"final_merge_pr": 42, "integration_ci_red_head": head, "integration_ci_red_action": "repair_dispatched",
+			"integration_ci_red_run_id": 4951, "integration_ci_red_since": int(time.time()) - 13 * 3600}
+		out, state, files = _icr_run(tmp, work, old, _icr_runs(head))
+		assert "action=already_dispatched reason=marker_present run=4951 hold=expired" in out, out
+		assert "FLAGS head= project=" in out
+		assert not files["dispatch"] and not files["comment"] and not files["alert"]
+		fresh = {**old, "integration_ci_red_since": int(time.time())}
+		out, state, files = _icr_run(tmp, work, fresh, _icr_runs(head), {"INTEGRATION_CI_RED_HOLD_MAX_HOURS": "0"})
+		assert "hold=expired" in out and "FLAGS head= project=" in out, out
+		out, state, files = _icr_run(tmp, work, fresh, _icr_runs(head))
+		assert "hold=active" in out and f"FLAGS head={head} project=7" in out, out
 
 
 def _icr_stall_prelude() -> str:
@@ -36702,28 +36746,31 @@ def test_integration_ci_red_stall_skip_holds_escalation_on_current_head():
 		+ 'phase_cap_state_for_action() { printf ""; }\n'
 		+ 'queue_backpressure_holds_uncapped_stall_action() { return 1; }\n'
 		+ 'STALL_RECOVERY_SHOULD_INCREMENT=true\n'
-		+ 'rc=0; execute_stall_recovery_action 55 ai:in-progress "$ICR_ACTION" 1 l 90 || rc=$?\n'
+		+ 'rc=0; execute_stall_recovery_action 55 "$ICR_PHASE" "$ICR_ACTION" 1 l 90 || rc=$?\n'
 		+ 'echo "RC=${rc} INC=${STALL_RECOVERY_SHOULD_INCREMENT}"\n'
 	)
 	head = "c" * 40
 
-	def run(action: str, tracking: str = "7", active_head: str = head, active_project: str = "7") -> str:
-		env = {**os.environ, "ICR_ACTION": action, "TRACKING_NUM": tracking,
+	def run(action: str, tracking: str = "7", active_head: str = head, active_project: str = "7", phase: str = "ai:done") -> str:
+		env = {**os.environ, "ICR_ACTION": action, "ICR_PHASE": phase, "TRACKING_NUM": tracking,
 			"INTEGRATION_CI_RED_ACTIVE_HEAD": active_head, "INTEGRATION_CI_RED_ACTIVE_PROJECT": active_project}
 		proc = subprocess.run(["bash", "-c", harness], env=env, capture_output=True, text=True, check=False)
 		assert proc.returncode == 0, proc.stderr
 		return proc.stdout
 
-	for action in ("escalate_human", "close_and_reissue", "retrigger_review"):
-		out = run(action)
-		assert f"STALL_SKIP issue=55 reason=integration_base_red phase=ai:in-progress action={action} head={head}" in out, out
-		assert "RC=1 INC=false" in out and "EXISTING_PATH" not in out, out
-		retrigger_line = "STALL_REVIEW_RETRIGGER_SKIP issue=55 pr=none path=executor reason=integration_base_red detail=none phase=ai:in-progress"
-		assert (retrigger_line in out) == (action == "retrigger_review"), out
+	for phase in ("ai:done", "ai:ready-to-merge", "ai:review-blocked"):
+		for action in ("escalate_human", "close_and_reissue", "retrigger_review"):
+			out = run(action, phase=phase)
+			assert f"STALL_SKIP issue=55 reason=integration_base_red phase={phase} action={action} head={head}" in out, out
+			assert "RC=1 INC=false" in out and "EXISTING_PATH" not in out, out
+			retrigger_line = f"STALL_REVIEW_RETRIGGER_SKIP issue=55 pr=none path=executor reason=integration_base_red detail=none phase={phase}"
+			assert (retrigger_line in out) == (action == "retrigger_review"), out
 	for case, kwargs in (
 		("other project", {"tracking": "8"}),
 		("no red head", {"active_head": "", "active_project": ""}),
 		("action outside the three", {"action": "retrigger_implement"}),
+		("phase without a PR", {"phase": "ai:planning"}),
+		("implementing phase", {"phase": "ai:implementing"}),
 	):
 		out = run(**{"action": "escalate_human", **kwargs})
 		assert "integration_base_red" not in out and "EXISTING_PATH" in out, f"{case}: {out}"
