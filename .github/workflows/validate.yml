@@ -1912,7 +1912,8 @@ jobs:
             # (missing or invalid) falls back to the time now.
             summary_recorded_elapsed="-1"
             summary_status_file="${SUMMARY_RUNTIME_DIR}/validation_status.json"
-            if [ -f "${summary_status_file}" ] && [ ! -L "${summary_status_file}" ]; then
+            if [ -f "${summary_status_file}" ] && [ ! -L "${summary_status_file}" ] \
+              && [ "$(stat -c%s "${summary_status_file}" 2>/dev/null || echo 999999999)" -le 1048576 ]; then
               summary_recorded_value="$(jq -r 'if (.durations.elapsed_secs | type) == "number" then (.durations.elapsed_secs | floor) else empty end' "${summary_status_file}" 2>/dev/null || true)"
               [[ "${summary_recorded_value}" =~ ^[0-9]{1,12}$ ]] && summary_recorded_elapsed="${summary_recorded_value}"
             fi

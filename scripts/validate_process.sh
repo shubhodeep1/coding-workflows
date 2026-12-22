@@ -5491,7 +5491,11 @@ while kill -0 "${VALIDATION_PID}" 2>/dev/null; do
     phase3_new_checks="$(printf '%s\n' "${phase3_new_lines}" | grep -a '# repo-check start:' || true)"
     # At most 200 marker lines get duration records per tick, so test output
     # that prints the marker cannot hold up the idle watchdog and total cap.
-    phase3_new_lines="$(printf '%s\n' "${phase3_new_lines}" | tail -n 200)"
+    # A cut window starts at its first `start:` line, so a kept `duration:`
+    # line whose `start:` was cut never closes an unrelated open check.
+    if [ "$(printf '%s\n' "${phase3_new_lines}" | wc -l)" -gt 200 ]; then
+      phase3_new_lines="$(printf '%s\n' "${phase3_new_lines}" | tail -n 200 | sed -n '/# repo-check start:/,$p')"
+    fi
     PHASE3_REPO_CHECK_SCAN_OFFSET=$((PHASE3_REPO_CHECK_SCAN_OFFSET + phase3_scan_len))
     validation_durations_repo_check_lines "${phase3_new_lines}" || true
     if [ -n "${phase3_new_checks}" ]; then
@@ -5547,7 +5551,11 @@ set -e
 # close a repo check still open as observed.
 if [ -f "${VALIDATION_LOG_FILE}" ]; then
   phase3_final_lines="$(tail -c +"$((PHASE3_REPO_CHECK_SCAN_OFFSET + 1))" "${VALIDATION_LOG_FILE}" 2>/dev/null \
-    | grep -a -E '# repo-check (start:|duration: )' | tail -n 200 || true)"
+    | grep -a -E '# repo-check (start:|duration: )' || true)"
+  # Same 200-line cap as the watch loop, cut at a `start:` line.
+  if [ "$(printf '%s\n' "${phase3_final_lines}" | wc -l)" -gt 200 ]; then
+    phase3_final_lines="$(printf '%s\n' "${phase3_final_lines}" | tail -n 200 | sed -n '/# repo-check start:/,$p')"
+  fi
   validation_durations_repo_check_lines "${phase3_final_lines}" || true
 fi
 validation_durations_close_repo_check observed || true

@@ -292,6 +292,8 @@ def test_phase3_wiring() -> None:
 	assert "grep -a -E '# repo-check (start:|duration: )'" in loop
 	assert 'validation_durations_repo_check_lines "${phase3_new_lines}" || true' in loop
 	assert "  validation_deadline_usage_check || true\n" in loop
+	# A cut window starts at a `start:` line at both sites.
+	assert phase3.count("tail -n 200 | sed -n '/# repo-check start:/,$p'") == 2
 	after_wait = phase3.split('wait "${VALIDATION_PID}" 2>/dev/null', 1)[1]
 	assert after_wait.index('validation_durations_repo_check_lines "${phase3_final_lines}"') < after_wait.index("validation_durations_close_repo_check observed || true")
 
