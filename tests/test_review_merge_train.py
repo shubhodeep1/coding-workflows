@@ -3843,6 +3843,21 @@ def test_merge_train_release_step_forwards_infra_rerun_hold_switches() -> None:
 		if "for helper in ci_cancelled_rerun.py; do" in str(step.get("run", ""))]
 	assert len(staging) == 1
 	assert 'install -m 0755 "${src}" "scripts/${helper}"' in staging[0]["run"]
+	# The other release-tick site (cancel_on_pr_close.yml) stages the same
+	# classifier and forwards the same switches, so a close or hourly tick
+	# does not revoke a holder the poll would keep.
+	close = yaml.safe_load((workflows / "cancel_on_pr_close.yml").read_text(encoding="utf-8"))
+	close_steps = [step for job in close["jobs"].values() for step in job.get("steps", [])
+		if step.get("name") == "Release merge-queued PRs (merge train)"]
+	assert len(close_steps) == 1
+	for key in ("MERGE_LEASE_INFRA_RERUN_HOLD_ENABLED", "FINAL_CI_FAILED_INFRA_RERUN_ENABLED", "CI_CANCELLED_AUTO_RERUN_ENABLED",
+			"CI_ACTION_RESOLUTION_RERUN_ENABLED", "CI_CHECKOUT_FETCH_RERUN_ENABLED", "CI_ABANDONED_JOB_RERUN_ENABLED",
+			"CI_BUDGET_TIMEOUT_RERUN_ENABLED"):
+		assert env[key] == f"${{{{ vars.{key} || 'true' }}}}", key
+		assert close_steps[0]["env"][key] == env[key], key
+	close_staging = [step for job in close["jobs"].values() for step in job.get("steps", [])
+		if "for helper in ci_cancelled_rerun.py; do" in str(step.get("run", ""))]
+	assert len(close_staging) == 1
 	# The switch carries its default in the library (section 8): unset = on.
 	lib = (REPO_ROOT / "scripts" / "pr_checks_lib.sh").read_text(encoding="utf-8")
 	assert '"${MERGE_LEASE_INFRA_RERUN_HOLD_ENABLED:-true}"' in lib

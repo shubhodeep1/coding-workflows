@@ -402,9 +402,10 @@ jobs:
           # with the same values as review_autofix_sweep.yml ("Re-run cancelled
           # CI failed jobs once") and ci.yml (final-ci-failed), so the lease
           # holds a holder only where the sweep re-runs. Its own switch,
-          # MERGE_LEASE_INFRA_RERUN_HOLD_ENABLED, defaults to true in the
-          # library; forwarding it as a repository variable waits on its
-          # classification in tests/test_merge_lease_env_contract.py.
+          # MERGE_LEASE_INFRA_RERUN_HOLD_ENABLED (default true, also in the
+          # library; false = revoke as before), is an OPTIONAL_KEYS entry in
+          # tests/test_merge_lease_env_contract.py.
+          MERGE_LEASE_INFRA_RERUN_HOLD_ENABLED: ${{ vars.MERGE_LEASE_INFRA_RERUN_HOLD_ENABLED || 'true' }}
           FINAL_CI_FAILED_INFRA_RERUN_ENABLED: ${{ vars.FINAL_CI_FAILED_INFRA_RERUN_ENABLED || 'true' }}
           CI_CANCELLED_AUTO_RERUN_ENABLED: ${{ vars.CI_CANCELLED_AUTO_RERUN_ENABLED || 'true' }}
           CI_ACTION_RESOLUTION_RERUN_ENABLED: ${{ vars.CI_ACTION_RESOLUTION_RERUN_ENABLED || 'true' }}

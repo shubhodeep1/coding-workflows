@@ -5144,6 +5144,30 @@ def test_infra_rerun_hold_needs_a_failed_full_run() -> None:
 	assert calls == []
 
 
+def test_infra_rerun_hold_reads_the_newest_full_run_past_an_earlier_success() -> None:
+	# The shared decision answers `exists success` for an older green
+	# [sync-quick] run; the hold still reads the newest full run (the one the
+	# sweep re-runs) and keeps the holder on its infra verdict.
+	st = _ir_state()
+	st["runs"][_sha(4)].insert(0, {"id": _IR_RUN - 1, "name": "CI", "display_title": "CI [pr:4] [sync-quick]",
+		"status": "completed", "conclusion": "success", "event": "workflow_dispatch",
+		"path": ".github/workflows/ci.yml@refs/heads/ai/issue-4", "head_sha": _sha(4), "run_attempt": 1,
+		"created_at": _iso(7200), "updated_at": _iso(6600)})
+	h, out, calls = _ir_tick(st)
+	_ir_assert_held(h, out)
+	assert f"MERGE_LEASE_INFRA_RERUN_HOLD pr=4 head={_sha(4)} run={_IR_RUN} outcome=hold reason=shutdown" in out, out
+	assert len(calls) == 1, calls
+	# A green newest full run is never held.
+	st = _ir_state()
+	st["runs"][_sha(4)].append({"id": _IR_RUN + 1, "name": "CI", "display_title": "CI [pr:4]",
+		"status": "completed", "conclusion": "success", "event": "workflow_dispatch",
+		"path": ".github/workflows/ci.yml@refs/heads/ai/issue-4", "head_sha": _sha(4), "run_attempt": 1,
+		"created_at": _iso(300), "updated_at": _iso(60)})
+	h, out, calls = _ir_tick(st)
+	assert "reason=final_ci_infra_rerun" not in out, out
+	assert calls == [], calls
+
+
 def test_infra_failure_waiter_is_still_skipped_as_final_ci_failed() -> None:
 	support, log = _ir_support()
 	h = _Harness(_ir_state(holder=False))

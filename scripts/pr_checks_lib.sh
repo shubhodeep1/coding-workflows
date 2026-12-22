@@ -7404,7 +7404,11 @@ _merge_lease_final_ci_job_failed()
 #      FINAL_CI_FAILED_INFRA_RERUN_ENABLED is ''/true and
 #      CI_CANCELLED_AUTO_RERUN_ENABLED is unset or `true`.
 #   3. PR_FINAL_CI_JQ_DECISION_DEF over <runs listing json> answers
-#      `exists failure` (no run in flight, none succeeded, a full run failed).
+#      `exists failure` or `exists success` (no run in flight). The shared
+#      decision ranks any success first, also an older or `[sync-quick]` /
+#      `[delta]` one, while the sweep re-runs the newest run; so `exists
+#      success` goes on to step 4, which reads the newest full run itself
+#      (a green one skips as newest_not_failed).
 #   4. The newest full run of <workflow file> on <head> (by created_at, id)
 #      concluded `failure` at run_attempt 1 and no run of that workflow on the
 #      head is at run_attempt > 1 (one re-run per head, like the sweep's
@@ -7428,7 +7432,8 @@ _merge_lease_final_ci_job_failed()
 # API budget (§14): no call for steps 1-6 (the listing is the one
 # _pr_head_ci_runs_pending already read); the classifier reads one jobs page
 # plus at most 10 annotation GETs (one issues GET and two contents GETs more
-# on the budget-timeout path). Audit: _merge_lease_final_ci_job_failed reads
+# on the budget-timeout path), once per held holder per tick while the hold
+# lasts (until attempt 2 starts or rerun_window_passed). Audit: _merge_lease_final_ci_job_failed reads
 # only a running run's latest jobs, and _pr_final_ci_delta_foreign_rerun only
 # `[delta]` runs; neither answers the infra question.
 _merge_lease_final_ci_infra_rerun_hold()
@@ -7457,7 +7462,10 @@ _merge_lease_final_ci_infra_rerun_hold()
 	[[ "${irh_pr}" =~ ^[1-9][0-9]*$ ]] && [[ "${irh_head}" =~ ^[0-9a-f]{40}$ ]] || return 1
 	[[ "${irh_wf}" =~ ^[A-Za-z0-9._-]+\.ya?ml$ ]] || return 1
 	irh_decision="$(printf '%s' "${irh_runs_json}" | jq -r --arg path ".github/workflows/${irh_wf}" --arg sha "${irh_head}" "${PR_FINAL_CI_JQ_DECISION_DEF}"' _pr_final_ci_decision' 2>/dev/null | tail -n1)"
-	[ "${irh_decision}" = "exists failure" ] || return 1
+	case "${irh_decision}" in
+		"exists failure"|"exists success") ;;
+		*) return 1 ;;
+	esac
 	# The newest full run of the head, from the listing (no API call).
 	irh_run="$(printf '%s' "${irh_runs_json}" | jq -r --arg path ".github/workflows/${irh_wf}" --arg sha "${irh_head}" '
 		[.workflow_runs[]? | select(type == "object")
