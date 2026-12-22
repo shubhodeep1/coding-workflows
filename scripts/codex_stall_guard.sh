@@ -481,8 +481,16 @@ def _forward_signal(signum: int, _frame) -> None:
 	# a fixed `timeout --kill-after=30s`, equal to the default grace, and
 	# timeout's own SIGKILL of the guard must not win that race, or a
 	# TERM-ignoring child (its own session) outlives the attempt.
+	# That ordering holds only while CODEX_STALL_KILL_GRACE_SECONDS <= 35:
+	# the guard cannot see its caller's --kill-after, so above 35 a fixed
+	# 30 s caller kills the guard first. A notice names that limit.
 	# codex_thread_reuse.sh's --kill-after (grace + 15 s) stays longer.
 	if kill_timer is None or not kill_timer.is_alive():
+		if STALL_KILL_GRACE_SECS > 35:
+			_emit_wrapper_stderr(
+				f"::notice::codex_stall_guard forwarded-signal SIGKILL fallback waits {STALL_KILL_GRACE_SECS - 5}s;"
+				f" a caller with a fixed timeout --kill-after=30s kills the guard first when CODEX_STALL_KILL_GRACE_SECONDS > 35\n"
+			)
 		kill_timer = threading.Timer(float(max(1, STALL_KILL_GRACE_SECS - 5)), _kill_child_group_if_running)
 		kill_timer.daemon = True
 		kill_timer.start()

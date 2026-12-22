@@ -504,9 +504,10 @@ codex_thread_reuse_session_root()
 # guard's forwarded-signal grace (CODEX_STALL_KILL_GRACE_SECONDS), so the
 # guard can wait for codex_isolated_exec.sh's workspace write-back before
 # anything is SIGKILLed. Prints grace + 15. A value that is not a positive
-# integer falls back to 30, the same rule as codex_stall_guard.sh. More than
-# 5 digits also falls back, so `-le` and the sum cannot overflow into an
-# invalid `--kill-after`.
+# integer falls back to 30, as in codex_stall_guard.sh. This helper is
+# stricter than the guard: more than 5 digits (a grace of 100000 s or more,
+# which the guard accepts) also falls back, so `-le` and the sum cannot
+# overflow into an invalid `--kill-after`.
 codex_thread_reuse_kill_after_secs()
 {
 	local grace="${CODEX_STALL_KILL_GRACE_SECONDS:-30}"
