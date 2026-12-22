@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/review_autofix.yml:3483-3494 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The \"Review sandbox prepare-failure evidence\" group is printed whenever `sbx_diag_lines` is non-empty, without checking `sbx_diag_sandbox`. The filter also matches unrelated `::error::`/`::warning::` and `AI_ENGINE_FALLBACK` lines.\n  WHY: A non-sandbox reviewers failure gets a sandbox-titled group. This contradicts changelog.d/11688-review-sandbox-prepare-diagnostics.md and can send operators to the wrong cause. Every reviewer rated it NIT, which maps to low, so there is no severity disagreement.\n- .github/workflows/review_autofix.yml:3481-3486 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: `sbx_diag_cause` is tested only against the shown `tail -n 20` window, while `sbx_diag_sandbox` is detected over the full file. A cause line pushed out of the window leaves `sbx_diag_cause` at 0, so the hint \"no line names its cause\" is printed.\n  WHY: This is a narrow edge case that gives a misleading hint. Reviewers rated it NIT with confidence 3-4. anthropic_claude-opus-5_5 checked it and judged it unreachable in practice, so it did not report it.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- .github/workflows/review_autofix.yml:step \"Show review sandbox prepare-failure evidence (failure only)\" | severity=low | confidence=3\n  PROBLEM: The group title does not check `sbx_diag_sandbox`. The filter matches generic `::warning::` and `AI_ENGINE_FALLBACK` lines.\n  WHY: A non-sandbox reviewers failure shows sandbox attribution. No test covers this case, and `test_per_file_line_cap` expects the sandbox-titled window.\n- HARDENING: `sbx_diag_docker_re` has a case-sensitive `no space left on device`. Suggested fix: `[Nn]o space left on device` (1 line). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- .github/workflows/review_autofix.yml:3483-3494 | severity=low | confidence=4\n  PROBLEM: The group title prints whenever `sbx_diag_lines` is non-empty. The filter matches unrelated lines, and `sbx_diag_sandbox` gates only the hint.\n  WHY: A non-sandbox failure shows a sandbox-titled group, which affects log wording only.\n- .github/workflows/review_autofix.yml:~3484 | severity=low | confidence=3\n  PROBLEM: A cause line outside the last 20 filter matches is not printed, and `sbx_diag_cause` stays 0. The \"no line names its cause\" hint is then printed.\n  WHY: The hint is misleading only when more than 20 matches follow the cause line in one file, which is unlikely in the real failure.\n- HARDENING: `sbx_diag_docker_re` (about line 3476) has a case-sensitive `no space left on device`. Suggested fix: `[Nn]o space left on device` (1 line). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/review_autofix.yml:3483,3489-3494 | severity=low | confidence=4\n  PROBLEM: Any collected log lines are labelled \"Review sandbox prepare-failure evidence\" even with no sandbox failure. The group is emitted on `sbx_diag_lines` alone, not `sbx_diag_sandbox`.\n  WHY: An unrelated warning produces a sandbox-titled group. This contradicts the changelog and can mislead operators.\n- .github/workflows/review_autofix.yml:3483,3486 | severity=low | confidence=4\n  PROBLEM: `sbx_diag_cause` is set from the displayed `tail -n 20` matches only, while `sbx_diag_sandbox` is detected from the full log.\n  WHY: A cause line followed by more than 20 matches is omitted, and the step reports that no line names the cause even though one exists.\n- HARDENING: Line 3476. The Docker disk-error match is case-sensitive. Suggested fix: `[Nn]o space left on device` (1 line). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/review_autofix.yml:3483,3489-3490 | severity=low | confidence=4\n  PROBLEM: The sandbox-titled group prints whenever `sbx_diag_lines` is non-empty. The filter matches unrelated `::error::`/`::warning::` lines and `AI_ENGINE_FALLBACK` lines, including successful-fallback lines.\n  WHY: A non-sandbox reviewers failure leads the operator to diagnose Docker. This contradicts changelog.d/11688-review-sandbox-prepare-diagnostics.md line 5, and no test covers the case.\n- .github/workflows/review_autofix.yml:3481,3486,3500-3501 | severity=low | confidence=3\n  PROBLEM: `sbx_diag_sandbox` uses a full-file grep, but `sbx_diag_cause` uses only the last-20 window. The hint at line 3501 can print even though a cause line exists in the log.\n  WHY: The case is narrow, and the hint points to the full logs artifact, which limits the damage.\n- HARDENING: Line 3476 (`sbx_diag_docker_re`). `no space left on device` is case-sensitive. Suggested fix: `[Nn]o space left on device` (1 line). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "23dcc5c4f2561288eced5ec122e590bf5f75fa7d2fa2447833cf60cee957ab0b",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11692,
+    "run_id": "50974580563",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50974580563",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261222051633_574da0b511",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11692,
+    "run_id": "50974580563"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-22T05:16:33Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
