@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/auto_release_stable.sh:77-79 | severity=low | confidence=4\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash, anthropic_claude-sonnet-5_5]\n  PROBLEM: The header comment (and the same sentence in agents.d/wfopt-2026-12-21-auto-release-pending-fixes.md:2) says a marker that differs in \"position\" is still released as Fixed by the assembler. The assembler only matches the marker on the first non-blank line, so a marker later in the body falls under the default category Added.\n  WHY: This is a documentation overclaim with no runtime effect. All reviewers rated it NIT, and anthropic_claude-opus-5_5 considered it a wording nit and dropped it. The sonnet reviewer filed it as a task gap, with confidence 3.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"From those files, it collects issue numbers from a leading numeric filename prefix (`^[0-9]+-`).\"\n  expected_change_site: scripts/auto_release_stable.sh, auto_release_pending_fixes_report() (the `^([0-9]{1,12})-` match, line ~857)\n  confidence=[4]\n  flagged_by: [anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: The prefix is capped at `[0-9]{1,12}`, so a fixed fragment with a 13-or-more-digit prefix is counted but its ref is omitted. This differs from the unbounded `^[0-9]+-` in the issue. The bound is defensible because it keeps the `$((10#...))` arithmetic in range, and real issue numbers are far shorter. All reviewers rated it NIT. anthropic_claude-opus-5_5 declined to raise it.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- TASK_GAP: Requirement: The header comment and the agents.d fragment say a marker that differs in case, spacing or position \"is released as Fixed by `scripts/assemble_changelog.py`\" even though the helper does not count it.\n  Expected change site: scripts/auto_release_stable.sh header lines 77-79, and agents.d/wfopt-2026-12-21-auto-release-pending-fixes.md line 2.\n  Evidence of absence: The assembler matches the marker only on the first non-blank line. \"Position\" is therefore true only for leading blank lines, and the text overstates it. This is a wording imprecision only, with no runtime effect.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 3\n- TASK_GAP: Requirement: \"collects issue numbers from a leading numeric filename prefix (`^[0-9]+-`)\".\n  Expected change site: scripts/auto_release_stable.sh, auto_release_pending_fixes_report, the `^([0-9]{1,12})-` match.\n  Evidence of absence: The pattern is capped at 12 digits. A prefix of 13 or more digits is counted but adds no ref. The cap is defensible, and no change is needed.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 2\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/auto_release_stable.sh:77-78 (also scripts/assemble_changelog.py:179-184) | severity=low | confidence=4\n  PROBLEM: The comment says markers that differ in position are still released as Fixed. The assembler recognizes the marker only as the first non-blank line, so a marker after entry text leaves the category as Added.\n  WHY: Readers may take a fragment with a marker later in its body to be a Fixed entry, but the assembler categorizes it as Added.\n- TASK_GAP: Requirement: \"From those files, it collects issue numbers from a leading numeric filename prefix (`^[0-9]+-`).\"\n  Expected change site: scripts/auto_release_stable.sh, auto_release_pending_fixes_report()\n  Evidence of absence: Line 857 restricts the prefix to `[0-9]{1,12}`. A fixed fragment with a 13-or-more-digit prefix is counted but its ref is omitted, although it matches the required pattern.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/auto_release_stable.sh:77-79 (also agents.d/wfopt-2026-12-21-auto-release-pending-fixes.md:2) | severity=low | confidence=4\n  PROBLEM: The \"position\" clause overclaims assembler behavior. parse_fragment (scripts/assemble_changelog.py lines 174-185) tests only the first non-blank line, so a marker later in the body folds under the default category Added, not Fixed. The case and spacing clauses are accurate.\n  WHY: There is no runtime failure. The documented rationale is false for the mid-body case, so the registry misleads an operator.\n- TASK_GAP: Requirement: \"From those files, it collects issue numbers from a leading numeric filename prefix (`^[0-9]+-`).\"\n  Expected change site: scripts/auto_release_stable.sh, auto_release_pending_fixes_report() (the `arpf_base` regex, line ~857)\n  Evidence of absence: The prefix is restricted to `^([0-9]{1,12})-`, so a 13-or-more-digit prefix is counted but its ref is omitted. The bound is defensible, but it is not the regex the issue specifies, and no test pins the 13-digit behavior.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 3\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "5150f2d076c60cf3bf107e52ece9098bb5033e4217d430baabbfae33237aa065",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11689,
+    "run_id": "50966423566",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50966423566",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261222040844_2b5dc0f143",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11689,
+    "run_id": "50966423566"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-22T04:08:44Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
