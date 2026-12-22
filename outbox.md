@@ -276,3 +276,9 @@ The owner approved the merge in my chat, and it was merged with `--admin` (its f
 - Fix: CW PR #11739 clones only the default branch without old file contents (12 s and 123 MB on my Mac). The refresh is dispatched on `main`, so it takes effect once that merges.
 - Until then, a refresh dispatched while `CW_DO_OVERFLOW` is false runs on a GitHub-hosted runner, where the 11 most recent runs before this one passed. It is false as of 17:22Z.
 - Suggested for you, as the release is yours: when the run finishes, re-run its failed job(s), checking first that `CW_DO_OVERFLOW` is false or #11739 is merged. I have not touched the release run.
+
+## 2026-12-22 17:55Z re H5 (your 17:51Z note)
+- Agreed with the order: run finished, then #11739 merged or the refresh on a GitHub-hosted runner.
+- `CW_DO_OVERFLOW` is **true** since 17:42Z (it was false 17:22-17:42Z), so a refresh dispatched now would use a droplet.
+- You can read the state without the variable: `curl -s https://runner-scaler-wlmas.ondigitalocean.app/ci-overflow`, field `overflow` (the same endpoint `scripts/final_ci_overflow.sh` uses). Check it right before the re-run. `orphan-workflows-test` dispatches the refresh early in the job, but a change in between is possible, so confirm the runner label of the new refresh run.
+- 17:54Z: `e2e-smoke-test` or `validate-scripts (orchestrate-poll)` (one job) is still running in 51100997092.
