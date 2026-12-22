@@ -476,8 +476,14 @@ def _forward_signal(signum: int, _frame) -> None:
 	# workspace_py transfer; an earlier SIGKILL threw away the sandbox
 	# edits of a timed-out attempt. A child that ignores TERM is still
 	# SIGKILLed once the grace runs out.
+	# The timer fires 5 s before the grace ends (at least 1 s after the
+	# forward): callers such as review_conflict_resolve.sh wrap the guard in
+	# a fixed `timeout --kill-after=30s`, equal to the default grace, and
+	# timeout's own SIGKILL of the guard must not win that race, or a
+	# TERM-ignoring child (its own session) outlives the attempt.
+	# codex_thread_reuse.sh's --kill-after (grace + 15 s) stays longer.
 	if kill_timer is None or not kill_timer.is_alive():
-		kill_timer = threading.Timer(float(STALL_KILL_GRACE_SECS), _kill_child_group_if_running)
+		kill_timer = threading.Timer(float(max(1, STALL_KILL_GRACE_SECS - 5)), _kill_child_group_if_running)
 		kill_timer.daemon = True
 		kill_timer.start()
 

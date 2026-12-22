@@ -764,7 +764,8 @@ def test_review_run_reviewers_passes_slot_label_to_both_wrappers() -> None:
 
 # Issue #11726: a forwarded SIGTERM waits CODEX_STALL_KILL_GRACE_SECONDS for
 # the child (codex_isolated_exec.sh's workspace write-back) before the SIGKILL
-# fallback, instead of 0.5 s.
+# fallback, instead of 0.5 s. The timer fires 5 s before the grace ends
+# (at least 1 s), so the write-back tests use a grace of 10 s.
 THREAD_REUSE_SCRIPT = REPO_ROOT / "scripts" / "codex_thread_reuse.sh"
 TRAPPED_CLAUDE_WRAPPER = """bash -c 'trap ":" INT TERM; source "$1"; shift; claude_run "$@"'"""
 # The child waits for TERM, then needs 2 s to "write back" before it exits.
@@ -817,7 +818,7 @@ def test_codex_stall_guard_forwarded_term_lets_trapping_child_finish_write_back(
 		result = subprocess.run(
 			["timeout", "--signal=TERM", "--kill-after=20s", "2s"]
 			+ _forward_grace_guard_cmd(tmp, "guard_forward_grace_test", WRITE_BACK_CHILD_BODY, marker),
-			env=_forward_grace_env(tmp, "5"),
+			env=_forward_grace_env(tmp, "10"),
 			capture_output=True,
 			text=True,
 			timeout=30,
@@ -875,7 +876,7 @@ def test_thread_reuse_claude_wrapper_waits_for_write_back_before_timeout_returns
 		result = subprocess.run(
 			["timeout", "--signal=TERM", "--kill-after=20s", "2s", "bash", "-c", 'trap ":" INT TERM; "$@"', "_"]
 			+ _forward_grace_guard_cmd(tmp, "guard_wrapper_grace_test", WRITE_BACK_CHILD_BODY, marker),
-			env=_forward_grace_env(tmp, "5"),
+			env=_forward_grace_env(tmp, "10"),
 			capture_output=True,
 			text=True,
 			timeout=30,
@@ -887,7 +888,7 @@ def test_thread_reuse_claude_wrapper_waits_for_write_back_before_timeout_returns
 
 
 def test_thread_reuse_kill_after_secs_tracks_stall_kill_grace() -> None:
-	cases = [(None, "45"), ("10", "25"), ("abc", "45"), ("1.5", "45"), ("0", "45")]
+	cases = [(None, "45"), ("10", "25"), ("abc", "45"), ("1.5", "45"), ("0", "45"), ("123456", "45"), ("99999999999999999999", "45")]
 	for grace, expected in cases:
 		env = os.environ.copy()
 		env["PYTHONDONTWRITEBYTECODE"] = "1"
