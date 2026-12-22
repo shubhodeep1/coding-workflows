@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\n\nRATIONALE:\nQ1: The \"Unit tests\" step in `.github/workflows/test-and-mark-stable.yml` (lines 2138\u20132238) is a hand-picked list of about 97 command lines. Most run a script-style file as `python3 tests/X.py`, and a few use `python3 -m pytest -q ...` with one or more files. Splitting by command line with `NR % total == index` changes only which leg runs each command, so the tests covered and how each one runs stay exactly the same (\u00a72 rule 1: keep existing behaviour). Option B could change results, because collecting the script-style files under pytest skips setup in their `__main__` block and may miss checks. Option C cannot meet the issue's targets of about 6 legs, at most 25 minutes per leg and a ~45-minute timeout.\n\nOption A brings these binding details for the planner:\n- **Split unit:** one entry is one full command line, run unchanged. A multi-file pytest line, such as line 2211 or line 2238, stays a single entry and is not split into its files.\n- **Where the list lives:** the entries move into one list the new leg script reads, `scripts/release_gate_validate_scripts_leg.sh` or a data list next to it. The new test parses that same list. It checks that every entry lands in exactly one leg for the chosen total and that no leg is empty.\n- **Empty leg:** a leg with no entries fails with \"shard has no tests\", the same way CI does.\n- **Steps that are not split:** \"Claude asset tests (CLAUDE.md, .claude hooks, scripts, commands)\", \"Prompt files integrity\" and \"Script-workflow cross-reference\" keep their names and commands. They run in exactly one unit-tests leg (index 0), so each still runs once per gate.\n- **Unit-tests leg count:** about 6, as the issue says. If one heavy entry pushes a leg past 25 minutes on run 50933949825's timings, the planner may raise the count to 7 or 8. The `max-parallel` and timeout values then follow from the new count, and the split stays `NR % total == index`.\n\nSETUP REQUIRED: none.",
+  "fingerprint": "4a82705e9139b369933fcf808dcbe7042ab40c41034888ae5d5f4fd6e581672b",
+  "lineage": {
+    "issue_number": 11674,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "50950913260",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50950913260",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11674"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261222021342_6887e6f914",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11674,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "50950913260"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #11674",
+  "timestamps": {
+    "created_at": "2026-12-22T02:13:42Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
