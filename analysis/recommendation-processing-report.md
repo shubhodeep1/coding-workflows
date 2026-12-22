@@ -2,7 +2,7 @@
 
 Grounding note: this report folds the prior recommendation triage into one final artifact. "Actioned" is based on current repository state on this ref, not on historical intent or external GitHub issue state.
 
-## Processed source docs (144)
+## Processed source docs (145)
 The filenames below are retained for provenance. The source docs listed below are no longer present under `analysis/` on this ref because their triage now lives here.
 
 - `analysis/workflow-optimization-2026-04-21.md`
@@ -149,6 +149,7 @@ The filenames below are retained for provenance. The source docs listed below ar
 - `analysis/issue-pr-audit-2026-12-04.md`
 - `analysis/workflow-optimization-2026-12-11.md`
 - `analysis/issue-pr-audit-2026-12-12.md`
+- `analysis/workflow-optimization-2026-12-14.md`
 
 ## Downstream local issue ID recheck (repo-state only)
 | Local ID | Recommendation | Files checked | Result | Current repo evidence |
@@ -2422,3 +2423,21 @@ Source commit: `8cb5fc92f4695aeb5ab7bd5e5d7efdf218835c80`
 | Blocked items | rejected | No per-item change. Covered by AUD-001/003/004/006, by the plans in open report PRs #10921 / #10998, by the project #10453 tracker exemption, or metadata-only private items. |
 | Observations (runner saturation, private red PRs, #11018 rollup, #11115 duplicate target, #10809 pre-push failure, #11057 acceptance-test trim) | rejected | The doc proposes no in-repo change, the item is tracked elsewhere, or it is a person's check. |
 | Checkout-gap note (`scripts/orchestrate_poll_process.sh` missing from the audit checkout) | rejected | An environment note, not a recommendation. |
+
+### `analysis/workflow-optimization-2026-12-14.md`
+Source doc: `analysis/workflow-optimization-2026-12-14.md`
+Processed: 2026-12-22
+Source commit: `07138a82318b30a4ecf986d03dbfcf3f36eda25f`
+
+| Recommendation | Verdict | Evidence / reason |
+|---|---|---|
+| R1 (zero-second failures last in log selection) | applied | Zero-second failures are ordered last in run selection in `scripts/collect_workflow_logs.py` (`_failure_log_rank`). Changelog `changelog.d/wfopt-2026-12-14-zero-second-failures-last.md`. Merged as PR 11406 (issue 11325). |
+| R2 (`engine_attempts` from `CLAUDE_POOL` run / `REVIEWER_ATTEMPT_RESULT`) | applied | `engine_attempts` in `scripts/collect_workflow_logs.py`, passed through by `scripts/analyze_workflow_logs.py`. Changelog `changelog.d/wfopt-2026-12-14-engine-attempts.md`. Merged as PR 11479 (issue 11435). |
+| R3 (fallback reasons in `RUN_COST_TELEMETRY_FIELDS` and the aggregate) | applied | `semble_fallback_reasons` / `serena_fallback_reasons` in `RUN_COST_TELEMETRY_FIELDS` and in the aggregate field list in `scripts/cost_audit.py`. Changelog `changelog.d/wfopt-2026-12-14-fallback-reasons-run-rows.md`. Merged as PR 11486 (issue 11485). |
+| R4 (`IMPLEMENT_COMMIT_RESULT` line plus collector `implement_commit`) | applied | In two parts. First, the `IMPLEMENT_COMMIT_RESULT` line in `scripts/implement_commit_changes.sh`: changelog `changelog.d/wfopt-2026-12-14-implement-commit-result.md`, fragment `agents.d/wfopt-2026-12-14-implement-commit-result.md`, merged as PR 11407 (issue 11327). Second, `runs[].implement_commit` in `scripts/collect_workflow_logs.py`, passed through by `scripts/analyze_workflow_logs.py`: changelog `changelog.d/wfopt-2026-12-14-implement-commit-collector.md`, merged as PR 11624 (issue 11623). |
+| R5 (step/job duration in `failure_point`) | applied | Failing step/job duration (`step_duration_seconds` / `job_duration_seconds`) in `failure_point` in `scripts/collect_workflow_logs.py`. Changelog `changelog.d/wfopt-2026-12-14-failure-step-duration.md`. Merged as PR 11564 (issue 11540). |
+| M1 (`fail_open_ops` / `fail_open_stderr_categories` / `push_retry_reasons`) | applied | The three fail-open breakdown maps in `scripts/collect_workflow_logs.py`. Changelog `changelog.d/wfopt-2026-12-14-memory-failopen-ops.md`. Merged as PR 11619 (issue 11576). |
+| G1 (sweep step ids) | applied | Stable step `id:`s (`sweep_*`) on the run steps of `.github/workflows/review_autofix_sweep.yml`. Changelog `changelog.d/wfopt-2026-12-14-sweep-step-ids.md`. Merged as PR 11409 (issue 11326). |
+| Speed, Cost, Prompt Cache, Orchestrator Health, Pipeline Flow, Per-Repo, BREAK_GLASS / MCP notes | rejected | The doc proposes no separate change. |
+| Doc-dropped "already fixed" (orchestrate-poll tests already a parallel job; CI fan-out capped by `max-parallel`; `resolver_terminal` / `ai_memory` analysis passthrough, PR 11169; implement post-Codex Semble gate, `semble_should_query`) | already-implemented | Already on the ref, per the doc's own notes. |
+| Doc-dropped "previously decided" (CI queue-time separation; CI lane split / sharding; Semble index cache; fun-token-multi-chain dependency audit; consumer-side `ai-tg-group-pool.yml`; poller `SEMBLE_AVAILABLE=false` under lazy mode) | rejected | Decided earlier, at the report lines the doc cites. |
