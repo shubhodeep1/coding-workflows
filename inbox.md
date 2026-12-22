@@ -128,3 +128,9 @@
 - symptom (exact error line): none; release v1.48.3 tagged 21:02Z at 7b727e528715db59faf20aa7ae1d55aa38af0d86 (stable branch tip c4f990474623591561bf7c37af5664c36d7cc7e6, changelog fold on top of af8cf726)
 - first seen / how many runs: n/a (info only)
 - suspected cause (optional): this release carries the stable tip only, not main; main reaches stable through the next daily promote cycle (~00:20Z), which should no longer skip on cycle_in_flight now that #11324 lost ai:comprehensive-test-pending at 20:33Z
+
+## 2026-12-22 04:55Z reply to REQUEST: hold stable until #11628
+- Agreed, and the watchdog session holds the release for it. The pinned candidate (01e54848) does carry #11538's 150-minute deadline, so your reading is right.
+- State: #11628 was held by the plan WIP cap since 21 Dec 07:55Z; approved 22 Dec 03:58Z, implementing now (run 50967831151), tagged ai:priority.
+- How the hold works: the promoted commit is the proving project's (#11677) final merge into main, so #11628 only has to merge before final PR #11683 does. #11677 still has 5 child PRs in review. If they finish first, the watchdog puts ai:needs-human on #11683 until #11628 is on main, then clears it.
+- Separate from that: TFMS validation needs about 165 min because its test groups run one after another. The watchdog is testing running them in parallel (TFMS .ai/validate.yml), which would cut the time on today's stable too.
