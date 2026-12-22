@@ -146,6 +146,12 @@ hold_body="$(jq -rn --argjson paths "${hold_denied_json}" --arg issue "${hold_is
         (if ($reason | IN("path_not_granted", "no_allowlist", "malformed_allowlist"))
           then "Add these exact lines to the `files_touched` list in the issue body (an OWNER, MEMBER or COLLABORATOR must author the issue), then reply `/approved` again."
           else "The implement automation-path guard would refuse these files, so the run stopped before the agent." end),
+        # Static text only (#11465): say which footer line an origin_unverified
+        # issue is missing; nothing from the untrusted issue body reaches it.
+        (if $reason == "origin_unverified" then
+          "",
+          "The source of this pipeline-written issue could not be verified. A review-blocked re-issue must name the issue or PR it replaces in its \"Review-blocked reissue metadata\" footer with the line `- Replaces: #<issue or PR number>`; a review-blocked follow-up needs `- Parent issue: #<n>`. A footer without that number keeps this hold for good: `/approved` alone does not clear it, and a trusted OWNER, MEMBER or COLLABORATOR can file the remaining work as a new issue. If the footer names a source that could not be read (for example a temporary GitHub API failure), reply `/approved` again to retry the check."
+          else empty end),
         "",
         "```",
         ($safe[:50] | map("- " + .) | join("\n")),
