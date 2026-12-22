@@ -2358,6 +2358,17 @@ def test_backstop_counts_the_runs_4gb_droplet_label():
 		assert lines == [] and not cancel.called
 
 
+def test_backstop_leaves_a_run_alone_while_a_droplet_serves_it():
+	"""`max-parallel` legs wait for the first ones; run 51033115392 was cancelled with 39 jobs running."""
+	running = _droplet_job(status="in_progress", job_id=2)
+	lines, reads, cancel, post = _backstop(active=[_final_run(status="in_progress")], jobs={500: [_droplet_job(), running]})
+	assert lines == ["CI_SELF_HOSTED_BACKSTOP run=500 outcome=skipped reason=run_busy queued_jobs=1"]
+	assert not cancel.called and not post.called
+	# A job running on a GitHub-hosted runner says nothing about the droplets.
+	lines, reads, cancel, post = _backstop(active=[_final_run(status="in_progress")], jobs={500: [_droplet_job(), {**running, "labels": ["ubuntu-26.04"]}]})
+	assert cancel.called
+
+
 def test_backstop_skips_young_hosted_or_other_repo_runs():
 	lines, reads, cancel, post = _backstop(active=[_final_run(age_minutes=10)], jobs={500: [_droplet_job(age_minutes=10)]})
 	assert lines == [] and reads.call_count == 0 and not cancel.called
