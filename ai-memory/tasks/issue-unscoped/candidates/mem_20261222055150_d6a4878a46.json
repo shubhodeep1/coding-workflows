@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/ci.yml:6456-6459 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The final CI run on head f1006dcd74de (run 50950392893) failed only because the `tests-system-python` job ended `cancelled`, and the `lint` aggregate step's `ci_unsuccessful_jobs` check counts a cancelled job as unsuccessful and exits 1.\n  WHY: The full-suite result for this head is unverified rather than failing; no hunk in the PR diff or last-run diff explains the cancellation, and replacement run 50967572646 is queued for the same head. All four reviewers rated this SEVERITY: NIT, mapped here to low, so they do not disagree on severity. Confidence differs: three reviewers gave 2 and openai_gpt-6-luna gave 5.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- .github/workflows/ci.yml:line 6458, `echo \"::error::CI jobs that did not succeed: ${ci_unsuccessful_jobs}\"` in the `lint` aggregate step (failed check-run `lint`, run 50950392893, head f1006dcd74de) | severity=NIT | confidence=2\n  PROBLEM: The final CI run on head f1006dcd failed only because the `tests-system-python` job ended `cancelled`. Every other job succeeded, nothing in the PR diff explains the cancellation, and replacement run 50967572646 is still queued (shards 0-31 incomplete).\n  WHY: The aggregate step counts a cancelled job as unsuccessful and exits 1, so the full suite is unconfirmed on this head. This is CI scheduling state, not a code defect the editor can fix.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- .github/workflows/ci.yml (the `lint` aggregate gate, step \"Require every CI job to succeed\"; the log shows `CI jobs that did not succeed: tests-system-python`) | severity=NIT | confidence=2\n  PROBLEM: The final-CI run on head f1006dcd74de failed only because the `tests-system-python` shard job ended `cancelled`. This cannot be mapped to the PR diff or the LAST RUN DIFF, whose only changes were two `echo` lines in `scripts/pr_checks_lib.sh` (around L3744 and L3806) and one asserted string in `tests/test_review_autofix_clean_same_head_gate.py`. Replacement run 50967572646 is queued.\n  WHY: The aggregate counts `cancelled` as unsuccessful and exits 1. The head's result is unverified, not shown failing, and no code change is evidenced as the cause.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/ci.yml:6456-6459, `ci_unsuccessful_jobs` aggregation | severity=NIT | confidence=5\n  PROBLEM: The reported final CI run for head `f1006dcd74ded98f79969ae717ba881419cc4b38` failed because `tests-system-python` was cancelled.\n  WHY: The aggregate treats the cancelled job as unsuccessful and exits 1. This is a verification failure, not a defect introduced by the reviewed diff, and a replacement run is queued.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/ci.yml (head f1006dcd74de, final-CI `lint` aggregate job, run 50950392893), the aggregate step's `ci_unsuccessful_jobs` check (log: `CI jobs that did not succeed: tests-system-python`) | severity=NIT | confidence=2\n  PROBLEM: The final CI run failed only because the `tests-system-python` matrix job ended `cancelled` while every other gated job succeeded. Replacement run 50967572646 is queued, the `final-ci-failed` comment has already re-armed review, and no hunk in the PR diff or last-run diff touches this gate.\n  WHY: This is CI scheduling state, not a code defect, and a full re-run of the shard should settle it. It is reported only because the check-run context lists it as failed and it could not be mapped to the diff.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "c3f55dcc7855dfa8074cbd9ea194201cb13992b0cfc9cefea5babea9d7a9ec8c",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11646,
+    "run_id": "50977996176",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "github-actions[bot]",
+    "run_attempt": 1,
+    "run_id": "50977996176",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261222055150_d6a4878a46",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11646,
+    "run_id": "50977996176"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-22T05:51:50Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
