@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- agents.d/wfopt-2026-12-14-implement-commit-result.md:2 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The `IMPLEMENT_COMMIT_RESULT` registry entry says `guard=<class>` is set only before `exit 1` and that a `set -e` failure reports `guard=unhandled`. The early guard assignments at scripts/implement_commit_changes.sh:146 (`unsafe_fetched_manifest`) and scripts/implement_commit_changes.sh:1061 (`scope_lock_label`) mean a `set -e` failure in those branches now reports the branch's class.\n  WHY: The documented contract no longer matches the emitter. A failed `GITHUB_OUTPUT` append or a failed `git reset --hard HEAD^` rollback (lines 1066-1077) now emits `guard=scope_lock_label`, which reads as a completed refusal. Reviewers rated this NIT, with confidence 3 to 4. Severity is mapped to low, and the reviewers did not disagree on severity.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- agents.d/wfopt-2026-12-14-implement-commit-result.md:2 | severity=NIT | confidence=4\n  PROBLEM: The fragment documents `guard=unhandled` for any `set -e` failure. Since the last run, scripts/implement_commit_changes.sh:146 and scripts/implement_commit_changes.sh:1061 set the guard at branch entry, before the output appends at 150-156 and 1066-1075 and the rollback at 1077.\n  WHY: A failed rollback prints `outcome=refused exit_code=<non-1> guard=scope_lock_label`, which the contract reads as a completed refusal. Behaviour is unchanged. The fix is one sentence in the fragment.\n- HARDENING_SUGGESTIONS: add one sentence to line 2 of the fragment naming the early-set `unsafe_fetched_manifest` and `scope_lock_label` branches, and saying that an `exit_code` other than 1 there means a command inside the branch failed (1 line). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- agents.d/wfopt-2026-12-14-implement-commit-result.md:2 | severity=NIT | confidence=3\n  PROBLEM: The fragment says the class is set only before `exit 1` and that a `set -e` failure gives `guard=unhandled`. The early assignments at scripts/implement_commit_changes.sh:146 and scripts/implement_commit_changes.sh:1061 mean a failure in the output append (1066-1075) or in the rollback (1077) now reports the branch's guard.\n  WHY: Nothing breaks at runtime, but the documented contract no longer matches the emitted line. Consumers will read `guard=scope_lock_label` as a completed rollback.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- agents.d/wfopt-2026-12-14-implement-commit-result.md:2 (with scripts/implement_commit_changes.sh lines 146-157 and 1061-1079) | severity=NIT | confidence=4\n  PROBLEM: The fragment says `guard=unhandled` is emitted for any other non-zero exit, such as a `set -e` failure. Both refusal branches now assign a specific guard before fallible commands, so a failure in the `GITHUB_OUTPUT` append or in `git reset --hard HEAD^` emits the branch guard.\n  WHY: The result-line contract misclassifies these failure paths, and `scope_lock_label` no longer shows whether the rollback succeeded.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- agents.d/wfopt-2026-12-14-implement-commit-result.md:2 (interacting with scripts/implement_commit_changes.sh:146 and scripts/implement_commit_changes.sh:1061) | severity=NIT | confidence=4\n  PROBLEM: The registry entry says `guard=<class>` applies when an explicit refusal set the guard before its `exit 1`, and that `guard=unhandled` covers a `set -e` failure. The early assignments at line 146 and line 1061 now precede the `unsafe_fetched_count` command substitution at line 147, the `$GITHUB_OUTPUT` appends (150-156, 1066-1075) and the unguarded `git reset --hard HEAD^` at line 1077.\n  WHY: Consumers of the stable log prefix (the collector's `implement_commit` row and the heal and judge readers) read `guard=scope_lock_label` as a completed refusal, but it can also appear when the append or the rollback failed. The fix is one clarifying sentence, with no runtime code change.\n- HARDENING_SUGGESTIONS: NONE. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "a73eca7ca863dc27522a9a987d956088f894cf683cda5ddf5120faa8648946bb",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11330,
+    "run_id": "51164665125",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51164665125",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261222205808_26761cff0f",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11330,
+    "run_id": "51164665125"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-22T20:58:08Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
