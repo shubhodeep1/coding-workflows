@@ -1861,6 +1861,15 @@ def test_budget_timeout_stale_workflow_still_wins():
 	assert gh.count("/issues") == 0
 
 
+def test_flat_limit_branch_is_stale_against_a_base_with_a_droplet_limit():
+	routed = BUDGET_CI.replace("timeout-minutes: 20", "timeout-minutes: ${{ (vars.X == 'true' && 60) || 20 }}")
+	assert routed != BUDGET_CI
+	verdict, _, _ = classify_budget(BudgetGh(files={SHA: (BUDGET_BLOB, BUDGET_CI), "main": (BUDGET_OTHER_BLOB, routed)}))
+	assert verdict == "stale_workflow_timeout"
+	verdict, _, _ = classify_budget(BudgetGh(files={SHA: (BUDGET_BLOB, routed), "main": (BUDGET_OTHER_BLOB, routed + "\n")}))
+	assert verdict == "budget_timeout"
+
+
 @pytest.mark.parametrize("stale", [True, False])
 def test_budget_timeout_limits_that_differ_or_do_not_parse_are_genuine(stale):
 	raised = {SHA: (BUDGET_BLOB, BUDGET_CI.replace("timeout-minutes: 20", "timeout-minutes: 30")),
@@ -2347,6 +2356,17 @@ def test_backstop_counts_the_runs_4gb_droplet_label():
 	for label in ("do-runner-ci-501-4gb", "do-runner-ci-500-2gb"):
 		lines, reads, cancel, post = _backstop(active=[_final_run()], jobs={500: [{**_droplet_job(), "labels": [label]}]})
 		assert lines == [] and not cancel.called
+
+
+def test_backstop_leaves_a_run_alone_while_a_droplet_serves_it():
+	"""`max-parallel` legs wait for the first ones; run 51033115392 was cancelled with 39 jobs running."""
+	running = _droplet_job(status="in_progress", job_id=2)
+	lines, reads, cancel, post = _backstop(active=[_final_run(status="in_progress")], jobs={500: [_droplet_job(), running]})
+	assert lines == ["CI_SELF_HOSTED_BACKSTOP run=500 outcome=skipped reason=run_busy queued_jobs=1"]
+	assert not cancel.called and not post.called
+	# A job running on a GitHub-hosted runner says nothing about the droplets.
+	lines, reads, cancel, post = _backstop(active=[_final_run(status="in_progress")], jobs={500: [_droplet_job(), {**running, "labels": ["ubuntu-26.04"]}]})
+	assert cancel.called
 
 
 def test_backstop_skips_young_hosted_or_other_repo_runs():
