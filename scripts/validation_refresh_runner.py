@@ -492,7 +492,13 @@ class ValidationRefreshRunner:
 		# `origin/<branch_name>` that may linger from the previous PR-based
 		# flow — otherwise drift against the default branch can be hidden by
 		# a stale refresh branch. `branch_name` is now only a local label.
-		self.executor.run(["git", "fetch", "origin", default_branch], cwd=repo_dir)
+		# The explicit refspec creates `origin/<default_branch>` even when the
+		# `--single-branch` clone (CLONE_GIT_ARGS) tracks another branch, as after
+		# the `main` fallback in `_resolve_default_branch`.
+		self.executor.run(
+			["git", "fetch", "origin", default_branch, f"+refs/heads/{default_branch}:refs/remotes/origin/{default_branch}"],
+			cwd=repo_dir,
+		)
 		self.executor.run(
 			["git", "checkout", "-B", self.branch_name, f"origin/{default_branch}"],
 			cwd=repo_dir,
