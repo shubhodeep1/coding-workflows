@@ -70,8 +70,12 @@
 # scripts/assemble_changelog.py reads; a release removes the fragments it
 # assembles, so a fragment still present is not released yet). refs are the
 # unique leading numeric filename prefixes (`^[0-9]+-`) of those files, sorted
-# ascending and capped at 20 (truncated=true past the cap); a fragment with a
-# non-numeric name counts but adds no ref. A missing or unreadable directory
+# ascending and capped at 20 (truncated=true past the cap); past the cap the
+# list keeps the 20 lowest numbers, so newer fixes may be missing from refs
+# and changelog.d/ must be checked for them. A fragment with a non-numeric
+# name counts but adds no ref. The match is byte-exact on the first line: a
+# marker that differs in case, spacing or position (which the assembler still
+# releases as Fixed) is not counted. A missing or unreadable directory
 # prints count=unknown refs=none. Right after a release the default branch may
 # still hold released fragments until the forward-merge lands. The line makes
 # no API call and changes neither the decision, the exit code nor
