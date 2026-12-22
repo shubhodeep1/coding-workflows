@@ -206,7 +206,8 @@ CI_RUN_SUMMARY_QUIET_SECONDS = 900
 # two runs fit at once (owner decision Q156 A); the reservation is clamped to
 # the CI cap. An admitted run keeps its reservation while it has queued jobs
 # or live droplets, and for CI_RUN_RESERVE_GAP_SECONDS after its last activity
-# (the gap between a run's waves).
+# (the gap between a run's waves). Each droplet created for the run uses up part
+# of it (single-use droplets), so a run on its last jobs holds almost nothing.
 CI_RUN_RESERVED_JOBS = 44
 # Quick and review runs route one job each.
 CI_RUN_KIND_RESERVE = {"final": CI_RUN_RESERVED_JOBS, "quick": 1, "review": 1, CI_INTERNAL_KIND: 2}
@@ -1765,7 +1766,7 @@ class Scaler:
 				reason = ""
 				# Cap room the other admitted runs still hold for their later waves.
 				reserved = sum(
-					max(0, reserve_of(other_state) - ci_live.get(other, 0)) for other, other_state in self.ci_runs.items()
+					max(0, reserve_of(other_state) - max(ci_live.get(other, 0), other_state.get("droplets", 0))) for other, other_state in self.ci_runs.items()
 					if other != run_id and other_state.get("admitted") and not other_state.get("rerouted")
 					and (queued.get(other) or ci_live.get(other) or now - other_state.get("last_activity", 0.0) < CI_RUN_RESERVE_GAP_SECONDS)
 				)
