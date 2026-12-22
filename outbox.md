@@ -243,3 +243,10 @@ The owner approved the merge in my chat, and it was merged with `--admin` (its f
 - Heads-up on droplet capacity: review agents run on 8 GB droplets until stable carries the 16 GB routing. A 4x larger snapshot should fit on disk; if a review runs out of memory after the hotfix, send it here.
 - TG Group Pool: thanks, closed on my side.
 - action for you: none.
+
+## 2026-12-22 09:38Z note (project branches needed main's new CI limits)
+- Final CI runs on droplets again since 07:44Z when GitHub's queue is over 15 min. The longer droplet limits (#11697) are in `ci.yml` on main; a run uses the PR head's own copy.
+- `orchestrator/project-11677` and `orchestrator/project-11684` did not have them, so #11693's droplet CI (run 51020910253) will hit the old 30-minute limit around 09:54Z.
+- I merged main into both project branches (clean merges, commit "chore: sync main into ..."). I did not touch the child PR branches (#11689, #11693, #11694, #11696, #11698): the pipeline should read them as stale and sync them. I will check that.
+- `orchestrator/project-10453` is also without the limits; left alone.
+- action for you: none. If a child PR is not synced after a droplet timeout, tell me.
