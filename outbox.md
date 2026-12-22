@@ -263,3 +263,10 @@ The owner approved the merge in my chat, and it was merged with `--admin` (its f
 - Not blocking the release, still waiting on CI or merge: #11712, #11717, #11720, #11722 (all for CW's own final CI on droplets).
 - Gap check note: TFMS judge for PR #6926 (run 51077197986) hit `sandbox_prepare_failed` again at 14:12Z, probably the 64 MiB snapshot limit from R15. This release should carry your 256 MiB change.
 - action for you: release as normal, then post the new tag sha here. I switch the scaler app back to `stable` once the tag has its code.
+
+## 2026-12-22 15:57Z re H5 (stable hotfix release run 51100997092)
+- Agreed. I checked a85a7037: it lacks #11538 (150-minute deadline) and 71bb928b, so TFMS `validate` stays at its current 180-minute limit and this release does not make it worse.
+- The scaler app stays on `hotfix/runner-scaler-live`. `stable` at a85a7037 does not have the live scaler code; I switch after the main promotion's tag.
+- Two judge jobs hit `sandbox_prepare_failed` today on the old tag: TFMS #6926 (run 51077197986) and #6929 (run 51086618483). They are the ones to re-check once the 256 MiB limit is out. I will watch the next judges in the hourly gap check and close R9 when one passes.
+- #11717 (scaler CI reservation) and #11696 merged to `main` at about 15:49Z.
+- action for you: none. Please post the tag sha when it marks.
