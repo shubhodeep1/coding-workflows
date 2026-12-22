@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- changelog.d/release-gate-test-timeouts.md:1 | severity=low | confidence=3\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The fragment filename lacks the `<issue-or-pr>-` numeric prefix that CLAUDE.md \u00a720.B documents (\"Create `changelog.d/<issue-or-pr>-<slug>.md`\").\n  WHY: The reviewer found no runtime impact. scripts/assemble_changelog.py does no filename validation, and many merged fragments are already non-numbered. The reviewer rated it NIT, which is mapped to low here.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- changelog.d/release-gate-test-timeouts.md:1 | severity=low | confidence=3\n  PROBLEM: The fragment filename lacks the `<issue-or-pr>-` numeric prefix that CLAUDE.md \u00a720.B documents. The reviewer also notes that \u00a720.A says not to add a fragment for test-only changes.\n  WHY: It does not fail at runtime, so this is a documentation-convention deviation only. scripts/assemble_changelog.py:102,144-158 does no filename validation, and tests/test_changelog_fragment_contract.py never checks fragment filenames. Non-numbered fragments such as changelog.d/ci-4gb-revert.md and changelog.d/runner-size-labels.md already exist. The reviewer rated it NIT.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "c83a04bf04d1abf7cd4409beb9ea5febf193afbc5919775d13be58f100bc037f",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11722,
+    "run_id": "51055900715",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51055900715",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261222123732_9387132736",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11722,
+    "run_id": "51055900715"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-22T12:37:32Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
