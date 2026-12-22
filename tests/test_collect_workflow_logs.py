@@ -3499,6 +3499,45 @@ def test_ci_failing_test_rejects_hostile_paths():
 	assert row["failure_point"]["failing_test"] == "tests/x.py"
 
 
+def test_ci_failing_test_prefers_failed_job_log_over_other_job_step():
+	failure_point = {"job_name": "test (3)", "step_name": _CI_STEP}
+	logs = [
+		{"step_name": "test (1)/" + _CI_STEP, "content": "FAILED tests/test_other_leg.py::t\n"},
+		{"step_name": "test (3)", "content": "FAILED tests/test_failed_leg.py::t\n"},
+	]
+	assert collector._ci_failing_test_from_full_logs(logs, failure_point) == "tests/test_failed_leg.py"
+	# Without the failed job's own log, another job's same-named step is still used.
+	assert collector._ci_failing_test_from_full_logs(logs[:1], failure_point) == "tests/test_other_leg.py"
+
+
+def test_ci_failing_test_traceback_needs_path_component_boundary():
+	frame = '  File "/home/runner/work/unittests/unittests/tests/test_a.py", line 1\n'
+	assert collector._ci_failing_test_from_full_logs(
+		[{"step_name": "test/" + _CI_STEP, "content": frame}], {"job_name": "test", "step_name": _CI_STEP}
+	) == "tests/test_a.py"
+	no_boundary = '  File "/w/latests/x.py", line 1\n'
+	assert collector._ci_failing_test_from_full_logs(
+		[{"step_name": "test/" + _CI_STEP, "content": no_boundary}], {"job_name": "test", "step_name": _CI_STEP}
+	) is None
+
+
+def test_ci_failing_test_carried_into_backfill_row_and_revalidated():
+	cached = {"failure_point": {"job_name": "test", "step_name": None, "failing_test": "tests/test_a.py"}}
+	row = {"failure_point": {"job_name": "test", "step_name": None, "terminal_step": "Run tests"}}
+	collector._carry_cached_log_fields_into_backfill_row(row, cached)
+	assert row["failure_point"]["failing_test"] == "tests/test_a.py"
+	other_job = {"failure_point": {"job_name": "lint", "step_name": None}}
+	collector._carry_cached_log_fields_into_backfill_row(other_job, cached)
+	assert "failing_test" not in other_job["failure_point"]
+	tampered = {"failure_point": {"job_name": "test", "step_name": None, "failing_test": "tests/../x.py"}}
+	row = {"failure_point": {"job_name": "test", "step_name": None}}
+	collector._carry_cached_log_fields_into_backfill_row(row, tampered)
+	assert "failing_test" not in row["failure_point"]
+	assert collector._cached_ci_failing_test({"failing_test": "tests/test_a.py"}) == "tests/test_a.py"
+	for bad in ({"failing_test": "x\n::error::"}, {"failing_test": 5}, {}, None, "tests/test_a.py"):
+		assert collector._cached_ci_failing_test(bad) is None, bad
+
+
 def test_ci_failing_test_skips_non_ci_family_and_fails_open():
 	full_logs = [{"step_name": "test/" + _CI_STEP, "content": "FAILED tests/test_a.py::t\n"}]
 	untouched = (

@@ -153,7 +153,9 @@ ROOT_FAILURE_CLASS_RE = re.compile(r"[a-z0-9_]{1,64}")
 # timestamp. scripts/analyze_workflow_logs.py mirrors CI_FAILING_TEST_PATH_RE.
 CI_FAILING_TEST_PATH_RE = re.compile(r"tests/[A-Za-z0-9_/]{1,120}\.py")
 CI_PYTEST_FAILED_LINE_RE = re.compile(r"FAILED\s+(tests/\S+?\.py)(?=::|\s|$)")
-CI_TRACEBACK_TEST_FRAME_RE = re.compile(r'File "[^"\n]*?(tests/[A-Za-z0-9_/]+\.py)"')
+# The lookbehind keeps a frame such as ".../unittests/x.py" from yielding
+# "tests/x.py": the captured tests/ must start a path component.
+CI_TRACEBACK_TEST_FRAME_RE = re.compile(r'File "[^"\n]*?(?<![A-Za-z0-9_.-])(tests/[A-Za-z0-9_/]+\.py)"')
 # Per-reviewer finding counts (scripts/review_findings_record.py, Refs #10058).
 # Anchored at both ends with bounded widths; the optional prefix is the GitHub
 # Actions log timestamp. The ::warning:: failure line never matches.
@@ -1554,6 +1556,18 @@ def _carry_cached_log_fields_into_backfill_row(row: dict[str, Any], cached_row: 
     if carried_validation_summary is not None:
         row["validation_summary"] = carried_validation_summary
     row["root_failure_class"] = _root_failure_class_from_value(cached_row.get("root_failure_class"))
+    # workflow-optimization-2026-12-22 R4: the logs are not downloaded again,
+    # so keep a valid cached failing_test when the rebuilt failure_point still
+    # names the same job and step.
+    carried_failing_test = _cached_ci_failing_test(cached_row.get("failure_point"))
+    rebuilt_failure_point = row.get("failure_point")
+    if carried_failing_test is not None and isinstance(rebuilt_failure_point, dict):
+        cached_failure_point = cached_row["failure_point"]
+        if (
+            rebuilt_failure_point.get("job_name") == cached_failure_point.get("job_name")
+            and rebuilt_failure_point.get("step_name") == cached_failure_point.get("step_name")
+        ):
+            rebuilt_failure_point["failing_test"] = carried_failing_test
     if carried_excerpts is not None and carried_cost_telemetry is not None:
         row["log_download_status"] = "cached"
     elif cached_row.get("log_download_status") in {
@@ -2342,8 +2356,23 @@ def _ci_failing_test_scan_text(full_logs: Any, failure_point: dict[str, Any]) ->
         for first_label, content in step_matches:
             if job_label and first_label == job_label:
                 return content
+    # The failed job's own log beats another job's same-named step log
+    # (matrix legs share step names).
+    if job_text is not None:
+        return job_text
+    if step_matches:
         return step_matches[0][1]
-    return job_text
+    return None
+
+
+def _cached_ci_failing_test(failure_point: Any) -> str | None:
+    """Return a cached failure_point["failing_test"] only when it is still valid."""
+    if not isinstance(failure_point, dict):
+        return None
+    value = failure_point.get("failing_test")
+    if isinstance(value, str) and CI_FAILING_TEST_PATH_RE.fullmatch(value):
+        return value
+    return None
 
 
 def _ci_failing_test_from_full_logs(full_logs: Any, failure_point: Any) -> str | None:
@@ -3316,6 +3345,17 @@ def main(argv: list[str] | None = None) -> int:
                 row_copy["root_failure_class"] = _root_failure_class_from_value(
                     row_copy.get("root_failure_class")
                 )
+                # A cached failing_test that fails the allowlist is dropped
+                # from a copy (workflow-optimization-2026-12-22 R4).
+                reused_failure_point = row_copy.get("failure_point")
+                if (
+                    isinstance(reused_failure_point, dict)
+                    and "failing_test" in reused_failure_point
+                    and _cached_ci_failing_test(reused_failure_point) is None
+                ):
+                    row_copy["failure_point"] = {
+                        key: value for key, value in reused_failure_point.items() if key != "failing_test"
+                    }
                 row_copy["symptom_step"] = _symptom_step_from_row(row_copy)
                 # Re-validate the cached additive telemetry keys the same way
                 # the cached-log path does; drop them when nothing survives.
@@ -3410,6 +3450,8 @@ def main(argv: list[str] | None = None) -> int:
                 # rather than wiping its job_name. _stamp_run_origin below
                 # still clears it for untrusted rows.
                 row["failure_point"] = dict(reused_row["failure_point"])
+                if _cached_ci_failing_test(row["failure_point"]) is None:
+                    row["failure_point"].pop("failing_test", None)
                 row["symptom_step"] = _symptom_step_from_failure_point(row["failure_point"])
                 # The failed refetch built the row from no jobs; keep the
                 # cached job-derived fields (kept for untrusted rows too).
