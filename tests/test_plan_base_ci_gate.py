@@ -908,7 +908,8 @@ def test_poller_red_base_gate_wiring() -> None:
 	assert gate.index(red_check) < gate.index("unblock_trusted_login")
 	assert '"${_managed_staged_support_comments}" "${phase}" "${_managed_gate_integration_branch}"; then' in poller
 	assert '"${_managed_rti_gate_comments}" "${phase}" "${_managed_rti_gate_integration_branch}"; then' in poller
-	assert poller.count("jq -r '.integration_branch // \"\"' \"${STATE_FILE:-}\"") == 2
+	# Two stall-recovery arms plus the #11690 per-tick cap release (managed pass).
+	assert poller.count("jq -r '.integration_branch // \"\"' \"${STATE_FILE:-}\"") == 3
 	assert poller.count('_plan_auto_approval_gate "${issue_num}"') == 4
 	for default in ('RED_BASE_APPROVAL_HOLD_ENABLED="${RED_BASE_APPROVAL_HOLD_ENABLED-true}"',
 		'RED_BASE_HOLD_WORKFLOWS="${RED_BASE_HOLD_WORKFLOWS:-.github/workflows/ci.yml}"',
@@ -1719,3 +1720,183 @@ if __name__ == "__main__":
 	import pytest
 
 	raise SystemExit(pytest.main([__file__, "-q"]))
+
+
+# Issue #11690: a cap-held issue that later gains an exempt label is released
+# on the next poll tick.
+_RELEASE_PLAN = {"id": 1, "created_at": "2026-12-09T01:00:00Z", "author_association": "OWNER",
+	"user": {"login": "pipeline-bot"}, "body": "Implementation Plan\n\n<!-- ai:plan-proposal:v1 -->\n\nstuff"}
+_RELEASE_MARKER = {"id": 2, "created_at": "2026-12-09T02:00:00Z", "author_association": "OWNER",
+	"user": {"login": "pipeline-bot"}, "body": "held\n\n" + WIP_MARKER}
+_RELEASE_APPROVED = {"id": 3, "created_at": "2026-12-09T03:00:00Z", "author_association": "OWNER",
+	"user": {"login": "maintainer"}, "body": "/approved"}
+_RELEASE_CHECK = ('pipeline_wip_cap_exempt_release_check "${ISSUE:-123}" "${LABELS:-[]}" "${BODY:-}" "${COMMENTS:-[]}"; '
+	'echo "rc=$?"')
+
+
+def _release_check(labels: list, comments: list, *, body: str = "", issue: str = "123", env: dict | None = None):
+	run_env = {"LABELS": json.dumps(labels), "COMMENTS": json.dumps(comments), "BODY": body, "ISSUE": issue}
+	run_env.update(env or {})
+	return _wip_helper(_RELEASE_CHECK, env=run_env)
+
+
+def test_wip_cap_exempt_release_check_releases_marked_exempt_issue() -> None:
+	marked = [_RELEASE_PLAN, _RELEASE_MARKER]
+	for labels, body, env in (
+		(["ai:awaiting-approval", "ai:priority"], "", None),
+		(["ai:awaiting-approval", "team:release"], "", {"PIPELINE_WIP_CAP_EXEMPT_LABELS": "team:release"}),
+		(["ai:awaiting-approval", "ai:comprehensive-test-pending"], "", None),
+		(["ai:awaiting-approval", "ai:workflow-heal"], RED_MAIN_HEAL_BODY, None),
+	):
+		result = _release_check(labels, marked, body=body, env=env)
+		out = result.stdout
+		assert "rc=0" in out, (labels, out, result.stderr)
+		assert "PIPELINE_WIP_CAP_EXEMPT_RELEASE outcome=release issue=123 reason=exempt" in out, out
+		assert out.count("PIPELINE_WIP_CAP_EXEMPT ") == 1, out
+		assert _wip_calls(result) == [], labels
+
+
+def test_wip_cap_exempt_release_check_keeps_non_exempt_hold() -> None:
+	marked = [_RELEASE_PLAN, _RELEASE_MARKER]
+	result = _release_check(["ai:awaiting-approval"], marked)
+	assert "rc=1" in result.stdout
+	assert "PIPELINE_WIP_CAP_EXEMPT_RELEASE outcome=stay issue=123 reason=not_exempt" in result.stdout
+	assert _wip_calls(result) == []
+	paused = _release_check(["ai:awaiting-approval", "ai:priority", "ai:needs-human"], marked)
+	assert "rc=1" in paused.stdout
+	assert "PIPELINE_WIP_CAP_EXEMPT_RELEASE outcome=stay issue=123 reason=paused" in paused.stdout
+	untrusted_marker = dict(_RELEASE_MARKER, author_association="NONE", user={"login": "someone"})
+	for comments in ([_RELEASE_PLAN], [_RELEASE_PLAN, _RELEASE_MARKER, _RELEASE_APPROVED],
+			[_RELEASE_PLAN, untrusted_marker], "not json"):
+		silent = _release_check(["ai:awaiting-approval", "ai:priority"], comments if isinstance(comments, list) else [],
+			env={"COMMENTS": comments} if isinstance(comments, str) else None)
+		assert "rc=1" in silent.stdout, comments
+		assert "PIPELINE_WIP_CAP_EXEMPT_RELEASE" not in silent.stdout, comments
+	invalid = _release_check(["ai:priority"], marked, issue="0")
+	assert "rc=1" in invalid.stdout and "PIPELINE_WIP_CAP_EXEMPT_RELEASE" not in invalid.stdout
+
+
+_RELEASE_SIGNATURES = ("_plan_auto_approval_gate()\n{", "_staged_support_latch_release_incomplete()\n{",
+	"_staged_support_comments_for_guard()\n{",
+	"_wip_cap_exempt_release_try()\n{", "_wip_cap_exempt_release_managed_pass()\n{")
+_RELEASE_STUBS = ('unblock_trusted_login() { UNBLOCK_TRUSTED_LOGIN=pipeline-bot; }\n'
+	'_existing_pr_routing_enabled() { [ "${ROUTING:-true}" = "true" ]; }\n'
+	'_resolve_issue_implementation_pr() { STALL_IMPL_PR_NUM="${IMPL_PR:-}"; STALL_IMPL_PR_JSON="${IMPL_PR_JSON:-}"; '
+	'[ -n "${IMPL_PR:-}" ]; }\n'
+	'_stall_route_open_impl_pr() { echo "route_called"; return 0; }\n'
+	'_dispatch_review_for_conflicts() { echo "dispatch_called"; return 0; }\n'
+	'_plan_heal_counterfactual_check() { return 0; }\n')
+_RELEASE_TRY = ('if _wip_cap_exempt_release_try 602 "${DETAILS}" "${COMMENTS}" ai:awaiting-approval; then echo "try=0"; '
+	'else echo "try=1"; fi')
+_RELEASE_APPROVE = '{"decision": "approve", "reason": "no_protected_paths"}'
+
+
+def _release_details(*labels: str) -> dict:
+	return {"602": {"labels": ["ai:awaiting-approval", *labels], "body": "x", "author_login": "maintainer",
+		"labels_complete": True, "comments_available": True, "comments": [_RELEASE_PLAN, _RELEASE_MARKER]}}
+
+
+def _release_posts(result: dict) -> list[str]:
+	return [call for call in result["calls"] if "issues/602/comments -f body=/approved" in call]
+
+
+def test_poller_wip_cap_exempt_release_posts_approved_once() -> None:
+	env = {"COMMENTS": json.dumps([_RELEASE_PLAN, _RELEASE_MARKER])}
+	exempt = _run_poller_wip_gate(_RELEASE_STUBS + '_plan_red_base_gate() { return 0; }\n' + _RELEASE_TRY,
+		pulls=_pulls(1, 2), details=_release_details("ai:priority"), env=env,
+		extra_signatures=_RELEASE_SIGNATURES, guard_output=_RELEASE_APPROVE)
+	out = exempt["stdout"]
+	assert "try=0" in out, out
+	assert "PIPELINE_WIP_CAP_EXEMPT_RELEASE outcome=approved issue=602" in out
+	assert len(_release_posts(exempt)) == 1, exempt["calls"]
+	# The cap is exempt, so no in-flight read is needed.
+	assert [call for call in exempt["calls"] if "/pulls?" in call] == []
+	held = _run_poller_wip_gate(_RELEASE_STUBS + '_plan_red_base_gate() { return 0; }\n' + _RELEASE_TRY,
+		pulls=_pulls(1, 2), details=_release_details(), env=env,
+		extra_signatures=_RELEASE_SIGNATURES, guard_output=_RELEASE_APPROVE)
+	assert "try=1" in held["stdout"] and _release_posts(held) == [], held
+	assert "outcome=stay issue=602 reason=not_exempt" in held["stdout"]
+	red = _run_poller_wip_gate(_RELEASE_STUBS + '_plan_red_base_gate() { return 1; }\n' + _RELEASE_TRY,
+		pulls=_pulls(1, 2), details=_release_details("ai:priority"), env=env,
+		extra_signatures=_RELEASE_SIGNATURES, guard_output=_RELEASE_APPROVE)
+	assert "try=1" in red["stdout"] and _release_posts(red) == [], red
+	human = _run_poller_wip_gate(_RELEASE_STUBS + '_plan_red_base_gate() { return 0; }\n' + _RELEASE_TRY,
+		pulls=_pulls(1, 2), details=_release_details("ai:priority"), env=env,
+		extra_signatures=_RELEASE_SIGNATURES, guard_output='{"decision": "hold", "reason": "path_not_granted"}')
+	assert "try=1" in human["stdout"] and _release_posts(human) == [], human
+	planning = _run_poller_wip_gate(_RELEASE_STUBS + '_plan_red_base_gate() { return 0; }\n'
+		+ _RELEASE_TRY.replace("ai:awaiting-approval;", "ai:planning;"),
+		pulls=_pulls(1, 2), details=_release_details("ai:priority"), env=env,
+		extra_signatures=_RELEASE_SIGNATURES, guard_output=_RELEASE_APPROVE)
+	assert "try=1" in planning["stdout"] and _release_posts(planning) == [], planning
+	# #9809: an open implementation PR is held with no /approved and no review
+	# dispatch (this path runs every tick); a closed PR or routing off posts.
+	for impl_env, posts in (({"IMPL_PR": "77", "IMPL_PR_JSON": '{"state":"open"}'}, 0),
+			({"IMPL_PR": "77", "IMPL_PR_JSON": '{"state":"closed"}'}, 1),
+			({"IMPL_PR": "77", "IMPL_PR_JSON": '{"state":"open"}', "ROUTING": "false"}, 1)):
+		routed = _run_poller_wip_gate(_RELEASE_STUBS + '_plan_red_base_gate() { return 0; }\n' + _RELEASE_TRY,
+			pulls=_pulls(1, 2), details=_release_details("ai:priority"), env=dict(env, **impl_env),
+			extra_signatures=_RELEASE_SIGNATURES, guard_output=_RELEASE_APPROVE)
+		assert len(_release_posts(routed)) == posts, (impl_env, routed)
+		assert ("try=0" if posts else "try=1") in routed["stdout"], (impl_env, routed)
+		assert "route_called" not in routed["stdout"] and "dispatch_called" not in routed["stdout"], routed
+		if not posts:
+			assert ("STALL_SKIP issue=602 reason=open_impl_pr pr=77 phase=ai:awaiting-approval "
+				"action=wip_cap_exempt_release") in routed["stdout"], routed
+	# A truncated label page could hide a pause label: no release.
+	truncated = _release_details("ai:priority")
+	truncated["602"]["labels_complete"] = False
+	partial = _run_poller_wip_gate(_RELEASE_STUBS + '_plan_red_base_gate() { return 0; }\n' + _RELEASE_TRY,
+		pulls=_pulls(1, 2), details=truncated, env=env,
+		extra_signatures=_RELEASE_SIGNATURES, guard_output=_RELEASE_APPROVE)
+	assert "try=1" in partial["stdout"] and _release_posts(partial) == [], partial
+
+
+def test_poller_wip_cap_exempt_release_managed_pass_skips_stalled_issues() -> None:
+	snippet = (_RELEASE_STUBS + '_plan_red_base_gate() { return 0; }\n'
+		'_current_wave_details_json="${DETAILS}"\n_wip_cap_exempt_release_managed_pass\necho "pass=done"')
+	released = _run_poller_wip_gate(snippet, pulls=_pulls(1, 2), details=_release_details("ai:priority"),
+		env={"STALLS_JSON": json.dumps({"stalls": []})}, extra_signatures=_RELEASE_SIGNATURES, guard_output=_RELEASE_APPROVE)
+	assert "pass=done" in released["stdout"] and len(_release_posts(released)) == 1, released
+	stalled = _run_poller_wip_gate(snippet, pulls=_pulls(1, 2), details=_release_details("ai:priority"),
+		env={"STALLS_JSON": json.dumps({"stalls": [{"github_issue": 602}]})}, extra_signatures=_RELEASE_SIGNATURES,
+		guard_output=_RELEASE_APPROVE)
+	assert "pass=done" in stalled["stdout"] and _release_posts(stalled) == [], stalled
+	no_comments = _release_details("ai:priority")
+	no_comments["602"]["comments_available"] = False
+	unread = _run_poller_wip_gate(snippet, pulls=_pulls(1, 2), details=no_comments,
+		env={"STALLS_JSON": json.dumps({"stalls": []})}, extra_signatures=_RELEASE_SIGNATURES, guard_output=_RELEASE_APPROVE)
+	assert "pass=done" in unread["stdout"] and _release_posts(unread) == [], unread
+	# §14: a full 100-comment window is re-read only for a cap-exempt issue.
+	full_window = [_RELEASE_PLAN, *[dict(_RELEASE_PLAN, id=10 + i, body="chatter") for i in range(98)], _RELEASE_MARKER]
+	for extra_labels, reads in (((), 0), (("ai:priority",), 1)):
+		window_details = _release_details(*extra_labels)
+		window_details["602"]["comments"] = full_window
+		windowed = _run_poller_wip_gate(snippet, pulls=_pulls(1, 2), details=window_details,
+			env={"STALLS_JSON": json.dumps({"stalls": []}), "COMMENTS_RESPONSE": json.dumps(full_window)},
+			extra_signatures=_RELEASE_SIGNATURES, guard_output=_RELEASE_APPROVE)
+		assert "pass=done" in windowed["stdout"], windowed
+		assert len([call for call in windowed["calls"] if "--paginate" in call and "issues/602/comments" in call]) == reads, (
+			extra_labels, windowed["calls"])
+	for field, value in (("labels_complete", False), ("state", "closed")):
+		skipped_details = _release_details("ai:priority")
+		skipped_details["602"][field] = value
+		skipped = _run_poller_wip_gate(snippet, pulls=_pulls(1, 2), details=skipped_details,
+			env={"STALLS_JSON": json.dumps({"stalls": []})}, extra_signatures=_RELEASE_SIGNATURES, guard_output=_RELEASE_APPROVE)
+		assert "pass=done" in skipped["stdout"] and _release_posts(skipped) == [], (field, skipped)
+
+
+def test_wip_cap_exempt_release_wiring() -> None:
+	poller = POLLER.read_text(encoding="utf-8")
+	stall_end = poller.index('        echo "No stalled issues detected (threshold: ${STALL_THRESHOLD_MINUTES}m)."\n      fi\n    fi\n')
+	managed = poller.index("    _wip_cap_exempt_release_managed_pass || true\n")
+	persist = poller.index('    if [ "${STALL_STATE_CHANGED}" = "true" ] || [ "${PERSIST_BUDGET_STATE_CHANGED:-false}" = "true" ]')
+	assert stall_end < managed < persist
+	below = poller.index('    if [ "${status_since}" -le 0 ] || [ "${elapsed_minutes}" -lt "${threshold_minutes}" ]; then\n')
+	branch = poller[below:poller.index("      continue\n    fi\n", below)]
+	# #10337: the standalone release never runs for an untrusted issue author.
+	assert 'if [ "${phase}" = "ai:awaiting-approval" ] && [ "${_std_issue_author_trusted}" = "true" ]; then' in branch
+	assert ('_wip_cap_exempt_release_try "${issue_num}" "${_candidate_details_json:-}" "${comments_json:-[]}" "${phase}" || true'
+		in branch)
+	helper = HELPER.read_text(encoding="utf-8")
+	assert "pipeline_wip_cap_exempt_release_check <issue_number> <labels_json> <issue_body> <comments_json>\" >&2" in helper
