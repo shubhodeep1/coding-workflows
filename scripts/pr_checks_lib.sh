@@ -7002,6 +7002,15 @@ _merge_lease_queue_order()
 # 0-10080; 0 keeps the ordering and turns the hold off).
 # Log: `PRIORITY_LANE pr=<n> outcome=first|deferred|released reason=<token>
 # surface=<sweep|final_ci|lease>` on stdout.
+# Lease holders (issue #11418): with PRIORITY_LANE_LEASE_HOLDERS_ENABLED on
+# (default true; only true/1/yes/on turn it on, `false` restores the behaviour
+# from before), the review sweep also treats the live merge-lease holders of
+# the default branch as priority PRs for the pressure check: a holder's
+# queued run starts the same hold, on the same wait and cap
+# (_pr_priority_lane_lease_holders reads the lease record once per sweep
+# tick). A holder passed to _pr_priority_lane_decide as `holder` is never
+# deferred; while a hold is active it logs `outcome=exempt
+# reason=lease_holder`. The lease-grant surface is unchanged.
 # ---------------------------------------------------------------------------
 _pr_priority_lane_enabled()
 {
@@ -7118,6 +7127,52 @@ PR_PRIORITY_LANE_JQ_DEF='
 		end;
 '
 
+# _pr_priority_lane_lease_holders_enabled (issue #11418): 0 when
+# PRIORITY_LANE_LEASE_HOLDERS_ENABLED (default true) is true/1/yes/on.
+_pr_priority_lane_lease_holders_enabled()
+{
+	case "$(printf '%s' "${PRIORITY_LANE_LEASE_HOLDERS_ENABLED:-true}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')" in
+		true|1|yes|on) return 0 ;;
+	esac
+	return 1
+}
+
+# _pr_priority_lane_lease_holders <owner/repo> <base> (issue #11418): prints
+# the live merge-lease holder PRs of <base> as a comma-separated list (unique,
+# sorted by number; empty when there is no live lease). Returns 0, or 1 when
+# the lease read failed (the caller holds nothing back for holders then).
+# Prints nothing and makes no call when the switch or the merge lease is off,
+# or <owner/repo> / <base> is not valid. _merge_lease_read runs in a subshell,
+# so the caller's MERGE_LEASE_* globals are not touched.
+# API: one `GET git/matching-refs/<lease ref>`, plus one `GET git/commits/<sha>`
+# when the ref exists; never one per PR.
+_pr_priority_lane_lease_holders()
+{
+	local plh_lh_repo="${1:-}" plh_lh_base="${2:-}" plh_lh_out plh_lh_rc=0
+	_pr_priority_lane_lease_holders_enabled || return 0
+	declare -F _merge_lease_read >/dev/null 2>&1 || return 0
+	_merge_lease_enabled || return 0
+	_merge_lease_valid_base "${plh_lh_base}" || return 0
+	[[ "${plh_lh_repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] && [[ "${plh_lh_repo}" != *..* ]] || return 0
+	plh_lh_out="$(
+		declare -F gh_retry >/dev/null 2>&1 || gh_retry() { "$@"; }
+		declare -F _safe_gh_jq >/dev/null 2>&1 || _safe_gh_jq() { gh api "$@"; }
+		PR_CHECKS_REPOSITORY="${plh_lh_repo}"
+		plh_lh_read_rc=0
+		_merge_lease_read "${plh_lh_base}" >/dev/null 2>&1 || plh_lh_read_rc=$?
+		case "${plh_lh_read_rc}" in
+			0) ;;
+			2) exit 0 ;;
+			*) exit 1 ;;
+		esac
+		_merge_lease_is_held || exit 0
+		printf '%s\n' "${MERGE_LEASE_HOLDER_ROWS:-}" | awk '$1 ~ /^[1-9][0-9]*$/ { print $1 }'
+	)" || plh_lh_rc=$?
+	[ "${plh_lh_rc}" -eq 0 ] || return 1
+	printf '%s\n' "${plh_lh_out}" | grep -E '^[1-9][0-9]{0,9}$' | sort -un | paste -sd, -
+	return 0
+}
+
 # _pr_priority_lane_pressure <runs_json> <priority_csv> <wedged_cutoff_epoch>
 # <now_epoch> [<default_branch>]: prints `<pr> <age_minutes> <hold_since_epoch>`
 # for the oldest run whose status is `queued`, whose pr_priority_lane_run_pr is in
@@ -7163,6 +7218,8 @@ _pr_priority_lane_pressure()
 # restart the clock; without it the cap is counted from <since_iso> (the PR's
 # updated_at). Prints at most one PRIORITY_LANE line:
 #   priority PR: outcome=first reason=verified_label, 0;
+#   merge-lease holder (<is_priority> `holder`, issue #11418): with a hold
+#     and a cap above 0, outcome=exempt reason=lease_holder, 0; else no line, 0;
 #   other PR, no hold, lane off or deferral off (cap 0): no line, 0;
 #   other PR, hold, held for less than the cap since <since_iso>:
 #     outcome=deferred reason=priority_run_queued, 1;
@@ -7178,6 +7235,15 @@ _pr_priority_lane_decide()
 	_pr_priority_lane_enabled || return 0
 	if [ "${pld_prio}" = "true" ]; then
 		echo "PRIORITY_LANE pr=${pld_pr} outcome=first reason=verified_label surface=${pld_surface}"
+		return 0
+	fi
+	# Issue #11418: a live merge-lease holder counts as a priority PR, so it is
+	# never held back; the line is printed only while a hold is active.
+	if [ "${pld_prio}" = "holder" ]; then
+		[ "${pld_hold}" = "true" ] || return 0
+		[ -n "${PRIORITY_LANE_MAX_DEFER_S:-}" ] || _pr_priority_lane_settings
+		[ "${PRIORITY_LANE_MAX_DEFER_S:-0}" -gt 0 ] 2>/dev/null || return 0
+		echo "PRIORITY_LANE pr=${pld_pr} outcome=exempt reason=lease_holder surface=${pld_surface}"
 		return 0
 	fi
 	[ "${pld_hold}" = "true" ] || return 0

@@ -225,6 +225,21 @@
 #   Fail-open: a failed read prints `false`; no PR is held back.
 #   Log: `PRIORITY_LANE_HOLD outcome=active|none|read_failed|disabled
 #        [pr=<n> age_min=<m>]` on stderr.
+#   Lease holders (issue #11418): with PRIORITY_LANE_LEASE_HOLDERS_ENABLED on
+#   (default true) and PRIORITY_LANE_MAX_DEFER_MINUTES > 0, the live
+#   merge-lease holders of <default branch> count as priority PRs for the
+#   pressure check (_pr_priority_lane_lease_holders in scripts/pr_checks_lib.sh).
+#   API (§14): the sweep's existing reads (open-PR list, head-gate GraphQL
+#   query, active review-run snapshot, queued-runs listing) carry no lease
+#   record, so this reads it once per tick: one `GET git/matching-refs/` plus
+#   one `GET git/commits/<sha>` when the ref exists, never one per PR. With
+#   holders but no label-priority PR, the queued-runs read above runs too.
+#   A hold started by a holder's run adds ` holder=<pr>` to the active line;
+#   a failed lease read adds ` holders=read_failed` to the hold line and
+#   gives no holder pressure (fail-open). With live holders, stdout gains a
+#   4th field (the holders csv) and <hold file> a `holders=<csv>` line;
+#   without them both stay as before, byte for byte. `priority=` keeps only
+#   the label / head-prefix priority PRs.
 
 # review_sweep_final_ci_state shares _pr_ensure_final_ci's decision jq; load
 # the library beside this file (definitions only) when the caller has not.
@@ -563,6 +578,8 @@ review_sweep_priority_lane_hold()
 {
 	local plh_repo="${1:-}" plh_db="${2:-}" plh_snapshot="${3:-}" plh_file="${4:-}"
 	local plh_csv="" plh_now plh_cutoff=0 plh_upper plh_lower plh_runs plh_hit plh_hold=false plh_since=""
+	# Lease holders (issue #11418): live holders csv, pressure csv, log note.
+	local plh_holders="" plh_pressure_csv="" plh_lease_note="" plh_holder_note=""
 	if [ -z "${PR_PRIORITY_LANE_JQ_DEF:-}" ] || ! declare -F _pr_priority_lane_enabled >/dev/null 2>&1 || ! _pr_priority_lane_enabled; then
 		echo "PRIORITY_LANE_HOLD outcome=disabled reason=lane_off" >&2
 		review_sweep_priority_lane_hold_out false "" "${plh_file}"
@@ -572,8 +589,21 @@ review_sweep_priority_lane_hold()
 	plh_csv="$(printf '%s' "${plh_snapshot}" | jq -r '[.[]? | select(type == "object" and .priority_lane == true) | .number | tostring
 		| select(test("^[1-9][0-9]*$"))] | unique_by(tonumber) | join(",")' 2>/dev/null || true)"
 	[[ "${plh_csv}" =~ ^[1-9][0-9]*(,[1-9][0-9]*)*$ ]] || plh_csv=""
-	if [ -z "${plh_csv}" ]; then
-		echo "PRIORITY_LANE_HOLD outcome=none reason=no_priority_pr" >&2
+	# Issue #11418: the live merge-lease holders of the default branch, read
+	# once per tick and only when they could start a hold. Fail-open.
+	if [ -n "${plh_db}" ] && [ "${PRIORITY_LANE_MAX_DEFER_S:-0}" -gt 0 ] 2>/dev/null \
+		&& [[ "${plh_repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] && [[ "${plh_repo}" != *..* ]] \
+		&& declare -F _pr_priority_lane_lease_holders_enabled >/dev/null 2>&1 \
+		&& declare -F _pr_priority_lane_lease_holders >/dev/null 2>&1 \
+		&& _pr_priority_lane_lease_holders_enabled; then
+		if ! plh_holders="$(_pr_priority_lane_lease_holders "${plh_repo}" "${plh_db}")"; then
+			plh_holders=""
+			plh_lease_note=" holders=read_failed"
+		fi
+		[[ "${plh_holders}" =~ ^[1-9][0-9]*(,[1-9][0-9]*)*$ ]] || plh_holders=""
+	fi
+	if [ -z "${plh_csv}" ] && [ -z "${plh_holders}" ]; then
+		echo "PRIORITY_LANE_HOLD outcome=none reason=no_priority_pr${plh_lease_note}" >&2
 		review_sweep_priority_lane_hold_out false "" "${plh_file}"
 		return 0
 	fi
@@ -587,6 +617,9 @@ review_sweep_priority_lane_hold()
 		review_sweep_priority_lane_hold_out false "${plh_csv}" "${plh_file}"
 		return 0
 	fi
+	# Union of the label / head-prefix priority PRs and the lease holders.
+	plh_pressure_csv="$(printf '%s,%s\n' "${plh_csv}" "${plh_holders}" | tr ',' '\n' | grep -E '^[1-9][0-9]*$' | sort -un | paste -sd, -)"
+	[[ "${plh_pressure_csv}" =~ ^[1-9][0-9]*(,[1-9][0-9]*)*$ ]] || plh_pressure_csv="${plh_csv}"
 	plh_now="$(date -u +%s 2>/dev/null)" || plh_now=""
 	[[ "${plh_now}" =~ ^[0-9]+$ ]] || plh_now=0
 	if declare -F zombie_queued_cutoff_epoch >/dev/null 2>&1; then
@@ -613,35 +646,51 @@ review_sweep_priority_lane_hold()
 		fi
 	fi
 	if ! printf '%s' "${plh_runs}" | jq -e 'length > 0 and all(.[]; type == "object" and (.workflow_runs | type) == "array")' >/dev/null 2>&1; then
-		echo "PRIORITY_LANE_HOLD outcome=read_failed reason=runs_listing" >&2
-		review_sweep_priority_lane_hold_out false "${plh_csv}" "${plh_file}"
+		echo "PRIORITY_LANE_HOLD outcome=read_failed reason=runs_listing${plh_lease_note}" >&2
+		review_sweep_priority_lane_hold_out false "${plh_csv}" "${plh_file}" "" "${plh_holders}"
 		return 0
 	fi
-	plh_hit="$(_pr_priority_lane_pressure "${plh_runs}" "${plh_csv}" "${plh_cutoff}" "${plh_now}" "${plh_db}")"
+	plh_hit="$(_pr_priority_lane_pressure "${plh_runs}" "${plh_pressure_csv}" "${plh_cutoff}" "${plh_now}" "${plh_db}")"
 	if [[ "${plh_hit}" =~ ^([1-9][0-9]*)\ ([0-9]+)(\ ([1-9][0-9]*))?$ ]]; then
 		plh_hold=true
 		plh_since="${BASH_REMATCH[4]}"
-		echo "PRIORITY_LANE_HOLD outcome=active pr=${BASH_REMATCH[1]} age_min=${BASH_REMATCH[2]}" >&2
+		# Issue #11418: name the holder when its queued run started the hold.
+		case ",${plh_holders}," in
+			*",${BASH_REMATCH[1]},"*) plh_holder_note=" holder=${BASH_REMATCH[1]}" ;;
+		esac
+		echo "PRIORITY_LANE_HOLD outcome=active pr=${BASH_REMATCH[1]} age_min=${BASH_REMATCH[2]}${plh_holder_note}${plh_lease_note}" >&2
 	else
-		echo "PRIORITY_LANE_HOLD outcome=none reason=no_queued_priority_run" >&2
+		echo "PRIORITY_LANE_HOLD outcome=none reason=no_queued_priority_run${plh_lease_note}" >&2
 	fi
-	review_sweep_priority_lane_hold_out "${plh_hold}" "${plh_csv}" "${plh_file}" "${plh_since}"
+	review_sweep_priority_lane_hold_out "${plh_hold}" "${plh_csv}" "${plh_file}" "${plh_since}" "${plh_holders}"
 	return 0
 }
 
-# review_sweep_priority_lane_hold_out <hold> <csv> <file> [<since_epoch>]:
+# review_sweep_priority_lane_hold_out <hold> <csv> <file> [<since_epoch>]
+# [<holders csv>]:
 # prints the hold line (`<hold> <csv|-> <since_epoch|->`) and writes the hold
 # file (a failed write only loses the final-CI hold). <since_epoch> is when
-# the hold started; the starvation cap is counted from it.
+# the hold started; the starvation cap is counted from it. A non-empty
+# <holders csv> (issue #11418) adds a 4th field to the line and a
+# `holders=<csv>` line to the file; without it both are as before.
 review_sweep_priority_lane_hold_out()
 {
-	local plo_hold="${1:-false}" plo_csv="${2:-}" plo_since="${4:-}"
+	local plo_hold="${1:-false}" plo_csv="${2:-}" plo_since="${4:-}" plo_holders="${5:-}"
 	[ -n "${plo_csv}" ] || plo_csv="-"
 	[[ "${plo_since}" =~ ^[1-9][0-9]{0,11}$ ]] || plo_since="-"
+	[[ "${plo_holders}" =~ ^[1-9][0-9]*(,[1-9][0-9]*)*$ ]] || plo_holders=""
 	if [ -n "${3:-}" ]; then
-		printf 'hold=%s\npriority=%s\nsince=%s\n' "${plo_hold}" "${plo_csv}" "${plo_since}" > "$3" 2>/dev/null || true
+		if [ -n "${plo_holders}" ]; then
+			printf 'hold=%s\npriority=%s\nsince=%s\nholders=%s\n' "${plo_hold}" "${plo_csv}" "${plo_since}" "${plo_holders}" > "$3" 2>/dev/null || true
+		else
+			printf 'hold=%s\npriority=%s\nsince=%s\n' "${plo_hold}" "${plo_csv}" "${plo_since}" > "$3" 2>/dev/null || true
+		fi
 	fi
-	echo "${plo_hold} ${plo_csv} ${plo_since}"
+	if [ -n "${plo_holders}" ]; then
+		echo "${plo_hold} ${plo_csv} ${plo_since} ${plo_holders}"
+	else
+		echo "${plo_hold} ${plo_csv} ${plo_since}"
+	fi
 }
 
 review_sweep_judge_final_ci_wait()
