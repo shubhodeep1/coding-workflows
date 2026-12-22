@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: How should the pipeline handle the root-cause fix sitting in `scripts/`, outside this heal issue's verified scope?\nChoices:\n- A: Widen the scope by human decision. The plan lists `scripts/codex_stall_guard.sh` (the forwarded-signal escalation uses the existing `STALL_KILL_GRACE_SECS` instead of `0.5`) and `scripts/codex_thread_reuse.sh` (the `--kill-after` grace at both `:552` and `:686` is longer than the guard grace). It also adds a regression test in `tests/test_codex_stall_guard_scripts.py` and a `changelog.d` fragment. An operator accepts the `heal_scope_plan_out_of_scope` hold and approves the plan by hand. (RECOMMENDED)\n- B: Stay inside the verified scope. Only add the regression test that reproduces the 0.5 s SIGKILL write-back loss, plus a changelog fragment, and leave the `scripts/` fix to a separate issue. The test will fail until that issue lands.\n- C: Close this heal issue as not fixable within its scope. A regular (non-heal) issue with the same diagnosis and the same suggested fix carries the `scripts/` change.",
+  "fingerprint": "3427109b86eae64378a45870417b2f958cac101e6d16d9a9776cc699ca08b481",
+  "lineage": {
+    "issue_number": 11724,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51058994077",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51058994077",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261222125203_332c90a1cf",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11724,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51058994077"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #11724 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-22T12:52:03Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
