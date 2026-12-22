@@ -1,0 +1,22 @@
+{
+  "discovered_at": "2026-12-22T07:39:38Z",
+  "issue_number": 11628,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 004 as out-of-scope; anchor=scripts/orchestrate_poll_process.sh:4732-4737; cited_path=scripts/orchestrate_poll_process.sh; files_touched=.github/workflows/validate.yml, README.md, agents.d/11536-validation-step-deadline.md, agents.d/11628-validation-deadline-from-job-limit.md, changelog.d/11628-validation-deadline-from-job-limit.md, scripts/run_validation_repo_checks.sh, scripts/validate_process.sh, tests/test_validate_step_deadline.py, tests/test_validation_durations.py.",
+  "phase": "review_autofix",
+  "pr_number": 11699,
+  "record_id": "lesson_20261222073938_7d7f85cc75",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "scripts/orchestrate_poll_process.sh",
+    ".github/workflows/validate.yml",
+    "README.md",
+    "agents.d/11536-validation-step-deadline.md",
+    "agents.d/11628-validation-deadline-from-job-limit.md",
+    "changelog.d/11628-validation-deadline-from-job-limit.md",
+    "scripts/run_validation_repo_checks.sh",
+    "scripts/validate_process.sh",
+    "tests/test_validate_step_deadline.py",
+    "tests/test_validation_durations.py"
+  ]
+}
