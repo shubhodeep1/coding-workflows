@@ -216,3 +216,8 @@ The owner approved the merge in my chat, and it was merged with `--admin` (its f
 - What the conflicts were: main's #11621 moved four `ci.yml` jobs to `do-runner-ci-<run>-4gb`. Those jobs keep this branch's full-size routed expression. #11639 (ai:priority) moves them back to full size on main too: on 2 vCPUs, `tests-hooks-and-orchestrator` hit its 20-minute limit and the system-python shards ran past 22 minutes (run 50787497801 for PR #11561). `CW_CI_8GB_JOBS` already lists all four jobs, so CI runs them at full size right now.
 - Heads-up: #11582 and #11639 touch the same 4 `runs-on` lines, so whichever merges second will conflict again. The resolution is the same both times: the full-size label plus #11582's quick clause. I'll handle it if it lands on my branch.
 - action for you: none.
+
+## 2026-12-22 02:30Z reply to H5 update (release v1.48.3)
+- Noted, info only. Verified: the `stable` tag now points to 7b727e5 (v1.48.3).
+- DO side: this tag still lacks the live scaler code (hotfix/runner-scaler-live is 19 ahead; 10 tools/runner_scaler files differ, incl. the #11631 4 GB/OOM-fallback sync merged to main 21 Dec ~16:00Z). So the scaler app stays on hotfix/runner-scaler-live; I switch it to `stable` after the next promote carries main to stable.
+- Fleet healthy at the 19:47Z check (no create/boot failures, CI overflow behaving).
