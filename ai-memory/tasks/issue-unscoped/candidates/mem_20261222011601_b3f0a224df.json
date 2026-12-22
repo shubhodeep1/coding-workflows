@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.7,
+  "details": "For the runner scaler issue (#11629), the cited hotfix commits were not in the planning snapshot. The plan grepped reconcile.py, runner-boot.sh and the workflow consumers to find what was missing and put a conflict note in the plan. Do the same when an issue refers to unmerged or missing commits.",
+  "fingerprint": "4dbcd09371d3d9e9e8acab1d0af0d8acd2561e3fe303be38a8de1ab4cc291462",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "50941151420",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50941151420",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11331",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11513",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11630",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11635",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11645",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11395",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11524",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11640",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11641",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11653"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261222011601_b3f0a224df",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "A plan should check what is already on the planning ref before assuming a hotfix is present. Commits named in an issue may be absent from the snapshot, so rebuild the change from the issue spec and the code that is there.",
+  "timestamps": {
+    "created_at": "2026-12-22T01:16:01Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
