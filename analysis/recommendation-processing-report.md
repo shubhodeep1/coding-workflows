@@ -2422,3 +2422,22 @@ Source commit: `8cb5fc92f4695aeb5ab7bd5e5d7efdf218835c80`
 | Blocked items | rejected | No per-item change. Covered by AUD-001/003/004/006, by the plans in open report PRs #10921 / #10998, by the project #10453 tracker exemption, or metadata-only private items. |
 | Observations (runner saturation, private red PRs, #11018 rollup, #11115 duplicate target, #10809 pre-push failure, #11057 acceptance-test trim) | rejected | The doc proposes no in-repo change, the item is tracked elsewhere, or it is a person's check. |
 | Checkout-gap note (`scripts/orchestrate_poll_process.sh` missing from the audit checkout) | rejected | An environment note, not a recommendation. |
+
+### `analysis/workflow-optimization-2026-12-21.md`
+Source doc: `analysis/workflow-optimization-2026-12-21.md`
+Processed: 2026-12-22
+Source commit: `537dbb99c3b1a04c2ee01d4e0c9c47af8c47c256`
+
+| Recommendation | Verdict | Evidence / reason |
+|---|---|---|
+| S1 (shallow `heal-pr-reconcile` checkout, unshallow in `_retarget_heal`) | applied | `fetch-depth: 1` on the `heal-pr-reconcile` checkout in `.github/workflows/internal-cancel-on-pr-close.yml`. `scripts/workflow_failure_heal_pr_reconcile.sh` runs `git fetch --unshallow origin main` only before a retarget merge. A failed unshallow closes the PR as `source_merged_unshallow_failed`. Changelog `changelog.d/11678-heal-reconcile-shallow-checkout.md`. Merged as PR 11693 (issue 11678). |
+| C1 (resolver provenance repeat cost) | applied via R2 | This is the same finding as R2 and is counted once. The `head=`/`base=` data it needs ships with R2 (PR 11698). |
+| C2 (bounded `semble_fallback_reasons` in the run view) | applied | Bounded `semble_fallback_reasons` copied into the run view in `scripts/analyze_workflow_logs.py`, next to `resolver_terminal`; per-run reasons in `scripts/cost_audit.py`. Changelog `changelog.d/11742-semble-fallback-reasons-run-rows.md`. Merged as PR 11745 (issue 11742). |
+| R1 (`TG_GROUP_POOL_SUPPORT_VERIFY outcome=fail reason=sha_format\|head_mismatch\|script_missing`) | applied | One branch per check in the verify step of `.github/workflows/tg_group_pool.yml`. The existing `::error::` text is unchanged. Changelog `changelog.d/11679-tg-group-pool-verify-reason.md`, fragment `agents.d/wfopt-2026-12-21-tg-group-pool-verify-reason.md`. Merged as PR 11694 (issue 11679). |
+| R2 (`head=`/`base=` on `RESOLVER_TERMINAL`, plus collector allowlist) | applied | `head=`/`base=` tokens on the terminal line in `scripts/review_conflict_resolve.sh` (`RESOLVER_TERMINAL_HEAD_SHA`). `"head"`/`"base"` added to `RESOLVER_TERMINAL_TAIL_KEYS` in `scripts/collect_workflow_logs.py`. Changelog `changelog.d/11680-resolver-terminal-head-base.md`, fragment `agents.d/wfopt-2026-12-21-resolver-terminal-head-base.md`. Merged as PR 11698 (issue 11680). |
+| R3 (`AUTO_RELEASE_PENDING_FIXES` log line) | applied | `AUTO_RELEASE_PENDING_FIXES count=<n> refs=<n,...>\|none` (or `count=unknown`) in `scripts/auto_release_stable.sh`, with no API call. Changelog `changelog.d/11681-auto-release-pending-fixes.md`, fragment `agents.d/wfopt-2026-12-21-auto-release-pending-fixes.md`. Merged as PR 11689 (issue 11681). |
+| CI re-sharding / rebalance | rejected | The doc dropped it as previously decided (report lines 1744 and 2004). Shard imbalance is still unverified. |
+| Promote follower `tags/promote-cycle-frozen` 404 warning | rejected | This is the expected no-freeze-tag path: `scripts/promote_candidate_follow.sh` sets `TAG_EXISTS=false`. It is benign, and the doc recommends no change. |
+| Semble/Serena, AI memory, prompt-cache and GH API audit sections (plus the Orchestrator Health and Pipeline Flow restatements) | rejected | The doc found no defect and proposes no separate change. The instrumentation proposals were rejected earlier (report lines 2179 and 2287). |
+| Consumer-owned failures (tier1 zero-second runs, npm-audit, cs_investigate, Finalize Project 26, dependency audit gate, binance validate) | rejected | They are outside this repository or have no logs, as the doc decided (report lines 2308 and 2335). |
+| Doc-dropped "already fixed on this ref" (tg stable-tag peel #11620, validate step deadline #11536, `ci-final-pr-<N>` coalescing) | already-implemented | Already on the ref, per the doc's own notes. |
