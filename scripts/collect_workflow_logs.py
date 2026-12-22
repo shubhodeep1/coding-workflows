@@ -146,6 +146,14 @@ REVIEW_AUTOFIX_RUN_SUMMARY_LINE = re.compile(
     r"^(?:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z )?REVIEW_AUTOFIX_RUN_SUMMARY_V1 (\{.*\})$"
 )
 ROOT_FAILURE_CLASS_RE = re.compile(r"[a-z0-9_]{1,64}")
+# workflow-optimization-2026-12-22 R4: first failing test file of a failed CI
+# run, read from the already downloaded logs (no new API calls). The path
+# allowlist is always applied with fullmatch (anchored ^...$); the line
+# patterns use search/finditer because Actions log lines start with a
+# timestamp. scripts/analyze_workflow_logs.py mirrors CI_FAILING_TEST_PATH_RE.
+CI_FAILING_TEST_PATH_RE = re.compile(r"tests/[A-Za-z0-9_/]{1,120}\.py")
+CI_PYTEST_FAILED_LINE_RE = re.compile(r"FAILED\s+(tests/\S+?\.py)(?=::|\s|$)")
+CI_TRACEBACK_TEST_FRAME_RE = re.compile(r'File "[^"\n]*?(tests/[A-Za-z0-9_/]+\.py)"')
 # Per-reviewer finding counts (scripts/review_findings_record.py, Refs #10058).
 # Anchored at both ends with bounded widths; the optional prefix is the GitHub
 # Actions log timestamp. The ::warning:: failure line never matches.
@@ -2296,6 +2304,102 @@ def _apply_root_failure_class_from_full_logs(run: dict[str, Any], full_logs: lis
     )
 
 
+def _normalize_log_step_label(value: Any) -> str:
+    """Lowercase and collapse every non-alphanumeric run to one space."""
+    if not isinstance(value, str):
+        return ""
+    return re.sub(r"[^a-z0-9]+", " ", value.lower()).strip()
+
+
+def _ci_failing_test_scan_text(full_logs: Any, failure_point: dict[str, Any]) -> str | None:
+    """Return the failed step's log, else the failed job's log, else None.
+
+    Archive labels come from _extract_step_name ("<job>/<step>" for step
+    logs, "<job>" for job logs), so both sides are normalized before the
+    comparison. Never falls back to scanning every log.
+    """
+    if not isinstance(full_logs, list):
+        return None
+    step_label = _normalize_log_step_label(failure_point.get("step_name"))
+    job_label = _normalize_log_step_label(failure_point.get("job_name"))
+    step_matches: list[tuple[str, str]] = []
+    job_text: str | None = None
+    for entry in full_logs:
+        if not isinstance(entry, dict):
+            continue
+        name = entry.get("step_name")
+        content = entry.get("content")
+        if not isinstance(name, str) or not isinstance(content, str):
+            continue
+        if "/" in name:
+            first, _sep, last = name.partition("/")
+            last = last.rsplit("/", 1)[-1]
+            if step_label and _normalize_log_step_label(last) == step_label:
+                step_matches.append((_normalize_log_step_label(first), content))
+        elif job_text is None and job_label and _normalize_log_step_label(name) == job_label:
+            job_text = content
+    if step_matches:
+        for first_label, content in step_matches:
+            if job_label and first_label == job_label:
+                return content
+        return step_matches[0][1]
+    return job_text
+
+
+def _ci_failing_test_from_full_logs(full_logs: Any, failure_point: Any) -> str | None:
+    """First pytest FAILED test file, else the last traceback tests/ frame.
+
+    workflow-optimization-2026-12-22 R4. Only the first FAILED candidate is
+    considered. Fails open: any error or no valid match yields None.
+    """
+    try:
+        if not isinstance(failure_point, dict):
+            return None
+        text = _ci_failing_test_scan_text(full_logs, failure_point)
+        if not text:
+            return None
+        failed_match = CI_PYTEST_FAILED_LINE_RE.search(text)
+        if failed_match is not None and CI_FAILING_TEST_PATH_RE.fullmatch(failed_match.group(1)):
+            return failed_match.group(1)
+        last_frame: str | None = None
+        for frame_match in CI_TRACEBACK_TEST_FRAME_RE.finditer(text):
+            last_frame = frame_match.group(1)
+        if last_frame is not None and CI_FAILING_TEST_PATH_RE.fullmatch(last_frame):
+            return last_frame
+        return None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _apply_ci_failing_test_from_full_logs(run: dict[str, Any], full_logs: list[dict[str, str]]) -> None:
+    """Set failure_point["failing_test"] on a trusted, failed CI run.
+
+    workflow-optimization-2026-12-22 R4. Changes the existing failure_point
+    dict in place so shallow copies of the row stay consistent. Rows that
+    fail the gate are left untouched; a gated-in row without a valid match
+    loses any stale value. Fails open on any error.
+    """
+    try:
+        failure_point = run.get("failure_point")
+        if (
+            run.get("workflow_family") != "ci"
+            or str(run.get("conclusion") or "").lower() != "failure"
+            or run.get("origin_trust", "trusted") != "trusted"
+            or run.get("log_download_status") == "excluded_untrusted_origin"
+            or not isinstance(failure_point, dict)
+        ):
+            return
+        failing_test = _ci_failing_test_from_full_logs(full_logs, failure_point)
+        if failing_test is None:
+            failure_point.pop("failing_test", None)
+        else:
+            failure_point["failing_test"] = failing_test
+    except Exception:  # noqa: BLE001
+        failure_point = run.get("failure_point") if isinstance(run, dict) else None
+        if isinstance(failure_point, dict):
+            failure_point.pop("failing_test", None)
+
+
 def _reviewer_findings_from_full_logs(full_logs: Any) -> list[dict[str, Any]]:
     """Parse REVIEWER_FINDINGS lines (Refs #10058).
 
@@ -2883,6 +2987,7 @@ def export_categorized_logs(
             if full_logs:
                 _apply_cost_telemetry_from_full_logs(run, full_logs)
                 _apply_root_failure_class_from_full_logs(run, full_logs)
+                _apply_ci_failing_test_from_full_logs(run, full_logs)
                 _apply_reviewer_findings_from_full_logs(run, full_logs)
                 _apply_resolver_terminal_from_full_logs(run, full_logs)
                 _apply_ai_memory_from_full_logs(run, full_logs)
@@ -3438,6 +3543,7 @@ def main(argv: list[str] | None = None) -> int:
             if full_logs:
                 _apply_cost_telemetry_from_full_logs(run, full_logs)
                 _apply_root_failure_class_from_full_logs(run, full_logs)
+                _apply_ci_failing_test_from_full_logs(run, full_logs)
                 _apply_reviewer_findings_from_full_logs(run, full_logs)
                 _apply_resolver_terminal_from_full_logs(run, full_logs)
                 _apply_ai_memory_from_full_logs(run, full_logs)
