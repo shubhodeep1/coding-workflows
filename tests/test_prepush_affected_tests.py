@@ -2253,13 +2253,14 @@ def test_wrapper_logs_baseline_first_failure_per_inherited_file(tmp_path):
 
 
 @pytest.mark.parametrize(("dockerfile_source", "packages"), [
-	("scripts/codex_isolated_exec.sh", ("python3-yaml", "python3-jsonschema")),  # implement gate
-	("scripts/review_sandbox/Dockerfile", ("python3-yaml", "python3-jsonschema")),  # review and conflict-resolver gates
+	("scripts/codex_isolated_exec.sh", ("python3-yaml", "python3-jsonschema", "python3-jinja2")),  # implement gate
+	("scripts/review_sandbox/Dockerfile", ("python3-yaml", "python3-jsonschema", "python3-jinja2")),  # review and conflict-resolver gates
 	("scripts/clarify_sandbox/Dockerfile", ("python3-yaml",)),  # heal gate
 ])
 def test_gate_images_install_python_test_deps(dockerfile_source, packages):
 	# Issue #10249: without PyYAML the contract tests failed to collect on both
 	# trees in the gate container and were reported as inherited.
+	# Refs #11632: jinja2 for the family and template tests.
 	text = (REPO_ROOT / dockerfile_source).read_text(encoding="utf-8")
 	installs = [line for line in text.splitlines() if "apt-get install" in line]
 	for package in packages:
