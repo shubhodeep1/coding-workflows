@@ -132,6 +132,13 @@
 # priority heads first. No API call.
 # Log: `PRIORITY_LANE pr=<n> outcome=... surface=final_ci`; the summary lines
 # gain `deferred_priority_lane=<n>`.
+# Lease holders (issue #11418): the hold file may carry a 4th line,
+# `holders=<csv>`, the default branch's live merge-lease holders (written
+# only when there are any). Any other line still rejects the whole file.
+# With PRIORITY_LANE_LEASE_HOLDERS_ENABLED on (default true) each listed head
+# that is not a priority head is passed to _pr_priority_lane_decide as
+# `holder`: never deferred, logged `outcome=exempt reason=lease_holder`. Its
+# order among the other heads is unchanged. No API call.
 # While the hold is active, a non-priority head whose gate the snapshot
 # does not know yet is decided before its status read. A `deferred` head is
 # not read this tick, so `deferred_priority_lane` can count a head whose gate
@@ -469,6 +476,7 @@ review_final_ci_sweep_main()
 	# Priority lane (issue #10048; header).
 	local fci_lane_on=false fci_lane_hold=false fci_lane_deferred=0 fci_lane_rows="" fci_lane_n fci_lane_p fci_lane_u
 	local fci_lane_since="" fci_lane_done fci_lane_sorted fci_lane_first fci_lane_rest fci_lane_qline
+	local fci_lane_holders=""
 	local -A fci_lane_prio=() fci_lane_updated=()
 	wf="${REVIEW_FINAL_CI_WORKFLOW:-}"
 	if [ -z "${wf}" ]; then
@@ -506,11 +514,15 @@ review_final_ci_sweep_main()
 		if [ -n "${FINAL_CI_SWEEP_PRIORITY_LANE_FILE:-}" ] && [ -f "${FINAL_CI_SWEEP_PRIORITY_LANE_FILE}" ] \
 			&& grep -qx 'hold=true' "${FINAL_CI_SWEEP_PRIORITY_LANE_FILE}" 2>/dev/null \
 			&& grep -Eqx 'priority=([1-9][0-9]*(,[1-9][0-9]*)*|-)' "${FINAL_CI_SWEEP_PRIORITY_LANE_FILE}" 2>/dev/null \
-			&& ! grep -Evqx 'hold=(true|false)|priority=([1-9][0-9]*(,[1-9][0-9]*)*|-)|since=([1-9][0-9]{0,11}|-)' "${FINAL_CI_SWEEP_PRIORITY_LANE_FILE}" 2>/dev/null; then
+			&& ! grep -Evqx 'hold=(true|false)|priority=([1-9][0-9]*(,[1-9][0-9]*)*|-)|since=([1-9][0-9]{0,11}|-)|holders=([1-9][0-9]{0,9}(,[1-9][0-9]{0,9})*)' "${FINAL_CI_SWEEP_PRIORITY_LANE_FILE}" 2>/dev/null; then
 			fci_lane_hold=true
 			# When the hold started (the starvation-cap origin); absent or `-`:
 			# the cap is counted from each PR's updated_at.
 			fci_lane_since="$(grep -Ex 'since=[1-9][0-9]{0,11}' "${FINAL_CI_SWEEP_PRIORITY_LANE_FILE}" 2>/dev/null | head -n1 | cut -d= -f2)"
+			# Issue #11418: the live merge-lease holders are exempt from the hold.
+			if declare -F _pr_priority_lane_lease_holders_enabled >/dev/null 2>&1 && _pr_priority_lane_lease_holders_enabled; then
+				fci_lane_holders="$(grep -Ex 'holders=[1-9][0-9]{0,9}(,[1-9][0-9]{0,9})*' "${FINAL_CI_SWEEP_PRIORITY_LANE_FILE}" 2>/dev/null | head -n1 | cut -d= -f2)"
+			fi
 		fi
 		fci_lane_rows="$(jq -r '.[]? | select(type == "object" and ((.number | tostring) | test("^[1-9][0-9]*$")))
 			| "\(.number) \(if .priority_lane == true then "true" else "false" end) \((.updated_at // "") | tostring | if test("^[0-9T:.Z-]+$") then . else "-" end | if . == "" then "-" else . end)"' \
@@ -520,6 +532,12 @@ review_final_ci_sweep_main()
 			fci_lane_prio["${fci_lane_n}"]="${fci_lane_p}"
 			fci_lane_updated["${fci_lane_n}"]="${fci_lane_u}"
 		done <<< "${fci_lane_rows}"
+		# A holder that is not a label priority PR passes `holder` to
+		# _pr_priority_lane_decide; only `true` orders a head first.
+		while read -r fci_lane_n; do
+			[[ "${fci_lane_n:-}" =~ ^[1-9][0-9]*$ ]] || continue
+			[ "${fci_lane_prio[${fci_lane_n}]:-false}" = "true" ] || fci_lane_prio["${fci_lane_n}"]="holder"
+		done <<< "$(printf '%s' "${fci_lane_holders}" | tr ',' '\n')"
 	fi
 
 	listing="$(gh_retry _safe_gh_jq "repos/${REPOSITORY}/actions/workflows/${wf}/runs?per_page=100" 2>/dev/null || echo "")"
