@@ -3449,6 +3449,42 @@ jobs:
 
           exit "${reviewers_rc}"
 
+      # Issue #11688: the review sandbox prepare stderr (review_untrusted_sandbox.sh
+      # ::error:: lines) only reaches the summariser / per-reviewer side logs, so a
+      # sandbox_prepare_failed / sandbox_unavailable failure never showed its cause
+      # in the job log. Print a filtered, command-neutralised tail of those logs.
+      # Diagnostics only: isolation and the reviewers step result are unchanged.
+      - name: Show review sandbox prepare-failure evidence (failure only)
+        if: failure() && steps.reviewers.outcome == 'failure'
+        continue-on-error: true
+        run: |
+          set -uo pipefail
+          sbx_diag_token="$(od -An -N16 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n' || true)"
+          [[ "${sbx_diag_token}" =~ ^[0-9a-f]{32}$ ]] || sbx_diag_token=""
+          sbx_diag_files=()
+          if [ -n "${RUNTIME_DIR:-}" ] && [ -d "${RUNTIME_DIR}" ]; then sbx_diag_files+=("${RUNTIME_DIR}"/summariser_*.log); fi
+          if [ -n "${PREVIOUS_REVIEWS_DIR:-}" ] && [ -d "${PREVIOUS_REVIEWS_DIR}" ]; then sbx_diag_files+=("${PREVIOUS_REVIEWS_DIR}"/*.log); fi
+          sbx_diag_lines=""
+          sbx_diag_seen=0
+          for sbx_diag_file in ${sbx_diag_files[@]+"${sbx_diag_files[@]}"}; do
+            { [ -f "${sbx_diag_file}" ] && [ -s "${sbx_diag_file}" ]; } || continue
+            sbx_diag_seen=$((sbx_diag_seen + 1))
+            [ "${sbx_diag_seen}" -le 40 ] || break
+            sbx_diag_name="$(basename "${sbx_diag_file}" | tr -cd 'A-Za-z0-9._-')"
+            sbx_diag_match="$({ grep -aE '::(error|warning)::|Review (isolation requires|isolation support missing|ephemeral workspace mismatch|workspace path rejected|Claude support missing|sandbox)|Invalid review|prepare-ephemeral|REVIEW_UTILITY_ISOLATION|AI_ENGINE_FALLBACK' "${sbx_diag_file}" 2>/dev/null || true; } | tail -n 20 | tr -d '\000-\010\013-\037\177' | cut -c1-500 | sed -e 's/##\[/##\\[/g' -e "s/^/${sbx_diag_name:-log}: /" || true)"
+            [ -z "${sbx_diag_match}" ] || sbx_diag_lines+="${sbx_diag_match}"$'\n'
+          done
+          if [ -n "${sbx_diag_lines}" ] && [ -n "${sbx_diag_token}" ]; then
+            echo "::group::Review sandbox prepare-failure evidence"
+            echo "::stop-commands::${sbx_diag_token}"
+            printf '%s' "${sbx_diag_lines}"
+            echo "::${sbx_diag_token}::"
+            echo "::endgroup::"
+          else
+            echo "No review sandbox prepare-failure cause was found in the reviewer or summariser logs; likely causes are the silent image-build exit in review_untrusted_sandbox.sh (empty image id), a prepare timeout, or a workspace snapshot failure."
+          fi
+          exit 0
+
       - name: Upload per-reviewer logs (always)
         if: always() && env.PREVIOUS_REVIEWS_DIR != '' && env.AUTOFIX_STALE_BASE_SKIP != 'true' && env.AUTOFIX_PRE_REVIEW_RESOLVE != 'true' && env.INTEGRATION_TEST_REPAIR_ACTIVE != 'true'
         continue-on-error: true
