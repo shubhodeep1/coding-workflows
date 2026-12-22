@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/ci.yml:6366-6369 | severity=critical | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The required `lint` aggregate check (check run 50033694210 on head 563844aa436e624f9102a6098f94839b9039f610) is red with `##[error]CI jobs that did not succeed: tests-system-python`, because `tests-system-python (4)` was cancelled while `tests-main-delta` reported `full_required=true`.\n  WHY: The aggregate exits 1 on any needed job that did not succeed, so the PR head has no completed system-Python test result and auto-merge stays blocked. Reviewers disagree on severity: openai_gpt-6-luna rated it BLOCKER (confidence 5), and the other three rated it NIT (confidence 2). The NIT reviewers say the cancellation is a runner or infrastructure event that no hunk in the PR can cause, and that the fix is to re-run the cancelled shard rather than change code.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- .github/workflows/ci.yml (the `lint` aggregate job that reads `CI_NEEDS_JSON`; check run 50033694210 on head 563844aa436e624f9102a6098f94839b9039f610) | severity=NIT | confidence=2\n  PROBLEM: The required `lint` gate on the PR head is red, so this head has no system-Python test result. The aggregate step printed `##[error]CI jobs that did not succeed: tests-system-python` because `tests-system-python (4)` ended `cancelled` while `tests-main-delta` reported `full_required=true`. This is a cancellation, not a test assertion failure, and no hunk touches `ci.yml` or a test that `tests-system-python` alone owns.\n  WHY: With `full_required=true`, the aggregate treats a cancelled gated job as not succeeded and exits 1. Auto-merge stays blocked until the shard is re-run and passes, so the editor should re-run it rather than change code.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- .github/workflows/ci.yml (the `lint` aggregate job over `CI_NEEDS_JSON`) | severity=NIT | confidence=2\n  PROBLEM: Check run 50033694210 (`lint`) is red with `##[error]CI jobs that did not succeed: tests-system-python`, because `tests-system-python (4)` was cancelled. `tests-main-delta` reported `full_required=true`, so the cancelled job counts as not succeeded.\n  WHY: The aggregate gate exits 1 on any needed job that did not succeed. The cancellation is a runner or infrastructure event that nothing in the last-run diff can cause, so the fix is to re-run the cancelled shard, not to change code.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/ci.yml:6366-6369 | severity=BLOCKER | confidence=5\n  PROBLEM: The PR's `lint` check is red because `tests-system-python` was cancelled while the full test suite was required.\n  WHY: The aggregate rejects jobs that did not succeed and exits 1, so the run has no completed system-Python test result and the required check stays failing.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/ci.yml (not touched by the PR diff; observed on PR head 563844aa check run 50033694210) | `lint` aggregate step, `##[error]CI jobs that did not succeed: tests-system-python`; `tests-system-python (4)` in `cancelled` state | severity=NIT | confidence=2\n  PROBLEM: The PR head's required `lint` gate is red. The `tests-system-python` job was cancelled while `tests-main-delta` requested the full suite (`full_required=true`), so the aggregate counted a required job that did not succeed and exited 1.\n  WHY: No hunk in the PR diff touches `ci.yml` or any file that job selects, and the cancellation is a runner or infrastructure event. It needs a re-run of the cancelled job, not a code change.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "61309383cd7e5fd5e392a92a5b8163800ebee431700056525381bdeccbac0303",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11008,
+    "run_id": "51001178655",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51001178655",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261222081441_8ba9965266",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11008,
+    "run_id": "51001178655"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-22T08:14:41Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
