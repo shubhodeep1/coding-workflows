@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- agents.d/11421-ci-self-hosted-routing.md:7 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The \"Backstop.\" bullet does not mention that a run with a job in_progress on its droplet label is now skipped with `outcome=skipped reason=run_busy`.\n  WHY: The agents.md text folded in at release will describe the old behavior, so agents or operators may misread a run_busy skip. All four reviewers rated it NIT. Opus suggests editing the existing fragment, while Sonnet says a new fragment is the right place.\n- scripts/ci_cancelled_rerun.py:4018-4022 | severity=low | confidence=3\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The run_busy skip treats any in_progress droplet job as proof that droplets are serving the run, with no bound on how long that job has been in progress.\n  WHY: A hung or dead droplet defers the reroute until the 45/60/90-minute job timeout instead of the 20-minute threshold. The delay is bounded, so it is not a permanent stall. Opus and Sonnet reviewed the same concern and chose not to report it.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Keep the agent-facing description of the review sweep's backstop in parity with the changed behavior (new `skipped reason=run_busy` rule).\n  expected_change_site: agents.d/11421-ci-self-hosted-routing.md, \"Backstop.\" bullet (line 7)\n  confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  EVIDENCE: The bullet still describes only the queue-timeout reroute. No hunk in the PR touches that file, and no new agents.d fragment documents the run_busy reason.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- agents.d/11421-ci-self-hosted-routing.md:7 | severity=NIT | confidence=4\n  PROBLEM: The \"Backstop.\" bullet was not updated for the new `run_busy` skip. scripts/ci_cancelled_rerun.py lines 4018-4022 now skip a run while any of its jobs is in_progress on its droplet label. The README, the code comment at lines 3826-3829 and the changelog were updated.\n  WHY: No code breaks. The folded agents.md text will still say any run past the threshold is rerouted, so a run_busy skip looks unexplained. The suggested fix is to add a clause to the existing fragment (\u00a725).\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- agents.d/11421-ci-self-hosted-routing.md:7 | severity=NIT | confidence=3\n  PROBLEM: The \"Backstop.\" bullet does not mention that a run with a job running on its droplet label is now skipped with `outcome=skipped reason=run_busy`.\n  WHY: Nothing fails at runtime, but an operator may take a run_busy log line for a fault. Per \u00a725 the doc update belongs in a new fragment file.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- agents.d/11421-ci-self-hosted-routing.md:7 | severity=NIT | confidence=4\n  PROBLEM: The backstop description says an attempt-1 run with an overdue droplet job is rerouted, but it omits the new `run_busy` skip when another job is running on a droplet.\n  WHY: Pipeline agents consuming this context are told the old behavior and can misdiagnose the intentional `run_busy` outcome as a failed reroute.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/ci_cancelled_rerun.py:4018-4022 | severity=NIT | confidence=3\n  PROBLEM: The skip treats any in_progress job on the run's droplet label as proof that droplets are serving the run, with no bound on how long that job has been in progress.\n  WHY: A droplet that hangs or dies mid-job leaves its job in_progress until the 45/60/90-minute job timeout. The run is not rerouted at the 20-minute threshold in that window. The delay is bounded, so this is a deferred-recovery tradeoff and not a permanent stall.\n- TASK_GAP: agents.d/11421-ci-self-hosted-routing.md (line 7) | severity=NIT | confidence=4\n  Requirement: Keep the repository's agent-facing description of the review sweep's backstop in parity with the changed behavior. The PR updated README.md:324 and 6107-6108 and the code comment at scripts/ci_cancelled_rerun.py:3828-3830 for the new `skipped reason=run_busy` rule.\n  Expected change site: agents.d/11421-ci-self-hosted-routing.md, \"Backstop.\" bullet (line 7)\n  Evidence of absence: The bullet still says the backstop \"reroutes an attempt-1 final-CI run whose job has waited on `do-runner-ci-<run id>` longer than `CI_SELF_HOSTED_BACKSTOP_MINUTES` (default 20)\" and does not mention the run_busy skip. No hunk in the PR touches that file, and no new agents.d fragment documents the new log reason.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "8aa847e313236fc85ed3faa5507c44cc9da3a12738912dbacfe7ad3c8cdd18d8",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11720,
+    "run_id": "51041540017",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51041540017",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261222112759_f533d82a3e",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11720,
+    "run_id": "51041540017"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-22T11:27:59Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
