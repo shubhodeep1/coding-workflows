@@ -36676,9 +36676,12 @@ def test_integration_ci_red_records_without_a_repair_when_none_can_run():
 					os.remove(path)
 			out, state, files = _icr_run(tmp, work, state_in, _icr_runs(head), env)
 			assert f"INTEGRATION_CI_RED project=7 head={head} {expect}" in out, f"{case}: {out}"
-			# The stall hold runs only while a repair is in flight for the head.
-			if case == "repair already ran here":
+			# The stall hold runs while a repair is in flight for the head, or while
+			# no integration PR exists yet (approved SETUP-2); not when the helper
+			# did not send the repair.
+			if case in ("repair already ran here", "no integration PR"):
 				assert f"FLAGS head={head} project=7" in out and "hold=active" in out, case
+				assert "are held for up to 12 hour(s)" in files["comment"], case
 			else:
 				assert "FLAGS head= project=" in out and "hold=none" in out, case
 			assert state["integration_ci_red_head"] == head, case
@@ -36712,6 +36715,31 @@ def test_integration_ci_red_retries_a_skipped_repair_without_a_second_comment():
 		out, state, files = _icr_run(tmp, work, state, _icr_runs(head))
 		assert "action=already_dispatched reason=marker_present run=4951 hold=active" in out, out
 		assert len(files["dispatch"].splitlines()) == 2
+
+
+def test_integration_ci_red_late_retry_restarts_the_hold_window():
+	with tempfile.TemporaryDirectory() as tmp:
+		work = _itr_fixture(tmp, _ITR_WRAPPER_WITH_INPUT)
+		head = _icr_head(work)
+		# The first red tick, 13 hours ago, could not send the repair.
+		old = {"final_merge_pr": 42, "integration_ci_red_head": head, "integration_ci_red_action": "skipped",
+			"integration_ci_red_run_id": 4951, "integration_ci_red_since": int(time.time()) - 13 * 3600}
+		out, state, files = _icr_run(tmp, work, old, _icr_runs(head))
+		assert f"INTEGRATION_CI_RED project=7 head={head} action=repair_dispatched run=4951 hold=active" in out, out
+		assert f"FLAGS head={head} project=7" in out
+		assert state["integration_ci_red_action"] == "repair_dispatched"
+		assert state["integration_ci_red_since"] >= int(time.time()) - 60
+		assert not files["comment"] and not files["alert"]
+
+
+def test_integration_ci_red_hold_text_names_an_in_flight_repair_without_a_hold():
+	with tempfile.TemporaryDirectory() as tmp:
+		work = _itr_fixture(tmp, _ITR_WRAPPER_WITH_INPUT)
+		head = _icr_head(work)
+		out, state, files = _icr_run(tmp, work, {"final_merge_pr": 42}, _icr_runs(head), {"INTEGRATION_CI_RED_HOLD_MAX_HOURS": "0"})
+		assert "action=repair_dispatched run=4951 hold=expired" in out, out
+		assert "A repair is in flight for this head" in files["comment"] and "No repair is running" not in files["comment"]
+		assert "A repair is in flight for this head" in files["alert"]
 
 
 def test_integration_ci_red_hold_expires():
@@ -36790,6 +36818,7 @@ def test_integration_ci_red_wiring_and_poll_workflow_forwarding():
 	step = workflow[workflow.index("      - name: Process each tracking issue"):]
 	step = step[:step.index("\n      - name: ", 10)]
 	assert "INTEGRATION_CI_RED_REPAIR_ENABLED: ${{ vars.INTEGRATION_CI_RED_REPAIR_ENABLED || 'true' }}" in step
+	assert "INTEGRATION_CI_RED_HOLD_MAX_HOURS: ${{ vars.INTEGRATION_CI_RED_HOLD_MAX_HOURS || '12' }}" in step
 
 
 # --- attempt journal in the stall judge (issue #8428, P1) ---------------------------

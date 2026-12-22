@@ -15781,13 +15781,14 @@ check_integration_branch_staleness() {
 #   <!-- ai:integration-ci-red:v1 project=<N> head=<sha> -->
 # and sends one WARNING alert; later ticks on the same head post neither, but
 # retry a repair that was skipped. While a repair is in flight for the head
-# (repair_dispatched / already_dispatched) and for at most
-# INTEGRATION_CI_RED_HOLD_MAX_HOURS (default 12) from integration_ci_red_since,
-# it sets INTEGRATION_CI_RED_ACTIVE_HEAD / INTEGRATION_CI_RED_ACTIVE_PROJECT
+# (repair_dispatched / already_dispatched) or no integration PR exists yet
+# (skipped reason=no_integration_pr), and for at most
+# INTEGRATION_CI_RED_HOLD_MAX_HOURS (default 12) from integration_ci_red_since
+# (reset when a retried repair goes out), it sets INTEGRATION_CI_RED_ACTIVE_HEAD / INTEGRATION_CI_RED_ACTIVE_PROJECT
 # (read by execute_stall_recovery_action: `STALL_SKIP
 # reason=integration_base_red` for escalate_human, close_and_reissue and
 # retrigger_review of PR phases). A newer head, a green/cancelled run, a
-# skipped repair or an expired hold ends the skip. The marker comment is
+# repair the helper did not send or an expired hold ends the skip. The marker comment is
 # write-only: the dedupe reads the trusted state.
 # Log (one line per red head per tick, or per lookup failure):
 #   INTEGRATION_CI_RED project=<N> head=<sha|none> action=<repair_dispatched|already_dispatched|lookup_failed|skipped> [reason=<token>] [run=<id> hold=<active|expired|none>]
@@ -15921,17 +15922,23 @@ _check_integration_ci_red()
 	if [ "${icr_marker_head}" != "${icr_head}" ]; then
 		icr_new_head="true"
 		icr_since="${icr_now}"
+	elif [ "${icr_prev_action}" = "skipped" ] && [ "${icr_action}" != "skipped" ]; then
+		# A retried repair that goes out now starts its own hold window, so a
+		# late dispatch is not left without a hold.
+		icr_since="${icr_now}"
 	fi
-	# The stall hold runs only while a repair is in flight for this head
-	# (repair_dispatched or already_dispatched), and at most
-	# INTEGRATION_CI_RED_HOLD_MAX_HOURS (default 12; 0 = never hold) from the
-	# tick that first saw the head red. A skipped repair, an expired hold or a
-	# missing start time lets stall recovery escalate as before.
+	# The stall hold runs while a repair is in flight for this head
+	# (repair_dispatched or already_dispatched) or while no integration PR
+	# exists yet to repair it (skipped reason=no_integration_pr, approved
+	# SETUP-2 of issue #11340), and at most INTEGRATION_CI_RED_HOLD_MAX_HOURS
+	# (default 12; 0 = never hold) from the tick that first saw the head red
+	# or that sent a retried repair. Any other skipped repair, an expired hold
+	# or a missing start time lets stall recovery escalate as before.
 	icr_hold_hours="${INTEGRATION_CI_RED_HOLD_MAX_HOURS:-12}"
 	[[ "${icr_hold_hours}" =~ ^[0-9]{1,4}$ ]] || icr_hold_hours=12
 	icr_hold="none"
-	case "${icr_action}" in
-		repair_dispatched|already_dispatched)
+	case "${icr_action}:${icr_reason}" in
+		repair_dispatched:*|already_dispatched:*|skipped:no_integration_pr)
 			if [[ "${icr_since}" =~ ^[0-9]{1,12}$ ]] && [ "$(( icr_now - 10#${icr_since} ))" -lt "$(( 10#${icr_hold_hours} * 3600 ))" ]; then
 				icr_hold="active"
 				INTEGRATION_CI_RED_ACTIVE_HEAD="${icr_head}"
@@ -15945,7 +15952,7 @@ _check_integration_ci_red()
 		# A retried repair that now went out (or found the head repaired)
 		# updates the recorded action; no second comment or alert.
 		if [ "${icr_prev_action}" = "skipped" ] && [ "${icr_action}" != "skipped" ]; then
-			if jq --arg action "${icr_action}" '.integration_ci_red_action = $action' \
+			if jq --arg action "${icr_action}" --argjson since "${icr_now}" '.integration_ci_red_action = $action | .integration_ci_red_since = $since' \
 				"${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"; then
 				if declare -F post_state_comment >/dev/null 2>&1; then
 					post_state_comment >/dev/null 2>&1 || echo "::warning::${icr_log} state write failed head=${icr_head}."
@@ -15971,8 +15978,10 @@ _check_integration_ci_red()
 	[ -n "${icr_run_url}" ] || icr_run_url="run ${icr_run_id}"
 	if [ "${icr_hold}" = "active" ]; then
 		icr_hold_text="Stall escalations, reissues and review retriggers of this project's PR phases are held for up to ${icr_hold_hours} hour(s) while this head stays red."
+	elif [ "${icr_action}" != "skipped" ]; then
+		icr_hold_text="A repair is in flight for this head; stall recovery is not held (the hold window is off or has expired)."
 	else
-		icr_hold_text="No repair is running, so stall recovery is not held; the poller retries the repair each tick while this head stays red."
+		icr_hold_text="No repair is running, so stall recovery is not held; the poller tries the repair again each tick while this head stays red, within the repair helper's own limits."
 	fi
 	# The backticks are Markdown code spans, not command substitution.
 	# shellcheck disable=SC2016
@@ -27811,12 +27820,13 @@ execute_stall_recovery_action() {
     return 1
   fi
   # Issue #11340: while this project's integration branch head is a red
-  # sync/merge-resolve head with a repair in flight (_check_integration_ci_red,
-  # bounded by INTEGRATION_CI_RED_HOLD_MAX_HOURS), its PR phases' final-CI
-  # failures are inherited, so escalation, reissue and review retriggers of
-  # those phases are held and no attempt is counted. Phases without a PR
-  # (clarification, planning, approval, implementing) recover as before. A
-  # newer head, a green run, a skipped repair or an expired hold ends it.
+  # sync/merge-resolve head with a repair in flight or no integration PR yet
+  # (_check_integration_ci_red, bounded by INTEGRATION_CI_RED_HOLD_MAX_HOURS),
+  # its PR phases' final-CI failures are inherited, so escalation, reissue and
+  # review retriggers of those phases are held and no attempt is counted.
+  # Phases without a PR (clarification, planning, approval, implementing)
+  # recover as before. A newer head, a green run, a repair the helper did not
+  # send or an expired hold ends it.
   if [ -n "${INTEGRATION_CI_RED_ACTIVE_HEAD:-}" ] && [[ "${INTEGRATION_CI_RED_ACTIVE_PROJECT:-}" =~ ^[1-9][0-9]*$ ]] \
     && [ "${INTEGRATION_CI_RED_ACTIVE_PROJECT}" = "${TRACKING_NUM:-}" ]; then
     case "${phase}:${action}" in
