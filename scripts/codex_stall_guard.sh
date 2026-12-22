@@ -469,8 +469,15 @@ def _forward_signal(signum: int, _frame) -> None:
 			child.send_signal(signum)
 	except ProcessLookupError:
 		return
+	# Issue #11726 (carried over from #11724): wait the stall-kill grace
+	# (CODEX_STALL_KILL_GRACE_SECONDS, default 30) before the SIGKILL fallback,
+	# not 0.5 s. codex_isolated_exec.sh's on_signal needs that time to
+	# docker-kill its container, finish the lockfile phase and run
+	# workspace_py transfer; an earlier SIGKILL threw away the sandbox
+	# edits of a timed-out attempt. A child that ignores TERM is still
+	# SIGKILLed once the grace runs out.
 	if kill_timer is None or not kill_timer.is_alive():
-		kill_timer = threading.Timer(0.5, _kill_child_group_if_running)
+		kill_timer = threading.Timer(float(STALL_KILL_GRACE_SECS), _kill_child_group_if_running)
 		kill_timer.daemon = True
 		kill_timer.start()
 
