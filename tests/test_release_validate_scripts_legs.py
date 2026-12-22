@@ -287,6 +287,9 @@ def test_registry_comment_names_only_commands_the_leg_script_runs() -> None:
 	for entry in registry:
 		assert entry in commands, entry
 	assert "PYTHONDONTWRITEBYTECODE=1 python3 tests/test_conflict_manifest_union_contract.py" in registry
+	# tests/test_conflict_guard_hook_template_merge.py::test_workflows_register_conflict_resolve_tests reads these.
+	for name in ("test_review_conflict_resolve_sandbox_only.py", "test_conflict_guard_hook_template_merge.py"):
+		assert f"PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q tests/{name}" in registry, name
 
 
 def test_command_list_is_complete_and_sound() -> None:
