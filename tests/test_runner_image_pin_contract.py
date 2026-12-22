@@ -29,12 +29,15 @@ from __future__ import annotations
 import ast
 import json
 import re
+import sys
 from pathlib import Path
 
 import yaml
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+# CI runs this file as a plain script, so `from scripts import ...` needs the repo root.
+sys.path.insert(0, str(REPO_ROOT))
 WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
 TEMPLATES_DIR = REPO_ROOT / "workflow-templates"
 CI_WORKFLOW = WORKFLOWS_DIR / "ci.yml"

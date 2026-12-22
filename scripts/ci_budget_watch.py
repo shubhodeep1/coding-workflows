@@ -240,6 +240,9 @@ def job_timeouts(ci_workflow: Path) -> dict[str, int]:
 	out: dict[str, int] = {}
 	for job_id, job in (data.get("jobs") or {}).items():
 		minutes = hosted_timeout_minutes(job.get("timeout-minutes")) if isinstance(job, dict) else None
+		if minutes is None and isinstance(job, dict) and isinstance(job.get("timeout-minutes"), str):
+			# A reworded routing expression would otherwise drop the job from the watch silently.
+			print(f"::warning::budget-watch timeout-unparsed job={job_id}", file=sys.stderr)
 		if minutes and minutes > 0:
 			out[job_id] = minutes
 			name = job.get("name")
