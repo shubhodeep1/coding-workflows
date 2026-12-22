@@ -2,7 +2,7 @@
   "deferred": [],
   "running": [],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-20T16:05:10Z",
+  "tick_at": "2026-12-22T02:01:45Z",
   "totals": {
     "deferred": 0,
     "running": 0,
@@ -16,7 +16,7 @@
   "tracking_issues": [
     {
       "current_wave": 9,
-      "integration_ahead_by": "36",
+      "integration_ahead_by": "40",
       "issue_counts": {
         "closed": 0,
         "done": 0,
@@ -36,29 +36,8 @@
       "wave_complete": false
     },
     {
-      "current_wave": 4,
-      "integration_ahead_by": "8",
-      "issue_counts": {
-        "closed": 0,
-        "done": 0,
-        "implementation_failed": 0,
-        "in_progress": 1,
-        "merged": 0,
-        "not_created": 0,
-        "ready_to_merge": 0,
-        "review_blocked": 0,
-        "skipped": 0
-      },
-      "number": 11258,
-      "project_complete": false,
-      "status": "in-progress",
-      "title": "[Orchestrator] Shorten the main-to-stable promote cycle without weakening real-run proof",
-      "total_waves": 4,
-      "wave_complete": false
-    },
-    {
-      "current_wave": 5,
-      "integration_ahead_by": "14",
+      "current_wave": 7,
+      "integration_ahead_by": "18",
       "issue_counts": {
         "closed": 0,
         "done": 0,
@@ -75,6 +54,27 @@
       "status": "in-progress",
       "title": "[Orchestrator] Apply analysis recommendations from workflow-optimization-2026-12-14.md",
       "total_waves": 7,
+      "wave_complete": false
+    },
+    {
+      "current_wave": 1,
+      "integration_ahead_by": "0",
+      "issue_counts": {
+        "closed": 0,
+        "done": 0,
+        "implementation_failed": 0,
+        "in_progress": 0,
+        "merged": 0,
+        "not_created": 0,
+        "ready_to_merge": 1,
+        "review_blocked": 0,
+        "skipped": 0
+      },
+      "number": 11671,
+      "project_complete": false,
+      "status": "in-progress",
+      "title": "[E2E Smoke Test] Review-Blocked Simulation (run 50933949825)",
+      "total_waves": 1,
       "wave_complete": false
     }
   ]
