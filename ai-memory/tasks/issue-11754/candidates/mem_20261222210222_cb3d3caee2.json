@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: Which stop path should hand a \"base already delivers this PR\" case to the new comparison?\nChoices:\nA. Only the unblock judge, through the labels it already handles (`ai:resolver-escalated` on the PR, or `ai:blocked` after the review-blocked judge gives up). This matches the issue text exactly, but an item parked at `ai:review-blocked`, as #11708 was, is not seen until something else adds one of those labels.\nB. Add the same base-commit comparison and hold to the review-blocked judge's `merge_conflict` skip path in `scripts/review_rb_judge.sh` as well, so both judges carry the logic. This catches the incident directly but puts the comparison in two judges.\nC. Keep the comparison in the unblock judge only. When the review-blocked judge hits `merge_conflict` after the conflict resolver stopped on no progress or ran out of attempts, it hands the item over through the existing `ai:blocked` handover, so the unblock judge runs the check. One place holds the logic, and the incident path is covered. (RECOMMENDED)",
+  "fingerprint": "279640489f83b8030eb31cb22ae746b18b5971d74e338b3278ba1541423ca87f",
+  "lineage": {
+    "issue_number": 11754,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51167502262",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51167502262",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261222210222_cb3d3caee2",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11754,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51167502262"
+  },
+  "sensitive": true,
+  "status": "candidate",
+  "summary": "Issue #11754 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-22T21:02:22Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
