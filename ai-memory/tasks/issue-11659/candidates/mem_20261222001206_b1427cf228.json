@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: The listed step can't be moved unchanged, so how should the `orchestrate-poll (4)` runtime be brought back under budget-watch's 22m30s warning line (0.75 \u00d7 the 30 minutes)?\nChoices:\nA) Send more tests to `tests-system-python`. Raise the share of post-fast-fail tests that `scripts/ci_poll_test_subsets.py` offloads (for example from 1/3 to 1/2). Run the \"Orchestrate poll process offloaded unit tests\" step on more `tests-system-python` legs that have room (for example legs 6, 27, 13, 12, 1, 17 from this run's headroom table), so each leg's share fits with a margin. This follows #11155 and #11291, adds no job names and doesn't change `timeout-minutes`. (RECOMMENDED)\nB) Add a sixth matrix group (`poll-group: 5`). **Note:** this creates a new job name, `orchestrate-poll (5)`, which goes against the issue's \"do not split tests into new required job names\". It also adds a runner per CI run, which conflicts with \u00a726 of the system instructions (runner concurrency).\nC) Raise the default `CI_POLL_TEST_SHARDS` (for example from 4 to 6) so each group runs more local workers in parallel. This changes no jobs, but it only helps if the runner has spare CPU cores.\nD) Make no change and close this as a one-run outlier (23m05s, still 7 minutes under the 30-minute limit).",
+  "fingerprint": "7ad858c7ed7e358a081e3b65c193110e2c9f8c06530ef59d68b394c1685e4b2f",
+  "lineage": {
+    "issue_number": 11659,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "50931942531",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50931942531",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261222001206_b1427cf228",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11659,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "50931942531"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #11659 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-22T00:12:06Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
