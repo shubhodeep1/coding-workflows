@@ -41,12 +41,14 @@ The same gate ships as a reusable workflow, `issue_dedup_gate.yml`. tele-funtoke
   - `cs_verdict.py validate` schema-checks the verdict.
 
   The gate follows this pattern with GitHub reads in place of bridge reads.
-- **Sibling work.** The "AI layer for performance issue diagnostics" plan (tele-funtoken-msg-scoring) enriches new auto-heal remediation issues with Opus at the same point in `auto_heal_issue_dispatch.py::_handle_source_opened`. Both layers share `issue_dedup_gate.yml`, one job and one Opus run per batch: the dedup verdict comes first, and enrichment runs only for `new` (Q11 A). This plan ships the workflow with `mode: dedup` and reserves `mode: dedup_and_enrich` and the verdict's `enrichment` field for that plan. shubhodeep1/tele-funtoken-msg-scoring#5699 (`docs/plans/auto-heal-perf-remediation-enrichment-plan.md`) implements `dedup_and_enrich`:
-  - the `bridge_targets` input;
-  - the per-candidate `enrich` flag;
-  - the `bridge_requests` relay;
-  - the enrichment schema and prompt;
-  - tele rendering.
+- **Sibling work.** The "AI layer for performance issue diagnostics" plan (tele-funtoken-msg-scoring) enriches new auto-heal remediation issues with Opus at the same point in `auto_heal_issue_dispatch.py::_handle_source_opened`. Both layers share `issue_dedup_gate.yml`, one job and one Opus run per batch: the dedup verdict comes first, and enrichment runs only for `new` (Q11 A). This plan shipped the workflow with `mode: dedup` and reserved `mode: dedup_and_enrich` and the verdict's `enrichment` field for that plan. shubhodeep1/tele-funtoken-msg-scoring#5699 (`docs/plans/auto-heal-perf-remediation-enrichment-plan.md`) defines `dedup_and_enrich`, and calls this workflow `issue_precreate_gate.yml`; the file is `issue_dedup_gate.yml`. Its parts:
+  - the `bridge_targets` input: **deferred** to a later change whose source is that plan (#11532, Q2);
+  - the per-candidate `enrich` flag: **implemented** (#11532; absent means true, `false` opts out, any other value counts as false);
+  - the `bridge_requests` relay: **deferred** with `bridge_targets` (#11532, Q2); the only read requests stay `github_requests`;
+  - the enrichment schema and prompt: **implemented** (#11532). The caller passes its field contract as the `enrichment_schema` input, so tele-funtoken-msg-scoring owns every field and coding-workflows defines none. The prompt's enrichment section is appended only in this mode;
+  - tele rendering: tele-funtoken-msg-scoring's side.
+
+  `mode: dedup_and_enrich` (#11532) runs in the same job and the same Opus run as `dedup`: the verdict comes first, and the verdict's `enrichment` is kept only on a `new` verdict of an enriched candidate whose enrichment matches `enrichment_schema`. Anything else, and an empty or invalid schema, sets `enrichment` to `null` and keeps the verdict (fail open). `dedup` output, prompt and log lines are unchanged.
 
 ## Decisions
 
@@ -70,7 +72,7 @@ The same gate ships as a reusable workflow, `issue_dedup_gate.yml`. tele-funtoke
 
 ### D4 — One reusable workflow shared with the diagnostics layer
 
-- **Chosen:** `issue_dedup_gate.yml` takes batches and a `mode` input. The sibling enrichment plan adds `dedup_and_enrich` to the same job and Opus run (Q11 A).
+- **Chosen:** `issue_dedup_gate.yml` takes batches and a `mode` input. `dedup_and_enrich`, the sibling enrichment plan's mode, runs in the same job and Opus run (Q11 A); implemented in #11532 with the field contract supplied by the caller (`enrichment_schema`).
 - **Alternatives considered:** Separate jobs or workflows per layer.
 - **Why:** §33 (fold before adding jobs). One Opus run instead of two. The dedup verdict decides whether enrichment is needed at all.
 
@@ -173,7 +175,7 @@ Subcommands:
        "reason":"<= 400 chars", "enrichment":null}]}
      ```
 
-     `enrichment` must be `null` in `mode=dedup`.
+     `enrichment` must be `null` in `mode=dedup` (the reply is rejected otherwise). In `mode=dedup_and_enrich` it is never a reason to reject the reply: a non-null `enrichment` on a verdict other than `new`, on a candidate with `enrich: false`, or one that does not match `enrichment_schema` is coerced to `null` and logged as `ISSUE_DEDUP_GATE op=enrichment key=<k> outcome=dropped reason=<token>`.
   6. Applies the decision table:
 
      | Verdict | Re-verification | Decision |
@@ -225,7 +227,8 @@ In `check_failure_triage.sh`, between the supersede check (`:2664-2667`) and the
 - **Inputs:**
   - `candidates_json` (string, ≤ 20 candidates, each ≤ 32 KB);
   - `target_repository`;
-  - `mode` (`dedup`, default; `dedup_and_enrich` reserved);
+  - `mode` (`dedup`, default; `dedup_and_enrich`, implemented in #11532);
+  - `enrichment_schema` (string, default empty; read only in `dedup_and_enrich`): the caller's field contract, `{"context_fields": [<candidate key>...], "fields": {"<name>": {"type": "string|integer|number|boolean|string_array", "max_length": 1-2000 (string types only), "required": <bool>}}}`. Names match `^[a-z][a-z0-9_]{0,39}$`, at most 20 fields and 10 context fields, no unknown keys, at most 16 KB. Each forwarded context value and each enrichment is capped at 8 KB. An empty or invalid schema does not fail the job: enrichment is off (`ISSUE_DEDUP_GATE op=enrichment outcome=disabled reason=schema_missing|schema_invalid|prompt_section_missing`);
   - `support_ref`.
 - **Output:** `verdicts_json` (the decision array).
 - **Steps:**
