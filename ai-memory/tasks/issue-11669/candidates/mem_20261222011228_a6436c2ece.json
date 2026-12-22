@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.9,
+  "details": "Implementation Plan\n\nImplementation plan for issue #11669: fix the stale \"scaler dependency\" sentence in the agents fragment\n\nPlanning ref: `600b3ed59b407e562d56c34297e76fc13fe15204` (branch `main`). The integration-branch mismatch line reads `unknown`, not `true`, so this plan is not blocked by it.\n\n## Files likely to change\n- `agents.d/cw-internal-droplet-overflow.md`\n\n## Acceptance\nACCEPTANCE: test tests/test_agents_fragment_contract.py::test_pending_fragments_fold_into_this_repository\nACCEPTANCE: post-merge none: documentation-only change to a pending agents fragment; no workflow behaviour changes\n\n## Functions or modules to implement\n- No code changes. This is a one-sentence documentation correction in `agents.d/cw-internal-droplet-overflow.md`, line 4 (the `**Scaler dependency.**` bullet).\n- The current line 4 text: \"The scaler serves non-`ci.yml` runs and keeps `CW_DO_OVERFLOW` (on at a 15-minute hosted wait, off below 5) only in the build deployed from `hotfix/runner-scaler-live`; the scaler code in this tree still admits `ci.yml` runs only. If a scaler without that support runs while the variable is `true`, \u2026\"\n- The new line 4 text: \"The scaler serves non-`ci.yml` runs and keeps `CW_DO_OVERFLOW` (on at a 15-minute hosted wait, off below 5) in the scaler code on main (the \"internal\" CI run kind in tools/runner_scaler/runner_scaler/reconcile.py), synced from `hotfix/runner-scaler-live`. If a scaler without that support runs while the variable is `true`, routed jobs wait on an unserved label: set `CW_DO_OVERFLOW=false`, or `RUNNER_SCALER_CI_OVERFLOW_VARIABLE=off` on the scaler.\"\n  - The `; ` before the replaced clause becomes the end of that sentence, and the next sentence (\"If a scaler without that support runs \u2026\") stays word for word, as the issue requires.\n  - Wrap the path in backticks (`` `tools/runner_scaler/runner_scaler/reconcile.py` ``) to match the code-span style the rest of the fragment uses.\n- Leave the HTML marker on line 1, line 2, line 3 and line 5 unchanged.\n\n## Data structures affected\n- None.\n\n## API or interface changes\n- None. The agents section marker `<!-- agents: section=\"Workflow architecture\" -->` stays as it is, so the fragment still folds into the same section.\n\n## Decisions\n### D1 \u2014 Use the replacement wording the issue gives\n- Chosen: Replace only the named clause with the issue's wording, mark the path as a code span, and keep the following sentence unchanged.\n- Alternatives considered: Rewrite the whole Scaler-dependency bullet; or delete the fallback sentence now that main carries the support.\n- Why: The activation-gap fix asks for the smallest change and says to keep the fallback sentence. The code backs the new wording: `tools/runner_scaler/runner_scaler/reconcile.py` lines 174\u2013181 define `CI_INTERNAL_KIND = \"internal\"` for every other coding-workflows workflow, and `changelog.d/runner-scaler-hotfix-sync.md` (\"Overflow for coding-workflows' other workflows\" bullet) records that the internal run kind and the `CW_DO_OVERFLOW` handling are on main.\n\n### D2 \u2014 No changelog fragment\n- Chosen: Do not add a `changelog.d/` fragment.\n- Alternatives considered: Add a `changelog.d/11669-*.md` note.\n- Why: The change corrects an unreleased agents fragment and changes no behaviour, so there is nothing for users to read in a changelog. It also keeps the diff to the single file the issue names.\n\n## Security considerations\n- No trust boundary, endpoint, secret or permission is touched. The text only changes the documented scaler state.\n- The kill-switch guidance (`CW_DO_OVERFLOW=false` / `RUNNER_SCALER_CI_OVERFLOW_VARIABLE=off`) stays, so operators keep the safe fallback for a scaler build that lacks the support.\n- Abuse case: none. The file is documentation that gets folded into agents.md.\n\n## Potential risks or edge cases\n- The fragment must keep its exact `<!-- agents: section=\"Workflow architecture\" -->` marker, or the fragment checks and the fold fail. The edit does not touch line 1.\n- No conflicting text was found: a search of `tests/` and `scripts/` found no test that pins the old wording.\n- Conflict check: the issue's evidence matches the code (reconcile.py lines 174\u2013181 define `CI_INTERNAL_KIND`, and the changelog records the sync). No mismatch was found.\n\n## Testing considerations\n- Run `tests/test_agents_fragment_contract.py`, especially `test_pending_fragments_fold_into_this_repository`, to confirm the fragment still parses and folds.\n- Run `scripts/check_agents_md_direct_edits.py` in CI. It should pass, because only an `agents.d/` file changes.\n- No new tests are needed for a prose correction.\n\nScope-mode: Hold Scope\nReuse-audit: extends agents.d/cw-internal-droplet-overflow.md\nScope-mode justification: The issue names one clause in one file and gives the exact replacement. The fix edits that fragment in place, which keeps the agents fragment mechanism (\u00a725) and changes nothing else. A wider rewrite would add risk without closing any other activation gap.\n\nPLAN_SELF_CHECK: PASS\nSTATUS: CLEAR\nTo proceed reply:\n\n/approved\n\nTo restart clarification reply:\n\n/reclarify\n\n<!-- ai:plan-context-at:v1 at=2026-12-22T01:06:48Z newest=2026-12-22T01:05:41Z -->\n<!-- AI_ACCEPTANCE_V1 {\"checks\":[],\"errors\":[],\"post_merge\":null,\"post_merge_none\":\"documentation-only change to a pending agents fragment; no workflow behaviour changes\",\"schema\":\"acceptance.v1\",\"source\":\"plan\",\"state\":\"valid\",\"tests\":[{\"name\":\"test_pending_fragments_fold_into_this_repository\",\"path\":\"tests/test_agents_fragment_contract.py\",\"red_on_base\":false}]} -->\n<!-- ai:plan-proposal:v1 -->",
+  "fingerprint": "eeeb140eb7851ba0faa1382c82646845615437e9f311a512573c7e3195264ce4",
+  "lineage": {
+    "issue_number": 11669,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "50941293735",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50941293735",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11669"
+    ],
+    "workflow": "plan"
+  },
+  "record_id": "mem_20261222011228_a6436c2ece",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11669,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "50941293735"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation plan posted for issue #11669",
+  "timestamps": {
+    "created_at": "2026-12-22T01:12:28Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
