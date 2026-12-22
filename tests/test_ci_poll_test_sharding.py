@@ -10129,6 +10129,11 @@ class PromotePart3Split11708ContractTest(unittest.TestCase):
 		self.assertEqual(len(test_ids), len(set(test_ids)))
 		split_ids = [test_id for test_id in test_ids if test_id.startswith(f"{PROMOTE_11708_SPLIT_MODULE}::")]
 		self.assertGreaterEqual(len(split_ids), 2)
+		# The ast order above is pytest's only while the split module stays flat:
+		# a test class or a parametrized test would shift the awk parity in ci.yml.
+		split_source = (REPO_ROOT / PROMOTE_11708_SPLIT_MODULE).read_text(encoding="utf-8")
+		self.assertFalse([node.name for node in ast.parse(split_source).body if isinstance(node, ast.ClassDef)])
+		self.assertNotIn("parametrize", split_source)
 		shares: dict[int, list[str]] = {}
 		for leg in PROMOTE_11708_PART3_LEGS:
 			with self.subTest(leg=leg):

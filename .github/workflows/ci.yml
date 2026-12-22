@@ -2762,8 +2762,8 @@ jobs:
     # part 1; PR #10808's final CI run 48740129328 ran its shard for 906s and
     # was cancelled at the 30-minute limit inside part 1. Leg 28 took 11-12
     # minutes in run 48736637967. No main run after #11127 had finished when
-    # #11144 was planned, so legs 28 and 5 have not yet been measured with
-    # their part. budget-watch (scripts/ci_budget_watch.py) times both only
+    # #11144 was planned, so legs 28, 24 and 29 (#11708) are not yet measured
+    # with their part. budget-watch (scripts/ci_budget_watch.py) times them only
     # on main runs where this job runs: scheduled runs, pushes where
     # tests-main-delta sets full_required, and pushes with
     # MAIN_PUSH_DELTA_CI_ENABLED=false; on other main pushes the legs are
@@ -2773,7 +2773,7 @@ jobs:
     # (#11121), but not while any tests-system-python issue is open (all
     # legs share the base-name marker; logged action=exists), and not below
     # 27 minutes (0.9) within 7 days of that same leg's closed issue
-    # (action=cooldown). The issue, or a CI_BUDGET warning for leg 28 or 5,
+    # (action=cooldown). The issue, or a CI_BUDGET warning for leg 28, 24 or 29,
     # is the trigger to move single modules between the promote-cycle parts, or
     # to move a part to another measured leg under the #10432, #10628,
     # #10662, #10703 and #10956 per-leg caps. Leg 14 stays the validation
@@ -5580,23 +5580,15 @@ jobs:
             exit 1
           fi
 
-      # #11121: the other half of "Promote cycle unit tests (moved part 1)"
-      # (see that step): test_orchestrate_poll_promote_cycle.py and
-      # test_promote_candidate_follow.py, after the leg's shard. The body is
-      # part 2's with its own modules, /tmp stem, "part 3" label and the
-      # #11708 split block. On leg 5 until #11708: that leg hit 30 minutes in
-      # 8 of 33 hosted runs, and this step was cut off after 713-782s in jobs
-      # 157367454417, 157379825775 and 157388923194 with no failed test
-      # (6.8-11.9 minutes when it finishes). The first module is ~96% of the
-      # step (864s of 901s locally; test_pipeline_instruction_files_count_as_code
-      # 275s), so the block splits it by collection index: leg 24 (max 19.9
-      # minutes) runs the odd ones with that test (~6.7), leg 29 (max 20.7)
-      # the even ones and the second module (~5.7). If that test's index turns
-      # even, swap the residues. One step, not a ~5 KB second copy.
-      # #11144: local times scaled by 0.79, not hosted; budget-watch warns at
-      # 22m30s for legs 24 and 29 when this job runs, and that warning or its
-      # ai:ci-budget issue (held back in the cases the job header comment
-      # lists) is the trigger to move a module or this part.
+      # #11121: the other half of "Promote cycle unit tests (moved part 1)";
+      # part 2's body with its own modules, /tmp stem and "part 3" label.
+      # #11708 took it off leg 5 (cut off at 30 minutes, no failed test, jobs
+      # 157367454417, 157379825775, 157388923194). The split block divides
+      # the first module (~96% of the step) by collection index: leg 24 runs
+      # the odd ones (with the 275s test_pipeline_instruction_files_count_as_code),
+      # leg 29 the even ones and the second module.
+      # #11144: budget-watch warns at 22m30s for legs 24 and 29; that warning
+      # or its ai:ci-budget issue is the trigger to move a module or this part.
       - name: Promote cycle unit tests (moved part 3)
         if: strategy.job-index == 24 || strategy.job-index == 29
         env:
