@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/ci_main_delta.sh:968-969 | severity=low | confidence=2\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: CI check \"tests-main-delta-shards (5)\" (run 50884739849) hit its 600-second window with reason=shard_timed_out. Every result before the cutoff passed, and the log has no traceback. The \"lint\" check failed only because it depends on this shard.\n  WHY: This is a time-budget overrun that no hunk in the PR can cause, so a CI re-run should clear it. All three reviewers rated it NIT. Only anthropic_claude-opus-5_5 and z-ai_glm-5_3-flash cited the line, via the `ci_main_delta_log run_tests fail shard_timed_out` reference. anthropic_claude-sonnet-5_5 cited only the log line.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Gate only the new code path behind `GATE_IMAGE_JINJA2_ENABLED`,\" where unset, empty, or `true` enables it, `false` disables it, and other values disable it with a warning.\n  expected_change_site: Runtime gate decision paths for the review, conflict-resolver, and implement gates.\n  confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The PR adds no runtime flag handling, and the variable appears only in comments and the changelog. The reviewer notes that the issue also says the variable \"needs no runtime wiring beyond a comment\", which contradicts this requirement. anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5 and z-ai_glm-5_3-flash reviewed the same gap and rejected it, because the issue's specific unconditional-install instruction overrides the generic gating paragraph.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/ci_main_delta.sh:968-969 | severity=NIT | confidence=2\n  PROBLEM: CI check \"tests-main-delta-shards (5)\" (run 50884739849) stopped at its 600-second window with reason=shard_timed_out. Every pytest result before the cutoff passed, and the log has no traceback. The \"lint\" check failed only because it requires this shard to succeed.\n  WHY: This is a time-budget overrun that no PR hunk can cause, and a CI re-run should clear it.\n- Pass-1 task gaps not adopted: the GATE_IMAGE_JINJA2_ENABLED runtime wiring (the issue's specific instruction wins), and the \"red-on-base\" acceptance row (a measurement artifact).\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/ci_main_delta.sh (log line `CI_MAIN_DELTA mode=run_tests outcome=fail reason=shard_timed_out`) | severity=NIT | confidence=2\n  PROBLEM: Shard 5/7 used up its 600-second window. The log has no traceback, and the dependent `lint` check failed only because it aggregates that shard.\n  WHY: None of the PR's changes can add 600 seconds to a shard, so a re-run should clear it.\n- Pass-1 task gaps not reported: the GATE_IMAGE_JINJA2_ENABLED runtime handling, and the \"red-on-base\" acceptance status.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP:\n  Requirement: \u201cGate only the new code path behind `GATE_IMAGE_JINJA2_ENABLED`,\u201d with unset, empty, or `true` enabling it, `false` disabling it, and other values disabling it with a warning.\n  Expected change site: Runtime gate decision paths for the review, conflict-resolver, and implement gates.\n  Evidence of absence: The PR changes image package installation and its dependency test, but adds no runtime flag handling. The variable appears only in comments and the changelog. The issue also says the variable \u201cneeds no runtime wiring beyond a comment,\u201d directly contradicting this requirement.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/ci_main_delta.sh (CI check \"tests-main-delta-shards (5)\", run 50884739849; log line `CI_MAIN_DELTA mode=run_tests outcome=fail reason=shard_timed_out`) | severity=NIT | confidence=2\n  PROBLEM: The shard hit its time budget before finishing its pytest run. The log tail has no traceback or assertion failure, and the PR diff cannot add 600 seconds of shard time. The dependent `lint` check failed only because it aggregates the shard.\n  WHY: This is a CI time-budget overrun, not a defect in the changed code. A re-run is the remedy, which is why two prior editor passes marked it non-actionable.\n- Pass-1 TASK_GAP rejections confirmed: the GATE_IMAGE_JINJA2_ENABLED runtime-switch gap (the issue's specific instruction mandates an unconditional install with a comment-only switch name), and the \"red-on-base\" acceptance row (the acceptance harness ran the base copy of the test file).\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "5a5028a33633778fccdd3a1ed35ca2b6f6a4d01563aab78fdc1161437d6d213d",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11653,
+    "run_id": "50935572027",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50935572027",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261222004449_e74869ff23",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11653,
+    "run_id": "50935572027"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-22T00:44:49Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
