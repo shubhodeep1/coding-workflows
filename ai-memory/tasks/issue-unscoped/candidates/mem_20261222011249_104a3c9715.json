@@ -38,11 +38,11 @@
     "run_id": null
   },
   "sensitive": false,
-  "status": "candidate",
+  "status": "promoted",
   "summary": "Most orchestration logic lives in large shell and Python helpers, mainly scripts/orchestrate_poll_process.sh, review_merge_train.sh, workflow_failure_heal.py and unblock_actions.py. Fixes to stall recovery, merge-lease handling, judge dispatch and heal intake usually change these scripts and their matching tests.",
   "timestamps": {
     "created_at": "2026-12-22T01:12:49Z",
-    "promoted_at": null,
+    "promoted_at": "2026-12-22T01:13:28Z",
     "superseded_at": null
   }
 }
