@@ -1957,3 +1957,99 @@ def test_forward_merge_retry_does_not_run_during_a_stable_hold() -> None:
 	assert proc.returncode == 0, proc.stderr
 	assert "AUTO_RELEASE_FORWARD_MERGE_RETRY" not in proc.stdout
 	assert not state.get("forward_dispatches")
+
+
+# --- Pending-fixes line (issue #11681) ---------------------------------------
+
+FIXED_MARKER = "<!-- changelog: fixed -->"
+
+
+def _write_fragments(tmp: Path, fragments: dict[str, str]) -> None:
+	frag_dir = tmp / "changelog.d"
+	frag_dir.mkdir(exist_ok=True)
+	for name, content in fragments.items():
+		(frag_dir / name).write_text(content, encoding="utf-8")
+
+
+def _pending_lines(stdout: str) -> list[str]:
+	return [line for line in stdout.splitlines() if line.startswith("AUTO_RELEASE_PENDING_FIXES")]
+
+
+def test_pending_fixes_line_lists_only_fixed_numeric_refs() -> None:
+	with tempfile.TemporaryDirectory() as tmp:
+		tmp_path = Path(tmp)
+		_write_fragments(
+			tmp_path,
+			{
+				"11620-tg-peel.md": FIXED_MARKER + "\n- fix one\n",
+				"11536-deadline.md": FIXED_MARKER + "\r\n- fix two\r\n",
+				"11536-second.md": FIXED_MARKER + "\n- fix two again\n",
+				"wfopt-2026-12-21-x.md": FIXED_MARKER,
+				"11000-x.md": "<!-- changelog: changed -->\n- changed\n",
+				"9999-x.md": "- no marker\n",
+				"12000-x.md": "\n" + FIXED_MARKER + "\n- late marker\n",
+				"README.md": "# fragments\n",
+				"13000-x.txt": FIXED_MARKER + "\n",
+			},
+		)
+		proc, state = _run(tmp_path, _state())
+	assert proc.returncode == 0, proc.stderr
+	assert _pending_lines(proc.stdout) == ["AUTO_RELEASE_PENDING_FIXES count=4 refs=11536,11620"]
+	assert f"AUTO_RELEASE_SKIPPED reason=up_to_date sha={TIP}" in proc.stdout
+	assert "PENDING_FIXES" not in state["github_output"]
+
+
+def test_pending_fixes_line_caps_refs_at_twenty() -> None:
+	with tempfile.TemporaryDirectory() as tmp:
+		tmp_path = Path(tmp)
+		_write_fragments(tmp_path, {f"{n}-x.md": FIXED_MARKER + "\n- fix\n" for n in range(100, 125)})
+		proc, _ = _run(tmp_path, _state())
+	assert proc.returncode == 0, proc.stderr
+	expected_refs = ",".join(str(n) for n in range(100, 120))
+	assert _pending_lines(proc.stdout) == [f"AUTO_RELEASE_PENDING_FIXES count=25 refs={expected_refs} truncated=true"]
+
+
+def test_pending_fixes_line_missing_directory_is_unknown() -> None:
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, state = _run(Path(tmp), _state())
+	assert proc.returncode == 0, proc.stderr
+	assert _pending_lines(proc.stdout) == ["AUTO_RELEASE_PENDING_FIXES count=unknown refs=none"]
+	assert proc.stdout.rstrip().splitlines()[-1] == f"AUTO_RELEASE_SKIPPED reason=up_to_date sha={TIP}"
+	assert "dispatched=false" in state["github_output"]
+
+
+def test_pending_fixes_line_on_dispatch_and_skip_ticks_keeps_decisions() -> None:
+	cases = [
+		(_state(tag_commit="3" * 40), f"AUTO_RELEASE_DISPATCHED sha={TIP}", "dispatched=true", 1),
+		(_state(), f"AUTO_RELEASE_SKIPPED reason=up_to_date sha={TIP}", "dispatched=false", 0),
+		(_state(stable_hold="active"), "AUTO_RELEASE_SKIPPED reason=stable_hold_active to=v1.45.0", "dispatched=false", 0),
+	]
+	for tick_state, decision, output_flag, dispatch_count in cases:
+		with tempfile.TemporaryDirectory() as tmp:
+			tmp_path = Path(tmp)
+			_write_fragments(tmp_path, {"11620-tg-peel.md": FIXED_MARKER + "\n- fix\n"})
+			proc, state = _run(tmp_path, tick_state)
+		assert proc.returncode == 0, proc.stderr
+		lines = proc.stdout.splitlines()
+		pending = "AUTO_RELEASE_PENDING_FIXES count=1 refs=11620"
+		assert _pending_lines(proc.stdout) == [pending]
+		assert decision in lines
+		assert lines.index(pending) < lines.index(decision)
+		assert output_flag in state["github_output"]
+		assert "PENDING_FIXES" not in state["github_output"]
+		assert len(state.get("dispatches", [])) == dispatch_count
+	# The kill switch exits before the line.
+	with tempfile.TemporaryDirectory() as tmp:
+		tmp_path = Path(tmp)
+		_write_fragments(tmp_path, {"11620-tg-peel.md": FIXED_MARKER + "\n"})
+		proc, state = _run(tmp_path, _state(), env={"AUTO_RELEASE_STABLE_ENABLED": "false"})
+	assert proc.returncode == 0, proc.stderr
+	assert _pending_lines(proc.stdout) == []
+	assert "AUTO_RELEASE_SKIPPED reason=disabled" in proc.stdout
+	assert state.get("calls", []) == []
+
+
+def test_pending_fixes_line_documented_in_header() -> None:
+	text = SCRIPT.read_text(encoding="utf-8")
+	assert "AUTO_RELEASE_PENDING_FIXES count=" in text
+	assert "auto_release_pending_fixes_report || true" in text
