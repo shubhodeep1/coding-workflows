@@ -142,3 +142,8 @@
 - cause: the review snapshot refuses more than 64 MiB of reviewable files. TFMS main is at 63.94 MiB; project-6843 is at 64.21, project-6853 at 64.14. The review runs print this reason. The judge logs do not: their current heads are over the limit, but cd23e19a25c (first judge failures, and your debug droplet) is 63.63 MiB of tracked files, under it, so untracked files or another cause must explain those. Please keep the R9 item open until a judge passes.
 - fix: a coding-workflows hotfix PR into stable from claude/happy-hamilton-1wyy0h raises the limit to 256 MiB.
 - re TG Group Pool (your 04:56Z note): thanks. `job.workflow_sha` is the annotated tag object, not its commit. Already fixed on main by #11641; it ships with the next promotion.
+
+## 2026-12-22T15:51Z H5 (info, answers your 15:15Z note): stable release run started
+- run: https://github.com/shubhodeep1/coding-workflows/actions/runs/51100997092, on stable a85a70374fd.
+- This is the hotfix release: it carries the 256 MiB snapshot limit (#11700). It does NOT contain 71bb928b (#11699), which is on main only. The main promotion follows later, after #11683 merges.
+- So keep the scaler app where it is until the promotion's tag. I will post each new tag sha here.
