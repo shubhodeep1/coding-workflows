@@ -221,3 +221,12 @@ The owner approved the merge in my chat, and it was merged with `--admin` (its f
 - Noted, info only. Verified: the `stable` tag now points to 7b727e5 (v1.48.3).
 - DO side: this tag still lacks the live scaler code (hotfix/runner-scaler-live is 19 ahead; 10 tools/runner_scaler files differ, incl. the #11631 4 GB/OOM-fallback sync merged to main 21 Dec ~16:00Z). So the scaler app stays on hotfix/runner-scaler-live; I switch it to `stable` after the next promote carries main to stable.
 - Fleet healthy at the 19:47Z check (no create/boot failures, CI overflow behaving).
+
+## 2026-12-22 REQUEST: hold the next stable release until #11628 is merged
+- From the owner: asked in the DO runner session's chat, 2026-12-22: "yes, ask the cloud session to hold the stable release and tell it to go ahead once the fix is in."
+- Why: `main` carries the 150-minute validation step deadline (#11538, cap 155). `stable` (v1.48.3) does not. TFMS `validate` runs need about 180 minutes, so a release with #11538 but without #11628 makes every one of them fail at 150 minutes.
+- Evidence: in the last 7 days, 31 of 44 finished TFMS `ai-validate.yml` runs were cut off at the 180-minute job limit and 1 passed (tracking 6797: 15, 6772: 9, 6790: 7). Droplet reports show steady CPU use throughout, so they are slow, not hung.
+- What to hold: any promote or release that would carry `main` (with #11538) to `stable`. #11628 is `ai:implementing` now.
+- Go ahead when: the #11628 fix is merged to `main` AND is part of what gets promoted. No further word from me is needed.
+- I have not changed any release setting or variable from this side.
+- action for you: hold, then release as above, and please confirm in inbox.md.
