@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\nQ2: A\n\nRATIONALE:\nQ1: The code confirms the issue's run shows rounds 0\u20132 all accepting requests. In `scripts/cs_investigate.sh`, `CS_MAX_ROUNDS=3` (line 44) and a request is refused only at `round >= CS_MAX_ROUNDS` (line 295). In `scripts/cs_verdict.py`, `compose_prompt` sets `accept = round_number < max_rounds` (line 329). So round 3 is the verdict-only reply. Wording the prompt to match this (at most 3 query rounds of 5 requests; once the run context says requests are no longer accepted, reply with only the verdict object, never `bridge_requests` and never prose; every reply in every round is exactly one bare JSON object with no fence) keeps the issue's intent of \"the last round must return the verdict\". It stays inside the issue's prompt plus `cs_verdict.py` scope and avoids the contradiction in option C. Option B would change runtime behaviour that the issue never asked to change.\nQ2: The issue gives field-level detail only for mongo (`find`, `count`, `aggregate`, `distinct`; `sort` as `[[field, 1|-1]]`). This repository documents no other bridge engine: a search for `claude-db`, `opensearch`, `elastic` and `engine` in `scripts/cs_bridge_query.sh`, `scripts/cs_verdict.py` and the CLAUDE.md bridge section (lines 1526\u20131564) found none. Option B would need data from `shubhodeep1/mongo-explorer` that this run cannot supply, so the data-provision guard rules it out. The run context that `compose_prompt` builds carries no `target` or `database` names, so the new section should say that the concrete `target` and `database` names come from the checked-out repository's agents file (\"Agent DB bridge\" section) and its code. Only the request body shape is written into the prompt.\n\nEXECUTION PLAN (required for any non-letter decision):\nNone. Both decisions are lettered options.\n\nESCALATION (required for any ESCALATE decision):\nNone.",
+  "fingerprint": "6eadaef63d88f091f457af37a889cb4c42ad6686d82a5ba1cbd4eae7c17538d2",
+  "lineage": {
+    "issue_number": 11691,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "50968619032",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50968619032",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11691"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261222041437_9bbf98b185",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11691,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "50968619032"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #11691",
+  "timestamps": {
+    "created_at": "2026-12-22T04:14:37Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
