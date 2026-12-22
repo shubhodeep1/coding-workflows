@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":11628,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/11628\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/11699\",\"pr_number\":11699,\"branch\":\"ai/issue-11628\",\"run_id\":\"50967831151\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/50967831151\",\"changed_files\":[\".github/workflows/validate.yml\",\"README.md\",\"agents.d/11536-validation-step-deadline.md\",\"agents.d/11628-validation-deadline-from-job-limit.md\",\"changelog.d/11628-validation-deadline-from-job-limit.md\",\"scripts/run_validation_repo_checks.sh\",\"scripts/validate_process.sh\",\"tests/test_validate_step_deadline.py\",\"tests/test_validation_durations.py\"]}",
+  "fingerprint": "0eb256947dd825e51a05fc3fdc00520790157c5e331e167548fd0743f9c6cdbc",
+  "lineage": {
+    "issue_number": 11628,
+    "parent_ids": [],
+    "pr_number": 11699,
+    "run_id": "50967831151",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50967831151",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/11699"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261222051659_8a282afb99",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11628,
+    "level": "run",
+    "pr_number": 11699,
+    "run_id": "50967831151"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #11628: https://github.com/shubhodeep1/coding-workflows/pull/11699",
+  "timestamps": {
+    "created_at": "2026-12-22T05:16:59Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
