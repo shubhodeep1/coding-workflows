@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: The suggested fix's files (`scripts/*.sh`) are outside this heal issue's locked scope, so the plan gate will hold that plan. How should this be resolved?\nChoices:\nA. Stay inside the heal scope. Add an `if: failure()` diagnostics step to `.github/workflows/review_autofix.yml` after `Run reviewer models` (id `reviewers`, line 3402). The step prints a sanitized tail of the summariser and reviewer side logs (the `::error::` / `::warning::` lines from `review_untrusted_sandbox.sh`) to the job log. Add a contract test under `tests/` and a `changelog.d/` fragment. Change no `scripts/` files, and keep all existing log tokens. (RECOMMENDED)\nB. Apply the suggested fix as written: add a `cause=` field next to `sandbox_prepare_failed`, have the summariser's hard-fail print the log tail, and add the `::error::Review sandbox image build failed` line at `review_untrusted_sandbox.sh:265`. This needs `scripts/` in scope, so a human must file a new issue (not a heal issue) or widen the scope. This heal issue would stay held until then.\nC. Treat it as environmental and make no code change. The plan records the runner checks only (`docker info`, sandbox image build or pull within 900s, free disk under `RUNNER_TEMP`), and the issue is closed after the operator re-runs the review.\nD. A + C: the in-scope diagnostics step and test in this issue, plus the runner checks written in the plan as an operator note.\n**Note:** with B, Q2 still applies. With C, Q2 does not apply.\nQ2: Should this fix add a regression test that stubs `review_untrusted_sandbox.sh prepare-ephemeral` to exit 1 with `::error::Review isolation requires Docker and Python`, and checks that the cause reaches the job log?\nChoices:\nA. Yes. Add a contract test under `tests/` that checks the surfaced cause appears in the job-log output of whichever surface Q1 picks (the workflow step for Q1:A/D, the script output for Q1:B). It also checks that the summariser still refuses to run on the host, and that `SUMMARISER_ISOLATION_MAX_ATTEMPTS` and the `AI_ENGINE_FALLBACK` / `REVIEW_UTILITY_ISOLATION` / `REVIEWER_POOL` tokens are unchanged. (RECOMMENDED)\nB. No new test. Rely on the existing review contract tests.\n**Note:** Q2 does not apply if Q1:C is chosen.",
+  "fingerprint": "2957cfe611598ae3d853383ddcc9e7bc7a76447f1f0433f59f496a500bcda803",
+  "lineage": {
+    "issue_number": 11688,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "50960849498",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50960849498",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261222031742_3b6385dc0f",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11688,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "50960849498"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #11688 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-22T03:17:42Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
