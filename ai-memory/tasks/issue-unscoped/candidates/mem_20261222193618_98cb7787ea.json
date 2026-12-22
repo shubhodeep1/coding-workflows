@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- changelog.d/11742-semble-fallback-reasons-run-rows.md:2 (scripts/cost_audit.py:1029-1040) | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The changelog says `semble_fallback_reasons` shows why runtime Semble fallbacks happened, but `parse_log` bumps the map for every validated SEMBLE_FALLBACK line, contract-test fixture fallbacks included.\n  WHY: An analyst could attribute contract-test fixture reasons to runtime fallbacks. The fix is wording only: say the counts cover all Semble fallbacks and point to `semble_runtime_fallbacks` / `semble_contract_test_fallbacks` for the split. All four reviewers rated it NIT, with confidence 3 to 4.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: The sanitizer returns \"a new dict only of keys in the allowlisted reason-class set that `_fallback_reason_class` can produce (define the allowlist as a module constant derived from those classes)\"\n  expected_change_site: a module-level allowlist constant in scripts/cost_audit.py, used by sanitize_semble_fallback_reasons\n  confidence=2\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5]\n  EVIDENCE: The diff adds no allowlist constant, and the sanitizer checks keys against the existing `FALLBACK_REASON_CLASS_RE` (scripts/cost_audit.py:203) and `FALLBACK_REASON_MAX_LEN` (:204), scripts/cost_audit.py:474-476. The parser's reason set is open (`_fallback_reason_class` at :434-439), so a fixed list could drop real reasons. The docstring documents the deviation. Both reviewers rated it NIT and non-blocking.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- changelog.d/11742-semble-fallback-reasons-run-rows.md:2 (scripts/cost_audit.py parse_log lines 1033-1040) | severity=low | confidence=4\n  PROBLEM: `semble_fallback_reasons`, copied by build_run_cost_telemetry (scripts/cost_audit.py:775-777), counts every validated SEMBLE_FALLBACK line, contract-test fallbacks included, but the changelog describes it as runtime-only.\n  WHY: Fixture reasons could be attributed to runtime fallbacks. The fix is wording only. The new test uses only runtime lines, so it does not catch this.\n- TASK_GAP: requirement: \"returns a new dict only of keys in the allowlisted reason-class set that `_fallback_reason_class` can produce (define the allowlist as a module constant derived from those classes)\"\n  expected_change_site: a module-level allowlist constant in scripts/cost_audit.py, used by sanitize_semble_fallback_reasons\n  confidence=2\n  EVIDENCE: No new allowlist constant appears in the diff. The sanitizer uses `FALLBACK_REASON_CLASS_RE` (scripts/cost_audit.py:203) and `FALLBACK_REASON_MAX_LEN` (:204), the same rule as `_fallback_reason_class` (:434-439). The parser's reason set is open, and the docstring records the choice. Severity NIT, non-blocking.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- changelog.d/11742-semble-fallback-reasons-run-rows.md:2 (scripts/cost_audit.py:1040) | severity=low | confidence=3\n  PROBLEM: `_bump_fallback_reason(out[\"semble_fallback_reasons\"], semble_reason_class)` runs for every validated SEMBLE_FALLBACK line, including contract-test fixture fallbacks, but the changelog describes the map as runtime-only.\n  WHY: A reader could attribute fixture reasons to runtime fallbacks. It does not fail at runtime, and the fix is wording only.\n- TASK_GAP: requirement: The sanitizer keeps \"only keys in the allowlisted reason-class set that `_fallback_reason_class` can produce (define the allowlist as a module constant derived from those classes)\"\n  expected_change_site: a module-level allowlist constant in `scripts/cost_audit.py`, used by `sanitize_semble_fallback_reasons`\n  confidence=2\n  EVIDENCE: The diff adds no allowlist constant. The sanitizer checks keys against `FALLBACK_REASON_CLASS_RE` and `FALLBACK_REASON_MAX_LEN` at `scripts/cost_audit.py:474-476`. `_fallback_reason_class` (lines 437-439) accepts any `[A-Za-z0-9_.-]+` value cut to 32 characters. The deviation is documented and defensible. Severity NIT.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- changelog.d/11742-semble-fallback-reasons-run-rows.md:2 (scripts/cost_audit.py:1029-1040) | severity=low | confidence=4\n  PROBLEM: The changelog says the reason counts show why runtime Semble fallbacks happened, but the parser adds reasons for both runtime and contract-test fallbacks to the same map.\n  WHY: Contract-test fallback reasons in the analysis view can be mistaken for runtime fallback causes.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- changelog.d/11742-semble-fallback-reasons-run-rows.md:2 (scripts/cost_audit.py:1033-1040) | severity=low | confidence=4\n  PROBLEM: The bullet says `semble_fallback_reasons` shows \"why runtime Semble fallbacks happened\", but `parse_log` bumps the map unconditionally after the contract-test/runtime branch (scripts/cost_audit.py:1039-1040), so it counts contract-test fixture fallbacks too. `semble_runtime_fallbacks` and `semble_contract_test_fallbacks` (lines 1034, 1037) remain the only split.\n  WHY: An analyst would attribute fixture reasons to runtime fallbacks. The fix is wording only: say the counts cover all Semble fallbacks and point to the two counters for the split.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "5f6326d538e8199b128b7a2f4815d7eafb572751fac2a0b2a544665d42a2a097",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11745,
+    "run_id": "51145766570",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51145766570",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261222193618_98cb7787ea",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11745,
+    "run_id": "51145766570"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-22T19:36:18Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
