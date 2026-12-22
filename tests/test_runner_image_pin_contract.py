@@ -320,6 +320,26 @@ def test_ci_runs_on_defaults_to_the_pin() -> None:
 		assert jobs[job_id].get("runs-on") == CI_RUNS_ON_EXPRESSION, f"{job_id} must stay GitHub-hosted"
 
 
+def test_ci_droplet_routed_jobs_get_three_times_the_hosted_time_limit() -> None:
+	"""Droplet CPUs are slower, so the hosted limits cancelled every heavy job there.
+
+	The condition must match `runs-on`: a hosted run keeps its own limit. Both
+	scripts that read ci.yml's limits must parse the expression.
+	"""
+	from scripts import ci_budget_watch, ci_cancelled_rerun
+
+	text = CI_WORKFLOW.read_text(encoding="utf-8")
+	jobs = _load(CI_WORKFLOW)["jobs"]
+	routed = CI_ROUTED_RUNS_ON_EXPRESSION.split("inputs.runner_image || (", 1)[1].split(" && format(", 1)[0]
+	for job_id in CI_ROUTED_JOBS:
+		hosted = ci_budget_watch.hosted_timeout_minutes(jobs[job_id]["timeout-minutes"])
+		assert hosted in (15, 20, 30), job_id
+		assert jobs[job_id]["timeout-minutes"] == f"${{{{ (!inputs.runner_image && {routed} && {3 * hosted}) || {hosted} }}}}", job_id
+		assert ci_cancelled_rerun.job_timeout_minutes(text, job_id) == 3 * hosted, job_id
+	for job_id in CI_HOSTED_ONLY_JOBS:
+		assert isinstance(jobs[job_id]["timeout-minutes"], int), job_id
+
+
 def test_ci_droplet_routed_jobs_hold_no_secret_or_write_scope() -> None:
 	"""Issue #11421: a routed job runs untrusted test code on a droplet, so it reads no secret and writes nothing."""
 	doc = _load(CI_WORKFLOW)

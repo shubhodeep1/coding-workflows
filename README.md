@@ -6087,6 +6087,9 @@ stay GitHub-hosted.
   does the same after `CI_SELF_HOSTED_BACKSTOP_MINUTES` (default 20) when the
   scaler is down. Neither re-runs a run whose head is no longer its open PR's
   head: that attempt would cancel the current head's final CI.
+- **Time limits.** A routed job gets three times its hosted `timeout-minutes`
+  (45, 60 or 90 minutes), because droplet CPUs are slower. Hosted runs keep 15,
+  20 and 30 minutes.
 - **Droplet profile.** CI droplets run the `ci` boot profile. It checks parity
   with hosted `ubuntu-26.04` (Python 3.14, Docker, Node, the baked Node 22 in
   the tool cache, a UTF-8 locale, an open-file limit of at least 65536, at
