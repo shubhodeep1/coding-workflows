@@ -43,7 +43,9 @@ confidence= target= decision= outcome=`` per candidate and one
 ``ISSUE_DEDUP_GATE op=invalid_reply`` per rejected reply and one
 ``ISSUE_DEDUP_GATE op=schema_retry_engine_failed`` when the retry call fails.
 In ``dedup_and_enrich`` only: one ``ISSUE_DEDUP_GATE op=enrichment
-outcome=disabled reason=`` per batch whose enrichment is off, and one
+outcome=disabled reason=`` per batch that runs the gate with enrichment off
+(an unusable schema or prompt section; a batch whose gate switch is off logs
+only ``op=batch ... outcome=disabled``), and one
 ``ISSUE_DEDUP_GATE op=enrichment key= outcome=ok|dropped reason=`` per
 candidate whose enrichment was kept or dropped.
 
@@ -1003,7 +1005,8 @@ def apply_enrichment(verdicts: list[dict[str, Any]] | None, candidates: list[dic
 		if value is not None and item.get("verdict") != "new":
 			log_line(op="enrichment", key=key, outcome="dropped", reason="not_new")
 		elif not flag_ok:
-			log_line(op="enrichment", key=key, outcome="dropped", reason="enrich_invalid")
+			if value is not None:
+				log_line(op="enrichment", key=key, outcome="dropped", reason="enrich_invalid")
 		elif not flag:
 			if value is not None:
 				log_line(op="enrichment", key=key, outcome="dropped", reason="enrich_false")

@@ -908,6 +908,7 @@ def test_enrichment_only_on_new_verdicts_of_enriched_candidates(tmp_path: Path, 
 		_candidate("k4", enrich=True),
 		_candidate("k5", enrich="yes"),
 		_candidate("k6"),
+		_candidate("k7", enrich="yes"),
 	]
 	reply = _reply([
 		_enriched("k1", {"summary": "slow route", "count": 3}),
@@ -916,13 +917,15 @@ def test_enrichment_only_on_new_verdicts_of_enriched_candidates(tmp_path: Path, 
 		_enriched("k4", None),
 		_enriched("k5", {"summary": "s"}),
 		_enriched("k6", None, "duplicate", target=_target("issue", 5)),
+		# An invalid flag with no enrichment returned drops nothing, so it logs nothing.
+		_enriched("k7", None),
 	])
 	api = {f"repos/{REPO}/issues/5": {"number": 5, "state": "open"}}
 	result, stats = _run_enrich(candidates, [reply], tmp_path, engine, api=api)
 	assert stats["outcome"] == "ok"
 	by_key = {item["key"]: item for item in result}
 	assert by_key["k1"]["enrichment"] == {"summary": "slow route", "count": 3}
-	assert all(by_key[key]["enrichment"] is None for key in ("k2", "k3", "k4", "k5", "k6"))
+	assert all(by_key[key]["enrichment"] is None for key in ("k2", "k3", "k4", "k5", "k6", "k7"))
 	assert by_key["k2"]["decision"] == "comment_existing" and by_key["k1"]["decision"] == "create"
 	assert set(by_key["k1"]) == {"key", "decision", "target_url", "note", "verdict", "confidence", "reason", "enrichment", "_outcome"}
 	lines = _enrichment_lines(capsys.readouterr().out)
