@@ -507,6 +507,18 @@ class NotReadyHandBack(unittest.TestCase):
 			self.assertIn(WAIT, h.state["labels"]["6"], env)
 			self.assertEqual(_ci_dispatches(h), [], env)
 
+	def test_handback_treats_a_label_already_gone_as_handed_back(self) -> None:
+		# A 404 on the DELETE (the label was removed concurrently) is the
+		# hand-back's end state; any other DELETE failure is handback_failed.
+		for err, rc, outcome in (("gh: Label does not exist (HTTP 404)", 0, "handed_back"),
+				("gh: Server Error (HTTP 502)", 1, "handback_failed")):
+			h = _Harness({})
+			stub = f'_safe_gh_jq() {{ echo "{err}" >&2; return 1; }}'
+			res = h.train_fn(f'{stub}\n_mt_merge_lease_not_ready_handback 5 main conflict; echo "rc=$?"')
+			out = res.stdout + res.stderr
+			self.assertIn(f"MERGE_LEASE pr=5 base=main mode=tick outcome={outcome} reason=conflict route=conflict_resolve\n", out, err)
+			self.assertIn(f"rc={rc}\n", out, err)
+
 	def test_pending_waiter_keeps_its_label(self) -> None:
 		for env in ({}, MULTI):
 			st = _free([_pull(5), _pull(6)], [5, 6])

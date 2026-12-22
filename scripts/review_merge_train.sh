@@ -1924,8 +1924,12 @@ _mt_merge_lease_not_ready_handback()
 		*) return 1 ;;
 	esac
 	# The DELETE result is checked here (_merge_lease_unlabel_wait swallows
-	# it): a waiter that keeps its label is not reported as handed back.
-	if ! gh_retry _safe_gh_jq -X DELETE "repos/${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}/issues/${nrh_pr}/labels/$(printf '%s' "${MERGE_LEASE_WAIT_LABEL:-ai:merge-lease-wait}" | jq -sRr @uri)" >/dev/null 2>&1; then
+	# it): a waiter that keeps its label is not reported as handed back. A 404
+	# means the label is already gone (removed concurrently), which is the
+	# hand-back's end state, as scripts/label_helpers.sh treats it.
+	local nrh_del_err=""
+	if ! nrh_del_err="$(gh_retry _safe_gh_jq -X DELETE "repos/${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}/issues/${nrh_pr}/labels/$(printf '%s' "${MERGE_LEASE_WAIT_LABEL:-ai:merge-lease-wait}" | jq -sRr @uri)" 2>&1 >/dev/null)" \
+		&& ! printf '%s' "${nrh_del_err}" | grep -qiE 'HTTP 404|Not Found'; then
 		_mt_log "MERGE_LEASE pr=${nrh_pr} base=${nrh_base} mode=tick outcome=handback_failed reason=${nrh_class} route=${nrh_route}"
 		return 1
 	fi
