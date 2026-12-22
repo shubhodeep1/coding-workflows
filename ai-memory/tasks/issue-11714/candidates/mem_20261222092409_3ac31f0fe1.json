@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\nQ2: A\n\nRATIONALE:\nQ1: The defect is in `scripts/summarize_reviewer_consensus.sh`, in `summariser_run_attempt`. At lines 404-409, a failed Claude `prepare-ephemeral` sets `summariser_sandbox_unavailable=true` and returns `summariser_isolation_refuse claude sandbox_unavailable` (rc 77) right away. The switch at line 420 to `summariser_engine_state=\"sandbox_opencode\"` only happens for rc 75/2. The constraints require the fix to remove the cause and to ship a regression test that fails on the reported head. Option B cannot do that: it only records the current refusal. Option C ignores a deterministic code gap. So the plan changes that script plus `tests/` and `changelog.d/`, leaves the heal-scope marker unedited, and accepts that the plan gate holds it with `heal_scope_plan_out_of_scope` until `/approved`.\nQ2: Fix 1 plus fix 3 removes the deterministic cause and adds the required regression test. The change is to one function in one file, and the hard fail for the case where both sandboxes are unavailable stays (line 543 onward). Fix 2 also touches `scripts/review_run_reviewers.sh`, another file outside the marker. It needs a redaction design for stderr text, which is a security consideration. It is about diagnosis, not the cause, so it is left out to keep the change minimal (\u00a79).\n\nEXECUTION PLAN (required for any non-letter decision):\nQ1:\n  strategy: derive_from_repo\n  inputs:\n    - scripts/summarize_reviewer_consensus.sh (summariser_sandbox_attempt lines 367-388; summariser_run_attempt lines 401-439; isolation cap at about line 543)\n    - tests/test_summarize_reviewer_consensus_sandbox_pin.py (existing harness for stubbing the sandbox helper)\n  steps:\n    - In `summariser_run_attempt`, in the Claude branch where `summariser_sandbox_unavailable` is `true`: stop calling `summariser_isolation_refuse claude sandbox_unavailable`. Instead, write `AI_ENGINE_FALLBACK role=SUMMARISER reason=sandbox_prepare_failed` to `${log_file}` and stderr (the same `tee -a` form as line 418), set `summariser_engine_state=\"sandbox_opencode\"`, then fall through to the existing truncate and `attempt_rc=0` (lines 424-425) and the `summariser_sandbox_attempt codex` call at line 427.\n    - Keep the codex-side refusals at lines 428-436 and the `isolation_unavailable` hard fail exactly as they are. Do not rename any identifiers, env vars or log prefixes.\n    - Add regression tests (in the existing sandbox-pin test file or a sibling file under `tests/`) using the stub recipe from the issue:\n      - Case 1: Claude prepare fails and codex prepare and run succeed. Assert exit 0, the summary is written, the `AI_ENGINE_FALLBACK role=SUMMARISER reason=sandbox_prepare_failed` line is present, and no `engine=claude outcome=refused` line appears.\n      - Case 2: both prepares fail. Assert a non-zero exit and the `REVIEW_UTILITY_ISOLATION ... engine=codex outcome=refused` line plus the `isolation_unavailable` alert.\n    - Run case 1 against the unpatched script (it must fail) and against the patched script (it must pass). Record both runs in the PR body.\n    - Add a `changelog.d/*.md` entry.\n  replaces_acceptance_criterion: n/a\n  equivalence_argument: The plan delivers suggested fix 1 and fix 3. The change stays in the heal-scope paths except the one defect file, and that file is gated by the human `/approved` step.\n  reversibility: Reverting the one-function change in `summariser_run_attempt` restores today's behaviour (refuse on rc 77); the tests can be deleted with it.",
+  "fingerprint": "a2687d212a4dff0d4cc9110e45829afaeb43d034d0cc55c6ae5c5fc4a119daea",
+  "lineage": {
+    "issue_number": 11714,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51018208902",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51018208902",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11714"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261222092409_3ac31f0fe1",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11714,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51018208902"
+  },
+  "sensitive": true,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #11714",
+  "timestamps": {
+    "created_at": "2026-12-22T09:24:09Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
