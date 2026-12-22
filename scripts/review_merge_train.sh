@@ -2472,6 +2472,16 @@ _mt_lease_idle_probe()
 #   already made (the `actions/runs?head_sha=` listing and the required-checks
 #   reads); no API call is added. The TTL and the maximum hold still end every
 #   hold. An older staged library leaves both unset: today's behaviour.
+# - Issue #11419: a holder whose full final-CI run failed at attempt 1 on an
+#   infrastructure verdict (_merge_lease_final_ci_infra_rerun_hold in the
+#   staged library; MERGE_LEASE_INFRA_RERUN_HOLD_ENABLED, default true) is
+#   not revoked_final_ci_failed but kept with `outcome=held
+#   reason=final_ci_infra_rerun` while the sweep's one re-run is pending or
+#   running (bounded by MERGE_LEASE_IDLE_MINUTES from the failed run's
+#   updated_at, plus the TTL and maximum hold). A failed attempt 2, a test
+#   failure or any unclear read revokes as before. Budget: one classify-run
+#   call on that path only (see the helper); an older library: today's
+#   behaviour.
 # - G3: a queued run at least ZOMBIE_RUN_MAX_QUEUED_HOURS old (default 24)
 #   is wedged and never counts.
 # - G4: a holder kept because a live run was found logs `outcome=held
@@ -2807,6 +2817,12 @@ _mt_merge_lease_tick()
 								;;
 						esac
 						fi
+					fi
+					# Issue #11419: kept while the sweep's one re-run of an
+					# infrastructure final-CI failure is pending or running.
+					# An older staged library leaves the flag unset (today).
+					if [ "${MERGE_LEASE_INFRA_RERUN_HELD:-false}" = "true" ]; then
+						tick_held_why="final_ci_infra_rerun"
 					fi
 					# Issue #10098 step 5: a holder that conflicts with its base
 					# (mergeable == false) is released once (label first, then
@@ -3520,6 +3536,9 @@ _mt_merge_lease_holder_redispatch()
 # Issue #11263: as the single-holder tick's G2 note, kept holders log
 # reason=holder_final_ci_green or holder_recent_run_completed; neither counts
 # as CI-active for the kept-holder re-dispatch below.
+# Issue #11419: as the single-holder tick, a holder kept by the infra re-run
+# hold logs reason=final_ci_infra_rerun holders=<n> (checked first); it counts
+# as CI-active, so it is not re-dispatched.
 # Issue #10571: after the outcome=held lines (and before the grant pass, so
 # also with every slot taken) each kept live holder gets one
 # MERGE_LEASE_HOLDER_REDISPATCH line, and a holder that no earlier holder
@@ -3556,6 +3575,8 @@ _mt_merge_lease_tick_multi()
 	# Issue #11263: holders kept by green required checks or a recently
 	# completed run (held reason only; not CI-active for the re-dispatch).
 	local tm_final_ci_green_prs=" " tm_recent_run_prs=" " tm_last_done=0 tm_idle_now=0
+	# Issue #11419: holders kept while an infra final-CI re-run is pending.
+	local tm_infra_rerun_prs=" "
 	declare -F _merge_lease_skips_hard >/dev/null 2>&1 && declare -F _merge_lease_skips_soft >/dev/null 2>&1 && tm_skip3=1
 	# Issue #10044: as the single-holder tick's tick_unpark_lib.
 	local tm_unpark_lib=0 tm_unpark_why="" tm_rel_token=""
@@ -3665,6 +3686,10 @@ _mt_merge_lease_tick_multi()
 				# #9983 G1/G4: kept past the head-gate grace by a live run.
 				if [ "${MERGE_LEASE_HEAD_RUNS_READ:-false}" = "true" ] && [ "${MERGE_LEASE_CI_ACTIVE:-}" = "true" ]; then
 					tm_runs_active_prs="${tm_runs_active_prs}${tm_h} "
+				fi
+				# Issue #11419: as the single-holder tick (CI active, so no re-dispatch).
+				if [ "${MERGE_LEASE_INFRA_RERUN_HELD:-false}" = "true" ]; then
+					tm_infra_rerun_prs="${tm_infra_rerun_prs}${tm_h} "
 				fi
 				tm_idle_s="$(_merge_lease_idle_seconds)"
 				tm_idle_now="$(date -u +%s)"
@@ -3799,6 +3824,10 @@ _mt_merge_lease_tick_multi()
 						;;
 				esac
 				;;
+		esac
+		# Issue #11419: the infra re-run hold wins over every other held reason.
+		case "${tm_infra_rerun_prs}" in
+			*" ${tm_h} "*) tm_held_why="final_ci_infra_rerun" ;;
 		esac
 		_mt_log "MERGE_LEASE pr=${tm_h} base=${tm_base} mode=tick outcome=held reason=${tm_held_why} holders=${tm_count}"
 		[ "${tm_metric_ok}" = 1 ] && _merge_lease_metric held "${tm_base}" "${tm_h}" tick "${tm_held_why}" "$(_merge_lease_metric_hold_seconds "${tm_h_acq:-0}" 2>/dev/null)" "${tm_waiters}" "${tm_h}" || true
