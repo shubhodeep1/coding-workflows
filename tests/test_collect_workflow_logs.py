@@ -3442,6 +3442,105 @@ def test_select_notable_runs_reserves_success_slot_when_failures_fill_cap():
 	assert [item["run_id"] for item in selected[:14]] == [1000 + i for i in range(14, 0, -1)]
 
 
+def _jobless_ordering_runs() -> list[dict]:
+	# workflow-optimization-2026-12-22 R1 fixture: two newer job-less 0-second
+	# failures and two older failures that actually ran.
+	def _jobless(run_id: int, created_at: str) -> dict:
+		return {
+			"repository": "owner/repo",
+			"run_id": run_id,
+			"conclusion": "failure",
+			"retries": 0,
+			"duration_seconds": 0,
+			"created_at": created_at,
+			"failure_point": {"job_name": None, "step_name": None},
+			"observed_job_conclusions": [],
+		}
+
+	def _ran(run_id: int, created_at: str) -> dict:
+		return {
+			"repository": "owner/repo",
+			"run_id": run_id,
+			"conclusion": "failure",
+			"retries": 0,
+			"duration_seconds": 120,
+			"created_at": created_at,
+			"failure_point": {"job_name": "build", "step_name": "Run tests"},
+			"observed_job_conclusions": ["failure"],
+		}
+
+	return [
+		_jobless(304, "2026-04-10T12:04:00Z"),
+		_jobless(303, "2026-04-10T12:03:00Z"),
+		_ran(302, "2026-04-10T12:02:00Z"),
+		_ran(301, "2026-04-10T12:01:00Z"),
+	]
+
+
+def test_is_jobless_zero_second_failure_requires_all_conditions():
+	base = {"duration_seconds": 0, "failure_point": {"job_name": None, "step_name": None}, "observed_job_conclusions": []}
+	assert collector._is_jobless_zero_second_failure(dict(base)) is True
+	assert collector._is_jobless_zero_second_failure({}) is True
+	assert collector._is_jobless_zero_second_failure({**base, "failure_point": "bogus"}) is True
+	assert collector._is_jobless_zero_second_failure({**base, "duration_seconds": 5}) is False
+	assert collector._is_jobless_zero_second_failure({**base, "failure_point": {"job_name": "build"}}) is False
+	assert collector._is_jobless_zero_second_failure({**base, "observed_job_conclusions": ["failure"]}) is False
+
+
+def test_select_notable_runs_for_logs_orders_jobless_zero_second_failures_last():
+	selected = collector.select_notable_runs_for_logs(_jobless_ordering_runs(), max_log_runs=2, success_sample_rate=0.0)
+	assert [item["run_id"] for item in selected] == [302, 301]
+	selected = collector.select_notable_runs_for_logs(_jobless_ordering_runs(), max_log_runs=4, success_sample_rate=0.0)
+	assert [item["run_id"] for item in selected] == [302, 301, 304, 303]
+
+
+def test_select_runs_for_log_export_categories_orders_jobless_zero_second_failures_last():
+	categories = collector.select_runs_for_log_export_categories(_jobless_ordering_runs(), max_log_runs=2)
+	assert [item["run_id"] for item in categories["errors"]] == [302, 301]
+	categories = collector.select_runs_for_log_export_categories(_jobless_ordering_runs(), max_log_runs=4)
+	assert [item["run_id"] for item in categories["errors"]] == [302, 301, 304, 303]
+	# The recent category keeps pure recency.
+	assert [item["run_id"] for item in categories["recent"]] == [304, 303, 302, 301]
+
+
+def test_select_notable_runs_for_logs_selects_jobless_failures_when_only_class():
+	runs = [run for run in _jobless_ordering_runs() if run["duration_seconds"] == 0]
+	runs.append(
+		{
+			"repository": "owner/repo",
+			"run_id": 300,
+			"conclusion": "failure",
+			"retries": 0,
+			"duration_seconds": 0,
+			"created_at": "2026-04-10T12:00:00Z",
+		}
+	)
+	selected = collector.select_notable_runs_for_logs(runs, max_log_runs=2, success_sample_rate=0.0)
+	assert [item["run_id"] for item in selected] == [304, 303]
+	selected = collector.select_notable_runs_for_logs(runs, max_log_runs=5, success_sample_rate=0.0)
+	assert [item["run_id"] for item in selected] == [304, 303, 300]
+	categories = collector.select_runs_for_log_export_categories(runs, max_log_runs=2)
+	assert [item["run_id"] for item in categories["errors"]] == [304, 303]
+
+
+def test_select_notable_runs_jobless_reorder_keeps_success_reserve():
+	runs = _success_reserve_runs(15, 25)
+	# Make the five newest failures job-less (0 seconds, no failure_point).
+	jobless_ids = {1010, 1011, 1012, 1013, 1014}
+	for run in runs:
+		if run["run_id"] in jobless_ids:
+			run["duration_seconds"] = 0
+	selected = collector.select_notable_runs_for_logs(runs, max_log_runs=15, success_sample_rate=0.07)
+	sampled = [item for item in selected if item.get("_success_sampled")]
+	assert len(selected) == 15
+	assert len(sampled) == 1
+	assert all(item["conclusion"] == "success" for item in sampled)
+	head_ids = [item["run_id"] for item in selected[:14]]
+	assert all(item["conclusion"] == "failure" for item in selected[:14])
+	# Failures that ran lead, newest first, then job-less ones, newest first.
+	assert head_ids == [1000 + i for i in range(9, -1, -1)] + [1014, 1013, 1012, 1011]
+
+
 def test_select_notable_runs_reserve_disabled_when_rate_zero():
 	runs = _success_reserve_runs(15, 25)
 	selected = collector.select_notable_runs_for_logs(runs, max_log_runs=15, success_sample_rate=0.0)

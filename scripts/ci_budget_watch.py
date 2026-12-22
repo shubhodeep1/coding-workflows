@@ -215,6 +215,21 @@ def workflow_size_findings(workflows_dir: Path, warn_bytes: int) -> list[dict[st
 	return findings
 
 
+_ROUTED_TIMEOUT = re.compile(r"\$\{\{ \(.+ && [0-9]{1,3}\) \|\| ([0-9]{1,3}) \}\}")
+
+
+def hosted_timeout_minutes(value: Any) -> int | None:
+	"""A job's `timeout-minutes` on a hosted runner.
+
+	ci.yml's droplet-routed jobs use `${{ (<routed> && <droplet limit>) || <hosted limit> }}`.
+	The runs measured here (push and schedule) are never routed.
+	"""
+	if isinstance(value, str):
+		match = _ROUTED_TIMEOUT.fullmatch(value.strip())
+		return int(match[1]) if match else None
+	return value if isinstance(value, int) else None
+
+
 def job_timeouts(ci_workflow: Path) -> dict[str, int]:
 	"""Job id and display name -> timeout-minutes, for jobs that set one."""
 	# Imported here so a missing PyYAML only skips the job-duration check
@@ -224,8 +239,11 @@ def job_timeouts(ci_workflow: Path) -> dict[str, int]:
 	data = yaml.safe_load(ci_workflow.read_text(encoding="utf-8")) or {}
 	out: dict[str, int] = {}
 	for job_id, job in (data.get("jobs") or {}).items():
-		minutes = job.get("timeout-minutes") if isinstance(job, dict) else None
-		if isinstance(minutes, int) and minutes > 0:
+		minutes = hosted_timeout_minutes(job.get("timeout-minutes")) if isinstance(job, dict) else None
+		if minutes is None and isinstance(job, dict) and isinstance(job.get("timeout-minutes"), str):
+			# A reworded routing expression would otherwise drop the job from the watch silently.
+			print(f"::warning::budget-watch timeout-unparsed job={job_id}", file=sys.stderr)
+		if minutes and minutes > 0:
 			out[job_id] = minutes
 			name = job.get("name")
 			if isinstance(name, str) and name:
