@@ -7684,6 +7684,65 @@ _merge_lease_conflict_release_enabled()
 	return 0
 }
 
+# Merge-lease queue ready-only (issue #11420; Refs #11342, #11057, #10098).
+# The tick hands a waiter its readiness check found not ready for a reason the
+# lease cannot wait out (acceptance unmet, red ci/final, a conflict, or a
+# ci/final it could not dispatch this tick) back to the path that fixes it:
+# it removes ai:merge-lease-wait, and the review / final-CI sweep picks the PR
+# up (scripts/review_merge_train.sh, _mt_merge_lease_not_ready_handback).
+# MERGE_LEASE_QUEUE_READY_ONLY_ENABLED defaults to true here (section 8);
+# only a case-insensitive `false` turns it off and keeps every not-ready
+# waiter labelled, as before.
+_merge_lease_queue_ready_only_enabled()
+{
+	case "$(printf '%s' "${MERGE_LEASE_QUEUE_READY_ONLY_ENABLED:-true}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')" in
+		false) return 1 ;;
+	esac
+	return 0
+}
+
+# The label the pre-push acceptance gate sets on a PR whose acceptance tests
+# are unmet (scripts/label_helpers.sh; scripts/review_autofix_step_prepush_test_gate.sh).
+_MERGE_LEASE_ACCEPTANCE_UNMET_LABEL="ai:acceptance-unmet"
+
+# _merge_lease_not_ready_class <labels_nl> <not_ready_reason> <final_ci_state>
+# <head_repo> <repo> (issue #11420): the hand-back class of a waiter
+# _merge_lease_pr_ready found not ready, from data the tick already holds (no
+# API call; always returns 0). Prints one of acceptance_unmet, conflict,
+# final_ci_failed, final_ci_missing, or nothing (keep the label, as before):
+# - a whole line of <labels_nl> is ai:acceptance-unmet (case-insensitive) ->
+#   acceptance_unmet (first: review will change the head, so its final CI
+#   would be wasted);
+# - reason not_mergeable -> conflict;
+# - reason final_ci_pending with state failure|error -> final_ci_failed;
+# - reason final_ci_pending with state absent and a same-repo head ->
+#   final_ci_missing (a fork head keeps its only route, the idle fallback);
+# - anything else (a pending ci/final run, unknown or empty input) -> nothing.
+_merge_lease_not_ready_class()
+{
+	local nrc_labels="${1:-}" nrc_reason="${2:-}" nrc_state="${3:-}" nrc_head_repo="${4:-}" nrc_repo="${5:-}"
+	if [ -n "${nrc_labels}" ] && printf '%s\n' "${nrc_labels}" | grep -Fxiq -- "${_MERGE_LEASE_ACCEPTANCE_UNMET_LABEL}" 2>/dev/null; then
+		echo "acceptance_unmet"
+		return 0
+	fi
+	case "${nrc_reason}" in
+		not_mergeable)
+			echo "conflict"
+			;;
+		final_ci_pending)
+			case "${nrc_state}" in
+				failure|error) echo "final_ci_failed" ;;
+				absent)
+					if [ -n "${nrc_repo}" ] && [ "${nrc_head_repo,,}" = "${nrc_repo,,}" ]; then
+						echo "final_ci_missing"
+					fi
+					;;
+			esac
+			;;
+	esac
+	return 0
+}
+
 # The label a holder gets when it is released for a conflict
 # (MERGE_LEASE_CONFLICT_RELEASED_LABEL, default ai:merge-lease-conflict-released).
 # A value longer than 50 characters or holding a comma or a control character
