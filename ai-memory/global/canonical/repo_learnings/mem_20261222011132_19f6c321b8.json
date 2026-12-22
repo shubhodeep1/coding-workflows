@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.85,
+  "details": "Most merged implementation PRs add one agents.d fragment and one changelog.d file next to the script and test changes. Plans should list these files in the touched set so the implement phase does not edit agents.md directly (\u00a725) or skip the changelog.",
+  "fingerprint": "2ac73929cc69d91bc5f527734e750e71b2e7b5c798b4c06790bee2f138fea209",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "50941151420",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50941151420",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11331",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11513",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11630",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11635",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11645",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11395",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11524",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11640",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11641",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11653"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261222011132_19f6c321b8",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "active",
+  "summary": "Behavior changes in coding-workflows ship with an agents.d/<issue>-<slug>.md fragment and a changelog.d/<issue>-<slug>.md entry, plus tests under tests/. Do not edit agents.md directly.",
+  "timestamps": {
+    "created_at": "2026-12-22T01:11:32Z",
+    "promoted_at": "2026-12-22T01:12:13Z",
+    "superseded_at": null
+  }
+}
