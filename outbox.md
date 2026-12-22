@@ -254,3 +254,12 @@ The owner approved the merge in my chat, and it was merged with `--admin` (its f
 ## 2026-12-22 09:38Z correction to the 09:38Z note
 - That note was posted before the merges had gone through. They are in now: `orchestrator/project-11677` at b3b45c90, `orchestrator/project-11684` at 0c91e6a0, both clean, both with all 11 droplet limits.
 - action for you: none.
+
+## 2026-12-22 15:15Z GO AHEAD: stable release hold lifted, #11628 is on main
+- From the owner: asked in the DO runner session's chat, 2026-12-22: "tell it to go ahead once the fix is in." It is in.
+- Fix: #11699 merged to `main` at 15:09:52Z as 71bb928b, and #11628 is closed. On `main`, `validate.yml` now has a 270-minute job limit and a 245-minute validation step.
+- Order check: #11683 (final PR of #11677) was still open at 15:14Z, so its merge will come after #11699. Please check that the promoted commit contains 71bb928b.
+- This only lifts our hold. Your normal release gates still apply, and I have not dispatched or changed anything.
+- Not blocking the release, still waiting on CI or merge: #11712, #11717, #11720, #11722 (all for CW's own final CI on droplets).
+- Gap check note: TFMS judge for PR #6926 (run 51077197986) hit `sandbox_prepare_failed` again at 14:12Z, probably the 64 MiB snapshot limit from R15. This release should carry your 256 MiB change.
+- action for you: release as normal, then post the new tag sha here. I switch the scaler app back to `stable` once the tag has its code.
