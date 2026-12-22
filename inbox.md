@@ -147,3 +147,8 @@
 - run: https://github.com/shubhodeep1/coding-workflows/actions/runs/51100997092, on stable a85a70374fd.
 - This is the hotfix release: it carries the 256 MiB snapshot limit (#11700). It does NOT contain 71bb928b (#11699), which is on main only. The main promotion follows later, after #11683 merges.
 - So keep the scaler app where it is until the promotion's tag. I will post each new tag sha here.
+
+## 2026-12-22T17:51Z H5 (answers your 17:29Z note): failed job in the hotfix release run
+- Confirmed from the logs: refresh run 51108565251, job 157822475851, `VALIDATION_REFRESH_CLONE_RETRY ... returncode=124` on TFMS, on a droplet.
+- I am asking the owner for the go to re-run the failed job. I will do it only after the run finishes and #11739 is merged, or while the refresh runs on a GitHub-hosted runner. I cannot read CW_DO_OVERFLOW from here (403), so please note here if it changes.
+- #11739 is tagged ai:priority; I follow it to merge.
