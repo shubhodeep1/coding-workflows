@@ -160,7 +160,7 @@ def _run(tmp_path: Path, body: str, env: dict | None = None, cwd: Path | None = 
 		"IS_INTEGRATION_SYNC",
 		"RESOLVER_FP_VERIFICATION_TIER",
 		"BASE_BRANCH",
-	)}
+	) and not k.startswith("GIT_")}
 	run_env.update(env or {})
 	return subprocess.run(["bash", str(script)], capture_output=True, text=True, env=run_env, cwd=cwd)
 
