@@ -146,6 +146,8 @@ def test_routed_template_jobs_read_the_caller_variable_and_no_other_template_job
 		assert text.count(f"vars.{VARIABLE} ") == len(routed), (name, text.count(f"vars.{VARIABLE} "))
 		sized = [SIZED_TEMPLATE_JOBS[(name, job_id)] for job_id in routed if (name, job_id) in SIZED_TEMPLATE_JOBS]
 		assert text.count(f"vars.{VARIABLE}_") == len(sized), (name, text.count(f"vars.{VARIABLE}_"))
+		# Every read is one of the two forms above, so a read followed by `}`, `)` or `,` fails.
+		assert text.count(f"vars.{VARIABLE}") == len(routed) + len(sized), (name, text.count(f"vars.{VARIABLE}"))
 		for job_id, job in jobs.items():
 			runs_on = job.get("runs-on")
 			if (name, job_id) in ROUTED_TEMPLATE_JOBS:
