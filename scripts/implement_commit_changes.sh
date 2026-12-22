@@ -142,6 +142,8 @@ if [ -n "${fetched_manifest_path}" ] && [ -f "${fetched_manifest_path}" ]; then
     esac
   done < "${fetched_manifest_path}"
   if [ -n "${unsafe_fetched_paths}" ]; then
+    # Set first so a failed output append below still reports this class.
+    IMPLEMENT_COMMIT_GUARD=unsafe_fetched_manifest
     unsafe_fetched_count="$(printf '%s\n' "${unsafe_fetched_paths}" | sed '/^$/d' | wc -l | tr -d ' ')"
     echo "::error::Refusing to continue: fetched-manifest contains unsafe cleanup path(s)."
     printf '%s\n' "${unsafe_fetched_paths}" | sed 's/^/  - /'
@@ -1054,6 +1056,9 @@ if [ "${SCOPE_LOCK_LABEL_ENABLED:-false}" = "true" ] && [ -n "${ISSUE_SCOPE_LOCK
         echo "::notice::ai:scope label verifier skipped: active scope-lock glob was empty after normalization."
         ;;
       20)
+        # Set first so a failed output append or rollback below still
+        # reports this class rather than guard=unhandled.
+        IMPLEMENT_COMMIT_GUARD=scope_lock_label
         scope_count="$(printf '%s\n' "${scope_violations}" | sed '/^$/d' | wc -l | tr -d ' ')"
         scope_allowlist="$(sed '/^$/d' "${scope_allowlist_file}" 2>/dev/null || true)"
         echo "::error::Rolling back local commit: ${scope_count} committed path(s) fall outside active ai:scope:${ISSUE_SCOPE_LOCK_GLOB}."
