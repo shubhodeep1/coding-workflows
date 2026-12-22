@@ -93,6 +93,8 @@ name: CI
       # `budget-watch` and `final-ci-failed` always stay GitHub-hosted. Any
       # re-run (run_attempt > 1) is hosted, which is how the scaler and the
       # review sweep backstop fall back when no droplet serves a job in time.
+      # Droplet CPUs are slower: a routed job gets three times its hosted
+      # `timeout-minutes` (the last number in the expression is the hosted limit).
       # Push, schedule and canary runs never route. Hosted-pool slots for a
       # routed full run drop from about 46 to 2-3 (§26); no job is added.
       self_hosted:
@@ -208,7 +210,7 @@ jobs:
     # leg 4; since #11233 in tests-system-python leg 25.
     # Droplet route (issue #11421): byte-identical on every routed job; see the self_hosted input.
     runs-on: ${{ inputs.runner_image || (vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true' && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-26.04' }}
-    timeout-minutes: 15
+    timeout-minutes: ${{ (!inputs.runner_image && vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true' && 45) || 15 }}
     # Explicit since #9939: ci_pr_quick.yml grants `statuses: write` for
     # `lint` (the `ci/final` status), and without a block this job, which
     # runs PR code in quick mode, would inherit it. Its steps only read:
@@ -574,14 +576,14 @@ jobs:
     # holds; runs when that job asks for the full suite (full_required).
     needs: tests-main-delta
     if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (((github.event_name != 'push' || ((github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false') && (!startsWith(github.ref, 'refs/heads/orchestrator/project-') || vars.INTEGRATION_PUSH_DELTA_CI_ENABLED == 'false'))) && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true')) || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
-    # Droplet route (issue #11421): the routed expression plus the run's -4gb suffix unless CW_CI_8GB_JOBS lists this job; see the self_hosted input.
-    runs-on: ${{ inputs.runner_image || (vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true' && format('do-runner-ci-{0}{1}', github.run_id, !contains(format(',{0},', vars.CW_CI_8GB_JOBS), ',tests-hooks-and-orchestrator,') && '-4gb' || '')) || 'ubuntu-26.04' }}
+    # Droplet route (issue #11421): byte-identical on every routed job; see the self_hosted input.
+    runs-on: ${{ inputs.runner_image || (vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true' && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-26.04' }}
     # Explicit read-only token (issue #11421): this job can run on a runner-scaler droplet.
     permissions:
       contents: read
       pull-requests: read
       actions: read
-    timeout-minutes: 20
+    timeout-minutes: ${{ (!inputs.runner_image && vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true' && 60) || 20 }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -1368,7 +1370,7 @@ jobs:
       contents: read
       pull-requests: read
       actions: read
-    timeout-minutes: 30
+    timeout-minutes: ${{ (!inputs.runner_image && vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true' && 90) || 30 }}
     steps:
       # Budget-watch issue #9697 (run 44214045174, 15m24s of 20 minutes) was
       # measured before #9702 moved six steps from this job to the job that
@@ -1678,7 +1680,7 @@ jobs:
       contents: read
       pull-requests: read
       actions: read
-    timeout-minutes: 20
+    timeout-minutes: ${{ (!inputs.runner_image && vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true' && 60) || 20 }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -1846,7 +1848,7 @@ jobs:
       contents: read
       pull-requests: read
       actions: read
-    timeout-minutes: 20
+    timeout-minutes: ${{ (!inputs.runner_image && vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true' && 60) || 20 }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -2358,7 +2360,7 @@ jobs:
       max-parallel: 3
       matrix:
         poll-group: [0, 1, 2, 3, 4]
-    timeout-minutes: 30
+    timeout-minutes: ${{ (!inputs.runner_image && vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true' && 90) || 30 }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -2773,8 +2775,8 @@ jobs:
     # (action=cooldown). The issue, or a CI_BUDGET warning for leg 28 or 5,
     # is the trigger to move single modules between the promote-cycle parts, or
     # to move a part to another measured leg under the #10432, #10628,
-    # #10662, #10703 and #10956 per-leg caps. Leg 14 stays the validation
-    # self-test leg, and no part goes on leg 25.
+    # #10662, #10703 and #10956 per-leg caps. Leg 25 is the validation
+    # self-test leg (since #11233), and no part goes on leg 25.
     # Since #11155, legs 4, 10, 19 and 23 also run "Orchestrate poll process
     # offloaded unit tests" after their shard: 1/6 of
     # tests/test_orchestrate_poll_process.py (167 of 1004 post-fast-fail tests)
@@ -2803,9 +2805,8 @@ jobs:
     # run on leg 4 instead; only the three guards changed. Leg 4 took 27m27s
     # of its 30 minutes in run 49118218994 (shard 13m31s, self-test 6m43s,
     # offloaded poll tests 4m57s, fast-fail 2m00s); leg 25 took 11m36s. Leg
-    # 25 is now the validation self-test leg, superseding "Leg 14 stays the
-    # validation self-test leg" above; no promote-cycle part goes on leg 25
-    # still holds.
+    # 25 is now the validation self-test leg (leg 14 until #11156, then leg
+    # 4); no promote-cycle part goes on leg 25.
     # #10459: the repository owner raised this job's limit from 20 to 30
     # minutes, as #9916 did for orchestrate-poll and #10400 for
     # tests-heal-plan-and-validation. In final CI run 46597811875 leg 7 ran
@@ -2824,9 +2825,9 @@ jobs:
     # job in delta_owner_jobs (a sharded test file this job already splits).
     needs: tests-main-delta
     if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (((github.event_name != 'push' || ((github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false') && (!startsWith(github.ref, 'refs/heads/orchestrator/project-') || vars.INTEGRATION_PUSH_DELTA_CI_ENABLED == 'false'))) && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true')) || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true') || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'false' && contains(needs.tests-main-delta.outputs.delta_owner_jobs, ',tests-system-python,')))"
-    # Droplet route (issue #11421): the routed expression plus the run's -4gb suffix unless CW_CI_8GB_JOBS lists this job; see the self_hosted input.
-    runs-on: ${{ inputs.runner_image || (vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true' && format('do-runner-ci-{0}{1}', github.run_id, !contains(format(',{0},', vars.CW_CI_8GB_JOBS), ',tests-system-python,') && '-4gb' || '')) || 'ubuntu-26.04' }}
-    timeout-minutes: 30
+    # Droplet route (issue #11421): byte-identical on every routed job; see the self_hosted input.
+    runs-on: ${{ inputs.runner_image || (vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true' && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-26.04' }}
+    timeout-minutes: ${{ (!inputs.runner_image && vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true' && 90) || 30 }}
     strategy:
       fail-fast: false
       # #10580 (§26 "Bound fan-out"; CLAUDE.md §33): GitHub has no job
@@ -5873,7 +5874,7 @@ jobs:
     if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (((github.event_name != 'push' || ((github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false') && (!startsWith(github.ref, 'refs/heads/orchestrator/project-') || vars.INTEGRATION_PUSH_DELTA_CI_ENABLED == 'false'))) && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true')) || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
     # Droplet route (issue #11421): byte-identical on every routed job; see the self_hosted input.
     runs-on: ${{ inputs.runner_image || (vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true' && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-26.04' }}
-    timeout-minutes: 20
+    timeout-minutes: ${{ (!inputs.runner_image && vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true' && 60) || 20 }}
     strategy:
       fail-fast: false
       # Issue #10927 (§26 "Bound fan-out"): at most 2 of the 3 legs at once.
@@ -5946,9 +5947,9 @@ jobs:
     # most MERGE_BASE_SYNC_DELTA_MAX_TEST_FILES tests for it; run-tests then
     # adds those tests. The full suite still runs on main after the merge.
     if: inputs.mode != 'quick' && github.event_name == 'workflow_dispatch' && inputs.sync_quick == 'true'
-    # Droplet route (issue #11421): the routed expression plus the run's -4gb suffix unless CW_CI_8GB_JOBS lists this job; see the self_hosted input.
-    runs-on: ${{ inputs.runner_image || (vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true' && format('do-runner-ci-{0}{1}', github.run_id, !contains(format(',{0},', vars.CW_CI_8GB_JOBS), ',tests-sync-quick,') && '-4gb' || '')) || 'ubuntu-26.04' }}
-    timeout-minutes: 30
+    # Droplet route (issue #11421): byte-identical on every routed job; see the self_hosted input.
+    runs-on: ${{ inputs.runner_image || (vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true' && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-26.04' }}
+    timeout-minutes: ${{ (!inputs.runner_image && vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true' && 90) || 30 }}
     permissions:
       contents: read
       # full-ci-green reads the approved head's ci.yml runs.
@@ -6037,7 +6038,7 @@ jobs:
     if: inputs.mode != 'quick' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.MAIN_PUSH_DELTA_CI_ENABLED != 'false') || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/orchestrator/project-') && vars.INTEGRATION_PUSH_DELTA_CI_ENABLED != 'false') || (github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.pr_delta == 'true' && inputs.docs_only != 'true' && inputs.sync_quick != 'true'))
     # Droplet route (issue #11421): byte-identical on every routed job; see the self_hosted input.
     runs-on: ${{ inputs.runner_image || (vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true' && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-26.04' }}
-    timeout-minutes: 20
+    timeout-minutes: ${{ (!inputs.runner_image && vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true' && 60) || 20 }}
     permissions:
       contents: read
       # select reads main's ci.yml runs to find the last green base.
@@ -6164,9 +6165,9 @@ jobs:
     # accepts its skip otherwise. Skipped in every run tests-main-delta skips.
     needs: tests-main-delta
     if: "inputs.mode != 'quick' && needs.tests-main-delta.outputs.full_required == 'false' && needs.tests-main-delta.outputs.shard_count != '0' && needs.tests-main-delta.outputs.shard_count != ''"
-    # Droplet route (issue #11421): the routed expression plus the run's -4gb suffix unless CW_CI_8GB_JOBS lists this job; see the self_hosted input.
-    runs-on: ${{ inputs.runner_image || (vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true' && format('do-runner-ci-{0}{1}', github.run_id, !contains(format(',{0},', vars.CW_CI_8GB_JOBS), ',tests-main-delta-shards,') && '-4gb' || '')) || 'ubuntu-26.04' }}
-    timeout-minutes: 20
+    # Droplet route (issue #11421): byte-identical on every routed job; see the self_hosted input.
+    runs-on: ${{ inputs.runner_image || (vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true' && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-26.04' }}
+    timeout-minutes: ${{ (!inputs.runner_image && vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true' && 60) || 20 }}
     strategy:
       fail-fast: false
       # Equal to CI_MAIN_DELTA_MAX_SHARDS in scripts/ci_main_delta.sh.

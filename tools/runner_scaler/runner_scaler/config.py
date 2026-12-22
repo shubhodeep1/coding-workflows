@@ -95,6 +95,8 @@ class Config:
 	ci_repo: str = ""
 	ci_max_droplets: int = 90
 	ci_droplet_size: str = "s-8vcpu-16gb"
+	# The size of a CI job's `do-runner-ci-<run id>-4gb` droplet.
+	ci_small_droplet_size: str = "s-2vcpu-4gb"
 	ci_queue_fallback_minutes: int = 8
 	# The CI repository's Actions variable the scaler keeps "true" while its
 	# GitHub-hosted runners are backed up (internal workflows' overflow to
@@ -103,6 +105,9 @@ class Config:
 	# CI boot failures in a row that pause CI admission, and the pause (issue #11568).
 	ci_boot_failure_limit: int = 2
 	ci_boot_pause_minutes: int = 30
+	# The CI repository variable listing ci.yml job ids moved off 4 GB after an
+	# OOM kill on a 4 GB CI droplet ("off" disables).
+	ci_8gb_jobs_variable: str = "CW_CI_8GB_JOBS"
 	rerun_enabled: bool = True
 	dry_run: bool = False
 	port: int = 8080
@@ -303,6 +308,8 @@ def from_env(env: Mapping[str, str], log: LogFn = default_log) -> Config:
 		ci_repo=_ci_repo(env, log),
 		ci_max_droplets=_int(env, "RUNNER_SCALER_CI_MAX_DROPLETS", defaults.ci_max_droplets, 0, 500, log),
 		ci_droplet_size=_str(env, "RUNNER_SCALER_CI_DROPLET_SIZE", defaults.ci_droplet_size, SLUG_RE, log),
+		ci_small_droplet_size=_str(env, "RUNNER_SCALER_CI_SMALL_DROPLET_SIZE", defaults.ci_small_droplet_size, SLUG_RE, log),
+		ci_8gb_jobs_variable=("" if env.get("RUNNER_SCALER_CI_8GB_JOBS_VARIABLE", "").strip().lower() == "off" else _str(env, "RUNNER_SCALER_CI_8GB_JOBS_VARIABLE", defaults.ci_8gb_jobs_variable, re.compile(r"^[A-Z][A-Z0-9_]{0,99}$"), log)),
 		ci_overflow_variable=("" if env.get("RUNNER_SCALER_CI_OVERFLOW_VARIABLE", "").strip().lower() == "off" else _str(env, "RUNNER_SCALER_CI_OVERFLOW_VARIABLE", defaults.ci_overflow_variable, re.compile(r"^[A-Z][A-Z0-9_]{0,99}$"), log)),
 		ci_queue_fallback_minutes=_int(env, "RUNNER_SCALER_CI_QUEUE_FALLBACK_MINUTES", defaults.ci_queue_fallback_minutes, 1, 120, log),
 		ci_boot_failure_limit=_int(env, "RUNNER_SCALER_CI_BOOT_FAILURE_LIMIT", defaults.ci_boot_failure_limit, 1, 100, log),

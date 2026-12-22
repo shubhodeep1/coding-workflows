@@ -467,3 +467,83 @@ def test_force_rb_judge_branch_ignores_the_host_only_switch_for_10387(tmp_path, 
 	assert proc.returncode == 0, proc.stderr
 	assert f"CAP_COUNT=1 CAP_REASON={marker} SKIP={expected_skip}" in proc.stdout
 	assert f"reason={expected_reason} " in proc.stdout
+
+
+PRIOR_PREFIX = "RESOLVER_PROVENANCE_COMBINED_PRIOR "
+
+
+@pytest.mark.parametrize(
+	"status,prior,expected,parks",
+	[
+		("unverified", {}, "reason=none count=0", False),
+		(
+			"unverified",
+			{"GATE_FINGERPRINT_CAP_REASON": "conflict_resolver_failed", "GATE_FINGERPRINT_CAP_COUNT": "1"},
+			"reason=conflict_resolver_failed count=1", False,
+		),
+		(
+			"unverified",
+			{"GATE_FINGERPRINT_CAP_REASON": "conflict_resolver_combined_unverified", "GATE_FINGERPRINT_CAP_COUNT": "1"},
+			"reason=conflict_resolver_combined_unverified count=1", True,
+		),
+		(
+			"bogus",
+			{"GATE_FINGERPRINT_CAP_REASON": "conflict_resolver_combined_unverified", "GATE_FINGERPRINT_CAP_COUNT": "1"},
+			"reason=conflict_resolver_combined_unverified count=1", True,
+		),
+		(
+			"unverified",
+			{"GATE_FINGERPRINT_CAP_REASON": "bad reason;x", "GATE_FINGERPRINT_CAP_COUNT": "1"},
+			"reason=none count=1", False,
+		),
+		(
+			"unverified",
+			{"GATE_FINGERPRINT_CAP_REASON": "Conflict_Resolver", "GATE_FINGERPRINT_CAP_COUNT": "0"},
+			"reason=none count=0", False,
+		),
+		("unverified", {"GATE_FINGERPRINT_CAP_REASON": "::error::x"}, "reason=none count=0", False),
+		(
+			"unverified",
+			{"GATE_FINGERPRINT_CAP_REASON": "conflict_resolver_combined_unverified", "GATE_FINGERPRINT_CAP_COUNT": "x"},
+			"reason=conflict_resolver_combined_unverified count=0", False,
+		),
+	],
+	ids=[
+		"retry_no_prior", "retry_other_reason", "park", "park_bogus_status",
+		"malformed_reason_space", "malformed_reason_upper", "malformed_reason_workflow_command",
+		"non_numeric_count",
+	],
+)
+def test_combined_unverified_gate_logs_prior_reason_and_count(tmp_path, status, prior, expected, parks):
+	"""Issue #11632: the run log names the prior-failure inputs that chose retry or park."""
+	proc, env = _run_combined_gate(tmp_path, status, extra=prior)
+	assert proc.returncode == 1, proc.stdout + proc.stderr
+	prior_lines = [line for line in proc.stdout.splitlines() if line.startswith(PRIOR_PREFIX)]
+	assert prior_lines == [f"{PRIOR_PREFIX}{expected}"]
+	assert "::error::x" not in prior_lines[0]
+	github_env = Path(env["GITHUB_ENV"]).read_text(encoding="utf-8")
+	if parks:
+		assert f"AUTOFIX_FAILURE_REASON={REASON}" in github_env
+		assert "RESOLVER_PROVENANCE_PARK " in proc.stdout
+	else:
+		assert "AUTOFIX_FAILURE_REASON=conflict_resolver_combined_unverified" in github_env
+		assert REASON not in github_env
+		assert "RESOLVER_PROVENANCE_PARK" not in proc.stdout
+
+
+@pytest.mark.parametrize("status", ["fail", "skipped"])
+def test_combined_gate_parking_regardless_of_prior_logs_no_prior_line(tmp_path, status):
+	prior = {"GATE_FINGERPRINT_CAP_REASON": "conflict_resolver_combined_unverified", "GATE_FINGERPRINT_CAP_COUNT": "1"}
+	proc, _env_used = _run_combined_gate(tmp_path, status, extra=prior)
+	assert proc.returncode == 1
+	assert "RESOLVER_PROVENANCE_COMBINED_PRIOR" not in proc.stdout
+
+
+def test_prior_line_is_logged_before_the_retry_or_park_branch():
+	gate = _function("_resolver_combined_resolution_gate")
+	error_at = gate.index('echo "::error::Conflict resolver combined resolution was not accepted')
+	prior_at = gate.index('echo "RESOLVER_PROVENANCE_COMBINED_PRIOR reason=${_cg_prior_reason} count=${_cg_prior_count}"')
+	branch_at = gate.index('if [ "${_cg_reason}" = "prepush_unverified" ] \\')
+	assert error_at < prior_at < branch_at
+	# The reason is allow-listed before it reaches the log.
+	assert '[[ "${GATE_FINGERPRINT_CAP_REASON:-}" =~ ^[a-z][a-z0-9_]{0,80}$ ]]' in gate[error_at:prior_at]

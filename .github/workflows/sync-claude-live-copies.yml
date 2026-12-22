@@ -32,7 +32,7 @@ env:
 
 jobs:
   sync:
-    runs-on: ubuntu-26.04
+    runs-on: ${{ (vars.CW_DO_OVERFLOW == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-26.04' }}
     # 30, not 10: Codex install, the isolated container and a review of up
     # to 600 s run here when a held change passes the tripwires (#10627).
     timeout-minutes: 30

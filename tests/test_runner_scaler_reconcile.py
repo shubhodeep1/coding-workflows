@@ -1935,3 +1935,150 @@ def test_a_full_repository_wide_page_keeps_internal_jobs_and_reports_incomplete(
 	assert h.scaler.ci_overflow_status()["complete"] == 0
 	assert h.outcomes("ci_hosted_backlog")[-1]["complete"] == 0
 	assert any(fields.get("reason") == "page_full" and fields.get("workflow") == "" for fields in h.outcomes("scan_incomplete"))
+
+
+def _ci_queue_4gb(h: Harness, *job_ids: int) -> None:
+	for job_id in job_ids:
+		event = _ci_event("queued", job_id)
+		event["workflow_job"]["labels"] = [f"do-runner-ci-{CI_RUN}-4gb"]
+		assert h.scaler.handle_event("workflow_job", event) == "queued"
+
+
+def test_a_4gb_ci_job_gets_a_4gb_droplet_with_the_ci_4gb_profile() -> None:
+	h = _ci_harness(ci_droplet_size="s-4vcpu-8gb")
+	_ci_queue(h, 1)
+	_ci_queue_4gb(h, 2, 3)
+	h.scaler.reconcile()
+	creates = {call[1]: call[3] for call in h.do.calls if call[0] == "create"}
+	assert creates == {
+		"do-runner-ci-900-00000001": "s-4vcpu-8gb",
+		"do-runner-ci-900-4gb-00000002": "s-2vcpu-4gb",
+		"do-runner-ci-900-4gb-00000003": "s-2vcpu-4gb",
+	}
+	assert ("jit", CI_REPO, "do-runner-ci-900-4gb-00000002", "do-runner-ci-900-4gb") in _calls(h, "jit")
+	assert 'RUNNER_PROFILE="ci-4gb"' in h.do.user_data["do-runner-ci-900-4gb-00000002"]
+	assert 'RUNNER_PROFILE="ci"' in h.do.user_data["do-runner-ci-900-00000001"]
+	# Booting supply of each size covers its own jobs: nothing more is created.
+	h.scaler.reconcile()
+	assert len(h.do.names()) == 3
+
+
+def test_an_idle_4gb_ci_runner_is_no_supply_for_a_full_size_job() -> None:
+	h = _ci_harness()
+	_ci_queue_4gb(h, 1)
+	h.scaler.reconcile()
+	small = h.do.names()[0]
+	h.github.register(CI_REPO, small)  # online and idle
+	_ci_queue(h, 2)
+	h.scaler.reconcile()
+	assert sorted(h.do.names()) == ["do-runner-ci-900-00000002", small]
+
+
+def test_the_ci_4gb_label_names_its_run_and_size() -> None:
+	from runner_scaler.reconcile import ci_label_run, ci_label_size
+
+	assert ci_label_run(["do-runner-ci-900-4gb"]) == 900 and ci_label_size(["do-runner-ci-900-4gb"]) == "4gb"
+	assert ci_label_size(["do-runner-ci-900"]) == ""
+	assert ci_label_run(["do-runner-ci-900-16gb"]) is None
+	from runner_scaler.config import from_env
+
+	assert from_env({}).ci_small_droplet_size == "s-2vcpu-4gb"
+
+
+def _job_resources(h: Harness, name: str, diag: str) -> None:
+	assert h.scaler.handle_boot_report(name, boot_report_token("s", name), {"result": "runner_exited", "reason": "job_resources", "exit_code": 1, "diag": diag}) == (202, "recorded")
+
+
+def test_an_oom_kill_on_a_4gb_ci_droplet_moves_that_job_to_the_8gb_list() -> None:
+	h = _ci_harness(public_url=PUBLIC_URL)
+	h.github.variables["CW_CI_8GB_JOBS"] = "tests-sync-quick"
+	small = "do-runner-ci-900-4gb-00000001"
+	_job_resources(h, small, "job=tests-system-python__3_ secs=600 mem_peak_mb=3790 mem_total_mb=3910 oom_kills=2")
+	assert h.outcomes("ci_4gb_oom")[0]["job"] == "tests-system-python"
+	h.scaler.reconcile()
+	assert h.github.variables["CW_CI_8GB_JOBS"] == "tests-sync-quick,tests-system-python"
+	assert h.outcomes("ci_8gb_jobs") == [{"added": "tests-system-python", "value": "tests-sync-quick,tests-system-python"}]
+	# Once listed, a second OOM report writes nothing more.
+	_job_resources(h, small, "job=tests-system-python__4_ oom_kills=1")
+	writes = len([call for call in h.github.calls if call[0] == "set_variable"])
+	h.scaler.reconcile()
+	assert len([call for call in h.github.calls if call[0] == "set_variable"]) == writes
+
+
+def test_no_oom_kill_or_a_full_size_droplet_changes_no_list() -> None:
+	h = _ci_harness(public_url=PUBLIC_URL)
+	_job_resources(h, "do-runner-ci-900-4gb-00000001", "job=tests-system-python__3_ mem_peak_mb=2000 oom_kills=0")
+	_job_resources(h, "do-runner-ci-900-00000002", "job=static-checks mem_peak_mb=7800 oom_kills=3")
+	_job_resources(h, "do-runner-digital-pa-00000003", "job=poll oom_kills=3")
+	h.scaler.reconcile()
+	assert "CW_CI_8GB_JOBS" not in h.github.variables and not h.outcomes("ci_4gb_oom")
+
+
+def test_a_failed_8gb_list_write_is_retried_next_pass() -> None:
+	h = _ci_harness(public_url=PUBLIC_URL)
+	_job_resources(h, "do-runner-ci-900-4gb-00000001", "job=tests-sync-quick oom_kills=1")
+	h.github.fail["set_variable"] = ApiError(403, "forbidden")
+	h.scaler.reconcile()
+	assert h.outcomes("ci_8gb_jobs_variable_failed")[-1] == {"action": "write", "status": 403}
+	del h.github.fail["set_variable"]
+	h.scaler.reconcile()
+	assert h.github.variables["CW_CI_8GB_JOBS"] == "tests-sync-quick"
+
+
+def test_the_8gb_list_variable_can_be_turned_off() -> None:
+	from runner_scaler.config import from_env
+
+	assert from_env({}).ci_8gb_jobs_variable == "CW_CI_8GB_JOBS"
+	assert from_env({"RUNNER_SCALER_CI_8GB_JOBS_VARIABLE": "off"}).ci_8gb_jobs_variable == ""
+
+
+def test_an_oom_report_from_a_consumer_droplet_whose_name_looks_like_ci_changes_no_list() -> None:
+	# A consumer repository with slug `ci-900-4gb` makes `do-runner-ci-900-4gb-<hex>`.
+	h = _ci_harness(public_url=PUBLIC_URL, repos=("shubhodeep1/ci-900-4gb",))
+	_job_resources(h, "do-runner-ci-900-4gb-00000001", "job=tests-system-python oom_kills=1")
+	h.scaler.created["do-runner-ci-900-4gb-00000002"] = (h.clock(), "shubhodeep1/ci-900-4gb")
+	_job_resources(h, "do-runner-ci-900-4gb-00000002", "job=tests-system-python oom_kills=1")
+	h.scaler.reconcile()
+	assert "CW_CI_8GB_JOBS" not in h.github.variables and not h.outcomes("ci_4gb_oom")
+
+
+def test_a_non_ascii_oom_kill_count_is_ignored() -> None:
+	h = _ci_harness(public_url=PUBLIC_URL)
+	_job_resources(h, "do-runner-ci-900-4gb-00000001", "job=tests-system-python oom_kills=²")
+	assert not h.outcomes("ci_4gb_oom")
+
+
+def test_an_idle_4gb_runner_does_not_hold_a_full_size_jobs_queue_timeout() -> None:
+	h = _ci_harness()
+	_ci_queue_4gb(h, 1)
+	h.scaler.reconcile()
+	small = h.do.names()[0]
+	h.github.register(CI_REPO, small)  # online and idle: supply only for the -4gb job
+	h.do.fail["create"] = ApiError(422, "no capacity")
+	_ci_queue(h, 2)
+	h.scaler.reconcile()
+	assert not h.outcomes("ci_rerouted")
+	h.clock.advance(h.config.ci_queue_fallback_minutes * 60 + 1)
+	h.scaler.reconcile()
+	assert h.outcomes("ci_rerouted") == [{"run": CI_RUN, "reason": "queue_timeout", "queued_jobs": 2}]
+
+
+def test_a_full_size_create_does_not_hold_a_starved_4gb_jobs_queue_timeout() -> None:
+	h = _ci_harness()
+	real_create = h.scaler._create
+
+	def create(pool, now, warm=False, *, ci_run=None, ci_size=""):
+		if ci_size == "4gb":
+			return False  # no 4 GB capacity: the create leaves no droplet
+		return real_create(pool, now, warm, ci_run=ci_run, ci_size=ci_size)
+
+	h.scaler._create = create
+	_ci_queue_4gb(h, 1)
+	_ci_queue(h, 2)
+	h.scaler.reconcile()
+	assert len(h.do.names()) == 1
+	h.clock.advance(h.config.ci_queue_fallback_minutes * 60 + 1)
+	# A new full-size job gets a droplet this pass; the 4 GB job still has none.
+	_ci_queue(h, 3)
+	h.scaler.reconcile()
+	assert h.outcomes("ci_rerouted") == [{"run": CI_RUN, "reason": "queue_timeout", "queued_jobs": 3}]

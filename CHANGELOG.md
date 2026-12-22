@@ -7178,6 +7178,12 @@ Phase 7 closes the smoke-test PR and waits for `internal-cancel-on-pr-close` to 
 
 What this means for operators: a release gate no longer fails Cancel-PR with `timeout` because other PRs closed while it waited. A real cancel-on-close failure still fails the phase.
 
+- **Test & Mark Stable's release CI gate now keeps waiting while CI is still running on the commit.** A runner backlog no longer fails a release whose CI is green but late.
+
+The `validate` job's gate (`scripts/release_ci_gate.sh`) gave up after `RELEASE_CI_GATE_WAIT_SECS` (1800 s) when no `CI / lint` check-run existed yet. Test & Mark Stable run 50619055491 failed that way: the ci.yml push run for the commit was still waiting on runners, and its `lint` went green 7 minutes after the gate stopped. Now, while a ci.yml run for the commit is queued or in progress, the gate waits up to the new `RELEASE_CI_GATE_RUN_WAIT_SECS` limit instead. With no ci.yml run, or a finished run without a green `lint`, it still fails closed at the base wait. The gate's `waiting` and `wait_timeout` lines now also show `ci_runs`, `ci_runs_active`, `ci_run_id`, `ci_run_status`, `ci_run_conclusion` and `wait_limit_secs`.
+
+What this means for operators: the repository variable `RELEASE_CI_GATE_RUN_WAIT_SECS` sets the longer limit. It defaults to 7200 in Test & Mark Stable, may be at most 14400, and is off (0) for every other caller of the script, including `mark-stable.yml`. The `validate` job timeout is now 250 minutes, so the gate can always log its own outcome.
+
 ### For contributors
 
 The 32 entries sit in one block at the end of the `switches` list, not at their sorted places, so they do not conflict with a pull request that adds its own entry in order (#10125 does). Each names the pull request it comes from in its `stage` text. An entry whose pull request is closed without merging is harmless and can be removed; #10127 replaces the list with discovery at run time.

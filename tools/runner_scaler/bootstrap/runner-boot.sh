@@ -101,6 +101,11 @@ CI_PARITY_MIN_AVAIL_MB=6000
 # floors measure the droplet size, not the image, and the verify droplet runs
 # on the bake size; every droplet the scaler boots keeps this 0 and checks them.
 CI_PARITY_SKIP_MEMORY=0
+# The ci-4gb profile (a `do-runner-ci-<run id>-4gb` job on an s-2vcpu-4gb
+# droplet): the CI jobs routed there measured 1.0-2.0 GB at peak (owner
+# decision 2026-12-21), so these floors only catch a droplet of the wrong size.
+CI_SMALL_PARITY_MIN_MEM_MB=3500
+CI_SMALL_PARITY_MIN_AVAIL_MB=2500
 RUN_LOG="/var/log/runner-run.log"
 BAKE_MARKER="/etc/runner-boot-baked"
 # The tool cache GitHub-hosted runners use. actions/python-versions builds link
@@ -548,6 +553,8 @@ self_check()
 	[ "${JIT_CONFIG}" = "BAKE" ] || [[ "${JIT_CONFIG}" =~ ^[A-Za-z0-9+/=]{100,}$ ]] || fail_boot jit_config_invalid
 	if [ "${RUNNER_PROFILE}" = "ci" ]; then
 		ci_parity_check
+	elif [ "${RUNNER_PROFILE}" = "ci-4gb" ]; then
+		CI_PARITY_MIN_MEM_MB="${CI_SMALL_PARITY_MIN_MEM_MB}" CI_PARITY_MIN_AVAIL_MB="${CI_SMALL_PARITY_MIN_AVAIL_MB}" ci_parity_check
 	fi
 }
 
@@ -601,11 +608,18 @@ job_resources_report()
 	job_samples="$(awk -v start="${start_epoch}" '$1 >= start' /tmp/runner-usage.log 2> /dev/null)"
 	[ -n "${job_samples}" ] || return 0
 	p95="$(printf '%s\n' "${job_samples}" | awk '{print $3}' | sort -n | awk '{v[NR] = $1} END {i = int(NR * 0.95); if (i < 1) i = 1; print v[i] + 0}')"
+	# oom_kills counts system-wide OOM kills only: a container killed at its own
+	# memory cgroup cap would hit that cap on a bigger droplet too. Kills logged
+	# before the runner started (main's /tmp/runner-oom-base) are not the job's.
 	printf '%s\n' "${job_samples}" | awk -v job="${job_name}" -v cores="$(nproc)" -v p95="${p95}" \
-		-v disk="$(df -BG --output=used / | tail -n 1 | tr -dc 0-9)" '
+		-v disk="$(df -BG --output=used / | tail -n 1 | tr -dc 0-9)" \
+		-v total="$(awk '/^MemTotal:/ { print int($2 / 1024) }' /proc/meminfo 2> /dev/null || echo 0)" \
+		-v ooms="$(dmesg 2> /dev/null | grep -i 'out of memory: kill' | grep -c -v -i 'memory cgroup out of memory' || true)" \
+		-v oom_base="$(cat /tmp/runner-oom-base 2> /dev/null || echo 0)" '
 		{ n++; if (n == 1) { first = $1; mem0 = $2 } last = $1; if ($2 > peak) peak = $2; sum += $3 }
 		END {
-			printf "job=%s secs=%d samples=%d mem_start_mb=%d mem_peak_mb=%d cpu_avg_cores=%.2f cpu_p95_cores=%.2f nproc=%d disk_used_gb=%d\n", job, last - first + 5, n, mem0, peak, sum / n / 1000 * cores, p95 / 1000 * cores, cores, disk
+			ooms -= oom_base; if (ooms < 0) ooms = 0
+			printf "job=%s secs=%d samples=%d mem_start_mb=%d mem_peak_mb=%d cpu_avg_cores=%.2f cpu_p95_cores=%.2f nproc=%d disk_used_gb=%d mem_total_mb=%d oom_kills=%d\n", job, last - first + 5, n, mem0, peak, sum / n / 1000 * cores, p95 / 1000 * cores, cores, disk, total, ooms
 		}' > /tmp/runner-job-resources.log 2> /dev/null || return 0
 	[ -s /tmp/runner-job-resources.log ] || return 0
 	boot_report runner_exited job_resources 0 /tmp/runner-job-resources.log
@@ -662,6 +676,8 @@ main()
 		prev_busy=${busy} prev_total=${total}
 	done >> /tmp/runner-usage.log ) 2> /dev/null &
 	local usage_watch=$!
+	# System-wide OOM kills so far (bootstrap), left out of the job's oom_kills.
+	dmesg 2> /dev/null | grep -i 'out of memory: kill' | grep -c -v -i 'memory cgroup out of memory' > /tmp/runner-oom-base 2> /dev/null || true
 	set +e
 	runuser -u "${RUNNER_USER}" -- bash -c 'cd "$1" && exec ./run.sh --jitconfig "$2"' runner-boot "${RUNNER_DIR}" "${JIT_CONFIG}" > "${RUN_LOG}" 2>&1
 	local rc=$?

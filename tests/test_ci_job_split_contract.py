@@ -30,12 +30,16 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 import unittest
 from pathlib import Path
 
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_ROOT))
+
+from scripts.ci_budget_watch import hosted_timeout_minutes  # noqa: E402
 CI_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 AGGREGATE_JOB_ID = "lint"
 AGGREGATE_STEP_NAME = "Require every CI job to succeed"
@@ -287,10 +291,7 @@ class SystemPythonJobTest(unittest.TestCase):
 			jobs[self.SYSTEM_PYTHON_JOB_ID]["runs-on"],
 			"${{ inputs.runner_image || (vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows'"
 			" && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && inputs.pr_number"
-			# It fits a 4 GB droplet (peak 1.6-2.0 GB): the run's -4gb label,
-			# unless the runner scaler listed it in CW_CI_8GB_JOBS after an OOM kill.
-			" && inputs.self_hosted == 'true' && format('do-runner-ci-{0}{1}', github.run_id,"
-			" !contains(format(',{0},', vars.CW_CI_8GB_JOBS), ',tests-system-python,') && '-4gb' || '')) || 'ubuntu-26.04' }}",
+			" && inputs.self_hosted == 'true' && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-26.04' }}",
 		)
 
 	def test_system_python_shards_come_from_the_matrix(self) -> None:
@@ -347,7 +348,7 @@ class SystemPythonJobTest(unittest.TestCase):
 				self.assertEqual(strategy.get("max-parallel"), cap)
 				self.assertIs(strategy["fail-fast"], False)
 				self.assertLess(cap, len(strategy["matrix"][matrix_key]))
-				self.assertEqual(jobs[job_id]["timeout-minutes"], timeout)
+				self.assertEqual(hosted_timeout_minutes(jobs[job_id]["timeout-minutes"]), timeout)
 
 	def test_system_python_shard_count_covers_budget(self) -> None:
 		# 24 shards let shard 11 take 15m16s of 20 minutes (run 43412753795, #9469).
@@ -434,10 +435,10 @@ class JobLayoutTest(unittest.TestCase):
 	def test_every_job_has_a_budget_well_under_the_old_one(self) -> None:
 		for job_id, job in _ci_jobs().items():
 			with self.subTest(job=job_id):
-				self.assertIsInstance(job.get("timeout-minutes"), int)
-				self.assertGreater(job["timeout-minutes"], 0)
+				self.assertIsInstance(hosted_timeout_minutes(job.get("timeout-minutes")), int)
+				self.assertGreater(hosted_timeout_minutes(job["timeout-minutes"]), 0)
 				self.assertLessEqual(
-					job["timeout-minutes"],
+					hosted_timeout_minutes(job["timeout-minutes"]),
 					JOB_TIMEOUT_EXCEPTIONS_MINUTES.get(job_id, MAX_JOB_TIMEOUT_MINUTES),
 				)
 
@@ -446,7 +447,7 @@ class JobLayoutTest(unittest.TestCase):
 		for job_id, exception_minutes in JOB_TIMEOUT_EXCEPTIONS_MINUTES.items():
 			with self.subTest(job=job_id):
 				self.assertIn(job_id, jobs)
-				self.assertEqual(jobs[job_id].get("timeout-minutes"), exception_minutes)
+				self.assertEqual(hosted_timeout_minutes(jobs[job_id].get("timeout-minutes")), exception_minutes)
 				self.assertGreater(exception_minutes, MAX_JOB_TIMEOUT_MINUTES)
 				self.assertLess(exception_minutes, OLD_SINGLE_JOB_BUDGET_MINUTES)
 

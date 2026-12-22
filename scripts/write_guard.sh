@@ -95,6 +95,39 @@ write_guard_check()
 		return 0
 	fi
 
+	# Issue #11344: WRITE_GUARD_REVIEW_CLAUDE_LIVE_ALLOW_FILE (default empty: no
+	# change) names a file listing, one per line, the live `.claude/<path>`
+	# copies the review commit step mirrored from their templates. While it is
+	# set, the review_editor phase blocks every other `.claude/` path (reason
+	# claude_live_not_mirrored); a missing, symlinked or unreadable file blocks
+	# every `.claude/` path. This check is a per-run invariant, not JSON policy,
+	# so it runs before (and fails closed independently of) the config lookup.
+	# Other phases ignore it.
+	local write_guard_live_allow_file="${WRITE_GUARD_REVIEW_CLAUDE_LIVE_ALLOW_FILE:-}"
+	local write_guard_live_allow_ok="false"
+	local write_guard_live_path=""
+	local write_guard_live_blocked=0
+	if [ "${write_guard_phase}" = "review_editor" ] && [ -n "${write_guard_live_allow_file}" ]; then
+		if [ -f "${write_guard_live_allow_file}" ] && [ ! -L "${write_guard_live_allow_file}" ] && [ -r "${write_guard_live_allow_file}" ]; then
+			write_guard_live_allow_ok="true"
+		fi
+		while IFS= read -r write_guard_live_path || [ -n "${write_guard_live_path}" ]; do
+			case "${write_guard_live_path}" in
+				.claude/*) ;;
+				*) continue ;;
+			esac
+			if [ "${write_guard_live_allow_ok}" = "true" ] && grep -Fxq -- "${write_guard_live_path}" "${write_guard_live_allow_file}" 2>/dev/null; then
+				continue
+			fi
+			write_guard_live_blocked=$((write_guard_live_blocked + 1))
+			echo "WRITE_GUARD_BLOCK: phase=${write_guard_phase} path=$(write_guard_sanitize_log_value "${write_guard_live_path}") reason=claude_live_not_mirrored pattern=.claude/**"
+		done < "${write_guard_staged_files_list}"
+		if [ "${write_guard_live_blocked}" -gt 0 ]; then
+			echo "::error::Write guard blocked ${write_guard_live_blocked} path(s) for phase '${write_guard_phase}'."
+			return 1
+		fi
+	fi
+
 	if ! command -v python3 >/dev/null 2>&1; then
 		echo "WRITE_GUARD_CONFIG_ERROR: phase=${write_guard_phase} config=$(write_guard_sanitize_log_value "${write_guard_config_log_path}") detail=python3_unavailable"
 		return 0
