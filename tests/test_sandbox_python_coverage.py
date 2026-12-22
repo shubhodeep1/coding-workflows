@@ -36,6 +36,18 @@ import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+def _sandbox_job_hosted_timeout_minutes(value: object) -> int | None:
+	"""The job's hosted `timeout-minutes`: ci.yml routes this job to droplets with
+	`${{ (<routed> && <droplet limit>) || <hosted limit> }}`. Imported lazily so the
+	`--print-tests` CLI keeps to the standard library and this file alone."""
+	if str(REPO_ROOT) not in sys.path:
+		sys.path.insert(0, str(REPO_ROOT))
+	from scripts.ci_budget_watch import hosted_timeout_minutes
+
+	return hosted_timeout_minutes(value)
+
 CI_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 SANDBOX_JOB_ID = "tests-sandbox-python"
 SANDBOX_TEST_STEP_NAME = "Sandbox-image Python tests"
@@ -459,14 +471,14 @@ class SandboxJobWiringTest(unittest.TestCase):
 	def test_sandbox_phase_limits_fit_the_job_timeout(self) -> None:
 		job = _ci_jobs()[SANDBOX_JOB_ID]
 		run = self._test_step_body()
-		self.assertEqual(job["timeout-minutes"], 20)
+		self.assertEqual(_sandbox_job_hosted_timeout_minutes(job["timeout-minutes"]), 20)
 		defaults = re.findall(r"\$\{CI_SANDBOX_PYTHON_(IMAGE|DERIVE|PYTEST)_TIMEOUT_SECS:-(\d+)\}", run)
 		self.assertEqual(sorted(name for name, _ in defaults), ["DERIVE", "IMAGE", "PYTEST"])
 		kill_after_total = 3 * 10
 		# Two minutes stay free for checkout, setup-python, pip install and the guard.
 		self.assertLessEqual(
 			sum(int(value) for _, value in defaults) + kill_after_total,
-			job["timeout-minutes"] * 60 - 120,
+			_sandbox_job_hosted_timeout_minutes(job["timeout-minutes"]) * 60 - 120,
 		)
 		# The faulthandler dump must come before the pytest phase is killed.
 		pytest_default = int(dict(defaults)["PYTEST"])
@@ -504,7 +516,7 @@ class SandboxJobWiringTest(unittest.TestCase):
 		)
 		self.assertEqual(set(self._test_step()["env"]), {"CI_SANDBOX_PYTHON_FAMILY", "CODEX_VERSION", "OPENCODE_VERSION"})
 		self.assertEqual(job["strategy"]["matrix"]["sandbox-family"], list(SANDBOX_FAMILIES))
-		self.assertEqual(job["timeout-minutes"], 20)
+		self.assertEqual(_sandbox_job_hosted_timeout_minutes(job["timeout-minutes"]), 20)
 
 
 def _main(argv: list[str]) -> int:
