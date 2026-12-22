@@ -94,7 +94,7 @@ name: CI
       # re-run (run_attempt > 1) is hosted, which is how the scaler and the
       # review sweep backstop fall back when no droplet serves a job in time.
       # Droplet CPUs are slower: a routed job gets three times its hosted
-      # `timeout-minutes` (the last number in the expression is the hosted limit).
+      # `timeout-minutes`, tests-system-python four times (the last number in the expression is the hosted limit).
       # Push, schedule and canary runs never route. Hosted-pool slots for a
       # routed full run drop from about 46 to 2-3 (§26); no job is added.
       self_hosted:
@@ -2828,7 +2828,7 @@ jobs:
     if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (((github.event_name != 'push' || ((github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false') && (!startsWith(github.ref, 'refs/heads/orchestrator/project-') || vars.INTEGRATION_PUSH_DELTA_CI_ENABLED == 'false'))) && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true')) || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true') || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'false' && contains(needs.tests-main-delta.outputs.delta_owner_jobs, ',tests-system-python,')))"
     # Droplet route (issue #11421): byte-identical on every routed job; see the self_hosted input.
     runs-on: ${{ inputs.runner_image || (vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true' && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-26.04' }}
-    timeout-minutes: ${{ (!inputs.runner_image && vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true' && 90) || 30 }}
+    timeout-minutes: ${{ (!inputs.runner_image && vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true' && 120) || 30 }}
     strategy:
       fail-fast: false
       # #10580 (§26 "Bound fan-out"; CLAUDE.md §33): GitHub has no job
