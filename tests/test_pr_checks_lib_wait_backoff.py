@@ -480,6 +480,19 @@ class CancelledAttemptMark(unittest.TestCase):
 				self.assertEqual(_marks(calls), [])
 				self.assertEqual(_label_posts(calls), [])
 
+	def test_a_mid_flight_run_cancel_marks_the_head(self) -> None:
+		# A whole-run cancel after some jobs took a runner: started and
+		# never-started cancelled jobs mix; one never-started job is enough
+		# (classify_cancelled_run in scripts/ci_cancelled_rerun.py).
+		mixed = _jobs(("lint", "completed", "failure"), ("tests (a)", "completed", "cancelled",
+			{"runner_id": 42, "steps": [{"conclusion": "success"}, {"conclusion": "cancelled"}]}),
+			("tests (b)", "completed", "cancelled"), ("changes", "completed", "success"))
+		results, calls, out = self._failure_arm([mixed])
+		self.assertEqual(results, [(1, "failed")], out)
+		self.assertIn("ci_attempt=cancelled\n", out)
+		self.assertEqual(len(_marks(calls)), 1, calls)
+		self.assertIn("(ci_attempt_cancelled)", _marks(calls)[0])
+
 	def test_a_timed_out_aggregate_job_is_a_real_failure(self) -> None:
 		jobs = _jobs(("lint", "completed", "timed_out"), ("static-checks", "completed", "cancelled"))
 		results, calls, out = self._failure_arm([jobs])
@@ -556,6 +569,21 @@ class CancelledAttemptMark(unittest.TestCase):
 		self.assertEqual(_count(calls, "/jobs"), 0, calls)
 		self.assertEqual(len(_marks(calls)), 1, calls)
 		self.assertIn("(ci_attempt_cancelled)", _marks(calls)[0])
+
+	def test_a_failed_run_of_another_listed_workflow_is_not_marked(self) -> None:
+		env = {"AUTO_MERGE_WAIT_WORKFLOWS": "CI,Other"}
+		runs = _ci_runs(("CI", "completed", 999, "failure"), ("Other", "completed", 1000, "cancelled"))
+		results, calls, out = _wait(check_runs=[GREEN], ci_runs=[runs], max_minutes="5", jobs=[JOBS_CANCELLED], env=env)
+		self.assertEqual(results, [(1, "failed")], out)
+		self.assertIn("reason=ci_run_cancelled", out)
+		self.assertIn("ci_attempt=failed\n", out)
+		self.assertEqual(_count(calls, "/jobs"), 0, calls)
+		self.assertEqual(_marks(calls), [])
+		self.assertEqual(_label_posts(calls), [])
+		runs = _ci_runs(("CI", "completed", 999, "success"), ("Other", "completed", 1000, "cancelled"))
+		results, calls, out = _wait(check_runs=[GREEN], ci_runs=[runs], max_minutes="5", jobs=[JOBS_CANCELLED], env=env)
+		self.assertIn("ci_attempt=cancelled\n", out)
+		self.assertEqual(len(_marks(calls)), 1, calls)
 
 	def test_zero_minute_wait_without_opt_in_is_unchanged(self) -> None:
 		results, calls, out = self._failure_arm([JOBS_CANCELLED], max_minutes="0")

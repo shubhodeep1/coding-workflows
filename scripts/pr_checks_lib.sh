@@ -2662,7 +2662,10 @@ _pr_wait_for_required_checks()
 						# needed. A marking caller records the head so the poll
 						# tick merges it once a rerun passes. A bound run that
 						# ended startup_failure is never rerun automatically, so
-						# that head reads `false` and is refused without a mark.
+						# that head reads `false` and is refused without a mark;
+						# so does a bound run of another listed workflow that
+						# ended `failure` (or any conclusion other than
+						# cancelled, success, skipped or neutral).
 						ci_attempt_field=""
 						if [ "${ci_cancel_probe}" = "1" ]; then
 							PR_CHECKS_WAIT_CI_CANCELLED="$(printf '%s' "${PR_CHECKS_RUNS_RAW_JSON:-}" | jq -r --arg ids "${PR_CHECKS_RUNS_IDS:-}" '
@@ -2671,7 +2674,9 @@ _pr_wait_for_required_checks()
 									| select(((.id // "") | tostring) as $rid | ($bound | index($rid)) != null)]
 								| if length == 0 then "unknown"
 									elif any(.[]; .conclusion == "startup_failure") then "false"
-									else "true" end' 2>/dev/null | tail -n1)" || PR_CHECKS_WAIT_CI_CANCELLED=""
+									elif all(.[]; .status == "completed" and ((.conclusion // "") as $c | ($c == "cancelled" or $c == "success" or $c == "skipped" or $c == "neutral")))
+										and any(.[]; .conclusion == "cancelled") then "true"
+									else "false" end' 2>/dev/null | tail -n1)" || PR_CHECKS_WAIT_CI_CANCELLED=""
 							case "${PR_CHECKS_WAIT_CI_CANCELLED}" in
 								true|false) ;;
 								*) PR_CHECKS_WAIT_CI_CANCELLED="unknown" ;;
@@ -9578,15 +9583,19 @@ _pr_final_ci_merge_pending_mark()
 # started rerun is not completed and never reaches this probe.
 # Classification of that attempt's jobs: `true` when every job completed, a
 # job named <ci_name> is among them, every job that did not succeed, skip or
-# stay neutral is either <ci_name> with conclusion `failure` or a `cancelled`
-# job that never started (no positive runner_id and a steps array with no
-# step concluded success/failure: the scripts/ci_cancelled_rerun.py
-# classify_cancelled_run rule, since a job cut off at its own timeout-minutes
-# also reports `cancelled`), and at least one job was cancelled; `false`
-# otherwise (a real failure, timed_out, action_required, a started job that
-# was cancelled, a fail-fast matrix whose failed leg cancelled the others, a
-# null conclusion, a cancelled job without a steps array); `unknown` when the
-# state cannot be read.
+# stay neutral is either <ci_name> with conclusion `failure` or `cancelled`,
+# and at least one `cancelled` job never started (no positive runner_id and a
+# steps array with no step concluded success/failure). That is the
+# no-annotation path of classify_cancelled_run in scripts/ci_cancelled_rerun.py:
+# every ci.yml matrix sets `fail-fast: false`, so a job cut off at its own
+# timeout-minutes (also `cancelled`) never leaves a never-started cancelled
+# sibling, while a whole-run cancel mid-flight (backstop, scaler, a person)
+# does. The annotation fallback for a run whose cancelled jobs all started is
+# not available here, so that shape stays `false`. `false` otherwise (a real
+# failure, timed_out, action_required, only started cancelled jobs, a
+# fail-fast matrix whose failed leg cancelled the others, a null conclusion,
+# a cancelled job without a steps array); `unknown` when the state cannot be
+# read.
 # Output: PR_CHECKS_WAIT_CI_CANCELLED=true|false|unknown and
 # PR_CHECKS_WAIT_CI_CANCELLED_RUN=<run_id>/<attempt> (empty without a
 # candidate). Always returns 0.
@@ -9648,8 +9657,8 @@ _pr_final_ci_attempt_cancelled()
 		elif (any(.jobs[]; .name == $ci) | not) then "unknown"
 		else
 			[.jobs[] | select((.conclusion // "") as $c | ($c == "success" or $c == "skipped" or $c == "neutral") | not)] as $bad
-			| if ($bad | all(.[]; (.name == $ci and .conclusion == "failure") or (.conclusion == "cancelled" and _never_started)))
-				and any(.jobs[]; .conclusion == "cancelled")
+			| if ($bad | all(.[]; (.name == $ci and .conclusion == "failure") or .conclusion == "cancelled"))
+				and any(.jobs[]; .conclusion == "cancelled" and _never_started)
 			then "true" else "false" end
 		end' 2>/dev/null | tail -n1)" || cancel_verdict=""
 	case "${cancel_verdict}" in
