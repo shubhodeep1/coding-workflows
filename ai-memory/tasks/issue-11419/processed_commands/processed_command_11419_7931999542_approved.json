@@ -5,13 +5,30 @@
   "entry_id": "processed_command_11419_7931999542_approved",
   "issue_number": 11419,
   "metadata": {
+    "branch": "ai/issue-11419",
+    "changed_files": [
+      ".github/workflows/orchestrate_poll.yml",
+      "agents.d/11419-merge-lease-infra-rerun-hold.md",
+      "agents.md",
+      "changelog.d/11419-merge-lease-infra-rerun-hold.md",
+      "scripts/pr_checks_lib.sh",
+      "scripts/review_final_ci_failed.sh",
+      "scripts/review_merge_train.sh",
+      "tests/test_merge_lease.py",
+      "tests/test_review_merge_train.py"
+    ],
+    "issue_number": 11419,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/11419",
+    "pr_number": 11673,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/11673",
+    "run_attempt": "1",
+    "run_id": "50937602555",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/50937602555"
   },
   "run_attempt": 1,
   "run_id": "50937602555",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-22T00:44:54Z",
+  "status": "completed",
+  "timestamp": "2026-12-22T01:59:04Z",
   "workflow": "implement"
 }
