@@ -6109,8 +6109,8 @@ agent" below).
   are single-use, so each droplet created for a run uses up one slot of its
   reservation (a droplet that fails to boot for a run that keeps running gives
   its slot back). A third run is admitted once earlier runs have used up enough
-  of their reservations.
-  scaler that admits quick and review runs reserves one droplet for each.
+  of their reservations. The scaler that admits quick and review runs reserves
+  one droplet for each.
 - **Fallback.** A run that is not admitted, or whose job waits
   `RUNNER_SCALER_CI_QUEUE_FALLBACK_MINUTES` with no droplet booting for it, is
   cancelled. Once the run completes, its failed jobs are re-run on
@@ -6120,7 +6120,8 @@ agent" below).
   jobs. Neither re-runs a run whose head is no longer its open PR's
   head: that attempt would cancel the current head's final CI.
 - **Time limits.** A routed job gets three times its hosted `timeout-minutes`
-  (45, 60 or 90 minutes), because droplet CPUs are slower. Hosted runs keep 15,
+  (45, 60 or 90 minutes), because droplet CPUs are slower; `tests-system-python`
+  gets four times (120 minutes). Hosted runs keep 15,
   20 and 30 minutes.
 - **Droplet profile.** CI droplets run the `ci` boot profile. It checks parity
   with hosted `ubuntu-26.04` (Python 3.14, Docker, Node, the baked Node 22 in

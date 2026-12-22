@@ -78,6 +78,17 @@ if endpoint.endswith("/actions/runs") and "status=queued" in args:
 if "/actions/workflows/" in endpoint:
 	sys.stdout.write(json.dumps({"total_count": 0, "workflow_runs": []}))
 	sys.exit(0)
+# Merge-lease record (issue #11418): no lease ref unless a fixture says so.
+if "/git/matching-refs/" in endpoint:
+	log("lease.log", endpoint)
+	if os.path.exists(os.path.join(root, "lease_fails")):
+		sys.exit(1)
+	sys.stdout.write(json.dumps(fixture("lease_refs.json", [])))
+	sys.exit(0)
+if "/git/commits/" in endpoint and os.path.exists(os.path.join(root, "lease_commit.json")):
+	log("lease.log", endpoint)
+	sys.stdout.write(json.dumps(fixture("lease_commit.json", {})))
+	sys.exit(0)
 sys.stderr.write("unexpected gh call: " + " ".join(args) + "\n")
 sys.exit(1)
 '''
@@ -126,8 +137,16 @@ class SweepPriorityLaneTest(unittest.TestCase):
 		self.addCleanup(shutil.rmtree, self.tmp, True)
 
 	def run_sweep(self, prs: list[dict], nodes: list[dict], *, queued: list[dict] | None = None, label_present: bool = True,
-			flags: tuple[str, ...] = (), **env: str) -> subprocess.CompletedProcess:
+			flags: tuple[str, ...] = (), lease: str | None = None, **env: str) -> subprocess.CompletedProcess:
 		(self.tmp / "pulls.json").write_text(json.dumps(prs), encoding="utf-8")
+		for name in ("lease_refs.json", "lease_commit.json", "lease_fails", "lease.log"):
+			(self.tmp / name).unlink(missing_ok=True)
+		if lease is not None:
+			# Issue #11418: the default branch's merge-lease record.
+			(self.tmp / "lease_refs.json").write_text(json.dumps(
+				[{"ref": "refs/merge-lease/main", "object": {"sha": "c" * 40}}]), encoding="utf-8")
+			(self.tmp / "lease_commit.json").write_text(json.dumps(
+				{"message": lease, "tree": {"sha": "f" * 40}}), encoding="utf-8")
 		(self.tmp / "graphql.json").write_text(json.dumps(_page(nodes, label_present)), encoding="utf-8")
 		(self.tmp / "queued.json").write_text(json.dumps(queued or []), encoding="utf-8")
 		for flag in flags:
@@ -331,13 +350,137 @@ class SweepPriorityLaneTest(unittest.TestCase):
 		for line in ("MERGE_TRAIN_PRIORITY_LABELS: ${{ vars.MERGE_TRAIN_PRIORITY_LABELS || 'ai:workflow-heal,ai:security,ai:priority' }}",
 				"PRIORITY_LANE_ENABLED: ${{ vars.PRIORITY_LANE_ENABLED || 'true' }}",
 				"PRIORITY_LANE_WAIT_MINUTES: ${{ vars.PRIORITY_LANE_WAIT_MINUTES || '15' }}",
-				"PRIORITY_LANE_MAX_DEFER_MINUTES: ${{ vars.PRIORITY_LANE_MAX_DEFER_MINUTES || '120' }}"):
+				"PRIORITY_LANE_MAX_DEFER_MINUTES: ${{ vars.PRIORITY_LANE_MAX_DEFER_MINUTES || '120' }}",
+				LEASE_HOLDERS_SWITCH_LINE):
 			self.assertIn(line, step)
+		# Issue #11418: the final-CI sweep reads the same switch.
+		step = text[text.index("- name: Ensure the final CI run on reviewed PR heads"):]
+		step = step[:step.index("\n      - name:")]
+		self.assertIn(LEASE_HOLDERS_SWITCH_LINE, step)
+
+	# -- Merge-lease holders as priority PRs (issue #11418) --
+
+	def _plain(self) -> tuple[list[dict], list[dict]]:
+		"""PRs 10/11/12, none with a priority label."""
+		prs = [_rest_pr(10), _rest_pr(11), _rest_pr(12)]
+		nodes = [_node(10, closing=[(10, [])]), _node(11, closing=[(11, ["bug"])]), _node(12, closing=[(12, [])])]
+		return prs, nodes
+
+	def hold_file(self) -> str:
+		path = self.tmp / "priority-lane-hold.txt"
+		return path.read_text() if path.exists() else ""
+
+	def test_queued_lease_holder_run_defers_other_prs(self) -> None:
+		for title in ("CI [pr:10] [final]", "Internal: AI Review & Autofix [pr:10]"):
+			with self.subTest(title=title):
+				(self.tmp / "dispatches.log").unlink(missing_ok=True)
+				prs, nodes = self._plain()
+				result = self.run_sweep(prs, nodes, queued=[_queued_run(title, 30 * 60)], lease=_record(10))
+				self.assertEqual(result.returncode, 0, result.stderr)
+				self.assertEqual(self.dispatched(), ["10"])
+				self.assertIn("PRIORITY_LANE_HOLD outcome=active pr=10 age_min=30 holder=10", result.stderr)
+				self.assertIn("PRIORITY_LANE pr=10 outcome=exempt reason=lease_holder surface=sweep", result.stdout)
+				self.assertIn("PRIORITY_LANE pr=11 outcome=deferred reason=priority_run_queued surface=sweep", result.stdout)
+				self.assertIn("PRIORITY_LANE pr=12 outcome=deferred reason=priority_run_queued surface=sweep", result.stdout)
+				self.assertIn("skipped_priority_lane=2", result.stdout)
+				self.assertRegex(self.hold_file(), r"^hold=true\npriority=-\nsince=[1-9][0-9]*\nholders=10\n$")
+				# One lease read per tick: the ref and the record commit.
+				self.assertEqual(len(self.lines("lease.log")), 2)
+
+	def test_lease_holder_run_within_wait_holds_nothing(self) -> None:
+		prs, nodes = self._plain()
+		result = self.run_sweep(prs, nodes, queued=[_queued_run("CI [pr:10] [final]", 5 * 60)], lease=_record(10))
+		self.assertEqual(result.returncode, 0, result.stderr)
+		self.assertEqual(self.dispatched(), ["10", "11", "12"])
+		self.assertIn("skipped_priority_lane=0", result.stdout)
+		self.assertNotIn("PRIORITY_LANE pr=", result.stdout)
+		self.assertIn("PRIORITY_LANE_HOLD outcome=none reason=no_queued_priority_run", result.stderr)
+		self.assertEqual(self.hold_file(), "hold=false\npriority=-\nsince=-\nholders=10\n")
+		# An expired or released lease has no live holder: nothing to hold for.
+		cases = {"expired": _record(10, expires=int(time.time()) - 60), "released": _record(10, state="released")}
+		for name, record in cases.items():
+			with self.subTest(lease=name):
+				(self.tmp / "dispatches.log").unlink(missing_ok=True)
+				(self.tmp / "queued.log").unlink(missing_ok=True)
+				result = self.run_sweep(prs, nodes, queued=[_queued_run("CI [pr:10] [final]", 30 * 60)], lease=record)
+				self.assertEqual(result.returncode, 0, result.stderr)
+				self.assertEqual(self.dispatched(), ["10", "11", "12"])
+				self.assertIn("PRIORITY_LANE_HOLD outcome=none reason=no_priority_pr", result.stderr)
+				self.assertNotIn("holders=", self.hold_file())
+				self.assertEqual(self.lines("queued.log"), [])
+
+	def _lane_lines(self, result: subprocess.CompletedProcess) -> list[str]:
+		return [line for line in (result.stdout + result.stderr).splitlines()
+			if line.startswith(("PRIORITY_LANE", "AUTOFIX_SWEEP_END"))]
+
+	def test_lease_holder_switch_off_restores_previous_output(self) -> None:
+		cases = {
+			"label_priority_queued": (self._three, [_queued_run("CI [pr:12]", 30 * 60)]),
+			"holder_queued": (self._plain, [_queued_run("CI [pr:10] [final]", 30 * 60)]),
+		}
+		for name, (build, queued) in cases.items():
+			with self.subTest(case=name):
+				prs, nodes = build()
+				(self.tmp / "dispatches.log").unlink(missing_ok=True)
+				(self.tmp / "calls.log").unlink(missing_ok=True)
+				off = self.run_sweep(prs, nodes, queued=queued, lease=_record(10), PRIORITY_LANE_LEASE_HOLDERS_ENABLED="false")
+				self.assertEqual(off.returncode, 0, off.stderr)
+				off_hold, off_dispatched = self.hold_file(), self.dispatched()
+				self.assertFalse(any("matching-refs" in line for line in self.lines("calls.log")))
+				(self.tmp / "dispatches.log").unlink(missing_ok=True)
+				before = self.run_sweep(prs, nodes, queued=queued)
+				self.assertEqual(before.returncode, 0, before.stderr)
+				self.assertEqual(off_hold, self.hold_file())
+				self.assertEqual(off_dispatched, self.dispatched())
+				self.assertEqual(self._lane_lines(off), self._lane_lines(before))
+				self.assertNotIn("holder", "\n".join(self._lane_lines(off)))
+
+	def test_priority_label_behaviour_unchanged_with_holder(self) -> None:
+		prs, nodes = self._three()
+		result = self.run_sweep(prs, nodes, queued=[_queued_run("CI [pr:12]", 30 * 60)], lease=_record(10))
+		self.assertEqual(result.returncode, 0, result.stderr)
+		self.assertEqual(self.dispatched(), ["12", "10"])
+		active = [line for line in result.stderr.splitlines() if line.startswith("PRIORITY_LANE_HOLD outcome=active")]
+		self.assertEqual(active, ["PRIORITY_LANE_HOLD outcome=active pr=12 age_min=30"])
+		self.assertIn("PRIORITY_LANE pr=12 outcome=first reason=verified_label surface=sweep", result.stdout)
+		self.assertIn("PRIORITY_LANE pr=10 outcome=exempt reason=lease_holder surface=sweep", result.stdout)
+		self.assertIn("PRIORITY_LANE pr=11 outcome=deferred reason=priority_run_queued surface=sweep", result.stdout)
+		self.assertIn("skipped_priority_lane=1", result.stdout)
+		self.assertRegex(self.hold_file(), r"^hold=true\npriority=12\nsince=[1-9][0-9]*\nholders=10\n$")
+
+	def test_failed_lease_read_keeps_label_priority(self) -> None:
+		prs, nodes = self._three()
+		result = self.run_sweep(prs, nodes, queued=[_queued_run("CI [pr:12]", 30 * 60)], lease=_record(10), flags=("lease_fails",))
+		self.assertEqual(result.returncode, 0, result.stderr)
+		self.assertEqual(self.dispatched(), ["12"])
+		self.assertIn("PRIORITY_LANE_HOLD outcome=active pr=12 age_min=30 holders=read_failed", result.stderr)
+		self.assertIn("PRIORITY_LANE pr=10 outcome=deferred reason=priority_run_queued surface=sweep", result.stdout)
+		self.assertNotIn("holders=", self.hold_file())
+		self.assertIn("hold=true\npriority=12\n", self.hold_file())
 
 
 def _lib(body: str, **env: str) -> subprocess.CompletedProcess:
 	full_env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "GITHUB_REPOSITORY": "o/r", **env}
 	return subprocess.run(["bash", "-c", f"source {str(LIB)!r}\n{body}"], env=full_env, capture_output=True, text=True, check=False)
+
+
+class LeaseHolderDecideTest(unittest.TestCase):
+	"""Issue #11418: `holder` is exempt from the hold and silent without one."""
+
+	def test_holder_token(self) -> None:
+		res = _lib('_pr_priority_lane_decide sweep 5 holder true "$(date -u +%Y-%m-%dT%H:%M:%SZ)"; echo "rc=$?"')
+		self.assertEqual(res.stdout.splitlines(), ["PRIORITY_LANE pr=5 outcome=exempt reason=lease_holder surface=sweep", "rc=0"])
+		res = _lib('_pr_priority_lane_decide sweep 5 holder false ""; echo "rc=$?"')
+		self.assertEqual(res.stdout.splitlines(), ["rc=0"])
+		res = _lib('_pr_priority_lane_decide sweep 5 holder true ""; echo "rc=$?"', PRIORITY_LANE_MAX_DEFER_MINUTES="0")
+		self.assertEqual(res.stdout.splitlines(), ["rc=0"])
+
+	def test_lease_holders_helper_makes_no_call_when_off(self) -> None:
+		for env in ({"PRIORITY_LANE_LEASE_HOLDERS_ENABLED": "false"}, {"MERGE_LEASE_ENABLED": "false"}):
+			with self.subTest(env=env):
+				res = _lib('gh() { echo CALLED >&2; return 1; }; _pr_priority_lane_lease_holders o/r main; echo "rc=$?"', **env)
+				self.assertEqual(res.stdout.splitlines(), ["rc=0"])
+				self.assertNotIn("CALLED", res.stderr)
 
 
 @unittest.skipUnless(shutil.which("jq"), "jq is required")
@@ -363,6 +506,7 @@ class LeaseOrderInputTest(unittest.TestCase):
 
 
 FM = "auto/forward-merge-stable-1"
+LEASE_HOLDERS_SWITCH_LINE = "PRIORITY_LANE_LEASE_HOLDERS_ENABLED: ${{ vars.PRIORITY_LANE_LEASE_HOLDERS_ENABLED || 'true' }}"
 LANE_LABELS = '["ai:priority","ai:security","ai:workflow-heal"]'
 
 
@@ -578,6 +722,37 @@ class LeaseTickPriorityLaneTest(unittest.TestCase):
 					self.assertIn(line, step)
 		poll = (REPO_ROOT / ".github" / "workflows" / "orchestrate_poll.yml").read_text(encoding="utf-8")
 		self.assertEqual(poll.count("PRIORITY_LANE_ENABLED:"), 1)
+
+
+# ---------------------------------------------------------------------------
+# Final-CI sweep: merge-lease holders in the hold file (issue #11418)
+
+from test_review_final_ci import LANE_FIXTURES, _dispatched_prs, _lane_snapshot, _sweep, fake_gh  # noqa: E402,F401
+
+
+def test_final_ci_sweep_exempts_lease_holders(fake_gh, tmp_path: Path) -> None:
+	hold = tmp_path / "hold.txt"
+	hold.write_text("hold=true\npriority=3\nholders=1\n", encoding="utf-8")
+	result, calls = _sweep(fake_gh, tmp_path, _lane_snapshot(), LANE_FIXTURES, {"FINAL_CI_SWEEP_PRIORITY_LANE_FILE": str(hold)})
+	assert sorted(_dispatched_prs(calls)) == ["1", "3"], result.stdout + result.stderr
+	assert "PRIORITY_LANE pr=1 outcome=exempt reason=lease_holder surface=final_ci" in result.stdout
+	assert "PRIORITY_LANE pr=2 outcome=deferred reason=priority_run_queued surface=final_ci" in result.stdout
+	assert "deferred_priority_lane=1" in result.stdout
+	# Switch off: the holder is deferred like any other head, as before.
+	result, calls = _sweep(fake_gh, tmp_path, _lane_snapshot(), LANE_FIXTURES,
+		{"FINAL_CI_SWEEP_PRIORITY_LANE_FILE": str(hold), "PRIORITY_LANE_LEASE_HOLDERS_ENABLED": "false"})
+	assert _dispatched_prs(calls) == ["3"], result.stdout + result.stderr
+	assert "PRIORITY_LANE pr=1 outcome=deferred reason=priority_run_queued surface=final_ci" in result.stdout
+	assert "outcome=exempt" not in result.stdout
+
+
+def test_final_ci_sweep_rejects_a_malformed_holders_line(fake_gh, tmp_path: Path) -> None:
+	hold = tmp_path / "hold.txt"
+	hold.write_text("hold=true\npriority=3\nholders=$(id)\n", encoding="utf-8")
+	result, calls = _sweep(fake_gh, tmp_path, _lane_snapshot(), LANE_FIXTURES, {"FINAL_CI_SWEEP_PRIORITY_LANE_FILE": str(hold)})
+	assert sorted(_dispatched_prs(calls)) == ["1", "2", "3"], result.stdout + result.stderr
+	assert "outcome=deferred" not in result.stdout
+	assert "outcome=exempt" not in result.stdout
 
 
 if __name__ == "__main__":
