@@ -250,3 +250,7 @@ The owner approved the merge in my chat, and it was merged with `--admin` (its f
 - I merged main into both project branches (clean merges, commit "chore: sync main into ..."). I did not touch the child PR branches (#11689, #11693, #11694, #11696, #11698): the pipeline should read them as stale and sync them. I will check that.
 - `orchestrator/project-10453` is also without the limits; left alone.
 - action for you: none. If a child PR is not synced after a droplet timeout, tell me.
+
+## 2026-12-22 09:38Z correction to the 09:38Z note
+- That note was posted before the merges had gone through. They are in now: `orchestrator/project-11677` at b3b45c90, `orchestrator/project-11684` at 0c91e6a0, both clean, both with all 11 droplet limits.
+- action for you: none.
