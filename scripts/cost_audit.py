@@ -205,6 +205,9 @@ FALLBACK_REASON_MAX_LEN = 32
 FALLBACK_REASON_KEY_CAP = 32
 FALLBACK_REASON_OVERFLOW_KEY = "other"
 FALLBACK_REASON_UNKNOWN = "unknown"
+# Upper bound for one reason's count in a sanitized semble_fallback_reasons map
+# (sanitize_semble_fallback_reasons); larger counts are lowered to this value.
+SEMBLE_FALLBACK_REASON_COUNT_MAX = 1_000_000
 # Line-start anchor for the BREAK_GLASS / CONTEXT_BUDGET_WARN markers: the
 # marker must be the first token of the line, after only an optional UTF-8 BOM,
 # an optional `<job>\t<step>\t` prefix (the two tab-separated fields
@@ -447,6 +450,35 @@ def _bump_fallback_reason(bucket: Dict[str, int], reason_class: str, count: int 
         bucket[reason_class] = bucket.get(reason_class, 0) + count
     else:
         bucket[FALLBACK_REASON_OVERFLOW_KEY] = bucket.get(FALLBACK_REASON_OVERFLOW_KEY, 0) + count
+
+
+def sanitize_semble_fallback_reasons(value: Any) -> dict[str, int]:
+    """A bounded copy of a semble_fallback_reasons map, or {} for non-dicts.
+
+    Reason names are an open, bounded set (_fallback_reason_class passes any
+    `reason=` value made of [A-Za-z0-9_.-], cut to FALLBACK_REASON_MAX_LEN),
+    so the allowed keys are defined by those same rules rather than a fixed
+    list: a key is kept only when it is a str that fully matches
+    FALLBACK_REASON_CLASS_RE and is at most FALLBACK_REASON_MAX_LEN long
+    ("unknown" and "other" included). Values must be non-negative ints (bool
+    excluded) and are lowered to SEMBLE_FALLBACK_REASON_COUNT_MAX. At most
+    FALLBACK_REASON_KEY_CAP keys are kept, in input order. The input is never
+    modified.
+    """
+    if not isinstance(value, dict):
+        return {}
+    sanitized: dict[str, int] = {}
+    for key, count in value.items():
+        if len(sanitized) >= FALLBACK_REASON_KEY_CAP:
+            break
+        if not isinstance(key, str) or len(key) > FALLBACK_REASON_MAX_LEN:
+            continue
+        if FALLBACK_REASON_CLASS_RE.fullmatch(key) is None:
+            continue
+        if not isinstance(count, int) or isinstance(count, bool) or count < 0:
+            continue
+        sanitized[key] = min(count, SEMBLE_FALLBACK_REASON_COUNT_MAX)
+    return sanitized
 
 
 def _normalize_log_label(value: str | None) -> str:
@@ -738,6 +770,11 @@ def build_context_budget_warn_line_for_file(
 def build_run_cost_telemetry(log: str, *, fallback_wall_clock_ms: int | None = None, run_key: str | None = None) -> dict[str, Any]:
     parsed = parse_log(log, fallback_wall_clock_ms=fallback_wall_clock_ms, run_key=run_key)
     telemetry = {field: parsed[field] for field in RUN_COST_TELEMETRY_FIELDS}
+    # Added after the comprehension, not to RUN_COST_TELEMETRY_FIELDS: tests
+    # pin that tuple's order, and it lists scalar fields only.
+    telemetry["semble_fallback_reasons"] = sanitize_semble_fallback_reasons(
+        parsed["semble_fallback_reasons"]
+    )
     telemetry["log_parsed"] = True
     return telemetry
 
