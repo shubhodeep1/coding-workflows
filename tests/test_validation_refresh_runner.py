@@ -1883,3 +1883,19 @@ def main() -> int:
 
 if __name__ == "__main__":
 	raise SystemExit(main())
+
+
+def test_consumer_clone_skips_old_file_contents_but_keeps_the_commit_graph() -> None:
+	"""A full clone of a ~1 GB consumer timed out; a shallow one breaks the ancestor check."""
+
+	with tempfile.TemporaryDirectory() as tmp:
+		repo_dir = Path(tmp) / "octo__demo-repo"
+		executor = FakeExecutor([PlannedCall(("gh", "repo", "clone"))])
+		runner = object.__new__(refresh_runner.ValidationRefreshRunner)
+		runner.executor = executor
+		runner._clone_repository_once("octo/demo-repo", repo_dir)
+
+	command = executor.seen[0][0]
+	assert command[:5] == ["gh", "repo", "clone", "octo/demo-repo", str(repo_dir)]
+	assert command[5:] == ["--", "--single-branch", "--filter=blob:none"]
+	assert not any(arg.startswith("--depth") for arg in command)

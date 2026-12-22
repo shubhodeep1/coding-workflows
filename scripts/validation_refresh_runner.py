@@ -65,6 +65,13 @@ DISCOVERY_CODEX_CALL_TIMEOUT_SECS = 300
 # `error`.
 CLONE_ATTEMPTS = 3
 CLONE_RETRY_DELAYS_SECS = (5, 15)
+# Git flags for that clone. A full clone of a large consumer (~1 GB of history
+# across its branches) hit the 300 s per-command limit three times on a
+# droplet and failed the release smoke (run 51108565251, 2026-12-22). The
+# runner needs the default branch's files and its commit graph
+# (`merge-base --is-ancestor`), never old file contents or other branches.
+# Not `--depth`: a shallow clone has no ancestors for that check.
+CLONE_GIT_ARGS = ("--single-branch", "--filter=blob:none")
 
 # Wall-clock cap (seconds) for the sandboxed consumer self-test of one repo.
 # `CommandExecutor.run` defaults to 300 s, which a large monorepo's
@@ -477,7 +484,7 @@ class ValidationRefreshRunner:
 					stdout="",
 					stderr=f"failed to remove existing directory: {repo_dir}",
 				)
-		self.executor.run(["gh", "repo", "clone", repository, str(repo_dir)])
+		self.executor.run(["gh", "repo", "clone", repository, str(repo_dir), "--", *CLONE_GIT_ARGS])
 
 	def _checkout_refresh_branch(self, repo_dir: Path, default_branch: str) -> None:
 		# Drift monitoring always compares the rendered output against the
