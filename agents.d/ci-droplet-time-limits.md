@@ -1,0 +1,2 @@
+<!-- agents: section="Workflow architecture" -->
+- **Droplet time limits in `ci.yml`.** The 11 droplet-routed jobs set `timeout-minutes: ${{ (<same condition as runs-on> && <3 x hosted>) || <hosted> }}`, because droplet CPUs are slower than GitHub-hosted ones. To change a job's limit, change both numbers. `ci_budget_watch.hosted_timeout_minutes` reads the hosted number and `ci_cancelled_rerun.job_timeout_minutes` the droplet number; `tests/test_runner_image_pin_contract.py` pins the form and both readers.

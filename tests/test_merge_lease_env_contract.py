@@ -122,8 +122,13 @@ LITERAL_EXCEPTIONS = {
 # forward-merge-stable-to-main.yml's "Check merge lease before direct push"
 # (issue #11027) only calls _merge_lease_read / _merge_lease_holder_paths and
 # honours the lease switch, so it passes only MERGE_LEASE_ENABLED.
+# review_autofix.yml's "Commit changes" (issue #11344) reads only the lease
+# switch: scripts/review_commit_changes.sh mirrors a `.claude/` template edit
+# to its live twin only while the lease (the path to the `.claude` live-copy
+# pre-merge hold) is on; it never reads or writes the lease itself.
 READ_ONLY_LEASE_STEPS = {
 	("forward-merge-stable-to-main.yml", "Check merge lease before direct push"): frozenset({"MERGE_LEASE_ENABLED"}),
+	("review_autofix.yml", "Commit changes"): frozenset({"MERGE_LEASE_ENABLED"}),
 	("review_autofix.yml", "Single-issue security pass"): frozenset({"MERGE_LEASE_ENABLED", "MERGE_LEASE_MAX_HOLDERS"}),
 	("review_autofix.yml", "Single-issue security pass (deterministic skip)"): frozenset({"MERGE_LEASE_ENABLED", "MERGE_LEASE_MAX_HOLDERS"}),
 }

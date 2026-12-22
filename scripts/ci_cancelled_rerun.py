@@ -582,7 +582,13 @@ def job_timeout_minutes(text: str, job_key: str) -> int | None:
 	end = re.search(r"(?m)^  \S", rest)
 	block = rest[:end.start()] if end else rest
 	limit = re.search(r"(?m)^    timeout-minutes:[ \t]*([0-9]{1,3})[ \t]*$", block)
-	return int(limit[1]) if limit else None
+	if limit:
+		return int(limit[1])
+	# A droplet-routed ci.yml job: `${{ (<routed> && <droplet limit>) || <hosted limit> }}`.
+	# The droplet limit is returned, so a branch whose ci.yml still has the flat
+	# hosted limit reads as stale and is synced with the base.
+	routed = re.search(r"(?m)^    timeout-minutes:[ \t]*\$\{\{ \(.+ && ([0-9]{1,3})\) \|\| [0-9]{1,3} \}\}[ \t]*$", block)
+	return int(routed[1]) if routed else None
 
 
 def workflow_pair_verdict(repo: str, head_sha: str, base_ref: str, timeout_jobs: list[dict]) -> tuple[str, bool]:
