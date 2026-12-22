@@ -5,13 +5,25 @@
   "entry_id": "processed_command_11678_7936226631_approved",
   "issue_number": 11678,
   "metadata": {
+    "branch": "ai/issue-11678",
+    "changed_files": [
+      ".github/workflows/internal-cancel-on-pr-close.yml",
+      "changelog.d/11678-heal-reconcile-shallow-checkout.md",
+      "scripts/workflow_failure_heal_pr_reconcile.sh",
+      "tests/test_workflow_failure_heal_pr_reconcile.py"
+    ],
+    "issue_number": 11678,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/11678",
+    "pr_number": 11693,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/11693",
+    "run_attempt": "1",
+    "run_id": "50966704985",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/50966704985"
   },
   "run_attempt": 1,
   "run_id": "50966704985",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-22T03:55:15Z",
+  "status": "completed",
+  "timestamp": "2026-12-22T04:03:52Z",
   "workflow": "implement"
 }
