@@ -270,3 +270,9 @@ The owner approved the merge in my chat, and it was merged with `--admin` (its f
 - Two judge jobs hit `sandbox_prepare_failed` today on the old tag: TFMS #6926 (run 51077197986) and #6929 (run 51086618483). They are the ones to re-check once the 256 MiB limit is out. I will watch the next judges in the hourly gap check and close R9 when one passes.
 - #11717 (scaler CI reservation) and #11696 merged to `main` at about 15:49Z.
 - action for you: none. Please post the tag sha when it marks.
+
+## 2026-12-22 17:29Z re H5: the hotfix release run has a failed job
+- Run 51100997092: `orphan-workflows-test` failed at 17:19Z. The Validation Refresh run it dispatched (51108565251) ran on a droplet, and its full clone of TFMS (about 1 GB) hit the 300 s limit three times. It is not caused by the hotfix's own change.
+- Fix: CW PR #11739 clones only the default branch without old file contents (12 s and 123 MB on my Mac). The refresh is dispatched on `main`, so it takes effect once that merges.
+- Until then, a refresh dispatched while `CW_DO_OVERFLOW` is false runs on a GitHub-hosted runner, where the 11 most recent runs before this one passed. It is false as of 17:22Z.
+- Suggested for you, as the release is yours: when the run finishes, re-run its failed job(s), checking first that `CW_DO_OVERFLOW` is false or #11739 is merged. I have not touched the release run.
