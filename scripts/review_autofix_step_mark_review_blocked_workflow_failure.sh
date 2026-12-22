@@ -11,9 +11,27 @@ if ! type ensure_label_exists >/dev/null 2>&1; then
   ensure_label_exists() {
     local label_name="$1"
     local repo="$2"
-    gh_retry gh label create "${label_name}" --repo "${repo}" \
-      --color "e11d48" --description "PR review/autofix could not resolve all issues — needs human intervention" \
-      2>/dev/null || true
+    # Metadata per label (.github/ai/label_contract.v1.json; values copied
+    # from the catalog in scripts/label_helpers.sh, keep them in sync): this step
+    # ensures ai:review-blocked and, for a resolver BLOCKED answer (issue
+    # #11003), ai:review-autofix-failed.
+    case "${label_name}" in
+      ai:review-autofix-failed)
+        gh_retry gh label create "${label_name}" --repo "${repo}" \
+          --color "e11d48" --description "Review/autofix workflow failed before completing the review pass" \
+          2>/dev/null || true
+        ;;
+      ai:review-blocked)
+        gh_retry gh label create "${label_name}" --repo "${repo}" \
+          --color "e11d48" --description "PR review/autofix could not resolve all issues — needs human intervention" \
+          2>/dev/null || true
+        ;;
+      *)
+        gh_retry gh label create "${label_name}" --repo "${repo}" \
+          --color "1d76db" --description "AI workflow label" \
+          2>/dev/null || true
+        ;;
+    esac
   }
 fi
 if ! type set_issue_phase_label_resilient >/dev/null 2>&1; then
@@ -26,6 +44,20 @@ if ! type set_issue_phase_label_resilient >/dev/null 2>&1; then
       -f "labels[]=${target_label}" >/dev/null 2>&1 \
       || echo "::warning::Fallback label add failed for #${issue_number}."
   }
+fi
+
+# Resolver BLOCKED answer (issue #11003): hand the PR itself to the unblock
+# judge with the existing stop label ai:review-autofix-failed (in its
+# BLOCK_LABELS, on no heal trigger list). Linked issues are not labelled
+# ai:review-blocked, so the review-blocked judge does not compete. The add is
+# additive: the PR's other labels stay.
+if [ "${AUTOFIX_FAILURE_REASON:-}" = "semantic_conflict" ] && [[ "${PR_NUMBER:-}" =~ ^[0-9]+$ ]]; then
+  ensure_label_exists "ai:review-autofix-failed" "${REPOSITORY}" || true
+  echo "Setting ai:review-autofix-failed on PR #${PR_NUMBER} (resolver BLOCKED: semantic_conflict)"
+  GH_RETRY_IDEMPOTENT=true gh_retry gh api -X POST "repos/${REPOSITORY}/issues/${PR_NUMBER}/labels" \
+    -f "labels[]=ai:review-autofix-failed" >/dev/null 2>&1 \
+    || echo "::warning::Could not add ai:review-autofix-failed to PR #${PR_NUMBER}; the identical-failure cap stays the backstop."
+  exit 0
 fi
 
 ensure_label_exists "ai:review-blocked" "${REPOSITORY}" || true

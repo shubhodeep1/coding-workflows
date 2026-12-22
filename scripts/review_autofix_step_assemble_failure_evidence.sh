@@ -37,6 +37,11 @@ elif [ "${AUTOFIX_FAILURE_REASON:-}" = "claude_capacity" ]; then
   # Claude capacity wait (issue #7370): a repo-wide pause, kept as the marker
   # reason so the identical-failure cap and heal streak skip it.
   provider_outage_reason_args=(--failure-reason claude_capacity)
+elif [ "${RESOLVER_OUTCOME:-}" = "blocked" ] || [ "${AUTOFIX_FAILURE_REASON:-}" = "semantic_conflict" ]; then
+  # Resolver BLOCKED answer (issue #11003): the conflict resolver declined a
+  # conflict-only resolution on purpose, so the failure is a semantic
+  # conflict for the unblock judge, not a workflow_failure for the heal.
+  provider_outage_reason_args=(--failure-reason semantic_conflict)
 elif [ -f "${provider_outage_helper}" ]; then
   provider_outage_log_args=()
   for provider_outage_log in "${PREVIOUS_REVIEWS_DIR:-/nonexistent}"/*.log "${RUNTIME_DIR:-/nonexistent}"/summariser_*.log \

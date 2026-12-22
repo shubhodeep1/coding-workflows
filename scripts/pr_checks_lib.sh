@@ -7179,6 +7179,15 @@ _merge_lease_queue_order()
 # 0-10080; 0 keeps the ordering and turns the hold off).
 # Log: `PRIORITY_LANE pr=<n> outcome=first|deferred|released reason=<token>
 # surface=<sweep|final_ci|lease>` on stdout.
+# Lease holders (issue #11418): with PRIORITY_LANE_LEASE_HOLDERS_ENABLED on
+# (default true; only true/1/yes/on turn it on, `false` restores the behaviour
+# from before), the review sweep also treats the live merge-lease holders of
+# the default branch as priority PRs for the pressure check: a holder's
+# queued run starts the same hold, on the same wait and cap
+# (_pr_priority_lane_lease_holders reads the lease record once per sweep
+# tick). A holder passed to _pr_priority_lane_decide as `holder` is never
+# deferred; while a hold is active it logs `outcome=exempt
+# reason=lease_holder`. The lease-grant surface is unchanged.
 # ---------------------------------------------------------------------------
 _pr_priority_lane_enabled()
 {
@@ -7295,6 +7304,67 @@ PR_PRIORITY_LANE_JQ_DEF='
 		end;
 '
 
+# _pr_priority_lane_lease_holders_enabled (issue #11418): 0 when
+# PRIORITY_LANE_LEASE_HOLDERS_ENABLED (default true) is true/1/yes/on.
+_pr_priority_lane_lease_holders_enabled()
+{
+	case "$(printf '%s' "${PRIORITY_LANE_LEASE_HOLDERS_ENABLED:-true}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')" in
+		true|1|yes|on) return 0 ;;
+	esac
+	return 1
+}
+
+# _pr_priority_lane_lease_holders <owner/repo> <base> (issue #11418): prints
+# the live merge-lease holder PRs of <base> as a comma-separated list (unique,
+# sorted by number; empty when there is no live lease). Returns 0, or 1 when
+# the lease read failed (the caller holds nothing back for holders then).
+# Prints nothing and makes no call when the switch or the merge lease is off,
+# or <owner/repo> / <base> is not valid. _merge_lease_read runs in a subshell,
+# so the caller's MERGE_LEASE_* globals are not touched.
+# [<snapshot file>] (optional): after a successful read (a record or no lease
+# ref) the subshell writes `tick=<$$>`, `rc=<0|2>`, `pr=<n|->`,
+# `held=<true|false>` and `rows=<live holder csv in record order|->` there,
+# so a later reader in the same shell (the sweep's verdict-wait alert) can
+# reuse this read instead of reading the lease again. The file is removed
+# first; a failed read or write leaves no file.
+# API: one `GET git/matching-refs/<lease ref>`, plus one `GET git/commits/<sha>`
+# when the ref exists; never one per PR.
+_pr_priority_lane_lease_holders()
+{
+	local plh_lh_repo="${1:-}" plh_lh_base="${2:-}" plh_lh_snap="${3:-}" plh_lh_out plh_lh_rc=0
+	[ -z "${plh_lh_snap}" ] || rm -f -- "${plh_lh_snap}" 2>/dev/null || true
+	_pr_priority_lane_lease_holders_enabled || return 0
+	declare -F _merge_lease_read >/dev/null 2>&1 || return 0
+	_merge_lease_enabled || return 0
+	_merge_lease_valid_base "${plh_lh_base}" || return 0
+	[[ "${plh_lh_repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] && [[ "${plh_lh_repo}" != *..* ]] || return 0
+	plh_lh_out="$(
+		declare -F gh_retry >/dev/null 2>&1 || gh_retry() { "$@"; }
+		declare -F _safe_gh_jq >/dev/null 2>&1 || _safe_gh_jq() { gh api "$@"; }
+		PR_CHECKS_REPOSITORY="${plh_lh_repo}"
+		plh_lh_read_rc=0
+		_merge_lease_read "${plh_lh_base}" >/dev/null 2>&1 || plh_lh_read_rc=$?
+		case "${plh_lh_read_rc}" in
+			0|2) ;;
+			*) exit 1 ;;
+		esac
+		plh_lh_held=false plh_lh_rows=""
+		if [ "${plh_lh_read_rc}" -eq 0 ] && _merge_lease_is_held; then
+			plh_lh_held=true
+			plh_lh_rows="$(printf '%s\n' "${MERGE_LEASE_HOLDER_ROWS:-}" | awk '$1 ~ /^[1-9][0-9]*$/ { print $1 }')"
+		fi
+		if [ -n "${plh_lh_snap}" ]; then
+			plh_lh_rows_csv="$(printf '%s\n' "${plh_lh_rows}" | grep -E '^[1-9][0-9]{0,9}$' | awk '!seen[$1]++' | paste -sd, -)"
+			printf 'tick=%s\nrc=%s\npr=%s\nheld=%s\nrows=%s\n' "$$" "${plh_lh_read_rc}" "${MERGE_LEASE_PR:--}" "${plh_lh_held}" \
+				"${plh_lh_rows_csv:--}" > "${plh_lh_snap}" 2>/dev/null || rm -f -- "${plh_lh_snap}" 2>/dev/null || true
+		fi
+		[ -z "${plh_lh_rows}" ] || printf '%s\n' "${plh_lh_rows}"
+	)" || plh_lh_rc=$?
+	[ "${plh_lh_rc}" -eq 0 ] || return 1
+	printf '%s\n' "${plh_lh_out}" | grep -E '^[1-9][0-9]{0,9}$' | sort -un | paste -sd, -
+	return 0
+}
+
 # _pr_priority_lane_pressure <runs_json> <priority_csv> <wedged_cutoff_epoch>
 # <now_epoch> [<default_branch>]: prints `<pr> <age_minutes> <hold_since_epoch>`
 # for the oldest run whose status is `queued`, whose pr_priority_lane_run_pr is in
@@ -7340,6 +7410,8 @@ _pr_priority_lane_pressure()
 # restart the clock; without it the cap is counted from <since_iso> (the PR's
 # updated_at). Prints at most one PRIORITY_LANE line:
 #   priority PR: outcome=first reason=verified_label, 0;
+#   merge-lease holder (<is_priority> `holder`, issue #11418): with a hold
+#     and a cap above 0, outcome=exempt reason=lease_holder, 0; else no line, 0;
 #   other PR, no hold, lane off or deferral off (cap 0): no line, 0;
 #   other PR, hold, held for less than the cap since <since_iso>:
 #     outcome=deferred reason=priority_run_queued, 1;
@@ -7355,6 +7427,15 @@ _pr_priority_lane_decide()
 	_pr_priority_lane_enabled || return 0
 	if [ "${pld_prio}" = "true" ]; then
 		echo "PRIORITY_LANE pr=${pld_pr} outcome=first reason=verified_label surface=${pld_surface}"
+		return 0
+	fi
+	# Issue #11418: a live merge-lease holder counts as a priority PR, so it is
+	# never held back; the line is printed only while a hold is active.
+	if [ "${pld_prio}" = "holder" ]; then
+		[ "${pld_hold}" = "true" ] || return 0
+		[ -n "${PRIORITY_LANE_MAX_DEFER_S:-}" ] || _pr_priority_lane_settings
+		[ "${PRIORITY_LANE_MAX_DEFER_S:-0}" -gt 0 ] 2>/dev/null || return 0
+		echo "PRIORITY_LANE pr=${pld_pr} outcome=exempt reason=lease_holder surface=${pld_surface}"
 		return 0
 	fi
 	[ "${pld_hold}" = "true" ] || return 0
@@ -7857,6 +7938,65 @@ _merge_lease_conflict_release_enabled()
 {
 	case "$(printf '%s' "${MERGE_LEASE_CONFLICT_RELEASE_ENABLED:-true}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')" in
 		false) return 1 ;;
+	esac
+	return 0
+}
+
+# Merge-lease queue ready-only (issue #11420; Refs #11342, #11057, #10098).
+# The tick hands a waiter its readiness check found not ready for a reason the
+# lease cannot wait out (acceptance unmet, red ci/final, a conflict, or a
+# ci/final it could not dispatch this tick) back to the path that fixes it:
+# it removes ai:merge-lease-wait, and the review / final-CI sweep picks the PR
+# up (scripts/review_merge_train.sh, _mt_merge_lease_not_ready_handback).
+# MERGE_LEASE_QUEUE_READY_ONLY_ENABLED defaults to true here (section 8);
+# only a case-insensitive `false` turns it off and keeps every not-ready
+# waiter labelled, as before.
+_merge_lease_queue_ready_only_enabled()
+{
+	case "$(printf '%s' "${MERGE_LEASE_QUEUE_READY_ONLY_ENABLED:-true}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')" in
+		false) return 1 ;;
+	esac
+	return 0
+}
+
+# The label the pre-push acceptance gate sets on a PR whose acceptance tests
+# are unmet (scripts/label_helpers.sh; scripts/review_autofix_step_prepush_test_gate.sh).
+_MERGE_LEASE_ACCEPTANCE_UNMET_LABEL="ai:acceptance-unmet"
+
+# _merge_lease_not_ready_class <labels_nl> <not_ready_reason> <final_ci_state>
+# <head_repo> <repo> (issue #11420): the hand-back class of a waiter
+# _merge_lease_pr_ready found not ready, from data the tick already holds (no
+# API call; always returns 0). Prints one of acceptance_unmet, conflict,
+# final_ci_failed, final_ci_missing, or nothing (keep the label, as before):
+# - a whole line of <labels_nl> is ai:acceptance-unmet (case-insensitive) ->
+#   acceptance_unmet (first: review will change the head, so its final CI
+#   would be wasted);
+# - reason not_mergeable -> conflict;
+# - reason final_ci_pending with state failure|error -> final_ci_failed;
+# - reason final_ci_pending with state absent and a same-repo head ->
+#   final_ci_missing (a fork head keeps its only route, the idle fallback);
+# - anything else (a pending ci/final run, unknown or empty input) -> nothing.
+_merge_lease_not_ready_class()
+{
+	local nrc_labels="${1:-}" nrc_reason="${2:-}" nrc_state="${3:-}" nrc_head_repo="${4:-}" nrc_repo="${5:-}"
+	if [ -n "${nrc_labels}" ] && printf '%s\n' "${nrc_labels}" | grep -Fxiq -- "${_MERGE_LEASE_ACCEPTANCE_UNMET_LABEL}" 2>/dev/null; then
+		echo "acceptance_unmet"
+		return 0
+	fi
+	case "${nrc_reason}" in
+		not_mergeable)
+			echo "conflict"
+			;;
+		final_ci_pending)
+			case "${nrc_state}" in
+				failure|error) echo "final_ci_failed" ;;
+				absent)
+					if [ -n "${nrc_repo}" ] && [ "${nrc_head_repo,,}" = "${nrc_repo,,}" ]; then
+						echo "final_ci_missing"
+					fi
+					;;
+			esac
+			;;
 	esac
 	return 0
 }
