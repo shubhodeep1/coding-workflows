@@ -1240,6 +1240,23 @@ def test_ci_admission_reserves_room_for_an_admitted_runs_later_waves() -> None:
 	assert h.outcomes("ci_rerouted") == [{"run": 901, "reason": "ci_cap", "queued_jobs": 1}]
 
 
+def test_ci_reservation_shrinks_as_a_run_uses_its_droplets() -> None:
+	"""A run whose droplets were all created holds no room for later waves, so the next run is admitted."""
+	from runner_scaler import reconcile
+	from runner_scaler_fakes import T0
+
+	h = _ci_harness()
+	h.github.run_docs[901] = {**h.github.run_docs[CI_RUN], "id": 901, "display_title": "CI [pr:43]", "head_branch": "ai/issue-8"}
+	h.github.pulls[43] = {"state": "open", "head": {"ref": "ai/issue-8", "sha": CI_SHA, "repo": {"full_name": CI_REPO}}}
+	_ci_queue(h, 1)
+	h.scaler.reconcile()
+	h.scaler.ci_runs[CI_RUN]["droplets"] = reconcile.CI_RUN_RESERVED_JOBS  # one is still live
+	assert h.scaler.handle_event("workflow_job", _ci_event("queued", 2, run_id=901, created=T0)) == "queued"
+	h.scaler.reconcile()
+	assert not h.outcomes("ci_rerouted")
+	assert [entry["run"] for entry in h.outcomes("ci_admitted")] == [CI_RUN, 901]
+
+
 def test_ci_online_idle_runner_counts_as_supply() -> None:
 	h = _ci_harness()
 	_ci_queue(h, 1)
