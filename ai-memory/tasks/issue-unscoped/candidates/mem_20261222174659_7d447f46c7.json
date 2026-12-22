@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_validation_refresh_runner.py:1884-1901 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The new test `test_consumer_clone_skips_old_file_contents_but_keeps_the_commit_graph` is defined at line 1888, after the `if __name__ == \"__main__\": raise SystemExit(main())` guard at lines 1884-1885, so `main()` never collects it when the file runs directly.\n  WHY: The direct-run gates (`.github/workflows/test-and-mark-stable.yml:2208`, `.github/workflows/mark-stable.yml:587`, `.github/workflows/ci.yml:3205`) never exercise the clone-argument contract, so a regression in `CLONE_GIT_ARGS` would pass them. Reviewers rated this MAJOR, which is mapped here to high. Fix: move the test above the `# Runner` banner at line 1861.\n- scripts/validation_refresh_runner.py:449-497 | severity=low | confidence=3\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash, openai_gpt-6-luna]\n  PROBLEM: With the `--single-branch` clone, `git fetch origin <default_branch>` at line 495 may not create `origin/<default_branch>` when `_resolve_default_branch` falls back to \"main\" (lines 449-451) and the real default branch differs, so the checkout at line 497 fails.\n  WHY: This needs a failed default-branch lookup together with a non-main default branch, so impact is low. The reviewers rated it NIT, except openai_gpt-6-luna, which listed it only as a hardening suggestion. Fix: fetch with the refspec `+refs/heads/{default_branch}:refs/remotes/origin/{default_branch}`.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/test_validation_refresh_runner.py:1884-1888 | severity=MAJOR | confidence=5\n  PROBLEM: The new test is defined after the direct-run guard, so `main()` never collects it.\n  WHY: The three direct-run gates never run the new clone-argument contract.\n- scripts/validation_refresh_runner.py:449-451,495,497 | severity=NIT | confidence=3\n  PROBLEM: With `--single-branch`, fetching the fallback \"main\" may not create `origin/main`, so the checkout fails.\n  WHY: This needs a failed lookup together with a non-main default branch, so impact is low. Fix: use an explicit refspec.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tests/test_validation_refresh_runner.py:1866-1888 | severity=MAJOR | confidence=5\n  PROBLEM: The new regression test is defined after the direct-run entry point, so it never runs when the file is executed as a script.\n  WHY: The clone-argument contract is unguarded in the three direct-run gates.\n- scripts/validation_refresh_runner.py:449-451,495,497 | severity=NIT | confidence=2\n  PROBLEM: With `--single-branch`, a plain fetch of the fallback \"main\" may not create `origin/main`, so the checkout may fail.\n  WHY: This is narrow and low impact, and the reviewer rated it a hardening item. Fix: use an explicit refspec.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tests/test_validation_refresh_runner.py:1866-1888 | severity=MAJOR | confidence=5\n  PROBLEM: The new clone-argument regression test is defined after the direct-run guard, so it is not included when the file runs directly.\n  WHY: CI and release runs complete without exercising it, so clone-flag regressions can pass.\n- (Hardening suggestion only, no severity or confidence stated) scripts/validation_refresh_runner.py:449-451,495\n  PROBLEM: If the default-branch lookup fails and the real default branch is not `main`, the fallback `main` may not be cloned, and the fetch may not create `origin/main`, so checkout fails.\n  WHY: Fix: fetch with an explicit source-to-destination refspec.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_validation_refresh_runner.py:1884-1901 | severity=MAJOR | confidence=5\n  PROBLEM: The new test is defined after the `raise SystemExit(main())` guard, so it is not in `globals()` when `main()` collects tests.\n  WHY: The direct-run gates never run it, so regressions in `CLONE_GIT_ARGS` pass. Fix: move the test above `def main()`.\n- scripts/validation_refresh_runner.py:449-451,487,495-497 | severity=NIT | confidence=3\n  PROBLEM: With `--single-branch`, the fallback to \"main\" may leave no `origin/main` ref, so `git checkout -B ... origin/main` fails and the consumer is classified `error`.\n  WHY: This needs a failed lookup together with a non-main default branch. Fix: pass an explicit refspec at line 495.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "d9a3414eb536cdb9cfbbd1404bf3d81b67696138a003bbf5bab5a7c83632f358",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11739,
+    "run_id": "51123546155",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51123546155",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261222174659_7d447f46c7",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11739,
+    "run_id": "51123546155"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-22T17:46:59Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
