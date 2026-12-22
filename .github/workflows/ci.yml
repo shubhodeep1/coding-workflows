@@ -1654,8 +1654,8 @@ jobs:
 
   tests-promote-stall-and-review:
     # Unit and contract tests, a contiguous slice of the old `lint` job's
-    # step order. Each test job measured 2-8 minutes (#4707); 20 leaves
-    # room for a cold runner.
+    # step order. Each test job measured 2-8 minutes (#4707); 20 left
+    # room for a cold runner until #11716 (30 now; see below).
     # Since #10432 only the sharded promote-cycle step runs here; the other
     # 47 test steps moved to tests-system-python legs 0-6 and 8-31 (leg 7
     # runs the validation self-test step, #10413, and takes none).
