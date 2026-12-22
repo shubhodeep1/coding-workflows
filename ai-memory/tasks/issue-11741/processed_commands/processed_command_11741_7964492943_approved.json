@@ -5,13 +5,26 @@
   "entry_id": "processed_command_11741_7964492943_approved",
   "issue_number": 11741,
   "metadata": {
+    "branch": "ai/issue-11741",
+    "changed_files": [
+      "changelog.d/wfopt-2026-12-22-collector-failing-test.md",
+      "scripts/analyze_workflow_logs.py",
+      "scripts/collect_workflow_logs.py",
+      "tests/test_analyze_workflow_logs.py",
+      "tests/test_collect_workflow_logs.py"
+    ],
+    "issue_number": 11741,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/11741",
+    "pr_number": 11748,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/11748",
+    "run_attempt": "1",
+    "run_id": "51148136155",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/51148136155"
   },
   "run_attempt": 1,
   "run_id": "51148136155",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-22T19:44:36Z",
+  "status": "completed",
+  "timestamp": "2026-12-22T19:52:03Z",
   "workflow": "implement"
 }
