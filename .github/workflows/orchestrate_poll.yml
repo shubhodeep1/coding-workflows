@@ -331,8 +331,10 @@ jobs:
           done
           # Pre-merge .claude live-copy hold (issue #10612): the helpers
           # pr_checks_lib.sh runs next to itself; best-effort, the hold reports
-          # helper_unavailable without them.
-          for helper in sync_claude_live_copies.py operator_step_issue.py comment_signature.py; do
+          # helper_unavailable without them. The last two are what a final-CI
+          # dispatch reads (droplet overflow, docs-only); without them it stays
+          # on GitHub-hosted runners with the full suite.
+          for helper in sync_claude_live_copies.py operator_step_issue.py comment_signature.py final_ci_overflow.sh ci_docs_only_paths.sh; do
             src=".codex-workflow-src/scripts/${helper}"
             if [ ! -f "${src}" ] && [ -f ".codex-workflow-src-main/scripts/${helper}" ]; then
               src=".codex-workflow-src-main/scripts/${helper}"
@@ -982,14 +984,27 @@ jobs:
           # Issue #10501: final-PR red-check helpers (classifier and the
           # standalone final-CI repair). Optional: without them a failed
           # required check is classified `test` and an undispatchable repair
-          # goes straight to the alert.
-          for f in ci_cancelled_rerun.py review_final_ci_failed.sh review_freshness_ci_failed.sh; do
+          # goes straight to the alert. final_ci_overflow.sh and
+          # ci_docs_only_paths.sh are what a final-CI dispatch reads next to
+          # pr_checks_lib.sh: without them final CI stays on GitHub-hosted
+          # runners (overflow=hosted reason=helper_missing) with the full suite
+          # (reason=classifier_missing), and a checkout copy is removed so a
+          # consumer file is never run in this secret-bearing job.
+          for f in ci_cancelled_rerun.py review_final_ci_failed.sh review_freshness_ci_failed.sh final_ci_overflow.sh ci_docs_only_paths.sh; do
             src=".codex-workflow-src/scripts/${f}"
             if [ ! -f "${src}" ] && [ -f ".codex-workflow-src-main/scripts/${f}" ]; then
               src=".codex-workflow-src-main/scripts/${f}"
             fi
             if [ ! -f "${src}" ]; then
-              echo "::notice::Optional support script ${f} is unavailable on ${SCRIPT_REF}; the final-PR red-check repair falls back to the alert."
+              case "${f}" in
+                final_ci_overflow.sh|ci_docs_only_paths.sh)
+                  echo "::notice::Optional support script ${f} is unavailable on ${SCRIPT_REF}; final CI the poller starts stays on GitHub-hosted runners with the full suite."
+                  rm -f "scripts/${f}"
+                  ;;
+                *)
+                  echo "::notice::Optional support script ${f} is unavailable on ${SCRIPT_REF}; the final-PR red-check repair falls back to the alert."
+                  ;;
+              esac
               continue
             fi
             install -m 0755 "${src}" "scripts/${f}"
