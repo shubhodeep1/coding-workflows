@@ -5,13 +5,29 @@
   "entry_id": "processed_command_11674_7938031418_approved",
   "issue_number": 11674,
   "metadata": {
+    "branch": "ai/issue-11674",
+    "changed_files": [
+      ".github/workflows/test-and-mark-stable.yml",
+      "changelog.d/11674-release-gate-validate-scripts-legs.md",
+      "docs/INVENTORY.md",
+      "scripts/release_gate_validate_scripts_leg.sh",
+      "tests/test_ci_budget_watch.py",
+      "tests/test_ci_poll_test_sharding.py",
+      "tests/test_release_gate_reuse_check.py",
+      "tests/test_release_validate_scripts_legs.py"
+    ],
+    "issue_number": 11674,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/11674",
+    "pr_number": 11703,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/11703",
+    "run_attempt": "1",
+    "run_id": "50978851881",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/50978851881"
   },
   "run_attempt": 1,
   "run_id": "50978851881",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-22T05:15:19Z",
+  "status": "completed",
+  "timestamp": "2026-12-22T06:09:13Z",
   "workflow": "implement"
 }
