@@ -1,0 +1,2 @@
+<!-- changelog: changed -->
+- Heal PR reconcile (`heal-pr-reconcile` in `.github/workflows/internal-cancel-on-pr-close.yml`) now checks out `main` at depth 1 and unshallows only before a retarget merge in `scripts/workflow_failure_heal_pr_reconcile.sh`. A failed unshallow closes the heal PR as `source_merged_unshallow_failed`, like `fetch_failed`, without pushing. This saves about 3-4 hosted-runner minutes per closed PR; rollback is `fetch-depth: 0`.

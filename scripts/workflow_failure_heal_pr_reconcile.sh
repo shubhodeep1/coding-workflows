@@ -26,6 +26,12 @@
 # is `ai/issue-<issue>` and whose base is the source PR's head branch (or,
 # after a merge, the source base GitHub already re-pointed it to).
 #
+# The job checks out main at depth 1 (issue #11678): the common no-op path
+# (no heal issue for the closed PR) needs no git history. _retarget_heal runs
+# `git fetch --unshallow origin main` before its first fetch when the checkout
+# is shallow, and closes the heal PR as source_merged_unshallow_failed (like
+# fetch_failed, nothing pushed) when that fails.
+#
 # API budget (CLAUDE.md §15): one paginated GET of the open heal issues, one
 # GET of the open PRs per matching heal issue, then the writes for each heal
 # PR acted on. Nothing else in this path already holds that data. Git reads
@@ -156,6 +162,15 @@ _retarget_heal()
 	RETARGET_FAIL_REASON=""
 	if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
 		RETARGET_FAIL_REASON="no_git_checkout"
+		return 1
+	fi
+	# The job checks out main at depth 1. Unshallow first: once the repository
+	# is no longer shallow, the fetches below (source PR ref, heal branch and
+	# BASE_REF, which may not be main) bring complete history, so the merges
+	# have full ancestry. A failure is handled like fetch_failed (no push).
+	if [ "$(git rev-parse --is-shallow-repository 2>/dev/null)" = "true" ] \
+		&& ! git fetch --quiet --no-tags --unshallow origin main >/dev/null 2>&1; then
+		RETARGET_FAIL_REASON="unshallow_failed"
 		return 1
 	fi
 	# refs/pull/<n>/head outlives the source branch.
