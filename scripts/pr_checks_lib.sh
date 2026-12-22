@@ -7407,10 +7407,13 @@ _merge_lease_final_ci_job_failed()
 #      `exists failure` or `exists success` (no run in flight). The shared
 #      decision ranks any success first, also an older or `[sync-quick]` /
 #      `[delta]` one, while the sweep re-runs the newest run; so `exists
-#      success` goes on to step 4, which reads the newest full run itself
-#      (a green one skips as newest_not_failed).
-#   4. The newest full run of <workflow file> on <head> (by created_at, id)
-#      concluded `failure` at run_attempt 1 and no run of that workflow on the
+#      success` goes on to step 4, which reads the newest run itself (a
+#      green one skips as newest_not_failed).
+#   4. The newest run of <workflow file> on <head> (by created_at, id, no
+#      title filter, as the sweep picks it) is a full run (a newer
+#      `[sync-quick]` / `[delta]` dispatch skips as newest_not_full, as the
+#      sweep skips not_final_ci), concluded `failure` at run_attempt 1 and
+#      no run of that workflow on the
 #      head is at run_attempt > 1 (one re-run per head, like the sweep's
 #      already_retried cap).
 #   5. Its updated_at is less than _merge_lease_idle_seconds old (0 falls
@@ -7441,6 +7444,7 @@ _merge_lease_final_ci_infra_rerun_hold()
 	local irh_repo="$1" irh_pr="$2" irh_head="$3" irh_base="$4" irh_runs_json="$5" irh_wf="$6"
 	local irh_switch irh_decision irh_run irh_id="" irh_attempt="" irh_conclusion="" irh_retried="" irh_updated=""
 	local irh_now irh_window irh_helper irh_budget_switch irh_budget_ok=false irh_budget_env=false irh_verdict="" irh_skip=""
+	local irh_newest_kind=""
 	local -a irh_stale_args=()
 	MERGE_LEASE_INFRA_RERUN_RUN=""
 	MERGE_LEASE_INFRA_RERUN_VERDICT=""
@@ -7474,17 +7478,24 @@ _merge_lease_final_ci_infra_rerun_hold()
 				| ($irh_title | endswith(" [sync-quick]")) or ($irh_title | endswith(" [delta]")) | not)]
 			| sort_by((.created_at // "" | tostring), (.id // 0 | tonumber? // 0)) | last) as $run
 		| ([$runs[] | select(((.run_attempt // 1) | tonumber? // 1) > 1)] | length) as $retried
+		| ($runs | sort_by((.created_at // "" | tostring), (.id // 0 | tonumber? // 0)) | last) as $irh_newest
 		| if ($run | type) == "object" then
 			"\($run.id // "-") \($run.run_attempt // "-") \($run.conclusion // "-") \($retried) \(
 				$run.updated_at
 				| if type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$")
 					then (try (sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601 | floor | tostring) catch "-")
-					else "-" end)"
+					else "-" end) \(if ($irh_newest | type) == "object" and ($irh_newest.id // null) == ($run.id // null)
+					then "full" else "other" end)"
 		else "" end' 2>/dev/null | tail -n1)"
-	read -r irh_id irh_attempt irh_conclusion irh_retried irh_updated <<<"${irh_run}"
+	read -r irh_id irh_attempt irh_conclusion irh_retried irh_updated irh_newest_kind <<<"${irh_run}"
 	if ! [[ "${irh_id:-}" =~ ^[1-9][0-9]*$ ]] || ! [[ "${irh_attempt:-}" =~ ^[1-9][0-9]*$ ]] || ! [[ "${irh_retried:-}" =~ ^[0-9]+$ ]]; then
 		irh_skip="attempt_unknown"
 		[[ "${irh_id:-}" =~ ^[1-9][0-9]*$ ]] || irh_id=""
+	elif [ "${irh_newest_kind:-}" != "full" ]; then
+		# The head's newest run is a [sync-quick] / [delta] dispatch newer
+		# than the full run: the sweep skips it as not_final_ci
+		# (ci_cancelled_rerun.py process) and sends no re-run, so no hold.
+		irh_skip="newest_not_full"
 	elif [ "${irh_conclusion}" != "failure" ]; then
 		irh_skip="newest_not_failed"
 	elif [ "${irh_attempt}" != "1" ] || [ "${irh_retried}" != "0" ]; then
