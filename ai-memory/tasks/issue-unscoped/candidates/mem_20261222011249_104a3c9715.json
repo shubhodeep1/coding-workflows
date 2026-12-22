@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.75,
+  "details": "Recurring fixes (merge-on-grant requeue, stall retrigger of review after final CI failure, validation-runner-lost handling, judge prepare stderr, heal superseded by a merged fix) all edit these scripts. Plans for such issues should name the specific script and the matching tests/test_*.py file, for example tests/test_orchestrate_poll_process.py and tests/test_merge_lease*.py.",
+  "fingerprint": "67e0f4c85e1cb4cb76ffe90c4d2cf2e306c0c2f202eb763864bd9334b0b545e4",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "50941151420",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50941151420",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11331",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11513",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11630",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11635",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11645",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11395",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11524",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11640",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11641",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11653"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261222011249_104a3c9715",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Most orchestration logic lives in large shell and Python helpers, mainly scripts/orchestrate_poll_process.sh, review_merge_train.sh, workflow_failure_heal.py and unblock_actions.py. Fixes to stall recovery, merge-lease handling, judge dispatch and heal intake usually change these scripts and their matching tests.",
+  "timestamps": {
+    "created_at": "2026-12-22T01:12:49Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
