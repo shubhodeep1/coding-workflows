@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_codex_stall_guard_scripts.py:892-895 | severity=low | confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: If the readiness wait expires before the child publishes its PID, cleanup kills and waits for the guard, then calls `_kill_pid_if_running(None)`, which does nothing; the guard starts its command in a separate session (`scripts/codex_stall_guard.sh:378-384`), so killing the guard does not terminate that child.\n  WHY: A delayed child startup can leave a child process running after the helper raises its readiness-timeout assertion, potentially interfering with later tests (the source severity was NIT, mapped here to low).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION: tests/test_codex_stall_guard_scripts.py | location: _start_forward_grace_guard, except BaseException block\n  PROBLEM: If the readiness deadline runs out after the child wrote its pid file but before the loop read it, child_pid is still None. The child, which runs in its own session, is then not killed.\n  WHY: This is a test-only leak and only happens on a guard that never became ready. Suggested minimal fix: in the except block, before calling _kill_pid_if_running, set child_pid from pid_file when child_pid is None and the file holds digits (estimated lines changed: 2; HARDENING_RISK_SCORE: 1).\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION: tests/test_codex_stall_guard_scripts.py | location: `test_codex_stall_guard_forwarded_term_still_kills_term_ignoring_child` (it still polls for the PID file and sends SIGTERM without waiting for the guard's heartbeat file)\n  PROBLEM: It has the same pre-handler-installation race that `_start_forward_grace_guard` now avoids. A SIGTERM sent before line 501 of the guard would kill the guard with the default action and leave the child running.\n  WHY: Suggested minimal fix: replace its setup with `_start_forward_grace_guard(tmp, \"guard_forward_kill_test\", child_body, \"1\", subprocess.DEVNULL)` (estimated lines changed: 8; HARDENING_RISK_SCORE: 1).\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tests/test_codex_stall_guard_scripts.py:892-895 | severity=NIT | confidence=4\n  PROBLEM: If the readiness wait expires before the child publishes its PID, cleanup kills and waits for the guard, then calls `_kill_pid_if_running(None)`, which does nothing. The guard starts its command in a separate session (`scripts/codex_stall_guard.sh:378-384`), so killing the guard does not terminate that child.\n  WHY: A delayed child startup can leave a child process running after the helper raises its readiness-timeout assertion, potentially interfering with later tests.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "77ba611e3e94436966bd377a1d9c7c4e43e62b6d5339e87fdabd440ad80d4a70",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11729,
+    "run_id": "51137177923",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51137177923",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261222190443_ebbfcc0156",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11729,
+    "run_id": "51137177923"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-22T19:04:43Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
