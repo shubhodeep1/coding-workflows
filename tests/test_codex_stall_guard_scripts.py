@@ -876,12 +876,24 @@ def _start_forward_grace_guard(tmp: Path, phase: str, child_body: str, grace_sec
 		stdout=subprocess.DEVNULL,
 		stderr=stderr_handle,
 	)
-	deadline = time.monotonic() + 15
-	while time.monotonic() < deadline and proc.poll() is None:
-		if pid_file.is_file() and pid_file.read_text(encoding="ascii").strip().isdigit():
-			break
-		time.sleep(0.05)
-	return proc, int(pid_file.read_text(encoding="ascii"))
+	child_pid: int | None = None
+	try:
+		# The guard writes codex-<child_pid>.json only after installing its
+		# signal handlers; a SIGTERM sent before that would kill the guard
+		# with the default action and orphan the child in its own session.
+		deadline = time.monotonic() + 15
+		while time.monotonic() < deadline and proc.poll() is None:
+			if child_pid is None and pid_file.is_file() and pid_file.read_text(encoding="ascii").strip().isdigit():
+				child_pid = int(pid_file.read_text(encoding="ascii"))
+			if child_pid is not None and (tmp / "heartbeats" / f"codex-{child_pid}.json").is_file():
+				return proc, child_pid
+			time.sleep(0.05)
+		raise AssertionError(f"stall guard not ready: child_pid={child_pid} returncode={proc.poll()}")
+	except BaseException:
+		proc.kill()
+		proc.wait()
+		_kill_pid_if_running(child_pid)
+		raise
 
 
 def test_codex_stall_guard_forwarded_term_kill_waits_configured_grace() -> None:
