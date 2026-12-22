@@ -5,13 +5,24 @@
   "entry_id": "processed_command_11685_7936227336_approved",
   "issue_number": 11685,
   "metadata": {
+    "branch": "ai/issue-11685",
+    "changed_files": [
+      "changelog.d/wfopt-2026-12-22-log-selection-jobless-last.md",
+      "scripts/collect_workflow_logs.py",
+      "tests/test_collect_workflow_logs.py"
+    ],
+    "issue_number": 11685,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/11685",
+    "pr_number": 11695,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/11695",
+    "run_attempt": "1",
+    "run_id": "50966708343",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/50966708343"
   },
   "run_attempt": 1,
   "run_id": "50966708343",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-22T04:01:37Z",
+  "status": "completed",
+  "timestamp": "2026-12-22T04:08:55Z",
   "workflow": "implement"
 }
