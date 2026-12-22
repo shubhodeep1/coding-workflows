@@ -766,6 +766,19 @@ def test_close_and_reissue_non_first_source_close_failure_warns_manual_close() -
 	assert "the poller's close sweep will retry" not in state["_stdout"]
 
 
+def test_close_and_reissue_without_source_issue_names_the_pr() -> None:
+	# #11465: a review-blocked PR with no linked issue (an owner's session PR)
+	# names the PR itself in `- Replaces:`; the issues API serves PRs too, so
+	# the origin-chain guard reads the PR's author instead of holding the
+	# re-issue as origin_unverified.
+	state = _run_close_and_reissue(["bug"], extra_env={"FIRST_ISSUE": "", "ISSUE_NUMBERS": ""})
+	creates = state.get("issue_create_args", [])
+	assert len(creates) == 1, f"expected one reissue create call, got: {creates}"
+	body = creates[0][creates[0].index("--body") + 1]
+	assert "\n- Replaces: #42 (PR #42 closed — approach rework)\n- Type: review-blocked-reissue" in body, body
+	assert "- Replaces: (PR" not in body
+
+
 def test_rb_reissue_source_close_log_prefix_is_registered() -> None:
 	agents_text = _agents_text_with_fragments()
 	assert "- `RB_REISSUE_SOURCE_CLOSE`" in agents_text

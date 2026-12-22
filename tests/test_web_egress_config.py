@@ -59,6 +59,9 @@ PLAN_DENYLIST = (
 # GitHub user writes, so it and its user-content companion hosts are denied by
 # exact name. A suffix would also deny the curated docs.github.com.
 PLAN_DENYLIST_HOSTS = ("api.github.com", "codeload.github.com", "github.com", "raw.github.com", "www.github.com")
+# Q192 (2026-12-21): anyone can publish content there, and the review gates
+# cannot tell; package installs use dependency_registry_proxy.py, not this list.
+PLAN_DENYLIST_HOSTS += ("registry.npmjs.org",)
 
 
 def _repo_json(rel: str) -> dict:
@@ -71,6 +74,9 @@ def _copy_root(tmp_path: Path) -> Path:
 		dest = root / rel
 		dest.parent.mkdir(parents=True, exist_ok=True)
 		shutil.copyfile(REPO_ROOT / rel, dest)
+	# The committed probation list is rewritten by the daily review PRs, so the
+	# fixture starts from an empty one; tests add the hosts they assert on.
+	(root / ".github/ai/web_egress_probation.json").write_text('{"version": 1, "hosts": []}\n', encoding="utf-8")
 	return root
 
 
@@ -83,7 +89,10 @@ def test_seed_and_denylist_contents():
 	allowlist = _repo_json(".github/ai/web_egress_allowlist.json")
 	assert set(allowlist["hosts"]) == SEED_HOSTS
 	assert allowlist["limits"] == config.WEB_EGRESS_LIMIT_CEILINGS
-	assert _repo_json(".github/ai/web_egress_probation.json") == {"version": 1, "hosts": []}
+	# Shape only: the daily review PRs add hosts to the committed probation list;
+	# test_repo_lists_pass_validate validates its entries.
+	probation = _repo_json(".github/ai/web_egress_probation.json")
+	assert probation["version"] == 1 and isinstance(probation["hosts"], list)
 	denylist = _repo_json(".github/ai/web_egress_denylist.json")
 	assert set(denylist) == {"version", "suffixes", "hosts"} and denylist["version"] == 1
 	assert set(denylist["suffixes"]) == set(PLAN_DENYLIST)

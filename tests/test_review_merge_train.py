@@ -3388,8 +3388,9 @@ def test_merge_lease_tick_metrics_are_additive_and_guarded():
 	# 9 Phase 1 calls plus Phase 2's skipped (skip_head_unchanged, ineligible)
 	# and no_waiter reason=no_eligible_waiter, plus #9983's skipped
 	# skip_head_unchanged for a candidate still held by a soft skip entry,
-	# plus #10098's skipped final_ci_pending|not_mergeable (ready-first grant).
-	assert len(calls) == 14, calls
+	# plus #10098's skipped final_ci_pending|not_mergeable (ready-first grant),
+	# plus #11331's granted metric on the merge-on-grant path.
+	assert len(calls) == 15, calls
 	for call in calls:
 		assert call.startswith('[ "${tick_metric_ok}" = 1 ] && _merge_lease_metric '), call
 		assert call.endswith("|| true"), call

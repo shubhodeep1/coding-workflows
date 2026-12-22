@@ -367,6 +367,19 @@ case "${REISSUE_DEDUPE_SWITCH,,}" in
 		;;
 esac
 unset REISSUE_DEDUPE_SWITCH
+# Superseded-by-merged-fix skip (#11559): on by default; "false" turns it off
+# and any other value also turns it off with a warning. See
+# _heal_superseded_fix_check.
+SUPERSEDED_FIX_SKIP_SWITCH="${HEAL_SUPERSEDED_FIX_SKIP_ENABLED-}"
+case "${SUPERSEDED_FIX_SKIP_SWITCH,,}" in
+	''|true) SUPERSEDED_FIX_SKIP_ENABLED="true" ;;
+	false) SUPERSEDED_FIX_SKIP_ENABLED="false" ;;
+	*)
+		SUPERSEDED_FIX_SKIP_ENABLED="false"
+		echo "::warning::WORKFLOW_HEAL superseded_fix outcome=skip reason=invalid_switch" >&2
+		;;
+esac
+unset SUPERSEDED_FIX_SKIP_SWITCH
 # Occurrence counter comment: on by default; "false" turns it off (every repeat
 # report is its own comment again) and any other value also turns it off with
 # a warning. See _heal_record_occurrence.
@@ -422,6 +435,10 @@ MAX_FAILED_JOBS="$(_positive_or_default "${WORKFLOW_HEAL_MAX_FAILED_JOBS:-}" 3)"
 # job whose raw log carries a RELEASE_GATE_RUNNER_WAIT cancel_requested /
 # stop_failed line on one of the gate's watch steps.
 HEAL_RUNNER_WAIT_MATCHED=""
+# Release CI gate superseded (issue #11519): "<run_id>:<job_id>" of every read
+# job whose raw log carries a RELEASE_CI_GATE outcome=fail reason=ci_cancelled
+# ... superseded=true line on one of the two CI gate steps.
+HEAL_CI_SUPERSEDED_MATCHED=""
 MAX_LOG_BYTES="$(_positive_or_default "${WORKFLOW_HEAL_MAX_RUN_LOG_BYTES:-}" 60000)"
 LOG_TAIL_LINES="$(_positive_or_default "${WORKFLOW_HEAL_LOG_TAIL_LINES:-}" 400)"
 # Linked runs (#8248): runs the failed-job logs link to. 0 turns it off.
@@ -2257,6 +2274,26 @@ while IFS=$'\t' read -r run_id run_url; do
 						;;
 				esac
 			fi
+			# Issue #11519: the CI gate failed only because the tested commit's
+			# CI run was cancelled and stable has since moved on. Same guards as
+			# #10037: the marker starts a line (after the runner timestamp), it is
+			# the log's only RELEASE_CI_GATE outcome=fail line, the failing step
+			# is one of the two CI gate steps (exact names) and is the job's only
+			# failed step. Anything else files as before.
+			if [ "${SOURCE_KIND}" = "workflow_run" ] \
+				&& grep -qE '^[^ ]+ RELEASE_CI_GATE repo=[^ ]+ sha=[^ ]+ outcome=fail reason=ci_cancelled .* superseded=true( |$)' "${RAW_LOG}" 2>/dev/null \
+				&& [ "$(grep -E '^[^ ]+ (::error::|##\[error\])?RELEASE_CI_GATE .* outcome=fail ' "${RAW_LOG}" 2>/dev/null | grep -cvE ' outcome=fail reason=ci_cancelled .* superseded=true( |$)' || true)" = "0" ] \
+				&& [ "$(jq -r --arg jid "${job_id}" --arg step "${failing_step}" '[.jobs[]? | select((.id | tostring) == $jid) | .steps[]? | select(.conclusion == "failure" or .conclusion == "timed_out") | (.name // "")] | if length == 1 and .[0] == $step then "only" else "other" end' "${JOBS_FILE}" 2>/dev/null || echo other)" = "only" ]; then
+				# In the release job the earlier "Require successful CI lint check-run"
+				# step (STABLE_RELEASE_CI_GATE) fails first on a cancelled CI run, so in
+				# practice only the validate job's step matches; the release-job name
+				# is a defensive entry and release-job failures still file.
+				case "${failing_step}" in
+					"Verify CI passed on source branch"|"Require CI / lint success on the tested commit")
+						HEAL_CI_SUPERSEDED_MATCHED="${HEAL_CI_SUPERSEDED_MATCHED} ${run_id}:${job_id}"
+						;;
+				esac
+			fi
 			# Issue #10495: a job whose log names a lost runner carries the last
 			# RUNNER_RESOURCE_SNAPSHOT line (or none) into the heal issue. Read
 			# from RAW_LOG (the tail filter can cut it) before it is removed; no
@@ -2396,6 +2433,42 @@ if [ "${SOURCE_KIND}" = "workflow_run" ] && [ -n "${HEAL_RUNNER_WAIT_MATCHED}" ]
 				done
 				if [ "${HEAL_RUNNER_WAIT_ALL}" = true ] && [ "${HEAL_RUNNER_WAIT_COUNT}" -le "${MAX_FAILED_JOBS}" ]; then
 					log "skip reason=release_gate_runner_wait run=${HEAL_RUNNER_WAIT_RUN_ID} jobs=${HEAL_RUNNER_WAIT_COUNT}"
+					exit 0
+				fi
+			fi
+			;;
+	esac
+fi
+
+# A release gate run whose only failed jobs are CI gate steps that logged
+# reason=ci_cancelled superseded=true (issue #11519): the tested stable
+# commit's CI run was cancelled by a newer push and the next scheduled gate
+# tests the new tip, so there is no failing test to heal. Every failed job of
+# the current run must have been read and matched; any other mix files as
+# before. Mark Stable Release is not covered and still files.
+if [ "${SOURCE_KIND}" = "workflow_run" ] && [ -n "${HEAL_CI_SUPERSEDED_MATCHED}" ]; then
+	case "${PAYLOAD_WORKFLOW_NAME}" in
+		"Test & Mark Stable Release"|"Test & Mark Stable Release "*)
+			HEAL_CI_SUPERSEDED_RUN_ID="$(jq -r '.run_refs[0].run_id // "" | tostring' "${PAYLOAD_FILE}" 2>/dev/null || echo "")"
+			HEAL_CI_SUPERSEDED_JOBS_FILE="${LOG_DIR}/run-${HEAL_CI_SUPERSEDED_RUN_ID}-jobs.json"
+			HEAL_CI_SUPERSEDED_FAILED_IDS=""
+			if [[ "${HEAL_CI_SUPERSEDED_RUN_ID}" =~ ^[0-9]+$ ]] && [ -s "${HEAL_CI_SUPERSEDED_JOBS_FILE}" ]; then
+				HEAL_CI_SUPERSEDED_FAILED_IDS="$(jq -r '[.jobs[]? | select((.conclusion == "failure" or .conclusion == "timed_out")
+					and (.name | type == "string") and .name != "heal-report"
+					and (.name | endswith("/ heal-report") | not)) | (.id | tostring)] | join(" ")' "${HEAL_CI_SUPERSEDED_JOBS_FILE}" 2>/dev/null || echo "")"
+			fi
+			if [ -n "${HEAL_CI_SUPERSEDED_FAILED_IDS}" ]; then
+				HEAL_CI_SUPERSEDED_ALL=true
+				HEAL_CI_SUPERSEDED_COUNT=0
+				for heal_ci_superseded_job in ${HEAL_CI_SUPERSEDED_FAILED_IDS}; do
+					HEAL_CI_SUPERSEDED_COUNT=$((HEAL_CI_SUPERSEDED_COUNT + 1))
+					case " ${HEAL_CI_SUPERSEDED_MATCHED} " in
+						*" ${HEAL_CI_SUPERSEDED_RUN_ID}:${heal_ci_superseded_job} "*) ;;
+						*) HEAL_CI_SUPERSEDED_ALL=false ;;
+					esac
+				done
+				if [ "${HEAL_CI_SUPERSEDED_ALL}" = true ] && [ "${HEAL_CI_SUPERSEDED_COUNT}" -le "${MAX_FAILED_JOBS}" ]; then
+					log "skip reason=release_gate_ci_superseded run=${HEAL_CI_SUPERSEDED_RUN_ID} jobs=${HEAL_CI_SUPERSEDED_COUNT}"
 					exit 0
 				fi
 			fi
@@ -3189,6 +3262,159 @@ _heal_cause_occurrence_args()
 	return 0
 }
 
+# Superseded by a merged fix (#11559). A default-branch run can sit queued for
+# hours and fail on a SHA that a merged heal fix already superseded (heal
+# #11557 was filed for a scheduled CI run on a SHA older than fix #11503).
+# When the verified run is on the default branch and its SHA is behind the
+# tip, a closed heal issue of the same failure (fingerprint or lineage root),
+# written by this pipeline's account, whose ai/issue-<N> PR merged into the
+# default branch after the failing SHA's commit time ends the report with
+# `skip reason=superseded_by_merged_fix`; the next run on the tip decides.
+# The skip is final, not transient, for the recovery scan. Every doubt logs
+# `superseded_fix outcome=file reason=<token>` and the report goes on as
+# before (fail open). Called for ACTION=open after the branch-progress
+# compare, and for ACTION=escalate through _heal_superseded_fix_escalate_check
+# before any escalation side effect (label, CRITICAL alert).
+_heal_superseded_fix_check()
+{
+	local sf_run_id="" sf_run_file="${RUNTIME_DIR}/superseded_fix_run.json"
+	local sf_candidate_file="${RUNTIME_DIR}/superseded_fix_candidate.json"
+	local sf_pulls_file="${RUNTIME_DIR}/superseded_fix_pulls.json"
+	local sf_verdict_file="${RUNTIME_DIR}/superseded_fix_verdict.json"
+	local sf_reason="" sf_issue="" sf_issues="" sf_fix_pr="" sf_fix_issue="" sf_failed_sha="" sf_tip_sha="" sf_login=""
+	local sf_query="" sf_alias_n="" sf_alias_i=0
+	if [ "${SUPERSEDED_FIX_SKIP_ENABLED}" != "true" ]; then
+		log "superseded_fix outcome=file reason=disabled fp=${FP}"
+		return 0
+	fi
+	if [ "${SOURCE_KIND}" != "workflow_run" ] || [ "${SOURCE_REPO}" != "${SELF_REPO}" ]; then
+		log "superseded_fix outcome=file reason=not_self_workflow_run fp=${FP}"
+		return 0
+	fi
+	if [ "${HEAL_SCOPE_RECOVERY_ACTIVE:-false}" = "true" ]; then
+		log "superseded_fix outcome=file reason=scope_recovery fp=${FP}"
+		return 0
+	fi
+	# The run identity is GitHub's data for the provenance-verified run, as
+	# _heal_red_main_group_key reads it, never the payload.
+	sf_run_id="$(jq -r '.run_refs[0].run_id // "" | tostring' "${PAYLOAD_FILE}" 2>/dev/null || true)"
+	if ! [[ "${sf_run_id}" =~ ^[0-9]+$ ]] || [ -z "${PROVENANCE_RUNS:-}" ] || [ ! -s "${PROVENANCE_RUNS}" ] \
+		|| ! jq -e --arg id "${sf_run_id}" '.[$id] | objects' "${PROVENANCE_RUNS}" > "${sf_run_file}" 2>/dev/null; then
+		log "superseded_fix outcome=file reason=no_verified_run fp=${FP}"
+		return 0
+	fi
+	# The candidate heal must be written by this pipeline's account. On the
+	# workflow_run path PROVENANCE_LOGIN and HEAL_TRUSTED_AUTHOR are empty, so
+	# the login is resolved (cached, at most one /user read) once a first,
+	# author-agnostic pass (pure, no API call) finds a candidate at all; the
+	# second pass applies the author rule. Without a login the author rule
+	# cannot hold and the heal is filed (fail closed).
+	local sf_pass
+	for sf_pass in any_author trusted_author; do
+		if [ "${sf_pass}" = "trusted_author" ]; then
+			_heal_occurrence_login
+			sf_login="${PROVENANCE_LOGIN:-${HEAL_OCCURRENCE_LOGIN:-${HEAL_TRUSTED_AUTHOR:-}}}"
+			if [ -z "${sf_login}" ]; then
+				log "superseded_fix outcome=file reason=identity_unavailable fp=${FP}"
+				return 0
+			fi
+		fi
+		if ! python3 "${HEAL_PY}" superseded-fix-candidate --issues-json "${ISSUES_FILE}" --fingerprint "${FP}" --root "${ROOT}" \
+			--repo "${SELF_REPO}" --default-branch "${PROVENANCE_DEFAULT_BRANCH:-}" --run-json "${sf_run_file}" \
+			--progress-json "${PROGRESS_FILE}" --compare-json "${PROGRESS_COMPARE_FILE}" \
+			--trusted-author "${sf_login}" > "${sf_candidate_file}" 2>/dev/null \
+			|| ! jq -e '(.reason | type == "string" and test("^[a-z_]{1,40}$"))' "${sf_candidate_file}" >/dev/null 2>&1; then
+			log "superseded_fix outcome=file reason=helper_failed fp=${FP}"
+			return 0
+		fi
+		if ! jq -e '.ok == true and (.issue | type == "number")' "${sf_candidate_file}" >/dev/null 2>&1; then
+			log "superseded_fix outcome=file reason=$(jq -r '.reason' "${sf_candidate_file}") fp=${FP}"
+			return 0
+		fi
+	done
+	sf_issue="$(jq -r '.issue | floor | tostring' "${sf_candidate_file}" 2>/dev/null || true)"
+	sf_issues="$(jq -r '[(.issues // [.issue])[] | select(type == "number") | floor | tostring] | .[:5] | join(" ")' "${sf_candidate_file}" 2>/dev/null || true)"
+	if ! [[ "${sf_issue}" =~ ^[1-9][0-9]*$ ]] || ! [[ "${sf_issues}" =~ ^[1-9][0-9]*(\ [1-9][0-9]*)*$ ]]; then
+		log "superseded_fix outcome=file reason=helper_failed fp=${FP}"
+		return 0
+	fi
+	# CLAUDE.md §14 audit: the heal issue list (_heal_fetch_issue_list) carries
+	# no linked-PR data, and the run, jobs and compare reads carry no PR data,
+	# so this read of the candidates' merged fix PRs is new. It is ONE batched
+	# GraphQL call (one alias per candidate issue, at most 5, numbers validated
+	# above), one attempt, no retry loop; a failure files the heal as before.
+	# Full new cost of the check: this GraphQL read, plus at most one cached
+	# GET /user from _heal_occurrence_login above (PROVENANCE_LOGIN is empty
+	# on the workflow_run path), plus, on the escalate path only, the compare
+	# GET in _heal_superseded_fix_escalate_check.
+	# Output: the projected list {number, merged_at, merge_commit_sha,
+	# head_ref, head_repo, base_ref} that superseded-fix-verdict reads.
+	sf_query='query($owner: String!, $name: String!, $base: String!) { repository(owner: $owner, name: $name) {'
+	for sf_alias_n in ${sf_issues}; do
+		sf_query+=" c${sf_alias_i}: pullRequests(headRefName: \"ai/issue-${sf_alias_n}\", baseRefName: \$base, states: [MERGED], first: 5) { nodes { number mergedAt mergeCommit { oid } headRefName headRepository { nameWithOwner } baseRefName } }"
+		sf_alias_i=$((sf_alias_i + 1))
+	done
+	sf_query+=' } }'
+	if ! GH_RETRY_MAX_ATTEMPTS=1 gh_api_json_to_file "${sf_pulls_file}" gh api graphql \
+		-f query="${sf_query}" -f owner="${SELF_REPO%%/*}" -f name="${SELF_REPO#*/}" -f base="${PROVENANCE_DEFAULT_BRANCH}" \
+		--jq '[(.data.repository // {}) | to_entries[] | (.value.nodes // [])[] | {number, merged_at: .mergedAt, merge_commit_sha: (.mergeCommit.oid // ""), head_ref: .headRefName, head_repo: (.headRepository.nameWithOwner // ""), base_ref: .baseRefName}]' 2>/dev/null \
+		|| ! jq -e 'type == "array"' "${sf_pulls_file}" >/dev/null 2>&1; then
+		log "superseded_fix outcome=file reason=pr_lookup_failed fix_issue=${sf_issue} fp=${FP}"
+		return 0
+	fi
+	if ! python3 "${HEAL_PY}" superseded-fix-verdict --candidate-json "${sf_candidate_file}" --pulls-json "${sf_pulls_file}" \
+		--repo "${SELF_REPO}" --default-branch "${PROVENANCE_DEFAULT_BRANCH}" --progress-json "${PROGRESS_FILE}" > "${sf_verdict_file}" 2>/dev/null \
+		|| ! jq -e '(.reason | type == "string" and test("^[a-z_]{1,40}$")) and (.fix_pr == null or (.fix_pr | type == "number"))' "${sf_verdict_file}" >/dev/null 2>&1; then
+		log "superseded_fix outcome=file reason=helper_failed fix_issue=${sf_issue} fp=${FP}"
+		return 0
+	fi
+	sf_reason="$(jq -r '.reason' "${sf_verdict_file}")"
+	sf_fix_pr="$(jq -r 'if .fix_pr == null then "none" else (.fix_pr | floor | tostring) end' "${sf_verdict_file}" 2>/dev/null || echo none)"
+	sf_fix_issue="$(jq -r 'if (.fix_issue | type) == "number" then (.fix_issue | floor | tostring) else "" end' "${sf_verdict_file}" 2>/dev/null || true)"
+	[[ "${sf_fix_issue}" =~ ^[1-9][0-9]*$ ]] || sf_fix_issue="${sf_issue}"
+	if ! jq -e '.superseded == true' "${sf_verdict_file}" >/dev/null 2>&1 || ! [[ "${sf_fix_pr}" =~ ^[1-9][0-9]*$ ]]; then
+		log "superseded_fix outcome=file reason=${sf_reason} fix_issue=${sf_fix_issue} fix_pr=${sf_fix_pr} fp=${FP}"
+		return 0
+	fi
+	sf_failed_sha="$(jq -r '.failed_sha // ""' "${sf_candidate_file}" | tr -cd '0-9a-f' | cut -c1-12)"
+	sf_tip_sha="$(jq -r '.tip_sha // ""' "${sf_candidate_file}" | tr -cd '0-9a-f' | cut -c1-12)"
+	log "skip reason=superseded_by_merged_fix fix_pr=${sf_fix_pr} fix_issue=${sf_fix_issue} failed_sha=${sf_failed_sha} tip=${sf_tip_sha} source=${SOURCE_LABEL} fp=${FP}"
+	exit 0
+}
+
+# ACTION=escalate (#11559): the closed same-failure heal that makes a stale run
+# superseded also raises the lineage generation, so at the lineage cap the
+# check must run before the escalation label and CRITICAL alert. The escalate
+# arm exits before the branch-progress block below, so this fetches the same
+# compare/<failed_sha>...<branch> the open path reads (the open path's compare
+# never runs on this path, so no report makes it twice). Cheap gates first
+# (payload, scope recovery, the payload's run in the verified-run file), so a report the check would
+# refuse without an API call makes no compare call either; the check itself
+# re-validates everything against the verified run.
+_heal_superseded_fix_escalate_check()
+{
+	local sf_progress_reason=""
+	if [ "${SUPERSEDED_FIX_SKIP_ENABLED}" != "true" ] || [ "${SOURCE_KIND}" != "workflow_run" ] || [ "${SOURCE_REPO}" != "${SELF_REPO}" ] \
+		|| [ -z "${HEAD_SHA}" ] || [ -z "${PROVENANCE_DEFAULT_BRANCH:-}" ] || [ "${HEAD_BRANCH}" != "${PROVENANCE_DEFAULT_BRANCH}" ] \
+		|| [ "${HEAL_SCOPE_RECOVERY_ACTIVE:-false}" = "true" ] || [ -z "${PROVENANCE_RUNS:-}" ] || [ ! -s "${PROVENANCE_RUNS}" ]; then
+		return 0
+	fi
+	# PROVENANCE_RUNS is seeded with {} (never empty), so also require the
+	# payload's run in it, as _heal_superseded_fix_check does (no_verified_run).
+	if ! jq -e --arg id "$(jq -r '.run_refs[0].run_id // "" | tostring' "${PAYLOAD_FILE}" 2>/dev/null || true)" '.[$id] | objects' "${PROVENANCE_RUNS}" >/dev/null 2>&1; then
+		return 0
+	fi
+	PROGRESS_COMPARE_FILE="${RUNTIME_DIR}/branch_compare.json"
+	PROGRESS_FILE="${RUNTIME_DIR}/branch_progress.json"
+	: > "${PROGRESS_COMPARE_FILE}"
+	gh_api_json_to_file "${PROGRESS_COMPARE_FILE}" gh api --method GET "repos/${SELF_REPO}/compare/${HEAD_SHA}...${HEAD_BRANCH}" 2>/dev/null || sf_progress_reason="compare_fetch_failed"
+	if ! python3 "${HEAL_PY}" branch-progress --compare-json "${PROGRESS_COMPARE_FILE}" --failed-sha "${HEAD_SHA}" --branch "${HEAD_BRANCH}" --reason "${sf_progress_reason}" > "${PROGRESS_FILE}" 2>/dev/null \
+		|| ! jq -e 'type == "object"' "${PROGRESS_FILE}" >/dev/null 2>&1; then
+		printf '{"available": false, "reason": "branch_progress_failed"}\n' > "${PROGRESS_FILE}"
+	fi
+	_heal_superseded_fix_check
+}
+
 case "${ACTION}" in
 	duplicate)
 		EXISTING="$(jq -r '.existing_issue' "${DECISION_FILE}")"
@@ -3325,6 +3551,7 @@ case "${ACTION}" in
 		exit 0
 		;;
 	escalate)
+		_heal_superseded_fix_escalate_check || log "superseded_fix outcome=file reason=helper_failed fp=${FP}"
 		PRIOR_ISSUE="$(jq -r '.prior_issue // ""' "${DECISION_FILE}")"
 		PRIOR_REPO="$(jq -r '.prior_repo // ""' "${DECISION_FILE}")"
 		[ -n "${PRIOR_REPO}" ] || PRIOR_REPO="${SELF_REPO}"
@@ -3418,6 +3645,9 @@ if ! python3 "${HEAL_PY}" branch-progress --compare-json "${PROGRESS_COMPARE_FIL
 	printf '{"available": false, "reason": "branch_progress_failed"}\n' > "${PROGRESS_FILE}"
 fi
 log "branch_progress available=$(jq -r '.available' "${PROGRESS_FILE}") branch=${PROGRESS_BRANCH:-none} sha=${PROGRESS_SHA:-none} ahead_by=$(jq -r '.ahead_by // "none"' "${PROGRESS_FILE}") reason=$(jq -r '.reason // "none"' "${PROGRESS_FILE}")"
+# ACTION=open: superseded-by-merged-fix check (#11559, defined above the
+# budget case).
+_heal_superseded_fix_check || log "superseded_fix outcome=file reason=helper_failed fp=${FP}"
 # Branch tip checkout (git fetch, no API call) so the model can diff the code
 # that failed against the code that runs now; the working directory is the
 # intake's own checkout, which is not the progress branch for every report.

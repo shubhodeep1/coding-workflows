@@ -325,8 +325,19 @@ red_base_approval_hold_comment()
 #
 # Never held (they jump the queue): a heal issue for red default-branch CI
 # (label ai:workflow-heal plus a `<!-- workflow-failure-heal:red-main-group=`
-# header line), the heal route, and any issue carrying a label listed in
-# PIPELINE_WIP_CAP_EXEMPT_LABELS.
+# header line), the heal route, any issue labelled ai:priority
+# (PIPELINE_WIP_CAP_ALWAYS_EXEMPT_LABELS, #11447), and any issue carrying a
+# label listed in PIPELINE_WIP_CAP_EXEMPT_LABELS.
+#
+# Also never held (#11356): a security-audit follow-up of a pull request that
+# is already open, because it finishes work that is already in flight instead
+# of starting new work. It needs all of: the ai:security label, a first body
+# line starting with `<!-- ai:security-finding:`, exactly one
+# `- Pull request: #N` line, and N among the open same-repository pull
+# requests of the in-flight pulls read (PIPELINE_WIP_OPEN_PR_CACHE). Anything
+# else fails closed (the normal cap decision applies). The check runs after
+# the in-flight read, so a failed or truncated read still passes as
+# in_flight_lookup_failed. Reason token: security_followup_of_in_flight_pr.
 #
 # Environment (each with a default here, as well as in the workflow env):
 #   PIPELINE_WIP_CAP                non-negative integer; 0 turns the cap off.
@@ -340,7 +351,12 @@ red_base_approval_hold_comment()
 #                                   `ai:priority` is the merge-train priority
 #                                   label (#10048), so pipeline-queue fixes are
 #                                   not held by the backlog they fix (#11390).
-#                                   A set value replaces the whole list.
+#                                   A set value replaces the default list
+#                                   only: `ai:priority`
+#                                   (PIPELINE_WIP_CAP_ALWAYS_EXEMPT_LABELS) is
+#                                   always added to it (#11447). The cap
+#                                   itself has one off switch,
+#                                   PIPELINE_WIP_CAP=0.
 #
 # Also never held (#11006): an issue that an open, trusted release-blocker
 # heal issue waits on (labels ai:workflow-heal + ai:waiting-on-dependency, a
@@ -366,20 +382,42 @@ red_base_approval_hold_comment()
 # read). The poller reads the in-flight set and the queue once per process
 # (PIPELINE_WIP_IN_FLIGHT_CACHE, PIPELINE_WIP_QUEUE_CACHE) and adds each issue
 # it approves, so one tick cannot hand the same free slot to several issues.
+# The security follow-up check (#11356) reuses the open-pulls read and adds
+# no call.
 #
 # Log line (stable prefix PIPELINE_WIP_CAP):
 #   PIPELINE_WIP_CAP outcome=<held|pass|skipped> issue=<n> in_flight=<n|unknown>
 #     cap=<n> reason=<token>
 #   reasons: disabled, input_invalid, priority_exempt, in_flight_lookup_failed,
 #   already_in_flight, cap_reached, slot_free, queue_waiting (held),
-#   release_blocker_dependency (skipped).
+#   release_blocker_dependency (skipped), security_followup_of_in_flight_pr
+#   (pass).
+#
+# Log line (stable prefix PIPELINE_WIP_CAP_EXEMPT, #11447), printed once per
+# process by pipeline_wip_cap_hold_check after the disabled and input checks:
+#   PIPELINE_WIP_CAP_EXEMPT effective=<comma-separated labels> source=<var|default>
+#   source=default when PIPELINE_WIP_CAP_EXEMPT_LABELS is blank or lists the
+#   same labels as the default; source=var otherwise, so an override that
+#   drops a label shows up in the log.
 
 PIPELINE_WIP_CAP_SOURCE_REPO="shubhodeep1/coding-workflows"
 PIPELINE_WIP_CAP_SOURCE_REPO_DEFAULT=5
 PIPELINE_WIP_CAP_DEFAULT_EXEMPT_LABELS="ai:comprehensive-test-pending,ai:priority"
+# #11447: always exempt, added to the configured or default list. A set
+# PIPELINE_WIP_CAP_EXEMPT_LABELS (e.g. one written before #11390) cannot drop
+# it; PIPELINE_WIP_CAP=0 stays the only off switch.
+PIPELINE_WIP_CAP_ALWAYS_EXEMPT_LABELS="ai:priority"
+# Effective exempt list and its source (var|default), set by
+# _pipeline_wip_cap_exempt_resolve; "true" once the list has been logged.
+PIPELINE_WIP_CAP_EXEMPT_EFFECTIVE=""
+PIPELINE_WIP_CAP_EXEMPT_SOURCE=""
+PIPELINE_WIP_CAP_EXEMPT_LOGGED=""
 PIPELINE_WIP_CAP_HOLD_MARKER="<!-- ai:pipeline-wip-cap-hold:v1 -->"
 # Sorted JSON array of in-flight issue numbers, or empty when not read yet.
 PIPELINE_WIP_IN_FLIGHT_CACHE=""
+# Sorted JSON array of open same-repository PR numbers from the in-flight
+# pulls read, or empty when not read yet (#11356).
+PIPELINE_WIP_OPEN_PR_CACHE=""
 # {"queue":[{"number":n,"held_at":"<iso>"}...],"queue_partial":null|[...],
 #  "rb_deps":[n...]} once read.
 PIPELINE_WIP_QUEUE_CACHE=""
@@ -452,6 +490,59 @@ pipeline_wip_cap_value()
 	printf '0\n'
 }
 
+# _pipeline_wip_cap_exempt_resolve: sets PIPELINE_WIP_CAP_EXEMPT_EFFECTIVE to
+# the configured list (PIPELINE_WIP_CAP_EXEMPT_LABELS, or the default when it
+# holds only spaces and commas) followed by
+# PIPELINE_WIP_CAP_ALWAYS_EXEMPT_LABELS, trimmed, without empty entries or
+# duplicates (first seen order), and PIPELINE_WIP_CAP_EXEMPT_SOURCE to
+# `default` (variable blank, or the same labels as the default) or `var`.
+# Must run in the caller's shell, not in $(...). Always returns 0. When jq
+# fails, the plain `<configured>,<always>` string is stored only so the log
+# line stays readable; it is approximate (untrimmed, may repeat a label, and
+# `source` comes from a raw string comparison). It does NOT keep ai:priority
+# exempt: the membership check in _pipeline_wip_cap_exempt is `jq -e` too, so
+# without jq no label is exempt and the cap fails open through the in-flight
+# read, which also needs jq (same as before #11447).
+_pipeline_wip_cap_exempt_resolve()
+{
+	local wip_resolve_var="${PIPELINE_WIP_CAP_EXEMPT_LABELS-}" wip_resolve_configured="" wip_resolve_out=""
+	wip_resolve_configured="${wip_resolve_var}"
+	[ -n "${wip_resolve_configured//[[:space:],]/}" ] || wip_resolve_configured="${PIPELINE_WIP_CAP_DEFAULT_EXEMPT_LABELS}"
+	if wip_resolve_out="$(jq -rn --arg configured "${wip_resolve_configured}" --arg always "${PIPELINE_WIP_CAP_ALWAYS_EXEMPT_LABELS}" \
+		--arg var "${wip_resolve_var}" --arg default "${PIPELINE_WIP_CAP_DEFAULT_EXEMPT_LABELS}" '
+		def labels: split(",") | map(gsub("^\\s+|\\s+$"; "")) | map(select(. != ""));
+		def first_seen: reduce .[] as $l ([]; if any(.[]; . == $l) then . else . + [$l] end);
+		(($configured | labels) + ($always | labels) | first_seen | join(",")) as $effective
+		| (if ($var | labels) == [] or (($var | labels | unique) == ($default | labels | unique)) then "default" else "var" end) as $source
+		| "\($source) \($effective)"' 2>/dev/null)" && [ -n "${wip_resolve_out}" ]; then
+		PIPELINE_WIP_CAP_EXEMPT_SOURCE="${wip_resolve_out%% *}"
+		PIPELINE_WIP_CAP_EXEMPT_EFFECTIVE="${wip_resolve_out#* }"
+		return 0
+	fi
+	PIPELINE_WIP_CAP_EXEMPT_EFFECTIVE="${wip_resolve_configured},${PIPELINE_WIP_CAP_ALWAYS_EXEMPT_LABELS}"
+	if [ -z "${wip_resolve_var//[[:space:],]/}" ] || [ "${wip_resolve_var}" = "${PIPELINE_WIP_CAP_DEFAULT_EXEMPT_LABELS}" ]; then
+		PIPELINE_WIP_CAP_EXEMPT_SOURCE="default"
+	else
+		PIPELINE_WIP_CAP_EXEMPT_SOURCE="var"
+	fi
+	return 0
+}
+
+# _pipeline_wip_cap_exempt_log_once: prints one
+# `PIPELINE_WIP_CAP_EXEMPT effective=<labels> source=<var|default>` line per
+# process (stdout, like _pipeline_wip_cap_log). Control characters are removed
+# from the logged value only. Always returns 0.
+_pipeline_wip_cap_exempt_log_once()
+{
+	local wip_exempt_log_value=""
+	[ "${PIPELINE_WIP_CAP_EXEMPT_LOGGED:-}" != "true" ] || return 0
+	PIPELINE_WIP_CAP_EXEMPT_LOGGED="true"
+	_pipeline_wip_cap_exempt_resolve
+	wip_exempt_log_value="$(printf '%s' "${PIPELINE_WIP_CAP_EXEMPT_EFFECTIVE}" | tr -d '[:cntrl:]')" || wip_exempt_log_value=""
+	echo "PIPELINE_WIP_CAP_EXEMPT effective=${wip_exempt_log_value:-none} source=${PIPELINE_WIP_CAP_EXEMPT_SOURCE:-default}"
+	return 0
+}
+
 # _pipeline_wip_cap_exempt <labels_json> <issue_body> <heal_route> [repo issue_number]:
 # returns 0 when the issue is in a class that is never held. With the
 # optional repo and issue number it also applies the release-blocker
@@ -467,9 +558,11 @@ _pipeline_wip_cap_exempt()
 		_pipeline_wip_cap_rb_dependency "${wip_exempt_repo}" "${wip_exempt_issue}"
 		return $?
 	fi
-	local wip_exempt_list="${PIPELINE_WIP_CAP_EXEMPT_LABELS-}" wip_exempt_line=""
+	local wip_exempt_list="" wip_exempt_line=""
 	[ "${wip_exempt_heal_route}" != "true" ] || return 0
-	[ -n "${wip_exempt_list//[[:space:],]/}" ] || wip_exempt_list="${PIPELINE_WIP_CAP_DEFAULT_EXEMPT_LABELS}"
+	# #11447: the configured (or default) list plus the always-exempt labels.
+	_pipeline_wip_cap_exempt_resolve
+	wip_exempt_list="${PIPELINE_WIP_CAP_EXEMPT_EFFECTIVE}"
 	if printf '%s' "${wip_exempt_labels}" | jq -e --arg list "${wip_exempt_list}" '
 			($list | split(",") | map(gsub("^\\s+|\\s+$"; "")) | map(select(. != ""))) as $exempt
 			| type == "array" and any(.[]?; . as $l | ($l | type) == "string" and ($exempt | index($l)) != null)' >/dev/null 2>&1; then
@@ -488,23 +581,72 @@ _pipeline_wip_cap_exempt()
 	return 1
 }
 
+# _pipeline_wip_cap_security_followup <labels_json> <issue_body>: returns 0
+# when the issue is a security-audit follow-up of an open pull request
+# (#11356): label ai:security, first body line starting with
+# `<!-- ai:security-finding:`, exactly one `- Pull request: #N` line (the
+# _PLAN_SECURITY_PR_LINE_RE shape in scripts/orchestrate_lib.py, positive N
+# only) before the `## Findings` heading, and N in PIPELINE_WIP_OPEN_PR_CACHE.
+# The body author is not checked: the ai:security label is the trust anchor
+# (the cap is a throughput control, not an authorization boundary). Returns 1 otherwise, including
+# when the open-PR set was never read (fails closed). The body is untrusted:
+# it is only pattern-matched, and N reaches jq through --argjson after the
+# anchored regex.
+_pipeline_wip_cap_security_followup()
+{
+	local wsf_labels="${1-[]}" wsf_body="${2-}" wsf_line="" wsf_first="true" wsf_candidates=0 wsf_pr=""
+	local wsf_pr_re='^[[:space:]]*-[[:space:]]*Pull request:[[:space:]]*#([1-9][0-9]{0,9})[[:space:]]*$'
+	local wsf_candidate_re='^[[:space:]]*-[[:space:]]*Pull request:'
+	[ -n "${PIPELINE_WIP_OPEN_PR_CACHE}" ] || return 1
+	printf '%s' "${wsf_labels}" | jq -e 'type == "array" and any(.[]?; . == "ai:security")' >/dev/null 2>&1 || return 1
+	while IFS= read -r wsf_line || [ -n "${wsf_line}" ]; do
+		wsf_line="${wsf_line%$'\r'}"
+		if [ "${wsf_first}" = "true" ]; then
+			wsf_first="false"
+			[[ "${wsf_line}" == "<!-- ai:security-finding:"* ]] || return 1
+			continue
+		fi
+		# The trusted header ends at `## Findings` (scripts/security_audit.sh);
+		# model-written finding prose after it is not scanned.
+		[[ "${wsf_line}" == "## Findings"* ]] && break
+		[[ "${wsf_line}" =~ ${wsf_candidate_re} ]] || continue
+		wsf_candidates=$((wsf_candidates + 1))
+		[ "${wsf_candidates}" -eq 1 ] || return 1
+		if [[ "${wsf_line}" =~ ${wsf_pr_re} ]]; then
+			wsf_pr="${BASH_REMATCH[1]}"
+		else
+			return 1
+		fi
+	done <<< "${wsf_body}"
+	[ "${wsf_first}" = "false" ] || return 1
+	[[ "${wsf_pr}" =~ ^[1-9][0-9]{0,9}$ ]] || return 1
+	printf '%s' "${PIPELINE_WIP_OPEN_PR_CACHE}" | jq -e --argjson n "${wsf_pr}" 'type == "array" and index($n) != null' >/dev/null 2>&1
+}
+
 # _pipeline_wip_cap_load_in_flight <repo> <cap>: fills
 # PIPELINE_WIP_IN_FLIGHT_CACHE (unless already set) and returns 0, or returns 1
 # when a read failed or the pulls listing may be truncated.
 _pipeline_wip_cap_load_in_flight()
 {
 	local wip_load_repo="$1" wip_load_cap="$2" wip_load_pulls="" wip_load_issues="" wip_load_set=""
+	local wip_load_parsed="" wip_load_open_prs=""
 	[ -z "${PIPELINE_WIP_IN_FLIGHT_CACHE}" ] || return 0
 	if ! wip_load_pulls="$(_red_base_hold_gh_api "repos/${wip_load_repo}/pulls?state=open&per_page=100" 2>/dev/null)"; then
 		return 1
 	fi
-	wip_load_set="$(printf '%s' "${wip_load_pulls}" | jq -c --arg repo "${wip_load_repo}" '
+	# One jq pass: the in-flight issue numbers (unchanged) and, for the
+	# security follow-up exemption (#11356), the open same-repository PR numbers.
+	wip_load_parsed="$(printf '%s' "${wip_load_pulls}" | jq -c --arg repo "${wip_load_repo}" '
 		if type != "array" then error("bad_listing") else . end
 		| if length >= 100 then error("truncated") else . end
 		| [.[] | select(type == "object")
-			| select(((.head.repo.full_name // "") | ascii_downcase) == ($repo | ascii_downcase))
-			| (.head.ref // "") | select(test("^ai/issue-[1-9][0-9]{0,9}$")) | sub("^ai/issue-"; "") | tonumber]
-		| unique' 2>/dev/null | tail -n1)" || wip_load_set=""
+			| select(((.head.repo.full_name // "") | ascii_downcase) == ($repo | ascii_downcase))] as $same
+		| {in_flight: ([$same[] | (.head.ref // "") | select(test("^ai/issue-[1-9][0-9]{0,9}$")) | sub("^ai/issue-"; "") | tonumber]
+			| unique),
+			open_prs: ([$same[] | .number | numbers | select(. > 0 and . == floor)] | unique)}' 2>/dev/null | tail -n1)" || wip_load_parsed=""
+	[ -n "${wip_load_parsed}" ] || return 1
+	wip_load_set="$(printf '%s' "${wip_load_parsed}" | jq -c '.in_flight | if type == "array" then . else error("bad") end' 2>/dev/null)" || wip_load_set=""
+	wip_load_open_prs="$(printf '%s' "${wip_load_parsed}" | jq -c '.open_prs | if type == "array" then . else error("bad") end' 2>/dev/null)" || wip_load_open_prs=""
 	[ -n "${wip_load_set}" ] || return 1
 	if [ "$(printf '%s' "${wip_load_set}" | jq -r 'length' 2>/dev/null || echo 0)" -lt "${wip_load_cap}" ]; then
 		if ! wip_load_issues="$(_red_base_hold_gh_api -X GET "repos/${wip_load_repo}/issues" \
@@ -517,6 +659,7 @@ _pipeline_wip_cap_load_in_flight()
 		[ -n "${wip_load_set}" ] || return 1
 	fi
 	PIPELINE_WIP_IN_FLIGHT_CACHE="${wip_load_set}"
+	PIPELINE_WIP_OPEN_PR_CACHE="${wip_load_open_prs}"
 	return 0
 }
 
@@ -706,6 +849,7 @@ pipeline_wip_cap_hold_check()
 		_pipeline_wip_cap_log pass "${wip_issue}"
 		return 1
 	fi
+	_pipeline_wip_cap_exempt_log_once
 	if _pipeline_wip_cap_exempt "${wip_labels}" "${wip_body}" "${wip_heal_route}"; then
 		PIPELINE_WIP_HOLD_REASON="priority_exempt"
 		_pipeline_wip_cap_log skipped "${wip_issue}"
@@ -729,6 +873,13 @@ pipeline_wip_cap_hold_check()
 		return 1
 	fi
 	PIPELINE_WIP_HOLD_IN_FLIGHT="${wip_others}"
+	# #11356: a security follow-up of an open pull request finishes in-flight
+	# work; checked before the GraphQL read, so a pass costs no extra call.
+	if _pipeline_wip_cap_security_followup "${wip_labels}" "${wip_body}"; then
+		PIPELINE_WIP_HOLD_REASON="security_followup_of_in_flight_pr"
+		_pipeline_wip_cap_log pass "${wip_issue}"
+		return 1
+	fi
 	# #11006: one GraphQL read (cached) serves both the release-blocker
 	# dependency exemption and the FIFO queue; a failed read keeps the
 	# legacy decision (cap_reached or slot_free).

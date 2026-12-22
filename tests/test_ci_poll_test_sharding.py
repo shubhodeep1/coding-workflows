@@ -31,6 +31,7 @@ from __future__ import annotations
 import hashlib
 import re
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -39,6 +40,9 @@ from unittest import mock
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_ROOT))
+
+from scripts.ci_budget_watch import hosted_timeout_minutes  # noqa: E402
 CI_WF = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 POLL_MODULE = REPO_ROOT / "tests" / "test_orchestrate_poll_process.py"
 
@@ -381,7 +385,7 @@ class JobBudgetTest(unittest.TestCase):
 	def test_poll_job_has_headroom_over_the_sharded_runtime(self) -> None:
 		# About 5 minutes per group measured (#4707); shards reached 15-20
 		# minutes by 2026-11-21 and were cancelled at 20, so #9916 raised it to 30.
-		self.assertEqual(load_poll_job()["timeout-minutes"], POLL_JOB_TIMEOUT_MINUTES)
+		self.assertEqual(hosted_timeout_minutes(load_poll_job()["timeout-minutes"]), POLL_JOB_TIMEOUT_MINUTES)
 
 	def test_lint_aggregate_job_only_reads_results(self) -> None:
 		self.assertEqual(load_lint_job()["timeout-minutes"], 5)
@@ -3802,7 +3806,7 @@ class MovedPollGroupThree8472StepsContractTest(unittest.TestCase):
 
 
 class MovedHealToHooksStepsContractTest(unittest.TestCase):
-	"""The step moved out of tests-heal-plan-and-validation runs once (#8395); orchestrate-poll from #8759, tests-system-python leg 16 since #10695."""
+	"""The step moved out of tests-heal-plan-and-validation runs once (#8395); orchestrate-poll from #8759, tests-system-python leg 16 from #10695, leg 7 since #11417."""
 
 	def jobs(self) -> dict:
 		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
@@ -4409,9 +4413,9 @@ class MovedPollGroupOne8805StepsContractTest(unittest.TestCase):
 		# #8805 kept the plumbing step apart from the moved bootstrap step.
 		# #10443 moved the plumbing step on to group 0; the two steps must
 		# still run on different legs. Since #10587 the bootstrap step runs in
-		# tests-system-python. Since #10695 the plumbing step runs there too,
-		# on leg 16, so the two must carry different leg guards (the bootstrap
-		# step runs on leg 21).
+		# tests-system-python. Since #10695 the plumbing step runs there too
+		# (leg 16 from #10695, leg 7 since #11417), so the two must carry
+		# different leg guards (the bootstrap step runs on leg 21).
 		self.assertIsNone(GROUP_PINNED_STEPS.get(POLL_GROUP_ONE_8805_KEPT_STEP_NAME))
 		kept_steps = self.owning_steps(POLL_GROUP_ONE_8805_KEPT_STEP_NAME)
 		moved_steps = self.owning_steps(POLL_GROUP_ONE_8805_STEP_NAME)
@@ -5146,8 +5150,9 @@ class MovedPollGroupThree9639StepsContractTest(unittest.TestCase):
 		# #10443) and the heavy pre-push gate step must not share a leg.
 		# Since #9895 the step is in no poll leg, so this reads the workflow.
 		# Since #10695 the plumbing step is in no poll leg either: it runs on
-		# its one tests-system-python leg (16), and the pre-push gate step is
-		# absent from the poll job, so the two can share no leg.
+		# its one tests-system-python leg (16 from #10695, 7 since #11417),
+		# and the pre-push gate step is absent from the poll job, so the two
+		# can share no leg.
 		self.assertNotIn(POLL_GROUP_ONE_8805_KEPT_STEP_NAME, GROUP_PINNED_STEPS)
 		poll_names = {step.get("name") for step in load_poll_job()["steps"]}
 		self.assertNotIn(POLL_GROUP_ONE_8805_KEPT_STEP_NAME, poll_names)
@@ -5247,12 +5252,12 @@ class MovedPollGroupZero9895StepsContractTest(unittest.TestCase):
 		jobs = self.jobs()
 		self.assertNotIn("strategy", jobs[POLL_GROUP_ZERO_9895_TARGET_JOB_ID])
 		self.assertEqual(
-			jobs[POLL_GROUP_ZERO_9895_TARGET_JOB_ID].get("timeout-minutes"),
+			hosted_timeout_minutes(jobs[POLL_GROUP_ZERO_9895_TARGET_JOB_ID].get("timeout-minutes")),
 			POLL_GROUP_ZERO_9895_TIMEOUT_MINUTES,
 		)
 		# #9916 deliberately raised the source poll job's limit; the target stays at 20.
 		self.assertEqual(
-			jobs[POLL_GROUP_ZERO_9895_SOURCE_JOB_ID].get("timeout-minutes"),
+			hosted_timeout_minutes(jobs[POLL_GROUP_ZERO_9895_SOURCE_JOB_ID].get("timeout-minutes")),
 			POLL_JOB_TIMEOUT_MINUTES,
 		)
 
@@ -5735,9 +5740,9 @@ class MovedRelease9450StepsContractTest(unittest.TestCase):
 
 	def test_source_and_target_timeouts_are_unchanged(self) -> None:
 		jobs = self.jobs()
-		self.assertEqual(jobs[RELEASE_9450_SOURCE_JOB_ID].get("timeout-minutes"), RELEASE_9450_TIMEOUT_MINUTES)
+		self.assertEqual(hosted_timeout_minutes(jobs[RELEASE_9450_SOURCE_JOB_ID].get("timeout-minutes")), RELEASE_9450_TIMEOUT_MINUTES)
 		# #9916 deliberately raised the poll job's limit; the source job stays at 20.
-		self.assertEqual(jobs[POLL_JOB_ID].get("timeout-minutes"), POLL_JOB_TIMEOUT_MINUTES)
+		self.assertEqual(hosted_timeout_minutes(jobs[POLL_JOB_ID].get("timeout-minutes")), POLL_JOB_TIMEOUT_MINUTES)
 
 
 # Steps moved out of tests-heal-plan-and-validation, which took 15m35s of its 20
@@ -5839,8 +5844,8 @@ class MovedHeal9420StepsContractTest(unittest.TestCase):
 	def test_source_and_target_timeouts_are_unchanged(self) -> None:
 		jobs = self.jobs()
 		# #10400 raised the source job to 30 minutes.
-		self.assertEqual(jobs[HEAL_9420_SOURCE_JOB_ID].get("timeout-minutes"), HEAL_JOB_TIMEOUT_MINUTES_10400)
-		self.assertEqual(jobs[HEAL_9420_TARGET_JOB_ID].get("timeout-minutes"), HEAL_9420_TIMEOUT_MINUTES)
+		self.assertEqual(hosted_timeout_minutes(jobs[HEAL_9420_SOURCE_JOB_ID].get("timeout-minutes")), HEAL_JOB_TIMEOUT_MINUTES_10400)
+		self.assertEqual(hosted_timeout_minutes(jobs[HEAL_9420_TARGET_JOB_ID].get("timeout-minutes")), HEAL_9420_TIMEOUT_MINUTES)
 
 
 # Steps moved out of tests-heal-plan-and-validation, which took 18m44s of its
@@ -5964,8 +5969,8 @@ class MovedHeal10200StepsContractTest(unittest.TestCase):
 
 	def test_source_and_target_timeouts_are_unchanged(self) -> None:
 		jobs = self.jobs()
-		self.assertEqual(jobs[HEAL_10200_SOURCE_JOB_ID].get("timeout-minutes"), HEAL_10200_TIMEOUT_MINUTES)
-		self.assertEqual(jobs[POLL_JOB_ID].get("timeout-minutes"), POLL_JOB_TIMEOUT_MINUTES)
+		self.assertEqual(hosted_timeout_minutes(jobs[HEAL_10200_SOURCE_JOB_ID].get("timeout-minutes")), HEAL_10200_TIMEOUT_MINUTES)
+		self.assertEqual(hosted_timeout_minutes(jobs[POLL_JOB_ID].get("timeout-minutes")), POLL_JOB_TIMEOUT_MINUTES)
 
 
 # Issue #9045: tests-heal-plan-and-validation took 17m00s of its 20 minutes
@@ -6107,7 +6112,7 @@ class HealStepShardingContractTest(unittest.TestCase):
 		self.assertIn('heal_all_modules=("${heal_module}" "${heal_other_modules[@]}")', self.run)
 
 	def test_job_timeout_is_unchanged(self) -> None:
-		self.assertEqual(heal_9045_job().get("timeout-minutes"), HEAL_9045_TIMEOUT_MINUTES)
+		self.assertEqual(hosted_timeout_minutes(heal_9045_job().get("timeout-minutes")), HEAL_9045_TIMEOUT_MINUTES)
 
 	def test_module_arrays_are_the_pinned_set_and_the_only_paths_named(self) -> None:
 		modules = self.modules()
@@ -7111,7 +7116,7 @@ class MovedPollGroupZero10261StepsContractTest(unittest.TestCase):
 
 	def test_poll_job_keeps_its_budget_and_matrix(self) -> None:
 		job = self.jobs()[POLL_JOB_ID]
-		self.assertEqual(job.get("timeout-minutes"), 30)
+		self.assertEqual(hosted_timeout_minutes(job.get("timeout-minutes")), 30)
 		self.assertEqual(job["strategy"]["matrix"]["poll-group"], [0, 1, 2, 3, 4])
 
 	def test_group_zero_guards_only_the_fast_fail_step(self) -> None:
@@ -7215,12 +7220,12 @@ class MovedStatic10301StepsContractTest(unittest.TestCase):
 
 	def test_static_checks_keeps_its_budget_and_no_guard(self) -> None:
 		job = self.jobs()[STATIC_10301_SOURCE_JOB_ID]
-		self.assertEqual(job.get("timeout-minutes"), 15)
+		self.assertEqual(hosted_timeout_minutes(job.get("timeout-minutes")), 15)
 		self.assertNotIn("if", job)
 
 	def test_poll_job_keeps_its_budget_and_matrix(self) -> None:
 		job = self.jobs()[POLL_JOB_ID]
-		self.assertEqual(job.get("timeout-minutes"), 30)
+		self.assertEqual(hosted_timeout_minutes(job.get("timeout-minutes")), 30)
 		self.assertEqual(job["strategy"]["matrix"]["poll-group"], [0, 1, 2, 3, 4])
 
 
@@ -7305,12 +7310,12 @@ class MovedPollGroupZero10375StepsContractTest(unittest.TestCase):
 
 	def test_poll_job_keeps_its_budget_and_matrix(self) -> None:
 		job = self.jobs()[POLL_JOB_ID]
-		self.assertEqual(job.get("timeout-minutes"), 30)
+		self.assertEqual(hosted_timeout_minutes(job.get("timeout-minutes")), 30)
 		self.assertEqual(job["strategy"]["matrix"]["poll-group"], [0, 1, 2, 3, 4])
 
 	def test_system_python_job_keeps_its_budget_and_shards(self) -> None:
 		job = self.jobs()[SYSTEM_PYTHON_10375_TARGET_JOB_ID]
-		self.assertEqual(job.get("timeout-minutes"), SYSTEM_PYTHON_10375_TIMEOUT_MINUTES)
+		self.assertEqual(hosted_timeout_minutes(job.get("timeout-minutes")), SYSTEM_PYTHON_10375_TIMEOUT_MINUTES)
 		self.assertGreaterEqual(len(job["strategy"]["matrix"]["system-python-shard"]), SYSTEM_PYTHON_10375_MIN_SHARDS)
 
 
@@ -7407,12 +7412,12 @@ class MovedSystemPythonLegZero10413StepsContractTest(unittest.TestCase):
 
 	def test_poll_job_keeps_its_budget_and_matrix(self) -> None:
 		job = self.jobs()[POLL_JOB_ID]
-		self.assertEqual(job.get("timeout-minutes"), 30)
+		self.assertEqual(hosted_timeout_minutes(job.get("timeout-minutes")), 30)
 		self.assertEqual(job["strategy"]["matrix"]["poll-group"], [0, 1, 2, 3, 4])
 
 	def test_system_python_job_keeps_its_budget_and_shards(self) -> None:
 		job = self.jobs()[SYSTEM_PYTHON_10413_SOURCE_JOB_ID]
-		self.assertEqual(job.get("timeout-minutes"), SYSTEM_PYTHON_10375_TIMEOUT_MINUTES)
+		self.assertEqual(hosted_timeout_minutes(job.get("timeout-minutes")), SYSTEM_PYTHON_10375_TIMEOUT_MINUTES)
 		self.assertGreaterEqual(len(job["strategy"]["matrix"]["system-python-shard"]), SYSTEM_PYTHON_10375_MIN_SHARDS)
 
 
@@ -7510,7 +7515,7 @@ class MovedPollGroupTwo10320StepsContractTest(unittest.TestCase):
 
 	def test_poll_job_keeps_its_budget_and_matrix(self) -> None:
 		job = self.jobs()[POLL_JOB_ID]
-		self.assertEqual(job.get("timeout-minutes"), 30)
+		self.assertEqual(hosted_timeout_minutes(job.get("timeout-minutes")), 30)
 		self.assertEqual(job["strategy"]["matrix"]["poll-group"], [0, 1, 2, 3, 4])
 
 
@@ -7943,9 +7948,9 @@ class MovedPromote10432StepsContractTest(unittest.TestCase):
 
 	def test_both_jobs_keep_their_budgets(self) -> None:
 		jobs = self.jobs()
-		self.assertEqual(jobs[PROMOTE_10432_SOURCE_JOB_ID].get("timeout-minutes"), 20)
+		self.assertEqual(hosted_timeout_minutes(jobs[PROMOTE_10432_SOURCE_JOB_ID].get("timeout-minutes")), 20)
 		# #10459 raised tests-system-python from 20 to 30 minutes.
-		self.assertEqual(jobs[PROMOTE_10432_TARGET_JOB_ID].get("timeout-minutes"), SYSTEM_PYTHON_JOB_TIMEOUT_MINUTES_10459)
+		self.assertEqual(hosted_timeout_minutes(jobs[PROMOTE_10432_TARGET_JOB_ID].get("timeout-minutes")), SYSTEM_PYTHON_JOB_TIMEOUT_MINUTES_10459)
 
 
 # The validation self-test step moved, within tests-system-python, from leg 7
@@ -7992,10 +7997,12 @@ class MovedSystemPythonLegSeven10884StepsContractTest(unittest.TestCase):
 		self.assertEqual(self.names_guarded_to(VALIDATION_SELFTEST_11233_TARGET_LEG), [VALIDATION_SELFTEST_STEP])
 
 	def test_leg_7_runs_exactly_the_two_swapped_steps(self) -> None:
+		# Name kept for history: since #11417 leg 7 also runs the
+		# review-pipeline plumbing step moved off leg 16.
 		self.assertEqual(SYSTEM_PYTHON_10884_SOURCE_LEG, 7)
 		self.assertEqual(
 			sorted(self.names_guarded_to(SYSTEM_PYTHON_10884_SOURCE_LEG)),
-			sorted(PROMOTE_10432_10884_SWAPPED_STEPS),
+			sorted([*PROMOTE_10432_10884_SWAPPED_STEPS, POLL_GROUP_ZERO_10695_PLUMBING_STEP]),
 		)
 		for name in PROMOTE_10432_10884_SWAPPED_STEPS:
 			with self.subTest(step=name):
@@ -8007,7 +8014,7 @@ class MovedSystemPythonLegSeven10884StepsContractTest(unittest.TestCase):
 
 	def test_job_keeps_its_timeout_and_matrix(self) -> None:
 		job = self.jobs()[SYSTEM_PYTHON_10375_TARGET_JOB_ID]
-		self.assertEqual(job.get("timeout-minutes"), 30)
+		self.assertEqual(hosted_timeout_minutes(job.get("timeout-minutes")), 30)
 		self.assertEqual(job["strategy"]["matrix"]["system-python-shard"], list(range(32)))
 
 	def test_swapped_steps_still_name_their_modules(self) -> None:
@@ -8087,7 +8094,7 @@ class MovedSystemPythonLegFourteen11156StepsContractTest(unittest.TestCase):
 
 	def test_job_keeps_its_timeout_and_matrix(self) -> None:
 		job = self.jobs()[SYSTEM_PYTHON_10375_TARGET_JOB_ID]
-		self.assertEqual(job.get("timeout-minutes"), 30)
+		self.assertEqual(hosted_timeout_minutes(job.get("timeout-minutes")), 30)
 		self.assertEqual(job["strategy"]["matrix"]["system-python-shard"], list(range(32)))
 
 	def test_swapped_steps_still_name_their_modules(self) -> None:
@@ -8175,7 +8182,7 @@ class MovedSystemPythonLegFour11233StepsContractTest(unittest.TestCase):
 
 	def test_job_keeps_its_timeout_and_matrix(self) -> None:
 		job = self.jobs()[SYSTEM_PYTHON_10375_TARGET_JOB_ID]
-		self.assertEqual(job.get("timeout-minutes"), 30)
+		self.assertEqual(hosted_timeout_minutes(job.get("timeout-minutes")), 30)
 		self.assertEqual(job["strategy"]["matrix"]["system-python-shard"], list(range(32)))
 
 	def test_leg_25_is_no_offload_or_promote_cycle_leg(self) -> None:
@@ -8310,9 +8317,9 @@ class MovedPollGroupOne10443StepsContractTest(unittest.TestCase):
 
 	def test_jobs_keep_their_budgets_and_matrix(self) -> None:
 		jobs = self.jobs()
-		self.assertEqual(jobs[POLL_JOB_ID].get("timeout-minutes"), 30)
+		self.assertEqual(hosted_timeout_minutes(jobs[POLL_JOB_ID].get("timeout-minutes")), 30)
 		self.assertEqual(jobs[POLL_JOB_ID]["strategy"]["matrix"]["poll-group"], [0, 1, 2, 3, 4])
-		self.assertEqual(jobs[POLL_GROUP_ONE_10443_HEAL_JOB_ID].get("timeout-minutes"), 30)
+		self.assertEqual(hosted_timeout_minutes(jobs[POLL_GROUP_ONE_10443_HEAL_JOB_ID].get("timeout-minutes")), 30)
 
 
 # Step moved out of orchestrate-poll group 1, which took 27m58s of its 30
@@ -8415,9 +8422,9 @@ class MovedPollGroupOne10523StepsContractTest(unittest.TestCase):
 
 	def test_jobs_keep_their_budgets_and_matrix(self) -> None:
 		jobs = self.jobs()
-		self.assertEqual(jobs[POLL_JOB_ID].get("timeout-minutes"), 30)
+		self.assertEqual(hosted_timeout_minutes(jobs[POLL_JOB_ID].get("timeout-minutes")), 30)
 		self.assertEqual(jobs[POLL_JOB_ID]["strategy"]["matrix"]["poll-group"], [0, 1, 2, 3, 4])
-		self.assertEqual(jobs[POLL_GROUP_ONE_10523_TARGET_JOB_ID].get("timeout-minutes"), 30)
+		self.assertEqual(hosted_timeout_minutes(jobs[POLL_GROUP_ONE_10523_TARGET_JOB_ID].get("timeout-minutes")), 30)
 
 
 # Steps moved out of orchestrate-poll group 2, which took 27m35s of its 30
@@ -8586,10 +8593,10 @@ class MovedPollGroupTwo10587StepsContractTest(unittest.TestCase):
 
 	def test_jobs_keep_their_budgets_and_matrices(self) -> None:
 		jobs = self.jobs()
-		self.assertEqual(jobs[POLL_JOB_ID].get("timeout-minutes"), POLL_JOB_TIMEOUT_MINUTES)
+		self.assertEqual(hosted_timeout_minutes(jobs[POLL_JOB_ID].get("timeout-minutes")), POLL_JOB_TIMEOUT_MINUTES)
 		self.assertEqual(jobs[POLL_JOB_ID]["strategy"]["matrix"]["poll-group"], [0, 1, 2, 3, 4])
 		target = jobs[POLL_GROUP_TWO_10587_TARGET_JOB_ID]
-		self.assertEqual(target.get("timeout-minutes"), SYSTEM_PYTHON_JOB_TIMEOUT_MINUTES_10459)
+		self.assertEqual(hosted_timeout_minutes(target.get("timeout-minutes")), SYSTEM_PYTHON_JOB_TIMEOUT_MINUTES_10459)
 		self.assertGreaterEqual(len(target["strategy"]["matrix"]["system-python-shard"]), SYSTEM_PYTHON_10375_MIN_SHARDS)
 
 
@@ -8732,8 +8739,8 @@ class MovedHeal10628StepsContractTest(unittest.TestCase):
 
 	def test_jobs_keep_their_budgets(self) -> None:
 		jobs = self.jobs()
-		self.assertEqual(jobs[HEAL_10628_SOURCE_JOB_ID].get("timeout-minutes"), 30)
-		self.assertEqual(jobs[HEAL_10628_TARGET_JOB_ID].get("timeout-minutes"), SYSTEM_PYTHON_JOB_TIMEOUT_MINUTES_10459)
+		self.assertEqual(hosted_timeout_minutes(jobs[HEAL_10628_SOURCE_JOB_ID].get("timeout-minutes")), 30)
+		self.assertEqual(hosted_timeout_minutes(jobs[HEAL_10628_TARGET_JOB_ID].get("timeout-minutes")), SYSTEM_PYTHON_JOB_TIMEOUT_MINUTES_10459)
 		self.assertEqual(SYSTEM_PYTHON_JOB_TIMEOUT_MINUTES_10459, 30)
 
 
@@ -8929,10 +8936,10 @@ class MovedPollGroupThree10662StepsContractTest(unittest.TestCase):
 
 	def test_jobs_keep_their_budgets_and_matrices(self) -> None:
 		jobs = self.jobs()
-		self.assertEqual(jobs[POLL_JOB_ID].get("timeout-minutes"), POLL_JOB_TIMEOUT_MINUTES)
+		self.assertEqual(hosted_timeout_minutes(jobs[POLL_JOB_ID].get("timeout-minutes")), POLL_JOB_TIMEOUT_MINUTES)
 		self.assertEqual(jobs[POLL_JOB_ID]["strategy"]["matrix"]["poll-group"], [0, 1, 2, 3, 4])
 		target = jobs[POLL_GROUP_THREE_10662_TARGET_JOB_ID]
-		self.assertEqual(target.get("timeout-minutes"), SYSTEM_PYTHON_JOB_TIMEOUT_MINUTES_10459)
+		self.assertEqual(hosted_timeout_minutes(target.get("timeout-minutes")), SYSTEM_PYTHON_JOB_TIMEOUT_MINUTES_10459)
 		self.assertGreaterEqual(len(target["strategy"]["matrix"]["system-python-shard"]), SYSTEM_PYTHON_10375_MIN_SHARDS)
 
 
@@ -9093,10 +9100,10 @@ class MovedRelease10703StepsContractTest(unittest.TestCase):
 
 	def test_jobs_keep_their_budgets(self) -> None:
 		jobs = self.jobs()
-		self.assertEqual(jobs[RELEASE_10703_SOURCE_JOB_ID].get("timeout-minutes"), RELEASE_10703_SOURCE_TIMEOUT_MINUTES)
+		self.assertEqual(hosted_timeout_minutes(jobs[RELEASE_10703_SOURCE_JOB_ID].get("timeout-minutes")), RELEASE_10703_SOURCE_TIMEOUT_MINUTES)
 		self.assertNotIn("strategy", jobs[RELEASE_10703_SOURCE_JOB_ID])
 		target = jobs[RELEASE_10703_TARGET_JOB_ID]
-		self.assertEqual(target.get("timeout-minutes"), SYSTEM_PYTHON_JOB_TIMEOUT_MINUTES_10459)
+		self.assertEqual(hosted_timeout_minutes(target.get("timeout-minutes")), SYSTEM_PYTHON_JOB_TIMEOUT_MINUTES_10459)
 		self.assertGreaterEqual(len(target["strategy"]["matrix"]["system-python-shard"]), SYSTEM_PYTHON_10375_MIN_SHARDS)
 
 
@@ -9119,7 +9126,8 @@ POLL_GROUP_ZERO_10695_PLUMBING_STEP = "Review autofix review-pipeline plumbing c
 POLL_GROUP_ZERO_10695_MAX_GUARDED_STEPS_PER_LEG = 3
 MOVED_POLL_GROUP_ZERO_10695_STEPS: dict[str, tuple[int, tuple[str, ...]]] = {
 	POLL_GROUP_ZERO_10695_PLUMBING_STEP: (
-		16,
+		# On leg 7 since #11417 (leg 16 ran out of its 30 minutes).
+		7,
 		MOVED_HEAL_TO_HOOKS_STEPS[POLL_GROUP_ZERO_10695_PLUMBING_STEP],
 	),
 }
@@ -9262,11 +9270,105 @@ class MovedPollGroupZero10695StepsContractTest(unittest.TestCase):
 
 	def test_jobs_keep_their_budgets_and_matrices(self) -> None:
 		jobs = self.jobs()
-		self.assertEqual(jobs[POLL_JOB_ID].get("timeout-minutes"), POLL_JOB_TIMEOUT_MINUTES)
+		self.assertEqual(hosted_timeout_minutes(jobs[POLL_JOB_ID].get("timeout-minutes")), POLL_JOB_TIMEOUT_MINUTES)
 		self.assertEqual(jobs[POLL_JOB_ID]["strategy"]["matrix"]["poll-group"], [0, 1, 2, 3, 4])
 		target = jobs[POLL_GROUP_ZERO_10695_TARGET_JOB_ID]
-		self.assertEqual(target.get("timeout-minutes"), SYSTEM_PYTHON_JOB_TIMEOUT_MINUTES_10459)
+		self.assertEqual(hosted_timeout_minutes(target.get("timeout-minutes")), SYSTEM_PYTHON_JOB_TIMEOUT_MINUTES_10459)
 		self.assertGreaterEqual(len(target["strategy"]["matrix"]["system-python-shard"]), SYSTEM_PYTHON_10375_MIN_SHARDS)
+
+
+# The review-pipeline plumbing step moved, within tests-system-python, from leg
+# 16 to leg 7 (#11417). Leg 16 was cancelled at 30m10s of its 30 minutes in
+# final CI for PR #11098 (run 49895206366, job 153766498430): shard step
+# 19m47s, offloaded poll tests 5m58s, this step 3m40s. The same leg on main
+# the same day took 20m14s, 24m15s and 25m56s (runs 49796895249, 49805339054,
+# 49840506142). Leg 7 was picked from the #10587, #10628, #10662, #10695,
+# #10703, #10776 and #10956 caps (no step from those moves) and runs no
+# offloaded poll share or self-test; it already ran the two #10432 steps
+# swapped in by #10884, so it now sits at the three-step cap. Per-leg
+# durations were not read; the pick is not a measurement. Leg 16
+# keeps its offloaded poll share: that share is assigned by list position, and
+# dropping leg 16 would grow every other listed leg. Names, bodies, timeout
+# and matrix unchanged; only the job-index guard changed.
+SYSTEM_PYTHON_11417_SOURCE_LEG = 16
+SYSTEM_PYTHON_11417_TARGET_LEG = 7
+SYSTEM_PYTHON_11417_LEG_16_KEPT_STEPS = (
+	"OpenCode plumbing contract tests",
+	"Review autofix sweep zombie reaper tests",
+)
+
+
+class MovedSystemPythonLegSixteen11417StepsContractTest(unittest.TestCase):
+	"""The review-pipeline plumbing step runs on leg 7, not leg 16 (#11417)."""
+
+	# Reuse the #10695 class's helpers without inheriting (and re-running) its tests.
+	jobs = MovedPollGroupZero10695StepsContractTest.jobs
+	owning_steps = MovedPollGroupZero10695StepsContractTest.owning_steps
+
+	def system_python_job(self) -> dict:
+		return self.jobs()[SYSTEM_PYTHON_JOB_ID_10587]
+
+	def names_guarded_to(self, leg: int) -> list[str]:
+		guard = f"strategy.job-index == {leg}"
+		return [step.get("name") for step in self.system_python_job()["steps"] if str(step.get("if", "")) == guard]
+
+	def test_plumbing_step_runs_on_the_target_leg(self) -> None:
+		owners = self.owning_steps(POLL_GROUP_ZERO_10695_PLUMBING_STEP)
+		self.assertEqual([job_id for job_id, _step in owners], [SYSTEM_PYTHON_JOB_ID_10587])
+		guard = owners[0][1].get("if")
+		self.assertEqual(guard, f"strategy.job-index == {SYSTEM_PYTHON_11417_TARGET_LEG}")
+		self.assertNotEqual(guard, f"strategy.job-index == {SYSTEM_PYTHON_11417_SOURCE_LEG}")
+		self.assertEqual(
+			MOVED_POLL_GROUP_ZERO_10695_STEPS[POLL_GROUP_ZERO_10695_PLUMBING_STEP][0],
+			SYSTEM_PYTHON_11417_TARGET_LEG,
+		)
+
+	def test_leg_16_guards_exactly_its_kept_steps(self) -> None:
+		self.assertEqual(
+			sorted(self.names_guarded_to(SYSTEM_PYTHON_11417_SOURCE_LEG)),
+			sorted(SYSTEM_PYTHON_11417_LEG_16_KEPT_STEPS),
+		)
+
+	def test_leg_16_keeps_its_offload_share(self) -> None:
+		self.assertIn(SYSTEM_PYTHON_11417_SOURCE_LEG, POLL_OFFLOAD_11155_LEGS)
+		steps = [step for step in self.system_python_job()["steps"] if step.get("name") == POLL_OFFLOAD_11155_STEP]
+		self.assertEqual(len(steps), 1)
+		legs = [int(leg) for leg in steps[0]["env"]["CI_POLL_OFFLOAD_LEGS"].split()]
+		self.assertIn(SYSTEM_PYTHON_11417_SOURCE_LEG, legs)
+
+	def test_target_leg_is_free_of_conflicting_moves(self) -> None:
+		job = self.system_python_job()
+		leg = SYSTEM_PYTHON_11417_TARGET_LEG
+		self.assertIn(leg, job["strategy"]["matrix"]["system-python-shard"])
+		selftest_steps = [step for step in job["steps"] if step.get("name") == VALIDATION_SELFTEST_STEP]
+		self.assertEqual(len(selftest_steps), 1)
+		selftest_match = re.fullmatch(r"strategy\.job-index == (\d+)", str(selftest_steps[0].get("if", "")))
+		self.assertIsNotNone(selftest_match, "the validation self-test step must be guarded to one leg")
+		self.assertNotEqual(leg, int(selftest_match.group(1)))
+		self.assertNotIn(leg, POLL_OFFLOAD_11155_LEGS)
+		other_legs = {
+			other_leg
+			for other_leg, _modules in (
+				*MOVED_RELEASE_10703_STEPS.values(),
+				*MOVED_POLL_GROUP_TWO_10587_STEPS.values(),
+				*MOVED_HEAL_10628_STEPS.values(),
+				*MOVED_POLL_GROUP_THREE_10662_STEPS.values(),
+				*MOVED_HOOKS_10776_STEPS.values(),
+				*MOVED_POLL_GROUP_FOUR_10956_STEPS.values(),
+				*MOVED_PROMOTE_10894_STEPS.values(),
+				*MOVED_POLL_GROUP_TWO_11181_STEPS.values(),
+				*MOVED_POLL_GROUP_ZERO_11196_STEPS.values(),
+			)
+		}
+		self.assertNotIn(leg, other_legs)
+		guarded = self.names_guarded_to(leg)
+		self.assertIn(POLL_GROUP_ZERO_10695_PLUMBING_STEP, guarded)
+		self.assertLessEqual(len(guarded), POLL_GROUP_ZERO_10695_MAX_GUARDED_STEPS_PER_LEG, guarded)
+
+	def test_job_keeps_its_timeout_and_matrix(self) -> None:
+		job = self.system_python_job()
+		self.assertEqual(hosted_timeout_minutes(job.get("timeout-minutes")), 30)
+		self.assertEqual(job["strategy"]["matrix"]["system-python-shard"], list(range(32)))
 
 
 
@@ -9429,10 +9531,10 @@ class MovedHooks10776StepsContractTest(unittest.TestCase):
 
 	def test_jobs_keep_their_budgets(self) -> None:
 		jobs = self.jobs()
-		self.assertEqual(jobs[HOOKS_10776_SOURCE_JOB_ID].get("timeout-minutes"), HOOKS_10776_SOURCE_TIMEOUT_MINUTES)
+		self.assertEqual(hosted_timeout_minutes(jobs[HOOKS_10776_SOURCE_JOB_ID].get("timeout-minutes")), HOOKS_10776_SOURCE_TIMEOUT_MINUTES)
 		self.assertNotIn("strategy", jobs[HOOKS_10776_SOURCE_JOB_ID])
 		target = jobs[HOOKS_10776_TARGET_JOB_ID]
-		self.assertEqual(target.get("timeout-minutes"), SYSTEM_PYTHON_JOB_TIMEOUT_MINUTES_10459)
+		self.assertEqual(hosted_timeout_minutes(target.get("timeout-minutes")), SYSTEM_PYTHON_JOB_TIMEOUT_MINUTES_10459)
 		self.assertGreaterEqual(len(target["strategy"]["matrix"]["system-python-shard"]), SYSTEM_PYTHON_10375_MIN_SHARDS)
 
 # Steps moved out of orchestrate-poll group 4, which took 27m06s of its 30
@@ -9619,10 +9721,10 @@ class MovedPollGroupFour10956StepsContractTest(unittest.TestCase):
 
 	def test_jobs_keep_their_budgets_and_matrices(self) -> None:
 		jobs = self.jobs()
-		self.assertEqual(jobs[POLL_JOB_ID].get("timeout-minutes"), POLL_JOB_TIMEOUT_MINUTES)
+		self.assertEqual(hosted_timeout_minutes(jobs[POLL_JOB_ID].get("timeout-minutes")), POLL_JOB_TIMEOUT_MINUTES)
 		self.assertEqual(jobs[POLL_JOB_ID]["strategy"]["matrix"]["poll-group"], [0, 1, 2, 3, 4])
 		target = jobs[POLL_GROUP_FOUR_10956_TARGET_JOB_ID]
-		self.assertEqual(target.get("timeout-minutes"), SYSTEM_PYTHON_JOB_TIMEOUT_MINUTES_10459)
+		self.assertEqual(hosted_timeout_minutes(target.get("timeout-minutes")), SYSTEM_PYTHON_JOB_TIMEOUT_MINUTES_10459)
 		self.assertGreaterEqual(len(target["strategy"]["matrix"]["system-python-shard"]), SYSTEM_PYTHON_10375_MIN_SHARDS)
 
 
@@ -9866,13 +9968,13 @@ class MovedPromote10894StepsContractTest(unittest.TestCase):
 		self.assertIn(PROMOTE_10894_SOURCE_JOB_ID, jobs)
 		self.assertIn(PROMOTE_10894_TARGET_JOB_ID, jobs)
 		source = jobs[PROMOTE_10894_SOURCE_JOB_ID]
-		self.assertEqual(source.get("timeout-minutes"), PROMOTE_10894_SOURCE_TIMEOUT_MINUTES)
+		self.assertEqual(hosted_timeout_minutes(source.get("timeout-minutes")), PROMOTE_10894_SOURCE_TIMEOUT_MINUTES)
 		self.assertNotIn("strategy", source)
 		self.assertNotIn("name", source)
 		names = [step.get("name") for step in source["steps"]]
 		self.assertEqual(names[names.index(PROMOTE_10894_SETUP_STEP) + 1 :], [PROMOTE_10432_REMAINING_STEP])
 		target = jobs[PROMOTE_10894_TARGET_JOB_ID]
-		self.assertEqual(target.get("timeout-minutes"), SYSTEM_PYTHON_JOB_TIMEOUT_MINUTES_10459)
+		self.assertEqual(hosted_timeout_minutes(target.get("timeout-minutes")), SYSTEM_PYTHON_JOB_TIMEOUT_MINUTES_10459)
 		self.assertGreaterEqual(len(target["strategy"]["matrix"]["system-python-shard"]), SYSTEM_PYTHON_10375_MIN_SHARDS)
 
 	def test_promote_11144_timing_comments_name_the_monitor(self) -> None:
@@ -10139,7 +10241,7 @@ class PollSliceOffload11155ContractTest(unittest.TestCase):
 		poll_job = self.jobs[POLL_JOB_ID]
 		self.assertEqual(poll_job["strategy"]["matrix"]["poll-group"], [0, 1, 2, 3, 4])
 		self.assertEqual(poll_job["strategy"]["max-parallel"], 3)
-		self.assertEqual(poll_job["timeout-minutes"], POLL_JOB_TIMEOUT_MINUTES)
+		self.assertEqual(hosted_timeout_minutes(poll_job["timeout-minutes"]), POLL_JOB_TIMEOUT_MINUTES)
 		# POLL_OFFLOAD_11155_POLL_STEP_NAMES stays as the #11155 record; #11181
 		# moved group 2's three pinned steps out of the poll job, and #11196
 		# moved group 0's fast-fail step.
@@ -10155,7 +10257,7 @@ class PollSliceOffload11155ContractTest(unittest.TestCase):
 		self.assertNotIn("offload", poll_run)
 		self.assertIn("/tmp/orchestrate_poll_remaining_tests.txt", poll_run)
 		target = self.jobs[POLL_OFFLOAD_11155_TARGET_JOB_ID]
-		self.assertEqual(target.get("timeout-minutes"), SYSTEM_PYTHON_JOB_TIMEOUT_MINUTES_10459)
+		self.assertEqual(hosted_timeout_minutes(target.get("timeout-minutes")), SYSTEM_PYTHON_JOB_TIMEOUT_MINUTES_10459)
 
 	def test_script_fails_on_an_empty_subset(self) -> None:
 		cases = {
@@ -10350,10 +10452,10 @@ class MovedPollGroupTwo11181StepsContractTest(unittest.TestCase):
 
 	def test_jobs_keep_their_budgets_and_matrices(self) -> None:
 		jobs = self.jobs()
-		self.assertEqual(jobs[POLL_JOB_ID].get("timeout-minutes"), POLL_JOB_TIMEOUT_MINUTES)
+		self.assertEqual(hosted_timeout_minutes(jobs[POLL_JOB_ID].get("timeout-minutes")), POLL_JOB_TIMEOUT_MINUTES)
 		self.assertEqual(jobs[POLL_JOB_ID]["strategy"]["matrix"]["poll-group"], [0, 1, 2, 3, 4])
 		target = jobs[POLL_GROUP_TWO_11181_TARGET_JOB_ID]
-		self.assertEqual(target.get("timeout-minutes"), SYSTEM_PYTHON_JOB_TIMEOUT_MINUTES_10459)
+		self.assertEqual(hosted_timeout_minutes(target.get("timeout-minutes")), SYSTEM_PYTHON_JOB_TIMEOUT_MINUTES_10459)
 		self.assertGreaterEqual(len(target["strategy"]["matrix"]["system-python-shard"]), SYSTEM_PYTHON_10375_MIN_SHARDS)
 
 
@@ -10522,11 +10624,11 @@ class MovedPollGroupZero11196FastFailContractTest(unittest.TestCase):
 
 	def test_jobs_keep_their_budgets_and_matrices(self) -> None:
 		jobs = self.jobs()
-		self.assertEqual(jobs[POLL_JOB_ID].get("timeout-minutes"), POLL_JOB_TIMEOUT_MINUTES)
+		self.assertEqual(hosted_timeout_minutes(jobs[POLL_JOB_ID].get("timeout-minutes")), POLL_JOB_TIMEOUT_MINUTES)
 		self.assertEqual(jobs[POLL_JOB_ID]["strategy"]["matrix"]["poll-group"], [0, 1, 2, 3, 4])
 		self.assertEqual(jobs[POLL_JOB_ID]["strategy"]["max-parallel"], 3)
 		target = jobs[POLL_GROUP_ZERO_11196_TARGET_JOB_ID]
-		self.assertEqual(target.get("timeout-minutes"), SYSTEM_PYTHON_JOB_TIMEOUT_MINUTES_10459)
+		self.assertEqual(hosted_timeout_minutes(target.get("timeout-minutes")), SYSTEM_PYTHON_JOB_TIMEOUT_MINUTES_10459)
 
 
 # Budget-watch issue #11291: orchestrate-poll (1)'s "Orchestrate poll process
