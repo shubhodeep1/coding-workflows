@@ -434,7 +434,10 @@ class ConflictRelease(unittest.TestCase):
 				self.assertNotIn("repos/owner/repo/issues/5/labels/", " ".join(h.calls), (env, winner_record))
 
 	def test_waiter_scan_and_grant_read_each_waiter_once(self) -> None:
-		for env in ({}, {"MERGE_LEASE_MAX_HOLDERS": "2"}):
+		# Issue #11331: merge-on-grant adds its own pre-merge open-guard read
+		# of the granted PR (tests/test_merge_lease_merge_on_grant.py); it is
+		# switched off here so this test keeps checking the readiness cache.
+		for env in ({"ENABLE_AUTO_MERGE": "false"}, {"MERGE_LEASE_MAX_HOLDERS": "2", "ENABLE_AUTO_MERGE": "false"}):
 			st = _held(dict(_pull(4), mergeable=False), [dict(_pull(5), mergeable=False), _pull(6)])
 			h, out = _tick(st, env)
 			self.assertIn("pr=4 base=main mode=tick outcome=released reason=released_conflict", out, env)
