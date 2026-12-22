@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Size each leg so it runs in 25 minutes or less on run 50933949825's timings.\"\n  expected_change_site: scripts/release_gate_validate_scripts_leg.sh (command-to-leg assignment / split rule)\n  confidence=3\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna]\n  EVIDENCE: The split in scripts/release_gate_validate_scripts_leg.sh is a plain `NR % total == index` modulo over the command list, which decision AD-1 accepted, no hunk adds per-command timings, so the \"about 19 min\" and \"25 min or less\" figures in the workflow comment above `timeout-minutes: 45` are estimates, tests/test_release_validate_scripts_legs.py checks that commands are partitioned but does not check that each leg stays within 25 minutes, all three reviewers rated it SEVERITY: NIT and said the 45-minute limit leaves headroom (z-ai_glm-5_3-flash instead treats this requirement as met under AD-1)\n- requirement: The issue's `files_touched` also lists `tests/test_release_static_preflight_contract.py`, `tests/test_release_notify_superseded.py` and `tests/test_test_and_mark_stable_step_scripts_contract.py`.\n  expected_change_site: tests/test_release_static_preflight_contract.py, tests/test_release_notify_superseded.py, tests/test_test_and_mark_stable_step_scripts_contract.py (only if they pin the old leg names or the old matrix)\n  confidence=2\n  flagged_by: [anthropic_claude-sonnet-5_5]\n  EVIDENCE: The PR does not touch these files, pass-1 reviewers searched the repository and found no use of the old two-leg layout in them, `files_touched` is a scope allowance and not a required edit, the pre-push gate shows the step-scripts contract test as timed out (unverified) and not as failing because of this change, rated SEVERITY: NIT (z-ai_glm-5_3-flash grep-verified that none of them refers to the old leg names)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- TASK_GAP\n  Requirement: \"Size each leg so it runs in 25 minutes or less on run 50933949825's timings.\"\n  Expected change site: the split in `scripts/release_gate_validate_scripts_leg.sh`, or per-command timing evidence in the workflow comment above `timeout-minutes: 45`.\n  Evidence of absence: The split is a plain `NR % total == index` modulo over the command list, which decision AD-1 accepted. No hunk adds per-command timings, so the \"25 min or less\" figure in the workflow comment is an estimate. The 45-minute limit still gives headroom. This is a sizing-evidence gap, not a correctness defect. An earlier editor run deferred it because no per-command timings are available.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 2\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- TASK_GAP\n  Requirement: The issue's `files_touched` also lists `tests/test_release_static_preflight_contract.py`, `tests/test_release_notify_superseded.py` and `tests/test_test_and_mark_stable_step_scripts_contract.py`.\n  Expected change site: those three test files, only if they pin the old leg names or the old matrix.\n  Evidence of absence: The PR does not touch them. A repository search by pass-1 reviewers found no use of the old two-leg layout in them. `files_touched` is a scope allowance, not a required edit. The pre-push gate shows the step-scripts contract test as timed out (unverified), not as failing because of this change.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 2\n- TASK_GAP\n  Requirement: \"Size each leg so it runs in 25 minutes or less on run 50933949825's timings.\"\n  Expected change site: the split rule in `scripts/release_gate_validate_scripts_leg.sh`, or a documented per-command timing.\n  Evidence of absence: The split is a plain `NR % total == index` modulo, which decision AD-1 chose. The diff has no per-command timings, so the \"about 19 min\" and \"25 min or less\" figures in the workflow comment are estimates. The 45-minute limit leaves headroom, and the issue itself sets the modulo rule, so this is not a blocker.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 2\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \"Size each leg so it runs in 25 minutes or less on run 50933949825's timings.\"\n  Expected change site: `scripts/release_gate_validate_scripts_leg.sh`, in the command-to-leg assignment, with supporting verification in `tests/test_release_validate_scripts_legs.py`.\n  Evidence of absence: The script assigns commands by ordinal using `NR % total == index`. The test checks that this partitions commands, but neither uses per-command runtime data or checks that each leg stays within 25 minutes, so the split and its tests do not establish the workflow's runtime estimate.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 3\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "b1054e12e7c6be0a6800c0b2541d524f13bf8b85f0869c6870678445ae928321",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11703,
+    "run_id": "51021771280",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51021771280",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261222101156_17ea885c14",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11703,
+    "run_id": "51021771280"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-22T10:11:56Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
