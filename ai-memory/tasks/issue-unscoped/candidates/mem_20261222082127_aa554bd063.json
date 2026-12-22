@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_runner_image_pin_contract.py:337-346 | severity=low | confidence=3\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: Line 341 (`droplet = 120 if job_id == \"tests-system-python\" else 3 * hosted`) hard-codes 120 instead of deriving it as 4 x hosted. The test name and docstring still describe a uniform \"three times\" rule.\n  WHY: The test and the documented \"four times\" rule can drift apart if the hosted limit changes, and nothing catches it. Reviewers rated it NIT, with confidence 2 to 3.\n- agents.d/ci-droplet-time-limits.md:2 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The notation \"`tests-system-python` uses 4 x (120)\" is ambiguous and can be read as 480.\n  WHY: This line is the edit recipe for the timeout expression, so a later editor could misread the arithmetic. README.md words it correctly as \"four times (120 minutes)\". Reviewers rated it NIT.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/test_runner_image_pin_contract.py:341 | severity=low | confidence=3\n  PROBLEM: `droplet = 120 if job_id == \"tests-system-python\" else 3 * hosted` pins a fixed 120 rather than the documented 4x rule. The docstring at lines 327-331 still says \"three times\" for every routed job.\n  WHY: Nothing fails at runtime. The test and the docs can drift apart. Suggested fix: `droplet = (4 if job_id == \"tests-system-python\" else 3) * hosted`, plus a docstring line naming the exception. Source severity: NIT.\n- agents.d/ci-droplet-time-limits.md:2 | severity=low | confidence=3\n  PROBLEM: \"4 x (120)\" can be read as 480. The same sentence opens with the template `<3 x hosted>`, which makes the misreading easier.\n  WHY: Nothing fails at runtime. The ambiguity could mislead a later edit. Suggested fix: \"uses 4 x hosted (120)\". Source severity: NIT.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tests/test_runner_image_pin_contract.py:341 | severity=low | confidence=2\n  PROBLEM: The test name and docstring still say \"three times\", and 120 is hard-coded rather than derived as 4 x hosted.\n  WHY: The check works today, but it would not follow the \"4 x hosted\" rule if the hosted limit changed. Source severity: NIT.\n- agents.d/ci-droplet-time-limits.md:2 | severity=low | confidence=4\n  PROBLEM: The notation \"4 x (120)\" is ambiguous, because 120 is 4 x the hosted 30.\n  WHY: A later editor following the \"change both numbers\" guidance could misread the arithmetic. Source severity: NIT.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_runner_image_pin_contract.py:337-346 | severity=low | confidence=3\n  PROBLEM: The test hard-codes 120 for tests-system-python (line 341), while its name still says \"three times the hosted time limit\" for every routed job.\n  WHY: Nothing fails at runtime. If the hosted limit changes, the documented \"four times\" rule in README.md:6090 and the agents.d fragment silently stops holding, and the test pins a literal instead of the rule. Source severity: NIT.\n- agents.d/ci-droplet-time-limits.md:2 | severity=low | confidence=4\n  PROBLEM: \"4 x (120)\" is arithmetically wrong as written, because 120 is 4 x the hosted 30. README.md:6090-6091 and ci.yml:97 state the rule correctly.\n  WHY: This is documentation only. An editor following the \"change both numbers\" guidance could derive the wrong value pair (480). Source severity: NIT.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "398747f7ed8f5287ca7c0ceedbaf44dd6d78b27bf6bd1401ca2e09d9bc325173",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11712,
+    "run_id": "51003500103",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51003500103",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261222082127_aa554bd063",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11712,
+    "run_id": "51003500103"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-22T08:21:27Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
