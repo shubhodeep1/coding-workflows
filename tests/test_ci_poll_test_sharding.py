@@ -7954,7 +7954,7 @@ class MovedPromote10432StepsContractTest(unittest.TestCase):
 
 	def test_both_jobs_keep_their_budgets(self) -> None:
 		jobs = self.jobs()
-		self.assertEqual(hosted_timeout_minutes(jobs[PROMOTE_10432_SOURCE_JOB_ID].get("timeout-minutes")), 20)
+		self.assertEqual(hosted_timeout_minutes(jobs[PROMOTE_10432_SOURCE_JOB_ID].get("timeout-minutes")), PROMOTE_10894_SOURCE_TIMEOUT_MINUTES)
 		# #10459 raised tests-system-python from 20 to 30 minutes.
 		self.assertEqual(hosted_timeout_minutes(jobs[PROMOTE_10432_TARGET_JOB_ID].get("timeout-minutes")), SYSTEM_PYTHON_JOB_TIMEOUT_MINUTES_10459)
 
@@ -9758,7 +9758,8 @@ PROMOTE_10894_SOURCE_JOB_ID = "tests-promote-stall-and-review"
 PROMOTE_10894_TARGET_JOB_ID = SYSTEM_PYTHON_JOB_ID_10587
 PROMOTE_10894_SETUP_STEP = "Install Python CI dependencies"
 PROMOTE_10894_SHARD_STEP = "System-Python test shard"
-PROMOTE_10894_SOURCE_TIMEOUT_MINUTES = 20
+# Raised from 20: hosted runs were cancelled inside part 3 after #11716.
+PROMOTE_10894_SOURCE_TIMEOUT_MINUTES = 30
 # Legs 25 and 15 each carried two guarded steps before; this adds one each.
 # Since #11121, leg 28 carries one other guarded step and leg 5 two.
 # Leg 14 runs only the validation self-test step since #10884 (since #11156
