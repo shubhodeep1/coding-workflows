@@ -35,7 +35,7 @@ jobs:
     # Only the source repository, and only from main: a dispatch from another
     # branch would otherwise run unreviewed code with GH_PAT.
     if: github.repository == 'shubhodeep1/coding-workflows' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-26.04
+    runs-on: ${{ (vars.CW_DO_OVERFLOW == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-26.04' }}
     timeout-minutes: 10
     steps:
       - name: Checkout main

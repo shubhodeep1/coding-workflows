@@ -29,12 +29,15 @@ from __future__ import annotations
 import ast
 import json
 import re
+import sys
 from pathlib import Path
 
 import yaml
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+# CI runs this file as a plain script, so `from scripts import ...` needs the repo root.
+sys.path.insert(0, str(REPO_ROOT))
 WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
 TEMPLATES_DIR = REPO_ROOT / "workflow-templates"
 CI_WORKFLOW = WORKFLOWS_DIR / "ci.yml"
@@ -108,11 +111,39 @@ SIZED_RUNS_ON = {
 	("orchestrate_poll.yml", "poll"): ("PIPELINE_RUNS_ON_POLL", "do-runner-4gb"),
 	("review_autofix.yml", "codex-agent"): ("PIPELINE_RUNS_ON_REVIEW_AGENT", "do-runner-16gb"),
 }
+# coding-workflows' own runs ask for a per-run do-runner-ci label while the
+# runner scaler's CW_DO_OVERFLOW variable says GitHub-hosted runners are backed
+# up (attempt 1, never a fork's PR); in any other repository the branch is
+# false. Inserted before every routed or pinned job's fallback, except in the
+# repair path, the runner checks and the workflows final CI, CI quick and the
+# review agent route on their own.
+# Trust boundary: unlike ci.yml's routed jobs (untrusted PR test code, hence
+# test_ci_droplet_routed_jobs_hold_no_secret_or_write_scope), these jobs run
+# this repository's own attempt-1, non-fork code on a single-use droplet bound
+# to their run id, so they keep their secrets and write scopes there, as the
+# consumer PIPELINE_RUNS_ON=do-runner jobs already do. Accepted exception:
+# pr-checks.yml `pr-body-lint` and integration-pr-readiness.yml `readiness` run a
+# same-repository PR's own checkout with `statuses: write` and no secret; a
+# `pull_request` run already uses the PR's workflow copy, so the droplet adds
+# no capability. The CW_DO_OVERFLOW entry under 'Workflow architecture' in the
+# agents doc records the decision.
+CW_OVERFLOW_BRANCH = "(vars.CW_DO_OVERFLOW == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && format('do-runner-ci-{0}', github.run_id))"
+CW_OVERFLOW_EXCLUDED_FILES = frozenset({"review_autofix.yml"})
+# Repair-path and runner-check jobs inside routed workflows that keep their
+# previous runner; a copy of OVERFLOW_EXCLUDED_JOBS in
+# tests/test_cw_do_overflow_contract.py, which holds the two equal.
+CW_OVERFLOW_EXCLUDED_JOBS = frozenset({("clarify.yml", "heal-report"), ("plan.yml", "heal-report"), ("implement.yml", "heal-report"), ("validate.yml", "heal-report"), ("nightly-validation-selftest.yml", "harness-sandbox-check")})
+
+
+def _overflow_runs_on(fallback: str) -> str:
+	return "${{ " + CW_OVERFLOW_BRANCH + " || '" + fallback + "' }}"
+
+
 ROUTED_RUNS_ON_RE = re.compile(
 	r"^(?:\s*runs-on: )?\$\{\{ vars\." + PIPELINE_RUNS_ON_VARIABLE
 	+ r" == 'do-runner' && (?:'do-runner'|"
 	+ "|".join(re.escape(f"(vars.{variable} == '{label}' && '{label}' || 'do-runner')") for variable, label in SIZED_RUNS_ON.values())
-	+ r") \|\| '(?:"
+	+ r")(?: \|\| " + re.escape(CW_OVERFLOW_BRANCH) + r")? \|\| '(?:"
 	+ "|".join(re.escape(label) for label in ROUTED_RUNS_ON_FALLBACKS)
 	+ r")' \}\}$"
 )
@@ -159,9 +190,10 @@ def _is_routed_runs_on(text: str) -> bool:
 	return bool(ROUTED_RUNS_ON_RE.match(text))
 
 
-def _routed_runs_on_expression(fallback: str, sized: tuple[str, str] | None = None) -> str:
+def _routed_runs_on_expression(fallback: str, sized: tuple[str, str] | None = None, overflow: bool = True) -> str:
 	target = "'do-runner'" if sized is None else f"(vars.{sized[0]} == '{sized[1]}' && '{sized[1]}' || 'do-runner')"
-	return "${{ vars." + PIPELINE_RUNS_ON_VARIABLE + " == 'do-runner' && " + target + " || '" + fallback + "' }}"
+	branch = " || " + CW_OVERFLOW_BRANCH if overflow else ""
+	return "${{ vars." + PIPELINE_RUNS_ON_VARIABLE + " == 'do-runner' && " + target + branch + " || '" + fallback + "' }}"
 
 
 def _workflow_files() -> list[Path]:
@@ -289,6 +321,29 @@ def test_ci_runs_on_defaults_to_the_pin() -> None:
 	)
 	for job_id in CI_HOSTED_ONLY_JOBS:
 		assert jobs[job_id].get("runs-on") == CI_RUNS_ON_EXPRESSION, f"{job_id} must stay GitHub-hosted"
+
+
+def test_ci_droplet_routed_jobs_get_three_times_the_hosted_time_limit() -> None:
+	"""Droplet CPUs are slower, so the hosted limits cancelled every heavy job there.
+
+	The condition must match `runs-on`: a hosted run keeps its own limit. Both
+	scripts that read ci.yml's limits must parse the expression.
+	`tests-system-python` gets four times its hosted limit instead of three.
+	"""
+	from scripts import ci_budget_watch, ci_cancelled_rerun
+
+	text = CI_WORKFLOW.read_text(encoding="utf-8")
+	jobs = _load(CI_WORKFLOW)["jobs"]
+	routed = CI_ROUTED_RUNS_ON_EXPRESSION.split("inputs.runner_image || (", 1)[1].split(" && format(", 1)[0]
+	for job_id in CI_ROUTED_JOBS:
+		hosted = ci_budget_watch.hosted_timeout_minutes(jobs[job_id]["timeout-minutes"])
+		assert hosted in (15, 20, 30), job_id
+		# One tests-system-python leg took 86 minutes on a droplet (run 50984268828).
+		droplet = (4 if job_id == "tests-system-python" else 3) * hosted
+		assert jobs[job_id]["timeout-minutes"] == f"${{{{ (!inputs.runner_image && {routed} && {droplet}) || {hosted} }}}}", job_id
+		assert ci_cancelled_rerun.job_timeout_minutes(text, job_id) == droplet, job_id
+	for job_id in CI_HOSTED_ONLY_JOBS:
+		assert isinstance(jobs[job_id]["timeout-minutes"], int), job_id
 
 
 def test_ci_droplet_routed_jobs_hold_no_secret_or_write_scope() -> None:
@@ -467,7 +522,7 @@ def test_explicit_24_04_pins_untouched() -> None:
 		if name in routed_24_04_files:
 			assert routed_24_04 in text, f"{_rel(path)} lost its routed ubuntu-24.04 fallback"
 		else:
-			assert "runs-on: ubuntu-24.04" in text, f"{_rel(path)} lost its ubuntu-24.04 pin"
+			assert "runs-on: ubuntu-24.04" in text or "runs-on: " + _overflow_runs_on("ubuntu-24.04") in text, f"{_rel(path)} lost its ubuntu-24.04 pin"
 			assert PIPELINE_RUNS_ON_VARIABLE not in text, f"{_rel(path)} is not registered as routed"
 
 
@@ -479,7 +534,7 @@ def test_routed_jobs_keep_the_pipeline_runs_on_line() -> None:
 		assert path.is_file(), f"{_rel(path)} is missing"
 		job = _jobs(_load(path)).get(job_id)
 		assert isinstance(job, dict), f"{_rel(path)} lost job {job_id}"
-		expected = _routed_runs_on_expression(fallback, SIZED_RUNS_ON.get((name, job_id)))
+		expected = _routed_runs_on_expression(fallback, SIZED_RUNS_ON.get((name, job_id)), name not in CW_OVERFLOW_EXCLUDED_FILES and (name, job_id) not in CW_OVERFLOW_EXCLUDED_JOBS)
 		if job.get("runs-on") != expected or not _is_routed_runs_on(expected):
 			wrong.append(f"{_rel(path)} job={job_id} runs-on={job.get('runs-on')!r}")
 	assert not wrong, f"routed jobs must keep main's PIPELINE_RUNS_ON runs-on line: {wrong}"
@@ -493,9 +548,10 @@ def test_routed_jobs_keep_the_pipeline_runs_on_line() -> None:
 	]
 	assert not unregistered, f"register these routed jobs in ROUTED_RUNS_ON_JOBS: {unregistered}"
 	# Template jobs keep their ubuntu-26.04 pin, except the hourly ai-review.yml
-	# sweeps, whose pin is the fallback of the PIPELINE_RUNS_ON switch.
+	# sweeps, whose pin is the fallback of the PIPELINE_RUNS_ON switch and
+	# which share the poller's PIPELINE_RUNS_ON_POLL 4 GB opt-in.
 	allowed = {("ai-review.yml", "security-hold-sweep"), ("ai-review.yml", "provider-outage-resume")}
-	pinned_expression = _routed_runs_on_expression(PINNED_RUNNER_LABEL)
+	pinned_expression = _routed_runs_on_expression(PINNED_RUNNER_LABEL, SIZED_RUNS_ON[("orchestrate_poll.yml", "poll")], overflow=False)
 	templated = [
 		f"{_rel(path)} job={job_id} runs-on={job.get('runs-on')!r}" for path in sorted(TEMPLATES_DIR.glob("*.y*ml"))
 		for job_id, job in _jobs(_load(path)).items()
