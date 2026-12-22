@@ -39,6 +39,9 @@ UNROUTED_REUSABLE = {"ci.yml", "workflow_failure_heal.yml", "check_failure_triag
 # previous pin as the fallback: the hourly review sweeps, which queued behind
 # GitHub-hosted capacity while the warm droplet pool starts a job at once.
 ROUTED_TEMPLATE_JOBS = {("ai-review.yml", "security-hold-sweep"): "ubuntu-26.04", ("ai-review.yml", "provider-outage-resume"): "ubuntu-26.04"}
+# The caller's second variable and size label for those jobs, as in SIZED_JOBS:
+# each sweep runs for seconds, so it shares the poller's 4 GB opt-in.
+SIZED_TEMPLATE_JOBS = {job: ("PIPELINE_RUNS_ON_POLL", "do-runner-4gb") for job in ROUTED_TEMPLATE_JOBS}
 # A job's previous runner, kept as the fallback; every other routed job used ubuntu-latest.
 FALLBACK_RUNNER = {("security-audit.yml", "security-audit"): "ubuntu-24.04"}
 # Jobs that a second caller variable can move to a size label of the runner
@@ -140,10 +143,12 @@ def test_routed_template_jobs_read_the_caller_variable_and_no_other_template_job
 		# Every registered job exists, and the file reads the variable only in their runs-on.
 		assert all(job_id in jobs for job_id in routed), (name, routed, sorted(jobs))
 		text = (TEMPLATES_DIR / name).read_text(encoding="utf-8")
-		assert text.count(f"vars.{VARIABLE}") == len(routed), (name, text.count(f"vars.{VARIABLE}"))
+		assert text.count(f"vars.{VARIABLE} ") == len(routed), (name, text.count(f"vars.{VARIABLE} "))
+		sized = [SIZED_TEMPLATE_JOBS[(name, job_id)] for job_id in routed if (name, job_id) in SIZED_TEMPLATE_JOBS]
+		assert text.count(f"vars.{VARIABLE}_") == len(sized), (name, text.count(f"vars.{VARIABLE}_"))
 		for job_id, job in jobs.items():
 			runs_on = job.get("runs-on")
 			if (name, job_id) in ROUTED_TEMPLATE_JOBS:
-				assert runs_on == _expression(ROUTED_TEMPLATE_JOBS[(name, job_id)]), (name, job_id, runs_on)
+				assert runs_on == _expression(ROUTED_TEMPLATE_JOBS[(name, job_id)], SIZED_TEMPLATE_JOBS.get((name, job_id))), (name, job_id, runs_on)
 			else:
 				assert VARIABLE not in str(runs_on), (name, job_id, runs_on)
