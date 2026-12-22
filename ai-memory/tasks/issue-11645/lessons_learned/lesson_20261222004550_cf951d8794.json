@@ -1,0 +1,17 @@
+{
+  "discovered_at": "2026-12-22T00:45:50Z",
+  "issue_number": 11645,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 001 as out-of-scope; anchor=scripts/ci_main_delta.sh:968-969; cited_path=scripts/ci_main_delta.sh; files_touched=changelog.d/11645-gate-image-jinja2.md, scripts/codex_isolated_exec.sh, scripts/review_sandbox/Dockerfile, tests/test_prepush_affected_tests.py.",
+  "phase": "review_autofix",
+  "pr_number": 11653,
+  "record_id": "lesson_20261222004550_cf951d8794",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "scripts/ci_main_delta.sh",
+    "changelog.d/11645-gate-image-jinja2.md",
+    "scripts/codex_isolated_exec.sh",
+    "scripts/review_sandbox/Dockerfile",
+    "tests/test_prepush_affected_tests.py"
+  ]
+}
