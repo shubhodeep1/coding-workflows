@@ -948,9 +948,13 @@ def test_a_failed_trial_re_arms_the_pause_with_a_new_alert() -> None:
 
 def test_a_ci_boot_failure_does_not_reroute_a_run_already_running_on_droplets() -> None:
 	h = _ci_harness()
-	h.scaler.ci_runs[CI_RUN] = {"first_seen": 0.0, "boot_seconds": [60.0]}
+	h.scaler.ci_runs[CI_RUN] = {"first_seen": 0.0, "boot_seconds": [60.0], "reserve_used": 1}
 	_ci_failed_boot(h, CI_RUN, "dead0001")
 	assert not h.outcomes("ci_rerouted")
+	# The failed droplet ran no job: its reservation slot is given back, never below 0.
+	assert h.scaler.ci_runs[CI_RUN]["reserve_used"] == 0
+	_ci_failed_boot(h, CI_RUN, "dead0002")
+	assert h.scaler.ci_runs[CI_RUN]["reserve_used"] == 0
 
 
 def test_ci_overflow_keeps_the_last_reading_when_a_scan_read_fails() -> None:
