@@ -93,8 +93,9 @@ def _run(run_id=RUN_ID, *, sha=SHA, repo=REPO, title="Test & Mark Stable Release
 	}
 
 
-# validate-scripts is a matrix job; the jobs API reports one job per leg.
-MATRIX_LEGS = {"validate-scripts": ("orchestrate-poll", "unit-tests")}
+# validate-scripts is a matrix job; the jobs API reports one job per leg
+# (5 orchestrate-poll + 6 unit-tests legs since #11674).
+MATRIX_LEGS = {"validate-scripts": tuple(f"orchestrate-poll, {i}" for i in range(5)) + tuple(f"unit-tests, {i}" for i in range(6))}
 
 
 def _jobs(overrides=None, drop=()):
@@ -310,7 +311,7 @@ def test_invalid_age_limit_falls_back_to_72(harness):
 		_jobs(drop=("e2e-alt-model-test",)),
 		_jobs({"e2e-alt-model-test": "skipped"}),
 		_jobs({"workflow-log-analysis-test": "failure"}),
-		_jobs({"validate-scripts (unit-tests)": "failure"}),
+		_jobs({"validate-scripts (unit-tests, 3)": "failure"}),
 		_jobs(drop=("validate-scripts",)),
 	],
 	ids=["failure", "missing", "skipped", "continue_on_error_failure", "matrix_leg_failure", "matrix_missing"],
