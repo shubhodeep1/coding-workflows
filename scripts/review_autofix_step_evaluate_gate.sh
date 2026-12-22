@@ -1577,6 +1577,83 @@ if [ "${SHOULD_RUN}" = "true" ] && [[ "${PR_NUMBER}" =~ ^[0-9]+$ ]]; then
     bash .codex-head-gate-src/scripts/review_head_gate.sh freshness-sync "${REPOSITORY}" "${PR_NUMBER}" \
       "${pr_head_sha_gate}" "${pr_base_ref_gate:-${pr_base_ref:-}}" "${gate_marker_author_login}" "${gate_marker_comments_file}"
   }
+  # Forward-merge fast path (#11599, docs/plans/shorten-promote-cycle-plan.md
+  # P4, Q6 A): a pipeline-authored auto/forward-merge-stable-* PR whose head is
+  # Git's clean automatic merge of the base with `stable` carries only code
+  # already reviewed there, so it skips the reviewers and goes to
+  # deterministic-skip-merge (merge commit, CI wait). Every check lives in
+  # scripts/review_head_gate.sh forward-merge-clean; any other PR returns
+  # here with no log line, API call or git work. Same suppressors as
+  # gate_freshness_sync_fast_path; the security-pass flag is set only after
+  # the helper says eligible, so a failed candidate leaks no state.
+  # gate_forward_merge_rejected records a forward-merge head the fast path
+  # evaluated with the switch on and did not find eligible: the docs-only /
+  # small-diff skip below is suppressed for it, so an extra change, a
+  # hand-resolved tree or a non-pipeline author gets the full review (plan
+  # P4 Done criterion). With the switch off it stays false (today's path).
+  gate_forward_merge_rejected="false"
+  gate_forward_merge_fast_path()
+  {
+    local fm_switch="" fm_security_pass_required="false"
+    [[ "${pr_head_ref}" =~ ^auto/forward-merge-stable- ]] || return 1
+    # Default inside the script (§8): a PR-head copy works under main's YAML.
+    # Only true (any case) or empty turns it on; this switch guards a review
+    # bypass, so false and any other value turn it off (fail closed).
+    fm_switch="$(printf '%s' "${REVIEW_FORWARD_MERGE_FAST_PATH_ENABLED:-true}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+    case "${fm_switch}" in
+      ""|true) ;;
+      false)
+        echo "REVIEW_FORWARD_MERGE_FAST_PATH outcome=disabled pr=${PR_NUMBER} head=${pr_head_sha_gate:-?}"
+        return 1
+        ;;
+      *)
+        echo "::warning::REVIEW_FORWARD_MERGE_FAST_PATH_ENABLED has an unknown value; the forward-merge fast path stays off."
+        echo "REVIEW_FORWARD_MERGE_FAST_PATH outcome=disabled pr=${PR_NUMBER} head=${pr_head_sha_gate:-?}"
+        return 1
+        ;;
+    esac
+    gate_forward_merge_rejected="true"
+    if [ "${HEAD_GATE_HELPER_VERIFIED:-false}" != "true" ]; then
+      echo "REVIEW_FORWARD_MERGE_FAST_PATH outcome=helper_unavailable pr=${PR_NUMBER} head=${pr_head_sha_gate:-?}"
+      return 1
+    fi
+    if ! [[ "${pr_head_sha_gate}" =~ ^[0-9a-f]{40}$ ]]; then
+      echo "REVIEW_FORWARD_MERGE_FAST_PATH outcome=head_unavailable pr=${PR_NUMBER} head=?"
+      return 1
+    fi
+    if [ "${pr_mergeable}" = "false" ] || [ "${pr_mergeable_state}" = "dirty" ]; then
+      echo "AUTOFIX_GATE_DET_SKIP_SUPPRESSED reason=merge_conflict pr=${PR_NUMBER} mergeable=${pr_mergeable:-unknown} mergeable_state=${pr_mergeable_state:-unknown} candidate=forward_merge_clean"
+      return 1
+    fi
+    if [ "${SINGLE_ISSUE_SECURITY_PASS_ENABLED:-false}" != "false" ] \
+      && [ -n "${DEFAULT_BRANCH:-}" ] && [ "${pr_base_ref}" = "${DEFAULT_BRANCH}" ] \
+      && [ "${pr_head_repo}" = "${REPOSITORY}" ] \
+      && ! [[ "${pr_head_ref}" =~ ${ORCH_INTEGRATION_BRANCH_PATTERN:-^orchestrator/project-} ]] \
+      && [[ ",${pr_labels}," != *,e2e-smoke-test,* ]]; then
+      if [ "${AUTOFIX_SKIP_RUNS_SECURITY_PASS:-false}" != "true" ]; then
+        echo "AUTOFIX_GATE_DET_SKIP_SUPPRESSED reason=single_issue_security_pass pr=${PR_NUMBER} candidate=forward_merge_clean"
+        return 1
+      fi
+      if [[ ",${pr_labels}," == *,ai:security-pass-failed,* ]]; then
+        echo "AUTOFIX_GATE_DET_SKIP_SUPPRESSED reason=security_pass_failed pr=${PR_NUMBER} candidate=forward_merge_clean"
+        return 1
+      fi
+      fm_security_pass_required="true"
+    fi
+    gate_fetch_marker_comments
+    if [ "${gate_marker_fetch_state}" != "ok" ]; then
+      echo "REVIEW_FORWARD_MERGE_FAST_PATH outcome=comments_unavailable pr=${PR_NUMBER} head=${pr_head_sha_gate} state=${gate_marker_fetch_state}"
+      return 1
+    fi
+    bash .codex-head-gate-src/scripts/review_head_gate.sh forward-merge-clean "${REPOSITORY}" "${PR_NUMBER}" \
+      "${pr_head_sha_gate}" "${pr_head_ref}" "${pr_head_repo}" "${pr_base_ref_gate:-${pr_base_ref:-}}" "${DEFAULT_BRANCH:-}" \
+      "${pr_author_login}" "${gate_marker_author_login}" "${gate_marker_comments_file}" || return 1
+    gate_forward_merge_rejected="false"
+    if [ "${fm_security_pass_required}" = "true" ]; then
+      DET_SKIP_SECURITY_PASS_REQUIRED="true"
+    fi
+    return 0
+  }
   # Merge-lease Phase 4 (inline update-and-merge): the job that updated the
   # branch names its run in the freshness marker (inline_run=<id>) and merges
   # the update head itself. While that run is live, this push-triggered run
@@ -1647,6 +1724,14 @@ if [ "${SHOULD_RUN}" = "true" ] && [[ "${PR_NUMBER}" =~ ^[0-9]+$ ]]; then
       SKIP_REASON="deterministic_skip_freshness_sync"
       echo "AUTOFIX_GATE_DET_SKIP_EVAL pr=${PR_NUMBER} skip=true reason=freshness_sync head=${pr_head_sha_gate}"
     fi
+  elif gate_forward_merge_fast_path; then
+    # #11599: deterministic-skip-merge routes auto/forward-merge-stable-*
+    # heads to a merge commit (never squash) after the required-checks wait.
+    DETERMINISTIC_SKIP="true"
+    DET_SKIP_REASON="forward_merge_clean"
+    SHOULD_RUN="false"
+    SKIP_REASON="deterministic_skip_forward_merge_clean"
+    echo "AUTOFIX_GATE_DET_SKIP_EVAL pr=${PR_NUMBER} skip=true reason=forward_merge_clean head=${pr_head_sha_gate}"
   else
     # Size check uses the .additions/.deletions totals already
     # returned by the PR-state fetch above (no extra API call).
@@ -2144,8 +2229,18 @@ PY
       echo "AUTOFIX_GATE_DET_SKIP_SUPPRESSED reason=final_ci_failed pr=${PR_NUMBER} candidate=${candidate_skip_reason}"
     fi
 
+    # #11599: a forward-merge head the fast path rejected with its switch on
+    # (extra change, hand-resolved tree, wrong author, failed read) keeps the
+    # full review instead of the docs-only / small-diff skip.
+    FORWARD_MERGE_SKIP_SUPPRESSED="false"
+    if [ "${candidate_skip}" = "true" ] && [ "${gate_forward_merge_rejected:-false}" = "true" ]; then
+      FORWARD_MERGE_SKIP_SUPPRESSED="true"
+      echo "AUTOFIX_GATE_DET_SKIP_SUPPRESSED reason=forward_merge_not_clean pr=${PR_NUMBER} candidate=${candidate_skip_reason}"
+    fi
+
     if [ "${candidate_skip}" = "true" ] && [ "${MATERIALITY_SKIP_SUPPRESSED}" != "true" ] \
       && [ "${CONFLICT_SKIP_SUPPRESSED}" != "true" ] \
+      && [ "${FORWARD_MERGE_SKIP_SUPPRESSED}" != "true" ] \
       && [ "${SECURITY_PASS_SKIP_SUPPRESSED}" != "true" ] \
       && [ "${FRESHNESS_CI_FAILED_SKIP_SUPPRESSED}" != "true" ] \
       && [ "${FILES_SKIP_SUPPRESSED}" != "true" ] \

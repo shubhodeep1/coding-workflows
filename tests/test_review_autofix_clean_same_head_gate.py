@@ -1244,10 +1244,11 @@ def test_deterministic_skip_merge_job_accepts_final_ci_now_green() -> None:
 	job_if = re.search(r"^    if: (.+)$", job, re.M)
 	assert job_if and job_if.group(1).strip() == "${{ needs.gate.outputs.deterministic_skip == 'true' && needs.gate.outputs.activation_log_fast_path != 'true' }}"  # #10489
 	# No DET_SKIP_REASON allowlist: the only reason-specific branch is the
-	# freshness_sync failed-CI redispatch, so final_ci_now_green takes the
-	# generic freshness / lease / required-checks / merge path.
+	# failed-CI redispatch for freshness_sync and forward_merge_clean heads
+	# (#11599), so final_ci_now_green takes the generic freshness / lease /
+	# required-checks / merge path.
 	comparisons = re.findall(r'"\$\{DET_SKIP_REASON[^}]*\}"\s*!?=\s*"([^"]*)"', job)
-	assert comparisons == ["freshness_sync"]
+	assert comparisons == ["freshness_sync", "forward_merge_clean"]
 	assert not re.search(r"case\s+\"?\$\{?DET_SKIP_REASON", job)
 	gate_job = _job_block(text, "gate")
 	assert "FINAL_CI_NOW_GREEN_MERGE_ENABLED: ${{ vars.FINAL_CI_NOW_GREEN_MERGE_ENABLED || 'true' }}" in gate_job

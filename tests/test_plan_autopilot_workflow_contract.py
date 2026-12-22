@@ -18,6 +18,8 @@ CLARIFY_FILES = (
 	REPO_ROOT / "workflow-templates" / "ai-clarify.yml",
 )
 LABELS = ("ai:plan-autopilot", "ai:plan-decision")
+# coding-workflows' own overflow branch (CW_DO_OVERFLOW); tests/test_cw_do_overflow_contract.py pins it byte-for-byte on every job.
+CW_OVERFLOW_BRANCH = "(vars.CW_DO_OVERFLOW == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && format('do-runner-ci-{0}', github.run_id))"
 
 
 def _text() -> str:
@@ -83,7 +85,7 @@ def test_job_shape() -> None:
 	assert "timeout-minutes: 90" in job
 	assert "group: plan-autopilot-${{ github.repository }}" in job
 	assert "cancel-in-progress: false" in job
-	assert "runs-on: ${{ vars.PIPELINE_RUNS_ON == 'do-runner' && 'do-runner' || 'ubuntu-latest' }}" in job
+	assert "runs-on: ${{ vars.PIPELINE_RUNS_ON == 'do-runner' && 'do-runner' || " + CW_OVERFLOW_BRANCH + " || 'ubuntu-latest' }}" in job
 	text = _text()
 	comment = text[:text.index("\n  plan_autopilot:\n")][-1500:]
 	assert "§26" in comment and "Jobs per poll tick" in comment

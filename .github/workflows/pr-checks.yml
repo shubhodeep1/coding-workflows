@@ -174,7 +174,7 @@ jobs:
   # add a job-level `name:` (it would change the check-run name) or a
   # job-level `if:` (a skipped job reports `skipped`, which reads as passed).
   pr-body-lint:
-    runs-on: ubuntu-26.04
+    runs-on: ${{ (vars.CW_DO_OVERFLOW == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-26.04' }}
     # Three former 5-minute jobs whose real work is under a minute each.
     timeout-minutes: 10
     # No `concurrency:` group, like the two workflows this job replaces
