@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":11419,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/11419\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/11673\",\"pr_number\":11673,\"branch\":\"ai/issue-11419\",\"run_id\":\"50937602555\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/50937602555\",\"changed_files\":[\".github/workflows/orchestrate_poll.yml\",\"agents.d/11419-merge-lease-infra-rerun-hold.md\",\"agents.md\",\"changelog.d/11419-merge-lease-infra-rerun-hold.md\",\"scripts/pr_checks_lib.sh\",\"scripts/review_final_ci_failed.sh\",\"scripts/review_merge_train.sh\",\"tests/test_merge_lease.py\",\"tests/test_review_merge_train.py\"]}",
+  "fingerprint": "13bf189e9c94ba3390452e150210f0fc5e298dcea400ba1582970f4747e2ccb5",
+  "lineage": {
+    "issue_number": 11419,
+    "parent_ids": [],
+    "pr_number": 11673,
+    "run_id": "50937602555",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "50937602555",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/11673"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261222015835_5883736ab6",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11419,
+    "level": "run",
+    "pr_number": 11673,
+    "run_id": "50937602555"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #11419: https://github.com/shubhodeep1/coding-workflows/pull/11673",
+  "timestamps": {
+    "created_at": "2026-12-22T01:58:35Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
