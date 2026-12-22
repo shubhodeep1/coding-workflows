@@ -9781,7 +9781,9 @@ PROMOTE_10894_KEPT_MODULES = (
 	"tests/test_stable_hold.py",
 	"tests/test_implement_blocked_verdict_terminalizes.py",
 )
-# Dict order is the steps' order in ci.yml.
+# Dict order gives each step's part number (part() below). Parts with a leg
+# run in ci.yml in this order; a leg of None (part 3 since #11716) runs in
+# PROMOTE_10894_SOURCE_JOB_ID, earlier in ci.yml.
 MOVED_PROMOTE_10894_STEPS: dict[str, tuple[int | None, tuple[str, ...]]] = {
 	"Promote cycle unit tests (moved part 1)": (
 		28,
@@ -10017,7 +10019,7 @@ class MovedPromote10894StepsContractTest(unittest.TestCase):
 		self.assertGreaterEqual(len(target["strategy"]["matrix"]["system-python-shard"]), SYSTEM_PYTHON_10375_MIN_SHARDS)
 
 	def test_promote_11144_timing_comments_name_the_monitor(self) -> None:
-		"""Parts 1 and 3 cite budget-watch as the timing check for legs 28 and 5 (#11144)."""
+		"""Parts 1 and 3 cite budget-watch as the timing check (#11144): leg 28, and tests-promote-stall-and-review since #11716."""
 		text = CI_WF.read_text(encoding="utf-8")
 		self.assertNotIn("main-branch time was not read", text)
 		lines = text.splitlines()
