@@ -1790,6 +1790,24 @@ def _sort_runs_by_created_desc(runs: list[dict[str, Any]]) -> list[dict[str, Any
     )
 
 
+def _is_jobless_zero_second_failure(run: dict[str, Any]) -> bool:
+    """True when a run took 0 seconds and recorded no job.
+
+    workflow-optimization-2026-12-22 R1: such runs (for example 0-second
+    ``tier1_*`` runs that never started a job) have no downloadable log and
+    return HTTP 404. Both log selectors use this as a stable secondary sort key
+    so failures that actually ran come first. Pure: reads only, no I/O.
+    """
+    if _to_int(run.get("duration_seconds"), 0) > 0:
+        return False
+    failure_point = run.get("failure_point")
+    if isinstance(failure_point, dict) and failure_point.get("job_name"):
+        return False
+    if run.get("observed_job_conclusions"):
+        return False
+    return True
+
+
 def _run_created_at(run: dict[str, Any]) -> datetime:
     return _parse_iso8601(run.get("created_at")) or datetime.min.replace(tzinfo=timezone.utc)
 
@@ -1833,12 +1851,20 @@ def select_notable_runs_for_logs(
     if not eligible:
         return []
 
-    failed_runs = _sort_runs_by_created_desc(
-        [
-            run
-            for run in eligible
-            if (run.get("conclusion") or "").lower() in DIAGNOSTIC_FAILURE_CONCLUSIONS
-        ]
+    # workflow-optimization-2026-12-22 R1: 8 of 18 job-less 0-second tier1_*
+    # failures took log-download slots and all returned HTTP 404, while runs
+    # that actually executed came back not_selected. Stable secondary sort:
+    # failures that ran come first, recency order is kept within each class,
+    # and job-less runs stay selectable for any slots left over.
+    failed_runs = sorted(
+        _sort_runs_by_created_desc(
+            [
+                run
+                for run in eligible
+                if (run.get("conclusion") or "").lower() in DIAGNOSTIC_FAILURE_CONCLUSIONS
+            ]
+        ),
+        key=_is_jobless_zero_second_failure,
     )
     retried_runs = _sort_runs_by_created_desc([run for run in eligible if _to_int(run.get("retries"), 0) > 0])
 
@@ -1940,12 +1966,18 @@ def select_runs_for_log_export_categories(
     if not eligible:
         return categories
 
-    error_runs = _sort_runs_by_created_desc(
-        [
-            run
-            for run in eligible
-            if (run.get("conclusion") or "").lower() in DIAGNOSTIC_FAILURE_CONCLUSIONS
-        ]
+    # workflow-optimization-2026-12-22 R1: job-less 0-second failures sort
+    # after failures that ran (stable, recency kept within each class); they
+    # still fill the category when no failure that ran is waiting.
+    error_runs = sorted(
+        _sort_runs_by_created_desc(
+            [
+                run
+                for run in eligible
+                if (run.get("conclusion") or "").lower() in DIAGNOSTIC_FAILURE_CONCLUSIONS
+            ]
+        ),
+        key=_is_jobless_zero_second_failure,
     )
 
     runs_by_repository: dict[str, list[dict[str, Any]]] = {}
