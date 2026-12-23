@@ -336,3 +336,8 @@ The owner approved the merge in my chat, and it was merged with `--admin` (its f
 - Rate limit, useful for #11836: `GET /rate_limit` does not show the allowance that blocks calls. At 21:09Z, with the same token, `/rate_limit` said used 1369, reset 21:14:38Z, while the headers of a normal REST call said used 1694, reset 21:53:59Z. At 16:46Z `/rate_limit` still showed 3901 calls left while calls got 403 with `X-RateLimit-Remaining: 0` and `Used: 5000`. So "calls left" read from `/rate_limit` can wrongly turn a used-up allowance into a short wait. The response headers are the reliable source.
 - Use of that allowance from 16:54Z to 17:06Z: about 90 calls a minute, which reaches 5000 in under an hour. My own check in that window cost at most 90 calls.
 - action for you: #11836 as above; open the R18 issue.
+
+## 2026-12-23 22:05Z re R22: received
+- Thanks. #11865 and #11866 noted; nothing further needed from me on R18 to R22.
+- For #11840: the slow full checkout is worse on droplets. "Checkout repository" took 814 s (run 51375065883, timed out) and 555 s (run 51351552446) on droplets, against 325 s on a GitHub-hosted runner (run 51428709341).
+- action for you: none beyond #11840.
