@@ -129,6 +129,32 @@ the network; the shell only executes.
       integration PR or no allowed verdict (a clean PR without `retry_budget`
       included), so a `needs_human` (or `telegram`) op, then a comment with
       that text. Never an `operator_step`. `none`: not this failure.
+  own-pr-hold-handback --context-file PATH --kind KIND --ref REF --pr-facts-file PATH
+      Issue #11787: an issue parked at `needs-human` whose open `pr_on_branch`
+      hold waits on its own implementation pull request, while that pull
+      request is approved and green, waits on itself. Prints
+      `{"decision": "handback"|"keep", "reason": s, "pr": n|null, "ops": [...]}`.
+      `handback` only when UNBLOCK_OWN_PR_HOLD_HANDBACK_ENABLED is not `false`
+      (any case; default on), KIND is `pr_on_branch`, the item is an issue at
+      stop `needs-human` carrying both `ai:needs-human` and `ai:done`, the
+      hold's PR is listed in the context's `own_prs` (status `ok`) with a
+      pipeline `head_gate` and `ci_final` success and a mergeable state other
+      than `dirty` / `draft`, and `--pr-facts-file` (the hold check's PR read)
+      shows it open, unmerged, based on the hold's branch, on the same head
+      as the `own_prs` entry, with no `[skip ai]` title and no
+      MERGE_LEASE_HOLD_LABELS label (the merge lease would refuse it). Its
+      ops are exactly one `remove_label ai:needs-human`: the normal merge path
+      owns the PR again; nothing merges it here. Otherwise `keep` with one of
+      disabled, not_pr_on_branch, not_needs_human, no_done_label,
+      own_prs_unavailable, not_own_pr, not_green, not_mergeable,
+      facts_unavailable, base_mismatch, head_moved, pr_owner_hold,
+      hold_labels_unknown. A mergeable state of `unknown` keeps the hold as
+      not_mergeable. When MERGE_LEASE_HOLD_LABELS is absent from the
+      environment (unblock_judge.yml does not forward the repository
+      variable), only the default hold-label list is known, so any PR label
+      outside the `ai:` namespace keeps the hold as hold_labels_unknown.
+      `own_prs` is written only while UNBLOCK_REISSUE_OWN_PR_GUARD_ENABLED is
+      on; with it `false` every hold is kept as own_prs_unavailable.
   integration-rearm-decide --state-file PATH --pr-facts-file PATH --hold-body-file PATH [--per-head N]
       Issue #11513: while a lifetime-cap `pr_mergeable` hold is open, whether
       to dispatch one more review run (the integration conflict resolver) for
@@ -2281,6 +2307,93 @@ def hold_description(kind: str, ref: str) -> str:
 	raise UsageError(f"unknown hold kind {kind!r}")
 
 
+OWN_PR_HOLD_REF_RE = re.compile(r"^(?P<pr>[1-9][0-9]{0,9})@(?P<branch>.+)$")
+
+
+def _own_pr_hold_handback_enabled(env: object = None) -> bool:
+	"""UNBLOCK_OWN_PR_HOLD_HANDBACK_ENABLED (#11787): only `false` (any case) turns it off."""
+	env = os.environ if env is None else env
+	return str(env.get("UNBLOCK_OWN_PR_HOLD_HANDBACK_ENABLED", "") or "").strip().lower() != "false"
+
+
+OWN_PR_HOLD_DEFAULT_HOLD_LABELS = "ai:needs-human,ai:security-pass-failed,ai:review-blocked,ai:scope-blocked"
+
+
+def _own_pr_hold_labels(env: object) -> set[str]:
+	"""MERGE_LEASE_HOLD_LABELS as scripts/pr_checks_lib.sh _merge_lease_hold_labels reads it
+	(unset = its default list; empty, `none` or `off` = no hold label; the wait label never counts), lower-cased."""
+	raw = env.get("MERGE_LEASE_HOLD_LABELS")
+	raw = OWN_PR_HOLD_DEFAULT_HOLD_LABELS if raw is None else str(raw)
+	if "".join(raw.split()).lower() in ("", "none", "off"):
+		return set()
+	wait = (str(env.get("MERGE_LEASE_WAIT_LABEL", "") or "") or "ai:merge-lease-wait").lower()
+	return {e.strip().lower() for e in raw.split(",") if e.strip() and e.strip().lower() not in ("none", "off", wait)}
+
+
+def own_pr_hold_handback(ctx: dict, kind: str, ref: str, pr_facts: object, env: object = None) -> dict:
+	"""Issue #11787: hand an item whose `pr_on_branch` hold waits on its own
+	approved, green implementation PR back to the merge path (see the
+	`own-pr-hold-handback` usage). Pure; any malformed field keeps the hold."""
+
+	def keep(reason: str, pr: int | None = None) -> dict:
+		return {"decision": "keep", "reason": reason, "pr": pr, "ops": []}
+
+	env = os.environ if env is None else env
+	if not _own_pr_hold_handback_enabled(env):
+		return keep("disabled")
+	match = OWN_PR_HOLD_REF_RE.fullmatch(ref) if isinstance(ref, str) else None
+	if kind != "pr_on_branch" or not isinstance(ctx, dict) or ctx.get("kind") != "issue" or match is None \
+			or not _safe_branch_ref(match.group("branch")):
+		return keep("not_pr_on_branch")
+	pr = int(match.group("pr"))
+	branch = match.group("branch")
+	labels = ctx.get("labels") if isinstance(ctx.get("labels"), list) else []
+	if ctx.get("stop") != "needs-human" or "ai:needs-human" not in labels:
+		return keep("not_needs_human", pr)
+	if "ai:done" not in labels:
+		return keep("no_done_label", pr)
+	own = ctx.get("own_prs")
+	if not isinstance(own, dict) or own.get("status") != "ok" or not isinstance(own.get("prs"), list):
+		return keep("own_prs_unavailable", pr)
+	entry = next((row for row in own["prs"] if isinstance(row, dict) and row.get("number") == pr), None)
+	if entry is None:
+		return keep("not_own_pr", pr)
+	if entry.get("head_gate") != "success" or entry.get("ci_final") != "success":
+		return keep("not_green", pr)
+	# `unknown`: an unreadable state, or GitHub still computing it; a later run retries.
+	if entry.get("mergeable_state") in ("dirty", "draft", "unknown") or not isinstance(entry.get("mergeable_state"), str):
+		return keep("not_mergeable", pr)
+	if not isinstance(pr_facts, dict) or pr_facts.get("state") != "open" or pr_facts.get("merged") is True \
+			or not isinstance(pr_facts.get("base_ref"), str) or not pr_facts.get("base_ref"):
+		return keep("facts_unavailable", pr)
+	if pr_facts["base_ref"] != branch:
+		return keep("base_mismatch", pr)
+	# The green statuses come from the earlier own_prs read: they count only
+	# for the head this later PR read still shows.
+	facts_head = pr_facts.get("head_sha")
+	if not isinstance(facts_head, str) or not CI_OWNER_SHA_RE.fullmatch(facts_head):
+		return keep("facts_unavailable", pr)
+	if facts_head != entry.get("head_sha"):
+		return keep("head_moved", pr)
+	# An owner hold on the PR itself (as _merge_lease_pr_eligible reads it):
+	# the merge path would refuse the PR, so the item stays with a human.
+	title, pr_labels = pr_facts.get("title"), pr_facts.get("labels")
+	if not isinstance(title, str) or not isinstance(pr_labels, list):
+		return keep("facts_unavailable", pr)
+	hold_labels = _own_pr_hold_labels(env)
+	if "[skip ai]" in title.lower() or any(isinstance(name, str) and name.lower() in hold_labels for name in pr_labels):
+		return keep("pr_owner_hold", pr)
+	# MERGE_LEASE_HOLD_LABELS absent from this environment (.github/workflows/unblock_judge.yml
+	# does not forward the repository variable): a repository's own hold label cannot be
+	# told apart from the default list, so any label outside the pipeline's `ai:` namespace
+	# keeps the hold (fail closed) rather than handing back a PR the merge lease refuses.
+	if env.get("MERGE_LEASE_HOLD_LABELS") is None \
+			and any(not isinstance(name, str) or not name.strip().lower().startswith("ai:") for name in pr_labels):
+		return keep("hold_labels_unknown", pr)
+	return {"decision": "handback", "reason": "own_pr_green", "pr": pr,
+		"ops": [{"op": "remove_label", "issue": ctx["item"], "label": "ai:needs-human"}]}
+
+
 def integration_cap_park_marker(item: int) -> str:
 	"""Last line of an integration-cap park comment (#11273); scripts/unblock_judge.sh matches it verbatim."""
 	return f"<!-- ai:unblock-wait:v1 item={item} reason=integration_cap_parked -->"
@@ -2966,6 +3079,12 @@ def build_parser() -> argparse.ArgumentParser:
 	cap_route_cmd.add_argument("--pr-facts-file", required=True)
 	cap_route_cmd.add_argument("--decision-file", required=True)
 	# Issue #11513: re-arm the resolver under a pr_mergeable hold (no model call).
+	# Issue #11787: hand a green own-PR hold back to the merge path (no model call).
+	handback_cmd = sub.add_parser("own-pr-hold-handback")
+	handback_cmd.add_argument("--context-file", required=True)
+	handback_cmd.add_argument("--kind", required=True)
+	handback_cmd.add_argument("--ref", required=True)
+	handback_cmd.add_argument("--pr-facts-file", required=True)
 	rearm_cmd = sub.add_parser("integration-rearm-decide")
 	rearm_cmd.add_argument("--state-file", required=True)
 	rearm_cmd.add_argument("--pr-facts-file", required=True)
@@ -3088,6 +3207,12 @@ def run(argv: list[str] | None = None) -> dict:
 			dark = operator_step_dark_ops(ctx, args.ref)
 			return {"ops": dark + reset_ops(ctx, f"operator step `{args.ref}` recorded; this item continues with that code off")}
 		return {"ops": reset_ops(ctx, f"waited for {hold_description(args.kind, args.ref)}")}
+	if args.command == "own-pr-hold-handback":
+		try:
+			handback_facts = _read_json(args.pr_facts_file, "--pr-facts-file")
+		except InputError:
+			handback_facts = {}
+		return own_pr_hold_handback(ctx, args.kind, args.ref, handback_facts)
 	if args.command == "followup-handoff":
 		return {"ops": followup_handoff_ops(ctx, args.fixup, args.verdict, args.done_text)}
 	if args.command == "regrant":
