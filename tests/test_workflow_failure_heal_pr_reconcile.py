@@ -382,7 +382,7 @@ def test_shallow_checkout_is_unshallowed_before_retarget() -> None:
 		assert _is_shallow(stage) == "false"
 
 
-def test_failed_unshallow_closes_heal_pr_like_fetch_failed() -> None:
+def test_failed_unshallow_leaves_heal_pr_open() -> None:
 	with tempfile.TemporaryDirectory() as tmp_name:
 		stage = _stage(Path(tmp_name), shallow=True)
 		assert _is_shallow(stage) == "true"
@@ -391,11 +391,14 @@ def test_failed_unshallow_closes_heal_pr_like_fetch_failed() -> None:
 		_git(stage["origin"], "update-ref", "-d", "refs/heads/main")
 		result, state = _run(stage, merged=True)
 		assert result.returncode == 0, result.stderr
-		assert f"closed heal_pr={HEAL_PR} heal_issue={HEAL_ISSUE} source_pr={SOURCE_PR} reason=source_merged_unshallow_failed" in result.stdout, result.stdout
-		assert "reconcile_incomplete" not in result.stdout
+		# A possibly transient unshallow failure must not close a valid fix.
+		assert f"warn unshallow_failed class=missing_ref heal_pr={HEAL_PR} source_pr={SOURCE_PR}" in result.stdout, result.stdout
+		assert f"::warning::WORKFLOW_HEAL_PR_RECONCILE reconcile_incomplete heal_pr={HEAL_PR} reason=unshallow_failed source_pr={SOURCE_PR}" in result.stdout
+		assert f"skip reason=unshallow_failed heal_pr={HEAL_PR} source_pr={SOURCE_PR}" in result.stdout
+		assert "closed heal_pr=" not in result.stdout
 		assert _origin_ref(stage, f"refs/heads/{HEAL_BRANCH}") == stage["heal_sha"]
-		assert _writes(state, "PATCH", f"pulls/{HEAL_PR}")[0]["fields"] == {"state": "closed"}
-		assert not any("base" in w["fields"] for w in state["writes"])
+		assert not _writes(state, "PATCH", f"pulls/{HEAL_PR}")
+		assert not _writes(state, "PATCH", f"issues/{HEAL_ISSUE}")
 
 
 def test_retarget_heal_unshallows_before_first_fetch() -> None:
@@ -411,7 +414,7 @@ def test_retarget_heal_unshallows_before_first_fetch() -> None:
 	]
 	positions = [body.index(token) for token in order]
 	assert positions == sorted(positions), positions
-	# The caller handles unshallow_failed like fetch_failed: close, never skip.
+	# The caller leaves the heal PR open on unshallow_failed, like push_state_unknown.
 	incomplete = text[text.index('if [ "${RETARGET_FAIL_REASON}" = "heal_branch_moved" ]'):]
 	incomplete = incomplete[:incomplete.index("\n\t\tfi\n")]
-	assert "unshallow_failed" not in incomplete
+	assert '"${RETARGET_FAIL_REASON}" = "unshallow_failed"' in incomplete

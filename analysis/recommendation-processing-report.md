@@ -2,7 +2,7 @@
 
 Grounding note: this report folds the prior recommendation triage into one final artifact. "Actioned" is based on current repository state on this ref, not on historical intent or external GitHub issue state.
 
-## Processed source docs (144)
+## Processed source docs (145)
 The filenames below are retained for provenance. The source docs listed below are no longer present under `analysis/` on this ref because their triage now lives here.
 
 - `analysis/workflow-optimization-2026-04-21.md`
@@ -149,6 +149,7 @@ The filenames below are retained for provenance. The source docs listed below ar
 - `analysis/issue-pr-audit-2026-12-04.md`
 - `analysis/workflow-optimization-2026-12-11.md`
 - `analysis/issue-pr-audit-2026-12-12.md`
+- `analysis/workflow-optimization-2026-12-21.md`
 
 ## Downstream local issue ID recheck (repo-state only)
 | Local ID | Recommendation | Files checked | Result | Current repo evidence |
@@ -2430,7 +2431,7 @@ Source commit: `537dbb99c3b1a04c2ee01d4e0c9c47af8c47c256`
 
 | Recommendation | Verdict | Evidence / reason |
 |---|---|---|
-| S1 (shallow `heal-pr-reconcile` checkout, unshallow in `_retarget_heal`) | applied | `fetch-depth: 1` on the `heal-pr-reconcile` checkout in `.github/workflows/internal-cancel-on-pr-close.yml`. `scripts/workflow_failure_heal_pr_reconcile.sh` runs `git fetch --unshallow origin main` only before a retarget merge. A failed unshallow closes the PR as `source_merged_unshallow_failed`. Changelog `changelog.d/11678-heal-reconcile-shallow-checkout.md`. Merged as PR 11693 (issue 11678). |
+| S1 (shallow `heal-pr-reconcile` checkout, unshallow in `_retarget_heal`) | applied | `fetch-depth: 1` on the `heal-pr-reconcile` checkout in `.github/workflows/internal-cancel-on-pr-close.yml`. `scripts/workflow_failure_heal_pr_reconcile.sh` runs `git fetch --unshallow origin main` only before a retarget merge. A failed unshallow leaves the heal PR open (`reconcile_incomplete reason=unshallow_failed`). Changelog `changelog.d/11678-heal-reconcile-shallow-checkout.md`. Merged as PR 11693 (issue 11678). |
 | C1 (resolver provenance repeat cost) | applied via R2 | This is the same finding as R2 and is counted once. The `head=`/`base=` data it needs ships with R2 (PR 11698). |
 | C2 (bounded `semble_fallback_reasons` in the run view) | applied | Bounded `semble_fallback_reasons` copied into the run view in `scripts/analyze_workflow_logs.py`, next to `resolver_terminal`; per-run reasons in `scripts/cost_audit.py`. Changelog `changelog.d/11742-semble-fallback-reasons-run-rows.md`. Merged as PR 11745 (issue 11742). |
 | R1 (`TG_GROUP_POOL_SUPPORT_VERIFY outcome=fail reason=sha_format\|head_mismatch\|script_missing`) | applied | One branch per check in the verify step of `.github/workflows/tg_group_pool.yml`. The existing `::error::` text is unchanged. Changelog `changelog.d/11679-tg-group-pool-verify-reason.md`, fragment `agents.d/wfopt-2026-12-21-tg-group-pool-verify-reason.md`. Merged as PR 11694 (issue 11679). |
