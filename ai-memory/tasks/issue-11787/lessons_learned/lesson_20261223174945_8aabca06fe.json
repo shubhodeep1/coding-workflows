@@ -1,0 +1,22 @@
+{
+  "discovered_at": "2026-12-23T17:49:45Z",
+  "issue_number": 11787,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 001 as out-of-scope; anchor=scripts/ci_final_merge_ref_fresh.sh:393-398; cited_path=scripts/ci_final_merge_ref_fresh.sh; files_touched=agents.d/11787-green-pr-lease-wait.md, changelog.d/11787-green-pr-lease-wait.md, scripts/pr_checks_lib.sh, scripts/review_merge_train.sh, scripts/unblock_actions.py, scripts/unblock_judge.sh, tests/test_merge_lease.py, tests/test_unblock_actions.py, tests/test_unblock_judge.py.",
+  "phase": "review_autofix",
+  "pr_number": 11797,
+  "record_id": "lesson_20261223174945_8aabca06fe",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "scripts/ci_final_merge_ref_fresh.sh",
+    "agents.d/11787-green-pr-lease-wait.md",
+    "changelog.d/11787-green-pr-lease-wait.md",
+    "scripts/pr_checks_lib.sh",
+    "scripts/review_merge_train.sh",
+    "scripts/unblock_actions.py",
+    "scripts/unblock_judge.sh",
+    "tests/test_merge_lease.py",
+    "tests/test_unblock_actions.py",
+    "tests/test_unblock_judge.py"
+  ]
+}
