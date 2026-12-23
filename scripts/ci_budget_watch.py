@@ -25,7 +25,13 @@ default branch, after the test jobs. It checks:
   never measured. Unless its conclusion is `skipped` (a post-split matrix job
   skipped at job level by a failed `needs:`, listed under its bare name), it
   comes from a run before the split and is counted as stale (`stale_jobs=N` on
-  the `CI_BUDGET_GATE outcome=read` line). A gate issue links the measured run.
+  the `CI_BUDGET_GATE outcome=read` line). A job that succeeded after running
+  longer than its `timeout-minutes` in this checkout ran under another revision
+  of the gate file (usually stable's), so it is not measured either: it is
+  counted in `stale_jobs=N` and logged with a `::notice::` (#11788). Trade-off:
+  when a limit is lowered on unchanged work, such a run gives no early warning;
+  a cancelled or failed job over the limit is still reported. A gate issue
+  links the measured run.
 
 For every finding it prints a `::warning::` and makes sure exactly one open
 issue labelled `ai:ci-budget` exists for it (deduplicated by a hidden marker
@@ -590,6 +596,9 @@ def gate_job_findings(repo: str, root: Path, ratio: float) -> list[dict[str, Any
 		older_limit_jobs = [job for job in measured_jobs if _ran_under_older_limit(job, gate_job_timeouts)]
 		measured_jobs = [job for job in measured_jobs if job not in older_limit_jobs]
 		stale_jobs += len(older_limit_jobs)
+		for older_job in older_limit_jobs:
+			older_name = _escape_command_data(str(older_job.get("name") or ""))
+			print(f"::notice::ci_budget_watch: job {older_name} succeeded after more than its timeout-minutes here; it ran under another {GATE_WORKFLOW} revision, not measured.")
 		found = job_duration_findings(measured_jobs, gate_job_timeouts, ratio, workflow=GATE_WORKFLOW)
 		# Only when the gate job data in hand contains steps; otherwise gate
 		# issues stay unchanged (#10433). Never raises, so it cannot turn a

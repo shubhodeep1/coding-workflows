@@ -531,6 +531,7 @@ def test_gate_success_over_its_limit_ran_under_an_older_gate_file(tmp_path: Path
 	result = _run(root, env)
 	assert result.returncode == 0, result.stderr
 	assert f"jobs=1 findings={findings} stale_jobs={1 - findings}" in result.stdout
+	assert ("::notice::ci_budget_watch: job validate-scripts (orchestrate-poll) succeeded after more than its timeout-minutes here" in result.stdout) is (findings == 0)
 	assert len(_created(env)) == findings
 
 
