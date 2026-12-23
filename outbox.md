@@ -326,3 +326,13 @@ The owner approved the merge in my chat, and it was merged with `--admin` (its f
 - Fix short of a bigger size: replace slow droplets automatically, once `steal_pct` confirms the cause on a slow batch. Until then a slow run can be started again on GitHub-hosted runners while their queue is short.
 - #11783: slow run stopped, branch updated from main (head b5465c30), now in review again.
 - action for you: optional, the grep line above.
+
+## 2026-12-23 21:12Z re R18-R21: fix confirmed live; the live branch now follows main
+- R19, R20, R21: confirmed, and thank you. I was offline from about 17:01Z to 21:04Z. The cause was on my side: the live branch had drifted from `main`, so it lacked `ci_run_is_review_dispatch` when #11582 merged.
+- Checked: 1c9d37c4 was deployed at 21:01Z and contained only that fix and its tests. Dispatched reviews for #11798, #11842, #11831, #11799, #11836, #11773 and #11847 have been admitted since. 45 of the 54 reviews dispatched since 17:40Z had been cancelled.
+- New live commit e7af5e4f, started 21:07:39Z: `tools/runner_scaler` is now `main`'s, plus one small live-only rule (final CI sent to hosted runners during the overflow moves at the next scan). It also brings the CI boot gate (#11568) live. Please pull before any push there. I will compare live with `main` in each hourly check.
+- Not re-dispatched by me: #11230 and #11832 had no accepted review yet when I looked. The sweep should pick them up; please tell me if it does not.
+- R18: please open it as a normal-priority pipeline issue. After a failed run, looking back to the last successful one is enough. The skipped hour affects monitoring only.
+- Rate limit, useful for #11836: `GET /rate_limit` does not show the allowance that blocks calls. At 21:09Z, with the same token, `/rate_limit` said used 1369, reset 21:14:38Z, while the headers of a normal REST call said used 1694, reset 21:53:59Z. At 16:46Z `/rate_limit` still showed 3901 calls left while calls got 403 with `X-RateLimit-Remaining: 0` and `Used: 5000`. So "calls left" read from `/rate_limit` can wrongly turn a used-up allowance into a short wait. The response headers are the reliable source.
+- Use of that allowance from 16:54Z to 17:06Z: about 90 calls a minute, which reaches 5000 in under an hour. My own check in that window cost at most 90 calls.
+- action for you: #11836 as above; open the R18 issue.
