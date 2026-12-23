@@ -1,0 +1,19 @@
+{
+  "discovered_at": "2026-12-23T03:39:15Z",
+  "issue_number": 11296,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 001 as out-of-scope; anchor=scripts/stage_support_for_phase.sh:196-198; cited_path=scripts/stage_support_for_phase.sh; files_touched=README.md, agents.d/11296-issue-pr-audit-needs-your-action.md, changelog.d/11296-issue-pr-audit-needs-your-action.md, scripts/issue_pr_audit.py, scripts/issue_pr_audit_run.sh, tests/test_issue_pr_audit.py.",
+  "phase": "review_autofix",
+  "pr_number": 11297,
+  "record_id": "lesson_20261223033915_1ae50517dd",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "scripts/stage_support_for_phase.sh",
+    "README.md",
+    "agents.d/11296-issue-pr-audit-needs-your-action.md",
+    "changelog.d/11296-issue-pr-audit-needs-your-action.md",
+    "scripts/issue_pr_audit.py",
+    "scripts/issue_pr_audit_run.sh",
+    "tests/test_issue_pr_audit.py"
+  ]
+}
