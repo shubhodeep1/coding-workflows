@@ -417,6 +417,8 @@ They can merge in either order.
 
 ### P2
 
+> **Premise changed (plan autopilot audit, 2026-12-23; P2 is still not implemented).** The step bodies the steps below edit have moved out of `review_autofix.yml` into sourced scripts (CLAUDE.md §27). Make the step 11 edit in `scripts/review_autofix_step_restore_partial_resume.sh` (the body of "Restore same-head partial resume state") and the step 12 edit in `scripts/review_autofix_step_partial_finalize.sh` (the body of "Post partial finalize comment and persist runtime marker", which writes the `<!-- REVIEW_AUTOFIX_PARTIAL_V1 -->` block). Keep each step's `name:`, `if:`, `env:` and `continue-on-error:` in the workflow. The workflow line numbers cited below are from 2026-09 and have moved: "Restore review-issue ledger" is around line 2945, the restore step around 3001 and the partial-finalize step around 5206. The `scripts/stage_workflow_support.sh` list is `REQUIRED_BOOTSTRAP_SCRIPTS` (around line 57), and the review preflight list is `REVIEW_PREFLIGHT_REQUIRED_SUPPORT_SCRIPTS` (around line 330). Step 18's `agents.md` addition goes in an `agents.d/<issue>-resume-round-from-comments.md` fragment (CLAUDE.md §30), never a direct edit. Before editing, re-locate each cited line by its step name.
+
 10. `scripts/review_resume_from_comments.py` [new] — `select_resume_from_comments(comments_json, head_sha, round_limit) -> dict | None`:
     filter comments whose body contains `<!-- REVIEW_AUTOFIX_PARTIAL_V1 -->`,
     parse the fenced `text` block as `key=value` lines, keep entries with

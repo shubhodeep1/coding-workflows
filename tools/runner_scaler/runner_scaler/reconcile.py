@@ -102,7 +102,7 @@ BOOT_REPORT_TOKEN_RE = re.compile(r"^[0-9a-f]{64}$")
 BOOT_REPORT_RESULTS = ("boot_failed", "runner_exited")
 BOOT_REPORT_REASON_RE = re.compile(r"^[a-z0-9_]{1,64}$")
 JOB_LOG_TAIL_CHARS = 4000
-JOB_RESOURCE_KEYS = ("job", "secs", "samples", "mem_start_mb", "mem_peak_mb", "cpu_avg_cores", "cpu_p95_cores", "nproc", "disk_used_gb", "mem_total_mb", "oom_kills")
+JOB_RESOURCE_KEYS = ("job", "secs", "samples", "mem_start_mb", "mem_peak_mb", "cpu_avg_cores", "cpu_p95_cores", "nproc", "disk_used_gb", "mem_total_mb", "oom_kills", "steal_pct", "cpu")
 # A ci.yml job id, as the job name runner-boot.sh reports starts (a matrix
 # job's " (N)" suffix becomes "__N_"); only such a name enters the 8 GB list.
 CI_JOB_ID_RE = re.compile(r"^([a-z0-9][a-z0-9-]{0,59})(?:__.*)?$")

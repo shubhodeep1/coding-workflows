@@ -25,9 +25,14 @@ that nobody needs to answer.
 >   UPPER_SNAKE_CASE placeholder that skips or fails closed while unset,
 >   instead of `BLOCKED:`. `prompts/mode-plan.txt` already limits `BLOCKED:`
 >   for a private credential to inputs "required to plan the change itself".
->   What remains of Phase 2 is the `Activation gates:` line in the plan output
->   contract, the readiness-gate evidence (step 2) and the contract tests
->   (step 3); step 1 only needs to align the wording with the shipped rule.
+>   `prompts/mode-plan.txt` and its `_templates/` copy also carry the shipped
+>   "Run-time credentials" rule with its `SETUP REQUIRED:` block (issue
+>   #10696). Decision Q5: A (plan autopilot, 2026-12-23): the shipped
+>   `SETUP REQUIRED:` block is this plan's list of run-time activation gates,
+>   and no separate `Activation gates:` line is added to the plan output
+>   contract. What remains of Phase 2 is the readiness-gate evidence (step 2)
+>   and the contract tests (step 3); step 1 only checks that the wording in
+>   all five places matches the shipped rule.
 > - The orchestrator poller cron is `*/15 * * * *` since the run-volume work
 >   (`.github/workflows/internal-orchestrate-poll.yml`,
 >   `workflow-templates/ai-orchestrate-poll.yml`), not every 5 minutes.
@@ -35,17 +40,16 @@ that nobody needs to answer.
 >   `plan.yml:1395-1440`, `orchestrate_poll.yml:190-215`) describe the code
 >   when the plan was written; locate the code by the step names quoted with
 >   them.
-> - Phase 1's new per-PR lint workflows are an open question for the
->   owner (CLAUDE.md §33.A "fold before you add": this repository's
->   `.github/workflows/pr-checks.yml` job `pr-body-lint` already runs on every
->   pull request). Phase 1 is unchanged until that is answered.
+> - Phase 1's per-PR lint in this repository is a step group of the existing
+>   `.github/workflows/pr-checks.yml` job `pr-body-lint` (decision Q4: A,
+>   CLAUDE.md §33.A "fold before you add"); see Phase 1 step 7.
 
 ## Automation wiring (§18.E)
 
 | Question | Answer |
 |---|---|
 | New script / extended script / code-only? | Two new scripts: `scripts/lint_plan_activation_gates.py` (Phase 1) and `scripts/dependency_wait_resume.py` (Phase 4b). Everything else extends existing prompts, workflows, commands and `scripts/orchestrate_lib.py`. |
-| Scheduler / PR-push entry points | Lint: `pull_request` on `docs/plans/**` via the new reusable `.github/workflows/lint_plan_activation_gates.yml`, called by `.github/workflows/internal-lint-plan-activation-gates.yml` here and by `workflow-templates/ai-lint-plan-activation-gates.yml` in consumers. Resume scan: the existing `*/5` cron poller, a new step in `.github/workflows/orchestrate_poll.yml` placed **before** the "Find active tracking issues" early exit (`orchestrate_poll.yml:190-215`). |
+| Scheduler / PR-push entry points | Lint (decision Q4: A, plan autopilot, CLAUDE.md §33.A): in this repository a step group of the existing `pr-body-lint` job in `.github/workflows/pr-checks.yml` (`pull_request` into `main` / `stable`; the steps act only when the PR adds or modifies `docs/plans/*.md`), so no new job or workflow runs here. In consumers, the new reusable `.github/workflows/lint_plan_activation_gates.yml`, called by the new wrapper `workflow-templates/ai-lint-plan-activation-gates.yml` (`pull_request` with `paths: ['docs/plans/**']`). There is no `internal-lint-plan-activation-gates.yml`. Resume scan: the existing `*/5` cron poller, a new step in `.github/workflows/orchestrate_poll.yml` placed **before** the "Find active tracking issues" early exit (shipped as the step "Resume dependency waits", `orchestrate_poll.yml:470` today; Phase 4b). |
 | New long-running supervisor (§18.C)? | No. The resume scan rides the existing poller cron. |
 | DB work (§18.D)? | None. No MongoDB collections, indexes or contracts are touched (§10 N/A). |
 | `docs/scripts-pending-removal.md` (§18.F) | No entry: neither new script is single-use, long-running, or a supervisor. The lint runs per PR and the resume scan per cron tick, both permanently. |
@@ -105,7 +109,9 @@ rotation, fund movement, log purge) stays human by design: the deliverable
   `.github/ai/consumer_repos.json`.
 - G4. Clarify and plan no longer emit `BLOCKED:` for runtime-only credentials,
   accounts or infra. They plan against the env/repo-var name with a default
-  that leaves the feature off, and list the item under `Activation gates:`.
+  that leaves the feature off, and list the item in the shipped
+  `SETUP REQUIRED:` block (decision Q5: A), which is the plan's list of
+  run-time activation gates.
 - G5. The orchestrator keeps human actions out of sub-issue bodies and lists
   them on the tracking issue as a plain (non-checkbox) "Activation gates" list.
 - G6. A planner/clarifier output of `WAITING: <target>` parks the issue in a
@@ -146,8 +152,8 @@ rotation, fund movement, log purge) stays human by design: the deliverable
   identifiers, checked for collisions against the whole repo:
   `scripts/lint_plan_activation_gates.py`, `scripts/dependency_wait_resume.py`,
   `.github/workflows/lint_plan_activation_gates.yml`,
-  `.github/workflows/internal-lint-plan-activation-gates.yml`,
-  `workflow-templates/ai-lint-plan-activation-gates.yml`, label
+  `workflow-templates/ai-lint-plan-activation-gates.yml`, the `pr-checks.yml`
+  step group name "Plan activation gates lint", label
   `ai:waiting-on-dependency`, output line `WAITING:`, comment marker
   `AI_DEPENDENCY_WAIT_V1`, repo var `DEPENDENCY_WAIT_ESCALATE_DAYS`, log key
   `DEPENDENCY_WAIT_RESUME`, decomposition field `activation_gates`, plan
@@ -262,12 +268,12 @@ issue within the orchestrator's 60-minute budget. Merge order is irrelevant
 for correctness.
 
 1. **Phase 1: `/write-plan` section, rules and the lint.**
-   - **Files:** `.claude/commands/write-plan.md`, `workflow-templates/.claude/commands/write-plan.md`, `scripts/lint_plan_activation_gates.py` [new], `tests/test_lint_plan_activation_gates.py` [new], `.github/workflows/lint_plan_activation_gates.yml` [new], `.github/workflows/internal-lint-plan-activation-gates.yml` [new], `workflow-templates/ai-lint-plan-activation-gates.yml` [new], `.github/workflows/ci.yml` (unit-test step), `agents.md`, `README.md`, `changelog.d/`.
-   - **Done when:** lint unit tests pass in CI. A PR adding a plan without the section fails `internal-lint-plan-activation-gates.yml`. A PR adding a plan with a `None` row passes. Human wording in phases shows as a `::warning` annotation.
+   - **Files:** `.claude/commands/write-plan.md`, `workflow-templates/.claude/commands/write-plan.md`, `scripts/lint_plan_activation_gates.py` [new], `tests/test_lint_plan_activation_gates.py` [new], `.github/workflows/lint_plan_activation_gates.yml` [new, consumers only], `workflow-templates/ai-lint-plan-activation-gates.yml` [new], `.github/workflows/pr-checks.yml` (new step group in the `pr-body-lint` job, decision Q4: A), `.github/workflows/ci.yml` (unit-test step), `agents.d/<issue>-plan-activation-gates-lint.md` (CLAUDE.md §30), `README.md`, `changelog.d/`.
+   - **Done when:** lint unit tests pass in CI. A PR adding a plan without the section fails the `pr-body-lint` check (`pr-checks.yml`). A PR adding a plan with a `None` row passes. A PR that touches no `docs/plans/*.md` file runs no lint command in the step group. Human wording in phases shows as a `::warning` annotation.
    - **Rollback:** revert the PR. No state is written.
 2. **Phase 2: narrow `BLOCKED:` for runtime-only needs.**
    - **Files:** `prompts/mode-clarify.txt`, `prompts/_templates/mode-clarify.txt`, `prompts/mode-plan.txt`, `prompts/_templates/mode-plan.txt`, `.github/workflows/clarify.yml` (inline prompt `:909-915`), `tests/test_plan_clarify_blocked_output.py`, `changelog.d/`.
-   - **Done when:** prompt-contract tests assert the new wording is present in all five places. `BLOCKED:` parsing tests still pass. The plan output contract lists `Activation gates:`.
+   - **Done when:** prompt-contract tests assert the shipped run-time credential wording and the `SETUP REQUIRED:` block are present in all five places. `BLOCKED:` parsing tests still pass. The plan output contract has no separate `Activation gates:` line (decision Q5: A), and the `IMPLEMENT-READY` evidence confirms that no step needs a human.
    - **Rollback:** revert. The pipeline returns to blocking on credentials.
 3. **Phase 3: orchestrator keeps human actions out of sub-issues.**
    - **Files:** `prompts/mode-orchestrate.txt`, `prompts/_templates/mode-orchestrate.txt`, `.github/ai/orchestrate_schema.v1.json`, `scripts/orchestrate_lib.py` (`validate_decomposition` `:84`, `build_tracking_issue_body` `:1146`), `tests/test_orchestrate_lib.py`, `changelog.d/`.
@@ -297,11 +303,11 @@ for correctness.
    - **Errors (exit 1):** heading `## Activation Gates (human)` absent; table missing; header not exactly the seven columns; `Kind` outside the enum; `Name` empty on a non-`None` row; a `None` row mixed with other rows.
    - **Warnings (exit 0, `::warning file=<path>,line=<n>::`):** regex hits inside `## Phases & Merge Strategy` or `## Implementation Steps` for `operator (must|sets|runs|provides|creates)`, `manual(ly)? (QA|browser|verification|step)`, `human (pass|review|sign-?off|QA)`, `gh (secret|variable) set`, `provide (the )?(key|token|secret|credential)`.
    - **Output:** errors as `::error file=...,line=...::` with log key `PLAN_ACTIVATION_GATES_LINT`.
-5. `tests/test_lint_plan_activation_gates.py` [new]: cases for a valid table, a valid `None` row, a missing section, a bad header, a bad `Kind`, a mixed `None`, a warning-only hit, fenced-code false positives, and base-ref diff selection. Wire it into `ci.yml` beside the decisions lint tests (`:483-487`), plus `mark-stable.yml` / `test-and-mark-stable.yml` where the decisions tests run.
-6. `.github/workflows/lint_plan_activation_gates.yml` [new]: `workflow_call`. Checks out the caller at full depth and the support source into `.codex-workflow-src` using the `sync_ai_labels.yml:48-72` pattern, then runs the script with `--base-ref origin/${{ github.base_ref }}`.
-7. `.github/workflows/internal-lint-plan-activation-gates.yml` [new]: `pull_request` with `paths: ['docs/plans/**']`, calling the local reusable workflow.
-8. `workflow-templates/ai-lint-plan-activation-gates.yml` [new]: the managed-file header comment, `pull_request` with `paths: ['docs/plans/**']`, calling `...lint_plan_activation_gates.yml@stable`.
-9. `agents.md` / `README.md`: add a "Plan activation gates lint" section under an existing anchor, covering the heading, table, enum, error vs warning behaviour, and the consumer wrapper. Add a `changelog.d/` fragment.
+5. `tests/test_lint_plan_activation_gates.py` [new]: cases for a valid table, a valid `None` row, a missing section, a bad header, a bad `Kind`, a mixed `None`, a warning-only hit, fenced-code false positives, and base-ref diff selection. Wire it into `ci.yml` beside the decisions lint tests (the "lint_plan_decisions" steps, around `ci.yml:1551-1561` today), plus `mark-stable.yml` / `test-and-mark-stable.yml` where the decisions tests run.
+6. `.github/workflows/lint_plan_activation_gates.yml` [new, consumers only]: `workflow_call`. Checks out the caller at full depth and the support source into `.codex-workflow-src` using the `sync_ai_labels.yml` support-checkout pattern, then runs the script with `--base-ref origin/${{ github.base_ref }}`.
+7. In this repository (decision Q4: A, CLAUDE.md §33.A fold-before-you-add): add a step group "Plan activation gates lint" to the existing `pr-body-lint` job in `.github/workflows/pr-checks.yml`, after the "Plan-archival completeness" group, following that group's layout. It lists the PR's added or modified `docs/plans/*.md` files from the merge commit the job already checks out and runs `scripts/lint_plan_activation_gates.py --files <paths>` only when the list is non-empty. Do not add `.github/workflows/internal-lint-plan-activation-gates.yml`. Pass every `${{ }}` value through `env:` and check `wc -c` on `pr-checks.yml` (§27). Extend `tests/test_pr_checks_workflow.py` to pin the step group.
+8. `workflow-templates/ai-lint-plan-activation-gates.yml` [new]: the managed-file header comment, `pull_request` with `paths: ['docs/plans/**']`, calling `...lint_plan_activation_gates.yml@stable`. State in the PR body (CLAUDE.md §33) that consumers have no existing per-PR job this lint could join, and that the path filter keeps it to plan PRs only.
+9. `agents.d/<issue>-plan-activation-gates-lint.md` (CLAUDE.md §30; never a direct `agents.md` edit) / `README.md`: add a "Plan activation gates lint" section under an existing anchor, covering the heading, table, enum, error vs warning behaviour, the `pr-body-lint` step group here and the consumer wrapper. Add a `changelog.d/` fragment.
 
 ### Phase 2
 
@@ -310,8 +316,11 @@ for correctness.
 > `prompts/mode-clarify.txt` and `clarify.yml` and the narrowed `BLOCKED:`
 > rule in `prompts/mode-plan.txt`; steps 2 and 3 are not shipped.
 
-1. In all four `mode-clarify` / `mode-plan` prompt files and the `clarify.yml` inline prompt, amend the `BLOCKED:` rule. A credential, API key, token, account, DNS record, or infra resource needed only when the code runs is **not** a `BLOCKED:` trigger. Plan the code to read it from a named env/repo var whose default leaves the feature off (and logs that it is off), use mocks/fixtures in tests, and list it under `Activation gates:`. `BLOCKED:` remains correct only when the value must be written into the code or plan itself, or when the task's deliverable is itself a production mutation (e.g. #4395).
-2. `mode-plan` output contract: add `Activation gates:` (a list of `<kind> <name> — <default when unset>`, or `none`) after "Testing considerations". Update the six-step readiness gate's `IMPLEMENT-READY` evidence to confirm that no step needs a human.
+
+> **Partly delivered by other work (plan autopilot audit, 2026-12-23).** The run-time credential narrowing of `BLOCKED:` shipped with `docs/completed/issue-pr-audit-act-and-operator-steps-plan.md` Phase 5b (issue #10696): `prompts/mode-clarify.txt` and its `_templates/` copy ("Credentials and setup never block"), the `clarify.yml` inline prompt (rule 9), and the planner and implementer inline prompts (`scripts/run_plan_codex.sh` and `scripts/implement_step_run_codex_implementation.sh`, "Run-time credentials"). Those prompts list each such item in a `SETUP REQUIRED:` block, which `scripts/setup_required_operator_step.sh` turns into operator steps. `prompts/mode-plan.txt` and its `_templates/` copy still list "a private credential" as a `BLOCKED:` trigger. `prompts/mode-plan.txt` and its `_templates/` copy now carry the same "Run-time credentials" rule and `SETUP REQUIRED:` block (the paragraph that starts "Sequencing wait:"); the general `BLOCKED:` bullet keeps "a private credential" only for an input "required to plan the change itself". Decision Q5: A (plan autopilot, 2026-12-23): reuse the shipped `SETUP REQUIRED:` block as the plan's activation-gates list and add no separate `Activation gates:` line.
+
+1. In all four `mode-clarify` / `mode-plan` prompt files and the `clarify.yml` inline prompt, check that the `BLOCKED:` rule matches the shipped "Run-time credentials" / "Credentials and setup never block" wording, and align any copy that differs. A credential, API key, token, account, DNS record, or infra resource needed only when the code runs is **not** a `BLOCKED:` trigger. Plan the code to read it from a named env/repo var whose default leaves the feature off (and logs that it is off), use mocks/fixtures in tests, and list it in the `SETUP REQUIRED:` block (decision Q5: A). `BLOCKED:` remains correct only when the value must be written into the code or plan itself, or when the task's deliverable is itself a production mutation (e.g. #4395).
+2. `mode-plan` output contract: add no `Activation gates:` line; the `SETUP REQUIRED:` block is the run-time activation-gates list (decision Q5: A). Update the six-step readiness gate's `IMPLEMENT-READY` evidence to confirm that no step needs a human.
 3. Extend `tests/test_plan_clarify_blocked_output.py` with contract assertions for the new wording in all five locations and unchanged `BLOCKED:` parsing. Add a fragment.
 
 ### Phase 3
@@ -367,7 +376,7 @@ for correctness.
 - `prompts/mode-plan.txt`, `prompts/_templates/mode-plan.txt`
 - `prompts/mode-orchestrate.txt`, `prompts/_templates/mode-orchestrate.txt`
 - `.github/workflows/clarify.yml`, `.github/workflows/plan.yml`, `.github/workflows/orchestrate_poll.yml`, `.github/workflows/ci.yml`, `.github/workflows/mark-stable.yml`, `.github/workflows/test-and-mark-stable.yml`
-- `.github/workflows/lint_plan_activation_gates.yml` [new], `.github/workflows/internal-lint-plan-activation-gates.yml` [new], `workflow-templates/ai-lint-plan-activation-gates.yml` [new]
+- `.github/workflows/lint_plan_activation_gates.yml` [new, consumers only], `workflow-templates/ai-lint-plan-activation-gates.yml` [new], `.github/workflows/pr-checks.yml` (step group in `pr-body-lint`, decision Q4: A)
 - `.github/ai/orchestrate_schema.v1.json`, `.github/ai/label_contract.v1.json`
 - `scripts/orchestrate_lib.py`, `scripts/label_helpers.sh`
 - `scripts/lint_plan_activation_gates.py` [new], `scripts/dependency_wait_resume.py` [new]
@@ -377,7 +386,7 @@ for correctness.
 ## Tests
 
 - **Unit:** the two new test files; extended prompt-contract, orchestrate-lib and label tests (above). All run in `ci.yml`.
-- **Integration (CI):** Phase 1 is self-verifying. Its own PR adds no plan, but a fixture test runs the script against sample plans. After merge, the first plan PR exercises the internal wrapper.
+- **Integration (CI):** Phase 1 is self-verifying. Its own PR adds no plan, but a fixture test runs the script against sample plans. After merge, the first plan PR exercises the `pr-body-lint` step group.
 - **Behavioural:** Phase 4a/4b fixtures replay the #4566 output as `WAITING: release=shubhodeep1/coding-workflows@stable contains=...` and #4090 as `WAITING: pr=shubhodeep1/coding-workflows#3968`.
 - **No manual steps** in any phase done condition. This plan dogfoods its own rule.
 

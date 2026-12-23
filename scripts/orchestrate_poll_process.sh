@@ -10496,6 +10496,7 @@ PY
     | .security_pass_active_fix_issues = [$issue_number]
     | del(.security_pass_fix_reissue_count)
     | del(.security_pass_fix_defer)
+    | del(.security_pass_origin, .security_pass_origin_validation_cycle, .security_pass_origin_head_sha)
   ' "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
   reconcile_tracking_body_after_security_pass_transition
   post_state_comment || true
@@ -11673,8 +11674,10 @@ ${decisions_table}}"
   fi
 
   # Every remaining finding accepted: the audited head is clean by decision.
-  jq --arg head_sha "${head_sha}" '
-    .status = "in_progress"
+  local exhaustion_clean_status
+  exhaustion_clean_status="$(_security_pass_clean_next_status)"
+  jq --arg head_sha "${head_sha}" --arg next_status "${exhaustion_clean_status}" '
+    .status = $next_status
     | .security_pass_status = "passed"
     | .security_pass_head_sha = $head_sha
     | .security_pass_active_fix_issues = []
@@ -11683,6 +11686,10 @@ ${decisions_table}}"
   ' "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
   reconcile_tracking_body_after_security_pass_transition
   post_state_comment || true
+  if [ "${exhaustion_clean_status}" = "validating" ]; then
+    # Issue #11801: same validating return path as a clean audit.
+    set_tracking_phase_label "ai:validated"
+  fi
   post_tracking_comment "## ⚖️ Security-pass exhaustion judge (round ${judge_round})
 
 The consolidated fix-cycle budget (${completed_cycles}/${MAX_SECURITY_PASS_CYCLES}) is spent and ${finding_count} blocking finding(s) remained at integration head \`${head_sha}\`. The judge accepted every remaining finding as a known risk${followup_suffix}; the security pass is recorded clean at this head and completion continues.${capped_suffix} Comment \`/re-security-pass\` to re-run a full audit instead.
@@ -11764,6 +11771,43 @@ PY
 # warning.  Logs SECURITY_PASS_AUDIT_TREE.
 SECURITY_PASS_AUDIT_WORKTREE=""
 SECURITY_PASS_AUDIT_SUPPORT_ROOT=""
+
+# Issue #11801: a clean security pass entered from a passed validation used to
+# leave the project at `in_progress`; when the final merge then deferred
+# (required checks not complete yet), the next poll ran the judge and
+# validated the same head a second time.  The in-process entry origin says who
+# called ensure_security_pass_before_completion:
+#   ""          every other caller -- today's behaviour (clean -> in_progress)
+#   validation  mark_validation_complete
+#   resume      the poll loop's `security-pass` resume arm
+# A clean pass returns to `validating` + `ai:validated` only when this is
+# validation/resume AND the persisted state records a validation origin for
+# the current validation cycle with its 40-hex head (security_pass_origin*),
+# so the existing
+# `validating` wait loop retries mark_validation_complete, which retries the
+# final merge only while the integration head is the one validation passed.
+SECURITY_PASS_ENTRY_ORIGIN=""
+
+# Prints the status a clean security pass writes: `validating` for a
+# validation-origin pass of the current validation cycle (issue #11801),
+# otherwise `in_progress` (unchanged behaviour).  Reads STATE_FILE only.
+_security_pass_clean_next_status() {
+  if [ "${ENABLE_VALIDATION:-false}" = "true" ]; then
+    case "${SECURITY_PASS_ENTRY_ORIGIN:-}" in
+      validation|resume)
+        if jq -e '
+          (.security_pass_origin // "") == "validation"
+          and ((.security_pass_origin_validation_cycle // -1) == (.validation_cycle // 1))
+          and ((.security_pass_origin_head_sha // "") | test("^[0-9a-f]{40}$"))
+        ' "${STATE_FILE}" >/dev/null 2>&1; then
+          printf 'validating\n'
+          return 0
+        fi
+        ;;
+    esac
+  fi
+  printf 'in_progress\n'
+}
 
 security_pass_audit_clean_worktree_enabled() {
   case "$(printf '%s' "${SECURITY_PASS_AUDIT_CLEAN_WORKTREE_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" in
@@ -12258,11 +12302,37 @@ run_security_pass_inline() {
     echo "=== END UNTRUSTED TRACKING ISSUE SNAPSHOT ==="
   } > "${context_file}"
 
-  jq '
+  # Issue #11801: a pass entered from mark_validation_complete records the
+  # validation origin, cycle and the head validation passed at, so a pass
+  # that spans several polls still knows it.  An origin already recorded for
+  # this cycle is kept: a pass re-run on a moved head must not replace the
+  # validated head, or the head check in mark_validation_complete could not
+  # see the move.  Other entries leave the origin fields untouched.
+  jq --arg entry_origin "${SECURITY_PASS_ENTRY_ORIGIN:-}" --arg head "${current_head_sha}" '
     .status = "security-pass"
     | .security_pass_status = "running"
     | .security_pass_head_sha = ""
     | .security_pass_active_fix_issues = []
+    | if $entry_origin == "validation"
+        and ((.security_pass_origin // "") != "validation"
+          or ((.security_pass_origin_validation_cycle // -1) != (.validation_cycle // 1)))
+      then
+        .security_pass_origin = "validation"
+        | .security_pass_origin_validation_cycle = (.validation_cycle // 1)
+        | .security_pass_origin_head_sha = ($head | ascii_downcase)
+      elif $entry_origin == "validation"
+        and (.security_pass_origin // "") == "validation"
+        and ((.security_pass_origin_validation_cycle // -1) == (.validation_cycle // 1))
+        and ((.security_pass_origin_head_sha // "") == "")
+      then
+        # Origin pre-recorded by mark_validation_complete in this same call
+        # without a head yet: record it now.  Only a `validation` entry may
+        # fill it, because its gate resolved the head in the call that
+        # validation completed in.  A `resume` entry (after a fail-closed
+        # attempt) may audit a head synced in since then, so it leaves the
+        # head empty and a clean result falls back to `in_progress`.
+        .security_pass_origin_head_sha = ($head | ascii_downcase)
+      else . end
   ' "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
   reconcile_tracking_body_after_security_pass_transition
   post_state_comment || true
@@ -12495,10 +12565,17 @@ run_security_pass_inline() {
   ' "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
 
   if [ "${finding_count}" -eq 0 ]; then
-    jq '.status = "in_progress" | .security_pass_active_fix_issues = []' \
+    local security_pass_clean_status
+    security_pass_clean_status="$(_security_pass_clean_next_status)"
+    jq --arg next_status "${security_pass_clean_status}" '.status = $next_status | .security_pass_active_fix_issues = []' \
       "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
     reconcile_tracking_body_after_security_pass_transition
     post_state_comment || true
+    if [ "${security_pass_clean_status}" = "validating" ]; then
+      # Issue #11801: back to the validating wait loop; never leave the
+      # project at ai:security-pass while it only waits for its final PR.
+      set_tracking_phase_label "ai:validated"
+    fi
     echo "SECURITY_PASS_CLEAN tracking_issue=${TRACKING_NUM} head_sha=${current_head_sha} advisory=${advisory_count}"
     return 0
   fi
@@ -23639,8 +23716,82 @@ mark_validation_complete() {
 
   # Seed final_merge_attempt_count on legacy state blobs that predate this field.
   ensure_integration_conflict_state_fields
+	# Issue #11801: a clean validation-origin pass for this cycle already
+	# recorded means this call retries a final merge that had to wait.
+	local _mvc_retry_entry="false"
+	if jq -e --argjson cycle "${validation_cycle:-1}" '
+		(.security_pass_origin // "") == "validation"
+		and (.security_pass_origin_validation_cycle // -1) == $cycle
+		and (.security_pass_status // "") == "passed"
+	' "${STATE_FILE}" >/dev/null 2>&1; then
+		_mvc_retry_entry="true"
+	fi
+	# Issue #11801: record the validation origin and cycle before the gate,
+	# so a pass that fails closed before its start-of-pass write (fetch,
+	# checkout, asset or ref failure) still resumes as a validation-origin
+	# pass.  The head is left to the start-of-pass write; an origin already
+	# recorded for this cycle is kept.
+	local _mvc_origin_fresh="false"
+	if [ "${ENABLE_SECURITY_PASS}" = "true" ]; then
+		if ! jq -e '(.security_pass_origin // "") == "validation"
+				and (.security_pass_origin_validation_cycle // -1) == (.validation_cycle // 1)' \
+			"${STATE_FILE}" >/dev/null 2>&1; then
+			_mvc_origin_fresh="true"
+		fi
+		jq 'if (.security_pass_origin // "") == "validation"
+				and (.security_pass_origin_validation_cycle // -1) == (.validation_cycle // 1)
+			then . else
+				.security_pass_origin = "validation"
+				| .security_pass_origin_validation_cycle = (.validation_cycle // 1)
+				| del(.security_pass_origin_head_sha)
+			end' "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
+	fi
+	SECURITY_PASS_ENTRY_ORIGIN="validation"
 	if ! ensure_security_pass_before_completion "${integration_branch}" "${default_branch}" "${_security_final_pr_json}"; then
+		SECURITY_PASS_ENTRY_ORIGIN=""
 		return 0
+	fi
+	SECURITY_PASS_ENTRY_ORIGIN=""
+	# Issue #11801: when the gate found the pass already valid, no
+	# start-of-pass write ran, so the origin this call recorded has no head.
+	# Record the head the gate checked in this same call, so later retries
+	# compare against it and log VALIDATION_PASS_FINAL_MERGE_RETRY.
+	local _mvc_gate_head_sha=""
+	_mvc_gate_head_sha="$(printf '%s' "${SECURITY_PASS_VALIDATED_HEAD_SHA:-}" | tr '[:upper:]' '[:lower:]')"
+	if [ "${_mvc_origin_fresh}" = "true" ] && [[ "${_mvc_gate_head_sha}" =~ ^[0-9a-f]{40}$ ]]; then
+		jq --arg head "${_mvc_gate_head_sha}" 'if (.security_pass_origin // "") == "validation"
+				and (.security_pass_origin_head_sha // "") == ""
+			then .security_pass_origin_head_sha = $head else . end' \
+			"${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
+	fi
+	# Issue #11801: when the pass was entered from a passed validation of this
+	# cycle, the final merge may only go on while the integration head is the
+	# one recorded when that pass began (the head validation passed at).  A
+	# moved head goes back to the judge and a new validation, as before.
+	local _mvc_origin_head_sha=""
+	_mvc_origin_head_sha="$(jq -r --argjson cycle "${validation_cycle:-1}" '
+		if (.security_pass_origin // "") == "validation"
+			and (.security_pass_origin_validation_cycle // -1) == $cycle
+		then (.security_pass_origin_head_sha // "") else "" end
+	' "${STATE_FILE}" 2>/dev/null || true)"
+	_mvc_origin_head_sha="$(printf '%s' "${_mvc_origin_head_sha}" | tr '[:upper:]' '[:lower:]')"
+	if [ "${ENABLE_SECURITY_PASS}" = "true" ] && [[ "${_mvc_origin_head_sha}" =~ ^[0-9a-f]{40}$ ]]; then
+		local _mvc_current_head_sha=""
+		_mvc_current_head_sha="$(printf '%s' "${SECURITY_PASS_VALIDATED_HEAD_SHA:-}" | tr '[:upper:]' '[:lower:]')"
+		[[ "${_mvc_current_head_sha}" =~ ^[0-9a-f]{40}$ ]] || _mvc_current_head_sha=""
+		if [ -n "${_mvc_current_head_sha}" ] && [ "${_mvc_current_head_sha}" = "${_mvc_origin_head_sha}" ]; then
+			if [ "${_mvc_retry_entry}" = "true" ]; then
+				echo "VALIDATION_PASS_FINAL_MERGE_RETRY tracking_issue=${TRACKING_NUM} cycle=${validation_cycle} head_sha=${_mvc_current_head_sha} outcome=retry_merge"
+			fi
+		else
+			echo "VALIDATION_PASS_FINAL_MERGE_RETRY tracking_issue=${TRACKING_NUM} cycle=${validation_cycle} head_sha=${_mvc_current_head_sha:-none} outcome=head_changed validated_head_sha=${_mvc_origin_head_sha}"
+			jq '.status = "in_progress"
+				| del(.security_pass_origin, .security_pass_origin_validation_cycle, .security_pass_origin_head_sha)' \
+				"${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
+			post_state_comment || true
+			set_tracking_phase_label "ai:done"
+			return 0
+		fi
 	fi
 	if [ -z "${validation_history_raw_status}" ] || [ "${validation_history_raw_status}" = "null" ]; then
 		validation_history_raw_status="pass"
@@ -23718,7 +23869,8 @@ mark_validation_complete() {
     jq --arg sha "${_exhausted_head_sha}" '.status = "failed"
         | .final_merge_status = "failed"
         | .final_merge_failure_kind = "final_merge_exhausted"
-        | .final_merge_failure_head_sha = $sha' \
+        | .final_merge_failure_head_sha = $sha
+        | del(.security_pass_origin, .security_pass_origin_validation_cycle, .security_pass_origin_head_sha)' \
       "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
     _final_status="failed"
     post_state_comment || true
@@ -23763,7 +23915,8 @@ Manual intervention required: resolve the blocking condition on the final PR (me
      | .final_merge_failure_kind = null
      | .final_merge_ineligible_blocked_at_sha = ""
      | .final_merge_ineligible_first_blocked_at_utc = 0
-     | .final_merge_ineligible_alert_sent_for_sha = ""' \
+     | .final_merge_ineligible_alert_sent_for_sha = ""
+     | del(.security_pass_origin, .security_pass_origin_validation_cycle, .security_pass_origin_head_sha)' \
     "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
   post_state_comment || true
   emit_orchestrator_completion_lessons
@@ -44313,9 +44466,17 @@ Security-pass fix issue #${SECURITY_FIX_ISSUE} was closed by orchestrator stall 
   fi
 
   if [ "${PROJECT_STATUS}" = "security-pass" ]; then
+    # Issue #11801: a resumed pass of a validation-origin project returns to
+    # `validating` + `ai:validated` when clean and its validated head is
+    # already recorded, so this same tick reaches mark_validation_complete
+    # through the validating branch below.  Without a recorded head the
+    # clean pass falls back to `in_progress` (judge, then validation).
+    SECURITY_PASS_ENTRY_ORIGIN="resume"
     if ! ensure_security_pass_before_completion "${INTEGRATION_BRANCH_TRACKING}" "${DEFAULT_BRANCH_TRACKING}"; then
+      SECURITY_PASS_ENTRY_ORIGIN=""
       continue
     fi
+    SECURITY_PASS_ENTRY_ORIGIN=""
     PROJECT_STATUS="$(jq -r '.status' "${STATE_FILE}")"
     TRACKING_LABELS="$(get_issue_labels_json "${TRACKING_NUM}")"
   fi
@@ -50458,6 +50619,13 @@ PRs to revert: ${REVERT_COUNT}"
         if [ "${PROJECT_STATUS}" = "failed" ]; then
           continue
         fi
+      fi
+      # Issue #11801: a pass entered from the judge's verdict is never a
+      # validation-origin pass; clear any recorded origin so a clean result
+      # keeps today's in_progress -> validation path.
+      if jq -e 'has("security_pass_origin") or has("security_pass_origin_validation_cycle") or has("security_pass_origin_head_sha")' "${STATE_FILE}" >/dev/null 2>&1; then
+        jq 'del(.security_pass_origin, .security_pass_origin_validation_cycle, .security_pass_origin_head_sha)' \
+          "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
       fi
       if ! ensure_security_pass_before_completion "${FINAL_INTEGRATION_BRANCH}" "${FINAL_DEFAULT_BRANCH}"; then
         continue
