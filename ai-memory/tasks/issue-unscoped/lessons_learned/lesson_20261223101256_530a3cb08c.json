@@ -1,0 +1,22 @@
+{
+  "discovered_at": "2026-12-23T10:12:56Z",
+  "issue_number": null,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 003 as out-of-scope; anchor=tools/runner_scaler/runner_scaler/reconcile.py:1990-2083; cited_path=hotfix/runner-scaler-live (a separate branch, not a file in this PR); files_touched=README.md, agents.d/runner-scaler-move-stuck-ci-runs.md, changelog.d/runner-scaler-move-stuck-ci-runs.md, tests/runner_scaler_fakes.py, tests/test_runner_scaler_clients.py, tests/test_runner_scaler_reconcile.py, tools/runner_scaler/runner_scaler/config.py, tools/runner_scaler/runner_scaler/github_app.py, tools/runner_scaler/runner_scaler/reconcile.py.",
+  "phase": "review_autofix",
+  "pr_number": 11783,
+  "record_id": "lesson_20261223101256_530a3cb08c",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "hotfix/runner-scaler-live (a separate branch, not a file in this PR)",
+    "tools/runner_scaler/runner_scaler/reconcile.py",
+    "README.md",
+    "agents.d/runner-scaler-move-stuck-ci-runs.md",
+    "changelog.d/runner-scaler-move-stuck-ci-runs.md",
+    "tests/runner_scaler_fakes.py",
+    "tests/test_runner_scaler_clients.py",
+    "tests/test_runner_scaler_reconcile.py",
+    "tools/runner_scaler/runner_scaler/config.py",
+    "tools/runner_scaler/runner_scaler/github_app.py"
+  ]
+}
