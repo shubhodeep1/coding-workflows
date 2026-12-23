@@ -1,0 +1,14 @@
+{
+  "discovered_at": "2026-12-23T11:02:10Z",
+  "issue_number": 10453,
+  "lesson_kind": "project_retrospective",
+  "lesson_text": "Orchestrator project \"Daily issue/PR audit: act on blocked items, and make human steps operator steps by default (plan phases 1, 2, 3, 4, 5a, 5b, 5c, 6, 7)\" (#10453): issues stalled and needed automated recovery (19 time(s)). Causes: stuck in ai:done for 121m; recovery: retrigger_review (#10454); stuck in ai:done for 120m; recovery: retrigger_review (#10515); stuck in ai:done for 206m; recovery: retrigger_review (#10515); stuck in ai:done for 124m; recovery: run_stall_judge (#10515); stuck in ai:done for 137m; recovery: run_stall_judge (#10515); stuck in ai:done for 131m; recovery: run_stall_judge (#10515); stuck in ai:done for 130m; recovery: run_stall_judge (#10515); stuck in ai:done for 179m; recovery: retrigger_review (#10658); stuck in ai:done for 127m; recovery: retrigger_review (#10658); stuck in ai:done for 145m; recovery: retrigger_review (#10696); stuck in ai:done for 134m; recovery: retrigger_review (#10696); stuck in ai:done for 120m; recovery: run_stall_judge (#10696); stuck in ai:done for 124m; recovery: retrigger_review (#11296); stuck in ai:done for 127m; recovery: retrigger_review (#11296); stuck in ai:done for 136m; recovery: run_stall_judge (#11296); stuck in ai:done for 128m; recovery: run_stall_judge (#11296); stuck in ai:done for 141m; recovery: run_stall_judge (#11296); stuck in ai:done for 153m; recovery: run_stall_judge (#11296); stuck in ai:done for 132m; recovery: retrigger_review (#11296). Similar work may need smaller, more explicit issues for these phases.",
+  "phase": "orchestrator_completion",
+  "pr_number": 10511,
+  "record_id": "lesson-orchestrator-10453-stall-recovery-76507f50769314a5",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "source:stall_recovery",
+    "project:10453"
+  ]
+}
