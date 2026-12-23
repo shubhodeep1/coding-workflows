@@ -2524,11 +2524,23 @@ _pr_wait_for_required_checks()
 	local _pr_wait_required_source=""
 	local _pr_wait_statuses_sha="" _pr_wait_statuses_json="" _pr_wait_statuses_last="" _pr_wait_route_reads=0
 	local wait_ticks=0 cur_interval=0 last_fp="" next_sleep=0
+	# Issue #11721: cancelled final-CI attempt probe (see
+	# _pr_final_ci_attempt_cancelled). On for the marking callers
+	# (max_minutes > 0) and for a caller that opts in with
+	# PR_CHECKS_CI_CANCELLED_PROBE=true (the merge-train resume step); other
+	# 0-minute callers make no extra call and log exactly as before.
+	local ci_cancel_probe=0 ci_attempt_field=""
 	PR_CHECKS_LAST_CHECK_RUNS_FP=""
 	ci_required_name="$(_pr_auto_merge_required_ci_check_name "${base_ref}")"
 	PR_CHECKS_WAIT_OUTCOME="timeout"
 	PR_CHECKS_WAIT_WAITED_S=0
+	PR_CHECKS_WAIT_CI_CANCELLED=""
+	# shellcheck disable=SC2034  # read by callers
+	PR_CHECKS_WAIT_CI_CANCELLED_RUN=""
 	[[ "${max_minutes}" =~ ^[0-9]+$ ]] || max_minutes=45
+	if [ "${max_minutes}" -gt 0 ] || [ "${PR_CHECKS_CI_CANCELLED_PROBE:-}" = "true" ]; then
+		ci_cancel_probe=1
+	fi
 	[[ "${poll_seconds}" =~ ^[1-9][0-9]*$ ]] || poll_seconds=60
 	if ! [[ "${poll_max_seconds}" =~ ^[1-9][0-9]{0,5}$ ]] || ! [ "${poll_max_seconds}" -ge "${poll_seconds}" ] 2>/dev/null; then
 		poll_max_seconds="${poll_seconds}"
@@ -2645,7 +2657,36 @@ _pr_wait_for_required_checks()
 					fi
 					if [ "${PR_CHECKS_RUNS_UNRUN:-0}" -gt 0 ]; then
 						PR_CHECKS_WAIT_OUTCOME="failed"
-						echo "AUTOFIX_AUTO_MERGE_CHECKS pr=${pr_number} head_sha=${head_sha:-unknown} outcome=failed waited_s=${waited} pending=0 reason=ci_run_cancelled ci_check=${PR_CHECKS_LAST_CI_NAME:-none} ci_state=${PR_CHECKS_LAST_CI_STATE:-unknown}"
+						# Issue #11721: every run of a listed workflow was
+						# cancelled (or hit startup_failure), so no job read is
+						# needed. A marking caller records the head so the poll
+						# tick merges it once a rerun passes. A bound run that
+						# ended startup_failure is never rerun automatically, so
+						# that head reads `false` and is refused without a mark;
+						# so does a bound run of another listed workflow that
+						# ended `failure` (or any conclusion other than
+						# cancelled, success, skipped or neutral).
+						ci_attempt_field=""
+						if [ "${ci_cancel_probe}" = "1" ]; then
+							PR_CHECKS_WAIT_CI_CANCELLED="$(printf '%s' "${PR_CHECKS_RUNS_RAW_JSON:-}" | jq -r --arg ids "${PR_CHECKS_RUNS_IDS:-}" '
+								($ids | split(",") | map(select(length > 0))) as $bound
+								| [(.workflow_runs // [])[]? | select(type == "object")
+									| select(((.id // "") | tostring) as $rid | ($bound | index($rid)) != null)]
+								| if length == 0 then "unknown"
+									elif any(.[]; .conclusion == "startup_failure") then "false"
+									elif all(.[]; .status == "completed" and ((.conclusion // "") as $c | ($c == "cancelled" or $c == "success" or $c == "skipped" or $c == "neutral")))
+										and any(.[]; .conclusion == "cancelled") then "true"
+									else "false" end' 2>/dev/null | tail -n1)" || PR_CHECKS_WAIT_CI_CANCELLED=""
+							case "${PR_CHECKS_WAIT_CI_CANCELLED}" in
+								true|false) ;;
+								*) PR_CHECKS_WAIT_CI_CANCELLED="unknown" ;;
+							esac
+							ci_attempt_field=" ci_attempt=$(_pr_wait_ci_attempt_token)"
+						fi
+						echo "AUTOFIX_AUTO_MERGE_CHECKS pr=${pr_number} head_sha=${head_sha:-unknown} outcome=failed waited_s=${waited} pending=0 reason=ci_run_cancelled ci_check=${PR_CHECKS_LAST_CI_NAME:-none} ci_state=${PR_CHECKS_LAST_CI_STATE:-unknown}${ci_attempt_field}"
+						if [ "${max_minutes}" -gt 0 ] && [ "${PR_CHECKS_WAIT_CI_CANCELLED}" = "true" ]; then
+							_pr_final_ci_merge_pending_mark "${pr_number}" "${head_sha}" ci_attempt_cancelled
+						fi
 						return 1
 					fi
 				fi
@@ -2656,7 +2697,18 @@ _pr_wait_for_required_checks()
 						success) ;;
 						failure)
 							PR_CHECKS_WAIT_OUTCOME="failed"
-							echo "AUTOFIX_AUTO_MERGE_CHECKS pr=${pr_number} head_sha=${head_sha:-unknown} outcome=failed waited_s=${waited} pending=${PR_CHECKS_LAST_PENDING:-0} ci_check=${PR_CHECKS_LAST_CI_NAME:-none} ci_state=${PR_CHECKS_LAST_CI_STATE:-unknown}"
+							# Issue #11721: tell a cancelled attempt (only the
+							# aggregate job failed, others cancelled) from a real
+							# failure; only the former marks the head.
+							ci_attempt_field=""
+							if [ "${ci_cancel_probe}" = "1" ]; then
+								_pr_final_ci_attempt_cancelled "${PR_CHECKS_LAST_CI_NAME}"
+								ci_attempt_field=" ci_attempt=$(_pr_wait_ci_attempt_token)"
+							fi
+							echo "AUTOFIX_AUTO_MERGE_CHECKS pr=${pr_number} head_sha=${head_sha:-unknown} outcome=failed waited_s=${waited} pending=${PR_CHECKS_LAST_PENDING:-0} ci_check=${PR_CHECKS_LAST_CI_NAME:-none} ci_state=${PR_CHECKS_LAST_CI_STATE:-unknown}${ci_attempt_field}"
+							if [ "${max_minutes}" -gt 0 ] && [ "${PR_CHECKS_WAIT_CI_CANCELLED}" = "true" ]; then
+								_pr_final_ci_merge_pending_mark "${pr_number}" "${head_sha}" ci_attempt_cancelled
+							fi
 							return 1
 							;;
 						*)
@@ -2714,7 +2766,19 @@ _pr_wait_for_required_checks()
 			blocking)
 				if [ "${PR_CHECKS_LAST_PENDING:-0}" -eq 0 ]; then
 					PR_CHECKS_WAIT_OUTCOME="failed"
-					echo "AUTOFIX_AUTO_MERGE_CHECKS pr=${pr_number} head_sha=${head_sha:-unknown} outcome=failed waited_s=${waited} pending=0 ci_check=${PR_CHECKS_LAST_CI_NAME:-none} ci_state=${PR_CHECKS_LAST_CI_STATE:-unknown}"
+					# Issue #11721: the named CI check is in the required set
+					# (the built-in default has `lint`), so a failed `lint`
+					# lands here. Probed only when every blocking check-run
+					# belongs to the one failed CI run attempt.
+					ci_attempt_field=""
+					if [ "${ci_cancel_probe}" = "1" ] && [ "${PR_CHECKS_LAST_CI_STATE:-}" = "failure" ]; then
+						_pr_final_ci_attempt_cancelled "${PR_CHECKS_LAST_CI_NAME:-none}" "${PR_CHECKS_LAST_BLOCKING_RUN_IDS:-}"
+						ci_attempt_field=" ci_attempt=$(_pr_wait_ci_attempt_token)"
+					fi
+					echo "AUTOFIX_AUTO_MERGE_CHECKS pr=${pr_number} head_sha=${head_sha:-unknown} outcome=failed waited_s=${waited} pending=0 ci_check=${PR_CHECKS_LAST_CI_NAME:-none} ci_state=${PR_CHECKS_LAST_CI_STATE:-unknown}${ci_attempt_field}"
+					if [ "${max_minutes}" -gt 0 ] && [ "${PR_CHECKS_WAIT_CI_CANCELLED}" = "true" ]; then
+						_pr_final_ci_merge_pending_mark "${pr_number}" "${head_sha}" ci_attempt_cancelled
+					fi
 					return 1
 				fi
 				;;
@@ -7644,6 +7708,171 @@ _merge_lease_final_ci_job_failed()
 	return 1
 }
 
+# _merge_lease_final_ci_infra_rerun_hold <repo> <pr> <head> <base> <runs listing json> <workflow file>
+# (issue #11419; closes the "issue #10440 item 3" gap). Returns 0 when a lease
+# holder whose final CI failed should keep the lease because the failure is
+# infrastructure the review sweep re-runs once ("Re-run cancelled CI failed
+# jobs once", review_autofix_sweep.yml), 1 to revoke it as before
+# (final_ci_failed). It never sends the re-run itself (the sweep owns the one
+# re-run per head) and never calls `gh`.
+# Checks, in order (the first three return 1 with no log line, so the
+# ordinary revoke logs as before):
+#   1. MERGE_LEASE_INFRA_RERUN_HOLD_ENABLED: unset, empty or `true` (any case)
+#      = on; `false` = off; anything else = off with a ::warning:: (the value
+#      is never echoed).
+#   2. The gates of review_final_ci_failed_infra_verdict
+#      (scripts/review_final_ci_failed.sh): <repo> is
+#      shubhodeep1/coding-workflows (the only place the sweep re-runs),
+#      FINAL_CI_FAILED_INFRA_RERUN_ENABLED is ''/true and
+#      CI_CANCELLED_AUTO_RERUN_ENABLED is unset or `true`.
+#   3. PR_FINAL_CI_JQ_DECISION_DEF over <runs listing json> answers
+#      `exists failure` or `exists success` (no run in flight). The shared
+#      decision ranks any success first, also an older or `[sync-quick]` /
+#      `[delta]` one, while the sweep re-runs the newest run; so `exists
+#      success` goes on to step 4, which reads the newest run itself (a
+#      green one skips as newest_not_failed).
+#   4. The newest run of <workflow file> on <head> (by created_at, id, no
+#      title filter, as the sweep picks it) is a full run (a newer
+#      `[sync-quick]` / `[delta]` dispatch skips as newest_not_full, as the
+#      sweep skips not_final_ci), concluded `failure` at run_attempt 1 and
+#      no run of that workflow on the
+#      head is at run_attempt > 1 (one re-run per head, like the sweep's
+#      already_retried cap).
+#   5. Its updated_at is less than _merge_lease_idle_seconds old (0 falls
+#      back to 10800, as the head-gate grace does), so a re-run the sweep
+#      never sends ends the hold.
+#   6. ci_cancelled_rerun.py sits next to this library.
+#   7. One `classify-run` call (90 s timeout), with the stale-workflow
+#      arguments only when the budget class is usable (valid base ref and
+#      CI_BUDGET_TIMEOUT_RERUN_ENABLED ''/true), as the in-run deferral does.
+#   8. Hold verdicts: shutdown|action_resolution|checkout_fetch|abandoned, and
+#      budget_timeout only with the budget class on. Keep this list equal to
+#      the `case` lists of review_final_ci_failed_infra_verdict
+#      (tests/test_merge_lease.py pins the parity with INFRA_VERDICTS).
+# Steps 4-8 log one line to stderr:
+#   MERGE_LEASE_INFRA_RERUN_HOLD pr=<n> head=<sha> run=<id|none> outcome=hold|skip reason=<verdict|token>
+# and on hold set MERGE_LEASE_INFRA_RERUN_RUN / MERGE_LEASE_INFRA_RERUN_VERDICT.
+# Every unclear input (unparsable attempt or timestamp, missing helper,
+# classifier error or timeout) revokes as before (fail toward today).
+# API budget (§14): no call for steps 1-6 (the listing is the one
+# _pr_head_ci_runs_pending already read); the classifier reads one jobs page
+# plus at most 10 annotation GETs (one issues GET and two contents GETs more
+# on the budget-timeout path), once per held holder per tick while the hold
+# lasts (until attempt 2 starts or rerun_window_passed). Audit: _merge_lease_final_ci_job_failed reads
+# only a running run's latest jobs, and _pr_final_ci_delta_foreign_rerun only
+# `[delta]` runs; neither answers the infra question.
+_merge_lease_final_ci_infra_rerun_hold()
+{
+	local irh_repo="$1" irh_pr="$2" irh_head="$3" irh_base="$4" irh_runs_json="$5" irh_wf="$6"
+	local irh_switch irh_decision irh_run irh_id="" irh_attempt="" irh_conclusion="" irh_retried="" irh_updated=""
+	local irh_now irh_window irh_helper irh_budget_switch irh_budget_ok=false irh_budget_env=false irh_verdict="" irh_skip=""
+	local irh_newest_kind=""
+	local -a irh_stale_args=()
+	MERGE_LEASE_INFRA_RERUN_RUN=""
+	MERGE_LEASE_INFRA_RERUN_VERDICT=""
+	irh_switch="$(printf '%s' "${MERGE_LEASE_INFRA_RERUN_HOLD_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')"
+	case "${irh_switch}" in
+		''|true) ;;
+		false) return 1 ;;
+		*)
+			echo "::warning::MERGE_LEASE_INFRA_RERUN_HOLD_ENABLED has an unrecognised value; a lease holder whose final CI failed on infrastructure is revoked as before. Use true or false." >&2
+			return 1
+			;;
+	esac
+	[ "${irh_repo}" = "shubhodeep1/coding-workflows" ] || return 1
+	case "$(printf '%s' "${FINAL_CI_FAILED_INFRA_RERUN_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" in
+		''|true) ;;
+		*) return 1 ;;
+	esac
+	[ "$(printf '%s' "${CI_CANCELLED_AUTO_RERUN_ENABLED-true}" | tr '[:upper:]' '[:lower:]')" = "true" ] || return 1
+	[[ "${irh_pr}" =~ ^[1-9][0-9]*$ ]] && [[ "${irh_head}" =~ ^[0-9a-f]{40}$ ]] || return 1
+	[[ "${irh_wf}" =~ ^[A-Za-z0-9._-]+\.ya?ml$ ]] || return 1
+	irh_decision="$(printf '%s' "${irh_runs_json}" | jq -r --arg path ".github/workflows/${irh_wf}" --arg sha "${irh_head}" "${PR_FINAL_CI_JQ_DECISION_DEF}"' _pr_final_ci_decision' 2>/dev/null | tail -n1)"
+	case "${irh_decision}" in
+		"exists failure"|"exists success") ;;
+		*) return 1 ;;
+	esac
+	# The newest full run of the head, from the listing (no API call).
+	irh_run="$(printf '%s' "${irh_runs_json}" | jq -r --arg path ".github/workflows/${irh_wf}" --arg sha "${irh_head}" '
+		[.workflow_runs[]? | select(type == "object")
+			| select(((.path // "") | split("@") | .[0]) == $path and (.head_sha // "") == $sha)] as $runs
+		| ([$runs[] | select((.display_title // "") as $irh_title
+				| ($irh_title | endswith(" [sync-quick]")) or ($irh_title | endswith(" [delta]")) | not)]
+			| sort_by((.created_at // "" | tostring), (.id // 0 | tonumber? // 0)) | last) as $run
+		| ([$runs[] | select(((.run_attempt // 1) | tonumber? // 1) > 1)] | length) as $retried
+		| ($runs | sort_by((.created_at // "" | tostring), (.id // 0 | tonumber? // 0)) | last) as $irh_newest
+		| if ($run | type) == "object" then
+			"\($run.id // "-") \($run.run_attempt // "-") \($run.conclusion // "-") \($retried) \(
+				$run.updated_at
+				| if type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$")
+					then (try (sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601 | floor | tostring) catch "-")
+					else "-" end) \(if ($irh_newest | type) == "object" and ($irh_newest.id // null) == ($run.id // null)
+					then "full" else "other" end)"
+		else "" end' 2>/dev/null | tail -n1)"
+	read -r irh_id irh_attempt irh_conclusion irh_retried irh_updated irh_newest_kind <<<"${irh_run}"
+	if ! [[ "${irh_id:-}" =~ ^[1-9][0-9]*$ ]] || ! [[ "${irh_attempt:-}" =~ ^[1-9][0-9]*$ ]] || ! [[ "${irh_retried:-}" =~ ^[0-9]+$ ]]; then
+		irh_skip="attempt_unknown"
+		[[ "${irh_id:-}" =~ ^[1-9][0-9]*$ ]] || irh_id=""
+	elif [ "${irh_newest_kind:-}" != "full" ]; then
+		# The head's newest run is a [sync-quick] / [delta] dispatch newer
+		# than the full run: the sweep skips it as not_final_ci
+		# (ci_cancelled_rerun.py process) and sends no re-run, so no hold.
+		irh_skip="newest_not_full"
+	elif [ "${irh_conclusion}" != "failure" ]; then
+		irh_skip="newest_not_failed"
+	elif [ "${irh_attempt}" != "1" ] || [ "${irh_retried}" != "0" ]; then
+		irh_skip="not_attempt_one"
+	elif ! [[ "${irh_updated:-}" =~ ^[0-9]+$ ]]; then
+		irh_skip="attempt_unknown"
+	fi
+	if [ -z "${irh_skip}" ]; then
+		irh_window="$(_merge_lease_idle_seconds)"
+		[[ "${irh_window}" =~ ^[0-9]+$ ]] && [ "${irh_window}" -gt 0 ] || irh_window=10800
+		irh_now="$(date -u +%s)"
+		if [ $((irh_now - irh_updated)) -ge "${irh_window}" ]; then
+			irh_skip="rerun_window_passed"
+		fi
+	fi
+	# dirname also covers a library sourced by a bare file name.
+	irh_helper="$(dirname -- "${BASH_SOURCE[0]}")/ci_cancelled_rerun.py"
+	if [ -z "${irh_skip}" ] && [ ! -f "${irh_helper}" ]; then
+		irh_skip="helper_missing"
+	fi
+	if [ -z "${irh_skip}" ]; then
+		irh_budget_switch="$(printf '%s' "${CI_BUDGET_TIMEOUT_RERUN_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')"
+		if [[ "${irh_base}" =~ ^[A-Za-z0-9._/-]+$ ]] && [[ "${irh_base}" != *..* ]] && [[ "${irh_base}" != -* ]] \
+			&& { [ -z "${irh_budget_switch}" ] || [ "${irh_budget_switch}" = "true" ]; }; then
+			irh_budget_ok=true
+			irh_budget_env="${CI_BUDGET_TIMEOUT_RERUN_ENABLED:-true}"
+			irh_stale_args=(--stale-workflow-head "${irh_head}" --stale-workflow-base "${irh_base}")
+		fi
+		irh_verdict="$(CI_BUDGET_TIMEOUT_RERUN_ENABLED="${irh_budget_env}" PYTHONDONTWRITEBYTECODE=1 timeout 90 python3 "${irh_helper}" classify-run \
+			--repo "${irh_repo}" --run-id "${irh_id}" --ignore-job final-ci-failed \
+			${irh_stale_args[@]+"${irh_stale_args[@]}"} 2>/dev/null | tail -n1)"
+		case "${irh_verdict}" in
+			shutdown|action_resolution|checkout_fetch|abandoned) ;;
+			budget_timeout)
+				[ "${irh_budget_ok}" = "true" ] || irh_skip="verdict_budget_timeout"
+				;;
+			*)
+				if [[ "${irh_verdict}" =~ ^[a-z_]{1,40}$ ]]; then
+					irh_skip="verdict_${irh_verdict}"
+				else
+					irh_skip="classifier_failed"
+				fi
+				;;
+		esac
+	fi
+	if [ -n "${irh_skip}" ]; then
+		echo "MERGE_LEASE_INFRA_RERUN_HOLD pr=${irh_pr} head=${irh_head} run=${irh_id:-none} outcome=skip reason=${irh_skip}" >&2
+		return 1
+	fi
+	MERGE_LEASE_INFRA_RERUN_RUN="${irh_id}"
+	MERGE_LEASE_INFRA_RERUN_VERDICT="${irh_verdict}"
+	echo "MERGE_LEASE_INFRA_RERUN_HOLD pr=${irh_pr} head=${irh_head} run=${irh_id} outcome=hold reason=${irh_verdict}" >&2
+	return 0
+}
+
 # _merge_lease_pr_eligible <pr> <head_sha> <title> <draft> [<base>] [<trusted_login>] [<hold_since_epoch>] [<labels_nl>]
 # Phase 2 (Refs #9781): 0 when the PR can still merge or eligibility cannot
 # be read (fail-open), 1 when it cannot (MERGE_LEASE_INELIGIBLE_REASON =
@@ -7708,6 +7937,16 @@ _merge_lease_final_ci_job_failed()
 # (0 when none was made). The tick's idle test keeps a green holder
 # (reason=holder_final_ci_green) and counts a recently completed run as
 # activity (reason=holder_recent_run_completed).
+# Issue #11419 (infra re-run hold): a holder (<hold_since_epoch> given)
+# whose wait ended `failed` is kept (return 0, MERGE_LEASE_CI_ACTIVE=true,
+# MERGE_LEASE_INFRA_RERUN_HELD=true; MERGE_LEASE_INFRA_RERUN_RUN and
+# MERGE_LEASE_INFRA_RERUN_VERDICT name the run and verdict) when
+# _merge_lease_final_ci_infra_rerun_hold says its full final-CI run failed at
+# attempt 1 on an infrastructure verdict the sweep re-runs once. The tick logs
+# `outcome=held reason=final_ci_infra_rerun`. Switch
+# MERGE_LEASE_INFRA_RERUN_HOLD_ENABLED (default true; false = revoke as
+# before). API: +1 classify-run call (see that helper) only on that path;
+# the runs listing is the one the wait already read. Waiters are unchanged.
 _merge_lease_pr_eligible()
 {
 	local elig_pr="$1" elig_head="$2" elig_title="$3" elig_draft="$4" elig_base="${5:-}" elig_login="${6:-}" elig_since="${7:-}"
@@ -7723,6 +7962,9 @@ _merge_lease_pr_eligible()
 	MERGE_LEASE_HEAD_LAST_RUN_COMPLETED_EPOCH=0
 	MERGE_LEASE_ELIGIBLE_STATUSES_JSON=""
 	MERGE_LEASE_ELIGIBLE_STATUSES_HEAD=""
+	MERGE_LEASE_INFRA_RERUN_HELD="false"
+	MERGE_LEASE_INFRA_RERUN_RUN=""
+	MERGE_LEASE_INFRA_RERUN_VERDICT=""
 	if [ "${elig_draft}" = "true" ]; then
 		MERGE_LEASE_INELIGIBLE_REASON="draft"
 		return 1
@@ -7866,6 +8108,19 @@ _merge_lease_pr_eligible()
 		if [ "${PR_CHECKS_RUNS_READ:-}" = "true" ] && [ -n "${PR_CHECKS_RUNS_RAW_JSON:-}" ] \
 			&& elig_final_ci_wf="$(_pr_final_ci_wiring_workflow 2>/dev/null)" \
 			&& _pr_final_ci_delta_foreign_rerun "${elig_repo}" "${elig_pr}" "${elig_head}" "${PR_CHECKS_RUNS_RAW_JSON}" "${elig_final_ci_wf}"; then
+			MERGE_LEASE_CI_ACTIVE="true"
+			return 0
+		fi
+		# Issue #11419: a holder whose full final-CI run failed at attempt 1
+		# on an infrastructure verdict keeps the lease while the review
+		# sweep's one re-run of its failed jobs is pending or running (CI
+		# counts as active, so the idle test and the kept-holder re-dispatch
+		# leave it alone). Waiters are still skipped as final_ci_failed.
+		elig_final_ci_wf=""
+		if [ -n "${elig_since}" ] && [ "${PR_CHECKS_RUNS_READ:-}" = "true" ] && [ -n "${PR_CHECKS_RUNS_RAW_JSON:-}" ] \
+			&& elig_final_ci_wf="$(_pr_final_ci_wiring_workflow 2>/dev/null)" && [ -n "${elig_final_ci_wf}" ] \
+			&& _merge_lease_final_ci_infra_rerun_hold "${elig_repo}" "${elig_pr}" "${elig_head}" "${elig_base}" "${PR_CHECKS_RUNS_RAW_JSON}" "${elig_final_ci_wf}"; then
+			MERGE_LEASE_INFRA_RERUN_HELD="true"
 			MERGE_LEASE_CI_ACTIVE="true"
 			return 0
 		fi
@@ -9572,6 +9827,14 @@ _merge_lease_gate()
 # fun-token-multi-chain PR 1086 sat green and approved for 9 days because no
 # new review run came after the read failed.
 #
+# Issue #11721: `ci_attempt_cancelled` is a merge-path wait that saw the
+# head's final CI attempt cancelled (_pr_final_ci_attempt_cancelled, or every
+# CI run cancelled: reason=ci_run_cancelled). The description carries the
+# `(ci_attempt_cancelled)` token; the tick merges once a rerun on the same
+# head passes and drops the label when the rerun really fails. Incident:
+# PR #11694 (2026-12-22) was refused on attempt 1's cancelled jobs and stayed
+# open after attempt 2 passed.
+#
 # Env: FINAL_CI_MERGE_RESUME_ENABLED (default true). API: one status POST and
 # one label POST per timed-out wait or refused merge path. Log:
 # `FINAL_CI_MERGE_PENDING pr=<n> head=<sha>
@@ -9588,6 +9851,9 @@ _pr_final_ci_merge_pending_mark()
 	case "${pending_reason}" in
 		open_guard_unavailable)
 			pending_description="Merge open-guard read failed (open_guard_unavailable); the merge-train poll tick retries the merge"
+			;;
+		ci_attempt_cancelled)
+			pending_description="Final CI attempt cancelled (ci_attempt_cancelled); merges when a rerun on this head passes"
 			;;
 		*)
 			pending_reason="checks_wait_timeout"
@@ -9622,6 +9888,125 @@ _pr_final_ci_merge_pending_mark()
 	PR_FINAL_CI_MERGE_PENDING_OUTCOME="marked"
 	echo "FINAL_CI_MERGE_PENDING pr=${pending_pr} head=${pending_head} outcome=marked reason=${pending_reason}"
 	return 0
+}
+
+# ---------------------------------------------------------------------------
+# _pr_final_ci_attempt_cancelled <ci_name> [<blocking_run_ids_lines>] (issue #11721)
+#
+# Why: when a final CI run's attempt is cancelled (no droplet took its jobs,
+# the scaler rerouted them, a backstop cancelled them) and rerun, the
+# aggregate `lint` job of the cancelled attempt fails ("CI jobs that did not
+# succeed: ..."). The review merge path read that as a real failure and
+# refused the merge, the rerun then passed, and nothing merged the PR (PR
+# #11694 and #11693 on 2026-12-22; #11694 was merged by hand an hour later).
+#
+# Input: the CI check name (the aggregate job). Optional second argument (the
+# wait's blocking arm passes PR_CHECKS_LAST_BLOCKING_RUN_IDS): every
+# `<run_id>:<conclusion>` line must name the candidate run, otherwise another
+# required check failed for real (`false`); an empty list there is `unknown`.
+# Reads only state _pr_head_ci_runs_pending filled in this poll
+# (PR_CHECKS_RUNS_RAW_JSON, PR_CHECKS_RUNS_IDS, PR_CHECKS_RUNS_READ; §14).
+# Candidate: the single bound CI run that is completed with conclusion
+# `failure`; when no bound run failed, the single one completed `cancelled`
+# (the jobs still decide). An earlier cancelled run next to a redispatched
+# run that failed therefore picks the failed run. It must carry an integer id
+# and run_attempt >= 1. The listing shows each run's latest attempt, so a
+# started rerun is not completed and never reaches this probe.
+# Classification of that attempt's jobs: `true` when every job completed, a
+# job named <ci_name> is among them, every job that did not succeed, skip or
+# stay neutral is either <ci_name> with conclusion `failure` or `cancelled`,
+# and at least one `cancelled` job never started (no positive runner_id and a
+# steps array with no step concluded success/failure). That is the
+# no-annotation path of classify_cancelled_run in scripts/ci_cancelled_rerun.py:
+# every ci.yml matrix sets `fail-fast: false`, so a job cut off at its own
+# timeout-minutes (also `cancelled`) never leaves a never-started cancelled
+# sibling, while a whole-run cancel mid-flight (backstop, scaler, a person)
+# does. The annotation fallback for a run whose cancelled jobs all started is
+# not available here, so that shape stays `false`. `false` otherwise (a real
+# failure, timed_out, action_required, only started cancelled jobs, a
+# fail-fast matrix whose failed leg cancelled the others, a null conclusion,
+# a cancelled job without a steps array); `unknown` when the state cannot be
+# read.
+# Output: PR_CHECKS_WAIT_CI_CANCELLED=true|false|unknown and
+# PR_CHECKS_WAIT_CI_CANCELLED_RUN=<run_id>/<attempt> (empty without a
+# candidate). Always returns 0.
+# API calls: at most one `actions/runs/<id>/attempts/<n>/jobs?per_page=100`
+# read through _pr_checks_wait_read; none without a candidate or when another
+# run blocks. Fail-open to today's behaviour: a failed, malformed or
+# truncated read (total_count above the listed jobs) is `unknown`, and the
+# caller then refuses without a mark exactly as before. Job names and
+# conclusions reach jq only via --arg or stdin; the run id and attempt are
+# validated as integers before they go into the URL path.
+# ---------------------------------------------------------------------------
+# shellcheck disable=SC2034  # PR_CHECKS_WAIT_CI_CANCELLED_RUN is read by callers
+_pr_final_ci_attempt_cancelled()
+{
+	local cancel_ci_name="${1:-}" cancel_blocking="${2:-}" cancel_check_blocking=0
+	local cancel_repo="${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}"
+	local cancel_candidate="" cancel_run_id="" cancel_attempt="" cancel_line="" cancel_jobs="" cancel_verdict=""
+	[ "$#" -ge 2 ] && cancel_check_blocking=1
+	PR_CHECKS_WAIT_CI_CANCELLED="unknown"
+	PR_CHECKS_WAIT_CI_CANCELLED_RUN=""
+	[ "${PR_CHECKS_RUNS_READ:-}" = "true" ] && [ -n "${PR_CHECKS_RUNS_RAW_JSON:-}" ] || return 0
+	[[ "${cancel_repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || return 0
+	case "${cancel_ci_name}" in
+		""|none|__invalid__) return 0 ;;
+	esac
+	cancel_candidate="$(printf '%s' "${PR_CHECKS_RUNS_RAW_JSON}" | jq -r --arg ids "${PR_CHECKS_RUNS_IDS:-}" '
+		($ids | split(",") | map(select(length > 0))) as $bound
+		| [(.workflow_runs // [])[]? | select(type == "object")
+			| select(((.id // "") | tostring) as $rid | ($bound | index($rid)) != null)
+			| select(.status == "completed" and (.conclusion == "failure" or .conclusion == "cancelled"))]
+		| (map(select(.conclusion == "failure"))) as $failed
+		| (if ($failed | length) > 0 then $failed else . end)
+		| if length == 1 and ((.[0].id | type) == "number") and ((.[0].run_attempt | type) == "number") and (.[0].run_attempt >= 1)
+			then "\(.[0].id | floor) \(.[0].run_attempt | floor)"
+			else "" end' 2>/dev/null | tail -n1)" || cancel_candidate=""
+	read -r cancel_run_id cancel_attempt _ <<< "${cancel_candidate}" || true
+	[[ "${cancel_run_id}" =~ ^[1-9][0-9]{0,19}$ ]] && [[ "${cancel_attempt}" =~ ^[1-9][0-9]{0,5}$ ]] || return 0
+	PR_CHECKS_WAIT_CI_CANCELLED_RUN="${cancel_run_id}/${cancel_attempt}"
+	if [ "${cancel_check_blocking}" = "1" ]; then
+		[ -n "${cancel_blocking}" ] || return 0
+		while IFS= read -r cancel_line; do
+			[ -n "${cancel_line}" ] || continue
+			if [ "${cancel_line%%:*}" != "${cancel_run_id}" ]; then
+				PR_CHECKS_WAIT_CI_CANCELLED="false"
+				return 0
+			fi
+		done <<< "${cancel_blocking}"
+	fi
+	cancel_jobs="$(_pr_checks_wait_read "repos/${cancel_repo}/actions/runs/${cancel_run_id}/attempts/${cancel_attempt}/jobs?per_page=100" 2>/dev/null)" || return 0
+	cancel_verdict="$(printf '%s' "${cancel_jobs}" | jq -r --arg ci "${cancel_ci_name}" '
+		def _never_started:
+			((.runner_id | type) != "number" or .runner_id <= 0)
+			and ((.steps | type) == "array")
+			and all(.steps[]; (type == "object") and (((.conclusion // "") as $s | ($s == "success" or $s == "failure")) | not));
+		if (type != "object") or ((.jobs | type) != "array") then "unknown"
+		elif ((.total_count // 0) | type) != "number" then "unknown"
+		elif (.total_count // 0) > (.jobs | length) then "unknown"
+		elif any(.jobs[]; (type != "object") or (.status != "completed")) then "unknown"
+		elif (any(.jobs[]; .name == $ci) | not) then "unknown"
+		else
+			[.jobs[] | select((.conclusion // "") as $c | ($c == "success" or $c == "skipped" or $c == "neutral") | not)] as $bad
+			| if ($bad | all(.[]; (.name == $ci and .conclusion == "failure") or .conclusion == "cancelled"))
+				and any(.jobs[]; .conclusion == "cancelled" and _never_started)
+			then "true" else "false" end
+		end' 2>/dev/null | tail -n1)" || cancel_verdict=""
+	case "${cancel_verdict}" in
+		true|false) PR_CHECKS_WAIT_CI_CANCELLED="${cancel_verdict}" ;;
+	esac
+	return 0
+}
+
+# Maps PR_CHECKS_WAIT_CI_CANCELLED to the `ci_attempt=` token of the
+# AUTOFIX_AUTO_MERGE_CHECKS line (issue #11721): cancelled|failed|unknown.
+_pr_wait_ci_attempt_token()
+{
+	case "${PR_CHECKS_WAIT_CI_CANCELLED:-}" in
+		true) echo "cancelled" ;;
+		false) echo "failed" ;;
+		*) echo "unknown" ;;
+	esac
 }
 
 # ---------------------------------------------------------------------------
