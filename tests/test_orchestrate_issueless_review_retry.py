@@ -924,5 +924,6 @@ def test_issueless_retry_project_branch_note_refreshed_before_terminal_exits() -
 	# An external finalize that completes the project in this tick leaves the
 	# project_branch retry list before `continue`.
 	script = _poller_text()
-	extfin = script.index('            PROJECT_STATUS="complete"\n            # Issue #11774:')
-	assert script.index('_issueless_retry_project_branch_note "${INTEGRATION_BRANCH_TRACKING}" || true\n            continue', extfin) - extfin < 300
+	note = script.index('            # Issue #11774: the state now says complete; drop the branch from\n')
+	call = script.index('_issueless_retry_project_branch_note "${INTEGRATION_BRANCH_TRACKING}" || true\n            PROJECT_STATUS="complete"\n            continue', note)
+	assert call - note < 300

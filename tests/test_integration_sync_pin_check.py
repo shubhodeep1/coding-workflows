@@ -20,9 +20,13 @@ import shlex
 import shutil
 import subprocess
 import tempfile
+import sys
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from agents_doc import documents_section, fragment_or_agents_text  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 POLLER_SCRIPT = REPO_ROOT / "scripts" / "orchestrate_poll_process.sh"
@@ -461,6 +465,6 @@ def test_switch_wiring_and_docs() -> None:
 	assert '"${INTEGRATION_SYNC_PIN_CHECK_ENABLED:-true}"' in _poller_text()
 	rows = [row for row in README_PATH.read_text(encoding="utf-8").splitlines() if row.startswith("| `INTEGRATION_SYNC_PIN_CHECK_ENABLED` |")]
 	assert len(rows) == 1 and "| `true` |" in rows[0] and "INTEGRATION_SYNC_PIN" in rows[0]
-	fragment = AGENTS_FRAGMENT.read_text(encoding="utf-8")
-	assert '<!-- agents: section="Stable log prefixes (contractual)" -->' in fragment
+	fragment = fragment_or_agents_text(AGENTS_FRAGMENT)
+	assert documents_section(fragment, "Stable log prefixes (contractual)")
 	assert "\nLOG_PREFIX.name=INTEGRATION_SYNC_PIN\n" in fragment

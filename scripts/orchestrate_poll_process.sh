@@ -44754,10 +44754,10 @@ ${_orch_extfin_validation_line}"
             if ! _smoke_fixture_alert_silenced "CRITICAL"; then
               tg_send_msg "${MSG}" "CRITICAL" >/dev/null
             fi
-            PROJECT_STATUS="complete"
             # Issue #11774: the state now says complete; drop the branch from
             # the project_branch review retry list before leaving.
             _issueless_retry_project_branch_note "${INTEGRATION_BRANCH_TRACKING}" || true
+            PROJECT_STATUS="complete"
             continue
           fi
         fi
