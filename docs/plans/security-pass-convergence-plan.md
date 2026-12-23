@@ -1,6 +1,6 @@
 # Security pass convergence: project-line scope, advisory routing, and rebinding
 
-> **Refreshed 2026-09-19.** The original plan (2026-09-06) had three phases.
+> **Refreshed 2026-09-19; status table re-checked 2026-12-23 (plan autopilot).** The original plan (2026-09-06) had three phases.
 > Its budget, delta re-audit, exhaustion table, waiver, and follow-up pieces
 > have shipped, partly under other PRs, and two later changes (the exhaustion
 > judge and the keep_fixing round cap) changed how convergence is achieved.
@@ -57,9 +57,9 @@ findings.
 | Exhaustion judge instead of terminal failure | shipped (not in the original plan) | PR #4074; `prompts/mode-judge-security-pass-exhaustion.txt`, `MAX_SECURITY_PASS_JUDGE_ROUNDS` |
 | Advisory follow-ups deferred until the integration branch merges | shipped (not in the original plan) | PR #4119; `SECURITY_PASS_ADVISORY_DEFER_UNTIL_MERGED`, `security_pass_file_deferred_advisory_followups` |
 | keep_fixing round cap; merge-time `/answer` for follow-ups parked in `ai:blocked` | in PR #4135 (pending merge) | `MAX_SECURITY_PASS_KEEP_FIXING_ROUNDS` (default 2), `security_pass_unblock_filed_advisory_followups`, state `security_pass_followups_merge_checked` |
-| **D1** line ownership via `git blame` (`SECURITY_AUDIT_LINE_OWNERSHIP`, `advisory_findings`) | **not implemented** | no identifier exists in `scripts/security_audit.sh` or the poller |
-| **D2** per-line "older than last audit" suppression, `verified_fixed_finding_ids`, `SECURITY_PASS_VERIFIED_FIXED` | **not implemented; suppression dropped by this refresh (D2′)** | prior-id re-emission is live through `SECURITY_AUDIT_PRIOR_FINDINGS`; the verified-fixed log is kept as remaining work |
-| **D3** pre-existing findings routed to advisories at audit time (uncapped; the planned `SECURITY_PASS_ADVISORY_FOLLOWUP_CAP` was dropped on 2026-09-25) | **not implemented** | advisories today come only from the judge or a waive, after the budget is spent |
+| **D1** line ownership via `git blame` (`SECURITY_AUDIT_LINE_OWNERSHIP`, `advisory_findings`) | **shipped in a different shape (re-checked 2026-12-23)** | `docs/plans/unattended-claude-pipeline-completion-plan.md` item 4b: `scripts/security_audit.sh` reads `SECURITY_AUDIT_LINE_OWNERSHIP` with the values `project` (default) and `off`, not `file` / `project-lines`, and tags each finding `"advisory": true/false`. The context window is `SECURITY_AUDIT_LINE_OWNERSHIP_HUNK_WINDOW` (default 40), not `SECURITY_AUDIT_OWNERSHIP_CONTEXT_LINES`, plus the deleted-guard and reference rules. The poller passes `SECURITY_AUDIT_LINE_OWNERSHIP` (`orchestrate_poll.yml`, default `project`), so the shipped kill switch is `SECURITY_AUDIT_LINE_OWNERSHIP=off`. `SECURITY_PASS_LINE_OWNERSHIP` and `SECURITY_PASS_OWNERSHIP_CONTEXT_LINES` were never added; do not add them alongside the shipped switch (§5). |
+| **D2** per-line "older than last audit" suppression, `verified_fixed_finding_ids`, `SECURITY_PASS_VERIFIED_FIXED` | **not implemented; suppression dropped by this refresh (D2′)** | prior-id re-emission is live through `SECURITY_AUDIT_PRIOR_FINDINGS`. The verified-fixed reporting (`verified_fixed_finding_ids` in the engine output, the `SECURITY_PASS_VERIFIED_FIXED` log) is the only remaining work of this plan (re-checked 2026-12-23: neither identifier exists in `scripts/`). |
+| **D3** pre-existing findings routed to advisories at audit time (uncapped; the planned `SECURITY_PASS_ADVISORY_FOLLOWUP_CAP` was dropped on 2026-09-25) | **shipped (re-checked 2026-12-23)** | `security_pass_record_line_ownership_advisories` in `scripts/orchestrate_poll_process.sh` waives the advisory-tagged findings and files their `ai:security` follow-ups through `create_security_pass_advisory_followup`, called from `run_security_pass_inline`. Advisory-free (`off` or older-engine) results stay all blocking. |
 | **D4** rebind a clean pass across a clean sync merge (`SECURITY_PASS_REBOUND`) | shipped (stuck-states P13B) | `security_pass_rebind_if_no_new_project_lines`, called in `run_security_pass_inline` after the merge base is resolved (after the budget reset); kill switch `SECURITY_PASS_REBIND_ENABLED`; skip log `SECURITY_PASS_REBIND_SKIPPED` |
 
 ## Context
@@ -360,6 +360,8 @@ run_security_pass_inline (poller, every completion route; ≈6227)
 ```
 
 ## Phases & Merge Strategy
+
+> **Remaining scope (plan autopilot audit, 2026-12-23).** D1, D3 and D4 are live (see the status table). Of Phase A, only the `verified_fixed_finding_ids` computation and its packaging (steps 4 and 5, verified-fixed part only) remain. Implement them in the shipped `project` / `off` line-ownership path of `scripts/security_audit.sh`, not behind a new `project-lines` value. Of Phase B, only the `SECURITY_PASS_VERIFIED_FIXED tracking_issue=… ids=…` log and its test remain. Skip the rebinding, kill-switch, advisory-routing and ownership-env steps, which shipped. `docs/plans/remove-unattended-pipeline-stuck-states-plan.md` P13 points here for this remaining piece.
 
 One PR per phase. Any merge order is safe: Phase A is inert until Phase B
 sets `SECURITY_AUDIT_LINE_OWNERSHIP`; Phase B treats an old engine's output
