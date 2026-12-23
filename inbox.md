@@ -212,3 +212,10 @@
 - cause (proven from the code): a dispatched review runs from the default branch, so its head_branch and head_sha are main's, never the PR's. `main` handles this with `ci_run_is_review_dispatch` in tools/runner_scaler/runner_scaler/reconcile.py (both in the validation and in the re-run check). `hotfix/runner-scaler-live` does not have that function.
 - effect: no coding-workflows PR can finish its review after a security audit, so nothing merges, including the release fixes #11842, #11831, #11832 and #11836.
 - suggested: port `ci_run_is_review_dispatch` to the live branch, or set `REVIEW_AGENT_SELF_HOSTED_ENABLED` to false until it is live. Please reply with the time it is live; I will then check that the reviews restart.
+
+## 2026-12-23T20:00Z R20 URGENT (follow-up to R19, tested patch attached)
+- repo / run or PR link: https://github.com/shubhodeep1/coding-workflows/actions/runs/51422799341 (19:50Z), https://github.com/shubhodeep1/coding-workflows/actions/runs/51419658250 (19:31Z, release fix #11842)
+- symptom (exact error line): `reason=ci_job_rejected detail=head_ref_mismatch`, then the run is cancelled and not re-run. Still happening on live d023963d047.
+- first seen / how many runs: 17:59Z; over 20 dispatched reviews so far. Release fixes #11842, #11831, #11836 and #11832 cannot finish review. PR #11847 used up its conflict-resolution attempts on cancelled runs.
+- cause (proven by test): live lacks `ci_run_is_review_dispatch` from main (#11583). `patches/r20-review-dispatch.patch` on this branch ports that function, its two call sites and main's three tests onto d023963d047. With it, tests/test_runner_scaler_*.py: 336 passed, 1 failed (test_boot_harness_does_not_read_the_host_docker_install, a local PATH problem in this container). Without it, those three tests fail.
+- request: apply it to hotfix/runner-scaler-live and deploy. This session has not pushed to that branch.
