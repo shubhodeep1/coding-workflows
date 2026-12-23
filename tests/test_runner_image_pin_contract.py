@@ -70,8 +70,10 @@ CI_ROUTED_JOBS = (
 CI_HOSTED_ONLY_JOBS = ("lint", "budget-watch", "final-ci-failed")
 CI_ROUTED_RUNS_ON_EXPRESSION = (
 	"${{ inputs.runner_image || (vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows'"
-	" && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && inputs.pr_number"
-	" && inputs.self_hosted == 'true' && format('do-runner-ci-{0}', github.run_id)) || '" + PINNED_RUNNER_LABEL + "' }}"
+	" && github.run_attempt == '1' && ((github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true')"
+	" || (vars.CI_QUICK_SELF_HOSTED_ENABLED == 'true' && github.event_name == 'pull_request' && inputs.mode == 'quick'"
+	" && github.event.pull_request.head.repo.full_name == github.repository))"
+	" && format('do-runner-ci-{0}', github.run_id)) || '" + PINNED_RUNNER_LABEL + "' }}"
 )
 # Routed jobs listed here ask for the run's -4gb label, which the runner scaler
 # serves on its CI small size (#11621 listed four jobs whose memory peaks of
@@ -111,6 +113,10 @@ SIZED_RUNS_ON = {
 	("orchestrate_poll.yml", "poll"): ("PIPELINE_RUNS_ON_POLL", "do-runner-4gb"),
 	("review_autofix.yml", "codex-agent"): ("PIPELINE_RUNS_ON_REVIEW_AGENT", "do-runner-16gb"),
 }
+# coding-workflows' own review agent may also take a runner-scaler CI droplet.
+CW_SELF_HOSTED_RUNS_ON = {
+	("review_autofix.yml", "codex-agent"): "(vars.REVIEW_AGENT_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && contains(github.workflow_ref, '/.github/workflows/internal-review.yml@') && (github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.action != 'closed' && github.event.pull_request.head.repo.full_name == github.repository)) && format('do-runner-ci-{0}', github.run_id))",
+}
 # coding-workflows' own runs ask for a per-run do-runner-ci label while the
 # runner scaler's CW_DO_OVERFLOW variable says GitHub-hosted runners are backed
 # up (attempt 1, never a fork's PR); in any other repository the branch is
@@ -143,7 +149,7 @@ ROUTED_RUNS_ON_RE = re.compile(
 	r"^(?:\s*runs-on: )?\$\{\{ vars\." + PIPELINE_RUNS_ON_VARIABLE
 	+ r" == 'do-runner' && (?:'do-runner'|"
 	+ "|".join(re.escape(f"(vars.{variable} == '{label}' && '{label}' || 'do-runner')") for variable, label in SIZED_RUNS_ON.values())
-	+ r")(?: \|\| " + re.escape(CW_OVERFLOW_BRANCH) + r")? \|\| '(?:"
+	+ r")(?: \|\| (?:" + "|".join(re.escape(segment) for segment in (CW_OVERFLOW_BRANCH, *CW_SELF_HOSTED_RUNS_ON.values())) + r"))? \|\| '(?:"
 	+ "|".join(re.escape(label) for label in ROUTED_RUNS_ON_FALLBACKS)
 	+ r")' \}\}$"
 )
@@ -190,9 +196,11 @@ def _is_routed_runs_on(text: str) -> bool:
 	return bool(ROUTED_RUNS_ON_RE.match(text))
 
 
-def _routed_runs_on_expression(fallback: str, sized: tuple[str, str] | None = None, overflow: bool = True) -> str:
+def _routed_runs_on_expression(fallback: str, sized: tuple[str, str] | None = None, overflow: bool = True, self_hosted: str | None = None) -> str:
 	target = "'do-runner'" if sized is None else f"(vars.{sized[0]} == '{sized[1]}' && '{sized[1]}' || 'do-runner')"
 	branch = " || " + CW_OVERFLOW_BRANCH if overflow else ""
+	if self_hosted:
+		branch += " || " + self_hosted
 	return "${{ vars." + PIPELINE_RUNS_ON_VARIABLE + " == 'do-runner' && " + target + branch + " || '" + fallback + "' }}"
 
 
@@ -546,7 +554,7 @@ def test_routed_jobs_keep_the_pipeline_runs_on_line() -> None:
 		assert path.is_file(), f"{_rel(path)} is missing"
 		job = _jobs(_load(path)).get(job_id)
 		assert isinstance(job, dict), f"{_rel(path)} lost job {job_id}"
-		expected = _routed_runs_on_expression(fallback, SIZED_RUNS_ON.get((name, job_id)), name not in CW_OVERFLOW_EXCLUDED_FILES and (name, job_id) not in CW_OVERFLOW_EXCLUDED_JOBS)
+		expected = _routed_runs_on_expression(fallback, SIZED_RUNS_ON.get((name, job_id)), name not in CW_OVERFLOW_EXCLUDED_FILES and (name, job_id) not in CW_OVERFLOW_EXCLUDED_JOBS, CW_SELF_HOSTED_RUNS_ON.get((name, job_id)))
 		if job.get("runs-on") != expected or not _is_routed_runs_on(expected):
 			wrong.append(f"{_rel(path)} job={job_id} runs-on={job.get('runs-on')!r}")
 	assert not wrong, f"routed jobs must keep main's PIPELINE_RUNS_ON runs-on line: {wrong}"
