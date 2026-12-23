@@ -303,10 +303,10 @@ heal_prepush_test_gate()
 	# under implement.yml's 180-minute job cap, after earlier steps and before
 	# the commit and push, so the gate and its repair turn must leave room for
 	# the scoped transfer below. One gate run is at most 10 minutes plus the
-	# wrapper's 120 s overhead and 30 s kill grace.
+	# wrapper's 240 s overhead (issue #11785) and 30 s kill grace.
 	local gate_budget="${HEAL_PREPUSH_GATE_BUDGET_SECS:-9000}"
 	[[ "${gate_budget}" =~ ^[1-9][0-9]{0,5}$ ]] || gate_budget=9000
-	if [ $(( gate_budget - $(heal_gate_elapsed) )) -lt 750 ]; then
+	if [ $(( gate_budget - $(heal_gate_elapsed) )) -lt 870 ]; then
 		echo 'HEAL_ISOLATED_EDITOR phase=prepush_gate outcome=skipped reason=step_budget' >&2
 		return 0
 	fi

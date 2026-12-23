@@ -2613,3 +2613,21 @@ def test_wrapper_runs_without_the_diff_file_when_git_diff_fails(tmp_path):
 	run_line = next(line for line in log.read_text(encoding="utf-8").splitlines() if line.startswith("run "))
 	assert "--diff-file" not in run_line and "/inputs" not in run_line
 	assert json.loads((out / "result.json").read_text(encoding="utf-8"))["status"] == "pass"
+
+
+def test_wrapper_leaves_the_diff_file_out_for_a_module_without_the_option(tmp_path):
+	# The live .claude/hooks copy alert_self_fix.sh prefers may predate --diff-file
+	# until the post-merge sync; it would exit 2 on the option (issue #11785).
+	worktree = _worktree(tmp_path)
+	env, log = _wrapper_env(tmp_path)
+	old_module = tmp_path / "old_module" / "prepush_affected_tests.py"
+	old_module.parent.mkdir()
+	old_module.write_text(MODULE_PATH.read_text(encoding="utf-8").replace('"--diff-file"', '"--other-file"'), encoding="utf-8")
+	proc, out = _run_wrapper(tmp_path, worktree, old_module, env)
+	assert proc.returncode == 0, proc.stderr
+	assert "PREPUSH_TEST_GATE phase=wrapper outcome=warning reason=diff_file_unsupported" in proc.stderr
+	run_line = next(line for line in log.read_text(encoding="utf-8").splitlines() if line.startswith("run "))
+	assert "--diff-file" not in run_line and "/inputs" not in run_line
+	for script, needle in (("review_conflict_prepare.sh", "(ap_left - 300) / 60"), ("heal_reproduce.sh", "now - 300) / 60"),
+			("heal_isolated_implement.sh", "-lt 870 ]")):
+		assert needle in (REPO_ROOT / "scripts" / script).read_text(encoding="utf-8")

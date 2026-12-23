@@ -53,7 +53,9 @@
 # Without these options the docker argv is unchanged, apart from the
 # --diff-file /inputs/diff.txt option and its read-only /inputs mount, which
 # every run without --tests-only gets when the diff could be written
-# (issue #11785; a failure logs reason=diff_file_failed and leaves both out).
+# (issue #11785; a failure logs reason=diff_file_failed, a module without the
+# option reason=diff_file_unsupported, a diff over 4 MiB
+# reason=diff_file_too_large, and each leaves both out).
 #
 # --nested-node-modules-root mounts each DIR/<project>/node_modules (the
 # nested Node projects that codex_isolated_exec.sh prepare --deps installs,
@@ -241,11 +243,24 @@ fi
 # untracked content reaches the container through the credential filter below,
 # never directly. External diff and textconv drivers stay off on the host. A
 # failure is logged and the run goes ahead without the option (fail open).
+# A module copy without the option (the live .claude/hooks copy that
+# alert_self_fix.sh prefers, until the post-merge sync updates it) would exit 2
+# on it, so it gets neither the option nor the mount (diff_file_unsupported).
+# A diff over the module's 4 MiB cap (MAX_DIFF_FILE_BYTES) is not mounted.
 diff_file_ready=false
+diff_file_size=""
 if [ -z "${tests_file_real}" ]; then
-	if mkdir -p -m 0700 "${root}/inputs" 2>/dev/null \
+	if ! grep -qF -- '"--diff-file"' "${module_real}" 2>/dev/null; then
+		gate_log "outcome=warning reason=diff_file_unsupported"
+	elif mkdir -p -m 0700 "${root}/inputs" 2>/dev/null \
 		&& "${git_safe[@]}" diff -U0 --no-color --no-ext-diff --no-textconv "${merge_base}" > "${root}/inputs/diff.txt" 2>/dev/null; then
-		diff_file_ready=true
+		diff_file_size="$(stat -c %s "${root}/inputs/diff.txt" 2>/dev/null)" || diff_file_size=""
+		if [[ "${diff_file_size}" =~ ^[0-9]+$ ]] && [ "${diff_file_size}" -le 4194304 ]; then
+			diff_file_ready=true
+		else
+			rm -f -- "${root}/inputs/diff.txt"
+			gate_log "outcome=warning reason=diff_file_too_large"
+		fi
 	else
 		rm -f -- "${root}/inputs/diff.txt"
 		gate_log "outcome=warning reason=diff_file_failed"

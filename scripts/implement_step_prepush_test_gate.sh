@@ -231,7 +231,7 @@ implement_prepush_test_gate_mode()
 	[[ "${gate_timeout}" =~ ^[0-9]+$ ]] && [ "${gate_timeout}" -ge 1 ] && [ "${gate_timeout}" -le 360 ] || gate_timeout=15
 	# Force base 10: bash arithmetic reads a leading zero (08, 030) as octal.
 	gate_timeout=$((10#${gate_timeout}))
-	# One run (timeout + 120 s) must fit the step's 55-minute budget, or the
+	# One run (timeout + 300 s) must fit the step's 55-minute budget, or the
 	# 60-minute step kill lands before result.json and the summary exist.
 	# The step-budget fit below lowers the timeout further, so a run's caller
 	# wall (timeout + 300 s, issue #11785) still fits.

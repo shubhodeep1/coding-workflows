@@ -526,9 +526,10 @@ heal_repro_inner()
 		heal_repro_log "phase=deps outcome=unavailable"
 	fi
 
-	# 6. Gate: leave 180 s for the wrapper's overhead, kill grace and slack.
+	# 6. Gate: leave 300 s for the wrapper's overhead (its wall is the timeout
+	# plus 240 s, issue #11785), kill grace and slack.
 	now="$(date +%s)"
-	minutes=$(( (heal_repro_inner_deadline - now - 180) / 60 ))
+	minutes=$(( (heal_repro_inner_deadline - now - 300) / 60 ))
 	[ "${minutes}" -ge 1 ] || minutes=1
 	local gate_args=(--worktree "${tree}" --module "${module}" --image "${image}" --base "${passing}"
 		--out-dir "${root}/gate" --timeout-minutes "${minutes}" --tests-only "${root}/tests.txt")
