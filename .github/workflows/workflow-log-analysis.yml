@@ -99,15 +99,16 @@ concurrency:
 jobs:
   collect-logs:
     if: ${{ github.event_name != 'schedule' || github.event.schedule == '0 6 * * *' || ((vars.WORKFLOW_RETRO_ENABLED || 'true') == 'true' && github.event.schedule == (vars.WORKFLOW_RETRO_CRON || '0 9 * * 1')) }}
-    runs-on: ubuntu-26.04
+    runs-on: ${{ (vars.CW_DO_OVERFLOW == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-26.04' }}
     # 60 -> 100 for the daily issue/PR audit (#10153): today's 14-20 minutes,
     # plus at most ISSUE_PR_AUDIT_TIMEOUT_MINUTES (35) of model time, about 5
     # for engine setup and about 10 for delivery and Telegram, plus headroom.
     # The audit runs as steps of this job, the only job the 06:00 event runs,
     # so the event still takes one runner (§26).
+    # 100 -> 130 for the act stage (#10602 / plan docs/plans/issue-pr-audit-act-and-operator-steps-plan.md): about 10 for the act steps, at most 15 for the private pass, 5 headroom.
     # +5 for the web egress review, Refs #10805 P5 (issue #11083): its
     # steps also run in this job, so the 06:00 event still takes one runner.
-    timeout-minutes: 105
+    timeout-minutes: 135
     permissions:
       contents: read
       actions: read
@@ -631,6 +632,7 @@ jobs:
           ISSUE_PR_AUDIT_COMMITS_FLAG: ${{ vars.ISSUE_PR_AUDIT_COMMITS_FLAG || '8' }}
           ISSUE_PR_AUDIT_STALL_HOURS: ${{ vars.ISSUE_PR_AUDIT_STALL_HOURS || '24' }}
           ISSUE_PR_AUDIT_BLOCKED_LABELS: ${{ vars.ISSUE_PR_AUDIT_BLOCKED_LABELS || '' }}
+          ISSUE_PR_AUDIT_TRACKER_LABELS: ${{ vars.ISSUE_PR_AUDIT_TRACKER_LABELS || '' }}
           ISSUE_PR_AUDIT_MAX_BLOCKED_LOGS: ${{ vars.ISSUE_PR_AUDIT_MAX_BLOCKED_LOGS || '10' }}
           ISSUE_PR_AUDIT_REDACT_PRIVATE_IN_PUBLIC: ${{ vars.ISSUE_PR_AUDIT_REDACT_PRIVATE_IN_PUBLIC || 'true' }}
         run: bash scripts/issue_pr_audit_run.sh collect
@@ -652,6 +654,59 @@ jobs:
           ISSUE_PR_AUDIT_TIMEOUT_MINUTES: ${{ vars.ISSUE_PR_AUDIT_TIMEOUT_MINUTES || '35' }}
           PYTHONDONTWRITEBYTECODE: "1"
         run: bash scripts/issue_pr_audit_run.sh analyze
+
+      # #10730 (D11): private pass over private consumer items; no token or secret here, files stay in RUNNER_TEMP (0600).
+      - name: Run private issue and PR audit pass
+        id: issue_pr_audit_analyze_private
+        if: ${{ !cancelled() && (github.event.schedule == '0 6 * * *' || github.event.inputs.issue_pr_audit == 'true') && (vars.ISSUE_PR_AUDIT_ENABLED || 'true') == 'true' && steps.issue_pr_audit_collect.outputs.digest_ready == 'true' }}
+        timeout-minutes: 20
+        continue-on-error: true
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          WORKFLOW_EDITOR_MODEL: ${{ vars.WORKFLOW_LOG_ANALYSIS_MODEL || 'openai/gpt-6-sol' }}
+          ISSUE_PR_AUDIT_ENABLED: ${{ vars.ISSUE_PR_AUDIT_ENABLED || 'true' }}
+          ISSUE_PR_AUDIT_PRIVATE_PASS_ENABLED: ${{ vars.ISSUE_PR_AUDIT_PRIVATE_PASS_ENABLED || 'true' }}
+          ISSUE_PR_AUDIT_PRIVATE_TIMEOUT_MINUTES: ${{ vars.ISSUE_PR_AUDIT_PRIVATE_TIMEOUT_MINUTES || '15' }}
+          ISSUE_PR_AUDIT_PRIVATE_MAX_ITEMS: ${{ vars.ISSUE_PR_AUDIT_PRIVATE_MAX_ITEMS || '20' }}
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: bash scripts/issue_pr_audit_run.sh analyze-private
+
+      # #10602: one ai:audit-fix issue per untracked fix plan (at most
+      # ISSUE_PR_AUDIT_ACT_MAX_ISSUES a run), before delivery so the state
+      # update records the reports whose plans are all filed.
+      - name: File issue and PR audit fix issues
+        id: issue_pr_audit_act_issues
+        if: ${{ !cancelled() && (github.event.schedule == '0 6 * * *' || github.event.inputs.issue_pr_audit == 'true') && (vars.ISSUE_PR_AUDIT_ENABLED || 'true') == 'true' && steps.issue_pr_audit_analyze.outputs.report_valid == 'true' }}
+        timeout-minutes: 10
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+          ISSUE_PR_AUDIT_ENABLED: ${{ vars.ISSUE_PR_AUDIT_ENABLED || 'true' }}
+          ISSUE_PR_AUDIT_ACT_ENABLED: ${{ vars.ISSUE_PR_AUDIT_ACT_ENABLED || 'true' }}
+          ISSUE_PR_AUDIT_ACT_MAX_ISSUES: ${{ vars.ISSUE_PR_AUDIT_ACT_MAX_ISSUES || '10' }}
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: bash scripts/issue_pr_audit_run.sh act-issues
+
+      # Issue #10613 (plan Phase 4): resume held items whose audit fix merged,
+      # then hold, record or list today's actioned items. Runs whenever the
+      # digest exists, so open holds are evaluated even without a valid report
+      # (apply then logs reason=no_actions). Writes go through GH_PAT directly
+      # (markers are trusted only from the pipeline login), never the signing
+      # shim; act-items.json stays in RUNNER_TEMP and is never uploaded.
+      - name: Hold and resume audited items
+        id: issue_pr_audit_act_items
+        if: ${{ !cancelled() && (github.event.schedule == '0 6 * * *' || github.event.inputs.issue_pr_audit == 'true') && (vars.ISSUE_PR_AUDIT_ENABLED || 'true') == 'true' && steps.issue_pr_audit_collect.outputs.digest_ready == 'true' }}
+        timeout-minutes: 10
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+          ISSUE_PR_AUDIT_ENABLED: ${{ vars.ISSUE_PR_AUDIT_ENABLED || 'true' }}
+          ISSUE_PR_AUDIT_ACT_ENABLED: ${{ vars.ISSUE_PR_AUDIT_ACT_ENABLED || 'true' }}
+          ISSUE_PR_AUDIT_ACT_MAX_UNSTICKS: ${{ vars.ISSUE_PR_AUDIT_ACT_MAX_UNSTICKS || '10' }}
+          ISSUE_PR_AUDIT_ACT_MAX_CYCLES: ${{ vars.ISSUE_PR_AUDIT_ACT_MAX_CYCLES || '2' }}
+          ISSUE_PR_AUDIT_HOLD_MAX_DAYS: ${{ vars.ISSUE_PR_AUDIT_HOLD_MAX_DAYS || '14' }}
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: bash scripts/issue_pr_audit_run.sh act-items
 
       - name: Deliver issue and PR audit report
         id: issue_pr_audit_deliver
@@ -781,7 +836,7 @@ jobs:
   weekly-retro:
     needs: collect-logs
     if: ${{ github.event_name == 'schedule' && (vars.WORKFLOW_RETRO_ENABLED || 'true') == 'true' && github.event.schedule == (vars.WORKFLOW_RETRO_CRON || '0 9 * * 1') }}
-    runs-on: ubuntu-26.04
+    runs-on: ${{ (vars.CW_DO_OVERFLOW == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-26.04' }}
     timeout-minutes: 45
     env:
       CODEX_VERSION: ${{ vars.CODEX_VERSION || 'v0.171.0' }}
@@ -1368,7 +1423,7 @@ jobs:
   analyze-commit-notify:
     needs: collect-logs
     if: ${{ github.event_name != 'schedule' }}
-    runs-on: ubuntu-26.04
+    runs-on: ${{ (vars.CW_DO_OVERFLOW == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-26.04' }}
     # Run #25558885206 cancelled at 30m 14s on this job (Codex pass alone
     # ran ~26m 31s — start 13:47:06, ##[error]The operation was canceled
     # 14:13:38). Successful neighbours took only 9–13m (e.g. 25548339583
@@ -2767,7 +2822,7 @@ jobs:
     # an open or auto-merging PR would fail the 'not found on target branch'
     # check below, so that run skips the audit instead.
     if: ${{ github.event_name != 'schedule' && success() && needs.analyze-commit-notify.outputs.analysis_status == 'completed' && (needs.analyze-commit-notify.outputs.report_delivery == '' || needs.analyze-commit-notify.outputs.report_delivery == 'pushed' || needs.analyze-commit-notify.outputs.report_delivery == 'pr_merged') }}
-    runs-on: ubuntu-26.04
+    runs-on: ${{ (vars.CW_DO_OVERFLOW == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-26.04' }}
     # Bumped 30 → 45 after run #25088541089 cancelled at 30m 16s — the
     # original 30m budget gave no headroom for LLM latency variance, and
     # `api-redundancy` was skipped (`needs: deep-audit`) when the timeout
@@ -3442,7 +3497,7 @@ jobs:
   api-redundancy:
     needs: [analyze-commit-notify, deep-audit]
     if: ${{ github.event_name != 'schedule' && success() && needs.deep-audit.outputs.audit_status == 'completed' }}
-    runs-on: ubuntu-26.04
+    runs-on: ${{ (vars.CW_DO_OVERFLOW == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-26.04' }}
     # Bumped 30 → 60 after run 25115192726 cancelled at 30m19s on this job
     # — Codex was still mid-analysis ("considering whether I can combine
     # findings from two separate call sites") when the 30m cap fired and
@@ -4156,7 +4211,7 @@ jobs:
   deliver-report:
     needs: [analyze-commit-notify, deep-audit, api-redundancy]
     if: ${{ always() && github.event_name != 'schedule' && (needs.analyze-commit-notify.outputs.committed == 'true' || needs.deep-audit.outputs.section_branch != '' || needs.api-redundancy.outputs.section_branch != '') }}
-    runs-on: ubuntu-26.04
+    runs-on: ${{ (vars.CW_DO_OVERFLOW == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-26.04' }}
     timeout-minutes: 15
     permissions:
       contents: read

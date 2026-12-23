@@ -424,6 +424,29 @@ def test_consumer_fetched_helpers_left_out_own_scripts_checked(tmp_path: Path) -
 	assert "__pycache__" not in body
 
 
+def test_origin_unverified_hold_names_missing_footer_line(tmp_path: Path) -> None:
+	# #11465: a pipeline-written issue whose source cannot be verified stays
+	# held; the comment says which footer line is missing.
+	footer_line = "`- Replaces: #<issue or PR number>`"
+	grant = dict(_grant([]), trusted=False, reason="origin_unverified")
+	comments = [_plan(), _hold([".github/workflows/y.yml"], reason="origin_unverified"), _approval()]
+	result, github_env, calls = _run(tmp_path, comments, grant)
+	_assert_outcome(result, f"IMPLEMENT_APPROVAL_HOLD_PREFLIGHT outcome=refused issue={ISSUE} reason=origin_unverified paths=1")
+	assert "SKIP_IMPLEMENT=true" in github_env.splitlines()
+	body = _comment_bodies(calls)[0]
+	assert "Reason: `origin_unverified`" in body
+	assert footer_line in body
+	assert "- Parent issue: #<n>" in body
+	assert body.rstrip().endswith(f"<!-- ai:approval-hold-preflight:v1 issue={ISSUE} approval={APPROVAL_ID} paths=1 -->")
+	assert body.count("<!--") == 1
+	# Other reasons do not carry the footer sentence.
+	other = tmp_path / "other"
+	other.mkdir()
+	result, _, calls = _run(other, [_plan(), _hold([".github/workflows/y.yml"]), _approval()], _grant([]))
+	_assert_outcome(result, f"IMPLEMENT_APPROVAL_HOLD_PREFLIGHT outcome=refused issue={ISSUE} reason=path_not_granted paths=1")
+	assert footer_line not in _comment_bodies(calls)[0]
+
+
 def test_failed_comment_post_still_skips(tmp_path: Path) -> None:
 	comments = [_plan(), _hold([".github/workflows/y.yml"]), _approval()]
 	result, github_env, calls = _run(tmp_path, comments, _grant([]), gh_rc=1)

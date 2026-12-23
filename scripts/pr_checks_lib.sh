@@ -103,7 +103,13 @@
 #                            scripts/review_enable_auto_merge.sh on its
 #                            _pr_wait_for_required_checks call and on its
 #                            post-wait _pr_base_sync_inline_merge call (whose
-#                            Step 4 wait inherits it) (issue #11281).
+#                            Step 4 wait inherits it) (issue #11281), and by
+#                            scripts/review_merge_train.sh on its approved-
+#                            and-green head check before a merge-on-grant
+#                            (issue #11331).
+#                            scripts/review_merge_train.sh
+#                            _mt_final_ci_merge_resume for open-guard retry
+#                            markers only (issue #11511).
 #   AUTO_MERGE_WAIT_WORKFLOWS — workflow names (comma-separated, default
 #                            "CI"; none/off disables) whose not-yet-completed
 #                            runs on the head keep _pr_wait_for_required_checks
@@ -1294,7 +1300,7 @@ _pr_merge_open_guard()
 	[ -n "${open_guard_reason}" ] || return 0
 	PR_MERGE_OPEN_GUARD_REASON="${open_guard_reason}"
 	if [ "${open_guard_reason}" = "pr_state_unavailable" ]; then
-		echo "::warning::Could not read the live state of PR #${open_guard_pr:-unknown} (phase ${open_guard_phase}); failing closed: nothing is merged. The next review run retries."
+		echo "::warning::Could not read the live state of PR #${open_guard_pr:-unknown} (phase ${open_guard_phase}); failing closed: nothing is merged. A review merge path that marks this head (FINAL_CI_MERGE_PENDING reason=open_guard_unavailable) is retried by the merge-train poll tick; otherwise only a new review run retries."
 	fi
 	if [ "${PR_MERGE_OPEN_GUARD_LOGGED:-}" != "true" ]; then
 		PR_MERGE_OPEN_GUARD_LOGGED="true"
@@ -1487,7 +1493,8 @@ _merge_lease_release_hold_holder()
 #       waited_s=<n> pending=<n> ci_check=<name> ci_state=<state>`.
 #       Opt-in outcome `blocked` (issue #11281, TFMS PR #6627): when the
 #       caller sets PR_CHECKS_OPTIONAL_FAILURE_GATE_CALLER=true on the call
-#       (only scripts/review_enable_auto_merge.sh does) and the required set
+#       (scripts/review_enable_auto_merge.sh and, for merge-on-grant,
+#       scripts/review_merge_train.sh do) and the required set
 #       came from the built-in default (no protection contexts,
 #       ORCH_FINAL_MERGE_REQUIRED_CHECKS unset), a wait that would return
 #       ok instead returns 1 with outcome=blocked when another check name on
@@ -1976,6 +1983,25 @@ _pr_final_ci_workflow_run()
 	return 1
 }
 
+# GitHub-hosted first, droplets as overflow (scripts/final_ci_overflow.sh).
+# Called only from _pr_ensure_final_ci once a same-repository head has been
+# cleared for droplets; clears final_ci_self_hosted (bash dynamic scope) when
+# the overflow check keeps the run on GitHub-hosted runners. A support bundle
+# that did not stage the helper next to this file keeps the run hosted and
+# says so (reason=helper_missing) instead of failing silently.
+_pr_final_ci_overflow()
+{
+	local pfco_helper
+	pfco_helper="$(dirname "${BASH_SOURCE[0]}")/final_ci_overflow.sh"
+	if [ ! -f "${pfco_helper}" ]; then
+		echo "REVIEW_FINAL_CI pr=$1 head=$2 overflow=hosted reason=helper_missing"
+		final_ci_self_hosted="false"
+		return 0
+	fi
+	bash "${pfco_helper}" "$1" "$2" || final_ci_self_hosted="false"
+	return 0
+}
+
 _pr_ensure_final_ci()
 {
 	local repo="$1" pr="$2" sha="$3" ref="${4:-}"
@@ -2186,6 +2212,11 @@ _pr_ensure_final_ci()
 		# dispatch; the full-suite dispatch below still covers the head (a
 		# duplicate run after a lost success response is harmless).
 		echo "::warning::REVIEW_FINAL_CI_DOCS_ONLY pr=${pr} head=${sha} docs_only=dispatch_refused (retrying once without docs_only)"
+	fi
+	# The overflow read runs only for the dispatches below that pass
+	# self_hosted (sync-quick, delta, full), never for a docs-only run.
+	if [ "${final_ci_self_hosted}" = "true" ]; then
+		_pr_final_ci_overflow "${pr}" "${sha}"
 	fi
 	# Sync-quick final CI (merge-base sync churn): ci.yml's tests-sync-quick
 	# re-checks the claim, so a wrong flag fails CI instead of skipping tests.
@@ -2493,11 +2524,23 @@ _pr_wait_for_required_checks()
 	local _pr_wait_required_source=""
 	local _pr_wait_statuses_sha="" _pr_wait_statuses_json="" _pr_wait_statuses_last="" _pr_wait_route_reads=0
 	local wait_ticks=0 cur_interval=0 last_fp="" next_sleep=0
+	# Issue #11721: cancelled final-CI attempt probe (see
+	# _pr_final_ci_attempt_cancelled). On for the marking callers
+	# (max_minutes > 0) and for a caller that opts in with
+	# PR_CHECKS_CI_CANCELLED_PROBE=true (the merge-train resume step); other
+	# 0-minute callers make no extra call and log exactly as before.
+	local ci_cancel_probe=0 ci_attempt_field=""
 	PR_CHECKS_LAST_CHECK_RUNS_FP=""
 	ci_required_name="$(_pr_auto_merge_required_ci_check_name "${base_ref}")"
 	PR_CHECKS_WAIT_OUTCOME="timeout"
 	PR_CHECKS_WAIT_WAITED_S=0
+	PR_CHECKS_WAIT_CI_CANCELLED=""
+	# shellcheck disable=SC2034  # read by callers
+	PR_CHECKS_WAIT_CI_CANCELLED_RUN=""
 	[[ "${max_minutes}" =~ ^[0-9]+$ ]] || max_minutes=45
+	if [ "${max_minutes}" -gt 0 ] || [ "${PR_CHECKS_CI_CANCELLED_PROBE:-}" = "true" ]; then
+		ci_cancel_probe=1
+	fi
 	[[ "${poll_seconds}" =~ ^[1-9][0-9]*$ ]] || poll_seconds=60
 	if ! [[ "${poll_max_seconds}" =~ ^[1-9][0-9]{0,5}$ ]] || ! [ "${poll_max_seconds}" -ge "${poll_seconds}" ] 2>/dev/null; then
 		poll_max_seconds="${poll_seconds}"
@@ -2614,7 +2657,36 @@ _pr_wait_for_required_checks()
 					fi
 					if [ "${PR_CHECKS_RUNS_UNRUN:-0}" -gt 0 ]; then
 						PR_CHECKS_WAIT_OUTCOME="failed"
-						echo "AUTOFIX_AUTO_MERGE_CHECKS pr=${pr_number} head_sha=${head_sha:-unknown} outcome=failed waited_s=${waited} pending=0 reason=ci_run_cancelled ci_check=${PR_CHECKS_LAST_CI_NAME:-none} ci_state=${PR_CHECKS_LAST_CI_STATE:-unknown}"
+						# Issue #11721: every run of a listed workflow was
+						# cancelled (or hit startup_failure), so no job read is
+						# needed. A marking caller records the head so the poll
+						# tick merges it once a rerun passes. A bound run that
+						# ended startup_failure is never rerun automatically, so
+						# that head reads `false` and is refused without a mark;
+						# so does a bound run of another listed workflow that
+						# ended `failure` (or any conclusion other than
+						# cancelled, success, skipped or neutral).
+						ci_attempt_field=""
+						if [ "${ci_cancel_probe}" = "1" ]; then
+							PR_CHECKS_WAIT_CI_CANCELLED="$(printf '%s' "${PR_CHECKS_RUNS_RAW_JSON:-}" | jq -r --arg ids "${PR_CHECKS_RUNS_IDS:-}" '
+								($ids | split(",") | map(select(length > 0))) as $bound
+								| [(.workflow_runs // [])[]? | select(type == "object")
+									| select(((.id // "") | tostring) as $rid | ($bound | index($rid)) != null)]
+								| if length == 0 then "unknown"
+									elif any(.[]; .conclusion == "startup_failure") then "false"
+									elif all(.[]; .status == "completed" and ((.conclusion // "") as $c | ($c == "cancelled" or $c == "success" or $c == "skipped" or $c == "neutral")))
+										and any(.[]; .conclusion == "cancelled") then "true"
+									else "false" end' 2>/dev/null | tail -n1)" || PR_CHECKS_WAIT_CI_CANCELLED=""
+							case "${PR_CHECKS_WAIT_CI_CANCELLED}" in
+								true|false) ;;
+								*) PR_CHECKS_WAIT_CI_CANCELLED="unknown" ;;
+							esac
+							ci_attempt_field=" ci_attempt=$(_pr_wait_ci_attempt_token)"
+						fi
+						echo "AUTOFIX_AUTO_MERGE_CHECKS pr=${pr_number} head_sha=${head_sha:-unknown} outcome=failed waited_s=${waited} pending=0 reason=ci_run_cancelled ci_check=${PR_CHECKS_LAST_CI_NAME:-none} ci_state=${PR_CHECKS_LAST_CI_STATE:-unknown}${ci_attempt_field}"
+						if [ "${max_minutes}" -gt 0 ] && [ "${PR_CHECKS_WAIT_CI_CANCELLED}" = "true" ]; then
+							_pr_final_ci_merge_pending_mark "${pr_number}" "${head_sha}" ci_attempt_cancelled
+						fi
 						return 1
 					fi
 				fi
@@ -2625,7 +2697,18 @@ _pr_wait_for_required_checks()
 						success) ;;
 						failure)
 							PR_CHECKS_WAIT_OUTCOME="failed"
-							echo "AUTOFIX_AUTO_MERGE_CHECKS pr=${pr_number} head_sha=${head_sha:-unknown} outcome=failed waited_s=${waited} pending=${PR_CHECKS_LAST_PENDING:-0} ci_check=${PR_CHECKS_LAST_CI_NAME:-none} ci_state=${PR_CHECKS_LAST_CI_STATE:-unknown}"
+							# Issue #11721: tell a cancelled attempt (only the
+							# aggregate job failed, others cancelled) from a real
+							# failure; only the former marks the head.
+							ci_attempt_field=""
+							if [ "${ci_cancel_probe}" = "1" ]; then
+								_pr_final_ci_attempt_cancelled "${PR_CHECKS_LAST_CI_NAME}"
+								ci_attempt_field=" ci_attempt=$(_pr_wait_ci_attempt_token)"
+							fi
+							echo "AUTOFIX_AUTO_MERGE_CHECKS pr=${pr_number} head_sha=${head_sha:-unknown} outcome=failed waited_s=${waited} pending=${PR_CHECKS_LAST_PENDING:-0} ci_check=${PR_CHECKS_LAST_CI_NAME:-none} ci_state=${PR_CHECKS_LAST_CI_STATE:-unknown}${ci_attempt_field}"
+							if [ "${max_minutes}" -gt 0 ] && [ "${PR_CHECKS_WAIT_CI_CANCELLED}" = "true" ]; then
+								_pr_final_ci_merge_pending_mark "${pr_number}" "${head_sha}" ci_attempt_cancelled
+							fi
 							return 1
 							;;
 						*)
@@ -2683,7 +2766,19 @@ _pr_wait_for_required_checks()
 			blocking)
 				if [ "${PR_CHECKS_LAST_PENDING:-0}" -eq 0 ]; then
 					PR_CHECKS_WAIT_OUTCOME="failed"
-					echo "AUTOFIX_AUTO_MERGE_CHECKS pr=${pr_number} head_sha=${head_sha:-unknown} outcome=failed waited_s=${waited} pending=0 ci_check=${PR_CHECKS_LAST_CI_NAME:-none} ci_state=${PR_CHECKS_LAST_CI_STATE:-unknown}"
+					# Issue #11721: the named CI check is in the required set
+					# (the built-in default has `lint`), so a failed `lint`
+					# lands here. Probed only when every blocking check-run
+					# belongs to the one failed CI run attempt.
+					ci_attempt_field=""
+					if [ "${ci_cancel_probe}" = "1" ] && [ "${PR_CHECKS_LAST_CI_STATE:-}" = "failure" ]; then
+						_pr_final_ci_attempt_cancelled "${PR_CHECKS_LAST_CI_NAME:-none}" "${PR_CHECKS_LAST_BLOCKING_RUN_IDS:-}"
+						ci_attempt_field=" ci_attempt=$(_pr_wait_ci_attempt_token)"
+					fi
+					echo "AUTOFIX_AUTO_MERGE_CHECKS pr=${pr_number} head_sha=${head_sha:-unknown} outcome=failed waited_s=${waited} pending=0 ci_check=${PR_CHECKS_LAST_CI_NAME:-none} ci_state=${PR_CHECKS_LAST_CI_STATE:-unknown}${ci_attempt_field}"
+					if [ "${max_minutes}" -gt 0 ] && [ "${PR_CHECKS_WAIT_CI_CANCELLED}" = "true" ]; then
+						_pr_final_ci_merge_pending_mark "${pr_number}" "${head_sha}" ci_attempt_cancelled
+					fi
 					return 1
 				fi
 				;;
@@ -3714,7 +3809,10 @@ _pr_base_fresh_for_merge()
 					# Issue #10241 (G4): the gate unlabelled an orphan; no grant will come.
 					echo "  [merge-lease] PR #${pr_number}: its ai/issue-<n> source issue is closed as not planned, so the merge lease for ${base_ref:-${PR_BASE_FRESHNESS_BASE_REF:-the base}} is not granted to it; not updating the branch."
 				else
-					if [ "${MERGE_LEASE_REASON:-}" = "claude_live_copy_hold" ]; then
+					if [ "${MERGE_LEASE_REASON:-}" = "claude_live_copy_hold" ] && [ "${CLAUDE_LIVE_COPY_HOLD_REASON:-}" = "review_mirror_commit" ]; then
+						# Issue #11344: the copies already match; a person releases the head.
+						echo "  [merge-lease] PR #${pr_number}: the review loop mirrored .claude/ live copies on ${PR_BASE_FRESHNESS_HEAD_SHA:-this head}; not taking the merge lease. A maintainer must approve this head or comment /release-claude-live <sha12> (the poll tick posts the paths and sets ai:needs-human)."
+					elif [ "${MERGE_LEASE_REASON:-}" = "claude_live_copy_hold" ]; then
 						# Issue #10612.
 						echo "  [merge-lease] PR #${pr_number}: it changes workflow-templates/.claude/ files but leaves their .claude/ live copies different on ${PR_BASE_FRESHNESS_HEAD_SHA:-this head}; not taking the merge lease. Copy each template to its live copy on this branch (the poll tick posts the paths and sets ai:needs-human)."
 					elif [ "${MERGE_LEASE_REASON:-}" = "claude_live_copy_unknown" ]; then
@@ -3773,6 +3871,9 @@ _pr_base_fresh_for_merge()
 				if [ "${MERGE_LEASE_REASON:-}" = "holder_shares_paths" ] && declare -F _merge_lease_holder_row >/dev/null 2>&1 \
 					&& [ -n "$(_merge_lease_holder_row "${pr_number}")" ]; then
 					echo "  [merge-lease] PR #${pr_number}: this PR holds the merge lease but now changes a file that earlier holder PR #${MERGE_LEASE_BLOCKER:-?} changes; merging now would make its CI run stale. No wait label is added; the review sweep retries this PR."
+				elif [ "${MERGE_LEASE_REASON:-}" = "claude_live_copy_hold" ] && [ "${CLAUDE_LIVE_COPY_HOLD_REASON:-}" = "review_mirror_commit" ]; then
+					# Issue #11344: the copies already match; a person releases the head.
+					echo "  [merge-lease] PR #${pr_number}: the review loop mirrored .claude/ live copies on ${PR_BASE_FRESHNESS_HEAD_SHA:-${head_sha:-this head}}; not merging; a merge lease slot it held is given back unless the release is skipped (a MERGE_LEASE outcome=released line confirms it). A maintainer must approve this head or comment /release-claude-live <sha12> (the poll tick posts the paths and sets ai:needs-human)."
 				elif [ "${MERGE_LEASE_REASON:-}" = "claude_live_copy_hold" ]; then
 					# Issue #10888: no other PR holds the lease in this case.
 					echo "  [merge-lease] PR #${pr_number}: it changes workflow-templates/.claude/ files but leaves their .claude/ live copies different on ${PR_BASE_FRESHNESS_HEAD_SHA:-${head_sha:-this head}}; not merging; a merge lease slot it held is given back unless the release is skipped (a MERGE_LEASE outcome=released line confirms it). Copy each template to its live copy on this branch (the poll tick posts the paths and sets ai:needs-human)."
@@ -4162,7 +4263,18 @@ _pr_final_ci_refused_base_update()
 #       <entry> is `dispatch` (from _pr_ensure_final_ci, before a dispatch)
 #       or `blocked_status` (from _pr_sync_merge_blocked_guard, when the only
 #       blocker is `<FINAL_CI_WIRING_STATUS_CONTEXT> (missing)`; it then also
-#       requires a `success` final CI run on the head).
+#       requires a `success` final CI run on the head) or
+#       `stall_final_ci_failed` (issue #11554: from invoke_stall_judge in
+#       scripts/orchestrate_poll_process.sh, after the branch listing showed a
+#       failed final CI run on the head; no runs read). For that entry the
+#       update marker's lead says the final CI failed under the branch's older
+#       workflow and carries `<!-- ai:final-ci-base-sync:v1 pr=<n> -->`, so
+#       the update counts in PR_BASE_SYNC_FINAL_CI_COUNT (the cap shared with
+#       the review sweep), and a refused update on an unmoved head posts a
+#       stall-worded note (held update_branch_refused; held head_moved and no
+#       note when one PR read shows the head moved): the first refusal per head carries
+#       reason=update_branch_failed, the second reason=update_branch_refused,
+#       so later calls hold as `recorded` before the lease.
 #       "Behind" means the base has commits to `.github/workflows/<file>`
 #       that the head lacks: the file is in the base-side file list of
 #       `compare/<head>...<base>`. A PR that edits the file itself is not
@@ -4214,7 +4326,8 @@ _pr_final_ci_refused_base_update()
 # _BASE_PATHS / _OUTCOME) covers this head and base; otherwise one
 # `GET compare/<head>...<base>`, plus, only when that compare lists 300+
 # files, one `GET commits?sha=<base>&path=<file>&per_page=1` and one
-# `GET compare/<that commit>...<head>`. `blocked_status` adds one
+# `GET compare/<that commit>...<head>` (`stall_final_ci_failed`: the same as
+# `dispatch`). `blocked_status` adds one
 # `GET actions/workflows/<file>/runs?head_sha=<head>&per_page=20` first. Only
 # when behind: one `GET user` and one paginated issue-comments read, the
 # lease gate's own calls, then the freshness update path's PUT, observe
@@ -4228,7 +4341,7 @@ _pr_final_ci_refused_base_update()
 # stays a final-CI sweep candidate pays the compare, `GET user` and comments
 # read again on each sweep tick (at most FINAL_CI_SWEEP_MAX_PER_TICK heads).
 # Log (one line per decision): `REVIEW_FINAL_CI_WIRING pr=<n> head=<sha>
-# entry=dispatch|blocked_status outcome=<word> reason=<token>`; on invalid
+# entry=dispatch|blocked_status|stall_final_ci_failed outcome=<word> reason=<token>`; on invalid
 # input `pr=`, `head=` and `entry=` may read `invalid`
 # (outcome=unknown reason=invalid_input).
 _pr_final_ci_wiring_enabled()
@@ -4308,10 +4421,10 @@ _pr_final_ci_wiring_behind_update()
 		|| ! [[ "${wiring_wf}" =~ ^[A-Za-z0-9._-]+\.ya?ml$ ]] \
 		|| ! [[ "${repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || [[ "${repo}" == *..* ]] \
 		|| ! [[ "${wiring_base}" =~ ^[A-Za-z0-9._/-]+$ ]] || [[ "${wiring_base}" == *..* ]] || [[ "${wiring_base}" == -* ]] \
-		|| { [ "${wiring_entry}" != "dispatch" ] && [ "${wiring_entry}" != "blocked_status" ]; }; then
+		|| { [ "${wiring_entry}" != "dispatch" ] && [ "${wiring_entry}" != "blocked_status" ] && [ "${wiring_entry}" != "stall_final_ci_failed" ]; }; then
 		[[ "${wiring_head}" =~ ^[0-9a-f]{40}$ ]] || wiring_head="invalid"
 		[[ "${wiring_pr}" =~ ^[1-9][0-9]*$ ]] || wiring_pr="invalid"
-		[ "${wiring_entry}" = "dispatch" ] || [ "${wiring_entry}" = "blocked_status" ] || wiring_entry="invalid"
+		[ "${wiring_entry}" = "dispatch" ] || [ "${wiring_entry}" = "blocked_status" ] || [ "${wiring_entry}" = "stall_final_ci_failed" ] || wiring_entry="invalid"
 		_pr_final_ci_wiring_log unknown invalid_input
 		return 0
 	fi
@@ -4465,6 +4578,40 @@ _pr_final_ci_wiring_behind_update()
 	# workflow checked. A set-but-empty value (final CI off) stays empty.
 	local REVIEW_FINAL_CI_WORKFLOW="${REVIEW_FINAL_CI_WORKFLOW-${wiring_wf}}"
 	if ! _pr_base_sync_for_fresh_ci "${wiring_pr}" "${wiring_head}"; then
+		if [ "${wiring_entry}" = "stall_final_ci_failed" ]; then
+			# Issue #11554: the "Final CI held ... not started" notes do not fit a
+			# head whose final CI already ran and failed, so this entry posts its
+			# own wording, with the same once-per-head markers: the first
+			# refusal posts the retry note (update_branch_failed), the second
+			# the hold (update_branch_refused), so _pr_final_ci_wiring_note_seen
+			# stops later calls before the lease (at most two lease takes per
+			# head). The stall judge decides the refused update meanwhile.
+			local wiring_stall_reason="update_branch_failed" wiring_stall_after_head=""
+			[ "${wiring_seen_rc}" -eq 3 ] && wiring_stall_reason="update_branch_refused"
+			if [ "${wiring_seen_rc}" -eq 1 ] || [ "${wiring_seen_rc}" -eq 3 ]; then
+				# One PR read, only before a note would be posted, as the dispatch
+				# path: a head another caller already moved records nothing.
+				wiring_stall_after_head="$(gh_retry _safe_gh_jq "repos/${repo}/pulls/${wiring_pr}" 2>/dev/null \
+					| jq -r 'if type == "object" then (.head.sha // "") else "" end' 2>/dev/null | tail -n1)"
+				if [[ "${wiring_stall_after_head}" =~ ^[0-9a-f]{40}$ ]] && [ "${wiring_stall_after_head}" != "${wiring_head}" ]; then
+					_pr_final_ci_wiring_log held head_moved
+					return 0
+				fi
+				[[ "${wiring_stall_after_head}" =~ ^[0-9a-f]{40}$ ]] \
+					|| echo "::warning::REVIEW_FINAL_CI_WIRING pr=${wiring_pr} head=${wiring_head} headcheck=unreadable (the refusal note posts without a confirmed head check)"
+				# shellcheck disable=SC2016  # Markdown backticks, not expansions
+				wiring_body="$(printf '**Branch update refused after a failed final CI**\n\nThe final CI run on head `%s` failed under this branch'"'"'s older `%s`, and `%s` has commits to that file that this branch lacks. GitHub refused to update the branch from `%s` (for example because of a merge conflict). The stall check tries the update at most twice per head; update the branch from `%s` (resolving any conflict) so the final CI tests the current workflow.\n\n<!-- ai:final-ci-wiring-behind:v1 pr=%s head=%s reason=%s -->' \
+					"${wiring_head}" "${wiring_path}" "${wiring_base}" "${wiring_base}" "${wiring_base}" "${wiring_pr}" "${wiring_head}" "${wiring_stall_reason}")"
+				# One attempt only: a retried POST whose first response was lost
+				# would post a duplicate.
+				_safe_gh_jq -X POST "repos/${repo}/issues/${wiring_pr}/comments" -f "body=${wiring_body}" >/dev/null 2>&1 \
+					|| echo "::warning::REVIEW_FINAL_CI_WIRING pr=${wiring_pr} head=${wiring_head} comment=post_failed (the next call tries the update again)"
+			else
+				echo "::warning::REVIEW_FINAL_CI_WIRING pr=${wiring_pr} head=${wiring_head} comment=skipped reason=notes_unreadable (the branch update was refused; the next call tries again)"
+			fi
+			_pr_final_ci_wiring_log held update_branch_refused
+			return 0
+		fi
 		if [ "${wiring_seen_rc}" -eq 1 ] || [ "${wiring_seen_rc}" -eq 3 ]; then
 			# One PR read, only before a note would be posted: a head that
 			# moved (another caller updated the branch) records nothing. The
@@ -4517,8 +4664,18 @@ _pr_final_ci_wiring_behind_update()
 		if _pr_base_sync_count "${wiring_pr}"; then
 			wiring_sync_number=$(( PR_BASE_SYNC_COUNT + 1 ))
 		fi
+		local wiring_lead=""
 		# shellcheck disable=SC2016  # Markdown backticks, not expansions
-		PR_BASE_SYNC_MARKER_LEAD="$(printf 'This branch'"'"'s `%s` lacks commits that `%s` (%s commit(s) ahead) made to it. The final CI run that the merge requires runs the branch'"'"'s copy of that workflow with the scripts from `%s`, so on the old head it would fail or never report its result.' "${wiring_path}" "${wiring_base}" "${wiring_behind_by:-?}" "${wiring_base}")" \
+		wiring_lead="$(printf 'This branch'"'"'s `%s` lacks commits that `%s` (%s commit(s) ahead) made to it. The final CI run that the merge requires runs the branch'"'"'s copy of that workflow with the scripts from `%s`, so on the old head it would fail or never report its result.' "${wiring_path}" "${wiring_base}" "${wiring_behind_by:-?}" "${wiring_base}")"
+		if [ "${wiring_entry}" = "stall_final_ci_failed" ]; then
+			# Issue #11554: the stall path's update follows a failed final CI, so
+			# it carries the review sweep's final-ci-base-sync tag and counts
+			# against the shared FINAL_CI_SWEEP_BASE_SYNC_MAX cap
+			# (_pr_base_sync_count's PR_BASE_SYNC_FINAL_CI_COUNT).
+			# shellcheck disable=SC2016  # Markdown backticks, not expansions
+			wiring_lead="$(printf 'The final CI run on this head failed under the branch'"'"'s older `%s`; `%s` (%s commit(s) ahead) changed it since, so the run tested the base'"'"'s scripts against the old workflow steps. The branch now carries the current base and the final CI run tests that combination. <!-- ai:final-ci-base-sync:v1 pr=%s -->' "${wiring_path}" "${wiring_base}" "${wiring_behind_by:-?}" "${wiring_pr}")"
+		fi
+		PR_BASE_SYNC_MARKER_LEAD="${wiring_lead}" \
 			_pr_base_sync_marker_post "${wiring_pr}" "${wiring_head}" "${wiring_sync_number}" "${MERGE_BASE_FRESHNESS_MAX_SYNCS:-2}" \
 			"${PR_BASE_SYNC_BASE_SHA}" "${PR_BASE_SYNC_MERGE_SHA}"
 		_pr_base_sync_dispatch_final_ci "${wiring_pr}" "${wiring_head}" "${PR_BASE_SYNC_MERGE_SHA}"
@@ -6082,6 +6239,17 @@ _merge_lease_pr_paths()
 # process. Log: one
 # `CLAUDE_LIVE_COPY_PREMERGE_HOLD pr= head= mode= paths= inherited= outcome= reason=`
 # line on stderr per evaluation.
+# Issue #11344: a PR whose commits carry `AI-Claude-Live-Mirror: .claude/<p>`
+# trailers (review_commit_changes.sh mirrored a template edit to its live
+# copy) is held as reason review_mirror_commit even with no drift and on any
+# branch (CLAUDE_LIVE_COPY_HOLD_MIRROR=true); drift holds keep precedence. A
+# person releases it per head (_claude_live_copy_mirror_release: an approving
+# review on the head, or `/release-claude-live <sha>`), which reads clear as
+# mirror_released_review|mirror_released_command; unreadable release evidence
+# is unknown (mirror_release_unavailable). Such a held head adds one paginated
+# reviews read and one paginated comments read (reused by apply mode) per
+# head per process; apply mode posts the mirror latch
+# (_claude_live_copy_premerge_hold_apply_mirror).
 declare -gA _CLAUDE_LIVE_COPY_HOLD_CACHE=()
 declare -gA _CLAUDE_LIVE_COPY_HOLD_APPLIED=()
 declare -gA _CLAUDE_LIVE_COPY_HOLD_PATHS_CACHE=()
@@ -6270,12 +6438,71 @@ _claude_live_copy_hold_eval()
 			# Held paths the helper left out of its capped list (named only as a count).
 			CLAUDE_LIVE_COPY_HOLD_OMITTED="$(jq -r 'if type == "object" and (.omitted | type) == "number" then .omitted else 0 end' <<< "${ce_json}" 2>/dev/null || echo 0)"
 			[[ "${CLAUDE_LIVE_COPY_HOLD_OMITTED}" =~ ^[0-9]+$ ]] || CLAUDE_LIVE_COPY_HOLD_OMITTED=0
+			# Issue #11344: a review mirror commit (reason review_mirror_commit).
+			CLAUDE_LIVE_COPY_HOLD_MIRROR="false"
+			if [ "${ce_reason}" = "review_mirror_commit" ] && jq -e 'type == "object" and .mirror == true' >/dev/null 2>&1 <<< "${ce_json}"; then
+				CLAUDE_LIVE_COPY_HOLD_MIRROR="true"
+			fi
 			CLAUDE_LIVE_COPY_HOLD_OUTCOME="held"
 			CLAUDE_LIVE_COPY_HOLD_REASON="${ce_reason}"
 			return 1
 			;;
 	esac
 	CLAUDE_LIVE_COPY_HOLD_REASON="helper_unparsed"
+	return 2
+}
+
+# `_claude_live_copy_mirror_release <pr> <head>` (issue #11344): for a head
+# held as review_mirror_commit, decide whether a person released it. One
+# paginated `pulls/<n>/reviews` read (no existing read carries review state)
+# and one paginated `issues/<n>/comments` read (kept in the caller's
+# ch_mirror_comments, so apply mode in the same call does not read it again),
+# then `sync_claude_live_copies.py mirror-release` decides: an APPROVED
+# review on exactly <head>, or a `/release-claude-live <sha>` comment naming
+# <head> (or its 12-character prefix), from a non-bot OWNER/MEMBER/COLLABORATOR
+# `User`; signed, marker-carrying or app-posted comments never count.
+# Released: returns 0, outcome clear, reason mirror_released_review|
+# mirror_released_command. Not released: returns 1 (still held). A failed read
+# or helper: returns 2, outcome unknown, reason mirror_release_unavailable
+# (fail closed). A new head needs a new release.
+_claude_live_copy_mirror_release()
+{
+	local mr_pr="$1" mr_head="$2" mr_repo="${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}"
+	local mr_script mr_reviews="" mr_comments="" mr_dir="" mr_out="" mr_released="" mr_via=""
+	mr_script="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)/sync_claude_live_copies.py"
+	# The two reads are captured before jq (as the apply path does): piped
+	# straight into `jq -s`, a failed read would look like an empty list.
+	if [ -f "${mr_script}" ] && [ ! -L "${mr_script}" ] && grep -q 'mirror-release' "${mr_script}" 2>/dev/null \
+		&& mr_reviews="$(gh_retry gh api --paginate "repos/${mr_repo}/pulls/${mr_pr}/reviews?per_page=100" 2>/dev/null)" \
+		&& mr_reviews="$(jq -s 'add // []' <<< "${mr_reviews}" 2>/dev/null)" \
+		&& jq -e 'type == "array"' >/dev/null 2>&1 <<< "${mr_reviews}" \
+		&& mr_comments="$(gh_retry gh api --paginate "repos/${mr_repo}/issues/${mr_pr}/comments?per_page=100" 2>/dev/null)" \
+		&& mr_comments="$(jq -s 'add // []' <<< "${mr_comments}" 2>/dev/null)" \
+		&& jq -e 'type == "array"' >/dev/null 2>&1 <<< "${mr_comments}" \
+		&& mr_dir="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/claude-live-copy-mirror.XXXXXX" 2>/dev/null)" \
+		&& printf '%s' "${mr_reviews}" > "${mr_dir}/reviews.json" \
+		&& printf '%s' "${mr_comments}" > "${mr_dir}/comments.json" \
+		&& mr_out="$(PYTHONDONTWRITEBYTECODE=1 PYTHONSAFEPATH=1 timeout 120 python3 -I -B "${mr_script}" mirror-release --head "${mr_head}" \
+			--reviews-file "${mr_dir}/reviews.json" --comments-file "${mr_dir}/comments.json" 2>/dev/null)" \
+		&& mr_released="$(jq -r 'if type == "object" and (.released | type) == "boolean" then (.released | tostring) else "" end' <<< "${mr_out}" 2>/dev/null)" \
+		&& [ -n "${mr_released}" ]; then
+		[ -z "${mr_dir}" ] || rm -rf -- "${mr_dir}"
+		ch_mirror_comments="${mr_comments}"
+		if [ "${mr_released}" = "true" ]; then
+			mr_via="$(jq -r '.via // ""' <<< "${mr_out}" 2>/dev/null || true)"
+			case "${mr_via}" in
+				review|command) ;;
+				*) mr_via="review" ;;
+			esac
+			CLAUDE_LIVE_COPY_HOLD_OUTCOME="clear"
+			CLAUDE_LIVE_COPY_HOLD_REASON="mirror_released_${mr_via}"
+			return 0
+		fi
+		return 1
+	fi
+	[ -z "${mr_dir}" ] || rm -rf -- "${mr_dir}"
+	CLAUDE_LIVE_COPY_HOLD_OUTCOME="unknown"
+	CLAUDE_LIVE_COPY_HOLD_REASON="mirror_release_unavailable"
 	return 2
 }
 
@@ -6301,7 +6528,10 @@ _claude_live_copy_premerge_hold_apply()
 	# The read is captured before jq: piped straight into `jq -s`, a failed
 	# read (without pipefail) would look like an empty list and post the
 	# latch comment again.
-	if ! ca_comments="$(gh_retry gh api --paginate "repos/${ca_repo}/issues/${ca_pr}/comments?per_page=100" 2>/dev/null)" \
+	if [ -n "${ch_mirror_comments:-}" ]; then
+		# Issue #11344: read moments ago by the mirror release check.
+		ca_comments="${ch_mirror_comments}"
+	elif ! ca_comments="$(gh_retry gh api --paginate "repos/${ca_repo}/issues/${ca_pr}/comments?per_page=100" 2>/dev/null)" \
 		|| ! ca_comments="$(jq -s 'add // []' <<< "${ca_comments}" 2>/dev/null)" \
 		|| ! jq -e 'type == "array"' >/dev/null 2>&1 <<< "${ca_comments}"; then
 		echo "CLAUDE_LIVE_COPY_PREMERGE_HOLD pr=${ca_pr} head=${ca_head:0:12} mode=apply outcome=apply_skipped reason=comments_unavailable" >&2
@@ -6319,6 +6549,10 @@ _claude_live_copy_premerge_hold_apply()
 		# without the label.
 		ca_outcome="already_applied"
 		ca_reason="latch_present"
+	fi
+	if [ "${CLAUDE_LIVE_COPY_HOLD_MIRROR:-false}" = "true" ]; then
+		_claude_live_copy_premerge_hold_apply_mirror "${ca_pr}" "${ca_head}" "${ca_labels}" "${ca_outcome}" "${ca_reason}"
+		return $?
 	fi
 	while IFS= read -r ca_path; do
 		[ -n "${ca_path}" ] || continue
@@ -6379,11 +6613,79 @@ ${ca_marker}"
 	return 0
 }
 
+# `_claude_live_copy_premerge_hold_apply_mirror <pr> <head> <labels_csv>
+# <outcome> <reason>` (issue #11344): the latch for a head held as
+# review_mirror_commit. Called by _claude_live_copy_premerge_hold_apply after
+# its auto-merge withdrawal and latch-presence check (<outcome> applied or
+# already_applied); same order (comment first, then ai:needs-human, then the
+# keyed operator step `claude-live-copy-pr-<n>`). The comment names the
+# mirrored live copies and how a person releases this head; it carries
+# `<!-- ai:claude-live-copy-mirror-hold:v1 pr=<n> head=<sha> -->` just above
+# the unchanged latch marker (still the last line), which lets the poller's
+# release_head_bound_needs_human_latches release the label on this same head
+# once the hold reads clear (mirror_released_*).
+_claude_live_copy_premerge_hold_apply_mirror()
+{
+	local cm_pr="$1" cm_head="$2" cm_labels="$3" cm_outcome="$4" cm_reason="$5"
+	local cm_repo="${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}" cm_path cm_lines="" cm_count=0 cm_body
+	local cm_lib_dir cm_step_script cm_steps_file cm_release
+	cm_release="an approving review on head \`${cm_head:0:12}\` from a maintainer, or a comment whose first line is \`/release-claude-live ${cm_head:0:12}\`"
+	while IFS= read -r cm_path; do
+		[ -n "${cm_path}" ] || continue
+		cm_lines+="- \`.claude/${cm_path}\` (mirrored from \`workflow-templates/.claude/${cm_path}\`)"$'\n'
+		cm_count=$((cm_count + 1))
+	done <<< "${CLAUDE_LIVE_COPY_HOLD_PATHS}"
+	if [[ "${CLAUDE_LIVE_COPY_HOLD_OMITTED:-0}" =~ ^[1-9][0-9]*$ ]]; then
+		cm_lines+="- and ${CLAUDE_LIVE_COPY_HOLD_OMITTED} more mirrored live copies not listed here (see the \`AI-Claude-Live-Mirror:\` lines in this PR's commit messages)"$'\n'
+	fi
+	if [ "${cm_outcome}" = "applied" ]; then
+	cm_body="**\`.claude\` live copies written by the review loop: merge held for a person**
+
+The review loop mirrored these template edits to their \`.claude/\` live copies on head \`${cm_head:0:12}\` (a byte-for-byte copy of the reviewed template; no model wrote the live file). Live \`.claude/\` hooks and settings run in every session, so a person must approve or release this head before it merges. The merge lease is not granted and \`ai:needs-human\` is set until then:
+
+${cm_lines}
+To release this head: ${cm_release}. A new push needs a new release. Once released, the poller removes \`ai:needs-human\` and the merge path resumes on its own. Repo variable \`REVIEW_CLAUDE_TWIN_MIRROR_ENABLED=false\` stops the review loop from mirroring.
+
+<!-- ai:claude-live-copy-mirror-hold:v1 pr=${cm_pr} head=${cm_head} -->
+<!-- ai:claude-live-copy-premerge-hold:v1 pr=${cm_pr} head=${cm_head} -->"
+	if ! gh_retry gh api "repos/${cm_repo}/issues/${cm_pr}/comments" -f body="${cm_body}" >/dev/null 2>&1; then
+		echo "::warning::CLAUDE_LIVE_COPY_PREMERGE_HOLD pr=${cm_pr} head=${cm_head:0:12} mode=apply outcome=apply_failed reason=comment_failed (the PR stays off the merge lease; the next tick retries)"
+		return 1
+	fi
+	if ! printf ',%s,' "${cm_labels}" | grep -Fq ',ai:needs-human,'; then
+		declare -F ensure_label_exists >/dev/null 2>&1 && { ensure_label_exists "ai:needs-human" "${cm_repo}" >/dev/null 2>&1 || true; }
+		gh_retry gh issue edit "${cm_pr}" --repo "${cm_repo}" --add-label "ai:needs-human" >/dev/null 2>&1 \
+			|| echo "::warning::CLAUDE_LIVE_COPY_PREMERGE_HOLD pr=${cm_pr} outcome=label_failed (the PR stays off the merge lease)"
+	fi
+	fi
+	cm_lib_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)"
+	cm_step_script="${cm_lib_dir}/operator_step_issue.py"
+	if [ -f "${cm_step_script}" ] && [ ! -L "${cm_step_script}" ] && cm_steps_file="$(mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/claude-live-copy-steps.XXXXXX" 2>/dev/null)"; then
+		jq -n --arg pr "${cm_pr}" --arg release "${cm_release}" \
+			'[{title: ("Release the .claude live-copy mirror on PR #" + $pr),
+				instructions: ("Review the `.claude/` live copies the review loop mirrored on PR #" + $pr + ", then release this head: " + $release + ".")}]' \
+			> "${cm_steps_file}" 2>/dev/null
+		if ! PYTHONDONTWRITEBYTECODE=1 timeout 120 python3 "${cm_step_script}" upsert --repo "${cm_repo}" --key "claude-live-copy-pr-${cm_pr}" \
+			--source "PR #${cm_pr}: .claude live copies mirrored by the review loop" --steps-file "${cm_steps_file}" >/dev/null 2>&1; then
+			echo "::warning::CLAUDE_LIVE_COPY_PREMERGE_HOLD pr=${cm_pr} outcome=operator_step_failed (the hold comment on the PR carries the same steps)"
+		fi
+		rm -f -- "${cm_steps_file}"
+	else
+		echo "::warning::CLAUDE_LIVE_COPY_PREMERGE_HOLD pr=${cm_pr} outcome=operator_step_failed reason=steps_unavailable (the hold comment on the PR carries the same steps)"
+	fi
+	echo "CLAUDE_LIVE_COPY_PREMERGE_HOLD pr=${cm_pr} head=${cm_head:0:12} mode=apply paths=${cm_count} outcome=${cm_outcome} reason=${cm_reason} mirror=true" >&2
+	return 0
+}
+
 _claude_live_copy_premerge_hold()
 {
 	local ch_mode="${1:-check}" ch_pr="${2:-}" ch_head="${3:-}" ch_base="${4:-}"
 	local ch_repo="${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}" ch_key ch_paths ch_pull ch_rc=0 ch_count=0
-	local ch_head_ref="" ch_head_repo="" ch_auto_merge="false" ch_labels="" ch_cached
+	local ch_head_ref="" ch_head_repo="" ch_auto_merge="false" ch_labels="" ch_cached ch_checked_at
+	# Issue #11344: the comments read for a mirror release, reused by the
+	# apply path in this same call (dynamic scope) instead of a second read.
+	local ch_mirror_comments=""
+	CLAUDE_LIVE_COPY_HOLD_MIRROR="false"
 	CLAUDE_LIVE_COPY_HOLD_OUTCOME=""
 	CLAUDE_LIVE_COPY_HOLD_REASON=""
 	CLAUDE_LIVE_COPY_HOLD_PATHS=""
@@ -6426,8 +6728,23 @@ _claude_live_copy_premerge_hold()
 		CLAUDE_LIVE_COPY_HOLD_PATHS="$(jq -r '.paths' <<< "${ch_cached}")"
 		CLAUDE_LIVE_COPY_HOLD_INHERITED="$(jq -r '.inherited' <<< "${ch_cached}")"
 		CLAUDE_LIVE_COPY_HOLD_OMITTED="$(jq -r '.omitted // "0"' <<< "${ch_cached}")"
+		CLAUDE_LIVE_COPY_HOLD_MIRROR="$(jq -r '.mirror // "false"' <<< "${ch_cached}")"
 		ch_auto_merge="$(jq -r '.auto_merge' <<< "${ch_cached}")"
 		ch_labels="$(jq -r '.labels' <<< "${ch_cached}")"
+		# Issue #11344: the git verdict stays cached, but a person may release a
+		# held mirror head later in a long-lived process, so its release is
+		# read again (at most every 300 seconds per pr:head).
+		ch_checked_at="$(jq -r '.checked_at // "0"' <<< "${ch_cached}")"
+		[[ "${ch_checked_at}" =~ ^[0-9]+$ ]] || ch_checked_at=0
+		if [ "${CLAUDE_LIVE_COPY_HOLD_MIRROR}" = "true" ] && [ "${ch_rc}" != "0" ] && [ $(( $(date +%s) - ch_checked_at )) -ge 300 ]; then
+			CLAUDE_LIVE_COPY_HOLD_OUTCOME="held"
+			CLAUDE_LIVE_COPY_HOLD_REASON="review_mirror_commit"
+			ch_rc=0
+			_claude_live_copy_mirror_release "${ch_pr}" "${ch_head}" || ch_rc=$?
+			_CLAUDE_LIVE_COPY_HOLD_CACHE[${ch_key}]="$(jq -c --arg rc "${ch_rc}" --arg outcome "${CLAUDE_LIVE_COPY_HOLD_OUTCOME}" \
+				--arg reason "${CLAUDE_LIVE_COPY_HOLD_REASON}" --arg checked_at "$(date +%s)" \
+				'.rc = $rc | .outcome = $outcome | .reason = $reason | .checked_at = $checked_at' <<< "${ch_cached}")"
+		fi
 	else
 		if ! _claude_live_copy_hold_pr_paths "${ch_pr}" || [ "${_CLAUDE_LIVE_COPY_HOLD_PR_PATHS}" = "*" ]; then
 			# The file list is the lease's own read, which fails open
@@ -6442,8 +6759,10 @@ _claude_live_copy_premerge_hold()
 			[ "${_CLAUDE_LIVE_COPY_HOLD_PR_PATHS}" = "*" ] && CLAUDE_LIVE_COPY_HOLD_REASON="paths_unreadable"
 			_claude_live_copy_hold_log "${ch_pr}" "${ch_head}" "${ch_mode}" 0 0 skipped "${CLAUDE_LIVE_COPY_HOLD_REASON}"
 			return 0
-		elif ch_paths="${_CLAUDE_LIVE_COPY_HOLD_PR_PATHS}" && ! grep -q '^workflow-templates/\.claude/' <<< "${ch_paths}"; then
+		elif ch_paths="${_CLAUDE_LIVE_COPY_HOLD_PR_PATHS}" && ! grep -Eq '^(workflow-templates/)?\.claude/' <<< "${ch_paths}"; then
 			# Consumer repositories (no template tree) always stop here.
+			# Issue #11344: a PR that changes only live `.claude/` paths reaches
+			# the helper, which holds it on review-mirror trailers.
 			ch_rc=0
 			CLAUDE_LIVE_COPY_HOLD_OUTCOME="clear"
 			CLAUDE_LIVE_COPY_HOLD_REASON="no_template_change"
@@ -6475,12 +6794,21 @@ _claude_live_copy_premerge_hold()
 				"$(jq -r '.user_login' <<< "${ch_pull}")" "$(jq -r '.user_type' <<< "${ch_pull}")" "$(jq -r '.author_association' <<< "${ch_pull}")" \
 				"$(jq -r '.title' <<< "${ch_pull}")" || ch_rc=$?
 			[ "${ch_rc}" -eq 2 ] && CLAUDE_LIVE_COPY_HOLD_OUTCOME="unknown"
+			if [ "${ch_rc}" -eq 1 ] && [ "${CLAUDE_LIVE_COPY_HOLD_MIRROR}" = "true" ]; then
+				ch_rc=0
+				_claude_live_copy_mirror_release "${ch_pr}" "${ch_head}" || ch_rc=$?
+			fi
 		fi
 		_CLAUDE_LIVE_COPY_HOLD_CACHE[${ch_key}]="$(jq -cn --arg rc "${ch_rc}" --arg outcome "${CLAUDE_LIVE_COPY_HOLD_OUTCOME}" \
 			--arg reason "${CLAUDE_LIVE_COPY_HOLD_REASON}" --arg paths "${CLAUDE_LIVE_COPY_HOLD_PATHS}" \
 			--arg inherited "${CLAUDE_LIVE_COPY_HOLD_INHERITED}" --arg auto_merge "${ch_auto_merge}" --arg labels "${ch_labels}" \
-			--arg omitted "${CLAUDE_LIVE_COPY_HOLD_OMITTED}" \
-			'{rc: $rc, outcome: $outcome, reason: $reason, paths: $paths, inherited: $inherited, auto_merge: $auto_merge, labels: $labels, omitted: $omitted}')"
+			--arg omitted "${CLAUDE_LIVE_COPY_HOLD_OMITTED}" --arg mirror "${CLAUDE_LIVE_COPY_HOLD_MIRROR}" --arg checked_at "$(date +%s)" \
+			'{rc: $rc, outcome: $outcome, reason: $reason, paths: $paths, inherited: $inherited, auto_merge: $auto_merge, labels: $labels, omitted: $omitted, mirror: $mirror, checked_at: $checked_at}')"
+	fi
+	# Issue #11344: an unreadable review-mirror trailer keeps the PR off the
+	# merge lease (unknown) without a latch, so say why where a person sees it.
+	if [ "${ch_rc}" = "2" ] && [[ "${CLAUDE_LIVE_COPY_HOLD_REASON}" =~ ^mirror_trailer(_invalid|s_truncated)$ ]]; then
+		echo "::warning::CLAUDE_LIVE_COPY_PREMERGE_HOLD pr=${ch_pr} head=${ch_head:0:12} reason=${CLAUDE_LIVE_COPY_HOLD_REASON}: a commit message line starting with AI-Claude-Live-Mirror: does not name a valid .claude/<path>; the PR stays off the merge lease until that commit is reworded or dropped" >&2
 	fi
 	[ -n "${CLAUDE_LIVE_COPY_HOLD_PATHS}" ] && ch_count="$(printf '%s\n' "${CLAUDE_LIVE_COPY_HOLD_PATHS}" | grep -c .)"
 	# paths= counts every held path, including those left out of the list.
@@ -6915,6 +7243,15 @@ _merge_lease_queue_order()
 # 0-10080; 0 keeps the ordering and turns the hold off).
 # Log: `PRIORITY_LANE pr=<n> outcome=first|deferred|released reason=<token>
 # surface=<sweep|final_ci|lease>` on stdout.
+# Lease holders (issue #11418): with PRIORITY_LANE_LEASE_HOLDERS_ENABLED on
+# (default true; only true/1/yes/on turn it on, `false` restores the behaviour
+# from before), the review sweep also treats the live merge-lease holders of
+# the default branch as priority PRs for the pressure check: a holder's
+# queued run starts the same hold, on the same wait and cap
+# (_pr_priority_lane_lease_holders reads the lease record once per sweep
+# tick). A holder passed to _pr_priority_lane_decide as `holder` is never
+# deferred; while a hold is active it logs `outcome=exempt
+# reason=lease_holder`. The lease-grant surface is unchanged.
 # ---------------------------------------------------------------------------
 _pr_priority_lane_enabled()
 {
@@ -6971,8 +7308,16 @@ _pr_priority_lane_settings()
 #   gives true, false or null (unknown) by the rules of _mt_pr_is_priority in
 #   scripts/review_merge_train.sh: head `$prefix<M>`, GitHub's headRefName
 #   equal to it, not a cross-repository (fork) head, M among GitHub's
-#   closingIssuesReferences, and issue M carrying a label from $wanted. A PR
-#   title, body or branch name alone never gives priority.
+#   closingIssuesReferences, and issue M carrying a label from $wanted.
+#   Issue #11757: the optional field pr_labels ([name] or null; GitHub's
+#   labels on the PR itself, from the same GraphQL read) also gives true, for
+#   any listed head, when it holds a label from $wanted, the head is not a
+#   fork head (cross_repo false) and GitHub's headRefName equals the listed
+#   head; with such a label a fork head gives false and an unknown cross_repo
+#   or headRefName null, except that a `$prefix<M>` head then falls through
+#   to the linked-issue rules (its result as before). A missing, null or
+#   truncated pr_labels never removes priority: the rules above apply as
+#   before. A PR title, body or branch name alone never gives priority.
 #   pr_priority_lane_verified($prefix; $wanted; $head_prefixes) (issue
 #   #11108) also gives true, with no closing issue, for a head that starts
 #   with a non-empty string entry of $head_prefixes (literal startswith),
@@ -6992,7 +7337,17 @@ PR_PRIORITY_LANE_JQ_DEF='
 		if type != "object" then null
 		else ((.head_ref // "") | tostring) as $h
 			| (if $prefix != "" and ($h | startswith($prefix)) then ($h | ltrimstr($prefix)) else "" end) as $m
-			| if ($m | test("^[1-9][0-9]*$") | not) then false
+			# Issue #11757: a wanted label on the PR itself. `$pl_label`, not
+			# `$label`: jq 1.6 reads `label` as a keyword.
+			| (if $h != "" and (.pr_labels | type) == "array"
+					and any(.pr_labels[]; . as $pl_label | type == "string" and any($wanted[]; . == $pl_label)) then
+				(if .cross_repo == true then false
+				elif .cross_repo != false then null
+				elif ((.gh_head_ref // null) | type) != "string" or .gh_head_ref != $h then null
+				else true end)
+				else "none" end) as $own
+			| if $own == true then true
+			elif ($m | test("^[1-9][0-9]*$") | not) then (if $own == "none" then false else $own end)
 			elif .cross_repo == true then false
 			elif .cross_repo != false then null
 			elif ((.gh_head_ref // null) | type) != "string" or .gh_head_ref != $h then null
@@ -7030,6 +7385,67 @@ PR_PRIORITY_LANE_JQ_DEF='
 			else ($hit | ltrimstr("run:")) end
 		end;
 '
+
+# _pr_priority_lane_lease_holders_enabled (issue #11418): 0 when
+# PRIORITY_LANE_LEASE_HOLDERS_ENABLED (default true) is true/1/yes/on.
+_pr_priority_lane_lease_holders_enabled()
+{
+	case "$(printf '%s' "${PRIORITY_LANE_LEASE_HOLDERS_ENABLED:-true}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')" in
+		true|1|yes|on) return 0 ;;
+	esac
+	return 1
+}
+
+# _pr_priority_lane_lease_holders <owner/repo> <base> (issue #11418): prints
+# the live merge-lease holder PRs of <base> as a comma-separated list (unique,
+# sorted by number; empty when there is no live lease). Returns 0, or 1 when
+# the lease read failed (the caller holds nothing back for holders then).
+# Prints nothing and makes no call when the switch or the merge lease is off,
+# or <owner/repo> / <base> is not valid. _merge_lease_read runs in a subshell,
+# so the caller's MERGE_LEASE_* globals are not touched.
+# [<snapshot file>] (optional): after a successful read (a record or no lease
+# ref) the subshell writes `tick=<$$>`, `rc=<0|2>`, `pr=<n|->`,
+# `held=<true|false>` and `rows=<live holder csv in record order|->` there,
+# so a later reader in the same shell (the sweep's verdict-wait alert) can
+# reuse this read instead of reading the lease again. The file is removed
+# first; a failed read or write leaves no file.
+# API: one `GET git/matching-refs/<lease ref>`, plus one `GET git/commits/<sha>`
+# when the ref exists; never one per PR.
+_pr_priority_lane_lease_holders()
+{
+	local plh_lh_repo="${1:-}" plh_lh_base="${2:-}" plh_lh_snap="${3:-}" plh_lh_out plh_lh_rc=0
+	[ -z "${plh_lh_snap}" ] || rm -f -- "${plh_lh_snap}" 2>/dev/null || true
+	_pr_priority_lane_lease_holders_enabled || return 0
+	declare -F _merge_lease_read >/dev/null 2>&1 || return 0
+	_merge_lease_enabled || return 0
+	_merge_lease_valid_base "${plh_lh_base}" || return 0
+	[[ "${plh_lh_repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] && [[ "${plh_lh_repo}" != *..* ]] || return 0
+	plh_lh_out="$(
+		declare -F gh_retry >/dev/null 2>&1 || gh_retry() { "$@"; }
+		declare -F _safe_gh_jq >/dev/null 2>&1 || _safe_gh_jq() { gh api "$@"; }
+		PR_CHECKS_REPOSITORY="${plh_lh_repo}"
+		plh_lh_read_rc=0
+		_merge_lease_read "${plh_lh_base}" >/dev/null 2>&1 || plh_lh_read_rc=$?
+		case "${plh_lh_read_rc}" in
+			0|2) ;;
+			*) exit 1 ;;
+		esac
+		plh_lh_held=false plh_lh_rows=""
+		if [ "${plh_lh_read_rc}" -eq 0 ] && _merge_lease_is_held; then
+			plh_lh_held=true
+			plh_lh_rows="$(printf '%s\n' "${MERGE_LEASE_HOLDER_ROWS:-}" | awk '$1 ~ /^[1-9][0-9]*$/ { print $1 }')"
+		fi
+		if [ -n "${plh_lh_snap}" ]; then
+			plh_lh_rows_csv="$(printf '%s\n' "${plh_lh_rows}" | grep -E '^[1-9][0-9]{0,9}$' | awk '!seen[$1]++' | paste -sd, -)"
+			printf 'tick=%s\nrc=%s\npr=%s\nheld=%s\nrows=%s\n' "$$" "${plh_lh_read_rc}" "${MERGE_LEASE_PR:--}" "${plh_lh_held}" \
+				"${plh_lh_rows_csv:--}" > "${plh_lh_snap}" 2>/dev/null || rm -f -- "${plh_lh_snap}" 2>/dev/null || true
+		fi
+		[ -z "${plh_lh_rows}" ] || printf '%s\n' "${plh_lh_rows}"
+	)" || plh_lh_rc=$?
+	[ "${plh_lh_rc}" -eq 0 ] || return 1
+	printf '%s\n' "${plh_lh_out}" | grep -E '^[1-9][0-9]{0,9}$' | sort -un | paste -sd, -
+	return 0
+}
 
 # _pr_priority_lane_pressure <runs_json> <priority_csv> <wedged_cutoff_epoch>
 # <now_epoch> [<default_branch>]: prints `<pr> <age_minutes> <hold_since_epoch>`
@@ -7076,6 +7492,8 @@ _pr_priority_lane_pressure()
 # restart the clock; without it the cap is counted from <since_iso> (the PR's
 # updated_at). Prints at most one PRIORITY_LANE line:
 #   priority PR: outcome=first reason=verified_label, 0;
+#   merge-lease holder (<is_priority> `holder`, issue #11418): with a hold
+#     and a cap above 0, outcome=exempt reason=lease_holder, 0; else no line, 0;
 #   other PR, no hold, lane off or deferral off (cap 0): no line, 0;
 #   other PR, hold, held for less than the cap since <since_iso>:
 #     outcome=deferred reason=priority_run_queued, 1;
@@ -7091,6 +7509,15 @@ _pr_priority_lane_decide()
 	_pr_priority_lane_enabled || return 0
 	if [ "${pld_prio}" = "true" ]; then
 		echo "PRIORITY_LANE pr=${pld_pr} outcome=first reason=verified_label surface=${pld_surface}"
+		return 0
+	fi
+	# Issue #11418: a live merge-lease holder counts as a priority PR, so it is
+	# never held back; the line is printed only while a hold is active.
+	if [ "${pld_prio}" = "holder" ]; then
+		[ "${pld_hold}" = "true" ] || return 0
+		[ -n "${PRIORITY_LANE_MAX_DEFER_S:-}" ] || _pr_priority_lane_settings
+		[ "${PRIORITY_LANE_MAX_DEFER_S:-0}" -gt 0 ] 2>/dev/null || return 0
+		echo "PRIORITY_LANE pr=${pld_pr} outcome=exempt reason=lease_holder surface=${pld_surface}"
 		return 0
 	fi
 	[ "${pld_hold}" = "true" ] || return 0
@@ -7299,6 +7726,171 @@ _merge_lease_final_ci_job_failed()
 	return 1
 }
 
+# _merge_lease_final_ci_infra_rerun_hold <repo> <pr> <head> <base> <runs listing json> <workflow file>
+# (issue #11419; closes the "issue #10440 item 3" gap). Returns 0 when a lease
+# holder whose final CI failed should keep the lease because the failure is
+# infrastructure the review sweep re-runs once ("Re-run cancelled CI failed
+# jobs once", review_autofix_sweep.yml), 1 to revoke it as before
+# (final_ci_failed). It never sends the re-run itself (the sweep owns the one
+# re-run per head) and never calls `gh`.
+# Checks, in order (the first three return 1 with no log line, so the
+# ordinary revoke logs as before):
+#   1. MERGE_LEASE_INFRA_RERUN_HOLD_ENABLED: unset, empty or `true` (any case)
+#      = on; `false` = off; anything else = off with a ::warning:: (the value
+#      is never echoed).
+#   2. The gates of review_final_ci_failed_infra_verdict
+#      (scripts/review_final_ci_failed.sh): <repo> is
+#      shubhodeep1/coding-workflows (the only place the sweep re-runs),
+#      FINAL_CI_FAILED_INFRA_RERUN_ENABLED is ''/true and
+#      CI_CANCELLED_AUTO_RERUN_ENABLED is unset or `true`.
+#   3. PR_FINAL_CI_JQ_DECISION_DEF over <runs listing json> answers
+#      `exists failure` or `exists success` (no run in flight). The shared
+#      decision ranks any success first, also an older or `[sync-quick]` /
+#      `[delta]` one, while the sweep re-runs the newest run; so `exists
+#      success` goes on to step 4, which reads the newest run itself (a
+#      green one skips as newest_not_failed).
+#   4. The newest run of <workflow file> on <head> (by created_at, id, no
+#      title filter, as the sweep picks it) is a full run (a newer
+#      `[sync-quick]` / `[delta]` dispatch skips as newest_not_full, as the
+#      sweep skips not_final_ci), concluded `failure` at run_attempt 1 and
+#      no run of that workflow on the
+#      head is at run_attempt > 1 (one re-run per head, like the sweep's
+#      already_retried cap).
+#   5. Its updated_at is less than _merge_lease_idle_seconds old (0 falls
+#      back to 10800, as the head-gate grace does), so a re-run the sweep
+#      never sends ends the hold.
+#   6. ci_cancelled_rerun.py sits next to this library.
+#   7. One `classify-run` call (90 s timeout), with the stale-workflow
+#      arguments only when the budget class is usable (valid base ref and
+#      CI_BUDGET_TIMEOUT_RERUN_ENABLED ''/true), as the in-run deferral does.
+#   8. Hold verdicts: shutdown|action_resolution|checkout_fetch|abandoned, and
+#      budget_timeout only with the budget class on. Keep this list equal to
+#      the `case` lists of review_final_ci_failed_infra_verdict
+#      (tests/test_merge_lease.py pins the parity with INFRA_VERDICTS).
+# Steps 4-8 log one line to stderr:
+#   MERGE_LEASE_INFRA_RERUN_HOLD pr=<n> head=<sha> run=<id|none> outcome=hold|skip reason=<verdict|token>
+# and on hold set MERGE_LEASE_INFRA_RERUN_RUN / MERGE_LEASE_INFRA_RERUN_VERDICT.
+# Every unclear input (unparsable attempt or timestamp, missing helper,
+# classifier error or timeout) revokes as before (fail toward today).
+# API budget (§14): no call for steps 1-6 (the listing is the one
+# _pr_head_ci_runs_pending already read); the classifier reads one jobs page
+# plus at most 10 annotation GETs (one issues GET and two contents GETs more
+# on the budget-timeout path), once per held holder per tick while the hold
+# lasts (until attempt 2 starts or rerun_window_passed). Audit: _merge_lease_final_ci_job_failed reads
+# only a running run's latest jobs, and _pr_final_ci_delta_foreign_rerun only
+# `[delta]` runs; neither answers the infra question.
+_merge_lease_final_ci_infra_rerun_hold()
+{
+	local irh_repo="$1" irh_pr="$2" irh_head="$3" irh_base="$4" irh_runs_json="$5" irh_wf="$6"
+	local irh_switch irh_decision irh_run irh_id="" irh_attempt="" irh_conclusion="" irh_retried="" irh_updated=""
+	local irh_now irh_window irh_helper irh_budget_switch irh_budget_ok=false irh_budget_env=false irh_verdict="" irh_skip=""
+	local irh_newest_kind=""
+	local -a irh_stale_args=()
+	MERGE_LEASE_INFRA_RERUN_RUN=""
+	MERGE_LEASE_INFRA_RERUN_VERDICT=""
+	irh_switch="$(printf '%s' "${MERGE_LEASE_INFRA_RERUN_HOLD_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')"
+	case "${irh_switch}" in
+		''|true) ;;
+		false) return 1 ;;
+		*)
+			echo "::warning::MERGE_LEASE_INFRA_RERUN_HOLD_ENABLED has an unrecognised value; a lease holder whose final CI failed on infrastructure is revoked as before. Use true or false." >&2
+			return 1
+			;;
+	esac
+	[ "${irh_repo}" = "shubhodeep1/coding-workflows" ] || return 1
+	case "$(printf '%s' "${FINAL_CI_FAILED_INFRA_RERUN_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" in
+		''|true) ;;
+		*) return 1 ;;
+	esac
+	[ "$(printf '%s' "${CI_CANCELLED_AUTO_RERUN_ENABLED-true}" | tr '[:upper:]' '[:lower:]')" = "true" ] || return 1
+	[[ "${irh_pr}" =~ ^[1-9][0-9]*$ ]] && [[ "${irh_head}" =~ ^[0-9a-f]{40}$ ]] || return 1
+	[[ "${irh_wf}" =~ ^[A-Za-z0-9._-]+\.ya?ml$ ]] || return 1
+	irh_decision="$(printf '%s' "${irh_runs_json}" | jq -r --arg path ".github/workflows/${irh_wf}" --arg sha "${irh_head}" "${PR_FINAL_CI_JQ_DECISION_DEF}"' _pr_final_ci_decision' 2>/dev/null | tail -n1)"
+	case "${irh_decision}" in
+		"exists failure"|"exists success") ;;
+		*) return 1 ;;
+	esac
+	# The newest full run of the head, from the listing (no API call).
+	irh_run="$(printf '%s' "${irh_runs_json}" | jq -r --arg path ".github/workflows/${irh_wf}" --arg sha "${irh_head}" '
+		[.workflow_runs[]? | select(type == "object")
+			| select(((.path // "") | split("@") | .[0]) == $path and (.head_sha // "") == $sha)] as $runs
+		| ([$runs[] | select((.display_title // "") as $irh_title
+				| ($irh_title | endswith(" [sync-quick]")) or ($irh_title | endswith(" [delta]")) | not)]
+			| sort_by((.created_at // "" | tostring), (.id // 0 | tonumber? // 0)) | last) as $run
+		| ([$runs[] | select(((.run_attempt // 1) | tonumber? // 1) > 1)] | length) as $retried
+		| ($runs | sort_by((.created_at // "" | tostring), (.id // 0 | tonumber? // 0)) | last) as $irh_newest
+		| if ($run | type) == "object" then
+			"\($run.id // "-") \($run.run_attempt // "-") \($run.conclusion // "-") \($retried) \(
+				$run.updated_at
+				| if type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$")
+					then (try (sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601 | floor | tostring) catch "-")
+					else "-" end) \(if ($irh_newest | type) == "object" and ($irh_newest.id // null) == ($run.id // null)
+					then "full" else "other" end)"
+		else "" end' 2>/dev/null | tail -n1)"
+	read -r irh_id irh_attempt irh_conclusion irh_retried irh_updated irh_newest_kind <<<"${irh_run}"
+	if ! [[ "${irh_id:-}" =~ ^[1-9][0-9]*$ ]] || ! [[ "${irh_attempt:-}" =~ ^[1-9][0-9]*$ ]] || ! [[ "${irh_retried:-}" =~ ^[0-9]+$ ]]; then
+		irh_skip="attempt_unknown"
+		[[ "${irh_id:-}" =~ ^[1-9][0-9]*$ ]] || irh_id=""
+	elif [ "${irh_newest_kind:-}" != "full" ]; then
+		# The head's newest run is a [sync-quick] / [delta] dispatch newer
+		# than the full run: the sweep skips it as not_final_ci
+		# (ci_cancelled_rerun.py process) and sends no re-run, so no hold.
+		irh_skip="newest_not_full"
+	elif [ "${irh_conclusion}" != "failure" ]; then
+		irh_skip="newest_not_failed"
+	elif [ "${irh_attempt}" != "1" ] || [ "${irh_retried}" != "0" ]; then
+		irh_skip="not_attempt_one"
+	elif ! [[ "${irh_updated:-}" =~ ^[0-9]+$ ]]; then
+		irh_skip="attempt_unknown"
+	fi
+	if [ -z "${irh_skip}" ]; then
+		irh_window="$(_merge_lease_idle_seconds)"
+		[[ "${irh_window}" =~ ^[0-9]+$ ]] && [ "${irh_window}" -gt 0 ] || irh_window=10800
+		irh_now="$(date -u +%s)"
+		if [ $((irh_now - irh_updated)) -ge "${irh_window}" ]; then
+			irh_skip="rerun_window_passed"
+		fi
+	fi
+	# dirname also covers a library sourced by a bare file name.
+	irh_helper="$(dirname -- "${BASH_SOURCE[0]}")/ci_cancelled_rerun.py"
+	if [ -z "${irh_skip}" ] && [ ! -f "${irh_helper}" ]; then
+		irh_skip="helper_missing"
+	fi
+	if [ -z "${irh_skip}" ]; then
+		irh_budget_switch="$(printf '%s' "${CI_BUDGET_TIMEOUT_RERUN_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')"
+		if [[ "${irh_base}" =~ ^[A-Za-z0-9._/-]+$ ]] && [[ "${irh_base}" != *..* ]] && [[ "${irh_base}" != -* ]] \
+			&& { [ -z "${irh_budget_switch}" ] || [ "${irh_budget_switch}" = "true" ]; }; then
+			irh_budget_ok=true
+			irh_budget_env="${CI_BUDGET_TIMEOUT_RERUN_ENABLED:-true}"
+			irh_stale_args=(--stale-workflow-head "${irh_head}" --stale-workflow-base "${irh_base}")
+		fi
+		irh_verdict="$(CI_BUDGET_TIMEOUT_RERUN_ENABLED="${irh_budget_env}" PYTHONDONTWRITEBYTECODE=1 timeout 90 python3 "${irh_helper}" classify-run \
+			--repo "${irh_repo}" --run-id "${irh_id}" --ignore-job final-ci-failed \
+			${irh_stale_args[@]+"${irh_stale_args[@]}"} 2>/dev/null | tail -n1)"
+		case "${irh_verdict}" in
+			shutdown|action_resolution|checkout_fetch|abandoned) ;;
+			budget_timeout)
+				[ "${irh_budget_ok}" = "true" ] || irh_skip="verdict_budget_timeout"
+				;;
+			*)
+				if [[ "${irh_verdict}" =~ ^[a-z_]{1,40}$ ]]; then
+					irh_skip="verdict_${irh_verdict}"
+				else
+					irh_skip="classifier_failed"
+				fi
+				;;
+		esac
+	fi
+	if [ -n "${irh_skip}" ]; then
+		echo "MERGE_LEASE_INFRA_RERUN_HOLD pr=${irh_pr} head=${irh_head} run=${irh_id:-none} outcome=skip reason=${irh_skip}" >&2
+		return 1
+	fi
+	MERGE_LEASE_INFRA_RERUN_RUN="${irh_id}"
+	MERGE_LEASE_INFRA_RERUN_VERDICT="${irh_verdict}"
+	echo "MERGE_LEASE_INFRA_RERUN_HOLD pr=${irh_pr} head=${irh_head} run=${irh_id} outcome=hold reason=${irh_verdict}" >&2
+	return 0
+}
+
 # _merge_lease_pr_eligible <pr> <head_sha> <title> <draft> [<base>] [<trusted_login>] [<hold_since_epoch>] [<labels_nl>]
 # Phase 2 (Refs #9781): 0 when the PR can still merge or eligibility cannot
 # be read (fail-open), 1 when it cannot (MERGE_LEASE_INELIGIBLE_REASON =
@@ -7363,6 +7955,16 @@ _merge_lease_final_ci_job_failed()
 # (0 when none was made). The tick's idle test keeps a green holder
 # (reason=holder_final_ci_green) and counts a recently completed run as
 # activity (reason=holder_recent_run_completed).
+# Issue #11419 (infra re-run hold): a holder (<hold_since_epoch> given)
+# whose wait ended `failed` is kept (return 0, MERGE_LEASE_CI_ACTIVE=true,
+# MERGE_LEASE_INFRA_RERUN_HELD=true; MERGE_LEASE_INFRA_RERUN_RUN and
+# MERGE_LEASE_INFRA_RERUN_VERDICT name the run and verdict) when
+# _merge_lease_final_ci_infra_rerun_hold says its full final-CI run failed at
+# attempt 1 on an infrastructure verdict the sweep re-runs once. The tick logs
+# `outcome=held reason=final_ci_infra_rerun`. Switch
+# MERGE_LEASE_INFRA_RERUN_HOLD_ENABLED (default true; false = revoke as
+# before). API: +1 classify-run call (see that helper) only on that path;
+# the runs listing is the one the wait already read. Waiters are unchanged.
 _merge_lease_pr_eligible()
 {
 	local elig_pr="$1" elig_head="$2" elig_title="$3" elig_draft="$4" elig_base="${5:-}" elig_login="${6:-}" elig_since="${7:-}"
@@ -7378,6 +7980,9 @@ _merge_lease_pr_eligible()
 	MERGE_LEASE_HEAD_LAST_RUN_COMPLETED_EPOCH=0
 	MERGE_LEASE_ELIGIBLE_STATUSES_JSON=""
 	MERGE_LEASE_ELIGIBLE_STATUSES_HEAD=""
+	MERGE_LEASE_INFRA_RERUN_HELD="false"
+	MERGE_LEASE_INFRA_RERUN_RUN=""
+	MERGE_LEASE_INFRA_RERUN_VERDICT=""
 	if [ "${elig_draft}" = "true" ]; then
 		MERGE_LEASE_INELIGIBLE_REASON="draft"
 		return 1
@@ -7524,6 +8129,19 @@ _merge_lease_pr_eligible()
 			MERGE_LEASE_CI_ACTIVE="true"
 			return 0
 		fi
+		# Issue #11419: a holder whose full final-CI run failed at attempt 1
+		# on an infrastructure verdict keeps the lease while the review
+		# sweep's one re-run of its failed jobs is pending or running (CI
+		# counts as active, so the idle test and the kept-holder re-dispatch
+		# leave it alone). Waiters are still skipped as final_ci_failed.
+		elig_final_ci_wf=""
+		if [ -n "${elig_since}" ] && [ "${PR_CHECKS_RUNS_READ:-}" = "true" ] && [ -n "${PR_CHECKS_RUNS_RAW_JSON:-}" ] \
+			&& elig_final_ci_wf="$(_pr_final_ci_wiring_workflow 2>/dev/null)" && [ -n "${elig_final_ci_wf}" ] \
+			&& _merge_lease_final_ci_infra_rerun_hold "${elig_repo}" "${elig_pr}" "${elig_head}" "${elig_base}" "${PR_CHECKS_RUNS_RAW_JSON}" "${elig_final_ci_wf}"; then
+			MERGE_LEASE_INFRA_RERUN_HELD="true"
+			MERGE_LEASE_CI_ACTIVE="true"
+			return 0
+		fi
 		MERGE_LEASE_INELIGIBLE_REASON="final_ci_failed"
 		return 1
 	fi
@@ -7593,6 +8211,65 @@ _merge_lease_conflict_release_enabled()
 {
 	case "$(printf '%s' "${MERGE_LEASE_CONFLICT_RELEASE_ENABLED:-true}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')" in
 		false) return 1 ;;
+	esac
+	return 0
+}
+
+# Merge-lease queue ready-only (issue #11420; Refs #11342, #11057, #10098).
+# The tick hands a waiter its readiness check found not ready for a reason the
+# lease cannot wait out (acceptance unmet, red ci/final, a conflict, or a
+# ci/final it could not dispatch this tick) back to the path that fixes it:
+# it removes ai:merge-lease-wait, and the review / final-CI sweep picks the PR
+# up (scripts/review_merge_train.sh, _mt_merge_lease_not_ready_handback).
+# MERGE_LEASE_QUEUE_READY_ONLY_ENABLED defaults to true here (section 8);
+# only a case-insensitive `false` turns it off and keeps every not-ready
+# waiter labelled, as before.
+_merge_lease_queue_ready_only_enabled()
+{
+	case "$(printf '%s' "${MERGE_LEASE_QUEUE_READY_ONLY_ENABLED:-true}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')" in
+		false) return 1 ;;
+	esac
+	return 0
+}
+
+# The label the pre-push acceptance gate sets on a PR whose acceptance tests
+# are unmet (scripts/label_helpers.sh; scripts/review_autofix_step_prepush_test_gate.sh).
+_MERGE_LEASE_ACCEPTANCE_UNMET_LABEL="ai:acceptance-unmet"
+
+# _merge_lease_not_ready_class <labels_nl> <not_ready_reason> <final_ci_state>
+# <head_repo> <repo> (issue #11420): the hand-back class of a waiter
+# _merge_lease_pr_ready found not ready, from data the tick already holds (no
+# API call; always returns 0). Prints one of acceptance_unmet, conflict,
+# final_ci_failed, final_ci_missing, or nothing (keep the label, as before):
+# - a whole line of <labels_nl> is ai:acceptance-unmet (case-insensitive) ->
+#   acceptance_unmet (first: review will change the head, so its final CI
+#   would be wasted);
+# - reason not_mergeable -> conflict;
+# - reason final_ci_pending with state failure|error -> final_ci_failed;
+# - reason final_ci_pending with state absent and a same-repo head ->
+#   final_ci_missing (a fork head keeps its only route, the idle fallback);
+# - anything else (a pending ci/final run, unknown or empty input) -> nothing.
+_merge_lease_not_ready_class()
+{
+	local nrc_labels="${1:-}" nrc_reason="${2:-}" nrc_state="${3:-}" nrc_head_repo="${4:-}" nrc_repo="${5:-}"
+	if [ -n "${nrc_labels}" ] && printf '%s\n' "${nrc_labels}" | grep -Fxiq -- "${_MERGE_LEASE_ACCEPTANCE_UNMET_LABEL}" 2>/dev/null; then
+		echo "acceptance_unmet"
+		return 0
+	fi
+	case "${nrc_reason}" in
+		not_mergeable)
+			echo "conflict"
+			;;
+		final_ci_pending)
+			case "${nrc_state}" in
+				failure|error) echo "final_ci_failed" ;;
+				absent)
+					if [ -n "${nrc_repo}" ] && [ "${nrc_head_repo,,}" = "${nrc_repo,,}" ]; then
+						echo "final_ci_missing"
+					fi
+					;;
+			esac
+			;;
 	esac
 	return 0
 }
@@ -9157,37 +9834,197 @@ _merge_lease_gate()
 # head-bound auto-merge once the final CI run is green (see
 # scripts/review_merge_train.sh _mt_final_ci_merge_resume).
 #
+# Issue #11511: an optional third argument names why the head is marked.
+# `checks_wait_timeout` (the default; any unknown value maps to it) is the
+# timed-out wait above, byte-for-byte as before. `open_guard_unavailable` is a
+# review merge path whose live PR read (_pr_merge_open_guard) failed with
+# reason=pr_state_unavailable (e.g. GH_PAT budget at remaining=0): the status
+# description then carries the `(open_guard_unavailable)` token, and the tick
+# retries that head with a time bound (MERGE_OPEN_GUARD_RETRY_MAX_HOURS,
+# default 24) and also on a base without a named CI check. Incident:
+# fun-token-multi-chain PR 1086 sat green and approved for 9 days because no
+# new review run came after the read failed.
+#
+# Issue #11721: `ci_attempt_cancelled` is a merge-path wait that saw the
+# head's final CI attempt cancelled (_pr_final_ci_attempt_cancelled, or every
+# CI run cancelled: reason=ci_run_cancelled). The description carries the
+# `(ci_attempt_cancelled)` token; the tick merges once a rerun on the same
+# head passes and drops the label when the rerun really fails. Incident:
+# PR #11694 (2026-12-22) was refused on attempt 1's cancelled jobs and stayed
+# open after attempt 2 passed.
+#
 # Env: FINAL_CI_MERGE_RESUME_ENABLED (default true). API: one status POST and
-# one label POST per timed-out wait. Log: `FINAL_CI_MERGE_PENDING pr=<n>
-# head=<sha> outcome=marked|failed|disabled|skipped reason=<token>`.
+# one label POST per timed-out wait or refused merge path. Log:
+# `FINAL_CI_MERGE_PENDING pr=<n> head=<sha>
+# outcome=marked|failed|disabled|skipped reason=<token>`.
+# Output: PR_FINAL_CI_MERGE_PENDING_OUTCOME=marked|failed|disabled|skipped
+# (callers word their own warning from it). Always returns 0.
 # ---------------------------------------------------------------------------
+# shellcheck disable=SC2034  # PR_FINAL_CI_MERGE_PENDING_OUTCOME is read by callers
 _pr_final_ci_merge_pending_mark()
 {
-	local pending_pr="$1" pending_head="$2" pending_repo="${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}"
+	local pending_pr="$1" pending_head="$2" pending_reason="${3:-checks_wait_timeout}" pending_repo="${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}"
+	local pending_description="Approved; merges when this head's final CI run passes"
+	PR_FINAL_CI_MERGE_PENDING_OUTCOME=""
+	case "${pending_reason}" in
+		open_guard_unavailable)
+			pending_description="Merge open-guard read failed (open_guard_unavailable); the merge-train poll tick retries the merge"
+			;;
+		ci_attempt_cancelled)
+			pending_description="Final CI attempt cancelled (ci_attempt_cancelled); merges when a rerun on this head passes"
+			;;
+		*)
+			pending_reason="checks_wait_timeout"
+			;;
+	esac
 	case "$(printf '%s' "${FINAL_CI_MERGE_RESUME_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" in
 		true|1|yes|on) ;;
 		*)
+			PR_FINAL_CI_MERGE_PENDING_OUTCOME="disabled"
 			echo "FINAL_CI_MERGE_PENDING pr=${pending_pr:-?} head=${pending_head:-?} outcome=disabled reason=switch_off"
 			return 0
 			;;
 	esac
 	if ! [[ "${pending_pr}" =~ ^[1-9][0-9]*$ ]] || ! [[ "${pending_head}" =~ ^[0-9a-f]{40}$ ]]; then
+		PR_FINAL_CI_MERGE_PENDING_OUTCOME="skipped"
 		echo "FINAL_CI_MERGE_PENDING pr=${pending_pr:-?} head=${pending_head:-?} outcome=skipped reason=invalid_input"
 		return 0
 	fi
 	if ! gh_retry _safe_gh_jq -X POST "repos/${pending_repo}/statuses/${pending_head}" \
 		-f state=pending -f "context=${FINAL_CI_MERGE_PENDING_CONTEXT:-ai-review/final-ci-merge-pending}" \
-		-f "description=Approved; merges when this head's final CI run passes" >/dev/null 2>&1; then
+		-f "description=${pending_description}" >/dev/null 2>&1; then
+		PR_FINAL_CI_MERGE_PENDING_OUTCOME="failed"
 		echo "::warning::FINAL_CI_MERGE_PENDING pr=${pending_pr} head=${pending_head} outcome=failed reason=status_post_failed (the review sweep still retries)"
 		return 0
 	fi
 	if ! GH_RETRY_IDEMPOTENT=true gh_retry _safe_gh_jq -X POST "repos/${pending_repo}/issues/${pending_pr}/labels" \
 		-f "labels[]=${FINAL_CI_MERGE_PENDING_LABEL:-ai:final-ci-merge-pending}" >/dev/null 2>&1; then
+		PR_FINAL_CI_MERGE_PENDING_OUTCOME="failed"
 		echo "::warning::FINAL_CI_MERGE_PENDING pr=${pending_pr} head=${pending_head} outcome=failed reason=label_post_failed (the review sweep still retries)"
 		return 0
 	fi
-	echo "FINAL_CI_MERGE_PENDING pr=${pending_pr} head=${pending_head} outcome=marked reason=checks_wait_timeout"
+	PR_FINAL_CI_MERGE_PENDING_OUTCOME="marked"
+	echo "FINAL_CI_MERGE_PENDING pr=${pending_pr} head=${pending_head} outcome=marked reason=${pending_reason}"
 	return 0
+}
+
+# ---------------------------------------------------------------------------
+# _pr_final_ci_attempt_cancelled <ci_name> [<blocking_run_ids_lines>] (issue #11721)
+#
+# Why: when a final CI run's attempt is cancelled (no droplet took its jobs,
+# the scaler rerouted them, a backstop cancelled them) and rerun, the
+# aggregate `lint` job of the cancelled attempt fails ("CI jobs that did not
+# succeed: ..."). The review merge path read that as a real failure and
+# refused the merge, the rerun then passed, and nothing merged the PR (PR
+# #11694 and #11693 on 2026-12-22; #11694 was merged by hand an hour later).
+#
+# Input: the CI check name (the aggregate job). Optional second argument (the
+# wait's blocking arm passes PR_CHECKS_LAST_BLOCKING_RUN_IDS): every
+# `<run_id>:<conclusion>` line must name the candidate run, otherwise another
+# required check failed for real (`false`); an empty list there is `unknown`.
+# Reads only state _pr_head_ci_runs_pending filled in this poll
+# (PR_CHECKS_RUNS_RAW_JSON, PR_CHECKS_RUNS_IDS, PR_CHECKS_RUNS_READ; §14).
+# Candidate: the single bound CI run that is completed with conclusion
+# `failure`; when no bound run failed, the single one completed `cancelled`
+# (the jobs still decide). An earlier cancelled run next to a redispatched
+# run that failed therefore picks the failed run. It must carry an integer id
+# and run_attempt >= 1. The listing shows each run's latest attempt, so a
+# started rerun is not completed and never reaches this probe.
+# Classification of that attempt's jobs: `true` when every job completed, a
+# job named <ci_name> is among them, every job that did not succeed, skip or
+# stay neutral is either <ci_name> with conclusion `failure` or `cancelled`,
+# and at least one `cancelled` job never started (no positive runner_id and a
+# steps array with no step concluded success/failure). That is the
+# no-annotation path of classify_cancelled_run in scripts/ci_cancelled_rerun.py:
+# every ci.yml matrix sets `fail-fast: false`, so a job cut off at its own
+# timeout-minutes (also `cancelled`) never leaves a never-started cancelled
+# sibling, while a whole-run cancel mid-flight (backstop, scaler, a person)
+# does. The annotation fallback for a run whose cancelled jobs all started is
+# not available here, so that shape stays `false`. `false` otherwise (a real
+# failure, timed_out, action_required, only started cancelled jobs, a
+# fail-fast matrix whose failed leg cancelled the others, a null conclusion,
+# a cancelled job without a steps array); `unknown` when the state cannot be
+# read.
+# Output: PR_CHECKS_WAIT_CI_CANCELLED=true|false|unknown and
+# PR_CHECKS_WAIT_CI_CANCELLED_RUN=<run_id>/<attempt> (empty without a
+# candidate). Always returns 0.
+# API calls: at most one `actions/runs/<id>/attempts/<n>/jobs?per_page=100`
+# read through _pr_checks_wait_read; none without a candidate or when another
+# run blocks. Fail-open to today's behaviour: a failed, malformed or
+# truncated read (total_count above the listed jobs) is `unknown`, and the
+# caller then refuses without a mark exactly as before. Job names and
+# conclusions reach jq only via --arg or stdin; the run id and attempt are
+# validated as integers before they go into the URL path.
+# ---------------------------------------------------------------------------
+# shellcheck disable=SC2034  # PR_CHECKS_WAIT_CI_CANCELLED_RUN is read by callers
+_pr_final_ci_attempt_cancelled()
+{
+	local cancel_ci_name="${1:-}" cancel_blocking="${2:-}" cancel_check_blocking=0
+	local cancel_repo="${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}"
+	local cancel_candidate="" cancel_run_id="" cancel_attempt="" cancel_line="" cancel_jobs="" cancel_verdict=""
+	[ "$#" -ge 2 ] && cancel_check_blocking=1
+	PR_CHECKS_WAIT_CI_CANCELLED="unknown"
+	PR_CHECKS_WAIT_CI_CANCELLED_RUN=""
+	[ "${PR_CHECKS_RUNS_READ:-}" = "true" ] && [ -n "${PR_CHECKS_RUNS_RAW_JSON:-}" ] || return 0
+	[[ "${cancel_repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || return 0
+	case "${cancel_ci_name}" in
+		""|none|__invalid__) return 0 ;;
+	esac
+	cancel_candidate="$(printf '%s' "${PR_CHECKS_RUNS_RAW_JSON}" | jq -r --arg ids "${PR_CHECKS_RUNS_IDS:-}" '
+		($ids | split(",") | map(select(length > 0))) as $bound
+		| [(.workflow_runs // [])[]? | select(type == "object")
+			| select(((.id // "") | tostring) as $rid | ($bound | index($rid)) != null)
+			| select(.status == "completed" and (.conclusion == "failure" or .conclusion == "cancelled"))]
+		| (map(select(.conclusion == "failure"))) as $failed
+		| (if ($failed | length) > 0 then $failed else . end)
+		| if length == 1 and ((.[0].id | type) == "number") and ((.[0].run_attempt | type) == "number") and (.[0].run_attempt >= 1)
+			then "\(.[0].id | floor) \(.[0].run_attempt | floor)"
+			else "" end' 2>/dev/null | tail -n1)" || cancel_candidate=""
+	read -r cancel_run_id cancel_attempt _ <<< "${cancel_candidate}" || true
+	[[ "${cancel_run_id}" =~ ^[1-9][0-9]{0,19}$ ]] && [[ "${cancel_attempt}" =~ ^[1-9][0-9]{0,5}$ ]] || return 0
+	PR_CHECKS_WAIT_CI_CANCELLED_RUN="${cancel_run_id}/${cancel_attempt}"
+	if [ "${cancel_check_blocking}" = "1" ]; then
+		[ -n "${cancel_blocking}" ] || return 0
+		while IFS= read -r cancel_line; do
+			[ -n "${cancel_line}" ] || continue
+			if [ "${cancel_line%%:*}" != "${cancel_run_id}" ]; then
+				PR_CHECKS_WAIT_CI_CANCELLED="false"
+				return 0
+			fi
+		done <<< "${cancel_blocking}"
+	fi
+	cancel_jobs="$(_pr_checks_wait_read "repos/${cancel_repo}/actions/runs/${cancel_run_id}/attempts/${cancel_attempt}/jobs?per_page=100" 2>/dev/null)" || return 0
+	cancel_verdict="$(printf '%s' "${cancel_jobs}" | jq -r --arg ci "${cancel_ci_name}" '
+		def _never_started:
+			((.runner_id | type) != "number" or .runner_id <= 0)
+			and ((.steps | type) == "array")
+			and all(.steps[]; (type == "object") and (((.conclusion // "") as $s | ($s == "success" or $s == "failure")) | not));
+		if (type != "object") or ((.jobs | type) != "array") then "unknown"
+		elif ((.total_count // 0) | type) != "number" then "unknown"
+		elif (.total_count // 0) > (.jobs | length) then "unknown"
+		elif any(.jobs[]; (type != "object") or (.status != "completed")) then "unknown"
+		elif (any(.jobs[]; .name == $ci) | not) then "unknown"
+		else
+			[.jobs[] | select((.conclusion // "") as $c | ($c == "success" or $c == "skipped" or $c == "neutral") | not)] as $bad
+			| if ($bad | all(.[]; (.name == $ci and .conclusion == "failure") or .conclusion == "cancelled"))
+				and any(.jobs[]; .conclusion == "cancelled" and _never_started)
+			then "true" else "false" end
+		end' 2>/dev/null | tail -n1)" || cancel_verdict=""
+	case "${cancel_verdict}" in
+		true|false) PR_CHECKS_WAIT_CI_CANCELLED="${cancel_verdict}" ;;
+	esac
+	return 0
+}
+
+# Maps PR_CHECKS_WAIT_CI_CANCELLED to the `ci_attempt=` token of the
+# AUTOFIX_AUTO_MERGE_CHECKS line (issue #11721): cancelled|failed|unknown.
+_pr_wait_ci_attempt_token()
+{
+	case "${PR_CHECKS_WAIT_CI_CANCELLED:-}" in
+		true) echo "cancelled" ;;
+		false) echo "failed" ;;
+		*) echo "unknown" ;;
+	esac
 }
 
 # ---------------------------------------------------------------------------

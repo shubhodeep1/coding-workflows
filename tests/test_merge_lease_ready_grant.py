@@ -42,6 +42,10 @@ from test_merge_lease import (  # noqa: E402
 
 FCI = {"REVIEW_FINAL_CI_WORKFLOW": "ci.yml"}
 OFF = {"MERGE_LEASE_READY_GRANT_ENABLED": "false", "MERGE_LEASE_CONFLICT_RELEASE_ENABLED": "false"}
+# Issue #11420: the not-ready hand-back switch off (today's labels and lines).
+NR_OFF = {"MERGE_LEASE_QUEUE_READY_ONLY_ENABLED": "false"}
+ACC_LABEL = "ai:acceptance-unmet"
+NR_FUNCS = "_merge_lease_not_ready_class _merge_lease_queue_ready_only_enabled"
 CONFLICT_LABEL = "ai:merge-lease-conflict-released"
 OLD = int(time.time()) - 3 * 3600
 NEW_FUNCS = ("_merge_lease_pr_ready _merge_lease_ready_grant_enabled _merge_lease_conflict_release_enabled "
@@ -119,8 +123,15 @@ class ReadyGrantTick(unittest.TestCase):
 			h, out = _tick(st, FCI)
 			self.assertIn("MERGE_LEASE pr=5 base=main mode=tick outcome=skipped reason=not_mergeable\n", out, fields)
 			self.assertIn("pr=6 base=main mode=tick outcome=granted", out, fields)
-			self.assertIn(WAIT, h.state["labels"]["5"])
+			# Issue #11420: a conflicting waiter is handed back to review.
+			self.assertIn("MERGE_LEASE pr=5 base=main mode=tick outcome=handed_back reason=conflict route=conflict_resolve\n", out, fields)
+			self.assertNotIn(WAIT, h.state["labels"]["5"])
 			self.assertEqual(_skips(h.record()), [])
+			# Switch off: it keeps its label, as before.
+			h, out = _tick(st, {**FCI, **NR_OFF})
+			self.assertIn("MERGE_LEASE pr=5 base=main mode=tick outcome=skipped reason=not_mergeable\n", out, fields)
+			self.assertNotIn("handed_back", out, fields)
+			self.assertIn(WAIT, h.state["labels"]["5"])
 
 	def test_null_mergeable_passes(self) -> None:
 		st = _free([dict(_pull(5), mergeable=None, mergeable_state="unknown")], [5])
@@ -153,6 +164,11 @@ class ReadyGrantTick(unittest.TestCase):
 		self.assertIn("pr=6 base=main mode=tick outcome=skipped reason=not_mergeable\n", out)
 		self.assertIn("MERGE_LEASE pr=5 base=main mode=tick outcome=granted reason=ready_fallback", out)
 		self.assertIn("pr=5", h.record())
+		# Issue #11420: the conflicting waiter is handed back, never the fallback.
+		self.assertIn("pr=6 base=main mode=tick outcome=handed_back reason=conflict route=conflict_resolve\n", out)
+		self.assertNotIn(WAIT, h.state["labels"]["6"])
+		h, out = _tick(st, {**FCI, **NR_OFF})
+		self.assertIn("MERGE_LEASE pr=5 base=main mode=tick outcome=granted reason=ready_fallback", out)
 		self.assertIn(WAIT, h.state["labels"]["6"])
 
 	def test_free_slot_not_yet_idle_grants_nothing(self) -> None:
@@ -349,6 +365,218 @@ def test_healthy_holder_tick_gate_hold_without_tick_listing() -> None:
 	assert "pr=4" in h.record()
 
 
+# Issue #11420: a waiter that is not ready for a reason the lease cannot wait
+# out loses ai:merge-lease-wait and goes back to the path that fixes it.
+MULTI = {"MERGE_LEASE_MAX_HOLDERS": "2"}
+
+
+def _wf_run(num: int, status: str, conclusion: str | None = None) -> dict:
+	"""A ci.yml run on PR <num>'s head (served by the workflow runs listing)."""
+	return {"id": 900 + num, "name": "CI", "display_title": f"CI [pr:{num}]", "status": status, "conclusion": conclusion,
+		"event": "workflow_dispatch", "path": f".github/workflows/ci.yml@refs/heads/ai/issue-{num}", "head_sha": _sha(num), "run_attempt": 1}
+
+
+def _queue_line(out: str) -> str:
+	lines = [ln for ln in out.splitlines() if ln.startswith("MERGE_LEASE_QUEUE ")]
+	assert len(lines) == 1, out
+	return lines[0]
+
+
+class NotReadyHandBack(unittest.TestCase):
+	def test_failed_final_ci_waiter_is_handed_back(self) -> None:
+		for state in ("failure", "error"):
+			for env in ({}, MULTI):
+				st = _free([_pull(5), _pull(6)], [5, 6])
+				_gates_ok(st, 5, 6)
+				_ci_final(st, 5, state)
+				_ci_final(st, 6, "success")
+				h, out = _tick(st, {**FCI, **env})
+				ctx = (state, env, out)
+				self.assertIn("MERGE_LEASE pr=5 base=main mode=tick outcome=skipped reason=final_ci_pending\n", out, ctx)
+				self.assertIn("MERGE_LEASE pr=5 base=main mode=tick outcome=handed_back reason=final_ci_failed route=final_ci_repair\n", out, ctx)
+				self.assertRegex(out, r"pr=6 base=main mode=tick outcome=granted reason=first_in_queue", ctx)
+				self.assertNotIn(WAIT, h.state["labels"]["5"], ctx)
+				self.assertEqual(_ci_dispatches(h), [], ctx)
+				self.assertTrue(_queue_line(out).endswith(" not_ready=1"), ctx)
+				self.assertNotRegex(_queue_line(out), r"order=[^ ]*\b5\b", ctx)
+				self.assertEqual(_skips(h.record()), [], ctx)
+
+	def test_acceptance_unmet_waiter_is_handed_back_without_final_ci_dispatch(self) -> None:
+		for env in ({}, MULTI):
+			st = _free([_pull(5), _pull(6)], [5, 6])
+			st["labels"]["5"] = [WAIT, ACC_LABEL]
+			_gates_ok(st, 5, 6)
+			h, out = _tick(st, {**FCI, **env})
+			self.assertIn("MERGE_LEASE pr=5 base=main mode=tick outcome=handed_back reason=acceptance_unmet route=review\n", out, env)
+			self.assertNotIn(WAIT, h.state["labels"]["5"], env)
+			self.assertIn(ACC_LABEL, h.state["labels"]["5"], env)
+			dispatches = _ci_dispatches(h)
+			self.assertEqual(len(dispatches), 1, (env, dispatches))
+			self.assertIn("pr_number=6", dispatches[0], env)
+			self.assertIn(WAIT, h.state["labels"]["6"], env)
+			self.assertNotIn("pr=6 base=main mode=tick outcome=handed_back", out, env)
+			self.assertTrue(_queue_line(out).endswith(" not_ready=1"), (env, out))
+
+	def test_conflicting_waiter_is_handed_back(self) -> None:
+		for env in ({}, MULTI):
+			st = _free([dict(_pull(5), mergeable=False, mergeable_state="dirty"), _pull(6)], [5, 6])
+			_gates_ok(st, 5, 6)
+			_ci_final(st, 5, "success")
+			_ci_final(st, 6, "success")
+			h, out = _tick(st, {**FCI, **env})
+			self.assertIn("MERGE_LEASE pr=5 base=main mode=tick outcome=skipped reason=not_mergeable\n", out, env)
+			self.assertIn("MERGE_LEASE pr=5 base=main mode=tick outcome=handed_back reason=conflict route=conflict_resolve\n", out, env)
+			self.assertRegex(out, r"pr=6 base=main mode=tick outcome=granted reason=first_in_queue")
+			self.assertNotIn(WAIT, h.state["labels"]["5"], env)
+			self.assertTrue(_queue_line(out).endswith(" not_ready=1"), (env, out))
+
+	def test_missing_final_ci_waiters_past_the_dispatch_are_handed_back(self) -> None:
+		# A waiter with an absent ci/final is handed back only when its own runs
+		# listing shows the lease will not start its final CI. ci/final stays
+		# absent while a run is in flight, so an in-flight run or a listing the
+		# tick did not read keeps the label.
+		for env in ({}, MULTI):
+			st = _free([_pull(5), _pull(6)], [5, 6])
+			_gates_ok(st, 5, 6)
+			h, out = _tick(st, {**FCI, **env})
+			dispatches = _ci_dispatches(h)
+			self.assertEqual(len(dispatches), 1, (env, dispatches))
+			self.assertIn("pr_number=5", dispatches[0], env)
+			# The dispatched waiter now has a final-CI run: a real wait.
+			self.assertIn(WAIT, h.state["labels"]["5"], env)
+			# The later waiter's runs were not read (one dispatch per tick).
+			self.assertIn(WAIT, h.state["labels"]["6"], (env, out))
+			self.assertNotIn("handed_back", out, env)
+			self.assertNotIn("not_ready=", out, env)
+			# Next tick: the run dispatched for 5 is in flight (ci/final still
+			# absent), so 5 keeps its label and 6 gets the dispatch.
+			st = _free([_pull(5), _pull(6)], [5, 6])
+			_gates_ok(st, 5, 6)
+			st["wf_runs"] = {_sha(5): [_wf_run(5, "in_progress")]}
+			h, out = _tick(st, {**FCI, **env})
+			self.assertIn(WAIT, h.state["labels"]["5"], (env, out))
+			self.assertNotIn("handed_back", out, env)
+			dispatches = _ci_dispatches(h)
+			self.assertEqual(len(dispatches), 1, (env, dispatches))
+			self.assertIn("pr_number=6", dispatches[0], env)
+			# A failed runs read keeps the label too.
+			st = _free([_pull(5), _pull(6)], [5, 6])
+			_gates_ok(st, 5, 6)
+			st["fail"] = [f"head_sha={_sha(5)}"]
+			h, out = _tick(st, {**FCI, **env})
+			self.assertIn(WAIT, h.state["labels"]["5"], (env, out))
+			self.assertNotIn("pr=5 base=main mode=tick outcome=handed_back", out, env)
+			# Only cancelled runs (`dispatch only_unfinished`): the final-CI sweep
+			# dispatches those, so 5 is handed back and 6 still gets the dispatch.
+			st = _free([_pull(5), _pull(6)], [5, 6])
+			_gates_ok(st, 5, 6)
+			st["wf_runs"] = {_sha(5): [_wf_run(5, "completed", "cancelled")]}
+			h, out = _tick(st, {**FCI, **env})
+			self.assertIn("MERGE_LEASE pr=5 base=main mode=tick outcome=handed_back reason=final_ci_missing route=final_ci_sweep\n", out, env)
+			self.assertNotIn(WAIT, h.state["labels"]["5"], env)
+			self.assertTrue(_queue_line(out).endswith(" not_ready=1"), (env, out))
+			dispatches = _ci_dispatches(h)
+			self.assertEqual(len(dispatches), 1, (env, dispatches))
+			self.assertIn("pr_number=6", dispatches[0], env)
+			# A failed label DELETE is not reported as a hand-back.
+			st["fail"] = ["issues/5/labels/ai%3Amerge-lease-wait"]
+			h, out = _tick(st, {**FCI, **env})
+			self.assertIn("MERGE_LEASE pr=5 base=main mode=tick outcome=handback_failed reason=final_ci_missing route=final_ci_sweep\n", out, env)
+			self.assertNotIn("outcome=handed_back", out, env)
+			self.assertNotIn("not_ready=", out, env)
+			self.assertIn(WAIT, h.state["labels"]["5"], env)
+			# A fork head with absent ci/final keeps its only route (the idle fallback).
+			fork = _pull(5)
+			fork["head"] = dict(fork["head"], repo={"full_name": "someone/fork"})
+			st = _free([fork, _pull(6)], [5, 6])
+			_gates_ok(st, 5, 6)
+			h, out = _tick(st, {**FCI, **env})
+			self.assertIn(WAIT, h.state["labels"]["5"], env)
+			self.assertNotIn("pr=5 base=main mode=tick outcome=handed_back", out, env)
+			self.assertIn(WAIT, h.state["labels"]["6"], (env, out))
+			self.assertEqual(len(_ci_dispatches(h)), 1, env)
+			# A release gate holding the dispatch keeps every absent waiter labelled.
+			st = _free([_pull(5), _pull(6)], [5, 6])
+			_gates_ok(st, 5, 6)
+			prelude = '_MT_LEASE_RUNS_SEEDED=1; _MT_LEASE_RUNS_STATE=ok; _MT_LEASE_RUNS_JSON="${GATE_CACHE}"'
+			h, out = _tick(st, {**FCI, **env, "GATE_CACHE": _gate_cache()}, prelude=prelude)
+			self.assertIn("RELEASE_GATE_FINAL_CI_HOLD outcome=deferred", out, env)
+			self.assertNotIn("handed_back", out, env)
+			self.assertNotIn("not_ready=", out, env)
+			self.assertIn(WAIT, h.state["labels"]["5"], env)
+			self.assertIn(WAIT, h.state["labels"]["6"], env)
+			self.assertEqual(_ci_dispatches(h), [], env)
+
+	def test_handback_treats_a_label_already_gone_as_handed_back(self) -> None:
+		# A 404 on the DELETE (the label was removed concurrently) is the
+		# hand-back's end state; any other DELETE failure is handback_failed.
+		for err, rc, outcome in (("gh: Label does not exist (HTTP 404)", 0, "handed_back"),
+				("gh: Server Error (HTTP 502)", 1, "handback_failed")):
+			h = _Harness({})
+			stub = f'_safe_gh_jq() {{ echo "{err}" >&2; return 1; }}'
+			res = h.train_fn(f'{stub}\n_mt_merge_lease_not_ready_handback 5 main conflict; echo "rc=$?"')
+			out = res.stdout + res.stderr
+			self.assertIn(f"MERGE_LEASE pr=5 base=main mode=tick outcome={outcome} reason=conflict route=conflict_resolve\n", out, err)
+			self.assertIn(f"rc={rc}\n", out, err)
+
+	def test_pending_waiter_keeps_its_label(self) -> None:
+		for env in ({}, MULTI):
+			st = _free([_pull(5), _pull(6)], [5, 6])
+			_gates_ok(st, 5, 6)
+			_ci_final(st, 5, "pending")
+			_ci_final(st, 6, "success")
+			h, out = _tick(st, {**FCI, **env})
+			self.assertIn("pr=5 base=main mode=tick outcome=skipped reason=final_ci_pending\n", out, env)
+			self.assertNotIn("handed_back", out, env)
+			self.assertNotIn("not_ready=", out, env)
+			self.assertIn(WAIT, h.state["labels"]["5"], env)
+			self.assertRegex(out, r"pr=6 base=main mode=tick outcome=granted reason=first_in_queue")
+
+	def test_ready_waiter_with_acceptance_label_is_still_granted(self) -> None:
+		# Grant rules are unchanged: only a waiter found not ready is classified.
+		for env in ({}, MULTI):
+			st = _free([dict(_pull(5), mergeable=True, mergeable_state="clean")], [5])
+			st["labels"]["5"] = [WAIT, ACC_LABEL]
+			_gates_ok(st, 5)
+			_ci_final(st, 5, "success")
+			h, out = _tick(st, {**FCI, **env})
+			self.assertIn("MERGE_LEASE pr=5 base=main mode=tick outcome=granted reason=first_in_queue", out, env)
+			self.assertNotIn("handed_back", out, env)
+			self.assertIn("pr=5", h.record())
+
+	def test_switch_off_keeps_todays_lines_and_labels(self) -> None:
+		def scenarios() -> list[dict]:
+			failed = _free([_pull(5), _pull(6)], [5, 6])
+			_gates_ok(failed, 5, 6)
+			_ci_final(failed, 5, "failure")
+			_ci_final(failed, 6, "success")
+			conflict = _free([dict(_pull(5), mergeable=False), _pull(6)], [5, 6])
+			_gates_ok(conflict, 5, 6)
+			_ci_final(conflict, 5, "success")
+			_ci_final(conflict, 6, "success")
+			absent = _free([_pull(5), _pull(6)], [5, 6])
+			_gates_ok(absent, 5, 6)
+			acceptance = _free([_pull(5), _pull(6)], [5, 6])
+			acceptance["labels"]["5"] = [WAIT, ACC_LABEL]
+			_gates_ok(acceptance, 5, 6)
+			return [failed, conflict, absent, acceptance]
+		for value in ("false", "FALSE", " False "):
+			for env in ({}, MULTI):
+				for idx, st in enumerate(scenarios()):
+					off, out_off = _tick(st, {**FCI, **env, "MERGE_LEASE_QUEUE_READY_ONLY_ENABLED": value})
+					today, out_today = _tick(st, {**FCI, **env}, prelude=f"unset -f {NR_FUNCS}")
+					ctx = (value, env, idx)
+					self.assertEqual(_lease_lines(out_off), _lease_lines(out_today), ctx)
+					self.assertEqual(off.state["labels"], today.state["labels"], ctx)
+					self.assertEqual(_ci_dispatches(off), _ci_dispatches(today), ctx)
+					self.assertNotIn("handed_back", out_off, ctx)
+					self.assertNotIn("not_ready=", out_off, ctx)
+					granted = set(re.findall(r"MERGE_LEASE pr=(\d+) base=main mode=tick outcome=granted", out_off))
+					for pr in ("5", "6"):
+						if pr not in granted:
+							self.assertIn(WAIT, off.state["labels"][pr], ctx)
+
+
 class ConflictRelease(unittest.TestCase):
 	def test_conflicting_holder_is_released_once(self) -> None:
 		st = _held(dict(_pull(4), mergeable=False, mergeable_state="dirty"), [_pull(5)])
@@ -434,7 +662,10 @@ class ConflictRelease(unittest.TestCase):
 				self.assertNotIn("repos/owner/repo/issues/5/labels/", " ".join(h.calls), (env, winner_record))
 
 	def test_waiter_scan_and_grant_read_each_waiter_once(self) -> None:
-		for env in ({}, {"MERGE_LEASE_MAX_HOLDERS": "2"}):
+		# Issue #11331: merge-on-grant adds its own pre-merge open-guard read
+		# of the granted PR (tests/test_merge_lease_merge_on_grant.py); it is
+		# switched off here so this test keeps checking the readiness cache.
+		for env in ({"ENABLE_AUTO_MERGE": "false"}, {"MERGE_LEASE_MAX_HOLDERS": "2", "ENABLE_AUTO_MERGE": "false"}):
 			st = _held(dict(_pull(4), mergeable=False), [dict(_pull(5), mergeable=False), _pull(6)])
 			h, out = _tick(st, env)
 			self.assertIn("pr=4 base=main mode=tick outcome=released reason=released_conflict", out, env)

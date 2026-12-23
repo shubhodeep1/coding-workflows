@@ -162,7 +162,7 @@ jobs:
     # cycle; it never reaches the promote job below.
     # A finish run (cycle_finish_gate_run set, issue #11043) runs it too.
     if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.cycle_retry == true) || (github.event_name == 'workflow_dispatch' && inputs.cycle_finish_gate_run != '')
-    runs-on: ubuntu-26.04
+    runs-on: ${{ (vars.CW_DO_OVERFLOW == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-26.04' }}
     # The smoke gate alone can take ~2-3h, longer when its waits exclude
     # runner wait (issue #10924). The gate wait (20700s default) is clamped to
     # script start + PROMOTE_CYCLE_GATE_WAIT_HORIZON_SECS (20700s), so the
@@ -229,6 +229,9 @@ jobs:
           # off. The bound reuses the auto-release back-off window.
           RELEASE_GATE_MAX_RUNNER_WAIT_MINUTES: ${{ vars.RELEASE_GATE_MAX_RUNNER_WAIT_MINUTES || '30' }}
           AUTO_RELEASE_STABLE_QUEUE_BACKOFF_HOURS: ${{ vars.AUTO_RELEASE_STABLE_QUEUE_BACKOFF_HOURS || '24' }}
+          # Event-driven cycle start (promote-cycle P2, Refs #11258): gates the
+          # `event_start` output read by the three P2 marker steps below.
+          PROMOTE_CYCLE_EVENT_START_ENABLED: ${{ vars.PROMOTE_CYCLE_EVENT_START_ENABLED || 'true' }}
         run: |
           set -euo pipefail
           bash scripts/promote_main_cycle.sh
@@ -281,9 +284,35 @@ jobs:
         if: steps.cycle.outputs.outcome == 'skipped:gate_busy' && github.event_name == 'workflow_dispatch' && inputs.cycle_retry == true
         run: echo "PROMOTE_CYCLE_RETRY_MARKER cause=gate_busy_retry run=${GITHUB_RUN_ID}"
 
+      # Promote-cycle P2 (Refs #11258): markers for an event-driven cycle start.
+      # The poller re-dispatches the cycle (reason=cycle_ended) once no
+      # ai:comprehensive-test-pending issue is open after a cycle_in_flight
+      # skip or a dispatched cycle (a dispatch 10+ minutes old; for both also
+      # once no orchestrator run created since that cycle run started is queued
+      # or running, outcome=cycle_open detail=orchestrate_in_flight, and no
+      # verifying run was dispatched earlier in the poller job,
+      # detail=verifying_dispatched), and (reason=
+      # gate_failed_main_moved) once main has a code change after a failed
+      # smoke gate, under the PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX cap. The step
+      # names are a contract with scripts/promote_main_cycle.sh; the steps run
+      # only while PROMOTE_CYCLE_EVENT_START_ENABLED is on (event_start=true).
+      - name: Record cycle-in-flight skip for the poller retry
+        if: steps.cycle.outputs.outcome == 'skipped:cycle_in_flight' && steps.cycle.outputs.event_start == 'true'
+        run: echo "PROMOTE_CYCLE_RETRY_MARKER cause=cycle_in_flight run=${GITHUB_RUN_ID}"
+
+      - name: Record cycle dispatch for the poller retry
+        if: steps.cycle.outputs.outcome == 'dispatched' && steps.cycle.outputs.event_start == 'true'
+        run: echo "PROMOTE_CYCLE_RETRY_MARKER cause=cycle_dispatched run=${GITHUB_RUN_ID}"
+
+      # The cycle step exits 1 on a smoke-gate failure, so this step needs
+      # failure() to run at all.
+      - name: Record smoke-gate failure for the poller retry
+        if: failure() && steps.cycle.outputs.outcome == 'failed:smoke_gate_failed' && steps.cycle.outputs.event_start == 'true'
+        run: echo "PROMOTE_CYCLE_RETRY_MARKER cause=smoke_gate_failed run=${GITHUB_RUN_ID}"
+
   promote:
     if: github.event_name == 'workflow_dispatch' && inputs.cycle_retry != true && inputs.cycle_finish_gate_run == ''
-    runs-on: ubuntu-26.04
+    runs-on: ${{ (vars.CW_DO_OVERFLOW == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-26.04' }}
     timeout-minutes: 10
     concurrency:
       group: promote-main-to-stable
@@ -732,6 +761,10 @@ jobs:
           DRY_RUN_INPUT: ${{ inputs.dry_run }}
           PHASE_TIMEOUT_INPUT: ${{ inputs.phase_timeout }}
           REVIEW_TIMEOUT_INPUT: ${{ inputs.review_timeout }}
+          # Release gate reuse (promote-cycle plan P3): only a poller-driven
+          # promotion (target_sha set) asks the gate to reuse the cycle gate.
+          TARGET_SHA_INPUT: ${{ inputs.target_sha }}
+          PROMOTED_SHA: ${{ steps.ff.outputs.sha }}
         run: |
           set -euo pipefail
           if [ -n "${TEST_REPO_INPUT}" ] && ! [[ "${TEST_REPO_INPUT}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
@@ -757,6 +790,28 @@ jobs:
           # Passing `version_tag` explicitly overrides
           # test-and-mark-stable.yml's auto-bump (which would patch-
           # bump) — promote runs are minor/major by definition.
+          #
+          # Release gate reuse (promote-cycle plan P3, Refs #11258): a
+          # poller-driven promotion (target_sha set) passes
+          # reuse_cycle_gate=true so the gate can skip its test jobs when the
+          # cycle's smoke gate already passed on this commit. Manual
+          # promotions never pass it and keep the full gate. The flag is only
+          # passed when stable's copy of the workflow declares the input:
+          # `gh workflow run` rejects an undeclared input (HTTP 422), and a
+          # candidate older than P3 must still release (with the full gate).
+          release_gate_reuse_args=()
+          if [ -n "${TARGET_SHA_INPUT:-}" ]; then
+            # Read the file into a variable first: piping `git show` into an
+            # early-exiting `grep -q` under pipefail can SIGPIPE `git show`
+            # (exit 141) and misreport a declared input as undeclared.
+            stable_gate_workflow="$(git show "${PROMOTED_SHA:-HEAD}:.github/workflows/test-and-mark-stable.yml" 2>/dev/null || true)"
+            if grep -qE '^      reuse_cycle_gate:[[:space:]]*$' <<<"${stable_gate_workflow}"; then
+              release_gate_reuse_args=(-f reuse_cycle_gate=true)
+              echo "Poller-driven promotion: asking the release gate to reuse the cycle smoke gate."
+            else
+              echo "::notice::stable's test-and-mark-stable.yml does not declare reuse_cycle_gate; dispatching the full release gate."
+            fi
+          fi
           gh workflow run test-and-mark-stable.yml \
             --ref refs/heads/stable \
             -f version_tag="${RESOLVED_VERSION}" \
@@ -764,7 +819,8 @@ jobs:
             -f skip_e2e="${SKIP_E2E_INPUT}" \
             -f dry_run="${DRY_RUN_INPUT}" \
             -f phase_timeout="${PHASE_TIMEOUT_INPUT}" \
-            -f review_timeout="${REVIEW_TIMEOUT_INPUT}"
+            -f review_timeout="${REVIEW_TIMEOUT_INPUT}" \
+            "${release_gate_reuse_args[@]}"
           echo "Dispatched test-and-mark-stable.yml on stable branch with version=${RESOLVED_VERSION}."
           echo "View runs: https://github.com/${GITHUB_REPOSITORY}/actions/workflows/test-and-mark-stable.yml"
 

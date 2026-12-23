@@ -7,6 +7,7 @@ with a chosen code; every GitHub read comes from an ``--api-fixture`` map.
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -419,7 +420,12 @@ def test_validate_cli(tmp_path: Path) -> None:
 	bad.write_text(_reply([_verdict("k") | {"enrichment": {}}]), encoding="utf-8")
 	proc = subprocess.run([sys.executable, "-B", str(SCRIPT), "validate", "--in", str(bad)], capture_output=True, text=True, timeout=60)
 	assert proc.returncode == 1 and "enrichment" in proc.stderr
+	# dedup_and_enrich is implemented (issue #11532): structure only, enrichment is coerced later, never rejected.
 	proc = subprocess.run([sys.executable, "-B", str(SCRIPT), "validate", "--in", str(good), "--mode", "dedup_and_enrich"], capture_output=True, text=True, timeout=60)
+	assert proc.returncode == 0, proc.stderr
+	proc = subprocess.run([sys.executable, "-B", str(SCRIPT), "validate", "--in", str(bad), "--mode", "dedup_and_enrich"], capture_output=True, text=True, timeout=60)
+	assert proc.returncode == 0, proc.stderr
+	proc = subprocess.run([sys.executable, "-B", str(SCRIPT), "validate", "--in", str(good), "--mode", "enrich"], capture_output=True, text=True, timeout=60)
 	assert proc.returncode == 1
 
 
@@ -781,7 +787,7 @@ def _many(count: int) -> list[dict[str, Any]]:
 	([_candidate("bad key!")], ()),
 	([_candidate("k", default_branch="../x")], ()),
 	({"not": "a list"}, ()),
-	([_candidate("k")], ("--mode", "dedup_and_enrich")),
+	([_candidate("k")], ("--mode", "enrich")),
 	([_candidate("k")], ("--target-repository", "someone/else")),
 ])
 def test_unusable_input_exits_2(tmp_path: Path, engine, candidates, extra) -> None:
@@ -858,3 +864,247 @@ def test_hold_expired_with_a_future_start_does_not_claim_the_cap() -> None:
 	result = _decide(None, unavailable=True, first=gate.iso_from_epoch(NOW + 3600))
 	assert result["decision"] == "create_hold_expired"
 	assert result["note"] == "- **Duplicate gate:** unavailable (hold start unknown); opened unchecked."
+
+
+# --- mode dedup_and_enrich (issue #11532) ---------------------------------------
+# Neutral, test-only field names: the real contract is the caller's.
+
+ENRICH_SCHEMA = {
+	"fields": {"summary": {"type": "string", "max_length": 200, "required": True}, "count": {"type": "integer"}},
+	"context_fields": ["perf_context"],
+}
+# sha256 of out.json for the duplicate_and_new fixture batch in mode dedup, captured before issue #11532.
+DEDUP_FIXTURE_OUT_SHA256 = "c6f1e674852284712a2366139b47622f6617be4f29c0973c9a60f2afbd9b06ab"
+
+
+def _run_enrich(candidates, replies, tmp_path, engine, schema: Any = ENRICH_SCHEMA, api: dict[str, Any] | None = None, **kwargs):
+	engine.replies(*replies)
+	text = schema if schema is None or isinstance(schema, str) else json.dumps(schema)
+	return gate.run_check(kwargs.pop("creator", "auto_heal"), candidates, tmp_path / "ctx", "dedup_and_enrich",
+		_base_api(candidates, **(api or {})), enrichment_schema_text=text, **kwargs)
+
+
+def _enriched(key: str, enrichment: Any, verdict: str = "new", **extra: Any) -> dict[str, Any]:
+	return _verdict(key, verdict, **extra) | {"enrichment": enrichment}
+
+
+def _enrichment_lines(text: str) -> list[str]:
+	return [line for line in text.splitlines() if line.startswith("ISSUE_DEDUP_GATE op=enrichment")]
+
+
+def test_enrich_mode_is_accepted_by_parse_reply() -> None:
+	reply = _reply([_verdict("k", "duplicate", target=_target("issue", 1)) | {"enrichment": {"x": 1}}])
+	assert gate.parse_reply(reply, "dedup_and_enrich", ["k"])[0] == "verdicts"
+	assert gate.parse_reply(reply, "dedup", ["k"]) == ("invalid", "enrichment")
+	assert gate.RESERVED_MODES == ()
+	assert gate.MODES == ("dedup", "dedup_and_enrich")
+
+
+def test_enrichment_only_on_new_verdicts_of_enriched_candidates(tmp_path: Path, engine, capsys: pytest.CaptureFixture[str]) -> None:
+	candidates = [
+		_candidate("k1", perf_context="p95 up"),
+		_candidate("k2"),
+		_candidate("k3", enrich=False),
+		_candidate("k4", enrich=True),
+		_candidate("k5", enrich="yes"),
+		_candidate("k6"),
+		_candidate("k7", enrich="yes"),
+	]
+	reply = _reply([
+		_enriched("k1", {"summary": "slow route", "count": 3}),
+		_enriched("k2", {"summary": "s"}, "duplicate", target=_target("issue", 5)),
+		_enriched("k3", {"summary": "s"}),
+		_enriched("k4", None),
+		_enriched("k5", {"summary": "s"}),
+		_enriched("k6", None, "duplicate", target=_target("issue", 5)),
+		# An invalid flag with no enrichment returned drops nothing, so it logs nothing.
+		_enriched("k7", None),
+	])
+	api = {f"repos/{REPO}/issues/5": {"number": 5, "state": "open"}}
+	result, stats = _run_enrich(candidates, [reply], tmp_path, engine, api=api)
+	assert stats["outcome"] == "ok"
+	by_key = {item["key"]: item for item in result}
+	assert by_key["k1"]["enrichment"] == {"summary": "slow route", "count": 3}
+	assert all(by_key[key]["enrichment"] is None for key in ("k2", "k3", "k4", "k5", "k6", "k7"))
+	assert by_key["k2"]["decision"] == "comment_existing" and by_key["k1"]["decision"] == "create"
+	assert set(by_key["k1"]) == {"key", "decision", "target_url", "note", "verdict", "confidence", "reason", "enrichment", "_outcome"}
+	lines = _enrichment_lines(capsys.readouterr().out)
+	assert lines == [
+		"ISSUE_DEDUP_GATE op=enrichment key=k1 outcome=ok reason=ok",
+		"ISSUE_DEDUP_GATE op=enrichment key=k2 outcome=dropped reason=not_new",
+		"ISSUE_DEDUP_GATE op=enrichment key=k3 outcome=dropped reason=enrich_false",
+		"ISSUE_DEDUP_GATE op=enrichment key=k4 outcome=dropped reason=absent",
+		"ISSUE_DEDUP_GATE op=enrichment key=k5 outcome=dropped reason=enrich_invalid",
+	]
+
+
+def test_enrich_mode_context_and_prompt(tmp_path: Path, engine) -> None:
+	candidates = [
+		_candidate("k1", perf_context="x" * 20000),
+		_candidate("k2", perf_context={"route": "/a", "ratio": 100}, enrich=False),
+		_candidate("k3", perf_context={"route": "/a"}),
+	]
+	_run_enrich(candidates, [_reply([_verdict(c["key"]) for c in candidates])], tmp_path, engine)
+	context = json.loads((tmp_path / "ctx" / "model" / "context.json").read_text())
+	assert context["enrichment_fields"] == {
+		"summary": {"type": "string", "max_length": 200, "required": True},
+		"count": {"type": "integer", "required": False},
+	}
+	first, second, third = context["candidates"]
+	assert first["enrich"] is True and first["enrichment_context"]["perf_context"].startswith("<untrusted_external_data>")
+	assert len(first["enrichment_context"]["perf_context"].encode()) < gate.ENRICHMENT_VALUE_MAX_BYTES + 100
+	assert second["enrich"] is False and "enrichment_context" not in second
+	assert third["enrichment_context"]["perf_context"] == gate.untrusted(json.dumps({"route": "/a"}), gate.ENRICHMENT_VALUE_MAX_BYTES)
+	prompt = (engine.dir / "prompt-1.txt").read_text()
+	assert gate.ENRICHMENT_SECTION_MARKER in prompt
+	assert "=== GATE CONTEXT (mode=dedup_and_enrich;" in prompt
+
+
+@pytest.mark.parametrize("schema, enrichment, reason", [
+	(ENRICH_SCHEMA, {"summary": 5}, "wrong_type"),
+	(ENRICH_SCHEMA, {"summary": "s", "count": True}, "wrong_type"),
+	(ENRICH_SCHEMA, {"summary": "s", "count": 1.5}, "wrong_type"),
+	(ENRICH_SCHEMA, {"summary": "x" * 201}, "too_long"),
+	(ENRICH_SCHEMA, {"count": 1}, "missing_required"),
+	(ENRICH_SCHEMA, {"summary": "s", "extra": 1}, "unknown_field"),
+	(ENRICH_SCHEMA, "text", "not_object"),
+	(ENRICH_SCHEMA, ["s"], "not_object"),
+	({"fields": {"items": {"type": "string_array"}}}, {"items": ["x" * 2000] * 5}, "too_large"),
+	({"fields": {"items": {"type": "string_array", "max_length": 3}}}, {"items": ["abcd"]}, "too_long"),
+	({"fields": {"items": {"type": "string_array"}}}, {"items": "a"}, "wrong_type"),
+	({"fields": {"flag": {"type": "boolean"}}}, {"flag": 1}, "wrong_type"),
+	({"fields": {"ratio": {"type": "number"}}}, {"ratio": True}, "wrong_type"),
+])
+def test_enrichment_mismatch_keeps_the_verdict(tmp_path: Path, engine, capsys: pytest.CaptureFixture[str], schema, enrichment, reason) -> None:
+	candidates = [_candidate("k")]
+	result, stats = _run_enrich(candidates, [_reply([_enriched("k", enrichment)])], tmp_path, engine, schema=schema)
+	assert stats["outcome"] == "ok"
+	assert (result[0]["decision"], result[0]["verdict"], result[0]["enrichment"]) == ("create", "new", None)
+	assert _enrichment_lines(capsys.readouterr().out) == [f"ISSUE_DEDUP_GATE op=enrichment key=k outcome=dropped reason={reason}"]
+
+
+def test_enrichment_value_types_are_kept() -> None:
+	schema, _ = gate.load_enrichment_schema(json.dumps({"fields": {
+		"ratio": {"type": "number"}, "flag": {"type": "boolean"}, "items": {"type": "string_array", "max_length": 10}, "n": {"type": "integer"},
+	}}))
+	value = {"ratio": 2.5, "flag": False, "items": ["a", "b"], "n": 7}
+	assert gate.validate_enrichment(value, schema) == (value, "ok")
+	assert gate.validate_enrichment({"ratio": float("nan")}, schema) == (None, "wrong_type")
+	assert gate.validate_enrichment({"ratio": 3}, schema) == ({"ratio": 3}, "ok")
+
+
+def test_enrichment_strings_are_neutralised_and_mentions_defused() -> None:
+	schema, _ = gate.load_enrichment_schema(json.dumps({"fields": {"summary": {"type": "string"}, "tags": {"type": "string_array"}}}))
+	kept, reason = gate.validate_enrichment({"summary": "ping @octocat <!-- ai:x -->", "tags": ["@team"]}, schema)
+	assert reason == "ok"
+	assert "@octocat" not in kept["summary"] and "@\u200boctocat" in kept["summary"]
+	assert "<!--" not in kept["summary"]
+	assert kept["tags"] == ["@\u200bteam"]
+
+
+@pytest.mark.parametrize("text, reason", [
+	(None, "schema_missing"),
+	("", "schema_missing"),
+	("  \n", "schema_missing"),
+	("not json", "schema_invalid"),
+	("[]", "schema_invalid"),
+	(json.dumps({"fields": {}}), "schema_invalid"),
+	(json.dumps({"context_fields": []}), "schema_invalid"),
+	(json.dumps({"fields": {"a": {"type": "string"}}, "extra": 1}), "schema_invalid"),
+	(json.dumps({"fields": {"Bad": {"type": "string"}}}), "schema_invalid"),
+	(json.dumps({"fields": {"a\n": {"type": "string"}}}), "schema_invalid"),
+	(json.dumps({"fields": {"a": {"type": "object"}}}), "schema_invalid"),
+	(json.dumps({"fields": {"a": {"type": "string", "description": "x"}}}), "schema_invalid"),
+	(json.dumps({"fields": {"a": {"type": "integer", "max_length": 5}}}), "schema_invalid"),
+	(json.dumps({"fields": {"a": {"type": "string", "max_length": 0}}}), "schema_invalid"),
+	(json.dumps({"fields": {"a": {"type": "string", "max_length": 2001}}}), "schema_invalid"),
+	(json.dumps({"fields": {"a": {"type": "string", "max_length": True}}}), "schema_invalid"),
+	(json.dumps({"fields": {"a": {"type": "string", "required": "yes"}}}), "schema_invalid"),
+	(json.dumps({"fields": {f"f{index}": {"type": "string"} for index in range(21)}}), "schema_invalid"),
+	(json.dumps({"fields": {"a": {"type": "string"}}, "context_fields": ["b", "b"]}), "schema_invalid"),
+	(json.dumps({"fields": {"a": {"type": "string"}}, "context_fields": [f"c{index}" for index in range(11)]}), "schema_invalid"),
+	(json.dumps({"fields": {"a": {"type": "string"}}, "context_fields": "b"}), "schema_invalid"),
+	(json.dumps({"fields": {"a": {"type": "string"}}, "context_fields": ["b"]}) + " " * gate.ENRICHMENT_SCHEMA_MAX_BYTES, "schema_invalid"),
+])
+def test_load_enrichment_schema_rejections(text, reason) -> None:
+	assert gate.load_enrichment_schema(text) == (None, reason)
+
+
+def test_load_enrichment_schema_defaults() -> None:
+	schema, reason = gate.load_enrichment_schema(json.dumps({"fields": {"a": {"type": "string"}, "b": {"type": "boolean", "required": True}}}))
+	assert reason == "ok"
+	assert schema == {"fields": {"a": {"type": "string", "max_length": 2000, "required": False}, "b": {"type": "boolean", "required": True}}, "context_fields": []}
+
+
+@pytest.mark.parametrize("schema_file, reason", [(None, "schema_missing"), ("{not json", "schema_invalid")])
+def test_unusable_schema_disables_enrichment_without_failing(tmp_path: Path, engine, schema_file, reason) -> None:
+	engine.replies(_reply([_enriched("k", {"summary": "s"})]))
+	extra: tuple[str, ...] = ("--mode", "dedup_and_enrich")
+	if schema_file is not None:
+		path = tmp_path / "schema.json"
+		path.write_text(schema_file, encoding="utf-8")
+		extra += ("--enrichment-schema-file", str(path))
+	candidates = [_candidate("k")]
+	proc = _check_cli(tmp_path, candidates, _base_api(candidates), *extra)
+	assert proc.returncode == 0, proc.stderr
+	out = json.loads((tmp_path / "out.json").read_text())
+	assert (out[0]["decision"], out[0]["enrichment"]) == ("create", None)
+	assert _enrichment_lines(proc.stdout) == [f"ISSUE_DEDUP_GATE op=enrichment outcome=disabled reason={reason}"]
+	assert "outcome=ok" in proc.stdout.splitlines()[-1]
+	prompt = (engine.dir / "prompt-1.txt").read_text()
+	assert gate.ENRICHMENT_SECTION_MARKER not in prompt
+	assert "enrichment_fields" not in json.loads((tmp_path / "ctx" / "model" / "context.json").read_text())
+
+
+def test_enrich_mode_cli_keeps_a_valid_enrichment(tmp_path: Path, engine) -> None:
+	engine.replies(_reply([_enriched("k", {"summary": "s", "count": 2})]))
+	path = tmp_path / "schema.json"
+	path.write_text(json.dumps(ENRICH_SCHEMA), encoding="utf-8")
+	candidates = [_candidate("k")]
+	proc = _check_cli(tmp_path, candidates, _base_api(candidates), "--mode", "dedup_and_enrich", "--enrichment-schema-file", str(path))
+	assert proc.returncode == 0, proc.stderr
+	out = json.loads((tmp_path / "out.json").read_text())
+	assert out[0]["enrichment"] == {"summary": "s", "count": 2}
+
+
+def test_template_without_the_enrichment_section_disables_enrichment(tmp_path: Path, engine, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+	original = gate._load_prompt_template()
+	monkeypatch.setattr(gate, "_load_prompt_template", lambda: original.split(gate.ENRICHMENT_SECTION_MARKER, 1)[0])
+	result, stats = _run_enrich([_candidate("k")], [_reply([_enriched("k", {"summary": "s"})])], tmp_path, engine)
+	assert (stats["outcome"], result[0]["enrichment"]) == ("ok", None)
+	assert _enrichment_lines(capsys.readouterr().out) == ["ISSUE_DEDUP_GATE op=enrichment outcome=disabled reason=prompt_section_missing"]
+
+
+def test_enrich_mode_disabled_and_unavailable_carry_null_enrichment(tmp_path: Path, engine, monkeypatch: pytest.MonkeyPatch) -> None:
+	result, _ = _run_enrich([_candidate("k")], [], tmp_path, engine, env={"ISSUE_DEDUP_GATE_ENABLED": "false"})
+	assert (result[0]["decision"], result[0]["enrichment"]) == ("create", None)
+	monkeypatch.setenv("STUB_EXIT", "75")
+	result, stats = _run_enrich([_candidate("k")], [], tmp_path, engine)
+	assert (stats["outcome"], result[0]["decision"], result[0]["enrichment"]) == ("unavailable", "hold", None)
+
+
+def test_dedup_output_and_prompt_are_unchanged(tmp_path: Path, engine) -> None:
+	# Mode dedup ignores any schema file and keeps its pre-#11532 prompt, context and output bytes.
+	schema = tmp_path / "schema.json"
+	schema.write_text(json.dumps(ENRICH_SCHEMA), encoding="utf-8")
+	engine.replies(_fixture("replies.json")["duplicate_and_new"])
+	proc = _check_cli(tmp_path, _fixture("candidates.json"), _fixture("api_responses.json"), "--enrichment-schema-file", str(schema))
+	assert proc.returncode == 0, proc.stderr
+	assert hashlib.sha256((tmp_path / "out.json").read_bytes()).hexdigest() == DEDUP_FIXTURE_OUT_SHA256
+	assert not _enrichment_lines(proc.stdout)
+	prompt = (engine.dir / "prompt-1.txt").read_text()
+	legacy = (REPO_ROOT / "prompts" / "mode-issue-dedup-gate.txt").read_text(encoding="utf-8")
+	assert gate.ENRICHMENT_SECTION_MARKER not in prompt
+	assert prompt.startswith(legacy.split(gate.ENRICHMENT_SECTION_MARKER, 1)[0].rstrip("\n") + "\n\n=== GATE CONTEXT (mode=dedup;")
+	context = json.loads((tmp_path / "ctx" / "model" / "context.json").read_text())
+	assert list(context) == ["mode", "candidates"]
+	assert all(list(item) == ["key", "repo", "failing_sha", "failing_run_url", "title", "body", "existing_issues", "open_search_hits",
+		"default_branch_commits"] for item in context["candidates"])
+
+
+def test_prompt_has_the_enrichment_section() -> None:
+	prompt = (REPO_ROOT / "prompts" / "mode-issue-dedup-gate.txt").read_text(encoding="utf-8")
+	assert prompt.count(gate.ENRICHMENT_SECTION_MARKER) == 1
+	section = prompt.split(gate.ENRICHMENT_SECTION_MARKER, 1)[1]
+	for needle in ("enrichment_fields", "enrichment_context", '"enrich": true', "`new`", "untrusted_external_data", "Never invent a key"):
+		assert needle in section, needle

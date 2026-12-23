@@ -59,6 +59,16 @@ run-name: ${{ inputs.gate_cycle_id != '' && format('Test & Mark Stable Release [
         required: false
         type: boolean
         default: false
+      reuse_cycle_gate:
+        description: >
+          Set only by the `promote` job of promote-main-to-stable.yml for a
+          poller-driven (target_sha) promotion (promote-cycle plan P3). The
+          `resolve-version` job then checks for a passed cycle smoke gate on
+          this exact commit (scripts/release_gate_reuse_check.sh); only a full
+          match skips the test jobs, anything else runs the full gate.
+        required: false
+        type: boolean
+        default: false
       phase_timeout:
         description: >
           Max minutes of *inactivity* before a phase is considered stuck.
@@ -181,7 +191,7 @@ jobs:
   # without per-job edits.
   # ──────────────────────────────────────────────────────────────────
   source:
-    runs-on: ubuntu-26.04
+    runs-on: ${{ (vars.CW_DO_OVERFLOW == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-26.04' }}
     timeout-minutes: 3
     outputs:
       branch: ${{ steps.detect.outputs.branch }}
@@ -346,13 +356,20 @@ jobs:
   # ──────────────────────────────────────────────────────────────────
   resolve-version:
     needs: [source]
-    runs-on: ubuntu-26.04
+    runs-on: ${{ (vars.CW_DO_OVERFLOW == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-26.04' }}
     # The full-history checkout (fetch-depth: 0, for the tag list) took 87s
     # on 2026-10-15 02:21 and passed 2 minutes at 10:04, cancelling the
     # release after stable had already moved (run 38717659089).
-    timeout-minutes: 10
+    # 14, not 10 (promote-cycle plan P3): the release gate reuse check below
+    # may use its 4-minute step limit; a job timeout would fail the release,
+    # while a failed continue-on-error step only runs the full gate.
+    timeout-minutes: 14
     outputs:
       version: ${{ steps.resolve.outputs.version }}
+      # 'true' only when scripts/release_gate_reuse_check.sh found a passed
+      # cycle smoke gate on this commit; empty or 'false' runs the full gate.
+      gate_reused: ${{ steps.release_gate_reuse.outputs.gate_reused }}
+      reused_run: ${{ steps.release_gate_reuse.outputs.reused_run }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -523,6 +540,28 @@ jobs:
           RELEASE_TAG_PREFLIGHT_BASE_SHA="${base}" RELEASE_TAG_PREFLIGHT_HEAD_SHA="${head}" \
             bash scripts/release_tag_preflight.sh
 
+      # Release gate reuse (promote-cycle plan P3, Refs #11258). Release mode
+      # only, so it runs after the source job's "Verify dispatched commit is on
+      # stable" passed, from this job's checkout of that verified github.sha
+      # (the source job itself must not check out code). It runs only when the
+      # dispatch asked for reuse. Fail closed: the step is continue-on-error,
+      # so if it fails or times out gate_reused stays empty, empty is not
+      # 'true', and every test job runs (the full gate). The script trusts
+      # only run and job data read with github.token.
+      - name: Check for a reusable cycle gate
+        id: release_gate_reuse
+        if: ${{ !inputs.gate_only && inputs.reuse_cycle_gate }}
+        continue-on-error: true
+        timeout-minutes: 4
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REUSE_CYCLE_GATE: ${{ inputs.reuse_cycle_gate }}
+          RELEASE_GATE_REUSE_SMOKE_ENABLED: ${{ vars.RELEASE_GATE_REUSE_SMOKE_ENABLED || 'true' }}
+          RELEASE_GATE_REUSE_MAX_AGE_HOURS: ${{ vars.RELEASE_GATE_REUSE_MAX_AGE_HOURS || '72' }}
+          GATE_ONLY: ${{ inputs.gate_only }}
+          GITHUB_SHA: ${{ github.sha }}
+        run: bash scripts/release_gate_reuse_check.sh
+
       # Temporary: reveal which git invocation in checkout's post-step
       # produces `The process '/usr/bin/git' failed with exit code 128`.
       # This diagnostic runs after checkout's main step and before
@@ -596,8 +635,8 @@ jobs:
   # ──────────────────────────────────────────────────────────────────
   e2e-smoke-test:
     needs: [resolve-version]
-    if: ${{ !inputs.skip_e2e && !inputs.dry_run }}
-    runs-on: ubuntu-26.04
+    if: ${{ !inputs.skip_e2e && !inputs.dry_run && needs.resolve-version.outputs.gate_reused != 'true' }}
+    runs-on: ${{ (vars.CW_DO_OVERFLOW == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-26.04' }}
     # The conservative serial-budget check in Validate prerequisites must stay
     # aligned with this hard runner limit. Defaults reserve 20 minutes for deep
     # verification, analysers, aggregation, and unconditional cleanup.
@@ -777,6 +816,12 @@ jobs:
             scripts/stable_e2e_step_wait_implement.sh
             scripts/stable_e2e_step_inject_bait.sh
             scripts/stable_e2e_step_review_blocked_sim.sh
+            scripts/stable_e2e_step_validate_prerequisites.sh
+            scripts/stable_e2e_step_hot_poller_guard.sh
+            scripts/stable_e2e_step_create_issue.sh
+            scripts/stable_e2e_step_wait_clarify.sh
+            scripts/stable_e2e_step_orchestrator_scripts.sh
+            scripts/stable_e2e_step_review_timeout_inventory.sh
 
       - name: Verify release-gate step scripts
         id: stable_e2e_step_scripts
@@ -800,7 +845,7 @@ jobs:
             exit 1
           fi
           install -d -m 0700 "${DEST_DIR}"
-          for script in stable_e2e_step_wait_plan.sh stable_e2e_step_wait_review.sh stable_e2e_step_verify_bait_removed.sh stable_e2e_step_deep_verify.sh stable_e2e_step_verify_cancel_on_close.sh stable_e2e_step_wait_implement.sh stable_e2e_step_inject_bait.sh stable_e2e_step_review_blocked_sim.sh; do
+          for script in stable_e2e_step_wait_plan.sh stable_e2e_step_wait_review.sh stable_e2e_step_verify_bait_removed.sh stable_e2e_step_deep_verify.sh stable_e2e_step_verify_cancel_on_close.sh stable_e2e_step_wait_implement.sh stable_e2e_step_inject_bait.sh stable_e2e_step_review_blocked_sim.sh stable_e2e_step_validate_prerequisites.sh stable_e2e_step_hot_poller_guard.sh stable_e2e_step_create_issue.sh stable_e2e_step_wait_clarify.sh stable_e2e_step_orchestrator_scripts.sh stable_e2e_step_review_timeout_inventory.sh; do
             src="${SRC_DIR}/scripts/${script}"
             if [ -L "${SRC_DIR}" ] || [ -L "${SRC_DIR}/scripts" ] || [ -L "${src}" ] || [ ! -f "${src}" ]; then
               echo "::error::Release gate step script ${script} is missing, not a regular file, or a symlink."
@@ -812,116 +857,12 @@ jobs:
 
       - name: Validate prerequisites
         run: |
-          declare -F gh_api_retry >/dev/null || source scripts/gh_helpers.sh  # #10225: rate-limit-aware reads
-          set -euo pipefail
-          # Phase 4 (#8004) and Phase 4b cap their deadline extensions
-          # against the job's start, so the serial budget below still holds.
-          # Kept in a local too: GITHUB_ENV is not visible in this step (#11080).
-          E2E_JOB_STARTED_LOCAL_EPOCH=$(date +%s)
-          echo "E2E_JOB_STARTED_EPOCH=${E2E_JOB_STARTED_LOCAL_EPOCH}" >> "$GITHUB_ENV"
-          if [ -z "${GH_TOKEN}" ]; then
-            echo "::error::GH_PAT secret is required for E2E tests (GITHUB_TOKEN cannot trigger downstream workflows)"
+          STABLE_E2E_STEP_SCRIPT="${RUNNER_TEMP}/stable-e2e-step-scripts/stable_e2e_step_validate_prerequisites.sh"
+          if [ "${STABLE_E2E_STEP_SCRIPTS_VERIFIED:-}" != "true" ] || [ -L "${STABLE_E2E_STEP_SCRIPT}" ] || [ ! -f "${STABLE_E2E_STEP_SCRIPT}" ]; then
+            echo "::error::Release gate step script stable_e2e_step_validate_prerequisites.sh is missing or unverified."
             exit 1
           fi
-          if ! [[ "${TEST_REPO}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
-            echo "::error::test_repo must match owner/repo."
-            exit 1
-          fi
-          for timeout_value in \
-            "${PHASE_TIMEOUT}" \
-            "${PLAN_PHASE_TIMEOUT}" \
-            "${REVIEW_TIMEOUT}" \
-            "${REVIEW_STEP_TIMEOUT}" \
-            "${E2E_JOB_TIMEOUT_MINUTES}" \
-            "${REVIEW_PHASE_HANDOFF_BUDGET_MINUTES}" \
-            "${EDITOR_RETRY_BUDGET_MINUTES}" \
-            "${PHASE7_WAIT_BUDGET_MINUTES}" \
-            "${PHASE7_QUEUE_WAIT_CAP_MINUTES}" \
-            "${E2E_FINALIZATION_RESERVE_MINUTES}" \
-            "${PREPUSH_GATE_STEP_STALL_MINUTES}"; do
-            if ! [[ "${timeout_value}" =~ ^[0-9]+$ ]] || [ "${timeout_value}" -lt 1 ]; then
-              echo "::error::E2E timeout budgets must be positive integers."
-              exit 1
-            fi
-          done
-          # Extra time Phase 3b may wait on the pre-push gate step (#8244).
-          PREPUSH_GATE_EXTRA_BUDGET_MINUTES=$((PREPUSH_GATE_STEP_STALL_MINUTES - PHASE_TIMEOUT))
-          if [ "${PREPUSH_GATE_EXTRA_BUDGET_MINUTES}" -lt 0 ]; then
-            PREPUSH_GATE_EXTRA_BUDGET_MINUTES=0
-          fi
-          REVIEW_EFFECTIVE_BUDGET_MINUTES="${REVIEW_STEP_TIMEOUT}"
-          if [ "${REVIEW_EFFECTIVE_BUDGET_MINUTES}" -gt 90 ]; then
-            REVIEW_EFFECTIVE_BUDGET_MINUTES=90
-          fi
-          REVIEW_EFFECTIVE_BUDGET_MINUTES=$((REVIEW_EFFECTIVE_BUDGET_MINUTES + REVIEW_PHASE_HANDOFF_BUDGET_MINUTES))
-          if [ "${REVIEW_TIMEOUT}" -gt "${REVIEW_EFFECTIVE_BUDGET_MINUTES}" ]; then
-            REVIEW_EFFECTIVE_BUDGET_MINUTES="${REVIEW_TIMEOUT}"
-          fi
-          E2E_SERIAL_BUDGET_MINUTES=$((
-            (2 * PHASE_TIMEOUT) +
-            PLAN_PHASE_TIMEOUT +
-            REVIEW_EFFECTIVE_BUDGET_MINUTES +
-            EDITOR_RETRY_BUDGET_MINUTES +
-            PHASE_TIMEOUT +
-            PHASE7_WAIT_BUDGET_MINUTES +
-            E2E_FINALIZATION_RESERVE_MINUTES +
-            PREPUSH_GATE_EXTRA_BUDGET_MINUTES
-          ))
-          echo "E2E conservative serial budget: ${E2E_SERIAL_BUDGET_MINUTES}/${E2E_JOB_TIMEOUT_MINUTES} minutes"
-          if [ "${E2E_SERIAL_BUDGET_MINUTES}" -gt "${E2E_JOB_TIMEOUT_MINUTES}" ]; then
-            echo "::error::Configured E2E phase budgets require ${E2E_SERIAL_BUDGET_MINUTES}m, exceeding the ${E2E_JOB_TIMEOUT_MINUTES}m job timeout."
-            echo "::error::Budget = 2*phase(${PHASE_TIMEOUT}) + plan(${PLAN_PHASE_TIMEOUT}) + max(review=${REVIEW_TIMEOUT}, min(review-step=${REVIEW_STEP_TIMEOUT}, cap=90) + handoff=${REVIEW_PHASE_HANDOFF_BUDGET_MINUTES}) + editor-retry(${EDITOR_RETRY_BUDGET_MINUTES}) + phase-6(${PHASE_TIMEOUT}) + phase-7(${PHASE7_WAIT_BUDGET_MINUTES}) + finalization(${E2E_FINALIZATION_RESERVE_MINUTES}) + prepush-gate-extra(${PREPUSH_GATE_EXTRA_BUDGET_MINUTES})."
-            exit 1
-          fi
-          # BEGIN e2e wait deadlines (#11080)
-          # Latest end time of the Phase 1, 2 and 3b waits: each leaves the
-          # serial budget of every later phase plus the finalization reserve,
-          # so a slow wait fails by name instead of the job hitting
-          # timeout-minutes. The check above keeps every value positive.
-          E2E_IMPLEMENT_WAIT_BUDGET_MINUTES=$((PHASE_TIMEOUT + PREPUSH_GATE_EXTRA_BUDGET_MINUTES))
-          E2E_AFTER_IMPLEMENT_BUDGET_MINUTES=$((REVIEW_EFFECTIVE_BUDGET_MINUTES + EDITOR_RETRY_BUDGET_MINUTES + PHASE_TIMEOUT + PHASE7_WAIT_BUDGET_MINUTES + E2E_FINALIZATION_RESERVE_MINUTES))
-          E2E_IMPLEMENT_DEADLINE_MINUTES=$((E2E_JOB_TIMEOUT_MINUTES - E2E_AFTER_IMPLEMENT_BUDGET_MINUTES))
-          E2E_PLAN_DEADLINE_MINUTES=$((E2E_IMPLEMENT_DEADLINE_MINUTES - E2E_IMPLEMENT_WAIT_BUDGET_MINUTES))
-          E2E_CLARIFY_DEADLINE_MINUTES=$((E2E_PLAN_DEADLINE_MINUTES - PLAN_PHASE_TIMEOUT))
-          {
-            echo "E2E_CLARIFY_DEADLINE_EPOCH=$((E2E_JOB_STARTED_LOCAL_EPOCH + E2E_CLARIFY_DEADLINE_MINUTES * 60))"
-            echo "E2E_PLAN_DEADLINE_EPOCH=$((E2E_JOB_STARTED_LOCAL_EPOCH + E2E_PLAN_DEADLINE_MINUTES * 60))"
-            echo "E2E_IMPLEMENT_DEADLINE_EPOCH=$((E2E_JOB_STARTED_LOCAL_EPOCH + E2E_IMPLEMENT_DEADLINE_MINUTES * 60))"
-          } >> "$GITHUB_ENV"
-          echo "E2E phase deadlines (minutes after start): clarify=${E2E_CLARIFY_DEADLINE_MINUTES} plan=${E2E_PLAN_DEADLINE_MINUTES} implement=${E2E_IMPLEMENT_DEADLINE_MINUTES}"
-          # END e2e wait deadlines (#11080)
-          # Issue #10924: job time each runner-wait extension must leave for
-          # its own phase and every later one (e2e_runner_wait_init).
-          {
-            echo "E2E_RESERVE_FROM_CLARIFY_MINUTES=${E2E_SERIAL_BUDGET_MINUTES}"
-            echo "E2E_RESERVE_FROM_PLAN_MINUTES=$(( E2E_SERIAL_BUDGET_MINUTES - PHASE_TIMEOUT ))"
-            echo "E2E_RESERVE_FROM_IMPLEMENT_MINUTES=$(( E2E_SERIAL_BUDGET_MINUTES - PHASE_TIMEOUT - PLAN_PHASE_TIMEOUT ))"
-            echo "E2E_RESERVE_FROM_ORCHESTRATE_MINUTES=$(( PHASE_TIMEOUT + PHASE7_WAIT_BUDGET_MINUTES + E2E_FINALIZATION_RESERVE_MINUTES ))"
-          } >> "${GITHUB_ENV:-/dev/null}"
-          echo "Target repo: ${TEST_REPO}"
-          echo "Phase timeout: ${PHASE_TIMEOUT} minutes"
-          echo "Review workflow file: ${REVIEW_WORKFLOW_FILE}"
-          # Validate REVIEW_WORKFLOW_FILE before it gets passed to
-          # `gh workflow run` / Actions API as a positional. If the
-          # value starts with `-` (e.g. `--help`), gh would treat it
-          # as a flag; if it contains `/` or other unexpected chars,
-          # the API path can break. Require a leading alphanumeric
-          # character so degenerate basenames like `.yml`, `..yml`,
-          # `-x.yml` are rejected at validation time instead of
-          # later at dispatch.
-          #
-          # Use bash's `[[ =~ ]]` rather than `printf | grep -qE` so
-          # the match anchors against the WHOLE variable value
-          # (including any embedded newlines), not just the first
-          # line. The hyphen sits at the end of the character class
-          # so it's literal under POSIX ERE.
-          if ! [[ "${REVIEW_WORKFLOW_FILE}" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*\.yml$ ]]; then
-            echo "::error::REVIEW_WORKFLOW_FILE='${REVIEW_WORKFLOW_FILE}' is not a safe basename matching ^[A-Za-z0-9][A-Za-z0-9_.-]*\\.yml\$ — refusing to proceed"
-            exit 1
-          fi
-          # Verify we can access the repo
-          gh_api_retry "repos/${TEST_REPO}" --jq '.full_name' \
-            || { echo "::error::Cannot access ${TEST_REPO}. Check GH_PAT permissions."; exit 1; }
+          source "${STABLE_E2E_STEP_SCRIPT}"
 
       # Fast-fail the hottest orchestrate-poll regression before the
       # workflow creates live smoke-test resources or waits on long
@@ -929,112 +870,23 @@ jobs:
       - name: "Phase 0a: Hot orchestrate-poll regression guard"
         id: hot-poller-guard
         run: |
-          set -euo pipefail
-          # The guard's test module imports pytest, and nothing earlier in
-          # this job installs it (run 37624152181 failed with
-          # ModuleNotFoundError: No module named 'pytest'). Install and
-          # verify it here, failing closed, with the same pip + apt
-          # sequence Phase 4b uses.
-          PYTEST_INSTALL_LOG="${RUNNER_TEMP:-/tmp}/hot_poller_pytest_install.log"
-          : > "${PYTEST_INSTALL_LOG}"
-          python3 -m pip install --quiet pytest >>"${PYTEST_INSTALL_LOG}" 2>&1 || {
-            echo "::warning::pip install pytest failed; trying apt fallback"
-            sudo apt-get update -qq >>"${PYTEST_INSTALL_LOG}" 2>&1 || true
-            sudo apt-get install -y --no-install-recommends python3-pytest >>"${PYTEST_INSTALL_LOG}" 2>&1 || true
-          }
-          if ! python3 -c "import pytest" 2>/dev/null; then
-            echo "::error::pytest is not importable after pip + apt install attempts; cannot run hot orchestrate-poll guard"
-            echo "::group::pytest install diagnostics"
-            cat "${PYTEST_INSTALL_LOG}" || true
-            echo "::endgroup::"
-            echo "status=pytest_unavailable" >> "$GITHUB_OUTPUT"
+          STABLE_E2E_STEP_SCRIPT="${RUNNER_TEMP}/stable-e2e-step-scripts/stable_e2e_step_hot_poller_guard.sh"
+          if [ "${STABLE_E2E_STEP_SCRIPTS_VERIFIED:-}" != "true" ] || [ -L "${STABLE_E2E_STEP_SCRIPT}" ] || [ ! -f "${STABLE_E2E_STEP_SCRIPT}" ]; then
+            echo "::error::Release gate step script stable_e2e_step_hot_poller_guard.sh is missing or unverified."
             exit 1
           fi
-          echo "Running hot orchestrate-poll regression guard..."
-          if PYTHONDONTWRITEBYTECODE=1 python3 tests/test_orchestrate_poll_process.py test_implementation_failed_reissue_preserves_dependency_gates_and_pending_defs; then
-            echo "status=success" >> "$GITHUB_OUTPUT"
-          else
-            HOT_POLLER_RC=$?
-            echo "status=exit_code=${HOT_POLLER_RC}" >> "$GITHUB_OUTPUT"
-            exit "${HOT_POLLER_RC}"
-          fi
+          source "${STABLE_E2E_STEP_SCRIPT}"
 
       # ── Phase 0: Create the test issue ───────────────────────────
       - name: Create E2E test issue
         id: create-issue
         run: |
-          set -euo pipefail
-          RUN_ID="${GITHUB_RUN_ID}"
-          TIMESTAMP="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          echo "created_after=${TIMESTAMP}" >> "$GITHUB_OUTPUT"
-
-          TITLE="[E2E Smoke Test] Update smoke-test canary (run ${RUN_ID})"
-          # Expose TITLE as a step output so Phase 2's plan-poller can scope its
-          # workflow_runs query to this specific issue (via display_title — which
-          # equals the issue title for issue_comment events). Without this scoping,
-          # the poller picks "the latest non-skipped Plan run globally" and is
-          # vulnerable to API per_page truncation when many parallel test workflows
-          # generate >100 workflow runs in the same window.
-          echo "title=${TITLE}" >> "$GITHUB_OUTPUT"
-
-          # Single source of truth for the canary spec lives in
-          # tests/e2e_smoke_canary_spec.txt with `__RUN_ID__` as the
-          # placeholder. Phase 4b's pytest reads the same file and
-          # substitutes the same way, so the issue body and the
-          # downstream byte-for-byte assertion can never drift.
-          SPEC_TEMPLATE_PATH="tests/e2e_smoke_canary_spec.txt"
-          if [ ! -f "${SPEC_TEMPLATE_PATH}" ]; then
-            echo "::error::Canary spec template missing at ${SPEC_TEMPLATE_PATH}"
+          STABLE_E2E_STEP_SCRIPT="${RUNNER_TEMP}/stable-e2e-step-scripts/stable_e2e_step_create_issue.sh"
+          if [ "${STABLE_E2E_STEP_SCRIPTS_VERIFIED:-}" != "true" ] || [ -L "${STABLE_E2E_STEP_SCRIPT}" ] || [ ! -f "${STABLE_E2E_STEP_SCRIPT}" ]; then
+            echo "::error::Release gate step script stable_e2e_step_create_issue.sh is missing or unverified."
             exit 1
           fi
-          # Substitute RUN_ID. Use the trailing-newline-preserving
-          # sentinel trick around `$(...)` because command substitution
-          # otherwise strips ALL trailing newlines, which would render
-          # the issue body's fenced code block one line shorter than
-          # the byte-for-byte spec the pytest verifier asserts. The
-          # `; echo X` appends a sentinel char so the trailing `\n`
-          # from the spec template survives, and `${var%X}` strips it
-          # back off — net result: SPEC_BLOCK ends in `\n` exactly as
-          # the template does.
-          SPEC_BLOCK=$(sed "s|__RUN_ID__|${RUN_ID}|g" "${SPEC_TEMPLATE_PATH}"; echo X)
-          SPEC_BLOCK="${SPEC_BLOCK%X}"
-          # Build a single-line printf-quoted form for the example shell
-          # command later in the body (newlines as literal `\n`).
-          SPEC_PRINTF=$(printf '%s' "${SPEC_BLOCK}" | awk 'BEGIN{ORS="\\n"}1' | sed 's/\\n$//')
-
-          BODY="## Task
-
-          The file \`tests/e2e_smoke_canary.txt\` already exists in the repository. Update its content so it is **exactly** these three lines (no more, no less, with a trailing newline after the final line per POSIX file convention):
-
-          \`\`\`text
-          ${SPEC_BLOCK}\`\`\`
-
-          ## How to do it
-
-          Overwrite the entire file. For example, the equivalent shell command would be:
-
-          \`\`\`bash
-          printf '${SPEC_PRINTF}\n' > tests/e2e_smoke_canary.txt
-          \`\`\`
-
-          ## Constraints
-
-          - **Only** modify \`tests/e2e_smoke_canary.txt\` — do not touch any other file.
-          - The file already exists — do **not** create any new directories.
-          - Replace the file content completely with the three lines above.
-          - Do **not** add comments, headers, or any extra content.
-          - This is a fully-specified task — **no clarification is needed**."
-
-          # Create the issue and reuse the returned issue object for both
-          # the number and URL instead of immediately re-reading the issue.
-          ISSUE_CREATE_RESP="$(gh api "repos/${TEST_REPO}/issues" \
-            -f title="${TITLE}" \
-            -f body="${BODY}")"
-          ISSUE_NUMBER="$(printf '%s' "${ISSUE_CREATE_RESP}" | jq -r '.number')"
-          ISSUE_URL="$(printf '%s' "${ISSUE_CREATE_RESP}" | jq -r '.html_url')"
-
-          echo "issue_number=${ISSUE_NUMBER}" >> "$GITHUB_OUTPUT"
-          echo "Created test issue #${ISSUE_NUMBER}: ${ISSUE_URL}"
+          source "${STABLE_E2E_STEP_SCRIPT}"
 
       # ── Phase 1: Wait for Clarify → Plan transition ─────────────
       - name: "Phase 1: Wait for clarify to complete"
@@ -1045,296 +897,17 @@ jobs:
           # display_title (the issue title for issues / issue_comment runs).
           # Release run 36374918973 recorded another issue's Clarify run without it.
           ISSUE_TITLE: ${{ steps.create-issue.outputs.title }}
+          # Promoted to env so the step body, which lives in
+          # scripts/stable_e2e_step_wait_clarify.sh, holds no ${{ }} expression
+          # (GitHub does not substitute expressions inside a script file).
+          CLARIFY_WAIT_CREATED_AFTER: ${{ steps.create-issue.outputs.created_after }}
         run: |
-          set -euo pipefail
-          echo "Waiting for clarify to finish on issue #${ISSUE_NUMBER}..."
-          echo "Inactivity timeout: ${PHASE_TIMEOUT} minutes"
-          INACTIVITY_LIMIT=$((PHASE_TIMEOUT * 60))
-          LAST_ACTIVITY=$(date +%s)
-          PREV_STATE=""
-          RATE_LIMIT_BACKOFF=0
-
-          # The run-ID capture below matches runs by display_title, so an
-          # empty title is a missing input: fail before polling, as wait-plan
-          # does (PR #5035 review). An empty title would also turn off the
-          # lookup's title filter and bring back the unscoped lookup of run
-          # 36374918973.
-          if [ -z "${ISSUE_TITLE}" ]; then
-            echo "::error::Missing issue title for Clarify run scoping"
-            echo "status=run_id_missing" >> "$GITHUB_OUTPUT"
+          STABLE_E2E_STEP_SCRIPT="${RUNNER_TEMP}/stable-e2e-step-scripts/stable_e2e_step_wait_clarify.sh"
+          if [ "${STABLE_E2E_STEP_SCRIPTS_VERIFIED:-}" != "true" ] || [ -L "${STABLE_E2E_STEP_SCRIPT}" ] || [ ! -f "${STABLE_E2E_STEP_SCRIPT}" ]; then
+            echo "::error::Release gate step script stable_e2e_step_wait_clarify.sh is missing or unverified."
             exit 1
           fi
-
-          . ./scripts/comprehensive_test_and_release_gh_api.sh
-          # Issue #10924: runner-wait cap and job ceiling for this phase.
-          if declare -F e2e_runner_wait_init >/dev/null; then
-            e2e_runner_wait_init clarify "${E2E_CLARIFY_MAX_RUNNER_WAIT_MINUTES:-60}" "${E2E_RESERVE_FROM_CLARIFY_MINUTES:-}"
-          fi
-
-          # Robust workflow run-ID capture — retries on empty results to ride out
-          # the brief race window where the matching run isn't yet indexed by the
-          # API. Returns the run id on stdout (empty string if all attempts fail).
-          # Same rules as wait-plan's latest_scoped_run_field (issue #4723): only
-          # runs whose display_title is OUR issue title count, so a parallel smoke
-          # job's run is never taken, and the lookup walks pages of the created=>
-          # window (at most SCOPED_RUN_LOOKUP_MAX_PAGES, GitHub's 1,000-result
-          # ceiling), stopping at the first page with a match or a short page,
-          # because skipped issue_comment runs can push our run past page 1.
-          # A walk that read every page up to the cap is not retried.
-          SCOPED_RUN_LOOKUP_MAX_PAGES=10
-          capture_run_id() {
-            local name_re="$1"
-            local result=""
-            local _attempt
-            local scoped_lookup_rc=0
-            for _attempt in 1 2 3 4 5; do
-              scoped_lookup_rc=0
-              result=$(find_latest_scoped_run_field "${TEST_REPO}" "${{ steps.create-issue.outputs.created_after }}" "${name_re}" "${ISSUE_TITLE:-}" "id" "${SCOPED_RUN_LOOKUP_MAX_PAGES}") || scoped_lookup_rc=$?
-              if [ -n "$result" ] && [ "$result" != "null" ]; then
-                printf '%s' "$result"
-                return 0
-              fi
-              # Exit 2: every page up to the cap was full and none held our
-              # run, so a retry would repeat the same reads. A short or
-              # unreadable window (exit 0 or 1) is retried.
-              if [ "$scoped_lookup_rc" -eq 2 ]; then
-                break
-              fi
-              sleep 2
-            done
-            printf ''
-            return 0
-          }
-
-          # Success needs the issue-scoped run ID: without it the soft-error
-          # analyser is skipped and deep verification fails the release later
-          # with zero failed steps (issue #4723). Fail here instead.
-          require_scoped_run_id() {
-            local captured_scoped_run_id="$1"
-            local scoped_phase_name="$2"
-            if [[ "$captured_scoped_run_id" =~ ^[0-9]+$ ]]; then
-              return 0
-            fi
-            echo "::error::Issue #${ISSUE_NUMBER} completed ${scoped_phase_name} but no non-skipped ${scoped_phase_name} run titled '${ISSUE_TITLE}' was found in the first ${SCOPED_RUN_LOOKUP_MAX_PAGES} pages of runs — failing at ${scoped_phase_name} capture instead of reporting success without a run ID"
-            echo "status=run_id_missing" >> "$GITHUB_OUTPUT"
-            exit 1
-          }
-
-          CLARIFY_ISSUE_URL="${GITHUB_SERVER_URL:-https://github.com}/${TEST_REPO}/issues/${ISSUE_NUMBER}"
-          # Prints the run ID of the last trusted comment (owner, member,
-          # collaborator or github-actions[bot]) starting with $1 whose Run: URL
-          # is in this repo; empty otherwise (#9223).
-          clarify_failure_comment_run_id() {
-            printf '%s' "${CLARIFY_COMMENTS_JSON}" | jq -r --arg repo "${TEST_REPO}" --arg prefix "$1" '[.[]? | objects
-              | select(.author_association == "OWNER" or .author_association == "MEMBER" or .author_association == "COLLABORATOR" or .user.login? == "github-actions[bot]")
-              | (.body // "") | strings | select(startswith($prefix))
-              | capture("Run: https://github\\.com/(?<r>[^/ ]+/[^/ ]+)/actions/runs/(?<id>[0-9]{1,20})")
-              | select((.r | ascii_downcase) == ($repo | ascii_downcase)) | .id] | last // ""' 2>/dev/null || echo ""
-          }
-          CLARIFY_COMMENTS_JSON=""
-          # Space-separated run IDs whose failure comment was already compared
-          # with the newest scoped Clarify run.
-          CLARIFY_FAILURE_CHECKED_ID=""
-          CLARIFY_CANCELLED_RUN_ID=""
-          # Empty newest-run lookups per comment run ID, so each comment gets
-          # its own 3 tries and one comment cannot use up another's.
-          declare -A CLARIFY_FAILURE_LOOKUP_MISSES=()
-
-          # Job-deadline ceiling (#11080): E2E_CLARIFY_DEADLINE_EPOCH comes from
-          # Validate prerequisites; missing or not a number leaves it off.
-          CLARIFY_WAIT_STARTED_EPOCH=$(date +%s)
-          CLARIFY_WAIT_DEADLINE_EPOCH=""
-          if [[ "${E2E_CLARIFY_DEADLINE_EPOCH:-}" =~ ^[1-9][0-9]*$ ]]; then
-            CLARIFY_WAIT_DEADLINE_EPOCH="${E2E_CLARIFY_DEADLINE_EPOCH}"
-            echo "E2E_PHASE_DEADLINE phase=clarify outcome=armed deadline=${CLARIFY_WAIT_DEADLINE_EPOCH} remaining_seconds=$((CLARIFY_WAIT_DEADLINE_EPOCH - CLARIFY_WAIT_STARTED_EPOCH))"
-          fi
-          clarify_wait_deadline_reached_exit() {
-            [ -n "$CLARIFY_WAIT_DEADLINE_EPOCH" ] || return 0
-            local clarify_deadline_now clarify_deadline_run_id clarify_deadline_note clarify_deadline_missing_note
-            clarify_deadline_now=$(date +%s)
-            [ "$clarify_deadline_now" -ge "$CLARIFY_WAIT_DEADLINE_EPOCH" ] || return 0
-            # No retrying run lookup when this poll's label read failed
-            # (gh_api_safe gave up, e.g. on a rate limit): it would delay the
-            # timeout and add calls on the throttled token. The flag is set
-            # in this shell; RATE_LIMIT_BACKOFF only changes in the reads'
-            # $(...) subshells. A run this poll already looked up is reused.
-            clarify_deadline_run_id=""
-            clarify_deadline_missing_note=" (Clarify run lookup skipped: a GitHub API read failed on this poll)"
-            # A lookup this poll already made is reused even when it found
-            # nothing, so it is never repeated (#11080 review).
-            if [ "${CLARIFY_LATEST_RUN_LOOKED_UP:-0}" -eq 1 ]; then
-              clarify_deadline_run_id="${CLARIFY_LATEST_RUN_ID:-}"
-              clarify_deadline_missing_note=" (no non-skipped Clarify run titled '${ISSUE_TITLE}' found)"
-            # CLARIFY_POLL_READ_FAILED does the same for this poll's comments
-            # reads, which can fail after a successful label read.
-            elif [ "${CLARIFY_LABELS_READ_FAILED:-0}" -eq 0 ] && [ "${CLARIFY_POLL_READ_FAILED:-0}" -eq 0 ]; then
-              clarify_deadline_run_id=$(capture_run_id "Clarif")
-              clarify_deadline_missing_note=" (no non-skipped Clarify run titled '${ISSUE_TITLE}' found)"
-            fi
-            if [[ "$clarify_deadline_run_id" =~ ^[0-9]+$ ]]; then
-              clarify_deadline_note=" (Clarify run: https://github.com/${TEST_REPO}/actions/runs/${clarify_deadline_run_id})"
-            else
-              clarify_deadline_run_id="unknown"
-              clarify_deadline_note="$clarify_deadline_missing_note"
-            fi
-            echo "::error::Clarify wait reached its job-deadline ceiling after $(( (clarify_deadline_now - CLARIFY_WAIT_STARTED_EPOCH) / 60 )) minutes; the later phases' budgets would not fit in the remaining job time${clarify_deadline_note}"
-            echo "E2E_PHASE_DEADLINE phase=clarify outcome=reached waited_seconds=$((clarify_deadline_now - CLARIFY_WAIT_STARTED_EPOCH)) deadline=${CLARIFY_WAIT_DEADLINE_EPOCH} run=${clarify_deadline_run_id}"
-            echo "status=timeout" >> "$GITHUB_OUTPUT"
-            echo "deadline_reached=true" >> "$GITHUB_OUTPUT"
-            exit 1
-          }
-
-          while true; do
-            NOW=$(date +%s)
-            IDLE=$((NOW - LAST_ACTIVITY))
-
-            # Same LABELS value as the former `|| echo ""`, plus a read-failed
-            # flag for the deadline exit (#11080).
-            CLARIFY_LABELS_READ_FAILED=0
-            CLARIFY_LATEST_RUN_LOOKED_UP=0
-            LABELS=$(gh_api_safe_print "repos/${TEST_REPO}/issues/${ISSUE_NUMBER}" \
-              --jq '[.labels[].name] | join(",")') || CLARIFY_LABELS_READ_FAILED=1
-            # A failed label read shows no status this poll, so a reached
-            # deadline ends the wait before the retrying reads below.
-            if [ "$CLARIFY_LABELS_READ_FAILED" -eq 1 ]; then
-              clarify_wait_deadline_reached_exit
-            fi
-
-            # If rate-limited, skip this cycle (don't corrupt state)
-            if [ "$RATE_LIMIT_BACKOFF" -gt 0 ] && [ -z "$LABELS" ]; then
-              clarify_wait_deadline_reached_exit
-              continue
-            fi
-
-            # Same values as before; a failed read also sets CLARIFY_POLL_READ_FAILED.
-            CLARIFY_POLL_READ_FAILED=0
-            COMMENT_COUNT=$(gh_api_safe_print "repos/${TEST_REPO}/issues/${ISSUE_NUMBER}/comments" \
-              --jq 'length' || { echo "0"; exit 1; }) || CLARIFY_POLL_READ_FAILED=1
-
-            CUR_STATE="labels=${LABELS};comments=${COMMENT_COUNT}"
-
-            # Reset inactivity timer on any state change
-            if [ "$CUR_STATE" != "$PREV_STATE" ]; then
-              if [ -n "$PREV_STATE" ]; then
-                echo "  ↻ Activity detected (state changed) — resetting inactivity timer"
-              fi
-              LAST_ACTIVITY=$NOW
-              IDLE=0
-              PREV_STATE="$CUR_STATE"
-            fi
-
-            # Clarify succeeded if we see planning or awaiting-approval
-            if echo "$LABELS" | grep -qE 'ai:planning|ai:awaiting-approval'; then
-              echo "✓ Clarify phase completed — issue moved to planning"
-              CLARIFY_RUN_ID=$(capture_run_id "Clarif")
-              require_scoped_run_id "$CLARIFY_RUN_ID" "Clarify"
-              echo "run_id=${CLARIFY_RUN_ID}" >> "$GITHUB_OUTPUT"
-              echo "status=success" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-
-            # Claude pool at capacity: the phase paused (#7370); fail fast with its own status (#8217).
-            if [[ ",${LABELS}," == *",ai:claude-capacity-wait,"* ]]; then
-              echo "::error::Clarify phase paused — Claude pool at capacity (ai:claude-capacity-wait); release gate cannot complete until capacity returns"
-              echo "status=claude_capacity" >> "$GITHUB_OUTPUT"
-              exit 1
-            fi
-
-            # Check for failure: look for error comments from bot. The list is
-            # oldest first, so read 100 to see clarify's own failure comment and
-            # take the last (newest) bot comment (#9223).
-            CLARIFY_COMMENTS_JSON=$(gh_api_safe_print "repos/${TEST_REPO}/issues/${ISSUE_NUMBER}/comments?per_page=100" || { echo ""; exit 1; }) || CLARIFY_POLL_READ_FAILED=1
-            LAST_BOT_COMMENT=$(printf '%s' "$CLARIFY_COMMENTS_JSON" | jq -r '[.[]? | objects | select(.user.login? == "github-actions[bot]")] | .[-1].body // ""' 2>/dev/null || echo "")
-            if echo "$LAST_BOT_COMMENT" | grep -qi "failed\|error\|clarification.*needed"; then
-              if echo "$LAST_BOT_COMMENT" | grep -qi "clarification.*needed\|NEEDS_CLARIFICATION"; then
-                echo "::error::Clarify phase requested human clarification — test issue may not be clear enough"
-                echo "status=clarification_needed" >> "$GITHUB_OUTPUT"
-                exit 1
-              fi
-            fi
-
-            # Clarify's own failed or cancelled/timed-out comment (posted with
-            # GH_PAT): fail fast only when it names the newest scoped Clarify run
-            # (#9223). Bodies are untrusted: only a numeric run ID of this repo is
-            # read, never echoed. An empty run lookup is retried on later polls,
-            # up to 3 times per comment run ID, before that comment counts as
-            # checked.
-            CLARIFY_FAILURE_RUN_ID=$(clarify_failure_comment_run_id "AI clarification workflow failed for ")
-            CLARIFY_CANCELLED_RUN_ID=$(clarify_failure_comment_run_id "AI clarification workflow was cancelled/timed out for ")
-            # The newest Clarify run is looked up at most once per poll and
-            # shared by both comments.
-            CLARIFY_LATEST_RUN_ID=""
-            CLARIFY_LATEST_RUN_LOOKED_UP=0
-            # Both comments naming one run ID count once per poll, so that ID
-            # keeps its full 3 tries; CLARIFY_CANCELLED_RUN_ID stays set for the
-            # timeout note.
-            CLARIFY_CANCELLED_LOOP_RUN_ID="$CLARIFY_CANCELLED_RUN_ID"
-            [ "$CLARIFY_CANCELLED_LOOP_RUN_ID" != "$CLARIFY_FAILURE_RUN_ID" ] || CLARIFY_CANCELLED_LOOP_RUN_ID=""
-            for CLARIFY_COMMENT_RUN_ID in "$CLARIFY_FAILURE_RUN_ID" "$CLARIFY_CANCELLED_LOOP_RUN_ID"; do
-              [[ "$CLARIFY_COMMENT_RUN_ID" =~ ^[0-9]+$ ]] || continue
-              [[ " ${CLARIFY_FAILURE_CHECKED_ID} " == *" ${CLARIFY_COMMENT_RUN_ID} "* ]] && continue
-              if [ "$CLARIFY_LATEST_RUN_LOOKED_UP" -eq 0 ]; then
-                CLARIFY_LATEST_RUN_ID=$(capture_run_id "Clarif")
-                CLARIFY_LATEST_RUN_LOOKED_UP=1
-              fi
-              if ! [[ "$CLARIFY_LATEST_RUN_ID" =~ ^[0-9]+$ ]]; then
-                CLARIFY_FAILURE_LOOKUP_MISSES[$CLARIFY_COMMENT_RUN_ID]=$(( ${CLARIFY_FAILURE_LOOKUP_MISSES[$CLARIFY_COMMENT_RUN_ID]:-0} + 1 ))
-                [ "${CLARIFY_FAILURE_LOOKUP_MISSES[$CLARIFY_COMMENT_RUN_ID]}" -lt 3 ] || CLARIFY_FAILURE_CHECKED_ID+=" ${CLARIFY_COMMENT_RUN_ID}"
-                echo "  ⚠ Clarify failure comment names run ${CLARIFY_COMMENT_RUN_ID}; no non-skipped Clarify run titled '${ISSUE_TITLE}' found to compare it with — still waiting"
-                continue
-              fi
-              CLARIFY_FAILURE_CHECKED_ID+=" ${CLARIFY_COMMENT_RUN_ID}"
-              if [ "$CLARIFY_LATEST_RUN_ID" = "$CLARIFY_COMMENT_RUN_ID" ]; then
-                echo "::error::Clarify phase failed — pipeline failure comment on issue #${ISSUE_NUMBER} (Clarify run: https://github.com/${TEST_REPO}/actions/runs/${CLARIFY_LATEST_RUN_ID})"
-                echo "status=clarify_failed" >> "$GITHUB_OUTPUT"
-                exit 1
-              fi
-              echo "  ⚠ Clarify failure comment names run ${CLARIFY_COMMENT_RUN_ID}; newer Clarify run ${CLARIFY_LATEST_RUN_ID} exists — still waiting"
-            done
-
-            # Checked after the success, capacity, clarification-needed and
-            # failure exits, so a status first seen on the deadline's poll
-            # keeps its own value (#11080).
-            clarify_wait_deadline_reached_exit
-
-            # Inactivity timeout
-            # Issue #10924: a watched run waiting for a hosted runner is not
-            # inactivity (e2e_runner_wait_probe in comprehensive_test_and_release_gh_api.sh,
-            # throttled to one probe per 60 s while idle). On the runner-wait cap the
-            # step passes and the RUNNER_WAIT_ONLY: marker step after it fails the job.
-            if [ "$IDLE" -ge 120 ] && declare -F e2e_runner_wait_probe_due >/dev/null && e2e_runner_wait_probe_due "$NOW"; then
-              CLARIFY_RW_RUN_ID=$(capture_run_id "Clarif")
-              E2E_RW_PROBE_RC=0
-              e2e_runner_wait_probe "$NOW" "${CLARIFY_RW_RUN_ID}" || E2E_RW_PROBE_RC=$?
-              if [ "$E2E_RW_PROBE_RC" -eq 0 ]; then
-                LAST_ACTIVITY=$NOW
-                IDLE=0
-              elif [ "$E2E_RW_PROBE_RC" -eq 3 ]; then
-                e2e_runner_wait_finish clarify "${CLARIFY_RW_RUN_ID}" runner_wait_cap
-                exit 0
-              fi
-            fi
-            if [ "$IDLE" -ge "$INACTIVITY_LIMIT" ]; then
-              CLARIFY_STALL_RUN_ID=$(capture_run_id "Clarif")
-              # At most one run URL: the cancelled run only when no newest run is found.
-              if [[ "$CLARIFY_STALL_RUN_ID" =~ ^[0-9]+$ ]]; then
-                CLARIFY_STALL_NOTE=" (Clarify run: https://github.com/${TEST_REPO}/actions/runs/${CLARIFY_STALL_RUN_ID})"
-              else
-                CLARIFY_STALL_NOTE=" (no non-skipped Clarify run titled '${ISSUE_TITLE}' found)"
-                if [[ "$CLARIFY_CANCELLED_RUN_ID" =~ ^[0-9]+$ ]]; then
-                  CLARIFY_STALL_NOTE+=" (cancelled Clarify run: https://github.com/${TEST_REPO}/actions/runs/${CLARIFY_CANCELLED_RUN_ID})"
-                fi
-              fi
-              echo "::error::Clarify phase stalled — no activity for ${PHASE_TIMEOUT} minutes${CLARIFY_STALL_NOTE}"
-              echo "status=timeout" >> "$GITHUB_OUTPUT"
-              echo "  Issue: ${CLARIFY_ISSUE_URL}"
-              exit 1
-            fi
-
-            REMAINING=$(( (INACTIVITY_LIMIT - IDLE + 59) / 60 ))
-            echo "  ... idle ${IDLE}s (timeout in ~${REMAINING}m) — labels: ${LABELS:-none}"
-            sleep "$POLL_INTERVAL"
-          done
+          source "${STABLE_E2E_STEP_SCRIPT}"
 
       # Issue #10924: the wait step above ended on its runner-wait cap. This
       # step fails the job; its RUNNER_WAIT_ONLY: name keeps the job out of
@@ -1619,8 +1192,10 @@ jobs:
       # writes status=timeout before exit 1; this step then lists the review
       # runs on the smoke branch and the jobs of each unfinished run: a job
       # queued with runner=none means no runner, a run with no jobs means a
-      # workflow-level concurrency hold. Inline because scripts/ is outside
-      # the #9418 heal scope. One runs call plus at most 5 jobs calls (§14);
+      # workflow-level concurrency hold. Body in
+      # scripts/stable_e2e_step_review_timeout_inventory.sh (#11167; it was
+      # inline only while scripts/ sat outside the #9418 heal scope). One
+      # runs call plus at most 5 jobs calls (§14);
       # read-only, fail-soft, prints ids, enums and timestamps only.
       # #10105: also prints wait-review's timeout_reason (#9619), allowlisted.
       - name: "Phase 4d: Review-timeout run inventory"
@@ -1635,60 +1210,12 @@ jobs:
           # #10105 / #9619: empty on the wall-clock deadline path -> unknown.
           TIMEOUT_INV_REASON: ${{ steps.wait-review.outputs.timeout_reason }}
         run: |
-          set -euo pipefail
-          source scripts/gh_helpers.sh 2>/dev/null || true
-          case "${TIMEOUT_INV_REASON:-}" in
-            review_run_never_started|inactivity) TIMEOUT_INV_REASON_VALUE="${TIMEOUT_INV_REASON}" ;;
-            *) TIMEOUT_INV_REASON_VALUE="unknown" ;;
-          esac
-          echo "  Review timeout reason: ${TIMEOUT_INV_REASON_VALUE}"
-          if [ "${TIMEOUT_INV_REASON_VALUE}" = "review_run_never_started" ]; then
-            echo "::warning::Phase 4 review run never started before the review timeout (runner queue or concurrency hold; cause unverified, may be environmental)"
+          STABLE_E2E_STEP_SCRIPT="${RUNNER_TEMP}/stable-e2e-step-scripts/stable_e2e_step_review_timeout_inventory.sh"
+          if [ "${STABLE_E2E_STEP_SCRIPTS_VERIFIED:-}" != "true" ] || [ -L "${STABLE_E2E_STEP_SCRIPT}" ] || [ ! -f "${STABLE_E2E_STEP_SCRIPT}" ]; then
+            echo "::error::Release gate step script stable_e2e_step_review_timeout_inventory.sh is missing or unverified."
+            exit 1
           fi
-          if ! [[ "${ISSUE_NUMBER:-}" =~ ^[0-9]+$ ]] \
-            || ! [[ "${REVIEW_WORKFLOW_FILE:-}" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*\.yml$ ]] \
-            || ! [[ "${TEST_REPO:-}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
-            echo "  Skipped review-timeout inventory (missing or invalid inputs)"
-            exit 0
-          fi
-          timeout_inv_tok() { if [[ "${1:-}" =~ ^[A-Za-z0-9_:.-]+$ ]]; then printf '%s' "$1"; else printf '?'; fi; }
-          TIMEOUT_INV_BRANCH="ai/issue-${ISSUE_NUMBER}"
-          TIMEOUT_INV_PR="unknown"
-          [[ "${PR_NUMBER:-}" =~ ^[0-9]+$ ]] && TIMEOUT_INV_PR="#${PR_NUMBER}"
-          TIMEOUT_INV_BAIT="none"
-          [[ "${BAIT_SHA:-}" =~ ^[0-9a-f]{7,40}$ ]] && TIMEOUT_INV_BAIT="${BAIT_SHA:0:7}"
-          echo "  Review runs on ${TIMEOUT_INV_BRANCH} (PR ${TIMEOUT_INV_PR}, bait=${TIMEOUT_INV_BAIT}):"
-          if ! TIMEOUT_INV_RUNS="$(_safe_gh_jq "repos/${TEST_REPO}/actions/workflows/${REVIEW_WORKFLOW_FILE}/runs?branch=${TIMEOUT_INV_BRANCH}&per_page=20" \
-            --jq '.workflow_runs[]? | "\(.id) \(.event) \(.status) \(.conclusion // "null") \((.head_sha // "")[0:7]) \(.created_at) \(.updated_at)"')"; then
-            echo "  (review run inventory fetch failed)"
-            exit 0
-          fi
-          [ -n "${TIMEOUT_INV_RUNS}" ] || echo "  (no review runs on ${TIMEOUT_INV_BRANCH})"
-          TIMEOUT_INV_JOB_FETCHES=0
-          while read -r TIMEOUT_INV_RUN_ID TIMEOUT_INV_RUN_EVENT TIMEOUT_INV_RUN_STATUS TIMEOUT_INV_RUN_CONCL TIMEOUT_INV_RUN_SHA TIMEOUT_INV_RUN_CREATED TIMEOUT_INV_RUN_UPDATED _; do
-            [[ "${TIMEOUT_INV_RUN_ID:-}" =~ ^[0-9]+$ ]] || continue
-            echo "  run ${TIMEOUT_INV_RUN_ID} event=$(timeout_inv_tok "${TIMEOUT_INV_RUN_EVENT:-}") status=$(timeout_inv_tok "${TIMEOUT_INV_RUN_STATUS:-}") conclusion=$(timeout_inv_tok "${TIMEOUT_INV_RUN_CONCL:-}") head_sha=$(timeout_inv_tok "${TIMEOUT_INV_RUN_SHA:-}") created=$(timeout_inv_tok "${TIMEOUT_INV_RUN_CREATED:-}") updated=$(timeout_inv_tok "${TIMEOUT_INV_RUN_UPDATED:-}")"
-            [ "${TIMEOUT_INV_RUN_STATUS:-}" != "completed" ] || continue
-            if [ "${TIMEOUT_INV_JOB_FETCHES}" -ge 5 ]; then
-              echo "    (job lookup skipped: cap of 5 reached)"
-              continue
-            fi
-            TIMEOUT_INV_JOB_FETCHES=$((TIMEOUT_INV_JOB_FETCHES + 1))
-            if ! TIMEOUT_INV_JOBS="$(_safe_gh_jq "repos/${TEST_REPO}/actions/runs/${TIMEOUT_INV_RUN_ID}/jobs?per_page=30" \
-              --jq '.jobs[]? | "\(.status) \(.conclusion // "null") \(.created_at // "null") \(.started_at // "null") \(.runner_name // "none" | gsub("[^A-Za-z0-9_.-]"; "_")) \(.name // "" | gsub("[^A-Za-z0-9_.-]"; "_") | .[0:80])"')"; then
-              echo "    (job fetch failed for run ${TIMEOUT_INV_RUN_ID})"
-              continue
-            fi
-            if [ -z "${TIMEOUT_INV_JOBS}" ]; then
-              echo "    (no jobs yet: run is held before job creation, e.g. a workflow-level concurrency group)"
-              continue
-            fi
-            while read -r TIMEOUT_INV_JOB_STATUS TIMEOUT_INV_JOB_CONCL TIMEOUT_INV_JOB_CREATED TIMEOUT_INV_JOB_STARTED TIMEOUT_INV_JOB_RUNNER TIMEOUT_INV_JOB_NAME _; do
-              [ -n "${TIMEOUT_INV_JOB_STATUS:-}" ] || continue
-              echo "    job $(timeout_inv_tok "${TIMEOUT_INV_JOB_NAME:-}") status=$(timeout_inv_tok "${TIMEOUT_INV_JOB_STATUS}") conclusion=$(timeout_inv_tok "${TIMEOUT_INV_JOB_CONCL:-}") created=$(timeout_inv_tok "${TIMEOUT_INV_JOB_CREATED:-}") started=$(timeout_inv_tok "${TIMEOUT_INV_JOB_STARTED:-}") runner=$(timeout_inv_tok "${TIMEOUT_INV_JOB_RUNNER:-}")"
-            done <<< "${TIMEOUT_INV_JOBS}"
-          done <<< "${TIMEOUT_INV_RUNS}"
-          echo "  hint: job status=queued with runner=none -> no runner (starvation); run with no jobs -> concurrency hold"
+          source "${STABLE_E2E_STEP_SCRIPT}"
 
       # Per-phase soft-error analysis: review_autofix.
       # Wait cap is bumped to 300s here because the previous single
@@ -1804,127 +1331,12 @@ jobs:
       - name: "Phase 5: Orchestrator script integration test"
         id: orchestrator-scripts
         run: |
-          set -euo pipefail
-          echo "Running orchestrator script integration tests..."
-
-          # 5a: Python unit tests
-          echo "── Unit tests ──"
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_orchestrate_lib.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_blocker_check.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_codex_stall_guard_poller.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_orchestrate_force_tick.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_orchestrator_concurrency_caps.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_orchestrate_integration_ahead_by_gate.py
-
-          # 5b: CLI integration — validate a synthetic decomposition
-          echo ""
-          echo "── CLI: validate decomposition ──"
-          SYNTH_FILE="$(mktemp --suffix=.json)"
-          cat > "${SYNTH_FILE}" <<'SYNTH'
-          {
-            "schema_version": "orchestrate_decomposition.v1",
-            "project_title": "E2E Orchestrator Validation",
-            "project_summary": "Synthetic project for integration testing",
-            "issues": [
-              {"id": "setup", "title": "Setup", "body": "Setup task", "priority": 1},
-              {"id": "impl", "title": "Implement", "body": "Implementation", "priority": 2},
-              {"id": "test", "title": "Test", "body": "Testing", "priority": 3}
-            ],
-            "dependency_edges": [
-              {"from": "setup", "to": "impl"},
-              {"from": "impl", "to": "test"}
-            ]
-          }
-          SYNTH
-          python3 scripts/orchestrate_lib.py validate --input-file "${SYNTH_FILE}"
-
-          echo ""
-          echo "── CLI: compute waves ──"
-          WAVE_OUTPUT="$(python3 scripts/orchestrate_lib.py compute-waves --input-file "${SYNTH_FILE}")"
-          WAVE_COUNT="$(echo "${WAVE_OUTPUT}" | jq '.total_waves')"
-          echo "Waves: ${WAVE_COUNT}"
-          if [ "${WAVE_COUNT}" -ne 3 ]; then
-            echo "::error::Expected 3 waves for linear dependency chain, got ${WAVE_COUNT}"
+          STABLE_E2E_STEP_SCRIPT="${RUNNER_TEMP}/stable-e2e-step-scripts/stable_e2e_step_orchestrator_scripts.sh"
+          if [ "${STABLE_E2E_STEP_SCRIPTS_VERIFIED:-}" != "true" ] || [ -L "${STABLE_E2E_STEP_SCRIPT}" ] || [ ! -f "${STABLE_E2E_STEP_SCRIPT}" ]; then
+            echo "::error::Release gate step script stable_e2e_step_orchestrator_scripts.sh is missing or unverified."
             exit 1
           fi
-
-          # 5c: CLI integration — check-wave-status with review-blocked labels
-          echo ""
-          echo "── CLI: check-wave-status with review-blocked ──"
-          STATE_FILE="$(mktemp --suffix=.json)"
-          cat > "${STATE_FILE}" <<'STATE'
-          {
-            "schema_version": "orchestrate_state.v1",
-            "project_title": "Test",
-            "total_issues": 2,
-            "total_waves": 1,
-            "current_wave": 1,
-            "judge_cycle": 0,
-            "recovery_attempted": false,
-            "review_blocked_retries": {},
-            "status": "in_progress",
-            "waves": [{"wave": 1, "issues": [
-              {"id": "a", "github_issue": 100, "status": "pending"},
-              {"id": "b", "github_issue": 101, "status": "pending"}
-            ]}],
-            "dependency_edges": [],
-            "issue_number_map": {},
-            "pending_issue_defs": {}
-          }
-          STATE
-          LABELS_JSON='{"100": ["ai:review-blocked"], "101": ["ai:merged"]}'
-          STATUS_OUTPUT="$(python3 scripts/orchestrate_lib.py check-wave-status \
-            --state-file "${STATE_FILE}" \
-            --labels-json "${LABELS_JSON}")"
-          echo "${STATUS_OUTPUT}" | jq '.'
-
-          RB_FLAG="$(echo "${STATUS_OUTPUT}" | jq '.any_review_blocked')"
-          if [ "${RB_FLAG}" != "true" ]; then
-            echo "::error::Expected any_review_blocked=true, got ${RB_FLAG}"
-            exit 1
-          fi
-          WAVE_DONE="$(echo "${STATUS_OUTPUT}" | jq '.wave_complete')"
-          if [ "${WAVE_DONE}" != "false" ]; then
-            echo "::error::Expected wave_complete=false (review-blocked issue), got ${WAVE_DONE}"
-            exit 1
-          fi
-
-          # 5d: Validate prompt files exist and are non-empty
-          echo ""
-          echo "── Prompt files validation ──"
-          for pf in prompts/mode-judge.txt prompts/mode-judge-review-blocked.txt prompts/mode-judge-stall-recovery.txt; do
-            if [ ! -s "${pf}" ]; then
-              echo "::error::Prompt file ${pf} is missing or empty"
-              exit 1
-            fi
-            echo "OK: ${pf} ($(wc -c < "${pf}") bytes)"
-          done
-
-          # 5e: Shell script syntax
-          echo ""
-          echo "── Shell script syntax ──"
-          bash -n scripts/orchestrate_poll_process.sh
-          echo "OK: orchestrate_poll_process.sh"
-          bash -n scripts/pr_checks_lib.sh
-          echo "OK: pr_checks_lib.sh"
-
-          # 5f: Label contract validation
-          echo ""
-          echo "── Label contract ──"
-          python3 scripts/ai_labels.py contract-validate \
-            --contract-file .github/ai/label_contract.v1.json
-
-          # 5g: Judge integration-ref context regression guard
-          echo ""
-          echo "── Judge integration-ref context regression guard ──"
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_orchestrate_poll_process.py test_wave_judge_uses_integration_branch_context_when_available
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_orchestrate_poll_process.py test_wave_judge_uses_default_branch_context_without_integration_metadata
-
-          echo ""
-          echo "✓ All orchestrator script integration tests passed"
-          echo "status=success" >> "$GITHUB_OUTPUT"
-
-          rm -f "${SYNTH_FILE}" "${STATE_FILE}"
+          source "${STABLE_E2E_STEP_SCRIPT}"
 
       # ── Phase 6: Review-blocked simulation test ────────────────
       - name: "Phase 6: Simulate review-blocked and verify poller handles it"
@@ -1968,32 +1380,6 @@ jobs:
             exit 1
           fi
           source "${STABLE_E2E_STEP_SCRIPT}"
-          # Issue #11078: one ::error:: line per deep-verify failure, so a truncated log still names it. Builtins only.
-          dv_diag_field() { local s="${2//$'\r'/}"; s="${s//$'\n'/}"; s="${s//"%"/%25}"; s="${s//::/:%3A}"; s="${s:0:200}"; printf -v "$1" '%s' "${s:--}"; }
-          if [ "${DEEP_PASS:-true}" != "true" ]; then
-            # Entries are joined by a literal `\n  - ` and step names are jq @tsv-escaped (\\ \t \r \n).
-            # Split on the raw separator first, then decode each entry with `%b` (like the script's
-            # `echo -e`), so a line feed inside a step name stays in its entry and dv_diag_field strips it.
-            # `\\` is shielded as \x1e during the split so an escaped backslash is never read as a separator.
-            dv_diag_list="${FAILED_STEPS//'\\'/$'\x1e'}"
-            dv_diag_list="${dv_diag_list//'\n  - '/$'\x1f'}"$'\x1f'
-            while IFS= read -r -d $'\x1f' dv_diag_e; do
-              printf -v dv_diag_e '%b' "${dv_diag_e//$'\x1e'/'\\'}"
-              dv_diag_e="${dv_diag_e#  - }"
-              [ -n "${dv_diag_e}" ] || continue
-              dv_diag_step=-
-              case "${dv_diag_e}" in
-                *" → "*) dv_diag_r=step_failed; dv_diag_phase="${dv_diag_e%%" → "*}"; dv_diag_step="${dv_diag_e#*" → "}" ;;
-                *": run ID not found"*) dv_diag_r=run_id_missing; dv_diag_phase="${dv_diag_e%%": "*}" ;;
-                *": jobs listing unavailable"*) dv_diag_r=listing_unavailable; dv_diag_phase="${dv_diag_e%%": "*}" ;;
-                *": no steps found in run"*) dv_diag_r=no_steps; dv_diag_phase="${dv_diag_e%%": "*}" ;;
-                *) dv_diag_r=unclassified; dv_diag_phase=-; dv_diag_step="${dv_diag_e}" ;;
-              esac
-              dv_diag_field dv_diag_p "${dv_diag_phase}"
-              dv_diag_field dv_diag_s "${dv_diag_step}"
-              printf '::error::DEEP_VERIFY_FAILED phase=%s step=%s reason=%s\n' "${dv_diag_p}" "${dv_diag_s}" "${dv_diag_r}"
-            done <<< "${dv_diag_list}"
-          fi
 
       # Per-phase soft-error analysis: orchestrate-poll (RBSIM)
       - name: "Phase 6b: Soft-error analyser (orchestrate-poll)"
@@ -2469,7 +1855,9 @@ jobs:
   # ──────────────────────────────────────────────────────────────────
   validate-scripts:
     needs: [source, resolve-version]
-    runs-on: ubuntu-26.04
+    # Skipped only when the release reuses a passed cycle smoke gate (P3).
+    if: ${{ needs.resolve-version.outputs.gate_reused != 'true' }}
+    runs-on: ${{ (vars.CW_DO_OVERFLOW == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-26.04' }}
     # 45, not 30: the orchestrate-poll module is this job's critical path
     # even after sharding, and shards can be slower on a cold runner than
     # on a warm one. At 30 the serial suite was cancelled mid-run (release
@@ -2506,12 +1894,39 @@ jobs:
     # names are unchanged, and needs.validate-scripts.result is `success`
     # only when both legs succeed. scripts/ci_budget_watch.py warns when a
     # job of the latest completed gate run reaches 75% of its limit.
-    timeout-minutes: 135
+    # More legs, 45 not 135 (#11674, Refs #10220 #11603 #11628): the two
+    # legs still set the length of every release. Run 50933949825
+    # (2026-12-22, promote cycle): orchestrate-poll leg 85 min, unit-tests
+    # leg 78 min, gate about 1 h 50 min; run 50870271514 (2026-12-21,
+    # v1.48.3) took 157 min. Every job started within 7 seconds, so the
+    # time is test time, not runner wait. The matrix now runs 5
+    # orchestrate-poll legs (CI's `NR % total == n` group split, then the
+    # same local shards) and 6 unit-tests legs (the `NR % total == index`
+    # slice of the command list in scripts/release_gate_validate_scripts_leg.sh,
+    # as CI's tests-system-python does), max-parallel: 11. Estimated longest
+    # leg: about 19 min for orchestrate-poll and 25 min or less for
+    # unit-tests; 45 is that longest leg plus at least 25% headroom
+    # (CLAUDE.md §33.A, at most 360). Runner cost (§33.B): 2 -> 11 runners
+    # for this job, about the same runner-minutes, once per release or
+    # promote cycle; the release lands about an hour sooner.
+    # scripts/ci_budget_watch.py still warns when a leg reaches 75% of 45.
+    timeout-minutes: 45
     strategy:
       fail-fast: false
-      max-parallel: 2
+      max-parallel: 11
       matrix:
-        leg: [orchestrate-poll, unit-tests]
+        include:
+          - {leg: orchestrate-poll, index: 0}
+          - {leg: orchestrate-poll, index: 1}
+          - {leg: orchestrate-poll, index: 2}
+          - {leg: orchestrate-poll, index: 3}
+          - {leg: orchestrate-poll, index: 4}
+          - {leg: unit-tests, index: 0}
+          - {leg: unit-tests, index: 1}
+          - {leg: unit-tests, index: 2}
+          - {leg: unit-tests, index: 3}
+          - {leg: unit-tests, index: 4}
+          - {leg: unit-tests, index: 5}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -2527,14 +1942,14 @@ jobs:
           python-version: "3.12"
 
       - name: YAML lint
-        if: matrix.leg == 'unit-tests'
+        if: matrix.leg == 'unit-tests' && matrix.index == 1
         run: |
           set -euo pipefail
           pip install -q yamllint
           yamllint -s .github/workflows/*.yml .github/actions/*/action.yml
 
       - name: Shell script syntax check
-        if: matrix.leg == 'unit-tests'
+        if: matrix.leg == 'unit-tests' && matrix.index == 1
         run: |
           set -euo pipefail
           for f in scripts/*.sh; do
@@ -2542,7 +1957,7 @@ jobs:
           done
 
       - name: ShellCheck static analysis
-        if: matrix.leg == 'unit-tests'
+        if: matrix.leg == 'unit-tests' && matrix.index == 1
         run: |
           set -euo pipefail
           # Issue #6680: ShellCheck 0.9.x (the runner image's copy) always runs
@@ -2567,7 +1982,7 @@ jobs:
           done
 
       - name: Python syntax check
-        if: matrix.leg == 'unit-tests'
+        if: matrix.leg == 'unit-tests' && matrix.index == 1
         run: |
           set -euo pipefail
           for f in scripts/*.py; do
@@ -2575,7 +1990,7 @@ jobs:
           done
 
       - name: Python lint (ruff)
-        if: matrix.leg == 'unit-tests'
+        if: matrix.leg == 'unit-tests' && matrix.index == 1
         run: |
           set -euo pipefail
           pip install -q ruff
@@ -2598,6 +2013,10 @@ jobs:
         if: matrix.leg == 'orchestrate-poll'
         env:
           CI_POLL_TEST_SHARDS: ${{ vars.CI_POLL_TEST_SHARDS || '4' }}
+          # #11674: this leg's group of the module, as CI's orchestrate-poll
+          # matrix; the count must equal the orchestrate-poll include entries.
+          CI_POLL_TEST_GROUP_INDEX: ${{ matrix.index }}
+          CI_POLL_TEST_GROUP_COUNT: '5'
         run: |
           set -euo pipefail
           # Ported from ci.yml's sharded step (#3844): this module is the
@@ -2639,11 +2058,34 @@ jobs:
           Path("/tmp/orchestrate_poll_all_tests.txt").write_text("\n".join(tests) + "\n")
           PY
 
+          # Two levels (#11674), as ci.yml's orchestrate-poll job (#4707): this
+          # leg takes group CI_POLL_TEST_GROUP_INDEX of CI_POLL_TEST_GROUP_COUNT,
+          # then shards that group across CI_POLL_TEST_SHARDS local workers.
+          # Both splits are the same `NR % total == n` partition, so every test
+          # runs exactly once across the legs.
+          poll_group="${CI_POLL_TEST_GROUP_INDEX:-0}"
+          poll_groups="${CI_POLL_TEST_GROUP_COUNT:-1}"
+          # A bad group index would silently skip a slice of the module, so
+          # fail instead of falling back.
+          if ! [ "${poll_groups}" -ge 1 ] 2>/dev/null \
+            || ! [ "${poll_group}" -ge 0 ] 2>/dev/null \
+            || [ "${poll_group}" -ge "${poll_groups}" ]; then
+            echo "::error::Invalid orchestrate-poll group '${poll_group}' of '${poll_groups}'."
+            exit 1
+          fi
+          awk -v n="${poll_group}" -v total="${poll_groups}" 'NR % total == n' \
+            /tmp/orchestrate_poll_all_tests.txt > /tmp/orchestrate_poll_group_tests.txt
+          if [ ! -s /tmp/orchestrate_poll_group_tests.txt ]; then
+            echo "::error::orchestrate-poll group ${poll_group} of ${poll_groups} has no tests"
+            exit 1
+          fi
+          echo "orchestrate-poll group ${poll_group} of ${poll_groups}: $(wc -l < /tmp/orchestrate_poll_group_tests.txt | tr -d '[:space:]') tests"
+
           rm -f /tmp/poll_shard_*.txt /tmp/poll_shard_*.log /tmp/poll_shard_*.rc
           shard_pids=()
           for shard in $(seq 0 "$((shards - 1))"); do
             awk -v n="${shard}" -v total="${shards}" 'NR % total == n' \
-              /tmp/orchestrate_poll_all_tests.txt > "/tmp/poll_shard_${shard}.txt"
+              /tmp/orchestrate_poll_group_tests.txt > "/tmp/poll_shard_${shard}.txt"
             [ -s "/tmp/poll_shard_${shard}.txt" ] || continue
             (
               mapfile -t shard_tests < "/tmp/poll_shard_${shard}.txt"
@@ -2747,107 +2189,28 @@ jobs:
             exit 1
           fi
 
+      # Release gate registry (#11674): the command list moved into
+      # scripts/release_gate_validate_scripts_leg.sh, and these entries of it
+      # are named here because registration tests read this file. Each
+      # `#   ` line below must equal a line of that list, so one of the
+      # unit-tests legs runs it (tests/test_release_validate_scripts_legs.py).
+      #   PYTHONDONTWRITEBYTECODE=1 python3 tests/test_conflict_manifest_union_contract.py
+      #   PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q tests/test_review_conflict_resolve_sandbox_only.py
+      #   PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q tests/test_conflict_guard_hook_template_merge.py
+      #   PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_synthesise_smoke.py
+      #   PYTHONDONTWRITEBYTECODE=1 python3 tests/test_workspace_safety_check.py
+      #   PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_render_validation_templates_shell_quoting.py tests/test_validation_harness_sandbox.py tests/test_validate_driver_credential_scrub.py
       - name: Unit tests
         if: matrix.leg == 'unit-tests'
+        env:
+          # #11674: this leg runs the `NR % total == index` slice of the
+          # command list in scripts/release_gate_validate_scripts_leg.sh; the
+          # count must equal the unit-tests include entries.
+          RELEASE_GATE_UNIT_TESTS_LEG_INDEX: ${{ matrix.index }}
+          RELEASE_GATE_UNIT_TESTS_LEG_COUNT: '6'
         run: |
           set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_orchestrate_lib.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_orchestrate_integration_ahead_by_gate.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_orchestrate_poll_noop_suspicious_recovery.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_state_snapshot.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_run_substate_ledger.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_lint_pr_body_auto_close.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_lint_plan_archival_completeness.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_lint_plan_decisions.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_check_integration_pr_readiness.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_mark_stable_release_tag_refspec_contract.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_test_and_mark_stable_review_blocked_budget.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_test_and_mark_stable_clarify_negative_outputs.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_test_and_mark_stable_alt_model_phase_diagnostics.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_targeted_file_context.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_phase_prompt_untrusted_context_contract.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_security_audit_workflow_contract.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_detect_editor_changes_lost.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_autofix_review_pipeline_contract.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_autofix_editor_noop_cascade_contract.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_autofix_force_tick_repository_env.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_rb_judge_self_run_exclusion.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_rereview_and_approval_rubric.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_surface_prompt_hardening.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_validate_editor_audit.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_apply_fixes_reviewer_manifest_validation.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_reject_verify.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_stall_recovery_pr_lookup.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_editor_fifo_drain.py
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q tests/test_editor_watchdog_kill_contract.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_subissue_closing_pr.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_fingerprint_state_selfheal.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_stall_loop_and_churn_fixes.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_stall_freshness_branch_fallback.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_retrigger_inflight_direct_fallback.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_linked_pr_implementation_guard.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_actions_runs_fetch_unconfirmed_warning.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_conflict_resolve_smoke_deterministic.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_conflict_resolve_retry_prelude_render.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_conflict_manifest_union_contract.py
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q tests/test_review_conflict_resolve_sandbox_only.py
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q tests/test_conflict_guard_hook_template_merge.py
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q tests/test_conflict_ai_asset_take_base.py
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q tests/test_integration_conflict_park.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_cost_audit_semble_metrics.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_workflow_log_analysis_failure_contract.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_phase_skip_gate_telemetry_contract.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_workflow_gh_retry_fallback_contract.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_semble_contract.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_judge_semble_prefetch_contract.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_judge_interim_round_trip.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_codex_stall_guard_scripts.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_memory_record_schema.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_render_prompt_foundation.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_assemble_prompt.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_render_prompt_core_modes.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_render_prompt_review_judge_modes.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_render_prompt_validate_analytics_modes.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_synthesise_smoke.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_implement_semble_contract.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_record_id_format_contract.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_clarify_informal_detect.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_repo_root_helper.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_generate_resource_id.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_update_repo_tree.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_validate_semble_contract.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_validate_driver_synthesised_filter.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_validation_refresh_runner.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_validation_discovery_bootstrap.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_validate_workflow_validate_bootstrap.py
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_render_validation_templates_shell_quoting.py tests/test_validation_harness_sandbox.py tests/test_validate_driver_credential_scrub.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_codex_thread_reuse_core.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_codex_skip_git_repo_check_contract.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_workspace_init.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_workspace_safety_check.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_workspace_hooks.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_workspace_cache_maintenance.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_family_node_runtime.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_orchestrate_poll_workflow_contract.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_task_state.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_task_state_unblock.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_workflow_overlay_orchestrator.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_mcp_handshake_probe.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_setup_serena_toml.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_serena_stats_emit.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_validate_process_template_mode.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_semble_workflow_parity_contract.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_drift_audit_job.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_audit_consumer_drift.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_update_workflows_guardrails.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_fingerprint_quarantine.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_conflict_resolve_retry_state.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_consumer_artifact_cleanup_preserves_tracked.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_verify_integration_fingerprints_tiers.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_verify_integration_fingerprints_post_capture_evolution.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_conflict_resolve_reasoning_step_down.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_smoke_alert_silencing_contract.py
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q tests/test_promote_main_cycle.py tests/test_apply_analysis_on_main.py tests/test_auto_release_stable.py tests/test_orchestrate_poll_promote_cycle.py tests/test_implement_blocked_verdict_terminalizes.py
+          bash scripts/release_gate_validate_scripts_leg.sh run
 
       # The @stable sync (update_workflows.yml) ships CLAUDE.md and
       # workflow-templates/.claude/ (hooks, scripts, commands, settings.json)
@@ -2856,7 +2219,7 @@ jobs:
       # Parity runs on the committed tree without PR-time dry-run preparation;
       # a template waiting for a live-copy sync PR blocks the release.
       - name: Claude asset tests (CLAUDE.md, .claude hooks, scripts, commands)
-        if: matrix.leg == 'unit-tests'
+        if: matrix.leg == 'unit-tests' && matrix.index == 0
         run: |
           set -euo pipefail
           PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider \
@@ -2875,7 +2238,7 @@ jobs:
           PYTHONDONTWRITEBYTECODE=1 python3 tests/test_session_start_extract_repo_slug.py
 
       - name: Prompt files integrity
-        if: matrix.leg == 'unit-tests'
+        if: matrix.leg == 'unit-tests' && matrix.index == 0
         run: |
           set -euo pipefail
           for f in prompts/*.txt; do
@@ -2887,7 +2250,7 @@ jobs:
           done
 
       - name: Script-workflow cross-reference
-        if: matrix.leg == 'unit-tests'
+        if: matrix.leg == 'unit-tests' && matrix.index == 0
         run: |
           set -euo pipefail
           PYTHONDONTWRITEBYTECODE=1 python3 scripts/check_workflow_script_refs.py
@@ -2905,8 +2268,8 @@ jobs:
   # ──────────────────────────────────────────────────────────────────
   workflow-log-analysis-test:
     needs: [resolve-version]
-    if: ${{ !inputs.skip_e2e && !inputs.dry_run }}
-    runs-on: ubuntu-26.04
+    if: ${{ !inputs.skip_e2e && !inputs.dry_run && needs.resolve-version.outputs.gate_reused != 'true' }}
+    runs-on: ${{ (vars.CW_DO_OVERFLOW == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-26.04' }}
     continue-on-error: true
     outputs:
       # Job-level `continue-on-error` keeps this post-hoc audit
@@ -3154,8 +2517,8 @@ jobs:
   # ──────────────────────────────────────────────────────────────────
   orphan-workflows-test:
     needs: [resolve-version]
-    if: ${{ !inputs.skip_e2e && !inputs.dry_run }}
-    runs-on: ubuntu-26.04
+    if: ${{ !inputs.skip_e2e && !inputs.dry_run && needs.resolve-version.outputs.gate_reused != 'true' }}
+    runs-on: ${{ (vars.CW_DO_OVERFLOW == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-26.04' }}
     # Sum of remaining in-step DEADLINEs (validation-refresh 5520s +
     # update_workflows 600s + memory-maintenance 2400s = 8520s = 142m),
     # plus three independent 1500s dispatch rate-limit caps (issue #10205)
@@ -3704,8 +3067,8 @@ jobs:
   # ──────────────────────────────────────────────────────────────────
   orchestrate-decompose-test:
     needs: [resolve-version]
-    if: ${{ !inputs.skip_e2e && !inputs.dry_run }}
-    runs-on: ubuntu-26.04
+    if: ${{ !inputs.skip_e2e && !inputs.dry_run && needs.resolve-version.outputs.gate_reused != 'true' }}
+    runs-on: ${{ (vars.CW_DO_OVERFLOW == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-26.04' }}
     # The dispatch step has no step limit: its 3000s watch + 1500s
     # rate-limit cap (issue #10205) + 360s for the other steps = 4860s = 81m.
     # Issue #10225: + 1200s for one gh_api_retry read that waits out a
@@ -4238,8 +3601,8 @@ jobs:
   # ──────────────────────────────────────────────────────────────────
   validate-standalone-test:
     needs: [resolve-version]
-    if: ${{ !inputs.skip_e2e && !inputs.dry_run }}
-    runs-on: ubuntu-26.04
+    if: ${{ !inputs.skip_e2e && !inputs.dry_run && needs.resolve-version.outputs.gate_reused != 'true' }}
+    runs-on: ${{ (vars.CW_DO_OVERFLOW == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-26.04' }}
     # The job cap must exceed the dispatch step's 57-minute cap (the
     # watcher's 1800s registration/completion waits plus poll and retry
     # headroom) and leave time for the always() soft-error analyser.
@@ -4510,8 +3873,8 @@ jobs:
   # ──────────────────────────────────────────────────────────────────
   clarify-rejects-unsolvable-test:
     needs: [resolve-version]
-    if: ${{ !inputs.skip_e2e && !inputs.dry_run }}
-    runs-on: ubuntu-26.04
+    if: ${{ !inputs.skip_e2e && !inputs.dry_run && needs.resolve-version.outputs.gate_reused != 'true' }}
+    runs-on: ${{ (vars.CW_DO_OVERFLOW == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-26.04' }}
     # Issue #10225: 30 + 20; in-step deadlines are 90 s + 1,500 s and one
     # read may wait out a rate-limit reset ((3 - 1) x 600 s).
     # #11059 (on stable, 50 -> 65): up to 600 s credited rate-limit wait +
@@ -5049,8 +4412,9 @@ jobs:
     if: >-
       ${{ !inputs.skip_e2e
           && !inputs.dry_run
-          && vars.E2E_ALT_MODEL_ENABLED != 'false' }}
-    runs-on: ubuntu-26.04
+          && vars.E2E_ALT_MODEL_ENABLED != 'false'
+          && needs.resolve-version.outputs.gate_reused != 'true' }}
+    runs-on: ${{ (vars.CW_DO_OVERFLOW == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-26.04' }}
     # 110, not 90 (also raised on stable after release gate run 45567683554, Refs #10303).
     # Issue #10225: 90 + 20; the wait budget is 4,500 s and one read may
     # wait out a rate-limit reset ((3 - 1) x 600 s).
@@ -5656,19 +5020,23 @@ jobs:
     if: >-
       always() &&
       needs.resolve-version.result == 'success' &&
-      needs.validate-scripts.result == 'success' &&
+      (needs.validate-scripts.result == 'success' || (needs.validate-scripts.result == 'skipped' && needs.resolve-version.outputs.gate_reused == 'true')) &&
       (needs.e2e-smoke-test.result == 'success' || needs.e2e-smoke-test.result == 'skipped') &&
       (needs.orphan-workflows-test.result == 'success' || needs.orphan-workflows-test.result == 'skipped') &&
       (needs.orchestrate-decompose-test.result == 'success' || needs.orchestrate-decompose-test.result == 'skipped') &&
       (needs.validate-standalone-test.result == 'success' || needs.validate-standalone-test.result == 'skipped') &&
       (needs.clarify-rejects-unsolvable-test.result == 'success' || needs.clarify-rejects-unsolvable-test.result == 'skipped') &&
       (needs.e2e-alt-model-test.result == 'success' || needs.e2e-alt-model-test.result == 'skipped')
-    runs-on: ubuntu-26.04
-    # 45, not 5: the CI gate below waits up to RELEASE_CI_GATE_WAIT_SECS
-    # (default 30 minutes, maximum 40) for a pending `CI / lint` run; the
-    # extra 5 minutes cover checkout and the tag preflight so the gate can
-    # log its wait_timeout outcome. A job timeout fails closed.
-    timeout-minutes: 45
+    runs-on: ${{ (vars.CW_DO_OVERFLOW == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-26.04' }}
+    # 250, not 5: the CI gate below waits up to RELEASE_CI_GATE_WAIT_SECS
+    # (default 30 minutes, maximum 40) for a pending `CI / lint` run, and up
+    # to RELEASE_CI_GATE_RUN_WAIT_SECS (default 120 minutes, maximum 240)
+    # while a ci.yml run for the SHA is still queued or in progress (#11602:
+    # run 50619055491 failed at 30 minutes while the push run waited on the
+    # runner backlog; its `lint` went green 7 minutes later). The extra 10
+    # minutes cover checkout and the tag preflight so the gate can log its
+    # wait_timeout outcome. A job timeout fails closed.
+    timeout-minutes: 250
     # checks/actions read let the CI gate read check-runs and workflow runs
     # with github.token; this job writes nothing.
     permissions:
@@ -5770,6 +5138,8 @@ jobs:
           GATE_ONLY: ${{ inputs.gate_only }}
           RELEASE_CI_GATE_WAIT_SECS: ${{ vars.RELEASE_CI_GATE_WAIT_SECS || '1800' }}
           RELEASE_CI_GATE_POLL_SECS: ${{ vars.RELEASE_CI_GATE_POLL_SECS || '30' }}
+          # Issue #11602: longer wait while a ci.yml run for the SHA is active.
+          RELEASE_CI_GATE_RUN_WAIT_SECS: ${{ vars.RELEASE_CI_GATE_RUN_WAIT_SECS || '7200' }}
         run: |
           set -euo pipefail
           SHA="$(git rev-parse HEAD)"
@@ -5777,6 +5147,7 @@ jobs:
           echo "Checking CI / lint for ${SOURCE_BRANCH} @ ${SHA} (gate_only=${gate_only}) ..."
           if [ "${gate_only}" = "true" ]; then
             export RELEASE_CI_GATE_WAIT_SECS=0
+            export RELEASE_CI_GATE_RUN_WAIT_SECS=0
             if [ ! -f scripts/release_ci_gate.sh ]; then
               echo "::warning::gate_only: scripts/release_ci_gate.sh is missing on ${SOURCE_BRANCH}@${SHA}; CI check skipped (advisory only, no release in gate_only mode)."
               exit 0
@@ -5825,7 +5196,7 @@ jobs:
       needs.source.result == 'success' &&
       needs.resolve-version.result == 'success' &&
       needs.validate.result == 'success'
-    runs-on: ubuntu-26.04
+    runs-on: ${{ (vars.CW_DO_OVERFLOW == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-26.04' }}
     # 50, not 10: the CI gate below waits up to RELEASE_CI_GATE_WAIT_SECS
     # (default 30 minutes) for a pending `CI / lint` run, and the tag-push
     # retries still have to fit after it. A job timeout fails closed.
@@ -6709,7 +6080,7 @@ jobs:
       !inputs.gate_only &&
       needs.release.result == 'success' &&
       needs.release.outputs.release_enabled == 'true'
-    runs-on: ubuntu-26.04
+    runs-on: ${{ (vars.CW_DO_OVERFLOW == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-26.04' }}
     timeout-minutes: 2
     permissions:
       actions: write
@@ -6737,7 +6108,7 @@ jobs:
   notify:
     needs: [resolve-version, e2e-smoke-test, validate-scripts, workflow-log-analysis-test, orphan-workflows-test, orchestrate-decompose-test, validate-standalone-test, clarify-rejects-unsolvable-test, e2e-alt-model-test, validate, release, sync-to-main]
     if: always()
-    runs-on: ubuntu-26.04
+    runs-on: ${{ (vars.CW_DO_OVERFLOW == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-26.04' }}
     timeout-minutes: 5
     steps:
       # ── Consolidated soft-error report ─────────────────────────
@@ -6965,6 +6336,9 @@ jobs:
           SKIP_E2E: ${{ inputs.skip_e2e }}
           DRY_RUN: ${{ inputs.dry_run }}
           RELEASE_ENABLED: ${{ needs.release.outputs.release_enabled }}
+          # Release gate reuse (P3): skipped test jobs are expected then.
+          GATE_REUSED: ${{ needs.resolve-version.outputs.gate_reused }}
+          GATE_REUSED_RUN: ${{ needs.resolve-version.outputs.reused_run }}
           TG_BOT_SECRET: ${{ secrets.TG_BOT_SECRET }}
           TG_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID }}
           ALERT_RELAY_URL: ${{ vars.ALERT_RELAY_URL }}
@@ -7035,8 +6409,20 @@ jobs:
           elif [ "$E2E" = "skipped" ] && [ "${SKIP_E2E:-}" = "true" ] && [ "${DRY_RUN:-}" != "true" ]; then
             e2e_ok=true
             E2E_ICON="⊘"
+          elif [ "$E2E" = "skipped" ] && [ "${GATE_REUSED:-}" = "true" ]; then
+            e2e_ok=true
+            E2E_ICON="⊘"
           fi
-          if [ "$e2e_ok" = "true" ] && [ "$SCRIPTS" = "success" ] && [ "$VALIDATE" = "success" ] && [ "$release_ok" = "true" ] && [ "$all_supplemental_ok" = "true" ]; then
+          # Release gate reuse (P3): validate-scripts is skipped on purpose.
+          scripts_ok=false
+          SCRIPTS_ICON="✓"
+          if [ "$SCRIPTS" = "success" ]; then
+            scripts_ok=true
+          elif [ "$SCRIPTS" = "skipped" ] && [ "${GATE_REUSED:-}" = "true" ]; then
+            scripts_ok=true
+            SCRIPTS_ICON="⊘"
+          fi
+          if [ "$e2e_ok" = "true" ] && [ "$scripts_ok" = "true" ] && [ "$VALIDATE" = "success" ] && [ "$release_ok" = "true" ] && [ "$all_supplemental_ok" = "true" ]; then
             if [ "$GATE_ONLY" = "true" ]; then
               MSG="Release gate ${{ needs.resolve-version.outputs.version }} SUCCEEDED"
               RELEASE_ICON="⊘"
@@ -7049,7 +6435,10 @@ jobs:
             fi
             # Supplemental jobs are skipped on skip_e2e runs; show ⊘, not ✓.
             _result_icon() { case "$1" in success) echo "✓" ;; skipped) echo "⊘" ;; "") echo "-" ;; *) echo "✗" ;; esac; }
-            MSG+=$'\n'"e2e ${E2E_ICON} scripts ✓ orphans $(_result_icon "$ORPHANS") orchestrate $(_result_icon "$ORCHESTRATE_DECOMPOSE") validate-fx $(_result_icon "$VALIDATE_STANDALONE") negative $(_result_icon "$CLARIFY_REJECTS") alt-model $(_result_icon "$ALT_MODEL") release ${RELEASE_ICON} log-analysis ${LOG_ANALYSIS_ICON}"
+            MSG+=$'\n'"e2e ${E2E_ICON} scripts ${SCRIPTS_ICON} orphans $(_result_icon "$ORPHANS") orchestrate $(_result_icon "$ORCHESTRATE_DECOMPOSE") validate-fx $(_result_icon "$VALIDATE_STANDALONE") negative $(_result_icon "$CLARIFY_REJECTS") alt-model $(_result_icon "$ALT_MODEL") release ${RELEASE_ICON} log-analysis ${LOG_ANALYSIS_ICON}"
+            if [ "${GATE_REUSED:-}" = "true" ]; then
+              MSG+=" gate-reused run ${GATE_REUSED_RUN:-unknown}"
+            fi
           else
             MSG="Release ${{ needs.resolve-version.outputs.version }} FAILED"
             # A newer release run cancels this run's e2e-smoke-test through the

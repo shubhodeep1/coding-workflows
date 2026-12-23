@@ -120,7 +120,7 @@ env:
 
 jobs:
   sweep:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (vars.CW_DO_OVERFLOW == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-24.04' }}
     permissions:
       contents: read
       pull-requests: read
@@ -144,6 +144,7 @@ jobs:
           persist-credentials: false
 
       - name: Record GH_PAT budget at sweep start
+        id: sweep_budget_start
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
           AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
@@ -158,6 +159,7 @@ jobs:
           fi
 
       - name: Install gh call counter
+        id: sweep_call_counter
         # Issue #9887: count this job's own gh calls for the GH_PAT_BUDGET end
         # line. Sources only this job's trusted support copy; no token here.
         continue-on-error: true
@@ -248,6 +250,7 @@ jobs:
           restore-keys: pr-head-desync-idle-v1-
 
       - name: Enumerate open PRs and dispatch internal-review.yml
+        id: sweep_enumerate
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
           AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
@@ -332,6 +335,9 @@ jobs:
           PRIORITY_LANE_ENABLED: ${{ vars.PRIORITY_LANE_ENABLED || 'true' }}
           PRIORITY_LANE_WAIT_MINUTES: ${{ vars.PRIORITY_LANE_WAIT_MINUTES || '15' }}
           PRIORITY_LANE_MAX_DEFER_MINUTES: ${{ vars.PRIORITY_LANE_MAX_DEFER_MINUTES || '120' }}
+          # Issue #11418: the default branch's live merge-lease holders count as
+          # priority PRs for the hold (one lease read per tick). 'false' turns it off.
+          PRIORITY_LANE_LEASE_HOLDERS_ENABLED: ${{ vars.PRIORITY_LANE_LEASE_HOLDERS_ENABLED || 'true' }}
           # Verdict-wait dispatch skip (issue #9991, scripts/review_sweep_head_gate.sh):
           # a head that already has a verdict and only waits to merge is not
           # re-reviewed; after VERDICT_WAIT_ALERT_HOURS (0 off) one alert per
@@ -775,11 +781,14 @@ jobs:
           # one queued-runs read, only while a priority PR is open. Fail-open:
           # a missing helper or a failed read holds nothing back.
           # priority_lane_since: when the hold started (the starvation-cap origin).
+          # priority_lane_holders (issue #11418): the live merge-lease holders
+          # of the default branch, exempt from the hold like priority PRs.
           priority_lane_hold=false
           priority_lane_prs=-
           priority_lane_since=-
+          priority_lane_holders=-
           if [ "${active_snapshot_incomplete}" != "true" ] && type review_sweep_priority_lane_hold >/dev/null 2>&1; then
-            read -r priority_lane_hold priority_lane_prs priority_lane_since < <(GH_TOKEN="${READ_TOKEN}" review_sweep_priority_lane_hold "${REPOSITORY}" "${sweep_default_branch}" "${prs_json}" "${RUNNER_TEMP}/priority-lane-hold.txt" || echo "false - -") || true
+            read -r priority_lane_hold priority_lane_prs priority_lane_since priority_lane_holders < <(GH_TOKEN="${READ_TOKEN}" review_sweep_priority_lane_hold "${REPOSITORY}" "${sweep_default_branch}" "${prs_json}" "${RUNNER_TEMP}/priority-lane-hold.txt" || echo "false - -") || true
           fi
 
           # Idle head desync pass (issue #10734, scripts/review_sweep_round_cap.sh):
@@ -1193,8 +1202,15 @@ jobs:
 
             # Priority lane (issue #10048): a priority PR logs `first`; any
             # other PR is held back while the hold is active, until the cap.
+            # A live merge-lease holder (issue #11418) passes `holder`: exempt.
+            priority_lane_token="$(printf '%s' "${row}" | jq -r '.priority_lane == true')"
+            if [ "${priority_lane_token}" != "true" ]; then
+              case ",${priority_lane_holders:--}," in
+                *",${pr_number},"*) priority_lane_token=holder ;;
+              esac
+            fi
             if type _pr_priority_lane_decide >/dev/null 2>&1 \
-              && ! _pr_priority_lane_decide sweep "${pr_number}" "$(printf '%s' "${row}" | jq -r '.priority_lane == true')" "${priority_lane_hold:-false}" "$(printf '%s' "${row}" | jq -r '.updated_at // ""')" "" "${priority_lane_since:-}"; then
+              && ! _pr_priority_lane_decide sweep "${pr_number}" "${priority_lane_token}" "${priority_lane_hold:-false}" "$(printf '%s' "${row}" | jq -r '.updated_at // ""')" "" "${priority_lane_since:-}"; then
               skipped_priority_lane=$((skipped_priority_lane + 1))
               continue
             fi
@@ -1254,6 +1270,7 @@ jobs:
       # job's id-token: write lets the reporter attach an OIDC report identity
       # bound to this run (#10476); run_refs keep the failed run. Fail-open.
       - name: Backfill non-retryable autofix failure reports
+        id: sweep_nonretryable_backfill
         continue-on-error: true
         # !cancelled(): this pass is independent of the enumerate step, so a
         # failed dispatch tick does not also skip the backfill.
@@ -1273,6 +1290,7 @@ jobs:
         run: bash .ci-rerun-support/scripts/workflow_failure_heal_non_retryable_backfill.sh
 
       - name: Re-run cancelled CI failed jobs once
+        id: sweep_ci_cancelled_rerun
         env:
           GH_TOKEN: ${{ github.token }}
           # Issue #9887: GH_TOKEN carries the job token here, not GH_PAT.
@@ -1301,6 +1319,7 @@ jobs:
       # REVIEW_FINAL_CI_WORKFLOW must match internal-review.yml's
       # final_ci_workflow; empty turns this step off (no API call).
       - name: Ensure the final CI run on reviewed PR heads
+        id: sweep_final_ci
         if: ${{ !cancelled() }}
         continue-on-error: true
         env:
@@ -1348,6 +1367,8 @@ jobs:
           PRIORITY_LANE_ENABLED: ${{ vars.PRIORITY_LANE_ENABLED || 'true' }}
           PRIORITY_LANE_WAIT_MINUTES: ${{ vars.PRIORITY_LANE_WAIT_MINUTES || '15' }}
           PRIORITY_LANE_MAX_DEFER_MINUTES: ${{ vars.PRIORITY_LANE_MAX_DEFER_MINUTES || '120' }}
+          # Issue #11418: the hold file's `holders=` PRs are exempt. 'false' turns it off.
+          PRIORITY_LANE_LEASE_HOLDERS_ENABLED: ${{ vars.PRIORITY_LANE_LEASE_HOLDERS_ENABLED || 'true' }}
           FINAL_CI_SWEEP_PRIORITY_LANE_FILE: ${{ runner.temp }}/priority-lane-hold.txt
           # Loop vital signs line (scripts/pipeline_loop_vitals.py); the cap is shown next to the count in flight.
           PIPELINE_LOOP_VITALS_ENABLED: ${{ vars.PIPELINE_LOOP_VITALS_ENABLED || 'true' }}
@@ -1356,6 +1377,7 @@ jobs:
         run: bash .ci-rerun-support/scripts/review_final_ci_sweep.sh
 
       - name: Re-dispatch stale security holds
+        id: sweep_security_holds
         if: github.event_name == 'schedule' && vars.SINGLE_ISSUE_SECURITY_PASS_ENABLED == 'true' && steps.provider_outage.outputs.paused != 'true'
         env:
           GH_TOKEN: ${{ secrets.GH_PAT || github.token }}
@@ -1369,6 +1391,7 @@ jobs:
         run: PYTHONDONTWRITEBYTECODE=1 python3 .ci-rerun-support/scripts/review_security_hold_sweep.py
 
       - name: Record GH_PAT budget at sweep end
+        id: sweep_budget_end
         if: always()
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}

@@ -130,7 +130,9 @@ ENGINE_REPORTER_RUN_CLOCK_SKEW_SECONDS = 300
 # the harness part of a mixed one) is reported as a `validation_failure`
 # payload built from fixed vocabulary plus one neutralised, capped error
 # signature, so no other consumer-written text reaches the public heal issue.
-VALIDATION_STAGES: tuple[str, ...] = ("generate", "preflight", "sandbox", "canary", "run", "diagnose", "engine")
+# `deadline` (issue #11536): a run stopped at the validate step deadline, so
+# hangs are counted apart from run/diagnose code failures.
+VALIDATION_STAGES: tuple[str, ...] = ("generate", "preflight", "sandbox", "canary", "run", "diagnose", "engine", "deadline")
 VALIDATION_REASONS: tuple[str, ...] = (
 	"sandbox_unavailable",
 	"preflight_failed",
@@ -141,6 +143,7 @@ VALIDATION_REASONS: tuple[str, ...] = (
 	"owner_paths",
 	"mixed_harness_part",
 	"escalated_repeat",
+	"harness_deadline",
 )
 # Classifier output only (owner `none`): the harness fingerprint was already
 # bounced back to the consumer. Never valid in a payload.
@@ -157,6 +160,7 @@ VALIDATION_REASON_STAGES: dict[str, str] = {
 	"owner_paths": "diagnose",
 	"mixed_harness_part": "diagnose",
 	"escalated_repeat": "run",
+	"harness_deadline": "deadline",
 }
 # Layer 0: reasons the validate run decides without the diagnosis.
 VALIDATION_FIXED_REASONS: tuple[str, ...] = (
@@ -166,6 +170,7 @@ VALIDATION_FIXED_REASONS: tuple[str, ...] = (
 	"generate_failed",
 	"engine_unavailable",
 	"escalated_repeat",
+	"harness_deadline",
 )
 VALIDATION_OWNERS: tuple[str, ...] = ("harness", "project", "mixed", "none")
 VALIDATION_FAILURE_REASON = "validation_harness"
@@ -470,6 +475,17 @@ DEFAULT_FAILURE_CAP_MAX_REARMS = 3
 HOST_ONLY_CONFLICT_FAILURE_REASON = "conflict_resolver_sandbox_path_host_only"
 HOST_ONLY_CONFLICT_SKIP_REASON = "host_only_conflict_manual_merge"
 IDENTICAL_FAILURE_CAP_REASON = "identical_failure_cap"
+# Resolver BLOCKED answer (issue #11003): the conflict resolver judged that no
+# conflict-only resolution is correct, left the markers on purpose and wrote
+# BLOCKED: in its summary. The review run stops after one attempt, labels the
+# PR ai:review-autofix-failed and hands it to the unblock judge (re-issue on
+# the base, or close as superseded). It is not a workflow defect, so
+# skip_reason() drops the per-run report and the cap report repeating it.
+# Deliberately in neither NON_RETRYABLE_FAILURE_REASONS (that would start the
+# intake's non-retryable diagnosis route) nor PAUSE_FAILURE_REASONS (that would
+# hide it from the identical-failure cap, the bounded backstop).
+SEMANTIC_CONFLICT_FAILURE_REASON = "semantic_conflict"
+SEMANTIC_CONFLICT_SKIP_REASON = "semantic_conflict"
 
 ISSUE_EXCERPT_LIMIT = 4000
 COMMENTS_EXCERPT_LIMIT = 6000
@@ -603,6 +619,11 @@ FAILED_JOB_CONCLUSIONS = ("failure", "timed_out", "cancelled")
 # path is still gated on the do-runner label (_runner_lost_job_on_do_runner),
 # so this only keeps the wording consistent.
 RUNNER_LOST_LABEL = "do-runner"
+# A runner scaler size label (RUNNER_SCALER_SIZE_LABELS, for example
+# `do-runner-4gb` or `do-runner-16gb`): the scaler re-runs a lost job on it too,
+# so it is a candidate as well. The per-run final-CI labels `do-runner-ci-<run>`
+# stay excluded.
+RUNNER_LOST_SIZE_LABEL_RE = re.compile(r"^do-runner-(?!ci-)[a-z0-9][a-z0-9-]{0,40}$")
 RUNNER_LOST_ANNOTATION_RE = re.compile(
 	r"The self-hosted runner: .* lost communication with the server|The runner has received a shutdown signal"
 	r"|The hosted runner(?:: .*)? lost communication with the server"
@@ -3865,6 +3886,9 @@ def skip_reason(
 		defer_host_only_autofix and payload.get("source_kind") == "autofix_failure"
 	):
 		return HOST_ONLY_CONFLICT_SKIP_REASON
+	# Resolver BLOCKED answer (issue #11003): handed to the unblock judge.
+	if is_semantic_conflict_report(payload):
+		return SEMANTIC_CONFLICT_SKIP_REASON
 	repo = payload.get("source_repo")
 	# Release-health blockers come only from this repository's own producers.
 	if payload.get("source_kind") == "release_blocker" and repo != self_repo:
@@ -3896,6 +3920,20 @@ def is_host_only_conflict_report(payload: dict[str, Any], *, host_only_conflict:
 		if reason == IDENTICAL_FAILURE_CAP_REASON and payload.get("repeated_failure_reason") == HOST_ONLY_CONFLICT_FAILURE_REASON:
 			return True
 	return bool(host_only_conflict) and payload.get("label") == "ai:needs-human"
+
+
+def is_semantic_conflict_report(payload: dict[str, Any]) -> bool:
+	"""True when the report is the resolver's BLOCKED (semantic conflict) stop.
+
+	Covers the per-run autofix report and the identical-failure cap report
+	that repeats that reason (issue #11003).
+	"""
+	if payload.get("source_kind") != "autofix_failure":
+		return False
+	reason = payload.get("failure_reason")
+	if reason == SEMANTIC_CONFLICT_FAILURE_REASON:
+		return True
+	return reason == IDENTICAL_FAILURE_CAP_REASON and payload.get("repeated_failure_reason") == SEMANTIC_CONFLICT_FAILURE_REASON
 
 
 # ---------------------------------------------------------------------------
@@ -10491,6 +10529,167 @@ def render_branch_progress(summary: dict[str, Any]) -> str:
 	return "\n".join(lines) + "\n"
 
 
+# --- Superseded by a merged fix (issue #11559) -------------------------------
+# A default-branch run can sit queued for hours and then fail on a SHA a merged
+# heal fix already superseded. Before filing, the intake asks these two pure
+# helpers (no I/O, no API call) whether a closed heal issue of the same
+# failure (fingerprint or lineage root) has a fix PR that merged into the
+# default branch after the failing SHA's commit time. Every input is untrusted
+# GitHub API data and is re-validated; any doubt returns "not superseded", so
+# the intake files the heal as before (fail open).
+
+
+# Closed heal issues the intake checks for a merged fix in its one batched
+# GraphQL read (one alias per issue).
+SUPERSEDED_FIX_MAX_CANDIDATES = 5
+
+
+def _superseded_fix_failed_commit_time(compare: Any) -> datetime | None:
+	"""The committer date of the compare's base commit (the failing SHA), or None."""
+	if not isinstance(compare, dict):
+		return None
+	base = compare.get("base_commit")
+	commit = base.get("commit") if isinstance(base, dict) else None
+	committer = commit.get("committer") if isinstance(commit, dict) else None
+	return _parse_iso(committer.get("date")) if isinstance(committer, dict) else None
+
+
+def superseded_fix_candidate(
+	issues: Any,
+	*,
+	fp: str,
+	root: str,
+	repo: str,
+	default_branch: str,
+	run: Any,
+	progress: Any,
+	compare: Any,
+	trusted_author: str = "",
+) -> dict[str, Any]:
+	"""Pick the closed heal issue whose merged fix may supersede this failing SHA.
+
+	``run`` is the provenance-verified run object (GitHub's data, not the
+	payload), ``progress`` the ``summarize_branch_progress`` summary of
+	``compare/<failed_sha>...<branch>`` and ``compare`` its raw body. Returns
+	``{ok, reason, issue, issues, failed_sha, tip_sha, failed_committed_at}``;
+	``ok`` is true only with reason ``candidate``. ``issues`` lists every
+	matching closed heal (newest first, at most
+	``SUPERSEDED_FIX_MAX_CANDIDATES``) so a newer heal closed without its own
+	fix PR does not hide an older heal whose fix merged; ``issue`` is the
+	newest of them.
+	"""
+	result: dict[str, Any] = {"ok": False, "reason": "", "issue": None, "issues": [], "failed_sha": "", "tip_sha": "", "failed_committed_at": ""}
+
+	def _no(reason: str) -> dict[str, Any]:
+		result["reason"] = reason
+		return result
+
+	if not is_valid_branch(default_branch):
+		return _no("default_branch_unknown")
+	if not isinstance(run, dict) or not isinstance(progress, dict):
+		return _no("invalid_input")
+	if run.get("head_branch") != default_branch:
+		return _no("not_default_branch")
+	head_sha = str(run.get("head_sha") or "").lower()
+	if not is_valid_sha(head_sha) or head_sha != progress.get("failed_sha"):
+		return _no("sha_mismatch")
+	if progress.get("available") is not True:
+		return _no("progress_unavailable")
+	if progress.get("branch") != default_branch:
+		return _no("not_default_branch")
+	result["failed_sha"] = head_sha
+	status = progress.get("status")
+	ahead_by = progress.get("ahead_by")
+	if status == "identical" or (status == "ahead" and ahead_by == 0):
+		return _no("head_is_tip")
+	if status != "ahead" or not isinstance(ahead_by, int) or isinstance(ahead_by, bool) or ahead_by <= 0:
+		return _no("not_behind_tip")
+	tip_sha = str(progress.get("tip_sha") or "")
+	if not is_valid_sha(tip_sha) or tip_sha == head_sha:
+		return _no("head_is_tip")
+	result["tip_sha"] = tip_sha
+	failed_at = _superseded_fix_failed_commit_time(compare)
+	if failed_at is None:
+		return _no("commit_time_unknown")
+	result["failed_committed_at"] = _iso(failed_at)
+	if not is_valid_repo_slug(repo) or not (isinstance(fp, str) and _FP_HEX_RE.fullmatch(fp)):
+		return _no("invalid_input")
+	use_root = root if isinstance(root, str) and _FP_HEX_RE.fullmatch(root) else ""
+	matches: list[tuple[datetime, int]] = []
+	for issue in issues if isinstance(issues, list) else []:
+		if not isinstance(issue, dict) or issue.get("pull_request"):
+			continue
+		if issue.get("repository") != repo:
+			continue
+		number = _positive_int(issue.get("number"))
+		if number is None or issue.get("state") != "closed" or issue.get("state_reason") != "completed":
+			continue
+		if trusted_author and issue.get("author") != trusted_author:
+			continue
+		markers = parse_heal_markers(issue.get("body") if isinstance(issue.get("body"), str) else "")
+		if markers.get("fp") != fp and not (use_root and markers.get("root") == use_root):
+			continue
+		closed_at = _parse_iso(issue.get("closed_at"))
+		if closed_at is None or closed_at < failed_at:
+			continue
+		matches.append((closed_at, number))
+	if not matches:
+		return _no("no_closed_heal")
+	numbers = list(dict.fromkeys(number for _, number in sorted(matches, reverse=True)))[:SUPERSEDED_FIX_MAX_CANDIDATES]
+	result.update({"ok": True, "reason": "candidate", "issue": numbers[0], "issues": numbers})
+	return result
+
+
+def superseded_fix_verdict(candidate: Any, pulls: Any, *, repo: str, default_branch: str, progress: Any) -> dict[str, Any]:
+	"""Decide whether the candidate heal's merged fix PR supersedes the failing SHA.
+
+	``pulls`` is the projected list of merged ``ai/issue-<N>`` PRs of the
+	candidate issues (``number, merged_at, merge_commit_sha, head_ref,
+	head_repo, base_ref``). A PR counts only for an issue in the candidate's
+	``issues`` (or its ``issue``). Returns ``{superseded, reason, fix_pr,
+	fix_issue, merged_at}``; ``superseded`` is true only with reason
+	``superseded_by_merged_fix``.
+	"""
+	result: dict[str, Any] = {"superseded": False, "reason": "invalid_input", "fix_pr": None, "fix_issue": None, "merged_at": ""}
+	if not isinstance(candidate, dict) or candidate.get("ok") is not True or not isinstance(pulls, list) or not isinstance(progress, dict):
+		return result
+	issue = _positive_int(candidate.get("issue"))
+	failed_at = _parse_iso(candidate.get("failed_committed_at"))
+	if issue is None or failed_at is None or not is_valid_repo_slug(repo) or not is_valid_branch(default_branch):
+		return result
+	raw_issues = candidate.get("issues")
+	wanted = {n for n in (_positive_int(v) for v in (raw_issues if isinstance(raw_issues, list) else [])) if n is not None} or {issue}
+	best: tuple[datetime, int, str, int] | None = None
+	for pull in pulls:
+		if not isinstance(pull, dict):
+			continue
+		number = _positive_int(pull.get("number"))
+		merged_at = _parse_iso(pull.get("merged_at"))
+		if number is None or merged_at is None:
+			continue
+		pull_issue = heal_fix_branch_issue(pull.get("head_ref"))
+		if pull_issue not in wanted or pull.get("head_repo") != repo or pull.get("base_ref") != default_branch:
+			continue
+		merge_sha = str(pull.get("merge_commit_sha") or "").lower()
+		if best is None or (merged_at, number) > best[:2]:
+			best = (merged_at, number, merge_sha if is_valid_sha(merge_sha) else "", pull_issue)
+	if best is None:
+		result["reason"] = "fix_not_merged"
+		return result
+	merged_at, number, merge_sha, fix_issue = best
+	result.update({"fix_pr": number, "fix_issue": fix_issue, "merged_at": _iso(merged_at)})
+	if merged_at <= failed_at:
+		result["reason"] = "merged_before_sha"
+		return result
+	if progress.get("commits_truncated") is not True:
+		on_tip = {str(c.get("sha") or "") for c in progress.get("commits") or [] if isinstance(c, dict)}
+		if not merge_sha or merge_sha not in on_tip:
+			result["reason"] = "fix_not_on_tip"
+			return result
+	result.update({"superseded": True, "reason": "superseded_by_merged_fix"})
+	return result
+
+
 def _markdown_section(markdown: str, heading: str, limit: int) -> str:
 	"""Return the body of ``## <heading>`` (up to the next ``## ``), bounded."""
 	match = re.search(r"^##\s*" + re.escape(heading) + r"\s*$", markdown, re.IGNORECASE | re.MULTILINE)
@@ -11320,7 +11519,11 @@ def _runner_lost_failed_jobs(jobs_doc: Any) -> list[dict[str, Any]]:
 
 def _runner_lost_job_on_do_runner(job: dict[str, Any]) -> bool:
 	labels = job.get("labels")
-	if not (isinstance(labels, list) and RUNNER_LOST_LABEL in labels and isinstance(job.get("id"), int)):
+	on_droplet = isinstance(labels, list) and (
+		RUNNER_LOST_LABEL in labels
+		or (len(labels) == 1 and isinstance(labels[0], str) and bool(RUNNER_LOST_SIZE_LABEL_RE.match(labels[0])))
+	)
+	if not (on_droplet and isinstance(job.get("id"), int)):
 		return False
 	# The intake reads check-runs/<job id>/annotations: that is only valid while
 	# the job's check-run id is its job id. A check_run_url that names another
@@ -13547,6 +13750,34 @@ def _cmd_render_branch_progress(args: argparse.Namespace) -> int:
 	return 0
 
 
+def _cmd_superseded_fix_candidate(args: argparse.Namespace) -> int:
+	try:
+		issues = _load_json_file(args.issues_json)
+		run = _load_json_file(args.run_json)
+		progress = _load_json_file(args.progress_json)
+		compare = _load_json_file(args.compare_json)
+	except (OSError, ValueError):
+		_write_json({"ok": False, "reason": "invalid_input", "issue": None, "issues": [], "failed_sha": "", "tip_sha": "", "failed_committed_at": ""})
+		return 0
+	_write_json(superseded_fix_candidate(
+		issues, fp=args.fingerprint, root=args.root, repo=args.repo, default_branch=args.default_branch,
+		run=run, progress=progress, compare=compare, trusted_author=args.trusted_author,
+	))
+	return 0
+
+
+def _cmd_superseded_fix_verdict(args: argparse.Namespace) -> int:
+	try:
+		candidate = _load_json_file(args.candidate_json)
+		pulls = _load_json_file(args.pulls_json)
+		progress = _load_json_file(args.progress_json)
+	except (OSError, ValueError):
+		_write_json({"superseded": False, "reason": "invalid_input", "fix_pr": None, "fix_issue": None, "merged_at": ""})
+		return 0
+	_write_json(superseded_fix_verdict(candidate, pulls, repo=args.repo, default_branch=args.default_branch, progress=progress))
+	return 0
+
+
 def _cmd_lineage_context(args: argparse.Namespace) -> int:
 	issues = _load_json_file(args.issues_json)
 	sys.stdout.write(render_heal_lineage_context(issues if isinstance(issues, list) else [], fp=args.fingerprint, root=args.root))
@@ -14563,6 +14794,26 @@ def build_parser() -> argparse.ArgumentParser:
 	p = sub.add_parser("render-branch-progress", help="Render the branch-progress prompt block")
 	p.add_argument("--summary-json", required=True)
 	p.set_defaults(func=_cmd_render_branch_progress)
+
+	p = sub.add_parser("superseded-fix-candidate", help="Closed heal issue whose merged fix may supersede a stale default-branch failure (#11559)")
+	p.add_argument("--issues-json", required=True)
+	p.add_argument("--fingerprint", required=True)
+	p.add_argument("--root", default="")
+	p.add_argument("--repo", required=True)
+	p.add_argument("--default-branch", default="")
+	p.add_argument("--run-json", required=True)
+	p.add_argument("--progress-json", required=True)
+	p.add_argument("--compare-json", required=True)
+	p.add_argument("--trusted-author", default="")
+	p.set_defaults(func=_cmd_superseded_fix_candidate)
+
+	p = sub.add_parser("superseded-fix-verdict", help="Whether the candidate's merged fix PR supersedes the failing SHA (#11559)")
+	p.add_argument("--candidate-json", required=True)
+	p.add_argument("--pulls-json", required=True)
+	p.add_argument("--repo", required=True)
+	p.add_argument("--default-branch", default="")
+	p.add_argument("--progress-json", required=True)
+	p.set_defaults(func=_cmd_superseded_fix_verdict)
 
 	p = sub.add_parser("lineage-context", help="Render earlier heal issues sharing the fingerprint / lineage root")
 	p.add_argument("--issues-json", required=True)

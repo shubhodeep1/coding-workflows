@@ -28,6 +28,8 @@ PR_CHECKS_WORKFLOW = WORKFLOWS_DIR / "pr-checks.yml"
 READINESS_LABEL_WORKFLOW = WORKFLOWS_DIR / "integration-pr-readiness.yml"
 FOLDED_JOB_ID = "pr-body-lint"
 LABEL_EVENT_TYPES = ["labeled", "unlabeled"]
+# coding-workflows' own overflow branch (CW_DO_OVERFLOW); tests/test_cw_do_overflow_contract.py pins it byte-for-byte on every job.
+CW_OVERFLOW_BRANCH = "(vars.CW_DO_OVERFLOW == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && format('do-runner-ci-{0}', github.run_id))"
 
 # Step ids of each group. A step may depend on the checkout and on steps of
 # its own group, never on a step of the other group.
@@ -90,7 +92,8 @@ def test_exactly_one_job_with_the_verdict_name() -> None:
 	job = workflow["jobs"][FOLDED_JOB_ID]
 	assert "name" not in job, "a job-level name: would change the check-run name"
 	# Pinned with every other hosted job (Refs #9421, tests/test_runner_image_pin_contract.py).
-	assert job["runs-on"] == "ubuntu-26.04"
+	# The overflow branch falls back to the pin.
+	assert job["runs-on"] == "${{ " + CW_OVERFLOW_BRANCH + " || 'ubuntu-26.04' }}"
 	assert job["timeout-minutes"] == 10
 
 

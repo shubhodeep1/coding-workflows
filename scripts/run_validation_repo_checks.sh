@@ -99,12 +99,18 @@ fi
 for check_cmd in "${CHECK_COMMANDS[@]}"; do
 	echo "# repo-check start: ${check_cmd}"
 	output_file="$(mktemp)" || { echo "# repo-check error: mktemp failed" >&2; exit 1; }
+	# Exact duration per check (issue #11628): validate_process.sh records it
+	# from the `# repo-check duration:` line that follows the ok/failed line.
+	check_started="$(date +%s)"
 	set +e
 	(cd "${ROOT_DIR}" && run_override_command "${check_cmd}") >"${output_file}" 2>&1
 	check_rc=$?
 	set -e
+	check_secs=$(( $(date +%s) - check_started ))
+	[ "${check_secs}" -ge 0 ] || check_secs=0
 	if [ "${check_rc}" -ne 0 ]; then
 		echo "# repo-check failed: ${check_cmd} rc=${check_rc} timeout_secs=${CHECK_TIMEOUT_SECS}" >&2
+		echo "# repo-check duration: ${check_secs}s rc=${check_rc}" >&2
 		cat "${output_file}" >&2
 		rm -f "${output_file}"
 		exit 1
@@ -112,4 +118,5 @@ for check_cmd in "${CHECK_COMMANDS[@]}"; do
 	cat "${output_file}"
 	rm -f "${output_file}"
 	echo "# repo-check ok: ${check_cmd}"
+	echo "# repo-check duration: ${check_secs}s rc=${check_rc}"
 done

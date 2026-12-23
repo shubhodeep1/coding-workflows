@@ -730,6 +730,9 @@ jobs:
           # GitHub's merge of an already-approved head with the base skips the
           # reviewers and goes to deterministic-skip-merge (CI wait, then merge).
           MERGE_BASE_SYNC_FAST_PATH_ENABLED: ${{ vars.MERGE_BASE_SYNC_FAST_PATH_ENABLED || 'true' }}
+          # Forward-merge fast path (#11599): a clean automatic forward merge
+          # from stable skips the reviewers (merge commit after the CI wait).
+          REVIEW_FORWARD_MERGE_FAST_PATH_ENABLED: ${{ vars.REVIEW_FORWARD_MERGE_FAST_PATH_ENABLED || 'true' }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           PR_IS_DRAFT: ${{ inputs.pr_is_draft }}
           PR_SKIP_AI: ${{ inputs.pr_skip_ai }}
@@ -1214,6 +1217,7 @@ jobs:
           sparse-checkout: |
             scripts/pr_checks_lib.sh
             scripts/ci_docs_only_paths.sh
+            scripts/final_ci_overflow.sh
             scripts/ci_sync_quick.sh
             scripts/gh_helpers.sh
             scripts/review_freshness_ci_failed.sh
@@ -1471,6 +1475,22 @@ jobs:
             if [ "${PR_MERGE_OPEN_GUARD_REASON:-}" = "pr_closed" ]; then
               _pr_merge_open_guard_release_lease "${PR_NUMBER}" "${PR_BASE_REF:-${PR_MERGE_OPEN_GUARD_BASE_REF:-}}" || true
             fi
+            # Issue #11511: an unreadable PR state is a transient read failure
+            # (e.g. GH_PAT budget at 0), and a det-skip PR may never get another
+            # review run. Mark the head so the merge-train poll tick retries the
+            # merge (_mt_final_ci_merge_resume). Closed, merged, draft and moved
+            # heads are final answers and are never marked. The stub library
+            # path has no mark function and stays fail-closed with no mark.
+            if [ "${PR_MERGE_OPEN_GUARD_REASON:-}" = "pr_state_unavailable" ] \
+              && type _pr_final_ci_merge_pending_mark >/dev/null 2>&1; then
+              PR_FINAL_CI_MERGE_PENDING_OUTCOME=""
+              _pr_final_ci_merge_pending_mark "${PR_NUMBER}" "${PR_HEAD_SHA}" open_guard_unavailable || true
+              if [ "${PR_FINAL_CI_MERGE_PENDING_OUTCOME:-}" = "marked" ]; then
+                auto_merge_summary="DEFERRED (PR state unreadable; head marked for the merge-train poll tick retry)"
+              else
+                echo "::warning::PR #${PR_NUMBER}: the PR state was unreadable and the retry marker was not written (${PR_FINAL_CI_MERGE_PENDING_OUTCOME:-unknown}); only a new review run retries the merge."
+              fi
+            fi
             return 1
           }
           freshness_helper_verified=false
@@ -1726,7 +1746,11 @@ jobs:
           # A freshness-update head skipped the reviewers (#7084). When its CI
           # failed, nothing else re-runs review/autofix on it (PR #7153), so
           # mark the head and send the PR back to a normal review (Q103).
-          if [ "${DET_SKIP_REASON:-}" = "freshness_sync" ] && [ "${PR_CHECKS_WAIT_OUTCOME:-}" = "failed" ]; then
+          # #11599: a clean forward merge from stable (forward_merge_clean)
+          # skipped the reviewers the same way; the head-bound marker makes the
+          # re-dispatched gate reject it (final_ci_failed_on_head), so it gets
+          # the full review instead of skipping again.
+          if { [ "${DET_SKIP_REASON:-}" = "freshness_sync" ] || [ "${DET_SKIP_REASON:-}" = "forward_merge_clean" ]; } && [ "${PR_CHECKS_WAIT_OUTCOME:-}" = "failed" ]; then
             if [ "${freshness_helper_verified}" = "true" ] && [ -f .codex-freshness-src/scripts/review_freshness_ci_failed.sh ]; then
               bash .codex-freshness-src/scripts/review_freshness_ci_failed.sh || true
             else
@@ -1974,7 +1998,10 @@ jobs:
     # "codex-agent" so cross-references in internal-review.yml / status
     # checks / required-checks rules don't break.
     name: ${{ needs.gate.outputs.claude_branch_review == 'true' && 'codex-agent (claude-branch-review)' || 'codex-agent' }}
-    runs-on: ${{ vars.PIPELINE_RUNS_ON == 'do-runner' && 'do-runner' || 'ubuntu-latest' }}
+    # Droplet size: PIPELINE_RUNS_ON_REVIEW_AGENT=do-runner-16gb puts the
+    # review agent on the scaler's 16 GB droplets (it fills 8 GB); unset keeps
+    # `do-runner`.
+    runs-on: ${{ vars.PIPELINE_RUNS_ON == 'do-runner' && (vars.PIPELINE_RUNS_ON_REVIEW_AGENT == 'do-runner-16gb' && 'do-runner-16gb' || 'do-runner') || 'ubuntu-latest' }}
     # Sized to accommodate the resolver step's 170-min cap plus the
     # pre-resolver work (~24 min observed on run 25629086684: disk
     # cleanup, checkout, OpenCode install, runtime workspace setup,
@@ -3466,6 +3493,63 @@ jobs:
 
           exit "${reviewers_rc}"
 
+      # Issue #11688: the review sandbox prepare stderr (review_untrusted_sandbox.sh
+      # ::error:: lines) only reaches the summariser / per-reviewer side logs, so a
+      # sandbox_prepare_failed / sandbox_unavailable failure never showed its cause
+      # in the job log. Print a filtered, command-neutralised tail of those logs.
+      # Diagnostics only: isolation and the reviewers step result are unchanged.
+      - name: Show review sandbox prepare-failure evidence (failure only)
+        if: failure() && steps.reviewers.outcome == 'failure'
+        continue-on-error: true
+        run: |
+          set -uo pipefail
+          sbx_diag_token="$(od -An -N16 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n' || true)"
+          [[ "${sbx_diag_token}" =~ ^[0-9a-f]{32}$ ]] || sbx_diag_token=""
+          sbx_diag_files=()
+          if [ -n "${RUNTIME_DIR:-}" ] && [ -d "${RUNTIME_DIR}" ]; then sbx_diag_files+=("${RUNTIME_DIR}"/summariser_*.log); fi
+          if [ -n "${PREVIOUS_REVIEWS_DIR:-}" ] && [ -d "${PREVIOUS_REVIEWS_DIR}" ]; then sbx_diag_files+=("${PREVIOUS_REVIEWS_DIR}"/*.log); fi
+          sbx_diag_lines=""
+          sbx_diag_seen=0
+          # sbx_diag_cause: a shown line names a prepare cause (an ::error::Review /
+          # Invalid review line, a failed REVIEW_SANDBOX_BUILD, or a Docker daemon /
+          # disk error), not only the AI_ENGINE_FALLBACK / REVIEW_UTILITY_ISOLATION
+          # status lines. sbx_diag_sandbox: a scanned log records a sandbox prepare
+          # failure, so the silent-cause hint is only printed for those runs.
+          sbx_diag_cause=0
+          sbx_diag_sandbox=0
+          sbx_diag_docker_re='Cannot connect to the Docker daemon|permission denied while trying to connect to the Docker daemon|[Nn]o space left on device'
+          for sbx_diag_file in ${sbx_diag_files[@]+"${sbx_diag_files[@]}"}; do
+            { [ -f "${sbx_diag_file}" ] && [ -s "${sbx_diag_file}" ]; } || continue
+            sbx_diag_seen=$((sbx_diag_seen + 1))
+            [ "${sbx_diag_seen}" -le 40 ] || break
+            if grep -qaE 'sandbox_prepare_failed|sandbox_unavailable|review sandbox could not be prepared' "${sbx_diag_file}" 2>/dev/null; then sbx_diag_sandbox=1; fi
+            sbx_diag_name="$(basename "${sbx_diag_file}" | tr -cd 'A-Za-z0-9._-')"
+            sbx_diag_match="$({ grep -aE "::(error|warning)::|Review (isolation requires|isolation support missing|ephemeral workspace mismatch|workspace path rejected|Claude support missing|sandbox)|Invalid review|prepare-ephemeral|REVIEW_SANDBOX_BUILD|REVIEW_UTILITY_ISOLATION|AI_ENGINE_FALLBACK|${sbx_diag_docker_re}" "${sbx_diag_file}" 2>/dev/null || true; } | tail -n 20 | tr -d '\000-\010\013-\037\177' | cut -c1-500 | sed -e 's/##\[/##\\[/g' -e "s/^/${sbx_diag_name:-log}: /" || true)"
+            [ -n "${sbx_diag_match}" ] || continue
+            sbx_diag_lines+="${sbx_diag_match}"$'\n'
+            if grep -qaE "::error::(Review |Invalid review)|REVIEW_SANDBOX_BUILD .*outcome=fail|${sbx_diag_docker_re}" <<< "${sbx_diag_match}"; then sbx_diag_cause=1; fi
+          done
+          sbx_diag_hint="likely silent causes: a prepare timeout (the caller's timeout kills prepare-ephemeral before it logs a cause), a workspace snapshot failure, or Docker build/pull output without an error annotation (see the full per-reviewer logs artifact)."
+          # Sandbox attribution only when a scanned log records a sandbox prepare
+          # failure; otherwise the matched lines get a neutral group title.
+          sbx_diag_title="Reviewer side-log evidence (no review sandbox prepare failure recorded)"
+          [ "${sbx_diag_sandbox}" -eq 0 ] || sbx_diag_title="Review sandbox prepare-failure evidence"
+          if [ -n "${sbx_diag_lines}" ] && [ -n "${sbx_diag_token}" ]; then
+            echo "::group::${sbx_diag_title}"
+            echo "::stop-commands::${sbx_diag_token}"
+            printf '%s' "${sbx_diag_lines}"
+            echo "::${sbx_diag_token}::"
+            echo "::endgroup::"
+          elif [ -n "${sbx_diag_lines}" ]; then
+            echo "Reviewer side-log evidence lines were found but are not printed: no stop-commands token could be generated to neutralise them."
+          else
+            echo "No review sandbox prepare-failure cause was found in the reviewer or summariser logs."
+          fi
+          if [ "${sbx_diag_cause}" -eq 0 ] && [ "${sbx_diag_sandbox}" -eq 1 ]; then
+            echo "The logs record a review sandbox prepare failure but no line names its cause; ${sbx_diag_hint}"
+          fi
+          exit 0
+
       - name: Upload per-reviewer logs (always)
         if: always() && env.PREVIOUS_REVIEWS_DIR != '' && env.AUTOFIX_STALE_BASE_SKIP != 'true' && env.AUTOFIX_PRE_REVIEW_RESOLVE != 'true' && env.INTEGRATION_TEST_REPAIR_ACTIVE != 'true'
         continue-on-error: true
@@ -3913,6 +3997,11 @@ jobs:
           # Issue #10386: Claude twin parity guard (default on).
           REVIEW_TWIN_PARITY_BASE_SHA: ${{ needs.gate.outputs.base_sha }}
           REVIEW_CLAUDE_TWIN_PARITY_GUARD_ENABLED: ${{ vars.REVIEW_CLAUDE_TWIN_PARITY_GUARD_ENABLED || 'true' }}
+          # Issue #11344: mirror the template edit to its live twin (default on)
+          # only where the `.claude` live-copy pre-merge hold covers the repo.
+          REVIEW_CLAUDE_TWIN_MIRROR_ENABLED: ${{ vars.REVIEW_CLAUDE_TWIN_MIRROR_ENABLED || 'true' }}
+          CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED: ${{ vars.CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED || 'true' }}
+          MERGE_LEASE_ENABLED: ${{ vars.MERGE_LEASE_ENABLED || 'true' }}
         run: |
           set -euo pipefail
           bash "${SUPPORT_SCRIPTS_DIR}/review_commit_changes.sh"
@@ -4272,6 +4361,9 @@ jobs:
           # Keep the PR's copy of a changelog.d / agents.d fragment that the
           # base branch folded and deleted (modify/delete, #7130).
           CONFLICT_FOLDED_FRAGMENT_KEEP_ENABLED: ${{ vars.CONFLICT_FOLDED_FRAGMENT_KEEP_ENABLED || 'true' }}
+          # #11513: resolve append-only doc / test-file conflict hunks before the
+          # model (additive pre-pass); 'false' sends every conflict to the model.
+          CONFLICT_ADDITIVE_PREPASS_ENABLED: ${{ vars.CONFLICT_ADDITIVE_PREPASS_ENABLED || 'true' }}
           # Take the default branch's .ai/validate.yml on an orchestrator/project-*
           # integration-sync conflict (the sandbox excludes .ai/).
           CONFLICT_AI_ASSET_TAKE_BASE_ENABLED: ${{ vars.CONFLICT_AI_ASSET_TAKE_BASE_ENABLED || 'true' }}
@@ -4326,6 +4418,7 @@ jobs:
           RESOLVER_NON_RETRYABLE_ESCALATE_ENABLED: ${{ vars.RESOLVER_NON_RETRYABLE_ESCALATE_ENABLED || 'true' }}
           # Provenance check: resolved regions must come from ours or theirs (#9842).
           RESOLVER_PROVENANCE_CHECK_ENABLED: ${{ vars.RESOLVER_PROVENANCE_CHECK_ENABLED || 'true' }}
+          RESOLVER_BLOCKED_SHORT_CIRCUIT_ENABLED: ${{ vars.RESOLVER_BLOCKED_SHORT_CIRCUIT_ENABLED || 'true' }}
           # Reject resolutions that leave two top-level definitions of one name (#10422).
           RESOLVER_DUPLICATE_DEFINITION_CHECK_ENABLED: ${{ vars.RESOLVER_DUPLICATE_DEFINITION_CHECK_ENABLED || 'true' }}
           # Combined resolution inside a both-sides conflict, else park the PR (#10387).
@@ -5001,6 +5094,8 @@ jobs:
           AUTOFIX_STEP_SERVER_URL: ${{ github.server_url }}
           AUTOFIX_STEP_REPOSITORY: ${{ github.repository }}
           AUTOFIX_STEP_RUN_ID: ${{ github.run_id }}
+          # #10717: auto_merge_disabled records a merge-<pr> operator step.
+          GATE_OPERATOR_STEP_ENABLED: ${{ vars.GATE_OPERATOR_STEP_ENABLED || 'true' }}
         run: |
           REVIEW_AUTOFIX_STEP_SCRIPT="${SUPPORT_SCRIPTS_DIR:-}/review_autofix_step_post_review_blocked_comment.sh"
           [ -f "${REVIEW_AUTOFIX_STEP_SCRIPT}" ] || REVIEW_AUTOFIX_STEP_SCRIPT="${GITHUB_WORKSPACE}/.codex-workflow-src/scripts/review_autofix_step_post_review_blocked_comment.sh"

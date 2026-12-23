@@ -123,6 +123,9 @@ def env(tmp_path, monkeypatch):
 		dest = root / rel
 		dest.parent.mkdir(parents=True, exist_ok=True)
 		shutil.copyfile(REPO_ROOT / rel, dest)
+	# Start from an empty probation list: the committed one is rewritten by the
+	# daily review PRs. Tests that need entries pass probation= to _run.
+	(root / PROB).write_text('{"version": 1, "hosts": []}\n', encoding="utf-8")
 	(root / ".github" / "ai" / "consumer_repos.json").write_text('["other/consumer", "bad repo"]\n', encoding="utf-8")
 	work = tmp_path / "work"
 	output = tmp_path / "github_output"
@@ -219,6 +222,7 @@ def test_demand_thresholds_and_listed_hosts(env, capsys):
 	("x.pastebin.com", "denylist"),
 	("github.com", "denylist"),
 	("gist.github.com", "denylist"),
+	("afraid.org", "denylist_parent"),
 	("unranked.com", "tranco_rank"),
 	("www.young.com", "domain_age"),
 	("y.ck", "no_registrable"),
@@ -228,6 +232,35 @@ def test_each_gate_rejects(env, capsys, host, reason):
 	assert f"host={host} outcome=rejected reason={reason}" in capsys.readouterr().out
 	assert outputs["changed"] == "false"
 	assert not (env["work"] / "probation.json").exists()
+
+
+class _NoLookups:
+	def psl(self):
+		raise AssertionError("psl lookup")
+
+	def tranco(self):
+		raise AssertionError("tranco lookup")
+
+	def registered_at(self, domain):
+		raise AssertionError("rdap lookup")
+
+
+def test_gate_host_denylist_parent_skips_lookups():
+	# Refs #11279: a parent of a denylist entry is refused before any lookup.
+	deny = {"hosts": [], "suffixes": ["freedns.afraid.org"]}
+	assert review.gate_host("afraid.org", deny, _NoLookups(), TODAY, 365) == {"ok": False, "reason": "denylist_parent"}
+	exact = {"hosts": ["api.example.com"], "suffixes": []}
+	assert review.gate_host("example.com", exact, _NoLookups(), TODAY, 365) == {"ok": False, "reason": "denylist_parent"}
+	assert not config.web_egress_host_is_denylist_parent("notafraid.org", deny)
+	assert not config.web_egress_host_is_denylist_parent("freedns.afraid.org.evil", deny)
+	assert not config.web_egress_host_is_denylist_parent("freedns.afraid.org", deny)
+
+
+def test_revalidate_rejects_denylist_parent():
+	deny = {"hosts": ["api.example.com"], "suffixes": ["freedns.afraid.org"]}
+	assert review._revalidate(review._probation_text(["afraid.org"]), deny) is False
+	assert review._revalidate(review._probation_text([{"host": "example.com"}]), deny) is False
+	assert review._revalidate(review._probation_text(["example.org"]), deny) is True
 
 
 def test_lookup_failure_fails_closed(env, capsys):
@@ -591,7 +624,7 @@ def _workflow() -> dict:
 def test_workflow_wires_the_review_into_collect_logs():
 	data = _workflow()
 	job = data["jobs"]["collect-logs"]
-	assert job["timeout-minutes"] == 105
+	assert job["timeout-minutes"] == 135
 	inputs = (data.get("on") or data.get(True))["workflow_dispatch"]["inputs"]
 	assert inputs["web_egress_review"]["default"] == "false"
 	names = [step.get("name") for step in job["steps"]]

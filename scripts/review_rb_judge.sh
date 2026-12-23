@@ -4355,6 +4355,8 @@ rb_judge_stable_fix_pr()
           if [ -n "${_rsf_wt}" ]; then
             git worktree remove --force "${_rsf_wt}" >/dev/null 2>&1 || true
             rm -rf -- "${_rsf_wt}"
+            # Issue #11534: drop the stale worktree record if remove failed.
+            git worktree prune >/dev/null 2>&1 || true
           fi
         fi
       else
@@ -6708,11 +6710,16 @@ ${RB_REISSUE_ORCH_METADATA_LINES}"
       else
         echo "REISSUE_ORCHESTRATOR_METADATA_ABSENT parent=${FIRST_ISSUE:-none} pr_base=${PR_BASE_REF:-none}"
       fi
+      # With no source issue (an owner's session PR with no linked issue) the
+      # footer names the PR itself: the issues API serves PRs too, so the
+      # origin-chain guard reads the PR's author instead of failing as
+      # origin_unverified (#11465). With FIRST_ISSUE set the line is unchanged.
+      RB_REISSUE_REPLACES_NUM="${FIRST_ISSUE:-${PR_NUMBER}}"
       FULL_NEW_BODY="${FULL_NEW_BODY}
 
 ---
 **Review-blocked reissue metadata**
-- Replaces: ${FIRST_ISSUE:+#${FIRST_ISSUE} }(PR #${PR_NUMBER} closed — approach rework)
+- Replaces: #${RB_REISSUE_REPLACES_NUM} (PR #${PR_NUMBER} closed — approach rework)
 - Type: review-blocked-reissue"
       if [ "${RB_EFFECTIVE_REISSUE_MODE}" = "spot-fix" ] && [ -n "${RB_BASELINE_BRANCH}" ] && [ "${#RB_REISSUE_FILES[@]}" -gt 0 ]; then
         FULL_NEW_BODY="${FULL_NEW_BODY}

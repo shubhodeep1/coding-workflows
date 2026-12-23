@@ -726,6 +726,198 @@ def test_normalized_run_view_passes_through_validation_summary():
 	assert context["failing_runs"][0]["validation_summary"] == summary
 
 
+# ---------- root_failure_class + failing_test (workflow-optimization-2026-12-22 R4)
+
+
+def test_normalized_run_view_passes_through_root_failure_class_and_failing_test():
+	failure_point = {"job_name": "test", "step_name": "Clarify loop guard unit tests", "failing_test": "tests/test_clarify_loop_guard.py"}
+	run = {"repository": "o/r", "run_id": 1, "root_failure_class": "editor_changes_lost", "failure_point": failure_point}
+	view = analyzer._normalized_run_view(run)
+	assert view["root_failure_class"] == "editor_changes_lost"
+	assert view["failure_point"] == failure_point
+	assert view["failure_point"] is not failure_point
+	view["failure_point"]["failing_test"] = "mutated"
+	assert failure_point["failing_test"] == "tests/test_clarify_loop_guard.py"
+	for bad_class in ("Bad!", "a" * 65, None, 5, "", "x\n::error::boom"):
+		bad_view = analyzer._normalized_run_view({"run_id": 1, "root_failure_class": bad_class})
+		assert "root_failure_class" not in bad_view, bad_class
+	for bad_test in ("tests/../etc/passwd.py", "tests/with space.py", "tests/" + "a" * 121 + ".py", "tests/x.json", None, 5, ["tests/x.py"]):
+		bad_view = analyzer._normalized_run_view(
+			{"run_id": 1, "failure_point": {"job_name": "j", "step_name": "s", "failing_test": bad_test}}
+		)
+		assert bad_view["failure_point"] == {"job_name": "j", "step_name": "s"}, bad_test
+	plain = analyzer._normalized_run_view({"repository": "o/r", "run_id": 1})
+	assert plain["failure_point"] == {}
+	assert "root_failure_class" not in plain
+	unchanged = analyzer._normalized_run_view({"run_id": 1, "failure_point": {"job_name": "j", "step_name": None}})
+	assert unchanged["failure_point"] == {"job_name": "j", "step_name": None}
+	context = analyzer.prepare_analysis_context(
+		{"collector_report": {"runs": [{"repository": "o/r", "run_id": 7, "conclusion": "failure", "workflow_family": "ci",
+			"root_failure_class": "tests_failed", "failure_point": dict(failure_point)}]}}
+	)
+	assert context["failing_runs"][0]["failure_point"]["failing_test"] == "tests/test_clarify_loop_guard.py"
+	assert context["failing_runs"][0]["root_failure_class"] == "tests_failed"
+
+
+def test_failing_test_and_root_failure_class_regexes_match_collector():
+	import re
+
+	collector_text = (REPO_ROOT / "scripts" / "collect_workflow_logs.py").read_text(encoding="utf-8")
+	pairs = (
+		("ROOT_FAILURE_CLASS_RE", analyzer.ROOT_FAILURE_CLASS_VIEW_RE),
+		("CI_FAILING_TEST_PATH_RE", analyzer.FAILING_TEST_PATH_VIEW_RE),
+	)
+	for collector_name, view_re in pairs:
+		match = re.search(rf'^{collector_name} = re\.compile\(r"([^"]+)"\)$', collector_text, re.MULTILINE)
+		assert match is not None, collector_name
+		assert match.group(1) == view_re.pattern, collector_name
+
+
+# ---------- semble_fallback_reasons sanitizing (Refs #11742) --------------
+
+
+def test_normalized_run_view_sanitizes_semble_fallback_reasons():
+	telemetry = {
+		"log_parsed": True,
+		"semble_runtime_fallbacks": 4,
+		"semble_fallback_reasons": {
+			"timeout": 2,
+			"unknown": 1,
+			"$(rm -rf /)": 9,
+			"bad\nkey": 1,
+			"y" * 40: 1,
+			"negative": -3,
+			"flag": True,
+			"float": 2.5,
+			"huge": 10**15,
+		},
+	}
+	view = analyzer._normalized_run_view({"repository": "o/r", "run_id": 1, "cost_telemetry": telemetry})
+	assert view["cost_telemetry"]["semble_fallback_reasons"] == {
+		"timeout": 2,
+		"unknown": 1,
+		"huge": analyzer.sanitize_semble_fallback_reasons({"huge": 10**15})["huge"],
+	}
+	assert view["cost_telemetry"]["semble_fallback_reasons"]["huge"] == 1_000_000
+	assert view["cost_telemetry"]["log_parsed"] is True
+	assert view["cost_telemetry"]["semble_runtime_fallbacks"] == 4
+	# The input row is not changed.
+	assert "$(rm -rf /)" in telemetry["semble_fallback_reasons"]
+
+	for bad in ({"$(bad)": 1, "neg": -1}, {}, ["timeout"], "timeout=2", None, 3):
+		row = {"run_id": 2, "cost_telemetry": {"log_parsed": True, "semble_fallback_reasons": bad}}
+		view = analyzer._normalized_run_view(row)
+		assert "semble_fallback_reasons" not in view["cost_telemetry"], bad
+		assert view["cost_telemetry"] == {"log_parsed": True}
+
+	plain_telemetry = {"or_total_tokens": 0}
+	plain = analyzer._normalized_run_view({"run_id": 3, "cost_telemetry": plain_telemetry})
+	assert plain["cost_telemetry"] == plain_telemetry
+
+	context = analyzer.prepare_analysis_context(
+		{"collector_report": {"runs": [{"repository": "o/r", "run_id": 7, "conclusion": "failure", "cost_telemetry": telemetry}]}}
+	)
+	assert context["failing_runs"][0]["cost_telemetry"]["semble_fallback_reasons"]["timeout"] == 2
+	assert "$(rm -rf /)" not in context["failing_runs"][0]["cost_telemetry"]["semble_fallback_reasons"]
+
+
+# ---------- engine_attempts passthrough (Refs #11324) ----------------------
+
+
+def test_normalized_run_view_passes_through_engine_attempts():
+	attempts = {
+		"claude": {"IMPLEMENT:crashed:relay_unavailable": 3},
+		"reviewer": {"exit_nonzero": 2},
+		"foo": {"x": 1},
+	}
+	view = analyzer._normalized_run_view({"repository": "o/r", "run_id": 1, "engine_attempts": attempts})
+	assert view["engine_attempts"] == {
+		"claude": {"IMPLEMENT:crashed:relay_unavailable": 3},
+		"reviewer": {"exit_nonzero": 2},
+	}
+	assert view["engine_attempts"]["claude"] is not attempts["claude"]
+	view["engine_attempts"]["claude"]["IMPLEMENT:crashed:relay_unavailable"] = 99
+	assert attempts["claude"]["IMPLEMENT:crashed:relay_unavailable"] == 3
+	for bad in ({}, [attempts], "x", None, 5, {"foo": {"x": 1}}, {"claude": {}, "reviewer": "x"}):
+		view = analyzer._normalized_run_view({"run_id": 1, "engine_attempts": bad})
+		assert "engine_attempts" not in view, bad
+	plain = analyzer._normalized_run_view({"repository": "o/r", "run_id": 1})
+	assert "engine_attempts" not in plain
+	cap = analyzer.ENGINE_ATTEMPTS_MAX_KEYS
+	many = {"reviewer": {f"class_{i}": 1 for i in range(cap + 4)}}
+	capped = analyzer._normalized_run_view({"run_id": 1, "engine_attempts": many})
+	assert list(capped["engine_attempts"]["reviewer"]) == [f"class_{i}" for i in range(cap)]
+	context = analyzer.prepare_analysis_context(
+		{"collector_report": {"runs": [{"repository": "o/r", "run_id": 7, "conclusion": "failure", "engine_attempts": attempts}]}}
+	)
+	assert context["failing_runs"][0]["engine_attempts"] == {
+		"claude": {"IMPLEMENT:crashed:relay_unavailable": 3},
+		"reviewer": {"exit_nonzero": 2},
+	}
+
+
+# ---------- implement_commit passthrough (R4, Refs #11324) -----------------
+
+
+def test_normalized_run_view_passes_through_implement_commit():
+	commit_result = {"outcome": "refused", "guard": "files_touched_scope", "exit_code": 1, "extra": "dropped"}
+	expected = {"outcome": "refused", "guard": "files_touched_scope", "exit_code": 1}
+	view = analyzer._normalized_run_view({"repository": "o/r", "run_id": 1, "implement_commit": commit_result})
+	assert view["implement_commit"] == expected
+	assert view["implement_commit"] is not commit_result
+	view["implement_commit"]["outcome"] = "mutated"
+	assert commit_result["outcome"] == "refused"
+	partial = analyzer._normalized_run_view(
+		{"run_id": 1, "implement_commit": {"outcome": "ok", "guard": 5, "exit_code": True}}
+	)
+	assert partial["implement_commit"] == {"outcome": "ok"}
+	bounded = analyzer._normalized_run_view(
+		{"run_id": 1, "implement_commit": {"outcome": "maybe", "guard": "Bad-Guard", "exit_code": 1}}
+	)
+	assert bounded["implement_commit"] == {"exit_code": 1}
+	for bad in (
+		{}, [expected], "ok", None, 5, {"outcome": 1, "guard": None, "exit_code": "0"}, {"extra": "x"},
+		{"outcome": "maybe", "guard": "g" * 65},
+		{"outcome": "maybe", "exit_code": 256}, {"outcome": "maybe", "exit_code": -1},
+	):
+		view = analyzer._normalized_run_view({"run_id": 1, "implement_commit": bad})
+		assert "implement_commit" not in view, bad
+	plain = analyzer._normalized_run_view({"repository": "o/r", "run_id": 1})
+	assert "implement_commit" not in plain
+	context = analyzer.prepare_analysis_context(
+		{"collector_report": {"runs": [{"repository": "o/r", "run_id": 7, "conclusion": "failure", "implement_commit": commit_result}]}}
+	)
+	assert context["failing_runs"][0]["implement_commit"] == expected
+
+
+def test_implement_commit_allowlists_match_collector():
+	import ast
+	import re
+
+	collector_text = (REPO_ROOT / "scripts" / "collect_workflow_logs.py").read_text(encoding="utf-8")
+	analyzer_text = ANALYZER_PATH.read_text(encoding="utf-8")
+	exit_max = re.search(r"^IMPLEMENT_COMMIT_EXIT_CODE_MAX = (\d+)$", collector_text, re.MULTILINE)
+	assert exit_max is not None
+	assert int(exit_max.group(1)) == analyzer.IMPLEMENT_COMMIT_EXIT_CODE_MAX
+	guard = re.search(r'^IMPLEMENT_COMMIT_GUARD_TOKEN_RE = re\.compile\(r"([^"]+)"\)$', collector_text, re.MULTILINE)
+	assert guard is not None
+	assert f're.fullmatch(r"{guard.group(1)}", commit_guard)' in analyzer_text
+	outcomes = re.search(r"^IMPLEMENT_COMMIT_OUTCOMES = frozenset\((\{[^}]*\})\)$", collector_text, re.MULTILINE)
+	assert outcomes is not None
+	for outcome in ast.literal_eval(outcomes.group(1)):
+		view = analyzer._normalized_run_view({"run_id": 1, "implement_commit": {"outcome": outcome}})
+		assert view["implement_commit"] == {"outcome": outcome}, outcome
+
+
+def test_engine_attempts_cap_matches_collector():
+	import re
+
+	collector_text = (REPO_ROOT / "scripts" / "collect_workflow_logs.py").read_text(encoding="utf-8")
+	match = re.search(r"^ENGINE_ATTEMPTS_MAX_KEYS = (\d+)$", collector_text, re.MULTILINE)
+	assert match is not None
+	assert int(match.group(1)) == analyzer.ENGINE_ATTEMPTS_MAX_KEYS
+
+
 # ---------- script-mode entry point ---------------------------------------
 # CI's "Workflow log analyzer coverage gate" invokes this file directly:
 #   python3 -m coverage run tests/test_analyze_workflow_logs.py

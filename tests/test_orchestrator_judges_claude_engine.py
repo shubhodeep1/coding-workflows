@@ -227,8 +227,10 @@ def test_combined_rb_judge_uses_verified_engine_and_its_worktree(
 	(engine_dir / "ai_engine.sh").write_text(FAKE_AI_ENGINE, encoding="utf-8")
 	text = POLLER.read_text(encoding="utf-8")
 	branch = text.split('        RB_JUDGE_ENGINE_LABELS_JSON=', 1)[1].split('          if [ "${RB_JUDGE_ENGINE_RC}" -eq 77 ]', 1)[0]
+	# The loop records the judge log offset before each call (issue #11775).
+	log_offset_helper = re.search(r"^_poller_judge_log_offset\(\) \{\n.*?^\}\n", text, re.MULTILINE | re.DOTALL).group(0)
 	script = (
-		'set -euo pipefail\n' + _helper_source() + '\n'
+		'set -euo pipefail\n' + _helper_source() + '\n' + log_offset_helper +
 		f'_POLLER_AI_ENGINE_SH="{engine_dir / "ai_engine.sh"}"\n'
 		f'RB_COMBINED_WORKDIR="{worktree}"\n'
 		f'export RUNTIME_DIR="{tmp_path}"\nGITHUB_WORKSPACE="{tmp_path}"\n'
@@ -501,6 +503,51 @@ def test_poller_rb_prepare_preserves_engine_selection_log(tmp_path: Path) -> Non
 	log = _read(tmp_path / "judge_log.txt")
 	assert "AI_ENGINE_SELECTED role=RB_JUDGE engine=claude" in log
 	assert "sandbox preparation started" in log
+	# Issue #11560: the stderr tail is printed only on a prepare failure, and
+	# the capture file never outlives the call.
+	assert "RB_JUDGE_PREPARE_STDERR" not in proc.stderr
+	assert list(tmp_path.glob("rb-prepare-stderr-*")) == []
+
+
+@pytest.mark.parametrize("log_file", ("judge_log.txt", "/dev/null"))
+@pytest.mark.parametrize("role", ("WAVE_JUDGE", "RB_JUDGE"))
+@pytest.mark.parametrize("final_newline", ("\\n", ""))
+def test_poller_prepare_failure_prints_stderr_tail(tmp_path: Path, role: str, log_file: str, final_newline: str) -> None:
+	"""Issue #11560: a failed prepare-ephemeral shows its stderr tail in the job log."""
+	support = _stage_rb_support(tmp_path)
+	failing_prepare = (
+		'    if [ "$FAKE_CLAUDE_MODE" = prepare_failed ]; then\n'
+		'      for n in $(seq -w 1 25); do printf "filler-%s\\n" "$n" >&2; done\n'
+		f'      printf "::add-mask::leak\\n##[error]forged\\nReview isolation requires Docker and Python{final_newline}" >&2\n'
+		'      exit 1\n'
+		'    fi\n'
+	)
+	original = '    [ "$FAKE_CLAUDE_MODE" != prepare_failed ] || exit 1\n'
+	assert original in FAKE_RB_SANDBOX
+	(support / "review_untrusted_sandbox.sh").write_text(FAKE_RB_SANDBOX.replace(original, failing_prepare), encoding="utf-8")
+	proc, _calls = _run_helper(tmp_path, engine="codex", claude_mode="prepare_failed", role=role, log_file=log_file)
+	assert "rc=77" in proc.stdout, proc.stderr
+	reason_file = "rb_judge_isolation_reason" if role == "RB_JUDGE" else "judge_isolation_reason"
+	assert _read(tmp_path / reason_file).strip() == "sandbox_prepare_failed"
+	assert f"RB_JUDGE_PREPARE_STDERR role={role} lines=28" in proc.stderr
+	assert f"::group::{role} sandbox preparation stderr (last 20 lines)" in proc.stderr
+	# The group must close on its own line even when the last stderr line is unterminated.
+	assert "::endgroup::" in proc.stderr.splitlines()
+	assert "| Review isolation requires Docker and Python" in proc.stderr.splitlines()
+	assert not any(line.startswith("::add-mask::") for line in proc.stderr.splitlines())
+	assert "| ::add-mask::leak" in proc.stderr
+	assert "| ##\\[error]forged" in proc.stderr
+	for filler in range(1, 9):
+		assert f"filler-{filler:02d}" not in proc.stderr
+	assert "| filler-09" in proc.stderr and "| filler-25" in proc.stderr
+	assert "reason=sandbox_prepare_failed" in proc.stderr
+	if log_file != "/dev/null":
+		log = _read(tmp_path / log_file)
+		assert "Review isolation requires Docker and Python" in log
+		assert "filler-01" in log
+		assert "reason=sandbox_prepare_failed" in log
+		assert "RB_JUDGE_PREPARE_STDERR" not in log
+	assert list(tmp_path.glob("rb-prepare-stderr-*")) == []
 
 
 @pytest.mark.parametrize("comment_reply, expected_comment_id", [('{"id":123}', 123), ('{}', None)])
@@ -823,12 +870,20 @@ def test_integration_guidance_is_head_and_base_bound_and_untrusted(tmp_path: Pat
 	selector = 'INTEGRATION_JUDGE_GUIDANCE="$(jq -sr ' + prepare.split('INTEGRATION_JUDGE_GUIDANCE="$(jq -sr ', 1)[1].split('      _state_json=""', 1)[0]
 	marker = f"<!-- ai:integration-judge-guidance:v1 pr=77 head={head_sha} base={head_sha} -->"
 	comment = "## Integration conflict diagnosis\n\nFinal PR #77: conflict\n\nResolver guidance: preserve both changes\n\n"
-	for suffix, expected in ((marker, True), (marker.replace("pr=77", "pr=78"), False),
-		(marker.replace(f"head={head_sha}", "head=" + "a" * 40), False),
-		(marker.replace(f"base={head_sha}", "base=" + "b" * 40), False)):
+	# Security finding conflict-prepare-judge-guidance-no-author-filter: a
+	# matching diagnosis by any login other than the pipeline's is ignored.
+	assert '--arg login "${_conflict_state_login}"' in selector and '((.user.login // "") == $login)' in selector
+	for suffix, author, expected in ((marker, "pipeline-bot", True), (marker, "mallory", False), (marker, None, False),
+		(marker.replace("pr=77", "pr=78"), "pipeline-bot", False),
+		(marker.replace(f"head={head_sha}", "head=" + "a" * 40), "pipeline-bot", False),
+		(marker.replace(f"base={head_sha}", "base=" + "b" * 40), "pipeline-bot", False)):
 		comments_file = tmp_path / "comments.json"
-		comments_file.write_text(json.dumps([{"body": comment + suffix}]), encoding="utf-8")
-		env = {**git_env, "PR_NUMBER": "77", "BASE_BRANCH": "main", "_ti_comments_raw": str(comments_file)}
+		entry = {"body": comment + suffix}
+		if author is not None:
+			entry["user"] = {"login": author}
+		comments_file.write_text(json.dumps([entry]), encoding="utf-8")
+		env = {**git_env, "PR_NUMBER": "77", "BASE_BRANCH": "main", "_ti_comments_raw": str(comments_file),
+			"_conflict_state_login": "pipeline-bot"}
 		result = subprocess.run(["bash", "-c", 'set -euo pipefail\n' + selector + 'printf "%s" "$INTEGRATION_JUDGE_GUIDANCE"'],
 			cwd=tmp_path, env=env, capture_output=True, text=True, check=False)
 		assert result.returncode == 0, result.stderr

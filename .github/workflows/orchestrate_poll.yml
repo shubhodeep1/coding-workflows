@@ -36,6 +36,9 @@ name: AI Orchestrate Poller (Reusable)
         required: false
 
 env:
+  # Gate operator steps (issue #10717): plan holds and the final-merge
+  # exhaustion record an approve-/merge-<n> entry on the operator-step tracker.
+  GATE_OPERATOR_STEP_ENABLED: ${{ vars.GATE_OPERATOR_STEP_ENABLED || 'true' }}
   # Claude capacity wait (issue #7370): a capacity fallback waits for the
   # hourly capacity-resume pass instead of running codex/OpenCode. Off for the
   # `core` install profile, which has no orchestrate-poll wrapper to resume
@@ -125,7 +128,9 @@ env:
 
 jobs:
   poll:
-    runs-on: ${{ vars.PIPELINE_RUNS_ON == 'do-runner' && 'do-runner' || 'ubuntu-latest' }}
+    # Droplet size: PIPELINE_RUNS_ON_POLL=do-runner-4gb puts the poller on the
+    # scaler's 4 GB droplets (it peaks near 2 GB); unset keeps `do-runner`.
+    runs-on: ${{ vars.PIPELINE_RUNS_ON == 'do-runner' && (vars.PIPELINE_RUNS_ON_POLL == 'do-runner-4gb' && 'do-runner-4gb' || 'do-runner') || (vars.CW_DO_OVERFLOW == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-latest' }}
     concurrency:
       # Only one poller per repo at a time; newer runs queue instead of
       # killing the active run (which may be mid-way through conflict
@@ -329,8 +334,23 @@ jobs:
           done
           # Pre-merge .claude live-copy hold (issue #10612): the helpers
           # pr_checks_lib.sh runs next to itself; best-effort, the hold reports
-          # helper_unavailable without them.
-          for helper in sync_claude_live_copies.py operator_step_issue.py comment_signature.py; do
+          # helper_unavailable without them. The last two are what a final-CI
+          # dispatch reads (droplet overflow, docs-only); without them it stays
+          # on GitHub-hosted runners with the full suite.
+          for helper in sync_claude_live_copies.py operator_step_issue.py comment_signature.py final_ci_overflow.sh ci_docs_only_paths.sh; do
+            src=".codex-workflow-src/scripts/${helper}"
+            if [ ! -f "${src}" ] && [ -f ".codex-workflow-src-main/scripts/${helper}" ]; then
+              src=".codex-workflow-src-main/scripts/${helper}"
+            fi
+            if [ -f "${src}" ]; then
+              install -m 0755 "${src}" "scripts/${helper}"
+            fi
+          done
+          # Merge-lease infra re-run hold (issue #11419) and the delta-foreign
+          # re-run (issue #10925): pr_checks_lib.sh runs this classifier next to
+          # itself; best-effort, both report helper_missing (revoke as before)
+          # without it.
+          for helper in ci_cancelled_rerun.py; do
             src=".codex-workflow-src/scripts/${helper}"
             if [ ! -f "${src}" ] && [ -f ".codex-workflow-src-main/scripts/${helper}" ]; then
               src=".codex-workflow-src-main/scripts/${helper}"
@@ -382,6 +402,21 @@ jobs:
           MERGE_LEASE_CONFLICT_RELEASE_ENABLED: ${{ vars.MERGE_LEASE_CONFLICT_RELEASE_ENABLED || 'true' }}
           MERGE_LEASE_CONFLICT_RELEASED_LABEL: ${{ vars.MERGE_LEASE_CONFLICT_RELEASED_LABEL || 'ai:merge-lease-conflict-released' }}
           MERGE_LEASE_HOLDER_REDISPATCH_ENABLED: ${{ vars.MERGE_LEASE_HOLDER_REDISPATCH_ENABLED || 'true' }}
+          # Issue #11419: the merge-lease infra re-run hold
+          # (_merge_lease_final_ci_infra_rerun_hold) reads these CI switches,
+          # with the same values as review_autofix_sweep.yml ("Re-run cancelled
+          # CI failed jobs once") and ci.yml (final-ci-failed), so the lease
+          # holds a holder only where the sweep re-runs. Its own switch,
+          # MERGE_LEASE_INFRA_RERUN_HOLD_ENABLED (default true, also in the
+          # library; false = revoke as before), is an OPTIONAL_KEYS entry in
+          # tests/test_merge_lease_env_contract.py.
+          MERGE_LEASE_INFRA_RERUN_HOLD_ENABLED: ${{ vars.MERGE_LEASE_INFRA_RERUN_HOLD_ENABLED || 'true' }}
+          FINAL_CI_FAILED_INFRA_RERUN_ENABLED: ${{ vars.FINAL_CI_FAILED_INFRA_RERUN_ENABLED || 'true' }}
+          CI_CANCELLED_AUTO_RERUN_ENABLED: ${{ vars.CI_CANCELLED_AUTO_RERUN_ENABLED || 'true' }}
+          CI_ACTION_RESOLUTION_RERUN_ENABLED: ${{ vars.CI_ACTION_RESOLUTION_RERUN_ENABLED || 'true' }}
+          CI_CHECKOUT_FETCH_RERUN_ENABLED: ${{ vars.CI_CHECKOUT_FETCH_RERUN_ENABLED || 'true' }}
+          CI_ABANDONED_JOB_RERUN_ENABLED: ${{ vars.CI_ABANDONED_JOB_RERUN_ENABLED || 'true' }}
+          CI_BUDGET_TIMEOUT_RERUN_ENABLED: ${{ vars.CI_BUDGET_TIMEOUT_RERUN_ENABLED || 'true' }}
           # Issue #10401: same cap as ci.yml tests-sync-quick; the script defaults to 60.
           MERGE_BASE_SYNC_DELTA_MAX_TEST_FILES: ${{ vars.MERGE_BASE_SYNC_DELTA_MAX_TEST_FILES || '60' }}
           REVIEW_FINAL_CI_WORKFLOW: ${{ vars.REVIEW_FINAL_CI_WORKFLOW || (github.repository == 'shubhodeep1/coding-workflows' && 'ci.yml' || '') }}
@@ -952,14 +987,27 @@ jobs:
           # Issue #10501: final-PR red-check helpers (classifier and the
           # standalone final-CI repair). Optional: without them a failed
           # required check is classified `test` and an undispatchable repair
-          # goes straight to the alert.
-          for f in ci_cancelled_rerun.py review_final_ci_failed.sh review_freshness_ci_failed.sh; do
+          # goes straight to the alert. final_ci_overflow.sh and
+          # ci_docs_only_paths.sh are what a final-CI dispatch reads next to
+          # pr_checks_lib.sh: without them final CI stays on GitHub-hosted
+          # runners (overflow=hosted reason=helper_missing) with the full suite
+          # (reason=classifier_missing), and a checkout copy is removed so a
+          # consumer file is never run in this secret-bearing job.
+          for f in ci_cancelled_rerun.py review_final_ci_failed.sh review_freshness_ci_failed.sh final_ci_overflow.sh ci_docs_only_paths.sh; do
             src=".codex-workflow-src/scripts/${f}"
             if [ ! -f "${src}" ] && [ -f ".codex-workflow-src-main/scripts/${f}" ]; then
               src=".codex-workflow-src-main/scripts/${f}"
             fi
             if [ ! -f "${src}" ]; then
-              echo "::notice::Optional support script ${f} is unavailable on ${SCRIPT_REF}; the final-PR red-check repair falls back to the alert."
+              case "${f}" in
+                final_ci_overflow.sh|ci_docs_only_paths.sh)
+                  echo "::notice::Optional support script ${f} is unavailable on ${SCRIPT_REF}; final CI the poller starts stays on GitHub-hosted runners with the full suite."
+                  rm -f "scripts/${f}"
+                  ;;
+                *)
+                  echo "::notice::Optional support script ${f} is unavailable on ${SCRIPT_REF}; the final-PR red-check repair falls back to the alert."
+                  ;;
+              esac
               continue
             fi
             install -m 0755 "${src}" "scripts/${f}"
@@ -1277,6 +1325,8 @@ jobs:
           # Issue #10149: the stall judge lists the linked PR's review runs once and
           # holds escalate_human/close_and_reissue while one waits for a runner.
           STALL_JUDGE_LIVE_REVIEW_RUNS_ENABLED: ${{ vars.STALL_JUDGE_LIVE_REVIEW_RUNS_ENABLED || 'true' }}
+          STALL_FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED: ${{ vars.STALL_FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED || 'true' }}
+          FINAL_CI_SWEEP_BASE_SYNC_MAX: ${{ vars.FINAL_CI_SWEEP_BASE_SYNC_MAX || '3' }}
           SECURITY_AUDIT_TRACKER_PIPELINE_EXCLUDE_ENABLED: ${{ vars.SECURITY_AUDIT_TRACKER_PIPELINE_EXCLUDE_ENABLED || 'true' }}
           AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
           AI_COMMENT_JOB_TOKEN: ${{ github.token }}
@@ -1836,6 +1886,8 @@ jobs:
           # Issue #10149: the stall judge lists the linked PR's review runs once and
           # holds escalate_human/close_and_reissue while one waits for a runner.
           STALL_JUDGE_LIVE_REVIEW_RUNS_ENABLED: ${{ vars.STALL_JUDGE_LIVE_REVIEW_RUNS_ENABLED || 'true' }}
+          STALL_FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED: ${{ vars.STALL_FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED || 'true' }}
+          FINAL_CI_SWEEP_BASE_SYNC_MAX: ${{ vars.FINAL_CI_SWEEP_BASE_SYNC_MAX || '3' }}
           SECURITY_AUDIT_TRACKER_PIPELINE_EXCLUDE_ENABLED: ${{ vars.SECURITY_AUDIT_TRACKER_PIPELINE_EXCLUDE_ENABLED || 'true' }}
           AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
           AI_COMMENT_JOB_TOKEN: ${{ github.token }}
@@ -1882,6 +1934,9 @@ jobs:
           UNBLOCK_JUDGE_ENABLED: ${{ vars.UNBLOCK_JUDGE_ENABLED || 'true' }}
           ORCH_IMPLEMENTS_MARKER_ENABLED: ${{ vars.ORCH_IMPLEMENTS_MARKER_ENABLED || 'true' }}
           PREPUSH_TEST_GATE_MODE: ${{ vars.PREPUSH_TEST_GATE_MODE || 'repair' }}
+          # Red integration push CI after a sync (issue #11340; _check_integration_ci_red).
+          INTEGRATION_CI_RED_REPAIR_ENABLED: ${{ vars.INTEGRATION_CI_RED_REPAIR_ENABLED || 'true' }}
+          INTEGRATION_CI_RED_HOLD_MAX_HOURS: ${{ vars.INTEGRATION_CI_RED_HOLD_MAX_HOURS || '12' }}
           NEEDS_HUMAN_DIGEST_ENABLED: ${{ vars.NEEDS_HUMAN_DIGEST_ENABLED || 'true' }}
           # Pre-merge .claude live-copy hold (issue #10612; scripts/pr_checks_lib.sh).
           CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED: ${{ vars.CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED || 'true' }}
@@ -1981,6 +2036,13 @@ jobs:
           COMPREHENSIVE_CYCLE_BOT_LOGINS: ${{ vars.COMPREHENSIVE_CYCLE_BOT_LOGINS || 'github-actions[bot]' }}
           COMPREHENSIVE_CYCLE_MARKER_TRUSTED_ASSOCIATIONS: ${{ vars.COMPREHENSIVE_CYCLE_MARKER_TRUSTED_ASSOCIATIONS || 'OWNER,MEMBER,COLLABORATOR' }}
           COMPREHENSIVE_VERIFICATION_RETRY_MAX: ${{ vars.COMPREHENSIVE_VERIFICATION_RETRY_MAX || '24' }}
+          PROMOTE_CYCLE_CONCURRENT_VERIFYING_ENABLED: ${{ vars.PROMOTE_CYCLE_CONCURRENT_VERIFYING_ENABLED || 'true' }}
+          # Promote-cycle P2 (Refs #11258): early end of a pinned cycle whose
+          # promote-cycle-frozen tag was released.
+          PROMOTE_CYCLE_EVENT_START_ENABLED: ${{ vars.PROMOTE_CYCLE_EVENT_START_ENABLED || 'true' }}
+          # Sentinel the retry step below reads: a verifying run dispatched this
+          # tick holds the cycle_ended retry until it is listed.
+          PROMOTE_CYCLE_VERIFYING_DISPATCH_MARKER_FILE: ${{ runner.temp }}/promote-cycle-verifying-dispatched
           # Release-blocker heal reports from the promote cycle (Refs #8291).
           RELEASE_BLOCKER_HEAL_ENABLED: ${{ vars.RELEASE_BLOCKER_HEAL_ENABLED || 'true' }}
           RELEASE_BLOCKER_HEAL_PY: scripts/workflow_failure_heal.py
@@ -2216,6 +2278,8 @@ jobs:
           # Issue #10149: the stall judge lists the linked PR's review runs once and
           # holds escalate_human/close_and_reissue while one waits for a runner.
           STALL_JUDGE_LIVE_REVIEW_RUNS_ENABLED: ${{ vars.STALL_JUDGE_LIVE_REVIEW_RUNS_ENABLED || 'true' }}
+          STALL_FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED: ${{ vars.STALL_FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED || 'true' }}
+          FINAL_CI_SWEEP_BASE_SYNC_MAX: ${{ vars.FINAL_CI_SWEEP_BASE_SYNC_MAX || '3' }}
           SECURITY_AUDIT_TRACKER_PIPELINE_EXCLUDE_ENABLED: ${{ vars.SECURITY_AUDIT_TRACKER_PIPELINE_EXCLUDE_ENABLED || 'true' }}
           AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
           AI_COMMENT_JOB_TOKEN: ${{ github.token }}
@@ -2256,6 +2320,9 @@ jobs:
           UNBLOCK_JUDGE_ENABLED: ${{ vars.UNBLOCK_JUDGE_ENABLED || 'true' }}
           ORCH_IMPLEMENTS_MARKER_ENABLED: ${{ vars.ORCH_IMPLEMENTS_MARKER_ENABLED || 'true' }}
           PREPUSH_TEST_GATE_MODE: ${{ vars.PREPUSH_TEST_GATE_MODE || 'repair' }}
+          # Red integration push CI after a sync (issue #11340; _check_integration_ci_red).
+          INTEGRATION_CI_RED_REPAIR_ENABLED: ${{ vars.INTEGRATION_CI_RED_REPAIR_ENABLED || 'true' }}
+          INTEGRATION_CI_RED_HOLD_MAX_HOURS: ${{ vars.INTEGRATION_CI_RED_HOLD_MAX_HOURS || '12' }}
           NEEDS_HUMAN_DIGEST_ENABLED: ${{ vars.NEEDS_HUMAN_DIGEST_ENABLED || 'true' }}
           # Pre-merge .claude live-copy hold (issue #10612; scripts/pr_checks_lib.sh).
           CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED: ${{ vars.CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED || 'true' }}
@@ -2353,6 +2420,12 @@ jobs:
           COMPREHENSIVE_CYCLE_BOT_LOGINS: ${{ vars.COMPREHENSIVE_CYCLE_BOT_LOGINS || 'github-actions[bot]' }}
           COMPREHENSIVE_CYCLE_MARKER_TRUSTED_ASSOCIATIONS: ${{ vars.COMPREHENSIVE_CYCLE_MARKER_TRUSTED_ASSOCIATIONS || 'OWNER,MEMBER,COLLABORATOR' }}
           COMPREHENSIVE_VERIFICATION_RETRY_MAX: ${{ vars.COMPREHENSIVE_VERIFICATION_RETRY_MAX || '24' }}
+          PROMOTE_CYCLE_CONCURRENT_VERIFYING_ENABLED: ${{ vars.PROMOTE_CYCLE_CONCURRENT_VERIFYING_ENABLED || 'true' }}
+          # Promote-cycle P2 (Refs #11258): early end of a pinned cycle whose
+          # promote-cycle-frozen tag was released.
+          PROMOTE_CYCLE_EVENT_START_ENABLED: ${{ vars.PROMOTE_CYCLE_EVENT_START_ENABLED || 'true' }}
+          # Env parity with "Process each tracking issue" (same job-local sentinel).
+          PROMOTE_CYCLE_VERIFYING_DISPATCH_MARKER_FILE: ${{ runner.temp }}/promote-cycle-verifying-dispatched
           # Release-blocker heal reports from the promote cycle (Refs #8291).
           RELEASE_BLOCKER_HEAL_ENABLED: ${{ vars.RELEASE_BLOCKER_HEAL_ENABLED || 'true' }}
           RELEASE_BLOCKER_HEAL_PY: scripts/workflow_failure_heal.py
@@ -2509,6 +2582,8 @@ jobs:
           # Issue #10149: the stall judge lists the linked PR's review runs once and
           # holds escalate_human/close_and_reissue while one waits for a runner.
           STALL_JUDGE_LIVE_REVIEW_RUNS_ENABLED: ${{ vars.STALL_JUDGE_LIVE_REVIEW_RUNS_ENABLED || 'true' }}
+          STALL_FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED: ${{ vars.STALL_FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED || 'true' }}
+          FINAL_CI_SWEEP_BASE_SYNC_MAX: ${{ vars.FINAL_CI_SWEEP_BASE_SYNC_MAX || '3' }}
           AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
           AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           STATIC_CONTEXT_AGENTS_MODE: ${{ vars.STATIC_CONTEXT_AGENTS_MODE || 'index' }}
@@ -2548,6 +2623,8 @@ jobs:
           # Issue #10149: the stall judge lists the linked PR's review runs once and
           # holds escalate_human/close_and_reissue while one waits for a runner.
           STALL_JUDGE_LIVE_REVIEW_RUNS_ENABLED: ${{ vars.STALL_JUDGE_LIVE_REVIEW_RUNS_ENABLED || 'true' }}
+          STALL_FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED: ${{ vars.STALL_FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED || 'true' }}
+          FINAL_CI_SWEEP_BASE_SYNC_MAX: ${{ vars.FINAL_CI_SWEEP_BASE_SYNC_MAX || '3' }}
           SECURITY_AUDIT_TRACKER_PIPELINE_EXCLUDE_ENABLED: ${{ vars.SECURITY_AUDIT_TRACKER_PIPELINE_EXCLUDE_ENABLED || 'true' }}
           AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
           AI_COMMENT_JOB_TOKEN: ${{ github.token }}
@@ -2652,6 +2729,8 @@ jobs:
           # Issue #10149: the stall judge lists the linked PR's review runs once and
           # holds escalate_human/close_and_reissue while one waits for a runner.
           STALL_JUDGE_LIVE_REVIEW_RUNS_ENABLED: ${{ vars.STALL_JUDGE_LIVE_REVIEW_RUNS_ENABLED || 'true' }}
+          STALL_FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED: ${{ vars.STALL_FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED || 'true' }}
+          FINAL_CI_SWEEP_BASE_SYNC_MAX: ${{ vars.FINAL_CI_SWEEP_BASE_SYNC_MAX || '3' }}
           AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
           AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           STATIC_CONTEXT_AGENTS_MODE: ${{ vars.STATIC_CONTEXT_AGENTS_MODE || 'index' }}
@@ -2771,6 +2850,18 @@ jobs:
       # Issue #10886: it also retries a cycle skipped base_not_ancestor on
       # heads/<stable> once stable is an ancestor of main again (reason=
       # forward_merge_landed, same cap; +1 compare read for that candidate).
+      # Promote-cycle P2 (Refs #11258, PROMOTE_CYCLE_EVENT_START_ENABLED): it
+      # also starts the next cycle once its blocker clears: reason=cycle_ended
+      # after a cycle_in_flight skip or a dispatched cycle (10+ minutes old)
+      # when no ai:comprehensive-test-pending issue is open (+1 issues read;
+      # then also +1 internal-orchestrate.yml runs read, and a queued or
+      # running run created since that cycle run started holds the retry:
+      # outcome=cycle_open detail=orchestrate_in_flight),
+      # and reason=gate_failed_main_moved after a failed smoke gate once main
+      # has a code change (+1 compare read); same cap and runner-wait check.
+      # A verifying run the "Process each tracking issue" step dispatched in
+      # this job (PROMOTE_CYCLE_VERIFYING_DISPATCH_MARKER_FILE) also holds
+      # reason=cycle_ended: outcome=cycle_open detail=verifying_dispatched.
       - name: Retry a promote cycle skipped for a long runner wait
         if: ${{ !cancelled() && github.repository == 'shubhodeep1/coding-workflows' }}
         continue-on-error: true
@@ -2781,6 +2872,8 @@ jobs:
           RELEASE_GATE_MAX_RUNNER_WAIT_MINUTES: ${{ vars.RELEASE_GATE_MAX_RUNNER_WAIT_MINUTES || '30' }}
           PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX: ${{ vars.PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX || '3' }}
           PROMOTE_CYCLE_FORWARD_MERGE_RETRY_ENABLED: ${{ vars.PROMOTE_CYCLE_FORWARD_MERGE_RETRY_ENABLED || 'true' }}
+          PROMOTE_CYCLE_EVENT_START_ENABLED: ${{ vars.PROMOTE_CYCLE_EVENT_START_ENABLED || 'true' }}
+          PROMOTE_CYCLE_VERIFYING_DISPATCH_MARKER_FILE: ${{ runner.temp }}/promote-cycle-verifying-dispatched
           ZOMBIE_RUN_MAX_QUEUED_HOURS: ${{ vars.ZOMBIE_RUN_MAX_QUEUED_HOURS || '24' }}
           PYTHONDONTWRITEBYTECODE: "1"
         run: |
@@ -3272,7 +3365,7 @@ jobs:
   claude_pool_daily_usage:
     needs: poll
     if: ${{ !cancelled() && needs.poll.outputs.claude_pool_daily_due == 'true' }}
-    runs-on: ${{ vars.PIPELINE_RUNS_ON == 'do-runner' && 'do-runner' || 'ubuntu-latest' }}
+    runs-on: ${{ vars.PIPELINE_RUNS_ON == 'do-runner' && 'do-runner' || (vars.CW_DO_OVERFLOW == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-latest' }}
     timeout-minutes: 15
     concurrency:
       # A queued poll run can finish before this job saves the day's marker;
@@ -3373,7 +3466,7 @@ jobs:
   plan_autopilot:
     needs: poll
     if: ${{ !cancelled() && needs.poll.outputs.plan_autopilot_due == 'true' }}
-    runs-on: ${{ vars.PIPELINE_RUNS_ON == 'do-runner' && 'do-runner' || 'ubuntu-latest' }}
+    runs-on: ${{ vars.PIPELINE_RUNS_ON == 'do-runner' && 'do-runner' || (vars.CW_DO_OVERFLOW == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-latest' }}
     timeout-minutes: 90
     concurrency:
       # It writes state (status issue, maintenance PR, dispatch): one run at a

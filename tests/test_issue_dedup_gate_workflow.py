@@ -16,6 +16,8 @@ WORKFLOW = REPO_ROOT / ".github" / "workflows" / "issue_dedup_gate.yml"
 BROKER = REPO_ROOT / "tools" / "claude-pool-broker" / "src" / "index.ts"
 SMOKE = REPO_ROOT / ".github" / "workflows" / "claude-engine-smoke.yml"
 TEXT = WORKFLOW.read_text(encoding="utf-8")
+# coding-workflows' own overflow branch (CW_DO_OVERFLOW); tests/test_cw_do_overflow_contract.py pins it byte-for-byte on every job.
+CW_OVERFLOW_BRANCH = "(vars.CW_DO_OVERFLOW == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && format('do-runner-ci-{0}', github.run_id))"
 
 
 def _yaml():
@@ -32,8 +34,11 @@ def test_workflow_call_only() -> None:
 	data = _yaml()
 	assert list(_on(data)) == ["workflow_call"]
 	inputs = _on(data)["workflow_call"]["inputs"]
-	assert set(inputs) == {"candidates_json", "target_repository", "mode", "support_ref"}
+	assert set(inputs) == {"candidates_json", "target_repository", "mode", "support_ref", "enrichment_schema"}
 	assert inputs["mode"]["default"] == "dedup"
+	assert inputs["enrichment_schema"]["required"] is False
+	assert inputs["enrichment_schema"]["type"] == "string"
+	assert inputs["enrichment_schema"]["default"] == ""
 	assert _on(data)["workflow_call"]["outputs"]["verdicts_json"]["value"] == "${{ jobs.gate.outputs.verdicts_json }}"
 
 
@@ -60,7 +65,7 @@ def test_single_gate_job_with_30_minute_timeout() -> None:
 	assert list(data["jobs"]) == ["gate"]
 	job = data["jobs"]["gate"]
 	assert job["timeout-minutes"] == 30
-	assert job["runs-on"] == "${{ vars.PIPELINE_RUNS_ON == 'do-runner' && 'do-runner' || 'ubuntu-latest' }}"
+	assert job["runs-on"] == "${{ vars.PIPELINE_RUNS_ON == 'do-runner' && 'do-runner' || " + CW_OVERFLOW_BRANCH + " || 'ubuntu-latest' }}"
 	assert job["outputs"]["verdicts_json"] == "${{ steps.gate.outputs.verdicts_json }}"
 
 
@@ -96,14 +101,17 @@ def test_pool_steps_do_not_fail_the_job() -> None:
 		assert by_name[name]["uses"] == f"./.codex-workflow-src/.github/actions/{action}"
 
 
-def test_inputs_are_validated_and_dedup_and_enrich_is_reserved() -> None:
-	assert "dedup_and_enrich) echo \"::error::issue_dedup_gate: mode dedup_and_enrich is reserved" in TEXT
+def test_inputs_are_validated_and_both_modes_are_accepted() -> None:
+	# dedup_and_enrich is implemented (issue #11532); any other mode still fails the job.
+	assert "            dedup|dedup_and_enrich) ;;\n" in TEXT
+	assert 'echo "::error::issue_dedup_gate: mode must be dedup or dedup_and_enrich."; exit 1' in TEXT
+	assert "is reserved" not in TEXT
 	assert '"${TARGET_REPOSITORY,,}" != "${CALLER_REPOSITORY,,}"' in TEXT
 	assert '[[ ! "${SUPPORT_REF}" =~ ^[0-9a-f]{40}$ ]] || [ "${SUPPORT_REF}" != "${support_sha}" ]' in TEXT
 
 
 def test_untrusted_inputs_reach_the_shell_only_through_env() -> None:
-	for name in ("candidates_json", "target_repository", "mode", "support_ref"):
+	for name in ("candidates_json", "target_repository", "mode", "support_ref", "enrichment_schema"):
 		for line in TEXT.splitlines():
 			if f"inputs.{name}" in line:
 				assert re.match(r"^\s+[A-Z_]+: \$\{\{ inputs\." + name + r" \}\}$", line), line
@@ -115,6 +123,19 @@ def test_gate_step_runs_the_check() -> None:
 	assert 'python3 -I -B "${GITHUB_WORKSPACE}/.codex-workflow-src/scripts/issue_dedup_gate.py" check' in run["run"]
 	assert "--creator auto_heal" in run["run"]
 	assert '--target-repository "${TARGET_REPOSITORY}"' in run["run"]
+
+
+def test_enrichment_schema_file_is_passed_only_in_enrich_mode() -> None:
+	run = next(step for step in _yaml()["jobs"]["gate"]["steps"] if step.get("id") == "gate")
+	assert run["env"]["ENRICHMENT_SCHEMA"] == "${{ inputs.enrichment_schema }}"
+	body = run["run"]
+	assert "enrichment_args=()" in body
+	block = body.split('if [ "${GATE_MODE}" = "dedup_and_enrich" ]; then', 1)[1].split("fi\n", 1)[0]
+	assert "printf '%s' \"${ENRICHMENT_SCHEMA}\" > \"${gate_dir}/enrichment_schema.json\"" in block
+	assert 'enrichment_args=(--enrichment-schema-file "${gate_dir}/enrichment_schema.json")' in block
+	assert body.count("--enrichment-schema-file") == 1
+	assert body.count('"${enrichment_args[@]}"') == 1
+	assert "${{" not in body
 
 
 def test_present_in_the_broker_allowlist() -> None:

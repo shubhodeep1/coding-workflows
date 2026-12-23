@@ -1533,14 +1533,18 @@ PARK_STUBS = {
 	"tg_helpers.sh": 'tg_send_tracked() { echo "tg $3 $2" | head -1 >> "${STUB_LOG}"; }\n',
 	"dependency_wait_resume.py": (
 		"import json, os, sys\n"
-		"open(os.environ['STUB_LOG'], 'a').write('park ' + ' '.join(sys.argv[1:]) + '\\n')\n"
-		"print(json.dumps({'status': os.environ['STUB_PARK_STATUS'], 'target': 'pr:owner/repo#7'}))\n"
+		"if sys.argv[1] == 'requeue-resolved':\n"
+		"\topen(os.environ['STUB_LOG'], 'a').write('requeue ' + ' '.join(sys.argv[1:]) + '\\n')\n"
+		"\tprint(json.dumps({'status': os.environ['STUB_REQUEUE_STATUS'], 'target': 'pr:owner/repo#7', 'command': 'answer'}))\n"
+		"else:\n"
+		"\topen(os.environ['STUB_LOG'], 'a').write('park ' + ' '.join(sys.argv[1:]) + '\\n')\n"
+		"\tprint(json.dumps({'status': os.environ['STUB_PARK_STATUS'], 'target': 'pr:owner/repo#7'}))\n"
 	),
 }
 HANDLER_STEPS = ((CLARIFY_WF, "Handle blocked clarification output", "clarify"), (PLAN_WF, "Handle blocked planning output", "plan"))
 
 
-def _run_handler(tmp: Path, workflow: Path, step: str, *, status: str, waiting: str = "true") -> list[str]:
+def _run_handler(tmp: Path, workflow: Path, step: str, *, status: str, waiting: str = "true", requeue: str = "error") -> list[str]:
 	bundle = tmp / "bundle"
 	bundle.mkdir()
 	for name, text in PARK_STUBS.items():
@@ -1548,7 +1552,7 @@ def _run_handler(tmp: Path, workflow: Path, step: str, *, status: str, waiting: 
 	(tmp / "rt").mkdir()
 	env = {
 		"PATH": "/usr/bin:/bin", "HOME": str(tmp), "SUPPORT_SCRIPTS_DIR": str(bundle), "RUNTIME_DIR": str(tmp / "rt"),
-		"STUB_LOG": str(tmp / "log"), "STUB_PARK_STATUS": status, "ISSUE_NUMBER": "5", "ISSUE_URL": "https://github.com/owner/repo/issues/5",
+		"STUB_LOG": str(tmp / "log"), "STUB_PARK_STATUS": status, "STUB_REQUEUE_STATUS": requeue, "ISSUE_NUMBER": "5", "ISSUE_URL": "https://github.com/owner/repo/issues/5",
 		"BLOCKED_REASON": "WAITING: pr:owner/repo#7", "WAITING_PARSED": waiting, "WAITING_KIND": "pr",
 		"WAITING_REPO": "owner/repo", "WAITING_NUMBER": "7", "PLAN_COMMENT_FILE": str(tmp / "rt" / "plan_comment.md"),
 	}
@@ -1576,10 +1580,50 @@ def test_blocked_handlers_park_a_wait_and_fall_back_to_blocked() -> None:
 			fallback = _run_handler(Path(td), workflow, step, status="already_resolved")
 		assert "ensure_label_exists ai:blocked owner/repo" in fallback
 		assert any("--add-label ai:blocked" in line for line in fallback)
-		assert any("(dependency wait not parked: already_resolved)" in line for line in fallback if line.startswith("tg "))
+		assert any("(dependency wait not parked: already_resolved, requeue=error)" in line for line in fallback if line.startswith("tg "))
+		with tempfile.TemporaryDirectory() as td:
+			other = _run_handler(Path(td), workflow, step, status="read_failed", requeue="resumed")
+		# Only already_resolved requeues; every other park status keeps today's path.
+		assert not any(line.startswith("requeue ") for line in other)
+		assert any("(dependency wait not parked: read_failed)" in line for line in other if line.startswith("tg "))
 		with tempfile.TemporaryDirectory() as td:
 			plain = _run_handler(Path(td), workflow, step, status="parked", waiting="false")
 		assert not any(line.startswith("park ") for line in plain) and "ensure_label_exists ai:blocked owner/repo" in plain
+
+
+def test_blocked_handlers_requeue_an_already_resolved_wait_once() -> None:
+	# Issue #11079: an already-resolved WAITING target goes on through the helper's
+	# requeue-resolved, and only a repeat or a failure reaches ai:blocked.
+	for workflow, step, phase in HANDLER_STEPS:
+		text = _step_text(workflow, step)
+		assert text.index('= "parked" ]') < text.index("requeue-resolved --repo") < text.index("dependency wait not parked:")
+		with tempfile.TemporaryDirectory() as td:
+			resumed = _run_handler(Path(td), workflow, step, status="already_resolved", requeue="resumed")
+		requeue_lines = [line for line in resumed if line.startswith("requeue ")]
+		assert len(requeue_lines) == 1, resumed
+		assert requeue_lines[0] == (
+			f"requeue requeue-resolved --repo owner/repo --issue-number 5 --kind pr --target-repo owner/repo --number 7 --phase {phase}"
+		)
+		assert not any("ai:blocked" in line for line in resumed), resumed
+		assert not any(line.startswith("tg ") for line in resumed), resumed
+		with tempfile.TemporaryDirectory() as td:
+			reclarified = _run_handler(Path(td), workflow, step, status="already_resolved", requeue="reclarified")
+		assert not any("ai:blocked" in line for line in reclarified) and not any(line.startswith("tg ") for line in reclarified)
+		with tempfile.TemporaryDirectory() as td:
+			repeat = _run_handler(Path(td), workflow, step, status="already_resolved", requeue="repeat")
+		assert "ensure_label_exists ai:blocked owner/repo" in repeat
+		assert any("--add-label ai:blocked" in line for line in repeat)
+		assert any(
+			"(dependency wait not parked: already_resolved, reason=already_resolved_repeat)" in line
+			for line in repeat if line.startswith("tg ")
+		), repeat
+		with tempfile.TemporaryDirectory() as td:
+			failed = _run_handler(Path(td), workflow, step, status="already_resolved", requeue="read_failed")
+		assert any("--add-label ai:blocked" in line for line in failed)
+		assert any("(dependency wait not parked: already_resolved, requeue=read_failed)" in line for line in failed if line.startswith("tg "))
+		with tempfile.TemporaryDirectory() as td:
+			parked = _run_handler(Path(td), workflow, step, status="parked", requeue="resumed")
+		assert not any(line.startswith("requeue ") for line in parked)
 
 
 def test_waiting_helper_is_optional_for_clarify_and_plan_staging() -> None:
@@ -1606,3 +1650,51 @@ def test_blocked_verify_retry_accepts_a_waiting_answer() -> None:
 	assert _blocked_verify_lines(result)[-1] == "CLARIFY_BLOCKED_VERIFY stage=retry outcome=still_blocked exit_code=0"
 	assert "^\\s*WAITING:\\s*.+$" in _read(CLARIFY_WF)
 
+
+
+SETUP_REQUIRED_PHRASES = (
+	"Run-time credentials: a credential, token, account or external resource the code needs only when it runs is not a `BLOCKED:` reason.",
+	"Name it as an UPPER_SNAKE_CASE secret or repository variable with no default value (never a real-looking value); while it is unset, the code skips the feature or fails closed with a logged reason (fail closed when skipping would weaken a security control).",
+	"List each one in a final `SETUP REQUIRED:` block, one line per item: `- NAME (secret | variable | account | resource): <what an operator provisions>; until set: <what the code does>`.",
+	"`BLOCKED:` stays for input needed to write the plan or the code itself (an auth-walled URL's content, an undecided branch name, a commit that does not exist yet).",
+)
+
+
+def test_plan_prompts_route_run_time_credentials_to_setup_required() -> None:
+	# Issue #10696 (Phase 5b): the live heredoc and both prompt files carry it.
+	for source in (PROMPT_PLAN, REPO_ROOT / "prompts" / "_templates" / "mode-plan.txt", PLAN_RUNNER):
+		text = " ".join(_read(source).split())
+		for phrase in SETUP_REQUIRED_PHRASES:
+			assert phrase in text, (source, phrase)
+		# The existing BLOCKED rule is narrowed, not removed.
+		assert "emit exactly `BLOCKED: <short reason>`" in text
+
+
+def test_clear_plan_with_setup_required_block_stays_clear() -> None:
+	parsed_output = _sanitize_plan_output(
+		"Implementation Plan\n"
+		"## Files likely to change\n- `scripts/x.sh`\n"
+		"SETUP REQUIRED:\n"
+		"- STRIPE_API_KEY (secret): create a restricted key; until set: billing sync is skipped with a logged reason\n"
+		"STATUS: CLEAR\n"
+		"PLAN_SELF_CHECK: PASS\n"
+	)
+	assert _blocked_reason(parsed_output) == ""
+	assert _needs_clarification(parsed_output, self_check_gate_enabled=True) is False
+	assert _self_check_blocker_routes_to_blocked(parsed_output, self_check_gate_enabled=True) is False
+
+
+def test_plan_records_setup_operator_steps_after_posting_the_plan() -> None:
+	wf = _read(PLAN_WF)
+	post = wf.index("      - name: Post implementation plan\n")
+	record = wf.index("      - name: Record setup operator steps (plan)\n")
+	journal = wf.index("      - name: Record attempt journal entry (plan)\n")
+	assert post < record < journal
+	block = _plan_step_block("Record setup operator steps (plan)")
+	assert "if: env.SKIP_PLAN != 'true' && steps.parse_plan.outputs.blocked != 'true' && steps.parse_plan.outputs.needs_clarification != 'true'" in block
+	assert "continue-on-error: true" in block
+	assert "SETUP_OPERATOR_STEP_ENABLED: ${{ vars.SETUP_OPERATOR_STEP_ENABLED || 'true' }}" in block
+	assert "AI_COMMENT_SIGNING_SECRET" not in block
+	assert 'setup_op_dir="${SUPPORT_SCRIPTS_DIR:-scripts}"' in block
+	assert 'bash "${setup_op_dir}/setup_required_operator_step.sh"' in block
+	assert "outcome=none reason=helper_missing" in block

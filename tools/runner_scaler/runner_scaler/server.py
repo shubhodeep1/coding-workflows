@@ -53,7 +53,9 @@ class App:
 		wake: threading.Event,
 		log: LogFn = default_log,
 		handle_boot_report: Callable[[str, str, Any], tuple[int, str]] | None = None,
+		ci_overflow: Callable[[], dict[str, Any]] | None = None,
 	):
+		self.ci_overflow_status = ci_overflow
 		self.secret = secret
 		self.handle_event = handle_event
 		self.handle_boot_report = handle_boot_report
@@ -86,6 +88,11 @@ class App:
 			return 400, "invalid json"
 		return self.handle_boot_report(str(headers.get("X-Boot-Droplet") or ""), str(headers.get("X-Boot-Token") or ""), payload)
 
+	def ci_overflow(self) -> tuple[int, str]:
+		if self.ci_overflow_status is None:
+			return 404, "not found"
+		return 200, json.dumps(self.ci_overflow_status(), sort_keys=True)
+
 	def health(self) -> tuple[int, str]:
 		return (200, "ok") if self.healthy() else (503, "reconcile stalled")
 
@@ -107,6 +114,8 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
 		def do_GET(self) -> None:  # noqa: N802 (http.server naming)
 			if self.path == "/healthz":
 				self._reply(*app.health())
+			elif self.path == "/ci-overflow":
+				self._reply(*app.ci_overflow())
 			else:
 				self._reply(404, "not found")
 

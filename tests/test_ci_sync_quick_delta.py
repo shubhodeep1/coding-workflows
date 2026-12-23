@@ -23,6 +23,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -32,6 +33,9 @@ sq = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(sq)
 
 ROOT = sq.ROOT
+sys.path.insert(0, str(ROOT))
+
+from scripts.ci_budget_watch import hosted_timeout_minutes  # noqa: E402
 SCRIPT = sq.SCRIPT
 LIB = sq.LIB
 
@@ -304,7 +308,7 @@ def test_a_refused_delta_dispatch_still_retries_the_full_suite(tmp_path: Path) -
 
 def test_tests_sync_quick_passes_the_delta_switch_and_cap_to_both_steps() -> None:
 	job = sq._ci()["jobs"][sq.SYNC_JOB]
-	assert job["timeout-minutes"] == 30
+	assert hosted_timeout_minutes(job["timeout-minutes"]) == 30
 	steps = {step.get("run", ""): step for step in job["steps"]}
 	for command in ("bash scripts/ci_sync_quick.sh verify", "bash scripts/ci_sync_quick.sh run-tests"):
 		env = steps[command]["env"]

@@ -115,6 +115,12 @@
 #                                                           wrote its state and ended
 #                                                           (outcome=gate_started); the freeze
 #                                                           tag stays for the finish run
+#   PROMOTE_CYCLE_PENDING_FIXES count=<n|unknown> refs=<#id,...[,+more]|none>
+#                                                           printed once right after
+#                                                           PROMOTE_CYCLE_GATE_STARTED; changelog.d
+#                                                           fragments marked fixed (merged, not yet
+#                                                           released); heuristic, log-only, no API
+#                                                           calls (issue #11758)
 #   PROMOTE_CYCLE_FINISH outcome=<dispatched|not_due|already_finished|none|read_failed|gate_overdue|disabled|dispatch_failed> gate_run=<id|none> cycle_run=<id|none>
 #                                                           the poller's finish check, and the
 #                                                           finish phase's already_finished and
@@ -209,6 +215,15 @@
 #   TG_BOT_SECRET, TG_ADMIN_CHAT_ID / TG_CHAT_ID, ALERT_MSG_LEVEL
 #                                       Telegram settings for the WARNING sent when a
 #                                       hold is released (best effort, via tg_helpers.sh)
+#   APPLY_ANALYSIS_STALL_HOURS          default 24 (#11400); an unlatched tracking
+#                                       issue whose project has not progressed for this
+#                                       many hours stops holding the cycle (checked
+#                                       through the dispatcher's stall-check-only mode);
+#                                       0 turns the stall release off
+#   APPLY_ANALYSIS_MAX_PROJECTS         default 2 (#11400); at or above this many open
+#                                       tracking issues no issue is released and the
+#                                       cycle skips cycle_in_flight with
+#                                       projects_at_cap=<n>/<max>
 #   RELEASE_GATE_MAX_RUNNER_WAIT_MINUTES
 #                                       default 30 (issue #10037): before the smoke
 #                                       gate, skip with runner_wait_long while the
@@ -285,6 +300,25 @@
 #                                       compare/<main>...<branch sha> (+2 reads;
 #                                       reason=forward_merge_landed);
 #                                       false logs outcome=not_runner_wait as before
+#   PROMOTE_CYCLE_EVENT_START_ENABLED   default true (promote-cycle P2, Refs #11258).
+#                                       Cycle mode: emits the `event_start` step
+#                                       output that gates the cycle-in-flight,
+#                                       cycle-dispatch and smoke-gate-failure
+#                                       marker steps. Retry check: also
+#                                       re-dispatches when the newest cycle run
+#                                       carries one of those markers and ended
+#                                       less than 24 hours ago (a dispatched
+#                                       cycle at least 10 minutes ago), under
+#                                       the gate-cancel cap: reason=cycle_ended
+#                                       (no open ai:comprehensive-test-pending
+#                                       issue, +1 issues read; then also no
+#                                       queued or running orchestrator run
+#                                       created since the cycle run started,
+#                                       +1 runs read) or
+#                                       reason=gate_failed_main_moved (a code
+#                                       change on main since the failed run's
+#                                       head; +1 compare read). false keeps the
+#                                       check exactly as before
 #   RELEASE_BLOCKER_HEAL_ENABLED        default true (kill switch for the
 #                                       release-blocker reporters below)
 #   RELEASE_BLOCKER_CYCLE_SKIP_STREAK   default 3; consecutive scheduled ticks
@@ -361,6 +395,18 @@
 # released cycle may still own the promote-cycle-frozen tag and its poller
 # deletes that tag without an ownership check when it ends, so a new pinned
 # cycle sharing the tag would lose its freeze.
+#
+# Stall release (#11400): below APPLY_ANALYSIS_MAX_PROJECTS listed tracking
+# issues, every issue that would hold is checked once through
+# `APPLY_ANALYSIS_STALL_CHECK_ONLY=true bash "${APPLY_ANALYSIS_DISPATCHER}"`
+# (the dispatcher owns the single progress check). A project with no progress
+# for APPLY_ANALYSIS_STALL_HOURS is released (PROMOTE_CYCLE_HOLD_RELEASED
+# reason=in_flight_stalled; latch_age_secs carries the idle time; no alert
+# here, the dispatcher sends one WARNING when it dispatches). A missing,
+# failed or disabled stall-check line keeps every issue holding. At or above
+# the project cap with every issue released the cycle still skips
+# cycle_in_flight (detail projects_at_cap=<n>/<max>). The freeze-tag check
+# covers stall releases as well.
 #
 # Operator-step drain (plan item 4d): whenever the `stable` tag resolves, the
 # cycle first runs `operator_step_issue.py tick` with the tag's commit, before
@@ -519,6 +565,16 @@ PROMOTE_CYCLE_FINISH_START_RUN=""
 # contract with the workflow YAML, like the two steps above.
 PROMOTE_CYCLE_FORWARD_MERGE_MARKER_STEP="Record forward-merge-pending skip for the poller retry"
 PROMOTE_CYCLE_FORWARD_MERGE_RETRY_ENABLED="${PROMOTE_CYCLE_FORWARD_MERGE_RETRY_ENABLED:-true}"
+# Event-driven cycle start (promote-cycle P2, Refs #11258). The three marker
+# step names below are a contract with the workflow YAML, like the steps above.
+PROMOTE_CYCLE_EVENT_START_ENABLED="${PROMOTE_CYCLE_EVENT_START_ENABLED:-true}"
+PROMOTE_CYCLE_IN_FLIGHT_MARKER_STEP="Record cycle-in-flight skip for the poller retry"
+PROMOTE_CYCLE_DISPATCH_MARKER_STEP="Record cycle dispatch for the poller retry"
+PROMOTE_CYCLE_GATE_FAILED_MARKER_STEP="Record smoke-gate failure for the poller retry"
+# Set by the poller workflow only: a file the same job's "Process each tracking
+# issue" step writes when it dispatched a verifying run this tick (empty
+# default: no hold, as before).
+PROMOTE_CYCLE_VERIFYING_DISPATCH_MARKER_FILE="${PROMOTE_CYCLE_VERIFYING_DISPATCH_MARKER_FILE:-}"
 APPLY_ANALYSIS_DISPATCHER="${APPLY_ANALYSIS_DISPATCHER:-${SCRIPT_DIR}/apply_analysis_on_main.sh}"
 PROMOTE_CYCLE_OPERATOR_STEP_HELPER="${PROMOTE_CYCLE_OPERATOR_STEP_HELPER:-${SCRIPT_DIR}/operator_step_issue.py}"
 PROMOTE_CYCLE_PIN_ENABLED="${PROMOTE_CYCLE_PIN_ENABLED:-true}"
@@ -535,6 +591,17 @@ PROMOTE_CYCLE_HOLD_MAX_HOURS="${PROMOTE_CYCLE_HOLD_MAX_HOURS:-24}"
 if ! [[ "${PROMOTE_CYCLE_HOLD_MAX_HOURS}" =~ ^[1-9][0-9]{0,5}$ ]]; then
 	echo "::warning::PROMOTE_CYCLE_HOLD_MAX_HOURS must be a positive integer; using 24."
 	PROMOTE_CYCLE_HOLD_MAX_HOURS=24
+fi
+# Stall release settings (#11400), validated like the dispatcher's own copy.
+APPLY_ANALYSIS_STALL_HOURS="${APPLY_ANALYSIS_STALL_HOURS:-24}"
+if ! [[ "${APPLY_ANALYSIS_STALL_HOURS}" =~ ^(0|[1-9][0-9]{0,5})$ ]]; then
+	echo "::warning::APPLY_ANALYSIS_STALL_HOURS must be an integer from 0 to 999999; using 24."
+	APPLY_ANALYSIS_STALL_HOURS=24
+fi
+APPLY_ANALYSIS_MAX_PROJECTS="${APPLY_ANALYSIS_MAX_PROJECTS:-2}"
+if ! [[ "${APPLY_ANALYSIS_MAX_PROJECTS}" =~ ^[1-9][0-9]{0,5}$ ]]; then
+	echo "::warning::APPLY_ANALYSIS_MAX_PROJECTS must be a positive integer; using 2."
+	APPLY_ANALYSIS_MAX_PROJECTS=2
 fi
 # Release-blocker reporters (Phase 2b, Refs #8291). Like the hold settings, a
 # bad value warns and falls back: a reporter must never stop the cycle.
@@ -831,6 +898,68 @@ is_truthy()
 		1|true|yes|on) return 0 ;;
 		*) return 1 ;;
 	esac
+}
+
+# promote_cycle_pending_fixes_line [dir]: print one log-only line
+#   PROMOTE_CYCLE_PENDING_FIXES count=<n|unknown> refs=<#id,...[,+more]|none>
+# count is the number of <dir>/*.md fragments (default changelog.d) whose
+# first line is exactly "<!-- changelog: fixed -->" (a trailing CR ignored);
+# refs lists the leading "<1-12 digits>-" issue/PR prefix of each counted
+# filename, sorted, deduplicated and capped at 20 entries (",+more" when
+# capped). Files without that prefix count but are not listed. An unreadable directory prints count=unknown.
+# Heuristic only: the cycle checks out main, which can be ahead of the pinned
+# candidate, and a release's fragment deletion reaches main only through the
+# forward merge. Zero API calls; always returns 0 so it never fails the cycle.
+# Output carries only integers and #<digits> tokens, never file content.
+# Refs #11684 (issue #11758).
+promote_cycle_pending_fixes_line()
+{
+	local pfl_dir="${1:-changelog.d}"
+	local pfl_file=""
+	local pfl_first=""
+	local pfl_base=""
+	local pfl_count=0
+	local pfl_refs=""
+	local pfl_idx=0
+	local -a pfl_ids=()
+	local -a pfl_sorted=()
+	if [ ! -d "${pfl_dir}" ] || [ ! -r "${pfl_dir}" ] || [ ! -x "${pfl_dir}" ]; then
+		echo "PROMOTE_CYCLE_PENDING_FIXES count=unknown refs=none"
+		return 0
+	fi
+	for pfl_file in "${pfl_dir}"/*.md; do
+		[ -f "${pfl_file}" ] || continue
+		pfl_first=""
+		# Group the read so a failed open of an unreadable fragment is silenced too.
+		# Same parsing as auto_release_pending_fixes_report
+		# (scripts/auto_release_stable.sh): bounded read, CR stripped,
+		# "<digits>-" prefix normalized base 10, so both lines agree.
+		{ IFS= read -r -n 64 pfl_first < "${pfl_file}"; } 2>/dev/null || true
+		pfl_first="${pfl_first%$'\r'}"
+		[ "${pfl_first}" = "<!-- changelog: fixed -->" ] || continue
+		pfl_count=$(( pfl_count + 1 ))
+		pfl_base="${pfl_file##*/}"
+		if [[ "${pfl_base}" =~ ^([0-9]{1,12})- ]]; then
+			pfl_ids+=("$(( 10#${BASH_REMATCH[1]} ))")
+		fi
+	done
+	if [ "${#pfl_ids[@]}" -gt 0 ]; then
+		mapfile -t pfl_sorted < <(printf '%s\n' "${pfl_ids[@]}" | sort -n -u) || true
+	fi
+	for pfl_idx in "${!pfl_sorted[@]}"; do
+		if [ "${pfl_idx}" -ge 20 ]; then
+			pfl_refs="${pfl_refs},+more"
+			break
+		fi
+		[[ "${pfl_sorted[${pfl_idx}]}" =~ ^[0-9]+$ ]] || continue
+		if [ -n "${pfl_refs}" ]; then
+			pfl_refs="${pfl_refs},#${pfl_sorted[${pfl_idx}]}"
+		else
+			pfl_refs="#${pfl_sorted[${pfl_idx}]}"
+		fi
+	done
+	echo "PROMOTE_CYCLE_PENDING_FIXES count=${pfl_count} refs=${pfl_refs:-none}"
+	return 0
 }
 
 # is_code_path <path>: 0 when the path counts as a code change.
@@ -1528,6 +1657,48 @@ promote_cycle_hold_decide()
 	return "${rc}"
 }
 
+# promote_cycle_hold_stall_release <decisions>
+# Stall release (#11400). Runs the dispatcher's stall-check-only mode once for
+# every `hold <n>` decision and prints the decisions with each stalled issue
+# turned into `release <n> in_flight_stalled <idle_secs>`. A missing, failed,
+# disabled or malformed APPLY_ANALYSIS_STALL_CHECK line prints the decisions
+# unchanged (fail closed: every issue keeps holding).
+promote_cycle_hold_stall_release()
+{
+	local decisions="$1"
+	local hold_csv stall_line stalled idle_pairs outcome
+	hold_csv="$(printf '%s\n' "${decisions}" | awk '$1 == "hold" && $2 ~ /^[1-9][0-9]*$/ { print $2 }' | paste -sd, -)"
+	if [ -z "${hold_csv}" ]; then
+		printf '%s\n' "${decisions}"
+		return 0
+	fi
+	# The check runs once; its stderr (warnings) reaches the job log as is.
+	stall_line="$(APPLY_ANALYSIS_STALL_CHECK_ONLY=true \
+		APPLY_ANALYSIS_STALL_CHECK_ISSUES="${hold_csv}" \
+		APPLY_ANALYSIS_STALL_HOURS="${APPLY_ANALYSIS_STALL_HOURS}" \
+		APPLY_ANALYSIS_MAX_PROJECTS="${APPLY_ANALYSIS_MAX_PROJECTS}" \
+		GITHUB_OUTPUT="" \
+		bash "${APPLY_ANALYSIS_DISPATCHER}" | sed -n '/^APPLY_ANALYSIS_STALL_CHECK /p' | tail -n 1)" || stall_line=""
+	stalled="$(printf '%s\n' "${stall_line}" | sed -n 's/^APPLY_ANALYSIS_STALL_CHECK outcome=ok .*stalled=\([^ ]*\).*/\1/p')"
+	idle_pairs="$(printf '%s\n' "${stall_line}" | sed -n 's/^APPLY_ANALYSIS_STALL_CHECK outcome=ok .*idle_secs=\([^ ]*\).*/\1/p')"
+	if ! [[ "${stalled}" =~ ^([1-9][0-9]*(,[1-9][0-9]*)*|none)$ ]] || ! [[ "${idle_pairs}" =~ ^[1-9][0-9]*:[0-9]+(,[1-9][0-9]*:[0-9]+)*$ ]]; then
+		outcome="$(printf '%s\n' "${stall_line}" | sed -n 's/^APPLY_ANALYSIS_STALL_CHECK outcome=\([a-z_]*\).*/\1/p')"
+		echo "::warning::Promote cycle hold: stall check unavailable (${outcome:-missing}); keeping tracking issues ${hold_csv} holding." >&2
+		printf '%s\n' "${decisions}"
+		return 0
+	fi
+	printf '%s\n' "${decisions}" | awk -v stalled=",${stalled}," -v pairs=",${idle_pairs}," '
+		$1 == "hold" && index(stalled, "," $2 ",") > 0 {
+			p = index(pairs, "," $2 ":")
+			if (p > 0) {
+				rest = substr(pairs, p + length($2) + 2)
+				idle = substr(rest, 1, index(rest, ",") - 1)
+				if (idle ~ /^[0-9]+$/) { print "release " $2 " in_flight_stalled " idle; next }
+			}
+		}
+		{ print }'
+}
+
 # promote_cycle_hold_guard <listing_json> <in_flight_csv>
 # Guard 2 when tracking issues are open. Exits through skip_cycle while any
 # issue still holds; returns 0 when every issue was released. Runs in the
@@ -1546,20 +1717,41 @@ promote_cycle_hold_guard()
 	latch_json="$(printf '%s\n' "${PROMOTE_CYCLE_HOLD_LATCH_LABELS[@]}" | jq -R . | jq -sc .)"
 	candidates="$(printf '%s' "${listing}" | jq -r --argjson L "${latch_json}" '.[] | . as $i | select(any($L[]; . as $l | any(($i.labels // [])[]; . == $l))) | .number' 2>/dev/null || true)"
 	if [ -z "${candidates}" ]; then
-		skip_cycle cycle_in_flight "tracking_issues=${in_flight_csv}"
-	fi
-	mapfile -t candidate_list <<< "${candidates}"
-	if ! history_json="$(promote_cycle_hold_history "${GITHUB_REPOSITORY%%/*}" "${GITHUB_REPOSITORY#*/}" "${candidate_list[@]}")"; then
-		echo "::warning::Promote cycle hold: label history unavailable; keeping tracking issues $(printf '%s\n' "${candidate_list[@]}" | paste -sd, -) holding."
-		history_json=""
-	fi
-	now="$(date -u +%s)"
-	cap_secs=$((PROMOTE_CYCLE_HOLD_MAX_HOURS * 3600))
-	if ! decisions="$(promote_cycle_hold_decide "${listing}" "${history_json}" "${now}" "${cap_secs}" 2>/dev/null)"; then
-		echo "::warning::Promote cycle hold: could not evaluate the latch ages; keeping every tracking issue holding."
-		skip_cycle cycle_in_flight "tracking_issues=${in_flight_csv}"
+		# No latch label: with the stall release off this is today's skip.
+		if [ "${APPLY_ANALYSIS_STALL_HOURS}" -eq 0 ]; then
+			skip_cycle cycle_in_flight "tracking_issues=${in_flight_csv}"
+		fi
+		# Stall release on (#11400): every listed issue holds unless the stall
+		# check below releases it; no label-history read is needed.
+		if ! decisions="$(printf '%s' "${listing}" | jq -r '.[] | select((.number | type) == "number") | "hold \(.number)"' 2>/dev/null)"; then
+			skip_cycle cycle_in_flight "tracking_issues=${in_flight_csv}"
+		fi
+	else
+		mapfile -t candidate_list <<< "${candidates}"
+		if ! history_json="$(promote_cycle_hold_history "${GITHUB_REPOSITORY%%/*}" "${GITHUB_REPOSITORY#*/}" "${candidate_list[@]}")"; then
+			echo "::warning::Promote cycle hold: label history unavailable; keeping tracking issues $(printf '%s\n' "${candidate_list[@]}" | paste -sd, -) holding."
+			history_json=""
+		fi
+		now="$(date -u +%s)"
+		cap_secs=$((PROMOTE_CYCLE_HOLD_MAX_HOURS * 3600))
+		if ! decisions="$(promote_cycle_hold_decide "${listing}" "${history_json}" "${now}" "${cap_secs}" 2>/dev/null)"; then
+			echo "::warning::Promote cycle hold: could not evaluate the latch ages; keeping every tracking issue holding."
+			skip_cycle cycle_in_flight "tracking_issues=${in_flight_csv}"
+		fi
 	fi
 	listed_count="$(printf '%s' "${listing}" | jq -r 'length' 2>/dev/null || echo "")"
+	# Project cap (#11400): at or above APPLY_ANALYSIS_MAX_PROJECTS open
+	# tracking issues the cycle never adds another project. With holders left
+	# the loop below gives today's skip; with every issue released the skip
+	# keeps the stable cycle_in_flight reason (release-blocker classifiers key
+	# on it). Below the cap, issues that would hold get the stall check.
+	if [[ "${listed_count}" =~ ^[0-9]+$ ]] && [ "${listed_count}" -ge "${APPLY_ANALYSIS_MAX_PROJECTS}" ]; then
+		if [ -n "${decisions}" ] && ! printf '%s\n' "${decisions}" | grep -qv '^release '; then
+			skip_cycle cycle_in_flight "tracking_issues=${in_flight_csv} projects_at_cap=${listed_count}/${APPLY_ANALYSIS_MAX_PROJECTS}"
+		fi
+	elif [ "${APPLY_ANALYSIS_STALL_HOURS}" -gt 0 ] && printf '%s\n' "${decisions}" | grep -q '^hold '; then
+		decisions="$(promote_cycle_hold_stall_release "${decisions}")"
+	fi
 	# While the freeze tag exists the follower keeps promote-candidate (which
 	# every internal-*.yml wrapper calls) on the parked cycle's candidate, so a
 	# new cycle would run old pipeline code: keep holding until the tag is gone.
@@ -1602,6 +1794,13 @@ promote_cycle_hold_guard()
 				fi
 				hours=$((age / 3600))
 				PROMOTE_CYCLE_HOLD_RELEASED_ISSUES+="${issue_number},"
+				if [ "${detail}" = "in_flight_stalled" ]; then
+					# Stall release (#11400): same keys for parser stability;
+					# latch_age_secs carries the idle time. No alert here.
+					echo "PROMOTE_CYCLE_HOLD_RELEASED tracking_issue=${issue_number} reason=in_flight_stalled latch_age_secs=${age} max_hours=${APPLY_ANALYSIS_STALL_HOURS}"
+					echo "::warning::Promote cycle hold released: tracking issue #${issue_number} has made no progress for ${hours}h (stall limit ${APPLY_ANALYSIS_STALL_HOURS}h); the cycle no longer waits for it."
+					continue
+				fi
 				echo "PROMOTE_CYCLE_HOLD_RELEASED tracking_issue=${issue_number} reason=${detail} latch_age_secs=${age} max_hours=${PROMOTE_CYCLE_HOLD_MAX_HOURS}"
 				echo "::warning::Promote cycle hold released: tracking issue #${issue_number} has been parked on ${detail} for ${hours}h (cap ${PROMOTE_CYCLE_HOLD_MAX_HOURS}h); the cycle no longer waits for it."
 				promote_cycle_hold_alert "Promote cycle: tracking issue #${issue_number} in ${GITHUB_REPOSITORY} has been parked on ${detail} for ${hours}h (cap ${PROMOTE_CYCLE_HOLD_MAX_HOURS}h); the daily cycle no longer waits for it."
@@ -2235,12 +2434,53 @@ release_blocker_on_skip()
 # so the first gate-busy retry shows at least retries=1 and, under the default
 # cap of 3, a busy gate gets at most 2 more retries. Scheduled and plain manual
 # gate_busy skips carry no marker (outcome=not_runner_wait, unchanged).
+#
+# Promote-cycle P2 (Refs #11258), only while PROMOTE_CYCLE_EVENT_START_ENABLED
+# is truthy (false keeps every line and call above exactly as before):
+#   - there is no age floor before the jobs read; once the marker is known the
+#     legacy reasons above still need 60 minutes and a dispatched cycle 10
+#     (outcome=not_due);
+#   - a successful newest cycle run whose "Record cycle-in-flight skip for the
+#     poller retry" or "Record cycle dispatch for the poller retry" marker step
+#     ran gives reason=cycle_ended: after the shared cap block, one
+#     issues?labels=<PROMOTE_CYCLE_TRACKING_LABEL>&state=open read must list no
+#     issue (outcome=cycle_open open=<n> otherwise; a failed read logs
+#     outcome=read_failed lookup=issues); for either marker, one
+#     APPLY_ANALYSIS_ORCHESTRATE_WORKFLOW_FILE (default
+#     internal-orchestrate.yml) runs read (created=>= the cycle run's
+#     created_at when known) must also show no queued or running
+#     run created since the cycle run started (its created_at; no upper
+#     bound, so the verifying run the poller dispatches later also holds it),
+#     since the tracking issue only exists once that run has decomposed
+#     the doc (outcome=cycle_open ... detail=orchestrate_in_flight; a failed
+#     read logs outcome=read_failed lookup=orchestrate_runs);
+#   - a failed newest cycle run (completed/failure) whose "Record smoke-gate
+#     failure for the poller retry" marker step ran gives
+#     reason=gate_failed_main_moved: after the cap, one compare read from the
+#     run's head to main (code_changes_between, same non-code path rules)
+#     must show a code change (outcome=no_code_change otherwise; a failed read
+#     logs outcome=read_failed lookup=compare, an unusable head lookup=head).
+#     A failed run without that marker logs the unchanged not_runner_wait
+#     conclusion=failure line.
+# Both share PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX (outcome=cap_reached) and the
+# runner-wait check below. API budget: +1 issues read for cycle_ended (+1
+# orchestrator runs read when no labelled issue is open), +1
+# compare read for gate_failed_main_moved, only for a due, uncapped
+# candidate. A failed read dispatches nothing.
 promote_cycle_retry_check()
 {
 	local rc_runs="" rc_active="" rc_fields="" rc_id="" rc_status="" rc_conclusion="" rc_updated="" rc_age="" rc_jobs="" rc_marker=""
 	local rc_head="" rc_cancel_marker="" rc_busy_marker="" rc_reason="" rc_tip_retries="" rc_head_full="" rc_head_retries="0"
 	local rc_fm_marker="0" rc_compare_json="" rc_compare_status="" rc_compare_raw="" rc_stable_sha=""
 	local rc_cutoff="0" rc_def="" rc_wait="" rc_wait_outcome="" rc_wait_min=""
+	local rc_event_start="false" rc_gate_failed_run="false" rc_event_marker="0" rc_min_age="60"
+	local rc_issues_json="" rc_open="" rc_cmp_rc="0" rc_dispatch_marker="0" rc_orch_json="" rc_orch_active="" rc_created="" rc_start_head=""
+	if is_truthy "${PROMOTE_CYCLE_EVENT_START_ENABLED}"; then
+		# P2: no floor before the jobs read; only a dispatched cycle waits
+		# 10 minutes, and the legacy reasons 60, once the marker is known.
+		rc_event_start="true"
+		rc_min_age="0"
+	fi
 	if ! is_truthy "${PROMOTE_CYCLE_ENABLED}"; then
 		echo "PROMOTE_CYCLE_RETRY outcome=disabled reason=cycle_disabled"
 		return 0
@@ -2279,15 +2519,21 @@ promote_cycle_retry_check()
 		return 0
 	fi
 	if [ "${rc_status}" != "completed" ] || [ "${rc_conclusion}" != "success" ]; then
-		echo "PROMOTE_CYCLE_RETRY outcome=not_runner_wait run=${rc_id} conclusion=$(printf '%s' "${rc_conclusion:-none}" | tr -cd 'a-z_')"
-		return 0
+		# P2: a failed run may carry the smoke-gate-failure marker; only that
+		# marker is accepted for it below.
+		if [ "${rc_event_start}" = "true" ] && [ "${rc_status}" = "completed" ] && [ "${rc_conclusion}" = "failure" ]; then
+			rc_gate_failed_run="true"
+		else
+			echo "PROMOTE_CYCLE_RETRY outcome=not_runner_wait run=${rc_id} conclusion=$(printf '%s' "${rc_conclusion:-none}" | tr -cd 'a-z_')"
+			return 0
+		fi
 	fi
 	rc_age="$(jq -rn --arg ts "${rc_updated:-}" '($ts | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601?) as $t | if $t == null then empty else ([((now - $t) / 60 | floor), 0] | max) end' 2>/dev/null || true)"
 	if ! [[ "${rc_age}" =~ ^[0-9]+$ ]]; then
 		echo "PROMOTE_CYCLE_RETRY outcome=read_failed lookup=updated_at run=${rc_id}"
 		return 0
 	fi
-	if [ "${rc_age}" -lt 60 ]; then
+	if [ "${rc_age}" -lt "${rc_min_age}" ]; then
 		echo "PROMOTE_CYCLE_RETRY outcome=not_due run=${rc_id} age_min=${rc_age}"
 		return 0
 	fi
@@ -2301,8 +2547,27 @@ promote_cycle_retry_check()
 		echo "PROMOTE_CYCLE_RETRY outcome=read_failed lookup=jobs run=${rc_id}"
 		return 0
 	fi
-	rc_marker="$(printf '%s' "${rc_jobs}" | jq -r --arg step "${PROMOTE_CYCLE_RETRY_MARKER_STEP}" '[.jobs[]? | .steps[]? | select((.name // "") == $step and (.conclusion // "") == "success")] | length' 2>/dev/null || echo 0)"
+	if [ "${rc_gate_failed_run}" = "true" ]; then
+		rc_marker="0"
+	else
+		rc_marker="$(printf '%s' "${rc_jobs}" | jq -r --arg step "${PROMOTE_CYCLE_RETRY_MARKER_STEP}" '[.jobs[]? | .steps[]? | select((.name // "") == $step and (.conclusion // "") == "success")] | length' 2>/dev/null || echo 0)"
+	fi
+	# P2: the legacy reasons keep their 60-minute floor (a no-op while the
+	# switch is off, because the check above already needed 60 minutes).
+	if [[ "${rc_marker}" =~ ^[0-9]+$ ]] && [ "${rc_marker}" -gt 0 ] && [ "${rc_age}" -lt 60 ]; then
+		echo "PROMOTE_CYCLE_RETRY outcome=not_due run=${rc_id} age_min=${rc_age}"
+		return 0
+	fi
 	if ! [[ "${rc_marker}" =~ ^[0-9]+$ ]] || [ "${rc_marker}" -eq 0 ]; then
+		if [ "${rc_gate_failed_run}" = "true" ]; then
+			# P2: a failed run counts only with the smoke-gate-failure marker.
+			rc_event_marker="$(printf '%s' "${rc_jobs}" | jq -r --arg step "${PROMOTE_CYCLE_GATE_FAILED_MARKER_STEP}" '[.jobs[]? | .steps[]? | select((.name // "") == $step and (.conclusion // "") == "success")] | length' 2>/dev/null || echo 0)"
+			if ! [[ "${rc_event_marker}" =~ ^[0-9]+$ ]] || [ "${rc_event_marker}" -eq 0 ]; then
+				echo "PROMOTE_CYCLE_RETRY outcome=not_runner_wait run=${rc_id} conclusion=failure"
+				return 0
+			fi
+			rc_reason="gate_failed_main_moved"
+		else
 		# Issue #10266: a gate that cancelled itself for a long runner wait.
 		rc_cancel_marker="$(printf '%s' "${rc_jobs}" | jq -r --arg step "${PROMOTE_CYCLE_GATE_CANCEL_MARKER_STEP}" '[.jobs[]? | .steps[]? | select((.name // "") == $step and (.conclusion // "") == "success")] | length' 2>/dev/null || echo 0)"
 		if [[ "${rc_cancel_marker}" =~ ^[0-9]+$ ]] && [ "${rc_cancel_marker}" -gt 0 ]; then
@@ -2317,13 +2582,36 @@ promote_cycle_retry_check()
 					rc_fm_marker="$(printf '%s' "${rc_jobs}" | jq -r --arg step "${PROMOTE_CYCLE_FORWARD_MERGE_MARKER_STEP}" '[.jobs[]? | .steps[]? | select((.name // "") == $step and (.conclusion // "") == "success")] | length' 2>/dev/null || echo 0)"
 				fi
 				if ! [[ "${rc_fm_marker}" =~ ^[0-9]+$ ]] || [ "${rc_fm_marker}" -eq 0 ]; then
-					echo "PROMOTE_CYCLE_RETRY outcome=not_runner_wait run=${rc_id}"
-					return 0
+					# P2: a cycle_in_flight skip or a dispatched cycle, read
+					# from the same jobs response (no API call is added).
+					if [ "${rc_event_start}" = "true" ]; then
+						rc_event_marker="$(printf '%s' "${rc_jobs}" | jq -r --arg step_a "${PROMOTE_CYCLE_IN_FLIGHT_MARKER_STEP}" --arg step_b "${PROMOTE_CYCLE_DISPATCH_MARKER_STEP}" '[.jobs[]? | .steps[]? | select(((.name // "") == $step_a or (.name // "") == $step_b) and (.conclusion // "") == "success")] | length' 2>/dev/null || echo 0)"
+					fi
+					if ! [[ "${rc_event_marker}" =~ ^[0-9]+$ ]] || [ "${rc_event_marker}" -eq 0 ]; then
+						echo "PROMOTE_CYCLE_RETRY outcome=not_runner_wait run=${rc_id}"
+						return 0
+					fi
+					rc_reason="cycle_ended"
+					# A dispatched cycle (no cycle-in-flight skip) has the
+					# 10-minute floor; both markers get the orchestrator-run
+					# check below.
+					rc_dispatch_marker="$(printf '%s' "${rc_jobs}" | jq -r --arg step_a "${PROMOTE_CYCLE_IN_FLIGHT_MARKER_STEP}" --arg step_b "${PROMOTE_CYCLE_DISPATCH_MARKER_STEP}" '[.jobs[]? | .steps[]? | select((.conclusion // "") == "success") | (.name // "")] | if index($step_a) != null then 0 elif index($step_b) != null then 1 else 0 end' 2>/dev/null || echo 0)"
+				else
+					rc_reason="forward_merge_landed"
 				fi
-				rc_reason="forward_merge_landed"
 			else
 				rc_reason="gate_busy_retry"
 			fi
+		fi
+		fi # end of the P2 gate-failed branch (legacy chain left unindented)
+		# P2: the legacy reasons keep their 60-minute floor.
+		if [ "${rc_age}" -lt 60 ] && [ "${rc_reason}" != "cycle_ended" ] && [ "${rc_reason}" != "gate_failed_main_moved" ]; then
+			echo "PROMOTE_CYCLE_RETRY outcome=not_due run=${rc_id} age_min=${rc_age}"
+			return 0
+		fi
+		if [ "${rc_dispatch_marker}" = "1" ] && [ "${rc_age}" -lt 10 ]; then
+			echo "PROMOTE_CYCLE_RETRY outcome=not_due run=${rc_id} age_min=${rc_age}"
+			return 0
 		fi
 		# Counted on any head: each retry runs on main's tip at dispatch, so a
 		# head_sha filter restarts the count whenever main moves, and a pool
@@ -2338,6 +2626,25 @@ promote_cycle_retry_check()
 		# is added. An unusable head skips only the per-tip count.
 		rc_head_full=""
 		[[ "${rc_head:-}" =~ ^[0-9a-f]{40}$ ]] && rc_head_full="${rc_head}"
+		if [ "${rc_reason}" = "gate_failed_main_moved" ]; then
+			# P2: a failed [cycle-finish] run is dispatched on main as it is
+			# at finish time, so its head is not the commit the smoke gate
+			# tested. Key the compare (and the per-tip cap) on the newest
+			# schedule or [cycle-retry] start run created before it, from the
+			# same runs listing (no API call). None listed: its own head, as
+			# the failed-attempt guard falls back.
+			rc_start_head="$(printf '%s' "${rc_runs}" | jq -r --arg id "${rc_id}" --arg retry_title "${PROMOTE_CYCLE_RETRY_TITLE}" --arg finish_prefix "${PROMOTE_CYCLE_FINISH_TITLE_PREFIX}" '
+				([.workflow_runs[]? | select(((.id // "") | tostring) == $id)] | first // {}) as $newest
+				| if ((($newest.display_title // "") | tostring) | startswith($finish_prefix)) then
+					([.workflow_runs[]? | select(.event == "schedule" or (.event == "workflow_dispatch" and (.display_title // "") == $retry_title))
+						| select(((.created_at // "") | tostring) < (($newest.created_at // "") | tostring))]
+						| sort_by(.created_at) | last // {} | ((.head_sha // "") | tostring))
+				else "" end' 2>/dev/null || true)"
+			if [[ "${rc_start_head}" =~ ^[0-9a-f]{40}$ ]]; then
+				rc_head_full="${rc_start_head}"
+				rc_head="${rc_start_head}"
+			fi
+		fi
 		rc_head="$(printf '%s' "${rc_head:-}" | tr -cd '0-9a-f' | cut -c1-12)"
 		rc_tip_retries="$(printf '%s' "${rc_runs}" | jq -r --arg retry_title "${PROMOTE_CYCLE_RETRY_TITLE}" '[.workflow_runs[]? | select(.event == "workflow_dispatch" and (.display_title // "") == $retry_title) | select((((.created_at // "") | tostring | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601?) // 0) > (now - 86400))] | length' 2>/dev/null || true)"
 		if ! [[ "${rc_tip_retries}" =~ ^[0-9]+$ ]]; then
@@ -2392,6 +2699,91 @@ promote_cycle_retry_check()
 			fi
 			if [ "${rc_compare_raw}" != "behind" ] && [ "${rc_compare_raw}" != "identical" ]; then
 				echo "PROMOTE_CYCLE_RETRY outcome=forward_merge_pending run=${rc_id} status=${rc_compare_status}"
+				return 0
+			fi
+		fi
+		if [ "${rc_reason}" = "cycle_ended" ] && [ -n "${PROMOTE_CYCLE_VERIFYING_DISPATCH_MARKER_FILE}" ] \
+			&& [ -s "${PROMOTE_CYCLE_VERIFYING_DISPATCH_MARKER_FILE}" ]; then
+			# P2: the poller dispatched a verifying run earlier in this job and
+			# removed the proving label; that run may not be listed yet, so the
+			# reads below could both see nothing. Hold without an API call.
+			echo "PROMOTE_CYCLE_RETRY outcome=cycle_open run=${rc_id} open=0 reason=${rc_reason} detail=verifying_dispatched"
+			return 0
+		fi
+		if [ "${rc_reason}" = "cycle_ended" ]; then
+			# P2 (§14 audit): the runs listing and the jobs read carry no issue
+			# labels, so one labelled-issues read is needed. It runs after the
+			# cap so a capped candidate spends no call. A failed read, or any
+			# open labelled issue (pull requests excluded), dispatches nothing.
+			rc_open=""
+			if rc_issues_json="$(gh_retry gh api "repos/${GITHUB_REPOSITORY}/issues?labels=$(printf '%s' "${PROMOTE_CYCLE_TRACKING_LABEL}" | sed 's/:/%3A/g; s/,/%2C/g')&state=open&per_page=100" 2>/dev/null)"; then
+				rc_open="$(printf '%s' "${rc_issues_json}" | jq -r 'if type == "array" then ([.[] | select(has("pull_request") | not)] | length) else empty end' 2>/dev/null || true)"
+			fi
+			if ! [[ "${rc_open}" =~ ^[0-9]+$ ]]; then
+				echo "PROMOTE_CYCLE_RETRY outcome=read_failed lookup=issues run=${rc_id} reason=${rc_reason}"
+				return 0
+			fi
+			if [ "${rc_open}" -gt 0 ]; then
+				echo "PROMOTE_CYCLE_RETRY outcome=cycle_open run=${rc_id} open=${rc_open} reason=${rc_reason}"
+				return 0
+			fi
+			# A dispatched cycle's tracking issue exists only once its
+			# orchestrator run has decomposed the doc (§14 audit: no read above
+			# carries orchestrator runs, so one runs read, for either marker:
+			# the poller also dispatches the verifying run and removes the
+			# label in one tick after a cycle-in-flight skip). A queued or
+			# running run (wedged queued runs aside) holds
+			# the retry; a failed read dispatches nothing. Only a run created
+			# since the cycle run started (its created_at, taken from the runs
+			# listing above, no extra call) counts. There is no upper bound:
+			# the poller dispatches the verifying project's orchestrator run
+			# after the cycle run ended and removes the proving label in the
+			# same tick, so that run must hold the retry until the verifying
+			# tracking issue exists. Without matching a run to the cycle, an
+			# unrelated orchestrator run created after the cycle started also
+			# holds it until that run finishes (the safe direction). An unknown
+			# start time counts every active run. With a known start time the
+			# read is scoped to runs created since then (created=>=, as in
+			# gate_wait_expired_repo_queued), so newer runs cannot push the relevant
+			# one off the 100-run page.
+			if [ "${rc_reason}" = "cycle_ended" ]; then
+				rc_orch_active=""
+				rc_created="$(printf '%s' "${rc_runs}" | jq -r --arg id "${rc_id}" '[.workflow_runs[]? | select(((.id // "") | tostring) == $id)] | (first // {}) | (.created_at // "") | tostring' 2>/dev/null || true)"
+				[[ "${rc_created}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z$ ]] || rc_created=""
+				if rc_orch_json="$(gh_retry gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/${APPLY_ANALYSIS_ORCHESTRATE_WORKFLOW_FILE:-internal-orchestrate.yml}/runs?per_page=100${rc_created:+&created=>=${rc_created}}" 2>/dev/null)"; then
+					rc_orch_active="$(printf '%s' "${rc_orch_json}" | jq -r --argjson zq_cutoff "${rc_cutoff}" --arg lo "${rc_created}" "${rc_def}"'if (.workflow_runs | type) == "array" then ([.workflow_runs[] | select(.status == "queued" or .status == "in_progress" or .status == "waiting" or .status == "requested" or .status == "pending") | select(is_wedged_queued($zq_cutoff) | not) | select(((.created_at // "") | tostring) as $c | ($lo == "" or $c == "" or $c >= $lo))] | length) else empty end' 2>/dev/null || true)"
+				fi
+				if ! [[ "${rc_orch_active}" =~ ^[0-9]+$ ]]; then
+					echo "PROMOTE_CYCLE_RETRY outcome=read_failed lookup=orchestrate_runs run=${rc_id} reason=${rc_reason}"
+					return 0
+				fi
+				if [ "${rc_orch_active}" -gt 0 ]; then
+					echo "PROMOTE_CYCLE_RETRY outcome=cycle_open run=${rc_id} open=0 reason=${rc_reason} detail=orchestrate_in_flight active_runs=${rc_orch_active}"
+					return 0
+				fi
+			fi
+		fi
+		if [ "${rc_reason}" = "gate_failed_main_moved" ]; then
+			# P2 (§14 audit): no earlier read here carries the diff since the
+			# failed run's head, so one compare read is needed (after the cap).
+			# The run head is the failed tip, the same one the cycle's failed-
+			# attempt guard uses; the non-code path rules are is_code_path's.
+			if [ -z "${rc_head_full}" ]; then
+				echo "PROMOTE_CYCLE_RETRY outcome=read_failed lookup=head run=${rc_id} reason=${rc_reason}"
+				return 0
+			fi
+			rc_cmp_rc=0
+			code_changes_between "${rc_head_full}" "${PROMOTE_CYCLE_DEFAULT_BRANCH}" || rc_cmp_rc=$?
+			if [ "${rc_cmp_rc}" -eq 2 ]; then
+				echo "PROMOTE_CYCLE_RETRY outcome=read_failed lookup=compare run=${rc_id} reason=${rc_reason}"
+				return 0
+			fi
+			if [ "${rc_cmp_rc}" -eq 3 ]; then
+				echo "PROMOTE_CYCLE_RETRY outcome=no_code_change run=${rc_id} reason=${rc_reason} status=diverged"
+				return 0
+			fi
+			if [ "${rc_cmp_rc}" -ne 0 ] || [ -z "${CODE_CHANGES_OUT}" ]; then
+				echo "PROMOTE_CYCLE_RETRY outcome=no_code_change run=${rc_id} reason=${rc_reason}"
 				return 0
 			fi
 		fi
@@ -2944,6 +3336,18 @@ if is_truthy "${PROMOTE_CYCLE_FINISH_CHECK_ONLY}"; then
 	promote_cycle_finish_check || true
 	exit 0
 fi
+# Promote-cycle P2 (Refs #11258): the cycle job's P2 marker steps run only
+# when this output is true, so PROMOTE_CYCLE_EVENT_START_ENABLED=false keeps
+# the run graph as before. Stdout is unchanged. Emitted before the finish
+# branch: with the async smoke gate (the default) the [cycle-finish] run is
+# the one that ends `dispatched` or `failed:smoke_gate_failed`, so its marker
+# steps need this output too.
+if is_truthy "${PROMOTE_CYCLE_EVENT_START_ENABLED}"; then
+	emit_output event_start true
+else
+	emit_output event_start false
+fi
+
 if [ -n "${PROMOTE_CYCLE_FINISH_GATE_RUN}" ]; then
 	promote_cycle_finish_phase
 	exit 0
@@ -3348,6 +3752,8 @@ smoke_sha="${cycle_baseline_sha}"
 if [ "${promote_cycle_async_start}" = "true" ]; then
 	# The finish run carries the cycle from here; keep the freeze tag.
 	echo "PROMOTE_CYCLE_GATE_STARTED cycle_run=${GITHUB_RUN_ID} gate_ref=${gate_ref} baseline=${cycle_baseline_sha} pinned=${pin_mode}"
+	# Issue #11758: log-only pending-fixes heuristic; never fails the cycle.
+	promote_cycle_pending_fixes_line "${REPO_ROOT}/changelog.d" || true
 	trap - EXIT
 	PIN_TAG_CREATED=false
 	emit_output outcome gate_started

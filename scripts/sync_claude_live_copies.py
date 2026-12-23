@@ -1403,6 +1403,16 @@ PREMERGE_MAX_PATHS = 50
 PREMERGE_MAX_COMMITS = 250
 PREMERGE_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 PREMERGE_GIT_TIMEOUT = 120
+# Issue #11344: the review commit step mirrors a template edit to its live
+# `.claude/` twin and names each mirrored path in one trailer line per path.
+# The hold reads them from merge_base..head; a line that names no valid
+# `.claude/<path>` fails closed (mirror_trailer_invalid).
+MIRROR_TRAILER_RE = re.compile(r"^AI-Claude-Live-Mirror:(.*)$", re.MULTILINE)
+MIRROR_MAX_PATHS = 500
+MIRROR_RELEASE_COMMAND_RE = re.compile(r"^/release-claude-live[ \t]+([0-9A-Fa-f]{12}|[0-9A-Fa-f]{40})[ \t]*$")
+MIRROR_RELEASE_SIG_MARKER = "<!-- ai-comment-sig:v1 "
+MIRROR_RELEASE_PIPELINE_MARKER = "<!-- ai:"
+MIRROR_RELEASE_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 
 
 def _premerge_safe_path(path: str) -> bool:
@@ -1458,6 +1468,101 @@ def _premerge_provenance_commits(git_dir: str, head: str, paths: list[str]) -> d
 	return counts
 
 
+def _premerge_mirror_paths(git_dir: str, merge_base: str, head: str, messages: list[str]) -> tuple[list[str] | None, str]:
+	"""Live paths (relative to `.claude/`) review mirror commits name that the PR still changes (issue #11344).
+
+	Returns (paths, "") or (None, <error reason>). Every trailer line must name
+	a `.claude/<path>` that passes `_premerge_safe_path` (mirror_trailer_invalid
+	otherwise); more than MIRROR_MAX_PATHS distinct paths is
+	mirror_trailers_truncated; a git failure is diff_failed. A path the PR's
+	diff against the merge base no longer changes is dropped. Trailers only add
+	holds: a forged line can never clear one.
+	"""
+	named: set[str] = set()
+	for message in messages:
+		for match in MIRROR_TRAILER_RE.finditer(message):
+			value = match.group(1).strip()
+			if not value.startswith(LIVE_PREFIX):
+				return None, "mirror_trailer_invalid"
+			relative = value[len(LIVE_PREFIX):]
+			if not _premerge_safe_path(relative):
+				return None, "mirror_trailer_invalid"
+			named.add(relative)
+			if len(named) > MIRROR_MAX_PATHS:
+				return None, "mirror_trailers_truncated"
+	kept: list[str] = []
+	for relative in sorted(named):
+		try:
+			changed = _premerge_git(git_dir, "--literal-pathspecs", "diff", "--name-only", f"{merge_base}...{head}", "--", LIVE_PREFIX + relative)
+		except (OSError, subprocess.TimeoutExpired):
+			return None, "diff_failed"
+		if changed.returncode != 0:
+			return None, "diff_failed"
+		if changed.stdout.strip():
+			kept.append(relative)
+	return kept, ""
+
+
+def _premerge_mirror_held(result: dict, mirrored: list[str]) -> dict:
+	result.update(outcome="held", reason="review_mirror_commit", paths=mirrored[:PREMERGE_MAX_PATHS], mirror=True)
+	if len(mirrored) > PREMERGE_MAX_PATHS:
+		result["omitted"] = len(mirrored) - PREMERGE_MAX_PATHS
+	return result
+
+
+def _mirror_release_trusted(item: dict) -> bool:
+	user = item.get("user")
+	if not isinstance(user, dict):
+		return False
+	login = user.get("login")
+	return (
+		user.get("type") == "User"
+		and isinstance(login, str) and bool(login) and not login.endswith("[bot]")
+		and item.get("author_association") in TRUSTED_AUTHOR_ASSOCIATIONS
+	)
+
+
+def mirror_release(head: str, reviews: object, comments: object) -> dict:
+	"""Whether a person released the review-mirror `.claude` hold on <head> (issue #11344).
+
+	Release by review: an APPROVED review whose commit_id is <head>, from a
+	`User` (login not ending in `[bot]`) with OWNER/MEMBER/COLLABORATOR
+	association. Release by command: a comment from the same kind of author
+	whose first line (leading whitespace stripped) is exactly
+	`/release-claude-live <sha>`, where <sha> is <head> or its 12-character
+	prefix (case-folded). A comment carrying a pipeline signature line
+	(`<!-- ai-comment-sig:v1 `), any `<!-- ai:` marker, or posted through an
+	app never counts. Raises ValueError on malformed input.
+	"""
+	if not isinstance(head, str) or not MIRROR_RELEASE_SHA_RE.match(head):
+		raise ValueError("invalid head")
+	if not isinstance(reviews, list) or not isinstance(comments, list):
+		raise ValueError("reviews and comments must be arrays")
+	for review in reviews:
+		if not isinstance(review, dict):
+			continue
+		if review.get("state") == "APPROVED" and review.get("commit_id") == head and _mirror_release_trusted(review):
+			return {"released": True, "via": "review"}
+	for comment in comments:
+		if not isinstance(comment, dict) or not _mirror_release_trusted(comment):
+			continue
+		if comment.get("performed_via_github_app") is not None:
+			continue
+		body = comment.get("body")
+		if not isinstance(body, str):
+			continue
+		if MIRROR_RELEASE_SIG_MARKER in body or MIRROR_RELEASE_PIPELINE_MARKER in body:
+			continue
+		first_line = body.lstrip().split("\n", 1)[0].rstrip("\r")
+		match = MIRROR_RELEASE_COMMAND_RE.match(first_line)
+		if not match:
+			continue
+		argument = match.group(1).lower()
+		if argument == head or argument == head[:12]:
+			return {"released": True, "via": "command"}
+	return {"released": False, "via": "none"}
+
+
 def premerge_hold(
 	git_dir: str, base: str, head: str, head_ref: str, head_repo: str, repository: str,
 	author_login: str = "", author_type: str = "", author_association: str = "",
@@ -1493,6 +1598,12 @@ def premerge_hold(
 	temporary detached worktree of <head>, with the merge base of <base> and
 	<head> as the base, so only drift this PR causes holds it. The PR content
 	is data only: hooks and fsmonitor are off and no PR file is run.
+	Issue #11344: a commit in merge_base..head carrying an
+	`AI-Claude-Live-Mirror: .claude/<path>` trailer (the review loop mirrored a
+	template edit to its live copy) holds the PR as `review_mirror_commit` with
+	`mirror: true` for every path the PR still changes, whatever its branch or
+	author; drift holds keep precedence. The caller releases it per head
+	(`mirror_release`).
 	"""
 	result: dict = {"outcome": "error", "reason": "invalid_input", "paths": [], "inherited": 0}
 	if (
@@ -1533,18 +1644,38 @@ def premerge_hold(
 	if template_diff is None or template_diff.returncode != 0:
 		result["reason"] = "diff_failed"
 		return result
+	# Read for every PR (issue #11344), before the no_template_change return:
+	# the review-mirror trailers hold pipeline and non-pipeline branches alike,
+	# and a later round that restores the template still leaves the mirrored
+	# live copy changed.
+	try:
+		commit_log = _premerge_git(git_dir, "log", "--format=%x1e%B", f"{merge_base_sha}..{head}")
+	except (OSError, subprocess.TimeoutExpired):
+		commit_log = None
+	messages: list[str] = []
+	mirrored: list[str] | None = []
+	mirror_error = ""
+	if commit_log is None or commit_log.returncode != 0:
+		mirror_error = "commits_unavailable"
+	else:
+		messages = commit_log.stdout.split("\x1e")[1:]
+		mirrored, mirror_error = _premerge_mirror_paths(git_dir, merge_base_sha, head, messages)
 	if not template_diff.stdout.strip():
+		if mirror_error:
+			result["reason"] = mirror_error
+			return result
+		if mirrored:
+			return _premerge_mirror_held(result, mirrored)
 		result.update(outcome="clear", reason="no_template_change")
 		return result
+	if mirror_error and not refusal:
+		result["reason"] = mirror_error
+		return result
+	# An already refused PR keeps its drift hold (and latch) when the log or
+	# trailer read fails; with no drift to hold it, the error is returned
+	# below (fail closed: unreadable trailers can never clear it).
+	mirrored = mirrored or []
 	if not refusal:
-		try:
-			commit_log = _premerge_git(git_dir, "log", "--format=%x1e%B", f"{merge_base_sha}..{head}")
-		except (OSError, subprocess.TimeoutExpired):
-			commit_log = None
-		if commit_log is None or commit_log.returncode != 0:
-			result["reason"] = "commits_unavailable"
-			return result
-		messages = commit_log.stdout.split("\x1e")[1:]
 		if len(messages) >= PREMERGE_MAX_COMMITS:
 			refusal = "pr_commits_truncated"
 		for message in messages:
@@ -1629,12 +1760,23 @@ def premerge_hold(
 					result["omitted"] = len(ordered) - PREMERGE_MAX_PATHS
 				return result
 			if not over_cap:
+				# Issue #11344: a review mirror commit holds even an
+				# authorized branch (e.g. #10814's `claude/...` head).
+				if mirrored:
+					return _premerge_mirror_held(result, mirrored)
 				result.update(outcome="exempt", reason="authorized_branch")
 				return result
 		if ordered:
 			result.update(outcome="held", reason="template_ahead_of_live_copy", paths=ordered[:PREMERGE_MAX_PATHS])
 			if len(ordered) > PREMERGE_MAX_PATHS:
 				result["omitted"] = len(ordered) - PREMERGE_MAX_PATHS
+		elif mirror_error:
+			result["reason"] = mirror_error
+			return result
+		elif mirrored:
+			# Issue #11344: no drift, but the review loop wrote these live
+			# copies; a person releases the head (mirror-release).
+			return _premerge_mirror_held(result, mirrored)
 		else:
 			result.update(outcome="clear", reason="no_pr_caused_drift")
 		return result
@@ -1679,8 +1821,25 @@ def main(argv: list[str] | None = None) -> int:
 	premerge.add_argument("--author-type", default="")
 	premerge.add_argument("--author-association", default="")
 	premerge.add_argument("--title", default="")
+	mirror_release_parser = sub.add_parser("mirror-release")
+	mirror_release_parser.add_argument("--head", required=True)
+	mirror_release_parser.add_argument("--reviews-file", required=True)
+	mirror_release_parser.add_argument("--comments-file", required=True)
 	args = parser.parse_args(argv)
 	root = Path(args.root)
+	if args.command == "mirror-release":
+		try:
+			with open(args.reviews_file, encoding="utf-8") as handle:
+				reviews = json.load(handle)
+			with open(args.comments_file, encoding="utf-8") as handle:
+				comments = json.load(handle)
+			released = mirror_release(args.head.lower(), reviews, comments)
+		except (OSError, ValueError) as exc:
+			log(f"mirror_release error reason={type(exc).__name__}")
+			return 2
+		log(f"mirror_release released={str(released['released']).lower()} via={released['via']}")
+		print(json.dumps(released, sort_keys=True))
+		return 0
 	if args.command == "premerge-hold":
 		try:
 			hold = premerge_hold(

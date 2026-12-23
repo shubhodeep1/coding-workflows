@@ -69,7 +69,7 @@ env:
 
 jobs:
   analyze:
-    runs-on: ${{ vars.PIPELINE_RUNS_ON == 'do-runner' && 'do-runner' || 'ubuntu-latest' }}
+    runs-on: ${{ vars.PIPELINE_RUNS_ON == 'do-runner' && 'do-runner' || (vars.CW_DO_OVERFLOW == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-latest' }}
     timeout-minutes: 30
     outputs:
       # A failure before the analyze step still yields [].
@@ -87,8 +87,11 @@ jobs:
             exit 1
           fi
 
-      # The support commit comes from the job context (no API call and no
-      # token): the workflow's own repository, ref and SHA. The broker hands
+      # The support commit comes from the job context: the workflow's own
+      # repository, ref and SHA. Issues #11060/#11620: a call at the annotated
+      # `stable` tag gets the tag object's SHA as workflow_sha, so the step
+      # reads refs/tags/stable with the job token and peels it to its commit
+      # (calls at main, a SHA pin or a branch make no API call). The broker hands
       # out the Claude pool to refs/heads/main, and to refs/tags/stable or a
       # 40-hex SHA pin whose signed SHA it verifies as an ancestor of main or
       # stable; other approved refs (feature branches in this repo) get no
@@ -98,6 +101,7 @@ jobs:
         env:
           WORKFLOW_JOB_JSON: ${{ toJSON(job) }}
           CALLER_REPOSITORY: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           support_workflow_repository="$(jq -r '.workflow_repository // ""' <<< "${WORKFLOW_JOB_JSON}")"
@@ -123,6 +127,47 @@ jobs:
             echo "::error::Telegram group pool support workflow identity is unapproved."
             exit 1
           fi
+          # Issue #11060: for an annotated `stable` tag, job.workflow_sha is the
+          # tag object's SHA, while actions/checkout lands on the peeled commit.
+          # Bind the call to the current refs/tags/stable (it must still name
+          # workflow_sha) and peel a tag object to its commit. Every API
+          # failure, a moved tag and any non-commit target fail closed.
+          if [[ "${support_workflow_ref}" =~ ${stable_ref} ]]; then
+            if ! support_tag_json="$(gh api repos/shubhodeep1/coding-workflows/git/ref/tags/stable)"; then
+              echo "::error::Telegram group pool support stable tag is unavailable."
+              exit 1
+            fi
+            support_tag_type="$(jq -r '.object.type // ""' <<< "${support_tag_json}")"
+            support_tag_sha="$(jq -r '.object.sha // ""' <<< "${support_tag_json}")"
+            if [[ ! "${support_tag_sha}" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "::error::Telegram group pool support stable tag ref response is invalid (no 40-hex object SHA)."
+              exit 1
+            fi
+            if [ "${support_tag_sha}" != "${support_sha}" ]; then
+              echo "::error::Telegram group pool support stable tag moved during this run (refs/tags/stable no longer matches the called workflow SHA)."
+              exit 1
+            fi
+            if [ "${support_tag_type}" = "tag" ]; then
+              if ! support_tag_json="$(gh api "repos/shubhodeep1/coding-workflows/git/tags/${support_sha}")"; then
+                echo "::error::Telegram group pool support annotated stable tag is unavailable."
+                exit 1
+              fi
+              support_tag_type="$(jq -r '.object.type // ""' <<< "${support_tag_json}")"
+              support_tag_sha="$(jq -r '.object.sha // ""' <<< "${support_tag_json}")"
+              if [ "${support_tag_type}" != "commit" ] || [[ ! "${support_tag_sha}" =~ ^[0-9a-f]{40}$ ]]; then
+                echo "::error::Telegram group pool support stable tag is not a commit."
+                exit 1
+              fi
+              support_sha="${support_tag_sha}"
+            elif [ "${support_tag_type}" != "commit" ]; then
+              echo "::error::Telegram group pool support stable tag is not a commit."
+              exit 1
+            fi
+          fi
+          if [[ ! "${support_sha}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Telegram group pool support did not resolve to a commit SHA."
+            exit 1
+          fi
           echo "support_sha=${support_sha}" >> "$GITHUB_OUTPUT"
 
       - name: Checkout trusted Telegram group pool support
@@ -140,12 +185,25 @@ jobs:
           SUPPORT_SHA: ${{ steps.resolve_support.outputs.support_sha }}
         run: |
           set -euo pipefail
-          if [[ ! "${SUPPORT_SHA}" =~ ^[0-9a-f]{40}$ ]] ||
-             [ "$(git -C .codex-workflow-src rev-parse HEAD 2>/dev/null)" != "${SUPPORT_SHA}" ] ||
-             [ ! -f .codex-workflow-src/scripts/tg_group_pool.sh ]; then
+          # Issue #11776: one ordered check per reason, so a failing run names
+          # the check (the SHA is validated before HEAD is compared to it).
+          # The reason line carries fixed tokens only, never a SHA or path.
+          if [[ ! "${SUPPORT_SHA}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "TG_GROUP_POOL_SUPPORT_VERIFY outcome=fail reason=sha_format"
             echo "::error::Telegram group pool support checkout is not the approved commit."
             exit 1
           fi
+          if [ "$(git -C .codex-workflow-src rev-parse HEAD 2>/dev/null)" != "${SUPPORT_SHA}" ]; then
+            echo "TG_GROUP_POOL_SUPPORT_VERIFY outcome=fail reason=head_mismatch"
+            echo "::error::Telegram group pool support checkout is not the approved commit."
+            exit 1
+          fi
+          if [ ! -f .codex-workflow-src/scripts/tg_group_pool.sh ]; then
+            echo "TG_GROUP_POOL_SUPPORT_VERIFY outcome=fail reason=script_missing"
+            echo "::error::Telegram group pool support checkout is not the approved commit."
+            exit 1
+          fi
+          echo "TG_GROUP_POOL_SUPPORT_VERIFY outcome=ok"
 
       - name: Resolve caller default branch
         id: target_ref

@@ -38,6 +38,34 @@ def respond(payload):
     sys.exit(0)
 if args[:1] == ["api"]:
     path = next(a for a in args[1:] if not a.startswith("-") and a not in ("GET",))
+    if path == "graphql":
+        # Issue #11400: the stall check's aliased progress reads.
+        import re as _re
+        query = next(a for a in args if a.startswith("query=")).split("=", 1)[1]
+        state.setdefault("graphql_queries", []).append(query)
+        if state.get("graphql_fail"):
+            save(); sys.stderr.write("gh: Server Error (HTTP 502)\n"); sys.exit(1)
+        repo = {}
+        not_found_errors = []
+        for kind, num in _re.findall(r"\b([tp])(\d+):(?:issue|issueOrPullRequest)\(number:", query):
+            if kind + num in state.get("graphql_drop", []):
+                continue
+            if kind + num in state.get("graphql_not_found", []):
+                repo[kind + num] = None
+                not_found_errors.append({"type": "NOT_FOUND", "path": ["repository", kind + num], "message": "Could not resolve"})
+                continue
+            src = state.get("graphql_tracking" if kind == "t" else "graphql_items", {}).get(num)
+            if src is None:
+                continue
+            node = dict(src)
+            node.setdefault("number", int(num))
+            repo[kind + num] = node
+        payload = {"data": {"repository": repo}}
+        if not_found_errors:
+            payload["errors"] = not_found_errors
+        if state.get("graphql_errors"):
+            payload["errors"] = [{"message": "simulated"}]
+        respond(payload)
     if path.startswith("search/issues"):
         q = next(a for a in args if a.startswith("q="))
         total = 0
@@ -96,12 +124,14 @@ save(); sys.stderr.write("unexpected gh call " + " ".join(args) + "\n"); sys.exi
 '''
 
 
-def _run(tmp: Path, state: dict, env: dict[str, str] | None = None, docs: list[str] | None = None, report: str | None = None) -> tuple[subprocess.CompletedProcess[str], dict]:
+def _run(tmp: Path, state: dict, env: dict[str, str] | None = None, docs: list[str] | None = None, report: str | None = None, extra_scripts: dict[str, str] | None = None) -> tuple[subprocess.CompletedProcess[str], dict]:
 	repo = tmp / "repo"
 	(repo / "scripts").mkdir(parents=True)
 	(repo / "analysis").mkdir()
 	# The script cds to its own parent's parent, so install it inside the temp repo.
 	(repo / "scripts" / "apply_analysis_on_main.sh").write_text(SCRIPT.read_text(encoding="utf-8"), encoding="utf-8")
+	for name, content in (extra_scripts or {}).items():
+		(repo / "scripts" / name).write_text(content, encoding="utf-8")
 	for doc in docs or []:
 		(repo / doc).write_text("# rec\n", encoding="utf-8")
 	if report is not None:
@@ -444,7 +474,10 @@ def test_release_gate_only_mode_contract() -> None:
 	)
 	assert notify_step["env"]["SKIP_E2E"] == "${{ inputs.skip_e2e }}"
 	assert '[ "$E2E" = "skipped" ] && [ "${SKIP_E2E:-}" = "true" ] && [ "${DRY_RUN:-}" != "true" ]' in notify_step["run"]
-	assert 'if [ "$e2e_ok" = "true" ] && [ "$SCRIPTS" = "success" ]' in notify_step["run"]
+	# Release gate reuse (P3) routes the validate-scripts result through
+	# scripts_ok, which still requires success unless the gate was reused.
+	assert 'if [ "$e2e_ok" = "true" ] && [ "$scripts_ok" = "true" ]' in notify_step["run"]
+	assert 'if [ "$SCRIPTS" = "success" ]; then\n  scripts_ok=true' in notify_step["run"]
 	# Skipped supplemental jobs must show their own result, not a fixed check mark.
 	assert 'skipped) echo "⊘"' in notify_step["run"]
 	for result_var in ("ORPHANS", "ORCHESTRATE_DECOMPOSE", "VALIDATE_STANDALONE", "CLARIFY_REJECTS", "ALT_MODEL"):
@@ -945,6 +978,10 @@ def _listed_docs(proc: subprocess.CompletedProcess[str]) -> list[str]:
 	raise AssertionError(proc.stdout + proc.stderr)
 
 
+# #10602: audit reports left the queue by default; these tests set the old
+# value of APPLY_ANALYSIS_DOC_GLOB_EXTRA explicitly, which still works.
+AUDIT_GLOB_ENV = {"APPLY_ANALYSIS_DOC_GLOB_EXTRA": "analysis/issue-pr-audit-*.md"}
+
 AUDIT_DOCS = [
 	"analysis/workflow-optimization-2026-11-20.md",
 	"analysis/workflow-optimization-2026-11-22.md",
@@ -956,7 +993,7 @@ AUDIT_DOCS = [
 
 def test_audit_reports_join_the_candidates_newest_first() -> None:
 	with tempfile.TemporaryDirectory() as tmp:
-		proc, final = _run(Path(tmp), {"open_tracking": []}, docs=AUDIT_DOCS, env={"APPLY_ANALYSIS_LIST_ONLY": "true", "APPLY_ANALYSIS_MAX_CANDIDATES": "5"})
+		proc, final = _run(Path(tmp), {"open_tracking": []}, docs=AUDIT_DOCS, env={"APPLY_ANALYSIS_LIST_ONLY": "true", "APPLY_ANALYSIS_MAX_CANDIDATES": "5", **AUDIT_GLOB_ENV})
 	assert proc.returncode == 0, proc.stderr
 	assert not final.get("dispatches")
 	# Same day: the -2 suffix first, then (no processing history) the
@@ -972,7 +1009,7 @@ def test_audit_reports_join_the_candidates_newest_first() -> None:
 
 def test_same_day_tie_goes_to_the_stream_not_processed_last() -> None:
 	docs = ["analysis/workflow-optimization-2026-11-22.md", "analysis/issue-pr-audit-2026-11-22.md"]
-	env = {"APPLY_ANALYSIS_LIST_ONLY": "true", "APPLY_ANALYSIS_MAX_CANDIDATES": "5"}
+	env = {"APPLY_ANALYSIS_LIST_ONLY": "true", "APPLY_ANALYSIS_MAX_CANDIDATES": "5", **AUDIT_GLOB_ENV}
 	wla_last = "- analysis/issue-pr-audit-2026-11-01.md: applied\n- analysis/workflow-optimization-2026-11-02.md: applied\n"
 	audit_last = "- analysis/workflow-optimization-2026-11-02.md: applied\n- analysis/issue-pr-audit-2026-11-03.md: applied\n"
 	with tempfile.TemporaryDirectory() as tmp:
@@ -991,7 +1028,7 @@ def test_extra_glob_none_restores_the_single_stream() -> None:
 
 def test_only_audit_reports_present_still_dispatch() -> None:
 	with tempfile.TemporaryDirectory() as tmp:
-		proc, final = _run(Path(tmp), {"open_tracking": []}, docs=["analysis/issue-pr-audit-2026-11-22.md"])
+		proc, final = _run(Path(tmp), {"open_tracking": []}, docs=["analysis/issue-pr-audit-2026-11-22.md"], env=AUDIT_GLOB_ENV)
 	assert proc.returncode == 0, proc.stderr + proc.stdout
 	assert "APPLY_ANALYSIS_DISPATCHED doc=analysis/issue-pr-audit-2026-11-22.md role=proving" in proc.stdout
 	assert len(final["dispatches"]) == 1
@@ -1004,5 +1041,393 @@ def test_only_audit_reports_present_still_dispatch() -> None:
 def test_processed_audit_report_is_skipped() -> None:
 	docs = ["analysis/issue-pr-audit-2026-11-22.md", "analysis/issue-pr-audit-2026-11-21.md"]
 	with tempfile.TemporaryDirectory() as tmp:
-		proc, _ = _run(Path(tmp), {"open_tracking": []}, docs=docs, report="- issue-pr-audit-2026-11-22.md: applied\n", env={"APPLY_ANALYSIS_LIST_ONLY": "true"})
+		proc, _ = _run(Path(tmp), {"open_tracking": []}, docs=docs, report="- issue-pr-audit-2026-11-22.md: applied\n", env={"APPLY_ANALYSIS_LIST_ONLY": "true", **AUDIT_GLOB_ENV})
 	assert _listed_docs(proc) == ["analysis/issue-pr-audit-2026-11-21.md"]
+
+
+def test_audit_reports_are_not_listed_by_default() -> None:
+	"""#10602: audit fix plans are filed as ai:audit-fix issues, so the queue skips the reports."""
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final = _run(Path(tmp), {"open_tracking": []}, docs=AUDIT_DOCS, env={"APPLY_ANALYSIS_LIST_ONLY": "true", "APPLY_ANALYSIS_MAX_CANDIDATES": "5"})
+	assert proc.returncode == 0, proc.stderr
+	assert not final.get("dispatches")
+	assert _listed_docs(proc) == ["analysis/workflow-optimization-2026-11-22.md", "analysis/workflow-optimization-2026-11-20.md"]
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final = _run(Path(tmp), {"open_tracking": []}, docs=["analysis/issue-pr-audit-2026-11-22.md"])
+	assert "APPLY_ANALYSIS_SKIPPED reason=no_docs" in proc.stdout
+	assert not final.get("dispatches")
+
+
+def test_doc_glob_extra_default_is_none_in_the_helper() -> None:
+	text = (REPO_ROOT / "scripts" / "apply_analysis_on_main.sh").read_text(encoding="utf-8")
+	assert 'APPLY_ANALYSIS_DOC_GLOB_EXTRA="${APPLY_ANALYSIS_DOC_GLOB_EXTRA-none}"' in text
+
+
+# --- concurrent verifying run (promote-cycle plan P1, Refs #11254) ------------
+
+_SEQUENTIAL_PINNED_VERIFYING_PROSE = "This is the VERIFYING run of a pinned promote cycle. When it reaches ready-to-merge"
+_SEQUENTIAL_PINNED_PROVING_PROSE = "This is the PROVING run of a pinned promote cycle: once it merges, the orchestrator poller dispatches the verifying run"
+_CONCURRENT_SENTENCE = "the proving and verifying projects run at the same time on the pinned candidate"
+_SECOND_PROMOTES = "the second of the two to reach ready-to-merge promotes it to `stable`"
+
+
+def _marker_for(env: dict[str, str]) -> tuple[subprocess.CompletedProcess[str], str]:
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final = _run(Path(tmp), {"open_tracking": []}, docs=["analysis/workflow-optimization-2026-09-01.md"], env=env)
+	assert proc.returncode == 0, proc.stderr + proc.stdout
+	assert len(final["dispatches"]) == 1, proc.stdout
+	dispatch = final["dispatches"][0]
+	fields = {a.split("=", 1)[0]: a.split("=", 1)[1] for a in dispatch if "=" in a and not a.startswith("--")}
+	return proc, fields["tracking_comment"]
+
+
+def test_concurrent_marker_line_and_pinned_prose() -> None:
+	for role in ("proving", "verifying"):
+		base = {"APPLY_ANALYSIS_ROLE": role, "APPLY_ANALYSIS_PINNED": "true", "APPLY_ANALYSIS_SMOKE_SHA": "b" * 40}
+		if role == "verifying":
+			base["APPLY_ANALYSIS_PROMOTE_SHA"] = "b" * 40
+		_, concurrent = _marker_for({**base, "APPLY_ANALYSIS_CONCURRENT": "true"})
+		lines = concurrent.splitlines()
+		assert "apply-analysis-concurrent: true" in lines, role
+		assert lines.index("apply-analysis-concurrent: true") == lines.index("apply-analysis-pinned: true") + 1, role
+		assert _CONCURRENT_SENTENCE in concurrent, role
+		assert _SECOND_PROMOTES in concurrent, role
+		assert "once it merges" not in concurrent, role
+		# Without the flag the marker and prose are today's, byte for byte.
+		_, sequential = _marker_for(base)
+		assert "apply-analysis-concurrent" not in sequential, role
+		assert _CONCURRENT_SENTENCE not in sequential, role
+		expected = _SEQUENTIAL_PINNED_PROVING_PROSE if role == "proving" else _SEQUENTIAL_PINNED_VERIFYING_PROSE
+		assert expected in sequential, role
+
+
+def test_concurrent_flag_needs_a_pinned_cycle() -> None:
+	proc, marker = _marker_for({"APPLY_ANALYSIS_ROLE": "verifying", "APPLY_ANALYSIS_CONCURRENT": "true"})
+	assert "APPLY_ANALYSIS_CONCURRENT=true needs a pinned cycle" in proc.stderr
+	assert "apply-analysis-concurrent" not in marker
+	assert _CONCURRENT_SENTENCE not in marker
+
+
+def test_invalid_concurrent_value_warns_and_is_false() -> None:
+	proc, marker = _marker_for({"APPLY_ANALYSIS_ROLE": "verifying", "APPLY_ANALYSIS_PINNED": "true", "APPLY_ANALYSIS_CONCURRENT": "maybe"})
+	assert "APPLY_ANALYSIS_CONCURRENT must be true or false" in proc.stderr
+	assert "apply-analysis-concurrent" not in marker
+	assert _SEQUENTIAL_PINNED_VERIFYING_PROSE in marker
+
+
+def test_two_open_issues_hold_project_in_flight() -> None:
+	# A concurrent cycle has two open labelled issues; both hold the dispatcher.
+	state = {"open_tracking": [_tracking(7, "ai:comprehensive-test-pending"), _tracking(8, "ai:comprehensive-test-pending")]}
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final = _run(Path(tmp), state, docs=["analysis/workflow-optimization-2026-09-01.md"])
+	assert proc.returncode == 0, proc.stderr
+	assert "APPLY_ANALYSIS_SKIPPED reason=project_in_flight tracking_issues=7,8" in proc.stdout
+	assert not final.get("dispatches")
+
+
+def test_two_open_cycle_issues_hold_cycle_in_flight() -> None:
+	# The daily promote cycle treats any open labelled issue as in flight, so
+	# the proving and the concurrent verifying issue both hold the next cycle.
+	from tests.test_promote_main_cycle import _run as _run_promote_cycle
+
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final, _ = _run_promote_cycle(Path(tmp), {"in_flight": [42, 43]})
+	assert "PROMOTE_CYCLE_SKIPPED reason=cycle_in_flight tracking_issues=42,43" in proc.stdout, proc.stdout + proc.stderr
+	assert not final.get("dispatches")
+
+
+# --- Stall time-box (#11400) --------------------------------------------------
+
+from datetime import datetime, timedelta, timezone  # noqa: E402
+
+# Records each tg_send_msg call instead of sending it.
+FAKE_TG_HELPERS = """tg_send_msg()
+{
+	printf '%s\\t%s\\n' "${2:-}" "$1" >> "${TG_FAKE_LOG}"
+}
+"""
+
+
+def _ago(hours: float) -> str:
+	return (datetime.now(timezone.utc) - timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _label_event(label: str, hours: float, kind: str = "LabeledEvent") -> dict:
+	return {"__typename": kind, "createdAt": _ago(hours), "label": {"name": label}}
+
+
+def _tracking_node(created_hours: float, rows: list[int], xrefs: list[dict] | None = None) -> dict:
+	body = "## Sub-issues\n" + "\n".join(f"- [ ] **P1-{i}**: #{n}" for i, n in enumerate(rows, 1))
+	return {"createdAt": _ago(created_hours), "body": body, "timelineItems": {"nodes": xrefs or []}}
+
+
+def _phase_issue(created_hours: float, label: str, events: list[dict], state: str = "OPEN") -> dict:
+	return {"__typename": "Issue", "state": state, "createdAt": _ago(created_hours), "labels": {"nodes": [{"name": label}]}, "timelineItems": {"nodes": events}}
+
+
+def _stalled_project_state() -> dict:
+	"""Project #7: last progress 25 hours ago; only newer comments and a non-phase label."""
+	pr = {
+		"__typename": "PullRequest", "number": 11400, "createdAt": _ago(30), "mergedAt": None,
+		"timelineItems": {"nodes": [{"__typename": "PullRequestCommit", "commit": {"committedDate": _ago(26)}}]},
+	}
+	return {
+		"open_tracking": [_tracking(7, "ai:comprehensive-test-pending")],
+		"graphql_tracking": {"7": _tracking_node(200, [11325], xrefs=[
+			# A phase issue carries the orchestrator back-reference line.
+			{"__typename": "CrossReferencedEvent", "isCrossRepository": False, "source": {"__typename": "Issue", "number": 11326, "body": "Plan\r\n\n---\n**Orchestrator metadata** (do not edit)\n- Tracking issue: #7\n- Local ID: `P1-2`\n"}},
+			# Another repository's reference never becomes a linked item.
+			{"__typename": "CrossReferencedEvent", "isCrossRepository": True, "source": {"__typename": "Issue", "number": 99}},
+		])},
+		"graphql_items": {
+			"11325": _phase_issue(100, "ai:awaiting-approval", [
+				_label_event("ai:awaiting-approval", 25),
+				_label_event("ai:pipeline-wip-hold", 1),
+				{"__typename": "CrossReferencedEvent", "isCrossRepository": False, "source": pr},
+			]),
+			"11326": _phase_issue(40, "ai:planning", [], state="CLOSED"),
+		},
+		# The hourly bookkeeping comments are newer but never read as progress.
+		"comments_by_issue": {"7": [{"body": "<!-- ORCHESTRATOR_STATE_V2 -->", "user": {"login": "github-actions[bot]"}, "author_association": "NONE", "created_at": _ago(0.5)}]},
+	}
+
+
+STALL_DOCS = ["analysis/workflow-optimization-2026-12-17.md", "analysis/issue-pr-audit-2026-12-16.md"]
+
+
+def test_in_flight_project_with_recent_progress_is_skipped_as_today() -> None:
+	state = _stalled_project_state()
+	state["graphql_items"]["11325"]["timelineItems"]["nodes"].append(_label_event("ai:implementing", 2))
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final = _run(Path(tmp), state, docs=STALL_DOCS)
+	assert proc.returncode == 0, proc.stderr
+	assert "APPLY_ANALYSIS_SKIPPED reason=project_in_flight tracking_issues=7" in proc.stdout
+	assert "APPLY_ANALYSIS_STALL_CHECK outcome=ok stalled=none active=7 idle_secs=7:" in proc.stdout
+	assert not final.get("dispatches")
+	# One tracking read plus one page of linked items.
+	assert len(final["graphql_queries"]) == 2
+	assert "t7:issue(number:7)" in final["graphql_queries"][0]
+	assert "p11325:issueOrPullRequest(number:11325)" in final["graphql_queries"][1]
+	assert "p11326:issueOrPullRequest(number:11326)" in final["graphql_queries"][1]
+	assert "p99:" not in final["graphql_queries"][1]
+
+
+def test_stalled_project_dispatches_the_audit_doc_and_alerts_once() -> None:
+	with tempfile.TemporaryDirectory() as tmp:
+		tg_log = Path(tmp) / "tg.log"
+		proc, final = _run(
+			Path(tmp),
+			_stalled_project_state(),
+			docs=STALL_DOCS,
+			env={"TG_FAKE_LOG": str(tg_log), **AUDIT_GLOB_ENV},
+			extra_scripts={"tg_helpers.sh": FAKE_TG_HELPERS},
+		)
+		alerts = tg_log.read_text(encoding="utf-8").splitlines() if tg_log.exists() else []
+	assert proc.returncode == 0, proc.stderr + proc.stdout
+	lines = proc.stdout.splitlines()
+	assert "APPLY_ANALYSIS_DISPATCHED doc=analysis/issue-pr-audit-2026-12-16.md role=proving" in lines
+	assert "APPLY_ANALYSIS_DISPATCHED reason=in_flight_stalled stalled=7 idle_hours=25" in lines
+	assert lines.index("APPLY_ANALYSIS_DISPATCHED doc=analysis/issue-pr-audit-2026-12-16.md role=proving") < lines.index("APPLY_ANALYSIS_DISPATCHED reason=in_flight_stalled stalled=7 idle_hours=25")
+	assert "APPLY_ANALYSIS_SKIPPED" not in proc.stdout
+	assert len(final["dispatches"]) == 1
+	assert "dispatched=true" in final["github_output"]
+	assert len(alerts) == 1
+	level, text = alerts[0].split("\t", 1)
+	assert level == "WARNING"
+	assert "#7" in text and "25h (limit 24h)" in text
+	assert "#11325 ai:awaiting-approval (often held by the pipeline WIP cap or a plan gate)" in text
+	assert "Dispatched analysis/issue-pr-audit-2026-12-16.md anyway." in text
+	# Comments are never part of the progress read.
+	assert all("comments" not in q for q in final["graphql_queries"])
+
+
+def test_stall_dispatch_without_telegram_helpers_only_warns() -> None:
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final = _run(Path(tmp), _stalled_project_state(), docs=STALL_DOCS)
+	assert proc.returncode == 0, proc.stderr
+	assert len(final["dispatches"]) == 1
+	assert "tg_helpers.sh not available; stall-dispatch alert not sent" in proc.stderr
+
+
+def test_two_stalled_projects_skip_at_the_project_cap() -> None:
+	state = _stalled_project_state()
+	state["open_tracking"].append(_tracking(8, "ai:comprehensive-test-pending"))
+	state["graphql_tracking"]["8"] = _tracking_node(300, [])
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final = _run(Path(tmp), state, docs=STALL_DOCS)
+	assert proc.returncode == 0, proc.stderr
+	assert "APPLY_ANALYSIS_STALL_CHECK outcome=ok stalled=7,8 active=none" in proc.stdout
+	assert "APPLY_ANALYSIS_SKIPPED reason=projects_at_cap tracking_issues=7,8 max_projects=2" in proc.stdout
+	assert not final.get("dispatches")
+	assert "dispatched=false" in final["github_output"]
+
+
+def test_progress_read_failure_keeps_project_in_flight() -> None:
+	for extra in ({"graphql_fail": True}, {"graphql_errors": True}, {"graphql_drop": ["p11325"]}, {"graphql_drop": ["t7"]}):
+		state = {**_stalled_project_state(), **extra}
+		with tempfile.TemporaryDirectory() as tmp:
+			proc, final = _run(Path(tmp), state, docs=STALL_DOCS)
+		assert proc.returncode == 0, (extra, proc.stderr)
+		assert "APPLY_ANALYSIS_STALL_CHECK outcome=failed reason=stall_check_failed" in proc.stdout, extra
+		assert "APPLY_ANALYSIS_SKIPPED reason=project_in_flight tracking_issues=7" in proc.stdout, extra
+		assert not final.get("dispatches"), extra
+
+
+def test_unparseable_progress_timestamp_fails_closed() -> None:
+	state = _stalled_project_state()
+	state["graphql_items"]["11325"]["timelineItems"]["nodes"].append({"__typename": "LabeledEvent", "createdAt": "not-a-date", "label": {"name": "ai:planning"}})
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final = _run(Path(tmp), state, docs=STALL_DOCS)
+	assert "stall_check_failed" in proc.stdout
+	assert "APPLY_ANALYSIS_SKIPPED reason=project_in_flight tracking_issues=7" in proc.stdout
+	assert not final.get("dispatches")
+
+
+def test_stall_hours_zero_keeps_todays_skip_without_graphql() -> None:
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final = _run(Path(tmp), _stalled_project_state(), docs=STALL_DOCS, env={"APPLY_ANALYSIS_STALL_HOURS": "0"})
+	assert "APPLY_ANALYSIS_SKIPPED reason=project_in_flight tracking_issues=7" in proc.stdout
+	assert "APPLY_ANALYSIS_STALL_CHECK" not in proc.stdout
+	assert not final.get("graphql_queries")
+	assert not final.get("dispatches")
+
+
+def test_no_project_in_flight_makes_no_graphql_call() -> None:
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final = _run(Path(tmp), {"open_tracking": []}, docs=STALL_DOCS)
+	assert proc.returncode == 0, proc.stderr
+	# Without the stall rule the newest doc goes first, as before.
+	assert "APPLY_ANALYSIS_DISPATCHED doc=analysis/workflow-optimization-2026-12-17.md role=proving" in proc.stdout
+	assert "in_flight_stalled" not in proc.stdout
+	assert not final.get("graphql_queries")
+
+
+def test_invalid_stall_settings_warn_and_use_defaults() -> None:
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final = _run(Path(tmp), _stalled_project_state(), docs=STALL_DOCS, env={"APPLY_ANALYSIS_STALL_HOURS": "-1", "APPLY_ANALYSIS_MAX_PROJECTS": "0"})
+	assert "::warning::APPLY_ANALYSIS_STALL_HOURS must be an integer from 0 to 999999" in proc.stderr
+	assert "::warning::APPLY_ANALYSIS_MAX_PROJECTS must be a positive integer" in proc.stderr
+	assert "::warning::" not in proc.stdout
+	assert "APPLY_ANALYSIS_DISPATCHED reason=in_flight_stalled stalled=7 idle_hours=25" in proc.stdout
+	assert len(final["dispatches"]) == 1
+
+
+def test_stall_check_only_mode_prints_one_line() -> None:
+	env = {"APPLY_ANALYSIS_STALL_CHECK_ONLY": "true", "APPLY_ANALYSIS_STALL_CHECK_ISSUES": "7", "APPLY_ANALYSIS_ON_MAIN_ENABLED": "false"}
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final = _run(Path(tmp), _stalled_project_state(), env=env)
+	assert proc.returncode == 0, proc.stderr
+	assert re.fullmatch(r"APPLY_ANALYSIS_STALL_CHECK outcome=ok stalled=7 active=none idle_secs=7:9\d{4} stall_hours=24\n", proc.stdout), proc.stdout
+	assert not final.get("dispatches")
+	# Read-only: no issue listing, search or workflow-runs read.
+	assert all(c[:2] == ["api", "graphql"] for c in final["calls"])
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, _ = _run(Path(tmp), {**_stalled_project_state(), "graphql_fail": True}, env=env)
+	assert proc.stdout == "APPLY_ANALYSIS_STALL_CHECK outcome=failed reason=stall_check_failed\n"
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final = _run(Path(tmp), _stalled_project_state(), env={**env, "APPLY_ANALYSIS_STALL_HOURS": "0"})
+	assert proc.stdout == "APPLY_ANALYSIS_STALL_CHECK outcome=disabled stall_hours=0\n"
+	assert not final.get("calls")
+	for bad in ("", "7,", "0", "7;8", ",".join(str(n) for n in range(1, 102))):
+		with tempfile.TemporaryDirectory() as tmp:
+			proc, final = _run(Path(tmp), _stalled_project_state(), env={**env, "APPLY_ANALYSIS_STALL_CHECK_ISSUES": bad})
+		assert proc.returncode == 1, bad
+		assert "::error::APPLY_ANALYSIS_STALL_CHECK_ISSUES must be" in proc.stderr
+		assert not final.get("calls")
+
+
+def test_unrelated_cross_reference_does_not_count_as_progress() -> None:
+	"""An issue that only says `Refs #7` (like #11400 for #11324) is not a phase issue."""
+	state = _stalled_project_state()
+	state["graphql_tracking"]["7"]["timelineItems"]["nodes"].append(
+		{"__typename": "CrossReferencedEvent", "isCrossRepository": False, "source": {"__typename": "Issue", "number": 11400, "body": "Refs owner/repo#7\n- Tracking issue: #70\n"}}
+	)
+	state["graphql_items"]["11400"] = _phase_issue(1, "ai:implementing", [_label_event("ai:implementing", 1)])
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final = _run(Path(tmp), state, docs=STALL_DOCS)
+	assert proc.returncode == 0, proc.stderr
+	assert "APPLY_ANALYSIS_DISPATCHED reason=in_flight_stalled stalled=7 idle_hours=25" in proc.stdout
+	assert "p11400:" not in final["graphql_queries"][1]
+	assert "p11326:issueOrPullRequest(number:11326)" in final["graphql_queries"][1]
+
+
+def test_not_found_linked_item_is_dropped_not_failed() -> None:
+	state = {**_stalled_project_state(), "graphql_not_found": ["p11326"]}
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final = _run(Path(tmp), state, docs=STALL_DOCS)
+	assert proc.returncode == 0, proc.stderr
+	assert "stall_check_failed" not in proc.stdout
+	assert "APPLY_ANALYSIS_DISPATCHED reason=in_flight_stalled stalled=7 idle_hours=25" in proc.stdout
+	assert len(final["dispatches"]) == 1
+
+
+def test_validation_label_change_counts_as_progress() -> None:
+	state = _stalled_project_state()
+	state["graphql_items"]["11325"]["timelineItems"]["nodes"].append(_label_event("ai:validating", 3))
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final = _run(Path(tmp), state, docs=STALL_DOCS)
+	assert "APPLY_ANALYSIS_SKIPPED reason=project_in_flight tracking_issues=7" in proc.stdout
+	assert not final.get("dispatches")
+
+
+def test_excluded_open_project_still_counts_toward_the_cap() -> None:
+	state = _stalled_project_state()
+	state["open_tracking"].append(_tracking(8, "ai:comprehensive-test-pending"))
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final = _run(Path(tmp), state, docs=STALL_DOCS, env={"APPLY_ANALYSIS_IN_FLIGHT_EXCLUDE_ISSUE": "8"})
+	assert proc.returncode == 0, proc.stderr
+	assert "APPLY_ANALYSIS_STALL_CHECK outcome=ok stalled=7 active=none" in proc.stdout
+	assert "APPLY_ANALYSIS_SKIPPED reason=projects_at_cap tracking_issues=7,8 max_projects=2" in proc.stdout
+	assert not final.get("dispatches")
+
+
+def test_stall_dispatch_finds_the_audit_doc_behind_the_candidate_cap() -> None:
+	"""Three newer workflow-optimization docs fill the default cap of 3; the stall scan still reaches the audit doc."""
+	docs = [
+		"analysis/workflow-optimization-2026-12-17.md",
+		"analysis/workflow-optimization-2026-12-16.md",
+		"analysis/workflow-optimization-2026-12-15.md",
+		"analysis/issue-pr-audit-2026-12-14.md",
+		"analysis/issue-pr-audit-2026-12-13.md",
+	]
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final = _run(Path(tmp), _stalled_project_state(), docs=docs, env=AUDIT_GLOB_ENV)
+	assert proc.returncode == 0, proc.stderr
+	assert "APPLY_ANALYSIS_DISPATCHED doc=analysis/issue-pr-audit-2026-12-14.md role=proving" in proc.stdout
+	assert "APPLY_ANALYSIS_DISPATCHED reason=in_flight_stalled stalled=7 idle_hours=25" in proc.stdout
+	searches = [c for c in final["calls"] if c[:2] == ["api", "-X"] and "search/issues" in c]
+	# Three capped docs plus the first audit doc; the older audit doc is never searched.
+	assert len(searches) == 4
+	assert not any("issue-pr-audit-2026-12-13.md" in " ".join(c) for c in searches)
+
+
+def test_no_stall_keeps_the_candidate_cap_in_list_only_mode() -> None:
+	docs = [
+		"analysis/workflow-optimization-2026-12-17.md",
+		"analysis/workflow-optimization-2026-12-16.md",
+		"analysis/workflow-optimization-2026-12-15.md",
+		"analysis/issue-pr-audit-2026-12-14.md",
+	]
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, _ = _run(Path(tmp), {"open_tracking": []}, docs=docs, env={"APPLY_ANALYSIS_LIST_ONLY": "true"})
+	assert proc.returncode == 0, proc.stderr
+	assert "APPLY_ANALYSIS_CANDIDATES count=3 docs=analysis/workflow-optimization-2026-12-17.md,analysis/workflow-optimization-2026-12-16.md,analysis/workflow-optimization-2026-12-15.md" in proc.stdout
+
+
+def test_stall_dispatch_capped_behind_markers_warns_and_dispatches_the_other_doc() -> None:
+	"""The marker cap ends the past-cap audit search: the run still dispatches, with a warning."""
+	docs = [
+		"analysis/workflow-optimization-2026-12-17.md",
+		"analysis/workflow-optimization-2026-12-16.md",
+		"analysis/workflow-optimization-2026-12-15.md",
+		"analysis/issue-pr-audit-2026-12-14.md",
+	]
+	state = {**_stalled_project_state(), "search_hits": {docs[1]: 1, docs[2]: 1}}
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final = _run(Path(tmp), state, docs=docs, env={"APPLY_ANALYSIS_MAX_MARKER_SEARCHES": "2", **AUDIT_GLOB_ENV})
+	assert proc.returncode == 0, proc.stderr
+	assert "APPLY_ANALYSIS_DISPATCHED doc=analysis/workflow-optimization-2026-12-17.md role=proving" in proc.stdout
+	assert "APPLY_ANALYSIS_DISPATCHED reason=in_flight_stalled stalled=7 idle_hours=25" in proc.stdout
+	assert "::warning::Apply-analysis stall dispatch: the marker-search cap" in proc.stderr
+	assert "::warning::" not in proc.stdout
+	assert len(final["dispatches"]) == 1
