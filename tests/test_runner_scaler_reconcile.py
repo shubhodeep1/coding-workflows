@@ -2171,13 +2171,42 @@ def test_a_replaced_run_that_is_gone_is_dropped_without_an_alert() -> None:
 
 def test_live_ci_droplets_of_other_runs_hold_the_move() -> None:
 	from runner_scaler.config import repo_slug
+	from runner_scaler_fakes import iso
 
 	h = _stuck_harness()
 	for n in range(20):
-		h.do.droplets[900 + n] = {"id": 900 + n, "name": f"do-runner-ci-555-{n:x}", "status": "active", "created_at": "2020-01-01T00:00:00Z", "tags": ["gh-runner", f"gh-runner-repo-{repo_slug(CI_REPO)}"]}
+		h.do.droplets[900 + n] = {"id": 900 + n, "name": f"do-runner-ci-555-{n:x}", "status": "active", "created_at": iso(h.clock()), "tags": ["gh-runner", f"gh-runner-repo-{repo_slug(CI_REPO)}"]}
 	h.scaler.reconcile()
 	assert _calls(h, "dispatch") == []
 	assert h.outcomes("ci_move_held") == [{"reason": "ci_cap", "runs": 1}]
+
+
+def test_off_or_expired_ci_droplets_do_not_hold_the_move() -> None:
+	from runner_scaler.config import repo_slug
+	from runner_scaler_fakes import iso
+
+	h = _stuck_harness()
+	for n in range(20):
+		# Destroyed later in the same pass, as admission sees them.
+		status, created = ("off", iso(h.clock())) if n % 2 else ("active", "2020-01-01T00:00:00Z")
+		h.do.droplets[900 + n] = {"id": 900 + n, "name": f"do-runner-ci-555-{n:x}", "status": status, "created_at": created, "tags": ["gh-runner", f"gh-runner-repo-{repo_slug(CI_REPO)}"]}
+	h.scaler.reconcile()
+	assert len(_calls(h, "dispatch")) == 1 and not h.outcomes("ci_move_held")
+
+
+def test_an_unlisted_ci_create_holds_the_move() -> None:
+	h = _stuck_harness()
+	for n in range(20):
+		h.scaler.created[f"do-runner-ci-555-{n:08x}"] = (h.clock(), CI_REPO)
+	h.scaler.reconcile()
+	assert _calls(h, "dispatch") == []
+	assert h.outcomes("ci_move_held") == [{"reason": "ci_cap", "runs": 1}]
+
+
+def test_a_ci_cap_below_a_full_reserve_still_moves_like_admission() -> None:
+	h = _stuck_harness(ci_max_droplets=40)
+	h.scaler.reconcile()
+	assert len(_calls(h, "dispatch")) == 1
 
 
 def test_a_pr_already_on_droplets_is_not_moved_again_after_a_restart() -> None:
@@ -2212,7 +2241,7 @@ def test_a_skipped_run_is_not_read_again() -> None:
 	{"run_overrides": {"head_branch": "-x"}},
 	{"ci_move_stuck_runs": False},
 	{"dry_run": True},
-	{"ci_max_droplets": 40},
+	{"ci_max_droplets": 0},
 ])
 def test_other_hosted_runs_are_left_alone(kwargs: dict) -> None:
 	h = _stuck_harness(**kwargs)
@@ -2252,7 +2281,7 @@ def test_moves_wait_while_droplets_fail_or_the_rollback_switch_is_off() -> None:
 	assert _calls(h, "dispatch") == []
 
 
-@pytest.mark.parametrize("status, limited, tries", [(403, True, 2), (429, True, 2), (403, False, 1), (422, False, 1), (502, False, 1)])
+@pytest.mark.parametrize("status, limited, tries", [(403, True, 2), (429, True, 2), (403, False, 2), (422, False, 2), (502, False, 1), (0, False, 1)])
 def test_a_failed_dispatch_leaves_the_old_run_alone(status: int, limited: bool, tries: int) -> None:
 	from runner_scaler.api import ApiError, RateLimited
 
@@ -2260,7 +2289,7 @@ def test_a_failed_dispatch_leaves_the_old_run_alone(status: int, limited: bool, 
 	h.github.fail["dispatch"] = (RateLimited if limited else ApiError)(status, "no")
 	h.scaler.reconcile()
 	h.scaler._full_scan_ci(h.clock())
-	# Only a refusal is tried again: a lost success response must not start two runs.
+	# Only a 4xx refusal is tried again: a lost success response (0, 5xx) must not start two runs.
 	assert len(_calls(h, "dispatch")) == tries
 	h.clock.advance(120)
 	h.scaler._ci_finish_moved_runs(h.clock())

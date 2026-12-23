@@ -709,9 +709,19 @@ class Scaler:
 		self.do_list_failures = 0
 		if self.ci_repo:
 			ci_move_live: dict[int, int] = {}
+			ci_move_listed: set[str] = set()
 			for droplet in droplets:
-				ci_droplet_run = self._ci_droplet_run(str(droplet.get("name") or ""))
-				if ci_droplet_run is not None and self._droplet_repo(droplet) == self.ci_repo:
+				ci_move_name = str(droplet.get("name") or "")
+				ci_move_listed.add(ci_move_name)
+				ci_droplet_run = self._ci_droplet_run(ci_move_name)
+				# Counted as the lifecycle pass below counts alive_names: an off or
+				# expired droplet is destroyed this pass and holds no cap room.
+				if ci_droplet_run is not None and self._droplet_repo(droplet) == self.ci_repo and str(droplet.get("status") or "") != "off" and now - (_epoch(droplet.get("created_at")) or now) <= self.config.max_lifetime_minutes * 60:
+					ci_move_live[ci_droplet_run] = ci_move_live.get(ci_droplet_run, 0) + 1
+			# A create the tag listing does not show yet still holds its cap slot.
+			for ci_move_name, (ci_move_created_at, ci_move_pool) in self.created.items():
+				ci_droplet_run = self._ci_droplet_run(ci_move_name)
+				if ci_droplet_run is not None and ci_move_name not in ci_move_listed and self._pool_repo(ci_move_pool) == self.ci_repo and now - ci_move_created_at < self.config.register_timeout_seconds:
 					ci_move_live[ci_droplet_run] = ci_move_live.get(ci_droplet_run, 0) + 1
 			self.ci_move_live = ci_move_live
 		completed_names = self._process_completions(completions)
@@ -1998,7 +2008,9 @@ class Scaler:
 			for run_id, state in self.ci_runs.items()
 			if state.get("admitted") and not state.get("rerouted") and (run_id in queued_runs or live.get(run_id) or now - state.get("last_activity", 0.0) < CI_RUN_RESERVE_GAP_SECONDS)
 		)
-		room = min(CI_MOVE_PER_SCAN, (max(0, ci_cap - sum(live.values())) - reserved) // CI_RUN_RESERVED_JOBS)
+		# A full run's reserve, clamped to the cap as admission's reserve_of does.
+		ci_move_full_run = min(CI_RUN_RESERVED_JOBS, ci_cap)
+		room = min(CI_MOVE_PER_SCAN, (max(0, ci_cap - sum(live.values())) - reserved) // ci_move_full_run) if ci_move_full_run > 0 else 0
 		if room <= 0:
 			self.log("ci_move_held", reason="ci_cap", runs=len(todo))
 			return
@@ -2054,8 +2066,9 @@ class Scaler:
 				self.github.dispatch_workflow(self.ci_repo, CI_WORKFLOW_FILE, ref=ref, inputs=inputs)
 			except ApiError as exc:
 				self.log("ci_move_failed", action="dispatch", run=run_id, pr=pr_number, status=exc.status)
-				if isinstance(exc, RateLimited):
-					# Refused before anything started (rate limit): the next scan tries again.
+				if isinstance(exc, RateLimited) or 400 <= exc.status < 500:
+					# A 4xx is a refusal: nothing started, so the next scan tries again.
+					# Status 0 or 5xx may hide an accepted dispatch and keeps the mark.
 					del self.ci_moved_heads[key]
 				continue
 			# Timed from the dispatch, not the pass start (a long scan comes first).
