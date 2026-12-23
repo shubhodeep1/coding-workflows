@@ -1956,6 +1956,21 @@ _mt_merge_lease_final_ci_handback_due()
 	esac
 }
 
+# _mt_merge_lease_fci_checks_read_ok (issue #11787): 0 only when the
+# required-checks wait of the _merge_lease_pr_eligible call just made ended
+# ok, allow_all or timeout. A final-CI-failed entry is granted only then: a
+# failed read (query_failed, blocked, or any other outcome) leaves
+# MERGE_LEASE_CI_ACTIVE=unknown, so a final-CI run still running on the head
+# cannot be ruled out and the entry is kept (fail closed for this grant only).
+# No API call.
+_mt_merge_lease_fci_checks_read_ok()
+{
+	case "${PR_CHECKS_WAIT_OUTCOME:-}" in
+		ok|allow_all|timeout) return 0 ;;
+	esac
+	return 1
+}
+
 # _mt_merge_lease_scan_note <pr> <skip_reason> <final_ci_state|->: records a
 # visited waiter for _mt_merge_lease_starved_log. The state maps absent->none,
 # pending, success, failure|error->failure, anything else->unknown.
@@ -3117,7 +3132,10 @@ _mt_merge_lease_tick()
 					# Issue #11787: a final-CI-failed entry is never granted while
 					# a final-CI run on the head is still running: its newest
 					# `ci/final` can be an older success (revoked_final_ci_job_failed).
-					if [ "${tick_first_fci_green}" = 1 ] && [ "${MERGE_LEASE_CI_ACTIVE:-}" = "true" ]; then
+					# A failed required-checks read (query_failed, blocked) leaves
+					# MERGE_LEASE_CI_ACTIVE=unknown, so it also keeps the entry.
+					if [ "${tick_first_fci_green}" = 1 ] && { [ "${MERGE_LEASE_CI_ACTIVE:-}" = "true" ] \
+						|| ! _mt_merge_lease_fci_checks_read_ok; }; then
 						tick_first_green_ok=1
 					fi
 				fi
@@ -4096,7 +4114,7 @@ _mt_merge_lease_tick_multi()
 			"${tm_base}" "${tm_login}" "" "${tm_first_labels}" \
 			|| { [ "${tm_first_soft}" = 1 ] && [ "${MERGE_LEASE_GATE_CONFIRMED:-false}" != "true" ]; } \
 			|| { [ "${tm_first_green}" = 1 ] && ! _merge_lease_green_unpark_confirmed "${tm_first_head}"; } \
-			|| { [ "${tm_first_fci_green}" = 1 ] && [ "${MERGE_LEASE_CI_ACTIVE:-}" = "true" ]; }; }; then
+			|| { [ "${tm_first_fci_green}" = 1 ] && { [ "${MERGE_LEASE_CI_ACTIVE:-}" = "true" ] || ! _mt_merge_lease_fci_checks_read_ok; }; }; }; then
 			tm_skip_why="${MERGE_LEASE_INELIGIBLE_REASON:-no_head_gate}"
 			tm_skipped_any=1
 			# A confirmed head-gate success clears the soft entry (G5); a waiter

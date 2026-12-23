@@ -142,7 +142,12 @@ the network; the shell only executes.
       owns the PR again; nothing merges it here. Otherwise `keep` with one of
       disabled, not_pr_on_branch, not_needs_human, no_done_label,
       own_prs_unavailable, not_own_pr, not_green, not_mergeable,
-      facts_unavailable, base_mismatch, head_moved, pr_owner_hold.
+      facts_unavailable, base_mismatch, head_moved, pr_owner_hold,
+      hold_labels_unknown. A mergeable state of `unknown` keeps the hold as
+      not_mergeable. When MERGE_LEASE_HOLD_LABELS is absent from the
+      environment (unblock_judge.yml does not forward the repository
+      variable), only the default hold-label list is known, so any PR label
+      outside the `ai:` namespace keeps the hold as hold_labels_unknown.
       `own_prs` is written only while UNBLOCK_REISSUE_OWN_PR_GUARD_ENABLED is
       on; with it `false` every hold is kept as own_prs_unavailable.
   integration-rearm-decide --state-file PATH --pr-facts-file PATH --hold-body-file PATH [--per-head N]
@@ -2323,7 +2328,8 @@ def own_pr_hold_handback(ctx: dict, kind: str, ref: str, pr_facts: object, env: 
 		return keep("not_own_pr", pr)
 	if entry.get("head_gate") != "success" or entry.get("ci_final") != "success":
 		return keep("not_green", pr)
-	if entry.get("mergeable_state") in ("dirty", "draft") or not isinstance(entry.get("mergeable_state"), str):
+	# `unknown`: an unreadable state, or GitHub still computing it; a later run retries.
+	if entry.get("mergeable_state") in ("dirty", "draft", "unknown") or not isinstance(entry.get("mergeable_state"), str):
 		return keep("not_mergeable", pr)
 	if not isinstance(pr_facts, dict) or pr_facts.get("state") != "open" or pr_facts.get("merged") is True \
 			or not isinstance(pr_facts.get("base_ref"), str) or not pr_facts.get("base_ref"):
@@ -2345,6 +2351,13 @@ def own_pr_hold_handback(ctx: dict, kind: str, ref: str, pr_facts: object, env: 
 	hold_labels = _own_pr_hold_labels(env)
 	if "[skip ai]" in title.lower() or any(isinstance(name, str) and name.lower() in hold_labels for name in pr_labels):
 		return keep("pr_owner_hold", pr)
+	# MERGE_LEASE_HOLD_LABELS absent from this environment (.github/workflows/unblock_judge.yml
+	# does not forward the repository variable): a repository's own hold label cannot be
+	# told apart from the default list, so any label outside the pipeline's `ai:` namespace
+	# keeps the hold (fail closed) rather than handing back a PR the merge lease refuses.
+	if env.get("MERGE_LEASE_HOLD_LABELS") is None \
+			and any(not isinstance(name, str) or not name.strip().lower().startswith("ai:") for name in pr_labels):
+		return keep("hold_labels_unknown", pr)
 	return {"decision": "handback", "reason": "own_pr_green", "pr": pr,
 		"ops": [{"op": "remove_label", "issue": ctx["item"], "label": "ai:needs-human"}]}
 

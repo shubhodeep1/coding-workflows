@@ -5375,6 +5375,9 @@ _merge_lease_skips_normalize()
 # `revoked_final_ci_job_failed` is written while the final-CI run is still
 # running, before any new `ci/final` is posted, so until the run concludes
 # the newest `ci/final` can still be an older success on the same head.
+# A required-checks read that did not end ok, allow_all or timeout
+# (query_failed, blocked) leaves MERGE_LEASE_CI_ACTIVE=unknown, so it also
+# keeps the entry (_mt_merge_lease_fci_checks_read_ok).
 # No API call in any of these.
 # _merge_lease_skip_reason_is_soft <reason>: 0 when <reason> (the third
 # field; empty for a two-field entry) is a soft reason.
@@ -5595,7 +5598,8 @@ _merge_lease_green_unpark_due()
 # (whitespace- or comma-separated) are the PRs holding a row in the record as
 # read. No age cap: the caller grants such a head only on
 # _merge_lease_green_unpark_confirmed and while MERGE_LEASE_CI_ACTIVE is not
-# `true` (a running final CI has not posted its `ci/final` yet). Nothing
+# `true` (a running final CI has not posted its `ci/final` yet), and only
+# after a required-checks read that ended ok, allow_all or timeout. Nothing
 # with revocation or MERGE_LEASE_GREEN_UNPARK_ENABLED off. No API call.
 _merge_lease_final_ci_green_due()
 {

@@ -11426,7 +11426,7 @@ def test_hold_on_another_items_pr_is_unchanged(tmp_path: Path) -> None:
 	assert state["patched"][-1][1]["body"].endswith("<!-- ai:unblock-wait:v1 item=7 hold=pr_on_branch ref=66@main delivers=true -->")
 
 
-@pytest.mark.parametrize("case", ["switch_off", "no_done_label", "base_mismatch", "head_moved", "pr_hold_label", "pr_skip_ai"])
+@pytest.mark.parametrize("case", ["switch_off", "no_done_label", "base_mismatch", "head_moved", "pr_hold_label", "pr_skip_ai", "pr_unknown_label"])
 def test_own_pr_hold_handback_keeps_the_hold_otherwise(tmp_path: Path, case: str) -> None:
 	env: dict = {}
 	hold_pr = None
@@ -11441,6 +11441,10 @@ def test_own_pr_hold_handback_keeps_the_hold_otherwise(tmp_path: Path, case: str
 		hold_pr = _open_hold_pr(labels=("ai:needs-human",))
 	elif case == "pr_skip_ai":
 		hold_pr = _open_hold_pr(title="WIP [skip ai]")
+	elif case == "pr_unknown_label":
+		# MERGE_LEASE_HOLD_LABELS is not in the judge's environment, so a
+		# non-pipeline label may be a configured hold label: keep the hold.
+		hold_pr = _open_hold_pr(labels=("ai:merge-lease-wait", "do-not-merge"))
 	payload = _judge_own_payload(_own_node(66, ci="SUCCESS"))
 	if case == "no_done_label":
 		issue = dict(ISSUE, labels=[{"name": "ai:needs-human"}])

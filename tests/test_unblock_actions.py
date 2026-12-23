@@ -515,6 +515,10 @@ def test_own_pr_hold_handback_hands_back_the_items_own_green_pr() -> None:
 		("skip_ai_title", {}, "pr_on_branch", HB_REF, dict(HB_FACTS, title="Fix [Skip AI]"), {}, "pr_owner_hold"),
 		("hold_label", {}, "pr_on_branch", HB_REF, dict(HB_FACTS, labels=["AI:Review-Blocked"]), {}, "pr_owner_hold"),
 		("custom_hold_label", {}, "pr_on_branch", HB_REF, dict(HB_FACTS, labels=["hold-me"]), {"MERGE_LEASE_HOLD_LABELS": "hold-me"}, "pr_owner_hold"),
+		# The configured list is unknown here: a non-pipeline label may be the
+		# repository's own hold label, so the hold is kept.
+		("unknown_list_custom_label", {}, "pr_on_branch", HB_REF, dict(HB_FACTS, labels=["ai:merge-lease-wait", "hold-me"]), {}, "hold_labels_unknown"),
+		("unknown_merge_state", {"own_prs": _hb_own(mergeable_state="unknown")}, "pr_on_branch", HB_REF, HB_FACTS, {}, "not_mergeable"),
 	],
 )
 def test_own_pr_hold_handback_keeps_every_other_hold(case, ctx_kw, kind, ref, facts, env, reason) -> None:
@@ -531,6 +535,9 @@ def test_own_pr_hold_handback_hold_labels_off_or_wait_label_only() -> None:
 	# The wait label never counts as a hold label.
 	env = {"MERGE_LEASE_HOLD_LABELS": "ai:merge-lease-wait"}
 	assert actions.own_pr_hold_handback(_hb_ctx(), "pr_on_branch", HB_REF, HB_FACTS, env=env)["decision"] == "handback"
+	# A known list without the label: a non-pipeline label is no hold.
+	other = dict(HB_FACTS, labels=["hold-me", "ai:merge-lease-wait"])
+	assert actions.own_pr_hold_handback(_hb_ctx(), "pr_on_branch", HB_REF, other, env={"MERGE_LEASE_HOLD_LABELS": "ai:review-blocked"})["decision"] == "handback"
 
 
 def test_own_pr_hold_handback_project_and_pr_items_are_kept() -> None:

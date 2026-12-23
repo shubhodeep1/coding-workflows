@@ -5005,6 +5005,21 @@ class FinalCiGreenUnpark(unittest.TestCase):
 					self.assertIn(WAIT, h.state["labels"]["5"])
 					self.assertIn(entry, _skips(h.record()))
 
+	def test_an_unreadable_checks_read_stays_held(self) -> None:
+		# A failed required-checks read leaves MERGE_LEASE_CI_ACTIVE=unknown, so
+		# a final-CI run still running on the head cannot be ruled out.
+		for maxh in ("1", "2"):
+			for why in FCI_TOKENS:
+				with self.subTest(maxh=maxh, why=why):
+					entry = f"5:{_sha(5)}:{why}"
+					st = _fci_free(entry)
+					st["fail"] = ["check-runs"]
+					h, out = _p2_tick(st, env={MAXH: maxh})
+					self.assertNotIn("outcome=unparked", out)
+					self.assertNotIn("pr=5 base=main mode=tick outcome=granted", out)
+					self.assertIn(WAIT, h.state["labels"]["5"])
+					self.assertIn(entry, _skips(h.record()))
+
 	def test_switch_false_keeps_the_hard_rule(self) -> None:
 		entry = f"5:{_sha(5)}:revoked_final_ci_failed"
 		for maxh in ("1", "2"):
