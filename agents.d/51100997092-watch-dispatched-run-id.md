@@ -1,0 +1,2 @@
+<!-- agents: section="Workflow architecture" -->
+- **Dispatched run id.** `dispatch_workflow()` in `scripts/dispatch_and_watch_workflow_run.sh` keeps the stdout of `gh workflow run` (and still prints it). When it holds a `https://<host>/<target repo>/actions/runs/<id>` line, that id is watched directly and no registration lookup is made. Without such a line the pre-dispatch snapshot and run-list lookup apply as before. Release run 51100997092 (attempt 2) failed because the list lookup returned attempt 1's failed child.
