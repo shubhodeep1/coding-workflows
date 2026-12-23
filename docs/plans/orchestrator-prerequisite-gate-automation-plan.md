@@ -9,7 +9,7 @@
 >   `/answer [auto-answered-by-orchestrator]` body is about line 1419).
 > - `.github/workflows/plan.yml` parses `BLOCKED:` in "Parse planning output"
 >   (about line 2548) and applies `ai:blocked` in "Handle blocked planning
->   output" (about line 3057). Since the plan was written, a sequencing wait
+>   output" (about line 3370). Since the plan was written, a sequencing wait
 >   parks as `ai:waiting-on-dependency` (`scripts/dependency_wait_resume.py`)
 >   instead of `ai:blocked`; a smoke prerequisite is not a sequencing wait, so
 >   the satisfier is still needed.
@@ -22,6 +22,10 @@
 > - `.github/workflows/opencode-live-smoke.yml` already writes per-slug rows to
 >   `${runtime_dir}/results.tsv`; Phase A turns those rows into the results JSON
 >   and artifact instead of adding a second result format.
+> - The three open questions are answered (decision-issue Q6: A, Q7: A, Q8: A);
+>   see "Decisions on the open questions". The `plan.yml` blocked handler and
+>   `phase_cap_note_dispatch()` line references below are the 2026-12-23
+>   positions (about 3370 and 24893).
 
 ## Summary
 
@@ -59,7 +63,7 @@ and this run was not a forced human /reclarify.
 
 So every wave issue carrying a live-smoke prerequisite takes the same path: a
 full planning run burns ~5 minutes and an LLM call, the `plan.yml` step "Parse planning output" (around `:2548` on 2026-12-23) parses
-the `BLOCKED:` line, the step "Handle blocked planning output" (around `:3057`) applies `ai:blocked` and fires a
+the `BLOCKED:` line, the step "Handle blocked planning output" (around `:3370`) applies `ai:blocked` and fires a
 CRITICAL Telegram alert, and the project stalls until a human dispatches a
 workflow and pastes a URL.
 
@@ -230,13 +234,13 @@ of the block is the default and means "behave exactly as today".
 
 **Budget.** At most one dispatch per issue per orchestrator cycle, recorded via
 the existing `phase_cap_note_dispatch` mechanism
-(`phase_cap_note_dispatch()`, around `scripts/orchestrate_poll_process.sh:24740` on 2026-12-23). A satisfying run found in step 3
+(`phase_cap_note_dispatch()`, around `scripts/orchestrate_poll_process.sh:24893` on 2026-12-23). A satisfying run found in step 3
 costs one API call and no model spend — so the second and later waves of a
 project reuse the first wave's run whenever freshness allows.
 
 ### Phase C — enrich the blocked path
 
-The `plan.yml` step "Handle blocked planning output" (around `:3057` on 2026-12-23) and the Telegram body gain the
+The `plan.yml` step "Handle blocked planning output" (around `:3370` on 2026-12-23) and the Telegram body gain the
 satisfier's reason string when one exists: which workflow ran, which run URL,
 which slots failed. A human who is paged still has to act, but arrives with the
 diagnosis instead of starting one. No control-flow change.
@@ -325,43 +329,21 @@ and is one `git log -1` / one API call away.
   see `CLAUDE.md`; the gate is workflow-level and needs no instruction-file
   change in either file.
 
-## Open questions for the user
+## Decisions on the open questions (plan autopilot, 2026-12-23)
 
-> **Q1: Should a satisfying run be reusable across waves of the same project,
-> or must each wave dispatch its own?**
->
-> Choices:
-> - **A** — Reusable when freshness allows: wave N+1 accepts wave N's run if it
->   started after N+1's declared dependency merged. Cheapest, and correct by
->   the plan's own wording. (RECOMMENDED)
-> - **B** — One fresh dispatch per wave issue, always. Simpler to reason about,
->   costs one extra smoke per wave.
->
-> Reply: `Q1: A`
+The three open questions were settled from their recommended options through
+the plan autopilot decision issue (decision-issue Q6: A, Q7: A, Q8: A, which
+are this plan's Q1, Q2 and Q3):
 
-> **Q2: What should the satisfier do when the prerequisite's `ref` is the
-> integration branch but the plan text says "after P2 merges to `main`"?**
->
-> Choices:
-> - **A** — Use the ref the block declares, and require the dependency's merge
->   commit to be an ancestor of it. Matches how the orchestrator actually
->   merges waves (into `orchestrator/project-*`, not `main`). (RECOMMENDED)
-> - **B** — Require `main` and block until the integration PR merges. Stricter,
->   but stalls every wave behind integration.
->
-> Reply: `Q2: A`
-
-> **Q3: Phase ordering — ship all three phases as one project, or land Phase A
-> alone first?**
->
-> Choices:
-> - **A** — Land Phase A immediately as a small standalone PR (it is a strict
->   improvement with no new mechanism), then run B+C as an orchestrator
->   project. (RECOMMENDED)
-> - **B** — One project, three waves, nothing ships until the whole gate is
->   designed and implemented.
->
-> Reply: `Q3: A`
+- **Q1: A.** A satisfying smoke run is reusable across waves of the same
+  project when freshness allows: wave N+1 accepts wave N's run if it started
+  after N+1's declared dependency merged (Phase B step 3 and "Budget").
+- **Q2: A.** The satisfier uses the ref the `ai:prerequisite` block declares
+  and requires the dependency's merge commit to be an ancestor of it, matching
+  how the orchestrator merges waves into `orchestrator/project-*`.
+- **Q3: A.** Phase A (machine-readable smoke results) lands alone first as a
+  small standalone PR; Phases B and C then run as an orchestrator project
+  (Rollout steps 1-4).
 
 ## Rollout
 
