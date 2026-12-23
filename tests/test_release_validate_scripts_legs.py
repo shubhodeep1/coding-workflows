@@ -33,6 +33,22 @@ LEG_COUNTS = {"orchestrate-poll": POLL_LEGS, "unit-tests": UNIT_LEGS}
 TIMEOUT_MINUTES = 45
 # The per-leg target (#11674); the timeout keeps at least 25% headroom over it.
 LEG_TARGET_MINUTES = 25
+# #11819: the original #11674 target above stays 25, but the estimate for the
+# longest leg after the promote-cycle split (leg 2, about 27-34 min from run
+# 51341789738, see the timeout comment in test-and-mark-stable.yml) is above
+# it. The timeout must still keep 25% headroom over the top of that estimate.
+LONGEST_LEG_ESTIMATE_MINUTES_11819 = 34
+# #11819: each promote-cycle file is its own entry; the tail order sets these
+# legs so the two heavy files run apart on the legs with the most headroom
+# (run 51341789738).
+PROMOTE_CYCLE_LEGS_11819 = {
+	"tests/test_auto_release_stable.py": 1,
+	"tests/test_orchestrate_poll_promote_cycle.py": 2,
+	"tests/test_promote_main_cycle.py": 3,
+	"tests/test_implement_blocked_verdict_terminalizes.py": 4,
+	"tests/test_apply_analysis_on_main.py": 5,
+}
+MARK_STABLE = REPO_ROOT / ".github" / "workflows" / "mark-stable.yml"
 
 SETUP_STEPS = ["Checkout repository", "Setup Python", "Install Python test dependencies"]
 POLL_STEP = "Orchestrate poll process unit tests"
@@ -212,6 +228,7 @@ def test_job_is_an_eleven_leg_matrix_with_a_45_minute_budget() -> None:
 	assert job["needs"] == ["source", "resolve-version"]
 	assert job["timeout-minutes"] == TIMEOUT_MINUTES
 	assert job["timeout-minutes"] >= 1.25 * LEG_TARGET_MINUTES
+	assert job["timeout-minutes"] >= 1.25 * LONGEST_LEG_ESTIMATE_MINUTES_11819
 	assert "name" not in job, "a job name would change the leg names budget watch and operator tooling match"
 	strategy = job["strategy"]
 	expected = [{"leg": leg, "index": index} for leg in LEGS for index in range(LEG_COUNTS[leg])]
@@ -317,6 +334,39 @@ def test_every_command_lands_in_exactly_one_unit_tests_leg() -> None:
 	assert sorted(seen) == sorted(commands)
 
 
+def test_promote_cycle_modules_each_run_as_their_own_entry() -> None:
+	commands = _command_list()
+	for path in PROMOTE_CYCLE_LEGS_11819:
+		entries = [c for c in commands if path in c.split()]
+		assert entries == [f"PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q {path}"], (path, entries)
+	for command in commands:
+		named = [p for p in PROMOTE_CYCLE_LEGS_11819 if p in command.split()]
+		assert len(named) <= 1, command
+	# Coverage parity: the same files as the serial promote-cycle line in mark-stable.yml.
+	serial = [line for line in MARK_STABLE.read_text(encoding="utf-8").splitlines()
+		if "python3 -m pytest" in line and "tests/test_promote_main_cycle.py" in line]
+	assert len(serial) == 1, (serial, "mark-stable.yml promote-cycle pytest line not found exactly once; update the #11819 parity check")
+	assert set(re.findall(r"tests/[\w./-]+\.py", serial[0])) == set(PROMOTE_CYCLE_LEGS_11819)
+
+
+def test_heavy_promote_cycle_modules_land_on_separate_light_legs() -> None:
+	legs: dict[str, int] = {}
+	for index in range(UNIT_LEGS):
+		result = _leg_script("select", str(index), str(UNIT_LEGS))
+		assert result.returncode == 0, result.stderr
+		for command in result.stdout.splitlines():
+			for path in PROMOTE_CYCLE_LEGS_11819:
+				if path in command.split():
+					legs[path] = index
+	message = "#11819: leg mapping chosen from run 51341789738 timings; re-check them before reordering"
+	assert legs == PROMOTE_CYCLE_LEGS_11819, message
+	assert len(set(legs.values())) == len(legs), message
+	heavy_main = legs["tests/test_promote_main_cycle.py"]
+	heavy_poll = legs["tests/test_orchestrate_poll_promote_cycle.py"]
+	assert heavy_main != heavy_poll, message
+	assert heavy_main in {0, 2, 3} and heavy_poll in {0, 2, 3}, message
+
+
 def test_invalid_leg_fails() -> None:
 	for index, count in (("6", "6"), ("-1", "6"), ("0", "0"), ("x", "6"), ("0", "y")):
 		result = _leg_script(env={"RELEASE_GATE_UNIT_TESTS_LEG_INDEX": index, "RELEASE_GATE_UNIT_TESTS_LEG_COUNT": count})
@@ -350,7 +400,7 @@ def test_timeout_comment_keeps_history_and_records_the_split() -> None:
 	assert "#10220" in comment
 	assert "max-parallel: 2" in comment
 	assert "scripts/ci_budget_watch.py" in comment
-	for marker in ("#11674", "50933949825", "50870271514", "max-parallel: 11"):
+	for marker in ("#11674", "50933949825", "50870271514", "max-parallel: 11", "#11819", "51341789738"):
 		assert marker in comment, marker
 
 

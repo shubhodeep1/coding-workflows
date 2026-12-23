@@ -1827,7 +1827,7 @@ esac
 									**state,
 									**{
 										pointer_key: _resolve_sandbox_sha_alias(str(state[pointer_key]))
-										for pointer_key in ("security_pass_last_audited_sha", "security_pass_head_sha", "integration_conflict_episode_base_sha", "validation_last_passed_sha")
+										for pointer_key in ("security_pass_last_audited_sha", "security_pass_head_sha", "integration_conflict_episode_base_sha", "validation_last_passed_sha", "security_pass_origin_head_sha")
 										if isinstance(state.get(pointer_key), str)
 									},
 								}
@@ -11049,6 +11049,15 @@ def test_security_pass_judge_validation_route_blocks_then_clean_pass_dispatches(
 
 	clean_state = _base_state()
 	clean_state["integration_branch"] = "orchestrator/project-192"
+	# #11801: a stale validation origin from an earlier cycle must not turn a
+	# judge-entered pass into a final-merge retry.
+	clean_state.update(
+		{
+			"security_pass_origin": "validation",
+			"security_pass_origin_validation_cycle": 1,
+			"security_pass_origin_head_sha": "b" * 40,
+		}
+	)
 	clean = _run_poller(
 		state=clean_state,
 		enable_validation="true",
@@ -11061,6 +11070,9 @@ def test_security_pass_judge_validation_route_blocks_then_clean_pass_dispatches(
 	assert clean["latest_state"]["status"] == "validating"
 	assert clean["latest_state"]["security_pass_status"] == "passed"
 	assert len(clean["validation_dispatches"]) == 1
+	assert "security_pass_origin" not in clean["latest_state"]
+	assert "security_pass_origin_head_sha" not in clean["latest_state"]
+	assert "VALIDATION_PASS_FINAL_MERGE_RETRY" not in clean["stdout"] + clean["stderr"]
 
 
 def test_security_pass_external_finalize_route_blocks_then_clean_pass_completes() -> None:
@@ -11673,10 +11685,310 @@ def test_security_pass_validation_complete_route_blocks_then_clean_pass_complete
 		assert result["latest_state"]["status"] == expected_status
 		if findings:
 			assert result["latest_state"]["final_merge_status"] == "pending"
+			# #11801: a pass that opens a fix issue keeps today's path (judge,
+			# then a new validation), so no validation origin survives it.
+			assert "security_pass_origin" not in result["latest_state"]
+			assert "security_pass_origin_validation_cycle" not in result["latest_state"]
+			assert "security_pass_origin_head_sha" not in result["latest_state"]
 		else:
 			assert result["latest_state"]["security_pass_status"] == "passed"
 			assert result["latest_state"]["final_merge_status"] == "merged"
 			assert result["latest_state"]["validation_completed_cycle"] == 2
+
+
+def _validation_origin_final_pr(*, number: int = 811) -> dict:
+	return {
+		"number": number,
+		"state": "open",
+		"baseRefName": "main",
+		"headRefName": "orchestrator/project-192",
+		"mergeable": True,
+		"mergeable_state": "clean",
+		# The head-bound final merge needs a 40-hex head; blocked_check_shas
+		# takes the same literal.
+		"headSha": f"{number:x}".rjust(40, "c"),
+	}
+
+
+def _realias_integration_head(state: dict, integration_head_sha: str) -> dict:
+	"""Map the previous run's real integration head back to the sandbox alias.
+
+	Each `_run_poller` builds a fresh sandbox, so commit SHAs differ between
+	runs; the alias keeps a carried-over state pointing at the new sandbox's
+	integration head.
+	"""
+	carried = dict(state)
+	for key in (
+		"security_pass_head_sha",
+		"security_pass_last_audited_sha",
+		"validation_last_passed_sha",
+		"security_pass_origin_head_sha",
+	):
+		if carried.get(key) == integration_head_sha:
+			carried[key] = "__integration_head__"
+	return carried
+
+
+def test_security_pass_validation_origin_clean_pass_deferred_final_merge_retries_without_judge() -> None:
+	"""#11801: validation passed, the clean pass ran inside
+	mark_validation_complete and the final merge deferred on incomplete
+	required checks.  The project must wait at `validating` + `ai:validated`
+	and the next poll must retry the merge without a judge run or a second
+	validation."""
+	final_pr = _validation_origin_final_pr()
+	state = _base_state(status="validating")
+	state.update(
+		{
+			"integration_branch": "orchestrator/project-192",
+			"validation_cycle": 2,
+			"final_merge_pr": final_pr["number"],
+			"final_merge_status": "pending",
+		}
+	)
+	state["waves"][0]["issues"][0]["status"] = "merged"
+	first = _run_poller(
+		state=state,
+		enable_validation="true",
+		max_validate_cycles="3",
+		enable_security_pass="true",
+		security_audit_payload=_security_audit_findings_payload(),
+		tracking_labels=["ai:validated"],
+		issue_labels={10: ["ai:merged"]},
+		prs=[final_pr],
+		existing_branches=["main", "orchestrator/project-192"],
+		blocked_check_shas=[final_pr["headSha"]],
+	)
+	first_state = first["latest_state"]
+	head_sha = first["sandbox_sha_aliases"]["__integration_head__"]
+	assert first_state["status"] == "validating"
+	assert first_state["security_pass_status"] == "passed"
+	assert first_state["security_pass_origin"] == "validation"
+	assert first_state["security_pass_origin_validation_cycle"] == 2
+	assert first_state["security_pass_origin_head_sha"] == head_sha
+	assert first_state["final_merge_status"] == "pending"
+	assert first.get("merged_prs", []) == []
+	assert first["tracking_labels"] == ["ai:validated"]
+	assert first["validation_dispatches"] == []
+
+	# A second audit would report a finding; the pass must stay valid at the
+	# unchanged head instead of being re-run.
+	second = _run_poller(
+		state=_realias_integration_head(first_state, head_sha),
+		enable_validation="true",
+		max_validate_cycles="3",
+		enable_security_pass="true",
+		security_audit_payload=_security_audit_findings_payload([_security_pass_test_finding()]),
+		tracking_labels=first["tracking_labels"],
+		issue_labels={10: ["ai:merged"]},
+		prs=[final_pr],
+		existing_branches=["main", "orchestrator/project-192"],
+	)
+	output = second["stdout"] + second["stderr"]
+	second_head_sha = second["sandbox_sha_aliases"]["__integration_head__"]
+	assert "Running judge evaluation" not in output
+	assert second["validation_dispatches"] == []
+	assert (
+		f"VALIDATION_PASS_FINAL_MERGE_RETRY tracking_issue=192 cycle=2 head_sha={second_head_sha} outcome=retry_merge"
+		in output
+	)
+	assert second["latest_state"]["status"] == "complete"
+	assert second["latest_state"]["final_merge_status"] == "merged"
+	assert second["latest_state"]["validation_completed_cycle"] == 2
+	assert "security_pass_origin" not in second["latest_state"]
+	assert "security_pass_origin_head_sha" not in second["latest_state"]
+
+
+def test_security_pass_validation_origin_multi_poll_pass_retries_final_merge() -> None:
+	"""#11801: a validation-origin pass that finishes in a later poll (status
+	`security-pass`) returns to the validating wait loop and retries the final
+	merge in that same poll, without a judge run or a validation dispatch."""
+	final_pr = _validation_origin_final_pr(number=812)
+	state = _base_state(status="security-pass")
+	state.update(
+		{
+			"integration_branch": "orchestrator/project-192",
+			"validation_cycle": 2,
+			"final_merge_pr": final_pr["number"],
+			"final_merge_status": "pending",
+			"security_pass_cycle": 0,
+			"security_pass_status": "pending",
+			"security_pass_active_fix_issues": [],
+			"security_pass_head_sha": "",
+			"security_pass_origin": "validation",
+			"security_pass_origin_validation_cycle": 2,
+			"security_pass_origin_head_sha": "__integration_head__",
+		}
+	)
+	state["waves"][0]["issues"][0]["status"] = "merged"
+	result = _run_poller(
+		state=state,
+		enable_validation="true",
+		max_validate_cycles="3",
+		enable_security_pass="true",
+		security_audit_payload=_security_audit_findings_payload(),
+		tracking_labels=["ai:security-pass"],
+		issue_labels={10: ["ai:merged"]},
+		prs=[final_pr],
+		existing_branches=["main", "orchestrator/project-192"],
+	)
+	output = result["stdout"] + result["stderr"]
+	head_sha = result["sandbox_sha_aliases"]["__integration_head__"]
+	assert f"SECURITY_PASS_CLEAN tracking_issue=192 head_sha={head_sha}" in output
+	assert "Running judge evaluation" not in output
+	assert result["validation_dispatches"] == []
+	assert (
+		f"VALIDATION_PASS_FINAL_MERGE_RETRY tracking_issue=192 cycle=2 head_sha={head_sha} outcome=retry_merge"
+		in output
+	)
+	assert result["latest_state"]["status"] == "complete"
+	assert result["latest_state"]["final_merge_status"] == "merged"
+	assert result["latest_state"]["validation_completed_cycle"] == 2
+	assert result["tracking_labels"] == ["ai:validated"]
+
+
+def test_security_pass_validation_origin_head_moved_falls_back_to_judge() -> None:
+	"""#11801: when the integration head moved after validation passed, the
+	retry must not merge; the project goes back to `in_progress` + `ai:done`
+	so the judge and a new validation run as before."""
+	final_pr = _validation_origin_final_pr(number=813)
+	validated_head = "a" * 40
+	state = _base_state(status="security-pass")
+	state.update(
+		{
+			"integration_branch": "orchestrator/project-192",
+			"validation_cycle": 2,
+			"final_merge_pr": final_pr["number"],
+			"final_merge_status": "pending",
+			"security_pass_cycle": 0,
+			"security_pass_status": "pending",
+			"security_pass_active_fix_issues": [],
+			"security_pass_head_sha": "",
+			"security_pass_origin": "validation",
+			"security_pass_origin_validation_cycle": 2,
+			"security_pass_origin_head_sha": validated_head,
+		}
+	)
+	state["waves"][0]["issues"][0]["status"] = "merged"
+	result = _run_poller(
+		state=state,
+		enable_validation="true",
+		max_validate_cycles="3",
+		enable_security_pass="true",
+		security_audit_payload=_security_audit_findings_payload(),
+		tracking_labels=["ai:security-pass"],
+		issue_labels={10: ["ai:merged"]},
+		prs=[final_pr],
+		existing_branches=["main", "orchestrator/project-192"],
+	)
+	output = result["stdout"] + result["stderr"]
+	head_sha = result["sandbox_sha_aliases"]["__integration_head__"]
+	assert (
+		f"VALIDATION_PASS_FINAL_MERGE_RETRY tracking_issue=192 cycle=2 head_sha={head_sha} outcome=head_changed validated_head_sha={validated_head}"
+		in output
+	)
+	assert result["latest_state"]["status"] == "in_progress"
+	assert result["latest_state"]["final_merge_status"] == "pending"
+	assert "security_pass_origin" not in result["latest_state"]
+	assert result.get("merged_prs", []) == []
+	assert result["validation_dispatches"] == []
+	assert result["tracking_labels"] == ["ai:done"]
+
+
+def test_security_pass_validation_origin_survives_fail_closed_first_attempt() -> None:
+	"""#11801: a validation-entered pass that fails closed before its
+	start-of-pass write keeps the validation origin but has no validated head.
+	The integration head can move before the resume (for example the
+	`security-pass` arm's final-PR sync), and the resumed pass cannot tell the
+	audited head from the validated one, so it must not record it: the clean
+	resume falls back to `in_progress` (judge, then a new validation) and the
+	final merge is not retried or performed."""
+	final_pr = _validation_origin_final_pr(number=814)
+	state = _base_state(status="validating")
+	state.update(
+		{
+			"integration_branch": "orchestrator/project-192",
+			"validation_cycle": 2,
+			"final_merge_pr": final_pr["number"],
+			"final_merge_status": "pending",
+		}
+	)
+	state["waves"][0]["issues"][0]["status"] = "merged"
+	first = _run_poller(
+		state=state,
+		enable_validation="true",
+		max_validate_cycles="3",
+		enable_security_pass="true",
+		security_audit_payload=_security_audit_findings_payload(),
+		tracking_labels=["ai:validated"],
+		issue_labels={10: ["ai:merged"]},
+		prs=[final_pr],
+		existing_branches=["main", "orchestrator/project-192"],
+		env_overrides={"MOCK_GIT_WORKTREE_ADD_FAIL_SUBSTR": "security-pass-audit-wt-"},
+	)
+	first_state = first["latest_state"]
+	assert "SECURITY_PASS_FAILED reason=engine_unavailable" in first["stdout"] + first["stderr"]
+	assert first_state["status"] == "security-pass"
+	assert first_state["security_pass_origin"] == "validation"
+	assert first_state["security_pass_origin_validation_cycle"] == 2
+	assert "security_pass_origin_head_sha" not in first_state
+	assert first["validation_dispatches"] == []
+
+	head_sha = first["sandbox_sha_aliases"]["__integration_head__"]
+	second = _run_poller(
+		state=_realias_integration_head(first_state, head_sha),
+		enable_validation="true",
+		max_validate_cycles="3",
+		enable_security_pass="true",
+		security_audit_payload=_security_audit_findings_payload(),
+		tracking_labels=first["tracking_labels"],
+		issue_labels={10: ["ai:merged"]},
+		prs=[final_pr],
+		existing_branches=["main", "orchestrator/project-192"],
+	)
+	output = second["stdout"] + second["stderr"]
+	second_head_sha = second["sandbox_sha_aliases"]["__integration_head__"]
+	assert f"SECURITY_PASS_CLEAN tracking_issue=192 head_sha={second_head_sha}" in output
+	assert "outcome=retry_merge" not in output
+	assert "security_pass_origin_head_sha" not in second["latest_state"]
+	assert second["latest_state"]["status"] != "complete"
+	assert second["latest_state"]["final_merge_status"] == "pending"
+	assert second.get("merged_prs", []) == []
+
+
+def test_security_pass_disabled_validation_complete_records_no_origin() -> None:
+	"""#11801: with the security pass off, a deferred final merge after a
+	passed validation behaves as before: no origin fields, no retry line."""
+	final_pr = _validation_origin_final_pr(number=815)
+	state = _base_state(status="validating")
+	state.update(
+		{
+			"integration_branch": "orchestrator/project-192",
+			"validation_cycle": 2,
+			"final_merge_pr": final_pr["number"],
+			"final_merge_status": "pending",
+		}
+	)
+	state["waves"][0]["issues"][0]["status"] = "merged"
+	result = _run_poller(
+		state=state,
+		enable_validation="true",
+		max_validate_cycles="3",
+		enable_security_pass="false",
+		tracking_labels=["ai:validated"],
+		issue_labels={10: ["ai:merged"]},
+		prs=[final_pr],
+		existing_branches=["main", "orchestrator/project-192"],
+		blocked_check_shas=[final_pr["headSha"]],
+	)
+	output = result["stdout"] + result["stderr"]
+	assert "SECURITY_PASS_SKIPPED_DISABLED tracking_issue=192" in output
+	assert "VALIDATION_PASS_FINAL_MERGE_RETRY" not in output
+	assert "Running judge evaluation" not in output
+	assert result["validation_dispatches"] == []
+	assert result.get("merged_prs", []) == []
+	assert result["latest_state"]["final_merge_status"] == "pending"
+	for key in ("security_pass_origin", "security_pass_origin_validation_cycle", "security_pass_origin_head_sha"):
+		assert key not in result["latest_state"]
 
 
 def test_security_pass_validation_complete_uses_verified_pr_head_when_integration_branch_is_deleted() -> None:
@@ -35953,6 +36265,86 @@ def test_integration_judge_invalid_answer_retries_end_at_lifetime_cap():
 	assert "lifetime dispatch cap (10) reached" in json.dumps(second["latest_state"])
 
 
+def test_integration_judge_prompt_too_long_is_not_retried():
+	"""#11775 (final PR #11706): the engine refused the judge prompt as too
+	long on every call. The refusal is named, spends one lifetime slot and
+	alerts once; the identical prompt is not sent again on the next tick."""
+	valid = {"action": "redispatch_resolver", "diagnosis": "d", "resolution_guidance": "g"}
+	too_long_line = (
+		"CLAUDE_POOL run role=INTEGRATION_JUDGE account=a outcome=prompt_too_long "
+		"reason=result_prompt_too_long exit_code=1"
+	)
+	env = {"MOCK_INTEGRATION_JUDGE_RUN_EXIT": "1", "MOCK_INTEGRATION_JUDGE_STDERR": too_long_line}
+	state = _base_state(status="in_progress")
+	state["integration_branch"] = "orchestrator/project-192"
+	state["integration_conflict_unresolved_ticks"] = 3
+	state["integration_conflict_total_dispatches"] = 1
+	run_kwargs = dict(
+		enable_validation="false", max_validate_cycles="3",
+		issue_labels={10: ["ai:implementing"]}, existing_branches=["main", "orchestrator/project-192"],
+		merge_conflict_on_sync=True, mock_local_integration_content_conflict=True,
+		codex_json=valid, env_overrides=env, capture_telegram_calls=True,
+	)
+	first = _run_poller(state=state, **run_kwargs)
+	first_output = first["stdout"] + first["stderr"]
+	first_state = first["latest_state"]
+	assert first_state["status"] != "failed", first_output[-2000:]
+	assert "INTEGRATION_JUDGE_INVALID pr=" in first_output and "reason=prompt_too_long rc=1 " in first_output, first_output[-2000:]
+	assert "reason=prompt_too_long total_dispatches=2 lifetime_max=10" in first_output
+	assert first_state["integration_conflict_total_dispatches"] == 2
+	marker = first_state["integration_judge_prompt_too_long"]
+	assert re.fullmatch(r"[0-9a-f]{64}", marker["prompt_sha256"])
+	too_long_alerts = [
+		note for note in first["telegram_notifications"]
+		if note["level"] == "WARNING" and "too long for the model" in note["message"]
+	]
+	assert len(too_long_alerts) == 1, first["telegram_notifications"]
+
+	second = _run_poller(state=first_state, **run_kwargs)
+	second_output = second["stdout"] + second["stderr"]
+	second_state = second["latest_state"]
+	assert "INTEGRATION_JUDGE_SKIPPED pr=" in second_output and "reason=prompt_too_long_identical" in second_output, second_output[-2000:]
+	assert "INTEGRATION_JUDGE_INVALID" not in second_output
+	assert second_state["integration_conflict_total_dispatches"] == 2
+	assert second_state["status"] != "failed"
+	assert second_state["integration_judge_prompt_too_long"] == {**marker, "skips": 1}
+	assert not any("too long for the model" in note["message"] for note in second["telegram_notifications"])
+
+	# The identical-prompt deferral is bounded: at the lifetime cap of skips
+	# the lifetime counter is raised to the cap, so the next tick ends it.
+	third_input = json.loads(json.dumps(second_state))
+	third_input["integration_judge_prompt_too_long"]["skips"] = 9
+	third = _run_poller(state=third_input, **run_kwargs)
+	third_output = third["stdout"] + third["stderr"]
+	assert "INTEGRATION_JUDGE_SKIPPED pr=" in third_output, third_output[-2000:]
+	assert third["latest_state"]["integration_judge_prompt_too_long"]["skips"] == 10
+	assert third["latest_state"]["integration_conflict_total_dispatches"] == 10
+
+
+def test_integration_judge_exit_without_prompt_too_long_line_stays_exit_reason():
+	"""A failed judge call without the sandbox's own prompt_too_long line
+	keeps the exit_<rc> reason and leaves no skip marker (#11775)."""
+	valid = {"action": "redispatch_resolver", "diagnosis": "d", "resolution_guidance": "g"}
+	state = _base_state(status="in_progress")
+	state["integration_branch"] = "orchestrator/project-192"
+	state["integration_conflict_unresolved_ticks"] = 3
+	state["integration_conflict_total_dispatches"] = 1
+	result = _run_poller(
+		state=state, enable_validation="false", max_validate_cycles="3",
+		issue_labels={10: ["ai:implementing"]}, existing_branches=["main", "orchestrator/project-192"],
+		merge_conflict_on_sync=True, mock_local_integration_content_conflict=True,
+		codex_json=valid,
+		env_overrides={
+			"MOCK_INTEGRATION_JUDGE_RUN_EXIT": "1",
+			# Another role's line, and one not at the start of a line, do not count.
+			"MOCK_INTEGRATION_JUDGE_STDERR": "x CLAUDE_POOL run role=INTEGRATION_JUDGE account=a outcome=prompt_too_long\nCLAUDE_POOL run role=RB_JUDGE account=a outcome=prompt_too_long exit_code=1",
+		},
+	)
+	output = result["stdout"] + result["stderr"]
+	assert "reason=exit_1 rc=1 " in output, output[-2000:]
+	assert "integration_judge_prompt_too_long" not in result["latest_state"]
+
+
 def _integration_cap_state(total: int, episode_base_sha: str) -> dict:
 	state = _base_state(status="in_progress")
 	state["integration_branch"] = "orchestrator/project-192"
@@ -38341,6 +38733,7 @@ def _prd_run(tmp_path: Path, state: dict, enabled: str = "true", judge_json: str
 		f"JUDGE_JSON={shlex.quote(judge_json)}\n"
 		f"export PERSIST_ORCH_REDECOMPOSE_ENABLED='{enabled}'\n"
 		"sanitize_codex_prompt_file() { :; }\n"
+		"_poller_judge_prompt_fit_budget() { :; }\n"
 		"_judge_isolation_should_run() { [ \"$1\" = WAVE_JUDGE ]; }\n"
 		f"poller_claude_judge() {{ cp \"$2\" '{prompts}'; cat '{tmp_path / 'model.txt'}' > \"$3\"; return {judge_rc}; }}\n"
 		f"post_tracking_comment() {{ printf '%s\\n' \"$1\" >> '{comments}'; }}\n"

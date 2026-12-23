@@ -1,5 +1,29 @@
 # Cut the unattended pipelines' static prompt prefix
 
+> **Refresh (plan audit, 2026-12-23).** Goals, scope and phases are
+> unchanged. Status against the code:
+> - **Shipped (project #8253):** the index lives in
+>   `scripts/build_static_context.sh` (phases `agents-index`,
+>   `agents-index-canonical`, `agents-index-trusted`) instead of a separate
+>   `scripts/build_agents_index.py`; `STATIC_CONTEXT_AGENTS_MODE` (default
+>   `index`) and `STATIC_CONTEXT_SIZE` lines are wired into clarify, plan,
+>   implement, orchestrate, clarify-respond, the poller judges
+>   (`scripts/orchestrate_poll_process.sh`), validate
+>   (`scripts/validate_process.sh`) and review
+>   (`scripts/review_autofix_step_static_context.sh`). Reuse those phases for the
+>   remaining work instead of adding the new helper.
+> - **Still missing from Phase 2:** the workflow-heal intake diagnosis prompt
+>   (`scripts/workflow_failure_heal_intake.sh`, "Run the diagnosis model", about
+>   line 5202) still inlines the whole `agents.md`, which is now 2,158,247 bytes
+>   (not about 708 KB), so this site gains the most.
+> - **Phase 4 is not shipped.** The Claude launch paths still pass
+>   `--system-prompt-file` (`claude_run` in `scripts/ai_engine.sh`, about line
+>   990; `scripts/clarify_isolated_run.sh`; `scripts/review_untrusted_sandbox.sh`)
+>   while the stdin prompt also carries the system block. The codex fallback in
+>   `claude_run_selected` is now about line 1450 (`"$@" < "${prompt_file}"`),
+>   and the "system instructions ... above" sentence in
+>   `scripts/run_plan_codex.sh` is at about lines 20-23.
+
 ## Summary
 Stop pasting the whole of `agents.md` (about 708 KB with `agents.d/` fragments
 folded in) into every unattended prompt. Paste a generated section index
@@ -195,6 +219,12 @@ This cuts the static prefix from about 750 KB (about 190k tokens) to under
    are reworded so they stay true on both engines.
 
 ## Phases & Merge Strategy
+
+> **Status against the code (plan autopilot audit, 2026-12-23).** The index builder did not ship as `scripts/build_agents_index.py`. It lives in `scripts/build_static_context.sh`: the `emit_agents_index` function, the `agents-index` subcommand (optional third argument `agents.md` / `AGENTS.md`) and `STATIC_CONTEXT_AGENTS_MODE` (default `index`, issue #8254, Refs #8253). Every later mention of `build_agents_index.py` and `tests/test_build_agents_index.py` means that function and its tests. Do not add a second index builder.
+> - Phase 1: delivered. clarify, plan and implement emit the `=== AGENTS.MD INDEX ===` block, and consumer runs index `agents_canonical.md`.
+> - Phase 2: delivered for `orchestrate.yml`, `orchestrate_clarify_respond.yml`, the poller judges (`scripts/orchestrate_poll_process.sh`) and `scripts/validate_process.sh`. The review-blocked, integration-conflict and security-pass exhaustion judges deliberately keep inlining the file. Still missing: the workflow-failure heal intake (`scripts/workflow_failure_heal_intake.sh`, `.github/workflows/workflow-failure-heal-intake.yml`), where `STATIC_CONTEXT_AGENTS_MODE` is not read yet.
+> - Phase 3: delivered. The `review_autofix.yml` step "Pre-assemble static context (cacheable across runs)" follows `STATIC_CONTEXT_AGENTS_MODE` (`scripts/review_autofix_step_static_context.sh`).
+> - Phase 4: not implemented. No system-instruction begin/end markers or Claude-only strip exist in `scripts/ai_engine.sh`, `scripts/clarify_isolated_run.sh` or `scripts/review_untrusted_sandbox.sh`.
 Each phase stands alone and leaves `inline` behaviour intact when the
 variable is `inline`.
 

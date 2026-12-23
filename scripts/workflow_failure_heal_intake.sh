@@ -5340,6 +5340,37 @@ DIAGNOSIS_FALLBACK_REASON="produced no output"
 	fi
 } > "${PROMPT_FILE}"
 
+# workflow-optimization-2026-12-22 C1: record the size of the heal diagnosis
+# prompt so a costly run (e.g. 50932704111) can be traced to its starting
+# prompt rather than the agent's own reads. Log-only, zero API calls; every
+# sub-command is guarded so a failed wc/jq prints `unknown` instead of
+# aborting under set -e. SOURCE_KIND is untrusted and reduced to [a-z_].
+heal_prompt_bytes="$(wc -c 2>/dev/null < "${PROMPT_FILE}" | tr -cd '0-9' || true)"
+[ -n "${heal_prompt_bytes}" ] || heal_prompt_bytes=unknown
+heal_logs_bytes=0
+if [ "${SUMMARY_COUNT:-0}" -gt 0 ] 2>/dev/null; then
+	if heal_log_paths="$(jq -r '.[] | .log_file // empty' "${SUMMARIES_FILE}" 2>/dev/null)"; then
+		while IFS= read -r heal_lf; do
+			if [ -z "${heal_lf}" ] || [ ! -f "${heal_lf}" ]; then
+				continue
+			fi
+			heal_lf_bytes="$(wc -c 2>/dev/null < "${heal_lf}" | tr -cd '0-9' || true)"
+			if [ -z "${heal_lf_bytes}" ]; then
+				heal_logs_bytes=unknown
+				break
+			fi
+			heal_logs_bytes=$(( heal_logs_bytes + heal_lf_bytes ))
+		done <<< "${heal_log_paths}"
+	else
+		heal_logs_bytes=unknown
+	fi
+fi
+heal_runs_token="$(printf '%s' "${SUMMARY_COUNT:-}" | tr -cd '0-9' || true)"
+[ -n "${heal_runs_token}" ] || heal_runs_token=unknown
+heal_kind_token="$(printf '%s' "${SOURCE_KIND:-}" | tr -cd 'a-z_' || true)"
+[ -n "${heal_kind_token}" ] || heal_kind_token=unknown
+log "prompt_bytes=${heal_prompt_bytes} logs_bytes=${heal_logs_bytes} runs=${heal_runs_token} kind=${heal_kind_token}"
+
 # The failed-run logs, issue and comment excerpts are untrusted, so the
 # agent runs in the credential-free, network-isolated container
 # (scripts/codex_isolated_exec.sh, read-only): beyond the env -u below it

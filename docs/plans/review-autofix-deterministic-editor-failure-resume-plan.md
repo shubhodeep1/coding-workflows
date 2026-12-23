@@ -10,6 +10,38 @@
 > resume-round recovery and the stable cache path) is unaffected and still
 > valid. Neither phase of this plan has been implemented as of this note.
 
+> **Refresh (plan audit, 2026-12-23).** Goals, scope and phases are
+> unchanged. Parts of the problem were fixed by other work after this plan was
+> written, so each phase now starts from the current code:
+> - **Editor preflight (added after the PR #4259 incident, where a `${VAR:?…}`
+>   guard failed after about 75 minutes of reviewers).** The step "Preflight: Verify required files
+>   before reviewer invocation" (`review_autofix.yml`, body in
+>   `scripts/review_autofix_step_preflight_required_files.sh`) runs
+>   `review_apply_fixes.sh --preflight` before the reviewers, so a
+>   precondition failure such as the `PR_CLOSED_SENTINEL_FILE` guard in this
+>   plan's incident now fails in seconds, before any reviewer runs. P1 still
+>   covers an editor that exits before its first model launch for a reason the
+>   preflight does not check; `AUTOFIX_EDITOR_EMPTY_NOOP` still suppresses the
+>   "Mark linked issues review-blocked" steps (about lines 5596-5645).
+> - **Run-independent ledger cache path (P2, cache half shipped).** "Restore
+>   review-issue ledger" in `review_autofix.yml` and the behavioural-smoke
+>   restore in `validate.yml` now cache the staging directory
+>   `${{ runner.temp }}/review-ledger-cache/<repo>/pr-<N>/`, copied in and out
+>   of the workspace by adjacent steps, instead of the run-specific workspace
+>   path. The `pull_request` / `workflow_dispatch` cache-scope split remains,
+>   so resuming from the PR comment is still needed.
+> - **Terminal same-head skip.** The review gate
+>   (`scripts/review_autofix_step_evaluate_gate.sh`, "Terminal same-head skip")
+>   already reads the `<!-- REVIEW_AUTOFIX_PARTIAL_V1 -->` comment for
+>   `workflow_dispatch` runs and skips a head whose resume state is terminal
+>   (`AUTOFIX_GATE_SKIP reason=terminal_same_head`). P2's comment parser reuses
+>   that reader instead of adding a second one; the terminal routing to
+>   `ai:review-blocked` (G3) is still missing.
+> - Partial-resume restore and finalize now live in
+>   `scripts/review_autofix_step_restore_partial_resume.sh` and
+>   `scripts/review_autofix_step_partial_finalize.sh`; line references in
+>   Context are to the 2026-09-09 tip, as the plan says.
+
 ## Summary
 
 Stop `review_autofix.yml` from re-running multi-hour reviewer cycles into an
@@ -384,6 +416,8 @@ They can merge in either order.
 9. Tests (see below) and `changelog.d/<pr>-deterministic-editor-failure.md`.
 
 ### P2
+
+> **Premise changed (plan autopilot audit, 2026-12-23; P2 is still not implemented).** The step bodies the steps below edit have moved out of `review_autofix.yml` into sourced scripts (CLAUDE.md §27). Make the step 11 edit in `scripts/review_autofix_step_restore_partial_resume.sh` (the body of "Restore same-head partial resume state") and the step 12 edit in `scripts/review_autofix_step_partial_finalize.sh` (the body of "Post partial finalize comment and persist runtime marker", which writes the `<!-- REVIEW_AUTOFIX_PARTIAL_V1 -->` block). Keep each step's `name:`, `if:`, `env:` and `continue-on-error:` in the workflow. The workflow line numbers cited below are from 2026-09 and have moved: "Restore review-issue ledger" is around line 2945, the restore step around 3001 and the partial-finalize step around 5206. The `scripts/stage_workflow_support.sh` list is `REQUIRED_BOOTSTRAP_SCRIPTS` (around line 57), and the review preflight list is `REVIEW_PREFLIGHT_REQUIRED_SUPPORT_SCRIPTS` (around line 330). Step 18's `agents.md` addition goes in an `agents.d/<issue>-resume-round-from-comments.md` fragment (CLAUDE.md §30), never a direct edit. Before editing, re-locate each cited line by its step name.
 
 10. `scripts/review_resume_from_comments.py` [new] — `select_resume_from_comments(comments_json, head_sha, round_limit) -> dict | None`:
     filter comments whose body contains `<!-- REVIEW_AUTOFIX_PARTIAL_V1 -->`,
