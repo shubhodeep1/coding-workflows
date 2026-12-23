@@ -512,17 +512,101 @@ class ReleaseValidateScriptsShardContractTest(unittest.TestCase):
 					"test_orchestrate_poll_process.py",
 					release_unit_tests_step(workflow_path)["run"],
 				)
+		# #11674: test-and-mark-stable's "Unit tests" command list lives in the
+		# leg script, so check that list too.
+		self.assertIn(
+			"scripts/release_gate_validate_scripts_leg.sh",
+			release_unit_tests_step(RELEASE_WORKFLOWS["test-and-mark-stable"])["run"],
+		)
+		listing = subprocess.run(
+			["bash", str(RELEASE_UNIT_TESTS_LEG_SCRIPT_11674), "list"],
+			capture_output=True, text=True, check=False, cwd=str(REPO_ROOT),
+		)
+		self.assertEqual(listing.returncode, 0, listing.stderr)
+		self.assertTrue(listing.stdout.strip())
+		self.assertNotIn("test_orchestrate_poll_process.py", listing.stdout)
 
 	def test_validate_scripts_job_has_headroom_over_the_sharded_runtime(self) -> None:
 		# test-and-mark-stable run 45567683554 (2026-11-25) was cancelled at
-		# exactly 90 minutes partway through "Unit tests", so its budget is
-		# at least 135 (#9838, Refs #10303). Both release workflows must keep
-		# at least 135 minutes; a later raise above 135 stays valid.
-		for workflow_name, workflow_path in RELEASE_WORKFLOWS.items():
-			with self.subTest(workflow=workflow_name):
-				self.assertGreaterEqual(
-					load_release_validate_scripts_job(workflow_path)["timeout-minutes"], 135
+		# exactly 90 minutes partway through "Unit tests", so the serial job's
+		# budget is at least 135 (#9838, Refs #10303). mark-stable.yml still
+		# runs that serial job and keeps at least 135 minutes. #11674 split
+		# test-and-mark-stable's job into 11 legs of 25 minutes or less, so its
+		# limit is 45: the longest leg plus at least 25% headroom.
+		self.assertGreaterEqual(
+			load_release_validate_scripts_job(RELEASE_WORKFLOWS["mark-stable"])["timeout-minutes"], 135
+		)
+		self.assertEqual(
+			load_release_validate_scripts_job(RELEASE_WORKFLOWS["test-and-mark-stable"])["timeout-minutes"],
+			RELEASE_GATE_VALIDATE_SCRIPTS_TIMEOUT_11674,
+		)
+
+
+RELEASE_UNIT_TESTS_LEG_SCRIPT_11674 = REPO_ROOT / "scripts" / "release_gate_validate_scripts_leg.sh"
+RELEASE_GATE_VALIDATE_SCRIPTS_TIMEOUT_11674 = 45
+RELEASE_GATE_POLL_GROUPS_11674 = 5
+
+
+class ReleaseGatePollGroupSplitTest(unittest.TestCase):
+	"""test-and-mark-stable runs the module in 5 orchestrate-poll legs (#11674).
+
+	Each leg takes its `NR % total == n` group of the full module, as ci.yml's
+	orchestrate-poll matrix does, then shards that group locally.
+	mark-stable.yml stays serial and has no group split.
+	"""
+
+	def setUp(self) -> None:
+		self.workflow_path = RELEASE_WORKFLOWS["test-and-mark-stable"]
+		self.step = release_poll_step(self.workflow_path)
+		self.run = self.step["run"]
+
+	def test_group_split_uses_the_verified_expression(self) -> None:
+		match = GROUP_AWK_RE.search(self.run)
+		self.assertIsNotNone(match)
+		self.assertEqual(match.group("expr").strip(), "NR % total == n")
+		self.assertIsNone(GROUP_AWK_RE.search(release_poll_step(RELEASE_WORKFLOWS["mark-stable"])["run"]))
+
+	def test_group_index_and_count_come_from_the_matrix(self) -> None:
+		env = self.step["env"]
+		self.assertEqual(env["CI_POLL_TEST_GROUP_INDEX"], "${{ matrix.index }}")
+		self.assertEqual(str(env["CI_POLL_TEST_GROUP_COUNT"]), str(RELEASE_GATE_POLL_GROUPS_11674))
+		include = load_release_validate_scripts_job(self.workflow_path)["strategy"]["matrix"]["include"]
+		indices = sorted(entry["index"] for entry in include if entry["leg"] == "orchestrate-poll")
+		self.assertEqual(indices, list(range(RELEASE_GATE_POLL_GROUPS_11674)))
+
+	def test_invalid_group_fails(self) -> None:
+		self.assertIn("::error::Invalid orchestrate-poll group '${poll_group}' of '${poll_groups}'.", self.run)
+		start = self.run.index('poll_group="${CI_POLL_TEST_GROUP_INDEX:-0}"')
+		end = self.run.index("\nfi\n", start) + len("\nfi\n")
+		snippet = self.run[start:end]
+		for index, count, rc in (("0", "5", 0), ("4", "5", 0), ("5", "5", 1), ("-1", "5", 1), ("x", "5", 1), ("0", "0", 1)):
+			with self.subTest(index=index, count=count):
+				result = subprocess.run(
+					["bash", "-c", f"set -euo pipefail\nCI_POLL_TEST_GROUP_INDEX='{index}'\nCI_POLL_TEST_GROUP_COUNT='{count}'\n{snippet}"],
+					capture_output=True, text=True, check=False,
 				)
+				self.assertEqual(result.returncode, rc, result.stdout + result.stderr)
+
+	def test_empty_group_fails_before_the_shards(self) -> None:
+		empty_check = self.run.index("has no tests")
+		self.assertLess(self.run.index("/tmp/orchestrate_poll_all_tests.txt > /tmp/orchestrate_poll_group_tests.txt"), empty_check)
+		self.assertLess(empty_check, self.run.index("shard_pids=()"))
+		self.assertIn("[ ! -s /tmp/orchestrate_poll_group_tests.txt ]", self.run)
+
+	def test_shards_read_the_group_file(self) -> None:
+		shard_loop = self.run[self.run.index("shard_pids=()"):self.run.index('wait "${shard_pid}"')]
+		self.assertIn("/tmp/orchestrate_poll_group_tests.txt", shard_loop)
+		self.assertNotIn("/tmp/orchestrate_poll_all_tests.txt", shard_loop)
+
+	def test_groups_and_shards_partition_the_module(self) -> None:
+		tests = [f"test_{n:04d}" for n in range(317)]
+		seen: list[str] = []
+		for group in range(RELEASE_GATE_POLL_GROUPS_11674):
+			group_tests = [name for n, name in enumerate(tests, 1) if n % RELEASE_GATE_POLL_GROUPS_11674 == group]
+			self.assertTrue(group_tests)
+			for shard in range(4):
+				seen.extend(name for n, name in enumerate(group_tests, 1) if n % 4 == shard)
+		self.assertEqual(sorted(seen), tests)
 
 
 class ShardJudgeTest(unittest.TestCase):
