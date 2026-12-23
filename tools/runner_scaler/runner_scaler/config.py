@@ -102,6 +102,9 @@ class Config:
 	# GitHub-hosted runners are backed up (internal workflows' overflow to
 	# droplets); RUNNER_SCALER_CI_OVERFLOW_VARIABLE=off stops the writes.
 	ci_overflow_variable: str = "CW_DO_OVERFLOW"
+	# While the overflow is on, restart on droplets a final-CI run that is stuck
+	# in the GitHub-hosted queue and has barely begun.
+	ci_move_stuck_runs: bool = True
 	# CI boot failures in a row that pause CI admission, and the pause (issue #11568).
 	ci_boot_failure_limit: int = 2
 	ci_boot_pause_minutes: int = 30
@@ -315,6 +318,7 @@ def from_env(env: Mapping[str, str], log: LogFn = default_log) -> Config:
 		ci_boot_failure_limit=_int(env, "RUNNER_SCALER_CI_BOOT_FAILURE_LIMIT", defaults.ci_boot_failure_limit, 1, 100, log),
 		ci_boot_pause_minutes=_int(env, "RUNNER_SCALER_CI_BOOT_PAUSE_MINUTES", defaults.ci_boot_pause_minutes, 1, 1440, log),
 		rerun_enabled=_bool(env, "RUNNER_SCALER_RERUN_ENABLED", defaults.rerun_enabled, log),
+		ci_move_stuck_runs=_bool(env, "RUNNER_SCALER_CI_MOVE_STUCK_RUNS", defaults.ci_move_stuck_runs, log),
 		dry_run=_bool(env, "RUNNER_SCALER_DRY_RUN", defaults.dry_run, log),
 		port=_int(env, "PORT", defaults.port, 1, 65535, log),
 		do_token=env.get("RUNNER_SCALER_DO_TOKEN", "").strip(),

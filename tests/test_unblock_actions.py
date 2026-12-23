@@ -444,3 +444,120 @@ def test_integration_rearm_decide_skip_keeps_previous_marker_and_cli(tmp_path: P
 		str(tmp_path / "missing2.json"), "--hold-body-file", str(tmp_path / "missing.txt")])
 	out = json.loads(capsys.readouterr().out)
 	assert code == 0 and out["decision"] == "skip" and out["reason"] == "base_unknown", out
+
+
+# ---------------------------------------------------------------------------
+# Issue #11787: an issue whose pr_on_branch hold waits on its own approved,
+# green implementation PR is handed back to the merge path (ai:needs-human
+# removed); every other hold is kept. Nothing ever merges the PR.
+# ---------------------------------------------------------------------------
+
+HB_ITEM = 11239
+HB_PR = 11240
+HB_REF = f"{HB_PR}@main"
+HB_HEAD = "5d7a5a440f6" + "0" * 29
+HB_FACTS = {"state": "open", "merged": False, "merge_commit_sha": None, "merged_at": None, "base_ref": "main", "default_branch": "main",
+	"head_sha": HB_HEAD, "title": "T", "labels": ["ai:merge-lease-wait"]}
+
+
+def _hb_own(**extra) -> dict:
+	pr = {"number": HB_PR, "head_sha": HB_HEAD, "mergeable_state": "blocked", "head_gate": "success", "ci_final": "success", "lease_wait": True}
+	pr.update(extra)
+	return {"status": "ok", "prs": [pr]}
+
+
+def _hb_ctx(stop: str = "needs-human", labels: list[str] | None = None, own_prs: object = "default") -> dict:
+	raw = {"repo": SELF_REPO, "kind": "issue", "item": HB_ITEM, "stop": stop,
+		"labels": ["ai:needs-human", "ai:done"] if labels is None else labels, "tracking": None, "has_plan": True,
+		"linked_issue": None, "title": "T"}
+	if own_prs != "default":
+		if own_prs is not None:
+			raw["own_prs"] = own_prs
+	else:
+		raw["own_prs"] = _hb_own()
+	return actions._context(raw)
+
+
+def test_own_pr_hold_handback_hands_back_the_items_own_green_pr() -> None:
+	result = actions.own_pr_hold_handback(_hb_ctx(), "pr_on_branch", HB_REF, HB_FACTS, env={})
+	assert result == {"decision": "handback", "reason": "own_pr_green", "pr": HB_PR,
+		"ops": [{"op": "remove_label", "issue": HB_ITEM, "label": "ai:needs-human"}]}
+	dumped = json.dumps(result)
+	assert "merge" not in json.dumps(result["ops"]) and "add_labels" not in dumped and "comment" not in dumped
+
+
+@pytest.mark.parametrize(
+	"case,ctx_kw,kind,ref,facts,env,reason",
+	[
+		("another_items_pr", {}, "pr_on_branch", "999@main", HB_FACTS, {}, "not_own_pr"),
+		("red_head_gate", {"own_prs": _hb_own(head_gate="failure")}, "pr_on_branch", HB_REF, HB_FACTS, {}, "not_green"),
+		("pending_ci_final", {"own_prs": _hb_own(ci_final="pending")}, "pr_on_branch", HB_REF, HB_FACTS, {}, "not_green"),
+		("foreign_ci_final", {"own_prs": _hb_own(ci_final="absent")}, "pr_on_branch", HB_REF, HB_FACTS, {}, "not_green"),
+		("dirty", {"own_prs": _hb_own(mergeable_state="dirty")}, "pr_on_branch", HB_REF, HB_FACTS, {}, "not_mergeable"),
+		("draft", {"own_prs": _hb_own(mergeable_state="draft")}, "pr_on_branch", HB_REF, HB_FACTS, {}, "not_mergeable"),
+		("no_done_label", {"labels": ["ai:needs-human"]}, "pr_on_branch", HB_REF, HB_FACTS, {}, "no_done_label"),
+		("scope_blocked", {"stop": "scope-blocked", "labels": ["ai:scope-blocked", "ai:done"]}, "pr_on_branch", HB_REF, HB_FACTS, {}, "not_needs_human"),
+		("blocked", {"stop": "blocked", "labels": ["ai:blocked", "ai:done"]}, "pr_on_branch", HB_REF, HB_FACTS, {}, "not_needs_human"),
+		("own_prs_unknown", {"own_prs": {"status": "unknown", "prs": []}}, "pr_on_branch", HB_REF, HB_FACTS, {}, "own_prs_unavailable"),
+		("own_prs_absent", {"own_prs": None}, "pr_on_branch", HB_REF, HB_FACTS, {}, "own_prs_unavailable"),
+		("base_mismatch", {}, "pr_on_branch", f"{HB_PR}@release", HB_FACTS, {}, "base_mismatch"),
+		("closed", {}, "pr_on_branch", HB_REF, dict(HB_FACTS, state="closed"), {}, "facts_unavailable"),
+		("merged", {}, "pr_on_branch", HB_REF, dict(HB_FACTS, merged=True), {}, "facts_unavailable"),
+		("facts_unread", {}, "pr_on_branch", HB_REF, {}, {}, "facts_unavailable"),
+		("other_kind", {}, "item_closed", str(HB_PR), HB_FACTS, {}, "not_pr_on_branch"),
+		("malformed_ref", {}, "pr_on_branch", "x@main", HB_FACTS, {}, "not_pr_on_branch"),
+		("switch_off", {}, "pr_on_branch", HB_REF, HB_FACTS, {"UNBLOCK_OWN_PR_HOLD_HANDBACK_ENABLED": " FALSE "}, "disabled"),
+		# A push after the own_prs read: the green statuses were for the old head.
+		("head_moved", {}, "pr_on_branch", HB_REF, dict(HB_FACTS, head_sha="e" * 40), {}, "head_moved"),
+		("head_unread", {}, "pr_on_branch", HB_REF, {k: v for k, v in HB_FACTS.items() if k != "head_sha"}, {}, "facts_unavailable"),
+		("labels_unread", {}, "pr_on_branch", HB_REF, {k: v for k, v in HB_FACTS.items() if k != "labels"}, {}, "facts_unavailable"),
+		# Real owner holds on the PR itself, as the merge lease reads them.
+		("skip_ai_title", {}, "pr_on_branch", HB_REF, dict(HB_FACTS, title="Fix [Skip AI]"), {}, "pr_owner_hold"),
+		("hold_label", {}, "pr_on_branch", HB_REF, dict(HB_FACTS, labels=["AI:Review-Blocked"]), {}, "pr_owner_hold"),
+		("custom_hold_label", {}, "pr_on_branch", HB_REF, dict(HB_FACTS, labels=["hold-me"]), {"MERGE_LEASE_HOLD_LABELS": "hold-me"}, "pr_owner_hold"),
+		# The configured list is unknown here: a non-pipeline label may be the
+		# repository's own hold label, so the hold is kept.
+		("unknown_list_custom_label", {}, "pr_on_branch", HB_REF, dict(HB_FACTS, labels=["ai:merge-lease-wait", "hold-me"]), {}, "hold_labels_unknown"),
+		("unknown_merge_state", {"own_prs": _hb_own(mergeable_state="unknown")}, "pr_on_branch", HB_REF, HB_FACTS, {}, "not_mergeable"),
+	],
+)
+def test_own_pr_hold_handback_keeps_every_other_hold(case, ctx_kw, kind, ref, facts, env, reason) -> None:
+	result = actions.own_pr_hold_handback(_hb_ctx(**ctx_kw), kind, ref, facts, env=env)
+	assert result["decision"] == "keep", case
+	assert result["reason"] == reason, case
+	assert result["ops"] == [], case
+
+
+def test_own_pr_hold_handback_hold_labels_off_or_wait_label_only() -> None:
+	labelled = dict(HB_FACTS, labels=["ai:needs-human", "ai:merge-lease-wait"])
+	for value in ("", "none", " OFF "):
+		assert actions.own_pr_hold_handback(_hb_ctx(), "pr_on_branch", HB_REF, labelled, env={"MERGE_LEASE_HOLD_LABELS": value})["decision"] == "handback", value
+	# The wait label never counts as a hold label.
+	env = {"MERGE_LEASE_HOLD_LABELS": "ai:merge-lease-wait"}
+	assert actions.own_pr_hold_handback(_hb_ctx(), "pr_on_branch", HB_REF, HB_FACTS, env=env)["decision"] == "handback"
+	# A known list without the label: a non-pipeline label is no hold.
+	other = dict(HB_FACTS, labels=["hold-me", "ai:merge-lease-wait"])
+	assert actions.own_pr_hold_handback(_hb_ctx(), "pr_on_branch", HB_REF, other, env={"MERGE_LEASE_HOLD_LABELS": "ai:review-blocked"})["decision"] == "handback"
+
+
+def test_own_pr_hold_handback_project_and_pr_items_are_kept() -> None:
+	project = actions._context({"repo": SELF_REPO, "kind": "project", "item": 7, "stop": "needs-human",
+		"labels": ["ai:needs-human", "ai:done"]})
+	assert actions.own_pr_hold_handback(project, "pr_on_branch", HB_REF, HB_FACTS, env={})["reason"] == "not_pr_on_branch"
+
+
+def test_own_pr_hold_handback_cli(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
+	raw = {"repo": SELF_REPO, "kind": "issue", "item": HB_ITEM, "stop": "needs-human", "labels": ["ai:needs-human", "ai:done"],
+		"tracking": None, "has_plan": True, "linked_issue": None, "title": "T", "own_prs": _hb_own()}
+	context_file = tmp_path / "context.json"
+	facts_file = tmp_path / "facts.json"
+	context_file.write_text(json.dumps(raw), encoding="utf-8")
+	facts_file.write_text(json.dumps(HB_FACTS), encoding="utf-8")
+	args = ["own-pr-hold-handback", "--context-file", str(context_file), "--kind", "pr_on_branch", "--ref", HB_REF, "--pr-facts-file"]
+	assert actions.main(args + [str(facts_file)]) == 0
+	out = json.loads(capsys.readouterr().out)
+	assert out["decision"] == "handback" and out["ops"] == [{"op": "remove_label", "issue": HB_ITEM, "label": "ai:needs-human"}], out
+	# An unreadable facts file keeps the hold.
+	assert actions.main(args + [str(tmp_path / "missing.json")]) == 0
+	out = json.loads(capsys.readouterr().out)
+	assert out["decision"] == "keep" and out["reason"] == "facts_unavailable", out
