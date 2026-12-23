@@ -59,7 +59,10 @@ the network; the shell only executes.
        trusted PR's `project_pr_base_branch` / `pr_base_branch` does, or a
        child issue's own `Integration branch:` line sent as
        `project_item_body` does) and the project is not `complete`,
-       `abandoned` or `final_merge_status` `merged` / `superseded-by-main`; it logs
+       `abandoned` or `final_merge_status` `merged` / `superseded-by-main`,
+       and its branch is not recorded as deleted (`final_merge_status`
+       `failed` with the poller's missing-branch `project_final_merge_error`,
+       reason `branch_missing`); it logs
        `UNBLOCK_FOLLOWUP_BRANCH item=<n> tracking=<t> outcome=routed|omitted
        reason=<token>`. Malformed values are dropped (no line). A standalone
        item's follow-up is unchanged.
@@ -355,6 +358,10 @@ PROJECT_FINISHED_STATUSES = ("complete", "abandoned")
 # when the project's content already reached the default branch
 # (orchestrate_poll_process.sh), and treats it as terminal like `merged`.
 PROJECT_FINISHED_FINAL_STATUSES = ("merged", "superseded-by-main")
+# The `final_merge_error` mark_integration_branch_missing_failed
+# (orchestrate_poll_process.sh) writes with `final_merge_status=failed` when the
+# project's integration branch is gone; it keeps `integration_branch` set.
+PROJECT_MISSING_BRANCH_ERROR_RE = re.compile(r"^Integration branch '([^'\s]{1,255})' is missing\. ")
 FIXUP_HEAD_UNROUTABLE_REASON = "fixup_head_unroutable"
 FIXUP_ROUTE_REASON_MAX = 600
 MAX_COMMAND_TEXT = 300
@@ -790,6 +797,16 @@ def _context(raw: object) -> dict:
 		declared_integration_branch(project_item_body_raw)
 		if kind == "issue" and isinstance(project_item_body_raw, str) and len(project_item_body_raw) <= 65536 else None
 	)
+	# Issue #11795: the branch the poller recorded as missing (deleted), parsed
+	# from the state's `final_merge_error`; only the validated name is kept.
+	project_error_raw = raw.get("project_final_merge_error")
+	project_error_match = (
+		PROJECT_MISSING_BRANCH_ERROR_RE.match(project_error_raw)
+		if isinstance(project_error_raw, str) and len(project_error_raw) <= 2000 else None
+	)
+	project_missing_integration_branch = (
+		project_error_match.group(1) if project_error_match and _safe_branch_ref(project_error_match.group(1)) else None
+	)
 	return {
 		"repo": str(raw.get("repo") or ""),
 		"kind": kind,
@@ -832,6 +849,7 @@ def _context(raw: object) -> dict:
 		"project_final_merge_status": project_final_merge_status,
 		"project_pr_base_branch": project_pr_base_branch,
 		"project_declared_integration_branch": project_declared_integration_branch,
+		"project_missing_integration_branch": project_missing_integration_branch,
 	}
 
 
@@ -1531,7 +1549,8 @@ def _followup_integration_branch(ctx: dict) -> tuple[str | None, str]:
 	when it equals `orchestrator/project-<tracking>`. Never model text. A
 	finished project (`complete` or `abandoned`, or a final merge status of
 	`merged` / `superseded-by-main`) gets no line, so planning uses the
-	default branch.
+	default branch; nor does a project whose branch the poller recorded as
+	deleted (`final_merge_status` `failed` with its missing-branch error).
 	"""
 	tracking = ctx.get("tracking")
 	if not tracking:
@@ -1545,6 +1564,8 @@ def _followup_integration_branch(ctx: dict) -> tuple[str | None, str]:
 		return None, "state_unavailable"
 	if status in PROJECT_FINISHED_STATUSES or final_status in PROJECT_FINISHED_FINAL_STATUSES:
 		return None, "project_finished"
+	if final_status == "failed" and ctx.get("project_missing_integration_branch") == expected:
+		return None, "branch_missing"
 	if ctx.get("project_integration_branch") == expected:
 		return expected, "project_state"
 	if ctx["kind"] == "pr" and ctx.get("pr_trusted") is True and expected in (ctx.get("project_pr_base_branch"), ctx.get("pr_base_branch")):

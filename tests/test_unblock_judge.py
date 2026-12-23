@@ -2573,7 +2573,7 @@ def test_log_unavailable_takes_precedence_over_run_unreadable(tmp_path: Path) ->
 
 
 def _project_comments_for_item(issue: int, validation_only: bool = False, status: str | None = None,
-	integration_branch: str | None = None, final_merge_status: str | None = None) -> str:
+	integration_branch: str | None = None, final_merge_status: str | None = None, final_merge_error: str | None = None) -> str:
 	state = {"issue_number_map": {} if validation_only else {"issue-1": issue}}
 	if validation_only:
 		state["validation_active_fix_issues"] = [issue]
@@ -2584,6 +2584,8 @@ def _project_comments_for_item(issue: int, validation_only: bool = False, status
 		state["integration_branch"] = integration_branch
 	if final_merge_status is not None:
 		state["final_merge_status"] = final_merge_status
+	if final_merge_error is not None:
+		state["final_merge_error"] = final_merge_error
 	payload = json.dumps(state).encode("utf-8")
 	manifest = hashlib.sha256(payload).hexdigest()
 	body = f"<!-- ORCHESTRATOR_STATE_V2 part=1/1 manifest={manifest} -->\n{base64.b64encode(payload).decode('ascii')}\nORCHESTRATOR_STATE_V2 -->"
@@ -3316,6 +3318,12 @@ def test_accept_with_followup_project_issue_carries_integration_branch(tmp_path:
 	result, state = _judge(tmp_path, child, verdict=verdict, FAKE_GH_PROJECT_COMMENTS=merged)
 	assert len(state["created"]) == 1 and "Integration branch" not in state["created"][0]["body"]
 	assert "outcome=omitted reason=project_finished" in result.stdout + result.stderr
+	# A branch the poller recorded as deleted gets no line either.
+	deleted = _project_comments_for_item(7, status="failed", integration_branch="orchestrator/project-40", final_merge_status="failed",
+		final_merge_error="Integration branch 'orchestrator/project-40' is missing. It may have been deleted externally. Manual intervention required.")
+	result, state = _judge(tmp_path, child, verdict=verdict, FAKE_GH_PROJECT_COMMENTS=deleted)
+	assert len(state["created"]) == 1 and "Integration branch" not in state["created"][0]["body"], result.stdout + result.stderr
+	assert "outcome=omitted reason=branch_missing" in result.stdout + result.stderr
 	# Forged state (not the pipeline login) never binds the item, as before.
 	forged = json.loads(project_comments)
 	forged[0]["user"]["login"] = "mallory"

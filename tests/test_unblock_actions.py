@@ -453,6 +453,8 @@ def test_integration_rearm_decide_skip_keeps_previous_marker_and_cli(tmp_path: P
 
 FOLLOWUP_TEXT = "Finish the slide animation in ft.games/static/curling-slide.js."
 LIVE_STATE = {"project_integration_branch": "orchestrator/project-40", "project_status": "in_progress", "project_final_merge_status": "pending"}
+# The final_merge_error mark_integration_branch_missing_failed writes (orchestrate_poll_process.sh).
+BRANCH_MISSING_ERROR = "Integration branch 'orchestrator/project-40' is missing. It may have been deleted externally. Manual intervention required."
 
 
 def _followup_ctx(kind: str, tracking: int | None = 40, **extra) -> dict:
@@ -512,6 +514,11 @@ def test_accept_with_followup_trusted_pr_base_is_used_when_state_branch_differs(
 		("backtick", dict(LIVE_STATE, project_integration_branch="orchestrator/project-40`x"), "branch_mismatch"),
 		("dotdot", dict(LIVE_STATE, project_integration_branch="orchestrator/../project-40"), "branch_mismatch"),
 		("not_string", dict(LIVE_STATE, project_integration_branch=40), "branch_mismatch"),
+		("branch_deleted", dict(LIVE_STATE, project_status="failed", project_final_merge_status="failed",
+			project_final_merge_error=BRANCH_MISSING_ERROR), "branch_missing"),
+		("branch_deleted_declared", dict(LIVE_STATE, project_integration_branch=None, project_status="failed",
+			project_final_merge_status="failed", project_final_merge_error=BRANCH_MISSING_ERROR,
+			project_item_body="- Integration branch: `orchestrator/project-40`"), "branch_missing"),
 	],
 )
 def test_accept_with_followup_project_branch_omitted(case: str, fields: dict, reason: str, capsys: pytest.CaptureFixture) -> None:
@@ -601,3 +608,33 @@ def test_accept_with_followup_declared_branch_route(capsys: pytest.CaptureFixtur
 	assert "outcome=routed reason=declared_branch" in capsys.readouterr().err
 	# A PR never uses the declared-branch route.
 	assert _followup_ctx("pr", **fields)["project_declared_integration_branch"] is None
+
+
+@pytest.mark.parametrize(
+	"case,fields",
+	[
+		# A failed project whose branch still exists keeps the line.
+		("failed_other_error", dict(LIVE_STATE, project_status="failed", project_final_merge_status="failed",
+			project_final_merge_error="Final merge PR #9 has conflicts.")),
+		# A missing-branch error naming another branch does not drop this one.
+		("other_branch_missing", dict(LIVE_STATE, project_status="failed", project_final_merge_status="failed",
+			project_final_merge_error=BRANCH_MISSING_ERROR.replace("project-40", "project-41"))),
+		# A stale error after final_merge_status left `failed` is ignored.
+		("stale_error", dict(LIVE_STATE, project_final_merge_error=BRANCH_MISSING_ERROR)),
+	],
+)
+def test_accept_with_followup_failed_project_with_branch_keeps_line(case: str, fields: dict, capsys: pytest.CaptureFixture) -> None:
+	"""#11795: only the poller's missing-branch record for this exact branch
+	drops the line; a failed project is the case the issue targets."""
+	ctx = _followup_ctx("issue", **fields)
+	body = _followup_op(actions.plan(_verdict("accept_with_followup", FOLLOWUP_TEXT, stop="blocked"), ctx))["body"]
+	assert body.endswith("\n\n- Integration branch: `orchestrator/project-40`"), case
+	assert "outcome=routed reason=project_state" in capsys.readouterr().err, case
+
+
+def test_project_missing_branch_error_keeps_only_a_valid_name() -> None:
+	assert _followup_ctx("issue", project_final_merge_error=BRANCH_MISSING_ERROR)["project_missing_integration_branch"] == "orchestrator/project-40"
+	for bad in ("Integration branch 'a..b' is missing. x", "Integration branch is not set in state.", 40, "x" * 3000):
+		ctx = _followup_ctx("issue", project_final_merge_error=bad)
+		assert ctx["project_missing_integration_branch"] is None, bad
+		assert "project_final_merge_error" not in ctx

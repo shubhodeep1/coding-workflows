@@ -5366,7 +5366,8 @@ ${unblock_marker_entry}" >/dev/null 2>&1; then
 			|| ! jq --slurpfile state "${RUNTIME_DIR}/project_binding.json" --arg pr_base "${project_pr_base_ref}" --slurpfile item "${RUNTIME_DIR}/item.json" --arg item_body "${project_item_body}" '. + {
 				project_integration_branch: (($state[0].integration_branch | strings) // null),
 				project_status: (($state[0].status | strings) // null),
-				project_final_merge_status: (($state[0].final_merge_status | strings) // null)
+				project_final_merge_status: (($state[0].final_merge_status | strings) // null),
+				project_final_merge_error: (($state[0].final_merge_error | strings) // null)
 			}
 			+ (if $pr_base == "" then {} else {project_pr_base_branch: $pr_base} end)
 			+ (if $item_body == "true" and (($item[0].body // null) | type) == "string" then {project_item_body: $item[0].body} else {} end)' "${RUNTIME_DIR}/context.json" > "${RUNTIME_DIR}/context_project_branch.json" 2>/dev/null \
