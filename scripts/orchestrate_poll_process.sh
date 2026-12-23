@@ -15793,8 +15793,8 @@ check_integration_branch_staleness() {
 # failed (POST_TRACKING_COMMENT_LAST_OK) is retried on later ticks on that head
 # (state field integration_ci_red_comment_pending) without a second alert. A
 # repair counts as sent when the helper's counter moved or it logged
-# `outcome=dispatched`; a retried repair whose new hold window could not be
-# saved holds nothing that tick.
+# `outcome=dispatched`; a first red tick or a retried repair whose hold
+# window could not be saved holds nothing that tick.
 # Log (one line per red head per tick, or per lookup failure):
 #   INTEGRATION_CI_RED project=<N> head=<sha|none> action=<repair_dispatched|already_dispatched|lookup_failed|skipped> [reason=<token>] [run=<id> hold=<active|expired|none>]
 # Reasons: disabled, default_branch_unknown, fetch_failed, head_unavailable,
@@ -16001,9 +16001,17 @@ _check_integration_ci_red()
 		'.integration_ci_red_head = $head | .integration_ci_red_run_id = $run | .integration_ci_red_action = $action | .integration_ci_red_since = $since | .integration_ci_red_comment_pending = false' \
 		"${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"; }; then
 		echo "::warning::${icr_log} state update failed head=${icr_head}; the next tick may repeat the comment and alert."
+		icr_persisted="false"
 	fi
 	if [ "${icr_new_head}" = "true" ] && declare -F post_state_comment >/dev/null 2>&1; then
-		post_state_comment >/dev/null 2>&1 || echo "::warning::${icr_log} state write failed head=${icr_head}; the next tick may repeat the comment and alert."
+		post_state_comment >/dev/null 2>&1 || { echo "::warning::${icr_log} state write failed head=${icr_head}; the next tick may repeat the comment and alert."; icr_persisted="false"; }
+	fi
+	# As in the retry branch: an unsaved first-red window would restart on
+	# every tick and never expire, so this tick holds nothing.
+	if [ "${icr_new_head}" = "true" ] && [ "${icr_persisted:-}" = "false" ] && [ "${icr_hold}" = "active" ]; then
+		icr_hold="none"
+		INTEGRATION_CI_RED_ACTIVE_HEAD=""
+		INTEGRATION_CI_RED_ACTIVE_PROJECT=""
 	fi
 	icr_run_url="$(_gh_url "actions/runs/${icr_run_id}")"
 	[ -n "${icr_run_url}" ] || icr_run_url="run ${icr_run_id}"

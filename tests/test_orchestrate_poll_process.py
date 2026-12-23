@@ -36760,6 +36760,19 @@ def test_integration_ci_red_unsaved_retry_window_holds_nothing():
 		assert "FLAGS head= project=" in out
 
 
+def test_integration_ci_red_unsaved_new_head_window_holds_nothing():
+	with tempfile.TemporaryDirectory() as tmp:
+		work = _itr_fixture(tmp, _ITR_WRAPPER_WITH_INPUT)
+		head = _icr_head(work)
+		# The first red tick cannot save its state: no hold, so a failure that
+		# repeats every tick cannot keep stall recovery held past the limit.
+		out, state, files = _icr_run(tmp, work, {"final_merge_pr": 42}, _icr_runs(head), {"ICR_STATE_POST_RC": "1"})
+		assert f"INTEGRATION_CI_RED project=7 head={head} action=repair_dispatched run=4951 hold=none" in out, out
+		assert "FLAGS head= project=" in out
+		assert "are held for up to" not in files["comment"]
+		assert "A repair is in flight for this head" in files["comment"]
+
+
 def test_integration_ci_red_late_retry_restarts_the_hold_window():
 	with tempfile.TemporaryDirectory() as tmp:
 		work = _itr_fixture(tmp, _ITR_WRAPPER_WITH_INPUT)
