@@ -14,8 +14,11 @@ Contract:
                  ``x-ratelimit-reset`` (bucket from ``x-ratelimit-resource``,
                  else the endpoint's core / graphql / search bucket)
       secondary  numeric ``retry-after``, a "secondary rate limit" /
-                 "abuse detection" message, or a bare 429 → wait
-                 ``retry-after`` seconds (60 when absent)
+                 "abuse detection" message, a bare 429, or a "rate limit"
+                 message while the bucket still has calls left (from
+                 ``x-ratelimit-remaining``, or ``/rate_limit`` for
+                 ``--paginate``) → wait ``retry-after`` seconds (60 when
+                 absent), never until the hourly reset
       transient  5xx, 408, or no status (network error) → exponential
                  backoff with jitter, capped at ``GH_RETRY_BACKOFF_CAP_SECS``
       permanent  any other 4xx and a non-limit 403 → no retry
@@ -327,7 +330,7 @@ def classify(
 			return Classification("secondary", 60, bucket)
 		if re.search(r"rate limit", text, re.IGNORECASE):
 			left = headers.get("x-ratelimit-remaining", "")
-			if left.isdigit() and int(left) > 0:  # calls left in the window: not the hourly limit
+			if left.isascii() and left.isdigit() and int(left) > 0:  # calls left in the window: not the hourly limit
 				return Classification("secondary", 60, bucket)
 			return Classification("primary", wait, bucket)
 		if status == 429:
@@ -390,7 +393,7 @@ def _rate_limit_reset(bucket: str, runner: Callable[..., subprocess.CompletedPro
 	except OSError:
 		return None, None
 	fields = (result.stdout or b"").decode("utf-8", "replace").split() if result.returncode == 0 else []
-	values = [int(field) if field.isdigit() else None for field in fields[:2]] + [None, None]
+	values = [int(field) if field.isascii() and field.isdigit() else None for field in fields[:2]] + [None, None]
 	return values[0], values[1]
 
 
