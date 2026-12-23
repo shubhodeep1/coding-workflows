@@ -1150,6 +1150,8 @@ def test_ci_overflow_reports_the_oldest_queued_hosted_job() -> None:
 		{"id": 72, "status": "in_progress", "labels": ["ubuntu-26.04"], "created_at": iso(T0 - 5000)},
 		{"id": 73, "status": "queued", "labels": ["do-runner-ci-7"], "created_at": iso(T0 - 9000)},
 	]
+	# Shard 31 is held by its matrix's own max-parallel of 8, not by a missing runner.
+	h.github.jobs[7] += [{"id": 80 + i, "name": f"tests-system-python ({i})", "status": "in_progress", "labels": ["ubuntu-26.04"], "created_at": iso(T0 - 9000), "started_at": iso(T0 - 5000)} for i in range(8)]
 	h.scaler.reconcile()
 	status = h.scaler.ci_overflow_status()
 	assert status["hosted_oldest_queued_seconds"] == 1200 and status["age_seconds"] == 0 and status["complete"] == 1
@@ -1861,6 +1863,64 @@ def test_overflow_variable_follows_the_hosted_backlog_with_hysteresis() -> None:
 	h.scaler._full_scan_ci(h.clock())
 	assert h.github.variables == {"CW_DO_OVERFLOW": "false"}
 	assert [call[0] for call in h.github.calls].count("get_variable") == 1
+
+
+def _shards(h: Harness, queued: int, ran: list[tuple[int, int | None]], *, wait: int = 3000, name: str = "tests-system-python", labels: tuple[str, ...] = ("ubuntu-26.04",)) -> None:
+	"""One hosted ci.yml run: `queued` shards created `wait` s ago, and (started, ended) s ago of the others."""
+	from runner_scaler_fakes import iso
+
+	now = h.clock()
+	h.github.runs[(CI_REPO, "in_progress")] = [{"id": 88, "path": ".github/workflows/ci.yml", "run_attempt": 1, "event": "workflow_dispatch", "display_title": "CI [pr:42] [delta]"}]
+	h.github.jobs[88] = [
+		{"id": 8800 + i, "name": f"{name} ({i})", "status": "completed" if ended is not None else "in_progress", "conclusion": "success" if ended is not None else None,
+			"labels": list(labels), "created_at": iso(now - wait), "started_at": iso(now - started), "completed_at": iso(now - ended) if ended is not None else None}
+		for i, (started, ended) in enumerate(ran)
+	] + [{"id": 8900 + i, "name": f"{name} ({50 + i})", "status": "queued", "conclusion": None, "labels": list(labels), "created_at": iso(now - wait)} for i in range(queued)]
+
+
+@pytest.mark.parametrize("queued, ran, kwargs, expected", [
+	# Never at the limit of 8: waiting for a runner since it was created.
+	(22, [(1700, 700)] * 7 + [(600, None)] * 3, {}, 3000),
+	(5, [], {}, 3000),
+	# At the limit now: held by its own max-parallel.
+	(5, [(2000, None)] * 8, {}, 0),
+	# At the limit until a sibling finished 400 s ago.
+	(5, [(2000, 400)] + [(2000, None)] * 7, {}, 400),
+	# A finish and a start in the same second still leave the limit full.
+	(5, [(2000, 400)] + [(2000, None)] * 7 + [(400, None)], {}, 0),
+	(0, [(2000, None)] * 3, {}, 0),
+	(5, [(2000, None)] * 3, {"name": "orchestrate-poll"}, 0),
+	# Not a listed matrix, or a run on droplets.
+	(5, [], {"name": "some-other-matrix"}, 0),
+	(5, [], {"labels": ("do-runner-ci-88",)}, 0),
+])
+def test_queued_shards_count_while_their_matrix_has_a_free_slot(queued: int, ran: list, kwargs: dict, expected: int) -> None:
+	h = _ci_harness()
+	_shards(h, queued, ran, **kwargs)
+	h.scaler._full_scan_ci(h.clock())
+	assert h.outcomes("ci_hosted_backlog")[-1]["oldest_queued_seconds"] == expected
+	assert h.scaler.ci_overflow_status()["overflow"] is (expected >= 900)
+
+
+def test_matrix_limits_match_ci_yml() -> None:
+	from pathlib import Path
+
+	from runner_scaler.reconcile import CI_MATRIX_MAX_PARALLEL
+
+	text = (Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+	found = {}
+	job = ""
+	for line in text.splitlines():
+		if line.startswith("  ") and line[2:3].isalpha() and line.endswith(":"):
+			job = line.strip()[:-1]
+		elif line.startswith("      max-parallel: "):
+			found[job] = line.split(": ", 1)[1]
+	assert set(found) == set(CI_MATRIX_MAX_PARALLEL)
+	for name, limit in CI_MATRIX_MAX_PARALLEL.items():
+		if name == "tests-system-python":
+			assert "vars.CI_SYSTEM_PYTHON_MAX_PARALLEL" in found[name]
+		else:
+			assert found[name] == str(limit), name
 
 
 def test_overflow_variable_write_failure_is_logged_and_retried() -> None:
