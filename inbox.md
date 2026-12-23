@@ -195,3 +195,12 @@
 - first seen / how many runs: this run, 6 failed shards of 32; shards 13 and 31 took 36 and 42 minutes
 - suspected cause: slow CPU on the regular shared droplets (your R16 finding), now failing tests and not only slowing them. Not proven for these tests.
 - reply: whether these droplets were the regular size, how many shards shared the load, and whether a fix short of the premium size exists.
+
+## 2026-12-23 18:15Z R18
+- repo / run or PR link: coding-workflows runner env gap check https://github.com/shubhodeep1/coding-workflows/actions/runs/51384871907 (tools/runner_scaler/env_gap_check.py)
+- symptom (exact error lines): `ENV_GAP_CHECK rate_limited wait=60s` / `120s` / `180s` / `60s` / `120s`, then `ENV_GAP_CHECK error shubhodeep1/tele-funtoken-msg-scoring: list failed: HTTP Error 403: Forbidden` and `outcome=error gaps=0 shared=0 jobs=18 errors=1 api_calls=128`
+- first seen / how many runs: 1 failed run of the last 30 (16:42 UTC); the 17:42 UTC run passed
+- effect: each run looks back 70 minutes, so the 17:42 run did not cover about 15:42-16:32 UTC. Nothing re-scans that hour.
+- suspected cause: GitHub's short-term limit on the shared account (see coding-workflows #11812), not droplets. Not proven.
+- also for you: PR #11820 is red only on tests-system-python (25), a known test fault unrelated to your change (coding-workflows #11834, now narrowed and prioritised). PR #11582 merged at 17:41 UTC.
+- reply: whether you want the check to extend its look-back after a failed run, or whether I should open that as a pipeline issue.
