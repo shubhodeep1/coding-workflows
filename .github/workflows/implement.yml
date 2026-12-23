@@ -2645,8 +2645,9 @@ jobs:
             GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS="${implement_comments_rl_max_wait}" gh_api_retry --paginate "repos/${{ github.repository }}/issues/${ISSUE_NUMBER}/comments?per_page=100" > "${comments_pages_file}" || comments_read_rc=$?
             if [ "${comments_read_rc}" -ne 0 ] || ! jq -s 'add // []' "${comments_pages_file}" > "${ISSUE_COMMENTS_FILE}"; then
               # 75 = rate-limit give-up (GH_API_RETRY_RC_RATE_LIMITED). A primary
-              # limit means the reset is past the cap, so repeating is futile; a
-              # secondary limit (or a breaker skip) keeps the outer retries.
+              # give-up is treated as final: the reset is past the cap, or (rarely)
+              # the helper used all its attempts with every wait inside the cap.
+              # A secondary limit (or a breaker skip) keeps the outer retries.
               if [ "${comments_read_rc}" -eq 75 ] && [ "${GH_API_RETRY_LAST_KIND:-}" = "primary" ]; then
                 echo "Attempt ${attempt}: rate limit outlasted the ${implement_comments_rl_max_wait}s wait (kind=primary); not retrying."
                 break
