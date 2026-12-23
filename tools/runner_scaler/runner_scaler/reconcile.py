@@ -255,6 +255,12 @@ def ci_label_size(labels: Any) -> str:
 
 
 MATRIX_JOB_NAME_RE = re.compile(r" \([^()]*\)$")
+# ci.yml's matrix jobs on GitHub-hosted runners and how many of each may run at
+# once (their max-parallel; tests-system-python takes the repository variable
+# CI_SYSTEM_PYTHON_MAX_PARALLEL, 8 today). A number above the real limit reads
+# a shard held by its own limit as a wait for a runner; one below only hides
+# some waits. Matrix jobs not listed here never count.
+CI_MATRIX_MAX_PARALLEL = {"orchestrate-poll": 3, "tests-system-python": 8, "tests-sandbox-python": 2, "tests-main-delta-shards": 8}
 
 
 def ci_run_kind(run: dict[str, Any]) -> tuple[str, tuple[str, ...]] | None:
@@ -318,6 +324,46 @@ def ci_move_oldest_wait(run: dict[str, Any], jobs: list[dict[str, Any]], now: fl
 		return 0
 	wait = int(now - min(waiting.values()))
 	return wait if wait < CI_HOSTED_STALE_SECONDS else 0
+
+
+def ci_matrix_waiting_since(jobs: list[dict[str, Any]], label_prefix: str) -> float | None:
+	"""When the longest-waiting hosted matrix shard of a ci.yml run could first have started.
+
+	A queued shard waits for a runner only while fewer of its siblings run than
+	max-parallel allows, so the wait counts from the last moment they filled
+	that limit, or from the shard's creation. None: no shard waits for a runner.
+	"""
+	oldest: float | None = None
+	for name, limit in CI_MATRIX_MAX_PARALLEL.items():
+		created: list[float] = []
+		changes: list[tuple[float, int]] = []
+		for job in jobs:
+			if not str(job.get("name") or "").startswith(f"{name} ("):
+				continue
+			if job.get("status") == "queued":
+				labels = job.get("labels")
+				first = _epoch(job.get("created_at"))
+				if first is not None and isinstance(labels, list) and labels and not any(str(label).startswith(label_prefix) for label in labels):
+					created.append(first)
+				continue
+			started = _epoch(job.get("started_at"))
+			if started is None or job.get("conclusion") == "skipped":
+				continue
+			changes.append((started, 1))
+			ended = _epoch(job.get("completed_at"))
+			if ended is not None:
+				changes.append((max(ended, started), -1))
+		if not created:
+			continue
+		since, running = min(created), 0
+		# At the same second a finish sorts first: the slot was free in between.
+		for at, change in sorted(changes):
+			if change < 0 and running >= limit:
+				since = max(since, at)
+			running += change
+		if running < limit and (oldest is None or since < oldest):
+			oldest = since
+	return oldest
 
 
 def _epoch(value: Any) -> float | None:
@@ -1645,6 +1691,11 @@ class Scaler:
 						created = _epoch(job.get("created_at"))
 						if created is not None and now - created < CI_HOSTED_STALE_SECONDS and (hosted_oldest is None or created < hosted_oldest):
 							hosted_oldest = created
+				if kind is not None and kind[0] == "final":
+					# Shards count only while their matrix has a free slot.
+					shard_since = ci_matrix_waiting_since(jobs, self.config.label)
+					if shard_since is not None and now - shard_since < CI_HOSTED_STALE_SECONDS and (hosted_oldest is None or shard_since < hosted_oldest):
+						hosted_oldest = shard_since
 				if not labelled:
 					continue
 				for job in jobs:
