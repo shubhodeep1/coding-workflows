@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: The frozen heal scope marker (`.github/workflows/review_autofix.yml`, `.github/workflows/workflow_failure_heal_non_retryable_backfill.yml`, `tests/**`, `changelog.d/*.md`) still leaves out `scripts/review_run_reviewers.sh` and `scripts/review_autofix_step_iteration_summary.sh`, which the fix needs. How should the plan handle that?\nChoices:\nA. Stay inside the scope and fix only through `review_autofix.yml`, for example a step-level re-run. This duplicates the rescue logic, and the fix constraints rule out a re-run.\nB. Re-scope the issue as a normal, non-heal issue first. The pipeline cannot do this itself.\nC. Plan the real fix in `scripts/`, say plainly that it is outside the heal scope, and let the heal plan scope gate (`heal_scope_plan_out_of_scope`) hold the plan for a maintainer. This is the earlier answer. (RECOMMENDED)\nQ2: The lone reviewer's failback model (`openai/gpt-5.6-luna`) might be refused by the circuit breaker (`reviewer_health_dispatch_prepare` returns `skip_open`) or have no mapping. What should happen then?\nChoices:\nA. Use the next seeded model from `REVIEWER_MODELS` under the same health check. At most one alternate reviewer runs in total. This is the earlier answer. (RECOMMENDED)\nB. Run no alternate and fail with `reviewers_failed` as today, but log the specific failure class.\nC. Ignore the circuit breaker for this one rescue attempt.\n**Note:** if Q3 = B, this choice only applies to non-retryable failures other than `memory_limit`.\nQ3: The lone reviewer is killed by our own memory watchdog (`failure_class=memory_limit`, 6366 MB against `REVIEWER_MAX_RSS_MB_EFFECTIVE=6000`). How should the plan handle that case? The fix constraints forbid weakening the guard, so raising or lifting the cap is not offered.\nChoices:\nA. Treat `memory_limit` like the other non-retryable failures: run one alternate reviewer (the Q2 order) under the same, unchanged 6000 MB cap. Add a regression test that runs a lone luna reviewer through a `memory_limit` kill. If the memory growth comes from the shared OpenCode process tree, the alternate may be killed too, and the run still fails as `reviewers_failed`, but now with class `memory_limit`. (RECOMMENDED)\nB. Run no alternate after a `memory_limit` kill, because the growth is probably in the shared harness and an alternate would probably be killed too. Only surface `memory_limit`, the rc and the peak memory in the job log, the run summary `failure_class` and `dominant_rc`. Other non-retryable classes still get the alternate.\nC. Run the alternate only if the first reviewer's last reading was under some margin of the cap (for example under 90%). A kill well past the cap would skip the rescue. This needs a new threshold variable with a default.\nQ4: The new comment asks to \"log the peak memory with the failure so the growth can be traced\". How much should be recorded?\nChoices:\nA. Track the highest process-tree RSS the watchdog sees across every tick of every attempt. Append it as a trailing `peak_rss_mb=<N>` field (or `peak_rss_mb=unknown` when it was never measured) to every `REVIEWER_ATTEMPT_RESULT` line. Include it in the non-retryable detail line that reaches the job log. Existing parsers such as `scripts/ci_cancelled_rerun.py:2485` tolerate extra trailing fields. (RECOMMENDED)\nB. Only for `memory_limit` kills: carry the reading already taken at the kill (for example 6366 MB) into the job-log detail line and the run summary. No new field on `REVIEWER_ATTEMPT_RESULT`.\nC. Option A, plus a growth timeline in the per-slot log only (for example one RSS sample per minute and on each 1 GB increase), so the growth curve can be read from the artifact.",
+  "fingerprint": "db85231fe9345ff735e62b5466aa04c378218a8ce9c552f12a69dbe3e1e8d3ab",
+  "lineage": {
+    "issue_number": 11841,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51399808794",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51399808794",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261223180206_5a1f63bccf",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11841,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51399808794"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #11841 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-23T18:02:06Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
