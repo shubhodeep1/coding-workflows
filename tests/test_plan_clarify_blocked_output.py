@@ -1267,13 +1267,18 @@ def test_route_scope_block_step_sits_before_the_handler_with_the_same_if() -> No
 	# verify step and the handler; the handler skips when it closed the issue.
 	not_planned = _plan_step_block("Close answered not-planned decision")
 	assert wf[wf.index(verify) + len(verify):].startswith("\n      - name: Close answered not-planned decision\n")
-	assert wf[wf.index(not_planned) + len(not_planned):].startswith("\n      - name: Handle blocked planning output\n")
+	# Issue #11636: "Re-file heal decision outside heal scope" sits between the
+	# not-planned step and the handler; the handler skips when it closed the issue.
+	assert wf[wf.index(not_planned) + len(not_planned):].startswith("\n      - name: Re-file heal decision outside heal scope\n")
+	heal_refile = _plan_step_block("Re-file heal decision outside heal scope")
+	assert wf[wf.index(heal_refile) + len(heal_refile):].startswith("\n      - name: Handle blocked planning output\n")
 	condition = "        if: env.SKIP_PLAN != 'true' && steps.parse_plan.outputs.blocked == 'true'\n"
 	assert condition in route and condition in verify
 	assert (
 		"        if: env.SKIP_PLAN != 'true' && steps.parse_plan.outputs.blocked == 'true'"
 		" && steps.nothing_to_implement_verify.outputs.outcome != 'closed'"
-		" && steps.not_planned_decision.outputs.outcome != 'closed'\n"
+		" && steps.not_planned_decision.outputs.outcome != 'closed'"
+		" && steps.heal_refile.outputs.outcome != 'closed'\n"
 	) in handler
 	assert "        id: route_scope_block\n" in route
 	assert "          PLAN_SCOPE_BLOCK_ROUTING_ENABLED: ${{ vars.PLAN_SCOPE_BLOCK_ROUTING_ENABLED || 'true' }}\n" in route
