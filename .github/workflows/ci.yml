@@ -1654,8 +1654,8 @@ jobs:
 
   tests-promote-stall-and-review:
     # Unit and contract tests, a contiguous slice of the old `lint` job's
-    # step order. Each test job measured 2-8 minutes (#4707); 20 leaves
-    # room for a cold runner.
+    # step order. Each test job measured 2-8 minutes (#4707); 20 left
+    # room for a cold runner until #11716 (30 now; see below).
     # Since #10432 only the sharded promote-cycle step runs here; the other
     # 47 test steps moved to tests-system-python legs 0-6 and 8-31 (leg 7
     # runs the validation self-test step, #10413, and takes none).
@@ -1672,6 +1672,11 @@ jobs:
     # after the kept promote-cycle step, not on tests-system-python leg 5
     # (leg 5 was cancelled at 30 minutes inside it twice); parts 1 and 2 stay
     # on legs 28 and 15.
+    # With part 3 back, the hosted job took 15m10s to 19m56s in four runs and
+    # was cancelled at 20 minutes inside part 3 in two more (final CI run
+    # 51175325387 and run 51171395967) with no test failure, so the limit is
+    # 30. JOB_TIMEOUT_EXCEPTIONS_MINUTES in
+    # tests/test_ci_job_split_contract.py pins the value.
     # Skipped in quick mode (Phase 4): only static-checks runs there.
     # Push to main (issue #10156): skipped while tests-main-delta's selection
     # holds; runs when that job asks for the full suite (full_required).
@@ -1684,7 +1689,7 @@ jobs:
       contents: read
       pull-requests: read
       actions: read
-    timeout-minutes: ${{ (!inputs.runner_image && vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true' && 60) || 20 }}
+    timeout-minutes: ${{ (!inputs.runner_image && vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true' && 90) || 30 }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7

@@ -60,6 +60,30 @@
 #                                                 #10344; no attempt used)
 #   AUTO_RELEASE_DISPATCHED sha=<tip>
 #
+# Pending-fixes line (issue #11681), printed once on every tick that passes
+# the kill switch, before the stable-hold read and so before any skip or
+# dispatch line:
+#   AUTO_RELEASE_PENDING_FIXES count=<n> refs=<n,n,...>|none [truncated=true]
+#   AUTO_RELEASE_PENDING_FIXES count=unknown refs=none
+# count is the number of top-level changelog.d/*.md files in the checkout
+# whose first line is exactly `<!-- changelog: fixed -->` (the marker
+# scripts/assemble_changelog.py reads; a release removes the fragments it
+# assembles, so a fragment still present is not released yet). refs are the
+# unique leading numeric filename prefixes (`^[0-9]+-`) of those files, sorted
+# ascending and capped at 20 (truncated=true past the cap); past the cap the
+# list keeps the 20 lowest numbers, so newer fixes may be missing from refs
+# and changelog.d/ must be checked for them. A fragment with a non-numeric
+# name counts but adds no ref. The match is byte-exact on the first line: a
+# marker whose category word differs in case, or that differs in spacing or
+# follows leading blank lines (which the assembler still releases as Fixed),
+# is not counted; a marker after body text, or whose `changelog:` word differs
+# in case, is not a marker to the assembler either (it releases such a
+# fragment under its default category). A missing or unreadable directory
+# prints count=unknown refs=none. Right after a release the default branch may
+# still hold released fragments until the forward-merge lands. The line makes
+# no API call and changes neither the decision, the exit code nor
+# GITHUB_OUTPUT; only digits, commas and fixed tokens reach it.
+#
 # Forward-merge retry (issue #10363), logged before the decision above on
 # every tick that passes the kill switch and the stable hold, and never
 # changing it, the exit code or GITHUB_OUTPUT:
@@ -809,9 +833,65 @@ auto_release_forward_merge_retry()
 	return 0
 }
 
+# --- Pending-fixes line (issue #11681) ---------------------------------------
+# Log-only: counts unreleased `fixed` changelog fragments in the checkout so a
+# consumer failure streak can be matched to "fix pending release". Called as
+# `auto_release_pending_fixes_report || true`; no API call, no GITHUB_OUTPUT.
+auto_release_pending_fixes_report()
+{
+	local arpf_dir="changelog.d" arpf_file="" arpf_first="" arpf_base="" arpf_count=0
+	local arpf_sorted="" arpf_ref="" arpf_list="" arpf_kept=0 arpf_truncated="" arpf_line=""
+	local arpf_unknown="AUTO_RELEASE_PENDING_FIXES count=unknown refs=none"
+	local -a arpf_refs=()
+	if ! [ -d "${arpf_dir}" ] || ! [ -r "${arpf_dir}" ] || ! [ -x "${arpf_dir}" ]; then
+		echo "${arpf_unknown}"
+		return 0
+	fi
+	for arpf_file in "${arpf_dir}"/*.md; do
+		# Regular files only: an unmatched glob, a FIFO or a device is skipped,
+		# so the bounded read below cannot block.
+		[ -f "${arpf_file}" ] || continue
+		arpf_first=""
+		{ IFS= read -r -n 64 arpf_first < "${arpf_file}"; } 2>/dev/null || true
+		arpf_first="${arpf_first%$'\r'}"
+		[ "${arpf_first}" = "<!-- changelog: fixed -->" ] || continue
+		arpf_count=$((arpf_count + 1))
+		arpf_base="${arpf_file##*/}"
+		if [[ "${arpf_base}" =~ ^([0-9]{1,12})- ]]; then
+			arpf_refs+=("$((10#${BASH_REMATCH[1]}))")
+		fi
+	done
+	if [ "${#arpf_refs[@]}" -gt 0 ]; then
+		if ! arpf_sorted="$(printf '%s\n' ${arpf_refs[@]+"${arpf_refs[@]}"} | sort -n -u)"; then
+			echo "${arpf_unknown}"
+			return 0
+		fi
+		while IFS= read -r arpf_ref; do
+			[[ "${arpf_ref}" =~ ^[0-9]+$ ]] || continue
+			if [ "${arpf_kept}" -ge 20 ]; then
+				arpf_truncated=" truncated=true"
+				break
+			fi
+			arpf_list+="${arpf_list:+,}${arpf_ref}"
+			arpf_kept=$((arpf_kept + 1))
+		done <<< "${arpf_sorted}"
+	fi
+	arpf_line="AUTO_RELEASE_PENDING_FIXES count=${arpf_count} refs=${arpf_list:-none}${arpf_truncated}"
+	if [[ "${arpf_line}" =~ ^AUTO_RELEASE_PENDING_FIXES\ count=[0-9]+\ refs=([0-9]+(,[0-9]+)*|none)(\ truncated=true)?$ ]]; then
+		echo "${arpf_line}"
+	else
+		echo "${arpf_unknown}"
+	fi
+	return 0
+}
+
 if ! is_truthy "${AUTO_RELEASE_STABLE_ENABLED}"; then
 	skip_release disabled
 fi
+
+# Pending-fixes line (issue #11681): log-only, printed before every skip or
+# dispatch line past the kill switch; it never changes the decision.
+auto_release_pending_fixes_report || true
 
 # Stable rollback hold (#9342): after rollback-stable.yml moved the tag back,
 # releasing the branch would re-ship the regression. `unknown`, a failing or

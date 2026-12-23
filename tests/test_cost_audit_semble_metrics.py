@@ -26,6 +26,7 @@ from cost_audit import (  # noqa: E402
 	build_context_budget_warn_line_for_file,
 	build_run_cost_telemetry,
 	parse_log,
+	sanitize_semble_fallback_reasons,
 )
 from openrouter_prompt_cache import format_openrouter_usage_line  # noqa: E402
 import analyze_soft_errors  # noqa: E402
@@ -895,6 +896,76 @@ def test_main_fallback_reason_merge_keeps_key_cap_across_runs() -> None:
 	assert len(bucket) == 32
 	assert bucket["other"] == 18
 	assert sum(bucket.values()) == 80
+
+
+# ---------- semble_fallback_reasons on run rows (Refs #11742) --------------
+
+
+def test_run_cost_telemetry_carries_semble_fallback_reasons() -> None:
+	log = "\n".join([
+		"SEMBLE_FALLBACK target=implement-context reason=timeout ms=5000",
+		"SEMBLE_FALLBACK target=implement-context reason=timeout ms=5000",
+		"SEMBLE_FALLBACK target=implement-context reason=binary-unavailable ms=1",
+		"SEMBLE_FALLBACK target=implement-context reason=exit=1 tail ms=3",
+	])
+	telemetry = build_run_cost_telemetry(log)
+	assert telemetry["semble_runtime_fallbacks"] == 4
+	assert telemetry["semble_fallback_reasons"] == {"timeout": 2, "binary-unavailable": 1, "unknown": 1}
+	assert telemetry["log_parsed"] is True
+	# The tuple is unchanged and still leads the telemetry dict in order.
+	assert list(telemetry)[:len(RUN_COST_TELEMETRY_FIELDS)] == list(RUN_COST_TELEMETRY_FIELDS)
+	assert list(RUN_COST_TELEMETRY_FIELDS[-2:]) == ["cache_hit_rate_usage_available", "cache_hit_rate_coverage"]
+	assert RUN_COST_TELEMETRY_FIELDS[-6] == "claude_cost_usd"
+	aggregate = aggregate_run_cost_telemetry([{"cost_telemetry": telemetry}])
+	assert aggregate["semble_fallbacks"] == 4
+	assert json.loads(json.dumps(telemetry))["semble_fallback_reasons"] == telemetry["semble_fallback_reasons"]
+
+	quiet = build_run_cost_telemetry("tokens used\n12,345")
+	assert quiet["semble_fallback_reasons"] == {}
+
+
+def test_sanitize_semble_fallback_reasons_drops_forged_entries() -> None:
+	forged = {
+		"timeout": 2,
+		"$(bad)": 1,
+		"a b": 1,
+		"x" * 33: 1,
+		"x" * 32: 3,
+		7: 1,
+		"negative": -1,
+		"float": 1.5,
+		"string": "3",
+		"true": True,
+		"false": False,
+		"none": None,
+		"line\nbreak": 1,
+		"huge": 10**12,
+		"unknown": 0,
+		"other": 4,
+	}
+	snapshot = dict(forged)
+	result = sanitize_semble_fallback_reasons(forged)
+	assert result == {
+		"timeout": 2,
+		"x" * 32: 3,
+		"huge": cost_audit.SEMBLE_FALLBACK_REASON_COUNT_MAX,
+		"unknown": 0,
+		"other": 4,
+	}
+	assert forged == snapshot
+	assert result is not forged
+	for bad in (None, [], ["timeout"], "timeout=1", 5, True):
+		assert sanitize_semble_fallback_reasons(bad) == {}
+	valid = {"timeout": 1}
+	copied = sanitize_semble_fallback_reasons(valid)
+	assert copied == valid and copied is not valid
+
+
+def test_sanitize_semble_fallback_reasons_caps_keys() -> None:
+	many = {f"reason-{index:02d}": index for index in range(40)}
+	result = sanitize_semble_fallback_reasons(many)
+	assert len(result) == cost_audit.FALLBACK_REASON_KEY_CAP
+	assert list(result) == list(many)[:cost_audit.FALLBACK_REASON_KEY_CAP]
 
 
 def test_build_run_cost_telemetry_carries_fallback_reason_maps() -> None:
