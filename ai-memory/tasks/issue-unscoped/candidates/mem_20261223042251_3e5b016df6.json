@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.8,
+  "details": "PRs touching scripts such as promote_main_cycle.sh, pr_checks_lib.sh, review_merge_train.sh, codex_stall_guard.sh and workflow_failure_heal_intake.sh each added or updated a matching pytest module. Plans for script changes should include the corresponding test file in scope rather than relying on manual verification.",
+  "fingerprint": "110be8ca86ce1db9c0f8c85b0be31f8301c901ff7ec07b17c54e486236056458",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51245158692",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51245158692",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11532",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11674",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11721",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11726",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11758",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11703",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11725",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11729",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11747",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11760"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261223042251_3e5b016df6",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Changes to workflow-driving shell scripts (scripts/*.sh) are paired with a dedicated tests/test_*.py file that exercises the script, usually in the same PR.",
+  "timestamps": {
+    "created_at": "2026-12-23T04:22:51Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
