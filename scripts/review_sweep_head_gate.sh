@@ -198,9 +198,12 @@
 # PRIORITY_LANE_ENABLED=false), review_sweep_annotate_head_gate sends
 # REVIEW_SWEEP_HEAD_GATE_PRIORITY_QUERY instead: the same query plus each
 # PR's headRefName, isCrossRepository and closingIssuesReferences (with the
-# limits of the merge train's _mt_pr_meta_prefetch) and the repository's
-# `ai:priority` label. Same number of calls. Each annotated row gains
-# `priority_lane` (true only for a verified linked-issue label, or, issue
+# limits of the merge train's _mt_pr_meta_prefetch), (issue #11757) the PR's
+# own labels (first 50) and the repository's `ai:priority` label. Same number
+# of calls. Each annotated row gains
+# `priority_lane` (true only for a verified linked-issue label, a wanted label
+# on a same-repository PR itself whose headRefName equals its listed head
+# (issue #11757), or, issue
 # #11108, a same-repository head matching MERGE_LEASE_PRIORITY_HEAD_PREFIXES
 # such as a forward merge from stable, the heads the merge-lease queue ranks
 # first; pr_priority_lane_verified), and the array is reordered priority-first (a
@@ -349,6 +352,7 @@ REVIEW_SWEEP_HEAD_GATE_PRIORITY_QUERY='query($owner: String!, $name: String!, $e
         headRefName
         isCrossRepository
         closingIssuesReferences(first: 10) { nodes { number labels(first: 50) { nodes { name } } } }
+        labels(first: 50) { nodes { name } }
         mergeable
         autoMergeRequest { enabledAt }
         commits(last: 1) { nodes { commit { oid committedDate status {
@@ -440,6 +444,8 @@ review_sweep_annotate_head_gate()
 						mergeable: (if (.mergeable | type) == "string" then (.mergeable | ascii_upcase) else null end),
 						verdict_wait_alerted: ((($c.status.verdictWaitAlert.state // "") | ascii_downcase) == "success")},
 					pl: {gh_head_ref: (.headRefName // null), cross_repo: (if (.isCrossRepository | type) == "boolean" then .isCrossRepository else null end),
+						# Issue #11757: labels on the PR itself (same query, no call).
+						pr_labels: (if (.labels.nodes | type) == "array" then [.labels.nodes[] | .name? // empty | strings] else null end),
 						closing: (if (.closingIssuesReferences.nodes | type) == "array"
 							then [.closingIssuesReferences.nodes[] | select(type == "object") | {number: .number, labels: [(.labels.nodes // [])[] | .name? // empty]}]
 							else null end)}}}]
