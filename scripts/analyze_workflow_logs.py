@@ -264,14 +264,18 @@ def _normalized_run_view(run: dict[str, Any]) -> dict[str, Any]:
 		# Cached collector rows are untrusted (_cached_cost_telemetry in
 		# scripts/collect_workflow_logs.py copies them as they are), so the
 		# per-reason fallback counts are re-sanitized; an empty result is dropped.
-		if "semble_fallback_reasons" in cost_telemetry_view:
+		# serena_fallback_reasons has the same shape and origin, so the same
+		# key/count rules apply to it.
+		for reason_map_key in ("semble_fallback_reasons", "serena_fallback_reasons"):
+			if reason_map_key not in cost_telemetry_view:
+				continue
 			sanitized_semble_reasons = sanitize_semble_fallback_reasons(
-				cost_telemetry_view["semble_fallback_reasons"]
+				cost_telemetry_view[reason_map_key]
 			)
 			if sanitized_semble_reasons:
-				cost_telemetry_view["semble_fallback_reasons"] = sanitized_semble_reasons
+				cost_telemetry_view[reason_map_key] = sanitized_semble_reasons
 			else:
-				cost_telemetry_view.pop("semble_fallback_reasons", None)
+				cost_telemetry_view.pop(reason_map_key, None)
 		view["cost_telemetry"] = cost_telemetry_view
 	reviewer_findings = run.get("reviewer_findings")
 	if isinstance(reviewer_findings, list) and reviewer_findings:
