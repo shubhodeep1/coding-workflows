@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.7,
+  "details": "PRs #11741 and #11742 added collector failing-test handling and semble fallback-reason run rows, changing the analyzer and collector or cost audit scripts together with their tests. When planning new telemetry fields, scope both the producer and consumer scripts and their test modules.",
+  "fingerprint": "b4b50762fbad37daff20aea28bfa0e9b604db3482f9f1da1e75897b6ac8bdb34",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51245158692",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51245158692",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11532",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11674",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11721",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11726",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11758",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11703",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11725",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11729",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11747",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11760"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261223042431_388049b98c",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Log analytics scripts (analyze_workflow_logs.py, collect_workflow_logs.py, cost_audit.py) are extended together with paired tests as new metrics or failure signals are added.",
+  "timestamps": {
+    "created_at": "2026-12-23T04:24:31Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
