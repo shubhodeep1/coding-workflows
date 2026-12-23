@@ -19,6 +19,7 @@ GH013 text.
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import stat
 import subprocess
@@ -447,3 +448,116 @@ def test_unknown_mergeable_is_read_once_more(fx: Fixture, reread: str, resent: b
 		assert fx.outputs()["branch"] == BRANCH
 		assert f"UPDATER_PR_RESEND outcome=kept_head branch={BRANCH} pr=5 mergeable=MERGEABLE" in result.stdout
 		assert not _calls(fx, "pr create") and not _calls(fx, "pr close")
+
+
+# ── grep -q SIGPIPE regression (#11834) ──────────────────────────────────
+# Under `set -o pipefail`, `printf '%s\n' "$TEXT" | grep -q P` can report "no
+# match" for matching text: grep -q exits at its first match, the still-writing
+# printf dies of SIGPIPE (141), and pipefail turns the match into a failure.
+
+# `(\|[^|]+)*?` lets middle stages (`| tr ... |`) sit between the writer and
+# grep; `[^|]+` cannot start at a `|`, so `printf x || grep -q` stays unmatched.
+PIPED_GREP_Q_RE = re.compile(r"(printf|echo)[^|]*(\|[^|]+)*?\|\s*grep\b[^|]*\s(-[A-Za-z]*q[A-Za-z]*|--quiet|--silent)\b")
+
+SEVEN_LINE_REFUSAL = "\n".join([
+	"To https://github.com/octo/consumer.git",
+	"remote: error: GH013: Repository rule violations found for refs/heads/auto/update-workflows-0123456789ab.",
+	"remote: Review all repository rules at https://github.com/octo/consumer/rules?ref=refs%2Fheads%2Fauto%2Fupdate-workflows-0123456789ab",
+	"remote: ",
+	"remote: - Cannot force-push to this branch",
+	"remote: ",
+	" ! [remote rejected] HEAD -> auto/update-workflows-0123456789ab (push declined due to repository rule violations)",
+])
+
+needs_bash = pytest.mark.skipif(shutil.which("bash") is None, reason="bash is required to run the refusal check")
+
+
+def _refusal_condition() -> str:
+	lines = [line for line in _run_text().splitlines() if "grep -Eqi 'cannot force-push" in line]
+	assert len(lines) == 1, lines
+	line = lines[0].strip()
+	assert line.startswith("if ! ") and line.endswith("; then"), line
+	return line[len("if ! "):-len("; then")]
+
+
+def _run_bash(tmp_path: Path, body: str) -> subprocess.CompletedProcess:
+	script = tmp_path / "refusal_check.sh"
+	script.write_text("set -euo pipefail\n" + body, encoding="utf-8")
+	bash = shutil.which("bash")
+	assert bash
+	return subprocess.run([bash, str(script)], capture_output=True, text=True, timeout=60)
+
+
+def _join_pipeline_continuation(lines: list[str], start: int) -> str:
+	# A pipeline split over lines (`|` or `\\` at the end, or `|` starting the
+	# next line) puts grep further down: join the continuation lines.
+	joined, follow = lines[start].rstrip(), start + 1
+	while follow < len(lines):
+		nxt = lines[follow].strip()
+		if not (joined.endswith(("|", "\\")) or nxt.startswith("|")):
+			break
+		joined = joined.rstrip("\\").rstrip() + " " + nxt
+		follow += 1
+	return joined
+
+
+def test_piped_grep_q_guard_catches_split_and_multi_stage_pipelines() -> None:
+	def flagged(*src: str) -> bool:
+		return bool(PIPED_GREP_Q_RE.search(_join_pipeline_continuation(list(src), 0)))
+
+	assert flagged("printf '%s\\n' \"$X\" | grep -Eqi 'a|b'")
+	assert flagged("printf '%s\\n' \"$X\" \\", "  | grep -q P")
+	assert flagged("printf '%s\\n' \"$X\" |", "  grep -qF P")
+	assert flagged("echo \"$X\" | tr A-Z a-z | grep -q p")
+	assert not flagged("printf x || grep -q P")
+	assert not flagged("grep -Eqi 'a|b' <<<\"$X\"")
+	assert not flagged("echo \"$X\" | grep -E P")
+
+
+def test_no_text_is_piped_into_grep_q_in_update_workflows() -> None:
+	text = (REPO_ROOT / ".github" / "workflows" / "update_workflows.yml").read_text(encoding="utf-8")
+	lines = text.splitlines()
+	offenders = []
+	for number, line in enumerate(lines, start=1):
+		if line.strip().startswith("#"):
+			continue
+		if PIPED_GREP_Q_RE.search(_join_pipeline_continuation(lines, number - 1)):
+			offenders.append(number)
+	assert not offenders, f"text piped into grep -q under pipefail (use a here-string) at lines {offenders}"
+	assert '<<<"${UPDATER_REFRESH_PUSH_ERR}"; then' in text
+	assert 'grep -Fxq "Updater-Release-SHA: ${UPSTREAM_SHA}" <<<"${head_message}"' in text
+
+
+@needs_bash
+def test_refusal_check_matches_a_long_multiline_refusal(tmp_path: Path) -> None:
+	# The matching line comes first, then ~240 KB of filler: far past the 64 KiB
+	# pipe buffer, so a piped printf always writes after grep -q has exited.
+	# The text is built inside bash: one env string over 128 KiB fails at exec.
+	body = (
+		"UPDATER_REFRESH_PUSH_ERR='remote: - Cannot force-push to this branch'\n"
+		"for i in $(seq 1 4000); do\n"
+		"  UPDATER_REFRESH_PUSH_ERR+=$'\\n'\"remote: filler line ${i} xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"\n"
+		"done\n"
+		f"if ! {_refusal_condition()}; then echo MISS; else echo MATCH; fi\n"
+	)
+	result = _run_bash(tmp_path, body)
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert result.stdout.strip() == "MATCH"
+
+
+@needs_bash
+def test_refusal_check_matches_a_seven_line_refusal_every_time(tmp_path: Path) -> None:
+	# Smoke check only: the old piped form missed now and then under load
+	# (13 of 32000 in #11834), so this cannot prove the race is gone.
+	refusal = SEVEN_LINE_REFUSAL.replace("'", "'\\''")
+	body = (
+		f"UPDATER_REFRESH_PUSH_ERR='{refusal}'\n"
+		"miss=0\n"
+		"for _ in $(seq 1 2000); do\n"
+		f"  if ! {_refusal_condition()}; then miss=$((miss + 1)); fi\n"
+		"done\n"
+		'echo "miss=${miss}"\n'
+	)
+	result = _run_bash(tmp_path, body)
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert result.stdout.strip() == "miss=0"
