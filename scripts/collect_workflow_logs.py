@@ -152,7 +152,12 @@ ROOT_FAILURE_CLASS_RE = re.compile(r"[a-z0-9_]{1,64}")
 # patterns use search/finditer because Actions log lines start with a
 # timestamp. scripts/analyze_workflow_logs.py mirrors CI_FAILING_TEST_PATH_RE.
 CI_FAILING_TEST_PATH_RE = re.compile(r"tests/[A-Za-z0-9_/]{1,120}\.py")
-CI_PYTEST_FAILED_LINE_RE = re.compile(r"FAILED\s+(tests/\S+?\.py)(?=::|\s|$)")
+# A FAILED line counts only at the start of a log line (after the optional
+# Actions timestamp), so an echoed command or printed text mid-line is ignored.
+CI_PYTEST_FAILED_LINE_RE = re.compile(
+    r"^(?:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z )?FAILED\s+(tests/\S+?\.py)(?=::|\s|$)",
+    re.MULTILINE,
+)
 # The lookbehind keeps a frame such as ".../unittests/x.py" from yielding
 # "tests/x.py": the captured tests/ must start a path component.
 CI_TRACEBACK_TEST_FRAME_RE = re.compile(r'File "[^"\n]*?(?<![A-Za-z0-9_.-])(tests/[A-Za-z0-9_/]+\.py)"')
@@ -2269,7 +2274,12 @@ def select_runs_for_log_export_categories(
         reverse=True,
     )
 
-    recent_runs = _sort_runs_by_created_desc(eligible)
+    # workflow-optimization-2026-12-22 R1: export_categorized_logs downloads the
+    # union of every category, so the recent category would otherwise still send
+    # the newest job-less 0-second runs (no log archive, HTTP 404) to the fetch.
+    # Same stable secondary key as the error category: recency is kept within
+    # each class and job-less runs still fill any slots left over.
+    recent_runs = sorted(_sort_runs_by_created_desc(eligible), key=_failure_log_rank)
 
     categories["errors"] = error_runs[:max_log_runs]
     categories["slow"] = slow_runs[:max_log_runs]

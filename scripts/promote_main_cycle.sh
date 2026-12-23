@@ -903,10 +903,10 @@ is_truthy()
 # promote_cycle_pending_fixes_line [dir]: print one log-only line
 #   PROMOTE_CYCLE_PENDING_FIXES count=<n|unknown> refs=<#id,...[,+more]|none>
 # count is the number of <dir>/*.md fragments (default changelog.d) whose
-# first line is exactly "<!-- changelog: fixed -->"; refs lists the leading
-# numeric issue/PR prefix of each counted filename, sorted, deduplicated and
-# capped at 20 entries (",+more" when capped). Files without a numeric prefix
-# count but are not listed. An unreadable directory prints count=unknown.
+# first line is exactly "<!-- changelog: fixed -->" (a trailing CR ignored);
+# refs lists the leading "<1-12 digits>-" issue/PR prefix of each counted
+# filename, sorted, deduplicated and capped at 20 entries (",+more" when
+# capped). Files without that prefix count but are not listed. An unreadable directory prints count=unknown.
 # Heuristic only: the cycle checks out main, which can be ahead of the pinned
 # candidate, and a release's fragment deletion reaches main only through the
 # forward merge. Zero API calls; always returns 0 so it never fails the cycle.
@@ -931,12 +931,16 @@ promote_cycle_pending_fixes_line()
 		[ -f "${pfl_file}" ] || continue
 		pfl_first=""
 		# Group the read so a failed open of an unreadable fragment is silenced too.
-		{ IFS= read -r pfl_first < "${pfl_file}"; } 2>/dev/null || true
+		# Same parsing as auto_release_pending_fixes_report
+		# (scripts/auto_release_stable.sh): bounded read, CR stripped,
+		# "<digits>-" prefix normalized base 10, so both lines agree.
+		{ IFS= read -r -n 64 pfl_first < "${pfl_file}"; } 2>/dev/null || true
+		pfl_first="${pfl_first%$'\r'}"
 		[ "${pfl_first}" = "<!-- changelog: fixed -->" ] || continue
 		pfl_count=$(( pfl_count + 1 ))
 		pfl_base="${pfl_file##*/}"
-		if [[ "${pfl_base}" =~ ^([0-9]+) ]]; then
-			pfl_ids+=("${BASH_REMATCH[1]}")
+		if [[ "${pfl_base}" =~ ^([0-9]{1,12})- ]]; then
+			pfl_ids+=("$(( 10#${BASH_REMATCH[1]} ))")
 		fi
 	done
 	if [ "${#pfl_ids[@]}" -gt 0 ]; then

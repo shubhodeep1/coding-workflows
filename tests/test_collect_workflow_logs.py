@@ -3545,7 +3545,7 @@ def test_ci_failing_test_from_pytest_failed_line():
 	assert collector._ci_failing_test_from_full_logs(underscored, {"job_name": "test", "step_name": _CI_STEP}) == "tests/sub/test_a.py"
 	# The real archive name goes through _extract_step_name first.
 	label = collector._extract_step_name("test/7_Clarify loop guard unit tests.txt")
-	archived = [{"step_name": label, "content": "x FAILED tests/test_b.py::t\n"}]
+	archived = [{"step_name": label, "content": "echo FAILED tests/test_echoed.py\nFAILED tests/test_b.py::t\n"}]
 	assert collector._ci_failing_test_from_full_logs(archived, {"job_name": "test", "step_name": _CI_STEP}) == "tests/test_b.py"
 
 
@@ -3815,8 +3815,9 @@ def test_select_runs_for_log_export_categories_orders_jobless_zero_second_failur
 	assert [item["run_id"] for item in categories["errors"]] == [302, 301]
 	categories = collector.select_runs_for_log_export_categories(_jobless_ordering_runs(), max_log_runs=4)
 	assert [item["run_id"] for item in categories["errors"]] == [302, 301, 304, 303]
-	# The recent category keeps pure recency.
-	assert [item["run_id"] for item in categories["recent"]] == [304, 303, 302, 301]
+	# The recent category also puts job-less 0-second runs last, so the export
+	# download (the union of every category) does not fetch them first.
+	assert [item["run_id"] for item in categories["recent"]] == [302, 301, 304, 303]
 
 
 def test_select_notable_runs_for_logs_selects_jobless_failures_when_only_class():

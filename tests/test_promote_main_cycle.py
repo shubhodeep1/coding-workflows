@@ -4010,9 +4010,13 @@ def test_pending_fixes_line_counts_fixed_fragments_and_lists_numeric_refs() -> N
 		(frag / "400-g.md").write_text("# title\n<!-- changelog: fixed -->\n", encoding="utf-8")
 		(frag / "500-h.txt").write_text(PENDING_FIXES_FIXED, encoding="utf-8")
 		(frag / "notes.txt").write_text("notes\n", encoding="utf-8")
+		# Same parsing as AUTO_RELEASE_PENDING_FIXES: CRLF counts, a prefix
+		# without "-" counts but is not listed, leading zeros are dropped.
+		(frag / "077-crlf.md").write_bytes(b"<!-- changelog: fixed -->\r\n- body\r\n")
+		(frag / "88abc.md").write_text(PENDING_FIXES_FIXED, encoding="utf-8")
 		proc = _pending_fixes_call(str(frag))
 	assert proc.returncode == 0, proc.stdout + proc.stderr
-	assert proc.stdout == "PROMOTE_CYCLE_PENDING_FIXES count=5 refs=#9,#11536,#11620\nrc=0\n"
+	assert proc.stdout == "PROMOTE_CYCLE_PENDING_FIXES count=7 refs=#9,#77,#11536,#11620\nrc=0\n"
 
 
 def test_pending_fixes_line_caps_refs_at_twenty() -> None:

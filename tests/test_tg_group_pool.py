@@ -739,109 +739,6 @@ def test_workflow_is_a_credential_free_reusable_workflow() -> None:
 		assert not re.search(r"(^|[\s;&|(])gh\s", body), body
 
 
-needs_git = pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
-VERIFY_ERROR = "::error::Telegram group pool support checkout is not the approved commit."
-
-
-def _verify_step_body(text: str) -> str:
-	# Issue #11776: the `run: |` body of the support verify step, by the
-	# same indent rule as _run_bodies.
-	lines = text.splitlines()
-	start = lines.index("      - name: Verify trusted Telegram group pool support")
-	index = start + 1
-	while not re.match(r"^\s*run: \|$", lines[index]):
-		assert not lines[index].lstrip().startswith("- name:"), "verify step has no run body"
-		index += 1
-	indent = len(lines[index]) - len(lines[index].lstrip())
-	body: list[str] = []
-	index += 1
-	while index < len(lines) and (not lines[index].strip() or len(lines[index]) - len(lines[index].lstrip()) > indent):
-		body.append(lines[index])
-		index += 1
-	script = textwrap.dedent("\n".join(body)) + "\n"
-	assert "${{" not in script
-	return script
-
-
-def _verify_env(tmp_path: Path, sha: str) -> dict[str, str]:
-	env = {key: value for key, value in os.environ.items() if key not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR")}
-	env.update({"SUPPORT_SHA": sha, "HOME": str(tmp_path), "GIT_CONFIG_NOSYSTEM": "1"})
-	return env
-
-
-def _run_verify(tmp_path: Path, sha: str) -> subprocess.CompletedProcess[str]:
-	script = tmp_path / "verify.sh"
-	script.write_text(_verify_step_body(WORKFLOW.read_text(encoding="utf-8")), encoding="utf-8")
-	return subprocess.run(["bash", str(script)], cwd=tmp_path, env=_verify_env(tmp_path, sha), capture_output=True, text=True, timeout=60, check=False)
-
-
-def _init_support_repo(tmp_path: Path, with_script: bool) -> str:
-	repo = tmp_path / ".codex-workflow-src"
-	repo.mkdir()
-	env = _verify_env(tmp_path, "")
-	subprocess.run(["git", "init", "-q"], cwd=repo, env=env, check=True, capture_output=True)
-	if with_script:
-		(repo / "scripts").mkdir()
-		(repo / "scripts" / "tg_group_pool.sh").write_text("#!/usr/bin/env bash\n", encoding="utf-8")
-		subprocess.run(["git", "add", "scripts/tg_group_pool.sh"], cwd=repo, env=env, check=True, capture_output=True)
-	subprocess.run(["git", "-c", "user.name=test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "base"], cwd=repo, env=env, check=True, capture_output=True)
-	head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, env=env, check=True, capture_output=True, text=True).stdout.strip()
-	assert re.fullmatch(r"[0-9a-f]{40}", head), head
-	return head
-
-
-@pytest.mark.parametrize("sha", ["", "ABC", "A" * 40])
-def test_support_verify_step_reports_sha_format(tmp_path: Path, sha: str) -> None:
-	result = _run_verify(tmp_path, sha)
-	assert result.returncode == 1
-	lines = result.stdout.splitlines()
-	assert "TG_GROUP_POOL_SUPPORT_VERIFY outcome=fail reason=sha_format" in lines
-	assert VERIFY_ERROR in lines
-	assert "head_mismatch" not in result.stdout and "outcome=ok" not in result.stdout
-	reason = [line for line in lines if line.startswith("TG_GROUP_POOL_SUPPORT_VERIFY ")]
-	assert reason == ["TG_GROUP_POOL_SUPPORT_VERIFY outcome=fail reason=sha_format"]
-	if sha:
-		assert sha not in reason[0]
-
-
-@needs_git
-def test_support_verify_step_reports_head_mismatch(tmp_path: Path) -> None:
-	_init_support_repo(tmp_path, with_script=True)
-	result = _run_verify(tmp_path, "0" * 40)
-	assert result.returncode == 1
-	lines = result.stdout.splitlines()
-	assert "TG_GROUP_POOL_SUPPORT_VERIFY outcome=fail reason=head_mismatch" in lines
-	assert VERIFY_ERROR in lines
-	assert "0" * 40 not in result.stdout
-
-
-def test_support_verify_step_reports_head_mismatch_without_a_repo(tmp_path: Path) -> None:
-	result = _run_verify(tmp_path, "0" * 40)
-	assert result.returncode == 1
-	assert "TG_GROUP_POOL_SUPPORT_VERIFY outcome=fail reason=head_mismatch" in result.stdout.splitlines()
-	assert VERIFY_ERROR in result.stdout.splitlines()
-
-
-@needs_git
-def test_support_verify_step_reports_script_missing(tmp_path: Path) -> None:
-	head = _init_support_repo(tmp_path, with_script=False)
-	result = _run_verify(tmp_path, head)
-	assert result.returncode == 1
-	lines = result.stdout.splitlines()
-	assert "TG_GROUP_POOL_SUPPORT_VERIFY outcome=fail reason=script_missing" in lines
-	assert VERIFY_ERROR in lines
-	assert head not in result.stdout
-
-
-@needs_git
-def test_support_verify_step_ok(tmp_path: Path) -> None:
-	head = _init_support_repo(tmp_path, with_script=True)
-	result = _run_verify(tmp_path, head)
-	assert result.returncode == 0, result.stdout + result.stderr
-	assert result.stdout.splitlines() == ["TG_GROUP_POOL_SUPPORT_VERIFY outcome=ok"]
-	assert "::error::" not in result.stdout + result.stderr
-
-
 def test_workflow_input_checks_match_the_script() -> None:
 	text = WORKFLOW.read_text(encoding="utf-8")
 	script = DRIVER.read_text(encoding="utf-8")
@@ -917,6 +814,8 @@ def test_support_verify_step_names_the_failed_check(tmp_path: Path, case: str, e
 		assert result.returncode == 0, result.stdout + result.stderr
 		assert "TG_GROUP_POOL_SUPPORT_VERIFY outcome=fail" not in result.stdout
 		assert "::error::" not in result.stdout
+		# Issue #11776: the pass path logs exactly one outcome=ok line.
+		assert reason_lines == ["TG_GROUP_POOL_SUPPORT_VERIFY outcome=ok"]
 		return
 	assert result.returncode == 1, result.stdout + result.stderr
 	assert reason_lines == [f"TG_GROUP_POOL_SUPPORT_VERIFY outcome=fail reason={expected}"]
