@@ -857,6 +857,8 @@ def test_issueless_retry_project_branch_note_tracks_project_state() -> None:
 		({"status": "in_progress"}, '[{"name": "ai:orchestrator-tracking"}, {"name": "ai:needs-human"}]', False),
 		({"status": "complete"}, tracked, False),
 		({"status": "failed"}, tracked, False),
+		# The unblock judge abandons a project; a failed issue close keeps it polled.
+		({"status": "abandoned"}, tracked, False),
 		({"status": "in_progress", "integration_sync_status": "conflict"}, tracked, False),
 		({"status": "in_progress", "sync": {"last_conflict_fingerprint": "x"}}, tracked, False),
 		({"status": "in_progress"}, "not-json", False),

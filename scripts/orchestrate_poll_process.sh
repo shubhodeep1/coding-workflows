@@ -4437,8 +4437,8 @@ ISSUELESS_REVIEW_RETRY_REASONS_JSON='["reviewers_failed","provider_unavailable",
 ISSUELESS_REVIEW_RETRY_PIPELINE_LABELS_JSON='["ai:clarification","ai:planning","ai:awaiting-approval","ai:implementing","ai:done","ai:ready-to-merge","ai:review-blocked"]'
 ISSUELESS_REVIEW_RETRY_EXCLUDE_LABELS_JSON='["ai:review-blocked","ai:needs-human","ai:claude-capacity-wait","force-review","e2e-smoke-test","ai:destructive-blocked","ai:scope-blocked","ai:workflow-heal-escalated"]'
 # Issue #11774: integration branches of the projects this tick found active
-# (status not complete / failed / merge_conflict, tracking issue not
-# ai:blocked / ai:needs-human, integration sync clean). The project_branch
+# (status not complete / failed / merge_conflict / abandoned, tracking issue
+# not ai:blocked / ai:needs-human, integration sync clean). The project_branch
 # scope of run_issueless_review_retry_pass dispatches only into these, so a
 # paused, closed or conflicted project gets no review re-dispatch (fail
 # closed: a project this tick did not reach is not listed). No API call: it
@@ -4456,6 +4456,7 @@ _issueless_retry_project_branch_note() {
   irpbn_status="$(jq -r '.status // ""' "${STATE_FILE}" 2>/dev/null || echo unreadable)"
   if [ -n "${irpbn_status}" ] && [ "${irpbn_status}" != "unreadable" ] \
     && [ "${irpbn_status}" != "complete" ] && [ "${irpbn_status}" != "failed" ] && [ "${irpbn_status}" != "merge_conflict" ] \
+    && [ "${irpbn_status}" != "abandoned" ] \
     && printf '%s' "${TRACKING_LABELS:-[]}" | jq -e 'type == "array" and ([.[] | if type == "object" then (.name // "") else . end] as $ls | ($ls | index("ai:orchestrator-tracking")) != null and ($ls | index("ai:blocked")) == null and ($ls | index("ai:needs-human")) == null)' >/dev/null 2>&1 \
     && jq -e '(.integration_sync_status // "clean") == "clean" and ((.sync.last_conflict_fingerprint // "") == "")' "${STATE_FILE}" >/dev/null 2>&1; then
     _ISSUELESS_RETRY_PROJECT_BRANCH_ACTIVE["${irpbn_branch}"]=1
