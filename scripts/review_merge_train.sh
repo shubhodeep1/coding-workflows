@@ -1971,7 +1971,7 @@ _mt_merge_lease_not_ready_handback()
 	# hand-back's end state, as scripts/label_helpers.sh treats it.
 	local nrh_del_err=""
 	if ! nrh_del_err="$(gh_retry _safe_gh_jq -X DELETE "repos/${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}/issues/${nrh_pr}/labels/$(printf '%s' "${MERGE_LEASE_WAIT_LABEL:-ai:merge-lease-wait}" | jq -sRr @uri)" 2>&1 >/dev/null)" \
-		&& ! printf '%s' "${nrh_del_err}" | grep -qiE 'HTTP 404|Not Found'; then
+		&& ! grep -qiE 'HTTP 404|Not Found' <<<"${nrh_del_err}"; then
 		_mt_log "MERGE_LEASE pr=${nrh_pr} base=${nrh_base} mode=tick outcome=handback_failed reason=${nrh_class} route=${nrh_route}"
 		return 1
 	fi
@@ -4526,7 +4526,7 @@ _mt_final_ci_merge_resume()
 			return 0
 		fi
 		if [ "${resume_head_repo}" != "${MT_REPO}" ] || [ "${resume_draft}" = "true" ] || ! [[ "${resume_sha}" =~ ^[0-9a-f]{40}$ ]] \
-			|| printf '%s\n' "${resume_head_ref}" | grep -Eq -- "${ORCH_INTEGRATION_BRANCH_PATTERN:-^orchestrator/project-}"; then
+			|| grep -Eq -- "${ORCH_INTEGRATION_BRANCH_PATTERN:-^orchestrator/project-}" <<<"${resume_head_ref}"; then
 			_mt_final_ci_pending_unlabel "${resume_num}" "${resume_label}"
 			_mt_log "FINAL_CI_MERGE_RESUME pr=${resume_num} head=${resume_sha:-?} outcome=dropped reason=not_eligible"
 			continue
@@ -4806,7 +4806,7 @@ _mt_merge_lease_block_label()
 	for mlb_candidate in ai:needs-human ai:review-blocked ai:merge-queued ai:security-pass-failed e2e-smoke-test "${MT_LABEL}"; do
 		# GitHub label names are case-insensitive; the stall arm and
 		# _merge_lease_has_hold_label match the same way.
-		if printf '%s\n' "${mlb_labels}" | grep -Fxiq -- "${mlb_candidate}"; then
+		if grep -Fxiq -- "${mlb_candidate}" <<<"${mlb_labels}"; then
 			printf '%s' "${mlb_candidate}"
 			return 0
 		fi
@@ -4853,7 +4853,7 @@ _mt_merge_on_grant()
 	# loop and its integration gates) never merges here. grep exit 0 is a
 	# match; exit >1 (an invalid pattern) also refuses (fail closed).
 	mog_integ_rc=0
-	printf '%s\n%s\n' "${mog_head_ref}" "${mog_base}" | grep -Eq -- "${ORCH_INTEGRATION_BRANCH_PATTERN:-^orchestrator/project-}" || mog_integ_rc=$?
+	grep -Eq -- "${ORCH_INTEGRATION_BRANCH_PATTERN:-^orchestrator/project-}" <<<"${mog_head_ref}"$'\n'"${mog_base}" || mog_integ_rc=$?
 	if ! [[ "${mog_pr}" =~ ^[1-9][0-9]*$ ]] || [ "${mog_head_repo}" != "${MT_REPO}" ] || [ "${mog_draft}" != "false" ] \
 		|| ! [[ "${mog_head}" =~ ^[0-9a-f]{40}$ ]] \
 		|| [ "${mog_integ_rc}" -ne 1 ]; then
@@ -5096,7 +5096,7 @@ _mt_release() {
 		fi
 		# An empty head is never a pattern: grep -Fx with "" matches a blank
 		# line, and a run whose head_branch is "" prints one.
-		if [ -n "${inflight_review_branches}" ] && printf '%s\n' "${inflight_review_branches}" | grep -Fxq -e "pr:${num}" ${head:+-e "${head}"}; then
+		if [ -n "${inflight_review_branches}" ] && grep -Fxq -e "pr:${num}" ${head:+-e "${head}"} <<<"${inflight_review_branches}"; then
 			_mt_log "MERGE_TRAIN_RELEASE_ACTIVE pr=${num} head=${head} action=leave_queued"
 			release_count_active_review=$((release_count_active_review + 1))
 			continue
