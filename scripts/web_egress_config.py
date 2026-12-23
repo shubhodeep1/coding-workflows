@@ -109,6 +109,14 @@ def web_egress_host_denied(host: str, denylist: dict) -> bool:
 	return any(host == suffix or host.endswith("." + suffix) for suffix in denylist.get("suffixes", ()))
 
 
+def web_egress_host_is_denylist_parent(host: str, denylist: dict) -> bool:
+	"""True when `host` is a parent of a denylist hosts or suffixes entry
+	(afraid.org for freedns.afraid.org). Dot-anchored: notafraid.org is not.
+	Used for probation only (Refs #11279); build_web_egress_config and the
+	curated allowlist keep web_egress_host_denied alone."""
+	return any(entry.endswith("." + host) for entry in (*denylist.get("hosts", ()), *denylist.get("suffixes", ())))
+
+
 def _read_bounded(path: str, name: str) -> bytes:
 	try:
 		# O_NONBLOCK: a FIFO fails the regular-file check instead of blocking.
@@ -335,7 +343,9 @@ def validate_web_egress_lists(root: str) -> None:
 		if web_egress_host_denied(host, deny):
 			raise WebEgressConfigError("denylisted_host", os.path.basename(WEB_EGRESS_ALLOWLIST_PATH))
 	for host in probation["hosts"]:
-		if web_egress_host_denied(host, deny):
+		# A parent of a denylist entry (afraid.org for freedns.afraid.org) is
+		# refused with the same denylisted_host token (Refs #11279).
+		if web_egress_host_denied(host, deny) or web_egress_host_is_denylist_parent(host, deny):
 			raise WebEgressConfigError("denylisted_host", os.path.basename(WEB_EGRESS_PROBATION_PATH))
 
 

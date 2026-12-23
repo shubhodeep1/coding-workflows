@@ -59,10 +59,19 @@
 # FINAL_CI_SWEEP_BASE_SYNC_ENABLED on and FINAL_CI_SWEEP_BASE_SYNC_MAX not 0.
 # Any doubt (unreadable run, job or log; a cancelled job; a failing test the
 # base run does not name; a classifier timeout of 100 s) keeps the hand-back.
+# Issue #11340: the classifier compares up to 10 failed jobs within 20 log
+# reads (INHERITED_MAX_FAILED_JOBS, INHERITED_MAX_LOG_READS in
+# ci_cancelled_rerun.py). The 100 s limit is kept so classify-run (120 s) plus
+# classify-inherited leave room in the job's 5-minute limit for the marker
+# POST and the review dispatch; a slow read times out into the hand-back. When
+# it answers `own reason=<token> inherited=<k>`,
+# the hand-back comment carries one extra line before the unchanged marker,
+#   Tests in this run that are also failing on `<base ref>`: inherited=<k>.
+# and when the count is unknown no line is added (fail open).
 # Switch: FINAL_CI_INHERITED_FAILURE_ENABLED (unset, empty or `true` = on;
 # `false` = off; anything else = off with a warning). Extra API budget, only
 # on a run that reached the hand-back: one base runs listing, two jobs GETs
-# and one log GET per failed job on each side (at most 8).
+# and one log GET per failed job and per matching base job (at most 20).
 
 # Infra failures (docs/plans/final-ci-failure-ci-fix-plan.md Phase 1): before
 # the marker POST, attempt 1 of the run (FINAL_CI_FAILED_RUN_ID,
@@ -363,7 +372,9 @@ review_final_ci_failed_inherited_enabled()
 
 # `review_final_ci_failed_inherited_verdict <base ref> <head repo>`: prints
 # `base_run=<id> tests=<n>` when the run failed only on tests the base's own
-# red CI run fails too (see the header), and nothing otherwise. Never fails.
+# red CI run fails too (see the header), `own inherited=<k>` when it did not
+# but the classifier counted the overlap (issue #11340), and nothing
+# otherwise. Never fails.
 review_final_ci_failed_inherited_verdict()
 {
 	local final_ci_inherited_base="$1" final_ci_inherited_head_repo="$2"
@@ -390,6 +401,8 @@ review_final_ci_failed_inherited_verdict()
 		--base "${final_ci_inherited_base}" --workflow "${final_ci_inherited_wf}" 2>/dev/null | tail -n 1)"
 	if [[ "${final_ci_inherited_out}" =~ ^inherited\ (base_run=[1-9][0-9]*\ tests=[1-9][0-9]*)$ ]]; then
 		printf '%s' "${BASH_REMATCH[1]}"
+	elif [[ "${final_ci_inherited_out}" =~ ^own\ reason=[a-z_]+\ inherited=([0-9]{1,4})$ ]]; then
+		printf 'own inherited=%s' "$((10#${BASH_REMATCH[1]}))"
 	fi
 	return 0
 }
@@ -712,11 +725,21 @@ review_final_ci_failed_main()
 	fi
 
 	# Failure inherited from a red base (see the header): no review round.
-	local final_ci_inherited_verdict="" final_ci_inherited_base_run final_ci_inherited_seen
+	local final_ci_inherited_verdict="" final_ci_inherited_base_run final_ci_inherited_seen final_ci_inherited_overlap=""
 	# Issue #10916 (D4): skipped on a delta-own hand-back (job time budget).
 	if [ "${final_ci_delta_own_handback}" != "true" ]; then
 		final_ci_inherited_verdict="$(review_final_ci_failed_inherited_verdict "${final_ci_failed_base_ref}" "${final_ci_failed_head_repo}")"
 	fi
+	# Issue #11340: a hand-back the classifier counted carries the overlap.
+	case "${final_ci_inherited_verdict}" in
+		"own inherited="*)
+			final_ci_inherited_overlap="${final_ci_inherited_verdict#own inherited=}"
+			[[ "${final_ci_inherited_overlap}" =~ ^[0-9]{1,4}$ ]] || final_ci_inherited_overlap=""
+			final_ci_inherited_verdict=""
+			;;
+		base_run=*) ;;
+		*) final_ci_inherited_verdict="" ;;
+	esac
 	if [ -n "${final_ci_inherited_verdict}" ]; then
 		final_ci_inherited_base_run="${final_ci_inherited_verdict#base_run=}"
 		final_ci_inherited_base_run="${final_ci_inherited_base_run%% *}"
@@ -747,6 +770,17 @@ review_final_ci_failed_main()
 		# shellcheck disable=SC2016
 		body="$(printf '**The delta final CI run failed on head `%s`, only on tests this PR adds or changes.** No full run is started, because it would fail the same way. The PR goes back to review and autofix, which see the failing checks; the next head gets its own final run.\n\n%s pr=%s head=%s -->' \
 			"${PR_HEAD_SHA:0:12}" "${REVIEW_FINAL_CI_FAILED_MARKER_PREFIX}" "${PR_NUMBER}" "${PR_HEAD_SHA}")"
+	fi
+	if [ -n "${final_ci_inherited_overlap}" ]; then
+		# Issue #11340: one visible line before the marker; the marker stays the
+		# last line, byte for byte, for its exact-match readers.
+		local final_ci_inherited_line final_ci_failed_marker_line
+		# shellcheck disable=SC2016
+		final_ci_inherited_line="$(printf 'Tests in this run that are also failing on `%s`: inherited=%s.' "${final_ci_failed_base_ref}" "${final_ci_inherited_overlap}")"
+		final_ci_failed_marker_line="${REVIEW_FINAL_CI_FAILED_MARKER_PREFIX} pr=${PR_NUMBER} head=${PR_HEAD_SHA} -->"
+		body="${body%"${final_ci_failed_marker_line}"}${final_ci_inherited_line}
+
+${final_ci_failed_marker_line}"
 	fi
 	local marker_attempt=1 marker_posted=false
 	local retry_sleep="${FINAL_CI_FAILED_RETRY_SLEEP_SECS:-5}"

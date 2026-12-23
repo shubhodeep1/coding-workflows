@@ -64,14 +64,21 @@ from codex_isolation_fakes import enable_fake_isolation  # noqa: E402
 # That pin was PRE_EXTRACTION_PROMPT_SHA256
 # "cbd4decb7d8d9b71c20b5893b14624b8ae99d14b19e90dde4b646aae34718ace" with
 # PRE_EXTRACTION_PROMPT_BYTES = 19_726.
+# Issue #10696 (Phase 5b) added the one-line "Run-time credentials" rule
+# after the "Missing scope" rule, matching prompts/mode-plan.txt (272 -> 273
+# lines, 19_726 -> 20_465 bytes).
 # Issue #11134 added the 9-line "Answered no-work decision" `PLAN_OUTCOME:`
 # rule after the implement-only rule, matching prompts/mode-plan.txt
 # (272 -> 281 lines, 19_726 -> 20_358 bytes).
+# That pin was PRE_EXTRACTION_PROMPT_SHA256
+# "42c05f8726f992b6e12d494921a127d2f0cbeddbbad92176eadc1c995b670d23" with
+# PRE_EXTRACTION_PROMPT_BYTES = 20_465.
+# Merging #10696 and #11134 keeps both rules (282 lines, 21_097 bytes).
 PRE_EXTRACTION_PROMPT_SHA256 = (
-	"1990c3410445dfbc19c382cf000da2c97809db510e8e541f6c76abd4a1617885"
+	"bc3872e590d98e11b1d80cca4f9079f3f6f963b82f1fe22ff88d3faa7fbe480f"
 )
-PRE_EXTRACTION_PROMPT_BYTES = 20_358
-PRE_EXTRACTION_PROMPT_LINES = 281
+PRE_EXTRACTION_PROMPT_BYTES = 21_097
+PRE_EXTRACTION_PROMPT_LINES = 282
 
 
 # Issue #9266: the step runs the runner through a wrapper that prints one

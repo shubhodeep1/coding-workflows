@@ -1,5 +1,28 @@
 # Orchestrator Prerequisite-Gate Automation
 
+> **Refresh (plan audit, 2026-12-23).** Goals, scope and phases are
+> unchanged. Current locations of what the plan cites:
+> - The opencode cutover plan is archived:
+>   `docs/completed/opencode-review-autofix-cutover-plan.md`.
+> - The orchestrator auto-answer is posted by the "Orchestrator-managed fast
+>   path" step of `.github/workflows/clarify.yml` (about line 1404; the
+>   `/answer [auto-answered-by-orchestrator]` body is about line 1419).
+> - `.github/workflows/plan.yml` parses `BLOCKED:` in "Parse planning output"
+>   (about line 2548) and applies `ai:blocked` in "Handle blocked planning
+>   output" (about line 3057). Since the plan was written, a sequencing wait
+>   parks as `ai:waiting-on-dependency` (`scripts/dependency_wait_resume.py`)
+>   instead of `ai:blocked`; a smoke prerequisite is not a sequencing wait, so
+>   the satisfier is still needed.
+> - `scripts/dispatch_and_watch_workflow_run.sh` is no longer used only by
+>   `test-and-mark-stable.yml`: release-gate helpers
+>   (`scripts/stable_e2e_step_wait_review.sh`,
+>   `scripts/test_and_mark_stable_alt_model_runs.sh`,
+>   `scripts/comprehensive_test_and_release_gh_api.sh`) also call its
+>   `--stop-release-gate` mode. Reuse it without changing those modes.
+> - `.github/workflows/opencode-live-smoke.yml` already writes per-slug rows to
+>   `${runtime_dir}/results.tsv`; Phase A turns those rows into the results JSON
+>   and artifact instead of adding a second result format.
+
 ## Summary
 
 Let the orchestrator satisfy the machine-checkable prerequisites its own wave
@@ -19,13 +42,13 @@ Project #3845 (opencode cutover for `review_autofix`) encodes a human gate in
 each wave issue body: *"Re-dispatch `opencode-live-smoke.yml` … and record a
 successful run URL before starting this issue. If either editor slug fails or
 evidence is absent, emit `BLOCKED: …` rather than editing."*
-(`docs/plans/opencode-review-autofix-cutover-plan.md:381-384`, restated in the
+(`docs/completed/opencode-review-autofix-cutover-plan.md`, the opencode-live-smoke rollout steps, restated in the
 body of issues #3849 and #3865.)
 
 That instruction is correct and the planner honours it correctly. The problem
 is that nothing in the unattended pipeline can *satisfy* it. The orchestrator's
 auto-answer is a fixed string with no evidence slot
-(`.github/workflows/clarify.yml:520-521`):
+(`.github/workflows/clarify.yml` step "Orchestrator-managed fast path", around `:1404-1419` on 2026-12-23):
 
 ```
 /answer [auto-answered-by-orchestrator]
@@ -35,8 +58,8 @@ and this run was not a forced human /reclarify.
 ```
 
 So every wave issue carrying a live-smoke prerequisite takes the same path: a
-full planning run burns ~5 minutes and an LLM call, `plan.yml:1117-1144` parses
-the `BLOCKED:` line, `plan.yml:1245-1270` applies `ai:blocked` and fires a
+full planning run burns ~5 minutes and an LLM call, the `plan.yml` step "Parse planning output" (around `:2548` on 2026-12-23) parses
+the `BLOCKED:` line, the step "Handle blocked planning output" (around `:3057`) applies `ai:blocked` and fires a
 CRITICAL Telegram alert, and the project stalls until a human dispatches a
 workflow and pastes a URL.
 
@@ -59,12 +82,12 @@ Two secondary defects make the gate harder to automate than it should be:
 
 1. **The smoke's results are not machine-readable.** The per-slug pass/fail
    table is written only to `$GITHUB_STEP_SUMMARY`
-   (`.github/workflows/opencode-live-smoke.yml:300-313`). Nothing per-slug
+   (`.github/workflows/opencode-live-smoke.yml`, around `:280-292` on 2026-12-23). Nothing per-slug
    reaches stdout, so `gh run view --log` on a smoke run shows no slug results
    at all. A checker can read the job conclusion but cannot assert *"both
    editor slugs passed"* without scraping HTML.
 2. **The job conclusion is the wrong gate signal.** The smoke fails the whole
-   job if *any* configured slot fails (`:315-318`), but a wave's prerequisite
+   job if *any* configured slot fails (around `:294-297`), but a wave's prerequisite
    names specific slots. Re-dispatching this project's smoke at the post-P2
    head (run `33150962476`) returned `conclusion: failure` on a single
    reviewer slot — `opencode_agent_failure phase=live_smoke role=reviewer
@@ -84,12 +107,12 @@ Two secondary defects make the gate harder to automate than it should be:
 - **New script:** one — `scripts/satisfy_issue_prerequisites.sh`. It is never
   invoked by hand; its only caller is an existing workflow step (§18.A).
 - **Extends, does not add, a workflow entry point:** the `Orchestrator-managed
-  fast path` step in `.github/workflows/clarify.yml:508-521`, which already
+  fast path` step in `.github/workflows/clarify.yml` (around `:1404-1419` on 2026-12-23), which already
   runs on every `ai:orchestrator-managed` issue and already posts the
   `/answer`. No new trigger, no new schedule.
 - **Reuses the existing dispatcher:** `scripts/dispatch_and_watch_workflow_run.sh`
   already does dispatch-with-retry, registration polling, completion polling,
-  allowed-conclusion checking, and fail-open flags. It is used today only by
+  allowed-conclusion checking, and fail-open flags. When the plan was written it was used only by
   `.github/workflows/test-and-mark-stable.yml`. No second dispatcher is
   written (§15 reuse, §5 minimal change).
 - **No new supervisor** (§18.C): the work is bounded (one dispatch, one watch,
@@ -132,13 +155,13 @@ Three phases, each independently revertible.
 `.github/workflows/opencode-live-smoke.yml`:
 
 1. Echo the same per-slug table to stdout in addition to `$GITHUB_STEP_SUMMARY`
-   (the loop at `:300-313` gains a second sink). Log-based verification then
+   (the summary loop, around `:286-291`, gains a second sink). Log-based verification then
    works with `gh run view --log`.
 2. Write `${runtime_dir}/smoke-results.json` — one object per slot with
    `source_slot`, `role`, `model_slug`, `first`, `second`, `model_evidence`,
    `reasoning_evidence`, `status` — and upload it as an artifact named
    `opencode-live-smoke-results`. The `results_file` TSV already carries every
-   field (`:284-287`); this is a serialisation, not new measurement.
+   field (written around `:277` on 2026-12-23); this is a serialisation, not new measurement.
 3. Prefix each row on stdout with a stable, greppable token
    (`OPENCODE_SMOKE_ROW_V1`), so a checker never has to parse a Markdown table.
 
@@ -207,13 +230,13 @@ of the block is the default and means "behave exactly as today".
 
 **Budget.** At most one dispatch per issue per orchestrator cycle, recorded via
 the existing `phase_cap_note_dispatch` mechanism
-(`scripts/orchestrate_poll_process.sh:9683`). A satisfying run found in step 3
+(`phase_cap_note_dispatch()`, around `scripts/orchestrate_poll_process.sh:24740` on 2026-12-23). A satisfying run found in step 3
 costs one API call and no model spend — so the second and later waves of a
 project reuse the first wave's run whenever freshness allows.
 
 ### Phase C — enrich the blocked path
 
-`.github/workflows/plan.yml:1245-1270` and the Telegram body gain the
+The `plan.yml` step "Handle blocked planning output" (around `:3057` on 2026-12-23) and the Telegram body gain the
 satisfier's reason string when one exists: which workflow ran, which run URL,
 which slots failed. A human who is paged still has to act, but arrives with the
 diagnosis instead of starting one. No control-flow change.

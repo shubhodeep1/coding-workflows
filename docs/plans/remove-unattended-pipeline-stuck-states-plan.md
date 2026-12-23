@@ -4,6 +4,21 @@
 
 Remove the stuck states found in the 2026-10-06 pipeline audit. When work stalls, the pipeline must retry with an LLM, change approach, and only then hand off to a person. A person is needed only after three distinct unblock-judge rounds fail. In that case the item stays open, gets one line in a single standing "needs human" issue, and makes at most one CRITICAL Telegram send attempt per parking; delivery is not guaranteed.
 
+> **Refresh (plan audit, 2026-12-23).** Goals, scope and phases are
+> unchanged. P1–P12 have shipped (Refs #8291), and the two plans P4 and P12
+> implement are archived as `docs/completed/release-blocker-heal-reports-plan.md`
+> and `docs/completed/orchestrator-sync-contract-list-union-plan.md`. P4's Phase
+> 4b timing landed in the release-gate step scripts (the "Stuck states P4"
+> comment in `.github/workflows/test-and-mark-stable.yml`), not in a new
+> `scripts/e2e_phase4b_retry.sh`. P13 shipped line ownership
+> (`SECURITY_AUDIT_LINE_OWNERSHIP`, default `project`; `off` is the rollback
+> instead of `SECURITY_PASS_LINE_OWNERSHIP=file`), advisory routing
+> (`security_pass_record_line_ownership_advisories`) and rebinding
+> (`SECURITY_PASS_REBIND_ENABLED`). The one open P13 piece is
+> `docs/plans/security-pass-convergence-plan.md`'s verified-fixed reporting
+> (`verified_fixed_finding_ids`, `SECURITY_PASS_VERIFIED_FIXED`), which that plan
+> owns.
+
 ## Automation wiring (§18.E)
 
 | Question | Answer |
@@ -34,7 +49,7 @@ On 2026-10-06 the audit covered 112 open items. 15 were stuck and needed a perso
 4. **`stable` froze for 3+ days, unnoticed.**
    - 8 of the last 15 `test-and-mark-stable` gates failed, almost all in `e2e-smoke-test`. Phase 4b (`test-and-mark-stable.yml:2273+`) is the most common failure: its 25-minute retry budget runs while the adopted review run is still `queued` (`:2788`, `:2904`).
    - `promote_main_cycle.sh:302-306` skips (`cycle_in_flight`) while any `ai:orchestrator-tracking` + `ai:comprehensive-test-pending` issue is open, even one parked on `ai:harness-broken`. #6031 held the cycle on 2026-10-04 and 2026-10-05.
-   - `docs/plans/release-blocker-heal-reports-plan.md` (staleness and skip reporters) is merged as a design but none of it is implemented.
+   - `docs/completed/release-blocker-heal-reports-plan.md` (staleness and skip reporters) is merged as a design but none of it is implemented.
 5. **The per-PR security pass does not converge.**
    - `scripts/review_single_issue_security_pass.sh` re-audits `merge-base..head` every cycle (`security-audit.yml:216-224` sets only `SECURITY_AUDIT_DIFF_BASE`/`HEAD`). It has no `SECURITY_AUDIT_DIFF_SINCE` and no `SECURITY_AUDIT_PRIOR_FINDINGS`; the latter is only valid in `findings-json` mode (`security_audit.sh:362-365`).
    - It files one follow-up issue per finding. Each fix becomes new attack surface for the next audit.
@@ -55,7 +70,7 @@ On 2026-10-06 the audit covered 112 open items. 15 were stuck and needed a perso
    - Retiring a subsystem deletes its labels (`scripts/ai_labels.py`, `retired_labels` at `label_contract.v1.json:267`) but never closes items that carry them. The label sync is never called in this repo, and 10 queue issues were orphaned.
    - 8 Actions runs have sat `queued` since August/September. A normal cancel returns 409, and nothing reaps them (`review_autofix_sweep.yml` only ignores them via `SWEEP_STALE_QUEUED_MINUTES`).
 10. **Abandoned projects.** #3965 (contract-list union) and #4139 (security-pass convergence) were closed on 2026-10-06 as not planned, with branches 44 and 39 conflicting files behind `main`. Their unshipped designs are re-planned here, fresh off `main`:
-    - `docs/plans/orchestrator-sync-contract-list-union-plan.md` Phase 1
+    - `docs/completed/orchestrator-sync-contract-list-union-plan.md` Phase 1
     - `docs/plans/security-pass-convergence-plan.md` Phases A and B (D1 line ownership, D4 rebinding)
 
 ## Goals
@@ -168,7 +183,7 @@ Every phase is one PR to `main` and is independently mergeable. No phase assumes
      - The switch off restores the current behaviour.
    - Rollback: `STALL_FINGERPRINT_BREAKER_ENABLED=false`.
 5. **P4 — Release health.**
-   - Files: `.github/workflows/test-and-mark-stable.yml` (Phase 4b timing, body moved into `scripts/e2e_phase4b_retry.sh` [new helper sourced by the step, §27]), `scripts/promote_main_cycle.sh`, `.github/workflows/promote-main-to-stable.yml` (env rows), the scope of `docs/plans/release-blocker-heal-reports-plan.md` Phases 1–3, tests, README, `agents.md`, `docs/scripts-pending-removal.md` (existing entries only), changelog.
+   - Files: `.github/workflows/test-and-mark-stable.yml` (Phase 4b timing, body moved into `scripts/e2e_phase4b_retry.sh` [new helper sourced by the step, §27]), `scripts/promote_main_cycle.sh`, `.github/workflows/promote-main-to-stable.yml` (env rows), the scope of `docs/completed/release-blocker-heal-reports-plan.md` Phases 1–3, tests, README, `agents.md`, `docs/scripts-pending-removal.md` (existing entries only), changelog.
    - Done when the tests show:
      - Phase 4b's budget starts at the adopted run's `run_started_at`.
      - A latched tracking issue older than the cap no longer holds the cycle and is reported.
@@ -222,8 +237,9 @@ Every phase is one PR to `main` and is independently mergeable. No phase assumes
     - Files: `.github/workflows/review_autofix_sweep.yml` (extend the existing stale-queued listing), `scripts/review_autofix_sweep_reaper.sh` [new helper sourced by the step], tests, changelog.
     - Done when runs queued longer than `ZOMBIE_RUN_MAX_QUEUED_HOURS` get `cancel`, then `force-cancel` on 409, with an audit line per run, and the run list is not fetched a second time.
     - Superseded by #9473: GitHub cannot clear a zero-job queued run (run `43095142301`: `cancel` 409, `force-cancel` 409, `DELETE` 403), so instead of reaping them every active-run guard now ignores a queued run older than `ZOMBIE_RUN_MAX_QUEUED_HOURS`.
-14. **P12 — Contract-list union pre-resolver.** Implements `docs/plans/orchestrator-sync-contract-list-union-plan.md` Phase 1 exactly as written, fresh off `main`. `scripts/sync_contract_list_union.py` may be ported from the closed branch `orchestrator/project-3965`. Done per that plan.
+14. **P12 — Contract-list union pre-resolver.** Implements `docs/completed/orchestrator-sync-contract-list-union-plan.md` Phase 1 exactly as written, fresh off `main`. `scripts/sync_contract_list_union.py` may be ported from the closed branch `orchestrator/project-3965`. Done per that plan.
 15. **P13 — Project security pass line ownership and rebinding.** Implements `docs/plans/security-pass-convergence-plan.md` Phase A and Phase B exactly as written (two PRs, any order), fresh off `main`. Project pass only (Q17: A). Done per that plan.
+    - **Status (plan autopilot audit, 2026-12-23):** P1 to P12 are on `main` (for example `MERGE_TRAIN_CONFLICT_CHECK_ENABLED`, `SUPPORT_SCRIPTS_UNIFIED_ENABLED`, `STALL_FINGERPRINT_BREAKER_ENABLED`, `E2E_PHASE4B_QUEUED_GRACE_ENABLED`, the `release_blocker` reporters, `NEEDS_HUMAN_DIGEST_ENABLED`, `DEPENDENCY_WAIT_RESUME_ENABLED`, `scripts/clarify_blocked_verify.sh`, `operator_step_issue.py resolve`, `internal-sync-ai-labels.yml`, `ZOMBIE_RUN_MAX_QUEUED_HOURS`, `scripts/sync_contract_list_union.py`). For P13, rebinding (`SECURITY_PASS_REBOUND`) and line ownership with advisory routing (`SECURITY_AUDIT_LINE_OWNERSHIP=project|off`) shipped. The only open piece is the verified-fixed reporting. `docs/plans/security-pass-convergence-plan.md` owns it (the older plan); this phase lists it as a declared prerequisite and adds no competing implementation.
 
 ## Implementation Steps
 
@@ -464,5 +480,5 @@ None (§10 N/A).
   - Filed #6508, the manifest untracking (PR #6515).
 - Prerequisite PRs: #6204 (unblock judge), #6433 (staging instance fix, phase-failure heal reports), #6464 (Phase 4 bait coverage).
 - Related merged work: #6377 (autofix cap, security exhaustion judge), #6201 (single-issue security pass), #6176 (session automation retired).
-- Plans: `docs/plans/replace-claude-sessions-with-cli-engine-plan.md`, `docs/plans/confine-human-steps-to-activation-plan.md`, `docs/plans/release-blocker-heal-reports-plan.md`, `docs/plans/security-pass-convergence-plan.md`, `docs/plans/orchestrator-sync-contract-list-union-plan.md`.
+- Plans: `docs/completed/replace-claude-sessions-with-cli-engine-plan.md`, `docs/plans/confine-human-steps-to-activation-plan.md`, `docs/completed/release-blocker-heal-reports-plan.md`, `docs/plans/security-pass-convergence-plan.md`, `docs/completed/orchestrator-sync-contract-list-union-plan.md`.
 - Evidence runs: 37406961564 (heal plan crash), 37395055737 / 37395952357 (failed promote cycle and gate), 37194789519 (clarify for #6194).

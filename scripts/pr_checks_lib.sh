@@ -5359,6 +5359,29 @@ _merge_lease_skips_normalize()
 # good on that head (_merge_lease_skip_release_token, _merge_lease_skip_block).
 # Switch: MERGE_LEASE_GREEN_UNPARK_ENABLED (default true; only `false` turns
 # it off, and with it the `parked_at=` lines).
+# Issue #11787: a hard `revoked_final_ci_failed` /
+# `revoked_final_ci_job_failed` entry (written when the holder's final CI
+# failed on its head) is reached as a candidate again at once
+# (_merge_lease_final_ci_green_due), with no age cap. It is granted only when
+# _merge_lease_green_unpark_confirmed <head> passes: a confirmed pipeline
+# head-gate success and a newest `ci/final` `success` in the same statuses
+# read. Statuses come newest first and the entry was written while the
+# newest `ci/final` was a failure, so a newest success shows the final CI
+# went green after the entry was written. The grant write then drops the
+# entry (_merge_lease_skip_block keeps neither token), and no
+# `unparked_green_spent` marker is written: a new failure writes a new hard
+# entry. The same switch turns it off. Both ticks also refuse the grant
+# while that eligibility call reports MERGE_LEASE_CI_ACTIVE=true:
+# `revoked_final_ci_job_failed` is written while the final-CI run is still
+# running, before any new `ci/final` is posted, so until the run concludes
+# the newest `ci/final` can still be an older success on the same head.
+# A required-checks read that did not end ok, allow_all or timeout
+# (query_failed, blocked), or an ok / timeout whose actions/runs listing
+# could not be read, leaves MERGE_LEASE_CI_ACTIVE=unknown, so it also keeps
+# the entry (_mt_merge_lease_fci_checks_read_ok). An `ok` read with the runs
+# listing turned off on purpose (AUTO_MERGE_WAIT_WORKFLOWS empty, none or
+# off: PR_CHECKS_RUNS_READ=disabled) is accepted, as is allow_all, which
+# reads no runs listing.
 # No API call in any of these.
 # _merge_lease_skip_reason_is_soft <reason>: 0 when <reason> (the third
 # field; empty for a two-field entry) is a soft reason.
@@ -5569,6 +5592,41 @@ _merge_lease_green_unpark_due()
 		[ "${gd_at}" -gt 0 ] && [ "${gd_at}" -le "${gd_now}" ] || continue
 		[ $((gd_now - gd_at)) -ge "${gd_cap}" ] || continue
 		printf '%s:%s\n' "${gd_pr}" "${gd_head}"
+	done <<< "$(_merge_lease_skips_normalize "${MERGE_LEASE_SKIPS:-}")"
+	return 0
+}
+
+# _merge_lease_final_ci_green_due <exclude PRs> (issue #11787): the `pr:head`
+# pairs (one per line) whose newest MERGE_LEASE_SKIPS entry is
+# `revoked_final_ci_failed` or `revoked_final_ci_job_failed`. <exclude PRs>
+# (whitespace- or comma-separated) are the PRs holding a row in the record as
+# read. No age cap: the caller grants such a head only on
+# _merge_lease_green_unpark_confirmed and while MERGE_LEASE_CI_ACTIVE is not
+# `true` (a running final CI has not posted its `ci/final` yet), and only
+# after a required-checks read that ended allow_all, or ok or timeout with
+# the runs listing read (MERGE_LEASE_CI_ACTIVE=false), or ok with the runs
+# listing turned off (PR_CHECKS_RUNS_READ=disabled). Nothing
+# with revocation or MERGE_LEASE_GREEN_UNPARK_ENABLED off. No API call.
+_merge_lease_final_ci_green_due()
+{
+	local fgd_exclude fgd_line fgd_pr fgd_head fgd_why
+	_merge_lease_revoke_enabled || return 0
+	_merge_lease_green_unpark_enabled || return 0
+	[ -n "${MERGE_LEASE_SKIPS:-}" ] || return 0
+	fgd_exclude=" $(printf '%s' "${1:-}" | tr ',\n\t' '   ') "
+	while IFS= read -r fgd_line; do
+		[[ "${fgd_line}" =~ ^([1-9][0-9]*):([0-9a-f]{40}):([a-z][a-z_]{0,39})$ ]] || continue
+		fgd_pr="${BASH_REMATCH[1]}"
+		fgd_head="${BASH_REMATCH[2]}"
+		fgd_why="${BASH_REMATCH[3]}"
+		case "${fgd_why}" in
+			revoked_final_ci_failed|revoked_final_ci_job_failed) ;;
+			*) continue ;;
+		esac
+		case "${fgd_exclude}" in
+			*" ${fgd_pr} "*) continue ;;
+		esac
+		printf '%s:%s\n' "${fgd_pr}" "${fgd_head}"
 	done <<< "$(_merge_lease_skips_normalize "${MERGE_LEASE_SKIPS:-}")"
 	return 0
 }
@@ -7308,8 +7366,16 @@ _pr_priority_lane_settings()
 #   gives true, false or null (unknown) by the rules of _mt_pr_is_priority in
 #   scripts/review_merge_train.sh: head `$prefix<M>`, GitHub's headRefName
 #   equal to it, not a cross-repository (fork) head, M among GitHub's
-#   closingIssuesReferences, and issue M carrying a label from $wanted. A PR
-#   title, body or branch name alone never gives priority.
+#   closingIssuesReferences, and issue M carrying a label from $wanted.
+#   Issue #11757: the optional field pr_labels ([name] or null; GitHub's
+#   labels on the PR itself, from the same GraphQL read) also gives true, for
+#   any listed head, when it holds a label from $wanted, the head is not a
+#   fork head (cross_repo false) and GitHub's headRefName equals the listed
+#   head; with such a label a fork head gives false and an unknown cross_repo
+#   or headRefName null, except that a `$prefix<M>` head then falls through
+#   to the linked-issue rules (its result as before). A missing, null or
+#   truncated pr_labels never removes priority: the rules above apply as
+#   before. A PR title, body or branch name alone never gives priority.
 #   pr_priority_lane_verified($prefix; $wanted; $head_prefixes) (issue
 #   #11108) also gives true, with no closing issue, for a head that starts
 #   with a non-empty string entry of $head_prefixes (literal startswith),
@@ -7329,7 +7395,17 @@ PR_PRIORITY_LANE_JQ_DEF='
 		if type != "object" then null
 		else ((.head_ref // "") | tostring) as $h
 			| (if $prefix != "" and ($h | startswith($prefix)) then ($h | ltrimstr($prefix)) else "" end) as $m
-			| if ($m | test("^[1-9][0-9]*$") | not) then false
+			# Issue #11757: a wanted label on the PR itself. `$pl_label`, not
+			# `$label`: jq 1.6 reads `label` as a keyword.
+			| (if $h != "" and (.pr_labels | type) == "array"
+					and any(.pr_labels[]; . as $pl_label | type == "string" and any($wanted[]; . == $pl_label)) then
+				(if .cross_repo == true then false
+				elif .cross_repo != false then null
+				elif ((.gh_head_ref // null) | type) != "string" or .gh_head_ref != $h then null
+				else true end)
+				else "none" end) as $own
+			| if $own == true then true
+			elif ($m | test("^[1-9][0-9]*$") | not) then (if $own == "none" then false else $own end)
 			elif .cross_repo == true then false
 			elif .cross_repo != false then null
 			elif ((.gh_head_ref // null) | type) != "string" or .gh_head_ref != $h then null

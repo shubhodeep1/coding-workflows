@@ -1,5 +1,41 @@
 # Workflow-failure heals reach dispatched child runs and the scripts the failing step runs
 
+> **Refresh (plan audit, 2026-12-23).** Goals, scope and phases are
+> unchanged. Two narrower versions of P1 and P2 shipped through other work
+> after this plan was written, so P1 and P2 now extend existing code instead of
+> adding it from scratch:
+> - **Linked-run scope, release and promotion reports only (#8360).**
+>   `heal_scope_linked_workflows_gate` and `heal_scope_linked_workflow_paths`
+>   in `scripts/workflow_failure_heal.py`, CLI `heal-scope linked-workflow-paths`,
+>   called from `scripts/workflow_failure_heal_intake.sh` behind
+>   `WORKFLOW_HEAL_SCOPE_LINKED_WORKFLOWS_ENABLED` (default `true`). For a
+>   `workflow_run` report of this repository whose verified run is one of
+>   `RELEASE_WORKFLOW_FILES` (`test-and-mark-stable.yml`, `mark-stable.yml`,
+>   `promote-main-to-stable.yml`, `auto-release-stable.yml`,
+>   `forward-merge-stable-to-main.yml`), each linked run adds its own workflow,
+>   its called workflows and the scripts its matched step names, capped by
+>   `HEAL_SCOPE_LINKED_PATHS_MAX`. #8287's shape (a release-gate run) is
+>   therefore covered at depth 1 today; G1 for every other self-repo heal is
+>   still missing.
+> - **One-hop failing-step scripts (AUD-003, #11209).**
+>   `heal_scope_source_step_scripts`, CLI `heal-scope step-scripts`, behind
+>   `HEAL_SCOPE_STEP_SCRIPTS_ENABLED` (default `true`): a report of this
+>   repository adds up to `HEAL_SCOPE_STEP_SCRIPTS_MAX` (4)
+>   `scripts/<name>.(sh|py)` and `prompts/<name>.txt` files that the verified
+>   run's failed (else longest) step names, through the keyword argument
+>   `step_scripts` of `render_heal_scope_marker`. The depth-3 closure, the
+>   `WORKFLOW_HEAL_SCRIPT_CLOSURE_RESERVE` budget and linked-run seeds for
+>   non-release workflows are still missing.
+> - The Context bullet "Linked runs are evidence only (#8248)" no longer holds
+>   for release and promotion reports (see above).
+> - `scripts/workflow_failure_heal_recovery_scan.sh`, which P3 extends, has a
+>   `single-use` entry in `docs/scripts-pending-removal.md` (removal trigger:
+>   no markerless heal issue for 30 days). P3 must update that entry in the
+>   same PR (CLAUDE.md §18.F "extended") so a later removal keeps the rescope
+>   mode.
+> - Line numbers below ("around line …") describe the code when the plan was
+>   written; locate code by the function names given with them.
+
 ## Summary
 
 Workflow-failure heals can currently edit only the failing workflow, so a root cause inside a run the failing step dispatched, or inside a script that step runs, leaves the heal stuck waiting for a person (#8287). This plan widens the frozen heal scope deterministically, from authenticated run metadata plus repository content at the scope commit:
@@ -25,7 +61,7 @@ It also adds a scheduled re-check that replaces a heal whose plan was held only 
 
 - **The freeze.** `scripts/workflow_failure_heal_intake.sh` freezes `SCOPE_INPUTS_FROZEN` (around lines 2492–2524) before any untrusted evidence reaches the diagnosis prompt (#6463). The inputs are the crash file, verified runs, `self_workflows` (from `verify_run`'s `referenced_paths`), `consumer_workflows`, `changed_files` and failing tests.
 - **The renderer.** `render_heal_scope_marker` (`scripts/workflow_failure_heal.py` around line 3575) orders the candidates as: crash file, workflow paths, up to 8 test subjects, changed files, then the remaining subjects. It caps the list at 20 explicit paths, then appends `tests/**` and `changelog.d/*.md`.
-- **Linked runs are evidence only (#8248).** `_heal_collect_linked_runs` (around lines 2528–2623) runs after the freeze. It follows same-repo `actions/runs/<id>` links found in the failed jobs' logs, reading each run, its jobs and one job log. By design, linked data never feeds the scope marker.
+- **Linked runs were evidence only (#8248); see the refresh note at the top for #8360.** `_heal_collect_linked_runs` (around lines 2528–2623) runs after the freeze. It follows same-repo `actions/runs/<id>` links found in the failed jobs' logs, reading each run, its jobs and one job log. By design, linked data never feeds the scope marker.
 - **The API record already names the child's workflows.** For run 40752760153, `GET /actions/runs/<id>` returns `path: .github/workflows/internal-memory-maintenance.yml` and `referenced_workflows: [shubhodeep1/coding-workflows/.github/workflows/memory_maintenance.yml@promote-candidate]`. `verify_run` (around line 7121) already turns exactly this shape into `referenced_paths`.
 - **The marker cannot change once filed.** `verify_heal_scope` and `verify_heal_scope_pipeline_edits` (around lines 3669–3740) accept a heal only when the marker is identical in every body revision. Widening a filed heal therefore needs a replacement issue.
   - Precedent: heal-scope recovery (#7191, #7333, `scripts/workflow_failure_heal_recovery_scan.sh`, hourly `recovery-scan` job in `.github/workflows/workflow-failure-heal-intake.yml`). It already replaces heal issues with a pipeline-authored issue whose scope is rendered from verified runs.
@@ -266,6 +302,20 @@ Four phases (Q7: A). Each is one PR, independently mergeable in any order, compl
 
 ### P1: Linked-run workflow scope
 
+> **Refresh:** start from the shipped #8360 path (`heal_scope_linked_workflows_gate`,
+> `heal_scope_linked_workflow_paths`, `heal-scope linked-workflow-paths`,
+> `WORKFLOW_HEAL_SCOPE_LINKED_WORKFLOWS_ENABLED`). Reuse its run reads,
+> step matching and provenance checks; this phase widens eligibility from
+> `RELEASE_WORKFLOW_FILES` reports to every self-repo heal under the
+> provenance rules in Constraints, and writes `linked_scope.json` for P2. Do not
+> add a second linked-run reader or a second switch for the same behaviour.
+
+> **Premise changed (plan autopilot audit, 2026-12-23).** Part of P1 shipped with #8360 and #8377 in a narrower form. Start P1 from that code instead of the line numbers below, which have moved:
+> - Step 1 is done. `_heal_fetch_linked_runs` (`scripts/workflow_failure_heal_intake.sh`, around line 4045) already reads the linked runs and their jobs before the scope freeze (`SCOPE_INPUTS_FROZEN`, around line 4010). It writes `${RUNTIME_DIR}/linked_runs/run-<id>.json`, `-jobs.json` and `fetched_ids.txt`, and `_heal_collect_linked_runs` (around line 4432) is already the post-freeze render half.
+> - `_heal_scope_linked_paths` (around line 4090) already adds each verified linked run's workflow file, the reusable workflows it calls (one hop) and the scripts its failed or longest step runs (`heal-scope linked-workflow-paths`, at most `HEAL_SCOPE_LINKED_PATHS_MAX` = 12). It does this only when the reported run is a release or promotion workflow (`RELEASE_WORKFLOW_FILES`), behind `WORKFLOW_HEAL_SCOPE_LINKED_WORKFLOWS_ENABLED` (default `true`).
+> - Still missing, and still this phase's goal: qualification by the provenance rules in Approach for every self-repo `workflow_run` heal (the #8287 memory-maintenance shape), `linked_scope.json` for P2, and the linked refs in `runs=`. Build them by widening `_heal_scope_linked_paths` and `heal-scope linked-workflow-paths` rather than by adding a parallel collector (§5). The widened path keeps its own switch, `WORKFLOW_HEAL_LINKED_RUN_SCOPE_ENABLED`. `WORKFLOW_HEAL_SCOPE_LINKED_WORKFLOWS_ENABLED` keeps gating the shipped release-workflow path unchanged (§6).
+> - P2 is partly shipped too. AUD-003 (Refs #11209) added `_heal_scope_source_step_scripts` (`scripts/workflow_failure_heal_intake.sh`, around line 4310) and the `step_scripts` parameter of `render_heal_scope_marker` (`scripts/workflow_failure_heal.py`, around line 5383). For a self-repo report they add the `scripts/` and `prompts/` files the failing source run's own step runs: one level, at most `HEAL_SCOPE_STEP_SCRIPTS_MAX` (4), behind `HEAL_SCOPE_STEP_SCRIPTS_ENABLED`. P2 still has to deliver its goal of following references up to three levels deep (`heal-scope closure`, `closure_paths`, the reserve and the PR and branch seed checks). Build it as the transitive extension of that step selection, reusing `heal-scope step-scripts` for level 1, rather than as a second step matcher. Dedupe against `STEP_SCRIPTS_SCOPE_JSON` and `LINKED_SCOPE_PATHS_JSON`. For linked runs of release or promotion workflows, the failing-step scripts are already in scope.
+
 1. **Split the linked-run collector** (`scripts/workflow_failure_heal_intake.sh`, `_heal_collect_linked_runs`, around lines 2528–2623).
    - Add `_heal_fetch_linked_runs`, called before the `SCOPE_INPUTS_FROZEN` `jq -n` (around line 2513). It does link discovery (`linked-runs`), the run read, the identity checks and the jobs read, writing `${RUNTIME_DIR}/linked_runs/run-<id>.json` and `-jobs.json`. Keep the existing `warn linked_run_skipped` reasons.
    - Reduce `_heal_collect_linked_runs` to the timeline and log stage, reading those files. Its API budget, log lines and output file are unchanged.
@@ -283,6 +333,14 @@ Four phases (Q7: A). Each is one PR, independently mergeable in any order, compl
 
 ### P2: Failing-step script closure
 
+> **Refresh:** start from the shipped one-hop step-script scope (AUD-003,
+> `heal_scope_source_step_scripts`, `_heal_source_step_candidates`,
+> `HEAL_SCOPE_STEP_SCRIPTS_MAX`, the `step_scripts` argument of
+> `render_heal_scope_marker`, `HEAL_SCOPE_STEP_SCRIPTS_ENABLED`). Its depth-1
+> result is the closure's first level; this phase adds depths 2 and 3, the
+> reserve, and the linked-run seeds, and replaces the 4-path cap with the
+> reserve when the new switch is on.
+
 1. **Add the helpers** in `scripts/workflow_failure_heal.py`: `heal_scope_select_failing_step(jobs_json)` (shared rule; P1 may already contain an equivalent, in which case reuse it), `heal_scope_match_step_run(checkout, ref, workflow_paths, job_name, step_name)`, `heal_scope_extract_script_refs(text, is_python)`, and `heal_scope_script_closure(seeds, checkout, ref, max_depth=3, max_reads=200)`. Each function name is grepped for uniqueness first. The module imports only the standard library, so import PyYAML inside a `try` with a `yaml = None` fallback (as `scripts/orchestrate_lib.py` does); when it is unavailable, every seed is skipped with `reason=yaml_error`. A test pins this under `python3 -I -B`.
 2. **Add `heal-scope closure`**: `--seeds-json`, `--checkout`, `--ref`. It prints `{"paths":[…],"seeds":n,"matched":n}` and always exits 0, printing an empty result on error.
 3. **Extend `render_heal_scope_marker`** with keyword-only `closure_paths: Iterable[str] = ()` and `closure_reserve: int = 0`, using the render order in Approach. The `heal-scope render` input JSON gains optional `closure_paths`.
@@ -298,6 +356,11 @@ Four phases (Q7: A). Each is one PR, independently mergeable in any order, compl
 6. **Fragments:** `changelog.d/<N>-heal-script-closure.md` and `agents.d/<N>-heal-script-closure.md` (`Workflow architecture`).
 
 ### P3: Plan-hold re-check
+
+> **Refresh:** this phase extends `scripts/workflow_failure_heal_recovery_scan.sh`,
+> which `docs/scripts-pending-removal.md` lists as `single-use`. Update that
+> entry in the same PR (removal trigger and preflight checks), so removing the
+> markerless-recovery part does not remove the rescope mode.
 
 1. **Candidates** (`scripts/workflow_failure_heal_recovery_scan.sh`). The existing jq filter (around line 187) drops every issue whose body contains `ai:workflow-heal-scope`, which is exactly what rescope candidates carry. When `HEAL_SCOPE_RESCOPE_ENABLED` is on, build a second candidate list from the same nodes file, and leave the recovery filter unchanged. jq cannot compute the `denied=` sha256 or the render version, so this list comes from a new `workflow_failure_heal.py heal-scope rescope-candidates --nodes <file> --login <login> --max-attempts <n>` operation run with `python3 -I -B "${HEAL_PY}"`, the same scheduled default-branch checkout copy the scan's other calls use (`scripts/workflow_failure_heal_recovery_scan.sh` around line 78); no extra staging step is added. It decodes the hold comment's paths, computes `denied=<sha256-12>` and `heal_scope_render_version()` in Python, applies the rules below, and prints one JSON object per candidate (`number`, `denied`, `render`, base64 denied paths). It makes no API call and prints nothing on any internal error, so the rescope list is empty and the recovery list is unaffected. Keep open heal issues that meet all of these:
    - authored by the token login, labelled `ai:workflow-heal`, carrying a scope marker;

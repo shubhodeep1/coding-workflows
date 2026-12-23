@@ -227,8 +227,10 @@ def test_combined_rb_judge_uses_verified_engine_and_its_worktree(
 	(engine_dir / "ai_engine.sh").write_text(FAKE_AI_ENGINE, encoding="utf-8")
 	text = POLLER.read_text(encoding="utf-8")
 	branch = text.split('        RB_JUDGE_ENGINE_LABELS_JSON=', 1)[1].split('          if [ "${RB_JUDGE_ENGINE_RC}" -eq 77 ]', 1)[0]
+	# The loop records the judge log offset before each call (issue #11775).
+	log_offset_helper = re.search(r"^_poller_judge_log_offset\(\) \{\n.*?^\}\n", text, re.MULTILINE | re.DOTALL).group(0)
 	script = (
-		'set -euo pipefail\n' + _helper_source() + '\n'
+		'set -euo pipefail\n' + _helper_source() + '\n' + log_offset_helper +
 		f'_POLLER_AI_ENGINE_SH="{engine_dir / "ai_engine.sh"}"\n'
 		f'RB_COMBINED_WORKDIR="{worktree}"\n'
 		f'export RUNTIME_DIR="{tmp_path}"\nGITHUB_WORKSPACE="{tmp_path}"\n'

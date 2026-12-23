@@ -114,26 +114,61 @@ jobs:
           # through a remote URL or a written git config (SEC-001).
           UPSTREAM_CRED_HELPER='!f() { test "$1" = get || exit 0; echo username=x-access-token; echo "password=${GH_TOKEN}"; }; f'
           upstream_git() { git -c credential.helper= -c "credential.helper=${UPSTREAM_CRED_HELPER}" -c core.hooksPath=/dev/null "$@"; }
-          upstream_git clone --depth 1 --no-checkout \
-            --filter=blob:none --sparse \
-            "https://github.com/${TEMPLATES_REPO}.git" \
-            "${TMPDIR}/upstream"
+          # Transient git-transport failures retry clone and fetch up to 4
+          # times (2/4/8 s backoff); checkout runs once (#11686). The failure
+          # line prints fixed tokens only, never git stderr, URLs or tokens.
+          upstream_fetch_fail() {
+            echo "failure_reason_code=fetch_$1" >> "$GITHUB_OUTPUT"
+            echo "::error::UPDATE_WORKFLOWS_FETCH outcome=failed stage=$1 attempts=$2"
+            exit 1
+          }
+          UPSTREAM_FETCH_MAX_ATTEMPTS=4
+          UPSTREAM_FETCH_BACKOFF=(2 4 8)
+          upstream_clone_attempts=0
+          while :; do
+            upstream_clone_attempts=$((upstream_clone_attempts + 1))
+            if upstream_git clone --depth 1 --no-checkout \
+              --filter=blob:none --sparse \
+              "https://github.com/${TEMPLATES_REPO}.git" \
+              "${TMPDIR}/upstream"; then break; fi
+            if [ "${upstream_clone_attempts}" -ge "${UPSTREAM_FETCH_MAX_ATTEMPTS}" ]; then
+              upstream_fetch_fail clone "${upstream_clone_attempts}"
+            fi
+            sleep "${UPSTREAM_FETCH_BACKOFF[$((upstream_clone_attempts - 1))]}"
+            # ${TMPDIR} is this step's own fresh mktemp -d and upstream holds
+            # only the partial clone; a leftover non-empty directory would
+            # make the next git clone fail.
+            rm -rf "${TMPDIR}/upstream"
+          done
           cd "${TMPDIR}/upstream"
           # Fetch the release tag explicitly. A long-lived branch also named
           # stable exists, so --branch stable would leave the authoritative
           # source ambiguous during release preparation.
-          upstream_git fetch --force --no-tags --depth 1 origin "${TEMPLATES_REF}"
+          upstream_fetch_attempts=0
+          while :; do
+            upstream_fetch_attempts=$((upstream_fetch_attempts + 1))
+            if upstream_git fetch --force --no-tags --depth 1 origin "${TEMPLATES_REF}"; then break; fi
+            if [ "${upstream_fetch_attempts}" -ge "${UPSTREAM_FETCH_MAX_ATTEMPTS}" ]; then
+              upstream_fetch_fail fetch "${upstream_fetch_attempts}"
+            fi
+            sleep "${UPSTREAM_FETCH_BACKOFF[$((upstream_fetch_attempts - 1))]}"
+          done
           UPSTREAM_SHA="$(git rev-parse 'FETCH_HEAD^{commit}')"
-          upstream_git checkout --detach "${UPSTREAM_SHA}"
+          if ! upstream_git checkout --detach "${UPSTREAM_SHA}"; then upstream_fetch_fail checkout 1; fi
           # In cone mode, repo-root files remain present alongside these
           # directory patterns, which keeps workflow-templates/CLAUDE.md
           # (a symlink to ../CLAUDE.md) readable without passing a bare
-          # root-file argument here; modern git rejects that form.
-          upstream_git sparse-checkout set "${TEMPLATES_DIR}" "${SCRIPTS_DIR}"
+          # root-file argument here; modern git rejects that form. It
+          # downloads blobs (--filter=blob:none), so a failure reports as
+          # the checkout stage; like checkout it runs once (#11686).
+          if ! upstream_git sparse-checkout set "${TEMPLATES_DIR}" "${SCRIPTS_DIR}"; then upstream_fetch_fail checkout 1; fi
           if [[ ! "${UPSTREAM_SHA}" =~ ^[0-9a-fA-F]{40}$ ]]; then
             echo "::error::Resolved upstream stable ref is not a 40-character commit SHA."
             exit 1
           fi
+          # Printed only after every fallible fetch-step operation (sparse-checkout
+          # downloads blobs from the remote), so a failed step never logs outcome=ok.
+          echo "UPDATE_WORKFLOWS_FETCH outcome=ok clone_attempts=${upstream_clone_attempts} fetch_attempts=${upstream_fetch_attempts}"
           UPSTREAM_SHA="${UPSTREAM_SHA,,}"
 
           # repository_dispatch payloads are untrusted hints only. Validate
@@ -1842,7 +1877,10 @@ jobs:
               # GH013 is not matched: GitHub prints it for every ruleset
               # violation (signatures, status checks, paths); the
               # non_fast_forward rule adds "Cannot force-push to this branch".
-              if ! printf '%s\n' "${UPDATER_REFRESH_PUSH_ERR}" | grep -Eqi 'cannot force-push|protected branch hook declined|denying non-fast-forward|\[remote rejected\].*non-fast-forward'; then
+              # A here-string, not printf | grep -q: under pipefail grep -q exits
+              # at its first match while printf may still be writing, and the
+              # SIGPIPE turned a match into a miss (Refs #11834).
+              if ! grep -Eqi 'cannot force-push|protected branch hook declined|denying non-fast-forward|\[remote rejected\].*non-fast-forward' <<<"${UPDATER_REFRESH_PUSH_ERR}"; then
                 pr_fail lease_mismatch_or_push_rejected
               fi
               # Under such a rule every refresh is refused, because the commit
@@ -2325,6 +2363,7 @@ jobs:
           FETCH_OUTCOME="${{ steps.fetch.outcome }}"
           # VERIFY_OUTCOME (env) stays the flag-gated release-manifest step;
           # the signed sync manifest step (#7128) has its own names.
+          FETCH_STAGE_REASON_CODE="${{ steps.fetch.outputs.failure_reason_code }}"
           SYNC_VERIFY_OUTCOME="${{ steps.verify_manifest.outcome }}"
           SYNC_VERIFY_REASON_CODE="${{ steps.verify_manifest.outputs.failure_reason_code }}"
           SYNC_PR_STATE="${{ steps.commit_push.outputs.sync_pr_state }}"
@@ -2367,6 +2406,9 @@ jobs:
           if [ "${FETCH_OUTCOME}" = "failure" ]; then
             echo "- **Status:** failed" >> "$GITHUB_STEP_SUMMARY"
             echo "- **Failure reason code:** \\`ERR_TEMPLATE_FETCH_FAILED\\`" >> "$GITHUB_STEP_SUMMARY"
+            if [ -n "${FETCH_STAGE_REASON_CODE}" ]; then
+              echo "- **Failure stage:** \`${FETCH_STAGE_REASON_CODE}\`" >> "$GITHUB_STEP_SUMMARY"
+            fi
             echo "- **Failure reason detail:** Fetch step failed before pre-mutation validation could run." >> "$GITHUB_STEP_SUMMARY"
             if [ -f "${FAILURE_REASON_FILE}" ]; then
               echo "- **Failure reason artifact:** \\`${FAILURE_REASON_FILE}\\`" >> "$GITHUB_STEP_SUMMARY"
@@ -2812,7 +2854,7 @@ jobs:
           [[ "${PARENT}" =~ ^[0-9a-f]{40}$ ]] || reject topology not_single_parent
 
           head_message="$(pgit log -1 --format=%B "${PUSHED_SHA}")" || reject topology release_trailer_missing
-          printf '%s\n' "${head_message}" | grep -Fxq "Updater-Release-SHA: ${UPSTREAM_SHA}" || reject topology release_trailer_missing
+          grep -Fxq "Updater-Release-SHA: ${UPSTREAM_SHA}" <<<"${head_message}" || reject topology release_trailer_missing
 
           # One compare call proves the PR adds exactly one commit on top of
           # the default branch (§14: no earlier call in this job has it).

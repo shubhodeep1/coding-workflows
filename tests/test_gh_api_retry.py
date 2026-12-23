@@ -154,6 +154,29 @@ def test_retry_to_file_keeps_only_successful_body_and_truncates_on_failure(tmp_p
 	assert (tmp_path / "out.json").read_text() == ""
 
 
+def test_paginate_limit_with_calls_left_waits_a_minute_not_for_the_reset(tmp_path: Path) -> None:
+	# Runs 51346213521 and 51370685825: a --paginate read got a "rate limit" 403 with about 3,600 of 5,000 calls left,
+	# planned a 1,400-1,500 s wait for the hourly reset and gave up on the first attempt.
+	limited = ("", "gh: API rate limit exceeded for user ID 1. (HTTP 403)\n", 1)
+	command = "gh_api_retry --paginate 'repos/o/r/issues/1/comments?per_page=100'; echo rc=$?"
+	reset = _now() + 1408
+	result, _ = _run(tmp_path, [limited, ("[]", "", 0)], command, {"FAKE_RL_RESET": f"{reset} 3642"})
+	assert "rc=0" in result.stdout, result.stderr
+	assert _sleeps(tmp_path) == [60]
+	assert "outcome=retry kind=secondary bucket=core status=403" in result.stderr
+	assert len((tmp_path / "plan" / "probes.log").read_text().splitlines()) == 1
+
+
+@pytest.mark.parametrize("probe", ["{reset} 0", "{reset}"])
+def test_paginate_limit_without_calls_left_still_waits_for_the_reset(tmp_path: Path, probe: str) -> None:
+	limited = ("", "gh: API rate limit exceeded for user ID 1. (HTTP 403)\n", 1)
+	reset = _now() + 1408
+	result, _ = _run(tmp_path, [limited], "gh_api_retry --paginate repos/o/r/issues; echo rc=$?", {"FAKE_RL_RESET": probe.format(reset=reset)})
+	assert "rc=75" in result.stdout, result.stderr
+	assert _sleeps(tmp_path) == []
+	assert "outcome=gave_up kind=primary" in result.stderr
+
+
 def test_primary_limit_waits_for_matching_bucket(tmp_path: Path) -> None:
 	reset = _now() + 30
 	result, _ = _run(tmp_path, [_primary(reset, "graphql"), _ok()], "gh_api_retry graphql -f query='{ viewer { login } }' >/dev/null; echo rc=$?")

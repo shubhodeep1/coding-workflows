@@ -101,6 +101,24 @@
 # Log keys: UNBLOCK_JUDGE item=<n> op=own_prs outcome=ok|unknown count=<k> reason=<token>,
 # UNBLOCK_JUDGE item=<n> op=reissue outcome=refused reason=own_pr_green|own_pr_lease_wait|own_pr_unknown pr=<m|unknown>,
 # UNBLOCK_JUDGE item=<n> op=reissue outcome=own_pr_closed pr=<m> new=<k>,
+# UNBLOCK_OWN_PR_HOLD_HANDBACK_ENABLED (default true; #11787; only `false`, any
+# case, turns it off; read from the script environment only): an unmet
+# `pr_on_branch` hold of an issue at `needs-human` (with `ai:done`) that waits
+# on the issue's own approved, green implementation PR (context.json
+# `own_prs`, the hold check's PR read) removes `ai:needs-human` and closes the
+# hold as `expired`, so the normal merge path owns the PR; it never merges
+# the PR itself (unblock_actions.py own-pr-hold-handback; no extra API call).
+# The PR read must show the same head as `own_prs`, no `[skip ai]` title and
+# no MERGE_LEASE_HOLD_LABELS label (the merge path would refuse it). The
+# workflow does not forward that repository variable: while it is absent
+# from the environment only the default list is known, so any PR label
+# outside the `ai:` namespace keeps the hold (reason hold_labels_unknown), as
+# does a mergeable state of `unknown` (reason not_mergeable). It needs
+# UNBLOCK_REISSUE_OWN_PR_GUARD_ENABLED on: with that switch `false`,
+# unblock_resolve_own_prs writes no `own_prs` and the hold is always kept
+# (reason own_prs_unavailable).
+# Log keys: UNBLOCK_JUDGE item=<n> kind=<k> stop=<s> op=hold hold=pr_on_branch ref=<r> outcome=handed_back reason=own_pr_green pr=<m>,
+# UNBLOCK_JUDGE item=<n> op=hold hold=pr_on_branch ref=<r> outcome=skip reason=label_failed,
 # UNBLOCK_FIXUP_HEAD_ROUTING_ENABLED (default true; #10383; `false` off, any
 # other value off with a warning; also read by scripts/unblock_actions.py):
 # a standalone trusted PR's `descope` / `operator_step` fix-up carries
@@ -250,6 +268,18 @@
 #      UNBLOCK_JUDGE item= op=cross_ref_prs outcome=ok|unavailable count= reason=
 #      UNBLOCK_JUDGE item= kind= stop= op=hold hold=placeholder_retired ref= outcome=impossible reason=no_recurrence green_runs=
 #      UNBLOCK_JUDGE item= kind= stop= op=hold hold=placeholder_retired ref= outcome=skip reason=close_failed|outcome=warn reason=comment_failed
+#      UNBLOCK_JUDGE item= kind= stop= fixup= op=operator_step outcome=resumed_dark placeholder=
+#      UNBLOCK_JUDGE item= kind= stop= op=hold hold=placeholder_retired ref= outcome=resumed_dark
+#      UNBLOCK_JUDGE item= op=operator_step_resume_config outcome=on reason=invalid_flag
+# Phase 5a (#10658, UNBLOCK_OPERATOR_STEP_RESUME_ENABLED, default true; `false`
+# restores the hold or escalation; any other value stays on with a warning): a
+# merged `_UNSET_OPERATOR_STEP` fix-up resumes the item with that code off
+# (one script-written comment naming the operator-step tracker, then the
+# stop's resume command) instead of holding it on placeholder_retired. An
+# open placeholder_retired hold whose done fix-up wait names the same
+# placeholder makes one more fix-up read; when that fix-up merged, the hold
+# ends met (outcome=resumed_dark) after the variable/secret and #9967
+# recurrence checks.
 #      UNBLOCK_JUDGE item= op=reissue outcome=superseded pr= head=
 #      UNBLOCK_JUDGE item= kind= stop= fingerprint= op=instruction_sandbox_check outcome=reasked|refused_after_reask reason=
 #      UNBLOCK_JUDGE item= kind=pr stop= op=head_cap_check outcome=capped|none|unavailable reason= non_retryable=
@@ -469,6 +499,20 @@ unblock_wait_enabled()
 	esac
 	unblock_log "item=${ITEM:-} op=wait_config outcome=disabled reason=invalid_value"
 	return 1
+}
+
+# Phase 5a (#10658): default on: unset, empty or `true`; `false` turns the
+# operator-step resume off (today's hold or escalation); any other value stays
+# on and says so. Callers inside a stdout capture redirect it to stderr.
+unblock_operator_step_resume_enabled()
+{
+	case "$(printf '%s' "${UNBLOCK_OPERATOR_STEP_RESUME_ENABLED:-true}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')" in
+		""|true) return 0 ;;
+		false) return 1 ;;
+	esac
+	echo "::warning::UNBLOCK_OPERATOR_STEP_RESUME_ENABLED is not true or false; operator-step resume stays on" >&2
+	unblock_log "item=${ITEM:-} op=operator_step_resume_config outcome=on reason=invalid_flag"
+	return 0
 }
 
 unblock_wait_max_hours()
@@ -1116,7 +1160,10 @@ unblock_hold_condition()
 			fi
 			# #10881: the same read, widened; the delivered close reads the facts
 			# from RUNTIME_DIR/hold_pr_facts.json (callers remove it first).
-			pr_json="$(gh api "repos/${REPOSITORY}/pulls/${pr}" --jq '{state, merged, merge_commit_sha, merged_at, base_ref: (.base.ref // ""), default_branch: (.base.repo.default_branch // "")}' 2>/dev/null)" || { echo unknown; return 0; }
+			# #11787: also the head SHA, title and label names, so the own-PR
+			# hand-back binds its green statuses to the current head and sees
+			# the PR's own holds (same read, no extra call).
+			pr_json="$(gh api "repos/${REPOSITORY}/pulls/${pr}" --jq '{state, merged, merge_commit_sha, merged_at, base_ref: (.base.ref // ""), default_branch: (.base.repo.default_branch // ""), head_sha: (.head.sha // ""), title: (.title // ""), labels: [.labels[]?.name]}' 2>/dev/null)" || { echo unknown; return 0; }
 			printf '%s\n' "${pr_json}" > "${RUNTIME_DIR}/hold_pr_facts.json" 2>/dev/null || true
 			state="$(jq -r '.state // ""' <<< "${pr_json}" 2>/dev/null || true)"
 			merged="$(jq -r '.merged // false' <<< "${pr_json}" 2>/dev/null || true)"
@@ -1169,6 +1216,11 @@ unblock_hold_condition()
 				# #9967: a heal item whose failure did not come back is closed by
 				# the caller (hold_recurrence.json), not resumed.
 				echo impossible
+			elif unblock_operator_step_resume_enabled >&2 && unblock_placeholder_hold_fixup_merged "${ref}"; then
+				# Phase 5a (#10658): the hold's fix-up merged, so the item resumes
+				# with the operator step's code off (hold-followup --resumed-dark).
+				printf 'resumed_dark\n' > "${RUNTIME_DIR}/hold_met_reason"
+				echo met
 			else
 				echo unmet
 			fi
@@ -1223,6 +1275,45 @@ unblock_operator_step_placeholder()
 		| sort_by(.at) | last // empty | select(.operator_step) | .name
 		| select(test("^[A-Z][A-Z0-9_]{2,63}$") and endswith("_UNSET_OPERATOR_STEP"))
 	' "${RUNTIME_DIR}/item_comments.json" 2>/dev/null || true
+}
+
+# Phase 5a (#10658): whether the fix-up behind a placeholder_retired hold on
+# $1 merged. Uses the caller's (unblock_judge_item) parsed fix-up wait:
+# `wait_state` done, a numeric `wait_fixup`, and the trusted operator_step
+# verdict before `wait_at` naming the same placeholder; a `wait` verdict hold
+# with no such fix-up never qualifies. One fix-up read; it must be closed as
+# completed with `ai:merged`. A failed read returns 1 (the hold stays unmet).
+# Prints nothing.
+unblock_placeholder_hold_fixup_merged()
+{
+	local ref="$1" hold_fixup_json
+	[ "${wait_state:-}" = "done" ] || return 1
+	[[ "${wait_fixup:-}" =~ ^[1-9][0-9]*$ ]] || return 1
+	[ -n "${wait_at:-}" ] && [ -n "${ref}" ] || return 1
+	# A hold posted after that fix-up wait was marked done (a later `wait`
+	# verdict) belongs to a newer block, not to this fix-up.
+	[ -n "${hold_at:-}" ] && [ -n "${wait_updated:-}" ] && [[ ! "${hold_at}" > "${wait_updated}" ]] || return 1
+	# A hold posted before that fix-up wait was created belongs to an older block.
+	[[ "${hold_at}" > "${wait_at}" ]] || return 1
+	[ "$(unblock_operator_step_placeholder "${wait_at}")" = "${ref}" ] || return 1
+	hold_fixup_json="$(gh api "repos/${REPOSITORY}/issues/${wait_fixup}" --jq '{state, state_reason, labels: [.labels[]?.name]}' 2>/dev/null)" || return 1
+	jq -e '.state == "closed" and .state_reason == "completed" and ((.labels // []) | index("ai:merged") != null)' <<< "${hold_fixup_json}" >/dev/null 2>&1
+}
+
+# Phase 5a (#10658): drop the "Operator step `$2` is recorded in ..." comment
+# op from ops file $1 when a trusted copy was already posted at or after $3
+# (an earlier run posted it, then a later op failed and left the wait or hold
+# open). Empty $2 changes nothing. Returns 1 only when the rewrite fails.
+unblock_operator_step_dark_dedup()
+{
+	local dedup_ops_file="$1" dedup_name="$2" dedup_since="$3" dedup_prefix
+	[ -n "${dedup_name}" ] || return 0
+	dedup_prefix="Operator step \`${dedup_name}\` is recorded in "
+	jq -e --arg login "${UNBLOCK_LOGIN}" --arg prefix "${dedup_prefix}" --arg at "${dedup_since}" '
+		any(.[]; ((.user.login // "") == $login) and ((.created_at // "") >= $at) and ((.body // "") | startswith($prefix)))
+	' "${RUNTIME_DIR}/item_comments.json" >/dev/null 2>&1 || return 0
+	jq --arg prefix "${dedup_prefix}" '.ops |= map(select(((.op // "") == "comment" and ((.body // "") | startswith($prefix))) | not))' \
+		"${dedup_ops_file}" > "${dedup_ops_file}.tmp" 2>/dev/null && mv -f "${dedup_ops_file}.tmp" "${dedup_ops_file}"
 }
 
 # Issue #9484: the same trusted operator_step verdict comment as
@@ -4665,9 +4756,23 @@ unblock_main()
 				fi
 				# Q126 (#6831): a fix-up whose operator step waits on a person does
 				# not resume the item; it holds it until that step is done.
-				local step_placeholder=""
+				local step_placeholder="" operator_step_dark=""
 				if unblock_wait_enabled; then
 					step_placeholder="$(unblock_operator_step_placeholder "${wait_at}")"
+				fi
+				# Phase 5a (#10658): a merged `_UNSET_OPERATOR_STEP` fix-up resumes the
+				# item with that code off instead of holding or escalating it; the
+				# step stays recorded in the operator-step tracker. A fix-up closed as
+				# already implemented keeps the hold or escalation below.
+				# The resume does not depend on UNBLOCK_JUDGE_WAIT_ENABLED: with waits
+				# off the placeholder is looked up here, so the tracker comment is posted too.
+				if [ "${fixup_done_text}" = "merged" ]; then
+					local operator_step_dark_candidate="${step_placeholder}"
+					[ -n "${operator_step_dark_candidate}" ] || operator_step_dark_candidate="$(unblock_operator_step_placeholder "${wait_at}")"
+					if [ -n "${operator_step_dark_candidate}" ] && unblock_operator_step_resume_enabled; then
+						operator_step_dark="${operator_step_dark_candidate}"
+						step_placeholder=""
+					fi
 				fi
 				# Issue #9484: hold only on a step that sets a repository variable or
 				# secret named exactly like the placeholder (the one condition the
@@ -4855,14 +4960,25 @@ ${step_escalation_marker}" >/dev/null 2>&1; then
 				if [ "${fixup_done_text}" != "merged" ]; then
 					followup_done_args=(--done-text "${fixup_done_text}")
 				fi
+				if [ -n "${operator_step_dark}" ]; then
+					followup_done_args+=(--operator-step "${operator_step_dark}")
+				fi
 				if ! unblock_py "${SUPPORT_DIR}/scripts/unblock_actions.py" followup --context-file "${RUNTIME_DIR}/context.json" --fixup "${wait_fixup}" ${followup_done_args[@]+"${followup_done_args[@]}"} > "${ops_file}" \
+					|| ! unblock_operator_step_dark_dedup "${ops_file}" "${operator_step_dark}" "${wait_at}" \
 					|| ! unblock_run_ops "${ops_file}"; then
 					unblock_log "item=${ITEM} fixup=${wait_fixup} outcome=skip reason=followup_failed"
 					return 0
 				fi
-				unblock_patch_comment "${wait_id}" "Fix-up #${wait_fixup} ${fixup_done_text}; the unblock judge posted this item's resume command.
+				if [ -n "${operator_step_dark}" ]; then
+					unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fixup=${wait_fixup} op=operator_step outcome=resumed_dark placeholder=${operator_step_dark}"
+					unblock_patch_comment "${wait_id}" "Fix-up #${wait_fixup} merged; operator step \`${operator_step_dark}\` is recorded in the operator-step tracker and this item continues with that code off; the unblock judge posted this item's resume command.
 
 <!-- ai:unblock-wait:v1 item=${ITEM} fixup=${wait_fixup} done -->" || true
+				else
+					unblock_patch_comment "${wait_id}" "Fix-up #${wait_fixup} ${fixup_done_text}; the unblock judge posted this item's resume command.
+
+<!-- ai:unblock-wait:v1 item=${ITEM} fixup=${wait_fixup} done -->" || true
+				fi
 				unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fixup=${wait_fixup} outcome=followup"
 				return 0
 			fi
@@ -4924,6 +5040,9 @@ ${step_escalation_marker}" >/dev/null 2>&1; then
 	# A hold from a `wait` verdict or an operator step (Q116, Q126): no round
 	# and no resume until its condition holds; then the stop's resume command.
 	local hold hold_id hold_kind hold_ref hold_state hold_at hold_updated hold_status hold_desc hold_reason hold_met_suffix
+	# Phase 5a (#10658): set when a placeholder_retired hold ends because its fix-up merged.
+	local hold_resumed_dark=""
+	local -a hold_followup_args=()
 	# #10881: the hold marker's ` delivers=true` token, kept on every rewrite.
 	local hold_delivers="false" hold_delivers_token="" hold_post_json="" hold_new_id=""
 	# #10383: set only when this item's hold waits on an escalated fix-up.
@@ -5061,11 +5180,25 @@ ${rearm_met_marker}}
 					local hold_done_token="${hold_delivers_token}"
 					unblock_hold_delivered_close_enabled || hold_done_token=""
 					ops_file="${RUNTIME_DIR}/hold_followup_ops.json"
+					if [ "${hold_kind}" = "placeholder_retired" ] \
+						&& [ "$(head -1 "${RUNTIME_DIR}/hold_met_reason" 2>/dev/null || true)" = "resumed_dark" ]; then
+						hold_resumed_dark="true"
+						hold_followup_args=(--resumed-dark)
+					fi
 					if ! unblock_py "${SUPPORT_DIR}/scripts/unblock_actions.py" hold-followup --context-file "${RUNTIME_DIR}/context.json" \
-						--kind "${hold_kind}" --ref "${hold_ref}" > "${ops_file}" \
+						--kind "${hold_kind}" --ref "${hold_ref}" ${hold_followup_args[@]+"${hold_followup_args[@]}"} > "${ops_file}" \
+						|| { [ -n "${hold_resumed_dark}" ] && ! unblock_operator_step_dark_dedup "${ops_file}" "${hold_ref}" "${hold_at}"; } \
 						|| ! unblock_run_ops "${ops_file}"; then
 						# The hold stays open, so the next run retries the resume.
 						unblock_log "item=${ITEM} op=hold hold=${hold_kind} ref=${hold_ref} outcome=skip reason=followup_failed"
+						return 0
+					fi
+					if [ -n "${hold_resumed_dark}" ]; then
+						unblock_patch_comment "${hold_id}" "Fix-up merged; operator step \`${hold_ref}\` is recorded in the operator-step tracker and this item continues with that code off; the unblock judge posted this item's resume command.
+
+<!-- ai:unblock-wait:v1 item=${ITEM} hold=${hold_kind} ref=${hold_ref} done -->" \
+							|| unblock_log "item=${ITEM} op=hold hold=${hold_kind} ref=${hold_ref} outcome=skip reason=hold_refresh_failed"
+						unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} op=hold hold=${hold_kind} ref=${hold_ref} outcome=resumed_dark"
 						return 0
 					fi
 					unblock_patch_comment "${hold_id}" "Waited for ${hold_desc}; the unblock judge posted this item's resume command.${hold_wb_note:+ ${hold_wb_note}}
@@ -5101,6 +5234,26 @@ ${rearm_unknown_marker}}
 					hold_reason="max_days"
 					;;
 				unmet)
+					# Issue #11787: a hold on the item's own approved, green PR waits on
+					# itself; hand the item back to the merge path (never a merge here).
+					if [ "${hold_kind}" = "pr_on_branch" ] && [ "${ITEM_KIND}" = "issue" ] \
+						&& [ -s "${RUNTIME_DIR}/hold_pr_facts.json" ]; then
+						local handback_file="${RUNTIME_DIR}/own_pr_hold_handback.json" handback_pr=""
+						if unblock_py "${SUPPORT_DIR}/scripts/unblock_actions.py" own-pr-hold-handback --context-file "${RUNTIME_DIR}/context.json" \
+							--kind "${hold_kind}" --ref "${hold_ref}" --pr-facts-file "${RUNTIME_DIR}/hold_pr_facts.json" > "${handback_file}" 2>/dev/null \
+							&& [ "$(jq -r '.decision // ""' "${handback_file}" 2>/dev/null)" = "handback" ]; then
+							handback_pr="$(jq -r '.pr // "" | tostring' "${handback_file}" 2>/dev/null | tr -cd '0-9')"
+							if unblock_run_ops "${handback_file}"; then
+								unblock_patch_comment "${hold_id}" "Stopped waiting for ${hold_desc}: it is this item's own pull request, and it is approved and green, so the unblock judge handed the item back to the merge path. The unblock judge never merges the pull request itself.
+
+<!-- ai:unblock-wait:v1 item=${ITEM} hold=${hold_kind} ref=${hold_ref}${hold_delivers_token} expired -->" \
+									|| unblock_log "item=${ITEM} op=hold hold=${hold_kind} ref=${hold_ref} outcome=warn reason=hold_refresh_failed"
+								unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} op=hold hold=${hold_kind} ref=${hold_ref} outcome=handed_back reason=own_pr_green pr=${handback_pr:-unknown}"
+								return 0
+							fi
+							unblock_log "item=${ITEM} op=hold hold=${hold_kind} ref=${hold_ref} outcome=skip reason=label_failed"
+						fi
+					fi
 					if [ "$(unblock_hours_since "${hold_at}")" -lt "$(unblock_wait_max_hours)" ]; then
 						# Issue #11273: a pr_mergeable hold keeps naming the conflicting files and the merge.
 						local hold_cap_text="" rearm_applies="false" rearm_claimed="false"
@@ -6075,6 +6228,17 @@ unblock_ask_model()
 	# context is byte-identical with UNBLOCK_REISSUE_OWN_PR_GUARD_ENABLED=false.
 	if jq -e 'has("own_prs")' "${RUNTIME_DIR}/context.json" >/dev/null 2>&1; then
 		if jq --slurpfile context "${RUNTIME_DIR}/context.json" '. + {own_pull_requests: $context[0].own_prs}' \
+			"${RUNTIME_DIR}/judge_context.json" > "${RUNTIME_DIR}/judge_context.json.tmp" 2>/dev/null; then
+			mv -f "${RUNTIME_DIR}/judge_context.json.tmp" "${RUNTIME_DIR}/judge_context.json"
+		else
+			rm -f "${RUNTIME_DIR}/judge_context.json.tmp"
+		fi
+	fi
+	# Phase 5a (#10658): the placeholders `validate` refuses for operator_step,
+	# only when there are any (the context is unchanged otherwise or with
+	# UNBLOCK_OPERATOR_STEP_RESUME_ENABLED=false, whose decide lists none).
+	if jq -e '(.recorded_operator_step_placeholders // []) | length > 0' "${RUNTIME_DIR}/decision.json" >/dev/null 2>&1; then
+		if jq --slurpfile decision "${RUNTIME_DIR}/decision.json" '. + {recorded_operator_step_placeholders: $decision[0].recorded_operator_step_placeholders}' \
 			"${RUNTIME_DIR}/judge_context.json" > "${RUNTIME_DIR}/judge_context.json.tmp" 2>/dev/null; then
 			mv -f "${RUNTIME_DIR}/judge_context.json.tmp" "${RUNTIME_DIR}/judge_context.json"
 		else

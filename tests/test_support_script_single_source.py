@@ -228,7 +228,12 @@ def _helper_phase_list(phase: str, variable: str) -> list[str]:
 	assert block, f"stage_support_for_phase.sh has no {phase} case"
 	match = re.search(re.escape(variable) + r"=\((.*?)\)", block.group(1), re.S)
 	assert match, f"{phase} case defines no {variable}"
-	return match.group(1).split()
+	names = match.group(1).split()
+	# A later `<variable>+=(...)` append in the same case adds to the list,
+	# as --list and the staging loop see it.
+	for extra in re.finditer(r"^\s*" + re.escape(variable) + r"\+=\((.*?)\)", block.group(1), re.S | re.M):
+		names.extend(extra.group(1).split())
+	return names
 
 
 def _assert_host_python_names(host_python: Path, phase: str) -> None:
