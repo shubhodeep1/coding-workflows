@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: Open PR #11798 already changes the same five files (both `prepush_affected_tests.py` copies, `scripts/prepush_test_gate_run.sh`, `scripts/review_conflict_resolve.sh`, `tests/test_prepush_affected_tests.py`). How should this issue relate to it?\nChoices:\nA) Wait for #11798 to merge, then re-check the gate code. Go ahead only with whatever part of this fix #11798 does not already cover: the baseline floor inside the budget, and a timeout on the wait after a kill. (RECOMMENDED)\nB) Go ahead now on its own, without waiting; accept the likely merge conflicts with #11798.\nC) Close this issue as a duplicate of #11790 / #11798.\n**Note:** C cannot be combined with any Q2 answer. If you pick C, Q2 is ignored.\nQ2: The fix has to edit files outside this heal issue's scope marker. The marker cannot be edited, because implement refuses an edited heal issue body. What scope should the plan use, given that an out-of-scope plan is held until an operator approves it by hand?\nChoices:\nA) Edit only the hook module, `workflow-templates/.claude/hooks/prepush_affected_tests.py` plus its identical copy `.claude/hooks/prepush_affected_tests.py`, and add tests. The operator approves the held out-of-scope plan with `/approved`. (RECOMMENDED)\nB) Same as A, and also add the optional step to the wrapper (`scripts/prepush_test_gate_run.sh`): on rc=124, use `/results/result.json` if it exists and parses instead of writing the placeholder result.\nC) Keep to the current marker scope (`tests/**`, `changelog.d/*.md`, the two workflows). Only a regression test and a changelog entry are possible, so the defect itself stays unfixed.",
+  "fingerprint": "b2d24856fa81395b67eab27f82dbf023808b3d1149eabd42b962f20117c5e902",
+  "lineage": {
+    "issue_number": 11864,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51444981415",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51444981415",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261223214713_ad24dfc6a8",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11864,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51444981415"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #11864 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-23T21:47:13Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
