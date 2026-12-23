@@ -135,12 +135,16 @@ the network; the shell only executes.
       hold's PR is listed in the context's `own_prs` (status `ok`) with a
       pipeline `head_gate` and `ci_final` success and a mergeable state other
       than `dirty` / `draft`, and `--pr-facts-file` (the hold check's PR read)
-      shows it open, unmerged and based on the hold's branch. Its ops are
-      exactly one `remove_label ai:needs-human`: the normal merge path owns
-      the PR again; nothing merges it here. Otherwise `keep` with one of
+      shows it open, unmerged, based on the hold's branch, on the same head
+      as the `own_prs` entry, with no `[skip ai]` title and no
+      MERGE_LEASE_HOLD_LABELS label (the merge lease would refuse it). Its
+      ops are exactly one `remove_label ai:needs-human`: the normal merge path
+      owns the PR again; nothing merges it here. Otherwise `keep` with one of
       disabled, not_pr_on_branch, not_needs_human, no_done_label,
       own_prs_unavailable, not_own_pr, not_green, not_mergeable,
-      facts_unavailable, base_mismatch.
+      facts_unavailable, base_mismatch, head_moved, pr_owner_hold.
+      `own_prs` is written only while UNBLOCK_REISSUE_OWN_PR_GUARD_ENABLED is
+      on; with it `false` every hold is kept as own_prs_unavailable.
   integration-rearm-decide --state-file PATH --pr-facts-file PATH --hold-body-file PATH [--per-head N]
       Issue #11513: while a lifetime-cap `pr_mergeable` hold is open, whether
       to dispatch one more review run (the integration conflict resolver) for
@@ -2275,6 +2279,20 @@ def _own_pr_hold_handback_enabled(env: object = None) -> bool:
 	return str(env.get("UNBLOCK_OWN_PR_HOLD_HANDBACK_ENABLED", "") or "").strip().lower() != "false"
 
 
+OWN_PR_HOLD_DEFAULT_HOLD_LABELS = "ai:needs-human,ai:security-pass-failed,ai:review-blocked,ai:scope-blocked"
+
+
+def _own_pr_hold_labels(env: object) -> set[str]:
+	"""MERGE_LEASE_HOLD_LABELS as scripts/pr_checks_lib.sh _merge_lease_hold_labels reads it
+	(unset = its default list; empty, `none` or `off` = no hold label; the wait label never counts), lower-cased."""
+	raw = env.get("MERGE_LEASE_HOLD_LABELS")
+	raw = OWN_PR_HOLD_DEFAULT_HOLD_LABELS if raw is None else str(raw)
+	if "".join(raw.split()).lower() in ("", "none", "off"):
+		return set()
+	wait = (str(env.get("MERGE_LEASE_WAIT_LABEL", "") or "") or "ai:merge-lease-wait").lower()
+	return {e.strip().lower() for e in raw.split(",") if e.strip() and e.strip().lower() not in ("none", "off", wait)}
+
+
 def own_pr_hold_handback(ctx: dict, kind: str, ref: str, pr_facts: object, env: object = None) -> dict:
 	"""Issue #11787: hand an item whose `pr_on_branch` hold waits on its own
 	approved, green implementation PR back to the merge path (see the
@@ -2283,6 +2301,7 @@ def own_pr_hold_handback(ctx: dict, kind: str, ref: str, pr_facts: object, env: 
 	def keep(reason: str, pr: int | None = None) -> dict:
 		return {"decision": "keep", "reason": reason, "pr": pr, "ops": []}
 
+	env = os.environ if env is None else env
 	if not _own_pr_hold_handback_enabled(env):
 		return keep("disabled")
 	match = OWN_PR_HOLD_REF_RE.fullmatch(ref) if isinstance(ref, str) else None
@@ -2311,6 +2330,21 @@ def own_pr_hold_handback(ctx: dict, kind: str, ref: str, pr_facts: object, env: 
 		return keep("facts_unavailable", pr)
 	if pr_facts["base_ref"] != branch:
 		return keep("base_mismatch", pr)
+	# The green statuses come from the earlier own_prs read: they count only
+	# for the head this later PR read still shows.
+	facts_head = pr_facts.get("head_sha")
+	if not isinstance(facts_head, str) or not CI_OWNER_SHA_RE.fullmatch(facts_head):
+		return keep("facts_unavailable", pr)
+	if facts_head != entry.get("head_sha"):
+		return keep("head_moved", pr)
+	# An owner hold on the PR itself (as _merge_lease_pr_eligible reads it):
+	# the merge path would refuse the PR, so the item stays with a human.
+	title, pr_labels = pr_facts.get("title"), pr_facts.get("labels")
+	if not isinstance(title, str) or not isinstance(pr_labels, list):
+		return keep("facts_unavailable", pr)
+	hold_labels = _own_pr_hold_labels(env)
+	if "[skip ai]" in title.lower() or any(isinstance(name, str) and name.lower() in hold_labels for name in pr_labels):
+		return keep("pr_owner_hold", pr)
 	return {"decision": "handback", "reason": "own_pr_green", "pr": pr,
 		"ops": [{"op": "remove_label", "issue": ctx["item"], "label": "ai:needs-human"}]}
 

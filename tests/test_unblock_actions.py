@@ -455,11 +455,13 @@ def test_integration_rearm_decide_skip_keeps_previous_marker_and_cli(tmp_path: P
 HB_ITEM = 11239
 HB_PR = 11240
 HB_REF = f"{HB_PR}@main"
-HB_FACTS = {"state": "open", "merged": False, "merge_commit_sha": None, "merged_at": None, "base_ref": "main", "default_branch": "main"}
+HB_HEAD = "5d7a5a440f6" + "0" * 29
+HB_FACTS = {"state": "open", "merged": False, "merge_commit_sha": None, "merged_at": None, "base_ref": "main", "default_branch": "main",
+	"head_sha": HB_HEAD, "title": "T", "labels": ["ai:merge-lease-wait"]}
 
 
 def _hb_own(**extra) -> dict:
-	pr = {"number": HB_PR, "head_sha": "5d7a5a440f6" + "0" * 29, "mergeable_state": "blocked", "head_gate": "success", "ci_final": "success", "lease_wait": True}
+	pr = {"number": HB_PR, "head_sha": HB_HEAD, "mergeable_state": "blocked", "head_gate": "success", "ci_final": "success", "lease_wait": True}
 	pr.update(extra)
 	return {"status": "ok", "prs": [pr]}
 
@@ -505,6 +507,14 @@ def test_own_pr_hold_handback_hands_back_the_items_own_green_pr() -> None:
 		("other_kind", {}, "item_closed", str(HB_PR), HB_FACTS, {}, "not_pr_on_branch"),
 		("malformed_ref", {}, "pr_on_branch", "x@main", HB_FACTS, {}, "not_pr_on_branch"),
 		("switch_off", {}, "pr_on_branch", HB_REF, HB_FACTS, {"UNBLOCK_OWN_PR_HOLD_HANDBACK_ENABLED": " FALSE "}, "disabled"),
+		# A push after the own_prs read: the green statuses were for the old head.
+		("head_moved", {}, "pr_on_branch", HB_REF, dict(HB_FACTS, head_sha="e" * 40), {}, "head_moved"),
+		("head_unread", {}, "pr_on_branch", HB_REF, {k: v for k, v in HB_FACTS.items() if k != "head_sha"}, {}, "facts_unavailable"),
+		("labels_unread", {}, "pr_on_branch", HB_REF, {k: v for k, v in HB_FACTS.items() if k != "labels"}, {}, "facts_unavailable"),
+		# Real owner holds on the PR itself, as the merge lease reads them.
+		("skip_ai_title", {}, "pr_on_branch", HB_REF, dict(HB_FACTS, title="Fix [Skip AI]"), {}, "pr_owner_hold"),
+		("hold_label", {}, "pr_on_branch", HB_REF, dict(HB_FACTS, labels=["AI:Review-Blocked"]), {}, "pr_owner_hold"),
+		("custom_hold_label", {}, "pr_on_branch", HB_REF, dict(HB_FACTS, labels=["hold-me"]), {"MERGE_LEASE_HOLD_LABELS": "hold-me"}, "pr_owner_hold"),
 	],
 )
 def test_own_pr_hold_handback_keeps_every_other_hold(case, ctx_kw, kind, ref, facts, env, reason) -> None:
@@ -512,6 +522,15 @@ def test_own_pr_hold_handback_keeps_every_other_hold(case, ctx_kw, kind, ref, fa
 	assert result["decision"] == "keep", case
 	assert result["reason"] == reason, case
 	assert result["ops"] == [], case
+
+
+def test_own_pr_hold_handback_hold_labels_off_or_wait_label_only() -> None:
+	labelled = dict(HB_FACTS, labels=["ai:needs-human", "ai:merge-lease-wait"])
+	for value in ("", "none", " OFF "):
+		assert actions.own_pr_hold_handback(_hb_ctx(), "pr_on_branch", HB_REF, labelled, env={"MERGE_LEASE_HOLD_LABELS": value})["decision"] == "handback", value
+	# The wait label never counts as a hold label.
+	env = {"MERGE_LEASE_HOLD_LABELS": "ai:merge-lease-wait"}
+	assert actions.own_pr_hold_handback(_hb_ctx(), "pr_on_branch", HB_REF, HB_FACTS, env=env)["decision"] == "handback"
 
 
 def test_own_pr_hold_handback_project_and_pr_items_are_kept() -> None:

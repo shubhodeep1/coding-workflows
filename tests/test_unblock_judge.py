@@ -11377,10 +11377,11 @@ def test_workflow_run_hold_old_branch_run_does_not_keep(tmp_path: Path) -> None:
 NH_DONE_ISSUE = dict(ISSUE, labels=[{"name": "ai:needs-human"}, {"name": "ai:done"}])
 
 
-def _open_hold_pr(number: int = 66, base: str = "main") -> str:
-	# The fake gh ignores --jq, so the pull request comes already flattened.
+def _open_hold_pr(number: int = 66, base: str = "main", head_sha: str | None = None, title: str = "T", labels: tuple = ("ai:merge-lease-wait",)) -> str:
+	# The fake gh ignores --jq, so the pull request comes already flattened
+	# (head_sha matches _own_node's head for the same number).
 	return json.dumps({"number": number, "state": "open", "merged": False, "merge_commit_sha": None, "merged_at": None,
-		"base_ref": base, "default_branch": "main"})
+		"base_ref": base, "default_branch": "main", "head_sha": head_sha or f"{number:040d}", "title": title, "labels": list(labels)})
 
 
 def _handback_judge(tmp_path: Path, comments: list, *, own_number: int = 66, hold_pr: str | None = None, **env):
@@ -11425,7 +11426,7 @@ def test_hold_on_another_items_pr_is_unchanged(tmp_path: Path) -> None:
 	assert state["patched"][-1][1]["body"].endswith("<!-- ai:unblock-wait:v1 item=7 hold=pr_on_branch ref=66@main delivers=true -->")
 
 
-@pytest.mark.parametrize("case", ["switch_off", "no_done_label", "base_mismatch"])
+@pytest.mark.parametrize("case", ["switch_off", "no_done_label", "base_mismatch", "head_moved", "pr_hold_label", "pr_skip_ai"])
 def test_own_pr_hold_handback_keeps_the_hold_otherwise(tmp_path: Path, case: str) -> None:
 	env: dict = {}
 	hold_pr = None
@@ -11434,6 +11435,12 @@ def test_own_pr_hold_handback_keeps_the_hold_otherwise(tmp_path: Path, case: str
 		env["UNBLOCK_OWN_PR_HOLD_HANDBACK_ENABLED"] = "false"
 	elif case == "base_mismatch":
 		hold_pr = _open_hold_pr(base="develop")
+	elif case == "head_moved":
+		hold_pr = _open_hold_pr(head_sha="e" * 40)
+	elif case == "pr_hold_label":
+		hold_pr = _open_hold_pr(labels=("ai:needs-human",))
+	elif case == "pr_skip_ai":
+		hold_pr = _open_hold_pr(title="WIP [skip ai]")
 	payload = _judge_own_payload(_own_node(66, ci="SUCCESS"))
 	if case == "no_done_label":
 		issue = dict(ISSUE, labels=[{"name": "ai:needs-human"}])
@@ -11452,3 +11459,16 @@ def test_failed_label_removal_keeps_the_hold_open(tmp_path: Path) -> None:
 	assert "outcome=handed_back" not in result.stdout
 	assert "op=hold hold=pr_on_branch ref=66@main outcome=holding" in result.stdout, result.stdout
 	assert state["patched"][-1][1]["body"].endswith("<!-- ai:unblock-wait:v1 item=7 hold=pr_on_branch ref=66@main delivers=true -->")
+
+
+def test_own_pr_handback_leaves_an_item_closed_owner_hold_alone(tmp_path: Path) -> None:
+	# A real owner hold of another kind, with the item's own PR approved and green.
+	payload = _judge_own_payload(_own_node(66, ci="SUCCESS", labels=("ai:merge-lease-wait",)))
+	result, state = _judge(tmp_path, NH_DONE_ISSUE, comments=[_hold_comment("item_closed", "50")], issues={"50": {"state": "open"}},
+		FAKE_GH_HOLD_PR=_open_hold_pr(), FAKE_GH_GRAPHQL=payload, UNBLOCK_REISSUE_OWN_PR_GUARD_ENABLED="true")
+	assert result.returncode == 0, result.stderr
+	assert "op=hold hold=item_closed ref=50 outcome=holding" in result.stdout, result.stdout + result.stderr
+	assert "outcome=handed_back" not in result.stdout
+	assert state["labels_removed"] == []
+	assert state["patched"][-1][1]["body"].endswith("<!-- ai:unblock-wait:v1 item=7 hold=item_closed ref=50 -->")
+	assert _merge_calls(state) == []

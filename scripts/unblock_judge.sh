@@ -108,6 +108,11 @@
 # `own_prs`, the hold check's PR read) removes `ai:needs-human` and closes the
 # hold as `expired`, so the normal merge path owns the PR; it never merges
 # the PR itself (unblock_actions.py own-pr-hold-handback; no extra API call).
+# The PR read must show the same head as `own_prs`, no `[skip ai]` title and
+# no MERGE_LEASE_HOLD_LABELS label (the merge path would refuse it). It needs
+# UNBLOCK_REISSUE_OWN_PR_GUARD_ENABLED on: with that switch `false`,
+# unblock_resolve_own_prs writes no `own_prs` and the hold is always kept
+# (reason own_prs_unavailable).
 # Log keys: UNBLOCK_JUDGE item=<n> kind=<k> stop=<s> op=hold hold=pr_on_branch ref=<r> outcome=handed_back reason=own_pr_green pr=<m>,
 # UNBLOCK_JUDGE item=<n> op=hold hold=pr_on_branch ref=<r> outcome=skip reason=label_failed,
 # UNBLOCK_FIXUP_HEAD_ROUTING_ENABLED (default true; #10383; `false` off, any
@@ -1125,7 +1130,10 @@ unblock_hold_condition()
 			fi
 			# #10881: the same read, widened; the delivered close reads the facts
 			# from RUNTIME_DIR/hold_pr_facts.json (callers remove it first).
-			pr_json="$(gh api "repos/${REPOSITORY}/pulls/${pr}" --jq '{state, merged, merge_commit_sha, merged_at, base_ref: (.base.ref // ""), default_branch: (.base.repo.default_branch // "")}' 2>/dev/null)" || { echo unknown; return 0; }
+			# #11787: also the head SHA, title and label names, so the own-PR
+			# hand-back binds its green statuses to the current head and sees
+			# the PR's own holds (same read, no extra call).
+			pr_json="$(gh api "repos/${REPOSITORY}/pulls/${pr}" --jq '{state, merged, merge_commit_sha, merged_at, base_ref: (.base.ref // ""), default_branch: (.base.repo.default_branch // ""), head_sha: (.head.sha // ""), title: (.title // ""), labels: [.labels[]?.name]}' 2>/dev/null)" || { echo unknown; return 0; }
 			printf '%s\n' "${pr_json}" > "${RUNTIME_DIR}/hold_pr_facts.json" 2>/dev/null || true
 			state="$(jq -r '.state // ""' <<< "${pr_json}" 2>/dev/null || true)"
 			merged="$(jq -r '.merged // false' <<< "${pr_json}" 2>/dev/null || true)"

@@ -5370,7 +5370,11 @@ _merge_lease_skips_normalize()
 # went green after the entry was written. The grant write then drops the
 # entry (_merge_lease_skip_block keeps neither token), and no
 # `unparked_green_spent` marker is written: a new failure writes a new hard
-# entry. The same switch turns it off.
+# entry. The same switch turns it off. Both ticks also refuse the grant
+# while that eligibility call reports MERGE_LEASE_CI_ACTIVE=true:
+# `revoked_final_ci_job_failed` is written while the final-CI run is still
+# running, before any new `ci/final` is posted, so until the run concludes
+# the newest `ci/final` can still be an older success on the same head.
 # No API call in any of these.
 # _merge_lease_skip_reason_is_soft <reason>: 0 when <reason> (the third
 # field; empty for a two-field entry) is a soft reason.
@@ -5590,8 +5594,9 @@ _merge_lease_green_unpark_due()
 # `revoked_final_ci_failed` or `revoked_final_ci_job_failed`. <exclude PRs>
 # (whitespace- or comma-separated) are the PRs holding a row in the record as
 # read. No age cap: the caller grants such a head only on
-# _merge_lease_green_unpark_confirmed. Nothing with revocation or
-# MERGE_LEASE_GREEN_UNPARK_ENABLED off. No API call.
+# _merge_lease_green_unpark_confirmed and while MERGE_LEASE_CI_ACTIVE is not
+# `true` (a running final CI has not posted its `ci/final` yet). Nothing
+# with revocation or MERGE_LEASE_GREEN_UNPARK_ENABLED off. No API call.
 _merge_lease_final_ci_green_due()
 {
 	local fgd_exclude fgd_line fgd_pr fgd_head fgd_why

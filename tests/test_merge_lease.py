@@ -4989,6 +4989,22 @@ class FinalCiGreenUnpark(unittest.TestCase):
 					self.assertIn(WAIT, h.state["labels"]["5"])
 					self.assertIn(entry, _skips(h.record()))
 
+	def test_a_running_final_ci_with_an_older_success_stays_held(self) -> None:
+		# revoked_final_ci_job_failed is written while the run still runs, so the
+		# newest ci/final can be an older success on the same head.
+		live = {"id": 41, "name": "CI", "status": "in_progress", "event": "pull_request", "created_at": _iso(60)}
+		for maxh in ("1", "2"):
+			for why in FCI_TOKENS:
+				with self.subTest(maxh=maxh, why=why):
+					entry = f"5:{_sha(5)}:{why}"
+					st = _fci_free(entry)
+					st["runs"] = {_sha(5): [live]}
+					h, out = _p2_tick(st, env={MAXH: maxh})
+					self.assertNotIn("outcome=unparked", out)
+					self.assertNotIn("pr=5 base=main mode=tick outcome=granted", out)
+					self.assertIn(WAIT, h.state["labels"]["5"])
+					self.assertIn(entry, _skips(h.record()))
+
 	def test_switch_false_keeps_the_hard_rule(self) -> None:
 		entry = f"5:{_sha(5)}:revoked_final_ci_failed"
 		for maxh in ("1", "2"):

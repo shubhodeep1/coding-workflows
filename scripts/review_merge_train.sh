@@ -3114,6 +3114,12 @@ _mt_merge_lease_tick()
 				# statuses response.
 				if [ "${tick_first_green}" = 1 ] && _merge_lease_green_unpark_confirmed "${tick_cand_head}"; then
 					tick_first_green_ok=0
+					# Issue #11787: a final-CI-failed entry is never granted while
+					# a final-CI run on the head is still running: its newest
+					# `ci/final` can be an older success (revoked_final_ci_job_failed).
+					if [ "${tick_first_fci_green}" = 1 ] && [ "${MERGE_LEASE_CI_ACTIVE:-}" = "true" ]; then
+						tick_first_green_ok=1
+					fi
 				fi
 				tick_first_gate="${MERGE_LEASE_ELIGIBLE_GATE:-}"
 				# #9983 G5: a soft entry clears only on a confirmed head-gate
@@ -4089,7 +4095,8 @@ _mt_merge_lease_tick_multi()
 			"$(jq -r '.title // ""' <<< "${tm_first_row}" 2>/dev/null)" "$(jq -r '.draft // false' <<< "${tm_first_row}" 2>/dev/null)" \
 			"${tm_base}" "${tm_login}" "" "${tm_first_labels}" \
 			|| { [ "${tm_first_soft}" = 1 ] && [ "${MERGE_LEASE_GATE_CONFIRMED:-false}" != "true" ]; } \
-			|| { [ "${tm_first_green}" = 1 ] && ! _merge_lease_green_unpark_confirmed "${tm_first_head}"; }; }; then
+			|| { [ "${tm_first_green}" = 1 ] && ! _merge_lease_green_unpark_confirmed "${tm_first_head}"; } \
+			|| { [ "${tm_first_fci_green}" = 1 ] && [ "${MERGE_LEASE_CI_ACTIVE:-}" = "true" ]; }; }; then
 			tm_skip_why="${MERGE_LEASE_INELIGIBLE_REASON:-no_head_gate}"
 			tm_skipped_any=1
 			# A confirmed head-gate success clears the soft entry (G5); a waiter
