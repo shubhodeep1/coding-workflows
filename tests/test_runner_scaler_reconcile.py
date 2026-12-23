@@ -917,6 +917,32 @@ def test_a_review_dispatch_for_a_fork_pr_is_rerouted_not_left_queued() -> None:
 	assert h.outcomes("ci_rerouted") == [{"run": CI_RUN, "reason": "rejected", "queued_jobs": 1}]
 
 
+# What a real review dispatch carries: the default branch's head, not the PR's.
+REVIEW_DISPATCH_ON_MAIN = {**REVIEW_RUN, "head_branch": "main", "head_sha": "f" * 40}
+
+
+def test_a_review_dispatch_from_the_default_branch_is_admitted() -> None:
+	h = _ci_harness(REVIEW_DISPATCH_ON_MAIN)
+	_ci_queue(h, 1)
+	h.scaler.reconcile()
+	assert h.do.names() == ["do-runner-ci-900-00000001"]
+	assert h.outcomes("ci_admitted") == [{"run": CI_RUN, "pr": 42, "queued_jobs": 1}]
+
+
+@pytest.mark.parametrize("pull_overrides", [
+	{"head": {"ref": "ai/issue-7", "sha": CI_SHA, "repo": {"full_name": "someone/coding-workflows"}}},
+	{"state": "closed"},
+])
+def test_a_rejected_review_dispatch_is_cancelled_then_rerun_on_hosted_runners(pull_overrides: dict) -> None:
+	h = _ci_harness(REVIEW_DISPATCH_ON_MAIN, pull_overrides)
+	_ci_queue(h, 1)
+	h.scaler.reconcile()
+	assert h.outcomes("ci_rerouted") == [{"run": CI_RUN, "reason": "rejected", "queued_jobs": 1}]
+	h.clock.advance(PENDING_RERUN_RETRY_SECONDS)
+	h.scaler.reconcile()
+	assert _calls(h, "rerun_failed_jobs") == [("rerun_failed_jobs", CI_REPO, CI_RUN)]
+
+
 def test_a_rejected_final_ci_run_is_still_only_logged() -> None:
 	h = _ci_harness(pull_overrides={"head": {"ref": "ai/issue-7", "sha": CI_SHA, "repo": {"full_name": "someone/coding-workflows"}}})
 	_ci_queue(h, 1)

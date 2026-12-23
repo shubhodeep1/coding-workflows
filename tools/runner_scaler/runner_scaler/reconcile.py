@@ -297,6 +297,18 @@ def ci_run_pr(run: dict[str, Any], kind: str) -> int | None:
 	return None
 
 
+def ci_run_is_review_dispatch(run: dict[str, Any]) -> bool:
+	"""A workflow_dispatch run of internal-review.yml.
+
+	Its sweep dispatches from the default branch only (issue #4618), so the
+	run's head_branch and head_sha are the default branch's, never the PR's:
+	the PR comes from the run title. Its dispatch concurrency group is per PR
+	with cancel-in-progress false, so an attempt 2 cancels no other run.
+	"""
+	kind = ci_run_kind(run)
+	return kind is not None and kind[0] == "review" and run.get("event") == "workflow_dispatch"
+
+
 def ci_move_oldest_wait(run: dict[str, Any], jobs: list[dict[str, Any]], now: float) -> int:
 	"""Seconds the oldest movable job of a barely begun hosted final-CI run has waited, else 0.
 
@@ -1466,7 +1478,8 @@ class Scaler:
 		if not isinstance(head_name, str) or head_name.lower() != ci_repo.lower():
 			# A fork PR's merge ref never reaches a droplet.
 			return "fork_head"
-		if head.get("ref") != run.get("head_branch"):
+		# A review dispatch runs on the default branch (ci_run_is_review_dispatch).
+		if not ci_run_is_review_dispatch(run) and head.get("ref") != run.get("head_branch"):
 			return "head_ref_mismatch"
 		return ""
 
@@ -1582,6 +1595,11 @@ class Scaler:
 		"""
 		if run.get("conclusion") != "cancelled":
 			return "not_cancelled"
+		if ci_run_is_review_dispatch(run):
+			# Its head is the default branch's and its concurrency group is per PR
+			# without cancel-in-progress: the re-run supersedes nothing, so a
+			# review dispatch (also one for a fork or closed PR) always re-runs.
+			return ""
 		state = self.ci_runs.get(run_id) or {}
 		kind = ci_run_kind(run)
 		if state.get("kind") == CI_INTERNAL_KIND or (kind is not None and kind[0] == CI_INTERNAL_KIND):
