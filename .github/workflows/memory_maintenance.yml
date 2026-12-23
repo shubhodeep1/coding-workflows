@@ -31,6 +31,9 @@ jobs:
           CALLER_REPOSITORY: ${{ github.repository }}
         run: |
           set -euo pipefail
+          # Job start for the ai-memory history trim budget (issue #11767): the
+          # 20-minute job cap also covers every step before the trim steps.
+          echo "MEMORY_MAINT_JOB_START_EPOCH=$(date +%s)" >> "${GITHUB_ENV:-/dev/null}"
           # Runs of this repository pinned to the protected promote-candidate
           # branch (promote cycle, docs/plans/pin-promote-cycle-to-candidate-plan.md)
           # check out its tip. Every other run leaves ref empty, which is
@@ -428,6 +431,8 @@ jobs:
           AI_MEMORY_HISTORY_RESTORE_SOURCE: ${{ github.event.inputs.history_restore || '' }}
           WORKFLOW_SRC_OUTCOME: ${{ steps.checkout_workflow_src.outcome }}
           WORKFLOW_SRC_REF: ${{ steps.promote_candidate_ref.outputs.workflow_src_ref }}
+          # The job's timeout-minutes in seconds (tests pin the two together).
+          AI_MEMORY_HISTORY_TRIM_JOB_BUDGET_SECONDS: "1200"
           PYTHONDONTWRITEBYTECODE: "1"
         run: |
           set -uo pipefail
@@ -447,16 +452,34 @@ jobs:
             echo "AI_MEMORY_HISTORY_TRIM mode=$(printf '%s' "${trim_mode}" | cut -c1-20) outcome=skipped reason=support_unavailable ${trim_fields}"
             exit 0
           fi
-          # Bounded below the 20-minute step cap so a slow fetch, bundle or
-          # restore download still ends with one AI_MEMORY_HISTORY_TRIM line
-          # (reason=prepare_timeout) instead of a silent step kill. Nothing
-          # is pushed to the memory branch before apply, but in on mode
+          # The 20-minute job cap also covers every earlier step (up to 16
+          # capped minutes plus the uncapped checkouts and compaction), so the
+          # helper gets the job time left minus 300 s kept for the bundle
+          # upload and apply, at most 1080 s. A slow fetch, bundle or restore
+          # download then still ends with one AI_MEMORY_HISTORY_TRIM line
+          # (reason=prepare_timeout) instead of a silent job kill, and with
+          # under 120 s left the run skips with reason=insufficient_time.
+          # Nothing is pushed to the memory branch before apply, but in on mode
           # prepare may already have deleted backup refs from earlier months,
           # so the timeout line reports deleted_backups=unknown.
+          job_budget="${AI_MEMORY_HISTORY_TRIM_JOB_BUDGET_SECONDS:-1200}"
+          [[ "${job_budget}" =~ ^[0-9]{1,6}$ ]] || job_budget=1200
+          now_epoch="$(date +%s)"
+          job_start="${MEMORY_MAINT_JOB_START_EPOCH:-}"
+          [[ "${job_start}" =~ ^[0-9]{1,12}$ ]] || job_start="${now_epoch}"
+          prepare_budget=$(( job_budget - (now_epoch - job_start) - 300 ))
+          if [ "${prepare_budget}" -gt 1080 ]; then
+            prepare_budget=1080
+          fi
+          if [ "${prepare_budget}" -lt 120 ]; then
+            echo "::warning::ai-memory history trim skipped: too little of the job's time is left for it; nothing changed."
+            echo "AI_MEMORY_HISTORY_TRIM mode=$(printf '%s' "${trim_mode}" | cut -c1-20) outcome=skipped reason=insufficient_time ${trim_fields}"
+            exit 0
+          fi
           # The step shell is bash -e: capture the status with || so a 124/137
           # reaches the prepare_timeout line below instead of ending the step.
           prepare_status=0
-          timeout --kill-after=30 1080 python3 "${trim_script}" prepare \
+          timeout --kill-after=30 "${prepare_budget}" python3 "${trim_script}" prepare \
             --output-dir "${RUNNER_TEMP:-/tmp}/ai-memory-history-trim" \
             --repo-root "${GITHUB_WORKSPACE}" || prepare_status=$?
           if [ "${prepare_status}" -eq 124 ] || [ "${prepare_status}" -eq 137 ]; then
@@ -501,10 +524,20 @@ jobs:
           TG_BOT_SECRET: ${{ secrets.TG_BOT_SECRET }}
           TG_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID || '' }}
           TG_ADMIN_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID || '' }}
+          # The job's timeout-minutes in seconds (tests pin the two together).
+          AI_MEMORY_HISTORY_TRIM_JOB_BUDGET_SECONDS: "1200"
           PYTHONDONTWRITEBYTECODE: "1"
         run: |
           set -uo pipefail
           trim_dir="${RUNNER_TEMP:-/tmp}/ai-memory-history-trim"
+          # The helper starts no lease push with too little job time left to
+          # read the pushed tree back (reason=insufficient_time); the last 60 s
+          # stay for the Telegram send and the later upload step.
+          job_start="${MEMORY_MAINT_JOB_START_EPOCH:-}"
+          job_budget="${AI_MEMORY_HISTORY_TRIM_JOB_BUDGET_SECONDS:-1200}"
+          if [[ "${job_start}" =~ ^[0-9]{1,12}$ ]] && [[ "${job_budget}" =~ ^[0-9]{1,6}$ ]]; then
+            export AI_MEMORY_HISTORY_TRIM_DEADLINE_EPOCH="$(( job_start + job_budget - 60 ))"
+          fi
           # The step shell is bash -e: capture the status with || so a
           # tree_mismatch exit 1 still reaches the Telegram ERROR alert below
           # before the step exits with it.

@@ -510,6 +510,20 @@ def test_tree_mismatch_exits_nonzero_and_logs(origin_env: OriginEnv, capsys, mon
 	assert "tree_mismatch" in result
 
 
+def test_apply_near_job_deadline_gives_up_before_any_push(origin_env: OriginEnv, capsys, monkeypatch) -> None:
+	old_tip = origin_env.tip()
+	rc, lines, _err = _run(origin_env, "prepare", capsys)
+	assert (rc, lines) == (0, [])
+	monkeypatch.setenv("AI_MEMORY_HISTORY_BACKUP_UPLOAD_OUTCOME", "success")
+	monkeypatch.setenv("AI_MEMORY_HISTORY_TRIM_DEADLINE_EPOCH", str(int(trim.time.time()) + 30))
+	rc, lines, _err = _run(origin_env, "apply", capsys)
+	assert rc == 0
+	fields = _fields(lines[0])
+	assert (fields["outcome"], fields["reason"]) == ("gave_up", "insufficient_time")
+	assert origin_env.tip() == old_tip
+	assert origin_env.tip(MONTH_REF) is None
+
+
 def test_log_line_never_carries_the_token(origin_env: OriginEnv, capsys, monkeypatch) -> None:
 	monkeypatch.setenv("GH_TOKEN", "sekrit-token-value")
 	monkeypatch.setenv("AI_MEMORY_HISTORY_TRIM_MODE", "dry_run")
@@ -763,7 +777,13 @@ def test_workflow_steps_order_ids_and_defaults() -> None:
 	assert "reason=disabled" in prepare_step["run"]
 	assert "reason=support_unavailable" in prepare_step["run"]
 	assert "reason=prepare_timeout" in prepare_step["run"]
-	assert "timeout --kill-after=30 1080 python3" in prepare_step["run"]
+	assert 'timeout --kill-after=30 "${prepare_budget}" python3' in prepare_step["run"]
+	assert "reason=insufficient_time" in prepare_step["run"]
+	# The trim budget tracks the job cap, which also covers every earlier step.
+	job_budget = str(job["timeout-minutes"] * 60)
+	assert env["AI_MEMORY_HISTORY_TRIM_JOB_BUDGET_SECONDS"] == job_budget
+	assert "MEMORY_MAINT_JOB_START_EPOCH=" in steps[0]["run"]
+	assert '"${GITHUB_ENV:-/dev/null}"' in steps[0]["run"]
 	assert '"${GITHUB_WORKSPACE}/.codex-workflow-src/scripts/ai_memory_history_trim.py"' in prepare_step["run"]
 	assert "${{" not in prepare_step["run"]
 
@@ -783,6 +803,8 @@ def test_workflow_steps_order_ids_and_defaults() -> None:
 	assert "/.codex-workflow-src/scripts/ai_memory_history_trim.py" in apply_step["run"]
 	assert "tg_send_msg" in apply_step["run"]
 	assert "verify_incomplete" in apply_step["run"]
+	assert apply_step["env"]["AI_MEMORY_HISTORY_TRIM_JOB_BUDGET_SECONDS"] == job_budget
+	assert "AI_MEMORY_HISTORY_TRIM_DEADLINE_EPOCH" in apply_step["run"]
 	assert "${{" not in apply_step["run"]
 	# The step shell is bash -e, so a non-zero helper exit is captured with ||.
 	assert "|| prepare_status=$?" in prepare_step["run"]
@@ -886,3 +908,27 @@ def test_prepare_step_logs_prepare_timeout_under_bash_e(tmp_path: Path, restore_
 	assert len(lines) == 1, result.stdout
 	fields = _fields(lines[0])
 	assert (fields["outcome"], fields["reason"], fields["deleted_backups"]) == ("error", "prepare_timeout", deleted)
+
+
+def test_prepare_step_skips_with_insufficient_time_late_in_the_job(tmp_path: Path) -> None:
+	import time as _time
+
+	workspace, _sent = _fake_support(tmp_path, "import sys\nsys.exit(124)\n")
+	result = _run_step_bash(
+		_step_run("Prepare ai-memory history trim"),
+		workspace,
+		tmp_path,
+		{
+			"AI_MEMORY_HISTORY_TRIM_MODE": "on",
+			"AI_MEMORY_HISTORY_TRIM_MIN_COMMITS": "10000",
+			"AI_MEMORY_HISTORY_RESTORE_SOURCE": "",
+			"WORKFLOW_SRC_OUTCOME": "success",
+			"WORKFLOW_SRC_REF": "stable",
+			"MEMORY_MAINT_JOB_START_EPOCH": str(int(_time.time()) - 1000),
+		},
+	)
+	assert result.returncode == 0, result.stderr
+	lines = [line for line in result.stdout.splitlines() if line.startswith(f"{trim.LOG_PREFIX} ")]
+	assert len(lines) == 1, result.stdout
+	fields = _fields(lines[0])
+	assert (fields["outcome"], fields["reason"], fields["deleted_backups"]) == ("skipped", "insufficient_time", "0")

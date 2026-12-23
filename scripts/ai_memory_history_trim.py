@@ -77,6 +77,10 @@ BLOCKING_RULE_TYPES = frozenset({"non_fast_forward", "update", "pull_request"})
 MAX_LEASE_ATTEMPTS = 8
 BACKOFF_CAP_SECONDS = 15.0
 VERIFY_FETCH_DEPTH = 200
+# apply starts no lease push (or restore upload) with less than this left
+# before AI_MEMORY_HISTORY_TRIM_DEADLINE_EPOCH, so the job deadline cannot end
+# it between the push and the tree read-back.
+APPLY_PUSH_RESERVE_SECONDS = 120
 GH_API_TIMEOUT_SECONDS = 120
 BOT_NAME = "codex-bot"
 BOT_EMAIL = "codex-bot@users.noreply.invalid"
@@ -223,6 +227,18 @@ def _run_token() -> tuple[str, str]:
 	run_id = run_id if re.fullmatch(r"[0-9]{1,20}", run_id) else "local"
 	attempt = attempt if re.fullmatch(r"[0-9]{1,6}", attempt) else "1"
 	return run_id, attempt
+
+
+def _apply_out_of_time() -> bool:
+	"""True when the job deadline leaves too little time for a push and its read-back.
+
+	AI_MEMORY_HISTORY_TRIM_DEADLINE_EPOCH is set by the apply step from the job
+	start and timeout; unset or invalid means no deadline (local runs, tests).
+	"""
+	raw = os.environ.get("AI_MEMORY_HISTORY_TRIM_DEADLINE_EPOCH", "").strip()
+	if not re.fullmatch(r"[0-9]{1,12}", raw):
+		return False
+	return int(raw) - time.time() < APPLY_PUSH_RESERVE_SECONDS
 
 
 def _backoff_seconds(attempt: int) -> float:
@@ -740,6 +756,9 @@ def _apply_trim(state: dict[str, Any], output_dir: Path, repo_root: Path) -> int
 	local_tip = first_tip
 	for attempt in range(1, MAX_LEASE_ATTEMPTS + 1):
 		state["attempts"] = attempt
+		if _apply_out_of_time():
+			state["outcome"], state["reason"] = "gave_up", "insufficient_time"
+			return 0
 		heads = _ls_remote(repo_git, url, f"refs/heads/{branch}")
 		if heads is None:
 			state["outcome"], state["reason"] = "gave_up", "ls_remote_failed"
@@ -822,6 +841,9 @@ def _apply_restore(state: dict[str, Any], output_dir: Path, repo_root: Path) -> 
 	backup_tip = _git_out(repo_git, ["rev-parse", "--verify", "refs/restore/backup^{commit}"], "rev_parse_failed")
 
 	upload_ref = ""
+	if _apply_out_of_time():
+		state["outcome"], state["reason"] = "gave_up", "insufficient_time"
+		return 0
 	if not restore_ref:
 		# Upload the old history once, so each lease attempt below is a
 		# small push. The temporary ref is deleted afterwards.
@@ -835,6 +857,9 @@ def _apply_restore(state: dict[str, Any], output_dir: Path, repo_root: Path) -> 
 	try:
 		for attempt in range(1, MAX_LEASE_ATTEMPTS + 1):
 			state["attempts"] = attempt
+			if _apply_out_of_time():
+				state["outcome"], state["reason"] = "gave_up", "insufficient_time"
+				return 0
 			current = _fetch_branch(repo_git, url, branch)
 			if current is None:
 				state["outcome"], state["reason"] = "gave_up", "fetch_failed"
