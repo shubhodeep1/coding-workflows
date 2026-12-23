@@ -257,9 +257,13 @@ if [ -z "${tests_file_real}" ]; then
 		diff_file_size="$(stat -c %s "${root}/inputs/diff.txt" 2>/dev/null)" || diff_file_size=""
 		if [[ "${diff_file_size}" =~ ^[0-9]+$ ]] && [ "${diff_file_size}" -le 4194304 ]; then
 			diff_file_ready=true
-		else
+		elif [[ "${diff_file_size}" =~ ^[0-9]+$ ]]; then
 			rm -f -- "${root}/inputs/diff.txt"
 			gate_log "outcome=warning reason=diff_file_too_large"
+		else
+			# The size could not be read: not an oversized diff.
+			rm -f -- "${root}/inputs/diff.txt"
+			gate_log "outcome=warning reason=diff_file_failed"
 		fi
 	else
 		rm -f -- "${root}/inputs/diff.txt"
