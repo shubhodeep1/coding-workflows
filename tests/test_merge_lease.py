@@ -367,6 +367,20 @@ class FinalCiPendingMark(unittest.TestCase):
 		self.assertEqual(h.state["statuses"][HEAD][0]["state"], "pending")
 		self.assertIn("ai:final-ci-merge-pending", h.state["labels"]["7"])
 
+	def test_cancelled_attempt_reason_changes_description_and_log(self) -> None:
+		"""Issue #11721: a cancelled final-CI attempt marks with its own token."""
+		desc = "Final CI attempt cancelled (ci_attempt_cancelled); merges when a rerun on this head passes"
+		h = _Harness({})
+		res = h.lib(f'_pr_final_ci_merge_pending_mark 7 {HEAD} ci_attempt_cancelled; echo "OUT=$PR_FINAL_CI_MERGE_PENDING_OUTCOME"')
+		self.assertIn(f"FINAL_CI_MERGE_PENDING pr=7 head={HEAD} outcome=marked reason=ci_attempt_cancelled\n", res.stdout)
+		self.assertIn("OUT=marked", res.stdout)
+		status_call = [c for c in h.calls if f"/statuses/{HEAD}" in c][0]
+		self.assertIn(f"description={desc}", status_call)
+		self.assertLess(len(desc), 140)
+		self.assertEqual(h.state["statuses"][HEAD][0]["state"], "pending")
+		self.assertEqual(h.state["statuses"][HEAD][0]["context"], "ai-review/final-ci-merge-pending")
+		self.assertIn("ai:final-ci-merge-pending", h.state["labels"]["7"])
+
 	def test_unknown_reason_maps_to_checks_wait_timeout(self) -> None:
 		h = _Harness({})
 		res = h.lib(f"_pr_final_ci_merge_pending_mark 7 {HEAD} bogus")
@@ -451,7 +465,7 @@ class ReleaseTick(unittest.TestCase):
 	def _resume(self, statuses: list[dict], checks_rc: int = 0, checks_outcome: str = "ok", fresh_rc: int = 0,
 			ci_state: str = "success", extra_labels: list[str] | None = None, env: dict[str, str] | None = None,
 			head_ref: str | None = None, head_repo: str | None = None, fail: list[str] | None = None,
-			total: int = 1) -> _Harness:
+			total: int = 1, ci_cancelled: str = "") -> _Harness:
 		pulls = [_pull(7, head_ref=head_ref, sha=HEAD)]
 		if head_repo is not None:
 			pulls[0]["head"]["repo"]["full_name"] = head_repo
@@ -461,7 +475,7 @@ class ReleaseTick(unittest.TestCase):
 		if fail:
 			st["fail"] = fail
 		h = _Harness(st)
-		stubs = (f"_pr_wait_for_required_checks() {{ PR_CHECKS_WAIT_OUTCOME={checks_outcome}; PR_CHECKS_LAST_CI_STATE={ci_state}; PR_CHECKS_LAST_TOTAL={total}; echo \"WAIT_ARGS=$*\"; echo \"OPT_GATE=${{PR_CHECKS_OPTIONAL_FAILURE_GATE_CALLER:-unset}}\"; return {checks_rc}; }}\n"
+		stubs = (f"_pr_wait_for_required_checks() {{ PR_CHECKS_WAIT_OUTCOME={checks_outcome}; PR_CHECKS_LAST_CI_STATE={ci_state}; PR_CHECKS_LAST_TOTAL={total}; PR_CHECKS_WAIT_CI_CANCELLED={ci_cancelled}; echo \"WAIT_ARGS=$*\"; echo \"OPT_GATE=${{PR_CHECKS_OPTIONAL_FAILURE_GATE_CALLER:-unset}}\"; echo \"PROBE=${{PR_CHECKS_CI_CANCELLED_PROBE:-unset}}\"; return {checks_rc}; }}\n"
 			f"_pr_base_fresh_for_merge() {{ PR_BASE_FRESHNESS_OUTCOME=lease_wait; return {fresh_rc}; }}\n")
 		res = h.train_fn(stubs + '_mt_final_ci_merge_resume "${PRS_JSONL}" ""', {"PRS_JSONL": self._prs_jsonl(pulls, labels), **(env or {})})
 		h.out = res.stdout + res.stderr  # type: ignore[attr-defined]
@@ -683,6 +697,110 @@ class ReleaseTick(unittest.TestCase):
 		self.assertIn("reason=no_marker_on_head", h.out)  # type: ignore[attr-defined]
 		self.assertNotIn("merged", h.state)
 
+
+class CancelledAttemptResume(unittest.TestCase):
+	"""Issue #11721: the poll tick merges a head whose final CI attempt was
+	cancelled once a rerun on the same head passes (PR #11694, 2026-12-22)."""
+
+	_prs_jsonl = ReleaseTick._prs_jsonl
+	_resume = ReleaseTick._resume
+	GATE = ReleaseTick.GATE
+
+	@staticmethod
+	def _mark(age_s: int = 600) -> dict:
+		return dict(ReleaseTick.MARK, created_at=_iso(age_s),
+			description="Final CI attempt cancelled (ci_attempt_cancelled); merges when a rerun on this head passes")
+
+	def _cancelled(self, mark: dict, **kwargs) -> _Harness:
+		return self._resume([mark, self.GATE], checks_rc=1, checks_outcome="failed", ci_state="failure",
+			ci_cancelled="true", **kwargs)
+
+	def test_the_probe_is_requested(self) -> None:
+		h = self._resume([self._mark(), self.GATE])
+		self.assertIn("PROBE=true", h.out)  # type: ignore[attr-defined]
+		self.assertIn(f"WAIT_ARGS=7 {HEAD} main 0", h.out)  # type: ignore[attr-defined]
+
+	def test_rerun_not_started_waits_and_keeps_the_label(self) -> None:
+		h = self._cancelled(self._mark())
+		self.assertIn(f"FINAL_CI_MERGE_RESUME pr=7 head={HEAD} outcome=waiting reason=ci_attempt_cancelled", h.out)  # type: ignore[attr-defined]
+		self.assertNotIn("required_checks_failed", h.out)  # type: ignore[attr-defined]
+		self.assertNotIn("merged", h.state)
+		self.assertIn("ai:final-ci-merge-pending", h.state["labels"]["7"])
+		self.assertEqual(h.state["statuses"][HEAD][0]["state"], "pending")
+
+	def test_a_timeout_marker_also_waits_on_a_cancelled_attempt(self) -> None:
+		h = self._cancelled(dict(ReleaseTick.MARK, created_at=_iso(600)))
+		self.assertIn("outcome=waiting reason=ci_attempt_cancelled", h.out)  # type: ignore[attr-defined]
+		self.assertIn("ai:final-ci-merge-pending", h.state["labels"]["7"])
+
+	def test_green_rerun_merges_at_the_same_head(self) -> None:
+		h = self._resume([self._mark(), self.GATE])
+		self.assertIn("outcome=auto_merge_enabled reason=final_ci_green method=squash", h.out)  # type: ignore[attr-defined]
+		merged = h.state["merged"][0]
+		self.assertIn("--match-head-commit", merged)
+		self.assertIn(HEAD, merged)
+		self.assertNotIn("ai:final-ci-merge-pending", h.state["labels"]["7"])
+		self.assertEqual(h.state["statuses"][HEAD][0]["state"], "success")
+
+	def test_real_failure_on_the_rerun_drops_the_mark(self) -> None:
+		for value in ("false", ""):
+			with self.subTest(cancelled=value):
+				h = self._resume([self._mark(), self.GATE], checks_rc=1, checks_outcome="failed", ci_state="failure",
+					ci_cancelled=value)
+				self.assertIn("outcome=dropped reason=required_checks_failed", h.out)  # type: ignore[attr-defined]
+				self.assertNotIn("ci_attempt_cancelled", h.out.replace("(ci_attempt_cancelled)", ""))  # type: ignore[attr-defined]
+				self.assertNotIn("merged", h.state)
+				self.assertNotIn("ai:final-ci-merge-pending", h.state["labels"]["7"])
+
+	def test_unknown_probe_waits_only_on_a_cancelled_attempt_marker(self) -> None:
+		h = self._resume([self._mark(), self.GATE], checks_rc=1, checks_outcome="failed", ci_state="failure",
+			ci_cancelled="unknown")
+		self.assertIn(f"FINAL_CI_MERGE_RESUME pr=7 head={HEAD} outcome=waiting reason=ci_attempt_cancelled ci_attempt=unknown", h.out)  # type: ignore[attr-defined]
+		self.assertNotIn("merged", h.state)
+		self.assertIn("ai:final-ci-merge-pending", h.state["labels"]["7"])
+		expired = self._resume([self._mark(7 * 3600), self.GATE], checks_rc=1, checks_outcome="failed", ci_state="failure",
+			ci_cancelled="unknown")
+		self.assertIn("reason=ci_cancelled_rerun_expired", expired.out)  # type: ignore[attr-defined]
+		self.assertNotIn("ai:final-ci-merge-pending", expired.state["labels"]["7"])
+		timeout_mark = self._resume([dict(ReleaseTick.MARK, created_at=_iso(600)), self.GATE], checks_rc=1,
+			checks_outcome="failed", ci_state="failure", ci_cancelled="unknown")
+		self.assertIn("outcome=dropped reason=required_checks_failed", timeout_mark.out)  # type: ignore[attr-defined]
+		self.assertNotIn("ai:final-ci-merge-pending", timeout_mark.state["labels"]["7"])
+
+	def test_expired_marker_is_dropped_with_a_warning(self) -> None:
+		h = self._cancelled(self._mark(7 * 3600))
+		self.assertIn(f"::warning::FINAL_CI_MERGE_RESUME pr=7 head={HEAD} outcome=dropped reason=ci_cancelled_rerun_expired", h.out)  # type: ignore[attr-defined]
+		self.assertNotIn("merged", h.state)
+		self.assertNotIn("ai:final-ci-merge-pending", h.state["labels"]["7"])
+		h2 = self._cancelled(self._mark(7 * 3600), env={"FINAL_CI_CANCELLED_RERUN_MAX_HOURS": "12"})
+		self.assertIn("outcome=waiting reason=ci_attempt_cancelled", h2.out)  # type: ignore[attr-defined]
+		self.assertIn("ai:final-ci-merge-pending", h2.state["labels"]["7"])
+
+	def test_invalid_bound_falls_back_to_six_hours(self) -> None:
+		for value in ("abc", "0", "-3", "9999999"):
+			with self.subTest(value=value):
+				h = self._cancelled(self._mark(7 * 3600), env={"FINAL_CI_CANCELLED_RERUN_MAX_HOURS": value})
+				self.assertIn("reason=ci_cancelled_rerun_expired (marker older than 6h", h.out)  # type: ignore[attr-defined]
+				h2 = self._cancelled(self._mark(5 * 3600), env={"FINAL_CI_CANCELLED_RERUN_MAX_HOURS": value})
+				self.assertIn("outcome=waiting reason=ci_attempt_cancelled", h2.out)  # type: ignore[attr-defined]
+
+	def test_unparseable_created_at_is_not_expired(self) -> None:
+		h = self._cancelled(dict(self._mark(), created_at="not-a-time"))
+		self.assertIn("outcome=waiting reason=ci_attempt_cancelled", h.out)  # type: ignore[attr-defined]
+		self.assertNotIn("ci_cancelled_rerun_expired", h.out)  # type: ignore[attr-defined]
+
+	def test_a_new_head_after_the_mark_drops_without_merging(self) -> None:
+		# The marker sits on the old head; the PR's current head has none.
+		h = self._resume([self.GATE], checks_rc=1, checks_outcome="failed", ci_cancelled="true")
+		self.assertIn("outcome=dropped reason=no_marker_on_head", h.out)  # type: ignore[attr-defined]
+		self.assertNotIn("WAIT_ARGS", h.out)  # type: ignore[attr-defined]
+		self.assertNotIn("merged", h.state)
+		self.assertNotIn("ai:final-ci-merge-pending", h.state["labels"]["7"])
+
+	def test_a_forged_marker_authorizes_nothing(self) -> None:
+		h = self._cancelled(dict(self._mark(), creator={"login": "someone-else"}))
+		self.assertIn("reason=no_marker_on_head", h.out)  # type: ignore[attr-defined]
+		self.assertNotIn("merged", h.state)
 
 
 def _metrics(out: str) -> list[dict[str, str]]:
