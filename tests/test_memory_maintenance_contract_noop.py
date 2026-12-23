@@ -68,6 +68,23 @@ def test_extraction_step_has_step_timeout() -> None:
 	assert job["timeout-minutes"] == 20
 
 
+def test_checkout_repository_is_shallow() -> None:
+	# Run 51375065883: fetch-depth: 0 fetched every ref (~11,700) in 814 s and
+	# the job was cancelled at its 20-minute limit. No step reads history;
+	# scripts/ai_memory.py makes its own clone from the origin URL.
+	job = yaml.safe_load(_workflow_text())["jobs"]["memory_maintenance"]
+	checkout_steps = [
+		step
+		for step in job["steps"]
+		if step.get("name") == "Checkout repository"
+	]
+	assert len(checkout_steps) == 1
+	checkout_with = checkout_steps[0]["with"]
+	assert checkout_with["fetch-depth"] == 1
+	assert checkout_with["ref"] == "${{ steps.promote_candidate_ref.outputs.ref }}"
+	assert checkout_with["token"] == "${{ secrets.GH_PAT }}"
+
+
 def test_memory_steps_forward_single_branch_clone_switch() -> None:
 	# The off switch is read from os.environ, so both memory-writing steps map
 	# the repository variable; an empty value keeps the fast path on (#8295).
