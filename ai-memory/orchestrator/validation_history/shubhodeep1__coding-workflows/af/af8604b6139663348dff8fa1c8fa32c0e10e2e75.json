@@ -1,0 +1,19 @@
+{
+  "entries": [
+    {
+      "context": "validation passed",
+      "cycle": 1,
+      "outcome": "passed",
+      "raw_conclusion": "success",
+      "raw_status": "pass",
+      "recorded_at": "2026-12-23T06:45:00Z",
+      "run_attempt": 1,
+      "run_id": 51266656719,
+      "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/51266656719",
+      "source": "orchestrate_poll.mark_validation_complete"
+    }
+  ],
+  "integration_sha": "af8604b6139663348dff8fa1c8fa32c0e10e2e75",
+  "repository": "shubhodeep1/coding-workflows",
+  "schema_version": "v1"
+}
