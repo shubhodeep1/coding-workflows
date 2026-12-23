@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: What should this fix deliver, given that the logs for run 51366408461 are unavailable and the root cause cannot be confirmed?\nChoices:\nA) Make the failure visible only, and record the run as transient or inconclusive in the plan. This means: put the gate's underlying reason (for example `reason=container_rc_124`) on the existing `PREPUSH_TEST_GATE phase=resolver` line, add a log line on the silent `mkdir` path (L1355-1357) under the same prefix, and add contract tests for both. The combined-resolution gate and its park-on-second-unverified guard stay unchanged. (RECOMMENDED)\nB) Do A, and also change which tests the gate selects, or which dependencies the gate image has, for consumer repos whose tests import missing modules (PIL, `error_logger`).\nC) Make no code change. Record the failure as transient: the first `unverified` result already retries by design, and a second one parks.\n**Note:** B depends on root-cause evidence nobody has seen yet. It may not be verifiable and could bounce back for re-clarification.\nQ2: The heal-scope marker allows only `.github/workflows/review_autofix.yml`, `.github/workflows/workflow_failure_heal_non_retryable_backfill.yml`, `tests/**` and `changelog.d/*.md`, but the affected files are all scripts. May the implementation edit scripts?\nChoices:\nA) Yes. Widen the scope to include `scripts/review_conflict_resolve.sh`, `scripts/prepush_test_gate_run.sh` and `scripts/review_autofix_step_prepush_test_gate.sh`. (RECOMMENDED)\nB) No. Stay strictly inside the marker's paths.\n**Note:** B is incompatible with Q1:A and Q1:B, because both need script edits. Under B, only Q1:C can be delivered.\nQ3: Open PR #11798 (for issue #11790) edits the same three scripts. How should this issue relate to it?\nChoices:\nA) Go ahead independently now and resolve any conflicts at merge time.\nB) Wait for #11798 to merge, then plan against the merged code so the two changes don't collide in `scripts/review_conflict_resolve.sh`. (RECOMMENDED)\nC) Close this issue as a duplicate of #11790. #11798 already addresses this resolver-gate `unverified` failure.\n**Note:** C makes Q1 and Q2 moot.",
+  "fingerprint": "55e8853bc5ca69c37aa7e78a26176b23de5f681c4fa25337cd2f251fcb725989",
+  "lineage": {
+    "issue_number": 11837,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51378786224",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51378786224",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261223161928_2cb2da6c91",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11837,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51378786224"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #11837 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-23T16:19:28Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
