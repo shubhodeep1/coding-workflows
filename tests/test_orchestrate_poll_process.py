@@ -11049,6 +11049,15 @@ def test_security_pass_judge_validation_route_blocks_then_clean_pass_dispatches(
 
 	clean_state = _base_state()
 	clean_state["integration_branch"] = "orchestrator/project-192"
+	# #11801: a stale validation origin from an earlier cycle must not turn a
+	# judge-entered pass into a final-merge retry.
+	clean_state.update(
+		{
+			"security_pass_origin": "validation",
+			"security_pass_origin_validation_cycle": 1,
+			"security_pass_origin_head_sha": "b" * 40,
+		}
+	)
 	clean = _run_poller(
 		state=clean_state,
 		enable_validation="true",
@@ -11061,6 +11070,9 @@ def test_security_pass_judge_validation_route_blocks_then_clean_pass_dispatches(
 	assert clean["latest_state"]["status"] == "validating"
 	assert clean["latest_state"]["security_pass_status"] == "passed"
 	assert len(clean["validation_dispatches"]) == 1
+	assert "security_pass_origin" not in clean["latest_state"]
+	assert "security_pass_origin_head_sha" not in clean["latest_state"]
+	assert "VALIDATION_PASS_FINAL_MERGE_RETRY" not in clean["stdout"] + clean["stderr"]
 
 
 def test_security_pass_external_finalize_route_blocks_then_clean_pass_completes() -> None:
@@ -11673,6 +11685,11 @@ def test_security_pass_validation_complete_route_blocks_then_clean_pass_complete
 		assert result["latest_state"]["status"] == expected_status
 		if findings:
 			assert result["latest_state"]["final_merge_status"] == "pending"
+			# #11801: a pass that opens a fix issue keeps today's path (judge,
+			# then a new validation), so no validation origin survives it.
+			assert "security_pass_origin" not in result["latest_state"]
+			assert "security_pass_origin_validation_cycle" not in result["latest_state"]
+			assert "security_pass_origin_head_sha" not in result["latest_state"]
 		else:
 			assert result["latest_state"]["security_pass_status"] == "passed"
 			assert result["latest_state"]["final_merge_status"] == "merged"
@@ -11875,6 +11892,103 @@ def test_security_pass_validation_origin_head_moved_falls_back_to_judge() -> Non
 	assert result.get("merged_prs", []) == []
 	assert result["validation_dispatches"] == []
 	assert result["tracking_labels"] == ["ai:done"]
+
+
+def test_security_pass_validation_origin_survives_fail_closed_first_attempt() -> None:
+	"""#11801: a validation-entered pass that fails closed before its
+	start-of-pass write keeps the validation origin, so the clean resume on
+	the next poll retries the final merge without a judge run or a second
+	validation."""
+	final_pr = _validation_origin_final_pr(number=814)
+	state = _base_state(status="validating")
+	state.update(
+		{
+			"integration_branch": "orchestrator/project-192",
+			"validation_cycle": 2,
+			"final_merge_pr": final_pr["number"],
+			"final_merge_status": "pending",
+		}
+	)
+	state["waves"][0]["issues"][0]["status"] = "merged"
+	first = _run_poller(
+		state=state,
+		enable_validation="true",
+		max_validate_cycles="3",
+		enable_security_pass="true",
+		security_audit_payload=_security_audit_findings_payload(),
+		tracking_labels=["ai:validated"],
+		issue_labels={10: ["ai:merged"]},
+		prs=[final_pr],
+		existing_branches=["main", "orchestrator/project-192"],
+		env_overrides={"MOCK_GIT_WORKTREE_ADD_FAIL_SUBSTR": "security-pass-audit-wt-"},
+	)
+	first_state = first["latest_state"]
+	assert "SECURITY_PASS_FAILED reason=engine_unavailable" in first["stdout"] + first["stderr"]
+	assert first_state["status"] == "security-pass"
+	assert first_state["security_pass_origin"] == "validation"
+	assert first_state["security_pass_origin_validation_cycle"] == 2
+	assert "security_pass_origin_head_sha" not in first_state
+	assert first["validation_dispatches"] == []
+
+	head_sha = first["sandbox_sha_aliases"]["__integration_head__"]
+	second = _run_poller(
+		state=_realias_integration_head(first_state, head_sha),
+		enable_validation="true",
+		max_validate_cycles="3",
+		enable_security_pass="true",
+		security_audit_payload=_security_audit_findings_payload(),
+		tracking_labels=first["tracking_labels"],
+		issue_labels={10: ["ai:merged"]},
+		prs=[final_pr],
+		existing_branches=["main", "orchestrator/project-192"],
+	)
+	output = second["stdout"] + second["stderr"]
+	second_head_sha = second["sandbox_sha_aliases"]["__integration_head__"]
+	assert f"SECURITY_PASS_CLEAN tracking_issue=192 head_sha={second_head_sha}" in output
+	assert "Running judge evaluation" not in output
+	assert second["validation_dispatches"] == []
+	assert (
+		f"VALIDATION_PASS_FINAL_MERGE_RETRY tracking_issue=192 cycle=2 head_sha={second_head_sha} outcome=retry_merge"
+		in output
+	)
+	assert second["latest_state"]["status"] == "complete"
+	assert second["latest_state"]["final_merge_status"] == "merged"
+
+
+def test_security_pass_disabled_validation_complete_records_no_origin() -> None:
+	"""#11801: with the security pass off, a deferred final merge after a
+	passed validation behaves as before: no origin fields, no retry line."""
+	final_pr = _validation_origin_final_pr(number=815)
+	state = _base_state(status="validating")
+	state.update(
+		{
+			"integration_branch": "orchestrator/project-192",
+			"validation_cycle": 2,
+			"final_merge_pr": final_pr["number"],
+			"final_merge_status": "pending",
+		}
+	)
+	state["waves"][0]["issues"][0]["status"] = "merged"
+	result = _run_poller(
+		state=state,
+		enable_validation="true",
+		max_validate_cycles="3",
+		enable_security_pass="false",
+		tracking_labels=["ai:validated"],
+		issue_labels={10: ["ai:merged"]},
+		prs=[final_pr],
+		existing_branches=["main", "orchestrator/project-192"],
+		blocked_check_shas=[final_pr["headSha"]],
+	)
+	output = result["stdout"] + result["stderr"]
+	assert "SECURITY_PASS_SKIPPED_DISABLED tracking_issue=192" in output
+	assert "VALIDATION_PASS_FINAL_MERGE_RETRY" not in output
+	assert "Running judge evaluation" not in output
+	assert result["validation_dispatches"] == []
+	assert result.get("merged_prs", []) == []
+	assert result["latest_state"]["final_merge_status"] == "pending"
+	for key in ("security_pass_origin", "security_pass_origin_validation_cycle", "security_pass_origin_head_sha"):
+		assert key not in result["latest_state"]
 
 
 def test_security_pass_validation_complete_uses_verified_pr_head_when_integration_branch_is_deleted() -> None:

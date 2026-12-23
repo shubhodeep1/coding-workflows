@@ -11474,7 +11474,8 @@ SECURITY_PASS_AUDIT_SUPPORT_ROOT=""
 #   resume      the poll loop's `security-pass` resume arm
 # A clean pass returns to `validating` + `ai:validated` only when this is
 # validation/resume AND the persisted state records a validation origin for
-# the current validation cycle (security_pass_origin*), so the existing
+# the current validation cycle with its 40-hex head (security_pass_origin*),
+# so the existing
 # `validating` wait loop retries mark_validation_complete, which retries the
 # final merge only while the integration head is the one validation passed.
 SECURITY_PASS_ENTRY_ORIGIN=""
@@ -11489,6 +11490,7 @@ _security_pass_clean_next_status() {
         if jq -e '
           (.security_pass_origin // "") == "validation"
           and ((.security_pass_origin_validation_cycle // -1) == (.validation_cycle // 1))
+          and ((.security_pass_origin_head_sha // "") | test("^[0-9a-f]{40}$"))
         ' "${STATE_FILE}" >/dev/null 2>&1; then
           printf 'validating\n'
           return 0
@@ -12010,6 +12012,14 @@ run_security_pass_inline() {
         .security_pass_origin = "validation"
         | .security_pass_origin_validation_cycle = (.validation_cycle // 1)
         | .security_pass_origin_head_sha = ($head | ascii_downcase)
+      elif ($entry_origin == "validation" or $entry_origin == "resume")
+        and (.security_pass_origin // "") == "validation"
+        and ((.security_pass_origin_validation_cycle // -1) == (.validation_cycle // 1))
+        and ((.security_pass_origin_head_sha // "") == "")
+      then
+        # Origin pre-recorded by mark_validation_complete (or kept across a
+        # fail-closed attempt) without a head yet: record it now.
+        .security_pass_origin_head_sha = ($head | ascii_downcase)
       else . end
   ' "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
   reconcile_tracking_body_after_security_pass_transition
@@ -23163,6 +23173,20 @@ mark_validation_complete() {
 		and (.security_pass_status // "") == "passed"
 	' "${STATE_FILE}" >/dev/null 2>&1; then
 		_mvc_retry_entry="true"
+	fi
+	# Issue #11801: record the validation origin and cycle before the gate,
+	# so a pass that fails closed before its start-of-pass write (fetch,
+	# checkout, asset or ref failure) still resumes as a validation-origin
+	# pass.  The head is left to the start-of-pass write; an origin already
+	# recorded for this cycle is kept.
+	if [ "${ENABLE_SECURITY_PASS}" = "true" ]; then
+		jq 'if (.security_pass_origin // "") == "validation"
+				and (.security_pass_origin_validation_cycle // -1) == (.validation_cycle // 1)
+			then . else
+				.security_pass_origin = "validation"
+				| .security_pass_origin_validation_cycle = (.validation_cycle // 1)
+				| del(.security_pass_origin_head_sha)
+			end' "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
 	fi
 	SECURITY_PASS_ENTRY_ORIGIN="validation"
 	if ! ensure_security_pass_before_completion "${integration_branch}" "${default_branch}" "${_security_final_pr_json}"; then
