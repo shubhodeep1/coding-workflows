@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: Which area of the repository should this issue change?\nChoices:\nA) One pipeline phase workflow (clarify, plan, implement, or review and autofix). Please name it in your answer. (RECOMMENDED)\nB) The orchestrator (polling, judge, integration sync, stall recovery)\nC) Daily operations tooling (workflow log analysis, issue/PR audit, stage switch watch, web egress review)\nD) Documentation only (README.md, docs/, agents.d fragments)\nE) Something else. Please name the file, workflow or script.\nQ2: What exactly is wrong today? Please give a concrete symptom.\nChoices:\nA) A failure or bug with a link to the workflow run, issue or PR, plus the expected and actual result (RECOMMENDED)\nB) A performance or cost problem (run time, runner slots, API rate limit, token spend), with the metric to improve\nC) A missing feature, described as the behaviour you want\nD) Readability or maintainability of a named file, with no change in behaviour\nQ3: What result should count as done?\nChoices:\nA) A specific check you can see passes: a test, a log line, or a run that succeeds (RECOMMENDED)\nB) A number moves past a threshold you name (for example, run time under N minutes)\nC) A doc or behaviour change you describe in your answer",
+  "fingerprint": "c6012fd1e245b894a0e6822740b3d5abda448ce17507d3b8d5f16f7f65e9420b",
+  "lineage": {
+    "issue_number": 11853,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51419091972",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51419091972",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261223193504_a9ea428515",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11853,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51419091972"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #11853 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-23T19:35:04Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
