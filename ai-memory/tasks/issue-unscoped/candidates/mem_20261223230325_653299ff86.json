@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/implement.yml:2647-2661 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The failed-read backoff `sleep $((attempt * 15))` at line 2660 also runs after the fifth and final attempt, so it sleeps 75 s with no retry following. The comment at lines 2642-2644 (\"15-60 s\") and changelog.d/11812-implement-comments-rate-limit-wait.md line 8 list only four waits.\n  WHY: Every terminal read failure holds the runner 75 s longer than needed (225 s total sleep, against 30 s before the change) and logs a misleading \"retrying...\" message. The result is still correct. All reviewers rated this NIT (mapped to low). Suggested fix: `[ \"${attempt}\" -lt 5 ] && sleep $((attempt * 15))`.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- .github/workflows/implement.yml:2659-2661 | severity=low (NIT) | confidence=5\n  PROBLEM: The failed-read backoff was raised to `attempt * 15` but is not conditional on another try following. On attempt 5 it still prints \"retrying...\", sleeps 75 s and leaves the loop. The real sequence is 15, 30, 45, 60 and 75 s, while the comment says 15-60 s and changelog line 8 says \"15, 30, 45 and 60 seconds\".\n  WHY: Every read failure that ends the loop holds the runner 75 s longer than needed. A permanent 404 or 422 (`scripts/gh_helpers.sh` lines 3382-3388 returns 2) now sleeps 225 s, against 30 s before. The step's result is still correct. The log line and comment say a retry is coming when it is not.\n- HARDENING: line 2660, use `[ \"${attempt}\" -lt 5 ] && sleep $((attempt * 15))`. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- .github/workflows/implement.yml:2659-2661 | severity=low (NIT) | confidence=5\n  PROBLEM: The backoff runs after every failed read, including the fifth and last, when there is no sixth read to wait for.\n  WHY: A terminal read failure holds the runner 75 s before `::error::Unable to read issue comments`. A permanent 4xx sleeps 15+30+45+60+75 = 225 s. The comment at lines 2642-2644 and the changelog describe only four waits. This is wasted time and does not give a wrong result.\n- HARDENING: line 2660, use `if [ \"${attempt}\" -lt 5 ]; then sleep $((attempt * 15)); fi`. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/implement.yml:2647-2661 (`sleep $((attempt * 15))` at line 2660) | severity=low (NIT) | confidence=5\n  PROBLEM: The retry loop sleeps after the fifth and final failed read, although no further attempt follows. The final sleep is 75 s.\n  WHY: When the loop is exhausted on a non-primary failure, the workflow waits an unnecessary 75 s before reporting the read failure. This also exceeds the four documented backoffs of 15, 30, 45 and 60 s.\n- HARDENING: line 2660, guard the sleep with `[ \"${attempt}\" -lt 5 ]`. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/implement.yml:2660 (loop 2647-2669; comment 2642-2644; changelog.d/11812-implement-comments-rate-limit-wait.md line 8) | severity=low (NIT) | confidence=5\n  PROBLEM: The last diff raised the outer backoff from `attempt * 2` to `attempt * 15` but left the sleep unguarded. It also runs after the fifth and final failed read (75 s), before the step reaches `::error::Unable to read issue comments` (line 2674) and `exit 1` (2677). The comment and changelog understate the sequence, which is 15, 30, 45, 60 and 75 s.\n  WHY: Every terminal read failure (e.g. a permanent 4xx) holds the runner an extra 75 s, 225 s of sleep in total against 30 s before. The documented outage tolerance does not match the shipped behaviour.\n- HARDENING: guard the sleep with `[ \"${attempt}\" -lt 5 ] && sleep $((attempt * 15))` at line 2660, or correct the comment and changelog to list five waits (15-75 s). The pre-existing approval-not-visible sleep at line 2668 has the same shape but was not touched and is out of scope. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "6744f0e4cc4d0dc033da3fb3b17ab9667fbe18a31ace3e060997c13496f6f58b",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11831,
+    "run_id": "51456279921",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51456279921",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261223230325_653299ff86",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11831,
+    "run_id": "51456279921"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-23T23:03:25Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
