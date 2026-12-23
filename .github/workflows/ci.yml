@@ -1852,7 +1852,8 @@ jobs:
       # three guarded steps, the #10662 cap. The body
       # is part 2's body with its own module list, /tmp stem and "part 3" label.
       # #11144: budget-watch times this job on the main runs where it is not
-      # skipped and warns at 15 minutes (0.75 of 20); that warning or its
+      # skipped and warns at 0.75 of the job limit (15 minutes of 20 then,
+      # 22m30s of 30 since #11716); that warning or its
       # ai:ci-budget issue is the trigger to move a module or this part.
       # #11716 (budget-watch; leg 5 was added by the issue's /reclarify):
       # tests-system-python (5) was cancelled at its 30-minute limit inside
@@ -1867,9 +1868,10 @@ jobs:
       # back to this job, where its modules ran until #10894, unguarded (the
       # job has no matrix, so strategy.job-index is 0 here) and on the pinned
       # Python 3.12 from this job's `Setup Python`. Name and body unchanged.
-      # This job took 3m52s of its 20 minutes in run 50964249757; with part 3
-      # (projected at 4.5-5.6 minutes by #11121, not yet measured) it should
-      # take about 9-10 minutes, under the 15-minute warning line. Moving the
+      # This job took 3m52s in run 50964249757 without part 3. With it, the
+      # job took 15m10s to 19m56s and was cancelled at its old 20-minute limit
+      # twice, so its limit is 30 minutes (90 on the droplet route) and the
+      # budget-watch warning line 22m30s (see the job comment). Moving the
       # step back to tests-system-python after part 2 with
       # `if: strategy.job-index == 5` reverts it.
       - name: Promote cycle unit tests (moved part 3)
