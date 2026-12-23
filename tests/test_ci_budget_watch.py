@@ -520,6 +520,21 @@ def test_gate_serial_run_against_a_matrix_checkout_is_stale(tmp_path: Path) -> N
 	assert len(_created(env2)) == 1
 
 
+@pytest.mark.parametrize("conclusion, findings", [("success", 0), ("cancelled", 1), ("failure", 1)])
+def test_gate_success_over_its_limit_ran_under_an_older_gate_file(tmp_path: Path, conclusion: str, findings: int) -> None:
+	# #11781 / #11788: run 51100997092 used stable's gate file; its
+	# orchestrate-poll leg passed after 67m54s while main's limit is 45.
+	gate = {"jobs": {"validate-scripts": {"timeout-minutes": 45, "strategy": {"matrix": {"include": [{"leg": "orchestrate-poll"}]}}}}}
+	root = _tree(tmp_path, {}, CI, gate=gate)
+	leg = {**_job_at("validate-scripts (orchestrate-poll)", 67, step_offsets=(0, 1)), "conclusion": conclusion}
+	env = _fake_gh(tmp_path, [], [], gate_runs=[{"id": GATE_RUN_ID}], gate_jobs=[leg])
+	result = _run(root, env)
+	assert result.returncode == 0, result.stderr
+	assert f"jobs=1 findings={findings} stale_jobs={1 - findings}" in result.stdout
+	assert ("::notice::ci_budget_watch: job validate-scripts (orchestrate-poll) succeeded after more than its timeout-minutes here" in result.stdout) is (findings == 0)
+	assert len(_created(env)) == findings
+
+
 def test_gate_skipped_post_split_job_is_not_counted_as_stale(tmp_path: Path) -> None:
 	# A post-split validate-scripts skipped at job level (failed `needs:`) is
 	# listed under its bare name with conclusion `skipped`: not measured and

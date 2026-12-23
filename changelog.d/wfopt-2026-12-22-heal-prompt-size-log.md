@@ -1,0 +1,2 @@
+<!-- changelog: added -->
+- **The workflow failure heal intake now logs the size of its diagnosis prompt.** Before the model call it prints `WORKFLOW_HEAL prompt_bytes=<n> logs_bytes=<n> runs=<n> kind=<token>`, so the cost of a heal run can be traced to the prompt it started from. The line is log-only, makes no API calls and prints `unknown` instead of failing when a size cannot be read. Nothing to configure. Refs #11684 (issue #11740).

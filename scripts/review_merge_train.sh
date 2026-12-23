@@ -538,7 +538,11 @@ _mt_iso_epoch()
 # Input:     PR numbers; "N+timeline" also requests N's queue-label history.
 # Output:    _MT_META_CACHE[N] = compact JSON
 #            {head_ref, created_at, closing:[{number, labels[]}],
-#             timeline: null | {complete, events:[{type, created_at}]}}
+#             timeline: null | {complete, events:[{type, created_at}]},
+#             cross_repo: bool | null, pr_labels: [name] | null}
+#            (cross_repo and pr_labels, issue #11757: GitHub's
+#            isCrossRepository and the PR's own first 50 labels, from the
+#            same query; an entry cached without them reads as null).
 #            (events are the MT_LABEL label/unlabel events only). A number the
 #            call could not verify gets _MT_META_FAILED[N]=1 and no cache entry.
 # API calls: one aliased GraphQL query for every number not already cached
@@ -585,7 +589,7 @@ _mt_pr_meta_prefetch()
 	[ "${#fetch_nums[@]}" -gt 0 ] || return 0
 	query='query($owner:String!,$name:String!){repository(owner:$owner,name:$name){'
 	for meta_num in "${fetch_nums[@]}"; do
-		query+="p${meta_num}:pullRequest(number:${meta_num}){number headRefName createdAt closingIssuesReferences(first:10){nodes{number labels(first:50){nodes{name}}}}"
+		query+="p${meta_num}:pullRequest(number:${meta_num}){number headRefName createdAt isCrossRepository labels(first:50){nodes{name}} closingIssuesReferences(first:10){nodes{number labels(first:50){nodes{name}}}}"
 		if [ "${fetch_timeline[${meta_num}]}" = "true" ]; then
 			query+=' timelineItems(itemTypes:[LABELED_EVENT,UNLABELED_EVENT],last:100){pageInfo{hasPreviousPage} nodes{__typename ... on LabeledEvent{createdAt label{name}} ... on UnlabeledEvent{createdAt label{name}}}}'
 		fi
@@ -608,6 +612,8 @@ _mt_pr_meta_prefetch()
 				{head_ref: ($p.headRefName // ""),
 				 created_at: ($p.createdAt // ""),
 				 closing: [($p.closingIssuesReferences.nodes // [])[] | select(type == "object") | {number: .number, labels: [(.labels.nodes // [])[] | .name? // empty]}],
+				 cross_repo: (if ($p.isCrossRepository | type) == "boolean" then $p.isCrossRepository else null end),
+				 pr_labels: (if ($p.labels.nodes | type) == "array" then [$p.labels.nodes[] | .name? // empty | strings] else null end),
 				 timeline: (if ($p.timelineItems | type) == "object" then
 					{complete: ($p.timelineItems.pageInfo.hasPreviousPage == false),
 					 events: [($p.timelineItems.nodes // [])[] | select(type == "object" and (.label.name? // "") == $queue_label) | {type: .__typename, created_at: (.createdAt // "")}]}
@@ -627,15 +633,51 @@ _mt_pr_meta_prefetch()
 # one of: head ref `${MT_PREFIX}<M>`, GitHub's headRefName equal to it, M among
 # GitHub's closingIssuesReferences, and issue M carrying a label from
 # MERGE_TRAIN_PRIORITY_LABELS. PR body text never grants priority.
+# Issue #11757 (the pr_labels rule of PR_PRIORITY_LANE_JQ_DEF in
+# scripts/pr_checks_lib.sh): a label from MERGE_TRAIN_PRIORITY_LABELS on the
+# PR itself (cached pr_labels) also gives 0, for any head, when the head is
+# not a fork head (cross_repo false) and GitHub's headRefName equals the
+# listed head. With such a label a fork head gives 1 (any head, as the jq
+# lane gives false), and an unknown fork state or headRefName gives 2 (any
+# head, as the jq lane gives null: a `${MT_PREFIX}<M>` head does not fall
+# through to the linked-issue rules below). No cache entry, or one without
+# pr_labels, keeps the earlier result. The linked-issue rules give 1 for a
+# cached cross_repo true (a fork head), as the jq lane gives false.
 _mt_pr_is_priority()
 {
-	local pr="$1" head_ref="$2" issue_ref meta
+	local pr="$1" head_ref="$2" issue_ref meta own_label_state="none"
+	if [ -n "${head_ref}" ] && [ -n "${_MT_META_CACHE[${pr}]+x}" ]; then
+		# `$pl_label`, not `$label`: jq 1.6 reads `label` as a keyword.
+		own_label_state="$(printf '%s' "${_MT_META_CACHE[${pr}]}" | jq -r --arg h "${head_ref}" \
+			--argjson wanted "${MT_PRIORITY_LABELS_JSON:-[]}" '
+			if type != "object" or (.pr_labels | type) != "array"
+				or (any(.pr_labels[]; . as $pl_label | type == "string" and any($wanted[]; . == $pl_label)) | not) then "none"
+			elif .cross_repo == true then "fork"
+			elif .cross_repo != false then "unknown"
+			elif (.head_ref | type) != "string" or .head_ref != $h then "unknown"
+			else "yes" end' 2>/dev/null)" || own_label_state="none"
+		case "${own_label_state}" in
+			yes) return 0 ;;
+			# A fork head with its own wanted label is never priority, as in
+			# pr_priority_lane_verified (cross_repo true gives false there).
+			fork) return 1 ;;
+			# Unknown fork state or headRefName stays unknown for every head,
+			# as pr_priority_lane_verified gives null; never a blocker bypass.
+			unknown) return 2 ;;
+		esac
+	fi
 	issue_ref="${head_ref#"${MT_PREFIX}"}"
 	if [ -z "${head_ref}" ] || [ "${issue_ref}" = "${head_ref}" ] || ! [[ "${issue_ref}" =~ ^[1-9][0-9]*$ ]]; then
 		return 1
 	fi
 	[ -n "${_MT_META_CACHE[${pr}]+x}" ] || return 2
 	meta="${_MT_META_CACHE[${pr}]}"
+	# A known fork head is never priority, as in pr_priority_lane_verified
+	# (cross_repo true gives false there before its linked-issue rule). A
+	# missing or null cross_repo keeps the earlier linked-issue result.
+	if printf '%s' "${meta}" | jq -e '.cross_repo == true' >/dev/null 2>&1; then
+		return 1
+	fi
 	if ! printf '%s' "${meta}" | jq -e --arg h "${head_ref}" '.head_ref == $h' >/dev/null 2>&1; then
 		return 2
 	fi
@@ -2137,8 +2179,10 @@ _mt_merge_lease_starved_log()
 # _mt_priority_lane_prepare <open-PR rows (JSONL)>: once per process, and only
 # when the lane is on, the label list is not empty and some row waits for the
 # lease, sets _MT_PRIORITY_LANE_PRS to the comma-separated open, non-draft,
-# same-repository `${MT_PREFIX}<M>` PRs (at most 100) that _mt_pr_is_priority
-# verifies (0 only; 1 or 2 give no priority). API: one aliased GraphQL query
+# same-repository PRs (at most 100) with a `${MT_PREFIX}<M>` head or (issue
+# #11757) a MERGE_TRAIN_PRIORITY_LABELS label in the listed REST labels that
+# _mt_pr_is_priority verifies (0 only; 1 or 2 give no priority; a PR's own
+# label is verified on GitHub's labels from the same metadata query). API: one aliased GraphQL query
 # through _mt_pr_meta_prefetch (PRs already cached cost nothing); a failed
 # read leaves the list empty, so the queue order is as before. Runs in the
 # caller's shell so the cache persists.
@@ -2169,7 +2213,7 @@ _mt_priority_lane_on()
 }
 _mt_priority_lane_prepare()
 {
-	local plp_rows="${1:-}" plp_num plp_head plp_rc plp_idx plp_repo plp_waiting=""
+	local plp_rows="${1:-}" plp_num plp_head plp_rc plp_idx plp_repo plp_waiting="" plp_own_csv="" plp_linked plp_issue_ref
 	local -a plp_nums=() plp_heads=()
 	[ -z "${_MT_PRIORITY_LANE_PREPARED}" ] || return 0
 	_mt_priority_lane_on || return 0
@@ -2184,10 +2228,14 @@ _mt_priority_lane_prepare()
 		[[ "${plp_num:-}" =~ ^[1-9][0-9]*$ ]] || continue
 		plp_nums+=("${plp_num}")
 		plp_heads+=("${plp_head}")
-	done < <(printf '%s\n' "${plp_rows}" | jq -r --arg repo "${plp_repo}" --arg p "${MT_PREFIX}" '
+	done < <(printf '%s\n' "${plp_rows}" | jq -r --arg repo "${plp_repo}" --arg p "${MT_PREFIX}" \
+		--argjson wanted "${MT_PRIORITY_LABELS_JSON:-[]}" '
 		select(type == "object" and (.draft // false) == false)
 		| select(((.head_repo // "") | tostring | ascii_downcase) == $repo)
-		| select(((.head // "") | tostring) as $h | $p != "" and ($h | startswith($p)) and (($h | ltrimstr($p)) | test("^[1-9][0-9]*$")))
+		| select((((.head // "") | tostring) as $h | $p != "" and ($h | startswith($p)) and (($h | ltrimstr($p)) | test("^[1-9][0-9]*$")))
+			# Issue #11757: or a wanted label on the PR itself (verified below).
+			or ([(.labels // [])[] | if type == "object" then .name else . end] as $pl_names
+				| any($wanted[]; . as $pl_label | any($pl_names[]; . == $pl_label))))
 		| "\(.number) \(.head)"' 2>/dev/null | head -n 100)
 	[ "${#plp_nums[@]}" -gt 0 ] || return 0
 	_mt_pr_meta_prefetch "${plp_nums[@]}"
@@ -2197,14 +2245,36 @@ _mt_priority_lane_prepare()
 		select(type == "object" and (.draft // false) == false
 			and ([(.labels // [])[] | if type == "object" then .name else . end] | index($l) != null))
 		| .number | tostring | select(test("^[1-9][0-9]*$"))' 2>/dev/null | paste -sd, -)" || plp_waiting=""
+	# Issue #11757: PRs that carry a wanted label themselves are already ranked
+	# by _merge_lease_order_key; the source=linked_issue line is theirs only
+	# when their `${MT_PREFIX}<M>` linked issue M also carries a wanted label
+	# (checked on the cached metadata below, no call), as before #11757.
+	plp_own_csv="$(printf '%s\n' "${plp_rows}" | jq -r --argjson wanted "${MT_PRIORITY_LABELS_JSON:-[]}" '
+		select(type == "object")
+		| select([(.labels // [])[] | if type == "object" then .name else . end] as $pl_names
+			| any($wanted[]; . as $pl_label | any($pl_names[]; . == $pl_label)))
+		| .number | tostring | select(test("^[1-9][0-9]*$"))' 2>/dev/null | paste -sd, -)" || plp_own_csv=""
 	for plp_idx in "${!plp_nums[@]}"; do
 		plp_rc=0
 		_mt_pr_is_priority "${plp_nums[${plp_idx}]}" "${plp_heads[${plp_idx}]}" || plp_rc=$?
 		if [ "${plp_rc}" -eq 0 ]; then
 			_MT_PRIORITY_LANE_PRS="${_MT_PRIORITY_LANE_PRS:+${_MT_PRIORITY_LANE_PRS},}${plp_nums[${plp_idx}]}"
+			plp_linked=1
+			if printf ',%s,' "${plp_own_csv}" | grep -Fq ",${plp_nums[${plp_idx}]},"; then
+				plp_linked=0
+				plp_issue_ref="${plp_heads[${plp_idx}]#"${MT_PREFIX}"}"
+				if [ -n "${MT_PREFIX}" ] && [ "${plp_issue_ref}" != "${plp_heads[${plp_idx}]}" ] \
+					&& [[ "${plp_issue_ref}" =~ ^[1-9][0-9]*$ ]] \
+					&& printf '%s' "${_MT_META_CACHE[${plp_nums[${plp_idx}]}]:-}" | jq -e --argjson m "${plp_issue_ref}" \
+						--argjson wanted "${MT_PRIORITY_LABELS_JSON:-[]}" \
+						'any((.closing // [])[]; .number == $m and any((.labels // [])[]; . as $l | any($wanted[]; . == $l)))' >/dev/null 2>&1; then
+					plp_linked=1
+				fi
+			fi
 			# Issue #10980: linked-issue priority already reaches the grant
 			# through _MT_PRIORITY_LANE_PRS; log it once, no label write.
 			if printf ',%s,' "${plp_waiting}" | grep -Fq ",${plp_nums[${plp_idx}]}," \
+				&& [ "${plp_linked}" -eq 1 ] \
 				&& ! printf ',%s,' "${_MT_LEASE_PRIORITY_LOGGED}" | grep -Fq ",${plp_nums[${plp_idx}]},"; then
 				_MT_LEASE_PRIORITY_LOGGED="${_MT_LEASE_PRIORITY_LOGGED:+${_MT_LEASE_PRIORITY_LOGGED},}${plp_nums[${plp_idx}]}"
 				_mt_log "MERGE_LEASE_PRIORITY pr=${plp_nums[${plp_idx}]} source=linked_issue outcome=already"
