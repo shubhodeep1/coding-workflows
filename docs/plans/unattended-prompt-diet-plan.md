@@ -1,5 +1,29 @@
 # Cut the unattended pipelines' static prompt prefix
 
+> **Refresh (plan audit, 2026-12-23).** Goals, scope and phases are
+> unchanged. Status against the code:
+> - **Shipped (project #8253):** the index lives in
+>   `scripts/build_static_context.sh` (phases `agents-index`,
+>   `agents-index-canonical`, `agents-index-trusted`) instead of a separate
+>   `scripts/build_agents_index.py`; `STATIC_CONTEXT_AGENTS_MODE` (default
+>   `index`) and `STATIC_CONTEXT_SIZE` lines are wired into clarify, plan,
+>   implement, orchestrate, clarify-respond, the poller judges
+>   (`scripts/orchestrate_poll_process.sh`), validate
+>   (`scripts/validate_process.sh`) and review
+>   (`scripts/review_autofix_step_static_context.sh`). Reuse those phases for the
+>   remaining work instead of adding the new helper.
+> - **Still missing from Phase 2:** the workflow-heal intake diagnosis prompt
+>   (`scripts/workflow_failure_heal_intake.sh`, "Run the diagnosis model", about
+>   line 5202) still inlines the whole `agents.md`, which is now 2,158,247 bytes
+>   (not about 708 KB), so this site gains the most.
+> - **Phase 4 is not shipped.** The Claude launch paths still pass
+>   `--system-prompt-file` (`claude_run` in `scripts/ai_engine.sh`, about line
+>   990; `scripts/clarify_isolated_run.sh`; `scripts/review_untrusted_sandbox.sh`)
+>   while the stdin prompt also carries the system block. The codex fallback in
+>   `claude_run_selected` is now about line 1450 (`"$@" < "${prompt_file}"`),
+>   and the "system instructions ... above" sentence in
+>   `scripts/run_plan_codex.sh` is at about lines 20-23.
+
 ## Summary
 Stop pasting the whole of `agents.md` (about 708 KB with `agents.d/` fragments
 folded in) into every unattended prompt. Paste a generated section index

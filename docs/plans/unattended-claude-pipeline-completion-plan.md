@@ -1,5 +1,31 @@
 # Unattended Claude pipeline: completion plan
 
+> **Refresh (plan audit, 2026-12-23).** Goals, scope and phases are
+> unchanged. Most goals shipped through later projects:
+> - **G1** (operational): the October freeze is long over; the promote cycle
+>   releases `stable` (`docs/completed/pin-promote-cycle-to-candidate-plan.md`).
+> - **G2:** every role in `.github/ai/claude_engine.json` `role_defaults` (41
+>   roles) has `"engine": "claude"` (project #6664, then
+>   `docs/completed/claude-pool-capacity-tiers-remaining-callers-plan.md`,
+>   Refs #10483).
+> - **G3:** `AI_ENGINE_FALLBACK_POLICY=capacity` in `scripts/ai_engine.sh`
+>   falls back only for `all_gated` / `all_usage_limit`, and the Claude
+>   capacity wait (`CLAUDE_POOL_CAPACITY_WAIT_ENABLED`, issue #7370) defers
+>   instead of running codex.
+> - **G5:** the needs-human digest (`NEEDS_HUMAN_DIGEST_ENABLED`, stuck-states
+>   P6, Refs #8291) replaces terminal closes.
+> - **G6:** project security passes block only on project-written lines
+>   (`SECURITY_AUDIT_LINE_OWNERSHIP=project`, stuck-states P13).
+> - **G7 is the open goal.** A daily per-model OpenRouter spend *alert* exists
+>   (`scripts/openrouter_spend_alert.py`, issue #10829, run by
+>   `orchestrate_poll.yml` with the Actions secret `OPENROUTER_MGMT_KEY`), but the
+>   weekly retro (`scripts/workflow_retro.py`) still has no spend-per-model
+>   table. Phase 5 step 4 reuses that secret and the `/api/v1/activity` reader
+>   instead of asking for a new one.
+> - Phase 5 steps 1-3 describe the October panel and roster; check the current
+>   `REVIEWER_MODELS` in `.github/workflows/review_autofix.yml` instead of the
+>   list in step 2.
+
 ## Summary
 
 Take the coding pipeline from its 2026-10-07 state (release frozen since
@@ -334,11 +360,12 @@ Follow-ups to file, each linking back to #6634:
 4. Add the OpenRouter spend-per-model table to the weekly retro
    (`scripts/workflow_retro.py`) from `GET /api/v1/activity`. That endpoint
    needs an OpenRouter management key, not the `OPENROUTER_API_KEY`
-   inference key, and the session-only `OR_MGMT_KEY` is not available to
-   Actions, so this step needs a new Actions secret holding a management
-   key (named and added by the operator; one §23.C ask). The retro section
-   is read-only and fails open, omitting the table, when the secret is
-   absent.
+   inference key. The Actions secret `OPENROUTER_MGMT_KEY` (read-only
+   management key, CLAUDE.md §29.D) already exists for
+   `scripts/openrouter_spend_alert.py` (issue #10829); pass it to the retro
+   job and reuse that script's `/activity` handling, so no new secret is
+   needed. The retro section is read-only and fails open, omitting the
+   table, when the secret is absent.
 
 ## Tests
 
