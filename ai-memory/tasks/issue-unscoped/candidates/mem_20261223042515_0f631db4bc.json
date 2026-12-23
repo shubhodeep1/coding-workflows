@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.7,
+  "details": "The release-gate validate-scripts leg change (#11674) touched the workflow, a new helper script, docs/INVENTORY.md, and three existing test modules in addition to a new test. Plans changing release-gate jobs should anticipate cross-test assertions on job structure and inventory docs, and keep the workflow under the size limit by moving logic into scripts.",
+  "fingerprint": "850ecdbfa9afef95683daaa2f479d6af86e1f4df5402137fb6b64e5bd19a4b0e",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51245158692",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51245158692",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11532",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11674",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11721",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11726",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11758",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11703",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11725",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11729",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11747",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11760"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261223042515_0f631db4bc",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Release-gate and CI workflow changes in test-and-mark-stable.yml require updating several guard tests, such as CI budget, sharding and reuse-check tests, plus docs/INVENTORY.md.",
+  "timestamps": {
+    "created_at": "2026-12-23T04:25:15Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
