@@ -1912,6 +1912,14 @@ def test_a_stale_shard_in_one_matrix_does_not_hide_a_fresh_wait_in_another() -> 
 	assert h.outcomes("ci_hosted_backlog")[-1]["oldest_queued_seconds"] == 3000
 
 
+def test_a_shard_held_for_hours_counts_from_the_slot_a_sibling_just_freed() -> None:
+	# Queued 7 h behind its own max-parallel of 8; a sibling finished 600 s ago.
+	h = _ci_harness()
+	_shards(h, 1, [(7 * 3600 - 100, 600)] + [(7 * 3600 - 100, None)] * 7, wait=7 * 3600)
+	h.scaler._full_scan_ci(h.clock())
+	assert h.outcomes("ci_hosted_backlog")[-1]["oldest_queued_seconds"] == 600
+
+
 def test_matrix_limits_match_ci_yml() -> None:
 	from pathlib import Path
 

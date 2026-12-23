@@ -321,9 +321,11 @@ def ci_matrix_waiting_since(jobs: list[dict[str, Any]], label_prefix: str, now: 
 	A queued shard waits for a runner only while fewer of its siblings run than
 	max-parallel allows, so the wait counts from the last moment they filled
 	that limit, or from the shard's creation. None: no shard waits for a runner.
-	With `now`, a queued shard older than CI_HOSTED_STALE_SECONDS is skipped
-	per shard (as in the non-matrix loop), so one stuck matrix cannot hide a
-	fresh wait in another matrix of the same run.
+	With `now`, a matrix whose computed wait start is older than
+	CI_HOSTED_STALE_SECONDS is skipped per matrix, so one stuck matrix cannot
+	hide a fresh wait in another matrix of the same run. The test runs on that
+	start, not on shard creation: a shard held by its own max-parallel for
+	hours waits for a runner only from the moment a sibling frees a slot.
 	"""
 	oldest: float | None = None
 	for name, limit in CI_MATRIX_MAX_PARALLEL.items():
@@ -335,7 +337,7 @@ def ci_matrix_waiting_since(jobs: list[dict[str, Any]], label_prefix: str, now: 
 			if job.get("status") == "queued":
 				labels = job.get("labels")
 				first = _epoch(job.get("created_at"))
-				if first is not None and (now is None or now - first < CI_HOSTED_STALE_SECONDS) and isinstance(labels, list) and labels and not any(str(label).startswith(label_prefix) for label in labels):
+				if first is not None and isinstance(labels, list) and labels and not any(str(label).startswith(label_prefix) for label in labels):
 					created.append(first)
 				continue
 			started = _epoch(job.get("started_at"))
@@ -353,7 +355,7 @@ def ci_matrix_waiting_since(jobs: list[dict[str, Any]], label_prefix: str, now: 
 			if change < 0 and running >= limit:
 				since = max(since, at)
 			running += change
-		if running < limit and (oldest is None or since < oldest):
+		if running < limit and (now is None or now - since < CI_HOSTED_STALE_SECONDS) and (oldest is None or since < oldest):
 			oldest = since
 	return oldest
 
@@ -453,8 +455,10 @@ class Scaler:
 		# CI run id -> verdict, PR, admission, reroute and droplet statistics.
 		self.ci_runs: dict[int, dict[str, Any]] = {}
 		# GitHub-hosted backlog of the CI repository, for GET /ci-overflow: the
-		# created time of its oldest queued hosted job at the last CI scan
-		# (None: nothing queued), and when that scan ran (0: never).
+		# created time of its oldest queued hosted job, or for a final-CI matrix
+		# shard the last moment its matrix filled max-parallel
+		# (ci_matrix_waiting_since), at the last CI scan (None: nothing
+		# queued), and when that scan ran (0: never).
 		self.ci_hosted_oldest: float | None = None
 		self.ci_hosted_checked_at = 0.0
 		# Whether that scan read every run and job page (0: truncated, the oldest
