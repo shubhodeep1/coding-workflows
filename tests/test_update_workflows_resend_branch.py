@@ -455,7 +455,7 @@ def test_unknown_mergeable_is_read_once_more(fx: Fixture, reread: str, resent: b
 # match" for matching text: grep -q exits at its first match, the still-writing
 # printf dies of SIGPIPE (141), and pipefail turns the match into a failure.
 
-PIPED_GREP_Q_RE = re.compile(r"(printf|echo)[^|]*\|\s*grep\b[^|]*\s(-[A-Za-z]*q|--quiet|--silent)\b")
+PIPED_GREP_Q_RE = re.compile(r"(printf|echo)[^|]*\|\s*grep\b[^|]*\s(-[A-Za-z]*q[A-Za-z]*|--quiet|--silent)\b")
 
 SEVEN_LINE_REFUSAL = "\n".join([
 	"To https://github.com/octo/consumer.git",
@@ -488,11 +488,17 @@ def _run_bash(tmp_path: Path, body: str) -> subprocess.CompletedProcess:
 
 def test_no_text_is_piped_into_grep_q_in_update_workflows() -> None:
 	text = (REPO_ROOT / ".github" / "workflows" / "update_workflows.yml").read_text(encoding="utf-8")
-	offenders = [
-		number
-		for number, line in enumerate(text.splitlines(), start=1)
-		if not line.strip().startswith("#") and PIPED_GREP_Q_RE.search(line)
-	]
+	lines = text.splitlines()
+	offenders = []
+	for number, line in enumerate(lines, start=1):
+		if line.strip().startswith("#"):
+			continue
+		# A pipeline split after `|` (or `| \`) puts grep on the next line: join it.
+		joined = line.rstrip().rstrip("\\").rstrip()
+		if joined.endswith("|") and number < len(lines):
+			joined += " " + lines[number].strip()
+		if PIPED_GREP_Q_RE.search(joined):
+			offenders.append(number)
 	assert not offenders, f"text piped into grep -q under pipefail (use a here-string) at lines {offenders}"
 	assert '<<<"${UPDATER_REFRESH_PUSH_ERR}"; then' in text
 	assert 'grep -Fxq "Updater-Release-SHA: ${UPSTREAM_SHA}" <<<"${head_message}"' in text
