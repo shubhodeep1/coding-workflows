@@ -11896,9 +11896,12 @@ def test_security_pass_validation_origin_head_moved_falls_back_to_judge() -> Non
 
 def test_security_pass_validation_origin_survives_fail_closed_first_attempt() -> None:
 	"""#11801: a validation-entered pass that fails closed before its
-	start-of-pass write keeps the validation origin, so the clean resume on
-	the next poll retries the final merge without a judge run or a second
-	validation."""
+	start-of-pass write keeps the validation origin but has no validated head.
+	The integration head can move before the resume (for example the
+	`security-pass` arm's final-PR sync), and the resumed pass cannot tell the
+	audited head from the validated one, so it must not record it: the clean
+	resume falls back to `in_progress` (judge, then a new validation) and the
+	final merge is not retried or performed."""
 	final_pr = _validation_origin_final_pr(number=814)
 	state = _base_state(status="validating")
 	state.update(
@@ -11945,14 +11948,11 @@ def test_security_pass_validation_origin_survives_fail_closed_first_attempt() ->
 	output = second["stdout"] + second["stderr"]
 	second_head_sha = second["sandbox_sha_aliases"]["__integration_head__"]
 	assert f"SECURITY_PASS_CLEAN tracking_issue=192 head_sha={second_head_sha}" in output
-	assert "Running judge evaluation" not in output
-	assert second["validation_dispatches"] == []
-	assert (
-		f"VALIDATION_PASS_FINAL_MERGE_RETRY tracking_issue=192 cycle=2 head_sha={second_head_sha} outcome=retry_merge"
-		in output
-	)
-	assert second["latest_state"]["status"] == "complete"
-	assert second["latest_state"]["final_merge_status"] == "merged"
+	assert "outcome=retry_merge" not in output
+	assert "security_pass_origin_head_sha" not in second["latest_state"]
+	assert second["latest_state"]["status"] != "complete"
+	assert second["latest_state"]["final_merge_status"] == "pending"
+	assert second.get("merged_prs", []) == []
 
 
 def test_security_pass_disabled_validation_complete_records_no_origin() -> None:

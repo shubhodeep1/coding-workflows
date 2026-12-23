@@ -12012,13 +12012,17 @@ run_security_pass_inline() {
         .security_pass_origin = "validation"
         | .security_pass_origin_validation_cycle = (.validation_cycle // 1)
         | .security_pass_origin_head_sha = ($head | ascii_downcase)
-      elif ($entry_origin == "validation" or $entry_origin == "resume")
+      elif $entry_origin == "validation"
         and (.security_pass_origin // "") == "validation"
         and ((.security_pass_origin_validation_cycle // -1) == (.validation_cycle // 1))
         and ((.security_pass_origin_head_sha // "") == "")
       then
-        # Origin pre-recorded by mark_validation_complete (or kept across a
-        # fail-closed attempt) without a head yet: record it now.
+        # Origin pre-recorded by mark_validation_complete in this same call
+        # without a head yet: record it now.  Only a `validation` entry may
+        # fill it, because its gate resolved the head in the call that
+        # validation completed in.  A `resume` entry (after a fail-closed
+        # attempt) may audit a head synced in since then, so it leaves the
+        # head empty and a clean result falls back to `in_progress`.
         .security_pass_origin_head_sha = ($head | ascii_downcase)
       else . end
   ' "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
@@ -23179,7 +23183,13 @@ mark_validation_complete() {
 	# checkout, asset or ref failure) still resumes as a validation-origin
 	# pass.  The head is left to the start-of-pass write; an origin already
 	# recorded for this cycle is kept.
+	local _mvc_origin_fresh="false"
 	if [ "${ENABLE_SECURITY_PASS}" = "true" ]; then
+		if ! jq -e '(.security_pass_origin // "") == "validation"
+				and (.security_pass_origin_validation_cycle // -1) == (.validation_cycle // 1)' \
+			"${STATE_FILE}" >/dev/null 2>&1; then
+			_mvc_origin_fresh="true"
+		fi
 		jq 'if (.security_pass_origin // "") == "validation"
 				and (.security_pass_origin_validation_cycle // -1) == (.validation_cycle // 1)
 			then . else
@@ -23194,6 +23204,18 @@ mark_validation_complete() {
 		return 0
 	fi
 	SECURITY_PASS_ENTRY_ORIGIN=""
+	# Issue #11801: when the gate found the pass already valid, no
+	# start-of-pass write ran, so the origin this call recorded has no head.
+	# Record the head the gate checked in this same call, so later retries
+	# compare against it and log VALIDATION_PASS_FINAL_MERGE_RETRY.
+	local _mvc_gate_head_sha=""
+	_mvc_gate_head_sha="$(printf '%s' "${SECURITY_PASS_VALIDATED_HEAD_SHA:-}" | tr '[:upper:]' '[:lower:]')"
+	if [ "${_mvc_origin_fresh}" = "true" ] && [[ "${_mvc_gate_head_sha}" =~ ^[0-9a-f]{40}$ ]]; then
+		jq --arg head "${_mvc_gate_head_sha}" 'if (.security_pass_origin // "") == "validation"
+				and (.security_pass_origin_head_sha // "") == ""
+			then .security_pass_origin_head_sha = $head else . end' \
+			"${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
+	fi
 	# Issue #11801: when the pass was entered from a passed validation of this
 	# cycle, the final merge may only go on while the integration head is the
 	# one recorded when that pass began (the head validation passed at).  A
@@ -43889,8 +43911,10 @@ Security-pass fix issue #${SECURITY_FIX_ISSUE} was closed by orchestrator stall 
 
   if [ "${PROJECT_STATUS}" = "security-pass" ]; then
     # Issue #11801: a resumed pass of a validation-origin project returns to
-    # `validating` + `ai:validated` when clean, so this same tick reaches
-    # mark_validation_complete through the validating branch below.
+    # `validating` + `ai:validated` when clean and its validated head is
+    # already recorded, so this same tick reaches mark_validation_complete
+    # through the validating branch below.  Without a recorded head the
+    # clean pass falls back to `in_progress` (judge, then validation).
     SECURITY_PASS_ENTRY_ORIGIN="resume"
     if ! ensure_security_pass_before_completion "${INTEGRATION_BRANCH_TRACKING}" "${DEFAULT_BRANCH_TRACKING}"; then
       SECURITY_PASS_ENTRY_ORIGIN=""
