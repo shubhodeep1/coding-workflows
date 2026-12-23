@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/dispatch_and_watch_workflow_run.sh:298-300,320-322,1118,1126-1127 | severity=low | confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: When the stderr temp file creation fails but the stdout temp file succeeds, the `elif` branch runs `gh` without capturing or parsing stdout, so `DISPATCH_RETURNED_RUN_ID` stays empty.\n  WHY: The registration loop then falls back to the run-list lookup, which may return an older failed run and fail the gate on the wrong child; the reviewer labelled it SEVERITY: NIT. Another reviewer (z-ai_glm-5_3-flash) judged this same fail-open fallback intended, not a defect.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/dispatch_and_watch_workflow_run.sh:298-300,320-322,1118,1126-1127 | severity=low (source: NIT) | confidence=4\n  PROBLEM: When the stderr temp file creation fails but the stdout temp file succeeds, the `elif` branch runs `gh` without capturing or parsing stdout, so `DISPATCH_RETURNED_RUN_ID` stays empty.\n  WHY: The registration loop then falls back to the run-list lookup, which may return an older failed run and fail the gate on the wrong child, reproducing the failure this change addresses.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "eb99d6b3123786134b0cc7290a0d75509b60be8bbf503b68f1bd546cae171470",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11766,
+    "run_id": "51260154857",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51260154857",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261223062323_9e58ba6a10",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11766,
+    "run_id": "51260154857"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-23T06:23:23Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
