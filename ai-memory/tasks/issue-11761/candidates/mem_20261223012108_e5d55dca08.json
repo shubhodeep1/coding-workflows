@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: The whole step cannot move unchanged and still fit with a margin. How should this job be brought back under its 20-minute limit?\nChoices:\nA) Split part 3 by module, the way #10894 and #11121 did. Keep one of its two modules (`tests/test_orchestrate_poll_promote_cycle.py`, `tests/test_promote_candidate_follow.py`) in the existing \"Promote cycle unit tests (moved part 3)\" step, with that step and the job name unchanged. Move the other module, with the same sharding and failure handling, into a new step \"Promote cycle unit tests (moved part 4)\" on `tests-release-and-log-analysis`. That job has no matrix and the most headroom of the single-run jobs (4m37s of 20). Planning picks the module from test-function counts. (RECOMMENDED)\nB) Don't change the steps here. Let open PR #11756 (raise this job's limit to 30 minutes) settle it, and close this issue as replaced by #11756 once that PR merges.\n**Note:** This breaks the issue's \"do not raise `timeout-minutes`\" rule. It's listed only because that PR is already open.\nC) Move the whole part-3 step unchanged to tests-system-python leg 1 (18m35s headroom), guarded with `if: strategy.job-index == 1`. Leg 1 would then exceed the #10894 limit of three single-leg steps per leg. Leg 5 has already been cancelled at 30 minutes inside this same step twice.",
+  "fingerprint": "56f8781e4293b3246c7fa670c501961314ec80cab8f7bdb37ed528fdbace757d",
+  "lineage": {
+    "issue_number": 11761,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51215904211",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51215904211",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261223012108_e5d55dca08",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11761,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51215904211"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #11761 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-23T01:21:08Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
