@@ -33,6 +33,11 @@ LEG_COUNTS = {"orchestrate-poll": POLL_LEGS, "unit-tests": UNIT_LEGS}
 TIMEOUT_MINUTES = 45
 # The per-leg target (#11674); the timeout keeps at least 25% headroom over it.
 LEG_TARGET_MINUTES = 25
+# #11819: the original #11674 target above stays 25, but the estimate for the
+# longest leg after the promote-cycle split (leg 2, about 27-34 min from run
+# 51341789738, see the timeout comment in test-and-mark-stable.yml) is above
+# it. The timeout must still keep 25% headroom over the top of that estimate.
+LONGEST_LEG_ESTIMATE_MINUTES_11819 = 34
 # #11819: each promote-cycle file is its own entry; the tail order sets these
 # legs so the two heavy files run apart on the legs with the most headroom
 # (run 51341789738).
@@ -223,6 +228,7 @@ def test_job_is_an_eleven_leg_matrix_with_a_45_minute_budget() -> None:
 	assert job["needs"] == ["source", "resolve-version"]
 	assert job["timeout-minutes"] == TIMEOUT_MINUTES
 	assert job["timeout-minutes"] >= 1.25 * LEG_TARGET_MINUTES
+	assert job["timeout-minutes"] >= 1.25 * LONGEST_LEG_ESTIMATE_MINUTES_11819
 	assert "name" not in job, "a job name would change the leg names budget watch and operator tooling match"
 	strategy = job["strategy"]
 	expected = [{"leg": leg, "index": index} for leg in LEGS for index in range(LEG_COUNTS[leg])]
@@ -339,7 +345,7 @@ def test_promote_cycle_modules_each_run_as_their_own_entry() -> None:
 	# Coverage parity: the same files as the serial promote-cycle line in mark-stable.yml.
 	serial = [line for line in MARK_STABLE.read_text(encoding="utf-8").splitlines()
 		if "python3 -m pytest" in line and "tests/test_promote_main_cycle.py" in line]
-	assert len(serial) == 1, serial
+	assert len(serial) == 1, (serial, "mark-stable.yml promote-cycle pytest line not found exactly once; update the #11819 parity check")
 	assert set(re.findall(r"tests/[\w./-]+\.py", serial[0])) == set(PROMOTE_CYCLE_LEGS_11819)
 
 
