@@ -32,6 +32,7 @@ BUILDER = SCRIPTS / "build_static_context.sh"
 SANDBOX = SCRIPTS / "review_untrusted_sandbox.sh"
 SANDBOX_PATH = "/support/static-context/agents.rendered.md"
 MARKER = "# supports: REVIEW_SANDBOX_STATIC_CONTEXT_AGENTS"
+POLLER_JUDGES_MARKER = "# supports: REVIEW_SANDBOX_STATIC_CONTEXT_AGENTS_POLLER_JUDGES"
 STEP_HEADER = "      - name: Pre-assemble static context (cacheable across runs)\n"
 INSTRUCTIONS_TEXT = "trusted instructions\n"
 SUPPORT_AGENTS_TEXT = "# Agents\n\n## Support section one\nsupport body one\n\n## Support section two\nsupport body two\n"
@@ -295,7 +296,39 @@ def test_sandbox_marker_and_mount_wiring() -> None:
 	assert f'dst={SANDBOX_PATH},readonly' in text
 	assert text.count('echo "REVIEW_SANDBOX_STATIC_CONTEXT agents=unreadable" >&2') == 2
 	roles = text.split("review_static_agents_grant=0\ncase \"${claude_role}\" in\n", 1)[1].split(")", 1)[0].strip()
-	assert roles == "REVIEW_EDITOR|REVIEW_CONSOLIDATOR|RB_JUDGE|BEHAVIOURAL_SMOKE|JUDGE_INTERIM"
+	assert roles == "REVIEW_EDITOR|REVIEW_CONSOLIDATOR|RB_JUDGE|BEHAVIOURAL_SMOKE|JUDGE_INTERIM|INTEGRATION_JUDGE|SECURITY_JUDGE"
+	# Issue #11775: the poller reads this marker before pointing the
+	# integration and security-pass judges at the mount.
+	assert POLLER_JUDGES_MARKER in text.splitlines()
+	# The poller judges get the mount only: a failed mount never inlines an
+	# unbounded agents file into their prompt.
+	fallback_roles = text.split("review_static_agents_inline_fallback() {\n\tcase \"${claude_role}\" in\n", 1)[1].split(")", 1)[0].strip()
+	assert fallback_roles == "REVIEW_EDITOR|REVIEW_CONSOLIDATOR|RB_JUDGE|BEHAVIOURAL_SMOKE|JUDGE_INTERIM"
+
+
+def test_sandbox_mounts_rendered_file_for_poller_judges(tmp_path: Path) -> None:
+	# Issue #11775: the integration and security-pass judges read the poller's
+	# trusted agents copy from the same read-only mount.
+	for role in ("INTEGRATION_JUDGE", "SECURITY_JUDGE"):
+		case_dir = tmp_path / role
+		case_dir.mkdir()
+		result, argv, seen = _run_opencode_sandbox(case_dir, role, "read", "regular")
+		assert result.returncode == 0, result.stderr
+		realpath = os.path.realpath(case_dir / "runtime" / "static-context" / "agents.rendered.md")
+		assert f"type=bind,src={realpath},dst={SANDBOX_PATH},readonly" in argv.splitlines()
+		assert f"REVIEW_SANDBOX_STATIC_CONTEXT agents=mounted role={role}" in result.stderr
+		assert seen["permission"]["external_directory"] == {"/support/static-context/*": "allow", SANDBOX_PATH: "allow"}
+		# A trusted index prompt is never replaced by the inline fallback.
+		absent_dir = tmp_path / (role + "-absent")
+		absent_dir.mkdir()
+		support = absent_dir / "support-agents.md"
+		support.write_text(SUPPORT_AGENTS_TEXT, encoding="utf-8")
+		prompt = "HEAD\n" + _index_prompt(absent_dir) + "TAIL\n"
+		result, argv, _seen = _run_opencode_sandbox(absent_dir, role, "read", None, prompt, support)
+		assert result.returncode == 0, result.stderr
+		assert f"dst={SANDBOX_PATH}" not in argv
+		assert "fallback=" not in result.stderr
+		assert (absent_dir / "prompt-seen.txt").read_text(encoding="utf-8") == prompt
 
 
 def _run_opencode_sandbox(tmp_path: Path, role: str, access: str, rendered: str | None, prompt_text: str = "prompt\n", support_agents: Path | None = None) -> tuple[subprocess.CompletedProcess, str, dict]:

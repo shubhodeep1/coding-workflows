@@ -36,6 +36,9 @@ name: AI Orchestrate Poller (Reusable)
         required: false
 
 env:
+  # Gate operator steps (issue #10717): plan holds and the final-merge
+  # exhaustion record an approve-/merge-<n> entry on the operator-step tracker.
+  GATE_OPERATOR_STEP_ENABLED: ${{ vars.GATE_OPERATOR_STEP_ENABLED || 'true' }}
   # Claude capacity wait (issue #7370): a capacity fallback waits for the
   # hourly capacity-resume pass instead of running codex/OpenCode. Off for the
   # `core` install profile, which has no orchestrate-poll wrapper to resume
@@ -1931,6 +1934,9 @@ jobs:
           UNBLOCK_JUDGE_ENABLED: ${{ vars.UNBLOCK_JUDGE_ENABLED || 'true' }}
           ORCH_IMPLEMENTS_MARKER_ENABLED: ${{ vars.ORCH_IMPLEMENTS_MARKER_ENABLED || 'true' }}
           PREPUSH_TEST_GATE_MODE: ${{ vars.PREPUSH_TEST_GATE_MODE || 'repair' }}
+          # Red integration push CI after a sync (issue #11340; _check_integration_ci_red).
+          INTEGRATION_CI_RED_REPAIR_ENABLED: ${{ vars.INTEGRATION_CI_RED_REPAIR_ENABLED || 'true' }}
+          INTEGRATION_CI_RED_HOLD_MAX_HOURS: ${{ vars.INTEGRATION_CI_RED_HOLD_MAX_HOURS || '12' }}
           NEEDS_HUMAN_DIGEST_ENABLED: ${{ vars.NEEDS_HUMAN_DIGEST_ENABLED || 'true' }}
           # Pre-merge .claude live-copy hold (issue #10612; scripts/pr_checks_lib.sh).
           CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED: ${{ vars.CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED || 'true' }}
@@ -2314,6 +2320,9 @@ jobs:
           UNBLOCK_JUDGE_ENABLED: ${{ vars.UNBLOCK_JUDGE_ENABLED || 'true' }}
           ORCH_IMPLEMENTS_MARKER_ENABLED: ${{ vars.ORCH_IMPLEMENTS_MARKER_ENABLED || 'true' }}
           PREPUSH_TEST_GATE_MODE: ${{ vars.PREPUSH_TEST_GATE_MODE || 'repair' }}
+          # Red integration push CI after a sync (issue #11340; _check_integration_ci_red).
+          INTEGRATION_CI_RED_REPAIR_ENABLED: ${{ vars.INTEGRATION_CI_RED_REPAIR_ENABLED || 'true' }}
+          INTEGRATION_CI_RED_HOLD_MAX_HOURS: ${{ vars.INTEGRATION_CI_RED_HOLD_MAX_HOURS || '12' }}
           NEEDS_HUMAN_DIGEST_ENABLED: ${{ vars.NEEDS_HUMAN_DIGEST_ENABLED || 'true' }}
           # Pre-merge .claude live-copy hold (issue #10612; scripts/pr_checks_lib.sh).
           CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED: ${{ vars.CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED || 'true' }}
