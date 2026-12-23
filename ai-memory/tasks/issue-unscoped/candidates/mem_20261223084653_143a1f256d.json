@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tools/runner_scaler/runner_scaler/reconcile.py:338-339 | severity=high | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The per-shard stale filter in ci_matrix_waiting_since drops a queued shard by its creation age (6h) before working out when its matrix last freed a slot, so a matrix whose shards are all dropped is skipped and reports no wait.\n  WHY: A hosted-runner wait is missed (oldest_queued_seconds reads 0, CW_DO_OVERFLOW can stay off), which is the failure this PR exists to fix. Severity disagreement: opus-5_5 NIT (conf 3), sonnet-5_5 NIT (conf 2), luna MAJOR (conf 4), glm-5_3-flash MAJOR (conf 4); highest used.\n- tools/runner_scaler/runner_scaler/reconcile.py:455-457 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The comment above self.ci_hosted_oldest in Scaler.__init__ still says \"the created time of its oldest queued hosted job\", but it can now hold a final-CI shard's last-matrix-full time from ci_matrix_waiting_since.\n  WHY: No runtime failure; the comment misleads maintainers about the meaning of hosted_oldest_queued_seconds (ci_overflow_status, line 1365).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tools/runner_scaler/runner_scaler/reconcile.py:338 (feeds 350-356 and the caller check at 1801) | severity=NIT | confidence=3\n  PROBLEM: The per-shard stale filter decides by shard creation time before the function works out when the matrix last filled its limit. A queued shard older than 6h that a sibling's recent finish just freed is dropped, `created` is empty, and the matrix reports no wait.\n  WHY: `_full_scan_ci` leaves out a real wait, so oldest_queued_seconds reads 0 and CW_DO_OVERFLOW can stay off. The trigger is rare but reachable. Suggested fix: drop the `now` term at line 338 and apply the stale test per matrix to the computed `since`.\n- tools/runner_scaler/runner_scaler/reconcile.py:455-457 | severity=NIT | confidence=3\n  PROBLEM: The comment above `self.ci_hosted_oldest` still describes a job creation time, though `_full_scan_ci` (1800-1802) can now set it to the last moment a matrix filled max-parallel.\n  WHY: Nothing fails at runtime. The comment misleads maintainers working on GET /ci-overflow.\n- HARDENING: tools/runner_scaler/runner_scaler/reconcile.py:318,338 \u2014 `now` defaults to None, which silently disables the stale filter. Make it required (about 2 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tools/runner_scaler/runner_scaler/reconcile.py:338 (called from `_full_scan_ci` at line 1800) | severity=NIT | confidence=2\n  PROBLEM: A queued shard is dropped by its creation age (6h) before the function works out when its matrix last had a free slot, so a shard queued over 6h is never counted even if a sibling just freed a slot.\n  WHY: It fires only in a rare case. The non-matrix loop at line 1794 drops stuck jobs by creation age the same way, so the reviewer treats it as the intended stale-job rule and not a new failure mode.\n- tools/runner_scaler/runner_scaler/reconcile.py:455-457 | severity=NIT | confidence=4\n  PROBLEM: The comment above `self.ci_hosted_oldest` says \"the created time of its oldest queued hosted job\", but it is now also set from `ci_matrix_waiting_since` at lines 1800-1802.\n  WHY: Nothing fails at runtime. The comment is stale and describes the wrong meaning of a value that `ci_overflow_status` (line 1365) turns into `hosted_oldest_queued_seconds`.\n- HARDENING: tools/runner_scaler/runner_scaler/reconcile.py:318,338 \u2014 `now` defaults to None and disables the stale filter. Make it required (about 2 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tools/runner_scaler/runner_scaler/reconcile.py:338-339 | severity=MAJOR | confidence=4\n  PROBLEM: The per-shard stale filter discards queued shards by creation time before checking whether a sibling has recently freed a matrix slot.\n  WHY: When a shard older than 6h has a recently freed slot, `created` stays empty for that matrix and `ci_matrix_waiting_since` returns no wait. The hosted overflow signal then misses a shard that has been eligible to run since the slot opened.\n- HARDENING: tools/runner_scaler/runner_scaler/reconcile.py:318 \u2014 `now=None` disables the per-shard stale filter. Make `now` required and remove the `now is None or` condition (about 2 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tools/runner_scaler/runner_scaler/reconcile.py:338, 348-349 (interacts with 1796-1802 in _full_scan_ci) | severity=MAJOR | confidence=4\n  PROBLEM: The per-shard stale filter excludes a queued shard by its created_at before the matrix's slot history is evaluated, and a matrix whose queued shards are all excluded is skipped (`if not created: continue`). A shard held by its own max-parallel for more than 6h is normal, so its age is not a \"stuck\" signal. When a sibling finishes and frees a slot, `since = max(since, at)` (line 354) would give the fresh time, but that computation never runs.\n  WHY: Under sustained runner saturation the matrix contributes no wait, `hosted_oldest` stays unset from it, and `CW_DO_OVERFLOW` stays false while real final-CI shards wait. This is a regression from the last run's `now`-parameter change. The new test `test_a_stale_shard_in_one_matrix_does_not_hide_a_fresh_wait_in_another` does not cover this case.\n- tools/runner_scaler/runner_scaler/reconcile.py:455-457 | severity=NIT | confidence=3\n  PROBLEM: The comment above `self.ci_hosted_oldest` still says \"the created time of its oldest queued hosted job\", but the field can now hold a final-CI shard's `ci_matrix_waiting_since` value, written at line 1810.\n  WHY: No runtime failure. The comment now contradicts the code and misleads maintainers about `hosted_oldest_queued_seconds` (line 1814). The last run reworded other comments for the same semantics change but missed this one.\n- HARDENING: tools/runner_scaler/runner_scaler/reconcile.py:318,338 \u2014 `now` defaults to None, so the stale filter is silently disabled for any caller that omits it. Make `now: float` required and drop the `now is None or` disjunct (about 2 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "8dd570da5465ba21ceb6b6f059f24870a056943b502d3972b179c4166b3911b2",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11786,
+    "run_id": "51287528136",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51287528136",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261223084653_143a1f256d",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11786,
+    "run_id": "51287528136"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-23T08:46:53Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
