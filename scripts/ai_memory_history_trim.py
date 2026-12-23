@@ -434,6 +434,11 @@ def check_rules(repository: str, branch: str, default_branch: str) -> tuple[str,
 	Rules are read, never changed. Returns (rules, rules_scope):
 	rules is ok | blocks_force_push | unknown; rules_scope is ai_memory_only |
 	broader | unknown (broader: the default branch has no non_fast_forward rule).
+
+	rules_scope is a deliberate proxy: ai_memory_only means the default branch
+	blocks forced pushes, not that every other branch does. Listing every
+	ruleset and its ref conditions would add one API read per ruleset, so
+	other branches are not inspected.
 	"""
 	rules = "unknown"
 	try:

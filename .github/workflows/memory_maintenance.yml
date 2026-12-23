@@ -432,7 +432,7 @@ jobs:
           PYTHONDONTWRITEBYTECODE: "1"
         run: |
           set -uo pipefail
-          trim_mode="$(printf '%s' "${AI_MEMORY_HISTORY_TRIM_MODE:-off}" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z_-')"
+          trim_mode="$(printf '%s' "${AI_MEMORY_HISTORY_TRIM_MODE:-off}" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z_-' | tr '-' '_')"
           trim_threshold="$(printf '%s' "${AI_MEMORY_HISTORY_TRIM_MIN_COMMITS:-10000}" | tr -cd '0-9' | cut -c1-12)"
           trim_fields="commits_before=unknown commits_after=unknown threshold=${trim_threshold:-invalid} disk_usage_kb=unknown rules=unknown rules_scope=unknown backup_ref=none backup_artifact=none deleted_backups=0 attempts=0"
           if { [ -z "${trim_mode}" ] || [ "${trim_mode}" = "off" ]; } && [ -z "${AI_MEMORY_HISTORY_RESTORE_SOURCE:-}" ]; then
@@ -451,14 +451,16 @@ jobs:
           # Bounded below the 20-minute step cap so a slow fetch, bundle or
           # restore download still ends with one AI_MEMORY_HISTORY_TRIM line
           # (reason=prepare_timeout) instead of a silent step kill. Nothing
-          # is pushed before apply, so a timeout here changes nothing.
+          # is pushed to the memory branch before apply, but in on mode
+          # prepare may already have deleted backup refs from earlier months,
+          # so the timeout line reports deleted_backups=unknown.
           timeout --kill-after=30 1080 python3 "${trim_script}" prepare \
             --output-dir "${RUNNER_TEMP:-/tmp}/ai-memory-history-trim" \
             --repo-root "${GITHUB_WORKSPACE}"
           prepare_status=$?
           if [ "${prepare_status}" -eq 124 ] || [ "${prepare_status}" -eq 137 ]; then
-            echo "::warning::ai-memory history trim prepare timed out; nothing changed."
-            echo "AI_MEMORY_HISTORY_TRIM mode=$(printf '%s' "${trim_mode}" | cut -c1-20) outcome=error reason=prepare_timeout ${trim_fields}"
+            echo "::warning::ai-memory history trim prepare timed out; nothing was pushed to the memory branch (backup refs from earlier months may already be deleted)."
+            echo "AI_MEMORY_HISTORY_TRIM mode=$(printf '%s' "${trim_mode}" | cut -c1-20) outcome=error reason=prepare_timeout ${trim_fields/deleted_backups=0/deleted_backups=unknown}"
             exit 0
           fi
           exit "${prepare_status}"
