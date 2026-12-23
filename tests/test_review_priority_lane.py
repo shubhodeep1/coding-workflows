@@ -662,8 +662,8 @@ class ParityTest(unittest.TestCase):
 
 	# Issue #11757: (listed head, GitHub headRefName, cross_repo, PR labels,
 	# closing, expected tri-state). rc 0/1/2 of _mt_pr_is_priority map to
-	# true/false/null. The merge train never sees fork rows for `ai/issue-<M>`
-	# heads (its callers filter them), so those rows stay same-repository.
+	# true/false/null. The `ai/issue-<M>` rows with an unknown fork state or a
+	# headRefName mismatch stay null even when issue M carries a wanted label.
 	OWN_CASES = [
 		(OWN, OWN, False, ["ai:priority"], [], "true"),
 		(OWN, OWN, False, ["bug", "ai:security"], [], "true"),
@@ -675,6 +675,9 @@ class ParityTest(unittest.TestCase):
 		("ai/issue-5", "ai/issue-5", False, ["ai:priority"], [(5, [])], "true"),
 		("ai/issue-5", "ai/issue-5", False, ["bug"], [(5, ["ai:priority"])], "true"),
 		("ai/issue-5", "ai/issue-5", False, None, [(5, [])], "false"),
+		("ai/issue-5", "ai/issue-5", None, ["ai:priority"], [(5, ["ai:priority"])], "null"),
+		("ai/issue-5", "ai/issue-5", True, ["ai:priority"], [(5, ["ai:priority"])], "false"),
+		("ai/issue-5", "ai/issue-6", False, ["ai:priority"], [(5, ["ai:priority"])], "null"),
 	]
 
 	def test_own_label_tri_state_parity(self) -> None:

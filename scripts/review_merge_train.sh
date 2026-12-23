@@ -638,9 +638,10 @@ _mt_pr_meta_prefetch()
 # PR itself (cached pr_labels) also gives 0, for any head, when the head is
 # not a fork head (cross_repo false) and GitHub's headRefName equals the
 # listed head. With such a label a fork head gives 1 (any head, as the jq
-# lane gives false), and an unknown fork state or headRefName gives 2, except
-# that a `${MT_PREFIX}<M>` head then uses the linked-issue rules below (as
-# before). No cache entry, or one without pr_labels, keeps the earlier result.
+# lane gives false), and an unknown fork state or headRefName gives 2 (any
+# head, as the jq lane gives null: a `${MT_PREFIX}<M>` head does not fall
+# through to the linked-issue rules below, which never read cross_repo). No
+# cache entry, or one without pr_labels, keeps the earlier result.
 _mt_pr_is_priority()
 {
 	local pr="$1" head_ref="$2" issue_ref meta own_label_state="none"
@@ -659,13 +660,13 @@ _mt_pr_is_priority()
 			# A fork head with its own wanted label is never priority, as in
 			# pr_priority_lane_verified (cross_repo true gives false there).
 			fork) return 1 ;;
-			unknown) ;;
-			*) own_label_state="none" ;;
+			# Unknown fork state or headRefName stays unknown for every head,
+			# as pr_priority_lane_verified gives null; never a blocker bypass.
+			unknown) return 2 ;;
 		esac
 	fi
 	issue_ref="${head_ref#"${MT_PREFIX}"}"
 	if [ -z "${head_ref}" ] || [ "${issue_ref}" = "${head_ref}" ] || ! [[ "${issue_ref}" =~ ^[1-9][0-9]*$ ]]; then
-		[ "${own_label_state}" = "unknown" ] && return 2
 		return 1
 	fi
 	[ -n "${_MT_META_CACHE[${pr}]+x}" ] || return 2
