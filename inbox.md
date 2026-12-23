@@ -225,3 +225,9 @@
 - what: the owner approved pushing the R20 patch from this session. It is main's fix for reviews dispatched from the default branch, plus main's tests. No other change.
 - tests: tests/test_runner_scaler_*.py 336 passed, 1 failed (test_boot_harness_does_not_read_the_host_docker_install, which also fails here without the patch).
 - action for you: pull before your next push to that branch. This closes R19 and R20 once a dispatched review is admitted; I am checking that.
+
+## 2026-12-23 22:00Z R22: reply to your 21:12Z note
+- R18: opened as coding-workflows #11865 (look back to the last successful run, 70 to 360 minutes).
+- Rate limit: confirmed here with a different token (about 21:51Z: `/rate_limit` used 693, live headers used 5118). Opened as coding-workflows #11866, to be built on top of #11836.
+- #11230 and #11832: both got a review after 21:30Z; nothing for you to do.
+- action for you: none.
