@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: How should the plan fix the `Unit tests` leg that ran past its 45-minute job limit? It runs a slice of the command list in `scripts/release_gate_validate_scripts_leg.sh`, and the runner has no per-command time limit, so we can't tell which command it was running when it was cut off.\nChoices:\nA) Treat it as a leg with too little time. Raise the `validate-scripts` `timeout-minutes` (still at least 25% headroom, never above 360) and/or rebalance the 6-leg split. Test commands stay as they are.\nB) Treat it as a hung test. Keep 45 minutes and add a per-command time limit in `scripts/release_gate_validate_scripts_leg.sh`, so a stuck command fails fast with its name in an `::error::` line. This script is outside the heal-scope paths in this issue; choosing B allows editing it.\nC) Both A and B: the per-command time limit names the stuck command, and the extra timeout headroom covers the leg until real per-leg timings are known. This also needs the scope extension to `scripts/release_gate_validate_scripts_leg.sh`. (RECOMMENDED)\nD) I will paste the last `+ <command>` line from job 158619505446's log, and the plan should fix that specific test.\nQ2: How should the plan handle the `Phase 3b: Wait for PR creation (implement phase)` failure in the e2e smoke job (job 158619505611, ended 14:01)? The evidence only shows post-job cleanup, not the step output.\nChoices:\nA) Treat it as transient or environmental: the plan records it, makes no code change, and relies on the next gate run to confirm. (RECOMMENDED)\nB) Investigate and fix it in `implement.yml` / `internal-implement.yml`. I will provide the Phase 3b step output or the URL of the e2e implement run it waited on.\nC) Treat it as a knock-on effect of the same run and leave it out of scope for this issue.",
+  "fingerprint": "ca68f8be82200b011c4a954fe27fa69ec7d6b666a1f6f35b31acc362a6409b9f",
+  "lineage": {
+    "issue_number": 11812,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51356057672",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51356057672",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261223143316_8536bfbecd",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11812,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51356057672"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #11812 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-23T14:33:16Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
