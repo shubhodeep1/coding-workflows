@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/release_gate_validate_scripts_leg.sh:19-23 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The header comment (and agents.d/11819-release-gate-promote-cycle-per-file.md) says to keep new entries \"above\" the five promote-cycle entries, but legs are chosen by `NR % total == n` (line 157), so inserting above shifts their legs and appending below keeps them stable.\n  WHY: A maintainer who follows the advice turns `test_heavy_promote_cycle_modules_land_on_separate_light_legs` (`legs == PROMOTE_CYCLE_LEGS_11819`) red and can move the slow test_promote_main_cycle.py off its leg. All reviewers rated this NIT.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: The acceptance criteria leave the new split and mapping tests \"not run\" until a gate runs them, and identify the post-merge `.github/workflows/test-and-mark-stable.yml` `validate-scripts` job.\n  expected_change_site: scripts/release_gate_validate_scripts_leg.sh::release_gate_unit_tests_commands\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The command list includes the five split test entries but not tests/test_release_validate_scripts_legs.py, and the workflow's `Unit tests` step runs only this command list, so the post-merge validate-scripts gate does not run the tests that pin the split, leg mapping and timeout history. (Severity MAJOR per the reporter. anthropic_claude-opus-5_5 and anthropic_claude-sonnet-5_5 examined this gap and rejected it as out of scope.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/release_gate_validate_scripts_leg.sh:19-23 (also agents.d/11819-release-gate-promote-cycle-per-file.md, line 2) | severity=NIT | confidence=4\n  PROBLEM: The advice \"keep new entries above them or re-check the leg timings\" is backwards. Legs are chosen by `NR % total == n` (line 157), and the five promote-cycle entries at lines 133-137 land on legs 1-5. A new line above them moves them to legs 2, 3, 4, 5 and 0, which puts test_promote_main_cycle.py on leg 4. Appending below leaves their legs unchanged.\n  WHY: A maintainer who follows the comment breaks test_heavy_promote_cycle_modules_land_on_separate_light_legs (`assert legs == PROMOTE_CYCLE_LEGS_11819`). The fix is to change \"above\" to \"below\" in the script header and the agents.d fragment.\n- Notes on the last run diff: no defect found in tests/test_release_validate_scripts_legs.py (LONGEST_LEG_ESTIMATE_MINUTES_11819 = 34 gives 42.5, at most TIMEOUT_MINUTES 45). The pass-1 TASK_GAP from openai_gpt-6-luna was rejected as out of scope.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/release_gate_validate_scripts_leg.sh:19-23 (also agents.d/11819-release-gate-promote-cycle-per-file.md, final sentence) | severity=NIT | confidence=4\n  PROBLEM: The advice \"keep new entries above them or re-check the leg timings\" is backwards. A new entry above the five promote-cycle entries moves each of them to a later line and changes their legs, which invalidates the mapping that `test_heavy_promote_cycle_modules_land_on_separate_light_legs` pins. The `select` function at line 157 takes the slice with `NR % total == n`.\n  WHY: This only misleads. The pinning test fails loudly, so no gate behaviour is wrong.\n- TASK COMPLETENESS: none reported. The pass-1 task gap (the command list does not run tests/test_release_validate_scripts_legs.py) was checked and not reported.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP:\n  Requirement: The acceptance criteria leave the new split and mapping tests \"not run\" until a gate runs them, and identify the post-merge `.github/workflows/test-and-mark-stable.yml` `validate-scripts` job.\n  Expected change site: `scripts/release_gate_validate_scripts_leg.sh::release_gate_unit_tests_commands`\n  Evidence of absence: The command list includes the five split test entries but not `tests/test_release_validate_scripts_legs.py`. The workflow's `Unit tests` step runs only this command list, so the post-merge `validate-scripts` gate will not run the tests that pin the split, leg mapping, and timeout history.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/release_gate_validate_scripts_leg.sh:22-23 (slice at line 157) | severity=NIT | confidence=4\n  PROBLEM: The advice \"keep new entries above them or re-check the leg timings.\" is backwards. The five promote-cycle entries are at list positions 97-101 and land on legs 1-5 via `NR % 6 == index`. Inserting a new entry above them shifts them to 98-102 and changes every leg, which breaks the pinned mapping in `tests/test_release_validate_scripts_legs.py::test_heavy_promote_cycle_modules_land_on_separate_light_legs`. Appending below the five keeps their legs stable.\n  WHY: A maintainer who follows the comment (also stated in agents.d/11819-release-gate-promote-cycle-per-file.md line 2, \"add new entries above the five\") turns the pinned test red in CI, and the promote-cycle files silently move to different legs.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "49e9bd5a4fc9bc4ff2342fe83649cdd35f15fc3f4a6b0a1a25c3e3675b9d3759",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11832,
+    "run_id": "51378984556",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51378984556",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261223163320_ab3c2cccb5",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11832,
+    "run_id": "51378984556"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-23T16:33:20Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
