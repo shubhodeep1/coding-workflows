@@ -362,6 +362,12 @@ def test_ci_wiring() -> None:
 GATE_WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "test-and-mark-stable.yml"
 GATE = {"jobs": {"validate-scripts": {"timeout-minutes": 135}, "e2e-smoke-test": {"timeout-minutes": 360}}}
 GATE_RUN_ID = 45927857867
+# #11674: the post-split layout, 5 orchestrate-poll + 6 unit-tests legs under a
+# 45-minute limit. GATE above stays the historical serial 135-minute job.
+GATE_11674_TIMEOUT = 45
+GATE_11674_INCLUDE = [{"leg": "orchestrate-poll", "index": i} for i in range(5)] + [{"leg": "unit-tests", "index": i} for i in range(6)]
+GATE_11674 = {"jobs": {"validate-scripts": {"timeout-minutes": GATE_11674_TIMEOUT, "strategy": {"matrix": {"include": GATE_11674_INCLUDE}}},
+	"e2e-smoke-test": {"timeout-minutes": 360}}}
 
 
 def _job_at(name: str, minutes: float, *, start: str = "2026-11-27T02:34:00Z", step_offsets: tuple[float, ...] = (0,), conclusion: str = "success") -> dict:
@@ -384,8 +390,10 @@ def _gate_run_45927857867_jobs() -> list[dict]:
 	]
 
 
-def test_gate_run_45927857867_reports_validate_scripts() -> None:
-	timeouts = cbw.job_timeouts(GATE_WORKFLOW_PATH)
+def test_gate_run_45927857867_reports_validate_scripts(tmp_path: Path) -> None:
+	# The serial 135-minute layout that run had (GATE); #11674 lowered the live limit to 45.
+	root = _tree(tmp_path, {}, CI, gate=GATE)
+	timeouts = cbw.job_timeouts(root / ".github" / "workflows" / "test-and-mark-stable.yml")
 	findings = cbw.job_duration_findings(_gate_run_45927857867_jobs(), timeouts, 0.75, workflow="test-and-mark-stable.yml")
 	assert len(findings) == 1, findings
 	finding = findings[0]
@@ -397,12 +405,27 @@ def test_gate_run_45927857867_reports_validate_scripts() -> None:
 
 
 def test_gate_matrix_legs_under_the_ratio_report_nothing() -> None:
+	# The live workflow's legs (#11674): `validate-scripts (<leg>, <index>)` under 45 minutes.
 	timeouts = cbw.job_timeouts(GATE_WORKFLOW_PATH)
-	legs = [_job_at("validate-scripts (orchestrate-poll)", 72), _job_at("validate-scripts (unit-tests)", 55)]
+	assert timeouts["validate-scripts"] == GATE_11674_TIMEOUT
+	legs = [_job_at("validate-scripts (orchestrate-poll, 0)", 19), _job_at("validate-scripts (unit-tests, 5)", 25)]
 	assert cbw.job_duration_findings(legs, timeouts, 0.75, workflow="test-and-mark-stable.yml") == []
 	# A leg at the ratio is reported under the base job's subject.
-	slow = cbw.job_duration_findings([_job_at("validate-scripts (orchestrate-poll)", 102)], timeouts, 0.75, workflow="test-and-mark-stable.yml")
-	assert [(f["subject"], f["job"]) for f in slow] == [("test-and-mark-stable.yml/validate-scripts", "validate-scripts (orchestrate-poll)")]
+	slow = cbw.job_duration_findings([_job_at("validate-scripts (orchestrate-poll, 4)", 34)], timeouts, 0.75, workflow="test-and-mark-stable.yml")
+	assert [(f["subject"], f["job"]) for f in slow] == [("test-and-mark-stable.yml/validate-scripts", "validate-scripts (orchestrate-poll, 4)")]
+
+
+def test_gate_11674_legs_are_measured_against_the_45_minute_base(tmp_path: Path) -> None:
+	root = _tree(tmp_path, {}, CI, gate=GATE_11674)
+	timeouts = cbw.job_timeouts(root / ".github" / "workflows" / "test-and-mark-stable.yml")
+	assert timeouts["validate-scripts"] == GATE_11674_TIMEOUT
+	legs = [_job_at(f"validate-scripts (orchestrate-poll, {i})", 20) for i in range(5)]
+	legs += [_job_at(f"validate-scripts (unit-tests, {i})", 25) for i in range(6)]
+	assert cbw.job_duration_findings(legs, timeouts, 0.75, workflow="test-and-mark-stable.yml") == []
+	# 34 of 45 minutes is past the 75% ratio: reported under the base job's subject.
+	slow = cbw.job_duration_findings([_job_at("validate-scripts (unit-tests, 3)", 34)], timeouts, 0.75, workflow="test-and-mark-stable.yml")
+	assert [(f["subject"], f["job"], f["value"], f["limit"]) for f in slow] == [
+		("test-and-mark-stable.yml/validate-scripts", "validate-scripts (unit-tests, 3)", 2040, 2700)]
 
 
 def test_gate_issue_text_names_the_gate_workflow() -> None:
@@ -477,7 +500,7 @@ def test_gate_read_problems_fail_open(tmp_path: Path, case: str) -> None:
 def test_gate_serial_run_against_a_matrix_checkout_is_stale(tmp_path: Path) -> None:
 	# The push that merges the split still sees the serial pre-split run as
 	# the latest completed gate run; it must not file an issue for it.
-	gate = {"jobs": {"validate-scripts": {"timeout-minutes": 135, "strategy": {"matrix": {"leg": ["orchestrate-poll", "unit-tests"]}}},
+	gate = {"jobs": {"validate-scripts": {"timeout-minutes": GATE_11674_TIMEOUT, "strategy": {"matrix": {"include": GATE_11674_INCLUDE}}},
 		"e2e-smoke-test": {"timeout-minutes": 360}}}
 	root = _tree(tmp_path, {}, CI, gate=gate)
 	env = _fake_gh(tmp_path, [], [], gate_runs=[{"id": GATE_RUN_ID}], gate_jobs=_gate_run_45927857867_jobs())
@@ -487,7 +510,7 @@ def test_gate_serial_run_against_a_matrix_checkout_is_stale(tmp_path: Path) -> N
 	assert "subject=test-and-mark-stable.yml/validate-scripts" not in result.stdout
 	assert _created(env) == []
 	# A leg of the split layout is still measured against the base timeout.
-	legs = [_job_at("validate-scripts (orchestrate-poll)", 110, step_offsets=(0, 1))]
+	legs = [_job_at("validate-scripts (orchestrate-poll, 2)", 40, step_offsets=(0, 1))]
 	env2_dir = tmp_path / "second"
 	env2_dir.mkdir()
 	root2 = _tree(env2_dir, {}, CI, gate=gate)
@@ -501,7 +524,7 @@ def test_gate_skipped_post_split_job_is_not_counted_as_stale(tmp_path: Path) -> 
 	# A post-split validate-scripts skipped at job level (failed `needs:`) is
 	# listed under its bare name with conclusion `skipped`: not measured and
 	# not a pre-split job.
-	gate = {"jobs": {"validate-scripts": {"timeout-minutes": 135, "strategy": {"matrix": {"leg": ["orchestrate-poll", "unit-tests"]}}},
+	gate = {"jobs": {"validate-scripts": {"timeout-minutes": GATE_11674_TIMEOUT, "strategy": {"matrix": {"include": GATE_11674_INCLUDE}}},
 		"e2e-smoke-test": {"timeout-minutes": 360}}}
 	root = _tree(tmp_path, {}, CI, gate=gate)
 	# No null fields: the fake gh pastes this JSON into Python source.
