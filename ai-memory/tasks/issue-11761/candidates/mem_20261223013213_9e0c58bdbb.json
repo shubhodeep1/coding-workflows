@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\n\nRATIONALE:\nQ1: Option A is the only choice that follows the issue's rules: it keeps `timeout-minutes` as is, adds no new job name, and keeps the existing job and step names. Option B breaks the \"do not raise `timeout-minutes`\" rule, and it would leave the work to a pull request that raises the limit, which this issue forbids. Option C does not fit. Leg 1 would carry 11m25s + 15m49s \u2248 27m of its 30 minutes, which leaves no margin. It would also break the #10894 cap of three single-leg steps per leg. And leg 5 was already cancelled at 30 minutes inside this same step. For option A's open point, \"planning picks the module\", the counts are now fixed. The repo has 81 `def test_` in `tests/test_orchestrate_poll_promote_cycle.py` and 46 in `tests/test_promote_candidate_follow.py`. Moving the smaller module gives the lowest peak load of the two choices. If step time follows test count, tests-promote-stall-and-review takes about 3m54s + 10m05s \u2248 14m. tests-release-and-log-analysis takes about 4m37s + 5m44s \u2248 10m20s. Both stay under the 15-minute budget-watch warning line. Moving the larger module instead would push tests-release-and-log-analysis to about 14m40s.\n\nEXECUTION PLAN (required for any non-letter decision):\nQ1:\n  strategy: derive_from_repo\n  inputs:\n    - .github/workflows/ci.yml: job `tests-promote-stall-and-review` (L1655-1944), step \"Promote cycle unit tests (moved part 3)\" (L1870-1944, module list at L1874-1877, history comment at L1841-1869), job header comments at L1659-1674 and the module history comment at L1744-1763; job `tests-release-and-log-analysis` (starts at L1946, timeout 20 at L1962).\n    - tests/test_ci_poll_test_sharding.py: the placement registry entry that pins part 3 to \"tests-promote-stall-and-review\" (around L1987-1989), plus the existing moved-step contract patterns (for example HOOKS_TO_RELEASE_TARGET_JOB_ID at L2465, RELEASE_TO_PROMOTE_SOURCE_JOB_ID at L2293).\n    - Test-function counts: tests/test_orchestrate_poll_promote_cycle.py = 81, tests/test_promote_candidate_follow.py = 46 (counted with `def test_`).\n    - Budget figures from run 51166988081: part 3 took 15m49s, the kept promote step 3m54s, tests-release-and-log-analysis 4m37s of 20.\n  steps:\n    - In the \"Promote cycle unit tests (moved part 3)\" step of `tests-promote-stall-and-review`, remove `tests/test_promote_candidate_follow.py` from `pcm_modules` so it lists only `tests/test_orchestrate_poll_promote_cycle.py`. Leave the step name, `pcm_shards=4`, the /tmp stem `promote_cycle_part3_*`, the collection guards and the failure handling unchanged. Do not change the job name, `if:`, `needs:`, `runs-on`, `permissions` or `timeout-minutes`.\n    - Add a new step \"Promote cycle unit tests (moved part 4)\" at the end of `tests-release-and-log-analysis`. Copy the part-3 body with these changes only: the module list holds only `tests/test_promote_candidate_follow.py`; the variable prefix is new and unique (for example `pcf_` in place of `pcm_`), checked against the other step bodies in that job; the /tmp stem is `promote_cycle_part4_*`; and the log and error labels say \"part 4\". Keep 4 shards, the per-module \"No tests collected\" guard, the reap-all-then-judge loop, the `| ` log prefixing and the failure tails. Add no `if:` guard, because that job has no matrix. Check that the job installs `pytest` and its other Python dependencies before the new step; if it does not, use the job's existing install step, not a new one.\n    - Update the comments. At the part-3 step, say that since this issue it runs only test_orchestrate_poll_promote_cycle.py (81 functions), and give the run 51166988081 timings (15m49s for both modules). At the job header (L1671-1674) and the module history comment (L1762-1763), say that test_promote_candidate_follow.py (46 functions) moved to \"Promote cycle unit tests (moved part 4)\" on tests-release-and-log-analysis. Record that the split follows test-function counts, not measured per-module times, and that the trigger to swap modules is the next budget-watch warning on either job. Keep all existing incident-history comments.\n    - Update the registry entry for part 3 in tests/test_ci_poll_test_sharding.py, and add an entry for part 4. The entries must assert that part 3 runs once in tests-promote-stall-and-review with exactly test_orchestrate_poll_promote_cycle.py, and that part 4 runs once in tests-release-and-log-analysis with exactly test_promote_candidate_follow.py, unguarded. Together the two modules must stay covered exactly once across ci.yml.\n    - Add a changelog.d entry describing the split.\n    - Check the size: the new step adds about 3.5 KB to ci.yml, so run `wc -c .github/workflows/ci.yml` and confirm the file stays under the 480,000-byte guard of \u00a724. If it does not, move the new step's body into a `scripts/` file per \u00a724.\n  replaces_acceptance_criterion: The issue says to move the slowest step \"unchanged\". That is replaced by moving one whole module of that step, with the body unchanged apart from its module list, labels and /tmp stem, into a new step on the job with the most headroom.\n  equivalence_argument: The issue's intent is to get this job off its timeout without raising `timeout-minutes` and without new required job names. The whole 15m49s step cannot move with a margin to any job listed. Splitting by module is the method already used in #10894 and #11121, which were closed as completed. Every test still runs exactly once, with the same sharding and fail-closed handling. The job names and the existing step name are unchanged, and the projected peak of either job is about 14 minutes of 20.\n  reversibility: To revert, add `tests/test_promote_candidate_follow.py` back to the part-3 `pcm_modules` list, delete the part-4 step, and revert the registry entry. If the measured times show the split is unbalanced, swap the two modules between the steps; no job or step name changes are needed for that.",
+  "fingerprint": "4aa652dc2dd7671461ccc626a3ab7bac677497e43f0bf6bbb5491958edfea917",
+  "lineage": {
+    "issue_number": 11761,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51217488602",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51217488602",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11761"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261223013213_9e0c58bdbb",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11761,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51217488602"
+  },
+  "sensitive": true,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #11761",
+  "timestamps": {
+    "created_at": "2026-12-23T01:32:13Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
