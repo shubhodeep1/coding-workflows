@@ -1,0 +1,20 @@
+{
+  "discovered_at": "2026-12-23T07:16:20Z",
+  "issue_number": 11757,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 002 as out-of-scope; anchor=.github/workflows/ci.yml:1-1; cited_path=.github/workflows/ci.yml; files_touched=README.md, agents.d/11757-pr-label-priority-lane.md, changelog.d/11757-pr-label-priority-lane.md, scripts/pr_checks_lib.sh, scripts/review_merge_train.sh, scripts/review_sweep_head_gate.sh, tests/test_review_priority_lane.py.",
+  "phase": "review_autofix",
+  "pr_number": 11759,
+  "record_id": "lesson_20261223071620_31c46206f2",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    ".github/workflows/ci.yml",
+    "README.md",
+    "agents.d/11757-pr-label-priority-lane.md",
+    "changelog.d/11757-pr-label-priority-lane.md",
+    "scripts/pr_checks_lib.sh",
+    "scripts/review_merge_train.sh",
+    "scripts/review_sweep_head_gate.sh",
+    "tests/test_review_priority_lane.py"
+  ]
+}
