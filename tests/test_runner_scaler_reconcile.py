@@ -2281,7 +2281,7 @@ def test_moves_wait_while_droplets_fail_or_the_rollback_switch_is_off() -> None:
 	assert _calls(h, "dispatch") == []
 
 
-@pytest.mark.parametrize("status, limited, tries", [(403, True, 2), (429, True, 2), (403, False, 2), (422, False, 2), (502, False, 1), (0, False, 1)])
+@pytest.mark.parametrize("status, limited, tries", [(403, True, 2), (429, True, 2), (403, False, 2), (422, False, 1), (502, False, 1), (0, False, 1)])
 def test_a_failed_dispatch_leaves_the_old_run_alone(status: int, limited: bool, tries: int) -> None:
 	from runner_scaler.api import ApiError, RateLimited
 
@@ -2289,11 +2289,39 @@ def test_a_failed_dispatch_leaves_the_old_run_alone(status: int, limited: bool, 
 	h.github.fail["dispatch"] = (RateLimited if limited else ApiError)(status, "no")
 	h.scaler.reconcile()
 	h.scaler._full_scan_ci(h.clock())
-	# Only a 4xx refusal is tried again: a lost success response (0, 5xx) must not start two runs.
+	# Only a 4xx refusal is tried again: a lost success response (0, 5xx) must not start two runs,
+	# and a 422 (the branch's ci.yml refuses the inputs) is refused for good.
 	assert len(_calls(h, "dispatch")) == tries
 	h.clock.advance(120)
 	h.scaler._ci_finish_moved_runs(h.clock())
 	assert _calls(h, "force_cancel_run") == []
+
+
+def test_a_refused_dispatch_gives_its_slot_to_the_next_run() -> None:
+	from runner_scaler_fakes import iso
+
+	h = _stuck_harness(ci_max_droplets=200, max_droplets=280)
+	runs = []
+	for n, wait in ((1, 1000), (2, 3000), (3, 2000)):
+		sha = str(n) * 40
+		runs.append({**h.github.run_docs[77], "id": 200 + n, "display_title": f"CI [pr:{n}] [delta]", "head_sha": sha, "head_branch": f"ai/issue-{n}"})
+		h.github.pulls[n] = {"state": "open", "head": {"ref": f"ai/issue-{n}", "sha": sha, "repo": {"full_name": CI_REPO}}}
+		h.github.jobs[200 + n] = [{"id": 2000 + n, "name": "tests-main-delta", "status": "queued", "labels": ["ubuntu-latest"], "created_at": iso(h.clock() - wait)}]
+	h.github.runs[(CI_REPO, "queued")] = runs
+	dispatch = h.github.dispatch_workflow
+
+	def refuse_pr_2(repo: str, workflow: str, *, ref: str, inputs: dict[str, str]) -> None:
+		dispatch(repo, workflow, ref=ref, inputs=inputs)
+		if inputs["pr_number"] == "2":
+			raise ApiError(422, "Unexpected inputs provided")
+
+	h.github.dispatch_workflow = refuse_pr_2
+	h.scaler.reconcile()
+	assert [fields["pr"] for fields in h.outcomes("ci_moved")] == [3, 1]
+	assert {"run": 202, "pr": 2, "reason": "dispatch_refused"} in h.outcomes("ci_move_skipped")
+	# The refused run is not tried again on the next scan.
+	h.scaler._full_scan_ci(h.clock())
+	assert len(_calls(h, "dispatch")) == 3
 
 
 def test_at_most_two_runs_move_per_scan_longest_wait_first() -> None:
