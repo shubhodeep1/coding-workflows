@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.9,
+  "details": "Implementation Plan\n\n## Implementation plan for #11806: overwrite the e2e smoke canary file\n\nPlanning ref: `main` at `9e390e82ef87b5cc67305358bef1901fcdff02c3`. The integration branch mismatch line reads `unknown`, not `true`, so the plan goes ahead.\n\n## Files likely to change\n- `tests/e2e_smoke_canary.txt`\n\n## Acceptance\nACCEPTANCE: test tests/test_e2e_editor_smoke_canary.py\nACCEPTANCE: post-merge none: data-only canary file change; no post-merge workflow depends on its content\n\n## Functions or modules to implement\n- None. Only the file's content changes. The file now reads `status: ok` / `decompose-run: 41445772297`. Replace all of it with exactly these lines, ending with a newline:\n  - `status: ok`\n  - `run_id: 51341789738`\n  - `updated-by: ai-pipeline`\n- Equivalent to running `printf 'status: ok\\nrun_id: 51341789738\\nupdated-by: ai-pipeline\\n' > tests/e2e_smoke_canary.txt`.\n\n## Data structures affected\n- None.\n\n## API or interface changes\n- None.\n\n## Decisions\n### D1 \u2014 Overwrite the file in full\n- Chosen: replace the whole file with the three lines the issue gives.\n- Alternatives considered: change the second line and add the third, keeping the rest.\n- Why: the issue asks for the file to be exactly these three lines.\n\n## Security considerations\n- The change does not cross a trust boundary and adds no endpoint, secret or outside input. The value `51341789738` is a public run ID, not a credential.\n\n## Potential risks or edge cases\n- Several test files mention `e2e_smoke_canary`. `tests/test_e2e_editor_smoke_canary.py` does not contain `read_text` or `status: ok`, so it looks like it does not check this file's content. That is a guess, not a confirmed finding.\n- Write LF line endings only, end with exactly one trailing newline, and add no blank line at the end.\n\n## Testing considerations\n- Check the file afterwards with `cat -A tests/e2e_smoke_canary.txt`: it should be exactly three lines, each ending in `$`.\n- Run `pytest tests/test_e2e_editor_smoke_canary.py`.\n\nScope-mode: Hold Scope\nReuse-audit: extends tests/e2e_smoke_canary.txt\nScope-mode justification: the issue fully specifies a one-file content change and forbids touching any other file. No helpers or extra structure are needed.\n\nPLAN_SELF_CHECK: PASS\nSTATUS: CLEAR\nTo proceed reply:\n\n/approved\n\nTo restart clarification reply:\n\n/reclarify\n\n<!-- ai:plan-context-at:v1 at=2026-12-23T13:32:52Z newest=2026-12-23T13:32:20Z -->\n<!-- AI_ACCEPTANCE_V1 {\"checks\":[],\"errors\":[],\"post_merge\":null,\"post_merge_none\":\"data-only canary file change; no post-merge workflow depends on its content\",\"schema\":\"acceptance.v1\",\"source\":\"plan\",\"state\":\"valid\",\"tests\":[{\"name\":\"\",\"path\":\"tests/test_e2e_editor_smoke_canary.py\",\"red_on_base\":false}]} -->\n<!-- ai:plan-proposal:v1 -->",
+  "fingerprint": "c34c2689a2cb9d79f7ad3009d54519bad393904e9374b69f932f12ccc035af9d",
+  "lineage": {
+    "issue_number": 11806,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51344692238",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51344692238",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11806"
+    ],
+    "workflow": "plan"
+  },
+  "record_id": "mem_20261223133805_24a2d3dd37",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11806,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51344692238"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation plan posted for issue #11806",
+  "timestamps": {
+    "created_at": "2026-12-23T13:38:05Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
