@@ -3980,3 +3980,108 @@ def test_invalid_stall_settings_fall_back_with_a_warning() -> None:
 	assert "::warning::APPLY_ANALYSIS_STALL_HOURS must be an integer from 0 to 999999; using 24." in proc.stdout
 	assert "::warning::APPLY_ANALYSIS_MAX_PROJECTS must be a positive integer; using 2." in proc.stdout
 	assert calls == ["42"]
+
+
+# Issue #11758: PROMOTE_CYCLE_PENDING_FIXES, a log-only line after
+# PROMOTE_CYCLE_GATE_STARTED counting changelog.d fragments marked fixed.
+PENDING_FIXES_FIXED = "<!-- changelog: fixed -->\n- body\n"
+
+
+def _pending_fixes_fn() -> str:
+	text = SCRIPT.read_text(encoding="utf-8")
+	start = text.index("promote_cycle_pending_fixes_line()\n{")
+	end = text.index("\n}\n", start) + 3
+	return text[start:end]
+
+
+def _pending_fixes_call(directory: str) -> subprocess.CompletedProcess[str]:
+	body = "set -euo pipefail\n" + _pending_fixes_fn() + '\npromote_cycle_pending_fixes_line "$1"; echo rc=$?\n'
+	return subprocess.run(["bash", "-c", body, "_", directory], capture_output=True, text=True, check=False)
+
+
+def test_pending_fixes_line_counts_fixed_fragments_and_lists_numeric_refs() -> None:
+	with tempfile.TemporaryDirectory() as tmp:
+		frag = Path(tmp) / "changelog.d"
+		frag.mkdir()
+		for name in ("11620-a.md", "11536-b.md", "11536-c.md", "9-d.md", "wfopt-x.md"):
+			(frag / name).write_text(PENDING_FIXES_FIXED, encoding="utf-8")
+		(frag / "200-e.md").write_text("<!-- changelog: added -->\n- body\n", encoding="utf-8")
+		(frag / "300-f.md").write_text("- no marker\n", encoding="utf-8")
+		(frag / "400-g.md").write_text("# title\n<!-- changelog: fixed -->\n", encoding="utf-8")
+		(frag / "500-h.txt").write_text(PENDING_FIXES_FIXED, encoding="utf-8")
+		(frag / "notes.txt").write_text("notes\n", encoding="utf-8")
+		# Same parsing as AUTO_RELEASE_PENDING_FIXES: CRLF counts, a prefix
+		# without "-" counts but is not listed, leading zeros are dropped.
+		(frag / "077-crlf.md").write_bytes(b"<!-- changelog: fixed -->\r\n- body\r\n")
+		(frag / "88abc.md").write_text(PENDING_FIXES_FIXED, encoding="utf-8")
+		proc = _pending_fixes_call(str(frag))
+	assert proc.returncode == 0, proc.stdout + proc.stderr
+	assert proc.stdout == "PROMOTE_CYCLE_PENDING_FIXES count=7 refs=#9,#77,#11536,#11620\nrc=0\n"
+
+
+def test_pending_fixes_line_caps_refs_at_twenty() -> None:
+	with tempfile.TemporaryDirectory() as tmp:
+		frag = Path(tmp) / "changelog.d"
+		frag.mkdir()
+		for number in range(1, 26):
+			(frag / f"{number}-fix.md").write_text(PENDING_FIXES_FIXED, encoding="utf-8")
+		proc = _pending_fixes_call(str(frag))
+		empty = Path(tmp) / "empty"
+		empty.mkdir()
+		(empty / "100-added.md").write_text("<!-- changelog: added -->\n", encoding="utf-8")
+		proc_empty = _pending_fixes_call(str(empty))
+	expected_refs = ",".join(f"#{n}" for n in range(1, 21)) + ",+more"
+	assert proc.stdout == f"PROMOTE_CYCLE_PENDING_FIXES count=25 refs={expected_refs}\nrc=0\n"
+	assert proc_empty.stdout == "PROMOTE_CYCLE_PENDING_FIXES count=0 refs=none\nrc=0\n"
+
+
+def test_pending_fixes_line_unknown_when_directory_unreadable() -> None:
+	with tempfile.TemporaryDirectory() as tmp:
+		missing = _pending_fixes_call(str(Path(tmp) / "missing"))
+		plain = Path(tmp) / "plain-file"
+		plain.write_text(PENDING_FIXES_FIXED, encoding="utf-8")
+		not_dir = _pending_fixes_call(str(plain))
+		locked_out = None
+		if os.geteuid() != 0:
+			locked = Path(tmp) / "locked"
+			locked.mkdir()
+			(locked / "1-fix.md").write_text(PENDING_FIXES_FIXED, encoding="utf-8")
+			locked.chmod(0)
+			try:
+				locked_out = _pending_fixes_call(str(locked))
+			finally:
+				locked.chmod(0o755)
+	for proc in (missing, not_dir, locked_out):
+		if proc is None:
+			continue
+		assert proc.returncode == 0, proc.stdout + proc.stderr
+		assert proc.stdout == "PROMOTE_CYCLE_PENDING_FIXES count=unknown refs=none\nrc=0\n"
+
+
+def test_pending_fixes_line_printed_once_after_gate_started() -> None:
+	assert "#   PROMOTE_CYCLE_PENDING_FIXES count=" in SCRIPT.read_text(encoding="utf-8")
+	with tempfile.TemporaryDirectory() as tmp:
+		frag = Path(tmp) / "repo" / "changelog.d"
+		frag.mkdir(parents=True)
+		(frag / "11620-tg.md").write_text(PENDING_FIXES_FIXED, encoding="utf-8")
+		(frag / "11536-validate.md").write_text(PENDING_FIXES_FIXED, encoding="utf-8")
+		(frag / "wfopt-new.md").write_text("<!-- changelog: added -->\n", encoding="utf-8")
+		state_dir = Path(tmp) / "cycle-state"
+		proc, final, env_out = _pinned_run(Path(tmp), {}, env={**ASYNC_ENV, "PROMOTE_CYCLE_STATE_DIR": str(state_dir)})
+		assert not env_out.exists(), "the start run must not dispatch the proving run"
+	assert proc.returncode == 0, proc.stdout + proc.stderr
+	lines = proc.stdout.splitlines()
+	pending = [i for i, line in enumerate(lines) if line.startswith("PROMOTE_CYCLE_PENDING_FIXES")]
+	started = [i for i, line in enumerate(lines) if line.startswith("PROMOTE_CYCLE_GATE_STARTED")]
+	assert len(pending) == 1 and len(started) == 1
+	assert pending[0] > started[0]
+	assert lines[pending[0]] == "PROMOTE_CYCLE_PENDING_FIXES count=2 refs=#11536,#11620"
+	assert final["dispatches"] == [["test-and-mark-stable.yml", "--repo", "owner/repo", "--ref", "promote-candidate", "-f", "gate_only=true", "-f", "gate_cycle_id=777"]]
+	assert "outcome=gate_started\n" in final["github_output"]
+	assert final.get("tag_deletes", 0) == 0
+	# The in-job wait path (async off) never prints the line.
+	with tempfile.TemporaryDirectory() as tmp:
+		proc_sync, final_sync, _ = _run(Path(tmp), {"compares": {TAG_COMMIT: _compare(["scripts/x.sh"])}, "gate_runs_sequence": GATE_SUCCESS})
+	assert proc_sync.returncode == 0, proc_sync.stdout + proc_sync.stderr
+	assert "PROMOTE_CYCLE_PENDING_FIXES" not in proc_sync.stdout
+	assert "outcome=dispatched" in final_sync["github_output"]

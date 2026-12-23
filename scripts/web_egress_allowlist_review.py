@@ -522,9 +522,13 @@ class Lookups:
 
 
 def gate_host(host: str, deny: dict, lookups: Lookups, today: datetime.date, min_age_days: int) -> dict:
-	"""Gates in order: denylist, PSL, Tranco, RDAP. Returns a decision dict."""
+	"""Gates in order: denylist, denylist parent, PSL, Tranco, RDAP. Returns a decision dict."""
 	if wec.web_egress_host_denied(host, deny):
 		return {"ok": False, "reason": "denylist"}
+	# A parent of a denylist entry (afraid.org for freedns.afraid.org) is
+	# refused before any lookup (Refs #11279).
+	if wec.web_egress_host_is_denylist_parent(host, deny):
+		return {"ok": False, "reason": "denylist_parent"}
 	try:
 		domain = registrable_domain(host, lookups.psl())
 		if domain is None:
@@ -617,7 +621,8 @@ def _revalidate(text: str, deny: dict) -> bool:
 			loaded = wec.load_web_egress_list(path, "probation")
 		except wec.WebEgressConfigError:
 			return False
-	return not any(wec.web_egress_host_denied(host, deny) for host in loaded["hosts"])
+	return not any(wec.web_egress_host_denied(host, deny) or wec.web_egress_host_is_denylist_parent(host, deny)
+		for host in loaded["hosts"])
 
 
 # --- report ---------------------------------------------------------------------
