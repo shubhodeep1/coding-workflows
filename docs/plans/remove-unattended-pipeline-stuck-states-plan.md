@@ -4,6 +4,21 @@
 
 Remove the stuck states found in the 2026-10-06 pipeline audit. When work stalls, the pipeline must retry with an LLM, change approach, and only then hand off to a person. A person is needed only after three distinct unblock-judge rounds fail. In that case the item stays open, gets one line in a single standing "needs human" issue, and makes at most one CRITICAL Telegram send attempt per parking; delivery is not guaranteed.
 
+> **Refresh (plan audit, 2026-12-23).** Goals, scope and phases are
+> unchanged. P1–P12 have shipped (Refs #8291), and the two plans P4 and P12
+> implement are archived as `docs/completed/release-blocker-heal-reports-plan.md`
+> and `docs/completed/orchestrator-sync-contract-list-union-plan.md`. P4's Phase
+> 4b timing landed in the release-gate step scripts (the "Stuck states P4"
+> comment in `.github/workflows/test-and-mark-stable.yml`), not in a new
+> `scripts/e2e_phase4b_retry.sh`. P13 shipped line ownership
+> (`SECURITY_AUDIT_LINE_OWNERSHIP`, default `project`; `off` is the rollback
+> instead of `SECURITY_PASS_LINE_OWNERSHIP=file`), advisory routing
+> (`security_pass_record_line_ownership_advisories`) and rebinding
+> (`SECURITY_PASS_REBIND_ENABLED`). The one open P13 piece is
+> `docs/plans/security-pass-convergence-plan.md`'s verified-fixed reporting
+> (`verified_fixed_finding_ids`, `SECURITY_PASS_VERIFIED_FIXED`), which that plan
+> owns.
+
 ## Automation wiring (§18.E)
 
 | Question | Answer |

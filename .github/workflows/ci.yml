@@ -136,11 +136,24 @@ run-name: "${{ github.event_name == 'workflow_dispatch' && format('CI [pr:{0}]{1
 # (none since Phase 4 removed the trigger; the arm stays for a workflow_call
 # caller with mode full) shares one group per PR, so a newer push cancels
 # the older run while it is queued or running. A push run (main, stable and
-# orchestrator/project-*) shares `ci-push-<ref>` without cancel-in-progress
-# (run-volume plan, D14): the running run always finishes, so check-failure
-# triage still reads a real result from the branch's newest push run, and a
-# newer push replaces only the run still waiting in the group. Every other
-# run gets a group of its own and is never cancelled.
+# orchestrator/project-*) shares `ci-push-<ref>`. On `main` and `stable` it
+# runs without cancel-in-progress (run-volume plan, D14): the running run
+# always finishes, so check-failure triage, the triage resolution gate and
+# heal-stale still read a real result from the branch's newest push run, and
+# a newer push replaces only the run still waiting in the group.
+# On an `orchestrator/project-*` branch a newer push cancels the running
+# older run (issue #11239; evidence PR #11220, runs 49158675051 and
+# 49164739919): a run on a head the integration PR no longer has produces a
+# result nobody uses and holds the group's only slot, so the new head's run
+# waited up to one full CI run per autofix round.
+# INTEGRATION_PUSH_CI_CANCEL_SUPERSEDED=false (default on) restores D14 there.
+# Readers that skip such a cancelled run: the rerun sweep (superseded_head),
+# heal intake (failure/timed_out on the default branch only), heal-stale,
+# triage's base gate, the plan base-CI gate and the delta base selection
+# (all drop `cancelled`); the poller and final CI read the current head only.
+# `lint` still fails after an early cancel (#10131); triage drops that check
+# as `head_advanced`. Every other run gets a group of its own and is never
+# cancelled.
 # The cancelled-CI rerun sweep (scripts/ci_cancelled_rerun.py) skips a
 # cancelled run whose head is no longer the PR's head (superseded_head).
 # Phase 4: a final-CI dispatch run shares `ci-final-pr-<PR number>` and
@@ -155,7 +168,7 @@ run-name: "${{ github.event_name == 'workflow_dispatch' && format('CI [pr:{0}]{1
 # without cancel-in-progress: a late timer run waits for the running one.
 concurrency:
   group: ${{ inputs.mode == 'quick' && format('ci-quick-{0}', github.run_id) || github.event_name == 'workflow_dispatch' && inputs.pr_number && format('ci-final-pr-{0}', inputs.pr_number) || github.event_name == 'pull_request' && format('ci-pr-{0}', github.event.pull_request.number) || github.event_name == 'push' && format('ci-push-{0}', github.ref) || github.event_name == 'schedule' && format('ci-schedule-{0}', github.ref) || format('ci-{0}', github.run_id) }}
-  cancel-in-progress: ${{ inputs.mode != 'quick' && (github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request') }}
+  cancel-in-progress: ${{ inputs.mode != 'quick' && (github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request' || github.event_name == 'push' && startsWith(github.ref, 'refs/heads/orchestrator/project-') && vars.INTEGRATION_PUSH_CI_CANCEL_SUPERSEDED != 'false') }}
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true

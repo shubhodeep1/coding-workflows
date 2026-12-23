@@ -12,6 +12,34 @@ plan section and performed only at `/deploy-activate` / graded at
 sequencing waits get their own auto-resuming status instead of a human page
 that nobody needs to answer.
 
+> **Refresh (plan audit, 2026-12-23).** Goals, scope and phases are
+> unchanged. What moved since the plan was written:
+> - **Phases 4a and 4b are delivered** by stuck-states P8 (Refs #8291; see the
+>   notes under those phases): `ai:waiting-on-dependency`,
+>   `scripts/dependency_wait_resume.py` and the `orchestrate_poll.yml` step
+>   "Resume dependency waits", which runs before "Find active tracking issues".
+> - **Phase 2 is partly delivered by other work.** `prompts/mode-clarify.txt`
+>   (rule "Credentials and setup never block", lines 21-30) and the inline
+>   clarify prompt in `.github/workflows/clarify.yml` (point 9, about line
+>   1886) already carry a runtime-only credential forward as an
+>   UPPER_SNAKE_CASE placeholder that skips or fails closed while unset,
+>   instead of `BLOCKED:`. `prompts/mode-plan.txt` already limits `BLOCKED:`
+>   for a private credential to inputs "required to plan the change itself".
+>   What remains of Phase 2 is the `Activation gates:` line in the plan output
+>   contract, the readiness-gate evidence (step 2) and the contract tests
+>   (step 3); step 1 only needs to align the wording with the shipped rule.
+> - The orchestrator poller cron is `*/15 * * * *` since the run-volume work
+>   (`.github/workflows/internal-orchestrate-poll.yml`,
+>   `workflow-templates/ai-orchestrate-poll.yml`), not every 5 minutes.
+> - Line references in Context (for example `clarify.yml:909-915`,
+>   `plan.yml:1395-1440`, `orchestrate_poll.yml:190-215`) describe the code
+>   when the plan was written; locate the code by the step names quoted with
+>   them.
+> - Phase 1's new per-PR lint workflows are an open question for the
+>   owner (CLAUDE.md §33.A "fold before you add": this repository's
+>   `.github/workflows/pr-checks.yml` job `pr-body-lint` already runs on every
+>   pull request). Phase 1 is unchanged until that is answered.
+
 ## Automation wiring (§18.E)
 
 | Question | Answer |
@@ -276,6 +304,12 @@ for correctness.
 9. `agents.d/<issue>-plan-activation-gates-lint.md` (CLAUDE.md §30; never a direct `agents.md` edit) / `README.md`: add a "Plan activation gates lint" section under an existing anchor, covering the heading, table, enum, error vs warning behaviour, the `pr-body-lint` step group here and the consumer wrapper. Add a `changelog.d/` fragment.
 
 ### Phase 2
+
+> **Partly delivered by other work (see the refresh note at the top).** Step 1
+> starts from the shipped "Credentials and setup never block" rule in
+> `prompts/mode-clarify.txt` and `clarify.yml` and the narrowed `BLOCKED:`
+> rule in `prompts/mode-plan.txt`; steps 2 and 3 are not shipped.
+
 
 > **Partly delivered by other work (plan autopilot audit, 2026-12-23).** The run-time credential narrowing of `BLOCKED:` shipped with `docs/completed/issue-pr-audit-act-and-operator-steps-plan.md` Phase 5b (issue #10696): `prompts/mode-clarify.txt` and its `_templates/` copy ("Credentials and setup never block"), the `clarify.yml` inline prompt (rule 9), and the planner and implementer inline prompts (`scripts/run_plan_codex.sh` and `scripts/implement_step_run_codex_implementation.sh`, "Run-time credentials"). Those prompts list each such item in a `SETUP REQUIRED:` block, which `scripts/setup_required_operator_step.sh` turns into operator steps. `prompts/mode-plan.txt` and its `_templates/` copy still list "a private credential" as a `BLOCKED:` trigger. Step 1 below now only has to bring `prompts/mode-plan.txt` and its `_templates/` copy in line with the shipped wording. Whether step 2's `Activation gates:` line is still added next to the shipped `SETUP REQUIRED:` block is an open question for the plan autopilot's decision issue. Until it is answered, step 2 is unchanged.
 

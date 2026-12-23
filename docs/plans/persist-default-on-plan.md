@@ -1,5 +1,30 @@
 # Turn the persistence switches (P1–P11) on by default for every repository
 
+> **Refresh (plan audit, 2026-12-23).** Goals, scope and the single phase are
+> unchanged. Since the plan was written:
+> - `docs/plans/persistent-unattended-workflows-plan.md` is archived as
+>   `docs/completed/persistent-unattended-workflows-plan.md` (project #8427
+>   complete).
+> - The stuck-backlog work (Refs #9421, Phase 3) shipped two P6 changes in
+>   `scripts/persist_budget.py`: the `max_hours` window subtracts the time the
+>   Actions queue was under backpressure (`--paused-intervals-file`,
+>   `record-pause`, `PERSIST_QUEUE_PAUSE_ENABLED`, default `true`), and a round
+>   whose gate shows `pr_caused == 0` and `inherited > 0` is left out of
+>   `max_rounds` (`PERSIST_INHERITED_ROUNDS_EXEMPT`, default `true`). An issue
+>   labelled `ai:ready-to-merge` is also exempt from the `max_rounds` check.
+>   Neither change covers time waiting on a person (G3) or review rounds that
+>   failed for PR-caused reasons (G3b), so steps 3 and 3b are still needed; the
+>   new `--window-start` must combine with the paused-interval subtraction (the
+>   window starts at the later start, then paused time inside it is
+>   subtracted).
+> - The comment that step 3b rewrites is now at about lines 482-483 of
+>   `scripts/persist_budget.py` ("review rounds are journalled `ok` because each
+>   one is an autofix commit"), and the `max_rounds` comparison sits in
+>   `decide()` just below it.
+> - `PERSIST_QUEUE_PAUSE_ENABLED` already defaults to `true` and is not one of
+>   the 11 switches this plan flips; step 4's re-grep of
+>   `PERSIST_[A-Z_]*_ENABLED` must leave it as it is.
+
 ## Summary
 
 Change the default of the 11 `PERSIST_*_ENABLED` repo variables from `false` to `true` in the reusable workflows and the scripts they call, so every consumer gets the persistent-unattended-workflows features (Refs #8427) on its next `@stable` sync without setting anything. Each switch stays, so a repository opts out by setting the variable to `false`. The same PR fixes three behaviours that would hit consumers that never opted in. (1) P6 stops counting time while an issue waits on a person. (2) P6 stops counting review rounds toward `max_rounds`, because review already stops itself with `ai:review-blocked`. (3) P9 waits less when a repository has no CI check runs at all.
@@ -86,7 +111,7 @@ Change the default of the 11 `PERSIST_*_ENABLED` repo variables from `false` to 
 3b. **P6 review rounds (Q13: A):**
    - In `scripts/persist_budget.py`, the `max_rounds` check counts only rounds whose stage is `implement`, `resolver` or `postmerge`. `review` entries no longer count toward it.
    - Keep `ROUND_STAGES` unchanged (§6). `review` entries still count for `failed_rounds`, no-progress detection, and the "Rounds on the current approach" summary text. Only the `max_rounds` comparison changes.
-   - Rewrite the comment at `scripts/persist_budget.py:482` to say why: review stops itself with `ai:review-blocked`, so P6 does not cap review churn a second time.
+   - Rewrite the comment above the `max_rounds` check in `scripts/persist_budget.py` (about line 482 today) to say why: review stops itself with `ai:review-blocked`, so P6 does not cap review churn a second time.
 4. **P9 no-checks wait (Q8):**
    - New env `PERSIST_ORCH_WAVE_CHECK_NO_CHECKS_WAIT_MINUTES` in `orchestrate_poll.yml`, next to `PERSIST_ORCH_WAVE_CHECK_MAX_WAIT_MINUTES`: `${{ vars.PERSIST_ORCH_WAVE_CHECK_NO_CHECKS_WAIT_MINUTES || '15' }}`.
    - In `scripts/persist_orchestrator.py`'s wave-check decision, the `no_checks` outcome uses this shorter limit, then takes today's skip (`no_checks_timeout`).
@@ -144,7 +169,7 @@ One phase, one PR (Q2: A). It is independently mergeable and production-safe at 
    - `persist_postmerge_verify.py:32,38`
    - `persist_budget.py:45`
 6. P6 human-wait: `persist_budget.py` (constant, `human_wait` reason, `--window-start`) and `persist_budget_govern_issue` in `orchestrate_poll_process.sh` (`persist_budget_resume_at`).
-6b. P6 review rounds: the `max_rounds` comparison in `persist_budget.py` `decide()` (around line 485) counts only `implement`, `resolver` and `postmerge` rounds. Update the comment at line 482, the module docstring, and the `agents.md` P6 section.
+6b. P6 review rounds: the `max_rounds` comparison in `persist_budget.py` `decide()` (about line 485 today) counts only `implement`, `resolver` and `postmerge` rounds, keeping the shipped `ai:ready-to-merge` and inherited-round exemptions. Update the comment above it (about line 482), the module docstring, and the `agents.md` P6 section.
 7. P9 no-checks wait: `orchestrate_poll.yml` env line, `persist_orchestrator.py` wave-check decision, and the wave-check caller in `orchestrate_poll_process.sh`, if it passes the limits.
 8. Docs and changelog:
    - correct "default `false`" in the `agents.md` P1–P11 sections (§30.B: direct edit to correct existing text);
