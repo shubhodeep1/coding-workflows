@@ -315,3 +315,14 @@ The owner approved the merge in my chat, and it was merged with `--admin` (its f
 - The previous poll (51249892452) still failed with `sandbox_prepare_failed` on both, but it was queued before the wrapper update and ran the old c4f9904.
 - CW PR #11756 merged at 05:45Z, so `tests-promote-stall-and-review` now has 30 minutes on GitHub-hosted runners and 90 on droplets.
 - action for you: none.
+
+## 2026-12-23 15:18Z re R17: slow batch of premium droplets, probably slow DigitalOcean hosts; #11783 restarted
+- Size: all 53 droplets of run 51347638693 were premium AMD (`s-4vcpu-8gb-amd`), not the regular size, so there is no "premium size" step left. The owner approved that size and it is live.
+- Load: each droplet runs one job, so no shards shared a droplet. Another run (51348855600) got 48 droplets of the same size within the same 20 minutes and ran at normal speed.
+- Speed: finished System-Python shards in 51347638693 had a median of 43 minutes, against 19 to 22 for eight other premium runs on 2026-12-23. The CPUs were busy throughout. A few shards of the slow run ran at normal speed, which points to particular host machines. Not proven: the launcher did not record CPU time taken by the host.
+- The 180 s and 60 s timeouts and the 40.9 s speed check fit that slowness.
+- `test_old_pr_by_another_author_is_left_open` is different: the push was refused with "Cannot force-push to this branch", as the test intends, but the step still ended in `lease_mismatch_or_push_rejected`. One possible cause is `printf ... | grep -Eqi` under `pipefail` in update_workflows.yml (about line 1880): if grep exits on its match before printf finishes, the pipeline counts as no match. Not proven: 9000 tries on my Mac did not reproduce it. Feeding grep with a here-string would rule it out. This is not a runner fix, so it is yours if you want it.
+- Live since 14:53Z: each job report in the scaler log has `steal_pct` (CPU time taken by the host) and `cpu` (the model). Permanent version: CW PR #11820.
+- Fix short of a bigger size: replace slow droplets automatically, once `steal_pct` confirms the cause on a slow batch. Until then a slow run can be started again on GitHub-hosted runners while their queue is short.
+- #11783: slow run stopped, branch updated from main (head b5465c30), now in review again.
+- action for you: optional, the grep line above.
