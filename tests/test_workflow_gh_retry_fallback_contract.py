@@ -600,7 +600,7 @@ fi
 [ -n "${FAKE_CALLS_LOG:-}" ] && echo call >> "${FAKE_CALLS_LOG}"
 now=$(( $(date +%s) + $(cat "${FAKE_CLOCK}") ))
 if [ "${now}" -lt "${FAKE_RESET}" ]; then
-	echo "gh: API rate limit exceeded for user ID 1. (HTTP 403)" >&2
+	echo "${FAKE_RATE_LIMIT_MSG:-gh: API rate limit exceeded for user ID 1. (HTTP 403)}" >&2
 	exit 1
 fi
 cat "${FAKE_COMMENTS_FILE}"
@@ -611,16 +611,16 @@ def _implement_fetch_comments_step() -> str:
 	return _gh_api_retry_step(_gh_api_retry_workflow("implement.yml"), IMPLEMENT_FETCH_COMMENTS_STEP)
 
 
-def _run_implement_fetch_issue_comments(*, reset_offset: int, comments_json: str, approval_id: str, calls_box: list[int] | None = None) -> tuple[subprocess.CompletedProcess[str], str, str]:
+def _run_implement_fetch_issue_comments(*, reset_offset: int, comments_json: str, approval_id: str, calls_box: list[int] | None = None, rate_limit_msg: str | None = None) -> tuple[subprocess.CompletedProcess[str], str, str]:
 	assert shutil.which("jq") is not None, "jq is required for the implement fetch-comments behavioural test"
 	assert shutil.which("bash") is not None, "bash is required for the implement fetch-comments behavioural test"
 	body = textwrap.dedent(_implement_fetch_comments_step().split("        run: |\n", 1)[1])
 	body = body.replace("${{ github.repository }}", "o/r")
 	with tempfile.TemporaryDirectory() as tempdir_name:
-		return _run_implement_fetch_issue_comments_in(Path(tempdir_name), body, reset_offset=reset_offset, comments_json=comments_json, approval_id=approval_id, calls_box=calls_box)
+		return _run_implement_fetch_issue_comments_in(Path(tempdir_name), body, reset_offset=reset_offset, comments_json=comments_json, approval_id=approval_id, calls_box=calls_box, rate_limit_msg=rate_limit_msg)
 
 
-def _run_implement_fetch_issue_comments_in(tempdir: Path, body: str, *, reset_offset: int, comments_json: str, approval_id: str, calls_box: list[int] | None = None) -> tuple[subprocess.CompletedProcess[str], str, str]:
+def _run_implement_fetch_issue_comments_in(tempdir: Path, body: str, *, reset_offset: int, comments_json: str, approval_id: str, calls_box: list[int] | None = None, rate_limit_msg: str | None = None) -> tuple[subprocess.CompletedProcess[str], str, str]:
 	bin_dir = tempdir / "bin"
 	bin_dir.mkdir()
 	_write_executable(bin_dir / "gh", _FAKE_RATE_LIMITED_GH)
@@ -651,6 +651,8 @@ def _run_implement_fetch_issue_comments_in(tempdir: Path, body: str, *, reset_of
 			"FAKE_CALLS_LOG": str(calls_log),
 		}
 	)
+	if rate_limit_msg is not None:
+		env["FAKE_RATE_LIMIT_MSG"] = rate_limit_msg
 	# Simulated clock: sleeping only moves FAKE_CLOCK forward.
 	prefix = 'sleep() { echo $(( $(cat "${FAKE_CLOCK}") + $1 )) > "${FAKE_CLOCK}"; }\n'
 	result = subprocess.run(["bash", "-c", prefix + body], env=env, capture_output=True, text=True, check=False, cwd=tempdir)
@@ -875,6 +877,19 @@ def test_implement_fetch_issue_comments_rate_limit_give_up_is_not_repeated() -> 
 	assert calls == [1], (calls, output)
 	assert IMPLEMENT_FETCH_COMMENTS_NOT_RETRYING in output
 	assert "API call failed, retrying" not in output
+
+
+def test_implement_fetch_issue_comments_secondary_limit_keeps_outer_retries() -> None:
+	calls: list[int] = []
+	# A secondary limit gives up on attempt exhaustion (rc 75, kind=secondary)
+	# with waits inside the cap; the outer loop must still retry it.
+	result, _, output = _run_implement_fetch_issue_comments(reset_offset=100000, comments_json="[]", approval_id="42", calls_box=calls, rate_limit_msg="gh: You have exceeded a secondary rate limit. (HTTP 403)")
+	assert result.returncode == 1, output
+	assert IMPLEMENT_FETCH_COMMENTS_READ_ERROR in output
+	assert "outcome=gave_up kind=secondary" in output, output
+	assert IMPLEMENT_FETCH_COMMENTS_NOT_RETRYING not in output
+	assert output.count("API call failed, retrying") == 5, output
+	assert calls and calls[0] > 5, (calls, output)
 
 
 def test_implement_fetch_issue_comments_approval_not_visible_retries_unchanged() -> None:
