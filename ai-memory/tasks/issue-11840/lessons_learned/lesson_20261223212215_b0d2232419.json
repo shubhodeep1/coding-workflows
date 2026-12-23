@@ -1,0 +1,16 @@
+{
+  "discovered_at": "2026-12-23T21:22:15Z",
+  "issue_number": 11840,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 001 as out-of-scope; anchor=.github/workflows/memory_maintenance.yml:61-71; cited_path=.github/workflows/test-and-mark-stable.yml; files_touched=.github/workflows/memory_maintenance.yml, changelog.d/11840-memory-maintenance-shallow-checkout.md, tests/test_memory_maintenance_contract_noop.py.",
+  "phase": "review_autofix",
+  "pr_number": 11842,
+  "record_id": "lesson_20261223212215_b0d2232419",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    ".github/workflows/test-and-mark-stable.yml",
+    ".github/workflows/memory_maintenance.yml",
+    "changelog.d/11840-memory-maintenance-shallow-checkout.md",
+    "tests/test_memory_maintenance_contract_noop.py"
+  ]
+}
