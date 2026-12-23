@@ -265,8 +265,8 @@ def test_refile_cooldown_does_not_hide_an_urgent_or_old_finding(tmp_path: Path, 
 	assert len(_created(env)) == 1, result.stdout
 	assert "action=opened number=77" in result.stdout and "action=cooldown" not in result.stdout
 	calls = [json.loads(line) for line in Path(env["LOG"]).read_text().splitlines()]
-	# No closed-issue read when the finding is urgent or the cooldown is off.
-	assert bool([c for c in calls if "issues?state=closed" in c["args"][1]]) == (case not in ("urgent", "cooldown_off"))
+	# One closed-issue read, also for an urgent finding (#11870); none when the cooldown is off.
+	assert len([c for c in calls if "issues?state=closed" in c["args"][1]]) == (0 if case == "cooldown_off" else 1)
 	assert ("re-file cooldown not applied" in result.stdout) == (case == "closed_list_fails")
 
 
@@ -770,8 +770,10 @@ def test_opened_issue_carries_figures_without_extra_api_calls(tmp_path: Path) ->
 	calls = [json.loads(line) for line in Path(env["LOG"]).read_text().splitlines()]
 	paths = [c["args"][1] for c in calls]
 	assert len([p for p in paths if p.endswith("/runs/9/jobs?per_page=100")]) == 1
-	assert len(paths) == 4, paths
-	assert sorted(p.split("?")[0].rsplit("/", 1)[-1] for p in paths) == ["issues", "issues", "jobs", "labels"]
+	# The finding is urgent: one closed-issue listing for the stale check (#11870).
+	assert len([p for p in paths if "issues?state=closed" in p]) == 1
+	assert len(paths) == 5, paths
+	assert sorted(p.split("?")[0].rsplit("/", 1)[-1] for p in paths) == ["issues", "issues", "issues", "jobs", "labels"]
 
 
 def test_gate_issue_text_includes_figures_when_steps_have_times(tmp_path: Path) -> None:
@@ -1276,3 +1278,63 @@ def test_cooldown_other_leg_fails_closed_on_an_ambiguous_edited_body() -> None:
 	for body in (quoted_legacy, quoted_marker, quoted_once):
 		issue = {"number": 11091, "closed_at": "2026-12-11T01:53:00Z", "body": body}
 		assert cbw.cooldown_other_leg([issue], finding, cooldown_days=7, now=now) is None, body
+
+
+# #11870: an urgent finding measured before the last issue's change merged.
+STALE_NOW = datetime(2026, 12, 23, 22, 58, tzinfo=timezone.utc)
+STALE_SUBJECT = "test-and-mark-stable.yml/validate-scripts"
+
+
+def _stale_finding(**overrides: object) -> dict:
+	return {"kind": "job_duration", "subject": STALE_SUBJECT, "value": 2714, "limit": 2700, "job": "validate-scripts (unit-tests, 1)", "measured_at": "2026-12-23T19:14:15Z", **overrides}
+
+
+def _stale_closed(**overrides: object) -> dict:
+	body = cbw.marker("job_duration", STALE_SUBJECT) + "\n" + str(cbw.budget_job_marker("validate-scripts (unit-tests, 1)")) + "\nbody"
+	return {"number": 11819, "closed_at": "2026-12-23T22:45:37Z", "state_reason": "completed", "body": body, **overrides}
+
+
+def test_closed_after_measurement_names_the_issue_the_run_predates() -> None:
+	assert cbw.closed_after_measurement([_stale_closed()], _stale_finding(), cooldown_days=7, now=STALE_NOW) == 11819
+
+
+@pytest.mark.parametrize("finding, closed, days", [
+	({"measured_at": "2026-12-23T22:50:00Z"}, {}, 7),
+	({"measured_at": None}, {}, 7),
+	({"measured_at": "not a time"}, {}, 7),
+	({"job": "validate-scripts (unit-tests, 2)"}, {}, 7),
+	({"subject": "test-and-mark-stable.yml/other"}, {}, 7),
+	({}, {"state_reason": "not_planned"}, 7),
+	({}, {"closed_at": None}, 7),
+	({}, {"body": "edited"}, 7),
+	({"measured_at": "2026-12-01T00:00:00Z"}, {"closed_at": "2026-12-02T00:00:00Z"}, 7),
+	({}, {}, 0),
+])
+def test_closed_after_measurement_files_when_unclear(finding: dict, closed: dict, days: int) -> None:
+	assert cbw.closed_after_measurement([_stale_closed(**closed), None, "x"], _stale_finding(**finding), cooldown_days=days, now=STALE_NOW) is None
+
+
+@pytest.mark.parametrize("run_before_close", [True, False])
+def test_urgent_finding_waits_for_a_run_newer_than_the_last_fix(tmp_path: Path, run_before_close: bool) -> None:
+	job_name = "tests-system-python (25)"
+	closed = {**_closed_leg_issue(11088, job_name, 48), "state_reason": "completed"}
+	closed_at = datetime.fromisoformat(closed["closed_at"].replace("Z", "+00:00"))
+	created_at = (closed_at + timedelta(hours=-3 if run_before_close else 3)).isoformat()
+	root = _tree(tmp_path, {}, SYSTEM_PYTHON_CI)
+	env = _fake_gh(tmp_path, [], [{**_job(job_name, 29 * 60), "created_at": created_at}], closed=[closed])
+	result = _run(root, env)
+	assert result.returncode == 0, result.stderr
+	assert len(_created(env)) == (0 if run_before_close else 1), result.stdout
+	assert ("action=stale_measurement closed_issue=11088" in result.stdout) is run_before_close
+
+
+def test_gate_finding_is_dated_by_its_run(tmp_path: Path, monkeypatch) -> None:
+	root = _tree(tmp_path, {}, CI, gate={"jobs": {"tests-a": {"timeout-minutes": 20}}})
+
+	def fake(args: list[str], **_kwargs: object) -> dict:
+		if "/workflows/" in args[0]:
+			return {"workflow_runs": [{"id": 5, "created_at": "2026-10-09T09:00:00Z"}]}
+		return {"jobs": [{**_job("tests-a", 19 * 60), "created_at": "2026-10-09T09:59:00Z"}]}
+
+	monkeypatch.setattr(cbw, "_gh", fake)
+	assert [f["measured_at"] for f in cbw.gate_job_findings("o/r", root, 0.75)] == ["2026-10-09T09:00:00Z"]
