@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: Where should the old `ai-memory` history be kept as a backup before the trim? (The issue asks for this choice to be offered.)\nChoices:\nA) A backup ref in the same repository, for example `refs/ai-memory-backup/<YYYY-MM>`. Restoring is a single push from that ref. The repository stays the same size for as long as the ref exists, and full clones that fetch all refs gain nothing.\nB) A `git bundle` of the old branch, uploaded as an Actions artifact of the maintenance run and kept for 90 days. Restoring means downloading the bundle, fetching from it, and force-pushing it back. GitHub can free the space once old objects are unreferenced. Retention may be capped lower by the repository's artifact retention setting. (RECOMMENDED)\nC) Both: A plus B, with the backup ref deleted automatically by the next monthly run. This gives a one-month window for a fast restore, after which only the bundle is kept. Size is reclaimed only after the ref is deleted.\nD) A `git bundle` uploaded as a release asset in the same repository, kept until an operator deletes it. Not part of git size, but it adds release clutter and needs `contents: write` on releases.\nQ2: What should the trimmed history look like?\nChoices:\nA) A single new root commit whose tree is byte-for-byte the current tip tree. The commit message records the old tip SHA, the commit count and the backup location. (RECOMMENDED)\nB) Keep the last N commits (for example 500), replayed onto a new root that holds the tree of the commit before them. Recent history stays readable, but this is more complex and saves less space.\nQ3: What should the default threshold be? Repositories whose `ai-memory` commit count is at or below it are skipped. Either way it can be overridden per repository with a repo variable.\nChoices:\nA) 10,000 commits. (RECOMMENDED)\nB) 50,000 commits.\nC) 100,000 commits.",
+  "fingerprint": "5ed85013f38a2a1e251d9a16610c3429202f7a1c210a9759c0d1e3c64c8e2a24",
+  "lineage": {
+    "issue_number": 11767,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51239555243",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51239555243",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261223034259_425aa778d6",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11767,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51239555243"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #11767 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-23T03:42:59Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
