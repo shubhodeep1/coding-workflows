@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: This issue's heal scope leaves out both files the fix must change, and open PR #11798 changes those files. How should this issue go ahead?\nChoices:\nA) Treat #11798 / #11790 as the fix for this failure: wait for it to merge, then close this issue with no changes if it bounds the uncapped steps and prints the container log (RECOMMENDED)\nB) Re-file this heal issue with a scope that adds `scripts/prepush_test_gate_run.sh` and `workflow-templates/.claude/hooks/prepush_affected_tests.py`, and implement the suggested fix there on top of #11798 once it merges\nC) Keep the current scope: add only the regression tests and a changelog fragment, with no change to the gate module or wrapper\n**Note:** C can't fix the failure, because the new tests would fail without the module and wrapper changes. If you pick A, Q2 and Q3 don't matter.\nQ2: If this issue does go ahead (Q1:B), which parts of the suggested fix are in scope?\nChoices:\nA) Both: cap selection, `plan_units`, `assertion_diff` and `_git()` by the hard end (they become `unverified` / `hard_end_reached`), and print cleaned `PREPUSH_TEST_GATE phase=container_log` lines when `rc` is non-zero, plus regression tests for each (RECOMMENDED)\nB) Only print the wrapper's container log on a non-zero `rc` (diagnosis now, the module fix later, after the next overrun shows which step was slow)\nC) Only cap the module steps by the hard end\nQ3: The snapshot of the target ref has no #11635 hard-end code, yet the issue says `stable` is the pin `194b6045\u2026`, which does have it. Which branch should the plan and PR be based on?\nChoices:\nA) `main`, the default branch the pipeline promotes to `stable`, assuming #11635 (#11640, commit 7152f85) is there (RECOMMENDED)\nB) `stable`, as the issue's \"Target branch\" says\nC) Whichever branch has #11635. If neither does, wait for #11640 to reach it first",
+  "fingerprint": "8ca0897ede948d3004fe0c4805bdc83bea7add21a18a36ea9302e5f6722749db",
+  "lineage": {
+    "issue_number": 11821,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51366438186",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51366438186",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261223152051_79fecfcfb4",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11821,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51366438186"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #11821 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-23T15:20:51Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
