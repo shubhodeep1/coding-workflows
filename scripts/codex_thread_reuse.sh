@@ -500,6 +500,24 @@ codex_thread_reuse_session_root()
 	fi
 }
 
+# Issue #11726: the outer `timeout --kill-after` must outlast the stall
+# guard's forwarded-signal grace (CODEX_STALL_KILL_GRACE_SECONDS), so the
+# guard can wait for codex_isolated_exec.sh's workspace write-back before
+# anything is SIGKILLed. Prints grace + 15. A value that is not a positive
+# integer falls back to 30, as in codex_stall_guard.sh. This helper is
+# stricter than the guard: more than 5 digits (a grace of 100000 s or more,
+# which the guard accepts) also falls back, so `-le` and the sum cannot
+# overflow into an invalid `--kill-after`.
+codex_thread_reuse_kill_after_secs()
+{
+	local grace="${CODEX_STALL_KILL_GRACE_SECONDS:-30}"
+
+	if ! [[ "${grace}" =~ ^[0-9]{1,5}$ ]] || [ "$(( 10#${grace} ))" -le 0 ]; then
+		grace=30
+	fi
+	printf '%s\n' "$(( 10#${grace} + 15 ))"
+}
+
 codex_thread_reuse_run_once()
 {
 	local real_codex="${1:?real codex required}"
@@ -523,6 +541,7 @@ codex_thread_reuse_run_once()
 	local stall_guard="${13:-}"
 	local heartbeat_helper="${14:-}"
 	local timeout_secs="${15:-}"
+	local kill_after_secs=""
 	local tee_pipe_dir=""
 	local tee_pipe=""
 	local tee_pid=""
@@ -549,7 +568,8 @@ codex_thread_reuse_run_once()
 
 	if [ -n "${timeout_secs}" ]; then
 		if command -v timeout >/dev/null 2>&1; then
-			timeout_cmd=(timeout --signal=TERM --kill-after=5s "${timeout_secs}s")
+			kill_after_secs="$(codex_thread_reuse_kill_after_secs)"
+			timeout_cmd=(timeout --signal=TERM --kill-after="${kill_after_secs}s" "${timeout_secs}s")
 		else
 			echo "::warning::timeout unavailable; ${phase} will rely on the enclosing job timeout." >&2
 		fi
@@ -641,6 +661,7 @@ codex_thread_reuse_claude_direct_run()
 	local effective_prompt="${prompt_file}"
 	local claude_prompt=""
 	local claude_rc=0
+	local kill_after_secs=""
 	local -a claude_cmd=()
 	local -a tee_targets=()
 
@@ -680,10 +701,21 @@ codex_thread_reuse_claude_direct_run()
 
 	[ -n "${log_file}" ] && tee_targets+=("${log_file}")
 	[ -n "${cumulative_log_file}" ] && tee_targets+=("${cumulative_log_file}")
-	claude_cmd=(bash -c 'source "$1"; shift; claude_run "$@"' _ "${engine_dir}/ai_engine.sh")
+	# Issue #11726: GNU timeout sends SIGTERM to its whole process group, and
+	# an untrapped `bash -c` dies at once, so timeout returned while the stall
+	# guard and codex_isolated_exec.sh were still copying the sandbox edits
+	# back. With a trap set, bash runs it only after its foreground child
+	# exits: the wrapper now waits for claude_run (whose account subshell has
+	# its own exit-143 TERM trap and waits for the guard, which waits up to
+	# CODEX_STALL_KILL_GRACE_SECONDS for the write-back). timeout still
+	# returns 124, and --kill-after (grace + 15 s) still bounds a hung wrapper.
+	# Child processes do not inherit the ":" trap; a skill-staging re-raise of
+	# TERM on the wrapper is absorbed by it after the copy-back has run once.
+	claude_cmd=(bash -c 'trap ":" INT TERM; source "$1"; shift; claude_run "$@"' _ "${engine_dir}/ai_engine.sh")
 	if [ -n "${timeout_secs}" ]; then
 		if command -v timeout >/dev/null 2>&1; then
-			claude_cmd=(timeout --signal=TERM --kill-after=5s "${timeout_secs}s" "${claude_cmd[@]}")
+			kill_after_secs="$(codex_thread_reuse_kill_after_secs)"
+			claude_cmd=(timeout --signal=TERM --kill-after="${kill_after_secs}s" "${timeout_secs}s" "${claude_cmd[@]}")
 		else
 			echo "::warning::timeout unavailable; ${role} will rely on the enclosing job timeout." >&2
 		fi

@@ -1654,8 +1654,8 @@ jobs:
 
   tests-promote-stall-and-review:
     # Unit and contract tests, a contiguous slice of the old `lint` job's
-    # step order. Each test job measured 2-8 minutes (#4707); 20 leaves
-    # room for a cold runner.
+    # step order. Each test job measured 2-8 minutes (#4707); 20 left
+    # room for a cold runner until #11716 (30 now; see below).
     # Since #10432 only the sharded promote-cycle step runs here; the other
     # 47 test steps moved to tests-system-python legs 0-6 and 8-31 (leg 7
     # runs the validation self-test step, #10413, and takes none).
@@ -1672,6 +1672,11 @@ jobs:
     # after the kept promote-cycle step, not on tests-system-python leg 5
     # (leg 5 was cancelled at 30 minutes inside it twice); parts 1 and 2 stay
     # on legs 28 and 15.
+    # With part 3 back, the hosted job took 15m10s to 19m56s in four runs and
+    # was cancelled at 20 minutes inside part 3 in two more (final CI run
+    # 51175325387 and run 51171395967) with no test failure, so the limit is
+    # 30. JOB_TIMEOUT_EXCEPTIONS_MINUTES in
+    # tests/test_ci_job_split_contract.py pins the value.
     # Skipped in quick mode (Phase 4): only static-checks runs there.
     # Push to main (issue #10156): skipped while tests-main-delta's selection
     # holds; runs when that job asks for the full suite (full_required).
@@ -1684,7 +1689,7 @@ jobs:
       contents: read
       pull-requests: read
       actions: read
-    timeout-minutes: ${{ (!inputs.runner_image && vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true' && 60) || 20 }}
+    timeout-minutes: ${{ (!inputs.runner_image && vars.CI_SELF_HOSTED_ENABLED == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.self_hosted == 'true' && 90) || 30 }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -3064,7 +3069,7 @@ jobs:
       - name: Install Python CI dependencies
         run: |
           set -euo pipefail
-          python3 -m pip install yamllint coverage pyyaml jsonschema jinja2 pytest ruff
+          python3 -m pip install yamllint coverage pyyaml jsonschema jinja2 pytest pytest-xdist ruff
           system_python_base_prefix="$(python3 -c 'import sys; print(sys.base_prefix)')"
           echo "python3=$(command -v python3) $(python3 --version) sys.base_prefix=${system_python_base_prefix}"
           if [ "${system_python_base_prefix}" != "/usr" ]; then
@@ -3088,8 +3093,9 @@ jobs:
         run: |
           # Same scheme as the heal-modules step: collect tests/ once, fail on a
           # collection error, group parametrized cases under their function, and
-          # run the functions with NR % total == index in one sequential pytest
-          # process. Every function runs exactly once; an empty shard fails. The
+          # run the functions with NR % total == index across four pytest-xdist
+          # workers: one sequential process kept one of the runner's four cores
+          # busy. Every function runs exactly once; an empty shard fails. The
           # tests/test_*.sh shell tests stay in their existing jobs (known gap).
           set -euo pipefail
 
@@ -3145,10 +3151,12 @@ jobs:
           echo "system-python shard ${shard_index}/${shard_total}: ${#shard_tests[@]} of ${test_count} test functions"
 
           set +e
+          # xdist adds a popen-gwN level to tmp_path. The short --basetemp keeps
+          # the broker socket under the 108-byte AF_UNIX limit noted above.
           # faulthandler dumps every thread's stack when one test runs past 5
           # minutes, so a hang names its test before the 20-minute job cancel
           # (shard 10, run 43085524213, was cancelled with an empty log).
-          python3 -m pytest -q -p no:cacheprovider -o faulthandler_timeout=300 --durations=15 "${shard_tests[@]}"
+          python3 -m pytest -q -p no:cacheprovider -o faulthandler_timeout=300 --durations=15 -n 4 --basetemp=/tmp/pt "${shard_tests[@]}"
           shard_rc=$?
           set -e
           if [ "${shard_rc}" -ne 0 ]; then

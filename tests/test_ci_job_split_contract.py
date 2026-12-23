@@ -61,7 +61,9 @@ MAX_JOB_TIMEOUT_MINUTES = 20
 # after leg 7 was cancelled at 20 with no test failure (final CI run
 # 46597811875: shard step 16m51s, then the ~7.5-minute validation self-test
 # step). 3-7 of 32 shards go past 12.5 minutes per run, a different one each time.
-JOB_TIMEOUT_EXCEPTIONS_MINUTES = {"orchestrate-poll": 30, "tests-sync-quick": 30, "tests-heal-plan-and-validation": 30, "tests-system-python": 30}
+# tests-promote-stall-and-review: 30 since #11716 moved promote-cycle part 3
+# back; two of six hosted runs were cancelled at 20 inside it (2026-12-22).
+JOB_TIMEOUT_EXCEPTIONS_MINUTES = {"orchestrate-poll": 30, "tests-sync-quick": 30, "tests-heal-plan-and-validation": 30, "tests-system-python": 30, "tests-promote-stall-and-review": 30}
 # The single `lint` job's budget before the #4707 split; no exception may
 # reach it.
 OLD_SINGLE_JOB_BUDGET_MINUTES = 45
@@ -305,6 +307,10 @@ class SystemPythonJobTest(unittest.TestCase):
 		self.assertIn("pytest --collect-only -q -p no:cacheprovider tests", shard_step["run"])
 		self.assertIn("'NR % total == n'", shard_step["run"])
 		self.assertIn('-v n="${shard_index}" -v total="${shard_total}"', shard_step["run"])
+		# One sequential pytest process used one of the runner's four cores. The
+		# short --basetemp keeps broker sockets under the AF_UNIX path limit.
+		self.assertIn('--durations=15 -n 4 --basetemp=/tmp/pt "${shard_tests[@]}"', shard_step["run"])
+		self.assertIn("pytest-xdist", self._steps()["Install Python CI dependencies"]["run"])
 
 	def test_system_python_max_parallel_reads_repo_variable(self) -> None:
 		"""#10580: cap how many legs run at once so one run leaves runner slots.

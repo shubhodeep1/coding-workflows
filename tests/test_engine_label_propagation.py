@@ -170,3 +170,77 @@ def test_implement_plan_claude_dispatches_with_the_engine_input() -> None:
 		assert "has no `engine` input yet" in text
 		assert "role cutovers" in text
 		assert "every role of this project on the Claude engine" not in text
+
+
+# Issue #11690: a project whose tracking issue carries
+# ai:comprehensive-test-pending gives its new issues and PRs ai:priority.
+RELEASE_PRIORITY_CALL_RE = re.compile(
+	r"mapfile -t _engine_label_args < <\(engine_label_create_args((?: [^;)]+)?); "
+	r"release_priority_label_create_args((?: [^;)]+)?)\)"
+)
+
+
+def _release_helper() -> str:
+	text = POLLER.read_text(encoding="utf-8")
+	start = text.index("release_priority_label_create_args()\n{")
+	end = text.index("\n}\n", start) + 3
+	return text[start:end]
+
+
+@pytest.mark.parametrize(
+	"cache, tracking, arg, expected",
+	[
+		("declared", '["ai:orchestrator-tracking","ai:comprehensive-test-pending"]', None, ["--label", "ai:priority"]),
+		("declared", '["ai:orchestrator-tracking","ai:engine-claude"]', None, []),
+		("declared", "[]", '[{"name":"ai:comprehensive-test-pending"}]', ["--label", "ai:priority"]),
+		("declared", "not json", None, []),
+		("declared", '["ai:comprehensive-test-pending"]', "[]", []),
+		("declared", "[]", '["ai:comprehensive-test-pending"]', ["--label", "ai:priority"]),
+		("unset", '["ai:comprehensive-test-pending"]', None, []),
+		("undeclared", '["ai:comprehensive-test-pending"]', None, []),
+	],
+)
+def test_release_priority_label_helper(cache: str, tracking: str, arg: str | None, expected: list[str]) -> None:
+	declaration = {
+		"declared": "declare -gA _ENSURED_LABELS_CACHE=([ai:priority]=1)\n",
+		"unset": "declare -gA _ENSURED_LABELS_CACHE=([ai:codex]=1)\n",
+		"undeclared": "",
+	}[cache]
+	call = "release_priority_label_create_args" + (f" '{arg}'" if arg is not None else "")
+	script = (f"set -euo pipefail\n{declaration}{_release_helper()}\nmapfile -t a < <({call})\n"
+		"printf '%s\\n' \"${a[@]}\"\n")
+	result = subprocess.run(["bash", "-c", script], capture_output=True, text=True,
+		env=dict(os.environ, TRACKING_LABELS=tracking), check=True)
+	assert [line for line in result.stdout.splitlines() if line] == expected
+
+
+def test_every_project_creation_inherits_release_priority() -> None:
+	lines = POLLER.read_text(encoding="utf-8").splitlines()
+	call_lines = [line.strip() for line in lines
+		if line.strip().startswith("mapfile -t _engine_label_args < <(engine_label_create_args")]
+	assert len(call_lines) >= 15
+	project_lines = [line for line in call_lines if "engine_label_create_args '[]'" not in line]
+	# Only the check-triage create (no project) keeps the bare engine label.
+	assert len(call_lines) - len(project_lines) == 1
+	reissue_arm = ' "${_reissue_release_priority_labels}"'
+	for line in project_lines:
+		match = RELEASE_PRIORITY_CALL_RE.fullmatch(line)
+		assert match, line
+		if match.group(2) == reissue_arm:
+			continue
+		assert match.group(1) == match.group(2), line
+	# The close_and_reissue arm (reached by standalone recovery after the project
+	# loop) gives the helper TRACKING_LABELS only for a wave item.
+	assert sum(1 for line in project_lines if line.endswith(reissue_arm + ")")) == 1
+	text = POLLER.read_text(encoding="utf-8")
+	guard = text.index("local _reissue_release_priority_labels='[]'")
+	assert 'if [ -n "${local_id}" ] && [ "${local_id}" != "null" ]; then\n        _reissue_release_priority_labels="${TRACKING_LABELS:-[]}"' in text[guard:guard + 400]
+
+
+def test_release_priority_label_is_ensured_per_project() -> None:
+	text = POLLER.read_text(encoding="utf-8")
+	refresh = '  PROJECT_STATUS="$(jq -r \'.status\' "${STATE_FILE}")"\n  TRACKING_LABELS="$(get_issue_labels_json "${TRACKING_NUM}")"\n'
+	assert text.count(refresh) == 1
+	after = text[text.index(refresh) + len(refresh):][:1200]
+	assert 'if has_label "${TRACKING_LABELS:-[]}" "ai:comprehensive-test-pending"; then' in after
+	assert 'ensure_label_exists "ai:priority" || true' in after
