@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.75,
+  "details": "Changes to orchestration, review and plan logic land in scripts, with test_*.py files that parse the workflow YAML or run the scripts. Plans should target the script and its test, and touch the workflow only for wiring. Keeping logic out of YAML also respects the workflow file-size guard.",
+  "fingerprint": "b6bf85ae6bb007e08e5144f0eccea37c85605b3879d866efe850b50312b7f346",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51428709341",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51428709341",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11239",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11279",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11636",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11801",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11834",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11240",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11789",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11791",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11803",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11845"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261223203117_60eac09f94",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Most behavior lives in scripts/*.sh and scripts/*.py (for example orchestrate_poll_process.sh, review_*.sh and plan_*.py). Workflow YAML stays thin, and tests assert on workflow text and script behavior.",
+  "timestamps": {
+    "created_at": "2026-12-23T20:31:17Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
