@@ -1164,7 +1164,7 @@ def _hr_comments(extra=None, *, answer_author=PIPELINE, answer_association="OWNE
 
 
 def _run_hr_step(tmp_path: Path, *, comments=None, fresh_comments=None, labels=("ai:workflow-heal", "ai:engine-claude"),
-	search=None, env_extra=None):
+	search=None, env_extra=None, heal_body=HR_HEAL_BODY):
 	work = tmp_path / "work"
 	work.mkdir(exist_ok=True)
 	support = work / ".codex-workflow-src" / "scripts"
@@ -1180,7 +1180,7 @@ def _run_hr_step(tmp_path: Path, *, comments=None, fresh_comments=None, labels=(
 	runtime.mkdir(exist_ok=True)
 	meta = runtime / "issue_meta.json"
 	meta.write_text(json.dumps({"number": 11633, "state": "open", "title": "Heal: plan step crashed",
-		"body": HR_HEAL_BODY, "user": {"login": PIPELINE}, "labels": [{"name": name} for name in labels]}))
+		"body": heal_body, "user": {"login": PIPELINE}, "labels": [{"name": name} for name in labels]}))
 	thread = _hr_comments() if comments is None else comments
 	(runtime / "issue_comments.json").write_text(json.dumps(thread))
 	fresh = runtime / "fresh_comments.json"
@@ -1317,7 +1317,8 @@ def test_heal_refile_step_rerun_finds_marker_and_files_nothing(tmp_path):
 
 def test_heal_refile_step_non_heal_issue_untouched(tmp_path):
 	cases = (
-		("non_heal", {"labels": ("ai:planning",)}, "Heal re-file skipped: not_heal_issue"),
+		# A non-heal issue gets no note in its blocked comment.
+		("non_heal", {"labels": ("ai:planning",)}, None),
 		("untrusted", {"comments": _hr_comments(answer_author="outsider", answer_association="CONTRIBUTOR")},
 			"Heal re-file skipped: not_refile_shape:untrusted_answer"),
 		("search_failed", {"env_extra": {"FAKE_SEARCH_FAIL": "1"}}, "Heal re-file skipped: search_failed"),
@@ -1329,7 +1330,11 @@ def test_heal_refile_step_non_heal_issue_untouched(tmp_path):
 		assert proc.returncode == 0, (case, proc.stdout + proc.stderr)
 		assert _hr_writes(calls) == [], case
 		lines = github_output.splitlines()
-		assert "outcome=skipped" in lines and f"note={note}" in lines, (case, lines)
+		assert "outcome=skipped" in lines, (case, lines)
+		if note is None:
+			assert not [line for line in lines if line.startswith("note=")], (case, lines)
+		else:
+			assert f"note={note}" in lines, (case, lines)
 	run_dir = tmp_path / "off"
 	run_dir.mkdir()
 	proc, calls, github_output, _created = _run_hr_step(run_dir, env_extra={"HEAL_REFILE_ENABLED": "Off"})
@@ -1361,4 +1366,37 @@ def test_heal_refile_step_close_failure_reports_the_new_issue(tmp_path):
 	assert "outcome=failed" in lines and "outcome=closed" not in lines
 	assert any(line.startswith("note=Heal re-file: the fix was re-filed as #11700") for line in lines)
 	assert "HEAL_REFILE issue=11633 new=11700 outcome=filed reason=close_failed" in proc.stdout
-	assert not [call for call in calls if call[0] == "api" and "-f" in call and "/comments" in call[1]]
+	# Only the marker comment, so a rerun finds #11700 without the search.
+	comments = [call for call in calls if call[0] == "api" and "-f" in call and "/comments" in call[1]]
+	assert len(comments) == 1
+	body = comments[0][comments[0].index("-f") + 1]
+	assert body.rstrip().splitlines()[-1] == "<!-- ai:heal-refile:v1 source=11633 new=11700 -->"
+
+
+def test_heal_refile_step_create_failure_logs_failed(tmp_path):
+	proc, _calls, _github_output, _created = _run_hr_step(tmp_path, env_extra={"FAKE_CREATE_FAIL": "1"})
+	assert "HEAL_REFILE issue=11633 new=- outcome=failed reason=create_failed" in proc.stdout
+
+
+def test_heal_refile_step_reuses_open_refile_of_same_lineage_root(tmp_path):
+	root = "a" * 64
+	body = "<!-- workflow-failure-heal:root=" + root + " -->\n" + HR_HEAL_BODY
+	root_marker = "<!-- ai:heal-refile-root:v1 root=" + root + " -->"
+	hit = {"number": 11650, "state": "open", "user": {"login": PIPELINE},
+		"body": "x\n- Source issue: #11600\n\n" + root_marker + "\n<!-- ai:heal-refile:v1 source=11600 -->"}
+	run_dir = tmp_path / "open"
+	run_dir.mkdir()
+	proc, calls, github_output, _created = _run_hr_step(run_dir, heal_body=body, search=[hit])
+	output = proc.stdout + proc.stderr
+	assert proc.returncode == 0, output
+	searches = [call for call in calls if "search/issues" in call]
+	assert len(searches) == 2 and any("is:open" in arg for arg in searches[1])
+	assert not [call for call in calls if _hr_is_create(call)]
+	assert "new_issue=11650" in github_output.splitlines()
+	assert "HEAL_REFILE issue=11633 new=11650 outcome=exists reason=-" in output
+	# A closed re-file of the same root does not count: the fix is filed again.
+	run_dir = tmp_path / "closed"
+	run_dir.mkdir()
+	proc, calls, _github_output, created = _run_hr_step(run_dir, heal_body=body, search=[dict(hit, state="closed")])
+	assert [call for call in calls if _hr_is_create(call)]
+	assert root_marker in created.splitlines()

@@ -602,6 +602,9 @@ def test_heal_refile_heal_issue_with_refile_decision_is_eligible():
 	assert result["paths"] == [".github/workflows/bar.yml", "scripts/foo.py"]
 	assert result["labels"] == ["ai:engine-claude"]
 	assert result["source_ref"] == "#11600"
+	# No root marker in the heal body: the fingerprint is the lineage key.
+	assert result["root"] == "1" * 64
+	assert "<!-- ai:heal-refile-root:v1 root=" + "1" * 64 + " -->" in result["body"].splitlines()
 	assert result["answer_id"] == "12"
 	assert result["answer_digest"] == hashlib.sha256(HR_ANSWER.encode("utf-8")).hexdigest()
 	assert result["title"] == "Re-file of workflow heal #11633: Heal: plan step crashed team"
@@ -655,6 +658,14 @@ def test_heal_refile_skips_non_heal_and_untrusted():
 	assert run(thread=no_id)["reason"] == "answer_id_missing"
 	for result in (run(meta=hr_meta(labels=("ai:planning",))), run(thread=untrusted)):
 		assert result["outcome"] == "skip" and result["body"] == ""
+
+
+def test_heal_refile_diagnosis_ignores_rules_inside_fenced_evidence():
+	body = HR_HEAL_BODY.replace("A CI run on the default branch failed.",
+		"A CI run on the default branch failed.\n\n```\nkey: 1\n---\nkey: 2\n```", 1)
+	diagnosis = psm.heal_refile_diagnosis(body)
+	assert "> The plan step crashed in bar.yml" in diagnosis
+	assert "key: 2" not in diagnosis and "Fix constraints" not in diagnosis
 
 
 def test_heal_refile_does_not_change_not_planned_results():

@@ -3092,7 +3092,8 @@ jobs:
           skip() {
             local reason="${1:-helper_failed}"
             out "outcome=skipped"
-            out "note=Heal re-file skipped: ${reason}"
+            # A non-heal issue gets no heal re-file line in its blocked comment.
+            [ "${reason}" = "not_heal_issue" ] || out "note=Heal re-file skipped: ${reason}"
             log "new=- outcome=skipped reason=${reason}"
             exit 0
           }
@@ -3148,6 +3149,8 @@ jobs:
           [ "${#answer_digest}" -eq 64 ] || skip helper_failed
           issue_marker="<!-- ai:heal-refile:v1 source=${ISSUE_NUMBER} -->"
           [ "$(field marker)" = "${issue_marker}" ] || skip helper_failed
+          heal_root="$(field root | tr -cd '0-9a-f' | cut -c1-64)"
+          [ "${#heal_root}" -eq 64 ] || heal_root=""
           # Freshness, as in the not-planned step: the helper read the snapshot
           # taken before planning. §14: this one paginated re-read also finds an
           # earlier re-file's `new=M` marker comment. A failed read writes nothing.
@@ -3197,6 +3200,30 @@ jobs:
               ;;
             *) skip comments_refresh_failed ;;
           esac
+          # Prints the lowest issue number whose body has the exact marker line
+          # ($2), by the pipeline login, not a PR, not this heal issue; with $3
+          # = open, open issues only. Exit 1 on a malformed search reply.
+          refile_search_pick() {
+            python3 -I -B -c '
+          import json, sys
+          data = json.load(open(sys.argv[1], encoding="utf-8"))
+          items = data.get("items") if isinstance(data, dict) else None
+          if not isinstance(items, list):
+              sys.exit(1)
+          numbers = []
+          for item in items:
+              if not isinstance(item, dict) or "pull_request" in item:
+                  continue
+              if sys.argv[5] == "open" and item.get("state") != "open":
+                  continue
+              number = item.get("number")
+              if (item.get("user") or {}).get("login") != sys.argv[2] or type(number) is not int or str(number) == sys.argv[4]:
+                  continue
+              if sys.argv[3] in [line.strip() for line in (item.get("body") or "").splitlines()]:
+                  numbers.append(number)
+          print(min(numbers) if numbers else "")
+          ' "$1" "${login}" "$2" "${ISSUE_NUMBER}" "$3" 2>/dev/null
+          }
           if [ -z "${new_issue}" ]; then
             # The issue may exist while its heal comment failed: one search for
             # the exact body marker, accepted only from the pipeline login on an
@@ -3207,23 +3234,21 @@ jobs:
               -f per_page=100 > "${search_file}" 2>/dev/null; then
               skip search_failed
             fi
-            new_issue="$(python3 -I -B -c '
-          import json, sys
-          data = json.load(open(sys.argv[1], encoding="utf-8"))
-          items = data.get("items") if isinstance(data, dict) else None
-          if not isinstance(items, list):
-              sys.exit(1)
-          numbers = []
-          for item in items:
-              if not isinstance(item, dict) or "pull_request" in item:
-                  continue
-              number = item.get("number")
-              if (item.get("user") or {}).get("login") != sys.argv[2] or type(number) is not int or str(number) == sys.argv[4]:
-                  continue
-              if sys.argv[3] in [line.strip() for line in (item.get("body") or "").splitlines()]:
-                  numbers.append(number)
-          print(min(numbers) if numbers else "")
-          ' "${search_file}" "${login}" "${issue_marker}" "${ISSUE_NUMBER}" 2>/dev/null)" || skip search_failed
+            new_issue="$(refile_search_pick "${search_file}" "${issue_marker}" any)" || skip search_failed
+            [ -n "${new_issue}" ] && result="exists"
+          fi
+          if [ -z "${new_issue}" ] && [ -n "${heal_root}" ]; then
+            # A later heal generation of the same failure (same lineage root)
+            # reuses the open re-file instead of filing the same fix again.
+            # One more search, only when no re-file of this heal issue exists.
+            root_marker="<!-- ai:heal-refile-root:v1 root=${heal_root} -->"
+            root_search_file="${RUNTIME_DIR}/plan_heal_refile_root_search.json"
+            if ! gh_retry gh api -X GET search/issues \
+              -f q="repo:${REPO_SLUG} is:issue is:open in:body \"ai:heal-refile-root:v1 root=${heal_root}\" author:${login}" \
+              -f per_page=100 > "${root_search_file}" 2>/dev/null; then
+              skip search_failed
+            fi
+            new_issue="$(refile_search_pick "${root_search_file}" "${root_marker}" open)" || skip search_failed
             [ -n "${new_issue}" ] && result="exists"
           fi
           source "${SUPPORT_SCRIPTS_DIR:-scripts}/tg_helpers.sh" 2>/dev/null || true
@@ -3243,7 +3268,7 @@ jobs:
             if ! [[ "${new_issue}" =~ ^[1-9][0-9]*$ ]]; then
               out "outcome=failed"
               out "note=Heal re-file failed: the new issue could not be created."
-              log "new=- outcome=skipped reason=create_failed"
+              log "new=- outcome=failed reason=create_failed"
               if type tg_send_tracked >/dev/null 2>&1; then
                 tg_send_tracked "${ISSUE_NUMBER}" "Heal re-file for #${ISSUE_NUMBER} (${question}=${option}) could not create the new issue; the heal issue stays blocked."$'\n'"Issue: ${ISSUE_URL:-}" "WARNING" || true
               fi
@@ -3293,6 +3318,13 @@ jobs:
             close_reason="close_failed"
             [ "${label_state}" = "failed" ] && close_reason="label_failed"
             log "new=${new_issue} outcome=${result} reason=${close_reason}"
+            if [ "${heal_comment}" = "absent" ]; then
+              # The marker lets a rerun find #M from the comment re-read, without
+              # waiting for search indexing.
+              marker_body="Re-filed as #${new_issue}, but closing this heal issue failed (label=${label_state} close=${close_state}); a rerun reuses #${new_issue}."$'\n\n'"<!-- ai:heal-refile:v1 source=${ISSUE_NUMBER} new=${new_issue} -->"
+              gh_retry gh api "repos/${REPO_SLUG}/issues/${ISSUE_NUMBER}/comments" -f body="${marker_body}" >/dev/null 2>&1 \
+                || echo "::warning::Heal issue #${ISSUE_NUMBER}: the re-file marker comment for #${new_issue} could not be posted."
+            fi
             out "outcome=failed"
             out "note=Heal re-file: the fix was re-filed as #${new_issue}, but closing this heal issue failed (label=${label_state} close=${close_state})."
             echo "::warning::Heal issue #${ISSUE_NUMBER} was re-filed as #${new_issue} but could not be closed (label=${label_state} close=${close_state})."

@@ -710,7 +710,8 @@ def _main_not_planned(args: argparse.Namespace) -> int:
 HEAL_REFILE_MARKER_PREFIX = "<!-- ai:heal-refile:v1"
 HEAL_LABEL = "ai:workflow-heal"
 HEAL_REFILE_ENGINE_LABELS = ("ai:engine-claude", "ai:codex")
-HEAL_REFILE_MAX_PATHS = 20
+# One cap for every decision-named path list (the decision grant's).
+HEAL_REFILE_MAX_PATHS = ftsg.DECISION_SCOPE_GRANT_MAX_PATHS
 HEAL_REFILE_DIAGNOSIS_LIMIT = 6000
 HEAL_REFILE_COMPANION_PATHS = ("tests/**", "changelog.d/*", "agents.d/*")
 HEAL_REFILE_MANAGED_LABEL = "ai:orchestrator-managed"
@@ -718,6 +719,11 @@ HEAL_REFILE_ROUTING_LINE_RE = re.compile(r"^-\s*\*\*(?:Tracking issue|Integratio
 HEAL_REFILE_SOURCE_RE = re.compile(
 	r"<!--\s*workflow-failure-heal:source=([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#([1-9][0-9]{0,9})\s*-->")
 HEAL_REFILE_HEADING_RE = re.compile(r"^## Automated workflow failure heal\b.*$", re.MULTILINE)
+# The heal lineage root (later generations keep it), else the fingerprint.
+HEAL_REFILE_ROOT_RE = re.compile(r"<!--\s*workflow-failure-heal:root=([0-9a-f]{64})\s*-->")
+HEAL_REFILE_FP_RE = re.compile(r"<!--\s*workflow-failure-heal:fp=([0-9a-f]{64})\s*-->")
+HEAL_REFILE_ROOT_MARKER_PREFIX = "<!-- ai:heal-refile-root:v1"
+_HEAL_REFILE_FENCE_RE = re.compile(r"^\s*```", re.MULTILINE)
 # A `#<digit>` in copied text gets a word joiner after `#` so it never reads
 # as an issue reference (an origin-chain source or a closing keyword target).
 _HEAL_REFILE_ISSUE_REF_RE = re.compile(r"#(?=[0-9])")
@@ -731,17 +737,18 @@ def heal_refile_diagnosis(body: str) -> str:
 	"""The heal body's diagnosis region, comment-free, capped and blockquoted.
 
 	The region is the text between the first `---` rule after the
-	`## Automated workflow failure heal` heading and the next rule. Every line
+	`## Automated workflow failure heal` heading and the next rule; a rule
+	inside a fenced block (log evidence) does not count. Every line
 	is prefixed with `> `, so copied text cannot start a files_touched block,
 	an origin footer line or a pipeline marker in the new issue.
 	"""
 	text = ""
 	heading = HEAL_REFILE_HEADING_RE.search(body or "")
 	if heading:
-		first = HEADER_RULE_RE.search(body, heading.end())
-		if first:
-			second = HEADER_RULE_RE.search(body, first.end())
-			text = body[first.end(): second.start() if second else len(body)]
+		rules = [rule for rule in HEADER_RULE_RE.finditer(body, heading.end())
+			if len(_HEAL_REFILE_FENCE_RE.findall(body, heading.end(), rule.start())) % 2 == 0]
+		if rules:
+			text = body[rules[0].end(): rules[1].start() if len(rules) > 1 else len(body)]
 	text = re.sub(r"<!--.*?-->", "", text, flags=re.DOTALL)
 	text = text.replace("<!--", "").replace("-->", "")
 	text = "".join(ch for ch in text if ch in "\n\t" or ord(ch) >= 32)
@@ -761,8 +768,13 @@ def _heal_refile_source_ref(body: str, repo: str) -> str:
 	return f"{match.group(1)}#{match.group(2)}"
 
 
+def _heal_refile_root(body: str) -> str:
+	match = HEAL_REFILE_ROOT_RE.search(body or "") or HEAL_REFILE_FP_RE.search(body or "")
+	return match.group(1) if match else ""
+
+
 def render_heal_refile_body(heal_issue: int, paths: list[str], decisions: list[dict], diagnosis: str,
-	source_ref: str) -> str:
+	source_ref: str, root: str = "") -> str:
 	"""Body of the re-filed issue; the files_touched block comes first, the marker last."""
 	lines = [
 		f"## Re-filed from workflow heal #{heal_issue}",
@@ -799,6 +811,11 @@ def render_heal_refile_body(heal_issue: int, paths: list[str], decisions: list[d
 		"",
 		f"- Source issue: #{heal_issue}",
 		"",
+	]
+	if root:
+		# A later heal generation of the same failure finds this open re-file.
+		lines.append(f"{HEAL_REFILE_ROOT_MARKER_PREFIX} root={root} -->")
+	lines += [
 		f"{HEAL_REFILE_MARKER_PREFIX} source={heal_issue} -->",
 	]
 	return "\n".join(lines)
@@ -808,7 +825,7 @@ def heal_refile_decision(output_text: str, comments: object, meta: object, pipel
 	"""Decide whether a blocked heal issue's answered decision re-files its fix as a new issue."""
 	result: dict = {"outcome": "skip", "reason": "", "heal_issue": None, "question": "", "option": "",
 		"answer_source": "", "answer_id": "", "answer_digest": "", "paths": [], "labels": [], "source_ref": "",
-		"title": "", "body": "", "marker": ""}
+		"title": "", "body": "", "marker": "", "root": ""}
 
 	def skip(reason: str) -> dict:
 		result["outcome"] = "skip"
@@ -848,6 +865,7 @@ def heal_refile_decision(output_text: str, comments: object, meta: object, pipel
 	if isinstance(answer_id, bool) or not isinstance(answer_id, int) or answer_id <= 0:
 		return skip("answer_id_missing")
 	source_ref = _heal_refile_source_ref(body, repo)
+	root = _heal_refile_root(body)
 	title = _safe_text(meta.get("title") or "", 200)
 	result.update({
 		"heal_issue": number,
@@ -859,8 +877,9 @@ def heal_refile_decision(output_text: str, comments: object, meta: object, pipel
 		"paths": paths,
 		"labels": [label for label in HEAL_REFILE_ENGINE_LABELS if label in labels][:1],
 		"source_ref": source_ref,
+		"root": root,
 		"title": f"Re-file of workflow heal #{number}: {title}".rstrip(": ").rstrip(),
-		"body": render_heal_refile_body(number, paths, decisions, heal_refile_diagnosis(body), source_ref),
+		"body": render_heal_refile_body(number, paths, decisions, heal_refile_diagnosis(body), source_ref, root),
 		"marker": f"{HEAL_REFILE_MARKER_PREFIX} source={number} -->",
 	})
 	result["outcome"] = "refile"
