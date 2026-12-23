@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_smoke_alert_silencing_contract.py:70-182 | severity=critical | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The new plan.yml step \"Re-file heal decision outside heal scope\" (`id: heal_refile`) adds an eighth step-level `ALERT_MSG_LEVEL: ${{ env.ALERT_MSG_LEVEL || vars.ALERT_MSG_LEVEL || 'WARNING' }}` declaration at .github/workflows/plan.yml:3086, but `EXPECTED_STEP_DECLARATIONS[\"plan.yml\"]` at line 70 still pins `* 7`.\n  WHY: `test_step_level_alert_level_declarations_are_pinned` fails on head 8ce39293 with \"AssertionError: plan.yml ... Left contains one more item\" in tests-system-python (12) (run 51348855600), tests-system-python (25) (run 51334910165) and orchestrate-poll (1), which fails the aggregate lint gate and blocks the merge; the fix is `* 7` -> `* 8` plus a #11636 comment line; all four reviewers rated it BLOCKER, mapped here to critical; openai_gpt-6-luna named .github/workflows/plan.yml:3086 as the file but cited the same test lines 70 and 180-182 for the same root cause, so its entry is merged here.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/test_smoke_alert_silencing_contract.py:line 70, `\"plan.yml\": [\"${{ env.ALERT_MSG_LEVEL || vars.ALERT_MSG_LEVEL || 'WARNING' }}\"] * 7,` (comment at lines 65-69); test_step_level_alert_level_declarations_are_pinned (lines 180-182) | severity=BLOCKER | confidence=5\n  PROBLEM: The new step \"Re-file heal decision outside heal scope\" (id: heal_refile) declares ALERT_MSG_LEVEL at .github/workflows/plan.yml:3086, so plan.yml now has eight step-level declarations (lines 1432, 2879, 3086, 3378, 4135, 4373, 5376 and 5652). The test still pins seven, and its comment stops at the #11134 step.\n  WHY: CI on head 8ce39293 fails with \"AssertionError: plan.yml ... Left contains one more item\" in tests-system-python (12) of run 51348855600, tests-system-python (25) of run 51334910165 and orchestrate-poll (1). That fails the aggregate lint gate, and final-CI and the freshness gate both sent the PR back. Fix: `* 7` -> `* 8` plus a #11636 comment line. The file is inside the issue's tests/** files_touched.\n- HARDENING (not a finding): .github/workflows/plan.yml, the \"Re-file heal decision outside heal scope\" step. The close-failure prefix is a literal in two places, the `fresh_state` check `body.startswith(\"Re-filed as #\" + found + \", but closing this heal issue failed\")` and the `marker_body` assignment, and no test ties them together. Suggested fix: in test_heal_refile_step_rerun_after_close_failure_posts_the_explanation, assert `_step_run(HR_STEP).count(\", but closing this heal issue failed\") >= 2`. Estimated 1-2 lines. HARDENING_RISK_SCORE: 1.\n- TASK COMPLETENESS: NONE. All the issue's deliverables are present. The README variable row is outside files_touched; an earlier round recorded it as a one-reviewer advisory.\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tests/test_smoke_alert_silencing_contract.py:`EXPECTED_STEP_DECLARATIONS[\"plan.yml\"]` at line 70; `test_step_level_alert_level_declarations_are_pinned` (around lines 170-182) | severity=BLOCKER | confidence=5\n  PROBLEM: The new `plan.yml` step \"Re-file heal decision outside heal scope\" (`id: heal_refile`) declares `ALERT_MSG_LEVEL: ${{ env.ALERT_MSG_LEVEL || vars.ALERT_MSG_LEVEL || 'WARNING' }}`, so `plan.yml` has 8 such declarations. The pin still expects 7 and the PR never updated it.\n  WHY: CI on head 8ce39293 fails with `AssertionError: plan.yml ... Left contains one more item` in tests-system-python (12), tests-system-python (25) and orchestrate-poll (1), which fails the aggregate `lint` gate and blocks the merge. Fix: `* 7` -> `* 8` plus a #11636 comment. The file is inside `tests/**` files_touched.\n- HARDENING (not a finding): `.github/workflows/plan.yml` and `tests/test_plan_superseded_merged_pr_workflow.py`, the `fresh_state` close-failure prefix check and the `marker_body` assignment. The string \", but closing this heal issue failed\" is a literal in two places, and no test checks that they match. Suggested fix: assert in `test_heal_refile_step_rerun_after_close_failure_posts_the_explanation` that the literal appears at least twice. Estimated 2 lines. HARDENING_RISK_SCORE: 1.\n- CONCURRENCY: NONE. The remaining race between near-simultaneous trusted `/answer` comments is documented in `agents.d/11636-heal-refile.md` and was accepted in an earlier round.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/plan.yml:3086; tests/test_smoke_alert_silencing_contract.py:70, 180-182 | severity=BLOCKER | confidence=5\n  PROBLEM: The new heal re-file step adds an eighth step-level ALERT_MSG_LEVEL declaration, but the pinned expectation for plan.yml still expects seven.\n  WHY: test_step_level_alert_level_declarations_are_pinned fails on the current PR head, which fails the CI lint gate and blocks the merge.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_smoke_alert_silencing_contract.py:line 70, `\"plan.yml\": [\"${{ env.ALERT_MSG_LEVEL || vars.ALERT_MSG_LEVEL || 'WARNING' }}\"] * 7`, asserted by `test_step_level_alert_level_declarations_are_pinned` (lines 181-182) | severity=BLOCKER | confidence=5\n  PROBLEM: The new plan.yml step \"Re-file heal decision outside heal scope\" (`id: heal_refile`) adds an eighth step-level `ALERT_MSG_LEVEL` declaration at .github/workflows/plan.yml:3086. plan.yml now has 8 (lines 1432, 2879, 3086, 3378, 4135, 4373, 5376, 5652), but the pin counts 7, and the comment above line 70 documents only the #11134 step.\n  WHY: CI on head SHA 8ce39293 fails with `AssertionError: plan.yml ... Left contains one more item: \"${{ env.ALERT_MSG_LEVEL || vars.ALERT_MSG_LEVEL || 'WARNING' }}\"` in tests-system-python shard 12 (run 51348855600), shard 25 (run 51334910165) and orchestrate-poll (1). That fails the aggregate `lint` check, and the final-CI and freshness-gate bounce comments confirm it. Fix: `* 7` -> `* 8` plus a #11636 comment line.\n- HARDENING (not a finding): tests/test_plan_superseded_merged_pr_workflow.py, `test_heal_refile_step_rerun_after_close_failure_posts_the_explanation`. The prefix `\", but closing this heal issue failed\"` is duplicated between the `fresh_state` parser and the `marker_body` assignment (plan.yml:3193-3196 and plan.yml:3350). Suggested fix: assert that it appears at least twice in the heal_refile step body. Estimated 2 lines. HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "0638d5d9b82ea64f9fe7fc8e7d949e690a9f4e296af8e2cacf048cbbd4c73dcd",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11791,
+    "run_id": "51360214730",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51360214730",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261223151853_08301b5f21",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11791,
+    "run_id": "51360214730"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-23T15:18:53Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
