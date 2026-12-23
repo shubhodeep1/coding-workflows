@@ -1767,6 +1767,27 @@ def test_wrapper_analyze_keeps_the_first_report_when_the_actions_retry_fails(tmp
 	assert not (work / "report.md.attempt1").exists() and not (work / "report.md.attempt1.actions").exists()
 
 
+def test_wrapper_analyze_keeps_the_first_report_when_the_retry_covers_fewer_actions(tmp_path: Path) -> None:
+	work = _seed_digest(tmp_path)
+	first, second = "https://github.com/o/r/issues/5", "https://github.com/o/r/issues/6"
+	digest = json.loads((work / "digest.json").read_text(encoding="utf-8"))
+	digest["blocked"] = [{"display": first, "new": False, "actionable": True}, {"display": second, "new": False, "actionable": True}]
+	(work / "digest.json").write_text(json.dumps(digest), encoding="utf-8")
+	# Attempt 1 covers 1 of 2 items (exit 3); attempt 2 covers none (exit 3 again).
+	one = json.dumps([{"item": first, "kind": "report_only", "category": "in_progress", "cause": "", "reason": "waiting"}])
+	root = _fake_engine(tmp_path, _model_report(True) + f"\n## Actions\n```json\n{one}\n```\n")
+	(root / "report2.txt").write_text(_model_report(True) + "\n## Actions\n```json\n[]\n```\n", encoding="utf-8")
+	engine = root / "scripts" / "ai_engine.sh"
+	engine.write_text(engine.read_text(encoding="utf-8").replace("\treturn", f"\tmv -f \"{root}/report2.txt\" \"{root}/report.txt\" 2>/dev/null || true\n\treturn"), encoding="utf-8")
+	proc = _wrapper(tmp_path, "analyze", CLAUDE_ENGINE_SUPPORT_DIR=str(root))
+	assert proc.returncode == 0, proc.stderr
+	assert "ISSUE_PR_AUDIT_REPORT outcome=valid attempts=2" in proc.stdout
+	assert (root / "calls.log").read_text(encoding="utf-8").count("role=ISSUE_PR_AUDIT") == 2
+	assert f"- {first} — report_only" in (work / "report.md").read_text(encoding="utf-8")
+	assert [action["item"] for action in json.loads((work / "actions.json").read_text(encoding="utf-8"))["actions"]] == [first]
+	assert not (work / "report.md.attempt1").exists() and not (work / "report.md.attempt1.actions").exists()
+
+
 # --- private pass (#10730) -------------------------------------------------------
 
 PRV_REPO = "acme/secretapp"

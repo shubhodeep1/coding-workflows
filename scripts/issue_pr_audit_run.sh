@@ -216,6 +216,13 @@ ipa_run_model()
 	)
 }
 
+# Action lines ("- <item> — ...") under the finalized report's ## Actions
+# heading (#10515); finalize writes one per valid action, else "none".
+ipa_action_lines()
+{
+	awk '/^## +Actions[ \t]*$/ { s = 1; next } /^## / { s = 0 } s && /^- / { n++ } END { print n + 0 }' "$1" 2>/dev/null || echo 0
+}
+
 ipa_analyze()
 {
 	if [ ! -s "${IPA_WORKDIR}/digest.json" ] || [ ! -f "${IPA_WORKDIR}/model-input.md" ]; then
@@ -274,6 +281,14 @@ ipa_analyze()
 		if [ "${check_rc}" -eq 0 ] || { [ "${check_rc}" -eq 3 ] && [ "${attempt}" -ge 2 ]; }; then
 			outcome="valid"
 			[ "${attempt}" -gt 1 ] && outcome="retried"
+			# Exit 3 also means partial coverage: a retry with fewer action
+			# lines than the kept first report must not replace it.
+			if [ "${check_rc}" -eq 3 ] && [ -s "${kept}" ] && [ "$(ipa_action_lines "${kept}")" -gt "$(ipa_action_lines "${report}")" ]; then
+				mv -f -- "${kept}" "${report}"
+				rm -f -- "${IPA_WORKDIR}/actions.json"
+				[ -f "${kept}.actions" ] && mv -f -- "${kept}.actions" "${IPA_WORKDIR}/actions.json"
+				outcome="valid"
+			fi
 			break
 		fi
 		if [ "${check_rc}" -eq 3 ]; then
