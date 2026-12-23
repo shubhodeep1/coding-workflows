@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \u201cWhen a clean security pass was entered from a passed validation \u2026 or resumed later from the `security-pass` status of such a project,\u201d preserve enough state for the next poll to retry `mark_validation_complete`; on retry, use `validation_last_passed_sha` to distinguish an unchanged head from a moved one.\n  expected_change_site: `scripts/orchestrate_poll_process.sh`, in `run_security_pass_inline` and `_security_pass_clean_next_status`.\n  confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The latest change permits only a `validation` entry to fill a missing `security_pass_origin_head_sha` (around lines 12015-12026), so a resumed pass with no recorded head has no anchor and `_security_pass_clean_next_status` falls back to `in_progress`. The retry path does not compare against `validation_last_passed_sha`, which `mark_validation_complete` writes later, after the gate. `tests/test_orchestrate_poll_process.py::test_security_pass_validation_origin_survives_fail_closed_first_attempt` explicitly expects this fallback. As a result, a clean resumed pass at an unchanged head goes back to the judge and another validation instead of retrying the final merge (reviewer severity: MAJOR).\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n- scripts/orchestrate_poll_process.sh:mark_validation_complete, the `_mvc_retry_entry` jq (lines 23174-23178) and the `_mvc_origin_head_sha` read (lines 23223-23227) | HARDENING_SUGGESTION | HARDENING_RISK_SCORE=1\n  PROBLEM: Both filters compare the recorded origin cycle with the function argument `$cycle`. The pre-gate write (line 23192) and `_security_pass_clean_next_status` instead use the state value `(.validation_cycle // 1)`.\n  WHY: The validating caller replaces a malformed or less-than-1 state value with \"1\" (lines 44334-44336). A state `validation_cycle` of 0 or a string would therefore set `validating` while the origin head reads as empty, so the head check is skipped silently and the final merge goes ahead. This does not trigger today. Suggested fix: compare against `(.validation_cycle // 1)` in both filters (estimated 2 lines changed).\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n- scripts/orchestrate_poll_process.sh:`mark_validation_complete`, the `_mvc_retry_entry` jq check and the `_mvc_origin_head_sha` read after the gate | HARDENING_SUGGESTION | HARDENING_RISK_SCORE=1\n  PROBLEM: These two checks compare the recorded origin cycle with the function argument `$cycle` (`validation_cycle`). The pre-gate write, `run_security_pass_inline` and `_security_pass_clean_next_status` all use the state value `(.validation_cycle // 1)`.\n  WHY: All three current callers pass the same value, so the two agree today. If they ever diverge, the head comparison is skipped without a log line. Suggested fix: compare with `(.validation_cycle // 1)` in both jq filters (estimated 2 lines changed).\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \u201cWhen a clean security pass was entered from a passed validation \u2026 or resumed later from the `security-pass` status of such a project,\u201d preserve enough state for the next poll to retry `mark_validation_complete`; on retry, use `validation_last_passed_sha` to distinguish an unchanged head from a moved one.\n  Expected change site: `scripts/orchestrate_poll_process.sh`, in `run_security_pass_inline` and `_security_pass_clean_next_status`.\n  Evidence of absence: Only a `validation` entry may fill a missing `security_pass_origin_head_sha` (around lines 12015-12026), so a resumed pass with no recorded head falls back to `in_progress`. The retry path does not compare against `validation_last_passed_sha`. `tests/test_orchestrate_poll_process.py::test_security_pass_validation_origin_survives_fail_closed_first_attempt` expects the fallback. A clean resumed pass at an unchanged head returns to the judge and another validation instead of retrying the final merge.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- scripts/orchestrate_poll_process.sh:`_mvc_retry_entry` jq filter (line 23174) and the `_mvc_origin_head_sha` read (lines 23224-23227) versus the pre-gate origin write (lines 23188-23199) and `_security_pass_clean_next_status` (lines 11490-11502) | HARDENING_SUGGESTION | HARDENING_RISK_SCORE=1\n  PROBLEM: The retry-detection and head-comparison filters compare against the function argument `$cycle` (`validation_cycle:-1`). The pre-gate write, the freshness check and `_security_pass_clean_next_status` compare against the state value `(.validation_cycle // 1)`.\n  WHY: All four current callers set `VALIDATION_CYCLE` from `.validation_cycle // 1` just before the call (lines 44279, 44333, 45377), so the two agree today. If they diverge, the head comparison is skipped silently and the final merge proceeds with no anchor check. Suggested fix: replace `--argjson cycle \"${validation_cycle:-1}\"` / `$cycle` with `(.validation_cycle // 1)` read from state (estimated 2 lines changed).\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "5a75d2595040f11bc72c6c80c88ccc9d6b6b351be1c55c807b9ab88e07d67f6c",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11803,
+    "run_id": "51361412400",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51361412400",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261223152058_a6d11601fa",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11803,
+    "run_id": "51361412400"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-23T15:20:58Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
