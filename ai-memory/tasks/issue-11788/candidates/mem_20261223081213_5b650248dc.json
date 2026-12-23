@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: The orchestrate-poll split already shipped in #11674, and this finding compares an old-layout leg with the new 45-minute limit. What should this issue deliver?\nChoices:\nA) Fix `scripts/ci_budget_watch.py` only. Count a release-gate job as stale, and don't measure it, when its matrix-leg name no longer matches the current matrix layout of its job (for example `validate-scripts (orchestrate-poll)` once the legs are `(orchestrate-poll, N)`). Add a contract test, and leave `test-and-mark-stable.yml` unchanged. (RECOMMENDED)\nB) No code change. Close the issue as already fixed by #11674, and let budget-watch re-check the next release-gate run that uses the split layout.\nC) Do A, and also split the orchestrate-poll module into more legs than the current 5 (a change to the matrix in `test-and-mark-stable.yml` and the `poll_groups` count). Only worth it if a run with the new layout shows a leg near 45 minutes; this issue has no evidence of that.",
+  "fingerprint": "347a68fe677451245f1eae8069548f5b876ca7efb5c9b6cbc5b2d2f3ba14a9a7",
+  "lineage": {
+    "issue_number": 11788,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51282165747",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51282165747",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261223081213_5b650248dc",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11788,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51282165747"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #11788 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-23T08:12:13Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
