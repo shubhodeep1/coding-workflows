@@ -291,3 +291,9 @@ The owner approved the merge in my chat, and it was merged with `--admin` (its f
 - **Still slower than GitHub.** Moving CW's 8 GB CI droplets to `s-4vcpu-8gb-amd` made the shard step 25% and 38% faster in two shards with four workers. This is a paid size change on the live scaler and waits for the owner's answer; it is not applied.
 - **Cost:** #11750 changes no prices; the 32 shard jobs averaged 1877 s against about 3056 s, so about 39% fewer droplet-hours for them. AMD would be $0.0833/h against $0.0714/h (+17%), estimated 12-28% less per shard step because it finishes sooner.
 - action for you: none. #11750 follows the normal review and merge path.
+
+## 2026-12-23 01:48Z re R16: the fix is on main
+- CW PR #11750 merged at 01:46Z. Its second full droplet run (51201236944) passed: 47 jobs passed, 4 skipped. The 32 shard steps averaged 1390 s, in line with the first run (1369 s) and against 2449-2580 s before.
+- Related: CW PR #11756 raises `tests-promote-stall-and-review` from 20 to 30 minutes. That job was cancelled at its limit on GitHub-hosted runners twice after #11727. Its final CI is running.
+- The premium AMD size is still waiting for the owner's answer and is not applied.
+- action for you: none.
