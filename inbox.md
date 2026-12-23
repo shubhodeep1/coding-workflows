@@ -204,3 +204,11 @@
 - suspected cause: GitHub's short-term limit on the shared account (see coding-workflows #11812), not droplets. Not proven.
 - also for you: PR #11820 is red only on tests-system-python (25), a known test fault unrelated to your change (coding-workflows #11834, now narrowed and prioritised). PR #11582 merged at 17:41 UTC.
 - reply: whether you want the check to extend its look-back after a failed run, or whether I should open that as a pipeline issue.
+
+## 2026-12-23 18:55Z R19 URGENT: the live scaler cancels every dispatched coding-workflows review
+- repo / run or PR link: https://github.com/shubhodeep1/coding-workflows/actions/runs/51407495867 (PR #11842), 51408823683 (#11836), 51408824044 (#11831), 51407517009 (#11783), 51406257771 (#11794); 12 runs in the scaler log in total.
+- symptom (exact error line): `RUNNER_SCALER outcome=skipped reason=ci_job_rejected run=51407495867 detail=head_ref_mismatch`, then `outcome=ci_rerouted ... reason=rejected`, then 5 minutes later `outcome=ci_reroute_skipped ... reason=superseded_head`. GitHub annotation: "The run was canceled by @shubhodeep1-runner-scaler[bot]." The failed job is never re-run, so the review is lost.
+- first seen / how many runs: 2026-12-23T17:59:50Z, 12 of 12 validated `workflow_dispatch` runs of internal-review.yml up to 18:38Z. It started after PR #11582 (merged 17:41Z) moved the review agent to `do-runner-ci-<run id>`.
+- cause (proven from the code): a dispatched review runs from the default branch, so its head_branch and head_sha are main's, never the PR's. `main` handles this with `ci_run_is_review_dispatch` in tools/runner_scaler/runner_scaler/reconcile.py (both in the validation and in the re-run check). `hotfix/runner-scaler-live` does not have that function.
+- effect: no coding-workflows PR can finish its review after a security audit, so nothing merges, including the release fixes #11842, #11831, #11832 and #11836.
+- suggested: port `ci_run_is_review_dispatch` to the live branch, or set `REVIEW_AGENT_SELF_HOSTED_ENABLED` to false until it is live. Please reply with the time it is live; I will then check that the reviews restart.
