@@ -328,6 +328,7 @@ def test_ci_droplet_routed_jobs_get_three_times_the_hosted_time_limit() -> None:
 
 	The condition must match `runs-on`: a hosted run keeps its own limit. Both
 	scripts that read ci.yml's limits must parse the expression.
+	`tests-system-python` gets four times its hosted limit instead of three.
 	"""
 	from scripts import ci_budget_watch, ci_cancelled_rerun
 
@@ -337,8 +338,10 @@ def test_ci_droplet_routed_jobs_get_three_times_the_hosted_time_limit() -> None:
 	for job_id in CI_ROUTED_JOBS:
 		hosted = ci_budget_watch.hosted_timeout_minutes(jobs[job_id]["timeout-minutes"])
 		assert hosted in (15, 20, 30), job_id
-		assert jobs[job_id]["timeout-minutes"] == f"${{{{ (!inputs.runner_image && {routed} && {3 * hosted}) || {hosted} }}}}", job_id
-		assert ci_cancelled_rerun.job_timeout_minutes(text, job_id) == 3 * hosted, job_id
+		# One tests-system-python leg took 86 minutes on a droplet (run 50984268828).
+		droplet = (4 if job_id == "tests-system-python" else 3) * hosted
+		assert jobs[job_id]["timeout-minutes"] == f"${{{{ (!inputs.runner_image && {routed} && {droplet}) || {hosted} }}}}", job_id
+		assert ci_cancelled_rerun.job_timeout_minutes(text, job_id) == droplet, job_id
 	for job_id in CI_HOSTED_ONLY_JOBS:
 		assert isinstance(jobs[job_id]["timeout-minutes"], int), job_id
 

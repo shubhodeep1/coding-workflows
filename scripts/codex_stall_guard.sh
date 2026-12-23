@@ -469,8 +469,29 @@ def _forward_signal(signum: int, _frame) -> None:
 			child.send_signal(signum)
 	except ProcessLookupError:
 		return
+	# Issue #11726 (carried over from #11724): wait the stall-kill grace
+	# (CODEX_STALL_KILL_GRACE_SECONDS, default 30) before the SIGKILL fallback,
+	# not 0.5 s. codex_isolated_exec.sh's on_signal needs that time to
+	# docker-kill its container, finish the lockfile phase and run
+	# workspace_py transfer; an earlier SIGKILL threw away the sandbox
+	# edits of a timed-out attempt. A child that ignores TERM is still
+	# SIGKILLed once the grace runs out.
+	# The timer fires 5 s before the grace ends (at least 1 s after the
+	# forward): callers such as review_conflict_resolve.sh wrap the guard in
+	# a fixed `timeout --kill-after=30s`, equal to the default grace, and
+	# timeout's own SIGKILL of the guard must not win that race, or a
+	# TERM-ignoring child (its own session) outlives the attempt.
+	# That ordering holds only while CODEX_STALL_KILL_GRACE_SECONDS <= 35:
+	# the guard cannot see its caller's --kill-after, so above 35 a fixed
+	# 30 s caller kills the guard first. A notice names that limit.
+	# codex_thread_reuse.sh's --kill-after (grace + 15 s) stays longer.
 	if kill_timer is None or not kill_timer.is_alive():
-		kill_timer = threading.Timer(0.5, _kill_child_group_if_running)
+		if STALL_KILL_GRACE_SECS > 35:
+			_emit_wrapper_stderr(
+				f"::notice::codex_stall_guard forwarded-signal SIGKILL fallback waits {STALL_KILL_GRACE_SECS - 5}s;"
+				f" a caller with a fixed timeout --kill-after=30s kills the guard first when CODEX_STALL_KILL_GRACE_SECONDS > 35\n"
+			)
+		kill_timer = threading.Timer(float(max(1, STALL_KILL_GRACE_SECS - 5)), _kill_child_group_if_running)
 		kill_timer.daemon = True
 		kill_timer.start()
 

@@ -372,6 +372,16 @@ red_base_approval_hold_comment()
 # are not in flight; every entry for a fresh plan) reach the cap, so a free
 # slot goes to the oldest held issue first.
 #
+# Release on a later exempt label (#11690): a held issue that later gains an
+# exempt label (by a person, or ai:priority inherited from a tracking issue
+# labelled ai:comprehensive-test-pending) is released by the poller on its
+# next tick: pipeline_wip_cap_exempt_release_check decides, with no read, and
+# the poller then runs every other plan gate before it posts `/approved`.
+# Log line (stable prefix PIPELINE_WIP_CAP_EXEMPT_RELEASE):
+#   PIPELINE_WIP_CAP_EXEMPT_RELEASE outcome=<release|stay> issue=<n>
+#     reason=<exempt|not_exempt|paused>
+#   (the poller adds outcome=approved and outcome=post_failed).
+#
 # Fail mode: every read fails open (no hold).
 #
 # GitHub API cost (§14): one open-pulls read; plus one ai:implementing issues
@@ -792,6 +802,42 @@ pipeline_wip_cap_hold_marked()
 				and (if $approved == null then true else (event_key > $approved) end)) end' >/dev/null 2>&1
 }
 
+# pipeline_wip_cap_exempt_release_check <issue_number> <labels_json> <issue_body> <comments_json>
+#
+# Issue #11690: returns 0 ("release") when an issue the cap held now carries
+# a label exempt from the cap, so the poller can approve it on its next tick
+# instead of waiting for stall recovery's threshold. All of these must hold:
+# a valid issue number; pipeline_wip_cap_hold_marked on the REST-shaped
+# comments (a trusted hold marker newer than the newest trusted plan comment,
+# with no later trusted `/approved`); no label from
+# PIPELINE_WIP_QUEUE_PAUSED_LABELS_JSON; and _pipeline_wip_cap_exempt with
+# heal_route false (the effective exempt list, which always includes
+# ai:priority, or a red-main heal header). Returns 1 otherwise. It never reads
+# from GitHub and never exits; the caller still runs every other plan gate.
+# For a marked issue only it prints one line (an unmarked issue returns 1
+# silently, so ordinary ticks do not flood the log):
+#   PIPELINE_WIP_CAP_EXEMPT_RELEASE outcome=<release|stay> issue=<n>
+#     reason=<exempt|not_exempt|paused>
+pipeline_wip_cap_exempt_release_check()
+{
+	local wer_issue="${1-}" wer_labels="${2-[]}" wer_body="${3-}" wer_comments="${4-[]}"
+	[[ "${wer_issue}" =~ ^[1-9][0-9]{0,9}$ ]] || return 1
+	printf '%s' "${wer_labels}" | jq -e 'type == "array"' >/dev/null 2>&1 || wer_labels="[]"
+	pipeline_wip_cap_hold_marked "${wer_comments}" || return 1
+	_pipeline_wip_cap_exempt_log_once
+	if printf '%s' "${wer_labels}" | jq -e --argjson paused "${PIPELINE_WIP_QUEUE_PAUSED_LABELS_JSON}" '
+			any(.[]?; . as $l | ($l | type) == "string" and ($paused | index($l)) != null)' >/dev/null 2>&1; then
+		echo "PIPELINE_WIP_CAP_EXEMPT_RELEASE outcome=stay issue=${wer_issue} reason=paused"
+		return 1
+	fi
+	if _pipeline_wip_cap_exempt "${wer_labels}" "${wer_body}" false; then
+		echo "PIPELINE_WIP_CAP_EXEMPT_RELEASE outcome=release issue=${wer_issue} reason=exempt"
+		return 0
+	fi
+	echo "PIPELINE_WIP_CAP_EXEMPT_RELEASE outcome=stay issue=${wer_issue} reason=not_exempt"
+	return 1
+}
+
 # pipeline_wip_cap_held_queue <repo>: prints the held queue, oldest first, one
 # `<issue_number> <held_at>` line per entry. Returns 1 (prints nothing) when
 # the queue cannot be read.
@@ -1002,5 +1048,6 @@ if [ "${BASH_SOURCE[0]}" = "${0}" ]; then
 	echo "usage: source scripts/plan_base_ci_gate.sh, then call red_base_approval_hold_check <repo> <default_branch> <issue_number> <labels_json> [heal_route]" >&2
 	echo "       or pipeline_wip_cap_hold_check <repo> <issue_number> <labels_json> [issue_body] [heal_route] [fresh]" >&2
 	echo "       or pipeline_wip_cap_held_queue <repo>" >&2
+	echo "       or pipeline_wip_cap_exempt_release_check <issue_number> <labels_json> <issue_body> <comments_json>" >&2
 	exit 2
 fi
