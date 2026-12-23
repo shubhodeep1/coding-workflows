@@ -2872,8 +2872,10 @@ _gh_ratelimit_tg_alert()
 #              x-ratelimit-reset of the bucket named by x-ratelimit-resource
 #              (else the endpoint's bucket: core / graphql / search)
 #   secondary  numeric retry-after, a "secondary rate limit" / "abuse
-#              detection" message, or a bare 429 → wait retry-after (60 s
-#              when absent)
+#              detection" message, a bare 429, or a "rate limit" message
+#              while the bucket still has calls left (from the headers, or
+#              /rate_limit for --paginate) → wait retry-after (60 s when
+#              absent), never until the hourly reset
 #   transient  5xx, 408, or no status (network error) → exponential backoff
 #              (base 2 s, 0-2 s jitter, capped at GH_RETRY_BACKOFF_CAP_SECS)
 #   permanent  every other 4xx, a non-limit 403 → no retry
@@ -3252,6 +3254,11 @@ _gh_api_classify()
 			return 0
 		fi
 		if printf '%s' "${_text}" | grep -qiE 'rate limit'; then
+			# Calls left in the window: not the hourly limit (run 51346213521).
+			if [[ "${_remaining}" =~ ^[0-9]*[1-9][0-9]*$ ]]; then
+				printf 'secondary 60 %s\n' "${_resource}"
+				return 0
+			fi
 			printf 'primary %s %s\n' "${_wait}" "${_resource}"
 			return 0
 		fi
@@ -3272,12 +3279,13 @@ _gh_api_classify()
 	esac
 }
 
-# _gh_rate_limit_reset_for_bucket <bucket> — reset epoch from /rate_limit.
+# _gh_rate_limit_reset_for_bucket <bucket> — "<reset epoch> <calls left>" from
+# /rate_limit (one call, not debited); empty when it cannot be read.
 _gh_rate_limit_reset_for_bucket()
 {
 	local _b="${1:-core}"
 	[[ "${_b}" =~ ^[a-z_]+$ ]] || _b=core
-	gh api rate_limit --jq ".resources.${_b}.reset // empty" 2>/dev/null | tr -d '[:space:]' || true
+	gh api rate_limit --jq "(.resources.${_b}.reset // empty | tostring) + \" \" + (.resources.${_b}.remaining // \"\" | tostring)" 2>/dev/null | head -1 || true
 }
 
 # gh_rate_limit_breaker_active [bucket] — true while a breaker line for the
@@ -3335,7 +3343,7 @@ gh_api_retry()
 		echo "::error::gh_api_retry: mktemp failed; aborting without running" >&2
 		return 1
 	fi
-	local _attempt=1 _rc _status _kind _wait _hb _lines _now _reset _remaining _class _eff_bucket _copy_rc
+	local _attempt=1 _rc _status _kind _wait _hb _lines _now _reset _remaining _probe _class _eff_bucket _copy_rc
 	while [ "${_attempt}" -le "${_max}" ]; do
 		: > "${_dir}/headers"
 		_rc=0
@@ -3390,8 +3398,15 @@ gh_api_retry()
 			primary|secondary)
 				_now="$(date +%s)"
 				if ! [[ "${_wait}" =~ ^[0-9]+$ ]]; then
-					_reset="$(_gh_rate_limit_reset_for_bucket "${_eff_bucket}")"
-					if [[ "${_reset}" =~ ^[0-9]+$ ]]; then
+					_probe="$(_gh_rate_limit_reset_for_bucket "${_eff_bucket}")"
+					_reset="" _remaining=""
+					read -r _reset _remaining <<< "${_probe}" || true
+					if [[ "${_remaining}" =~ ^[0-9]*[1-9][0-9]*$ ]]; then
+						# Calls left: a short-term limit, not the hourly one.
+						_kind="secondary"
+						GH_API_RETRY_LAST_KIND="${_kind}"
+						_wait=60
+					elif [[ "${_reset}" =~ ^[0-9]+$ ]]; then
 						_wait=$(( _reset - _now + 1 ))
 						[ "${_wait}" -lt 1 ] && _wait=1
 					else
