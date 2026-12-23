@@ -1,0 +1,1 @@
+{"dispatch_status": "pending", "last_attempt_payload": {"issue": 11872, "reason": "poll-progress", "run_id": 51462376024, "source_workflow": "orchestrate_poll"}, "last_attempted_timestamp": "2026-12-23T23:52:17Z", "last_dispatch_payload": null, "last_dispatch_timestamp": null, "schema_version": "force_tick.v1", "tracking_issue": 11872}
