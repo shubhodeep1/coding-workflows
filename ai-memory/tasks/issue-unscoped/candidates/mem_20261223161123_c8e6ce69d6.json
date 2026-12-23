@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_release_validate_scripts_legs.py:35,225 | severity=low | confidence=3\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The PR's own estimate for the longest unit-tests leg (leg 2, about 27-34 min, .github/workflows/test-and-mark-stable.yml:1919-1920) exceeds the 25-minute `LEG_TARGET_MINUTES` that the headroom assertion at line 225 uses, so the constant and its comment are stale.\n  WHY: No test fails and no leg times out (45 >= 1.25*25 holds), but the headroom check no longer covers the expected longest leg, and `ci_budget_watch.py` may open an `ai:ci-budget` issue if leg 2 runs near the top of the estimate. Reviewers rated it NIT (mapped to low).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tests/test_release_validate_scripts_legs.py:35,225 | severity=low (source: NIT) | confidence=2\n  PROBLEM: The PR's estimate for the longest leg (27-34 min, test-and-mark-stable.yml:1919-1920) is above the 25-minute `LEG_TARGET_MINUTES` that the 45-minute timeout is justified against. The estimate's upper end is also just above the 75% `ci_budget_watch.py` warning threshold.\n  WHY: No test fails and leg 2 should not time out. Budget-watch may open another `ai:ci-budget` issue, and the headroom assertion keeps passing against a target the leg no longer meets.\n- Hardening suggestion: tests/test_release_validate_scripts_legs.py, `test_promote_cycle_modules_each_run_as_their_own_entry`, line 342 (`assert len(serial) == 1, serial`). Extend the assertion message to say the parity source `mark-stable.yml` changed shape (1 line).\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tests/test_release_validate_scripts_legs.py:35,225 | severity=low (source: NIT) | confidence=2\n  PROBLEM: The workflow comment estimates the longest leg (leg 2) at about 27-34 min, above the 25-minute target the headroom test uses.\n  WHY: No test fails and no leg times out (45 >= 31.25, and 34 min plus 25% is 42.5, under 45). The headroom test no longer checks the leg expected to be longest, and `ci_budget_watch.py` may warn. This is a documentation and consistency nit.\n- Hardening suggestion: `test_promote_cycle_modules_each_run_as_their_own_entry`, `assert len(serial) == 1, serial`. Add a message such as \"mark-stable.yml promote-cycle serial line not found exactly once\" (1 line).\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_release_validate_scripts_legs.py:35,225 | severity=low (source: NIT) | confidence=3\n  PROBLEM: The PR's estimate for the longest leg (27-34 min, .github/workflows/test-and-mark-stable.yml:1919-1920) exceeds the 25-minute `LEG_TARGET_MINUTES`, and the constant's comment (\"the timeout keeps at least 25% headroom over it\") is stale for the leg now expected to be longest.\n  WHY: No test fails and no leg times out (45 >= 1.25*25 holds), but the documented headroom invariant no longer describes the longest leg. A leg 2 run near the top of the estimate can trip the 75% budget-watch warning (`scripts/ci_budget_watch.py`) and open an `ai:ci-budget` issue.\n- Hardening suggestion: `test_promote_cycle_modules_each_run_as_their_own_entry`, line 342. `assert len(serial) == 1, serial` fails with only the raw line list. Add a message naming the parity source and the expectation (1 line).\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "97f89b63bbbca06c67525a944975c75427402b1912bdd558537ddb576bec0f65",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11832,
+    "run_id": "51371476210",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51371476210",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261223161123_c8e6ce69d6",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11832,
+    "run_id": "51371476210"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-23T16:11:23Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
