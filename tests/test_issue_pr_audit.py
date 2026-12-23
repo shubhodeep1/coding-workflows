@@ -1748,6 +1748,25 @@ def test_wrapper_analyze_writes_actions_json(tmp_path: Path) -> None:
 	assert json.loads((work / "actions.json").read_text(encoding="utf-8")) == {"actions": [], "run_id": 77, "version": 1}
 
 
+def test_wrapper_analyze_keeps_the_first_report_when_the_actions_retry_fails(tmp_path: Path) -> None:
+	work = _seed_digest(tmp_path)
+	digest = json.loads((work / "digest.json").read_text(encoding="utf-8"))
+	digest["blocked"] = [{"display": "https://github.com/o/r/issues/5", "new": False, "actionable": True}]
+	(work / "digest.json").write_text(json.dumps(digest), encoding="utf-8")
+	# Attempt 1: valid, empty Actions (checker exit 3); attempt 2: invalid.
+	root = _fake_engine(tmp_path, _model_report(True) + "\n## Actions\n```json\n[]\n```\n")
+	(root / "report2.txt").write_text(_model_report(False), encoding="utf-8")
+	engine = root / "scripts" / "ai_engine.sh"
+	engine.write_text(engine.read_text(encoding="utf-8").replace("\treturn", f"\tmv -f \"{root}/report2.txt\" \"{root}/report.txt\" 2>/dev/null || true\n\treturn"), encoding="utf-8")
+	proc = _wrapper(tmp_path, "analyze", CLAUDE_ENGINE_SUPPORT_DIR=str(root))
+	assert proc.returncode == 0, proc.stderr
+	assert "ISSUE_PR_AUDIT_REPORT outcome=valid attempts=2" in proc.stdout
+	assert (root / "calls.log").read_text(encoding="utf-8").count("role=ISSUE_PR_AUDIT") == 2
+	assert (work / "report.valid").exists() and "https://github.com/o/r/pull/12 — creator" in (work / "report.md").read_text(encoding="utf-8")
+	assert json.loads((work / "actions.json").read_text(encoding="utf-8"))["actions"] == []
+	assert not (work / "report.md.attempt1").exists() and not (work / "report.md.attempt1.actions").exists()
+
+
 # --- private pass (#10730) -------------------------------------------------------
 
 PRV_REPO = "acme/secretapp"

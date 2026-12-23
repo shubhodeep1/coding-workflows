@@ -16,10 +16,11 @@ text and never echoes it. It prints exactly one line to stdout:
 * the optional ``## Actions`` heading (OPTIONAL_HEADINGS, #10515), when
   present, appears once, after ``## Clean Items`` and before
   ``## Metrics Appendix`` (otherwise ``order_ok=false``); a report without it
-  stays valid. ``actions_missing`` is set when the digest has actionable
-  blocked entries but the section is absent or holds no action line (the
-  finalized section reads ``none`` when the model's json block was missing,
-  malformed or fully dropped); it never makes the report invalid, but it
+  stays valid. ``actions_missing`` is set when an actionable, non-omitted
+  blocked entry of the digest has no ``- <item> — ...`` line in the section
+  (the section is absent, reads ``none`` because the model's json block was
+  missing, malformed or fully dropped, or covers only some of the actionable
+  items); it never makes the report invalid, but it
   writes the retry notes and exits 3, so the run script retries once;
 * every deep-reviewed flagged item and every new blocked item of
   ``--digest`` (its URL, or its ``private:<hash>#<n>`` label) is mentioned
@@ -108,10 +109,18 @@ def check(text: str, digest: dict, min_bytes: int = DEFAULT_MIN_BYTES) -> dict:
 		if len(action_lines) > 1 or clean_line is None or metrics_line is None or not clean_line < action_lines[0] < metrics_line:
 			order_ok = False
 	sections = split_sections(text)
-	# #10515: finalize writes one "- " line per valid action, else "none".
-	actions_missing = any(
-		isinstance(entry, dict) and entry.get("actionable") and not entry.get("omitted") for entry in digest.get("blocked") or []
-	) and (not action_lines or not any(line.startswith("- ") for line in sections.get("Actions", "").splitlines()))
+	# #10515: finalize writes one "- <item> — <kind> — ..." line per valid
+	# action, else "none". Every actionable, non-omitted blocked entry needs
+	# its own line; a missing one (absent section, "none" or partial
+	# coverage) sets actions_missing.
+	expected_items = {
+		entry.get("display") for entry in digest.get("blocked") or []
+		if isinstance(entry, dict) and entry.get("actionable") and not entry.get("omitted") and isinstance(entry.get("display"), str) and entry.get("display")
+	}
+	covered_items = {
+		line[2:].split(" — ", 1)[0].strip() for line in sections.get("Actions", "").splitlines() if action_lines and line.startswith("- ")
+	}
+	actions_missing = bool(expected_items - covered_items)
 	# The script-written Actions lines do not count as mentions (#10515).
 	body = ACTIONS_CUT_RE.split(text.split("\n## Metrics Appendix", 1)[0], 1)[0]
 	missing_refs = [ref for ref in required_refs(digest) if not re.search(re.escape(ref) + r"(?![0-9])", body)]

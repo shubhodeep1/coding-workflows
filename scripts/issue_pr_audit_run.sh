@@ -256,7 +256,8 @@ ipa_analyze()
 		rc=0
 		ipa_run_model "${prompt}" "${model_out}" "${remaining}" || rc=$?
 		if [ "${rc}" -eq 80 ]; then
-			echo "AI_ENGINE_CAPACITY_WAIT role=ISSUE_PR_AUDIT outcome=deferred stage=issue_pr_audit"
+			# kept_first_report=true: a valid first report is restored below.
+			echo "AI_ENGINE_CAPACITY_WAIT role=ISSUE_PR_AUDIT outcome=deferred stage=issue_pr_audit kept_first_report=$([ -s "${kept}" ] && echo true || echo false)"
 			break
 		fi
 		if [ "${rc}" -ne 0 ] || ! grep -q '[^[:space:]]' "${model_out}"; then

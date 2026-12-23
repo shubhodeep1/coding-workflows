@@ -165,3 +165,12 @@ def test_main_exits_3_and_writes_notes_when_only_actions_are_missing(tmp_path: P
 	notes.unlink()
 	(tmp_path / "report.md").write_text(_with_actions(_report()), encoding="utf-8")
 	assert checker.main(args) == 0 and not notes.exists()
+
+
+def test_partial_action_coverage_counts_as_missing() -> None:
+	other = "https://github.com/o/r/issues/5"
+	digest = {"items": DIGEST["items"], "blocked": [{"display": BLOCKED, "new": True, "actionable": True}, {"display": other, "new": False, "actionable": True}]}
+	result = checker.check(_with_actions(_report()), digest)
+	assert result["valid"] and result["actions_missing"] is True
+	both = f"- {BLOCKED} — report_only — in_progress — none — waiting\n- {other} — report_only — in_progress — none — waiting"
+	assert checker.check(_with_actions(_report(), body=both), digest)["actions_missing"] is False
