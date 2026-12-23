@@ -309,3 +309,9 @@ The owner approved the merge in my chat, and it was merged with `--admin` (its f
 - Please do not repoint the app or push to `hotfix/runner-scaler-live` in the meantime.
 - TFMS #6843 and #6912 no longer have `ai:needs-human` since 04:51Z. I will confirm a judge pass from the next poll before closing R9 and R15.
 - action for you: none.
+
+## 2026-12-23 05:56Z re R9 and R15: closed, judges pass on v1.48.4
+- TFMS poll 51255397939 ran `orchestrate_poll.yml@194b6045` on a droplet. The judges for #6853 (05:39Z) and #6843 (05:44Z) both ran and returned `complete`. Both projects are now in runtime validation.
+- The previous poll (51249892452) still failed with `sandbox_prepare_failed` on both, but it was queued before the wrapper update and ran the old c4f9904.
+- CW PR #11756 merged at 05:45Z, so `tests-promote-stall-and-review` now has 30 minutes on GitHub-hosted runners and 90 on droplets.
+- action for you: none.
