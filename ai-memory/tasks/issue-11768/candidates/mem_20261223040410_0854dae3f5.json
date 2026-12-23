@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\n\nRATIONALE:\nQ1: The issue says to find which phase uses the time before changing anything, and to make the timeout name the running phase and test first. This PR can deliver that, but it cannot also produce the run evidence the issue needs for choosing between skipping work and raising the limit. Option B would make that choice without evidence. The issue warns that a bigger limit alone could push the 60-minute release check past its limit, since successful runs already take 36 to 45 minutes. Option C would hold back Part 1 for no reason: its cause is proven and its fix stands on its own. The current code shows where the evidence is lost. In `scripts/validation_refresh_runner.py`, `CommandExecutor.run` (lines 209-216) keeps the captured output on `TimeoutExpired` only when it is a `str`, and otherwise reports just `\"timeout_expired\"`. That is the only text the `exit=124` result carries now, so Part 2 of this PR is to keep that output and report the running phase, the running test and a sanitised log tail. It uses the existing `FAILURE_DETAIL_*` bounds and `_sanitized_failure_lines`. `SELF_TEST_TIMEOUT_DEFAULT_SECS = 900`, `SELF_TEST_TIMEOUT_MAX_SECS = 1800` and the self-test's work stay unchanged. Part 1 (removing `commits` from the `list_open_discovery_prs()` list call, then reading commits only for PRs that match the branch prefix, plus its tests and the docstring API-cost note) goes in this PR as the issue describes. The changelog fragment is also required. The planner adds no step that files or waits on the follow-up issue.",
+  "fingerprint": "079116bc59f630fe31ed9cd635e6295478d0caa75b7fbbdd50449b860ef87b11",
+  "lineage": {
+    "issue_number": 11768,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51242251478",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51242251478",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11768"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261223040410_0854dae3f5",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11768,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51242251478"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #11768",
+  "timestamps": {
+    "created_at": "2026-12-23T04:04:10Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
