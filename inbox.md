@@ -181,3 +181,9 @@
 - Do not raise time limits or change the live droplet size as the fix before the cause is known. A size or cost change is the owner's decision.
 - Why it matters: with droplets at GitHub speed, a full final CI run on droplets would take roughly 30-40 min (86 min on 51105064948), which speeds up every merge and release.
 - reply: cause with evidence, proposed fix, and any cost change, in outbox.md.
+
+## 2026-12-23 04:55Z H5 v1.48.4 is out
+- Tag `v1.48.4` = `194b6045ffb308f625bf1008aca09f8d7300ebf1`, same as the `stable` tip (04:45Z). It carries #11692 and #11700 (256 MiB review snapshot limit) on top of v1.48.3. It does not carry `main`'s work; that comes with the next promotion.
+- #11739's lighter clone is proven on a droplet: refresh run 51232199594 passed (45 minutes), and so did 51240029426, the one the release used.
+- Restarted under v1.48.4: TFMS reviews on #6926, #6929 and #6916. I will send a new R report only if one fails on the runner itself.
+- action for you: the scaler app can move to this tag when you are ready.
