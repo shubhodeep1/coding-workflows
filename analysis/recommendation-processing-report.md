@@ -2,7 +2,7 @@
 
 Grounding note: this report folds the prior recommendation triage into one final artifact. "Actioned" is based on current repository state on this ref, not on historical intent or external GitHub issue state.
 
-## Processed source docs (145)
+## Processed source docs (146)
 The filenames below are retained for provenance. The source docs listed below are no longer present under `analysis/` on this ref because their triage now lives here.
 
 - `analysis/workflow-optimization-2026-04-21.md`
@@ -150,6 +150,7 @@ The filenames below are retained for provenance. The source docs listed below ar
 - `analysis/workflow-optimization-2026-12-11.md`
 - `analysis/issue-pr-audit-2026-12-12.md`
 - `analysis/workflow-optimization-2026-12-14.md`
+- `analysis/workflow-optimization-2026-12-21.md`
 
 ## Downstream local issue ID recheck (repo-state only)
 | Local ID | Recommendation | Files checked | Result | Current repo evidence |
@@ -2441,3 +2442,22 @@ Source commit: `07138a82318b30a4ecf986d03dbfcf3f36eda25f`
 | Speed, Cost, Prompt Cache, Orchestrator Health, Pipeline Flow, Per-Repo, BREAK_GLASS / MCP notes | rejected | The doc proposes no separate change. |
 | Doc-dropped "already fixed" (orchestrate-poll tests already a parallel job; CI fan-out capped by `max-parallel`; `resolver_terminal` / `ai_memory` analysis passthrough, PR 11169; implement post-Codex Semble gate, `semble_should_query`) | already-implemented | Already on the ref, per the doc's own notes. |
 | Doc-dropped "previously decided" (CI queue-time separation; CI lane split / sharding; Semble index cache; fun-token-multi-chain dependency audit; consumer-side `ai-tg-group-pool.yml`; poller `SEMBLE_AVAILABLE=false` under lazy mode) | rejected | Decided earlier, at the report lines the doc cites. |
+
+### `analysis/workflow-optimization-2026-12-21.md`
+Source doc: `analysis/workflow-optimization-2026-12-21.md`
+Processed: 2026-12-22
+Source commit: `537dbb99c3b1a04c2ee01d4e0c9c47af8c47c256`
+
+| Recommendation | Verdict | Evidence / reason |
+|---|---|---|
+| S1 (shallow `heal-pr-reconcile` checkout, unshallow in `_retarget_heal`) | applied | `fetch-depth: 1` on the `heal-pr-reconcile` checkout in `.github/workflows/internal-cancel-on-pr-close.yml`. `scripts/workflow_failure_heal_pr_reconcile.sh` runs `git fetch --unshallow origin main` only before a retarget merge. A failed unshallow leaves the heal PR open (`reconcile_incomplete reason=unshallow_failed`). Changelog `changelog.d/11678-heal-reconcile-shallow-checkout.md`. Merged as PR 11693 (issue 11678). |
+| C1 (resolver provenance repeat cost) | applied via R2 | This is the same finding as R2 and is counted once. The `head=`/`base=` data it needs ships with R2 (PR 11698). |
+| C2 (bounded `semble_fallback_reasons` in the run view) | applied | Bounded `semble_fallback_reasons` copied into the run view in `scripts/analyze_workflow_logs.py`, next to `resolver_terminal`; per-run reasons in `scripts/cost_audit.py`. Changelog `changelog.d/11742-semble-fallback-reasons-run-rows.md`. Merged as PR 11745 (issue 11742). |
+| R1 (`TG_GROUP_POOL_SUPPORT_VERIFY outcome=fail reason=sha_format\|head_mismatch\|script_missing`) | applied | One branch per check in the verify step of `.github/workflows/tg_group_pool.yml`. The existing `::error::` text is unchanged. Changelog `changelog.d/11679-tg-group-pool-verify-reason.md`, fragment `agents.d/wfopt-2026-12-21-tg-group-pool-verify-reason.md`. Merged as PR 11694 (issue 11679). |
+| R2 (`head=`/`base=` on `RESOLVER_TERMINAL`, plus collector allowlist) | applied | `head=`/`base=` tokens on the terminal line in `scripts/review_conflict_resolve.sh` (`RESOLVER_TERMINAL_HEAD_SHA`). `"head"`/`"base"` added to `RESOLVER_TERMINAL_TAIL_KEYS` in `scripts/collect_workflow_logs.py`. Changelog `changelog.d/11680-resolver-terminal-head-base.md`, fragment `agents.d/wfopt-2026-12-21-resolver-terminal-head-base.md`. Merged as PR 11698 (issue 11680). |
+| R3 (`AUTO_RELEASE_PENDING_FIXES` log line) | applied | `AUTO_RELEASE_PENDING_FIXES count=<n> refs=<n,...>\|none` (or `count=unknown`) in `scripts/auto_release_stable.sh`, with no API call. Changelog `changelog.d/11681-auto-release-pending-fixes.md`, fragment `agents.d/wfopt-2026-12-21-auto-release-pending-fixes.md`. Merged as PR 11689 (issue 11681). |
+| CI re-sharding / rebalance | rejected | The doc dropped it as previously decided (report lines 1744 and 2004). Shard imbalance is still unverified. |
+| Promote follower `tags/promote-cycle-frozen` 404 warning | rejected | This is the expected no-freeze-tag path: `scripts/promote_candidate_follow.sh` sets `TAG_EXISTS=false`. It is benign, and the doc recommends no change. |
+| Semble/Serena, AI memory, prompt-cache and GH API audit sections (plus the Orchestrator Health and Pipeline Flow restatements) | rejected | The doc found no defect and proposes no separate change. The instrumentation proposals were rejected earlier (report lines 2179 and 2287). |
+| Consumer-owned failures (tier1 zero-second runs, npm-audit, cs_investigate, Finalize Project 26, dependency audit gate, binance validate) | rejected | They are outside this repository or have no logs, as the doc decided (report lines 2308 and 2335). |
+| Doc-dropped "already fixed on this ref" (tg stable-tag peel #11620, validate step deadline #11536, `ci-final-pr-<N>` coalescing) | already-implemented | Already on the ref, per the doc's own notes. |

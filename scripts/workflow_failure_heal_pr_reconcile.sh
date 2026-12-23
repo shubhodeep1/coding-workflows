@@ -26,6 +26,16 @@
 # is `ai/issue-<issue>` and whose base is the source PR's head branch (or,
 # after a merge, the source base GitHub already re-pointed it to).
 #
+# The job checks out main at depth 1 (issue #11678): the common no-op path
+# (no heal issue for the closed PR) needs no git history. _retarget_heal runs
+# `git fetch --unshallow origin main` before its first fetch when the checkout
+# is shallow. When that fails (reason unshallow_failed, nothing pushed) the
+# heal PR is left open with a reconcile_incomplete warning, like
+# push_state_unknown: before the shallow checkout the same transient failure
+# failed the checkout step and left the PR open, so it must not close a valid
+# fix now. One `unshallow_failed class=auth|network|missing_ref|other` line
+# names the cause (raw git stderr is never logged).
+#
 # API budget (CLAUDE.md §15): one paginated GET of the open heal issues, one
 # GET of the open PRs per matching heal issue, then the writes for each heal
 # PR acted on. Nothing else in this path already holds that data. Git reads
@@ -158,6 +168,22 @@ _retarget_heal()
 		RETARGET_FAIL_REASON="no_git_checkout"
 		return 1
 	fi
+	# The job checks out main at depth 1. Unshallow first: once the repository
+	# is no longer shallow, the fetches below (source PR ref, heal branch and
+	# BASE_REF, which may not be main) bring complete history, so the merges
+	# have full ancestry. A failure pushes nothing and leaves the heal PR open
+	# (the caller treats unshallow_failed like push_state_unknown).
+	if [ "$(git rev-parse --is-shallow-repository 2>/dev/null)" = "true" ] \
+		&& ! git fetch --quiet --no-tags --unshallow origin main >/dev/null 2>"${WORK_DIR}/unshallow.stderr"; then
+		local unshallow_class="other"
+		if grep -Eqi 'authentication|permission denied|403|401|could not read username' "${WORK_DIR}/unshallow.stderr" 2>/dev/null; then unshallow_class="auth"
+		elif grep -Eqi "couldn't find remote ref|not our ref|no such ref" "${WORK_DIR}/unshallow.stderr" 2>/dev/null; then unshallow_class="missing_ref"
+		elif grep -Eqi 'could not resolve|timed out|connection|unable to access|early eof|RPC failed|5[0-9][0-9]' "${WORK_DIR}/unshallow.stderr" 2>/dev/null; then unshallow_class="network"
+		fi
+		log "warn unshallow_failed class=${unshallow_class} heal_pr=${heal_pr} source_pr=${SOURCE_PR}"
+		RETARGET_FAIL_REASON="unshallow_failed"
+		return 1
+	fi
 	# refs/pull/<n>/head outlives the source branch.
 	if ! git fetch --quiet --no-tags origin \
 		"+refs/pull/${SOURCE_PR}/head:${source_ref}" \
@@ -265,8 +291,10 @@ for heal_issue in "${HEAL_ISSUES[@]}"; do
 		if _retarget_heal "${heal_pr}" "${heal_branch}" "${heal_head_sha}" "${heal_base}"; then
 			continue
 		fi
-		if [ "${RETARGET_FAIL_REASON}" = "heal_branch_moved" ] || [ "${RETARGET_FAIL_REASON}" = "push_state_unknown" ]; then
-			# Do not close when remote state is unknown or the branch moved.
+		if [ "${RETARGET_FAIL_REASON}" = "heal_branch_moved" ] || [ "${RETARGET_FAIL_REASON}" = "push_state_unknown" ] \
+			|| [ "${RETARGET_FAIL_REASON}" = "unshallow_failed" ]; then
+			# Do not close when remote state is unknown, the branch moved, or the
+			# unshallow fetch failed (possibly transient; nothing was pushed).
 			log "warn reconcile_incomplete heal_pr=${heal_pr} reason=${RETARGET_FAIL_REASON} source_pr=${SOURCE_PR}"
 			echo "::warning::WORKFLOW_HEAL_PR_RECONCILE reconcile_incomplete heal_pr=${heal_pr} reason=${RETARGET_FAIL_REASON} source_pr=${SOURCE_PR}"
 			log "skip reason=${RETARGET_FAIL_REASON} heal_pr=${heal_pr} source_pr=${SOURCE_PR}"
