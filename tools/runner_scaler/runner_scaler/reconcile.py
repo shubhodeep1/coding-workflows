@@ -79,7 +79,7 @@ from typing import Any, Callable
 
 from . import rerun
 from .api import ApiError, RateLimited
-from .breaker import HALF_OPEN, CircuitBreaker
+from .breaker import CLOSED, HALF_OPEN, CircuitBreaker
 from .config import Config, repo_slug
 from .log import LogFn, log as default_log
 
@@ -197,6 +197,23 @@ CI_OVERFLOW_OFF_SECONDS = 300
 # (runs that stayed queued for months), not a wait for a runner: it must not
 # hold the overflow on forever.
 CI_HOSTED_STALE_SECONDS = 6 * 3600
+# A queued job never changes runner, so a final-CI run dispatched to
+# GitHub-hosted runners before the overflow turned on stays in that queue.
+# While the overflow is on, such a run is started again on droplets when one of
+# its jobs has waited CI_OVERFLOW_ON_SECONDS and at most
+# CI_MOVE_MAX_STARTED_JOBS of its jobs have started (little work is lost). The
+# new run's concurrency group cancels the old one; GitHub can leave that cancel
+# hanging on a queued job, so the old run is force-cancelled after
+# CI_MOVE_FORCE_CANCEL_SECONDS. Each PR head is moved at most once.
+CI_MOVE_MAX_STARTED_JOBS = 3
+CI_MOVE_PER_SCAN = 2
+CI_MOVE_FORCE_CANCEL_SECONDS = 60
+CI_MOVE_GIVE_UP_SECONDS = 1800
+CI_MOVED_HEADS_MAX = 500
+CI_MOVE_REF_RE = re.compile(r"^(?!-)(?!.*\.\.)[A-Za-z0-9._/-]+$")
+CI_SELF_HOSTED_VARIABLE = "CI_SELF_HOSTED_ENABLED"
+# ci.yml's jobs that always run on GitHub-hosted runners.
+CI_HOSTED_ONLY_JOBS = frozenset({"lint", "budget-watch", "final-ci-failed"})
 # GitHub sometimes leaves a queued job unassigned while idle runners of its
 # label sit online (TFMS poll, 2026-12-20: 15 min). Once the oldest queued job
 # of a pool has waited this long with only idle supply, one fresh droplet is
@@ -304,6 +321,36 @@ def ci_run_is_review_dispatch(run: dict[str, Any]) -> bool:
 	"""
 	kind = ci_run_kind(run)
 	return kind is not None and kind[0] == "review" and run.get("event") == "workflow_dispatch"
+
+
+def ci_move_oldest_wait(run: dict[str, Any], jobs: list[dict[str, Any]], now: float) -> int:
+	"""Seconds the oldest movable job of a barely begun hosted final-CI run has waited, else 0.
+
+	Only an attempt-1 dispatch qualifies: a re-run attempt is hosted on purpose
+	(the droplets' own fallback). A run with a do-runner-ci job is on droplets.
+	"""
+	kind = ci_run_kind(run)
+	title = CI_RUN_TITLE_RE.match(str(run.get("display_title") or ""))
+	if kind is None or kind[0] != "final" or title is None or run.get("event") != "workflow_dispatch" or run.get("run_attempt") != 1:
+		return 0
+	if len(jobs) >= RUN_JOBS_PAGE_SIZE or any(ci_label_run(job.get("labels")) is not None for job in jobs):
+		return 0
+	started = [job for job in jobs if job.get("status") in ("in_progress", "completed") and job.get("conclusion") != "skipped"]
+	if len(started) > CI_MOVE_MAX_STARTED_JOBS:
+		return 0
+	waiting: dict[str, float] = {}
+	for job in jobs:
+		name = str(job.get("name") or "")
+		created = _epoch(job.get("created_at"))
+		# A matrix job can wait behind its own max-parallel with runners free.
+		if job.get("status") == "queued" and created is not None and name not in CI_HOSTED_ONLY_JOBS and not MATRIX_JOB_NAME_RE.search(name):
+			waiting[name] = created
+	# A docs-only run has a full run's title but only static-checks to do;
+	# started again it would run the whole suite.
+	if not waiting or (not title.group(2) and set(waiting) == {"static-checks"}):
+		return 0
+	wait = int(now - min(waiting.values()))
+	return wait if wait < CI_HOSTED_STALE_SECONDS else 0
 
 
 def _epoch(value: Any) -> float | None:
@@ -467,6 +514,16 @@ class Scaler:
 		# The overflow variable's value as last written or read (None: unknown,
 		# read once before the first write).
 		self.ci_overflow_on: bool | None = None
+		# (PR, head sha) of each final-CI run moved to droplets, oldest first.
+		self.ci_moved_heads: dict[tuple[int, str], float] = {}
+		# Replaced hosted runs not seen completed yet: run id -> moved at, last try.
+		self.ci_moved_runs: dict[int, tuple[float, float]] = {}
+		# Stuck hosted runs a move refused for good (closed PR, fork or superseded
+		# head, ...): run id -> when, so each costs one get_pull, not one per scan.
+		self.ci_move_skipped_runs: dict[int, float] = {}
+		# Live CI droplets per run as listed at the start of the pass, for the
+		# move's cap check (the same count admission uses).
+		self.ci_move_live: dict[int, int] = {}
 		# Job ids a 4 GB CI droplet ran out of memory on, waiting for the next
 		# pass to add them to the 8 GB list variable (config.ci_8gb_jobs_variable).
 		self.ci_8gb_pending: set[str] = set()
@@ -704,9 +761,27 @@ class Scaler:
 			self.last_pass_completed = now
 			return summary
 		self.do_list_failures = 0
+		if self.ci_repo:
+			ci_move_live: dict[int, int] = {}
+			ci_move_listed: set[str] = set()
+			for droplet in droplets:
+				ci_move_name = str(droplet.get("name") or "")
+				ci_move_listed.add(ci_move_name)
+				ci_droplet_run = self._ci_droplet_run(ci_move_name)
+				# Counted as the lifecycle pass below counts alive_names: an off or
+				# expired droplet is destroyed this pass and holds no cap room.
+				if ci_droplet_run is not None and self._droplet_repo(droplet) == self.ci_repo and str(droplet.get("status") or "") != "off" and now - (_epoch(droplet.get("created_at")) or now) <= self.config.max_lifetime_minutes * 60:
+					ci_move_live[ci_droplet_run] = ci_move_live.get(ci_droplet_run, 0) + 1
+			# A create the tag listing does not show yet still holds its cap slot.
+			for ci_move_name, (ci_move_created_at, ci_move_pool) in self.created.items():
+				ci_droplet_run = self._ci_droplet_run(ci_move_name)
+				if ci_droplet_run is not None and ci_move_name not in ci_move_listed and self._pool_repo(ci_move_pool) == self.ci_repo and now - ci_move_created_at < self.config.register_timeout_seconds:
+					ci_move_live[ci_droplet_run] = ci_move_live.get(ci_droplet_run, 0) + 1
+			self.ci_move_live = ci_move_live
 		completed_names = self._process_completions(completions)
 		self._process_pending_reruns(now, summary)
 		self._process_pending_ci_reroutes(now, summary)
+		self._ci_finish_moved_runs(now)
 		if now - self.last_full_scan >= self.config.full_scan_seconds:
 			self._full_scan(now)
 		runners_by_repo: dict[str, dict[str, dict[str, Any]] | None] = {}
@@ -1737,6 +1812,10 @@ class Scaler:
 		# the hosted reading is reported incomplete).
 		extra_complete = True
 		hosted_oldest: float | None = None
+		stuck: list[tuple[int, dict[str, Any]]] = []
+		# PR -> newest final-CI run with a droplet job: a move made before a
+		# restart (the once-per-head mark is in memory) is not made again.
+		droplet_final_runs: dict[int, int] = {}
 		# A failed read leaves the hosted backlog unknown: the last reading is
 		# kept (its age_seconds grows) rather than served as a fresh zero.
 		hosted_read_failed = False
@@ -1787,6 +1866,12 @@ class Scaler:
 						complete = False
 					else:
 						extra_complete = False
+				move_wait = ci_move_oldest_wait(run, jobs, now)
+				if move_wait >= CI_OVERFLOW_ON_SECONDS:
+					stuck.append((move_wait, run))
+				move_title = CI_RUN_TITLE_RE.match(str(run.get("display_title") or ""))
+				if move_title and kind is not None and kind[0] == "final" and any(ci_label_run(job.get("labels")) == run_id for job in jobs):
+					droplet_final_runs[int(move_title.group(1))] = max(run_id, droplet_final_runs.get(int(move_title.group(1)), 0))
 				for job in jobs:
 					labels = job.get("labels")
 					# A matrix job ("name (shard)") can sit queued behind its own
@@ -1818,6 +1903,13 @@ class Scaler:
 		self.log("ci_hosted_backlog", oldest_queued_seconds=hosted_wait, complete=int(complete and extra_complete))
 		if not hosted_read_failed:
 			self._ci_update_overflow(hosted_wait)
+			movable = []
+			for wait, run in stuck:
+				move_title = CI_RUN_TITLE_RE.match(str(run.get("display_title") or ""))
+				if not move_title or droplet_final_runs.get(int(move_title.group(1)), 0) <= int(run.get("id") or 0):
+					movable.append((wait, run))
+			stuck = movable
+			self._ci_move_stuck_runs(stuck, now)
 		with self._lock:
 			found = {run_id: {job_id: first for job_id, first in jobs.items() if job_id not in self.started} for run_id, jobs in found.items()}
 			found_extra = {run_id: {job_id: first for job_id, first in jobs.items() if job_id not in self.started} for run_id, jobs in found_extra.items()}
@@ -1947,6 +2039,152 @@ class Scaler:
 			return
 		self.ci_overflow_on = want
 		self.log("ci_overflow", value=str(want).lower(), hosted_wait_s=hosted_wait)
+
+	def _ci_move_stuck_runs(self, stuck: list[tuple[int, dict[str, Any]]], now: float) -> None:
+		"""Start each stuck hosted final-CI run again on droplets, longest wait first.
+
+		API calls (CLAUDE.md §15), only when a run qualifies: one variable read
+		per scan, then one get_pull per candidate run (a run refused for good is
+		remembered and not read again) and one dispatch per moved run, at most
+		CI_MOVE_PER_SCAN runs per scan.
+		"""
+		if not stuck or not self.config.ci_move_stuck_runs or not self.ci_overflow_on:
+			return
+		todo = []
+		for wait, run in sorted(stuck, key=lambda item: -item[0]):
+			title = CI_RUN_TITLE_RE.match(str(run.get("display_title") or ""))
+			if title and (int(title.group(1)), str(run.get("head_sha"))) not in self.ci_moved_heads and int(run.get("id") or 0) not in self.ci_move_skipped_runs:
+				todo.append((wait, run, int(title.group(1)), title.group(2) or ""))
+		if not todo:
+			return
+		# A new run that finds no room is sent back to the end of the hosted queue.
+		if self.breaker.state != CLOSED or self.ci_boot_failures:
+			self.log("ci_move_held", reason="droplets_failing", runs=len(todo))
+			return
+		# The admission rule of _reconcile_ci: live CI droplets of every kind and
+		# the cap room admitted runs still hold for their later waves.
+		ci_cap, live = self.config.ci_cap, self.ci_move_live
+		with self._lock:
+			queued_runs = {run_id for run_id, jobs in self.ci_queued.items() if jobs}
+		reserved = sum(
+			max(0, min(CI_RUN_KIND_RESERVE.get(str(state.get("kind")), CI_RUN_RESERVED_JOBS), ci_cap) - max(live.get(run_id, 0), state.get("reserve_used", 0)))
+			for run_id, state in self.ci_runs.items()
+			if state.get("admitted") and not state.get("rerouted") and (run_id in queued_runs or live.get(run_id) or now - state.get("last_activity", 0.0) < CI_RUN_RESERVE_GAP_SECONDS)
+		)
+		# A full run's reserve, clamped to the cap as admission's reserve_of does.
+		ci_move_full_run = min(CI_RUN_RESERVED_JOBS, ci_cap)
+		room = min(CI_MOVE_PER_SCAN, (max(0, ci_cap - sum(live.values())) - reserved) // ci_move_full_run) if ci_move_full_run > 0 else 0
+		if room <= 0:
+			self.log("ci_move_held", reason="ci_cap", runs=len(todo))
+			return
+		try:
+			enabled = self.github.get_variable(self.ci_repo, CI_SELF_HOSTED_VARIABLE) == "true"
+		except ApiError as exc:
+			if exc.status != 404:
+				self.log("ci_move_failed", action="read_variable", status=exc.status)
+				return
+			enabled = False
+		if not enabled:
+			self.log("ci_move_held", reason="self_hosted_off", runs=len(todo))
+			return
+		for wait, run, pr_number, mode in todo:
+			if room <= 0:
+				break
+			run_id, sha, ref = int(run.get("id") or 0), str(run.get("head_sha")), str(run.get("head_branch") or "")
+			if (pr_number, sha) in self.ci_moved_heads:
+				continue
+			problem = self._ci_run_problem(run, run_id, self.ci_repo)
+			if not problem and not CI_MOVE_REF_RE.match(ref):
+				problem = "head_branch_invalid"
+			if not problem:
+				try:
+					pull = self.github.get_pull(self.ci_repo, pr_number)
+				except ApiError as exc:
+					self.log("ci_move_failed", action="read_pr", run=run_id, pr=pr_number, status=exc.status)
+					if isinstance(exc, RateLimited) or exc.status == 403:
+						# Like the dispatch below: GitHub refuses the next reads too.
+						break
+					continue
+				problem = self._ci_pull_problem(pull, run, self.ci_repo)
+				if not problem and pull["head"].get("sha") != sha:
+					problem = "superseded_head"
+			if problem:
+				self.log("ci_move_skipped", run=run_id, pr=pr_number, reason=problem)
+				self.ci_move_skipped_runs[run_id] = now
+				while len(self.ci_move_skipped_runs) > CI_MOVED_HEADS_MAX:
+					del self.ci_move_skipped_runs[next(iter(self.ci_move_skipped_runs))]
+				continue
+			room -= 1
+			if self.config.dry_run:
+				self.log("dry_run", action="ci_move", run=run_id, pr=pr_number)
+				continue
+			inputs = {"pr_number": str(pr_number), "head_sha": sha, "self_hosted": "true"}
+			if mode == " [delta]":
+				inputs["pr_delta"] = "true"
+			elif mode == " [sync-quick]":
+				inputs["sync_quick"] = "true"
+			# Recorded before the call: a lost success response must not start a second run.
+			key = (pr_number, sha)
+			self.ci_moved_heads[key] = now
+			while len(self.ci_moved_heads) > CI_MOVED_HEADS_MAX:
+				del self.ci_moved_heads[next(iter(self.ci_moved_heads))]
+			try:
+				self.github.dispatch_workflow(self.ci_repo, CI_WORKFLOW_FILE, ref=ref, inputs=inputs)
+			except ApiError as exc:
+				self.log("ci_move_failed", action="dispatch", run=run_id, pr=pr_number, status=exc.status)
+				if isinstance(exc, RateLimited) or 400 <= exc.status < 500:
+					# A 4xx is a refusal: nothing started, so the next scan tries again.
+					# Status 0 or 5xx may hide an accepted dispatch and keeps the mark.
+					del self.ci_moved_heads[key]
+				if not isinstance(exc, RateLimited) and exc.status == 422:
+					# Refused for good (e.g. the branch's ci.yml lacks the inputs):
+					# remembered, so not tried again first on every scan until the
+					# stale cutoff, and its slot goes to the next run.
+					room += 1
+					self.log("ci_move_skipped", run=run_id, pr=pr_number, reason="dispatch_refused")
+					self.ci_move_skipped_runs[run_id] = now
+					while len(self.ci_move_skipped_runs) > CI_MOVED_HEADS_MAX:
+						del self.ci_move_skipped_runs[next(iter(self.ci_move_skipped_runs))]
+				elif isinstance(exc, RateLimited) or exc.status == 403:
+					# A rate limit or a plain 403 (secondary rate limit, missing
+					# "Actions: write") refuses the next candidates too: stop this
+					# scan; the next scan derives them again. Any other refusal keeps
+					# its slot used, so a scan stays within CI_MOVE_PER_SCAN dispatches.
+					break
+				continue
+			# Timed from the dispatch, not the pass start (a long scan comes first).
+			moved_at = self.clock()
+			self.ci_moved_runs[run_id] = (moved_at, moved_at)
+			self.log("ci_moved", run=run_id, pr=pr_number, waited_s=wait, mode=mode.strip(" []") or "full")
+
+	def _ci_finish_moved_runs(self, now: float) -> None:
+		"""Force-cancel a replaced hosted run that its concurrency group did not end.
+
+		API calls: one get_run per replaced run and CI_MOVE_FORCE_CANCEL_SECONDS,
+		plus one force-cancel while it is not completed.
+		"""
+		for run_id, (moved_at, tried_at) in list(self.ci_moved_runs.items()):
+			if now - tried_at < CI_MOVE_FORCE_CANCEL_SECONDS:
+				continue
+			if now - moved_at > CI_MOVE_GIVE_UP_SECONDS:
+				del self.ci_moved_runs[run_id]
+				self.log("ci_move_given_up", run=run_id)
+				self.alerter.alert(f"ci_move_given_up:{run_id}", f"{self.ci_repo} CI run {run_id} was started again on droplets but the old run could not be cancelled within {CI_MOVE_GIVE_UP_SECONDS // 60} min; the new run waits behind it. Force-cancel the old run by hand.")
+				continue
+			self.ci_moved_runs[run_id] = (moved_at, now)
+			try:
+				if self.github.get_run(self.ci_repo, run_id).get("status") == "completed":
+					del self.ci_moved_runs[run_id]
+					continue
+				self.github.force_cancel_run(self.ci_repo, run_id)
+				self.log("ci_move_force_cancelled", run=run_id)
+			except ApiError as exc:
+				if exc.status == 404:
+					# The old run is gone: nothing left to cancel.
+					del self.ci_moved_runs[run_id]
+					self.log("ci_move_failed", action="force_cancel", run=run_id, status=exc.status, reason="run_gone")
+					continue
+				self.log("ci_move_failed", action="force_cancel", run=run_id, status=exc.status)
 
 	def _reconcile_ci(self, now: float, summary: dict[str, int], alive_names: set[str], name_repo: dict[str, str | None], runner_seen: set[str], ci_runners: dict[str, dict[str, Any]] | None, allowed: int | None, live_total: int) -> None:
 		"""Validate, admit, supply and time out CI runs; consumer alerts never see CI demand."""
