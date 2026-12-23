@@ -1,5 +1,16 @@
 # Claude Code Tooling Learnings — Adoption Plan
 
+> **Decision applied (plan autopilot, 2026-12-23, Q1: A).** Goals 1-3 (the
+> `CLAUDE.md` split into `.claude/rules/*.md` behind a thin index) are
+> **dropped**: the implement pipeline may not write `CLAUDE.md` (agents.md,
+> `IMPLEMENTS_MARKER_CLAUDE_MD_UNSET_OPERATOR_STEP`), so an orchestrator
+> project cannot deliver them. Goals 4-8 (the phase-prompt header, the Gotchas
+> sections, the "grill yourself" lines, the tool-access tier paragraph in
+> `unattended_system_instructions.md` and the `agents.d/` fragment) are the
+> whole deliverable. Layer 1, Layer 4, Implementation Steps 1-3 and 9, the
+> `CLAUDE.md` checks of step 10 and every `.claude/rules/` file below are kept
+> only as a record and are not implemented. `CLAUDE.md` stays as it is.
+>
 > **Refresh (plan audit, 2026-12-23).** The repository moved on since this
 > plan was written; goals, scope and phases are unchanged, and the steps below
 > now start from the current code:
@@ -128,7 +139,10 @@ constrain the design):
 Each goal is falsifiable by re-reading the named target file after
 the corresponding step lands.
 
-1. **`CLAUDE.md` as a thin index** — every §-section body is
+> Goals 1-3 are dropped (decision Q1: A, 2026-12-23; see the note at the
+> top). They are kept below as a record only.
+
+1. **(Dropped.) `CLAUDE.md` as a thin index** — every §-section body is
    relocated to `.claude/rules/<NN>-<slug>.md`; the top-level
    `CLAUDE.md` retains the title, the pre-task context-loading
    preamble, the §-numbered table of contents, and per-section
@@ -136,12 +150,12 @@ the corresponding step lands.
    count drops to ≤200 lines (shanraisshan target). The
    FINAL REMINDER block stays in CLAUDE.md as a non-skippable
    tail.
-2. **No `CLAUDE.md §<N>` reference breaks** — every existing
+2. **(Dropped.) No `CLAUDE.md §<N>` reference breaks** — every existing
    reference (`grep -rn "CLAUDE\.md §" .github/ scripts/ prompts/`)
    continues to resolve unambiguously after the split: the §-number
    is preserved in the CLAUDE.md index, the rule filename, and the
    `#L<n>` anchor of the per-rule heading.
-3. **Lazy-loading frontmatter on every rule file** — each
+3. **(Dropped.) Lazy-loading frontmatter on every rule file** — each
    `.claude/rules/*.md` carries YAML frontmatter with a `description`
    field phrased as a trigger ("Applies when …") so interactive
    Claude Code sessions can lazy-load the file via Claude Code's
@@ -259,9 +273,10 @@ the corresponding step lands.
 
 The plan is structured around three layers, each landed as a
 separate commit so the reviewer can audit blast radius
-incrementally:
+incrementally. Layers 1 and 4 are dropped with Goals 1-3 (decision
+Q1: A, 2026-12-23); the delivery is Layers 2 and 3.
 
-**Layer 1 — `CLAUDE.md` extraction (largest blast radius).** A
+**Layer 1 — (Dropped.) `CLAUDE.md` extraction (largest blast radius).** A
 single commit that creates `.claude/rules/00-prime-directive.md`
 through `.claude/rules/17-preferred-tools.md` plus
 `.claude/rules/_README.md`, and rewrites `CLAUDE.md` itself into a
@@ -296,7 +311,7 @@ to make per-goal review easy:
 - Commit 3d — `agents.md` "Phase-prompt header convention"
   subsection (Goal 8).
 
-**Layer 4 — Source attribution + final README touch.** A small
+**Layer 4 — (Dropped.) Source attribution + final README touch.** A small
 commit that adds a per-rule "Source:" footer to each
 `.claude/rules/*.md` where the originating CLAUDE.md section was
 extracted verbatim (always "Source: extracted from
@@ -330,9 +345,9 @@ extracted verbatim (always "Source: extracted from
 > - Goal 8's `agents.md` subsection goes in an `agents.d/<issue>-phase-prompt-header.md` fragment (CLAUDE.md §30). A direct `agents.md` addition fails `scripts/check_agents_md_direct_edits.py`.
 > - The prompt sizes cited in Goal 5 have moved: `mode-validate-generate.txt` 791 lines, `mode-validate-fix-harness.txt` 288, `mode-validate-diagnose.txt` 216, `mode-judge-review-blocked.txt` 249.
 > - Most phase prompts now run on the Claude engine by default (`.github/ai/claude_engine.json` `role_defaults`), with codex-cli only as the capacity fallback. The header block of Goal 4 must therefore stay plain text that both engines read as prompt text.
-> - Goals 1-3 (the `CLAUDE.md` split into `.claude/rules/`) cannot be delivered by an orchestrator project as written, because the implement pipeline may not write `CLAUDE.md` (agents.md, `IMPLEMENTS_MARKER_CLAUDE_MD_UNSET_OPERATOR_STEP`). How to handle them is an open question in the plan autopilot's decision issue. Until it is answered, Goals 1-3 are unchanged.
+> - Goals 1-3 (the `CLAUDE.md` split into `.claude/rules/`) cannot be delivered by an orchestrator project, because the implement pipeline may not write `CLAUDE.md` (agents.md, `IMPLEMENTS_MARKER_CLAUDE_MD_UNSET_OPERATOR_STEP`). Decision Q1: A (2026-12-23) dropped them: steps 1, 2, 3 and 9 are not implemented, and step 10 keeps only its prompt checks.
 
-1. **Create `.claude/rules/` directory and extract every `## §<N>`
+1. **(Dropped, decision Q1: A.) Create `.claude/rules/` directory and extract every `## §<N>`
    section (§0–§34 today) from `CLAUDE.md`.** New files (each ≈ the size
    of the originating section); the list below shows the naming pattern
    for §0–§17, and §18–§34 follow it (`18-automation-bias.md` …
@@ -367,7 +382,7 @@ extracted verbatim (always "Source: extracted from
    Ordering precondition: this step lands before any cross-reference
    into `.claude/rules/` is introduced.
 
-2. **Rewrite `CLAUDE.md` as the thin index.** Preserve:
+2. **(Dropped, decision Q1: A.) Rewrite `CLAUDE.md` as the thin index.** Preserve:
    - The preface (lines 1–8 in current `CLAUDE.md`).
    - The "PRE-TASK MANDATORY CONTEXT LOADING" block.
    - Each `## §<N>. <title>` heading at the same nesting level so
@@ -380,7 +395,7 @@ extracted verbatim (always "Source: extracted from
    Target length: ≤200 lines (Goal 1). Verify with `wc -l CLAUDE.md`
    before commit.
 
-3. **Verify §-anchor preservation.** Run
+3. **(Dropped, decision Q1: A.) Verify §-anchor preservation.** Run
    `grep -rn "CLAUDE\.md §" .github/workflows/ scripts/ prompts/`
    (and `unattended_system_instructions.md`, `agents.md`, `codex.md`,
    `ai_pipeline.md` for completeness); for each match, confirm the
@@ -470,7 +485,7 @@ extracted verbatim (always "Source: extracted from
    VoltAgent), and the rule that the header is plain-text key/value
    (NOT YAML) because codex-cli reads the file verbatim.
 
-9. **Optional Layer 4 (source-attribution footer).** Append to each
+9. **(Dropped, decision Q1: A.) Optional Layer 4 (source-attribution footer).** Append to each
    `.claude/rules/*.md` (only the ones extracted in step 1):
    ```
    ---
@@ -478,7 +493,12 @@ extracted verbatim (always "Source: extracted from
    ```
    No behavioural impact; helps future audits trace the move.
 
-10. **Smoke check.** Run `grep -c "^## §" CLAUDE.md` — must
+10. **Smoke check.** With Goals 1-3 dropped (decision Q1: A), `CLAUDE.md`
+    and `.claude/rules/` are not changed; the check is that `git diff`
+    shows no change to `CLAUDE.md`, that every edited `prompts/` file
+    keeps `# tier:` as its first line, and that
+    `Prompt template parity (quick)` passes. The original checks below
+    are kept as a record only. Run `grep -c "^## §" CLAUDE.md` — must
     return the section count before the split (35 today: §0 through
     §34). Run `ls .claude/rules/*.md | wc -l` — must return that count
     plus one (`_README.md`). Run
@@ -488,7 +508,14 @@ extracted verbatim (always "Source: extracted from
 
 ## Files & Modules
 
-**New files (≤210 KB total, additive):**
+> Decision Q1: A (2026-12-23): the `.claude/rules/` files and the
+> `CLAUDE.md` rewrite below are dropped. The delivered files are the
+> `prompts/` edits (each with its `prompts/_templates/` twin),
+> `unattended_system_instructions.md` and one new
+> `agents.d/<issue>-phase-prompt-header.md` fragment instead of the
+> `agents.md` edit.
+
+**New files (≤210 KB total, additive; dropped):**
 
 - `.claude/rules/_README.md` [new] — orientation only.
 - `.claude/rules/00-prime-directive.md` [new] — §0 extraction.
@@ -515,7 +542,7 @@ extracted verbatim (always "Source: extracted from
 
 **Edited files:**
 
-- `CLAUDE.md` — rewritten as a ≤200-line index. Preserves: top
+- (Dropped, decision Q1: A.) `CLAUDE.md` — rewritten as a ≤200-line index. Preserves: top
   preface (lines 1–8), PRE-TASK MANDATORY CONTEXT LOADING block,
   one heading per §, FINAL REMINDER block.
 - `unattended_system_instructions.md` — additive paragraphs at the

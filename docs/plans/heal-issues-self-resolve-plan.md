@@ -1,5 +1,57 @@
 # Workflow-failure heal issues that resolve without a human
 
+> **Refresh (plan audit, 2026-12-23).** Goals, scope and phases are
+> unchanged, and nothing in this plan has shipped (none of
+> `HEAL_MAIN_FIX_DEDUPE_ENABLED`, `HEAL_HARNESS_SCOPE_ENABLED`,
+> `HEAL_SOURCE_RESOLVED_CLOSE_ENABLED`,
+> `VALIDATION_HARNESS_INTEGRATION_RESUME_ENABLED`, `source-resolved-scan` or
+> `heal-source-resolved` exists in `scripts/` or `.github/`). What moved since
+> the plan was written:
+> - **Line numbers.** The files grew, so every "line N" below describes the
+>   code when the plan was written. Locate code by the names given with them.
+>   Current positions: `render_heal_scope_marker`
+>   (`scripts/workflow_failure_heal.py` about line 5383, its `step_glob` case
+>   about line 5414, `_HEAL_SCOPE_STEP_GLOB_RE` about line 5306),
+>   `_heal_scope_marker_shape_ok` (~5443), `verify_heal_scope` (~5498),
+>   `_safe_heal_path` (~5112), `extract_failing_tests` (~5150),
+>   `_SOFT_LOG_PATTERNS` (~830), `budget_decision` (~6970),
+>   `compose_issue_body` (~9132), `compose_occurrence_comment` (~9380),
+>   `compose_synced_security_issue` (~9842), `summarize_branch_progress`
+>   (~10451), `HEAL_QUEUE_JOBS` / `_HEAL_QUEUE_TICKET_RE` (~10802-10804),
+>   `heal_queue_position` (~10847), `verify_run` (~11487),
+>   `_heal_regular_file_at_ref` (~11658), `_cmd_heal_scope` (~12112),
+>   `VALIDATION_WRAPPER_WORKFLOW_FILES` (~200);
+>   `scripts/workflow_failure_heal_intake.sh` `_heal_fetch_issue_list` (~1047),
+>   `SCOPE_INPUTS_FROZEN` (~4010), the "Is this already fixed?" compare
+>   (~3612); `scripts/validate_process.sh` `VALIDATION_FAILURE_SUMMARY` lines
+>   (~61, ~1372, ~2182); `scripts/review_untrusted_workspace.py` `SUFFIXES`
+>   (~37), `allowed()` (~245) and the transfer scope entry check (~1173);
+>   `scripts/orchestrate_poll_process.sh` `validation_harness_local_fp`
+>   (~22281), `_validation_harness_hold_issue_state` (~22439),
+>   `_validation_harness_hold_end_park` (~22480),
+>   `_validation_harness_hold_resume` (~22611) and
+>   `validation_harness_hold_tick` (~22686).
+> - **One-hop step scripts shipped (AUD-003, #11209).**
+>   `render_heal_scope_marker` now also takes the keyword `step_scripts`
+>   (`heal_scope_source_step_scripts`, behind `HEAL_SCOPE_STEP_SCRIPTS_ENABLED`),
+>   and #8360 added linked-run workflow paths for release reports. Phase 2
+>   step 6 adds `harness_subjects` next to them and keeps their slots in the
+>   ordering. The step-glob transfer rejection in
+>   `review_untrusted_workspace.py` (Phase 2 step 8) is still open: the scope
+>   entry check only accepts `[A-Za-z0-9_./-]+`, `tests/**`,
+>   `changelog.d/*.md` and the `agents.d/<n>-*.md` glob.
+> - **Removal registry (Phase 3).** `scripts/workflow_failure_heal_recovery_scan.sh`
+>   and the `schedule` trigger of `workflow-failure-heal-intake.yml` have a
+>   `single-use` entry in `docs/scripts-pending-removal.md`, whose removal PR
+>   drops the script and that trigger. The "No entry" row in the table below
+>   still holds for new scripts, but Phase 3 extends that script with the
+>   permanent `--source-resolved` mode on that schedule, so the Phase 3 PR
+>   must update the entry in the same PR (CLAUDE.md §18.F "extended") so its
+>   removal keeps the mode, its job and the schedule.
+>   `docs/plans/heal-scope-linked-runs-script-closure-plan.md` P3 extends the
+>   same script and entry with its own rescope mode; the two edits are
+>   independent, and whichever phase lands second keeps the other's wording.
+
 ## Summary
 
 Remove the three places where a workflow-failure heal needs a person today, all seen on heal #8182 (for shubhodeep1/fun-token-multi-chain#579):

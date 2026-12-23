@@ -25,9 +25,14 @@ that nobody needs to answer.
 >   UPPER_SNAKE_CASE placeholder that skips or fails closed while unset,
 >   instead of `BLOCKED:`. `prompts/mode-plan.txt` already limits `BLOCKED:`
 >   for a private credential to inputs "required to plan the change itself".
->   What remains of Phase 2 is the `Activation gates:` line in the plan output
->   contract, the readiness-gate evidence (step 2) and the contract tests
->   (step 3); step 1 only needs to align the wording with the shipped rule.
+>   `prompts/mode-plan.txt` and its `_templates/` copy also carry the shipped
+>   "Run-time credentials" rule with its `SETUP REQUIRED:` block (issue
+>   #10696). Decision Q5: A (plan autopilot, 2026-12-23): the shipped
+>   `SETUP REQUIRED:` block is this plan's list of run-time activation gates,
+>   and no separate `Activation gates:` line is added to the plan output
+>   contract. What remains of Phase 2 is the readiness-gate evidence (step 2)
+>   and the contract tests (step 3); step 1 only checks that the wording in
+>   all five places matches the shipped rule.
 > - The orchestrator poller cron is `*/15 * * * *` since the run-volume work
 >   (`.github/workflows/internal-orchestrate-poll.yml`,
 >   `workflow-templates/ai-orchestrate-poll.yml`), not every 5 minutes.
@@ -35,10 +40,9 @@ that nobody needs to answer.
 >   `plan.yml:1395-1440`, `orchestrate_poll.yml:190-215`) describe the code
 >   when the plan was written; locate the code by the step names quoted with
 >   them.
-> - Phase 1's new per-PR lint workflows are an open question for the
->   owner (CLAUDE.md §33.A "fold before you add": this repository's
->   `.github/workflows/pr-checks.yml` job `pr-body-lint` already runs on every
->   pull request). Phase 1 is unchanged until that is answered.
+> - Phase 1's per-PR lint in this repository is a step group of the existing
+>   `.github/workflows/pr-checks.yml` job `pr-body-lint` (decision Q4: A,
+>   CLAUDE.md §33.A "fold before you add"); see Phase 1 step 7.
 
 ## Automation wiring (§18.E)
 
@@ -105,7 +109,9 @@ rotation, fund movement, log purge) stays human by design: the deliverable
   `.github/ai/consumer_repos.json`.
 - G4. Clarify and plan no longer emit `BLOCKED:` for runtime-only credentials,
   accounts or infra. They plan against the env/repo-var name with a default
-  that leaves the feature off, and list the item under `Activation gates:`.
+  that leaves the feature off, and list the item in the shipped
+  `SETUP REQUIRED:` block (decision Q5: A), which is the plan's list of
+  run-time activation gates.
 - G5. The orchestrator keeps human actions out of sub-issue bodies and lists
   them on the tracking issue as a plain (non-checkbox) "Activation gates" list.
 - G6. A planner/clarifier output of `WAITING: <target>` parks the issue in a
@@ -267,7 +273,7 @@ for correctness.
    - **Rollback:** revert the PR. No state is written.
 2. **Phase 2: narrow `BLOCKED:` for runtime-only needs.**
    - **Files:** `prompts/mode-clarify.txt`, `prompts/_templates/mode-clarify.txt`, `prompts/mode-plan.txt`, `prompts/_templates/mode-plan.txt`, `.github/workflows/clarify.yml` (inline prompt `:909-915`), `tests/test_plan_clarify_blocked_output.py`, `changelog.d/`.
-   - **Done when:** prompt-contract tests assert the new wording is present in all five places. `BLOCKED:` parsing tests still pass. The plan output contract lists `Activation gates:`.
+   - **Done when:** prompt-contract tests assert the shipped run-time credential wording and the `SETUP REQUIRED:` block are present in all five places. `BLOCKED:` parsing tests still pass. The plan output contract has no separate `Activation gates:` line (decision Q5: A), and the `IMPLEMENT-READY` evidence confirms that no step needs a human.
    - **Rollback:** revert. The pipeline returns to blocking on credentials.
 3. **Phase 3: orchestrator keeps human actions out of sub-issues.**
    - **Files:** `prompts/mode-orchestrate.txt`, `prompts/_templates/mode-orchestrate.txt`, `.github/ai/orchestrate_schema.v1.json`, `scripts/orchestrate_lib.py` (`validate_decomposition` `:84`, `build_tracking_issue_body` `:1146`), `tests/test_orchestrate_lib.py`, `changelog.d/`.
@@ -311,10 +317,10 @@ for correctness.
 > rule in `prompts/mode-plan.txt`; steps 2 and 3 are not shipped.
 
 
-> **Partly delivered by other work (plan autopilot audit, 2026-12-23).** The run-time credential narrowing of `BLOCKED:` shipped with `docs/completed/issue-pr-audit-act-and-operator-steps-plan.md` Phase 5b (issue #10696): `prompts/mode-clarify.txt` and its `_templates/` copy ("Credentials and setup never block"), the `clarify.yml` inline prompt (rule 9), and the planner and implementer inline prompts (`scripts/run_plan_codex.sh` and `scripts/implement_step_run_codex_implementation.sh`, "Run-time credentials"). Those prompts list each such item in a `SETUP REQUIRED:` block, which `scripts/setup_required_operator_step.sh` turns into operator steps. `prompts/mode-plan.txt` and its `_templates/` copy still list "a private credential" as a `BLOCKED:` trigger. Step 1 below now only has to bring `prompts/mode-plan.txt` and its `_templates/` copy in line with the shipped wording. Whether step 2's `Activation gates:` line is still added next to the shipped `SETUP REQUIRED:` block is an open question for the plan autopilot's decision issue. Until it is answered, step 2 is unchanged.
+> **Partly delivered by other work (plan autopilot audit, 2026-12-23).** The run-time credential narrowing of `BLOCKED:` shipped with `docs/completed/issue-pr-audit-act-and-operator-steps-plan.md` Phase 5b (issue #10696): `prompts/mode-clarify.txt` and its `_templates/` copy ("Credentials and setup never block"), the `clarify.yml` inline prompt (rule 9), and the planner and implementer inline prompts (`scripts/run_plan_codex.sh` and `scripts/implement_step_run_codex_implementation.sh`, "Run-time credentials"). Those prompts list each such item in a `SETUP REQUIRED:` block, which `scripts/setup_required_operator_step.sh` turns into operator steps. `prompts/mode-plan.txt` and its `_templates/` copy still list "a private credential" as a `BLOCKED:` trigger. `prompts/mode-plan.txt` and its `_templates/` copy now carry the same "Run-time credentials" rule and `SETUP REQUIRED:` block (the paragraph that starts "Sequencing wait:"); the general `BLOCKED:` bullet keeps "a private credential" only for an input "required to plan the change itself". Decision Q5: A (plan autopilot, 2026-12-23): reuse the shipped `SETUP REQUIRED:` block as the plan's activation-gates list and add no separate `Activation gates:` line.
 
-1. In all four `mode-clarify` / `mode-plan` prompt files and the `clarify.yml` inline prompt, amend the `BLOCKED:` rule. A credential, API key, token, account, DNS record, or infra resource needed only when the code runs is **not** a `BLOCKED:` trigger. Plan the code to read it from a named env/repo var whose default leaves the feature off (and logs that it is off), use mocks/fixtures in tests, and list it under `Activation gates:`. `BLOCKED:` remains correct only when the value must be written into the code or plan itself, or when the task's deliverable is itself a production mutation (e.g. #4395).
-2. `mode-plan` output contract: add `Activation gates:` (a list of `<kind> <name> — <default when unset>`, or `none`) after "Testing considerations". Update the six-step readiness gate's `IMPLEMENT-READY` evidence to confirm that no step needs a human.
+1. In all four `mode-clarify` / `mode-plan` prompt files and the `clarify.yml` inline prompt, check that the `BLOCKED:` rule matches the shipped "Run-time credentials" / "Credentials and setup never block" wording, and align any copy that differs. A credential, API key, token, account, DNS record, or infra resource needed only when the code runs is **not** a `BLOCKED:` trigger. Plan the code to read it from a named env/repo var whose default leaves the feature off (and logs that it is off), use mocks/fixtures in tests, and list it in the `SETUP REQUIRED:` block (decision Q5: A). `BLOCKED:` remains correct only when the value must be written into the code or plan itself, or when the task's deliverable is itself a production mutation (e.g. #4395).
+2. `mode-plan` output contract: add no `Activation gates:` line; the `SETUP REQUIRED:` block is the run-time activation-gates list (decision Q5: A). Update the six-step readiness gate's `IMPLEMENT-READY` evidence to confirm that no step needs a human.
 3. Extend `tests/test_plan_clarify_blocked_output.py` with contract assertions for the new wording in all five locations and unchanged `BLOCKED:` parsing. Add a fragment.
 
 ### Phase 3

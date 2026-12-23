@@ -1,7 +1,8 @@
 # Integration conflicts from duplicate fixes: scope security-pass fixes, let the default branch supersede
 
-> **Status: proposed, awaiting operator approval (2026-10-23).** Nothing in
-> this plan is implemented. Items 1-3 of the same incident follow-up (the
+> **Status: approved (open questions settled by the plan autopilot on
+> 2026-12-23, Q1: A, Q2: A, Q3: A; see "Decisions" at the end). Proposed
+> 2026-10-23.** Nothing in this plan is implemented. Items 1-3 of the same incident follow-up (the
 > `.ai/validate.yml` take-base, REST retry-state persistence and the
 > integration park / judge context) ship in the PR that adds this file. That
 > fragment has since been folded into `CHANGELOG.md`; search it for
@@ -202,29 +203,21 @@ or off (`INTEGRATION_JUDGE_SUPERSEDE_ENABLED`, default `false` until one
 supervised use on a consumer). Ship D1 first: it removes the source of the
 duplicate designs. D2 is the escape hatch for projects already in flight.
 
-## Open questions for the operator
+## Decisions (plan autopilot, 2026-12-23)
 
-> **Q1: Should D1 file shared default-branch fixes immediately, or keep the current "after the project merges" deferral and only add the cross-project dedup?**
->
-> Choices:
-> - **A**: File immediately and dedup across projects (projects wait on it through `Depends on`). (RECOMMENDED)
-> - **B**: Keep the deferral; dedup only.
->
-> Reply: `Q1: A`
+The three open questions were settled from their recommended options (plan
+autopilot decision issue; Q1: A, Q2: A, Q3: A). The plan text above already
+describes these choices:
 
-> **Q2: Which approval signal gates a `supersede_with_base` verdict?**
->
-> Choices:
-> - **A**: Either the `ai:supersede-approved` label or a trusted `/approve-supersede <head-sha>` comment. (RECOMMENDED)
-> - **B**: Label only.
-> - **C**: Comment only.
->
-> Reply: `Q2: A`
-
-> **Q3: Ship D2 default-off behind `INTEGRATION_JUDGE_SUPERSEDE_ENABLED`?**
->
-> Choices:
-> - **A**: Yes, default `false` until one supervised consumer use. (RECOMMENDED)
-> - **B**: Default `true` (the approval gate is the safety).
->
-> Reply: `Q3: A`
+- **Q1: A.** D1 files the shared default-branch fix for a pre-existing
+  security-pass defect immediately and dedups it across projects by the
+  `ai:security-shared-fix:v1` key; projects wait on it through a
+  `- Depends on: #<shared issue>` line (D1 Behaviour 2-3). The existing
+  `SECURITY_PASS_ADVISORY_DEFER_UNTIL_MERGED` deferral stays for every other
+  advisory.
+- **Q2: A.** A `supersede_with_base` verdict is gated by either the
+  `ai:supersede-approved` label or a trusted (OWNER/MEMBER/COLLABORATOR)
+  `/approve-supersede <head-sha>` comment, both checked against the current
+  final-PR head (D2 Behaviour 2).
+- **Q3: A.** D2 ships default-off behind `INTEGRATION_JUDGE_SUPERSEDE_ENABLED`
+  (default `false`) until one supervised consumer use (Rollout).

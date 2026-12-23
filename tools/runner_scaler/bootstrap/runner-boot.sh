@@ -614,12 +614,14 @@ job_resources_report()
 	printf '%s\n' "${job_samples}" | awk -v job="${job_name}" -v cores="$(nproc)" -v p95="${p95}" \
 		-v disk="$(df -BG --output=used / | tail -n 1 | tr -dc 0-9)" \
 		-v total="$(awk '/^MemTotal:/ { print int($2 / 1024) }' /proc/meminfo 2> /dev/null || echo 0)" \
+		-v cpu="$(sed -n 's/^model name[^:]*: *//p' /proc/cpuinfo 2> /dev/null | head -n 1 | tr -c 'A-Za-z0-9._\n-' '_' | cut -c1-40)" \
 		-v ooms="$(dmesg 2> /dev/null | grep -i 'out of memory: kill' | grep -c -v -i 'memory cgroup out of memory' || true)" \
 		-v oom_base="$(cat /tmp/runner-oom-base 2> /dev/null || echo 0)" '
-		{ n++; if (n == 1) { first = $1; mem0 = $2 } last = $1; if ($2 > peak) peak = $2; sum += $3 }
+		{ n++; if (n == 1) { first = $1; mem0 = $2 } last = $1; if ($2 > peak) peak = $2; sum += $3; steal += $4 }
 		END {
 			ooms -= oom_base; if (ooms < 0) ooms = 0
-			printf "job=%s secs=%d samples=%d mem_start_mb=%d mem_peak_mb=%d cpu_avg_cores=%.2f cpu_p95_cores=%.2f nproc=%d disk_used_gb=%d mem_total_mb=%d oom_kills=%d\n", job, last - first + 5, n, mem0, peak, sum / n / 1000 * cores, p95 / 1000 * cores, cores, disk, total, ooms
+			if (cpu == "") cpu = "unknown"  # no "model name" line in /proc/cpuinfo
+			printf "job=%s secs=%d samples=%d mem_start_mb=%d mem_peak_mb=%d cpu_avg_cores=%.2f cpu_p95_cores=%.2f nproc=%d disk_used_gb=%d mem_total_mb=%d oom_kills=%d steal_pct=%.1f cpu=%s\n", job, last - first + 5, n, mem0, peak, sum / n / 1000 * cores, p95 / 1000 * cores, cores, disk, total, ooms, steal / n / 10, cpu
 		}' > /tmp/runner-job-resources.log 2> /dev/null || return 0
 	[ -s /tmp/runner-job-resources.log ] || return 0
 	boot_report runner_exited job_resources 0 /tmp/runner-job-resources.log
@@ -664,16 +666,17 @@ main()
 	done ) > /dev/null 2>&1 &
 	local ps_watch=$!
 	# Every 5 s: epoch, memory in use (MemTotal - MemAvailable, MiB) and CPU busy
-	# per mille of all cores, for the job_resources report (sizing droplets per job).
-	( prev_busy="" prev_total=""
+	# per mille of all cores, then the part of it the host took away (steal), for
+	# the job_resources report (sizing droplets per job, telling a slow host).
+	( prev_busy="" prev_total="" prev_steal=0
 	while sleep 5; do
 		read -r _ cu cn cs ci cw cq csq cst _ < /proc/stat
 		busy=$((cu + cn + cs + cq + csq + cst)); total=$((busy + ci + cw))
 		used=$(awk '/^MemTotal:/ {t = $2} /^MemAvailable:/ {a = $2} END {print int((t - a) / 1024)}' /proc/meminfo)
 		if [ -n "${prev_total}" ] && [ "${total}" -gt "${prev_total}" ]; then
-			echo "$(date +%s) ${used} $(((busy - prev_busy) * 1000 / (total - prev_total)))"
+			echo "$(date +%s) ${used} $(((busy - prev_busy) * 1000 / (total - prev_total))) $(((cst - prev_steal) * 1000 / (total - prev_total)))"
 		fi
-		prev_busy=${busy} prev_total=${total}
+		prev_busy=${busy} prev_total=${total} prev_steal=${cst}
 	done >> /tmp/runner-usage.log ) 2> /dev/null &
 	local usage_watch=$!
 	# System-wide OOM kills so far (bootstrap), left out of the job's oom_kills.
