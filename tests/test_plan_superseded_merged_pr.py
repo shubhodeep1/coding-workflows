@@ -666,6 +666,18 @@ def test_heal_refile_diagnosis_ignores_rules_inside_fenced_evidence():
 	diagnosis = psm.heal_refile_diagnosis(body)
 	assert "> The plan step crashed in bar.yml" in diagnosis
 	assert "key: 2" not in diagnosis and "Fix constraints" not in diagnosis
+	tilde = HR_HEAL_BODY.replace("A CI run on the default branch failed.",
+		"A CI run on the default branch failed.\n\n~~~\nkey: 1\n---\nkey: 2\n~~~", 1)
+	tilde_diagnosis = psm.heal_refile_diagnosis(tilde)
+	assert "> The plan step crashed in bar.yml" in tilde_diagnosis and "key: 2" not in tilde_diagnosis
+
+
+def test_heal_refile_root_reads_only_the_leading_header():
+	copied = "<!-- workflow-failure-heal:root=" + "b" * 64 + " -->"
+	body = HR_HEAL_BODY.replace("<!-- workflow-failure-heal:fp=" + "1" * 64 + " -->\n", "", 1)
+	body = body.replace("The plan step crashed", copied + " The plan step crashed", 1)
+	assert psm._heal_refile_root(body) == ""
+	assert psm._heal_refile_root(HR_HEAL_BODY) == "1" * 64
 
 
 def test_heal_refile_does_not_change_not_planned_results():

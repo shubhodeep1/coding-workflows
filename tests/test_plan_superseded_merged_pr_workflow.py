@@ -1383,7 +1383,8 @@ def test_heal_refile_step_reuses_open_refile_of_same_lineage_root(tmp_path):
 	body = "<!-- workflow-failure-heal:root=" + root + " -->\n" + HR_HEAL_BODY
 	root_marker = "<!-- ai:heal-refile-root:v1 root=" + root + " -->"
 	hit = {"number": 11650, "state": "open", "user": {"login": PIPELINE},
-		"body": "x\n- Source issue: #11600\n\n" + root_marker + "\n<!-- ai:heal-refile:v1 source=11600 -->"}
+		"body": "x\nfiles_touched:\n  - .github/workflows/bar.yml\n  - scripts/foo.py\n  - tests/**\n\n"
+			"- Source issue: #11600\n\n" + root_marker + "\n<!-- ai:heal-refile:v1 source=11600 -->"}
 	run_dir = tmp_path / "open"
 	run_dir.mkdir()
 	proc, calls, github_output, _created = _run_hr_step(run_dir, heal_body=body, search=[hit])
@@ -1400,3 +1401,31 @@ def test_heal_refile_step_reuses_open_refile_of_same_lineage_root(tmp_path):
 	proc, calls, _github_output, created = _run_hr_step(run_dir, heal_body=body, search=[dict(hit, state="closed")])
 	assert [call for call in calls if _hr_is_create(call)]
 	assert root_marker in created.splitlines()
+	# An open re-file of the same root whose files_touched lacks a path this
+	# decision names is not reused: the new decision is filed.
+	run_dir = tmp_path / "uncovered"
+	run_dir.mkdir()
+	uncovered = dict(hit, body=hit["body"].replace("  - scripts/foo.py\n", "  - scripts/other.py\n"))
+	proc, calls, github_output, created = _run_hr_step(run_dir, heal_body=body, search=[uncovered])
+	assert proc.returncode == 0, proc.stdout + proc.stderr
+	assert [call for call in calls if _hr_is_create(call)]
+	assert "new_issue=11700" in github_output.splitlines()
+	assert "  - scripts/foo.py" in created.splitlines()
+
+
+def test_heal_refile_step_rerun_after_close_failure_posts_the_explanation(tmp_path):
+	# Only the close-failure marker comment exists: reuse #11700, close, and
+	# still post the "Re-filed as #M:" explanation with the reopen guidance.
+	marker = {"id": 3, "body": "Re-filed as #11700, but closing this heal issue failed (label=applied close=failed); "
+		"a rerun reuses #11700.\n\n<!-- ai:heal-refile:v1 source=11633 new=11700 -->",
+		"created_at": "2026-12-10T12:00:00Z", "user": {"login": PIPELINE}, "author_association": "OWNER"}
+	proc, calls, github_output, _created = _run_hr_step(tmp_path, comments=_hr_comments([marker]))
+	output = proc.stdout + proc.stderr
+	assert proc.returncode == 0, output
+	assert not [call for call in calls if "search/issues" in call or _hr_is_create(call)]
+	comments = [call for call in calls if call[0] == "api" and "-f" in call and "/comments" in call[1]]
+	assert len(comments) == 1
+	body = comments[0][comments[0].index("-f") + 1]
+	assert body.startswith("body=Re-filed as #11700:") and "HEAL_REFILE_ENABLED" in body
+	assert "outcome=closed" in github_output.splitlines()
+	assert "HEAL_REFILE issue=11633 new=11700 outcome=exists reason=- comment=posted" in output

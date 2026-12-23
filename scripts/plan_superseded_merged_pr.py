@@ -723,7 +723,7 @@ HEAL_REFILE_HEADING_RE = re.compile(r"^## Automated workflow failure heal\b.*$",
 HEAL_REFILE_ROOT_RE = re.compile(r"<!--\s*workflow-failure-heal:root=([0-9a-f]{64})\s*-->")
 HEAL_REFILE_FP_RE = re.compile(r"<!--\s*workflow-failure-heal:fp=([0-9a-f]{64})\s*-->")
 HEAL_REFILE_ROOT_MARKER_PREFIX = "<!-- ai:heal-refile-root:v1"
-_HEAL_REFILE_FENCE_RE = re.compile(r"^\s*```", re.MULTILINE)
+_HEAL_REFILE_FENCE_RE = re.compile(r"^\s*(?:```|~~~)", re.MULTILINE)
 # A `#<digit>` in copied text gets a word joiner after `#` so it never reads
 # as an issue reference (an origin-chain source or a closing keyword target).
 _HEAL_REFILE_ISSUE_REF_RE = re.compile(r"#(?=[0-9])")
@@ -769,7 +769,11 @@ def _heal_refile_source_ref(body: str, repo: str) -> str:
 
 
 def _heal_refile_root(body: str) -> str:
-	match = HEAL_REFILE_ROOT_RE.search(body or "") or HEAL_REFILE_FP_RE.search(body or "")
+	# Only the leading marker header (before the heal heading), so a marker
+	# copied into the diagnosis or log evidence never picks the lineage key.
+	heading = HEAL_REFILE_HEADING_RE.search(body or "")
+	header = body[: heading.start()] if heading else ""
+	match = HEAL_REFILE_ROOT_RE.search(header) or HEAL_REFILE_FP_RE.search(header)
 	return match.group(1) if match else ""
 
 
