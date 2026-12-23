@@ -28,27 +28,18 @@ def _workflow_text() -> str:
 	return WF_PATH.read_text(encoding="utf-8")
 
 
-_JOB_TIMEOUT_EXPR_RE = re.compile(r"^\$\{\{.*\)\s*&&\s*(\d+)\s*\|\|\s*(\d+)\s*\}\}$", re.DOTALL)
-
-
-def _job_timeout_minutes(job: dict[str, Any], *, history_trim: bool = False) -> int:
-	# The job timeout is an expression since issue #11767: 60 minutes for a
-	# real ai-memory history trim or restore, 20 for every other run
-	# (including the release gate's dispatch).
+def _job_timeout_minutes(job: dict[str, Any]) -> int:
+	# A plain integer on every run (issue #11767 kept it one):
+	# tests/test_cw_do_overflow_contract.py reads it with int(), and the
+	# release-gate hierarchy below allows at most 24.
 	value = job["timeout-minutes"]
-	if isinstance(value, int):
-		return value
-	match = _JOB_TIMEOUT_EXPR_RE.match(str(value).strip())
-	assert match is not None, value
-	assert "vars.AI_MEMORY_HISTORY_TRIM_MODE == 'on'" in value
-	assert "github.event.inputs.history_restore != ''" in value
-	return int(match.group(1)) if history_trim else int(match.group(2))
+	assert isinstance(value, int), value
+	return value
 
 
-def test_job_timeout_expression_values() -> None:
+def test_job_timeout_is_a_plain_integer() -> None:
 	job = yaml.safe_load(_workflow_text())["jobs"]["memory_maintenance"]
 	assert _job_timeout_minutes(job) == 20
-	assert _job_timeout_minutes(job, history_trim=True) == 60
 
 
 def test_memory_maintenance_declares_codex_contract_noop() -> None:

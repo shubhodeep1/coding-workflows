@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import subprocess
 import sys
 import textwrap
@@ -519,14 +518,7 @@ def test_pool_steps_are_capped_inside_the_job_budget() -> None:
 		assert isinstance(minutes, int), name
 		capped += minutes
 	# Checkouts and "Run memory compaction" keep room inside the job cap.
-	# The job cap is an expression since issue #11767 (60 minutes only for an
-	# ai-memory history trim or restore); its smallest value is the bound.
-	job_minutes = job["timeout-minutes"]
-	if not isinstance(job_minutes, int):
-		match = re.search(r"&&\s*(\d+)\s*\|\|\s*(\d+)\s*\}\}\s*$", str(job_minutes))
-		assert match is not None, job_minutes
-		job_minutes = min(int(match.group(1)), int(match.group(2)))
-	assert job_minutes - capped >= 4
+	assert job["timeout-minutes"] - capped >= 4
 	# A hung probe at the script's 120 s default must not use up the
 	# credential step's cap before it writes available/reason.
 	probe_secs = int(steps["Resolve Claude credential"]["env"]["CLAUDE_POOL_PROBE_TIMEOUT_SECS"])

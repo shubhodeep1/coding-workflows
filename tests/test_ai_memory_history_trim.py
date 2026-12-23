@@ -784,6 +784,11 @@ def test_workflow_steps_order_ids_and_defaults() -> None:
 	assert "tg_send_msg" in apply_step["run"]
 	assert "verify_incomplete" in apply_step["run"]
 	assert "${{" not in apply_step["run"]
+	# The step shell is bash -e, so a non-zero helper exit is captured with ||.
+	assert "|| prepare_status=$?" in prepare_step["run"]
+	assert "|| apply_status=$?" in apply_step["run"]
+	assert apply_step["run"].index("|| apply_status=$?") < apply_step["run"].index("tg_send_msg")
+	assert isinstance(job["timeout-minutes"], int)
 
 
 def test_trim_mode_variable_is_not_an_activation_gate() -> None:
@@ -808,3 +813,76 @@ def test_template_forwards_telegram_secret_without_inherit() -> None:
 	assert job["secrets"] != "inherit"
 	assert job["secrets"]["TG_BOT_SECRET"] == "${{ secrets.TG_BOT_SECRET }}"
 	assert job["secrets"]["GH_PAT"] == "${{ secrets.GH_PAT }}"
+
+
+def _step_run(name: str) -> str:
+	steps = _load(WF_PATH)["jobs"]["memory_maintenance"]["steps"]
+	return next(step["run"] for step in steps if step.get("name") == name)
+
+
+def _fake_support(tmp_path: Path, helper_body: str) -> tuple[Path, Path]:
+	workspace = tmp_path / "workspace"
+	scripts_dir = workspace / ".codex-workflow-src" / "scripts"
+	scripts_dir.mkdir(parents=True)
+	(scripts_dir / "ai_memory_history_trim.py").write_text(helper_body, encoding="utf-8")
+	sent = tmp_path / "tg_sent.txt"
+	(scripts_dir / "tg_helpers.sh").write_text(
+		f'tg_send_msg() {{ printf "%s|%s\\n" "$2" "$1" >> "{sent}"; }}\n', encoding="utf-8"
+	)
+	return workspace, sent
+
+
+def _run_step_bash(run: str, workspace: Path, tmp_path: Path, extra_env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+	env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+	env.update(
+		{
+			"GITHUB_WORKSPACE": str(workspace),
+			"RUNNER_TEMP": str(tmp_path / "runner-temp"),
+			"GITHUB_REPOSITORY": "owner/repo",
+			"GITHUB_SERVER_URL": "https://github.com",
+			"GITHUB_RUN_ID": "123",
+			"GITHUB_OUTPUT": str(tmp_path / "github_output"),
+			"PYTHONDONTWRITEBYTECODE": "1",
+		}
+	)
+	env.update(extra_env)
+	(tmp_path / "runner-temp").mkdir(exist_ok=True)
+	# GitHub runs a step without shell: as `bash -e {0}`.
+	return subprocess.run(["bash", "-e", "-c", run], env=env, capture_output=True, text=True, check=False, cwd=str(workspace))
+
+
+def test_apply_step_alerts_on_tree_mismatch_under_bash_e(tmp_path: Path) -> None:
+	helper = (
+		"import json, pathlib, sys\n"
+		"out = pathlib.Path(sys.argv[sys.argv.index('--output-dir') + 1])\n"
+		"out.mkdir(parents=True, exist_ok=True)\n"
+		"(out / 'apply_result.json').write_text(json.dumps({'outcome': 'tree_mismatch', 'reason': 'tree_mismatch'}))\n"
+		"sys.exit(1)\n"
+	)
+	workspace, sent = _fake_support(tmp_path, helper)
+	result = _run_step_bash(_step_run("Apply ai-memory history trim"), workspace, tmp_path, {})
+	assert result.returncode == 1, result.stderr
+	assert sent.read_text(encoding="utf-8").startswith("ERROR|"), result.stderr
+	assert "outcome=tree_mismatch" in sent.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(("restore_source", "deleted"), [("", "unknown"), (MONTH_REF, "0")])
+def test_prepare_step_logs_prepare_timeout_under_bash_e(tmp_path: Path, restore_source: str, deleted: str) -> None:
+	workspace, _sent = _fake_support(tmp_path, "import sys\nsys.exit(124)\n")
+	result = _run_step_bash(
+		_step_run("Prepare ai-memory history trim"),
+		workspace,
+		tmp_path,
+		{
+			"AI_MEMORY_HISTORY_TRIM_MODE": "on",
+			"AI_MEMORY_HISTORY_TRIM_MIN_COMMITS": "10000",
+			"AI_MEMORY_HISTORY_RESTORE_SOURCE": restore_source,
+			"WORKFLOW_SRC_OUTCOME": "success",
+			"WORKFLOW_SRC_REF": "stable",
+		},
+	)
+	assert result.returncode == 0, result.stderr
+	lines = [line for line in result.stdout.splitlines() if line.startswith(f"{trim.LOG_PREFIX} ")]
+	assert len(lines) == 1, result.stdout
+	fields = _fields(lines[0])
+	assert (fields["outcome"], fields["reason"], fields["deleted_backups"]) == ("error", "prepare_timeout", deleted)

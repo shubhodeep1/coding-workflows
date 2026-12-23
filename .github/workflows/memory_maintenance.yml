@@ -14,15 +14,14 @@ on:
 jobs:
   memory_maintenance:
     runs-on: ${{ vars.PIPELINE_RUNS_ON == 'do-runner' && 'do-runner' || (vars.CW_DO_OVERFLOW == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-latest' }}
-    # 20 minutes on every run except a real ai-memory history trim (switch on,
-    # on the schedule or a dispatch with history_trim=true) or a restore,
-    # which get 60 for the full-history fetch and bundle (issue #11767): the
-    # reachable step caps add up to 51 minutes (3+3+10+20+15) before the
-    # uncapped checkout, compaction and bundle upload, and the job must not
-    # end apply between the forced push and the tree read-back. The
-    # release gate's dispatch keeps 20, so test-and-mark-stable.yml's
-    # registration + 20 x 60 < completion budget still holds.
-    timeout-minutes: ${{ (((vars.AI_MEMORY_HISTORY_TRIM_MODE == 'on') && (github.event_name == 'schedule' || github.event.inputs.history_trim == 'true')) || (github.event.inputs.history_restore != '')) && 60 || 20 }}
+    # A plain integer: tests/test_cw_do_overflow_contract.py reads it with
+    # int(), and test-and-mark-stable.yml's registration + 20 x 60 <
+    # completion budget (tests/test_memory_maintenance_contract_noop.py)
+    # allows at most 24. An ai-memory history trim (issue #11767) runs inside
+    # this cap too: a job timeout before apply's forced push changes nothing
+    # on the memory branch, and one after it leaves the trimmed branch, whose
+    # tree is the old tip's tree object, with both backups in place.
+    timeout-minutes: 20
     steps:
       - name: Resolve workflow support ref
         id: promote_candidate_ref
@@ -454,13 +453,20 @@ jobs:
           # is pushed to the memory branch before apply, but in on mode
           # prepare may already have deleted backup refs from earlier months,
           # so the timeout line reports deleted_backups=unknown.
+          # The step shell is bash -e: capture the status with || so a 124/137
+          # reaches the prepare_timeout line below instead of ending the step.
+          prepare_status=0
           timeout --kill-after=30 1080 python3 "${trim_script}" prepare \
             --output-dir "${RUNNER_TEMP:-/tmp}/ai-memory-history-trim" \
-            --repo-root "${GITHUB_WORKSPACE}"
-          prepare_status=$?
+            --repo-root "${GITHUB_WORKSPACE}" || prepare_status=$?
           if [ "${prepare_status}" -eq 124 ] || [ "${prepare_status}" -eq 137 ]; then
+            # Only a trim run deletes backup refs from earlier months; a restore never does.
+            timeout_fields="${trim_fields}"
+            if [ -z "${AI_MEMORY_HISTORY_RESTORE_SOURCE:-}" ]; then
+              timeout_fields="${trim_fields/deleted_backups=0/deleted_backups=unknown}"
+            fi
             echo "::warning::ai-memory history trim prepare timed out; nothing was pushed to the memory branch (backup refs from earlier months may already be deleted)."
-            echo "AI_MEMORY_HISTORY_TRIM mode=$(printf '%s' "${trim_mode}" | cut -c1-20) outcome=error reason=prepare_timeout ${trim_fields/deleted_backups=0/deleted_backups=unknown}"
+            echo "AI_MEMORY_HISTORY_TRIM mode=$(printf '%s' "${trim_mode}" | cut -c1-20) outcome=error reason=prepare_timeout ${timeout_fields}"
             exit 0
           fi
           exit "${prepare_status}"
@@ -499,10 +505,13 @@ jobs:
         run: |
           set -uo pipefail
           trim_dir="${RUNNER_TEMP:-/tmp}/ai-memory-history-trim"
+          # The step shell is bash -e: capture the status with || so a
+          # tree_mismatch exit 1 still reaches the Telegram ERROR alert below
+          # before the step exits with it.
+          apply_status=0
           python3 "${GITHUB_WORKSPACE}/.codex-workflow-src/scripts/ai_memory_history_trim.py" apply \
             --output-dir "${trim_dir}" \
-            --repo-root "${GITHUB_WORKSPACE}"
-          apply_status=$?
+            --repo-root "${GITHUB_WORKSPACE}" || apply_status=$?
           trim_outcome="$(jq -r '.outcome // ""' "${trim_dir}/apply_result.json" 2>/dev/null || true)"
           trim_reason="$(jq -r '.reason // ""' "${trim_dir}/apply_result.json" 2>/dev/null || true)"
           tg_helpers="${GITHUB_WORKSPACE}/.codex-workflow-src/scripts/tg_helpers.sh"
