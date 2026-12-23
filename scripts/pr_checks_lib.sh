@@ -5378,7 +5378,10 @@ _merge_lease_skips_normalize()
 # A required-checks read that did not end ok, allow_all or timeout
 # (query_failed, blocked), or an ok / timeout whose actions/runs listing
 # could not be read, leaves MERGE_LEASE_CI_ACTIVE=unknown, so it also keeps
-# the entry (_mt_merge_lease_fci_checks_read_ok).
+# the entry (_mt_merge_lease_fci_checks_read_ok). An `ok` read with the runs
+# listing turned off on purpose (AUTO_MERGE_WAIT_WORKFLOWS empty, none or
+# off: PR_CHECKS_RUNS_READ=disabled) is accepted, as is allow_all, which
+# reads no runs listing.
 # No API call in any of these.
 # _merge_lease_skip_reason_is_soft <reason>: 0 when <reason> (the third
 # field; empty for a two-field entry) is a soft reason.
@@ -5601,7 +5604,8 @@ _merge_lease_green_unpark_due()
 # _merge_lease_green_unpark_confirmed and while MERGE_LEASE_CI_ACTIVE is not
 # `true` (a running final CI has not posted its `ci/final` yet), and only
 # after a required-checks read that ended allow_all, or ok or timeout with
-# the runs listing read (MERGE_LEASE_CI_ACTIVE=false). Nothing
+# the runs listing read (MERGE_LEASE_CI_ACTIVE=false), or ok with the runs
+# listing turned off (PR_CHECKS_RUNS_READ=disabled). Nothing
 # with revocation or MERGE_LEASE_GREEN_UNPARK_ENABLED off. No API call.
 _merge_lease_final_ci_green_due()
 {

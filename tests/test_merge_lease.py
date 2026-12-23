@@ -5036,6 +5036,20 @@ class FinalCiGreenUnpark(unittest.TestCase):
 					self.assertIn(WAIT, h.state["labels"]["5"])
 					self.assertIn(entry, _skips(h.record()))
 
+	def test_a_disabled_runs_listing_still_grants_a_green_head(self) -> None:
+		# AUTO_MERGE_WAIT_WORKFLOWS=none/off turns the actions/runs listing off on
+		# purpose (PR_CHECKS_RUNS_READ=disabled); an `ok` required-checks read
+		# with nothing pending is then enough, or the entry would never clear.
+		for maxh in ("1", "2"):
+			for value in ("none", "off"):
+				for why in FCI_TOKENS:
+					with self.subTest(maxh=maxh, value=value, why=why):
+						h, out = _p2_tick(_fci_free(f"5:{_sha(5)}:{why}"), env={MAXH: maxh, "AUTO_MERGE_WAIT_WORKFLOWS": value})
+						self.assertIn(FCI_LOG, out)
+						self.assertIn("MERGE_LEASE pr=5 base=main mode=tick outcome=granted", out)
+						self.assertEqual([s for s in _skips(h.record()) if s.startswith("5:")], [], h.record())
+						self.assertNotIn(WAIT, h.state["labels"]["5"])
+
 	def test_switch_false_keeps_the_hard_rule(self) -> None:
 		entry = f"5:{_sha(5)}:revoked_final_ci_failed"
 		for maxh in ("1", "2"):

@@ -1965,6 +1965,12 @@ _mt_merge_lease_final_ci_handback_due()
 # leaves MERGE_LEASE_CI_ACTIVE=unknown, so a final-CI run still running on the
 # head cannot be ruled out and the entry is kept (fail closed for this grant
 # only). allow_all never reads the runs listing, so it is left as it was.
+# An `ok` read with the runs listing turned off on purpose
+# (AUTO_MERGE_WAIT_WORKFLOWS empty, `none` or `off`, so
+# PR_CHECKS_RUNS_READ=disabled) also passes: no required check was pending,
+# and with the listing off no final-CI run can be seen any other way, so the
+# entry would otherwise never clear. A `timeout` with the listing off stays
+# fail closed.
 # No API call.
 _mt_merge_lease_fci_checks_read_ok()
 {
@@ -1972,6 +1978,10 @@ _mt_merge_lease_fci_checks_read_ok()
 		allow_all) return 0 ;;
 		ok|timeout) [ "${MERGE_LEASE_CI_ACTIVE:-}" = "false" ] && return 0 ;;
 	esac
+	if [ "${PR_CHECKS_WAIT_OUTCOME:-}" = "ok" ] && [ "${PR_CHECKS_RUNS_READ:-}" = "disabled" ] \
+		&& [ "${MERGE_LEASE_CI_ACTIVE:-}" != "true" ]; then
+		return 0
+	fi
 	return 1
 }
 
