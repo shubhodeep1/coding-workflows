@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- agents.d/11795-followup-integration-branch.md:2 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The fragment says `scripts/unblock_judge.sh` merges \"three fields\" of the project state into `context.json`, but it lists four: `project_integration_branch`, `project_status`, `project_final_merge_status` and `project_final_merge_error`. The jq merge in scripts/unblock_judge.sh (the #11795 block after line 5342) also writes exactly those four keys. Two reviewers (anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash) report the same count gap in the `scripts/unblock_actions.py` module docstring, at scripts/unblock_actions.py:52-54 (\"Optional `project_integration_branch`, `project_status` and `project_final_merge_status`\"); `project_final_merge_error` is only named at line 64.\n  WHY: Nothing fails at runtime, but once automation folds the fragment into agents.md the wrong count becomes contractual reference text. The last run's edit to this line fixed only the merge-hold sentence and left \"three\" unchanged. Fix: change \"three\" to \"four\". All reviewers who flagged this rated it SEVERITY: NIT, so there is no disagreement; NIT is shown here as low, the lowest allowed value.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- agents.d/11795-followup-integration-branch.md:line 2 | severity=NIT | confidence=5\n  PROBLEM: The sentence \"`scripts/unblock_judge.sh` merges three fields of the pipeline login's project state into `context.json` ...: `project_integration_branch`, `project_status`, `project_final_merge_status` and `project_final_merge_error`\" says three but lists four. The jq merge in scripts/unblock_judge.sh (#11795 block) also writes four keys. The last run rewrote this line and left the count wrong.\n  WHY: Nothing fails at runtime. The text becomes contractual once folded into agents.md. Fix: change \"three fields\" to \"four fields\".\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- agents.d/11795-followup-integration-branch.md:line 2 | severity=NIT | confidence=5\n  PROBLEM: The text says \"three fields\" but lists four (`project_integration_branch`, `project_status`, `project_final_merge_status`, `project_final_merge_error`), and the jq merge in `scripts/unblock_judge.sh` writes four. The `scripts/unblock_actions.py` module docstring has the same count gap: it lists three optional keys and mentions `project_final_merge_error` only further down.\n  WHY: Nothing fails at runtime, but the wrong count would end up in agents.md reference text. Fix: change \"three\" to \"four\".\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- agents.d/11795-followup-integration-branch.md:line 2; scripts/unblock_actions.py:52-54 (`project_final_merge_error` only named at line 64) | severity=NIT | confidence=5\n  PROBLEM: The fragment says the judge merges \"three fields\" of the project state, then lists four keys. The jq merge in scripts/unblock_judge.sh (the #11795 block after line 5342) writes exactly those four, and the module docstring has the same count gap. The last run's edit corrected only the merge-hold sentence and left \"three\" unchanged.\n  WHY: Nothing fails at runtime; the written contract miscounts its own fields, which misleads future readers of the folded agents.md registry.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "cc04ef909b71cee4c6e9b8ef958c5c6a702c0194502f36adaf6e3f56bf8edcce",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11799,
+    "run_id": "51401339570",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51401339570",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261223183234_4813dc5783",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11799,
+    "run_id": "51401339570"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-23T18:32:34Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
