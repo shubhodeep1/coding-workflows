@@ -5020,6 +5020,22 @@ class FinalCiGreenUnpark(unittest.TestCase):
 					self.assertIn(WAIT, h.state["labels"]["5"])
 					self.assertIn(entry, _skips(h.record()))
 
+	def test_an_unreadable_runs_listing_stays_held(self) -> None:
+		# A failed actions/runs listing downgrades the CI success to unknown, so
+		# the wait ends `timeout` with MERGE_LEASE_CI_ACTIVE=unknown: a running
+		# final CI cannot be ruled out, so the entry is kept.
+		for maxh in ("1", "2"):
+			for why in FCI_TOKENS:
+				with self.subTest(maxh=maxh, why=why):
+					entry = f"5:{_sha(5)}:{why}"
+					st = _fci_free(entry)
+					st["fail"] = ["actions/runs?head_sha="]
+					h, out = _p2_tick(st, env={MAXH: maxh})
+					self.assertNotIn("outcome=unparked", out)
+					self.assertNotIn("pr=5 base=main mode=tick outcome=granted", out)
+					self.assertIn(WAIT, h.state["labels"]["5"])
+					self.assertIn(entry, _skips(h.record()))
+
 	def test_switch_false_keeps_the_hard_rule(self) -> None:
 		entry = f"5:{_sha(5)}:revoked_final_ci_failed"
 		for maxh in ("1", "2"):
