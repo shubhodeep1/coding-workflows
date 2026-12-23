@@ -18,6 +18,13 @@
 > verified-fixed log: on cycle N+1, a prior finding the engine does not
 > re-emit is reported in `verified_fixed_finding_ids` and logged as
 > `SECURITY_PASS_VERIFIED_FIXED`. Goals and decisions are unchanged.
+>
+> **Refreshed 2026-12-23 (plan autopilot audit).** The poller cron is
+> `*/15 * * * *`, not `*/5`. The `≈<line>` positions in Approach and
+> References describe `scripts/orchestrate_poll_process.sh` in September 2026;
+> the file has roughly doubled since (for example `security_pass_terminal_failure`
+> is about line 9608 and `run_security_pass_inline` about line 11987 on
+> 2026-12-23), so locate each function by name before editing.
 
 ## Summary
 
@@ -42,11 +49,11 @@ findings.
   `scripts/orchestrate_poll_process.sh`, and the audit prompt. Nothing
   requires manual invocation.
 - **Scheduler entry point:** the existing orchestrator poller,
-  `.github/workflows/orchestrate_poll.yml` (cron `*/5 * * * *` via
+  `.github/workflows/orchestrate_poll.yml` (cron `*/15 * * * *` since the run-volume work, via
   `internal-orchestrate-poll.yml` here and the synced
   `workflow-templates/ai-orchestrate-poll.yml` wrapper in consumers). The
   security pass already runs inline in that tick (`run_security_pass_inline`,
-  `scripts/orchestrate_poll_process.sh:6227`); every change below runs inside
+  `scripts/orchestrate_poll_process.sh`, about line 11987 on 2026-12-23); every change below runs inside
   it on the same tick.
 - **Long-running supervisor:** none. The poller is the supervisor.
 - **DB operations:** none. No MongoDB collections, indexes, or contracts (§10
@@ -58,7 +65,7 @@ findings.
 
 | Original item | Status | Evidence |
 | --- | --- | --- |
-| `MAX_SECURITY_PASS_CYCLES` default 5 | shipped | `scripts/orchestrate_poll_process.sh:1287`; README variable tables |
+| `MAX_SECURITY_PASS_CYCLES` default 5 | shipped | `scripts/orchestrate_poll_process.sh` (about line 4092 on 2026-12-23); README variable tables |
 | Exhaustion comment carries the findings table (`render_security_pass_findings_table`) | shipped | PR #4018; `scripts/orchestrate_poll_process.sh` `security_pass_terminal_failure` (≈4721) |
 | Delta re-audit: files changed since the last audited commit plus files of prior findings; prior findings re-emitted by id | shipped | `SECURITY_AUDIT_DIFF_SINCE`, `SECURITY_AUDIT_PRIOR_FINDINGS`, state `security_pass_last_audited_sha` and `security_pass_reported_findings` (the shipped name for the plan's `security_pass_prior_findings`); log `SECURITY_PASS_SCOPE ... mode=full\|delta`; fragment `changelog.d/3928-security-pass-delta-reaudit.md` |
 | Previous fix cycle's own hunks audited as fresh attack surface | shipped (not in the original plan) | PR #4089; `SECURITY_AUDIT_FIX_CYCLE_DIFFS`, state `security_pass_fix_touched_files` |

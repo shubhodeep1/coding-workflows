@@ -35,17 +35,25 @@ that nobody needs to answer.
 >   `plan.yml:1395-1440`, `orchestrate_poll.yml:190-215`) describe the code
 >   when the plan was written; locate the code by the step names quoted with
 >   them.
-> - Phase 1's new per-PR lint workflows are an open question for the
->   owner (CLAUDE.md §33.A "fold before you add": this repository's
->   `.github/workflows/pr-checks.yml` job `pr-body-lint` already runs on every
->   pull request). Phase 1 is unchanged until that is answered.
+> - Phase 1's per-PR lint wiring was settled by decision Q4: A (plan
+>   autopilot, CLAUDE.md §33.A "fold before you add"): in this repository the
+>   lint is a step group of the existing `pr-body-lint` job in
+>   `.github/workflows/pr-checks.yml`, with no
+>   `internal-lint-plan-activation-gates.yml`; consumers get the reusable
+>   `lint_plan_activation_gates.yml` and its wrapper. The Automation wiring
+>   table, Phase 1 and its step 7 already carry that answer. (Corrected by the
+>   plan autopilot audit, 2026-12-23: this bullet still called it open.)
+> - The orchestrator poller step "Resume dependency waits" is at about line
+>   470 of `.github/workflows/orchestrate_poll.yml`, ahead of "Find active
+>   tracking issues" (about line 527); Phase 4b's `:190` reference predates
+>   that.
 
 ## Automation wiring (§18.E)
 
 | Question | Answer |
 |---|---|
 | New script / extended script / code-only? | Two new scripts: `scripts/lint_plan_activation_gates.py` (Phase 1) and `scripts/dependency_wait_resume.py` (Phase 4b). Everything else extends existing prompts, workflows, commands and `scripts/orchestrate_lib.py`. |
-| Scheduler / PR-push entry points | Lint (decision Q4: A, plan autopilot, CLAUDE.md §33.A): in this repository a step group of the existing `pr-body-lint` job in `.github/workflows/pr-checks.yml` (`pull_request` into `main` / `stable`; the steps act only when the PR adds or modifies `docs/plans/*.md`), so no new job or workflow runs here. In consumers, the new reusable `.github/workflows/lint_plan_activation_gates.yml`, called by the new wrapper `workflow-templates/ai-lint-plan-activation-gates.yml` (`pull_request` with `paths: ['docs/plans/**']`). There is no `internal-lint-plan-activation-gates.yml`. Resume scan: the existing `*/5` cron poller, a new step in `.github/workflows/orchestrate_poll.yml` placed **before** the "Find active tracking issues" early exit (shipped as the step "Resume dependency waits", `orchestrate_poll.yml:470` today; Phase 4b). |
+| Scheduler / PR-push entry points | Lint (decision Q4: A, plan autopilot, CLAUDE.md §33.A): in this repository a step group of the existing `pr-body-lint` job in `.github/workflows/pr-checks.yml` (`pull_request` into `main` / `stable`; the steps act only when the PR adds or modifies `docs/plans/*.md`), so no new job or workflow runs here. In consumers, the new reusable `.github/workflows/lint_plan_activation_gates.yml`, called by the new wrapper `workflow-templates/ai-lint-plan-activation-gates.yml` (`pull_request` with `paths: ['docs/plans/**']`). There is no `internal-lint-plan-activation-gates.yml`. Resume scan: the existing `*/15` cron poller, a new step in `.github/workflows/orchestrate_poll.yml` placed **before** the "Find active tracking issues" early exit (shipped as the step "Resume dependency waits", `orchestrate_poll.yml:470` today; Phase 4b). |
 | New long-running supervisor (§18.C)? | No. The resume scan rides the existing poller cron. |
 | DB work (§18.D)? | None. No MongoDB collections, indexes or contracts are touched (§10 N/A). |
 | `docs/scripts-pending-removal.md` (§18.F) | No entry: neither new script is single-use, long-running, or a supervisor. The lint runs per PR and the resume scan per cron tick, both permanently. |

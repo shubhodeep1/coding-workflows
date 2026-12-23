@@ -47,7 +47,8 @@ This plan prevents that in two places:
   in the same file, plus `scripts/verify_integration_fingerprints.py` and
   `scripts/review_conflict_prepare.sh` (fingerprint file filtering).
 - **Scheduler entry point:** the existing orchestrator poller,
-  `.github/workflows/orchestrate_poll.yml` (cron `*/5 * * * *` through
+  `.github/workflows/orchestrate_poll.yml` (cron `*/15 * * * *` since the
+  run-volume work, through
   `internal-orchestrate-poll.yml` here and the synced
   `workflow-templates/ai-orchestrate-poll.yml` in consumers), and the existing
   `review_autofix.yml` resolver dispatch. No new trigger.

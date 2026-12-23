@@ -243,7 +243,7 @@ None. No MongoDB collection or contract is touched. The only new state is the is
 
 - **Scripts:** no new script. Existing scripts and workflows are modified only.
 - **Scheduler / entry points:**
-  - unchanged: `internal-orchestrate-poll.yml` (cron `*/5 * * * *`) → `orchestrate_poll.yml`;
+  - unchanged: `internal-orchestrate-poll.yml` (cron `*/15 * * * *` since the run-volume work) → `orchestrate_poll.yml`;
   - issue/PR events → `clarify.yml`, `plan.yml`, `implement.yml`, `review_autofix.yml`, `issue_pr_status.yml`, `unblock_judge.yml`;
   - releases go through the existing `promote-main-to-stable.yml` daily cycle (cron `0 0 * * *`).
 - **Supervisor:** none needed. The poller is the existing long-running driver.
