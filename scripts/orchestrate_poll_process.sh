@@ -4443,6 +4443,10 @@ ISSUELESS_REVIEW_RETRY_EXCLUDE_LABELS_JSON='["ai:review-blocked","ai:needs-human
 # paused, closed or conflicted project gets no review re-dispatch (fail
 # closed: a project this tick did not reach is not listed). No API call: it
 # reads TRACKING_LABELS and STATE_FILE, which the project loop already holds.
+# A tracking issue always carries ai:orchestrator-tracking; a label set
+# without it means the labels read failed (get_issue_labels_json falls back
+# to []), so the project is not listed (fail closed, as in
+# close_completed_tracking_issue_if_ready).
 declare -A _ISSUELESS_RETRY_PROJECT_BRANCH_ACTIVE=()
 # _issueless_retry_project_branch_note <integration_branch> — set or clear the
 # branch's entry from the current project's STATE_FILE and TRACKING_LABELS.
@@ -4452,7 +4456,7 @@ _issueless_retry_project_branch_note() {
   irpbn_status="$(jq -r '.status // ""' "${STATE_FILE}" 2>/dev/null || echo unreadable)"
   if [ -n "${irpbn_status}" ] && [ "${irpbn_status}" != "unreadable" ] \
     && [ "${irpbn_status}" != "complete" ] && [ "${irpbn_status}" != "failed" ] && [ "${irpbn_status}" != "merge_conflict" ] \
-    && printf '%s' "${TRACKING_LABELS:-[]}" | jq -e 'type == "array" and (any(.[]; (if type == "object" then (.name // "") else . end) as $l | $l == "ai:blocked" or $l == "ai:needs-human") | not)' >/dev/null 2>&1 \
+    && printf '%s' "${TRACKING_LABELS:-[]}" | jq -e 'type == "array" and ([.[] | if type == "object" then (.name // "") else . end] as $ls | ($ls | index("ai:orchestrator-tracking")) != null and ($ls | index("ai:blocked")) == null and ($ls | index("ai:needs-human")) == null)' >/dev/null 2>&1 \
     && jq -e '(.integration_sync_status // "clean") == "clean" and ((.sync.last_conflict_fingerprint // "") == "")' "${STATE_FILE}" >/dev/null 2>&1; then
     _ISSUELESS_RETRY_PROJECT_BRANCH_ACTIVE["${irpbn_branch}"]=1
   else
@@ -43243,10 +43247,12 @@ for ((tidx=0; tidx<COUNT; tidx++)); do
 		# main made unmergeable now instead of after the pass (Q41: A).
 		if [ -n "${INTEGRATION_BRANCH_TRACKING}" ]; then
 			if ! security_pass_sync_final_pr_if_unmergeable "${INTEGRATION_BRANCH_TRACKING}" "${DEFAULT_BRANCH_TRACKING}"; then
+				_issueless_retry_project_branch_note "${INTEGRATION_BRANCH_TRACKING}" || true
 				continue
 			fi
 			PROJECT_STATUS="$(jq -r '.status' "${STATE_FILE}")"
 			if [ "${PROJECT_STATUS}" = "failed" ]; then
+				_issueless_retry_project_branch_note "${INTEGRATION_BRANCH_TRACKING}" || true
 				continue
 			fi
 		fi
@@ -43873,6 +43879,9 @@ ${_orch_extfin_validation_line}"
               tg_send_msg "${MSG}" "CRITICAL" >/dev/null
             fi
             PROJECT_STATUS="complete"
+            # Issue #11774: the state now says complete; drop the branch from
+            # the project_branch review retry list before leaving.
+            _issueless_retry_project_branch_note "${INTEGRATION_BRANCH_TRACKING}" || true
             continue
           fi
         fi

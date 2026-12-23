@@ -849,16 +849,19 @@ def test_issueless_retry_project_branch_skips_inactive_or_paused_project() -> No
 def test_issueless_retry_project_branch_note_tracks_project_state() -> None:
 	_require_jq_for_issueless_retry()
 	fn = _issueless_bash_function(_poller_text(), "_issueless_retry_project_branch_note() {")
+	tracked = '["ai:orchestrator-tracking"]'
 	cases = [
-		({"status": "in_progress", "integration_sync_status": "clean"}, "[]", True),
-		({"status": "in_progress"}, '["ai:orchestrator-tracking"]', True),
-		({"status": "in_progress"}, '["ai:blocked"]', False),
-		({"status": "in_progress"}, '[{"name": "ai:needs-human"}]', False),
-		({"status": "complete"}, "[]", False),
-		({"status": "failed"}, "[]", False),
-		({"status": "in_progress", "integration_sync_status": "conflict"}, "[]", False),
-		({"status": "in_progress", "sync": {"last_conflict_fingerprint": "x"}}, "[]", False),
+		({"status": "in_progress", "integration_sync_status": "clean"}, tracked, True),
+		({"status": "in_progress"}, '[{"name": "ai:orchestrator-tracking"}]', True),
+		({"status": "in_progress"}, '["ai:orchestrator-tracking", "ai:blocked"]', False),
+		({"status": "in_progress"}, '[{"name": "ai:orchestrator-tracking"}, {"name": "ai:needs-human"}]', False),
+		({"status": "complete"}, tracked, False),
+		({"status": "failed"}, tracked, False),
+		({"status": "in_progress", "integration_sync_status": "conflict"}, tracked, False),
+		({"status": "in_progress", "sync": {"last_conflict_fingerprint": "x"}}, tracked, False),
 		({"status": "in_progress"}, "not-json", False),
+		# A failed labels read falls back to []: fail closed (no tracking label).
+		({"status": "in_progress", "integration_sync_status": "clean"}, "[]", False),
 	]
 	with tempfile.TemporaryDirectory() as tmp:
 		for state, labels, expected in cases:
@@ -913,3 +916,11 @@ def test_issueless_retry_project_branch_scope_decide() -> None:
 		f"skipped|linked_pipeline_issue|{HEAD_A}|{OLD_SUPPORT}",
 		f"skipped|linked_pipeline_issue|{HEAD_A}|{OLD_SUPPORT}",
 	]
+
+
+def test_issueless_retry_project_branch_note_refreshed_before_terminal_exits() -> None:
+	# An external finalize that completes the project in this tick leaves the
+	# project_branch retry list before `continue`.
+	script = _poller_text()
+	extfin = script.index('            PROJECT_STATUS="complete"\n            # Issue #11774:')
+	assert script.index('_issueless_retry_project_branch_note "${INTEGRATION_BRANCH_TRACKING}" || true\n            continue', extfin) - extfin < 300
