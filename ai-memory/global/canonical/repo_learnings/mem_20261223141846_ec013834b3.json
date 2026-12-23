@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.85,
+  "details": "Across the merged PRs, each change added an agents.d fragment and a changelog.d entry next to the code and test edits. Plans should list both files in the touched set so scope checks and the \u00a725 fragment rule are satisfied. This matters whenever a plan says to document something in agents.md.",
+  "fingerprint": "36c7e28cf3a64c894e0b5d2193663ceb20fd9e0e11c50a43950fb3e36fab8351",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51351552446",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51351552446",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11279",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11340",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11757",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11775",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11784",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11752",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11759",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11782",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11789",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11796"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261223141846_ec013834b3",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "active",
+  "summary": "Every implementation PR in this repo ships paired fragment files: an agents.d/<issue>-<slug>.md fragment and a changelog.d/<issue>-<slug>.md entry. Docs go in agents.d fragments, not directly into agents.md.",
+  "timestamps": {
+    "created_at": "2026-12-23T14:18:46Z",
+    "promoted_at": "2026-12-23T14:19:57Z",
+    "superseded_at": null
+  }
+}
