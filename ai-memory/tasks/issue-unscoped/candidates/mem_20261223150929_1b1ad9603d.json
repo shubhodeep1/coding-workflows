@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tools/runner_scaler/bootstrap/runner-boot.sh:620-676 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: `busy` (line 673) still includes `cst` (steal), so `cpu_avg_cores` and `cpu_p95_cores` still count stolen time as job CPU use, and they overlap with the new `steal_pct`.\n  WHY: Reviewers rated this NIT, with confidence from 2 to 4. glm-5_3-flash says the overlap is a deliberate measure-only design. Severity is mapped to low.\n- agents.d/runner-scaler-size-labels.md:2 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The PR adds `steal_pct` and `cpu` to the contractual `outcome=job_resources` log line (reconcile.py line 105, runner-boot.sh line 623), but adds no `agents.d` fragment for them.\n  WHY: The registry already lacked `mem_total_mb` and `oom_kills`, so the gap widens. Nothing fails at runtime, but log-analysis consumers will not know the new fields exist. Reviewers rated this NIT. Severity is mapped to low.\n- tools/runner_scaler/bootstrap/runner-boot.sh:617 | severity=low | confidence=2\n  flagged_by: [anthropic_claude-sonnet-5_5]\n  PROBLEM: If `/proc/cpuinfo` has no `model name` line, `cpu` is empty and the report ends with a bare `cpu=`.\n  WHY: The report still parses and nothing fails, but the field does not say the CPU is unknown. Rated NIT. Severity is mapped to low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- tools/runner_scaler/bootstrap/runner-boot.sh:673,676,623 | severity=NIT | confidence=2\n  PROBLEM: `busy` still includes `cst`, so `cpu_avg_cores` and `cpu_p95_cores` still count stolen time as job CPU use.\n  WHY: Droplet sizing based on these metrics reads stolen time as job load. Nothing in code or docs says to subtract `steal_pct`.\n- agents.d/runner-scaler-size-labels.md:2 | severity=NIT | confidence=4\n  PROBLEM: The PR adds `steal_pct` and `cpu` to a contractual log line but adds no agents.d fragment for them.\n  WHY: Nothing fails at runtime. People and log-analysis tools reading the registry will not know the new fields exist.\n- HARDENING: tests/test_runner_scaler_bootstrap.py (test_each_job_reports_its_memory_and_cpu_for_droplet_sizing, around line 1040): no static test pins the new boot-script output. A later rename of `steal_pct=` or `prev_steal=${cst}` would drop the field without a test failing.\n- HARDENING: tools/runner_scaler/bootstrap/runner-boot.sh:617: an empty `cpu` gives a bare `cpu=`. Suggested fix: add `if (cpu == \"\") cpu = \"unknown\"` in the awk END block.\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tools/runner_scaler/bootstrap/runner-boot.sh:673-676,623 | severity=NIT | confidence=4\n  PROBLEM: `busy` still includes `cst`, and columns 3 and 4 both come from the same `total`. `steal_pct` therefore reports part of the time that `cpu_avg_cores` and `cpu_p95_cores` already count as job CPU use.\n  WHY: On an overloaded host these metrics overstate job use by roughly `steal_pct`. The overlap should be stated in the changelog or the registry entry.\n- tools/runner_scaler/bootstrap/runner-boot.sh:617 | severity=NIT | confidence=2\n  PROBLEM: If `/proc/cpuinfo` has no `model name` line, `cpu` is empty and the report ends with a bare `cpu=`.\n  WHY: The report still parses and nothing fails. The empty field does not say the CPU is unknown. DigitalOcean droplets are x86 and expose `model name`, so the practical effect is small.\n- agents.d/runner-scaler-size-labels.md:2 | severity=NIT | confidence=4\n  PROBLEM: The PR adds `steal_pct` and `cpu` (reconcile.py line 105, runner-boot.sh line 623) but adds no agents.d fragment for them.\n  WHY: The registry is contractual, so log-analysis consumers will not know the new fields exist. Per \u00a725 the fix is a new fragment under \"Stable log prefixes (contractual)\".\n- HARDENING: tests/test_runner_scaler_bootstrap.py (test_each_job_reports_its_memory_and_cpu_for_droplet_sizing, near line 1045): no static test pins `prev_steal=${cst}` or `steal_pct=%.1f cpu=%s`. Suggested fix: add 3 assert lines.\n- HARDENING: tools/runner_scaler/bootstrap/runner-boot.sh:617: `cpu` is empty without a `model name` line. Suggested fix: use `cpu == \"\" ? \"unknown\" : cpu` in the awk END block.\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tools/runner_scaler/bootstrap/runner-boot.sh:673,676,623 | severity=NIT | confidence=4\n  PROBLEM: `busy` includes `cst`, and that value feeds both `cpu_avg_cores` and `cpu_p95_cores`. Reporting `steal_pct` separately does not remove stolen CPU time from those metrics.\n  WHY: A heavily contended droplet can show inflated CPU usage alongside `steal_pct`, which keeps the ambiguity the change is meant to address.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tools/runner_scaler/bootstrap/runner-boot.sh:673,620,623 | severity=NIT | confidence=3\n  PROBLEM: `busy` still counts steal time, so `cpu_avg_cores` reports stolen CPU as job CPU use. The new `steal_pct` measures the same time separately, so the two metrics overlap.\n  WHY: No runtime failure. The overlap is a deliberate, accepted design in a measure-only PR, and changing `busy` would alter the meaning of existing `cpu_avg_cores` history.\n- agents.d/runner-scaler-size-labels.md:2 | severity=NIT | confidence=4\n  PROBLEM: The PR adds `steal_pct=` and `cpu=` (runner-boot.sh:623, reconcile.py:105) but does not update the contractual registry entry, and no agents.d fragment ships with it.\n  WHY: Nothing fails at runtime. Operators and tooling reading the registry will not know the new fields exist, and the documented contract drifts further from the emitted output.\n- HARDENING: tools/runner_scaler/bootstrap/runner-boot.sh:617: an empty `cpu` gives a bare `cpu=`. Suggested fix: add an `|| echo unknown` style fallback, or let awk default it.\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "af6cb4ec97083c48159a9fa589bd9ca47956d8d41562314cdec5c318b0fe3d45",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11820,
+    "run_id": "51361487011",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51361487011",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261223150929_1b1ad9603d",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11820,
+    "run_id": "51361487011"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-23T15:09:29Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
