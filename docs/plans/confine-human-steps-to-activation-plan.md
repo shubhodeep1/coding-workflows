@@ -12,6 +12,34 @@ plan section and performed only at `/deploy-activate` / graded at
 sequencing waits get their own auto-resuming status instead of a human page
 that nobody needs to answer.
 
+> **Refresh (plan audit, 2026-12-23).** Goals, scope and phases are
+> unchanged. What moved since the plan was written:
+> - **Phases 4a and 4b are delivered** by stuck-states P8 (Refs #8291; see the
+>   notes under those phases): `ai:waiting-on-dependency`,
+>   `scripts/dependency_wait_resume.py` and the `orchestrate_poll.yml` step
+>   "Resume dependency waits", which runs before "Find active tracking issues".
+> - **Phase 2 is partly delivered by other work.** `prompts/mode-clarify.txt`
+>   (rule "Credentials and setup never block", lines 21-30) and the inline
+>   clarify prompt in `.github/workflows/clarify.yml` (point 9, about line
+>   1886) already carry a runtime-only credential forward as an
+>   UPPER_SNAKE_CASE placeholder that skips or fails closed while unset,
+>   instead of `BLOCKED:`. `prompts/mode-plan.txt` already limits `BLOCKED:`
+>   for a private credential to inputs "required to plan the change itself".
+>   What remains of Phase 2 is the `Activation gates:` line in the plan output
+>   contract, the readiness-gate evidence (step 2) and the contract tests
+>   (step 3); step 1 only needs to align the wording with the shipped rule.
+> - The orchestrator poller cron is `*/15 * * * *` since the run-volume work
+>   (`.github/workflows/internal-orchestrate-poll.yml`,
+>   `workflow-templates/ai-orchestrate-poll.yml`), not every 5 minutes.
+> - Line references in Context (for example `clarify.yml:909-915`,
+>   `plan.yml:1395-1440`, `orchestrate_poll.yml:190-215`) describe the code
+>   when the plan was written; locate the code by the step names quoted with
+>   them.
+> - Phase 1's new per-PR lint workflows are an open question for the
+>   owner (CLAUDE.md §33.A "fold before you add": this repository's
+>   `.github/workflows/pr-checks.yml` job `pr-body-lint` already runs on every
+>   pull request). Phase 1 is unchanged until that is answered.
+
 ## Automation wiring (§18.E)
 
 | Question | Answer |
@@ -276,6 +304,12 @@ for correctness.
 9. `agents.md` / `README.md`: add a "Plan activation gates lint" section under an existing anchor, covering the heading, table, enum, error vs warning behaviour, and the consumer wrapper. Add a `changelog.d/` fragment.
 
 ### Phase 2
+
+> **Partly delivered by other work (see the refresh note at the top).** Step 1
+> starts from the shipped "Credentials and setup never block" rule in
+> `prompts/mode-clarify.txt` and `clarify.yml` and the narrowed `BLOCKED:`
+> rule in `prompts/mode-plan.txt`; steps 2 and 3 are not shipped.
+
 1. In all four `mode-clarify` / `mode-plan` prompt files and the `clarify.yml` inline prompt, amend the `BLOCKED:` rule. A credential, API key, token, account, DNS record, or infra resource needed only when the code runs is **not** a `BLOCKED:` trigger. Plan the code to read it from a named env/repo var whose default leaves the feature off (and logs that it is off), use mocks/fixtures in tests, and list it under `Activation gates:`. `BLOCKED:` remains correct only when the value must be written into the code or plan itself, or when the task's deliverable is itself a production mutation (e.g. #4395).
 2. `mode-plan` output contract: add `Activation gates:` (a list of `<kind> <name> — <default when unset>`, or `none`) after "Testing considerations". Update the six-step readiness gate's `IMPLEMENT-READY` evidence to confirm that no step needs a human.
 3. Extend `tests/test_plan_clarify_blocked_output.py` with contract assertions for the new wording in all five locations and unchanged `BLOCKED:` parsing. Add a fragment.
