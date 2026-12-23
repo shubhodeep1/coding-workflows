@@ -185,14 +185,14 @@ jobs:
           SUPPORT_SHA: ${{ steps.resolve_support.outputs.support_sha }}
         run: |
           set -euo pipefail
-          # Issue #11679: one check per block, in the original order, so the
-          # log names the failed check (enum token only, no SHA or path).
+          # Issue #11776: one ordered check per reason, so a failing run names
+          # the check (the SHA is validated before HEAD is compared to it).
+          # The reason line carries fixed tokens only, never a SHA or path.
           if [[ ! "${SUPPORT_SHA}" =~ ^[0-9a-f]{40}$ ]]; then
             echo "TG_GROUP_POOL_SUPPORT_VERIFY outcome=fail reason=sha_format"
             echo "::error::Telegram group pool support checkout is not the approved commit."
             exit 1
           fi
-          # A failing rev-parse expands to "" and counts as a mismatch.
           if [ "$(git -C .codex-workflow-src rev-parse HEAD 2>/dev/null)" != "${SUPPORT_SHA}" ]; then
             echo "TG_GROUP_POOL_SUPPORT_VERIFY outcome=fail reason=head_mismatch"
             echo "::error::Telegram group pool support checkout is not the approved commit."
@@ -203,6 +203,7 @@ jobs:
             echo "::error::Telegram group pool support checkout is not the approved commit."
             exit 1
           fi
+          echo "TG_GROUP_POOL_SUPPORT_VERIFY outcome=ok"
 
       - name: Resolve caller default branch
         id: target_ref
