@@ -38,11 +38,11 @@
     "run_id": null
   },
   "sensitive": false,
-  "status": "candidate",
+  "status": "promoted",
   "summary": "Shell pipelines that use `grep -q` under `set -o pipefail` can fail with SIGPIPE (exit 141) when grep exits early. Workflow shell code must avoid that pattern.",
   "timestamps": {
     "created_at": "2026-12-23T20:34:01Z",
-    "promoted_at": null,
+    "promoted_at": "2026-12-23T20:34:44Z",
     "superseded_at": null
   }
 }
