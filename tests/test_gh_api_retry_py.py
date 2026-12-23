@@ -163,6 +163,22 @@ def test_call_rate_limit_beyond_cap_returns_75_without_sleep(tmp_path: Path) -> 
 	assert "graphql 10000" in (tmp_path / "breaker").read_text()
 
 
+@pytest.mark.parametrize(
+	"probe,rc,slept,kind",
+	[(b"2408 3642\n", gar.RC_OK, [60], "ok"), (b"2408 0\n", gar.RC_RATE_LIMITED, [], "primary"), (b"2408\n", gar.RC_RATE_LIMITED, [], "primary"), (b"", gar.RC_OK, [60], "ok")],
+)
+def test_call_paginate_limit_checks_the_calls_left(probe: bytes, rc: int, slept: list, kind: str) -> None:
+	runner = _Runner([(1, b"", b"gh: API rate limit exceeded for user ID 1. (HTTP 403)\n"), (0, b"[]", b"")])
+
+	def run(cmd, **kwargs):
+		if cmd[:3] == ["gh", "api", "rate_limit"]:
+			return subprocess.CompletedProcess(cmd, 0, probe, b"")
+		return runner(cmd, **kwargs)
+	sleeps: list[float] = []
+	result = gar.call(["--paginate", "repos/o/r/issues"], runner=run, sleep=sleeps.append, clock=lambda: 1000.0)
+	assert (result.rc, sleeps, result.kind) == (rc, slept, kind)
+
+
 def test_call_optional_skips_while_breaker_active(tmp_path: Path) -> None:
 	(tmp_path / "breaker").write_text("core 5000\n", encoding="utf-8")
 	runner = _Runner([OK])

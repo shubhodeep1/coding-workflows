@@ -326,6 +326,9 @@ def classify(
 		if re.search(r"secondary rate|abuse detection", text, re.IGNORECASE):
 			return Classification("secondary", 60, bucket)
 		if re.search(r"rate limit", text, re.IGNORECASE):
+			left = headers.get("x-ratelimit-remaining", "")
+			if left.isdigit() and int(left) > 0:  # calls left in the window: not the hourly limit
+				return Classification("secondary", 60, bucket)
 			return Classification("primary", wait, bucket)
 		if status == 429:
 			return Classification("secondary", 60, bucket)
@@ -374,19 +377,21 @@ def _log(outcome: str, kind: str, bucket: str, status: int | None, attempt: int,
 	)
 
 
-def _rate_limit_reset(bucket: str, runner: Callable[..., subprocess.CompletedProcess]) -> int | None:
+def _rate_limit_reset(bucket: str, runner: Callable[..., subprocess.CompletedProcess]) -> tuple[int | None, int | None]:
+	"""(reset epoch, calls left) of the bucket from /rate_limit; None for what it does not give."""
 	if not _BUCKET_RE.match(bucket):
 		bucket = "core"
 	try:
 		result = runner(
-			["gh", "api", "rate_limit", "--jq", f".resources.{bucket}.reset // empty"],
+			["gh", "api", "rate_limit", "--jq", f'(.resources.{bucket}.reset // empty | tostring) + " " + (.resources.{bucket}.remaining // "" | tostring)'],
 			capture_output=True,
 			check=False,
 		)
 	except OSError:
-		return None
-	text = (result.stdout or b"").decode("utf-8", "replace").strip()
-	return int(text) if result.returncode == 0 and text.isdigit() else None
+		return None, None
+	fields = (result.stdout or b"").decode("utf-8", "replace").split() if result.returncode == 0 else []
+	values = [int(field) if field.isdigit() else None for field in fields[:2]] + [None, None]
+	return values[0], values[1]
 
 
 def call(
@@ -445,15 +450,18 @@ def call(
 			return GhApiResult(RC_PERMANENT, b"", "permanent", status)
 		if cls.kind in ("primary", "secondary"):
 			now = int(clock())
-			wait = cls.wait_secs
+			kind, wait = cls.kind, cls.wait_secs
 			if wait < 0:
-				reset_epoch = _rate_limit_reset(eff_bucket, runner)
-				wait = max(1, reset_epoch - now + 1) if reset_epoch is not None else 60
+				reset_epoch, calls_left = _rate_limit_reset(eff_bucket, runner)
+				if calls_left:  # a short-term limit, not the hourly one
+					kind, wait = "secondary", 60
+				else:
+					wait = max(1, reset_epoch - now + 1) if reset_epoch is not None else 60
 			trip_breaker(eff_bucket, now + wait)
 			if attempt >= total or wait > max_wait:
-				_log("gave_up", cls.kind, eff_bucket, status, attempt, total, wait, ep)
-				return GhApiResult(RC_RATE_LIMITED, b"", cls.kind, status)
-			_log("retry", cls.kind, eff_bucket, status, attempt, total, wait, ep)
+				_log("gave_up", kind, eff_bucket, status, attempt, total, wait, ep)
+				return GhApiResult(RC_RATE_LIMITED, b"", kind, status)
+			_log("retry", kind, eff_bucket, status, attempt, total, wait, ep)
 			sleep(wait)
 		else:
 			if attempt >= total:
