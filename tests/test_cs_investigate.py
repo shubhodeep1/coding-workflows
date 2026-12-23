@@ -688,8 +688,9 @@ def test_lenient_extraction_keeps_every_rejection() -> None:
 
 
 def test_broken_outer_object_never_yields_a_nested_object(tmp_path: Path) -> None:
-	# Review of #11691: a truncated or malformed outer object must stay not_json,
-	# never hand back one of its complete nested objects as ``last_object``.
+	# Review of #11691: a truncated outer object, or one malformed after a nested
+	# object starts, must stay not_json, never hand back that nested object as
+	# ``last_object`` (see the residual case in ``_scan_last_object``).
 	verdict = json.dumps(_verdict())
 	truncated = 'Now:\n{"bridge_requests":[{"target":"t","op":"find"},{"target":"t","op":"fi'
 	broken = [

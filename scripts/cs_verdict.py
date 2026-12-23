@@ -120,9 +120,13 @@ def _scan_last_object(text: str) -> dict[str, Any] | None:
 	Scans forward from each ``{`` or ``[``. A successful decode jumps past its
 	end, so objects nested in a decoded value are never picked. A failed decode
 	marks the text up to its error position as part of a broken structure, and
-	no object starting there is picked, so a truncated or malformed outer
-	object (trailing comma, for example) never yields one of its nested objects
-	(issue #11691 review). A value holding NaN or Infinity is skipped whole.
+	no object starting before that position is picked, so a truncated outer
+	object, or one malformed after a nested object starts (trailing comma, for
+	example), never yields that nested object (issue #11691 review). Residual:
+	a syntax error that comes before a complete nested object (``{"a" 1,
+	"x":{...}}``) does not block it; closing that needs a string-aware bracket
+	matcher, and such an object still passes every later schema, ticket_id,
+	mode and outcome check. A value holding NaN or Infinity is skipped whole.
 	Every ``{`` or ``[`` position tried counts toward MAX_OBJECT_SCAN_ATTEMPTS;
 	reaching the cap returns ``None`` (fails closed, even if an object was
 	already found).
