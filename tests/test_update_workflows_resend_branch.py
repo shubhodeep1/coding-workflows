@@ -455,7 +455,9 @@ def test_unknown_mergeable_is_read_once_more(fx: Fixture, reread: str, resent: b
 # match" for matching text: grep -q exits at its first match, the still-writing
 # printf dies of SIGPIPE (141), and pipefail turns the match into a failure.
 
-PIPED_GREP_Q_RE = re.compile(r"(printf|echo)[^|]*\|\s*grep\b[^|]*\s(-[A-Za-z]*q[A-Za-z]*|--quiet|--silent)\b")
+# `(\|[^|]+)*?` lets middle stages (`| tr ... |`) sit between the writer and
+# grep; `[^|]+` cannot start at a `|`, so `printf x || grep -q` stays unmatched.
+PIPED_GREP_Q_RE = re.compile(r"(printf|echo)[^|]*(\|[^|]+)*?\|\s*grep\b[^|]*\s(-[A-Za-z]*q[A-Za-z]*|--quiet|--silent)\b")
 
 SEVEN_LINE_REFUSAL = "\n".join([
 	"To https://github.com/octo/consumer.git",
@@ -486,6 +488,32 @@ def _run_bash(tmp_path: Path, body: str) -> subprocess.CompletedProcess:
 	return subprocess.run([bash, str(script)], capture_output=True, text=True, timeout=60)
 
 
+def _join_pipeline_continuation(lines: list[str], start: int) -> str:
+	# A pipeline split over lines (`|` or `\\` at the end, or `|` starting the
+	# next line) puts grep further down: join the continuation lines.
+	joined, follow = lines[start].rstrip(), start + 1
+	while follow < len(lines):
+		nxt = lines[follow].strip()
+		if not (joined.endswith(("|", "\\")) or nxt.startswith("|")):
+			break
+		joined = joined.rstrip("\\").rstrip() + " " + nxt
+		follow += 1
+	return joined
+
+
+def test_piped_grep_q_guard_catches_split_and_multi_stage_pipelines() -> None:
+	def flagged(*src: str) -> bool:
+		return bool(PIPED_GREP_Q_RE.search(_join_pipeline_continuation(list(src), 0)))
+
+	assert flagged("printf '%s\\n' \"$X\" | grep -Eqi 'a|b'")
+	assert flagged("printf '%s\\n' \"$X\" \\", "  | grep -q P")
+	assert flagged("printf '%s\\n' \"$X\" |", "  grep -qF P")
+	assert flagged("echo \"$X\" | tr A-Z a-z | grep -q p")
+	assert not flagged("printf x || grep -q P")
+	assert not flagged("grep -Eqi 'a|b' <<<\"$X\"")
+	assert not flagged("echo \"$X\" | grep -E P")
+
+
 def test_no_text_is_piped_into_grep_q_in_update_workflows() -> None:
 	text = (REPO_ROOT / ".github" / "workflows" / "update_workflows.yml").read_text(encoding="utf-8")
 	lines = text.splitlines()
@@ -493,11 +521,7 @@ def test_no_text_is_piped_into_grep_q_in_update_workflows() -> None:
 	for number, line in enumerate(lines, start=1):
 		if line.strip().startswith("#"):
 			continue
-		# A pipeline split after `|` (or `| \`) puts grep on the next line: join it.
-		joined = line.rstrip().rstrip("\\").rstrip()
-		if joined.endswith("|") and number < len(lines):
-			joined += " " + lines[number].strip()
-		if PIPED_GREP_Q_RE.search(joined):
+		if PIPED_GREP_Q_RE.search(_join_pipeline_continuation(lines, number - 1)):
 			offenders.append(number)
 	assert not offenders, f"text piped into grep -q under pipefail (use a here-string) at lines {offenders}"
 	assert '<<<"${UPDATER_REFRESH_PUSH_ERR}"; then' in text
