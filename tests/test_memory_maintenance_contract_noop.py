@@ -28,6 +28,29 @@ def _workflow_text() -> str:
 	return WF_PATH.read_text(encoding="utf-8")
 
 
+_JOB_TIMEOUT_EXPR_RE = re.compile(r"^\$\{\{.*\)\s*&&\s*(\d+)\s*\|\|\s*(\d+)\s*\}\}$", re.DOTALL)
+
+
+def _job_timeout_minutes(job: dict[str, Any], *, history_trim: bool = False) -> int:
+	# The job timeout is an expression since issue #11767: 45 minutes for a
+	# real ai-memory history trim or restore, 20 for every other run
+	# (including the release gate's dispatch).
+	value = job["timeout-minutes"]
+	if isinstance(value, int):
+		return value
+	match = _JOB_TIMEOUT_EXPR_RE.match(str(value).strip())
+	assert match is not None, value
+	assert "vars.AI_MEMORY_HISTORY_TRIM_MODE == 'on'" in value
+	assert "github.event.inputs.history_restore != ''" in value
+	return int(match.group(1)) if history_trim else int(match.group(2))
+
+
+def test_job_timeout_expression_values() -> None:
+	job = yaml.safe_load(_workflow_text())["jobs"]["memory_maintenance"]
+	assert _job_timeout_minutes(job) == 20
+	assert _job_timeout_minutes(job, history_trim=True) == 45
+
+
 def test_memory_maintenance_declares_codex_contract_noop() -> None:
 	wf = _workflow_text()
 	assert "batch_noop" in wf
@@ -65,7 +88,7 @@ def test_extraction_step_has_step_timeout() -> None:
 	extraction_step = extraction_steps[0]
 	assert extraction_step["timeout-minutes"] == 10
 	assert extraction_step["continue-on-error"] is True
-	assert job["timeout-minutes"] == 20
+	assert _job_timeout_minutes(job) == 20
 
 
 def test_memory_steps_forward_single_branch_clone_switch() -> None:
@@ -93,14 +116,14 @@ def test_extraction_step_timeout_leaves_room_for_compaction() -> None:
 	assert extraction_step["continue-on-error"] is True
 	step_timeout_minutes = extraction_step["timeout-minutes"]
 	assert isinstance(step_timeout_minutes, int)
-	assert step_timeout_minutes < job["timeout-minutes"]
-	assert job["timeout-minutes"] - step_timeout_minutes >= 8
+	assert step_timeout_minutes < _job_timeout_minutes(job)
+	assert _job_timeout_minutes(job) - step_timeout_minutes >= 8
 
 
 def test_memory_maintenance_timeout_hierarchy() -> None:
 	memory_workflow = yaml.safe_load(_workflow_text())
 	release_workflow = yaml.safe_load(RELEASE_WF_PATH.read_text(encoding="utf-8"))
-	child_timeout_minutes = memory_workflow["jobs"]["memory_maintenance"]["timeout-minutes"]
+	child_timeout_minutes = _job_timeout_minutes(memory_workflow["jobs"]["memory_maintenance"])
 	orphan_job = release_workflow["jobs"]["orphan-workflows-test"]
 	dispatch_steps = [
 		step

@@ -7,11 +7,19 @@ on:
         required: true
       OPENROUTER_API_KEY:
         required: false
+      # Telegram alert for an ai-memory history trim (issue #11767); optional.
+      TG_BOT_SECRET:
+        required: false
 
 jobs:
   memory_maintenance:
     runs-on: ${{ vars.PIPELINE_RUNS_ON == 'do-runner' && 'do-runner' || (vars.CW_DO_OVERFLOW == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-latest' }}
-    timeout-minutes: 20
+    # 20 minutes on every run except a real ai-memory history trim (switch on,
+    # on the schedule or a dispatch with history_trim=true) or a restore,
+    # which get 45 for the full-history fetch and bundle (issue #11767). The
+    # release gate's dispatch keeps 20, so test-and-mark-stable.yml's
+    # registration + 20 x 60 < completion budget still holds.
+    timeout-minutes: ${{ (((vars.AI_MEMORY_HISTORY_TRIM_MODE == 'on') && (github.event_name == 'schedule' || github.event.inputs.history_trim == 'true')) || (github.event.inputs.history_restore != '')) && 45 || 20 }}
     steps:
       - name: Resolve workflow support ref
         id: promote_candidate_ref
@@ -399,6 +407,101 @@ jobs:
           python3 scripts/ai_memory.py compact \
             --month "${ARCHIVE_MONTH}" \
             --prune true
+
+      # ai-memory history trim (issue #11767). Off by default
+      # (AI_MEMORY_HISTORY_TRIM_MODE=off logs one disabled line and makes no
+      # git or API call). The helper runs from the trusted workflow-source
+      # checkout, never the caller checkout, because it force-pushes the
+      # memory branch. Prepare changes nothing except deleting backup refs
+      # from earlier months; it fails open.
+      - name: Prepare ai-memory history trim
+        id: ai_memory_history_trim_prepare
+        continue-on-error: true
+        timeout-minutes: 20
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+          AI_MEMORY_HISTORY_TRIM_MODE: ${{ vars.AI_MEMORY_HISTORY_TRIM_MODE || 'off' }}
+          AI_MEMORY_HISTORY_TRIM_MIN_COMMITS: ${{ vars.AI_MEMORY_HISTORY_TRIM_MIN_COMMITS || '10000' }}
+          AI_MEMORY_HISTORY_TRIM_EVENT_ALLOWED: ${{ (github.event_name == 'schedule' || github.event.inputs.history_trim == 'true') && 'true' || 'no' }}
+          AI_MEMORY_HISTORY_RESTORE_SOURCE: ${{ github.event.inputs.history_restore || '' }}
+          WORKFLOW_SRC_OUTCOME: ${{ steps.checkout_workflow_src.outcome }}
+          WORKFLOW_SRC_REF: ${{ steps.promote_candidate_ref.outputs.workflow_src_ref }}
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          set -uo pipefail
+          trim_mode="$(printf '%s' "${AI_MEMORY_HISTORY_TRIM_MODE:-off}" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z_-')"
+          trim_threshold="$(printf '%s' "${AI_MEMORY_HISTORY_TRIM_MIN_COMMITS:-10000}" | tr -cd '0-9' | cut -c1-12)"
+          trim_fields="commits_before=unknown commits_after=unknown threshold=${trim_threshold:-invalid} disk_usage_kb=unknown rules=unknown rules_scope=unknown backup_ref=none backup_artifact=none deleted_backups=0 attempts=0"
+          if { [ -z "${trim_mode}" ] || [ "${trim_mode}" = "off" ]; } && [ -z "${AI_MEMORY_HISTORY_RESTORE_SOURCE:-}" ]; then
+            echo "AI_MEMORY_HISTORY_TRIM mode=off outcome=skipped reason=disabled ${trim_fields}"
+            exit 0
+          fi
+          trim_script="${GITHUB_WORKSPACE}/.codex-workflow-src/scripts/ai_memory_history_trim.py"
+          support_head="$(git -C "${GITHUB_WORKSPACE}/.codex-workflow-src" rev-parse HEAD 2>/dev/null || true)"
+          if [ "${WORKFLOW_SRC_OUTCOME:-}" != "success" ] \
+            || [ ! -f "${trim_script}" ] || [ -L "${trim_script}" ] \
+            || { [[ "${WORKFLOW_SRC_REF:-}" =~ ^[0-9a-f]{40}$ ]] && [ "${support_head}" != "${WORKFLOW_SRC_REF}" ]; }; then
+            echo "::warning::ai-memory history trim helper unavailable from the trusted workflow-source checkout; nothing changed."
+            echo "AI_MEMORY_HISTORY_TRIM mode=$(printf '%s' "${trim_mode}" | cut -c1-20) outcome=skipped reason=support_unavailable ${trim_fields}"
+            exit 0
+          fi
+          python3 "${trim_script}" prepare \
+            --output-dir "${RUNNER_TEMP:-/tmp}/ai-memory-history-trim" \
+            --repo-root "${GITHUB_WORKSPACE}"
+
+      # Backup leg two (the backup ref is pushed by the apply step): the
+      # verified bundle of the old branch, kept 90 days. A failed upload
+      # (for example the artifact storage quota) makes apply skip the trim
+      # with reason=backup_failed.
+      - name: Upload ai-memory history backup bundle
+        id: ai_memory_history_backup_upload
+        if: steps.ai_memory_history_trim_prepare.outputs.action == 'trim'
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.ai_memory_history_trim_prepare.outputs.artifact_name }}
+          path: ${{ steps.ai_memory_history_trim_prepare.outputs.bundle_path }}
+          retention-days: 90
+          if-no-files-found: error
+          compression-level: 0
+
+      # No continue-on-error: a tree mismatch after the push fails the job
+      # and sends a Telegram ERROR alert.
+      - name: Apply ai-memory history trim
+        id: ai_memory_history_trim_apply
+        if: ${{ !cancelled() && contains(fromJSON('["trim","restore"]'), steps.ai_memory_history_trim_prepare.outputs.action) }}
+        timeout-minutes: 15
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+          AI_MEMORY_HISTORY_TRIM_MODE: ${{ vars.AI_MEMORY_HISTORY_TRIM_MODE || 'off' }}
+          AI_MEMORY_HISTORY_TRIM_MIN_COMMITS: ${{ vars.AI_MEMORY_HISTORY_TRIM_MIN_COMMITS || '10000' }}
+          AI_MEMORY_HISTORY_BACKUP_UPLOAD_OUTCOME: ${{ steps.ai_memory_history_backup_upload.outcome }}
+          TG_BOT_SECRET: ${{ secrets.TG_BOT_SECRET }}
+          TG_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID || '' }}
+          TG_ADMIN_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID || '' }}
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          set -uo pipefail
+          trim_dir="${RUNNER_TEMP:-/tmp}/ai-memory-history-trim"
+          python3 "${GITHUB_WORKSPACE}/.codex-workflow-src/scripts/ai_memory_history_trim.py" apply \
+            --output-dir "${trim_dir}" \
+            --repo-root "${GITHUB_WORKSPACE}"
+          apply_status=$?
+          trim_outcome="$(jq -r '.outcome // ""' "${trim_dir}/apply_result.json" 2>/dev/null || true)"
+          tg_helpers="${GITHUB_WORKSPACE}/.codex-workflow-src/scripts/tg_helpers.sh"
+          case "${trim_outcome}" in
+            tree_mismatch|trimmed|restored)
+              trim_level="DEBUG"
+              [ "${trim_outcome}" = "tree_mismatch" ] && trim_level="ERROR"
+              if [ -f "${tg_helpers}" ] && [ ! -L "${tg_helpers}" ]; then
+                # shellcheck source=/dev/null
+                if source "${tg_helpers}"; then
+                  tg_send_msg "ai-memory history trim in ${GITHUB_REPOSITORY}: outcome=${trim_outcome} (run ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})" "${trim_level}" || true
+                fi
+              fi
+              ;;
+          esac
+          exit "${apply_status}"
 
       - name: Upload web egress records
         if: always()
