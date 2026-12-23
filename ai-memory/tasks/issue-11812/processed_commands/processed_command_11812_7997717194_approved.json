@@ -5,13 +5,24 @@
   "entry_id": "processed_command_11812_7997717194_approved",
   "issue_number": 11812,
   "metadata": {
+    "branch": "ai/issue-11812",
+    "changed_files": [
+      ".github/workflows/implement.yml",
+      "changelog.d/11812-implement-comments-rate-limit-wait.md",
+      "tests/test_workflow_gh_retry_fallback_contract.py"
+    ],
+    "issue_number": 11812,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/11812",
+    "pr_number": 11831,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/11831",
+    "run_attempt": "1",
+    "run_id": "51365478329",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/51365478329"
   },
   "run_attempt": 1,
   "run_id": "51365478329",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-23T15:14:42Z",
+  "status": "completed",
+  "timestamp": "2026-12-23T15:33:07Z",
   "workflow": "implement"
 }
