@@ -1219,7 +1219,7 @@ def test_stalled_project_dispatches_the_audit_doc_and_alerts_once() -> None:
 			Path(tmp),
 			_stalled_project_state(),
 			docs=STALL_DOCS,
-			env={"TG_FAKE_LOG": str(tg_log)},
+			env={"TG_FAKE_LOG": str(tg_log), **AUDIT_GLOB_ENV},
 			extra_scripts={"tg_helpers.sh": FAKE_TG_HELPERS},
 		)
 		alerts = tg_log.read_text(encoding="utf-8").splitlines() if tg_log.exists() else []
@@ -1391,7 +1391,7 @@ def test_stall_dispatch_finds_the_audit_doc_behind_the_candidate_cap() -> None:
 		"analysis/issue-pr-audit-2026-12-13.md",
 	]
 	with tempfile.TemporaryDirectory() as tmp:
-		proc, final = _run(Path(tmp), _stalled_project_state(), docs=docs)
+		proc, final = _run(Path(tmp), _stalled_project_state(), docs=docs, env=AUDIT_GLOB_ENV)
 	assert proc.returncode == 0, proc.stderr
 	assert "APPLY_ANALYSIS_DISPATCHED doc=analysis/issue-pr-audit-2026-12-14.md role=proving" in proc.stdout
 	assert "APPLY_ANALYSIS_DISPATCHED reason=in_flight_stalled stalled=7 idle_hours=25" in proc.stdout
@@ -1424,7 +1424,7 @@ def test_stall_dispatch_capped_behind_markers_warns_and_dispatches_the_other_doc
 	]
 	state = {**_stalled_project_state(), "search_hits": {docs[1]: 1, docs[2]: 1}}
 	with tempfile.TemporaryDirectory() as tmp:
-		proc, final = _run(Path(tmp), state, docs=docs, env={"APPLY_ANALYSIS_MAX_MARKER_SEARCHES": "2"})
+		proc, final = _run(Path(tmp), state, docs=docs, env={"APPLY_ANALYSIS_MAX_MARKER_SEARCHES": "2", **AUDIT_GLOB_ENV})
 	assert proc.returncode == 0, proc.stderr
 	assert "APPLY_ANALYSIS_DISPATCHED doc=analysis/workflow-optimization-2026-12-17.md role=proving" in proc.stdout
 	assert "APPLY_ANALYSIS_DISPATCHED reason=in_flight_stalled stalled=7 idle_hours=25" in proc.stdout
