@@ -188,7 +188,8 @@ CI_INTERNAL_EXCLUDED = frozenset({
 })
 CI_INTERNAL_PATH_RE = re.compile(r"^\.github/workflows/([A-Za-z0-9_.-]+\.ya?ml)$")
 # Overflow hysteresis: the variable turns on once the oldest non-matrix
-# GitHub-hosted job of coding-workflows has waited this long, and off again
+# GitHub-hosted job of coding-workflows, or final-CI matrix shard whose matrix
+# has a free slot (ci_matrix_waiting_since), has waited this long, and off again
 # only below CI_OVERFLOW_OFF_SECONDS, so it does not flap every scan.
 CI_OVERFLOW_ON_SECONDS = 900
 CI_OVERFLOW_OFF_SECONDS = 300
@@ -314,12 +315,15 @@ def _epoch(value: Any) -> float | None:
 		return None
 
 
-def ci_matrix_waiting_since(jobs: list[dict[str, Any]], label_prefix: str) -> float | None:
+def ci_matrix_waiting_since(jobs: list[dict[str, Any]], label_prefix: str, now: float | None = None) -> float | None:
 	"""When the longest-waiting hosted matrix shard of a ci.yml run could first have started.
 
 	A queued shard waits for a runner only while fewer of its siblings run than
 	max-parallel allows, so the wait counts from the last moment they filled
 	that limit, or from the shard's creation. None: no shard waits for a runner.
+	With `now`, a queued shard older than CI_HOSTED_STALE_SECONDS is skipped
+	per shard (as in the non-matrix loop), so one stuck matrix cannot hide a
+	fresh wait in another matrix of the same run.
 	"""
 	oldest: float | None = None
 	for name, limit in CI_MATRIX_MAX_PARALLEL.items():
@@ -331,7 +335,7 @@ def ci_matrix_waiting_since(jobs: list[dict[str, Any]], label_prefix: str) -> fl
 			if job.get("status") == "queued":
 				labels = job.get("labels")
 				first = _epoch(job.get("created_at"))
-				if first is not None and isinstance(labels, list) and labels and not any(str(label).startswith(label_prefix) for label in labels):
+				if first is not None and (now is None or now - first < CI_HOSTED_STALE_SECONDS) and isinstance(labels, list) and labels and not any(str(label).startswith(label_prefix) for label in labels):
 					created.append(first)
 				continue
 			started = _epoch(job.get("started_at"))
@@ -1782,15 +1786,18 @@ class Scaler:
 				for job in jobs:
 					labels = job.get("labels")
 					# A matrix job ("name (shard)") can sit queued behind its own
-					# max-parallel with runners free, so only non-matrix jobs
-					# measure the wait for a GitHub-hosted runner.
+					# max-parallel with runners free, so this loop measures only
+					# non-matrix jobs; final-CI shards are measured below, only
+					# while their matrix has a free slot.
 					if job.get("status") == "queued" and isinstance(labels, list) and labels and not any(str(label).startswith(self.config.label) for label in labels) and not MATRIX_JOB_NAME_RE.search(str(job.get("name") or "")):
 						created = _epoch(job.get("created_at"))
 						if created is not None and now - created < CI_HOSTED_STALE_SECONDS and (hosted_oldest is None or created < hosted_oldest):
 							hosted_oldest = created
-				if kind is not None and kind[0] == "final":
-					# Shards count only while their matrix has a free slot.
-					shard_since = ci_matrix_waiting_since(jobs, self.config.label)
+				if kind is not None and kind[0] == "final" and len(jobs) < RUN_JOBS_PAGE_SIZE:
+					# Shards count only while their matrix has a free slot. A full
+					# jobs page may miss running siblings and make a matrix look
+					# less full than it is, so it adds no shard wait (complete=0).
+					shard_since = ci_matrix_waiting_since(jobs, self.config.label, now)
 					if shard_since is not None and now - shard_since < CI_HOSTED_STALE_SECONDS and (hosted_oldest is None or shard_since < hosted_oldest):
 						hosted_oldest = shard_since
 				if not labelled:
@@ -1900,7 +1907,8 @@ class Scaler:
 	def _ci_update_overflow(self, hosted_wait: int) -> None:
 		"""Keep the CI repository's overflow variable in step with the hosted backlog.
 
-		"true" once the oldest non-matrix GitHub-hosted job has waited
+		"true" once the oldest non-matrix GitHub-hosted job, or final-CI matrix
+		shard whose matrix has a free slot, has waited
 		CI_OVERFLOW_ON_SECONDS, "false" again below CI_OVERFLOW_OFF_SECONDS
 		(between the two the value stays). API calls: one read of the variable
 		before the first write, then one write per change.

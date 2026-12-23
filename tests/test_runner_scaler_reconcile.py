@@ -1902,6 +1902,16 @@ def test_queued_shards_count_while_their_matrix_has_a_free_slot(queued: int, ran
 	assert h.scaler.ci_overflow_status()["overflow"] is (expected >= 900)
 
 
+def test_a_stale_shard_in_one_matrix_does_not_hide_a_fresh_wait_in_another() -> None:
+	from runner_scaler_fakes import iso
+
+	h = _ci_harness()
+	_shards(h, 5, [])
+	h.github.jobs[88].append({"id": 8999, "name": "orchestrate-poll (0)", "status": "queued", "conclusion": None, "labels": ["ubuntu-26.04"], "created_at": iso(h.clock() - 7 * 3600)})
+	h.scaler._full_scan_ci(h.clock())
+	assert h.outcomes("ci_hosted_backlog")[-1]["oldest_queued_seconds"] == 3000
+
+
 def test_matrix_limits_match_ci_yml() -> None:
 	from pathlib import Path
 
