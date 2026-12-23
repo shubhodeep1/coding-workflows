@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: B\nQ2: A\n\nRATIONALE:\nQ1: The evidence points to a hang, not a leg that is just slow. `tests/test_validation_refresh_runner.py` (line 94 of `scripts/release_gate_validate_scripts_leg.sh`) runs its tests in sorted name order through `main()` (lines 1909-1920) and prints PASS lines without flushing. Under a pipe, Python holds that output in a buffer. So the burst of PASS lines at 13:29:06.52, which stops partway through the list at `test_format_command_failure_handles_missing_or_invalid_driver_json`, is a buffer flush. After that the leg printed nothing for about 33 minutes, until the 45-minute limit hit, about 12 minutes into a leg estimated at 25 minutes or less (workflow comment, lines 1897-1912). Raising `timeout-minutes` (A, and the A half of C) would only make the release gate wait longer on a hang and add no headroom that is needed. So the fix is a per-command time limit plus unbuffered output, so the stuck command and test are named. B allows editing `scripts/release_gate_validate_scripts_leg.sh`. D needs log data a human would have to paste, which the data-provision guard forbids.\nQ2: The evidence shows only post-job cleanup for Phase 3b of the e2e smoke job, and GITHUB FACTS give nothing more. B is ruled out by the data-provision guard (it needs step output or a run URL that nobody can supply). A is the conservative choice the issue's fix constraints allow: treat it as transient or environmental, record that in the plan, and make no code change.\n\nEXECUTION PLAN (required for any non-letter decision):\nQ1:\n  strategy: derive_from_repo\n  inputs:\n    - scripts/release_gate_validate_scripts_leg.sh (`release_gate_unit_tests_run`, lines 147-173: runs each command with `bash -c \"set -euo pipefail; ${leg_command}\"` and no time limit)\n    - tests/test_validation_refresh_runner.py (`main`, lines 1909-1920: sorted test order, no stdout flush)\n    - .github/workflows/test-and-mark-stable.yml `validate-scripts` job (line 1856; `timeout-minutes: 45` at line 1913)\n    - tests/test_release_validate_scripts_legs.py (existing leg-split contract test)\n  steps:\n    - Scope: B extends the heal scope to `scripts/release_gate_validate_scripts_leg.sh`. Tests go under `tests/**`, which is already in scope. Leave the workflow's `timeout-minutes: 45` and the 6-leg split unchanged.\n    - In `release_gate_unit_tests_run`, run each command under GNU `timeout` with a kill-after grace. Read the limit from a new variable, RELEASE_GATE_UNIT_TESTS_COMMAND_TIMEOUT_SECS (the name is not used anywhere in the repo). It defaults to 1200 seconds, which stays below the 45-minute job limit. A value that is empty, not a number, or not positive falls back to the default (\u00a78).\n    - When the exit code is 124 or 137, print one `::error::release gate unit-tests leg <i>/<n> timed out after <secs>s: <command>` line and fail the leg. Keep the existing `failed (exit N)` line for every other exit code. The limit only makes a stuck command fail sooner: no command is skipped and no failure is allowed through.\n    - Export PYTHONUNBUFFERED=1 for each command so a stuck in-process test runner has already printed its last PASS line before the stuck test.\n    - Check the tests in `tests/test_validation_refresh_runner.py` that sort after `test_format_command_failure_handles_missing_or_invalid_driver_json` (lines 1311 onward: the remaining `format_command_failure_*`, `load_target_repositories_*`, `main_emits_*`, `process_repository_*`, `run_repositories_*`, `self_test_timeout_*`, `stdout_contract_*`). Fix one only if the code itself shows it can block, such as a real subprocess or network call or an unbounded wait. Otherwise ship only the diagnostics and say in the plan that the next gate run will name the stuck command.\n    - Extend `tests/test_release_validate_scripts_legs.py` with contract tests:\n      - the default value and the fallback for invalid values;\n      - a stub command that sleeps past a small limit fails the leg with the `timed out after` `::error::` line naming it;\n      - every command is still selected exactly once.\n    - Add a `changelog.d/*.md` entry.\n  replaces_acceptance_criterion: none (the leg must still pass with every command run; a hang now fails fast with the command named instead of at the 45-minute job limit)\n  equivalence_argument: The same commands run in the same legs, so coverage is unchanged. The only change is that a stuck command fails quickly and is identified, instead of being cancelled silently at the job limit.\n  reversibility: Set RELEASE_GATE_UNIT_TESTS_COMMAND_TIMEOUT_SECS higher to loosen the limit, or revert the one-function change. The job's `timeout-minutes` and the matrix are untouched.\nQ2:\n  strategy: reframe\n  inputs:\n    - The issue evidence (only post-job cleanup was captured for Phase 3b of job 158619505611)\n    - .github/workflows/test-and-mark-stable.yml \"Phase 3b: Wait for PR creation (implement phase)\" (line 1027)\n  steps:\n    - In the plan, record that the Phase 3b failure is treated as transient or environmental because no step output is available. Make no change to `implement.yml`, `internal-implement.yml` or the Phase 3b step.\n    - Add no steps that re-run, watch or wait for another gate run. If the failure comes back, the heal intake files it again under its own fingerprint.\n  replaces_acceptance_criterion: The original \"fix the Phase 3b failure\" becomes \"record it as transient with no code change\", because the cause can't be checked from the evidence.\n  equivalence_argument: The fix constraints say a transient or environmental cause is stated in the plan, not met with an invented code fix. A repeat failure is caught by the existing heal intake.\n  reversibility: If it happens again with step output captured, a later heal generation, or a new issue, can fix it in `implement.yml` / `internal-implement.yml`.",
+  "fingerprint": "df82f8fd215d4574ef9ee822109769a1611d485f34b48bb166a4715e5f3eebc2",
+  "lineage": {
+    "issue_number": 11812,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51357212460",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51357212460",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11812"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261223144029_4ab7f676a7",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11812,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51357212460"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #11812",
+  "timestamps": {
+    "created_at": "2026-12-23T14:40:29Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
