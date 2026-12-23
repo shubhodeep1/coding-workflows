@@ -4365,6 +4365,62 @@ def test_apply_resolver_terminal_trust_and_cache():
 	assert collector._cached_resolver_terminal(None) is None
 
 
+# --- RESOLVER_TERMINAL head/base tail tokens (Refs #11680) ---
+
+_RT_HEAD_BASE_PREFIX = (
+	"RESOLVER_TERMINAL run_id=77 run_attempt=1 pr=11 attempts=1 attempt_ms=10 "
+	"exit_class=provenance rc=1 fp_violations=0 markers=0 fp_tier=strict integration_sync=true"
+)
+
+
+def test_resolver_terminal_head_base_parsed_and_validated():
+	base_entry = {
+		"pr": 11, "attempts": 1, "exit_class": "provenance", "rc": 1, "fp_violations": 0, "markers": 0,
+		"fp_tier": "strict", "integration_sync": "true",
+	}
+
+	def parse(tail: str) -> list:
+		return collector._resolver_terminal_from_full_logs([{"step_name": "s", "content": f"{_RT_HEAD_BASE_PREFIX}{tail}\n"}])
+
+	# Valid 12-hex values are stored, in emitter order after the older tail keys.
+	entries = parse(" head=0123456789ab base=fedcba987654")
+	assert entries == [dict(base_entry, head="0123456789ab", base="fedcba987654")]
+	assert list(entries[0])[-4:] == ["fp_tier", "integration_sync", "head", "base"]
+	# `unknown` is a valid value for both keys.
+	assert parse(" head=unknown base=unknown") == [dict(base_entry, head="unknown", base="unknown")]
+	# A value that fits the line regex but not the format drops only that key.
+	assert parse(" head=zzzz base=fedcba987654") == [dict(base_entry, base="fedcba987654")]
+	assert parse(" head=0123456789ab base=0123456789a") == [dict(base_entry, head="0123456789ab")]
+	# 40 characters or uppercase hex fail the anchored line regex: the whole line drops.
+	assert parse(" head=" + "a" * 40 + " base=fedcba987654") == []
+	assert parse(" head=0123456789AB base=fedcba987654") == []
+	# Older lines without the tokens still parse to the old dict.
+	assert parse("") == [base_entry]
+	assert collector._resolver_terminal_from_full_logs([{"step_name": "s", "content": f"{_RT_FULL}\n"}]) == [
+		{"pr": 42, "attempts": 3, "exit_class": "fingerprint", "rc": 1, "fp_violations": 7, "markers": 0, "fp_tier": "strict", "integration_sync": "false"},
+	]
+
+
+def test_cached_resolver_terminal_head_base_sanitized():
+	parsed = collector._resolver_terminal_from_full_logs(
+		[{"step_name": "s", "content": f"{_RT_HEAD_BASE_PREFIX} head=0123456789ab base=fedcba987654\n"}]
+	)
+	assert len(parsed) == 1
+	valid = parsed[0]
+	# Valid cached values are carried, in the same key order as the parse path.
+	cached = collector._cached_resolver_terminal({"resolver_terminal": [dict(valid)]})
+	assert cached == [valid]
+	assert list(cached[0]) == list(valid)
+	without_head = {key: value for key, value in valid.items() if key != "head"}
+	for bad in ("zzzz", "a" * 40, "0123456789AB", 123, None, "unknown x"):
+		assert collector._cached_resolver_terminal({"resolver_terminal": [dict(valid, head=bad)]}) == [without_head], bad
+	without_base = {key: value for key, value in valid.items() if key != "base"}
+	assert collector._cached_resolver_terminal({"resolver_terminal": [dict(valid, base="f" * 40)]}) == [without_base]
+	assert collector._cached_resolver_terminal({"resolver_terminal": [dict(valid, head="unknown", base="unknown")]}) == [
+		dict(valid, head="unknown", base="unknown")
+	]
+
+
 def test_main_resolver_terminal_on_trusted_run_only():
 	log_text = f"2026-04-10T12:00:00.0000000Z {_RT_FULL}\n"
 	rc, report, _fetched, _stderr = _run_main_with_runs(

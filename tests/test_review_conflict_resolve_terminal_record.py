@@ -34,6 +34,8 @@ RECORD_KEYS = [
 	"markers",
 	"fp_tier",
 	"integration_sync",
+	"head",
+	"base",
 ]
 FP_TIERS = ["strict", "ratio", "count_only", "warn_only"]
 CLASS_TOKENS = ["timeout", "no_progress", "markers", "fingerprint", "scope", "commit", "provenance", "blocked", "other"]
@@ -41,6 +43,7 @@ HELPERS = [
 	"_resolver_terminal_now_ms",
 	"_resolver_terminal_attempt_end",
 	"_resolver_terminal_attempt_begin",
+	"_resolver_terminal_capture_refs",
 	"_resolver_terminal_emit_record",
 ]
 
@@ -141,7 +144,7 @@ def test_test_repair_branch_left_unchanged():
 	assert "_resolver_terminal_emit_record" not in branch
 
 
-def _run(tmp_path: Path, body: str, env: dict | None = None) -> subprocess.CompletedProcess:
+def _run(tmp_path: Path, body: str, env: dict | None = None, cwd: Path | None = None) -> subprocess.CompletedProcess:
 	if shutil.which("bash") is None:
 		pytest.skip("bash not available")
 	program = "set -euo pipefail\n" + _state_block() + "".join(_function(n) for n in HELPERS)
@@ -156,9 +159,10 @@ def _run(tmp_path: Path, body: str, env: dict | None = None) -> subprocess.Compl
 		"PR_NUMBER",
 		"IS_INTEGRATION_SYNC",
 		"RESOLVER_FP_VERIFICATION_TIER",
-	)}
+		"BASE_BRANCH",
+	) and not k.startswith("GIT_")}
 	run_env.update(env or {})
-	return subprocess.run(["bash", str(script)], capture_output=True, text=True, env=run_env)
+	return subprocess.run(["bash", str(script)], capture_output=True, text=True, env=run_env, cwd=cwd)
 
 
 def _records(stdout: str) -> list[str]:
@@ -306,8 +310,8 @@ def test_new_fields_appended_at_end_in_order():
 	body = _function("_resolver_terminal_emit_record")
 	fmt = re.search(r"printf 'RESOLVER_TERMINAL ([^']*)\\n'", body)
 	assert fmt
-	assert fmt.group(1).endswith(" markers=%s fp_tier=%s integration_sync=%s")
-	assert '"${_rt_markers}" "${_rt_fp_tier}" "${_rt_integration_sync}"' in body
+	assert fmt.group(1).endswith(" markers=%s fp_tier=%s integration_sync=%s head=%s base=%s")
+	assert '"${_rt_markers}" "${_rt_fp_tier}" "${_rt_integration_sync}" "${_rt_head}" "${_rt_base}"' in body
 	assert "${RESOLVER_FP_VERIFICATION_TIER:-strict}" in body
 	assert "${IS_INTEGRATION_SYNC:-false}" in body
 
@@ -316,9 +320,11 @@ def test_unset_tier_and_integration_sync_default(tmp_path):
 	proc = _run(tmp_path, "exit 1\n")
 	assert proc.returncode == 1
 	fields = _fields(_records(proc.stdout)[0])
-	assert list(fields)[-2:] == ["fp_tier", "integration_sync"]
+	assert list(fields)[-4:-2] == ["fp_tier", "integration_sync"]
 	assert fields["fp_tier"] == "strict"
 	assert fields["integration_sync"] == "false"
+	assert fields["head"] == "unknown"
+	assert fields["base"] == "unknown"
 
 
 def test_empty_tier_defaults_to_strict(tmp_path):
@@ -363,3 +369,120 @@ def test_custom_tier_preserves_rc_and_dispatch(tmp_path):
 	assert fields["fp_tier"] == "count_only"
 	assert fields["integration_sync"] == "true"
 	assert "DISPATCH" in proc.stdout
+
+
+# Refs #11680: head and base commit prefixes are appended at the end.
+
+
+def test_head_base_appended_at_end_in_order():
+	body = _function("_resolver_terminal_emit_record")
+	fmt = re.search(r"printf 'RESOLVER_TERMINAL ([^']*)\\n'", body)
+	assert fmt
+	assert fmt.group(1).endswith(" fp_tier=%s integration_sync=%s head=%s base=%s")
+	keys = [pair.split("=", 1)[0] for pair in fmt.group(1).split(" ")]
+	assert keys == RECORD_KEYS
+	assert body.rstrip().endswith('"${_rt_fp_tier}" "${_rt_integration_sync}" "${_rt_head}" "${_rt_base}"\n}')
+	assert "${RESOLVER_TERMINAL_HEAD_SHA:-}" in body
+	assert "${RESOLVER_TERMINAL_BASE_SHA:-}" in body
+	# The globals are initialised in the in-process state block, and capture
+	# runs once after the trap install, outside the pinned if-block.
+	state = _state_block()
+	assert 'RESOLVER_TERMINAL_HEAD_SHA="unknown"\n' in state
+	assert 'RESOLVER_TERMINAL_BASE_SHA="unknown"\n' in state
+	src = _src()
+	install = src.index("trap _resolver_exit_trap EXIT\nfi\n")
+	capture = src.index('[ -n "${RESOLVER_TEST_REPAIR_RESULT_FILE}" ] || _resolver_terminal_capture_refs || true\n')
+	assert install < capture
+	assert src.count("_resolver_terminal_capture_refs || true") == 1
+
+
+def test_head_base_valid_values_printed(tmp_path):
+	body = 'RESOLVER_TERMINAL_HEAD_SHA="0123456789ab"\nRESOLVER_TERMINAL_BASE_SHA="fedcba987654"\nexit 1\n'
+	proc = _run(tmp_path, body)
+	assert proc.returncode == 1
+	recs = _records(proc.stdout)
+	assert len(recs) == 1
+	fields = _fields(recs[0])
+	assert list(fields) == RECORD_KEYS
+	assert fields["head"] == "0123456789ab"
+	assert fields["base"] == "fedcba987654"
+	assert fields["rc"] == "1"
+	assert "DISPATCH" in proc.stdout
+
+
+@pytest.mark.parametrize("value", ["zzzz", "a" * 40, "0123456789AB", "abc def x=1", ""])
+def test_head_base_non_sha_values_print_unknown(tmp_path, value):
+	body = f"RESOLVER_TERMINAL_HEAD_SHA='{value}'\nRESOLVER_TERMINAL_BASE_SHA='{value}'\nexit 2\n"
+	proc = _run(tmp_path, body)
+	assert proc.returncode == 2
+	recs = _records(proc.stdout)
+	assert len(recs) == 1
+	fields = _fields(recs[0])
+	assert list(fields) == RECORD_KEYS
+	assert fields["head"] == "unknown"
+	assert fields["base"] == "unknown"
+	assert fields["exit_class"] == "other"
+
+
+def _git(repo: Path, *args: str) -> str:
+	env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+	env.update({
+		"GIT_CONFIG_GLOBAL": os.devnull,
+		"GIT_CONFIG_NOSYSTEM": "1",
+		"GIT_AUTHOR_NAME": "t",
+		"GIT_AUTHOR_EMAIL": "t@example.invalid",
+		"GIT_COMMITTER_NAME": "t",
+		"GIT_COMMITTER_EMAIL": "t@example.invalid",
+	})
+	return subprocess.run(["git", *args], cwd=repo, env=env, check=True, capture_output=True, text=True).stdout.strip()
+
+
+def test_capture_refs_reads_head_and_merge_head(tmp_path):
+	if shutil.which("git") is None:
+		pytest.skip("git not available")
+	repo = tmp_path / "repo"
+	repo.mkdir()
+	_git(repo, "init", "-q")
+	(repo / "f.txt").write_text("one\n", encoding="utf-8")
+	_git(repo, "add", "f.txt")
+	_git(repo, "commit", "-q", "-m", "one")
+	first = _git(repo, "rev-parse", "HEAD")
+	(repo / "f.txt").write_text("two\n", encoding="utf-8")
+	_git(repo, "commit", "-q", "-am", "two")
+	second = _git(repo, "rev-parse", "HEAD")
+	run_dir = tmp_path / "run"
+	run_dir.mkdir()
+	git_env = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+
+	# No MERGE_HEAD and no BASE_BRANCH: base is unknown.
+	proc = _run(run_dir, "_resolver_terminal_capture_refs\nexit 1\n", env=git_env, cwd=repo)
+	assert proc.returncode == 1
+	fields = _fields(_records(proc.stdout)[0])
+	assert fields["head"] == second[:12]
+	assert fields["base"] == "unknown"
+
+	# MERGE_HEAD present: base is its 12-character prefix.
+	(repo / ".git" / "MERGE_HEAD").write_text(first + "\n", encoding="utf-8")
+	proc = _run(run_dir, "_resolver_terminal_capture_refs\nexit 1\n", env=git_env, cwd=repo)
+	fields = _fields(_records(proc.stdout)[0])
+	assert fields["head"] == second[:12]
+	assert fields["base"] == first[:12]
+	assert "DISPATCH" in proc.stdout
+
+	# Without MERGE_HEAD, falls back to refs/remotes/origin/<BASE_BRANCH>.
+	(repo / ".git" / "MERGE_HEAD").unlink()
+	_git(repo, "update-ref", "refs/remotes/origin/main", first)
+	proc = _run(run_dir, "_resolver_terminal_capture_refs\nexit 1\n", env=dict(git_env, BASE_BRANCH="main"), cwd=repo)
+	assert _fields(_records(proc.stdout)[0])["base"] == first[:12]
+	# A hostile BASE_BRANCH fails the character-class guard.
+	proc = _run(run_dir, "_resolver_terminal_capture_refs\nexit 1\n", env=dict(git_env, BASE_BRANCH="main x"), cwd=repo)
+	assert _fields(_records(proc.stdout)[0])["base"] == "unknown"
+
+	# Outside any repository both values are unknown and rc is preserved.
+	outside = tmp_path / "outside"
+	outside.mkdir()
+	proc = _run(run_dir, "_resolver_terminal_capture_refs\nexit 3\n", env=dict(git_env, GIT_CEILING_DIRECTORIES=str(tmp_path)), cwd=outside)
+	assert proc.returncode == 3
+	fields = _fields(_records(proc.stdout)[0])
+	assert fields["head"] == "unknown"
+	assert fields["base"] == "unknown"
