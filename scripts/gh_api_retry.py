@@ -318,13 +318,13 @@ def classify(
 	bucket = resource if _BUCKET_RE.match(resource) else "-"
 	reset = headers.get("x-ratelimit-reset", "")
 	wait = -1
-	if reset.isdigit():
+	if reset.isascii() and reset.isdigit():
 		wait = max(1, int(reset) - int(now) + 1)
 	retry_after = headers.get("retry-after", "")
 	if status in (None, 403, 429):
 		if headers.get("x-ratelimit-remaining", "") == "0" and status is not None:
 			return Classification("primary", wait, bucket)
-		if retry_after.isdigit() and status is not None:
+		if retry_after.isascii() and retry_after.isdigit() and status is not None:
 			return Classification("secondary", int(retry_after), bucket)
 		if re.search(r"secondary rate|abuse detection", text, re.IGNORECASE):
 			return Classification("secondary", 60, bucket)
