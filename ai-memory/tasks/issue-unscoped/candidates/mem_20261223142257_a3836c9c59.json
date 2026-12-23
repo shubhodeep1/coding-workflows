@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.65,
+  "details": "Changes to egress policy or to the context mounted for untrusted review sandboxes were kept in these specific modules and covered by dedicated tests, such as tests/test_web_egress_config.py and tests/test_review_static_context_agents_index.py. Plans touching sandbox or egress behavior should extend these modules rather than add new mechanisms. This matters for fail-closed security behavior.",
+  "fingerprint": "c2d1567429023ba305d6e47493916d2f134ce45b39fc484da3ceafefea652eda",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51351552446",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51351552446",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11279",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11340",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11757",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11775",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11784",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11752",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11759",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11782",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11789",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11796"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261223142257_a3836c9c59",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Security-sensitive config such as web egress allowlist and denylist handling lives in dedicated Python modules (web_egress_config.py, web_egress_allowlist_review.py), each with its own tests. Static-context and sandbox mounts for review and judge are built by scripts/build_static_context.sh and review_untrusted_sandbox.sh.",
+  "timestamps": {
+    "created_at": "2026-12-23T14:22:57Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
