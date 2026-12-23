@@ -35995,8 +35995,18 @@ def test_integration_judge_prompt_too_long_is_not_retried():
 	assert "INTEGRATION_JUDGE_INVALID" not in second_output
 	assert second_state["integration_conflict_total_dispatches"] == 2
 	assert second_state["status"] != "failed"
-	assert second_state["integration_judge_prompt_too_long"] == marker
+	assert second_state["integration_judge_prompt_too_long"] == {**marker, "skips": 1}
 	assert not any("too long for the model" in note["message"] for note in second["telegram_notifications"])
+
+	# The identical-prompt deferral is bounded: at the lifetime cap of skips
+	# the lifetime counter is raised to the cap, so the next tick ends it.
+	third_input = json.loads(json.dumps(second_state))
+	third_input["integration_judge_prompt_too_long"]["skips"] = 9
+	third = _run_poller(state=third_input, **run_kwargs)
+	third_output = third["stdout"] + third["stderr"]
+	assert "INTEGRATION_JUDGE_SKIPPED pr=" in third_output, third_output[-2000:]
+	assert third["latest_state"]["integration_judge_prompt_too_long"]["skips"] == 10
+	assert third["latest_state"]["integration_conflict_total_dispatches"] == 10
 
 
 def test_integration_judge_exit_without_prompt_too_long_line_stays_exit_reason():
@@ -38061,6 +38071,7 @@ def _prd_run(tmp_path: Path, state: dict, enabled: str = "true", judge_json: str
 		f"JUDGE_JSON={shlex.quote(judge_json)}\n"
 		f"export PERSIST_ORCH_REDECOMPOSE_ENABLED='{enabled}'\n"
 		"sanitize_codex_prompt_file() { :; }\n"
+		"_poller_judge_prompt_fit_budget() { :; }\n"
 		"_judge_isolation_should_run() { [ \"$1\" = WAVE_JUDGE ]; }\n"
 		f"poller_claude_judge() {{ cp \"$2\" '{prompts}'; cat '{tmp_path / 'model.txt'}' > \"$3\"; return {judge_rc}; }}\n"
 		f"post_tracking_comment() {{ printf '%s\\n' \"$1\" >> '{comments}'; }}\n"

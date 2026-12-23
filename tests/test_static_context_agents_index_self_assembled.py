@@ -441,6 +441,15 @@ def test_poller_judge_prompt_fit_budget_outcomes() -> None:
 		stderr = _run_fit_budget(root, prompt, static, "3000")
 		assert "outcome=prefix_mismatch" in stderr
 		assert prompt.read_text(encoding="utf-8") == "different prefix\n" + "x" * 5000
+		# A small (index-sized) prefix: the trimmed block would enlarge the
+		# prompt, so the original is kept (review of #11775).
+		small_static = root / "small_static.txt"
+		small_static.write_text("SMALL INDEX PREFIX\n", encoding="utf-8")
+		prompt.write_text("SMALL INDEX PREFIX\n" + "y" * 5000, encoding="utf-8")
+		stderr = _run_fit_budget(root, prompt, small_static, "3000")
+		assert "outcome=trim_not_smaller" in stderr, stderr
+		assert prompt.read_text(encoding="utf-8") == "SMALL INDEX PREFIX\n" + "y" * 5000
+		assert not list(root.glob("prompt.txt.fit.*"))
 
 
 def test_builder_trusted_and_trim_phases() -> None:

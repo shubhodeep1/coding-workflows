@@ -2760,7 +2760,7 @@ _judge_static_trusted_agents_block() {
 # poller root, before sanitize_codex_prompt_file and the judge call.
 _poller_judge_prompt_fit_budget() {
   local fit_role="$1" fit_prompt="$2" fit_static="$3" fit_max="${POLLER_JUDGE_PROMPT_MAX_BYTES:-}"
-  local fit_bytes=0 fit_static_bytes=0 fit_new_bytes=0 fit_outcome=ok fit_trim_static="" fit_tmp=""
+  local fit_bytes=0 fit_static_bytes=0 fit_new_bytes=0 fit_outcome=ok fit_trim_static="" fit_tmp="" fit_trim_bytes=0
   [[ "${fit_role}" =~ ^[A-Z_]{1,40}$ ]] || fit_role=UNKNOWN
   if [ -z "${fit_max}" ]; then
     fit_max=1000000
@@ -2788,8 +2788,16 @@ _poller_judge_prompt_fit_budget() {
       if fit_trim_static="$(mktemp "${RUNTIME_DIR:-/tmp}/judge-static-budget.XXXXXX" 2>/dev/null)" &&
          fit_tmp="$(mktemp "${fit_prompt}.fit.XXXXXX" 2>/dev/null)"; then
         if assemble_judge_static_context "${fit_trim_static}" trimmed "${fit_role}" && [ -s "${fit_trim_static}" ] &&
-           { cat -- "${fit_trim_static}" && tail -c +"$((fit_static_bytes + 1))" -- "${fit_prompt}"; } > "${fit_tmp}" 2>/dev/null &&
-           mv -f -- "${fit_tmp}" "${fit_prompt}" 2>/dev/null; then
+           { cat -- "${fit_trim_static}" && tail -c +"$((fit_static_bytes + 1))" -- "${fit_prompt}"; } > "${fit_tmp}" 2>/dev/null; then
+          fit_trim_bytes="$(wc -c < "${fit_tmp}" 2>/dev/null | tr -cd '0-9')"
+          [ -n "${fit_trim_bytes}" ] || fit_trim_bytes="${fit_bytes}"
+        fi
+        # The trimmed block can be larger than an index prefix (default
+        # index mode, support_index): never swap in a prompt that is not
+        # smaller than the original.
+        if [ "${fit_trim_bytes}" -ge "${fit_bytes}" ] && [ -s "${fit_tmp}" ]; then
+          fit_outcome=trim_not_smaller
+        elif [ "${fit_trim_bytes}" -gt 0 ] && mv -f -- "${fit_tmp}" "${fit_prompt}" 2>/dev/null; then
           fit_new_bytes="$(wc -c < "${fit_prompt}" 2>/dev/null | tr -cd '0-9')"
           [ -n "${fit_new_bytes}" ] || fit_new_bytes=0
           if [ "${fit_new_bytes}" -gt "${fit_max}" ]; then
@@ -17357,7 +17365,19 @@ Conflicting files: ${_ihbc_cap_conflict_text}"
       return 0
     fi
     if [ "${integration_judge_result}" -eq 6 ]; then
-      echo "::warning::Integration judge prompt for PR #${final_pr} is unchanged since it was too long; deferring without consuming conflict dispatch budget." >&2
+      # Bound the deferral (issue #11775): only a valid verdict clears the
+      # marker, and none can arrive while the judge is skipped. After
+      # INTEGRATION_CONFLICT_LIFETIME_MAX identical skips, raise the lifetime
+      # counter to the cap so the next tick takes the lifetime-cap path above.
+      local integration_judge_too_long_skips=0
+      integration_judge_too_long_skips="$(jq -r '.integration_judge_prompt_too_long.skips // 0' "${STATE_FILE}" 2>/dev/null || true)"
+      [[ "${integration_judge_too_long_skips}" =~ ^[0-9]{1,9}$ ]] || integration_judge_too_long_skips=0
+      integration_judge_too_long_skips=$((integration_judge_too_long_skips + 1))
+      jq --argjson skips "${integration_judge_too_long_skips}" --argjson cap "${INTEGRATION_CONFLICT_LIFETIME_MAX}" \
+        '.integration_judge_prompt_too_long.skips = $skips |
+         (if $skips >= $cap then .integration_conflict_total_dispatches = ([(.integration_conflict_total_dispatches // 0), $cap] | max) else . end)' \
+        "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
+      echo "::warning::Integration judge prompt for PR #${final_pr} is unchanged since it was too long; deferring without consuming conflict dispatch budget (${integration_judge_too_long_skips}/${INTEGRATION_CONFLICT_LIFETIME_MAX} identical skips before the lifetime cap applies)." >&2
       return 0
     fi
     if [ "${integration_judge_result}" -eq 2 ]; then
@@ -30507,6 +30527,7 @@ persist_orch_redecompose() {
       echo
       cat "${prd_tail}"
     } > "${prd_prompt}" 2>/dev/null; then
+      _poller_judge_prompt_fit_budget WAVE_JUDGE "${prd_prompt}" "${RUNTIME_DIR:-}/judge_static.txt" || true
       sanitize_codex_prompt_file "${prd_prompt}" || true
       if [ "${prd_render_rc}" -ne 0 ]; then
         # A prompt without the revise task text would waste the model call.
@@ -47367,6 +47388,7 @@ ${FOLLOWUP_BLOCK_REASON}"
         for attempt in 1 2; do
           echo "  Review-blocked judge attempt ${attempt}/2..."
           RB_JUDGE_ENGINE_RC=0
+          rb_judge_log_offset="$(_poller_judge_log_offset "${RUNTIME_DIR}/rb_judge_${rb_issue}.log")"
           if [ "${RB_COMBINED_MODE}" = "true" ]; then
             pushd "${RB_COMBINED_WORKDIR}" >/dev/null || { echo '::error::Review-blocked judge worktree unavailable; stopping the poller.' >&2; exit 1; }
             POLLER_JUDGE_ENGINE_LABELS="${RB_JUDGE_ENGINE_LABELS_JSON}" poller_claude_judge RB_JUDGE "${RB_JUDGE_PROMPT_FILE}" "${RB_JUDGE_OUTPUT_FILE}" "${RUNTIME_DIR}/rb_judge_${rb_issue}.log" || RB_JUDGE_ENGINE_RC=$?
@@ -47385,6 +47407,12 @@ ${FOLLOWUP_BLOCK_REASON}"
           fi
           if grep -q '[^[:space:]]' "${RB_JUDGE_OUTPUT_FILE}"; then
             RB_JUDGE_SUCCESS=true
+            break
+          fi
+          # Issue #11775: the engine refused the prompt as too long; the second
+          # attempt would send the identical prompt, so do not spend it.
+          if [ "${RB_JUDGE_ENGINE_RC}" -ne 0 ] && _poller_judge_prompt_too_long RB_JUDGE "${RUNTIME_DIR}/rb_judge_${rb_issue}.log" "${rb_judge_log_offset}"; then
+            echo "POLLER_JUDGE_PROMPT_TOO_LONG role=RB_JUDGE bytes=$(_poller_judge_log_offset "${RB_JUDGE_PROMPT_FILE}")" >&2
             break
           fi
           if [ "${attempt}" -lt 2 ]; then
@@ -49647,6 +49675,8 @@ ${PR_DIFF}
     if [ -n "${judge_nag_block}" ]; then
       if [ "${judge_effective_prompt_file}" = "${judge_attempt_prompt_file}" ]; then
         printf '\n%s\n' "${judge_nag_block}" >> "${judge_effective_prompt_file}"
+        # Issue #11775: size-check the prompt actually sent.
+        _poller_judge_prompt_fit_budget WAVE_JUDGE "${judge_effective_prompt_file}" "${RUNTIME_DIR}/judge_static.txt" || true
         judge_silent_rounds=0
       fi
     fi
