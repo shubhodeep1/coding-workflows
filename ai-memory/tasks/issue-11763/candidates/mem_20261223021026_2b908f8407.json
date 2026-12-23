@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\n\nRATIONALE:\nQ1: The heal step takes 23m12s. No job had 23m12s of headroom in run 51187438743 (the most was 18m12s), so it cannot move as one step. The job's own comments (`.github/workflows/ci.yml` L1339-1359, #7387, #10628) record that it \"cannot move whole\". Option A has a recent precedent: #10894 split \"Promote cycle and blocked-verdict unit tests\" into \"(moved part N)\" steps on other legs (ci.yml L1744-1763; pinned in `tests/test_ci_poll_test_sharding.py` L9788-9815). Each third takes about 8 minutes, so the two target jobs with the most room should finish near 20 minutes, under the 22m30s warning line. B leaves most of the time in place, C's saving is uncertain on a 4-core runner, and D is the #9697 non-fix that the job comments say not to repeat.\n\nEXECUTION PLAN (required for any non-letter decision):\nQ1:\n  strategy: derive_from_repo\n  inputs:\n    - .github/workflows/ci.yml, step \"Workflow failure heal contract and driver tests\" (L1413-1532): `heal_shards=4`, `heal_module`, the 14 entries of `heal_other_modules`, one combined collection with per-module empty checks, and shards split by `awk 'NR % total == n'`\n    - .github/workflows/ci.yml, job comment block of tests-heal-plan-and-validation (L1315-1363) and the #10894 split comment (L1744-1763), which show how this repo records such splits\n    - tests/test_ci_poll_test_sharding.py: HEAL_9045_* constants (L5982-6112) pinning the heal step's name, shard count, awk split and module set; HEAL_10628_KEPT_STEP (L8621); the promote-cycle \"(moved part N)\" registry (L9788-9815) as a pattern for pinning the new parts\n    - tests/test_ci_job_split_contract.py: JOB_TIMEOUT_EXCEPTIONS_MINUTES (the 30-minute value must stay as it is)\n    - The headroom table in the issue (run 51187438743): orchestrate-poll (2) 11m48s, orchestrate-poll (0) 11m59s, tests-system-python (5) 12m44s, tests-system-python (10) 12m50s\n  steps:\n    - Keep the step \"Workflow failure heal contract and driver tests\" in tests-heal-plan-and-validation with the same name. Keep its collection over all 15 modules, its per-module \"No tests collected\" check and its 4 local shards. Before the shards, narrow the de-duplicated function list in /tmp/heal_tests.txt to every third line (`NR % 3 == 1`, part 1).\n    - Add two steps, \"Workflow failure heal contract and driver tests (moved part 2)\" and \"Workflow failure heal contract and driver tests (moved part 3)\". Each copies the same body: same 15-module list, same collection and empty-module checks, then keeps `NR % 3 == 2` or `NR % 3 == 0` of the function list and runs it in 4 local shards with the same failure handling and `| ` log prefixing. Use the same \"Install Python CI dependencies\" packages; the target job must already install pytest, pyyaml, jsonschema and jinja2, or the step adds that install.\n    - Put part 2 on orchestrate-poll group 2 and part 3 on orchestrate-poll group 0, the two jobs with the most measured headroom. Gate each step on its matrix group the same way existing group-specific steps there are gated. If orchestrate-poll's matrix steps cannot take a group-specific step under the existing contract tests, use tests-system-python legs 5 and 10 instead, gated the same way the #10894 moved parts are gated by leg.\n    - Do not change `timeout-minutes` on any job. Do not add job names or matrix legs.\n    - Update tests/test_ci_poll_test_sharding.py so that: the three parts keep the same 15-module set; the three part selectors (`NR % 3 == 1/2/0`) cover every collected function exactly once (a union and disjointness check over a synthetic list); each part keeps `heal_shards=4`; and each \"(moved part N)\" step is pinned to its job and leg or group. Update HEAL_9045 and HEAL_10628 assertions that now point at a narrower step body rather than deleting them.\n    - Add a comment above the kept step and in the job's comment block that cites this budget-watch issue and run 51187438743 (heal step 23m12s of the job's 23m39s). It names the three-way split and the target jobs, and says that if a target job is flagged later, the next fix should read that run's step timings and rebalance the parts.\n    - Add a changelog.d entry. Any agents note goes in an agents.d fragment, not agents.md (\u00a725).\n  replaces_acceptance_criterion: \"Move its slowest steps ... into the CI job with the most headroom, unchanged\"\n  equivalence_argument: The same 15 modules and the same test functions still run exactly once each, with the same failure semantics. The original step keeps its name and job. No timeout rises and no job names are added. The issue's own rule that moved work must fit the target's headroom with a margin rules out a whole move, so splitting by function is the smallest change that keeps every job under the 22m30s warning line.\n  reversibility: Merging the three parts back into one step is a pure revert of the CI YAML and the test constants. No state, labels or data are touched.\n\nMain uncertainty: the \"about 8 minutes per part\" and \"near 20 minutes per target job\" figures come from one run's timings. The new contract tests pin the split itself, not the durations.",
+  "fingerprint": "87991ada07fe360d22015bbbd40aea2dfd0025cc5099177da8385b0c6f12565a",
+  "lineage": {
+    "issue_number": 11763,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51224491101",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51224491101",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11763"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261223021026_2b908f8407",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11763,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51224491101"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #11763",
+  "timestamps": {
+    "created_at": "2026-12-23T02:10:26Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
