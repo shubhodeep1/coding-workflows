@@ -2324,6 +2324,25 @@ def test_a_refused_dispatch_gives_its_slot_to_the_next_run() -> None:
 	assert len(_calls(h, "dispatch")) == 3
 
 
+@pytest.mark.parametrize("error", [ApiError(403, "forbidden"), RateLimited(429, "slow down"), ApiError(404, "no workflow")])
+def test_a_refused_dispatch_keeps_the_scan_within_its_move_limit(error: ApiError) -> None:
+	from runner_scaler_fakes import iso
+
+	h = _stuck_harness(ci_max_droplets=200, max_droplets=280)
+	runs = []
+	for n, wait in ((1, 1000), (2, 3000), (3, 2000)):
+		sha = str(n) * 40
+		runs.append({**h.github.run_docs[77], "id": 200 + n, "display_title": f"CI [pr:{n}] [delta]", "head_sha": sha, "head_branch": f"ai/issue-{n}"})
+		h.github.pulls[n] = {"state": "open", "head": {"ref": f"ai/issue-{n}", "sha": sha, "repo": {"full_name": CI_REPO}}}
+		h.github.jobs[200 + n] = [{"id": 2000 + n, "name": "tests-main-delta", "status": "queued", "labels": ["ubuntu-latest"], "created_at": iso(h.clock() - wait)}]
+	h.github.runs[(CI_REPO, "queued")] = runs
+	h.github.fail["dispatch"] = error
+	h.scaler.reconcile()
+	# A rate limit or a 403 stops the scan; any other non-422 refusal keeps its slot used.
+	assert len(_calls(h, "dispatch")) == (2 if error.status == 404 else 1)
+	assert not h.outcomes("ci_moved") and not h.scaler.ci_move_skipped_runs
+
+
 def test_at_most_two_runs_move_per_scan_longest_wait_first() -> None:
 	from runner_scaler_fakes import iso
 

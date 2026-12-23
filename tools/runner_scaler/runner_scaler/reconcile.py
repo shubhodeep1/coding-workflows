@@ -2070,16 +2070,21 @@ class Scaler:
 					# A 4xx is a refusal: nothing started, so the next scan tries again.
 					# Status 0 or 5xx may hide an accepted dispatch and keeps the mark.
 					del self.ci_moved_heads[key]
-				if not isinstance(exc, RateLimited) and 400 <= exc.status < 500:
-					# A refused dispatch started nothing: its slot goes to the next run.
+				if not isinstance(exc, RateLimited) and exc.status == 422:
+					# Refused for good (e.g. the branch's ci.yml lacks the inputs):
+					# remembered, so not tried again first on every scan until the
+					# stale cutoff, and its slot goes to the next run.
 					room += 1
-					if exc.status == 422:
-						# Refused for good (e.g. the branch's ci.yml lacks the inputs):
-						# not tried again first on every scan until the stale cutoff.
-						self.log("ci_move_skipped", run=run_id, pr=pr_number, reason="dispatch_refused")
-						self.ci_move_skipped_runs[run_id] = now
-						while len(self.ci_move_skipped_runs) > CI_MOVED_HEADS_MAX:
-							del self.ci_move_skipped_runs[next(iter(self.ci_move_skipped_runs))]
+					self.log("ci_move_skipped", run=run_id, pr=pr_number, reason="dispatch_refused")
+					self.ci_move_skipped_runs[run_id] = now
+					while len(self.ci_move_skipped_runs) > CI_MOVED_HEADS_MAX:
+						del self.ci_move_skipped_runs[next(iter(self.ci_move_skipped_runs))]
+				elif isinstance(exc, RateLimited) or exc.status == 403:
+					# A rate limit or a plain 403 (secondary rate limit, missing
+					# "Actions: write") refuses the next candidates too: stop this
+					# scan; the next scan derives them again. Any other refusal keeps
+					# its slot used, so a scan stays within CI_MOVE_PER_SCAN dispatches.
+					break
 				continue
 			# Timed from the dispatch, not the pass start (a long scan comes first).
 			moved_at = self.clock()
