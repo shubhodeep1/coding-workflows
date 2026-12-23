@@ -1938,6 +1938,11 @@ def test_matrix_limits_match_ci_yml() -> None:
 	for name, limit in CI_MATRIX_MAX_PARALLEL.items():
 		if name == "tests-system-python":
 			assert "vars.CI_SYSTEM_PYTHON_MAX_PARALLEL" in found[name]
+		elif found[name].startswith("${{"):
+			# Issue #11868: only the droplet arm differs; the hosted fallback
+			# is the limit the hosted backlog measurement uses.
+			assert found[name].endswith(f"|| '{limit}') }}}}"), name
+			assert "inputs.self_hosted == 'true'" in found[name], name
 		else:
 			assert found[name] == str(limit), name
 
