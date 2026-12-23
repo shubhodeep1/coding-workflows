@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/orchestrate_poll_process.sh:43185-43189, 44072-44074 | severity=high | confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: The retry pass fills its active-project map before validation processing, and the map is not refreshed after mark_validation_complete (23117-23129) sets the project's status to complete.\n  WHY: A project that becomes complete during the poll stays marked active, so a later eligible project-branch review retry in the same poll can dispatch for that completed project and post its retry marker. The source rated this MAJOR, mapped here to high.\n- scripts/orchestrate_poll_process.sh:51020, 51075-51085, 52254-52263 | severity=high | confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: The project-branch retry query asks for only the last 100 comments and includes `hasPreviousPage`, but the entry builder drops that pagination status and treats the returned comments as complete.\n  WHY: When a review-failure marker is older than the last 100 comments, the retry decision cannot see it, so the PR is not re-dispatched after the newer pin and the retry is silently missed. The source rated this MAJOR, mapped here to high.\n- scripts/orchestrate_poll_process.sh:49730-49758 | severity=low | confidence=3\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The judge-completion arm (`ENABLE_VALIDATION != \"true\"`) writes `.status = \"complete\"` (line 49738) and then `continue`s (line 49758) without calling `_issueless_retry_project_branch_note`. The external-finalize path at line 43885 does make that refresh call.\n  WHY: The retry pass runs once after the project loop (line 52487), so a project completed this tick stays in `_ISSUELESS_RETRY_PROJECT_BRANCH_ACTIVE` (listed at line 43189) and one eligible project-branch PR can be re-dispatched into it, using up its `issueless-review-retry:v1` marker. This is self-limiting. The source rated this NIT, mapped here to low. It is the same class of stale-map problem as the 43185-43189 finding but a different completion path and line range, so the two are kept separate.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/orchestrate_poll_process.sh:43185-43189, 44072-44074; mark_validation_complete sets status to complete at 23117-23129. | severity=MAJOR | confidence=4\n  PROBLEM: The retry pass's active-project map is populated before validation processing. When mark_validation_complete succeeds, the validation path continues without refreshing that map.\n  WHY: A project that becomes complete during the poll remains marked active. An eligible project-branch review retry later in the same poll can dispatch for that completed project and post its retry marker.\n- scripts/orchestrate_poll_process.sh:51020, 51075-51085, 52254-52263 | severity=MAJOR | confidence=4\n  PROBLEM: The project-branch retry query requests only the last 100 comments and includes `hasPreviousPage`, but the entry builder discards that pagination status and treats the returned comments as complete.\n  WHY: When a review-failure marker is older than the last 100 comments, the retry decision cannot see it and does not re-dispatch the PR after the newer pin. The retry is silently missed.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/orchestrate_poll_process.sh:lines 49730-49758 (judge \"complete\" arm, `ENABLE_VALIDATION != \"true\"`) vs. the refreshed external-finalize path at line 43885 | severity=NIT | confidence=3\n  PROBLEM: The judge-completion arm writes `.status = \"complete\"` (line 49738) and then `continue`s (line 49758) without calling `_issueless_retry_project_branch_note`. The retry pass runs once after the whole project loop (line 52487), so a project completed this tick stays listed in `_ISSUELESS_RETRY_PROJECT_BRANCH_ACTIVE` (listed at line 43189) for the rest of the tick.\n  WHY: A sub-issue PR into `orchestrator/project-<n>` whose review failed on an older support SHA is re-dispatched and uses up its one `issueless-review-retry:v1` marker against an already-completed project, wasting one review dispatch. This is self-limiting: the next tick's note at line 43189 removes the branch.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "70926d04d7d041172b1f6f4dacb215034f25dbac393f8a8a2461305bfa23b8a3",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11794,
+    "run_id": "51341477245",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51341477245",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261223132909_252993ea33",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11794,
+    "run_id": "51341477245"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 3 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-23T13:29:09Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
