@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: The split this issue asks for (#11674) is already merged, and the measured run used the older gate file. What should this issue deliver?\nChoices:\nA) Build nothing; close as not planned. #11674 already runs this step as 5 legs under the 45-minute limit, #11788 stops stale gate-file measurements from being re-filed, and the budget watch files a new issue if a 5-leg orchestrate-poll leg ever reaches 75% of 45 minutes. (RECOMMENDED)\nB) Raise the orchestrate-poll leg count beyond 5 now as a precaution, before any run measures the current layout. This keeps the job id, step names and 45-minute limit. It costs more runners on every release or promote cycle, without evidence that the 5-leg legs are slow.\nC) Keep this issue open, unplanned, until a release gate run on the current gate file reports how long the 5 orchestrate-poll legs take. Then re-run clarification with that measurement.",
+  "fingerprint": "f423688572e9a418341528ff5ec7caa0bc304bb293cd5db6bb050352f6fc1391",
+  "lineage": {
+    "issue_number": 11802,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51341767603",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51341767603",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261223132158_a3be5b2fe8",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11802,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51341767603"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #11802 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-23T13:21:58Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
