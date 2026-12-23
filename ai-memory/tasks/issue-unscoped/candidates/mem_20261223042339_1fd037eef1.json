@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.7,
+  "details": "Several PRs (#11419, #11721) adjusted how cancelled or infrastructure-failed CI attempts are treated, covering lease holds, wait backoff and resume, with tests in test_merge_lease.py and test_pr_checks_lib_wait_backoff.py. Plans touching final-CI or merge-lease behavior should account for cancelled and infra-rerun states, and should update both the lib and its callers.",
+  "fingerprint": "f2970d9c9692136e1973e019c13eff0f2cccb879d3cdf509d12088c25b188b51",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51245158692",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51245158692",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11532",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11674",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11721",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11726",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11758",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11703",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11725",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11729",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11747",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11760"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261223042339_1fd037eef1",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Merge-train and final-CI logic (pr_checks_lib.sh, review_merge_train.sh, review_final_ci_failed.sh, merge lease) is a recurring hotspot, with repeated fixes for cancelled or infra-failed attempts, resume and rerun handling.",
+  "timestamps": {
+    "created_at": "2026-12-23T04:23:39Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
