@@ -620,6 +620,7 @@ job_resources_report()
 		{ n++; if (n == 1) { first = $1; mem0 = $2 } last = $1; if ($2 > peak) peak = $2; sum += $3; steal += $4 }
 		END {
 			ooms -= oom_base; if (ooms < 0) ooms = 0
+			if (cpu == "") cpu = "unknown"  # no "model name" line in /proc/cpuinfo
 			printf "job=%s secs=%d samples=%d mem_start_mb=%d mem_peak_mb=%d cpu_avg_cores=%.2f cpu_p95_cores=%.2f nproc=%d disk_used_gb=%d mem_total_mb=%d oom_kills=%d steal_pct=%.1f cpu=%s\n", job, last - first + 5, n, mem0, peak, sum / n / 1000 * cores, p95 / 1000 * cores, cores, disk, total, ooms, steal / n / 10, cpu
 		}' > /tmp/runner-job-resources.log 2> /dev/null || return 0
 	[ -s /tmp/runner-job-resources.log ] || return 0

@@ -18,7 +18,7 @@ except ImportError:  # pragma: no cover - CI installs PyYAML; the offline pre-pu
 
 from runner_scaler_fakes import BOOT_SCRIPT, SCALER_ROOT
 from runner_scaler.config import Config, from_env, repo_slug
-from runner_scaler.reconcile import BOOT_REPORT_TOKEN_PLACEHOLDER, BOOT_REPORT_URL_PLACEHOLDER, JIT_PLACEHOLDER
+from runner_scaler.reconcile import BOOT_REPORT_TOKEN_PLACEHOLDER, BOOT_REPORT_URL_PLACEHOLDER, JIT_PLACEHOLDER, JOB_RESOURCE_KEYS
 
 TEXT = BOOT_SCRIPT.read_text(encoding="utf-8")
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -1047,6 +1047,10 @@ def test_each_job_reports_its_memory_and_cpu_for_droplet_sizing() -> None:
 	assert "dmesg 2> /dev/null | grep -i 'out of memory: kill' | grep -c -v -i 'memory cgroup out of memory'" in report
 	# Kills logged during bootstrap are not the job's: the baseline is taken before run.sh and subtracted.
 	assert '-v oom_base="$(cat /tmp/runner-oom-base' in report and "ooms -= oom_base; if (ooms < 0) ooms = 0" in report
+	# Steal (the host's share of the CPU) and the CPU model tell a slow host from slow tests.
+	assert "prev_steal=${cst}" in main and "steal += $4" in report and 'if (cpu == "") cpu = "unknown"' in report
+	fmt = re.search(r'printf "(job=%s[^"]*)\\n"', report).group(1)
+	assert [field.split("=")[0] for field in fmt.split()] == list(JOB_RESOURCE_KEYS)
 	assert main.index("> /tmp/runner-oom-base") < main.index("exec ./run.sh")
 
 
