@@ -814,6 +814,8 @@ def test_support_verify_step_names_the_failed_check(tmp_path: Path, case: str, e
 		assert result.returncode == 0, result.stdout + result.stderr
 		assert "TG_GROUP_POOL_SUPPORT_VERIFY outcome=fail" not in result.stdout
 		assert "::error::" not in result.stdout
+		# Issue #11776: the pass path logs exactly one outcome=ok line.
+		assert reason_lines == ["TG_GROUP_POOL_SUPPORT_VERIFY outcome=ok"]
 		return
 	assert result.returncode == 1, result.stdout + result.stderr
 	assert reason_lines == [f"TG_GROUP_POOL_SUPPORT_VERIFY outcome=fail reason={expected}"]

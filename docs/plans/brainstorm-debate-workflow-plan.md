@@ -1,5 +1,17 @@
 # Brainstorm debate workflow (Claude + ChatGPT pools)
 
+> **Refresh (plan audit, 2026-12-23).** The ChatGPT account pool this plan
+> builds on has shipped (issue #8969; plan archived as
+> `docs/completed/chatgpt-account-reviewer-trial-plan.md`): broker
+> `POST /v1/chatgpt`, `.github/actions/chatgpt-pool-token`, the `chatgpt`
+> engine in `scripts/review_untrusted_sandbox.sh` (read-only
+> `PANEL_REVIEWER_CHATGPT` only, behind `scripts/chatgpt_codex_relay.py`) and
+> `.github/ai/chatgpt_pool.json`. The run-time detection of a missing pool stays
+> as a guard, but Phase 1b's merge-order dependency on the trial plan's Phase 2
+> is met. The `CHATGPT_SEAT_*` inputs and the `BRAINSTORM_CHATGPT` mapping
+> are still absent, so Phase 1b's scope is unchanged. Goals, scope and phases
+> are unchanged.
+
 ## Summary
 
 A new reusable workflow, `brainstorm.yml`, has a Claude seat (Fable 5.2) and
@@ -20,21 +32,24 @@ and wagering) and others follow with their own briefs.
   (`ROLES`, `READ_ROLES`) and `.github/ai/claude_engine.json`
   (`role_defaults`). The model comes from the role's model variable when it
   starts with `claude-` (`resolve_role`, D3 of
-  `docs/plans/replace-claude-sessions-with-cli-engine-plan.md`), so `claude-fable-5-2` needs no
+  `docs/completed/replace-claude-sessions-with-cli-engine-plan.md`), so `claude-fable-5-2` needs no
   engine change. The `read` profile has `Read,Grep,Glob` plus `WebSearch`
   through the host relay; the container has no network. Capacity wait (exit 80)
   and fallback (`AI_ENGINE_FALLBACK`, exit 75/76) are in
-  `docs/plans/claude-capacity-wait-plan.md` and `scripts/ai_engine.sh`.
+  `docs/completed/claude-capacity-wait-plan.md` and `scripts/ai_engine.sh`.
 - **Broker.** `tools/claude-pool-broker/src/index.ts` serves tokens only to
   workflow files in `ALLOWED_WORKFLOW_FILES`, at trusted refs, for repos in
   `.github/ai/consumer_repos.json`. `tests/test_claude_pool_token.py` keeps that
   list equal to the workflows that use the action.
-- **ChatGPT pool.** `docs/plans/chatgpt-account-reviewer-trial-plan.md`
-  (pending implementation) adds `POST /v1/chatgpt` to the broker,
+- **ChatGPT pool.** `docs/completed/chatgpt-account-reviewer-trial-plan.md`
+  (shipped, issue #8969) added `POST /v1/chatgpt` to the broker,
   `.github/actions/chatgpt-pool-token`, and a `chatgpt` engine in
-  `scripts/review_untrusted_sandbox.sh`. The login refresh already runs in
-  `shubhodeep1/claude-workers` (`chatgpt-pool-refresh.yml`). None of the
-  ChatGPT pieces are on `main` today, so this plan detects them at run time.
+  `scripts/review_untrusted_sandbox.sh` (read-only `PANEL_REVIEWER_CHATGPT`,
+  run through `scripts/chatgpt_codex_relay.py`). The login refresh runs in
+  `shubhodeep1/claude-workers` (`chatgpt-pool-refresh.yml`). The pieces are on
+  `main`; the reviewer slot is off by default (`.github/ai/chatgpt_pool.json`
+  `reviewer_slot_enabled: false`). This plan still detects them at run time, so
+  a repository without them defers instead of failing.
 - **No debate mechanism exists.** The review panel runs models once in
   parallel and a consolidator merges them (`scripts/review_run_reviewers.sh`).
   Judges are single-shot. No file in `docs/`, `.github`, `scripts` or
@@ -123,7 +138,8 @@ User decisions (interactive clarification, 2026-11-11):
 ## Non-goals
 
 - The ChatGPT pool itself (broker routes, token action, sandbox engine,
-  refresh). That is `docs/plans/chatgpt-account-reviewer-trial-plan.md`.
+  refresh). That is `docs/completed/chatgpt-account-reviewer-trial-plan.md`
+  (shipped, issue #8969).
 - binance-blessings' brief files, collector, query script, secret and variable
   (separate plan in that repo, Q21), and its strategy data capture (separate
   session already running there).
@@ -583,6 +599,8 @@ file in the repo (Q15); per-repo collectors in this repo (Q20).
 
 ## Phases & Merge Strategy
 
+> **Prerequisite status (plan autopilot audit, 2026-12-23; nothing in this plan is implemented yet).** The ChatGPT trial plan's Phase 2 is on `main` (`.github/ai/chatgpt_pool.json`, `.github/actions/chatgpt-pool-token`, the `chatgpt` engine in `scripts/review_untrusted_sandbox.sh`), so Phase 1b is unblocked in code. The ChatGPT pool itself is on hold: `.github/ai/chatgpt_pool.json` has `reviewer_slot_enabled: false` and `model: gpt-6.2-sol`, and `docs/deploy-activation/issue-8969.md` records the accounts' revoked tokens and the owner's hold of 2026-12-15. Until the pool is restored, every ChatGPT seat call reports the pool unavailable, and sessions defer as this plan already specifies. The capacity-wait plan's canonical text is now `docs/completed/claude-capacity-wait-plan.md`; the `docs/plans/` path is a pointer, and the references below use the canonical path.
+
 Every phase is inert until a consumer sets `BRAINSTORM_ENABLED=true`, and the
 binance-blessings plan (Q21) does that only after every phase is on `@stable`
 and the broker is redeployed. Merge order: Phase 1, then Phase 2 (its step
@@ -611,8 +629,9 @@ it.
 1b. **ChatGPT seat interface.** The optional seat inputs on the `chatgpt`
    engine in `scripts/review_untrusted_sandbox.sh`, and the
    `BRAINSTORM_CHATGPT` `classify` mapping in `scripts/claude_engine.py`
-   ("ChatGPT seat interface contract"). Merge order: after Phase 1 and the
-   ChatGPT trial plan's Phase 2, which creates that engine. Until it merges, the seat reports
+   ("ChatGPT seat interface contract"). Merge order: after Phase 1. The
+   ChatGPT trial plan's Phase 2, which creates that engine, has shipped
+   (issue #8969). Until this phase merges, the seat reports
    `chatgpt_pool_not_installed` or `chatgpt_seat_interface_missing` and
    sessions defer. Done: the reviewer-slot tests from the trial plan are
    unchanged and green, and a seat test covers model, effort, web search and
@@ -911,14 +930,14 @@ None in this repo (no MongoDB). State lives in GitHub issues and labels.
 
 ## Rollout
 
-1. Merge Phase 1, Phase 2 and Phase 3 in that order (Phase 1b once the
-   ChatGPT trial plan's Phase 2 is in); `@stable` release.
+1. Merge Phase 1, Phase 2 and Phase 3 in that order (Phase 1b any time after
+   Phase 1; the ChatGPT trial plan's Phase 2 has shipped); `@stable` release.
 2. Interactive session: redeploy `claude-pool-broker` from the verified
    default-branch commit (§24.C) so `brainstorm.yml` can fetch tokens; confirm
    with a dispatched `internal-brainstorm.yml` stub run.
-3. ChatGPT trial plan Phase 1 (+ the sandbox `chatgpt` engine from its Phase 2)
-   and this plan's Phase 1b must be live before a consumer is enabled; until
-   then sessions defer.
+3. ChatGPT trial plan Phase 1 (+ the sandbox `chatgpt` engine from its Phase 2;
+   both shipped, issue #8969) and this plan's Phase 1b must be live before a
+   consumer is enabled; until then sessions defer.
 4. binance-blessings plan (Q21): briefs `arb.yml` and `mm.yml`, collector and
    query scripts, `BRAINSTORM_DATA_SECRETS`, `BRAINSTORM_ENABLED=true`, first
    session by `workflow_dispatch`.
@@ -948,9 +967,9 @@ phase PRs.
 
 ## References
 
-- `docs/plans/chatgpt-account-reviewer-trial-plan.md`
-- `docs/plans/replace-claude-sessions-with-cli-engine-plan.md`
-- `docs/plans/claude-capacity-wait-plan.md`
+- `docs/completed/chatgpt-account-reviewer-trial-plan.md`
+- `docs/completed/replace-claude-sessions-with-cli-engine-plan.md`
+- `docs/completed/claude-capacity-wait-plan.md` (`docs/plans/claude-capacity-wait-plan.md` is a pointer)
 - `.claude/commands/write-plan.md`, `.claude/commands/implement-plan-ai.md`,
   `.claude/commands/implement-plan-claude.md`
 - `shubhodeep1/claude-workers` README (Claude and ChatGPT pools)

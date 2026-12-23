@@ -2,7 +2,7 @@
 # `final_ci_overflow.sh <pr> <head sha> [log prefix]`: may this coding-workflows
 # final-CI dispatch ask for runner-scaler droplets? GitHub-hosted runners
 # first, droplets as overflow: exit 0 (droplets) only while the runner
-# scaler's GET /ci-overflow reports that coding-workflows' oldest non-matrix
+# scaler's GET /ci-overflow reports that coding-workflows' oldest waiting
 # CI job has waited at least CI_OVERFLOW_MINUTES (default 15) for a
 # GitHub-hosted runner; exit 1 (GitHub-hosted) otherwise. CI_OVERFLOW_MINUTES=0
 # always allows droplets, with no read (it logs overflow=droplets
