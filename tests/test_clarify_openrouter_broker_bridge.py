@@ -13,6 +13,7 @@ Python and inside the sandbox images (`tests-sandbox-python`, #9233).
 from __future__ import annotations
 
 import errno
+import fcntl
 import http.client
 import http.server
 import importlib.util
@@ -21,6 +22,7 @@ import socket
 import socketserver
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -184,8 +186,24 @@ def _fixed_port_free() -> bool:
 	return True
 
 
+@pytest.fixture
+def fixed_bridge_port_lock():
+	"""Hold an exclusive lock on the fixed port for the whole test.
+
+	CI runs each shard on four pytest-xdist workers, and both parametrized cases
+	land in one shard. Without this lock they can probe and bind 8765 at the
+	same time: one bridge dies with EADDRINUSE, or one case is skipped.
+	"""
+	with open(Path(tempfile.gettempdir()) / f"clarify-bridge-{FIXED_BRIDGE_PORT}.lock", "a") as lock_handle:
+		fcntl.flock(lock_handle.fileno(), fcntl.LOCK_EX)
+		try:
+			yield
+		finally:
+			fcntl.flock(lock_handle.fileno(), fcntl.LOCK_UN)
+
+
 @pytest.mark.parametrize("mode", sorted(MODE_PATHS))
-def test_entry_point_serves_the_fixed_loopback_port(host_socket: str, mode: str) -> None:
+def test_entry_point_serves_the_fixed_loopback_port(fixed_bridge_port_lock, host_socket: str, mode: str) -> None:
 	"""Run the file the way the containers do: `python3 /bridge.py <mode> <socket>`."""
 	if not _fixed_port_free():
 		pytest.skip(f"127.0.0.1:{FIXED_BRIDGE_PORT} is already bound; the bridge entry point listens only there")

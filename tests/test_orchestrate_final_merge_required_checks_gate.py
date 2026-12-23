@@ -1403,4 +1403,4 @@ def test_red_check_is_wired_into_the_final_merge_branch():
 	workflow = (REPO_ROOT / ".github" / "workflows" / "orchestrate_poll.yml").read_text(encoding="utf-8")
 	assert "  ORCH_FINAL_PR_RED_CHECK_ENABLED: ${{ vars.ORCH_FINAL_PR_RED_CHECK_ENABLED || 'true' }}\n" in workflow
 	assert "  ORCH_FINAL_PR_RED_CHECK_REPAIR_WAIT_MINUTES: ${{ vars.ORCH_FINAL_PR_RED_CHECK_REPAIR_WAIT_MINUTES || '180' }}\n" in workflow
-	assert "for f in ci_cancelled_rerun.py review_final_ci_failed.sh review_freshness_ci_failed.sh; do" in workflow
+	assert "for f in ci_cancelled_rerun.py review_final_ci_failed.sh review_freshness_ci_failed.sh final_ci_overflow.sh ci_docs_only_paths.sh; do" in workflow

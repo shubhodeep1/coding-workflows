@@ -307,6 +307,10 @@ class SystemPythonJobTest(unittest.TestCase):
 		self.assertIn("pytest --collect-only -q -p no:cacheprovider tests", shard_step["run"])
 		self.assertIn("'NR % total == n'", shard_step["run"])
 		self.assertIn('-v n="${shard_index}" -v total="${shard_total}"', shard_step["run"])
+		# One sequential pytest process used one of the runner's four cores. The
+		# short --basetemp keeps broker sockets under the AF_UNIX path limit.
+		self.assertIn('--durations=15 -n 4 --basetemp=/tmp/pt "${shard_tests[@]}"', shard_step["run"])
+		self.assertIn("pytest-xdist", self._steps()["Install Python CI dependencies"]["run"])
 
 	def test_system_python_max_parallel_reads_repo_variable(self) -> None:
 		"""#10580: cap how many legs run at once so one run leaves runner slots.

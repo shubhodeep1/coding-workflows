@@ -172,8 +172,10 @@ jobs:
           done
           # Pre-merge .claude live-copy hold (issue #10612): the helpers
           # pr_checks_lib.sh runs next to itself; best-effort, the hold reports
-          # helper_unavailable without them.
-          for helper in sync_claude_live_copies.py operator_step_issue.py comment_signature.py; do
+          # helper_unavailable without them. The last two are what a final-CI
+          # dispatch reads (droplet overflow, docs-only); without them it stays
+          # on GitHub-hosted runners with the full suite.
+          for helper in sync_claude_live_copies.py operator_step_issue.py comment_signature.py final_ci_overflow.sh ci_docs_only_paths.sh; do
             src=".codex-workflow-src/scripts/${helper}"
             if [ ! -f "${src}" ] && [ -f ".codex-workflow-src-main/scripts/${helper}" ]; then
               src=".codex-workflow-src-main/scripts/${helper}"
