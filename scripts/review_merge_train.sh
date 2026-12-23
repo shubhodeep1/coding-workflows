@@ -2472,6 +2472,16 @@ _mt_lease_idle_probe()
 #   already made (the `actions/runs?head_sha=` listing and the required-checks
 #   reads); no API call is added. The TTL and the maximum hold still end every
 #   hold. An older staged library leaves both unset: today's behaviour.
+# - Issue #11419: a holder whose full final-CI run failed at attempt 1 on an
+#   infrastructure verdict (_merge_lease_final_ci_infra_rerun_hold in the
+#   staged library; MERGE_LEASE_INFRA_RERUN_HOLD_ENABLED, default true) is
+#   not revoked_final_ci_failed but kept with `outcome=held
+#   reason=final_ci_infra_rerun` while the sweep's one re-run is pending or
+#   running (bounded by MERGE_LEASE_IDLE_MINUTES from the failed run's
+#   updated_at, plus the TTL and maximum hold). A failed attempt 2, a test
+#   failure or any unclear read revokes as before. Budget: one classify-run
+#   call on that path only (see the helper); an older library: today's
+#   behaviour.
 # - G3: a queued run at least ZOMBIE_RUN_MAX_QUEUED_HOURS old (default 24)
 #   is wedged and never counts.
 # - G4: a holder kept because a live run was found logs `outcome=held
@@ -2807,6 +2817,12 @@ _mt_merge_lease_tick()
 								;;
 						esac
 						fi
+					fi
+					# Issue #11419: kept while the sweep's one re-run of an
+					# infrastructure final-CI failure is pending or running.
+					# An older staged library leaves the flag unset (today).
+					if [ "${MERGE_LEASE_INFRA_RERUN_HELD:-false}" = "true" ]; then
+						tick_held_why="final_ci_infra_rerun"
 					fi
 					# Issue #10098 step 5: a holder that conflicts with its base
 					# (mergeable == false) is released once (label first, then
@@ -3520,6 +3536,9 @@ _mt_merge_lease_holder_redispatch()
 # Issue #11263: as the single-holder tick's G2 note, kept holders log
 # reason=holder_final_ci_green or holder_recent_run_completed; neither counts
 # as CI-active for the kept-holder re-dispatch below.
+# Issue #11419: as the single-holder tick, a holder kept by the infra re-run
+# hold logs reason=final_ci_infra_rerun holders=<n> (checked first); it counts
+# as CI-active, so it is not re-dispatched.
 # Issue #10571: after the outcome=held lines (and before the grant pass, so
 # also with every slot taken) each kept live holder gets one
 # MERGE_LEASE_HOLDER_REDISPATCH line, and a holder that no earlier holder
@@ -3556,6 +3575,8 @@ _mt_merge_lease_tick_multi()
 	# Issue #11263: holders kept by green required checks or a recently
 	# completed run (held reason only; not CI-active for the re-dispatch).
 	local tm_final_ci_green_prs=" " tm_recent_run_prs=" " tm_last_done=0 tm_idle_now=0
+	# Issue #11419: holders kept while an infra final-CI re-run is pending.
+	local tm_infra_rerun_prs=" "
 	declare -F _merge_lease_skips_hard >/dev/null 2>&1 && declare -F _merge_lease_skips_soft >/dev/null 2>&1 && tm_skip3=1
 	# Issue #10044: as the single-holder tick's tick_unpark_lib.
 	local tm_unpark_lib=0 tm_unpark_why="" tm_rel_token=""
@@ -3665,6 +3686,10 @@ _mt_merge_lease_tick_multi()
 				# #9983 G1/G4: kept past the head-gate grace by a live run.
 				if [ "${MERGE_LEASE_HEAD_RUNS_READ:-false}" = "true" ] && [ "${MERGE_LEASE_CI_ACTIVE:-}" = "true" ]; then
 					tm_runs_active_prs="${tm_runs_active_prs}${tm_h} "
+				fi
+				# Issue #11419: as the single-holder tick (CI active, so no re-dispatch).
+				if [ "${MERGE_LEASE_INFRA_RERUN_HELD:-false}" = "true" ]; then
+					tm_infra_rerun_prs="${tm_infra_rerun_prs}${tm_h} "
 				fi
 				tm_idle_s="$(_merge_lease_idle_seconds)"
 				tm_idle_now="$(date -u +%s)"
@@ -3799,6 +3824,10 @@ _mt_merge_lease_tick_multi()
 						;;
 				esac
 				;;
+		esac
+		# Issue #11419: the infra re-run hold wins over every other held reason.
+		case "${tm_infra_rerun_prs}" in
+			*" ${tm_h} "*) tm_held_why="final_ci_infra_rerun" ;;
 		esac
 		_mt_log "MERGE_LEASE pr=${tm_h} base=${tm_base} mode=tick outcome=held reason=${tm_held_why} holders=${tm_count}"
 		[ "${tm_metric_ok}" = 1 ] && _merge_lease_metric held "${tm_base}" "${tm_h}" tick "${tm_held_why}" "$(_merge_lease_metric_hold_seconds "${tm_h_acq:-0}" 2>/dev/null)" "${tm_waiters}" "${tm_h}" || true
@@ -4371,6 +4400,24 @@ _mt_merge_lease_pr_ready_cached()
 # otherwise it waits (reason=no_check_runs). The auto_merge_enabled line then
 # carries reason=open_guard_retry. The poll cadence is the backoff; no extra
 # API call (the statuses read is reused).
+#
+# Cancelled final-CI attempts (issue #11721): the required-checks read runs
+# with PR_CHECKS_CI_CANCELLED_PROBE=true, so a `failed` outcome whose head's
+# latest CI attempt was cancelled (PR_CHECKS_WAIT_CI_CANCELLED=true: only the
+# aggregate job failed and others were cancelled, or every CI run was
+# cancelled) means the rerun has not started yet. Any marker then waits
+# (reason=ci_attempt_cancelled, label kept) until the newest marker is older
+# than FINAL_CI_CANCELLED_RERUN_MAX_HOURS (default 6; invalid values fall
+# back to 6), when it is dropped with a warning
+# (reason=ci_cancelled_rerun_expired, nothing merges; an unparseable
+# created_at counts as not expired). A started rerun reads as pending
+# (waiting reason=required_checks_timeout), a green rerun merges through the
+# gates below, and a real failure (cancelled false, or unknown on a marker
+# without the `(ci_attempt_cancelled)` token) drops the label as before
+# (reason=required_checks_failed); `unknown` on a `(ci_attempt_cancelled)`
+# marker waits under the same age bound (`... ci_attempt=unknown`). API: at most one extra
+# attempt-jobs read per labelled PR per tick, only while the head's latest
+# CI attempt sits failed; the created_at comes from the statuses read above.
 _mt_final_ci_merge_resume()
 {
 	local resume_prs_json="$1" resume_base_filter="$2"
@@ -4381,8 +4428,10 @@ _mt_final_ci_merge_resume()
 	local resume_owner="${MT_REPO%%/*}" resume_name="${MT_REPO#*/}"
 	local resume_auto_merge_on="true" resume_labels resume_block_label resume_merge_method resume_hold_rc
 	local resume_og_retry resume_og_created resume_og_max_hours="${MERGE_OPEN_GUARD_RETRY_MAX_HOURS:-24}" resume_og_now
+	local resume_cancel_max_hours="${FINAL_CI_CANCELLED_RERUN_MAX_HOURS:-6}" resume_cancel_created resume_cancel_now resume_cancel_mark
 	[ "${MT_PR_CHECKS_LIB_LOADED}" = "true" ] || return 0
 	[[ "${resume_og_max_hours}" =~ ^[1-9][0-9]{0,5}$ ]] || resume_og_max_hours=24
+	[[ "${resume_cancel_max_hours}" =~ ^[1-9][0-9]{0,5}$ ]] || resume_cancel_max_hours=6
 	case "$(printf '%s' "${FINAL_CI_MERGE_RESUME_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" in
 		true|1|yes|on) ;;
 		*) return 0 ;;
@@ -4493,8 +4542,25 @@ _mt_final_ci_merge_resume()
 		# check (below), so it opts into the #11281 optional-failure gate the
 		# review path uses; a failed non-required check then waits
 		# (reason=required_checks_blocked). Checks-timeout marks are unchanged.
-		if ! PR_CHECKS_OPTIONAL_FAILURE_GATE_CALLER="${resume_og_retry}" PR_CHECKS_REPOSITORY="${MT_REPO}" REVIEW_FINAL_CI_WORKFLOW="" _pr_wait_for_required_checks "${resume_num}" "${resume_sha}" "${resume_base}" 0; then
-			if [ "${PR_CHECKS_WAIT_OUTCOME:-}" = "failed" ]; then
+		if ! PR_CHECKS_CI_CANCELLED_PROBE=true PR_CHECKS_OPTIONAL_FAILURE_GATE_CALLER="${resume_og_retry}" PR_CHECKS_REPOSITORY="${MT_REPO}" REVIEW_FINAL_CI_WORKFLOW="" _pr_wait_for_required_checks "${resume_num}" "${resume_sha}" "${resume_base}" 0; then
+			# Issue #11721: a `(ci_attempt_cancelled)` marker whose probe read
+			# `unknown` (jobs read failed, truncated or ambiguous) also waits
+			# under the same age bound; only a definite `false` drops it.
+			resume_cancel_mark="$(jq -r --arg c "${resume_context}" '[ .[] | select(.context == $c) ][0] | if ((.description // "") | type) == "string" and ((.description // "") | contains("(ci_attempt_cancelled)")) then "true" else "false" end' <<< "${resume_statuses}" 2>/dev/null)" || resume_cancel_mark="false"
+			if [ "${PR_CHECKS_WAIT_OUTCOME:-}" = "failed" ] && { [ "${PR_CHECKS_WAIT_CI_CANCELLED:-}" = "true" ] \
+				|| { [ "${PR_CHECKS_WAIT_CI_CANCELLED:-}" = "unknown" ] && [ "${resume_cancel_mark}" = "true" ]; }; }; then
+				# Issue #11721: the latest CI attempt was cancelled and its
+				# rerun has not started; wait, bounded by the marker's age.
+				resume_cancel_created="$(jq -r --arg c "${resume_context}" '[ .[] | select(.context == $c) ][0] | (.created_at // "") | try (fromdateiso8601 | floor | tostring) catch ""' <<< "${resume_statuses}" 2>/dev/null)" || resume_cancel_created=""
+				resume_cancel_now="$(date -u +%s 2>/dev/null)" || resume_cancel_now=""
+				if [[ "${resume_cancel_created}" =~ ^[0-9]+$ ]] && [[ "${resume_cancel_now}" =~ ^[0-9]+$ ]] \
+					&& [ $(( resume_cancel_now - resume_cancel_created )) -gt $(( resume_cancel_max_hours * 3600 )) ]; then
+					_mt_final_ci_pending_unlabel "${resume_num}" "${resume_label}"
+					_mt_warn "FINAL_CI_MERGE_RESUME pr=${resume_num} head=${resume_sha} outcome=dropped reason=ci_cancelled_rerun_expired (marker older than ${resume_cancel_max_hours}h and the cancelled CI attempt was not rerun; nothing merged, a new review run or a maintainer merges it)"
+				else
+					_mt_log "FINAL_CI_MERGE_RESUME pr=${resume_num} head=${resume_sha} outcome=waiting reason=ci_attempt_cancelled$([ "${PR_CHECKS_WAIT_CI_CANCELLED:-}" = "unknown" ] && echo " ci_attempt=unknown")"
+				fi
+			elif [ "${PR_CHECKS_WAIT_OUTCOME:-}" = "failed" ]; then
 				_mt_final_ci_pending_unlabel "${resume_num}" "${resume_label}"
 				_mt_log "FINAL_CI_MERGE_RESUME pr=${resume_num} head=${resume_sha} outcome=dropped reason=required_checks_failed"
 			else
