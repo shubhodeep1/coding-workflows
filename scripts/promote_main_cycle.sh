@@ -930,7 +930,8 @@ promote_cycle_pending_fixes_line()
 	for pfl_file in "${pfl_dir}"/*.md; do
 		[ -f "${pfl_file}" ] || continue
 		pfl_first=""
-		IFS= read -r pfl_first < "${pfl_file}" 2>/dev/null || true
+		# Group the read so a failed open of an unreadable fragment is silenced too.
+		{ IFS= read -r pfl_first < "${pfl_file}"; } 2>/dev/null || true
 		[ "${pfl_first}" = "<!-- changelog: fixed -->" ] || continue
 		pfl_count=$(( pfl_count + 1 ))
 		pfl_base="${pfl_file##*/}"
