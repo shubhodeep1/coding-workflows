@@ -2101,6 +2101,9 @@ class Scaler:
 					pull = self.github.get_pull(self.ci_repo, pr_number)
 				except ApiError as exc:
 					self.log("ci_move_failed", action="read_pr", run=run_id, pr=pr_number, status=exc.status)
+					if isinstance(exc, RateLimited) or exc.status == 403:
+						# Like the dispatch below: GitHub refuses the next reads too.
+						break
 					continue
 				problem = self._ci_pull_problem(pull, run, self.ci_repo)
 				if not problem and pull["head"].get("sha") != sha:

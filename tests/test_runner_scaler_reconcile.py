@@ -2421,6 +2421,25 @@ def test_a_refused_dispatch_keeps_the_scan_within_its_move_limit(error: ApiError
 	assert not h.outcomes("ci_moved") and not h.scaler.ci_move_skipped_runs
 
 
+@pytest.mark.parametrize("error, reads", [(ApiError(403, "forbidden"), 1), (RateLimited(429, "slow down"), 1), (ApiError(502, "bad gateway"), 3)])
+def test_a_refused_pull_read_stops_the_scan_on_a_rate_limit(error: ApiError, reads: int) -> None:
+	from runner_scaler_fakes import iso
+
+	h = _stuck_harness(ci_max_droplets=200, max_droplets=280)
+	runs = []
+	for n, wait in ((1, 1000), (2, 3000), (3, 2000)):
+		sha = str(n) * 40
+		runs.append({**h.github.run_docs[77], "id": 200 + n, "display_title": f"CI [pr:{n}] [delta]", "head_sha": sha, "head_branch": f"ai/issue-{n}"})
+		h.github.pulls[n] = {"state": "open", "head": {"ref": f"ai/issue-{n}", "sha": sha, "repo": {"full_name": CI_REPO}}}
+		h.github.jobs[200 + n] = [{"id": 2000 + n, "name": "tests-main-delta", "status": "queued", "labels": ["ubuntu-latest"], "created_at": iso(h.clock() - wait)}]
+	h.github.runs[(CI_REPO, "queued")] = runs
+	h.github.fail["get_pull"] = error
+	h.scaler.reconcile()
+	# A rate limit or a 403 stops the scan; any other read failure moves on to the next run.
+	assert len(_calls(h, "get_pull")) == reads
+	assert _calls(h, "dispatch") == [] and not h.scaler.ci_move_skipped_runs
+
+
 def test_at_most_two_runs_move_per_scan_longest_wait_first() -> None:
 	from runner_scaler_fakes import iso
 
