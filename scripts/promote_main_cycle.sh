@@ -115,6 +115,12 @@
 #                                                           wrote its state and ended
 #                                                           (outcome=gate_started); the freeze
 #                                                           tag stays for the finish run
+#   PROMOTE_CYCLE_PENDING_FIXES count=<n|unknown> refs=<#id,...[,+more]|none>
+#                                                           printed once right after
+#                                                           PROMOTE_CYCLE_GATE_STARTED; changelog.d
+#                                                           fragments marked fixed (merged, not yet
+#                                                           released); heuristic, log-only, no API
+#                                                           calls (issue #11758)
 #   PROMOTE_CYCLE_FINISH outcome=<dispatched|not_due|already_finished|none|read_failed|gate_overdue|disabled|dispatch_failed> gate_run=<id|none> cycle_run=<id|none>
 #                                                           the poller's finish check, and the
 #                                                           finish phase's already_finished and
@@ -892,6 +898,68 @@ is_truthy()
 		1|true|yes|on) return 0 ;;
 		*) return 1 ;;
 	esac
+}
+
+# promote_cycle_pending_fixes_line [dir]: print one log-only line
+#   PROMOTE_CYCLE_PENDING_FIXES count=<n|unknown> refs=<#id,...[,+more]|none>
+# count is the number of <dir>/*.md fragments (default changelog.d) whose
+# first line is exactly "<!-- changelog: fixed -->" (a trailing CR ignored);
+# refs lists the leading "<1-12 digits>-" issue/PR prefix of each counted
+# filename, sorted, deduplicated and capped at 20 entries (",+more" when
+# capped). Files without that prefix count but are not listed. An unreadable directory prints count=unknown.
+# Heuristic only: the cycle checks out main, which can be ahead of the pinned
+# candidate, and a release's fragment deletion reaches main only through the
+# forward merge. Zero API calls; always returns 0 so it never fails the cycle.
+# Output carries only integers and #<digits> tokens, never file content.
+# Refs #11684 (issue #11758).
+promote_cycle_pending_fixes_line()
+{
+	local pfl_dir="${1:-changelog.d}"
+	local pfl_file=""
+	local pfl_first=""
+	local pfl_base=""
+	local pfl_count=0
+	local pfl_refs=""
+	local pfl_idx=0
+	local -a pfl_ids=()
+	local -a pfl_sorted=()
+	if [ ! -d "${pfl_dir}" ] || [ ! -r "${pfl_dir}" ] || [ ! -x "${pfl_dir}" ]; then
+		echo "PROMOTE_CYCLE_PENDING_FIXES count=unknown refs=none"
+		return 0
+	fi
+	for pfl_file in "${pfl_dir}"/*.md; do
+		[ -f "${pfl_file}" ] || continue
+		pfl_first=""
+		# Group the read so a failed open of an unreadable fragment is silenced too.
+		# Same parsing as auto_release_pending_fixes_report
+		# (scripts/auto_release_stable.sh): bounded read, CR stripped,
+		# "<digits>-" prefix normalized base 10, so both lines agree.
+		{ IFS= read -r -n 64 pfl_first < "${pfl_file}"; } 2>/dev/null || true
+		pfl_first="${pfl_first%$'\r'}"
+		[ "${pfl_first}" = "<!-- changelog: fixed -->" ] || continue
+		pfl_count=$(( pfl_count + 1 ))
+		pfl_base="${pfl_file##*/}"
+		if [[ "${pfl_base}" =~ ^([0-9]{1,12})- ]]; then
+			pfl_ids+=("$(( 10#${BASH_REMATCH[1]} ))")
+		fi
+	done
+	if [ "${#pfl_ids[@]}" -gt 0 ]; then
+		mapfile -t pfl_sorted < <(printf '%s\n' "${pfl_ids[@]}" | sort -n -u) || true
+	fi
+	for pfl_idx in "${!pfl_sorted[@]}"; do
+		if [ "${pfl_idx}" -ge 20 ]; then
+			pfl_refs="${pfl_refs},+more"
+			break
+		fi
+		[[ "${pfl_sorted[${pfl_idx}]}" =~ ^[0-9]+$ ]] || continue
+		if [ -n "${pfl_refs}" ]; then
+			pfl_refs="${pfl_refs},#${pfl_sorted[${pfl_idx}]}"
+		else
+			pfl_refs="#${pfl_sorted[${pfl_idx}]}"
+		fi
+	done
+	echo "PROMOTE_CYCLE_PENDING_FIXES count=${pfl_count} refs=${pfl_refs:-none}"
+	return 0
 }
 
 # is_code_path <path>: 0 when the path counts as a code change.
@@ -3684,6 +3752,8 @@ smoke_sha="${cycle_baseline_sha}"
 if [ "${promote_cycle_async_start}" = "true" ]; then
 	# The finish run carries the cycle from here; keep the freeze tag.
 	echo "PROMOTE_CYCLE_GATE_STARTED cycle_run=${GITHUB_RUN_ID} gate_ref=${gate_ref} baseline=${cycle_baseline_sha} pinned=${pin_mode}"
+	# Issue #11758: log-only pending-fixes heuristic; never fails the cycle.
+	promote_cycle_pending_fixes_line "${REPO_ROOT}/changelog.d" || true
 	trap - EXIT
 	PIN_TAG_CREATED=false
 	emit_output outcome gate_started

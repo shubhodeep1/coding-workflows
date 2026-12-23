@@ -146,6 +146,21 @@ REVIEW_AUTOFIX_RUN_SUMMARY_LINE = re.compile(
     r"^(?:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z )?REVIEW_AUTOFIX_RUN_SUMMARY_V1 (\{.*\})$"
 )
 ROOT_FAILURE_CLASS_RE = re.compile(r"[a-z0-9_]{1,64}")
+# workflow-optimization-2026-12-22 R4: first failing test file of a failed CI
+# run, read from the already downloaded logs (no new API calls). The path
+# allowlist is always applied with fullmatch (anchored ^...$); the line
+# patterns use search/finditer because Actions log lines start with a
+# timestamp. scripts/analyze_workflow_logs.py mirrors CI_FAILING_TEST_PATH_RE.
+CI_FAILING_TEST_PATH_RE = re.compile(r"tests/[A-Za-z0-9_/]{1,120}\.py")
+# A FAILED line counts only at the start of a log line (after the optional
+# Actions timestamp), so an echoed command or printed text mid-line is ignored.
+CI_PYTEST_FAILED_LINE_RE = re.compile(
+    r"^(?:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z )?FAILED\s+(tests/\S+?\.py)(?=::|\s|$)",
+    re.MULTILINE,
+)
+# The lookbehind keeps a frame such as ".../unittests/x.py" from yielding
+# "tests/x.py": the captured tests/ must start a path component.
+CI_TRACEBACK_TEST_FRAME_RE = re.compile(r'File "[^"\n]*?(?<![A-Za-z0-9_.-])(tests/[A-Za-z0-9_/]+\.py)"')
 # Per-reviewer finding counts (scripts/review_findings_record.py, Refs #10058).
 # Anchored at both ends with bounded widths; the optional prefix is the GitHub
 # Actions log timestamp. The ::warning:: failure line never matches.
@@ -1780,6 +1795,18 @@ def _carry_cached_log_fields_into_backfill_row(row: dict[str, Any], cached_row: 
     if carried_implement_commit is not None:
         row["implement_commit"] = carried_implement_commit
     row["root_failure_class"] = _root_failure_class_from_value(cached_row.get("root_failure_class"))
+    # workflow-optimization-2026-12-22 R4: the logs are not downloaded again,
+    # so keep a valid cached failing_test when the rebuilt failure_point still
+    # names the same job and step.
+    carried_failing_test = _cached_ci_failing_test(cached_row.get("failure_point"))
+    rebuilt_failure_point = row.get("failure_point")
+    if carried_failing_test is not None and isinstance(rebuilt_failure_point, dict):
+        cached_failure_point = cached_row["failure_point"]
+        if (
+            rebuilt_failure_point.get("job_name") == cached_failure_point.get("job_name")
+            and rebuilt_failure_point.get("step_name") == cached_failure_point.get("step_name")
+        ):
+            rebuilt_failure_point["failing_test"] = carried_failing_test
     if carried_excerpts is not None and carried_cost_telemetry is not None:
         row["log_download_status"] = "cached"
     elif cached_row.get("log_download_status") in {
@@ -2024,13 +2051,28 @@ def _sort_runs_by_created_desc(runs: list[dict[str, Any]]) -> list[dict[str, Any
     )
 
 
+def _is_jobless_zero_second_failure(run: dict[str, Any]) -> bool:
+    """True when a run took 0 seconds and recorded no job.
+
+    workflow-optimization-2026-12-22 R1: such runs (for example 0-second
+    ``tier1_*`` runs that never started a job) have no downloadable log and
+    return HTTP 404. Both log selectors use this as a stable secondary sort key
+    so failures that actually ran come first. Pure: reads only, no I/O.
+    """
+    if _to_int(run.get("duration_seconds"), 0) > 0:
+        return False
+    failure_point = run.get("failure_point")
+    if isinstance(failure_point, dict) and failure_point.get("job_name"):
+        return False
+    if run.get("observed_job_conclusions"):
+        return False
+    return True
+
+
 def _failure_log_rank(run: dict[str, Any]) -> int:
-    # workflow-optimization-2026-12-14 R1: 0-second runs (usually hourly
-    # startup failures) mostly return a 404 log archive, so failures that
-    # actually ran take log slots first. Used as a stable secondary sort over
-    # the recency order, so no run is excluded and recency holds per class.
-    # A missing/unparsable duration counts as 0 (ranked last, still selectable).
-    return 1 if _to_int(run.get("duration_seconds"), 0) <= 0 else 0
+    # workflow-optimization-2026-12-14 R1: sort key for the log selectors, 1 for
+    # job-less 0-second runs (404 log archives) and 0 for runs that ran.
+    return int(_is_jobless_zero_second_failure(run))
 
 
 def _run_created_at(run: dict[str, Any]) -> datetime:
@@ -2076,6 +2118,11 @@ def select_notable_runs_for_logs(
     if not eligible:
         return []
 
+    # workflow-optimization-2026-12-22 R1: 8 of 18 job-less 0-second tier1_*
+    # failures took log-download slots and all returned HTTP 404, while runs
+    # that actually executed came back not_selected. Stable secondary sort:
+    # failures that ran come first, recency order is kept within each class,
+    # and job-less runs stay selectable for any slots left over.
     failed_runs = sorted(
         _sort_runs_by_created_desc(
             [
@@ -2186,6 +2233,9 @@ def select_runs_for_log_export_categories(
     if not eligible:
         return categories
 
+    # workflow-optimization-2026-12-22 R1: job-less 0-second failures sort
+    # after failures that ran (stable, recency kept within each class); they
+    # still fill the category when no failure that ran is waiting.
     error_runs = sorted(
         _sort_runs_by_created_desc(
             [
@@ -2224,7 +2274,12 @@ def select_runs_for_log_export_categories(
         reverse=True,
     )
 
-    recent_runs = _sort_runs_by_created_desc(eligible)
+    # workflow-optimization-2026-12-22 R1: export_categorized_logs downloads the
+    # union of every category, so the recent category would otherwise still send
+    # the newest job-less 0-second runs (no log archive, HTTP 404) to the fetch.
+    # Same stable secondary key as the error category: recency is kept within
+    # each class and job-less runs still fill any slots left over.
+    recent_runs = sorted(_sort_runs_by_created_desc(eligible), key=_failure_log_rank)
 
     categories["errors"] = error_runs[:max_log_runs]
     categories["slow"] = slow_runs[:max_log_runs]
@@ -2511,6 +2566,117 @@ def _apply_root_failure_class_from_full_logs(run: dict[str, Any], full_logs: lis
     run["symptom_step"] = (
         _symptom_step_from_row(run) if run.get("origin_trust", "trusted") == "trusted" else None
     )
+
+
+def _normalize_log_step_label(value: Any) -> str:
+    """Lowercase and collapse every non-alphanumeric run to one space."""
+    if not isinstance(value, str):
+        return ""
+    return re.sub(r"[^a-z0-9]+", " ", value.lower()).strip()
+
+
+def _ci_failing_test_scan_text(full_logs: Any, failure_point: dict[str, Any]) -> str | None:
+    """Return the failed step's log, else the failed job's log, else None.
+
+    Archive labels come from _extract_step_name ("<job>/<step>" for step
+    logs, "<job>" for job logs), so both sides are normalized before the
+    comparison. Never falls back to scanning every log.
+    """
+    if not isinstance(full_logs, list):
+        return None
+    step_label = _normalize_log_step_label(failure_point.get("step_name"))
+    job_label = _normalize_log_step_label(failure_point.get("job_name"))
+    step_matches: list[tuple[str, str]] = []
+    job_text: str | None = None
+    for entry in full_logs:
+        if not isinstance(entry, dict):
+            continue
+        name = entry.get("step_name")
+        content = entry.get("content")
+        if not isinstance(name, str) or not isinstance(content, str):
+            continue
+        if "/" in name:
+            first, _sep, last = name.partition("/")
+            last = last.rsplit("/", 1)[-1]
+            if step_label and _normalize_log_step_label(last) == step_label:
+                step_matches.append((_normalize_log_step_label(first), content))
+        elif job_text is None and job_label and _normalize_log_step_label(name) == job_label:
+            job_text = content
+    if step_matches:
+        for first_label, content in step_matches:
+            if job_label and first_label == job_label:
+                return content
+    # The failed job's own log beats another job's same-named step log
+    # (matrix legs share step names).
+    if job_text is not None:
+        return job_text
+    if step_matches:
+        return step_matches[0][1]
+    return None
+
+
+def _cached_ci_failing_test(failure_point: Any) -> str | None:
+    """Return a cached failure_point["failing_test"] only when it is still valid."""
+    if not isinstance(failure_point, dict):
+        return None
+    value = failure_point.get("failing_test")
+    if isinstance(value, str) and CI_FAILING_TEST_PATH_RE.fullmatch(value):
+        return value
+    return None
+
+
+def _ci_failing_test_from_full_logs(full_logs: Any, failure_point: Any) -> str | None:
+    """First pytest FAILED test file, else the last traceback tests/ frame.
+
+    workflow-optimization-2026-12-22 R4. Only the first FAILED candidate is
+    considered. Fails open: any error or no valid match yields None.
+    """
+    try:
+        if not isinstance(failure_point, dict):
+            return None
+        text = _ci_failing_test_scan_text(full_logs, failure_point)
+        if not text:
+            return None
+        failed_match = CI_PYTEST_FAILED_LINE_RE.search(text)
+        if failed_match is not None and CI_FAILING_TEST_PATH_RE.fullmatch(failed_match.group(1)):
+            return failed_match.group(1)
+        last_frame: str | None = None
+        for frame_match in CI_TRACEBACK_TEST_FRAME_RE.finditer(text):
+            last_frame = frame_match.group(1)
+        if last_frame is not None and CI_FAILING_TEST_PATH_RE.fullmatch(last_frame):
+            return last_frame
+        return None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _apply_ci_failing_test_from_full_logs(run: dict[str, Any], full_logs: list[dict[str, str]]) -> None:
+    """Set failure_point["failing_test"] on a trusted, failed CI run.
+
+    workflow-optimization-2026-12-22 R4. Changes the existing failure_point
+    dict in place so shallow copies of the row stay consistent. Rows that
+    fail the gate are left untouched; a gated-in row without a valid match
+    loses any stale value. Fails open on any error.
+    """
+    try:
+        failure_point = run.get("failure_point")
+        if (
+            run.get("workflow_family") != "ci"
+            or str(run.get("conclusion") or "").lower() != "failure"
+            or run.get("origin_trust", "trusted") != "trusted"
+            or run.get("log_download_status") == "excluded_untrusted_origin"
+            or not isinstance(failure_point, dict)
+        ):
+            return
+        failing_test = _ci_failing_test_from_full_logs(full_logs, failure_point)
+        if failing_test is None:
+            failure_point.pop("failing_test", None)
+        else:
+            failure_point["failing_test"] = failing_test
+    except Exception:  # noqa: BLE001
+        failure_point = run.get("failure_point") if isinstance(run, dict) else None
+        if isinstance(failure_point, dict):
+            failure_point.pop("failing_test", None)
 
 
 def _reviewer_findings_from_full_logs(full_logs: Any) -> list[dict[str, Any]]:
@@ -3282,6 +3448,7 @@ def export_categorized_logs(
             if full_logs:
                 _apply_cost_telemetry_from_full_logs(run, full_logs)
                 _apply_root_failure_class_from_full_logs(run, full_logs)
+                _apply_ci_failing_test_from_full_logs(run, full_logs)
                 _apply_reviewer_findings_from_full_logs(run, full_logs)
                 _apply_resolver_terminal_from_full_logs(run, full_logs)
                 _apply_ai_memory_from_full_logs(run, full_logs)
@@ -3612,6 +3779,17 @@ def main(argv: list[str] | None = None) -> int:
                 row_copy["root_failure_class"] = _root_failure_class_from_value(
                     row_copy.get("root_failure_class")
                 )
+                # A cached failing_test that fails the allowlist is dropped
+                # from a copy (workflow-optimization-2026-12-22 R4).
+                reused_failure_point = row_copy.get("failure_point")
+                if (
+                    isinstance(reused_failure_point, dict)
+                    and "failing_test" in reused_failure_point
+                    and _cached_ci_failing_test(reused_failure_point) is None
+                ):
+                    row_copy["failure_point"] = {
+                        key: value for key, value in reused_failure_point.items() if key != "failing_test"
+                    }
                 row_copy["symptom_step"] = _symptom_step_from_row(row_copy)
                 # Re-validate the cached additive telemetry keys the same way
                 # the cached-log path does; drop them when nothing survives.
@@ -3716,6 +3894,8 @@ def main(argv: list[str] | None = None) -> int:
                 # rather than wiping its job_name. _stamp_run_origin below
                 # still clears it for untrusted rows.
                 row["failure_point"] = dict(reused_row["failure_point"])
+                if _cached_ci_failing_test(row["failure_point"]) is None:
+                    row["failure_point"].pop("failing_test", None)
                 row["symptom_step"] = _symptom_step_from_failure_point(row["failure_point"])
                 # The failed refetch built the row from no jobs; keep the
                 # cached job-derived fields (kept for untrusted rows too).
@@ -3859,6 +4039,7 @@ def main(argv: list[str] | None = None) -> int:
             if full_logs:
                 _apply_cost_telemetry_from_full_logs(run, full_logs)
                 _apply_root_failure_class_from_full_logs(run, full_logs)
+                _apply_ci_failing_test_from_full_logs(run, full_logs)
                 _apply_reviewer_findings_from_full_logs(run, full_logs)
                 _apply_resolver_terminal_from_full_logs(run, full_logs)
                 _apply_ai_memory_from_full_logs(run, full_logs)

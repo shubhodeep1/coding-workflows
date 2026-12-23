@@ -445,9 +445,13 @@ def test_canary_grants_exactly_what_ci_jobs_request() -> None:
 
 def test_ci_side_effects_stay_push_only() -> None:
 	doc = _load(CI_WORKFLOW)
-	# The workflow-level group (cut-ci-runner-time Phases 2 and 4) cancels only pull_request and
+	# The workflow-level group (cut-ci-runner-time Phases 2 and 4) cancels pull_request and
 	# final-CI workflow_dispatch runs, and gives every other run its own run_id group, so the
-	# canary's schedule call never cancels a push run.
+	# canary's schedule call never cancels a push run. Issue #11239 adds one push arm: a newer
+	# push to an orchestrator/project-* branch cancels the superseded push run in its own
+	# ci-push-<ref> group (gated by INTEGRATION_PUSH_CI_CANCEL_SUPERSEDED). That arm needs
+	# github.event_name == 'push', so schedule and workflow_call runs still never cancel, and
+	# no other push arm (main, stable) may appear.
 	concurrency = doc.get("concurrency")
 	if concurrency is not None:
 		assert isinstance(concurrency, dict), "ci.yml concurrency must be a mapping"
@@ -457,7 +461,15 @@ def test_ci_side_effects_stay_push_only() -> None:
 		)
 		assert "format('ci-{0}', github.run_id)" in str(concurrency.get("group", ""))
 		cancel = str(concurrency.get("cancel-in-progress", ""))
-		assert "github.event_name == 'workflow_dispatch'" in cancel and "'push'" not in cancel
+		integration_push_arm = (
+			" || github.event_name == 'push' && startsWith(github.ref, 'refs/heads/orchestrator/project-')"
+			" && vars.INTEGRATION_PUSH_CI_CANCEL_SUPERSEDED != 'false'"
+		)
+		assert "github.event_name == 'workflow_dispatch'" in cancel
+		assert "'push'" not in cancel.replace(integration_push_arm, ""), (
+			"ci.yml's cancel-in-progress may cancel push runs only through the gated "
+			"orchestrator/project-* arm (issue #11239)"
+		)
 	for job_id, job in _jobs(doc).items():
 		assert "concurrency" not in job, (
 			f"ci.yml job {job_id} gained a concurrency group; include github.event_name in it so the "

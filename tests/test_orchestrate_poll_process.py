@@ -35953,6 +35953,86 @@ def test_integration_judge_invalid_answer_retries_end_at_lifetime_cap():
 	assert "lifetime dispatch cap (10) reached" in json.dumps(second["latest_state"])
 
 
+def test_integration_judge_prompt_too_long_is_not_retried():
+	"""#11775 (final PR #11706): the engine refused the judge prompt as too
+	long on every call. The refusal is named, spends one lifetime slot and
+	alerts once; the identical prompt is not sent again on the next tick."""
+	valid = {"action": "redispatch_resolver", "diagnosis": "d", "resolution_guidance": "g"}
+	too_long_line = (
+		"CLAUDE_POOL run role=INTEGRATION_JUDGE account=a outcome=prompt_too_long "
+		"reason=result_prompt_too_long exit_code=1"
+	)
+	env = {"MOCK_INTEGRATION_JUDGE_RUN_EXIT": "1", "MOCK_INTEGRATION_JUDGE_STDERR": too_long_line}
+	state = _base_state(status="in_progress")
+	state["integration_branch"] = "orchestrator/project-192"
+	state["integration_conflict_unresolved_ticks"] = 3
+	state["integration_conflict_total_dispatches"] = 1
+	run_kwargs = dict(
+		enable_validation="false", max_validate_cycles="3",
+		issue_labels={10: ["ai:implementing"]}, existing_branches=["main", "orchestrator/project-192"],
+		merge_conflict_on_sync=True, mock_local_integration_content_conflict=True,
+		codex_json=valid, env_overrides=env, capture_telegram_calls=True,
+	)
+	first = _run_poller(state=state, **run_kwargs)
+	first_output = first["stdout"] + first["stderr"]
+	first_state = first["latest_state"]
+	assert first_state["status"] != "failed", first_output[-2000:]
+	assert "INTEGRATION_JUDGE_INVALID pr=" in first_output and "reason=prompt_too_long rc=1 " in first_output, first_output[-2000:]
+	assert "reason=prompt_too_long total_dispatches=2 lifetime_max=10" in first_output
+	assert first_state["integration_conflict_total_dispatches"] == 2
+	marker = first_state["integration_judge_prompt_too_long"]
+	assert re.fullmatch(r"[0-9a-f]{64}", marker["prompt_sha256"])
+	too_long_alerts = [
+		note for note in first["telegram_notifications"]
+		if note["level"] == "WARNING" and "too long for the model" in note["message"]
+	]
+	assert len(too_long_alerts) == 1, first["telegram_notifications"]
+
+	second = _run_poller(state=first_state, **run_kwargs)
+	second_output = second["stdout"] + second["stderr"]
+	second_state = second["latest_state"]
+	assert "INTEGRATION_JUDGE_SKIPPED pr=" in second_output and "reason=prompt_too_long_identical" in second_output, second_output[-2000:]
+	assert "INTEGRATION_JUDGE_INVALID" not in second_output
+	assert second_state["integration_conflict_total_dispatches"] == 2
+	assert second_state["status"] != "failed"
+	assert second_state["integration_judge_prompt_too_long"] == {**marker, "skips": 1}
+	assert not any("too long for the model" in note["message"] for note in second["telegram_notifications"])
+
+	# The identical-prompt deferral is bounded: at the lifetime cap of skips
+	# the lifetime counter is raised to the cap, so the next tick ends it.
+	third_input = json.loads(json.dumps(second_state))
+	third_input["integration_judge_prompt_too_long"]["skips"] = 9
+	third = _run_poller(state=third_input, **run_kwargs)
+	third_output = third["stdout"] + third["stderr"]
+	assert "INTEGRATION_JUDGE_SKIPPED pr=" in third_output, third_output[-2000:]
+	assert third["latest_state"]["integration_judge_prompt_too_long"]["skips"] == 10
+	assert third["latest_state"]["integration_conflict_total_dispatches"] == 10
+
+
+def test_integration_judge_exit_without_prompt_too_long_line_stays_exit_reason():
+	"""A failed judge call without the sandbox's own prompt_too_long line
+	keeps the exit_<rc> reason and leaves no skip marker (#11775)."""
+	valid = {"action": "redispatch_resolver", "diagnosis": "d", "resolution_guidance": "g"}
+	state = _base_state(status="in_progress")
+	state["integration_branch"] = "orchestrator/project-192"
+	state["integration_conflict_unresolved_ticks"] = 3
+	state["integration_conflict_total_dispatches"] = 1
+	result = _run_poller(
+		state=state, enable_validation="false", max_validate_cycles="3",
+		issue_labels={10: ["ai:implementing"]}, existing_branches=["main", "orchestrator/project-192"],
+		merge_conflict_on_sync=True, mock_local_integration_content_conflict=True,
+		codex_json=valid,
+		env_overrides={
+			"MOCK_INTEGRATION_JUDGE_RUN_EXIT": "1",
+			# Another role's line, and one not at the start of a line, do not count.
+			"MOCK_INTEGRATION_JUDGE_STDERR": "x CLAUDE_POOL run role=INTEGRATION_JUDGE account=a outcome=prompt_too_long\nCLAUDE_POOL run role=RB_JUDGE account=a outcome=prompt_too_long exit_code=1",
+		},
+	)
+	output = result["stdout"] + result["stderr"]
+	assert "reason=exit_1 rc=1 " in output, output[-2000:]
+	assert "integration_judge_prompt_too_long" not in result["latest_state"]
+
+
 def _integration_cap_state(total: int, episode_base_sha: str) -> dict:
 	state = _base_state(status="in_progress")
 	state["integration_branch"] = "orchestrator/project-192"
@@ -38341,6 +38421,7 @@ def _prd_run(tmp_path: Path, state: dict, enabled: str = "true", judge_json: str
 		f"JUDGE_JSON={shlex.quote(judge_json)}\n"
 		f"export PERSIST_ORCH_REDECOMPOSE_ENABLED='{enabled}'\n"
 		"sanitize_codex_prompt_file() { :; }\n"
+		"_poller_judge_prompt_fit_budget() { :; }\n"
 		"_judge_isolation_should_run() { [ \"$1\" = WAVE_JUDGE ]; }\n"
 		f"poller_claude_judge() {{ cp \"$2\" '{prompts}'; cat '{tmp_path / 'model.txt'}' > \"$3\"; return {judge_rc}; }}\n"
 		f"post_tracking_comment() {{ printf '%s\\n' \"$1\" >> '{comments}'; }}\n"

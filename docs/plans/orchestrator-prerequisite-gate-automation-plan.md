@@ -1,5 +1,28 @@
 # Orchestrator Prerequisite-Gate Automation
 
+> **Refresh (plan audit, 2026-12-23).** Goals, scope and phases are
+> unchanged. Current locations of what the plan cites:
+> - The opencode cutover plan is archived:
+>   `docs/completed/opencode-review-autofix-cutover-plan.md`.
+> - The orchestrator auto-answer is posted by the "Orchestrator-managed fast
+>   path" step of `.github/workflows/clarify.yml` (about line 1404; the
+>   `/answer [auto-answered-by-orchestrator]` body is about line 1419).
+> - `.github/workflows/plan.yml` parses `BLOCKED:` in "Parse planning output"
+>   (about line 2548) and applies `ai:blocked` in "Handle blocked planning
+>   output" (about line 3057). Since the plan was written, a sequencing wait
+>   parks as `ai:waiting-on-dependency` (`scripts/dependency_wait_resume.py`)
+>   instead of `ai:blocked`; a smoke prerequisite is not a sequencing wait, so
+>   the satisfier is still needed.
+> - `scripts/dispatch_and_watch_workflow_run.sh` is no longer used only by
+>   `test-and-mark-stable.yml`: release-gate helpers
+>   (`scripts/stable_e2e_step_wait_review.sh`,
+>   `scripts/test_and_mark_stable_alt_model_runs.sh`,
+>   `scripts/comprehensive_test_and_release_gh_api.sh`) also call its
+>   `--stop-release-gate` mode. Reuse it without changing those modes.
+> - `.github/workflows/opencode-live-smoke.yml` already writes per-slug rows to
+>   `${runtime_dir}/results.tsv`; Phase A turns those rows into the results JSON
+>   and artifact instead of adding a second result format.
+
 ## Summary
 
 Let the orchestrator satisfy the machine-checkable prerequisites its own wave
@@ -19,7 +42,7 @@ Project #3845 (opencode cutover for `review_autofix`) encodes a human gate in
 each wave issue body: *"Re-dispatch `opencode-live-smoke.yml` … and record a
 successful run URL before starting this issue. If either editor slug fails or
 evidence is absent, emit `BLOCKED: …` rather than editing."*
-(`docs/plans/opencode-review-autofix-cutover-plan.md:381-384`, restated in the
+(`docs/completed/opencode-review-autofix-cutover-plan.md`, the opencode-live-smoke rollout steps, restated in the
 body of issues #3849 and #3865.)
 
 That instruction is correct and the planner honours it correctly. The problem
@@ -89,7 +112,7 @@ Two secondary defects make the gate harder to automate than it should be:
   `/answer`. No new trigger, no new schedule.
 - **Reuses the existing dispatcher:** `scripts/dispatch_and_watch_workflow_run.sh`
   already does dispatch-with-retry, registration polling, completion polling,
-  allowed-conclusion checking, and fail-open flags. It is used today only by
+  allowed-conclusion checking, and fail-open flags. When the plan was written it was used only by
   `.github/workflows/test-and-mark-stable.yml`. No second dispatcher is
   written (§15 reuse, §5 minimal change).
 - **No new supervisor** (§18.C): the work is bounded (one dispatch, one watch,
