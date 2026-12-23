@@ -4,6 +4,19 @@
 
 coding-workflows runs on GitHub-hosted runners, which are free for a public repository but limited to 40 jobs at once for the account. That limit was full all night on 2026-11-25/26 and jobs waited a median of 65 minutes. This plan keeps GitHub's 40 slots as the first choice and sends a pull request's final CI run to the existing DigitalOcean runner fleet only when the dispatching job has itself just waited for a runner, with a hard droplet cap and a monthly budget.
 
+> **Refresh (plan audit, 2026-12-23).** The three plans this one cites are
+> archived under `docs/completed/`. Since this plan was written, issue #11421
+> (owner decisions Q152 A, Q154 B) routes coding-workflows' final CI to
+> runner-scaler droplets by a different mechanism: the `ci.yml` input
+> `self_hosted` and the repo variable `CI_SELF_HOSTED_ENABLED` select the
+> per-run label `do-runner-ci-<run id>` for the read-only test jobs on every
+> routed run, the scaler serves it under `RUNNER_SCALER_CI_REPO` and reroutes a
+> run it cannot serve within `RUNNER_SCALER_CI_QUEUE_FALLBACK_MINUTES`, and the
+> scaler sets `CW_DO_OVERFLOW` (`RUNNER_SCALER_CI_OVERFLOW_VARIABLE`) when
+> hosted jobs wait 15 minutes, which other workflows read in `runs-on:`. Whether
+> this plan is retired or rebuilt on that mechanism is an open question for
+> the owner; the plan text below is otherwise unchanged.
+
 ## Automation and supervisor summary (§18.E)
 
 - **Scripts:** extends existing code only: the runner scaler service (`tools/runner_scaler/`), `scripts/pr_checks_lib.sh`, `scripts/review_final_ci_sweep.sh` and `.github/workflows/ci.yml`. No new script and nothing run by hand.
@@ -38,7 +51,7 @@ So nothing throttles the account below its limit. Demand exceeds it, in bursts: 
 
 ### What exists
 
-- `docs/plans/digitalocean-runners-for-consumer-pipelines-plan.md` (the "first plan"). Its Phase 1 (PR #9723, `PIPELINE_RUNS_ON` routing in 17 reusable workflows) and Phase 2 (PR #9725, `tools/runner_scaler/`) are on `main`. Its rollout R1 to R5 has not started: no stable release since v1.47.6, and the GitHub App and DigitalOcean token do not exist yet.
+- `docs/completed/digitalocean-runners-for-consumer-pipelines-plan.md` (the "first plan"). Its Phase 1 (PR #9723, `PIPELINE_RUNS_ON` routing in 17 reusable workflows) and Phase 2 (PR #9725, `tools/runner_scaler/`) are on `main`. Its rollout R1 to R5 has not started: no stable release since v1.47.6, and the GitHub App and DigitalOcean token do not exist yet.
 - First-plan decision **D15**: coding-workflows never moves to the fleet. The `runs-on` expression excludes it by `github.repository`, and `tools/runner_scaler/runner_scaler/config.py` drops it from `RUNNER_SCALER_REPOS` (`EXCLUDED_REPOS`, `reason=self_repo_excluded`). Reasons given: hosted minutes are free, a full move would cost about $2,000 to 2,400 a month, and fork pull requests would need same-repo-only routing.
 - The scaler serves one droplet per queued job whose labels are exactly `["do-runner"]`, in repositories on its allowlist (D6), size `s-4vcpu-8gb` at $0.07143 an hour (D7), at most 60 droplets (D8), in a dedicated VPC (D14).
 - Final CI is dispatched by `_pr_ensure_final_ci` (`scripts/pr_checks_lib.sh`, three `gh workflow run` call sites: docs-only, sync-quick, full) and `_pr_base_sync_dispatch_final_ci`. A dispatched run uses the pull request branch's copy of `ci.yml`.
@@ -315,8 +328,8 @@ Each step that creates or changes an external resource is ask-first and performe
 
 ## References
 
-- `docs/plans/digitalocean-runners-for-consumer-pipelines-plan.md` (PRs #9722, #9723, #9725)
-- `docs/plans/merge-lease-short-critical-section-plan.md` (project #10097)
-- `docs/plans/cut-ci-runner-time-plan.md`
+- `docs/completed/digitalocean-runners-for-consumer-pipelines-plan.md` (PRs #9722, #9723, #9725)
+- `docs/completed/merge-lease-short-critical-section-plan.md` (project #10097)
+- `docs/completed/cut-ci-runner-time-plan.md`
 - Issue #10156 (delta suite on `main`), issue #10131 (cancelled final CI posts a failure), issue #10048 (priority lane)
 - CLAUDE.md §1, §4, §6, §14, §15, §18, §22, §23, §27, §33
