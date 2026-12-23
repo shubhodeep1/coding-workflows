@@ -38,11 +38,11 @@
     "run_id": null
   },
   "sensitive": false,
-  "status": "candidate",
+  "status": "promoted",
   "summary": "Every change in this repo ships with companion fragments: an `agents.d/<issue>-<slug>.md` file and a `changelog.d/<issue>-<slug>.md` file. Plans should list both in the files touched.",
   "timestamps": {
     "created_at": "2026-12-23T16:14:01Z",
-    "promoted_at": null,
+    "promoted_at": "2026-12-23T16:15:49Z",
     "superseded_at": null
   }
 }
