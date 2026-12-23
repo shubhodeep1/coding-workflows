@@ -17377,6 +17377,9 @@ Conflicting files: ${_ihbc_cap_conflict_text}"
         '.integration_judge_prompt_too_long.skips = $skips |
          (if $skips >= $cap then .integration_conflict_total_dispatches = ([(.integration_conflict_total_dispatches // 0), $cap] | max) else . end)' \
         "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
+      # Persist the skip count here, as the sibling branches do, so the
+      # bound does not rely on a later state post in this tick.
+      post_state_comment || true
       echo "::warning::Integration judge prompt for PR #${final_pr} is unchanged since it was too long; deferring without consuming conflict dispatch budget (${integration_judge_too_long_skips}/${INTEGRATION_CONFLICT_LIFETIME_MAX} identical skips before the lifetime cap applies)." >&2
       return 0
     fi
