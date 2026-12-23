@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.8,
+  "details": "Merged implementation PRs consistently include a changelog.d/<issue>-<slug>.md file, and an agents.d/<issue>-<slug>.md file when documenting contracts. Plans should list these fragment paths in the touched-files scope so that scope checks and concurrent PRs do not collide on agents.md.",
+  "fingerprint": "ef4027f3217a2209c7e81cbb60c857b27d102c7aa35c0551d2d2922683f27b00",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51245158692",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51245158692",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11532",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11674",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11721",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11726",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11758",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11703",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11725",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11729",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11747",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11760"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261223042156_a933b348fe",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "active",
+  "summary": "Every behavior change in coding-workflows ships with a changelog.d fragment, and documentation additions go to agents.d fragments rather than agents.md directly.",
+  "timestamps": {
+    "created_at": "2026-12-23T04:21:56Z",
+    "promoted_at": "2026-12-23T04:22:34Z",
+    "superseded_at": null
+  }
+}
