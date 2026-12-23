@@ -67,7 +67,9 @@ EXPECTED_STEP_DECLARATIONS = {
 	# CI-repair issue (merged PR)" (#7216).
 	# 7 adds "Close answered not-planned decision" (#11134), which sends one
 	# WARNING (close failed, or ai:closed/comment missing) or DEBUG alert.
-	"plan.yml": ["${{ env.ALERT_MSG_LEVEL || vars.ALERT_MSG_LEVEL || 'WARNING' }}"] * 7,
+	# 8 adds "Re-file heal decision outside heal scope" (#11636), which sends
+	# one WARNING (create/close failed, ai:closed/comment missing) or DEBUG alert.
+	"plan.yml": ["${{ env.ALERT_MSG_LEVEL || vars.ALERT_MSG_LEVEL || 'WARNING' }}"] * 8,
 	# 3 = two notification steps + "Hand off CI-triage issue whose PR is no
 	# longer open" (#7540), which sends one WARNING or DEBUG alert.
 	# 4 adds "Hand off issue whose PR base branch disappeared" (#10872), which
