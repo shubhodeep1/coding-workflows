@@ -228,7 +228,10 @@ ipa_analyze()
 	local prompt="${IPA_WORKDIR}/prompt.md" model_out="${IPA_WORKDIR}/model-output.md" report="${IPA_WORKDIR}/report.md"
 	local notes="${IPA_WORKDIR}/check-notes.md" attempt=0 rc=0 check_rc=1 started remaining outcome="invalid"
 	local prompt_template="${REPO_ROOT}/prompts/mode-issue-pr-audit.txt"
-	rm -f "${notes}" "${report}" "${IPA_WORKDIR}/report.valid" "${IPA_WORKDIR}/actions.json"
+	# #10515: a valid first report that lacks actions (checker exit 3) is kept
+	# here while the one retry asks for the Actions section.
+	local kept="${IPA_WORKDIR}/report.md.attempt1"
+	rm -f "${notes}" "${report}" "${IPA_WORKDIR}/report.valid" "${IPA_WORKDIR}/actions.json" "${kept}" "${kept}.actions"
 	while [ "${attempt}" -lt 2 ]; do
 		attempt=$((attempt + 1))
 		remaining=$(( deadline - $(date +%s) ))
@@ -267,12 +270,25 @@ ipa_analyze()
 			--metric "model_tokens=unavailable" --metric "model_cost=unavailable"
 		check_rc=0
 		python3 -I -B "${SCRIPT_DIR}/check_issue_pr_audit_report.py" --report "${report}" --digest "${IPA_WORKDIR}/digest.json" --errors-out "${notes}" || check_rc=$?
-		if [ "${check_rc}" -eq 0 ]; then
+		if [ "${check_rc}" -eq 0 ] || { [ "${check_rc}" -eq 3 ] && [ "${attempt}" -ge 2 ]; }; then
 			outcome="valid"
 			[ "${attempt}" -gt 1 ] && outcome="retried"
 			break
 		fi
+		if [ "${check_rc}" -eq 3 ]; then
+			cp -p -- "${report}" "${kept}"
+			rm -f -- "${kept}.actions"
+			[ -f "${IPA_WORKDIR}/actions.json" ] && cp -p -- "${IPA_WORKDIR}/actions.json" "${kept}.actions"
+		fi
 	done
+	if [ "${outcome}" = "invalid" ] && [ -s "${kept}" ]; then
+		# The retry failed or ran out of time: keep the valid first report.
+		mv -f -- "${kept}" "${report}"
+		rm -f -- "${IPA_WORKDIR}/actions.json"
+		[ -f "${kept}.actions" ] && mv -f -- "${kept}.actions" "${IPA_WORKDIR}/actions.json"
+		outcome="valid"
+	fi
+	rm -f -- "${kept}" "${kept}.actions"
 	echo "ISSUE_PR_AUDIT_REPORT outcome=${outcome} attempts=${attempt}"
 	if [ "${outcome}" != "invalid" ]; then
 		: > "${IPA_WORKDIR}/report.valid"

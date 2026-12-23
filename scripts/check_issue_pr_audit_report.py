@@ -16,7 +16,11 @@ text and never echoes it. It prints exactly one line to stdout:
 * the optional ``## Actions`` heading (OPTIONAL_HEADINGS, #10515), when
   present, appears once, after ``## Clean Items`` and before
   ``## Metrics Appendix`` (otherwise ``order_ok=false``); a report without it
-  stays valid, and ``actions_missing`` only adds a retry note;
+  stays valid. ``actions_missing`` is set when the digest has actionable
+  blocked entries but the section is absent or holds no action line (the
+  finalized section reads ``none`` when the model's json block was missing,
+  malformed or fully dropped); it never makes the report invalid, but it
+  writes the retry notes and exits 3, so the run script retries once;
 * every deep-reviewed flagged item and every new blocked item of
   ``--digest`` (its URL, or its ``private:<hash>#<n>`` label) is mentioned
   before the Actions section and the Metrics Appendix (entries marked ``omitted`` at the model input
@@ -29,7 +33,9 @@ text and never echoes it. It prints exactly one line to stdout:
 ``--errors-out FILE`` writes a fixed-vocabulary summary (headings and counts,
 never report text) the run script appends to the retry prompt.
 
-Exit codes: 0 valid, 1 invalid, 2 the report or digest could not be read.
+Exit codes: 0 valid, 1 invalid, 2 the report or digest could not be read,
+3 valid but ``actions_missing`` (scripts/issue_pr_audit_run.sh retries once
+and keeps this report when the retry is not better).
 Stdlib only; no network.
 """
 
@@ -101,10 +107,11 @@ def check(text: str, digest: dict, min_bytes: int = DEFAULT_MIN_BYTES) -> dict:
 		metrics_line = next((index for index, name in heading_lines if name == "Metrics Appendix"), None)
 		if len(action_lines) > 1 or clean_line is None or metrics_line is None or not clean_line < action_lines[0] < metrics_line:
 			order_ok = False
-	actions_missing = not action_lines and any(
-		isinstance(entry, dict) and entry.get("actionable") and not entry.get("omitted") for entry in digest.get("blocked") or []
-	)
 	sections = split_sections(text)
+	# #10515: finalize writes one "- " line per valid action, else "none".
+	actions_missing = any(
+		isinstance(entry, dict) and entry.get("actionable") and not entry.get("omitted") for entry in digest.get("blocked") or []
+	) and (not action_lines or not any(line.startswith("- ") for line in sections.get("Actions", "").splitlines()))
 	# The script-written Actions lines do not count as mentions (#10515).
 	body = ACTIONS_CUT_RE.split(text.split("\n## Metrics Appendix", 1)[0], 1)[0]
 	missing_refs = [ref for ref in required_refs(digest) if not re.search(re.escape(ref) + r"(?![0-9])", body)]
@@ -174,8 +181,11 @@ def main(argv: list[str] | None = None) -> int:
 		return 2
 	result = check(text, digest, args.min_bytes)
 	print(summary_line(result))
-	if args.errors_out and not result["valid"]:
+	if args.errors_out and (not result["valid"] or result["actions_missing"]):
 		Path(args.errors_out).write_text(retry_notes(result), encoding="utf-8")
+	if result["valid"] and result["actions_missing"]:
+		# Valid, but no action for an actionable item: the run script retries once.
+		return 3
 	return 0 if result["valid"] else 1
 
 

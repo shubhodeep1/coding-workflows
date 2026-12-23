@@ -144,3 +144,24 @@ def test_actions_missing_retry_note_only_with_actionable_items() -> None:
 	assert checker.check(_report(), omitted)["actions_missing"] is False
 	notes = checker.retry_notes(checker.check(_report(Observations=None), DIGEST))
 	assert "then the optional `## Actions`" in notes and "Add the `## Actions`" not in notes
+
+
+def test_actions_none_with_actionable_items_counts_as_missing() -> None:
+	# finalize writes "none" when the json block was missing, malformed or fully dropped.
+	digest = {"items": DIGEST["items"], "blocked": [{"display": BLOCKED, "new": True, "actionable": True}]}
+	result = checker.check(_with_actions(_report(), body="none"), digest)
+	assert result["valid"] and result["actions_missing"] is True
+	assert checker.check(_with_actions(_report(), body="none"), DIGEST)["actions_missing"] is False
+
+
+def test_main_exits_3_and_writes_notes_when_only_actions_are_missing(tmp_path: Path) -> None:
+	digest = {"items": DIGEST["items"], "blocked": [{"display": BLOCKED, "new": True, "actionable": True}]}
+	(tmp_path / "digest.json").write_text(json.dumps(digest), encoding="utf-8")
+	(tmp_path / "report.md").write_text(_report(), encoding="utf-8")
+	notes = tmp_path / "notes.md"
+	args = ["--report", str(tmp_path / "report.md"), "--digest", str(tmp_path / "digest.json"), "--errors-out", str(notes)]
+	assert checker.main(args) == 3
+	assert "Add the `## Actions` section" in notes.read_text(encoding="utf-8")
+	notes.unlink()
+	(tmp_path / "report.md").write_text(_with_actions(_report()), encoding="utf-8")
+	assert checker.main(args) == 0 and not notes.exists()

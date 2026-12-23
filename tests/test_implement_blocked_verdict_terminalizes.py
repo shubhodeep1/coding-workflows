@@ -339,7 +339,8 @@ def test_implement_records_setup_operator_steps_after_the_pr() -> None:
 	assert "continue-on-error: true" in block
 	assert "SETUP_OPERATOR_STEP_ENABLED: ${{ vars.SETUP_OPERATOR_STEP_ENABLED || 'true' }}" in block
 	assert "AI_COMMENT_SIGNING_SECRET" not in block
-	assert 'setup_op_dir="${IMPLEMENT_STAGED_SUPPORT_RUN_DIR:-scripts}"' in block
+	assert 'setup_op_dir="${IMPLEMENT_STAGED_SUPPORT_RUN_DIR:-}"' in block
+	assert '[ -z "${setup_op_dir}" ]' in block and '[ -L "${setup_op_dir}/setup_required_operator_step.sh" ]' in block
 	assert 'bash "${setup_op_dir}/setup_required_operator_step.sh"' in block
 
 
