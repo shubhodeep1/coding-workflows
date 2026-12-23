@@ -678,6 +678,9 @@ class ParityTest(unittest.TestCase):
 		("ai/issue-5", "ai/issue-5", None, ["ai:priority"], [(5, ["ai:priority"])], "null"),
 		("ai/issue-5", "ai/issue-5", True, ["ai:priority"], [(5, ["ai:priority"])], "false"),
 		("ai/issue-5", "ai/issue-6", False, ["ai:priority"], [(5, ["ai:priority"])], "null"),
+		# A fork head with only the linked issue's wanted label: false in both.
+		("ai/issue-5", "ai/issue-5", True, None, [(5, ["ai:priority"])], "false"),
+		("ai/issue-5", "ai/issue-5", True, ["bug"], [(5, ["ai:priority"])], "false"),
 	]
 
 	def test_own_label_tri_state_parity(self) -> None:

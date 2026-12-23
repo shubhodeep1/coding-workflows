@@ -640,8 +640,9 @@ _mt_pr_meta_prefetch()
 # listed head. With such a label a fork head gives 1 (any head, as the jq
 # lane gives false), and an unknown fork state or headRefName gives 2 (any
 # head, as the jq lane gives null: a `${MT_PREFIX}<M>` head does not fall
-# through to the linked-issue rules below, which never read cross_repo). No
-# cache entry, or one without pr_labels, keeps the earlier result.
+# through to the linked-issue rules below). No cache entry, or one without
+# pr_labels, keeps the earlier result. The linked-issue rules give 1 for a
+# cached cross_repo true (a fork head), as the jq lane gives false.
 _mt_pr_is_priority()
 {
 	local pr="$1" head_ref="$2" issue_ref meta own_label_state="none"
@@ -671,6 +672,12 @@ _mt_pr_is_priority()
 	fi
 	[ -n "${_MT_META_CACHE[${pr}]+x}" ] || return 2
 	meta="${_MT_META_CACHE[${pr}]}"
+	# A known fork head is never priority, as in pr_priority_lane_verified
+	# (cross_repo true gives false there before its linked-issue rule). A
+	# missing or null cross_repo keeps the earlier linked-issue result.
+	if printf '%s' "${meta}" | jq -e '.cross_repo == true' >/dev/null 2>&1; then
+		return 1
+	fi
 	if ! printf '%s' "${meta}" | jq -e --arg h "${head_ref}" '.head_ref == $h' >/dev/null 2>&1; then
 		return 2
 	fi
