@@ -2639,6 +2639,9 @@ jobs:
           # by default) of no state change, so the release gate heals only
           # resets under that limit. GH_RETRY_MAX_ATTEMPTS=2 keeps it to one
           # such wait per call (the cap applies to each wait, not the total).
+          # It also limits transient (5xx/network) retries to 2 per call, so a
+          # failed read backs off attempt*15 s (15-60 s) before the next outer
+          # try; this keeps the old ~3 min outage tolerance (25 -> 10 attempts).
           implement_comments_rl_max_wait=3600
           comments_pages_file="$(mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/implement-issue-comments.XXXXXX")"
           for attempt in 1 2 3 4 5; do
@@ -2654,7 +2657,7 @@ jobs:
                 break
               fi
               echo "Attempt ${attempt}: API call failed, retrying..."
-              sleep $((attempt * 2))
+              sleep $((attempt * 15))
               continue
             fi
             issue_comments_read_ok="true"
