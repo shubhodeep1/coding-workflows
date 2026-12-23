@@ -52,6 +52,52 @@
 >   same script and entry with its own rescope mode; the two edits are
 >   independent, and whichever phase lands second keeps the other's wording.
 
+> **Refresh (plan autopilot audit, 2026-12-23).** Goals, scope and phases are
+> unchanged; none of the four phases has shipped (no `HEAL_MAIN_FIX_DEDUPE_ENABLED`,
+> `HEAL_HARNESS_SCOPE_ENABLED`, `HEAL_SOURCE_RESOLVED_CLOSE_ENABLED`,
+> `VALIDATION_HARNESS_INTEGRATION_RESUME_ENABLED`, `validation-route-fix` or
+> `ai:heal-source-resolved` anywhere under `scripts/`, `.github/` or `tests/`).
+> What moved since the plan was written:
+> - **Line numbers no longer match.** Every `file:line` below describes the code
+>   when the plan was written; locate code by the function or variable named
+>   with it. Current locations, for orientation: `render_heal_scope_marker`
+>   (`scripts/workflow_failure_heal.py` about 5383), `_heal_scope_marker_shape_ok`
+>   (about 5443), `verify_heal_scope` (about 5498), `_safe_heal_path` (about 5112),
+>   `_SOFT_LOG_PATTERNS` (about 830), `VALIDATION_WRAPPER_WORKFLOW_FILES` (about
+>   200), `budget_decision` (about 6970), `compose_occurrence_comment` (about
+>   9380), `HEAL_QUEUE_JOBS` (about 10802), `heal_queue_position` (about 10847),
+>   `_heal_regular_file_at_ref` (about 11658), `_cmd_heal_scope` (about 12112);
+>   `SCOPE_INPUTS_FROZEN` (`scripts/workflow_failure_heal_intake.sh` about 4010)
+>   and `_heal_fetch_issue_list` (about 1047); `SUFFIXES` and `allowed()` in
+>   `scripts/review_untrusted_workspace.py` (about 37 and 245) and its transfer
+>   scope-entry check (about 1173); the three `VALIDATION_FAILURE_SUMMARY` lines
+>   in `scripts/validate_process.sh` (about 61, 1372, 2182); and
+>   `_branch_head_sha`, `validation_harness_local_fp`,
+>   `_validation_harness_hold_compare`, `_validation_harness_hold_issue_state`,
+>   `_validation_harness_hold_resume`, `validation_harness_hold_tick` and its
+>   `not_planned)` arm in `scripts/orchestrate_poll_process.sh` (about 8319,
+>   22358, 22469, 22516, 22688, 22763, 22899).
+> - **`render_heal_scope_marker` has two more inputs.** It now also takes
+>   `suspect_files` (Refs #8434) and `step_scripts` (AUD-003, #11209), and its
+>   order is: crash file, workflow paths, step scripts, the first
+>   `HEAL_SCOPE_SUBJECT_RESERVE` (8) subjects, suspect files, changed files, the
+>   remaining subjects. Phase 2 step 6 therefore places the harness subjects
+>   after the step scripts and before the subject reserve, and keeps the
+>   suspect-file and step-script handling unchanged. The step-script glob
+>   special case it mirrors is `_HEAL_SCOPE_STEP_GLOB_RE` (about 5306).
+>   `docs/plans/heal-scope-linked-runs-script-closure-plan.md` (P2) also
+>   reorders this function for self-repo `workflow_run` heals; the harness
+>   subjects apply only to `validation_failure` heals, so whichever plan lands
+>   second keeps the other's ordering for its own report kind.
+> - **The transfer scope-entry check still rejects the step-script glob**
+>   (`review_untrusted_workspace.py` about 1173 accepts only `tests/**`,
+>   `changelog.d/*.md`, `[A-Za-z0-9_./-]+` and `agents.d/<N>-*.md`), and `.j2`
+>   is still absent from `SUFFIXES`, so Phase 2 step 8 is still needed as written.
+> - **The poller cron is `*/15 * * * *`** (`workflow-templates/ai-orchestrate-poll.yml`,
+>   `.github/workflows/internal-orchestrate-poll.yml`) since the run-volume
+>   work, not `*/5`. Phase 4 runs once per poller tick either way; only the
+>   resume latency changes.
+
 ## Summary
 
 Remove the three places where a workflow-failure heal needs a person today, all seen on heal #8182 (for shubhodeep1/fun-token-multi-chain#579):
@@ -67,7 +113,7 @@ The work ships as four independent phases, each behind a default-on switch.
 | Item | Answer |
 |---|---|
 | New scripts | None. All work extends existing scripts: `scripts/workflow_failure_heal_intake.sh`, `scripts/workflow_failure_heal.py`, `scripts/workflow_failure_heal_recovery_scan.sh`, `scripts/validate_process.sh`, `scripts/review_untrusted_workspace.py`, `scripts/orchestrate_poll_process.sh`. |
-| Scheduler entry points | **Phase 1:** the existing intake job in `.github/workflows/workflow-failure-heal-intake.yml` (`repository_dispatch` / `workflow_run` / hourly `schedule` / `workflow_dispatch`). **Phase 2:** the same intake job, plus the consumer validate run (`.github/workflows/validate.yml`, which runs `scripts/validate_process.sh`). **Phase 3:** a new job `source-resolved-scan` in `.github/workflows/workflow-failure-heal-intake.yml`, on the existing `cron: "41 * * * *"` schedule (line 50), schedule only (the workflow's `workflow_dispatch` requires `payload_json` and always runs the intake job, lines 51-56 and 89-90). **Phase 4:** the consumer poller (`workflow-templates/ai-orchestrate-poll.yml`, `*/5` cron, calling `orchestrate_poll.yml@stable`). |
+| Scheduler entry points | **Phase 1:** the existing intake job in `.github/workflows/workflow-failure-heal-intake.yml` (`repository_dispatch` / `workflow_run` / hourly `schedule` / `workflow_dispatch`). **Phase 2:** the same intake job, plus the consumer validate run (`.github/workflows/validate.yml`, which runs `scripts/validate_process.sh`). **Phase 3:** a new job `source-resolved-scan` in `.github/workflows/workflow-failure-heal-intake.yml`, on the existing `cron: "41 * * * *"` schedule (line 50), schedule only (the workflow's `workflow_dispatch` requires `payload_json` and always runs the intake job, lines 51-56 and 89-90). **Phase 4:** the consumer poller (`workflow-templates/ai-orchestrate-poll.yml`, `*/15` cron, calling `orchestrate_poll.yml@stable`). |
 | Long-running supervisor | Not needed (§18.C). Phase 3 is a scheduled scan. Phase 4 runs inside the existing poller tick. |
 | DB work / gates | No MongoDB collections (§10 N/A). Idempotency gates are marker comments and poller state fields, listed per phase. |
 | `docs/scripts-pending-removal.md` | No entry. No single-use or long-running script or supervisor is introduced (§18.F). |
