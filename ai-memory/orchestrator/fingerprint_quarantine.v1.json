@@ -82,6 +82,46 @@
     },
     {
       "consecutive_unchanged_runs": 1,
+      "first_seen_run_id": "51229101635",
+      "fp_key": [
+        "scripts/workflow_failure_heal_pr_reconcile.sh",
+        "\\#\\ fetch_failed,\\ nothing\\ pushed\\)\\ when\\ that\\ fails\\."
+      ],
+      "issue_key": "11678",
+      "last_seen_run_id": "51229101635"
+    },
+    {
+      "consecutive_unchanged_runs": 1,
+      "first_seen_run_id": "51229101635",
+      "fp_key": [
+        "scripts/workflow_failure_heal_pr_reconcile.sh",
+        "\\#\\ have\\ full\\ ancestry\\.\\ A\\ failure\\ is\\ handled\\ like\\ fetch_failed\\ \\(no\\ push\\)\\."
+      ],
+      "issue_key": "11678",
+      "last_seen_run_id": "51229101635"
+    },
+    {
+      "consecutive_unchanged_runs": 1,
+      "first_seen_run_id": "51229101635",
+      "fp_key": [
+        "scripts/workflow_failure_heal_pr_reconcile.sh",
+        "\\#\\ is\\ shallow,\\ and\\ closes\\ the\\ heal\\ PR\\ as\\ source_merged_unshallow_failed\\ \\(like"
+      ],
+      "issue_key": "11678",
+      "last_seen_run_id": "51229101635"
+    },
+    {
+      "consecutive_unchanged_runs": 1,
+      "first_seen_run_id": "51229101635",
+      "fp_key": [
+        "scripts/workflow_failure_heal_pr_reconcile.sh",
+        "\\&\\&\\ !\\ git\\ fetch\\ \\-\\-quiet\\ \\-\\-no\\-tags\\ \\-\\-unshallow\\ origin\\ main\\ >/dev/null\\ 2>\\&1;\\ then"
+      ],
+      "issue_key": "11678",
+      "last_seen_run_id": "51229101635"
+    },
+    {
+      "consecutive_unchanged_runs": 1,
       "first_seen_run_id": "26993788694",
       "fp_key": [
         "scripts/review_conflict_resolve.sh",
