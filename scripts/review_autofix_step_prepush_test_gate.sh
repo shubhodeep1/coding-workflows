@@ -1285,7 +1285,7 @@ review_prepush_test_gate_persist_loop()
 	local turn=0 eff prev_eff="" stop="" last_reason="" run_dir status_line now caused rest
 	review_prepush_test_gate_acceptance_eval "${final}"
 	eff=$(( ${pr_caused:-0} + rpg_persist_extra ))
-	rpg_run_wall=$(( rpg_timeout * 60 + 120 ))
+	rpg_run_wall=$(( rpg_timeout * 60 + 300 ))
 	if [ "${rpg_mode}" != repair ]; then
 		stop=report_mode
 		[ "${eff}" -le 0 ] || rpg_repair="not run (report mode)"
@@ -1493,7 +1493,10 @@ review_prepush_test_gate_main()
 	if [ -n "${root}" ] && [ -d "${root}/source/node_modules" ] && [ ! -L "${root}/source/node_modules" ]; then
 		rpg_node_modules="${root}/source/node_modules"
 	fi
-	local fit_minutes=$(( (rpg_step_budget - (SECONDS - rpg_started) - 120) / 60 ))
+	# One run (timeout + 300 s: the wrapper's 240 s wall past the budget, which
+	# covers the 90 s baseline floor and start-up, plus 60 s; issue #11785)
+	# must still fit what is left of the step budget.
+	local fit_minutes=$(( (rpg_step_budget - (SECONDS - rpg_started) - 300) / 60 ))
 	if [ "${fit_minutes}" -lt 1 ]; then
 		review_prepush_test_gate_log "outcome=skipped reason=step_budget"
 		rpg_image="" rpg_image_reason="step_budget"
@@ -1514,7 +1517,7 @@ review_prepush_test_gate_main()
 		review_prepush_test_gate_persist_loop
 	fi
 	if [ "${rpg_persist_on}" != true ] && [ "${initial}" = fail ] && [ "${pr_caused:-0}" -gt 0 ] 2>/dev/null; then
-		rpg_run_wall=$(( rpg_timeout * 60 + 120 ))
+		rpg_run_wall=$(( rpg_timeout * 60 + 300 ))
 		if [ "${rpg_mode}" = repair ] && [ $(( SECONDS - rpg_started + rpg_editor_reserve + rpg_run_wall )) -gt "${rpg_step_budget}" ]; then
 			review_prepush_test_gate_log "outcome=repair_skipped reason=step_budget"
 			rpg_repair="skipped (step time budget)"
@@ -1768,7 +1771,7 @@ review_prepush_test_gate_integration_main()
 				# Re-run the gate on the repaired head; a repair that leaves
 				# PR-caused failures is not pushed (the later env line wins).
 				left=$(( step_budget - (SECONDS - step_started) ))
-				if [ "${left}" -lt $(( ${rpg_timeout:-15} * 60 + 120 )) ]; then
+				if [ "${left}" -lt $(( ${rpg_timeout:-15} * 60 + 300 )) ]; then
 					repair="committed (re-run skipped: step time budget)"
 				else
 					status_line="$(review_prepush_test_gate_cmd_gate --phase integration --worktree "${rpg_worktree}" --base "${base}" \
