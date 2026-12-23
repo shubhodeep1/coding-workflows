@@ -16,10 +16,13 @@ jobs:
     runs-on: ${{ vars.PIPELINE_RUNS_ON == 'do-runner' && 'do-runner' || (vars.CW_DO_OVERFLOW == 'true' && github.repository == 'shubhodeep1/coding-workflows' && github.run_attempt == '1' && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && format('do-runner-ci-{0}', github.run_id)) || 'ubuntu-latest' }}
     # 20 minutes on every run except a real ai-memory history trim (switch on,
     # on the schedule or a dispatch with history_trim=true) or a restore,
-    # which get 45 for the full-history fetch and bundle (issue #11767). The
+    # which get 60 for the full-history fetch and bundle (issue #11767): the
+    # reachable step caps add up to 51 minutes (3+3+10+20+15) before the
+    # uncapped checkout, compaction and bundle upload, and the job must not
+    # end apply between the forced push and the tree read-back. The
     # release gate's dispatch keeps 20, so test-and-mark-stable.yml's
     # registration + 20 x 60 < completion budget still holds.
-    timeout-minutes: ${{ (((vars.AI_MEMORY_HISTORY_TRIM_MODE == 'on') && (github.event_name == 'schedule' || github.event.inputs.history_trim == 'true')) || (github.event.inputs.history_restore != '')) && 45 || 20 }}
+    timeout-minutes: ${{ (((vars.AI_MEMORY_HISTORY_TRIM_MODE == 'on') && (github.event_name == 'schedule' || github.event.inputs.history_trim == 'true')) || (github.event.inputs.history_restore != '')) && 60 || 20 }}
     steps:
       - name: Resolve workflow support ref
         id: promote_candidate_ref
@@ -445,9 +448,20 @@ jobs:
             echo "AI_MEMORY_HISTORY_TRIM mode=$(printf '%s' "${trim_mode}" | cut -c1-20) outcome=skipped reason=support_unavailable ${trim_fields}"
             exit 0
           fi
-          python3 "${trim_script}" prepare \
+          # Bounded below the 20-minute step cap so a slow fetch, bundle or
+          # restore download still ends with one AI_MEMORY_HISTORY_TRIM line
+          # (reason=prepare_timeout) instead of a silent step kill. Nothing
+          # is pushed before apply, so a timeout here changes nothing.
+          timeout --kill-after=30 1080 python3 "${trim_script}" prepare \
             --output-dir "${RUNNER_TEMP:-/tmp}/ai-memory-history-trim" \
             --repo-root "${GITHUB_WORKSPACE}"
+          prepare_status=$?
+          if [ "${prepare_status}" -eq 124 ] || [ "${prepare_status}" -eq 137 ]; then
+            echo "::warning::ai-memory history trim prepare timed out; nothing changed."
+            echo "AI_MEMORY_HISTORY_TRIM mode=$(printf '%s' "${trim_mode}" | cut -c1-20) outcome=error reason=prepare_timeout ${trim_fields}"
+            exit 0
+          fi
+          exit "${prepare_status}"
 
       # Backup leg two (the backup ref is pushed by the apply step): the
       # verified bundle of the old branch, kept 90 days. A failed upload
@@ -488,15 +502,18 @@ jobs:
             --repo-root "${GITHUB_WORKSPACE}"
           apply_status=$?
           trim_outcome="$(jq -r '.outcome // ""' "${trim_dir}/apply_result.json" 2>/dev/null || true)"
+          trim_reason="$(jq -r '.reason // ""' "${trim_dir}/apply_result.json" 2>/dev/null || true)"
           tg_helpers="${GITHUB_WORKSPACE}/.codex-workflow-src/scripts/tg_helpers.sh"
           case "${trim_outcome}" in
             tree_mismatch|trimmed|restored)
               trim_level="DEBUG"
+              # verify_incomplete: the push landed but the tree was never read back.
+              [ "${trim_reason}" = "verify_incomplete" ] && trim_level="WARNING"
               [ "${trim_outcome}" = "tree_mismatch" ] && trim_level="ERROR"
               if [ -f "${tg_helpers}" ] && [ ! -L "${tg_helpers}" ]; then
                 # shellcheck source=/dev/null
                 if source "${tg_helpers}"; then
-                  tg_send_msg "ai-memory history trim in ${GITHUB_REPOSITORY}: outcome=${trim_outcome} (run ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})" "${trim_level}" || true
+                  tg_send_msg "ai-memory history trim in ${GITHUB_REPOSITORY}: outcome=${trim_outcome} reason=$(printf '%s' "${trim_reason:-none}" | tr -cd 'a-z_' | cut -c1-40) (run ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})" "${trim_level}" || true
                 fi
               fi
               ;;

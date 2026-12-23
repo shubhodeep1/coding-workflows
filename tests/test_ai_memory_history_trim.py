@@ -607,6 +607,7 @@ def test_invalid_restore_source_refused(origin_env: OriginEnv, capsys, monkeypat
 		{"path": ".github/workflows/ci.yml", "head_branch": "main", "event": "schedule"},
 		{"path": ".github/workflows/ai-memory-maintenance.yml", "head_branch": "feature", "event": "schedule"},
 		{"path": ".github/workflows/ai-memory-maintenance.yml", "head_branch": "main", "event": "pull_request"},
+		{"path": ".github/workflows/ci.yml@refs/heads/main", "head_branch": "main", "event": "schedule"},
 	],
 )
 def test_restore_run_must_be_a_trusted_maintenance_run(origin_env: OriginEnv, monkeypatch, run_payload) -> None:
@@ -618,6 +619,37 @@ def test_restore_run_must_be_a_trusted_maintenance_run(origin_env: OriginEnv, mo
 	monkeypatch.setattr(trim.subprocess, "run", no_download)
 	with pytest.raises(trim.TrimError, match="restore_run_not_trusted"):
 		trim._download_restore_bundle("owner/repo", "99", "main", origin_env.root)
+
+
+def _fake_gh_download(monkeypatch: pytest.MonkeyPatch, attempts: list[str]) -> None:
+	def fake_run(argv: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+		assert argv[:3] == ["gh", "run", "download"]
+		download_dir = Path(argv[argv.index("--dir") + 1])
+		for attempt in attempts:
+			target = download_dir / f"ai-memory-history-backup-99-{attempt}" / "ai-memory.bundle"
+			target.parent.mkdir(parents=True, exist_ok=True)
+			target.write_text("bundle", encoding="utf-8")
+		return subprocess.CompletedProcess(argv, 0, "", "")
+
+	monkeypatch.setattr(trim.subprocess, "run", fake_run)
+
+
+def test_restore_run_path_with_ref_suffix_is_trusted(origin_env: OriginEnv, monkeypatch) -> None:
+	# The Actions API returns the run path with an "@<ref>" suffix.
+	payload = {"path": ".github/workflows/internal-memory-maintenance.yml@refs/heads/main", "head_branch": "main", "event": "schedule"}
+	_install_fake_api(monkeypatch, origin_env, run_payload=payload)
+	_fake_gh_download(monkeypatch, ["1"])
+	bundle, name = trim._download_restore_bundle("owner/repo", "99", "main", origin_env.root)
+	assert name == "ai-memory-history-backup-99-1"
+	assert bundle.is_file()
+
+
+def test_restore_rerun_picks_newest_attempt_bundle(origin_env: OriginEnv, monkeypatch) -> None:
+	payload = {"path": ".github/workflows/ai-memory-maintenance.yml@refs/heads/main", "head_branch": "main", "event": "workflow_dispatch"}
+	_install_fake_api(monkeypatch, origin_env, run_payload=payload)
+	_fake_gh_download(monkeypatch, ["1", "2", "10"])
+	_bundle, name = trim._download_restore_bundle("owner/repo", "99", "main", origin_env.root)
+	assert name == "ai-memory-history-backup-99-10"
 
 
 # ---------------------------------------------------------------------------
@@ -730,6 +762,8 @@ def test_workflow_steps_order_ids_and_defaults() -> None:
 	assert "github.event.inputs.history_trim == 'true'" in env["AI_MEMORY_HISTORY_TRIM_EVENT_ALLOWED"]
 	assert "reason=disabled" in prepare_step["run"]
 	assert "reason=support_unavailable" in prepare_step["run"]
+	assert "reason=prepare_timeout" in prepare_step["run"]
+	assert "timeout --kill-after=30 1080 python3" in prepare_step["run"]
 	assert '"${GITHUB_WORKSPACE}/.codex-workflow-src/scripts/ai_memory_history_trim.py"' in prepare_step["run"]
 	assert "${{" not in prepare_step["run"]
 
@@ -748,6 +782,7 @@ def test_workflow_steps_order_ids_and_defaults() -> None:
 	assert apply_step["env"]["AI_MEMORY_HISTORY_BACKUP_UPLOAD_OUTCOME"] == "${{ steps.ai_memory_history_backup_upload.outcome }}"
 	assert "/.codex-workflow-src/scripts/ai_memory_history_trim.py" in apply_step["run"]
 	assert "tg_send_msg" in apply_step["run"]
+	assert "verify_incomplete" in apply_step["run"]
 	assert "${{" not in apply_step["run"]
 
 

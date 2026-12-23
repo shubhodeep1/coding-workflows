@@ -519,7 +519,7 @@ def test_pool_steps_are_capped_inside_the_job_budget() -> None:
 		assert isinstance(minutes, int), name
 		capped += minutes
 	# Checkouts and "Run memory compaction" keep room inside the job cap.
-	# The job cap is an expression since issue #11767 (45 minutes only for an
+	# The job cap is an expression since issue #11767 (60 minutes only for an
 	# ai-memory history trim or restore); its smallest value is the bound.
 	job_minutes = job["timeout-minutes"]
 	if not isinstance(job_minutes, int):

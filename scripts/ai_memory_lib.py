@@ -3993,6 +3993,8 @@ def persist_memory_operation(
                 reclone_started = time.monotonic()
                 clone_dir = _clone_write_dir([])
                 clone_ms += _memory_persist_elapsed_ms(reclone_started)
+                # The re-clone is the base this write is built on (#11767).
+                write_base = _memory_write_base(clone_dir, memory_branch)
                 clone_is_sparse = False
             checkout_files = _memory_checkout_file_count(clone_dir) if sparse_switch_on else -1
 
@@ -4012,6 +4014,7 @@ def persist_memory_operation(
                     reclone_started = time.monotonic()
                     clone_dir = _clone_write_dir([])
                     clone_ms += _memory_persist_elapsed_ms(reclone_started)
+                    write_base = _memory_write_base(clone_dir, memory_branch)
                     # Restart the write timer so the re-clone counts in
                     # clone_ms only and write_ms covers the second write.
                     write_started = time.monotonic()

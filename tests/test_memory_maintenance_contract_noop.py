@@ -32,7 +32,7 @@ _JOB_TIMEOUT_EXPR_RE = re.compile(r"^\$\{\{.*\)\s*&&\s*(\d+)\s*\|\|\s*(\d+)\s*\}
 
 
 def _job_timeout_minutes(job: dict[str, Any], *, history_trim: bool = False) -> int:
-	# The job timeout is an expression since issue #11767: 45 minutes for a
+	# The job timeout is an expression since issue #11767: 60 minutes for a
 	# real ai-memory history trim or restore, 20 for every other run
 	# (including the release gate's dispatch).
 	value = job["timeout-minutes"]
@@ -48,7 +48,7 @@ def _job_timeout_minutes(job: dict[str, Any], *, history_trim: bool = False) -> 
 def test_job_timeout_expression_values() -> None:
 	job = yaml.safe_load(_workflow_text())["jobs"]["memory_maintenance"]
 	assert _job_timeout_minutes(job) == 20
-	assert _job_timeout_minutes(job, history_trim=True) == 45
+	assert _job_timeout_minutes(job, history_trim=True) == 60
 
 
 def test_memory_maintenance_declares_codex_contract_noop() -> None:

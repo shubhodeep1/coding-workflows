@@ -507,8 +507,11 @@ def _download_restore_bundle(repository: str, run_id: str, default_branch: str, 
 	current_path = _current_workflow_path()
 	if current_path:
 		allowed_paths.add(current_path)
+	# The Actions API returns the path with an "@<ref>" suffix; strip it as
+	# _current_workflow_path() does. head_branch and event still gate trust.
+	run_path = str(run.get("path") or "").split("@", 1)[0]
 	if (
-		run.get("path") not in allowed_paths
+		run_path not in allowed_paths
 		or not default_branch
 		or run.get("head_branch") != default_branch
 		or run.get("event") not in RESTORE_RUN_EVENTS
@@ -522,13 +525,23 @@ def _download_restore_bundle(repository: str, run_id: str, default_branch: str, 
 			capture_output=True,
 			text=True,
 			check=False,
-			timeout=1800,
+			# Below the prepare step's 20-minute cap so the handler below
+			# still maps a slow download to restore_download_failed.
+			timeout=900,
 		)
 	except (OSError, subprocess.TimeoutExpired) as exc:
 		raise TrimError("restore_download_failed") from exc
 	if process.returncode != 0:
 		raise TrimError("restore_download_failed")
 	bundles = sorted(path for path in download_dir.rglob("*.bundle") if path.is_file() and not path.is_symlink())
+	if len(bundles) > 1:
+		# A re-run uploads one artifact per attempt (<prefix><run_id>-<attempt>);
+		# take the newest attempt, and refuse anything that does not parse.
+		attempt_re = re.compile(rf"^{re.escape(ARTIFACT_PREFIX)}{run_id}-([0-9]{{1,6}})$")
+		parsed = [(attempt_re.fullmatch(path.parent.name), path) for path in bundles]
+		if not all(match for match, _path in parsed) or len({path.parent.name for path in bundles}) != len(bundles):
+			raise TrimError("restore_bundle_not_found")
+		bundles = [max(parsed, key=lambda item: int(item[0].group(1)))[1]]  # type: ignore[union-attr]
 	if len(bundles) != 1:
 		raise TrimError("restore_bundle_not_found")
 	return bundles[0], bundles[0].parent.name
