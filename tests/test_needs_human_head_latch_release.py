@@ -901,3 +901,59 @@ def test_claude_live_copy_latch_held_on_two_heads_is_released_once_clear(tmp_pat
 	assert _step_log(tmp_path) == [
 		f"done --repo {REPO} --key claude-live-copy-pr-5 --head {NEW_HEAD} --reason claude_live_copy_premerge_cleared"
 	]
+
+
+# --- issue #11344: review-mirror `.claude` latch, released on its own head ---
+
+
+def _claude_mirror_hold_comment(head: str = NEW_HEAD, pr: int = 5) -> dict:
+	comment = _claude_hold_comment(head=head, pr=pr)
+	marker = f"<!-- ai:claude-live-copy-premerge-hold:v1 pr={pr} head={head} -->"
+	comment["body"] = comment["body"].replace(marker, f"<!-- ai:claude-live-copy-mirror-hold:v1 pr={pr} head={head} -->\n{marker}")
+	return comment
+
+
+def _mirror_prelude(tmp_path: Path, rc: int, reason: str) -> str:
+	"""A stub hold check returning <rc> with CLAUDE_LIVE_COPY_HOLD_REASON=<reason>."""
+	stub = (
+		"_claude_live_copy_premerge_hold() { echo \"hold_check $1 $2 $3\" >> \"${FAKE_GH_DIR}/hold.log\"; "
+		f"CLAUDE_LIVE_COPY_HOLD_REASON={reason}; return {rc}; }}\n"
+	)
+	return stub + _claude_prelude(tmp_path, None)
+
+
+def test_mirror_latch_is_released_on_the_same_head_after_a_person_releases_it(tmp_path: Path) -> None:
+	for reason, via in (("mirror_released_command", "`/release-claude-live`"), ("mirror_released_review", "approving review")):
+		case = tmp_path / reason
+		case.mkdir()
+		result = _run(case, comments=[_claude_mirror_hold_comment()], prelude=_mirror_prelude(case, 0, reason))
+		assert result["rc"] == 0, result["stderr"]
+		assert result["deleted"] == ["5 ai:needs-human"], result["stdout"]
+		body = result["posted"][0]["body"]
+		assert f"<!-- ai:needs-human-auto-release reason=claude_live_copy_premerge_cleared pr=5 head={NEW_HEAD} -->" in body
+		assert via in body and "review-mirror" in body
+		assert f"NEEDS_HUMAN_HEAD_LATCH pr=5 outcome=released latch=claude_live_copy_premerge_cleared from={NEW_HEAD[:12]} head={NEW_HEAD[:12]}" in result["stdout"]
+		# One hold check (no second one before the events read).
+		assert (case / "fake" / "hold.log").read_text(encoding="utf-8").splitlines() == [f"hold_check check 5 {NEW_HEAD}"]
+		assert _step_log(case) == [
+			f"done --repo {REPO} --key claude-live-copy-pr-5 --head {NEW_HEAD} --reason claude_live_copy_premerge_cleared"
+		]
+
+
+def test_mirror_latch_stays_until_a_person_releases_the_head(tmp_path: Path) -> None:
+	for index, (rc, reason) in enumerate(((1, "review_mirror_commit"), (2, "mirror_release_unavailable"), (0, "no_pr_caused_drift"))):
+		case = tmp_path / f"case{index}"
+		case.mkdir()
+		result = _run(case, comments=[_claude_mirror_hold_comment()], prelude=_mirror_prelude(case, rc, reason))
+		assert result["rc"] == 0, result["stderr"]
+		assert result["deleted"] == [] and result["posted"] == []
+		assert "reason=claude_live_copy_mirror_unreleased latch=claude_live_copy_premerge_cleared" in result["stdout"]
+		assert not any("/events" in " ".join(call) for call in result["calls"])
+
+
+def test_mirror_marker_for_another_head_does_not_make_a_same_head_latch_releasable(tmp_path: Path) -> None:
+	comment = _claude_hold_comment(head=NEW_HEAD)
+	comment["body"] += f"\n<!-- ai:claude-live-copy-mirror-hold:v1 pr=5 head={OLD_HEAD} -->"
+	result = _run(tmp_path, comments=[comment], prelude=_mirror_prelude(tmp_path, 0, "mirror_released_command"))
+	assert "reason=head_unchanged latch=claude_live_copy_premerge_cleared" in result["stdout"]
+	assert not (tmp_path / "fake" / "hold.log").exists()

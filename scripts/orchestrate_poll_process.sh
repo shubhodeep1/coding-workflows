@@ -9775,6 +9775,32 @@ engine_label_create_args()
   return 0
 }
 
+# release_priority_label_create_args [labels_json] — issue #11690: a new
+# issue or PR of a project whose tracking issue carries
+# ai:comprehensive-test-pending (a promote-cycle proving/verifying project on
+# the release path) inherits ai:priority, as `--label` / `ai:priority` lines
+# for `mapfile`, next to engine_label_create_args. ai:priority is always
+# exempt from the pipeline work-in-progress cap
+# (PIPELINE_WIP_CAP_ALWAYS_EXEMPT_LABELS, #11447) and is the merge-train
+# priority label, so release-path work is not held behind the backlog.
+# Reads the cached TRACKING_LABELS (or the given label JSON list, names or
+# {name} objects). Prints the label only once this process has confirmed it
+# exists (_ENSURED_LABELS_CACHE, filled in the per-project loop in the parent
+# shell): `gh issue create --label` fails on a missing label, so an
+# unconfirmed label is left out (legacy behaviour). No API call; always 0.
+release_priority_label_create_args()
+{
+  local rpl_labels_json="${1:-${TRACKING_LABELS:-[]}}"
+  local rpl_wanted=""
+  declare -p _ENSURED_LABELS_CACHE >/dev/null 2>&1 || return 0
+  [ -n "${_ENSURED_LABELS_CACHE[ai:priority]+set}" ] || return 0
+  rpl_wanted="$(printf '%s' "${rpl_labels_json}" | jq -r 'if (type == "array") then (map(if type == "object" then .name else . end) | if index("ai:comprehensive-test-pending") then "yes" else "" end) else "" end' 2>/dev/null || true)"
+  if [ "${rpl_wanted}" = "yes" ]; then
+    printf '%s\n%s\n' "--label" "ai:priority"
+  fi
+  return 0
+}
+
 security_pass_handle_failed_fix_issue() {
   local issue_number="$1"
   local comments_json="$2"
@@ -9980,7 +10006,7 @@ REISSUE_EOF
     # the whole pass on a transient API error.
     ensure_label_exists "ai:clarification"
     ensure_label_exists "ai:orchestrator-managed"
-    mapfile -t _engine_label_args < <(engine_label_create_args)
+    mapfile -t _engine_label_args < <(engine_label_create_args; release_priority_label_create_args)
     new_issue_url="$(gh_retry gh issue create "${_engine_label_args[@]}" ${_heal_reissue_label_args[@]+"${_heal_reissue_label_args[@]}"} --repo "${GITHUB_REPOSITORY}" \
       --title "${issue_title}" \
       --body "${new_body}" \
@@ -10150,7 +10176,7 @@ PY
   else
     ensure_label_exists "ai:clarification"
     ensure_label_exists "ai:orchestrator-managed"
-    mapfile -t _engine_label_args < <(engine_label_create_args)
+    mapfile -t _engine_label_args < <(engine_label_create_args; release_priority_label_create_args)
     issue_url="$(gh_retry gh issue create "${_engine_label_args[@]}" \
       --repo "${GITHUB_REPOSITORY}" \
       --title "[security-pass] Project #${TRACKING_NUM} fix cycle $((completed_cycles + 1))" \
@@ -10628,7 +10654,7 @@ PY
   ensure_label_exists "ai:security"
   # Do not retry this non-idempotent mutation. If GitHub accepts the create but
   # the response is lost, the marker search above reconciles it next poll.
-  mapfile -t _engine_label_args < <(engine_label_create_args)
+  mapfile -t _engine_label_args < <(engine_label_create_args; release_priority_label_create_args)
   issue_url="$(gh issue create "${_engine_label_args[@]}" \
     --repo "${GITHUB_REPOSITORY}" \
     --title "${title}" \
@@ -12741,7 +12767,7 @@ create_judge_fixup_issues_from_verdict() {
 
           ensure_label_exists "ai:clarification"
           ensure_label_exists "ai:orchestrator-managed"
-          mapfile -t _engine_label_args < <(engine_label_create_args)
+          mapfile -t _engine_label_args < <(engine_label_create_args; release_priority_label_create_args)
           FIX_URL="$(gh_retry gh issue create "${_engine_label_args[@]}" \
             --repo "${GITHUB_REPOSITORY}" \
             --title "${FIX_TITLE}" \
@@ -13290,7 +13316,7 @@ ensure_eager_final_pr() {
       fi
     fi
     local pr_url
-    mapfile -t _engine_label_args < <(engine_label_create_args)
+    mapfile -t _engine_label_args < <(engine_label_create_args; release_priority_label_create_args)
     pr_url="$(gh_retry gh pr create "${_engine_label_args[@]}" \
       --repo "${GITHUB_REPOSITORY}" \
       --draft \
@@ -26565,6 +26591,161 @@ _plan_wip_cap_gate()
   return 0
 }
 
+# _wip_cap_exempt_release_try <issue_num> <details_map_json> <comments_json> <phase> [integration_branch]
+# Issue #11690: releases an issue the work-in-progress cap held once it
+# carries a label exempt from the cap, on the next poll tick instead of after
+# the ai:awaiting-approval stall threshold. pipeline_wip_cap_exempt_release_check
+# (scripts/plan_base_ci_gate.sh) decides from the labels, body and comments
+# the caller already has (no read); then the staged-support latch, the phase
+# cap and the full _plan_auto_approval_gate (red base, cap, plan drift, heal
+# counterfactual, automation-path guard) run again, so the cap is the only
+# hold this bypasses. On approve it posts the poller's plain `/approved`.
+# An issue with an open implementation PR (#9809, where `/approved` is a
+# no-op) is held without dispatching anything: this path runs every tick and
+# nothing would stop it re-dispatching a review of the same head, so stall
+# recovery's auto_approve arm routes that review once its threshold passes
+# (bounded by the recovery count).
+# §14: no read of its own except _resolve_issue_implementation_pr's
+# documented reads, only when UNBLOCK_EXISTING_PR_ROUTING_ENABLED is on and
+# every gate passed; one comment POST per released issue. Not a stall-recovery
+# attempt (the recovery count is not touched). An unusable helper keeps the
+# legacy behaviour (no release). Returns 0 only when `/approved` was posted.
+_wip_cap_exempt_release_try()
+{
+  local wcr_issue="$1"
+  local wcr_details="${2:-}"
+  local wcr_comments="${3:-[]}"
+  local wcr_phase="${4:-}"
+  local wcr_integration_branch="${5:-}"
+  local wcr_labels="[]"
+  local wcr_body=""
+  local wcr_latch_rc=0
+  local wcr_post_rc=0
+
+  [[ "${wcr_issue}" =~ ^[1-9][0-9]{0,9}$ ]] || return 1
+  [ "${wcr_phase}" = "ai:awaiting-approval" ] || return 1
+  _red_base_gate_load_helper || return 1
+  declare -F pipeline_wip_cap_exempt_release_check >/dev/null 2>&1 || return 1
+  printf '%s' "${wcr_comments}" | jq -e 'type == "array"' >/dev/null 2>&1 || return 1
+  # A truncated label page could hide a pause label: no release (legacy).
+  printf '%s' "${wcr_details:-{\}}" | jq -e --arg n "${wcr_issue}" '.[$n].labels_complete == true' >/dev/null 2>&1 || return 1
+  wcr_labels="$(printf '%s' "${wcr_details:-{\}}" | jq -c --arg n "${wcr_issue}" '
+      [(.[$n] // {}) | .labels[]? | if type == "object" then (.name // "") else . end | strings]
+    ' 2>/dev/null)" || wcr_labels="[]"
+  [ -n "${wcr_labels}" ] || wcr_labels="[]"
+  wcr_body="$(printf '%s' "${wcr_details:-{\}}" | jq -r --arg n "${wcr_issue}" '(.[$n].body // "") | strings' 2>/dev/null)" || wcr_body=""
+  pipeline_wip_cap_exempt_release_check "${wcr_issue}" "${wcr_labels}" "${wcr_body}" "${wcr_comments}" || return 1
+  _staged_support_latch_release_incomplete "${wcr_comments}" || wcr_latch_rc=$?
+  case "${wcr_latch_rc}" in
+    0)
+      echo "STALL_SKIP issue=${wcr_issue} reason=staged_support_latch_release_incomplete phase=${wcr_phase} action=none"
+      return 1
+      ;;
+    1) ;;
+    *) return 1 ;;
+  esac
+  if declare -F phase_cap_can_dispatch >/dev/null 2>&1 \
+    && ! phase_cap_can_dispatch "ai:implementing" wip_cap_exempt_release "${wcr_issue}"; then
+    return 1
+  fi
+  if ! _plan_auto_approval_gate "${wcr_issue}" "${wcr_details}" "${wcr_comments}" "${wcr_phase}" "${wcr_integration_branch}"; then
+    return 1
+  fi
+  # #9809: an open implementation PR makes /approved a no-op; hold without a
+  # review dispatch (see above). Same fail-open rules as
+  # _stall_route_open_impl_pr: routing off or an inconclusive lookup posts.
+  if _existing_pr_routing_enabled && _resolve_issue_implementation_pr "${wcr_issue}" \
+    && [[ "${STALL_IMPL_PR_NUM:-}" =~ ^[1-9][0-9]*$ ]] \
+    && printf '%s' "${STALL_IMPL_PR_JSON:-}" | jq -e '.state == "open"' >/dev/null 2>&1; then
+    echo "STALL_SKIP issue=${wcr_issue} reason=open_impl_pr pr=${STALL_IMPL_PR_NUM} phase=${wcr_phase} action=wip_cap_exempt_release"
+    return 1
+  fi
+  gh_retry gh api "repos/${GITHUB_REPOSITORY}/issues/${wcr_issue}/comments" \
+    -f body="$(cat <<'WIP_RELEASE_EOF'
+/approved
+
+_Orchestrator: work-in-progress cap hold released; this issue now carries a label exempt from the cap (PIPELINE_WIP_CAP_EXEMPT_LABELS)._
+WIP_RELEASE_EOF
+)" >/dev/null 2>&1 || wcr_post_rc=$?
+  if [ "${wcr_post_rc}" -ne 0 ]; then
+    echo "::warning::Could not post /approved to release the work-in-progress cap hold on issue #${wcr_issue}; retrying next tick."
+    echo "PIPELINE_WIP_CAP_EXEMPT_RELEASE outcome=post_failed issue=${wcr_issue}"
+    return 1
+  fi
+  if declare -F phase_cap_note_dispatch >/dev/null 2>&1; then
+    phase_cap_note_dispatch "ai:implementing"
+  fi
+  # Count the release against the in-flight set this process already read,
+  # so one tick cannot hand the same free slot to several issues.
+  if declare -F pipeline_wip_cap_note_start >/dev/null 2>&1; then
+    pipeline_wip_cap_note_start "${wcr_issue}"
+  fi
+  if declare -F tg_notify_issue >/dev/null 2>&1; then
+    tg_notify_issue "${wcr_issue}" "Work-in-progress cap hold released: the issue now carries a cap-exempt label; auto-approved plan." "DEBUG" || true
+  fi
+  echo "PIPELINE_WIP_CAP_EXEMPT_RELEASE outcome=approved issue=${wcr_issue}"
+  return 0
+}
+
+# _wip_cap_exempt_release_managed_pass: issue #11690, once per project per
+# tick after stall recovery. Tries _wip_cap_exempt_release_try for each
+# current-wave issue in ai:awaiting-approval whose comments the batched
+# details map (_current_wave_details_json, _fetch_candidate_issue_details_graphql)
+# carries. Issues in this tick's STALLS_JSON are skipped: stall recovery has
+# already decided them, so one tick never posts two approvals. Closed issues
+# and issues with a truncated label page are skipped. §14: no read, except
+# _staged_support_comments_for_guard's paginated comments read for a
+# candidate whose cached 100-comment window is full; that read runs only for
+# an issue whose own labels or body already make it cap-exempt (a cheap,
+# comment-free _pipeline_wip_cap_exempt pre-check). Always returns 0.
+_wip_cap_exempt_release_managed_pass()
+{
+  local wcm_details="${_current_wave_details_json:-}"
+  local wcm_stalled="[]"
+  local wcm_integration_branch=""
+  local wcm_issue=""
+  local wcm_comments=""
+  local wcm_labels="[]"
+  local wcm_body=""
+  local -a wcm_candidates=()
+
+  [ -n "${wcm_details}" ] || return 0
+  printf '%s' "${wcm_details}" | jq -e 'type == "object"' >/dev/null 2>&1 || return 0
+  wcm_stalled="$(printf '%s' "${STALLS_JSON:-}" | jq -c '[(.stalls // [])[]? | .github_issue | numbers]' 2>/dev/null)" || wcm_stalled="[]"
+  [ -n "${wcm_stalled}" ] || wcm_stalled="[]"
+  mapfile -t wcm_candidates < <(printf '%s' "${wcm_details}" | jq -r --argjson stalled "${wcm_stalled}" '
+      to_entries[]
+      | select(.key | test("^[1-9][0-9]{0,9}$"))
+      | select((.key | tonumber) as $k | ($stalled | index($k)) == null)
+      | select((.value | type) == "object")
+      | select((.value.state // "open") == "open")
+      | select(.value.labels_complete == true)
+      | select(.value.comments_available == true and ((.value.comments | type) == "array"))
+      | select([(.value.labels // [])[]? | if type == "object" then (.name // "") else . end] | index("ai:awaiting-approval") != null)
+      | .key' 2>/dev/null || true)
+  [ "${#wcm_candidates[@]}" -gt 0 ] || return 0
+  # Without the gate helper _wip_cap_exempt_release_try never releases.
+  _red_base_gate_load_helper || return 0
+  declare -F _pipeline_wip_cap_exempt >/dev/null 2>&1 || return 0
+  wcm_integration_branch="$(jq -r '.integration_branch // ""' "${STATE_FILE:-}" 2>/dev/null || echo "")"
+  [ "${wcm_integration_branch}" = "null" ] && wcm_integration_branch=""
+  for wcm_issue in "${wcm_candidates[@]}"; do
+    [[ "${wcm_issue}" =~ ^[1-9][0-9]{0,9}$ ]] || continue
+    wcm_comments="$(printf '%s' "${wcm_details}" | jq -c --arg n "${wcm_issue}" '.[$n].comments' 2>/dev/null)" || continue
+    [ -n "${wcm_comments}" ] || continue
+    # Not exempt by its own labels or body: nothing to release, so no read.
+    wcm_labels="$(printf '%s' "${wcm_details}" | jq -c --arg n "${wcm_issue}" '
+        [(.[$n] // {}) | .labels[]? | if type == "object" then (.name // "") else . end | strings]' 2>/dev/null)" || continue
+    wcm_body="$(printf '%s' "${wcm_details}" | jq -r --arg n "${wcm_issue}" '(.[$n].body // "") | strings' 2>/dev/null)" || wcm_body=""
+    _pipeline_wip_cap_exempt "${wcm_labels:-[]}" "${wcm_body}" false || continue
+    # The cache holds comments(last: 100); like the auto_approve arm, read the
+    # whole history when the window is full, and skip the issue on failure.
+    wcm_comments="$(_staged_support_comments_for_guard "${wcm_issue}" "${wcm_comments}" true)" || continue
+    _wip_cap_exempt_release_try "${wcm_issue}" "${wcm_details}" "${wcm_comments}" "ai:awaiting-approval" "${wcm_integration_branch}" || true
+  done
+  return 0
+}
+
 # Issue #6769: hold automatic /approved posts from stall recovery for plans
 # that list automation paths (.github/, .claude/, scripts/, prompts/,
 # workflow-templates/). The plan is the newest comment carrying the
@@ -28662,7 +28843,14 @@ REISSUE_EOF
         ensure_label_exists 'ai:check-triage'
         _check_triage_reissue_label_args=(--label 'ai:check-triage')
       fi
-      mapfile -t _engine_label_args < <(engine_label_create_args)
+      # Issue #11690: only a wave item (local_id set, so TRACKING_LABELS is this
+      # project's) inherits ai:priority; standalone recovery runs after the
+      # project loop, where TRACKING_LABELS still holds the last project's.
+      local _reissue_release_priority_labels='[]'
+      if [ -n "${local_id}" ] && [ "${local_id}" != "null" ]; then
+        _reissue_release_priority_labels="${TRACKING_LABELS:-[]}"
+      fi
+      mapfile -t _engine_label_args < <(engine_label_create_args; release_priority_label_create_args "${_reissue_release_priority_labels}")
       new_url="$(gh_retry gh issue create "${_engine_label_args[@]}" ${_heal_reissue_label_args[@]+"${_heal_reissue_label_args[@]}"} ${_reissue_lineage_label_args[@]+"${_reissue_lineage_label_args[@]}"} ${_check_triage_reissue_label_args[@]+"${_check_triage_reissue_label_args[@]}"} --repo "${GITHUB_REPOSITORY}" \
         --title "${orig_title}" \
         --body "${new_body}" \
@@ -34415,7 +34603,7 @@ ${files_block}"
   ensure_label_exists "ai:clarification"
   ensure_label_exists "ai:orchestrator-managed"
   # Same engine-label array the judge fix-up path fills (engine label contract).
-  mapfile -t _engine_label_args < <(engine_label_create_args)
+  mapfile -t _engine_label_args < <(engine_label_create_args; release_priority_label_create_args)
   if ! url="$(gh_retry gh issue create "${_engine_label_args[@]}" \
       --repo "${GITHUB_REPOSITORY}" \
       --title "${title}" \
@@ -34838,7 +35026,7 @@ handle_unblock_judge_project_hooks() {
       ensure_label_exists "ai:security"
       unblock_fixup_security_label_args=(--label "ai:security")
     fi
-    mapfile -t _engine_label_args < <(engine_label_create_args)
+    mapfile -t _engine_label_args < <(engine_label_create_args; release_priority_label_create_args)
     new_url="$(gh_retry gh issue create "${_engine_label_args[@]}" \
       --repo "${GITHUB_REPOSITORY}" \
       --title "${req_title}" \
@@ -36941,7 +37129,18 @@ _Orchestrator: released the \`ai:needs-human\` latch that the staged-support res
 #     `claude_live_copy_drift_unavailable`; library function missing:
 #     `claude_live_copy_check_unavailable`); the release then marks the
 #     operator-step entry `claude-live-copy-pr-<n>` done
-#     (`operator_step_issue.py done`, best-effort).
+#     (`operator_step_issue.py done`, best-effort). Issue #11344: a latch
+#     whose comment also carries
+#     `<!-- ai:claude-live-copy-mirror-hold:v1 pr=<n> head=<sha> -->` (the
+#     review loop mirrored template edits to their live copies on that head)
+#     is the one latch released on its own head: instead of `head_unchanged`
+#     it asks the hold check, and releases once that reads clear as
+#     mirror_released_review|mirror_released_command (a person approved the
+#     head or commented `/release-claude-live <sha>`); otherwise it logs
+#     `claude_live_copy_mirror_unreleased`. Each tick on such a parked head
+#     costs the hold check's `pulls/<n>` read, a git fetch, one paginated
+#     reviews read and one paginated comments read (cached per head per
+#     process), until a person releases it.
 # A latch is released only when all of these hold: the newest trusted latch
 # comment (a `[bot]` login or OWNER/MEMBER/COLLABORATOR) is one of the four
 # above and names (or, for a legacy autofix-cap comment, resolves) a 40-hex head; the newest ai:needs-human label event is a
@@ -37004,7 +37203,7 @@ release_head_bound_needs_human_latches() {
   local hl_latch_at hl_latch_login hl_latch_head hl_reason hl_events hl_event
   local hl_pull hl_head hl_release_marker hl_body hl_refreshed_comments hl_refreshed_events hl_refreshed_event hl_refreshed_pull
   local hl_post_delete_comments hl_latch_run hl_latch_legacy hl_run_info hl_run_branch hl_run_repo hl_latch_candidates hl_bound_idx hl_bound_head hl_bound_reason
-  local hl_drift_reason hl_drift_rc hl_step_script hl_stall_login
+  local hl_drift_reason hl_drift_rc hl_step_script hl_stall_login hl_latch_mirror hl_mirror_release
   # Per-tick cache of legacy autofix-cap run reads (issue #9917): run id ->
   # projected run JSON, or "unavailable" when the read failed.
   local -A hl_run_head_cache=()
@@ -37047,9 +37246,11 @@ release_head_bound_needs_human_latches() {
         | select($c | trusted)
         | ($c.body // "") as $b
         | if ($b | contains("<!-- ai:claude-live-copy-premerge-hold:v1 ")) then
-            {idx: .key, created_at: ($c.created_at // ""), login: ($c.user.login // ""), reason: "claude_live_copy_premerge_cleared",
-             head: (($b | capture("<!-- ai:claude-live-copy-premerge-hold:v1 pr=(?<p>[0-9]+) head=(?<h>[0-9a-f]{40}) -->") // {p: "", h: ""})
-               | if .p == $pr then .h else "" end)}
+            ((($b | capture("<!-- ai:claude-live-copy-premerge-hold:v1 pr=(?<p>[0-9]+) head=(?<h>[0-9a-f]{40}) -->") // {p: "", h: ""})
+               | if .p == $pr then .h else "" end) as $h
+             | {idx: .key, created_at: ($c.created_at // ""), login: ($c.user.login // ""), reason: "claude_live_copy_premerge_cleared",
+               head: $h,
+               mirror: ($h != "" and ($b | contains("<!-- ai:claude-live-copy-mirror-hold:v1 pr=" + $pr + " head=" + $h + " -->")))})
           elif ($b | contains("<!-- ai:workflow-heal-non-retryable:v1 ")) then
             {idx: .key, created_at: ($c.created_at // ""), login: ($c.user.login // ""), reason: "non_retryable_head_moved",
              head: (($b | capture("<!-- ai:workflow-heal-non-retryable:v1 [^>]*head=(?<h>[0-9a-f]{40})") // {h: ""}).h)}
@@ -37081,6 +37282,10 @@ release_head_bound_needs_human_latches() {
     hl_latch_head="$(printf '%s' "${hl_latch}" | jq -r '.head')"
     hl_reason="$(printf '%s' "${hl_latch}" | jq -r '.reason')"
     hl_latch_run="$(printf '%s' "${hl_latch}" | jq -r '.run // ""')"
+    # Issue #11344: a `.claude` live-copy latch posted for a review mirror
+    # commit (its comment carries the mirror-hold marker for its own head).
+    hl_latch_mirror="$(printf '%s' "${hl_latch}" | jq -r 'if .mirror == true then "true" else "false" end' 2>/dev/null || echo false)"
+    hl_mirror_release=false
     hl_latch_legacy=false
     hl_run_branch=""
     hl_run_repo=""
@@ -37147,8 +37352,22 @@ release_head_bound_needs_human_latches() {
       continue
     fi
     if [ "${hl_head}" = "${hl_latch_head}" ]; then
-      echo "NEEDS_HUMAN_HEAD_LATCH pr=${hl_pr} outcome=skip reason=head_unchanged latch=${hl_reason} head=${hl_head:0:12}"
-      continue
+      # Issue #11344: a review-mirror latch is released on its own head once
+      # a person released that head (the hold reads clear as
+      # mirror_released_review|mirror_released_command). Every other latch,
+      # and an unreleased mirror latch, stays parked on its head.
+      if [ "${hl_reason}" = "claude_live_copy_premerge_cleared" ] && [ "${hl_latch_mirror}" = "true" ]; then
+        if _hl_claude_live_copy_clear "${hl_pr}" "${hl_head}" \
+          && [[ "${CLAUDE_LIVE_COPY_HOLD_REASON:-}" =~ ^mirror_released_(review|command)$ ]]; then
+          hl_mirror_release=true
+        else
+          echo "NEEDS_HUMAN_HEAD_LATCH pr=${hl_pr} outcome=skip reason=claude_live_copy_mirror_unreleased latch=${hl_reason} head=${hl_head:0:12}"
+          continue
+        fi
+      else
+        echo "NEEDS_HUMAN_HEAD_LATCH pr=${hl_pr} outcome=skip reason=head_unchanged latch=${hl_reason} head=${hl_head:0:12}"
+        continue
+      fi
     fi
     hl_release_marker="<!-- ai:needs-human-auto-release reason=${hl_reason} pr=${hl_pr} head=${hl_head} -->"
     if printf '%s' "${hl_comments}" | jq -e --arg m "${hl_release_marker}" '
@@ -37160,7 +37379,7 @@ release_head_bound_needs_human_latches() {
     fi
     # Issue #10612: a `.claude` live-copy latch also needs the current head
     # clear of drift this PR causes (git only, plus one pulls/<n> read).
-    if [ "${hl_reason}" = "claude_live_copy_premerge_cleared" ] && ! _hl_claude_live_copy_clear "${hl_pr}" "${hl_head}"; then
+    if [ "${hl_reason}" = "claude_live_copy_premerge_cleared" ] && [ "${hl_mirror_release}" != "true" ] && ! _hl_claude_live_copy_clear "${hl_pr}" "${hl_head}"; then
       echo "NEEDS_HUMAN_HEAD_LATCH pr=${hl_pr} outcome=skip reason=${hl_drift_reason} latch=${hl_reason} head=${hl_head:0:12}"
       continue
     fi
@@ -37327,6 +37546,12 @@ release_head_bound_needs_human_latches() {
       esac
     elif [ "${hl_reason}" = "automerge_stall_head_moved" ]; then
       hl_body="_Orchestrator: removed \`ai:needs-human\`. The stuck auto-merge pass set it because required checks kept failing on head \`${hl_latch_head:0:12}\` with auto-merge armed. The PR is now on head \`${hl_head:0:12}\`, so the checks run again on the new head. If they keep failing on this head, the pass flags it again._"
+    elif [ "${hl_reason}" = "claude_live_copy_premerge_cleared" ] && [ "${hl_mirror_release}" = "true" ]; then
+      if [ "${CLAUDE_LIVE_COPY_HOLD_REASON:-}" = "mirror_released_command" ]; then
+        hl_body="_Orchestrator: removed \`ai:needs-human\`. A person released the review-mirror \`.claude\` hold on head \`${hl_head:0:12}\` (\`/release-claude-live\`), so the merge path resumes as usual. A new push needs a new release._"
+      else
+        hl_body="_Orchestrator: removed \`ai:needs-human\`. A person released the review-mirror \`.claude\` hold on head \`${hl_head:0:12}\` (approving review), so the merge path resumes as usual. A new push needs a new release._"
+      fi
     elif [ "${hl_reason}" = "claude_live_copy_premerge_cleared" ]; then
       hl_body="_Orchestrator: removed \`ai:needs-human\`. It was set because head \`${hl_latch_head:0:12}\` changed \`workflow-templates/.claude/\` files and left their \`.claude/\` live copies different. On head \`${hl_head:0:12}\` the live copies match, so the merge path resumes as usual._"
     else
@@ -38712,6 +38937,14 @@ PY
     if [ "${status_since}" -le 0 ] || [ "${elapsed_minutes}" -lt "${threshold_minutes}" ]; then
       if [ -z "${state_comment_id}" ] || [ "${updated_state}" != "${state_json}" ]; then
         write_standalone_state_json "${issue_num}" "${updated_state}" "${state_comment_id}"
+      fi
+      # Issue #11690: below the stall threshold, release a cap hold once the
+      # issue carries an exempt label. At or over the threshold the
+      # auto_approve arm decides, so one tick posts at most one approval.
+      # comments_json is the complete history in this phase (see auto_approve).
+      # #10337: never for an issue written by an untrusted author.
+      if [ "${phase}" = "ai:awaiting-approval" ] && [ "${_std_issue_author_trusted}" = "true" ]; then
+        _wip_cap_exempt_release_try "${issue_num}" "${_candidate_details_json:-}" "${comments_json:-[]}" "${phase}" || true
       fi
       continue
     fi
@@ -40152,7 +40385,7 @@ REISSUE_EOF
         fi
         new_url=""
         if [ -n "${orig_title}" ]; then
-          mapfile -t _engine_label_args < <(engine_label_create_args "${labels_json:-[]}")
+          mapfile -t _engine_label_args < <(engine_label_create_args "${labels_json:-[]}"; release_priority_label_create_args "${labels_json:-[]}")
           new_url="$(gh_retry gh issue create "${_engine_label_args[@]}" ${_heal_reissue_label_args[@]+"${_heal_reissue_label_args[@]}"} ${_check_triage_reissue_label_args[@]+"${_check_triage_reissue_label_args[@]}"} --repo "${GITHUB_REPOSITORY}" --title "${orig_title}" --body "${new_body}" --label "ai:clarification" 2>/dev/null || echo "")"
         else
           # Source read failed: skip the create; the failure branch keeps both open.
@@ -42731,6 +42964,16 @@ for ((tidx=0; tidx<COUNT; tidx++)); do
   COMPLETION_STATUS_STATE_CHANGED="false"
   PROJECT_STATUS="$(jq -r '.status' "${STATE_FILE}")"
   TRACKING_LABELS="$(get_issue_labels_json "${TRACKING_NUM}")"
+  # Issue #11690: release_priority_label_create_args adds ai:priority to this
+  # project's new issues and PRs only once the label is confirmed to exist.
+  # Ensured here, in the parent shell, so _ENSURED_LABELS_CACHE keeps it for
+  # the process. §14 audit: ensure_label_exists is the existing per-process
+  # cached path (at most one `gh label create` per process; "already exists"
+  # counts as success; a failure warns and leaves the label off); no batched
+  # call creates labels.
+  if has_label "${TRACKING_LABELS:-[]}" "ai:comprehensive-test-pending"; then
+    ensure_label_exists "ai:priority" || true
+  fi
   DEFAULT_BRANCH_TRACKING=""
   # Per-project: mark_validation_failed records this run's head_branch
   # (issue #7138), so a previous project's run must never leak into it.
@@ -44935,7 +45178,7 @@ The poller will resume processing on the next cycle."
 
       ensure_label_exists "ai:clarification"
       ensure_label_exists "ai:orchestrator-managed"
-      mapfile -t _engine_label_args < <(engine_label_create_args)
+      mapfile -t _engine_label_args < <(engine_label_create_args; release_priority_label_create_args)
       NEW_URL="$(gh_retry gh issue create "${_engine_label_args[@]}" \
         --repo "${GITHUB_REPOSITORY}" \
         --title "${DEF_TITLE}" \
@@ -47340,7 +47583,7 @@ ${FOLLOWUP_GUARD_REASON}"
                       RB_FOLLOWUP_REFUSED="true"
                       REVIEW_BLOCKED_STATE_CHANGED=true
                     else
-                      mapfile -t _engine_label_args < <(engine_label_create_args)
+                      mapfile -t _engine_label_args < <(engine_label_create_args; release_priority_label_create_args)
                       FOLLOWUP_PR_URL="$(gh_retry gh pr create "${_engine_label_args[@]}" \
                       --repo "${GITHUB_REPOSITORY}" \
                       --base "${BASE_REF}" \
@@ -47643,7 +47886,7 @@ ${RB_FIX_DESC}
               # merged but the deferred gap has no durable tracking.
               FOLLOWUP_URL=""
               FOLLOWUP_NUM=""
-              mapfile -t _engine_label_args < <(engine_label_create_args)
+              mapfile -t _engine_label_args < <(engine_label_create_args; release_priority_label_create_args)
               if FOLLOWUP_URL="$(gh_retry gh issue create "${_engine_label_args[@]}" \
                   --repo "${GITHUB_REPOSITORY}" \
                   --title "${FOLLOWUP_TITLE}" \
@@ -47724,7 +47967,7 @@ ${RB_FIX_DESC}
 
             ensure_label_exists "ai:clarification"
             ensure_label_exists "ai:orchestrator-managed"
-            mapfile -t _engine_label_args < <(engine_label_create_args)
+            mapfile -t _engine_label_args < <(engine_label_create_args; release_priority_label_create_args)
             NEW_URL="$(gh_retry gh issue create "${_engine_label_args[@]}" \
               --repo "${GITHUB_REPOSITORY}" \
               --title "${NEW_ISSUE_TITLE}" \
@@ -48143,7 +48386,7 @@ REISSUE_EOF
 
     ensure_label_exists "ai:clarification"
     ensure_label_exists "ai:orchestrator-managed"
-    mapfile -t _engine_label_args < <(engine_label_create_args)
+    mapfile -t _engine_label_args < <(engine_label_create_args; release_priority_label_create_args)
     NEW_ISSUE_URL="$(gh_retry gh issue create "${_engine_label_args[@]}" --repo "${GITHUB_REPOSITORY}" \
       --title "${IF_TITLE}" \
       --body "${NEW_BODY}" \
@@ -48601,6 +48844,10 @@ with open('${STATE_FILE}', 'w') as f:
         echo "No stalled issues detected (threshold: ${STALL_THRESHOLD_MINUTES}m)."
       fi
     fi
+
+    # Issue #11690: a cap-held ai:awaiting-approval issue that now carries an
+    # exempt label is approved on this tick, not after the stall threshold.
+    _wip_cap_exempt_release_managed_pass || true
 
     if [ "${STALL_STATE_CHANGED}" = "true" ] || [ "${PERSIST_BUDGET_STATE_CHANGED:-false}" = "true" ] || [ "${PERSIST_ORCH_GROUP_STATE_CHANGED:-false}" = "true" ] || [ "${STALL_HEALING_CHANGED}" = "true" ] || [ "${TIMESTAMP_STATE_CHANGED}" = "true" ] || [ "${RECONCILE_STATE_CHANGED}" = "true" ] || [ "${RECONCILE_LABELS_CHANGED}" = "true" ] || [ "${TRACKING_BODY_SYNC_STATE_CHANGED:-false}" = "true" ] || [ "${COMPLETION_STATUS_STATE_CHANGED:-false}" = "true" ]; then
       post_state_comment || true
@@ -49462,7 +49709,7 @@ They are tracked in the current wave; post \`/judge_resume\` (optionally with \`
                 if git revert --no-edit "${MERGE_SHA}"; then
                   git push -u origin "${REVERT_BRANCH}"
                   _invalidate_pr_json_cache "${GITHUB_REPOSITORY:-}" || true
-                  mapfile -t _engine_label_args < <(engine_label_create_args)
+                  mapfile -t _engine_label_args < <(engine_label_create_args; release_priority_label_create_args)
                   gh_retry gh pr create "${_engine_label_args[@]}" \
                     --repo "${GITHUB_REPOSITORY}" \
                     --title "Revert PR #${PR_TO_REVERT} (orchestrator auto-recovery)" \
@@ -49557,7 +49804,7 @@ They are tracked in the current wave; post \`/judge_resume\` (optionally with \`
 
           ensure_label_exists "ai:clarification"
           ensure_label_exists "ai:orchestrator-managed"
-          mapfile -t _engine_label_args < <(engine_label_create_args)
+          mapfile -t _engine_label_args < <(engine_label_create_args; release_priority_label_create_args)
           NEW_URL="$(gh_retry gh issue create "${_engine_label_args[@]}" \
             --repo "${GITHUB_REPOSITORY}" \
             --title "${NEW_TITLE}" \
@@ -49837,7 +50084,7 @@ ${_gate_violations:-(no violation lines parsed — see workflow run log for the 
 
           ensure_label_exists "ai:clarification"
           ensure_label_exists "ai:orchestrator-managed"
-          mapfile -t _engine_label_args < <(engine_label_create_args)
+          mapfile -t _engine_label_args < <(engine_label_create_args; release_priority_label_create_args)
           NEW_URL="$(gh_retry gh issue create "${_engine_label_args[@]}" \
             --repo "${GITHUB_REPOSITORY}" \
             --title "${DEF_TITLE}" \

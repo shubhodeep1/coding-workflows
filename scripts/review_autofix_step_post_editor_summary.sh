@@ -596,6 +596,46 @@ if [ "${claude_twin_count}" -gt 0 ]; then
   echo "REVIEW_CLAUDE_TWIN_PARITY phase=summary pr=${claude_twin_pr} head=${claude_twin_head:-unknown} withheld=${claude_twin_count} listed=${claude_twin_listed} outcome=${claude_twin_outcome}"
 fi
 
+# Claude twin mirror (issue #11344). review_commit_changes.sh copied these
+# template edits byte-for-byte to their live `.claude/` twins
+# (REVIEW_CLAUDE_TWIN_MIRRORED_COUNT, one live path per line in
+# ${RUNTIME_DIR}/review_claude_twin_mirrored.txt). List them as changes made;
+# this is not a sandbox-excluded finding, so no marker is added here. The
+# `.claude` live-copy pre-merge hold keeps the merge for a person.
+claude_twin_mirror_section=""
+claude_twin_mirror_count="${REVIEW_CLAUDE_TWIN_MIRRORED_COUNT:-0}"
+case "${claude_twin_mirror_count}" in
+  ''|*[!0-9]*) claude_twin_mirror_count=0 ;;
+esac
+claude_twin_mirror_file="${RUNTIME_DIR:-}/review_claude_twin_mirrored.txt"
+if [ "${claude_twin_mirror_count}" -gt 0 ]; then
+  claude_twin_mirror_lines=""
+  claude_twin_mirror_listed=0
+  [ -n "${RUNTIME_DIR:-}" ] && [ -f "${claude_twin_mirror_file}" ] && [ ! -L "${claude_twin_mirror_file}" ] || claude_twin_mirror_file="/dev/null"
+  while IFS= read -r claude_twin_mirror_path; do
+    [ "${claude_twin_mirror_listed}" -lt 20 ] || break
+    case "${claude_twin_mirror_path}" in
+      .claude/?*) ;;
+      *) continue ;;
+    esac
+    case "${claude_twin_mirror_path}" in
+      *..*|*'`'*|*'\'*) continue ;;
+    esac
+    if printf '%s' "${claude_twin_mirror_path}" | LC_ALL=C grep -q '[^[:print:]]'; then
+      continue
+    fi
+    claude_twin_mirror_lines+=$'\n'"- \`workflow-templates/${claude_twin_mirror_path}\` (mirrored to the live copy \`${claude_twin_mirror_path}\`)"
+    claude_twin_mirror_listed=$((claude_twin_mirror_listed + 1))
+  done < <(head -n 200 "${claude_twin_mirror_file}" 2>/dev/null || true)
+  if [ "${claude_twin_mirror_count}" -gt "${claude_twin_mirror_listed}" ]; then
+    claude_twin_mirror_lines+=$'\n'"- ... and $((claude_twin_mirror_count - claude_twin_mirror_listed)) more mirrored path(s) not listed (see the REVIEW_CLAUDE_TWIN_PARITY phase=commit log lines)"
+  fi
+  claude_twin_mirror_section=$'\n\n'"Changes made (template edits mirrored to the live copy):${claude_twin_mirror_lines}"$'\n\n'"The commit copied each template byte-for-byte to its \`.claude/\` live copy (no model wrote the live file). The merge waits for a person to release the \`.claude\` live-copy hold on this head (an approving review, or a \`/release-claude-live <sha>\` comment)."
+  claude_twin_mirror_pr="${PR_NUMBER:-}"
+  [[ "${claude_twin_mirror_pr}" =~ ^[0-9]+$ ]] || claude_twin_mirror_pr="unknown"
+  echo "REVIEW_CLAUDE_TWIN_PARITY phase=summary pr=${claude_twin_mirror_pr} mirrored=${claude_twin_mirror_count} listed=${claude_twin_mirror_listed} outcome=mirrored"
+fi
+
 # Clean same-head marker (#8952). A full review whose real editor summary
 # reports "Change status: not-edited", with positive evidence that nothing was
 # committed and no sandbox-excluded finding, ends its summary comment with
@@ -868,7 +908,7 @@ if [ -n "${RUNTIME_DIR:-}" ] && [ -s "${RUNTIME_DIR}/review_unreachable_summary.
   unreachable_summary_section=$'\n\n'"$(head -c 20000 "${RUNTIME_DIR}/review_unreachable_summary.md")"
 fi
 
-if gh_retry gh api repos/${AUTOFIX_STEP_REPOSITORY}/issues/"${PR_NUMBER}"/comments -f body="$(cat "${PR_EDITOR_COMMENT_FILE}")${unreachable_summary_section}${claude_twin_section}${sandbox_excluded_marker_suffix}${claude_twin_marker_suffix}${clean_marker_suffix}" >/dev/null; then
+if gh_retry gh api repos/${AUTOFIX_STEP_REPOSITORY}/issues/"${PR_NUMBER}"/comments -f body="$(cat "${PR_EDITOR_COMMENT_FILE}")${unreachable_summary_section}${claude_twin_mirror_section}${claude_twin_section}${sandbox_excluded_marker_suffix}${claude_twin_marker_suffix}${clean_marker_suffix}" >/dev/null; then
   echo "Posted editor summary comment."
   # Signal to the failure-comment step (line ~3269) that the
   # editor summary already landed on the PR thread. The generic

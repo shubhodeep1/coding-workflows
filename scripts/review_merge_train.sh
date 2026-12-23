@@ -1743,8 +1743,13 @@ _mt_now_ms()
 # nothing when the staged library predates _merge_lease_queue_order.
 # _MT_LEASE_QUEUE_ROWS / _MT_LEASE_QUEUE_GONE carry the holder rows and the
 # unlabelled waiters out of _mt_merge_lease_tick_multi for this line.
+# Issue #11420: an optional 6th argument <not_ready_count> appends
+# ` not_ready=<n>` at the end of the line (the waiters this tick handed back,
+# _mt_merge_lease_not_ready_handback); 0, empty or not a whole number leaves
+# the line as before. _MT_LEASE_QUEUE_NOT_READY carries the multi-holder count.
 _MT_LEASE_QUEUE_ROWS=""
 _MT_LEASE_QUEUE_GONE=""
+_MT_LEASE_QUEUE_NOT_READY=0
 
 # _mt_merge_lease_queue_len <comma list>: how many PRs the list holds.
 _mt_merge_lease_queue_len()
@@ -1761,8 +1766,8 @@ _mt_merge_lease_queue_len()
 
 _mt_merge_lease_queue_log()
 {
-	local lq_base="$1" lq_prs_json="$2" lq_holder="${3:--}" lq_acquired="${4:-0}" lq_exclude="${5:-}"
-	local lq_base_prs lq_order="" lq_held="-"
+	local lq_base="$1" lq_prs_json="$2" lq_holder="${3:--}" lq_acquired="${4:-0}" lq_exclude="${5:-}" lq_not_ready="${6:-}"
+	local lq_base_prs lq_order="" lq_held="-" lq_not_ready_field=""
 	declare -F _merge_lease_queue_order >/dev/null 2>&1 || return 0
 	lq_base_prs="$(printf '%s\n' "${lq_prs_json}" | jq -sc --arg b "${lq_base}" '[ .[] | select(type == "object" and .base == $b) ]' 2>/dev/null)" || lq_base_prs="[]"
 	[ -n "${lq_base_prs}" ] || lq_base_prs="[]"
@@ -1772,7 +1777,8 @@ _mt_merge_lease_queue_log()
 		lq_held="$(_merge_lease_metric_hold_seconds "${lq_acquired}" 2>/dev/null)" || lq_held=""
 		[ -n "${lq_held}" ] || lq_held="-"
 	fi
-	_mt_log "MERGE_LEASE_QUEUE base=${lq_base} holder=${lq_holder} held_s=${lq_held} waiters=$(_mt_merge_lease_queue_len "${lq_order}") order=${lq_order:--}"
+	[[ "${lq_not_ready}" =~ ^[1-9][0-9]{0,5}$ ]] && lq_not_ready_field=" not_ready=${lq_not_ready}"
+	_mt_log "MERGE_LEASE_QUEUE base=${lq_base} holder=${lq_holder} held_s=${lq_held} waiters=$(_mt_merge_lease_queue_len "${lq_order}") order=${lq_order:--}${lq_not_ready_field}"
 	return 0
 }
 
@@ -1892,6 +1898,60 @@ _mt_merge_lease_rotation_probe()
 	_mt_merge_lease_ready_final_ci "${lrp_pr}" "${lrp_head}" \
 		"$(jq -r '.head // ""' <<< "${lrp_row}" 2>/dev/null)" "$(jq -r '.head_repo // ""' <<< "${lrp_row}" 2>/dev/null)" || return 1
 	return 0
+}
+
+# _mt_merge_lease_not_ready_handback <pr> <base> <class> (issue #11420): hands
+# a not-ready waiter back to the path that can make it ready. Removes
+# ai:merge-lease-wait (_merge_lease_unlabel_wait, one DELETE) and logs
+# `MERGE_LEASE pr=<n> base=<b> mode=tick outcome=handed_back reason=<class>
+# route=<route>`. Routes: final_ci_missing -> final_ci_sweep
+# (scripts/review_final_ci_sweep.sh), final_ci_failed -> final_ci_repair (the
+# review sweep's approved_head_final_ci_failed retry), acceptance_unmet ->
+# review, conflict -> conflict_resolve (the review run's conflict path). No
+# dispatch here: the scheduled sweeps skip only wait-labelled PRs, dedupe
+# their runs, and the lease gate labels the PR again once it reaches the merge
+# path. 0 when handed back; 1 (nothing done) for a bad PR number or class.
+_mt_merge_lease_not_ready_handback()
+{
+	local nrh_pr="${1:-}" nrh_base="${2:-}" nrh_class nrh_route
+	[[ "${nrh_pr}" =~ ^[1-9][0-9]*$ ]] || return 1
+	nrh_class="$(printf '%s' "${3:-}" | LC_ALL=C tr -cd 'a-z_')"
+	case "${nrh_class}" in
+		final_ci_missing) nrh_route="final_ci_sweep" ;;
+		final_ci_failed) nrh_route="final_ci_repair" ;;
+		acceptance_unmet) nrh_route="review" ;;
+		conflict) nrh_route="conflict_resolve" ;;
+		*) return 1 ;;
+	esac
+	# The DELETE result is checked here (_merge_lease_unlabel_wait swallows
+	# it): a waiter that keeps its label is not reported as handed back. A 404
+	# means the label is already gone (removed concurrently), which is the
+	# hand-back's end state, as scripts/label_helpers.sh treats it.
+	local nrh_del_err=""
+	if ! nrh_del_err="$(gh_retry _safe_gh_jq -X DELETE "repos/${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}/issues/${nrh_pr}/labels/$(printf '%s' "${MERGE_LEASE_WAIT_LABEL:-ai:merge-lease-wait}" | jq -sRr @uri)" 2>&1 >/dev/null)" \
+		&& ! printf '%s' "${nrh_del_err}" | grep -qiE 'HTTP 404|Not Found'; then
+		_mt_log "MERGE_LEASE pr=${nrh_pr} base=${nrh_base} mode=tick outcome=handback_failed reason=${nrh_class} route=${nrh_route}"
+		return 1
+	fi
+	_mt_log "MERGE_LEASE pr=${nrh_pr} base=${nrh_base} mode=tick outcome=handed_back reason=${nrh_class} route=${nrh_route}"
+	return 0
+}
+
+# _mt_merge_lease_final_ci_handback_due (issue #11420): 0 when a
+# final_ci_missing waiter's own runs listing was read this tick
+# (MT_LEASE_FINAL_CI_DECISION) and shows the lease will not start its final CI:
+# a `dispatch <reason>` other than no_run (the final-CI sweep dispatches those),
+# or `dispatch no_run` whose dispatch failed. 1 (keep the label) for a run in
+# flight or finished (`exists ...`; ci/final stays absent until the run posts
+# it), a listing not read (after this tick's one dispatch, or a failed read),
+# and any other dispatch outcome (deferred, exists).
+_mt_merge_lease_final_ci_handback_due()
+{
+	case "${MT_LEASE_FINAL_CI_DECISION:-}" in
+		"dispatch no_run") [ "${PR_FINAL_CI_OUTCOME:-}" = "dispatch_failed" ] ;;
+		"dispatch "?*) return 0 ;;
+		*) return 1 ;;
+	esac
 }
 
 # _mt_merge_lease_scan_note <pr> <skip_reason> <final_ci_state|->: records a
@@ -2412,6 +2472,16 @@ _mt_lease_idle_probe()
 #   already made (the `actions/runs?head_sha=` listing and the required-checks
 #   reads); no API call is added. The TTL and the maximum hold still end every
 #   hold. An older staged library leaves both unset: today's behaviour.
+# - Issue #11419: a holder whose full final-CI run failed at attempt 1 on an
+#   infrastructure verdict (_merge_lease_final_ci_infra_rerun_hold in the
+#   staged library; MERGE_LEASE_INFRA_RERUN_HOLD_ENABLED, default true) is
+#   not revoked_final_ci_failed but kept with `outcome=held
+#   reason=final_ci_infra_rerun` while the sweep's one re-run is pending or
+#   running (bounded by MERGE_LEASE_IDLE_MINUTES from the failed run's
+#   updated_at, plus the TTL and maximum hold). A failed attempt 2, a test
+#   failure or any unclear read revokes as before. Budget: one classify-run
+#   call on that path only (see the helper); an older library: today's
+#   behaviour.
 # - G3: a queued run at least ZOMBIE_RUN_MAX_QUEUED_HOURS old (default 24)
 #   is wedged and never counts.
 # - G4: a holder kept because a live run was found logs `outcome=held
@@ -2514,9 +2584,15 @@ _mt_merge_lease_tick()
 	# staged library has the helpers and the switch is not `false`.
 	local tick_ready_on=0 tick_conflict_on=0 tick_free_at_read=0 tick_fb_pr="" tick_fb_gate="" tick_fb_unpark=""
 	local tick_fci_dispatched=0 tick_grant_reason="" tick_fb_idle=0 tick_conflict_prs=""
+	# Issue #11420: hand not-ready waiters back (tick_nr_on), per-base count.
+	local tick_nr_on=0 tick_nr_class="" tick_nr_keep=1 tick_not_ready_n=0
 	if [ "${tick_skip3}" = 1 ] && declare -F _merge_lease_pr_ready >/dev/null 2>&1 \
 		&& declare -F _merge_lease_ready_grant_enabled >/dev/null 2>&1 && _merge_lease_ready_grant_enabled; then
 		tick_ready_on=1
+	fi
+	if [ "${tick_ready_on}" = 1 ] && declare -F _merge_lease_not_ready_class >/dev/null 2>&1 \
+		&& declare -F _merge_lease_queue_ready_only_enabled >/dev/null 2>&1 && _merge_lease_queue_ready_only_enabled; then
+		tick_nr_on=1
 	fi
 	if [ "${tick_skip3}" = 1 ] && declare -F _merge_lease_pr_ready >/dev/null 2>&1 \
 		&& declare -F _merge_lease_conflict_release_enabled >/dev/null 2>&1 && _merge_lease_conflict_release_enabled \
@@ -2600,6 +2676,7 @@ _mt_merge_lease_tick()
 		tick_fb_gate=""
 		tick_fb_unpark=""
 		tick_fci_dispatched=0
+		tick_not_ready_n=0
 		tick_grant_reason=""
 		# Waiters for this base, from the open-PR list already read (no API call).
 		tick_waiters=""
@@ -2642,12 +2719,13 @@ _mt_merge_lease_tick()
 		if [ "${tick_p5_lib}" = 1 ] && { [ "${tick_max_holders}" -gt 1 ] || [ "${MERGE_LEASE_HOLDER_COUNT:-0}" -gt 1 ]; }; then
 			_MT_LEASE_QUEUE_ROWS=""
 			_MT_LEASE_QUEUE_GONE=""
+			_MT_LEASE_QUEUE_NOT_READY=0
 			_mt_merge_lease_tick_multi "${tick_base}" "${tick_prs_json}" "${tick_max_holders}" "${tick_p2}" "${tick_login}" "${tick_metric_ok}" "${tick_waiters}" || true
 			# One MERGE_LEASE_QUEUE line for the base: the primary (first row) is
 			# the holder; every holder and every unlabelled waiter is left out.
 			_mt_merge_lease_queue_log "${tick_base}" "${tick_prs_json}" "$(printf '%s\n' "${_MT_LEASE_QUEUE_ROWS}" | awk 'NF { print $1; exit }')" \
 				"$(printf '%s\n' "${_MT_LEASE_QUEUE_ROWS}" | awk 'NF { print $4; exit }')" \
-				"$(printf '%s\n' "${_MT_LEASE_QUEUE_ROWS}" | awk 'NF { print $1 }' | paste -sd, -)${_MT_LEASE_QUEUE_GONE}" || true
+				"$(printf '%s\n' "${_MT_LEASE_QUEUE_ROWS}" | awk 'NF { print $1 }' | paste -sd, -)${_MT_LEASE_QUEUE_GONE}" "${_MT_LEASE_QUEUE_NOT_READY}" || true
 			continue
 		fi
 		if [ "${MERGE_LEASE_STATE}" = "held" ]; then
@@ -2739,6 +2817,12 @@ _mt_merge_lease_tick()
 								;;
 						esac
 						fi
+					fi
+					# Issue #11419: kept while the sweep's one re-run of an
+					# infrastructure final-CI failure is pending or running.
+					# An older staged library leaves the flag unset (today).
+					if [ "${MERGE_LEASE_INFRA_RERUN_HELD:-false}" = "true" ]; then
+						tick_held_why="final_ci_infra_rerun"
 					fi
 					# Issue #10098 step 5: a holder that conflicts with its base
 					# (mergeable == false) is released once (label first, then
@@ -2961,7 +3045,7 @@ _mt_merge_lease_tick()
 						|| _mt_merge_lease_pr_ready_cached "${tick_first}" "${tick_cand_head}" "${tick_base}"; then
 						break
 					fi
-					# Not ready: keeps its label, gets no skip entry.
+					# Not ready: gets no skip entry; keeps its label unless handed back (#11420).
 					tick_skip_why="${MERGE_LEASE_NOT_READY_REASON:-final_ci_pending}"
 					tick_skipped_any=1
 					_mt_log "MERGE_LEASE pr=${tick_first} base=${tick_base} mode=tick outcome=skipped reason=${tick_skip_why}"
@@ -2970,21 +3054,43 @@ _mt_merge_lease_tick()
 					# Issue #11224 (D5): a green un-park waiter is never the ready
 					# fallback; it keeps its label and is tried again next tick.
 					[ "${tick_first_green}" != 1 ] || tick_green_wait=1
-					if [ -z "${tick_fb_pr}" ] && [ "${tick_first_green}" != 1 ]; then
+					# Issue #11420: the hand-back class, from data already read
+					# (empty keeps the label, as before; never a green un-park waiter).
+					tick_nr_class=""
+					if [ "${tick_nr_on}" = 1 ] && [ "${tick_first_green}" != 1 ]; then
+						tick_nr_class="$(_merge_lease_not_ready_class "${tick_first_labels}" "${tick_skip_why}" "${MERGE_LEASE_FINAL_CI_STATE:-}" \
+							"$(jq -r '.head_repo // ""' <<< "${tick_first_row}" 2>/dev/null)" "${MT_REPO:-}")" || tick_nr_class=""
+					fi
+					tick_nr_keep=1
+					MT_LEASE_FINAL_CI_DECISION=""
+					case "${tick_nr_class}" in
+						""|final_ci_missing)
+							# Step 3: at most one final-CI dispatch per base per tick, only
+							# for a head with no final-CI run at all.
+							if [ "${tick_skip_why}" = "final_ci_pending" ] && [ "${tick_fci_dispatched}" = 0 ] \
+								&& _mt_merge_lease_ready_final_ci "${tick_first}" "${tick_cand_head}" \
+									"$(jq -r '.head // ""' <<< "${tick_first_row}" 2>/dev/null)" "$(jq -r '.head_repo // ""' <<< "${tick_first_row}" 2>/dev/null)"; then
+								tick_fci_dispatched=1
+							elif [ "${MT_LEASE_FINAL_CI_GATE_HELD:-0}" = 1 ]; then
+								# Issue #10266: a release gate holds every full run this
+								# tick; trying later waiters would only add reads.
+								tick_fci_dispatched=1
+							elif [ -n "${tick_nr_class}" ] && _mt_merge_lease_final_ci_handback_due; then
+								# Issue #11420 (D2): this head's own runs listing shows the
+								# lease will not start its final CI: the final-CI sweep owns
+								# it. A run in flight or an unread listing keeps the label.
+								tick_nr_keep=0
+							fi
+							;;
+						*) tick_nr_keep=0 ;;
+					esac
+					if [ "${tick_nr_keep}" = 0 ] && _mt_merge_lease_not_ready_handback "${tick_first}" "${tick_base}" "${tick_nr_class}"; then
+						tick_scan_gone="${tick_scan_gone},${tick_first}"
+						tick_not_ready_n=$((tick_not_ready_n + 1))
+					elif [ -z "${tick_fb_pr}" ] && [ "${tick_first_green}" != 1 ]; then
 						tick_fb_pr="${tick_first}"
 						tick_fb_gate="${tick_first_gate}"
 						tick_fb_unpark="${tick_unpark_why}"
-					fi
-					# Step 3: at most one final-CI dispatch per base per tick, only
-					# for a head with no final-CI run at all.
-					if [ "${tick_skip_why}" = "final_ci_pending" ] && [ "${tick_fci_dispatched}" = 0 ] \
-						&& _mt_merge_lease_ready_final_ci "${tick_first}" "${tick_cand_head}" \
-							"$(jq -r '.head // ""' <<< "${tick_first_row}" 2>/dev/null)" "$(jq -r '.head_repo // ""' <<< "${tick_first_row}" 2>/dev/null)"; then
-						tick_fci_dispatched=1
-					elif [ "${MT_LEASE_FINAL_CI_GATE_HELD:-0}" = 1 ]; then
-						# Issue #10266: a release gate holds every full run this
-						# tick; trying later waiters would only add reads.
-						tick_fci_dispatched=1
 					fi
 					tick_excluded="${tick_excluded:+${tick_excluded},}${tick_first}"
 					tick_first=""
@@ -3062,7 +3168,7 @@ _mt_merge_lease_tick()
 				"${_MT_PRIORITY_LANE_DEFER_CSV:-}" "${tick_skip_held_prs}" "${_MT_PRIORITY_LANE_PRS:-}" || true
 		fi
 		if [ -z "${tick_first}" ] && [ "${tick_priority_deferred}" = 1 ]; then
-			_mt_merge_lease_queue_log "${tick_base}" "${tick_prs_json}" - 0 "${tick_excluded}${tick_q_gone}" || true
+			_mt_merge_lease_queue_log "${tick_base}" "${tick_prs_json}" - 0 "${tick_excluded}${tick_q_gone}" "${tick_not_ready_n}" || true
 			continue
 		fi
 		if [ -z "${tick_first}" ]; then
@@ -3089,7 +3195,7 @@ _mt_merge_lease_tick()
 				_mt_log "MERGE_LEASE pr=- base=${tick_base} mode=tick outcome=no_waiter reason=no_eligible_waiter"
 				[ "${tick_metric_ok}" = 1 ] && _merge_lease_metric no_waiter "${tick_base}" "" tick no_eligible_waiter "" 0 - || true
 			fi
-			_mt_merge_lease_queue_log "${tick_base}" "${tick_prs_json}" - 0 "${tick_excluded}${tick_q_gone}" || true
+			_mt_merge_lease_queue_log "${tick_base}" "${tick_prs_json}" - 0 "${tick_excluded}${tick_q_gone}" "${tick_not_ready_n}" || true
 			continue
 		fi
 		# Phase 1: eligible waiters at grant time (the granted PR included;
@@ -3110,7 +3216,7 @@ _mt_merge_lease_tick()
 		if [ "${tick_rc}" -ne 0 ]; then
 			_mt_log "MERGE_LEASE pr=${tick_first} base=${tick_base} mode=tick outcome=$([ "${tick_rc}" -eq 3 ] && echo lost_race || echo write_failed) reason=grant"
 			[ "${tick_metric_ok}" = 1 ] && _merge_lease_metric "$([ "${tick_rc}" -eq 3 ] && echo lost_race || echo write_failed)" "${tick_base}" "${tick_first}" tick grant "" "${tick_waiters}" - || true
-			_mt_merge_lease_queue_log "${tick_base}" "${tick_prs_json}" - 0 "${tick_excluded}" || true
+			_mt_merge_lease_queue_log "${tick_base}" "${tick_prs_json}" - 0 "${tick_excluded}" "${tick_not_ready_n}" || true
 			continue
 		fi
 		# Grant time for the metric: the write above, not after unlabel/dispatch.
@@ -3141,7 +3247,7 @@ _mt_merge_lease_tick()
 				_mt_log "MERGE_LEASE pr=${tick_first} base=${tick_base} mode=tick outcome=granted reason=${tick_grant_reason:-first_in_queue}${tick_queue_len_field}${tick_gate_field}"
 				[ "${tick_metric_ok}" = 1 ] && _merge_lease_metric granted "${tick_base}" "${tick_first}" tick "${tick_grant_reason:-first_in_queue}" 0 "${tick_waiters}" "${tick_first}" "${tick_grant_ts}" || true
 				_mt_log "MERGE_LEASE pr=${tick_first} base=${tick_base} mode=tick outcome=merged_on_grant reason=head_approved_green method=${_MT_MERGE_ON_GRANT_METHOD} head=${tick_first_head}"
-				_mt_merge_lease_queue_log "${tick_base}" "${tick_prs_json}" "${tick_first}" "${tick_grant_ts:-0}" "${tick_excluded:+${tick_excluded},}${tick_first}" || true
+				_mt_merge_lease_queue_log "${tick_base}" "${tick_prs_json}" "${tick_first}" "${tick_grant_ts:-0}" "${tick_excluded:+${tick_excluded},}${tick_first}" "${tick_not_ready_n}" || true
 				continue
 			fi
 			_mt_log "MERGE_LEASE pr=${tick_first} base=${tick_base} mode=tick outcome=merge_on_grant_skipped reason=${_MT_MERGE_ON_GRANT_REASON:-unknown}"
@@ -3153,7 +3259,7 @@ _mt_merge_lease_tick()
 			_mt_log "MERGE_LEASE pr=${tick_first} base=${tick_base} mode=tick outcome=granted reason=dispatch_failed_sweep_retries${tick_queue_len_field}${tick_gate_field}"
 			[ "${tick_metric_ok}" = 1 ] && _merge_lease_metric granted "${tick_base}" "${tick_first}" tick dispatch_failed_sweep_retries 0 "${tick_waiters}" "${tick_first}" "${tick_grant_ts}" || true
 		fi
-		_mt_merge_lease_queue_log "${tick_base}" "${tick_prs_json}" "${tick_first}" "${tick_grant_ts:-0}" "${tick_excluded:+${tick_excluded},}${tick_first}" || true
+		_mt_merge_lease_queue_log "${tick_base}" "${tick_prs_json}" "${tick_first}" "${tick_grant_ts:-0}" "${tick_excluded:+${tick_excluded},}${tick_first}" "${tick_not_ready_n}" || true
 	done < <(jq -r --arg p "refs/${tick_prefix}" '.[] | select(type == "object" and ((.ref // "") | startswith($p))) | .ref' <<< "${tick_refs_json}" 2>/dev/null)
 	return 0
 }
@@ -3430,6 +3536,9 @@ _mt_merge_lease_holder_redispatch()
 # Issue #11263: as the single-holder tick's G2 note, kept holders log
 # reason=holder_final_ci_green or holder_recent_run_completed; neither counts
 # as CI-active for the kept-holder re-dispatch below.
+# Issue #11419: as the single-holder tick, a holder kept by the infra re-run
+# hold logs reason=final_ci_infra_rerun holders=<n> (checked first); it counts
+# as CI-active, so it is not re-dispatched.
 # Issue #10571: after the outcome=held lines (and before the grant pass, so
 # also with every slot taken) each kept live holder gets one
 # MERGE_LEASE_HOLDER_REDISPATCH line, and a holder that no earlier holder
@@ -3466,6 +3575,8 @@ _mt_merge_lease_tick_multi()
 	# Issue #11263: holders kept by green required checks or a recently
 	# completed run (held reason only; not CI-active for the re-dispatch).
 	local tm_final_ci_green_prs=" " tm_recent_run_prs=" " tm_last_done=0 tm_idle_now=0
+	# Issue #11419: holders kept while an infra final-CI re-run is pending.
+	local tm_infra_rerun_prs=" "
 	declare -F _merge_lease_skips_hard >/dev/null 2>&1 && declare -F _merge_lease_skips_soft >/dev/null 2>&1 && tm_skip3=1
 	# Issue #10044: as the single-holder tick's tick_unpark_lib.
 	local tm_unpark_lib=0 tm_unpark_why="" tm_rel_token=""
@@ -3492,9 +3603,15 @@ _mt_merge_lease_tick_multi()
 	# The ready-waiter scan's answer for this base (0 found, 1 none, empty not
 	# run yet): computed once and reused for every conflicting holder.
 	local tm_rwe_result=""
+	# Issue #11420: hand not-ready waiters back, as the single-holder tick.
+	local tm_nr_on=0 tm_nr_class="" tm_nr_keep=1
 	if [ "${tm_skip3}" = 1 ] && declare -F _merge_lease_pr_ready >/dev/null 2>&1 \
 		&& declare -F _merge_lease_ready_grant_enabled >/dev/null 2>&1 && _merge_lease_ready_grant_enabled; then
 		tm_ready_on=1
+	fi
+	if [ "${tm_ready_on}" = 1 ] && declare -F _merge_lease_not_ready_class >/dev/null 2>&1 \
+		&& declare -F _merge_lease_queue_ready_only_enabled >/dev/null 2>&1 && _merge_lease_queue_ready_only_enabled; then
+		tm_nr_on=1
 	fi
 	if [ "${tm_skip3}" = 1 ] && declare -F _merge_lease_pr_ready >/dev/null 2>&1 \
 		&& declare -F _merge_lease_conflict_release_enabled >/dev/null 2>&1 && _merge_lease_conflict_release_enabled \
@@ -3506,6 +3623,7 @@ _mt_merge_lease_tick_multi()
 	# Phase 1 MERGE_LEASE_QUEUE line (written by the caller from these).
 	_MT_LEASE_QUEUE_ROWS="${tm_rows}"
 	_MT_LEASE_QUEUE_GONE=""
+	_MT_LEASE_QUEUE_NOT_READY=0
 	mapfile -t tm_row_arr < <(printf '%s\n' "${tm_rows}" | sed '/^$/d')
 	tm_rd_read_rows="${tm_rows}"
 	# Issue #11224: the PRs holding a row in the record as read.
@@ -3568,6 +3686,10 @@ _mt_merge_lease_tick_multi()
 				# #9983 G1/G4: kept past the head-gate grace by a live run.
 				if [ "${MERGE_LEASE_HEAD_RUNS_READ:-false}" = "true" ] && [ "${MERGE_LEASE_CI_ACTIVE:-}" = "true" ]; then
 					tm_runs_active_prs="${tm_runs_active_prs}${tm_h} "
+				fi
+				# Issue #11419: as the single-holder tick (CI active, so no re-dispatch).
+				if [ "${MERGE_LEASE_INFRA_RERUN_HELD:-false}" = "true" ]; then
+					tm_infra_rerun_prs="${tm_infra_rerun_prs}${tm_h} "
 				fi
 				tm_idle_s="$(_merge_lease_idle_seconds)"
 				tm_idle_now="$(date -u +%s)"
@@ -3702,6 +3824,10 @@ _mt_merge_lease_tick_multi()
 						;;
 				esac
 				;;
+		esac
+		# Issue #11419: the infra re-run hold wins over every other held reason.
+		case "${tm_infra_rerun_prs}" in
+			*" ${tm_h} "*) tm_held_why="final_ci_infra_rerun" ;;
 		esac
 		_mt_log "MERGE_LEASE pr=${tm_h} base=${tm_base} mode=tick outcome=held reason=${tm_held_why} holders=${tm_count}"
 		[ "${tm_metric_ok}" = 1 ] && _merge_lease_metric held "${tm_base}" "${tm_h}" tick "${tm_held_why}" "$(_merge_lease_metric_hold_seconds "${tm_h_acq:-0}" 2>/dev/null)" "${tm_waiters}" "${tm_h}" || true
@@ -3912,18 +4038,38 @@ _mt_merge_lease_tick_multi()
 			_mt_merge_lease_scan_note "${tm_first}" "${tm_skip_why}" "${MERGE_LEASE_FINAL_CI_STATE:-}"
 			# Issue #11224 (D5): a green un-park waiter is never the fallback.
 			[ "${tm_first_green}" != 1 ] || tm_green_wait=1
-			if [ -z "${tm_fb_pr}" ] && [ "${tm_first_green}" != 1 ]; then
+			# Issue #11420: the hand-back class (as the single-holder tick).
+			tm_nr_class=""
+			if [ "${tm_nr_on}" = 1 ] && [ "${tm_first_green}" != 1 ]; then
+				tm_nr_class="$(_merge_lease_not_ready_class "${tm_first_labels}" "${tm_skip_why}" "${MERGE_LEASE_FINAL_CI_STATE:-}" \
+					"$(jq -r '.head_repo // ""' <<< "${tm_first_row}" 2>/dev/null)" "${MT_REPO:-}")" || tm_nr_class=""
+			fi
+			tm_nr_keep=1
+			MT_LEASE_FINAL_CI_DECISION=""
+			case "${tm_nr_class}" in
+				""|final_ci_missing)
+					if [ "${tm_skip_why}" = "final_ci_pending" ] && [ "${tm_fci_dispatched}" = 0 ] \
+						&& _mt_merge_lease_ready_final_ci "${tm_first}" "${tm_first_head}" \
+							"$(jq -r '.head // ""' <<< "${tm_first_row}" 2>/dev/null)" "$(jq -r '.head_repo // ""' <<< "${tm_first_row}" 2>/dev/null)"; then
+						tm_fci_dispatched=1
+					elif [ "${MT_LEASE_FINAL_CI_GATE_HELD:-0}" = 1 ]; then
+						# Issue #10266: a release gate holds every full run this tick.
+						tm_fci_dispatched=1
+					elif [ -n "${tm_nr_class}" ] && _mt_merge_lease_final_ci_handback_due; then
+						# Issue #11420 (D2): the final-CI sweep owns this head (its
+						# runs listing was read; no run in flight).
+						tm_nr_keep=0
+					fi
+					;;
+				*) tm_nr_keep=0 ;;
+			esac
+			if [ "${tm_nr_keep}" = 0 ] && _mt_merge_lease_not_ready_handback "${tm_first}" "${tm_base}" "${tm_nr_class}"; then
+				_MT_LEASE_QUEUE_GONE="${_MT_LEASE_QUEUE_GONE},${tm_first}"
+				_MT_LEASE_QUEUE_NOT_READY=$((_MT_LEASE_QUEUE_NOT_READY + 1))
+			elif [ -z "${tm_fb_pr}" ] && [ "${tm_first_green}" != 1 ]; then
 				tm_fb_pr="${tm_first}"
 				tm_fb_gate="${tm_first_gate}"
 				tm_fb_paths="${tm_first_paths}"
-			fi
-			if [ "${tm_skip_why}" = "final_ci_pending" ] && [ "${tm_fci_dispatched}" = 0 ] \
-				&& _mt_merge_lease_ready_final_ci "${tm_first}" "${tm_first_head}" \
-					"$(jq -r '.head // ""' <<< "${tm_first_row}" 2>/dev/null)" "$(jq -r '.head_repo // ""' <<< "${tm_first_row}" 2>/dev/null)"; then
-				tm_fci_dispatched=1
-			elif [ "${MT_LEASE_FINAL_CI_GATE_HELD:-0}" = 1 ]; then
-				# Issue #10266: a release gate holds every full run this tick.
-				tm_fci_dispatched=1
 			fi
 			continue
 		fi
@@ -4074,12 +4220,19 @@ _mt_merge_lease_tick_multi()
 # MT_LEASE_FINAL_CI_GATE_HELD=1 (0 otherwise, reset on every call) when the
 # gate held the dispatch, so both callers stop trying later waiters of that
 # base in this tick, as after a dispatch (no further reads).
+# Issue #11420: sets MT_LEASE_FINAL_CI_DECISION (empty otherwise, reset on
+# every call) to the runs-listing decision once the head's runs were read
+# (`exists in_flight`, `dispatch no_run`, ...), so the not-ready hand-back can
+# tell an in-flight run (ci/final stays absent until the run ends) from a head
+# the lease will not dispatch (_mt_merge_lease_final_ci_handback_due).
 MT_LEASE_FINAL_CI_GATE_HELD=0
+MT_LEASE_FINAL_CI_DECISION=""
 _mt_merge_lease_ready_final_ci()
 {
 	local rfc_pr="${1:-}" rfc_sha="${2:-}" rfc_ref="${3:-}" rfc_repo="${4:-}" rfc_wf="${REVIEW_FINAL_CI_WORKFLOW:-}" rfc_runs="" rfc_decision=""
 	local rfc_gate_runs="" rfc_gate_unread=""
 	MT_LEASE_FINAL_CI_GATE_HELD=0
+	MT_LEASE_FINAL_CI_DECISION=""
 	[ -n "${rfc_wf}" ] || return 1
 	[ "${MERGE_LEASE_FINAL_CI_STATE:-}" = "absent" ] || return 1
 	[ -n "${MT_REPO:-}" ] && [ "${rfc_repo}" = "${MT_REPO}" ] || return 1
@@ -4090,6 +4243,7 @@ _mt_merge_lease_ready_final_ci()
 	[[ "${rfc_ref}" =~ ^[A-Za-z0-9._/-]+$ ]] && [[ "${rfc_ref}" != *..* ]] && [[ "${rfc_ref}" != -* ]] || return 1
 	rfc_runs="$(gh_retry _safe_gh_jq "repos/${MT_REPO}/actions/workflows/${rfc_wf}/runs?head_sha=${rfc_sha}&per_page=20" 2>/dev/null)" || return 1
 	rfc_decision="$(printf '%s' "${rfc_runs}" | jq -r --arg path ".github/workflows/${rfc_wf}" --arg sha "${rfc_sha}" "${PR_FINAL_CI_JQ_DECISION_DEF}"' _pr_final_ci_decision' 2>/dev/null | tail -n1)" || return 1
+	MT_LEASE_FINAL_CI_DECISION="${rfc_decision}"
 	[ "${rfc_decision}" = "dispatch no_run" ] || return 1
 	# Issue #10266: only a cache this tick already filled is read (see the
 	# header); no listing is made for the hold.
@@ -4246,6 +4400,24 @@ _mt_merge_lease_pr_ready_cached()
 # otherwise it waits (reason=no_check_runs). The auto_merge_enabled line then
 # carries reason=open_guard_retry. The poll cadence is the backoff; no extra
 # API call (the statuses read is reused).
+#
+# Cancelled final-CI attempts (issue #11721): the required-checks read runs
+# with PR_CHECKS_CI_CANCELLED_PROBE=true, so a `failed` outcome whose head's
+# latest CI attempt was cancelled (PR_CHECKS_WAIT_CI_CANCELLED=true: only the
+# aggregate job failed and others were cancelled, or every CI run was
+# cancelled) means the rerun has not started yet. Any marker then waits
+# (reason=ci_attempt_cancelled, label kept) until the newest marker is older
+# than FINAL_CI_CANCELLED_RERUN_MAX_HOURS (default 6; invalid values fall
+# back to 6), when it is dropped with a warning
+# (reason=ci_cancelled_rerun_expired, nothing merges; an unparseable
+# created_at counts as not expired). A started rerun reads as pending
+# (waiting reason=required_checks_timeout), a green rerun merges through the
+# gates below, and a real failure (cancelled false, or unknown on a marker
+# without the `(ci_attempt_cancelled)` token) drops the label as before
+# (reason=required_checks_failed); `unknown` on a `(ci_attempt_cancelled)`
+# marker waits under the same age bound (`... ci_attempt=unknown`). API: at most one extra
+# attempt-jobs read per labelled PR per tick, only while the head's latest
+# CI attempt sits failed; the created_at comes from the statuses read above.
 _mt_final_ci_merge_resume()
 {
 	local resume_prs_json="$1" resume_base_filter="$2"
@@ -4256,8 +4428,10 @@ _mt_final_ci_merge_resume()
 	local resume_owner="${MT_REPO%%/*}" resume_name="${MT_REPO#*/}"
 	local resume_auto_merge_on="true" resume_labels resume_block_label resume_merge_method resume_hold_rc
 	local resume_og_retry resume_og_created resume_og_max_hours="${MERGE_OPEN_GUARD_RETRY_MAX_HOURS:-24}" resume_og_now
+	local resume_cancel_max_hours="${FINAL_CI_CANCELLED_RERUN_MAX_HOURS:-6}" resume_cancel_created resume_cancel_now resume_cancel_mark
 	[ "${MT_PR_CHECKS_LIB_LOADED}" = "true" ] || return 0
 	[[ "${resume_og_max_hours}" =~ ^[1-9][0-9]{0,5}$ ]] || resume_og_max_hours=24
+	[[ "${resume_cancel_max_hours}" =~ ^[1-9][0-9]{0,5}$ ]] || resume_cancel_max_hours=6
 	case "$(printf '%s' "${FINAL_CI_MERGE_RESUME_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" in
 		true|1|yes|on) ;;
 		*) return 0 ;;
@@ -4368,8 +4542,25 @@ _mt_final_ci_merge_resume()
 		# check (below), so it opts into the #11281 optional-failure gate the
 		# review path uses; a failed non-required check then waits
 		# (reason=required_checks_blocked). Checks-timeout marks are unchanged.
-		if ! PR_CHECKS_OPTIONAL_FAILURE_GATE_CALLER="${resume_og_retry}" PR_CHECKS_REPOSITORY="${MT_REPO}" REVIEW_FINAL_CI_WORKFLOW="" _pr_wait_for_required_checks "${resume_num}" "${resume_sha}" "${resume_base}" 0; then
-			if [ "${PR_CHECKS_WAIT_OUTCOME:-}" = "failed" ]; then
+		if ! PR_CHECKS_CI_CANCELLED_PROBE=true PR_CHECKS_OPTIONAL_FAILURE_GATE_CALLER="${resume_og_retry}" PR_CHECKS_REPOSITORY="${MT_REPO}" REVIEW_FINAL_CI_WORKFLOW="" _pr_wait_for_required_checks "${resume_num}" "${resume_sha}" "${resume_base}" 0; then
+			# Issue #11721: a `(ci_attempt_cancelled)` marker whose probe read
+			# `unknown` (jobs read failed, truncated or ambiguous) also waits
+			# under the same age bound; only a definite `false` drops it.
+			resume_cancel_mark="$(jq -r --arg c "${resume_context}" '[ .[] | select(.context == $c) ][0] | if ((.description // "") | type) == "string" and ((.description // "") | contains("(ci_attempt_cancelled)")) then "true" else "false" end' <<< "${resume_statuses}" 2>/dev/null)" || resume_cancel_mark="false"
+			if [ "${PR_CHECKS_WAIT_OUTCOME:-}" = "failed" ] && { [ "${PR_CHECKS_WAIT_CI_CANCELLED:-}" = "true" ] \
+				|| { [ "${PR_CHECKS_WAIT_CI_CANCELLED:-}" = "unknown" ] && [ "${resume_cancel_mark}" = "true" ]; }; }; then
+				# Issue #11721: the latest CI attempt was cancelled and its
+				# rerun has not started; wait, bounded by the marker's age.
+				resume_cancel_created="$(jq -r --arg c "${resume_context}" '[ .[] | select(.context == $c) ][0] | (.created_at // "") | try (fromdateiso8601 | floor | tostring) catch ""' <<< "${resume_statuses}" 2>/dev/null)" || resume_cancel_created=""
+				resume_cancel_now="$(date -u +%s 2>/dev/null)" || resume_cancel_now=""
+				if [[ "${resume_cancel_created}" =~ ^[0-9]+$ ]] && [[ "${resume_cancel_now}" =~ ^[0-9]+$ ]] \
+					&& [ $(( resume_cancel_now - resume_cancel_created )) -gt $(( resume_cancel_max_hours * 3600 )) ]; then
+					_mt_final_ci_pending_unlabel "${resume_num}" "${resume_label}"
+					_mt_warn "FINAL_CI_MERGE_RESUME pr=${resume_num} head=${resume_sha} outcome=dropped reason=ci_cancelled_rerun_expired (marker older than ${resume_cancel_max_hours}h and the cancelled CI attempt was not rerun; nothing merged, a new review run or a maintainer merges it)"
+				else
+					_mt_log "FINAL_CI_MERGE_RESUME pr=${resume_num} head=${resume_sha} outcome=waiting reason=ci_attempt_cancelled$([ "${PR_CHECKS_WAIT_CI_CANCELLED:-}" = "unknown" ] && echo " ci_attempt=unknown")"
+				fi
+			elif [ "${PR_CHECKS_WAIT_OUTCOME:-}" = "failed" ]; then
 				_mt_final_ci_pending_unlabel "${resume_num}" "${resume_label}"
 				_mt_log "FINAL_CI_MERGE_RESUME pr=${resume_num} head=${resume_sha} outcome=dropped reason=required_checks_failed"
 			else

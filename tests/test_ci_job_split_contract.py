@@ -30,12 +30,16 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 import unittest
 from pathlib import Path
 
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_ROOT))
+
+from scripts.ci_budget_watch import hosted_timeout_minutes  # noqa: E402
 CI_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 AGGREGATE_JOB_ID = "lint"
 AGGREGATE_STEP_NAME = "Require every CI job to succeed"
@@ -301,6 +305,10 @@ class SystemPythonJobTest(unittest.TestCase):
 		self.assertIn("pytest --collect-only -q -p no:cacheprovider tests", shard_step["run"])
 		self.assertIn("'NR % total == n'", shard_step["run"])
 		self.assertIn('-v n="${shard_index}" -v total="${shard_total}"', shard_step["run"])
+		# One sequential pytest process used one of the runner's four cores. The
+		# short --basetemp keeps broker sockets under the AF_UNIX path limit.
+		self.assertIn('--durations=15 -n 4 --basetemp=/tmp/pt "${shard_tests[@]}"', shard_step["run"])
+		self.assertIn("pytest-xdist", self._steps()["Install Python CI dependencies"]["run"])
 
 	def test_system_python_max_parallel_reads_repo_variable(self) -> None:
 		"""#10580: cap how many legs run at once so one run leaves runner slots.
@@ -344,7 +352,7 @@ class SystemPythonJobTest(unittest.TestCase):
 				self.assertEqual(strategy.get("max-parallel"), cap)
 				self.assertIs(strategy["fail-fast"], False)
 				self.assertLess(cap, len(strategy["matrix"][matrix_key]))
-				self.assertEqual(jobs[job_id]["timeout-minutes"], timeout)
+				self.assertEqual(hosted_timeout_minutes(jobs[job_id]["timeout-minutes"]), timeout)
 
 	def test_system_python_shard_count_covers_budget(self) -> None:
 		# 24 shards let shard 11 take 15m16s of 20 minutes (run 43412753795, #9469).
@@ -431,10 +439,10 @@ class JobLayoutTest(unittest.TestCase):
 	def test_every_job_has_a_budget_well_under_the_old_one(self) -> None:
 		for job_id, job in _ci_jobs().items():
 			with self.subTest(job=job_id):
-				self.assertIsInstance(job.get("timeout-minutes"), int)
-				self.assertGreater(job["timeout-minutes"], 0)
+				self.assertIsInstance(hosted_timeout_minutes(job.get("timeout-minutes")), int)
+				self.assertGreater(hosted_timeout_minutes(job["timeout-minutes"]), 0)
 				self.assertLessEqual(
-					job["timeout-minutes"],
+					hosted_timeout_minutes(job["timeout-minutes"]),
 					JOB_TIMEOUT_EXCEPTIONS_MINUTES.get(job_id, MAX_JOB_TIMEOUT_MINUTES),
 				)
 
@@ -443,7 +451,7 @@ class JobLayoutTest(unittest.TestCase):
 		for job_id, exception_minutes in JOB_TIMEOUT_EXCEPTIONS_MINUTES.items():
 			with self.subTest(job=job_id):
 				self.assertIn(job_id, jobs)
-				self.assertEqual(jobs[job_id].get("timeout-minutes"), exception_minutes)
+				self.assertEqual(hosted_timeout_minutes(jobs[job_id].get("timeout-minutes")), exception_minutes)
 				self.assertGreater(exception_minutes, MAX_JOB_TIMEOUT_MINUTES)
 				self.assertLess(exception_minutes, OLD_SINGLE_JOB_BUDGET_MINUTES)
 

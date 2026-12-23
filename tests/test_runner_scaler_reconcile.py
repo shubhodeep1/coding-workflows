@@ -948,9 +948,13 @@ def test_a_failed_trial_re_arms_the_pause_with_a_new_alert() -> None:
 
 def test_a_ci_boot_failure_does_not_reroute_a_run_already_running_on_droplets() -> None:
 	h = _ci_harness()
-	h.scaler.ci_runs[CI_RUN] = {"first_seen": 0.0, "boot_seconds": [60.0]}
+	h.scaler.ci_runs[CI_RUN] = {"first_seen": 0.0, "boot_seconds": [60.0], "reserve_used": 1}
 	_ci_failed_boot(h, CI_RUN, "dead0001")
 	assert not h.outcomes("ci_rerouted")
+	# The failed droplet ran no job: its reservation slot is given back, never below 0.
+	assert h.scaler.ci_runs[CI_RUN]["reserve_used"] == 0
+	_ci_failed_boot(h, CI_RUN, "dead0002")
+	assert h.scaler.ci_runs[CI_RUN]["reserve_used"] == 0
 
 
 def test_ci_overflow_keeps_the_last_reading_when_a_scan_read_fails() -> None:
@@ -1238,6 +1242,23 @@ def test_ci_admission_reserves_room_for_an_admitted_runs_later_waves() -> None:
 	assert h.scaler.handle_event("workflow_job", _ci_event("queued", 2, run_id=901, created=T0)) == "queued"
 	h.scaler.reconcile()
 	assert h.outcomes("ci_rerouted") == [{"run": 901, "reason": "ci_cap", "queued_jobs": 1}]
+
+
+def test_ci_reservation_shrinks_as_a_run_uses_its_droplets() -> None:
+	"""A run whose droplets were all created holds no room for later waves, so the next run is admitted."""
+	from runner_scaler import reconcile
+	from runner_scaler_fakes import T0
+
+	h = _ci_harness()
+	h.github.run_docs[901] = {**h.github.run_docs[CI_RUN], "id": 901, "display_title": "CI [pr:43]", "head_branch": "ai/issue-8"}
+	h.github.pulls[43] = {"state": "open", "head": {"ref": "ai/issue-8", "sha": CI_SHA, "repo": {"full_name": CI_REPO}}}
+	_ci_queue(h, 1)
+	h.scaler.reconcile()
+	h.scaler.ci_runs[CI_RUN]["reserve_used"] = reconcile.CI_RUN_RESERVED_JOBS  # one is still live
+	assert h.scaler.handle_event("workflow_job", _ci_event("queued", 2, run_id=901, created=T0)) == "queued"
+	h.scaler.reconcile()
+	assert not h.outcomes("ci_rerouted")
+	assert [entry["run"] for entry in h.outcomes("ci_admitted")] == [CI_RUN, 901]
 
 
 def test_ci_online_idle_runner_counts_as_supply() -> None:

@@ -305,7 +305,7 @@ def _run_script(run_status: str, job_status: str) -> tuple[str, str]:
 			"BAIT_CREATED_AT": "",
 		}
 		result = subprocess.run(
-			[bash, str(SCRIPT)], cwd=tmp, env=env, capture_output=True, text=True, check=False, timeout=60
+			[bash, str(SCRIPT)], cwd=tmp, env=env, capture_output=True, text=True, check=False, timeout=180
 		)
 		assert result.returncode == 1, (result.stdout, result.stderr)
 		return result.stdout, output.read_text(encoding="utf-8")

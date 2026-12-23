@@ -304,6 +304,10 @@ review_final_ci_failed_infra_verdict()
 			printf '%s\n' "${final_ci_budget_line}" >&2
 		fi
 	done <<<"${final_ci_classify_output}"
+	# Issue #11419: _merge_lease_final_ci_infra_rerun_hold (scripts/pr_checks_lib.sh)
+	# holds a lease holder on the same infra verdicts (budget_timeout only with
+	# its switch and a valid base; never stale_workflow_timeout). Keep the two
+	# lists equal: tests/test_merge_lease.py pins the parity.
 	case "${final_ci_infra_verdict}" in
 		budget_timeout)
 			[ "${final_ci_budget_ok}" = "true" ] && printf '%s' "${final_ci_infra_verdict}"

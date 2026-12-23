@@ -26,7 +26,11 @@ MAX_README_PROMPT_BYTES = 200000
 # left out of prompts and replaced by README_VARIABLES_POINTER (issue #6902).
 README_VARIABLES_HEADING = b"#### Variables"
 README_VARIABLES_POINTER = b"(The variable reference table under this heading is left out of this prompt. Read the \"#### Variables\" section of README.md in the repository for a variable's default and description.)"
-MAX_TOTAL = 64 * 1024 * 1024
+# Whole-snapshot cap: a resource bound, not a trust boundary. It was 64 MiB
+# until tele-funtoken-msg-scoring's reviewable files reached 63.9 MiB on
+# 2026-12-22, when every pull request that added a few KB failed review with
+# reason=size_limit. Keep it well above the largest consumer.
+MAX_TOTAL = 256 * 1024 * 1024
 MAX_FILES = 5000
 EXCLUDED = {".git", ".ai", ".codex", ".opencode", ".serena", ".venv", ".review-venv", "venv", "node_modules", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".cache", ".tox", ".nox", "dist", "build", "coverage", ".next", ".turbo", ".codex-workflow-src", ".codex-workflow-src-main", "secrets", "credentials"}
 ROOT_FILES = {"README.md", "agents.md", "AGENTS.md", "package.json", "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "pyproject.toml", "requirements.txt", "setup.cfg", "pytest.ini", "tox.ini", "go.mod", "Cargo.toml"}

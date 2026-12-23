@@ -10315,6 +10315,30 @@ def test_review_isolation_reports_snapshot_refresh_and_transfer_reasons() -> Non
 		assert (host / "a.py").read_bytes() == b"before"
 
 
+def test_review_isolation_snapshot_accepts_a_consumer_over_64_mib() -> None:
+	# tele-funtoken-msg-scoring reached 63.9 MiB of reviewable files on
+	# 2026-12-22 and the old 64 MiB cap failed every review there.
+	workspace_helper = REPO_ROOT / "scripts/review_untrusted_workspace.py"
+	with tempfile.TemporaryDirectory() as td:
+		root = Path(td)
+		host, _source, _manifest = _review_transfer_fixture(root, {"a.py": b"x"})
+		for index in range(10):
+			(host / f"big_{index}.json").write_bytes(b"0" * (7 * 1024 * 1024))
+		large_workspace, large_manifest = root / "large-workspace", root / "large-manifest.json"
+		large_workspace.mkdir()
+		snapshot_result = subprocess.run(
+			[sys.executable, str(workspace_helper), "snapshot", str(host), str(large_workspace), str(large_manifest)],
+			capture_output=True, text=True, check=False,
+		)
+		assert snapshot_result.returncode == 0, snapshot_result.stderr
+		assert (large_workspace / "big_9.json").stat().st_size == 7 * 1024 * 1024
+		transfer_result = subprocess.run(
+			[sys.executable, str(workspace_helper), "transfer", str(host), str(large_workspace), str(large_manifest)],
+			capture_output=True, text=True, check=False,
+		)
+		assert transfer_result.returncode == 0, transfer_result.stderr
+
+
 def test_review_isolation_reports_result_conflicts_host() -> None:
 	workspace_helper = REPO_ROOT / "scripts/review_untrusted_workspace.py"
 	with tempfile.TemporaryDirectory() as td:
@@ -11871,6 +11895,9 @@ def test_det_skip_merge_requests_final_ci_when_no_wait_runs() -> None:
 	assert "deterministic_skip_ensure_final_ci" not in block[merge_from:merge_to]
 	# The docs-only classifier reaches the verified support checkout.
 	assert "            scripts/ci_docs_only_paths.sh\n" in _job_block("deterministic-skip-merge")
+	# The droplet-overflow helper pr_checks_lib.sh runs next to itself; without
+	# it this job's final CI logs overflow=hosted reason=helper_missing.
+	assert "            scripts/final_ci_overflow.sh\n" in _job_block("deterministic-skip-merge")
 
 
 @pytest.mark.parametrize("workflow,verified,library,expected", [

@@ -22,6 +22,8 @@ import sys
 import textwrap
 from pathlib import Path
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = REPO_ROOT / "scripts" / "sync_claude_live_copies.py"
 LIB = REPO_ROOT / "scripts" / "pr_checks_lib.sh"
@@ -379,6 +381,11 @@ FAKE_GH = textwrap.dedent(
 		print("{}")
 		sys.exit(0)
 	path = rest[0]
+	if re.search(r"/pulls/\d+/reviews", path):
+		if os.environ.get("FAKE_GH_FAIL_REVIEWS_READ"):
+			sys.exit(1)
+		print(json.dumps(load("reviews.json", [])))
+		sys.exit(0)
 	if re.search(r"/pulls/\d+$", path):
 		print(json.dumps(load("pull.json", {})))
 		sys.exit(0)
@@ -421,7 +428,7 @@ def _origin(tmp_path: Path, *, pr_live_copy: bool = False) -> tuple[Path, str]:
 
 
 def _run_lib(tmp_path: Path, body: str, *, server: Path | None, head: str, files: str = TEMPLATE,
-		comments: list | None = None, env_extra: dict | None = None, with_helper: bool = True) -> dict:
+		comments: list | None = None, env_extra: dict | None = None, with_helper: bool = True, reviews: list | None = None) -> dict:
 	lib_dir = tmp_path / "lib"
 	lib_dir.mkdir()
 	shutil.copy(LIB, lib_dir / "pr_checks_lib.sh")
@@ -440,6 +447,7 @@ def _run_lib(tmp_path: Path, body: str, *, server: Path | None, head: str, files
 		"user": {"login": "alice", "type": "User"}, "author_association": "MEMBER",
 	}), encoding="utf-8")
 	(fake_dir / "comments.json").write_text(json.dumps(comments or []), encoding="utf-8")
+	(fake_dir / "reviews.json").write_text(json.dumps(reviews or []), encoding="utf-8")
 	script = tmp_path / "run.sh"
 	script.write_text(
 		f"source {str(lib_dir / 'pr_checks_lib.sh')!r}\n"
@@ -721,7 +729,7 @@ def test_switch_is_wired_into_every_lease_and_latch_env_block() -> None:
 	for name in ("orchestrate_poll.yml", "cancel_on_pr_close.yml"):
 		text = (REPO_ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8")
 		assert "for helper in review_merge_train.sh label_helpers.sh pr_checks_lib.sh; do" in text
-		assert "for helper in sync_claude_live_copies.py operator_step_issue.py comment_signature.py; do" in text
+		assert "for helper in sync_claude_live_copies.py operator_step_issue.py comment_signature.py final_ci_overflow.sh ci_docs_only_paths.sh; do" in text
 	assert "            scripts/sync_claude_live_copies.py\n" in (REPO_ROOT / ".github" / "workflows" / "review_autofix.yml").read_text(encoding="utf-8")
 
 
@@ -1041,3 +1049,213 @@ def test_every_probe_bare_init_drops_the_review_job_git_env() -> None:
 		assert lines, script
 		for line in lines:
 			assert "env -u GIT_DIR -u GIT_WORK_TREE " in line, (script.name, line.strip())
+
+
+# --- issue #11344: review mirror commits hold until a person releases the head ---
+
+MIRROR_TRAILER = f"AI-Claude-Live-Mirror: {LIVE}"
+
+
+def _mirror_commit(root: Path, text: str, subject: str = "[ai-autofix] apply PR fixes", trailer: str = MIRROR_TRAILER) -> str:
+	(root / TEMPLATE).write_text(text, encoding="utf-8")
+	(root / LIVE).write_text(text, encoding="utf-8")
+	_git(root, "add", "-A")
+	_git(root, "commit", "-q", "-m", subject, "-m", trailer)
+	return _git(root, "rev-parse", "HEAD")
+
+
+def test_review_mirror_commit_is_held_even_without_drift(tmp_path: Path) -> None:
+	root = _repo(tmp_path)
+	base = _git(root, "rev-parse", "HEAD")
+	# #10814's shape: a non-pipeline branch by a trusted author, which the
+	# drift rule alone would exempt or clear.
+	_branch(root, "claude/fix-hook")
+	head = _mirror_commit(root, "v2\n", subject="Fix the hook")
+	expected = {"outcome": "held", "reason": "review_mirror_commit", "paths": ["hooks/guard.py"], "inherited": 0, "mirror": True}
+	assert _hold(root, base, head, head_ref="claude/fix-hook") == expected
+	# A pipeline branch with the autofix subject is held the same way.
+	_git(root, "checkout", "-q", "-b", "ai/issue-9")
+	head = _mirror_commit(root, "v3\n")
+	assert _hold(root, base, head) == expected
+	# Without the trailer the same content is not held.
+	plain = _repo(tmp_path / "plain")
+	plain_base = _git(plain, "rev-parse", "HEAD")
+	_branch(plain, "claude/fix-hook")
+	plain_head = _mirror_commit(plain, "v2\n", subject="Fix the hook", trailer="No trailer here.")
+	assert _hold(plain, plain_base, plain_head, head_ref="claude/fix-hook")["outcome"] in ("exempt", "clear")
+
+
+def test_drift_hold_wins_over_the_mirror_hold(tmp_path: Path) -> None:
+	root = _repo(tmp_path)
+	base = _git(root, "rev-parse", "HEAD")
+	_branch(root, "ai/issue-9")
+	_mirror_commit(root, "v2\n")
+	# Another template left ahead of its live copy: today's drift latch wins.
+	head = _commit(root, {"workflow-templates/.claude/hooks/other.py": "o2\n"})
+	result = _hold(root, base, head)
+	assert (result["reason"], result["paths"]) == ("template_ahead_of_live_copy", ["hooks/other.py"])
+	assert "mirror" not in result
+
+
+def test_mirror_trailer_for_a_path_the_pr_no_longer_changes_is_not_held(tmp_path: Path) -> None:
+	root = _repo(tmp_path)
+	base = _git(root, "rev-parse", "HEAD")
+	_branch(root, "ai/issue-9")
+	_mirror_commit(root, "v2\n")
+	head = _commit(root, {TEMPLATE: "v1\n", LIVE: "v1\n"})
+	assert _hold(root, base, head)["outcome"] != "held"
+
+
+def test_invalid_mirror_trailer_fails_closed(tmp_path: Path) -> None:
+	for index, trailer in enumerate(("AI-Claude-Live-Mirror: .claude/../etc/passwd", "AI-Claude-Live-Mirror: hooks/guard.py", "AI-Claude-Live-Mirror: .claude/a b.py")):
+		case = tmp_path / f"case{index}"
+		case.mkdir()
+		root = _repo(case)
+		base = _git(root, "rev-parse", "HEAD")
+		_branch(root, "ai/issue-9")
+		head = _mirror_commit(root, "v2\n", trailer=trailer)
+		result = _hold(root, base, head)
+		assert (result["outcome"], result["reason"]) == ("error", "mirror_trailer_invalid"), trailer
+
+
+HEAD_SHA = "c" * 40
+
+
+def _review(state: str = "APPROVED", commit: str = HEAD_SHA, login: str = "alice", user_type: str = "User", association: str = "MEMBER") -> dict:
+	return {"state": state, "commit_id": commit, "user": {"login": login, "type": user_type}, "author_association": association}
+
+
+def _comment(body: str, login: str = "alice", user_type: str = "User", association: str = "OWNER", app: object = None) -> dict:
+	return {"body": body, "user": {"login": login, "type": user_type}, "author_association": association, "performed_via_github_app": app}
+
+
+def test_mirror_release_by_review_or_command_on_exact_head() -> None:
+	release = sync_mod.mirror_release
+	assert release(HEAD_SHA, [_review()], []) == {"released": True, "via": "review"}
+	for review in (_review(commit="d" * 40), _review(state="COMMENTED"), _review(login="bot[bot]"), _review(user_type="Bot"), _review(association="NONE"), _review(association="CONTRIBUTOR")):
+		assert release(HEAD_SHA, [review], [])["released"] is False, review
+	for body in (f"/release-claude-live {HEAD_SHA}", f"  /release-claude-live {HEAD_SHA[:12]}  \nlooks good", f"/release-claude-live {HEAD_SHA.upper()}"):
+		assert release(HEAD_SHA, [], [_comment(body)]) == {"released": True, "via": "command"}, body
+	refused = (
+		_comment(f"/release-claude-live {'d' * 40}"),
+		_comment(f"/release-claude-live {HEAD_SHA[:11]}"),
+		_comment(f"please /release-claude-live {HEAD_SHA}"),
+		_comment(f"/release-claude-live {HEAD_SHA}\n<!-- ai-comment-sig:v1 kid=x sig=y -->"),
+		_comment(f"/release-claude-live {HEAD_SHA}\n<!-- ai:claude-live-copy-premerge-hold:v1 pr=7 head={HEAD_SHA} -->"),
+		_comment(f"/release-claude-live {HEAD_SHA}", app={"slug": "x"}),
+		_comment(f"/release-claude-live {HEAD_SHA}", login="pipeline[bot]"),
+		_comment(f"/release-claude-live {HEAD_SHA}", association="NONE"),
+	)
+	for comment in refused:
+		assert release(HEAD_SHA, [], [comment])["released"] is False, comment
+	with pytest.raises(ValueError):
+		release("not-a-sha", [], [])
+
+
+def test_mirror_release_cli_prints_json_and_rejects_malformed_input(tmp_path: Path) -> None:
+	reviews = tmp_path / "reviews.json"
+	comments = tmp_path / "comments.json"
+	reviews.write_text(json.dumps([_review()]), encoding="utf-8")
+	comments.write_text("[]", encoding="utf-8")
+	cmd = [sys.executable, str(SCRIPT), "mirror-release", "--head", HEAD_SHA, "--reviews-file", str(reviews), "--comments-file", str(comments)]
+	ok = subprocess.run(cmd, capture_output=True, text=True, check=False, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
+	assert ok.returncode == 0, ok.stderr
+	assert json.loads(ok.stdout) == {"released": True, "via": "review"}
+	comments.write_text("{", encoding="utf-8")
+	bad = subprocess.run(cmd, capture_output=True, text=True, check=False, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
+	assert bad.returncode == 2
+
+
+def _mirror_origin(tmp_path: Path) -> tuple[Path, str]:
+	root = _repo(tmp_path)
+	_branch(root, "ai/issue-9")
+	head = _mirror_commit(root, "v2\n")
+	server = tmp_path / "server"
+	(server / "o").mkdir(parents=True)
+	_git(tmp_path, "clone", "-q", "--bare", str(root), str(server / "o" / "r.git"))
+	_git(server / "o" / "r.git", "update-ref", "refs/pull/7/head", head)
+	return server, head
+
+
+def test_mirror_hold_apply_posts_the_release_latch(tmp_path: Path) -> None:
+	server, head = _mirror_origin(tmp_path)
+	result = _run_lib(tmp_path, HOLD_CALL.format(mode="apply", head=head), server=server, head=head)
+	assert "rc=1 outcome=held reason=review_mirror_commit paths=hooks/guard.py" in result["stdout"], result["stderr"]
+	assert result["writes"] == ["disable_auto", "comment", "label ai:needs-human", "operator_step claude-live-copy-pr-7"]
+	comment = result["comment"]
+	assert comment.splitlines()[-2:] == [
+		f"<!-- ai:claude-live-copy-mirror-hold:v1 pr=7 head={head} -->",
+		f"<!-- ai:claude-live-copy-premerge-hold:v1 pr=7 head={head} -->",
+	]
+	assert "`.claude/hooks/guard.py` (mirrored from `workflow-templates/.claude/hooks/guard.py`)" in comment
+	assert "approve or release this head" in comment
+	assert f"/release-claude-live {head[:12]}" in comment
+	assert "copy `workflow-templates" not in comment
+	assert result["steps"] == [{
+		"title": "Release the .claude live-copy mirror on PR #7",
+		"instructions": f"Review the `.claude/` live copies the review loop mirrored on PR #7, then release this head: an approving review on head `{head[:12]}` from a maintainer, or a comment whose first line is `/release-claude-live {head[:12]}`.",
+	}]
+	# One reviews read and one comments read, reused by the apply path.
+	assert sum(1 for call in result["calls"] if any("/pulls/7/reviews" in arg for arg in call)) == 1
+	assert sum(1 for call in result["calls"] if any("/issues/7/comments?" in arg for arg in call)) == 1
+	assert "mode=apply paths=1 outcome=applied reason=latch_posted mirror=true" in result["stderr"]
+
+
+def test_mirror_hold_clears_only_on_a_release_for_this_head(tmp_path: Path) -> None:
+	server, head = _mirror_origin(tmp_path)
+	cases = (
+		({"comments": [_comment(f"/release-claude-live {head[:12]}")]}, "rc=0 outcome=clear reason=mirror_released_command"),
+		({"reviews": [_review(commit=head)]}, "rc=0 outcome=clear reason=mirror_released_review"),
+		({"reviews": [_review(commit="d" * 40)]}, "rc=1 outcome=held reason=review_mirror_commit"),
+		({"env_extra": {"FAKE_GH_FAIL_REVIEWS_READ": "1"}}, "rc=2 outcome=unknown reason=mirror_release_unavailable"),
+	)
+	for index, (kwargs, expected) in enumerate(cases):
+		case = tmp_path / f"case{index}"
+		case.mkdir()
+		result = _run_lib(case, HOLD_CALL.format(mode="apply", head=head), server=server, head=head, **kwargs)
+		assert expected in result["stdout"], (expected, result["stdout"], result["stderr"])
+		if not expected.startswith("rc=1"):
+			assert result["writes"] in ([], ["disable_auto"]) and "comment" not in result["writes"], result["writes"]
+
+
+def test_mirror_hold_survives_a_later_template_restore(tmp_path: Path) -> None:
+	# Inherited drift: the base template is ahead of its live copy. The PR's
+	# mirror leaves the live copy at the base template text after a later
+	# round restores the template, so the template diff is empty but the
+	# AI-written live change remains.
+	root = _repo(tmp_path)
+	_commit(root, {TEMPLATE: "t0\n"})
+	base = _git(root, "rev-parse", "HEAD")
+	_branch(root, "ai/issue-9")
+	_mirror_commit(root, "t1\n")
+	head = _mirror_commit(root, "t0\n")
+	assert _git(root, "diff", "--name-only", f"{base}...{head}", "--", "workflow-templates/.claude/") == ""
+	result = _hold(root, base, head)
+	assert (result["outcome"], result["reason"], result["paths"], result.get("mirror")) == ("held", "review_mirror_commit", ["hooks/guard.py"], True)
+
+
+def test_live_only_file_list_reaches_the_helper(tmp_path: Path) -> None:
+	server, head = _mirror_origin(tmp_path)
+	result = _run_lib(tmp_path, HOLD_CALL.format(mode="check", head=head), server=server, head=head, files=LIVE)
+	assert "rc=1 outcome=held reason=review_mirror_commit" in result["stdout"], (result["stdout"], result["stderr"])
+
+
+def test_cached_mirror_hold_rereads_the_release_in_a_long_lived_process(tmp_path: Path) -> None:
+	server, head = _mirror_origin(tmp_path)
+	check = HOLD_CALL.format(mode="check", head=head)
+	release = json.dumps([_review(commit=head)])
+	body = (
+		check
+		# Within the 300-second window the cached held verdict is reused.
+		+ check
+		+ f"printf '%s' {release!r} > \"${{FAKE_GH_DIR}}/reviews.json\"\n"
+		+ check
+		# Past the window the release is read again; the git verdict stays cached.
+		+ f"_CLAUDE_LIVE_COPY_HOLD_CACHE[7:{head}]=\"$(jq -c '.checked_at = \"0\"' <<< \"${{_CLAUDE_LIVE_COPY_HOLD_CACHE[7:{head}]}}\")\"\n"
+		+ check
+	)
+	result = _run_lib(tmp_path, body, server=server, head=head)
+	verdicts = [line.split(" paths=")[0] for line in result["stdout"].splitlines() if line.startswith("rc=")]
+	assert verdicts == ["rc=1 outcome=held reason=review_mirror_commit"] * 3 + ["rc=0 outcome=clear reason=mirror_released_review"], result["stdout"]
+	assert sum(1 for call in result["calls"] if any("/pulls/7/reviews" in arg for arg in call)) == 2
+	assert sum(1 for call in result["calls"] if any(arg.endswith("/pulls/7") for arg in call)) == 1

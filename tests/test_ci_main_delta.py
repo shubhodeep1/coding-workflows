@@ -32,6 +32,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -39,6 +40,9 @@ import pytest
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_ROOT))
+
+from scripts.ci_budget_watch import hosted_timeout_minutes  # noqa: E402
 SCRIPT = REPO_ROOT / "scripts" / "ci_main_delta.sh"
 SYNC_QUICK = REPO_ROOT / "scripts" / "ci_sync_quick.sh"
 CI_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci.yml"
@@ -1080,7 +1084,7 @@ def test_delta_job_wiring() -> None:
 	job = ci["jobs"][DELTA_JOB]
 	assert job["if"] == DELTA_IF
 	assert job["permissions"] == {"contents": "read", "actions": "read"}
-	assert job["timeout-minutes"] == 20
+	assert hosted_timeout_minutes(job["timeout-minutes"]) == 20
 	assert job["outputs"]["full_required"] == "${{ steps.main_delta_select.outputs.full_required == 'true' || steps.main_delta_run.outputs.full_required == 'true' }}"
 	steps = {step.get("name"): step for step in job["steps"]}
 	assert job["steps"][0]["name"] == "Checkout repository"
@@ -1110,7 +1114,7 @@ def test_shard_job_wiring() -> None:
 	job = jobs[SHARDS_JOB]
 	assert job["needs"] == DELTA_JOB
 	assert job["if"] == SHARDS_IF
-	assert job["timeout-minutes"] == 20
+	assert hosted_timeout_minutes(job["timeout-minutes"]) == 20
 	assert job["permissions"] == {"contents": "read"}
 	strategy = job["strategy"]
 	assert strategy["fail-fast"] is False

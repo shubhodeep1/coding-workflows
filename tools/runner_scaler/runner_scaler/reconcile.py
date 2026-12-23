@@ -218,7 +218,10 @@ CI_RUN_SUMMARY_QUIET_SECONDS = 900
 # two runs fit at once (owner decision Q156 A); the reservation is clamped to
 # the CI cap. An admitted run keeps its reservation while it has queued jobs
 # or live droplets, and for CI_RUN_RESERVE_GAP_SECONDS after its last activity
-# (the gap between a run's waves).
+# (the gap between a run's waves). Each droplet created for the run uses up part
+# of it (single-use droplets), so a run on its last jobs holds almost nothing.
+# Only confirmed creates count (state "reserve_used"), less droplets that failed
+# to boot for a run that keeps running, whose jobs need a replacement.
 CI_RUN_RESERVED_JOBS = 44
 # Quick and review runs route one job each.
 CI_RUN_KIND_RESERVE = {"final": CI_RUN_RESERVED_JOBS, "quick": 1, "review": 1, CI_INTERNAL_KIND: 2}
@@ -1360,6 +1363,9 @@ class Scaler:
 			with self._lock:
 				queued_jobs = len(self.ci_queued.get(run_id, {}))
 			self._ci_reroute(run_id, "ci_parity_failed" if reported.startswith("ci_parity_") else "boot_failed", queued_jobs, now)
+		elif run_state.get("reserve_used"):
+			# The failed droplet ran no job: its job's replacement uses up the reservation instead.
+			run_state["reserve_used"] -= 1
 		if self.ci_boot_failures < self.config.ci_boot_failure_limit or now < self.ci_boot_paused_until:
 			# Below the limit, or already paused: count only (one alert per pause).
 			return
@@ -1929,7 +1935,7 @@ class Scaler:
 				reason = ""
 				# Cap room the other admitted runs still hold for their later waves.
 				reserved = sum(
-					max(0, reserve_of(other_state) - ci_live.get(other, 0)) for other, other_state in self.ci_runs.items()
+					max(0, reserve_of(other_state) - max(ci_live.get(other, 0), other_state.get("reserve_used", 0))) for other, other_state in self.ci_runs.items()
 					if other != run_id and other_state.get("admitted") and not other_state.get("rerouted")
 					and (queued.get(other) or ci_live.get(other) or now - other_state.get("last_activity", 0.0) < CI_RUN_RESERVE_GAP_SECONDS)
 				)
@@ -1998,6 +2004,8 @@ class Scaler:
 				state.pop("summarized", None)
 				if ok:
 					summary["created"] += 1
+					# Only a confirmed create uses up the run's later-wave reservation.
+					state["reserve_used"] = state.get("reserve_used", 0) + 1
 				else:
 					break
 			if state.get("rerouted"):

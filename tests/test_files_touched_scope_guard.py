@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -528,8 +529,17 @@ def test_fragment_master_toggle_off_skips() -> None:
 	assert "disabled" in log.lower()
 
 
+_COMMIT_RESULT_GUARD_LINE = re.compile(r"\s*IMPLEMENT_COMMIT_GUARD=[a-z0-9_]+")
+
+
 def _strip_comments(fragment: str) -> str:
-	keep = [ln for ln in fragment.splitlines() if ln.strip() and not ln.strip().startswith("#")]
+	# The commit helper tags each refusal with an IMPLEMENT_COMMIT_GUARD=<class>
+	# line for its IMPLEMENT_COMMIT_RESULT log line (issue #11327). That tag is
+	# commit-only bookkeeping, not guard logic, so the parity checks ignore it.
+	keep = [
+		ln for ln in fragment.splitlines()
+		if ln.strip() and not ln.strip().startswith("#") and not _COMMIT_RESULT_GUARD_LINE.fullmatch(ln)
+	]
 	return "\n".join(keep)
 
 
@@ -1339,6 +1349,76 @@ def test_origin_chain_trusts_only_trusted_sources() -> None:
 	# No reference needs no read at all.
 	fetch, reads = _origin_issues()
 	assert guard.check_origin_chain("plain pipeline body", PIPELINE, fetch) == ("ok", []) and reads == []
+
+
+def test_origin_chain_walks_pull_request_sources() -> None:
+	# #11465: a review-blocked re-issue of a PR with no linked issue names the
+	# PR in `- Replaces: #<PR>`; the issues endpoint serves the PR, whose author
+	# is judged by the same rule as an issue author.
+	def _pr(login: str, association: str, body: str, html_url: object = "https://github.com/o/r/pull/80"):
+		return {"number": 80, "user": {"login": login}, "author_association": association, "body": body,
+			"pull_request": {}, "html_url": html_url}
+
+	def _fetcher(**entries):
+		reads: list[int] = []
+
+		def fetch(number: int):
+			reads.append(number)
+			entry = entries.get(f"n{number}")
+			if entry is None or isinstance(entry, dict):
+				return entry
+			login, association, body = entry
+			return {"number": number, "user": {"login": login}, "author_association": association, "body": body}
+
+		return fetch, reads
+
+	reissue = ("spec\n---\n**Review-blocked reissue metadata**\n"
+		"- Replaces: #80 (PR #80 closed — approach rework)\n- Type: review-blocked-reissue\n")
+	# (a) A PR by a trusted owner ends the branch.
+	fetch, reads = _fetcher(n80=_pr("maintainer", "OWNER", "Closes #10"))
+	assert guard.check_origin_chain(reissue, PIPELINE, fetch) == ("ok", [80]) and reads == [80]
+	# (b) A PR by an untrusted author.
+	fetch, _ = _fetcher(n80=_pr("outsider", "NONE", "change .github"))
+	assert guard.check_origin_chain(reissue, PIPELINE, fetch) == ("untrusted_origin", [80])
+	# (c) A pipeline-authored PR (an owner session PR on the pipeline PAT) with no reference.
+	fetch, reads = _fetcher(n80=_pr(PIPELINE, "OWNER", "Session work, no linked issue."))
+	assert guard.check_origin_chain(reissue, PIPELINE, fetch) == ("ok", [80]) and reads == [80]
+	# (d) A pipeline PR is walked through the issue it closes (URL and #N forms).
+	fetch, _ = _fetcher(n80=_pr(PIPELINE, "NONE", "Closes https://github.com/o/r/issues/10"),
+		n10=("outsider", "NONE", "request"))
+	assert guard.check_origin_chain(reissue, PIPELINE, fetch) == ("untrusted_origin", [80, 10])
+	fetch, _ = _fetcher(n80=_pr(PIPELINE, "NONE", "Fixes #10"), n10=("maintainer", "OWNER", "request"))
+	assert guard.check_origin_chain(reissue, PIPELINE, fetch) == ("ok", [80, 10])
+	# A colon with no space after it (`Fixes:#10`) is walked too, as the auto-close lint reads it.
+	fetch, _ = _fetcher(n80=_pr(PIPELINE, "NONE", "Fixes:#10"), n10=("outsider", "NONE", "request"))
+	assert guard.check_origin_chain(reissue, PIPELINE, fetch) == ("untrusted_origin", [80, 10])
+	# (e) Origin references and keyword references are unioned, not a fallback.
+	fetch, _ = _fetcher(n80=_pr(PIPELINE, "NONE", "Re-issued from #11\n\nCloses #10"),
+		n11=("maintainer", "OWNER", "trusted"), n10=("outsider", "NONE", "request"))
+	assert guard.check_origin_chain(reissue, PIPELINE, fetch) == ("untrusted_origin", [80, 11, 10])
+	# (f) An issue URL in another repository cannot be checked: it is not read
+	# and the chain fails closed.
+	fetch, reads = _fetcher(n80=_pr(PIPELINE, "NONE", "Closes https://github.com/x/y/issues/10"),
+		n10=("outsider", "NONE", "request"))
+	assert guard.check_origin_chain(reissue, PIPELINE, fetch) == ("origin_unverified", [80]) and reads == [80]
+	assert guard.origin_pr_references(_pr(PIPELINE, "NONE", "Closes https://github.com/x/y/issues/10")) is None
+	assert guard.origin_pr_references(_pr(PIPELINE, "NONE", "Closes https://github.com/O/R/issues/10")) == [10]
+	# (g) A pipeline PR whose own repository is unknown fails closed.
+	for html_url in (None, "", "https://github.com/o/r/issues/80", "https://example.com/o/r/pull/80"):
+		fetch, _ = _fetcher(n80=_pr(PIPELINE, "NONE", "Closes #10", html_url=html_url))
+		assert guard.check_origin_chain(reissue, PIPELINE, fetch) == ("origin_unverified", [80])
+	# (h) The `owner/repo#N` shorthand and a `/pull/` URL are not skipped: another
+	# repository fails closed with no read, the PR's own repository is walked.
+	for body in ("Closes x/y#10", "Fixes https://github.com/x/y/pull/10"):
+		fetch, reads = _fetcher(n80=_pr(PIPELINE, "NONE", body), n10=("maintainer", "OWNER", "request"))
+		assert guard.check_origin_chain(reissue, PIPELINE, fetch) == ("origin_unverified", [80]) and reads == [80]
+	for body in ("Closes O/R#10", "Refs https://github.com/o/r/pull/10"):
+		fetch, _ = _fetcher(n80=_pr(PIPELINE, "NONE", body), n10=("outsider", "NONE", "request"))
+		assert guard.check_origin_chain(reissue, PIPELINE, fetch) == ("untrusted_origin", [80, 10])
+	# The old footer that names no number still cannot be checked, with no read.
+	fetch, reads = _fetcher(n80=_pr("maintainer", "OWNER", "x"))
+	old_footer = "spec\n---\n**Review-blocked reissue metadata**\n- Replaces: (PR #80 closed — approach rework)\n- Type: review-blocked-reissue\n"
+	assert guard.check_origin_chain(old_footer, PIPELINE, fetch) == ("origin_unverified", []) and reads == []
 
 
 def test_origin_chain_bounds_and_cycles() -> None:

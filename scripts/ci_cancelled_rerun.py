@@ -582,7 +582,13 @@ def job_timeout_minutes(text: str, job_key: str) -> int | None:
 	end = re.search(r"(?m)^  \S", rest)
 	block = rest[:end.start()] if end else rest
 	limit = re.search(r"(?m)^    timeout-minutes:[ \t]*([0-9]{1,3})[ \t]*$", block)
-	return int(limit[1]) if limit else None
+	if limit:
+		return int(limit[1])
+	# A droplet-routed ci.yml job: `${{ (<routed> && <droplet limit>) || <hosted limit> }}`.
+	# The droplet limit is returned, so a branch whose ci.yml still has the flat
+	# hosted limit reads as stale and is synced with the base.
+	routed = re.search(r"(?m)^    timeout-minutes:[ \t]*\$\{\{ \(.+ && ([0-9]{1,3})\) \|\| [0-9]{1,3} \}\}[ \t]*$", block)
+	return int(routed[1]) if routed else None
 
 
 def workflow_pair_verdict(repo: str, head_sha: str, base_ref: str, timeout_jobs: list[dict]) -> tuple[str, bool]:
@@ -3819,7 +3825,8 @@ def review_dead_pr_cli(argv: list[str]) -> int:
 # scaler reroutes a run it cannot serve; this backstop covers a scaler that
 # is down: a final-CI run at attempt 1 with a job queued on its
 # do-runner-ci-<run id> label for more than CI_SELF_HOSTED_BACKSTOP_MINUTES
-# (default 20, range 5-600) is cancelled and, once completed, its failed
+# (default 20, range 5-600), and no job running on that label, is cancelled
+# and, once completed, its failed
 # (cancelled) jobs are re-run. The re-run is attempt 2, which ci.yml always
 # sends to GitHub-hosted runners. A cancelled attempt-1 run whose re-run never
 # went out (a scaler restart, a re-run refused before the run completed) gets
@@ -4007,6 +4014,11 @@ def ci_self_hosted_backstop(repo: str, active: list, completed: list, now_epoch:
 			and (_iso_epoch(job.get("created_at")) or now_epoch) <= now_epoch - threshold
 		]
 		if not stuck:
+			continue
+		if any(job.get("status") == "in_progress" and _ci_self_hosted_label(job, run_id) for job in jobs):
+			# Droplets are serving this run. A matrix `max-parallel` keeps its last
+			# legs queued for as long as the first ones take (over 40 minutes).
+			_ci_backstop_log(run_id, "skipped", f"run_busy queued_jobs={len(stuck)}")
 			continue
 		if dry_run:
 			_ci_backstop_log(run_id, "skipped", f"dry_run queued_jobs={len(stuck)}")
