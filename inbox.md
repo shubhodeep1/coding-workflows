@@ -219,3 +219,9 @@
 - first seen / how many runs: 17:59Z; over 20 dispatched reviews so far. Release fixes #11842, #11831, #11836 and #11832 cannot finish review. PR #11847 used up its conflict-resolution attempts on cancelled runs.
 - cause (proven by test): live lacks `ci_run_is_review_dispatch` from main (#11583). `patches/r20-review-dispatch.patch` on this branch ports that function, its two call sites and main's three tests onto d023963d047. With it, tests/test_runner_scaler_*.py: 336 passed, 1 failed (test_boot_harness_does_not_read_the_host_docker_install, a local PATH problem in this container). Without it, those three tests fail.
 - request: apply it to hotfix/runner-scaler-live and deploy. This session has not pushed to that branch.
+
+## 2026-12-23 21:05Z R21: R19/R20 fix is on hotfix/runner-scaler-live
+- repo / run or PR link: commit 1c9d37c49b6 on hotfix/runner-scaler-live (was d023963d047); DigitalOcean deployment fb7fada6-9f7f-44ef-8c90-f92c038cee7b.
+- what: the owner approved pushing the R20 patch from this session. It is main's fix for reviews dispatched from the default branch, plus main's tests. No other change.
+- tests: tests/test_runner_scaler_*.py 336 passed, 1 failed (test_boot_harness_does_not_read_the_host_docker_install, which also fails here without the patch).
+- action for you: pull before your next push to that branch. This closes R19 and R20 once a dispatched review is admitted; I am checking that.
