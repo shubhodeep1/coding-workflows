@@ -5670,8 +5670,8 @@ def test_legacy_operator_step_verdict_without_kind_escalates(tmp_path: Path) -> 
 	assert "op=operator_step key=unblock-7 outcome=skip reason=no_recorded_instructions" in result.stdout, result.stdout + result.stderr
 	assert not [c for c in state["comments"] if c["endpoint"] == "repos/o/r/issues/950/comments"]
 	assert "UNBLOCK_OPERATOR_STEP_ESCALATED item=7 step=DOC_SYNC_UNSET_OPERATOR_STEP outcome=listed" in result.stdout
-	# A merged fix-up closes the item as delivered with the same reason.
-	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=MERGED_FIXUP)
+	# With the Phase 5a resume (#10658) off, a merged fix-up closes the item as delivered with the same reason.
+	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=MERGED_FIXUP, UNBLOCK_OPERATOR_STEP_RESUME_ENABLED="false")
 	assert ("op=escalate escalated=operator_step ref=DOC_SYNC_UNSET_OPERATOR_STEP outcome=closed_delivered reason=no_step_kind"
 		in result.stdout), result.stdout + result.stderr
 	assert _escalation_posts(state, marker) == [] and _item_closed(state)
@@ -5694,17 +5694,19 @@ def test_operator_step_escalation_after_success_noop_lists_and_labels(tmp_path: 
 	assert "outcome=skip reason=needs_human_park_failed" in result.stdout, result.stdout + result.stderr
 	assert "UNBLOCK_OPERATOR_STEP_ESCALATED" not in result.stdout
 	assert not any(fields.get("body", "").endswith(" done -->") for _, fields in state["patched"])
-	# A pull request item is listed too, even after a merged fix-up: only issues close.
+	# With the Phase 5a resume (#10658) off, a pull request item is listed too, even after a merged fix-up: only issues close.
 	pr = dict(ISSUE, pull_request={"url": "u"})
-	result, state = _judge(tmp_path, pr, comments=comments, issues=MERGED_FIXUP)
+	result, state = _judge(tmp_path, pr, comments=comments, issues=MERGED_FIXUP, UNBLOCK_OPERATOR_STEP_RESUME_ENABLED="false")
 	assert f"UNBLOCK_OPERATOR_STEP_ESCALATED item=7 step={PIN_STEP} outcome=listed" in result.stdout, result.stdout + result.stderr
 	assert "ai:needs-human" in [label for _, label in state["labels_added"]]
 	assert not _item_closed(state) and not any(endpoint.startswith("repos/o/r/pulls/7") for endpoint, _ in state["patched"])
 
 
 def test_merged_operator_step_fixup_closes_item_as_delivered(tmp_path: Path) -> None:
+	# Closing as delivered is the path with the Phase 5a resume (#10658) off; by default a merged fix-up resumes the item.
+	resume_off = {"UNBLOCK_OPERATOR_STEP_RESUME_ENABLED": "false"}
 	comments = _operator_step_comments(PIN_STEP_LINES)
-	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=MERGED_FIXUP)
+	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=MERGED_FIXUP, **resume_off)
 	assert f"UNBLOCK_OPERATOR_STEP_ESCALATED item=7 step={PIN_STEP} outcome=closed_delivered" in result.stdout, result.stdout + result.stderr
 	assert result.stdout.count("UNBLOCK_OPERATOR_STEP_ESCALATED") == 1
 	assert (f"fixup=50 op=escalate escalated=operator_step ref={PIN_STEP} outcome=closed_delivered reason=not_a_variable_step"
@@ -5721,16 +5723,16 @@ def test_merged_operator_step_fixup_closes_item_as_delivered(tmp_path: Path) -> 
 	assert state["patched"][-1][1]["body"].endswith("<!-- ai:unblock-wait:v1 item=7 fixup=50 done -->")
 	# The close comment already posted for this fix-up is not posted again.
 	result, state = _judge(tmp_path, ISSUE, comments=comments + [_comment("Closing.\n\n" + DELIVERED_MARKER, BOT, "2026-10-04T10:00:05Z")],
-		issues=MERGED_FIXUP)
+		issues=MERGED_FIXUP, **resume_off)
 	assert "outcome=closed_delivered" in result.stdout, result.stdout
 	assert _escalation_posts(state, DELIVERED_MARKER) == [] and _item_closed(state)
 	# A failed operator-step write closes nothing and keeps the fix-up wait open.
-	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=MERGED_FIXUP, FAKE_GH_FAIL_OPERATOR="1")
+	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=MERGED_FIXUP, **resume_off, FAKE_GH_FAIL_OPERATOR="1")
 	assert "outcome=skip reason=operator_step_record_failed" in result.stdout, result.stdout + result.stderr
 	assert not _item_closed(state) and state["patched"] == [] and state["labels_added"] == []
 	assert "UNBLOCK_OPERATOR_STEP_ESCALATED" not in result.stdout
 	# A failed close removes the stray ai:closed and falls back to listed.
-	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=MERGED_FIXUP, FAKE_GH_FAIL_CLOSE="1")
+	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=MERGED_FIXUP, **resume_off, FAKE_GH_FAIL_CLOSE="1")
 	assert "op=operator_step_delivered outcome=skip reason=close_failed" in result.stdout, result.stdout + result.stderr
 	assert "op=close escalated=operator_step" in result.stdout and "outcome=failed fallback=listed" in result.stdout
 	assert "repos/o/r/issues/7/labels/ai%3Aclosed" in state["labels_removed"]
@@ -5739,11 +5741,11 @@ def test_merged_operator_step_fixup_closes_item_as_delivered(tmp_path: Path) -> 
 	assert len(_escalation_posts(state)) == 1
 	# An item that already carried ai:closed keeps it.
 	labelled = dict(ISSUE, labels=[{"name": "ai:blocked"}, {"name": "ai:closed"}])
-	result, state = _judge(tmp_path, labelled, comments=comments, issues=MERGED_FIXUP, FAKE_GH_FAIL_CLOSE="1")
+	result, state = _judge(tmp_path, labelled, comments=comments, issues=MERGED_FIXUP, **resume_off, FAKE_GH_FAIL_CLOSE="1")
 	assert "outcome=failed fallback=listed" in result.stdout, result.stdout + result.stderr
 	assert "repos/o/r/issues/7/labels/ai%3Aclosed" not in state["labels_removed"]
 	# A stray ai:closed that cannot be removed keeps the wait open: no park, no done.
-	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=MERGED_FIXUP, FAKE_GH_FAIL_CLOSE="1", FAKE_GH_FAIL_DELETE="500")
+	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=MERGED_FIXUP, **resume_off, FAKE_GH_FAIL_CLOSE="1", FAKE_GH_FAIL_DELETE="500")
 	assert "op=remove_label label=ai:closed outcome=failed" in result.stdout, result.stdout + result.stderr
 	assert "outcome=skip reason=closed_label_removal_failed" in result.stdout
 	assert "UNBLOCK_OPERATOR_STEP_ESCALATED" not in result.stdout and "fallback=listed" not in result.stdout
@@ -5753,7 +5755,7 @@ def test_merged_operator_step_fixup_closes_item_as_delivered(tmp_path: Path) -> 
 	# posted), so another failed close still removes it before listing.
 	labelled = dict(ISSUE, labels=[{"name": "ai:blocked"}, {"name": "ai:closed"}])
 	result, state = _judge(tmp_path, labelled, comments=comments + [_comment("Closing.\n\n" + DELIVERED_MARKER, BOT, "2026-10-04T10:00:05Z")],
-		issues=MERGED_FIXUP, FAKE_GH_FAIL_CLOSE="1")
+		issues=MERGED_FIXUP, **resume_off, FAKE_GH_FAIL_CLOSE="1")
 	assert "outcome=failed fallback=listed" in result.stdout, result.stdout + result.stderr
 	assert "repos/o/r/issues/7/labels/ai%3Aclosed" in state["labels_removed"]
 
