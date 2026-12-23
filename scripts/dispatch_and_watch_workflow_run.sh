@@ -302,7 +302,10 @@ dispatch_workflow()
 	while true; do
 		dispatch_err_text=""
 		if [ -n "${dispatch_err_file}" ]; then
-			if "${cmd[@]}" >"${dispatch_out_file:-/dev/stdout}" 2>"${dispatch_err_file}"; then
+			# Without a stdout temp file gh writes to stdout untouched (no
+			# reopen of /dev/stdout, which would truncate a regular-file stdout).
+			if { [ -n "${dispatch_out_file}" ] && "${cmd[@]}" >"${dispatch_out_file}" 2>"${dispatch_err_file}"; } \
+				|| { [ -z "${dispatch_out_file}" ] && "${cmd[@]}" 2>"${dispatch_err_file}"; }; then
 				cat "${dispatch_err_file}" >&2 2>/dev/null || true
 				if [ -n "${dispatch_out_file}" ]; then
 					cat "${dispatch_out_file}" 2>/dev/null || true
@@ -315,6 +318,7 @@ dispatch_workflow()
 			cat "${dispatch_err_file}" >&2 2>/dev/null || true
 			dispatch_err_text="$(cat "${dispatch_err_file}" 2>/dev/null || true)"
 		elif "${cmd[@]}"; then
+			[ -z "${dispatch_out_file}" ] || rm -f "${dispatch_out_file}"
 			return 0
 		fi
 
