@@ -479,6 +479,8 @@ class Scaler:
 		# The overflow variable's value as last written or read (None: unknown,
 		# read once before the first write).
 		self.ci_overflow_on: bool | None = None
+		# When the overflow turned on, or this process first saw it on (None: off).
+		self.ci_overflow_since: float | None = None
 		# (PR, head sha) of each final-CI run moved to droplets, oldest first.
 		self.ci_moved_heads: dict[tuple[int, str], float] = {}
 		# Replaced hosted runs not seen completed yet: run id -> moved at, last try.
@@ -1643,6 +1645,7 @@ class Scaler:
 		complete = True
 		hosted_oldest: float | None = None
 		stuck: list[tuple[int, dict[str, Any]]] = []
+		misrouted: list[tuple[int, dict[str, Any]]] = []
 		scanned: set[int] = set()
 		passes = [(status, workflow) for workflow in CI_SCAN_WORKFLOW_FILES for status in ("queued", "in_progress")]
 		# The repository-wide pass: every other workflow's runs, for the hosted
@@ -1680,8 +1683,16 @@ class Scaler:
 				if len(jobs) >= RUN_JOBS_PAGE_SIZE:
 					complete = False
 				move_wait = ci_move_oldest_wait(run, jobs, now)
+				# A run dispatched to hosted runners while the overflow was already
+				# on belonged on droplets (review jobs of a release without #11728
+				# lack the overflow check), so it does not wait out the 15 min
+				# while the hosted queue is still that slow.
+				run_created = _epoch(run.get("created_at"))
+				late = self.ci_overflow_since is not None and run_created is not None and run_created > self.ci_overflow_since
 				if move_wait >= CI_OVERFLOW_ON_SECONDS:
 					stuck.append((move_wait, run))
+				elif late and move_wait > 0:
+					misrouted.append((move_wait, run))
 				for job in jobs:
 					labels = job.get("labels")
 					# A matrix job ("name (shard)") can sit queued behind its own
@@ -1707,7 +1718,7 @@ class Scaler:
 		hosted_wait = int(now - hosted_oldest) if hosted_oldest is not None else 0
 		self.log("ci_hosted_backlog", oldest_queued_seconds=hosted_wait, complete=int(complete))
 		self._ci_update_overflow(hosted_wait)
-		self._ci_move_stuck_runs(stuck, now)
+		self._ci_move_stuck_runs(stuck + (misrouted if hosted_wait >= CI_OVERFLOW_ON_SECONDS else []), now)
 		with self._lock:
 			found = {run_id: {job_id: first for job_id, first in jobs.items() if job_id not in self.started} for run_id, jobs in found.items()}
 			known = self.ci_queued
@@ -1801,6 +1812,8 @@ class Scaler:
 					self.log("ci_overflow_variable_failed", action="read", status=exc.status)
 					return
 				self.ci_overflow_on = False
+			if self.ci_overflow_on:
+				self.ci_overflow_since = self.clock()
 		want = self.ci_overflow_on
 		if hosted_wait >= CI_OVERFLOW_ON_SECONDS:
 			want = True
@@ -1819,6 +1832,7 @@ class Scaler:
 			self.log("ci_overflow_variable_failed", action="write", status=exc.status, value=str(want).lower())
 			return
 		self.ci_overflow_on = want
+		self.ci_overflow_since = self.clock() if want else None
 		self.log("ci_overflow", value=str(want).lower(), hosted_wait_s=hosted_wait)
 
 	def _ci_move_stuck_runs(self, stuck: list[tuple[int, dict[str, Any]]], now: float) -> None:

@@ -1768,6 +1768,25 @@ def test_a_stuck_hosted_ci_run_is_started_again_on_droplets(suffix: str, extra: 
 	assert len(_calls(h, "dispatch")) == 1
 
 
+@pytest.mark.parametrize("dispatched_after_s, backlog, moved", [(60, 2000, True), (-60, 2000, False), (60, 600, False)])
+def test_a_run_sent_to_the_hosted_queue_during_the_overflow_moves_at_once(dispatched_after_s: int, backlog: int, moved: bool) -> None:
+	from runner_scaler_fakes import iso
+
+	h = _ci_harness()
+	_backlog(h, 1000)
+	h.scaler._full_scan_ci(h.clock())
+	since = h.clock()
+	h.clock.advance(300)
+	_backlog(h, backlog)
+	fresh = _stuck_harness(wait=120, run_overrides={"created_at": iso(since + dispatched_after_s)})
+	run = {**fresh.github.run_docs[77], "id": 78}
+	h.github.variables["CI_SELF_HOSTED_ENABLED"] = "true"
+	h.github.runs[(CI_REPO, "queued")].append(run)
+	h.github.jobs[78] = [{**job, "created_at": iso(h.clock() - 120)} for job in fresh.github.jobs[77]]
+	h.scaler._full_scan_ci(h.clock())
+	assert [fields["run"] for fields in h.outcomes("ci_moved")] == ([78] if moved else [])
+
+
 def test_a_replaced_run_is_force_cancelled_until_it_completes() -> None:
 	h = _stuck_harness()
 	h.scaler.reconcile()
