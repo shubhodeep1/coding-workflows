@@ -1144,7 +1144,9 @@ class PlanWorkflowWiringTests(unittest.TestCase):
 		self.assertLess(names.index("Validate done-check (acceptance)"), names.index(VERIFY_STEP))
 		# Issue #11134: the answered not-planned close step sits between them.
 		self.assertEqual(names.index(VERIFY_STEP) + 1, names.index("Close answered not-planned decision"))
-		self.assertEqual(names.index(VERIFY_STEP) + 2, names.index(BLOCKED_STEP))
+		# Issue #11636: the heal re-file step follows it.
+		self.assertEqual(names.index(VERIFY_STEP) + 2, names.index("Re-file heal decision outside heal scope"))
+		self.assertEqual(names.index(VERIFY_STEP) + 3, names.index(BLOCKED_STEP))
 		step = _step(VERIFY_STEP)
 		self.assertEqual(step["id"], "nothing_to_implement_verify")
 		self.assertEqual(step["if"], "env.SKIP_PLAN != 'true' && steps.parse_plan.outputs.blocked == 'true'")
