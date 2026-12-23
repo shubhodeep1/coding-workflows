@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.9,
+  "details": "Implementation Plan\n\nI've written the plan below. I didn't edit any files; I only read the canary file and searched for code that refers to it.\n\n## Files likely to change\n- `tests/e2e_smoke_canary.txt`\n\n## Acceptance\nACCEPTANCE: test tests/test_e2e_editor_smoke_canary.py\nACCEPTANCE: post-merge none: this only changes a canary data file, and no workflow needs to run after merge.\n\n## Functions or modules to implement\nNone. Replace the whole content of `tests/e2e_smoke_canary.txt` (currently `status: ok` / `decompose-run: 41445772297`) with exactly these three lines:\n```\nstatus: ok\nrun_id: alt-51416197153\nupdated-by: ai-pipeline\n```\nEnd the file with a single trailing newline, as POSIX text files do. Use LF line endings and no extra blank lines.\n\n## Data structures affected\nOnly the content of the canary text file.\n\n## API or interface changes\nNone. `tests/test_e2e_editor_smoke_canary.py` checks a file it fetches through the `E2E_CANARY_FILE` variable against `tests/e2e_smoke_canary_spec.txt`. When that variable is unset outside its smoke phase, the test skips and does not read the repository canary. The other tests that mention the canary use their own fixtures, so changing this file's content does not break them.\n\n## Decisions\n### D1 \u2014 Replace the whole file instead of patching parts of it\n- Chosen: overwrite the file with exactly the three lines the issue gives.\n- Alternatives considered: keep the old `decompose-run` line and add the new lines below it.\n- Why: the issue requires the content to be exactly those three lines.\n\n## Security considerations\nNo trust boundary, endpoint, secret or external input is involved. The file is static test data.\n\n## Potential risks or edge cases\n- If the trailing newline or line endings are wrong, the content is no longer \"exact\". Use LF and one final newline.\n- Conflict check: none found. The file exists as the issue says.\n\n## Testing considerations\nRun `cat -A tests/e2e_smoke_canary.txt` to confirm the three lines and the LF endings. Run `pytest tests/test_e2e_editor_smoke_canary.py`; it is expected to skip or pass when its smoke-phase variables are not set.\n\nScope-mode: Hold Scope\nReuse-audit: extends tests/e2e_smoke_canary.txt\nScope-mode justification: The issue fully specifies a single-file content replacement. No helper, script or workflow is needed, and nothing outside the named file changes. This matches the \u00a79 rule to keep changes as small as possible.\n\n## Pre-execution self-check\nThe plan changes only the allowed file, the content is fully specified, and there is nothing blocking it.\n\nPLAN_SELF_CHECK: PASS\nSTATUS: CLEAR\nTo proceed reply:\n\n/approved\n\nTo restart clarification reply:\n\n/reclarify\n\n<!-- ai:plan-context-at:v1 at=2026-12-23T19:32:14Z newest=2026-12-23T19:31:10Z -->\n<!-- AI_ACCEPTANCE_V1 {\"checks\":[],\"errors\":[],\"post_merge\":null,\"post_merge_none\":\"this only changes a canary data file, and no workflow needs to run after merge.\",\"schema\":\"acceptance.v1\",\"source\":\"plan\",\"state\":\"valid\",\"tests\":[{\"name\":\"\",\"path\":\"tests/test_e2e_editor_smoke_canary.py\",\"red_on_base\":false}]} -->\n<!-- ai:plan-proposal:v1 -->",
+  "fingerprint": "d71bb89113877f4d5782fe561278b38beb71e01d0c585e6599124db8f5c95cab",
+  "lineage": {
+    "issue_number": 11852,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51419582534",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51419582534",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11852"
+    ],
+    "workflow": "plan"
+  },
+  "record_id": "mem_20261223193826_bfa309b976",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11852,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51419582534"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation plan posted for issue #11852",
+  "timestamps": {
+    "created_at": "2026-12-23T19:38:26Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
