@@ -3172,6 +3172,12 @@ What this means for consumer repos: nothing to change.
 
 What this means for consumer repos: nothing to change.
 
+- **Review job log now shows why the review sandbox could not be prepared.** Refs #11688
+
+  - When `Run reviewer models` fails, a new failure-only step prints a filtered, command-neutralised tail (at most 20 matching lines per file, 500 characters per line) of the reviewer and summariser side logs, so a `sandbox_prepare_failed` / `sandbox_unavailable` cause from `review_untrusted_sandbox.sh` appears in the job log. The filter includes the `::error::Review ...` lines, the `REVIEW_SANDBOX_BUILD ... outcome=fail` line and common Docker daemon / disk errors (`no space left on device` in either initial case).
+  - When the logs record a sandbox prepare failure but only status lines (`AI_ENGINE_FALLBACK`, `REVIEW_UTILITY_ISOLATION`) matched, the step adds a hint naming the likely silent causes (prepare timeout, workspace snapshot failure, unannotated Docker build/pull output). A reviewers failure with no sandbox prepare failure gets no sandbox attribution (its matched lines are grouped under a neutral "Reviewer side-log evidence" title), and a failed stop-commands token is reported as such instead of as "no cause found".
+  - Isolation is unchanged: the summariser still refuses to run on the host, and the step never changes the job result or the failure fingerprint.
+
 ### For contributors
 
 The delta path reuses `tests-main-delta`, its shards and `lint`'s delta acceptance; `scripts/ci_main_delta.sh select` gained a PR mode (`CI_MAIN_DELTA_PR_MODE`). The final-CI decision treats ` [delta]` like ` [sync-quick]`. Tests are in `tests/test_ci_main_delta.py` and `tests/test_review_final_ci.py`.
@@ -7183,6 +7189,19 @@ What this means for operators: a release gate no longer fails Cancel-PR with `ti
 The `validate` job's gate (`scripts/release_ci_gate.sh`) gave up after `RELEASE_CI_GATE_WAIT_SECS` (1800 s) when no `CI / lint` check-run existed yet. Test & Mark Stable run 50619055491 failed that way: the ci.yml push run for the commit was still waiting on runners, and its `lint` went green 7 minutes after the gate stopped. Now, while a ci.yml run for the commit is queued or in progress, the gate waits up to the new `RELEASE_CI_GATE_RUN_WAIT_SECS` limit instead. With no ci.yml run, or a finished run without a green `lint`, it still fails closed at the base wait. The gate's `waiting` and `wait_timeout` lines now also show `ci_runs`, `ci_runs_active`, `ci_run_id`, `ci_run_status`, `ci_run_conclusion` and `wait_limit_secs`.
 
 What this means for operators: the repository variable `RELEASE_CI_GATE_RUN_WAIT_SECS` sets the longer limit. It defaults to 7200 in Test & Mark Stable, may be at most 14400, and is off (0) for every other caller of the script, including `mark-stable.yml`. The `validate` job timeout is now 250 minutes, so the gate can always log its own outcome.
+
+- **Reviews and judges work again in repositories with more than 64 MiB of reviewable files.** The review sandbox now accepts a snapshot of up to 256 MiB.
+
+The review sandbox copies a pull request's reviewable text files before any model runs, and refused the copy above 64 MiB. `tele-funtoken-msg-scoring` reached 63.9 MiB on its default branch on 2026-12-22, so pull requests that added a few kilobytes failed `review / codex-agent` with `reviewers_failed`, and orchestrator judges stopped with `sandbox_prepare_failed`. The real reason, `reason=size_limit`, appeared only in the uploaded reviewer logs.
+
+| The numbers that matter | Value |
+| --- | --- |
+| Old limit | 64 MiB |
+| New limit | 256 MiB |
+| `tele-funtoken-msg-scoring` `main` on 2026-12-22 | 63.9 MiB |
+| `coding-workflows` `main` on 2026-12-22 | 62.2 MiB |
+
+What this means for operators: re-run the affected reviews once the release reaches the repository. No setting changes. The 8 MiB per-file limit and the 5,000-file limit stay as they were.
 
 ### For contributors
 

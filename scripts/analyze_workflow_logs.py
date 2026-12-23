@@ -61,6 +61,14 @@ REVIEWER_FINDINGS_COUNT_KEYS = ("raised", "lone", "lone_rejected", "lone_accepte
 # startup just for one integer. A parity test in
 # tests/test_analyze_workflow_logs.py keeps the two values equal (Refs #11161).
 RESOLVER_TERMINAL_MAX_PER_RUN = 16
+# Mirrors ENGINE_ATTEMPTS_MAX_KEYS in scripts/collect_workflow_logs.py (same
+# reason as above; parity test in tests/test_analyze_workflow_logs.py,
+# Refs #11324).
+ENGINE_ATTEMPTS_MAX_KEYS = 16
+# Mirrors IMPLEMENT_COMMIT_EXIT_CODE_MAX in scripts/collect_workflow_logs.py
+# (same reason as above; parity test in tests/test_analyze_workflow_logs.py,
+# Refs #11324).
+IMPLEMENT_COMMIT_EXIT_CODE_MAX = 255
 RUN_DIAGNOSTIC_STATUS_FIELDS = (
 	"log_download_status",
 	"jobs_fetch_status",
@@ -307,6 +315,46 @@ def _normalized_run_view(run: dict[str, Any]) -> dict[str, Any]:
 		}
 		if validation_summary_view:
 			view["validation_summary"] = validation_summary_view
+	# R2 in analysis/workflow-optimization-2026-12-14.md (Refs #11324): the
+	# collector rebuilds engine_attempts from allowlisted tokens
+	# (_sanitized_engine_attempts); pass a fresh copy through holding only
+	# the claude/reviewer maps, each capped at ENGINE_ATTEMPTS_MAX_KEYS.
+	engine_attempts = run.get("engine_attempts")
+	if isinstance(engine_attempts, dict) and engine_attempts:
+		engine_attempts_view: dict[str, dict[str, Any]] = {}
+		for map_name in ("claude", "reviewer"):
+			attempt_counts = engine_attempts.get(map_name)
+			if isinstance(attempt_counts, dict) and attempt_counts:
+				# Keep only str keys with real int (non-bool) counts, so a
+				# hand-edited collector_report cannot pass other values.
+				typed_counts = [
+					(count_key, count) for count_key, count in attempt_counts.items()
+					if isinstance(count_key, str) and type(count) is int
+				]
+				if typed_counts:
+					engine_attempts_view[map_name] = dict(typed_counts[:ENGINE_ATTEMPTS_MAX_KEYS])
+		if engine_attempts_view:
+			view["engine_attempts"] = engine_attempts_view
+	# R4 in analysis/workflow-optimization-2026-12-14.md (Refs #11324): the
+	# collector rebuilds implement_commit from allowlisted tokens
+	# (_sanitized_implement_commit); pass a fresh copy through holding only
+	# outcome ("ok"/"refused"), guard ([a-z0-9_]{1,64}, the collector's token
+	# allowlist) and exit_code (real int, not bool), so a hand-edited
+	# collector_report cannot carry other values or keys.
+	implement_commit = run.get("implement_commit")
+	if isinstance(implement_commit, dict) and implement_commit:
+		implement_commit_view: dict[str, Any] = {}
+		commit_outcome = implement_commit.get("outcome")
+		if isinstance(commit_outcome, str) and commit_outcome in ("ok", "refused"):
+			implement_commit_view["outcome"] = commit_outcome
+		commit_guard = implement_commit.get("guard")
+		if isinstance(commit_guard, str) and re.fullmatch(r"[a-z0-9_]{1,64}", commit_guard):
+			implement_commit_view["guard"] = commit_guard
+		commit_exit_code = implement_commit.get("exit_code")
+		if type(commit_exit_code) is int and 0 <= commit_exit_code <= IMPLEMENT_COMMIT_EXIT_CODE_MAX:
+			implement_commit_view["exit_code"] = commit_exit_code
+		if implement_commit_view:
+			view["implement_commit"] = implement_commit_view
 	# Additive diagnostic fields so the analysis can tell a missing/404 log
 	# archive or an unknown duration apart from a genuine 0s run.
 	for field_name in RUN_DIAGNOSTIC_STATUS_FIELDS:
