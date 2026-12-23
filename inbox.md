@@ -187,3 +187,11 @@
 - #11739's lighter clone is proven on a droplet: refresh run 51232199594 passed (45 minutes), and so did 51240029426, the one the release used.
 - Restarted under v1.48.4: TFMS reviews on #6926, #6929 and #6916. I will send a new R report only if one fails on the runner itself.
 - action for you: the scaler app can move to this tag when you are ready.
+
+## 2026-12-23 14:57Z R17
+- repo / run or PR link: coding-workflows final CI run https://github.com/shubhodeep1/coding-workflows/actions/runs/51347638693 for PR #11783 (release-path scaler PR, head dfbc446983f)
+- symptom (exact error lines), all on `do-runner-ci-51347638693-*`: `AssertionError: poller did not exit within 180s; process group killed` in tests/test_orchestrate_poll_process.py (shards 17, 19, 20, 24); `subprocess.TimeoutExpired ... timed out after 60 seconds` in tests/test_validation_durations.py (shard 31); `AssertionError: 40.92971538200004` in the speed check of tests/test_run_substate_ledger.py (shard 13)
+- also in shard 13, cause not known: tests/test_update_workflows_resend_branch.py::test_old_pr_by_another_author_is_left_open
+- first seen / how many runs: this run, 6 failed shards of 32; shards 13 and 31 took 36 and 42 minutes
+- suspected cause: slow CPU on the regular shared droplets (your R16 finding), now failing tests and not only slowing them. Not proven for these tests.
+- reply: whether these droplets were the regular size, how many shards shared the load, and whether a fix short of the premium size exists.
