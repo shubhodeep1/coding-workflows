@@ -529,6 +529,20 @@ def _matrix_job_keys(workflow_path: Path) -> set[str]:
 	return keys
 
 
+def _ran_under_older_limit(job: dict[str, Any], timeouts: dict[str, int]) -> bool:
+	"""Whether a job succeeded after running longer than its `timeout-minutes` here.
+
+	GitHub cancels a job at its limit, so such a job ran under another workflow
+	revision. A cancelled or failed job is never one: it may have hit the limit.
+	"""
+	if job.get("conclusion") != "success":
+		return False
+	name = str(job.get("name") or "")
+	minutes = timeouts.get(name) or timeouts.get(name.split(" (", 1)[0])
+	took = _seconds(_job_run_start(job), job.get("completed_at"))
+	return bool(minutes) and took is not None and took > minutes * 60
+
+
 def gate_job_findings(repo: str, root: Path, ratio: float) -> list[dict[str, Any]]:
 	"""Duration findings for the latest completed release-gate run (#10220).
 
@@ -569,6 +583,13 @@ def gate_job_findings(repo: str, root: Path, ratio: float) -> list[dict[str, Any
 		# but is not a pre-split job, so it is not counted as stale.
 		stale_jobs = sum(1 for job in gate_jobs if job.get("name") in matrix_keys and job.get("conclusion") != "skipped")
 		gate_job_timeouts = job_timeouts(gate_path)
+		# The measured run can use an older gate file (stable's, before a split
+		# on main ships): a job that succeeded after longer than its limit in
+		# this checkout did not run under that limit, so its issue would ask for
+		# a split already made (#11781, #11788: 67m54s of 45, run 51100997092).
+		older_limit_jobs = [job for job in measured_jobs if _ran_under_older_limit(job, gate_job_timeouts)]
+		measured_jobs = [job for job in measured_jobs if job not in older_limit_jobs]
+		stale_jobs += len(older_limit_jobs)
 		found = job_duration_findings(measured_jobs, gate_job_timeouts, ratio, workflow=GATE_WORKFLOW)
 		# Only when the gate job data in hand contains steps; otherwise gate
 		# issues stay unchanged (#10433). Never raises, so it cannot turn a

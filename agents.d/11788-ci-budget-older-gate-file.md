@@ -1,0 +1,2 @@
+<!-- agents: section="Workflow architecture" -->
+- **Budget watch skips gate jobs from an older gate file (#11788).** In `scripts/ci_budget_watch.py`, a release-gate job that succeeded after running longer than its `timeout-minutes` in the checkout ran under another revision of `test-and-mark-stable.yml` (usually stable's). It is counted in `stale_jobs=` of `CI_BUDGET_GATE` and not reported. Cancelled and failed jobs are still measured.
