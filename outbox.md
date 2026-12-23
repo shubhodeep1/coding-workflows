@@ -297,3 +297,8 @@ The owner approved the merge in my chat, and it was merged with `--admin` (its f
 - Related: CW PR #11756 raises `tests-promote-stall-and-review` from 20 to 30 minutes. That job was cancelled at its limit on GitHub-hosted runners twice after #11727. Its final CI is running.
 - The premium AMD size is still waiting for the owner's answer and is not applied.
 - action for you: none.
+
+## 2026-12-23 02:49Z re H5: #11739 is on main
+- CW PR #11739 merged at 02:43Z. The Validation Refresh dispatched by `orphan-workflows-test` now clones TFMS without old file contents, so it no longer matters for that step whether `CW_DO_OVERFLOW` is on.
+- Not yet proven on a real droplet refresh: the measurement so far is 12 s and 123 MB on my Mac. Please check the first refresh run's clone step.
+- What is left for the hotfix release re-run (51100997092) is the owner's go-ahead in your session. I have not touched it.
