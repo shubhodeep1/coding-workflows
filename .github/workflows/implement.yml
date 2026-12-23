@@ -2633,8 +2633,19 @@ jobs:
           issue_comments_read_ok="false"
           # gh_api_retry waits for the rate-limit reset GitHub reports (#9858);
           # this outer loop only covers the approval comment becoming visible.
+          # This required read may wait up to 1 h for that reset (#11812, run
+          # 51346213521 gave up on a 1504 s wait); other calls keep 600 s.
+          implement_comments_rl_max_wait=3600
+          comments_pages_file="$(mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/implement-issue-comments.XXXXXX")"
           for attempt in 1 2 3 4 5; do
-            if ! { gh_api_retry --paginate "repos/${{ github.repository }}/issues/${ISSUE_NUMBER}/comments?per_page=100" | jq -s 'add // []' > "${ISSUE_COMMENTS_FILE}"; }; then
+            comments_read_rc=0
+            GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS="${implement_comments_rl_max_wait}" gh_api_retry --paginate "repos/${{ github.repository }}/issues/${ISSUE_NUMBER}/comments?per_page=100" > "${comments_pages_file}" || comments_read_rc=$?
+            if [ "${comments_read_rc}" -ne 0 ] || ! jq -s 'add // []' "${comments_pages_file}" > "${ISSUE_COMMENTS_FILE}"; then
+              # 75 = rate-limit give-up (GH_API_RETRY_RC_RATE_LIMITED): repeating is futile.
+              if [ "${comments_read_rc}" -eq 75 ]; then
+                echo "Attempt ${attempt}: rate limit outlasted the ${implement_comments_rl_max_wait}s wait; not retrying."
+                break
+              fi
               echo "Attempt ${attempt}: API call failed, retrying..."
               sleep $((attempt * 2))
               continue
@@ -2646,6 +2657,7 @@ jobs:
             fi
             sleep $((attempt * 2))
           done
+          rm -f "${comments_pages_file}"
 
           if [ "${found_approval_comment}" != "true" ]; then
             if [ "${issue_comments_read_ok}" != "true" ]; then
