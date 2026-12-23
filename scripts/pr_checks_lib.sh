@@ -7308,8 +7308,16 @@ _pr_priority_lane_settings()
 #   gives true, false or null (unknown) by the rules of _mt_pr_is_priority in
 #   scripts/review_merge_train.sh: head `$prefix<M>`, GitHub's headRefName
 #   equal to it, not a cross-repository (fork) head, M among GitHub's
-#   closingIssuesReferences, and issue M carrying a label from $wanted. A PR
-#   title, body or branch name alone never gives priority.
+#   closingIssuesReferences, and issue M carrying a label from $wanted.
+#   Issue #11757: the optional field pr_labels ([name] or null; GitHub's
+#   labels on the PR itself, from the same GraphQL read) also gives true, for
+#   any listed head, when it holds a label from $wanted, the head is not a
+#   fork head (cross_repo false) and GitHub's headRefName equals the listed
+#   head; with such a label a fork head gives false and an unknown cross_repo
+#   or headRefName null, except that a `$prefix<M>` head then falls through
+#   to the linked-issue rules (its result as before). A missing, null or
+#   truncated pr_labels never removes priority: the rules above apply as
+#   before. A PR title, body or branch name alone never gives priority.
 #   pr_priority_lane_verified($prefix; $wanted; $head_prefixes) (issue
 #   #11108) also gives true, with no closing issue, for a head that starts
 #   with a non-empty string entry of $head_prefixes (literal startswith),
@@ -7329,7 +7337,17 @@ PR_PRIORITY_LANE_JQ_DEF='
 		if type != "object" then null
 		else ((.head_ref // "") | tostring) as $h
 			| (if $prefix != "" and ($h | startswith($prefix)) then ($h | ltrimstr($prefix)) else "" end) as $m
-			| if ($m | test("^[1-9][0-9]*$") | not) then false
+			# Issue #11757: a wanted label on the PR itself. `$pl_label`, not
+			# `$label`: jq 1.6 reads `label` as a keyword.
+			| (if $h != "" and (.pr_labels | type) == "array"
+					and any(.pr_labels[]; . as $pl_label | type == "string" and any($wanted[]; . == $pl_label)) then
+				(if .cross_repo == true then false
+				elif .cross_repo != false then null
+				elif ((.gh_head_ref // null) | type) != "string" or .gh_head_ref != $h then null
+				else true end)
+				else "none" end) as $own
+			| if $own == true then true
+			elif ($m | test("^[1-9][0-9]*$") | not) then (if $own == "none" then false else $own end)
 			elif .cross_repo == true then false
 			elif .cross_repo != false then null
 			elif ((.gh_head_ref // null) | type) != "string" or .gh_head_ref != $h then null

@@ -16,6 +16,7 @@ import re
 import shutil
 import subprocess
 import sys
+import textwrap
 import threading
 import urllib.parse
 
@@ -745,6 +746,82 @@ def test_workflow_input_checks_match_the_script() -> None:
 		assert "hourly|daily|weekly) ;;" in source
 		assert "=~ ^[A-Za-z0-9._:-]{1,128}$ ]]" in source
 	assert "tg_group_pool\\.yml@refs/tags/stable$" in text
+
+
+VERIFY_ERROR = "::error::Telegram group pool support checkout is not the approved commit."
+
+
+def _support_verify_body() -> str:
+	text = WORKFLOW.read_text(encoding="utf-8")
+	marker = "      - name: Verify trusted Telegram group pool support\n"
+	assert text.count(marker) == 1
+	body = textwrap.dedent(_run_bodies(text[text.index(marker):])[0])
+	assert body.startswith("set -euo pipefail")
+	return body
+
+
+def _support_checkout(case_dir: Path, with_script: bool) -> str:
+	git_env = {
+		"PATH": os.environ.get("PATH", ""),
+		"HOME": str(case_dir),
+		"GIT_CONFIG_NOSYSTEM": "1",
+		"GIT_CONFIG_GLOBAL": "/dev/null",
+	}
+	repo = case_dir / ".codex-workflow-src"
+	subprocess.run(["git", "init", "-q", str(repo)], env=git_env, check=True, capture_output=True)
+	target = repo / "scripts" / "tg_group_pool.sh" if with_script else repo / "README"
+	target.parent.mkdir(parents=True, exist_ok=True)
+	target.write_text("#!/usr/bin/env bash\n", encoding="utf-8")
+	subprocess.run(["git", "add", "-A"], cwd=repo, env=git_env, check=True, capture_output=True)
+	subprocess.run(
+		["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "base"],
+		cwd=repo, env=git_env, check=True, capture_output=True,
+	)
+	return subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, env=git_env, check=True, capture_output=True, text=True).stdout.strip()
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
+@pytest.mark.parametrize(
+	("case", "expected"),
+	[
+		("upper_sha", "sha_format"),
+		("empty_sha", "sha_format"),
+		("other_sha", "head_mismatch"),
+		("no_checkout", "head_mismatch"),
+		("no_script", "script_missing"),
+		("pass", None),
+	],
+)
+def test_support_verify_step_names_the_failed_check(tmp_path: Path, case: str, expected: str | None) -> None:
+	# Issue #11679: each failed check logs its own reason before the unchanged error.
+	body = _support_verify_body()
+	if case == "no_checkout":
+		head = "a" * 40
+	else:
+		head = _support_checkout(tmp_path, with_script=case != "no_script")
+	support_sha = {"upper_sha": head.upper(), "empty_sha": "", "other_sha": "0" * 40}.get(case, head)
+	env = {
+		"PATH": os.environ.get("PATH", ""),
+		"HOME": str(tmp_path),
+		"GIT_CONFIG_NOSYSTEM": "1",
+		"GIT_CONFIG_GLOBAL": "/dev/null",
+		"SUPPORT_SHA": support_sha,
+	}
+	result = subprocess.run(["bash", "--noprofile", "--norc", "-c", body], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=60, check=False)
+	lines = result.stdout.splitlines()
+	reason_lines = [line for line in lines if line.startswith("TG_GROUP_POOL_SUPPORT_VERIFY outcome=")]
+	if expected is None:
+		assert result.returncode == 0, result.stdout + result.stderr
+		assert "TG_GROUP_POOL_SUPPORT_VERIFY outcome=fail" not in result.stdout
+		assert "::error::" not in result.stdout
+		# Issue #11776: the pass path logs exactly one outcome=ok line.
+		assert reason_lines == ["TG_GROUP_POOL_SUPPORT_VERIFY outcome=ok"]
+		return
+	assert result.returncode == 1, result.stdout + result.stderr
+	assert reason_lines == [f"TG_GROUP_POOL_SUPPORT_VERIFY outcome=fail reason={expected}"]
+	assert VERIFY_ERROR in lines
+	assert lines.index(reason_lines[0]) < lines.index(VERIFY_ERROR)
+	assert not re.search(r"[0-9a-fA-F]{40}", reason_lines[0])
 
 
 def test_workflow_is_not_propagated_to_consumers() -> None:

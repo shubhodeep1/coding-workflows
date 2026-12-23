@@ -24,9 +24,9 @@ from pathlib import Path
 from typing import Any
 
 try:
-	from cost_audit import aggregate_run_cost_telemetry
+	from cost_audit import aggregate_run_cost_telemetry, sanitize_semble_fallback_reasons
 except ModuleNotFoundError:
-	from scripts.cost_audit import aggregate_run_cost_telemetry
+	from scripts.cost_audit import aggregate_run_cost_telemetry, sanitize_semble_fallback_reasons
 
 DEFAULT_OUTPUT_DIR = "analysis"
 DEFAULT_INPUT_FILE = "workflow_log_report.json"
@@ -46,6 +46,13 @@ RUN_DIAGNOSTIC_FIELD_MAX_CHARS = 512
 # Per-reviewer finding counts parsed by the collector from REVIEWER_FINDINGS
 # lines (Refs #10058). Names keep the collector's character set.
 REVIEWER_FINDINGS_NAME_RE = re.compile(r"^[A-Za-z0-9_./:-]{1,160}$")
+# workflow-optimization-2026-12-22 R4: mirror the collector's
+# ROOT_FAILURE_CLASS_RE and CI_FAILING_TEST_PATH_RE (always used with
+# fullmatch). A parity test in tests/test_analyze_workflow_logs.py keeps the
+# pattern strings equal; the analyzer re-validates because collector_report
+# may be a hand-edited or stale file.
+ROOT_FAILURE_CLASS_VIEW_RE = re.compile(r"[a-z0-9_]{1,64}")
+FAILING_TEST_PATH_VIEW_RE = re.compile(r"tests/[A-Za-z0-9_/]{1,120}\.py")
 REVIEWER_FINDINGS_MAX_PER_RUN = 64
 REVIEWER_FINDINGS_COUNT_KEYS = ("raised", "lone", "lone_rejected", "lone_accepted", "shared")
 # Mirrors RESOLVER_TERMINAL_MAX_PER_RUN in scripts/collect_workflow_logs.py.
@@ -252,6 +259,20 @@ def _normalized_run_view(run: dict[str, Any]) -> dict[str, Any]:
 		"created_at": run.get("created_at"),
 		"failure_point": run.get("failure_point") or {},
 	}
+	# workflow-optimization-2026-12-22 R4: pass the collector's
+	# failure_point.failing_test and root_failure_class through only when
+	# they still match the collector's allowlists.
+	failure_point = run.get("failure_point")
+	if isinstance(failure_point, dict):
+		failure_point_view = dict(failure_point)
+		if "failing_test" in failure_point_view:
+			failing_test = failure_point_view["failing_test"]
+			if not (isinstance(failing_test, str) and FAILING_TEST_PATH_VIEW_RE.fullmatch(failing_test)):
+				failure_point_view.pop("failing_test")
+		view["failure_point"] = failure_point_view
+	root_failure_class = run.get("root_failure_class")
+	if isinstance(root_failure_class, str) and ROOT_FAILURE_CLASS_VIEW_RE.fullmatch(root_failure_class):
+		view["root_failure_class"] = root_failure_class
 	# `log_summary` is populated by scripts/summarize_unselected_runs.py for
 	# runs outside the collector's deep-dive top-15. Carry it through so the
 	# Codex analysis pass can cite signals from coverage-widened runs.
@@ -260,7 +281,23 @@ def _normalized_run_view(run: dict[str, Any]) -> dict[str, Any]:
 		view["log_summary"] = log_summary
 	cost_telemetry = run.get("cost_telemetry")
 	if isinstance(cost_telemetry, dict) and cost_telemetry:
-		view["cost_telemetry"] = dict(cost_telemetry)
+		cost_telemetry_view = dict(cost_telemetry)
+		# Cached collector rows are untrusted (_cached_cost_telemetry in
+		# scripts/collect_workflow_logs.py copies them as they are), so the
+		# per-reason fallback counts are re-sanitized; an empty result is dropped.
+		# serena_fallback_reasons has the same shape and origin, so the same
+		# key/count rules apply to it.
+		for reason_map_key in ("semble_fallback_reasons", "serena_fallback_reasons"):
+			if reason_map_key not in cost_telemetry_view:
+				continue
+			sanitized_semble_reasons = sanitize_semble_fallback_reasons(
+				cost_telemetry_view[reason_map_key]
+			)
+			if sanitized_semble_reasons:
+				cost_telemetry_view[reason_map_key] = sanitized_semble_reasons
+			else:
+				cost_telemetry_view.pop(reason_map_key, None)
+		view["cost_telemetry"] = cost_telemetry_view
 	reviewer_findings = run.get("reviewer_findings")
 	if isinstance(reviewer_findings, list) and reviewer_findings:
 		view["reviewer_findings"] = [
