@@ -305,6 +305,15 @@ def ci_run_is_review_dispatch(run: dict[str, Any]) -> bool:
 	return kind is not None and kind[0] == "review" and run.get("event") == "workflow_dispatch"
 
 
+def _epoch(value: Any) -> float | None:
+	if not isinstance(value, str) or not value:
+		return None
+	try:
+		return datetime.strptime(value[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc).timestamp()
+	except ValueError:
+		return None
+
+
 def ci_matrix_waiting_since(jobs: list[dict[str, Any]], label_prefix: str) -> float | None:
 	"""When the longest-waiting hosted matrix shard of a ci.yml run could first have started.
 
@@ -343,15 +352,6 @@ def ci_matrix_waiting_since(jobs: list[dict[str, Any]], label_prefix: str) -> fl
 		if running < limit and (oldest is None or since < oldest):
 			oldest = since
 	return oldest
-
-
-def _epoch(value: Any) -> float | None:
-	if not isinstance(value, str) or not value:
-		return None
-	try:
-		return datetime.strptime(value[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc).timestamp()
-	except ValueError:
-		return None
 
 
 def validate_user_data_template(template: str) -> None:
