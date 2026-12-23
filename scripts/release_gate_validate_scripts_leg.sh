@@ -19,8 +19,10 @@ set -euo pipefail
 # They are the last five entries, so entries before them keep their legs, and
 # their order sets their legs (1-5): test_orchestrate_poll_promote_cycle.py on
 # leg 2 and test_promote_main_cycle.py on leg 3, the two legs with the most
-# headroom. tests/test_release_validate_scripts_legs.py pins that order; keep
-# new entries above them or re-check the leg timings.
+# headroom. tests/test_release_validate_scripts_legs.py pins that order. Add
+# new entries below them (after the last one): legs take `NR % total == n`, so
+# an entry inserted above them moves all five to other legs; re-check the leg
+# timings before doing that.
 #
 # Usage:
 #   release_gate_validate_scripts_leg.sh list              print every entry
