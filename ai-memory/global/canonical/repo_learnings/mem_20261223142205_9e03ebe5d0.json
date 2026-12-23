@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.7,
+  "details": "PR #11674 split release-gate validation into legs and touched tests/test_ci_budget_watch.py, tests/test_ci_poll_test_sharding.py and docs/INVENTORY.md alongside the workflow file. Plans that change workflow job structure should expect these inventory and budget-test updates. This also supports the \u00a724 size limit and the \u00a726 runner-concurrency rules.",
+  "fingerprint": "1a1c85bc4cf7d7cbbb37a416b7250630fda0c42b0a7a8b4c4509db20aa59999c",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51351552446",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51351552446",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11279",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11340",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11757",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11775",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11784",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11752",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11759",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11782",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11789",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11796"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261223142205_9e03ebe5d0",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "active",
+  "summary": "Release-gate and workflow CI cost reduction is done by moving inline workflow logic into scripts/ and sharding it, for example scripts/release_gate_validate_scripts_leg.sh. Workflow-structure changes require updating tests that assert on the workflow shape and the CI budget.",
+  "timestamps": {
+    "created_at": "2026-12-23T14:22:05Z",
+    "promoted_at": "2026-12-23T14:22:42Z",
+    "superseded_at": null
+  }
+}
