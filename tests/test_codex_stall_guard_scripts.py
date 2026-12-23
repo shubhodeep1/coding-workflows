@@ -762,6 +762,233 @@ def test_review_run_reviewers_passes_slot_label_to_both_wrappers() -> None:
 	assert 'CODEX_HEARTBEAT_SLOT_LABEL="${safe_name:-}" "${CODEX_HEARTBEAT_HELPER}"' in text
 
 
+# Issue #11726: a forwarded SIGTERM waits CODEX_STALL_KILL_GRACE_SECONDS for
+# the child (codex_isolated_exec.sh's workspace write-back) before the SIGKILL
+# fallback, instead of 0.5 s. The timer fires 5 s before the grace ends
+# (at least 1 s), so the write-back tests use a grace of 10 s.
+THREAD_REUSE_SCRIPT = REPO_ROOT / "scripts" / "codex_thread_reuse.sh"
+TRAPPED_CLAUDE_WRAPPER = """bash -c 'trap ":" INT TERM; source "$1"; shift; claude_run "$@"'"""
+# The child waits for TERM, then needs 2 s to "write back" before it exits.
+WRITE_BACK_CHILD_BODY = (
+	"import pathlib, signal, sys, time\n"
+	"got_term = []\n"
+	"signal.signal(signal.SIGTERM, lambda signum, frame: got_term.append(signum))\n"
+	"term_deadline = time.monotonic() + 20\n"
+	"while not got_term and time.monotonic() < term_deadline:\n"
+	"\ttime.sleep(0.05)\n"
+	"time.sleep(2)\n"
+	"pathlib.Path(sys.argv[1]).write_text('written\\n', encoding='utf-8')\n"
+	"raise SystemExit(143)\n"
+)
+
+
+def _forward_grace_env(tmp: Path, grace_secs: str) -> dict[str, str]:
+	env = _stall_guard_test_env()
+	env["CODEX_HEARTBEAT_ENABLED"] = "1"
+	env["CODEX_HEARTBEAT_INTERVAL_SECS"] = "30"
+	env["CODEX_STALL_GUARD_ENABLED"] = "false"
+	env["CODEX_STALL_TIMEOUT_SECONDS"] = "60"
+	env["CODEX_STALL_KILL_GRACE_SECONDS"] = grace_secs
+	env["CODEX_STALL_HEARTBEAT_DIR"] = str(tmp / "heartbeats")
+	return env
+
+
+def _forward_grace_guard_cmd(tmp: Path, phase: str, child_body: str, child_arg: Path) -> list[str]:
+	return [
+		"bash",
+		str(STALL_GUARD_SCRIPT),
+		"--phase",
+		phase,
+		"--stdout-file",
+		str(tmp / "child.stdout"),
+		"--status-file",
+		str(tmp / "guard.status"),
+		"--",
+		"python3",
+		"-c",
+		child_body,
+		str(child_arg),
+	]
+
+
+def test_codex_stall_guard_forwarded_term_lets_trapping_child_finish_write_back() -> None:
+	with tempfile.TemporaryDirectory(prefix="codex-stall-guard-forward-grace-") as td:
+		tmp = Path(td)
+		marker = tmp / "write-back.marker"
+		result = subprocess.run(
+			["timeout", "--signal=TERM", "--kill-after=20s", "2s"]
+			+ _forward_grace_guard_cmd(tmp, "guard_forward_grace_test", WRITE_BACK_CHILD_BODY, marker),
+			env=_forward_grace_env(tmp, "10"),
+			capture_output=True,
+			text=True,
+			timeout=30,
+		)
+
+		assert result.returncode == 124, result.stderr
+		assert marker.is_file(), result.stderr
+		assert marker.read_text(encoding="utf-8") == "written\n"
+
+
+def test_codex_stall_guard_forwarded_term_still_kills_term_ignoring_child() -> None:
+	with tempfile.TemporaryDirectory(prefix="codex-stall-guard-forward-kill-") as td:
+		tmp = Path(td)
+		pid_file = tmp / "child.pid"
+		child_body = (
+			"import os, signal, sys, time\n"
+			"signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+			"open(sys.argv[1], 'w', encoding='ascii').write(str(os.getpid()))\n"
+			"time.sleep(30)\n"
+		)
+		child_pid: int | None = None
+		proc = subprocess.Popen(
+			_forward_grace_guard_cmd(tmp, "guard_forward_kill_test", child_body, pid_file),
+			env=_forward_grace_env(tmp, "1"),
+			stdout=subprocess.DEVNULL,
+			stderr=subprocess.DEVNULL,
+		)
+		try:
+			deadline = time.monotonic() + 15
+			while time.monotonic() < deadline and proc.poll() is None:
+				if pid_file.is_file() and pid_file.read_text(encoding="ascii").strip().isdigit():
+					break
+				time.sleep(0.05)
+			child_pid = int(pid_file.read_text(encoding="ascii"))
+			proc.send_signal(signal.SIGTERM)
+			returncode = proc.wait(timeout=15)
+
+			assert returncode != 0, returncode
+			deadline = time.monotonic() + 5
+			while time.monotonic() < deadline and _pid_is_running(child_pid):
+				time.sleep(0.1)
+			assert not _pid_is_running(child_pid), f"TERM-ignoring child still running: pid={child_pid}"
+		finally:
+			if proc.poll() is None:
+				proc.kill()
+				proc.wait()
+			_kill_pid_if_running(child_pid)
+
+
+def _start_forward_grace_guard(tmp: Path, phase: str, child_body: str, grace_secs: str, stderr_handle) -> tuple[subprocess.Popen, int]:
+	pid_file = tmp / "child.pid"
+	proc = subprocess.Popen(
+		_forward_grace_guard_cmd(tmp, phase, child_body, pid_file),
+		env=_forward_grace_env(tmp, grace_secs),
+		stdout=subprocess.DEVNULL,
+		stderr=stderr_handle,
+	)
+	child_pid: int | None = None
+	try:
+		# The guard writes codex-<child_pid>.json only after installing its
+		# signal handlers; a SIGTERM sent before that would kill the guard
+		# with the default action and orphan the child in its own session.
+		deadline = time.monotonic() + 15
+		while time.monotonic() < deadline and proc.poll() is None:
+			if child_pid is None and pid_file.is_file() and pid_file.read_text(encoding="ascii").strip().isdigit():
+				child_pid = int(pid_file.read_text(encoding="ascii"))
+			if child_pid is not None and (tmp / "heartbeats" / f"codex-{child_pid}.json").is_file():
+				return proc, child_pid
+			time.sleep(0.05)
+		raise AssertionError(f"stall guard not ready: child_pid={child_pid} returncode={proc.poll()}")
+	except BaseException:
+		proc.kill()
+		proc.wait()
+		_kill_pid_if_running(child_pid)
+		raise
+
+
+def test_codex_stall_guard_forwarded_term_kill_waits_configured_grace() -> None:
+	# Grace 8 gives a 3 s timer: the TERM-ignoring child is still alive 1.5 s
+	# after the forward (not the old 0.5 s), then SIGKILLed.
+	child_body = (
+		"import os, signal, sys, time\n"
+		"signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+		"open(sys.argv[1], 'w', encoding='ascii').write(str(os.getpid()))\n"
+		"time.sleep(30)\n"
+	)
+	with tempfile.TemporaryDirectory(prefix="codex-stall-guard-forward-configured-") as td:
+		tmp = Path(td)
+		child_pid: int | None = None
+		proc, child_pid = _start_forward_grace_guard(tmp, "guard_forward_configured_test", child_body, "8", subprocess.DEVNULL)
+		try:
+			proc.send_signal(signal.SIGTERM)
+			time.sleep(1.5)
+			assert _pid_is_running(child_pid), "child SIGKILLed before the configured grace"
+			returncode = proc.wait(timeout=15)
+			assert returncode != 0, returncode
+			deadline = time.monotonic() + 5
+			while time.monotonic() < deadline and _pid_is_running(child_pid):
+				time.sleep(0.1)
+			assert not _pid_is_running(child_pid), f"TERM-ignoring child still running: pid={child_pid}"
+		finally:
+			if proc.poll() is None:
+				proc.kill()
+				proc.wait()
+			_kill_pid_if_running(child_pid)
+
+
+def test_codex_stall_guard_notices_grace_above_fixed_kill_after_bound() -> None:
+	child_body = (
+		"import os, sys, time\n"
+		"open(sys.argv[1], 'w', encoding='ascii').write(str(os.getpid()))\n"
+		"time.sleep(30)\n"
+	)
+	with tempfile.TemporaryDirectory(prefix="codex-stall-guard-forward-notice-") as td:
+		tmp = Path(td)
+		stderr_path = tmp / "wrapper.stderr"
+		child_pid: int | None = None
+		with open(stderr_path, "wb") as stderr_handle:
+			proc, child_pid = _start_forward_grace_guard(tmp, "guard_forward_notice_test", child_body, "40", stderr_handle)
+			try:
+				proc.send_signal(signal.SIGTERM)
+				proc.wait(timeout=15)
+			finally:
+				if proc.poll() is None:
+					proc.kill()
+					proc.wait()
+				_kill_pid_if_running(child_pid)
+		stderr = stderr_path.read_text(encoding="utf-8", errors="replace")
+		assert "::notice::codex_stall_guard forwarded-signal SIGKILL fallback waits 35s;" in stderr, stderr
+
+
+def test_thread_reuse_claude_wrapper_waits_for_write_back_before_timeout_returns() -> None:
+	assert TRAPPED_CLAUDE_WRAPPER in THREAD_REUSE_SCRIPT.read_text(encoding="utf-8")
+	with tempfile.TemporaryDirectory(prefix="codex-thread-reuse-claude-wrapper-") as td:
+		tmp = Path(td)
+		marker = tmp / "write-back.marker"
+		result = subprocess.run(
+			["timeout", "--signal=TERM", "--kill-after=20s", "2s", "bash", "-c", 'trap ":" INT TERM; "$@"', "_"]
+			+ _forward_grace_guard_cmd(tmp, "guard_wrapper_grace_test", WRITE_BACK_CHILD_BODY, marker),
+			env=_forward_grace_env(tmp, "10"),
+			capture_output=True,
+			text=True,
+			timeout=30,
+		)
+
+		assert result.returncode == 124, result.stderr
+		# The write-back has landed by the time timeout returns.
+		assert marker.is_file(), result.stderr
+
+
+def test_thread_reuse_kill_after_secs_tracks_stall_kill_grace() -> None:
+	cases = [(None, "45"), ("10", "25"), ("abc", "45"), ("1.5", "45"), ("0", "45"), ("123456", "45"), ("99999999999999999999", "45")]
+	for grace, expected in cases:
+		env = os.environ.copy()
+		env["PYTHONDONTWRITEBYTECODE"] = "1"
+		env.pop("CODEX_STALL_KILL_GRACE_SECONDS", None)
+		if grace is not None:
+			env["CODEX_STALL_KILL_GRACE_SECONDS"] = grace
+		result = subprocess.run(
+			["bash", "-c", 'source "$1"; codex_thread_reuse_kill_after_secs', "_", str(THREAD_REUSE_SCRIPT)],
+			cwd=REPO_ROOT,
+			env=env,
+			capture_output=True,
+			text=True,
+			timeout=20,
+		)
+		assert result.returncode == 0, (grace, result.stderr)
+		assert result.stdout == f"{expected}\n", (grace, result.stdout, result.stderr)
+
+
 def main() -> int:
 	test_codex_stall_guard_observe_only_records_event_idle_without_killing_child()
 	test_codex_stall_guard_kill_mode_terminates_idle_child_and_returns_nonzero()
@@ -775,6 +1002,12 @@ def main() -> int:
 	test_runner_resource_snapshot_helper_is_identical_in_both_wrappers()
 	test_both_wrappers_set_snapshot_root_pid_and_slot_label_after_popen()
 	test_review_run_reviewers_passes_slot_label_to_both_wrappers()
+	test_codex_stall_guard_forwarded_term_lets_trapping_child_finish_write_back()
+	test_codex_stall_guard_forwarded_term_still_kills_term_ignoring_child()
+	test_codex_stall_guard_forwarded_term_kill_waits_configured_grace()
+	test_codex_stall_guard_notices_grace_above_fixed_kill_after_bound()
+	test_thread_reuse_claude_wrapper_waits_for_write_back_before_timeout_returns()
+	test_thread_reuse_kill_after_secs_tracks_stall_kill_grace()
 	print("OK: codex stall guard helper contract holds")
 	return 0
 

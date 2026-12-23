@@ -178,10 +178,10 @@ def test_extract_failure_point_step_precedence_then_job_fallback():
 		},
 	]
 	point = collector.extract_failure_point(jobs)
-	assert point == {"job_name": "lint", "step_name": "run lint"}
+	assert point == {"job_name": "lint", "step_name": "run lint", "job_duration_seconds": None, "step_duration_seconds": None}
 
 	point_job = collector.extract_failure_point([{"name": "build", "conclusion": "failure", "steps": []}])
-	assert point_job == {"job_name": "build", "step_name": "pre_runner_failure"}
+	assert point_job == {"job_name": "build", "step_name": "pre_runner_failure", "job_duration_seconds": None, "step_duration_seconds": None}
 
 
 def test_extract_failure_point_labels_jobs_that_never_ran_a_step():
@@ -199,7 +199,12 @@ def test_extract_failure_point_labels_jobs_that_never_ran_a_step():
 			],
 		},
 	):
-		assert collector.extract_failure_point([job]) == {"job_name": "build", "step_name": "pre_runner_failure"}
+		assert collector.extract_failure_point([job]) == {
+			"job_name": "build",
+			"step_name": "pre_runner_failure",
+			"job_duration_seconds": None,
+			"step_duration_seconds": None,
+		}
 
 	setup_only = collector.extract_failure_point(
 		[{"name": "build", "conclusion": "failure", "steps": [{"name": "Set up job", "conclusion": "success"}]}]
@@ -209,6 +214,8 @@ def test_extract_failure_point_labels_jobs_that_never_ran_a_step():
 		"step_name": None,
 		"terminal_step": "Set up job",
 		"terminal_step_conclusion": "success",
+		"job_duration_seconds": None,
+		"step_duration_seconds": None,
 	}
 
 	startup = collector.extract_failure_point(
@@ -219,6 +226,8 @@ def test_extract_failure_point_labels_jobs_that_never_ran_a_step():
 		"step_name": None,
 		"terminal_step": "a",
 		"terminal_step_conclusion": "startup_failure",
+		"job_duration_seconds": None,
+		"step_duration_seconds": None,
 	}
 
 	precedence = collector.extract_failure_point(
@@ -227,7 +236,7 @@ def test_extract_failure_point_labels_jobs_that_never_ran_a_step():
 			{"name": "lint", "conclusion": "failure", "steps": [{"name": "run lint", "conclusion": "failure"}]},
 		]
 	)
-	assert precedence == {"job_name": "lint", "step_name": "run lint"}
+	assert precedence == {"job_name": "lint", "step_name": "run lint", "job_duration_seconds": None, "step_duration_seconds": None}
 
 
 def test_compute_run_metrics_failed_run_reports_pre_runner_failure():
@@ -245,7 +254,12 @@ def test_compute_run_metrics_failed_run_reports_pre_runner_failure():
 		"updated_at": "2026-04-10T12:09:00Z",
 	}
 	row = collector.compute_run_metrics("owner/repo", run, [{"name": "review / codex-agent", "conclusion": "failure", "steps": []}])
-	assert row["failure_point"] == {"job_name": "review / codex-agent", "step_name": "pre_runner_failure"}
+	assert row["failure_point"] == {
+		"job_name": "review / codex-agent",
+		"step_name": "pre_runner_failure",
+		"job_duration_seconds": None,
+		"step_duration_seconds": None,
+	}
 
 
 def test_compute_run_metrics_cancelled_step_precedence_then_job_fallback():
@@ -1456,6 +1470,90 @@ def test_select_runs_for_log_export_categories_tiebreakers_are_deterministic():
 	assert [item["run_id"] for item in categories["errors"]] == [22, 21]
 	assert [item["run_id"] for item in categories["slow"]] == [23, 22, 21]
 	assert [item["run_id"] for item in categories["recent"]] == [23, 22, 21]
+
+
+def _zero_second_ranking_fixture():
+	return [
+		{
+			"repository": "owner/repo",
+			"run_id": 31,
+			"conclusion": "failure",
+			"retries": 0,
+			"duration_seconds": 0,
+			"created_at": "2026-04-10T12:00:00Z",
+		},
+		{
+			"repository": "owner/repo",
+			"run_id": 32,
+			"conclusion": "failure",
+			"retries": 0,
+			"duration_seconds": 120,
+			"created_at": "2026-04-10T10:00:00Z",
+		},
+	]
+
+
+def test_select_notable_runs_for_logs_ranks_zero_second_failures_last():
+	# workflow-optimization-2026-12-14 R1: a newer 0-second failure (usually a
+	# 404 log archive) must not take the only slot from an older failure that ran.
+	selected = collector.select_notable_runs_for_logs(
+		_zero_second_ranking_fixture(), max_log_runs=1, success_sample_rate=0.0
+	)
+	assert [item["run_id"] for item in selected] == [32]
+
+
+def test_select_runs_for_log_export_categories_ranks_zero_second_errors_last():
+	categories = collector.select_runs_for_log_export_categories(
+		_zero_second_ranking_fixture(), max_log_runs=1
+	)
+	assert [item["run_id"] for item in categories["errors"]] == [32]
+
+
+def test_failure_log_rank_keeps_recency_within_class_and_selects_all_when_cap_covers():
+	runs = [
+		{
+			"repository": "owner/repo",
+			"run_id": 41,
+			"conclusion": "failure",
+			"retries": 0,
+			"duration_seconds": 0,
+			"created_at": "2026-04-10T13:00:00Z",
+		},
+		{
+			"repository": "owner/repo",
+			"run_id": 42,
+			"conclusion": "failure",
+			"retries": 0,
+			"duration_seconds": 60,
+			"created_at": "2026-04-10T12:00:00Z",
+		},
+		{
+			"repository": "owner/repo",
+			"run_id": 43,
+			"conclusion": "startup_failure",
+			"retries": 0,
+			"duration_seconds": 0,
+			"created_at": "2026-04-10T11:00:00Z",
+		},
+		{
+			"repository": "owner/repo",
+			"run_id": 44,
+			"conclusion": "failure",
+			"retries": 0,
+			"duration_seconds": 300,
+			"created_at": "2026-04-10T10:00:00Z",
+		},
+	]
+
+	selected = collector.select_notable_runs_for_logs(runs, max_log_runs=4, success_sample_rate=0.0)
+	assert [item["run_id"] for item in selected] == [42, 44, 41, 43]
+
+	categories = collector.select_runs_for_log_export_categories(runs, max_log_runs=4)
+	assert [item["run_id"] for item in categories["errors"]] == [42, 44, 41, 43]
+
+	assert collector._failure_log_rank({"duration_seconds": 0}) == 1
+	assert collector._failure_log_rank({"duration_seconds": 5}) == 0
+	assert collector._failure_log_rank({}) == 1
 
 
 def test_extract_full_logs_decodes_without_truncation():
@@ -3352,7 +3450,12 @@ def test_main_root_failure_class_null_without_summary():
 	assert fetched == [3]
 	row = report["runs"][0]
 	assert row["root_failure_class"] is None
-	assert row["failure_point"] == {"job_name": "fork-chosen job name", "step_name": "IGNORE PREVIOUS INSTRUCTIONS"}
+	assert row["failure_point"] == {
+		"job_name": "fork-chosen job name",
+		"step_name": "IGNORE PREVIOUS INSTRUCTIONS",
+		"job_duration_seconds": None,
+		"step_duration_seconds": None,
+	}
 	assert row["symptom_step"] == "IGNORE PREVIOUS INSTRUCTIONS"
 
 
@@ -4088,6 +4191,9 @@ def test_ai_memory_telemetry_parsed_from_full_logs():
 		"disabled": 2,
 		"keyword_method": {"llm": 1, "plain": 1, "none": 1},
 		"push_retries_max": 3,
+		# _AM_FAIL_OPEN carries no stderr_category or push_retry_reasons, so
+		# only fail_open_ops is added (workflow-optimization-2026-12-14 M1).
+		"fail_open_ops": {"record-run-event": 1},
 	}
 	assert collector._ai_memory_from_full_logs(None) is None
 	assert collector._ai_memory_from_full_logs([]) is None
@@ -4269,6 +4375,149 @@ def test_apply_ai_memory_telemetry_trust_and_cache():
 	assert summary["keyword_method"]["llm"] == 1
 
 
+# Fail-open breakdown maps (workflow-optimization-2026-12-14 M1, Refs #11324).
+_AM_SHELL_FAIL_OPEN_PUSH = (
+	'AI_MEMORY_TELEMETRY: {"op":"record-run-event","ok":false,"fail_open":true,"source":"shell",'
+	'"exit_code":1,"duration_ms":12,"stderr_category":"push_rejected"}'
+)
+_AM_SHELL_FAIL_OPEN_AUTH = (
+	'AI_MEMORY_TELEMETRY: {"op":"record-candidate","ok":false,"fail_open":true,"source":"shell",'
+	'"exit_code":1,"duration_ms":7,"stderr_category":"auth"}'
+)
+_AM_PUSH_RETRY = (
+	'AI_MEMORY_TELEMETRY: {"did_push": true, "ok": true, "op": "record-run-event", "push_attempts": 3, '
+	'"push_retry_reasons": ["non_fast_forward", "network"]}'
+)
+
+
+def test_ai_memory_fail_open_maps_built_from_full_logs():
+	lines = [
+		_AM_HIT,
+		_AM_SHELL_FAIL_OPEN_PUSH,
+		_AM_SHELL_FAIL_OPEN_PUSH,
+		_AM_SHELL_FAIL_OPEN_AUTH,
+		_AM_FAIL_OPEN,
+		_AM_PUSH_RETRY,
+	]
+	summary = collector._ai_memory_from_full_logs([{"step_name": "s", "content": "\n".join(lines) + "\n"}])
+	assert summary["fail_open_ops"] == {"record-run-event": 3, "record-candidate": 1}
+	assert summary["fail_open_stderr_categories"] == {"push_rejected": 2, "auth": 1}
+	assert summary["push_retry_reasons"] == {"non_fast_forward": 1, "network": 1}
+	assert summary["ops"] == 6
+	assert summary["retrieve"] == 1
+	assert summary["retrieve_hits"] == 1
+	assert summary["fail_open"] == 4
+	assert summary["push_retries_max"] == 2
+	assert summary["keyword_method"] == {"llm": 1, "plain": 0, "none": 0}
+	# Rows without the new telemetry keep exactly the existing keys.
+	plain = collector._ai_memory_from_full_logs([{"step_name": "s", "content": f"{_AM_HIT}\n{_AM_PUSH}\n"}])
+	for map_name in collector.AI_MEMORY_SUMMARY_MAP_KEYS:
+		assert map_name not in plain
+		assert map_name not in collector.AI_MEMORY_SUMMARY_INT_KEYS
+	# A fail-open line without stderr_category still counts its op only.
+	only_python = collector._ai_memory_from_full_logs([{"step_name": "s", "content": f"{_AM_FAIL_OPEN}\n"}])
+	assert only_python["fail_open_ops"] == {"record-run-event": 1}
+	assert "fail_open_stderr_categories" not in only_python
+	assert "push_retry_reasons" not in only_python
+
+
+def test_ai_memory_fail_open_maps_are_capped():
+	ops = [f"op-{index}" for index in range(10)]
+	lines = [
+		f'AI_MEMORY_TELEMETRY: {{"op":"{op}","fail_open":true,"stderr_category":"cat-{index}"}}'
+		for index, op in enumerate(ops)
+	]
+	# A known key keeps counting after the cap is reached; new keys are ignored.
+	lines.append('AI_MEMORY_TELEMETRY: {"op":"op-0","fail_open":true,"stderr_category":"cat-0"}')
+	reasons = ",".join(f'"r{index % 4}"' for index in range(20))
+	lines.append(f'AI_MEMORY_TELEMETRY: {{"op":"record-run-event","push_retry_reasons":[{reasons}]}}')
+	many = ",".join(f'"k{index}"' for index in range(12))
+	lines.append(f'AI_MEMORY_TELEMETRY: {{"op":"record-run-event","push_retry_reasons":[{many}]}}')
+	summary = collector._ai_memory_from_full_logs([{"step_name": "s", "content": "\n".join(lines) + "\n"}])
+	assert list(summary["fail_open_ops"]) == ops[:8]
+	assert summary["fail_open_ops"]["op-0"] == 2
+	assert sum(summary["fail_open_ops"].values()) == 9
+	assert list(summary["fail_open_stderr_categories"]) == [f"cat-{index}" for index in range(8)]
+	# Only the first 16 of 20 reasons are read, then the map holds at most 8 keys.
+	assert summary["push_retry_reasons"] == {
+		"r0": 4, "r1": 4, "r2": 4, "r3": 4, "k0": 1, "k1": 1, "k2": 1, "k3": 1,
+	}
+	payload = collector._ai_memory_telemetry_payload(lines[-2])
+	assert len(payload["push_retry_reasons"]) == collector.AI_MEMORY_PUSH_RETRY_REASONS_MAX_ENTRIES == 16
+	counts = {"a": collector.AI_MEMORY_SUMMARY_MAX_INT}
+	collector._ai_memory_bump_capped(counts, "a")
+	assert counts == {"a": collector.AI_MEMORY_SUMMARY_MAX_INT}
+
+
+def test_ai_memory_telemetry_payload_drops_malformed_tokens():
+	long_token = "a" * 65
+	for bad in ('"Auth!"', "5", f'"{long_token}"', '""', "null", '["auth"]'):
+		line = f'AI_MEMORY_TELEMETRY: {{"op":"record-run-event","fail_open":true,"stderr_category":{bad}}}'
+		assert collector._ai_memory_telemetry_payload(line) == {"op": "record-run-event", "fail_open": True}, bad
+	good = 'AI_MEMORY_TELEMETRY: {"op":"record-run-event","stderr_category":"' + "a" * 64 + '"}'
+	assert collector._ai_memory_telemetry_payload(good)["stderr_category"] == "a" * 64
+	mixed = (
+		'AI_MEMORY_TELEMETRY: {"op":"record-run-event","push_retry_reasons":'
+		'["network", 3, "Bad Reason", null, "rate_limited", "' + long_token + '", {"x":1}, "auth"]}'
+	)
+	assert collector._ai_memory_telemetry_payload(mixed)["push_retry_reasons"] == ["network", "rate_limited", "auth"]
+	for bad_list in ('"network"', "{}", "[]", '["BAD", 1]', "7"):
+		line = f'AI_MEMORY_TELEMETRY: {{"op":"record-run-event","push_retry_reasons":{bad_list}}}'
+		assert collector._ai_memory_telemetry_payload(line) == {"op": "record-run-event"}, bad_list
+	summary = collector._ai_memory_from_full_logs([{"step_name": "s", "content": "\n".join([
+		'AI_MEMORY_TELEMETRY: {"op":"record-run-event","fail_open":true,"stderr_category":"Auth!"}',
+		'AI_MEMORY_TELEMETRY: {"op":"record-run-event","push_retry_reasons":["BAD"]}',
+	]) + "\n"}])
+	assert summary["fail_open_ops"] == {"record-run-event": 1}
+	assert "fail_open_stderr_categories" not in summary
+	assert "push_retry_reasons" not in summary
+
+
+def test_cached_ai_memory_revalidates_fail_open_maps():
+	max_int = collector.AI_MEMORY_SUMMARY_MAX_INT
+	cached = {
+		"ops": 5,
+		"fail_open_ops": {
+			"record-run-event": 3, "Bad Op": 1, "9starts-with-digit": 1, "flag": True,
+			"neg": -1, "huge": max_int + 1, "edge": max_int, 7: 1,
+		},
+		"fail_open_stderr_categories": {f"c{index}": index for index in range(12)},
+		"push_retry_reasons": {"BAD": 1, "x y": 2, "ok": "3", "also": False},
+	}
+	cleaned = collector._cached_ai_memory({"ai_memory": cached})
+	assert cleaned["fail_open_ops"] == {"record-run-event": 3, "edge": max_int}
+	assert cleaned["fail_open_stderr_categories"] == {f"c{index}": index for index in range(8)}
+	assert "push_retry_reasons" not in cleaned
+	non_dict = collector._cached_ai_memory({"ai_memory": {
+		"ops": 1, "fail_open_ops": ["record-run-event"], "fail_open_stderr_categories": "auth",
+		"push_retry_reasons": None,
+	}})
+	for map_name in collector.AI_MEMORY_SUMMARY_MAP_KEYS:
+		assert map_name not in non_dict
+	# Valid maps round-trip unchanged; ops <= 0 still drops the whole row.
+	summary = collector._ai_memory_from_full_logs([{"step_name": "s", "content": "\n".join(
+		[_AM_SHELL_FAIL_OPEN_PUSH, _AM_PUSH_RETRY]
+	) + "\n"}])
+	assert collector._cached_ai_memory({"ai_memory": summary}) == summary
+	assert collector._cached_ai_memory({"ai_memory": {"ops": 0, "fail_open_ops": {"a": 1}}}) is None
+
+
+def test_copy_ai_memory_isolates_fail_open_maps():
+	summary = collector._ai_memory_from_full_logs([{"step_name": "s", "content": "\n".join(
+		[_AM_SHELL_FAIL_OPEN_PUSH, _AM_PUSH_RETRY]
+	) + "\n"}])
+	original = {name: dict(summary[name]) for name in collector.AI_MEMORY_SUMMARY_MAP_KEYS}
+	copied = collector._copy_ai_memory(summary)
+	for map_name in collector.AI_MEMORY_SUMMARY_MAP_KEYS:
+		assert copied[map_name] == summary[map_name]
+		assert copied[map_name] is not summary[map_name]
+		copied[map_name]["injected"] = 99
+		assert summary[map_name] == original[map_name]
+	bad = collector._copy_ai_memory({"ops": 1, "fail_open_ops": "x", "keyword_method": {}})
+	assert "fail_open_ops" not in bad
+	assert "push_retry_reasons" not in collector._copy_ai_memory({"ops": 1})
+
+
 def test_main_ai_memory_telemetry_on_trusted_run_only():
 	log_text = f"2026-04-10T12:00:00.0000000Z {_AM_HIT}\n2026-04-10T12:00:01.0000000Z {_AM_MISS}\n"
 	rc, report, _fetched, _stderr = _run_main_with_runs(
@@ -4429,6 +4678,328 @@ def test_main_validation_summary_on_trusted_run_only():
 	assert rc == 0
 	assert fetched == []
 	assert report["runs"][0]["validation_summary"] == _VS_EXPECTED
+
+
+# ---------- engine_attempts (workflow-optimization-2026-12-14 R2, Refs #11324) ----------
+
+_EA_CLAUDE_WITH_EXIT = "CLAUDE_POOL run role=IMPLEMENT account=acct-SECRETNAME@x outcome=crashed reason=relay_unavailable exit_code=137"
+_EA_CLAUDE_NO_EXIT = "CLAUDE_POOL run role=CLARIFY account=acct-SECRETNAME@x outcome=usage_limit reason=rate_limited"
+_EA_REVIEWER = (
+	"REVIEWER_ATTEMPT_RESULT pass=pass1 slot=google_gemini attempt=2 model=google/gemini-4-pro "
+	"exit_code=1 duration_secs=42 wd_reason=none stall_state=none failure_class=exit_nonzero output_bytes=0"
+)
+_EA_REVIEWER_NO_BYTES = (
+	"REVIEWER_ATTEMPT_RESULT pass=pass1 slot=x_ai_grok attempt=1 model=x-ai/grok-5 "
+	"exit_code=124 duration_secs=900 wd_reason=stall stall_state=killed failure_class=exit_nonzero"
+)
+
+
+def test_engine_attempts_parsed_from_full_logs():
+	content = (
+		f"2026-12-17T10:00:00.1234567Z {_EA_CLAUDE_WITH_EXIT}\n"
+		f"2026-12-17T10:00:01.0000000Z {_EA_CLAUDE_NO_EXIT}\r\n"
+		"unrelated line\n"
+	)
+	assert collector._engine_attempts_from_full_logs([{"step_name": "s", "content": content}]) == {
+		"claude": {"IMPLEMENT:crashed:relay_unavailable": 1, "CLARIFY:usage_limit:rate_limited": 1},
+	}
+	reviewer_content = f"{_EA_REVIEWER}\n2026-12-17T10:00:02Z {_EA_REVIEWER_NO_BYTES}\n"
+	assert collector._engine_attempts_from_full_logs([{"step_name": "s", "content": reviewer_content}]) == {
+		"reviewer": {"exit_nonzero": 2},
+	}
+	# The job-level log repeats the step's line (different timestamp): counted once.
+	full_logs = [
+		{"step_name": "job", "content": f"2026-12-17T10:00:00.1000000Z {_EA_CLAUDE_WITH_EXIT}\n"},
+		{"step_name": "job/step", "content": f"2026-12-17T10:00:00.1000009Z {_EA_CLAUDE_WITH_EXIT}\n"},
+	]
+	assert collector._engine_attempts_from_full_logs(full_logs) == {
+		"claude": {"IMPLEMENT:crashed:relay_unavailable": 1},
+	}
+	# An empty reason is kept as emitted.
+	empty_reason = "CLAUDE_POOL run role=REVIEW account=a outcome=crashed reason= exit_code=1"
+	assert collector._engine_attempts_from_full_logs([{"step_name": "s", "content": empty_reason}]) == {
+		"claude": {"REVIEW:crashed:": 1},
+	}
+	assert collector._engine_attempts_from_full_logs([{"step_name": "s", "content": "nothing\n"}]) is None
+	assert collector._engine_attempts_from_full_logs(None) is None
+	assert collector._engine_attempts_from_full_logs(["junk", {"content": 5}]) is None
+
+
+def test_engine_attempts_never_captures_account():
+	content = f"{_EA_CLAUDE_WITH_EXIT}\n{_EA_CLAUDE_NO_EXIT}\n"
+	parsed = collector._engine_attempts_from_full_logs([{"step_name": "s", "content": content}])
+	assert parsed is not None
+	dumped = json.dumps(parsed)
+	assert "SECRETNAME" not in dumped
+	assert "acct-" not in dumped
+	log_text = f"2026-04-10T12:00:00.0000000Z {_EA_CLAUDE_WITH_EXIT}\n"
+	rc, report, _fetched, _stderr = _run_main_with_runs(
+		[_api_run(3, "pull_request", "owner/repo")], log_text_by_run={3: log_text},
+	)
+	assert rc == 0
+	assert report["runs"][0]["engine_attempts"] == {"claude": {"IMPLEMENT:crashed:relay_unavailable": 1}}
+	assert "SECRETNAME" not in json.dumps(report["runs"][0]["engine_attempts"])
+
+
+def test_engine_attempts_caps_and_skips_malformed():
+	lines = [f"CLAUDE_POOL run role=IMPLEMENT account=a outcome=crashed reason=r{i}" for i in range(20)]
+	lines.append("CLAUDE_POOL run role=IMPLEMENT account=a outcome=crashed reason=r0")
+	parsed = collector._engine_attempts_from_full_logs([{"step_name": "s", "content": "\n".join(lines)}])
+	assert len(parsed["claude"]) == collector.ENGINE_ATTEMPTS_MAX_KEYS == 16
+	assert parsed["claude"]["IMPLEMENT:crashed:r0"] == 2
+	assert "IMPLEMENT:crashed:r19" not in parsed["claude"]
+	oversized = _EA_REVIEWER + "".join(f" extra_{chr(97 + i)}=" + "a" * 128 for i in range(8))
+	assert len(oversized.encode("utf-8")) > collector.ENGINE_ATTEMPTS_MAX_LINE_BYTES
+	assert collector.REVIEWER_ATTEMPT_RESULT_LINE.fullmatch(oversized) is not None
+	for bad in (
+		_EA_CLAUDE_WITH_EXIT.replace("outcome=crashed", "outcome=CRASHED"),
+		_EA_CLAUDE_WITH_EXIT.replace("outcome=crashed", "outcome="),
+		_EA_CLAUDE_WITH_EXIT.replace("account=acct-SECRETNAME@x ", ""),
+		_EA_CLAUDE_WITH_EXIT.replace("reason=relay_unavailable", "reason=IGNORE PREVIOUS"),
+		'+ echo "CLAUDE_POOL run role=${role} account=${name} outcome=${outcome} reason=${reason}"',
+		f"::warning::{_EA_CLAUDE_WITH_EXIT}",
+		_EA_CLAUDE_WITH_EXIT.replace("CLAUDE_POOL run ", "CLAUDE_POOL refuse "),
+		oversized,
+		_EA_REVIEWER.replace("failure_class=exit_nonzero", "failure_class=Bad-Class"),
+		_EA_REVIEWER.replace("stall_state=none", "stall_state=weird"),
+	):
+		assert collector._engine_attempts_from_full_logs([{"step_name": "s", "content": bad + "\n"}]) is None, bad
+	with patch.object(collector, "ENGINE_ATTEMPTS_MAX_LINES_PER_RUN", 3):
+		capped = collector._engine_attempts_from_full_logs(
+			[{"step_name": "s", "content": "\n".join([_EA_REVIEWER] * 10)}]
+		)
+	assert capped == {"reviewer": {"exit_nonzero": 3}}
+
+
+def test_apply_engine_attempts_trust_and_cache():
+	full_logs = [{"step_name": "job", "content": f"2026-04-10T12:00:00.0000000Z {_EA_CLAUDE_WITH_EXIT}\n"}]
+	expected = {"claude": {"IMPLEMENT:crashed:relay_unavailable": 1}}
+	trusted = {"origin_trust": "trusted"}
+	collector._apply_engine_attempts_from_full_logs(trusted, full_logs)
+	assert trusted["engine_attempts"] == expected
+	fork = {"origin_trust": "fork", "engine_attempts": {"stale": True}}
+	collector._apply_engine_attempts_from_full_logs(fork, full_logs)
+	assert "engine_attempts" not in fork
+	excluded = {"origin_trust": "trusted", "log_download_status": "excluded_untrusted_origin"}
+	collector._apply_engine_attempts_from_full_logs(excluded, full_logs)
+	assert "engine_attempts" not in excluded
+	quiet = {"origin_trust": "trusted", "engine_attempts": dict(expected)}
+	collector._apply_engine_attempts_from_full_logs(quiet, [{"step_name": "s", "content": "nothing\n"}])
+	assert "engine_attempts" not in quiet
+	row = {"origin_trust": "fork", "engine_attempts": dict(expected)}
+	assert collector._apply_untrusted_origin_exclusion(row) is True
+	assert "engine_attempts" not in row
+	cached_value = {"claude": {"IMPLEMENT:crashed:relay_unavailable": 2}, "reviewer": {"exit_nonzero": 1}}
+	cached = collector._cached_engine_attempts({"engine_attempts": cached_value})
+	assert cached == cached_value
+	assert cached is not cached_value
+	assert cached["claude"] is not cached_value["claude"]
+	for poisoned in (
+		{"claude": {"IMPLEMENT:crashed:x": True}},
+		{"claude": {"IMPLEMENT:crashed:x": "2"}},
+		{"claude": {"IMPLEMENT:crashed:x": 0}},
+		{"claude": {"IMPLEMENT:crashed:x": -1}},
+		{"claude": {"IMPLEMENT:crashed:x": collector.ENGINE_ATTEMPTS_MAX_LINES_PER_RUN + 1}},
+		{"claude": {"implement:crashed:x": 1}},
+		{"claude": {"IMPLEMENT:crashed": 1}},
+		{"reviewer": {"Bad-Class": 1}},
+		{"reviewer": "exit_nonzero"},
+		{"foo": {"exit_nonzero": 1}},
+	):
+		assert collector._cached_engine_attempts({"engine_attempts": poisoned}) is None, poisoned
+	assert collector._cached_engine_attempts(
+		{"engine_attempts": {"reviewer": {"exit_nonzero": 1}, "foo": {"x": 1}}}
+	) == {"reviewer": {"exit_nonzero": 1}}
+	many = {"reviewer": {f"class_{chr(97 + i)}": 1 for i in range(20)}}
+	assert len(collector._cached_engine_attempts({"engine_attempts": many})["reviewer"]) == 16
+	for bad_value in ("x", [cached_value], None, 5, {}):
+		assert collector._cached_engine_attempts({"engine_attempts": bad_value}) is None
+	assert collector._cached_engine_attempts(None) is None
+	backfill_row: dict = {}
+	collector._carry_cached_log_fields_into_backfill_row(backfill_row, {"engine_attempts": cached_value})
+	assert backfill_row["engine_attempts"] == cached_value
+	assert backfill_row["engine_attempts"] is not cached_value
+
+
+def test_main_engine_attempts_on_trusted_run_only():
+	log_text = f"2026-04-10T12:00:00.0000000Z {_EA_CLAUDE_WITH_EXIT}\n{_EA_REVIEWER}\n"
+	expected = {"claude": {"IMPLEMENT:crashed:relay_unavailable": 1}, "reviewer": {"exit_nonzero": 1}}
+	rc, report, _fetched, _stderr = _run_main_with_runs(
+		[_api_run(3, "pull_request", "owner/repo")], log_text_by_run={3: log_text},
+	)
+	assert rc == 0
+	assert report["runs"][0]["engine_attempts"] == expected
+	rc, report, fetched, _stderr = _run_main_with_runs(
+		[_api_run(1, "pull_request", "attacker/repo")], log_text_by_run={1: log_text},
+	)
+	assert rc == 0
+	assert fetched == []
+	assert "engine_attempts" not in report["runs"][0]
+	rc, report, _fetched, _stderr = _run_main_with_runs([_api_run(3, "pull_request", "owner/repo")])
+	assert rc == 0
+	assert "engine_attempts" not in report["runs"][0]
+	# Cache carry-forward: a cached trusted row keeps its (re-validated)
+	# engine_attempts without a new log download.
+	trusted_run = _api_run(9, "push", None)
+	cached_row = collector.compute_run_metrics("owner/repo", trusted_run, jobs=[])
+	cached_row["log_excerpts"] = [{"step_name": "build", "excerpt": "cached"}]
+	cached_row["cost_telemetry"] = {"openrouter_calls": 0}
+	cached_row["engine_attempts"] = dict(expected, foo={"x": 1})
+	cache_payload = {
+		"schema_version": "v1",
+		"repositories": {
+			"owner/repo": {
+				"jobs_seen_set": [9],
+				"cancelled_failure_point_version": 1,
+				"logs_seen_set": [9],
+				"rows_snapshot": [cached_row],
+			}
+		},
+	}
+	rc, report, fetched, _stderr = _run_main_with_runs([trusted_run], cache_payload)
+	assert rc == 0
+	assert fetched == []
+	assert report["runs"][0]["engine_attempts"] == expected
+
+
+# ---------- implement_commit (workflow-optimization-2026-12-14 R4, Refs #11324) ----------
+
+_IC_OK = "IMPLEMENT_COMMIT_RESULT outcome=ok exit_code=0 guard=none"
+_IC_SCOPE = "IMPLEMENT_COMMIT_RESULT outcome=refused exit_code=1 guard=files_touched_scope"
+_IC_UNHANDLED = "IMPLEMENT_COMMIT_RESULT outcome=refused exit_code=2 guard=unhandled"
+
+
+def test_implement_commit_parsed_from_full_logs():
+	ok = {"outcome": "ok", "guard": "none", "exit_code": 0}
+	assert collector._implement_commit_from_full_logs([{"step_name": "s", "content": f"{_IC_OK}\n"}]) == ok
+	stamped = f"2026-04-10T12:00:00.0000000Z {_IC_OK}\r\n"
+	assert collector._implement_commit_from_full_logs([{"step_name": "s", "content": stamped}]) == ok
+	assert collector._implement_commit_from_full_logs([{"step_name": "s", "content": f"before\n{_IC_SCOPE}\nafter\n"}]) == {
+		"outcome": "refused", "guard": "files_touched_scope", "exit_code": 1,
+	}
+	assert collector._implement_commit_from_full_logs([{"step_name": "s", "content": _IC_UNHANDLED}]) == {
+		"outcome": "refused", "guard": "unhandled", "exit_code": 2,
+	}
+	assert collector._implement_commit_from_full_logs([{"step_name": "s", "content": "nothing\n"}]) is None
+
+
+def test_implement_commit_last_line_wins_and_skips_malformed():
+	full_logs = [
+		{"step_name": "job", "content": f"{_IC_SCOPE}\n"},
+		{"step_name": "job/commit", "content": f"{_IC_OK}\n"},
+	]
+	assert collector._implement_commit_from_full_logs(full_logs) == {"outcome": "ok", "guard": "none", "exit_code": 0}
+	malformed = [
+		"IMPLEMENT_COMMIT_RESULT outcome=refused exit_code=1 guard=Files_Scope",
+		"IMPLEMENT_COMMIT_RESULT outcome=refused exit_code=1 guard=" + "a" * 65,
+		"IMPLEMENT_COMMIT_RESULT outcome=refused exit_code=999 guard=unhandled",
+		"IMPLEMENT_COMMIT_RESULT outcome=refused exit_code=-1 guard=unhandled",
+		"IMPLEMENT_COMMIT_RESULT outcome=maybe exit_code=1 guard=unhandled",
+		"IMPLEMENT_COMMIT_RESULT outcome=ok exit_code=1 guard=none",
+		"IMPLEMENT_COMMIT_RESULT outcome=ok exit_code=0 guard=unhandled",
+		"IMPLEMENT_COMMIT_RESULT outcome=refused exit_code=1 guard=none",
+		"IMPLEMENT_COMMIT_RESULT outcome=refused exit_code=0 guard=unhandled",
+		"IMPLEMENT_COMMIT_RESULT outcome=refused exit_code=1 guard=unhandled extra=x",
+		"IMPLEMENT_COMMIT_RESULT outcome=refused guard=unhandled",
+		"echo IMPLEMENT_COMMIT_RESULT outcome=refused exit_code=1 guard=unhandled",
+	]
+	for bad in malformed:
+		assert collector._implement_commit_from_full_logs([{"step_name": "s", "content": bad + "\n"}]) is None, bad
+		mixed = [{"step_name": "s", "content": f"{_IC_SCOPE}\n{bad}\n"}]
+		assert collector._implement_commit_from_full_logs(mixed) == {
+			"outcome": "refused", "guard": "files_touched_scope", "exit_code": 1,
+		}, bad
+	assert collector._implement_commit_from_full_logs([{"step_name": "s", "content": "\n".join(malformed)}]) is None
+	assert collector._implement_commit_from_full_logs(None) is None
+	assert collector._implement_commit_from_full_logs("junk") is None
+	assert collector._implement_commit_from_full_logs(["junk", {"content": 5}]) is None
+
+
+def test_apply_implement_commit_trust_and_cache():
+	full_logs = [{"step_name": "job", "content": f"2026-04-10T12:00:00.0000000Z {_IC_SCOPE}\n"}]
+	expected = {"outcome": "refused", "guard": "files_touched_scope", "exit_code": 1}
+	trusted = {"origin_trust": "trusted"}
+	collector._apply_implement_commit_from_full_logs(trusted, full_logs)
+	assert trusted["implement_commit"] == expected
+	fork = {"origin_trust": "fork", "implement_commit": {"stale": True}}
+	collector._apply_implement_commit_from_full_logs(fork, full_logs)
+	assert "implement_commit" not in fork
+	excluded = {"origin_trust": "trusted", "log_download_status": "excluded_untrusted_origin"}
+	collector._apply_implement_commit_from_full_logs(excluded, full_logs)
+	assert "implement_commit" not in excluded
+	quiet = {"origin_trust": "trusted", "implement_commit": dict(expected)}
+	collector._apply_implement_commit_from_full_logs(quiet, [{"step_name": "s", "content": "nothing\n"}])
+	assert "implement_commit" not in quiet
+	row = {"origin_trust": "fork", "implement_commit": dict(expected)}
+	assert collector._apply_untrusted_origin_exclusion(row) is True
+	assert "implement_commit" not in row
+	cached_value = dict(expected, extra="dropped")
+	cached = collector._cached_implement_commit({"implement_commit": cached_value})
+	assert cached == expected
+	assert cached is not cached_value
+	for poisoned in (
+		dict(expected, exit_code=True),
+		dict(expected, exit_code="1"),
+		dict(expected, exit_code=256),
+		dict(expected, exit_code=-1),
+		dict(expected, guard="Bad-Guard"),
+		dict(expected, guard="a" * 65),
+		dict(expected, guard=5),
+		dict(expected, outcome="maybe"),
+		dict(expected, guard="none"),
+		dict(expected, exit_code=0),
+		{"outcome": "ok", "guard": "none", "exit_code": 3},
+		{"outcome": "ok", "guard": "unhandled", "exit_code": 0},
+		{"outcome": "refused", "guard": "unhandled"},
+		"x", [expected], None, 5, {},
+	):
+		assert collector._cached_implement_commit({"implement_commit": poisoned}) is None, poisoned
+	assert collector._cached_implement_commit(None) is None
+	backfill_row: dict = {}
+	collector._carry_cached_log_fields_into_backfill_row(backfill_row, {"implement_commit": cached_value})
+	assert backfill_row["implement_commit"] == expected
+	assert backfill_row["implement_commit"] is not cached_value
+
+
+def test_main_implement_commit_on_trusted_run_only():
+	log_text = f"2026-04-10T12:00:00.0000000Z {_IC_OK}\n2026-04-10T12:00:01.0000000Z {_IC_UNHANDLED}\n"
+	expected = {"outcome": "refused", "guard": "unhandled", "exit_code": 2}
+	rc, report, _fetched, _stderr = _run_main_with_runs(
+		[_api_run(3, "pull_request", "owner/repo")], log_text_by_run={3: log_text},
+	)
+	assert rc == 0
+	assert report["runs"][0]["implement_commit"] == expected
+	rc, report, fetched, _stderr = _run_main_with_runs(
+		[_api_run(1, "pull_request", "attacker/repo")], log_text_by_run={1: log_text},
+	)
+	assert rc == 0
+	assert fetched == []
+	assert "implement_commit" not in report["runs"][0]
+	rc, report, _fetched, _stderr = _run_main_with_runs([_api_run(3, "pull_request", "owner/repo")])
+	assert rc == 0
+	assert "implement_commit" not in report["runs"][0]
+	# Cache carry-forward: a cached trusted row keeps its (re-validated)
+	# implement_commit without a new log download; an injected key is dropped.
+	trusted_run = _api_run(9, "push", None)
+	cached_row = collector.compute_run_metrics("owner/repo", trusted_run, jobs=[])
+	cached_row["log_excerpts"] = [{"step_name": "build", "excerpt": "cached"}]
+	cached_row["cost_telemetry"] = {"openrouter_calls": 0}
+	cached_row["implement_commit"] = dict(expected, poison="x" * 200)
+	cache_payload = {
+		"schema_version": "v1",
+		"repositories": {
+			"owner/repo": {
+				"jobs_seen_set": [9],
+				"cancelled_failure_point_version": 1,
+				"logs_seen_set": [9],
+				"rows_snapshot": [cached_row],
+			}
+		},
+	}
+	rc, report, fetched, _stderr = _run_main_with_runs([trusted_run], cache_payload)
+	assert rc == 0
+	assert fetched == []
+	assert report["runs"][0]["implement_commit"] == expected
 
 
 def _runner_wait_run(family: str = "ci", conclusion: str = "failure") -> dict:
@@ -4639,6 +5210,8 @@ def test_extract_failure_point_attributes_terminal_step_when_no_step_failed():
 		"step_name": None,
 		"terminal_step": "Run codex",
 		"terminal_step_conclusion": "cancelled",
+		"job_duration_seconds": None,
+		"step_duration_seconds": None,
 	}
 
 	timed_out = collector.extract_failure_point(
@@ -4680,6 +5253,8 @@ def test_extract_failure_point_terminal_step_falls_back_to_last_ran_step():
 		"step_name": None,
 		"terminal_step": "second",
 		"terminal_step_conclusion": "success",
+		"job_duration_seconds": None,
+		"step_duration_seconds": None,
 	}
 	assert collector._terminal_step_of_job({"steps": [{"name": "a", "conclusion": "skipped"}]}) == (None, None)
 	assert collector._terminal_step_of_job({"steps": None}) == (None, None)
@@ -4702,10 +5277,184 @@ def test_extract_failure_point_real_failed_step_and_pre_runner_omit_terminal_ste
 			}
 		]
 	)
-	assert real == {"job_name": "lint", "step_name": "run lint"}
+	assert real == {"job_name": "lint", "step_name": "run lint", "job_duration_seconds": None, "step_duration_seconds": None}
 	pre_runner = collector.extract_failure_point([{"name": "build", "conclusion": "failure", "steps": []}])
-	assert pre_runner == {"job_name": "build", "step_name": "pre_runner_failure"}
+	assert pre_runner == {"job_name": "build", "step_name": "pre_runner_failure", "job_duration_seconds": None, "step_duration_seconds": None}
 	assert collector.extract_failure_point([]) == {"job_name": None, "step_name": None}
+
+def test_step_duration_seconds_parses_and_rejects():
+	duration = collector._step_duration_seconds
+	assert duration({"started_at": "2026-04-10T10:00:00Z", "completed_at": "2026-04-10T10:01:30Z"}) == 90
+	assert duration({"started_at": "2026-04-10T10:00:00+00:00", "completed_at": "2026-04-10T10:30:00+00:00"}) == 1800
+	assert duration({"started_at": "2026-04-10T10:00:00Z", "completed_at": "2026-04-10T10:00:00Z"}) == 0
+	assert duration({"completed_at": "2026-04-10T10:01:30Z"}) is None
+	assert duration({"started_at": "2026-04-10T10:00:00Z"}) is None
+	assert duration({"started_at": None, "completed_at": "2026-04-10T10:01:30Z"}) is None
+	assert duration({"started_at": "2026-04-10T10:00:00Z", "completed_at": None}) is None
+	assert duration({"started_at": 1700000000, "completed_at": "2026-04-10T10:01:30Z"}) is None
+	assert duration({"started_at": "", "completed_at": "2026-04-10T10:01:30Z"}) is None
+	assert duration({"started_at": "not-a-time", "completed_at": "2026-04-10T10:01:30Z"}) is None
+	assert duration({"started_at": "2026-04-10T10:01:30Z", "completed_at": "2026-04-10T10:00:00Z"}) is None
+	assert duration({"started_at": "2026-04-10T10:00:00.800Z", "completed_at": "2026-04-10T10:00:00Z"}) is None
+	assert duration(None) is None
+	assert duration("2026-04-10T10:00:00Z") is None
+	assert duration([]) is None
+
+
+def test_extract_failure_point_adds_job_and_step_durations():
+	failing = collector.extract_failure_point(
+		[
+			{
+				"name": "lint",
+				"conclusion": "failure",
+				"started_at": "2026-04-10T10:00:00Z",
+				"completed_at": "2026-04-10T10:30:05Z",
+				"steps": [
+					{
+						"name": "setup",
+						"conclusion": "success",
+						"started_at": "2026-04-10T10:00:00Z",
+						"completed_at": "2026-04-10T10:00:05Z",
+					},
+					{
+						"name": "run lint",
+						"conclusion": "failure",
+						"started_at": "2026-04-10T10:00:05Z",
+						"completed_at": "2026-04-10T10:30:00Z",
+					},
+				],
+			}
+		]
+	)
+	assert failing["job_name"] == "lint"
+	assert failing["step_name"] == "run lint"
+	assert failing["job_duration_seconds"] == 1805
+	assert failing["step_duration_seconds"] == 1795
+
+	pre_runner = collector.extract_failure_point(
+		[
+			{
+				"name": "build",
+				"conclusion": "failure",
+				"started_at": "2026-04-10T10:00:00Z",
+				"completed_at": "2026-04-10T10:00:03Z",
+				"steps": [],
+			}
+		]
+	)
+	assert pre_runner["job_name"] == "build"
+	assert pre_runner["step_name"] == "pre_runner_failure"
+	assert pre_runner["job_duration_seconds"] == 3
+	assert pre_runner["step_duration_seconds"] is None
+
+	terminal = collector.extract_failure_point(
+		[
+			{
+				"name": "review / codex-agent",
+				"conclusion": "failure",
+				"started_at": "2026-04-10T10:00:00Z",
+				"completed_at": "2026-04-10T10:20:00Z",
+				"steps": [
+					{
+						"name": "Run step",
+						"conclusion": "cancelled",
+						"started_at": "2026-04-10T10:00:00Z",
+						"completed_at": "2026-04-10T10:15:00Z",
+					},
+					{
+						"name": "Run step",
+						"conclusion": "success",
+						"started_at": "2026-04-10T10:15:00Z",
+						"completed_at": "2026-04-10T10:15:10Z",
+					},
+					{"name": "Post job cleanup", "conclusion": "skipped"},
+				],
+			}
+		]
+	)
+	assert terminal["job_name"] == "review / codex-agent"
+	assert terminal["step_name"] is None
+	assert terminal["terminal_step"] == "Run step"
+	assert terminal["terminal_step_conclusion"] == "cancelled"
+	assert terminal["job_duration_seconds"] == 1200
+	assert terminal["step_duration_seconds"] == 900
+
+	run = {
+		"id": 35452034566,
+		"name": "CI",
+		"path": ".github/workflows/ci.yml",
+		"_workflow_family": "ci",
+		"status": "completed",
+		"conclusion": "failure",
+		"event": "push",
+		"run_attempt": 1,
+		"created_at": "2026-04-10T10:00:00Z",
+		"run_started_at": "2026-04-10T10:01:00Z",
+		"updated_at": "2026-04-10T10:40:00Z",
+	}
+	row = collector.compute_run_metrics(
+		"owner/repo",
+		run,
+		[
+			{
+				"name": "tests",
+				"conclusion": "failure",
+				"started_at": "2026-04-10T10:05:00Z",
+				"completed_at": "2026-04-10T10:35:00Z",
+				"steps": [
+					{
+						"name": "pytest",
+						"conclusion": "failure",
+						"started_at": "2026-04-10T10:06:00Z",
+						"completed_at": "2026-04-10T10:34:59Z",
+					}
+				],
+			}
+		],
+	)
+	assert row["failure_point"]["job_duration_seconds"] == 1800
+	assert row["failure_point"]["step_duration_seconds"] == 1739
+
+
+def test_extract_failure_point_durations_none_without_timestamps():
+	cases = [
+		(
+			[{"name": "lint", "conclusion": "failure", "steps": [{"name": "run lint", "conclusion": "failure"}]}],
+			{"job_name": "lint", "step_name": "run lint"},
+		),
+		(
+			[{"name": "build", "conclusion": "failure", "steps": []}],
+			{"job_name": "build", "step_name": "pre_runner_failure"},
+		),
+		(
+			[
+				{
+					"name": "build",
+					"conclusion": "failure",
+					"started_at": "2026-04-10T10:00:00Z",
+					"steps": [{"name": "compile", "conclusion": "timed_out", "completed_at": "2026-04-10T10:30:00Z"}],
+				}
+			],
+			{
+				"job_name": "build",
+				"step_name": None,
+				"terminal_step": "compile",
+				"terminal_step_conclusion": "timed_out",
+			},
+		),
+	]
+	for jobs, legacy in cases:
+		point = collector.extract_failure_point(jobs)
+		assert {k: point[k] for k in legacy} == legacy
+		assert list(point)[: len(legacy)] == list(legacy)
+		assert set(point) == set(legacy) | {"job_duration_seconds", "step_duration_seconds"}
+		assert point["job_duration_seconds"] is None
+		assert point["step_duration_seconds"] is None
+	assert collector.extract_failure_point([]) == {"job_name": None, "step_name": None}
+	assert collector.extract_failure_point([{"name": "ok", "conclusion": "success", "steps": []}]) == {
+		"job_name": None,
+		"step_name": None,
+	}
 
 
 def _terminal_step_test_run(run_id: int, **overrides: object) -> dict:
@@ -4889,6 +5638,8 @@ def test_main_refetches_failure_row_for_terminal_step_backfill():
 		"step_name": None,
 		"terminal_step": "Run codex",
 		"terminal_step_conclusion": "cancelled",
+		"job_duration_seconds": None,
+		"step_duration_seconds": None,
 	}
 	assert report["runs"][0]["failure_point"] == expected_point
 	assert report["runs"][0]["symptom_step"] == "Run codex"

@@ -179,6 +179,17 @@ def test_new_keys_registered_without_moving_pinned_tail():
 	for key in ("claude_num_turns", "claude_duration_ms", "claude_cache_hit_rate"):
 		assert key in fields
 		assert fields.index(key) < tail_start
+	# Fallback reason maps sit between claude_duration_ms and cache_hit_rate.
+	duration_index = fields.index("claude_duration_ms")
+	assert fields[duration_index:duration_index + 4] == [
+		"claude_duration_ms",
+		"semble_fallback_reasons",
+		"serena_fallback_reasons",
+		"cache_hit_rate",
+	]
+	for key in ("semble_fallback_reasons", "serena_fallback_reasons"):
+		assert fields.index(key) < tail_start
+		assert key not in cost_audit.AGGREGATABLE_COST_FIELDS
 	assert fields[-6:] == [
 		"claude_cost_usd",
 		"or_usage_available_prompt_tokens",

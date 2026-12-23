@@ -913,14 +913,11 @@ def test_run_cost_telemetry_carries_semble_fallback_reasons() -> None:
 	assert telemetry["semble_fallback_reasons"] == {"timeout": 2, "binary-unavailable": 1, "unknown": 1}
 	assert telemetry["log_parsed"] is True
 	# The tuple is unchanged and still leads the telemetry dict in order.
-	assert "semble_fallback_reasons" not in RUN_COST_TELEMETRY_FIELDS
 	assert list(telemetry)[:len(RUN_COST_TELEMETRY_FIELDS)] == list(RUN_COST_TELEMETRY_FIELDS)
 	assert list(RUN_COST_TELEMETRY_FIELDS[-2:]) == ["cache_hit_rate_usage_available", "cache_hit_rate_coverage"]
 	assert RUN_COST_TELEMETRY_FIELDS[-6] == "claude_cost_usd"
-	# The aggregate ignores the nested dict.
 	aggregate = aggregate_run_cost_telemetry([{"cost_telemetry": telemetry}])
 	assert aggregate["semble_fallbacks"] == 4
-	assert "semble_fallback_reasons" not in aggregate
 	assert json.loads(json.dumps(telemetry))["semble_fallback_reasons"] == telemetry["semble_fallback_reasons"]
 
 	quiet = build_run_cost_telemetry("tokens used\n12,345")
@@ -969,6 +966,121 @@ def test_sanitize_semble_fallback_reasons_caps_keys() -> None:
 	result = sanitize_semble_fallback_reasons(many)
 	assert len(result) == cost_audit.FALLBACK_REASON_KEY_CAP
 	assert list(result) == list(many)[:cost_audit.FALLBACK_REASON_KEY_CAP]
+
+
+def test_build_run_cost_telemetry_carries_fallback_reason_maps() -> None:
+	log = (
+		"SEMBLE_FALLBACK target=implement reason=timeout\n"
+		"SEMBLE_FALLBACK target=implement reason=timeout\n"
+		"SERENA_FALLBACK target=implement reason=disabled\n"
+	)
+	parsed = parse_log(log)
+	telemetry = build_run_cost_telemetry(log)
+	assert telemetry["semble_fallback_reasons"] == {"timeout": 2}
+	assert telemetry["serena_fallback_reasons"] == {"disabled": 1}
+	assert telemetry["semble_fallback_reasons"] == parsed["semble_fallback_reasons"]
+	assert telemetry["serena_fallback_reasons"] == parsed["serena_fallback_reasons"]
+
+	# The row holds copies, not parse_log's objects.
+	with patch.object(cost_audit, "parse_log", return_value=parsed):
+		patched = build_run_cost_telemetry(log)
+	assert patched["semble_fallback_reasons"] is not parsed["semble_fallback_reasons"]
+	assert patched["serena_fallback_reasons"] is not parsed["serena_fallback_reasons"]
+	patched["semble_fallback_reasons"]["timeout"] = 99
+	assert parsed["semble_fallback_reasons"] == {"timeout": 2}
+
+	empty = build_run_cost_telemetry("tokens used\n12,345\n")
+	assert empty["semble_fallback_reasons"] == {}
+	assert empty["serena_fallback_reasons"] == {}
+
+
+def test_aggregate_run_cost_telemetry_sums_fallback_reason_maps() -> None:
+	for name in ("semble_fallback_reasons", "serena_fallback_reasons"):
+		assert name in RUN_COST_TELEMETRY_FIELDS
+		assert name not in cost_audit.AGGREGATABLE_COST_FIELDS
+
+	first = build_run_cost_telemetry(
+		"SEMBLE_FALLBACK target=implement reason=timeout\n"
+		"SEMBLE_FALLBACK target=implement reason=disabled\n"
+		"SERENA_FALLBACK target=implement reason=disabled\n"
+	)
+	second = build_run_cost_telemetry(
+		"SEMBLE_FALLBACK target=implement reason=timeout\n"
+		"SERENA_FALLBACK target=implement reason=setup-failure\n"
+	)
+	legacy = {"log_parsed": True, "semble_fallbacks": 3}
+	wrong_types = {
+		"log_parsed": True,
+		"semble_fallback_reasons": ["timeout", 5],
+		"serena_fallback_reasons": "disabled",
+	}
+	malformed_entries = {
+		"log_parsed": True,
+		"semble_fallback_reasons": {
+			1: 5,
+			"bool-value": True,
+			"negative": -4,
+			"string-count": "3",
+			"float-count": 2.0,
+			"none-count": None,
+		},
+		"serena_fallback_reasons": {"disabled": 2, "negative": -1},
+	}
+	first_snapshot = json.loads(json.dumps(first))
+	aggregate = aggregate_run_cost_telemetry([
+		{"cost_telemetry": first},
+		{"cost_telemetry": second},
+		{"cost_telemetry": legacy},
+		{"cost_telemetry": wrong_types},
+		{"cost_telemetry": malformed_entries},
+	])
+	assert aggregate["runs_with_log_telemetry"] == 5
+	assert aggregate["semble_fallback_reasons"] == {"timeout": 2, "disabled": 1}
+	assert aggregate["serena_fallback_reasons"] == {"disabled": 3, "setup-failure": 1}
+
+	# The aggregate shares no state with the input rows.
+	aggregate["semble_fallback_reasons"]["timeout"] = 1000
+	aggregate["serena_fallback_reasons"].clear()
+	assert json.loads(json.dumps(first)) == first_snapshot
+	assert malformed_entries["serena_fallback_reasons"] == {"disabled": 2, "negative": -1}
+
+	# Keys follow parse_log's reason-class rules: outside the charset is
+	# skipped, longer than FALLBACK_REASON_MAX_LEN is truncated.
+	long_key = "x" * (cost_audit.FALLBACK_REASON_MAX_LEN + 8)
+	key_rules = aggregate_run_cost_telemetry([
+		{
+			"cost_telemetry": {
+				"log_parsed": True,
+				"semble_fallback_reasons": {
+					"bad\nkey": 1,
+					"": 1,
+					"has space": 1,
+					long_key: 2,
+					"timeout": 1,
+				},
+			}
+		}
+	])["semble_fallback_reasons"]
+	assert key_rules == {long_key[:cost_audit.FALLBACK_REASON_MAX_LEN]: 2, "timeout": 1}
+
+	# 40 distinct keys cap at 32, overflow spills into "other", totals kept.
+	wide_rows = [
+		{
+			"cost_telemetry": {
+				"log_parsed": True,
+				"semble_fallback_reasons": {f"reason-{i:02d}": 1 for i in range(start, start + 20)},
+			}
+		}
+		for start in (0, 20)
+	]
+	capped = aggregate_run_cost_telemetry(wide_rows)["semble_fallback_reasons"]
+	assert len(capped) == 32
+	assert capped["other"] == 9
+	assert sum(capped.values()) == 40
+
+	empty = aggregate_run_cost_telemetry([])
+	assert empty["semble_fallback_reasons"] == {}
+	assert empty["serena_fallback_reasons"] == {}
 
 
 def main() -> int:
