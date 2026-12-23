@@ -201,7 +201,8 @@ ORIGIN_REFERENCE_PATTERNS = (
 	re.compile(r"Re-issued by the unblock judge from #([1-9][0-9]{0,9})\b"),  # unblock reissue
 	re.compile(r"<!--\s*ai:unblock-fixup:v1\s+item=([1-9][0-9]{0,9})\b"),  # unblock descope / operator_step
 	re.compile(r"^-\s*Replaces:\s*#([1-9][0-9]{0,9})\b", re.MULTILINE),  # review-blocked re-issue footer
-	re.compile(r"^-\s*Source issue:\s*#([1-9][0-9]{0,9})\b", re.MULTILINE),  # implement-diagnose fix-up
+	# implement-diagnose fix-up; also the footer of a plan.yml heal re-file (#11636)
+	re.compile(r"^-\s*Source issue:\s*#([1-9][0-9]{0,9})\b", re.MULTILINE),
 	re.compile(r"Accepted with this follow-up by the unblock judge \(#([1-9][0-9]{0,9})\)"),  # unblock accept_with_followup
 	re.compile(r"^-\s*Parent issue:\s*#([1-9][0-9]{0,9})\b", re.MULTILINE),  # review-blocked merge_with_followup
 )
@@ -1749,6 +1750,44 @@ def decision_scope_grant_paths(option_texts: list[str], issue_body: str, issue_n
 			if path_in_scope(path, allowlist, allow_lockfiles=False, own_fragment_issue=issue_number):
 				continue
 			paths.append(path)
+	if len(paths) > DECISION_SCOPE_GRANT_MAX_PATHS:
+		return []
+	return paths
+
+
+def refile_scope_candidates(texts: list[str]) -> list[str]:
+	"""Every qualifying path for refile_scope_paths, uncapped (issue #11636)."""
+	paths: list[str] = []
+	for text in texts if isinstance(texts, list) else []:
+		if not isinstance(text, str):
+			continue
+		raws = _PLAN_GRANT_BACKTICK_RE.findall(text)
+		raws.extend(match.group(1) for match in _PLAN_PATH_TOKEN_RE.finditer(text))
+		for raw in raws:
+			path = _plan_grant_path(raw)
+			if not path or path in paths or len(path) > 512:
+				continue
+			if path.startswith("/") or path.endswith("/") or ".." in path.split("/"):
+				continue
+			if any(char in path for char in _GLOB_CHARS):
+				continue
+			paths.append(path)
+	return paths
+
+
+def refile_scope_paths(texts: list[str]) -> list[str]:
+	"""Exact repo files a heal re-file decision names (issue #11636).
+
+	Reads only backticked spans and protected-path tokens, like
+	decision_scope_grant_paths, and normalises each with _plan_grant_path.
+	Unlike the decision grant it keeps automation paths and applies no
+	exclusion-word filter: a re-file rationale always says "not planned",
+	and the paths become the new issue's exact files_touched list, whose own
+	origin walk (`- Source issue:`) still decides automation authority.
+	Absolute, parent, directory and glob paths never qualify. More than
+	DECISION_SCOPE_GRANT_MAX_PATHS qualifying paths gives [] (all or nothing).
+	"""
+	paths = refile_scope_candidates(texts)
 	if len(paths) > DECISION_SCOPE_GRANT_MAX_PATHS:
 		return []
 	return paths

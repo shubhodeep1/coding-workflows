@@ -1,5 +1,7 @@
 # Review-blocked approval gate: trust-scoped policy, awaiting-approval state, and security-audit recommendation guardrails
 
+> **Status: complete with Phase 1; Phases 2 and 3 dropped (plan autopilot decision Q3: A, 2026-12-23).** Phase 1 shipped in PR #4084: `tests/test_security_audit_prompt_policy.py`, and the `HUMAN GATE REQUIRED:` mitigation policy in `prompts/mode-security-audit.txt` and `prompts/mode-judge-security-pass-exhaustion.txt`. Phases 2 and 3 narrow a review-blocked approval gate that existed only on the closed project #3965 branch and never reached `main`: no `REVIEW_BLOCKED_APPROVAL_V1` marker, `/review-blocked-approve` command or `ai:awaiting-human-approval` label exists in `scripts/`, `.github/` or `.github/ai/label_contract.v1.json`. With nothing to narrow, they are dropped, not deferred. Their text below is kept as the historical design only, and nothing in this plan is left for an orchestrator project.
+
 ## Summary
 
 Narrow the review-blocked judge's trusted-human-approval gate so a person is
@@ -247,7 +249,7 @@ requests.
    Done when: both prompts contain the rule block verbatim, the fix-issue
    body carries the implementer rule, `tests/test_assemble_prompt.py` and the
    new test pass. Rollback: revert the PR; no state involved.
-2. **`ai:awaiting-human-approval` state, single alert, ladder and sweep
+2. **Dropped (decision Q3: A): `ai:awaiting-human-approval` state, single alert, ladder and sweep
    awareness.** Files: `.github/ai/label_contract.v1.json`,
    `scripts/label_helpers.sh`, `scripts/gh_helpers.sh` (apply/remove helpers
    beside the request helpers),
@@ -266,7 +268,7 @@ requests.
    alert on `approval_request_created` includes the exact command. Rollback:
    revert the PR; stray labels are removed by the next judge run's consumed
    path, the PR-close workflow, or the poller's verified-merge backstop.
-3. **Trust-scoped approval policy.** Files: `scripts/gh_helpers.sh`
+3. **Dropped (decision Q3: A): Trust-scoped approval policy.** Files: `scripts/gh_helpers.sh`
    (`review_blocked_approval_required`), `scripts/review_rb_judge.sh`,
    `scripts/orchestrate_poll_process.sh` (review-blocked rung),
    `.github/workflows/review_autofix.yml` and

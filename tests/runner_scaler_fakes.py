@@ -130,6 +130,14 @@ class FakeGitHub:
 		self.calls.append(("cancel_run", repo, run_id))
 		self._maybe_fail("cancel_run")
 
+	def force_cancel_run(self, repo: str, run_id: int) -> None:
+		self.calls.append(("force_cancel_run", repo, run_id))
+		self._maybe_fail("force_cancel_run")
+
+	def dispatch_workflow(self, repo: str, workflow: str, *, ref: str, inputs: dict[str, str]) -> None:
+		self.calls.append(("dispatch", repo, workflow, ref, dict(inputs)))
+		self._maybe_fail("dispatch")
+
 	def rerun_failed_jobs(self, repo: str, run_id: int) -> None:
 		self.calls.append(("rerun_failed_jobs", repo, run_id))
 		self._maybe_fail("rerun_failed_jobs")

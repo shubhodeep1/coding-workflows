@@ -32,7 +32,7 @@ and wagering) and others follow with their own briefs.
   (`ROLES`, `READ_ROLES`) and `.github/ai/claude_engine.json`
   (`role_defaults`). The model comes from the role's model variable when it
   starts with `claude-` (`resolve_role`, D3 of
-  `docs/plans/replace-claude-sessions-with-cli-engine-plan.md`), so `claude-fable-5-2` needs no
+  `docs/completed/replace-claude-sessions-with-cli-engine-plan.md`), so `claude-fable-5-2` needs no
   engine change. The `read` profile has `Read,Grep,Glob` plus `WebSearch`
   through the host relay; the container has no network. Capacity wait (exit 80)
   and fallback (`AI_ENGINE_FALLBACK`, exit 75/76) are in
@@ -599,6 +599,8 @@ file in the repo (Q15); per-repo collectors in this repo (Q20).
 
 ## Phases & Merge Strategy
 
+> **Prerequisite status (plan autopilot audit, 2026-12-23; nothing in this plan is implemented yet).** The ChatGPT trial plan's Phase 2 is on `main` (`.github/ai/chatgpt_pool.json`, `.github/actions/chatgpt-pool-token`, the `chatgpt` engine in `scripts/review_untrusted_sandbox.sh`), so Phase 1b is unblocked in code. The ChatGPT pool itself is on hold: `.github/ai/chatgpt_pool.json` has `reviewer_slot_enabled: false` and `model: gpt-6.2-sol`, and `docs/deploy-activation/issue-8969.md` records the accounts' revoked tokens and the owner's hold of 2026-12-15. Until the pool is restored, every ChatGPT seat call reports the pool unavailable, and sessions defer as this plan already specifies. The capacity-wait plan's canonical text is now `docs/completed/claude-capacity-wait-plan.md`; the `docs/plans/` path is a pointer, and the references below use the canonical path.
+
 Every phase is inert until a consumer sets `BRAINSTORM_ENABLED=true`, and the
 binance-blessings plan (Q21) does that only after every phase is on `@stable`
 and the broker is redeployed. Merge order: Phase 1, then Phase 2 (its step
@@ -966,7 +968,7 @@ phase PRs.
 ## References
 
 - `docs/completed/chatgpt-account-reviewer-trial-plan.md`
-- `docs/plans/replace-claude-sessions-with-cli-engine-plan.md`
+- `docs/completed/replace-claude-sessions-with-cli-engine-plan.md`
 - `docs/completed/claude-capacity-wait-plan.md` (`docs/plans/claude-capacity-wait-plan.md` is a pointer)
 - `.claude/commands/write-plan.md`, `.claude/commands/implement-plan-ai.md`,
   `.claude/commands/implement-plan-claude.md`
