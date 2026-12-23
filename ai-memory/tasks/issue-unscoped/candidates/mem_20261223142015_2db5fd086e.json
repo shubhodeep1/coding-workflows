@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.8,
+  "details": "Almost every PR touching a script also edited a test file, for example tests/test_orchestrate_poll_process.py, tests/test_pr_checks_lib_wait_backoff.py and tests/test_promote_main_cycle.py. Plans should name the test file to extend rather than leave testing implicit. This matters most for review-merge and orchestration shell changes, where regressions are hard to spot.",
+  "fingerprint": "80fe4adc94491448293237e7d5d27a855e41cf641bd9dfbbb76adcae1def860e",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51351552446",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51351552446",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11279",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11340",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11757",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11775",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11784",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11752",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11759",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11782",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11789",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11796"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261223142015_2db5fd086e",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Behavior changes to scripts under scripts/ are paired with updates to the matching tests/test_<area>.py file. Shell-heavy orchestration logic (orchestrate_poll_process.sh, review_merge_train.sh, pr_checks_lib.sh) is covered by Python tests.",
+  "timestamps": {
+    "created_at": "2026-12-23T14:20:15Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
