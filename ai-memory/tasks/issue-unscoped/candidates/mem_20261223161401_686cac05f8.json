@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.85,
+  "details": "Nearly every merged implementation PR adds both an agents.d fragment and a changelog.d entry. The agents file is not edited directly, because concurrent PRs collide on its sections. Plans that leave the fragments out will fail CI or review.",
+  "fingerprint": "c0fd6e4c11ec9302e24145910fcf4536827b11beba859ff26a5da3ca90e5fdca",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51375065883",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51375065883",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/11239",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11279",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11757",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11775",
+      "https://github.com/shubhodeep1/coding-workflows/issues/11784",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11240",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11759",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11782",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11789",
+      "https://github.com/shubhodeep1/coding-workflows/pull/11796"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261223161401_686cac05f8",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Every change in this repo ships with companion fragments: an `agents.d/<issue>-<slug>.md` file and a `changelog.d/<issue>-<slug>.md` file. Plans should list both in the files touched.",
+  "timestamps": {
+    "created_at": "2026-12-23T16:14:01Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
