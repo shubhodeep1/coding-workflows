@@ -5,13 +5,32 @@
   "entry_id": "processed_command_11846_8007203820_approved",
   "issue_number": 11846,
   "metadata": {
+    "branch": "ai/issue-11846",
+    "changed_files": [
+      "changelog.d/11846-pipe-into-grep-q.md",
+      "scripts/gh_helpers.sh",
+      "scripts/orchestrate_poll_process.sh",
+      "scripts/pr_checks_lib.sh",
+      "scripts/review_autofix_step_count_iterations.sh",
+      "scripts/review_enable_auto_merge.sh",
+      "scripts/review_merge_train.sh",
+      "scripts/review_rb_judge.sh",
+      "tests/test_no_multiline_pipe_into_grep_q.py",
+      "tests/test_review_final_ci.py",
+      "tests/test_security_audit_tracker_pipeline_exclude.py"
+    ],
+    "issue_number": 11846,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/11846",
+    "pr_number": 11867,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/11867",
+    "run_attempt": "1",
+    "run_id": "51427670588",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/51427670588"
   },
   "run_attempt": 1,
   "run_id": "51427670588",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-23T20:17:24Z",
+  "status": "completed",
+  "timestamp": "2026-12-23T22:48:48Z",
   "workflow": "implement"
 }
