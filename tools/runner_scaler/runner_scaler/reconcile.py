@@ -52,6 +52,18 @@ both RUNNER_SCALER_MAX_DROPLETS and the CI cap; CI demand never raises the
 consumer queue alerts. All CI state is in memory: a restart re-validates runs
 and recomputes timeouts from job created_at, and loses partial
 ci_run_summary sums.
+
+CI boot isolation (issue #11568). A CI droplet's boot outcome never feeds the
+shared circuit breaker, in either direction, so a CI-only image gap cannot
+stop consumer droplets. A CI boot failure reroutes its run at once, unless
+another droplet of that run has booted; a
+`ci_parity_*` boot report reroutes it as soon as the report arrives, so no
+replacement droplet is created for its other queued jobs. After
+RUNNER_SCALER_CI_BOOT_FAILURE_LIMIT CI boot failures in a row, new CI runs are
+rerouted at admission (`ci_boot_failing`) for RUNNER_SCALER_CI_BOOT_PAUSE_MINUTES
+and `ci_boot_paused` is alerted once; an admitted run creates no replacement
+droplet during the pause. After the pause one run is admitted as a
+trial, and any CI boot success resets the count. A restart resets it too.
 """
 
 from __future__ import annotations
@@ -226,6 +238,8 @@ CI_RUN_SUMMARY_QUIET_SECONDS = 900
 # or live droplets, and for CI_RUN_RESERVE_GAP_SECONDS after its last activity
 # (the gap between a run's waves). Each droplet created for the run uses up part
 # of it (single-use droplets), so a run on its last jobs holds almost nothing.
+# Only confirmed creates count (state "reserve_used"), less droplets that failed
+# to boot for a run that keeps running, whose jobs need a replacement.
 CI_RUN_RESERVED_JOBS = 44
 # Quick and review runs route one job each.
 CI_RUN_KIND_RESERVE = {"final": CI_RUN_RESERVED_JOBS, "quick": 1, "review": 1, CI_INTERNAL_KIND: 2}
@@ -339,6 +353,15 @@ def ci_move_oldest_wait(run: dict[str, Any], jobs: list[dict[str, Any]], now: fl
 	return wait if wait < CI_HOSTED_STALE_SECONDS else 0
 
 
+def _epoch(value: Any) -> float | None:
+	if not isinstance(value, str) or not value:
+		return None
+	try:
+		return datetime.strptime(value[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc).timestamp()
+	except ValueError:
+		return None
+
+
 def ci_matrix_waiting_since(jobs: list[dict[str, Any]], label_prefix: str, now: float | None = None) -> float | None:
 	"""When the longest-waiting hosted matrix shard of a ci.yml run could first have started.
 
@@ -382,15 +405,6 @@ def ci_matrix_waiting_since(jobs: list[dict[str, Any]], label_prefix: str, now: 
 		if running < limit and (now is None or now - since < CI_HOSTED_STALE_SECONDS) and (oldest is None or since < oldest):
 			oldest = since
 	return oldest
-
-
-def _epoch(value: Any) -> float | None:
-	if not isinstance(value, str) or not value:
-		return None
-	try:
-		return datetime.strptime(value[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc).timestamp()
-	except ValueError:
-		return None
 
 
 def validate_user_data_template(template: str) -> None:
@@ -487,8 +501,6 @@ class Scaler:
 		# Reconcile-loop state.
 		# CI run id -> verdict, PR, admission, reroute and droplet statistics.
 		self.ci_runs: dict[int, dict[str, Any]] = {}
-		self.ci_boot_failures = 0
-		self.ci_boot_failed_at = 0.0
 		# GitHub-hosted backlog of the CI repository, for GET /ci-overflow: the
 		# created time of its oldest queued hosted job, or for a final-CI matrix
 		# shard the last moment its matrix filled max-parallel
@@ -496,6 +508,9 @@ class Scaler:
 		# queued), and when that scan ran (0: never).
 		self.ci_hosted_oldest: float | None = None
 		self.ci_hosted_checked_at = 0.0
+		# Whether that scan read every run and job page (0: truncated, the oldest
+		# queued hosted job may sit in an unread run).
+		self.ci_hosted_complete = False
 		# The overflow variable's value as last written or read (None: unknown,
 		# read once before the first write).
 		self.ci_overflow_on: bool | None = None
@@ -522,6 +537,11 @@ class Scaler:
 		self.ci_reroute_deferred_logged: set[tuple[str, int]] = set()
 		# Reroutes whose cancel failed (not 409): retried by the pending loop.
 		self.ci_cancel_pending: set[tuple[str, int]] = set()
+		# CI boot gate (issue #11568): CI boot failures in a row, the end of the
+		# admission pause they trigger, and the run admitted as the trial after it.
+		self.ci_boot_failures = 0
+		self.ci_boot_paused_until = 0.0
+		self.ci_boot_trial_run: int | None = None
 		self.created: dict[str, tuple[float, str]] = {}
 		self.online_seen: set[str] = set()
 		self.counted: set[str] = set()
@@ -784,8 +804,8 @@ class Scaler:
 					for job_id in jobs:
 						self.demand_seen.setdefault(job_id, (pool, now))
 		# Busy runners show where the work is now, even right after a restart,
-		# when the job history is still empty. Size-label runners are not the
-		# warm pool's work.
+		# when the job history is still empty. A size-label runner counts for
+		# its own `<repo>#<size label>` warm pool.
 		# Matched on `<label>-<repo slug>-`, the full name prefix _create gives a
 		# size-label droplet, so a size label cannot swallow base runner names.
 		busy: dict[str, int] = {}
@@ -852,11 +872,16 @@ class Scaler:
 					continue
 				booting[pool] += 1
 				alive_names.add(name)
-				if name in self.created and self.breaker.state == HALF_OPEN:
+				# A CI droplet's boot never resolves the consumer trial (issue #11568).
+				if name in self.created and self.breaker.state == HALF_OPEN and self._ci_boot_run(name) is None:
 					trial_in_flight = True
 				continue
 			if name in self.created:
 				self._boot_outcome(name, True, "registered")
+			elif self._ci_droplet_run(name) is not None:
+				# Inherited from before a restart: no boot verdict, but its run has a
+				# booted droplet, so a later CI boot failure must not reroute the run.
+				self._ci_state(self._ci_droplet_run(name), now)["booted"] = True
 			alive_names.add(name)
 			if runner is not None and runner.get("status") == "online" and not runner.get("busy"):
 				if not queued.get(pool) and warm_kept.get(pool, 0) < targets.get(pool, 0):
@@ -891,7 +916,7 @@ class Scaler:
 			if now - created_at < self.config.register_timeout_seconds:
 				alive_names.add(name)
 				booting[pool] = booting.get(pool, 0) + 1
-				if self.breaker.state == HALF_OPEN:
+				if self.breaker.state == HALF_OPEN and self._ci_boot_run(name) is None:
 					trial_in_flight = True
 			else:
 				self.created.pop(name, None)
@@ -957,17 +982,11 @@ class Scaler:
 		if success and ci_run is not None and name in self.created:
 			state = self.ci_runs.setdefault(ci_run, {"first_seen": self.clock()})
 			state.setdefault("boot_seconds", []).append(max(0.0, self.clock() - self.created[name][0]))
-		if ci_run is not None:
-			now = self.clock()
-			if success:
-				self.ci_boot_failures = 0
-			else:
-				self.ci_boot_failures += 1
-				self.ci_boot_failed_at = now
-				self._ci_reroute(ci_run, "boot_failed", 0, now)
-				if self.ci_boot_failures == CI_BOOT_FAILURE_LIMIT:
-					self.log("ci_boot_paused", reason=reason, failures=self.ci_boot_failures, seconds=CI_BOOT_PAUSE_SECONDS)
-					self.alerter.alert("ci_boot_paused", f"coding-workflows CI droplets failed to boot {self.ci_boot_failures} times in a row (last: {reason}; droplet {name} reported: {detail}); new CI runs go to GitHub-hosted runners for {CI_BOOT_PAUSE_SECONDS // 60} min, then one trial run. Consumer droplets are unaffected. Rollback: unset CI_SELF_HOSTED_ENABLED on coding-workflows.")
+		ci_boot_run = self._ci_boot_run(name)
+		if ci_boot_run is not None:
+			# Issue #11568: a CI boot outcome stays out of the shared breaker, so a
+			# CI-only image gap never stops consumer droplets.
+			self._ci_boot_outcome(name, ci_boot_run, success, report, detail)
 			return
 		if self.breaker.record(success):
 			self.log("breaker_open", reason=reason)
@@ -1246,8 +1265,8 @@ class Scaler:
 		return allowed
 
 	def _warm_targets(self, now: float, busy: dict[str, int] | None = None) -> dict[str, int]:
-		"""Per-repository warm droplets: warm_pool split by each repository's
-		share of do-runner jobs first seen queued in the last warm_window_minutes
+		"""Per-pool warm droplets (a consumer repository, or `<repo>#<size label>`):
+		warm_pool split by each pool's share of do-runner jobs first seen queued in the last warm_window_minutes
 		plus its runners busy now (largest remainder). An empty window keeps the last split, so a quiet
 		spell does not drain the pool."""
 		pool = self._warm_pool_size(now)
@@ -1431,6 +1450,7 @@ class Scaler:
 			"age_seconds": int(now - checked) if checked else -1,
 			"overflow": bool(self.ci_overflow_on),
 			"ci_repo": self.ci_repo,
+			"complete": int(self.ci_hosted_complete) if checked else 0,
 		}
 
 	def _ci_droplet_run(self, name: str) -> int | None:
@@ -1438,6 +1458,97 @@ class Scaler:
 			return None
 		match = CI_DROPLET_RE.match(name)
 		return int(match.group(1)) if match else None
+
+	def _ci_boot_run(self, name: str) -> int | None:
+		"""The CI run a droplet this process created for the CI repository serves, else None.
+
+		The created pool must be the CI repository: a consumer repository whose
+		slug looks like `ci-<digits>` makes names that match CI_DROPLET_RE, and
+		its boots must still feed the breaker.
+		"""
+		run_id = self._ci_droplet_run(name)
+		created = self.created.get(name)
+		if run_id is None or created is None or self._pool_repo(created[1]) != self.ci_repo:
+			return None
+		return run_id
+
+	def _ci_boot_outcome(self, name: str, run_id: int, success: bool, report: dict[str, Any] | None, detail: str | None) -> None:
+		"""Drive the CI boot gate (issue #11568): reroute on failure, pause CI admission after the limit."""
+		now = self.clock()
+		if success:
+			if self.ci_boot_paused_until or self.ci_boot_trial_run is not None or self.ci_boot_failures >= self.config.ci_boot_failure_limit:
+				self.log("ci_boot_resumed", run=run_id, failures=self.ci_boot_failures)
+			self.ci_boot_failures = 0
+			self.ci_boot_paused_until = 0.0
+			self.ci_boot_trial_run = None
+			return
+		self.ci_boot_failures += 1
+		reported = str(report["reason"]) if report else "none"
+		# A run with a booted droplet (one this process saw register, or one
+		# inherited from before a restart that registered) keeps running: one
+		# failed boot must not cancel jobs already running on healthy droplets.
+		# Its queued job waits for a replacement, which _reconcile_ci holds back
+		# during an active pause (queue_timeout reroutes it once overdue).
+		run_state = self.ci_runs.get(run_id) or {}
+		if not (run_state.get("boot_seconds") or run_state.get("booted")):
+			with self._lock:
+				queued_jobs = len(self.ci_queued.get(run_id, {}))
+			self._ci_reroute(run_id, "ci_parity_failed" if reported.startswith("ci_parity_") else "boot_failed", queued_jobs, now)
+		elif run_state.get("reserve_used"):
+			# The failed droplet ran no job: its job's replacement uses up the reservation instead.
+			run_state["reserve_used"] -= 1
+		if self.ci_boot_failures < self.config.ci_boot_failure_limit or now < self.ci_boot_paused_until:
+			# Below the limit, or already paused: count only (one alert per pause).
+			return
+		pause = self.config.ci_boot_pause_minutes
+		self.ci_boot_paused_until = now + pause * 60
+		self.ci_boot_trial_run = None
+		self.log("ci_boot_paused", failures=self.ci_boot_failures, pause_minutes=pause, reason=reported)
+		self.alerter.alert("ci_boot_paused", f"{self.ci_boot_failures} CI droplet boots failed in a row (droplet {name} reported: {detail}); new final-CI runs go to GitHub-hosted runners for {pause} min, then one trial run is admitted. Consumer droplets are unaffected.")
+
+	def _ci_boot_gate_blocks(self, run_id: int, now: float) -> bool:
+		"""True while CI admission is paused, or another trial run is still in flight after the pause."""
+		if now < self.ci_boot_paused_until:
+			return True
+		if self.ci_boot_failures < self.config.ci_boot_failure_limit:
+			return False
+		trial = self.ci_boot_trial_run
+		if trial is not None and trial != run_id:
+			trial_state = self.ci_runs.get(trial)
+			if trial_state is not None and not trial_state.get("rerouted"):
+				return True
+			# A trial rerouted early (a ci_parity_* report) still blocks until its
+			# droplets' boot verdicts are counted, so no second trial boots on an
+			# image that just failed. Destroyed droplets leave self.created.
+			if any(self._ci_boot_run(name) == trial and name not in self.counted for name in self.created):
+				return True
+		# The caller claims the trial slot (ci_boot_trial) only once the run is admitted.
+		return False
+
+	def _ci_reroute_on_parity_reports(self, now: float, name_repo: dict[str, str | None] | None = None) -> None:
+		"""Reroute a run as soon as one of its droplets reports `ci_parity_*` (issue #11568).
+
+		The report is read, not consumed: _boot_outcome still takes it when the
+		droplet powers off, for the `boot` line and the failure count.
+		A droplet this process created maps to its run through _ci_boot_run. One
+		inherited from before a restart maps through its repository tag
+		(name_repo), but only to a run this process has validated and admitted,
+		so a run already rerouted before the restart (attempt 2 on hosted
+		runners) is never cancelled. Its boot still never feeds any count.
+		"""
+		with self._lock:
+			names = [name for name, report in self.boot_reports.items() if str(report.get("reason") or "").startswith("ci_parity_")]
+		for name in names:
+			run_id = self._ci_boot_run(name)
+			if run_id is None and name not in self.created and (name_repo or {}).get(name) == self.ci_repo:
+				inherited_run = self._ci_droplet_run(name)
+				if inherited_run is not None and (self.ci_runs.get(inherited_run) or {}).get("admitted"):
+					run_id = inherited_run
+			if run_id is None or (self.ci_runs.get(run_id) or {}).get("rerouted"):
+				continue
+			with self._lock:
+				queued_jobs = len(self.ci_queued.get(run_id, {}))
+			self._ci_reroute(run_id, "ci_parity_failed", queued_jobs, now)
 
 	@staticmethod
 	def _ci_droplet_size(name: str) -> str:
@@ -1535,6 +1646,10 @@ class Scaler:
 			if run_kind is not None and run_kind[0] == CI_INTERNAL_KIND:
 				state["kind"] = CI_INTERNAL_KIND
 				state["reroute_rejected"] = True
+				# A re-run attempt is cancelled here too: the pending reroute must
+				# re-run that attempt, not drop it as already re-run.
+				if isinstance(run.get("run_attempt"), int):
+					state["reroute_attempt"] = run["run_attempt"]
 			return "rejected"
 		state["verdict"] = "ok"
 		state["pr"] = pr_number
@@ -1638,7 +1753,9 @@ class Scaler:
 			except ApiError as exc:
 				self._ci_reroute_defer(key, first, now, exc.status, "run_read_failed")
 				continue
-			if run.get("run_attempt") != 1:
+			# The attempt the scaler cancelled: 1, or the attempt of a rejected
+			# internal re-run (_ci_validate_run).
+			if run.get("run_attempt") != (self.ci_runs.get(run_id) or {}).get("reroute_attempt", 1):
 				# Someone else (the review sweep, a manual re-run) already re-ran it.
 				self._ci_reroute_drop(key)
 				self.log("ci_reroute_skipped", repo=repo, run=run_id, reason="already_rerun")
@@ -1692,12 +1809,19 @@ class Scaler:
 		# listing (one page per status, often full): added, never dropped.
 		found_extra: dict[int, dict[int, float]] = {}
 		complete = True
+		# Whether the repository-wide passes read every run: a full or failed
+		# page there leaves internal runs unread (their known jobs are kept, and
+		# the hosted reading is reported incomplete).
+		extra_complete = True
 		hosted_oldest: float | None = None
 		stuck: list[tuple[int, dict[str, Any]]] = []
 		misrouted: list[tuple[int, dict[str, Any]]] = []
 		# PR -> newest final-CI run with a droplet job: a move made before a
 		# restart (the once-per-head mark is in memory) is not made again.
 		droplet_final_runs: dict[int, int] = {}
+		# A failed read leaves the hosted backlog unknown: the last reading is
+		# kept (its age_seconds grows) rather than served as a fresh zero.
+		hosted_read_failed = False
 		scanned: set[int] = set()
 		passes = [(status, workflow) for workflow in CI_SCAN_WORKFLOW_FILES for status in ("queued", "in_progress")]
 		# The repository-wide pass: every other workflow's runs, for the hosted
@@ -1707,15 +1831,19 @@ class Scaler:
 			try:
 				runs = self.github.list_runs(self.ci_repo, status=status, per_page=self.config.scan_max_runs, workflow=workflow)
 			except ApiError as exc:
+				hosted_read_failed = True
+				self.log("scan_incomplete", repo=self.ci_repo, status_filter=status, workflow=workflow, http=exc.status)
 				if workflow:
 					complete = False
-				self.log("scan_incomplete", repo=self.ci_repo, status_filter=status, http=exc.status)
-				if workflow:
 					break
+				extra_complete = False
 				continue
-			if workflow and len(runs) >= self.config.scan_max_runs:
-				complete = False
-				self.log("scan_incomplete", repo=self.ci_repo, status_filter=status, reason="page_full")
+			if len(runs) >= self.config.scan_max_runs:
+				if workflow:
+					complete = False
+				else:
+					extra_complete = False
+				self.log("scan_incomplete", repo=self.ci_repo, status_filter=status, workflow=workflow, reason="page_full")
 			for run in runs[: self.config.scan_max_runs]:
 				run_id = int(run.get("id") or 0)
 				if not run_id or run_id in scanned:
@@ -1729,11 +1857,18 @@ class Scaler:
 				try:
 					jobs = self.github.list_run_jobs(self.ci_repo, run_id)
 				except ApiError as exc:
-					complete = False
-					self.log("scan_incomplete", repo=self.ci_repo, run=run.get("id"), http=exc.status)
+					if workflow:
+						complete = False
+					else:
+						extra_complete = False
+					hosted_read_failed = True
+					self.log("scan_incomplete", repo=self.ci_repo, run=run.get("id"), workflow=workflow, http=exc.status)
 					continue
 				if len(jobs) >= RUN_JOBS_PAGE_SIZE:
-					complete = False
+					if workflow:
+						complete = False
+					else:
+						extra_complete = False
 				move_wait = ci_move_oldest_wait(run, jobs, now)
 				# A run dispatched to hosted runners while the overflow was already
 				# on belonged on droplets (review jobs of a release without #11728
@@ -1771,27 +1906,38 @@ class Scaler:
 					if job.get("status") == "queued" and isinstance(job.get("id"), int) and ci_label_run(job.get("labels")) == run_id:
 						(found if workflow else found_extra).setdefault(run_id, {})[int(job["id"])] = _epoch(job.get("created_at")) or now
 						self.ci_job_size[int(job["id"])] = ci_label_size(job.get("labels"))
-		self.ci_hosted_oldest = hosted_oldest
-		self.ci_hosted_checked_at = now
+		if not hosted_read_failed:
+			self.ci_hosted_oldest = hosted_oldest
+			self.ci_hosted_checked_at = now
+			self.ci_hosted_complete = complete and extra_complete
 		hosted_wait = int(now - hosted_oldest) if hosted_oldest is not None else 0
-		self.log("ci_hosted_backlog", oldest_queued_seconds=hosted_wait, complete=int(complete))
-		self._ci_update_overflow(hosted_wait)
-		movable = []
-		for wait, run in stuck + (misrouted if hosted_wait >= CI_OVERFLOW_ON_SECONDS else []):
-			move_title = CI_RUN_TITLE_RE.match(str(run.get("display_title") or ""))
-			if not move_title or droplet_final_runs.get(int(move_title.group(1)), 0) <= int(run.get("id") or 0):
-				movable.append((wait, run))
-		self._ci_move_stuck_runs(movable, now)
+		self.log("ci_hosted_backlog", oldest_queued_seconds=hosted_wait, complete=int(complete and extra_complete))
+		if not hosted_read_failed:
+			self._ci_update_overflow(hosted_wait)
+			movable = []
+			for wait, run in stuck + (misrouted if hosted_wait >= CI_OVERFLOW_ON_SECONDS else []):
+				move_title = CI_RUN_TITLE_RE.match(str(run.get("display_title") or ""))
+				if not move_title or droplet_final_runs.get(int(move_title.group(1)), 0) <= int(run.get("id") or 0):
+					movable.append((wait, run))
+			stuck = movable
+			self._ci_move_stuck_runs(stuck, now)
 		with self._lock:
 			found = {run_id: {job_id: first for job_id, first in jobs.items() if job_id not in self.started} for run_id, jobs in found.items()}
+			found_extra = {run_id: {job_id: first for job_id, first in jobs.items() if job_id not in self.started} for run_id, jobs in found_extra.items()}
 			known = self.ci_queued
 			if complete:
 				rebuilt: dict[int, dict[int, float]] = {}
 				for run_id, jobs in found.items():
 					rebuilt[run_id] = {job_id: known.get(run_id, {}).get(job_id, first) for job_id, first in jobs.items()}
 				for run_id, jobs in known.items():
+					# Only the workflow-filtered passes cover final, quick and review
+					# runs; a run of any other (or not yet validated) kind is covered
+					# only by a complete repository-wide listing.
+					unscanned = not extra_complete and (self.ci_runs.get(run_id) or {}).get("kind") not in ("final", "quick", "review")
 					for job_id, first in jobs.items():
-						if job_id not in rebuilt.get(run_id, {}) and self.webhook_seen.get(job_id, 0.0) >= now - SCAN_GRACE_SECONDS:
+						if job_id in rebuilt.get(run_id, {}):
+							continue
+						if unscanned or job_id in found_extra.get(run_id, {}) or self.webhook_seen.get(job_id, 0.0) >= now - SCAN_GRACE_SECONDS:
 							rebuilt.setdefault(run_id, {})[job_id] = first
 						elif job_id not in rebuilt.get(run_id, {}):
 							self.webhook_seen.pop(job_id, None)
@@ -1802,15 +1948,24 @@ class Scaler:
 						known.setdefault(run_id, {}).setdefault(job_id, first)
 			for run_id, jobs in found_extra.items():
 				for job_id, first in jobs.items():
-					if job_id not in self.started:
-						self.ci_queued.setdefault(run_id, {}).setdefault(job_id, first)
+					self.ci_queued.setdefault(run_id, {}).setdefault(job_id, first)
 
 	def _ci_note_oom(self, droplet: str, fields: dict[str, str]) -> None:
 		"""A 4 GB CI droplet whose job the kernel OOM-killed in: queue the job id for 8 GB."""
 		if not self.config.ci_8gb_jobs_variable or self._ci_droplet_run(droplet) is None or self._ci_droplet_size(droplet) != CI_SMALL_SIZE_KEY:
 			return
+		# A consumer repository whose slug looks like `ci-<digits>-4gb` makes names
+		# CI_DROPLET_RE matches (see _ci_boot_run): only a CI-pool droplet counts.
+		# A droplet created before a restart is not in self.created, so its name
+		# must also not be one a served consumer repository's slug could make.
+		with self._lock:
+			created = self.created.get(droplet)
+		if created is not None and self._pool_repo(created[1]) != self.ci_repo:
+			return
+		if created is None and any(droplet.startswith(f"{label}-{repo_slug(repo)}-") for repo in self.config.repos for label in self.labels):
+			return
 		kills = fields.get("oom_kills", "0")
-		if not kills.isdigit() or int(kills) == 0:
+		if not re.fullmatch(r"[0-9]{1,9}", kills) or int(kills) == 0:
 			return
 		match = CI_JOB_ID_RE.match(fields.get("job", ""))
 		if not match:
@@ -1960,6 +2115,9 @@ class Scaler:
 					pull = self.github.get_pull(self.ci_repo, pr_number)
 				except ApiError as exc:
 					self.log("ci_move_failed", action="read_pr", run=run_id, pr=pr_number, status=exc.status)
+					if isinstance(exc, RateLimited) or exc.status == 403:
+						# Like the dispatch below: GitHub refuses the next reads too.
+						break
 					continue
 				problem = self._ci_pull_problem(pull, run, self.ci_repo)
 				if not problem and pull["head"].get("sha") != sha:
@@ -2044,13 +2202,12 @@ class Scaler:
 
 	def _reconcile_ci(self, now: float, summary: dict[str, int], alive_names: set[str], name_repo: dict[str, str | None], runner_seen: set[str], ci_runners: dict[str, dict[str, Any]] | None, allowed: int | None, live_total: int) -> None:
 		"""Validate, admit, supply and time out CI runs; consumer alerts never see CI demand."""
+		self._ci_reroute_on_parity_reports(now, name_repo)
 		runners_known = ci_runners is not None
 		ci_live: dict[int, int] = {}
-		ci_booting: dict[int, int] = {}
-		# Online runners not yet busy: supply for a queued job whose in_progress
-		# event has not arrived yet (the consumer path's idle term).
-		ci_idle: dict[int, int] = {}
-		# The same supply per (run, size key): a 4 GB runner only takes -4gb jobs.
+		# Supply per (run, size key): booting droplets, and online runners not yet
+		# busy (supply for a queued job whose in_progress event has not arrived
+		# yet, the consumer path's idle term). A 4 GB runner only takes -4gb jobs.
 		supply_by_size: dict[tuple[int, str], int] = {}
 		for name in alive_names:
 			run_id = self._ci_droplet_run(name)
@@ -2059,12 +2216,10 @@ class Scaler:
 			ci_live[run_id] = ci_live.get(run_id, 0) + 1
 			size_key = (run_id, self._ci_droplet_size(name))
 			if name not in self.online_seen and name not in runner_seen:
-				ci_booting[run_id] = ci_booting.get(run_id, 0) + 1
 				supply_by_size[size_key] = supply_by_size.get(size_key, 0) + 1
 				continue
 			runner = (ci_runners or {}).get(name)
 			if runner is not None and runner.get("status") == "online" and not runner.get("busy"):
-				ci_idle[run_id] = ci_idle.get(run_id, 0) + 1
 				supply_by_size[size_key] = supply_by_size.get(size_key, 0) + 1
 		with self._lock:
 			for run_id in [run_id for run_id, state in self.ci_runs.items() if state.get("rerouted")]:
@@ -2095,31 +2250,57 @@ class Scaler:
 				reason = ""
 				# Cap room the other admitted runs still hold for their later waves.
 				reserved = sum(
-					max(0, reserve_of(other_state) - max(ci_live.get(other, 0), other_state.get("droplets", 0))) for other, other_state in self.ci_runs.items()
+					max(0, reserve_of(other_state) - max(ci_live.get(other, 0), other_state.get("reserve_used", 0))) for other, other_state in self.ci_runs.items()
 					if other != run_id and other_state.get("admitted") and not other_state.get("rerouted")
 					and (queued.get(other) or ci_live.get(other) or now - other_state.get("last_activity", 0.0) < CI_RUN_RESERVE_GAP_SECONDS)
 				)
 				if allowed is not None:
 					reason = "breaker_open"
-				elif self.ci_boot_failures >= CI_BOOT_FAILURE_LIMIT and now - self.ci_boot_failed_at < CI_BOOT_PAUSE_SECONDS:
+				elif self._ci_boot_gate_blocks(run_id, now):
 					reason = "ci_boot_failing"
 				elif ci_remaining - max(reserved, outstanding) < max(len(jobs), reserve_of(state)):
 					reason = "ci_cap"
 				if reason:
 					self._ci_reroute(run_id, reason, len(jobs), now)
 					continue
+				if self.ci_boot_failures >= self.config.ci_boot_failure_limit and self.ci_boot_trial_run != run_id:
+					# After a CI boot pause the first admitted run is the trial (issue #11568).
+					self.ci_boot_trial_run = run_id
+					self.log("ci_boot_trial", run=run_id, failures=self.ci_boot_failures)
 				state["admitted"] = True
 				self.log("ci_admitted", run=run_id, pr=state.get("pr"), queued_jobs=len(jobs))
+			# Sweep again before any create for this run (issue #11568): an
+			# inherited droplet's parity report maps only to an admitted run, and
+			# the webhook thread may have stored a report since the pass began
+			# (e.g. during an earlier run's creates). Rerouting is idempotent.
+			self._ci_reroute_on_parity_reports(now, name_repo)
+			if state.get("rerouted"):
+				continue
 			# Wanted droplets per size key: each size's queued jobs less its own supply.
 			with self._lock:
 				job_sizes = [self.ci_job_size.get(job_id, "") for job_id in jobs]
 			wants = {size: max(0, job_sizes.count(size) - supply_by_size.get((run_id, size), 0)) for size in sorted(set(job_sizes))}
 			want = sum(wants.values())
-			created_here = 0
+			# Size keys a droplet was created (or ambiguously created) for this pass.
+			created_sizes: set[str] = set()
 			if want > 0 and not runners_known:
 				self.log("skipped", reason="runners_unknown", repo=self.ci_repo, run=run_id, wanted=want)
 				want = 0
+			# An admitted run (CI boot failures never reach the breaker) creates no
+			# replacement during an active CI boot pause; queue_timeout below then
+			# reroutes it once overdue instead of churning droplets until max_lifetime.
+			if now < self.ci_boot_paused_until:
+				# Logged once per run and pause, so a later queue_timeout reroute
+				# can be traced back to the pause.
+				if want > 0 and state.get("pause_hold_logged_at") != self.ci_boot_paused_until:
+					state["pause_hold_logged_at"] = self.ci_boot_paused_until
+					self.log("skipped", reason="ci_boot_paused", repo=self.ci_repo, run=run_id, wanted=want)
+				want = 0
 			while want > 0 and capacity > 0 and ci_remaining > 0 and (allowed is None or allowed > 0):
+				# A report can arrive while the previous _create waits on the APIs.
+				self._ci_reroute_on_parity_reports(now, name_repo)
+				if state.get("rerouted"):
+					break
 				tracked_before = len(self.created)
 				ci_size = next((size for size, count in wants.items() if count > 0), "")
 				wants[ci_size] = wants.get(ci_size, 0) - 1
@@ -2130,7 +2311,7 @@ class Scaler:
 				want -= 1
 				capacity -= 1
 				ci_remaining -= 1
-				created_here += 1
+				created_sizes.add(ci_size)
 				if allowed is not None:
 					allowed -= 1
 				# An ambiguous create counts too: its droplet-seconds reach ci_run_summary.
@@ -2138,10 +2319,21 @@ class Scaler:
 				state.pop("summarized", None)
 				if ok:
 					summary["created"] += 1
+					# Only a confirmed create uses up the run's later-wave reservation.
+					state["reserve_used"] = state.get("reserve_used", 0) + 1
 				else:
 					break
+			if state.get("rerouted"):
+				continue
 			outstanding += max(0, want)
-			if overdue and ci_booting.get(run_id, 0) == 0 and ci_idle.get(run_id, 0) == 0 and created_here == 0:
+			# Per size key, as `wants` above: a booting or idle droplet of the other
+			# size, or one created for it this pass, can never take an overdue job,
+			# so it does not hold the fallback.
+			starved = any(
+				now - first > fallback and supply_by_size.get((run_id, size), 0) == 0 and size not in created_sizes
+				for first, size in zip(jobs.values(), job_sizes)
+			)
+			if overdue and starved:
 				self._ci_reroute(run_id, "queue_timeout", len(jobs), now)
 		self._ci_summaries_and_prune(now, queued, ci_live)
 

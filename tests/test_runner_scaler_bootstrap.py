@@ -18,7 +18,7 @@ except ImportError:  # pragma: no cover - CI installs PyYAML; the offline pre-pu
 
 from runner_scaler_fakes import BOOT_SCRIPT, SCALER_ROOT
 from runner_scaler.config import Config, from_env, repo_slug
-from runner_scaler.reconcile import BOOT_REPORT_TOKEN_PLACEHOLDER, BOOT_REPORT_URL_PLACEHOLDER, JIT_PLACEHOLDER
+from runner_scaler.reconcile import BOOT_REPORT_TOKEN_PLACEHOLDER, BOOT_REPORT_URL_PLACEHOLDER, JIT_PLACEHOLDER, JOB_RESOURCE_KEYS
 
 TEXT = BOOT_SCRIPT.read_text(encoding="utf-8")
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -171,6 +171,9 @@ def test_config_defaults_match_the_plan() -> None:
 	assert (config.max_droplets, config.reconcile_seconds, config.full_scan_seconds) == (60, 120, 600)
 	assert (config.register_timeout_seconds, config.max_lifetime_minutes, config.queue_alert_minutes) == (900, 300, 10)
 	assert not config.active and config.rerun_enabled and not config.dry_run
+	# Issue #11568: the CI boot gate the live stopgap ran with (2 failures, 1800 s).
+	assert (config.ci_boot_failure_limit, config.ci_boot_pause_minutes) == (2, 30)
+	assert (from_env({"RUNNER_SCALER_CI_BOOT_FAILURE_LIMIT": "5", "RUNNER_SCALER_CI_BOOT_PAUSE_MINUTES": "90"}).ci_boot_failure_limit, from_env({"RUNNER_SCALER_CI_BOOT_PAUSE_MINUTES": "90"}).ci_boot_pause_minutes) == (5, 90)
 
 
 def test_config_rejects_bad_values_without_failing() -> None:
@@ -182,11 +185,15 @@ def test_config_rejects_bad_values_without_failing() -> None:
 			"RUNNER_SCALER_DRY_RUN": "maybe",
 			"RUNNER_SCALER_DROPLET_SIZE": "s-4vcpu-8gb; rm",
 			"RUNNER_SCALER_GH_APP_PRIVATE_KEY": "line1\\nline2",
+			"RUNNER_SCALER_CI_BOOT_FAILURE_LIMIT": "0",
+			"RUNNER_SCALER_CI_BOOT_PAUSE_MINUTES": "1441",
 		},
 		log=lambda outcome, **fields: lines.append((outcome, fields)),
 	)
 	assert config.repos == ("shubhodeep1/digital_pa", "shubhodeep1/bitsafe.io")
 	assert config.max_droplets == 60 and config.dry_run is False and config.droplet_size == "s-4vcpu-8gb"
+	assert (config.ci_boot_failure_limit, config.ci_boot_pause_minutes) == (2, 30)
+	assert {fields["key"] for outcome, fields in lines if outcome == "config_invalid"} >= {"RUNNER_SCALER_CI_BOOT_FAILURE_LIMIT", "RUNNER_SCALER_CI_BOOT_PAUSE_MINUTES"}
 	assert config.gh_app_private_key == "line1\nline2"
 	assert {fields["key"] for outcome, fields in lines if outcome == "config_invalid"} >= {"RUNNER_SCALER_REPOS", "RUNNER_SCALER_MAX_DROPLETS", "RUNNER_SCALER_DRY_RUN", "RUNNER_SCALER_DROPLET_SIZE"}
 	assert config.missing_credentials() == ["RUNNER_SCALER_DO_TOKEN", "RUNNER_SCALER_GH_APP_ID", "RUNNER_SCALER_WEBHOOK_SECRET"]
@@ -860,6 +867,7 @@ def test_ci_parity_check_fails_the_boot_on_a_mismatch() -> None:
 	parity = TEXT[TEXT.index("ci_parity_check()\n{"):TEXT.index("self_check()\n{")]
 	script = "\n".join([
 		'CI_PARITY_PYTHON_SERIES="0.1"', "CI_PARITY_MIN_NOFILE=1", "CI_PARITY_MIN_MEM_MB=1", 'RUNNER_USER="nobody"',
+		'CI_PARITY_NOFILE_LIMITS_FILE="/dev/null"',
 		'fail_boot() { echo "FAIL $1"; exit 3; }', 'console() { echo "$*"; }',
 		parity, "ci_parity_check",
 	])
@@ -882,7 +890,7 @@ def test_baked_node_series_is_what_ci_yml_asks_setup_node_for() -> None:
 	assert 'CI_PARITY_NODE_SERIES="22"' in TEXT
 
 
-def _parity_run(tmp_path, *, node_version: str | None, min_avail_mb: int) -> "subprocess.CompletedProcess[str]":
+def _parity_run(tmp_path, *, node_version: str | None, min_avail_mb: int, skip_memory: bool = False, fail_boot_def: str | None = None) -> "subprocess.CompletedProcess[str]":
 	import subprocess
 
 	cache = tmp_path / "toolcache"
@@ -899,7 +907,11 @@ def _parity_run(tmp_path, *, node_version: str | None, min_avail_mb: int) -> "su
 		"set -euo pipefail",
 		'CI_PARITY_PYTHON_SERIES="3.14"', 'CI_PARITY_NODE_SERIES="22"', "CI_PARITY_MIN_NOFILE=1", "CI_PARITY_MIN_MEM_MB=1",
 		f"CI_PARITY_MIN_AVAIL_MB={min_avail_mb}", f'TOOL_CACHE_DIR="{cache}"', 'RUNNER_USER="nobody"',
-		'fail_boot() { echo "FAIL $1"; exit 3; }', 'console() { echo "$*"; }',
+		# Never the host's limits.d, also when the suite runs as root.
+		f'CI_PARITY_NOFILE_LIMITS_FILE="{tmp_path}/90-runner-nofile.conf"',
+		*(["CI_PARITY_SKIP_MEMORY=1"] if skip_memory else []),
+		'shutdown() { echo SHUTDOWN; }', 'poweroff() { echo POWEROFF; }',
+		fail_boot_def or 'fail_boot() { echo "FAIL $1"; exit 3; }', 'console() { echo "$*"; }',
 		"python3() { echo 3.14; }", "docker() { return 0; }", "node() { return 0; }", "locale() { echo C.utf8; }",
 		"runuser() { echo 1048576; }",
 		parity, "ci_parity_check",
@@ -923,6 +935,64 @@ def test_ci_parity_check_requires_the_tool_cache_node_and_available_memory(tmp_p
 	assert result.returncode == 3 and "FAIL ci_parity_memory_available" in result.stdout, result.stdout + result.stderr
 	result = _parity_run(tmp_path / "ok", node_version="22.9.0", min_avail_mb=1)
 	assert result.returncode == 0 and "outcome=ci_parity_passed python=3.14 node=v22.9.0" in result.stdout, result.stdout + result.stderr
+
+
+def test_rebake_verify_runs_the_ci_profile_image_checks_without_memory_floors(tmp_path) -> None:
+	"""Issue #11568 (Q1 A): verify boots the snapshot with the ci profile and every image check, but no memory floor."""
+	render = _rebake_render()
+	verify = render.render(str(BOOT_SCRIPT), "verify")
+	assert 'RUNNER_PROFILE="ci"' in verify and "__RUNNER_PROFILE__" not in verify
+	tail = verify[verify.rindex("# rebake.sh verify mode"):]
+	assert tail.index("\nCI_PARITY_SKIP_MEMORY=1\n") < tail.index("\nself_check\n")
+	# self_check runs the consumer checks, then ci_parity_check under the ci profile.
+	self_check = TEXT[TEXT.index("self_check()\n{"):TEXT.index("jit_repo()")]
+	assert self_check.index("check_toolcache_python") < self_check.index("ci_parity_check")
+	for mode in ("bake", "fingerprint"):
+		text = render.render(str(BOOT_SCRIPT), mode)
+		assert 'RUNNER_PROFILE="__RUNNER_PROFILE__"' in text and "CI_PARITY_SKIP_MEMORY=1" not in text
+	# Every droplet the scaler boots keeps the memory floors.
+	from runner_scaler.reconcile import render_user_data
+
+	user_data = render_user_data(TEXT, "A" * 120, profile="ci")
+	assert "\nCI_PARITY_SKIP_MEMORY=0\n" in user_data and "CI_PARITY_SKIP_MEMORY=1" not in user_data
+	probe = tmp_path / "probe.sh"
+	probe.write_text("#!/bin/sh\n", encoding="utf-8")
+	probe.chmod(0o755)
+	if not os.access(probe, os.X_OK):
+		pytest.skip("tmp_path is mounted noexec: the fake tool-cache node cannot run")
+	result = _parity_run(tmp_path / "skip", node_version="22.9.0", min_avail_mb=10**9, skip_memory=True)
+	assert result.returncode == 0 and "node=v22.9.0 nofile=1048576 mem_mb=skipped avail_mb=skipped" in result.stdout, result.stdout + result.stderr
+	result = _parity_run(tmp_path / "floors", node_version="22.9.0", min_avail_mb=10**9)
+	assert result.returncode == 3 and "FAIL ci_parity_memory_available" in result.stdout, result.stdout + result.stderr
+
+
+def test_rebake_verify_keeps_the_consumer_profile_for_a_boot_script_without_the_skip_switch(tmp_path) -> None:
+	"""Issue #11568 review: rebake.sh renders the deploy ref's boot script; an older one keeps the consumer verify."""
+	render = _rebake_render()
+	assert render.CI_PARITY_SKIP_GUARD in TEXT
+	stale = tmp_path / "runner-boot.sh"
+	stale.write_text(TEXT.replace(render.CI_PARITY_SKIP_GUARD, '"x" = "x"'), encoding="utf-8")
+	verify = render.render(str(stale), "verify")
+	assert 'RUNNER_PROFILE="__RUNNER_PROFILE__"' in verify and 'RUNNER_PROFILE="ci"' not in verify
+
+
+def test_rebake_verify_ci_parity_failure_is_not_promoted(tmp_path) -> None:
+	"""Issue #11568: a snapshot failing ci_parity_check stays on, so rebake.sh deletes it before any app update."""
+	render = _rebake_render()
+	# The verify render reaches ci_parity_check: self_check runs it under the ci profile.
+	assert 'RUNNER_PROFILE="ci"' in render.render(str(BOOT_SCRIPT), "verify")
+	tail = render.TAILS["verify"]
+	start = tail.index("fail_boot()\n{")
+	verify_fail_boot = tail[start:tail.index("\n}\n", start) + 2]
+	result = _parity_run(tmp_path / "missing", node_version=None, min_avail_mb=1, skip_memory=True, fail_boot_def=verify_fail_boot)
+	assert result.returncode == 1, result.stdout + result.stderr
+	assert "outcome=verify_failed reason=ci_parity_node_toolcache" in result.stdout
+	assert "SHUTDOWN" not in result.stdout and "POWEROFF" not in result.stdout
+	rebake = (BOOT_SCRIPT.parent / "rebake.sh").read_text(encoding="utf-8")
+	failed = rebake[rebake.index('if ! wait_powered_off "${droplet}" "${VERIFY_TIMEOUT_SECONDS}"'):rebake.index("doctl apps update")]
+	branch = failed[: failed.index("\n\tfi\n")]
+	assert 'snapshot delete "${snapshot}"' in branch and "reason=verify_failed" in branch
+	assert branch.rstrip().endswith("exit 1")
 
 
 def test_rebake_streams_the_bake_log_so_a_failed_bake_says_why() -> None:
@@ -971,6 +1041,17 @@ def test_each_job_reports_its_memory_and_cpu_for_droplet_sizing() -> None:
 	report = TEXT[TEXT.index("job_resources_report()"):TEXT.index("main()")]
 	assert "Running job: " in report and "boot_report runner_exited job_resources" in report
 	assert "asort(" not in report.replace("no asort()", "")  # Ubuntu's awk is mawk
+	# The scaler's 8 GB fallback (reconcile._ci_note_oom) reads these two fields.
+	assert "mem_total_mb=%d oom_kills=%d" in report and "/proc/meminfo" in report
+	# Only system-wide OOM kills count: a memory cgroup (container cap) kill is filtered out.
+	assert "dmesg 2> /dev/null | grep -i 'out of memory: kill' | grep -c -v -i 'memory cgroup out of memory'" in report
+	# Kills logged during bootstrap are not the job's: the baseline is taken before run.sh and subtracted.
+	assert '-v oom_base="$(cat /tmp/runner-oom-base' in report and "ooms -= oom_base; if (ooms < 0) ooms = 0" in report
+	# Steal (the host's share of the CPU) and the CPU model tell a slow host from slow tests.
+	assert "prev_steal=${cst}" in main and "steal += $4" in report and 'if (cpu == "") cpu = "unknown"' in report
+	fmt = re.search(r'printf "(job=%s[^"]*)\\n"', report).group(1)
+	assert [field.split("=")[0] for field in fmt.split()] == list(JOB_RESOURCE_KEYS)
+	assert main.index("> /tmp/runner-oom-base") < main.index("exec ./run.sh")
 
 
 def test_size_labels_parse_and_reject_bad_entries() -> None:

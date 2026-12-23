@@ -69,17 +69,22 @@ BOOT_REPORT_TOKEN="__BOOT_REPORT_TOKEN__"
 # Droplet profile (issue #11421): the scaler writes `ci` for a droplet that
 # serves coding-workflows' own final CI (label do-runner-ci-<run id>) and
 # `consumer` otherwise. Any value other than `ci` (also the unreplaced
-# placeholder a bake or verify render leaves) means consumer.
+# placeholder a bake or fingerprint render leaves) means consumer. The rebake
+# verify render writes `ci` (issue #11568), so a snapshot that cannot serve CI
+# is never promoted.
 RUNNER_PROFILE="__RUNNER_PROFILE__"
 # CI parity with GitHub's hosted ubuntu-26.04 runner, checked only under the
 # ci profile (ci_parity_check). Hosted ubuntu-26.04 ships Python 3.14 as
 # /usr/bin/python3 (#9200), 16 GB of memory on its 4 vCPU size and a soft
-# open-file limit of 65536; the floors are those values with headroom for the
-# kernel's reserve. Runtime checks only: they change no bake content, so they
+# open-file limit of 65536; the floors are those values (the memory floors are
+# sized for the CI droplet instead, below). Runtime checks only: they change no bake content, so they
 # are not part of bake_fingerprint (a fingerprint change would make every
 # droplet re-install until the next re-bake).
 CI_PARITY_PYTHON_SERIES="3.14"
 CI_PARITY_MIN_NOFILE=65536
+# Where ci_parity_check writes the runner user's open-file floor (tests point it
+# at a temporary path).
+CI_PARITY_NOFILE_LIMITS_FILE="/etc/security/limits.d/90-runner-nofile.conf"
 # Memory floors sized for the s-4vcpu-8gb CI droplet (owner decision
 # 2026-12-20): coding-workflows' CI jobs measured on droplets peaked at
 # 3.6 GB (p95 2.0 GB), so 8 GB keeps over 2x headroom. A 16 GB size passes too.
@@ -87,11 +92,15 @@ CI_PARITY_MIN_MEM_MB=7500
 # The routed ci.yml jobs run actions/setup-node with node-version "22", which
 # takes the newest 22.x in the tool cache before it downloads (BAKE_NODE_SERIES).
 CI_PARITY_NODE_SERIES="22"
-# Memory free for the job at boot (MemAvailable). A fresh hosted 16 GB runner
-# has roughly 14-15 GB available; the floor leaves headroom for the droplet's
-# Docker daemon and page cache. No per-run hosted baseline is recorded yet:
+# Memory free for the job at boot (MemAvailable), sized for the s-4vcpu-8gb CI
+# droplet like CI_PARITY_MIN_MEM_MB (measured CI jobs peak at 3.6 GB); the floor
+# leaves headroom for the droplet's Docker daemon and page cache. No per-run hosted baseline is recorded yet:
 # CI_RUN_TIMING's rollout comparison (R6) is where a drift shows up.
 CI_PARITY_MIN_AVAIL_MB=6000
+# Issue #11568: only rebake_render.py's verify tail sets this to 1. The memory
+# floors measure the droplet size, not the image, and the verify droplet runs
+# on the bake size; every droplet the scaler boots keeps this 0 and checks them.
+CI_PARITY_SKIP_MEMORY=0
 # The ci-4gb profile (a `do-runner-ci-<run id>-4gb` job on an s-2vcpu-4gb
 # droplet): the CI jobs routed there measured 1.0-2.0 GB at peak (owner
 # decision 2026-12-21), so these floors only catch a droplet of the wrong size.
@@ -478,8 +487,12 @@ bake()
 ci_parity_check()
 {
 	# Issue #11421: a ci-profile droplet must match the hosted image the routed
-	# ci.yml jobs were written for. A mismatch fails the boot, which the breaker
-	# counts, and the scaler then reroutes CI runs to GitHub-hosted runners.
+	# ci.yml jobs were written for. A mismatch fails the boot as a CI boot
+	# failure (issue #11568): the scaler reroutes the run to GitHub-hosted
+	# runners and, after RUNNER_SCALER_CI_BOOT_FAILURE_LIMIT in a row, pauses CI
+	# admission; it never feeds the consumer circuit breaker. The rebake verify
+	# runs the image checks here, with the memory floors skipped
+	# (CI_PARITY_SKIP_MEMORY).
 	local series nofile mem_mb avail_mb node_bin node_version
 	series="$(python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2> /dev/null || true)"
 	[ "${series}" = "${CI_PARITY_PYTHON_SERIES}" ] || fail_boot ci_parity_python
@@ -499,15 +512,20 @@ ci_parity_check()
 	# floor goes in limits.d too (hosted runners give 65536), and root raises
 	# its own hard limit first (cloud-init starts with a low soft and hard one).
 	printf '%s soft nofile %s\n%s hard nofile %s\n' "${RUNNER_USER}" "${CI_PARITY_MIN_NOFILE}" "${RUNNER_USER}" "${CI_PARITY_MIN_NOFILE}" \
-		2> /dev/null > /etc/security/limits.d/90-runner-nofile.conf || true
+		2> /dev/null > "${CI_PARITY_NOFILE_LIMITS_FILE}" || true
 	[ "$(ulimit -n)" = "unlimited" ] || [ "$(ulimit -n)" -ge "${CI_PARITY_MIN_NOFILE}" ] 2> /dev/null \
 		|| ulimit -HSn "${CI_PARITY_MIN_NOFILE}" 2> /dev/null || ulimit -n "${CI_PARITY_MIN_NOFILE}" 2> /dev/null || true
 	nofile="$(runuser -u "${RUNNER_USER}" -- bash -c 'ulimit -n' 2> /dev/null || true)"
 	[ "${nofile}" = "unlimited" ] || { [[ "${nofile}" =~ ^[0-9]+$ ]] && [ "${nofile}" -ge "${CI_PARITY_MIN_NOFILE}" ]; } || { console "outcome=ci_parity_nofile runner=${nofile:-none} root=$(ulimit -n) root_hard=$(ulimit -Hn)"; fail_boot ci_parity_nofile; }
-	mem_mb="$(awk '/^MemTotal:/ { print int($2 / 1024) }' /proc/meminfo 2> /dev/null || true)"
-	[[ "${mem_mb}" =~ ^[0-9]+$ ]] && [ "${mem_mb}" -ge "${CI_PARITY_MIN_MEM_MB}" ] || fail_boot ci_parity_memory
-	avail_mb="$(awk '/^MemAvailable:/ { print int($2 / 1024) }' /proc/meminfo 2> /dev/null || true)"
-	[[ "${avail_mb}" =~ ^[0-9]+$ ]] && [ "${avail_mb}" -ge "${CI_PARITY_MIN_AVAIL_MB}" ] || fail_boot ci_parity_memory_available
+	if [ "${CI_PARITY_SKIP_MEMORY:-0}" != "1" ]; then
+		mem_mb="$(awk '/^MemTotal:/ { print int($2 / 1024) }' /proc/meminfo 2> /dev/null || true)"
+		[[ "${mem_mb}" =~ ^[0-9]+$ ]] && [ "${mem_mb}" -ge "${CI_PARITY_MIN_MEM_MB}" ] || fail_boot ci_parity_memory
+		avail_mb="$(awk '/^MemAvailable:/ { print int($2 / 1024) }' /proc/meminfo 2> /dev/null || true)"
+		[[ "${avail_mb}" =~ ^[0-9]+$ ]] && [ "${avail_mb}" -ge "${CI_PARITY_MIN_AVAIL_MB}" ] || fail_boot ci_parity_memory_available
+	else
+		mem_mb=skipped
+		avail_mb=skipped
+	fi
 	console "outcome=ci_parity_passed python=${series} node=${node_version} nofile=${nofile} mem_mb=${mem_mb} avail_mb=${avail_mb}"
 }
 
@@ -590,13 +608,19 @@ job_resources_report()
 	job_samples="$(awk -v start="${start_epoch}" '$1 >= start' /tmp/runner-usage.log 2> /dev/null)"
 	[ -n "${job_samples}" ] || return 0
 	p95="$(printf '%s\n' "${job_samples}" | awk '{print $3}' | sort -n | awk '{v[NR] = $1} END {i = int(NR * 0.95); if (i < 1) i = 1; print v[i] + 0}')"
+	# oom_kills counts system-wide OOM kills only: a container killed at its own
+	# memory cgroup cap would hit that cap on a bigger droplet too. Kills logged
+	# before the runner started (main's /tmp/runner-oom-base) are not the job's.
 	printf '%s\n' "${job_samples}" | awk -v job="${job_name}" -v cores="$(nproc)" -v p95="${p95}" \
 		-v disk="$(df -BG --output=used / | tail -n 1 | tr -dc 0-9)" \
 		-v total="$(awk '/^MemTotal:/ { print int($2 / 1024) }' /proc/meminfo 2> /dev/null || echo 0)" \
 		-v cpu="$(sed -n 's/^model name[^:]*: *//p' /proc/cpuinfo 2> /dev/null | head -n 1 | tr -c 'A-Za-z0-9._\n-' '_' | cut -c1-40)" \
-		-v ooms="$(dmesg 2> /dev/null | grep -c -i -E 'oom-kill|out of memory: killed process' || true)" '
+		-v ooms="$(dmesg 2> /dev/null | grep -i 'out of memory: kill' | grep -c -v -i 'memory cgroup out of memory' || true)" \
+		-v oom_base="$(cat /tmp/runner-oom-base 2> /dev/null || echo 0)" '
 		{ n++; if (n == 1) { first = $1; mem0 = $2 } last = $1; if ($2 > peak) peak = $2; sum += $3; steal += $4 }
 		END {
+			ooms -= oom_base; if (ooms < 0) ooms = 0
+			if (cpu == "") cpu = "unknown"  # no "model name" line in /proc/cpuinfo
 			printf "job=%s secs=%d samples=%d mem_start_mb=%d mem_peak_mb=%d cpu_avg_cores=%.2f cpu_p95_cores=%.2f nproc=%d disk_used_gb=%d mem_total_mb=%d oom_kills=%d steal_pct=%.1f cpu=%s\n", job, last - first + 5, n, mem0, peak, sum / n / 1000 * cores, p95 / 1000 * cores, cores, disk, total, ooms, steal / n / 10, cpu
 		}' > /tmp/runner-job-resources.log 2> /dev/null || return 0
 	[ -s /tmp/runner-job-resources.log ] || return 0
@@ -655,6 +679,8 @@ main()
 		prev_busy=${busy} prev_total=${total} prev_steal=${cst}
 	done >> /tmp/runner-usage.log ) 2> /dev/null &
 	local usage_watch=$!
+	# System-wide OOM kills so far (bootstrap), left out of the job's oom_kills.
+	dmesg 2> /dev/null | grep -i 'out of memory: kill' | grep -c -v -i 'memory cgroup out of memory' > /tmp/runner-oom-base 2> /dev/null || true
 	set +e
 	runuser -u "${RUNNER_USER}" -- bash -c 'cd "$1" && exec ./run.sh --jitconfig "$2"' runner-boot "${RUNNER_DIR}" "${JIT_CONFIG}" > "${RUN_LOG}" 2>&1
 	local rc=$?

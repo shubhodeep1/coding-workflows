@@ -847,38 +847,12 @@ def test_ci_admission_reroutes_while_the_breaker_is_open() -> None:
 	assert _calls(h, "cancel_run") == [("cancel_run", CI_REPO, CI_RUN)]
 
 
-def test_ci_boot_failures_reroute_the_run_and_never_open_the_shared_breaker() -> None:
-	h = _ci_harness(breaker_consecutive=1)
-	_ci_queue(h, 1)
-	h.scaler.reconcile()
-	name = h.do.names()[0]
-	h.do.by_name(name)["status"] = "off"
-	h.scaler.reconcile()
-	assert h.breaker.state != "open" and not h.outcomes("breaker_open")
-	assert {"run": CI_RUN, "reason": "boot_failed", "queued_jobs": 0} in h.outcomes("ci_rerouted")
-	# Consumer droplets are still created.
-	h.queue(2)
-	h.scaler.reconcile()
-	assert any(n.startswith("do-runner-digital-pa-") for n in h.do.names())
-
-
-def test_repeated_ci_boot_failures_pause_ci_admission_then_allow_a_trial() -> None:
-	from runner_scaler import reconcile as rc
-
-	h = _ci_harness()
-	for _ in range(rc.CI_BOOT_FAILURE_LIMIT):
-		h.scaler._boot_outcome(f"do-runner-ci-{CI_RUN}-dead{_:04d}", False, "boot_failed")
-	assert h.outcomes("ci_boot_paused") and "ci_boot_paused" in dict(h.alerter.alerts)
-	h.scaler.ci_runs.clear()
-	_ci_queue(h, 1)
-	h.scaler.reconcile()
-	assert h.do.names() == []
-	assert h.outcomes("ci_rerouted")[-1]["reason"] == "ci_boot_failing"
-	h.clock.advance(rc.CI_BOOT_PAUSE_SECONDS + 1)
-	h.scaler.ci_runs.clear()
-	_ci_queue(h, 2)
-	h.scaler.reconcile()
-	assert h.outcomes("ci_admitted")
+def _ci_failed_boot(h: Harness, run_id: int, suffix: str) -> None:
+	"""A failed boot of a CI droplet this process created (only those reach the CI boot gate)."""
+	name = f"do-runner-ci-{run_id}-{suffix}"
+	h.scaler.created[name] = (h.clock(), CI_REPO)
+	h.scaler._boot_outcome(name, False, "boot_failed")
+	h.scaler.created.pop(name, None)  # destroyed with its verdict
 
 
 QUICK_RUN = {"path": ".github/workflows/ci_pr_quick.yml", "event": "pull_request", "display_title": "Fix the thing", "pull_requests": [{"number": 42}]}
@@ -941,6 +915,108 @@ def test_a_rejected_review_dispatch_is_cancelled_then_rerun_on_hosted_runners(pu
 	h.clock.advance(PENDING_RERUN_RETRY_SECONDS)
 	h.scaler.reconcile()
 	assert _calls(h, "rerun_failed_jobs") == [("rerun_failed_jobs", CI_REPO, CI_RUN)]
+
+
+def test_after_a_ci_boot_pause_only_one_trial_run_is_admitted() -> None:
+	from runner_scaler import reconcile as rc
+
+	h = _ci_harness()
+	other = dict(h.github.run_docs[CI_RUN], id=CI_RUN + 1, display_title="CI [pr:42] [delta]")
+	h.github.run_docs[CI_RUN + 1] = other
+	for n in range(rc.CI_BOOT_FAILURE_LIMIT):
+		_ci_failed_boot(h, CI_RUN, f"dead{n:04d}")
+	h.scaler.ci_runs.clear()
+	h.clock.advance(rc.CI_BOOT_PAUSE_SECONDS + 1)
+	_ci_queue(h, 1)
+	assert h.scaler.handle_event("workflow_job", _ci_event("queued", 2, CI_RUN + 1)) == "queued"
+	h.scaler.reconcile()
+	assert [fields["run"] for fields in h.outcomes("ci_admitted")] == [CI_RUN]
+	assert {"run": CI_RUN + 1, "reason": "ci_boot_failing", "queued_jobs": 1} in h.outcomes("ci_rerouted")
+
+
+def test_a_failed_trial_re_arms_the_pause_with_a_new_alert() -> None:
+	from runner_scaler import reconcile as rc
+
+	h = _ci_harness()
+	for n in range(rc.CI_BOOT_FAILURE_LIMIT):
+		_ci_failed_boot(h, CI_RUN, f"dead{n:04d}")
+	assert len(h.outcomes("ci_boot_paused")) == 1
+	h.clock.advance(rc.CI_BOOT_PAUSE_SECONDS + 1)
+	_ci_failed_boot(h, CI_RUN, "beef0001")
+	assert len(h.outcomes("ci_boot_paused")) == 2
+
+
+def test_a_ci_boot_failure_does_not_reroute_a_run_already_running_on_droplets() -> None:
+	h = _ci_harness()
+	h.scaler.ci_runs[CI_RUN] = {"first_seen": 0.0, "boot_seconds": [60.0], "reserve_used": 1}
+	_ci_failed_boot(h, CI_RUN, "dead0001")
+	assert not h.outcomes("ci_rerouted")
+	# The failed droplet ran no job: its reservation slot is given back, never below 0.
+	assert h.scaler.ci_runs[CI_RUN]["reserve_used"] == 0
+	_ci_failed_boot(h, CI_RUN, "dead0002")
+	assert h.scaler.ci_runs[CI_RUN]["reserve_used"] == 0
+
+
+def test_ci_overflow_keeps_the_last_reading_when_a_scan_read_fails() -> None:
+	from runner_scaler_fakes import T0, iso
+
+	h = _ci_harness()
+	h.github.fail["runs"] = ApiError(502, "bad gateway")
+	h.scaler.reconcile()
+	assert h.scaler.ci_overflow_status()["age_seconds"] == -1
+	# A successful scan records a reading; a later failed scan keeps it, older.
+	del h.github.fail["runs"]
+	h.github.runs[(CI_REPO, "in_progress")] = [{"id": 7, "path": ".github/workflows/ci.yml", "run_attempt": 2, "event": "workflow_dispatch"}]
+	h.github.jobs[7] = [{"id": 70, "name": "lint", "status": "queued", "labels": ["ubuntu-26.04"], "created_at": iso(T0 - 1200)}]
+	h.clock.advance(h.config.full_scan_seconds)
+	h.scaler.reconcile()
+	first = h.scaler.ci_overflow_status()
+	assert first["age_seconds"] == 0 and first["hosted_oldest_queued_seconds"] == 1200 + h.config.full_scan_seconds
+	h.github.fail["runs"] = ApiError(502, "bad gateway")
+	h.clock.advance(h.config.full_scan_seconds)
+	h.scaler.reconcile()
+	kept = h.scaler.ci_overflow_status()
+	assert kept["age_seconds"] == h.config.full_scan_seconds
+	assert kept["hosted_oldest_queued_seconds"] == first["hosted_oldest_queued_seconds"] + h.config.full_scan_seconds
+
+
+def test_an_admitted_run_creates_no_replacement_during_a_ci_boot_pause_then_times_out() -> None:
+	from runner_scaler import reconcile as rc
+
+	h = _ci_harness()
+	_ci_queue(h, 1)
+	h.scaler.reconcile()
+	name = h.do.names()[0]
+	# Another droplet of the run booted earlier, so boot failures do not reroute it.
+	h.scaler.ci_runs[CI_RUN]["boot_seconds"] = [60.0]
+	_ci_failed_boot(h, CI_RUN, "dead0001")
+	h.do.by_name(name)["status"] = "off"
+	h.scaler.reconcile()
+	assert h.scaler.ci_boot_failures == rc.CI_BOOT_FAILURE_LIMIT and h.outcomes("ci_boot_paused")
+	assert h.do.names() == [] and not h.outcomes("ci_rerouted")
+	held = [fields for fields in h.outcomes("skipped") if fields.get("reason") == "ci_boot_paused"]
+	assert held == [{"reason": "ci_boot_paused", "repo": CI_REPO, "run": CI_RUN, "wanted": 1}]
+	h.clock.advance(h.config.ci_queue_fallback_minutes * 60 + 1)
+	h.scaler.reconcile()
+	assert h.do.names() == []
+	assert h.outcomes("ci_rerouted") == [{"run": CI_RUN, "reason": "queue_timeout", "queued_jobs": 1}]
+	# The hold is logged once per run and pause, not on every pass.
+	assert len([fields for fields in h.outcomes("skipped") if fields.get("reason") == "ci_boot_paused"]) == 1
+
+
+def test_a_droplet_inherited_from_before_a_restart_keeps_its_run_from_a_boot_failure_reroute() -> None:
+	h = _ci_harness()
+	_ci_queue(h, 1)
+	h.scaler.reconcile()
+	name = h.do.names()[0]
+	h.github.register(CI_REPO, name, busy=True)
+	# A restart: the droplet is no longer tracked, and the run state is gone.
+	h.scaler.created.pop(name)
+	h.scaler.ci_runs.clear()
+	h.scaler.reconcile()
+	assert h.scaler.ci_runs[CI_RUN].get("booted")
+	_ci_failed_boot(h, CI_RUN, "dead0001")
+	assert not h.outcomes("ci_rerouted")
 
 
 def test_a_rejected_final_ci_run_is_still_only_logged() -> None:
@@ -1078,7 +1154,7 @@ def test_ci_overflow_reports_the_oldest_queued_hosted_job() -> None:
 	h.github.jobs[7] += [{"id": 80 + i, "name": f"tests-system-python ({i})", "status": "in_progress", "labels": ["ubuntu-26.04"], "created_at": iso(T0 - 9000), "started_at": iso(T0 - 5000)} for i in range(8)]
 	h.scaler.reconcile()
 	status = h.scaler.ci_overflow_status()
-	assert status["hosted_oldest_queued_seconds"] == 1200 and status["age_seconds"] == 0
+	assert status["hosted_oldest_queued_seconds"] == 1200 and status["age_seconds"] == 0 and status["complete"] == 1
 	assert h.outcomes("ci_hosted_backlog")[-1]["oldest_queued_seconds"] == 1200
 
 
@@ -1180,7 +1256,7 @@ def test_ci_reservation_shrinks_as_a_run_uses_its_droplets() -> None:
 	h.github.pulls[43] = {"state": "open", "head": {"ref": "ai/issue-8", "sha": CI_SHA, "repo": {"full_name": CI_REPO}}}
 	_ci_queue(h, 1)
 	h.scaler.reconcile()
-	h.scaler.ci_runs[CI_RUN]["droplets"] = reconcile.CI_RUN_RESERVED_JOBS  # one is still live
+	h.scaler.ci_runs[CI_RUN]["reserve_used"] = reconcile.CI_RUN_RESERVED_JOBS  # one is still live
 	assert h.scaler.handle_event("workflow_job", _ci_event("queued", 2, run_id=901, created=T0)) == "queued"
 	h.scaler.reconcile()
 	assert not h.outcomes("ci_rerouted")
@@ -1206,6 +1282,240 @@ def test_ci_ambiguous_create_still_counts_for_the_run_summary() -> None:
 	h.scaler.reconcile()
 	assert h.scaler.ci_runs[CI_RUN]["droplets"] == 1
 	assert "do-runner-ci-900-00000001" in h.scaler.created
+
+
+# --- CI boot isolation (issue #11568) --------------------------------------
+
+
+def _ci_add_run(h: Harness, run_id: int, job_id: int) -> None:
+	h.github.run_docs[run_id] = {**h.github.run_docs[CI_RUN], "id": run_id}
+	assert h.scaler.handle_event("workflow_job", _ci_event("queued", job_id, run_id, created=h.clock())) == "queued"
+
+
+def test_ci_boot_failures_reroute_the_run_and_never_open_the_shared_breaker() -> None:
+	h = _ci_harness(breaker_consecutive=1)
+	_ci_queue(h, 1, 2)
+	h.scaler.reconcile()
+	ci_names = h.do.names()
+	assert len(ci_names) == 2
+	h.do.by_name(ci_names[0])["status"] = "off"  # failed self-check
+	h.queue(5)  # a consumer job queued meanwhile
+	h.scaler.reconcile()
+	assert h.outcomes("boot")[0]["result"] == "failed"
+	assert h.outcomes("ci_rerouted") == [{"run": CI_RUN, "reason": "boot_failed", "queued_jobs": 2}]
+	assert _calls(h, "cancel_run") == [("cancel_run", CI_REPO, CI_RUN)]
+	assert h.breaker.state == CLOSED and "breaker_open" not in h.alerter.keys()
+	# Consumers still get droplets; the rerouted run gets no replacement.
+	assert any(name.startswith("do-runner-digital-pa-") for name in h.do.names())
+	assert [name for name in h.do.names() if name.startswith("do-runner-ci-")] == ci_names[1:]
+	assert "ci_boot_paused" not in h.alerter.keys()  # one failure is below the limit
+
+
+def test_repeated_ci_boot_failures_pause_ci_admission_then_allow_a_trial() -> None:
+	# A fleet cap above the CI cap, so two admitted runs fit (CI_RUN_RESERVED_JOBS).
+	h = _ci_harness(max_droplets=120)
+	_ci_queue(h, 1, 2)
+	h.scaler.reconcile()
+	for name in h.do.names():
+		h.do.by_name(name)["status"] = "off"
+	h.scaler.reconcile()
+	assert h.alerter.keys().count("ci_boot_paused") == 1
+	assert h.outcomes("ci_boot_paused") == [{"failures": 2, "pause_minutes": 30, "reason": "none"}]
+	assert "Consumer droplets are unaffected" in dict(h.alerter.alerts)["ci_boot_paused"]
+	assert h.breaker.state == CLOSED
+	# A new run during the pause is rerouted at admission, with no droplet.
+	h.clock.advance(60)
+	_ci_add_run(h, 901, 11)
+	h.scaler.reconcile()
+	assert {"run": 901, "reason": "ci_boot_failing", "queued_jobs": 1} in h.outcomes("ci_rerouted")
+	assert h.do.names() == []
+	# After the pause one run is admitted as the trial; a concurrent one is rerouted.
+	h.clock.advance(30 * 60)
+	_ci_add_run(h, 902, 21)
+	_ci_add_run(h, 903, 31)
+	h.scaler.reconcile()
+	assert h.outcomes("ci_boot_trial") == [{"run": 902, "failures": 2}]
+	assert {"run": 903, "reason": "ci_boot_failing", "queued_jobs": 1} in h.outcomes("ci_rerouted")
+	trial = h.do.names()
+	assert len(trial) == 1 and trial[0].startswith("do-runner-ci-902-")
+	assert h.alerter.keys().count("ci_boot_paused") == 1
+	# The trial droplet registers: the gate resets and CI admission resumes.
+	h.github.register(CI_REPO, trial[0])
+	h.scaler.reconcile()
+	assert h.outcomes("ci_boot_resumed") == [{"run": 902, "failures": 2}]
+	assert h.scaler.ci_boot_failures == 0
+	_ci_add_run(h, 904, 41)
+	h.scaler.reconcile()
+	assert any(line["run"] == 904 for line in h.outcomes("ci_admitted"))
+	assert not any(line["run"] == 904 for line in h.outcomes("ci_rerouted"))
+
+
+def test_ci_parity_boot_report_reroutes_the_run_without_replacement_droplets() -> None:
+	h = _ci_harness(breaker_consecutive=1)
+	_ci_queue(h, 1, 2)
+	h.scaler.reconcile()
+	first = h.do.names()[0]
+	report = {"result": "boot_failed", "reason": "ci_parity_node_toolcache"}
+	assert h.scaler.handle_boot_report(first, boot_report_token("s", first), report) == (202, "recorded")
+	_ci_queue(h, 3, 4)  # the run's next wave
+	before = h.do.names()
+	summary = h.scaler.reconcile()
+	assert summary["created"] == 0 and h.do.names() == before
+	assert h.outcomes("ci_rerouted") == [{"run": CI_RUN, "reason": "ci_parity_failed", "queued_jobs": 4}]
+	assert h.breaker.state == CLOSED
+	assert first in h.scaler.boot_reports  # left for the boot verdict
+	# The droplet powers off: the verdict takes the report and still stays out of the breaker.
+	h.do.by_name(first)["status"] = "off"
+	h.scaler.reconcile()
+	assert h.outcomes("boot")[-1]["reported"] == "boot_failed:ci_parity_node_toolcache"
+	assert first not in h.scaler.boot_reports
+	assert len(h.outcomes("ci_rerouted")) == 1 and h.breaker.state == CLOSED
+	assert not [name for name in h.do.names() if name not in before]
+
+
+def test_a_trial_rerouted_by_a_parity_report_blocks_a_second_trial_until_its_failure_is_counted() -> None:
+	h = _ci_harness(max_droplets=120)
+	_ci_queue(h, 1, 2)
+	h.scaler.reconcile()
+	for name in h.do.names():
+		h.do.by_name(name)["status"] = "off"
+	h.scaler.reconcile()
+	h.clock.advance(31 * 60)
+	_ci_add_run(h, 902, 21)
+	h.scaler.reconcile()
+	assert h.outcomes("ci_boot_trial") == [{"run": 902, "failures": 2}]
+	trial = h.do.names()
+	assert len(trial) == 1
+	report = {"result": "boot_failed", "reason": "ci_parity_node_toolcache"}
+	assert h.scaler.handle_boot_report(trial[0], boot_report_token("s", trial[0]), report) == (202, "recorded")
+	_ci_add_run(h, 905, 51)
+	h.scaler.reconcile()
+	assert {"run": 902, "reason": "ci_parity_failed", "queued_jobs": 1} in h.outcomes("ci_rerouted")
+	assert {"run": 905, "reason": "ci_boot_failing", "queued_jobs": 1} in h.outcomes("ci_rerouted")
+	assert h.outcomes("ci_boot_trial") == [{"run": 902, "failures": 2}]
+	assert h.do.names() == trial
+	# The trial powers off: its failure is counted and the pause re-arms.
+	h.do.by_name(trial[0])["status"] = "off"
+	h.scaler.reconcile()
+	assert h.scaler.ci_boot_failures == 3 and h.scaler.ci_boot_paused_until > h.clock()
+
+
+def test_ci_parity_report_from_an_inherited_droplet_reroutes_an_admitted_run() -> None:
+	# Issue #11568 review: after a restart the droplet maps to its run through
+	# its repository tag, once the new process has admitted that run.
+	h = _ci_harness(breaker_consecutive=1)
+	_ci_queue(h, 1, 2)
+	h.scaler.reconcile()
+	first = h.do.names()[0]
+	restarted = _restarted(h)
+	for job_id in (1, 2):
+		assert restarted.handle_event("workflow_job", _ci_event("queued", job_id)) == "queued"
+	restarted.reconcile()
+	assert any(line["run"] == CI_RUN for line in h.outcomes("ci_admitted")) and not h.outcomes("ci_rerouted")
+	report = {"result": "boot_failed", "reason": "ci_parity_node_toolcache"}
+	assert restarted.handle_boot_report(first, boot_report_token("s", first), report) == (202, "recorded")
+	for job_id in (3, 4):
+		assert restarted.handle_event("workflow_job", _ci_event("queued", job_id)) == "queued"
+	before = h.do.names()
+	assert restarted.reconcile()["created"] == 0 and h.do.names() == before
+	assert h.outcomes("ci_rerouted") == [{"run": CI_RUN, "reason": "ci_parity_failed", "queued_jobs": 4}]
+	# An inherited droplet's boot is never counted: no gate failure, breaker closed.
+	assert restarted.ci_boot_failures == 0 and h.breaker.state == CLOSED
+
+
+def test_ci_parity_report_stored_before_the_first_post_restart_admission_creates_no_droplet() -> None:
+	# Issue #11568 review: the report lands before the restarted process admits
+	# the run; the pass that admits it must reroute it before any create.
+	h = _ci_harness(breaker_consecutive=1)
+	_ci_queue(h, 1, 2)
+	h.scaler.reconcile()
+	first = h.do.names()[0]
+	restarted = _restarted(h)
+	report = {"result": "boot_failed", "reason": "ci_parity_node_toolcache"}
+	assert restarted.handle_boot_report(first, boot_report_token("s", first), report) == (202, "recorded")
+	for job_id in (1, 2, 3, 4):
+		assert restarted.handle_event("workflow_job", _ci_event("queued", job_id)) == "queued"
+	before = h.do.names()
+	assert restarted.reconcile()["created"] == 0 and h.do.names() == before
+	assert h.outcomes("ci_rerouted") == [{"run": CI_RUN, "reason": "ci_parity_failed", "queued_jobs": 4}]
+	assert restarted.ci_boot_failures == 0 and h.breaker.state == CLOSED
+
+
+def test_ci_parity_report_stored_mid_pass_stops_creates_for_an_already_admitted_run() -> None:
+	# Issue #11568 review: the webhook thread stores the report while the pass
+	# is creating another run's droplets; the later, already-admitted run must
+	# be rerouted before its own creates.
+	h = _ci_harness(max_droplets=120)
+	_ci_queue(h, 1, 2)
+	h.scaler.reconcile()
+	h.clock.advance(60)
+	_ci_add_run(h, 901, 11)
+	h.scaler.reconcile()
+	assert {line["run"] for line in h.outcomes("ci_admitted")} == {CI_RUN, 901}
+	other = next(name for name in h.do.names() if name.startswith("do-runner-ci-901-"))
+	create = h.do.create_droplet
+	stored: list[str] = []
+
+	def create_then_report(**kwargs: object) -> dict:
+		if not stored and str(kwargs["name"]).startswith(f"do-runner-ci-{CI_RUN}-"):
+			report = {"result": "boot_failed", "reason": "ci_parity_node_toolcache"}
+			stored.append(str(h.scaler.handle_boot_report(other, boot_report_token("s", other), report)))
+		return create(**kwargs)
+
+	h.do.create_droplet = create_then_report
+	_ci_queue(h, 3)
+	assert h.scaler.handle_event("workflow_job", _ci_event("queued", 12, 901, created=h.clock())) == "queued"
+	before = h.do.names()
+	h.scaler.reconcile()
+	assert stored == [str((202, "recorded"))]
+	assert [name for name in h.do.names() if name not in before and name.startswith("do-runner-ci-901-")] == []
+	assert h.outcomes("ci_rerouted") == [{"run": 901, "reason": "ci_parity_failed", "queued_jobs": 2}]
+
+
+def test_ci_parity_report_during_a_create_stops_more_creates_for_the_same_run() -> None:
+	h = _ci_harness()
+	_ci_queue(h, 1)
+	h.scaler.reconcile()
+	first = h.do.names()[0]
+	_ci_queue(h, 2, 3, 4)
+	create_droplet_for_ci = h.do.create_droplet
+
+	def create_then_report(**kwargs: object) -> dict:
+		created_droplet = create_droplet_for_ci(**kwargs)
+		assert h.scaler.handle_boot_report(first, boot_report_token("s", first), {"result": "boot_failed", "reason": "ci_parity_node_toolcache"}) == (202, "recorded")
+		return created_droplet
+
+	h.do.create_droplet = create_then_report
+	assert h.scaler.reconcile()["created"] == 1
+	assert len(h.do.names()) == 2  # the in-flight create completes, but no more start
+	assert h.outcomes("ci_rerouted") == [{"run": CI_RUN, "reason": "ci_parity_failed", "queued_jobs": 4}]
+	assert _calls(h, "cancel_run") == [("cancel_run", CI_REPO, CI_RUN)]
+	assert first in h.scaler.boot_reports and h.breaker.state == CLOSED
+
+
+def test_ci_parity_report_from_an_inherited_droplet_leaves_an_unadmitted_run_alone() -> None:
+	h = _ci_harness()
+	_ci_queue(h, 1, 2)
+	h.scaler.reconcile()
+	first = h.do.names()[0]
+	restarted = _restarted(h)
+	report = {"result": "boot_failed", "reason": "ci_parity_node_toolcache"}
+	assert restarted.handle_boot_report(first, boot_report_token("s", first), report) == (202, "recorded")
+	restarted.reconcile()
+	assert not h.outcomes("ci_rerouted") and not _calls(h, "cancel_run")
+
+
+def test_a_consumer_droplet_named_like_a_ci_droplet_still_feeds_the_breaker() -> None:
+	consumer = "shubhodeep1/ci-123"
+	h = Harness(repos=(consumer,), ci_repo=CI_REPO, breaker_consecutive=1)
+	assert h.queue(1, repo=consumer) == "queued"
+	h.scaler.reconcile()
+	name = h.do.names()[0]
+	assert name.startswith("do-runner-ci-123-")
+	h.do.by_name(name)["status"] = "off"
+	h.scaler.reconcile()
+	assert "breaker_open" in h.alerter.keys()
+	assert not h.outcomes("ci_rerouted") and not _calls(h, "cancel_run")
 
 
 # --- warm pool (RUNNER_SCALER_WARM_POOL) -----------------------------------
@@ -1511,6 +1821,17 @@ def test_an_internal_run_that_does_not_qualify_is_rerouted(run_overrides: dict, 
 	assert h.outcomes("ci_rerouted") == [{"run": CI_RUN, "reason": "rejected", "queued_jobs": 1}]
 
 
+def test_a_rejected_internal_re_run_attempt_is_re_run_on_hosted_runners() -> None:
+	h = _ci_harness({**INTERNAL_RUN, "run_attempt": 2})
+	_ci_queue(h, 1)
+	h.scaler.reconcile()
+	assert h.outcomes("ci_rerouted") == [{"run": CI_RUN, "reason": "rejected", "queued_jobs": 1}]
+	h.clock.advance(PENDING_RERUN_RETRY_SECONDS)
+	h.scaler.reconcile()
+	assert _calls(h, "rerun_failed_jobs") == [("rerun_failed_jobs", CI_REPO, CI_RUN)]
+	assert not any(fields.get("reason") == "already_rerun" for fields in h.outcomes("ci_reroute_skipped"))
+
+
 @pytest.mark.parametrize("workflow", ["runner-image-rebake.yml", "runner-scaler-health-probe.yml", "runner-env-gap-check.yml", "rollback-stable.yml"])
 def test_runner_and_rollback_workflows_never_get_a_droplet(workflow: str) -> None:
 	h = _ci_harness({**INTERNAL_RUN, "path": f".github/workflows/{workflow}"})
@@ -1691,6 +2012,31 @@ def test_a_job_left_unassigned_beside_an_idle_runner_gets_one_fresh_droplet() ->
 	assert len(h.do.droplets) == 2
 
 
+def test_a_full_repository_wide_page_keeps_internal_jobs_and_reports_incomplete() -> None:
+	# The repository-wide listing reads one page per status: when it is full, an
+	# internal run's known job may sit in an unread run, so the complete
+	# rebuild of the workflow-filtered passes must not drop it.
+	h = _ci_harness(INTERNAL_RUN, scan_max_runs=2)
+	_ci_queue(h, 1)
+	original = h.github.list_runs
+
+	def list_runs(repo: str, *, status: str, per_page: int, workflow: str = "") -> list:
+		if workflow:
+			return []
+		original(repo, status=status, per_page=per_page, workflow=workflow)
+		return [{"id": 70 + n, "path": ".github/workflows/other.yml", "run_attempt": 1, "event": "push"} for n in range(per_page)]
+
+	h.github.list_runs = list_runs
+	h.scaler.reconcile()
+	assert h.outcomes("ci_admitted") == [{"run": CI_RUN, "pr": None, "queued_jobs": 1}]
+	h.clock.advance(h.config.full_scan_seconds + 1)
+	h.scaler.reconcile()
+	assert list(h.scaler.ci_queued.get(CI_RUN, {})) == [1]
+	assert h.scaler.ci_overflow_status()["complete"] == 0
+	assert h.outcomes("ci_hosted_backlog")[-1]["complete"] == 0
+	assert any(fields.get("reason") == "page_full" and fields.get("workflow") == "" for fields in h.outcomes("scan_incomplete"))
+
+
 def _ci_queue_4gb(h: Harness, *job_ids: int) -> None:
 	for job_id in job_ids:
 		event = _ci_event("queued", job_id)
@@ -1784,6 +2130,58 @@ def test_the_8gb_list_variable_can_be_turned_off() -> None:
 
 	assert from_env({}).ci_8gb_jobs_variable == "CW_CI_8GB_JOBS"
 	assert from_env({"RUNNER_SCALER_CI_8GB_JOBS_VARIABLE": "off"}).ci_8gb_jobs_variable == ""
+
+
+def test_an_oom_report_from_a_consumer_droplet_whose_name_looks_like_ci_changes_no_list() -> None:
+	# A consumer repository with slug `ci-900-4gb` makes `do-runner-ci-900-4gb-<hex>`.
+	h = _ci_harness(public_url=PUBLIC_URL, repos=("shubhodeep1/ci-900-4gb",))
+	_job_resources(h, "do-runner-ci-900-4gb-00000001", "job=tests-system-python oom_kills=1")
+	h.scaler.created["do-runner-ci-900-4gb-00000002"] = (h.clock(), "shubhodeep1/ci-900-4gb")
+	_job_resources(h, "do-runner-ci-900-4gb-00000002", "job=tests-system-python oom_kills=1")
+	h.scaler.reconcile()
+	assert "CW_CI_8GB_JOBS" not in h.github.variables and not h.outcomes("ci_4gb_oom")
+
+
+def test_a_non_ascii_oom_kill_count_is_ignored() -> None:
+	h = _ci_harness(public_url=PUBLIC_URL)
+	_job_resources(h, "do-runner-ci-900-4gb-00000001", "job=tests-system-python oom_kills=²")
+	assert not h.outcomes("ci_4gb_oom")
+
+
+def test_an_idle_4gb_runner_does_not_hold_a_full_size_jobs_queue_timeout() -> None:
+	h = _ci_harness()
+	_ci_queue_4gb(h, 1)
+	h.scaler.reconcile()
+	small = h.do.names()[0]
+	h.github.register(CI_REPO, small)  # online and idle: supply only for the -4gb job
+	h.do.fail["create"] = ApiError(422, "no capacity")
+	_ci_queue(h, 2)
+	h.scaler.reconcile()
+	assert not h.outcomes("ci_rerouted")
+	h.clock.advance(h.config.ci_queue_fallback_minutes * 60 + 1)
+	h.scaler.reconcile()
+	assert h.outcomes("ci_rerouted") == [{"run": CI_RUN, "reason": "queue_timeout", "queued_jobs": 2}]
+
+
+def test_a_full_size_create_does_not_hold_a_starved_4gb_jobs_queue_timeout() -> None:
+	h = _ci_harness()
+	real_create = h.scaler._create
+
+	def create(pool, now, warm=False, *, ci_run=None, ci_size=""):
+		if ci_size == "4gb":
+			return False  # no 4 GB capacity: the create leaves no droplet
+		return real_create(pool, now, warm, ci_run=ci_run, ci_size=ci_size)
+
+	h.scaler._create = create
+	_ci_queue_4gb(h, 1)
+	_ci_queue(h, 2)
+	h.scaler.reconcile()
+	assert len(h.do.names()) == 1
+	h.clock.advance(h.config.ci_queue_fallback_minutes * 60 + 1)
+	# A new full-size job gets a droplet this pass; the 4 GB job still has none.
+	_ci_queue(h, 3)
+	h.scaler.reconcile()
+	assert h.outcomes("ci_rerouted") == [{"run": CI_RUN, "reason": "queue_timeout", "queued_jobs": 3}]
 
 
 def _stuck_harness(suffix: str = " [delta]", wait: int = 1000, started: int = 2, queued: tuple[str, ...] = ("tests-main-delta", "lint"), run_overrides: dict | None = None, **config: object) -> Harness:
@@ -2041,6 +2439,25 @@ def test_a_refused_dispatch_keeps_the_scan_within_its_move_limit(error: ApiError
 	# A rate limit or a 403 stops the scan; any other non-422 refusal keeps its slot used.
 	assert len(_calls(h, "dispatch")) == (2 if error.status == 404 else 1)
 	assert not h.outcomes("ci_moved") and not h.scaler.ci_move_skipped_runs
+
+
+@pytest.mark.parametrize("error, reads", [(ApiError(403, "forbidden"), 1), (RateLimited(429, "slow down"), 1), (ApiError(502, "bad gateway"), 3)])
+def test_a_refused_pull_read_stops_the_scan_on_a_rate_limit(error: ApiError, reads: int) -> None:
+	from runner_scaler_fakes import iso
+
+	h = _stuck_harness(ci_max_droplets=200, max_droplets=280)
+	runs = []
+	for n, wait in ((1, 1000), (2, 3000), (3, 2000)):
+		sha = str(n) * 40
+		runs.append({**h.github.run_docs[77], "id": 200 + n, "display_title": f"CI [pr:{n}] [delta]", "head_sha": sha, "head_branch": f"ai/issue-{n}"})
+		h.github.pulls[n] = {"state": "open", "head": {"ref": f"ai/issue-{n}", "sha": sha, "repo": {"full_name": CI_REPO}}}
+		h.github.jobs[200 + n] = [{"id": 2000 + n, "name": "tests-main-delta", "status": "queued", "labels": ["ubuntu-latest"], "created_at": iso(h.clock() - wait)}]
+	h.github.runs[(CI_REPO, "queued")] = runs
+	h.github.fail["get_pull"] = error
+	h.scaler.reconcile()
+	# A rate limit or a 403 stops the scan; any other read failure moves on to the next run.
+	assert len(_calls(h, "get_pull")) == reads
+	assert _calls(h, "dispatch") == [] and not h.scaler.ci_move_skipped_runs
 
 
 def test_at_most_two_runs_move_per_scan_longest_wait_first() -> None:

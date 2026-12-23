@@ -17,6 +17,9 @@ after validating each run, within RUNNER_SCALER_CI_MAX_DROPLETS (capped by
 RUNNER_SCALER_MAX_DROPLETS), on RUNNER_SCALER_CI_DROPLET_SIZE droplets, and
 reroutes a run to GitHub-hosted runners when it cannot serve it within
 RUNNER_SCALER_CI_QUEUE_FALLBACK_MINUTES. Empty (the default) changes nothing.
+A CI droplet's boot failure never feeds the consumer circuit breaker (issue
+#11568): it reroutes its run, and RUNNER_SCALER_CI_BOOT_FAILURE_LIMIT failures
+in a row pause CI admission for RUNNER_SCALER_CI_BOOT_PAUSE_MINUTES.
 """
 
 from __future__ import annotations
@@ -102,6 +105,9 @@ class Config:
 	# While the overflow is on, restart on droplets a final-CI run that is stuck
 	# in the GitHub-hosted queue and has barely begun.
 	ci_move_stuck_runs: bool = True
+	# CI boot failures in a row that pause CI admission, and the pause (issue #11568).
+	ci_boot_failure_limit: int = 2
+	ci_boot_pause_minutes: int = 30
 	# The CI repository variable listing ci.yml job ids moved off 4 GB after an
 	# OOM kill on a 4 GB CI droplet ("off" disables).
 	ci_8gb_jobs_variable: str = "CW_CI_8GB_JOBS"
@@ -309,6 +315,8 @@ def from_env(env: Mapping[str, str], log: LogFn = default_log) -> Config:
 		ci_8gb_jobs_variable=("" if env.get("RUNNER_SCALER_CI_8GB_JOBS_VARIABLE", "").strip().lower() == "off" else _str(env, "RUNNER_SCALER_CI_8GB_JOBS_VARIABLE", defaults.ci_8gb_jobs_variable, re.compile(r"^[A-Z][A-Z0-9_]{0,99}$"), log)),
 		ci_overflow_variable=("" if env.get("RUNNER_SCALER_CI_OVERFLOW_VARIABLE", "").strip().lower() == "off" else _str(env, "RUNNER_SCALER_CI_OVERFLOW_VARIABLE", defaults.ci_overflow_variable, re.compile(r"^[A-Z][A-Z0-9_]{0,99}$"), log)),
 		ci_queue_fallback_minutes=_int(env, "RUNNER_SCALER_CI_QUEUE_FALLBACK_MINUTES", defaults.ci_queue_fallback_minutes, 1, 120, log),
+		ci_boot_failure_limit=_int(env, "RUNNER_SCALER_CI_BOOT_FAILURE_LIMIT", defaults.ci_boot_failure_limit, 1, 100, log),
+		ci_boot_pause_minutes=_int(env, "RUNNER_SCALER_CI_BOOT_PAUSE_MINUTES", defaults.ci_boot_pause_minutes, 1, 1440, log),
 		rerun_enabled=_bool(env, "RUNNER_SCALER_RERUN_ENABLED", defaults.rerun_enabled, log),
 		ci_move_stuck_runs=_bool(env, "RUNNER_SCALER_CI_MOVE_STUCK_RUNS", defaults.ci_move_stuck_runs, log),
 		dry_run=_bool(env, "RUNNER_SCALER_DRY_RUN", defaults.dry_run, log),

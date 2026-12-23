@@ -85,6 +85,12 @@ services:
       - key: RUNNER_SCALER_CI_QUEUE_FALLBACK_MINUTES
         scope: RUN_TIME
         value: "8"
+      # The coding-workflows Actions variable the scaler keeps "true" while
+      # GitHub-hosted runners are backed up (needs the App's "Variables: read
+      # and write"); "off" stops every read and write.
+      - key: RUNNER_SCALER_CI_OVERFLOW_VARIABLE
+        scope: RUN_TIME
+        value: CW_DO_OVERFLOW
       # Droplets post boot-failure reports to <this>/boot-report.
       - key: RUNNER_SCALER_PUBLIC_URL
         scope: RUN_TIME
