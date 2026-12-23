@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_merge_train.sh:654-680 | severity=high | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: In `_mt_pr_is_priority`, the `unknown) ;;` arm (line 662) lets a PR with an `ai/issue-<M>` head, its own wanted label and a null cached `cross_repo` fall through to the linked-issue rules (lines 666-680), which never read `cross_repo`; if linked issue M has a wanted label, the function returns 0 (priority), while the jq `pr_priority_lane_verified` (scripts/pr_checks_lib.sh:7280-7281) returns null for the same input.\n  WHY: The blocker-bypass caller at review_merge_train.sh:480 can then set `cand_priority=\"yes\"` and skip a blocker whose fork state could not be verified, while the lane holds it as unknown; `ParityTest.OWN_CASES` (tests/test_review_priority_lane.py:667-678) has no row for this input. Reviewers disagree on severity: NIT (sonnet), MAJOR (luna, glm); the highest is used. anthropic_claude-opus-5_5 checked this finding and did not adopt it: it says the behaviour matches pre-#11757, the header comment at lines 640-643 documents it, and `cross_repo` is null only on a malformed node.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/review_merge_train.sh:`_mt_pr_is_priority`, lines 654 and 662 (`elif .cross_repo != false then \"unknown\"` and `unknown) ;;`), then the linked-issue rules at lines 666-680 | severity=NIT | confidence=3\n  PROBLEM: For an `ai/issue-<M>` head with its own wanted label, a null cached `cross_repo` and a wanted label on linked issue M, the shell returns 0 (priority) while jq `pr_priority_lane_verified` returns null. The agents.d fragment and the `ParityTest` docstring both claim the two agree, and `OWN_CASES` has no row for this input.\n  WHY: Only a null `cross_repo` triggers it, which comes from partial or legacy cache entries. The merge train's blocker bypass would treat the PR as priority while the sweep and lane treat it as unknown. Suggested fix: `unknown) return 2 ;;` at line 662 and simplify line 668 (about 3 lines), plus add the `OWN_CASES` row `(\"ai/issue-5\", \"ai/issue-5\", None, [\"ai:priority\"], [(5, [\"ai:priority\"])], \"null\")` (2 related items: CORRECTNESS finding + HARDENING_SUGGESTION; HARDENING_RISK_SCORE: 1).\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/review_merge_train.sh:`_mt_pr_is_priority`, lines 662-680 | severity=MAJOR | confidence=4\n  PROBLEM: When a PR has a wanted label, `cross_repo` is unknown and the head is `ai/issue-<M>`, the `unknown` case falls through to the linked-issue check, which returns priority instead of unknown if issue M has a wanted label.\n  WHY: `_mt_pr_meta_prefetch` keeps a missing or non-boolean `isCrossRepository` as `cross_repo: null` (line 615). The merge train can then treat priority as verified, contrary to the required unknown result and to the priority-lane implementation.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/review_merge_train.sh:lines 657-664 (the `case \"${own_label_state}\"` in `_mt_pr_is_priority`: `fork) return 1 ;;` / `unknown) ;;`), with the divergence site at scripts/pr_checks_lib.sh:7280-7281 and the null mapping at scripts/review_merge_train.sh:615 | severity=MAJOR | confidence=4\n  PROBLEM: An `ai/issue-<M>` head with its own wanted label and a null cached `cross_repo` falls through `unknown) ;;` to the linked-issue rules (lines 666-680), which never check `cross_repo`, and returns 0 if issue M has a wanted label. The jq lane returns null (pr_checks_lib.sh:7281). This breaks the parity required by the issue spec (\"Unknown fork state or head name stays null\"). The last run fixed only the fork half (`fork) return 1 ;;`).\n  WHY: The blocker-bypass caller at review_merge_train.sh:480 sets `cand_priority=\"yes\"` and skips the older blocker (`action=\"skip\"`) while the lane keeps it. `ParityTest.OWN_CASES` (tests/test_review_priority_lane.py:667-678) lacks the row, and `issue_head_own_label_unknown_fork` (tests/test_review_priority_lane.py:721-722) checks only jq. Suggested fix: return 2 unconditionally on `unknown` at line 662 and add the missing `OWN_CASES` rows (about 4 lines) (2 related items: CORRECTNESS finding + HARDENING_SUGGESTION).\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "11f70de4d9837c7660c5f6c63f867d3f39dbadaca83c5e3e349a09bd901c4f6d",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11759,
+    "run_id": "51218892661",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51218892661",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261223014950_f4b1f31408",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11759,
+    "run_id": "51218892661"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-23T01:49:50Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
