@@ -5359,6 +5359,18 @@ _merge_lease_skips_normalize()
 # good on that head (_merge_lease_skip_release_token, _merge_lease_skip_block).
 # Switch: MERGE_LEASE_GREEN_UNPARK_ENABLED (default true; only `false` turns
 # it off, and with it the `parked_at=` lines).
+# Issue #11787: a hard `revoked_final_ci_failed` /
+# `revoked_final_ci_job_failed` entry (written when the holder's final CI
+# failed on its head) is reached as a candidate again at once
+# (_merge_lease_final_ci_green_due), with no age cap. It is granted only when
+# _merge_lease_green_unpark_confirmed <head> passes: a confirmed pipeline
+# head-gate success and a newest `ci/final` `success` in the same statuses
+# read. Statuses come newest first and the entry was written while the
+# newest `ci/final` was a failure, so a newest success shows the final CI
+# went green after the entry was written. The grant write then drops the
+# entry (_merge_lease_skip_block keeps neither token), and no
+# `unparked_green_spent` marker is written: a new failure writes a new hard
+# entry. The same switch turns it off.
 # No API call in any of these.
 # _merge_lease_skip_reason_is_soft <reason>: 0 when <reason> (the third
 # field; empty for a two-field entry) is a soft reason.
@@ -5569,6 +5581,37 @@ _merge_lease_green_unpark_due()
 		[ "${gd_at}" -gt 0 ] && [ "${gd_at}" -le "${gd_now}" ] || continue
 		[ $((gd_now - gd_at)) -ge "${gd_cap}" ] || continue
 		printf '%s:%s\n' "${gd_pr}" "${gd_head}"
+	done <<< "$(_merge_lease_skips_normalize "${MERGE_LEASE_SKIPS:-}")"
+	return 0
+}
+
+# _merge_lease_final_ci_green_due <exclude PRs> (issue #11787): the `pr:head`
+# pairs (one per line) whose newest MERGE_LEASE_SKIPS entry is
+# `revoked_final_ci_failed` or `revoked_final_ci_job_failed`. <exclude PRs>
+# (whitespace- or comma-separated) are the PRs holding a row in the record as
+# read. No age cap: the caller grants such a head only on
+# _merge_lease_green_unpark_confirmed. Nothing with revocation or
+# MERGE_LEASE_GREEN_UNPARK_ENABLED off. No API call.
+_merge_lease_final_ci_green_due()
+{
+	local fgd_exclude fgd_line fgd_pr fgd_head fgd_why
+	_merge_lease_revoke_enabled || return 0
+	_merge_lease_green_unpark_enabled || return 0
+	[ -n "${MERGE_LEASE_SKIPS:-}" ] || return 0
+	fgd_exclude=" $(printf '%s' "${1:-}" | tr ',\n\t' '   ') "
+	while IFS= read -r fgd_line; do
+		[[ "${fgd_line}" =~ ^([1-9][0-9]*):([0-9a-f]{40}):([a-z][a-z_]{0,39})$ ]] || continue
+		fgd_pr="${BASH_REMATCH[1]}"
+		fgd_head="${BASH_REMATCH[2]}"
+		fgd_why="${BASH_REMATCH[3]}"
+		case "${fgd_why}" in
+			revoked_final_ci_failed|revoked_final_ci_job_failed) ;;
+			*) continue ;;
+		esac
+		case "${fgd_exclude}" in
+			*" ${fgd_pr} "*) continue ;;
+		esac
+		printf '%s:%s\n' "${fgd_pr}" "${fgd_head}"
 	done <<< "$(_merge_lease_skips_normalize "${MERGE_LEASE_SKIPS:-}")"
 	return 0
 }

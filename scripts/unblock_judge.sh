@@ -101,6 +101,15 @@
 # Log keys: UNBLOCK_JUDGE item=<n> op=own_prs outcome=ok|unknown count=<k> reason=<token>,
 # UNBLOCK_JUDGE item=<n> op=reissue outcome=refused reason=own_pr_green|own_pr_lease_wait|own_pr_unknown pr=<m|unknown>,
 # UNBLOCK_JUDGE item=<n> op=reissue outcome=own_pr_closed pr=<m> new=<k>,
+# UNBLOCK_OWN_PR_HOLD_HANDBACK_ENABLED (default true; #11787; only `false`, any
+# case, turns it off; read from the script environment only): an unmet
+# `pr_on_branch` hold of an issue at `needs-human` (with `ai:done`) that waits
+# on the issue's own approved, green implementation PR (context.json
+# `own_prs`, the hold check's PR read) removes `ai:needs-human` and closes the
+# hold as `expired`, so the normal merge path owns the PR; it never merges
+# the PR itself (unblock_actions.py own-pr-hold-handback; no extra API call).
+# Log keys: UNBLOCK_JUDGE item=<n> kind=<k> stop=<s> op=hold hold=pr_on_branch ref=<r> outcome=handed_back reason=own_pr_green pr=<m>,
+# UNBLOCK_JUDGE item=<n> op=hold hold=pr_on_branch ref=<r> outcome=skip reason=label_failed,
 # UNBLOCK_FIXUP_HEAD_ROUTING_ENABLED (default true; #10383; `false` off, any
 # other value off with a warning; also read by scripts/unblock_actions.py):
 # a standalone trusted PR's `descope` / `operator_step` fix-up carries
@@ -5101,6 +5110,26 @@ ${rearm_unknown_marker}}
 					hold_reason="max_days"
 					;;
 				unmet)
+					# Issue #11787: a hold on the item's own approved, green PR waits on
+					# itself; hand the item back to the merge path (never a merge here).
+					if [ "${hold_kind}" = "pr_on_branch" ] && [ "${ITEM_KIND}" = "issue" ] \
+						&& [ -s "${RUNTIME_DIR}/hold_pr_facts.json" ]; then
+						local handback_file="${RUNTIME_DIR}/own_pr_hold_handback.json" handback_pr=""
+						if unblock_py "${SUPPORT_DIR}/scripts/unblock_actions.py" own-pr-hold-handback --context-file "${RUNTIME_DIR}/context.json" \
+							--kind "${hold_kind}" --ref "${hold_ref}" --pr-facts-file "${RUNTIME_DIR}/hold_pr_facts.json" > "${handback_file}" 2>/dev/null \
+							&& [ "$(jq -r '.decision // ""' "${handback_file}" 2>/dev/null)" = "handback" ]; then
+							handback_pr="$(jq -r '.pr // "" | tostring' "${handback_file}" 2>/dev/null | tr -cd '0-9')"
+							if unblock_run_ops "${handback_file}"; then
+								unblock_patch_comment "${hold_id}" "Stopped waiting for ${hold_desc}: it is this item's own pull request, and it is approved and green, so the unblock judge handed the item back to the merge path. The unblock judge never merges the pull request itself.
+
+<!-- ai:unblock-wait:v1 item=${ITEM} hold=${hold_kind} ref=${hold_ref}${hold_delivers_token} expired -->" \
+									|| unblock_log "item=${ITEM} op=hold hold=${hold_kind} ref=${hold_ref} outcome=warn reason=hold_refresh_failed"
+								unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} op=hold hold=${hold_kind} ref=${hold_ref} outcome=handed_back reason=own_pr_green pr=${handback_pr:-unknown}"
+								return 0
+							fi
+							unblock_log "item=${ITEM} op=hold hold=${hold_kind} ref=${hold_ref} outcome=skip reason=label_failed"
+						fi
+					fi
 					if [ "$(unblock_hours_since "${hold_at}")" -lt "$(unblock_wait_max_hours)" ]; then
 						# Issue #11273: a pr_mergeable hold keeps naming the conflicting files and the merge.
 						local hold_cap_text="" rearm_applies="false" rearm_claimed="false"
