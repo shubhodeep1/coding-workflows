@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/cs_verdict.py:121-158 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: In `_scan_last_object`, a decode error sets `skip_until = max(skip_until, exc.pos)`, which blocks only candidates that start before the error position. When a malformed outer object has its syntax error before a complete nested object (e.g. `{\"wrapper\" broken, \"reply\": {<valid verdict>}}`), the nested object passes `index >= skip_until` and is accepted as `last_object`. This contradicts the new docstring, which says a malformed outer object \"never yields one of its nested objects\".\n  WHY: `classify_reply` accepts the nested verdict when the schema, ticket_id, mode and outcome checks pass. `CS_REPLY_SHAPE` then logs `outcome=accepted form=last_object` instead of `not_json`, and the new test `test_broken_outer_object_never_yields_a_nested_object` covers only errors that come after the nested object. Severity is disputed: anthropic_claude-opus-5_5 rated it NIT (a contract and diagnostics problem, not a trust-boundary problem, with a docstring fix as the minimal fix); openai_gpt-6-luna and z-ai_glm-5_3-flash rated it MAJOR. The highest rating is used here (MAJOR\u2192high).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- scripts/cs_verdict.py:`_scan_last_object`, docstring lines 122-125 compared with the acceptance check at lines 148-158 (`skip_until = max(skip_until, exc.pos)` and then `if isinstance(value, dict) and not constants and index >= skip_until`) | severity=NIT | confidence=4\n  PROBLEM: The docstring says a truncated or malformed outer object \"never yields one of its nested objects\", but a failed decode blocks only candidates that start before `exc.pos`. In `Here:\\n{\"wrapper\" broken, \"reply\": {<valid verdict>}}` the nested verdict is stored as `last`, returned as `last_object`, and accepted by `validate_verdict`.\n  WHY: The reply is logged as `CS_REPLY_SHAPE ... outcome=accepted form=last_object` instead of `not_json`, and the new test covers only errors after the nested object. Impact is limited because every schema, ticket_id, mode, outcome/mode and size check still applies. The minimal fix is to narrow the docstring and name the residual case (hardening suggestion: about 3 lines in the `_scan_last_object` docstring, lines 122-125; HARDENING_RISK_SCORE: 1). (2 related items)\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/cs_verdict.py:`_scan_last_object`, lines 148\u2013157 | severity=MAJOR | confidence=5\n  PROBLEM: A decode error only blocks objects that start before the error position, so a valid object nested inside a malformed outer structure can still be accepted.\n  WHY: For `{\"wrapper\" broken, \"reply\": {\"ticket_id\": ...}}`, the decoder error sets `skip_until` before the nested object starts, so that object passes `index >= skip_until` and is extracted and accepted as a verdict.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/cs_verdict.py:`_scan_last_object`, lines 148-158 (docstring lines 121-128) | severity=MAJOR | confidence=4\n  PROBLEM: A `json.JSONDecodeError` blocks only objects that start before `exc.pos`, so in `{\"a\" 1, \"x\":{...verdict...}}` the nested object is accepted as `last_object`. The docstring says a malformed outer object \"never yields one of its nested objects\" (line 123-124), and the new test (tests/test_cs_investigate.py:691-692) asserts that contract.\n  WHY: `classify_reply` accepts a reply that the documented contract says must be `not_json`, and `CS_REPLY_SHAPE` logs `outcome=accepted form=last_object`. The minimal fix is to correct the docstring to the precise rule; a full fix would need a string-aware bracket matcher. Runtime acceptance stays bounded by the schema, ticket, mode and outcome checks.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "4a1148d14b282530f03a5534be0e8e88be8ea449784f805fa529ab1fc8843999",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11769,
+    "run_id": "51251527126",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51251527126",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261223052028_8afef4f946",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11769,
+    "run_id": "51251527126"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-23T05:20:28Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
