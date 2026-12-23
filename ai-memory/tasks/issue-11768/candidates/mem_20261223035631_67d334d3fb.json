@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: The fix for the TFMS timeout depends on evidence that only a later run can produce. What should this PR do for Part 2?\nChoices:\nA) Only make the timeout result name the running phase and test (with a log tail where one is available). Leave the 900s limit and the self-test work unchanged. Choosing between skipping work and raising the limit waits for a follow-up issue, filed once a release check has produced the evidence. (RECOMMENDED)\nB) Add the timeout diagnostics, and in the same PR also make a best-guess change now (skip work the check likely does not need, or raise `VALIDATION_REFRESH_SELF_TEST_TIMEOUT_SECONDS` within the 1800s cap), without the new evidence.\nC) Add the timeout diagnostics, and hold this whole issue (Part 1 included) open until a release check has run with them, then pick the Part 2 fix in a later step of the same issue.",
+  "fingerprint": "4d26e919d55813c7188321108bd0348b56e97b7e246db19e5ca105d6a4a919a5",
+  "lineage": {
+    "issue_number": 11768,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "51241581378",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51241581378",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261223035631_67d334d3fb",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 11768,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "51241581378"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #11768 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-23T03:56:31Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
