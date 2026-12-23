@@ -3,8 +3,15 @@
 > **Status: proposed, awaiting operator approval (2026-10-23).** Nothing in
 > this plan is implemented. Items 1-3 of the same incident follow-up (the
 > `.ai/validate.yml` take-base, REST retry-state persistence and the
-> integration park / judge context) ship in the PR that adds this file; see
-> `changelog.d/3933-integration-conflict-recovery.md`.
+> integration park / judge context) ship in the PR that adds this file. That
+> fragment has since been folded into `CHANGELOG.md`; search it for
+> `integration-conflict-duplicate-fix-prevention-plan.md`.
+> Re-checked by the plan autopilot audit on 2026-12-23: still not implemented
+> (`SECURITY_PASS_SHARED_FIX_IMMEDIATE`, `ai:security-shared-fix`,
+> `supersede_with_base` and `INTEGRATION_JUDGE_SUPERSEDE_ENABLED` do not exist).
+> The line numbers below are the 2026-12-23 positions in
+> `scripts/orchestrate_poll_process.sh`. Re-locate each function by name before
+> editing.
 
 ## Summary
 
@@ -34,8 +41,8 @@ This plan prevents that in two places:
 - **New script vs extension:** no new standalone script. D1 extends the
   security-pass fix-up builder and finding classification in
   `scripts/orchestrate_poll_process.sh` (`create_security_pass_fix_issue`
-  ~L7219, `security_pass_record_line_ownership_advisories` ~L7579,
-  `create_security_pass_advisory_followup` ~L7660). D2 extends
+  ~L10336, `security_pass_record_line_ownership_advisories` ~L10696,
+  `create_security_pass_advisory_followup` ~L10777). D2 extends
   `invoke_judge_for_integration_conflict` and `heal_integration_branch_conflict`
   in the same file, plus `scripts/verify_integration_fingerprints.py` and
   `scripts/review_conflict_prepare.sh` (fingerprint file filtering).
@@ -57,7 +64,7 @@ whose *cited line* predates the project (`git blame` outside
 `merge_base..head`) and files a deferred `ai:security` advisory follow-up.
 That did not help here, for two reasons:
 
-1. The fix-up issue body (`scripts/orchestrate_poll_process.sh` ~L7250) tells
+1. The fix-up issue body (`scripts/orchestrate_poll_process.sh` ~L10367) tells
    the implementer: "Fix every instance of each finding's defect class across
    this project's changes, not only the cited line: the re-audit checks
    sibling code paths ... and re-opens the loop if any remain." A finding cited

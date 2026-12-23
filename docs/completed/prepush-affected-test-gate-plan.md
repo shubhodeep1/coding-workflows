@@ -449,6 +449,8 @@ off switch, mirroring `CLAUDE_PR_MERGE_GUARD`.
 
 ## Phases & Merge Strategy
 
+> **Status against the code (plan autopilot audit, 2026-12-23).** P1 to P5 have shipped (agents.md "Pre-push affected-test gate"; #8189, #8190, #8201, #8210): `.claude/hooks/prepush_affected_tests.py` and its `workflow-templates/` copy with the `CLAUDE_PREPUSH_TEST_GATE` off switch and the settings hook entry, `scripts/prepush_test_gate_run.sh`, `orchestrate_lib.py augment-files-touched`, and `PREPUSH_TEST_GATE_MODE` in implement, review autofix, the resolver and heal. The only missing piece is P1 step 7, the interactive-session section in `CLAUDE.md`. Two things have changed for it. The number `§31` is now taken (`## §31. Plan, Then Hand Off to the Pipeline`), so the section takes the next free number after `§34`, with no renumbering (`tests/test_claude_md_section_numbers.py`). And the implement pipeline may not write `CLAUDE.md` (`workflow-templates/CLAUDE.md` is a symlink to it), so this step is a trusted interactive edit, not an orchestrator wave.
+
 Five phases, one PR each. P2-P5 locate the gate module and
 `scripts/prepush_test_gate_run.sh` in the trusted support checkout and skip
 with `PREPUSH_TEST_GATE phase=<p> outcome=skipped reason=module_absent` when

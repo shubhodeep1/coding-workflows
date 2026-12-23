@@ -325,6 +325,13 @@ extracted verbatim (always "Source: extracted from
 
 ## Implementation Steps
 
+> **Drift found by the plan autopilot audit (2026-12-23); nothing in this plan is implemented yet.**
+> - Every `prompts/mode-*.txt` edit (Goals 4-6) must make the same edit in its `prompts/_templates/` twin. `Prompt template parity (quick)` in CI quick fails a PR that edits only one copy.
+> - Goal 8's `agents.md` subsection goes in an `agents.d/<issue>-phase-prompt-header.md` fragment (CLAUDE.md §30). A direct `agents.md` addition fails `scripts/check_agents_md_direct_edits.py`.
+> - The prompt sizes cited in Goal 5 have moved: `mode-validate-generate.txt` 791 lines, `mode-validate-fix-harness.txt` 288, `mode-validate-diagnose.txt` 216, `mode-judge-review-blocked.txt` 249.
+> - Most phase prompts now run on the Claude engine by default (`.github/ai/claude_engine.json` `role_defaults`), with codex-cli only as the capacity fallback. The header block of Goal 4 must therefore stay plain text that both engines read as prompt text.
+> - Goals 1-3 (the `CLAUDE.md` split into `.claude/rules/`) cannot be delivered by an orchestrator project as written, because the implement pipeline may not write `CLAUDE.md` (agents.md, `IMPLEMENTS_MARKER_CLAUDE_MD_UNSET_OPERATOR_STEP`). How to handle them is an open question in the plan autopilot's decision issue. Until it is answered, Goals 1-3 are unchanged.
+
 1. **Create `.claude/rules/` directory and extract every `## §<N>`
    section (§0–§34 today) from `CLAUDE.md`.** New files (each ≈ the size
    of the originating section); the list below shows the naming pattern

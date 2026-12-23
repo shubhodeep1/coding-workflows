@@ -239,6 +239,7 @@ Every phase is one PR to `main` and is independently mergeable. No phase assumes
     - Superseded by #9473: GitHub cannot clear a zero-job queued run (run `43095142301`: `cancel` 409, `force-cancel` 409, `DELETE` 403), so instead of reaping them every active-run guard now ignores a queued run older than `ZOMBIE_RUN_MAX_QUEUED_HOURS`.
 14. **P12 — Contract-list union pre-resolver.** Implements `docs/completed/orchestrator-sync-contract-list-union-plan.md` Phase 1 exactly as written, fresh off `main`. `scripts/sync_contract_list_union.py` may be ported from the closed branch `orchestrator/project-3965`. Done per that plan.
 15. **P13 — Project security pass line ownership and rebinding.** Implements `docs/plans/security-pass-convergence-plan.md` Phase A and Phase B exactly as written (two PRs, any order), fresh off `main`. Project pass only (Q17: A). Done per that plan.
+    - **Status (plan autopilot audit, 2026-12-23):** P1 to P12 are on `main` (for example `MERGE_TRAIN_CONFLICT_CHECK_ENABLED`, `SUPPORT_SCRIPTS_UNIFIED_ENABLED`, `STALL_FINGERPRINT_BREAKER_ENABLED`, `E2E_PHASE4B_QUEUED_GRACE_ENABLED`, the `release_blocker` reporters, `NEEDS_HUMAN_DIGEST_ENABLED`, `DEPENDENCY_WAIT_RESUME_ENABLED`, `scripts/clarify_blocked_verify.sh`, `operator_step_issue.py resolve`, `internal-sync-ai-labels.yml`, `ZOMBIE_RUN_MAX_QUEUED_HOURS`, `scripts/sync_contract_list_union.py`). For P13, rebinding (`SECURITY_PASS_REBOUND`) and line ownership with advisory routing (`SECURITY_AUDIT_LINE_OWNERSHIP=project|off`) shipped. The only open piece is the verified-fixed reporting. `docs/plans/security-pass-convergence-plan.md` owns it (the older plan); this phase lists it as a declared prerequisite and adds no competing implementation.
 
 ## Implementation Steps
 
@@ -479,5 +480,5 @@ None (§10 N/A).
   - Filed #6508, the manifest untracking (PR #6515).
 - Prerequisite PRs: #6204 (unblock judge), #6433 (staging instance fix, phase-failure heal reports), #6464 (Phase 4 bait coverage).
 - Related merged work: #6377 (autofix cap, security exhaustion judge), #6201 (single-issue security pass), #6176 (session automation retired).
-- Plans: `docs/plans/replace-claude-sessions-with-cli-engine-plan.md`, `docs/plans/confine-human-steps-to-activation-plan.md`, `docs/completed/release-blocker-heal-reports-plan.md`, `docs/plans/security-pass-convergence-plan.md`, `docs/completed/orchestrator-sync-contract-list-union-plan.md`.
+- Plans: `docs/completed/replace-claude-sessions-with-cli-engine-plan.md`, `docs/plans/confine-human-steps-to-activation-plan.md`, `docs/completed/release-blocker-heal-reports-plan.md`, `docs/plans/security-pass-convergence-plan.md`, `docs/completed/orchestrator-sync-contract-list-union-plan.md`.
 - Evidence runs: 37406961564 (heal plan crash), 37395055737 / 37395952357 (failed promote cycle and gate), 37194789519 (clarify for #6194).

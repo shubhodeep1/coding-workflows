@@ -1,5 +1,7 @@
 # Opencode cutover for clarify
 
+> **Status: retired, superseded by the Claude engine cutover (plan autopilot decision Q2: A, 2026-12-23).** Do not implement this plan. Clarify already runs on the Claude engine by default: `.github/ai/claude_engine.json` `role_defaults` sets `CLARIFY` and `CLARIFY_RESPOND` to `engine: claude`, codex runs only as the capacity fallback (`AI_ENGINE_FALLBACK_POLICY`, default `capacity`), and `.github/workflows/clarify.yml` waits for capacity instead of falling back while the Claude capacity wait is on (issue #7370). Cutting clarify from Codex to OpenCode would add a third engine path that nothing selects. The text below is kept unchanged as the historical design. It is not a candidate for `/implement-plan-ai` or `/implement-plan-claude`.
+
 ## Summary
 
 Cut the clarify phase (`.github/workflows/clarify.yml`) over from the Codex

@@ -81,6 +81,8 @@ Alternatives considered:
 
 ## Phases & Merge Strategy
 
+> **Status against the code (plan autopilot audit, 2026-12-23).** All three phases have shipped. Phase 1: `UNBLOCK_INSTRUCTION_SANDBOX_CHECK_ENABLED` and `SANDBOX_INCOMPATIBLE_PATTERNS` in `scripts/unblock_ledger.py` / `scripts/unblock_judge.sh`, plus the "Implementer environment" paragraph in both `mode-judge-unblock.txt` copies. Phase 2: `_pr_json_implements_issue`, `ORCH_IMPLEMENTS_MARKER_ENABLED` and `LINKED_PR_IMPLEMENTS_MARKER` (#7765), with the `Implements #N` guidance in `.claude/commands/investigate-issue.md` and `.claude/commands/validate-consumer-issue.md`. Phase 3: `PLAN_ISOLATED_BASE_ENABLED` in `scripts/run_plan_codex.sh` and the `isolated-base` paragraph in `prompts/mode-plan.txt`. Only step 7 is open, the G4 bullet in `CLAUDE.md` §19. The implement pipeline may not write `CLAUDE.md`, so it is recorded as the pending operator step `IMPLEMENTS_MARKER_CLAUDE_MD_UNSET_OPERATOR_STEP` (agents.md), with the exact bullet text. It is a trusted interactive edit, not orchestrator work.
+
 The three phases touch disjoint behaviour. Each can merge alone, in any order, and each is safe in production on merge. Phases 1 and 3 both edit prompt files but different ones (`mode-judge-unblock.txt` vs `mode-plan.txt`), so there is no textual overlap either.
 
 1. **Phase 1 — Unblock verdicts respect the implementer sandbox.**
