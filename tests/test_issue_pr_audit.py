@@ -2102,3 +2102,216 @@ def test_validate_private_leak_downgraded_follows_the_kept_action(tmp_path: Path
 	assert result["leak_downgraded"] == []
 	assert [(action["item"], action["kind"]) for action in result["actions"]] == [(f"{PRV_HASH_DISPLAY}#1", "operator_step"), (f"{PRV_HASH_DISPLAY}#2", "operator_step")]
 	assert [action["item"] for action in json.loads((work / "actions.json").read_text(encoding="utf-8"))["actions"]] == [ACT_A]
+
+
+# --- #11296: "Needs your action" Telegram section ---------------------------------
+
+
+def _needs_work(tmp_path: Path) -> Path:
+	"""A workdir with one act-items.json entry per reason, a private leak entry,
+	bad entries, act-issues.json, and raw.json trackers (in and out of scope)."""
+	work = tmp_path / "issue-pr-audit"
+	work.mkdir(exist_ok=True)
+	digest = {"blocked": [_blocked_entry("o/a", 1), {**_blocked_entry("o/a", 6), "url": "https://github.com/o/a/pull/6"}]}
+	(work / "digest.json").write_text(json.dumps(digest), encoding="utf-8")
+	needs = [
+		{"repo": "o/a", "number": 5, "reason": "hold_overdue", "url": "https://github.com/o/a/issues/5"},
+		{"repo": "o/a", "number": 1, "reason": "operator_step", "url": f"https://github.com/{HOST}/issues/77"},
+		{"repo": "o/a", "number": 2, "reason": "approval", "url": f"https://github.com/{HOST}/issues/77"},
+		{"repo": "o/a", "number": 3, "reason": "decision", "url": "https://github.com/o/a/issues/3"},
+		{"repo": "o/a", "number": 4, "reason": "cycle_cap", "url": "https://github.com/o/a/issues/4"},
+		{"repo": "o/a", "number": 6, "reason": "cycle_cap", "url": "https://evil.example/x"},
+		{"repo": "o/a", "number": 7, "reason": "decision", "url": "javascript:alert(1)"},
+		{"repo": "O/A", "number": 1, "reason": "operator_step", "url": ""},
+		{"repo": "bad repo", "number": 8, "reason": "decision", "url": ""},
+		{"repo": "o/a", "number": -1, "reason": "decision", "url": ""},
+		{"repo": "o/a", "number": 9, "reason": "unknown_reason", "url": ""},
+		"not a dict",
+	]
+	items = [
+		{"item": "x", "repo": "o/a", "number": 1, "action": "fix_issue", "outcome": "placed", "reason": "fix_issue"},
+		{"item": "x", "repo": "o/a", "number": 2, "action": "fix_issue", "outcome": "placed", "reason": "fix_issue"},
+		{"item": "x", "repo": "o/a", "number": 3, "action": "resume", "outcome": "met", "reason": "ok"},
+		{"item": "x", "repo": "o/a", "number": 4, "action": "resume", "outcome": "unmet", "reason": "open"},
+	]
+	(work / "act-items.json").write_text(json.dumps({"version": 1, "items": items, "needs_action": needs}), encoding="utf-8")
+	(work / "act-issues.json").write_text(json.dumps({"issues": {"r|AUD-001": {"outcome": "filed"}, "r|AUD-002": {"outcome": "exists"}, "r|AUD-003": {"outcome": "filed"}, "r|AUD-004": {"outcome": "filed"}}}), encoding="utf-8")
+	(work / ipa.ACT_PRIVATE_NEEDS_NAME).write_text(json.dumps([{"repo": PRV_REPO, "number": 9, "reason": "leak_rejected"}]), encoding="utf-8")
+	tracker = {"number": 12, "title": ipa.OPERATOR_TRACKER_TITLE, "labels": [ipa.OPERATOR_TRACKER_LABEL], "is_pr": False, "url": f"https://github.com/{HOST}/issues/12"}
+	raw = {
+		"host": HOST,
+		"act_scope_repos": [HOST, "o/c"],
+		"repos": [
+			{"name": HOST, "open": [{"number": 3, "title": "other", "labels": [], "is_pr": False}, tracker, {**tracker, "number": 13}]},
+			{"name": "o/c", "open": [{**tracker, "number": 4, "url": "https://evil.example/4"}]},
+			{"name": "o/out", "open": [{**tracker, "number": 5, "url": "https://github.com/o/out/issues/5"}]},
+			{"name": "o/d", "open": [{**tracker, "number": 6, "labels": []}]},
+		],
+	}
+	(work / "raw.json").write_text(json.dumps(raw), encoding="utf-8")
+	return work
+
+
+def test_telegram_needs_action_section_per_reason(tmp_path: Path, monkeypatch) -> None:
+	work = _needs_work(tmp_path)
+	digest = json.loads((work / "digest.json").read_text(encoding="utf-8"))
+	act = ipa.load_act_results(work, json.loads((work / "raw.json").read_text(encoding="utf-8")), digest)
+	assert act is not None
+	assert (act["filed"], act["held"], act["resumed"]) == (3, 2, 1)
+	assert [entry["repo"] for entry in act["trackers"]] == [HOST, "o/c"]
+	assert act["trackers"][1]["url"] == "https://github.com/o/c/issues/4"
+	urls = {(entry["number"], entry["reason"]): entry["url"] for entry in act["needs"]}
+	assert urls[(6, "cycle_cap")] == "https://github.com/o/a/pull/6"  # digest fallback
+	assert urls[(7, "decision")] == "https://github.com/o/a/issues/7"  # script-built fallback
+	assert sum(1 for entry in act["needs"] if entry["number"] == 1) == 1  # deduplicated
+	lines, count = ipa.render_needs_action(act)
+	assert count == 8 + 2  # 7 act-items needs + 1 private leak, 2 trackers
+	monkeypatch.setattr(ipa, "utc_now", lambda: NOW)
+	out_dir = tmp_path / "parts"
+	assert ipa.main(["--workdir", str(work), "telegram", "--state", str(tmp_path / "no-state.json"), "--out-dir", str(out_dir), "--today", "2026-11-27", "--link", "L"]) == 0
+	parts = [path.read_text(encoding="utf-8") for path in sorted(out_dir.glob("part-*.txt"))]
+	text = parts[0]
+	assert text.startswith("Needs your action (10)\n")
+	labels = ["Operator step:", "Approval:", "Decision:", "Hold cycle cap reached:", "Hold overdue:", "Private fix rejected (leak):", "Operator steps waiting:", "Acted today:"]
+	positions = [text.index(label) for label in labels]
+	assert positions == sorted(positions)
+	assert f"- {PRV_REPO}#9 — https://github.com/{PRV_REPO}/issues/9" in text
+	assert f"- {HOST} — https://github.com/{HOST}/issues/12" in text and "issues/13" not in text
+	assert "o/out" not in text and "o/d " not in text and "evil.example" not in text and "javascript:" not in text
+	assert "bad repo" not in text and "unknown_reason" not in text and "#-1" not in text
+	assert "Acted today: 3 issues filed, 2 items held, 1 resumed" in text
+	assert "🧱 Blocked items — 2026-11-27 — 2 across 1 repos" in text
+	assert all(len(part) <= ipa.TG_PART_LIMIT for part in parts)
+	# A huge needs list is capped and its parts stay bounded.
+	big = {"needs": [{"repo": "o/a", "number": index, "reason": "decision", "url": "https://github.com/o/a/issues/1"} for index in range(1, 400)], "trackers": [], "filed": 0, "held": 0, "resumed": 0}
+	lines, count = ipa.render_needs_action(big)
+	assert count == 399 and sum(1 for line in lines if line.startswith("- ")) == ipa.TG_MAX_ITEMS
+	assert "… and 349 more" in lines
+	big_parts = ipa.render_telegram(digest, None, "2026-11-27", "L", now=NOW, act=big)
+	assert big_parts[0].startswith("Needs your action (399)") and all(len(part) <= ipa.TG_PART_LIMIT for part in big_parts)
+	# Malformed act files count as absent; with neither file present -> None.
+	(work / "act-items.json").write_text("{not json", encoding="utf-8")
+	assert ipa.load_act_results(work, {}, digest)["held"] == 0
+	(work / "act-items.json").unlink()
+	(work / "act-issues.json").unlink()
+	assert ipa.load_act_results(work, {}, digest) is None
+
+
+def test_telegram_without_act_files_is_byte_identical(tmp_path: Path, monkeypatch) -> None:
+	digest = {"blocked": [_blocked_entry(f"o/r{index % 7}", index, "t" * 60) for index in range(1, 80)]}
+	assert ipa.render_telegram(digest, None, "2026-11-27", "L", now=NOW, act=None) == ipa.render_telegram(digest, None, "2026-11-27", "L", now=NOW)
+	work = tmp_path / "issue-pr-audit"
+	work.mkdir()
+	(work / "digest.json").write_text(json.dumps(digest), encoding="utf-8")
+	# A leftover private hand-off alone does not add the section.
+	(work / ipa.ACT_PRIVATE_NEEDS_NAME).write_text(json.dumps([{"repo": PRV_REPO, "number": 9, "reason": "leak_rejected"}]), encoding="utf-8")
+	monkeypatch.setattr(ipa, "utc_now", lambda: NOW)
+	out_dir = tmp_path / "parts"
+	assert ipa.main(["--workdir", str(work), "telegram", "--state", str(tmp_path / "no-state.json"), "--out-dir", str(out_dir), "--today", "2026-11-27", "--link", "L"]) == 0
+	parts = [path.read_text(encoding="utf-8") for path in sorted(out_dir.glob("part-*.txt"))]
+	assert parts == ipa.render_telegram(digest, None, "2026-11-27", "L", now=NOW)
+
+
+def test_telegram_decision_empty_lifted_only_by_section() -> None:
+	empty = {"blocked": []}
+	assert ipa.telegram_decision(empty, {}, "2026-11-27", False, False, section_entries=0) == (False, "empty")
+	assert ipa.telegram_decision(empty, {}, "2026-11-27", False, False, section_entries=1) == (True, "ok")
+	assert ipa.telegram_decision(empty, {"last_tg_date": "2026-11-27"}, "2026-11-27", False, False, section_entries=3) == (False, "already_sent_today")
+	assert ipa.telegram_decision(empty, {}, "2026-11-27", True, False, section_entries=3) == (False, "already_sent_today")
+	assert ipa.telegram_decision(None, {}, "2026-11-27", False, False, section_entries=3) == (False, "no_digest")
+	# The "Acted today" line alone is not an entry.
+	assert ipa.render_needs_action({"needs": [], "trackers": [], "filed": 2, "held": 1, "resumed": 1})[1] == 0
+
+
+def test_wrapper_telegram_needs_action_sends_once_per_day(tmp_path: Path) -> None:
+	script = _isolated_audit_run_script(tmp_path)
+	work = tmp_path / "issue-pr-audit"
+	work.mkdir()
+	(work / "digest.json").write_text(json.dumps({"blocked": []}), encoding="utf-8")
+	date_pin = {
+		"BASH_FUNC_date%%": '() { if [ "$#" -eq 2 ] && [ "$1" = "-u" ] && [ "$2" = "+%Y-%m-%d" ]; then echo 2000-01-01; else command date "$@"; fi; }',
+	}
+	proc = _wrapper(tmp_path, "telegram", script=script, ALERT_MSG_LEVEL="SILENT", **date_pin)
+	assert "ISSUE_PR_AUDIT_TG outcome=skipped reason=empty" in proc.stdout
+	(work / "act-items.json").write_text(json.dumps({"version": 1, "items": [], "needs_action": [{"repo": "o/a", "number": 1, "reason": "decision", "url": ""}]}), encoding="utf-8")
+	needs_file = work / ipa.ACT_PRIVATE_NEEDS_NAME
+	needs_file.write_text("[]", encoding="utf-8")
+	proc = _wrapper(tmp_path, "telegram", script=script, ALERT_MSG_LEVEL="SILENT", **date_pin)
+	assert "ISSUE_PR_AUDIT_TG outcome=skipped reason=silenced" in proc.stdout
+	assert not needs_file.exists()
+	assert (work / "tg-parts" / "part-001.txt").read_text(encoding="utf-8").startswith("Needs your action (1)\n")
+	needs_file.write_text("[]", encoding="utf-8")
+	proc = _wrapper(tmp_path, "telegram", script=script, ISSUE_PR_AUDIT_TG_ALREADY_SENT="true", **date_pin)
+	assert "ISSUE_PR_AUDIT_TG outcome=skipped reason=already_sent_today" in proc.stdout
+	assert not needs_file.exists()
+
+
+def test_wrapper_collect_removes_previous_act_files(tmp_path: Path) -> None:
+	work = tmp_path / "issue-pr-audit"
+	work.mkdir()
+	for name in ("act-items.json", "act-issues.json", ipa.ACT_PRIVATE_NEEDS_NAME):
+		(work / name).write_text("{}", encoding="utf-8")
+	proc = _wrapper(tmp_path, "collect")
+	assert "ISSUE_PR_AUDIT_SKIPPED reason=token_missing" in proc.stdout
+	for name in ("act-items.json", "act-issues.json", ipa.ACT_PRIVATE_NEEDS_NAME):
+		assert not (work / name).exists(), name
+
+
+def test_validate_private_writes_leak_needs_file(tmp_path: Path, capsys) -> None:
+	work = _seed_private_work(tmp_path)
+	answer = work / "answer.md"
+	argv = ["--workdir", str(work), "validate-private", "--model-output", str(answer), "--report", str(work / "report.md")]
+	needs_file = work / ipa.ACT_PRIVATE_NEEDS_NAME
+	answer.write_text(_private_answer([_action(f"{PRV_REPO}#1", "fix_issue", "pipeline_defect", "PRV-001")], [_prv_fix(title="Unblock acme/SecretApp deploys")]), encoding="utf-8")
+	assert ipa.main(argv) == 0
+	assert "leak_rejected=1" in capsys.readouterr().out
+	assert (needs_file.stat().st_mode & 0o777) == 0o600
+	assert json.loads(needs_file.read_text(encoding="utf-8")) == [{"number": 1, "reason": "leak_rejected", "repo": PRV_REPO}]
+	assert PRV_TITLE not in needs_file.read_text(encoding="utf-8") and "Unblock" not in needs_file.read_text(encoding="utf-8")
+	# No leaked fix: no file.
+	answer.write_text(_private_answer([_action(f"{PRV_REPO}#1", "fix_issue", "pipeline_defect", "PRV-001")], [_prv_fix()]), encoding="utf-8")
+	assert ipa.main(argv) == 0
+	capsys.readouterr()
+	assert not needs_file.exists()
+	# Validation failure: no file.
+	answer.write_text(_private_answer([_action(f"{PRV_REPO}#1", "fix_issue", "pipeline_defect", "PRV-001")], [_prv_fix(title="Unblock acme/SecretApp deploys")]), encoding="utf-8")
+	assert ipa.main(argv) == 0
+	capsys.readouterr()
+	assert needs_file.exists()
+	answer.write_text("not json", encoding="utf-8")
+	assert ipa.main(argv) == 0
+	assert capsys.readouterr().out == "ISSUE_PR_AUDIT_PRIVATE outcome=invalid reason=parse\n"
+	assert not needs_file.exists()
+
+
+def test_wrapper_failed_validate_private_drops_leak_needs_file() -> None:
+	text = RUN_SCRIPT.read_text(encoding="utf-8")
+	body = text.split("ipa_analyze_private()", 1)[1].split("\n}\n", 1)[0]
+	assert 'rm -f -- "${work}/actions-private.json" "${work}/act-private-needs.json"' in body
+	assert "act-private-needs.json" not in text.split("ipa_remove_private_files()", 1)[1].split("\n}\n", 1)[0]
+
+
+def test_operator_tracker_constants_match_operator_step_issue() -> None:
+	spec = importlib.util.spec_from_file_location("operator_step_issue_for_ipa", REPO_ROOT / "scripts" / "operator_step_issue.py")
+	module = importlib.util.module_from_spec(spec)
+	assert spec.loader is not None
+	spec.loader.exec_module(module)
+	assert ipa.OPERATOR_TRACKER_TITLE == module.TITLE
+	assert ipa.OPERATOR_TRACKER_LABEL == module.LABEL
+
+
+def test_telegram_split_needs_action_parts_are_marked() -> None:
+	# A section too large for part 1 goes out as its own leading parts, each
+	# starting with the section header and an (i/k) marker; blocked parts stay as they are.
+	repo = "o/" + "r" * 90
+	act = {"needs": [{"repo": repo, "number": index, "reason": "decision", "url": f"https://github.com/{repo}/issues/{index}"} for index in range(1, 60)], "trackers": [], "filed": 0, "held": 0, "resumed": 0}
+	digest = {"blocked": [_blocked_entry("o/a", 1)]}
+	blocked_parts = ipa.render_telegram(digest, None, "2026-11-27", "L", now=NOW)
+	parts = ipa.render_telegram(digest, None, "2026-11-27", "L", now=NOW, act=act)
+	leading = parts[: len(parts) - len(blocked_parts)]
+	assert parts[len(leading):] == blocked_parts
+	assert len(leading) >= 2
+	for index, part in enumerate(leading, 1):
+		assert part.startswith(f"Needs your action (59) ({index}/{len(leading)})\n")
+	assert all(len(part) <= ipa.TG_PART_LIMIT for part in parts)
+	assert leading[-1].endswith("Acted today: 0 issues filed, 0 items held, 0 resumed")

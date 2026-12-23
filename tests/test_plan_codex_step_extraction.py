@@ -70,7 +70,10 @@ from codex_isolation_fakes import enable_fake_isolation  # noqa: E402
 # Issue #11134 added the 9-line "Answered no-work decision" `PLAN_OUTCOME:`
 # rule after the implement-only rule, matching prompts/mode-plan.txt
 # (272 -> 281 lines, 19_726 -> 20_358 bytes).
-# Merging both keeps the two changes (282 lines, 21_097 bytes).
+# That pin was PRE_EXTRACTION_PROMPT_SHA256
+# "42c05f8726f992b6e12d494921a127d2f0cbeddbbad92176eadc1c995b670d23" with
+# PRE_EXTRACTION_PROMPT_BYTES = 20_465.
+# Merging #10696 and #11134 keeps both rules (282 lines, 21_097 bytes).
 PRE_EXTRACTION_PROMPT_SHA256 = (
 	"bc3872e590d98e11b1d80cca4f9079f3f6f963b82f1fe22ff88d3faa7fbe480f"
 )
