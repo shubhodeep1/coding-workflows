@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- analysis/recommendation-processing-report.md:5-153 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The heading \"## Processed source docs (145)\" does not match the 146 list entries (lines 8-153), because the merge kept both the 12-14 and 12-21 entries without raising the count.\n  WHY: Nothing parses the number, but the provenance header is wrong and undoes the earlier count fix. Reviewers rated it NIT. Fix: change it to \"(146)\". anthropic_claude-sonnet-5_5 counted from the matching lines and gave confidence 4.\n- changelog.d/11742-semble-fallback-reasons-run-rows.md:2 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-opus-5_5, anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The entry announces that run rows' `cost_telemetry` carries `semble_fallback_reasons`, but the base already does this. The PR only adds the count cap, the 32-character key rule and the re-sanitizing in `_normalized_run_view`.\n  WHY: The release notes would announce the same feature twice and misstate what changed. Reviewers rated it NIT. Fix: reword the entry to describe the cap and the re-sanitizing.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-opus-5_5 ===\n- analysis/recommendation-processing-report.md:5, 8-153 | severity=NIT | confidence=5\n  PROBLEM: The heading says 145 but the list has 146 entries. The merge kept both the 12-14 entry (line 152) and the 12-21 entry (line 153).\n  WHY: Nothing reads the number, but the provenance ledger misstates the count and undoes the earlier fix. Fix: change it to \"(146)\".\n- changelog.d/11742-semble-fallback-reasons-run-rows.md:2 | severity=NIT | confidence=4\n  PROBLEM: The base already carries `semble_fallback_reasons` on run rows (scripts/cost_audit.py:280, 805-807 and changelog.d/wfopt-2026-12-14-fallback-reasons-run-rows.md). The PR adds only the cap, the 32-character key rule (scripts/cost_audit.py:466) and the re-sanitizing (scripts/analyze_workflow_logs.py:263-275).\n  WHY: The release notes would announce the same feature twice. Fix: reword the entry.\n- HARDENING_SUGGESTIONS: scripts/analyze_workflow_logs.py `_normalized_run_view` lines 263-275 re-sanitizes only `semble_fallback_reasons`; `serena_fallback_reasons` (scripts/cost_audit.py:281) passes through unchanged. Suggested fix: loop over FALLBACK_REASON_MAP_FIELDS or add a comment (3-5 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-opus-5_5 ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- analysis/recommendation-processing-report.md:5 | severity=NIT | confidence=4\n  PROBLEM: The heading says 145, but the count gives 146 list entries. The last merge kept both the 12-14 and 12-21 entries without raising the count.\n  WHY: Nothing parses the number, but the provenance header is wrong and reverses the previous round's fix.\n- changelog.d/11742-semble-fallback-reasons-run-rows.md:2 | severity=NIT | confidence=3\n  PROBLEM: The base already ships the field, via `FALLBACK_REASON_MAP_FIELDS` and changelog.d/wfopt-2026-12-14-fallback-reasons-run-rows.md. The PR adds only `sanitize_semble_fallback_reasons`, the 32-key rule, the 1,000,000 count cap and the re-sanitizing in `_normalized_run_view`.\n  WHY: The release notes would announce the same feature twice. This is wording only.\n- TASK COMPLETENESS: NONE (no linked issue).\n- HARDENING_SUGGESTIONS: `_normalized_run_view` (around lines 263-275) re-sanitizes only the Semble map; `serena_fallback_reasons` passes through unchanged. Suggested fix: loop over both keys or add a comment (4 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- analysis/recommendation-processing-report.md:5, 8-153 | severity=NIT | confidence=5\n  PROBLEM: The heading says \"Processed source docs (145),\" but the list contains 146 entries.\n  WHY: The report displays an incorrect provenance total alongside the full list.\n- HARDENING_SUGGESTIONS: NONE. HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- analysis/recommendation-processing-report.md:5, 8-153 | severity=NIT | confidence=5\n  PROBLEM: The header says 145, but the list holds 146 entries (lines 8-153, ending with the 12-14 entry at line 152 and the 12-21 entry at line 153). Both sides of the merge bumped the count to 145, so it was never raised for the second addition.\n  WHY: No script parses the number (tests/test_apply_analysis_on_main.py pins only the heading), but the metadata is inconsistent with the list and undoes the previous round's fix.\n- changelog.d/11742-semble-fallback-reasons-run-rows.md:2 | severity=NIT | confidence=4\n  PROBLEM: The base already ships `semble_fallback_reasons` on every run row (scripts/cost_audit.py:346-349, 805-807, and the PR's sanitize override at :808-810; aggregate at :833, :841; changelog.d/wfopt-2026-12-14-fallback-reasons-run-rows.md, PR 11486). The PR's real delta is the count cap, the 32-key rule (`sanitize_semble_fallback_reasons`) and the re-sanitizing in `_normalized_run_view`.\n  WHY: The changelog would announce run-row carrying as new behaviour that consumers already receive.\n- HARDENING_SUGGESTIONS: scripts/analyze_workflow_logs.py `_normalized_run_view` cost_telemetry block re-sanitizes only `semble_fallback_reasons`; `serena_fallback_reasons` passes as a raw dict copy. Suggested fix: loop a sanitizer over both keys or add a comment (3-5 lines). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "cba65cf1ad78606dd1cda65e883758ab18ee802e85a76b3caff4a071dc1ac7f4",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 11683,
+    "run_id": "51240146172",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "51240146172",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261223040630_41d950b978",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 11683,
+    "run_id": "51240146172"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-23T04:06:30Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
