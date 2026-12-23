@@ -95,8 +95,8 @@ def _retry_body(head: str = HEAD_A, support: str = OLD_SUPPORT) -> str:
 	return f"Issue-less review retry: re-dispatched.\n\n<!-- issueless-review-retry:v1 head={head} support={support} -->"
 
 
-def _row(number: int, *, head: str = HEAD_A, cross: object = False, owner: str | None = "o", draft: bool = False) -> dict:
-	row: dict = {"number": number, "headRefName": f"feature/{number}", "headRefOid": head, "baseRefName": "main", "isDraft": draft}
+def _row(number: int, *, head: str = HEAD_A, cross: object = False, owner: str | None = "o", draft: bool = False, ref: str | None = None, base: str = "main") -> dict:
+	row: dict = {"number": number, "headRefName": ref or f"feature/{number}", "headRefOid": head, "baseRefName": base, "isDraft": draft}
 	if cross is not None:
 		row["isCrossRepository"] = cross
 	if owner is not None:
@@ -118,6 +118,7 @@ def _node(
 	gate_state: str | None = None,
 	gate_age_minutes: float = 300.0,
 	gate_creator: str = LOGIN,
+	ref: str | None = None,
 ) -> dict:
 	extra: dict = {}
 	if gate_state is not None:
@@ -129,7 +130,7 @@ def _node(
 	return extra | {
 		"number": number,
 		"state": state,
-		"headRefName": f"feature/{number}",
+		"headRefName": ref or f"feature/{number}",
 		"headRefOid": head,
 		"isDraft": draft,
 		"mergeStateStatus": "BLOCKED",
@@ -161,6 +162,7 @@ def _run_cycle(
 	post_rc: int = 0,
 	dump_map: bool = False,
 	held_switch: str | None = None,
+	hdi_switch: str | None = None,
 ) -> dict:
 	"""Run the real batch slice and pass; return output lines and call logs."""
 	_require_jq_for_issueless_retry()
@@ -190,6 +192,7 @@ def _run_cycle(
 			f"ISSUELESS_REVIEW_RETRY_MAX_PER_CYCLE={shlex.quote(cap)}",
 			f"ISSUELESS_REVIEW_RETRY_MAX_AGE_DAYS={shlex.quote(max_age)}",
 			f"CLEAN_SAME_HEAD_SECURITY_PASS_REQUIRED_ENABLED={shlex.quote(held_switch)}" if held_switch is not None else "unset CLEAN_SAME_HEAD_SECURITY_PASS_REQUIRED_ENABLED",
+			f"PR_HEAD_DESYNC_GUARD_ENABLED={shlex.quote(hdi_switch)}" if hdi_switch is not None else "unset PR_HEAD_DESYNC_GUARD_ENABLED PR_HEAD_DESYNC_IDLE_HOURS PR_HEAD_DESYNC_IDLE_MAX_PER_TICK",
 			_issueless_constants(script),
 			"STANDALONE_CONFLICT_ATTEMPTS_MARKER='<!-- ai:standalone-conflict-attempts:v1 '",
 			f"STANDALONE_PRS=\"$(cat {shlex.quote(str(prs_file))})\"",
@@ -730,3 +733,126 @@ def test_issueless_retry_clean_head_switch_forwarded_to_poller() -> None:
 	assert stale not in readme_rows[0]
 	assert "orchestrate_poll.yml" in readme_rows[0]
 	assert '"${CLEAN_SAME_HEAD_SECURITY_PASS_REQUIRED_ENABLED:-true}"' in _poller_text()
+
+
+# ---------------------------------------------------------------------------
+# Sub-issue PRs into a project branch (issue #11774)
+# ---------------------------------------------------------------------------
+
+# PR #6926 (base orchestrator/project-6797) failed its review on the old
+# support SHA; it has a linked pipeline issue, so the standalone rules skip
+# it. The project_branch loop re-dispatches it once a newer release is pinned.
+
+PB_LINE_RE = re.compile(LINE_RE.pattern[:-1] + r"(?: scope=(?P<scope>project_branch))?$")
+PB_BASE = "orchestrator/project-6797"
+PB_CLOSING = ((6900, ("ai:implementing",)),)
+
+
+def _pb_row(number: int, **kwargs) -> dict:
+	return _row(number, ref=f"ai/issue-{number}", base=PB_BASE, **kwargs)
+
+
+def _pb_node(number: int, comments: list[tuple[str, str]], **kwargs) -> dict:
+	kwargs.setdefault("closing", PB_CLOSING)
+	return _node(number, comments, ref=f"ai/issue-{number}", **kwargs)
+
+
+def _pb_parsed(run: dict) -> list[dict]:
+	assert run["rc"] == 0, run["stderr"]
+	parsed = []
+	for line in run["lines"]:
+		match = PB_LINE_RE.match(line)
+		assert match, line
+		parsed.append(match.groupdict())
+	return parsed
+
+
+def test_issueless_retry_project_branch_retriggers_once_after_newer_pin() -> None:
+	comments = [(LOGIN, _failure_body())]
+	first = _run_cycle([_pb_row(6926)], [_pb_node(6926, comments)], dump_map=True)
+	assert first["entries"] == {}, "project-branch PRs stay out of the standalone map"
+	parsed = _pb_parsed(first)
+	assert len(parsed) == 1, first["lines"]
+	line = parsed[0]
+	assert line["outcome"] == "retriggered" and line["pr"] == "6926" and line["scope"] == "project_branch"
+	assert line["support"] == OLD_SUPPORT and line["pinned"] == PINNED and line["marker"] is None
+	assert first["dispatches"] == ["6926 ai/issue-6926"]
+	assert len(first["posts"]) == 1
+	path, body = first["posts"][0]
+	assert path == "repos/o/r/issues/6926/comments"
+	assert body.endswith(f"<!-- issueless-review-retry:v1 head={HEAD_A} support={OLD_SUPPORT} -->")
+
+	second = _run_cycle([_pb_row(6926)], [_pb_node(6926, comments + [(LOGIN, body)])])
+	parsed = _pb_parsed(second)
+	assert [(p["outcome"], p["scope"]) for p in parsed] == [("already_retried", "project_branch")]
+	assert second["dispatches"] == [] and second["posts"] == []
+
+
+def test_issueless_retry_project_branch_keeps_the_other_rules() -> None:
+	fp = "e" * 64
+	same = _pb_parsed(_run_cycle([_pb_row(1)], [_pb_node(1, [(LOGIN, _failure_body(support=PINNED))])]))
+	assert [(p["outcome"], p["scope"]) for p in same] == [("waiting_for_release", "project_branch")]
+	repeated = _run_cycle([_pb_row(2)], [_pb_node(2, [(LOGIN, _failure_body(fp=fp, support=PINNED)), (LOGIN, _failure_body(fp=fp, support=PINNED))])])
+	assert [(p["reason"], p["scope"]) for p in _pb_parsed(repeated)] == [("repeated_reviewer_failure", "project_branch")]
+	excluded = _run_cycle([_pb_row(3)], [_pb_node(3, [(LOGIN, _failure_body())], labels=("ai:needs-human",))])
+	assert [p["reason"] for p in _pb_parsed(excluded)] == ["excluded_label"]
+	fork = _run_cycle([_pb_row(4, owner="evil")], [_pb_node(4, [(LOGIN, _failure_body())])])
+	assert [p["reason"] for p in _pb_parsed(fork)] == ["fork_or_unknown_head"]
+	forged = _run_cycle([_pb_row(5)], [_pb_node(5, [("outsider", _failure_body())])])
+	assert forged["lines"] == [] and forged["dispatches"] == []
+	# The held-security-pass branch is standalone only (no head-gate status here).
+	held = _run_cycle([_pb_row(6)], [_pb_node(6, [(LOGIN, _clean_body())], gate_state="PENDING")])
+	assert held["lines"] == [] and held["dispatches"] == []
+	assert repeated["dispatches"] == [] and excluded["dispatches"] == [] and fork["dispatches"] == []
+
+
+def test_issueless_retry_project_branch_shares_the_cycle_cap() -> None:
+	rows = [_row(n) for n in range(201, 205)] + [_pb_row(n) for n in range(301, 304)]
+	nodes = [_node(n, [(LOGIN, _failure_body())]) for n in range(201, 205)] + [_pb_node(n, [(LOGIN, _failure_body())]) for n in range(301, 304)]
+	run = _run_cycle(rows, nodes)
+	parsed = _pb_parsed(run)
+	assert [(p["pr"], p["outcome"], p["reason"], p["scope"]) for p in parsed] == [
+		("201", "retriggered", None, None), ("202", "retriggered", None, None),
+		("203", "retriggered", None, None), ("204", "retriggered", None, None),
+		("301", "retriggered", None, "project_branch"),
+		("302", "skipped", "cycle_cap", "project_branch"), ("303", "skipped", "cycle_cap", "project_branch"),
+	]
+	assert len(run["dispatches"]) == 5
+
+
+def test_issueless_retry_project_branch_snapshot_unavailable() -> None:
+	run = _run_cycle([_pb_row(7)], [_pb_node(7, [(LOGIN, _failure_body())])], hdi_switch="false")
+	assert run["rc"] == 0, run["stderr"]
+	assert run["lines"] == ["ISSUELESS_REVIEW_RETRY outcome=skipped reason=project_branch_snapshot_unavailable repo=o/r"]
+	assert run["dispatches"] == [] and run["posts"] == []
+
+
+def test_issueless_retry_project_branch_scope_decide() -> None:
+	_require_jq_for_issueless_retry()
+	script = _poller_text()
+	entry = json.dumps({
+		"oid": HEAD_A, "ref": "ai/issue-9", "updated_at": _now_iso(), "draft": False, "cross": "false", "owner": "o",
+		"labels": [], "labels_complete": True,
+		"comments": [{"a": LOGIN, "fail": {"head": HEAD_A, "reason": "reviewers_failed", "support": OLD_SUPPORT, "fp": "abc"}, "retry": None}],
+	})
+	linked = json.loads(entry) | {"linked_pipeline": True, "closing_total": 1, "closing_seen": 1}
+	harness = "\n".join([
+		"set -euo pipefail",
+		"GITHUB_REPOSITORY=o/r",
+		_issueless_constants(script),
+		_issueless_bash_function(script, "_issueless_review_retry_decide() {"),
+		f"E={shlex.quote(entry)}",
+		f"L={shlex.quote(json.dumps(linked))}",
+		f'_issueless_review_retry_decide "$E" {LOGIN} {PINNED} ok "$(date -u +%s)" 7 project_branch',
+		f'_issueless_review_retry_decide "$L" {LOGIN} {PINNED} ok "$(date -u +%s)" 7 project_branch',
+		f'_issueless_review_retry_decide "$L" {LOGIN} {PINNED} ok "$(date -u +%s)" 7',
+		f'_issueless_review_retry_decide "$L" {LOGIN} {PINNED} ok "$(date -u +%s)" 7 bogus',
+	])
+	result = subprocess.run(["bash", "-c", harness], capture_output=True, text=True, timeout=60)
+	assert result.returncode == 0, result.stderr
+	assert result.stdout.splitlines() == [
+		f"eligible||{HEAD_A}|{OLD_SUPPORT}",
+		f"eligible||{HEAD_A}|{OLD_SUPPORT}",
+		f"skipped|linked_pipeline_issue|{HEAD_A}|{OLD_SUPPORT}",
+		f"skipped|linked_pipeline_issue|{HEAD_A}|{OLD_SUPPORT}",
+	]
