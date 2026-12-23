@@ -726,6 +726,54 @@ def test_normalized_run_view_passes_through_validation_summary():
 	assert context["failing_runs"][0]["validation_summary"] == summary
 
 
+# ---------- semble_fallback_reasons sanitizing (Refs #11742) --------------
+
+
+def test_normalized_run_view_sanitizes_semble_fallback_reasons():
+	telemetry = {
+		"log_parsed": True,
+		"semble_runtime_fallbacks": 4,
+		"semble_fallback_reasons": {
+			"timeout": 2,
+			"unknown": 1,
+			"$(rm -rf /)": 9,
+			"bad\nkey": 1,
+			"y" * 40: 1,
+			"negative": -3,
+			"flag": True,
+			"float": 2.5,
+			"huge": 10**15,
+		},
+	}
+	view = analyzer._normalized_run_view({"repository": "o/r", "run_id": 1, "cost_telemetry": telemetry})
+	assert view["cost_telemetry"]["semble_fallback_reasons"] == {
+		"timeout": 2,
+		"unknown": 1,
+		"huge": analyzer.sanitize_semble_fallback_reasons({"huge": 10**15})["huge"],
+	}
+	assert view["cost_telemetry"]["semble_fallback_reasons"]["huge"] == 1_000_000
+	assert view["cost_telemetry"]["log_parsed"] is True
+	assert view["cost_telemetry"]["semble_runtime_fallbacks"] == 4
+	# The input row is not changed.
+	assert "$(rm -rf /)" in telemetry["semble_fallback_reasons"]
+
+	for bad in ({"$(bad)": 1, "neg": -1}, {}, ["timeout"], "timeout=2", None, 3):
+		row = {"run_id": 2, "cost_telemetry": {"log_parsed": True, "semble_fallback_reasons": bad}}
+		view = analyzer._normalized_run_view(row)
+		assert "semble_fallback_reasons" not in view["cost_telemetry"], bad
+		assert view["cost_telemetry"] == {"log_parsed": True}
+
+	plain_telemetry = {"or_total_tokens": 0}
+	plain = analyzer._normalized_run_view({"run_id": 3, "cost_telemetry": plain_telemetry})
+	assert plain["cost_telemetry"] == plain_telemetry
+
+	context = analyzer.prepare_analysis_context(
+		{"collector_report": {"runs": [{"repository": "o/r", "run_id": 7, "conclusion": "failure", "cost_telemetry": telemetry}]}}
+	)
+	assert context["failing_runs"][0]["cost_telemetry"]["semble_fallback_reasons"]["timeout"] == 2
+	assert "$(rm -rf /)" not in context["failing_runs"][0]["cost_telemetry"]["semble_fallback_reasons"]
+
+
 # ---------- engine_attempts passthrough (Refs #11324) ----------------------
 
 

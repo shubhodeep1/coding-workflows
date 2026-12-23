@@ -5203,9 +5203,12 @@ if ! [[ "${INTEGRATION_CONFLICT_PARK_GATE_CAP}" =~ ^[0-9]+$ ]] || [ "${INTEGRATI
 fi
 
 # JUDGE_RESUME_INTEGRATION_CAP_RESET_ENABLED (default true) — off switch for
-# the /judge_resume --reset-recovery / --force reset of the integration
-# resolver's lifetime dispatch cap (issue #10912, project #10453). Unset,
-# empty or `true` (any case) keeps the reset on; `false` turns it off; any
+# the integration_sync_status flip back to "conflict" that /judge_resume
+# --reset-recovery / --force does after the integration resolver's lifetime
+# dispatch cap (issue #10912, project #10453). The counters themselves are
+# reset by judge_resume_reset_integration_sync_counter (#11212) whatever this
+# switch says. Unset,
+# empty or `true` (any case) keeps the flip on; `false` turns it off; any
 # other value also turns it off and prints a warning. The value is only
 # evaluated when a /judge_resume would reset the cap, so a bad value adds no
 # noise on ticks without a resume. Whitespace is not stripped: a value such
@@ -16095,6 +16098,289 @@ check_integration_branch_staleness() {
 	tg_notify "Integration branch '${integration_branch}' for project #${TRACKING_NUM} has been ahead of '${default_branch}' for at least $(( stale_age_secs / 3600 )) hour(s) (ahead_by=${ahead_by})." "DEBUG"
 }
 
+# _check_integration_ci_red <tracking_num> <integration_branch> <default_branch>
+# (issue #11340; Refs #10453, #11296)
+#
+# Why: a main sync or merge-resolve commit left orchestrator/project-10453's
+# push CI red, nothing watched that result, and every phase PR into the branch
+# inherited the failures until the stall judge escalated one of them.
+#
+# Each tick, for the project's integration branch, this reads the newest
+# completed push run of ci.yml. When it failed on the branch's current head and
+# that head's subject starts with `chore: sync <default> into ` or
+# `[ai-merge-resolve]`, it dispatches the existing post-sync repair
+# (_dispatch_integration_test_repair). The first tick that sees the head red
+# (state fields integration_ci_red_head, integration_ci_red_since,
+# integration_ci_red_run_id, integration_ci_red_action) posts a tracking
+# comment ending in
+#   <!-- ai:integration-ci-red:v1 project=<N> head=<sha> -->
+# and sends one WARNING alert; later ticks on the same head post neither, but
+# retry a repair that was skipped. While a repair is in flight for the head
+# (repair_dispatched / already_dispatched) or no integration PR exists yet
+# (skipped reason=no_integration_pr), and for at most
+# INTEGRATION_CI_RED_HOLD_MAX_HOURS (default 12) from integration_ci_red_since
+# (reset when a retried repair goes out), it sets INTEGRATION_CI_RED_ACTIVE_HEAD / INTEGRATION_CI_RED_ACTIVE_PROJECT
+# (read by execute_stall_recovery_action: `STALL_SKIP
+# reason=integration_base_red` for escalate_human, close_and_reissue and
+# retrigger_review of PR phases). A newer head, a green/cancelled run, a
+# repair the helper did not send or an expired hold ends the skip. The marker comment is
+# write-only: the dedupe reads the trusted state. A marker comment whose POST
+# failed (POST_TRACKING_COMMENT_LAST_OK) is retried on later ticks on that head
+# (state field integration_ci_red_comment_pending) without a second alert. A
+# repair counts as sent when the helper's counter moved or it logged
+# `outcome=dispatched`; a first red tick or a retried repair whose hold
+# window could not be saved holds nothing that tick.
+# Log (one line per red head per tick, or per lookup failure):
+#   INTEGRATION_CI_RED project=<N> head=<sha|none> action=<repair_dispatched|already_dispatched|lookup_failed|skipped> [reason=<token>] [run=<id> hold=<active|expired|none>]
+# Reasons: disabled, default_branch_unknown, fetch_failed, head_unavailable,
+# runs_unreadable, run_invalid, marker_present, no_integration_pr,
+# repair_not_dispatched.
+# A failed lookup takes no action (no skip, no dispatch, no comment, no alert).
+# Switch: INTEGRATION_CI_RED_REPAIR_ENABLED (unset, empty or `true` = on;
+# `false` = off; anything else = off with a warning). PREPUSH_TEST_GATE_MODE=off
+# still stops only the dispatch. Always returns 0.
+_check_integration_ci_red()
+{
+	local icr_tracking="${1:-}" icr_branch="${2:-}" icr_default="${3:-}"
+	local icr_log icr_switch icr_head icr_runs icr_fields icr_run_id="" icr_run_sha="" icr_conclusion="" icr_kind=""
+	local icr_marker_head icr_final_pr icr_repair_sha icr_before icr_after icr_action icr_reason="" icr_run_url icr_body
+	local icr_prev_action icr_since icr_now icr_new_head icr_hold_hours icr_hold icr_hold_text
+	local icr_dispatch_out icr_comment_pending="false" icr_persisted
+	INTEGRATION_CI_RED_ACTIVE_HEAD=""
+	INTEGRATION_CI_RED_ACTIVE_PROJECT=""
+	[[ "${icr_tracking}" =~ ^[1-9][0-9]*$ ]] || return 0
+	icr_log="INTEGRATION_CI_RED project=${icr_tracking}"
+	icr_switch="$(printf '%s' "${INTEGRATION_CI_RED_REPAIR_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')"
+	case "${icr_switch}" in
+		''|true) ;;
+		false)
+			echo "${icr_log} head=none action=skipped reason=disabled"
+			return 0
+			;;
+		*)
+			echo "::warning::INTEGRATION_CI_RED_REPAIR_ENABLED has an unrecognised value; the red integration CI watch is off. Use true or false." >&2
+			echo "${icr_log} head=none action=skipped reason=disabled"
+			return 0
+			;;
+	esac
+	[[ "${icr_branch}" =~ ^orchestrator/project-[1-9][0-9]*$ ]] || return 0
+	{ [ -n "${STATE_FILE:-}" ] && [ -r "${STATE_FILE}" ]; } || return 0
+	if ! { [[ "${icr_default}" =~ ^[A-Za-z0-9._/-]+$ ]] && [[ "${icr_default}" != *..* ]] && [[ "${icr_default}" != -* ]]; }; then
+		echo "${icr_log} head=none action=skipped reason=default_branch_unknown"
+		return 0
+	fi
+	# The current head from a local fetch (no API read), as in
+	# _dispatch_integration_test_repair.
+	if ! git fetch --no-tags --quiet origin "+refs/heads/${icr_branch}:refs/remotes/origin/${icr_branch}" 2>/dev/null; then
+		echo "${icr_log} head=none action=lookup_failed reason=fetch_failed"
+		return 0
+	fi
+	icr_head="$(git rev-parse --verify --quiet "refs/remotes/origin/${icr_branch}^{commit}" 2>/dev/null || true)"
+	if ! [[ "${icr_head}" =~ ^[0-9a-f]{40}$ ]]; then
+		echo "${icr_log} head=none action=lookup_failed reason=head_unavailable"
+		return 0
+	fi
+	# §14 audit: red_base_approval_hold_check (scripts/plan_base_ci_gate.sh)
+	# and its RED_BASE_HEALTH_CACHE run only when staged, behind
+	# RED_BASE_APPROVAL_HOLD_ENABLED, report red only with an open heal issue,
+	# and cache no head SHA or commit subject; CWS_* is a compare result, not
+	# a CI result. So this adds one runs listing per project with an
+	# integration branch per tick (per_page=1). Fail open: a failed read takes
+	# no action.
+	if ! icr_runs="$(gh_retry gh api -X GET "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs" \
+		-f branch="${icr_branch}" -f event=push -f status=completed -f per_page=1 2>/dev/null)"; then
+		echo "${icr_log} head=${icr_head} action=lookup_failed reason=runs_unreadable"
+		return 0
+	fi
+	# The subject is matched inside jq and never reaches the shell, a log, a
+	# comment or an alert.
+	if ! icr_fields="$(printf '%s' "${icr_runs}" | jq -er --arg sync "chore: sync ${icr_default} into " '
+		if (.workflow_runs | type) != "array" then error("runs")
+		elif (.workflow_runs | length) == 0 then "none|||"
+		else .workflow_runs[0]
+			| ((.head_commit.message // "") | tostring | split("\n")[0]) as $subject
+			| [(.id // "" | tostring), (.head_sha // "" | tostring), (.conclusion // "" | tostring),
+				(if ($subject | startswith($sync)) then "sync"
+				 elif ($subject | startswith("[ai-merge-resolve]")) then "merge_resolve"
+				 else "other" end)]
+			| map(gsub("[|\n\r]"; "")) | join("|")
+		end' 2>/dev/null)"; then
+		echo "${icr_log} head=${icr_head} action=lookup_failed reason=runs_unreadable"
+		return 0
+	fi
+	IFS='|' read -r icr_run_id icr_run_sha icr_conclusion icr_kind <<<"${icr_fields}"
+	# No completed push run yet: nothing to watch.
+	[ "${icr_run_id}" != "none" ] || return 0
+	if ! [[ "${icr_run_id}" =~ ^[1-9][0-9]*$ ]] || ! [[ "${icr_run_sha}" =~ ^[0-9a-f]{40}$ ]]; then
+		echo "${icr_log} head=${icr_head} action=lookup_failed reason=run_invalid"
+		return 0
+	fi
+	# A newer push is pending, the run is green or cancelled, or the head is
+	# not a sync/merge-resolve commit: no skip, no action.
+	[ "${icr_run_sha}" = "${icr_head}" ] || return 0
+	[ "${icr_conclusion}" = "failure" ] || return 0
+	case "${icr_kind}" in
+		sync|merge_resolve) ;;
+		*) return 0 ;;
+	esac
+	icr_marker_head="$(jq -r '.integration_ci_red_head // ""' "${STATE_FILE}" 2>/dev/null || true)"
+	icr_final_pr="$(jq -r '.final_merge_pr // empty' "${STATE_FILE}" 2>/dev/null || true)"
+	icr_repair_sha="$(jq -r '.integration_test_repair_sha // ""' "${STATE_FILE}" 2>/dev/null || true)"
+	icr_prev_action=""
+	icr_since=""
+	if [ "${icr_marker_head}" = "${icr_head}" ]; then
+		icr_prev_action="$(jq -r '.integration_ci_red_action // ""' "${STATE_FILE}" 2>/dev/null || true)"
+		icr_since="$(jq -r '.integration_ci_red_since // ""' "${STATE_FILE}" 2>/dev/null || true)"
+		icr_comment_pending="$(jq -r '.integration_ci_red_comment_pending // false' "${STATE_FILE}" 2>/dev/null || true)"
+	fi
+	# Only the comment and the alert are once per head. A head whose repair
+	# was skipped (no integration PR yet, or the helper did not dispatch:
+	# fetch/state failure, same-tick dispatch, failed `gh workflow run`) is
+	# retried on every tick; the helper's own SHA dedupe and lifetime cap
+	# bound the dispatches.
+	if [ "${icr_marker_head}" = "${icr_head}" ] && [ "${icr_prev_action}" != "skipped" ]; then
+		icr_action="already_dispatched"
+		icr_reason="marker_present"
+	elif ! [[ "${icr_final_pr}" =~ ^[1-9][0-9]*$ ]]; then
+		icr_action="skipped"
+		icr_reason="no_integration_pr"
+	elif [ "${icr_repair_sha}" = "${icr_head}" ]; then
+		# A post-sync repair already ran on this head and CI is still red.
+		icr_action="already_dispatched"
+	else
+		icr_before="$(jq -r '.integration_test_repair_dispatches // 0' "${STATE_FILE}" 2>/dev/null || true)"
+		# The helper's output goes to a file (not $(...)) so it runs in this
+		# shell; its `outcome=dispatched` line counts even when its own state
+		# write failed after `gh workflow run` and the counter did not move.
+		icr_dispatch_out="$(mktemp "${TMPDIR:-/tmp}/icr_dispatch.XXXXXX" 2>/dev/null || true)"
+		if [ -n "${icr_dispatch_out}" ]; then
+			_dispatch_integration_test_repair "${icr_tracking}" "${icr_branch}" "${icr_final_pr}" "${icr_default}" > "${icr_dispatch_out}" || true
+			cat "${icr_dispatch_out}"
+		else
+			_dispatch_integration_test_repair "${icr_tracking}" "${icr_branch}" "${icr_final_pr}" "${icr_default}" || true
+		fi
+		icr_after="$(jq -r '.integration_test_repair_dispatches // 0' "${STATE_FILE}" 2>/dev/null || true)"
+		if { [[ "${icr_before}" =~ ^[0-9]+$ ]] && [[ "${icr_after}" =~ ^[0-9]+$ ]] && [ "${icr_after}" -gt "${icr_before}" ]; } \
+			|| { [ -n "${icr_dispatch_out}" ] && grep -Eq '^PREPUSH_TEST_GATE phase=integration [^ ]+ outcome=dispatched pr=' "${icr_dispatch_out}"; }; then
+			icr_action="repair_dispatched"
+		else
+			# The helper's own PREPUSH_TEST_GATE line says why.
+			icr_action="skipped"
+			icr_reason="repair_not_dispatched"
+		fi
+		[ -z "${icr_dispatch_out}" ] || rm -f "${icr_dispatch_out}"
+	fi
+	icr_now="$(date -u +%s)"
+	icr_new_head="false"
+	if [ "${icr_marker_head}" != "${icr_head}" ]; then
+		icr_new_head="true"
+		icr_since="${icr_now}"
+	elif [ "${icr_prev_action}" = "skipped" ] && [ "${icr_action}" != "skipped" ]; then
+		# A retried repair that goes out now starts its own hold window, so a
+		# late dispatch is not left without a hold.
+		icr_since="${icr_now}"
+	fi
+	# The stall hold runs while a repair is in flight for this head
+	# (repair_dispatched or already_dispatched) or while no integration PR
+	# exists yet to repair it (skipped reason=no_integration_pr, approved
+	# SETUP-2 of issue #11340), and at most INTEGRATION_CI_RED_HOLD_MAX_HOURS
+	# (default 12; 0 = never hold) from the tick that first saw the head red
+	# or that sent a retried repair. Any other skipped repair, an expired hold
+	# or a missing start time lets stall recovery escalate as before.
+	icr_hold_hours="${INTEGRATION_CI_RED_HOLD_MAX_HOURS:-12}"
+	[[ "${icr_hold_hours}" =~ ^[0-9]{1,4}$ ]] || icr_hold_hours=12
+	icr_hold="none"
+	case "${icr_action}:${icr_reason}" in
+		repair_dispatched:*|already_dispatched:*|skipped:no_integration_pr)
+			if [[ "${icr_since}" =~ ^[0-9]{1,12}$ ]] && [ "$(( icr_now - 10#${icr_since} ))" -lt "$(( 10#${icr_hold_hours} * 3600 ))" ]; then
+				icr_hold="active"
+				INTEGRATION_CI_RED_ACTIVE_HEAD="${icr_head}"
+				INTEGRATION_CI_RED_ACTIVE_PROJECT="${icr_tracking}"
+			else
+				icr_hold="expired"
+			fi
+			;;
+	esac
+	if [ "${icr_new_head}" != "true" ]; then
+		# A retried repair that now went out (or found the head repaired)
+		# updates the recorded action; no second comment or alert.
+		if [ "${icr_prev_action}" = "skipped" ] && [ "${icr_action}" != "skipped" ]; then
+			icr_persisted="false"
+			if jq --arg action "${icr_action}" --argjson since "${icr_now}" '.integration_ci_red_action = $action | .integration_ci_red_since = $since' \
+				"${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"; then
+				icr_persisted="true"
+				if declare -F post_state_comment >/dev/null 2>&1; then
+					post_state_comment >/dev/null 2>&1 || { echo "::warning::${icr_log} state write failed head=${icr_head}."; icr_persisted="false"; }
+				fi
+			else
+				echo "::warning::${icr_log} state update failed head=${icr_head}."
+			fi
+			# An unsaved new window would restart on every tick and never
+			# expire, so this tick holds nothing.
+			if [ "${icr_persisted}" != "true" ] && [ "${icr_hold}" = "active" ]; then
+				icr_hold="none"
+				INTEGRATION_CI_RED_ACTIVE_HEAD=""
+				INTEGRATION_CI_RED_ACTIVE_PROJECT=""
+			fi
+		fi
+		# A marker comment whose POST failed on an earlier tick is retried
+		# below (no second alert); otherwise this head is done.
+		if [ "${icr_comment_pending}" != "true" ]; then
+			echo "${icr_log} head=${icr_head} action=${icr_action}${icr_reason:+ reason=${icr_reason}} run=${icr_run_id} hold=${icr_hold}"
+			return 0
+		fi
+	fi
+	# Persist before the comment and alert so a later failure in this tick
+	# cannot repeat them.
+	if [ "${icr_new_head}" = "true" ] && ! { jq --arg head "${icr_head}" --argjson run "${icr_run_id}" --arg action "${icr_action}" --argjson since "${icr_since}" \
+		'.integration_ci_red_head = $head | .integration_ci_red_run_id = $run | .integration_ci_red_action = $action | .integration_ci_red_since = $since | .integration_ci_red_comment_pending = false' \
+		"${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"; }; then
+		echo "::warning::${icr_log} state update failed head=${icr_head}; the next tick may repeat the comment and alert."
+		icr_persisted="false"
+	fi
+	if [ "${icr_new_head}" = "true" ] && declare -F post_state_comment >/dev/null 2>&1; then
+		post_state_comment >/dev/null 2>&1 || { echo "::warning::${icr_log} state write failed head=${icr_head}; the next tick may repeat the comment and alert."; icr_persisted="false"; }
+	fi
+	# As in the retry branch: an unsaved first-red window would restart on
+	# every tick and never expire, so this tick holds nothing.
+	if [ "${icr_new_head}" = "true" ] && [ "${icr_persisted:-}" = "false" ] && [ "${icr_hold}" = "active" ]; then
+		icr_hold="none"
+		INTEGRATION_CI_RED_ACTIVE_HEAD=""
+		INTEGRATION_CI_RED_ACTIVE_PROJECT=""
+	fi
+	icr_run_url="$(_gh_url "actions/runs/${icr_run_id}")"
+	[ -n "${icr_run_url}" ] || icr_run_url="run ${icr_run_id}"
+	if [ "${icr_hold}" = "active" ]; then
+		icr_hold_text="Stall escalations, reissues and review retriggers of this project's PR phases are held for up to ${icr_hold_hours} hour(s) while this head stays red."
+	elif [ "${icr_action}" != "skipped" ]; then
+		icr_hold_text="A repair is in flight for this head; stall recovery is not held (the hold window is off or has expired)."
+	else
+		icr_hold_text="No repair is running, so stall recovery is not held; the poller tries the repair again each tick while this head stays red, within the repair helper's own limits."
+	fi
+	# The backticks are Markdown code spans, not command substitution.
+	# shellcheck disable=SC2016
+	icr_body="$(printf '### Integration branch CI is red after a sync\n\nPush CI on `%s` failed on head `%s` (%s), a `%s` commit. Repair: `%s%s`. %s\n\n<!-- ai:integration-ci-red:v1 project=%s head=%s -->' \
+		"${icr_branch}" "${icr_head}" "${icr_run_url}" "${icr_kind}" "${icr_action}" "${icr_reason:+ reason=${icr_reason}}" "${icr_hold_text}" "${icr_tracking}" "${icr_head}")"
+	post_tracking_comment "${icr_body}" || true
+	# post_tracking_comment returns 0 even when its POST failed; the flag is
+	# saved (one extra state write, only on a change) so a later tick on this
+	# head posts the marker comment again.
+	if [ "${POST_TRACKING_COMMENT_LAST_OK:-false}" = "true" ] && [ "${icr_comment_pending}" = "true" ]; then
+		jq '.integration_ci_red_comment_pending = false' "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}" \
+			&& { ! declare -F post_state_comment >/dev/null 2>&1 || post_state_comment >/dev/null 2>&1 || true; }
+	elif [ "${POST_TRACKING_COMMENT_LAST_OK:-false}" != "true" ]; then
+		echo "::warning::${icr_log} marker comment not posted head=${icr_head}; a later tick on this head retries it."
+		if [ "${icr_comment_pending}" != "true" ]; then
+			jq '.integration_ci_red_comment_pending = true' "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}" \
+				&& { ! declare -F post_state_comment >/dev/null 2>&1 || post_state_comment >/dev/null 2>&1 || true; }
+		fi
+	fi
+	[ "${icr_new_head}" = "true" ] || { echo "${icr_log} head=${icr_head} action=${icr_action}${icr_reason:+ reason=${icr_reason}} run=${icr_run_id} hold=${icr_hold}"; return 0; }
+	tg_notify "Project #${icr_tracking}: push CI on ${icr_branch} is red on head ${icr_head:0:12} after a ${icr_kind} commit (${icr_run_url}). Repair: ${icr_action}${icr_reason:+ (${icr_reason})}. ${icr_hold_text}" "WARNING" || true
+	echo "${icr_log} head=${icr_head} action=${icr_action}${icr_reason:+ reason=${icr_reason}} run=${icr_run_id} hold=${icr_hold}"
+	return 0
+}
+
 _build_branch_rebuild_audit_json() {
   local integration_branch="$1"
   local default_branch="$2"
@@ -23245,6 +23531,14 @@ Runtime validation passed, but the final squash merge of \`${integration_branch}
 - Last recorded error: ${_final_err:-No specific error recorded; check final PR for branch protection or required-check failures.}
 
 Manual intervention required: resolve the blocking condition on the final PR (merge conflicts, required checks, branch protections) and re-trigger the poller, or merge manually."
+    # Issue #10717: record the manual final merge as an operator step
+    # (fail-open; _final_err is cleaned and capped by the helper).
+    local _gate_final_pr_ref="${_final_pr:-unknown}"
+    [[ ! "${_gate_final_pr_ref}" =~ ^[0-9]+$ ]] || _gate_final_pr_ref="#${_gate_final_pr_ref}"
+    _opp_gate_operator_step_record "merge-${TRACKING_NUM}" \
+      "Final merge of project #${TRACKING_NUM}" \
+      "Land the final merge of project #${TRACKING_NUM}" \
+      "Resolve the blocking condition on the final PR ${_gate_final_pr_ref} (merge conflicts, required checks, branch protections) and let the poller retry, or merge it manually. Last recorded error: ${_final_err:-none recorded}" || true
     set_failed_completion_status_comment \
       "Runtime validation passed, but the final squash merge of \`${integration_branch}\` into \`${default_branch}\` did not land after ${merge_attempt_count}/${MAX_FINAL_MERGE_ATTEMPTS} attempt(s). Manual intervention required. See the \"❌ Final integration merge could not complete\" comment for the diagnostic detail."
     tg_cleanup_msgs "${TRACKING_NUM}"
@@ -27461,6 +27755,37 @@ ${gate_replan_marker}"
   return 1
 }
 
+# _opp_gate_operator_step_record <key> <source> <title> <instructions> (#10717)
+#
+# Records the human step a plan hold or a final-merge exhaustion waits on as
+# an approve-/merge-<n> entry on the ai:operator-step tracker, through
+# gate_operator_step_upsert in label_helpers.sh (kill switch
+# GATE_OPERATOR_STEP_ENABLED, default true in the helper). Loads the helper
+# from `${_OPP_LIB_DIR:-scripts}` (a regular file, not a symlink). The file
+# unsets _OPP_LIB_DIR at load time, so in production this is the `scripts/`
+# directory under the workflow's working directory, where orchestrate_poll.yml
+# installs the copy from the verified .codex-workflow-src checkout before the
+# poller runs (same convention as the operator_step_issue.py lookup below).
+# It runs in a subshell so
+# label_helpers.sh cannot replace this file's ensure_label_exists or
+# gh_retry. A missing helper logs `GATE_OPERATOR_STEP ... reason=helper_missing`.
+# Fail-open: always returns 0. API budget: see gate_operator_step_upsert
+# (called only after each site's own duplicate check, so not once per tick).
+_opp_gate_operator_step_record()
+{
+  local _gosr_helpers="${_OPP_LIB_DIR:-scripts}/label_helpers.sh"
+  if [ ! -f "${_gosr_helpers}" ] || [ -L "${_gosr_helpers}" ]; then
+    local _gosr_key="${1:-}"
+    [[ "${_gosr_key}" =~ ^(approve|merge)-[1-9][0-9]{0,9}$ ]] || _gosr_key="invalid"
+    echo "::warning::GATE_OPERATOR_STEP label_helpers.sh is not staged next to the poller; operator step ${_gosr_key} was not recorded." >&2
+    echo "GATE_OPERATOR_STEP key=${_gosr_key} outcome=failed reason=helper_missing" >&2
+    return 0
+  fi
+  ( source "${_gosr_helpers}" >/dev/null 2>&1 \
+    && gate_operator_step_upsert "${GITHUB_REPOSITORY:-}" "$@" ) || true
+  return 0
+}
+
 # Issue #6769: a poller hold reaches a human once. Posts one
 # ai:automation-path-plan-hold:v1 comment (source=poller) and one WARNING,
 # unless a trusted hold marker for this issue, reason and path list is
@@ -27530,6 +27855,25 @@ _plan_auto_approval_hold_notify()
     # hold unseen (matches plan.yml's automation_path_plan_hold).
     echo "::warning::Could not post the automation-path hold comment for issue #${issue_num}."
   fi
+  # Issue #10717: after the duplicate check above, so a re-evaluated hold
+  # adds no call; same entry as plan.yml's automation_path_plan_hold.
+  # The instruction follows the hold comment's "To proceed" branches above.
+  local _gosr_instructions=""
+  if [ "${reason}" = "plan_files_outside_files_touched" ]; then
+    _gosr_instructions="Add the listed paths to the \`files_touched\` list of #${issue_num} (or ask for a narrower plan), then reply \`/approved\`; \`/approved\` alone does not help."
+  elif [ "${reason}" = "heal_scope_plan_out_of_scope" ]; then
+    # Same route as plan.yml's automation_path_plan_hold: /approved cannot clear it.
+    _gosr_instructions="Ask for a plan inside the heal scope with \`/reclarify\` on #${issue_num}, or fix the defect outside the heal pipeline and close #${issue_num}. Do not edit the issue body."
+  elif [[ "${reason}" == heal_scope_* ]]; then
+    _gosr_instructions="Review the plan on #${issue_num} and reply \`/approved\`. Do not edit the issue body: the scope of a workflow-heal issue comes from its scope marker."
+  else
+    _gosr_instructions="Review the plan on #${issue_num} and reply \`/approved\`."
+  fi
+  _gosr_instructions="${_gosr_instructions} The automatic-approval-withheld comment on #${issue_num} lists the paths and every option."
+  _opp_gate_operator_step_record "approve-${issue_num}" \
+    "Plan hold on #${issue_num}" \
+    "Approve the plan on #${issue_num}" \
+    "${_gosr_instructions}" || true
   tg_notify_issue "${issue_num}" "Stall recovery: plan auto-approval held (${reason}); a maintainer must reply /approved." "WARNING" || true
   return 0
 }
@@ -28114,6 +28458,29 @@ execute_stall_recovery_action() {
   if [ -z "${phase_cap_state}" ] && queue_backpressure_holds_uncapped_stall_action "${action}" "${issue_num}"; then
     echo "STALL_SKIP issue=${issue_num} reason=queue_backpressure phase=${phase} action=${action}"
     return 1
+  fi
+  # Issue #11340: while this project's integration branch head is a red
+  # sync/merge-resolve head with a repair in flight or no integration PR yet
+  # (_check_integration_ci_red, bounded by INTEGRATION_CI_RED_HOLD_MAX_HOURS),
+  # its PR phases' final-CI failures are inherited, so escalation, reissue and
+  # review retriggers of those phases are held and no attempt is counted.
+  # Phases without a PR (clarification, planning, approval, implementing)
+  # recover as before. A newer head, a green run, a repair the helper did not
+  # send or an expired hold ends it.
+  if [ -n "${INTEGRATION_CI_RED_ACTIVE_HEAD:-}" ] && [[ "${INTEGRATION_CI_RED_ACTIVE_PROJECT:-}" =~ ^[1-9][0-9]*$ ]] \
+    && [ "${INTEGRATION_CI_RED_ACTIVE_PROJECT}" = "${TRACKING_NUM:-}" ]; then
+    case "${phase}:${action}" in
+      ai:done:escalate_human|ai:done:close_and_reissue|ai:done:retrigger_review \
+      |ai:ready-to-merge:escalate_human|ai:ready-to-merge:close_and_reissue|ai:ready-to-merge:retrigger_review \
+      |ai:review-blocked:escalate_human|ai:review-blocked:close_and_reissue|ai:review-blocked:retrigger_review)
+        echo "STALL_SKIP issue=${issue_num} reason=integration_base_red phase=${phase} action=${action} head=${INTEGRATION_CI_RED_ACTIVE_HEAD}"
+        if [ "${action}" = "retrigger_review" ]; then
+          _stall_retrigger_review_skip_log executor "${issue_num}" "" integration_base_red none "${phase}"
+        fi
+        STALL_RECOVERY_SHOULD_INCREMENT="false"
+        return 1
+        ;;
+    esac
   fi
 
   # Security (#10337): the standalone stall loop sets
@@ -45056,8 +45423,8 @@ This recovery runs once per project. Validation counters were kept (cycle ${VSP_
         '.status = "in_progress" |
          .judge_stall_cycles = $new_judge_stall |
          .recovery_count = $new_recovery |
-         .final_merge_failure_kind = null |
-         (if $reset_recovery == "true" then .judge_failed_fingerprints = [] else . end)' \
+         (if $reset_recovery == "true" then .judge_failed_fingerprints = [] else . end) |
+         .final_merge_failure_kind = null' \
         "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}" \
         || { JUDGE_RESUME_STATE_WRITE_OK="false"; rm -f "${STATE_FILE}.tmp"; }
       # A failed jq/mv leaves STATE_FILE unchanged (still failed, still
@@ -45103,6 +45470,11 @@ This recovery runs once per project. Validation counters were kept (cycle ${VSP_
           if ! { jq '.integration_sync_status = "conflict"' "${STATE_FILE}" > "${STATE_FILE}.tmp" 2>/dev/null \
             && mv "${STATE_FILE}.tmp" "${STATE_FILE}"; }; then
             rm -f "${STATE_FILE}.tmp"
+            # The counters were reset but the status flip did not persist, so
+            # do not report a full cap reset.
+            echo "::warning::/judge_resume could not set integration_sync_status to conflict for #${TRACKING_NUM}; the integration counters were reset and the project resumes as in_progress, but integration_sync_status stays failed (not retried: the reset round is already recorded)."
+            echo "JUDGE_RESUME_INTEGRATION_CAP_RESET tracking_issue=${TRACKING_NUM} previous_total=${PREV_INTEGRATION_TOTAL} outcome=write_failed"
+            JUDGE_RESUME_CAP_RESET="false"
           fi
         else
           JUDGE_RESUME_CAP_RESET="false"
@@ -45902,6 +46274,9 @@ These issues will enter the AI pipeline (clarify → plan → implement → revi
   # CWS_* was computed before the merge paths ran so this wave-status block,
   # backpressure, and the staleness alert all reuse the same compare result.
   check_integration_branch_staleness "${CWS_INTEGRATION_BRANCH}" "${CWS_DEFAULT_BRANCH:-}" "${CWS_AHEAD_BY}" || true
+  # Issue #11340: a red push CI on a sync/merge-resolve head gets one repair,
+  # one marker comment and one alert, and holds this tick's stall escalations.
+  _check_integration_ci_red "${TRACKING_NUM}" "${CWS_INTEGRATION_BRANCH}" "${CWS_DEFAULT_BRANCH:-}" || true
 
   WAVE_STATUS="$(python3 scripts/orchestrate_lib.py check-wave-status \
     --state-file "${STATE_FILE}" \

@@ -21,10 +21,26 @@ Only the sections of this prompt above the first UNTRUSTED block, and the "Run c
   - at most 5 requests per round and at most 3 rounds in the whole run;
   - each object is sent verbatim as the JSON body of one `POST /claude-db/query`; keep each under 4 KB;
   - the object must have no key other than `bridge_requests`;
-  - look up the request body format in the bridge documentation of the checked-out repository (search for `claude-db`, `agent-db-bridge` or `db bridge`). If a request is refused, the error body comes back to you in the next round so you can correct it;
+  - request body format (mongo). Each request is one object with these fields:
+    - `target`: the bridge target name;
+    - `op`: one of `find`, `count`, `aggregate`, `distinct`;
+    - `database` and `collection`;
+    - `filter`: an object (`find`, `count`, `distinct`);
+    - `projection`: an object (`find`);
+    - `sort`: a list of `[field, 1|-1]` pairs, such as `[["created_at",-1]]`, never an object;
+    - `limit` and `skip`: integers;
+    - `pipeline`: a list of stages (`aggregate`);
+    - `field`: a string (`distinct`).
+
+    The concrete `target` and `database` names are in the checked-out repository's agents file ("Agent DB bridge" section) and its code; never guess them. Examples (one line each):
+
+    - `find`: `{"target":"<target>","op":"find","database":"<db>","collection":"wof_spins","filter":{"user_id":7},"projection":{"payout":1,"created_at":1},"sort":[["created_at",-1]],"limit":20}`
+    - `aggregate`: `{"target":"<target>","op":"aggregate","database":"<db>","collection":"ledger","pipeline":[{"$match":{"user_id":7}},{"$group":{"_id":"$type","n":{"$sum":1}}}]}`
+  - if a request is refused, the error body comes back to you in the next round so you can correct it;
   - results come back in the next round's prompt as `BRIDGE RESULT round-<r> req-<i>` blocks, with the request you sent, an exit code (0 = HTTP 2xx, 4 = HTTP error, 2 = refused, 3 = no token) and the response body (cut at 16 KB);
   - ask for only what you need: filter by user ID, time window, tx hash or bet ID, and project only the fields you read. Never ask for secrets, tokens, password hashes or whole collections.
-- When the run context says bridge requests are no longer accepted, you must reply with the final verdict; a request at that point makes the run fail as `invalid_verdict`.
+- The last round: there are at most 3 query rounds of at most 5 requests each. Once the run context says bridge requests are NO LONGER ACCEPTED (the reply after the third query round), your reply must be the final verdict object: not `bridge_requests`, not prose, not a second object. A request at that point makes the run fail as `invalid_verdict`.
+- Every reply, in every round, is exactly one bare JSON object, with no code fence and no text before or after it. The fenced examples in this prompt are for display only.
 
 ## Procedure (adapted from `/investigate-issue`)
 

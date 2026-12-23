@@ -177,16 +177,24 @@ RESOLVER_TERMINAL_LINE = re.compile(
 )
 RESOLVER_TERMINAL_TAIL_PAIR = re.compile(r" ([a-z_]{1,32})=([a-z0-9_]{1,20})")
 RESOLVER_TERMINAL_MAX_PER_RUN = 16
-RESOLVER_TERMINAL_TAIL_KEYS = ("fp_tier", "integration_sync")
+# head and base (Refs #11680) are 12-character lowercase hex commit prefixes
+# or `unknown`; they are format-checked via RESOLVER_TERMINAL_TAIL_PATTERNS
+# rather than a token set.
+RESOLVER_TERMINAL_TAIL_KEYS = ("fp_tier", "integration_sync", "head", "base")
 # Token allowlists mirror _resolver_terminal_emit_record: a line whose
 # exit_class is outside the emitter's set is dropped, and a tail value
-# outside its key's set is not stored (log text is untrusted).
+# outside its key's set (or format) is not stored (log text is untrusted).
 RESOLVER_TERMINAL_EXIT_CLASSES = frozenset(
     {"ok", "blocked", "timeout", "no_progress", "markers", "fingerprint", "scope", "commit", "provenance", "other"}
 )
 RESOLVER_TERMINAL_TAIL_VALUES = {
     "fp_tier": frozenset({"strict", "ratio", "count_only", "warn_only", "unknown"}),
     "integration_sync": frozenset({"true", "false"}),
+}
+_RESOLVER_TERMINAL_COMMIT_PREFIX = re.compile(r"[0-9a-f]{12}|unknown")
+RESOLVER_TERMINAL_TAIL_PATTERNS = {
+    "head": _RESOLVER_TERMINAL_COMMIT_PREFIX,
+    "base": _RESOLVER_TERMINAL_COMMIT_PREFIX,
 }
 # Integer field bounds, matching the widths RESOLVER_TERMINAL_LINE accepts.
 RESOLVER_TERMINAL_INT_BOUNDS = {
@@ -500,6 +508,19 @@ def _cached_reviewer_findings(row: dict[str, Any] | None) -> list[dict[str, Any]
     return [dict(entry) for entry in entries[:REVIEWER_FINDINGS_MAX_PER_RUN] if isinstance(entry, dict)]
 
 
+def _resolver_terminal_tail_value_ok(key: Any, value: Any) -> bool:
+    """True when value is an allowed RESOLVER_TERMINAL tail value for key
+    (token set or anchored format); False for unknown keys and non-strings."""
+    if not isinstance(value, str):
+        return False
+    if key in RESOLVER_TERMINAL_TAIL_VALUES:
+        return value in RESOLVER_TERMINAL_TAIL_VALUES[key]
+    pattern = RESOLVER_TERMINAL_TAIL_PATTERNS.get(key)
+    if pattern is None:
+        return False
+    return pattern.fullmatch(value) is not None
+
+
 def _sanitized_resolver_terminal_entry(entry: Any) -> dict[str, Any] | None:
     """Rebuild one resolver_terminal entry from allowlisted keys, bounded ints
     and allowlisted tokens; None when a required field fails (cached data is
@@ -522,7 +543,7 @@ def _sanitized_resolver_terminal_entry(entry: Any) -> dict[str, Any] | None:
     ordered = {key: cleaned[key] for key in ("pr", "attempts", "exit_class", "rc", "fp_violations", "markers")}
     for tail_key in RESOLVER_TERMINAL_TAIL_KEYS:
         tail_value = entry.get(tail_key)
-        if isinstance(tail_value, str) and tail_value in RESOLVER_TERMINAL_TAIL_VALUES[tail_key]:
+        if _resolver_terminal_tail_value_ok(tail_key, tail_value):
             ordered[tail_key] = tail_value
     return ordered
 
@@ -2602,7 +2623,7 @@ def _resolver_terminal_from_full_logs(full_logs: Any) -> list[dict[str, Any]]:
                         if (
                             tail_key in RESOLVER_TERMINAL_TAIL_KEYS
                             and tail_key not in entry
-                            and tail_value in RESOLVER_TERMINAL_TAIL_VALUES[tail_key]
+                            and _resolver_terminal_tail_value_ok(tail_key, tail_value)
                         ):
                             entry[tail_key] = tail_value
                 except Exception:  # noqa: BLE001
