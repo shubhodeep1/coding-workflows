@@ -118,13 +118,21 @@ def _scan_last_object(text: str) -> dict[str, Any] | None:
 	"""The last top-level JSON object in ``text``, or ``None``.
 
 	Scans forward from each ``{`` or ``[``. A successful decode jumps past its
-	end, so nested objects and objects inside arrays are never picked. Stops
-	with ``None`` once MAX_OBJECT_SCAN_ATTEMPTS decodes have been tried.
+	end, so objects nested in a decoded value are never picked. A failed decode
+	marks the text up to its error position as part of a broken structure, and
+	no object starting there is picked, so a truncated or malformed outer
+	object (trailing comma, for example) never yields one of its nested objects
+	(issue #11691 review). A value holding NaN or Infinity is skipped whole.
+	Every ``{`` or ``[`` position tried counts toward MAX_OBJECT_SCAN_ATTEMPTS;
+	reaching the cap returns ``None`` (fails closed, even if an object was
+	already found).
 	"""
-	decoder = json.JSONDecoder(parse_constant=_reject_constant)
+	constants: list[str] = []
+	decoder = json.JSONDecoder(parse_constant=constants.append)
 	last: dict[str, Any] | None = None
 	attempts = 0
 	index = 0
+	skip_until = 0
 	length = len(text)
 	while index < length:
 		char = text[index]
@@ -134,12 +142,19 @@ def _scan_last_object(text: str) -> dict[str, Any] | None:
 		if attempts >= MAX_OBJECT_SCAN_ATTEMPTS:
 			return None
 		attempts += 1
+		constants.clear()
 		try:
 			value, end = decoder.raw_decode(text, index)
-		except (ValueError, RecursionError):
+		except json.JSONDecodeError as exc:
+			skip_until = max(skip_until, exc.pos)
 			index += 1
 			continue
-		if isinstance(value, dict):
+		except (ValueError, RecursionError):
+			# Too deep to decode: nothing after this point is trusted as top level.
+			skip_until = length
+			index += 1
+			continue
+		if isinstance(value, dict) and not constants and index >= skip_until:
 			last = value
 		index = max(end, index + 1)
 	return last

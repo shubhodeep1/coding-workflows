@@ -687,6 +687,31 @@ def test_lenient_extraction_keeps_every_rejection() -> None:
 	assert cs_verdict.classify_reply('Now:\n{"bridge_requests":[]}\nok')[0] == "invalid reason=request_count"
 
 
+def test_broken_outer_object_never_yields_a_nested_object(tmp_path: Path) -> None:
+	# Review of #11691: a truncated or malformed outer object must stay not_json,
+	# never hand back one of its complete nested objects as ``last_object``.
+	verdict = json.dumps(_verdict())
+	truncated = 'Now:\n{"bridge_requests":[{"target":"t","op":"find"},{"target":"t","op":"fi'
+	broken = [
+		truncated,
+		'Here:\n{"note":"x","verdict":' + verdict,
+		verdict[:-1] + ',}',
+		'Here:\n{"wrapper":' + verdict + ',"confidence":NaN}\nend',
+		'Here:\n{"wrapper":' + verdict + ',}\nend',
+	]
+	for reply in broken:
+		assert cs_verdict.extract_object_with_form(reply) == (None, "none"), reply[-60:]
+		assert cs_verdict.classify_reply(reply)[0] == "invalid reason=not_json", reply[-60:]
+		assert cs_verdict.validate_verdict(reply, SCHEMA, "T-42", "investigate") == (None, "not_json"), reply[-60:]
+	# A stray brace in prose still lets the following verdict through.
+	stray = "An odd brace { here and [a note].\n" + verdict + "\nDone."
+	assert cs_verdict.extract_object_with_form(stray) == (_verdict(), "last_object")
+	path = _write_reply(tmp_path, truncated)
+	result = _helper("classify", "--reply", str(path), "--requests-dir", str(tmp_path / "req"))
+	assert result.stdout == "invalid reason=not_json\n"
+	assert "CS_REPLY_SHAPE stage=classify outcome=not_json form=none" in result.stderr
+
+
 @pytest.mark.parametrize(
 	("reply", "fenced", "first_char"),
 	[
