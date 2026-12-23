@@ -1910,6 +1910,15 @@ jobs:
     # for this job, about the same runner-minutes, once per release or
     # promote cycle; the release lands about an hour sooner.
     # scripts/ci_budget_watch.py still warns when a leg reaches 75% of 45.
+    # Per-file promote-cycle entries (#11819, 2026-12-23): run 51341789738
+    # cancelled `unit-tests` leg 1 at 45m14s of 45, 42m12s of it in "Unit
+    # tests", 40m41s of that in the single five-file promote-cycle pytest
+    # line. That line is now five one-file entries at the end of the leg
+    # script's list, on legs 1-5: test_orchestrate_poll_promote_cycle.py on
+    # leg 2 and test_promote_main_cycle.py on leg 3, the legs with the most
+    # headroom (1m45s and 2m21s in that run). Estimated longest leg: leg 2 at
+    # about 27-34 min. timeout-minutes stays 45, and
+    # scripts/ci_budget_watch.py still warns at 75%.
     timeout-minutes: 45
     strategy:
       fail-fast: false

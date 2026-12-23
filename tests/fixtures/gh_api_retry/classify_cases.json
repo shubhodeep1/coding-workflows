@@ -63,6 +63,15 @@
 		"expected": {"kind": "primary", "wait_secs": -1, "bucket": "-"}
 	},
 	{
+		"name": "rate_limit_text_with_calls_left_is_secondary",
+		"status": 403,
+		"headers": {"x-ratelimit-remaining": "3642", "x-ratelimit-reset": "1001408", "x-ratelimit-resource": "core"},
+		"stderr": "gh: API rate limit exceeded for user ID 1. (HTTP 403)\n",
+		"body": "{\"message\":\"API rate limit exceeded\"}",
+		"now": 1000000,
+		"expected": {"kind": "secondary", "wait_secs": 60, "bucket": "core"}
+	},
+	{
 		"name": "non_limit_403_is_permanent",
 		"status": 403,
 		"headers": {"x-ratelimit-remaining": "4000"},
