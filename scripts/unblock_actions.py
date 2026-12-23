@@ -49,6 +49,18 @@ the network; the shell only executes.
        `accept_with_followup` on an `ai:security` issue is refused here too: it
        yields only a keep-open comment and a WARNING, never a follow-up issue
        or a resume command, so the finding stays blocked (#6541).
+       Optional `project_integration_branch`, `project_status` and
+       `project_final_merge_status` (unblock_judge.sh, from the pipeline
+       login's project state for a project item or a child issue / PR, #11795):
+       an `accept_with_followup` follow-up for an item of a live project
+       carries ``- Integration branch: `orchestrator/project-<tracking>` `` so
+       planning reads the project's branch (_followup_integration_branch). The
+       line is added only when the state's branch equals that name (or a
+       trusted PR's `pr_base_branch` does) and the project is not `complete`,
+       `abandoned` or `final_merge_status=merged`; it logs
+       `UNBLOCK_FOLLOWUP_BRANCH item=<n> tracking=<t> outcome=routed|omitted
+       reason=<token>`. Malformed values are dropped (no line). A standalone
+       item's follow-up is unchanged.
        Optional `chain_title` (unblock_judge.sh, a trusted PR only): the title
        of the issue the PR implements (its `ai/issue-<n>` head branch). It
        carries the chain prefixes a PR title does not have; see "Chain
@@ -334,6 +346,9 @@ PR_FIXUP_HEAD_REF_RE = re.compile(r"^ai/issue-[0-9]+$")
 # integration branches); the default branch and protected branches too.
 FIXUP_HEAD_REFUSED_REFS = ("stable", "promote-candidate")
 FIXUP_PROJECT_HEAD_RE = re.compile(r"^orchestrator/project-[1-9][0-9]*$")
+# Issue #11795: a project state `status` / `final_merge_status` token.
+PROJECT_STATE_TOKEN_RE = re.compile(r"^[a-z_-]{1,40}$")
+PROJECT_FINISHED_STATUSES = ("complete", "abandoned")
 FIXUP_HEAD_UNROUTABLE_REASON = "fixup_head_unroutable"
 FIXUP_ROUTE_REASON_MAX = 600
 MAX_COMMAND_TEXT = 300
@@ -740,6 +755,20 @@ def _context(raw: object) -> dict:
 	pr_default_branch = default_raw if pr_trusted and isinstance(default_raw, str) and _safe_branch_ref(default_raw) else None
 	protected_raw = raw.get("pr_head_protected")
 	pr_head_protected = protected_raw if pr_trusted and isinstance(protected_raw, bool) else None
+	# Issue #11795: the project's trusted state fields an accept_with_followup
+	# follow-up reads to name the integration branch. Malformed is None.
+	project_branch_raw = raw.get("project_integration_branch")
+	project_integration_branch = (
+		project_branch_raw if isinstance(project_branch_raw, str) and _safe_branch_ref(project_branch_raw) else None
+	)
+	project_status_raw = raw.get("project_status")
+	project_status = (
+		project_status_raw if isinstance(project_status_raw, str) and PROJECT_STATE_TOKEN_RE.fullmatch(project_status_raw) else None
+	)
+	project_final_raw = raw.get("project_final_merge_status")
+	project_final_merge_status = (
+		project_final_raw if isinstance(project_final_raw, str) and PROJECT_STATE_TOKEN_RE.fullmatch(project_final_raw) else None
+	)
 	return {
 		"repo": str(raw.get("repo") or ""),
 		"kind": kind,
@@ -777,6 +806,9 @@ def _context(raw: object) -> dict:
 		"own_prs": _own_prs(raw.get("own_prs"), kind, item) if "own_prs" in raw else None,
 		# Issue #11082: open fix-ups of this item a verified `cancelled` closes.
 		"cancel_fixups": _cancel_fixup_numbers(raw.get("cancel_fixups"), item),
+		"project_integration_branch": project_integration_branch,
+		"project_status": project_status,
+		"project_final_merge_status": project_final_merge_status,
 	}
 
 
@@ -1464,6 +1496,41 @@ def _descope_followup_log(ctx: dict, outcome: str, reason: str) -> None:
 	# stderr only: stdout carries the ops JSON. Tokens only, no model text.
 	print(
 		f"UNBLOCK_DESCOPE_FOLLOWUP item={ctx['item']} tracking={ctx['tracking']} outcome={outcome} reason={reason}",
+		file=sys.stderr,
+	)
+
+
+def _followup_integration_branch(ctx: dict) -> tuple[str | None, str]:
+	"""The branch an accept_with_followup follow-up names, and a reason token (#11795).
+
+	Only verified data: the pipeline login's project state, or a trusted PR's
+	validated base, and only when it equals `orchestrator/project-<tracking>`.
+	Never model text. A finished project (merged final PR, `complete` or
+	`abandoned`) gets no line, so planning uses the default branch.
+	"""
+	tracking = ctx.get("tracking")
+	if not tracking:
+		return None, "no_project"
+	expected = f"orchestrator/project-{tracking}"
+	if not FIXUP_PROJECT_HEAD_RE.fullmatch(expected):
+		return None, "branch_mismatch"
+	status = ctx.get("project_status")
+	final_status = ctx.get("project_final_merge_status")
+	if status is None or final_status is None:
+		return None, "state_unavailable"
+	if status in PROJECT_FINISHED_STATUSES or final_status == "merged":
+		return None, "project_finished"
+	if ctx.get("project_integration_branch") == expected:
+		return expected, "project_state"
+	if ctx["kind"] == "pr" and ctx.get("pr_trusted") is True and ctx.get("pr_base_branch") == expected:
+		return expected, "pr_base"
+	return None, "branch_mismatch"
+
+
+def _followup_branch_log(ctx: dict, outcome: str, reason: str) -> None:
+	# stderr only: stdout carries the ops JSON. Tokens only, no model text.
+	print(
+		f"UNBLOCK_FOLLOWUP_BRANCH item={ctx['item']} tracking={ctx['tracking']} outcome={outcome} reason={reason}",
 		file=sys.stderr,
 	)
 
@@ -2774,6 +2841,13 @@ def plan(verdict: dict, ctx: dict) -> list[dict]:
 				{"op": "telegram", "level": "WARNING", "text": f"Unblock judge refused accept_with_followup for security finding #{item} ({ctx['stop']}); the block is kept."},
 			]
 		followup_body = "\n".join([f"Accepted with this follow-up by the unblock judge (#{item}).", "", f"Follow-up: {verdict['instructions']}"])
+		# Issue #11795: a project item's follow-up is planned on the project's
+		# integration branch, where the item's code lives.
+		followup_branch, followup_branch_reason = _followup_integration_branch(ctx)
+		if ctx["tracking"]:
+			_followup_branch_log(ctx, "routed" if followup_branch else "omitted", followup_branch_reason)
+		if followup_branch:
+			followup_body += f"\n\n- Integration branch: `{followup_branch}`"
 		if ctx["kind"] == "pr":
 			followup_body += "\n\n" + _provenance_line(ctx)
 		ops.append(

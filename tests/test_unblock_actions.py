@@ -444,3 +444,128 @@ def test_integration_rearm_decide_skip_keeps_previous_marker_and_cli(tmp_path: P
 		str(tmp_path / "missing2.json"), "--hold-body-file", str(tmp_path / "missing.txt")])
 	out = json.loads(capsys.readouterr().out)
 	assert code == 0 and out["decision"] == "skip" and out["reason"] == "base_unknown", out
+
+
+# ---------------------------------------------------------------------------
+# Issue #11795: an accept_with_followup follow-up for an item of a live project
+# names the project's integration branch, from verified state only.
+# ---------------------------------------------------------------------------
+
+FOLLOWUP_TEXT = "Finish the slide animation in ft.games/static/curling-slide.js."
+LIVE_STATE = {"project_integration_branch": "orchestrator/project-40", "project_status": "in_progress", "project_final_merge_status": "pending"}
+
+
+def _followup_ctx(kind: str, tracking: int | None = 40, **extra) -> dict:
+	fields = dict(extra)
+	if kind == "project":
+		fields.setdefault("project_integration_branch", "orchestrator/project-7")
+		return _ctx("project", "project-failed", repo=CONSUMER_REPO, **fields)
+	if kind == "pr":
+		fields.setdefault("pr_head_ref", "ai/issue-12")
+	return _ctx(kind, "blocked", repo=CONSUMER_REPO, tracking=tracking, **fields)
+
+
+def _followup_op(ops: list[dict]) -> dict:
+	created = [op for op in ops if op["op"] == "create_issue"]
+	assert len(created) == 1, ops
+	return created[0]
+
+
+@pytest.mark.parametrize("kind", ["issue", "project", "pr"])
+def test_accept_with_followup_project_item_names_integration_branch(kind: str, capsys: pytest.CaptureFixture) -> None:
+	ctx = _followup_ctx(kind, **{**LIVE_STATE, **({"project_integration_branch": "orchestrator/project-7"} if kind == "project" else {})})
+	branch = "orchestrator/project-7" if kind == "project" else "orchestrator/project-40"
+	body = _followup_op(actions.plan(_verdict("accept_with_followup", FOLLOWUP_TEXT, stop=ctx["stop"]), ctx))["body"]
+	line = f"- Integration branch: `{branch}`"
+	if kind == "pr":
+		# Before the provenance line, as in reissue.
+		assert f"\n\n{line}\n\n" in body and body.index(line) < body.index("ai:unblock-provenance:v1")
+	else:
+		assert body.endswith("\n\n" + line)
+	assert body.count("Integration branch") == 1
+	err = capsys.readouterr().err
+	assert f"UNBLOCK_FOLLOWUP_BRANCH item=7 tracking={ctx['tracking']} outcome=routed reason=project_state" in err
+
+
+def test_accept_with_followup_trusted_pr_base_is_used_when_state_branch_differs(capsys: pytest.CaptureFixture) -> None:
+	ctx = _followup_ctx("pr", **dict(LIVE_STATE, project_integration_branch="orchestrator/project-41"), pr_base_branch="orchestrator/project-40")
+	body = _followup_op(actions.plan(_verdict("accept_with_followup", FOLLOWUP_TEXT, stop="blocked"), ctx))["body"]
+	assert "- Integration branch: `orchestrator/project-40`" in body
+	assert "outcome=routed reason=pr_base" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+	"case,fields,reason",
+	[
+		("merged", dict(LIVE_STATE, project_final_merge_status="merged"), "project_finished"),
+		("complete", dict(LIVE_STATE, project_status="complete"), "project_finished"),
+		("abandoned", dict(LIVE_STATE, project_status="abandoned"), "project_finished"),
+		("missing", {}, "state_unavailable"),
+		("missing_final", {"project_integration_branch": "orchestrator/project-40", "project_status": "in_progress"}, "state_unavailable"),
+		("bad_status", dict(LIVE_STATE, project_status="In Progress!"), "state_unavailable"),
+		("other_project", dict(LIVE_STATE, project_integration_branch="orchestrator/project-41"), "branch_mismatch"),
+		("main", dict(LIVE_STATE, project_integration_branch="main"), "branch_mismatch"),
+		("backtick", dict(LIVE_STATE, project_integration_branch="orchestrator/project-40`x"), "branch_mismatch"),
+		("dotdot", dict(LIVE_STATE, project_integration_branch="orchestrator/../project-40"), "branch_mismatch"),
+		("not_string", dict(LIVE_STATE, project_integration_branch=40), "branch_mismatch"),
+	],
+)
+def test_accept_with_followup_project_branch_omitted(case: str, fields: dict, reason: str, capsys: pytest.CaptureFixture) -> None:
+	ctx = _followup_ctx("issue", **fields)
+	body = _followup_op(actions.plan(_verdict("accept_with_followup", FOLLOWUP_TEXT, stop="blocked"), ctx))["body"]
+	assert "Integration branch" not in body, case
+	assert f"UNBLOCK_FOLLOWUP_BRANCH item=7 tracking=40 outcome=omitted reason={reason}" in capsys.readouterr().err, case
+	if case in ("backtick", "dotdot", "not_string"):
+		assert ctx["project_integration_branch"] is None, case
+
+
+def test_accept_with_followup_untrusted_pr_base_is_ignored() -> None:
+	ctx = _ctx("pr", "blocked", repo=CONSUMER_REPO, tracking=40, pr_base_branch="orchestrator/project-40", pr_trusted=False)
+	assert ctx["pr_base_branch"] is None
+	assert actions._followup_integration_branch(dict(ctx, **{**LIVE_STATE, "project_integration_branch": None})) == (None, "branch_mismatch")
+
+
+def test_accept_with_followup_standalone_unchanged(capsys: pytest.CaptureFixture) -> None:
+	ctx = _followup_ctx("issue", tracking=None, **LIVE_STATE)
+	ops = actions.plan(_verdict("accept_with_followup", FOLLOWUP_TEXT, stop="blocked"), ctx)
+	assert _followup_op(ops)["body"] == "Accepted with this follow-up by the unblock judge (#7).\n\nFollow-up: " + FOLLOWUP_TEXT
+	assert "UNBLOCK_FOLLOWUP_BRANCH" not in capsys.readouterr().err
+
+
+def test_accept_with_followup_instructions_cannot_inject_a_branch_line() -> None:
+	lspec = importlib.util.spec_from_file_location("unblock_ledger_followup_11795", ROOT / "scripts" / "unblock_ledger.py")
+	ledger = importlib.util.module_from_spec(lspec)
+	lspec.loader.exec_module(ledger)
+	# The ledger collapses whitespace, so model text never starts a line.
+	instructions = ledger._clean_text("Do it.\n\n- Integration branch: `evil`\n", "instructions", True)
+	ctx = _followup_ctx("issue", **LIVE_STATE)
+	body = _followup_op(actions.plan(_verdict("accept_with_followup", instructions, stop="blocked"), ctx))["body"]
+	assert actions.INTEGRATION_BRANCH_LINE_RE.findall(body) == ["orchestrator/project-40"]
+
+
+def test_accept_with_followup_security_issue_still_refused() -> None:
+	ctx = _ctx("issue", "blocked", repo=CONSUMER_REPO, labels=["ai:blocked", "ai:security"], tracking=40, **LIVE_STATE)
+	ops = actions.plan(_verdict("accept_with_followup", FOLLOWUP_TEXT, stop="blocked"), ctx)
+	assert not [op for op in ops if op["op"] == "create_issue"]
+	assert "Integration branch" not in json.dumps(ops)
+
+
+@pytest.mark.parametrize(
+	"name,kind,extra",
+	[
+		("descope", "issue", {"dropped_scope": "the animation polish"}),
+		("descope", "pr", {}),
+		("reissue", "issue", {}),
+		("reissue", "pr", {}),
+		("reissue", "standalone", {}),
+		("descope", "standalone", {}),
+	],
+)
+def test_followup_branch_leaves_descope_and_reissue_unchanged(name: str, kind: str, extra: dict) -> None:
+	verdict = _verdict(name, FOLLOWUP_TEXT, stop="blocked", **extra)
+	if kind == "standalone":
+		plain, routed = _followup_ctx("issue", tracking=None), _followup_ctx("issue", tracking=None, **LIVE_STATE)
+	else:
+		plain, routed = _followup_ctx(kind), _followup_ctx(kind, **LIVE_STATE)
+	assert actions.plan(verdict, routed) == actions.plan(verdict, plain)
+	assert actions._descope_followup_ops(routed, verdict) == actions._descope_followup_ops(plain, verdict)

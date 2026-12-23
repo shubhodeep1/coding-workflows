@@ -5342,6 +5342,26 @@ ${unblock_marker_entry}" >/dev/null 2>&1; then
 				return 0
 			fi
 		fi
+		# Issue #11795: the project's trusted state fields an accept_with_followup
+		# follow-up reads to name the integration branch. An issue or PR item
+		# already extracted (and bound) project_binding.json above; the tracking
+		# issue itself is extracted here, locally (no API call). Fail open: on any
+		# failure context.json is left as it was, so no branch line is added.
+		local project_branch_state_ok=true
+		if [ "${tracking}" = "${ITEM}" ]; then
+			unblock_py "${SUPPORT_DIR}/scripts/orchestrate_state_v2.py" extract --comments-json "${RUNTIME_DIR}/project_state_comments.json" \
+				> "${RUNTIME_DIR}/project_binding.json" 2>/dev/null || project_branch_state_ok=false
+		fi
+		if [ "${project_branch_state_ok}" != "true" ] \
+			|| ! jq --slurpfile state "${RUNTIME_DIR}/project_binding.json" '. + {
+				project_integration_branch: (($state[0].integration_branch | strings) // null),
+				project_status: (($state[0].status | strings) // null),
+				project_final_merge_status: (($state[0].final_merge_status | strings) // null)
+			}' "${RUNTIME_DIR}/context.json" > "${RUNTIME_DIR}/context_project_branch.json" 2>/dev/null \
+			|| ! mv -f "${RUNTIME_DIR}/context_project_branch.json" "${RUNTIME_DIR}/context.json"; then
+			rm -f "${RUNTIME_DIR}/context_project_branch.json"
+			unblock_log "item=${ITEM} op=project_branch_context outcome=unavailable"
+		fi
 		decide_args+=(--project-comments-file "${RUNTIME_DIR}/project_comments.json")
 	fi
 	if ! unblock_py "${SUPPORT_DIR}/scripts/unblock_ledger.py" "${decide_args[@]}" > "${RUNTIME_DIR}/decision.json"; then
