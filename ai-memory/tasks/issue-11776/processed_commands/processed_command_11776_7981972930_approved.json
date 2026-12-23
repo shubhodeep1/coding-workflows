@@ -5,13 +5,25 @@
   "entry_id": "processed_command_11776_7981972930_approved",
   "issue_number": 11776,
   "metadata": {
+    "branch": "ai/issue-11776",
+    "changed_files": [
+      ".github/workflows/tg_group_pool.yml",
+      "agents.d/wfopt-2026-12-22-tg-pool-support-verify-reason.md",
+      "changelog.d/wfopt-2026-12-22-tg-pool-support-verify-reason.md",
+      "tests/test_tg_group_pool.py"
+    ],
+    "issue_number": 11776,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/11776",
+    "pr_number": 11777,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/11777",
+    "run_attempt": "1",
+    "run_id": "51264261006",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/51264261006"
   },
   "run_attempt": 1,
   "run_id": "51264261006",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-23T06:20:44Z",
+  "status": "completed",
+  "timestamp": "2026-12-23T06:27:27Z",
   "workflow": "implement"
 }
